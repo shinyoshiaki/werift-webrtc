@@ -1627,6 +1627,7 @@ export class RTCRtpReceiver {
     const codec = this.codecs[packet.header.payloadType];
     if (!codec) {
       // log("unknown codec " + packet.header.payloadType);
+      track?.onReceiveRtp.execute(packet.clone(), extensions);
       return;
     }
     // 統計・TWCC・payloadTypeBySsrc を更新する前に、壊れた payload を破棄する。
