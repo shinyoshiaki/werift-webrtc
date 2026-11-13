@@ -5,6 +5,17 @@
 //   1. marker placement (line 1 only),
 //   2. runtime import closure (marked files may only import marked files at runtime),
 //   3. forbidden global APIs (timers, clocks, randomness, process, async, ...).
+//
+// Rule 3 is closed by construction instead of listing spellings of a forbidden
+// call: `Date` and `Math` are only accepted in the forms listed in
+// `capabilityViolation` (so `Date()`, `const { random } = Math`, aliases and
+// computed keys are all rejected), the other capability-bearing globals are
+// rejected wherever they are referenced as values, and an ambient `declare`
+// does not count as a local binding. Dynamic code and reflection (`eval`,
+// `Function`, `Reflect`, `.constructor`, `__proto__`) are rejected too, because
+// they could reach any global. Building a property name at runtime on an
+// arbitrary object (`o["con" + "structor"]`) is out of reach of a static check;
+// review and the scriptc static-only coverage are the net for that.
 // Run as a CLI to check the whole repository; import the functions for tests.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -32,16 +43,43 @@ const FORBIDDEN_GLOBALS = new Map([
   ["queueMicrotask", "microtask scheduling"],
   ["process", "process access"],
   ["performance", "clock"],
+  ["Intl", "locale and clock access"],
+  ["crypto", "randomness"],
+  ["console", "logging"],
   ["fetch", "network I/O"],
+  ["WebSocket", "network I/O"],
+  ["XMLHttpRequest", "network I/O"],
   ["localStorage", "storage I/O"],
+  ["sessionStorage", "storage I/O"],
+  ["indexedDB", "storage I/O"],
+  ["navigator", "environment access"],
+  ["__dirname", "file system path"],
+  ["__filename", "file system path"],
+  ["MessageChannel", "asynchronous messaging"],
+  ["BroadcastChannel", "asynchronous messaging"],
+  ["Worker", "threads"],
+  ["Atomics", "blocking wait"],
+  ["Event", "event notification"],
+  ["EventTarget", "event notification"],
+  ["AbortController", "event notification"],
+  ["AbortSignal", "timer"],
+  ["WeakRef", "garbage-collector timing"],
+  ["FinalizationRegistry", "asynchronous callbacks"],
+  ["Reflect", "reflection can reach any global"],
   ["globalThis", "global object access"],
+  ["global", "global object access"],
+  ["self", "global object access"],
+  ["window", "global object access"],
+  ["eval", "dynamic code"],
+  ["Function", "dynamic code"],
   ["Promise", "asynchronous code"],
 ]);
 
-const FORBIDDEN_MEMBERS = new Map([
-  ["Math.random", "randomness"],
-  ["Date.now", "clock"],
-]);
+/** Forbidden globals that are reported even when they only appear in types. */
+const FORBIDDEN_IN_TYPES = new Set(["Promise"]);
+
+/** Members of `Date` that do not read the clock. */
+const ALLOWED_DATE_MEMBERS = new Set(["UTC", "parse"]);
 
 const BARREL_BASENAMES = new Set(["index.ts", "sansio.ts"]);
 
@@ -234,13 +272,108 @@ export function classifySpecifier(fromFile, specifier) {
   return { kind: "package" };
 }
 
+// `declare const process: any` binds nothing at runtime, so an ambient
+// declaration still refers to the real global.
+const isAmbient = (declaration) =>
+  (declaration.flags & ts.NodeFlags.Ambient) !== 0;
+
 const isGlobalOnly = (checker, sf, identifier) => {
   const symbol = checker.getSymbolAtLocation(identifier);
   if (!symbol || !symbol.declarations || symbol.declarations.length === 0) {
     return true;
   }
-  return !symbol.declarations.some((d) => d.getSourceFile() === sf);
+  return !symbol.declarations.some(
+    (d) => d.getSourceFile() === sf && !isAmbient(d),
+  );
 };
+
+/** True for identifiers that only name a type (`date: Date`, `typeof Math`). */
+function isInTypePosition(node) {
+  for (let child = node; child.parent; child = child.parent) {
+    const parent = child.parent;
+    if (
+      ts.isExpressionWithTypeArguments(parent) &&
+      ts.isHeritageClause(parent.parent)
+    ) {
+      // `class X extends Date` evaluates `Date`; `implements` does not.
+      return !(
+        parent.parent.token === ts.SyntaxKind.ExtendsKeyword &&
+        ts.isClassLike(parent.parent.parent)
+      );
+    }
+    if (ts.isTypeNode(parent)) return true;
+    if (ts.isStatement(parent) || ts.isSourceFile(parent)) return false;
+  }
+  return false;
+}
+
+/** `x.name` / `x["name"]` / x[`name`] → "name"; computed keys → undefined. */
+const staticMemberName = (node) =>
+  ts.isPropertyAccessExpression(node)
+    ? node.name.text
+    : ts.isStringLiteralLike(node.argumentExpression)
+      ? node.argumentExpression.text
+      : undefined;
+
+/**
+ * `Date` and `Math` are allowed only in these forms:
+ *   - `Math.<member>` / `Math["<member>"]` except `random`,
+ *   - `Date.UTC` / `Date.parse`,
+ *   - `new Date(<at least one non-spread argument>)`,
+ *   - `x instanceof Date`.
+ * Any other value use (`Date()`, aliasing, destructuring, computed keys, passing
+ * it around) can read the clock or the random source, so it is a violation.
+ * @returns {string | undefined} the violation reason, or undefined if allowed
+ */
+function capabilityViolation(identifier) {
+  const name = identifier.text;
+  const parent = identifier.parent;
+  if (
+    (ts.isPropertyAccessExpression(parent) ||
+      ts.isElementAccessExpression(parent)) &&
+    parent.expression === identifier
+  ) {
+    const member = staticMemberName(parent);
+    if (member === undefined) {
+      return `\`${name}[…]\` with a computed key (${name === "Math" ? "randomness" : "clock"})`;
+    }
+    if (name === "Math") {
+      return member === "random" ? "`Math.random` (randomness)" : undefined;
+    }
+    if (ALLOWED_DATE_MEMBERS.has(member)) return undefined;
+    return member === "now"
+      ? "`Date.now` (clock)"
+      : `\`Date.${member}\` (only \`Date.UTC\` / \`Date.parse\` are allowed)`;
+  }
+  if (name === "Date" && ts.isNewExpression(parent)) {
+    if (parent.expression !== identifier) {
+      return "`Date` passed as a value (clock)";
+    }
+    const args = parent.arguments ?? [];
+    if (args.length === 0) return "`new Date()` without arguments (clock)";
+    if (args.some(ts.isSpreadElement)) {
+      return "`new Date(...)` with spread arguments (clock)";
+    }
+    return undefined;
+  }
+  if (
+    ts.isBinaryExpression(parent) &&
+    parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword &&
+    parent.right === identifier
+  ) {
+    return undefined;
+  }
+  if (
+    name === "Date" &&
+    ts.isCallExpression(parent) &&
+    parent.expression === identifier
+  ) {
+    return "`Date()` call (clock)";
+  }
+  return name === "Math"
+    ? "`Math` used as a value (only static members other than `random` are allowed)"
+    : "`Date` used as a value (only `new Date(<args>)`, `Date.UTC` and `Date.parse` are allowed)";
+}
 
 /** Identifier positions that name something instead of referencing a binding. */
 function isNonReferencePosition(node) {
@@ -294,50 +427,52 @@ export function findForbiddenApis(sf, checker) {
       report(node, "`await` (Sans-I/O modules are synchronous)");
     } else if (ts.isForOfStatement(node) && node.awaitModifier) {
       report(node, "`for await` (Sans-I/O modules are synchronous)");
-    } else if (ts.isCallExpression(node)) {
-      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+    } else if (ts.isMetaProperty(node)) {
+      if (node.keywordToken === ts.SyntaxKind.ImportKeyword) {
+        report(node, "`import.meta` (module environment)");
+      }
+    } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const callee = node.expression;
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) {
         report(node, "dynamic `import()`");
       } else if (
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === "require" &&
-        isGlobalOnly(checker, sf, node.expression)
+        ts.isIdentifier(callee) &&
+        callee.text === "require" &&
+        isGlobalOnly(checker, sf, callee)
       ) {
         report(node, "`require()`");
-      }
-    } else if (ts.isNewExpression(node)) {
-      if (
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === "Date" &&
-        (!node.arguments || node.arguments.length === 0) &&
-        isGlobalOnly(checker, sf, node.expression)
-      ) {
-        report(node, "`new Date()` without arguments (clock)");
       }
     } else if (
       ts.isPropertyAccessExpression(node) ||
       ts.isElementAccessExpression(node)
     ) {
-      // `Date.now` と `Date["now"]` / Date[`now`] を同じ扱いにする
-      const member = ts.isPropertyAccessExpression(node)
-        ? node.name.text
-        : ts.isStringLiteralLike(node.argumentExpression)
-          ? node.argumentExpression.text
-          : undefined;
-      if (ts.isIdentifier(node.expression) && member !== undefined) {
-        const key = `${node.expression.text}.${member}`;
-        const reason = FORBIDDEN_MEMBERS.get(key);
-        if (reason && isGlobalOnly(checker, sf, node.expression)) {
-          report(node, `\`${key}\` (${reason})`);
-        }
+      // `(() => 0).constructor` は `Function` そのものなので、読むだけで動的コードに届く
+      const member = staticMemberName(node);
+      if (member === "constructor" || member === "__proto__") {
+        report(
+          node,
+          `\`.${member}\` access (reaches \`Function\`, dynamic code)`,
+        );
       }
     } else if (ts.isIdentifier(node)) {
-      const reason = FORBIDDEN_GLOBALS.get(node.text);
+      const name = node.text;
+      if (
+        (name === "Date" || name === "Math") &&
+        !isNonReferencePosition(node) &&
+        !isInTypePosition(node) &&
+        isGlobalOnly(checker, sf, node)
+      ) {
+        const reason = capabilityViolation(node);
+        if (reason) report(node, reason);
+      }
+      const reason = FORBIDDEN_GLOBALS.get(name);
       if (
         reason &&
         !isNonReferencePosition(node) &&
+        (FORBIDDEN_IN_TYPES.has(name) || !isInTypePosition(node)) &&
         isGlobalOnly(checker, sf, node)
       ) {
-        report(node, `global \`${node.text}\` (${reason})`);
+        report(node, `global \`${name}\` (${reason})`);
       }
     }
     ts.forEachChild(node, visit);

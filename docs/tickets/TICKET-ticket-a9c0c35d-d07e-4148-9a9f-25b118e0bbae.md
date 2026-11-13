@@ -285,12 +285,18 @@ coverage は通るが**付与しない**もの（理由付き）:
      - `process` `performance` `fetch` `localStorage` `globalThis`
      - `Math.random`、`Date.now`、引数なしの `new Date()`
      - `async` 修飾子、`await`、`Promise`
+     - （2026-11-13 追加。レビューで `Date["now"]()`、`Date()`、`const { random } = Math` が順に見つかったため）表記ごとの禁止リストをやめ、**許可した形以外は違反**にする。
+       - `Date` は `new Date(<1 個以上の spread でない引数>)`、`Date.UTC`、`Date.parse`、`x instanceof Date` だけを許可する。`Math` は `random` 以外の静的メンバー（`Math.floor`、`Math["max"]` など）だけを許可する。`Date()`、別名（`const D = Date`）、分割代入（`const { random } = Math`）、計算キー、spread 引数、値渡し（`Reflect.construct(Date, [])`）はすべて違反にする。型位置（`date: Date`、`typeof Math`）は対象外。
+       - 時刻・乱数・I/O に届く他のグローバルも値として参照したら違反にする。対象は Web `crypto`、`console`、`Intl`、`global` / `self` / `window`、`eval` / `Function` / `Reflect`、`Event` / `EventTarget` / `AbortSignal` / `MessageChannel` などで、一覧は `check.mjs` の `FORBIDDEN_GLOBALS` にある。`.constructor` / `__proto__` の読み取りと `import.meta` も違反にする。
+       - `declare const process: …` のようなアンビエント宣言はローカル束縛として扱わない（実行時は本物のグローバルを指すため）。
+       - 静的検査の対象外: 任意のオブジェクトに実行時に組み立てたキーでアクセスする書き方（`o["con" + "structor"]`）。レビューと scriptc の static-only coverage で補う。
      - `Event` と `node:crypto` は閉包判定（2）で検出する。
      - 判定は**グローバル参照だけ**を対象にする（ローカル宣言や import で束縛された名前、プロパティ名、メソッド名は除く）。正規表現で実装すると誤検出する。56 候補を grep した結果、一致したのは誤検出の 2 件だけだった。`gcc/probeController.ts:547` の `process(nowMs: number)` メソッドと、`gcc/constants.ts` の文字列リテラル中の単語である。
   4. 違反は `file:line: 理由` の形で全件出力し、exit 1 にする。
 - テスト（`check.test.mjs`、Arrange / Act / Assert、Act / Assert のコメントは日本語）で最低限次を確認する:
   - 正常系: マーカー付き同士の import、マーカー付き barrel 経由の import、`import type` による builtin や未マーカーファイルの参照
   - 異常系: マーカーのないファイルの実行時 import、マーカーのない barrel 経由の import、未マーカーファイルを re-export するマーカー付き barrel、自前のコードを持つマーカー付き barrel、`node:crypto` の実行時 import、`setTimeout` / `Date.now()` / `async` の追加、2 行目以降のマーカー
+  - （2026-11-13 追加）許可した形の `Date` / `Math`（正常系）。`Date()`、`Date` / `Math` の別名・分割代入・計算キー・spread・値渡し、Web `crypto` / `console` / `global` / `eval` / `Function` / `.constructor` / `import.meta`、アンビエント宣言による上書き（異常系）
 
 #### ビルド検査（`sans-io:scriptc`、手動、Node 24 以上）
 
@@ -454,7 +460,7 @@ coverage は通るが**付与しない**もの（理由付き）:
   - `Event` 規約の例外
   - Commands への `sans-io:check` / `sans-io:scriptc` の追加
   - Validation（マーカー付きファイルを変更したら `sans-io:scriptc` を手動で実行し、PR に記載する）
-  
+
   - 後続プラン `docs/design/sans-io-followup-plan.md` への 1 行の参照
 
   既存のパッケージ `AGENTS.md`（rtp / webrtc / ice-server）にはルートへの参照がある。

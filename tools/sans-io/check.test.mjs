@@ -94,6 +94,31 @@ test("accepts local bindings and member names that shadow forbidden globals", ()
   assert.deepEqual(describeViolations(result.violations), []);
 });
 
+test("accepts the allowed forms of Date and Math", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/pure.ts": marked(
+      [
+        'export const f = (x: number) => Math.floor(x) + Math["max"](x, 1);',
+        'export const u = () => Date.UTC(2020, 0) + Date.parse("2020");',
+        "export const t = (d: Date): typeof Math | undefined => undefined;",
+        "export const i = (v: unknown) => v instanceof Date;",
+        "export const g = (cb: Function) => cb;",
+        "const rng = { random: () => 4 };",
+        "const { random } = rng;",
+        "export const r = () => random();",
+        "",
+      ].join("\n"),
+    ),
+  });
+
+  // Act: 静的メンバー・引数付き構築・型位置・instanceof・ローカルの分割代入を検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: 時刻・乱数に届かない書き方なので誤検出しない
+  assert.deepEqual(describeViolations(result.violations), []);
+});
+
 test("rejects runtime imports of unmarked files and unmarked barrels", () => {
   // Arrange
   const rootDir = arrangeRepository({
@@ -212,6 +237,94 @@ test("rejects bracket-notation access to forbidden members", () => {
   assert.deepEqual(describeViolations(result.violations), [
     "packages/a/src/pure.ts:3: `Date.now` (clock)",
     "packages/a/src/pure.ts:4: `Math.random` (randomness)",
+  ]);
+});
+
+test("rejects Date() calls, aliases and destructuring of Date and Math", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/pure.ts": marked(
+      [
+        "export const stamp = () => Date();",
+        "const { random } = Math;",
+        "export const coin = () => random();",
+        "const { now } = Date;",
+        "const D = Date;",
+        "export const key = (k: string) => (Math as any)[k]();",
+        "export const spread = (a: []) => new Date(...a);",
+        "export const viaReflect = () => Reflect.construct(Date, []);",
+        "",
+      ].join("\n"),
+    ),
+  });
+
+  // Act: 呼び出し・分割代入・別名・計算キー・spread・値渡しで時刻と乱数に届くファイルを検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: 許可した形以外の Date / Math の値参照がすべて報告される
+  assert.deepEqual(describeViolations(result.violations), [
+    "packages/a/src/pure.ts:3: `Date()` call (clock)",
+    "packages/a/src/pure.ts:4: `Math` used as a value (only static members other than `random` are allowed)",
+    "packages/a/src/pure.ts:6: `Date` used as a value (only `new Date(<args>)`, `Date.UTC` and `Date.parse` are allowed)",
+    "packages/a/src/pure.ts:7: `Date` used as a value (only `new Date(<args>)`, `Date.UTC` and `Date.parse` are allowed)",
+    "packages/a/src/pure.ts:8: `Math` used as a value (only static members other than `random` are allowed)",
+    "packages/a/src/pure.ts:9: `new Date(...)` with spread arguments (clock)",
+    "packages/a/src/pure.ts:10: global `Reflect` (reflection can reach any global)",
+    "packages/a/src/pure.ts:10: `Date` used as a value (only `new Date(<args>)`, `Date.UTC` and `Date.parse` are allowed)",
+  ]);
+});
+
+test("rejects global objects, I/O globals and dynamic code", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/pure.ts": marked(
+      [
+        "export const bytes = () => crypto.getRandomValues(new Uint8Array(4));",
+        'export const log = () => console.log("x");',
+        "export const later = () => (global as any).setTimeout(() => {}, 1);",
+        'export const run = () => eval("1");',
+        'export const make = () => new Function("return 1");',
+        'export const sneak = () => (() => 0).constructor("return 1")();',
+        "export const url = () => import.meta.url;",
+        "",
+      ].join("\n"),
+    ),
+  });
+
+  // Act: Web Crypto・console・Node の global・動的コード・import.meta を使うファイルを検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: それぞれが理由付きで報告される
+  assert.deepEqual(describeViolations(result.violations), [
+    "packages/a/src/pure.ts:3: global `crypto` (randomness)",
+    "packages/a/src/pure.ts:4: global `console` (logging)",
+    "packages/a/src/pure.ts:5: global `global` (global object access)",
+    "packages/a/src/pure.ts:6: global `eval` (dynamic code)",
+    "packages/a/src/pure.ts:7: global `Function` (dynamic code)",
+    "packages/a/src/pure.ts:8: `.constructor` access (reaches `Function`, dynamic code)",
+    "packages/a/src/pure.ts:9: `import.meta` (module environment)",
+  ]);
+});
+
+test("treats ambient declarations as the real globals", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/pure.ts": marked(
+      [
+        "declare const process: { exit(code: number): never };",
+        "export const stop = () => process.exit(1);",
+        "",
+      ].join("\n"),
+    ),
+  });
+
+  // Act: declare で禁止グローバルを宣言し直したファイルを検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: 実行時は本物のグローバルを指すので、宣言と参照の両方が報告される
+  assert.deepEqual(describeViolations(result.violations), [
+    "packages/a/src/pure.ts:3: global `process` (process access)",
+    "packages/a/src/pure.ts:4: global `process` (process access)",
   ]);
 });
 

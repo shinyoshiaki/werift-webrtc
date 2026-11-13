@@ -79,7 +79,7 @@ node tools/sans-io/check.mjs --list
 | 検査 | 結果 |
 | --- | --- |
 | `npm run sans-io:check` | 47 ファイル、違反 0（約 0.15 秒） |
-| `npm run test:sans-io` | 12 テストすべて成功（正常系 4、異常系 6、facade の閉包 1、実リポジトリ 1） |
+| `npm run test:sans-io` | 19 テストすべて成功（正常系 5、異常系 12、facade の閉包 1、実リポジトリ 1）。禁止 API は許可した形以外を違反にする規則で、`Date()`、`Date` / `Math` の別名・分割代入、Web `crypto`、`console`、動的コード、アンビエント宣言による上書きも検出する（2026-11-13 再確認、Node v24.18.0） |
 | `npm run sans-io:scriptc` | static-only coverage: 47 ファイル + facade 7 個で error の group 0、crash 0。facade の網羅: 7 パッケージとも、実行時 export を持つマーカー付きファイルをすべて import し、未マーカーのファイルを実行時 import していない。`--lib` smoke: `common.lib.a` `dtls.lib.a` `ice.lib.a` `ice-server.lib.a` `rtp.lib.a` `sctp.lib.a` `webrtc.lib.a` を生成（全体で約 17 秒） |
 | Node 22 での `sans-io:scriptc` | 理由（Node 24+ が必要）を表示して exit 1 |
 | `npm run type` / `npm run test:small` | 成功 |
