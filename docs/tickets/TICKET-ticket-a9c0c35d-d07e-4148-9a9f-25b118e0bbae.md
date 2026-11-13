@@ -7,6 +7,8 @@
   - `node:crypto` は実行時 import を禁止する（`import type` は可）。
   - scriptc を使わない静的検査は `npm run test:small` に組み込む（`ci` からも実行される）。scriptc を使う検査は手動で行い、AGENTS.md で実行を義務づける。nightly ジョブは作らない。
   - 第 2 段階（barrel の leaf 化、`random16` / `random32` の分離、log 依存の除去など）はこのチケットに含めず、後続チケットにする。
+  - （2026-11-13 追加）後続 A は leaf 化ではなく **2 barrel 方式**にする。従来の barrel（`common/src/index.ts`、`imports/common.ts`）は残し、Sans-I/O 専用の barrel（`common/src/sansio.ts`、`imports/commonSansIo.ts`）を足す。このチケットの静的検査は、マーカー付きの barrel を許可する規則にしておく（決定 4）。
+  - （2026-11-13 修正）scriptc の coverage は `--tier static-only` で判定する。既定の `auto` では `--lib` ビルドで落ちる dynamic tier の構文を見逃すため。これに伴い、第 1 段階の候補から `common/src/crc.ts` を外して **55 ファイル**にした（3.2.2）。
 - 成果物（2026-11-11 確定）:
   - 4.1〜4.4 の実装（マーカー、検証スクリプト、`AGENTS.md` の更新）
   - 後続プランの Markdown `docs/design/sans-io-followup-plan.md`（4.5）
@@ -46,8 +48,10 @@
 
 マーカー付きファイルが、次の両方を満たすこと。
 
-1. `scriptc coverage --fail-on blockers <file>` が exit 0 で、**reached と unreached のどちらにも blocker がない**（`--print diagnostics` の JSON で判定する）。
-2. 各パッケージの scriptc 検証用エントリ（後述）から実際に呼ばれる経路で、`scriptc coverage --fail-on blockers` が通り、`scriptc build --lib --profile` で static archive（`<name>.lib.a`）を生成できる。
+1. `scriptc coverage --tier static-only --fail-on blockers <file>` が exit 0 で、**reached と unreached のどちらにも blocker がない**（`--print diagnostics` の JSON で判定する）。
+2. 各パッケージの scriptc 検証用エントリ（4.2）から実際に呼ばれる経路で、`scriptc coverage --tier static-only --fail-on blockers` が通り、`scriptc build --lib --profile` で static archive（`<name>.lib.a`）を生成できる。
+
+> `--tier static-only` は省略できない。`--lib` ビルドは dynamic tier（`any[]` など、実行時にしか型が決まらない値）をエラーにするが、既定の `--tier auto` の coverage はそれを warning（dynamic slot、SC6104）にするだけで exit 0 になる（3.2.2）。
 
 > 1 だけでは足りない。ファイル単体の coverage は export された関数本体を十分に解析しないことがある。例: `dtls/src/helper.ts` は単体では「2 statements, fully static」だが、`getObjectSummary()` を呼ぶエントリから解析すると `Object.entries` が SC2020 blocker になる。
 
@@ -83,7 +87,7 @@
 - npm パッケージ: `scriptc@0.4.11` は `bin/scriptc.exe` と platform 別の optional dependency（`@scriptc/cli-*`、`llvm-*`、`runtime-*`）から成り、`engines.node >= 24`。サイズが大きい。Windows（`win32-x64-msvc`）向けもあるが、werift は Windows を対象にしていない。
 - 出力の既定先は `.scriptc/<name>`。`-o` で出力先を指定できるので、4.2 では `os.tmpdir()` 配下に出す（coverage は何も書き出さないことを確認済み）。
 
-### 3.2 全ファイルの実測（`--fail-on blockers`、直接の I/O 参照がない 202 ファイル）
+### 3.2 全ファイルの実測（`--tier auto --fail-on blockers`、直接の I/O 参照がない 202 ファイル）
 
 直接の I/O 参照（上表の API と `Event` / `.subscribe(` / `.execute(`）を grep で除外した 202 ファイルに `scriptc coverage --fail-on blockers` を 8 並列で実行した（約 1.5 分）。
 
@@ -118,9 +122,27 @@ blocker の発生源（その blocker を含むファイル数）:
 - **coverage は SC4005 を検出しない。** coverage が通っても `--lib` ビルドで落ちることがあるので、4.2 の `--lib` smoke は省略できない。
 - crypto を許可しても、SRTP / SRTCP / DTLS の AEAD のような AES を使う層は、scriptc 0.4.11 のライブラリモードでは条件 2 を満たせない。許可して得られるのは、HMAC / hash だけを使う STUN の integrity 程度に限られる。
 
+### 3.2.2 `--tier auto` と `static-only` の違い（2026-11-13 実測）
+
+3.2 の数値は既定の `--tier auto` で測ったもの。2 barrel 方式の検証（3.6）で `RtpPacket` の round trip を `--lib` ビルドしたところ、coverage では warning だった構文が error になった:
+
+- `common/src/crc.ts:12` の `new Array(256)`（`any[]`）
+- `rtp/rtp.ts` の `Object.assign`、`any[]`、`RtpHeader` の object spread
+
+このため、3.3 の候補 56 ファイルを `--tier static-only --fail-on blockers` で測り直した。
+
+| 結果 | 件数 |
+| --- | --- |
+| exit 0 | 55 |
+| exit 1 | 1（`common/src/crc.ts`: `any[]` の SC2009、非配列要素への代入の SC1090） |
+
+- `crc.ts` を外しても、残り 55 ファイルの実行時 import は閉じたままだった（AST で再確認）。`crc.ts` を import している候補はない。
+- `crc.ts` は後続 A の前提作業（型付け）に回す（3.4）。
+- 以降、coverage の判定はすべて `--tier static-only` で行う（4.2）。
+
 ### 3.3 マーカー付与候補（第 1 段階: コード変更なしで両条件を満たすもの）
 
-coverage が exit 0 で、Explore 調査（推移的 import を含む I/O 判定）でも pure と判定されたもの。合計 **56 ファイル**。
+`--tier static-only` の coverage が exit 0 で、Explore 調査（推移的 import を含む I/O 判定）でも pure と判定されたもの。合計 **55 ファイル**。
 
 - TypeScript AST（`typescript` 6.0.3 の `createSourceFile`）で実行時 import の閉包も確認した。一覧の外への実行時 import は `dtls/cipher/suites/null.ts → abstract.ts` の 1 件だけだった。
 - `abstract.ts` は `import type … from "crypto"` があったため最初の grep で外れていたが、型だけの import なので許可される。coverage も 100% static だったので一覧に加えた。
@@ -128,7 +150,7 @@ coverage が exit 0 で、Explore 調査（推移的 import を含む I/O 判定
 
 | パッケージ | ファイル（`src/` 相対） |
 | --- | --- |
-| common | `asn1.ts`、`binaryData.ts`、`crc.ts`、`number.ts`、`queue.ts` |
+| common | `asn1.ts`、`binaryData.ts`、`number.ts`、`queue.ts`（`crc.ts` は 3.2.2 の理由で除外） |
 | dtls | `cipher/const.ts`、`cipher/key-exchange.ts`、`cipher/suites/{abstract,null}.ts`、`context/srtp.ts`、`handshake/const.ts`、`handshake/extensions/extendedMasterSecret.ts`、`record/antiReplayWindow.ts`、`record/const.ts` |
 | ice | `stun/const.ts`、`stun/tcpFrame.ts`、`turn/credential.ts` |
 | ice-server | `stun/const.ts` |
@@ -143,7 +165,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 - `webrtc/media/parameters.ts`: unreached に `Object.assign` の blocker がある。
 - `rtp/extra/processor/{dtxCallback,interface}.ts`: callback 型の processor 基盤。`dtxCallback.ts` が import する `dtx.ts` は I/O 判定で除外されている（scriptc は timer などを lower できるため、coverage が通っても Sans-I/O とは限らない例）。
 - `webrtc/polyfill/*`、`webrtc/api/peerConnectionEvents.ts`: ブラウザ API / `Event` 型の表面で、Sans-I/O ライブラリとして切り出す意味が薄い。
-- barrel（`index.ts`、`imports/*.ts`）と、実行時コードを持たない型専用ファイル（`common/type.ts`、`dtls/typings/domain.ts`、`webrtc/types/domain.ts` など）: 付与しなくてよい。`import type` は closure 判定の対象外にする。barrel にはマーカーを付けない。
+- barrel（`index.ts`、`imports/*.ts`）と、実行時コードを持たない型専用ファイル（`common/type.ts`、`dtls/typings/domain.ts`、`webrtc/types/domain.ts` など）: 付与しなくてよい。`import type` は closure 判定の対象外にする。既存の barrel にはマーカーを付けない。後続 A で追加する Sans-I/O 用の barrel（3.6）には付ける。
 
 ### 3.4 対象外: 第 2 段階以降の後続チケット（決定 3）
 
@@ -151,13 +173,13 @@ coverage は通るが**付与しない**もの（理由付き）:
 
 | 後続 | 内容 | 主な対象 | 公開 API への影響 |
 | --- | --- | --- | --- |
-| A. barrel の leaf 化と `random` の分離 | 1. `common/src/binary.ts` の `random16` / `random32` を `common/src/random.ts` などへ移す（`common/src/index.ts` から re-export を続けるので公開 API は変わらない）。<br>2. 候補ファイルの import を `../../../common/src` / `./imports/common` から leaf（`common/src/binary`、`common/src/crc` など）へ書き換える。 | barrel 由来だけで失敗している約 90 ファイル（`rtp/src/{codec,rtcp,rtp,srtp/packet}/**`、`dtls/src/{handshake,record/message,record/builder,util/binary}/**`、`webrtc/media/extension/rtpExtension.ts` など） | なし（re-export を維持） |
+| A. Sans-I/O barrel の追加と `random` の分離（2 barrel 方式、決定 4） | 1. `common/src/binary.ts` の `random16` / `random32` を `common/src/random.ts` へ移す。<br>2. barrel の構成員になる common のファイルの dynamic tier の構文を型付けし、`--tier static-only` で通るようにする（`crc.ts:12` の `new Array(256)`、`binary.ts:107,112` の `any[]`、`binaryData.ts:60,208` の型のない `obj`）。<br>3. マーカー付きの `common/src/sansio.ts` を追加する（`binary` / `binaryData` / `crc` / `number` / `queue` / `type` を re-export）。`common/src/index.ts` は `export * from "./sansio"` と、Sans-I/O でないモジュール（`event` / `log` / `network` / `promise` / `random` / `transport`）の re-export だけにする。<br>4. マーカー付きの `packages/<pkg>/src/imports/commonSansIo.ts` を追加する（dtls は今の `imports/common.ts` と同じく `asn1` も re-export する）。<br>5. Sans-I/O の symbol だけを import している文の specifier を、`common/src` → `common/src/sansio`、`imports/common` → `imports/commonSansIo` に書き換える（named import の中身は変えない）。 | 3.6 の実測では、77 ファイルのうち 36 ファイル・36 文が対象になる。`debug` / `random16` / `random32` を import する 9 ファイル（`rtp/{util,codec/vp8,codec/base,codec/av1,rtcp/rtcp,rtcp/rtpfb/twcc,rtp/red/packet}.ts`、`dtls/{record/receive,context/dtls}.ts`）は B の対象になる | なし。`common/src/index.ts` の実行時 export 44 個が変更前後で一致することを確認済み（3.6） |
 | B. log・時刻・乱数の注入 | `log.ts` への依存をやめる（ログ関数を注入するか、戻り値で状態を返す）。`Date` / `randomBytes` を引数で受け取る。 | `dtls/record/receive.ts`、`dtls/context/dtls.ts`、`dtls/handshake/random.ts`、`webrtc/sdp.ts`（session id）、`rtp/extra/processor/jitterBuffer.ts` | 内部 API の引数が増える可能性がある。公開 API はデフォルト値で互換を保つ |
-| C. scriptc 固有の blocker の解消 | class 継承（フィールドの再宣言、program 外 class の継承、static member の class 値経由読み出し）を書き換える。`Object.entries` / `Object.assign` を置き換える。 | `sctp/chunk.ts`、`rtp/rtcp/psfb/index.ts`、`dtls/handshake/extensions/useSrtp.ts`、`dtls/helper.ts`、`webrtc/media/parameters.ts` | `sctp/chunk.ts` の class 階層は sctp パッケージの export に含まれるため要確認 |
+| C. scriptc 固有の blocker の解消 | class 継承（フィールドの再宣言、program 外 class の継承、static member の class 値経由読み出し）を書き換える。`Object.entries` / `Object.assign`、object spread、`any[]` を置き換える。 | `sctp/chunk.ts`、`rtp/rtcp/psfb/index.ts`、`dtls/handshake/extensions/useSrtp.ts`、`dtls/helper.ts`、`webrtc/media/parameters.ts`。A の後に static-only で残るもの（3.6 では `rtp/rtcp/{header,rr}.ts` の `Object.assign`、`rtp/rtp/rtp.ts` の `Object.assign` / `any[]` / `RtpHeader` の spread など） | `sctp/chunk.ts` の class 階層は sctp パッケージの export に含まれるため要確認 |
 | D. 暗号 provider の注入 | AES-CTR / GCM / HMAC を interface 越しに受け取る形にする（決定 1 による）。scriptc の `--lib` が `createCipheriv` を扱えない（SC4005）ので、ネイティブ化する場合は host 側の callback で提供する。 | `rtp/srtp/{cipher,context}/**`、`ice-server/stun/message.ts`、`ice/stun/message.ts`、`dtls/cipher/**` | 内部構造の変更が大きい。A〜C の後に要否を判断する |
 | E. `node:net` の除去 | `isIPv4` / `isIPv6` を純粋な実装に置き換える。 | `ice-server/stun/{attributes,ip}.ts` | なし |
 
-- A がほかの後続の前提になる（leaf 化しないと barrel 経由の `log` / `event` で必ず blocker になる）。
+- A がほかの後続の前提になる（Sans-I/O barrel に切り替えないと、従来の barrel 経由の `log` / `event` で必ず blocker になる）。
 - 後続でファイルが条件を満たしたら、そのチケットでマーカーを付ける。
 
 ### 3.5 リポジトリ側の前提
@@ -175,6 +197,36 @@ coverage は通るが**付与しない**もの（理由付き）:
 - Node.js は `devEngines >= 22.18.0`、CI は 24.x / 26.x。scriptc の npm wrapper は Node 24 以上が必要。
 - CI（`.github/workflows/nodejs.yml`、`push` / `pull_request` / `workflow_dispatch`）は `npm run ci` を実行する。`ci` は `type:all build test doc wpt wpt:coverage`、`test` は `test:small e2e` で、`test:small` に入れたものは CI でも動く。ルートのツールのテストは、`test:node-ts`（`node --test tools/node-ts/register.test.mjs`）が別ステップで動く前例がある。schedule（nightly）で動く workflow はない。
 - ルート devDependencies に `typescript` 6.0.3 と `npm-run-all2`（`run-s`）がある。静的検査は追加の依存なしで書ける。
+
+### 3.6 2 barrel 方式の実測（2026-11-13、決定 4 の根拠）
+
+一時 worktree（`git worktree add --detach`、`node_modules` は symlink）で、後続 A の 1・3・4・5 を機械的に適用して測った（2 の型付けはしていない）。
+
+**import の使われ方**: 3.2 で `log` / `event` だけが原因で失敗していた 90 ファイルのうち、barrel 自身を除く 77 ファイルを対象にした。
+
+- 51 ファイルが barrel から実行時 import している。残りは、それらを経由して推移的に巻き込まれている。
+- import しているシンボルは、ほぼすべて Sans-I/O にできる common の機能だった。多い順に `binaryData` 19、`bufferWriter` 10、`bufferReader` 8、`getBit` 7、`BitWriter` 4。ほかに `uint16Add` / `uint32Add` / `paddingByte` / `BitStream` / `BitWriter2` / `bufferWriterLE` / `uint16Gt` などがあった。
+- 例外は `debug`（6 文）と `random16` / `random32`（4 文）。これらは barrel を分けても解決しない（後続 B）。
+
+**書き換えの規模**:
+
+| 方式 | 書き換える文 | 1 文あたりの変更 | 結果 |
+| --- | --- | --- | --- |
+| 2 barrel | 36 ファイル・36 文 | specifier を 1 か所変えるだけ。named import の中身はそのまま | 38 files changed, 38 insertions(+), 52 deletions(-)（barrel の追加と `common/src/index.ts`、`binary.ts` の分割を含む） |
+| leaf 化 | 同じ 36 文 | 36 文はどれも 1 つの leaf モジュールに収まるので、行数はほぼ同じ。ただし dtls の 19 文（`binaryData`）は `import * as binaryData from ".../common/src/binaryData"` への書き換えになり、パッケージから common の内部ファイル構成を直接参照する形になる | — |
+
+- **公開 API**: `common/src/index.ts` を `export * from "./sansio"` + 残りの re-export にしても、実行時 export 44 個は変更前後で完全に一致した（node の type stripping で import して比較）。
+- **scriptc（`--tier auto`）**: 77 ファイル + 新しい barrel 7 個のうち 43 が exit 0 になった。barrel 7 個と、新たに通るようになった 36 ファイルで、変更前は 0 だった。`export * as binaryData` の namespace re-export も問題なかった。残る 40 ファイルの失敗原因は、すべて `log.ts` / `event.ts`（B の対象を推移的に import しているもの）だった。
+- **scriptc（`--tier static-only`）**: 43 ファイルすべてが exit 1 になった。原因は次のとおり。
+  - barrel の構成員である `crc.ts`（43 ファイル）、`binary.ts`（43）、`binaryData.ts`（33）の dynamic tier の構文
+  - 各ファイル固有の `Object.assign` / spread（`rtp/rtcp/header.ts`、`rtp/rtp/rtp.ts` など）
+- **`--lib` ビルド**: `RtpPacket.deSerialize(...).serialize()` を `bytes -> bytes` で export した profile は、`crc.ts` の `any[]` と `rtp.ts` の `Object.assign` / `any[]` / spread で失敗した。static-only の結果と一致する。
+
+**分かったこと**:
+
+- barrel は、利用者が使っていない構成員まで module graph に入れる。そのため **barrel の構成員のどれか 1 つでも lib ビルドできないと、その barrel を使う全員が落ちる**。実測でも、rtp の RTCP は `crc` を使わないのに `crc.ts` で落ちた。leaf 化ならこの巻き込みは起きない。
+- 一方で、Sans-I/O barrel 自体にマーカーを付ければ、閉包判定と static-only の coverage が **barrel 単体で** その問題を検出する。崩れたときに見る場所は 1 か所になる。そこで A では、barrel を追加する前に構成員（`crc` / `binary` / `binaryData`）を型付けする（3.4 の A の手順 2）。
+- leaf 化しても、`binary.ts` の `any[]` と各ファイル固有の `Object.assign` などは残る。C の作業量は方式によらない。
 
 ## 4. 実装内容
 
@@ -221,11 +273,12 @@ coverage は通るが**付与しない**もの（理由付き）:
 #### 静的検査（`sans-io:check`、Node 22.18 以上、追加依存なし）
 
 - 実装にはルート devDependency の `typescript`（`ts.createSourceFile`）を使い、AST で判定する。コメントと文字列は AST 上で自然に除外される。
-- 実測では 56 ファイルの閉包判定に約 0.2 秒かかった。
+- 実測では、候補 56 ファイル（`crc.ts` を外す前）の閉包判定に約 0.2 秒かかった。
 - 処理:
   1. **マーカーの列挙**: `packages/*/src/**/*.ts` のうち、1 行目が `// werift:sans-io` で始まるファイルを集める。1 行目以外にマーカーがあるファイルもエラーにする（付け間違いの検出）。
   2. **閉包判定**: 実行時 import と re-export（`import type`、`export type`、全 specifier が `type` 付きの named import は除外）が、すべてマーカー付きファイルへ解決されること。次はどれもエラーにする:
-     - Node builtin（`node:` の有無を問わない）、外部 npm パッケージ、barrel（`index.ts`、`imports/*.ts`）、マーカーのないファイル
+     - Node builtin（`node:` の有無を問わない）、外部 npm パッケージ、マーカーのないファイル。従来の barrel（`common/src/index.ts`、`imports/common.ts` など）はマーカーがないので、この規則で弾かれる
+     - **マーカー付きの barrel は許可する**（決定 4）。ただし、マーカー付きの barrel は re-export（`export … from`）だけで構成し、自前のコードを持たないこと。re-export 先もすべてマーカー付きであることを、閉包判定で確認する
      - 動的な `import()` と `require()`
   3. **禁止 API**: 次をグローバル参照として使っていたらエラーにする。
      - `setTimeout` `setInterval` `setImmediate` `clearTimeout` `clearInterval` `clearImmediate` `queueMicrotask`
@@ -236,8 +289,8 @@ coverage は通るが**付与しない**もの（理由付き）:
      - 判定は**グローバル参照だけ**を対象にする（ローカル宣言や import で束縛された名前、プロパティ名、メソッド名は除く）。正規表現で実装すると誤検出する。56 候補を grep した結果、一致したのは誤検出の 2 件だけだった。`gcc/probeController.ts:547` の `process(nowMs: number)` メソッドと、`gcc/constants.ts` の文字列リテラル中の単語である。
   4. 違反は `file:line: 理由` の形で全件出力し、exit 1 にする。
 - テスト（`check.test.mjs`、Arrange / Act / Assert、Act / Assert のコメントは日本語）で最低限次を確認する:
-  - 正常系: マーカー付き同士の import、`import type` による builtin や未マーカーファイルの参照
-  - 異常系: マーカーのないファイルの実行時 import、barrel 経由の import、`node:crypto` の実行時 import、`setTimeout` / `Date.now()` / `async` の追加、2 行目以降のマーカー
+  - 正常系: マーカー付き同士の import、マーカー付き barrel 経由の import、`import type` による builtin や未マーカーファイルの参照
+  - 異常系: マーカーのないファイルの実行時 import、マーカーのない barrel 経由の import、未マーカーファイルを re-export するマーカー付き barrel、自前のコードを持つマーカー付き barrel、`node:crypto` の実行時 import、`setTimeout` / `Date.now()` / `async` の追加、2 行目以降のマーカー
 
 #### ビルド検査（`sans-io:scriptc`、手動、Node 24 以上）
 
@@ -245,7 +298,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 - Node 24 未満で実行したら、理由を表示して exit 1 にする（黙ってスキップしない）。
 - 処理:
   1. 静的検査を先に実行し、失敗したら中断する。
-  2. **coverage**: マーカー付きファイルごとに `scriptc coverage --fail-on blockers --print diagnostics` を並列実行し、reached / unreached のどちらにも blocker がないことを確認する。exit 134（scriptc の crash）も失敗にする。
+  2. **coverage**: マーカー付きファイルごとに `scriptc coverage --tier static-only --fail-on blockers --print diagnostics` を並列実行し、reached / unreached のどちらにも blocker がないことを確認する。exit 134（scriptc の crash）も失敗にする。
   3. **`--lib` smoke**:
      - パッケージごとに `<pkg>.exports.json` と絶対パスの `entry` から profile を `os.tmpdir()` 配下へ生成する（`emission: "llvm"`、`abi.prefix` は `werift_<pkg>_`）。
      - `scriptc build --lib --profile <tmp>/profile.json -o <tmp>/<pkg>.lib.a` が成功し、`.lib.a` ができることを確認する。
@@ -258,7 +311,8 @@ coverage は通るが**付与しない**もの（理由付き）:
 - **ルート `AGENTS.md`**（リポジトリ全体の規約なのでルートに置く）:
   - Do に「Sans-I/O modules」の項目を追加する。内容:
     - 1 行目に `// werift:sans-io` があるファイルは、Sans-I/O（2 章の定義）で scriptc ライブラリビルド可能な状態を保つ。
-    - I/O、時刻、乱数、`Event`、ログ、`async`、`node:crypto` を含む Node builtin の実行時 import、barrel import を持ち込まない。必要なものは引数・戻り値・`import type` した interface で注入する。
+    - I/O、時刻、乱数、`Event`、ログ、`async`、`node:crypto` を含む Node builtin の実行時 import、マーカーのない barrel（`common/src/index.ts`、`imports/common.ts` など）の import を持ち込まない。必要なものは引数・戻り値・`import type` した interface で注入する。
+    - barrel は 2 種類ある。従来の barrel（全機能）と、マーカー付きの Sans-I/O barrel（re-export だけで、Sans-I/O のモジュールだけを束ねる）。マーカー付きファイルは Sans-I/O barrel か、マーカー付きの leaf を import する。Sans-I/O barrel に Sans-I/O でないモジュールを足さない。足すモジュールは、単体で `--tier static-only` の coverage を通るものに限る。
     - 実行時に import してよいのはマーカー付きファイルだけ。
     - 新しく条件を満たしたファイルにはマーカーを付ける。条件を満たしていないファイルを対応させる計画は、`docs/design/sans-io-followup-plan.md` を参照する（1 行の参照だけにする）。
   - Do 3（`Event` で通知する規約）に「Sans-I/O modules を除く」と追記する。
@@ -308,6 +362,7 @@ coverage は通るが**付与しない**もの（理由付き）:
    - 検証コマンド。少なくとも `npm run sans-io:check`、`npm run sans-io:scriptc`、変更したパッケージの `npm test`。protocol や公開 API に触れる後続では `npm run type` / `npm run test:small` と、必要に応じて `npm run e2e` / `npm run wpt`。
    - 完了条件（対象ファイルにマーカーが付き、上の検証が通る）
 4. **推奨する実施順と依存関係**。A → B / C / E → D。D は A〜C の後に要否を判断する。
+   - A は決定 4 の 2 barrel 方式で書く。手順は「random の分離 → 構成員の型付け → Sans-I/O barrel の追加 → specifier の書き換え → マーカーの付与」の順にする。rtp の Sans-I/O barrel（`imports/rtp.ts` の対になるもの）を追加する時期も書く。
 5. **見直し条件**。決定 2 の「scriptc が 1.0 になったとき、またはマーカー付きファイルが大きく増えたときに、Node 24 の CI job を検討する」と、決定 1 の「scriptc の `--lib` が `createCipheriv` を扱えるようになったら、後続 D の方式を再検討する」。
 
 書式は既存の `docs/design/*.md` に合わせる（日本語、見出しと表）。
@@ -317,7 +372,8 @@ coverage は通るが**付与しない**もの（理由付き）:
 - **scriptc は experimental（0.4.x）。** 診断コードと対応範囲はバージョンで変わる。バージョンを固定し、`AGENTS.md` には「固定バージョンで検証する」とだけ書く（細かい対応表は書かない）。
 - **coverage が通ることと Sans-I/O であることは別の条件。** scriptc は `crypto` / timer / `events` などの Node API も一部 lower できるので、coverage が通っても I/O を持つことがある（`dtxCallback.ts` の例）。closure 判定と禁止 API 検査は必ず併用する。
 - **ファイル単体の coverage は export の本体を取りこぼすことがある**（`dtls/helper.ts`）。**coverage はライブラリモード固有の SC4005 も検出しない**（`createCipheriv` の例）。facade エントリ経由の `--lib` smoke を省略しない。
-- **barrel の再 export が最大の障害。** マーカー付きファイルは `imports/common.ts` や `common/src/index.ts` を経由してはならない。このチケットでは import の書き換えをしない（決定 3）。
+- **従来の barrel の再 export が最大の障害。** マーカー付きファイルは `imports/common.ts` や `common/src/index.ts` を経由してはならない。このチケットでは import の書き換えも Sans-I/O barrel の追加もしない（決定 3）。ただし静的検査は、後続 A の Sans-I/O barrel をそのまま受け入れられる規則（マーカー付き barrel は許可）で作る（決定 4）。
+- **Sans-I/O barrel は全利用者を巻き込む。** barrel は使っていない構成員まで module graph に入れるので、構成員の 1 つが static-only で通らなくなると、その barrel を使う全員の `--lib` ビルドが落ちる（3.6）。barrel 自身にマーカーを付けて単体で検査し、構成員を足すときは static-only を通すことを前提にする。
 - **静的検査はビルド検査の代わりにならない。** I/O・時刻・乱数・`Event`・閉包の崩れは CI の静的検査で止まる。scriptc 固有の非対応構文（`Object.entries`、spread 引数、class 継承の一部など）は手動の `sans-io:scriptc` でしか検出できない。AGENTS.md の Validation で手動実行を義務づけて補う。
 - `test:small` を `run-s` の連結に変えるので、`npm run test:small` の失敗出力の先頭に静的検査の結果が出る。workspace のテストより先に実行し、短時間で失敗させる。
 - 既存のファイル先頭コメント（`/*!` ライセンス、RFC 番号、パケット図）は消さず、マーカーをその上に 1 行足すだけにする。
@@ -334,7 +390,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 - **許可範囲が不安定になる。** `createHmac` / `createHash` は今は `--lib` で通るが、API ごとの許可リストを experimental な scriptc のバージョンに合わせて保守することになる。しかも coverage は SC4005 を検出しないので、境界が黙って動く。
 - **規則を単純にできる。** 乱数（`randomBytes`）はもともと禁止で、同じ `crypto` module にある。「Node builtin の実行時 import は一律禁止、`import type` は可」という 1 つの規則にすれば、閉包判定だけで機械的に検出できる。
 - **Sans-I/O の一般的な設計と合う。** 暗号は host が提供する能力として、interface で注入する（rustls / quinn-proto の crypto provider と同じ考え方）。Wasm やネイティブに移すときも、host 側の実装（scriptc の `callbacks`）に差し替えられる。
-- **今の影響はない。** 56 候補に crypto を実行時 import するファイルはない。`dtls/cipher/suites/abstract.ts` の `import type { CipherGCMTypes } from "crypto"` は許可される。
+- **今の影響はない。** 55 候補に crypto を実行時 import するファイルはない。`dtls/cipher/suites/abstract.ts` の `import type { CipherGCMTypes } from "crypto"` は許可される。
 - crypto を使う層を Sans-I/O にする作業は、後続 D（暗号 provider の注入）で扱う。
 
 ### 決定 2: 静的検査は `test:small` に組み込む。scriptc の検査は手動にし、nightly にはしない
@@ -354,9 +410,29 @@ coverage は通るが**付与しない**もの（理由付き）:
 
 - **タイトルの範囲と合う。** このチケットは「ビルドでき、Sans-I/O といえる」ファイルに印を付け、性質の維持を宣言するもの。満たさないファイルを満たすように書き換えるのは、別の性質の変更になる。
 - **規模とリスクが違う。** A だけでも rtp / dtls / webrtc の約 90 ファイルの import を書き換える。B は内部 API の引数を変え、C は sctp の公開 class 階層に触れる。どれも e2e / WPT（`npm run ci`、`npm run e2e`）までの検証が必要になる。一方このチケットはコメント・ツール・ドキュメントの追加だけで、`npm run type` / `npm run test:small` で検証できる。混ぜるとレビューと bisect が難しくなる。
-- **第 1 段階は第 2 段階に依存しない。** 56 候補の実行時 import は閉じている（3.3 で AST により確認済み）。
+- **第 1 段階は第 2 段階に依存しない。** 55 候補の実行時 import は閉じている（3.2.2 / 3.3 で AST により確認済み）。
 - **順序として先に土台が要る。** このチケットで入る静的検査と `sans-io:scriptc` があれば、後続の各チケットは「書き換え → マーカー付与 → 検査が通る」の単位で少しずつ進められる。
 - 後続は、このチケットで後続プラン（4.5）にまとめるところまでを行う。PR の作成と後続チケットの起票は対象外とする（2026-11-11 のユーザー指示）。
+
+### 決定 4: 後続 A は 2 barrel 方式にする（従来の barrel + Sans-I/O barrel）。静的検査はこのチケットからマーカー付き barrel を許可する
+
+2026-11-13 にユーザーから提案があり、3.6 で実測して採用した。
+
+- **運用の差分が小さい。**
+  - 今の「パッケージは `imports/common.ts`（または `common/src`）経由で common を import する」という慣習を変えずに済む。書き換えは specifier だけで、`imports/common` が `imports/commonSansIo` に、`common/src` が `common/src/sansio` になる。named import の中身は変えず、common の内部ファイル構成（どの関数がどの leaf にあるか）を利用者が知る必要もない。
+  - leaf 化すると、dtls の 19 文（`binaryData`）は namespace import に変わり、パッケージから common の内部ファイルを直接参照する形が広がる。
+  - 行数で見ると、36 文の書き換えはどちらの方式でもほぼ同じ（3.6）。差が出るのは import の形と、今後の運用である。
+- **公開 API が変わらない。** `common/src/index.ts` は `export * from "./sansio"` で Sans-I/O barrel を取り込むので、re-export の一覧を二重に持たない。実行時 export 44 個が変更前後で一致した。
+- **Sans-I/O の範囲を 1 か所で管理できる。** どの common の機能を Sans-I/O として使えるかは `common/src/sansio.ts` を見れば分かる。barrel 自身にマーカーを付けるので、閉包判定と static-only の coverage が barrel 単体で崩れを検出する。
+- **欠点と対策:** barrel は使っていない構成員まで module graph に入れるので、構成員の 1 つが lib ビルドできないと全利用者が落ちる（3.6 の static-only で 43 ファイルすべてが `crc` / `binary` / `binaryData` で落ちた）。そこで次のようにする。
+  - A では、barrel を追加する前に構成員を static-only で通るように型付けする。
+  - AGENTS.md に「Sans-I/O barrel に足すモジュールは単体で static-only を通す」と明記する。
+  - leaf import を禁止はしない。閉包判定はマーカー付きであれば leaf / barrel を区別しない。barrel を入れたくない特殊な場合は leaf を使える。
+- **このチケットでの扱い:**
+  - Sans-I/O barrel の追加と import の書き換えは、引き続き後続 A で行う（決定 3）。
+  - 静的検査の規則は、最初から「マーカー付き barrel は許可、ただし re-export のみで、re-export 先もマーカー付き」にしておく（4.2）。こうすると、A で検査ツールを直す必要がない。
+  - ルート `AGENTS.md` の Sans-I/O 規約にも、2 種類の barrel の使い分けを書いておく（4.3）。
+- **他パッケージへの適用:** `imports/rtp.ts`（dtls / webrtc から rtp を使う barrel）にも同じ方式を使える。ただし、rtp の codec / RTCP などがマーカー付きになってからにする。`rtp/src/index.ts` は公開 entry で、`import "buffer"` の副作用を持つ（`packages/rtp/AGENTS.md` で削除禁止）。そのため rtp の Sans-I/O barrel は、公開 entry とは別の内部ファイル（例: `rtp/src/sansio.ts`）にし、package の `exports` には出さない。
 
 ## 7. 完了条件
 
@@ -364,12 +440,12 @@ coverage は通るが**付与しない**もの（理由付き）:
 
 ### 実装
 
-- [ ] 4.1 の書式のマーカーが、3.3 の 56 候補（検査で最終確認したもの）の 1 行目にあり、既存のヘッダコメントを壊していない。検査で除外したファイルがあれば、理由を後続プランの「第 1 段階の実施結果」に書いている。
+- [ ] 4.1 の書式のマーカーが、3.3 の 55 候補（検査で最終確認したもの）の 1 行目にあり、既存のヘッダコメントを壊していない。検査で除外したファイルがあれば、理由を後続プランの「第 1 段階の実施結果」に書いている。
 - [ ] `npm run sans-io:check` が通る（Node 22.18 以上）。対象は全マーカー付きファイルの閉包判定と禁止 API 検査。
-- [ ] `npm run test:sans-io` が通る。4.2 の正常系・異常系（未マーカーファイルの実行時 import、barrel、`node:crypto`、`setTimeout` / `Date.now()` / `async`、2 行目のマーカー）がテストされ、テストは Arrange / Act / Assert で書かれ、共通の Arrange は `testUtil.mjs` にまとまっている。
+- [ ] `npm run test:sans-io` が通る。4.2 の正常系・異常系（未マーカーファイルの実行時 import、マーカーのない barrel、マーカー付き barrel の許可と制約、`node:crypto`、`setTimeout` / `Date.now()` / `async`、2 行目のマーカー）がテストされ、テストは Arrange / Act / Assert で書かれ、共通の Arrange は `testUtil.mjs` にまとまっている。
 - [ ] `test:small` が `sans-io:check` → `test:sans-io` → workspace テストの順で実行され、`npm run test:small` が通る。
 - [ ] `npm run sans-io:scriptc` を Node 24 以上で実行すると、`scriptc@0.4.11` で次がすべて成功する。結果の要約は後続プランの「第 1 段階の実施結果」に書く。
-  - 全マーカー付きファイルの coverage（reached / unreached とも blocker 0、crash なし）
+  - 全マーカー付きファイルの `--tier static-only` coverage（reached / unreached とも blocker 0、crash なし）
   - 各パッケージの facade の網羅確認
   - `scriptc build --lib` smoke（`.lib.a` の生成）
 - [ ] Node 24 未満で `sans-io:scriptc` を実行すると、理由を表示して exit 1 になる。
