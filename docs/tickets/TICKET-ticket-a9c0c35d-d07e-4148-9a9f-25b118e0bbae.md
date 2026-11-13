@@ -6,7 +6,7 @@
 - 決定事項（2026-11-11 確定。根拠は 6 章）:
   - `node:crypto` は実行時 import を禁止する（`import type` は可）。
   - scriptc を使わない静的検査は `npm run test:small` に組み込む（`ci` からも実行される）。scriptc を使う検査は手動で行い、AGENTS.md で実行を義務づける。nightly ジョブは作らない。
-  - 第 2 段階（barrel の leaf 化、`random16` / `random32` の分離、log 依存の除去など）はこのチケットに含めず、後続チケットにする。
+  - 第 2 段階（Sans-I/O barrel の追加、log 依存の除去など）はこのチケットに含めず、後続チケットにする。（2026-11-13、決定 5）当初含めていた `random16` / `random32` の分離は不要になった。
   - （2026-11-13 追加）後続 A は leaf 化ではなく **2 barrel 方式**にする。従来の barrel（`common/src/index.ts`、`imports/common.ts`）は残し、Sans-I/O 専用の barrel（`common/src/sansio.ts`、`imports/commonSansIo.ts`）を足す。このチケットの静的検査は、マーカー付きの barrel を許可する規則にしておく（決定 4）。
   - （2026-11-13 修正）scriptc の coverage は `--tier static-only` で判定する。既定の `auto` では `--lib` ビルドで落ちる dynamic tier の構文を見逃すため。これに伴い、第 1 段階の候補から `common/src/crc.ts` を外して **55 ファイル**にした（3.2.2）。
   - （2026-11-13 追加要件。ユーザー指示）`werift:sans-io` の条件を「**固定版 scriptc（`SCRIPTC_VERSION`、0.4.11）の `--lib` でビルドできること**」として明確化し直す。時刻・乱数は、scriptc の `--lib` でビルドできることを確認できればマーカーを付ける（静的検査では禁止しない）。詳細は 2 章、4.2、決定 5、7 章の「追加要件」。
@@ -43,7 +43,7 @@
 | 副作用のあるログ | `common/src/log.ts`（`debug()` は `process.env` / `stderr` / `Date.now` を使う） |
 | 暗号 / ハッシュ API（`node:crypto` / `crypto` の**実行時** import。hash / HMAC も含めてすべて。2026-11-13 から乱数 export の named import だけは除く） | `createCipheriv` `createDecipheriv` `createHmac` `createHash` `timingSafeEqual` など。`import type { CipherGCMTypes } from "crypto"` のような型だけの import は許可する（6 章の決定 1） |
 
-- 時刻・乱数・送信・タイマーが必要なら、引数や戻り値（例: `now: number` を受け取り、送るパケットの配列を返す）で呼び出し側から注入する。
+- 送信・タイマーが必要なら、引数や戻り値（例: `now: number` を受け取り、送るパケットの配列を返す）で呼び出し側から注入する。時刻・乱数は、`--lib` で落ちる API（`performance.timeOrigin` など）を使う場合だけ注入する（決定 5）。
 - 暗号が必要なら、マーカー付きファイルでは interface（例: `encrypt(key, iv, data): Uint8Array`）を `import type` で受け取るだけにする。`node:crypto` を使う実装はマーカーのないファイルに置き、呼び出し側から渡す。
 - `Buffer` は**許可**する。scriptc は `Buffer` / `DataView` / 数値の typed array / `bigint` / `Map` / `Set` / class / closure / union を lower でき、既存コードの大半は `Buffer` を前提にしているため。
 
@@ -114,7 +114,7 @@ blocker の発生源（その blocker を含むファイル数）:
 - 一時 worktree で import を leaf ファイルへ書き換えて確認した:
   - `rtp/src/rtp/rtp.ts`: `common/src` を `common/src/binary` に変えると exit 0 になる（99% static）。
   - `sctp/src/chunk.ts`: crc を `common/src/crc` から直接 import しても、class 継承に関する固有の blocker（SC1090 ×15）が残る。
-- `common/src/binary.ts` は scriptc 上は 100% static だが、`random16()` / `random32()` のために `crypto.randomBytes` を import している。そのため Sans-I/O ではない。
+- `common/src/binary.ts` は scriptc 上は 100% static だが、`random16()` / `random32()` のために `crypto.randomBytes` を import している。そのため（当時の定義では）Sans-I/O ではない。2026-11-13 の決定 5 で `randomBytes` は許可され、`random16` / `random32` 自体は `--lib` でビルドできた。現在の blocker は同じファイルの `any[]`（SC2009）だけ（後続 A の手順 2）。
 
 ### 3.2.1 `node:crypto` の実測（決定 1 の根拠）
 
@@ -178,8 +178,8 @@ coverage は通るが**付与しない**もの（理由付き）:
 
 | 後続 | 内容 | 主な対象 | 公開 API への影響 |
 | --- | --- | --- | --- |
-| A. Sans-I/O barrel の追加と `random` の分離（2 barrel 方式、決定 4） | 1. `common/src/binary.ts` の `random16` / `random32` を `common/src/random.ts` へ移す。<br>2. barrel の構成員になる common のファイルの dynamic tier の構文を型付けし、`--tier static-only` で通るようにする（`crc.ts:12` の `new Array(256)`、`binary.ts:107,112` の `any[]`、`binaryData.ts:60,208` の型のない `obj`）。<br>3. マーカー付きの `common/src/sansio.ts` を追加する（`binary` / `binaryData` / `crc` / `number` / `queue` / `type` を re-export）。`common/src/index.ts` は `export * from "./sansio"` と、Sans-I/O でないモジュール（`event` / `log` / `network` / `promise` / `random` / `transport`）の re-export だけにする。<br>4. マーカー付きの `packages/<pkg>/src/imports/commonSansIo.ts` を追加する（dtls は今の `imports/common.ts` と同じく `asn1` も re-export する）。<br>5. Sans-I/O の symbol だけを import している文の specifier を、`common/src` → `common/src/sansio`、`imports/common` → `imports/commonSansIo` に書き換える（named import の中身は変えない）。 | 3.6 の実測では、77 ファイルのうち 36 ファイル・36 文が対象になる。`debug` / `random16` / `random32` を import する 9 ファイル（`rtp/{util,codec/vp8,codec/base,codec/av1,rtcp/rtcp,rtcp/rtpfb/twcc,rtp/red/packet}.ts`、`dtls/{record/receive,context/dtls}.ts`）は B の対象になる | なし。`common/src/index.ts` の実行時 export 44 個が変更前後で一致することを確認済み（3.6） |
-| B. log・時刻・乱数の注入 | `log.ts` への依存をやめる（ログ関数を注入するか、戻り値で状態を返す）。`Date` / `randomBytes` を引数で受け取る。 | `dtls/record/receive.ts`、`dtls/context/dtls.ts`、`dtls/handshake/random.ts`、`webrtc/sdp.ts`（session id）、`rtp/extra/processor/jitterBuffer.ts` | 内部 API の引数が増える可能性がある。公開 API はデフォルト値で互換を保つ |
+| A. Sans-I/O barrel の追加（2 barrel 方式、決定 4） | 1. （決定 5 で不要になった）`random16` / `random32` の `common/src/random.ts` への分離。`randomBytes` は `--lib` でビルドできるので、`binary.ts` に残したまま barrel の構成員にする。<br>2. barrel の構成員になる common のファイルの dynamic tier の構文を型付けし、`--tier static-only` で通るようにする（`crc.ts:12` の `new Array(256)`、`binary.ts:107,112` の `any[]`、`binaryData.ts:60,208` の型のない `obj`）。<br>3. マーカー付きの `common/src/sansio.ts` を追加する（`binary` / `binaryData` / `crc` / `number` / `queue` / `type` を re-export）。`common/src/index.ts` は `export * from "./sansio"` と、Sans-I/O でないモジュール（`event` / `log` / `network` / `promise` / `transport`）の re-export だけにする。<br>4. マーカー付きの `packages/<pkg>/src/imports/commonSansIo.ts` を追加する（dtls は今の `imports/common.ts` と同じく `asn1` も re-export する）。<br>5. Sans-I/O の symbol だけを import している文の specifier を、`common/src` → `common/src/sansio`、`imports/common` → `imports/commonSansIo` に書き換える（named import の中身は変えない）。 | 3.6 の実測では、77 ファイルのうち 36 ファイル・36 文が対象になる。`debug` を import するファイルは B の対象になる。`random16` / `random32` だけを import するファイルは、決定 5 で A の対象に入る（A の実施時に一覧を取り直す） | なし。`common/src/index.ts` の実行時 export 44 個が変更前後で一致することを確認済み（3.6） |
+| B. log の注入（時刻・乱数は `--lib` で落ちる場合だけ。決定 5） | `log.ts` への依存をやめる（ログ関数を注入するか、戻り値で状態を返す）。時刻・乱数は、`--lib` で落ちる API（`performance.timeOrigin` など）を使う場合だけ引数で受け取る。 | `dtls/record/receive.ts`、`dtls/context/dtls.ts`、`dtls/handshake/random.ts`、`webrtc/sdp.ts`（session id）、`rtp/extra/processor/jitterBuffer.ts` | 内部 API の引数が増える可能性がある。公開 API はデフォルト値で互換を保つ |
 | C. scriptc 固有の blocker の解消 | class 継承（フィールドの再宣言、program 外 class の継承、static member の class 値経由読み出し）を書き換える。`Object.entries` / `Object.assign`、object spread、`any[]` を置き換える。 | `sctp/chunk.ts`、`rtp/rtcp/psfb/index.ts`、`dtls/handshake/extensions/useSrtp.ts`、`dtls/helper.ts`、`webrtc/media/parameters.ts`。A の後に static-only で残るもの（3.6 では `rtp/rtcp/{header,rr}.ts` の `Object.assign`、`rtp/rtp/rtp.ts` の `Object.assign` / `any[]` / `RtpHeader` の spread など） | `sctp/chunk.ts` の class 階層は sctp パッケージの export に含まれるため要確認 |
 | D. 暗号 provider の注入 | AES-CTR / GCM / HMAC を interface 越しに受け取る形にする（決定 1 による）。scriptc の `--lib` が `createCipheriv` を扱えない（SC4005）ので、ネイティブ化する場合は host 側の callback で提供する。 | `rtp/srtp/{cipher,context}/**`、`ice-server/stun/message.ts`、`ice/stun/message.ts`、`dtls/cipher/**` | 内部構造の変更が大きい。A〜C の後に要否を判断する |
 | E. `node:net` の除去 | `isIPv4` / `isIPv6` を純粋な実装に置き換える。 | `ice-server/stun/{attributes,ip}.ts` | なし |
@@ -211,7 +211,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 
 - 51 ファイルが barrel から実行時 import している。残りは、それらを経由して推移的に巻き込まれている。
 - import しているシンボルは、ほぼすべて Sans-I/O にできる common の機能だった。多い順に `binaryData` 19、`bufferWriter` 10、`bufferReader` 8、`getBit` 7、`BitWriter` 4。ほかに `uint16Add` / `uint32Add` / `paddingByte` / `BitStream` / `BitWriter2` / `bufferWriterLE` / `uint16Gt` などがあった。
-- 例外は `debug`（6 文）と `random16` / `random32`（4 文）。これらは barrel を分けても解決しない（後続 B）。
+- 例外は `debug`（6 文）と `random16` / `random32`（4 文）。これらは barrel を分けても解決しない（後続 B）。（2026-11-13、決定 5）`random16` / `random32` は `--lib` でビルドできるため例外ではなくなり、Sans-I/O barrel から import できる。残る例外は `debug` だけ。
 
 **書き換えの規模**:
 

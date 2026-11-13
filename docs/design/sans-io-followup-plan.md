@@ -57,8 +57,8 @@ node tools/sans-io/check.mjs --list
 | ice-server | 1 |
 | rtp | 17 |
 | sctp | 2 |
-| webrtc | 14 |
-| 合計 | 47 |
+| webrtc | 15 |
+| 合計 | 48 |
 
 ### 候補から除外したファイルと理由
 
@@ -84,7 +84,7 @@ node tools/sans-io/check.mjs --list
 | `npm run sans-io:check` | 48 ファイル、違反 0（約 0.12 秒。2026-11-13 の条件の明確化後に再確認） |
 | `npm run test:sans-io` | 18 テストすべて成功（2026-11-13 の条件の明確化後、Node v24.22.2）。時刻・乱数（`Date` / `Math.random` / `performance` / Web `crypto` / `crypto` の乱数 export）は違反にしないこと（正常系）、乱数以外の `crypto` export・namespace import・re-export、timer、`console`、動的コード、角括弧での `.constructor` / `__proto__`、アンビエント宣言による上書きを違反にすること（異常系）を確認する |
 | `npm run sans-io:scriptc` | static-only coverage: 48 ファイル + facade 7 個で error の group 0、crash 0。facade の網羅: 7 パッケージとも、実行時 export を持つマーカー付きファイルをすべて import し、未マーカーのファイルを実行時 import していない。`--lib` smoke: `common.lib.a` `dtls.lib.a` `ice.lib.a` `ice-server.lib.a` `rtp.lib.a` `sctp.lib.a` `webrtc.lib.a` を生成（2026-11-13 の再実行で約 6 秒。scriptc はダウンロード済み） |
-| Node 22 での `sans-io:scriptc` | 理由（Node 24+ が必要）を表示して exit 1 |
+| Node 22 での `sans-io:scriptc` | 理由（Node 24+ が必要）を表示して exit 1（2026-11-13 に `npx node@22`（v22.23.5）で再確認。同じ Node で `sans-io:check` は 48 ファイル違反 0） |
 | `npm run type` / `npm run test:small` | `type` は成功。`test:small` は 2026-11-13 の再実行で、sctp の `tests/burst.test.ts` の処理時間比テスト（上限 8 に対し 8.08）だけが失敗し、ほかの workspace はすべて成功。このテストは develop の一時 worktree でも失敗することをレビューで確認済みで、今回の変更（sctp には触れていない）による退行ではない |
 | `npm run format` 後のマーカー | 48 ファイルとも 1 行目に残る |
 | `npm run doc`（webrtc の typedoc を一時ディレクトリへ生成して `doc/` と比較） | マーカー由来の差分なし |
@@ -93,7 +93,7 @@ node tools/sans-io/check.mjs --list
 
 ユーザー指示により、マーカーの条件を固定版 scriptc の `--lib` ビルドに一本化した。時刻・乱数は静的検査で禁止せず、`--lib` ビルドで判定する。
 
-- **scriptc 0.4.11 の実測**（`/tmp` の probe、facade と同じ tsconfig 設定）: `Date.now()`、`new Date().getTime()`、`Math.random()`、`performance.now()`、`import { randomBytes } from "crypto"` は、`coverage --tier static-only` で error 0、`build --lib` で `.lib.a` を生成できた。`performance.timeOrigin` は SC2020（lowering なし）で落ちた。
+- **scriptc 0.4.11 の実測**（`/tmp` の probe。tsconfig は `strict` と `strictNullChecks` を有効にした）: `Date.now()`、`new Date().getTime()`、`Math.random()`、`performance.now()`、`import { randomBytes } from "crypto"` は、`coverage --tier static-only` で error 0、`build --lib` で `.lib.a` を生成できた。`performance.timeOrigin` は SC2020（lowering なし）で落ちた。
 - **再判定の方法**: 新しい静的検査の規則で、未マーカーのファイルを全件、マーカー付きと仮定して閉包を不動点まで絞り込んだ。旧規則と比べて新たに通るファイルを、static-only coverage と、時刻・乱数の経路を呼ぶ `--lib` probe で確認した。
 - **新たに静的検査を通るようになった 4 件**。どれも時刻・乱数以外の blocker で `--lib` の条件を満たさないため、マーカーは付けていない。
 
@@ -134,11 +134,11 @@ node tools/sans-io/check.mjs --list
 ### B. log の注入（時刻・乱数は `--lib` で落ちる場合だけ）
 
 - **目的**: `log.ts`（`debug()`）への依存を、引数や戻り値での注入に替える。時刻・乱数は 2026-11-13 の条件の明確化で `--lib` ビルドの判定に任せたため、`--lib` で落ちる API（`performance.timeOrigin` など）を使う場合だけ注入する。
-- **対象ファイル**: `dtls/src/record/receive.ts`、`dtls/src/context/dtls.ts`、`dtls/src/handshake/random.ts`、`webrtc/src/sdp.ts`（session id）、`rtp/src/extra/processor/jitterBuffer.ts`、`debug` / `random*` を import する rtp の codec / RTCP（A の対象外にしたもの）。
+- **対象ファイル**: `debug` を import するファイル（`dtls/src/record/receive.ts`、`dtls/src/context/dtls.ts`、rtp の codec / RTCP など、A の対象外にしたもの）と、`--lib` で落ちる時刻 API を使う `webrtc/src/media/stats.ts`（`performance.timeOrigin`）。`dtls/src/handshake/random.ts`、`webrtc/src/sdp.ts`（session id）、`rtp/src/extra/processor/jitterBuffer.ts` など、時刻・乱数だけが理由だったファイルは、決定の変更で注入が不要になった。A の後に `--lib` で判定し、通らないものだけ B か C に回す。
 - **作業手順**:
   1. ログは、関数を注入するか、状態や警告を戻り値で返す形にする。
   2. `--lib` で落ちる時刻・乱数 API だけ、時刻は `nowMs: number`、乱数は生成済みの値か生成関数を引数で受け取る。
-  3. 呼び出し側（マーカーのないファイル）で、従来の `debug` / `Date.now()` / `randomBytes` を渡す。
+  3. 呼び出し側（マーカーのないファイル）で、従来の `debug` と、注入に替えた時刻・乱数の API を渡す。
 - **前提となる後続**: A。
 - **公開 API への影響**: 内部 API の引数が増える可能性がある。公開 API はデフォルト値で互換を保つ。
 - **検証コマンド**: `npm run sans-io:check`、`npm run sans-io:scriptc`、変更したパッケージの `npm test`、`npm run type`、`npm run test:small`。DTLS / SDP に触れる場合は `npm run e2e` と `npm run wpt`。
