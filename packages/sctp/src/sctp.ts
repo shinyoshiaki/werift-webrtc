@@ -201,6 +201,20 @@ export class SCTP {
   private advancedPeerAckTsn = tsnMinusOne(this.localTsn); // acknowledgement
   private partialBytesAcked = 0;
   private sentQueue = new FifoQueue<DataChunk>();
+  /**
+   * False only when no chunk in sentQueue is gap-acked or reneged, so a SACK
+   * can skip the reneging scan. Set wherever a chunk becomes acked / reneged;
+   * cleared only by a full scan that found none. Without it every SACK walks
+   * the whole sentQueue (up to rwnd / MTU chunks), making a burst transfer
+   * O(SACKs x in-flight).
+   */
+  private sentQueueMayHaveGapState = true;
+  /**
+   * False only when no chunk in sentQueue is marked for retransmission, so
+   * transmitOnce can skip the retransmission scan. Set wherever a chunk is
+   * marked; cleared when a scan starts and set again if it stops early.
+   */
+  private sentQueueMayHaveRetransmit = true;
   private transmitting = false;
   private transmitRequested = false;
 
@@ -953,6 +967,7 @@ export class SCTP {
           doneBytes += sChunk.bookSize;
           sChunk.acked = true;
           sChunk.reneged = false;
+          this.sentQueueMayHaveGapState = true;
           // A pending retransmission is moot once the peer holds the chunk.
           sChunk.retransmit = false;
           this.flightSizeDecrease(sChunk);
@@ -967,9 +982,20 @@ export class SCTP {
     // miss indication towards Fast Retransmit. Chunks up to HTNA are struck by
     // the loop below, so only the ones beyond it are struck here.
     let reneged = false;
-    for (const sChunk of this.sentQueue) {
+    // Only gap-acked / reneged chunks are affected, so skip the walk when the
+    // queue has none (the common, loss-free case). This loop is synchronous,
+    // so recomputing the flag here cannot miss a concurrent update.
+    const scanForReneging = this.sentQueueMayHaveGapState;
+    if (scanForReneging) this.sentQueueMayHaveGapState = false;
+    for (const sChunk of scanForReneging ? this.sentQueue : []) {
       // Abandoned chunks are never retransmitted nor counted in flight again.
-      if (seen.has(sChunk.tsn) || sChunk.abandoned) continue;
+      if (sChunk.abandoned) continue;
+      if (seen.has(sChunk.tsn)) {
+        if (sChunk.acked || sChunk.reneged) {
+          this.sentQueueMayHaveGapState = true;
+        }
+        continue;
+      }
       if (sChunk.acked) {
         sChunk.acked = false;
         sChunk.reneged = true;
@@ -977,6 +1003,7 @@ export class SCTP {
         this.flightSizeIncrease(sChunk);
       }
       if (!sChunk.reneged) continue;
+      this.sentQueueMayHaveGapState = true;
       reneged = true;
       if (
         !sChunk.retransmit &&
@@ -1298,7 +1325,12 @@ export class SCTP {
     // Set when expired data is abandoned here, so the FORWARD-TSN goes out.
     let abandoned = false;
     let retransmitEarliest = true;
-    for (const dataChunk of this.sentQueue) {
+    // Skip the walk when nothing is marked for retransmission (the common,
+    // loss-free case). The flag is cleared before scanning: a chunk marked
+    // during an await below sets it again, and an early break restores it.
+    const scanForRetransmit = this.sentQueueMayHaveRetransmit;
+    this.sentQueueMayHaveRetransmit = false;
+    for (const dataChunk of scanForRetransmit ? this.sentQueue : []) {
       if (dataChunk.retransmit && (dataChunk.acked || dataChunk.abandoned)) {
         // Acked or abandoned after being marked; nothing to resend.
         dataChunk.retransmit = false;
@@ -1312,6 +1344,7 @@ export class SCTP {
         if (this.fastRecoveryTransmit) {
           this.fastRecoveryTransmit = false;
         } else if (this.flightSize >= cwnd) {
+          this.sentQueueMayHaveRetransmit = true;
           break;
         }
         this.flightSizeIncrease(dataChunk);
@@ -1534,6 +1567,7 @@ export class SCTP {
       if (chunk.acked || chunk.abandoned) return;
       if (!this.maybeAbandon(chunk)) {
         chunk.retransmit = true;
+        this.sentQueueMayHaveRetransmit = true;
       }
       this.flightSizeDecrease(chunk);
     });
@@ -1772,6 +1806,7 @@ export class SCTP {
     chunk.misses = 0;
     if (!this.maybeAbandon(chunk)) {
       chunk.retransmit = true;
+      this.sentQueueMayHaveRetransmit = true;
     }
     chunk.acked = false;
     this.flightSizeDecrease(chunk);

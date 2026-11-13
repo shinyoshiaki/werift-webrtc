@@ -85,7 +85,7 @@ node tools/sans-io/check.mjs --list
 | `npm run test:sans-io` | 18 テストすべて成功（2026-11-13 の条件の明確化後、Node v24.22.2）。時刻・乱数（`Date` / `Math.random` / `performance` / Web `crypto` / `crypto` の乱数 export）は違反にしないこと（正常系）、乱数以外の `crypto` export・namespace import・re-export、timer、`console`、動的コード、角括弧での `.constructor` / `__proto__`、アンビエント宣言による上書きを違反にすること（異常系）を確認する |
 | `npm run sans-io:scriptc` | static-only coverage: 48 ファイル + facade 7 個で error の group 0、crash 0。facade の網羅: 7 パッケージとも、実行時 export を持つマーカー付きファイルをすべて import し、未マーカーのファイルを実行時 import していない。`--lib` smoke: `common.lib.a` `dtls.lib.a` `ice.lib.a` `ice-server.lib.a` `rtp.lib.a` `sctp.lib.a` `webrtc.lib.a` を生成（2026-11-13 の再実行で約 6 秒。scriptc はダウンロード済み） |
 | Node 22 での `sans-io:scriptc` | 理由（Node 24+ が必要）を表示して exit 1（2026-11-13 に `npx node@22`（v22.23.5）で再確認。同じ Node で `sans-io:check` は 48 ファイル違反 0） |
-| `npm run type` / `npm run test:small` | `type` は成功。`test:small` は 2026-11-13 の再実行で、sctp の `tests/burst.test.ts` の処理時間比テスト（上限 8 に対し 8.08）だけが失敗し、ほかの workspace はすべて成功。このテストは develop の一時 worktree でも失敗することをレビューで確認済みで、今回の変更（sctp には触れていない）による退行ではない |
+| `npm run type` / `npm run test:small` | 成功（2026-11-13、3 回連続で exit 0）。以前は sctp の `tests/burst.test.ts` の処理時間比テスト（2000 / 8000 メッセージの CPU 時間比、上限 8）が develop でも 8.08〜8.82 で失敗していた。原因は `sctp.ts` が SACK ごとに `sentQueue` 全体を 2 回走査していたこと（reneging 検出と `transmitOnce` の再送走査）。損失のない転送では cwnd が rwnd 上限まで伸び、`sentQueue` が最大約 1048 チャンクになるため、費用が「SACK 数 × in-flight 数」で増えていた。gap-ack / reneged と再送対象のチャンクがあり得るときだけ走査するフラグを入れ、比の中央値は単独実行で 6.8〜7.6 から 4.7〜5.1 になった |
 | `npm run format` 後のマーカー | 48 ファイルとも 1 行目に残る |
 | `npm run doc`（webrtc の typedoc を一時ディレクトリへ生成して `doc/` と比較） | マーカー由来の差分なし |
 
