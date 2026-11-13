@@ -340,9 +340,18 @@ export function findForbiddenApis(sf, checker) {
       ) {
         report(node, "`new Date()` without arguments (clock)");
       }
-    } else if (ts.isPropertyAccessExpression(node)) {
-      if (ts.isIdentifier(node.expression)) {
-        const key = `${node.expression.text}.${node.name.text}`;
+    } else if (
+      ts.isPropertyAccessExpression(node) ||
+      ts.isElementAccessExpression(node)
+    ) {
+      // `Date.now` と `Date["now"]` / Date[`now`] を同じ扱いにする
+      const member = ts.isPropertyAccessExpression(node)
+        ? node.name.text
+        : ts.isStringLiteralLike(node.argumentExpression)
+          ? node.argumentExpression.text
+          : undefined;
+      if (ts.isIdentifier(node.expression) && member !== undefined) {
+        const key = `${node.expression.text}.${member}`;
         const reason = FORBIDDEN_MEMBERS.get(key);
         if (reason && isGlobalOnly(checker, sf, node.expression)) {
           report(node, `\`${key}\` (${reason})`);
@@ -432,7 +441,7 @@ export function checkSansIo({ rootDir = repositoryRoot } = {}) {
       }
     }
 
-    if (isBarrelPath(file) && hasRuntimeReexport(sf)) {
+    if (isBarrelPath(file)) {
       for (const stmt of sf.statements) {
         if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier) continue;
         if (isTypeOnlyStatement(stmt)) continue;

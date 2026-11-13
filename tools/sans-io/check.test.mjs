@@ -158,6 +158,44 @@ test("rejects a marked barrel that has its own code", () => {
   ]);
 });
 
+test("rejects a marked barrel path that has code but no re-export", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/common/src/index.ts": marked("export const value = 42;\n"),
+  });
+
+  // Act: re-export を一つも持たないマーカー付き index.ts を検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: barrel パスでは自前のコードが報告される
+  assert.deepEqual(describeViolations(result.violations), [
+    "packages/common/src/index.ts:3: Sans-I/O barrel must only contain re-exports (`export … from`)",
+  ]);
+});
+
+test("rejects bracket-notation access to forbidden members", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/pure.ts": marked(
+      [
+        'export const now = () => Date["now"]();',
+        "export const coin = () => Math[`random`]();",
+        'export const ok = (Date: { now: number }) => Date["now"];',
+        "",
+      ].join("\n"),
+    ),
+  });
+
+  // Act: 角括弧で時刻・乱数 API を参照するファイルを検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: ローカル束縛を除き、角括弧表記も報告される
+  assert.deepEqual(describeViolations(result.violations), [
+    "packages/a/src/pure.ts:3: `Date.now` (clock)",
+    "packages/a/src/pure.ts:4: `Math.random` (randomness)",
+  ]);
+});
+
 test("rejects runtime imports of node:crypto, other builtins and packages", () => {
   // Arrange
   const rootDir = arrangeRepository({
