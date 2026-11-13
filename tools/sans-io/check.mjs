@@ -171,33 +171,6 @@ export function runtimeModuleReferences(sf) {
   return refs;
 }
 
-/** Statements that are allowed inside a marked barrel besides re-exports. */
-function isTypeOnlyStatement(stmt) {
-  if (ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt)) {
-    return true;
-  }
-  if (ts.isImportDeclaration(stmt)) {
-    const clause = stmt.importClause;
-    if (!clause) return false;
-    if (clause.isTypeOnly) return true;
-    const named = clause.namedBindings;
-    return (
-      !clause.name &&
-      !!named &&
-      ts.isNamedImports(named) &&
-      allTypeOnly(named.elements)
-    );
-  }
-  if (ts.isExportDeclaration(stmt)) {
-    if (stmt.isTypeOnly) return true;
-    const clause = stmt.exportClause;
-    return (
-      !!clause && ts.isNamedExports(clause) && allTypeOnly(clause.elements)
-    );
-  }
-  return false;
-}
-
 /** True if the file has at least one runtime re-export (`export … from`). */
 function hasRuntimeReexport(sf) {
   return runtimeModuleReferences(sf).some((r) => r.reexport);
@@ -444,7 +417,6 @@ export function checkSansIo({ rootDir = repositoryRoot } = {}) {
     if (isBarrelPath(file)) {
       for (const stmt of sf.statements) {
         if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier) continue;
-        if (isTypeOnlyStatement(stmt)) continue;
         add(
           file,
           lineOf(sf, stmt),

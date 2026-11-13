@@ -173,6 +173,25 @@ test("rejects a marked barrel path that has code but no re-export", () => {
   ]);
 });
 
+test("rejects a marked barrel that declares its own types", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/common/src/math.ts": marked(PURE),
+    "packages/common/src/sansio.ts": marked(
+      'export * from "./math";\nexport interface Own { a: number }\nexport type Alias = string;\n',
+    ),
+  });
+
+  // Act: 独自の interface / type alias を持つマーカー付き barrel を検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: re-export 以外の宣言はすべて報告される
+  assert.deepEqual(describeViolations(result.violations), [
+    "packages/common/src/sansio.ts:4: Sans-I/O barrel must only contain re-exports (`export … from`)",
+    "packages/common/src/sansio.ts:5: Sans-I/O barrel must only contain re-exports (`export … from`)",
+  ]);
+});
+
 test("rejects bracket-notation access to forbidden members", () => {
   // Arrange
   const rootDir = arrangeRepository({
