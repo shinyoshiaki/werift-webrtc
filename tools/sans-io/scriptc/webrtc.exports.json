@@ -46,5 +46,11 @@
     "symbol": "werift_webrtc_max_probe_bps",
     "params": ["f64"],
     "returns": "f64"
+  },
+  {
+    "export": "senderReportRttSec",
+    "symbol": "werift_webrtc_sender_report_rtt_sec",
+    "params": ["f64", "f64", "f64", "f64"],
+    "returns": "f64"
   }
 ]

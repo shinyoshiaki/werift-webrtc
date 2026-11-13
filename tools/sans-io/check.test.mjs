@@ -94,28 +94,30 @@ test("accepts local bindings and member names that shadow forbidden globals", ()
   assert.deepEqual(describeViolations(result.violations), []);
 });
 
-test("accepts the allowed forms of Date and Math", () => {
+test("leaves time and randomness to the scriptc --lib build", () => {
   // Arrange
   const rootDir = arrangeRepository({
     "packages/a/src/pure.ts": marked(
       [
-        'export const f = (x: number) => Math.floor(x) + Math["max"](x, 1);',
-        'export const u = () => Date.UTC(2020, 0) + Date.parse("2020");',
-        "export const t = (d: Date): typeof Math | undefined => undefined;",
-        "export const i = (v: unknown) => v instanceof Date;",
-        "export const g = (cb: Function) => cb;",
-        "const rng = { random: () => 4 };",
-        "const { random } = rng;",
-        "export const r = () => random();",
+        'import { randomBytes, randomUUID as uuid } from "node:crypto";',
+        'import { randomInt } from "crypto";',
+        "export const now = () => Date.now() + Date().length + new Date().getTime();",
+        'export const coin = () => Math.random() + Math["random"]();',
+        "const { random } = Math;",
+        "const D = Date;",
+        "export const alias = () => random() + new D().getTime();",
+        "export const mono = () => performance.now();",
+        "export const web = () => crypto.getRandomValues(new Uint8Array(4));",
+        "export const node = () => [randomBytes(4), uuid(), randomInt(10)];",
         "",
       ].join("\n"),
     ),
   });
 
-  // Act: 静的メンバー・引数付き構築・型位置・instanceof・ローカルの分割代入を検査する
+  // Act: 時刻・乱数の API（Date / Math.random / performance / Web crypto / crypto の乱数 export）だけを使うファイルを検査する
   const result = checkSansIo({ rootDir });
 
-  // Assert: 時刻・乱数に届かない書き方なので誤検出しない
+  // Assert: 静的検査では違反にせず、マーカーの可否は固定版 scriptc の --lib ビルドに任せる
   assert.deepEqual(describeViolations(result.violations), []);
 });
 
@@ -222,55 +224,21 @@ test("rejects bracket-notation access to forbidden members", () => {
   const rootDir = arrangeRepository({
     "packages/a/src/pure.ts": marked(
       [
-        'export const now = () => Date["now"]();',
-        "export const coin = () => Math[`random`]();",
-        'export const ok = (Date: { now: number }) => Date["now"];',
+        'export const sneak = () => (() => 0)["constructor"]("return 1")();',
+        "export const proto = (o: object) => o[`__proto__`];",
+        'export const ok = (o: { constructorName: string }) => o["constructorName"];',
         "",
       ].join("\n"),
     ),
   });
 
-  // Act: 角括弧で時刻・乱数 API を参照するファイルを検査する
+  // Act: 角括弧の固定キーで .constructor / __proto__ に届くファイルを検査する
   const result = checkSansIo({ rootDir });
 
-  // Assert: ローカル束縛を除き、角括弧表記も報告される
+  // Assert: ドット表記と同じく報告され、無関係なキーは誤検出しない
   assert.deepEqual(describeViolations(result.violations), [
-    "packages/a/src/pure.ts:3: `Date.now` (clock)",
-    "packages/a/src/pure.ts:4: `Math.random` (randomness)",
-  ]);
-});
-
-test("rejects Date() calls, aliases and destructuring of Date and Math", () => {
-  // Arrange
-  const rootDir = arrangeRepository({
-    "packages/a/src/pure.ts": marked(
-      [
-        "export const stamp = () => Date();",
-        "const { random } = Math;",
-        "export const coin = () => random();",
-        "const { now } = Date;",
-        "const D = Date;",
-        "export const key = (k: string) => (Math as any)[k]();",
-        "export const spread = (a: []) => new Date(...a);",
-        "export const viaReflect = () => Reflect.construct(Date, []);",
-        "",
-      ].join("\n"),
-    ),
-  });
-
-  // Act: 呼び出し・分割代入・別名・計算キー・spread・値渡しで時刻と乱数に届くファイルを検査する
-  const result = checkSansIo({ rootDir });
-
-  // Assert: 許可した形以外の Date / Math の値参照がすべて報告される
-  assert.deepEqual(describeViolations(result.violations), [
-    "packages/a/src/pure.ts:3: `Date()` call (clock)",
-    "packages/a/src/pure.ts:4: `Math` used as a value (only static members other than `random` are allowed)",
-    "packages/a/src/pure.ts:6: `Date` used as a value (only `new Date(<args>)`, `Date.UTC` and `Date.parse` are allowed)",
-    "packages/a/src/pure.ts:7: `Date` used as a value (only `new Date(<args>)`, `Date.UTC` and `Date.parse` are allowed)",
-    "packages/a/src/pure.ts:8: `Math` used as a value (only static members other than `random` are allowed)",
-    "packages/a/src/pure.ts:9: `new Date(...)` with spread arguments (clock)",
-    "packages/a/src/pure.ts:10: global `Reflect` (reflection can reach any global)",
-    "packages/a/src/pure.ts:10: `Date` used as a value (only `new Date(<args>)`, `Date.UTC` and `Date.parse` are allowed)",
+    "packages/a/src/pure.ts:3: `.constructor` access (reaches `Function`, dynamic code)",
+    "packages/a/src/pure.ts:4: `.__proto__` access (reaches `Function`, dynamic code)",
   ]);
 });
 
@@ -279,7 +247,6 @@ test("rejects global objects, I/O globals and dynamic code", () => {
   const rootDir = arrangeRepository({
     "packages/a/src/pure.ts": marked(
       [
-        "export const bytes = () => crypto.getRandomValues(new Uint8Array(4));",
         'export const log = () => console.log("x");',
         "export const later = () => (global as any).setTimeout(() => {}, 1);",
         'export const run = () => eval("1");',
@@ -291,18 +258,17 @@ test("rejects global objects, I/O globals and dynamic code", () => {
     ),
   });
 
-  // Act: Web Crypto・console・Node の global・動的コード・import.meta を使うファイルを検査する
+  // Act: console・Node の global・動的コード・import.meta を使うファイルを検査する
   const result = checkSansIo({ rootDir });
 
   // Assert: それぞれが理由付きで報告される
   assert.deepEqual(describeViolations(result.violations), [
-    "packages/a/src/pure.ts:3: global `crypto` (randomness)",
-    "packages/a/src/pure.ts:4: global `console` (logging)",
-    "packages/a/src/pure.ts:5: global `global` (global object access)",
-    "packages/a/src/pure.ts:6: global `eval` (dynamic code)",
-    "packages/a/src/pure.ts:7: global `Function` (dynamic code)",
-    "packages/a/src/pure.ts:8: `.constructor` access (reaches `Function`, dynamic code)",
-    "packages/a/src/pure.ts:9: `import.meta` (module environment)",
+    "packages/a/src/pure.ts:3: global `console` (logging)",
+    "packages/a/src/pure.ts:4: global `global` (global object access)",
+    "packages/a/src/pure.ts:5: global `eval` (dynamic code)",
+    "packages/a/src/pure.ts:6: global `Function` (dynamic code)",
+    "packages/a/src/pure.ts:7: `.constructor` access (reaches `Function`, dynamic code)",
+    "packages/a/src/pure.ts:8: `import.meta` (module environment)",
   ]);
 });
 
@@ -334,36 +300,37 @@ test("rejects runtime imports of node:crypto, other builtins and packages", () =
     "packages/a/src/pure.ts": marked(
       [
         'import { createHmac } from "node:crypto";',
-        'import { randomBytes } from "crypto";',
+        'import { randomBytes, createHash } from "crypto";',
+        'import * as nodeCrypto from "crypto";',
+        'export { randomBytes as rb } from "crypto";',
         'import "buffer";',
         'import { Foo } from "some-package";',
-        "export const h = () => [createHmac, randomBytes, Foo];",
+        "export const h = () => [createHmac, randomBytes, createHash, nodeCrypto, Foo];",
         "",
       ].join("\n"),
     ),
   });
 
-  // Act: Node builtin と外部パッケージを実行時 import するファイルを検査する
+  // Act: 乱数以外の crypto export・namespace import・re-export、他の builtin、外部パッケージを実行時 import するファイルを検査する
   const result = checkSansIo({ rootDir });
 
-  // Assert: node: の有無を問わず builtin と外部パッケージがすべて報告される
+  // Assert: 乱数だけの named import 以外は、node: の有無を問わず builtin と外部パッケージがすべて報告される
   assert.deepEqual(describeViolations(result.violations), [
-    'packages/a/src/pure.ts:3: runtime import of Node builtin "node:crypto" (use `import type` or inject it)',
-    'packages/a/src/pure.ts:4: runtime import of Node builtin "crypto" (use `import type` or inject it)',
-    'packages/a/src/pure.ts:5: runtime import of Node builtin "buffer" (use `import type` or inject it)',
-    'packages/a/src/pure.ts:6: runtime import of external package "some-package"',
+    'packages/a/src/pure.ts:3: runtime import of Node builtin "node:crypto" (use `import type` or inject it; only the randomness exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:4: runtime import of Node builtin "crypto" (use `import type` or inject it; only the randomness exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:5: runtime import of Node builtin "crypto" (use `import type` or inject it; only the randomness exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:6: runtime import of Node builtin "crypto" (use `import type` or inject it; only the randomness exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:7: runtime import of Node builtin "buffer" (use `import type` or inject it; only the randomness exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:8: runtime import of external package "some-package"',
   ]);
 });
 
-test("rejects timers, clocks, randomness and async code", () => {
+test("rejects timers, process, async code and dynamic import", () => {
   // Arrange
   const rootDir = arrangeRepository({
     "packages/a/src/pure.ts": marked(
       [
         "export function schedule(cb: () => void) { setTimeout(cb, 10); }",
-        "export const now = () => Date.now();",
-        "export const today = () => new Date();",
-        "export const coin = () => Math.random() > 0.5;",
         "export async function load() { return 1; }",
         "export const env = () => process.env.DEBUG;",
         'export const lazy = () => import("./other");',
@@ -378,12 +345,9 @@ test("rejects timers, clocks, randomness and async code", () => {
   // Assert: それぞれが行番号と理由付きで報告される
   assert.deepEqual(describeViolations(result.violations), [
     "packages/a/src/pure.ts:3: global `setTimeout` (timer)",
-    "packages/a/src/pure.ts:4: `Date.now` (clock)",
-    "packages/a/src/pure.ts:5: `new Date()` without arguments (clock)",
-    "packages/a/src/pure.ts:6: `Math.random` (randomness)",
-    "packages/a/src/pure.ts:7: `async` function (Sans-I/O modules are synchronous)",
-    "packages/a/src/pure.ts:8: global `process` (process access)",
-    "packages/a/src/pure.ts:9: dynamic `import()`",
+    "packages/a/src/pure.ts:4: `async` function (Sans-I/O modules are synchronous)",
+    "packages/a/src/pure.ts:5: global `process` (process access)",
+    "packages/a/src/pure.ts:6: dynamic `import()`",
   ]);
 });
 

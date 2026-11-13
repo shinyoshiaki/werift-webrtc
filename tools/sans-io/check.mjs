@@ -1,21 +1,25 @@
 // Static checker for `// werift:sans-io` modules (see root AGENTS.md "Sans-I/O modules").
 //
-// It runs without scriptc and without a TypeScript runner: plain `node` plus the
-// root `typescript` devDependency. It checks:
+// The marker condition is "buildable with the pinned scriptc `--lib`"
+// (`npm run sans-io:scriptc`, the authority). This check is the fast CI guard
+// that runs without scriptc and without a TypeScript runner: plain `node` plus
+// the root `typescript` devDependency. It checks:
 //   1. marker placement (line 1 only),
-//   2. runtime import closure (marked files may only import marked files at runtime),
-//   3. forbidden global APIs (timers, clocks, randomness, process, async, ...).
+//   2. runtime import closure (marked files may only import marked files at
+//      runtime; the only Node builtin allowed is the randomness subset of
+//      `crypto` / `node:crypto`, see RANDOM_CRYPTO_EXPORTS),
+//   3. forbidden global APIs (timers, process, I/O, logging, async, dynamic
+//      code, ...).
 //
-// Rule 3 is closed by construction instead of listing spellings of a forbidden
-// call: `Date` and `Math` are only accepted in the forms listed in
-// `capabilityViolation` (so `Date()`, `const { random } = Math`, aliases and
-// computed keys are all rejected), the other capability-bearing globals are
-// rejected wherever they are referenced as values, and an ambient `declare`
-// does not count as a local binding. Dynamic code and reflection (`eval`,
-// `Function`, `Reflect`, `.constructor`, `__proto__`) are rejected too, because
-// they could reach any global. Building a property name at runtime on an
-// arbitrary object (`o["con" + "structor"]`) is out of reach of a static check;
-// review and the scriptc static-only coverage are the net for that.
+// Time and randomness (`Date`, `Math.random`, `performance`, Web `crypto`,
+// `crypto.randomBytes`) are deliberately not rejected here: whether a file
+// that reads the clock or the random source may carry the marker is decided by
+// the pinned scriptc `--lib` build alone.
+// Dynamic code and reflection (`eval`, `Function`, `Reflect`, `.constructor`,
+// `__proto__`) are rejected, because they could reach any global. Building a
+// property name at runtime on an arbitrary object (`o["con" + "structor"]`) is
+// out of reach of a static check; review and the scriptc static-only coverage
+// are the net for that.
 // Run as a CLI to check the whole repository; import the functions for tests.
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -42,9 +46,7 @@ const FORBIDDEN_GLOBALS = new Map([
   ["clearImmediate", "timer"],
   ["queueMicrotask", "microtask scheduling"],
   ["process", "process access"],
-  ["performance", "clock"],
-  ["Intl", "locale and clock access"],
-  ["crypto", "randomness"],
+  ["Intl", "locale access"],
   ["console", "logging"],
   ["fetch", "network I/O"],
   ["WebSocket", "network I/O"],
@@ -78,8 +80,21 @@ const FORBIDDEN_GLOBALS = new Map([
 /** Forbidden globals that are reported even when they only appear in types. */
 const FORBIDDEN_IN_TYPES = new Set(["Promise"]);
 
-/** Members of `Date` that do not read the clock. */
-const ALLOWED_DATE_MEMBERS = new Set(["UTC", "parse"]);
+/**
+ * Runtime exports of `crypto` / `node:crypto` that only produce random values.
+ * They are the one builtin a marked file may import at runtime (as named
+ * imports); scriptc `--lib` decides whether the file qualifies. Cipher, HMAC
+ * and hash APIs stay forbidden (inject a provider instead).
+ */
+export const RANDOM_CRYPTO_EXPORTS = new Set([
+  "randomBytes",
+  "randomFillSync",
+  "randomInt",
+  "randomUUID",
+  "getRandomValues",
+]);
+
+const CRYPTO_SPECIFIERS = new Set(["crypto", "node:crypto"]);
 
 const BARREL_BASENAMES = new Set(["index.ts", "sansio.ts"]);
 
@@ -158,7 +173,7 @@ const allTypeOnly = (elements) =>
 /**
  * Module specifiers that are evaluated at runtime (`import type`, `export type`
  * and named imports/exports whose every specifier is `type` are excluded).
- * @returns {{ specifier: string, line: number, reexport: boolean }[]}
+ * @returns {{ specifier: string, line: number, reexport: boolean, names?: string[] }[]}
  */
 export function runtimeModuleReferences(sf) {
   const refs = [];
@@ -177,10 +192,19 @@ export function runtimeModuleReferences(sf) {
           continue;
         }
       }
+      const named = clause?.namedBindings;
       refs.push({
         specifier: stmt.moduleSpecifier.text,
         line: lineOf(sf, stmt),
         reexport: false,
+        // Imported names (`propertyName` of `{ a as b }`) when the import is
+        // only named bindings; undefined for default / namespace / side-effect.
+        names:
+          clause && !clause.name && named && ts.isNamedImports(named)
+            ? named.elements
+                .filter((e) => !e.isTypeOnly)
+                .map((e) => (e.propertyName ?? e.name).text)
+            : undefined,
       });
     } else if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier) {
       if (stmt.isTypeOnly) continue;
@@ -239,6 +263,14 @@ export function hasRuntimeExports(sf) {
   }
   return false;
 }
+
+/** `import { randomBytes } from "crypto"` style import of randomness only. */
+export const isRandomOnlyCryptoImport = (ref) =>
+  !ref.reexport &&
+  CRYPTO_SPECIFIERS.has(ref.specifier) &&
+  Array.isArray(ref.names) &&
+  ref.names.length > 0 &&
+  ref.names.every((n) => RANDOM_CRYPTO_EXPORTS.has(n));
 
 const RESOLVE_SUFFIXES = [".ts", ".mts", "/index.ts", "/index.mts"];
 
@@ -314,66 +346,6 @@ const staticMemberName = (node) =>
     : ts.isStringLiteralLike(node.argumentExpression)
       ? node.argumentExpression.text
       : undefined;
-
-/**
- * `Date` and `Math` are allowed only in these forms:
- *   - `Math.<member>` / `Math["<member>"]` except `random`,
- *   - `Date.UTC` / `Date.parse`,
- *   - `new Date(<at least one non-spread argument>)`,
- *   - `x instanceof Date`.
- * Any other value use (`Date()`, aliasing, destructuring, computed keys, passing
- * it around) can read the clock or the random source, so it is a violation.
- * @returns {string | undefined} the violation reason, or undefined if allowed
- */
-function capabilityViolation(identifier) {
-  const name = identifier.text;
-  const parent = identifier.parent;
-  if (
-    (ts.isPropertyAccessExpression(parent) ||
-      ts.isElementAccessExpression(parent)) &&
-    parent.expression === identifier
-  ) {
-    const member = staticMemberName(parent);
-    if (member === undefined) {
-      return `\`${name}[…]\` with a computed key (${name === "Math" ? "randomness" : "clock"})`;
-    }
-    if (name === "Math") {
-      return member === "random" ? "`Math.random` (randomness)" : undefined;
-    }
-    if (ALLOWED_DATE_MEMBERS.has(member)) return undefined;
-    return member === "now"
-      ? "`Date.now` (clock)"
-      : `\`Date.${member}\` (only \`Date.UTC\` / \`Date.parse\` are allowed)`;
-  }
-  if (name === "Date" && ts.isNewExpression(parent)) {
-    if (parent.expression !== identifier) {
-      return "`Date` passed as a value (clock)";
-    }
-    const args = parent.arguments ?? [];
-    if (args.length === 0) return "`new Date()` without arguments (clock)";
-    if (args.some(ts.isSpreadElement)) {
-      return "`new Date(...)` with spread arguments (clock)";
-    }
-    return undefined;
-  }
-  if (
-    ts.isBinaryExpression(parent) &&
-    parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword &&
-    parent.right === identifier
-  ) {
-    return undefined;
-  }
-  if (
-    name === "Date" &&
-    ts.isCallExpression(parent) &&
-    parent.expression === identifier
-  ) {
-    return "`Date()` call (clock)";
-  }
-  return name === "Math"
-    ? "`Math` used as a value (only static members other than `random` are allowed)"
-    : "`Date` used as a value (only `new Date(<args>)`, `Date.UTC` and `Date.parse` are allowed)";
-}
 
 /** Identifier positions that name something instead of referencing a binding. */
 function isNonReferencePosition(node) {
@@ -456,15 +428,6 @@ export function findForbiddenApis(sf, checker) {
       }
     } else if (ts.isIdentifier(node)) {
       const name = node.text;
-      if (
-        (name === "Date" || name === "Math") &&
-        !isNonReferencePosition(node) &&
-        !isInTypePosition(node) &&
-        isGlobalOnly(checker, sf, node)
-      ) {
-        const reason = capabilityViolation(node);
-        if (reason) report(node, reason);
-      }
       const reason = FORBIDDEN_GLOBALS.get(name);
       if (
         reason &&
@@ -525,11 +488,14 @@ export function checkSansIo({ rootDir = repositoryRoot } = {}) {
 
     for (const ref of runtimeModuleReferences(sf)) {
       const target = classifySpecifier(file, ref.specifier);
-      if (target.kind === "builtin") {
+      if (target.kind === "builtin" && isRandomOnlyCryptoImport(ref)) {
+        // 乱数だけの import は許可し、可否は scriptc --lib に任せる
+        continue;
+      } else if (target.kind === "builtin") {
         add(
           file,
           ref.line,
-          `runtime import of Node builtin "${ref.specifier}" (use \`import type\` or inject it)`,
+          `runtime import of Node builtin "${ref.specifier}" (use \`import type\` or inject it; only the randomness exports of "crypto" are allowed)`,
         );
       } else if (target.kind === "package") {
         add(

@@ -9,6 +9,7 @@
   - 第 2 段階（barrel の leaf 化、`random16` / `random32` の分離、log 依存の除去など）はこのチケットに含めず、後続チケットにする。
   - （2026-11-13 追加）後続 A は leaf 化ではなく **2 barrel 方式**にする。従来の barrel（`common/src/index.ts`、`imports/common.ts`）は残し、Sans-I/O 専用の barrel（`common/src/sansio.ts`、`imports/commonSansIo.ts`）を足す。このチケットの静的検査は、マーカー付きの barrel を許可する規則にしておく（決定 4）。
   - （2026-11-13 修正）scriptc の coverage は `--tier static-only` で判定する。既定の `auto` では `--lib` ビルドで落ちる dynamic tier の構文を見逃すため。これに伴い、第 1 段階の候補から `common/src/crc.ts` を外して **55 ファイル**にした（3.2.2）。
+  - （2026-11-13 追加要件。ユーザー指示）`werift:sans-io` の条件を「**固定版 scriptc（`SCRIPTC_VERSION`、0.4.11）の `--lib` でビルドできること**」として明確化し直す。時刻・乱数は、scriptc の `--lib` でビルドできることを確認できればマーカーを付ける（静的検査では禁止しない）。詳細は 2 章、4.2、決定 5、7 章の「追加要件」。
 - 成果物（2026-11-11 確定）:
   - 4.1〜4.4 の実装（マーカー、検証スクリプト、`AGENTS.md` の更新）
   - 後続プランの Markdown `docs/design/sans-io-followup-plan.md`（4.5）
@@ -27,6 +28,8 @@
 
 ## 2. 用語の定義（このチケットで確定させる）
 
+> **2026-11-13 の明確化（追加要件、決定 5）**: マーカーの条件は「固定版 scriptc の `--lib` でビルドできること」（下の「scriptc ライブラリビルド可能」）に一本化する。下の Sans-I/O の表は、静的検査（`sans-io:check`）が CI で速く弾く範囲として残す。ただし**時刻・乱数の 2 行は禁止しない**。`Date`、`Math.random()`、`performance`、Web `crypto`、`crypto` / `node:crypto` の乱数 export（`randomBytes` / `randomInt` / `randomUUID` / `randomFillSync` / `getRandomValues`）の named import は、`--lib` ビルドが通ればマーカーを付けてよい。timer は引き続き禁止する。
+
 ### Sans-I/O（このリポジトリでの定義）
 
 マーカー付きファイルは、ファイル自身と、それが**実行時に import するすべてのファイル**（`import type` は除く）について、次をすべて満たす。
@@ -34,17 +37,19 @@
 | 禁止するもの | 例 |
 | --- | --- |
 | ネットワーク / ファイル / プロセス | `dgram` `net` `tls` `fs` `os` `child_process` `worker_threads` `dns`、`process.*`、`Transport` 実装への依存 |
-| 時刻・タイマー | `Date.now()` / 引数なしの `new Date()`、`performance.now()`、`setTimeout` / `setInterval` / `setImmediate`、`timers` |
-| 乱数 | `Math.random()`、`crypto.randomBytes` など |
+| 時刻・タイマー | `Date.now()` / 引数なしの `new Date()`、`performance.now()`、`setTimeout` / `setInterval` / `setImmediate`、`timers`（2026-11-13: 時刻は禁止から外し `--lib` ビルドで判定する。timer は禁止のまま） |
+| 乱数 | `Math.random()`、`crypto.randomBytes` など（2026-11-13: 禁止から外し `--lib` ビルドで判定する） |
 | 非同期と通知 | `async` / `Promise`、カスタム `Event` クラス（`common/src/event.ts`）、`events` の EventEmitter |
 | 副作用のあるログ | `common/src/log.ts`（`debug()` は `process.env` / `stderr` / `Date.now` を使う） |
-| 暗号 / ハッシュ API（`node:crypto` / `crypto` の**実行時** import。hash / HMAC も含めてすべて） | `createCipheriv` `createDecipheriv` `createHmac` `createHash` `timingSafeEqual` `randomBytes` など。`import type { CipherGCMTypes } from "crypto"` のような型だけの import は許可する（6 章の決定 1） |
+| 暗号 / ハッシュ API（`node:crypto` / `crypto` の**実行時** import。hash / HMAC も含めてすべて。2026-11-13 から乱数 export の named import だけは除く） | `createCipheriv` `createDecipheriv` `createHmac` `createHash` `timingSafeEqual` など。`import type { CipherGCMTypes } from "crypto"` のような型だけの import は許可する（6 章の決定 1） |
 
 - 時刻・乱数・送信・タイマーが必要なら、引数や戻り値（例: `now: number` を受け取り、送るパケットの配列を返す）で呼び出し側から注入する。
 - 暗号が必要なら、マーカー付きファイルでは interface（例: `encrypt(key, iv, data): Uint8Array`）を `import type` で受け取るだけにする。`node:crypto` を使う実装はマーカーのないファイルに置き、呼び出し側から渡す。
 - `Buffer` は**許可**する。scriptc は `Buffer` / `DataView` / 数値の typed array / `bigint` / `Map` / `Set` / class / closure / union を lower でき、既存コードの大半は `Buffer` を前提にしているため。
 
 ### scriptc ライブラリビルド可能
+
+**マーカーの条件そのもの**（2026-11-13 に明確化）。判定は固定版 scriptc（`tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION`）の `npm run sans-io:scriptc` で行う。時刻・乱数を使うファイルの可否も、この判定だけで決める。
 
 マーカー付きファイルが、次の両方を満たすこと。
 
@@ -283,20 +288,22 @@ coverage は通るが**付与しない**もの（理由付き）:
   3. **禁止 API**: 次をグローバル参照として使っていたらエラーにする。
      - `setTimeout` `setInterval` `setImmediate` `clearTimeout` `clearInterval` `clearImmediate` `queueMicrotask`
      - `process` `performance` `fetch` `localStorage` `globalThis`
-     - `Math.random`、`Date.now`、引数なしの `new Date()`
+     - `Math.random`、`Date.now`、引数なしの `new Date()`（**2026-11-13 に撤回**。下の「時刻・乱数の扱い」を参照）
      - `async` 修飾子、`await`、`Promise`
      - （2026-11-13 追加。レビューで `Date["now"]()`、`Date()`、`const { random } = Math` が順に見つかったため）表記ごとの禁止リストをやめ、**許可した形以外は違反**にする。
        - `Date` は `new Date(<1 個以上の spread でない引数>)`、`Date.UTC`、`Date.parse`、`x instanceof Date` だけを許可する。`Math` は `random` 以外の静的メンバー（`Math.floor`、`Math["max"]` など）だけを許可する。`Date()`、別名（`const D = Date`）、分割代入（`const { random } = Math`）、計算キー、spread 引数、値渡し（`Reflect.construct(Date, [])`）はすべて違反にする。型位置（`date: Date`、`typeof Math`）は対象外。
        - 時刻・乱数・I/O に届く他のグローバルも値として参照したら違反にする。対象は Web `crypto`、`console`、`Intl`、`global` / `self` / `window`、`eval` / `Function` / `Reflect`、`Event` / `EventTarget` / `AbortSignal` / `MessageChannel` などで、一覧は `check.mjs` の `FORBIDDEN_GLOBALS` にある。`.constructor` / `__proto__` の読み取りと `import.meta` も違反にする。
        - `declare const process: …` のようなアンビエント宣言はローカル束縛として扱わない（実行時は本物のグローバルを指すため）。
        - 静的検査の対象外: 任意のオブジェクトに実行時に組み立てたキーでアクセスする書き方（`o["con" + "structor"]`）。レビューと scriptc の static-only coverage で補う。
+     - （2026-11-13 追加要件）**時刻・乱数の扱い**: `Date`（`Date()`・別名・分割代入を含む）、`Math.random`、`performance`、Web `crypto` は禁止 API にしない。上の「許可した形以外は違反」の `Date` / `Math` 規則も削除した。閉包判定では、`crypto` / `node:crypto` からの乱数 export（`RANDOM_CRYPTO_EXPORTS`: `randomBytes` / `randomFillSync` / `randomInt` / `randomUUID` / `getRandomValues`）だけの named import を許可する。default / namespace import、re-export、乱数以外の export を含む import は従来どおり違反にする。可否は `sans-io:scriptc` の `--lib` ビルドで決める。
      - `Event` と `node:crypto` は閉包判定（2）で検出する。
      - 判定は**グローバル参照だけ**を対象にする（ローカル宣言や import で束縛された名前、プロパティ名、メソッド名は除く）。正規表現で実装すると誤検出する。56 候補を grep した結果、一致したのは誤検出の 2 件だけだった。`gcc/probeController.ts:547` の `process(nowMs: number)` メソッドと、`gcc/constants.ts` の文字列リテラル中の単語である。
   4. 違反は `file:line: 理由` の形で全件出力し、exit 1 にする。
 - テスト（`check.test.mjs`、Arrange / Act / Assert、Act / Assert のコメントは日本語）で最低限次を確認する:
   - 正常系: マーカー付き同士の import、マーカー付き barrel 経由の import、`import type` による builtin や未マーカーファイルの参照
-  - 異常系: マーカーのないファイルの実行時 import、マーカーのない barrel 経由の import、未マーカーファイルを re-export するマーカー付き barrel、自前のコードを持つマーカー付き barrel、`node:crypto` の実行時 import、`setTimeout` / `Date.now()` / `async` の追加、2 行目以降のマーカー
-  - （2026-11-13 追加）許可した形の `Date` / `Math`（正常系）。`Date()`、`Date` / `Math` の別名・分割代入・計算キー・spread・値渡し、Web `crypto` / `console` / `global` / `eval` / `Function` / `.constructor` / `import.meta`、アンビエント宣言による上書き（異常系）
+  - 異常系: マーカーのないファイルの実行時 import、マーカーのない barrel 経由の import、未マーカーファイルを re-export するマーカー付き barrel、自前のコードを持つマーカー付き barrel、`node:crypto` の実行時 import、`setTimeout` / `async` の追加（`Date.now()` は 2026-11-13 に異常系から正常系へ移した）、2 行目以降のマーカー
+  - （2026-11-13 追加）`console` / `global` / `eval` / `Function` / `.constructor` / `import.meta`、角括弧の固定キーでの `.constructor` / `__proto__`、アンビエント宣言による上書き（異常系）
+  - （2026-11-13 追加要件で変更）時刻・乱数（`Date.now()`、`Date()`、`new Date()`、`Math.random()`、`Math` の分割代入、`performance.now()`、Web `crypto`、`crypto` / `node:crypto` の乱数 export の named import）を違反にしないこと（正常系）。乱数以外の `crypto` export、namespace import、`crypto` の re-export を違反にすること（異常系）。旧規則の `Date` / `Math` の異常系テストは削除した
 
 #### ビルド検査（`sans-io:scriptc`、手動、Node 24 以上）
 
@@ -317,7 +324,8 @@ coverage は通るが**付与しない**もの（理由付き）:
 - **ルート `AGENTS.md`**（リポジトリ全体の規約なのでルートに置く）:
   - Do に「Sans-I/O modules」の項目を追加する。内容:
     - 1 行目に `// werift:sans-io` があるファイルは、Sans-I/O（2 章の定義）で scriptc ライブラリビルド可能な状態を保つ。
-    - I/O、時刻、乱数、`Event`、ログ、`async`、`node:crypto` を含む Node builtin の実行時 import、マーカーのない barrel（`common/src/index.ts`、`imports/common.ts` など）の import を持ち込まない。必要なものは引数・戻り値・`import type` した interface で注入する。
+    - （2026-11-13 追加要件）マーカーの条件は固定版 scriptc の `--lib` でビルドできること（`npm run sans-io:scriptc`）。時刻・乱数はこのビルドだけで判定し、通ればマーカーを付けてよい。
+    - I/O、timer、`Event`、ログ、`async`、乱数以外の `node:crypto` を含む Node builtin の実行時 import、マーカーのない barrel（`common/src/index.ts`、`imports/common.ts` など）の import を持ち込まない。必要なものは引数・戻り値・`import type` した interface で注入する。
     - barrel は 2 種類ある。従来の barrel（全機能）と、マーカー付きの Sans-I/O barrel（re-export だけで、Sans-I/O のモジュールだけを束ねる）。マーカー付きファイルは Sans-I/O barrel か、マーカー付きの leaf を import する。Sans-I/O barrel に Sans-I/O でないモジュールを足さない。足すモジュールは、単体で `--tier static-only` の coverage を通るものに限る。
     - 実行時に import してよいのはマーカー付きファイルだけ。
     - 新しく条件を満たしたファイルにはマーカーを付ける。条件を満たしていないファイルを対応させる計画は、`docs/design/sans-io-followup-plan.md` を参照する（1 行の参照だけにする）。
@@ -398,6 +406,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 - **Sans-I/O の一般的な設計と合う。** 暗号は host が提供する能力として、interface で注入する（rustls / quinn-proto の crypto provider と同じ考え方）。Wasm やネイティブに移すときも、host 側の実装（scriptc の `callbacks`）に差し替えられる。
 - **今の影響はない。** 55 候補に crypto を実行時 import するファイルはない。`dtls/cipher/suites/abstract.ts` の `import type { CipherGCMTypes } from "crypto"` は許可される。
 - crypto を使う層を Sans-I/O にする作業は、後続 D（暗号 provider の注入）で扱う。
+- **（2026-11-13 修正、決定 5）** 乱数 export（`randomBytes` など）の named import だけは禁止から外す。cipher / HMAC / hash の禁止は維持する。
 
 ### 決定 2: 静的検査は `test:small` に組み込む。scriptc の検査は手動にし、nightly にはしない
 
@@ -440,6 +449,17 @@ coverage は通るが**付与しない**もの（理由付き）:
   - ルート `AGENTS.md` の Sans-I/O 規約にも、2 種類の barrel の使い分けを書いておく（4.3）。
 - **他パッケージへの適用:** `imports/rtp.ts`（dtls / webrtc から rtp を使う barrel）にも同じ方式を使える。ただし、rtp の codec / RTCP などがマーカー付きになってからにする。`rtp/src/index.ts` は公開 entry で、`import "buffer"` の副作用を持つ（`packages/rtp/AGENTS.md` で削除禁止）。そのため rtp の Sans-I/O barrel は、公開 entry とは別の内部ファイル（例: `rtp/src/sansio.ts`）にし、package の `exports` には出さない。
 
+### 決定 5: マーカーの条件を固定版 scriptc の `--lib` ビルドに一本化し、時刻・乱数はその判定に任せる（2026-11-13 追加要件）
+
+- **指示**: 「werift:sans-io の条件を固定版 scriptc の `--lib` でビルドできることで明確化しなおし、時刻・乱数については scriptc の `--lib` でビルドできることを確認できれば werift:sans-io のマーカを付ける」（ユーザー、2026-11-13）。
+- **実測（scriptc 0.4.11）**: `/tmp` の probe で、`Date.now()`、`new Date().getTime()`、`Math.random()`、`performance.now()`、`import { randomBytes } from "crypto"` は、`coverage --tier static-only` で error 0、`build --lib` で `.lib.a` を生成できた。一方、`webrtc/src/media/stats.ts` の `performance.timeOrigin` は SC2020（lowering なし）で `--lib` に失敗した。時刻・乱数でも API によって可否が分かれるので、静的検査の禁止リストではなく、ビルドで判定する。
+- **静的検査の役割**: `sans-io:check` は、I/O・timer・`async`・`Event`・ログ・動的コード・閉包を CI で速く弾くためのガードとして残す。時刻・乱数の規則（`Date` / `Math` の許可形、`performance`、Web `crypto`）は削除した。これで、前回のレビューで指摘された `Date()` と `const { random } = Math` の検出漏れは、静的検査の対象ではなくなった（`--lib` ビルドで判定する）。
+- **timer を残す理由**: timer は時刻の読み取りではなく、非同期の callback 実行である。`--lib` は async-free の module graph を要求し、Sans-I/O の「呼び出し側が実行を駆動する」性質にも反する。
+- **再判定の結果**（詳細は後続プラン 2 章）:
+  - 新しい規則で新たに静的検査を通る未マーカーのファイルは 4 件（`common/src/binary.ts`、`rtp/src/extra/processor/{dtx,dtxCallback}.ts`、`webrtc/src/media/stats.ts`）。どれも時刻・乱数以外の blocker（または `performance.timeOrigin`）で `--lib` の条件を満たさないため、マーカーは付けていない。`binary.ts` の `random16` / `random32`（`randomBytes`）自体は `--lib` でビルドできた。
+  - `webrtc/src/media/sender/senderReportHistory.ts`（時刻を引数で受け取る純粋なロジック。チケットの調査後に develop の merge で入った）は、静的検査・coverage・facade 経由の `--lib` を通ったため、マーカーを付けた。マーカー付きは 48 件になった。
+- **後続への影響**: 後続 A の「`random16` / `random32` の `common/src/random.ts` への分離」は不要になった。後続 B は log の注入が中心になり、時刻・乱数は `--lib` で落ちる API だけを注入する。
+
 ## 7. 完了条件
 
 完了条件は、**実装（4.1〜4.4）と後続プランの Markdown（4.5）の作成**。PR の作成と後続チケットの起票は含めない。
@@ -448,7 +468,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 
 - [ ] 4.1 の書式のマーカーが、3.3 の 55 候補（検査で最終確認したもの）の 1 行目にあり、既存のヘッダコメントを壊していない。検査で除外したファイルがあれば、理由を後続プランの「第 1 段階の実施結果」に書いている。
 - [ ] `npm run sans-io:check` が通る（Node 22.18 以上）。対象は全マーカー付きファイルの閉包判定と禁止 API 検査。
-- [ ] `npm run test:sans-io` が通る。4.2 の正常系・異常系（未マーカーファイルの実行時 import、マーカーのない barrel、マーカー付き barrel の許可と制約、`node:crypto`、`setTimeout` / `Date.now()` / `async`、2 行目のマーカー）がテストされ、テストは Arrange / Act / Assert で書かれ、共通の Arrange は `testUtil.mjs` にまとまっている。
+- [ ] `npm run test:sans-io` が通る。4.2 の正常系・異常系（未マーカーファイルの実行時 import、マーカーのない barrel、マーカー付き barrel の許可と制約、`node:crypto`、`setTimeout` / `async`（2026-11-13 から `Date.now()` は正常系）、2 行目のマーカー）がテストされ、テストは Arrange / Act / Assert で書かれ、共通の Arrange は `testUtil.mjs` にまとまっている。
 - [ ] `test:small` が `sans-io:check` → `test:sans-io` → workspace テストの順で実行され、`npm run test:small` が通る。
 - [ ] `npm run sans-io:scriptc` を Node 24 以上で実行すると、`scriptc@0.4.11` で次がすべて成功する。結果の要約は後続プランの「第 1 段階の実施結果」に書く。
   - 全マーカー付きファイルの `--tier static-only` coverage（reached / unreached とも blocker 0、crash なし）
@@ -466,6 +486,13 @@ coverage は通るが**付与しない**もの（理由付き）:
   既存のパッケージ `AGENTS.md`（rtp / webrtc / ice-server）にはルートへの参照がある。
 - [ ] `npm run format` の後もマーカーが 1 行目に残っている。
 - [ ] `npm run type` が通る。`npm run doc` の生成物にマーカー由来の差分がない。
+
+### 追加要件（2026-11-13、決定 5）
+
+- [ ] ルート `AGENTS.md` Do 12 で、マーカーの条件を「固定版 scriptc の `--lib` でビルドできること（`npm run sans-io:scriptc`）」と定義し、時刻・乱数はこのビルドだけで判定すると書いている。
+- [ ] `sans-io:check` が時刻・乱数（`Date`、`Math.random`、`performance`、Web `crypto`、`crypto` / `node:crypto` の乱数 export の named import）を違反にしない。timer、乱数以外の `crypto`、ほかの I/O は従来どおり違反にする。`test:sans-io` にその正常系・異常系がある。
+- [ ] 時刻・乱数を使う未マーカーのファイルを再判定し、`--lib` の条件を満たすものにマーカーを付け、facade から呼んでいる。満たさないものは理由を後続プランに書いている。
+- [ ] `npm run sans-io:check`、`npm run test:sans-io`、`npm run sans-io:scriptc`（Node 24 以上）、`npm run type` が通る。
 
 ### 後続プラン
 

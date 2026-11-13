@@ -10,12 +10,15 @@
 
 規約の本文はルート `AGENTS.md` の Do 12（Sans-I/O modules）にある。ここでは要約だけを書く。
 
-| 条件 | 内容 |
-| --- | --- |
-| Sans-I/O | ファイル自身と、それが**実行時に** import するすべてのファイルが、I/O（socket / file / `process` / `fetch`）、時刻（`Date.now()`、引数なしの `new Date()`、`performance`、timer）、乱数、`async` / `Promise`、カスタム `Event`、`common/src/log.ts`、Node builtin（`node:crypto` を含む）と npm パッケージの実行時 import を持たない。`import type` は対象外。`Buffer` は許可する |
-| scriptc ライブラリビルド可能 | `scriptc coverage --tier static-only --fail-on blockers` で reached / unreached / deferred のどこにも error の group がなく、パッケージの facade（`tools/sans-io/scriptc/<pkg>.entry.mts`）経由の `scriptc build --lib` で `.lib.a` を生成できる |
+マーカーの条件は「**固定版 scriptc（`tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION`、現在 0.4.11）の `--lib` でビルドできること**」に一本化した（2026-11-13）。`npm run sans-io:scriptc` が判定の正で、静的検査は CI で速く回すための前段のガードにあたる。
 
-- 時刻・乱数・送信・暗号は、引数・戻り値・`import type` した interface で呼び出し側から注入する。
+| 条件 | 内容 | 判定する検査 |
+| --- | --- | --- |
+| scriptc `--lib` ビルド可能（マーカーの条件） | `scriptc coverage --tier static-only --fail-on blockers` で reached / unreached / deferred のどこにも error の group がなく、パッケージの facade（`tools/sans-io/scriptc/<pkg>.entry.mts`）経由の `scriptc build --lib` で `.lib.a` を生成できる | `npm run sans-io:scriptc`（手動） |
+| 時刻・乱数 | `Date`（`Date.now()`、`Date()`、引数なしの `new Date()` を含む）、`Math.random()`、`performance`、Web `crypto`、`crypto` / `node:crypto` の乱数 export（`randomBytes` / `randomInt` / `randomUUID` / `randomFillSync` / `getRandomValues`）の named import は、静的検査では禁止しない。上の `--lib` ビルドが通ればマーカーを付けてよい。scriptc に lowering がない API（`performance.timeOrigin` など）を使うファイルは、ビルドで落ちるので対象外になる | `npm run sans-io:scriptc` のみ |
+| それ以外の I/O | ファイル自身と、それが**実行時に** import するすべてのファイルが、I/O（socket / file / `process` / `fetch`）、timer、`async` / `Promise`、カスタム `Event`、`common/src/log.ts` / `console`、動的コード、乱数以外の Node builtin（`node:crypto` の cipher / HMAC / hash を含む）と npm パッケージの実行時 import を持たない。`import type` は対象外。`Buffer` は許可する | `npm run sans-io:check`（CI）。`sans-io:scriptc` の最初でも実行する |
+
+- I/O・送信・暗号は、引数・戻り値・`import type` した interface で呼び出し側から注入する。時刻・乱数は、`--lib` で落ちる場合だけ注入する。
 - barrel は 2 種類にする（2 barrel 方式）。従来の barrel（`common/src/index.ts`、`imports/common.ts` など。マーカーなし）は残し、Sans-I/O 専用の barrel（マーカー付き、re-export だけ）を足す。静的検査はマーカー付き barrel をすでに許可している。
 
 ### マーカー付きファイルの一覧
@@ -30,7 +33,7 @@ node tools/sans-io/check.mjs --list
 
 | コマンド | 内容 | 実行される場面 |
 | --- | --- | --- |
-| `npm run sans-io:check` | マーカー位置、実行時 import の閉包、禁止 API の静的検査（`tools/sans-io/check.mjs`、Node 22.18+、追加依存なし） | `test:small`（ローカル + CI） |
+| `npm run sans-io:check` | マーカー位置、実行時 import の閉包、禁止 API（時刻・乱数を除く）の静的検査（`tools/sans-io/check.mjs`、Node 22.18+、追加依存なし） | `test:small`（ローカル + CI） |
 | `npm run test:sans-io` | 静的検査のテスト（`tools/sans-io/check.test.mjs`） | `test:small`（ローカル + CI） |
 | `npm run sans-io:scriptc` | 静的検査 → facade の網羅 → 全マーカー付きファイルと facade の static-only coverage → パッケージごとの `--lib` smoke（`tools/sans-io/scriptc.mjs`、`SCRIPTC_VERSION` で固定） | 手動のみ（Node 24+。初回は約 550MB のダウンロード） |
 
@@ -78,28 +81,47 @@ node tools/sans-io/check.mjs --list
 
 | 検査 | 結果 |
 | --- | --- |
-| `npm run sans-io:check` | 47 ファイル、違反 0（約 0.15 秒） |
-| `npm run test:sans-io` | 19 テストすべて成功（正常系 5、異常系 12、facade の閉包 1、実リポジトリ 1）。禁止 API は許可した形以外を違反にする規則で、`Date()`、`Date` / `Math` の別名・分割代入、Web `crypto`、`console`、動的コード、アンビエント宣言による上書きも検出する（2026-11-13 再確認、Node v24.18.0） |
-| `npm run sans-io:scriptc` | static-only coverage: 47 ファイル + facade 7 個で error の group 0、crash 0。facade の網羅: 7 パッケージとも、実行時 export を持つマーカー付きファイルをすべて import し、未マーカーのファイルを実行時 import していない。`--lib` smoke: `common.lib.a` `dtls.lib.a` `ice.lib.a` `ice-server.lib.a` `rtp.lib.a` `sctp.lib.a` `webrtc.lib.a` を生成（全体で約 17 秒） |
+| `npm run sans-io:check` | 48 ファイル、違反 0（約 0.12 秒。2026-11-13 の条件の明確化後に再確認） |
+| `npm run test:sans-io` | 18 テストすべて成功（2026-11-13 の条件の明確化後、Node v24.22.2）。時刻・乱数（`Date` / `Math.random` / `performance` / Web `crypto` / `crypto` の乱数 export）は違反にしないこと（正常系）、乱数以外の `crypto` export・namespace import・re-export、timer、`console`、動的コード、角括弧での `.constructor` / `__proto__`、アンビエント宣言による上書きを違反にすること（異常系）を確認する |
+| `npm run sans-io:scriptc` | static-only coverage: 48 ファイル + facade 7 個で error の group 0、crash 0。facade の網羅: 7 パッケージとも、実行時 export を持つマーカー付きファイルをすべて import し、未マーカーのファイルを実行時 import していない。`--lib` smoke: `common.lib.a` `dtls.lib.a` `ice.lib.a` `ice-server.lib.a` `rtp.lib.a` `sctp.lib.a` `webrtc.lib.a` を生成（2026-11-13 の再実行で約 6 秒。scriptc はダウンロード済み） |
 | Node 22 での `sans-io:scriptc` | 理由（Node 24+ が必要）を表示して exit 1 |
-| `npm run type` / `npm run test:small` | 成功 |
-| `npm run format` 後のマーカー | 47 ファイルとも 1 行目に残る |
+| `npm run type` / `npm run test:small` | `type` は成功。`test:small` は 2026-11-13 の再実行で、sctp の `tests/burst.test.ts` の処理時間比テスト（上限 8 に対し 8.08）だけが失敗し、ほかの workspace はすべて成功。このテストは develop の一時 worktree でも失敗することをレビューで確認済みで、今回の変更（sctp には触れていない）による退行ではない |
+| `npm run format` 後のマーカー | 48 ファイルとも 1 行目に残る |
 | `npm run doc`（webrtc の typedoc を一時ディレクトリへ生成して `doc/` と比較） | マーカー由来の差分なし |
+
+### 条件の明確化（2026-11-13）と時刻・乱数の再判定
+
+ユーザー指示により、マーカーの条件を固定版 scriptc の `--lib` ビルドに一本化した。時刻・乱数は静的検査で禁止せず、`--lib` ビルドで判定する。
+
+- **scriptc 0.4.11 の実測**（`/tmp` の probe、facade と同じ tsconfig 設定）: `Date.now()`、`new Date().getTime()`、`Math.random()`、`performance.now()`、`import { randomBytes } from "crypto"` は、`coverage --tier static-only` で error 0、`build --lib` で `.lib.a` を生成できた。`performance.timeOrigin` は SC2020（lowering なし）で落ちた。
+- **再判定の方法**: 新しい静的検査の規則で、未マーカーのファイルを全件、マーカー付きと仮定して閉包を不動点まで絞り込んだ。旧規則と比べて新たに通るファイルを、static-only coverage と、時刻・乱数の経路を呼ぶ `--lib` probe で確認した。
+- **新たに静的検査を通るようになった 4 件**。どれも時刻・乱数以外の blocker で `--lib` の条件を満たさないため、マーカーは付けていない。
+
+| ファイル | 時刻・乱数の `--lib` | マーカーを付けない理由（scriptc 0.4.11） | 対応する後続 |
+| --- | --- | --- | --- |
+| `common/src/binary.ts` | `random16` / `random32`（`randomBytes`）を呼ぶ probe は成功 | 同じファイルの `any[]`（117 行目など）が SC2009（unreached） | A |
+| `rtp/src/extra/processor/dtx.ts` | — | `{}` 型の class field（`internalStats = {}`）が SC1090 | C |
+| `rtp/src/extra/processor/dtxCallback.ts` | — | `dtx.ts` の blocker と、mixin による `extends` が SC1090 / SC2008 | C |
+| `webrtc/src/media/stats.ts` | `getStatsTimestamp()` が `performance.timeOrigin` の SC2020 で失敗 | 時刻 API 自体の lowering がない。ほかに `Map` の継承（SC1090）など | C（`timeOrigin` を引数で受け取るか、scriptc の対応を待つ） |
+
+- **新たにマーカーを付けた 1 件**: `webrtc/src/media/sender/senderReportHistory.ts`。時刻（単調時刻の秒）を引数で受け取って RTT を求める純粋なロジックで、チケットの候補調査の後に develop の merge で入ったファイル。静的検査と coverage を通り、webrtc の facade に `senderReportRttSec` を足して `--lib` ビルドが通ることを確認した。これでマーカー付きは 48 件（webrtc 15）になった。
+- 時刻・乱数を使っていても、従来の barrel（`common/src/index.ts`、`imports/common.ts`、`rtp/src/index.ts`）経由で閉包が崩れるファイル（`dtls/src/handshake/random.ts`、`rtp/src/extra/processor/jitterBuffer.ts` など）は、引き続き A の後に判定する。
+- 参考: 再判定の過程で、時刻・乱数と関係なく静的検査と単体の coverage を通る未マーカーのファイルも見つかった（`common/src/type.ts`、`dtls/src/typings/domain.ts`、`rtp/src/extra/processor/interface.ts`、`rtp/src/extra/container/{ogg,webm/ebml}/index.ts`、`webrtc/src/polyfill/{browserIdentity,existingMediaDevices,rtcSessionDescription,trackStop}.ts`、`webrtc/src/types/domain.ts`）。今回の追加要件（時刻・乱数）の範囲外なので、facade での `--lib` 確認とマーカーの付与は行っていない。後続で判定する。
 
 ## 3. 後続 A〜E
 
-### A. Sans-I/O barrel の追加と `random` の分離（2 barrel 方式）
+### A. Sans-I/O barrel の追加（2 barrel 方式）
 
 - **目的**: 従来の barrel 経由で `event` / `log` / `network` / `transport` を巻き込んでいるファイルを、import の specifier を変えるだけで Sans-I/O にできるようにする。
 - **対象ファイル**: 第 1 段階の実装後に、静的検査の規則で再取得した一覧（38 ファイル）。従来の common barrel の import を Sans-I/O barrel に替えれば、閉包判定と禁止 API 検査を通るもの。31 ファイルは common barrel を直接 import し、残りの 7 ファイルはそれらを経由して巻き込まれている。scriptc 固有の blocker が残るものは C で扱う。
   - dtls（20）: `handshake/binary.ts`、`handshake/extensions/{ellipticCurves,renegotiationIndication,signature,useSrtp}.ts`、`handshake/message/{alert,certificate,changeCipherSpec,finished}.ts`、`handshake/message/client/{certificateVerify,keyExchange}.ts`、`handshake/message/server/{certificateRequest,helloDone,helloVerifyRequest,keyExchange}.ts`、`record/builder.ts`、`record/message/{fragment,header,plaintext}.ts`、`util/binary.ts`
   - rtp（17）: `extra/container/webm/util.ts`、`rtcp/{header,rr,sdes,sr}.ts`、`rtcp/psfb/{fullIntraRequest,pictureLossIndication,remb}.ts`、`rtcp/rtpfb/{nack,transportWideSequence}.ts`、`rtp/{continuity,headerExtension,padding,rtp,rtx,sendHeaderExtensions}.ts`、`srtp/packet.ts`
   - sctp（1）: `chunk.ts`
-  - `debug` / `random16` / `random32` を import するファイル（`rtp/{util,codec/vp8,codec/base,codec/av1,rtcp/rtcp,rtcp/rtpfb/twcc,rtp/red/packet}.ts`、`dtls/{record/receive,context/dtls}.ts` など）は含まない（B の対象）。
+  - `debug` を import するファイルは含まない（B の対象）。`random16` / `random32` だけを import するファイルは、2026-11-13 の条件の明確化で A の対象に入る。A の実施時に一覧を取り直す。
 - **作業手順**:
-  1. `common/src/binary.ts` の `random16` / `random32` を `common/src/random.ts` へ移す。`common/src/index.ts` から re-export して公開 API を保つ。
+  1. （2026-11-13 の条件の明確化で不要になった）`random16` / `random32` の `common/src/random.ts` への分離。`randomBytes` は `--lib` でビルドできるため、`binary.ts` に残したまま Sans-I/O barrel の構成員にできる。
   2. Sans-I/O barrel の構成員を、単体で `--tier static-only` の coverage と `--lib` を通るように直す: `crc.ts:12` の `new Array(256)`（型付き配列にする）、`binary.ts:107,112` の `any[]`、`binaryData.ts:60,208` の型のない `obj`、`queue.ts` の generator（`[Symbol.iterator]` を generator でない iterator object にするか、`queue` を barrel に入れない）。直したファイルにマーカーを付ける。
-  3. マーカー付きの `common/src/sansio.ts` を追加する（`binary` / `binaryData`（`export * as binaryData`）/ `crc` / `number` / `queue` / `type` を re-export）。`common/src/index.ts` は `export * from "./sansio"` と、Sans-I/O でないモジュール（`event` / `log` / `network` / `promise` / `random` / `transport`）の re-export だけにする。
+  3. マーカー付きの `common/src/sansio.ts` を追加する（`binary` / `binaryData`（`export * as binaryData`）/ `crc` / `number` / `queue` / `type` を re-export）。`common/src/index.ts` は `export * from "./sansio"` と、Sans-I/O でないモジュール（`event` / `log` / `network` / `promise` / `transport`）の re-export だけにする。
   4. マーカー付きの `packages/<pkg>/src/imports/commonSansIo.ts` を追加する（dtls は `asn1` も re-export する）。
   5. Sans-I/O の symbol だけを import している文の specifier を、`common/src` → `common/src/sansio`、`imports/common` → `imports/commonSansIo` に書き換える（named import の中身は変えない）。
   6. 対象ファイルのうち `sans-io:scriptc` を通るものにマーカーを付け、facade（`tools/sans-io/scriptc/<pkg>.entry.mts` / `.exports.json`）に呼び出しを足す。通らないものは C に回す。
@@ -109,13 +131,13 @@ node tools/sans-io/check.mjs --list
 - **検証コマンド**: `npm run sans-io:check`、`npm run sans-io:scriptc`、変更したパッケージの `npm test`、`npm run type`、`npm run test:small`。
 - **完了条件**: Sans-I/O barrel と構成員、通るようになった対象ファイルにマーカーが付き、上の検証が通る。
 
-### B. log・時刻・乱数の注入
+### B. log の注入（時刻・乱数は `--lib` で落ちる場合だけ）
 
-- **目的**: `log.ts`（`debug()`）、`Date`、`randomBytes` / `random16` / `random32` への依存を、引数や戻り値での注入に替える。
+- **目的**: `log.ts`（`debug()`）への依存を、引数や戻り値での注入に替える。時刻・乱数は 2026-11-13 の条件の明確化で `--lib` ビルドの判定に任せたため、`--lib` で落ちる API（`performance.timeOrigin` など）を使う場合だけ注入する。
 - **対象ファイル**: `dtls/src/record/receive.ts`、`dtls/src/context/dtls.ts`、`dtls/src/handshake/random.ts`、`webrtc/src/sdp.ts`（session id）、`rtp/src/extra/processor/jitterBuffer.ts`、`debug` / `random*` を import する rtp の codec / RTCP（A の対象外にしたもの）。
 - **作業手順**:
   1. ログは、関数を注入するか、状態や警告を戻り値で返す形にする。
-  2. 時刻は `nowMs: number`、乱数は生成済みの値か生成関数を引数で受け取る。
+  2. `--lib` で落ちる時刻・乱数 API だけ、時刻は `nowMs: number`、乱数は生成済みの値か生成関数を引数で受け取る。
   3. 呼び出し側（マーカーのないファイル）で、従来の `debug` / `Date.now()` / `randomBytes` を渡す。
 - **前提となる後続**: A。
 - **公開 API への影響**: 内部 API の引数が増える可能性がある。公開 API はデフォルト値で互換を保つ。
@@ -173,7 +195,7 @@ A ──┬── B ──┐
     └── E ──┘
 ```
 
-- A を最初に行う。手順は「random の分離 → 構成員の型付け（`crc` / `binary` / `binaryData` / `queue`）→ Sans-I/O barrel の追加 → specifier の書き換え → マーカーの付与」の順にする。構成員を直す前に barrel を足すと、barrel を使う全員が `--lib` で落ちる。
+- A を最初に行う。手順は「構成員の型付け（`crc` / `binary` / `binaryData` / `queue`）→ Sans-I/O barrel の追加 → specifier の書き換え → マーカーの付与」の順にする。構成員を直す前に barrel を足すと、barrel を使う全員が `--lib` で落ちる。
 - B / C / E は A の後なら並行して進められる。
 - rtp の Sans-I/O barrel は、rtp の RTP / RTCP パケットが C でマーカー付きになってから追加する（A の手順 7）。
 - D は A〜C の後に要否を判断する。
@@ -181,5 +203,5 @@ A ──┬── B ──┐
 ## 5. 見直し条件
 
 - **scriptc を CI で実行するか**: scriptc が 1.0 になったとき、またはマーカー付きファイルが大きく増えたとき（A の完了時など）に、Node 24 の CI job（`paths` で `packages/*/src/**` と `tools/sans-io/**` に限定）の追加を検討する。それまでは `sans-io:scriptc` を手動で実行し、結果を PR に書く。
-- **後続 D の方式**: scriptc の `--lib` が `createCipheriv` / `createDecipheriv` を扱えるようになったら、host callback ではなく scriptc 内で暗号を使う方式を再検討する（`node:crypto` の実行時 import を禁止する規則は維持するかも含めて判断する）。
-- **scriptc のバージョンを上げるとき**: `tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION` を変え、`sans-io:scriptc` を実行する。診断コードと対応範囲が変わるため、失敗したファイルは個別に原因を確認し、この文書の除外理由も更新する。
+- **後続 D の方式**: scriptc の `--lib` が `createCipheriv` / `createDecipheriv` を扱えるようになったら、host callback ではなく scriptc 内で暗号を使う方式を再検討する（`node:crypto` の乱数以外の実行時 import を禁止する規則は維持するかも含めて判断する）。
+- **scriptc のバージョンを上げるとき**: `tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION` を変え、`sans-io:scriptc` を実行する。時刻・乱数の可否もこのビルドで決まるので、2 章の再判定（`performance.timeOrigin` など）もやり直す。診断コードと対応範囲が変わるため、失敗したファイルは個別に原因を確認し、この文書の除外理由も更新する。

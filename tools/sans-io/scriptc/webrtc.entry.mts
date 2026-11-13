@@ -19,6 +19,7 @@ import { OveruseDetector } from "../../../packages/webrtc/src/media/sender/estim
 import { ProbeController } from "../../../packages/webrtc/src/media/sender/estimators/gcc/probeController.ts";
 import { RttBasedBackoff } from "../../../packages/webrtc/src/media/sender/estimators/gcc/rttBasedBackoff.ts";
 import { TrendlineEstimator } from "../../../packages/webrtc/src/media/sender/estimators/gcc/trendlineEstimator.ts";
+import { SenderReportHistory } from "../../../packages/webrtc/src/media/sender/senderReportHistory.ts";
 
 export function nackFeedbackType(): string {
   return useNACK().type;
@@ -109,4 +110,16 @@ export function correctedRttMs(rttMs: number): number {
 
 export function maxProbeBps(estimatedBps: number): number {
   return maxProbeBitrateBps("delay_based_limited", estimatedBps);
+}
+
+/** Records one SR at `sentAtSec` and returns the RTT (seconds, -1 if unmatched) of a report block received at `nowSec`. */
+export function senderReportRttSec(
+  lsr: number,
+  sentAtSec: number,
+  dlsr: number,
+  nowSec: number,
+): number {
+  const history = new SenderReportHistory();
+  history.record(lsr, sentAtSec);
+  return history.roundTripTime(lsr, dlsr, nowSec) ?? -1;
 }
