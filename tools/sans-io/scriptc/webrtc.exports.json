@@ -1,0 +1,50 @@
+[
+  {
+    "export": "nackFeedbackType",
+    "symbol": "werift_webrtc_nack_feedback_type",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "acknowledgedBitrateBps",
+    "symbol": "werift_webrtc_acknowledged_bitrate_bps",
+    "params": ["f64", "f64"],
+    "returns": "f64"
+  },
+  {
+    "export": "delayBasedTargetBps",
+    "symbol": "werift_webrtc_delay_based_target_bps",
+    "params": ["f64", "f64"],
+    "returns": "f64"
+  },
+  {
+    "export": "lossBasedEstimateBps",
+    "symbol": "werift_webrtc_loss_based_estimate_bps",
+    "params": ["f64", "f64"],
+    "returns": "f64"
+  },
+  {
+    "export": "initialProbeCount",
+    "symbol": "werift_webrtc_initial_probe_count",
+    "params": ["f64", "f64"],
+    "returns": "f64"
+  },
+  {
+    "export": "alrBudgetRatio",
+    "symbol": "werift_webrtc_alr_budget_ratio",
+    "params": ["f64", "f64"],
+    "returns": "f64"
+  },
+  {
+    "export": "correctedRttMs",
+    "symbol": "werift_webrtc_corrected_rtt_ms",
+    "params": ["f64"],
+    "returns": "f64"
+  },
+  {
+    "export": "maxProbeBps",
+    "symbol": "werift_webrtc_max_probe_bps",
+    "params": ["f64"],
+    "returns": "f64"
+  }
+]

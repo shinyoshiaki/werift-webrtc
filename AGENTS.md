@@ -16,7 +16,7 @@ Rules that apply to one package or directory belong in the nearest `AGENTS.md`.
 
 1. Read the nearest `AGENTS.md` before editing files in a directory.
 2. Fix root causes. Failing tests, type errors, protocol validation, and interop failures point at real bugs, so don't silence them.
-3. Follow existing patterns: manager-style orchestration in `packages/webrtc`, asynchronous notifications through the custom `Event` class, and package-local error handling instead of broad catch-and-ignore.
+3. Follow existing patterns: manager-style orchestration in `packages/webrtc`, asynchronous notifications through the custom `Event` class (except in Sans-I/O modules, Do 12), and package-local error handling instead of broad catch-and-ignore.
 4. When you change public API, protocol behavior, examples, or WPT wiring, update the docs or examples that demonstrate it.
 5. Keep upstream-WPT-only strict behavior inside the `packages/webrtc/tools/wpt-runner/*` wrappers, so the default `packages/webrtc/src` API keeps werift's convenience behavior.
 6. Write tests as Arrange / Act / Assert. Put shared Arrange setup in one reusable utility file per test area instead of repeating it, and comment each Act / Assert step in Japanese so the intent and the checked outcome are clear.
@@ -25,6 +25,10 @@ Rules that apply to one package or directory belong in the nearest `AGENTS.md`.
 9. Run `git submodule update --init --recursive` after checkout before WPT work.
 10. Generated docs (`doc/`, `packages/*/doc`): resolve conflicts by regenerating with `npm run doc` from the final source, not by merging text. After a merge, check that public APIs match the generated docs, READMEs, and `changelog.md`.
 11. When code and docs disagree, decide the correct behavior from history, requirements, specs, and compatibility, then fix the side that is wrong.
+12. Sans-I/O modules: a `packages/*/src` file whose line 1 starts with `// werift:sans-io` must stay Sans-I/O and buildable as a scriptc library (`scriptc build --lib`, verified with the pinned scriptc version).
+    * Don't bring in I/O (sockets, files, `process`, `fetch`), time (`Date.now()`, argument-less `new Date()`, `performance`, timers), randomness (`Math.random()`, `randomBytes`), the custom `Event` class, logging (`common/src/log.ts`), `async` / `await` / `Promise`, runtime imports of Node builtins (including `node:crypto`; `import type` is fine) or npm packages, dynamic `import()` / `require()`, or the full barrels (`common/src/index.ts`, `imports/common.ts`, ...). Inject what you need through arguments, return values, or interfaces received with `import type`.
+    * Runtime imports and re-exports may only target marked files. There are two kinds of barrel: the full barrels (unmarked, everything) and marked Sans-I/O barrels (`index.ts`, `sansio.ts`, or `imports/*.ts` that contain only re-exports of marked modules). Marked files import a Sans-I/O barrel or marked leaf files. Don't add a non-Sans-I/O module to a Sans-I/O barrel; add only modules that pass `--tier static-only` coverage on their own, because one blocker in a barrel member breaks every user of that barrel.
+    * Mark a file (marker on line 1, then a blank line, above any existing header) once it meets the conditions; its package facade in `tools/sans-io/scriptc/<pkg>.entry.mts` / `<pkg>.exports.json` must call it. The plan for the files that don't qualify yet is `docs/design/sans-io-followup-plan.md`.
 
 ## Don't
 
@@ -32,6 +36,7 @@ Rules that apply to one package or directory belong in the nearest `AGENTS.md`.
 * Don't stop test servers or browsers with pattern-based kills (`pkill -f`, `killall`); they can match the agent's own shell. Stop them by PID or through the runner's stop path.
 * Don't end a turn while a background test or build you started is still running, unless you report it as unfinished.
 * Don't put credentials, secrets, or machine-specific setup in any `AGENTS.md`.
+* Don't silently remove a `// werift:sans-io` marker to make a change that breaks the property. First try to move the I/O to the caller; if the marker must go, state the reason in the PR.
 
 ## Commands
 
@@ -39,7 +44,10 @@ Rules that apply to one package or directory belong in the nearest `AGENTS.md`.
 | --- | --- |
 | build all packages | `npm run build` |
 | type-check workspace | `npm run type` |
-| package / unit tests | `npm run test:small` |
+| package / unit tests (starts with the Sans-I/O static check) | `npm run test:small` |
+| Sans-I/O static check (in `test:small`) | `npm run sans-io:check` |
+| Sans-I/O static check tests (in `test:small`) | `npm run test:sans-io` |
+| Sans-I/O scriptc build check (manual, Node 24+, large first download, not in CI) | `npm run sans-io:scriptc` |
 | full suite including E2E | `npm run test` |
 | E2E only (verbose: `e2e:verbose`) | `npm run e2e` |
 | broad workspace validation | `npm run ci` |
@@ -64,6 +72,7 @@ Start with the narrowest package command, and widen to workspace commands only w
 * Cross-package, public API, or protocol changes: `npm run type` and `npm run test:small`; `npm run ci` when the change spans the full stack.
 * WPT runner, dummy media, or allowlist changes: `npm run wpt`; also `npm run wpt:coverage` when coverage or baseline wiring changes.
 * Browser interop or signaling changes: the relevant example and/or `npm run e2e`. For a failing E2E, reproduce with only the affected test file first, then run the full suite as final validation. Root `examples/` demos in the `examples/e2e` catalog also need `npm run examples:e2e`.
+* Marked Sans-I/O files, adding or removing a marker, or `tools/sans-io/**`: `npm run sans-io:check` and `npm run test:sans-io` (both run in `test:small`), then `npm run sans-io:scriptc` on Node 24+ and record its result in the PR. CI doesn't run scriptc, so don't skip this manual check.
 * Infrastructure-backed E2E: run the targeted scenario with its opt-in environment flag, so the real dependency path is exercised.
 * `integration/werift-mediasoup-interop`: follow that directory's `AGENTS.md`.
 

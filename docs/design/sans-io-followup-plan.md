@@ -1,0 +1,185 @@
+# Sans-I/O モジュールの後続プラン
+
+`// werift:sans-io` マーカー（ファイル 1 行目）を付けたモジュールを増やすための後続作業 A〜E をまとめる。後続チケットはこの文書を元に起票する。
+
+---
+
+## 1. 目的と前提
+
+### 定義（要約）
+
+規約の本文はルート `AGENTS.md` の Do 12（Sans-I/O modules）にある。ここでは要約だけを書く。
+
+| 条件 | 内容 |
+| --- | --- |
+| Sans-I/O | ファイル自身と、それが**実行時に** import するすべてのファイルが、I/O（socket / file / `process` / `fetch`）、時刻（`Date.now()`、引数なしの `new Date()`、`performance`、timer）、乱数、`async` / `Promise`、カスタム `Event`、`common/src/log.ts`、Node builtin（`node:crypto` を含む）と npm パッケージの実行時 import を持たない。`import type` は対象外。`Buffer` は許可する |
+| scriptc ライブラリビルド可能 | `scriptc coverage --tier static-only --fail-on blockers` で reached / unreached / deferred のどこにも error の group がなく、パッケージの facade（`tools/sans-io/scriptc/<pkg>.entry.mts`）経由の `scriptc build --lib` で `.lib.a` を生成できる |
+
+- 時刻・乱数・送信・暗号は、引数・戻り値・`import type` した interface で呼び出し側から注入する。
+- barrel は 2 種類にする（2 barrel 方式）。従来の barrel（`common/src/index.ts`、`imports/common.ts` など。マーカーなし）は残し、Sans-I/O 専用の barrel（マーカー付き、re-export だけ）を足す。静的検査はマーカー付き barrel をすでに許可している。
+
+### マーカー付きファイルの一覧
+
+この文書には一覧を書かない。マーカーそのものが正（SSOT）で、次のコマンドで列挙できる。
+
+```sh
+node tools/sans-io/check.mjs --list
+```
+
+### 検査
+
+| コマンド | 内容 | 実行される場面 |
+| --- | --- | --- |
+| `npm run sans-io:check` | マーカー位置、実行時 import の閉包、禁止 API の静的検査（`tools/sans-io/check.mjs`、Node 22.18+、追加依存なし） | `test:small`（ローカル + CI） |
+| `npm run test:sans-io` | 静的検査のテスト（`tools/sans-io/check.test.mjs`） | `test:small`（ローカル + CI） |
+| `npm run sans-io:scriptc` | 静的検査 → facade の網羅 → 全マーカー付きファイルと facade の static-only coverage → パッケージごとの `--lib` smoke（`tools/sans-io/scriptc.mjs`、`SCRIPTC_VERSION` で固定） | 手動のみ（Node 24+。初回は約 550MB のダウンロード） |
+
+## 2. 第 1 段階の実施結果
+
+### 検証環境
+
+| 項目 | 値 |
+| --- | --- |
+| revision | `d181883e7`（develop を merge 済みの ticket worktree）+ 第 1 段階の未コミット差分 |
+| Node.js | v24.22.2（`sans-io:check` / `test:sans-io` は v22.23.5 でも確認） |
+| scriptc | 0.4.11（`npx --yes scriptc@0.4.11`） |
+
+### マーカーを付けたファイル数
+
+| パッケージ | 件数 |
+| --- | --- |
+| common | 3 |
+| dtls | 8 |
+| ice | 2 |
+| ice-server | 1 |
+| rtp | 17 |
+| sctp | 2 |
+| webrtc | 14 |
+| 合計 | 47 |
+
+### 候補から除外したファイルと理由
+
+チケットの候補 55 件のうち、次の 8 件は検査で条件 2（scriptc ライブラリビルド可能）を満たさなかったため、マーカーを付けていない。どれも Sans-I/O ではある。候補の調査はファイル単体の coverage の exit code で判定していたが、exit code は unreached の blocker を反映せず、ファイル単体では呼ばれない本体の blocker と、ライブラリモード固有の SC4005 も検出しない。
+
+| ファイル | 検出した検査 | 理由 | 対応する後続 |
+| --- | --- | --- | --- |
+| `common/src/queue.ts` | `--lib` smoke | `*[Symbol.iterator]()` の generator が SC4005（library mode requires an async_free module graph） | A（Sans-I/O barrel の構成員なので、barrel を作る前に直す） |
+| `dtls/src/cipher/suites/null.ts` | `--lib` smoke（facade から `encrypt` を呼んだとき） | 基底クラスとシグネチャの違う override（`encrypt(session: any, data: Buffer)` vs `encrypt(...args: any)`）が SC1090 | C |
+| `rtp/src/srtp/session.ts` | `--lib` smoke（facade から `Session` を生成したとき） | `any` 型の class field（`ContextCls: any`）が SC1090 | C |
+| `rtp/src/srtp/cipher/index.ts` | coverage（unreached / deferred） | `return [] as any` の union 変換（SC2003）、`RtpHeader` 型（SC2001 / SC2009） | C（`RtpHeader` は A の後に C で直す `rtp.ts` に依存） |
+| `ice/src/turn/credential.ts` | coverage（unreached） | `credentialRetryOf()` の引数 `Message`（`setAttribute(key, value: any)`）が SC2009、メソッド呼び出しが SC1090 | C（`Message` の型付け、または `Message` を受けない関数への分割） |
+| `webrtc/src/errors.ts` | coverage（unreached） | `class OverconstrainedError extends DOMException` が SC1090 | C（`DOMException` 依存部分を別ファイルに分ける） |
+| `webrtc/src/negotiation/internalState.ts` | coverage（unreached） | 引数 `RTCRtpTransceiver` の型（`RTCRtpCodecParameters` など）が SC2009 | C（`ridRouteKey` などの純粋な関数を別ファイルに分ける） |
+| `webrtc/src/negotiation/iceRestartRequest.ts` | `--lib` smoke（facade から `request()` を呼んだとき） | 引数 `SessionDescription` の型（`GroupDescription`）が SC2009 | C（ufrag の配列を受け取る形にする） |
+
+`common/src/crc.ts` は、チケットの段階で候補から外している（`new Array(256)` の `any[]` が SC2009、非配列要素への代入が SC1090）。A の手順 2 で直す。
+
+### 各検査の結果
+
+| 検査 | 結果 |
+| --- | --- |
+| `npm run sans-io:check` | 47 ファイル、違反 0（約 0.15 秒） |
+| `npm run test:sans-io` | 12 テストすべて成功（正常系 4、異常系 6、facade の閉包 1、実リポジトリ 1） |
+| `npm run sans-io:scriptc` | static-only coverage: 47 ファイル + facade 7 個で error の group 0、crash 0。facade の網羅: 7 パッケージとも、実行時 export を持つマーカー付きファイルをすべて import し、未マーカーのファイルを実行時 import していない。`--lib` smoke: `common.lib.a` `dtls.lib.a` `ice.lib.a` `ice-server.lib.a` `rtp.lib.a` `sctp.lib.a` `webrtc.lib.a` を生成（全体で約 17 秒） |
+| Node 22 での `sans-io:scriptc` | 理由（Node 24+ が必要）を表示して exit 1 |
+| `npm run type` / `npm run test:small` | 成功 |
+| `npm run format` 後のマーカー | 47 ファイルとも 1 行目に残る |
+| `npm run doc`（webrtc の typedoc を一時ディレクトリへ生成して `doc/` と比較） | マーカー由来の差分なし |
+
+## 3. 後続 A〜E
+
+### A. Sans-I/O barrel の追加と `random` の分離（2 barrel 方式）
+
+- **目的**: 従来の barrel 経由で `event` / `log` / `network` / `transport` を巻き込んでいるファイルを、import の specifier を変えるだけで Sans-I/O にできるようにする。
+- **対象ファイル**: 第 1 段階の実装後に、静的検査の規則で再取得した一覧（38 ファイル）。従来の common barrel の import を Sans-I/O barrel に替えれば、閉包判定と禁止 API 検査を通るもの。31 ファイルは common barrel を直接 import し、残りの 7 ファイルはそれらを経由して巻き込まれている。scriptc 固有の blocker が残るものは C で扱う。
+  - dtls（20）: `handshake/binary.ts`、`handshake/extensions/{ellipticCurves,renegotiationIndication,signature,useSrtp}.ts`、`handshake/message/{alert,certificate,changeCipherSpec,finished}.ts`、`handshake/message/client/{certificateVerify,keyExchange}.ts`、`handshake/message/server/{certificateRequest,helloDone,helloVerifyRequest,keyExchange}.ts`、`record/builder.ts`、`record/message/{fragment,header,plaintext}.ts`、`util/binary.ts`
+  - rtp（17）: `extra/container/webm/util.ts`、`rtcp/{header,rr,sdes,sr}.ts`、`rtcp/psfb/{fullIntraRequest,pictureLossIndication,remb}.ts`、`rtcp/rtpfb/{nack,transportWideSequence}.ts`、`rtp/{continuity,headerExtension,padding,rtp,rtx,sendHeaderExtensions}.ts`、`srtp/packet.ts`
+  - sctp（1）: `chunk.ts`
+  - `debug` / `random16` / `random32` を import するファイル（`rtp/{util,codec/vp8,codec/base,codec/av1,rtcp/rtcp,rtcp/rtpfb/twcc,rtp/red/packet}.ts`、`dtls/{record/receive,context/dtls}.ts` など）は含まない（B の対象）。
+- **作業手順**:
+  1. `common/src/binary.ts` の `random16` / `random32` を `common/src/random.ts` へ移す。`common/src/index.ts` から re-export して公開 API を保つ。
+  2. Sans-I/O barrel の構成員を、単体で `--tier static-only` の coverage と `--lib` を通るように直す: `crc.ts:12` の `new Array(256)`（型付き配列にする）、`binary.ts:107,112` の `any[]`、`binaryData.ts:60,208` の型のない `obj`、`queue.ts` の generator（`[Symbol.iterator]` を generator でない iterator object にするか、`queue` を barrel に入れない）。直したファイルにマーカーを付ける。
+  3. マーカー付きの `common/src/sansio.ts` を追加する（`binary` / `binaryData`（`export * as binaryData`）/ `crc` / `number` / `queue` / `type` を re-export）。`common/src/index.ts` は `export * from "./sansio"` と、Sans-I/O でないモジュール（`event` / `log` / `network` / `promise` / `random` / `transport`）の re-export だけにする。
+  4. マーカー付きの `packages/<pkg>/src/imports/commonSansIo.ts` を追加する（dtls は `asn1` も re-export する）。
+  5. Sans-I/O の symbol だけを import している文の specifier を、`common/src` → `common/src/sansio`、`imports/common` → `imports/commonSansIo` に書き換える（named import の中身は変えない）。
+  6. 対象ファイルのうち `sans-io:scriptc` を通るものにマーカーを付け、facade（`tools/sans-io/scriptc/<pkg>.entry.mts` / `.exports.json`）に呼び出しを足す。通らないものは C に回す。
+  7. rtp の Sans-I/O barrel（`imports/rtp.ts` の対になるもの）は、rtp の RTCP / RTP パケットがマーカー付きになってから（C の後）に追加する。`rtp/src/index.ts` は `import "buffer"` の副作用を持つ公開 entry なので、内部ファイル（例: `rtp/src/sansio.ts`）にし、package の `exports` には出さない。
+- **前提となる後続**: なし（B〜E の前提）。
+- **公開 API への影響**: なし。`common/src/index.ts` の実行時 export が変更前後で一致することを確認する（チケットの実測では 44 個が一致）。
+- **検証コマンド**: `npm run sans-io:check`、`npm run sans-io:scriptc`、変更したパッケージの `npm test`、`npm run type`、`npm run test:small`。
+- **完了条件**: Sans-I/O barrel と構成員、通るようになった対象ファイルにマーカーが付き、上の検証が通る。
+
+### B. log・時刻・乱数の注入
+
+- **目的**: `log.ts`（`debug()`）、`Date`、`randomBytes` / `random16` / `random32` への依存を、引数や戻り値での注入に替える。
+- **対象ファイル**: `dtls/src/record/receive.ts`、`dtls/src/context/dtls.ts`、`dtls/src/handshake/random.ts`、`webrtc/src/sdp.ts`（session id）、`rtp/src/extra/processor/jitterBuffer.ts`、`debug` / `random*` を import する rtp の codec / RTCP（A の対象外にしたもの）。
+- **作業手順**:
+  1. ログは、関数を注入するか、状態や警告を戻り値で返す形にする。
+  2. 時刻は `nowMs: number`、乱数は生成済みの値か生成関数を引数で受け取る。
+  3. 呼び出し側（マーカーのないファイル）で、従来の `debug` / `Date.now()` / `randomBytes` を渡す。
+- **前提となる後続**: A。
+- **公開 API への影響**: 内部 API の引数が増える可能性がある。公開 API はデフォルト値で互換を保つ。
+- **検証コマンド**: `npm run sans-io:check`、`npm run sans-io:scriptc`、変更したパッケージの `npm test`、`npm run type`、`npm run test:small`。DTLS / SDP に触れる場合は `npm run e2e` と `npm run wpt`。
+- **完了条件**: 対象ファイルにマーカーが付き、上の検証が通る。
+
+### C. scriptc 固有の blocker の解消
+
+- **目的**: Sans-I/O ではあるが、scriptc 0.4.11 で lower できない構文を書き換える。
+- **対象ファイル**:
+  - チケットの段階で分かっていたもの: `sctp/src/chunk.ts`（継承フィールドの再宣言、program 外 class の継承、static member の class 値経由読み出し）、`rtp/src/rtcp/psfb/index.ts`、`dtls/src/handshake/extensions/useSrtp.ts`、`dtls/src/helper.ts`（`Object.entries`）、`webrtc/src/media/parameters.ts`（`Object.assign`）。
+  - A の後に static-only で残るもの: `rtp/src/rtcp/{header,rr}.ts` の `Object.assign`、`rtp/src/rtp/rtp.ts` の `Object.assign` / `any[]` / `RtpHeader` の object spread など。
+  - 第 1 段階で除外した 7 件（2 章の表）: `dtls/src/cipher/suites/null.ts`、`rtp/src/srtp/{session,cipher/index}.ts`、`ice/src/turn/credential.ts`、`webrtc/src/{errors,negotiation/internalState,negotiation/iceRestartRequest}.ts`。
+- **作業手順**:
+  1. `sans-io:scriptc` の出力（code / scope / 位置）で blocker を確認する。
+  2. `Object.entries` / `Object.assign` / object spread / `any[]` / `any` 型の field を、型の付いた明示的なコードに書き換える。class 継承の問題は、override のシグネチャを揃えるか、継承をやめて合成にする。
+  3. lower できない型（`DOMException` の継承、`SessionDescription`、`RTCRtpTransceiver`、`Message`）を引数に持つ関数は、純粋な部分を別ファイルに分けるか、必要な値だけ（ufrag の配列など）を受け取る形にする。
+  4. 直したファイルにマーカーを付け、facade に呼び出しを足す。
+- **前提となる後続**: A（barrel 経由の blocker を先に消さないと、固有の blocker を切り分けられない）。
+- **公開 API への影響**: `sctp/src/chunk.ts` の class 階層、`rtp` の `RtpHeader` / `RtcpHeader`、`webrtc` の `OverconstrainedError` は公開 export に含まれるため、型と振る舞いの互換を確認する（`type:public` を含む `npm test`）。
+- **検証コマンド**: `npm run sans-io:check`、`npm run sans-io:scriptc`、変更したパッケージの `npm test`、`npm run type`、`npm run test:small`、`npm run e2e`。WPT に関わるもの（`errors.ts`、negotiation）は `npm run wpt`。
+- **完了条件**: 対象ファイルにマーカーが付き、上の検証が通る。
+
+### D. 暗号 provider の注入
+
+- **目的**: AES-CTR / GCM / HMAC / hash を interface 越しに受け取る形にし、暗号を使う層も Sans-I/O にする（`node:crypto` の実行時 import は禁止。`import type` は可）。
+- **対象ファイル**: `rtp/src/srtp/{cipher,context}/**`、`ice-server/src/stun/message.ts`、`ice/src/stun/message.ts`、`dtls/src/cipher/**`。
+- **作業手順**:
+  1. 必要な操作（`encrypt(key, iv, data)`、`hmac(algorithm, key, data)` など）を interface にまとめ、マーカー付きファイルでは `import type` で受け取る。
+  2. `node:crypto` を使う実装はマーカーのないファイルに置き、呼び出し側から渡す。
+  3. scriptc 0.4.11 の `--lib` は `createCipheriv` / `createDecipheriv` を SC4005 で拒否するので、ネイティブ化するときは host 側の callback（profile の `callbacks`）で提供する。
+- **前提となる後続**: A〜C。A〜C の後に、ネイティブ化の需要と scriptc の対応状況を見て要否を判断する。
+- **公開 API への影響**: 内部構造の変更が大きい。SRTP / DTLS / STUN の公開 class のコンストラクタ引数を変えない（既定の provider を内部で使う）。
+- **検証コマンド**: `npm run sans-io:check`、`npm run sans-io:scriptc`、変更したパッケージの `npm test`、`npm run type`、`npm run test:small`、`npm run e2e`、`npm run wpt`。
+- **完了条件**: 対象ファイルにマーカーが付き、上の検証が通る。
+
+### E. `node:net` の除去
+
+- **目的**: `isIPv4` / `isIPv6` を純粋な実装に置き換え、STUN 属性の parse / serialize を Sans-I/O にする。
+- **対象ファイル**: `ice-server/src/stun/{attributes,ip}.ts`（`ice` 側で同じものを使っている箇所を含む）。
+- **作業手順**:
+  1. IPv4 / IPv6 の判定と正規化を純粋な関数として実装し、`node:net` の結果と一致することをテストする。
+  2. `attributes.ts` 固有の scriptc blocker を確認して直す（C と同じ方法）。
+  3. マーカーを付け、ice-server / ice の facade に呼び出しを足す。
+- **前提となる後続**: A。
+- **公開 API への影響**: なし。
+- **検証コマンド**: `npm run sans-io:check`、`npm run sans-io:scriptc`、`cd packages/ice-server && npm test`、`cd packages/ice && npm test`、`npm run type`、`npm run test:small`。
+- **完了条件**: 対象ファイルにマーカーが付き、上の検証が通る。
+
+## 4. 推奨する実施順と依存関係
+
+```text
+A ──┬── B ──┐
+    ├── C ──┼── D（A〜C の後に要否を判断）
+    └── E ──┘
+```
+
+- A を最初に行う。手順は「random の分離 → 構成員の型付け（`crc` / `binary` / `binaryData` / `queue`）→ Sans-I/O barrel の追加 → specifier の書き換え → マーカーの付与」の順にする。構成員を直す前に barrel を足すと、barrel を使う全員が `--lib` で落ちる。
+- B / C / E は A の後なら並行して進められる。
+- rtp の Sans-I/O barrel は、rtp の RTP / RTCP パケットが C でマーカー付きになってから追加する（A の手順 7）。
+- D は A〜C の後に要否を判断する。
+
+## 5. 見直し条件
+
+- **scriptc を CI で実行するか**: scriptc が 1.0 になったとき、またはマーカー付きファイルが大きく増えたとき（A の完了時など）に、Node 24 の CI job（`paths` で `packages/*/src/**` と `tools/sans-io/**` に限定）の追加を検討する。それまでは `sans-io:scriptc` を手動で実行し、結果を PR に書く。
+- **後続 D の方式**: scriptc の `--lib` が `createCipheriv` / `createDecipheriv` を扱えるようになったら、host callback ではなく scriptc 内で暗号を使う方式を再検討する（`node:crypto` の実行時 import を禁止する規則は維持するかも含めて判断する）。
+- **scriptc のバージョンを上げるとき**: `tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION` を変え、`sans-io:scriptc` を実行する。診断コードと対応範囲が変わるため、失敗したファイルは個別に原因を確認し、この文書の除外理由も更新する。

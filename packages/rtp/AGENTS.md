@@ -14,6 +14,7 @@ Instructions for coding agents working in `packages/rtp`.
 1. Read the root `AGENTS.md` before editing.
 2. Keep browser-facing imports free of Node-only APIs unless the supported Vite polyfill provides them.
 3. Write tests in Arrange / Act / Assert phases with Japanese Act / Assert comments.
+4. Files whose line 1 starts with `// werift:sans-io` follow root `AGENTS.md` Do 12 (Sans-I/O modules); the marker is the list of such files.
 
 ## Don't
 
