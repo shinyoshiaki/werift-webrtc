@@ -2,10 +2,10 @@ import { createSocket } from "dgram";
 import { PassThrough } from "stream";
 
 import { RTCPeerConnection, useH264, useVP8 } from "../../src";
-import { OverconstrainedError } from "../../src/errors";
 import { RtcpRrPacket, RtpPacket } from "../../src/imports/rtp";
 import { MediaStream, MediaStreamTrack } from "../../src/media/track";
 import { createFileMediaPlayer } from "../../src/nonstandard/userMedia";
+import { OverconstrainedError } from "../../src/overconstrainedError";
 import {
   createCallbackRegister,
   createEmptyRegister,

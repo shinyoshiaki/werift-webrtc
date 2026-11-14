@@ -14,7 +14,7 @@
 // VP8 Payload Header P bit (keyframe when P=0) is left untouched in the
 // bitstream; only present when S=1 && PID=0 (RFC 7741 §4.3).
 
-import { getBit, paddingByte, random16 } from "../../../common/src";
+import { getBit, paddingByte, random16 } from "../../../common/src/sansio";
 import type { RtpHeader, RtpPacket } from "../rtp/rtp";
 import { assertRtpCodecPayloadLength } from "./assertPayload";
 import type { DePacketizerBase } from "./base";

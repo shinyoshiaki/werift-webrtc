@@ -19,7 +19,7 @@ import { prfVerifyDataClient, prfVerifyDataServer } from "../cipher/prf";
 import { SessionType, type SessionTypes } from "../cipher/suites/abstract";
 import type AEADCipher from "../cipher/suites/aead";
 import type { DtlsRandom } from "../handshake/random";
-import { binaryData } from "../imports/common";
+import { binaryData } from "../imports/commonSansIo";
 import type { DtlsPlaintext } from "../record/message/plaintext";
 import { createSelfSignedCertificatePem } from "./certificate";
 

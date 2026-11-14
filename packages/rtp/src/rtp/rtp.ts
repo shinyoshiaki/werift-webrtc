@@ -1,4 +1,4 @@
-import { BitWriter, getBit } from "../../../common/src";
+import { BitWriter, getBit } from "../../../common/src/sansio";
 
 export type Extension = { id: number; payload: Buffer };
 

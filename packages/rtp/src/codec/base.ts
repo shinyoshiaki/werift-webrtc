@@ -2,7 +2,7 @@
 // PacketizerBase mirrors the sequence/timestamp/marker semantics of
 // packages/webrtc BasePacketizer without depending on webrtc.
 
-import { random16 } from "../../../common/src";
+import { random16 } from "../../../common/src/sansio";
 import { MTU } from "../const";
 import { RtpHeader, RtpPacket } from "../rtp/rtp";
 

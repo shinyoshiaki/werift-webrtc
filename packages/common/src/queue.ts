@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * FIFO queue with amortized O(1) `shift()`.
  *
@@ -12,9 +14,14 @@ export class FifoQueue<T> implements Iterable<T> {
   /** Total number of elements removed from the front (for stable iteration). */
   private removed = 0;
 
-  constructor(items?: Iterable<T>) {
+  /**
+   * @param items initial elements (copied). An array rather than any
+   *   `Iterable`: iterating a generic iterable is not buildable with the
+   *   Sans-I/O scriptc `--lib` build.
+   */
+  constructor(items?: readonly T[]) {
     if (items) {
-      for (const item of items) this.items.push(item);
+      for (let i = 0; i < items.length; i++) this.items.push(items[i]);
     }
   }
 
@@ -105,14 +112,22 @@ export class FifoQueue<T> implements Iterable<T> {
    * across an `await`): elements removed meanwhile are skipped and iteration
    * continues with the current front instead of jumping over live elements.
    */
-  *[Symbol.iterator](): Iterator<T> {
+  [Symbol.iterator]() {
+    // Not a generator: scriptc --lib (Sans-I/O build) cannot lower generators.
     let position = this.removed;
-    while (true) {
-      const index = Math.max(0, position - this.removed);
-      if (index >= this.length) return;
-      position = this.removed + index + 1;
-      yield this.items[this.head + index];
-    }
+    // Like a generator, the iterator stays done once it reached the end.
+    let finished = false;
+    return {
+      next: () => {
+        const index = Math.max(0, position - this.removed);
+        if (finished || index >= this.length) {
+          finished = true;
+          return { value: undefined as T, done: true };
+        }
+        position = this.removed + index + 1;
+        return { value: this.items[this.head + index], done: false };
+      },
+    };
   }
 
   private reset() {

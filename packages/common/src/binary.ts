@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { randomBytes } from "crypto";
 
 export function random16() {
@@ -112,16 +114,20 @@ export function getBit(bits: number, startIndex: number, length: number = 1) {
   return v;
 }
 
+/**
+ * Binary string of `bits`, left-padded with "0" to 8 digits.
+ * A value with more than 8 binary digits is returned unpadded (not truncated).
+ */
 export function paddingByte(bits: number) {
-  const dec = bits.toString(2).split("");
-  return [...[...Array(8 - dec.length)].map(() => "0"), ...dec].join("");
+  return bits.toString(2).padStart(8, "0");
 }
 
+/**
+ * Binary string of `bits`, left-padded with "0" to `expectLength` digits.
+ * A value with more digits than `expectLength` is returned unpadded (not truncated).
+ */
 export function paddingBits(bits: number, expectLength: number) {
-  const dec = bits.toString(2);
-  return [...[...Array(expectLength - dec.length)].map(() => "0"), ...dec].join(
-    "",
-  );
+  return bits.toString(2).padStart(expectLength, "0");
 }
 
 export function bufferWriter(bytes: number[], values: (number | bigint)[]) {

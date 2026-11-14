@@ -7,7 +7,7 @@
 // fallback is individual Single NAL (same policy as H265Packetizer AP).
 // Depacketizer output is Annex-B (00 00 00 01 prefixed) for each NAL.
 
-import { BitStream, getBit } from "../../../common/src";
+import { BitStream, getBit } from "../../../common/src/sansio";
 import type { RtpHeader, RtpPacket } from "../rtp/rtp";
 import { assertRtpCodecPayloadLength } from "./assertPayload";
 import type { DePacketizerBase } from "./base";

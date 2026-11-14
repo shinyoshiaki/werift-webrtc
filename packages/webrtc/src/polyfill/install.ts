@@ -1,5 +1,4 @@
 import { RTCDataChannel } from "../dataChannel";
-import { OverconstrainedError } from "../errors";
 import {
   MediaStream,
   MediaStreamTrack,
@@ -7,6 +6,7 @@ import {
   RTCRtpSender,
   RTCRtpTransceiver,
 } from "../media";
+import { OverconstrainedError } from "../overconstrainedError";
 import { type RTCPeerConnectionConfig, RTCTrackEvent } from "../peerConnection";
 import { RTCDtlsTransport } from "../transport/dtls";
 import { RTCIceCandidate, RTCIceTransport } from "../transport/ice";

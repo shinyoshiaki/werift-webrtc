@@ -1734,3 +1734,13 @@ export function createLipsyncHarness(options: Partial<LipSyncOptions> = {}) {
     restore: () => nowSpy.mockRestore(),
   };
 }
+
+/**
+ * Same result as the former `Object.assign(this, props)` constructors: the
+ * field defaults of `create()` overwritten by every own property of `props`
+ * (an explicit `undefined` included). Reference for the explicit constructors.
+ */
+export const assignLikeFormerConstructor = (
+  create: () => object,
+  props: object,
+) => Object.assign(create(), props);

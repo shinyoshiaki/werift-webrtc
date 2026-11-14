@@ -1,6 +1,7 @@
-import { createWebRtcDomException, OverconstrainedError } from "../errors";
+import { createWebRtcDomException } from "../errors";
 import { EventTarget } from "../helper";
 import { MediaStream, type MediaStreamTrack } from "../media/track";
+import { OverconstrainedError } from "../overconstrainedError";
 import type {
   BoundMediaRegister,
   MediaStreamConstraints,

@@ -16,7 +16,7 @@
 
 ##### props
 
-`RTCRtpSimulcastParameters`
+`Pick`\<`RTCRtpSimulcastParameters`, `"rid"` \| `"direction"`\>
 
 #### Returns
 

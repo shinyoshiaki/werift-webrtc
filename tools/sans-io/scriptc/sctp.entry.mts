@@ -2,6 +2,7 @@
 // Wraps class / Buffer based APIs in number and bytes functions for the C ABI.
 
 import { SCTP_STATE, WEBRTC_PPID } from "../../../packages/sctp/src/const.ts";
+import { FifoQueue } from "../../../packages/sctp/src/imports/commonSansIo.ts";
 import {
   OutgoingSSNResetRequestParam,
   ReconfigResponseParam,
@@ -22,4 +23,12 @@ export function reconfigResponse(responseSequence: number): Uint8Array {
 
 export function webrtcStringPpid(): number {
   return WEBRTC_PPID.STRING + SCTP_STATE.ESTABLISHED * 0;
+}
+
+/** Queues the bytes, drops the first `drop` and returns the next one (-1 when empty). */
+export function fifoQueueAfterDrop(data: Uint8Array, drop: number): number {
+  const queue = new FifoQueue<number>();
+  for (let i = 0; i < data.length; i++) queue.push(data[i]);
+  for (let i = 0; i < drop; i++) queue.shift();
+  return queue.peek() ?? -1;
 }

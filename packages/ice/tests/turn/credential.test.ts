@@ -3,9 +3,13 @@ import type { AttributeKey } from "../../src/stun/attributes";
 import { classes, methods } from "../../src/stun/const";
 import { Message, parseMessage } from "../../src/stun/message";
 import {
-  credentialRetryOf,
+  credentialRetryOfChallenge,
   parseNonceSecurityFeatures,
 } from "../../src/turn/credential";
+import {
+  credentialChallengeOf,
+  credentialRetryOf,
+} from "../../src/turn/credentialMessage";
 import { TURN_TEST_REALM, turnTestIntegrityKey } from "../utils";
 
 function errorResponse(
@@ -223,6 +227,105 @@ describe("credentialRetryOf", () => {
 
     // Assert: エラーは最終結果として扱う
     expect(retry).toBeUndefined();
+  });
+});
+
+describe("credentialRetryOfChallenge", () => {
+  test("未認証 request への 401 は challenge の REALM と NONCE でリトライする", () => {
+    // Act: Message を介さずに、属性値だけで 401 を判定する
+    const retry = credentialRetryOfChallenge(
+      {
+        errorCode: 401,
+        nonce,
+        realm: TURN_TEST_REALM,
+        passwordAlgorithms: false,
+      },
+      unauthenticated,
+      undefined,
+    );
+
+    // Assert: challenge の REALM/NONCE を使う
+    expect(retry).toEqual({ realm: TURN_TEST_REALM, nonce });
+  });
+
+  test("REALM のない 438 は現在の REALM と新しい NONCE でリトライする", () => {
+    // Act: 属性値だけで Stale Nonce を判定する
+    const retry = credentialRetryOfChallenge(
+      { errorCode: 438, nonce, passwordAlgorithms: false },
+      authenticated,
+      TURN_TEST_REALM,
+    );
+
+    // Assert: REALM は現在の値のまま NONCE だけ更新する
+    expect(retry).toEqual({ realm: TURN_TEST_REALM, nonce });
+  });
+
+  test.each([
+    {
+      name: "ERROR-CODE なし",
+      challenge: { nonce, realm: "new.realm", passwordAlgorithms: false },
+    },
+    {
+      name: "PASSWORD-ALGORITHMS 付きの 401",
+      challenge: {
+        errorCode: 401,
+        nonce,
+        realm: "new.realm",
+        passwordAlgorithms: true,
+      },
+    },
+    {
+      name: "空の NONCE の 438",
+      challenge: {
+        errorCode: 438,
+        nonce: Buffer.alloc(0),
+        passwordAlgorithms: false,
+      },
+    },
+  ])("$name はリトライしない", ({ challenge }) => {
+    // Act: リトライ条件を満たさない challenge を判定する
+    const retry = credentialRetryOfChallenge(
+      challenge,
+      authenticated,
+      TURN_TEST_REALM,
+    );
+
+    // Assert: エラーは最終結果として扱う
+    expect(retry).toBeUndefined();
+  });
+});
+
+describe("credentialChallengeOf", () => {
+  test("エラー応答から ERROR-CODE / NONCE / REALM / PASSWORD-ALGORITHMS の有無を取り出す", () => {
+    // Act: 全属性を持つ 401 応答を読む
+    const challenge = credentialChallengeOf(
+      errorResponse(401, [
+        ["REALM", TURN_TEST_REALM],
+        ["NONCE", nonce],
+        ["PASSWORD-ALGORITHMS", Buffer.from([0, 2, 0, 0])],
+      ]),
+    );
+
+    // Assert: 判定に使う値がそのまま入る
+    expect(challenge).toEqual({
+      errorCode: 401,
+      nonce,
+      realm: TURN_TEST_REALM,
+      passwordAlgorithms: true,
+    });
+  });
+
+  test("ない属性は undefined、PASSWORD-ALGORITHMS は false になる", () => {
+    // Act: ERROR-CODE だけの 438 応答を読む
+    const challenge = credentialChallengeOf(errorResponse(438));
+
+    // Assert: NONCE / REALM は undefined
+    expect(challenge).toEqual({
+      errorCode: 438,
+      nonce: undefined,
+      realm: undefined,
+      passwordAlgorithms: false,
+    });
   });
 });
 

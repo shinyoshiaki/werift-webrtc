@@ -1,8 +1,10 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /* eslint-disable @typescript-eslint/ban-ts-comment */
 
 import type { HandshakeType } from "../../handshake/const";
-import { getObjectSummary } from "../../helper";
-import { binaryData } from "../../imports/common";
+import { dumpBuffer } from "../../helper";
+import { binaryData } from "../../imports/commonSansIo";
 
 const { decode, encode, types } = binaryData;
 
@@ -39,8 +41,24 @@ export class FragmentedHandshake {
     this.fragment = fragment;
   }
 
+  /** Number fields and the hex-dumped fragment, for debug logs (unset fields are omitted). */
   get summary() {
-    return getObjectSummary(this);
+    const summary: { [key: string]: number | string } = {};
+    if (typeof this.msg_type === "number") summary.msg_type = this.msg_type;
+    if (typeof this.length === "number") summary.length = this.length;
+    if (typeof this.message_seq === "number") {
+      summary.message_seq = this.message_seq;
+    }
+    if (typeof this.fragment_offset === "number") {
+      summary.fragment_offset = this.fragment_offset;
+    }
+    if (typeof this.fragment_length === "number") {
+      summary.fragment_length = this.fragment_length;
+    }
+    if (Buffer.isBuffer(this.fragment)) {
+      summary.fragment = dumpBuffer(this.fragment);
+    }
+    return summary;
   }
 
   static createEmpty() {

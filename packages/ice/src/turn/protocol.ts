@@ -36,7 +36,7 @@ import {
   Transaction,
 } from "../stun/transaction";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
-import { credentialRetryOf } from "./credential";
+import { credentialRetryOf } from "./credentialMessage";
 import {
   decodeChannelData,
   encodeChannelData,

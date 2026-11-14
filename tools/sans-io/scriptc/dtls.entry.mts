@@ -4,9 +4,37 @@
 import { CipherSuite } from "../../../packages/dtls/src/cipher/const.ts";
 import { createECDHEECDSAKeyExchange } from "../../../packages/dtls/src/cipher/key-exchange.ts";
 import { SessionType } from "../../../packages/dtls/src/cipher/suites/abstract.ts";
+import NullCipher from "../../../packages/dtls/src/cipher/suites/null.ts";
 import { SrtpContext } from "../../../packages/dtls/src/context/srtp.ts";
 import { HandshakeType } from "../../../packages/dtls/src/handshake/const.ts";
+import {
+  divide,
+  dumpBuffer,
+  enumerate,
+} from "../../../packages/dtls/src/helper.ts";
+import { Alert } from "../../../packages/dtls/src/handshake/message/alert.ts";
+import { Certificate } from "../../../packages/dtls/src/handshake/message/certificate.ts";
+import { ChangeCipherSpec } from "../../../packages/dtls/src/handshake/message/changeCipherSpec.ts";
+import { CertificateVerify } from "../../../packages/dtls/src/handshake/message/client/certificateVerify.ts";
+import { ClientHello } from "../../../packages/dtls/src/handshake/message/client/hello.ts";
+import { ClientKeyExchange } from "../../../packages/dtls/src/handshake/message/client/keyExchange.ts";
+import { Finished } from "../../../packages/dtls/src/handshake/message/finished.ts";
+import { ServerCertificateRequest } from "../../../packages/dtls/src/handshake/message/server/certificateRequest.ts";
+import { ServerHello } from "../../../packages/dtls/src/handshake/message/server/hello.ts";
+import { ServerHelloDone } from "../../../packages/dtls/src/handshake/message/server/helloDone.ts";
+import { ServerHelloVerifyRequest } from "../../../packages/dtls/src/handshake/message/server/helloVerifyRequest.ts";
+import { ServerKeyExchange } from "../../../packages/dtls/src/handshake/message/server/keyExchange.ts";
+import { DtlsRandom } from "../../../packages/dtls/src/handshake/random.ts";
+import { crc32 } from "../../../packages/dtls/src/imports/commonSansIo.ts";
+import { FragmentedHandshake } from "../../../packages/dtls/src/record/message/fragment.ts";
+import { MACHeader } from "../../../packages/dtls/src/record/message/header.ts";
+import { DtlsPlaintext } from "../../../packages/dtls/src/record/message/plaintext.ts";
+import { encodeBuffer } from "../../../packages/dtls/src/util/binary.ts";
 import { ExtendedMasterSecret } from "../../../packages/dtls/src/handshake/extensions/extendedMasterSecret.ts";
+import { EllipticCurves } from "../../../packages/dtls/src/handshake/extensions/ellipticCurves.ts";
+import { RenegotiationIndication } from "../../../packages/dtls/src/handshake/extensions/renegotiationIndication.ts";
+import { Signature } from "../../../packages/dtls/src/handshake/extensions/signature.ts";
+import { UseSRTP } from "../../../packages/dtls/src/handshake/extensions/useSrtp.ts";
 import { AntiReplayWindow } from "../../../packages/dtls/src/record/antiReplayWindow.ts";
 import {
   AlertDesc,
@@ -44,4 +72,130 @@ export function protocolConstantsSum(): number {
     ContentType.handshake +
     AlertDesc.HandshakeFailure
   );
+}
+
+export function alertRoundTrip(data: Uint8Array): Uint8Array {
+  return Alert.deSerialize(Buffer.from(data)).serialize();
+}
+
+/** deSerialize -> serialize of the handshake message body for `msgType`. */
+export function handshakeRoundTrip(
+  msgType: number,
+  data: Uint8Array,
+): Uint8Array {
+  const buf = Buffer.from(data);
+  switch (msgType) {
+    case HandshakeType.client_hello_1:
+      return ClientHello.deSerialize(buf).serialize();
+    case HandshakeType.server_hello_2:
+      return ServerHello.deSerialize(buf).serialize();
+    case HandshakeType.hello_verify_request_3:
+      return ServerHelloVerifyRequest.deSerialize(buf).serialize();
+    case HandshakeType.certificate_11:
+      return Certificate.deSerialize(buf).serialize();
+    case HandshakeType.server_key_exchange_12:
+      return ServerKeyExchange.deSerialize(buf).serialize();
+    case HandshakeType.certificate_request_13:
+      return ServerCertificateRequest.deSerialize(buf).serialize();
+    case HandshakeType.certificate_verify_15:
+      return CertificateVerify.deSerialize(buf).serialize();
+    case HandshakeType.client_key_exchange_16:
+      return ClientKeyExchange.deSerialize(buf).serialize();
+    case HandshakeType.finished_20:
+      return Finished.deSerialize(buf).serialize();
+    default:
+      return Buffer.alloc(0);
+  }
+}
+
+/** Wraps a Finished body into a handshake fragment and serializes it. */
+export function finishedFragment(verifyData: Uint8Array): Uint8Array {
+  return new Finished(Buffer.from(verifyData)).toFragment().serialize();
+}
+
+export function changeCipherSpecRoundTrip(data: Uint8Array): Uint8Array {
+  return ChangeCipherSpec.deSerialize(Buffer.from(data)).serialize();
+}
+
+export function fragmentRoundTrip(data: Uint8Array): Uint8Array {
+  return FragmentedHandshake.deSerialize(Buffer.from(data)).serialize();
+}
+
+/** Hex dump of the fragment body as reported by `FragmentedHandshake.summary`. */
+export function fragmentSummary(data: Uint8Array): string {
+  const value = FragmentedHandshake.deSerialize(Buffer.from(data)).summary
+    .fragment;
+  return typeof value === "string" ? value : "";
+}
+
+export function plaintextRoundTrip(data: Uint8Array): Uint8Array {
+  return DtlsPlaintext.deSerialize(Buffer.from(data)).serialize();
+}
+
+export function plaintextMacHeader(data: Uint8Array): Uint8Array {
+  return DtlsPlaintext.deSerialize(Buffer.from(data)).computeMACHeader();
+}
+
+export function macHeaderRoundTrip(data: Uint8Array): Uint8Array {
+  const header = MACHeader.deSerialize(Buffer.from(data));
+  return encodeBuffer(header, MACHeader.spec);
+}
+
+export function dtlsRandomRoundTrip(data: Uint8Array): Uint8Array {
+  return DtlsRandom.deSerialize(Buffer.from(data)).serialize();
+}
+
+/** Serialized size of a fresh random (clock + randomBytes). */
+export function newDtlsRandomLength(): number {
+  return new DtlsRandom().serialize().length;
+}
+
+export function hexDump(data: Uint8Array): string {
+  return dumpBuffer(Buffer.from(data));
+}
+
+/** Text after the first `separator`, plus the number of enumerated parts. */
+export function divideTail(text: string, separator: string): string {
+  const [, tail] = divide(text, separator);
+  return `${tail}:${enumerate(text.split(separator)).length}`;
+}
+
+export function crc32Of(data: Uint8Array): number {
+  return crc32(Buffer.from(data));
+}
+
+export function serverHelloDoneRoundTrip(data: Uint8Array): Uint8Array {
+  return ServerHelloDone.deSerialize(Buffer.from(data)).toFragment().serialize();
+}
+
+/** NullCipher encrypts then decrypts (both passthrough). */
+export function nullCipherRoundTrip(data: Uint8Array): Uint8Array {
+  const cipher = new NullCipher();
+  return cipher.decrypt(undefined, cipher.encrypt(undefined, Buffer.from(data)));
+}
+
+/** deSerialize -> serialize of a hello extension (type + length + data). */
+export function extensionRoundTrip(type: number, data: Uint8Array): Uint8Array {
+  const buf = Buffer.from(data);
+  switch (type) {
+    case EllipticCurves.type:
+      return EllipticCurves.deSerialize(buf).serialize();
+    case RenegotiationIndication.type:
+      return RenegotiationIndication.deSerialize(buf).serialize();
+    case Signature.type:
+      return Signature.deSerialize(buf).serialize();
+    case UseSRTP.type:
+      return UseSRTP.deSerialize(buf).serialize();
+    default:
+      return Buffer.alloc(0);
+  }
+}
+
+/** use_srtp extension body offering one protection profile. */
+export function useSrtpExtension(profile: number, mki: Uint8Array): Uint8Array {
+  return UseSRTP.create([profile], Buffer.from(mki)).extension.data;
+}
+
+export function ellipticCurvesExtension(curve: number): Uint8Array {
+  return new EllipticCurves({ data: [curve] }).extension.data;
 }

@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv } from "crypto";
 
-import { dumpBuffer, getObjectSummary } from "../../helper";
+import { dumpBuffer } from "../../helper";
 import { debug } from "../../imports/common";
+import { getObjectSummary } from "../../objectSummary";
 import { prfEncryptionKeys } from "../prf";
 import Cipher, {
   type CipherHeader,

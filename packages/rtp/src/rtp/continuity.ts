@@ -1,4 +1,4 @@
-import { uint16Add, uint32Add } from "../../../common/src";
+import { uint16Add, uint32Add } from "../../../common/src/sansio";
 import type { RtpHeader } from "./rtp";
 
 /**

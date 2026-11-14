@@ -1,8 +1,5 @@
-import {
-  createWebRtcDomException,
-  createWebRtcTypeError,
-  OverconstrainedError,
-} from "../errors";
+import { createWebRtcDomException, createWebRtcTypeError } from "../errors";
+import { OverconstrainedError } from "../overconstrainedError";
 
 export type MediaKind = "audio" | "video";
 

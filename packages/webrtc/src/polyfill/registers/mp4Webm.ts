@@ -1,9 +1,10 @@
 import type { Readable } from "stream";
 
-import { createWebRtcDomException, OverconstrainedError } from "../../errors";
+import { createWebRtcDomException } from "../../errors";
 import { RTCRtpCodecParameters } from "../../media/parameters";
 import { type MediaStreamTrack, setTrackSourceCodecs } from "../../media/track";
 import { createFileMediaPlayer } from "../../nonstandard/userMedia";
+import { OverconstrainedError } from "../../overconstrainedError";
 import type {
   MediaGetUserMediaRequest,
   MediaKind,

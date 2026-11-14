@@ -8,49 +8,160 @@
   {
     "export": "acknowledgedBitrateBps",
     "symbol": "werift_webrtc_acknowledged_bitrate_bps",
-    "params": ["f64", "f64"],
+    "params": [
+      "f64",
+      "f64"
+    ],
     "returns": "f64"
   },
   {
     "export": "delayBasedTargetBps",
     "symbol": "werift_webrtc_delay_based_target_bps",
-    "params": ["f64", "f64"],
+    "params": [
+      "f64",
+      "f64"
+    ],
     "returns": "f64"
   },
   {
     "export": "lossBasedEstimateBps",
     "symbol": "werift_webrtc_loss_based_estimate_bps",
-    "params": ["f64", "f64"],
+    "params": [
+      "f64",
+      "f64"
+    ],
     "returns": "f64"
   },
   {
     "export": "initialProbeCount",
     "symbol": "werift_webrtc_initial_probe_count",
-    "params": ["f64", "f64"],
+    "params": [
+      "f64",
+      "f64"
+    ],
     "returns": "f64"
   },
   {
     "export": "alrBudgetRatio",
     "symbol": "werift_webrtc_alr_budget_ratio",
-    "params": ["f64", "f64"],
+    "params": [
+      "f64",
+      "f64"
+    ],
     "returns": "f64"
   },
   {
     "export": "correctedRttMs",
     "symbol": "werift_webrtc_corrected_rtt_ms",
-    "params": ["f64"],
+    "params": [
+      "f64"
+    ],
     "returns": "f64"
   },
   {
     "export": "maxProbeBps",
     "symbol": "werift_webrtc_max_probe_bps",
-    "params": ["f64"],
+    "params": [
+      "f64"
+    ],
     "returns": "f64"
   },
   {
     "export": "senderReportRttSec",
     "symbol": "werift_webrtc_sender_report_rtt_sec",
-    "params": ["f64", "f64", "f64", "f64"],
+    "params": [
+      "f64",
+      "f64",
+      "f64",
+      "f64"
+    ],
     "returns": "f64"
+  },
+  {
+    "export": "installedUserAgent",
+    "symbol": "werift_webrtc_installed_user_agent",
+    "params": [
+      "string",
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "installsMissingMediaDevices",
+    "symbol": "werift_webrtc_installs_missing_media_devices",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "sessionDescriptionSdp",
+    "symbol": "werift_webrtc_session_description_sdp",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "stateIndex",
+    "symbol": "werift_webrtc_state_index",
+    "params": [
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "codecFromMimeTypeStr",
+    "symbol": "werift_webrtc_codec_from_mime_type_str",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "defaultCodecsSummary",
+    "symbol": "werift_webrtc_default_codecs_summary",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "parametersSummary",
+    "symbol": "werift_webrtc_parameters_summary",
+    "params": [
+      "f64",
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "iceRestartReplacing",
+    "symbol": "werift_webrtc_ice_restart_replacing",
+    "params": [
+      "string",
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "applicationStopRevision",
+    "symbol": "werift_webrtc_application_stop_revision",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "invalidStateException",
+    "symbol": "werift_webrtc_invalid_state_exception",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "typeErrorMessage",
+    "symbol": "werift_webrtc_type_error_message",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
   }
 ]

@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv } from "crypto";
-import { createBufferWriter } from "../../../../common/src";
+import { createBufferWriter } from "../../../../common/src/sansio";
 import { growBufferSize } from "../../helper";
 import type { RtcpHeader } from "../../rtcp/header";
 import type { RtpHeader } from "../../rtp/rtp";

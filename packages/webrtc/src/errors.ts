@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 export type WebRtcDomExceptionName =
   | "AbortError"
   | "InvalidAccessError"
@@ -18,18 +20,4 @@ export function createWebRtcDomException(
 
 export function createWebRtcTypeError(message: string) {
   return new TypeError(message);
-}
-
-/**
- * Media Capture and Streams `OverconstrainedError`.
- * WPT `overconstrainederror.html` requires a DOMException subclass with `constraint`.
- */
-export class OverconstrainedError extends DOMException {
-  readonly constraint: string;
-
-  constructor(constraint: string, message = "") {
-    super(message, "OverconstrainedError");
-    Object.setPrototypeOf(this, new.target.prototype);
-    this.constraint = constraint;
-  }
 }

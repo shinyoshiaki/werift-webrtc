@@ -1,4 +1,4 @@
-import type { Message } from "../stun/message";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
 
 /** Prefix of a NONCE that carries STUN Security Features (RFC 8489 §9.2). */
 export const NONCE_COOKIE = "obMatJos2";
@@ -55,6 +55,22 @@ export interface CredentialRetry {
 }
 
 /**
+ * The attributes of an error response that the long-term credential
+ * mechanism looks at (see `credentialChallengeOf` in `credentialMessage.ts`,
+ * which reads them from a STUN `Message`).
+ */
+export interface CredentialChallenge {
+  /** ERROR-CODE number, undefined without ERROR-CODE. */
+  errorCode?: number;
+  /** NONCE, undefined without NONCE. */
+  nonce?: Buffer;
+  /** REALM, undefined without REALM. */
+  realm?: string;
+  /** The response carried PASSWORD-ALGORITHMS. */
+  passwordAlgorithms: boolean;
+}
+
+/**
  * Decide whether a 401 (Unauthenticated) or 438 (Stale Nonce) error response
  * allows one retry with new credentials (RFC 8489 §9.2.5), and with which
  * realm and nonce. Undefined means the error is final.
@@ -68,17 +84,17 @@ export interface CredentialRetry {
  * - 438: retry with the new NONCE and the current realm, which a REALM in
  *   the response must not contradict.
  */
-export function credentialRetryOf(
-  response: Message,
+export function credentialRetryOfChallenge(
+  challenge: CredentialChallenge,
   sent: SentCredentials,
   currentRealm: string | undefined,
 ): CredentialRetry | undefined {
-  const [errorCode] = response.getAttributeValue("ERROR-CODE") ?? [];
+  const errorCode = challenge.errorCode;
   if (errorCode !== 401 && errorCode !== 438) {
     return undefined;
   }
 
-  const nonce: Buffer | undefined = response.getAttributeValue("NONCE");
+  const nonce = challenge.nonce;
   if (!nonce?.length) {
     return undefined;
   }
@@ -86,13 +102,13 @@ export function credentialRetryOf(
   if (
     features?.passwordAlgorithms ||
     features?.usernameAnonymity ||
-    response.getAttributeValue("PASSWORD-ALGORITHMS") !== undefined
+    challenge.passwordAlgorithms
   ) {
     // Only MD5 MESSAGE-INTEGRITY with a plain USERNAME is implemented.
     return undefined;
   }
 
-  const realm: string | undefined = response.getAttributeValue("REALM");
+  const realm = challenge.realm;
   if (errorCode === 401) {
     if (!realm) {
       return undefined;
