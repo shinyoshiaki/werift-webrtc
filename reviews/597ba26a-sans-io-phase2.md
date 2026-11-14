@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "sans-io 対応ファイルの拡大（第 2 段階）レビュー解説"
   dock: right
-  baseCommit: 5d5235e52293b1b19688fb315ed9bc447bb8228c
+  baseCommit: 6509cdc54c31e950f96c2fcb307119cd3a32641d
 ---
 # sans-io 対応ファイルの拡大（第 2 段階）レビュー解説
 
@@ -17,6 +17,8 @@ ide:
 - `FifoQueue` のコンストラクタ引数が `Iterable<T>` から `readonly T[]` になった
 - `props` を受けるコンストラクタが、宣言済みフィールドだけをコピーするようになった
 - `paddingByte` / `paddingBits` が桁あふれで例外を投げなくなった
+
+再レビュー（reviewIteration 1）時点の HEAD は `6509cdc54`（develop との merge 解消）です。merge で入った develop 側の変更（DTLS alert 関連の `doc/`、`packages/common/src/event.ts` の追加 29 行など）はこのチケットの変更ではありません。`event.ts` は非 Sans-I/O のままで、[packages/common/src/index.ts:1](review-file:packages/common/src/index.ts:1) 側の re-export に含まれるため、Sans-I/O barrel には影響しません。
 
 ## 2. 変更の全体像
 
@@ -114,4 +116,11 @@ scriptc は `Object.assign` を lower できません（SC2020）。そこで、
 | `npm run e2e` | 成功（23 ファイル 67 テスト、Chrome） |
 | `npm run wpt` | 成功（REGRESSION 0）。`overconstrainederror.html` は allowlist 外のため、`polyfillSelectSettings.test.ts` と `polyfillOverconstrainedError.test.ts` で代替確認 |
 
-当方で確認できたのは、差分の内容と、`packages/*/src` のマーカー付きファイルが 106 件であることです。
+merge 後の HEAD（`6509cdc54`）で、当方は次を確認しました。
+
+| 検査 | 結果 |
+| --- | --- |
+| `npm run sans-io:check` | 106 ファイル OK（実行済み） |
+| `packages/*/src` のマーカー付きファイル数 | 106 件（grep で確認） |
+
+上表の他のコマンドは、merge 後には再実行していません。
