@@ -114,11 +114,18 @@ export class FifoQueue<T> implements Iterable<T> {
    */
   [Symbol.iterator]() {
     // Not a generator: scriptc --lib (Sans-I/O build) cannot lower generators.
-    let position = this.removed;
-    // Like a generator, the iterator stays done once it reached the end.
+    // Like a generator, the position is taken at the first next() (so
+    // elements unshifted before iteration starts are visited), and the
+    // iterator stays done once it reached the end.
+    let started = false;
+    let position = 0;
     let finished = false;
     return {
       next: () => {
+        if (!started) {
+          started = true;
+          position = this.removed;
+        }
         const index = Math.max(0, position - this.removed);
         if (finished || index >= this.length) {
           finished = true;

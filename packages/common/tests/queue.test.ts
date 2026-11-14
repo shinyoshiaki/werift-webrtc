@@ -98,6 +98,19 @@ describe("FifoQueue", () => {
     expect(Array.from(queue)).toEqual([0, 1, 2]);
   });
 
+  test("an iterator taken before unshift starts from the front at the first next", () => {
+    // Arrange
+    const queue = new FifoQueue([1, 2]);
+    const iterator = queue[Symbol.iterator]();
+
+    // Act: iterator を取得した後、走査を始める前に先頭へ要素を戻す
+    queue.unshift(0);
+    const values = [iterator.next(), iterator.next(), iterator.next()];
+
+    // Assert: 最初の next() 時点の先頭 (戻した 0) から走査する
+    expect(values.map((r) => r.value)).toEqual([0, 1, 2]);
+  });
+
   test("iteration skips shifted elements and sees elements pushed meanwhile", () => {
     // Arrange
     const queue = createFilledQueue(3);
