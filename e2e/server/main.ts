@@ -34,6 +34,7 @@ import { dtls_alert } from "./handler/datachannel/dtlsAlert";
 import { datachannel_ice_lite_answer } from "./handler/datachannel/iceLite";
 import { datachannel_ice_tcp } from "./handler/datachannel/iceTcp";
 import { datachannel_turn_relay } from "./handler/datachannel/turnRelay";
+import { ice_nomination } from "./handler/ice/nomination";
 import {
   ice_restart_node_trigger,
   ice_restart_web_trigger,
@@ -61,7 +62,7 @@ import {
 import {
   mediachannel_reject_unsupported_video,
   mediachannel_reuse_aggressive,
-  mediachannel_reuse_compatible,
+  mediachannel_reuse_standard,
 } from "./handler/mediachannel/reuse";
 import {
   mediachannel_rtx_client_answer,
@@ -183,6 +184,7 @@ function attachWebSocketServer() {
         new datachannel_close_client_create_server_close(),
       datachannel_close_server_create_client_close:
         new datachannel_close_server_create_client_close(),
+      ice_nomination: new ice_nomination(),
       dtls_alert_close_notify_from_werift: new dtls_alert(),
       dtls_alert_close_notify_from_chrome: new dtls_alert(),
       dtls_alert_bad_certificate: new dtls_alert(),
@@ -213,7 +215,7 @@ function attachWebSocketServer() {
         new mediachannel_addtrack_removefirst_addtrack("aggressive"),
       mediachannel_offer_replace_second_aggressive:
         new mediachannel_offer_replace_second("aggressive"),
-      mediachannel_reuse_compatible: new mediachannel_reuse_compatible(),
+      mediachannel_reuse_standard: new mediachannel_reuse_standard(),
       mediachannel_reuse_aggressive: new mediachannel_reuse_aggressive(),
       mediachannel_reject_unsupported_video:
         new mediachannel_reject_unsupported_video(),

@@ -30,13 +30,17 @@
 
 Add `ice2` (RFC 8445 §10) to the local ice-options.
 
+###### iceRenomination?
+
+`boolean`
+
 ###### midSuffix?
 
 `boolean`
 
 ###### mLineReuse?
 
-[`MLineReuse`](../type-aliases/MLineReuse.md)
+`"standard"` \| `"aggressive"`
 
 #### Returns
 
@@ -76,6 +80,14 @@ Local `a=ice-options` tokens written on every m-line.
 
 ***
 
+### iceRenomination
+
+> `readonly` **iceRenomination**: `boolean`
+
+`PeerConfig.iceRenomination`: descriptions advertise `a=ice-options:renomination`.
+
+***
+
 ### midSuffix
 
 > `readonly` **midSuffix**: `boolean`
@@ -84,7 +96,7 @@ Local `a=ice-options` tokens written on every m-line.
 
 ### mLineReuse
 
-> `readonly` **mLineReuse**: [`MLineReuse`](../type-aliases/MLineReuse.md)
+> `readonly` **mLineReuse**: `"standard"` \| `"aggressive"`
 
 ***
 
