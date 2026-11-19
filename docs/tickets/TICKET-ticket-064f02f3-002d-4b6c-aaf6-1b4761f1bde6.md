@@ -42,3 +42,112 @@ const abandon =
 - 上記テストをCIへ追加し、下流dronelinkのパッチを外しても同じ要件を満たせる。
 
 関連：#714 / PR #793（DCEPのorderedフラグ修正）、#806 / #807（T3/flightSizeの別問題）。**DCEP修正だけではこの0値の問題は解消されません。**
+
+---
+
+# 詳細化（2026-11-19 調査, `develop` = `da3d300c1`）
+
+## 1. 目的と背景
+
+- RFC 3758（PR-SCTP）/ RFC 8831・8832 の「再送回数制限」ポリシーでは `maxRetransmits = n` は「初回送信 + 最大 n 回の再送」。`n = 0` は**再送しない**であり、`undefined`（未指定 = 完全信頼）とは意味が異なる。
+- 現行 `SCTP.maybeAbandon()`（`packages/sctp/src/sctp.ts:1773-1786`）は `!!chunk.maxRetransmits` で判定しているため、`0` が「制限なし」と同じ扱いになり、`maxRetransmits: 0` のチャネルは損失時に**完全信頼チャネルと同様に再送され続ける**。expiry（`maxPacketLifeTime`）は別条件なので影響を受けない。
+- 低遅延制御用途（下流 dronelink の `{ ordered: false, maxRetransmits: 0 }`）で古いコマンドが滞留・遅延する。下流パッチを不要にすることが最終目標。
+- DCEP 側（`packages/webrtc/src/transport/sctp.ts:376-381` の `channel.maxRetransmits !== null`、受信側 `:268-269`）と `RTCSctpTransport.send` から `sctp.send()` への受け渡し（`:461-466` の `channel.maxRetransmits ?? undefined`）は **0 を正しく保持している**。0 が失われるのは SCTP 層の判定 1 箇所のみ。
+
+## 2. 実装すべき変更
+
+### 2.1 本体修正（必須・最小）
+
+`packages/sctp/src/sctp.ts` `maybeAbandon()`:
+
+```ts
+const abandon =
+  (chunk.maxRetransmits != undefined &&
+    chunk.maxRetransmits < chunk.sentCount) ||
+  this.isExpired(chunk);
+```
+
+- `sentCount` は `DataChunk` で `number = 0` 初期化済み（`packages/sctp/src/chunk.ts:205`）なので `!` は不要。
+- `maxRetransmits` の型は `number | undefined`（`chunk.ts:209`, `send()` の options `sctp.ts:1177-1178`）。webrtc 層は `?? undefined` で null を落としているが、`werift-sctp` を JS から直接使う利用者が `null` を渡す可能性に備え、`!= undefined`（null も除外）を推奨。既存コードにも `this.fastRecoveryExit != undefined` の書き方がある。あるいは `send()` で `null` を `undefined` へ正規化してもよい。
+
+### 2.2 呼び出し箇所ごとの挙動確認（コード変更は原則不要）
+
+`maybeAbandon` は「再送判断の時点」でのみ呼ばれる。修正後の `maxRetransmits: 0` の挙動は以下になる（初回送信で `sentCount = 1`、`0 < 1` で破棄対象）。
+
+| 呼び出し元 | 場所 | 修正後の挙動 |
+| --- | --- | --- |
+| T3-rtx 満了 `timer3Expired` | `sctp.ts:1546-1576` | 未 ACK / 未破棄の全 outstanding chunk を `maybeAbandon` → 再送マークせず破棄、`updateAdvancedPeerAckPoint()` で FORWARD-TSN 生成 → `transmit()` で送出 |
+| Fast Retransmit `strikeChunk`（3 miss） | `sctp.ts:1789-1799` | 再送マークせず破棄。`receiveSackChunk` 側の後続処理で `updateAdvancedPeerAckPoint` が走ることを確認する |
+| reneging 検出 → `strikeChunk` | `sctp.ts:980-1000` | 同上（gap-ack 後に取り消された chunk も 0 回制限なら破棄される。RFC 3758 上許容） |
+| `transmit()` 再送ループ | `sctp.ts:1314-1346` | `isExpired && maybeAbandon` のみ。`retransmit` マーク済み chunk は上記経路で既に判定済みなので 0 回制限の chunk はここに来ない（来ないことをテストで担保） |
+| `outboundQueue` 未送信分 | `sctp.ts:1349-1385` | 未送信（`sentCount = 0`）は対象外。`maxRetransmits` は初回送信を妨げない（`0 < 0` は false）ことを確認 |
+
+- 破棄タイミングは「初回送信直後」ではなく「再送判断時（T3 満了 or 3 回の miss indication）」。これは RFC 3758 の sender 側ルール（再送しようとした時点で abandon 判定）に沿っており、本チケットではこの設計を変えない。
+
+### 2.3 メッセージ単位の破棄（既存処理の確認）
+
+- `abandonMessage(chunkPos)`（`sctp.ts:1819-1857`）が `FIRST_FRAG`〜`LAST_FRAG` の範囲だけを `markAbandoned` し、`outboundQueue` に残る後続フラグメントも同時に破棄する。隣接メッセージは巻き込まない（expiry 起点では `sctp.test.ts:474` の `"abandoned chunks of the expired message are not counted after FORWARD TSN"` で検証済み。maxRetransmits 起点の同等テストは未整備）。
+- `updateAdvancedPeerAckPoint()`（`sctp.ts:1742-1771`）は sentQueue 先頭から連続する abandoned のみを進めるため、先頭に未破棄の独立メッセージがある場合はそれが ACK されるまで FORWARD-TSN が出ない。これは正しい挙動（ACK 後に出る）。
+- ordered の場合は FORWARD-TSN の stream/SSN が付与され、受信側 `receiveForwardTsnChunk` が後続 ordered メッセージの配送を再開する。unordered は stream エントリを付けない（`SCTP_DATA_UNORDERED` 判定）。
+
+## 3. 技術的アプローチ / テスト計画
+
+### 3.1 テスト配置（既存ユーティリティを再利用）
+
+- 単体（mock transport）: `packages/sctp/tests/sctp.test.ts` の既存テスト `"maxRetransmits abandonment releases the flight size"`（`:515`）の隣に、`maxRetransmits` の境界値を table-driven（`test.each`）で追加する。ヘルパーは `packages/sctp/tests/utils.ts` の `createMockSctp` / `sentDataTsns` / `sentChunks` / `receiveSack` / `buildSack` / `tsnBefore` / `sentQueueOf` / `flightSizeOf` / `expectFlightSizeInvariant` / `disposeMockSctp` を使う（`fireT3` は `sctp.test.ts:284` の describe ローカル関数。新ファイルで使う場合は `tests/utils.ts` へ移す）。新しい共有 Arrange が必要なら `tests/utils.ts` に追加する（AGENTS.md Do 6）。
+- 結合（実 SCTP ペア + 損失注入）: `packages/sctp/tests/lifetime.test.ts` と同様に `createLossyPrSctpPair` / `recorder.dropData` / `advancePastT3` / `recordedData` / `recordedForwardTsns` / `flushImmediates` を使う。ファイルは `lifetime.test.ts` に `describe("PR-SCTP retransmission-count (maxRetransmits) abandonment")` を追加するか、新規 `tests/maxRetransmits.test.ts`。
+- webrtc 統合: `packages/webrtc/tests/utils.ts` の `DCEP_CHANNEL_TYPE_CASES` に `maxRetransmits: 0` ケースが既にあり、DCEP の channelType / reliability と remote 側 `maxRetransmits` は検証済み。**不足しているのは「`RTCDataChannel.send()` → `sctp.send()` に `maxRetransmits: 0` が渡る」こと**なので、`packages/webrtc/tests/transport/sctp.test.ts` で `sctp.send` を spy して options を検証する（送信側・DCEP で作られた受信側の両方）。
+
+コメントは日本語で `// Arrange:` / `// Act:` / `// Assert:` を付ける。
+
+### 3.2 テストケース
+
+| # | 設定 | Act | Assert |
+| --- | --- | --- | --- |
+| 1 | `maxRetransmits: 0`, 単一 chunk | 初回送信後 T3 を 1 回発火 | 再送 DATA 0 件、FORWARD-TSN（cumulativeTsn = 対象 TSN）送出、`sentQueue` 空、`flightSize` 0 |
+| 2 | `maxRetransmits: 0` | 後続 TSN の gap SACK を 3 回受けて Fast Retransmit を発火 | 再送 DATA 0 件、破棄 + FORWARD-TSN、`expectFlightSizeInvariant` |
+| 3 | `maxRetransmits: 1` | T3 1 回目 | 1 回だけ再送 |
+|   |  | T3 2 回目 | 再送 0 件、FORWARD-TSN（既存 `:515` テストと統合してよい） |
+| 4 | `maxRetransmits: 2`（任意） | T3 を 3 回 | 2 回再送し 3 回目で破棄 |
+| 5 | 未指定 | T3 を複数回 | 毎回再送、FORWARD-TSN なし、`abandoned === false` |
+| 6 | `maxRetransmits: 0` | 損失なしで送信 | 初回送信は行われ、通常通り ACK で sentQueue から外れる（`sentCount = 0` の未送信 chunk は破棄されない） |
+| 7 | `maxRetransmits: 0`、分割メッセージ（MTU 超）を独立メッセージ A(信頼) / B(0 回制限, 複数 fragment) / C(信頼) の間に挟む × ordered / unordered | B のみ損失 → T3 | B の全 fragment だけ abandoned、A・C は再送され配送される。ordered は FORWARD-TSN に stream/SSN が載り、受信側で C 以降が配送される |
+| 8 | 実ペア (`createLossyPrSctpPair`) `{ ordered: false, maxRetransmits: 0 }` | 1 件目を drop → 時間を進める → 2 件目送信 | 受信側は 2 件目を受信、1 件目は届かない、受信側累積 TSN が破棄分を越える、送信側 `sentQueue` 空 |
+| 9 | expiry と併用（`expiry` + `maxRetransmits: 0` は webrtc 層では同時指定不可だが SCTP API では可能） | 片方の条件で破棄 | どちらか一方で破棄されること（OR 条件の回帰確認、任意） |
+| 10 | webrtc `createDataChannel("x", { ordered: false, maxRetransmits: 0 })` | `send()` | `sctp.send` の options が `{ maxRetransmits: 0, ordered: false, expiry: undefined }`。DCEP で作られたリモート側チャネルの `send()` でも 0 が渡る |
+
+## 4. 制約・注意点
+
+- **修正範囲は判定 1 行に絞る**。下流パッチ全体の移植や破棄タイミングの変更（初回送信直後に即破棄する等）は行わない。
+- `!!` / truthy 判定で 0 を落としている箇所が他にないか確認する（今回の調査では `maxRetransmits` の truthy 判定は `maybeAbandon` のみ。webrtc 側は `!== null` / `??` で正しい）。
+- RTT 計測（`receiveSackChunk` の `sentCount === 1` 判定, `sctp.ts:939`）、`renegingCandidateCount`、`flightSize` の増減は `markAbandoned` / `abandonMessage` / `updateAdvancedPeerAckPoint` で既に扱われている。0 回制限で破棄経路に入る頻度が上がるだけなので、新規テストで `expectFlightSizeInvariant` / `findFlightSizeViolation` を必ず通す。
+- #806 / #807（T3 / flightSize）とはテスト観点を共有するが原因は別。既存テストの期待値を書き換えて通すことはしない。
+- `packages/webrtc/tests/transport/sctp.test.ts` の `"remote peer sends DATA chunks with the $name delivery mode"` は損失なし前提なので影響しない想定だが、`maxRetransmits: 0` ケースで再送由来の重複がなくなる点だけ確認する。
+- fake timer（`vi.useFakeTimers({ toFake: ["setTimeout","clearTimeout","Date"] })`）は `createLossyPrSctpPair` が handshake 後に入れる。T3 初期値は 3s（`PAST_T3_MS = 3100`）。
+- TypeScript は erasable syntax のみ（`enum` 禁止など）。`npm run format` を実行してからレビューへ。
+- ホスト依存で既に失敗するテストがある（multi-interface ホストでの tcp active-only 件数、setConfiguration 系、modern_sdp）。webrtc 全体実行時に混同しないこと。
+
+## 5. ドキュメント
+
+- `changelog.md` の次版 Bug Fixes に追記: 「**DataChannel `maxRetransmits: 0` が再送しないようになった** (`werift-sctp`, `werift`)。`0` が無制限扱いになり、損失した message が再送され続けていた。初回送信後の再送判断（T3-rtx / Fast Retransmit）で PR-SCTP により破棄し、FORWARD-TSN で受信側を先へ進める。」
+- `packages/sctp/README.md` に PR-SCTP オプションの説明があれば `maxRetransmits` の意味（初回 + n 回再送、0 は再送なし）を明記。公開 API のシグネチャは変わらないので `npm run doc` 再生成は不要（TSDoc を追加した場合は再生成）。
+- `SCTP.send()` の `maxRetransmits` に TSDoc（「再送回数の上限。0 は初回送信のみ」）を付けると今後の退行防止になる。
+
+## 6. 検証コマンド
+
+```sh
+cd packages/sctp && npm test            # type + vitest
+cd packages/webrtc && npx vitest run tests/transport/sctp.test.ts tests/integrate/datachannel.test.ts
+npm run type && npm run test:small      # sctp と webrtc の両方に触れるため
+npm run format
+```
+
+## 7. 完了条件（チェックリスト）
+
+- [ ] `maybeAbandon` が `maxRetransmits === 0` を「再送なし」として扱い、`undefined` / `null` は無制限のまま。
+- [ ] `maxRetransmits: 0` で T3-rtx・Fast Retransmit（reneging 含む）のいずれでも再送 DATA が出ず、FORWARD-TSN が送られ、`sentQueue` / `flightSize` が残らない。
+- [ ] `maxRetransmits: 1`（および 2）は許容回数だけ再送後に破棄、未指定は再送継続、expiry の挙動は不変（`lifetime.test.ts` 全件 pass）。
+- [ ] 分割メッセージ破棄が隣接メッセージを巻き込まず、ordered / unordered いずれも受信側が後続を配送できる。
+- [ ] webrtc 層で `RTCDataChannel` の `maxRetransmits: 0` が送信側・DCEP 受信側の両方から `sctp.send()` に 0 として渡ることを検証するテストがある。
+- [ ] 上記テストが `npm run test:small`（CI）に含まれ pass。`npm run type` pass、`npm run format` 済み。
+- [ ] `changelog.md` 追記。
