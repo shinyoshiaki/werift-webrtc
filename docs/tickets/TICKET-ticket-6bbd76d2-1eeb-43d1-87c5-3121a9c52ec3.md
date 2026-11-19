@@ -26,7 +26,7 @@ This is a request to verify whether a defect remains, not a confirmed regression
 
 実ソケットでの再現と計測はまだ行っていない（§4.1 で実施する）。
 
-**追加調査（2026-11-19）**: 未マージの failover チケット `6b2d7627` が、`disconnected` への遷移と `connectionState` の復帰をすでに実装している（§2.6）。そのため、本チケットはそのマージを前提にし、判定を共通化する（§3 D1）。閾値は公開 API にしない（§3 D2）。
+**追加調査（2026-11-19）**: 未マージの failover チケット `6b2d7627` が、`disconnected` への遷移と `connectionState` の復帰をすでに実装している（§2.6）。そのため、本チケットはそのマージを前提にし、判定を共通化する（§3 D1）。閾値は公開 API にしない（§3 D2）。6b2d7627 は承認済みで、残りは PR の作成とマージだけ。本チケットはそのマージを待ち、確認日を 2026-12-03 とする（§3 D3）。
 
 ## 1. 目的と背景
 
@@ -87,7 +87,11 @@ This is a request to verify whether a defect remains, not a confirmed regression
 | --- | --- |
 | ブランチ | `ticket/6b2d7627-9106-41e3-95ed-692fc4828d3f`。HEAD は `8424c2422`（2026-11-19 に develop `b633d9438` を取り込み済み）。develop に対して 37 commit 先行 |
 | PR | 未作成（`gh pr list` で該当なし）。develop には未マージ |
+| チケットの状態（`ticket get`、2026-11-19 取得） | `executionStatus: completed`、`reviewStatus: approved`（2026-11-16、gpt-6.1-terra が `1fad7f60e` を承認。concerns と improvementSuggestions は「特になし」）、`ciStatus: success`。承認後に受け入れテスト `da81cbb68`（2026-11-18、`src` は変更なし）が追加された。それ以降の commit は develop の自動取り込みだけ。**残っているのは PR の作成とマージだけ** |
 | レビュー | `reviews/6b2d7627-ice-failover-without-restart.md`（第 12 回まで）。受け入れテスト（`failover-acceptance.test.ts`）、行列テスト 48 件（`failover-matrix.test.ts`）、`failover.test.ts` がある |
+| 残っている未確定事項（同チケット §10） | 1. Chrome が controlled のとき、prune 済みの下位接続への退避に Chrome が追従するか（Chrome E2E 8-8）。2. `disconnected` の新設が WPT に与える影響。どちらも承認の妨げにはなっていない。2 は本チケットの `npm run wpt` でも確かめる |
+| 後続 `205c811f` | `reviewStatus: approved`、`ciStatus: success`。failover の実装 commit `1fad7f60e` を含む（`da81cbb68` は含まない）。**205c811f が先にマージされても、failover の実装は develop に入る** |
+| 前例 | 親チケット `05c13603` は承認の後、PR #852 で 2026-11-17 にマージされた（チケット作成は 2026-10-22） |
 | 定数（`iceBase.ts`、libwebrtc と同じ名前と値。TypeDoc も生成済み） | `CONNECTION_WRITE_CONNECT_FAILURES = 5`、`CONNECTION_WRITE_CONNECT_TIMEOUT = 5000`（ms）、`WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL = 900`、`WEAK_CONNECTION_RECEIVE_TIMEOUT = 2500`、`STABLE_WRITABLE_CONNECTION_PING_INTERVAL = 2500`、`MIN_PINGS_AT_WEAK_PING_INTERVAL = 3`、`DEAD_CONNECTION_RECEIVE_TIMEOUT = 30000`、`FAILOVER_CONSENT_EXPIRED_GRACE = 10000` ほか。どれも export された定数で、**`IceOptions` / `PeerConfig` の設定項目は増やしていない** |
 | 書き込み不可の判定（D3） | `failover.ts` の `PairLiveness`（最終応答時刻、最終受信時刻、連続未応答数など）。未応答が 5 回以上**かつ**最後の応答から 5 秒以上で「書き込み不可」。書き込み可能の根拠は check への応答だけで、データの受信は使わない |
 | consent の間隔 | `consent.ts` の `ConsentFailoverHooks`。応答を 1 回取りこぼすか 2.5 秒何も受信しないと、selected pair への check を 900 ms 間隔にする（`nextPingAt`）。書き込み不可かどうかの判定中は応答待ちを最大 5 秒まで延ばす |
@@ -120,7 +124,7 @@ This is a request to verify whether a defect remains, not a confirmed regression
   1. 6b2d7627 のマージ後の develop で、既定構成で下流の報告が直っていることを計測して確かめる（§4.1）。
   2. 6b2d7627 の適用範囲外の 3 構成（§2.6 の 1〜3）に、**判定と `disconnected` だけ**を広げる。退避先の監視と切り替えは広げない（§4.2）。
   3. 計測とテストで、一時的な断、回復、持続的な断、無音の健全な接続のそれぞれで正しく動くことを固定する（§4.4）。
-- **着手の条件**: 6b2d7627 が develop にマージされていること。未マージなら本チケットはブロック扱いにし、独自の実装は始めない（前版の「consent.ts に独立したタイマーを置く案」と「`consentDisconnectedTimeout` を公開する案」は破棄）。着手時に `git log develop --oneline --grep 6b2d7627`、または `git merge-base --is-ancestor` などで確認する。6b2d7627 が取り下げられた場合は、本チケットの方針を見直す（その場合も、定数と判定は libwebrtc の D3 と同じものにする）。
+- **着手の条件**: failover の実装が develop に入っていること。詳しい条件、待つ間にしてよい作業、取り下げられたときの方針は D3 で決める。前版の「consent.ts に独立したタイマーを置く案」と「`consentDisconnectedTimeout` を公開する案」は破棄する。
 - 205c811f（RTT と受信状態での選択）はペアの選び方の変更で、`disconnected` の判定には関わらない。マージの順番だけ確認する（205c811f が先に入って `failover.ts` / `ice.ts` の形が変わっていたら、それに合わせる）。
 
 ### D2. 判定の閾値は公開 API にせず、export された定数にとどめる（未確定事項 1 の解消）
@@ -135,6 +139,51 @@ This is a request to verify whether a defect remains, not a confirmed regression
 - **docs / changelog**: 公開 API は増えないので、TypeDoc の再生成は不要（6b2d7627 がすでに定数の docs を生成している）。ただし**挙動が変わる**ので、`changelog.md` に書く。内容は次の 2 点。
   - 適用範囲外の 3 構成でも、経路断から約 5〜10 秒で `disconnected` になる。
   - 下流の受信無通信ヒューリスティックは不要になり、無音の健全な接続を誤検知するので外すべき。
+
+### D3. 6b2d7627 のマージを待つ。取り下げられた場合だけ方針を切り替える（着手条件の未確定事項の解消）
+
+**マージ時期の見込み**: 近い。§2.6 のとおり、6b2d7627 は実装済み・承認済み・CI 成功で、残るのは PR の作成とマージ（利用者の操作）だけ。レビューの往復（第 5〜11 回の非承認）は終わっている。親チケット 05c13603 も、承認の後すぐ PR #852 でマージされた。日付は約束できないので、下の確認日で判断する。
+
+**決定**: ブロックのまま待つ。独自の実装は始めない。
+
+- 理由
+  - 待つ時間は短い見込み。一方、独自に実装すると、承認済みのブランチと `consent.ts` / `ice.ts` / `secureTransportManager.ts` で必ず衝突し、6b2d7627 の承認をやり直すことになる。
+  - 下流には、受信無通信のヒューリスティック（7 秒）という当面の回避策がすでにある。急ぐ理由は小さい。
+
+**着手の条件**（どちらかを満たせばよい。着手時に確かめ、revision を記録する）
+
+1. `git merge-base --is-ancestor 1fad7f60e develop` が真。6b2d7627 か 205c811f のどちらかで、failover の実装が develop に入っている。
+2. 6b2d7627 の PR がマージ済み（`gh pr list --state merged --head ticket/6b2d7627-9106-41e3-95ed-692fc4828d3f`）。
+
+マージされたときの実装が §2.6 の調査と違う場合（定数の名前や値、`updateLinkState()` / `failoverEnabled()` の形）は、マージされた版に合わせて §4.2 を読み替える。D1 と D2 の方針は変えない。
+
+**待つ間にしてよい作業**（`src` は変えない。6b2d7627 / 205c811f のブランチに commit しない）
+
+- §4.1 の 1: develop（`b633d9438` 以降）で修正前の計測をする。一時 worktree を使う（`git worktree add --detach <tmp> develop`）。
+- §4.1 の 2 の下見: 6b2d7627 の HEAD を一時 worktree に置き、既定構成では約 5〜10 秒で `disconnected` になること、範囲外の 3 構成ではまだ 30 秒 `connected` のままであることを計測する。結果はこのチケットに書く。
+- §4.4 の行列テストの設計（ケースの表と期待値）をチケットに書く。テストのコードはマージ後に書く。
+
+**確認日と見直しの条件**
+
+- **確認日 2026-12-03**（今日から 2 週間）: 6b2d7627 の状態を `ticket get` と `gh pr list` で確かめる。
+  - マージ済み → 着手する。
+  - 承認済みのまま PR がない → 利用者に PR の予定を聞き、待ち続けるかを決めてもらう。待つと決まったら、次の確認日をさらに 2 週間後に置く。本チケットから PR を作ったりマージしたりはしない（別チケットの成果物で、外向きの操作だから）。
+- 次のどれかが起きたら、確認日を待たずに方針を見直す。
+  - 6b2d7627 が取り下げられた。
+  - 6b2d7627 の承認が取り消され、D3（書き込み不可の判定）や `updateLinkState()` の設計が変わった。
+  - 利用者が、failover と切り離して `disconnected` を先に出すことを求めた。
+
+**取り下げられたときの方針**（見直しの条件に当たり、利用者が切り替えを了承した場合）
+
+- 6b2d7627 から「判定」の部分だけを develop へ移す。対象は次のとおり。
+  - 定数 `CONNECTION_WRITE_CONNECT_FAILURES` / `CONNECTION_WRITE_CONNECT_TIMEOUT` / `WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL` / `WEAK_CONNECTION_RECEIVE_TIMEOUT`（名前と値は同じにする）
+  - selected pair の `PairLiveness` と `nextPingAt`
+  - consent の `responded` / `unanswered` フック
+  - 退避先のない `updateLinkState()`
+  - `secureTransportManager.ts` の `connectionState` 復帰
+- 退避先の監視、退避の指名、失効の猶予は移さない。
+- 判定は §4.2 の `linkMonitorEnabled()` の範囲（自分が ICE-lite でない構成のすべて）に最初から適用する。後で failover をやり直すときは、この判定の上に乗せる。
+- D2（公開 API にしない）はそのまま。§4.4 のテストはそのまま使う（退避に関するケースは除く）。
 
 ---
 
@@ -209,11 +258,12 @@ This is a request to verify whether a defect remains, not a confirmed regression
 - ~~1. 閾値を公開 API にするか~~ → **D2 で解消**（公開しない。export された定数で固定）
 - ~~2. failover の判定と共通化するか~~ → **D1 で解消**（共通化する。本チケットは 6b2d7627 のマージ後に着手し、範囲外の構成に判定だけを広げる）
 - ~~前版の未確定事項（既定の閾値、時間か回数か、`disconnected` 中の check 間隔）~~ → D1 により、6b2d7627 の D3（未応答 5 回かつ最後の応答から 5 秒、weak のときは 900 ms 間隔）に従う。
+- ~~3. 6b2d7627 のマージ時期の見込みと、待つか方針を見直すか~~ → **D3 で解消**。見込みは近い（承認済み、CI 成功、残りは PR の作成とマージだけ）。ブロックのまま待つ。確認日は 2026-12-03。取り下げられたら、判定の部分だけを develop へ移す。
 - 残る未確定事項はない。実装時に決めるのは、§4.2 の「liveness の切り出し方」だけ（判定は一つにするという制約付き）。
 
 ## 7. 完了条件
 
-- [ ] 着手時点で 6b2d7627 が develop にマージ済みであることを確かめ、マージ後の revision を記録している。
+- [ ] 着手時点で D3 の着手条件（`1fad7f60e` が develop に含まれる、または 6b2d7627 の PR がマージ済み）を確かめ、その revision を記録している。D3 の取り下げ時の方針に切り替えた場合は、その経緯と利用者の了承をこのチケットに書いている。
 - [ ] §4.1 の計測結果（修正前 / 6b2d7627 マージ後 / 本チケット適用後の時刻表、可能ならブラウザとの比較）がこのチケットに書かれている。
 - [ ] 既定構成と範囲外の 3 構成（regular nomination、相手が ICE-lite、selected pair が ICE-TCP で経路だけ切れる）の両方で、持続的な経路断から 10 秒以内に `RTCIceTransport.state`、`iceConnectionState`、`connectionState` が `disconnected` になり、最後の有効な consent 応答から 30 秒で `failed` になる。
 - [ ] 一時的な断から回復すると、ICE とピア接続の状態が元の状態（`connected` / `completed`）に戻る。
