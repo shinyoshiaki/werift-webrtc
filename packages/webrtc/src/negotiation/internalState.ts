@@ -39,21 +39,3 @@ export type TransceiversNegotiationState = {
  * by MID and RID: two m-lines may reuse the same RID names.
  */
 export const ridRouteKey = (mid: string, rid: string) => `${mid}\u0000${rid}`;
-
-// Keyed by `object` rather than `RTCRtpTransceiver`: only the identity is
-// used, and the parameter type keeps this file buildable with the Sans-I/O
-// scriptc `--lib` build.
-const applicationStops = new WeakMap<object, number>();
-
-/** How many times the application called `stop()` on `transceiver`. */
-export function getApplicationStopRevision(transceiver: object) {
-  return applicationStops.get(transceiver) ?? 0;
-}
-
-/** Record an application `stop()`; a rollback keeps it. */
-export function noteApplicationStop(transceiver: object) {
-  applicationStops.set(
-    transceiver,
-    getApplicationStopRevision(transceiver) + 1,
-  );
-}
