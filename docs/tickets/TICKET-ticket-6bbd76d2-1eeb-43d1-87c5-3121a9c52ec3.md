@@ -24,7 +24,9 @@ This is a request to verify whether a defect remains, not a confirmed regression
 - そのため `RTCIceTransport.state`、`iceConnectionState`、`connectionState` も約 30 秒 `connected` のままになる。下流が受信無通信 7 秒の独自ヒューリスティックを足したのはこのため。
 - さらに webrtc 層に、`disconnected` から `connected` へ戻す経路がない（後述 §2.3）。ICE に `disconnected` を足すだけでは、`connectionState` は `disconnected` のまま戻らない。
 
-実ソケットでの再現と計測はまだ行っていない（§3.1 で実施する）。
+実ソケットでの再現と計測はまだ行っていない（§4.1 で実施する）。
+
+**追加調査（2026-11-19）**: 未マージの failover チケット `6b2d7627` が、`disconnected` への遷移と `connectionState` の復帰をすでに実装している（§2.6）。そのため、本チケットはそのマージを前提にし、判定を共通化する（§3 D1）。閾値は公開 API にしない（§3 D2）。
 
 ## 1. 目的と背景
 
@@ -33,7 +35,7 @@ This is a request to verify whether a defect remains, not a confirmed regression
   - consent check は 5 秒周期（0.8〜1.2 倍でランダム化）で送る。
   - 最後の有効応答から 30 秒で consent が失効し、そのペアでのアプリケーションデータ送信をやめる。
   - RFC は `disconnected` を定義していない。早く知らせるのは API 層（W3C）の役割で、30 秒失効を短くする必要はない。
-- **ブラウザ実装**（参考。§3.1 で実測して確認する）:
+- **ブラウザ実装**（参考。§4.1 で実測して確認する）:
   - libwebrtc（Chrome）: selected connection が unwritable になると `disconnected` になる。unwritable の条件は、未応答の ping が `ice_unwritable_min_checks`（既定 5）回以上、かつ最後の応答から `ice_unwritable_timeout`（既定 5 秒）経過。弱い接続は約 900ms 間隔で ping する。経路断から数秒で `disconnected` になり、`failed` はそれよりずっと後か、consent 失効のとき。
   - Firefox（nICEr）: 5 秒周期の consent で、応答が途絶えると `disconnected`、30 秒で `failed`。
 - **目的**: 経路断から数秒（ブラウザと同程度）で `disconnected` になり、復旧すれば `connected` に戻り、30 秒続けば従来どおり `failed` になること。メディアやデータの無音は判定に使わない（受信専用やミュートの健全なストリームを誤検知しないため）。判定には consent（STUN Binding）の応答だけを使う。
@@ -75,89 +77,150 @@ This is a request to verify whether a defect remains, not a confirmed regression
 ### 2.5 関連チケット / PR
 
 - PR #649（`19fa50df1`）: consent freshness を RFC 7675 準拠にした（failure 回数から時間ベースの失効へ、単発 request、RTT から応答待ち時間を決める）。**この設計は壊さない。**
-- 別チケット（`3328b1204`）: 高 RTT・パケットロス下で有効な consent 応答が失われ、誤って失効する問題。`disconnected` の閾値を短くすると、同じ条件で状態が `disconnected` と `connected` を行き来しやすくなる。閾値を決めるときに一緒に考える。
-- 別チケット（`a1e89331f` 系）: ICE の経路切替（failover）。libwebrtc を参考に「書き込み不可」の判定を設計している。**判定の基準と定数が二重にならないよう、そちらの進み具合を確認すること。**
+- 別チケット（`3328b1204`）: 高 RTT・パケットロス下で有効な consent 応答が失われ、誤って失効する問題。`disconnected` の判定が敏感すぎると、同じ条件で状態が行き来する。
+- **failover チケット `6b2d7627-9106-41e3-95ed-692fc4828d3f`**（ブランチ `ticket/6b2d7627-…`。§2.6 で詳しく調べた）: ICE restart なしで退避先のペアへ移る。**`disconnected` への遷移と webrtc 層の `connectionState` の復帰を、すでにこのブランチで実装している。**
+- 後続チケット `205c811f-cfd9-4b04-b1a0-792c9e586eb9`: RTT と受信状態でペアを選ぶ（libwebrtc の ICE controller 相当）。6b2d7627 の常時監視を前提にしている。
 
-## 3. 実装内容
+### 2.6 failover チケット（6b2d7627）の進み具合（2026-11-19 時点）
 
-### 3.1 再現と計測（修正前に必ず行う）
+| 項目 | 状態 |
+| --- | --- |
+| ブランチ | `ticket/6b2d7627-9106-41e3-95ed-692fc4828d3f`。HEAD は `8424c2422`（2026-11-19 に develop `b633d9438` を取り込み済み）。develop に対して 37 commit 先行 |
+| PR | 未作成（`gh pr list` で該当なし）。develop には未マージ |
+| レビュー | `reviews/6b2d7627-ice-failover-without-restart.md`（第 12 回まで）。受け入れテスト（`failover-acceptance.test.ts`）、行列テスト 48 件（`failover-matrix.test.ts`）、`failover.test.ts` がある |
+| 定数（`iceBase.ts`、libwebrtc と同じ名前と値。TypeDoc も生成済み） | `CONNECTION_WRITE_CONNECT_FAILURES = 5`、`CONNECTION_WRITE_CONNECT_TIMEOUT = 5000`（ms）、`WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL = 900`、`WEAK_CONNECTION_RECEIVE_TIMEOUT = 2500`、`STABLE_WRITABLE_CONNECTION_PING_INTERVAL = 2500`、`MIN_PINGS_AT_WEAK_PING_INTERVAL = 3`、`DEAD_CONNECTION_RECEIVE_TIMEOUT = 30000`、`FAILOVER_CONSENT_EXPIRED_GRACE = 10000` ほか。どれも export された定数で、**`IceOptions` / `PeerConfig` の設定項目は増やしていない** |
+| 書き込み不可の判定（D3） | `failover.ts` の `PairLiveness`（最終応答時刻、最終受信時刻、連続未応答数など）。未応答が 5 回以上**かつ**最後の応答から 5 秒以上で「書き込み不可」。書き込み可能の根拠は check への応答だけで、データの受信は使わない |
+| consent の間隔 | `consent.ts` の `ConsentFailoverHooks`。応答を 1 回取りこぼすか 2.5 秒何も受信しないと、selected pair への check を 900 ms 間隔にする（`nextPingAt`）。書き込み不可かどうかの判定中は応答待ちを最大 5 秒まで延ばす |
+| `disconnected` | `ice.ts:2703` `updateLinkState()`。selected pair が書き込み不可で、書き込み可能な退避先がなければ `disconnected`。回復したら直前の状態（`stateBeforeDisconnect`。`connected` または `completed`）に戻る。consent が失効したとき、書き込み可能な退避先があれば `FAILOVER_CONSENT_EXPIRED_GRACE` の間 `disconnected` で待ち、なければ `failed` |
+| 経路断から `disconnected` までの時間 | 約 5〜10 秒（consent 間隔 5 秒のどこで切れたか ＋ 判定の 5 秒）。libwebrtc（Chrome）と同じくらい |
+| webrtc 層 | `secureTransportManager.ts` `updateIceConnectionState()` に、`connectionState` を `disconnected` から `connected` に戻す処理を追加済み（ICE が `connected` / `completed`、DTLS がすべて `connected` / `closed` のとき。§2.3 の欠陥の修正） |
+| **適用範囲**（`ice.ts:2601-2617` `failoverScope()` / `failoverEnabled()`） | full ICE、相手も full ICE、semi-aggressive（**既定値**）または renomination、selected pair が ICE-TCP でない。**この範囲の外では監視も `disconnected` も一切動かさない**（同チケットの F7） |
 
-1. **決定的な再現（ICE 単体）**: `createConsentHarness(["success", "timeout", "timeout", ...])` で、fake timers を進めながら `stateChanged` の時刻を記録する。期待される結果は「0〜30 秒 `connected`、30 秒で `failed`、`disconnected` なし」。
-2. **実ソケットでの再現（webrtc 層）**: werift どうしを loopback で接続（DataChannel あり、メディアなし）し、途中で片側の送信と受信を捨てる（`protocol.sendData` / `sendStun` を包む、または UDP 中継で遮断する。`close()` は呼ばない）。`iceConnectionState`、`connectionState`、`RTCIceTransport.state`、`consentRequestsSent`、`responsesReceived` の時刻を記録する。
-3. **比較（任意、手元のみ）**: Chrome / Firefox と werift を E2E で接続し、ブラウザ側で経路断から `disconnected` / `failed` になるまでの時間を測る。結果をチケットに追記し、§3.2 の既定値の根拠にする。
-4. 計測結果（revision、手順、時刻表）をこのチケットに追記する。
+**この調査から言えること**
 
-### 3.2 ICE 層: `disconnected` 状態を追加する（`consent.ts`）
+- 既定の構成（werift が full ICE、`iceNomination` は既定の semi-aggressive、UDP、相手はブラウザなど full ICE）では、**6b2d7627 がマージされれば下流の報告（約 30 秒 `connected` のまま）は直る見込み**。
+- 6b2d7627 の適用範囲から外れる構成では、マージ後も 30 秒 `connected` のまま直接 `failed` になる。具体的には次の 3 つ。
+  1. `nomination: "regular"`
+  2. 相手が ICE-lite（mediasoup、Janus などの SFU がよくこれに当たる）
+  3. selected pair が ICE-TCP で、FIN や RST なしに経路だけが切れた場合
+- 退避先を作れないこの 3 つでも、経路断の**検知**（selected pair の書き込み不可の判定と `disconnected`）だけは、RFC 7675 の上でもプロトコルの上でも問題なく行える。
 
-- **判定**: 「最後の有効な consent 応答から `disconnectedTimeout` 経過」で `connected` / `completed` から `disconnected` にする。consent の失効（30 秒、`fresh`）とは別のタイマーで、`refreshConsentExpiry()` と同じ場所で張り直す。
-  - 時間ベースにするのは PR #649 の方針（回数ではなく時間で失効）に合わせるため。
-  - メディアや DataChannel の受信、相手からの Binding request は**判定に使わない**（RFC 7675 の consent の意味を保つ。受信専用やミュートでも誤検知しない）。
-- **復帰**: `disconnected` 中に有効な応答（今の pair、generation、session、パスワードに一致するもの。既存の受理条件をそのまま使う）が来たら、元の状態（`connected` または `completed`）に戻す。`consent.ts:261` の分岐を完成させる。戻り先を `connected` に固定するか、直前の状態を覚えておくかを決める（`completed` を使う経路の有無を確認する）。
-- **失効**: 30 秒で `failed` になる既存の動作は変えない。`disconnected` を経由しても `failed` になる時刻は同じ。
-- **`disconnected` 中の check 間隔（任意。§5 で決める）**: 復旧を早く検知するため、`disconnected` の間だけ check を短い間隔（例: 1 秒）で送る。libwebrtc 相当の動作。RFC 8445 の Ta ペーシングと RFC 7675 §5.1 の送信レート規定を原文で確認してから決める。入れない場合、復帰の検知は最大で約 6 秒遅れる。
-- **後始末**: `stop()`、restart、`resetNominatedPair`、close、失効の各経路で、追加したタイマーを `sessionId` で確実に無効化する（ずれると古い session が `disconnected` や `connected` を誤って設定する）。`failed` や `closed` 中は何もしない。
-- **送信の扱い**: `canSendApplicationData()` は `consent.fresh` のまま。`disconnected` 中もデータを送る（RFC 7675 では consent が有効な間は送ってよい）。
+---
 
-### 3.3 設定を公開するか
+## 3. 決定事項
 
-- `IceOptions` に、例えば `consentDisconnectedTimeout?: number`（秒、または ms。既存の `stunGatherTimeout` は秒、`nominationDelayMs` は ms。単位を名前に入れる）を足す。`PeerConfig` に werift 拡張 `iceConsentDisconnectedTimeout`（仮）を足し、`secureTransportManager.ts:225-240` で受け渡す。
-- 不正な値（負、非有限）は既定値に戻す（`nominationDelayMs` の規則と同じ）。値は `CONSENT_TIMEOUT` より小さくする（大きければ `disconnected` を経ずに `failed`）。
-- **30 秒の失効（`CONSENT_TIMEOUT`）は設定できるようにしない**（安全側に倒す。必要なら別チケット）。
-- 公開 API を変えたら `npm run doc`、README、`changelog.md` を更新する（AGENTS.md Do 4 / 10）。
+### D1. disconnected の判定は failover（6b2d7627）の仕組みを使い、本チケットで別に実装しない（未確定事項 2 の解消）
 
-### 3.4 webrtc 層: `connectionState` を `disconnected` から戻す（`secureTransportManager.ts`）
+- **決定**: 6b2d7627 の `PairLiveness`、書き込み不可の判定（`CONNECTION_WRITE_CONNECT_FAILURES` かつ `CONNECTION_WRITE_CONNECT_TIMEOUT`）、weak のときの 900 ms 間隔、`updateLinkState()`、webrtc 層の `connectionState` 復帰を、そのまま使う。本チケットでは、判定のための定数、タイマー、状態遷移を新しく作らない。
+- **理由**
+  - 6b2d7627 はレビュー 12 回、行列テスト 48 件まで進み、develop も取り込み済み。前版の案（consent.ts に独立した `disconnectedTimeout` タイマーを置く）を develop に先に入れると、6b2d7627 のマージ時に `consent.ts` / `ice.ts` / `secureTransportManager.ts` が衝突する。しかも「`disconnected` を出す仕組み」が 2 つになる。
+  - 判定が 2 つあると食い違う。selected pair の状態が `disconnected` なのに failover はまだ書き込み可能と見ている、あるいはその逆の状態が生まれる。failover は「書き込み不可」で退避するので、`disconnected` も同じ判定で出すのが一貫する（libwebrtc も `disconnected` を selected connection の書き込み可否から決める）。
+  - libwebrtc の定数（5 回かつ 5 秒、900 ms）なら、経路断から `disconnected` まで約 5〜10 秒になり、ブラウザと同じくらいになる。下流のヒューリスティック（7 秒）と比べても遜色ない。
+- **本チケットの範囲は次のとおり。**
+  1. 6b2d7627 のマージ後の develop で、既定構成で下流の報告が直っていることを計測して確かめる（§4.1）。
+  2. 6b2d7627 の適用範囲外の 3 構成（§2.6 の 1〜3）に、**判定と `disconnected` だけ**を広げる。退避先の監視と切り替えは広げない（§4.2）。
+  3. 計測とテストで、一時的な断、回復、持続的な断、無音の健全な接続のそれぞれで正しく動くことを固定する（§4.4）。
+- **着手の条件**: 6b2d7627 が develop にマージされていること。未マージなら本チケットはブロック扱いにし、独自の実装は始めない（前版の「consent.ts に独立したタイマーを置く案」と「`consentDisconnectedTimeout` を公開する案」は破棄）。着手時に `git log develop --oneline --grep 6b2d7627`、または `git merge-base --is-ancestor` などで確認する。6b2d7627 が取り下げられた場合は、本チケットの方針を見直す（その場合も、定数と判定は libwebrtc の D3 と同じものにする）。
+- 205c811f（RTT と受信状態での選択）はペアの選び方の変更で、`disconnected` の判定には関わらない。マージの順番だけ確認する（205c811f が先に入って `failover.ts` / `ice.ts` の形が変わっていたら、それに合わせる）。
 
-- `updateIceConnectionState()` で `newState` が `connected` または `completed` に戻り、`connectionState === "disconnected"` で、DTLS がすべて `connected` なら、`connectionState = "connected"` にする（W3C の `RTCPeerConnectionState` の集約規則を見て、ICE と DTLS の両方で判断する）。
-- `disconnected` から `failed` になる経路（30 秒の失効）は既存の L746-747 でそのまま扱える。
-- `closed` を優先する規則と、`connectEpoch`（`transportActivation.ts`）とぶつからないか確認する。
+### D2. 判定の閾値は公開 API にせず、export された定数にとどめる（未確定事項 1 の解消）
 
-### 3.5 テスト（Arrange / Act / Assert、Act / Assert のコメントは日本語）
+- **決定**: `IceOptions` / `PeerConfig` に `consentDisconnectedTimeout` のような設定項目は**追加しない**。閾値は 6b2d7627 が export している定数（`CONNECTION_WRITE_CONNECT_FAILURES` / `CONNECTION_WRITE_CONNECT_TIMEOUT` / `WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL`）で固定する。30 秒の consent 失効（`CONSENT_TIMEOUT`）も従来どおり固定。
+- **理由**
+  - D1 で、`disconnected` は failover の「書き込み不可」と同じ判定にした。`disconnected` の閾値だけ設定できるようにすると、`disconnected` と退避（failover）の時刻がずれて D1 の一貫性が崩れる。どうしても設定可能にするなら、書き込み不可の判定（failover も含めて）全体の設定になり、本チケットの範囲を超える。
+  - ブラウザの `RTCConfiguration` にも同じ設定はない。libwebrtc のネイティブ API には `ice_unwritable_timeout` / `ice_unwritable_min_checks` があるが、Web API には出ていない。既定値がブラウザと同じなら、まず固定値で足りる。
+  - 下流が求めているのは「30 秒より早く知りたい」ことで、約 5〜10 秒で満たせる。設定を求める具体的な要望はまだない。
+  - 公開 API は後から足せる（追加だけで互換性は壊れない）。いったん出すと、名前、単位、不正値の扱いが後で変えにくい互換性の制約になる。
+- **将来の扱い**: 要望が出たら別チケットにする。そのときは libwebrtc の名前に合わせ（`iceUnwritableTimeoutMs` / `iceUnwritableMinChecks` など。単位は ms で名前に入れる）、failover と `disconnected` の両方に効く一つの設定にする。この方針をチケットに残すだけで、本チケットでは実装しない。
+- **docs / changelog**: 公開 API は増えないので、TypeDoc の再生成は不要（6b2d7627 がすでに定数の docs を生成している）。ただし**挙動が変わる**ので、`changelog.md` に書く。内容は次の 2 点。
+  - 適用範囲外の 3 構成でも、経路断から約 5〜10 秒で `disconnected` になる。
+  - 下流の受信無通信ヒューリスティックは不要になり、無音の健全な接続を誤検知するので外すべき。
 
-共通の準備は既存の `packages/ice/tests/utils.ts`（`createConsentHarness`）と webrtc 側の既存 harness に足す。新しくばらばらに書かない。
+---
 
-| # | 層 | シナリオ | 期待 |
-| --- | --- | --- | --- |
-| 1 | ice | 応答が途絶え続ける（sustained） | `disconnectedTimeout` で `disconnected`、最後の有効応答から 30 秒で `failed`、`fresh=false` で送信停止 |
-| 2 | ice | 一時的な欠落の後に復帰（transient） | `disconnected` から、次の有効応答で `connected` に戻る。30 秒の期限が張り直される |
-| 3 | ice | 1 回だけ欠落（閾値未満） | `connected` のまま（既存 L36 のテストと整合させる） |
-| 4 | ice | `disconnected` 中の古い応答（restart 前 / 別 pair / 別 generation / 別 session / 別の送信元アドレス） | 復帰しない（既存の受理条件と同じ） |
-| 5 | ice | `disconnected` 中に restart / `resetNominatedPair` / close | タイマーが残らず、後から状態が書き換えられない（`closed` のまま、新しい session に影響しない） |
-| 6 | ice | ローカル ICE-lite | `disconnected` にならない（対象外の動作を固定する） |
-| 7 | ice | 設定値（既定、指定、不正値、`CONSENT_TIMEOUT` 以上） | 仕様どおり |
-| 8 | ice | `disconnected` 中に check の間隔を短くする場合 | 間隔が仕様どおりで、復帰したら通常の 4〜6 秒に戻る |
-| 9 | webrtc | 経路断、復旧、持続的な断 | `iceConnectionState` / `connectionState` が `connected` → `disconnected` → `connected`、または → `failed`。イベントが各 1 回ずつ |
-| 10 | webrtc | メディアを流さない（受信専用 / 無音）で consent は正常 | `connected` のまま（無音を断と見なさない） |
+## 4. 実装内容（6b2d7627 のマージ後に行う）
 
-ICE のテストは fake timers と `Math.random` のモックで決定的にする。webrtc の実ソケットテストは、閾値を設定で短くして所要時間を抑える。
+### 4.1 再現と計測
 
-## 4. 制約・注意点
+1. **修正前（develop `b633d9438` 時点。一時 worktree で行う）**: `createConsentHarness(["success", "timeout", ...])` と fake timers で、`stateChanged` の時刻を記録する。期待は「0〜30 秒 `connected`、30 秒で `failed`、`disconnected` なし」。
+2. **6b2d7627 のマージ後**: 同じ手順で、既定構成では約 5〜10 秒で `disconnected` になり、回復で戻り、30 秒で `failed` になることを確かめる。適用範囲外の 3 構成では、まだ 30 秒 `connected` のままであることを確かめる（§4.2 の修正前の状態）。
+3. **実ソケット（webrtc 層）**: werift どうしを loopback で接続する（DataChannel あり、メディアなし）。6b2d7627 の `createFailoverRealPair` / `cutHostPath()`（`packages/ice/tests/utils.ts`）と同じ方法で経路を遮断し、`close()` は呼ばない。`iceConnectionState`、`connectionState`、`RTCIceTransport.state`、`consentRequestsSent`、`responsesReceived` の時刻を記録する。
+4. **任意（手元のみ）**: Chrome / Firefox との E2E で、経路断から `disconnected` / `failed` になるまでの時間を測り、werift と比べる。
+5. 結果（revision、手順、時刻表）をこのチケットに追記する。
 
-- **RFC 7675 の安全性を下げない**: 30 秒の失効、単発 request、応答の検証（アドレス、MESSAGE-INTEGRITY、generation、session）、失効後は送信しないこと。いずれも変えない。`disconnected` は通知用の状態で、送信の可否には影響しない。
-- **誤検知とばたつき**: 4〜6 秒周期・単発・応答待ち 1 秒という条件では、1 回の欠落はふつうに起きる。閾値を check 1 回分（約 5 秒）にすると、パケットロスのある網で `disconnected` と `connected` を行き来する。W3C は断続的な `disconnected` を許しているが、既定値は「2 回連続の欠落程度」を目安にし、§3.1 の計測と高 RTT チケットの事情を踏まえて決める。
-- **media silence ≠ connectivity loss**: 判定に RTP / RTCP / SCTP の受信を使わない。
-- **ICE-lite**: ローカルが lite のときは consent check を送らないので、対象外。相手が lite の場合は、こちらが full agent として check を送るので対象。
-- **TCP / TURN**: `StunOverTurnProtocol` / `TcpActiveProtocol` 経由の consent でも同じに動くこと（consent-wire のテストで確認）。TCP が切れたときの即 `failed`（`ice.ts:1043-`）は残す。
-- **既存の挙動との互換**: 今は 30 秒間 `connected` を期待している利用者やテストがいる可能性がある（webrtc、WPT、negotiation の regression、e2e）。`grep` で確認し、changelog に挙動の変更として書く。
-- **WPT**: upstream WPT だけに必要な厳密な挙動は `tools/wpt-runner/*` に置く（AGENTS.md Do 5）。今回は既定の API の改善なので `src` に入れるが、baseline の変化は `npm run wpt` で確認する。
+### 4.2 ICE 層: 判定を適用範囲外の構成にも広げる（`packages/ice/src/ice.ts` / `consent.ts` / `failover.ts`）
+
+6b2d7627 は「判定（selected pair の状態）」と「退避（backup の監視と切り替え）」の両方を `failoverEnabled()` という一つの条件で切り替えている。本チケットではこれを 2 つの条件に分ける。
+
+| 条件（仮称） | 範囲 | 対象の処理 |
+| --- | --- | --- |
+| `linkMonitorEnabled()` | 自分が ICE-lite でなく、selected pair があり、`closed` でない（nomination の方式、相手が lite か、TCP かは問わない） | selected pair の `PairLiveness` の記録。consent の `responded` / `unanswered` フック。weak のときの 900 ms 間隔（`nextPingAt`）。`onDataReceived` で最終受信時刻を更新すること（weak の判定にだけ使い、書き込み可否には使わない）。`updateLinkState()` の `disconnected` と回復 |
+| `failoverEnabled()`（既存のまま） | 6b2d7627 の範囲 | 退避先の監視（`keeps()` / `refresh()` / `demote()`）。退避の指名（`evaluateFailover`）。`failoverReplaces`。consent 失効時の猶予（`expired()` → `FAILOVER_CONSENT_EXPIRED_GRACE`） |
+
+- 適用範囲外の構成では退避先がない（`hasWritableBackup()` は常に false）。そのため状態は、書き込み不可で `disconnected`、回復で元の状態、30 秒の consent 失効で（猶予なしに）`failed` になる。
+- ICE-TCP の selected pair について。接続が閉じたら即 `failed` にする既存の処理（`handleConnectionClosed` 系）はそのまま残す。判定が効くのは、FIN や RST なしに経路だけが切れた場合。
+- 相手が ICE-lite の場合、controlling 側の consent check には USE-CANDIDATE が付く（`shouldNominateConsentRequest`）。weak のときは 900 ms 間隔になるので、同じ pair への USE-CANDIDATE が増えるが、問題ないことを確かめる（libwebrtc も lite の相手に同じ間隔で ping する）。
+- 自分が ICE-lite の場合は consent check を送らないので対象外のまま（`disconnected` にしない）。
+- 実装の形（`FailoverMonitor` から selected pair の liveness を切り出すか、`FailoverMonitor` を backup なしで動かすか）は実装時に決める。ただし、定数と判定の関数（`knownUnwritable` / `nextPingAt`）は一つだけにして、二重にしない。
+- restart、`resetNominatedPair`、ロールの変更、close で liveness とタイマーが消えることは、6b2d7627 の F8 の処理に乗る。適用範囲外の構成でも消えることをテストで確かめる。
+
+### 4.3 webrtc 層
+
+- `connectionState` を `disconnected` から `connected` に戻す処理は 6b2d7627 で入るので、本チケットでは追加しない。適用範囲外の構成（`iceNomination: "regular"`、相手が lite）でも、`connectionState` が `connected` → `disconnected` → `connected`、または `failed` と動くことを webrtc 層のテストで確かめる。
+- `PeerConfig` / `IceOptions` は変えない（D2）。
+
+### 4.4 テスト（Arrange / Act / Assert、Act / Assert のコメントは日本語）
+
+共通の準備は既存の `packages/ice/tests/utils.ts`（`createConsentHarness`、6b2d7627 の failover 用ヘルパー）に足す。新しい準備用ファイルは作らない。fake timers と `Math.random` のモックで決定的にする。
+
+**行列テスト（ICE 層）**: nomination {semi-aggressive, renomination, regular} × 相手 {full, lite} × selected pair の transport {udp, tcp} × ロール {controlling, controlled} × シナリオ。
+
+| シナリオ | 期待（範囲内の構成でも範囲外の構成でも同じ。範囲内では退避先がない場合を指す） |
+| --- | --- |
+| 持続的な断 | 最後の応答から 5 秒以上かつ未応答 5 回以上で `disconnected`（経路断から 10 秒以内）。最後の有効応答から 30 秒で `failed`。失効後はデータを送らない |
+| 一時的な断（`disconnected` に入った後で回復） | 次の有効応答で元の状態（`connected` / `completed`）に戻る。30 秒の期限が張り直される |
+| 短い断（判定に届かない） | `connected` のまま |
+| 無音の健全な接続（データもメディアも流れないが、consent の応答は返る） | `connected` のまま |
+| `disconnected` 中の古い応答（restart 前 / 別 pair / 別 generation / 別 session / 別の送信元アドレス） | 回復しない |
+| `disconnected` 中の restart / `resetNominatedPair` / close | タイマーと liveness が残らない。後から状態が書き換えられない |
+
+個別のテスト:
+- 自分が ICE-lite: `disconnected` にならない。
+- ICE-TCP で接続が閉じる: 従来どおり即 `failed`。
+- 相手が lite で controlling: weak の間の consent check の間隔と USE-CANDIDATE を確かめる。
+- webrtc 層（実ソケット、`iceNomination: "regular"` と既定値）: 経路断、回復、持続的な断で、`iceConnectionState` / `connectionState` のイベントがそれぞれ 1 回ずつ出る。
+
+6b2d7627 の既存テストで「範囲外の構成では挙動を変えない」（F7）を確かめているもの（`failover.test.ts` の regular nomination、ICE-TCP、lite のケースなど）は、本チケットで意図的に変える。テスト名とコメントに、「範囲外でも判定と `disconnected` は動き、退避は動かない」と書き直す。
+
+## 5. 制約・注意点
+
+- **RFC 7675 の安全性を下げない**: 30 秒の失効、応答の検証（アドレス、MESSAGE-INTEGRITY、generation、session）、失効後は送信しないこと。いずれも変えない。`disconnected` は通知用の状態で、送信の可否（`canSendApplicationData()` = `consent.fresh`）には影響しない。weak のときに check を短い間隔で送るのは RFC 7675 で禁じられておらず、libwebrtc と同じ。送信は Ta のペーシングに従う。
+- **media silence ≠ connectivity loss**: RTP / RTCP / SCTP の受信は weak の判定（間隔を縮めるきっかけ）にだけ使い、書き込み可否と `disconnected` の判定には使わない。
+- **誤検知とばたつき**: 「5 回かつ 5 秒」を条件にしたことで、1〜2 回の取りこぼしでは `disconnected` にならない。応答待ちを最大 5 秒まで延ばして遅い応答も数えるので（6b2d7627）、高 RTT の網でも行き来しにくい。高 RTT チケット（`3328b1204`）の条件（RTT 1 秒以上、ロス数 %）でもテストする。
+- **6b2d7627 との関係**: 6b2d7627 の F7（「範囲外の構成では一切動かさない」）を、判定だけ範囲外にも広げる形で変える。退避の範囲（D1 / D4）は変えない。6b2d7627 の未マージの段階でそのブランチに手を入れない（あちらのレビューを乱さない）。
+- **相手が lite の構成への影響**: SFU（mediasoup など）につなぐ構成では、weak のときに check の間隔が短くなる。`integration/werift-mediasoup-interop` の `AGENTS.md` に従って相互接続を確かめる。
+- **互換性**: 範囲外の構成で 30 秒間 `connected` のままを前提にしている利用者やテストがあり得る。`grep` で確認し、`changelog.md` に挙動の変更として書く。
+- **WPT**: 既定の API の改善なので `src` に入れる。baseline への影響は `npm run wpt` で確認する。
 - **erasable TS**: `enum` やパラメータプロパティを使わない。
-- **作業手順**: 長時間の検証の前に、revision と未コミットの差分と意図を書き残す（AGENTS.md Do 8）。他の revision との比較は一時的な worktree で行う（Do 7）。
+- **作業手順**: 長時間の検証の前に、revision と未コミットの差分と意図を書き残す（AGENTS.md Do 8）。修正前との比較は一時 worktree で行う（Do 7）。
 
-## 5. 未確定事項（実装前に決める）
+## 6. 未確定事項
 
-1. `disconnectedTimeout` の既定値（案: 約 10 秒 ≒ 2 回連続の欠落 / libwebrtc 相当の 5 秒前後 / 下流の 7 秒）。§3.1 の計測とブラウザとの比較で決める。
-2. 判定を時間ベース（推奨、PR #649 と同じ）にするか、連続失敗回数にするか、両方の AND にするか（libwebrtc は「5 回かつ 5 秒」）。
-3. `disconnected` 中に check の間隔を短くするか、するならどの間隔か（RFC 7675 §5.1 / RFC 8445 のレート規定を確認する）。
-4. 設定を公開 API（`IceOptions` / `PeerConfig`）にするか、内部定数にとどめるか。公開するなら名前と単位。
-5. failover チケット（`a1e89331f` 系）の「書き込み不可」判定と共通化するか。
+- ~~1. 閾値を公開 API にするか~~ → **D2 で解消**（公開しない。export された定数で固定）
+- ~~2. failover の判定と共通化するか~~ → **D1 で解消**（共通化する。本チケットは 6b2d7627 のマージ後に着手し、範囲外の構成に判定だけを広げる）
+- ~~前版の未確定事項（既定の閾値、時間か回数か、`disconnected` 中の check 間隔）~~ → D1 により、6b2d7627 の D3（未応答 5 回かつ最後の応答から 5 秒、weak のときは 900 ms 間隔）に従う。
+- 残る未確定事項はない。実装時に決めるのは、§4.2 の「liveness の切り出し方」だけ（判定は一つにするという制約付き）。
 
-## 6. 完了条件
+## 7. 完了条件
 
-- [ ] §3.1 の再現と計測の結果（revision、手順、修正前と修正後の時刻表、可能ならブラウザとの比較）がこのチケットに書かれている。
-- [ ] 持続的な経路断で、`RTCIceTransport.state`、`iceConnectionState`、`connectionState` が既定の閾値（§5-1 で決めた値）で `disconnected` になり、最後の有効な consent 応答から 30 秒で `failed` になる。
-- [ ] 一時的な断から復旧すると、ICE とピア接続の状態が `connected`（または `completed`）に戻る。webrtc 層の `connectionState` の復帰経路も直っている。
-- [ ] メディアを流さない健全な接続（受信専用 / 無音）は `connected` のまま。
-- [ ] restart、pair の切替、close、失効、ICE-lite、古い応答では、状態が誤って変わらず、タイマーも残らない。
-- [ ] 30 秒の失効、単発 request、応答の検証、失効後に送信しないこと（RFC 7675）が変わっていない。既存の consent テストが通る（仕様を変えた L36 などは意図を書いて直す）。
-- [ ] §3.5 のテストが Arrange / Act / Assert 形式で、日本語のコメント付きで追加されている。
-- [ ] 設定を公開した場合は、型、`PeerConfig` からの受け渡し、TypeDoc（`npm run doc`）、README、`changelog.md` が更新されている。
-- [ ] 検証: `cd packages/ice && npm test && npm run type`、`cd packages/webrtc && npm test`、`npm run type`、`npm run test:small`、`npm run format`。状態遷移の変化がブラウザとの相互接続に影響するので `npm run e2e`（Firefox なら `npm run firefox:record`）、WPT の baseline への影響を `npm run wpt` で確認する。
+- [ ] 着手時点で 6b2d7627 が develop にマージ済みであることを確かめ、マージ後の revision を記録している。
+- [ ] §4.1 の計測結果（修正前 / 6b2d7627 マージ後 / 本チケット適用後の時刻表、可能ならブラウザとの比較）がこのチケットに書かれている。
+- [ ] 既定構成と範囲外の 3 構成（regular nomination、相手が ICE-lite、selected pair が ICE-TCP で経路だけ切れる）の両方で、持続的な経路断から 10 秒以内に `RTCIceTransport.state`、`iceConnectionState`、`connectionState` が `disconnected` になり、最後の有効な consent 応答から 30 秒で `failed` になる。
+- [ ] 一時的な断から回復すると、ICE とピア接続の状態が元の状態（`connected` / `completed`）に戻る。
+- [ ] 無音の健全な接続（受信専用、メディアなし）は `connected` のまま。
+- [ ] 自分が ICE-lite の場合と、ICE-TCP の接続が閉じた場合は、従来どおりの挙動。
+- [ ] 退避の処理（backup の監視、指名、失効の猶予）は 6b2d7627 の範囲のまま。範囲外の構成で backup の check が送られていない。
+- [ ] 判定のための定数、タイマー、状態遷移が二重になっていない（`disconnected` を `setState` するのは `updateLinkState()` だけ）。
+- [ ] `IceOptions` / `PeerConfig` に設定項目が増えていない（D2）。`changelog.md` に挙動の変更（範囲外の構成でも約 5〜10 秒で `disconnected` になること、受信無通信のヒューリスティックは不要なこと）が書かれている。
+- [ ] §4.4 のテストが Arrange / Act / Assert 形式で、日本語のコメント付きで追加されている。6b2d7627 の F7 のテストは、意図を書いて更新されている。
+- [ ] 検証: `cd packages/ice && npm test && npm run type`、`cd packages/webrtc && npm test`、`npm run type`、`npm run test:small`、`npm run format`。`npm run e2e`（Firefox なら `npm run firefox:record`）。`npm run wpt`。相手が lite の構成は `integration/werift-mediasoup-interop` の手順に従う。
