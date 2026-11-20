@@ -141,10 +141,11 @@
     "returns": "f64"
   },
   {
-    "export": "applicationStopRevision",
-    "symbol": "werift_webrtc_application_stop_revision",
+    "export": "ridRouteKeyLength",
+    "symbol": "werift_webrtc_rid_route_key_length",
     "params": [
-      "f64"
+      "string",
+      "string"
     ],
     "returns": "f64"
   },

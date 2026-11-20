@@ -48,11 +48,7 @@ import { RttBasedBackoff } from "../../../packages/webrtc/src/media/sender/estim
 import { TrendlineEstimator } from "../../../packages/webrtc/src/media/sender/estimators/gcc/trendlineEstimator.ts";
 import { SenderReportHistory } from "../../../packages/webrtc/src/media/sender/senderReportHistory.ts";
 import { IceRestartRequest } from "../../../packages/webrtc/src/negotiation/iceRestartRequest.ts";
-import {
-  getApplicationStopRevision,
-  noteApplicationStop,
-  ridRouteKey,
-} from "../../../packages/webrtc/src/negotiation/internalState.ts";
+import { ridRouteKey } from "../../../packages/webrtc/src/negotiation/internalState.ts";
 import {
   ConnectionStates,
   SignalingStates,
@@ -227,11 +223,9 @@ export function iceRestartReplacing(ufrag: string, settleWith: string): number {
   return replacing + (request.requested ? 10 : 0);
 }
 
-/** Application stop revision after `stops` calls, and the RID route key length. */
-export function applicationStopRevision(stops: number): number {
-  const transceiver = {};
-  for (let i = 0; i < stops; i++) noteApplicationStop(transceiver);
-  return getApplicationStopRevision(transceiver) * 100 + ridRouteKey("0", "h").length;
+/** Length of the RID route key for `mid` and `rid`. */
+export function ridRouteKeyLength(mid: string, rid: string): number {
+  return ridRouteKey(mid, rid).length;
 }
 
 /** `name: message` of the DOMException werift throws for `InvalidStateError`. */
