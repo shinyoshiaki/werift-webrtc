@@ -42,6 +42,7 @@
     "sans-io:check": "node tools/sans-io/check.mjs",
     "sans-io:scriptc": "node tools/sans-io/scriptc.mjs",
     "test:sans-io": "node --test tools/sans-io/check.test.mjs",
+    "pbt:deep": "npm run pbt:deep --workspaces --if-present",
     "type": "npm run type:packages",
     "type:all": "run-s type:packages type:extra",
     "type:extra": "cd e2e && npm run type",
