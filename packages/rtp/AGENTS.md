@@ -14,7 +14,8 @@ Instructions for coding agents working in `packages/rtp`.
 1. Read the root `AGENTS.md` before editing.
 2. Keep browser-facing imports free of Node-only APIs unless the supported Vite polyfill provides them.
 3. Write tests in Arrange / Act / Assert phases with Japanese Act / Assert comments.
-4. Files whose line 1 starts with `// werift:sans-io` follow root `AGENTS.md` Do 12 (Sans-I/O modules); the marker is the list of such files.
+4. Put property tests in `tests/pbt/<name>/` on the shared base `packages/pbt` (rules in its `README.md`) and list them in `tests/pbt/suites.ts`.
+5. Files whose line 1 starts with `// werift:sans-io` follow root `AGENTS.md` Do 12 (Sans-I/O modules); the marker is the list of such files.
 
 ## Don't
 
@@ -29,6 +30,7 @@ Instructions for coding agents working in `packages/rtp`.
 | browser entry smoke test | `npm run test:browser` |
 | type-check | `npm run type` |
 | public declaration check (`skipLibCheck: false`) | `npm run type:public` |
+| deep property search (parallel, more seeds) | `npm run pbt:deep` |
 
 ## Validation
 

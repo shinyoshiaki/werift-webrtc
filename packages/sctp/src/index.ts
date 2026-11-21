@@ -10,6 +10,7 @@ export { FifoQueue } from "./imports/commonSansIo";
 export type { SCTPOptions } from "./sctp";
 export {
   DEFAULT_SCTP_MTU,
+  dataChunkBookSize,
   maxPayloadSizeForMtu,
   SCTP,
   validateSctpMtu,
