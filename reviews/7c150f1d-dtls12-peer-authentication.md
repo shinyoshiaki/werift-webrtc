@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "DTLS 1.2 ピア認証の欠落修正：レビュアー向け解説"
   dock: right
-  baseCommit: 3d9b2b6917d868b56f7559bdcfb90a93c4958028
+  baseCommit: 2ddf680f7da56f51671bfd5753f51f58a458f17d
 ---
 # DTLS 1.2 ピア認証の欠落修正：レビュアー向け解説
 
@@ -12,10 +12,10 @@ ide:
 
 DTLS 1.2 の client / server は、ServerKeyExchange（SKE）署名、CertificateVerify（CV）署名、双方向の Finished を検証し、すべて通るまで `connected` / `onConnect` にならないようになりました。修正前は、正規ピアの証明書を中継するだけの中間者が、SDP fingerprint の照合を通過できました（GHSA-wf92-463g-mfw2、CWE-347）。あわせて、フライトの再送が OpenSSL などに重複として捨てられる不具合を直し、認証前データの保留上限を `RTCPeerConnection` で設定できるようにしています。
 
-対象は `develop`（`73e59216d`）と HEAD `3d9b2b691` の差分です。`3d9b2b691` で変わったのはこの解説だけなので、コードは CI が成功した `7aec81548` と同じです。レビュアーに確認してほしいのは次の 4 点です。
+対象は `develop`（`73e59216d`）と HEAD `2ddf680f7` の差分で、最終承認はこの HEAD に対するものです。`src` は CI が成功した `7aec81548` から変わっていません。その後の変更は、解説を除くと、チケット、DTLS の README、回帰テスト 2 件だけです。レビュアーに確認してほしいのは次の 4 点です。
 
-- **チケット要件が実装中に書き換わり、追加されています**（P0-4、P1-7、P1-8、追加要件 9 と 10、完了条件）。
-- **レビューは非承認と修正を経て承認されています。** 最後の承認は `claude`（opus）による `3d9b2b691` の再レビューです。`gpt-6.2-sol` が指摘した 2 件を直した後、sol による再レビューの記録はありません。
+- **チケット要件が実装中に書き換わり、追加されています**（P0-4、P1-7、P1-8、追加要件 9 と 10、§4、§5、完了条件）。
+- **偽の平文 SKE / CV が正規のものより先に届くと、接続は失敗します。** この挙動を理由に一度非承認になり、コードを変えず、fail-closed の方針をチケットに追記して承認されました。
 - 非互換があります。特に `certificateRequest: true` の server は、空の client Certificate を拒否します。
 - Firefox E2E、BoringSSL 相手の DTLS 1.2 障害テスト、Pion との相互接続、`pbt:deep` は未確認です。
 
@@ -230,6 +230,7 @@ epoch 1 の Finished が ChangeCipherSpec（CCS）より先に届いた場合は
 
 - **報告者のパッチは取り込まない**: ECDSA P-256 専用で RSA を拒否するため、互換性を保てません。
 - **RSA-PSS も検証する**: dual-stack の ClientHello は `rsa_pss_rsae_sha256` も提示します。最初の実装では、これで SKE に署名する OpenSSL の 1.2 server と接続できませんでした。
+- **偽の平文 SKE / CV には fail-closed で応じる**: 後着の候補を保持して検証する案は採用していません。チケット §4 が挙げる理由は 2 つです。注入できる攻撃者は、偽の ServerHello や ClientKeyExchange、パケットの破棄でもハンドシェイクを中断できるので、SKE と CV だけを守っても可用性は確保できません。また、未検証の候補状態が増えます。「どの実装でも中断させられる」という記述は、他の実装での実験記録を確認していません。
 - **transcript は `message_seq` で切る**: 再送、重複、順序逆転があっても、署名対象が変わらないようにするためです。
 - **先行する app data は保留する**: RFC 5246 §7.4.9 では、相手は自分の Finished の直後にデータを送れます。UDP ではそのデータが Finished を追い越せるため、破棄すると正当な先頭データを失います。レビューの過程で「保留」と「破棄」を往復した末に、RX 世代の境界と 2 秒の期限を付けた保留になりました。
 - **破棄して再送を待つ方式はやめる**: 「不正なレコードは捨て、再送で回復する」という規則は werift 同士では通りましたが、OpenSSL 相手では回復しませんでした。受信側の破棄規則を増やす代わりに、再送を RFC 6347 どおりに直し、先着した Finished は保留しています。
@@ -241,18 +242,19 @@ epoch 1 の Finished が ChangeCipherSpec（CCS）より先に届いた場合は
 
 ### 判断が必要な点
 
-1. **チケット要件の変更**: レビュー対応の中で、P0-4 は「CCS 前の Finished を拒否」に CCS 到着までの保留を加えた内容に、P1-7 は「破棄」から「保留して認証後に配送」に変わりました。P1-8、追加要件 9（ユーザーの依頼）、追加要件 10（打開策の検討を受けた追加）、§5、完了条件も更新されています。意図どおりか確認してください: [docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:58](review-file:docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:58)、[docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:84](review-file:docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:84)
-2. **レビューの経路**: `3f7e41ecc` は `gpt-6.2-sol` が非承認にしました。修正後の `e42676b0f` は `gpt-6-luna` が承認しましたが、その後の sol のレビューが 2 件（`renegotiation()` 後のデータ残留、分割 Finished が CCS に先着すると再送が必要になること）を指摘して非承認にしています。この間の sol の 1 回は、プロバイダー側の安全フィルタによるエラーで判定がありません。修正版の `7aec81548` は luna が 2 回承認し、`3d9b2b691` の時点で opus も承認しました。opus のレビューは、節 7 の対象を含む主要ファイルを読んでいます。
-3. **偽の平文 SKE / CV の注入**: 5-tuple を知る攻撃者が、偽の平文 SKE や CV を正規のものより先に届けると、接続は失敗します。cache が同じ種別の先着を残し、検証失敗は接続全体の失敗になるためです。最後のレビューは、メッセージが平文である以上は避けられず、今回の変更で悪化していないと判断しました。チケット §4 の DoS の観点で許容できるか確認してください。この解説の作成では再現していません。
-4. **dual-stack の client と werift の 1.2 server（RSA 証明書）**: 最後のレビューは、この組み合わせが `develop` の時点から `invalid signatureHash`（[packages/dtls/src/flight/server/commitClientHello.ts:88](review-file:packages/dtls/src/flight/server/commitClientHello.ts:88)）で失敗し、今回の退行ではないと報告しています。完了条件には「ECDSA / RSA と EMS の両方の経路、dual-stack フォールバックで接続できる」とあるため、この組み合わせを範囲に含めるか確認してください。この解説の作成では再現していません。
+1. **チケット要件の変更**: レビュー対応の中で、P0-4 は「CCS 前の Finished を拒否」に CCS 到着までの保留を加えた内容に、P1-7 は「破棄」から「保留して認証後に配送」に変わりました。P1-8、追加要件 9（ユーザーの依頼）、追加要件 10（打開策の検討を受けた追加）、§4、§5、完了条件も更新されています。意図どおりか確認してください: [docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:58](review-file:docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:58)、[docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:84](review-file:docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:84)
+2. **偽物の先着に対する要件の限定**: 追記前の §4 は、偽物の先着で正規の後着が捨てられる状態を避けるよう求めていました。`e794c23fc` のレビュー（`gpt-6.1-terra`）は、SKE と CV がこの条件を満たさないとして非承認にしました。cache は同じ `msg_type` の先着を残し（[packages/dtls/src/context/dtls.ts:247](review-file:packages/dtls/src/context/dtls.ts:247)）、その検証に失敗すると接続全体が失敗します。対応した `2ddf680f7` は実装を変えず、例外となる方針と保証範囲を追記しました（[差分](review-diff:docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:commit:2ddf680f7:126)）。元の要求文も残っているので（[docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:125](review-file:docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:125)）、直下の追記と合わせて読み、この限定を受け入れるか判断してください。認証が突破される経路ではなく、接続を妨害される経路です。
+3. **注入できる範囲の記述**: チケット §4 は、送信元偽装について「`peerIdentityMode` で経路上の注入者に限られる」と書いています（[docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:127](review-file:docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:127)）。コード上は、この記述が当てはまらない構成があります。単独の DTLS 1.2 で `peerIdentityMode` を省略し、ICE 認証済みの transport も使わない場合は `unpinned` になり、どの送信元の datagram も処理します（[packages/dtls/src/socket.ts:595](review-file:packages/dtls/src/socket.ts:595)、[packages/dtls/README.md:108](review-file:packages/dtls/README.md:108)）。`datagram-address` の pin は送信元アドレスの照合なので、経路外からでもアドレスを偽装できる環境では、経路上の注入者に限定できないと考えられます。追加された README の文は「注入できる、または pin した相手を偽装できる者」という表現で、経路上に限定していません（[packages/dtls/README.md:174](review-file:packages/dtls/README.md:174)）。`unpinned` は `develop` からの挙動です。この項目はコードと README を読んだ指摘で、攻撃は再現していません。最終レビューの記録にもこの論点はありません。
+4. **レビューの経路**: `3f7e41ecc` は `gpt-6.2-sol` が非承認にしました。修正後の `e42676b0f` は `gpt-6-luna` が承認しましたが、その後の sol が 2 件（`renegotiation()` 後のデータ残留、分割 Finished が CCS に先着すると再送が必要になること）を指摘して非承認にしています（その間の sol の 1 回は実行エラーで判定なし）。修正版の `7aec81548` は luna が承認し、`3d9b2b691` は `claude`（opus）が承認しました。続く `e794c23fc` は項目 2 の理由で terra が非承認にし、`2ddf680f7` を luna と terra（承認後レビュー）が承認しました。sol が指摘した 2 件の修正後に、sol が再レビューした記録はありません。
+5. **dual-stack の client と werift の 1.2 server（RSA 証明書）**: `3d9b2b691` の opus のレビューは、この組み合わせが `develop` の時点から `invalid signatureHash`（[packages/dtls/src/flight/server/commitClientHello.ts:88](review-file:packages/dtls/src/flight/server/commitClientHello.ts:88)）で失敗し、今回の退行ではないと報告しています。完了条件には「ECDSA / RSA と EMS の両方の経路、dual-stack フォールバックで接続できる」とあるため、この組み合わせを範囲に含めるか確認してください。この解説の作成では再現していません。
 
 ### 互換性と公開面
 
 - 署名や Finished が不正なピアは接続できません。changelog では Breaking change です。
 - `certificateRequest: true` の server は、`verifyRemoteCertificate` が未設定でも、空の client Certificate を `handshake_failure` で拒否します。`develop` では届かない CV を待ち続けていました。client 証明書を任意にする設定はありません。
 - `certificateRequest` が false の server は、要求していない client Certificate を `unexpected_message` で拒否します。以前は許容していました。
-- 公開 API の追加は、意図したものが `PeerConfig.dtls` の 2 項目です。生成ドキュメントには、`CipherContext.remoteVerifyData()`、`DtlsSocket` の protected メソッド（`clearLegacy12EarlyAppData`、`failLegacy12HandshakeVerification`、`flushLegacy12EarlyAppData`）、static 定数 `MaxHeldFinishedLength` / `MaxHeldFinishedFragments` も現れます。内部用なら `@internal` にするか検討してください。定数については最後のレビューも同じ提案をしています（[doc/classes/DtlsSocket.md:188](review-file:doc/classes/DtlsSocket.md:188)）。
-- README が挙げる署名方式は SHA-256 の方式だけです（[packages/dtls/README.md:170](review-file:packages/dtls/README.md:170)）。検証器には SHA-384 / SHA-512 の定義もあり、ClientHello や CertificateRequest で提示した場合に限って受け付けます（[packages/dtls/src/cipher/signature12.ts:37](review-file:packages/dtls/src/cipher/signature12.ts:37)）。最後のレビューは、この関係が分かる書き方への修正を提案しています。
+- 公開 API の追加は、意図したものが `PeerConfig.dtls` の 2 項目です。生成ドキュメントには、`CipherContext.remoteVerifyData()`、`DtlsSocket` の protected メソッド（`clearLegacy12EarlyAppData`、`failLegacy12HandshakeVerification`、`flushLegacy12EarlyAppData`）、static 定数 `MaxHeldFinishedLength` / `MaxHeldFinishedFragments` も現れます。内部用なら `@internal` にするか検討してください。定数については `3d9b2b691` の opus のレビューも同じ提案をしています（[doc/classes/DtlsSocket.md:188](review-file:doc/classes/DtlsSocket.md:188)）。
+- README が挙げる署名方式は SHA-256 の方式だけです（[packages/dtls/README.md:170](review-file:packages/dtls/README.md:170)）。検証器には SHA-384 / SHA-512 の定義もあり、ClientHello や CertificateRequest で提示した場合に限って受け付けます（[packages/dtls/src/cipher/signature12.ts:37](review-file:packages/dtls/src/cipher/signature12.ts:37)）。同じレビューは、この関係が分かる書き方への修正を提案しています。どちらも `2ddf680f7` では未対応です。
 - `DtlsContext` は `socket.dtls` から参照できます。`lastMessage` の型は `FlightDatagram[]` になり、`recordSequenceNumber` は現在の epoch を指す accessor になりました（[packages/dtls/src/context/dtls.ts:24](review-file:packages/dtls/src/context/dtls.ts:24)）。内部状態を直接読むコードには影響します。
 - `HandshakeVerificationError` は `src/index.ts` から export していません。利用者が受け取るのは `DtlsAlertError` で、原因は `reason` に入ります。
 
@@ -263,12 +265,15 @@ epoch 1 の Finished が ChangeCipherSpec（CCS）より先に届いた場合は
 - werift の DTLS 1.2 受信側には、今回も anti-replay window がありません。
 - `clearEarlyDataBuffer()` は 1.2 の保留データと保留 Finished も消します。WebRTC 層の呼び出し元は [packages/webrtc/src/transport/dtls.ts:635](review-file:packages/webrtc/src/transport/dtls.ts:635) を含む 3 か所です。
 
-## テストの構成
+## 検証結果
+
+### テストの構成
 
 | 対象 | テスト |
 |---|---|
 | 署名・Finished の純関数と transcript | [packages/dtls/tests/cipher/signature12.test.ts:76](review-file:packages/dtls/tests/cipher/signature12.test.ts:76) |
 | SKE / CV の改ざん、空の Certificate、壊れた SKE | [packages/dtls/tests/e2e/self12_peer_auth_signature.test.ts:36](review-file:packages/dtls/tests/e2e/self12_peer_auth_signature.test.ts:36) |
+| 偽の SKE / CV の先着（fail-closed） | [packages/dtls/tests/e2e/self12_peer_auth_signature.test.ts:367](review-file:packages/dtls/tests/e2e/self12_peer_auth_signature.test.ts:367) |
 | Finished、CCS、保留データ | [packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts:104](review-file:packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts:104) |
 | 分割 Finished の先着、`renegotiation()` | [packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts:264](review-file:packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts:264) |
 | 互換性、順序逆転、分割される大きな証明書 | [packages/dtls/tests/e2e/self12_peer_auth_compat.test.ts:44](review-file:packages/dtls/tests/e2e/self12_peer_auth_compat.test.ts:44) |
@@ -277,23 +282,29 @@ epoch 1 の Finished が ChangeCipherSpec（CCS）より先に届いた場合は
 | OpenSSL 相手の欠落・順序逆転・大きな証明書 | [packages/dtls/tests/e2e/self12_openssl_record_recovery.test.ts:99](review-file:packages/dtls/tests/e2e/self12_openssl_record_recovery.test.ts:99) |
 | `PeerConfig.dtls` の保留上限 | [packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts:32](review-file:packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts:32) |
 
-## 検証結果
-
-### この解説の更新時（HEAD `3d9b2b691`、Node.js 24.22.3、OpenSSL 3.0.13）
+### この解説の更新時（HEAD `2ddf680f7`、Node.js 24.22.3、OpenSSL 3.0.13）
 
 | 実行内容 | 結果 |
 |---|---|
-| `packages/dtls`: `npx vitest run signature12 self12_peer_auth self12_record_sequence self12_openssl_record_recovery self12_flight6_dup_cke self12_post_hs self12_dup_flight4 self12_flight4_preconnect self12_ch2_retransmit self12_flight_tx` | 14 ファイル、101 件がすべて成功 |
+| `packages/dtls`: `npx vitest run signature12 self12_peer_auth self12_record_sequence self12_openssl_record_recovery self12_flight6_dup_cke self12_post_hs self12_dup_flight4 self12_flight4_preconnect self12_ch2_retransmit self12_flight_tx` | 14 ファイル、103 件がすべて成功（fail-closed の 2 件を含む） |
 | `packages/webrtc`: `npx vitest run dtlsEarlyAppDataLimits` | 11 件がすべて成功 |
 | `git diff develop...HEAD --check`（`reviews/` を除く） | 指摘なし |
 
 以下は記録からの引用で、今回は再実行していません。
 
+### 最終承認までのレビュー
+
+| 対象とレビュー | 記録された検証と結果 |
+|---|---|
+| `e794c23fc`、terra（非承認） | `npm run type` と `npm run test:small` が成功（WebRTC は 3,439 件成功、194 件 skip）。偽メッセージ先着はコードからの判断で、再現はしていない |
+| `2ddf680f7`、luna（承認） | DTLS / WebRTC の型検査、DTLS の関連 81 件、WebRTC の設定伝播 11 件が成功。ワークスペース全体のテストは未実施 |
+| `2ddf680f7`、terra（承認後レビュー、最終承認） | DTLS の関連 60 件、WebRTC の上限設定 11 件、`develop` との相互接続 161 件が成功。最初の試行は作業ディレクトリの指定誤りで OpenSSL が証明書を読めず失敗し、正しいディレクトリで再実行して成功。ブラウザ E2E 全体、Firefox、Pion は未実施 |
+
 ### チケットの CI 履歴（`7aec81548`、2026-11-27 07:56 UTC）
 
 `npm run ci` は成功しました。ログでは、webrtc のテストが 150 ファイル・3,439 件成功（5 ファイル・194 件は skip）、Chrome E2E が 77 件成功、DTLS E2E が 31 件成功です。
 
-### 最後のレビュー（`3d9b2b691`、`claude` opus）
+### `3d9b2b691` のレビュー（`claude` opus）
 
 | 検証 | 結果 |
 |---|---|
@@ -317,6 +328,6 @@ epoch 1 の Finished が ChangeCipherSpec（CCS）より先に届いた場合は
 
 ### 未確認
 
-- Firefox（NSS）E2E の実行記録はありません。最後のレビューは相互接続の失敗リスクを低いと判断していますが、実測はしておらず、リリース前の確認を推奨しています。ルートの `AGENTS.md` では、Firefox E2E は `cd e2e && npm run firefox:record` で実行し、記録を変更と一緒にコミットします。
+- Firefox（NSS）E2E の実行記録はありません。`3d9b2b691` の opus のレビューは相互接続の失敗リスクを低いと判断していますが、実測はしておらず、リリース前の確認を推奨しています。ルートの `AGENTS.md` では、Firefox E2E は `cd e2e && npm run firefox:record` で実行し、記録を変更と一緒にコミットします。
 - 欠落や順序逆転の障害テストは、werift の client / server の両方を OpenSSL 相手に実行しています。BoringSSL 相手の DTLS 1.2 の障害テストは実行記録がありません（`test:boringssl` は DTLS 1.3 が対象です）。
 - Pion との相互接続と `pbt:deep` は未実施です。
