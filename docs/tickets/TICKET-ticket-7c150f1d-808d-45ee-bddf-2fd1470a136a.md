@@ -76,7 +76,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 公開設定: `PeerConfig.dtls.maxEarlyAppDataRecords` / `PeerConfig.dtls.maxEarlyAppDataBytes`（`werift-dtls` の `Options` と同じ名前・契約）。
    - 対象: 認証前に受信した application data の保留量。DTLS 1.2 で相手の Finished を追い越したレコード（P1-7 の保留）、DTLS 1.3 の早期レコード、WebRTC の SDP fingerprint 照合待ち（`InboundApplicationGate`）のすべてに同じ値を適用する。各 `RTCDtlsTransport` が DTLS ソケットと gate に渡す。
    - 既定値は従来どおり 256 件 / 256 KiB。上限の値にかかわらず 2 秒の retention は常に適用する。値は正の整数または `EARLY_APP_DATA_UNLIMITED`（`Infinity`）。それ以外はコンストラクタ / `setConfiguration()` が同期的に例外を投げ、設定は変わらない。
-   - DTLS transport の作成後は変更できない（`dtls.protocolVersions` と同じく `setConfiguration()` で異なる値を渡すと例外。同じ値は可）。
+   - DTLS transport の作成後は変更できない（`dtls.protocolVersions` と同じく `setConfiguration()` で異なる値を渡すと例外。同じ値は可。比較は実効値で行い、省略時は既定値 256 件 / 256 KiB とみなすため、省略していた接続に既定値を渡しても例外にしない）。
    - WARP の `earlyMediaPolicy` による早期メディアの保留量（RTP / RTCP）は対象外（app data のみ）。
    - テスト: `packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts`（指定値が transport 設定・DTLS ソケット・gate に届く、既定値、`EARLY_APP_DATA_UNLIMITED`、不正値の例外、作成後の変更拒否）と、`packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts`「the hold before the server Finished is bounded by maxEarlyAppDataRecords / maxEarlyAppDataBytes」（DTLS 1.2 の保留が上限で打ち切られる）。
    - ドキュメント: `packages/webrtc/README.md`「DTLS early application-data limits」、`changelog.md` の Features、`PeerConfig` の TSDoc（生成 docs）。

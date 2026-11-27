@@ -140,4 +140,33 @@ describe("PeerConfig.dtls early application-data limits", () => {
       await pc.close();
     }
   });
+
+  test("after a DTLS transport is created, passing the default values to a connection that omitted them is not a change", async () => {
+    // Arrange: 上限を省略（既定 256 件 / 256 KiB）し、DTLS transport を作った PeerConnection
+    const pc = createLocalPeerConnection();
+    try {
+      pc.createDataChannel("dc");
+      await pc.setLocalDescription(await pc.createOffer());
+      expect(pc.dtlsTransports.length).toBeGreaterThan(0);
+
+      // Act: 既定値と同じ値、および既定値と異なる値で setConfiguration する
+      const sameAsDefault = () =>
+        pc.setConfiguration({
+          dtls: {
+            maxEarlyAppDataRecords: 256,
+            maxEarlyAppDataBytes: 256 * 1024,
+          },
+        });
+      const changed = () =>
+        pc.setConfiguration({ dtls: { maxEarlyAppDataRecords: 255 } });
+
+      // Assert: 実効値が同じなら例外にならず、異なる値は例外になる
+      expect(sameAsDefault).not.toThrow();
+      expect(changed).toThrow(
+        "dtls.maxEarlyAppDataRecords / maxEarlyAppDataBytes cannot be changed after a DTLS transport is created",
+      );
+    } finally {
+      await pc.close();
+    }
+  });
 });

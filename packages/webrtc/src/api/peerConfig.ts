@@ -288,7 +288,8 @@ export interface PeerConfig {
      * A positive integer, or `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for no
      * record cap. Another value throws from the constructor /
      * `setConfiguration()`. Cannot be changed after a DTLS transport is
-     * created.
+     * created; passing the effective value again (an omitted value is the
+     * default) is allowed.
      * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts
      */
     maxEarlyAppDataRecords?: number;
@@ -1061,9 +1062,13 @@ export function mergePeerConfiguration(
   }
 
   if (dtlsTransportCreated) {
+    // Compare the effective limits: an omitted value is the default
+    // (256 records / 256 KiB), so passing that default again is no change.
     if (
-      nextDtls.maxEarlyAppDataRecords !== config.dtls.maxEarlyAppDataRecords ||
-      nextDtls.maxEarlyAppDataBytes !== config.dtls.maxEarlyAppDataBytes
+      resolveMaxEarlyAppDataRecords(nextDtls.maxEarlyAppDataRecords) !==
+        resolveMaxEarlyAppDataRecords(config.dtls.maxEarlyAppDataRecords) ||
+      resolveMaxEarlyAppDataBytes(nextDtls.maxEarlyAppDataBytes) !==
+        resolveMaxEarlyAppDataBytes(config.dtls.maxEarlyAppDataBytes)
     ) {
       throw new Error(
         "dtls.maxEarlyAppDataRecords / maxEarlyAppDataBytes cannot be changed after a DTLS transport is created",

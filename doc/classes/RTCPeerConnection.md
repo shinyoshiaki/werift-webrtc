@@ -1329,7 +1329,8 @@ that overtook the peer's Finished, delivered once it verified; DTLS
 A positive integer, or `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for no
 record cap. Another value throws from the constructor /
 `setConfiguration()`. Cannot be changed after a DTLS transport is
-created.
+created; passing the effective value again (an omitted value is the
+default) is allowed.
 
 ###### See
 
