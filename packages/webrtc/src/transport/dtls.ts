@@ -300,8 +300,12 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       isTerminated: () => this.isTerminated(),
       lastError: () => this.lastError,
     });
-    this.applicationGate = new InboundApplicationGate((data) =>
-      this.dataReceiver?.(data),
+    this.applicationGate = new InboundApplicationGate(
+      (data) => this.dataReceiver?.(data),
+      {
+        maxRecords: this.config.maxEarlyAppDataRecords,
+        maxBytes: this.config.maxEarlyAppDataBytes,
+      },
     );
     this.mediaQueue = new PreAuthMediaQueue(this.bufferEarlyMedia);
     // start() までの到着も落とさないよう、ICE datagram 購読は生成直後に開始
@@ -842,6 +846,10 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       protocolVersions: this.config.protocolVersions,
       peerIdentityMode: "authenticated-single-peer" as const,
       handshakeValidation: this.config.handshakeValidation,
+      // Pre-authentication application data: DTLS 1.2 records held until
+      // the peer's Finished verifies, DTLS 1.3 early epoch-3 records.
+      maxEarlyAppDataRecords: this.config.maxEarlyAppDataRecords,
+      maxEarlyAppDataBytes: this.config.maxEarlyAppDataBytes,
       addressValidation,
       verifyRemoteCertificate: (certificate: Buffer) => {
         try {

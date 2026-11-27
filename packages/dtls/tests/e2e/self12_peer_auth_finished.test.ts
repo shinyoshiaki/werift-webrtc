@@ -340,6 +340,29 @@ describe("e2e/self12 peer auth: Finished verification", () => {
     expect(order).toEqual(["connect", "early", "after"]);
   });
 
+  test("the hold before the server Finished is bounded by maxEarlyAppDataRecords / maxEarlyAppDataBytes", async () => {
+    // Arrange: client の保留上限を 2 件 / 8 byte にし、server の Flight6 を保留する
+    const pair = createDtlsPair({
+      client: { maxEarlyAppDataRecords: 2, maxEarlyAppDataBytes: 8 },
+    });
+    const flight6 = holdServerFlight6(pair);
+    const seen = observeDtlsPair(pair);
+
+    // Act: Finished より先に 4 件届け（3 件目は byte 上限、4 件目は件数上限を超える）、Flight6 を届ける
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected);
+    for (const m of ["aaa", "bbb", "ccccc", "d"]) {
+      await pair.server.send(Buffer.from(m));
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    flight6.release();
+    await waitUntil(() => seen.clientConnected && seen.clientData.length > 0);
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Assert: 上限内の 2 件（6 byte）だけが接続後に届き、超過分は破棄される
+    expect(seen.clientData.map((d) => d.toString())).toEqual(["aaa", "bbb"]);
+  });
+
   test("application data that overtakes a wrong server Finished is never delivered", async () => {
     // Arrange: server が誤った Finished を送り、その Flight6 を保留する
     const pair = createDtlsPair();
