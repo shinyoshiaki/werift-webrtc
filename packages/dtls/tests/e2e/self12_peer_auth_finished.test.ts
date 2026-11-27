@@ -149,6 +149,68 @@ describe("e2e/self12 peer auth: Finished verification", () => {
     expect(pair.serverTransport.sent.some(isFlight6Datagram)).toBe(false);
   });
 
+  test("stripping ChangeCipherSpec in both directions keeps both sides unconnected", async () => {
+    // Arrange: 両方向の ChangeCipherSpec レコードを中間者が取り除く（暗号化 Finished は通す）
+    const pair = createDtlsPair();
+    for (const t of [pair.clientTransport, pair.serverTransport]) {
+      t.impair = (data) =>
+        parsePacket(data).some(
+          (p) =>
+            p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
+        )
+          ? []
+          : [data];
+    }
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始し、Flight5 の再送を含めてしばらく待つ
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected || seen.clientConnected, 2500);
+
+    // Assert: CCS のない Finished は受理されず、どちらも接続しない
+    expect(seen.serverConnected).toBe(false);
+    expect(seen.clientConnected).toBe(false);
+    expect(pair.serverTransport.sent.some(isFlight6Datagram)).toBe(false);
+  });
+
+  test("a Finished that overtakes its ChangeCipherSpec is recovered by retransmission", async () => {
+    // Arrange: 両方向で最初の Finished（epoch 1）を対応する CCS より先に届ける
+    const pair = createDtlsPair();
+    for (const t of [pair.clientTransport, pair.serverTransport]) {
+      let held: Buffer | undefined;
+      let reordered = false;
+      t.impair = (data) => {
+        if (reordered) return [data];
+        const records = parsePacket(data);
+        if (
+          records.some(
+            (p) =>
+              p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
+          )
+        ) {
+          held = data;
+          return [];
+        }
+        if (held && records.some((p) => p.recordLayerHeader.epoch > 0)) {
+          reordered = true;
+          return [data, held];
+        }
+        return [data];
+      };
+    }
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected && seen.clientConnected, 8000);
+
+    // Assert: CCS 前の Finished は捨てられるが、再送で両側が接続する
+    expect(seen.serverConnected).toBe(true);
+    expect(seen.clientConnected).toBe(true);
+    expect(seen.serverErrors).toEqual([]);
+    expect(seen.clientErrors).toEqual([]);
+  }, 15_000);
+
   test("a plaintext (epoch 0) Finished injected before the real one does not block the handshake", async () => {
     // Arrange: client の Flight5 の前に平文の偽 Finished（同じ message_seq）を server へ注入する
     const pair = createDtlsPair();
@@ -174,7 +236,7 @@ describe("e2e/self12 peer auth: Finished verification", () => {
     expect(seen.clientErrors).toEqual([]);
   });
 
-  test("application data received before the client handshake completes is held until onConnect", async () => {
+  test("application data received before the client handshake completes is dropped", async () => {
     // Arrange: server の最初の Flight6 を遅らせ、その間に server のアプリデータを先に届ける
     const pair = createDtlsPair();
     let held: Buffer[] | undefined = [];
@@ -196,7 +258,8 @@ describe("e2e/self12 peer auth: Finished verification", () => {
     pair.client.onConnect.subscribe(() => order.push("connect"));
     pair.client.onData.subscribe((d) => order.push(d.toString()));
 
-    // Act: server の接続後にアプリデータを送り、届いた後で Flight6 を解放する
+    // Act: server の接続後にアプリデータを送り、届いた後で Flight6 を解放し、
+    // 接続後にもう 1 通送る
     void pair.client.connect();
     await waitUntil(() => seen.serverConnected);
     await pair.server.send(Buffer.from("early"));
@@ -206,11 +269,14 @@ describe("e2e/self12 peer auth: Finished verification", () => {
     held = undefined;
     for (const d of release)
       pair.clientTransport.onData(d, pair.serverTransport.address);
-    await waitUntil(() => seen.clientConnected && seen.clientData.length > 0);
+    await waitUntil(() => seen.clientConnected);
+    await pair.server.send(Buffer.from("after"));
+    await waitUntil(() => seen.clientData.length > 0);
+    await new Promise((r) => setTimeout(r, 50));
 
-    // Assert: 接続前は onData に配送されず、接続後に onConnect → onData の順で届く
+    // Assert: 接続前のデータは破棄されて後からも配送されず、接続後のデータだけが届く
     expect(dataBeforeConnect).toBe(0);
-    expect(order).toEqual(["connect", "early"]);
+    expect(order).toEqual(["connect", "after"]);
   });
 
   test("application data around a failed server Finished is never delivered", async () => {

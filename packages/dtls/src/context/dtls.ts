@@ -64,6 +64,12 @@ export class DtlsContext {
   }[] = [];
   remoteExtendedMasterSecret = false;
   /**
+   * Epoch the peer announced with its ChangeCipherSpec during the current
+   * handshake (record epoch + 1), 0 before it arrived. A Finished is only
+   * accepted in this epoch, i.e. after the peer's ChangeCipherSpec.
+   */
+  remoteChangeCipherSpecEpoch = 0;
+  /**
    * Set when a fatal peer alert / hard error aborts the 1.2 flight loop.
    * Flight.transmit checks this to stop retransmit and rethrow.
    */
