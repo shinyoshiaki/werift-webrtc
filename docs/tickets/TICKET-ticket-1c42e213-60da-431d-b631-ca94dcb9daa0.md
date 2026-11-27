@@ -1,41 +1,152 @@
-## Problem / downstream evidence
+# [ICE] Trickle ICE 向けに opt-in の非ブロッキング `setLocalDescription()` を追加する（TURN/STUN gathering は継続）
 
-[Sansad Showdown Bot commit 7fff388 (2026-11-21)](https://github.com/badman99dev/sansadshowdown-bot/commit/7fff388c2001a3514375d2429b2e39bdfd88a3ab) reports **13–25 seconds** spent waiting for `setLocalDescription()` against the game's ICE servers, although usable ICE candidates reportedly appeared in under a second. The downstream application:
-- Tunes `iceStunGatherTimeout: 1` and `iceTurnConnectTimeout: 3`;
-- Calls `pc.setLocalDescription(offer).catch(...)` **without awaiting**;
-- Polls collected `onicecandidate` events, then sends an early SDP to signaling.
+## 1. 目的と背景
 
-This achieves faster first-offer publication but relies on timing/polling and can hide errors. Shortening global gathering/connect timeouts may also discard TURN fallback candidates that arrive later.
+### 問題 / downstream の事例
 
-## Verified on current `develop`
+- [Sansad Showdown Bot commit 7fff388 (2026-11-21)](https://github.com/badman99dev/sansadshowdown-bot/commit/7fff388c2001a3514375d2429b2e39bdfd88a3ab) では、ゲームの ICE server に対する `setLocalDescription()` の待ちが **13–25 秒** あった。使える ICE candidate は 1 秒未満で出ていたという。
+- downstream は次の回避策で動かしている。
+  - `iceStunGatherTimeout: 1` と `iceTurnConnectTimeout: 3` に縮める。
+  - `pc.setLocalDescription(offer).catch(...)` を **await しない**。
+  - `onicecandidate` を polling で集めてから、早めに SDP を signaling に送る。
+- この回避策には次の問題がある。
+  - タイミングと polling 頼みで、`setLocalDescription()` の検証エラーが隠れる。
+  - 全体の timeout を縮めるので、後から届く TURN fallback candidate を捨てる。
+- 2022 年に close された #215（"trickle candidates"）では「await しない」が推奨された。このチケットは #215 の再オープンではないし、`onicecandidate` を作り直す話でもない。**「適用完了は await でき、失敗も受け取れる」明示的な API を足す**のが目的。
 
-`packages/webrtc/src/peerConnection.ts` applies a local description, calls `markDescriptionApplied()`, then **awaits `this.gatherCandidates()`** before `setLocalDescription()` resolves. The gathered candidates/events exist, but the public operation's Promise is tied to complete gathering.
+### develop の現状（コード調査結果）
 
-Current configuration already exposes `iceStunGatherTimeout` (default ~5 seconds; PR #670) and `iceTurnConnectTimeout` (default ~8 seconds; PR #703). These are valid ways to cap particular waits, **not a way to let a Trickle ICE caller await local SDP application without awaiting all optional server candidates**.
+| 箇所 | 現状 |
+| --- | --- |
+| `packages/webrtc/src/peerConnection.ts` `setLocalDescription()`（`markDescriptionApplied()` 直後、L1800 付近） | description を適用して `markDescriptionApplied()` を呼んだ後、`await this.gatherCandidates()` が終わるまで resolve しない。answer / pranswer の `connect()`、`sdpManager.setLocal()` による再描画、`iceRestartRequest.settle()`、`negotiationNeed.schedule()` も gathering の後に走る。 |
+| `enqueueDescriptionOperation()`（L1080 付近） | operations chain の `done` / `applied` が分かれている。`addIceCandidate` だけが `afterApplied` で gathering を追い越せる。次の `setRemoteDescription()` / `setLocalDescription()` は `done`、つまり gathering 完了を待つ。 |
+| `SecureTransportManager.gatherCandidates()`（`secureTransportManager.ts` L830） | `gatheringState === "new"` の各 `RTCIceTransport.gather()` を `Promise.allSettled` で待つ。 |
+| `RTCIceTransport.gather()`（`transport/ice.ts` L1160） | `Connection.gatherCandidates()` を await する。その後、`localCandidatesEnd` が未成立なら `waitForLocalCandidatesEnd()` を **background** で待ち、end-of-candidates（`null`）と `"complete"` を出す。generation 比較と closed 判定はもうある。 |
+| `Connection.gatherCandidates()` / `CandidateGatherer.candidatePromises()`（`packages/ice/src/ice.ts` L1057, `candidateGatherer.ts` L95–) | `primary` と `background` に分かれている。`primary` は host socket、**全 TURN allocation**、representative socket（wildcard / default-route）の srflx query。`background` は他の host socket の srflx。`primary` に TURN が入るので、遅い TURN（`iceTurnConnectTimeout` 既定 8 s。UDP TURN は STUN transaction timeout で数十秒）と遅い STUN（`stunGatherTimeout` 既定 5 s）が `setLocalDescription()` をそのまま止める。 |
+| `packages/webrtc/src/negotiation/bundleTopology.ts` L192 (`stageLocalOffer`), L314 (`preparePending`) | 再ネゴで新しい BUNDLE owner transport を作るとき、`await transport.iceTransport.gather()` で同じように全 gathering を待つ。前者は `setLocalDescription(offer)` の中、後者は `createAnswer()` の中。 |
+| ICE restart（`RTCIceTransport.commitLocalRestartIfStaged()`） | `regather` のときは gathering を **もう background にしている**（`void gathering.catch(...)`）。restart 側にはこのチケットの非ブロッキング化の前例がある。 |
+| 後から届く candidate の扱い（`peerConnection.ts` L1215– `iceTransport.onIceCandidate.subscribe`） | `null` のときだけ `sdpManager.setLocal()` で localDescription を再描画する。非 null の candidate は event を出すだけで、`localDescription` の SDP には入らない（`addTransportDescription()` は `localCandidates` の配列 snapshot を使う）。`localDescription` が無いとき（rollback 後など）と、owner m-line が無い transport の candidate は捨てる。 |
+| WPT wrapper（`packages/webrtc/tools/wpt-runner/runner.ts` `holdIceCandidatesDuring`） | 「werift は SLD の resolve 前に icecandidate を出す」前提で、WPT 実行中だけ resolve 後まで遅らせている。 |
+| late TURN の pairing（#717 / PR #765, commit `7f9c0bcd6`） | ICE 層は修正済み。`packages/ice/tests/ice/turn-late-candidate.test.ts` と `packages/ice/tests/utils.ts` の `createLateRelaySetup()`（held proxy で relay を遅らせる）、`forwardLocalCandidates()`、`waitUntil()` が使える。 |
+| 既存の timeout オプション | `iceStunGatherTimeout`（PR #670）と `iceTurnConnectTimeout`（PR #703, `peerConfig.ts` L120–131）は「待ちの上限」を決めるだけ。「待たない」を選ぶ手段ではない。 |
 
-Related earlier #215 (“trickle candidates”) was closed in 2022, with a comment recommending that callers do **not await** `setLocalDescription()` to trickle. This proposal is specifically for a robust, explicit non-blocking API that lets callers await applied state and handle failures; it does **not** ask to reimplement `onicecandidate` or re-open #215.
+## 2. 実装すべき機能・変更内容
 
-## Proposed improvement
+### 2.1 公開 API：新しい設定オプション
 
-Provide an explicit, backward-compatible opt-in policy for Trickle ICE, for example `iceGatheringCompletion: "blocking" | "background"` (name/API TBD; preserve existing default):
+- `PeerConfig` に `iceGatheringCompletion: "blocking" | "background"` を足す（名前は TBD、下の「決めること」を参照）。
+  - `"blocking"`（既定）：今と同じ。`setLocalDescription()` は gathering 完了（全 TURN allocation と representative srflx の決着）まで resolve しない。
+  - `"background"`：description の検証・適用・signaling state の遷移が終わり、**host candidate が出揃ったら**（server への往復は待たない）resolve する。srflx / relay / end-of-candidates は resolve 後に `onicecandidate` / `icecandidate` / `onIceCandidate` で trickle する。
+- `setConfiguration()` で変えられるようにする。値は各 `setLocalDescription()` 呼び出しの開始時に読み、その operation の間は変えない。
+- `compatibility: "standard"` preset には **今回は入れない**。「W3C 風の挙動を既定にするか」は別チケットで決める。
 
-- In **background/trickle mode**, resolve `setLocalDescription()` once the description is valid, locally applied and signaling state/ICE credentials are usable. Continue STUN/TURN candidate gathering asynchronously; emit `onicecandidate` and final end-of-candidates in order.
-- Allow a caller to **await** `setLocalDescription()`, then send the initial SDP immediately and trickle later candidates to the remote peer via the usual signaling path. Ensure the returned/local SDP has stable ICE ufrag/pwd, fingerprint, m-lines, and usable initially available host candidates according to the chosen semantics; define behavior when there are no candidates yet.
-- Keep a clear, separately awaitable **gathering completion** mechanism for non-trickle peers (existing `iceGatheringStateChange` or a helper); keep the existing blocking behavior by default for code assuming a fully gathered SDP.
-- Do not cancel or prematurely time out slow TURN relay gathering merely because the early SDP was sent. Late TURN candidates must be paired with remote candidates (see fixed #717 / PR #765).
-- Correctly manage operation queue, error propagation (`icecandidateerror`), close, rollback, ICE restart and generation scoping; avoid late candidates leaking into a replaced/closed description.
-- Consider whether the W3C-style behavior should become the long-term default, but treat that as a separate compatibility decision.
+### 2.2 `"background"` 時の `setLocalDescription()` の意味
 
-## Regression / acceptance tests
+1. 同期検証のエラー（`InvalidModificationError`、`InvalidStateError` など）と、適用処理中のエラーは、今と同じく返り値の Promise を reject する。
+2. resolve 時点で `pc.localDescription` について次が成り立つ。
+   - `a=ice-ufrag` / `a=ice-pwd` / `a=fingerprint` / `a=setup` / m-line / `a=mid` / BUNDLE group が確定していて、後から変わらない。
+   - その時点の host candidate を含む。`iceTransportPolicy: "relay"` などで host が無ければ candidate 0 個でもよい。
+   - `a=end-of-candidates` を **含まない**。gathering がもう完了していれば含む。
+   - `pc.iceGatheringState === "gathering"`。server が無いなど、もう完了していれば `"complete"`。
+3. resolve 後に届く srflx / relay は、`sdpMid` / `sdpMLineIndex` / `usernameFragment` が付いた `icecandidate` として通知する。続けて **`pendingLocalDescription` / `currentLocalDescription` にも追記**する（W3C "surface the candidate"）。このため、非 null の candidate を受けたときにも localDescription を再描画する経路が要る。`bundleCandidates: "compatible"` なら tag m-line だけに書く。
+4. 最後に end-of-candidates（`candidate: null`）を 1 回出し、`iceGatheringState` を `"complete"` にする。`fireUnreachableServerErrors()` による 701 は `"complete"` への遷移より前に出す（今の順序を保つ）。
+5. answer / pranswer では、`connect()` / `connectPending()` を gathering 完了を待たずに始める。ICE の checklist は、後から足された local candidate（late relay）も pairing する（#765 で ICE 層は対応済み）。
+6. `iceRestartRequest.settle()`、`settleStoppingTransceivers()`、`negotiationNeed.schedule()`、`invalidateLastCreatedDescriptions()` は resolve の前に済ませる。
 
-1. Deterministic slow/unresponsive STUN/TURN (13–25 s simulated): in opt-in mode, `await setLocalDescription(offer)` resolves after SDP application, without waiting for those servers; the gathering continues and terminates normally.
-2. Host candidates, delayed srflx/relay candidates and end-of-candidates emit in a valid order; the remote browser/Pion peer can connect via a **late relay** candidate.
-3. Blocking (legacy/non-trickle) mode retains fully gathered SDP semantics.
-4. `setLocalDescription` validation errors propagate to awaiting callers; later asynchronous gathering failures surface through proper events, without unhandled rejections.
-5. Close/rollback/ICE restart in mid-gathering neither leaks resources nor emits stale-generation candidates.
-6. Confirm no duplicate offer/answer SDP mutations, no negotiation/description-operation queue deadlock.
+### 2.3 operations chain
 
-## References
-- Downstream implementation: https://github.com/badman99dev/sansadshowdown-bot/commit/7fff388c2001a3514375d2429b2e39bdfd88a3ab
-- Source: https://github.com/shinyoshiaki/werift-webrtc/blob/develop/packages/webrtc/src/peerConnection.ts
-- Prior mitigations: #215 (closed), #717 / PR #765, PR #670, PR #703.
+- `"background"` では gathering を operation の外に出し、operation の `done` を resolve と同時に解放する。これで次の `setRemoteDescription(answer)` が gathering 中でも走れるようにする。
+- background gathering の Promise は peer connection が持ち、`void ... .catch(log)` で unhandled rejection を出さないようにする。状態は transport / manager 側のフィールドに置く（module scope に置かない。`moduleState.test.ts`）。
+
+### 2.4 ほかの blocking gather 経路
+
+- `bundleTopology.stageLocalOffer()`（`setLocalDescription(offer)` の中）で新しい owner transport を作るときの `gather()` も、`"background"` なら待たない（host が出揃うまでは待つ）。
+- `bundleTopology.preparePending()`（`createAnswer()` の中）の `gather()` を対象に含めるかは「決めること」で決める。含めない場合はドキュメントにその旨を書く。
+
+### 2.5 gathering 完了を待つ手段（非 trickle の peer 向け）
+
+- 既存の `iceGatheringStateChange` / `onicegatheringstatechange` / `icecandidate(null)` で完了を待てることを README に明記する。
+- 必要なら、generation を正しく扱う helper（例：`pc.iceGatheringComplete(): Promise<void>`。close / restart でも settle する）を足す。足さない場合は README のサンプルで代わりにする。
+
+### 2.6 ICE 層（`packages/ice`）の支援
+
+- `Connection` に「host candidate が出揃った」ことを知る手段を足す。案は `gatherCandidates()` の結果を host 段階と server 段階に分けて受け取れる API（`gatherHostCandidates()` + 続きの Promise、または `hostCandidatesReady` Promise）。`RTCIceTransport.gather()` はそれで "host ready" と "complete" を別々に扱う。
+- 既存の `primary` / `background` 分割と `waitForLocalCandidatesEnd()` を流用する。generation 比較と `untilSettledOrClosed` で、restart / close の打ち切りを今と同じに保つ。
+- TURN allocation と STUN query は、早く SDP を送ったからといって **打ち切らない**。`iceTurnConnectTimeout` / `iceStunGatherTimeout` の既定値も変えない。
+
+### 2.7 ドキュメント / example
+
+- `peerConfig.ts` の JSDoc：新しいオプションを説明し、`iceStunGatherTimeout` の「`setLocalDescription()` waits ...」の記述を合わせて直す。
+- `doc/README.md` に Trickle ICE の節を足す：「`await setLocalDescription()` → すぐ SDP を送る → `onicecandidate` で trickle → 非 trickle の peer は gathering 完了を待つ」のサンプル。
+- `examples/ice/trickle/offer.ts` を `"background"` に切り替えるか、別の example を足す。examples/e2e catalog に載っていれば `npm run examples:e2e`。
+- `changelog.md` の `Unreleased / 🚀 Features` に追記し、`npm run doc` で `packages/*/doc` を再生成する。
+
+## 3. 技術的アプローチ（調査結果の要約）
+
+1. **ICE（`packages/ice/src/ice.ts`, `candidateGatherer.ts`）**：`gatherGeneration()` の中で、host socket の bind と host candidate の `appendLocalCandidate()` が終わった時点を Promise で外に出す（ICE restart の再広告は同期で済むので即 resolve）。`Connection.gatherCandidates()` の既存の意味（`primary` 完了で返る）は変えず、追加 API にする。
+2. **`RTCIceTransport`（`packages/webrtc/src/transport/ice.ts`）**：`gather({ until: "host" | "complete" })` のように分けるか、`gather()` が `{ hostReady, done }` を返すようにする。`complete()`、generation / closed の判定、`reportGatheringError` は今の実装をそのまま使う。参考：`commitLocalRestartIfStaged()` の `regather` 分岐。
+3. **`SecureTransportManager.gatherCandidates(mode)`**：`"background"` では各 transport の `hostReady` を待って返し、残りの `done` は `Promise.allSettled(...).then(log)` でつなぐ。
+4. **`RTCPeerConnection.setLocalDescription()`**：モードに応じて `await gatherCandidates()` を「host を待つ + 残りは background」に切り替える。`assertOpenAfterYield()` は host を待った後に呼ぶ。2 回目の `sdpManager.setLocal()` は host 段階の後に呼び、残りは candidate event での再描画に任せる。
+5. **非 null candidate での localDescription 再描画**：`iceTransport.onIceCandidate.subscribe` の非 null 分岐で、`applyingIceRestart` / pending-only transport / owner 無しのガードを通った後に `sdpManager.setLocal(this._localDescription, ...)` を呼ぶ。`setLocal()` は applied description の generation を保つ（`describedLocalGeneration({ applied })`）ので、置き換わった generation の candidate は入らない。両モードで有効にするか、`"background"` 限定にするかは決めること。
+6. **WPT wrapper**：`holdIceCandidatesDuring` は resolve 後の event をそのまま通すので、`"background"` でも壊れない。WPT 既定の挙動は変えない（AGENTS.md Do 5）。
+
+## 4. 制約・注意点
+
+- **後方互換**：既定は `"blocking"` のまま。既定モードの event 順序（host candidate が SLD の resolve 前に出る）、SDP の内容（resolve 時点で `a=end-of-candidates` 付きの完全な SDP）、タイミングは変えない。
+- **generation スコープ**：rollback（`setLocalDescription({type:"rollback"})`）、ICE restart（`createOffer({iceRestart:true})` / `restartIce()`）、`close()` が gathering 中に起きたとき、次を守る。
+  - 置き換わった generation の candidate / end-of-candidates / 701 を出さない。
+  - 新しい `localDescription` に古い generation の candidate が混ざらない。
+  - TURN allocation / socket を leak しない（`turn-allocation-cleanup`、`turn-close-during-allocation` と同じ水準）。
+  - blocking では gathering 中に rollback / restart が割り込めなかったが、background では割り込める。**新しく起こりうる組み合わせ**であることに注意する。
+- **operations chain**：`done` を早く解放すると、次の operation と background gathering が並行する。`negotiation.takePreparedCandidateTransports()`、`emitStagedIceCandidates()`、`heldCandidateEvents` などの二重発火、description operation の deadlock、answer の SDP を二度書き換えることが起きないか確認する。
+- **error 伝播**：検証エラーは reject で返す。後からの失敗は `icecandidateerror`（701 / 7xx）、`onIceGatheringError`（`gathering-failed` / `no-candidates` など）、`iceGatheringState` で出し、unhandled rejection は出さない。
+- **module state 禁止**：background の Promise やフラグは transport / manager のフィールドに置く（AGENTS.md Don't）。
+- **erasable syntax**：`enum` を使わず、`as const` オブジェクトと union 型にする。
+- **ホスト依存のテスト**：multi-NIC / default-route 系はホスト環境で結果が変わる。既存テストに倣い、`node:os` と `getDefaultRouteAddresses` を mock して決定的にする。
+- **review の観点**：rollback × restart × close × モード × phase（host 前 / host 後 / TURN 待ち中）をまとめた matrix テストを最初から用意する。lifecycle 変更は組み合わせごとに指摘されやすいため。
+
+## 5. 決めること（実装前に確定）
+
+- オプション名と値：`iceGatheringCompletion: "blocking" | "background"`（推奨。ticket 案のまま）か、`"complete" | "host"` などか。
+- `"background"` の resolve 時点：**host candidate が出揃った後**（推奨。resolve 直後の localDescription が単体で使える）か、W3C / Chrome と同じく適用直後（candidate 0 個）か。後者は将来 `"standard"` 値として足せる。
+- 非 null candidate による localDescription 再描画を両モードに入れるか（W3C 準拠。blocking でも background srflx は SDP に入る）、`"background"` 限定にするか。
+- `createAnswer()` 内の `preparePending()` の gather を対象に含めるか。
+- gathering 完了を待つ helper を公開 API として足すか。
+
+## 6. 完了条件
+
+### テスト（Arrange / Act / Assert、Act / Assert に日本語コメント、共通の Arrange は 1 ファイルの utility にまとめる）
+
+1. **遅い / 応答しない STUN・TURN**：無応答 UDP server（`createSilentUdpServer` 系）、hanging TLS（`createHangingTlsServer`）、held proxy（`createLateRelaySetup`）で 13–25 s 相当を作る。fake timer か短い timeout で決定的に再現する。`"background"` では `await setLocalDescription(offer)` が server を待たずに resolve し、`iceGatheringState === "gathering"` で、その後 gathering が正常に `"complete"` になることを確認する。
+2. **event の順序**：host（resolve 前後）→ 遅い srflx / relay → `null` が 1 回だけ。`null` の後に candidate が出ない。`localDescription` には trickle 済みの candidate が入り、最後に `a=end-of-candidates` が付く。
+3. **late relay で接続**：relay だけが通る構成（`iceTransportPolicy: "relay"` か、host pair を落とす構成）で、remote peer（werift 同士。可能なら Chrome E2E か Pion interop）が resolve 後に trickle された relay candidate で接続できる。
+4. **blocking の回帰**：既定と `"blocking"` を明示した場合で、resolve 時点の SDP が完全（全 candidate と `a=end-of-candidates` 付き）で、event 順序が今と同じ。既存の `iceGatheringMultiNic.test.ts` / `iceGatheringError.test.ts` / `iceCandidateError.test.ts` がそのまま通る。
+5. **エラー**：検証エラーは呼び出し側の await で reject される。background gathering の失敗（mock agent の `gatherCandidates` 失敗、TURN 認証失敗、DNS 失敗）は `icecandidateerror` / `onIceGatheringError` で出て、unhandled rejection が無い（vitest の unhandled 検出で確認）。
+6. **lifecycle matrix**：{close, rollback, ICE restart} × {host 段階前, host 段階後・TURN 待ち中} × {offer 側, answer 側} で、次を確認する。
+   - 古い generation の candidate / `null` / 701 が出ない。
+   - TURN allocation / socket が leak しない（`getActiveResourcesInfo` などで確認）。
+   - 新しい description に古い candidate が入らない。
+   - SLD の Promise が必ず settle する。
+7. **operations chain**：`"background"` の SLD 直後に `setRemoteDescription(answer)` / `addIceCandidate()` / 次の `createOffer()` を続けても deadlock しない。offer / answer の SDP を二度書き換えない。candidate event が二重に出ない。
+8. **`setConfiguration()`**：途中でモードを変えると次の SLD から効く。不正な値は `TypeError`。
+
+### 検証コマンド
+
+- `cd packages/ice && npm test`、`cd packages/webrtc && npm test`
+- `npm run type`、`npm run test:small`（packages をまたぐ変更のため）
+- `npm run doc` → `npm run doc:check`（公開 API が増えるため）
+- `cd packages/webrtc && npm run pbt:deep`（negotiation model / leak への影響を確認。develop と同じ既知 seed は `--baseline` で除外する）
+- `npm run wpt`（WPT baseline が後退しないこと）
+- browser interop を変えた場合は `npm run e2e`。example を変えた場合は `npm run examples:e2e`
+- `npm run format`
+
+### ドキュメント
+
+- `peerConfig.ts` の JSDoc、`doc/README.md` の Trickle ICE 節、`changelog.md`、生成 doc が実装と一致している。
+
+## 参考
+
+- Downstream：https://github.com/badman99dev/sansadshowdown-bot/commit/7fff388c2001a3514375d2429b2e39bdfd88a3ab
+- Source：`packages/webrtc/src/peerConnection.ts`（`setLocalDescription` / `enqueueDescriptionOperation` / `createDtlsTransport` の candidate 購読）、`packages/webrtc/src/secureTransportManager.ts`、`packages/webrtc/src/transport/ice.ts`、`packages/webrtc/src/negotiation/bundleTopology.ts`、`packages/ice/src/ice.ts`、`packages/ice/src/candidateGatherer.ts`
+- 先行対応：#215（closed）、#717 / PR #765（late TURN pairing）、PR #670（`iceStunGatherTimeout`）、PR #703（`iceTurnConnectTimeout`）
+- 仕様：W3C webrtc-pc §4.4.1.6 "set the session description"（SLD は gathering を待たない）、"surface the candidate"、RFC 8838（Trickle ICE）、RFC 8840（SIP 以外での end-of-candidates の signaling）
