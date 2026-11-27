@@ -48,6 +48,16 @@ const cookieHrr = new RTCPeerConnection({
 
 `getStats()` transport `tlsVersion` is `"DTLS 1.2"` or `"DTLS 1.3"`. Successful DTLS 1.3 reports `dtlsCipher` `"TLS_AES_128_GCM_SHA256"`.
 
+## DTLS early application-data limits
+
+Application data that arrives before the peer is authenticated is held, never delivered, until authentication completes: DTLS 1.2 records that overtook the peer's Finished (delivered once it verified), DTLS 1.3 early records, and data waiting for the SDP fingerprint check. `dtls.maxEarlyAppDataRecords` / `dtls.maxEarlyAppDataBytes` set how much each DTLS transport holds (default 256 records / 256 KiB; data over the limit is dropped). Each value must be a positive integer or `EARLY_APP_DATA_UNLIMITED` (`Infinity`, no cap; the 2 s retention still applies). Another value throws from the constructor and `setConfiguration()`, which leave the configuration unchanged. The limits cannot be changed after a DTLS transport is created.
+
+```typescript
+const pc = new RTCPeerConnection({
+  dtls: { maxEarlyAppDataRecords: 512, maxEarlyAppDataBytes: 1024 * 1024 },
+});
+```
+
 ## SPED opt-in
 
 `PeerConfig.sped` defaults to `false`: ICE completes, then DTLS starts. Set `sped: true` together with DTLS 1.3 so this PeerConnection embeds the DTLS 1.3 handshake in authenticated ICE Binding attributes (`0xC070` / `0xC071`). The `RTCPeerConnection` constructor and `setConfiguration()` throw synchronously (and leave the configuration unchanged) if `sped` is true and `dtls.protocolVersions` does not include `"1.3"`. Against a peer without SPED (no `0xC070` in its first authenticated Binding) the first DTLS flight is sent directly with the same bytes, never re-serialized. If `dtls.protocolVersions` also offers `"1.2"`, a dual-stack client's first ClientHello carries the DTLS 1.2 extensions, so a DTLS 1.2-only peer answers it and still connects over DTLS 1.2. SPED is not carried over relay / TURN: when ICE selects such a pair before the peer's SPED support is known, DTLS goes direct on that pair in the same way. `sped: true` cannot be combined with `dtls.helloRetryRequest: true` (SPED uses ICE-authenticated address validation, not a DTLS cookie); this is rejected the same way. Only a `sped: true` PeerConnection applies the SPED request boundary on its ICE agent: incoming Binding requests must carry a valid `MESSAGE-INTEGRITY` (others are dropped), a check carrying an older generation's ufrag is answered without touching the current checklist, and checks arriving before `connect()` are paired at once and held until it. Without `sped` the ICE agent keeps its default request handling.
