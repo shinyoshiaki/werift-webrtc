@@ -3,6 +3,8 @@ import { DtlsAlertError } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { Certificate } from "../../src/handshake/message/certificate";
 import { AlertDesc, ContentType } from "../../src/record/const";
+import { FragmentedHandshake } from "../../src/record/message/fragment";
+import { parsePacket } from "../../src/record/receive";
 import { DtlsVersion } from "../../src/version";
 import {
   certificateOptions,
@@ -347,6 +349,92 @@ describe("e2e/self12 peer auth: malformed ServerKeyExchange (client)", () => {
     expect(seen.clientConnected).toBe(false);
     expect(
       sentRecords(pair.clientTransport.sent).some(
+        (r) => r.contentType === ContentType.changeCipherSpec,
+      ),
+    ).toBe(false);
+  });
+});
+
+/**
+ * Policy (ticket §4): plaintext handshake messages before Finished carry no
+ * authentication, so an injector that wins the race with a forged copy can
+ * always abort the handshake (forged ServerHello / ClientKeyExchange, or by
+ * dropping packets). werift stays fail-closed: the first copy of each
+ * message is the one verified, a forged ServerKeyExchange / CertificateVerify
+ * ends the handshake with decrypt_error, and the genuine copy arriving after
+ * it never makes the handshake complete with unverified state.
+ */
+describe("e2e/self12 peer auth: forged copy that arrives before the genuine one (fail closed)", () => {
+  /** Deliver a forged copy (signature byte flipped) right before the first genuine `msgType`. */
+  const forgedFirst = (msgType: number) => {
+    const tamper = createHandshakeTamper({
+      msgType,
+      mutate: (body) => flipByte(body, -1),
+    });
+    let injected = false;
+    let genuineDelivered = 0;
+    return {
+      impair: (data: Buffer) => {
+        const carries = parsePacket(data).some(
+          (p) =>
+            p.recordLayerHeader.contentType === ContentType.handshake &&
+            p.recordLayerHeader.epoch === 0 &&
+            FragmentedHandshake.deSerialize(p.fragment).msg_type === msgType,
+        );
+        if (!carries) return [data];
+        genuineDelivered += 1;
+        if (injected) return [data];
+        injected = true;
+        return [...tamper(data), data];
+      },
+      stats: () => ({ injected, genuineDelivered }),
+    };
+  };
+
+  test("a forged ServerKeyExchange ahead of the genuine one → client decrypt_error, never connected", async () => {
+    // Arrange: server → client で、正規の SKE の直前に署名を改ざんした偽の SKE を 1 回だけ届ける
+    const pair = createDtlsPair();
+    const attack = forgedFirst(HandshakeType.server_key_exchange_12);
+    pair.serverTransport.impair = attack.impair;
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始し、失敗後もしばらく待つ
+    void pair.client.connect();
+    await waitUntil(() => seen.clientErrors.length > 0);
+    await new Promise((r) => setTimeout(r, 300));
+
+    // Assert: 正規の SKE も届いているが、先着の偽物で fail-closed（decrypt_error）となり、
+    // どちらも接続しない
+    expect(attack.stats()).toEqual({ injected: true, genuineDelivered: 1 });
+    expect(localAlert(seen.clientErrors)?.description).toBe(
+      AlertDesc.DecryptError,
+    );
+    expect(seen.clientConnected).toBe(false);
+    expect(seen.serverConnected).toBe(false);
+  });
+
+  test("a forged CertificateVerify ahead of the genuine one → server decrypt_error, never connected", async () => {
+    // Arrange: client → server で、正規の CV の直前に署名を改ざんした偽の CV を 1 回だけ届ける
+    const pair = createDtlsPair({ server: { certificateRequest: true } });
+    const attack = forgedFirst(HandshakeType.certificate_verify_15);
+    pair.clientTransport.impair = attack.impair;
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始し、失敗後もしばらく待つ
+    void pair.client.connect();
+    await waitUntil(() => seen.serverErrors.length > 0);
+    await new Promise((r) => setTimeout(r, 300));
+
+    // Assert: 正規の CV も届いているが、先着の偽物で fail-closed となり、Flight6 を送らず接続しない
+    expect(attack.stats().injected).toBe(true);
+    expect(attack.stats().genuineDelivered).toBeGreaterThanOrEqual(1);
+    expect(localAlert(seen.serverErrors)?.description).toBe(
+      AlertDesc.DecryptError,
+    );
+    expect(seen.serverConnected).toBe(false);
+    expect(seen.clientConnected).toBe(false);
+    expect(
+      sentRecords(pair.serverTransport.sent).some(
         (r) => r.contentType === ContentType.changeCipherSpec,
       ),
     ).toBe(false);

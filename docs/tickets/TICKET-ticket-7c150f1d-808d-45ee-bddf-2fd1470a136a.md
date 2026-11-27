@@ -123,6 +123,9 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - **後方互換**: ECDSA（P-256）と RSA（2048, PKCS#1 v1.5 + SHA-256）の両方を維持する。報告者パッチの「ECDSA P-256 のみ」は採用しない。
 - **Extended Master Secret**: EMS あり・なしの両方で Finished 検証が通ること（master secret 導出は既存のまま）。
 - **再送・フラグメント・順序逆転**: Flight4 / Flight5 の再送、フラグメント再組立て（`HandshakeReassembler`）、datagram 間の順序逆転のどれでも、正常系の検証が誤って失敗しないこと。既存の重複スキップ（`alreadyCached`）で検証 handler が二重に走らないこと、逆に最初の 1 通が偽物だったときに正規の後着が捨てられて検証できない状態（DoS）にならないことの両方を確認する。
+  - **（レビューでの決定: 偽物の先着に対する方針と保証範囲）** Finished より前の平文（epoch 0）ハンドシェイクは認証されないため、同じ経路へ注入できる（または送信元を偽装できる）攻撃者は、偽の ServerHello / ClientKeyExchange の先着やパケットの破棄で、どの実装でもハンドシェイクを中断させられる。この可用性を ServerKeyExchange / CertificateVerify だけ候補保持で守っても実効性がなく、検証済みでない候補状態を増やす危険のほうが大きいので、**fail-closed を優先する**: 各メッセージは先着の 1 通（msg_type ごと）を検証対象とし、偽の SKE / CV が先着した場合は正規の後着を検証に使わず、`decrypt_error` の fatal alert で終了する（接続は決して成立しない）。正規メッセージの再送・重複は先着と同一内容なので影響しない。
+  - DoS を避ける保証の範囲は、認証を緩めずに実現できる次の場合に限る: 平文（epoch 0）や CCS 前・別 epoch の偽 Finished は捨てられ正規の Finished を妨げない、別 epoch を名乗る偽 CCS は期待 epoch を動かさない、旧 ICE 世代・旧ハンドシェイクの受信は現行の association を失敗させない、pin 前（cookie 前）の不正入力で listening server を落とさない。送信元偽装は `peerIdentityMode`（`datagram-address` の pin、WebRTC の `authenticated-single-peer`）で経路上の注入者に限られる。
+  - 回帰テスト: `self12_peer_auth_signature.test.ts`「forged copy that arrives before the genuine one (fail closed)」（偽の SKE / CV が正規の直前に届くと `decrypt_error` で終了し、正規の後着が届いても接続しない）。
 - **Dual-stack**: DTLS 1.3 → 1.2 にフォールバックした（`commitDualTo12()`）association でも同じ検証が働くこと。1.3 側の挙動は変えない（`src/engine/v1_3/AGENTS.md`、多段継承禁止）。
 - **WebRTC 層**: `RTCDtlsTransport` の fingerprint 照合 → `InboundApplicationGate.authenticate()`、WARP / SPED の早期送信、ICE restart の association generation（`isCurrentRxGeneration` / `associationGen`）と矛盾しないこと。検証待ちの async 境界をまたいだ後は既存どおり `isActive()` を再確認する。
 - **pre-auth DoS 方針の維持**: pin 前（cookie 前）の不正入力で listening server を落とさない既存方針（`hasAssociationPeerAuth()`）は維持する。署名・Finished の検証失敗は pin 後に起きるので association-fatal にしてよい。
@@ -152,6 +155,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 | Flight4 / Flight5 の再送・重複・datagram 順序逆転（CV が CKE より先など）・フラグメント | 接続成功 |
 | anti-replay window を持つ相手（OpenSSL）とのFinished/CCS の順序逆転・CCS 欠落・Flight6 全損・分割される大きな証明書（両ロール） | 接続成功（順序逆転は再送なし） |
 | Dual-stack client × 1.2-only server（1.2 にフォールバック）で上記の改ざんケース | 同じく失敗 |
+| 正規の直前に偽の SKE / CV が先着（平文注入） | fail-closed: `decrypt_error` で終了し、正規の後着でも接続しない（§4 の方針） |
 | 既存の `self12_post_hs_epoch0_handshake` など再ネゴ系 | 引き続き成功 |
 | OpenSSL（`tests/e2e/client.test.ts` / `server.test.ts` / `certificate_request/`）、BoringSSL、ブラウザ E2E | 既存の互換性を維持 |
 
