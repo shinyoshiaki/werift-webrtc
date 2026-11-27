@@ -183,6 +183,22 @@ Negotiated / configured protocol versions (priority order).
 
 Default upper bound (ms) for waiting until an alert has been sent.
 
+***
+
+### MaxHeldFinishedFragments
+
+> `readonly` `static` **MaxHeldFinishedFragments**: `16` = `16`
+
+Max fragments of one Finished held before its CCS.
+
+***
+
+### MaxHeldFinishedLength
+
+> `readonly` `static` **MaxHeldFinishedLength**: `64` = `64`
+
+Max `length` of a Finished held before its CCS (verify_data is 12 bytes).
+
 ## Accessors
 
 ### connected

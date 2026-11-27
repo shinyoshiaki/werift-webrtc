@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { DtlsAlertError, EARLY_APP_DATA_UNLIMITED } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { AlertDesc, ContentType } from "../../src/record/const";
@@ -260,6 +260,114 @@ describe("e2e/self12 peer auth: Finished verification", () => {
       ).toHaveLength(1);
     }
   }, 15_000);
+
+  test("a Finished split into fragments that all overtake the CCS is reassembled after the CCS, without a retransmission", async () => {
+    // Arrange: 両側の Finished（12 byte）を 6 byte ずつの 2 断片で送らせ、
+    // 両方向で CCS を Finished の全断片より後に届ける
+    const chunk = FragmentedHandshake.prototype.chunk;
+    const spy = vi
+      .spyOn(FragmentedHandshake.prototype, "chunk")
+      .mockImplementation(function (
+        this: FragmentedHandshake,
+        maxFragmentLength?: number,
+      ) {
+        return chunk.call(
+          this,
+          this.msg_type === HandshakeType.finished_20 ? 6 : maxFragmentLength,
+        );
+      });
+    try {
+      const pair = createDtlsPair();
+      const finishedFragments = { client: 0, server: 0 };
+      for (const [side, t] of [
+        ["client", pair.clientTransport],
+        ["server", pair.serverTransport],
+      ] as const) {
+        let held: Buffer | undefined;
+        let released = false;
+        let epoch1Records = 0;
+        t.impair = (data) => {
+          if (released) return [data];
+          const records = parsePacket(data);
+          if (
+            records.some(
+              (p) =>
+                p.recordLayerHeader.contentType ===
+                ContentType.changeCipherSpec,
+            )
+          ) {
+            held = data;
+            return [];
+          }
+          const finished = records.filter(
+            (p) =>
+              p.recordLayerHeader.contentType === ContentType.handshake &&
+              p.recordLayerHeader.epoch > 0,
+          ).length;
+          if (held && finished > 0) {
+            epoch1Records += finished;
+            finishedFragments[side] = epoch1Records;
+            if (epoch1Records >= 2) {
+              released = true;
+              return [data, held];
+            }
+          }
+          return [data];
+        };
+      }
+      const seen = observeDtlsPair(pair);
+
+      // Act: ハンドシェイクを開始する
+      void pair.client.connect();
+      await waitUntil(() => seen.serverConnected && seen.clientConnected, 8000);
+
+      // Assert: 両側の Finished は 2 断片で CCS より先に届き、CCS の到着後に
+      // 1 つの Finished に組み立てられて検証され、再送なしで（CCS は各側 1 回）接続する
+      expect(finishedFragments).toEqual({ client: 2, server: 2 });
+      expect(seen.serverConnected).toBe(true);
+      expect(seen.clientConnected).toBe(true);
+      expect(seen.serverErrors).toEqual([]);
+      expect(seen.clientErrors).toEqual([]);
+      for (const t of [pair.clientTransport, pair.serverTransport]) {
+        expect(
+          sentRecords(t.sent).filter(
+            (r) => r.contentType === ContentType.changeCipherSpec,
+          ),
+        ).toHaveLength(1);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  }, 15_000);
+
+  test("renegotiation() drops held application data and its retention timer within one RX generation", async () => {
+    // Arrange: server の Flight6 を保留し、Finished より先にアプリデータを client に保留させる
+    const pair = createDtlsPair();
+    const flight6 = holdServerFlight6(pair);
+    const seen = observeDtlsPair(pair);
+    const client = pair.client as any;
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected);
+    await pair.server.send(Buffer.from("held-before-renegotiation"));
+    await waitUntil(() => client.legacy12EarlyAppData.length > 0, 1000);
+    const before = {
+      records: client.legacy12EarlyAppData.length,
+      timer: !!client.legacy12EarlyAppDataTimer,
+    };
+
+    // Act: 同じ RX 世代のままハンドシェイクを初期化する
+    pair.client.renegotiation();
+
+    // Assert: 保留データの件数・バイト数・保持タイマーが初期化される
+    expect(before).toEqual({ records: 1, timer: true });
+    expect(client.legacy12EarlyAppData).toEqual([]);
+    expect(client.legacy12EarlyAppDataBytes).toBe(0);
+    expect(client.legacy12EarlyAppDataTimer).toBeUndefined();
+    expect(client.legacy12EarlyFinished).toBeUndefined();
+    flight6.release();
+    await pair.client.close();
+    await pair.server.close();
+  });
 
   test("a plaintext (epoch 0) Finished injected before the real one does not block the handshake", async () => {
     // Arrange: client の Flight5 の前に平文の偽 Finished（同じ message_seq）を server へ注入する

@@ -74,6 +74,10 @@ const err = debug("werift-dtls : packages/dtls/src/socket.ts : err");
 export class DtlsSocket {
   /** Default upper bound (ms) for waiting until an alert has been sent. */
   static AlertSendTimeoutMs = 200;
+  /** Max `length` of a Finished held before its CCS (verify_data is 12 bytes). */
+  static readonly MaxHeldFinishedLength = 64;
+  /** Max fragments of one Finished held before its CCS. */
+  static readonly MaxHeldFinishedFragments = 16;
 
   public options: Options;
   public sessionType: SessionTypes;
@@ -149,12 +153,14 @@ export class DtlsSocket {
   /**
    * The peer's Finished that decrypted in epoch 1 but arrived before the
    * peer's ChangeCipherSpec (UDP reordering within or across datagrams).
-   * One slot, replayed into the handshake once that CCS is accepted, dropped
-   * with the other pre-authentication records (failure, teardown, RX
-   * generation reset, renegotiation).
+   * One logical Finished (all of its fragments, RFC 6347 §4.2.3), replayed
+   * into the handshake once that CCS is accepted, dropped with the other
+   * pre-authentication records (failure, teardown, RX generation reset,
+   * renegotiation).
    */
   private legacy12EarlyFinished?: {
-    handshake: FragmentedHandshake;
+    /** Fragments of the same message_seq / length, in arrival order. */
+    fragments: FragmentedHandshake[];
     recordEpoch: number;
     peer?: Address;
     meta?: DatagramRxMeta;
@@ -513,6 +519,10 @@ export class DtlsSocket {
     this.abortAssociationWaits();
     // Fresh AbortController for the new handshake waits (previous signal aborted).
     this.associationAbort = new AbortController();
+    // Pre-authentication records of the old handshake (held application
+    // data, its retention timer, an early Finished) belong to the old keys:
+    // drop them before the context is replaced, even within one RX generation.
+    this.clearLegacy12EarlyAppData();
     this.cipher = new CipherContext(
       this.sessionType,
       this.options.cert,
@@ -523,7 +533,6 @@ export class DtlsSocket {
     this.srtp = new SrtpContext();
     this.extensions = [];
     this.reassembler.clear();
-    this.legacy12EarlyFinished = undefined;
     this.setupExtensions();
   }
 
@@ -1186,15 +1195,40 @@ export class DtlsSocket {
     }
     const waitingFlight = this.sessionType === SessionType.SERVER ? 4 : 5;
     if (this.dtls.flight < waitingFlight) return false;
+    // A Finished body is the 12-byte verify_data (RFC 5246 §7.4.9); bound
+    // what is held for a fragmented one.
+    if (
+      handshake.length > DtlsSocket.MaxHeldFinishedLength ||
+      handshake.fragment_offset + handshake.fragment_length > handshake.length
+    ) {
+      return false;
+    }
+    const current = this.legacy12EarlyFinished;
+    const sameMessage =
+      current &&
+      current.dtls === this.dtls &&
+      current.recordEpoch === recordEpoch &&
+      current.ownership === this.legacy12HandshakeOwnership &&
+      current.meta?.rxGeneration === meta?.rxGeneration &&
+      current.fragments[0].message_seq === handshake.message_seq &&
+      current.fragments[0].length === handshake.length;
+    if (current && sameMessage) {
+      if (current.fragments.length >= DtlsSocket.MaxHeldFinishedFragments) {
+        return false;
+      }
+      current.fragments.push(handshake);
+    } else {
+      // A different message (or handshake / generation) replaces the slot.
+      this.legacy12EarlyFinished = {
+        fragments: [handshake],
+        recordEpoch,
+        peer,
+        meta,
+        ownership: this.legacy12HandshakeOwnership,
+        dtls: this.dtls,
+      };
+    }
     log(this.dtls.sessionId, "DTLS 1.2: hold Finished until its CCS");
-    this.legacy12EarlyFinished = {
-      handshake,
-      recordEpoch,
-      peer,
-      meta,
-      ownership: this.legacy12HandshakeOwnership,
-      dtls: this.dtls,
-    };
     return true;
   }
 
@@ -1256,12 +1290,17 @@ export class DtlsSocket {
       return;
     }
     log(this.dtls.sessionId, "DTLS 1.2: process held Finished after its CCS");
-    this.processLegacy12Handshake(
-      held.handshake,
-      held.recordEpoch,
-      held.peer,
-      held.meta,
-    );
+    // Every held fragment goes through the reassembler, which delivers the
+    // logical Finished once it is complete (and the handshake verifies it).
+    for (const fragment of held.fragments) {
+      if (this.associationTornDown || this.ended) return;
+      this.processLegacy12Handshake(
+        fragment,
+        held.recordEpoch,
+        held.peer,
+        held.meta,
+      );
+    }
   }
 
   /**
