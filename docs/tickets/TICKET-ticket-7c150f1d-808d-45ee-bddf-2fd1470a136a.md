@@ -1,9 +1,11 @@
 # DTLS 1.2 ピア認証の欠落修正（GHSA-wf92-463g-mfw2）
 
-> **非公開で扱う案件。** 修正版のリリースまでは GitHub Security Advisory（GHSA-wf92-463g-mfw2）の private fork / 非公開 PR で進める。公開 Issue・公開 PR・公開ブランチへの push、脆弱性を推測できるコミットメッセージや changelog の先行公開は避ける（この worktree は外部ツールが自動コミットすることがあるため、push 先に注意する）。
+> **開発経路（確定）: 公開リポジトリで通常どおり進める。** private fork / 非公開 PR は使わない。この worktree（`ticket/7c150f1d-...`）で実装・コミットし、外部ツールの自動コミット・公開 origin（`shinyoshiaki/werift-webrtc`）への push・通常の公開 PR・`develop` へのマージという既存フローをそのまま使う。`docs/tickets/` のチケットファイル（脆弱性の詳細を含む）も公開ブランチに入れてよい。
+>
+> 判断理由（オーナー判断）: WebRTC の DTLS ネゴシエーションは、信頼できるコントロールプレーン上のシグナリング（SDP fingerprint の交換）を前提にしており、見ず知らずの第三者と突然ネゴシエーションする使い方は想定しない。そのため実際のリスクは限定的で、公開前の秘匿は必要ないと判断した。GHSA-wf92-463g-mfw2 は修正版のリリース後に修正コミット / リリースを参照して公開（またはクローズ）する。
 
 - 調査基準: `develop` @ `7a5227824`（本チケットブランチ `ticket/7c150f1d-...` @ `cdfe10814` はチケット追加のみで差分なし）
-- 分類: CWE-347（暗号署名の不適切な検証）、暫定重大度 High（正式な CVSS は未算定）
+- 分類: CWE-347（暗号署名の不適切な検証）。報告時の暫定重大度は High だが、上記の前提（信頼できるシグナリング）によりオーナーは実害を限定的と評価している。正式な CVSS は Advisory 公開時に決める。なお欠陥 A は、シグナリングが信頼できてもメディア経路上の中間者（正規の証明書を中継するだけ）で成立しうるため、修正自体は省略しない
 - 報告者: csigelo（独自パッチと回帰テストを提供済み。ただしパッチは ECDSA P-256 専用で RSA を拒否するため、そのまま取り込まない）
 
 ## 1. 目的と背景
@@ -93,7 +95,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 ### 3.3 公開 API への影響
 
 - 公開 API の追加は原則なし。`Options` に検証を無効化するスイッチは**追加しない**（無効化できると脆弱な設定が残る）。
-- 挙動の変化: 不正なピアとの接続が `DtlsAlertError` で失敗するようになる。README の DTLS 1.2 ハンドシェイクの説明（`packages/dtls/README.md` の Finished 周り、L168 付近）と `changelog.md` を更新する。changelog はリリース時点で公開する文面にし、Advisory の公開まで詳細を伏せる。
+- 挙動の変化: 不正なピアとの接続が `DtlsAlertError` で失敗するようになる。README の DTLS 1.2 ハンドシェイクの説明（`packages/dtls/README.md` の Finished 周り、L168 付近）と `changelog.md` を更新する。changelog は通常どおり修正内容を記載してよい（DTLS 1.2 のピア認証検証の追加と、GHSA-wf92-463g-mfw2 への参照）。
 - `doc/` / `packages/*/doc` は公開型が変わる場合だけ `npm run doc` で再生成する。
 
 ## 4. 制約・注意点
@@ -104,7 +106,8 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - **Dual-stack**: DTLS 1.3 → 1.2 にフォールバックした（`commitDualTo12()`）association でも同じ検証が働くこと。1.3 側の挙動は変えない（`src/engine/v1_3/AGENTS.md`、多段継承禁止）。
 - **WebRTC 層**: `RTCDtlsTransport` の fingerprint 照合 → `InboundApplicationGate.authenticate()`、WARP / SPED の早期送信、ICE restart の association generation（`isCurrentRxGeneration` / `associationGen`）と矛盾しないこと。検証待ちの async 境界をまたいだ後は既存どおり `isActive()` を再確認する。
 - **pre-auth DoS 方針の維持**: pin 前（cookie 前）の不正入力で listening server を落とさない既存方針（`hasAssociationPeerAuth()`）は維持する。署名・Finished の検証失敗は pin 後に起きるので association-fatal にしてよい。
-- **TURN 経由の攻撃**: 成立条件（証明書の入手、経路制御、ICE 状態）は Advisory 側で評価する。修正自体は経路に関係なく DTLS で完結させる。
+- **TURN 経由の攻撃**: 成立条件（証明書の入手、経路制御、ICE 状態）は Advisory 公開時の重大度評価で扱う。修正自体は経路に関係なく DTLS で完結させる。
+- **公開での作業**: 開発経路は公開リポジトリと確定済み（冒頭参照）。コミットメッセージ・PR 本文に脆弱性の内容を書いてよく、秘匿のための特別な手順はない。
 - **テスト規約**: Arrange / Act / Assert、Act / Assert に日本語コメント、Arrange は共通ユーティリティ（`packages/dtls/tests/fixture.ts` / `tests/utils.ts`）に集約する。改ざん用の中間者トランスポート（handshake を書き換える `Transport` 実装）も fixture に 1 つだけ置く。
 - **ホスト依存の既知失敗**: このホストでは HEAD でも失敗するテストがある（memory: host-dependent-test-failures）。修正前後で同じ失敗かを比較できるよう、比較には `git worktree add --detach` の一時 worktree を使う（アクティブ worktree の checkout / reset / stash は禁止）。
 
@@ -141,8 +144,8 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。
 - [ ] DTLS 1.2 の ECDSA / RSA と EMS の両方の経路、dual-stack フォールバックで接続できる。
 - [ ] 公開挙動が変わるため `npm run type`、`npm run test:small`、`npm run e2e`（ブラウザ相互接続）を実行し、可能なら `npm run test:boringssl` と OpenSSL interop も実行して互換性の維持を確認する。
-- [ ] `npm run format` 済み。README（DTLS 1.2 ハンドシェイクの説明）と `changelog.md` を更新済み（公開は Advisory の公開に合わせる）。公開型が変わった場合は `npm run doc:check` が通る。
-- [ ] 修正は GHSA の非公開 PR で管理し、公開リポジトリへの先行 push をしていない。
+- [ ] `npm run format` 済み。README（DTLS 1.2 ハンドシェイクの説明）と `changelog.md` を更新済み。公開型が変わった場合は `npm run doc:check` が通る。
+- [ ] 修正は公開リポジトリの通常 PR で `develop` にマージする。マージ・リリース後に GHSA-wf92-463g-mfw2 を修正コミット / リリースに紐付けて公開（またはクローズ）できる状態にする（Advisory の状態変更自体はオーナーが行う）。
 
 ---
 
@@ -436,7 +439,7 @@ High
 
 ## **7. 今後の対応について**
 
-**Security Advisory を受理し、非公開の修正 PR を作成するべき案件です。** 通常の公開 Issue として管理するのではなく、修正版のリリースまでは GitHub Security Advisory 内で対応することを推奨します。
+**Security Advisory を受理し、非公開の修正 PR を作成するべき案件です。**（注: この推奨はオーナー判断により採用せず、公開リポジトリで進めることに確定した。冒頭の「開発経路」を参照） 通常の公開 Issue として管理するのではなく、修正版のリリースまでは GitHub Security Advisory 内で対応することを推奨します。
 
 また、報告者は独自パッチと回帰テストを提供しており、PR の作成にも協力する意向を示しています。指摘の技術的な正確性は高く、協力を依頼する価値があると判断します。
 
