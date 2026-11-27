@@ -4,6 +4,8 @@ import {
   randomBytes,
   verify,
 } from "crypto";
+import { readFileSync } from "fs";
+import { join } from "path";
 import type { Address, Transport } from "../../common/src";
 import { type DtlsAlert, DtlsClient, DtlsServer } from "../src";
 import {
@@ -679,3 +681,17 @@ export const deliverWithRxGeneration = (
       deliver(data, transport.peer?.address, { rxGeneration }),
   };
 };
+
+/**
+ * Options with the multi-KB RSA certificate in `assets/large_cert.pem`
+ * (2.5 KB DER): its Certificate message is larger than one DTLS 1.2
+ * handshake fragment, so the sender itself splits it on the wire.
+ */
+export const largeCertificateOptions = () => ({
+  cert: readFileSync(join(__dirname, "../assets/large_cert.pem"), "utf8"),
+  key: readFileSync(join(__dirname, "../assets/large_key.pem"), "utf8"),
+  signatureHash: {
+    hash: HashAlgorithm.sha256_4,
+    signature: SignatureAlgorithm.rsa_1,
+  },
+});

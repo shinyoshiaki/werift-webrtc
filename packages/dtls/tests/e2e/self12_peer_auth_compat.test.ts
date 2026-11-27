@@ -1,13 +1,16 @@
 import { describe, expect, test } from "vitest";
 import { HandshakeType } from "../../src/handshake/const";
-import type { FragmentedHandshake } from "../../src/record/message/fragment";
+import { ContentType } from "../../src/record/const";
+import { FragmentedHandshake } from "../../src/record/message/fragment";
 import { DtlsVersion } from "../../src/version";
 import {
   certificateOptions,
   connectDtlsPair,
   createDtlsPair,
   createRefragmentingImpairment,
+  largeCertificateOptions,
   observeDtlsPair,
+  sentRecords,
 } from "../utils";
 
 /**
@@ -142,6 +145,41 @@ describe("e2e/self12 peer auth: compatible handshakes", () => {
 
       // Assert: 1.2 で接続し、エラーがない
       expect(pair.client.isDtls13).toBe(false);
+      expect(seen.clientErrors).toEqual([]);
+      expect(seen.serverErrors).toEqual([]);
+    },
+  );
+
+  test.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "a certificate the sender splits into several fragments connects (certificateRequest=%s, extendedMasterSecret=%s)",
+    async (certificateRequest, extendedMasterSecret) => {
+      // Arrange: 両側に 1 フラグメントに収まらない証明書を設定する（送信元が自動分割する）
+      const pair = createDtlsPair({
+        server: {
+          ...largeCertificateOptions(),
+          certificateRequest,
+          extendedMasterSecret,
+        },
+        client: { ...largeCertificateOptions(), extendedMasterSecret },
+      });
+  
+      // Act: 接続してアプリデータを双方向に送る
+      const { seen } = await expectConnectedAndExchanging(pair);
+
+      // Assert: Certificate は送信元で複数フラグメントに分割されている
+      const serverCertificateFragments = sentRecords(pair.serverTransport.sent)
+        .filter((r) => r.contentType === ContentType.handshake && r.epoch === 0)
+        .map((r) => FragmentedHandshake.deSerialize(r.fragment))
+        .filter((h) => h.msg_type === HandshakeType.certificate_11);
+      expect(serverCertificateFragments.length).toBeGreaterThan(1);
+        // Assert: 署名・Finished 検証が通り、エラーなく接続する
+      expect(pair.client.connected).toBe(true);
+      expect(pair.server.connected).toBe(true);
       expect(seen.clientErrors).toEqual([]);
       expect(seen.serverErrors).toEqual([]);
     },

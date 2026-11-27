@@ -68,14 +68,14 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 ### P1（このチケット内で対応する。見送る場合は理由とフォローアップチケットを明記する）
 
 7. **DTLS 単体の Application Data 配送制御**: `socket.ts` の 1.2 経路で、`connected` 前の epoch>0 application_data を `onData` に渡さない。（レビューでの決定: 当初は破棄の想定だったが、ピアは自分の Finished 送信直後に送信してよく（RFC 5246 §7.4.9）、UDP では Finished を追い越して届きうるため、破棄すると正当な先頭データが失われる。そこで、ハンドシェイク鍵で復号できた epoch 1 のデータだけを `maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` の上限内で保留し、相手の Finished 検証が成功して `onConnect` した後に到着順で配送する。検証失敗・終了時と、保留から 2 秒（`EARLY_APP_DATA_RETENTION_MS`、DTLS 1.3 の早期バッファと同じ。上限なし設定でもタイマーで解放）を超えたときは破棄する。保留レコードは受信時の ICE RX 世代を保持し、配送時に現行世代のものだけを渡す。SPED / ICE の世代リセット（`clearEarlyDataBuffer()`）でも破棄する。README の「DTLS 1.2 peer authentication」と一致させる。）WebRTC の `InboundApplicationGate` / WARP の `earlyMediaPolicy` / SPED の早期送信が DTLS 1.2 経路で前提にしている挙動と衝突しないか確認する。
-8. **トランスクリプトと再送・重複・順序逆転の整合**: 「handler 実行時点の `sortedHandshakeCache`」ではなく **`message_seq` で範囲を切った transcript** を使う方針にそろえる。特に server の Extended Master Secret（`flight6.ts` の CKE handler）は、CV が CKE より先に処理されると session_hash に CV が混ざる可能性がある。現状でも順序逆転で壊れうるので確認し、必要なら同じ切り出し関数で直す。
+8. **トランスクリプトと再送・重複・順序逆転の整合**: 「handler 実行時点の `sortedHandshakeCache`」ではなく **`message_seq` で範囲を切った transcript** を使う方針にそろえる。特に server の Extended Master Secret（`flight6.ts` の CKE handler）は、CV が CKE より先に処理されると session_hash に CV が混ざる可能性がある。現状でも順序逆転で壊れうるので確認し、必要なら同じ切り出し関数で直す。あわせて transcript には送信側・受信側とも各メッセージの完全な表現（単一フラグメント相当、RFC 6347 §4.2.6）を 1 回だけ入れる。送信元が MTU で自動分割した大きな Certificate でも、EMS・CertificateVerify・Finished が同じバイト列を使う（回帰テスト: `self12_peer_auth_compat.test.ts`「a certificate the sender splits into several fragments connects」、クライアント認証・EMS の有無の 4 通り）。
 
 ### 追加要件（ユーザー指示で追加）
 
 9. **DTLS の app data 保留可能量を `RTCPeerConnection` のコンストラクタで設定できるようにする**
    - 公開設定: `PeerConfig.dtls.maxEarlyAppDataRecords` / `PeerConfig.dtls.maxEarlyAppDataBytes`（`werift-dtls` の `Options` と同じ名前・契約）。
    - 対象: 認証前に受信した application data の保留量。DTLS 1.2 で相手の Finished を追い越したレコード（P1-7 の保留）、DTLS 1.3 の早期レコード、WebRTC の SDP fingerprint 照合待ち（`InboundApplicationGate`）のすべてに同じ値を適用する。各 `RTCDtlsTransport` が DTLS ソケットと gate に渡す。
-   - 既定値は従来どおり 256 件 / 256 KiB。上限の値にかかわらず 2 秒の retention は常に適用する。値は正の整数または `EARLY_APP_DATA_UNLIMITED`（`Infinity`）。それ以外はコンストラクタ / `setConfiguration()` が同期的に例外を投げ、設定は変わらない。
+   - 既定値は従来どおり 256 件 / 256 KiB。上限の値にかかわらず 2 秒の retention は常に適用する。値は正の整数または `EARLY_APP_DATA_UNLIMITED`（`Infinity`）。それ以外（明示した `null` を含む。マージ前に検証する）はコンストラクタ / `setConfiguration()` が同期的に例外を投げ、設定は変わらない。
    - DTLS transport の作成後は変更できない（`dtls.protocolVersions` と同じく `setConfiguration()` で異なる値を渡すと例外。同じ値は可。比較は実効値で行い、省略時は既定値 256 件 / 256 KiB とみなすため、省略していた接続に既定値を渡しても例外にしない）。
    - WARP の `earlyMediaPolicy` による早期メディアの保留量（RTP / RTCP）は対象外（app data のみ）。
    - テスト: `packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts`（指定値が transport 設定・DTLS ソケット・gate に届く、既定値、`EARLY_APP_DATA_UNLIMITED`、不正値の例外、作成後の変更拒否）と、`packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts`「the hold before the server Finished is bounded by maxEarlyAppDataRecords / maxEarlyAppDataBytes」（DTLS 1.2 の保留が上限で打ち切られる）。

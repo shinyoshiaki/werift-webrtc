@@ -1316,7 +1316,7 @@ ms
 
 Max bytes of such held application data. Default 256 KiB. A positive
 integer, or `EARLY_APP_DATA_UNLIMITED` (`Infinity`). Same validation
-and immutability as maxEarlyAppDataRecords.
+and immutability as `maxEarlyAppDataRecords`.
 
 ###### dtls.maxEarlyAppDataRecords?
 

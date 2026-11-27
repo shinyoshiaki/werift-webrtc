@@ -296,7 +296,7 @@ export interface PeerConfig {
     /**
      * Max bytes of such held application data. Default 256 KiB. A positive
      * integer, or `EARLY_APP_DATA_UNLIMITED` (`Infinity`). Same validation
-     * and immutability as {@link maxEarlyAppDataRecords}.
+     * and immutability as `maxEarlyAppDataRecords`.
      */
     maxEarlyAppDataBytes?: number;
   }>;
@@ -1023,6 +1023,27 @@ export function mergePeerConfiguration(
   // deepMerge skips undefined source values. Nested dtls must use the same
   // contract so `{ protocolVersions: undefined }` cannot drop DTLS 1.3.
   const nextDtls = { ...config.dtls };
+  // Validate explicit early app-data limits before the merge: deepMerge
+  // treats null like an omitted value, which would hide a bad input.
+  const requestedDtls = normalizedConfig.dtls as
+    | Record<string, unknown>
+    | undefined;
+  if (requestedDtls) {
+    if (
+      "maxEarlyAppDataRecords" in requestedDtls &&
+      requestedDtls.maxEarlyAppDataRecords !== undefined
+    ) {
+      resolveMaxEarlyAppDataRecords(
+        requestedDtls.maxEarlyAppDataRecords as number,
+      );
+    }
+    if (
+      "maxEarlyAppDataBytes" in requestedDtls &&
+      requestedDtls.maxEarlyAppDataBytes !== undefined
+    ) {
+      resolveMaxEarlyAppDataBytes(requestedDtls.maxEarlyAppDataBytes as number);
+    }
+  }
   if (normalizedConfig.dtls !== undefined) {
     deepMerge(nextDtls, normalizedConfig.dtls);
     normalizedConfig.dtls = nextDtls;

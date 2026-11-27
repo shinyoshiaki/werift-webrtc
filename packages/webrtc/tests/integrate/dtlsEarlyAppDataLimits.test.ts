@@ -94,6 +94,8 @@ describe("PeerConfig.dtls early application-data limits", () => {
     ["maxEarlyAppDataRecords", 1.5],
     ["maxEarlyAppDataBytes", Number.NaN],
     ["maxEarlyAppDataBytes", 0],
+    ["maxEarlyAppDataRecords", null],
+    ["maxEarlyAppDataBytes", null],
   ] as const)(
     "an invalid %s (%s) throws from the constructor and setConfiguration",
     async (name, value) => {

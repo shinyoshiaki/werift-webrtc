@@ -3,6 +3,7 @@ import type { TransportContext } from "../context/transport";
 import { debug } from "../imports/common";
 import { createFragments, createPlaintext } from "../record/builder";
 import { ContentType } from "../record/const";
+import { FragmentedHandshake } from "../record/message/fragment";
 import type { Handshake } from "../typings/domain";
 
 const warn = debug("werift-dtls : packages/dtls/src/flight/flight.ts : warn");
@@ -47,7 +48,14 @@ export abstract class Flight {
 
   protected createPacket(handshakes: Handshake[]) {
     const fragments = createFragments(this.dtls)(handshakes);
-    this.dtls.bufferHandshakeCache(fragments, true, this.flight);
+    // The transcript holds every handshake message once, as if it were sent
+    // as a single fragment (RFC 6347 §4.2.6) — the same form the peer's
+    // reassembler produces — not the MTU-sized wire fragments.
+    this.dtls.bufferHandshakeCache(
+      wholeHandshakeMessages(fragments),
+      true,
+      this.flight,
+    );
     const packets = createPlaintext(this.dtls)(
       fragments.map((fragment) => ({
         type: ContentType.handshake,
@@ -210,4 +218,43 @@ export abstract class Flight {
   private setState(state: FlightType) {
     this.state = state;
   }
+}
+
+/**
+ * Merge the wire fragments of each handshake message (grouped by
+ * `message_seq`, in order) into one message with `fragment_offset` 0 and
+ * `fragment_length === length`.
+ */
+export function wholeHandshakeMessages(
+  fragments: FragmentedHandshake[],
+): FragmentedHandshake[] {
+  const bySeq = new Map<number, FragmentedHandshake[]>();
+  for (const fragment of fragments) {
+    const parts = bySeq.get(fragment.message_seq) ?? [];
+    parts.push(fragment);
+    bySeq.set(fragment.message_seq, parts);
+  }
+  return [...bySeq.values()].map((parts) => {
+    const [first] = parts;
+    if (
+      parts.length === 1 &&
+      first.fragment_offset === 0 &&
+      first.fragment_length === first.length
+    ) {
+      return first;
+    }
+    const body = Buffer.concat(
+      [...parts]
+        .sort((a, b) => a.fragment_offset - b.fragment_offset)
+        .map((p) => p.fragment),
+    );
+    return new FragmentedHandshake(
+      first.msg_type,
+      first.length,
+      first.message_seq,
+      0,
+      body.length,
+      body,
+    );
+  });
 }
