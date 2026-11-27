@@ -146,6 +146,21 @@ export class DtlsSocket {
     receivedAt: number;
   }[] = [];
   private legacy12EarlyAppDataBytes = 0;
+  /**
+   * The peer's Finished that decrypted in epoch 1 but arrived before the
+   * peer's ChangeCipherSpec (UDP reordering within or across datagrams).
+   * One slot, replayed into the handshake once that CCS is accepted, dropped
+   * with the other pre-authentication records (failure, teardown, RX
+   * generation reset, renegotiation).
+   */
+  private legacy12EarlyFinished?: {
+    handshake: FragmentedHandshake;
+    recordEpoch: number;
+    peer?: Address;
+    meta?: DatagramRxMeta;
+    ownership: number;
+    dtls: DtlsContext;
+  };
   /** Drops expired held 1.2 records (so memory is freed without new input). */
   private legacy12EarlyAppDataTimer?: ReturnType<typeof globalThis.setTimeout>;
   /** close_notify or a fatal alert was sent: no record is sent any more. */
@@ -508,6 +523,7 @@ export class DtlsSocket {
     this.srtp = new SrtpContext();
     this.extensions = [];
     this.reassembler.clear();
+    this.legacy12EarlyFinished = undefined;
     this.setupExtensions();
   }
 
@@ -768,14 +784,28 @@ export class DtlsSocket {
                 }
                 const handshake = message.data as FragmentedHandshake;
                 // Finished is always sent after ChangeCipherSpec, protected
-                // with the new epoch's keys. A plaintext (epoch 0) Finished,
-                // or one before the peer's ChangeCipherSpec, is dropped
-                // before it reaches the reassembler or the transcript cache,
-                // where it could shadow the real one.
+                // with the new epoch's keys. It never reaches the reassembler
+                // or the transcript cache (where it could shadow the real
+                // one) before the peer's ChangeCipherSpec: an epoch-1
+                // Finished that overtook its CCS is held until that CCS,
+                // anything else (plaintext epoch 0, other epochs) is dropped.
                 if (
                   handshake.msg_type === HandshakeType.finished_20 &&
                   !this.isAcceptableLegacy12Finished(recordEpoch)
                 ) {
+                  // UDP may deliver the Finished ahead of its CCS: hold it
+                  // until that CCS arrives instead of relying on the
+                  // peer's retransmission.
+                  if (
+                    this.holdLegacy12EarlyFinished(
+                      handshake,
+                      recordEpoch,
+                      peer,
+                      meta,
+                    )
+                  ) {
+                    break;
+                  }
                   log(
                     this.dtls.sessionId,
                     "DTLS 1.2: drop Finished outside the peer's ChangeCipherSpec epoch",
@@ -784,50 +814,11 @@ export class DtlsSocket {
                   );
                   break;
                 }
-                const assembled = this.handleFragmentHandshake(
-                  [handshake],
-                  packet.recordLayerHeader.epoch,
-                ).sort((a, b) => a.msg_type - b.msg_type);
-
-                // Pass the datagram source so async Flight2 / protocol alerts
-                // do not depend on mutable UdpTransport.rinfo after await.
-                const ownership = this.legacy12HandshakeOwnership;
-                this.onHandleHandshakes(assembled, peer, meta).catch(
-                  (error) => {
-                    err(this.dtls.sessionId, "onHandleHandshakes error", error);
-                    const e =
-                      error instanceof Error ? error : new Error(String(error));
-                    // Reject resumes after the async handshake boundary.  The
-                    // datagram may belong to an old ICE generation or to a
-                    // released dual-stack candidate; neither may tear down a
-                    // current association.
-                    if (
-                      !this.ownsLegacy12Handshake(
-                        ownership,
-                        meta?.rxGeneration,
-                        peer,
-                      )
-                    ) {
-                      log(
-                        this.dtls.sessionId,
-                        "DTLS 1.2: drop stale async handshake error",
-                        e.message,
-                      );
-                      return;
-                    }
-                    // Pre-cookie / unpinned: drop per-source only — never tear down
-                    // the listening association (unauthenticated DoS).
-                    if (!this.hasAssociationPeerAuth()) {
-                      log(
-                        this.dtls.sessionId,
-                        "DTLS 1.2: drop pre-auth handshake error (no association fatal)",
-                        e.message,
-                      );
-                      return;
-                    }
-                    // Post-pin: handshake failure is association-fatal.
-                    this.reportLegacy12Fatal(e);
-                  },
+                this.processLegacy12Handshake(
+                  handshake,
+                  recordEpoch,
+                  peer,
+                  meta,
                 );
               }
               break;
@@ -871,7 +862,11 @@ export class DtlsSocket {
               }
               break;
             case ContentType.changeCipherSpec:
-              this.handleLegacy12ChangeCipherSpec(packet.fragment, recordEpoch);
+              this.handleLegacy12ChangeCipherSpec(
+                packet.fragment,
+                recordEpoch,
+                meta,
+              );
               break;
             case ContentType.alert:
               {
@@ -1124,14 +1119,98 @@ export class DtlsSocket {
   }
 
   /**
+   * Hand one received DTLS 1.2 handshake fragment to the reassembler and
+   * the flight handlers. A rejection after the async boundary only fails the
+   * association while this datagram still owns the handshake.
+   */
+  private processLegacy12Handshake(
+    handshake: FragmentedHandshake,
+    recordEpoch: number,
+    peer: Address | undefined,
+    meta: DatagramRxMeta | undefined,
+  ) {
+    const assembled = this.handleFragmentHandshake(
+      [handshake],
+      recordEpoch,
+    ).sort((a, b) => a.msg_type - b.msg_type);
+
+    // Pass the datagram source so async Flight2 / protocol alerts
+    // do not depend on mutable UdpTransport.rinfo after await.
+    const ownership = this.legacy12HandshakeOwnership;
+    this.onHandleHandshakes(assembled, peer, meta).catch((error) => {
+      err(this.dtls.sessionId, "onHandleHandshakes error", error);
+      const e = error instanceof Error ? error : new Error(String(error));
+      // Reject resumes after the async handshake boundary.  The
+      // datagram may belong to an old ICE generation or to a
+      // released dual-stack candidate; neither may tear down a
+      // current association.
+      if (!this.ownsLegacy12Handshake(ownership, meta?.rxGeneration, peer)) {
+        log(
+          this.dtls.sessionId,
+          "DTLS 1.2: drop stale async handshake error",
+          e.message,
+        );
+        return;
+      }
+      // Pre-cookie / unpinned: drop per-source only — never tear down
+      // the listening association (unauthenticated DoS).
+      if (!this.hasAssociationPeerAuth()) {
+        log(
+          this.dtls.sessionId,
+          "DTLS 1.2: drop pre-auth handshake error (no association fatal)",
+          e.message,
+        );
+        return;
+      }
+      // Post-pin: handshake failure is association-fatal.
+      this.reportLegacy12Fatal(e);
+    });
+  }
+
+  /**
+   * Hold the peer's Finished that arrived before its ChangeCipherSpec: only
+   * an epoch-1 record (it decrypted with the handshake keys, so it comes
+   * from the key holder) while this side waits for the peer's Finished and
+   * no CCS was accepted yet. A later one replaces it. Returns false when the
+   * Finished is not held (it is then dropped).
+   */
+  private holdLegacy12EarlyFinished(
+    handshake: FragmentedHandshake,
+    recordEpoch: number,
+    peer: Address | undefined,
+    meta: DatagramRxMeta | undefined,
+  ): boolean {
+    if (this.connected || this.engine13) return false;
+    if (recordEpoch !== 1 || this.dtls.remoteChangeCipherSpecEpoch !== 0) {
+      return false;
+    }
+    const waitingFlight = this.sessionType === SessionType.SERVER ? 4 : 5;
+    if (this.dtls.flight < waitingFlight) return false;
+    log(this.dtls.sessionId, "DTLS 1.2: hold Finished until its CCS");
+    this.legacy12EarlyFinished = {
+      handshake,
+      recordEpoch,
+      peer,
+      meta,
+      ownership: this.legacy12HandshakeOwnership,
+      dtls: this.dtls,
+    };
+    return true;
+  }
+
+  /**
    * Record the peer's ChangeCipherSpec (RFC 5246 §7.1) for the current
    * handshake: only a well-formed one (a single byte 1), received while this
    * side waits for the peer's Finished (the server after its Flight4, the
-   * client after its Flight5) and before the handshake completed. CCS is
-   * not retransmitted reliably on its own, so a Finished that arrives first
-   * is dropped and the flight retransmission brings both again.
+   * client after its Flight5) and before the handshake completed. A Finished
+   * held because it overtook this CCS is then handed to the handshake, if it
+   * still belongs to the same handshake, peer and RX generation.
    */
-  private handleLegacy12ChangeCipherSpec(fragment: Buffer, epoch: number) {
+  private handleLegacy12ChangeCipherSpec(
+    fragment: Buffer,
+    epoch: number,
+    meta: DatagramRxMeta | undefined,
+  ) {
     if (this.connected || this.engine13) return;
     if (fragment.length !== 1 || fragment[0] !== 1) {
       log(this.dtls.sessionId, "DTLS 1.2: drop malformed ChangeCipherSpec");
@@ -1159,6 +1238,30 @@ export class DtlsSocket {
       return;
     }
     this.dtls.remoteChangeCipherSpecEpoch = 1;
+
+    const held = this.legacy12EarlyFinished;
+    this.legacy12EarlyFinished = undefined;
+    if (!held) return;
+    if (
+      held.dtls !== this.dtls ||
+      held.recordEpoch !== this.dtls.remoteChangeCipherSpecEpoch ||
+      held.meta?.rxGeneration !== meta?.rxGeneration ||
+      !this.ownsLegacy12Handshake(
+        held.ownership,
+        held.meta?.rxGeneration,
+        held.peer,
+      )
+    ) {
+      log(this.dtls.sessionId, "DTLS 1.2: drop stale held Finished");
+      return;
+    }
+    log(this.dtls.sessionId, "DTLS 1.2: process held Finished after its CCS");
+    this.processLegacy12Handshake(
+      held.handshake,
+      held.recordEpoch,
+      held.peer,
+      held.meta,
+    );
   }
 
   /**
@@ -1247,8 +1350,12 @@ export class DtlsSocket {
     this.legacy12EarlyAppDataTimer = timer;
   }
 
-  /** Drop held pre-authentication 1.2 application data. */
+  /**
+   * Drop held pre-authentication 1.2 records: application data and a
+   * Finished waiting for its ChangeCipherSpec.
+   */
   protected clearLegacy12EarlyAppData() {
+    this.legacy12EarlyFinished = undefined;
     this.legacy12EarlyAppData = [];
     this.legacy12EarlyAppDataBytes = 0;
     if (this.legacy12EarlyAppDataTimer) {

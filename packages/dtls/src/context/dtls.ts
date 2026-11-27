@@ -2,6 +2,7 @@ import { randomBytes } from "crypto";
 import type { HashAlgorithms, SignatureAlgorithms } from "../cipher/const";
 import type { SessionTypes } from "../cipher/suites/abstract";
 import { debug } from "../imports/common";
+import type { FlightDatagram } from "../record/builder";
 import type { FragmentedHandshake } from "../record/message/fragment";
 import type { Options } from "../socket";
 import type { Handshake } from "../typings/domain";
@@ -15,10 +16,22 @@ export class DtlsContext {
   version = { major: 255 - 1, minor: 255 - 2 };
 
   lastFlight: Handshake[] = [];
-  lastMessage: Buffer[] = [];
-  recordSequenceNumber = 0;
+  /**
+   * Datagrams of the last sent 1.2 flight, as unsequenced records: each
+   * (re)send stamps fresh record sequence numbers (see
+   * {@link nextRecordSequenceNumber}).
+   */
+  lastMessage: FlightDatagram[] = [];
   sequenceNumber = 0;
   epoch = 0;
+  /**
+   * Last record sequence number sent, per write epoch. RFC 6347 §4.1: every
+   * record of an epoch gets its own sequence number, also a retransmitted
+   * one, so a peer's replay window never discards a retransmission as a
+   * duplicate. The epoch-0 counter keeps running after the switch to epoch 1
+   * (a resent flight still contains epoch-0 records).
+   */
+  private readonly lastWriteSequenceByEpoch: number[] = [];
   /** Highest epoch of a received record that was successfully decrypted. */
   remoteEpoch = 0;
   flight = 0;
@@ -85,6 +98,29 @@ export class DtlsContext {
   constructor(options: Options, sessionType: SessionTypes) {
     this.options = options;
     this.sessionType = sessionType;
+  }
+
+  /**
+   * Last record sequence number sent in the current write {@link epoch}
+   * (epoch 0 starts after 0, later epochs at 0).
+   */
+  get recordSequenceNumber(): number {
+    return this.lastWriteSequence(this.epoch);
+  }
+
+  set recordSequenceNumber(value: number) {
+    this.lastWriteSequenceByEpoch[this.epoch] = value;
+  }
+
+  /** Allocate the next record sequence number of a write epoch. */
+  nextRecordSequenceNumber(epoch = this.epoch): number {
+    const next = this.lastWriteSequence(epoch) + 1;
+    this.lastWriteSequenceByEpoch[epoch] = next;
+    return next;
+  }
+
+  private lastWriteSequence(epoch: number): number {
+    return this.lastWriteSequenceByEpoch[epoch] ?? (epoch === 0 ? 0 : -1);
   }
 
   /**

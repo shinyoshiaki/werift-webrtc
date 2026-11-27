@@ -58,9 +58,7 @@ export class Flight3 extends Flight {
     clientHello.cookie = verifyReq.cookie;
     this.dtls.cookie = verifyReq.cookie;
 
-    const packets = this.createPacket([clientHello]);
-
-    const buf = Buffer.concat(packets.map((v) => v.serialize()));
-    await this.transmit([buf]);
+    const datagram = this.createPacket([clientHello]);
+    await this.transmit([datagram]);
   }
 }

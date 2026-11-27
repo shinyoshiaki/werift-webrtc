@@ -14,6 +14,7 @@ import { ServerHelloDone } from "../../handshake/message/server/helloDone";
 import { ServerKeyExchange } from "../../handshake/message/server/keyExchange";
 import { DtlsRandom } from "../../handshake/random";
 import { debug } from "../../imports/common";
+import type { FlightDatagram } from "../../record/builder";
 import type { FragmentedHandshake } from "../../record/message/fragment";
 import type { Extension } from "../../typings/domain";
 import {
@@ -67,7 +68,7 @@ export class Flight4 extends Flight {
       this.sendServerKeyExchange(),
       certificateRequest && this.sendCertificateRequest(),
       this.sendServerHelloDone(),
-    ].filter((v) => v) as Buffer[];
+    ].filter((v) => v) as FlightDatagram[];
 
     this.dtls.lastMessage = messages;
     await this.transmit(messages);
@@ -110,16 +111,14 @@ export class Flight4 extends Flight {
       0, // do not compression
       extensions,
     );
-    const packets = this.createPacket([serverHello]);
-    return Buffer.concat(packets.map((v) => v.serialize()));
+    return this.createPacket([serverHello]);
   }
 
   // 7.4.2 Server Certificate
   private sendCertificate() {
     const certificate = new Certificate([Buffer.from(this.cipher.localCert)]);
 
-    const packets = this.createPacket([certificate]);
-    return Buffer.concat(packets.map((v) => v.serialize()));
+    return this.createPacket([certificate]);
   }
 
   private sendServerKeyExchange() {
@@ -137,8 +136,7 @@ export class Flight4 extends Flight {
       signature,
     );
 
-    const packets = this.createPacket([keyExchange]);
-    return Buffer.concat(packets.map((v) => v.serialize()));
+    return this.createPacket([keyExchange]);
   }
 
   // 7.4.4.  Certificate Request
@@ -149,14 +147,12 @@ export class Flight4 extends Flight {
       [],
     );
     log(this.dtls.sessionId, "sendCertificateRequest", handshake);
-    const packets = this.createPacket([handshake]);
-    return Buffer.concat(packets.map((v) => v.serialize()));
+    return this.createPacket([handshake]);
   }
 
   private sendServerHelloDone() {
     const handshake = new ServerHelloDone();
 
-    const packets = this.createPacket([handshake]);
-    return Buffer.concat(packets.map((v) => v.serialize()));
+    return this.createPacket([handshake]);
   }
 }

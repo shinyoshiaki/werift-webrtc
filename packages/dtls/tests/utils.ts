@@ -422,6 +422,52 @@ export const sentRecords = (datagrams: Buffer[]) =>
   );
 
 /**
+ * Sent records without their record sequence number: a resent flight must
+ * repeat the plaintext records of its first send, with new sequence numbers
+ * (RFC 6347 §4.1).
+ */
+export const recordsWithoutSequence = (datagrams: Buffer[]) =>
+  sentRecords(datagrams).map(({ contentType, epoch, fragment }) => ({
+    contentType,
+    epoch,
+    fragment: fragment.toString("hex"),
+  }));
+
+/** `epoch:sequenceNumber` of every sent record (each must be unique). */
+export const sentRecordNumbers = (datagrams: Buffer[]) =>
+  sentRecords(datagrams).map(
+    ({ epoch, sequenceNumber }) => `${epoch}:${sequenceNumber}`,
+  );
+
+/**
+ * Network impairment that gives the receiving peer an anti-replay window
+ * (RFC 6347 §4.1.2.6), as OpenSSL / BoringSSL have: a record whose epoch /
+ * sequence number was already received is discarded. `lose` drops a whole
+ * datagram on the path, before it reaches the window.
+ */
+export const createReplayWindowImpairment = (
+  lose: (data: Buffer, index: number) => boolean = () => false,
+) => {
+  const received = new Set<string>();
+  const discarded: string[] = [];
+  const impair = (data: Buffer, index: number) => {
+    if (lose(data, index)) return [];
+    const kept = parsePacket(data).filter((packet) => {
+      const { epoch, sequenceNumber } = packet.recordLayerHeader;
+      const key = `${epoch}:${sequenceNumber}`;
+      if (received.has(key)) {
+        discarded.push(key);
+        return false;
+      }
+      received.add(key);
+      return true;
+    });
+    return kept.length ? [Buffer.concat(kept.map((p) => p.serialize()))] : [];
+  };
+  return { impair, discarded };
+};
+
+/**
  * One alert record carrying several alerts (RFC 5246 §6.2.1 lets a record
  * hold several messages of one content type), protected the way `sender`
  * protects its own alerts: plaintext at epoch 0, encrypted with the current

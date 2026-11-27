@@ -417,7 +417,8 @@ linger until the next RTO after onConnect.
 
 > `protected` **clearLegacy12EarlyAppData**(): `void`
 
-Drop held pre-authentication 1.2 application data.
+Drop held pre-authentication 1.2 records: application data and a
+Finished waiting for its ChangeCipherSpec.
 
 #### Returns
 

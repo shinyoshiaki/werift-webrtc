@@ -38,9 +38,10 @@ import { ServerKeyExchange } from "../../handshake/message/server/keyExchange";
 import { DtlsRandom } from "../../handshake/random";
 import { isStandardHandshakeValidation } from "../../handshake/validation";
 import { debug, type SrtpProfile } from "../../imports/rtp";
-import { createPlaintext } from "../../record/builder";
+import type { FlightDatagram } from "../../record/builder";
 import { AlertDesc, ContentType } from "../../record/const";
 import type { FragmentedHandshake } from "../../record/message/fragment";
+import type { DtlsPlaintext } from "../../record/message/plaintext";
 import { Flight } from "../flight";
 
 const log = debug(
@@ -294,7 +295,7 @@ export class Flight5 extends Flight {
       needCertificate && this.sendCertificateVerify(),
       this.sendChangeCipherSpec(),
       this.sendFinished(),
-    ].filter((v) => v) as Buffer[];
+    ].filter((v) => v) as FlightDatagram[];
 
     this.dtls.lastMessage = messages;
     await this.transmit(messages);
@@ -303,10 +304,7 @@ export class Flight5 extends Flight {
   private sendCertificate() {
     const certificate = new Certificate([Buffer.from(this.cipher.localCert)]);
 
-    const packets = this.createPacket([certificate]);
-
-    const buf = Buffer.concat(packets.map((v) => v.serialize()));
-    return buf;
+    return this.createPacket([certificate]);
   }
 
   private sendClientKeyExchange() {
@@ -315,8 +313,7 @@ export class Flight5 extends Flight {
     const clientKeyExchange = new ClientKeyExchange(
       this.cipher.localKeyPair.publicKey,
     );
-    const packets = this.createPacket([clientKeyExchange]);
-    const buf = Buffer.concat(packets.map((v) => v.serialize()));
+    const datagram = this.createPacket([clientKeyExchange]);
 
     const localKeyPair = this.cipher.localKeyPair;
     const remoteKeyPair = this.cipher.remoteKeyPair;
@@ -357,7 +354,7 @@ export class Flight5 extends Flight {
     );
     log(this.dtls.sessionId, "cipher", this.cipher.cipher.summary);
 
-    return buf;
+    return datagram;
   }
 
   private sendCertificateVerify() {
@@ -382,19 +379,23 @@ export class Flight5 extends Flight {
     );
 
     const certificateVerify = new CertificateVerify(signatureScheme, signed);
-    const packets = this.createPacket([certificateVerify]);
-    const buf = Buffer.concat(packets.map((v) => v.serialize()));
-    return buf;
+    return this.createPacket([certificateVerify]);
   }
 
-  private sendChangeCipherSpec() {
-    const changeCipherSpec = ChangeCipherSpec.createEmpty().serialize();
-    const packets = createPlaintext(this.dtls)(
-      [{ type: ContentType.changeCipherSpec, fragment: changeCipherSpec }],
-      ++this.dtls.recordSequenceNumber,
-    );
-    const buf = Buffer.concat(packets.map((v) => v.serialize()));
-    return buf;
+  private sendChangeCipherSpec(): FlightDatagram {
+    return [
+      {
+        type: ContentType.changeCipherSpec,
+        epoch: this.dtls.epoch,
+        fragment: ChangeCipherSpec.createEmpty().serialize(),
+      },
+    ];
+  }
+
+  /** Finished (epoch 1) is protected with this side's write keys. */
+  protected override sealRecord(record: DtlsPlaintext): Buffer {
+    if (record.recordLayerHeader.epoch === 0) return record.serialize();
+    return this.cipher.encryptPacket(record).serialize();
   }
 
   private sendFinished() {
@@ -404,22 +405,13 @@ export class Flight5 extends Flight {
     const localVerifyData = this.cipher.verifyData(cache);
 
     const finish = new Finished(localVerifyData);
+    // RFC 6347 §4.1: the epoch-1 record sequence numbers start at 0, so the
+    // first send of Finished is record 0 of epoch 1; a retransmission and
+    // later records take the following numbers (none is used twice).
     this.dtls.epoch = 1;
-    // RFC 6347 §4.1: the record sequence number restarts at 0 with each
-    // epoch; Finished is the first record of epoch 1 (later records continue
-    // from 1, so no epoch-1 sequence number is used twice).
-    this.dtls.recordSequenceNumber = -1;
-    const [packet] = this.createPacket([finish]);
-    // log(
-    //   this.dtls.sessionId,
-    //   "raw finish packet",
-    //   packet.summary,
-    //   this.dtls.sortedHandshakeCache.map((h) => h.summary),
-    // );
-
-    const buf = this.cipher.encryptPacket(packet).serialize();
+    const datagram = this.createPacket([finish]);
     log(this.dtls.sessionId, "finished", this.cipher.cipher.summary);
-    return buf;
+    return datagram;
   }
 }
 

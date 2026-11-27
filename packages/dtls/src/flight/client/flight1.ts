@@ -38,8 +38,7 @@ export class Flight1 extends Flight {
     this.dtls.version = hello.clientVersion;
     this.cipher.localRandom = DtlsRandom.from(hello.random);
 
-    const packets = this.createPacket([hello]);
-    const buf = Buffer.concat(packets.map((v) => v.serialize()));
-    await this.transmit([buf]);
+    const datagram = this.createPacket([hello]);
+    await this.transmit([datagram]);
   }
 }

@@ -167,7 +167,7 @@ describe("e2e/self12 peer auth: compatible handshakes", () => {
         },
         client: { ...largeCertificateOptions(), extendedMasterSecret },
       });
-  
+
       // Act: 接続してアプリデータを双方向に送る
       const { seen } = await expectConnectedAndExchanging(pair);
 
@@ -177,7 +177,7 @@ describe("e2e/self12 peer auth: compatible handshakes", () => {
         .map((r) => FragmentedHandshake.deSerialize(r.fragment))
         .filter((h) => h.msg_type === HandshakeType.certificate_11);
       expect(serverCertificateFragments.length).toBeGreaterThan(1);
-        // Assert: 署名・Finished 検証が通り、エラーなく接続する
+      // Assert: 署名・Finished 検証が通り、エラーなく接続する
       expect(pair.client.connected).toBe(true);
       expect(pair.server.connected).toBe(true);
       expect(seen.clientErrors).toEqual([]);

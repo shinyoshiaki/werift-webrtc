@@ -9,6 +9,7 @@ import {
   createDtlsPair,
   createHandshakeRecord,
   observeDtlsPair,
+  sentRecords,
   waitUntil,
 } from "../utils";
 
@@ -214,7 +215,7 @@ describe("e2e/self12 peer auth: Finished verification", () => {
     expect(pair.serverTransport.sent.some(isFlight6Datagram)).toBe(false);
   });
 
-  test("a Finished that overtakes its ChangeCipherSpec is recovered by retransmission", async () => {
+  test("a Finished that overtakes its ChangeCipherSpec is processed once the CCS arrives, without a retransmission", async () => {
     // Arrange: 両方向で最初の Finished（epoch 1）を対応する CCS より先に届ける
     const pair = createDtlsPair();
     for (const t of [pair.clientTransport, pair.serverTransport]) {
@@ -245,11 +246,19 @@ describe("e2e/self12 peer auth: Finished verification", () => {
     void pair.client.connect();
     await waitUntil(() => seen.serverConnected && seen.clientConnected, 8000);
 
-    // Assert: CCS 前の Finished は捨てられるが、再送で両側が接続する
+    // Assert: CCS 前の Finished は CCS の到着まで保留されて処理され、
+    // フライトの再送なしに（CCS はどちらも 1 回だけ送られて）両側が接続する
     expect(seen.serverConnected).toBe(true);
     expect(seen.clientConnected).toBe(true);
     expect(seen.serverErrors).toEqual([]);
     expect(seen.clientErrors).toEqual([]);
+    for (const t of [pair.clientTransport, pair.serverTransport]) {
+      expect(
+        sentRecords(t.sent).filter(
+          (r) => r.contentType === ContentType.changeCipherSpec,
+        ),
+      ).toHaveLength(1);
+    }
   }, 15_000);
 
   test("a plaintext (epoch 0) Finished injected before the real one does not block the handshake", async () => {

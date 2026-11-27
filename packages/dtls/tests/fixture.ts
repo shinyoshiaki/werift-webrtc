@@ -242,6 +242,31 @@ export async function spawnOpensslDtls12Server(
 }
 
 /**
+ * Arrange: `openssl s_client -dtls1_2` connecting to a werift server on
+ * `127.0.0.1:port` (OpenSSL keeps an anti-replay window, RFC 6347
+ * §4.1.2.6). Stop it with `close()` (by PID).
+ */
+export function spawnOpensslDtls12Client(
+  port: number,
+  extraArgs: string[] = [],
+) {
+  const proc = spawn("openssl", [
+    "s_client",
+    "-dtls1_2",
+    "-connect",
+    `127.0.0.1:${port}`,
+    ...extraArgs,
+  ]);
+  proc.stdout.setEncoding("ascii");
+  return {
+    stdout: proc.stdout,
+    close: () => {
+      proc.kill("SIGTERM");
+    },
+  };
+}
+
+/**
  * Arrange: a plain DTLS 1.3 engine pair (Dtls13Connection) over loopback UDP,
  * for tests that patch engine internals (e.g. the server's ACK send).
  */

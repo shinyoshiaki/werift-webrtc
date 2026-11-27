@@ -55,7 +55,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 4. **必須メッセージと受信順序の検証**
    - client: ServerHello → Certificate → ServerKeyExchange →（CertificateRequest）→ ServerHelloDone が揃い、SKE 検証が済む前に Flight5 を送らない。
    - server: `certificateRequest` 時は Certificate + CertificateVerify + ClientKeyExchange + Finished、それ以外は ClientKeyExchange + Finished。証明書ありで CV なし、あるいは期待しないメッセージが来たら失敗にする。
-   - CCS 前の Finished、Finished 後の追加 handshake（再送を除く）を拒否する。
+   - CCS 前の Finished、Finished 後の追加 handshake（再送を除く）を拒否する。（レビューでの決定: CCS 前に届いた Finished は CCS なしでは受理しないが、epoch 1 で復号できたものは 1 件だけ保留し、同じハンドシェイク・peer・ICE RX 世代の正規の CCS が届いた時点で通常の検証に渡す。UDP の順序逆転を相手の再送に頼らずに回復するため。失敗・終了・世代切替・`clearEarlyDataBuffer()`・renegotiation で破棄する。）
 5. **検証失敗時の Fatal Alert と接続終了**
    - 署名不正 / Finished 不一致 → `decrypt_error(51)`。署名アルゴリズムの不一致・未提示 → `illegal_parameter(47)` または `handshake_failure(40)`。証明書の鍵種別が suite と合わない → `unsupported_certificate(43)` または `bad_certificate(42)`。必須メッセージの欠落・順序違反 → `unexpected_message(10)` / `handshake_failure(40)`。
    - 終了処理は既存の `abortWithFatalAlert()` / `endWithFatalAlert()`（`socket.ts`）に揃え、`onError` に `DtlsAlertError(source: "local")` を一度だけ通知する。flight 再送タイマーも止める（`cancelLegacy12FlightTimers`）。
@@ -68,7 +68,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 ### P1（このチケット内で対応する。見送る場合は理由とフォローアップチケットを明記する）
 
 7. **DTLS 単体の Application Data 配送制御**: `socket.ts` の 1.2 経路で、`connected` 前の epoch>0 application_data を `onData` に渡さない。（レビューでの決定: 当初は破棄の想定だったが、ピアは自分の Finished 送信直後に送信してよく（RFC 5246 §7.4.9）、UDP では Finished を追い越して届きうるため、破棄すると正当な先頭データが失われる。そこで、ハンドシェイク鍵で復号できた epoch 1 のデータだけを `maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` の上限内で保留し、相手の Finished 検証が成功して `onConnect` した後に到着順で配送する。検証失敗・終了時と、保留から 2 秒（`EARLY_APP_DATA_RETENTION_MS`、DTLS 1.3 の早期バッファと同じ。上限なし設定でもタイマーで解放）を超えたときは破棄する。保留レコードは受信時の ICE RX 世代を保持し、配送時に現行世代のものだけを渡す。SPED / ICE の世代リセット（`clearEarlyDataBuffer()`）でも破棄する。README の「DTLS 1.2 peer authentication」と一致させる。）WebRTC の `InboundApplicationGate` / WARP の `earlyMediaPolicy` / SPED の早期送信が DTLS 1.2 経路で前提にしている挙動と衝突しないか確認する。
-8. **トランスクリプトと再送・重複・順序逆転の整合**: 「handler 実行時点の `sortedHandshakeCache`」ではなく **`message_seq` で範囲を切った transcript** を使う方針にそろえる。特に server の Extended Master Secret（`flight6.ts` の CKE handler）は、CV が CKE より先に処理されると session_hash に CV が混ざる可能性がある。現状でも順序逆転で壊れうるので確認し、必要なら同じ切り出し関数で直す。あわせて transcript には送信側・受信側とも各メッセージの完全な表現（単一フラグメント相当、RFC 6347 §4.2.6）を 1 回だけ入れる。送信元が MTU で自動分割した大きな Certificate でも、EMS・CertificateVerify・Finished が同じバイト列を使う（回帰テスト: `self12_peer_auth_compat.test.ts`「a certificate the sender splits into several fragments connects」、クライアント認証・EMS の有無の 4 通り）。
+8. **トランスクリプトと再送・重複・順序逆転の整合**: 「handler 実行時点の `sortedHandshakeCache`」ではなく **`message_seq` で範囲を切った transcript** を使う方針にそろえる。特に server の Extended Master Secret（`flight6.ts` の CKE handler）は、CV が CKE より先に処理されると session_hash に CV が混ざる可能性がある。現状でも順序逆転で壊れうるので確認し、必要なら同じ切り出し関数で直す。あわせて transcript には送信側・受信側とも各メッセージの完全な表現（単一フラグメント相当、RFC 6347 §4.2.6）を 1 回だけ入れる。送信元が MTU で自動分割した大きな Certificate でも、EMS・CertificateVerify・Finished が同じバイト列を使う（回帰テスト: `self12_peer_auth_compat.test.ts`「a certificate the sender splits into several fragments connects」、クライアント認証・EMS の有無の 4 通り）。さらに、再送・重複送信で回復できる前提として、送信する各レコードには epoch ごとに一意な record sequence number を送信（再送）のたびに割り当てる（RFC 6347 §4.1。分割した各フラグメントのレコードも別番号、再送する Finished は新しい番号で暗号化し直す）。同じ番号の再送は相手の anti-replay window（OpenSSL / BoringSSL）で重複として捨てられ、相手が最終フライトを再送しないため（回帰テスト: `self12_record_sequence.test.ts`、OpenSSL 相手の `self12_openssl_record_recovery.test.ts`）。
 
 ### 追加要件（ユーザー指示で追加）
 
@@ -141,6 +141,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 | epoch 0（平文）の Finished 注入 | 受理されず、正規 Finished で接続成功（または失敗のみ）。偽 Finished で接続しない |
 | 認証失敗の前後に届く application_data | `onData` に配送されない |
 | Flight4 / Flight5 の再送・重複・datagram 順序逆転（CV が CKE より先など）・フラグメント | 接続成功 |
+| anti-replay window を持つ相手（OpenSSL）とのFinished/CCS の順序逆転・CCS 欠落・Flight6 全損・分割される大きな証明書（両ロール） | 接続成功（順序逆転は再送なし） |
 | Dual-stack client × 1.2-only server（1.2 にフォールバック）で上記の改ざんケース | 同じく失敗 |
 | 既存の `self12_post_hs_epoch0_handshake` など再ネゴ系 | 引き続き成功 |
 | OpenSSL（`tests/e2e/client.test.ts` / `server.test.ts` / `certificate_request/`）、BoringSSL、ブラウザ E2E | 既存の互換性を維持 |

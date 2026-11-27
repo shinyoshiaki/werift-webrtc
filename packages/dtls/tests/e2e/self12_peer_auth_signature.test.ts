@@ -297,11 +297,7 @@ describe("e2e/self12 peer auth: CertificateVerify signature (server)", () => {
       const flight5 = client.flight5;
       if (flight5) {
         flight5.sendCertificate = () =>
-          Buffer.concat(
-            flight5
-              .createPacket([new Certificate([])])
-              .map((p: { serialize: () => Buffer }) => p.serialize()),
-          );
+          flight5.createPacket([new Certificate([])]);
         flight5.sendCertificateVerify = () => undefined;
       }
       return handleHandshakes(...args);

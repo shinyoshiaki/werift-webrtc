@@ -58,7 +58,40 @@ const arrangeHeldEarlyData = () => {
       for (const d of datagrams)
         pair.clientTransport.onData(d, pair.serverTransport.address);
     },
+    /** Stop holding and return the held Flight6 datagrams undelivered. */
+    takeFlight6: () => {
+      const datagrams = held ?? [];
+      held = undefined;
+      return datagrams;
+    },
   };
+};
+
+/** Whether `data` carries a ChangeCipherSpec record. */
+const isChangeCipherSpecDatagram = (data: Buffer) =>
+  parsePacket(data).some(
+    (p) => p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
+  );
+
+/** RX generations in which `socket` handed a Finished to its handshake. */
+const recordProcessedFinished = (socket: unknown) => {
+  const generations: (number | undefined)[] = [];
+  const target = socket as {
+    processLegacy12Handshake: (
+      handshake: FragmentedHandshake,
+      epoch: number,
+      peer: unknown,
+      meta?: { rxGeneration?: number },
+    ) => void;
+  };
+  const process = target.processLegacy12Handshake.bind(target);
+  target.processLegacy12Handshake = (handshake, epoch, peer, meta) => {
+    if (handshake.msg_type === HandshakeType.finished_20) {
+      generations.push(meta?.rxGeneration);
+    }
+    process(handshake, epoch, peer, meta);
+  };
+  return generations;
 };
 
 describe("e2e/self12 peer auth: RX generation boundaries", () => {
@@ -168,4 +201,31 @@ describe("e2e/self12 peer auth: RX generation boundaries", () => {
       sentAfter.some((r) => r.contentType === ContentType.changeCipherSpec),
     ).toBe(false);
   });
+
+  test("a Finished held before its ChangeCipherSpec in an old generation is not processed after a generation switch", async () => {
+    // Arrange: 世代 1 で server の Finished を CCS より先に client へ届けて保留させる
+    const { pair, seen, setGeneration, takeFlight6 } = arrangeHeldEarlyData();
+    const processed = recordProcessedFinished(pair.client);
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected);
+    const flight6 = takeFlight6();
+    const ccs = flight6.filter(isChangeCipherSpecDatagram);
+    const finished = flight6.filter((d) => !isChangeCipherSpecDatagram(d));
+    for (const d of finished)
+      pair.clientTransport.onData(d, pair.serverTransport.address);
+
+    // Act: 世代を 2 に進めてから CCS を届け、以後の再送で接続させる
+    setGeneration(2);
+    for (const d of ccs)
+      pair.clientTransport.onData(d, pair.serverTransport.address);
+    await waitUntil(() => seen.clientConnected, 5000);
+
+    // Assert: 世代 1 で保留した Finished は処理されず、世代 2 で再送された Finished で接続する
+    expect(finished.length).toBeGreaterThan(0);
+    expect(ccs.length).toBeGreaterThan(0);
+    expect(processed).not.toContain(1);
+    expect(processed).toContain(2);
+    expect(seen.clientConnected).toBe(true);
+    expect(seen.clientErrors).toEqual([]);
+  }, 10_000);
 });

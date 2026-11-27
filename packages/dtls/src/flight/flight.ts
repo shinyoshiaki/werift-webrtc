@@ -1,9 +1,14 @@
 import type { DtlsContext } from "../context/dtls";
 import type { TransportContext } from "../context/transport";
 import { debug } from "../imports/common";
-import { createFragments, createPlaintext } from "../record/builder";
+import {
+  createFragments,
+  type FlightDatagram,
+  serializeFlightDatagram,
+} from "../record/builder";
 import { ContentType } from "../record/const";
 import { FragmentedHandshake } from "../record/message/fragment";
+import type { DtlsPlaintext } from "../record/message/plaintext";
 import type { Handshake } from "../typings/domain";
 
 const warn = debug("werift-dtls : packages/dtls/src/flight/flight.ts : warn");
@@ -46,7 +51,12 @@ export abstract class Flight {
     this.sendGeneration = dtls.flightTxGeneration;
   }
 
-  protected createPacket(handshakes: Handshake[]) {
+  /**
+   * Fragment handshake messages into the records of one datagram, in the
+   * current write epoch, and add them to the transcript. Record sequence
+   * numbers are assigned when the datagram is (re)sent.
+   */
+  protected createPacket(handshakes: Handshake[]): FlightDatagram {
     const fragments = createFragments(this.dtls)(handshakes);
     // The transcript holds every handshake message once, as if it were sent
     // as a single fragment (RFC 6347 §4.2.6) — the same form the peer's
@@ -56,14 +66,25 @@ export abstract class Flight {
       true,
       this.flight,
     );
-    const packets = createPlaintext(this.dtls)(
-      fragments.map((fragment) => ({
-        type: ContentType.handshake,
-        fragment: fragment.serialize(),
-      })),
-      ++this.dtls.recordSequenceNumber,
-    );
-    return packets;
+    const epoch = this.dtls.epoch;
+    return fragments.map((fragment) => ({
+      type: ContentType.handshake,
+      epoch,
+      fragment: fragment.serialize(),
+    }));
+  }
+
+  /**
+   * Wire bytes of one record. Epoch 0 is plaintext; flights that send
+   * protected records (Finished) override this with their write cipher.
+   */
+  protected sealRecord(record: DtlsPlaintext): Buffer {
+    if (record.recordLayerHeader.epoch !== 0) {
+      throw new Error(
+        `flight ${this.flight}: no write cipher for epoch ${record.recordLayerHeader.epoch}`,
+      );
+    }
+    return record.serialize();
   }
 
   /**
@@ -83,7 +104,7 @@ export abstract class Flight {
     return true;
   }
 
-  protected async transmit(buffers: Buffer[]) {
+  protected async transmit(buffers: FlightDatagram[]) {
     // Refresh send generation at transmit start so a long-lived Flight that
     // began before a soft timer cancel still tracks the latest association TX gen
     // only when still the active path (fatal/close already bumped gen).
@@ -210,9 +231,15 @@ export abstract class Flight {
    * stopped (close_notify / fatal alert, or close()), including a flight
    * resent because the peer repeated its own ("flight twice").
    */
-  protected send = async (buf: Buffer[]) => {
+  protected send = async (datagrams: FlightDatagram[]) => {
     if (this.transport.closedSignal.aborted) return [];
-    return Promise.all(buf.map((v) => this.transport.send(v)));
+    // Serialized per (re)send: fresh record sequence numbers each time.
+    const wire = datagrams.map((datagram) =>
+      serializeFlightDatagram(this.dtls, datagram, (record) =>
+        this.sealRecord(record),
+      ),
+    );
+    return Promise.all(wire.map((v) => this.transport.send(v)));
   };
 
   private setState(state: FlightType) {
