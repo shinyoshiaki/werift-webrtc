@@ -81,6 +81,15 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - テスト: `packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts`（指定値が transport 設定・DTLS ソケット・gate に届く、既定値、`EARLY_APP_DATA_UNLIMITED`、不正値の例外、作成後の変更拒否）と、`packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts`「the hold before the server Finished is bounded by maxEarlyAppDataRecords / maxEarlyAppDataBytes」（DTLS 1.2 の保留が上限で打ち切られる）。
    - ドキュメント: `packages/webrtc/README.md`「DTLS early application-data limits」、`changelog.md` の Features、`PeerConfig` の TSDoc（生成 docs）。
 
+10. **DTLS 1.2 フライト再送を RFC 6347 どおりに機能させる（打開策検討による追加要件）**
+   - 背景: 「不正なレコードは捨て、相手の再送で回復する」方針（CCS 前の Finished の破棄など）は、werift 同士では通るが、anti-replay window を持つ実装（OpenSSL / BoringSSL / Chrome）相手では回復しなかった。develop 時点から、werift の 1.2 フライト再送は初回と同じ record sequence number のバイト列を送っており（分割した各フラグメントも同じ番号）、相手はこれを重複として捨てる。サーバーの最終フライト（Flight6）には再送タイマーがないため、werift クライアントが再送に頼ると相手は二度と応答しなかった。werift 自身は 1.2 の replay window を持たないので、自己対向テストでは見えなかった。
+   - 送信ごとに新しい record sequence number を振る（RFC 6347 §4.1）: `DtlsContext.nextRecordSequenceNumber(epoch)` で epoch ごとにカウンタを持ち、epoch 1 へ切り替えた後も epoch 0 の番号は続けて増やす。フライトは番号を振る前のレコード（`FlightDatagram`）を保持し、初回送信・タイマー再送・「flight twice」の再送（Flight4 / 5 / 6）のたびに番号を振る。epoch 1 の Finished は新しい番号で暗号化し直す（`Flight.send` / `sealRecord`）。分割した証明書の各フラグメントも別の番号になる。
+   - CCS より先に届いた Finished の保留（P0-4 のレビュー決定と同じ）: epoch 1 で復号できた Finished を 1 件だけ保留し、正規の CCS が届いたら通常の検証経路（`processLegacy12Handshake`）に渡す。渡す前にハンドシェイクの ownership・peer・ICE RX 世代・`DtlsContext` が保留時と同じことを確認し、失敗・終了・`clearEarlyDataBuffer()`・renegotiation で破棄する。CCS が一度も届かなければ接続しない。
+   - 期待結果（werift ↔ `openssl s_server` / `s_client` の実測）: Finished が CCS より先に届いても再送なしで接続（約 20 ms）、CCS だけの欠落は 1 回の再送で回復、Flight6 全損も再送で回復、werift が分割される大きな証明書を送る場合も両ロールで接続する。
+   - テスト: `packages/dtls/tests/e2e/self12_record_sequence.test.ts`（replay window を持つ相手で Flight6 が失われても再送で接続する。分割・再送・Flight6 再送・アプリデータの全レコードで `epoch:seq` が重複しない）、`self12_openssl_record_recovery.test.ts`（OpenSSL 相手に、client は Flight6 の 4 種の障害と大きなクライアント証明書、server は Finished 先着と大きなサーバー証明書）、`self12_peer_auth_generation.test.ts`（旧世代で保留した Finished は処理しない）、既存の順序逆転テストを「再送なし（各側の CCS 送信が 1 回）で接続」に強化。共通ヘルパーは `tests/utils.ts`（`createReplayWindowImpairment` / `recordsWithoutSequence` / `sentRecordNumbers`）と `tests/fixture.ts`（`spawnOpensslDtls12Client`）。「バイト一致の再送」を前提にしていた既存テスト 3 件は「レコード内容は同じで番号だけ新しい」確認に変更した。
+   - 今後 1.2 の破棄・保留を伴う変更をするときは、OpenSSL か `createReplayWindowImpairment` を相手に、順序逆転・欠落・全損 × client / server × 証明書サイズを試し、送信した全レコードの `epoch:seq` が異なることを `sentRecordNumbers` で確認する。
+   - ドキュメント: `packages/dtls/README.md`、`changelog.md`（Bug Fixes）。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -152,6 +161,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 検証失敗時に適切な fatal alert を送り、`onError` に `DtlsAlertError(source: "local")` が一度だけ通知され、再送タイマーと transport が片付く。
 - [ ] P1-7（DTLS 単体で `connected` 前の app data を配送しない。検証成功まで保留し、失敗・世代切替で破棄）が実装済みであること。見送る場合は、理由とフォローアップチケットを明記する。
 - [ ] 追加要件 9（`PeerConfig.dtls.maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` を `RTCPeerConnection` のコンストラクタで設定でき、DTLS ソケットと fingerprint gate の保留量に反映される）が実装・テスト・ドキュメント化されている。
+- [ ] 追加要件 10（1.2 のレコードを送信・再送ごとに新しい record sequence number で送り、CCS より先に届いた Finished を CCS 到着まで保留する）が実装され、OpenSSL 相手の順序逆転・CCS 欠落・Flight6 全損・分割される大きな証明書（両ロール）で接続できることがテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。
