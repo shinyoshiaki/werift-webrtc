@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { DtlsAlertError } from "../../src";
+import { DtlsAlertError, EARLY_APP_DATA_UNLIMITED } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { AlertDesc, ContentType } from "../../src/record/const";
 import { FragmentedHandshake } from "../../src/record/message/fragment";
@@ -362,6 +362,39 @@ describe("e2e/self12 peer auth: Finished verification", () => {
     // Assert: 上限内の 2 件（6 byte）だけが接続後に届き、超過分は破棄される
     expect(seen.clientData.map((d) => d.toString())).toEqual(["aaa", "bbb"]);
   });
+
+  test("data held longer than the 2 s retention is dropped, also with unlimited caps", async () => {
+    // Arrange: 上限なしの client で server の Flight6 を保留する
+    const pair = createDtlsPair({
+      client: {
+        maxEarlyAppDataRecords: EARLY_APP_DATA_UNLIMITED,
+        maxEarlyAppDataBytes: EARLY_APP_DATA_UNLIMITED,
+      },
+    });
+    const flight6 = holdServerFlight6(pair);
+    const seen = observeDtlsPair(pair);
+    const client = pair.client as any;
+
+    // Act: Finished より先にデータを届けて 2 秒を超えて待ち、その直前にもう 1 件届けてから Flight6 を届ける
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected);
+    await pair.server.send(Buffer.from("stale"));
+    await new Promise((r) => setTimeout(r, 100));
+    const heldBefore = client.legacy12EarlyAppData.length;
+    await new Promise((r) => setTimeout(r, 2100));
+    const heldAfterRetention = client.legacy12EarlyAppData.length;
+    await pair.server.send(Buffer.from("fresh"));
+    await new Promise((r) => setTimeout(r, 100));
+    flight6.release();
+    await waitUntil(() => seen.clientConnected && seen.clientData.length > 0);
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Assert: 2 秒を超えた保留はタイマーで破棄され（新しい入力がなくても解放）、
+    // 期限内のデータだけが接続後に届く
+    expect(heldBefore).toBe(1);
+    expect(heldAfterRetention).toBe(0);
+    expect(seen.clientData.map((d) => d.toString())).toEqual(["fresh"]);
+  }, 15_000);
 
   test("application data that overtakes a wrong server Finished is never delivered", async () => {
     // Arrange: server が誤った Finished を送り、その Flight6 を保留する

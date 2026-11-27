@@ -23,6 +23,7 @@ import type { Dtls13Connection } from "./engine/v1_3/connection";
 import type { EarlyDataBufferStats } from "./engine/v1_3/early-data-buffer";
 import {
   type DtlsReadiness,
+  EARLY_APP_DATA_RETENTION_MS,
   resolveMaxEarlyAppDataBytes,
   resolveMaxEarlyAppDataRecords,
 } from "./engine/v1_3/types";
@@ -134,14 +135,19 @@ export class DtlsSocket {
   /**
    * DTLS 1.2 application data that decrypted with the handshake keys but
    * arrived before the peer was authenticated (its Finished overtaken on the
-   * path). Delivered after onConnect, dropped when the handshake fails.
+   * path). Delivered after onConnect, dropped when the handshake fails or
+   * when a record was held for {@link EARLY_APP_DATA_RETENTION_MS}.
    */
   private legacy12EarlyAppData: {
     data: Buffer;
     /** Carrier (ICE) RX generation the record was accepted in. */
     rxGeneration?: number;
+    /** `Date.now()` when the record was held (retention). */
+    receivedAt: number;
   }[] = [];
   private legacy12EarlyAppDataBytes = 0;
+  /** Drops expired held 1.2 records (so memory is freed without new input). */
+  private legacy12EarlyAppDataTimer?: ReturnType<typeof globalThis.setTimeout>;
   /** close_notify or a fatal alert was sent: no record is sent any more. */
   private alertSent = false;
   /** The alert that is being sent (shared with concurrent close calls). */
@@ -980,6 +986,7 @@ export class DtlsSocket {
     }
 
     this.ended = true;
+    this.clearLegacy12EarlyAppData();
     // Spec: tests/server.test.ts › "frees partial handshake fragments when
     // the connection ends by receiving a fatal alert / close_notify"
     this.reassembler.clear();
@@ -1174,6 +1181,8 @@ export class DtlsSocket {
     epoch: number,
     rxGeneration: number | undefined,
   ) {
+    const now = Date.now();
+    this.expireLegacy12EarlyAppData(now);
     const maxRecords = resolveMaxEarlyAppDataRecords(
       this.options.maxEarlyAppDataRecords,
     );
@@ -1192,14 +1201,60 @@ export class DtlsSocket {
       );
       return;
     }
-    this.legacy12EarlyAppData.push({ data, rxGeneration });
+    this.legacy12EarlyAppData.push({ data, rxGeneration, receivedAt: now });
     this.legacy12EarlyAppDataBytes += data.length;
+    this.armLegacy12EarlyAppDataTimer(now);
+  }
+
+  /**
+   * Same retention as the DTLS 1.3 early buffer: a held record older than
+   * {@link EARLY_APP_DATA_RETENTION_MS} is dropped (also with
+   * `EARLY_APP_DATA_UNLIMITED` caps).
+   */
+  private expireLegacy12EarlyAppData(now: number) {
+    while (
+      this.legacy12EarlyAppData.length > 0 &&
+      now - this.legacy12EarlyAppData[0].receivedAt >=
+        EARLY_APP_DATA_RETENTION_MS
+    ) {
+      const expired = this.legacy12EarlyAppData.shift()!;
+      this.legacy12EarlyAppDataBytes -= expired.data.length;
+      log(
+        this.dtls.sessionId,
+        "DTLS 1.2: drop held application_data after the retention",
+      );
+    }
+  }
+
+  /** Arm the retention timer for the oldest held record (one timer at most). */
+  private armLegacy12EarlyAppDataTimer(now: number) {
+    if (this.legacy12EarlyAppDataTimer || !this.legacy12EarlyAppData.length) {
+      return;
+    }
+    const delay = Math.max(
+      0,
+      this.legacy12EarlyAppData[0].receivedAt +
+        EARLY_APP_DATA_RETENTION_MS -
+        now,
+    );
+    const timer = globalThis.setTimeout(() => {
+      this.legacy12EarlyAppDataTimer = undefined;
+      const at = Date.now();
+      this.expireLegacy12EarlyAppData(at);
+      this.armLegacy12EarlyAppDataTimer(at);
+    }, delay);
+    timer.unref?.();
+    this.legacy12EarlyAppDataTimer = timer;
   }
 
   /** Drop held pre-authentication 1.2 application data. */
   protected clearLegacy12EarlyAppData() {
     this.legacy12EarlyAppData = [];
     this.legacy12EarlyAppDataBytes = 0;
+    if (this.legacy12EarlyAppDataTimer) {
+      globalThis.clearTimeout(this.legacy12EarlyAppDataTimer);
+      this.legacy12EarlyAppDataTimer = undefined;
+    }
   }
 
   /**
@@ -1210,6 +1265,7 @@ export class DtlsSocket {
    * onData listener may switch the generation.
    */
   protected flushLegacy12EarlyAppData() {
+    this.expireLegacy12EarlyAppData(Date.now());
     const held = this.legacy12EarlyAppData;
     this.clearLegacy12EarlyAppData();
     for (const { data, rxGeneration } of held) {
@@ -1270,6 +1326,7 @@ export class DtlsSocket {
     }
     const sending = this.transmitAlert(AlertLevel.fatal, description, options);
     this.ended = true;
+    this.clearLegacy12EarlyAppData();
     this.transport.stopFlights();
     // The transport closes once the alert was sent, whatever a listener does.
     const done = sending.then(() => this.closeTransport());
@@ -1959,7 +2016,8 @@ export interface Options {
    * byte cap (the 2 s retention still applies).
    * DTLS 1.2 applies the same cap to epoch-1 application data that arrives
    * before the peer's Finished was verified: it is delivered right after
-   * `onConnect`, or dropped when the handshake fails.
+   * `onConnect`, or dropped when the handshake fails or after the same 2 s
+   * retention.
    */
   maxEarlyAppDataRecords?: number;
   /**

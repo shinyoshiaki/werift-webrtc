@@ -77,7 +77,8 @@ Pass `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for trusted P2P with no record /
 byte cap (the 2 s retention still applies).
 DTLS 1.2 applies the same cap to epoch-1 application data that arrives
 before the peer's Finished was verified: it is delivered right after
-`onConnect`, or dropped when the handshake fails.
+`onConnect`, or dropped when the handshake fails or after the same 2 s
+retention.
 
 ***
 
