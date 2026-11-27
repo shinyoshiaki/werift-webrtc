@@ -93,8 +93,8 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 11. **レビューでの決定: cookie 前の入力・必須メッセージの欠落・datagram サイズ**
    - **cookie 前の入力で状態を変えない**（RFC 6347 §4.2.1）: DTLS 1.2 サーバーは cookie 検証済みの ClientHello をコミットするまで、ClientHello 以外のハンドシェイク（Flight5 の Certificate / CertificateVerify / Finished など）を再組み立て・transcript キャッシュ・`verifyRemoteCertificate` に渡さず破棄する（`socket.ts`）。cookie 前に注入された入力で待受が終了したり、後続の正規ピアの検証が余分なメッセージで失敗したりしない。
    - **必須メッセージの欠落は fatal alert で終了**: client / server とも、フライトの連続範囲（`message_seq` の欠番なし）の待機は `waitForReady` の猶予（約 4.5 秒、その間の相手の再送で欠落が埋まる）を使い、現行のハンドシェイクで期限切れになったら `handshake_failure` の fatal alert とローカル `DtlsAlertError`（1 回）で終了する（汎用 Error の切断にしない）。旧世代・終了済みの待機は何もしない。
-   - **datagram を経路 MTU 以下に保つ**（RFC 6347 §4.1.1.1）: 1.2 のハンドシェイクは、各レコードが 1 datagram に収まるようにフラグメント長を決め（`Options.mtu` − レコード/ハンドシェイクヘッダー − AEAD オーバーヘッド）、送信時にレコードを `Options.mtu`（既定 1200、DTLS 1.3 と同じ）以下の datagram に詰める。`Options.mtu` は DTLS 1.2 にも適用する。
-   - 回帰テスト: `packages/dtls/tests/e2e/self12_peer_auth_boundaries.test.ts`（cookie 前の Certificate / CV 注入が verifier にも transcript にも届かず正規の client が接続する、verifier なしでも後続の接続に影響しない、CV の欠番が埋まらないと server が `handshake_failure` を送り client が remote alert を受ける、大きな証明書で両ロールの全 datagram が既定 1200 / mtu=600 以下）。いずれも修正前の HEAD では失敗する。
+   - **datagram を経路 MTU 以下に保つ**（RFC 6347 §4.1.1.1）: 1.2 のハンドシェイクは、各レコードが 1 datagram に収まるようにフラグメント長を決め（`Options.mtu` − レコード/ハンドシェイクヘッダー − AEAD オーバーヘッド）、送信時にレコードを `Options.mtu`（既定 1200、DTLS 1.3 と同じ）以下の datagram に詰める。`Options.mtu` は DTLS 1.2 にも適用する。フラグメント長は書き込み epoch に応じたオーバーヘッド（AEAD は epoch>0 のみ）で決め、`mtu` が大きくても平文レコード本体は 2^14 byte 以下に制限する（RFC 5246 §6.2.1 / RFC 6347 §4.1）。分割された HelloVerifyRequest（Flight2）も含め、各レコードに個別の record sequence number を振る。
+   - 回帰テスト: `packages/dtls/tests/e2e/self12_peer_auth_boundaries.test.ts`（cookie 前の Certificate / CV 注入が verifier にも transcript にも届かず正規の client が接続する、verifier なしでも後続の接続に影響しない、CV の欠番が埋まらないと server が `handshake_failure` を送り client が remote alert を受ける、大きな証明書で両ロールの全 datagram が既定 1200 / mtu=600 以下、mtu=100 で分割された HelloVerifyRequest のレコード番号が一意で replay window を通って接続する、mtu=20000 で 16 KiB を超える証明書の平文レコードが 2^14 byte 以下に分割される）。いずれも修正前の HEAD では失敗する。
 
 ## 3. 技術的な実装アプローチ（調査結果）
 

@@ -11,8 +11,11 @@ import { ecdsaP256CertPem } from "../fixture";
 import {
   createDtlsPair,
   createHandshakeRecord,
+  createReplayWindowImpairment,
+  hugeCertificateOptions,
   largeCertificateOptions,
   observeDtlsPair,
+  sentRecordNumbers,
   sentRecords,
   waitUntil,
 } from "../utils";
@@ -182,4 +185,72 @@ describe("e2e/self12 peer auth: datagram size", () => {
       }
     },
   );
+});
+
+describe("e2e/self12 peer auth: record size and numbering limits", () => {
+  test("a HelloVerifyRequest split by a small mtu gets one record sequence number per record", async () => {
+    // Arrange: mtu=100 の両側、server → client に replay window を持たせる
+    const pair = createDtlsPair({ server: { mtu: 100 }, client: { mtu: 100 } });
+    const window = createReplayWindowImpairment();
+    pair.serverTransport.impair = window.impair;
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect();
+    await waitUntil(() => seen.clientConnected && seen.serverConnected, 8000);
+
+    // Assert: HelloVerifyRequest は複数レコードに分割され、server の全レコード番号が一意で、
+    // replay window で何も捨てられずに接続する
+    const hvrRecords = sentRecords(pair.serverTransport.sent)
+      .filter((r) => r.contentType === ContentType.handshake && r.epoch === 0)
+      .filter(
+        (r) =>
+          FragmentedHandshake.deSerialize(r.fragment).msg_type ===
+          HandshakeType.hello_verify_request_3,
+      );
+    expect(hvrRecords.length).toBeGreaterThan(1);
+    const numbers = sentRecordNumbers(pair.serverTransport.sent);
+    expect(new Set(numbers).size).toBe(numbers.length);
+    expect(window.discarded).toEqual([]);
+    expect(seen.clientConnected).toBe(true);
+    expect(seen.serverConnected).toBe(true);
+  });
+
+  test("a certificate over 16 KiB with mtu=20000 is split into records of at most 2^14 plaintext bytes", async () => {
+    // Arrange: 16 KiB を超える DER 証明書を両側に設定し、mtu を 20000 にする
+    const huge = hugeCertificateOptions();
+    expect(new X509Certificate(huge.cert).raw.length).toBeGreaterThan(16_384);
+    const pair = createDtlsPair({
+      server: { ...huge, certificateRequest: true, mtu: 20_000 },
+      client: { ...huge, mtu: 20_000 },
+    });
+    const seen = observeDtlsPair(pair);
+
+    // Act: 接続する
+    void pair.client.connect();
+    await waitUntil(() => seen.clientConnected && seen.serverConnected, 10_000);
+
+    // Assert: 両側が接続し、平文レコードの本体はすべて 2^14 byte 以下で、Certificate は複数レコードになる
+    expect(seen.serverConnected).toBe(true);
+    expect(seen.clientConnected).toBe(true);
+    for (const t of [pair.clientTransport, pair.serverTransport]) {
+      const records = sentRecords(t.sent);
+      expect(
+        Math.max(
+          ...records.filter((r) => r.epoch === 0).map((r) => r.fragment.length),
+        ),
+      ).toBeLessThanOrEqual(16_384);
+      expect(
+        records
+          .filter(
+            (r) => r.contentType === ContentType.handshake && r.epoch === 0,
+          )
+          .filter(
+            (r) =>
+              FragmentedHandshake.deSerialize(r.fragment).msg_type ===
+              HandshakeType.certificate_11,
+          ).length,
+      ).toBeGreaterThan(1);
+    }
+  }, 20_000);
 });

@@ -16,6 +16,10 @@ import {
   SignatureAlgorithm,
   signatures,
 } from "../src/cipher/const";
+import {
+  type CertificateNameAttribute,
+  createSelfSignedCertificatePem,
+} from "../src/context/certificate";
 import { CipherContext } from "../src/context/cipher";
 import { HandshakeType } from "../src/handshake/const";
 import { EllipticCurves } from "../src/handshake/extensions/ellipticCurves";
@@ -741,3 +745,32 @@ export const largeCertificateOptions = () => ({
     signature: SignatureAlgorithm.rsa_1,
   },
 });
+
+/**
+ * Options with a freshly generated ECDSA P-256 certificate whose DER is over
+ * 16 KiB (a long subject), larger than one plaintext record (2^14 bytes).
+ */
+export const hugeCertificateOptions = () => {
+  const { publicKey, privateKey } = createCertificateKeyPair("ec");
+  const notBefore = new Date();
+  const cert = createSelfSignedCertificatePem({
+    publicKey,
+    privateKey,
+    signatureAlgorithm: "ecdsa-sha256",
+    name: Array.from(
+      { length: 300 },
+      (_, i) =>
+        ["O", `werift-huge-certificate-${i}-${"x".repeat(40)}`] as const,
+    ) as [CertificateNameAttribute, string][],
+    notBefore,
+    notAfter: new Date(notBefore.getTime() + 24 * 60 * 60 * 1000),
+  });
+  return {
+    cert,
+    key: privateKey.export({ type: "pkcs8", format: "pem" }) as string,
+    signatureHash: {
+      hash: HashAlgorithm.sha256_4,
+      signature: SignatureAlgorithm.ecdsa_3,
+    },
+  };
+};

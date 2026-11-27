@@ -60,12 +60,14 @@ export const flight2 =
       cookie,
     );
     const fragments = createFragments(dtls)([helloVerifyReq]);
-    const packets = createPlaintext(dtls)(
-      fragments.map((fragment) => ({
-        type: ContentType.handshake,
-        fragment: fragment.serialize(),
-      })),
-      ++dtls.recordSequenceNumber,
+    // One record per fragment, each with its own epoch-0 record sequence
+    // number (RFC 6347 §4.1): a replay window would drop repeated numbers.
+    const packets = fragments.map(
+      (fragment) =>
+        createPlaintext(dtls)(
+          [{ type: ContentType.handshake, fragment: fragment.serialize() }],
+          dtls.nextRecordSequenceNumber(0),
+        )[0],
     );
 
     const chunk = packets.map((v) => v.serialize());

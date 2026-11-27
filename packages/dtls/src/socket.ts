@@ -2172,8 +2172,9 @@ export interface Options {
   /**
    * Max UDP payload (bytes) of a handshake datagram. DTLS 1.3: carrier MTU
    * hint for handshake fragmentation. DTLS 1.2: handshake messages are
-   * fragmented so each record fits, and records are packed into datagrams
-   * of at most this size. Default 1200.
+   * fragmented so each record fits (and no plaintext record exceeds 2^14
+   * bytes), and records are packed into datagrams of at most this size.
+   * Default 1200.
    */
   mtu?: number;
   /**

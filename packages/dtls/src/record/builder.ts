@@ -9,8 +9,31 @@ export type Message = { type: number; fragment: Buffer };
  * is not set; same default as the DTLS 1.3 carrier.
  */
 export const DTLS12_DEFAULT_DATAGRAM_SIZE = 1200;
-/** Record header (13) + handshake header (12) + AEAD nonce/tag (8 + 16). */
-const DTLS12_FRAGMENT_OVERHEAD = 13 + 12 + 24;
+/** DTLS record header bytes. */
+const DTLS12_RECORD_HEADER = 13;
+/** Handshake message header bytes. */
+const DTLS12_HANDSHAKE_HEADER = 12;
+/** AES-128-GCM explicit nonce (8) + tag (16) of a protected (epoch>0) record. */
+const DTLS12_AEAD_OVERHEAD = 8 + 16;
+/** RFC 5246 §6.2.1 / RFC 6347 §4.1: a plaintext record body is at most 2^14 bytes. */
+const DTLS12_MAX_PLAINTEXT = 2 ** 14;
+
+/**
+ * Max handshake fragment body for the current write epoch: the record must
+ * fit one datagram (RFC 6347 §4.1.1.1) and its plaintext must not exceed
+ * 2^14 bytes, whatever `Options.mtu` is.
+ */
+export const dtls12MaxFragmentLength = (dtls: DtlsContext) =>
+  Math.max(
+    1,
+    Math.min(
+      dtls12DatagramSize(dtls) -
+        DTLS12_RECORD_HEADER -
+        DTLS12_HANDSHAKE_HEADER -
+        (dtls.epoch > 0 ? DTLS12_AEAD_OVERHEAD : 0),
+      DTLS12_MAX_PLAINTEXT - DTLS12_HANDSHAKE_HEADER,
+    ),
+  );
 
 /** Max UDP payload of one DTLS 1.2 datagram for `dtls` (`Options.mtu`). */
 export const dtls12DatagramSize = (dtls: DtlsContext) =>
@@ -19,11 +42,7 @@ export const dtls12DatagramSize = (dtls: DtlsContext) =>
 export const createFragments =
   (dtls: DtlsContext) => (handshakes: Handshake[]) => {
     dtls.lastFlight = handshakes;
-    // Each fragment record must fit one datagram (RFC 6347 §4.1.1.1).
-    const maxFragmentLength = Math.max(
-      1,
-      dtls12DatagramSize(dtls) - DTLS12_FRAGMENT_OVERHEAD,
-    );
+    const maxFragmentLength = dtls12MaxFragmentLength(dtls);
 
     return handshakes.flatMap((handshake) => {
       handshake.messageSeq = dtls.sequenceNumber++;
