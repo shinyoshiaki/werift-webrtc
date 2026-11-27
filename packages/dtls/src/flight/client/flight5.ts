@@ -91,8 +91,9 @@ export class Flight5 extends Flight {
           return ServerHello.deSerialize(handshake.fragment);
         case HandshakeType.certificate_11:
           return Certificate.deSerialize(handshake.fragment);
-        case HandshakeType.server_key_exchange_12:
-          return ServerKeyExchange.deSerialize(handshake.fragment);
+        // ServerKeyExchange is decoded once, in verifyServerFlight: a
+        // malformed one fails with decode_error there, and its ECDHE key is
+        // adopted only after the signature verified.
         case HandshakeType.certificate_request_13:
           return ServerCertificateRequest.deSerialize(handshake.fragment);
         case HandshakeType.server_hello_done_14:
@@ -206,6 +207,14 @@ export class Flight5 extends Flight {
     let message: ServerKeyExchange;
     try {
       message = ServerKeyExchange.deSerialize(ske.fragment);
+      if (
+        message.publicKey.length !== message.publicKeyLength ||
+        message.signature.length !== message.signatureLength ||
+        ske.fragment.length !==
+          4 + message.publicKeyLength + 4 + message.signatureLength
+      ) {
+        throw new Error("length mismatch");
+      }
     } catch {
       throw new HandshakeVerificationError(
         AlertDesc.DecodeError,
@@ -223,6 +232,20 @@ export class Flight5 extends Flight {
       cipherSuite: this.cipher.cipherSuite,
       offered: this.offeredSignatureSchemes(),
     });
+    // Adopt the server's ECDHE share only now that it is authenticated.
+    log(this.dtls.sessionId, "selected curve", message.namedCurve);
+    try {
+      this.cipher.localKeyPair = generateKeyPair(message.namedCurve);
+    } catch {
+      throw new HandshakeVerificationError(
+        AlertDesc.IllegalParameter,
+        `ServerKeyExchange: unsupported named curve ${message.namedCurve}`,
+      );
+    }
+    this.cipher.remoteKeyPair = {
+      curve: message.namedCurve,
+      publicKey: message.publicKey,
+    };
     this.serverFlightVerified = true;
     log(this.dtls.sessionId, "ServerKeyExchange signature verified");
   }
@@ -451,20 +474,6 @@ handlers[HandshakeType.certificate_11] =
   (message: Certificate) => {
     log(dtls.sessionId, "handshake certificate", message);
     cipher.remoteCertificate = message.certificateList[0];
-  };
-
-handlers[HandshakeType.server_key_exchange_12] =
-  ({ cipher, dtls }) =>
-  (message: ServerKeyExchange) => {
-    if (!cipher.localRandom || !cipher.remoteRandom) throw new Error();
-    log(dtls.sessionId, "ServerKeyExchange", message);
-
-    log(dtls.sessionId, "selected curve", message.namedCurve);
-    cipher.remoteKeyPair = {
-      curve: message.namedCurve,
-      publicKey: message.publicKey,
-    };
-    cipher.localKeyPair = generateKeyPair(message.namedCurve);
   };
 
 handlers[HandshakeType.certificate_request_13] =

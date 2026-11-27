@@ -515,8 +515,11 @@ export class DtlsServer extends DtlsSocket {
             await this.waitForReady(
               () => !!this.flight6?.clientFlightReceived(),
             );
-            // close/fatal during waitForReady must not Flight6.exec or onConnect
+            // close/fatal or an ICE generation change during waitForReady
+            // must not verify, alert, Flight6.exec or onConnect: a stale
+            // datagram's handler must not fail the current association.
             if (
+              !isActive() ||
               this.handshakeStopped ||
               this.associationTornDown ||
               this.connected ||

@@ -637,7 +637,10 @@ to also hard-close its 1.3 candidates and carrier.
 > `protected` **flushLegacy12EarlyAppData**(): `void`
 
 After the peer was authenticated and onConnect fired: deliver the held
-1.2 application data in arrival order.
+1.2 application data in arrival order. Each record is delivered only
+while its accept-time RX generation is still current (a record from an
+older ICE generation is dropped), re-checked per record because an
+onData listener may switch the generation.
 
 #### Returns
 

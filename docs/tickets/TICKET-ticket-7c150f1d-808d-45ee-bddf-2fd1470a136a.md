@@ -67,7 +67,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 
 ### P1（このチケット内で対応する。見送る場合は理由とフォローアップチケットを明記する）
 
-7. **DTLS 単体の Application Data 配送制御**: `socket.ts` の 1.2 経路で、`connected` 前の epoch>0 application_data を `onData` に渡さない（破棄。正当なピアは Finished 交換前に app data を送らないため、互換性への影響は小さい想定）。WebRTC の `InboundApplicationGate` / WARP の `earlyMediaPolicy` / SPED の早期送信が DTLS 1.2 経路で前提にしている挙動と衝突しないか確認する。
+7. **DTLS 単体の Application Data 配送制御**: `socket.ts` の 1.2 経路で、`connected` 前の epoch>0 application_data を `onData` に渡さない。（レビューでの決定: 当初は破棄の想定だったが、ピアは自分の Finished 送信直後に送信してよく（RFC 5246 §7.4.9）、UDP では Finished を追い越して届きうるため、破棄すると正当な先頭データが失われる。そこで、ハンドシェイク鍵で復号できた epoch 1 のデータだけを `maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` の上限内で保留し、相手の Finished 検証が成功して `onConnect` した後に到着順で配送する。検証失敗・終了時は破棄する。保留レコードは受信時の ICE RX 世代を保持し、配送時に現行世代のものだけを渡す。SPED / ICE の世代リセット（`clearEarlyDataBuffer()`）でも破棄する。README の「DTLS 1.2 peer authentication」と一致させる。）WebRTC の `InboundApplicationGate` / WARP の `earlyMediaPolicy` / SPED の早期送信が DTLS 1.2 経路で前提にしている挙動と衝突しないか確認する。
 8. **トランスクリプトと再送・重複・順序逆転の整合**: 「handler 実行時点の `sortedHandshakeCache`」ではなく **`message_seq` で範囲を切った transcript** を使う方針にそろえる。特に server の Extended Master Secret（`flight6.ts` の CKE handler）は、CV が CKE より先に処理されると session_hash に CV が混ざる可能性がある。現状でも順序逆転で壊れうるので確認し、必要なら同じ切り出し関数で直す。
 
 ## 3. 技術的な実装アプローチ（調査結果）
@@ -138,7 +138,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 
 - [ ] P0 の 1〜6 がすべて実装され、DTLS 1.2 の client / server の両ロールで、SKE 署名・CV 署名・双方向 Finished の検証が済むまで `connected` / `onConnect` にならない。
 - [ ] 検証失敗時に適切な fatal alert を送り、`onError` に `DtlsAlertError(source: "local")` が一度だけ通知され、再送タイマーと transport が片付く。
-- [ ] P1-7（DTLS 単体で `connected` 前の app data を配送しない）が実装済みであること。見送る場合は、理由とフォローアップチケットを明記する。
+- [ ] P1-7（DTLS 単体で `connected` 前の app data を配送しない。検証成功まで保留し、失敗・世代切替で破棄）が実装済みであること。見送る場合は、理由とフォローアップチケットを明記する。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

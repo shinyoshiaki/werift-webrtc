@@ -136,7 +136,11 @@ export class DtlsSocket {
    * arrived before the peer was authenticated (its Finished overtaken on the
    * path). Delivered after onConnect, dropped when the handshake fails.
    */
-  private legacy12EarlyAppData: Buffer[] = [];
+  private legacy12EarlyAppData: {
+    data: Buffer;
+    /** Carrier (ICE) RX generation the record was accepted in. */
+    rxGeneration?: number;
+  }[] = [];
   private legacy12EarlyAppDataBytes = 0;
   /** close_notify or a fatal alert was sent: no record is sent any more. */
   private alertSent = false;
@@ -252,9 +256,14 @@ export class DtlsSocket {
     );
   }
 
-  /** @internal Drop DTLS 1.3 pre-authentication application records. */
+  /**
+   * @internal Drop pre-authentication application records: the DTLS 1.3
+   * early app-data buffer and the DTLS 1.2 records held until the peer's
+   * Finished is verified.
+   */
   clearEarlyDataBuffer(): void {
     this.engine13?.clearEarlyAppData();
+    this.clearLegacy12EarlyAppData();
   }
 
   /**
@@ -845,6 +854,7 @@ export class DtlsSocket {
                   this.holdLegacy12EarlyAppData(
                     message.data as Buffer,
                     recordEpoch,
+                    meta?.rxGeneration,
                   );
                   break;
                 }
@@ -1159,7 +1169,11 @@ export class DtlsSocket {
    * `maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` caps; the rest is
    * dropped.
    */
-  private holdLegacy12EarlyAppData(data: Buffer, epoch: number) {
+  private holdLegacy12EarlyAppData(
+    data: Buffer,
+    epoch: number,
+    rxGeneration: number | undefined,
+  ) {
     const maxRecords = resolveMaxEarlyAppDataRecords(
       this.options.maxEarlyAppDataRecords,
     );
@@ -1178,7 +1192,7 @@ export class DtlsSocket {
       );
       return;
     }
-    this.legacy12EarlyAppData.push(data);
+    this.legacy12EarlyAppData.push({ data, rxGeneration });
     this.legacy12EarlyAppDataBytes += data.length;
   }
 
@@ -1190,13 +1204,23 @@ export class DtlsSocket {
 
   /**
    * After the peer was authenticated and onConnect fired: deliver the held
-   * 1.2 application data in arrival order.
+   * 1.2 application data in arrival order. Each record is delivered only
+   * while its accept-time RX generation is still current (a record from an
+   * older ICE generation is dropped), re-checked per record because an
+   * onData listener may switch the generation.
    */
   protected flushLegacy12EarlyAppData() {
     const held = this.legacy12EarlyAppData;
     this.clearLegacy12EarlyAppData();
-    for (const data of held) {
+    for (const { data, rxGeneration } of held) {
       if (!this.connected || this.ended || this.associationTornDown) return;
+      if (!this.isCurrentRxGeneration(rxGeneration)) {
+        log(
+          this.dtls.sessionId,
+          "DTLS 1.2: drop held application_data of a stale RX generation",
+        );
+        continue;
+      }
       this.notify(this.onData, data);
     }
   }

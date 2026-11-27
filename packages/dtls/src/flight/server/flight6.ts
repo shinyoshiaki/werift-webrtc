@@ -161,16 +161,28 @@ export class Flight6 extends Flight {
         "client flight is incomplete or out of order",
       );
     }
+    // certificateRequest: the client must authenticate with a certificate
+    // and prove its key with CertificateVerify. An empty Certificate is
+    // refused (RFC 5246 §7.4.6 leaves this to the server; werift requires
+    // client authentication whenever it asks for it).
     const certificateRequested = !!this.dtls.options.certificateRequest;
-    const hasClientCertificate =
-      certificateRequested && !!this.cipher.remoteCertificate;
     const expected = [
       certificateRequested && HandshakeType.certificate_11,
       HandshakeType.client_key_exchange_16,
-      hasClientCertificate && HandshakeType.certificate_verify_15,
+      certificateRequested && HandshakeType.certificate_verify_15,
       HandshakeType.finished_20,
     ].filter((t): t is Exclude<typeof t, false> => typeof t === "number");
     const actual = messages.map((h) => h.msg_type);
+    if (
+      certificateRequested &&
+      actual.includes(HandshakeType.certificate_11) &&
+      !this.cipher.remoteCertificate
+    ) {
+      throw new HandshakeVerificationError(
+        AlertDesc.HandshakeFailure,
+        "certificateRequest: the client sent no certificate",
+      );
+    }
     if (
       actual.length !== expected.length ||
       actual.some((t, i) => t !== expected[i])
@@ -178,7 +190,7 @@ export class Flight6 extends Flight {
       throw new HandshakeVerificationError(
         // A certificate without its CertificateVerify fails the handshake
         // (RFC 5246 §7.4.8); any other shape is an unexpected message.
-        hasClientCertificate &&
+        certificateRequested &&
           !actual.includes(HandshakeType.certificate_verify_15)
           ? AlertDesc.HandshakeFailure
           : AlertDesc.UnexpectedMessage,
@@ -192,7 +204,7 @@ export class Flight6 extends Flight {
       );
     }
 
-    if (hasClientCertificate) {
+    if (certificateRequested) {
       const cv = messages.find(
         (h) => h.msg_type === HandshakeType.certificate_verify_15,
       )!;

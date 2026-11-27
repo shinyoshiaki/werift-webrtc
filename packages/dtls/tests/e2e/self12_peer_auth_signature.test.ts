@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { DtlsAlertError } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
+import { Certificate } from "../../src/handshake/message/certificate";
 import { AlertDesc, ContentType } from "../../src/record/const";
 import { DtlsVersion } from "../../src/version";
 import {
@@ -284,5 +285,74 @@ describe("e2e/self12 peer auth: CertificateVerify signature (server)", () => {
     );
     expect(seen.serverConnected).toBe(false);
     expect(seen.clientConnected).toBe(false);
+  });
+
+  test("certificateRequest without a verifier refuses an empty client Certificate → server handshake_failure", async () => {
+    // Arrange: verifier なしの certificateRequest server と、空の Certificate を送り CV を省く client
+    const pair = createDtlsPair({ server: { certificateRequest: true } });
+    const seen = observeDtlsPair(pair);
+    const client = pair.client as any;
+    const handleHandshakes = client.onHandleHandshakes;
+    client.onHandleHandshakes = async (...args: any[]) => {
+      const flight5 = client.flight5;
+      if (flight5) {
+        flight5.sendCertificate = () =>
+          Buffer.concat(
+            flight5
+              .createPacket([new Certificate([])])
+              .map((p: { serialize: () => Buffer }) => p.serialize()),
+          );
+        flight5.sendCertificateVerify = () => undefined;
+      }
+      return handleHandshakes(...args);
+    };
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect();
+    await waitUntil(() => seen.serverErrors.length > 0);
+
+    // Assert: 証明書の所有証明がないため server は handshake_failure で失敗し、接続しない
+    expect(localAlert(seen.serverErrors)?.description).toBe(
+      AlertDesc.HandshakeFailure,
+    );
+    expect(seen.serverConnected).toBe(false);
+    expect(seen.clientConnected).toBe(false);
+  });
+});
+
+describe("e2e/self12 peer auth: malformed ServerKeyExchange (client)", () => {
+  test.each([
+    [
+      "truncated signature",
+      (body: Buffer) => body.subarray(0, body.length - 1),
+    ],
+    [
+      "trailing byte",
+      (body: Buffer) => Buffer.concat([body, Buffer.from([0])]),
+    ],
+    ["truncated public key", (body: Buffer) => body.subarray(0, 10)],
+  ] as const)("%s → client decode_error", async (_name, mutate) => {
+    // Arrange: 中間者が SKE の長さを壊す
+    const pair = createDtlsPair();
+    pair.serverTransport.impair = createHandshakeTamper({
+      msgType: HandshakeType.server_key_exchange_12,
+      mutate,
+    });
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect();
+    await waitUntil(() => seen.clientErrors.length > 0);
+
+    // Assert: client は decode_error の fatal alert とローカル DtlsAlertError で 1 回だけ失敗する
+    expect(localAlert(seen.clientErrors)?.description).toBe(
+      AlertDesc.DecodeError,
+    );
+    expect(seen.clientConnected).toBe(false);
+    expect(
+      sentRecords(pair.clientTransport.sent).some(
+        (r) => r.contentType === ContentType.changeCipherSpec,
+      ),
+    ).toBe(false);
   });
 });

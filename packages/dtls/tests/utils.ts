@@ -652,3 +652,30 @@ export const waitUntil = async (condition: () => boolean, timeoutMs = 5000) => {
   }
   return condition();
 };
+
+/**
+ * Shared Arrange for RX-generation (ICE restart) tests: every datagram the
+ * socket bound to `transport` receives carries `rxGeneration: current()`
+ * unless a meta is passed explicitly. Call after the socket was created
+ * (it installs `transport.onData`).
+ */
+export const deliverWithRxGeneration = (
+  transport: PairedTransport,
+  current: () => number,
+) => {
+  const deliver = transport.onData as (
+    data: Buffer,
+    addr: Address,
+    meta?: { rxGeneration?: number },
+  ) => void;
+  transport.onData = ((
+    data: Buffer,
+    addr: Address,
+    meta?: { rxGeneration?: number },
+  ) => deliver(data, addr, meta ?? { rxGeneration: current() })) as any;
+  return {
+    /** Deliver `data` as if received in `rxGeneration`. */
+    inject: (data: Buffer, rxGeneration: number) =>
+      deliver(data, transport.peer?.address, { rxGeneration }),
+  };
+};

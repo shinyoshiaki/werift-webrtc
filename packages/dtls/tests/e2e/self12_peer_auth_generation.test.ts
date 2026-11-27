@@ -1,0 +1,171 @@
+import { describe, expect, test } from "vitest";
+import { HandshakeType } from "../../src/handshake/const";
+import { ContentType } from "../../src/record/const";
+import { FragmentedHandshake } from "../../src/record/message/fragment";
+import { parsePacket } from "../../src/record/receive";
+import {
+  createDtlsPair,
+  deliverWithRxGeneration,
+  observeDtlsPair,
+  sentRecords,
+  waitUntil,
+} from "../utils";
+
+/**
+ * DTLS 1.2 peer authentication × ICE RX generations: application data held
+ * until the peer's Finished is verified never crosses a generation switch,
+ * and a Finished handler of an old generation that resumes after its wait
+ * neither verifies, alerts nor connects.
+ */
+
+/** Whether `data` carries a ChangeCipherSpec or an epoch>0 handshake (Flight6). */
+const isFlight6Datagram = (data: Buffer) =>
+  parsePacket(data).some(
+    (p) =>
+      p.recordLayerHeader.contentType === ContentType.changeCipherSpec ||
+      (p.recordLayerHeader.contentType === ContentType.handshake &&
+        p.recordLayerHeader.epoch > 0),
+  );
+
+/**
+ * Shared Arrange: a pair whose client receives with an RX generation, and
+ * whose server Flight6 is held so application data overtakes it.
+ */
+const arrangeHeldEarlyData = () => {
+  const pair = createDtlsPair();
+  let generation = 1;
+  pair.client.setExpectedRxGeneration(() => generation);
+  deliverWithRxGeneration(pair.clientTransport, () => generation);
+  let held: Buffer[] | undefined = [];
+  pair.serverTransport.impair = (data) => {
+    if (held && isFlight6Datagram(data)) {
+      held.push(data);
+      return [];
+    }
+    return [data];
+  };
+  const seen = observeDtlsPair(pair);
+  return {
+    pair,
+    seen,
+    setGeneration: (g: number) => {
+      generation = g;
+    },
+    /** Deliver the held Flight6 in the current generation. */
+    releaseFlight6: () => {
+      const datagrams = held ?? [];
+      held = undefined;
+      for (const d of datagrams)
+        pair.clientTransport.onData(d, pair.serverTransport.address);
+    },
+  };
+};
+
+describe("e2e/self12 peer auth: RX generation boundaries", () => {
+  test.each([true, false])(
+    "data held in an old generation is not delivered after a generation switch (clearEarlyDataBuffer=%s)",
+    async (clear) => {
+      // Arrange: 世代 1 で Finished より先にアプリデータを client に保留させる
+      const { pair, seen, setGeneration, releaseFlight6 } =
+        arrangeHeldEarlyData();
+      void pair.client.connect();
+      await waitUntil(() => seen.serverConnected);
+      await pair.server.send(Buffer.from("old-generation"));
+      await new Promise((r) => setTimeout(r, 50));
+
+      // Act: 世代を 2 に進め（SPED リセット相当で保留を破棄する場合も含む）、
+      // 世代 2 で Flight6 を届けて接続させ、その後のデータを送る
+      setGeneration(2);
+      if (clear) pair.client.clearEarlyDataBuffer();
+      releaseFlight6();
+      await waitUntil(() => seen.clientConnected);
+      await pair.server.send(Buffer.from("new-generation"));
+      await waitUntil(() => seen.clientData.length > 0);
+      await new Promise((r) => setTimeout(r, 50));
+
+      // Assert: 旧世代の保留データは配送されず、新世代のデータだけが届く
+      expect(seen.clientConnected).toBe(true);
+      expect(seen.clientData.map((d) => d.toString())).toEqual([
+        "new-generation",
+      ]);
+    },
+  );
+
+  test("a generation switch inside onData stops the delivery of the remaining held data", async () => {
+    // Arrange: 世代 1 で 2 件のアプリデータを保留させ、1 件目の onData で世代を進める
+    const { pair, seen, setGeneration, releaseFlight6 } =
+      arrangeHeldEarlyData();
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected);
+    await pair.server.send(Buffer.from("first"));
+    await pair.server.send(Buffer.from("second"));
+    await new Promise((r) => setTimeout(r, 50));
+    pair.client.onData.subscribe(() => setGeneration(2));
+
+    // Act: 世代 1 のまま Flight6 を届けて接続させる
+    releaseFlight6();
+    await waitUntil(() => seen.clientConnected);
+    await new Promise((r) => setTimeout(r, 50));
+
+    // Assert: 1 件目の配送中に世代が変わり、2 件目は配送されない
+    expect(seen.clientData.map((d) => d.toString())).toEqual(["first"]);
+  });
+
+  test("a server Finished handler of an old generation that resumes after its wait does not verify, alert or connect", async () => {
+    // Arrange: certificateRequest の server に世代つき受信をさせ、client の
+    // Finished を誤らせたうえで CertificateVerify を保留する（Finished は欠落待ちになる）
+    const pair = createDtlsPair({ server: { certificateRequest: true } });
+    let generation = 1;
+    pair.server.setExpectedRxGeneration(() => generation);
+    const rx = deliverWithRxGeneration(pair.serverTransport, () => generation);
+    const cipher = (pair.client as any).cipher as {
+      verifyData: (b: Buffer) => Buffer;
+    };
+    const verifyData = cipher.verifyData.bind(cipher);
+    cipher.verifyData = (buf) => {
+      const data = Buffer.from(verifyData(buf));
+      data[0] ^= 0xff;
+      return data;
+    };
+    let heldCv: Buffer | undefined;
+    let blockClient = false;
+    pair.clientTransport.impair = (data) => {
+      if (blockClient) return [];
+      const hasCv = parsePacket(data).some(
+        (p) =>
+          p.recordLayerHeader.contentType === ContentType.handshake &&
+          p.recordLayerHeader.epoch === 0 &&
+          FragmentedHandshake.deSerialize(p.fragment).msg_type ===
+            HandshakeType.certificate_verify_15,
+      );
+      if (hasCv && !heldCv) {
+        heldCv = data;
+        return [];
+      }
+      return [data];
+    };
+    const seen = observeDtlsPair(pair);
+    void pair.client.connect();
+    await waitUntil(() => !!heldCv);
+    await new Promise((r) => setTimeout(r, 150));
+    const sentBefore = pair.serverTransport.sent.length;
+
+    // Act: 世代を 2 に進めて client の再送を止め、保留した CV だけを世代 2 で届ける
+    // （世代 1 の Finished 処理の待機条件が満たされ、正常に復帰する）
+    generation = 2;
+    blockClient = true;
+    rx.inject(heldCv as Buffer, 2);
+    await new Promise((r) => setTimeout(r, 1000));
+
+    // Assert: 旧世代の処理は検証・alert・Flight6・接続のいずれにも進まない
+    const sentAfter = sentRecords(pair.serverTransport.sent.slice(sentBefore));
+    expect(seen.serverErrors).toEqual([]);
+    expect(seen.serverConnected).toBe(false);
+    expect(sentAfter.some((r) => r.contentType === ContentType.alert)).toBe(
+      false,
+    );
+    expect(
+      sentAfter.some((r) => r.contentType === ContentType.changeCipherSpec),
+    ).toBe(false);
+  });
+});
