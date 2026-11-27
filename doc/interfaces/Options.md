@@ -86,7 +86,10 @@ retention.
 
 > `optional` **mtu?**: `number`
 
-DTLS 1.3 carrier MTU hint for handshake fragmentation (bytes).
+Max UDP payload (bytes) of a handshake datagram. DTLS 1.3: carrier MTU
+hint for handshake fragmentation. DTLS 1.2: handshake messages are
+fragmented so each record fits, and records are packed into datagrams
+of at most this size. Default 1200.
 
 ***
 

@@ -12,6 +12,7 @@
 
 ### 🐛 Bug Fixes
 
+- **DTLS 1.2 handshake datagrams stay within `mtu`** (`werift-dtls`, RFC 6347 §4.1.1.1): handshake messages are fragmented so each record fits, and records are packed into datagrams of at most `Options.mtu` bytes (default 1200, same as DTLS 1.3). A large certificate used to go out as one UDP datagram of several records (e.g. 2.6 KB), which paths without IP fragmentation dropped. A DTLS 1.2 server also ignores every handshake message other than ClientHello before the cookie-validated ClientHello, and a client or server flight with a message still missing after the retransmissions fails with a `handshake_failure` alert.
 - **DTLS 1.2 retransmissions carry new record sequence numbers** (`werift-dtls`, RFC 6347 §4.1): a retransmitted or resent flight used to repeat the record sequence numbers of its first send, and all fragments of a split handshake message (e.g. a certificate over ~1.2 KB) shared one number. A peer with an anti-replay window (OpenSSL, BoringSSL, so also Chrome) discarded those records as duplicates: when the server's ChangeCipherSpec / Finished was lost, the server never answered the client's retransmitted Flight5 and the handshake timed out, and a werift peer sending a split certificate could not connect to OpenSSL at all. Every record now gets the next sequence number of its epoch at each (re)send, and a resent Finished is encrypted again with its new number.
 
 ## v0.29.0

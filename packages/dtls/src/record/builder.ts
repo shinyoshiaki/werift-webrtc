@@ -4,14 +4,31 @@ import { DtlsPlaintext } from "./message/plaintext";
 
 export type Message = { type: number; fragment: Buffer };
 
+/**
+ * Default DTLS 1.2 datagram size (bytes of UDP payload) when `Options.mtu`
+ * is not set; same default as the DTLS 1.3 carrier.
+ */
+export const DTLS12_DEFAULT_DATAGRAM_SIZE = 1200;
+/** Record header (13) + handshake header (12) + AEAD nonce/tag (8 + 16). */
+const DTLS12_FRAGMENT_OVERHEAD = 13 + 12 + 24;
+
+/** Max UDP payload of one DTLS 1.2 datagram for `dtls` (`Options.mtu`). */
+export const dtls12DatagramSize = (dtls: DtlsContext) =>
+  dtls.options.mtu ?? DTLS12_DEFAULT_DATAGRAM_SIZE;
+
 export const createFragments =
   (dtls: DtlsContext) => (handshakes: Handshake[]) => {
     dtls.lastFlight = handshakes;
+    // Each fragment record must fit one datagram (RFC 6347 §4.1.1.1).
+    const maxFragmentLength = Math.max(
+      1,
+      dtls12DatagramSize(dtls) - DTLS12_FRAGMENT_OVERHEAD,
+    );
 
     return handshakes.flatMap((handshake) => {
       handshake.messageSeq = dtls.sequenceNumber++;
       const fragment = handshake.toFragment();
-      const fragments = fragment.chunk();
+      const fragments = fragment.chunk(maxFragmentLength);
       return fragments;
     });
   };
@@ -47,30 +64,51 @@ export type FlightRecord = {
 export type FlightDatagram = FlightRecord[];
 
 /**
- * Serialize one flight datagram for a (re)send. Each record gets the next
+ * Pack sealed records into UDP datagrams of at most `maxSize` bytes, in
+ * order (RFC 6347 §4.1.1.1: a record never spans datagrams). A record that
+ * alone exceeds `maxSize` is sent in a datagram of its own.
+ */
+export const packDatagrams = (records: Buffer[], maxSize: number) => {
+  const datagrams: Buffer[][] = [];
+  let current: Buffer[] = [];
+  let size = 0;
+  for (const record of records) {
+    if (current.length > 0 && size + record.length > maxSize) {
+      datagrams.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(record);
+    size += record.length;
+  }
+  if (current.length > 0) datagrams.push(current);
+  return datagrams.map((parts) => Buffer.concat(parts));
+};
+
+/**
+ * Seal the records of one flight datagram for a (re)send. Each record gets the next
  * record sequence number of its epoch (RFC 6347 §4.1 / §4.2.4: a
  * retransmitted record carries a new sequence number, so the peer's replay
  * window does not discard it as a duplicate), then `protect` turns it into
  * wire bytes (plaintext for epoch 0, AEAD for later epochs).
+ * The records are then packed into datagrams by {@link packDatagrams}.
  */
-export const serializeFlightDatagram = (
+export const serializeFlightRecords = (
   dtls: DtlsContext,
   datagram: FlightDatagram,
   protect: (record: DtlsPlaintext) => Buffer,
 ) =>
-  Buffer.concat(
-    datagram.map((record) =>
-      protect(
-        new DtlsPlaintext(
-          {
-            contentType: record.type,
-            protocolVersion: dtls.version,
-            epoch: record.epoch,
-            sequenceNumber: dtls.nextRecordSequenceNumber(record.epoch),
-            contentLen: record.fragment.length,
-          },
-          record.fragment,
-        ),
+  datagram.map((record) =>
+    protect(
+      new DtlsPlaintext(
+        {
+          contentType: record.type,
+          protocolVersion: dtls.version,
+          epoch: record.epoch,
+          sequenceNumber: dtls.nextRecordSequenceNumber(record.epoch),
+          contentLen: record.fragment.length,
+        },
+        record.fragment,
       ),
     ),
   );

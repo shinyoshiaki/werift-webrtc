@@ -3,8 +3,10 @@ import type { TransportContext } from "../context/transport";
 import { debug } from "../imports/common";
 import {
   createFragments,
+  dtls12DatagramSize,
   type FlightDatagram,
-  serializeFlightDatagram,
+  packDatagrams,
+  serializeFlightRecords,
 } from "../record/builder";
 import { ContentType } from "../record/const";
 import { FragmentedHandshake } from "../record/message/fragment";
@@ -234,9 +236,15 @@ export abstract class Flight {
   protected send = async (datagrams: FlightDatagram[]) => {
     if (this.transport.closedSignal.aborted) return [];
     // Serialized per (re)send: fresh record sequence numbers each time.
-    const wire = datagrams.map((datagram) =>
-      serializeFlightDatagram(this.dtls, datagram, (record) =>
-        this.sealRecord(record),
+    // Records are packed into datagrams within the DTLS 1.2 datagram size
+    // (`Options.mtu`), so a large flight never needs IP fragmentation.
+    const maxSize = dtls12DatagramSize(this.dtls);
+    const wire = datagrams.flatMap((datagram) =>
+      packDatagrams(
+        serializeFlightRecords(this.dtls, datagram, (record) =>
+          this.sealRecord(record),
+        ),
+        maxSize,
       ),
     );
     return Promise.all(wire.map((v) => this.transport.send(v)));

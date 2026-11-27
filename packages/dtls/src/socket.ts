@@ -792,6 +792,24 @@ export class DtlsSocket {
                   break;
                 }
                 const handshake = message.data as FragmentedHandshake;
+                // RFC 6347 §4.2.1: until a cookie-validated ClientHello is
+                // committed, a server keeps no state for the peer. Any other
+                // handshake message (a Flight5 Certificate, a Finished, ...)
+                // is dropped before the reassembler, the transcript cache
+                // and verifyRemoteCertificate, so pre-cookie input cannot
+                // change or end the association a genuine peer completes.
+                if (
+                  this.sessionType === SessionType.SERVER &&
+                  !this.dtls.clientHelloCommitted &&
+                  handshake.msg_type !== HandshakeType.client_hello_1
+                ) {
+                  log(
+                    this.dtls.sessionId,
+                    "DTLS 1.2: drop handshake before the cookie-validated ClientHello",
+                    handshake.msg_type,
+                  );
+                  break;
+                }
                 // Finished is always sent after ChangeCipherSpec, protected
                 // with the new epoch's keys. It never reaches the reassembler
                 // or the transcript cache (where it could shadow the real
@@ -2151,7 +2169,12 @@ export interface Options {
    * Default: X25519 then P-256. Use `[NamedCurveAlgorithm.secp256r1_23]` for P-256 only.
    */
   namedGroups?: readonly NamedCurveAlgorithms[];
-  /** DTLS 1.3 carrier MTU hint for handshake fragmentation (bytes). */
+  /**
+   * Max UDP payload (bytes) of a handshake datagram. DTLS 1.3: carrier MTU
+   * hint for handshake fragmentation. DTLS 1.2: handshake messages are
+   * fragmented so each record fits, and records are packed into datagrams
+   * of at most this size. Default 1200.
+   */
   mtu?: number;
   /**
    * Max epoch-3 application-data records buffered before `onConnect`

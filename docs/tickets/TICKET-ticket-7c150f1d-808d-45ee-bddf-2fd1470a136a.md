@@ -90,6 +90,12 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 今後 1.2 の破棄・保留を伴う変更をするときは、OpenSSL か `createReplayWindowImpairment` を相手に、順序逆転・欠落・全損 × client / server × 証明書サイズを試し、送信した全レコードの `epoch:seq` が異なることを `sentRecordNumbers` で確認する。
    - ドキュメント: `packages/dtls/README.md`、`changelog.md`（Bug Fixes）。
 
+11. **レビューでの決定: cookie 前の入力・必須メッセージの欠落・datagram サイズ**
+   - **cookie 前の入力で状態を変えない**（RFC 6347 §4.2.1）: DTLS 1.2 サーバーは cookie 検証済みの ClientHello をコミットするまで、ClientHello 以外のハンドシェイク（Flight5 の Certificate / CertificateVerify / Finished など）を再組み立て・transcript キャッシュ・`verifyRemoteCertificate` に渡さず破棄する（`socket.ts`）。cookie 前に注入された入力で待受が終了したり、後続の正規ピアの検証が余分なメッセージで失敗したりしない。
+   - **必須メッセージの欠落は fatal alert で終了**: client / server とも、フライトの連続範囲（`message_seq` の欠番なし）の待機は `waitForReady` の猶予（約 4.5 秒、その間の相手の再送で欠落が埋まる）を使い、現行のハンドシェイクで期限切れになったら `handshake_failure` の fatal alert とローカル `DtlsAlertError`（1 回）で終了する（汎用 Error の切断にしない）。旧世代・終了済みの待機は何もしない。
+   - **datagram を経路 MTU 以下に保つ**（RFC 6347 §4.1.1.1）: 1.2 のハンドシェイクは、各レコードが 1 datagram に収まるようにフラグメント長を決め（`Options.mtu` − レコード/ハンドシェイクヘッダー − AEAD オーバーヘッド）、送信時にレコードを `Options.mtu`（既定 1200、DTLS 1.3 と同じ）以下の datagram に詰める。`Options.mtu` は DTLS 1.2 にも適用する。
+   - 回帰テスト: `packages/dtls/tests/e2e/self12_peer_auth_boundaries.test.ts`（cookie 前の Certificate / CV 注入が verifier にも transcript にも届かず正規の client が接続する、verifier なしでも後続の接続に影響しない、CV の欠番が埋まらないと server が `handshake_failure` を送り client が remote alert を受ける、大きな証明書で両ロールの全 datagram が既定 1200 / mtu=600 以下）。いずれも修正前の HEAD では失敗する。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -155,6 +161,9 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 | Flight4 / Flight5 の再送・重複・datagram 順序逆転（CV が CKE より先など）・フラグメント | 接続成功 |
 | anti-replay window を持つ相手（OpenSSL）とのFinished/CCS の順序逆転・CCS 欠落・Flight6 全損・分割される大きな証明書（両ロール） | 接続成功（順序逆転は再送なし） |
 | Dual-stack client × 1.2-only server（1.2 にフォールバック）で上記の改ざんケース | 同じく失敗 |
+| cookie 前に注入した Flight5 のメッセージ | 状態を変えず、後続の正規ピアが接続する |
+| CertificateVerify の欠番が再送で埋まらない | `handshake_failure` の fatal alert、ローカル `DtlsAlertError` 1 回 |
+| 分割が必要な大きな証明書（両ロール） | 全 datagram が `mtu`（既定 1200）以下で接続する |
 | 正規の直前に偽の SKE / CV が先着（平文注入） | fail-closed: `decrypt_error` で終了し、正規の後着でも接続しない（§4 の方針） |
 | 既存の `self12_post_hs_epoch0_handshake` など再ネゴ系 | 引き続き成功 |
 | OpenSSL（`tests/e2e/client.test.ts` / `server.test.ts` / `certificate_request/`）、BoringSSL、ブラウザ E2E | 既存の互換性を維持 |

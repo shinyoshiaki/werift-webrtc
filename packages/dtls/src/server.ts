@@ -1,3 +1,4 @@
+import { HandshakeVerificationError } from "./cipher/signature12";
 import { SessionType } from "./cipher/suites/abstract";
 import { Dtls13Connection } from "./engine/v1_3/connection";
 import { commitClientHelloToAssociation } from "./flight/server/commitClientHello";
@@ -512,9 +513,30 @@ export class DtlsServer extends DtlsSocket {
             // Every client message between the ClientHello and the Finished
             // (Certificate, ClientKeyExchange, CertificateVerify) must have
             // arrived; Flight5 retransmits fill gaps left by loss/reordering.
-            await this.waitForReady(
-              () => !!this.flight6?.clientFlightReceived(),
-            );
+            // Flight5 retransmits get the whole waitForReady budget (~4.5 s)
+            // to fill a gap. A gap that remains on the current handshake is
+            // a missing message (e.g. CertificateVerify): fail with a fatal
+            // alert instead of a silent teardown.
+            try {
+              await this.waitForReady(
+                () => !!this.flight6?.clientFlightReceived(),
+              );
+            } catch (error) {
+              if (
+                !isActive() ||
+                this.handshakeStopped ||
+                this.associationTornDown ||
+                this.connected
+              )
+                return;
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.HandshakeFailure,
+                  `client flight incomplete: ${(error as Error).message}`,
+                ),
+              );
+              return;
+            }
             // close/fatal or an ICE generation change during waitForReady
             // must not verify, alert, Flight6.exec or onConnect: a stale
             // datagram's handler must not fail the current association.

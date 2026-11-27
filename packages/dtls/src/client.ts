@@ -5,6 +5,7 @@ import {
   type NamedCurveAlgorithms,
 } from "./cipher/const";
 import { generateKeyPair } from "./cipher/namedCurve";
+import { HandshakeVerificationError } from "./cipher/signature12";
 import { SessionType } from "./cipher/suites/abstract";
 import {
   Dtls13Connection,
@@ -1412,9 +1413,23 @@ export class DtlsClient extends DtlsSocket {
 
             // Every server message between ServerHello and ServerHelloDone
             // must be present (Flight4 retransmits fill loss / reordering).
-            await this.waitForReady(
-              () => !!this.flight5?.serverFlightReceived(),
-            );
+            // Same budget for Flight4 retransmits; a gap that remains on
+            // the current handshake fails with a fatal alert.
+            try {
+              await this.waitForReady(
+                () => !!this.flight5?.serverFlightReceived(),
+              );
+            } catch (error) {
+              if (!isActive() || this.handshakeStopped || this.connected)
+                return;
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.HandshakeFailure,
+                  `server flight incomplete: ${(error as Error).message}`,
+                ),
+              );
+              return;
+            }
             // close / commit13 後は Flight5.exec も onConnect も行わない
             if (!isActive() || this.handshakeStopped || !this.flight5) return;
             // Peer authentication: the ServerKeyExchange must be signed by
