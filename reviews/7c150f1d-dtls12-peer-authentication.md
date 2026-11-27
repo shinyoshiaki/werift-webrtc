@@ -4,21 +4,26 @@ ide:
   version: 1
   title: "DTLS 1.2 ピア認証の欠落修正：レビュアー向け解説"
   dock: right
-  baseCommit: caea9bfb2680e5a4576f347245806f1bd4836bd8
+  baseCommit: 7aec81548043912dd19df66b83ddf2aa90eb4bf8
 ---
 # DTLS 1.2 ピア認証の欠落修正：レビュアー向け解説
 
 ## 概要
 
-DTLS 1.2 の client / server は、ServerKeyExchange（SKE）署名、CertificateVerify（CV）署名、双方向の Finished を検証し、すべて通るまで `connected` / `onConnect` にならないようになりました。修正前は、正規ピアの証明書を中継するだけの中間者が、SDP fingerprint の照合を通過できました（GHSA-wf92-463g-mfw2、CWE-347）。検証を無効にするオプションはありません。
+DTLS 1.2 の client / server は、ServerKeyExchange（SKE）署名、CertificateVerify（CV）署名、双方向の Finished を検証し、すべて通るまで `connected` / `onConnect` にならないようになりました。修正前は、正規ピアの証明書を中継するだけの中間者が、SDP fingerprint の照合を通過できました（GHSA-wf92-463g-mfw2、CWE-347）。あわせて、フライトの再送が OpenSSL などに重複として捨てられる不具合を直し、認証前データの保留上限を `RTCPeerConnection` で設定できるようにしています。
 
-対象は `develop`（`73e59216d`）と、最終承認時の HEAD `caea9bfb2` の差分です。再レビューで指摘された 4 件は `caea9bfb2` で修正されています（「再レビューで直した 4 件」）。レビュアーに確認してほしいのは次の 3 点です。
+対象は `develop`（`73e59216d`）と、最終承認時の HEAD `7aec81548` の差分です。レビュアーに確認してほしいのは次の 4 点です。
 
-- 同じコミットで、**チケット P1-7 と完了条件の文言**が「破棄」から「保留して認証後に配送」へ書き換えられています。
-- `certificateRequest: true` の server は、空の client Certificate を拒否するようになりました。
-- 偽の平文 Flight4 が先着するとハンドシェイクは失敗する、と実装時に報告されています。チケット §4 の DoS 観点で許容できるかの判断が必要です。
+- **チケット要件が実装中に書き換わり、追加されています**（P0-4、P1-7、P1-8、追加要件 9 と 10、完了条件）。
+- **最終版を承認したレビューは 2 件とも `gpt-6-luna` です。** `7aec81548` で直した 2 件を指摘した `gpt-6.2-sol` は、修正後の版を再レビューしていません。
+- 非互換があります。特に `certificateRequest: true` の server は、空の client Certificate を拒否します。
+- この解説の作成時点で、`7aec81548` の `npm run ci` は実行中で、結果は出ていません。
 
-## 修正前と修正後の流れ
+## 主要変更
+
+diff リンクは指定コミットの差分を開き、行番号はそのコミット時点のものです。現在のコードは file リンクで開いてください。
+
+### 1. ハンドシェイク全体の流れ
 
 <svg viewBox="0 0 760 480" width="100%" role="img" aria-label="DTLS 1.2 handshake の修正前後の比較" font-family="var(--review-font)">
 <text x="185" y="18" font-size="14" text-anchor="middle" font-weight="bold" fill="var(--review-danger)">Before（検証なし）</text>
@@ -78,45 +83,19 @@ DTLS 1.2 の client / server は、ServerKeyExchange（SKE）署名、Certificat
 <text x="482" y="427" font-size="11" text-anchor="middle" font-weight="normal" fill="var(--review-fg)">認証後に現世代分を配送</text>
 </svg>
 
-図の上から、client による SKE の検証、server による CV と Client Finished の検証、client による Server Finished の検証、認証前データの扱いです。赤が修正前の欠落、緑が修正後の確認箇所で、括弧内のメッセージは条件付きです。
+図は上から、client による SKE の検証、server による CV と Client Finished の検証、client による Server Finished の検証、認証前データの扱いです。赤が `develop` の欠落、緑が修正後の確認箇所で、括弧内のメッセージは条件付きです。
 
-- 検証の呼び出し元: [src/client.ts:1424](review-diff:packages/dtls/src/client.ts:commit:af5b467bf:1424)、[src/client.ts:1442](review-diff:packages/dtls/src/client.ts:commit:af5b467bf:1442)、[packages/dtls/src/server.ts:541](review-file:packages/dtls/src/server.ts:541)
-- 保留データの扱い: [packages/dtls/src/socket.ts:853](review-file:packages/dtls/src/socket.ts:853)
+- 検証の呼び出し元: [packages/dtls/src/client.ts:1424](review-file:packages/dtls/src/client.ts:1424)、[packages/dtls/src/client.ts:1442](review-file:packages/dtls/src/client.ts:1442)、[packages/dtls/src/server.ts:541](review-file:packages/dtls/src/server.ts:541)
+- 認証前データの分岐: [packages/dtls/src/socket.ts:860](review-file:packages/dtls/src/socket.ts:860)
 
 | 欠陥 | 修正前 | 修正後 |
 |---|---|---|
 | A: SKE | 署名未検証 | Flight5 の送信前に証明書の鍵で検証 |
-| B: CV | 証明書の有無のみ確認 | 署名を検証。client 証明書があれば CV 必須 |
+| B: CV | 証明書の有無のみ確認 | 署名を検証。要求した場合は Certificate と CV が必須 |
 | C / D: Finished | 比較なし | `timingSafeEqual` で双方向に比較 |
-| E: app data | `connected` 前に `onData` へ配送 | 保留し、認証後に現行 RX 世代の分を配送。失敗時は破棄 |
+| E: app data | `connected` 前に `onData` へ配送 | 保留し、認証後に現行 RX 世代の分を配送。失敗時と 2 秒経過後は破棄 |
 
-## 再レビューで直した 4 件
-
-3 回目のレビューは `ce101c2f4` をいったん非承認にし、次の 4 件を指摘しました。ここでの Before は `develop` ではなく、修正前のチケットブランチです。
-
-**同じ入力（保留中に ICE の RX 世代が 1 から 2 へ変わり、その後に接続する）の扱い**
-
-<div style="display:flex;flex-wrap:wrap;gap:12px;color:var(--review-fg);font-family:var(--review-font);font-size:13px">
-<div style="flex:1;min-width:260px;border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:6px;padding:8px 12px"><strong>Before（ce101c2f4）</strong><ol style="margin:6px 0;padding-left:20px"><li><code>holdLegacy12EarlyAppData</code>: data だけを保存</li><li style="color:var(--review-danger)"><code>clearEarlyDataBuffer()</code>: 1.3 のバッファだけを消す</li><li style="color:var(--review-danger)"><code>flushLegacy12EarlyAppData</code>: 世代を見ずに配送</li></ol><div style="color:var(--review-danger)">✗ 世代 1 のデータが世代 2 に届く</div></div>
-<div style="flex:1;min-width:260px;border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:6px;padding:8px 12px"><strong>After（caea9bfb2）</strong><ol style="margin:6px 0;padding-left:20px"><li><code>holdLegacy12EarlyAppData</code>: data と <code>rxGeneration</code> を保存</li><li style="color:var(--review-success)"><code>clearEarlyDataBuffer()</code>: 1.2 の保留も消す</li><li style="color:var(--review-success)"><code>flushLegacy12EarlyAppData</code>: 1 件ごとに <code>isCurrentRxGeneration</code></li></ol><div style="color:var(--review-success)">✓ 世代 1 のデータは配送しない</div></div>
-</div>
-
-緑が変更した段階です。1 件目の `onData` の中で世代が変わった場合も、残りは配送しません。
-
-| 指摘 | 修正前の挙動 | 修正後と該当箇所 |
-|---|---|---|
-| 1 (P1): 保留データが RX 世代を越える | 上の Before | [packages/dtls/src/socket.ts:1212](review-diff:packages/dtls/src/socket.ts:commit:caea9bfb2:1212)、[packages/dtls/src/socket.ts:264](review-diff:packages/dtls/src/socket.ts:commit:caea9bfb2:264) |
-| 2 (P1): 古い世代の Finished 処理 | 受信待ちから復帰した処理が、検証や fatal alert に進みうる | 復帰直後に `isActive()` を確認する。[packages/dtls/src/server.ts:522](review-diff:packages/dtls/src/server.ts:commit:caea9bfb2:522) |
-| 3 (P1): 空の client Certificate | `certificateRequest: true` でも、verifier がなければ接続する | `handshake_failure`。Certificate と CV は常に必須。[packages/dtls/src/flight/server/flight6.ts:168](review-diff:packages/dtls/src/flight/server/flight6.ts:commit:caea9bfb2:168) |
-| 4 (P2): 壊れた SKE | 受信時のデコード例外が汎用エラー処理に落ち、対応する alert にならない | 検証時に 1 回だけデコードし、長さも確認して `decode_error`。[packages/dtls/src/flight/client/flight5.ts:209](review-diff:packages/dtls/src/flight/client/flight5.ts:commit:caea9bfb2:209) |
-
-4 の修正に合わせて、SKE の受信 handler は削除されました。server の ECDHE 公開鍵は、署名検証が通ってから採用します。対応していない曲線は `illegal_parameter` です（[packages/dtls/src/flight/client/flight5.ts:235](review-diff:packages/dtls/src/flight/client/flight5.ts:commit:caea9bfb2:235)）。
-
-## 主要変更
-
-diff リンクは指定コミットの差分を開きます。行番号はそのコミット時点のものです。本体は `af5b467bf`、その後の修正は `28559cc89` と `caea9bfb2` に入っています。現在のコードは file リンクで開いてください。
-
-### 1. 検証用の純関数
+### 2. 検証用の純関数
 
 [src/cipher/signature12.ts:89](review-diff:packages/dtls/src/cipher/signature12.ts:commit:af5b467bf:89) が共通の署名検証です。「自分が提示した方式か」「証明書の鍵種別と合うか」「署名が正しいか」の順に確認します。失敗は alert を持つ `HandshakeVerificationError` になります。
 
@@ -124,9 +103,9 @@ diff リンクは指定コミットの差分を開きます。行番号はその
 - CV: [src/cipher/signature12.ts:229](review-diff:packages/dtls/src/cipher/signature12.ts:commit:af5b467bf:229)
 - Finished: [src/cipher/signature12.ts:252](review-diff:packages/dtls/src/cipher/signature12.ts:commit:af5b467bf:252)。長さを確認してから定数時間で比較します。相手ロールの期待値は [src/context/cipher.ts:155](review-file:packages/dtls/src/context/cipher.ts:155) で計算します。
 
-### 2. transcript を message_seq で切り出す
+### 3. transcript を message_seq で切り出す
 
-[src/context/dtls.ts:153](review-diff:packages/dtls/src/context/dtls.ts:commit:af5b467bf:153) は「flight 順、同じ flight 内は `message_seq` 順」で範囲を切ります。CV、Finished、extended master secret（EMS）がこれを使います。欠番の有無は [src/context/dtls.ts:185](review-file:packages/dtls/src/context/dtls.ts:185) で判定します。
+[src/context/dtls.ts:153](review-diff:packages/dtls/src/context/dtls.ts:commit:af5b467bf:153) は「flight 順、同じ flight 内は `message_seq` 順」で範囲を切ります。CV、Finished、extended master secret（EMS）がこれを使います。欠番の有無は [packages/dtls/src/context/dtls.ts:221](review-file:packages/dtls/src/context/dtls.ts:221) で判定します。
 
 **同じ入力（CV が CKE より先に届く）に対する EMS の hash 範囲**
 
@@ -137,30 +116,96 @@ diff リンクは指定コミットの差分を開きます。行番号はその
 
 修正前は、CV が CKE より先に届くと EMS の session hash に CV が混ざり、接続できませんでした。現在は [src/flight/server/flight6.ts:99](review-diff:packages/dtls/src/flight/server/flight6.ts:commit:af5b467bf:99) が、CKE までのメッセージがそろった時点で鍵を導出します。
 
-### 3. client（Flight5）
+### 4. client（Flight5）
 
-- [packages/dtls/src/flight/client/flight5.ts:144](review-file:packages/dtls/src/flight/client/flight5.ts:144): ServerHello から ServerHelloDone まで欠番なく届いたかを判定します。
-- [packages/dtls/src/flight/client/flight5.ts:160](review-file:packages/dtls/src/flight/client/flight5.ts:160): メッセージの並びと SKE 署名を検証し、成功後に鍵を採用します。提示した署名方式は、実際に送った ClientHello から読みます（[packages/dtls/src/flight/client/flight5.ts:122](review-file:packages/dtls/src/flight/client/flight5.ts:122)）。
-- [packages/dtls/src/flight/client/flight5.ts:259](review-file:packages/dtls/src/flight/client/flight5.ts:259): Server Finished を検証します。
+- [packages/dtls/src/flight/client/flight5.ts:145](review-file:packages/dtls/src/flight/client/flight5.ts:145): ServerHello から ServerHelloDone まで欠番なく届いたかを判定します。
+- [packages/dtls/src/flight/client/flight5.ts:161](review-file:packages/dtls/src/flight/client/flight5.ts:161): メッセージの並びと SKE 署名を検証し、成功後に鍵を採用します。提示した署名方式は、実際に送った ClientHello から読みます（[packages/dtls/src/flight/client/flight5.ts:123](review-file:packages/dtls/src/flight/client/flight5.ts:123)）。
+- [packages/dtls/src/flight/client/flight5.ts:260](review-file:packages/dtls/src/flight/client/flight5.ts:260): Server Finished を検証します。
 
-### 4. server（Flight6）
+### 5. server（Flight6）
 
-- [packages/dtls/src/flight/server/flight6.ts:139](review-file:packages/dtls/src/flight/server/flight6.ts:139): 期待する並び、CV 署名、Client Finished を Flight6 の送信前に検証します。メッセージ種別ごとの旧 `handlers` はなくなりました。
-- [packages/dtls/src/server.ts:491](review-file:packages/dtls/src/server.ts:491): 接続後の Flight6 再送は、再送された Finished が検証済みの本文と一致する場合に限ります。
+- [packages/dtls/src/flight/server/flight6.ts:140](review-file:packages/dtls/src/flight/server/flight6.ts:140): 期待する並び、CV 署名、Client Finished を Flight6 の送信前に検証します。メッセージ種別ごとの旧 `handlers` はなくなりました。
+- [packages/dtls/src/server.ts:490](review-file:packages/dtls/src/server.ts:490): 接続後の Flight6 再送は、再送された Finished が検証済みの本文と一致する場合に限ります。
 
-### 5. レコード受信と失敗処理（socket.ts）
+### 6. record sequence number を送信のたびに振る
+
+これは `develop` からある不具合の修正です。再送は初回と同じバイト列で、分割した各フラグメントも同じ番号でした。anti-replay window を持つ相手は、これらを重複として捨てます。server の最終フライト（Flight6）には再送タイマーがないため、Flight6 が失われると接続が回復しませんでした。werift 自身は 1.2 の replay window を持たないので、werift 同士のテストではこの不具合が表れません。
+
+<svg viewBox="0 0 760 300" width="100%" role="img" aria-label="Flight6 が失われた場合の再送の修正前後" font-family="var(--review-font)" font-size="12">
+<text x="190" y="18" font-size="14" font-weight="bold" text-anchor="middle" fill="var(--review-danger)">Before（develop）</text>
+<text x="570" y="18" font-size="14" font-weight="bold" text-anchor="middle" fill="var(--review-success)">After（7aec81548）</text>
+<line x1="380" y1="8" x2="380" y2="292" stroke="var(--review-border)" stroke-dasharray="4 4"/>
+<g fill="var(--review-fg)" text-anchor="middle">
+<text x="80" y="42">werift client</text><text x="300" y="42">OpenSSL server</text>
+<text x="460" y="42">werift client</text><text x="680" y="42">OpenSSL server</text>
+<text x="190" y="68">Flight5（Finished を送信）</text><text x="570" y="68">Flight5（Finished を送信）</text>
+<text x="190" y="108">Flight6 が経路で消失</text><text x="570" y="108">Flight6 が経路で消失</text>
+<text x="190" y="148">Flight5 再送（初回と同じ番号）</text><text x="570" y="148">Flight5 再送（新しい番号）</text>
+</g>
+<g stroke="var(--review-muted)" fill="none">
+<path d="M80 76 H300 M293 72 L300 76 L293 80"/><path d="M460 76 H680 M673 72 L680 76 L673 80"/>
+<path d="M300 116 H190 M196 110 L184 122 M184 110 L196 122"/><path d="M680 116 H570 M576 110 L564 122 M564 110 L576 122"/>
+<path d="M80 156 H300 M293 152 L300 156 L293 160"/><path d="M460 156 H680 M673 152 L680 156 L673 160"/>
+</g>
+<rect x="200" y="172" width="170" height="44" rx="6" fill="var(--review-surface)" stroke="var(--review-danger)" stroke-width="2"/>
+<rect x="580" y="172" width="170" height="44" rx="6" fill="var(--review-surface)" stroke="var(--review-success)" stroke-width="2"/>
+<rect x="30" y="244" width="320" height="38" rx="6" fill="var(--review-surface)" stroke="var(--review-danger)" stroke-width="2"/>
+<rect x="410" y="244" width="320" height="38" rx="6" fill="var(--review-surface)" stroke="var(--review-success)" stroke-width="2"/>
+<path d="M680 230 H460 M467 226 L460 230 L467 234" stroke="var(--review-success)" fill="none"/>
+<g fill="var(--review-fg)" text-anchor="middle">
+<text x="285" y="190">✗ replay window が</text><text x="285" y="207">重複として破棄</text>
+<text x="665" y="190">✓ 新規レコードとして</text><text x="665" y="207">受理</text>
+<text x="540" y="226">Flight6 を再送</text>
+<text x="190" y="268">応答がなく、ハンドシェイクがタイムアウト</text>
+<text x="570" y="268">Server Finished を検証して connected</text>
+</g>
+</svg>
+
+両側で同じ消失を起こした場合の比較です。結果が分かれるのは、再送レコードに新しい番号が付くかどうかによります。
+
+- フライトは番号を振る前のレコード（`FlightDatagram`）を保持し、送信のたびに直列化します: [packages/dtls/src/record/builder.ts:56](review-diff:packages/dtls/src/record/builder.ts:commit:a000e7d33:56)、[packages/dtls/src/flight/flight.ts:234](review-diff:packages/dtls/src/flight/flight.ts:commit:a000e7d33:234)
+- 番号は epoch ごとのカウンタで割り当てます。epoch 1 に切り替えた後も、epoch 0 の番号は続けて増えます: [packages/dtls/src/context/dtls.ts:116](review-diff:packages/dtls/src/context/dtls.ts:commit:a000e7d33:116)
+- 再送する Finished は、新しい番号で暗号化し直します: [packages/dtls/src/flight/client/flight5.ts:396](review-file:packages/dtls/src/flight/client/flight5.ts:396)、[packages/dtls/src/flight/server/flight6.ts:281](review-file:packages/dtls/src/flight/server/flight6.ts:281)
+- 送信側の transcript には、分割前のメッセージを 1 回だけ入れます。以前は大きな証明書で、送信側と受信側の署名対象が一致しませんでした: [packages/dtls/src/flight/flight.ts:228](review-diff:packages/dtls/src/flight/flight.ts:commit:3f7e41ecc:228)
+
+### 7. CCS を追い越した Finished を保留する
+
+epoch 1 の Finished が ChangeCipherSpec（CCS）より先に届いた場合は、捨てずに保留し、正規の CCS が届いた時点で通常の検証に渡します。
+
+| 同じ入力: Finished が CCS より先に届く | 挙動 |
+|---|---|
+| `develop` | CCS の状態を見ず、Finished の内容も検証せずに受理する |
+| チケット途中（`3f7e41ecc`） | 破棄して再送を待つ。番号が同じ再送は OpenSSL に捨てられ、接続できない |
+| `7aec81548` | 保留し、CCS の到着後に再組み立てと検証をする。再送は不要 |
+
+- 保留するのは、論理的に 1 つの Finished です。分割されていれば同じ `message_seq` と `length` の断片をまとめ、16 断片、本文 64 byte を上限にします: [packages/dtls/src/socket.ts:1186](review-diff:packages/dtls/src/socket.ts:commit:7aec81548:1186)
+- CCS の受理時に、ハンドシェイクの所有権、peer、RX 世代、`DtlsContext` を再確認してから、全断片を reassembler に渡します: [packages/dtls/src/socket.ts:1243](review-file:packages/dtls/src/socket.ts:1243)
+- `renegotiation()` は、暗号コンテキストを交換する前に保留データ、保持タイマー、保留 Finished を破棄します: [packages/dtls/src/socket.ts:525](review-diff:packages/dtls/src/socket.ts:commit:7aec81548:525)
+- CCS が届かなければ接続しません。
+
+### 8. レコード受信、認証前データ、失敗処理
 
 **Finished が接続完了に至るまで**
 
 <div style="display:flex;flex-wrap:wrap;gap:12px;color:var(--review-fg);font-family:var(--review-font)">
 <div style="flex:1;min-width:260px;border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:6px;padding:8px 12px"><strong>Before</strong><div style="margin:6px 0"><span style="display:inline-block;border:2px solid var(--review-border);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">Finished を受信</span> → <span style="display:inline-block;border:2px solid var(--review-danger);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">epoch 0 でも処理されうる</span> → <span style="display:inline-block;border:2px solid var(--review-danger);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">内容を比較せず先へ進む</span></div><div style="color:var(--review-muted)">CCS の受信状態は記録しない</div></div>
-<div style="flex:1;min-width:260px;border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:6px;padding:8px 12px"><strong>After</strong><div style="margin:6px 0"><span style="display:inline-block;border:2px solid var(--review-border);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">Finished を受信</span> → <span style="display:inline-block;border:2px solid var(--review-success);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">CCS の epoch と一致？</span> → <span style="display:inline-block;border:2px solid var(--review-border);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">cache に格納</span> → <span style="display:inline-block;border:2px solid var(--review-success);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">verify_data を比較</span> → <span style="display:inline-block;border:2px solid var(--review-border);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">connected</span></div><div style="color:var(--review-muted)">一致しなければ cache に入れず破棄。比較に失敗したら fatal alert</div></div>
+<div style="flex:1;min-width:260px;border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:6px;padding:8px 12px"><strong>After</strong><div style="margin:6px 0"><span style="display:inline-block;border:2px solid var(--review-border);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">Finished を受信</span> → <span style="display:inline-block;border:2px solid var(--review-success);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">CCS の epoch と一致？</span> → <span style="display:inline-block;border:2px solid var(--review-border);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">cache に格納</span> → <span style="display:inline-block;border:2px solid var(--review-success);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">verify_data を比較</span> → <span style="display:inline-block;border:2px solid var(--review-border);border-radius:6px;padding:3px 8px;margin:2px;font-family:var(--review-mono);font-size:12px">connected</span></div><div style="color:var(--review-muted)">epoch が合わなければ cache に入れない（CCS を追い越した epoch 1 分は保留。節 7）。verify_data の比較に失敗したら fatal alert</div></div>
 </div>
 
-- [packages/dtls/src/socket.ts:1127](review-file:packages/dtls/src/socket.ts:1127): ChangeCipherSpec（CCS）は、本文が `01`、record epoch が 0、自分の flight の送信後、接続前のものだけを記録します。
-- [packages/dtls/src/socket.ts:1162](review-file:packages/dtls/src/socket.ts:1162): Finished は、相手の CCS で始まった epoch のレコードだけを受理します。それ以外は reassembler と transcript cache に入る前に捨てるため、偽 Finished が正規の Finished を隠しません（[packages/dtls/src/socket.ts:770](review-file:packages/dtls/src/socket.ts:770)）。
-- [packages/dtls/src/socket.ts:1172](review-diff:packages/dtls/src/socket.ts:commit:caea9bfb2:1172): 認証前の epoch 1 の app data を、`maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` の範囲で保留します。[packages/dtls/src/socket.ts:1212](review-file:packages/dtls/src/socket.ts:1212) が `onConnect` の後、現行 RX 世代の分を到着順で配送します。
-- [packages/dtls/src/socket.ts:1235](review-file:packages/dtls/src/socket.ts:1235): 検証失敗の出口です。保留データを破棄し、fatal alert を送り、flight の再送タイマーを止めます。`onError` には local の `DtlsAlertError` が届きます。
+- [packages/dtls/src/socket.ts:1243](review-file:packages/dtls/src/socket.ts:1243): CCS は、本文が `01`、record epoch が 0、自分の flight の送信後、接続前のものだけを記録します。
+- [packages/dtls/src/socket.ts:1311](review-file:packages/dtls/src/socket.ts:1311): Finished を直接処理するのは、相手の CCS で始まった epoch のレコードに限ります。偽の平文 Finished は reassembler と transcript cache に入る前に捨てます（[packages/dtls/src/socket.ts:803](review-file:packages/dtls/src/socket.ts:803)）。
+- [packages/dtls/src/socket.ts:1321](review-file:packages/dtls/src/socket.ts:1321): 認証前の epoch 1 の app data を、件数とバイト数の上限内で保留します。[packages/dtls/src/socket.ts:1413](review-file:packages/dtls/src/socket.ts:1413) が `onConnect` の後、現行 RX 世代の分を到着順で配送します。
+- 保留は 2 秒で破棄します。上限が無制限でも適用し、タイマーで解放します: [packages/dtls/src/socket.ts:1214](review-diff:packages/dtls/src/socket.ts:commit:8131a7aaf:1214)
+- [packages/dtls/src/socket.ts:1437](review-file:packages/dtls/src/socket.ts:1437): 検証失敗の出口です。保留データを破棄し、fatal alert を送り、flight の再送タイマーを止めます。`onError` には local の `DtlsAlertError` が届きます。
+
+**同じ入力（保留中に ICE の RX 世代が 1 から 2 へ変わり、その後に接続する）の扱い**。Before は `develop` ではなく、チケット途中の `ce101c2f4` です。
+
+<div style="display:flex;flex-wrap:wrap;gap:12px;color:var(--review-fg);font-family:var(--review-font);font-size:13px">
+<div style="flex:1;min-width:260px;border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:6px;padding:8px 12px"><strong>Before（ce101c2f4）</strong><ol style="margin:6px 0;padding-left:20px"><li><code>holdLegacy12EarlyAppData</code>: data だけを保存</li><li style="color:var(--review-danger)"><code>clearEarlyDataBuffer()</code>: 1.3 のバッファだけを消す</li><li style="color:var(--review-danger)"><code>flushLegacy12EarlyAppData</code>: 世代を見ずに配送</li></ol><div style="color:var(--review-danger)">✗ 世代 1 のデータが世代 2 に届く</div></div>
+<div style="flex:1;min-width:260px;border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:6px;padding:8px 12px"><strong>After（caea9bfb2）</strong><ol style="margin:6px 0;padding-left:20px"><li><code>holdLegacy12EarlyAppData</code>: data と <code>rxGeneration</code> を保存</li><li style="color:var(--review-success)"><code>clearEarlyDataBuffer()</code>: 1.2 の保留も消す</li><li style="color:var(--review-success)"><code>flushLegacy12EarlyAppData</code>: 1 件ごとに <code>isCurrentRxGeneration</code></li></ol><div style="color:var(--review-success)">✓ 世代 1 のデータは配送しない</div></div>
+</div>
+
+緑が変更した段階です。1 件目の `onData` の中で世代が変わった場合も、残りは配送しません（[packages/dtls/src/socket.ts:1212](review-diff:packages/dtls/src/socket.ts:commit:caea9bfb2:1212)）。同じコミットで、古い世代の Finished 処理を受信待ちの復帰直後に打ち切り（[packages/dtls/src/server.ts:522](review-diff:packages/dtls/src/server.ts:commit:caea9bfb2:522)）、空の client Certificate を拒否し（[packages/dtls/src/flight/server/flight6.ts:168](review-diff:packages/dtls/src/flight/server/flight6.ts:commit:caea9bfb2:168)）、壊れた SKE を `decode_error` にしています（[packages/dtls/src/flight/client/flight5.ts:209](review-diff:packages/dtls/src/flight/client/flight5.ts:commit:caea9bfb2:209)）。SKE の ECDHE 公開鍵は署名検証後に採用し、未対応の曲線は `illegal_parameter` です。
 
 | 失敗の内容 | 主な alert |
 |---|---|
@@ -172,91 +217,105 @@ diff リンクは指定コミットの差分を開きます。行番号はその
 
 証明書や本文を解析できない場合は、`bad_certificate` や `decode_error` を使います。
 
+### 9. `PeerConfig.dtls` の保留上限
+
+`maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` を追加しました。既定値は 256 件、256 KiB です。1 つの値を、DTLS 1.2 の保留、DTLS 1.3 の早期レコード、SDP fingerprint の照合待ち（`InboundApplicationGate`）に適用します。WARP の早期メディア（RTP / RTCP）は対象外です。
+
+- 公開型: [packages/webrtc/src/api/peerConfig.ts:294](review-diff:packages/webrtc/src/api/peerConfig.ts:commit:581250d3b:294)
+- DTLS ソケットと gate への伝達: [packages/webrtc/src/transport/dtls.ts:306](review-diff:packages/webrtc/src/transport/dtls.ts:commit:581250d3b:306)、[packages/webrtc/src/transport/dtls.ts:851](review-file:packages/webrtc/src/transport/dtls.ts:851)
+- 不正値は merge の前に検証します。明示した `null` が省略扱いになるためです: [packages/webrtc/src/api/peerConfig.ts:1026](review-diff:packages/webrtc/src/api/peerConfig.ts:commit:3f7e41ecc:1026)
+- DTLS transport の作成後は変更できません。比較には実効値を使うので、省略していた接続に既定値を渡しても例外になりません: [packages/webrtc/src/api/peerConfig.ts:1065](review-diff:packages/webrtc/src/api/peerConfig.ts:commit:d9adeefea:1065)
+
 ## 判断理由
 
 - **報告者のパッチは取り込まない**: ECDSA P-256 専用で RSA を拒否するため、互換性を保てません。
 - **RSA-PSS も検証する**: dual-stack の ClientHello は `rsa_pss_rsae_sha256` も提示します。最初の実装では、これで SKE に署名する OpenSSL の 1.2 server と接続できませんでした。
-- **検証を cache の内容全体に依存させない**: 再送、重複、順序逆転で署名対象が変わらないように、`message_seq` で範囲を決めます。
-- **先行データは保留する**: レビューで方針が 2 回変わりました。初回実装は保留で、「チケットは破棄を指定している」という指摘を受けて破棄に変えました。次のレビューで「正当な先行データが失われる」と指摘され、保留に戻しています。3 回目のレビューを受けて RX 世代の境界を追加し、チケットの文言も保留方針に合わせました。RFC 5246 §7.4.9 では相手が自分の Finished の直後にデータを送れ、UDP ではそのデータが Finished を追い越せます。破棄すると、上位に再送がない場合はデータが失われます。
-- **空の client Certificate は拒否する**: RFC 5246 §7.4.6 では、継続するか拒否するかを server が決めます。werift は、要求した以上は認証を必須にします。空の証明書を許すには設定の契約を別に合意する必要がある、というレビュー指摘があり、チケット §2 P0-4 に合わせました。
-- **CCS は epoch 0 だけを認める**: 途中の実装では、epoch 5 などを名乗る CCS で期待 epoch が進み、正規の Finished を拒否し続けました。レビュー指摘を受けて修正し、回帰テストを追加しています。
-- **DTLS 1.3 エンジンは変更しない**: CV と Finished は検証済みです。dual-stack で 1.2 にフォールバックした経路には、今回の検証が適用されます。
+- **transcript は `message_seq` で切る**: 再送、重複、順序逆転があっても、署名対象が変わらないようにするためです。
+- **先行する app data は保留する**: RFC 5246 §7.4.9 では、相手は自分の Finished の直後にデータを送れます。UDP ではそのデータが Finished を追い越せるため、破棄すると正当な先頭データを失います。レビューの過程で「保留」と「破棄」を往復した末に、RX 世代の境界と 2 秒の期限を付けた保留になりました。
+- **破棄して再送を待つ方式はやめる**: 「不正なレコードは捨て、再送で回復する」という規則は werift 同士では通りましたが、OpenSSL 相手では回復しませんでした。受信側の破棄規則を増やす代わりに、再送を RFC 6347 どおりに直し、先着した Finished は保留しています。
+- **空の client Certificate は拒否する**: RFC 5246 §7.4.6 では、継続するか拒否するかを server が決めます。werift は、要求した認証を必須にします。任意にする場合は、設定の契約を別に決める必要があります。
+- **CCS は epoch 0 だけを認める**: 別の epoch を名乗る CCS で期待 epoch が進むと、正規の Finished を拒否し続けるためです。
+- **DTLS 1.3 エンジンの検証処理は変えない**: CV と Finished は検証済みです。dual-stack で 1.2 にフォールバックした経路には、今回の 1.2 の検証が適用されます。
 
 ## レビュアーが確認すべき点・リスク
 
 ### 判断が必要な点
 
-1. **チケット文言の変更**: レビュー修正の担当エージェントが、P1-7 と完了条件を「破棄」から「保留して認証後に配送、失敗・世代切替で破棄」へ書き換え、この文言でよいか確認を求めています。要件の変更なので、差分を確認してください: [docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:70](review-diff:docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:commit:caea9bfb2:70)
-2. **偽の平文 Flight4 による接続失敗**: 経路上の攻撃者が偽の epoch 0 の Flight4 メッセージを先に届けると、接続は成立せず失敗する、と実装時に報告されています。cache は同じ種別の先着を残します。この解説の作成では再現していません。
+1. **チケット要件の変更**: レビュー対応の中で、P0-4 は「CCS 前の Finished を拒否」に CCS 到着までの保留を加えた内容に、P1-7 は「破棄」から「保留して認証後に配送」に変わりました。P1-8、追加要件 9（ユーザーの依頼）、追加要件 10（打開策の検討を受けた追加）、§5、完了条件も更新されています。意図どおりか確認してください: [docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:58](review-file:docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:58)、[docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:84](review-file:docs/tickets/TICKET-ticket-7c150f1d-808d-45ee-bddf-2fd1470a136a.md:84)
+2. **レビューの経路**: `e42676b0f` は `gpt-6-luna` が承認した後、`gpt-6.2-sol` が 2 件（`renegotiation()` 後のデータ残留、分割 Finished の断片消失）を指摘して非承認にしました。それより前の sol の 1 回は、プロバイダー側の安全フィルタによるエラーで判定がありません。修正版の `7aec81548` を承認したのは luna の 2 件だけです。1 件目は DTLS の型検査と関連 24 テストの実行にとどまり、承認後の 2 件目が DTLS と WebRTC の全テストを実行しています。節 7 の差分は、人の目でも確認する価値があります。
+3. **偽の平文 Flight4**: 経路上の攻撃者が偽の epoch 0 の Flight4 メッセージを先に届けると接続が失敗する、と実装時に報告されています。cache は同じ種別の先着を残します。チケット §4 の DoS の観点で許容できるか判断してください。この解説の作成では再現していません。
 
 ### 互換性と公開面
 
-- changelog では Breaking change です。署名や Finished が不正なピアは接続できません。
-- `certificateRequest: true` の server は、`verifyRemoteCertificate` が未設定でも、空の client Certificate を `handshake_failure` で拒否します。`develop` では、届かない CV を待ち続けていました。client 証明書を任意にする設定はありません。
+- 署名や Finished が不正なピアは接続できません。changelog では Breaking change です。
+- `certificateRequest: true` の server は、`verifyRemoteCertificate` が未設定でも、空の client Certificate を `handshake_failure` で拒否します。`develop` では届かない CV を待ち続けていました。client 証明書を任意にする設定はありません。
 - `certificateRequest` が false の server は、要求していない client Certificate を `unexpected_message` で拒否します。以前は許容していました。
-- 生成ドキュメントに、`CipherContext.remoteVerifyData()` と、socket の protected メソッド 3 つ（`clearLegacy12EarlyAppData`、`failLegacy12HandshakeVerification`、`flushLegacy12EarlyAppData`）が増えます。チケットは公開 API の追加を原則なしとしているため、`@internal` にするかは検討の余地があります。
-- `maxEarlyAppDataRecords` / `maxEarlyAppDataBytes`（既定 256 件、256 KiB）が DTLS 1.2 の保留にも適用されます。上限を超えたデータは破棄します。`caea9bfb2` の `packages/webrtc/src` はこの 2 つを指定していないため、WebRTC では既定値になります。承認とほぼ同時に、`RTCPeerConnection` のコンストラクタで設定可能にする依頼がレビューチャットに投稿されています。解説の作成中に、worktree にはこの対応とみられる未コミットの変更（`packages/dtls/src/internal.ts` と `packages/webrtc/src`）が現れました。**承認と、この解説の対象には含まれません**。file リンクの先には、この変更が混ざることがあります。
+- 公開 API の追加は、意図したものが `PeerConfig.dtls` の 2 項目です。生成ドキュメントには、`CipherContext.remoteVerifyData()`、`DtlsSocket` の protected メソッド（`clearLegacy12EarlyAppData`、`failLegacy12HandshakeVerification`、`flushLegacy12EarlyAppData`）、static 定数 `MaxHeldFinishedLength` / `MaxHeldFinishedFragments` も現れます。`@internal` にするか検討の余地があります（[doc/classes/DtlsSocket.md:188](review-file:doc/classes/DtlsSocket.md:188)）。
+- `DtlsContext` は `socket.dtls` から参照できます。`lastMessage` の型は `FlightDatagram[]` になり、`recordSequenceNumber` は現在の epoch を指す accessor になりました（[packages/dtls/src/context/dtls.ts:24](review-file:packages/dtls/src/context/dtls.ts:24)）。内部状態を直接読むコードには影響します。
 - `HandshakeVerificationError` は `src/index.ts` から export していません。利用者が受け取るのは `DtlsAlertError` で、原因は `reason` に入ります。
 
 ### タイミングと堅牢性
 
-- Finished が CCS より先に届くと破棄し、再送で回復します。server の Flight6 には再送タイマーがないため、client の Flight5 再送を待つ分、接続が遅れます。
-- 1.2 の保留には 1.3 のような 2 秒の期限がありません。接続、失敗、`clearEarlyDataBuffer()` のいずれかまで保持します。件数とバイト数の上限はあります（上限を無制限にした場合を除きます）。
-- `clearEarlyDataBuffer()` は WebRTC 層の 3 か所から呼ばれ、今回から 1.2 の保留も消します。呼び出し元は [packages/webrtc/src/transport/dtls.ts](review-file:packages/webrtc/src/transport/dtls.ts) で確認できます（`caea9bfb2` では 631、648、679 行目）。
-
-### 相互運用性の未確認範囲
-
-最終承認レビューは、OpenSSL 以外の実装との相互接続、別実装との相互クライアント認証、別実装が RSA-PSS を選ぶ経路を未確認としています。判定は承認で、これらのテスト追加は将来の改善案です。
+- 認証前の app data は、保留から 2 秒を超えると、接続に成功しても配送されません。Flight の再送で Server Finished の到着が遅れる経路では、上位に再送のない DTLS 単体の利用者はデータを失います。上限を超えた分も破棄します。
+- 全フライトの送信経路が変わっています（Flight1、3、4、5、6）。再送のバイト一致を前提にしていた既存テスト 3 件は、「レコード内容は同じで番号だけが新しい」ことを確認する形に変わりました。
+- werift の DTLS 1.2 受信側には、今回も anti-replay window がありません。
+- `clearEarlyDataBuffer()` は 1.2 の保留データと保留 Finished も消します。WebRTC 層の呼び出し元は [packages/webrtc/src/transport/dtls.ts:635](review-file:packages/webrtc/src/transport/dtls.ts:635) を含む 3 か所です。
 
 ## テストの構成
 
-- 署名・Finished の純関数と transcript: [tests/cipher/signature12.test.ts:254](review-file:packages/dtls/tests/cipher/signature12.test.ts:254)
-- SKE / CV の改ざん: [tests/e2e/self12_peer_auth_signature.test.ts:35](review-file:packages/dtls/tests/e2e/self12_peer_auth_signature.test.ts:35)
-- Finished、CCS、先行データ: [tests/e2e/self12_peer_auth_finished.test.ts:103](review-file:packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts:103)
-- 正常系の互換性、順序逆転、再分割、dual-stack: [tests/e2e/self12_peer_auth_compat.test.ts:41](review-file:packages/dtls/tests/e2e/self12_peer_auth_compat.test.ts:41)
-- RX 世代の境界: [packages/dtls/tests/e2e/self12_peer_auth_generation.test.ts:64](review-file:packages/dtls/tests/e2e/self12_peer_auth_generation.test.ts:64)
-- 空の client Certificate と壊れた SKE: [packages/dtls/tests/e2e/self12_peer_auth_signature.test.ts:290](review-file:packages/dtls/tests/e2e/self12_peer_auth_signature.test.ts:290)、[packages/dtls/tests/e2e/self12_peer_auth_signature.test.ts:323](review-file:packages/dtls/tests/e2e/self12_peer_auth_signature.test.ts:323)
-- 中間者の改ざん helper: [tests/utils.ts:536](review-file:packages/dtls/tests/utils.ts:536)
-- 既存の単体テストは、cache に ClientHello を置くように前提を変えています: [tests/e2e/self12_flight6_dup_cke.test.ts](review-diff:packages/dtls/tests/e2e/self12_flight6_dup_cke.test.ts:commit:af5b467bf)
-- SKE の鍵を検証後に採用する変更に合わせ、再送に関する既存テスト 2 本の前提を更新しています: [packages/dtls/tests/e2e/self12_flight4_preconnect_no_rehandle.test.ts](review-diff:packages/dtls/tests/e2e/self12_flight4_preconnect_no_rehandle.test.ts:commit:caea9bfb2)、[packages/dtls/tests/e2e/self12_dup_flight4_no_key_regen.test.ts](review-diff:packages/dtls/tests/e2e/self12_dup_flight4_no_key_regen.test.ts:commit:caea9bfb2)
+| 対象 | テスト |
+|---|---|
+| 署名・Finished の純関数と transcript | [packages/dtls/tests/cipher/signature12.test.ts:76](review-file:packages/dtls/tests/cipher/signature12.test.ts:76) |
+| SKE / CV の改ざん、空の Certificate、壊れた SKE | [packages/dtls/tests/e2e/self12_peer_auth_signature.test.ts:36](review-file:packages/dtls/tests/e2e/self12_peer_auth_signature.test.ts:36) |
+| Finished、CCS、保留データ | [packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts:104](review-file:packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts:104) |
+| 分割 Finished の先着、`renegotiation()` | [packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts:264](review-file:packages/dtls/tests/e2e/self12_peer_auth_finished.test.ts:264) |
+| 互換性、順序逆転、分割される大きな証明書 | [packages/dtls/tests/e2e/self12_peer_auth_compat.test.ts:44](review-file:packages/dtls/tests/e2e/self12_peer_auth_compat.test.ts:44) |
+| RX 世代の境界 | [packages/dtls/tests/e2e/self12_peer_auth_generation.test.ts:97](review-file:packages/dtls/tests/e2e/self12_peer_auth_generation.test.ts:97) |
+| record sequence number の一意性、replay window | [packages/dtls/tests/e2e/self12_record_sequence.test.ts:44](review-file:packages/dtls/tests/e2e/self12_record_sequence.test.ts:44) |
+| OpenSSL 相手の欠落・順序逆転・大きな証明書 | [packages/dtls/tests/e2e/self12_openssl_record_recovery.test.ts:99](review-file:packages/dtls/tests/e2e/self12_openssl_record_recovery.test.ts:99) |
+| `PeerConfig.dtls` の保留上限 | [packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts:32](review-file:packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts:32) |
 
 ## 検証結果
 
-### この解説の作成時（HEAD `caea9bfb2`）
+### この解説の作成時（HEAD `7aec81548`、Node.js 24.22.3、OpenSSL 3.0.13）
 
-`packages/dtls` で次を実行し、**10 ファイル、79 件がすべて成功**しました。
-
-`npx vitest run signature12 self12_peer_auth self12_flight6_dup_cke self12_post_hs self12_dup_flight4 self12_flight4_preconnect`
+| 実行内容 | 結果 |
+|---|---|
+| `packages/dtls`: `npx vitest run signature12 self12_peer_auth self12_record_sequence self12_openssl_record_recovery self12_flight6_dup_cke self12_post_hs self12_dup_flight4 self12_flight4_preconnect self12_ch2_retransmit self12_flight_tx` | 14 ファイル、101 件がすべて成功 |
+| `packages/webrtc`: `npx vitest run dtlsEarlyAppDataLimits` | 11 件がすべて成功 |
+| `git diff develop...HEAD --check` | 指摘なし |
 
 以下は記録からの引用で、今回は再実行していません。
 
-### 最終レビュー（`caea9bfb2`、2 件の記録）
+### 承認後レビュー（`7aec81548`）
 
 | 検証 | 結果 |
 |---|---|
-| dtls の型チェックと全テスト | 121 ファイル。631 件成功、1 件 skip |
-| 認証関連テスト / 再送の回帰テスト | 60 件 / 7 件が成功 |
-| OpenSSL interop | 3 件成功 |
-| `npm run doc:check` | 終了コード 0（既存の警告 42 件） |
+| dtls の型検査と全テスト | 123 ファイル。650 件成功、1 件 skip |
+| webrtc の型検査と全テスト | 150 ファイル。3,439 件成功、194 件 skip |
+| develop との相互運用 | 161 件成功 |
+| `npm run doc:check` | 成功（既存の警告 42 件） |
 
-### レビュー修正の担当エージェントの報告（共有キューで実行）
+このレビューは、BoringSSL とブラウザ E2E を未実施としています。
+
+### 最後のレビュー修正の担当エージェントの報告（`7aec81548` としてコミットされる前の変更）
 
 | 検証 | 結果 |
 |---|---|
-| dtls と workspace の型チェック | 成功 |
-| 全 workspace の `npm run test:small` | 成功（dtls は 631 件成功） |
-| `npm run e2e`（Chrome） | 77 件と、DTLS prod の 31 件が成功 |
-| BoringSSL interop（DTLS 1.3） | 5 件中 5 件成功 |
-| 追加した 8 テストを修正前（`ce101c2f4`）で実行 | すべて失敗。修正後は成功 |
+| `npm run type`、format | 成功 |
+| `npm run test:small` | 全 workspace で成功（dtls 650 件、webrtc 3,439 件） |
+| `npm run test:boringssl`（DTLS 1.3） | 成功 |
+| `npm run e2e`（Chrome） | 77 件と、DTLS の 31 件が成功 |
+| 追加した 2 テストを修正前の一時 worktree で実行 | 2 件とも失敗。修正後は成功 |
 
-型チェック、Chrome E2E、BoringSSL は、最後に既存テスト 2 本を更新する前の実行です。報告では、その後のソース変更はなく、`test:small` は更新後に再実行して成功しています。
+### 修正前コードに対する回帰テスト（記録）
 
-### 修正前コードに対する回帰テスト
-
-- 実装時: `develop` @ `7a5227824`（チケットが指定する revision）で、改ざん系 20 件と server 側の epoch 0 Finished の 1 件が失敗し、修正後は成功した、という報告です。
-- 2 回目のレビュー: `develop` @ `73e59216d` に、当時の新しい e2e 3 ファイルを適用し、22 件失敗、16 件成功でした。
+- 実装時: `develop` @ `7a5227824` で、改ざん系 20 件と server 側の epoch 0 Finished の 1 件が失敗し、修正後は成功したという報告です。
+- record sequence number の修正: 修正前の `3f7e41ecc` で、`self12_record_sequence` と `self12_openssl_record_recovery` の 10 件中 8 件が失敗し、修正後はすべて成功したという報告です。
+- 分割される証明書: 追加した 4 通りは、修正前のコードですべて失敗したという報告です。
 
 ### 未確認
 
-- チケットに記録されている `npm run ci` の成功は **`06dbd3161` に対するもの**です。解説の作成中に確認した履歴には、`caea9bfb2` の CI 結果がありませんでした。`06dbd3161` より後に `src` が変わっているため、この成功は最終コードの確認にはなりません。
-- Firefox E2E は、レビュー修正の担当エージェントが未実行と報告しています。Pion との相互接続と `pbt:deep` は、最終状態で実行した記録を確認していません。
+- `7aec81548` の `npm run ci` は、解説の作成時点で実行中でした。チケットの CI 履歴で成功が記録されているのは `06dbd3161` だけで、その後にソースが変わっています。
+- Firefox E2E は未実行と報告されています。Pion との相互接続と `pbt:deep` は、最終状態で実行した記録を確認していません。
+- 欠落や順序逆転の障害テストは、werift の client / server の両方を OpenSSL 相手に実行しています。BoringSSL 相手の DTLS 1.2 の障害テストは確認していません（`test:boringssl` は DTLS 1.3 が対象です）。
