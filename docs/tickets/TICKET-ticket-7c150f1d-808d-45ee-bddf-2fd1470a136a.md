@@ -1,6 +1,6 @@
 # DTLS 1.2 ピア認証の欠落修正（GHSA-wf92-463g-mfw2）
 
-> **開発経路（確定）: 公開リポジトリで通常どおり進める。** private fork / 非公開 PR は使わない。この worktree（`ticket/7c150f1d-...`）で実装・コミットし、外部ツールの自動コミット・公開 origin（`shinyoshiaki/werift-webrtc`）への push・通常の公開 PR・`develop` へのマージという既存フローをそのまま使う。`docs/tickets/` のチケットファイル（脆弱性の詳細を含む）も公開ブランチに入れてよい。
+> **開発経路（確定）: 公開リポジトリで通常どおり進める。** private fork / 非公開 PR は使わない。この worktree（`ticket/7c150f1d-...`）で実装・コミットし、外部ツールの自動コミット・公開 origin（`shinyoshiaki/werift-webrtc`）への push は既存フローのままでよい。**このチケットのゴールは実装完了まで**とし、PR の作成・`develop` へのマージ・GHSA の公開はこのチケットの完了条件に含めない（後続の通常フローで扱う）。`docs/tickets/` のチケットファイル（脆弱性の詳細を含む）も公開ブランチに入れてよい。
 >
 > 判断理由（オーナー判断）: WebRTC の DTLS ネゴシエーションは、信頼できるコントロールプレーン上のシグナリング（SDP fingerprint の交換）を前提にしており、見ず知らずの第三者と突然ネゴシエーションする使い方は想定しない。そのため実際のリスクは限定的で、公開前の秘匿は必要ないと判断した。GHSA-wf92-463g-mfw2 は修正版のリリース後に修正コミット / リリースを参照して公開（またはクローズ）する。
 
@@ -65,7 +65,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - server: CV（必要時）と Client Finished の検証成功後にだけ Flight6 を送り `connected = true`。
    - `connected` 後に再送された Client Finished で Flight6 を再送する経路（`server.ts` の `finished_20` 分岐）は、内容が最初に検証した Finished と一致する場合だけ再送する。
 
-### P1（同じ PR で対応するか、P0 マージ直後のフォローアップで対応する）
+### P1（このチケット内で対応する。見送る場合は理由とフォローアップチケットを明記する）
 
 7. **DTLS 単体の Application Data 配送制御**: `socket.ts` の 1.2 経路で、`connected` 前の epoch>0 application_data を `onData` に渡さない（破棄。正当なピアは Finished 交換前に app data を送らないため、互換性への影響は小さい想定）。WebRTC の `InboundApplicationGate` / WARP の `earlyMediaPolicy` / SPED の早期送信が DTLS 1.2 経路で前提にしている挙動と衝突しないか確認する。
 8. **トランスクリプトと再送・重複・順序逆転の整合**: 「handler 実行時点の `sortedHandshakeCache`」ではなく **`message_seq` で範囲を切った transcript** を使う方針にそろえる。特に server の Extended Master Secret（`flight6.ts` の CKE handler）は、CV が CKE より先に処理されると session_hash に CV が混ざる可能性がある。現状でも順序逆転で壊れうるので確認し、必要なら同じ切り出し関数で直す。
@@ -145,7 +145,9 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] DTLS 1.2 の ECDSA / RSA と EMS の両方の経路、dual-stack フォールバックで接続できる。
 - [ ] 公開挙動が変わるため `npm run type`、`npm run test:small`、`npm run e2e`（ブラウザ相互接続）を実行し、可能なら `npm run test:boringssl` と OpenSSL interop も実行して互換性の維持を確認する。
 - [ ] `npm run format` 済み。README（DTLS 1.2 ハンドシェイクの説明）と `changelog.md` を更新済み。公開型が変わった場合は `npm run doc:check` が通る。
-- [ ] 修正は公開リポジトリの通常 PR で `develop` にマージする。マージ・リリース後に GHSA-wf92-463g-mfw2 を修正コミット / リリースに紐付けて公開（またはクローズ）できる状態にする（Advisory の状態変更自体はオーナーが行う）。
+- [ ] 上記の実装・テスト・ドキュメント更新がこのチケットブランチ（`ticket/7c150f1d-...`）にそろい、実装として完了している。
+
+**完了条件に含めないもの**: PR の作成、`develop` へのマージ、リリース、GHSA-wf92-463g-mfw2 の公開・クローズ。これらは実装完了後の通常フローで扱い、Advisory の状態変更はオーナーが行う。
 
 ---
 
