@@ -135,6 +135,58 @@ export class DtlsContext {
       );
   }
 
+  /**
+   * Handshake messages of the transcript in send order, up to a message of
+   * `flight`: every message of an earlier flight, then the messages of
+   * `flight` whose `message_seq` is below `messageSeq` (or equal to it when
+   * `inclusive`). Verification transcripts (CertificateVerify, Finished,
+   * extended master secret) are cut by sequence number instead of "whatever
+   * the cache holds when the handler runs", so a retransmitted, duplicated
+   * or reordered message never leaks into (or out of) the signed range.
+   */
+  handshakesBefore(
+    flight: number,
+    messageSeq: number,
+    inclusive = false,
+  ): FragmentedHandshake[] {
+    return Object.entries(this.handshakeCache)
+      .sort(([a], [b]) => Number(a) - Number(b))
+      .flatMap(([f, { data }]) => {
+        const n = Number(f);
+        if (n > flight) return [];
+        const sorted = data.sort((a, b) => a.message_seq - b.message_seq);
+        if (n < flight) return sorted;
+        return sorted.filter((h) =>
+          inclusive ? h.message_seq <= messageSeq : h.message_seq < messageSeq,
+        );
+      });
+  }
+
+  /** Serialized {@link handshakesBefore} (the hashed / signed bytes). */
+  transcriptBefore(flight: number, messageSeq: number, inclusive = false) {
+    return Buffer.concat(
+      this.handshakesBefore(flight, messageSeq, inclusive).map((h) =>
+        h.serialize(),
+      ),
+    );
+  }
+
+  /**
+   * Received messages of `flight` sorted by `message_seq`, and whether they
+   * form the contiguous range `fromSeq..toSeq` (no gap: every message the
+   * peer sent in between has arrived).
+   */
+  receivedRange(flight: number, fromSeq: number, toSeq: number) {
+    const messages = (this.handshakeCache[flight]?.data ?? [])
+      .filter((h) => h.message_seq >= fromSeq && h.message_seq <= toSeq)
+      .sort((a, b) => a.message_seq - b.message_seq);
+    const complete =
+      toSeq >= fromSeq &&
+      messages.length === toSeq - fromSeq + 1 &&
+      messages.every((h, i) => h.message_seq === fromSeq + i);
+    return { messages, complete };
+  }
+
   checkHandshakesExist = (handshakes: number[]) =>
     !handshakes.find(
       (type) =>

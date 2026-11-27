@@ -1,9 +1,16 @@
+import { signatures } from "../../cipher/const";
 import { createCipher } from "../../cipher/create";
 import {
   prfExtendedMasterSecret,
   prfMasterSecret,
   prfPreMasterSecret,
 } from "../../cipher/prf";
+import {
+  HandshakeVerificationError,
+  signatureSchemeOf,
+  verifyCertificateVerify12,
+  verifyFinished12,
+} from "../../cipher/signature12";
 import type { CipherContext } from "../../context/cipher";
 import type { DtlsContext } from "../../context/dtls";
 import type { TransportContext } from "../../context/transport";
@@ -15,7 +22,7 @@ import { ClientKeyExchange } from "../../handshake/message/client/keyExchange";
 import { Finished } from "../../handshake/message/finished";
 import { debug } from "../../imports/common";
 import { createPlaintext } from "../../record/builder";
-import { ContentType } from "../../record/const";
+import { AlertDesc, ContentType } from "../../record/const";
 import type { FragmentedHandshake } from "../../record/message/fragment";
 import { Flight } from "../flight";
 
@@ -23,6 +30,13 @@ const log = debug("werift-dtls : packages/dtls/flight/server/flight6.ts");
 
 export class Flight6 extends Flight {
   private cipher: CipherContext;
+  /** Keys (master secret + AEAD) were derived from the ClientKeyExchange. */
+  private keysDerived = false;
+  /**
+   * Body of the client Finished that passed verification. A Finished
+   * retransmitted after connect only re-triggers Flight6 when it is the same.
+   */
+  verifiedClientFinished?: Buffer;
 
   constructor(udp: TransportContext, dtls: DtlsContext, cipher: CipherContext) {
     super(udp, dtls, 6);
@@ -46,26 +60,170 @@ export class Flight6 extends Flight {
       return;
     }
 
-    const message = (() => {
-      switch (handshake.msg_type) {
-        case HandshakeType.certificate_11:
-          return Certificate.deSerialize(handshake.fragment);
-        case HandshakeType.certificate_verify_15:
-          return CertificateVerify.deSerialize(handshake.fragment);
-        case HandshakeType.client_key_exchange_16:
-          return ClientKeyExchange.deSerialize(handshake.fragment);
-        case HandshakeType.finished_20:
-          return Finished.deSerialize(handshake.fragment);
-      }
-    })();
-
-    if (message) {
-      const handler = handlers[message.msgType];
-      if (!handler) {
-        return;
-      }
-      handler({ dtls: this.dtls, cipher: this.cipher })(message);
+    switch (handshake.msg_type) {
+      case HandshakeType.certificate_11:
+        {
+          const message = Certificate.deSerialize(handshake.fragment);
+          log(this.dtls.sessionId, "handshake certificate", message);
+          this.cipher.remoteCertificate = message.certificateList[0];
+        }
+        break;
+      case HandshakeType.certificate_verify_15:
+        // Verified in verifyClientFlight once the transcript before it is
+        // complete (it may arrive before Certificate / ClientKeyExchange).
+        log(this.dtls.sessionId, "certificate_verify received");
+        break;
+      case HandshakeType.client_key_exchange_16:
+      case HandshakeType.finished_20:
+        break;
     }
+    // A late Certificate can complete the range the extended master secret
+    // session_hash covers, so retry after every message.
+    this.tryDeriveKeys();
+  }
+
+  /** message_seq of the cookie-validated ClientHello this flight answers. */
+  private clientHelloSeq() {
+    return this.dtls.handshakeCache[4]?.data.find(
+      (h) => h.msg_type === HandshakeType.client_hello_1,
+    )?.message_seq;
+  }
+
+  /**
+   * Derive the master secret and AEAD keys from the ClientKeyExchange once
+   * every client message before it (the Certificate when requested) has
+   * arrived. The extended master secret session_hash covers ClientHello ..
+   * ClientKeyExchange (RFC 7627 §3) and never the CertificateVerify, even
+   * when it was received first.
+   */
+  private tryDeriveKeys() {
+    if (this.keysDerived) return;
+    const chSeq = this.clientHelloSeq();
+    const cke = this.dtls.handshakeCache[5]?.data.find(
+      (h) => h.msg_type === HandshakeType.client_key_exchange_16,
+    );
+    if (chSeq === undefined || !cke) return;
+    if (!this.dtls.receivedRange(5, chSeq + 1, cke.message_seq).complete) {
+      log(this.dtls.sessionId, "ClientKeyExchange waits for earlier messages");
+      return;
+    }
+    const message = ClientKeyExchange.deSerialize(cke.fragment);
+    deriveKeys(
+      this.dtls,
+      this.cipher,
+      message,
+      this.dtls.transcriptBefore(5, cke.message_seq, true),
+    );
+    this.keysDerived = true;
+  }
+
+  /**
+   * The client flight up to its Finished has arrived without a gap (every
+   * message_seq between the ClientHello and the Finished).
+   */
+  clientFlightReceived() {
+    const chSeq = this.clientHelloSeq();
+    const finished = this.dtls.handshakeCache[5]?.data.find(
+      (h) => h.msg_type === HandshakeType.finished_20,
+    );
+    if (chSeq === undefined || !finished) return false;
+    return this.dtls.receivedRange(5, chSeq + 1, finished.message_seq).complete;
+  }
+
+  /**
+   * Authenticate the client flight before Flight6 / connect: the expected
+   * messages in order, the CertificateVerify signature with the client
+   * certificate key (RFC 5246 §7.4.8) and the client Finished verify_data
+   * (§7.4.9). Throws {@link HandshakeVerificationError}.
+   */
+  verifyClientFlight() {
+    const chSeq = this.clientHelloSeq();
+    const finished = this.dtls.handshakeCache[5]?.data.find(
+      (h) => h.msg_type === HandshakeType.finished_20,
+    );
+    if (chSeq === undefined || !finished) {
+      throw new HandshakeVerificationError(
+        AlertDesc.UnexpectedMessage,
+        "client Finished without ClientHello",
+      );
+    }
+    const { messages, complete } = this.dtls.receivedRange(
+      5,
+      chSeq + 1,
+      finished.message_seq,
+    );
+    const extra = (this.dtls.handshakeCache[5]?.data ?? []).filter(
+      (h) => !messages.includes(h),
+    );
+    if (!complete || extra.length > 0) {
+      throw new HandshakeVerificationError(
+        AlertDesc.UnexpectedMessage,
+        "client flight is incomplete or out of order",
+      );
+    }
+    const certificateRequested = !!this.dtls.options.certificateRequest;
+    const hasClientCertificate =
+      certificateRequested && !!this.cipher.remoteCertificate;
+    const expected = [
+      certificateRequested && HandshakeType.certificate_11,
+      HandshakeType.client_key_exchange_16,
+      hasClientCertificate && HandshakeType.certificate_verify_15,
+      HandshakeType.finished_20,
+    ].filter((t): t is Exclude<typeof t, false> => typeof t === "number");
+    const actual = messages.map((h) => h.msg_type);
+    if (
+      actual.length !== expected.length ||
+      actual.some((t, i) => t !== expected[i])
+    ) {
+      throw new HandshakeVerificationError(
+        // A certificate without its CertificateVerify fails the handshake
+        // (RFC 5246 §7.4.8); any other shape is an unexpected message.
+        hasClientCertificate &&
+          !actual.includes(HandshakeType.certificate_verify_15)
+          ? AlertDesc.HandshakeFailure
+          : AlertDesc.UnexpectedMessage,
+        `unexpected client flight [${actual.join(",")}], expected [${expected.join(",")}]`,
+      );
+    }
+    if (!this.keysDerived) {
+      throw new HandshakeVerificationError(
+        AlertDesc.UnexpectedMessage,
+        "client Finished before ClientKeyExchange keys",
+      );
+    }
+
+    if (hasClientCertificate) {
+      const cv = messages.find(
+        (h) => h.msg_type === HandshakeType.certificate_verify_15,
+      )!;
+      let message: CertificateVerify;
+      try {
+        message = CertificateVerify.deSerialize(cv.fragment);
+      } catch {
+        throw new HandshakeVerificationError(
+          AlertDesc.DecodeError,
+          "malformed CertificateVerify",
+        );
+      }
+      verifyCertificateVerify12({
+        certDer: this.cipher.remoteCertificate!,
+        transcript: this.dtls.transcriptBefore(5, cv.message_seq),
+        algorithm: message.algorithm,
+        signature: message.signature,
+        // The supported_signature_algorithms sent in CertificateRequest.
+        allowed: signatures.map(signatureSchemeOf),
+      });
+      log(this.dtls.sessionId, "certificate_verify verified");
+    }
+
+    verifyFinished12(
+      this.cipher.remoteVerifyData(
+        this.dtls.transcriptBefore(5, finished.message_seq),
+      ),
+      finished.fragment,
+    );
+    this.verifiedClientFinished = Buffer.from(finished.fragment);
+    log(this.dtls.sessionId, "client finished verified");
   }
 
   async exec() {
@@ -92,9 +250,8 @@ export class Flight6 extends Flight {
   }
 
   private sendFinished() {
-    const cache = Buffer.concat(
-      this.dtls.sortedHandshakeCache.map((v) => v.serialize()),
-    );
+    // Every handshake message up to and including the client Finished.
+    const cache = this.dtls.transcriptBefore(6, 0);
 
     const localVerifyData = this.cipher.verifyData(cache);
     const finish = new Finished(localVerifyData);
@@ -111,80 +268,51 @@ export class Flight6 extends Flight {
   }
 }
 
-const handlers: {
-  [key: number]: (contexts: {
-    dtls: DtlsContext;
-    cipher: CipherContext;
-  }) => (message: any) => void;
-} = {};
-
-handlers[HandshakeType.client_key_exchange_16] =
-  ({ cipher, dtls }) =>
-  (message: ClientKeyExchange) => {
-    cipher.remoteKeyPair = {
-      curve: cipher.namedCurve,
-      publicKey: message.publicKey,
-    };
-    if (
-      !cipher.remoteKeyPair.publicKey ||
-      !cipher.localKeyPair ||
-      !cipher.remoteRandom ||
-      !cipher.localRandom
-    )
-      throw new Error("not exist");
-
-    const preMasterSecret = prfPreMasterSecret(
-      cipher.remoteKeyPair.publicKey,
-      cipher.localKeyPair.privateKey,
-      cipher.localKeyPair.curve,
-    );
-
-    log(
-      dtls.sessionId,
-      "extendedMasterSecret",
-      dtls.options.extendedMasterSecret,
-      dtls.remoteExtendedMasterSecret,
-    );
-
-    const handshakes = Buffer.concat(
-      dtls.sortedHandshakeCache.map((v) => v.serialize()),
-    );
-    cipher.masterSecret =
-      dtls.options.extendedMasterSecret && dtls.remoteExtendedMasterSecret
-        ? prfExtendedMasterSecret(preMasterSecret, handshakes)
-        : prfMasterSecret(
-            preMasterSecret,
-            cipher.remoteRandom.serialize(),
-            cipher.localRandom.serialize(),
-          );
-
-    cipher.cipher = createCipher(cipher.cipherSuite!);
-    cipher.cipher.init(
-      cipher.masterSecret,
-      cipher.localRandom.serialize(),
-      cipher.remoteRandom.serialize(),
-    );
-    log(dtls.sessionId, "setup cipher", cipher.cipher.summary);
+function deriveKeys(
+  dtls: DtlsContext,
+  cipher: CipherContext,
+  message: ClientKeyExchange,
+  sessionHash: Buffer,
+) {
+  cipher.remoteKeyPair = {
+    curve: cipher.namedCurve,
+    publicKey: message.publicKey,
   };
+  if (
+    !cipher.remoteKeyPair.publicKey ||
+    !cipher.localKeyPair ||
+    !cipher.remoteRandom ||
+    !cipher.localRandom
+  )
+    throw new Error("not exist");
 
-handlers[HandshakeType.certificate_11] =
-  ({ cipher, dtls }) =>
-  (message: Certificate) => {
-    log(dtls.sessionId, "handshake certificate", message);
-    cipher.remoteCertificate = message.certificateList[0];
-  };
+  const preMasterSecret = prfPreMasterSecret(
+    cipher.remoteKeyPair.publicKey,
+    cipher.localKeyPair.privateKey,
+    cipher.localKeyPair.curve,
+  );
 
-handlers[HandshakeType.certificate_verify_15] =
-  ({ cipher, dtls }) =>
-  (message: CertificateVerify) => {
-    if (!cipher.remoteCertificate) {
-      throw new Error("client certificate missing before certificate verify");
-    }
-    log(dtls.sessionId, "certificate_verify", message.algorithm);
-  };
+  log(
+    dtls.sessionId,
+    "extendedMasterSecret",
+    dtls.options.extendedMasterSecret,
+    dtls.remoteExtendedMasterSecret,
+  );
 
-handlers[HandshakeType.finished_20] =
-  ({ dtls }) =>
-  (message: Finished) => {
-    log(dtls.sessionId, "finished", message);
-  };
+  cipher.masterSecret =
+    dtls.options.extendedMasterSecret && dtls.remoteExtendedMasterSecret
+      ? prfExtendedMasterSecret(preMasterSecret, sessionHash)
+      : prfMasterSecret(
+          preMasterSecret,
+          cipher.remoteRandom.serialize(),
+          cipher.localRandom.serialize(),
+        );
+
+  cipher.cipher = createCipher(cipher.cipherSuite!);
+  cipher.cipher.init(
+    cipher.masterSecret,
+    cipher.localRandom.serialize(),
+    cipher.remoteRandom.serialize(),
+  );
+  log(dtls.sessionId, "setup cipher", cipher.cipher.summary);
+}

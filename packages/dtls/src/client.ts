@@ -1410,24 +1410,40 @@ export class DtlsClient extends DtlsSocket {
             if (!isActive()) return;
             this.flight5?.handleHandshake(handshake);
 
-            const targets = [
-              11,
-              12,
-              this.options.certificateRequest && 13,
-            ].filter((n): n is number => typeof n === "number");
-            await this.waitForReady(() =>
-              this.dtls.checkHandshakesExist(targets),
+            // Every server message between ServerHello and ServerHelloDone
+            // must be present (Flight4 retransmits fill loss / reordering).
+            await this.waitForReady(
+              () => !!this.flight5?.serverFlightReceived(),
             );
             // close / commit13 後は Flight5.exec も onConnect も行わない
-            if (!isActive() || this.handshakeStopped) return;
-            await this.flight5?.exec();
+            if (!isActive() || this.handshakeStopped || !this.flight5) return;
+            // Peer authentication: the ServerKeyExchange must be signed by
+            // the server certificate key before any key is derived / sent.
+            if (!this.flight5.serverFlightVerified) {
+              try {
+                this.flight5.verifyServerFlight();
+              } catch (error) {
+                this.failLegacy12HandshakeVerification(error);
+                return;
+              }
+            }
+            await this.flight5.exec();
             if (!isActive()) return;
           }
           break;
         case HandshakeType.finished_20:
           {
             if (!isActive()) return;
-            if (this.connected) return;
+            if (this.connected || this.handshakeStopped) return;
+            if (!this.flight5) return;
+            // Peer authentication: the server Finished verify_data must
+            // match this side's transcript before the handshake completes.
+            try {
+              this.flight5.verifyServerFinished(handshake);
+            } catch (error) {
+              this.failLegacy12HandshakeVerification(error);
+              return;
+            }
             this.dtls.flight = 7;
             this.connected = true;
             // Keep existing connect()-time pin; never replace from last rinfo
@@ -1437,6 +1453,7 @@ export class DtlsClient extends DtlsSocket {
             // onConnect so pending timers/tasks are gone on handshake complete.
             this.cancelLegacy12FlightTimers();
             this.notify(this.onConnect);
+            this.flushLegacy12EarlyAppData();
             log(this.dtls.sessionId, "dtls connected");
           }
           break;

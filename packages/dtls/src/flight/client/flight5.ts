@@ -1,4 +1,8 @@
-import { SignatureAlgorithm, SignatureScheme } from "../../cipher/const";
+import {
+  SignatureAlgorithm,
+  SignatureScheme,
+  signatures,
+} from "../../cipher/const";
 import { createCipher } from "../../cipher/create";
 import { generateKeyPair } from "../../cipher/namedCurve";
 import {
@@ -6,6 +10,12 @@ import {
   prfMasterSecret,
   prfPreMasterSecret,
 } from "../../cipher/prf";
+import {
+  HandshakeVerificationError,
+  signatureSchemeOf,
+  verifyFinished12,
+  verifyServerKeyExchangeSignature,
+} from "../../cipher/signature12";
 import type { CipherContext } from "../../context/cipher";
 import type { DtlsContext } from "../../context/dtls";
 import { SrtpContext } from "../../context/srtp";
@@ -13,10 +23,12 @@ import type { TransportContext } from "../../context/transport";
 import { HandshakeType } from "../../handshake/const";
 import { ExtendedMasterSecret } from "../../handshake/extensions/extendedMasterSecret";
 import { RenegotiationIndication } from "../../handshake/extensions/renegotiationIndication";
+import { Signature } from "../../handshake/extensions/signature";
 import { UseSRTP } from "../../handshake/extensions/useSrtp";
 import { Certificate } from "../../handshake/message/certificate";
 import { ChangeCipherSpec } from "../../handshake/message/changeCipherSpec";
 import { CertificateVerify } from "../../handshake/message/client/certificateVerify";
+import { ClientHello } from "../../handshake/message/client/hello";
 import { ClientKeyExchange } from "../../handshake/message/client/keyExchange";
 import { Finished } from "../../handshake/message/finished";
 import { ServerCertificateRequest } from "../../handshake/message/server/certificateRequest";
@@ -27,7 +39,7 @@ import { DtlsRandom } from "../../handshake/random";
 import { isStandardHandshakeValidation } from "../../handshake/validation";
 import { debug, type SrtpProfile } from "../../imports/rtp";
 import { createPlaintext } from "../../record/builder";
-import { ContentType } from "../../record/const";
+import { AlertDesc, ContentType } from "../../record/const";
 import type { FragmentedHandshake } from "../../record/message/fragment";
 import { Flight } from "../flight";
 
@@ -38,6 +50,11 @@ const log = debug(
 export class Flight5 extends Flight {
   private cipher: CipherContext;
   private srtp: SrtpContext;
+  /**
+   * The server flight (ServerHello .. ServerHelloDone) passed the order and
+   * ServerKeyExchange signature checks; Flight5 may be sent.
+   */
+  serverFlightVerified = false;
 
   constructor(
     udp: TransportContext,
@@ -90,6 +107,151 @@ export class Flight5 extends Flight {
         srtp: this.srtp,
       })(message);
     }
+  }
+
+  private cachedServerMessage(type: number) {
+    return this.dtls.handshakeCache[4]?.data.find((h) => h.msg_type === type);
+  }
+
+  /**
+   * signature_algorithms (16-bit schemes) of the ClientHello this client
+   * sent: the pure 1.2 list or the dual-stack 1.3 list (which adds
+   * rsa_pss_rsae_sha256 a TLS 1.2 server may pick for ServerKeyExchange).
+   */
+  private offeredSignatureSchemes(): number[] {
+    const hello = this.dtls.sortedHandshakeCache.find(
+      (h) => h.msg_type === HandshakeType.client_hello_1,
+    );
+    const ext = hello
+      ? ClientHello.deSerialize(hello.fragment).extensions.find(
+          (e) => e.type === Signature.type,
+        )
+      : undefined;
+    if (!ext || ext.data.length < 2) return signatures.map(signatureSchemeOf);
+    const len = ext.data.readUInt16BE(0);
+    const schemes: number[] = [];
+    for (let i = 2; i + 1 < Math.min(ext.data.length, 2 + len); i += 2) {
+      schemes.push(ext.data.readUInt16BE(i));
+    }
+    return schemes;
+  }
+
+  /**
+   * Every server message between ServerHello and ServerHelloDone arrived
+   * (no message_seq gap), so the flight can be verified.
+   */
+  serverFlightReceived() {
+    const hello = this.cachedServerMessage(HandshakeType.server_hello_2);
+    const done = this.cachedServerMessage(HandshakeType.server_hello_done_14);
+    if (!hello || !done) return false;
+    return this.dtls.receivedRange(4, hello.message_seq, done.message_seq)
+      .complete;
+  }
+
+  /**
+   * Authenticate the server flight before sending Flight5: ServerHello,
+   * Certificate, ServerKeyExchange, optional CertificateRequest and
+   * ServerHelloDone in this order, and the ServerKeyExchange signature over
+   * `client_random || server_random || ServerECDHParams` made with the key
+   * of the server certificate (RFC 5246 §7.4.3, RFC 8422 §5.4).
+   * Throws {@link HandshakeVerificationError}.
+   */
+  verifyServerFlight() {
+    const hello = this.cachedServerMessage(HandshakeType.server_hello_2);
+    const done = this.cachedServerMessage(HandshakeType.server_hello_done_14);
+    if (!hello || !done) {
+      throw new HandshakeVerificationError(
+        AlertDesc.UnexpectedMessage,
+        "server flight without ServerHello / ServerHelloDone",
+      );
+    }
+    const { messages, complete } = this.dtls.receivedRange(
+      4,
+      hello.message_seq,
+      done.message_seq,
+    );
+    const extra = (this.dtls.handshakeCache[4]?.data ?? []).filter(
+      (h) => !messages.includes(h),
+    );
+    const actual = messages.map((h) => h.msg_type);
+    const expected = [
+      HandshakeType.server_hello_2,
+      HandshakeType.certificate_11,
+      HandshakeType.server_key_exchange_12,
+      ...(actual.includes(HandshakeType.certificate_request_13)
+        ? [HandshakeType.certificate_request_13]
+        : []),
+      HandshakeType.server_hello_done_14,
+    ];
+    if (
+      !complete ||
+      extra.length > 0 ||
+      actual.length !== expected.length ||
+      actual.some((t, i) => t !== expected[i])
+    ) {
+      throw new HandshakeVerificationError(
+        AlertDesc.UnexpectedMessage,
+        `unexpected server flight [${actual.join(",")}], expected [${expected.join(",")}]`,
+      );
+    }
+    if (!this.cipher.remoteCertificate) {
+      throw new HandshakeVerificationError(
+        AlertDesc.HandshakeFailure,
+        "server sent no certificate",
+      );
+    }
+    const ske = messages.find(
+      (h) => h.msg_type === HandshakeType.server_key_exchange_12,
+    )!;
+    let message: ServerKeyExchange;
+    try {
+      message = ServerKeyExchange.deSerialize(ske.fragment);
+    } catch {
+      throw new HandshakeVerificationError(
+        AlertDesc.DecodeError,
+        "malformed ServerKeyExchange",
+      );
+    }
+    verifyServerKeyExchangeSignature({
+      certDer: this.cipher.remoteCertificate,
+      clientRandom: this.cipher.localRandom.serialize(),
+      serverRandom: this.cipher.remoteRandom.serialize(),
+      serverKeyExchangeBody: ske.fragment,
+      hashAlgorithm: message.hashAlgorithm,
+      signatureAlgorithm: message.signatureAlgorithm,
+      signature: message.signature,
+      cipherSuite: this.cipher.cipherSuite,
+      offered: this.offeredSignatureSchemes(),
+    });
+    this.serverFlightVerified = true;
+    log(this.dtls.sessionId, "ServerKeyExchange signature verified");
+  }
+
+  /**
+   * RFC 5246 §7.4.9: the server Finished (received in epoch 1) must carry
+   * PRF(master_secret, "server finished", Hash(every handshake message up
+   * to and including the client Finished)). Throws
+   * {@link HandshakeVerificationError}.
+   */
+  verifyServerFinished(finished: FragmentedHandshake) {
+    const done = this.cachedServerMessage(HandshakeType.server_hello_done_14);
+    if (
+      !this.serverFlightVerified ||
+      this.dtls.flight < 5 ||
+      !this.cipher.masterSecret ||
+      !done ||
+      finished.message_seq <= done.message_seq
+    ) {
+      throw new HandshakeVerificationError(
+        AlertDesc.UnexpectedMessage,
+        "server Finished before the client flight",
+      );
+    }
+    verifyFinished12(
+      this.cipher.remoteVerifyData(this.dtls.transcriptBefore(6, 0)),
+      Finished.deSerialize(finished.fragment).verifyData,
+    );
+    log(this.dtls.sessionId, "server finished verified");
   }
 
   async exec() {

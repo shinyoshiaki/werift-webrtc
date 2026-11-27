@@ -19,6 +19,7 @@ import { ClientKeyExchange } from "../../src/handshake/message/client/keyExchang
 import { Finished } from "../../src/handshake/message/finished";
 import { DtlsRandom } from "../../src/handshake/random";
 import { ContentType } from "../../src/record/const";
+import { FragmentedHandshake } from "../../src/record/message/fragment";
 import { certPem, keyPem } from "../fixture";
 
 const sig = {
@@ -227,11 +228,23 @@ test("unit/flight6: second ClientKeyExchange does not re-init masterSecret", asy
   cipher.localKeyPair = generateKeyPair(cipher.namedCurve);
   const clientKp = generateKeyPair(cipher.namedCurve);
 
-  // Seed handshake cache so EMS path has material (non-EMS uses randoms)
+  // Seed handshake cache so EMS path has material (non-EMS uses randoms).
+  // The cookie ClientHello (message_seq 4) precedes the CKE (5) without a gap,
+  // so the keys are derived as soon as the CKE arrives.
+  const clientHelloBody = Buffer.alloc(8, 0x01);
   dtls.handshakeCache[4] = {
-    isLocal: true,
+    isLocal: false,
     flight: 4,
-    data: [],
+    data: [
+      new FragmentedHandshake(
+        HandshakeType.client_hello_1,
+        clientHelloBody.length,
+        4,
+        0,
+        clientHelloBody.length,
+        clientHelloBody,
+      ),
+    ],
   };
 
   const flight6 = new Flight6(new TransportContext(transport), dtls, cipher);

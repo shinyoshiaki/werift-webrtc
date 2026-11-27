@@ -198,6 +198,27 @@
 
 ***
 
+### remoteVerifyData()
+
+> **remoteVerifyData**(`buf`): `Buffer`\<`ArrayBuffer`\>
+
+verify_data the peer must send in its Finished (RFC 5246 §7.4.9): the
+PRF with the peer role's label ("server finished" on the client,
+"client finished" on the server) over the handshake messages before it.
+[verifyData](#verifydata) computes this side's own Finished.
+
+#### Parameters
+
+##### buf
+
+`Buffer`
+
+#### Returns
+
+`Buffer`\<`ArrayBuffer`\>
+
+***
+
 ### signatureData()
 
 > **signatureData**(`data`, `hash`): `NonSharedBuffer`

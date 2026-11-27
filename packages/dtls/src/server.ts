@@ -491,8 +491,12 @@ export class DtlsServer extends DtlsSocket {
               // The client retransmitted Flight5: our Flight6 (ChangeCipherSpec
               // + Finished, which has no retransmission timer of its own) was
               // lost. Send it again (RFC 6347 §4.2.4) without re-entering the
-              // connect path (onConnect fires once).
-              if (!this.handshakeStopped && this.flight6) {
+              // connect path (onConnect fires once). Only the very Finished
+              // that was verified re-triggers it.
+              if (
+                !this.handshakeStopped &&
+                this.flight6?.verifiedClientFinished?.equals(handshake.fragment)
+              ) {
                 log(
                   this.dtls.sessionId,
                   "resend flight6 for retransmitted Finished",
@@ -505,19 +509,18 @@ export class DtlsServer extends DtlsSocket {
             if (!isActive() || this.connected) return;
             this.flight6?.handleHandshake(handshake);
 
-            const requiredHandshakes = [
-              16,
-              this.options.certificateRequest && 11,
-              this.options.certificateRequest && 15,
-            ].filter((type): type is number => typeof type === "number");
-            await this.waitForReady(() =>
-              this.dtls.checkHandshakesExist(requiredHandshakes),
+            // Every client message between the ClientHello and the Finished
+            // (Certificate, ClientKeyExchange, CertificateVerify) must have
+            // arrived; Flight5 retransmits fill gaps left by loss/reordering.
+            await this.waitForReady(
+              () => !!this.flight6?.clientFlightReceived(),
             );
             // close/fatal during waitForReady must not Flight6.exec or onConnect
             if (
               this.handshakeStopped ||
               this.associationTornDown ||
-              this.connected
+              this.connected ||
+              !this.flight6
             )
               return;
             if (
@@ -527,6 +530,16 @@ export class DtlsServer extends DtlsSocket {
               // A verifier needs the client certificate (certificateRequest).
               this.verifyRemoteCertificate();
               return;
+            }
+            // Peer authentication: CertificateVerify signature and client
+            // Finished verify_data must pass before our Finished / connect.
+            if (!this.flight6.verifiedClientFinished) {
+              try {
+                this.flight6.verifyClientFlight();
+              } catch (error) {
+                this.failLegacy12HandshakeVerification(error);
+                return;
+              }
             }
             await this.flight6?.exec();
             if (
@@ -546,6 +559,7 @@ export class DtlsServer extends DtlsSocket {
             // after flight=6; cancel before onConnect for lifecycle completeness.
             this.cancelLegacy12FlightTimers();
             this.notify(this.onConnect);
+            this.flushLegacy12EarlyAppData();
             if (!this.isCurrentRxGeneration(rxGeneration)) return;
             log(this.dtls.sessionId, "dtls connected");
           }

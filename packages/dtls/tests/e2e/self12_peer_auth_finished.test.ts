@@ -1,0 +1,237 @@
+import { describe, expect, test } from "vitest";
+import { DtlsAlertError } from "../../src";
+import { HandshakeType } from "../../src/handshake/const";
+import { AlertDesc, ContentType } from "../../src/record/const";
+import { FragmentedHandshake } from "../../src/record/message/fragment";
+import { parsePacket } from "../../src/record/receive";
+import {
+  createDtlsPair,
+  createHandshakeRecord,
+  observeDtlsPair,
+  waitUntil,
+} from "../utils";
+
+/**
+ * GHSA-wf92-463g-mfw2 (C, D, E): both Finished messages are verified, a
+ * Finished is only accepted in an AEAD-protected epoch>0 record, and
+ * application data is not delivered before the peer is authenticated.
+ */
+
+/** The single local DtlsAlertError reported on onError, or undefined. */
+const localAlert = (errors: Error[]) => {
+  const alerts = errors.filter(
+    (e): e is DtlsAlertError =>
+      e instanceof DtlsAlertError && e.source === "local",
+  );
+  return alerts.length === 1 && errors.length === 1 ? alerts[0] : undefined;
+};
+
+/** Make `peer` send a Finished whose verify_data is wrong. */
+const corruptOwnFinished = (peer: { cipher: unknown }) => {
+  const cipher = peer.cipher as { verifyData: (b: Buffer) => Buffer };
+  const verifyData = cipher.verifyData.bind(cipher);
+  cipher.verifyData = (buf) => {
+    const data = Buffer.from(verifyData(buf));
+    data[0] ^= 0xff;
+    return data;
+  };
+};
+
+/** Whether `data` carries a record of epoch>0 or a ChangeCipherSpec (Flight6). */
+const isFlight6Datagram = (data: Buffer) =>
+  parsePacket(data).some(
+    (p) =>
+      p.recordLayerHeader.epoch > 0 ||
+      p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
+  );
+
+/** A plaintext (epoch 0) Finished with `message_seq` and garbage verify_data. */
+const forgedFinishedRecord = (messageSeq: number) =>
+  createHandshakeRecord(
+    new FragmentedHandshake(
+      HandshakeType.finished_20,
+      12,
+      messageSeq,
+      0,
+      12,
+      Buffer.alloc(12, 0x5a),
+    ),
+    { sequenceNumber: 900 },
+  );
+
+describe("e2e/self12 peer auth: Finished verification", () => {
+  test.each([true, false])(
+    "client Finished verify_data mismatch → server decrypt_error, not connected (extendedMasterSecret=%s)",
+    async (extendedMasterSecret) => {
+      // Arrange: client が誤った verify_data の Finished を送る
+      const pair = createDtlsPair({
+        client: { extendedMasterSecret },
+        server: { extendedMasterSecret },
+      });
+      corruptOwnFinished(pair.client as any);
+      const seen = observeDtlsPair(pair);
+
+      // Act: ハンドシェイクを開始する
+      void pair.client.connect();
+      await waitUntil(() => seen.serverErrors.length > 0);
+
+      // Assert: server は decrypt_error で失敗し、Flight6 を送らず接続しない
+      expect(localAlert(seen.serverErrors)?.description).toBe(
+        AlertDesc.DecryptError,
+      );
+      expect(pair.server.connected).toBe(false);
+      expect(seen.serverConnected).toBe(false);
+      expect(pair.serverTransport.sent.some(isFlight6Datagram)).toBe(false);
+      // Assert: client も接続しない
+      await waitUntil(() => seen.clientErrors.length > 0);
+      expect(seen.clientConnected).toBe(false);
+    },
+  );
+
+  test.each([true, false])(
+    "server Finished verify_data mismatch → client decrypt_error, not connected (extendedMasterSecret=%s)",
+    async (extendedMasterSecret) => {
+      // Arrange: server が誤った verify_data の Finished を送る
+      const pair = createDtlsPair({
+        client: { extendedMasterSecret },
+        server: { extendedMasterSecret },
+      });
+      corruptOwnFinished(pair.server as any);
+      const seen = observeDtlsPair(pair);
+
+      // Act: ハンドシェイクを開始する
+      void pair.client.connect();
+      await waitUntil(() => seen.clientErrors.length > 0);
+
+      // Assert: client は decrypt_error で 1 回だけ失敗し、接続しない
+      expect(localAlert(seen.clientErrors)?.description).toBe(
+        AlertDesc.DecryptError,
+      );
+      expect(pair.client.connected).toBe(false);
+      expect(seen.clientConnected).toBe(false);
+    },
+  );
+
+  test("a plaintext (epoch 0) Finished does not complete the client handshake", async () => {
+    // Arrange: server の本物の Flight6 を落とし、平文の偽 Finished を注入する
+    const pair = createDtlsPair();
+    pair.serverTransport.impair = (data) =>
+      isFlight6Datagram(data) ? [forgedFinishedRecord(5)] : [data];
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始し、server の接続（Flight6 送信）まで待つ
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected);
+    await waitUntil(() => seen.clientConnected, 1500);
+
+    // Assert: 偽 Finished では client は接続しない
+    expect(seen.serverConnected).toBe(true);
+    expect(seen.clientConnected).toBe(false);
+    expect(pair.client.connected).toBe(false);
+  });
+
+  test("a plaintext (epoch 0) Finished does not complete the server handshake", async () => {
+    // Arrange: client の本物の Finished（epoch 1）を落とし、平文の偽 Finished に差し替える
+    const pair = createDtlsPair();
+    pair.clientTransport.impair = (data) =>
+      parsePacket(data).some((p) => p.recordLayerHeader.epoch > 0)
+        ? [forgedFinishedRecord(5)]
+        : [data];
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始し、しばらく待つ
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected, 1500);
+
+    // Assert: 偽 Finished では server は接続せず、Flight6 も送らない
+    expect(seen.serverConnected).toBe(false);
+    expect(pair.server.connected).toBe(false);
+    expect(pair.serverTransport.sent.some(isFlight6Datagram)).toBe(false);
+  });
+
+  test("a plaintext (epoch 0) Finished injected before the real one does not block the handshake", async () => {
+    // Arrange: client の Flight5 の前に平文の偽 Finished（同じ message_seq）を server へ注入する
+    const pair = createDtlsPair();
+    let injected = false;
+    pair.clientTransport.impair = (data) => {
+      if (!injected && isFlight6Datagram(data)) {
+        injected = true;
+        return [forgedFinishedRecord(5), data];
+      }
+      return [data];
+    };
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect();
+    await waitUntil(() => seen.clientConnected && seen.serverConnected);
+
+    // Assert: 偽 Finished は捨てられ、本物の Finished で両側が接続する
+    expect(injected).toBe(true);
+    expect(seen.serverConnected).toBe(true);
+    expect(seen.clientConnected).toBe(true);
+    expect(seen.serverErrors).toEqual([]);
+    expect(seen.clientErrors).toEqual([]);
+  });
+
+  test("application data received before the client handshake completes is held until onConnect", async () => {
+    // Arrange: server の最初の Flight6 を遅らせ、その間に server のアプリデータを先に届ける
+    const pair = createDtlsPair();
+    let held: Buffer[] | undefined = [];
+    pair.serverTransport.impair = (data) => {
+      if (held && isFlight6Datagram(data)) {
+        const appData = parsePacket(data).some(
+          (p) =>
+            p.recordLayerHeader.contentType === ContentType.applicationData,
+        );
+        if (!appData) {
+          held.push(data);
+          return [];
+        }
+      }
+      return [data];
+    };
+    const seen = observeDtlsPair(pair);
+    const order: string[] = [];
+    pair.client.onConnect.subscribe(() => order.push("connect"));
+    pair.client.onData.subscribe((d) => order.push(d.toString()));
+
+    // Act: server の接続後にアプリデータを送り、届いた後で Flight6 を解放する
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected);
+    await pair.server.send(Buffer.from("early"));
+    await new Promise((r) => setTimeout(r, 100));
+    const dataBeforeConnect = seen.clientData.length;
+    const release = held;
+    held = undefined;
+    for (const d of release)
+      pair.clientTransport.onData(d, pair.serverTransport.address);
+    await waitUntil(() => seen.clientConnected && seen.clientData.length > 0);
+
+    // Assert: 接続前は onData に配送されず、接続後に onConnect → onData の順で届く
+    expect(dataBeforeConnect).toBe(0);
+    expect(order).toEqual(["connect", "early"]);
+  });
+
+  test("application data around a failed server Finished is never delivered", async () => {
+    // Arrange: server が誤った Finished を送り、接続直後にアプリデータを送る
+    const pair = createDtlsPair();
+    corruptOwnFinished(pair.server as any);
+    const seen = observeDtlsPair(pair);
+    pair.server.onConnect.subscribe(() => {
+      void pair.server.send(Buffer.from("must-not-arrive"));
+    });
+
+    // Act: ハンドシェイクを開始し、client の失敗まで待つ
+    void pair.client.connect();
+    await waitUntil(() => seen.clientErrors.length > 0);
+    await new Promise((r) => setTimeout(r, 100));
+
+    // Assert: client は失敗し、アプリデータは onData に届かない
+    expect(localAlert(seen.clientErrors)?.description).toBe(
+      AlertDesc.DecryptError,
+    );
+    expect(seen.clientData).toEqual([]);
+    expect(seen.clientConnected).toBe(false);
+  });
+});

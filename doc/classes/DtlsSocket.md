@@ -413,6 +413,18 @@ linger until the next RTO after onConnect.
 
 ***
 
+### clearLegacy12EarlyAppData()
+
+> `protected` **clearLegacy12EarlyAppData**(): `void`
+
+Discard pre-connect 1.2 application data (handshake failed / closed).
+
+#### Returns
+
+`void`
+
+***
+
 ### clearSendPeerPin()
 
 > `protected` **clearSendPeerPin**(): `void`
@@ -584,6 +596,28 @@ true when the association was torn down now (false when it was
 
 ***
 
+### failLegacy12HandshakeVerification()
+
+> `protected` **failLegacy12HandshakeVerification**(`error`): `void`
+
+DTLS 1.2 peer authentication failed (ServerKeyExchange / CertificateVerify
+signature, Finished, required messages): stop the flight retransmits and
+end the handshake with the matching fatal alert. onError receives one
+local [DtlsAlertError](DtlsAlertError.md) whose `reason` is the verification error;
+connected / onConnect are never reached.
+
+#### Parameters
+
+##### error
+
+`unknown`
+
+#### Returns
+
+`void`
+
+***
+
 ### finishPeerCloseNotify()
 
 > `protected` **finishPeerCloseNotify**(): `Promise`\<`void`\>
@@ -595,6 +629,19 @@ to also hard-close its 1.3 candidates and carrier.
 #### Returns
 
 `Promise`\<`void`\>
+
+***
+
+### flushLegacy12EarlyAppData()
+
+> `protected` **flushLegacy12EarlyAppData**(): `void`
+
+After the 1.2 handshake authenticated the peer and onConnect fired:
+deliver application data that arrived before it, in order.
+
+#### Returns
+
+`void`
 
 ***
 

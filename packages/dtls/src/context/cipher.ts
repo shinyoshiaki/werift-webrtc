@@ -146,6 +146,18 @@ export class CipherContext {
     else return prfVerifyDataServer(this.masterSecret, buf);
   }
 
+  /**
+   * verify_data the peer must send in its Finished (RFC 5246 §7.4.9): the
+   * PRF with the peer role's label ("server finished" on the client,
+   * "client finished" on the server) over the handshake messages before it.
+   * {@link verifyData} computes this side's own Finished.
+   */
+  remoteVerifyData(buf: Buffer) {
+    if (this.sessionType === SessionType.CLIENT)
+      return prfVerifyDataServer(this.masterSecret, buf);
+    else return prfVerifyDataClient(this.masterSecret, buf);
+  }
+
   signatureData(data: Buffer, hash: string) {
     return createSign(hash).update(data).sign(this.localPrivateKey);
   }

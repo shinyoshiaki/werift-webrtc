@@ -29,7 +29,7 @@ import { DtlsPlaintext } from "../src/record/message/plaintext";
 import type { HandshakeReassembler } from "../src/record/message/reassembler";
 import { parsePacket } from "../src/record/receive";
 import type { Options } from "../src/socket";
-import { certPem, keyPem } from "./fixture";
+import { certPem, ecdsaP256CertPem, ecdsaP256KeyPem, keyPem } from "./fixture";
 
 /**Transport that records every sent datagram instead of using a real socket */
 export class RecordingTransport implements Transport {
@@ -523,4 +523,132 @@ export const createRefragmentingImpairment = ({
           return duplicate ? [record, record] : [record];
         });
     });
+};
+
+/**
+ * On-path attacker for {@link PairedTransport.impair} (the single
+ * handshake-rewriting MITM of the DTLS 1.2 peer-authentication tests):
+ * every unfragmented plaintext (epoch 0) handshake message of `msgType` is
+ * passed to `mutate`, which returns the replacement body (the handshake
+ * header length is updated) or `undefined` to drop the message. Other
+ * records are forwarded unchanged.
+ */
+export const createHandshakeTamper = ({
+  msgType,
+  mutate,
+}: {
+  msgType: number;
+  mutate: (body: Buffer) => Buffer | undefined;
+}) => {
+  return (data: Buffer): Buffer[] =>
+    parsePacket(data).flatMap((packet) => {
+      const { contentType, epoch, sequenceNumber } = packet.recordLayerHeader;
+      if (contentType !== ContentType.handshake || epoch !== 0) {
+        return [packet.serialize()];
+      }
+      const out: Buffer[] = [];
+      for (let start = 0; start < packet.fragment.length; ) {
+        const handshake = FragmentedHandshake.deSerialize(
+          packet.fragment.subarray(start),
+        );
+        start += 12 + handshake.fragment_length;
+        if (
+          handshake.msg_type !== msgType ||
+          handshake.fragment_length !== handshake.length
+        ) {
+          out.push(createHandshakeRecord(handshake, { epoch, sequenceNumber }));
+          continue;
+        }
+        const body = mutate(Buffer.from(handshake.fragment));
+        if (!body) continue;
+        out.push(
+          createHandshakeRecord(
+            new FragmentedHandshake(
+              handshake.msg_type,
+              body.length,
+              handshake.message_seq,
+              0,
+              body.length,
+              body,
+            ),
+            { epoch, sequenceNumber },
+          ),
+        );
+      }
+      return out;
+    });
+};
+
+/** Copy of `buf` with the byte at `index` (negative: from the end) XOR-ed. */
+export const flipByte = (buf: Buffer, index: number) => {
+  const copy = Buffer.from(buf);
+  const i = index < 0 ? copy.length + index : index;
+  copy[i] ^= 0x01;
+  return copy;
+};
+
+/** Certificate / key / signatureHash options of one key type (DTLS 1.2). */
+export const certificateOptions = (type: "ec" | "rsa") =>
+  type === "rsa"
+    ? {
+        cert: certPem,
+        key: keyPem,
+        signatureHash: {
+          hash: HashAlgorithm.sha256_4,
+          signature: SignatureAlgorithm.rsa_1,
+        },
+      }
+    : {
+        cert: ecdsaP256CertPem,
+        key: ecdsaP256KeyPem,
+        signatureHash: {
+          hash: HashAlgorithm.sha256_4,
+          signature: SignatureAlgorithm.ecdsa_3,
+        },
+      };
+
+/**
+ * A private key of the same type that does not belong to the certificate of
+ * {@link certificateOptions}: signatures made with it fail verification.
+ */
+export const mismatchedKeyPem = (type: "ec" | "rsa") =>
+  createCertificateKeyPair(type).privateKey.export({
+    type: "pkcs8",
+    format: "pem",
+  }) as string;
+
+/**
+ * Shared Arrange of the DTLS 1.2 peer-authentication tests: a pair made by
+ * {@link createDtlsPair} whose public events are recorded.
+ */
+export const observeDtlsPair = (pair: ReturnType<typeof createDtlsPair>) => {
+  const seen = {
+    clientConnected: false,
+    serverConnected: false,
+    clientErrors: [] as Error[],
+    serverErrors: [] as Error[],
+    clientData: [] as Buffer[],
+    serverData: [] as Buffer[],
+  };
+  pair.client.onConnect.subscribe(() => {
+    seen.clientConnected = true;
+  });
+  pair.server.onConnect.subscribe(() => {
+    seen.serverConnected = true;
+  });
+  pair.client.onError.subscribe((e) => seen.clientErrors.push(e));
+  pair.server.onError.subscribe((e) => seen.serverErrors.push(e));
+  pair.client.onData.subscribe((d) => seen.clientData.push(d));
+  pair.server.onData.subscribe((d) => seen.serverData.push(d));
+  return seen;
+};
+
+/** Poll `condition` every 10 ms; resolves true when met, false after `timeoutMs`. */
+export const waitUntil = async (condition: () => boolean, timeoutMs = 5000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (condition()) return true;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return condition();
 };

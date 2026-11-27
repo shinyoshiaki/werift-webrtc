@@ -60,7 +60,8 @@ validates strictly.
 Max bytes of epoch-3 application data buffered before `onConnect`.
 Default 256 KiB. Raise together with `maxEarlyAppDataRecords`, or pass
 `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for trusted P2P with no record /
-byte cap (the 2 s retention still applies).
+byte cap (the 2 s retention still applies). Also caps the DTLS 1.2
+pre-`onConnect` buffer (see `maxEarlyAppDataRecords`).
 
 ***
 
@@ -74,6 +75,9 @@ Default 256 — sized for WebRTC DataChannel (64 KiB `maxMessageSize`
 plus SCTP control and reorder burst).
 Pass `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for trusted P2P with no record /
 byte cap (the 2 s retention still applies).
+DTLS 1.2 applies the same cap to epoch-1 application data received
+before the handshake authenticated the peer: it is delivered right after
+`onConnect`, or dropped when the handshake fails.
 
 ***
 

@@ -161,6 +161,17 @@ server.onError.subscribe((error) => {
 - After close_notify or a fatal alert (sent or received) or `close()`, `send()` resolves without sending anything (it does not reject), no handshake record is sent (no retransmission, no flight resent because the peer repeated its own) and the handshake does not complete.
 - After a received close_notify, a fatal alert (sent or received) or `close()`, received records are no longer processed. After this side sent close_notify with `sendAlert()` alone, records are still received, so the peer's close_notify reply fires `onClose`.
 
+## DTLS 1.2 peer authentication
+
+A DTLS 1.2 handshake completes (`connected`, `onConnect`) only after the peer has proven it holds the private key of its certificate and the handshake transcript matches (RFC 5246 §7.4.3, §7.4.8, §7.4.9). There is no option to turn this off.
+
+- Client: the ServerKeyExchange signature over `client_random || server_random || ServerECDHParams` is verified with the server certificate key before Flight5 is sent. Its scheme must be in the ClientHello `signature_algorithms` and match the key type, and the key type must match the cipher suite (`ECDHE_ECDSA` = EC key, `ECDHE_RSA` = RSA key). The server Finished is verified before `onConnect`.
+- Server: the client CertificateVerify (required whenever the client sent a certificate) is verified over ClientHello .. ClientKeyExchange with the client certificate key. Its scheme must be in the CertificateRequest. The client Finished is verified before Flight6 is sent. A retransmitted client Finished makes the server resend Flight6 only when it is the verified one.
+- ECDSA and RSA certificates are supported (`rsa_pkcs1_sha256`, `ecdsa_secp256r1_sha256`, and `rsa_pss_rsae_sha256` when a dual-stack ClientHello offered it), with and without the extended master secret.
+- A failure ends the handshake with a fatal alert: `decrypt_error` (bad signature / Finished), `illegal_parameter` (scheme not offered or not matching the key), `unsupported_certificate` (key does not fit the suite), `unexpected_message` / `handshake_failure` (missing or out-of-order message). `onError` receives one `DtlsAlertError` with `source: "local"`, and `error.reason` names the check that failed.
+- A Finished is accepted only in an epoch>0 record that decrypted with the handshake keys; a plaintext (epoch 0) Finished is dropped. Transcripts are cut by `message_seq`, so retransmitted, duplicated, re-fragmented or reordered flights still complete.
+- Application data that arrives before the handshake completes is buffered (`maxEarlyAppDataRecords` / `maxEarlyAppDataBytes`) and delivered to `onData` right after `onConnect`; it is dropped if the handshake fails.
+
 ## Certificate verification during the handshake
 
 `verifyRemoteCertificate(certificate: Buffer) => boolean` (DER) is called when the peer certificate arrives.
