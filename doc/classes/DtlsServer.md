@@ -1043,6 +1043,22 @@ Request KeyUpdate on DTLS 1.3 connections.
 
 ***
 
+### legacy12EarlyDataStats()
+
+> `protected` **legacy12EarlyDataStats**(): `EarlyDataBufferStats`
+
+DTLS 1.2 held / dropped pre-authentication application data.
+
+#### Returns
+
+`EarlyDataBufferStats`
+
+#### Inherited from
+
+[`DtlsSocket`](DtlsSocket.md).[`legacy12EarlyDataStats`](DtlsSocket.md#legacy12earlydatastats)
+
+***
+
 ### markEndedByLocalClose()
 
 > `protected` **markEndedByLocalClose**(): `void`

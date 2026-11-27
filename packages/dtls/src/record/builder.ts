@@ -35,6 +35,28 @@ export const dtls12MaxFragmentLength = (dtls: DtlsContext) =>
     ),
   );
 
+/**
+ * Smallest `Options.mtu` DTLS 1.2 can honour: one protected (epoch 1)
+ * handshake record carrying a 1-byte fragment — record header, handshake
+ * header, AEAD nonce / tag and one byte.
+ */
+export const DTLS12_MIN_DATAGRAM_SIZE =
+  DTLS12_RECORD_HEADER + DTLS12_HANDSHAKE_HEADER + DTLS12_AEAD_OVERHEAD + 1;
+
+/**
+ * Validate `Options.mtu` for DTLS 1.2 before anything is sent: a smaller
+ * value could not fit the Finished record, which would then be sent over
+ * the limit (and dropped by a path that enforces it).
+ */
+export const assertDtls12Mtu = (mtu: number | undefined) => {
+  if (mtu === undefined) return;
+  if (!Number.isInteger(mtu) || mtu < DTLS12_MIN_DATAGRAM_SIZE) {
+    throw new Error(
+      `mtu must be an integer of at least ${DTLS12_MIN_DATAGRAM_SIZE} bytes for DTLS 1.2 (got ${mtu})`,
+    );
+  }
+};
+
 /** Max UDP payload of one DTLS 1.2 datagram for `dtls` (`Options.mtu`). */
 export const dtls12DatagramSize = (dtls: DtlsContext) =>
   dtls.options.mtu ?? DTLS12_DEFAULT_DATAGRAM_SIZE;

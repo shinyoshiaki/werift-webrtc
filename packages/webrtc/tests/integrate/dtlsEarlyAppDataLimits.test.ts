@@ -1,5 +1,6 @@
 import { EARLY_APP_DATA_UNLIMITED } from "../../src/imports/dtls";
 import { createDataChannelPair, createLocalPeerConnection } from "../utils";
+import { transportStatsOf } from "./warpArrange";
 
 /**
  * PeerConfig.dtls.maxEarlyAppDataRecords / maxEarlyAppDataBytes: the amount
@@ -171,4 +172,55 @@ describe("PeerConfig.dtls early application-data limits", () => {
       await pc.close();
     }
   });
+
+  test.each(["client", "server"] as const)(
+    "getStats() reports the DTLS 1.2 records held / dropped before the peer's Finished (DTLS %s role)",
+    async (role) => {
+      // Arrange: 保留上限 1 件の 2 つの PeerConnection を DTLS 1.2 で接続し、指定ロールの transport を選ぶ
+      const pc1 = createLocalPeerConnection({
+        dtls: { maxEarlyAppDataRecords: 1 },
+      });
+      const pc2 = createLocalPeerConnection({
+        dtls: { maxEarlyAppDataRecords: 1 },
+      });
+      try {
+        await createDataChannelPair(undefined, pc1, pc2);
+        const pc = [pc1, pc2].find(
+          (p) => (p.dtlsTransports[0] as any).role === role,
+        )!;
+        const socket = (pc.dtlsTransports[0] as any).dtls;
+        const before = await transportStatsOf(pc);
+
+        // Act: Finished より先に届いた 27 byte と 11 byte の epoch 1 レコードを保留させる
+        // （上限 1 件なので 2 件目は破棄される）
+        socket.holdLegacy12EarlyAppData(Buffer.alloc(27), 1, undefined);
+        socket.holdLegacy12EarlyAppData(Buffer.alloc(11), 1, undefined);
+        const after = await transportStatsOf(pc);
+
+        // Assert: 保留 1 件（27 byte）と破棄 1 件（11 byte）が getStats() の warp 早着統計に加算される
+        expect({
+          bufferedPackets:
+            (after.warpEarlyBufferedPackets ?? 0) -
+            (before.warpEarlyBufferedPackets ?? 0),
+          bufferedBytes:
+            (after.warpEarlyBufferedBytes ?? 0) -
+            (before.warpEarlyBufferedBytes ?? 0),
+          droppedPackets:
+            (after.warpEarlyDroppedPackets ?? 0) -
+            (before.warpEarlyDroppedPackets ?? 0),
+          droppedBytes:
+            (after.warpEarlyDroppedBytes ?? 0) -
+            (before.warpEarlyDroppedBytes ?? 0),
+        }).toEqual({
+          bufferedPackets: 1,
+          bufferedBytes: 27,
+          droppedPackets: 1,
+          droppedBytes: 11,
+        });
+      } finally {
+        await Promise.allSettled([pc1.close(), pc2.close()]);
+      }
+    },
+    30_000,
+  );
 });

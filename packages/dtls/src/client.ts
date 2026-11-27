@@ -91,12 +91,8 @@ export class DtlsClient extends DtlsSocket {
   override get earlyDataStats(): EarlyDataBufferStats {
     return (
       this.engine13?.earlyDataStats ??
-      this.parkedEngine13?.earlyDataStats ?? {
-        bufferedPackets: 0,
-        bufferedBytes: 0,
-        droppedPackets: 0,
-        droppedBytes: 0,
-      }
+      this.parkedEngine13?.earlyDataStats ??
+      this.legacy12EarlyDataStats()
     );
   }
 

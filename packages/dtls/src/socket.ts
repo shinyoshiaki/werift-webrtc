@@ -46,7 +46,7 @@ import {
   type PeerIdentityMode,
   resolvePeerIdentityMode,
 } from "./peer";
-import { createPlaintext } from "./record/builder";
+import { assertDtls12Mtu, createPlaintext } from "./record/builder";
 import {
   AlertDesc,
   AlertLevel,
@@ -151,6 +151,13 @@ export class DtlsSocket {
   }[] = [];
   private legacy12EarlyAppDataBytes = 0;
   /**
+   * Association-lifetime DTLS 1.2 pre-authentication application data that
+   * was dropped (over the caps, retention, stale RX generation, failure,
+   * teardown, renegotiation), for {@link earlyDataStats}.
+   */
+  private legacy12EarlyDroppedPackets = 0;
+  private legacy12EarlyDroppedBytes = 0;
+  /**
    * The peer's Finished that decrypted in epoch 1 but arrived before the
    * peer's ChangeCipherSpec (UDP reordering within or across datagrams).
    * One logical Finished (all of its fragments, RFC 6347 §4.2.3), replayed
@@ -203,6 +210,9 @@ export class DtlsSocket {
     this.protocolVersions = normalizeProtocolVersions(
       this.options.protocolVersions,
     );
+    if (this.protocolVersions.includes(DtlsVersion.V1_2)) {
+      assertDtls12Mtu(this.options.mtu);
+    }
     this.dtls = new DtlsContext(this.options, this.sessionType);
     this.cipher = new CipherContext(
       this.sessionType,
@@ -246,16 +256,30 @@ export class DtlsSocket {
     return this.engine13?.totalRetransmitCount ?? 0;
   }
 
-  /** @internal Read-only snapshot of the active DTLS 1.3 early-data queue. */
+  /**
+   * @internal Read-only snapshot of the pre-authentication application-data
+   * queue: the active DTLS 1.3 engine's early-data buffer, or the DTLS 1.2
+   * records held until the peer's Finished verified (with their cumulative
+   * drops).
+   */
   get earlyDataStats(): EarlyDataBufferStats {
-    return (
-      this.engine13?.earlyDataStats ?? {
-        bufferedPackets: 0,
-        bufferedBytes: 0,
-        droppedPackets: 0,
-        droppedBytes: 0,
-      }
-    );
+    return this.engine13?.earlyDataStats ?? this.legacy12EarlyDataStats();
+  }
+
+  /** DTLS 1.2 held / dropped pre-authentication application data. */
+  protected legacy12EarlyDataStats(): EarlyDataBufferStats {
+    return {
+      bufferedPackets: this.legacy12EarlyAppData.length,
+      bufferedBytes: this.legacy12EarlyAppDataBytes,
+      droppedPackets: this.legacy12EarlyDroppedPackets,
+      droppedBytes: this.legacy12EarlyDroppedBytes,
+    };
+  }
+
+  /** Count one dropped DTLS 1.2 pre-authentication application-data record. */
+  private countLegacy12EarlyDrop(bytes: number) {
+    this.legacy12EarlyDroppedPackets += 1;
+    this.legacy12EarlyDroppedBytes += bytes;
   }
 
   /** @internal */
@@ -1359,6 +1383,7 @@ export class DtlsSocket {
         "DTLS 1.2: drop application_data before the handshake completed",
         epoch,
       );
+      this.countLegacy12EarlyDrop(data.length);
       return;
     }
     this.legacy12EarlyAppData.push({ data, rxGeneration, receivedAt: now });
@@ -1379,6 +1404,7 @@ export class DtlsSocket {
     ) {
       const expired = this.legacy12EarlyAppData.shift()!;
       this.legacy12EarlyAppDataBytes -= expired.data.length;
+      this.countLegacy12EarlyDrop(expired.data.length);
       log(
         this.dtls.sessionId,
         "DTLS 1.2: drop held application_data after the retention",
@@ -1412,6 +1438,15 @@ export class DtlsSocket {
    * Finished waiting for its ChangeCipherSpec.
    */
   protected clearLegacy12EarlyAppData() {
+    for (const { data } of this.legacy12EarlyAppData) {
+      this.countLegacy12EarlyDrop(data.length);
+    }
+    this.takeLegacy12EarlyAppData();
+  }
+
+  /** Empty the 1.2 hold (and its timer, the early Finished) without counting. */
+  private takeLegacy12EarlyAppData() {
+    const held = this.legacy12EarlyAppData;
     this.legacy12EarlyFinished = undefined;
     this.legacy12EarlyAppData = [];
     this.legacy12EarlyAppDataBytes = 0;
@@ -1419,6 +1454,7 @@ export class DtlsSocket {
       globalThis.clearTimeout(this.legacy12EarlyAppDataTimer);
       this.legacy12EarlyAppDataTimer = undefined;
     }
+    return held;
   }
 
   /**
@@ -1430,15 +1466,20 @@ export class DtlsSocket {
    */
   protected flushLegacy12EarlyAppData() {
     this.expireLegacy12EarlyAppData(Date.now());
-    const held = this.legacy12EarlyAppData;
-    this.clearLegacy12EarlyAppData();
-    for (const { data, rxGeneration } of held) {
-      if (!this.connected || this.ended || this.associationTornDown) return;
+    const held = this.takeLegacy12EarlyAppData();
+    for (const [index, { data, rxGeneration }] of held.entries()) {
+      if (!this.connected || this.ended || this.associationTornDown) {
+        for (const rest of held.slice(index)) {
+          this.countLegacy12EarlyDrop(rest.data.length);
+        }
+        return;
+      }
       if (!this.isCurrentRxGeneration(rxGeneration)) {
         log(
           this.dtls.sessionId,
           "DTLS 1.2: drop held application_data of a stale RX generation",
         );
+        this.countLegacy12EarlyDrop(data.length);
         continue;
       }
       this.notify(this.onData, data);
@@ -2174,7 +2215,9 @@ export interface Options {
    * hint for handshake fragmentation. DTLS 1.2: handshake messages are
    * fragmented so each record fits (and no plaintext record exceeds 2^14
    * bytes), and records are packed into datagrams of at most this size.
-   * Default 1200.
+   * Default 1200. With DTLS 1.2 offered it must be an integer of at least 50
+   * (one protected handshake record with a 1-byte fragment); a smaller value
+   * throws from the constructor.
    */
   mtu?: number;
   /**

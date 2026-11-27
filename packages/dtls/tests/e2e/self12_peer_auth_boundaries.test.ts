@@ -254,3 +254,90 @@ describe("e2e/self12 peer auth: record size and numbering limits", () => {
     }
   }, 20_000);
 });
+
+describe("e2e/self12 peer auth: early data stats and minimum mtu", () => {
+  test("earlyDataStats reports the records held and dropped before the server Finished", async () => {
+    // Arrange: 保留上限 1 件の client。server の Flight6 を保留し、アプリデータを先に届ける
+    const pair = createDtlsPair({ client: { maxEarlyAppDataRecords: 1 } });
+    let held: Buffer[] | undefined = [];
+    pair.serverTransport.impair = (data) => {
+      const records = parsePacket(data);
+      const isFlight6 = records.some(
+        (p) =>
+          p.recordLayerHeader.contentType === ContentType.changeCipherSpec ||
+          (p.recordLayerHeader.contentType === ContentType.handshake &&
+            p.recordLayerHeader.epoch > 0),
+      );
+      if (held && isFlight6) {
+        held.push(data);
+        return [];
+      }
+      return [data];
+    };
+    const seen = observeDtlsPair(pair);
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected);
+
+    // Act: 27 byte と 11 byte のアプリデータを Finished より先に届ける
+    await pair.server.send(Buffer.alloc(27, 1));
+    await pair.server.send(Buffer.alloc(11, 2));
+    await waitUntil(() => pair.client.earlyDataStats.droppedPackets > 0, 1000);
+    const beforeFinished = pair.client.earlyDataStats;
+    const release = held;
+    held = undefined;
+    for (const d of release)
+      pair.clientTransport.onData(d, pair.serverTransport.address);
+    await waitUntil(() => seen.clientConnected && seen.clientData.length > 0);
+
+    // Assert: Finished 前は 1 件（27 byte）保留・1 件（11 byte）破棄と報告され、
+    // 接続後は保留分が配送されて保留 0、破棄の累計は残る
+    expect(beforeFinished).toEqual({
+      bufferedPackets: 1,
+      bufferedBytes: 27,
+      droppedPackets: 1,
+      droppedBytes: 11,
+    });
+    expect(seen.clientData.map((d) => d.length)).toEqual([27]);
+    expect(pair.client.earlyDataStats).toEqual({
+      bufferedPackets: 0,
+      bufferedBytes: 0,
+      droppedPackets: 1,
+      droppedBytes: 11,
+    });
+  });
+
+  test("mtu below the smallest protected record (49) is rejected before sending", () => {
+    // Arrange / Act / Assert: DTLS 1.2 で mtu=49 は client / server とも生成時に例外となる
+    expect(() => createDtlsPair({ client: { mtu: 49 } })).toThrow(
+      "mtu must be an integer of at least 50 bytes for DTLS 1.2",
+    );
+    expect(() => createDtlsPair({ server: { mtu: 49 } })).toThrow(
+      "mtu must be an integer of at least 50 bytes for DTLS 1.2",
+    );
+  });
+
+  test("mtu=50 connects over a path that drops datagrams larger than 50 bytes", async () => {
+    // Arrange: 50 byte を超える datagram を落とす経路と mtu=50 の両側
+    const pair = createDtlsPair({ client: { mtu: 50 }, server: { mtu: 50 } });
+    const oversized: number[] = [];
+    for (const t of [pair.clientTransport, pair.serverTransport]) {
+      t.impair = (data) => {
+        if (data.length > 50) {
+          oversized.push(data.length);
+          return [];
+        }
+        return [data];
+      };
+    }
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect();
+    await waitUntil(() => seen.clientConnected && seen.serverConnected, 15_000);
+
+    // Assert: 上限を超える datagram は 1 つも送られず、両側が接続する
+    expect(oversized).toEqual([]);
+    expect(seen.clientConnected).toBe(true);
+    expect(seen.serverConnected).toBe(true);
+  }, 20_000);
+});
