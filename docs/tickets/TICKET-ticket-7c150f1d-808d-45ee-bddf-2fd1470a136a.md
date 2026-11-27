@@ -1,3 +1,154 @@
+# DTLS 1.2 ピア認証の欠落修正（GHSA-wf92-463g-mfw2）
+
+> **非公開で扱う案件。** 修正版のリリースまでは GitHub Security Advisory（GHSA-wf92-463g-mfw2）の private fork / 非公開 PR で進める。公開 Issue・公開 PR・公開ブランチへの push、脆弱性を推測できるコミットメッセージや changelog の先行公開は避ける（この worktree は外部ツールが自動コミットすることがあるため、push 先に注意する）。
+
+- 調査基準: `develop` @ `7a5227824`（本チケットブランチ `ticket/7c150f1d-...` @ `cdfe10814` はチケット追加のみで差分なし）
+- 分類: CWE-347（暗号署名の不適切な検証）、暫定重大度 High（正式な CVSS は未算定）
+- 報告者: csigelo（独自パッチと回帰テストを提供済み。ただしパッチは ECDSA P-256 専用で RSA を拒否するため、そのまま取り込まない）
+
+## 1. 目的と背景
+
+### 目的
+
+DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持っていることの証明** と **ハンドシェイク全体の完全性** を検証し、検証が済むまで接続完了（`connected` / `onConnect`）にしないようにする。これにより、SDP fingerprint の照合が「通信相手が本当にその証明書の持ち主である」ことを保証する、という WebRTC のセキュリティ前提を回復する。
+
+### 背景（現状の欠陥）
+
+コードベースで確認した欠陥は次のとおり（報告内容と一致）。
+
+| # | 欠陥 | 場所 | 影響 |
+|---|---|---|---|
+| A | ServerKeyExchange の署名を検証せず、受信した ECDHE 公開鍵をそのまま採用 | `packages/dtls/src/flight/client/flight5.ts` の `handlers[server_key_exchange_12]` | werift が DTLS Client のとき、正規サーバーの証明書を中継するだけの MITM が自分の ECDHE 鍵を差し込める |
+| B | CertificateVerify の署名を検証しない（証明書の有無だけ確認） | `packages/dtls/src/flight/server/flight6.ts` の `handlers[certificate_verify_15]` | werift が DTLS Server のとき、クライアント証明書の秘密鍵所有が確認されない（WebRTC は `certificateRequest: true` なので相互認証が成立しない） |
+| C | Client Finished の `verify_data` を検証しない | `flight6.ts` の `handlers[finished_20]`（ログのみ） | ハンドシェイク改ざん（ダウングレード・パラメータ差し替え）を検出できない |
+| D | Server Finished の `verify_data` を検証しない（デシリアライズすらしない） | `packages/dtls/src/client.ts` の `case HandshakeType.finished_20`（受信即 `connected = true`） | 同上。client は Finished を受け取っただけで `onConnect` する |
+| E | DTLS 単体では、epoch>0 の application_data を `connected` 前でも `onData` に配送する | `packages/dtls/src/socket.ts` の `ContentType.applicationData` 分岐（`isAuthenticatedLegacy12Record` は epoch>0 なら真） | DTLS 単体利用者は未認証ピアのデータを受け取りうる。WebRTC は `InboundApplicationGate`（`packages/webrtc/src/transport/dtls-application-gate.ts`）でバッファしているが、その「認証完了」判定自体が A〜D のせいで信頼できない |
+
+対象外と判断したもの:
+
+- **接続後の ClientHello による再ネゴシエーション**: 修正済み（`server.ts` の `client_hello_1` 分岐で `connected` 後は無視、`socket.ts` で接続後の epoch 0 handshake を破棄、回帰テスト `tests/e2e/self12_post_hs_epoch0_handshake.test.ts`）。今回は回帰しないことだけ確認する。
+- **DTLS 1.3 エンジン**（`src/engine/v1_3/`）: CertificateVerify（`flight/certificate.ts` の `onCertificateVerify`）と双方向 Finished を検証済み。ただし `normalizeProtocolVersions()` のデフォルトは DTLS 1.2 で、dual-stack で 1.2 にフォールバックした場合も今回の欠陥を踏むため、1.2 側の修正は必須。
+
+## 2. 実装すべき変更内容
+
+### P0（このチケットで必須）
+
+1. **ServerKeyExchange 署名検証（client 側）**
+   - 署名対象: `client_random || server_random || ServerECDHParams`（`curve_type(1) || named_curve(2) || pubkey_len(1) || pubkey`）。受信した SKE フラグメントの生バイトから params 部分を切り出して使い、再エンコードした値に依存しない。
+   - 検証鍵: サーバー `Certificate` の先頭証明書の公開鍵（`new X509Certificate(der).publicKey`）。
+   - `(hashAlgorithm, signatureAlgorithm)` が自分の提示した `signature_algorithms`（`cipher/const.ts` の `signatures` = sha256 × {rsa, ecdsa}）に含まれ、かつ証明書の鍵種別・選択された cipher suite（`ECDHE_ECDSA` ↔ EC 鍵、`ECDHE_RSA` ↔ RSA 鍵）と整合することを確認。
+   - 署名形式: ECDSA は DER（Node `createVerify` の既定）、RSA は PKCS#1 v1.5（TLS 1.2 の `rsa_pkcs1_sha256`）。送信側 `CipherContext.generateKeySignature()` と対になる実装にする。
+   - Certificate と SKE は別 datagram・別順序で届きうるので、**ServerHelloDone 受信後、`Flight5.exec()` の前**（`client.ts` の `server_hello_done_14` 分岐で 11/12 の存在待ちをした直後）に検証するのが安全。検証失敗時は Flight5 を送らない。
+2. **CertificateVerify 署名検証（server 側）**
+   - 署名対象: ClientHello（cookie 付き CH2）から CertificateVerify 直前までの handshake メッセージ（送信側 `Flight5.sendCertificateVerify()` が使う `sortedHandshakeCache` と同じ範囲）。`handshakeCache[5]` には Finished や後着メッセージも入るため、**`message_seq` が CV より小さいものだけ**で組み立てる。
+   - `algorithm` が自分の送った CertificateRequest の `supported_signature_algorithms` に含まれ、クライアント証明書の鍵種別と一致することを確認。
+   - クライアント証明書を受信したら CV を必須にする（RFC 5246 §7.4.8）。CV なしで Finished が来たら失敗。
+   - 検証は Flight6 送信・`connected` 前に完了させる（`server.ts` の `finished_20` 分岐の `requiredHandshakes` 待ちの後）。
+3. **Finished 検証（双方向）**
+   - server: 期待値 = `PRF(master_secret, "client finished", SHA-256(Client Finished より前の全 handshake))`。`Flight6.handleHandshake` は Finished を `handshakeCache[5]` に入れてから handler を呼ぶため、計算時に Finished 自身を除外する。
+   - client: 期待値 = `PRF(master_secret, "server finished", SHA-256(自分の Client Finished を含む全 handshake))`。現状は Server Finished を cache に入れていないので、`Finished.deSerialize` して比較する。
+   - 比較は `crypto.timingSafeEqual`（長さ 12 を先に確認）。
+   - `CipherContext` に `remoteVerifyData(buf)`（相手ロールのラベルで計算）を追加する（既存 `verifyData()` は送信用で自ロールのラベル固定）。`prf.ts` の `prfVerifyDataClient` / `prfVerifyDataServer` を再利用する。
+   - **epoch 制約**: Finished は相手の ChangeCipherSpec 後の epoch 1 で、AEAD 復号に成功したレコードでのみ受理する。現状 server は Flight6 送信前 `dtls.epoch === 0` のため `isAuthenticatedLegacy12Record` が epoch 0 の handshake を通す。epoch 0 の Finished を受理しない。あわせて、偽の epoch 0 Finished が先に `handshakeCache` に入り、正規の Finished が msg_type 重複扱いで捨てられる状態も防ぐ。
+4. **必須メッセージと受信順序の検証**
+   - client: ServerHello → Certificate → ServerKeyExchange →（CertificateRequest）→ ServerHelloDone が揃い、SKE 検証が済む前に Flight5 を送らない。
+   - server: `certificateRequest` 時は Certificate + CertificateVerify + ClientKeyExchange + Finished、それ以外は ClientKeyExchange + Finished。証明書ありで CV なし、あるいは期待しないメッセージが来たら失敗にする。
+   - CCS 前の Finished、Finished 後の追加 handshake（再送を除く）を拒否する。
+5. **検証失敗時の Fatal Alert と接続終了**
+   - 署名不正 / Finished 不一致 → `decrypt_error(51)`。署名アルゴリズムの不一致・未提示 → `illegal_parameter(47)` または `handshake_failure(40)`。証明書の鍵種別が suite と合わない → `unsupported_certificate(43)` または `bad_certificate(42)`。必須メッセージの欠落・順序違反 → `unexpected_message(10)` / `handshake_failure(40)`。
+   - 終了処理は既存の `abortWithFatalAlert()` / `endWithFatalAlert()`（`socket.ts`）に揃え、`onError` に `DtlsAlertError(source: "local")` を一度だけ通知する。flight 再送タイマーも止める（`cancelLegacy12FlightTimers`）。
+   - handler 内で throw するだけだと `onHandleHandshakes(...).catch` → `hasAssociationPeerAuth()` が偽なら黙って破棄、真なら `reportLegacy12Fatal`。この分岐のどちらでも `connected` / `onConnect` に進まないことを保証する。
+6. **暗号学的認証完了を `connected` の必須条件にする**
+   - client: Server Finished の検証成功後にだけ `dtls.flight = 7` / `connected = true` / `onConnect`。
+   - server: CV（必要時）と Client Finished の検証成功後にだけ Flight6 を送り `connected = true`。
+   - `connected` 後に再送された Client Finished で Flight6 を再送する経路（`server.ts` の `finished_20` 分岐）は、内容が最初に検証した Finished と一致する場合だけ再送する。
+
+### P1（同じ PR で対応するか、P0 マージ直後のフォローアップで対応する）
+
+7. **DTLS 単体の Application Data 配送制御**: `socket.ts` の 1.2 経路で、`connected` 前の epoch>0 application_data を `onData` に渡さない（破棄。正当なピアは Finished 交換前に app data を送らないため、互換性への影響は小さい想定）。WebRTC の `InboundApplicationGate` / WARP の `earlyMediaPolicy` / SPED の早期送信が DTLS 1.2 経路で前提にしている挙動と衝突しないか確認する。
+8. **トランスクリプトと再送・重複・順序逆転の整合**: 「handler 実行時点の `sortedHandshakeCache`」ではなく **`message_seq` で範囲を切った transcript** を使う方針にそろえる。特に server の Extended Master Secret（`flight6.ts` の CKE handler）は、CV が CKE より先に処理されると session_hash に CV が混ざる可能性がある。現状でも順序逆転で壊れうるので確認し、必要なら同じ切り出し関数で直す。
+
+## 3. 技術的な実装アプローチ（調査結果）
+
+### 3.1 既存コードの構造
+
+- client 側の 1.2 受信: `client.ts` の `handleHandshakes`（msg_type ごとに `Flight5.handleHandshake` に委譲し、`server_hello_done_14` で `Flight5.exec()`、`finished_20` で即接続）。
+- server 側の 1.2 受信: `server.ts` の `handleHandshakes`（11/15/16 は `Flight6.handleHandshake`、`finished_20` で必須メッセージ待ち → `verifyRemoteCertificate` → `Flight6.exec()` → 接続）。
+- transcript: `DtlsContext.handshakeCache[flight]`（flight 番号でソートし、同じ flight の中は `message_seq` 順。重複は msg_type で排除）。送信は `Flight.createPacket()` が `isLocal = true` で、受信は各 flight の `handleHandshake` が積む。
+- 署名生成: `CipherContext.generateKeySignature()`（SKE）、`CipherContext.signatureData()`（CV）はどちらも `createSign("sha256")`。検証側は `createVerify("sha256").update(data).verify(publicKey, signature)` で対になる。
+- fingerprint 照合: `DtlsSocket.verifyRemoteCertificate()` → `options.verifyRemoteCertificate`（WebRTC は `packages/webrtc/src/transport/dtls.ts` の `verifyRemoteCertificateFingerprint`。オプションは `extendedMasterSecret: true`、server は `certificateRequest: true`）。
+- 参考になる 1.3 実装: `src/engine/v1_3/flight/certificate.ts`（交渉済み scheme の許可リストを確認 → `verifyCertificateVerify` → 失敗で throw）と `src/cipher/tls13/signature.ts`（鍵種別・曲線の判定 `isSecp256r1Curve` / `schemesForKey`）。1.2 用の検証関数は鍵種別判定を共有しつつ、PKCS#1 v1.5 の RSA（1.3 は PSS のみ）と TLS 1.2 の署名対象を扱う別関数にする。
+
+### 3.2 推奨する実装形
+
+- `src/cipher/signature12.ts`（仮）を新設し、次を純関数で実装する（単体テストしやすく、ハンドシェイク状態を持たない）。
+  - `verifyServerKeyExchangeSignature({ certDer, clientRandom, serverRandom, paramsBytes, hash, signature, signatureBytes, cipherSuite, offered })`
+  - `verifyCertificateVerify12({ certDer, transcript, algorithm, signature, allowed })`
+  - 鍵種別と suite の整合チェック（EC 鍵は P-256 だけ許可するかなど、現状サポート範囲に合わせる）
+- `DtlsContext` に `transcriptBefore(predicate)` 系のヘルパーを追加し、CV / Finished / EMS の transcript を「flight 順 + message_seq で切り出す」1 か所の実装にする。
+- `CipherContext` に `remoteVerifyData(handshakes)` を追加する。
+- 検証失敗は専用のエラー（例: 既存の `ProtocolVersionError` と同じ流儀で `HandshakeVerificationError { alert: AlertDesc }`）として投げ、`client.ts` / `server.ts` の呼び出し元で `abortWithFatalAlert(err.alert, err)` に変換する。throw をそのまま `onHandleHandshakes.catch` に任せると pre-auth で黙って破棄される経路があり、alert が送られない。
+- 状態は module scope に置かない（ルート AGENTS.md）。検証済みフラグ（`serverKeyExchangeVerified`、`clientCertificateVerified`、`peerFinishedVerified` など）は `CipherContext` / `DtlsContext`、またはソケットのインスタンスフィールドに持つ。
+
+### 3.3 公開 API への影響
+
+- 公開 API の追加は原則なし。`Options` に検証を無効化するスイッチは**追加しない**（無効化できると脆弱な設定が残る）。
+- 挙動の変化: 不正なピアとの接続が `DtlsAlertError` で失敗するようになる。README の DTLS 1.2 ハンドシェイクの説明（`packages/dtls/README.md` の Finished 周り、L168 付近）と `changelog.md` を更新する。changelog はリリース時点で公開する文面にし、Advisory の公開まで詳細を伏せる。
+- `doc/` / `packages/*/doc` は公開型が変わる場合だけ `npm run doc` で再生成する。
+
+## 4. 制約・注意点
+
+- **後方互換**: ECDSA（P-256）と RSA（2048, PKCS#1 v1.5 + SHA-256）の両方を維持する。報告者パッチの「ECDSA P-256 のみ」は採用しない。
+- **Extended Master Secret**: EMS あり・なしの両方で Finished 検証が通ること（master secret 導出は既存のまま）。
+- **再送・フラグメント・順序逆転**: Flight4 / Flight5 の再送、フラグメント再組立て（`HandshakeReassembler`）、datagram 間の順序逆転のどれでも、正常系の検証が誤って失敗しないこと。既存の重複スキップ（`alreadyCached`）で検証 handler が二重に走らないこと、逆に最初の 1 通が偽物だったときに正規の後着が捨てられて検証できない状態（DoS）にならないことの両方を確認する。
+- **Dual-stack**: DTLS 1.3 → 1.2 にフォールバックした（`commitDualTo12()`）association でも同じ検証が働くこと。1.3 側の挙動は変えない（`src/engine/v1_3/AGENTS.md`、多段継承禁止）。
+- **WebRTC 層**: `RTCDtlsTransport` の fingerprint 照合 → `InboundApplicationGate.authenticate()`、WARP / SPED の早期送信、ICE restart の association generation（`isCurrentRxGeneration` / `associationGen`）と矛盾しないこと。検証待ちの async 境界をまたいだ後は既存どおり `isActive()` を再確認する。
+- **pre-auth DoS 方針の維持**: pin 前（cookie 前）の不正入力で listening server を落とさない既存方針（`hasAssociationPeerAuth()`）は維持する。署名・Finished の検証失敗は pin 後に起きるので association-fatal にしてよい。
+- **TURN 経由の攻撃**: 成立条件（証明書の入手、経路制御、ICE 状態）は Advisory 側で評価する。修正自体は経路に関係なく DTLS で完結させる。
+- **テスト規約**: Arrange / Act / Assert、Act / Assert に日本語コメント、Arrange は共通ユーティリティ（`packages/dtls/tests/fixture.ts` / `tests/utils.ts`）に集約する。改ざん用の中間者トランスポート（handshake を書き換える `Transport` 実装）も fixture に 1 つだけ置く。
+- **ホスト依存の既知失敗**: このホストでは HEAD でも失敗するテストがある（memory: host-dependent-test-failures）。修正前後で同じ失敗かを比較できるよう、比較には `git worktree add --detach` の一時 worktree を使う（アクティブ worktree の checkout / reset / stash は禁止）。
+
+## 5. 追加する回帰テスト
+
+`packages/dtls/tests/e2e/self12_peer_auth_*.test.ts`（命名は既存の `self12_*` に揃える）と、純関数の単体テスト（`tests/cipher/signature12.test.ts` など）。
+
+| ケース | 期待結果 |
+|---|---|
+| ECDSA 証明書同士の正常系（EMS あり / なし） | 接続成功 |
+| RSA 証明書同士、RSA × ECDSA の混在 | 接続成功 |
+| Server の証明書と秘密鍵が不一致（SKE 署名が別鍵） | client が `decrypt_error` で失敗し、`onConnect` しない |
+| Client の証明書と秘密鍵が不一致（CV 署名が別鍵） | server が `decrypt_error` で失敗し、Flight6 を送らない |
+| SKE の公開鍵・署名の 1 バイト改ざん（MITM 置換） | client 失敗 |
+| SKE の署名アルゴリズムが未提示 / suite と鍵種別が不一致 | client 失敗（`illegal_parameter` など） |
+| CV の署名改ざん / algorithm が CertificateRequest 外 | server 失敗 |
+| `certificateRequest` 時に Certificate はあるが CV が欠落 | server 失敗 |
+| Client Finished の `verify_data` 改ざん | server 失敗、`connected` にならない |
+| Server Finished の `verify_data` 改ざん | client 失敗、`connected` にならない |
+| epoch 0（平文）の Finished 注入 | 受理されず、正規 Finished で接続成功（または失敗のみ）。偽 Finished で接続しない |
+| 認証失敗の前後に届く application_data | `onData` に配送されない |
+| Flight4 / Flight5 の再送・重複・datagram 順序逆転（CV が CKE より先など）・フラグメント | 接続成功 |
+| Dual-stack client × 1.2-only server（1.2 にフォールバック）で上記の改ざんケース | 同じく失敗 |
+| 既存の `self12_post_hs_epoch0_handshake` など再ネゴ系 | 引き続き成功 |
+| OpenSSL（`tests/e2e/client.test.ts` / `server.test.ts` / `certificate_request/`）、BoringSSL、ブラウザ E2E | 既存の互換性を維持 |
+
+## 6. 完了条件
+
+- [ ] P0 の 1〜6 がすべて実装され、DTLS 1.2 の client / server の両ロールで、SKE 署名・CV 署名・双方向 Finished の検証が済むまで `connected` / `onConnect` にならない。
+- [ ] 検証失敗時に適切な fatal alert を送り、`onError` に `DtlsAlertError(source: "local")` が一度だけ通知され、再送タイマーと transport が片付く。
+- [ ] P1-7（DTLS 単体で `connected` 前の app data を配送しない）が実装済みであること。見送る場合は、理由とフォローアップチケットを明記する。
+- [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
+- [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
+- [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。
+- [ ] DTLS 1.2 の ECDSA / RSA と EMS の両方の経路、dual-stack フォールバックで接続できる。
+- [ ] 公開挙動が変わるため `npm run type`、`npm run test:small`、`npm run e2e`（ブラウザ相互接続）を実行し、可能なら `npm run test:boringssl` と OpenSSL interop も実行して互換性の維持を確認する。
+- [ ] `npm run format` 済み。README（DTLS 1.2 ハンドシェイクの説明）と `changelog.md` を更新済み（公開は Advisory の公開に合わせる）。公開型が変わった場合は `npm run doc:check` が通る。
+- [ ] 修正は GHSA の非公開 PR で管理し、公開リポジトリへの先行 push をしていない。
+
+---
+
+<details>
+<summary>元の調査報告（チケット作成時の説明、原文）</summary>
+
 ## **結論：報告は妥当です。DTLS 1.2 に重大な脆弱性が残っています**
 
 最新の `develop` ブランチの実装を確認した結果、報告者の指摘のうち、特に重要な **DTLS ハンドシェイクにおける署名検証と Finished 検証の欠落は、現在も解消されていません。**
@@ -299,3 +450,4 @@ High
 - メールへの返信、Advisory の状態変更、Issue・PR の作成も行っていません。
 
 今回の報告は優先度の高いセキュリティ修正として扱い、**通常の機能開発より優先して DTLS 1.2 のピア認証を修正することを推奨します。**
+</details>
