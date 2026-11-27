@@ -21,7 +21,11 @@ import { SrtpContext } from "./context/srtp";
 import { TransportContext } from "./context/transport";
 import type { Dtls13Connection } from "./engine/v1_3/connection";
 import type { EarlyDataBufferStats } from "./engine/v1_3/early-data-buffer";
-import type { DtlsReadiness } from "./engine/v1_3/types";
+import {
+  type DtlsReadiness,
+  resolveMaxEarlyAppDataBytes,
+  resolveMaxEarlyAppDataRecords,
+} from "./engine/v1_3/types";
 import { HandshakeType } from "./handshake/const";
 import { peerKeyFromAddr } from "./handshake/extensions/cookie";
 import { EllipticCurves } from "./handshake/extensions/ellipticCurves";
@@ -127,6 +131,13 @@ export class DtlsSocket {
 
   /** Partially received handshake messages (RFC 6347 §4.2.3). */
   private readonly reassembler = new HandshakeReassembler();
+  /**
+   * DTLS 1.2 application data that decrypted with the handshake keys but
+   * arrived before the peer was authenticated (its Finished overtaken on the
+   * path). Delivered after onConnect, dropped when the handshake fails.
+   */
+  private legacy12EarlyAppData: Buffer[] = [];
+  private legacy12EarlyAppDataBytes = 0;
   /** close_notify or a fatal alert was sent: no record is sent any more. */
   private alertSent = false;
   /** The alert that is being sent (shared with concurrent close calls). */
@@ -826,12 +837,14 @@ export class DtlsSocket {
                 // AEAD only proves the sender knows the record keys; the
                 // peer is authenticated once its Finished (and the
                 // CertificateVerify / ServerKeyExchange signature) verified.
-                // A legitimate peer sends no application data before the
-                // Finished exchange, so earlier records are dropped.
+                // The peer may send data right after its own Finished
+                // (RFC 5246 §7.4.9), and UDP can deliver it before that
+                // Finished: hold it (bounded) until this side verified the
+                // peer, never hand it to onData before.
                 if (!this.connected) {
-                  log(
-                    this.dtls.sessionId,
-                    "DTLS 1.2: drop application_data before the handshake completed",
+                  this.holdLegacy12EarlyAppData(
+                    message.data as Buffer,
+                    recordEpoch,
                   );
                   break;
                 }
@@ -1116,10 +1129,19 @@ export class DtlsSocket {
       );
       return;
     }
-    this.dtls.remoteChangeCipherSpecEpoch = Math.max(
-      this.dtls.remoteChangeCipherSpecEpoch,
-      epoch + 1,
-    );
+    // The handshake runs in epoch 0 (werift's renegotiation() restarts a
+    // fresh epoch-0 context), so the peer's CCS is an epoch-0 record that
+    // starts epoch 1. A CCS claiming another epoch is not this handshake's
+    // and must not move the epoch a Finished is expected in.
+    if (epoch !== 0) {
+      log(
+        this.dtls.sessionId,
+        "DTLS 1.2: drop ChangeCipherSpec of unexpected epoch",
+        epoch,
+      );
+      return;
+    }
+    this.dtls.remoteChangeCipherSpecEpoch = 1;
   }
 
   /**
@@ -1129,6 +1151,54 @@ export class DtlsSocket {
    */
   private isAcceptableLegacy12Finished(epoch: number) {
     return epoch > 0 && epoch === this.dtls.remoteChangeCipherSpecEpoch;
+  }
+
+  /**
+   * Hold one pre-authentication 1.2 application-data record: only epoch 1
+   * (the epoch the peer's Finished starts), within the
+   * `maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` caps; the rest is
+   * dropped.
+   */
+  private holdLegacy12EarlyAppData(data: Buffer, epoch: number) {
+    const maxRecords = resolveMaxEarlyAppDataRecords(
+      this.options.maxEarlyAppDataRecords,
+    );
+    const maxBytes = resolveMaxEarlyAppDataBytes(
+      this.options.maxEarlyAppDataBytes,
+    );
+    if (
+      epoch !== 1 ||
+      this.legacy12EarlyAppData.length + 1 > maxRecords ||
+      this.legacy12EarlyAppDataBytes + data.length > maxBytes
+    ) {
+      log(
+        this.dtls.sessionId,
+        "DTLS 1.2: drop application_data before the handshake completed",
+        epoch,
+      );
+      return;
+    }
+    this.legacy12EarlyAppData.push(data);
+    this.legacy12EarlyAppDataBytes += data.length;
+  }
+
+  /** Drop held pre-authentication 1.2 application data. */
+  protected clearLegacy12EarlyAppData() {
+    this.legacy12EarlyAppData = [];
+    this.legacy12EarlyAppDataBytes = 0;
+  }
+
+  /**
+   * After the peer was authenticated and onConnect fired: deliver the held
+   * 1.2 application data in arrival order.
+   */
+  protected flushLegacy12EarlyAppData() {
+    const held = this.legacy12EarlyAppData;
+    this.clearLegacy12EarlyAppData();
+    for (const data of held) {
+      if (!this.connected || this.ended || this.associationTornDown) return;
+      this.notify(this.onData, data);
+    }
   }
 
   /**
@@ -1144,6 +1214,7 @@ export class DtlsSocket {
       error instanceof HandshakeVerificationError
         ? error.alert
         : AlertDesc.HandshakeFailure;
+    this.clearLegacy12EarlyAppData();
     // The alert stops the flights (transport.stopFlights) first, so the
     // retransmit sleepers woken below observe the stop and exit quietly.
     this.abortWithFatalAlert(alert, error);
@@ -1448,6 +1519,7 @@ export class DtlsSocket {
    */
   protected failLegacy12Association(error: Error): boolean {
     if (this.associationTornDown) return false;
+    this.clearLegacy12EarlyAppData();
     this.abortLegacy12Flight(error);
     this.connected = false;
     this.associationTornDown = true;
@@ -1482,6 +1554,7 @@ export class DtlsSocket {
   ): void {
     if (this.associationTornDown) return;
     this.abortLegacy12Flight();
+    this.clearLegacy12EarlyAppData();
     this.connected = false;
     this.associationTornDown = true;
     this.ended = true;
@@ -1860,13 +1933,17 @@ export interface Options {
    * plus SCTP control and reorder burst).
    * Pass `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for trusted P2P with no record /
    * byte cap (the 2 s retention still applies).
+   * DTLS 1.2 applies the same cap to epoch-1 application data that arrives
+   * before the peer's Finished was verified: it is delivered right after
+   * `onConnect`, or dropped when the handshake fails.
    */
   maxEarlyAppDataRecords?: number;
   /**
    * Max bytes of epoch-3 application data buffered before `onConnect`.
    * Default 256 KiB. Raise together with `maxEarlyAppDataRecords`, or pass
    * `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for trusted P2P with no record /
-   * byte cap (the 2 s retention still applies).
+   * byte cap (the 2 s retention still applies). Also caps the DTLS 1.2
+   * pre-`onConnect` hold (see `maxEarlyAppDataRecords`).
    */
   maxEarlyAppDataBytes?: number;
   /**

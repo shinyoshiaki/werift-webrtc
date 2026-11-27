@@ -559,6 +559,7 @@ export class DtlsServer extends DtlsSocket {
             // after flight=6; cancel before onConnect for lifecycle completeness.
             this.cancelLegacy12FlightTimers();
             this.notify(this.onConnect);
+            this.flushLegacy12EarlyAppData();
             if (!this.isCurrentRxGeneration(rxGeneration)) return;
             log(this.dtls.sessionId, "dtls connected");
           }

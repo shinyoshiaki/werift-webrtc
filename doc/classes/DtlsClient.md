@@ -538,6 +538,22 @@ linger until the next RTO after onConnect.
 
 ***
 
+### clearLegacy12EarlyAppData()
+
+> `protected` **clearLegacy12EarlyAppData**(): `void`
+
+Drop held pre-authentication 1.2 application data.
+
+#### Returns
+
+`void`
+
+#### Inherited from
+
+[`DtlsSocket`](DtlsSocket.md).[`clearLegacy12EarlyAppData`](DtlsSocket.md#clearlegacy12earlyappdata)
+
+***
+
 ### clearSendPeerPin()
 
 > `protected` **clearSendPeerPin**(): `void`
@@ -779,6 +795,23 @@ is a no-op), fire onClose once, then close the transport.
 #### Overrides
 
 [`DtlsSocket`](DtlsSocket.md).[`finishPeerCloseNotify`](DtlsSocket.md#finishpeerclosenotify)
+
+***
+
+### flushLegacy12EarlyAppData()
+
+> `protected` **flushLegacy12EarlyAppData**(): `void`
+
+After the peer was authenticated and onConnect fired: deliver the held
+1.2 application data in arrival order.
+
+#### Returns
+
+`void`
+
+#### Inherited from
+
+[`DtlsSocket`](DtlsSocket.md).[`flushLegacy12EarlyAppData`](DtlsSocket.md#flushlegacy12earlyappdata)
 
 ***
 

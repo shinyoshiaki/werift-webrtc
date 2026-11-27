@@ -3,6 +3,7 @@ import { DtlsAlertError } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { AlertDesc, ContentType } from "../../src/record/const";
 import { FragmentedHandshake } from "../../src/record/message/fragment";
+import { DtlsPlaintext } from "../../src/record/message/plaintext";
 import { parsePacket } from "../../src/record/receive";
 import {
   createDtlsPair,
@@ -44,6 +45,46 @@ const isFlight6Datagram = (data: Buffer) =>
       p.recordLayerHeader.epoch > 0 ||
       p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
   );
+
+/** A plaintext ChangeCipherSpec record (body 01) claiming `epoch`. */
+const strayChangeCipherSpecRecord = (epoch: number) =>
+  new DtlsPlaintext(
+    {
+      contentType: ContentType.changeCipherSpec,
+      protocolVersion: { major: 255 - 1, minor: 255 - 2 },
+      epoch,
+      sequenceNumber: 800,
+      contentLen: 1,
+    },
+    Buffer.from([1]),
+  ).serialize();
+
+/**
+ * Hold the server's Flight6 (ChangeCipherSpec + Finished) on the way to the
+ * client while its application data still passes, so data overtakes the
+ * Finished; `release()` delivers the held datagrams.
+ */
+const holdServerFlight6 = (pair: ReturnType<typeof createDtlsPair>) => {
+  let held: Buffer[] | undefined = [];
+  pair.serverTransport.impair = (data) => {
+    const appData = parsePacket(data).some(
+      (p) => p.recordLayerHeader.contentType === ContentType.applicationData,
+    );
+    if (held && !appData && isFlight6Datagram(data)) {
+      held.push(data);
+      return [];
+    }
+    return [data];
+  };
+  return {
+    release() {
+      const datagrams = held ?? [];
+      held = undefined;
+      for (const d of datagrams)
+        pair.clientTransport.onData(d, pair.serverTransport.address);
+    },
+  };
+};
 
 /** A plaintext (epoch 0) Finished with `message_seq` and garbage verify_data. */
 const forgedFinishedRecord = (messageSeq: number) =>
@@ -236,64 +277,86 @@ describe("e2e/self12 peer auth: Finished verification", () => {
     expect(seen.clientErrors).toEqual([]);
   });
 
-  test("application data received before the client handshake completes is dropped", async () => {
-    // Arrange: server の最初の Flight6 を遅らせ、その間に server のアプリデータを先に届ける
-    const pair = createDtlsPair();
-    let held: Buffer[] | undefined = [];
-    pair.serverTransport.impair = (data) => {
-      if (held && isFlight6Datagram(data)) {
-        const appData = parsePacket(data).some(
+  test.each([
+    ["client", 5],
+    ["server", 5],
+    ["client", 0xffff],
+    ["server", 0xffff],
+  ] as const)(
+    "a ChangeCipherSpec of another epoch toward the %s (epoch %s) does not block the handshake",
+    async (target, epoch) => {
+      // Arrange: 正規の CCS の前後に、別 epoch を名乗る平文 CCS（本文 01）を注入する
+      const pair = createDtlsPair();
+      const sender =
+        target === "client" ? pair.serverTransport : pair.clientTransport;
+      sender.impair = (data) =>
+        parsePacket(data).some(
           (p) =>
-            p.recordLayerHeader.contentType === ContentType.applicationData,
-        );
-        if (!appData) {
-          held.push(data);
-          return [];
-        }
-      }
-      return [data];
-    };
+            p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
+        )
+          ? [
+              strayChangeCipherSpecRecord(epoch),
+              data,
+              strayChangeCipherSpecRecord(epoch),
+            ]
+          : [data];
+      const seen = observeDtlsPair(pair);
+
+      // Act: ハンドシェイクを開始する
+      void pair.client.connect();
+      await waitUntil(() => seen.serverConnected && seen.clientConnected, 8000);
+
+      // Assert: 別 epoch の CCS は期待 epoch を変えず、正規の Finished で両側が接続する
+      expect(seen.serverConnected).toBe(true);
+      expect(seen.clientConnected).toBe(true);
+      expect(seen.serverErrors).toEqual([]);
+      expect(seen.clientErrors).toEqual([]);
+    },
+    15_000,
+  );
+
+  test("application data that overtakes the server Finished is delivered after onConnect", async () => {
+    // Arrange: server の Flight6 を client へ届く前に保留する
+    const pair = createDtlsPair();
+    const flight6 = holdServerFlight6(pair);
     const seen = observeDtlsPair(pair);
     const order: string[] = [];
     pair.client.onConnect.subscribe(() => order.push("connect"));
     pair.client.onData.subscribe((d) => order.push(d.toString()));
 
-    // Act: server の接続後にアプリデータを送り、届いた後で Flight6 を解放し、
-    // 接続後にもう 1 通送る
+    // Act: server の接続後に送ったデータを Finished より先に届け、その後 Flight6 を届ける
     void pair.client.connect();
     await waitUntil(() => seen.serverConnected);
     await pair.server.send(Buffer.from("early"));
     await new Promise((r) => setTimeout(r, 100));
     const dataBeforeConnect = seen.clientData.length;
-    const release = held;
-    held = undefined;
-    for (const d of release)
-      pair.clientTransport.onData(d, pair.serverTransport.address);
-    await waitUntil(() => seen.clientConnected);
+    flight6.release();
+    await waitUntil(() => seen.clientConnected && seen.clientData.length > 0);
     await pair.server.send(Buffer.from("after"));
-    await waitUntil(() => seen.clientData.length > 0);
-    await new Promise((r) => setTimeout(r, 50));
+    await waitUntil(() => seen.clientData.length > 1);
 
-    // Assert: 接続前のデータは破棄されて後からも配送されず、接続後のデータだけが届く
+    // Assert: Finished 検証前は onData に渡らず、接続後に到着順で届く
     expect(dataBeforeConnect).toBe(0);
-    expect(order).toEqual(["connect", "after"]);
+    expect(order).toEqual(["connect", "early", "after"]);
   });
 
-  test("application data around a failed server Finished is never delivered", async () => {
-    // Arrange: server が誤った Finished を送り、接続直後にアプリデータを送る
+  test("application data that overtakes a wrong server Finished is never delivered", async () => {
+    // Arrange: server が誤った Finished を送り、その Flight6 を保留する
     const pair = createDtlsPair();
     corruptOwnFinished(pair.server as any);
+    const flight6 = holdServerFlight6(pair);
     const seen = observeDtlsPair(pair);
-    pair.server.onConnect.subscribe(() => {
-      void pair.server.send(Buffer.from("must-not-arrive"));
-    });
 
-    // Act: ハンドシェイクを開始し、client の失敗まで待つ
+    // Act: データを Finished より先に届け、その後で誤った Finished を届ける
     void pair.client.connect();
+    await waitUntil(() => seen.serverConnected);
+    await pair.server.send(Buffer.from("must-not-arrive"));
+    await new Promise((r) => setTimeout(r, 100));
+    flight6.release();
     await waitUntil(() => seen.clientErrors.length > 0);
     await new Promise((r) => setTimeout(r, 100));
 
-    // Assert: client は失敗し、アプリデータは onData に届かない
+    // Assert: client は decrypt_error で失敗し、保留したデータは破棄される
     expect(localAlert(seen.clientErrors)?.description).toBe(
       AlertDesc.DecryptError,
     );

@@ -1453,6 +1453,7 @@ export class DtlsClient extends DtlsSocket {
             // onConnect so pending timers/tasks are gone on handshake complete.
             this.cancelLegacy12FlightTimers();
             this.notify(this.onConnect);
+            this.flushLegacy12EarlyAppData();
             log(this.dtls.sessionId, "dtls connected");
           }
           break;
