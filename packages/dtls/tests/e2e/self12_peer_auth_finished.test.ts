@@ -10,6 +10,7 @@ import { parsePacket } from "../../src/record/receive";
 import {
   createDtlsPair,
   createHandshakeRecord,
+  isChangeCipherSpecDatagram,
   isFlight6Datagram,
   localAlert,
   observeDtlsPair,
@@ -572,5 +573,49 @@ describe("e2e/self12 peer auth: server Finished transcript is fixed at Flight5",
     expect(seen.serverErrors).toEqual([]);
     expect(seen.clientConnected).toBe(true);
     expect(seen.serverConnected).toBe(true);
+  });
+});
+
+describe("e2e/self12 peer auth: clearEarlyDataBuffer() and a held Finished", () => {
+  test("clearEarlyDataBuffer() drops held application data but keeps a Finished held until its CCS", async () => {
+    // Arrange: server の CCS を含む datagram を保留し、Finished だけを client に先着させる
+    const pair = createDtlsPair();
+    const seen = observeDtlsPair(pair);
+    let heldCcs: Buffer[] | undefined = [];
+    pair.serverTransport.impair = (data) => {
+      if (heldCcs && isChangeCipherSpecDatagram(data)) {
+        heldCcs.push(data);
+        return [];
+      }
+      return [data];
+    };
+    const client = pair.client as any;
+
+    // Act: Finished が保留されるまで待ち、保留中に clearEarlyDataBuffer() を呼ぶ
+    void pair.client.connect().catch(() => {});
+    await waitUntil(() => !!client.legacy12EarlyFinished, 3000);
+    const before = { ...pair.client.earlyDataStats };
+    pair.client.clearEarlyDataBuffer();
+
+    // Assert: 保留した Finished と保持タイマーは残る（アプリデータの保留はない）
+    expect(client.legacy12EarlyFinished).toBeDefined();
+    expect(client.legacy12EarlyFinishedTimer).toBeDefined();
+    expect(pair.client.earlyDataStats).toEqual(before);
+
+    // Act: 保留していた CCS を届ける
+    const release = heldCcs ?? [];
+    heldCcs = undefined;
+    for (const d of release) {
+      pair.clientTransport.onData(d, pair.serverTransport.address);
+    }
+    await waitUntil(() => seen.clientConnected && seen.serverConnected, 3000);
+
+    // Assert: 保留した Finished で接続し、client は Flight5 を再送しない
+    expect(seen.clientErrors).toEqual([]);
+    expect(seen.serverErrors).toEqual([]);
+    expect(seen.clientConnected).toBe(true);
+    expect(
+      pair.clientTransport.sent.filter(isChangeCipherSpecDatagram),
+    ).toHaveLength(1);
   });
 });

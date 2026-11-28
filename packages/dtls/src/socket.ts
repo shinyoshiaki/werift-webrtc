@@ -198,7 +198,6 @@ export class DtlsSocket {
    * close()): received records are no longer processed.
    */
   private ended = false;
-  /** A received close_notify is a half-close: later application sends are ignored. */
 
   /** When set, DTLS 1.3 engine owns the transport and crypto state. */
   protected engine13?: Dtls13Connection;
@@ -334,11 +333,16 @@ export class DtlsSocket {
   /**
    * @internal Drop pre-authentication application records: the DTLS 1.3
    * early app-data buffer and the DTLS 1.2 records held until the peer's
-   * Finished is verified.
+   * Finished is verified (counted as dropped). A DTLS 1.2 Finished held until
+   * its ChangeCipherSpec is kept: it is handed to the handshake only while
+   * its RX generation, handshake and context are still current, so one of
+   * an abandoned attempt is dropped then, and the current attempt (e.g.
+   * after a SPED fallback) does not wait for the peer's retransmission.
+   * Failure, teardown and renegotiation() drop it as well.
    */
   clearEarlyDataBuffer(): void {
     this.engine13?.clearEarlyAppData();
-    this.clearLegacy12EarlyAppData();
+    this.dropLegacy12EarlyAppDataRecords();
   }
 
   /**
@@ -1542,6 +1546,19 @@ export class DtlsSocket {
   }
 
   /** Empty the 1.2 hold (and its timer, the early Finished) without counting. */
+  /** Drop the held DTLS 1.2 application data (not a held Finished). */
+  private dropLegacy12EarlyAppDataRecords() {
+    for (const { data } of this.legacy12EarlyAppData) {
+      this.countLegacy12EarlyDrop(data.length);
+    }
+    this.legacy12EarlyAppData = [];
+    this.legacy12EarlyAppDataBytes = 0;
+    if (this.legacy12EarlyAppDataTimer) {
+      globalThis.clearTimeout(this.legacy12EarlyAppDataTimer);
+      this.legacy12EarlyAppDataTimer = undefined;
+    }
+  }
+
   private takeLegacy12EarlyAppData() {
     const held = this.legacy12EarlyAppData;
     this.legacy12EarlyFinished = undefined;

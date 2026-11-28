@@ -53,7 +53,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 4. **必須メッセージと受信順序の検証**
    - client: ServerHello → Certificate → ServerKeyExchange →（CertificateRequest）→ ServerHelloDone が揃い、SKE 検証が済む前に Flight5 を送らない。
    - server: `certificateRequest` 時は Certificate + CertificateVerify + ClientKeyExchange + Finished、それ以外は ClientKeyExchange + Finished。証明書ありで CV なし、あるいは期待しないメッセージが来たら失敗にする。
-   - CCS 前の Finished、Finished 後の追加 handshake（再送を除く）を拒否する。（レビューでの決定: CCS 前に届いた Finished は CCS なしでは受理しないが、epoch 1 で復号できたものは 1 つの論理 Finished として保留し（分割された場合は同じ message_seq・length の全断片を上限 16 断片・64 byte まで保持し、CCS 到着後に再組み立てする。RFC 6347 §4.2.3）、同じハンドシェイク・peer・ICE RX 世代の正規の CCS が届いた時点で通常の検証に渡す。UDP の順序逆転を相手の再送に頼らずに回復するため。失敗・終了・世代切替・`clearEarlyDataBuffer()`・renegotiation で破棄する。）
+   - CCS 前の Finished、Finished 後の追加 handshake（再送を除く）を拒否する。（レビューでの決定: CCS 前に届いた Finished は CCS なしでは受理しないが、epoch 1 で復号できたものは 1 つの論理 Finished として保留し（分割された場合は同じ message_seq・length の全断片を上限 16 断片・64 byte まで保持し、CCS 到着後に再組み立てする。RFC 6347 §4.2.3）、同じハンドシェイク・peer・ICE RX 世代の正規の CCS が届いた時点で通常の検証に渡す。UDP の順序逆転を相手の再送に頼らずに回復するため。失敗・終了・世代切替・renegotiation で破棄する（`clearEarlyDataBuffer()` では破棄しない。追加要件 21）。）
 5. **検証失敗時の Fatal Alert と接続終了**
    - 署名不正 / Finished 不一致 → `decrypt_error(51)`。署名アルゴリズムの不一致・未提示 → `illegal_parameter(47)` または `handshake_failure(40)`。証明書の鍵種別が suite と合わない → `unsupported_certificate(43)` または `bad_certificate(42)`。必須メッセージの欠落・順序違反 → `unexpected_message(10)` / `handshake_failure(40)`。
    - 終了処理は既存の `abortWithFatalAlert()` / `endWithFatalAlert()`（`socket.ts`）に揃え、`onError` に `DtlsAlertError(source: "local")` を一度だけ通知する。flight 再送タイマーも止める（`cancelLegacy12FlightTimers`）。
@@ -82,7 +82,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 10. **DTLS 1.2 フライト再送を RFC 6347 どおりに機能させる（打開策検討による追加要件）**
    - 背景: 「不正なレコードは捨て、相手の再送で回復する」方針（CCS 前の Finished の破棄など）は、werift 同士では通るが、anti-replay window を持つ実装（OpenSSL / BoringSSL / Chrome）相手では回復しなかった。develop 時点から、werift の 1.2 フライト再送は初回と同じ record sequence number のバイト列を送っており（分割した各フラグメントも同じ番号）、相手はこれを重複として捨てる。サーバーの最終フライト（Flight6）には再送タイマーがないため、werift クライアントが再送に頼ると相手は二度と応答しなかった。werift 自身は 1.2 の replay window を持たないので、自己対向テストでは見えなかった。
    - 送信ごとに新しい record sequence number を振る（RFC 6347 §4.1）: `DtlsContext.nextRecordSequenceNumber(epoch)` で epoch ごとにカウンタを持ち、epoch 1 へ切り替えた後も epoch 0 の番号は続けて増やす。フライトは番号を振る前のレコード（`FlightDatagram`）を保持し、初回送信・タイマー再送・「flight twice」の再送（Flight4 / 5 / 6）のたびに番号を振る。epoch 1 の Finished は新しい番号で暗号化し直す（`Flight.send` / `sealRecord`）。分割した証明書の各フラグメントも別の番号になる。
-   - CCS より先に届いた Finished の保留（P0-4 のレビュー決定と同じ）: epoch 1 で復号できた Finished を 1 つの論理メッセージとして（分割された場合は全断片を上限付きで）保留し、正規の CCS が届いたら通常の検証経路（`processLegacy12Handshake`）に渡す。渡す前にハンドシェイクの ownership・peer・ICE RX 世代・`DtlsContext` が保留時と同じことを確認し、失敗・終了・`clearEarlyDataBuffer()`・renegotiation で破棄する（`renegotiation()` は暗号コンテキストを交換する前に `clearLegacy12EarlyAppData()` で保留データ・保持タイマー・先着 Finished をまとめて破棄する。同じ RX 世代でも旧データを残さない）。CCS が一度も届かなければ接続しない。回帰テスト: `self12_peer_auth_finished.test.ts`「a Finished split into fragments that all overtake the CCS is reassembled after the CCS, without a retransmission」「renegotiation() drops held application data and its retention timer within one RX generation」。
+   - CCS より先に届いた Finished の保留（P0-4 のレビュー決定と同じ）: epoch 1 で復号できた Finished を 1 つの論理メッセージとして（分割された場合は全断片を上限付きで）保留し、正規の CCS が届いたら通常の検証経路（`processLegacy12Handshake`）に渡す。渡す前にハンドシェイクの ownership・peer・ICE RX 世代・`DtlsContext` が保留時と同じことを確認し、失敗・終了・renegotiation で破棄する（`clearEarlyDataBuffer()` はアプリデータだけを破棄し、保留 Finished は渡す時の確認で旧 attempt のものを落とす。追加要件 21）（`renegotiation()` は暗号コンテキストを交換する前に `clearLegacy12EarlyAppData()` で保留データ・保持タイマー・先着 Finished をまとめて破棄する。同じ RX 世代でも旧データを残さない）。CCS が一度も届かなければ接続しない。回帰テスト: `self12_peer_auth_finished.test.ts`「a Finished split into fragments that all overtake the CCS is reassembled after the CCS, without a retransmission」「renegotiation() drops held application data and its retention timer within one RX generation」。
    - 期待結果（werift ↔ `openssl s_server` / `s_client` の実測）: Finished が CCS より先に届いても再送なしで接続（約 20 ms）、CCS だけの欠落は 1 回の再送で回復、Flight6 全損も再送で回復、werift が分割される大きな証明書を送る場合も両ロールで接続する。
    - テスト: `packages/dtls/tests/e2e/self12_record_sequence.test.ts`（replay window を持つ相手で Flight6 が失われても再送で接続する。分割・再送・Flight6 再送・アプリデータの全レコードで `epoch:seq` が重複しない）、`self12_openssl_record_recovery.test.ts`（OpenSSL 相手に、client は Flight6 の 4 種の障害と大きなクライアント証明書、server は Finished 先着と大きなサーバー証明書）、`self12_peer_auth_generation.test.ts`（旧世代で保留した Finished は処理しない）、既存の順序逆転テストを「再送なし（各側の CCS 送信が 1 回）で接続」に強化。共通ヘルパーは `tests/utils.ts`（`createReplayWindowImpairment` / `recordsWithoutSequence` / `sentRecordNumbers`）と `tests/fixture.ts`（`spawnOpensslDtls12Client`）。「バイト一致の再送」を前提にしていた既存テスト 3 件は「レコード内容は同じで番号だけ新しい」確認に変更した。
    - 今後 1.2 の破棄・保留を伴う変更をするときは、OpenSSL か `createReplayWindowImpairment` を相手に、順序逆転・欠落・全損 × client / server × 証明書サイズを試し、送信した全レコードの `epoch:seq` が異なることを `sentRecordNumbers` で確認する。
@@ -104,7 +104,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
      |---|---|
      | レコード番号 | 再送・分割・HVR・アラートを含め、送信した全レコードの `epoch:seq` が一意 |
      | サイズ | すべてのハンドシェイク datagram が `min(mtu, 65507)` 以下、すべての平文レコード本体が 2^14 byte 以下。`mtu` は DTLS 1.2 では 50 以上の整数（未満は生成時に例外）、65507 超は 65507 に丸める。分割長の AEAD 分は交渉しうる全 suite の最大値（`DTLS12_RECORD_EXPANSION`、suite 追加時はテストが失敗する） |
-     | 保留（app data / Finished） | 件数・バイト・2 秒の上限、ICE RX 世代・handshake ownership・`DtlsContext` の確認があり、失敗・終了・renegotiation・`clearEarlyDataBuffer()` で破棄され、破棄が `earlyDataStats` / `getStats()` に計上される |
+     | 保留（app data / Finished） | 件数・バイト・2 秒の上限、ICE RX 世代・handshake ownership・`DtlsContext` の確認があり、失敗・終了・renegotiation で破棄され（app data は `clearEarlyDataBuffer()` でも破棄。Finished は渡す時の世代・所有権の確認で旧 attempt のものを落とす）、破棄が `earlyDataStats` / `getStats()` に計上される |
      | 設定 | コンストラクタ / `setConfiguration()` で同期的に検証され、失敗時は設定が変わらず、`null` / NaN / 0 / 負数 / 非整数を拒否する（`EARLY_APP_DATA_UNLIMITED` は可）。比較は実効値で行う |
 
    - **マトリクステスト**: `packages/dtls/tests/e2e/self12_peer_auth_matrix.test.ts` — `mtu` {50, 61, 100, 1200, 20000} × 証明書 {小, 2.5 KB, 16 KiB 超} × クライアント認証 {あり, なし} × 損失 {なし, Flight6 全損, 10%} の 90 通り（両ロールが werift、両方向に replay window）と mtu=70000。各ケースで、接続・エラーなし・両ロールの全送信が上記のサイズと番号の不変条件を満たすこと・replay window が何も捨てないことを確認する（`wireInvariantViolations` / `seededLoss` は `tests/utils.ts`）。OpenSSL 相手は `self12_openssl_record_recovery.test.ts` の「mtu matrix」（mtu {61, 1200} × werift {client, server}、大きな証明書・クライアント認証あり）。suite と AEAD 分の対応は `tests/record/builder.test.ts`。
@@ -177,7 +177,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 回帰テスト: `alert.test.ts`「close() after a local fatal alert」に dual-stack client（1.3 で接続）・1.3 client・1.3 server の `sendAlert(fatal)` を追加し、getter の判定を「throw しない」から「空でない Buffer を返す」に強めた（server も常に `certificateRequest: true`）。送信後 300 ms エラーが 1 回のまま、`close()` 後に getter が拒否され `engine13` と transport が解放されることも確認する。client の 2 ケースは修正前の HEAD で失敗する（1.3 server は修正前から通る）。
    - **既知の制約（develop と同じ挙動で、今回は変更しない）**:
      - server の HelloVerifyRequest（Flight2）のレコード番号は ClientHello の番号を echo せず、自分の epoch 0 カウンターを使う（RFC 6347 §4.2.1 は echo を MUST とする）。echo にすると後続のフライトとの番号の関係や相手の replay window に影響するため、別チケットで扱う。
-     - `clearEarlyDataBuffer()`（SPED fallback / ICE 世代リセット）は、1.2 の認証前アプリデータと一緒に CCS より先に届いた Finished の保留も破棄する。中止した attempt のデータを残さない意図どおりで、影響は相手の再送までの遅延だけ。
+     - `clearEarlyDataBuffer()` と先着 Finished: 追加要件 21 で変更（アプリデータだけを破棄し、保留 Finished は残す）。
 
 20. **レビューでの決定: server Finished の transcript の固定、未使用の `checkHandshakesExist`、dual-stack の cookie 経路の HVR**
    - **Finished の transcript を Finished の message_seq で切る**: client は自分の Finished を組み立てた時点の transcript（ServerHello .. ServerHelloDone の検証済み server flight と client flight、自分の Finished を含む）を `Flight5` に保存し、server Finished の検証にはそれを使う（従来は検証時点の cache[4] 全体）。server も自分の Finished を、検証済みの client Finished の message_seq までの transcript で計算する（従来は cache[5] 全体）。Flight5 の後に cache に入ったメッセージで正当な Finished が不一致にならない。
@@ -185,6 +185,11 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
      - 回帰テスト: `self12_peer_auth_finished.test.ts`「server Finished transcript is fixed at Flight5」（Flight6 の保留中に server が送っていない CertificateRequest を client の cache[4] に入れても、両側がエラーなく接続する。修正前の HEAD では client が `decrypt_error`）。
    - **`DtlsContext.checkHandshakesExist` を削除**: 呼び出し元がなく、型の有無だけでフライトの完了を判定する方式（message_seq の欠番を見ない）が再び使われないようにする。
    - **既知の制約（develop と同じ挙動で、今回は変更しない）**: dual-stack client（`[V1_3, V1_2]`）が 1.2 専用 server へ datagram を複製する経路でつなぐと接続しない（develop でも同じ。`DtlsVersionSelected` が onError に出たまま 10 秒以内に接続しない）。cookie 付き ClientHello を 1.3 の交渉経路（Flight1、message_seq 0）から送るため、追加要件 18 の判定（`flight === 3` と message_seq の比較）の外にある。高 RTT（片道 300 ms）の dual-stack は develop と同じく接続する。changelog と README の「複製する経路」の記述を 1.2 の client に限定し、この制約を明記した。dual-stack の cookie 経路の修正は 1.3 の交渉経路（`resendDualClientHelloWithCookie`）の変更を伴うため別チケットで扱う。
+
+21. **レビューでの決定: JSDoc の位置、`clearEarlyDataBuffer()` と保留 Finished**
+   - **JSDoc**: `Flight5.finishedTranscript` の追加で `offeredSignatureSchemes()` の JSDoc がフィールドの上に移っていたのを、メソッドの直前に戻した。このブランチで変更したファイルを「JSDoc が 2 つ続く」形で走査し、ほかに該当がないことを確認した。develop からある `socket.ts` の対象を持たない JSDoc（「A received close_notify is a half-close …」）も削除した。
+   - **`clearEarlyDataBuffer()` は 1.2 のアプリデータだけを破棄する**: SPED fallback / 世代リセット（webrtc の `restartConnectingAttempt` / `resetSpedGeneration` / `abandonEarlyApplication`）で、CCS を追い越して届いた Finished の保留まで捨てていたため、相手の再送まで接続が遅れていた。保留 Finished は CCS 到着時に ICE RX 世代・ハンドシェイクの所有権・`DtlsContext` を確認してから検証に渡すので、旧 attempt のものはその時点で落ち、残しても安全。アプリデータ（保留・計数・保持タイマー）は従来どおり破棄し、破棄として計上する。失敗・終了・`renegotiation()` では引き続き Finished も破棄する。README を更新。
+   - 回帰テスト: `self12_peer_auth_finished.test.ts`「clearEarlyDataBuffer() and a held Finished」（Finished の保留中に `clearEarlyDataBuffer()` を呼んでも Finished と保持タイマーが残り、計数は変わらず、CCS の到着で client が Flight5 を再送せずに接続する。修正前の HEAD では失敗）。旧世代で保留した Finished を処理しないことは、既存の `self12_peer_auth_generation.test.ts` が引き続き確認する。
 
 ## 3. 技術的な実装アプローチ（調査結果）
 
@@ -273,6 +278,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 18（EMS なしで Certificate を待たずに鍵を導出する、共有テストヘルパーが `tests/utils.ts` にある、`verifyRemoteCertificate` が採用した証明書に 1 回だけ呼ばれる、全 datagram が複製される経路で接続する）がテストで示されている。
 - [ ] 追加要件 19（ローカル fatal 後も選択済みの DTLS 1.3 エンジンの getter が `close()` まで値を返し、`close()` でエンジンと transport が解放される）がテストで示されている。
 - [ ] 追加要件 20（server Finished の検証と server の Finished が Finished の message_seq で切った transcript を使う、`checkHandshakesExist` の削除、dual-stack の複製経路を既知の制約として明記）が満たされている。
+- [ ] 追加要件 21（`clearEarlyDataBuffer()` が 1.2 のアプリデータだけを破棄し、保留 Finished で再送なしに接続する。JSDoc の位置）がテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

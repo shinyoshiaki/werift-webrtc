@@ -118,16 +118,16 @@ export class Flight5 extends Flight {
   }
 
   /**
-   * signature_algorithms (16-bit schemes) of the ClientHello this client
-   * sent: the pure 1.2 list or the dual-stack 1.3 list (which adds
-   * rsa_pss_rsae_sha256 a TLS 1.2 server may pick for ServerKeyExchange).
-   */
-  /**
    * Transcript the server Finished is verified over (every handshake message
    * up to and including this side's Finished), fixed when Flight5 is built.
    */
   private finishedTranscript?: Buffer;
 
+  /**
+   * signature_algorithms (16-bit schemes) of the ClientHello this client
+   * sent: the pure 1.2 list or the dual-stack 1.3 list (which adds
+   * rsa_pss_rsae_sha256 a TLS 1.2 server may pick for ServerKeyExchange).
+   */
   private offeredSignatureSchemes(): number[] {
     const hello = this.dtls.sortedHandshakeCache.find(
       (h) => h.msg_type === HandshakeType.client_hello_1,
