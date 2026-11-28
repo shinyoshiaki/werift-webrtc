@@ -111,6 +111,7 @@ export abstract class Flight {
     // began before a soft timer cancel still tracks the latest association TX gen
     // only when still the active path (fatal/close already bumped gen).
     this.sendGeneration = this.dtls.flightTxGeneration;
+    this.dtls.flightTransmissions = 0;
 
     let retransmitCount = 0;
     const closed = this.transport.closedSignal;
@@ -145,6 +146,7 @@ export abstract class Flight {
       // Association-tagged send: if generation advances before the promise
       // settles, drop the error callback; if already stale, skip TX entirely.
       if (waveGen === this.dtls.flightTxGeneration && !this.dtls.fatalError) {
+        this.dtls.flightTransmissions++;
         this.send(buffers).catch((e) => {
           if (
             waveGen !== this.dtls.flightTxGeneration ||

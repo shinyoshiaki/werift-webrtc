@@ -30,6 +30,16 @@ export class Flight3 extends Flight {
    * ClientHello for it would advance message_seq past the ClientHello the
    * server already committed to, so the handshake could never complete.
    *
+   * The message_seq alone cannot tell such a late answer from a re-challenge
+   * by a server that always sends message_seq 0 in its HelloVerifyRequest,
+   * and the cookie cannot either (werift's cookie carries a fresh salt and
+   * timestamp each time). So at most one stale HelloVerifyRequest per extra
+   * copy of the cookie-less ClientHello is ignored (no more can be in flight,
+   * barring duplication on the path); after that, an older message_seq is
+   * taken as a re-challenge again, so such a server is followed on its next
+   * HelloVerifyRequest instead of the client retransmitting a rejected
+   * ClientHello until it gives up.
+   *
    * @param hvrMessageSeq message_seq of the HelloVerifyRequest; omitted when
    *   the caller has no handshake header (then every HVR is processed).
    */
@@ -53,15 +63,27 @@ export class Flight3 extends Flight {
       rechallenge &&
       hvrMessageSeq !== undefined &&
       clientHello.messageSeq !== undefined &&
-      hvrMessageSeq < clientHello.messageSeq
+      hvrMessageSeq < clientHello.messageSeq &&
+      this.dtls.staleHelloVerifyRequestBudget > 0
     ) {
+      this.dtls.staleHelloVerifyRequestBudget -= 1;
       log(
         this.dtls.sessionId,
         "ignore stale HelloVerifyRequest for an older ClientHello",
-        { hvrMessageSeq, clientHelloMessageSeq: clientHello.messageSeq },
+        {
+          hvrMessageSeq,
+          clientHelloMessageSeq: clientHello.messageSeq,
+          budgetLeft: this.dtls.staleHelloVerifyRequestBudget,
+        },
       );
       return;
     }
+    // Every other copy of the ClientHello this HelloVerifyRequest answers
+    // (sent by the flight now superseded) may still be answered late.
+    this.dtls.staleHelloVerifyRequestBudget = Math.max(
+      0,
+      this.dtls.flightTransmissions - 1,
+    );
     this.dtls.flight = 3;
     // Invalidate any prior Flight3 retransmit loop (stale cookie).
     this.dtls.hvrGeneration += 1;

@@ -64,6 +64,18 @@ export class DtlsContext {
    */
   hvrGeneration = 0;
   /**
+   * @internal Copies of the current flight sent so far (first send and
+   * timer retransmissions of {@link Flight.transmit}); reset when a flight
+   * starts transmitting.
+   */
+  flightTransmissions = 0;
+  /**
+   * @internal How many more HelloVerifyRequests answering an older
+   * ClientHello the client may ignore as stale: one per extra copy of the
+   * cookie-less ClientHello it sent (set by the first HelloVerifyRequest).
+   */
+  staleHelloVerifyRequestBudget = 0;
+  /**
    * Association-wide flight TX generation. Bumped on hard-close / version
    * commit away from 1.2 / fatal so in-flight `transport.send` completions
    * cannot surface error callbacks or drive further retransmit side effects.

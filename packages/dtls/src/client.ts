@@ -626,8 +626,18 @@ export class DtlsClient extends DtlsSocket {
   /**
    * Reject Public data / re-connect APIs while dual is probing or after hard close.
    * Active committed12 / committed13 / pure 1.2 (none) are allowed.
+   *
+   * After this side sent a fatal alert, `dualPhase` is closed but the
+   * association is not torn down until close(): the base rules apply then
+   * (the same as `DtlsServer` and before dual-stack teardown on a local
+   * fatal alert), so `remoteCertificate` / the exporter stay readable from
+   * an onError listener.
    */
   protected assertReadyForApplicationApi(op: string): void {
+    if (this.dualPhase === "closed" && !this.associationTornDown) {
+      super.assertReadyForApplicationApi(op);
+      return;
+    }
     if (this.dualPhase === "closed" || this.associationTornDown) {
       throw new Error(`DTLS association is closed; cannot ${op}`);
     }

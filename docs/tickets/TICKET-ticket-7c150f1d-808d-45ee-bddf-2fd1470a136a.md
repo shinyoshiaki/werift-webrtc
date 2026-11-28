@@ -152,10 +152,16 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 16. **レビューでの決定: fatal alert 後の `close()`、高遅延経路の HelloVerifyRequest、再送の失敗、SKE の named curve**
    - **fatal alert 後の `close()`（退行の修正）**: 追加要件 15 のフックが `dualPhase` を closed にするため、client の後の `close()` が「すでに closed」として `onClose`・`connected = false`・`associationTornDown` を飛ばしていた（develop と server は `onClose` を 1 回出す）。`closeAssociationHard()` の closed 分岐でも、まだ終端していなければ終端遷移と `onClose` の 1 回発火を通す。onClose 内からの再入 `close()` や 2 回目の `close()` では再発火しない。
    - **古い HelloVerifyRequest を再チャレンジとして扱わない**: 往復遅延が最初の ClientHello の再送タイマー（500 ms）を超えると、server は ClientHello の各コピーに HelloVerifyRequest を返す。client は cookie 付き ClientHello（message_seq 1）を送った後に届く message_seq 0 の HelloVerifyRequest でも ClientHello を message_seq 2 で出し直し、message_seq 1 で確定した server と食い違って接続できなかった（EMS なしは develop では接続、EMS あり＝WebRTC 経路は develop でも失敗）。HelloVerifyRequest の message_seq が最後に送った ClientHello より小さいもの（server は応答する ClientHello の message_seq を返す、RFC 6347 §4.2.2 / errata 5186。werift・OpenSSL・mbedTLS が該当）と、ServerHello 処理開始後（Flight5 生成後）のものは無視する。
-     - 既知の制約: HelloVerifyRequest の message_seq を常に 0 にする server が cookie 付き ClientHello を本当に再チャレンジした場合は区別できず、その HelloVerifyRequest は無視される（client は cookie 付き ClientHello の再送を続ける）。
+     - 無視する数の上限（追加要件 17 で変更）: 応答した ClientHello の余分なコピー（初回送信を除く再送回数）の数まで。それ以上届いた古い message_seq の HelloVerifyRequest は再チャレンジとして処理する。
    - **"flight twice" の再送の失敗**: Flight4 / 5 / 6 が相手のフライト再送に応じて自分のフライトを 1 回送り直すとき（`Flight.resendLastFlight()`）、送信・暗号化の失敗はログに残し、unhandled rejection にしない（`Flight.transmit` と同じ扱い。develop からの既存問題だが、送り直し時の暗号化で失敗要因が増えたため同時に直す）。
    - **SKE の named curve**: ServerKeyExchange の曲線は named_curve 形式で、client が ClientHello の supported_groups で提示したものでなければ、署名検証の前に `illegal_parameter` で拒否する（RFC 8422 §5.4）。dual-stack client が `namedGroups` で絞った場合も対象。
    - 回帰テスト: `alert.test.ts`「close() after a local fatal alert」（client / server / dual-stack client × 接続後の `sendAlert(fatal)`・`verifyRemoteCertificate` の拒否。`onClose` 1 回・`connected = false`・エラー 1 回）、`self12_high_latency_hvr.test.ts`（片道 300 ms 遅延で EMS なし・あり・dual-stack が接続する。遅延は `tests/utils.ts` の `PairedTransport.delayMs`）、`self12_hvr_rechallenge.test.ts`「HVR for an older ClientHello is ignored」、`tests/flight/retransmission.test.ts`「flight resend for a repeated peer flight」、`self12_peer_auth_signature.test.ts`「named curve not in the offered supported_groups」。client 側・高遅延・再送・曲線のケースは修正前の HEAD で失敗する（server 側の `close()` と dual-stack の高遅延は修正前から通る）。
+
+17. **レビューでの決定: changelog の記載位置、ローカル fatal 後の公開 getter、HVR の stale 判定の上限**
+   - **changelog**: `v0.29.0` はタグ付け済み（36f413e62）。このブランチの変更はすべて `## Unreleased` に書き、出荷済みのエントリ（v0.29.0 の「Smaller DTLS 1.2 wire changes」）はリリース時の文面に戻す。高 RTT 経路での HelloVerifyRequest の扱いと、フライト送り直しの失敗のログ化は Unreleased の Bug Fixes に置く。リリース済みの節にはこのブランチの変更が残っていないことを `git diff <merge-base> -- changelog.md` で確認した（差分は Unreleased の範囲だけ）。
+   - **ローカル fatal 後の公開 getter**: client はローカル fatal alert で `dualPhase` を closed にするため、`onError` の中で `remoteCertificate` / `exportKeyingMaterial` が throw していた（server・develop は `close()` まで読める）。`dualPhase` が closed でも association が終端していない間（ローカル fatal 後、`close()` 前）は基底の判定に従い、両ロールで同じにする。`close()` 後は両ロールとも拒否する。README のライフサイクル節に明記。
+   - **HVR の stale 判定の上限**: message_seq だけでは「初回 ClientHello のコピーへの遅延 HVR（seq 0）」と「message_seq を echo しない server の再チャレンジ（seq 0）」を区別できない。cookie の一致でも判定できない（werift の cookie は毎回 salt と発行時刻を含むため、同じ ClientHello でも別の値になり、高 RTT の werift 同士が直らない）。そこで、古い message_seq の HVR を無視するのは、その HVR が応答しうる ClientHello の余分なコピーの数（`DtlsContext.flightTransmissions` − 1、処理した HVR ごとに `staleHelloVerifyRequestBudget` に設定、どちらも `@internal`）までとし、使い切った後の古い message_seq は再チャレンジとして処理する。経路上の複製でそれ以上届いた場合は従来どおり出し直しになる（既知の制約）。
+   - 回帰テスト: `alert.test.ts`「close() after a local fatal alert」に `onError` 内での getter 読み取りと `close()` 後の拒否を追加（client の 3 ケースは修正前の HEAD で失敗）。`self12_high_latency_hvr.test.ts`「re-challenge by a server that does not echo message_seq」（HVR を常に message_seq 0 にし cookie を 1 回拒否する server と接続する。修正前の HEAD で失敗）。`self12_hvr_rechallenge.test.ts` の単体テストを、上限内の無視・上限後の再チャレンジ・echo する server の再チャレンジの 3 段階に変更。
 
 ## 3. 技術的な実装アプローチ（調査結果）
 
@@ -240,6 +246,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 12（スコープ凍結・不変条件の自己確認・マトリクステスト）が満たされ、マトリクステストと OpenSSL の mtu マトリクスが通る。
 - [ ] 追加要件 14（`renegotiation()` を含むハンドシェイクの置き換えで、古い非同期処理が新しいハンドシェイクを終了・汚染せず、リセット後に再接続できる）が実装され、`self12_peer_auth_renegotiation.test.ts` が通る。
 - [ ] 追加要件 16（fatal alert 後の `close()` で両ロールとも `onClose` が 1 回出る、往復 500 ms 超の経路で EMS の有無によらず接続する、フライト送り直しの失敗が unhandled rejection にならない、提示外の SKE 曲線を `illegal_parameter` で拒否する）がテストで示されている。
+- [ ] 追加要件 17（changelog の変更が Unreleased だけにある、ローカル fatal 後の公開 getter が両ロールで同じ、HVR の stale 判定に上限があり echo しない server の再チャレンジに従う）がテストと差分で示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

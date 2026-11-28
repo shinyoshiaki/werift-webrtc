@@ -1270,7 +1270,25 @@ describe("close() after a local fatal alert", () => {
       const local = pair[c.role];
       const errors: Error[] = [];
       const onClose = vi.fn();
-      local.onError.subscribe((e) => errors.push(e));
+      // onError の中で公開 getter を読んだ結果（throw したかどうか）を記録する
+      const readInOnError: { certificate?: boolean; exporter?: boolean } = {};
+      const readable = (read: () => unknown) => {
+        try {
+          read();
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      local.onError.subscribe((e) => {
+        errors.push(e);
+        readInOnError.certificate = readable(() => local.remoteCertificate);
+        if (local.connected) {
+          readInOnError.exporter = readable(() =>
+            local.exportKeyingMaterial("EXTRACTOR-dtls_srtp", 16),
+          );
+        }
+      });
       local.onClose.subscribe(() => {
         onClose();
         // onClose の中から再度 close() しても 2 回目は発火しない
@@ -1292,6 +1310,10 @@ describe("close() after a local fatal alert", () => {
         expect(errors).toHaveLength(1);
         expect((errors[0] as DtlsAlertError).source).toBe("local");
         expect(onClose).not.toHaveBeenCalled();
+        // Assert: onError の中では client / server とも remoteCertificate（接続後は
+        // exporter も）を読める（close() までは association を終端しない）
+        expect(readInOnError.certificate).toBe(true);
+        expect(readInOnError.exporter).toBe(reject ? undefined : true);
 
         // Act: アプリケーションが close() する（2 回呼ぶ）
         await local.close();
@@ -1301,6 +1323,8 @@ describe("close() after a local fatal alert", () => {
         expect(onClose).toHaveBeenCalledTimes(1);
         expect(local.connected).toBe(false);
         expect(errors).toHaveLength(1);
+        // Assert: close() の後は両ロールとも公開 getter が拒否される
+        expect(() => local.remoteCertificate).toThrow(/closed/i);
       } finally {
         await Promise.allSettled([pair.client.close(), pair.server.close()]);
       }

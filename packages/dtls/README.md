@@ -97,7 +97,7 @@ One `DtlsClient` / `DtlsServer` instance is a **single association**. After any 
 | Peer `close_notify` | `onClose` once (no `onError`) | Dropped | Rejected |
 | Fatal alert / handshake failure | `onError` once (no `onClose`) | Dropped | Rejected |
 
-`onClose` reports a close (close_notify or a local `close()`) only; a fatal alert or another fatal error ends the association with `onError` alone, for DTLS 1.2, 1.3 and dual alike. After this side sent a DTLS 1.2 fatal alert, a later local `close()` still fires `onClose` once, for `DtlsClient` (also dual-stack) and `DtlsServer` alike.
+`onClose` reports a close (close_notify or a local `close()`) only; a fatal alert or another fatal error ends the association with `onError` alone, for DTLS 1.2, 1.3 and dual alike. After this side sent a DTLS 1.2 fatal alert, the association ends at the next local `close()`: until then `remoteCertificate` and the exporter stay readable (for example in the `onError` listener), and that `close()` fires `onClose` once, for `DtlsClient` (also dual-stack) and `DtlsServer` alike.
 
 Other warning alerts keep the association open. Create a **new** client/server for a new handshake.
 
