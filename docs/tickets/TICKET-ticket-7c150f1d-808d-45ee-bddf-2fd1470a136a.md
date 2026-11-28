@@ -118,7 +118,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 13. **レビューでの決定: 先着 Finished の重複と期限、ServerHello の欠落、dual-stack の採番**
    - 先着 Finished の保留: 同じバイト範囲・同じ内容の断片の重複は保留枠（16 断片）を消費しない（RFC 6347 §4.2.3）。保留開始から 2 秒（`EARLY_APP_DATA_RETENTION_MS`、アプリデータの保留と同じ）を過ぎたものは、CCS が届いても検証に渡さず破棄する。
    - ServerHello の欠落: クライアントが ServerHello（Flight5 の生成）を待つ段階でも、現行ハンドシェイクで猶予（約 4.5 秒）が尽きたら `handshake_failure` の fatal alert とローカル `DtlsAlertError` 1 回で終了する（追加要件 11 と同じ経路）。
-   - dual-stack の採番: `[1.3, 1.2]` のクライアントが 1.2 にフォールバックするとき、1.2 の context は 1.3 エンジンが CH-A に使った epoch 0 の番号の続きから振り、待機中の 1.3 エンジンの CH-A 再送も同じカウンタから採番する（`client.ts` の `shareEpoch0RecordSequence`）。応答前の CH-A のバイト一致の再送だけは既知の制約（上記）。
+   - dual-stack の採番: `[1.3, 1.2]` のクライアントが 1.2 にフォールバックするとき、1.2 の context は 1.3 エンジンが CH-A に使った epoch 0 の番号の続きから振り、待機中の 1.3 エンジンがその後に新しく組み立てるレコードも同じカウンタから採番する（`client.ts` の `shareEpoch0RecordSequence`）。CH-A の再送はキャッシュ済みのバイト列のままなので CH-A 自身の番号を繰り返す（既知の制約、上記）。
    - クライアントの終了経路（`close()` / fatal / peer close_notify の `closeAssociationHard()`）でも、サーバーと同様に認証前の保留（アプリデータは破棄として計上、先着 Finished、保持タイマー）を終了通知の前に解放する。
    - クライアントの Certificate は ServerHello 待ちから復帰した後、現行のハンドシェイクと ICE RX 世代を所有しているか再確認してからキャッシュと `verifyRemoteCertificate` に渡す（旧世代の Certificate は現行のハンドシェイクに入らない）。
    - `renegotiation()` と非同期の待機: リセットは ICE RX 世代を保ったまま DtlsContext / CipherContext を交換する。1.2 の各ハンドシェイク処理は開始時のハンドシェイク（`legacy12HandshakeOwnership` と DtlsContext、`socket.ts` の `captureLegacy12Handshake()`）に結び付け、ServerHello 待ち・相手フライトの欠番待ちが解決しても中断されても、所有が変わっていればキャッシュ・証明書検証・アラート・送信をしない（両ロール）。旧コンテキストに結び付いたロール状態（client の Flight5、server の Flight6）もリセットで破棄し（`resetLegacy12RoleHandshake()`）、リセット後のハンドシェイクが接続できるようにする（develop でも接続後の `renegotiation()` からの再接続は旧 Flight5 / Flight6 のため `bad_certificate` で失敗していた）。回帰テスト: `self12_peer_auth_renegotiation.test.ts`（client の 3 段階 × 待機の中断・解決、server の CV 欠番待ち、接続後の client / server 先行リセット。各ケースでリセット直後に終了・エラーがなく、両側リセット後に 1 回だけ再接続し双方向にデータが届く）。6 件すべて修正前の HEAD で失敗する。
@@ -143,11 +143,19 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 既知の制約（develop と同じ挙動で、今回は変更しない）: dual-stack の client が probing 中（1.3 の CH-A と 1.2 の cookie 経路が並行している間）に `renegotiation()` を呼ぶと、`dualPhase` と待機中の 1.3 エンジン（`parkedEngine13`）はそのまま残る。指摘された場合は develop と比較のうえ、既知の制約として扱うか probing 中の `renegotiation()` を拒否するかを決める。
 
 15. **レビューでの決定: ローカル fatal alert の終了範囲、早着上限の生成時検証、保留 Finished のタイマー**
-   - **ローカル fatal alert で association 全体を終える**: この側が fatal alert を送るとき（検証失敗・ServerHello / フライトの欠落・`bad_certificate`・公開 `sendAlert(fatal)`、いずれも `endWithFatalAlert()`）、`endAssociationOnLocalFatalAlert()`（`@internal`）で待機を止め、dual-stack client は待機中の 1.3 候補・carrier を hard-dispose し、`dualPhase` を closed にして 1.2 / cookie 経路の非同期処理を無効にする。transport はアラートの送信完了まで維持し、その後に閉じる。終了通知（ローカル `DtlsAlertError`）は 1 回だけ。
+   - **ローカル fatal alert で association 全体を終える**: この側が fatal alert を送るとき（検証失敗・ServerHello / フライトの欠落・`bad_certificate`・公開 `sendAlert(fatal)`、いずれも `endWithFatalAlert()`）、`endAssociationOnLocalFatalAlert()`（`@internal`）で待機を止め、dual-stack client は待機中の 1.3 候補・carrier を hard-dispose し、`dualPhase` を closed にして 1.2 / cookie 経路の非同期処理を無効にする。公開の終端状態（`connected = false`、`onClose`）は後の `close()` が担う（追加要件 16）。transport はアラートの送信完了まで維持し、その後に閉じる。終了通知（ローカル `DtlsAlertError`）は 1 回だけ。
    - **早着データ上限の生成時検証**: `maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` は DTLS 単体（1.2）でもコンストラクタで検証・確定し、受信処理はその値を使う（不正値は生成時に例外。受信時の例外で黙って破棄しない）。WebRTC の `PeerConfig.dtls` は従来どおり同期的に検証する。
    - **保留 Finished のタイマー**: CCS より先に届いた Finished の保留にも 2 秒のタイマーを付け、CCS や他のレコードが届かなくても 2 秒後に解放する（アプリデータの保留と同じ）。
    - 類似箇所の確認: ローカル fatal の全経路が `endWithFatalAlert()` を通ることを確認した（同じフックで終了範囲がそろう）。生成時検証が必要な設定は `mtu`（追加要件 11）と早着上限で、ほかに受信時まで検証を遅らせる設定はない。保留状態（アプリデータ・Finished）はどちらもタイマーと終了時の解放を持つ。
    - 回帰テスト: `self12_peer_auth_boundaries.test.ts`「local fatal teardown, limit validation, Finished retention timer」（dual-stack client で ServerHello が毎回欠落: ローカル `handshake_failure` が 1 回だけ・`dualPhase=closed`・候補解放・server が alert を受信、その後 3 秒エラーなし／1.2 の client / server が不正な上限を生成時に拒否／保留 Finished が入力なしで 2 秒後にタイマー解放）。いずれも修正前の HEAD では失敗する。
+
+16. **レビューでの決定: fatal alert 後の `close()`、高遅延経路の HelloVerifyRequest、再送の失敗、SKE の named curve**
+   - **fatal alert 後の `close()`（退行の修正）**: 追加要件 15 のフックが `dualPhase` を closed にするため、client の後の `close()` が「すでに closed」として `onClose`・`connected = false`・`associationTornDown` を飛ばしていた（develop と server は `onClose` を 1 回出す）。`closeAssociationHard()` の closed 分岐でも、まだ終端していなければ終端遷移と `onClose` の 1 回発火を通す。onClose 内からの再入 `close()` や 2 回目の `close()` では再発火しない。
+   - **古い HelloVerifyRequest を再チャレンジとして扱わない**: 往復遅延が最初の ClientHello の再送タイマー（500 ms）を超えると、server は ClientHello の各コピーに HelloVerifyRequest を返す。client は cookie 付き ClientHello（message_seq 1）を送った後に届く message_seq 0 の HelloVerifyRequest でも ClientHello を message_seq 2 で出し直し、message_seq 1 で確定した server と食い違って接続できなかった（EMS なしは develop では接続、EMS あり＝WebRTC 経路は develop でも失敗）。HelloVerifyRequest の message_seq が最後に送った ClientHello より小さいもの（server は応答する ClientHello の message_seq を返す、RFC 6347 §4.2.2 / errata 5186。werift・OpenSSL・mbedTLS が該当）と、ServerHello 処理開始後（Flight5 生成後）のものは無視する。
+     - 既知の制約: HelloVerifyRequest の message_seq を常に 0 にする server が cookie 付き ClientHello を本当に再チャレンジした場合は区別できず、その HelloVerifyRequest は無視される（client は cookie 付き ClientHello の再送を続ける）。
+   - **"flight twice" の再送の失敗**: Flight4 / 5 / 6 が相手のフライト再送に応じて自分のフライトを 1 回送り直すとき（`Flight.resendLastFlight()`）、送信・暗号化の失敗はログに残し、unhandled rejection にしない（`Flight.transmit` と同じ扱い。develop からの既存問題だが、送り直し時の暗号化で失敗要因が増えたため同時に直す）。
+   - **SKE の named curve**: ServerKeyExchange の曲線は named_curve 形式で、client が ClientHello の supported_groups で提示したものでなければ、署名検証の前に `illegal_parameter` で拒否する（RFC 8422 §5.4）。dual-stack client が `namedGroups` で絞った場合も対象。
+   - 回帰テスト: `alert.test.ts`「close() after a local fatal alert」（client / server / dual-stack client × 接続後の `sendAlert(fatal)`・`verifyRemoteCertificate` の拒否。`onClose` 1 回・`connected = false`・エラー 1 回）、`self12_high_latency_hvr.test.ts`（片道 300 ms 遅延で EMS なし・あり・dual-stack が接続する。遅延は `tests/utils.ts` の `PairedTransport.delayMs`）、`self12_hvr_rechallenge.test.ts`「HVR for an older ClientHello is ignored」、`tests/flight/retransmission.test.ts`「flight resend for a repeated peer flight」、`self12_peer_auth_signature.test.ts`「named curve not in the offered supported_groups」。client 側・高遅延・再送・曲線のケースは修正前の HEAD で失敗する（server 側の `close()` と dual-stack の高遅延は修正前から通る）。
 
 ## 3. 技術的な実装アプローチ（調査結果）
 
@@ -231,6 +239,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 10（1.2 のレコードを送信・再送ごとに新しい record sequence number で送り、CCS より先に届いた Finished を CCS 到着まで保留する）が実装され、OpenSSL 相手の順序逆転・CCS 欠落・Flight6 全損・分割される大きな証明書（両ロール）で接続できることがテストで示されている。
 - [ ] 追加要件 12（スコープ凍結・不変条件の自己確認・マトリクステスト）が満たされ、マトリクステストと OpenSSL の mtu マトリクスが通る。
 - [ ] 追加要件 14（`renegotiation()` を含むハンドシェイクの置き換えで、古い非同期処理が新しいハンドシェイクを終了・汚染せず、リセット後に再接続できる）が実装され、`self12_peer_auth_renegotiation.test.ts` が通る。
+- [ ] 追加要件 16（fatal alert 後の `close()` で両ロールとも `onClose` が 1 回出る、往復 500 ms 超の経路で EMS の有無によらず接続する、フライト送り直しの失敗が unhandled rejection にならない、提示外の SKE 曲線を `illegal_parameter` で拒否する）がテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

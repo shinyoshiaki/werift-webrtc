@@ -48,7 +48,7 @@ export class Flight4 extends Flight {
   ) {
     if (this.dtls.flight === 4) {
       log(this.dtls.sessionId, "flight4 twice");
-      this.send(this.dtls.lastMessage);
+      this.resendLastFlight();
       return;
     }
     // The cookie-authenticated ClientHello is the one the handshake proceeds

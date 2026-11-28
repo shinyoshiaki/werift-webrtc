@@ -118,6 +118,56 @@ describe("e2e/self12 peer auth: ServerKeyExchange signature (client)", () => {
     expect(seen.clientConnected).toBe(false);
   });
 
+  test.each([
+    {
+      name: "unsupported curve secp384r1",
+      curve: 24,
+      client: {},
+    },
+    {
+      name: "supported x25519 the dual-stack client did not offer",
+      curve: 29,
+      client: {
+        protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+        namedGroups: [23],
+      },
+    },
+  ])(
+    "ServerKeyExchange named curve not in the offered supported_groups ($name) → client illegal_parameter",
+    async ({ curve, client }) => {
+      // Arrange: SKE の named curve を client が提示していない値に書き換える
+      const pair = createDtlsPair({
+        client: client as any,
+        server: { protocolVersions: [DtlsVersion.V1_2] },
+      });
+      pair.serverTransport.impair = createHandshakeTamper({
+        msgType: HandshakeType.server_key_exchange_12,
+        mutate: (body) => {
+          const copy = Buffer.from(body);
+          copy.writeUInt16BE(curve, 1);
+          return copy;
+        },
+      });
+      const seen = observeDtlsPair(pair);
+
+      // Act: ハンドシェイクを開始する
+      void pair.client.connect().catch(() => {});
+      await waitUntil(() => seen.clientErrors.length > 0);
+
+      // Assert: client は提示外の curve を illegal_parameter で拒否し、接続しない
+      expect(localAlert(seen.clientErrors)?.description).toBe(
+        AlertDesc.IllegalParameter,
+      );
+      expect(seen.clientConnected).toBe(false);
+      // Assert: client は Flight5（ChangeCipherSpec）を送らない
+      expect(
+        sentRecords(pair.clientTransport.sent).some(
+          (r) => r.contentType === ContentType.changeCipherSpec,
+        ),
+      ).toBe(false);
+    },
+  );
+
   test("ServerKeyExchange signature algorithm does not match the certificate key → client illegal_parameter", async () => {
     // Arrange: RSA 証明書の server の SKE で signature を ecdsa(3) に書き換える
     const pair = createDtlsPair();

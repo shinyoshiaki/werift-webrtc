@@ -469,3 +469,71 @@ test("e2e/openssl: re-HVR after cookie rotation completes DTLS 1.2", async () =>
     await serverTransport.close().catch(() => {});
   }
 }, 20_000);
+
+/**
+ * 高遅延経路: 初回 ClientHello の再送ごとに届く HelloVerifyRequest
+ * （message_seq 0）は、cookie 付き ClientHello（message_seq 1）を送った後では
+ * 古い応答であり、再チャレンジとして扱わない。cookie 付き ClientHello に対する
+ * 本物の再チャレンジ（message_seq 1）は従来どおり処理する。
+ */
+test("unit/flight3: HVR for an older ClientHello is ignored; HVR for the latest one re-challenges", async () => {
+  // Arrange: message_seq 0 の ClientHello を送信済みの client 状態
+  const transport = await UdpTransport.init("udp4");
+  transport.rinfo = { address: "127.0.0.1", port: 9 } as any;
+  const sent: Buffer[] = [];
+  transport.send = async (buf: Buffer) => {
+    sent.push(Buffer.from(buf));
+  };
+  const dtls = new DtlsContext({ transport } as any, SessionType.CLIENT);
+  dtls.flight = 1;
+  dtls.flightSleep = async () => {
+    dtls.flight = 5;
+  };
+  const hello = new ClientHello(
+    { major: 254, minor: 253 },
+    new DtlsRandom(),
+    Buffer.alloc(0),
+    Buffer.alloc(0),
+    [0xc02f],
+    [0],
+    [],
+  );
+  hello.messageSeq = 0;
+  dtls.sequenceNumber = 1;
+  dtls.lastFlight = [hello] as any;
+  const udp = new TransportContext(transport);
+  const cookieA = Buffer.alloc(20, 0xa1);
+  const cookieStale = Buffer.alloc(20, 0xa2);
+  const cookieB = Buffer.alloc(20, 0xb1);
+  const hvr = (cookie: Buffer) =>
+    new ServerHelloVerifyRequest({ major: 254, minor: 253 }, cookie);
+
+  // Act: 初回 ClientHello への HelloVerifyRequest（message_seq 0）を処理する
+  await new Flight3(udp, dtls).exec(hvr(cookieA), 0);
+  // Assert: cookie 付き ClientHello を message_seq 1 で送る
+  expect(hello.cookie.equals(cookieA)).toBe(true);
+  expect(hello.messageSeq).toBe(1);
+  const afterFirst = sent.length;
+  const generation = dtls.hvrGeneration;
+
+  // Act: ServerHello 待ち（flight 3）に、再送された初回 ClientHello への
+  // HelloVerifyRequest（message_seq 0、別 cookie）が遅れて届く
+  dtls.flight = 3;
+  await new Flight3(udp, dtls).exec(hvr(cookieStale), 0);
+  // Assert: 古い応答なので cookie・message_seq・再送世代を変えず、何も送らない
+  expect(hello.cookie.equals(cookieA)).toBe(true);
+  expect(hello.messageSeq).toBe(1);
+  expect(dtls.sequenceNumber).toBe(2);
+  expect(dtls.hvrGeneration).toBe(generation);
+  expect(sent.length).toBe(afterFirst);
+
+  // Act: cookie 付き ClientHello（message_seq 1）への再チャレンジが届く
+  dtls.flight = 3;
+  await new Flight3(udp, dtls).exec(hvr(cookieB), 1);
+  // Assert: 新しい cookie で ClientHello を message_seq 2 で出し直す
+  expect(hello.cookie.equals(cookieB)).toBe(true);
+  expect(hello.messageSeq).toBe(2);
+  expect(sent.length).toBeGreaterThan(afterFirst);
+
+  await transport.close().catch(() => {});
+});

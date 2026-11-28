@@ -167,7 +167,10 @@ export class DtlsClient extends DtlsSocket {
 
   /**
    * Make the parked 1.3 engine and the current 1.2 context allocate epoch-0
-   * record sequence numbers from one counter (the 1.2 context's).
+   * record sequence numbers from one counter (the 1.2 context's). Only newly
+   * built records draw from it: the engine retransmits CH-A as the cached
+   * datagram, which keeps CH-A's original record number (a known limit, the
+   * same as without dual-stack probing).
    */
   private shareEpoch0RecordSequence(engine: Dtls13Connection) {
     this.dtls.continueRecordSequenceFrom(0, engine.recordSeqEpoch0);
@@ -255,9 +258,10 @@ export class DtlsClient extends DtlsSocket {
         this.srtp = new (this.srtp.constructor as any)();
         // One epoch-0 record number space for the association (RFC 6347
         // §4.1): the 1.2 cookie path continues after the numbers the 1.3
-        // engine used for CH-A, and the parked engine's CH-A retransmits
-        // draw from the same counter, so the server's replay window never
-        // sees a number twice.
+        // engine used for CH-A, and records the parked engine builds later
+        // draw from the same counter, so the cookie ClientHello never reuses
+        // a CH-A number. A CH-A retransmit resends the cached datagram and
+        // so repeats CH-A's own number (known limit, unchanged).
         this.shareEpoch0RecordSequence(engine);
         // Dual extensions: keep advertising full supported_versions preference order
         this.setupExtensionsForDualCookiePath();
@@ -379,6 +383,19 @@ export class DtlsClient extends DtlsSocket {
     // - Peer/fatal finish path: hardDisposeCandidates + candidates still present
     // - Re-entrant local close() from onClose handlers: pure no-op (outer continues)
     if (this.dualPhase === "closed") {
+      // A local fatal alert (endAssociationOnLocalFatalAlert) ends the
+      // candidates and in-flight work but leaves the public terminal state
+      // to close(): mark the association torn down and fire onClose once,
+      // the same as the server and a close() without an earlier alert.
+      if (!this.associationTornDown) {
+        this.abortLegacy12Flight();
+        this.connected = false;
+        this.associationTornDown = true;
+        this.abortAssociationWaits();
+        if (opts?.firePublicOnClose) {
+          this.notify(this.onClose);
+        }
+      }
       if (
         opts?.hardDisposeCandidates &&
         (this.engine13 || this.parkedEngine13)
@@ -442,6 +459,8 @@ export class DtlsClient extends DtlsSocket {
    * and invalidate in-flight 1.2 / cookie-path async work, so no candidate
    * reports an error after the single local DtlsAlertError. The transport
    * stays open until the alert was sent (the base closes it afterwards).
+   * The public terminal state (connected = false, onClose) stays with a
+   * later close(): see {@link closeAssociationHard}.
    */
   protected override endAssociationOnLocalFatalAlert(): void {
     super.endAssociationOnLocalFatalAlert();
@@ -1330,10 +1349,23 @@ export class DtlsClient extends DtlsSocket {
       switch (handshake.msg_type) {
         case HandshakeType.hello_verify_request_3:
           {
+            // A ServerHello was already processed: the server committed to a
+            // ClientHello, so a late HelloVerifyRequest (answering an older
+            // ClientHello copy on a high-RTT or duplicating path) is stale.
+            if (this.flight5) {
+              log(
+                this.dtls.sessionId,
+                "ignore HelloVerifyRequest after ServerHello",
+              );
+              break;
+            }
             const verifyReq = ServerHelloVerifyRequest.deSerialize(
               handshake.fragment,
             );
-            await new Flight3(this.transport, this.dtls).exec(verifyReq);
+            await new Flight3(this.transport, this.dtls).exec(
+              verifyReq,
+              handshake.message_seq,
+            );
             if (!isActive()) return;
             // Do not overwrite dualResume with the cookie-bearing CH2 body.
             // dualResume is the original dual CH-A used if a 1.3 SH/HRR for

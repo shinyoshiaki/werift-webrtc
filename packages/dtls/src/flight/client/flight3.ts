@@ -21,8 +21,19 @@ export class Flight3 extends Flight {
    * expired cookie, server restart, address change). First HVR arrives while
    * flight is still 1; a re-challenge HVR arrives while flight is 3 (waiting
    * for Flight4). Do not throw on the second case.
+   *
+   * A HelloVerifyRequest that answers an older ClientHello than the one last
+   * sent is stale, not a re-challenge: the server echoes the message_seq of
+   * the ClientHello it answers (RFC 6347 §4.2.2, errata 5186), and on a path
+   * whose RTT exceeds the first retransmission timeout every copy of the
+   * cookie-less ClientHello gets its own HelloVerifyRequest. Re-sending the
+   * ClientHello for it would advance message_seq past the ClientHello the
+   * server already committed to, so the handshake could never complete.
+   *
+   * @param hvrMessageSeq message_seq of the HelloVerifyRequest; omitted when
+   *   the caller has no handshake header (then every HVR is processed).
    */
-  async exec(verifyReq: ServerHelloVerifyRequest) {
+  async exec(verifyReq: ServerHelloVerifyRequest, hvrMessageSeq?: number) {
     // After ServerHello path advanced, ignore late HVR.
     if (this.dtls.flight > 3) {
       log(
@@ -33,7 +44,24 @@ export class Flight3 extends Flight {
       return;
     }
 
+    const [clientHello] = this.dtls.lastFlight as [ClientHello];
+    if (!clientHello) {
+      throw new Error("Flight3: no ClientHello in lastFlight for HVR cookie");
+    }
     const rechallenge = this.dtls.flight === 3;
+    if (
+      rechallenge &&
+      hvrMessageSeq !== undefined &&
+      clientHello.messageSeq !== undefined &&
+      hvrMessageSeq < clientHello.messageSeq
+    ) {
+      log(
+        this.dtls.sessionId,
+        "ignore stale HelloVerifyRequest for an older ClientHello",
+        { hvrMessageSeq, clientHelloMessageSeq: clientHello.messageSeq },
+      );
+      return;
+    }
     this.dtls.flight = 3;
     // Invalidate any prior Flight3 retransmit loop (stale cookie).
     this.dtls.hvrGeneration += 1;
@@ -43,10 +71,6 @@ export class Flight3 extends Flight {
     // (Object map — do not assign [].)
     this.dtls.handshakeCache = {};
 
-    const [clientHello] = this.dtls.lastFlight as [ClientHello];
-    if (!clientHello) {
-      throw new Error("Flight3: no ClientHello in lastFlight for HVR cookie");
-    }
     log(
       this.dtls.sessionId,
       rechallenge ? "HVR re-challenge" : "HVR first",

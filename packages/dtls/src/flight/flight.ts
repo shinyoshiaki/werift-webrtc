@@ -250,6 +250,18 @@ export abstract class Flight {
     return Promise.all(wire.map((v) => this.transport.send(v)));
   };
 
+  /**
+   * Resend the last flight once because the peer repeated its own flight
+   * ("flight twice"). Fire-and-forget like a {@link transmit} wave: a send or
+   * seal failure is logged, never left as an unhandled rejection.
+   */
+  protected resendLastFlight() {
+    this.send(this.dtls.lastMessage).catch((e) => {
+      if (this.dtls.flight === 99 || this.dtls.fatalError) return;
+      err(this.dtls.sessionId, "fail to resend flight", e);
+    });
+  }
+
   private setState(state: FlightType) {
     this.state = state;
   }

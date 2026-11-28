@@ -1207,3 +1207,103 @@ describe("実 UDP socket での close の完了待ち", () => {
     }
   }, 10_000);
 });
+
+/**
+ * 自分が fatal alert を送った後の close(): client / server とも終端状態
+ * （connected = false）になり、onClose を 1 回だけ発火する。dual-stack client
+ * の fatal alert 用終了処理（1.3 候補の破棄）が close() の終端遷移を飛ばして
+ * いた退行の回帰テスト。
+ */
+describe("close() after a local fatal alert", () => {
+  type Role = "client" | "server";
+  const cases: {
+    name: string;
+    role: Role;
+    trigger: "sendAlert" | "verifyRemoteCertificate";
+    clientVersions?: DtlsVersion[];
+  }[] = [
+    {
+      name: "client, sendAlert after connect",
+      role: "client",
+      trigger: "sendAlert",
+    },
+    {
+      name: "server, sendAlert after connect",
+      role: "server",
+      trigger: "sendAlert",
+    },
+    {
+      name: "dual-stack client, sendAlert after DTLS 1.2 connect",
+      role: "client",
+      trigger: "sendAlert",
+      clientVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+    },
+    {
+      name: "client, verifyRemoteCertificate rejects",
+      role: "client",
+      trigger: "verifyRemoteCertificate",
+    },
+    {
+      name: "server, verifyRemoteCertificate rejects",
+      role: "server",
+      trigger: "verifyRemoteCertificate",
+    },
+  ];
+
+  for (const c of cases) {
+    test(`${c.name}: close() fires onClose once and ends the connection`, async () => {
+      // Arrange: fatal alert を送る側（local）を決めたペア
+      const reject = c.trigger === "verifyRemoteCertificate";
+      const pair = createDtlsPair({
+        client: {
+          ...(c.clientVersions && { protocolVersions: c.clientVersions }),
+          ...(reject &&
+            c.role === "client" && { verifyRemoteCertificate: () => false }),
+        },
+        server: {
+          protocolVersions: [DtlsVersion.V1_2],
+          ...(reject && { certificateRequest: true }),
+          ...(reject &&
+            c.role === "server" && { verifyRemoteCertificate: () => false }),
+        },
+      });
+      const local = pair[c.role];
+      const errors: Error[] = [];
+      const onClose = vi.fn();
+      local.onError.subscribe((e) => errors.push(e));
+      local.onClose.subscribe(() => {
+        onClose();
+        // onClose の中から再度 close() しても 2 回目は発火しない
+        void local.close();
+      });
+
+      try {
+        // Act: local 側に fatal alert を送らせる
+        if (reject) {
+          void pair.client.connect().catch(() => {});
+          for (let i = 0; i < 200 && errors.length === 0; i++) {
+            await setTimeout(10);
+          }
+        } else {
+          await connectDtlsPair(pair);
+          await local.sendAlert(AlertLevel.fatal, AlertDesc.InternalError);
+        }
+        // Assert: local の DtlsAlertError が 1 回だけ出て、まだ onClose は出ない
+        expect(errors).toHaveLength(1);
+        expect((errors[0] as DtlsAlertError).source).toBe("local");
+        expect(onClose).not.toHaveBeenCalled();
+
+        // Act: アプリケーションが close() する（2 回呼ぶ）
+        await local.close();
+        await local.close();
+
+        // Assert: onClose は 1 回だけ発火し、終端状態になっている
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(local.connected).toBe(false);
+        expect(errors).toHaveLength(1);
+      } finally {
+        await Promise.allSettled([pair.client.close(), pair.server.close()]);
+      }
+    }, 10_000);
+  }
+});

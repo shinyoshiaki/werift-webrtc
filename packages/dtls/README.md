@@ -97,7 +97,7 @@ One `DtlsClient` / `DtlsServer` instance is a **single association**. After any 
 | Peer `close_notify` | `onClose` once (no `onError`) | Dropped | Rejected |
 | Fatal alert / handshake failure | `onError` once (no `onClose`) | Dropped | Rejected |
 
-`onClose` reports a close (close_notify or a local `close()`) only; a fatal alert or another fatal error ends the association with `onError` alone, for DTLS 1.2, 1.3 and dual alike.
+`onClose` reports a close (close_notify or a local `close()`) only; a fatal alert or another fatal error ends the association with `onError` alone, for DTLS 1.2, 1.3 and dual alike. After this side sent a DTLS 1.2 fatal alert, a later local `close()` still fires `onClose` once, for `DtlsClient` (also dual-stack) and `DtlsServer` alike.
 
 Other warning alerts keep the association open. Create a **new** client/server for a new handshake.
 
@@ -171,7 +171,7 @@ A DTLS 1.2 handshake completes (`connected`, `onConnect`) only after these check
 - These checks prove possession of the key on the DTLS path. Whether that certificate is the expected one is a separate check: `verifyRemoteCertificate` (WebRTC: the SDP fingerprint). The fingerprint check relies on the SDP coming from the peer, and the DTLS checks show that whoever answered on the DTLS path holds that certificate's key.
 
 
-- Client: the ServerKeyExchange signature over `client_random || server_random || ServerECDHParams` is verified with the server certificate key before Flight5 is sent. Its scheme must be in the ClientHello `signature_algorithms` and match the key type, and the key type must match the cipher suite (`ECDHE_ECDSA` = EC key, `ECDHE_RSA` = RSA key). The server Finished is verified before `onConnect`.
+- Client: the ServerKeyExchange signature over `client_random || server_random || ServerECDHParams` is verified with the server certificate key before Flight5 is sent. Its scheme must be in the ClientHello `signature_algorithms` and match the key type, and the key type must match the cipher suite (`ECDHE_ECDSA` = EC key, `ECDHE_RSA` = RSA key). The ECDHE curve must be a named curve from the ClientHello `supported_groups` (RFC 8422 §5.4), otherwise `illegal_parameter`. The server Finished is verified before `onConnect`.
 - Server: with `certificateRequest: true` the client must send a non-empty Certificate and a CertificateVerify (an empty Certificate fails with `handshake_failure`, also without `verifyRemoteCertificate`); the CertificateVerify is verified over ClientHello .. ClientKeyExchange with the client certificate key. Its scheme must be in the CertificateRequest. The client Finished is verified before Flight6 is sent. A retransmitted client Finished makes the server resend Flight6 only when it is the verified one.
 - ECDSA and RSA certificates are supported (`rsa_pkcs1_sha256`, `ecdsa_secp256r1_sha256`, and `rsa_pss_rsae_sha256` when a dual-stack ClientHello offered it), with and without the extended master secret.
 - A failure ends the handshake with a fatal alert: `decrypt_error` (bad signature / Finished), `illegal_parameter` (scheme not offered or not matching the key), `unsupported_certificate` (key does not fit the suite), `unexpected_message` / `handshake_failure` (missing or out-of-order message). `onError` receives one `DtlsAlertError` with `source: "local"`, and `error.reason` names the check that failed.

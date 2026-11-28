@@ -1,4 +1,5 @@
 import {
+  CurveType,
   SignatureAlgorithm,
   SignatureScheme,
   signatures,
@@ -21,6 +22,7 @@ import type { DtlsContext } from "../../context/dtls";
 import { SrtpContext } from "../../context/srtp";
 import type { TransportContext } from "../../context/transport";
 import { HandshakeType } from "../../handshake/const";
+import { EllipticCurves } from "../../handshake/extensions/ellipticCurves";
 import { ExtendedMasterSecret } from "../../handshake/extensions/extendedMasterSecret";
 import { RenegotiationIndication } from "../../handshake/extensions/renegotiationIndication";
 import { Signature } from "../../handshake/extensions/signature";
@@ -139,6 +141,30 @@ export class Flight5 extends Flight {
   }
 
   /**
+   * Named groups this client offered in the supported_groups
+   * (elliptic_curves) extension of the ClientHello the server answered;
+   * undefined when the ClientHello carried none (RFC 8422 §4: then the server
+   * may choose any group).
+   */
+  private offeredNamedGroups(): number[] | undefined {
+    const hello = this.dtls.sortedHandshakeCache.find(
+      (h) => h.msg_type === HandshakeType.client_hello_1,
+    );
+    const ext = hello
+      ? ClientHello.deSerialize(hello.fragment).extensions.find(
+          (e) => e.type === EllipticCurves.type,
+        )
+      : undefined;
+    if (!ext || ext.data.length < 2) return undefined;
+    const len = ext.data.readUInt16BE(0);
+    const groups: number[] = [];
+    for (let i = 2; i + 1 < Math.min(ext.data.length, 2 + len); i += 2) {
+      groups.push(ext.data.readUInt16BE(i));
+    }
+    return groups;
+  }
+
+  /**
    * Every server message between ServerHello and ServerHelloDone arrived
    * (no message_seq gap), so the flight can be verified.
    */
@@ -222,6 +248,18 @@ export class Flight5 extends Flight {
         "malformed ServerKeyExchange",
       );
     }
+    // RFC 8422 §5.4: the server's ECDHE parameters must use a named curve
+    // from the client's supported_groups (and the named_curve form).
+    const offeredGroups = this.offeredNamedGroups();
+    if (
+      message.ellipticCurveType !== CurveType.named_curve_3 ||
+      (offeredGroups && !offeredGroups.includes(message.namedCurve))
+    ) {
+      throw new HandshakeVerificationError(
+        AlertDesc.IllegalParameter,
+        `ServerKeyExchange: curve ${message.ellipticCurveType}/${message.namedCurve} was not offered`,
+      );
+    }
     verifyServerKeyExchangeSignature({
       certDer: this.cipher.remoteCertificate,
       clientRandom: this.cipher.localRandom.serialize(),
@@ -281,7 +319,7 @@ export class Flight5 extends Flight {
   async exec() {
     if (this.dtls.flight === 5) {
       log(this.dtls.sessionId, "flight5 twice");
-      this.send(this.dtls.lastMessage);
+      this.resendLastFlight();
       return;
     }
     this.dtls.flight = 5;

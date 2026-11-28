@@ -242,7 +242,7 @@ export class Flight6 extends Flight {
   async exec() {
     if (this.dtls.flight === 6) {
       log(this.dtls.sessionId, "flight6 twice");
-      this.send(this.dtls.lastMessage);
+      this.resendLastFlight();
       return;
     }
     this.dtls.flight = 6;

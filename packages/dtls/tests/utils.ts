@@ -322,6 +322,8 @@ export class PairedTransport implements Transport {
   impair?: (data: Buffer, index: number) => Buffer[];
   /** With {@link impair}: deliver the datagrams of one tick in reverse order. */
   reverseOrder = false;
+  /** One-way latency: deliver each datagram this many ms after it was sent. */
+  delayMs = 0;
   onData: (data: Buffer, addr: Address) => void = () => {};
   private impairedCount = 0;
   private pending?: Buffer[];
@@ -340,9 +342,11 @@ export class PairedTransport implements Transport {
         this.deliverImpaired(peer, this.impair(data, this.impairedCount++));
         return;
       }
-      setImmediate(() => {
+      const deliver = () => {
         if (!peer.closed) peer.onData(data, this.address);
-      });
+      };
+      if (this.delayMs > 0) setTimeout(deliver, this.delayMs);
+      else setImmediate(deliver);
     }
   };
 
