@@ -371,6 +371,10 @@ export class DtlsClient extends DtlsSocket {
      */
     keepTransportOpen?: boolean;
   }): boolean {
+    // Pre-authentication 1.2 holds (application data counted as dropped, an
+    // early Finished, their retention timer) end with the association, before
+    // any onClose / onError listener runs — the same as the server path.
+    this.clearLegacy12EarlyAppData();
     // dualPhase already closed: never re-fire onClose.
     // - Peer/fatal finish path: hardDisposeCandidates + candidates still present
     // - Re-entrant local close() from onClose handlers: pure no-op (outer continues)
@@ -1430,6 +1434,10 @@ export class DtlsClient extends DtlsSocket {
         case HandshakeType.certificate_11:
           {
             if (!(await this.waitForServerHello(isActive))) return;
+            // The wait may have spanned an ICE generation change or a new
+            // handshake: an old datagram's Certificate must neither enter the
+            // current transcript nor reach verifyRemoteCertificate.
+            if (!isActive() || this.handshakeStopped) return;
             this.flight5?.handleHandshake(handshake);
             // Reject the server certificate before flight 5 (Finished) is sent.
             if (!this.verifyRemoteCertificate()) return;

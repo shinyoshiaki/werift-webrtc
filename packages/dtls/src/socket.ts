@@ -74,9 +74,15 @@ const err = debug("werift-dtls : packages/dtls/src/socket.ts : err");
 export class DtlsSocket {
   /** Default upper bound (ms) for waiting until an alert has been sent. */
   static AlertSendTimeoutMs = 200;
-  /** Max `length` of a Finished held before its CCS (verify_data is 12 bytes). */
+  /**
+   * Max `length` of a Finished held before its CCS (verify_data is 12 bytes).
+   * @internal
+   */
   static readonly MaxHeldFinishedLength = 64;
-  /** Max fragments of one Finished held before its CCS. */
+  /**
+   * Max fragments of one Finished held before its CCS.
+   * @internal
+   */
   static readonly MaxHeldFinishedFragments = 16;
 
   public options: Options;
@@ -268,7 +274,10 @@ export class DtlsSocket {
     return this.engine13?.earlyDataStats ?? this.legacy12EarlyDataStats();
   }
 
-  /** DTLS 1.2 held / dropped pre-authentication application data. */
+  /**
+   * DTLS 1.2 held / dropped pre-authentication application data.
+   * @internal
+   */
   protected legacy12EarlyDataStats(): EarlyDataBufferStats {
     return {
       bufferedPackets: this.legacy12EarlyAppData.length,
@@ -1460,6 +1469,7 @@ export class DtlsSocket {
   /**
    * Drop held pre-authentication 1.2 records: application data and a
    * Finished waiting for its ChangeCipherSpec.
+   * @internal
    */
   protected clearLegacy12EarlyAppData() {
     for (const { data } of this.legacy12EarlyAppData) {
@@ -1487,6 +1497,7 @@ export class DtlsSocket {
    * while its accept-time RX generation is still current (a record from an
    * older ICE generation is dropped), re-checked per record because an
    * onData listener may switch the generation.
+   * @internal
    */
   protected flushLegacy12EarlyAppData() {
     this.expireLegacy12EarlyAppData(Date.now());
@@ -1516,6 +1527,7 @@ export class DtlsSocket {
    * end the handshake with the matching fatal alert. onError receives one
    * local {@link DtlsAlertError} whose `reason` is the verification error;
    * connected / onConnect are never reached.
+   * @internal
    */
   protected failLegacy12HandshakeVerification(error: unknown) {
     err(this.dtls.sessionId, "DTLS 1.2 peer authentication failed", error);

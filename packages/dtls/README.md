@@ -163,7 +163,13 @@ server.onError.subscribe((error) => {
 
 ## DTLS 1.2 peer authentication
 
-A DTLS 1.2 handshake completes (`connected`, `onConnect`) only after the peer has proven it holds the private key of its certificate and the handshake transcript matches (RFC 5246 §7.4.3, §7.4.8, §7.4.9). There is no option to turn this off.
+A DTLS 1.2 handshake completes (`connected`, `onConnect`) only after these checks pass (RFC 5246 §7.4.3, §7.4.8, §7.4.9). There is no option to turn them off.
+
+- Both roles always verify the peer's Finished, so the handshake transcript matches on both sides.
+- The client always verifies that the server holds the private key of its certificate (the ServerKeyExchange signature).
+- The server verifies that the client holds the private key of its certificate (CertificateVerify) only with `certificateRequest: true`, since only then does the client authenticate with a certificate. Without it, the client is not authenticated by a certificate. `RTCPeerConnection` always sets it.
+- These checks prove possession of the key on the DTLS path. Whether that certificate is the expected one is a separate check: `verifyRemoteCertificate` (WebRTC: the SDP fingerprint). The fingerprint check relies on the SDP coming from the peer, and the DTLS checks show that whoever answered on the DTLS path holds that certificate's key.
+
 
 - Client: the ServerKeyExchange signature over `client_random || server_random || ServerECDHParams` is verified with the server certificate key before Flight5 is sent. Its scheme must be in the ClientHello `signature_algorithms` and match the key type, and the key type must match the cipher suite (`ECDHE_ECDSA` = EC key, `ECDHE_RSA` = RSA key). The server Finished is verified before `onConnect`.
 - Server: with `certificateRequest: true` the client must send a non-empty Certificate and a CertificateVerify (an empty Certificate fails with `handshake_failure`, also without `verifyRemoteCertificate`); the CertificateVerify is verified over ClientHello .. ClientKeyExchange with the client certificate key. Its scheme must be in the CertificateRequest. The client Finished is verified before Flight6 is sent. A retransmitted client Finished makes the server resend Flight6 only when it is the verified one.

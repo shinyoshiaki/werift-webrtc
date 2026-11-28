@@ -256,30 +256,6 @@ Default upper bound (ms) for waiting until an alert has been sent.
 
 [`DtlsSocket`](DtlsSocket.md).[`AlertSendTimeoutMs`](DtlsSocket.md#alertsendtimeoutms)
 
-***
-
-### MaxHeldFinishedFragments
-
-> `readonly` `static` **MaxHeldFinishedFragments**: `16` = `16`
-
-Max fragments of one Finished held before its CCS.
-
-#### Inherited from
-
-[`DtlsSocket`](DtlsSocket.md).[`MaxHeldFinishedFragments`](DtlsSocket.md#maxheldfinishedfragments)
-
-***
-
-### MaxHeldFinishedLength
-
-> `readonly` `static` **MaxHeldFinishedLength**: `64` = `64`
-
-Max `length` of a Finished held before its CCS (verify_data is 12 bytes).
-
-#### Inherited from
-
-[`DtlsSocket`](DtlsSocket.md).[`MaxHeldFinishedLength`](DtlsSocket.md#maxheldfinishedlength)
-
 ## Accessors
 
 ### connected
@@ -562,23 +538,6 @@ linger until the next RTO after onConnect.
 
 ***
 
-### clearLegacy12EarlyAppData()
-
-> `protected` **clearLegacy12EarlyAppData**(): `void`
-
-Drop held pre-authentication 1.2 records: application data and a
-Finished waiting for its ChangeCipherSpec.
-
-#### Returns
-
-`void`
-
-#### Inherited from
-
-[`DtlsSocket`](DtlsSocket.md).[`clearLegacy12EarlyAppData`](DtlsSocket.md#clearlegacy12earlyappdata)
-
-***
-
 ### clearSendPeerPin()
 
 > `protected` **clearSendPeerPin**(): `void`
@@ -778,32 +737,6 @@ true when the association was torn down now (false when it was
 
 ***
 
-### failLegacy12HandshakeVerification()
-
-> `protected` **failLegacy12HandshakeVerification**(`error`): `void`
-
-DTLS 1.2 peer authentication failed (ServerKeyExchange / CertificateVerify
-signature, Finished, required messages): stop the flight retransmits and
-end the handshake with the matching fatal alert. onError receives one
-local [DtlsAlertError](DtlsAlertError.md) whose `reason` is the verification error;
-connected / onConnect are never reached.
-
-#### Parameters
-
-##### error
-
-`unknown`
-
-#### Returns
-
-`void`
-
-#### Inherited from
-
-[`DtlsSocket`](DtlsSocket.md).[`failLegacy12HandshakeVerification`](DtlsSocket.md#faillegacy12handshakeverification)
-
-***
-
 ### finishPeerCloseNotify()
 
 > `protected` **finishPeerCloseNotify**(): `Promise`\<`void`\>
@@ -819,26 +752,6 @@ to also hard-close its 1.3 candidates and carrier.
 #### Inherited from
 
 [`DtlsSocket`](DtlsSocket.md).[`finishPeerCloseNotify`](DtlsSocket.md#finishpeerclosenotify)
-
-***
-
-### flushLegacy12EarlyAppData()
-
-> `protected` **flushLegacy12EarlyAppData**(): `void`
-
-After the peer was authenticated and onConnect fired: deliver the held
-1.2 application data in arrival order. Each record is delivered only
-while its accept-time RX generation is still current (a record from an
-older ICE generation is dropped), re-checked per record because an
-onData listener may switch the generation.
-
-#### Returns
-
-`void`
-
-#### Inherited from
-
-[`DtlsSocket`](DtlsSocket.md).[`flushLegacy12EarlyAppData`](DtlsSocket.md#flushlegacy12earlyappdata)
 
 ***
 
@@ -1040,22 +953,6 @@ Request KeyUpdate on DTLS 1.3 connections.
 #### Inherited from
 
 [`DtlsSocket`](DtlsSocket.md).[`keyUpdate`](DtlsSocket.md#keyupdate)
-
-***
-
-### legacy12EarlyDataStats()
-
-> `protected` **legacy12EarlyDataStats**(): `EarlyDataBufferStats`
-
-DTLS 1.2 held / dropped pre-authentication application data.
-
-#### Returns
-
-`EarlyDataBufferStats`
-
-#### Inherited from
-
-[`DtlsSocket`](DtlsSocket.md).[`legacy12EarlyDataStats`](DtlsSocket.md#legacy12earlydatastats)
 
 ***
 

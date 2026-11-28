@@ -13,6 +13,7 @@ import {
   createHandshakeRecord,
   createHandshakeTamper,
   createReplayWindowImpairment,
+  deliverWithRxGeneration,
   hugeCertificateOptions,
   largeCertificateOptions,
   observeDtlsPair,
@@ -492,4 +493,127 @@ describe("e2e/self12 peer auth: held Finished, missing ServerHello, dual-stack n
     expect(numbers.length - new Set(numbers).size).toBe(0);
     expect(window.discarded).toEqual([]);
   }, 20_000);
+});
+
+describe("e2e/self12 peer auth: client close and stale-generation Certificate", () => {
+  test("close() of a client holding an early Finished and application data releases both before it resolves", async () => {
+    // Arrange: server の CCS を止め、Finished とアプリデータだけを client に先に届けて保留させる
+    const pair = createDtlsPair();
+    pair.serverTransport.impair = (data) => (carriesCcs(data) ? [] : [data]);
+    const seen = observeDtlsPair(pair);
+    const client = pair.client as any;
+    void pair.client.connect();
+    await waitUntil(() => seen.serverConnected);
+    await pair.server.send(Buffer.alloc(20, 1));
+    await waitUntil(
+      () =>
+        !!client.legacy12EarlyFinished &&
+        pair.client.earlyDataStats.bufferedPackets === 1,
+      2000,
+    );
+    const before = {
+      finished: !!client.legacy12EarlyFinished,
+      timer: !!client.legacy12EarlyAppDataTimer,
+      stats: pair.client.earlyDataStats,
+    };
+
+    // Act: client を close する
+    await pair.client.close();
+
+    // Assert: 保留していた Finished・アプリデータ・保持タイマーは解放され、
+    // アプリデータは破棄として 1 件計上される
+    expect(before).toEqual({
+      finished: true,
+      timer: true,
+      stats: {
+        bufferedPackets: 1,
+        bufferedBytes: 20,
+        droppedPackets: 0,
+        droppedBytes: 0,
+      },
+    });
+    expect(client.legacy12EarlyFinished).toBeUndefined();
+    expect(client.legacy12EarlyAppDataTimer).toBeUndefined();
+    expect(pair.client.earlyDataStats).toEqual({
+      bufferedPackets: 0,
+      bufferedBytes: 0,
+      droppedPackets: 1,
+      droppedBytes: 20,
+    });
+    await pair.server.close();
+  });
+
+  test("a Certificate of an old RX generation that waited for the ServerHello does not enter the current handshake", async () => {
+    // Arrange: 世代つきで受信する client と、server の Flight4 を捕まえて止める経路
+    const verified: number[] = [];
+    let generation = 1;
+    const pair = createDtlsPair({
+      client: {
+        verifyRemoteCertificate: () => {
+          verified.push(generation);
+          return true;
+        },
+      },
+    });
+    pair.client.setExpectedRxGeneration(() => generation);
+    const rx = deliverWithRxGeneration(pair.clientTransport, () => generation);
+    const captured: Buffer[] = [];
+    let capturing = true;
+    pair.serverTransport.impair = (data) => {
+      const isHvr = parsePacket(data).some(
+        (p) =>
+          p.recordLayerHeader.contentType === ContentType.handshake &&
+          p.recordLayerHeader.epoch === 0 &&
+          FragmentedHandshake.deSerialize(p.fragment).msg_type ===
+            HandshakeType.hello_verify_request_3,
+      );
+      if (!capturing || isHvr) return [data];
+      captured.push(...parsePacket(data).map((p) => p.serialize()));
+      return [];
+    };
+    const seen = observeDtlsPair(pair);
+    void pair.client.connect();
+    const typeOf = (record: Buffer) => {
+      const [p] = parsePacket(record);
+      return p.recordLayerHeader.contentType === ContentType.handshake &&
+        p.recordLayerHeader.epoch === 0
+        ? FragmentedHandshake.deSerialize(p.fragment).msg_type
+        : -1;
+    };
+    await waitUntil(() =>
+      captured.some((r) => typeOf(r) === HandshakeType.server_hello_done_14),
+    );
+    const certificate = captured.find(
+      (r) => typeOf(r) === HandshakeType.certificate_11,
+    ) as Buffer;
+    const serverHello = captured.find(
+      (r) => typeOf(r) === HandshakeType.server_hello_2,
+    ) as Buffer;
+
+    // Act: 世代 1 で Certificate だけを先に届け（ServerHello 待ちになる）、世代を 2 に進めて
+    // ServerHello を世代 2 で届ける
+    rx.inject(certificate, 1);
+    await new Promise((r) => setTimeout(r, 50));
+    generation = 2;
+    rx.inject(serverHello, 2);
+    await new Promise((r) => setTimeout(r, 400));
+    const staleCached = !!(
+      pair.client as any
+    ).dtls.handshakeCache[4]?.data.some(
+      (h: FragmentedHandshake) => h.msg_type === HandshakeType.certificate_11,
+    );
+    const verifiedBeforeCurrent = [...verified];
+    for (const record of captured) {
+      if (record !== serverHello) rx.inject(record, 2);
+    }
+    capturing = false;
+    await waitUntil(() => seen.clientConnected && seen.serverConnected, 8000);
+
+    // Assert: 旧世代の Certificate はキャッシュにも検証コールバックにも入らず、
+    // 世代 2 の Certificate で 1 回だけ検証されて接続する
+    expect(staleCached).toBe(false);
+    expect(verifiedBeforeCurrent).toEqual([]);
+    expect(verified).toEqual([2]);
+    expect(seen.clientConnected && seen.serverConnected).toBe(true);
+  }, 15_000);
 });
