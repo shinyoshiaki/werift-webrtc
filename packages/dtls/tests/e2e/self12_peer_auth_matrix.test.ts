@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { ContentType } from "../../src/record/const";
 import { parsePacket } from "../../src/record/receive";
+import { DtlsVersion } from "../../src/version";
 import {
   certificateOptions,
   createDtlsPair,
@@ -9,6 +10,7 @@ import {
   largeCertificateOptions,
   observeDtlsPair,
   seededLoss,
+  sentRecordNumbers,
   waitUntil,
   wireInvariantViolations,
 } from "../utils";
@@ -58,17 +60,26 @@ const arrangeMatrixPair = ({
   clientAuth,
   loss,
   seed,
+  dualStackClient = false,
 }: {
   mtu: number;
   certificate: CertificateSize;
   clientAuth: boolean;
   loss: Loss;
   seed: number;
+  /** Client offers [1.3, 1.2] and falls back to the 1.2-only server. */
+  dualStackClient?: boolean;
 }) => {
   const cert = certificates[certificate];
   const pair = createDtlsPair({
     server: { ...cert, mtu, certificateRequest: clientAuth },
-    client: { ...cert, mtu },
+    client: {
+      ...cert,
+      mtu,
+      ...(dualStackClient
+        ? { protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2] }
+        : {}),
+    },
   });
   const dropRandom = (s: number) => {
     const lose = seededLoss(0.1, s);
@@ -164,4 +175,57 @@ describe("e2e/self12 peer auth matrix: mtu × certificate × client auth × loss
       [],
     );
   }, 15_000);
+
+  test.each(
+    ([50, 61, 1200] as const).flatMap((mtu) =>
+      (["small", "2.5KB"] as const).flatMap((certificate) =>
+        (["none", "10%"] as const).map(
+          (loss) => [mtu, certificate, loss] as const,
+        ),
+      ),
+    ),
+  )(
+    "dual-stack client [1.3, 1.2] → 1.2 server: mtu=%s certificate=%s loss=%s",
+    async (mtu, certificate, loss) => {
+      // Arrange: dual-stack client が 1.2 のみの server にフォールバックする組み合わせ
+      const { pair, windows } = arrangeMatrixPair({
+        mtu,
+        certificate,
+        clientAuth: true,
+        loss,
+        seed: mtu * 7 + certificate.length,
+        dualStackClient: true,
+      });
+      const seen = observeDtlsPair(pair);
+
+      // Act: ハンドシェイクを開始し、両側の接続を待つ
+      void pair.client.connect();
+      await waitUntil(
+        () => seen.clientConnected && seen.serverConnected,
+        25_000,
+      );
+
+      // Assert: 接続し、両ロールの送信が不変条件を満たす。既知の制約（develop と同じ、
+      // DTLS 1.3 エンジンの範囲）として、HVR が届く前の 1.3 の最初の ClientHello（CH-A）の
+      // 再送はキャッシュ済み datagram をそのまま送るため、そのバイト一致の再送だけを除いて判定する
+      expect(seen.clientConnected && seen.serverConnected).toBe(true);
+      expect([...seen.clientErrors, ...seen.serverErrors]).toEqual([]);
+      const sent = pair.clientTransport.sent;
+      const resentChA = sent.filter((d, i) =>
+        sent.slice(0, i).some((earlier) => earlier.equals(d)),
+      );
+      const clientWire = sent.filter((d) => !resentChA.includes(d));
+      expect(wireInvariantViolations(clientWire, mtu)).toEqual([]);
+      expect(wireInvariantViolations(pair.serverTransport.sent, mtu)).toEqual(
+        [],
+      );
+      const chANumbers = new Set(sentRecordNumbers(resentChA));
+      const [toServer, toClient] = windows;
+      expect(toServer.discarded.filter((n) => !chANumbers.has(n))).toEqual([]);
+      expect(toClient.discarded).toEqual([]);
+      await pair.client.close();
+      await pair.server.close();
+    },
+    30_000,
+  );
 });

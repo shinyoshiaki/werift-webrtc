@@ -168,6 +168,8 @@ export class DtlsSocket {
   private legacy12EarlyFinished?: {
     /** Fragments of the same message_seq / length, in arrival order. */
     fragments: FragmentedHandshake[];
+    /** `Date.now()` when holding started (2 s retention, like held app data). */
+    heldAt: number;
     recordEpoch: number;
     peer?: Address;
     meta?: DatagramRxMeta;
@@ -1245,6 +1247,17 @@ export class DtlsSocket {
     ) {
       return false;
     }
+    const now = Date.now();
+    if (
+      this.legacy12EarlyFinished &&
+      now - this.legacy12EarlyFinished.heldAt >= EARLY_APP_DATA_RETENTION_MS
+    ) {
+      log(
+        this.dtls.sessionId,
+        "DTLS 1.2: drop held Finished after the retention",
+      );
+      this.legacy12EarlyFinished = undefined;
+    }
     const current = this.legacy12EarlyFinished;
     const sameMessage =
       current &&
@@ -1255,6 +1268,15 @@ export class DtlsSocket {
       current.fragments[0].message_seq === handshake.message_seq &&
       current.fragments[0].length === handshake.length;
     if (current && sameMessage) {
+      // A duplicate (the same byte range again, e.g. a retransmission that
+      // also overtook the CCS) is absorbed without using a slot.
+      const duplicate = current.fragments.some(
+        (f) =>
+          f.fragment_offset === handshake.fragment_offset &&
+          f.fragment_length === handshake.fragment_length &&
+          f.fragment.equals(handshake.fragment),
+      );
+      if (duplicate) return true;
       if (current.fragments.length >= DtlsSocket.MaxHeldFinishedFragments) {
         return false;
       }
@@ -1263,6 +1285,7 @@ export class DtlsSocket {
       // A different message (or handshake / generation) replaces the slot.
       this.legacy12EarlyFinished = {
         fragments: [handshake],
+        heldAt: now,
         recordEpoch,
         peer,
         meta,
@@ -1319,6 +1342,7 @@ export class DtlsSocket {
     this.legacy12EarlyFinished = undefined;
     if (!held) return;
     if (
+      Date.now() - held.heldAt >= EARLY_APP_DATA_RETENTION_MS ||
       held.dtls !== this.dtls ||
       held.recordEpoch !== this.dtls.remoteChangeCipherSpecEpoch ||
       held.meta?.rxGeneration !== meta?.rxGeneration ||

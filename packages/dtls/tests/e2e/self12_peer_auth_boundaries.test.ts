@@ -1,6 +1,6 @@
 import { X509Certificate } from "crypto";
 import { describe, expect, test } from "vitest";
-import { DtlsAlertError } from "../../src";
+import { DtlsAlertError, DtlsVersion } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { Certificate } from "../../src/handshake/message/certificate";
 import { CertificateVerify } from "../../src/handshake/message/client/certificateVerify";
@@ -11,6 +11,7 @@ import { ecdsaP256CertPem } from "../fixture";
 import {
   createDtlsPair,
   createHandshakeRecord,
+  createHandshakeTamper,
   createReplayWindowImpairment,
   hugeCertificateOptions,
   largeCertificateOptions,
@@ -339,5 +340,156 @@ describe("e2e/self12 peer auth: early data stats and minimum mtu", () => {
     expect(oversized).toEqual([]);
     expect(seen.clientConnected).toBe(true);
     expect(seen.serverConnected).toBe(true);
+  }, 20_000);
+});
+
+/** Whether `data` carries a ChangeCipherSpec record. */
+const carriesCcs = (data: Buffer) =>
+  parsePacket(data).some(
+    (p) => p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
+  );
+/** Number of epoch>0 handshake (Finished) records in `data`. */
+const finishedRecords = (data: Buffer) =>
+  parsePacket(data).filter(
+    (p) =>
+      p.recordLayerHeader.contentType === ContentType.handshake &&
+      p.recordLayerHeader.epoch > 0,
+  ).length;
+
+describe("e2e/self12 peer auth: held Finished, missing ServerHello, dual-stack numbering", () => {
+  test("mtu=50: every fragment of the server Finished arrives twice before the CCS → connected on the first CCS", async () => {
+    // Arrange: mtu=50 で server の Finished（12 byte）は 1 byte の 12 断片になる。
+    // 各断片を 2 回ずつ届け、全断片の後に最初の CCS を届ける
+    const pair = createDtlsPair({ client: { mtu: 50 }, server: { mtu: 50 } });
+    let heldCcs: Buffer | undefined;
+    let released = false;
+    let fragments = 0;
+    pair.serverTransport.impair = (data) => {
+      if (released) return [data];
+      if (carriesCcs(data)) {
+        heldCcs = data;
+        return [];
+      }
+      const n = finishedRecords(data);
+      if (heldCcs && n > 0) {
+        fragments += n;
+        if (fragments >= 12) {
+          released = true;
+          return [data, data, heldCcs];
+        }
+        return [data, data];
+      }
+      return [data];
+    };
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect();
+    await waitUntil(() => seen.clientConnected && seen.serverConnected, 8000);
+
+    // Assert: 重複した断片は保留枠を消費せず、最初の CCS で組み立て・検証されて接続する
+    //（server の CCS 送信は 1 回だけ = Flight6 の再送なし）
+    expect(fragments).toBe(12);
+    expect(seen.clientConnected).toBe(true);
+    expect(
+      sentRecords(pair.serverTransport.sent).filter(
+        (r) => r.contentType === ContentType.changeCipherSpec,
+      ),
+    ).toHaveLength(1);
+  });
+
+  test("a Finished held longer than 2 s before its CCS is dropped, and the handshake completes through retransmission", async () => {
+    // Arrange: server の最初の Finished だけを先に届けて保留させ、CCS と以後の Flight6 を 2.15 秒止める
+    const pair = createDtlsPair();
+    let heldCcs: Buffer | undefined;
+    let blockedUntil: number | undefined;
+    let finishedDelivered = false;
+    pair.serverTransport.impair = (data) => {
+      if (blockedUntil !== undefined && Date.now() >= blockedUntil) {
+        return [data];
+      }
+      if (carriesCcs(data)) {
+        heldCcs ??= data;
+        blockedUntil ??= Date.now() + 2150;
+        return [];
+      }
+      if (finishedRecords(data) > 0) {
+        if (finishedDelivered) return [];
+        finishedDelivered = true;
+        return [data];
+      }
+      return [data];
+    };
+    const seen = observeDtlsPair(pair);
+    void pair.client.connect();
+    await waitUntil(() => blockedUntil !== undefined && finishedDelivered);
+
+    // Act: 2.15 秒後に最初の CCS を届ける
+    await new Promise((r) =>
+      setTimeout(r, Math.max(0, (blockedUntil as number) - Date.now() + 10)),
+    );
+    pair.clientTransport.onData(
+      heldCcs as Buffer,
+      pair.serverTransport.address,
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    const connectedOnStaleFinished = seen.clientConnected;
+    await waitUntil(() => seen.clientConnected, 10_000);
+
+    // Assert: 期限切れの保留 Finished では接続せず、その後の再送で接続する
+    expect(connectedOnStaleFinished).toBe(false);
+    expect(seen.clientConnected).toBe(true);
+    expect(seen.clientErrors).toEqual([]);
+  }, 20_000);
+
+  test("a ServerHello lost in every transmission → client handshake_failure alert, one local DtlsAlertError", async () => {
+    // Arrange: server → client の ServerHello を毎回取り除く（他のメッセージは届く）
+    const pair = createDtlsPair();
+    pair.serverTransport.impair = createHandshakeTamper({
+      msgType: HandshakeType.server_hello_2,
+      mutate: () => undefined,
+    });
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始し、再送の猶予が尽きるまで待つ
+    void pair.client.connect();
+    await waitUntil(() => seen.clientErrors.length > 0, 10_000);
+    await waitUntil(() => seen.serverErrors.length > 0, 2000);
+
+    // Assert: client はローカル DtlsAlertError(handshake_failure) を 1 回だけ通知し、
+    // server は handshake_failure の fatal alert を受け取る
+    expect(localAlert(seen.clientErrors)?.description).toBe(
+      AlertDesc.HandshakeFailure,
+    );
+    const remote = seen.serverErrors[0] as DtlsAlertError;
+    expect(remote).toBeInstanceOf(DtlsAlertError);
+    expect(remote.source).toBe("remote");
+    expect(remote.description).toBe(AlertDesc.HandshakeFailure);
+    expect(seen.clientConnected || seen.serverConnected).toBe(false);
+  }, 20_000);
+
+  test("dual-stack client [1.3, 1.2] with mtu=50 falling back to a 1.2 server never reuses an epoch-0 record number", async () => {
+    // Arrange: mtu=50 の dual-stack client と 1.2 のみの server、client → server に replay window
+    const pair = createDtlsPair({
+      client: {
+        mtu: 50,
+        protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+      },
+      server: { mtu: 50 },
+    });
+    const window = createReplayWindowImpairment();
+    pair.clientTransport.impair = window.impair;
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect();
+    await waitUntil(() => seen.clientConnected && seen.serverConnected, 10_000);
+
+    // Assert: 1.3 の最初の ClientHello と 1.2 の cookie 付き ClientHello 以降で
+    // client のレコード番号は重複せず、replay window は何も捨てずに接続する
+    expect(seen.clientConnected && seen.serverConnected).toBe(true);
+    const numbers = sentRecordNumbers(pair.clientTransport.sent);
+    expect(numbers.length - new Set(numbers).size).toBe(0);
+    expect(window.discarded).toEqual([]);
   }, 20_000);
 });

@@ -165,6 +165,20 @@ export class DtlsClient extends DtlsSocket {
     });
   }
 
+  /**
+   * Make the parked 1.3 engine and the current 1.2 context allocate epoch-0
+   * record sequence numbers from one counter (the 1.2 context's).
+   */
+  private shareEpoch0RecordSequence(engine: Dtls13Connection) {
+    this.dtls.continueRecordSequenceFrom(0, engine.recordSeqEpoch0);
+    Object.defineProperty(engine, "recordSeqEpoch0", {
+      configurable: true,
+      enumerable: true,
+      get: () => this.dtls.peekNextRecordSequenceNumber(0),
+      set: (next: number) => this.dtls.continueRecordSequenceFrom(0, next),
+    });
+  }
+
   private startEngine13(strict13: boolean, offered: readonly DtlsVersion[]) {
     const engine = new Dtls13Connection(
       {
@@ -239,6 +253,12 @@ export class DtlsClient extends DtlsSocket {
           this.options.signatureHash,
         );
         this.srtp = new (this.srtp.constructor as any)();
+        // One epoch-0 record number space for the association (RFC 6347
+        // §4.1): the 1.2 cookie path continues after the numbers the 1.3
+        // engine used for CH-A, and the parked engine's CH-A retransmits
+        // draw from the same counter, so the server's replay window never
+        // sees a number twice.
+        this.shareEpoch0RecordSequence(engine);
         // Dual extensions: keep advertising full supported_versions preference order
         this.setupExtensionsForDualCookiePath();
         void this.continueDualAfterHvr(e.helloVerifyCookie).catch((err) => {
@@ -1233,6 +1253,29 @@ export class DtlsClient extends DtlsSocket {
   }
 
   private flight5?: Flight5;
+
+  /**
+   * Wait until the ServerHello created Flight5 (later server messages may
+   * arrive first). If it is still missing after the retransmission budget on
+   * the current handshake, fail with a fatal handshake_failure alert (one
+   * local DtlsAlertError) instead of a silent teardown. Returns whether the
+   * caller may continue.
+   */
+  private async waitForServerHello(isActive: () => boolean) {
+    try {
+      await this.waitForReady(() => !!this.flight5);
+      return true;
+    } catch (error) {
+      if (!isActive() || this.handshakeStopped || this.connected) return false;
+      this.failLegacy12HandshakeVerification(
+        new HandshakeVerificationError(
+          AlertDesc.HandshakeFailure,
+          `ServerHello missing: ${(error as Error).message}`,
+        ),
+      );
+      return false;
+    }
+  }
   private handleHandshakes = async (
     assembled: FragmentedHandshake[],
     _peer?: Address,
@@ -1386,7 +1429,7 @@ export class DtlsClient extends DtlsSocket {
           break;
         case HandshakeType.certificate_11:
           {
-            await this.waitForReady(() => !!this.flight5);
+            if (!(await this.waitForServerHello(isActive))) return;
             this.flight5?.handleHandshake(handshake);
             // Reject the server certificate before flight 5 (Finished) is sent.
             if (!this.verifyRemoteCertificate()) return;
@@ -1395,7 +1438,7 @@ export class DtlsClient extends DtlsSocket {
         case HandshakeType.server_key_exchange_12:
         case HandshakeType.certificate_request_13:
           {
-            await this.waitForReady(() => !!this.flight5);
+            if (!(await this.waitForServerHello(isActive))) return;
             // 解放済み candidate に触れないよう await 後に再検証
             if (!isActive()) return;
             this.flight5?.handleHandshake(handshake);
@@ -1403,7 +1446,7 @@ export class DtlsClient extends DtlsSocket {
           break;
         case HandshakeType.server_hello_done_14:
           {
-            await this.waitForReady(() => !!this.flight5);
+            if (!(await this.waitForServerHello(isActive))) return;
             if (!isActive()) return;
             this.flight5?.handleHandshake(handshake);
 

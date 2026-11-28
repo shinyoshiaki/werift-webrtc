@@ -114,7 +114,14 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
      - `Options.mtu` はハンドシェイクのフライトだけが対象。アプリデータ（`send()`）とアラートは 1 レコードとしてそのまま送るため、アプリ側（SCTP など）が経路 MTU 内に収める（README / `Options.mtu` に明記）。
      - 1.2 の再組み立ては断片数ではなくバイト・範囲数で制限する（`HandshakeReassembler` の 64 KiB / 256 範囲）。mtu=50 の正規の相手は 100 を超える断片を送るため、1.3 のような断片数の上限は付けない。
      - WebRTC の `getStats()` の DTLS 1.2 早着統計テストは、ソケットの保留処理を直接呼んで計上・集約経路を確認する（実際の Finished 遅延は DTLS パッケージのテストで確認。server 役は正規の相手から認証前のアプリデータを受けないため実経路を作れない）。
+     - DTLS 1.3 エンジンは、応答を受け取る前の最初の ClientHello（CH-A）をキャッシュ済みのバイト列のまま再送するため、その再送はレコード番号を繰り返す（`engine/v1_3/flight-tx.ts` は develop から変更なし。1.3 側の挙動は変えない方針）。dual-stack の 1.2 フォールバック後の番号は共有カウンタで一意にした（下記）。
      - Firefox E2E は `npm run firefox:record` がローカル専用のため、このチケットの必須検証には含めない（実行できた場合は記録をコミットする）。2026-11-28 にこのホストで試行したが 25 分以内に完了せず、メディア系（`packetize_*` / `repacketize_*` / `mediachannel_*`）がタイムアウトで失敗していた。develop との比較は未実施で、記録はコミットしていない。
+
+13. **レビューでの決定: 先着 Finished の重複と期限、ServerHello の欠落、dual-stack の採番**
+   - 先着 Finished の保留: 同じバイト範囲・同じ内容の断片の重複は保留枠（16 断片）を消費しない（RFC 6347 §4.2.3）。保留開始から 2 秒（`EARLY_APP_DATA_RETENTION_MS`、アプリデータの保留と同じ）を過ぎたものは、CCS が届いても検証に渡さず破棄する。
+   - ServerHello の欠落: クライアントが ServerHello（Flight5 の生成）を待つ段階でも、現行ハンドシェイクで猶予（約 4.5 秒）が尽きたら `handshake_failure` の fatal alert とローカル `DtlsAlertError` 1 回で終了する（追加要件 11 と同じ経路）。
+   - dual-stack の採番: `[1.3, 1.2]` のクライアントが 1.2 にフォールバックするとき、1.2 の context は 1.3 エンジンが CH-A に使った epoch 0 の番号の続きから振り、待機中の 1.3 エンジンの CH-A 再送も同じカウンタから採番する（`client.ts` の `shareEpoch0RecordSequence`）。応答前の CH-A のバイト一致の再送だけは既知の制約（上記）。
+   - 回帰テスト: `self12_peer_auth_boundaries.test.ts`「held Finished, missing ServerHello, dual-stack numbering」（mtu=50 で 12 断片の Finished が各 2 回 CCS に先着しても最初の CCS で接続・Flight6 の再送なし、2 秒を過ぎた保留 Finished では接続せず再送で接続、ServerHello が毎回欠落すると client がローカル `DtlsAlertError` 1 回・server が `handshake_failure` を受信、mtu=50 の dual-stack で client の番号が一意・replay window が何も捨てない）。いずれも修正前の HEAD では失敗する。`self12_peer_auth_matrix.test.ts` に dual-stack の組み合わせ（mtu {50, 61, 1200} × 証明書 {小, 2.5 KB} × 損失 {なし, 10%}）を追加。
 
 ## 3. 技術的な実装アプローチ（調査結果）
 

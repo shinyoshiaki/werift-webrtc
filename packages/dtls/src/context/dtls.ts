@@ -119,6 +119,23 @@ export class DtlsContext {
     return next;
   }
 
+  /** The record sequence number {@link nextRecordSequenceNumber} would return. */
+  peekNextRecordSequenceNumber(epoch: number): number {
+    return this.lastWriteSequence(epoch) + 1;
+  }
+
+  /**
+   * Continue the numbering of `epoch` from `next` (never backwards): another
+   * sender of the same epoch on this association (the parked DTLS 1.3
+   * engine of a dual-stack client) used the numbers below it.
+   */
+  continueRecordSequenceFrom(epoch: number, next: number): void {
+    this.lastWriteSequenceByEpoch[epoch] = Math.max(
+      this.lastWriteSequence(epoch),
+      next - 1,
+    );
+  }
+
   private lastWriteSequence(epoch: number): number {
     return this.lastWriteSequenceByEpoch[epoch] ?? (epoch === 0 ? 0 : -1);
   }
