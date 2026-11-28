@@ -1,6 +1,6 @@
 import { X509Certificate } from "crypto";
 import { describe, expect, test } from "vitest";
-import { DtlsAlertError, DtlsVersion } from "../../src";
+import { DtlsAlertError, DtlsClient, DtlsServer, DtlsVersion } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { Certificate } from "../../src/handshake/message/certificate";
 import { CertificateVerify } from "../../src/handshake/message/client/certificateVerify";
@@ -616,4 +616,98 @@ describe("e2e/self12 peer auth: client close and stale-generation Certificate", 
     expect(verified).toEqual([2]);
     expect(seen.clientConnected && seen.serverConnected).toBe(true);
   }, 15_000);
+});
+
+describe("e2e/self12 peer auth: local fatal teardown, limit validation, Finished retention timer", () => {
+  test("dual-stack client whose ServerHello never arrives: one local handshake_failure, candidates released, alert delivered", async () => {
+    // Arrange: dual-stack client × 1.2 のみの server、ServerHello を毎回取り除く
+    const pair = createDtlsPair({
+      client: { protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2] },
+    });
+    pair.serverTransport.impair = createHandshakeTamper({
+      msgType: HandshakeType.server_hello_2,
+      mutate: () => undefined,
+    });
+    const seen = observeDtlsPair(pair);
+    const client = pair.client as any;
+
+    // Act: 接続を開始し、ServerHello 待ちの期限切れの後もしばらく待つ
+    void pair.client.connect();
+    await waitUntil(() => seen.clientErrors.length > 0, 10_000);
+    const afterError = {
+      dualPhase: client.dualPhase,
+      parked: client.parkedEngine13,
+      engine: client.engine13,
+    };
+    await waitUntil(() => seen.serverErrors.length > 0, 2000);
+    await new Promise((r) => setTimeout(r, 3000));
+
+    // Assert: client のエラー通知はローカル handshake_failure の 1 回だけで、
+    // 1.3 候補は解放され、server は alert を受け取る
+    expect(localAlert(seen.clientErrors)?.description).toBe(
+      AlertDesc.HandshakeFailure,
+    );
+    expect(afterError).toEqual({
+      dualPhase: "closed",
+      parked: undefined,
+      engine: undefined,
+    });
+    const remote = seen.serverErrors[0] as DtlsAlertError;
+    expect(remote).toBeInstanceOf(DtlsAlertError);
+    expect(remote.description).toBe(AlertDesc.HandshakeFailure);
+    expect(seen.clientConnected || seen.serverConnected).toBe(false);
+  }, 20_000);
+
+  test.each([
+    ["maxEarlyAppDataRecords", 0],
+    ["maxEarlyAppDataBytes", Number.NaN],
+  ] as const)(
+    "DTLS 1.2 rejects an invalid %s (%s) in the constructor",
+    (name, value) => {
+      // Arrange / Act / Assert: 既定（1.2）の client / server は生成時に同期的に例外を投げる
+      const transport = {
+        onData: () => {},
+        send: async () => {},
+        close: async () => {},
+      } as any;
+      expect(() => new DtlsClient({ transport, [name]: value } as any)).toThrow(
+        name,
+      );
+      expect(() => new DtlsServer({ transport, [name]: value } as any)).toThrow(
+        name,
+      );
+    },
+  );
+
+  test("a Finished held before its CCS is released by its timer 2 s later without further input", async () => {
+    // Arrange: server の最初の Finished だけを届け、以後 server → client を止める
+    const pair = createDtlsPair();
+    let finishedDelivered = false;
+    pair.serverTransport.impair = (data) => {
+      if (finishedDelivered) return [];
+      if (carriesCcs(data)) return [];
+      if (finishedRecords(data) > 0) {
+        finishedDelivered = true;
+        return [data];
+      }
+      return [data];
+    };
+    const client = pair.client as any;
+    void pair.client.connect();
+    await waitUntil(() => !!client.legacy12EarlyFinished, 3000);
+    const held = {
+      finished: !!client.legacy12EarlyFinished,
+      timer: !!client.legacy12EarlyFinishedTimer,
+    };
+
+    // Act: 入力なしで 2 秒を超えて待つ
+    await new Promise((r) => setTimeout(r, 2150));
+
+    // Assert: 保留した Finished とそのタイマーは解放される
+    expect(held).toEqual({ finished: true, timer: true });
+    expect(client.legacy12EarlyFinished).toBeUndefined();
+    expect(client.legacy12EarlyFinishedTimer).toBeUndefined();
+    await pair.client.close();
+    await pair.server.close();
+  }, 10_000);
 });

@@ -156,6 +156,11 @@ export class DtlsSocket {
     receivedAt: number;
   }[] = [];
   private legacy12EarlyAppDataBytes = 0;
+  /** `maxEarlyAppDataRecords` / `Bytes`, validated by the constructor. */
+  private readonly maxLegacy12EarlyRecords: number;
+  private readonly maxLegacy12EarlyBytes: number;
+  /** Drops a Finished held before its CCS after the 2 s retention. */
+  private legacy12EarlyFinishedTimer?: ReturnType<typeof globalThis.setTimeout>;
   /**
    * Association-lifetime DTLS 1.2 pre-authentication application data that
    * was dropped (over the caps, retention, stale RX generation, failure,
@@ -221,6 +226,14 @@ export class DtlsSocket {
     if (this.protocolVersions.includes(DtlsVersion.V1_2)) {
       assertDtls12Mtu(this.options.mtu);
     }
+    // Validate the pre-authentication limits now (a bad value throws from
+    // the constructor, not later inside the receive path).
+    this.maxLegacy12EarlyRecords = resolveMaxEarlyAppDataRecords(
+      this.options.maxEarlyAppDataRecords,
+    );
+    this.maxLegacy12EarlyBytes = resolveMaxEarlyAppDataBytes(
+      this.options.maxEarlyAppDataBytes,
+    );
     this.dtls = new DtlsContext(this.options, this.sessionType);
     this.cipher = new CipherContext(
       this.sessionType,
@@ -1289,6 +1302,7 @@ export class DtlsSocket {
         "DTLS 1.2: drop held Finished after the retention",
       );
       this.legacy12EarlyFinished = undefined;
+      this.clearLegacy12EarlyFinishedTimer();
     }
     const current = this.legacy12EarlyFinished;
     const sameMessage =
@@ -1315,6 +1329,7 @@ export class DtlsSocket {
       current.fragments.push(handshake);
     } else {
       // A different message (or handshake / generation) replaces the slot.
+      this.armLegacy12EarlyFinishedTimer();
       this.legacy12EarlyFinished = {
         fragments: [handshake],
         heldAt: now,
@@ -1372,6 +1387,7 @@ export class DtlsSocket {
 
     const held = this.legacy12EarlyFinished;
     this.legacy12EarlyFinished = undefined;
+    this.clearLegacy12EarlyFinishedTimer();
     if (!held) return;
     if (
       Date.now() - held.heldAt >= EARLY_APP_DATA_RETENTION_MS ||
@@ -1423,12 +1439,8 @@ export class DtlsSocket {
   ) {
     const now = Date.now();
     this.expireLegacy12EarlyAppData(now);
-    const maxRecords = resolveMaxEarlyAppDataRecords(
-      this.options.maxEarlyAppDataRecords,
-    );
-    const maxBytes = resolveMaxEarlyAppDataBytes(
-      this.options.maxEarlyAppDataBytes,
-    );
+    const maxRecords = this.maxLegacy12EarlyRecords;
+    const maxBytes = this.maxLegacy12EarlyBytes;
     if (
       epoch !== 1 ||
       this.legacy12EarlyAppData.length + 1 > maxRecords ||
@@ -1501,10 +1513,39 @@ export class DtlsSocket {
     this.takeLegacy12EarlyAppData();
   }
 
+  /**
+   * (Re)arm the retention timer of a newly held Finished: it is released
+   * after {@link EARLY_APP_DATA_RETENTION_MS} even if no CCS or other record
+   * arrives.
+   */
+  private armLegacy12EarlyFinishedTimer() {
+    this.clearLegacy12EarlyFinishedTimer();
+    const timer = globalThis.setTimeout(() => {
+      this.legacy12EarlyFinishedTimer = undefined;
+      if (this.legacy12EarlyFinished) {
+        log(
+          this.dtls.sessionId,
+          "DTLS 1.2: drop held Finished after the retention",
+        );
+        this.legacy12EarlyFinished = undefined;
+      }
+    }, EARLY_APP_DATA_RETENTION_MS);
+    timer.unref?.();
+    this.legacy12EarlyFinishedTimer = timer;
+  }
+
+  private clearLegacy12EarlyFinishedTimer() {
+    if (this.legacy12EarlyFinishedTimer) {
+      globalThis.clearTimeout(this.legacy12EarlyFinishedTimer);
+      this.legacy12EarlyFinishedTimer = undefined;
+    }
+  }
+
   /** Empty the 1.2 hold (and its timer, the early Finished) without counting. */
   private takeLegacy12EarlyAppData() {
     const held = this.legacy12EarlyAppData;
     this.legacy12EarlyFinished = undefined;
+    this.clearLegacy12EarlyFinishedTimer();
     this.legacy12EarlyAppData = [];
     this.legacy12EarlyAppDataBytes = 0;
     if (this.legacy12EarlyAppDataTimer) {
@@ -1566,6 +1607,16 @@ export class DtlsSocket {
   }
 
   /**
+   * @internal Called once when this side sends a fatal alert, before
+   * onError: stop pending association waits. The dual-stack client also
+   * hard-disposes its 1.3 candidates and carrier. Must not close the
+   * transport (the alert is still being sent).
+   */
+  protected endAssociationOnLocalFatalAlert(): void {
+    this.abortAssociationWaits();
+  }
+
+  /**
    * Abort the handshake (or the connection) because this side detected a
    * fatal error: see {@link endWithFatalAlert}.
    */
@@ -1591,6 +1642,10 @@ export class DtlsSocket {
     const sending = this.transmitAlert(AlertLevel.fatal, description, options);
     this.ended = true;
     this.clearLegacy12EarlyAppData();
+    // Stop everything else this association owns (dual-stack candidates,
+    // carrier, waits) before onError, so nothing reports again afterwards.
+    // The transport itself stays open until the alert was sent.
+    this.endAssociationOnLocalFatalAlert();
     this.transport.stopFlights();
     // The transport closes once the alert was sent, whatever a listener does.
     const done = sending.then(() => this.closeTransport());

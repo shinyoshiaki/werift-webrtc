@@ -437,6 +437,23 @@ export class DtlsClient extends DtlsSocket {
   }
 
   /**
+   * @internal A local fatal alert ends the whole association: hard-dispose
+   * the dual-stack 1.3 candidates (parked CH-A retransmits, carrier timers)
+   * and invalidate in-flight 1.2 / cookie-path async work, so no candidate
+   * reports an error after the single local DtlsAlertError. The transport
+   * stays open until the alert was sent (the base closes it afterwards).
+   */
+  protected override endAssociationOnLocalFatalAlert(): void {
+    super.endAssociationOnLocalFatalAlert();
+    if (this.dualPhase === "closed") return;
+    this.dualPhase = "closed";
+    this.associationGen++;
+    this.flight5 = undefined;
+    this.closeAllDtls13Candidates({ hardDispose: true });
+    this.closeAssociationCarrier();
+  }
+
+  /**
    * Dual association fatal teardown: phase → closed, all candidates + 1.2 flight
    * stopped, RX drops further inject. Invoked from bridge on non-soft 1.3 errors
    * (committed13 fatal alert, 1.3-only version mismatch, RTO exhaust, …).

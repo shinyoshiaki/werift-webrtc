@@ -142,6 +142,13 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 今後の確認観点: ハンドシェイクを置き換える経路（close、受信世代の変更、1.3 への確定、`renegotiation()`、`clearEarlyDataBuffer()`）× 待機している段階 × ロールの組み合わせで、新しく追加する await や保留のすべてに `captureLegacy12Handshake()` 相当の確認を入れる。
    - 既知の制約（develop と同じ挙動で、今回は変更しない）: dual-stack の client が probing 中（1.3 の CH-A と 1.2 の cookie 経路が並行している間）に `renegotiation()` を呼ぶと、`dualPhase` と待機中の 1.3 エンジン（`parkedEngine13`）はそのまま残る。指摘された場合は develop と比較のうえ、既知の制約として扱うか probing 中の `renegotiation()` を拒否するかを決める。
 
+15. **レビューでの決定: ローカル fatal alert の終了範囲、早着上限の生成時検証、保留 Finished のタイマー**
+   - **ローカル fatal alert で association 全体を終える**: この側が fatal alert を送るとき（検証失敗・ServerHello / フライトの欠落・`bad_certificate`・公開 `sendAlert(fatal)`、いずれも `endWithFatalAlert()`）、`endAssociationOnLocalFatalAlert()`（`@internal`）で待機を止め、dual-stack client は待機中の 1.3 候補・carrier を hard-dispose し、`dualPhase` を closed にして 1.2 / cookie 経路の非同期処理を無効にする。transport はアラートの送信完了まで維持し、その後に閉じる。終了通知（ローカル `DtlsAlertError`）は 1 回だけ。
+   - **早着データ上限の生成時検証**: `maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` は DTLS 単体（1.2）でもコンストラクタで検証・確定し、受信処理はその値を使う（不正値は生成時に例外。受信時の例外で黙って破棄しない）。WebRTC の `PeerConfig.dtls` は従来どおり同期的に検証する。
+   - **保留 Finished のタイマー**: CCS より先に届いた Finished の保留にも 2 秒のタイマーを付け、CCS や他のレコードが届かなくても 2 秒後に解放する（アプリデータの保留と同じ）。
+   - 類似箇所の確認: ローカル fatal の全経路が `endWithFatalAlert()` を通ることを確認した（同じフックで終了範囲がそろう）。生成時検証が必要な設定は `mtu`（追加要件 11）と早着上限で、ほかに受信時まで検証を遅らせる設定はない。保留状態（アプリデータ・Finished）はどちらもタイマーと終了時の解放を持つ。
+   - 回帰テスト: `self12_peer_auth_boundaries.test.ts`「local fatal teardown, limit validation, Finished retention timer」（dual-stack client で ServerHello が毎回欠落: ローカル `handshake_failure` が 1 回だけ・`dualPhase=closed`・候補解放・server が alert を受信、その後 3 秒エラーなし／1.2 の client / server が不正な上限を生成時に拒否／保留 Finished が入力なしで 2 秒後にタイマー解放）。いずれも修正前の HEAD では失敗する。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
