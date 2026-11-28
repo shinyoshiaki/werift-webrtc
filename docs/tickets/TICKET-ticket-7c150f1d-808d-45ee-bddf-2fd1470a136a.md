@@ -207,6 +207,15 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - `werift-dtls` の `Options.maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` は、DTLS 1.2 の認証前の保留（P1-7）にも使うようになったため、1.2 専用の socket でもコンストラクタで検証する（追加要件 15）。develop では 1.3 を提示する socket だけが検証し、1.2 専用では無視されていた。検証規則（正の整数か `EARLY_APP_DATA_UNLIMITED`）は 1.3 と同じで変えていない。changelog の「DTLS 1.2 peer authentication」（Breaking changes）に、1.2 専用 socket でも不正な値（`0`、`1.5` など）がコンストラクタで throw するようになったこと、保留を無効にする値はなく 2 秒の保持で上限が付くことを追記した。
    - 類似箇所の確認: このブランチでコンストラクタの検証が新しく効くようになった `werift-dtls` の `Options` は、`mtu`（DTLS 1.2 を提示する場合 50 未満で throw、changelog に記載済み）と早着上限の 2 つだけ（develop と `socket.ts` / `client.ts` / `server.ts` の throw を比較）。
 
+25. **レビューでの決定: ローカル fatal 後に残す DTLS 1.3 エンジンの通知、`PeerConfig.dtls` の型**
+   - **残したエンジンの後発の通知を出さない**: 追加要件 19 で、ローカル fatal alert の後も選択済みの 1.3 エンジンを getter のために `close()` まで残すようにしたが、エンジンの bridge（`socket.ts` の `bridgeEngine13`）は購読したままで、エンジンが後から onError（ハンドシェイク中の再送上限など）・onConnect・onData を出すと公開イベントに届き、「ローカル `DtlsAlertError` は 1 回だけ、その後は何も報告しない」と食い違う可能性があった（develop も bridge は残るが、追加要件 19 でエンジンを残す範囲が増えた）。`endWithFatalAlert()` で `localFatalAlertSent` を立て、bridge の onError / onConnect / onData はそれ以降何もしない（client / server 共通）。onClose は残す（1.3 の server は `close()` の公開 onClose をエンジンの onClose から出すため）。
+   - 回帰テスト: `alert.test.ts`「close() after a local fatal alert」の 1.3 の 3 ケース（dual-stack client・1.3 client・1.3 server）で、`sendAlert(fatal)` の後に残したエンジンから onError / onData を出しても、公開のエラーは 1 回・データは届かない。3 ケースとも修正前の HEAD で失敗する。
+   - **`PeerConfig.dtls` がオブジェクトでない場合**: JS から `dtls: true` などを渡すと、早着上限の検証の `in` 演算子で TypeError になっていた。オブジェクト（配列を除く）でなければ `dtls must be an object` の TypeError をコンストラクタ / `setConfiguration()` で同期的に投げる（`null` は従来どおり省略扱い）。回帰テスト: `packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts`「a dtls value that is not an object」。changelog に追記。
+   - **既知の制約（develop と同じ挙動で、今回は変更しない）**:
+     - dual-stack client が 1.3 の応答で probing から再開する `resumeDtls13FromDualPath` で新しく作る 1.3 エンジンは、epoch 0 のレコード番号カウンターを 1.2 の context と共有しない（`shareEpoch0RecordSequence` は待機中のエンジンにだけ適用）。
+     - server は、未接続のまま Flight6 を送った後（同期的に接続するため実際の窓はごく短い）に重複した cookie ClientHello が届くと、Flight4 を作り直す経路に入る。接続後の ClientHello は従来どおり無視する。
+     - どちらも 1.3 の交渉経路・server の状態遷移の変更を伴うため別チケットで扱う。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -298,6 +307,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 22（JSDoc の位置、旧 werift との互換性の changelog への明記、接続後の Flight6 再送の世代確認、Flight6 生成待ちの期限切れでの `handshake_failure`）が満たされている。
 - [ ] 追加要件 23（`waitForReady` が期限の直前に条件を再確認する、HVR 系単体テストの Arrange が `tests/utils.ts` にある）がテストで示されている。
 - [ ] 追加要件 24（1.2 専用 socket での早着上限の検証が changelog に記載されている）。
+- [ ] 追加要件 25（ローカル fatal 後に残す 1.3 エンジンが公開の onError / onConnect / onData を出さない、`PeerConfig.dtls` の非オブジェクトが TypeError）がテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

@@ -117,6 +117,25 @@ describe("PeerConfig.dtls early application-data limits", () => {
     },
   );
 
+  test.each([true, 1, "dtls", [1]])(
+    "a dtls value that is not an object (%s) throws a configuration TypeError",
+    async (value) => {
+      // Arrange: 既定設定の PeerConnection
+      const pc = createLocalPeerConnection();
+      try {
+        // Act / Assert: コンストラクタと setConfiguration が分かりやすい TypeError を同期的に投げる
+        expect(() => createLocalPeerConnection({ dtls: value as any })).toThrow(
+          "dtls must be an object",
+        );
+        expect(() => pc.setConfiguration({ dtls: value as any })).toThrow(
+          "dtls must be an object",
+        );
+      } finally {
+        await pc.close();
+      }
+    },
+  );
+
   test("the limits cannot be changed after a DTLS transport is created", async () => {
     // Arrange: 上限を指定し、offer の適用で DTLS transport を作った PeerConnection
     const pc = createLocalPeerConnection({

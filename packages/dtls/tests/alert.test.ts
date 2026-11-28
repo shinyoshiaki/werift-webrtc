@@ -1331,8 +1331,18 @@ describe("close() after a local fatal alert", () => {
           await connectDtlsPair(pair);
           await local.sendAlert(AlertLevel.fatal, AlertDesc.InternalError);
         }
+        // Act: 残した DTLS 1.3 エンジンが後からエラー・データを出す（再送上限など）
+        const lateData: Buffer[] = [];
+        local.onData.subscribe((d) => lateData.push(d));
+        const keptEngine = (local as any).engine13;
+        if (keptEngine) {
+          keptEngine.onError.execute(new Error("late engine error"));
+          keptEngine.onData.execute(Buffer.from("late"));
+        }
         // 残した DTLS 1.3 エンジンなどが後からエラーを出さないかを見るため少し待つ
         await setTimeout(300);
+        // Assert: エンジンの後発のエラー・データは公開イベントに届かない
+        expect(lateData).toEqual([]);
         // Assert: local の DtlsAlertError が 1 回だけ出て、まだ onClose は出ない
         expect(errors).toHaveLength(1);
         expect((errors[0] as DtlsAlertError).source).toBe("local");

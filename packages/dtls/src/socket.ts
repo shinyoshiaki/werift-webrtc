@@ -191,6 +191,13 @@ export class DtlsSocket {
   private legacy12EarlyAppDataTimer?: ReturnType<typeof globalThis.setTimeout>;
   /** close_notify or a fatal alert was sent: no record is sent any more. */
   private alertSent = false;
+  /**
+   * This side sent a fatal alert (and reported its single local
+   * DtlsAlertError). A DTLS 1.3 engine kept for the getters until close()
+   * must not report anything more (no second onError, no late onConnect /
+   * onData); its onClose still delivers the close() of a 1.3 association.
+   */
+  private localFatalAlertSent = false;
   /** The alert that is being sent (shared with concurrent close calls). */
   private alertSending?: Promise<void>;
   /**
@@ -1658,6 +1665,7 @@ export class DtlsSocket {
     }
     const sending = this.transmitAlert(AlertLevel.fatal, description, options);
     this.ended = true;
+    this.localFatalAlertSent = true;
     this.clearLegacy12EarlyAppData();
     // Stop everything else this association owns (dual-stack candidates,
     // carrier, waits) before onError, so nothing reports again afterwards.
@@ -2229,7 +2237,7 @@ export class DtlsSocket {
     engine.onConnect
       .subscribe(() => {
         // Terminal mid-handshake: do not flip connected back to true / re-fire.
-        if (this.associationTornDown) return;
+        if (this.associationTornDown || this.localFatalAlertSent) return;
         this.connected = true;
         // Bridge negotiated use_srtp into public DtlsSocket.srtp (DTLS 1.2 path parity)
         const profile = engine.srtpProfile;
@@ -2240,7 +2248,10 @@ export class DtlsSocket {
       })
       .disposer(this.engine13Bridge);
     engine.onData
-      .subscribe((data) => this.notify(this.onData, data))
+      .subscribe((data) => {
+        if (this.localFatalAlertSent) return;
+        this.notify(this.onData, data);
+      })
       .disposer(this.engine13Bridge);
     // Graceful close start (local close / peer close_notify): Public API off
     // immediately — before async close_notify completes.
@@ -2253,6 +2264,9 @@ export class DtlsSocket {
       .subscribe((e) => {
         // HVR soft dual transition only: do not public-error or fatal-teardown.
         if (options?.filterError?.(e)) return;
+        // After this side's fatal alert the association already reported its
+        // single local DtlsAlertError; close() disposes the kept engine.
+        if (this.localFatalAlertSent) return;
         this.connected = false;
         // Tear down association before public onError so handlers observe
         // isDtls13 === false and dualPhase === closed (client override).

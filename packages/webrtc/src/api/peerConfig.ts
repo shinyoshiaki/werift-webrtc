@@ -1028,6 +1028,16 @@ export function mergePeerConfiguration(
   const requestedDtls = normalizedConfig.dtls as
     | Record<string, unknown>
     | undefined;
+  // A non-object (a JS caller's mistake) fails with a clear configuration
+  // error instead of a TypeError from the `in` checks below. `null` keeps
+  // meaning "omitted" (deepMerge skips it).
+  if (
+    requestedDtls !== undefined &&
+    requestedDtls !== null &&
+    (typeof requestedDtls !== "object" || Array.isArray(requestedDtls))
+  ) {
+    throw createWebRtcTypeError("dtls must be an object");
+  }
   if (requestedDtls) {
     if (
       "maxEarlyAppDataRecords" in requestedDtls &&

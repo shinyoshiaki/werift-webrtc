@@ -8,7 +8,7 @@
 
 ### 🚀 Features
 
-- **`PeerConfig.dtls.maxEarlyAppDataRecords` / `maxEarlyAppDataBytes`** (`werift`): the `RTCPeerConnection` constructor (and `setConfiguration()` before a DTLS transport exists) sets how much application data each DTLS transport holds before the peer is authenticated: DTLS 1.2 records that overtook the peer's Finished, DTLS 1.3 early records, and data waiting for the SDP fingerprint check. Default 256 records / 256 KiB, as before; a positive integer or `EARLY_APP_DATA_UNLIMITED`. An invalid value throws; changing them after a DTLS transport was created throws.
+- **`PeerConfig.dtls.maxEarlyAppDataRecords` / `maxEarlyAppDataBytes`** (`werift`): the `RTCPeerConnection` constructor (and `setConfiguration()` before a DTLS transport exists) sets how much application data each DTLS transport holds before the peer is authenticated: DTLS 1.2 records that overtook the peer's Finished, DTLS 1.3 early records, and data waiting for the SDP fingerprint check. Default 256 records / 256 KiB, as before; a positive integer or `EARLY_APP_DATA_UNLIMITED`. An invalid value throws (a `dtls` that is not an object throws a `TypeError`); changing them after a DTLS transport was created throws.
 
 ### 🐛 Bug Fixes
 
