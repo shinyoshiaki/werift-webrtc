@@ -191,6 +191,13 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - **`clearEarlyDataBuffer()` は 1.2 のアプリデータだけを破棄する**: SPED fallback / 世代リセット（webrtc の `restartConnectingAttempt` / `resetSpedGeneration` / `abandonEarlyApplication`）で、CCS を追い越して届いた Finished の保留まで捨てていたため、相手の再送まで接続が遅れていた。保留 Finished は CCS 到着時に ICE RX 世代・ハンドシェイクの所有権・`DtlsContext` を確認してから検証に渡すので、旧 attempt のものはその時点で落ち、残しても安全。アプリデータ（保留・計数・保持タイマー）は従来どおり破棄し、破棄として計上する。失敗・終了・`renegotiation()` では引き続き Finished も破棄する。README を更新。
    - 回帰テスト: `self12_peer_auth_finished.test.ts`「clearEarlyDataBuffer() and a held Finished」（Finished の保留中に `clearEarlyDataBuffer()` を呼んでも Finished と保持タイマーが残り、計数は変わらず、CCS の到着で client が Flight5 を再送せずに接続する。修正前の HEAD では失敗）。旧世代で保留した Finished を処理しないことは、既存の `self12_peer_auth_generation.test.ts` が引き続き確認する。
 
+22. **レビューでの決定: socket.ts の JSDoc、旧 werift との互換性の明記、接続後の Flight6 再送と Flight6 生成待ち**
+   - **JSDoc**: `dropLegacy12EarlyAppDataRecords()` の追加で `takeLegacy12EarlyAppData()` の JSDoc（「… without counting」）が新メソッドの上に移っていたのを、元のメソッドの直前に戻した。前回の走査は修正前の状態で行っていたため見落とした。今回はこのブランチで変更した src / tests の全ファイルについて、「JSDoc の直後に JSDoc が続く」箇所の数を merge-base と比べ、このブランチで増えたものがないことを確認した。
+   - **旧 werift との互換性（changelog の Breaking changes に明記）**: develop までの werift は、1 フラグメント（1240 byte）を超える handshake メッセージを送るとき、分割した各フラグメント（ヘッダー付き）を transcript に入れていた（RFC 6347 §4.2.6 は単一フラグメント相当）。EMS なしでそのような旧 werift と接続すると、Finished / CertificateVerify が `decrypt_error` になる。EMS あり（`RTCPeerConnection` は常に）は develop でも session hash が一致せず接続できなかったため影響しない。新しい挙動は RFC どおりで、大きな証明書の分割は `self12_peer_auth_compat.test.ts`「a certificate the sender splits into several fragments connects」が確認済み（旧 werift の実装を相手にしたテストは追加しない）。
+   - **接続後の Flight6 再送に `isActive()`**: 接続後に再送された client Finished で Flight6 を送り直す経路でも、受信時の ICE RX 世代とハンドシェイクの所有権を確認する（他の分岐と同じ）。旧世代の datagram は受信境界でも落ちるため多層防御。
+   - **Flight6 生成待ちの期限切れで `handshake_failure`**: Finished を受けて Flight6 の生成を待つ `waitForReady` が期限切れになったときも、直後の欠番待ちと同じく `handshake_failure` の fatal alert とローカル `DtlsAlertError` で終了する（従来は alert なしで例外のまま）。Finished は CKE の鍵でしか復号できず、CKE が Flight6 を作るため通常は即座に解決する。
+   - 回帰テスト: `self12_peer_auth_generation.test.ts`「Flight6 resend for a repeated client Finished」（接続後、旧世代の Finished の複製では Flight6 を再送せず、現行世代の複製では 1 回再送する）。受信境界でも旧世代は落ちるため、修正前の HEAD でも通る（ガードとしてのテスト）。Flight6 生成待ちの期限切れは正規の経路で作れないためテストしない。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -279,6 +286,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 19（ローカル fatal 後も選択済みの DTLS 1.3 エンジンの getter が `close()` まで値を返し、`close()` でエンジンと transport が解放される）がテストで示されている。
 - [ ] 追加要件 20（server Finished の検証と server の Finished が Finished の message_seq で切った transcript を使う、`checkHandshakesExist` の削除、dual-stack の複製経路を既知の制約として明記）が満たされている。
 - [ ] 追加要件 21（`clearEarlyDataBuffer()` が 1.2 のアプリデータだけを破棄し、保留 Finished で再送なしに接続する。JSDoc の位置）がテストで示されている。
+- [ ] 追加要件 22（JSDoc の位置、旧 werift との互換性の changelog への明記、接続後の Flight6 再送の世代確認、Flight6 生成待ちの期限切れでの `handshake_failure`）が満たされている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

@@ -216,3 +216,42 @@ describe("e2e/self12 peer auth: RX generation boundaries", () => {
     expect(seen.clientErrors).toEqual([]);
   }, 10_000);
 });
+
+describe("e2e/self12 peer auth: Flight6 resend for a repeated client Finished", () => {
+  test("only a copy from the current RX generation makes the connected server resend Flight6", async () => {
+    // Arrange: server が RX 世代付きで受信する接続済みのペアと、client の Flight5 の Finished datagram
+    const pair = createDtlsPair();
+    let generation = 1;
+    pair.server.setExpectedRxGeneration(() => generation);
+    const rx = deliverWithRxGeneration(pair.serverTransport, () => generation);
+    const seen = observeDtlsPair(pair);
+    void pair.client.connect().catch(() => {});
+    await waitUntil(() => seen.clientConnected && seen.serverConnected);
+    const clientFinished = pair.clientTransport.sent.filter((d) =>
+      parsePacket(d).some(
+        (p) =>
+          p.recordLayerHeader.contentType === ContentType.handshake &&
+          p.recordLayerHeader.epoch > 0,
+      ),
+    );
+    expect(clientFinished.length).toBeGreaterThan(0);
+    const ccsSent = () =>
+      pair.serverTransport.sent.filter(isChangeCipherSpecDatagram).length;
+    const before = ccsSent();
+
+    // Act: 世代を進め、旧世代の Finished の複製を server に届ける
+    generation = 2;
+    for (const d of clientFinished) rx.inject(d, 1);
+    await new Promise((r) => setTimeout(r, 50));
+    // Assert: 旧世代の複製では Flight6 を再送しない
+    expect(ccsSent()).toBe(before);
+
+    // Act: 現行世代の Finished の複製を届ける
+    for (const d of clientFinished) rx.inject(d, 2);
+    await waitUntil(() => ccsSent() > before, 1000);
+    // Assert: 現行世代の複製には Flight6 を 1 回再送し、エラーは出ない
+    expect(ccsSent()).toBe(before + 1);
+    expect(seen.serverErrors).toEqual([]);
+    expect(seen.clientErrors).toEqual([]);
+  });
+});

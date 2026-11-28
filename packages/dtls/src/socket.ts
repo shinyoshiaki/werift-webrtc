@@ -1545,7 +1545,6 @@ export class DtlsSocket {
     }
   }
 
-  /** Empty the 1.2 hold (and its timer, the early Finished) without counting. */
   /** Drop the held DTLS 1.2 application data (not a held Finished). */
   private dropLegacy12EarlyAppDataRecords() {
     for (const { data } of this.legacy12EarlyAppData) {
@@ -1559,6 +1558,7 @@ export class DtlsSocket {
     }
   }
 
+  /** Empty the 1.2 hold (and its timer, the early Finished) without counting. */
   private takeLegacy12EarlyAppData() {
     const held = this.legacy12EarlyAppData;
     this.legacy12EarlyFinished = undefined;

@@ -503,7 +503,10 @@ export class DtlsServer extends DtlsSocket {
               // lost. Send it again (RFC 6347 §4.2.4) without re-entering the
               // connect path (onConnect fires once). Only the very Finished
               // that was verified re-triggers it.
+              // A copy from an old ICE RX generation or a replaced handshake
+              // does not make this side send again.
               if (
+                isActive() &&
                 !this.handshakeStopped &&
                 this.flight6?.verifiedClientFinished?.equals(handshake.fragment)
               ) {
@@ -515,7 +518,28 @@ export class DtlsServer extends DtlsSocket {
               }
               return;
             }
-            await this.waitForReady(() => !!this.flight6);
+            // The Finished decrypts only with the keys of a ClientKeyExchange,
+            // which creates Flight6, so this wait normally resolves at once;
+            // if it does not, the client flight is incomplete: fail with the
+            // same handshake_failure as the gap wait below.
+            try {
+              await this.waitForReady(() => !!this.flight6);
+            } catch (error) {
+              if (
+                !isActive() ||
+                this.handshakeStopped ||
+                this.associationTornDown ||
+                this.connected
+              )
+                return;
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.HandshakeFailure,
+                  `client flight incomplete: ${(error as Error).message}`,
+                ),
+              );
+              return;
+            }
             if (!isActive() || this.connected) return;
             this.flight6?.handleHandshake(handshake);
 
