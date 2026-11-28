@@ -1,12 +1,10 @@
 # DTLS 1.2 ピア認証の欠落修正
 
-> **開発経路（確定）: 公開リポジトリで通常どおり進める。** private fork / 非公開 PR は使わない。この worktree（`ticket/7c150f1d-...`）で実装・コミットし、外部ツールの自動コミット・公開 origin（`shinyoshiaki/werift-webrtc`）への push は既存フローのままでよい。**このチケットのゴールは実装完了まで**とし、PR の作成・`develop` へのマージ・GHSA の公開はこのチケットの完了条件に含めない（後続の通常フローで扱う）。`docs/tickets/` のチケットファイル（脆弱性の詳細を含む）も公開ブランチに入れてよい。
+> **開発経路（確定）: 公開リポジトリで通常どおり進める。** private fork / 非公開 PR は使わない。この worktree（`ticket/7c150f1d-...`）で実装・コミットし、外部ツールの自動コミット・公開 origin（`shinyoshiaki/werift-webrtc`）への push は既存フローのままでよい。**このチケットのゴールは実装完了まで**とし、PR の作成・`develop` へのマージの公開はこのチケットの完了条件に含めない（後続の通常フローで扱う）。`docs/tickets/` のチケットファイル（脆弱性の詳細を含む）も公開ブランチに入れてよい。
 >
-> 判断理由（オーナー判断）: WebRTC の DTLS ネゴシエーションは、信頼できるコントロールプレーン上のシグナリング（SDP fingerprint の交換）を前提にしており、見ず知らずの第三者と突然ネゴシエーションする使い方は想定しない。そのため実際のリスクは限定的で、公開前の秘匿は必要ないと判断した。GHSA-wf92-463g-mfw2 は修正版のリリース後に修正コミット / リリースを参照して公開（またはクローズ）する。
+> 判断理由（オーナー判断）: WebRTC の DTLS ネゴシエーションは、信頼できるコントロールプレーン上のシグナリング（SDP fingerprint の交換）を前提にしており、見ず知らずの第三者と突然ネゴシエーションする使い方は想定しない。そのため実際のリスクは限定的で、公開前の秘匿は必要ないと判断した。
 
 - 調査基準: `develop` @ `7a5227824`（本チケットブランチ `ticket/7c150f1d-...` @ `cdfe10814` はチケット追加のみで差分なし）
-- 分類: CWE-347（暗号署名の不適切な検証）。報告時の暫定重大度は High だが、上記の前提（信頼できるシグナリング）によりオーナーは実害を限定的と評価している。正式な CVSS は Advisory 公開時に決める。なお欠陥 A は、シグナリングが信頼できてもメディア経路上の中間者（正規の証明書を中継するだけ）で成立しうるため、修正自体は省略しない
-- 報告者: csigelo（独自パッチと回帰テストを提供済み。ただしパッチは ECDSA P-256 専用で RSA を拒否するため、そのまま取り込まない）
 
 ## 1. 目的と背景
 
@@ -148,7 +146,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 ### 3.3 公開 API への影響
 
 - 公開 API の追加は原則なし（例外: 追加要件 9 の `PeerConfig.dtls.maxEarlyAppDataRecords` / `maxEarlyAppDataBytes`）。`Options` に検証を無効化するスイッチは**追加しない**（無効化できると脆弱な設定が残る）。
-- 挙動の変化: 不正なピアとの接続が `DtlsAlertError` で失敗するようになる。README の DTLS 1.2 ハンドシェイクの説明（`packages/dtls/README.md` の Finished 周り、L168 付近）と `changelog.md` を更新する。changelog は通常どおり修正内容を記載してよい（DTLS 1.2 のピア認証検証の追加と、GHSA-wf92-463g-mfw2 への参照）。
+- 挙動の変化: 不正なピアとの接続が `DtlsAlertError` で失敗するようになる。README の DTLS 1.2 ハンドシェイクの説明（`packages/dtls/README.md` の Finished 周り、L168 付近）と `changelog.md` を更新する。changelog は通常どおり修正内容を記載してよい（DTLS 1.2 のピア認証検証の追加）。
 - `doc/` / `packages/*/doc` は公開型が変わる場合だけ `npm run doc` で再生成する。
 
 ## 4. 制約・注意点
@@ -211,7 +209,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] `npm run format` 済み。README（DTLS 1.2 ハンドシェイクの説明）と `changelog.md` を更新済み。公開型が変わった場合は `npm run doc:check` が通る。
 - [ ] 上記の実装・テスト・ドキュメント更新がこのチケットブランチ（`ticket/7c150f1d-...`）にそろい、実装として完了している。
 
-**完了条件に含めないもの**: PR の作成、`develop` へのマージ、リリース、GHSA-wf92-463g-mfw2 の公開・クローズ。これらは実装完了後の通常フローで扱い、Advisory の状態変更はオーナーが行う。
+**完了条件に含めないもの**: PR の作成、`develop` へのマージ、リリースこれらは実装完了後の通常フローで扱い、Advisory の状態変更はオーナーが行う。
 
 ---
 
@@ -223,44 +221,6 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 最新の `develop` ブランチの実装を確認した結果、報告者の指摘のうち、特に重要な **DTLS ハンドシェイクにおける署名検証と Finished 検証の欠落は、現在も解消されていません。**
 
 一方、報告に含まれる再ネゴシエーションの問題は修正済みであり、認証前の Application Data の配送についても WebRTC レイヤーでは対策が実装されています。すべての指摘がそのまま当てはまるわけではありません。
-
-## **GHSA-wf92-463g-mfw2**
-
-High 相当
-
-DTLS: handshake signatures and Finished are not verified (on-path MITM)
-
-報告者
-
-csigelo
-
-
-
-調査ブランチ
-
-`develop`
-
-
-
-最新コミット
-
-[7a52278](https://github.com/shinyoshiaki/werift-webrtc/commit/7a522782437a1c4ae90bdb1cb887b3b7afae8490?utm_source=chatgpt.com)
-
-
-
-コミット日時
-
-2026年11月26日 22:01 JST
-
-
-
-調査日
-
-2026年11月27日
-
-
-
-[Security Advisory（非公開報告）](https://github.com/shinyoshiaki/werift-webrtc/security/advisories/GHSA-wf92-463g-mfw2?utm_source=chatgpt.com)
 
 ## **1. 報告内容ごとの妥当性**
 
