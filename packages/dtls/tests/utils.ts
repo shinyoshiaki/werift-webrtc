@@ -810,3 +810,60 @@ export const wireInvariantViolations = (
   }
   return violations;
 };
+
+/** Plaintext (epoch 0) handshake type of a single-record datagram, or -1. */
+export const plaintextHandshakeType = (record: Buffer) => {
+  const [p] = parsePacket(record);
+  return p.recordLayerHeader.contentType === ContentType.handshake &&
+    p.recordLayerHeader.epoch === 0
+    ? FragmentedHandshake.deSerialize(p.fragment).msg_type
+    : -1;
+};
+
+/**
+ * Shared Arrange for tests that drive the client through the server's
+ * Flight4 one message at a time: every record the server sends after its
+ * HelloVerifyRequest is captured (not delivered) until `release()`.
+ * `deliver(type)` hands the captured record of that handshake type to the
+ * client.
+ */
+export const captureServerFlight4 = (
+  pair: ReturnType<typeof createDtlsPair>,
+) => {
+  const captured: Buffer[] = [];
+  let capturing = true;
+  pair.serverTransport.impair = (data) => {
+    const records = parsePacket(data).map((p) => p.serialize());
+    if (
+      !capturing ||
+      records.some(
+        (r) =>
+          plaintextHandshakeType(r) === HandshakeType.hello_verify_request_3,
+      )
+    ) {
+      return [data];
+    }
+    captured.push(...records);
+    return [];
+  };
+  const deliverToClient = pair.clientTransport.onData;
+  return {
+    captured,
+    /** Resolves once the whole Flight4 (up to ServerHelloDone) was captured. */
+    complete: () =>
+      waitUntil(() =>
+        captured.some(
+          (r) =>
+            plaintextHandshakeType(r) === HandshakeType.server_hello_done_14,
+        ),
+      ),
+    deliver: (type: number) => {
+      const record = captured.find((r) => plaintextHandshakeType(r) === type);
+      if (!record) throw new Error(`no captured handshake type ${type}`);
+      deliverToClient(record, pair.serverTransport.address);
+    },
+    release: () => {
+      capturing = false;
+    },
+  };
+};

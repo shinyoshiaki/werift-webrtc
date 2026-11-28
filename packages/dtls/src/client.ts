@@ -1258,6 +1258,12 @@ export class DtlsClient extends DtlsSocket {
 
   private flight5?: Flight5;
 
+  /** renegotiation(): invalidate in-flight 1.2 work and the old Flight5. @internal */
+  protected resetLegacy12RoleHandshake(): void {
+    this.associationGen++;
+    this.flight5 = undefined;
+  }
+
   /**
    * Wait until the ServerHello created Flight5 (later server messages may
    * arrive first). If it is still missing after the retransmission budget on
@@ -1290,7 +1296,11 @@ export class DtlsClient extends DtlsSocket {
     // Capture generation so awaits cannot resume after close / commit13.
     const gen = this.associationGen;
     const rxGeneration = meta?.rxGeneration;
-    const isActive = () => this.isLegacy12PathActive(gen, rxGeneration);
+    // Ownership of the handshake this datagram started in: renegotiation()
+    // keeps the RX generation but replaces the DtlsContext.
+    const ownsHandshake = this.captureLegacy12Handshake();
+    const isActive = () =>
+      ownsHandshake() && this.isLegacy12PathActive(gen, rxGeneration);
 
     log(
       this.dtls.sessionId,

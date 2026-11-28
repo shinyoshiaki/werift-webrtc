@@ -121,6 +121,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - dual-stack の採番: `[1.3, 1.2]` のクライアントが 1.2 にフォールバックするとき、1.2 の context は 1.3 エンジンが CH-A に使った epoch 0 の番号の続きから振り、待機中の 1.3 エンジンの CH-A 再送も同じカウンタから採番する（`client.ts` の `shareEpoch0RecordSequence`）。応答前の CH-A のバイト一致の再送だけは既知の制約（上記）。
    - クライアントの終了経路（`close()` / fatal / peer close_notify の `closeAssociationHard()`）でも、サーバーと同様に認証前の保留（アプリデータは破棄として計上、先着 Finished、保持タイマー）を終了通知の前に解放する。
    - クライアントの Certificate は ServerHello 待ちから復帰した後、現行のハンドシェイクと ICE RX 世代を所有しているか再確認してからキャッシュと `verifyRemoteCertificate` に渡す（旧世代の Certificate は現行のハンドシェイクに入らない）。
+   - `renegotiation()` と非同期の待機: リセットは ICE RX 世代を保ったまま DtlsContext / CipherContext を交換する。1.2 の各ハンドシェイク処理は開始時のハンドシェイク（`legacy12HandshakeOwnership` と DtlsContext、`socket.ts` の `captureLegacy12Handshake()`）に結び付け、ServerHello 待ち・相手フライトの欠番待ちが解決しても中断されても、所有が変わっていればキャッシュ・証明書検証・アラート・送信をしない（両ロール）。旧コンテキストに結び付いたロール状態（client の Flight5、server の Flight6）もリセットで破棄し（`resetLegacy12RoleHandshake()`）、リセット後のハンドシェイクが接続できるようにする（develop でも接続後の `renegotiation()` からの再接続は旧 Flight5 / Flight6 のため `bad_certificate` で失敗していた）。回帰テスト: `self12_peer_auth_renegotiation.test.ts`（client の 3 段階 × 待機の中断・解決、server の CV 欠番待ち、接続後の client / server 先行リセット。各ケースでリセット直後に終了・エラーがなく、両側リセット後に 1 回だけ再接続し双方向にデータが届く）。6 件すべて修正前の HEAD で失敗する。
    - 文書の保証範囲: Finished は両ロールで常に検証し、サーバー証明書の秘密鍵保有（SKE 署名）はクライアントが常に検証し、クライアント証明書の秘密鍵保有（CV）はサーバーが `certificateRequest: true` のときに検証する（`RTCPeerConnection` は常に設定）。DTLS の検証は DTLS 経路上の鍵保有を示し、証明書が期待どおりかは `verifyRemoteCertificate`（WebRTC では SDP fingerprint）が判定する。README と変更履歴にこの適用条件を明記する。保留の内部定数・補助メソッドは `@internal` として生成ドキュメントから外す。
    - 回帰テスト（追加）: `self12_peer_auth_boundaries.test.ts`「client close and stale-generation Certificate」（保留中の `close()` 直後にキュー・タイマー・Finished が解放され破棄が計上される、ServerHello より先に届いた旧世代の Certificate がキャッシュにも検証コールバックにも入らない）。いずれも修正前の HEAD では失敗する。
    - 回帰テスト: `self12_peer_auth_boundaries.test.ts`「held Finished, missing ServerHello, dual-stack numbering」（mtu=50 で 12 断片の Finished が各 2 回 CCS に先着しても最初の CCS で接続・Flight6 の再送なし、2 秒を過ぎた保留 Finished では接続せず再送で接続、ServerHello が毎回欠落すると client がローカル `DtlsAlertError` 1 回・server が `handshake_failure` を受信、mtu=50 の dual-stack で client の番号が一意・replay window が何も捨てない）。いずれも修正前の HEAD では失敗する。`self12_peer_auth_matrix.test.ts` に dual-stack の組み合わせ（mtu {50, 61, 1200} × 証明書 {小, 2.5 KB} × 損失 {なし, 10%}）を追加。
@@ -194,6 +195,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 | CertificateVerify の欠番が再送で埋まらない | `handshake_failure` の fatal alert、ローカル `DtlsAlertError` 1 回 |
 | 分割が必要な大きな証明書（両ロール） | 全 datagram が `mtu`（既定 1200）以下で接続する |
 | 正規の直前に偽の SKE / CV が先着（平文注入） | fail-closed: `decrypt_error` で終了し、正規の後着でも接続しない（§4 の方針） |
+| 同一 RX 世代で `renegotiation()` が古い待機を中断・解決させる（client: Certificate 先着 / Certificate 待機解決直後 / SKE 欠番、server: CV 欠番）、接続後の片側リセット | 新しい側は終了せず、両側リセット後に再接続する |
 | 既存の `self12_post_hs_epoch0_handshake` など再ネゴ系 | 引き続き成功 |
 | OpenSSL（`tests/e2e/client.test.ts` / `server.test.ts` / `certificate_request/`）、BoringSSL、ブラウザ E2E | 既存の互換性を維持 |
 

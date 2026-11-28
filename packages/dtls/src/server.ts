@@ -223,6 +223,11 @@ export class DtlsServer extends DtlsSocket {
 
   private flight6?: Flight6;
 
+  /** renegotiation(): the old Flight6 belongs to the replaced DtlsContext. @internal */
+  protected resetLegacy12RoleHandshake(): void {
+    this.flight6 = undefined;
+  }
+
   /**
    * Peer binding of a DTLS 1.2 HelloVerifyRequest cookie. With an
    * authenticated single-peer transport (WebRTC over ICE) the transport path
@@ -243,7 +248,11 @@ export class DtlsServer extends DtlsSocket {
   ) => {
     if (this.engine13) return;
     const rxGeneration = meta?.rxGeneration;
+    // Ownership of the handshake this datagram started in: renegotiation()
+    // keeps the RX generation but replaces the DtlsContext.
+    const ownsHandshake = this.captureLegacy12Handshake();
     const isActive = () =>
+      ownsHandshake() &&
       !this.associationTornDown &&
       !this.engine13 &&
       this.isCurrentRxGeneration(rxGeneration);

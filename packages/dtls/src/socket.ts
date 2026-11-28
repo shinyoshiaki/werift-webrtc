@@ -546,6 +546,9 @@ export class DtlsSocket {
     }
     log("renegotiation", this.sessionType);
     this.invalidateLegacy12HandshakeOwnership();
+    // Role state bound to the old DtlsContext / CipherContext (the client's
+    // Flight5, the server's Flight6) must not serve the new handshake.
+    this.resetLegacy12RoleHandshake();
     this.connected = false;
     // Cancel retransmit timers on the *old* context before abandoning it.
     // Otherwise Flight.transmit sleeps keep firing against a detached DtlsContext
@@ -733,6 +736,26 @@ export class DtlsSocket {
   protected invalidateLegacy12HandshakeOwnership(): void {
     this.legacy12HandshakeOwnership++;
   }
+
+  /**
+   * Capture the DTLS 1.2 handshake an async handler starts in. The returned
+   * predicate is false once {@link renegotiation} (or a version commit)
+   * replaced that handshake, so a wait that resolves or is aborted afterwards
+   * must neither cache, verify, alert nor send for the new DtlsContext.
+   * @internal
+   */
+  protected captureLegacy12Handshake(): () => boolean {
+    const ownership = this.legacy12HandshakeOwnership;
+    const dtls = this.dtls;
+    return () =>
+      ownership === this.legacy12HandshakeOwnership && dtls === this.dtls;
+  }
+
+  /**
+   * Drop role-specific DTLS 1.2 handshake state on {@link renegotiation}.
+   * @internal
+   */
+  protected resetLegacy12RoleHandshake(): void {}
 
   /** Restore transport.rinfo to pin so spoof sources do not stick for later TX fallbacks. */
   protected restorePinnedRinfo(): void {
