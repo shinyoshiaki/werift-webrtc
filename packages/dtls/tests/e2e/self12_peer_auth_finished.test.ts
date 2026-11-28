@@ -14,7 +14,7 @@ import {
 } from "../utils";
 
 /**
- * GHSA-wf92-463g-mfw2 (C, D, E): both Finished messages are verified, a
+ * DTLS 1.2 peer authentication (ticket defects C, D, E): both Finished messages are verified, a
  * Finished is only accepted in an AEAD-protected epoch>0 record, and
  * application data is not delivered before the peer is authenticated.
  */

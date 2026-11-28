@@ -18,7 +18,7 @@ import {
 } from "../utils";
 
 /**
- * GHSA-wf92-463g-mfw2 (A, B): the DTLS 1.2 ServerKeyExchange and
+ * DTLS 1.2 peer authentication (ticket defects A, B): the ServerKeyExchange and
  * CertificateVerify signatures must be verified with the peer certificate
  * key before the handshake continues.
  */

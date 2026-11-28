@@ -14,7 +14,7 @@ import {
 } from "../utils";
 
 /**
- * GHSA-wf92-463g-mfw2: peer authentication must not break legitimate DTLS
+ * DTLS 1.2 peer authentication must not break legitimate DTLS
  * 1.2 handshakes — ECDSA / RSA in every combination, with and without the
  * extended master secret, and under retransmission, duplication,
  * reordering (CertificateVerify before ClientKeyExchange) and
