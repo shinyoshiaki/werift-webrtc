@@ -91,11 +91,14 @@ export class Flight6 extends Flight {
   }
 
   /**
-   * Derive the master secret and AEAD keys from the ClientKeyExchange once
-   * every client message before it (the Certificate when requested) has
-   * arrived. The extended master secret session_hash covers ClientHello ..
+   * Derive the master secret and AEAD keys from the ClientKeyExchange. With
+   * the extended master secret, the session_hash covers ClientHello ..
    * ClientKeyExchange (RFC 7627 §3) and never the CertificateVerify, even
-   * when it was received first.
+   * when it was received first, so the keys wait until every client message
+   * before the ClientKeyExchange (the Certificate when requested) arrived.
+   * Without it the master secret depends only on the ClientKeyExchange and
+   * both randoms (RFC 5246 §8.1), so a reordered Flight5 (Certificate after
+   * the Finished) does not have to wait for a retransmission.
    */
   private tryDeriveKeys() {
     if (this.keysDerived) return;
@@ -104,7 +107,13 @@ export class Flight6 extends Flight {
       (h) => h.msg_type === HandshakeType.client_key_exchange_16,
     );
     if (chSeq === undefined || !cke) return;
-    if (!this.dtls.receivedRange(5, chSeq + 1, cke.message_seq).complete) {
+    const extendedMasterSecret =
+      !!this.dtls.options.extendedMasterSecret &&
+      this.dtls.remoteExtendedMasterSecret;
+    if (
+      extendedMasterSecret &&
+      !this.dtls.receivedRange(5, chSeq + 1, cke.message_seq).complete
+    ) {
       log(this.dtls.sessionId, "ClientKeyExchange waits for earlier messages");
       return;
     }
@@ -113,7 +122,9 @@ export class Flight6 extends Flight {
       this.dtls,
       this.cipher,
       message,
-      this.dtls.transcriptBefore(5, cke.message_seq, true),
+      extendedMasterSecret
+        ? this.dtls.transcriptBefore(5, cke.message_seq, true)
+        : Buffer.alloc(0),
     );
     this.keysDerived = true;
   }

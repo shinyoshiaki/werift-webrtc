@@ -15,7 +15,10 @@ import {
   createReplayWindowImpairment,
   deliverWithRxGeneration,
   hugeCertificateOptions,
+  isChangeCipherSpecDatagram,
+  isFlight6Datagram,
   largeCertificateOptions,
+  localAlert,
   observeDtlsPair,
   sentRecordNumbers,
   sentRecords,
@@ -28,15 +31,6 @@ import {
  * a fatal alert, and large flights are sent in datagrams within the MTU
  * (RFC 6347 §4.1.1.1).
  */
-
-/** The single local DtlsAlertError reported on onError, or undefined. */
-const localAlert = (errors: Error[]) => {
-  const alerts = errors.filter(
-    (e): e is DtlsAlertError =>
-      e instanceof DtlsAlertError && e.source === "local",
-  );
-  return alerts.length === 1 && errors.length === 1 ? alerts[0] : undefined;
-};
 
 /** Plaintext Flight5-style records an off-path sender injects before any cookie. */
 const preCookieInjection = () => {
@@ -263,14 +257,7 @@ describe("e2e/self12 peer auth: early data stats and minimum mtu", () => {
     const pair = createDtlsPair({ client: { maxEarlyAppDataRecords: 1 } });
     let held: Buffer[] | undefined = [];
     pair.serverTransport.impair = (data) => {
-      const records = parsePacket(data);
-      const isFlight6 = records.some(
-        (p) =>
-          p.recordLayerHeader.contentType === ContentType.changeCipherSpec ||
-          (p.recordLayerHeader.contentType === ContentType.handshake &&
-            p.recordLayerHeader.epoch > 0),
-      );
-      if (held && isFlight6) {
+      if (held && isFlight6Datagram(data)) {
         held.push(data);
         return [];
       }
@@ -344,11 +331,6 @@ describe("e2e/self12 peer auth: early data stats and minimum mtu", () => {
   }, 20_000);
 });
 
-/** Whether `data` carries a ChangeCipherSpec record. */
-const carriesCcs = (data: Buffer) =>
-  parsePacket(data).some(
-    (p) => p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
-  );
 /** Number of epoch>0 handshake (Finished) records in `data`. */
 const finishedRecords = (data: Buffer) =>
   parsePacket(data).filter(
@@ -367,7 +349,7 @@ describe("e2e/self12 peer auth: held Finished, missing ServerHello, dual-stack n
     let fragments = 0;
     pair.serverTransport.impair = (data) => {
       if (released) return [data];
-      if (carriesCcs(data)) {
+      if (isChangeCipherSpecDatagram(data)) {
         heldCcs = data;
         return [];
       }
@@ -409,7 +391,7 @@ describe("e2e/self12 peer auth: held Finished, missing ServerHello, dual-stack n
       if (blockedUntil !== undefined && Date.now() >= blockedUntil) {
         return [data];
       }
-      if (carriesCcs(data)) {
+      if (isChangeCipherSpecDatagram(data)) {
         heldCcs ??= data;
         blockedUntil ??= Date.now() + 2150;
         return [];
@@ -499,7 +481,8 @@ describe("e2e/self12 peer auth: client close and stale-generation Certificate", 
   test("close() of a client holding an early Finished and application data releases both before it resolves", async () => {
     // Arrange: server の CCS を止め、Finished とアプリデータだけを client に先に届けて保留させる
     const pair = createDtlsPair();
-    pair.serverTransport.impair = (data) => (carriesCcs(data) ? [] : [data]);
+    pair.serverTransport.impair = (data) =>
+      isChangeCipherSpecDatagram(data) ? [] : [data];
     const seen = observeDtlsPair(pair);
     const client = pair.client as any;
     void pair.client.connect();
@@ -685,7 +668,7 @@ describe("e2e/self12 peer auth: local fatal teardown, limit validation, Finished
     let finishedDelivered = false;
     pair.serverTransport.impair = (data) => {
       if (finishedDelivered) return [];
-      if (carriesCcs(data)) return [];
+      if (isChangeCipherSpecDatagram(data)) return [];
       if (finishedRecords(data) > 0) {
         finishedDelivered = true;
         return [data];

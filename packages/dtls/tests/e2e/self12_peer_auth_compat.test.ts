@@ -2,12 +2,14 @@ import { describe, expect, test } from "vitest";
 import { HandshakeType } from "../../src/handshake/const";
 import { ContentType } from "../../src/record/const";
 import { FragmentedHandshake } from "../../src/record/message/fragment";
+import { parsePacket } from "../../src/record/receive";
 import { DtlsVersion } from "../../src/version";
 import {
   certificateOptions,
   connectDtlsPair,
   createDtlsPair,
   createRefragmentingImpairment,
+  isChangeCipherSpecDatagram,
   largeCertificateOptions,
   observeDtlsPair,
   sentRecords,
@@ -184,4 +186,93 @@ describe("e2e/self12 peer auth: compatible handshakes", () => {
       expect(seen.serverErrors).toEqual([]);
     },
   );
+});
+
+describe("e2e/self12 peer auth: client Certificate arriving after the Finished", () => {
+  /**
+   * 共通 Arrange: client の Flight5 から Certificate のレコードを抜き出し、
+   * Finished（epoch 1 の handshake）を含む datagram の後ろに回す（初回の Flight5 だけ）。
+   * server には CKE → CCS → Finished → Certificate の順に届く。
+   */
+  const moveCertificateAfterFinished = (
+    pair: ReturnType<typeof createDtlsPair>,
+  ) => {
+    let held: Buffer[] | undefined = [];
+    pair.clientTransport.impair = (data) => {
+      if (!held) return [data];
+      const records = parsePacket(data);
+      const isCertificate = (p: (typeof records)[number]) =>
+        p.recordLayerHeader.contentType === ContentType.handshake &&
+        p.recordLayerHeader.epoch === 0 &&
+        p.fragment[0] === HandshakeType.certificate_11;
+      const certificates = records.filter(isCertificate);
+      if (certificates.length === 0 && held.length === 0) return [data];
+      held.push(...certificates.map((p) => p.serialize()));
+      const rest = records.filter((p) => !isCertificate(p));
+      const out =
+        rest.length > 0 ? [Buffer.concat(rest.map((p) => p.serialize()))] : [];
+      const carriesFinished = rest.some(
+        (p) =>
+          p.recordLayerHeader.contentType === ContentType.handshake &&
+          p.recordLayerHeader.epoch > 0,
+      );
+      if (!carriesFinished) return out;
+      const moved = held;
+      held = undefined;
+      return [...out, ...moved];
+    };
+  };
+
+  test.each([false, true])(
+    "certificateRequest with extendedMasterSecret=%s connects",
+    async (extendedMasterSecret) => {
+      // Arrange: certificateRequest の server と、Certificate が Finished より後に届く client
+      const pair = createDtlsPair({
+        server: { certificateRequest: true, extendedMasterSecret },
+        client: { extendedMasterSecret },
+      });
+      moveCertificateAfterFinished(pair);
+
+      // Act: 接続してアプリデータを双方向に送る
+      const { seen } = await expectConnectedAndExchanging(pair);
+
+      // Assert: 両側がエラーなく接続する
+      expect(seen.clientErrors).toEqual([]);
+      expect(seen.serverErrors).toEqual([]);
+      // Assert: EMS なしでは鍵が CKE と両 random だけで決まるため、server は
+      // Certificate を待たずに Finished を復号でき、client は Flight5 を再送しない
+      if (!extendedMasterSecret) {
+        expect(
+          pair.clientTransport.sent.filter(isChangeCipherSpecDatagram),
+        ).toHaveLength(1);
+      }
+    },
+  );
+});
+
+describe("e2e/self12 peer auth: verifyRemoteCertificate on retransmitted Certificates", () => {
+  test("each role asks its verifier once although every flight arrives twice", async () => {
+    // Arrange: 両方向の全 datagram を複製し（Certificate も 2 回届く）、
+    // 1 回だけ許可する状態付きの verifier を両ロールに設定する
+    const calls = { client: 0, server: 0 };
+    const allowOnce = (role: keyof typeof calls) => () => ++calls[role] === 1;
+    const pair = createDtlsPair({
+      server: {
+        certificateRequest: true,
+        verifyRemoteCertificate: allowOnce("server"),
+      },
+      client: { verifyRemoteCertificate: allowOnce("client") },
+    });
+    for (const t of [pair.clientTransport, pair.serverTransport]) {
+      t.impair = (data) => [data, data];
+    }
+
+    // Act: 接続してアプリデータを双方向に送る
+    const { seen } = await expectConnectedAndExchanging(pair);
+
+    // Assert: 重複した Certificate では verifier を再実行せず、両ロールが接続する
+    expect(calls).toEqual({ client: 1, server: 1 });
+    expect(seen.clientErrors).toEqual([]);
+    expect(seen.serverErrors).toEqual([]);
+  });
 });

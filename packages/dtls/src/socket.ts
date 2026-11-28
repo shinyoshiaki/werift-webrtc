@@ -1662,17 +1662,32 @@ export class DtlsSocket {
   }
 
   /**
+   * The peer certificate `options.verifyRemoteCertificate` already accepted
+   * in this handshake (the adopted object of the current CipherContext).
+   */
+  private acceptedRemoteCertificate?: Buffer;
+
+  /**
    * Call `options.verifyRemoteCertificate` with the received peer
    * certificate. When it returns false or throws, the handshake is aborted
-   * with a fatal bad_certificate alert and false is returned.
+   * with a fatal bad_certificate alert and false is returned. The callback
+   * runs once per adopted certificate: a retransmitted Certificate is not
+   * adopted again (the first copy stays), so it is not asked again either
+   * (a stateful callback, e.g. one that allows a certificate once, is not
+   * made to reject the genuine peer). A new handshake (renegotiation())
+   * adopts a new certificate, which is verified again.
    */
   protected verifyRemoteCertificate() {
     const verify = this.options.verifyRemoteCertificate;
     if (!verify) return true;
     const certificate = this.cipher.remoteCertificate;
+    if (certificate && certificate === this.acceptedRemoteCertificate) {
+      return true;
+    }
     let reason: unknown;
     try {
       if (certificate && verify(Buffer.from(certificate))) {
+        this.acceptedRemoteCertificate = certificate;
         return true;
       }
     } catch (error) {
@@ -2366,7 +2381,8 @@ export interface Options {
    * established: the client checks the server certificate before sending
    * flight 5, the server checks the client certificate before sending its
    * Finished. onError receives a {@link DtlsAlertError} with
-   * `source: "local"`.
+   * `source: "local"`. Called once per handshake for the adopted
+   * certificate: a retransmitted Certificate does not call it again.
    */
   verifyRemoteCertificate?: (certificate: Buffer) => boolean;
 }

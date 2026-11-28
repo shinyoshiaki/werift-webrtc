@@ -2,10 +2,10 @@ import { describe, expect, test } from "vitest";
 import { HandshakeType } from "../../src/handshake/const";
 import { ContentType } from "../../src/record/const";
 import { FragmentedHandshake } from "../../src/record/message/fragment";
-import { parsePacket } from "../../src/record/receive";
 import {
   createDtlsPair,
   createReplayWindowImpairment,
+  isFlight6Datagram,
   largeCertificateOptions,
   observeDtlsPair,
   sentRecordNumbers,
@@ -19,15 +19,6 @@ import {
  * anti-replay window (RFC 6347 §4.1.2.6) discards the retransmission as a
  * duplicate and never answers it.
  */
-
-/** Whether `data` carries a ChangeCipherSpec or an epoch>0 handshake record (Flight6). */
-const isFlight6Datagram = (data: Buffer) =>
-  parsePacket(data).some(
-    (p) =>
-      p.recordLayerHeader.contentType === ContentType.changeCipherSpec ||
-      (p.recordLayerHeader.contentType === ContentType.handshake &&
-        p.recordLayerHeader.epoch > 0),
-  );
 
 /** Lose the server's first Flight6 (its CCS and Finished datagrams). */
 const loseFirstFlight6 = () => {

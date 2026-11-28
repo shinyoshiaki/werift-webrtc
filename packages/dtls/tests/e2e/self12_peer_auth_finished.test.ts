@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { DtlsAlertError, EARLY_APP_DATA_UNLIMITED } from "../../src";
+import { EARLY_APP_DATA_UNLIMITED } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { AlertDesc, ContentType } from "../../src/record/const";
 import { FragmentedHandshake } from "../../src/record/message/fragment";
@@ -8,6 +8,8 @@ import { parsePacket } from "../../src/record/receive";
 import {
   createDtlsPair,
   createHandshakeRecord,
+  isFlight6Datagram,
+  localAlert,
   observeDtlsPair,
   sentRecords,
   waitUntil,
@@ -19,15 +21,6 @@ import {
  * application data is not delivered before the peer is authenticated.
  */
 
-/** The single local DtlsAlertError reported on onError, or undefined. */
-const localAlert = (errors: Error[]) => {
-  const alerts = errors.filter(
-    (e): e is DtlsAlertError =>
-      e instanceof DtlsAlertError && e.source === "local",
-  );
-  return alerts.length === 1 && errors.length === 1 ? alerts[0] : undefined;
-};
-
 /** Make `peer` send a Finished whose verify_data is wrong. */
 const corruptOwnFinished = (peer: { cipher: unknown }) => {
   const cipher = peer.cipher as { verifyData: (b: Buffer) => Buffer };
@@ -38,14 +31,6 @@ const corruptOwnFinished = (peer: { cipher: unknown }) => {
     return data;
   };
 };
-
-/** Whether `data` carries a record of epoch>0 or a ChangeCipherSpec (Flight6). */
-const isFlight6Datagram = (data: Buffer) =>
-  parsePacket(data).some(
-    (p) =>
-      p.recordLayerHeader.epoch > 0 ||
-      p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
-  );
 
 /** A plaintext ChangeCipherSpec record (body 01) claiming `epoch`. */
 const strayChangeCipherSpecRecord = (epoch: number) =>

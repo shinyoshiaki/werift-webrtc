@@ -6,6 +6,8 @@ import { parsePacket } from "../../src/record/receive";
 import {
   createDtlsPair,
   deliverWithRxGeneration,
+  isChangeCipherSpecDatagram,
+  isFlight6Datagram,
   observeDtlsPair,
   sentRecords,
   waitUntil,
@@ -17,15 +19,6 @@ import {
  * and a Finished handler of an old generation that resumes after its wait
  * neither verifies, alerts nor connects.
  */
-
-/** Whether `data` carries a ChangeCipherSpec or an epoch>0 handshake (Flight6). */
-const isFlight6Datagram = (data: Buffer) =>
-  parsePacket(data).some(
-    (p) =>
-      p.recordLayerHeader.contentType === ContentType.changeCipherSpec ||
-      (p.recordLayerHeader.contentType === ContentType.handshake &&
-        p.recordLayerHeader.epoch > 0),
-  );
 
 /**
  * Shared Arrange: a pair whose client receives with an RX generation, and
@@ -66,12 +59,6 @@ const arrangeHeldEarlyData = () => {
     },
   };
 };
-
-/** Whether `data` carries a ChangeCipherSpec record. */
-const isChangeCipherSpecDatagram = (data: Buffer) =>
-  parsePacket(data).some(
-    (p) => p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
-  );
 
 /** RX generations in which `socket` handed a Finished to its handshake. */
 const recordProcessedFinished = (socket: unknown) => {

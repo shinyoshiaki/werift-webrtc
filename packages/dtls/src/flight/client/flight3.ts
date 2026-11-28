@@ -30,15 +30,18 @@ export class Flight3 extends Flight {
    * ClientHello for it would advance message_seq past the ClientHello the
    * server already committed to, so the handshake could never complete.
    *
-   * The message_seq alone cannot tell such a late answer from a re-challenge
-   * by a server that always sends message_seq 0 in its HelloVerifyRequest,
-   * and the cookie cannot either (werift's cookie carries a fresh salt and
-   * timestamp each time). So at most one stale HelloVerifyRequest per extra
-   * copy of the cookie-less ClientHello is ignored (no more can be in flight,
-   * barring duplication on the path); after that, an older message_seq is
-   * taken as a re-challenge again, so such a server is followed on its next
-   * HelloVerifyRequest instead of the client retransmitting a rejected
-   * ClientHello until it gives up.
+   * This is the receive rule of RFC 6347 §4.2.2 (a handshake message whose
+   * message_seq is lower than the next expected one is discarded). It cannot
+   * be relaxed by counting: a duplicated cookie-less ClientHello also makes
+   * the server mint a second HelloVerifyRequest with another cookie. Known
+   * limitation: a server that re-challenges the cookie ClientHello with a
+   * HelloVerifyRequest of message_seq 0 instead of echoing the ClientHello's
+   * (errata 5186) is not followed; the client retransmits its ClientHello
+   * until the handshake times out.
+   *
+   * A HelloVerifyRequest whose cookie is the one already in use (a copy
+   * duplicated on the path, or a server with deterministic cookies) is
+   * ignored too: a re-challenge always carries a new cookie.
    *
    * @param hvrMessageSeq message_seq of the HelloVerifyRequest; omitted when
    *   the caller has no handshake header (then every HVR is processed).
@@ -59,31 +62,31 @@ export class Flight3 extends Flight {
       throw new Error("Flight3: no ClientHello in lastFlight for HVR cookie");
     }
     const rechallenge = this.dtls.flight === 3;
+    // A copy of the HelloVerifyRequest already answered (duplicated on the
+    // path, or a server answering every ClientHello copy with the same
+    // cookie): a real re-challenge always carries a new cookie, so it changes
+    // nothing — re-sending would advance message_seq past the ClientHello the
+    // server committed to.
+    if (rechallenge && clientHello.cookie.equals(verifyReq.cookie)) {
+      log(
+        this.dtls.sessionId,
+        "ignore HelloVerifyRequest with the cookie already in use",
+      );
+      return;
+    }
     if (
       rechallenge &&
       hvrMessageSeq !== undefined &&
       clientHello.messageSeq !== undefined &&
-      hvrMessageSeq < clientHello.messageSeq &&
-      this.dtls.staleHelloVerifyRequestBudget > 0
+      hvrMessageSeq < clientHello.messageSeq
     ) {
-      this.dtls.staleHelloVerifyRequestBudget -= 1;
       log(
         this.dtls.sessionId,
         "ignore stale HelloVerifyRequest for an older ClientHello",
-        {
-          hvrMessageSeq,
-          clientHelloMessageSeq: clientHello.messageSeq,
-          budgetLeft: this.dtls.staleHelloVerifyRequestBudget,
-        },
+        { hvrMessageSeq, clientHelloMessageSeq: clientHello.messageSeq },
       );
       return;
     }
-    // Every other copy of the ClientHello this HelloVerifyRequest answers
-    // (sent by the flight now superseded) may still be answered late.
-    this.dtls.staleHelloVerifyRequestBudget = Math.max(
-      0,
-      this.dtls.flightTransmissions - 1,
-    );
     this.dtls.flight = 3;
     // Invalidate any prior Flight3 retransmit loop (stale cookie).
     this.dtls.hvrGeneration += 1;

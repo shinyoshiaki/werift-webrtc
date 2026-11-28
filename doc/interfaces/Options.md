@@ -177,7 +177,8 @@ the peer learns the failure before it considers the connection
 established: the client checks the server certificate before sending
 flight 5, the server checks the client certificate before sending its
 Finished. onError receives a [DtlsAlertError](../classes/DtlsAlertError.md) with
-`source: "local"`.
+`source: "local"`. Called once per handshake for the adopted
+certificate: a retransmitted Certificate does not call it again.
 
 #### Parameters
 

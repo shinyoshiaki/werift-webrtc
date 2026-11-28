@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest";
-import { DtlsAlertError } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { Certificate } from "../../src/handshake/message/certificate";
 import { AlertDesc, ContentType } from "../../src/record/const";
@@ -11,6 +10,7 @@ import {
   createDtlsPair,
   createHandshakeTamper,
   flipByte,
+  localAlert,
   mismatchedKeyPem,
   observeDtlsPair,
   sentRecords,
@@ -22,15 +22,6 @@ import {
  * CertificateVerify signatures must be verified with the peer certificate
  * key before the handshake continues.
  */
-
-/** The single local DtlsAlertError reported on onError, or undefined. */
-const localAlert = (errors: Error[]) => {
-  const alerts = errors.filter(
-    (e): e is DtlsAlertError =>
-      e instanceof DtlsAlertError && e.source === "local",
-  );
-  return alerts.length === 1 && errors.length === 1 ? alerts[0] : undefined;
-};
 
 /** Byte offset of the ServerKeyExchange signature (after params + 2 + 2). */
 const skeSignatureOffset = (body: Buffer) => 4 + body[3] + 4;

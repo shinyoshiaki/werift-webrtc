@@ -1,6 +1,4 @@
 import { describe, expect, test } from "vitest";
-import { HandshakeType } from "../../src/handshake/const";
-import { ContentType } from "../../src/record/const";
 import { DtlsVersion } from "../../src/version";
 import { createDtlsPair, observeDtlsPair, waitUntil } from "../utils";
 
@@ -75,52 +73,50 @@ describe("DTLS 1.2 over a path whose RTT exceeds the first ClientHello RTO", () 
   }
 });
 
-describe("DTLS 1.2 re-challenge by a server that does not echo message_seq", () => {
-  test("a HelloVerifyRequest with message_seq 0 for the cookie ClientHello is followed", async () => {
-    // Arrange: HelloVerifyRequest を常に message_seq 0 で送る server（echo しない実装）。
-    // 最初の HelloVerifyRequest を送った直後に cookie secret を変え、cookie 付き
-    // ClientHello を一度だけ再チャレンジさせる
-    const { pair, seen } = arrangeDelayedPair(0, {
-      server: { protocolVersions: [DtlsVersion.V1_2] },
-    });
-    let helloVerifyRequests = 0;
-    const deliver = pair.serverTransport.send;
-    pair.serverTransport.send = async (data: Buffer) => {
-      const isHelloVerifyRequest =
-        data[0] === ContentType.handshake &&
-        data.length > 18 &&
-        data[13] === HandshakeType.hello_verify_request_3;
-      if (isHelloVerifyRequest) {
-        helloVerifyRequests++;
-        const copy = Buffer.from(data);
-        copy.writeUInt16BE(0, 17);
-        data = copy;
-        if (helloVerifyRequests === 1) {
-          (pair.server as any).dtls.cookieSecret.fill(0x5a);
-        }
+describe("DTLS 1.2 over a path that duplicates every datagram", () => {
+  // 経路上の複製: 初回 ClientHello の複製に server が別 cookie の HelloVerifyRequest を
+  // 返し、HelloVerifyRequest 自体も複製される。どれも再チャレンジとして扱わない
+  test.each([
+    { certificateRequest: false, extendedMasterSecret: false },
+    { certificateRequest: false, extendedMasterSecret: true },
+    { certificateRequest: true, extendedMasterSecret: false },
+    { certificateRequest: true, extendedMasterSecret: true },
+  ])(
+    "connects (certificateRequest=$certificateRequest, extendedMasterSecret=$extendedMasterSecret)",
+    async ({ certificateRequest, extendedMasterSecret }) => {
+      // Arrange: 両方向の全 datagram を 2 回ずつ届けるペア
+      const { pair, seen } = arrangeDelayedPair(0, {
+        client: { extendedMasterSecret },
+        server: {
+          certificateRequest,
+          extendedMasterSecret,
+          protocolVersions: [DtlsVersion.V1_2],
+        },
+      });
+      for (const t of [pair.clientTransport, pair.serverTransport]) {
+        t.impair = (data) => [data, data];
       }
-      return deliver(data);
-    };
 
-    try {
-      // Act: ハンドシェイクを始め、両側の接続を待つ
-      void pair.client.connect().catch(() => {});
-      await waitUntil(
-        () =>
-          (seen.clientConnected && seen.serverConnected) ||
-          seen.clientErrors.length + seen.serverErrors.length > 0,
-        12_000,
-      );
+      try {
+        // Act: ハンドシェイクを始め、両側の接続を待つ
+        void pair.client.connect().catch(() => {});
+        await waitUntil(
+          () =>
+            (seen.clientConnected && seen.serverConnected) ||
+            seen.clientErrors.length + seen.serverErrors.length > 0,
+          6_000,
+        );
 
-      // Assert: 再チャレンジ（2 通目の HelloVerifyRequest）に従い、両側が接続する
-      expect(helloVerifyRequests).toBeGreaterThanOrEqual(2);
-      expect(seen.clientErrors).toEqual([]);
-      expect(seen.serverErrors).toEqual([]);
-      expect(seen.clientConnected).toBe(true);
-      expect(seen.serverConnected).toBe(true);
-    } finally {
-      await pair.client.close().catch(() => {});
-      await pair.server.close().catch(() => {});
-    }
-  }, 20_000);
+        // Assert: 両側がエラーなく接続する
+        expect(seen.clientErrors).toEqual([]);
+        expect(seen.serverErrors).toEqual([]);
+        expect(seen.clientConnected).toBe(true);
+        expect(seen.serverConnected).toBe(true);
+      } finally {
+        await pair.client.close().catch(() => {});
+        await pair.server.close().catch(() => {});
+      }
+    },
+    10_000,
+  );
 });

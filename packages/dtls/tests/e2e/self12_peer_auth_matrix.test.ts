@@ -1,12 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { ContentType } from "../../src/record/const";
-import { parsePacket } from "../../src/record/receive";
 import { DtlsVersion } from "../../src/version";
 import {
   certificateOptions,
   createDtlsPair,
   createReplayWindowImpairment,
   hugeCertificateOptions,
+  isFlight6Datagram,
   largeCertificateOptions,
   observeDtlsPair,
   seededLoss,
@@ -37,15 +36,6 @@ const certificates = {
 } as const;
 type CertificateSize = keyof typeof certificates;
 type Loss = "none" | "flight6" | "10%";
-
-/** Whether `data` carries the server's Flight6 (its CCS or epoch>0 handshake). */
-const isFlight6 = (data: Buffer) =>
-  parsePacket(data).some(
-    (p) =>
-      p.recordLayerHeader.contentType === ContentType.changeCipherSpec ||
-      (p.recordLayerHeader.contentType === ContentType.handshake &&
-        p.recordLayerHeader.epoch > 0),
-  );
 
 /**
  * Shared Arrange: a pair with the given mtu / certificate / client
@@ -90,7 +80,7 @@ const arrangeMatrixPair = ({
   let flight6LossUntil: number | undefined;
   const toServer = createReplayWindowImpairment(() => clientLose());
   const toClient = createReplayWindowImpairment((data) => {
-    if (loss === "flight6" && isFlight6(data)) {
+    if (loss === "flight6" && isFlight6Datagram(data)) {
       flight6LossUntil ??= Date.now() + 300;
       if (Date.now() < flight6LossUntil) return true;
     }

@@ -185,7 +185,7 @@ A DTLS 1.2 handshake completes (`connected`, `onConnect`) only after these check
 
 ## Certificate verification during the handshake
 
-`verifyRemoteCertificate(certificate: Buffer) => boolean` (DER) is called when the peer certificate arrives.
+`verifyRemoteCertificate(certificate: Buffer) => boolean` (DER) is called when the peer certificate arrives, once per handshake (a retransmitted Certificate does not call it again; a handshake after `renegotiation()` does).
 Returning `false` or throwing sends a fatal `bad_certificate` alert and aborts the handshake before
 this side sends its Finished (client: flight 5, server: flight 6), so the peer never considers the
 connection established. `onError` receives a `DtlsAlertError` with `source: "local"` (the verifier's

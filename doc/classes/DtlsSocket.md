@@ -1172,7 +1172,12 @@ Drop bridge subscriptions for a disposed or replaced 1.3 candidate.
 
 Call `options.verifyRemoteCertificate` with the received peer
 certificate. When it returns false or throws, the handshake is aborted
-with a fatal bad_certificate alert and false is returned.
+with a fatal bad_certificate alert and false is returned. The callback
+runs once per adopted certificate: a retransmitted Certificate is not
+adopted again (the first copy stays), so it is not asked again either
+(a stateful callback, e.g. one that allows a certificate once, is not
+made to reject the genuine peer). A new handshake (renegotiation())
+adopts a new certificate, which is verified again.
 
 #### Returns
 

@@ -7,7 +7,7 @@ import {
 import { readFileSync } from "fs";
 import { join } from "path";
 import type { Address, Transport } from "../../common/src";
-import { type DtlsAlert, DtlsClient, DtlsServer } from "../src";
+import { type DtlsAlert, DtlsAlertError, DtlsClient, DtlsServer } from "../src";
 import {
   CipherSuite,
   CurveType,
@@ -698,6 +698,37 @@ export const observeDtlsPair = (pair: ReturnType<typeof createDtlsPair>) => {
   pair.server.onData.subscribe((d) => seen.serverData.push(d));
   return seen;
 };
+
+/**
+ * The single local {@link DtlsAlertError} reported on onError, or undefined
+ * (no error, another error, or more than one).
+ */
+export const localAlert = (errors: Error[]) => {
+  const alerts = errors.filter(
+    (e): e is DtlsAlertError =>
+      e instanceof DtlsAlertError && e.source === "local",
+  );
+  return alerts.length === 1 && errors.length === 1 ? alerts[0] : undefined;
+};
+
+/**
+ * Whether a datagram sent by a DTLS 1.2 server carries its Flight6: the
+ * ChangeCipherSpec or a protected (epoch > 0) handshake record (Finished).
+ * Application data and alerts are not Flight6.
+ */
+export const isFlight6Datagram = (data: Buffer) =>
+  parsePacket(data).some(
+    (p) =>
+      p.recordLayerHeader.contentType === ContentType.changeCipherSpec ||
+      (p.recordLayerHeader.contentType === ContentType.handshake &&
+        p.recordLayerHeader.epoch > 0),
+  );
+
+/** Whether `data` carries a ChangeCipherSpec record. */
+export const isChangeCipherSpecDatagram = (data: Buffer) =>
+  parsePacket(data).some(
+    (p) => p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
+  );
 
 /** Poll `condition` every 10 ms; resolves true when met, false after `timeoutMs`. */
 export const waitUntil = async (condition: () => boolean, timeoutMs = 5000) => {

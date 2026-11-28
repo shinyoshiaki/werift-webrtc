@@ -471,15 +471,14 @@ test("e2e/openssl: re-HVR after cookie rotation completes DTLS 1.2", async () =>
 }, 20_000);
 
 /**
- * 高遅延経路: 初回 ClientHello の再送ごとに届く HelloVerifyRequest
- * （message_seq 0）は、cookie 付き ClientHello（message_seq 1）を送った後では
- * 古い応答であり、再チャレンジとして扱わない。無視するのは送った初回
- * ClientHello の余分なコピーの数まで（それ以上は届きえない）で、使い切った後の
- * message_seq 0 は、message_seq を echo しない server の再チャレンジとして処理する。
- * message_seq を echo する server の再チャレンジ（最新の message_seq）は常に処理する。
+ * 高遅延・複製のある経路: cookie 付き ClientHello（message_seq 1）を送った後に届く
+ * 初回 ClientHello への HelloVerifyRequest（message_seq 0）は古い応答であり、
+ * 使用中の cookie と同じ HelloVerifyRequest は複製なので、どちらも再チャレンジとして
+ * 扱わない（RFC 6347 §4.2.2: 期待より小さい message_seq は破棄）。message_seq を
+ * echo する server の再チャレンジ（最新の message_seq・新しい cookie）は処理する。
  */
-test("unit/flight3: stale HVRs for older ClientHello copies are ignored within a budget; re-challenges are followed", async () => {
-  // Arrange: message_seq 0 の ClientHello を 2 回（初回 + 再送 1 回）送信済みの client 状態
+test("unit/flight3: HVRs for an older ClientHello or with the cookie in use are ignored; re-challenges are followed", async () => {
+  // Arrange: message_seq 0 の ClientHello を送信済みの client 状態
   const transport = await UdpTransport.init("udp4");
   transport.rinfo = { address: "127.0.0.1", port: 9 } as any;
   const sent: Buffer[] = [];
@@ -502,7 +501,6 @@ test("unit/flight3: stale HVRs for older ClientHello copies are ignored within a
   );
   hello.messageSeq = 0;
   dtls.sequenceNumber = 1;
-  dtls.flightTransmissions = 2;
   dtls.lastFlight = [hello] as any;
   const udp = new TransportContext(transport);
   const hvr = (fill: number) =>
@@ -515,41 +513,42 @@ test("unit/flight3: stale HVRs for older ClientHello copies are ignored within a
     await new Flight3(udp, dtls).exec(hvr(fill), messageSeq);
     dtls.flight = 3;
   };
+  /** cookie・message_seq・送信数・再送世代が変わっていないことを確かめる */
+  const expectUnchanged = (fill: number, messageSeq: number) => {
+    const before = { sent: sent.length, generation: dtls.hvrGeneration };
+    return () => {
+      expect(hello.cookie.equals(Buffer.alloc(20, fill))).toBe(true);
+      expect(hello.messageSeq).toBe(messageSeq);
+      expect(sent.length).toBe(before.sent);
+      expect(dtls.hvrGeneration).toBe(before.generation);
+    };
+  };
 
   // Act: 初回 ClientHello への HelloVerifyRequest（message_seq 0）を処理する
   await receive(0xa1, 0);
-  // Assert: cookie 付き ClientHello を message_seq 1 で送り、古い応答を 1 通まで無視できる
+  // Assert: cookie 付き ClientHello を message_seq 1 で送る
   expect(hello.cookie.equals(Buffer.alloc(20, 0xa1))).toBe(true);
   expect(hello.messageSeq).toBe(1);
-  expect(dtls.staleHelloVerifyRequestBudget).toBe(1);
-  const afterFirst = sent.length;
-  const generation = dtls.hvrGeneration;
 
-  // Act: 再送した初回 ClientHello への HelloVerifyRequest（message_seq 0）が遅れて届く
+  // Act: 初回 ClientHello の別コピーへの HelloVerifyRequest（message_seq 0、別 cookie）が届く
+  let check = expectUnchanged(0xa1, 1);
   await receive(0xa2, 0);
-  // Assert: 古い応答なので cookie・message_seq・再送世代を変えず、何も送らない
-  expect(hello.cookie.equals(Buffer.alloc(20, 0xa1))).toBe(true);
-  expect(hello.messageSeq).toBe(1);
-  expect(dtls.sequenceNumber).toBe(2);
-  expect(dtls.hvrGeneration).toBe(generation);
-  expect(dtls.staleHelloVerifyRequestBudget).toBe(0);
-  expect(sent.length).toBe(afterFirst);
+  // Assert: 古い応答なので何も変えず、何も送らない
+  check();
 
-  // Act: 枠を使い切った後に message_seq 0 の HelloVerifyRequest が届く
-  // （message_seq を echo しない server が cookie 付き ClientHello を再チャレンジした）
-  await receive(0xb1, 0);
-  // Assert: 再チャレンジとして新しい cookie で ClientHello を message_seq 2 で出し直す
+  // Act: 使用中の cookie と同じ HelloVerifyRequest（経路上の複製）が届く
+  check = expectUnchanged(0xa1, 1);
+  await receive(0xa1, 1);
+  // Assert: 複製なので何も変えず、何も送らない
+  check();
+
+  // Act: message_seq を echo する server の再チャレンジ（message_seq 1、新しい cookie）が届く
+  const afterIgnored = sent.length;
+  await receive(0xb1, 1);
+  // Assert: 新しい cookie で ClientHello を message_seq 2 で出し直す
   expect(hello.cookie.equals(Buffer.alloc(20, 0xb1))).toBe(true);
   expect(hello.messageSeq).toBe(2);
-  expect(sent.length).toBeGreaterThan(afterFirst);
-  const afterSecond = sent.length;
-
-  // Act: message_seq を echo する server の再チャレンジ（最新の message_seq 2）が届く
-  await receive(0xc1, 2);
-  // Assert: 新しい cookie で ClientHello を message_seq 3 で出し直す
-  expect(hello.cookie.equals(Buffer.alloc(20, 0xc1))).toBe(true);
-  expect(hello.messageSeq).toBe(3);
-  expect(sent.length).toBeGreaterThan(afterSecond);
+  expect(sent.length).toBeGreaterThan(afterIgnored);
 
   await transport.close().catch(() => {});
 });
