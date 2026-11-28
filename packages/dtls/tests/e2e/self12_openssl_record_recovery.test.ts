@@ -11,7 +11,11 @@ import {
   spawnOpensslDtls12Client,
   spawnOpensslDtls12Server,
 } from "../fixture";
-import { largeCertificateOptions, sentRecordNumbers } from "../utils";
+import {
+  largeCertificateOptions,
+  sentRecordNumbers,
+  wireInvariantViolations,
+} from "../utils";
 
 /**
  * DTLS 1.2 against OpenSSL, which discards a record whose epoch / sequence
@@ -225,5 +229,87 @@ describe("e2e/self12 vs OpenSSL: werift server, OpenSSL client Flight5", () => {
       }
     },
     15_000,
+  );
+});
+
+describe("e2e/self12 vs OpenSSL: mtu matrix with a large certificate and client authentication", () => {
+  test.each([
+    [61, "client"],
+    [1200, "client"],
+    [61, "server"],
+    [1200, "server"],
+  ] as const)(
+    "mtu=%s, werift %s → connected, every datagram within mtu and every record number unique",
+    async (mtu, role) => {
+      // Arrange: OpenSSL を相手に、werift 側は大きな証明書・指定 mtu・クライアント認証あり
+      const transport = await UdpTransport.init("udp4");
+      const errors: Error[] = [];
+      const marker = `mtu_${mtu}_${role}`;
+      let close: () => void;
+      let output: NodeJS.ReadableStream;
+      let socket: DtlsClient | DtlsServer;
+      if (role === "client") {
+        const server = await spawnOpensslDtls12Server(["-verify", "1"]);
+        transport.rinfo = { address: "127.0.0.1", port: server.port };
+        socket = new DtlsClient({
+          ...largeCertificateOptions(),
+          transport,
+          mtu,
+        });
+        close = server.close;
+        output = server.stdout;
+      } else {
+        socket = new DtlsServer({
+          ...largeCertificateOptions(),
+          transport,
+          mtu,
+          certificateRequest: true,
+        });
+        const client = spawnOpensslDtls12Client(transport.port, [
+          "-cert",
+          "./assets/cert.pem",
+          "-key",
+          "./assets/key.pem",
+        ]);
+        close = client.close;
+        output = client.stdout;
+      }
+      const wire = impairPeerFlight6(transport, "none");
+      socket.onError.subscribe((e) => errors.push(e));
+      socket.onConnect.subscribe(() => {
+        void socket.send(Buffer.from(marker));
+      });
+
+      try {
+        // Act: 接続して werift からアプリデータを OpenSSL へ送る
+        const received = waitForOutput(output, marker, 10_000);
+        if (socket instanceof DtlsClient) {
+          void socket.connect().catch((e) => errors.push(e));
+        }
+        await received;
+
+        // Assert: 接続し、werift が送った datagram はすべて mtu 以下で、レコード番号は一意
+        expect(errors).toEqual([]);
+        expect(
+          wireInvariantViolations(
+            wire.sent.filter((d) =>
+              parsePacket(d).every(
+                (p) =>
+                  p.recordLayerHeader.contentType !==
+                  ContentType.applicationData,
+              ),
+            ),
+            mtu,
+          ),
+        ).toEqual([]);
+        const numbers = sentRecordNumbers(wire.sent);
+        expect(new Set(numbers).size).toBe(numbers.length);
+      } finally {
+        close();
+        socket.close();
+        await transport.close();
+      }
+    },
+    20_000,
   );
 });

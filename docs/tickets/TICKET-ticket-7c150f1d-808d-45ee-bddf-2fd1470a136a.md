@@ -97,6 +97,25 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 回帰テスト: `packages/dtls/tests/e2e/self12_peer_auth_boundaries.test.ts`（cookie 前の Certificate / CV 注入が verifier にも transcript にも届かず正規の client が接続する、verifier なしでも後続の接続に影響しない、CV の欠番が埋まらないと server が `handshake_failure` を送り client が remote alert を受ける、大きな証明書で両ロールの全 datagram が既定 1200 / mtu=600 以下、mtu=100 で分割された HelloVerifyRequest のレコード番号が一意で replay window を通って接続する、mtu=20000 で 16 KiB を超える証明書の平文レコードが 2^14 byte 以下に分割される、mtu=49 は client / server とも生成時に拒否、mtu=50 は 50 byte 超を落とす経路で接続）。
    - **DTLS 1.2 の早着データを統計に反映**: P1-7 の保留件数・バイト数と累積破棄（上限超過・retention・旧世代・失敗・終了・renegotiation）を `earlyDataStats` で報告し、WebRTC の `getStats()` の `warpEarlyBufferedPackets/Bytes`・`warpEarlyDroppedPackets/Bytes` に加算する（DTLS 1.3 の早着キューと同じ扱い）。回帰テスト: `self12_peer_auth_boundaries.test.ts`「earlyDataStats reports the records held and dropped before the server Finished」、`packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts`「getStats() reports the DTLS 1.2 records held / dropped ...」（client / server の両ロール）。いずれも修正前の HEAD では失敗する。
 
+12. **スコープの凍結と不変条件による完了判定（打開策検討による追加要件）**
+   - 背景: レビューの不承認は、本来の認証修正（SKE / CV / Finished の検証）の退行ではなく、直前の回で足した仕組み（Finished の保留、MTU 分割、レコード採番、早着データの保留・統計）の境界に向かっていた。毎回 1 ケースずつ直していたため、同じ仕組みの別の不変条件を自分で確認できていなかった。
+   - **スコープの凍結**: 新しい仕組みは追加しない。レビューで指摘された挙動が `develop` の一時 worktree でも同じなら、退行ではなく「既知の制約」として §4 / README に記載し、実装しない。退行であれば、下表の該当する仕組みの不変条件をすべて洗い出し、兄弟のケースもまとめて直す。
+   - **不変条件（再レビュー前に自己確認する）**:
+
+     | 仕組み | 不変条件 |
+     |---|---|
+     | レコード番号 | 再送・分割・HVR・アラートを含め、送信した全レコードの `epoch:seq` が一意 |
+     | サイズ | すべてのハンドシェイク datagram が `min(mtu, 65507)` 以下、すべての平文レコード本体が 2^14 byte 以下。`mtu` は DTLS 1.2 では 50 以上の整数（未満は生成時に例外）、65507 超は 65507 に丸める。分割長の AEAD 分は交渉しうる全 suite の最大値（`DTLS12_RECORD_EXPANSION`、suite 追加時はテストが失敗する） |
+     | 保留（app data / Finished） | 件数・バイト・2 秒の上限、ICE RX 世代・handshake ownership・`DtlsContext` の確認があり、失敗・終了・renegotiation・`clearEarlyDataBuffer()` で破棄され、破棄が `earlyDataStats` / `getStats()` に計上される |
+     | 設定 | コンストラクタ / `setConfiguration()` で同期的に検証され、失敗時は設定が変わらず、`null` / NaN / 0 / 負数 / 非整数を拒否する（`EARLY_APP_DATA_UNLIMITED` は可）。比較は実効値で行う |
+
+   - **マトリクステスト**: `packages/dtls/tests/e2e/self12_peer_auth_matrix.test.ts` — `mtu` {50, 61, 100, 1200, 20000} × 証明書 {小, 2.5 KB, 16 KiB 超} × クライアント認証 {あり, なし} × 損失 {なし, Flight6 全損, 10%} の 90 通り（両ロールが werift、両方向に replay window）と mtu=70000。各ケースで、接続・エラーなし・両ロールの全送信が上記のサイズと番号の不変条件を満たすこと・replay window が何も捨てないことを確認する（`wireInvariantViolations` / `seededLoss` は `tests/utils.ts`）。OpenSSL 相手は `self12_openssl_record_recovery.test.ts` の「mtu matrix」（mtu {61, 1200} × werift {client, server}、大きな証明書・クライアント認証あり）。suite と AEAD 分の対応は `tests/record/builder.test.ts`。
+   - **既知の制約（develop と同じ挙動で、今回は実装しない）**:
+     - `Options.mtu` はハンドシェイクのフライトだけが対象。アプリデータ（`send()`）とアラートは 1 レコードとしてそのまま送るため、アプリ側（SCTP など）が経路 MTU 内に収める（README / `Options.mtu` に明記）。
+     - 1.2 の再組み立ては断片数ではなくバイト・範囲数で制限する（`HandshakeReassembler` の 64 KiB / 256 範囲）。mtu=50 の正規の相手は 100 を超える断片を送るため、1.3 のような断片数の上限は付けない。
+     - WebRTC の `getStats()` の DTLS 1.2 早着統計テストは、ソケットの保留処理を直接呼んで計上・集約経路を確認する（実際の Finished 遅延は DTLS パッケージのテストで確認。server 役は正規の相手から認証前のアプリデータを受けないため実経路を作れない）。
+     - Firefox E2E は `npm run firefox:record` がローカル専用のため、このチケットの必須検証には含めない（実行できた場合は記録をコミットする）。2026-11-28 にこのホストで試行したが 25 分以内に完了せず、メディア系（`packetize_*` / `repacketize_*` / `mediachannel_*`）がタイムアウトで失敗していた。develop との比較は未実施で、記録はコミットしていない。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -176,6 +195,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] P1-7（DTLS 単体で `connected` 前の app data を配送しない。検証成功まで保留し、失敗・世代切替で破棄）が実装済みであること。見送る場合は、理由とフォローアップチケットを明記する。
 - [ ] 追加要件 9（`PeerConfig.dtls.maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` を `RTCPeerConnection` のコンストラクタで設定でき、DTLS ソケットと fingerprint gate の保留量に反映される）が実装・テスト・ドキュメント化されている。
 - [ ] 追加要件 10（1.2 のレコードを送信・再送ごとに新しい record sequence number で送り、CCS より先に届いた Finished を CCS 到着まで保留する）が実装され、OpenSSL 相手の順序逆転・CCS 欠落・Flight6 全損・分割される大きな証明書（両ロール）で接続できることがテストで示されている。
+- [ ] 追加要件 12（スコープ凍結・不変条件の自己確認・マトリクステスト）が満たされ、マトリクステストと OpenSSL の mtu マトリクスが通る。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

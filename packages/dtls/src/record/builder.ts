@@ -1,3 +1,4 @@
+import { CipherSuite } from "../cipher/const";
 import type { DtlsContext } from "../context/dtls";
 import type { Handshake } from "../typings/domain";
 import { DtlsPlaintext } from "./message/plaintext";
@@ -13,8 +14,24 @@ export const DTLS12_DEFAULT_DATAGRAM_SIZE = 1200;
 const DTLS12_RECORD_HEADER = 13;
 /** Handshake message header bytes. */
 const DTLS12_HANDSHAKE_HEADER = 12;
-/** AES-128-GCM explicit nonce (8) + tag (16) of a protected (epoch>0) record. */
-const DTLS12_AEAD_OVERHEAD = 8 + 16;
+/**
+ * Per-record expansion of a protected (epoch>0) record for every DTLS 1.2
+ * cipher suite werift negotiates (`CipherSuiteList`). Both are AES-128-GCM:
+ * explicit nonce (8) + tag (16). A suite added to `CipherSuiteList` must be
+ * added here too (`tests/record/builder.test.ts` checks it), otherwise the
+ * fragment length would silently exceed `Options.mtu`.
+ */
+export const DTLS12_RECORD_EXPANSION: Readonly<Record<number, number>> =
+  Object.freeze({
+    [CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195]: 8 + 16,
+    [CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199]: 8 + 16,
+  });
+/** The largest expansion among the suites (fragments are cut before the suite is known). */
+const DTLS12_AEAD_OVERHEAD = Math.max(
+  ...Object.values(DTLS12_RECORD_EXPANSION),
+);
+/** Largest UDP payload over IPv4 (65535 − 20 IP − 8 UDP). */
+export const UDP_MAX_PAYLOAD = 65_507;
 /** RFC 5246 §6.2.1 / RFC 6347 §4.1: a plaintext record body is at most 2^14 bytes. */
 const DTLS12_MAX_PLAINTEXT = 2 ** 14;
 
@@ -57,9 +74,12 @@ export const assertDtls12Mtu = (mtu: number | undefined) => {
   }
 };
 
-/** Max UDP payload of one DTLS 1.2 datagram for `dtls` (`Options.mtu`). */
+/**
+ * Max UDP payload of one DTLS 1.2 handshake datagram for `dtls`:
+ * `Options.mtu` (default 1200), never more than a UDP datagram can carry.
+ */
 export const dtls12DatagramSize = (dtls: DtlsContext) =>
-  dtls.options.mtu ?? DTLS12_DEFAULT_DATAGRAM_SIZE;
+  Math.min(dtls.options.mtu ?? DTLS12_DEFAULT_DATAGRAM_SIZE, UDP_MAX_PAYLOAD);
 
 export const createFragments =
   (dtls: DtlsContext) => (handshakes: Handshake[]) => {

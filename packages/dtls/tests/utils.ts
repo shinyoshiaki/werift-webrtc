@@ -774,3 +774,39 @@ export const hugeCertificateOptions = () => {
     },
   };
 };
+
+/** Deterministic loss pattern: drops about `rate` of the datagrams (seeded LCG). */
+export const seededLoss = (rate: number, seed: number) => {
+  let state = seed >>> 0 || 1;
+  return () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state / 2 ** 32 < rate;
+  };
+};
+
+/**
+ * DTLS 1.2 wire invariants of everything one side sent: every datagram fits
+ * `maxDatagram`, every plaintext record body is at most 2^14 bytes, and
+ * every record has its own epoch / sequence number. Returns the violations.
+ */
+export const wireInvariantViolations = (
+  datagrams: Buffer[],
+  maxDatagram: number,
+) => {
+  const violations: string[] = [];
+  for (const d of datagrams) {
+    if (d.length > maxDatagram) violations.push(`datagram ${d.length} bytes`);
+  }
+  for (const r of sentRecords(datagrams)) {
+    if (r.epoch === 0 && r.fragment.length > 2 ** 14) {
+      violations.push(`plaintext record ${r.fragment.length} bytes`);
+    }
+  }
+  const numbers = sentRecordNumbers(datagrams);
+  const seen = new Set<string>();
+  for (const n of numbers) {
+    if (seen.has(n)) violations.push(`record number ${n} reused`);
+    seen.add(n);
+  }
+  return violations;
+};

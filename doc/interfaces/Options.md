@@ -90,9 +90,13 @@ Max UDP payload (bytes) of a handshake datagram. DTLS 1.3: carrier MTU
 hint for handshake fragmentation. DTLS 1.2: handshake messages are
 fragmented so each record fits (and no plaintext record exceeds 2^14
 bytes), and records are packed into datagrams of at most this size.
-Default 1200. With DTLS 1.2 offered it must be an integer of at least 50
+Default 1200; a larger value than a UDP datagram carries (65507) is
+capped to it. With DTLS 1.2 offered it must be an integer of at least 50
 (one protected handshake record with a 1-byte fragment); a smaller value
-throws from the constructor.
+throws from the constructor. Only handshake flights follow it:
+application data (`send()`) and alerts are one record each, sent as they
+are, so the application keeps its own messages within the path MTU
+(SCTP over DTLS does).
 
 ***
 
