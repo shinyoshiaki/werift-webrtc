@@ -9,11 +9,10 @@ import { TransportContext } from "../../src/context/transport";
 import { Flight3 } from "../../src/flight/client/flight3";
 import { flight2 } from "../../src/flight/server/flight2";
 import { HandshakeType } from "../../src/handshake/const";
-import { ClientHello } from "../../src/handshake/message/client/hello";
 import { ServerHelloVerifyRequest } from "../../src/handshake/message/server/helloVerifyRequest";
-import { DtlsRandom } from "../../src/handshake/random";
 import { ContentType } from "../../src/record/const";
 import { certPem, keyPem } from "../fixture";
+import { arrangeFlight3Client, createTestDtls12ClientHello } from "../utils";
 
 const sig = {
   hash: HashAlgorithm.sha256_4,
@@ -26,32 +25,7 @@ const sig = {
  */
 test("unit/flight3: second HVR re-challenge updates cookie without throw", async () => {
   // Arrange: minimal Flight3 with lastFlight ClientHello
-  const transport = await UdpTransport.init("udp4");
-  transport.rinfo = { address: "127.0.0.1", port: 9 } as any;
-  const sent: Buffer[] = [];
-  transport.send = async (buf: Buffer) => {
-    sent.push(Buffer.from(buf));
-  };
-
-  const dtls = new DtlsContext({ transport } as any, SessionType.CLIENT);
-  dtls.flight = 1;
-  // End Flight3 retransmit loop after first send (advance past nextFlight=5)
-  dtls.flightSleep = async () => {
-    dtls.flight = 5;
-  };
-
-  const hello = new ClientHello(
-    { major: 254, minor: 253 },
-    new DtlsRandom(),
-    Buffer.alloc(0),
-    Buffer.alloc(0),
-    [0xc02f],
-    [0],
-    [],
-  );
-  dtls.lastFlight = [hello] as any;
-
-  const udp = new TransportContext(transport);
+  const { transport, sent, dtls, hello, udp } = await arrangeFlight3Client();
   const flight3 = new Flight3(udp, dtls);
 
   const hvr1 = new ServerHelloVerifyRequest(
@@ -234,15 +208,7 @@ test("unit/flight2: HVR message_seq follows ClientHello; record_seq increases", 
   };
   const dtls = new DtlsContext({ transport } as any, SessionType.SERVER);
   const udp = new TransportContext(transport);
-  const hello = new ClientHello(
-    { major: 254, minor: 253 },
-    new DtlsRandom(),
-    Buffer.alloc(0),
-    Buffer.alloc(0),
-    [0xc02f],
-    [0],
-    [],
-  );
+  const hello = createTestDtls12ClientHello();
 
   // Act: CH seq=0 → HVR、続けて CH seq=1 → 再 HVR
   flight2(udp, dtls)(hello, ["127.0.0.1", 9], 0);
@@ -479,35 +445,11 @@ test("e2e/openssl: re-HVR after cookie rotation completes DTLS 1.2", async () =>
  */
 test("unit/flight3: HVRs for an older ClientHello or with the cookie in use are ignored; re-challenges are followed", async () => {
   // Arrange: message_seq 0 の ClientHello を送信済みの client 状態
-  const transport = await UdpTransport.init("udp4");
-  transport.rinfo = { address: "127.0.0.1", port: 9 } as any;
-  const sent: Buffer[] = [];
-  transport.send = async (buf: Buffer) => {
-    sent.push(Buffer.from(buf));
-  };
-  const dtls = new DtlsContext({ transport } as any, SessionType.CLIENT);
-  dtls.flight = 1;
-  dtls.flightSleep = async () => {
-    dtls.flight = 5;
-  };
-  const hello = new ClientHello(
-    { major: 254, minor: 253 },
-    new DtlsRandom(),
-    Buffer.alloc(0),
-    Buffer.alloc(0),
-    [0xc02f],
-    [0],
-    [],
+  const { transport, sent, dtls, hello, udp, hvr } = await arrangeFlight3Client(
+    {
+      sentClientHello: true,
+    },
   );
-  hello.messageSeq = 0;
-  dtls.sequenceNumber = 1;
-  dtls.lastFlight = [hello] as any;
-  const udp = new TransportContext(transport);
-  const hvr = (fill: number) =>
-    new ServerHelloVerifyRequest(
-      { major: 254, minor: 253 },
-      Buffer.alloc(20, fill),
-    );
   /** ServerHello 待ち（flight 3）で HelloVerifyRequest を処理させる */
   const receive = async (fill: number, messageSeq: number) => {
     await new Flight3(udp, dtls).exec(hvr(fill), messageSeq);

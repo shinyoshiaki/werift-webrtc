@@ -4,9 +4,8 @@ import { SessionType } from "../../src/cipher/suites/abstract";
 import { DtlsContext } from "../../src/context/dtls";
 import { TransportContext } from "../../src/context/transport";
 import { Flight3 } from "../../src/flight/client/flight3";
-import { ClientHello } from "../../src/handshake/message/client/hello";
 import { ServerHelloVerifyRequest } from "../../src/handshake/message/server/helloVerifyRequest";
-import { DtlsRandom } from "../../src/handshake/random";
+import { createTestDtls12ClientHello } from "../utils";
 
 /**
  * P2: after HVR2, the Flight3 loop for HVR1 must not retransmit.
@@ -28,15 +27,7 @@ test("unit/flight3: superseded HVR generation stops stale CH2 retransmit", async
   const dtls = new DtlsContext({ transport } as any, SessionType.CLIENT);
   const cookieA = Buffer.alloc(20, 0xaa);
   const cookieB = Buffer.alloc(20, 0xbb);
-  const hello = new ClientHello(
-    { major: 254, minor: 253 },
-    new DtlsRandom(),
-    Buffer.alloc(0),
-    Buffer.alloc(0),
-    [0xc02f],
-    [0],
-    [],
-  );
+  const hello = createTestDtls12ClientHello();
   dtls.lastFlight = [hello] as any;
   dtls.flight = 1;
 

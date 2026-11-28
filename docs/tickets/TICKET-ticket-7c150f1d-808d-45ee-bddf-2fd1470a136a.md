@@ -198,6 +198,11 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - **Flight6 生成待ちの期限切れで `handshake_failure`**: Finished を受けて Flight6 の生成を待つ `waitForReady` が期限切れになったときも、直後の欠番待ちと同じく `handshake_failure` の fatal alert とローカル `DtlsAlertError` で終了する（従来は alert なしで例外のまま）。Finished は CKE の鍵でしか復号できず、CKE が Flight6 を作るため通常は即座に解決する。
    - 回帰テスト: `self12_peer_auth_generation.test.ts`「Flight6 resend for a repeated client Finished」（接続後、旧世代の Finished の複製では Flight6 を再送せず、現行世代の複製では 1 回再送する）。受信境界でも旧世代は落ちるため、修正前の HEAD でも通る（ガードとしてのテスト）。Flight6 生成待ちの期限切れは正規の経路で作れないためテストしない。
 
+23. **レビューでの決定: `waitForReady` の最後の確認、Flight3 / Flight2 の単体テストの Arrange の共通化**
+   - **`waitForReady` は期限の直前にもう一度条件を確認する**: ループ（i = 0..9、100·i ms の sleep）は最後の確認が約 3.6 s で、その後の 0.9 s の sleep の後は確認せずに reject していた。最後の sleep の間に再送で揃ったフライトも `handshake_failure` で終わっていた（このブランチで fatal alert にした待ち: `waitForServerHello`、server flight の欠番待ち、server の Flight6 生成待ちと欠番待ち）。ループの後、終端していなければ条件を確認してから reject する。類似の待ちループは `socket.ts` のこの 1 か所だけ（client / server の待ちはすべてこれを使う）。
+   - 回帰テスト: `tests/socket.test.ts`「waitForReady」（約 4.0 s 後に満たされる条件で resolve する。修正前の HEAD では timeout。満たされない条件は従来どおり timeout）。
+   - **Arrange の共通化**: `tests/utils.ts` に `createTestDtls12ClientHello()`（HVR 系の単体テストが使う最小の 1.2 ClientHello）と `arrangeFlight3Client()`（送信を記録する transport、flight 1 の client `DtlsContext`、lastFlight の ClientHello、1 回送ると再送ループを終える sleep、cookie を指定した HelloVerifyRequest）を置いた。`self12_hvr_rechallenge.test.ts` の Flight3 単体テスト 2 件と Flight2 単体テスト、同じ ClientHello を組み立てていた develop からの `self12_hvr_generation_cancel.test.ts` / `self12_hvr_stale_retransmit.test.ts` がこれを使う（送信の記録方法が違う後者 2 件は ClientHello だけ）。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -287,6 +292,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 20（server Finished の検証と server の Finished が Finished の message_seq で切った transcript を使う、`checkHandshakesExist` の削除、dual-stack の複製経路を既知の制約として明記）が満たされている。
 - [ ] 追加要件 21（`clearEarlyDataBuffer()` が 1.2 のアプリデータだけを破棄し、保留 Finished で再送なしに接続する。JSDoc の位置）がテストで示されている。
 - [ ] 追加要件 22（JSDoc の位置、旧 werift との互換性の changelog への明記、接続後の Flight6 再送の世代確認、Flight6 生成待ちの期限切れでの `handshake_failure`）が満たされている。
+- [ ] 追加要件 23（`waitForReady` が期限の直前に条件を再確認する、HVR 系単体テストの Arrange が `tests/utils.ts` にある）がテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

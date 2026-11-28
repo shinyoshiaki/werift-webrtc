@@ -7,6 +7,7 @@ import {
 import { readFileSync } from "fs";
 import { join } from "path";
 import type { Address, Transport } from "../../common/src";
+import { UdpTransport } from "../../common/src";
 import { type DtlsAlert, DtlsAlertError, DtlsClient, DtlsServer } from "../src";
 import {
   CipherSuite,
@@ -16,16 +17,20 @@ import {
   SignatureAlgorithm,
   signatures,
 } from "../src/cipher/const";
+import { SessionType } from "../src/cipher/suites/abstract";
 import {
   type CertificateNameAttribute,
   createSelfSignedCertificatePem,
 } from "../src/context/certificate";
 import { CipherContext } from "../src/context/cipher";
+import { DtlsContext } from "../src/context/dtls";
+import { TransportContext } from "../src/context/transport";
 import { HandshakeType } from "../src/handshake/const";
 import { EllipticCurves } from "../src/handshake/extensions/ellipticCurves";
 import { Signature } from "../src/handshake/extensions/signature";
 import { Alert } from "../src/handshake/message/alert";
 import { ClientHello } from "../src/handshake/message/client/hello";
+import { ServerHelloVerifyRequest } from "../src/handshake/message/server/helloVerifyRequest";
 import { ServerKeyExchange } from "../src/handshake/message/server/keyExchange";
 import { DtlsRandom } from "../src/handshake/random";
 import { createPlaintext } from "../src/record/builder";
@@ -729,6 +734,66 @@ export const isChangeCipherSpecDatagram = (data: Buffer) =>
   parsePacket(data).some(
     (p) => p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
   );
+
+/**
+ * A minimal DTLS 1.2 ClientHello (TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, no
+ * extensions) for unit tests that drive the HelloVerifyRequest flights.
+ */
+export const createTestDtls12ClientHello = () =>
+  new ClientHello(
+    { major: 254, minor: 253 },
+    new DtlsRandom(),
+    Buffer.alloc(0),
+    Buffer.alloc(0),
+    [0xc02f],
+    [0],
+    [],
+  );
+
+/**
+ * Shared Arrange of the Flight3 (HelloVerifyRequest) unit tests: a client
+ * DtlsContext in flight 1 whose last flight is the ClientHello `hello`
+ * (message_seq 0 already sent when `sentClientHello`), a transport that
+ * records every datagram, and a retransmission sleep that ends the Flight3
+ * loop after its first send.
+ */
+export const arrangeFlight3Client = async ({
+  sentClientHello = false,
+}: {
+  sentClientHello?: boolean;
+} = {}) => {
+  const transport = await UdpTransport.init("udp4");
+  transport.rinfo = { address: "127.0.0.1", port: 9 } as any;
+  const sent: Buffer[] = [];
+  transport.send = async (buf: Buffer) => {
+    sent.push(Buffer.from(buf));
+  };
+  const dtls = new DtlsContext({ transport } as any, SessionType.CLIENT);
+  dtls.flight = 1;
+  // End the Flight3 retransmit loop after the first send (past nextFlight=5).
+  dtls.flightSleep = async () => {
+    dtls.flight = 5;
+  };
+  const hello = createTestDtls12ClientHello();
+  if (sentClientHello) {
+    hello.messageSeq = 0;
+    dtls.sequenceNumber = 1;
+  }
+  dtls.lastFlight = [hello] as any;
+  return {
+    transport,
+    sent,
+    dtls,
+    hello,
+    udp: new TransportContext(transport),
+    /** A HelloVerifyRequest whose 20-byte cookie is filled with `fill`. */
+    hvr: (fill: number) =>
+      new ServerHelloVerifyRequest(
+        { major: 254, minor: 253 },
+        Buffer.alloc(20, fill),
+      ),
+  };
+};
 
 /** Poll `condition` every 10 ms; resolves true when met, false after `timeoutMs`. */
 export const waitUntil = async (condition: () => boolean, timeoutMs = 5000) => {

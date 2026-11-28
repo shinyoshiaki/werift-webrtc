@@ -1798,6 +1798,16 @@ export class DtlsSocket {
           return;
         }
       }
+      // The last sleep may have brought the missing message (a retransmission
+      // in the final ~0.9 s): check once more before giving up.
+      if (this.associationTornDown || this.associationAbort.signal.aborted) {
+        f(new Error("association closed during waitForReady"));
+        return;
+      }
+      if (condition()) {
+        r();
+        return;
+      }
       f(new Error("waitForReady timeout"));
     });
 

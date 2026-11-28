@@ -4,9 +4,9 @@ import { SessionType } from "../../src/cipher/suites/abstract";
 import { DtlsContext } from "../../src/context/dtls";
 import { TransportContext } from "../../src/context/transport";
 import { Flight3 } from "../../src/flight/client/flight3";
-import { ClientHello } from "../../src/handshake/message/client/hello";
+import type { ClientHello } from "../../src/handshake/message/client/hello";
 import { ServerHelloVerifyRequest } from "../../src/handshake/message/server/helloVerifyRequest";
-import { DtlsRandom } from "../../src/handshake/random";
+import { createTestDtls12ClientHello } from "../utils";
 
 /**
  * Ticket C required scenario (deterministic, no wall-clock flake):
@@ -34,15 +34,7 @@ test("e2e/flight3: HVR2 supersedes; stale gen1 RTO does not retransmit cookie1",
   };
 
   const dtls = new DtlsContext({ transport } as any, SessionType.CLIENT);
-  const hello = new ClientHello(
-    { major: 254, minor: 253 },
-    new DtlsRandom(),
-    Buffer.alloc(0),
-    Buffer.alloc(0),
-    [0xc02f],
-    [0],
-    [],
-  );
+  const hello = createTestDtls12ClientHello();
   dtls.lastFlight = [hello] as any;
   dtls.flight = 1;
 
