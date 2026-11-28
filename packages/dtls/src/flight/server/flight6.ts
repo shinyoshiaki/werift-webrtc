@@ -274,8 +274,15 @@ export class Flight6 extends Flight {
   }
 
   private sendFinished(): FlightDatagram {
-    // Every handshake message up to and including the client Finished.
-    const cache = this.dtls.transcriptBefore(6, 0);
+    // Every handshake message up to and including the (verified) client
+    // Finished, cut by its message_seq: a message cached after it (e.g. a
+    // plaintext message injected later) must not change the transcript.
+    const clientFinished = this.dtls.handshakeCache[5]?.data.find(
+      (h) => h.msg_type === HandshakeType.finished_20,
+    );
+    const cache = clientFinished
+      ? this.dtls.transcriptBefore(5, clientFinished.message_seq, true)
+      : this.dtls.transcriptBefore(6, 0);
 
     const localVerifyData = this.cipher.verifyData(cache);
     const finish = new Finished(localVerifyData);

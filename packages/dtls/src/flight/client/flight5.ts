@@ -122,6 +122,12 @@ export class Flight5 extends Flight {
    * sent: the pure 1.2 list or the dual-stack 1.3 list (which adds
    * rsa_pss_rsae_sha256 a TLS 1.2 server may pick for ServerKeyExchange).
    */
+  /**
+   * Transcript the server Finished is verified over (every handshake message
+   * up to and including this side's Finished), fixed when Flight5 is built.
+   */
+  private finishedTranscript?: Buffer;
+
   private offeredSignatureSchemes(): number[] {
     const hello = this.dtls.sortedHandshakeCache.find(
       (h) => h.msg_type === HandshakeType.client_hello_1,
@@ -310,7 +316,9 @@ export class Flight5 extends Flight {
       );
     }
     verifyFinished12(
-      this.cipher.remoteVerifyData(this.dtls.transcriptBefore(6, 0)),
+      this.cipher.remoteVerifyData(
+        this.finishedTranscript ?? this.dtls.transcriptBefore(6, 0),
+      ),
       Finished.deSerialize(finished.fragment).verifyData,
     );
     log(this.dtls.sessionId, "server finished verified");
@@ -448,6 +456,16 @@ export class Flight5 extends Flight {
     // later records take the following numbers (none is used twice).
     this.dtls.epoch = 1;
     const datagram = this.createPacket([finish]);
+    // The server Finished covers exactly what this side hashed for its own
+    // Finished plus that Finished: the server flight verified before Flight5
+    // (ServerHello .. ServerHelloDone) and this client flight. Frozen here so
+    // a message cached later (e.g. a plaintext CertificateRequest injected
+    // after Flight5) cannot make the genuine server Finished mismatch.
+    this.finishedTranscript = this.dtls.transcriptBefore(
+      5,
+      finish.messageSeq!,
+      true,
+    );
     log(this.dtls.sessionId, "finished", this.cipher.cipher.summary);
     return datagram;
   }

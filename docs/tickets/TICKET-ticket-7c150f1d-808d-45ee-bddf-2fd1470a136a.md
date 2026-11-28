@@ -179,6 +179,13 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
      - server の HelloVerifyRequest（Flight2）のレコード番号は ClientHello の番号を echo せず、自分の epoch 0 カウンターを使う（RFC 6347 §4.2.1 は echo を MUST とする）。echo にすると後続のフライトとの番号の関係や相手の replay window に影響するため、別チケットで扱う。
      - `clearEarlyDataBuffer()`（SPED fallback / ICE 世代リセット）は、1.2 の認証前アプリデータと一緒に CCS より先に届いた Finished の保留も破棄する。中止した attempt のデータを残さない意図どおりで、影響は相手の再送までの遅延だけ。
 
+20. **レビューでの決定: server Finished の transcript の固定、未使用の `checkHandshakesExist`、dual-stack の cookie 経路の HVR**
+   - **Finished の transcript を Finished の message_seq で切る**: client は自分の Finished を組み立てた時点の transcript（ServerHello .. ServerHelloDone の検証済み server flight と client flight、自分の Finished を含む）を `Flight5` に保存し、server Finished の検証にはそれを使う（従来は検証時点の cache[4] 全体）。server も自分の Finished を、検証済みの client Finished の message_seq までの transcript で計算する（従来は cache[5] 全体）。Flight5 の後に cache に入ったメッセージで正当な Finished が不一致にならない。
+     - 確認結果: 平文の handshake レコードは client の書き込み epoch が進んだ後はレコード層で捨てられる（`isAuthenticatedLegacy12Record`）ため、指摘の注入は現状の受信経路では cache[4] に届かない（修正前の HEAD でも、平文注入のテストは接続する）。transcript の固定は多層防御として入れ、テストは cache への直接投入で再現する。
+     - 回帰テスト: `self12_peer_auth_finished.test.ts`「server Finished transcript is fixed at Flight5」（Flight6 の保留中に server が送っていない CertificateRequest を client の cache[4] に入れても、両側がエラーなく接続する。修正前の HEAD では client が `decrypt_error`）。
+   - **`DtlsContext.checkHandshakesExist` を削除**: 呼び出し元がなく、型の有無だけでフライトの完了を判定する方式（message_seq の欠番を見ない）が再び使われないようにする。
+   - **既知の制約（develop と同じ挙動で、今回は変更しない）**: dual-stack client（`[V1_3, V1_2]`）が 1.2 専用 server へ datagram を複製する経路でつなぐと接続しない（develop でも同じ。`DtlsVersionSelected` が onError に出たまま 10 秒以内に接続しない）。cookie 付き ClientHello を 1.3 の交渉経路（Flight1、message_seq 0）から送るため、追加要件 18 の判定（`flight === 3` と message_seq の比較）の外にある。高 RTT（片道 300 ms）の dual-stack は develop と同じく接続する。changelog と README の「複製する経路」の記述を 1.2 の client に限定し、この制約を明記した。dual-stack の cookie 経路の修正は 1.3 の交渉経路（`resendDualClientHelloWithCookie`）の変更を伴うため別チケットで扱う。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -265,6 +272,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 17（changelog の変更が Unreleased だけにある、ローカル fatal 後の公開 getter が両ロールで同じ。HVR の stale 判定は追加要件 18 で RFC 6347 §4.2.2 の受信規則に戻した）がテストと差分で示されている。
 - [ ] 追加要件 18（EMS なしで Certificate を待たずに鍵を導出する、共有テストヘルパーが `tests/utils.ts` にある、`verifyRemoteCertificate` が採用した証明書に 1 回だけ呼ばれる、全 datagram が複製される経路で接続する）がテストで示されている。
 - [ ] 追加要件 19（ローカル fatal 後も選択済みの DTLS 1.3 エンジンの getter が `close()` まで値を返し、`close()` でエンジンと transport が解放される）がテストで示されている。
+- [ ] 追加要件 20（server Finished の検証と server の Finished が Finished の message_seq で切った transcript を使う、`checkHandshakesExist` の削除、dual-stack の複製経路を既知の制約として明記）が満たされている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

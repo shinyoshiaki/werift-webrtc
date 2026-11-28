@@ -246,12 +246,6 @@ export class DtlsContext {
     return { messages, complete };
   }
 
-  checkHandshakesExist = (handshakes: number[]) =>
-    !handshakes.find(
-      (type) =>
-        this.sortedHandshakeCache.find((h) => h.msg_type === type) == undefined,
-    );
-
   bufferHandshakeCache(
     handshakes: FragmentedHandshake[],
     isLocal: boolean,

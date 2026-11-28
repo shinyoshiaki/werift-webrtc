@@ -1,6 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import { EARLY_APP_DATA_UNLIMITED } from "../../src";
+import { HashAlgorithm, SignatureAlgorithm } from "../../src/cipher/const";
 import { HandshakeType } from "../../src/handshake/const";
+import { ServerCertificateRequest } from "../../src/handshake/message/server/certificateRequest";
 import { AlertDesc, ContentType } from "../../src/record/const";
 import { FragmentedHandshake } from "../../src/record/message/fragment";
 import { DtlsPlaintext } from "../../src/record/message/plaintext";
@@ -520,5 +522,55 @@ describe("e2e/self12 peer auth: Finished verification", () => {
     );
     expect(seen.clientData).toEqual([]);
     expect(seen.clientConnected).toBe(false);
+  });
+});
+
+describe("e2e/self12 peer auth: server Finished transcript is fixed at Flight5", () => {
+  test("a server message cached after Flight5 does not fail the genuine server Finished", async () => {
+    // Arrange: server の Flight6 を 1 回だけ保留する。保留中に、server が送っていない
+    // CertificateRequest を client の server flight（cache[4]）に入れる。平文の
+    // handshake は client の書き込み epoch が進んだ後はレコード層で捨てられるため、
+    // 別経路で混入した場合（多層防御）を cache への直接投入で再現する
+    const pair = createDtlsPair();
+    const seen = observeDtlsPair(pair);
+    const request = new ServerCertificateRequest(
+      [1, 64],
+      [{ hash: HashAlgorithm.sha256_4, signature: SignatureAlgorithm.rsa_1 }],
+      [],
+    );
+    request.messageSeq = 3;
+    let held: Buffer[] | undefined = [];
+    pair.serverTransport.impair = (data) => {
+      if (!held || !isFlight6Datagram(data)) return [data];
+      held.push(data);
+      return [];
+    };
+
+    // Act: Flight6 を保留している間に CertificateRequest を cache[4] に追加し、その後 Flight6 を届ける
+    void pair.client.connect().catch(() => {});
+    await waitUntil(() => (held?.length ?? 0) > 0);
+    const clientDtls = (pair.client as any).dtls;
+    clientDtls.bufferHandshakeCache([request.toFragment()], false, 4);
+    expect(
+      clientDtls.handshakeCache[4].data.map(
+        (h: { msg_type: number }) => h.msg_type,
+      ),
+    ).toContain(HandshakeType.certificate_request_13);
+    const release = held ?? [];
+    held = undefined;
+    for (const d of release) {
+      pair.clientTransport.onData(d, pair.serverTransport.address);
+    }
+    await waitUntil(
+      () =>
+        (seen.clientConnected && seen.serverConnected) ||
+        seen.clientErrors.length + seen.serverErrors.length > 0,
+    );
+
+    // Assert: 後から入ったメッセージは server Finished の transcript を変えず、両側がエラーなく接続する
+    expect(seen.clientErrors).toEqual([]);
+    expect(seen.serverErrors).toEqual([]);
+    expect(seen.clientConnected).toBe(true);
+    expect(seen.serverConnected).toBe(true);
   });
 });
