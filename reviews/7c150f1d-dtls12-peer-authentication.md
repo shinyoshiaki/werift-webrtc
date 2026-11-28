@@ -10,7 +10,7 @@ ide:
 
 ## 概要
 
-DTLS 1.2 の client / server は、ServerKeyExchange（SKE）署名、CertificateVerify（CV）署名、双方向の Finished を検証し、すべて通るまで `connected` / `onConnect` にならないようになりました。修正前は SDP fingerprint の照合だけに頼っていたため、信頼できない TURN サーバーを経由する場合に限り、正規ピアの証明書を中継されると照合を通過できる余地がありました（信頼できるシグナリングと TURN を使う構成では影響しません）。あわせて、フライトの再送が OpenSSL などに重複として捨てられる不具合を直し、認証前データの保留上限を `RTCPeerConnection` で設定できるようにしています。
+DTLS 1.2 の client / server は、ServerKeyExchange（SKE）署名、CertificateVerify（CV）署名、双方向の Finished を検証し、すべて通るまで `connected` / `onConnect` にならないようになりました。修正前は SDP fingerprint の照合だけに頼っていたため、メディア経路上で DTLS の通信を中継・改変できる者（TURN などの中継を含む）が、秘密鍵を持たずに正規ピアの証明書を提示できる余地がありました。新しい検証は TURN の有無にかかわらずすべての経路で働きます。適用条件は README と同じです（クライアントは SKE 署名を常に検証し、サーバーは `certificateRequest: true` のときに CV を検証し、期待する証明書かどうかは `verifyRemoteCertificate` が判定します）。あわせて、フライトの再送が OpenSSL などに重複として捨てられる不具合を直し、認証前データの保留上限を `RTCPeerConnection` で設定できるようにしています。
 
 対象は `develop`（`73e59216d`）と HEAD `2ddf680f7` の差分で、最終承認はこの HEAD に対するものです。`src` は CI が成功した `7aec81548` から変わっていません。その後の変更は、解説を除くと、チケット、DTLS の README、回帰テスト 2 件だけです。レビュアーに確認してほしいのは次の 4 点です。
 
