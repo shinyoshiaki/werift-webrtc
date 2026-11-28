@@ -203,6 +203,10 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 回帰テスト: `tests/socket.test.ts`「waitForReady」（約 4.0 s 後に満たされる条件で resolve する。修正前の HEAD では timeout。満たされない条件は従来どおり timeout）。
    - **Arrange の共通化**: `tests/utils.ts` に `createTestDtls12ClientHello()`（HVR 系の単体テストが使う最小の 1.2 ClientHello）と `arrangeFlight3Client()`（送信を記録する transport、flight 1 の client `DtlsContext`、lastFlight の ClientHello、1 回送ると再送ループを終える sleep、cookie を指定した HelloVerifyRequest）を置いた。`self12_hvr_rechallenge.test.ts` の Flight3 単体テスト 2 件と Flight2 単体テスト、同じ ClientHello を組み立てていた develop からの `self12_hvr_generation_cancel.test.ts` / `self12_hvr_stale_retransmit.test.ts` がこれを使う（送信の記録方法が違う後者 2 件は ClientHello だけ）。
 
+24. **レビューでの決定: DTLS 1.2 専用 socket での早着上限の検証を changelog に明記**
+   - `werift-dtls` の `Options.maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` は、DTLS 1.2 の認証前の保留（P1-7）にも使うようになったため、1.2 専用の socket でもコンストラクタで検証する（追加要件 15）。develop では 1.3 を提示する socket だけが検証し、1.2 専用では無視されていた。検証規則（正の整数か `EARLY_APP_DATA_UNLIMITED`）は 1.3 と同じで変えていない。changelog の「DTLS 1.2 peer authentication」（Breaking changes）に、1.2 専用 socket でも不正な値（`0`、`1.5` など）がコンストラクタで throw するようになったこと、保留を無効にする値はなく 2 秒の保持で上限が付くことを追記した。
+   - 類似箇所の確認: このブランチでコンストラクタの検証が新しく効くようになった `werift-dtls` の `Options` は、`mtu`（DTLS 1.2 を提示する場合 50 未満で throw、changelog に記載済み）と早着上限の 2 つだけ（develop と `socket.ts` / `client.ts` / `server.ts` の throw を比較）。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -293,6 +297,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 21（`clearEarlyDataBuffer()` が 1.2 のアプリデータだけを破棄し、保留 Finished で再送なしに接続する。JSDoc の位置）がテストで示されている。
 - [ ] 追加要件 22（JSDoc の位置、旧 werift との互換性の changelog への明記、接続後の Flight6 再送の世代確認、Flight6 生成待ちの期限切れでの `handshake_failure`）が満たされている。
 - [ ] 追加要件 23（`waitForReady` が期限の直前に条件を再確認する、HVR 系単体テストの Arrange が `tests/utils.ts` にある）がテストで示されている。
+- [ ] 追加要件 24（1.2 専用 socket での早着上限の検証が changelog に記載されている）。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。
