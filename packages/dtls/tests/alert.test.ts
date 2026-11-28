@@ -1221,6 +1221,7 @@ describe("close() after a local fatal alert", () => {
     role: Role;
     trigger: "sendAlert" | "verifyRemoteCertificate";
     clientVersions?: DtlsVersion[];
+    serverVersions?: DtlsVersion[];
   }[] = [
     {
       name: "client, sendAlert after connect",
@@ -1237,6 +1238,27 @@ describe("close() after a local fatal alert", () => {
       role: "client",
       trigger: "sendAlert",
       clientVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+    },
+    {
+      name: "dual-stack client, sendAlert after DTLS 1.3 connect",
+      role: "client",
+      trigger: "sendAlert",
+      clientVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+      serverVersions: [DtlsVersion.V1_3],
+    },
+    {
+      name: "DTLS 1.3 client, sendAlert after connect",
+      role: "client",
+      trigger: "sendAlert",
+      clientVersions: [DtlsVersion.V1_3],
+      serverVersions: [DtlsVersion.V1_3],
+    },
+    {
+      name: "DTLS 1.3 server, sendAlert after connect",
+      role: "server",
+      trigger: "sendAlert",
+      clientVersions: [DtlsVersion.V1_3],
+      serverVersions: [DtlsVersion.V1_3],
     },
     {
       name: "client, verifyRemoteCertificate rejects",
@@ -1261,8 +1283,10 @@ describe("close() after a local fatal alert", () => {
             c.role === "client" && { verifyRemoteCertificate: () => false }),
         },
         server: {
-          protocolVersions: [DtlsVersion.V1_2],
-          ...(reject && { certificateRequest: true }),
+          protocolVersions: c.serverVersions ?? [DtlsVersion.V1_2],
+          ...(c.serverVersions && { addressValidation: "none" as const }),
+          // server も相手の証明書を持つよう、常にクライアント証明書を要求する
+          certificateRequest: true,
           ...(reject &&
             c.role === "server" && { verifyRemoteCertificate: () => false }),
         },
@@ -1272,10 +1296,11 @@ describe("close() after a local fatal alert", () => {
       const onClose = vi.fn();
       // onError の中で公開 getter を読んだ結果（throw したかどうか）を記録する
       const readInOnError: { certificate?: boolean; exporter?: boolean } = {};
+      // 読めた = throw せず、空でない Buffer（証明書 / 鍵素材）を返した
       const readable = (read: () => unknown) => {
         try {
-          read();
-          return true;
+          const value = read();
+          return Buffer.isBuffer(value) && value.length > 0;
         } catch {
           return false;
         }
@@ -1306,6 +1331,8 @@ describe("close() after a local fatal alert", () => {
           await connectDtlsPair(pair);
           await local.sendAlert(AlertLevel.fatal, AlertDesc.InternalError);
         }
+        // 残した DTLS 1.3 エンジンなどが後からエラーを出さないかを見るため少し待つ
+        await setTimeout(300);
         // Assert: local の DtlsAlertError が 1 回だけ出て、まだ onClose は出ない
         expect(errors).toHaveLength(1);
         expect((errors[0] as DtlsAlertError).source).toBe("local");
@@ -1323,8 +1350,14 @@ describe("close() after a local fatal alert", () => {
         expect(onClose).toHaveBeenCalledTimes(1);
         expect(local.connected).toBe(false);
         expect(errors).toHaveLength(1);
-        // Assert: close() の後は両ロールとも公開 getter が拒否される
+        // Assert: close() の後は両ロールとも公開 getter が拒否され、DTLS 1.3
+        // エンジンと transport も解放されている
         expect(() => local.remoteCertificate).toThrow(/closed/i);
+        expect((local as any).engine13).toBeUndefined();
+        expect(
+          (c.role === "client" ? pair.clientTransport : pair.serverTransport)
+            .closed,
+        ).toBe(true);
       } finally {
         await Promise.allSettled([pair.client.close(), pair.server.close()]);
       }

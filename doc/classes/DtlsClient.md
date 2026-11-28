@@ -474,7 +474,8 @@ After this side sent a fatal alert, `dualPhase` is closed but the
 association is not torn down until close(): the base rules apply then
 (the same as `DtlsServer` and before dual-stack teardown on a local
 fatal alert), so `remoteCertificate` / the exporter stay readable from
-an onError listener.
+an onError listener, from the DTLS 1.2 context or the selected DTLS 1.3
+engine (kept until close()) alike.
 
 #### Parameters
 

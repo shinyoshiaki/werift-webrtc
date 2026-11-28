@@ -171,6 +171,14 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
      - 既知の制約: message_seq を echo せず message_seq 0 で cookie 付き ClientHello を再チャレンジする server（errata 5186 に反する）には従わない。JSDoc（`flight3.ts`）と changelog に明記。
    - 回帰テスト: `self12_peer_auth_compat.test.ts`「client Certificate arriving after the Finished」（EMS なし・あり。EMS なしでは client の Flight5 が 1 回だけ。修正前の HEAD では 2 回）と「verifyRemoteCertificate on retransmitted Certificates」（全 datagram を複製しても両ロールの verifier が 1 回、1 回だけ許可する verifier でも接続。修正前の HEAD では接続しない。重複スキップだけを外すと失敗する）、`self12_high_latency_hvr.test.ts`「a path that duplicates every datagram」（certificateRequest × EMS の 4 通りが接続。修正前の HEAD では 4 通りとも失敗）、`self12_hvr_rechallenge.test.ts` の単体テスト（古い message_seq・使用中の cookie は無視、echo する server の再チャレンジは処理）。
 
+19. **レビューでの決定: DTLS 1.3 を選んだ client のローカル fatal 後の getter、HVR のレコード番号、`clearEarlyDataBuffer()` と先着 Finished**
+   - **選択済みの DTLS 1.3 エンジンは `close()` まで残す（退行の修正）**: 追加要件 15 のフックは、dual-stack で 1.3 に確定した client（と 1.3 専用 client）でも、選択済みの `engine13` を破棄してから onError を出していたため、onError 内の `remoteCertificate` が undefined、`exportKeyingMaterial()` が throw になっていた（develop・server はエンジンが残り 1.3 の値を返す）。`endAssociationOnLocalFatalAlert()` は `engine13` が選択済みなら、一度も選ばれていない候補（parked）だけを破棄し、選択済みのエンジンと carrier は `close()` まで残す。`close()` の終端遷移（`closeAssociationHard()`）で onClose の後にエンジンを hard-dispose する（fatal alert は送信済みなので close_notify は送らない）。1.2 のまま（probing 中・committed12）のときは従来どおり全候補を破棄する。README・JSDoc・生成 docs の記述は 1.2 / 1.3 の両方を対象にした。
+   - 類似箇所の確認: エンジン側の fatal（`failAssociationFromEngine13`）と受信した fatal alert は association を終端するので、getter は従来どおり「closed」で拒否する（README の表のとおり）。ローカル fatal だけが `close()` まで終端を延ばす。
+   - 回帰テスト: `alert.test.ts`「close() after a local fatal alert」に dual-stack client（1.3 で接続）・1.3 client・1.3 server の `sendAlert(fatal)` を追加し、getter の判定を「throw しない」から「空でない Buffer を返す」に強めた（server も常に `certificateRequest: true`）。送信後 300 ms エラーが 1 回のまま、`close()` 後に getter が拒否され `engine13` と transport が解放されることも確認する。client の 2 ケースは修正前の HEAD で失敗する（1.3 server は修正前から通る）。
+   - **既知の制約（develop と同じ挙動で、今回は変更しない）**:
+     - server の HelloVerifyRequest（Flight2）のレコード番号は ClientHello の番号を echo せず、自分の epoch 0 カウンターを使う（RFC 6347 §4.2.1 は echo を MUST とする）。echo にすると後続のフライトとの番号の関係や相手の replay window に影響するため、別チケットで扱う。
+     - `clearEarlyDataBuffer()`（SPED fallback / ICE 世代リセット）は、1.2 の認証前アプリデータと一緒に CCS より先に届いた Finished の保留も破棄する。中止した attempt のデータを残さない意図どおりで、影響は相手の再送までの遅延だけ。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -256,6 +264,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 16（fatal alert 後の `close()` で両ロールとも `onClose` が 1 回出る、往復 500 ms 超の経路で EMS の有無によらず接続する、フライト送り直しの失敗が unhandled rejection にならない、提示外の SKE 曲線を `illegal_parameter` で拒否する）がテストで示されている。
 - [ ] 追加要件 17（changelog の変更が Unreleased だけにある、ローカル fatal 後の公開 getter が両ロールで同じ。HVR の stale 判定は追加要件 18 で RFC 6347 §4.2.2 の受信規則に戻した）がテストと差分で示されている。
 - [ ] 追加要件 18（EMS なしで Certificate を待たずに鍵を導出する、共有テストヘルパーが `tests/utils.ts` にある、`verifyRemoteCertificate` が採用した証明書に 1 回だけ呼ばれる、全 datagram が複製される経路で接続する）がテストで示されている。
+- [ ] 追加要件 19（ローカル fatal 後も選択済みの DTLS 1.3 エンジンの getter が `close()` まで値を返し、`close()` でエンジンと transport が解放される）がテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

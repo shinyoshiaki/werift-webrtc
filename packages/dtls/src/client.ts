@@ -395,6 +395,12 @@ export class DtlsClient extends DtlsSocket {
         if (opts?.firePublicOnClose) {
           this.notify(this.onClose);
         }
+        // The selected DTLS 1.3 engine kept for the getters ends now; the
+        // fatal alert was already sent, so it is disposed without close_notify.
+        if (this.engine13 || this.parkedEngine13) {
+          this.closeAllDtls13Candidates({ hardDispose: true });
+          this.closeAssociationCarrier();
+        }
       }
       if (
         opts?.hardDisposeCandidates &&
@@ -460,7 +466,8 @@ export class DtlsClient extends DtlsSocket {
    * reports an error after the single local DtlsAlertError. The transport
    * stays open until the alert was sent (the base closes it afterwards).
    * The public terminal state (connected = false, onClose) stays with a
-   * later close(): see {@link closeAssociationHard}.
+   * later close(): see {@link closeAssociationHard}. A selected DTLS 1.3
+   * engine is kept until then, so the getters keep its values.
    */
   protected override endAssociationOnLocalFatalAlert(): void {
     super.endAssociationOnLocalFatalAlert();
@@ -468,6 +475,16 @@ export class DtlsClient extends DtlsSocket {
     this.dualPhase = "closed";
     this.associationGen++;
     this.flight5 = undefined;
+    if (this.engine13) {
+      // A selected DTLS 1.3 engine (committed13 / pure 1.3) is the
+      // association: it stays until close(), so remoteCertificate and the
+      // exporter keep answering from it (as on DtlsServer and before this
+      // hook). Only a candidate that was never selected is disposed now.
+      const parked = this.parkedEngine13;
+      this.parkedEngine13 = undefined;
+      if (parked && parked !== this.engine13) parked.hardDisposeResources();
+      return;
+    }
     this.closeAllDtls13Candidates({ hardDispose: true });
     this.closeAssociationCarrier();
   }
@@ -631,7 +648,8 @@ export class DtlsClient extends DtlsSocket {
    * association is not torn down until close(): the base rules apply then
    * (the same as `DtlsServer` and before dual-stack teardown on a local
    * fatal alert), so `remoteCertificate` / the exporter stay readable from
-   * an onError listener.
+   * an onError listener, from the DTLS 1.2 context or the selected DTLS 1.3
+   * engine (kept until close()) alike.
    */
   protected assertReadyForApplicationApi(op: string): void {
     if (this.dualPhase === "closed" && !this.associationTornDown) {
