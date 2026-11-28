@@ -126,6 +126,22 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 回帰テスト（追加）: `self12_peer_auth_boundaries.test.ts`「client close and stale-generation Certificate」（保留中の `close()` 直後にキュー・タイマー・Finished が解放され破棄が計上される、ServerHello より先に届いた旧世代の Certificate がキャッシュにも検証コールバックにも入らない）。いずれも修正前の HEAD では失敗する。
    - 回帰テスト: `self12_peer_auth_boundaries.test.ts`「held Finished, missing ServerHello, dual-stack numbering」（mtu=50 で 12 断片の Finished が各 2 回 CCS に先着しても最初の CCS で接続・Flight6 の再送なし、2 秒を過ぎた保留 Finished では接続せず再送で接続、ServerHello が毎回欠落すると client がローカル `DtlsAlertError` 1 回・server が `handshake_failure` を受信、mtu=50 の dual-stack で client の番号が一意・replay window が何も捨てない）。いずれも修正前の HEAD では失敗する。`self12_peer_auth_matrix.test.ts` に dual-stack の組み合わせ（mtu {50, 61, 1200} × 証明書 {小, 2.5 KB} × 損失 {なし, 10%}）を追加。
 
+14. **ハンドシェイクの置き換えに対する非同期処理の所有権（打開策検討による追加要件）**
+   - 背景: 非同期のハンドシェイク処理は、ハンドシェイクを置き換える経路のうち close・ICE 受信世代・1.3 への確定だけを確認し、同じ受信世代のまま DtlsContext を交換する `renegotiation()` を確認していなかった（所有権 `legacy12HandshakeOwnership` は socket 層の catch でしか見ていなかった）。古いコンテキストに結び付いた client の Flight5 / server の Flight6 もリセット後に残っていた。
+   - 要件: 1.2 の各ハンドシェイク処理は、開始時の所有権と DtlsContext を `captureLegacy12Handshake()` で記録し、client / server の `isActive` に含める。ServerHello 待ち・フライトの欠番待ち・Flight3 / Flight5 の後・Finished のどの待機が解決しても中断されても、所有が変わっていればキャッシュ・証明書検証・アラート・送信・接続をしない。`renegotiation()` は `resetLegacy12RoleHandshake()` で client の Flight5（と `associationGen`、dual-stack cookie 経路の非同期処理も止まる）・server の Flight6 を破棄する。どちらも `@internal`。
+   - 期待結果（一時 worktree での比較）:
+
+     | ケース | develop | 修正前 HEAD | 修正後 |
+     |---|---|---|---|
+     | client: Certificate が ServerHello より先に届き、待機中にリセット | 接続 | `handshake_failure` | 接続 |
+     | server: CV の欠番待ちの間にリセット | 接続 | `handshake_failure` | 接続 |
+     | client: Certificate の待機が解決した直後にリセット | `bad_certificate` | `bad_certificate` | 接続 |
+     | 接続後に `renegotiation()` して再接続 | `bad_certificate` | `bad_certificate` | 接続 |
+
+   - 回帰テスト: `packages/dtls/tests/e2e/self12_peer_auth_renegotiation.test.ts`（6 件。共通の準備は `tests/utils.ts` の `captureServerFlight4` / `plaintextHandshakeType`）。各ケースでリセット直後に終了・エラーがなく、両側リセット後に 1 回だけ再接続して双方向にデータが届く。6 件すべて修正前の HEAD で失敗する。
+   - 今後の確認観点: ハンドシェイクを置き換える経路（close、受信世代の変更、1.3 への確定、`renegotiation()`、`clearEarlyDataBuffer()`）× 待機している段階 × ロールの組み合わせで、新しく追加する await や保留のすべてに `captureLegacy12Handshake()` 相当の確認を入れる。
+   - 既知の制約（develop と同じ挙動で、今回は変更しない）: dual-stack の client が probing 中（1.3 の CH-A と 1.2 の cookie 経路が並行している間）に `renegotiation()` を呼ぶと、`dualPhase` と待機中の 1.3 エンジン（`parkedEngine13`）はそのまま残る。指摘された場合は develop と比較のうえ、既知の制約として扱うか probing 中の `renegotiation()` を拒否するかを決める。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -207,6 +223,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 9（`PeerConfig.dtls.maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` を `RTCPeerConnection` のコンストラクタで設定でき、DTLS ソケットと fingerprint gate の保留量に反映される）が実装・テスト・ドキュメント化されている。
 - [ ] 追加要件 10（1.2 のレコードを送信・再送ごとに新しい record sequence number で送り、CCS より先に届いた Finished を CCS 到着まで保留する）が実装され、OpenSSL 相手の順序逆転・CCS 欠落・Flight6 全損・分割される大きな証明書（両ロール）で接続できることがテストで示されている。
 - [ ] 追加要件 12（スコープ凍結・不変条件の自己確認・マトリクステスト）が満たされ、マトリクステストと OpenSSL の mtu マトリクスが通る。
+- [ ] 追加要件 14（`renegotiation()` を含むハンドシェイクの置き換えで、古い非同期処理が新しいハンドシェイクを終了・汚染せず、リセット後に再接続できる）が実装され、`self12_peer_auth_renegotiation.test.ts` が通る。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。
