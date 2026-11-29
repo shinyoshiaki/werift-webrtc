@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "werift 起点の ICE restart と Firefox: answer 前の check の引き継ぎ"
   dock: right
-  baseCommit: d6f6d304985d39f6b7803e5ac649371223898a18
+  baseCommit: 757e68c5c430dfc34fa9d7a13a37499c4f927ae5
 ---
 # werift 起点の ICE restart で Firefox への送信が止まる不具合の修正
 
@@ -12,11 +12,12 @@ ide:
 
 answer の適用前に新しい ufrag 宛てに届いた connectivity check を、restart の commit 後に再生するようにしました。修正前はこの check から学んだ内容が commit で消えていました。Firefox の restart answer には候補がなく、成功した check も再送されないため、werift は新しい generation の pair を作れず、Firefox へ RTP も DataChannel も送れませんでした。
 
-変更は ICE 層の内部に閉じています。`Connection` の公開 API と `iceBase.ts` は変えておらず、SDP の出力も変わらない想定です。比較範囲はベースの `develop`（`73e59216d`、マージ済み）から HEAD の `d6f6d3049` までです。
+変更は ICE 層の内部に閉じています。`Connection` の公開 API と `iceBase.ts` は変えておらず、SDP の出力も変わらない想定です。比較範囲はベースの `develop`（`f6a886755`、マージ済み）から HEAD の `757e68c5c` までです。
 
-レビューは `d6f6d3049` で最終承認されました。前回版（`6e6d2d4ae`）の後は、develop のマージと、次のレビュー指摘への対応が入っています。
+レビューは `757e68c5c` で最終承認されました。前回版（`d6f6d3049`）の後は、develop のマージ（`a0cb1cff4`）と、5 回目のレビュー指摘への対応（`757e68c5c`）が入っています。
 
 - carried check や early check の再生中に restart が起きると、古い `connect()` が次の generation の early check を消していました（2.3 節）。
+- pranswer で check を始めた generation の受信済み check が、commit で引き継がれていませんでした。候補のない final answer と、check を再送しない相手の組み合わせで、checklist が空のまま失敗します。今は引き継ぎます。置換 pranswer では、置き換えられた資格情報の check を捨てます（3.5 節）。
 
 **マージ前に確認してください。** **現行コードでは Firefox の実機確認をしていません**（6 節）。changelog の項目は一時、公開済みの `## v0.29.0` の節に入っていましたが、`## Unreleased` に移しました（5 節の 1、チケット 10.8 節）。
 
@@ -155,6 +156,15 @@ flowchart TD
   E -- いいえ --> X
 ```
 
+### 3.5 pranswer で始めた generation の引き継ぎ（5 回目の指摘）
+
+pranswer で check を始めた（`started`）generation は、これまで引き継ぎの対象外でした。`nominationHint` は既存の pair を優先するだけで pair を作らないため、final answer に候補がなく、相手が成功済みの check を再送しないと、live の checklist が空のままになっていました。
+
+- [packages/ice/src/ice.ts:773](review-diff:packages/ice/src/ice.ts:773): `restart()` は `started` かどうかに関わらず、staged generation の check を退避します。nomination は従来どおり `nominationHint` が決めます。controlling 側は provisional で選んだ経路を nominate し、controlled 側は引き継いだ USE-CANDIDATE の経路を選びます。
+- [packages/ice/src/provisional.ts:189](review-diff:packages/ice/src/provisional.ts:189): `setRemoteParams` は、最初の pranswer では保存済みの check のうちその remote ufrag から届いたものだけを残します。置換 pranswer（ufrag かパスワードが変わる）では、保存済みの check をすべて捨てます。
+- テストは [packages/ice/tests/ice/restart-early-checks.test.ts:306](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:306)（controlling 側が候補なしの final answer で provisional と同じ 5-tuple を選ぶ）、[packages/ice/tests/ice/restart-early-checks.test.ts:344](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:344)（controlled 側が a の nominate した経路を選ぶ）、[packages/ice/tests/ice/restart-early-checks.test.ts:377](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:377)（置換 pranswer の資格情報の分離）の 3 件です。共通の準備は [packages/ice/tests/utils.ts:4816](review-file:packages/ice/tests/utils.ts:4816) の `createPranswerCheckedBeforeFinalAnswer` などです。`nomination.test.ts` の「空の checklist で待つ」テストは、`forgetStagedChecks` で引き継ぐ check がない状態にそろえました。
+- 注意: チケット 5 章の「pranswer の経路は今の挙動を変えない」は、引き継ぐ check についてだけ変わります。
+
 ### 3.3 閉じた TURN allocation の扱い
 
 commit で TURN allocation が差し替わると、その allocation では応答できません。この場合は [packages/ice/src/ice.ts:3743](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:3743) の `learnPeerReflexive` が相手のアドレスだけを prflx 候補にし、現在のソケットから確認します。旧 pair への指名は引き継ぎません。
@@ -200,7 +210,22 @@ ICE の行番号付き diff リンクは、コミットを固定しています�
 
 対象リビジョンごとに分けます。「この文書の作成時」以外は、レビュー記録、チケット、CI 履歴からの転記で、再実行していません。
 
-### HEAD（`d6f6d3049`）
+### HEAD（`757e68c5c`）
+
+この文書の作成時には、テストを再実行していません。次はチケット 10.10 節の記録からの転記です。
+
+| 項目 | 結果 |
+| --- | --- |
+| `packages/ice` の `npm test` | 2,438 件が成功 |
+| 新しいテストと `nomination.test.ts` を 6 回続けて実行 | 全件成功 |
+| `packages/webrtc` の `npm test` | 3,476 件が成功 |
+| `npm run type` | 成功 |
+| `packages/ice` の `npm run pbt:deep` | 30,800 件すべて成功 |
+| 修正前のコード（`started` の除外と `setRemoteParams` を戻したもの）での新しい 3 テスト | 3 件とも失敗 |
+
+未実行: Firefox 直結の全マトリクスとトリクル、実 TURN サーバーでの allocation の差し替え、negotiation-diff の seeds 41–80、webrtc の `pbt:deep`。
+
+### 前々回版（`d6f6d3049`。参考。HEAD の結果ではない）
 
 | 実行者 | 項目 | 結果 |
 | --- | --- | --- |
