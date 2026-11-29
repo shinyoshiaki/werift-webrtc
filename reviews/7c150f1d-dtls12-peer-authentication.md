@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "DTLS 1.2 ピア認証の欠落修正：レビュアー向け解説"
   dock: right
-  baseCommit: 2ddf680f7da56f51671bfd5753f51f58a458f17d
+  baseCommit: c7c747a5ab56afe3f0b011fc8630b65e434779bd
 ---
 # DTLS 1.2 ピア認証の欠落修正：レビュアー向け解説
 
@@ -12,11 +12,11 @@ ide:
 
 DTLS 1.2 の client / server は、ServerKeyExchange（SKE）署名、CertificateVerify（CV）署名、双方向の Finished を検証し、すべて通るまで `connected` / `onConnect` にならないようになりました。修正前は SDP fingerprint の照合だけに頼っていたため、メディア経路上で DTLS の通信を中継・改変できる者（TURN などの中継を含む）が、秘密鍵を持たずに正規ピアの証明書を提示できる余地がありました。新しい検証は TURN の有無にかかわらずすべての経路で働きます。適用条件は README と同じです（クライアントは SKE 署名を常に検証し、サーバーは `certificateRequest: true` のときに CV を検証し、期待する証明書かどうかは `verifyRemoteCertificate` が判定します）。あわせて、フライトの再送が OpenSSL などに重複として捨てられる不具合を直し、認証前データの保留上限を `RTCPeerConnection` で設定できるようにしています。
 
-対象は `develop`（`73e59216d`）と HEAD `2ddf680f7` の差分で、最終承認はこの HEAD に対するものです。`src` は CI が成功した `7aec81548` から変わっていません。その後の変更は、解説を除くと、チケット、DTLS の README、回帰テスト 2 件だけです。レビュアーに確認してほしいのは次の 4 点です。
+対象は `develop`（`73e59216d`）と HEAD `c7c747a5a` の差分です。前回の解説は `2ddf680f7` 時点で、その後に pion/dtls v3.1.13 / v3.1.14 の同種の修正との照合（`1f89b469d`、`c7c747a5a`）が加わりました。追加分は「pion/dtls 相当の追加修正」節にまとめています。レビュアーに確認してほしいのは次の 4 点です。
 
 - **チケット要件が実装中に書き換わり、追加されています**（P0-4、P1-7、P1-8、追加要件 9 と 10、§4、§5、完了条件）。
 - **偽の平文 SKE / CV が正規のものより先に届くと、接続は失敗します。** この挙動を理由に一度非承認になり、コードを変えず、fail-closed の方針をチケットに追記して承認されました。
-- 非互換があります。特に `certificateRequest: true` の server は、空の client Certificate を拒否します。
+- 非互換があります。8192 bit を超える RSA 証明書のピアも拒否します。特に `certificateRequest: true` の server は、空の client Certificate を拒否します。
 - Firefox E2E、BoringSSL 相手の DTLS 1.2 障害テスト、Pion との相互接続、`pbt:deep` は未確認です。
 
 ## 主要変更
@@ -226,6 +226,26 @@ epoch 1 の Finished が ChangeCipherSpec（CCS）より先に届いた場合は
 - 不正値は merge の前に検証します。明示した `null` が省略扱いになるためです: [packages/webrtc/src/api/peerConfig.ts:1026](review-diff:packages/webrtc/src/api/peerConfig.ts:commit:3f7e41ecc:1026)
 - DTLS transport の作成後は変更できません。比較には実効値を使うので、省略していた接続に既定値を渡しても例外になりません: [packages/webrtc/src/api/peerConfig.ts:1065](review-diff:packages/webrtc/src/api/peerConfig.ts:commit:d9adeefea:1065)
 
+### 10. pion/dtls v3.1.13 / v3.1.14 相当の追加修正（`1f89b469d`、`c7c747a5a`）
+
+pion/dtls の同種の修正が、このチケットで行われているかを照合し、不足分を足しました。changelog にも 1 項目あります。
+
+| 追加した挙動 | 失敗時の alert | 実装 |
+|---|---|---|
+| ピアの RSA 鍵が 8192 bit を超える場合、署名を検証する前に拒否する（DTLS 1.3 の CertificateVerify も同様）。巨大な modulus で検証 CPU を消費させる攻撃への対策です | `unsupported_certificate` | [packages/dtls/src/cipher/signature12.ts:100](review-file:packages/dtls/src/cipher/signature12.ts:100)、[packages/dtls/src/cipher/const.ts:70](review-file:packages/dtls/src/cipher/const.ts:70)、[packages/dtls/src/cipher/tls13/signature.ts:150](review-file:packages/dtls/src/cipher/tls13/signature.ts:150) |
+| 解析できない Certificate、空の証明書エントリを、キャッシュや `verifyRemoteCertificate` の前に拒否する | `decode_error` | [packages/dtls/src/cipher/signature12.ts:76](review-file:packages/dtls/src/cipher/signature12.ts:76)、client 側は [packages/dtls/src/client.ts:1530](review-file:packages/dtls/src/client.ts:1530) |
+| `certificateRequest` が false の server は、client の Certificate / CertificateVerify を Finished を待たず拒否する | `unexpected_message` | [packages/dtls/src/server.ts](review-file:packages/dtls/src/server.ts) |
+| CertificateRequest が client の証明書種別・署名方式のどちらも挙げていなければ、Flight5 の前に失敗する（RFC 5246 §7.4.4 / §7.4.8） | `insufficient_security` | [packages/dtls/src/flight/client/flight5.ts](review-file:packages/dtls/src/flight/client/flight5.ts) |
+
+同じコミットで、HelloVerifyRequest の再チャレンジの扱いも変えています（`1f89b469d`）。
+
+- server の Flight2 は、cookie 検証前の ClientHello に対して状態を変えません。以前は `dtls.sequenceNumber` を書き換え、echo した record 番号の続きを採番していたため、未認証の ClientHello で自分のカウンタを動かせました: [packages/dtls/src/flight/server/flight2.ts:49](review-diff:packages/dtls/src/flight/server/flight2.ts:commit:1f89b469d:49)。
+- 続きの採番は、cookie 検証済みの ClientHello の時点で行います。ピア由来の値なので、48 bit 空間に余裕が残る値だけを採用します: [packages/dtls/src/server.ts:459](review-diff:packages/dtls/src/server.ts:commit:1f89b469d:459)。
+- client は、自分が ClientHello を送った record 番号だけを echo として扱います（`clientHelloRecordSequences`）。それ以外の番号は server 自身のもので、message_seq が 0 より大きく現在以上の新 cookie は、record 番号にかかわらず再チャレンジとして追従します（旧 werift の server との互換）: [packages/dtls/src/flight/client/flight3.ts:113](review-diff:packages/dtls/src/flight/client/flight3.ts:commit:1f89b469d:113)。
+- record sequence number が 48 bit を使い切る場合は例外にして、折り返しを防ぎます: [packages/dtls/src/context/dtls.ts:129](review-diff:packages/dtls/src/context/dtls.ts:commit:1f89b469d:129)。
+
+テストは `self12_peer_auth_signature`（8192 bit 超、空エントリ）、`self12_peer_auth_boundaries`、`self12_hvr_rechallenge`（Flight2 の無状態性、独自採番の server への追従）、`tests/cipher/tls13/signature.test.ts`、`tests/context/dtls.test.ts` に追加しました。
+
 ## 判断理由
 
 - **報告者のパッチは取り込まない**: ECDSA P-256 専用で RSA を拒否するため、互換性を保てません。
@@ -236,7 +256,8 @@ epoch 1 の Finished が ChangeCipherSpec（CCS）より先に届いた場合は
 - **破棄して再送を待つ方式はやめる**: 「不正なレコードは捨て、再送で回復する」という規則は werift 同士では通りましたが、OpenSSL 相手では回復しませんでした。受信側の破棄規則を増やす代わりに、再送を RFC 6347 どおりに直し、先着した Finished は保留しています。
 - **空の client Certificate は拒否する**: RFC 5246 §7.4.6 では、継続するか拒否するかを server が決めます。werift は、要求した認証を必須にします。任意にする場合は、設定の契約を別に決める必要があります。
 - **CCS は epoch 0 だけを認める**: 別の epoch を名乗る CCS で期待 epoch が進むと、正規の Finished を拒否し続けるためです。
-- **DTLS 1.3 エンジンの検証処理は変えない**: CV と Finished は検証済みです。dual-stack で 1.2 にフォールバックした経路には、今回の 1.2 の検証が適用されます。
+- **RSA 鍵長の上限は 8192 bit**: Go の crypto/tls と pion/dtls に合わせました。これより大きい鍵の検証は、ピアが CPU 消費を誘発できるためです。
+- **DTLS 1.3 エンジンの検証処理は、鍵長の上限以外は変えない**: CV と Finished は検証済みです。dual-stack で 1.2 にフォールバックした経路には、今回の 1.2 の検証が適用されます。
 
 ## レビュアーが確認すべき点・リスク
 
@@ -282,7 +303,15 @@ epoch 1 の Finished が ChangeCipherSpec（CCS）より先に届いた場合は
 | OpenSSL 相手の欠落・順序逆転・大きな証明書 | [packages/dtls/tests/e2e/self12_openssl_record_recovery.test.ts:99](review-file:packages/dtls/tests/e2e/self12_openssl_record_recovery.test.ts:99) |
 | `PeerConfig.dtls` の保留上限 | [packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts:32](review-file:packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts:32) |
 
-### この解説の更新時（HEAD `2ddf680f7`、Node.js 24.22.3、OpenSSL 3.0.13）
+### 追加修正時の再実行（HEAD `c7c747a5a`、Node.js 24.22.3）
+
+| 実行内容 | 結果 |
+|---|---|
+| `packages/dtls`: `npx vitest run signature self12_hvr self12_peer_auth self12_high_latency tests/context tests/flight tls13/signature` | 20 ファイル、262 件がすべて成功 |
+
+型検査、`packages/webrtc` のテスト、`npm run doc:check` は、この更新では再実行していません。作業ツリーに別のマージ途中の変更（`changelog.md` が未解決）があるため、`changelog.md` の記述は確認していません。
+
+### 前回の解説更新時（HEAD `2ddf680f7`、Node.js 24.22.3、OpenSSL 3.0.13）
 
 | 実行内容 | 結果 |
 |---|---|
