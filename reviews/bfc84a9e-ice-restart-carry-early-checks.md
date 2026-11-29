@@ -4,32 +4,31 @@ ide:
   version: 1
   title: "werift 起点の ICE restart と Firefox: answer 前の check の引き継ぎ"
   dock: right
-  baseCommit: c1fcacf530379165ce0c070605303c2178a121bc
+  baseCommit: 24f4345e882353beff3b04cc93c9d11c45459107
 ---
 # werift 起点の ICE restart で Firefox への送信が止まる不具合の修正
 
 ## 1. 概要
 
-answer の適用前に新しい ufrag 宛てに届いた connectivity check を、restart の commit 後に再生するようにしました。修正前はこの check から学んだ内容が commit で消えていました。Firefox の restart answer には候補がなく、成功した check も再送されないため、werift は新しい generation の pair を作れず、Firefox へ RTP も DataChannel も送れませんでした。
+werift が ICE restart の offer を出すと、Firefox は answer を返す前に新しい ufrag 宛てに connectivity check を送ります。返ってくる answer には候補がなく、成功した check の再送もありません。修正前の werift は、answer の適用（restart の commit）でこの check から学んだ内容を捨てていました。そのため新しい generation の pair ができず、Firefox へ RTP も DataChannel も送れませんでした。
 
-変更は ICE 層の内部に閉じています。`Connection` の公開 API と `iceBase.ts` は変えておらず、SDP の出力も変わらない想定です。比較範囲はベースの `develop`（`f6a886755`、マージ済み）から HEAD の `c1fcacf53` までです。
+修正後は、answer の前に staged generation が受けた check を保存し、commit 後の `connect()` で初回接続の early check と同じ経路で再生します。変更は `packages/ice` の内部に閉じています。`Connection` の公開 API、`iceBase.ts`、SDP の出力は変えていません。
 
-レビューは `c1fcacf53` で最終承認されました（再レビュー 1 回目）。前回版（`8452f17e4`）の後に、8 回目のレビュー指摘への対応が入っています（3.7 節）。それより前の版との差は次のとおりです。
+レビューの指摘に沿って、次の点も直しました。
 
-- 入ってくる check の照合を transport 単位にしました。TCP socket に届いた check が同じアドレスの UDP 候補と pair になる問題を直しています（3.7 節）。
-- debug ログから ICE password をすべて外しました（3.7 節）。
-- `develop` の v0.29.1 リリースを取り込みました。この変更の項目は `## Unreleased` に残っており、`## v0.29.1` の節には入っていません（5 節の 1）。
+- 再指名の値は、経路ごとに最大のものを保存します（2.2 節）。
+- 再生の途中で restart が起きたら、古い `connect()` は次の generation の状態に触れずに抜けます（2.3 節）。
+- pranswer で check を始めた generation も check を引き継ぎます（3.4 節）。
+- 同じ資格情報で stage し直した generation は、受けていた check を取り戻します（2.4 節）。
+- **restart に限らない変更:** 受けた check は、受けた socket と同じ transport の remote candidate とだけ pair を組みます（2.5 節）。
+- **restart に限らない変更:** ICE の debug ログに password を出さなくなりました（3.6 節）。
 
-前々回版（`757e68c5c`）からの差は次のとおりです。
+比較範囲は、ベースの `develop`（`55639dc5d`、v0.29.1、マージ済み）から HEAD までです。最終承認は `c1fcacf53`（8 回目の指摘への対応後、再レビュー 1 回目）でした。HEAD はその後にこの文書だけを更新したもので、コードは `c1fcacf53` と同じです。
 
-- 同じ ufrag / password で stage し直すと、受信済みの check が消えていました。`setAside` に残して戻すようにしました（3.6 節）。
-- `learnPeerReflexive` が transport を見ずに既存候補と照合していました。UDP と TCP が同じアドレスで混ざる場合に別候補として扱います（3.6 節）。
-- debug ログから ICE password を外しました（3.6 節）。
+**マージ前に確認してください。**
 
-- carried check や early check の再生中に restart が起きると、古い `connect()` が次の generation の early check を消していました（2.3 節）。
-- pranswer で check を始めた generation の受信済み check が、commit で引き継がれていませんでした。候補のない final answer と、check を再送しない相手の組み合わせで、checklist が空のまま失敗します。今は引き継ぎます。置換 pranswer では、置き換えられた資格情報の check を捨てます（3.5 節）。
-
-**マージ前に確認してください。** **現行コードでは Firefox の実機確認をしていません**（6 節）。changelog の項目は `## Unreleased` にあります（5 節の 1、チケット 10.8 節・10.13 節）。
+- **現行コードでは Firefox の実機確認をしていません**（5 節の 2、6 節）。
+- **transport の照合を変えた後、Chrome の E2E を実行していません**（5 節の 3）。
 
 ## 2. 修正前と修正後の流れ
 
@@ -63,7 +62,7 @@ answer の適用前に新しい ufrag 宛てに届いた connectivity check を�
 <line x1="372" y1="118" x2="100" y2="118" stroke="var(--review-muted)" stroke-width="1.5" /><path d="M100 118 l8 -4 v8 z" fill="var(--review-muted)"/><text x="236" y="112" fill="var(--review-muted)" font-size="12" text-anchor="middle">Binding success（再送はもう来ない）</text>
 <rect x="372" y="78" width="340" height="62" rx="6" fill="var(--review-surface)" stroke="var(--review-success)" stroke-width="1.5"/><text x="542" y="95" fill="var(--review-fg)" font-size="12" text-anchor="middle">provisionalChecklist.checkIncoming()</text><text x="542" y="111" fill="var(--review-fg)" font-size="12" text-anchor="middle">prflx と pair を provisional に記録</text><text x="542" y="127" fill="var(--review-fg)" font-size="12" text-anchor="middle">＋ receivedChecks に check を保存</text>
 <line x1="100" y1="170" x2="372" y2="170" stroke="var(--review-muted)" stroke-width="1.5" /><path d="M372 170 l-8 -4 v8 z" fill="var(--review-muted)"/><text x="236" y="164" fill="var(--review-muted)" font-size="12" text-anchor="middle">③ answer（候補なし）</text>
-<rect x="372" y="154" width="340" height="78" rx="6" fill="var(--review-surface)" stroke="var(--review-success)" stroke-width="1.5"/><text x="542" y="171" fill="var(--review-fg)" font-size="12" text-anchor="middle">restart() → provisionalChecklist.end()</text><text x="542" y="187" fill="var(--review-fg)" font-size="12" text-anchor="middle">checkList / earlyChecks は空</text><text x="542" y="203" fill="var(--review-fg)" font-size="12" text-anchor="middle">end() の前に endedStagedChecks へ退避</text><text x="542" y="219" fill="var(--review-fg)" font-size="12" text-anchor="middle"></text>
+<rect x="372" y="154" width="340" height="78" rx="6" fill="var(--review-surface)" stroke="var(--review-success)" stroke-width="1.5"/><text x="542" y="171" fill="var(--review-fg)" font-size="12" text-anchor="middle">restart() → provisionalChecklist.reset()</text><text x="542" y="187" fill="var(--review-fg)" font-size="12" text-anchor="middle">checkList / earlyChecks は空</text><text x="542" y="203" fill="var(--review-fg)" font-size="12" text-anchor="middle">reset() の前に endedStagedChecks へ退避</text><text x="542" y="219" fill="var(--review-fg)" font-size="12" text-anchor="middle"></text>
 <rect x="372" y="242" width="340" height="46" rx="6" fill="var(--review-surface)" stroke="var(--review-success)" stroke-width="1.5"/><text x="542" y="259" fill="var(--review-fg)" font-size="12" text-anchor="middle">commitLocalCredentials(ufrag)</text><text x="542" y="275" fill="var(--review-fg)" font-size="12" text-anchor="middle">ufrag 一致なら carriedChecks へ移す</text>
 <rect x="372" y="298" width="340" height="62" rx="6" fill="var(--review-surface)" stroke="var(--review-success)" stroke-width="1.5"/><text x="542" y="315" fill="var(--review-fg)" font-size="12" text-anchor="middle">connect()</text><text x="542" y="331" fill="var(--review-fg)" font-size="12" text-anchor="middle">answer の remote ufrag を照合して再生</text><text x="542" y="347" fill="var(--review-fg)" font-size="12" text-anchor="middle">checkIncoming() → prflx pair を作る</text>
 <line x1="372" y1="386" x2="100" y2="386" stroke="var(--review-success)" stroke-width="1.5" /><path d="M100 386 l8 -4 v8 z" fill="var(--review-success)"/><text x="236" y="380" fill="var(--review-success)" font-size="12" text-anchor="middle">④ triggered check（USE-CANDIDATE）</text><text x="542" y="391" fill="var(--review-success)" font-size="12" text-anchor="middle">nominated → RTP / DataChannel 再開</text>
@@ -72,15 +71,15 @@ answer の適用前に新しい ufrag 宛てに届いた connectivity check を�
 
 図の要点は次のとおりです。
 
-- 分かれ目は `restart()` です。修正前は `provisionalChecklist.end()` が、staged generation の受けた内容をすべて捨てていました。
-- 修正後は check そのもの（`[Message, Address, Protocol]`）を残し、`connect()` で通常の `checkIncoming()` に渡します。prflx 候補の学習と triggered check は既存の経路が担います。
-- werift 側で commit を起こすのは [packages/webrtc/src/transport/ice.ts:621](review-file:packages/webrtc/src/transport/ice.ts:621) の `restart()` と、直後の `commitLocalCredentials()` です。このファイルは変更していません。
+- 分かれ目は `restart()` です。修正前は provisional の終了処理が、staged generation の受けた内容をすべて捨てていました。
+- 修正後は check そのもの（`[Message, Address, Protocol]`）を `reset()` の前に退避し、`connect()` で通常の `checkIncoming()` に渡します。prflx 候補の学習と triggered check は既存の経路が担います。
+- commit を起こすのは [packages/webrtc/src/transport/ice.ts:621](review-file:packages/webrtc/src/transport/ice.ts:621) の `commitLocalRestartIfStaged()` です。このファイルは変更していません。
 
 チケット 10.1 節の調査では、ログ出力で処理が遅れ、Firefox の check が commit の後に届いた回は成功しました。トリクルでも、Firefox が新しい候補を送るため修正前から成功しています。
 
-### 2.2 再指名の保持（レビューで見つかった、このブランチ内の不具合）
+### 2.2 再指名の保持（2 回目の指摘。このブランチの途中版の不具合）
 
-develop にあった不具合ではありません。この変更の途中版（`6c6a8b687`）の保存規則にあった問題です。controlling peer が answer の前に A=1、B=2、A=3 の順で再指名すると、A=3 が捨てられました。controlled 側の werift は `remoteNomination` が最大の経路を選ぶため、peer が選んだ A ではなく B を選ぶおそれがありました。
+途中版（`6c6a8b687`）の保存規則では、controlling peer が answer の前に A=1、B=2、A=3 の順で再指名すると A=3 が捨てられました。controlled 側の werift は `remoteNomination` が最大の経路を選ぶため、peer が選んだ A ではなく B を選ぶおそれがありました。
 
 <div style="font-family:var(--review-font);display:flex;flex-wrap:wrap;gap:12px">
 <div style="flex:1;min-width:280px;border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:6px;padding:8px">
@@ -102,15 +101,15 @@ develop にあった不具合ではありません。この変更の途中版（
 <tr><td>両経路の check 完了後</td><td style="color:var(--review-success)"><b>A を選択</b></td><td></td></tr>
 </table></div></div>
 
-同じ入力に対する `rememberStagedCheck` の保存値の比較です。赤が問題の箇所、緑が修正後の結果です。
+同じ入力に対する `rememberStagedCheck` の保存値の比較です。
 
-変更は [packages/ice/src/provisional.ts:709](review-diff:packages/ice/src/provisional.ts:commit:6e6d2d4ae:709) の比較です。保存済みの値が新しい値より大きいときだけ、新しい check を捨てます。値が同じなら新しい check に置き換えます。通常の check の値は 0、`USE-CANDIDATE` だけの check の値は 1 です（[packages/ice/src/internal/checkMessages.ts:44](review-file:packages/ice/src/internal/checkMessages.ts:44)）。
+- 保存済みの値が新しい値より大きいときだけ、新しい check を捨てます。値が同じなら新しい check に置き換えます（[packages/ice/src/provisional.ts:756](review-file:packages/ice/src/provisional.ts:756)）。
+- 通常の check の値は 0、`USE-CANDIDATE` だけの check の値は 1 です（[packages/ice/src/internal/checkMessages.ts:44](review-file:packages/ice/src/internal/checkMessages.ts:44)）。
+- commit の直後は、triggered check が先に成功した B が一時的に選ばれることがあります。その後 A の check が成功すると、通常の renomination の規則で A に移ります。
 
-commit の直後は、triggered check が先に成功した B が一時的に選ばれることがあります。その後 A の check が成功すると、通常の renomination の規則で A に移ります。テストは両経路の check の完了を待ってから判定します。
+### 2.3 再生中の restart（3 回目の指摘）
 
-### 2.3 再生中の restart（最終レビュー前の指摘）
-
-carried check の再生ループは、SPED を使わなくても `await maybeSendSpedFallback()` で処理を譲ります。この間に `restart()` か `restartRemote()` が走っても、古い `connect()` はそのまま進んでいました。early check の再生ループにも同じ穴がありました。チケット 10.7 節は、後者を develop の SPED 対応で入ったものと記録しています。
+carried check の再生ループは、SPED を使わなくても `await maybeSendSpedFallback()` で処理を譲ります。この間に `restart()` か `restartRemote()` が走っても、古い `connect()` はそのまま進んでいました。early check の再生ループにも同じ穴がありました。チケット 10.7 節は、こちらを develop の SPED 対応で入ったものと記録しています。
 
 <div style="font-family:var(--review-font);display:flex;flex-wrap:wrap;gap:12px">
 <div style="flex:1;min-width:300px;border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:6px;padding:8px">
@@ -130,30 +129,97 @@ carried check の再生ループは、SPED を使わなくても `await maybeSen
 <g fill="var(--review-fg)" font-size="12" text-anchor="middle"><text x="170" y="31">旧 connect(): await で処理を譲る</text><text x="170" y="93">restart() / restartRemote()</text><text x="170" y="155">ended.aborted → IceRestartedError</text><text x="170" y="217">次世代の earlyChecks が残る</text><text x="170" y="279">次世代の connect() が再生して接続</text></g>
 </svg></div></div>
 
-同じ割り込みに対する比較です。赤が問題の経路、緑が修正後の経路です。
+2 つのループの各 `await` の直後に、`ended.aborted` の確認を足しました。carried check 側は [packages/ice/src/ice.ts:1968](review-file:packages/ice/src/ice.ts:1968)、early check 側は [packages/ice/src/ice.ts:1983](review-file:packages/ice/src/ice.ts:1983) です。`ended` は、`connect()` を始めた時点の generation の abort signal です。
 
-追加したのは、2 つのループの各 `await` の直後にある `ended.aborted` の確認です。carried check 側は [packages/ice/src/ice.ts:1964](review-diff:packages/ice/src/ice.ts:commit:d6f6d3049:1964)、early check 側は [packages/ice/src/ice.ts:1979](review-diff:packages/ice/src/ice.ts:commit:d6f6d3049:1979) です。`ended` は `connect()` の開始時の generation の abort signal で、後続の待機と同じく [packages/ice/src/ice.ts:1920](review-file:packages/ice/src/ice.ts:1920) で取得します。relay の分岐には `await` がないため、確認を足していません。
+### 2.4 stage し直しでの check の復元（6 回目の指摘）
+
+offer A を適用した後に `restartIce()` + `createOffer()` で B を stage し、その後 answer A が届くと、webrtc 層の `discardUnappliedLocalRestart` が A を stage し直します。
+
+<div style="font-family:var(--review-font);display:flex;flex-wrap:wrap;gap:12px">
+<div style="flex:1;min-width:300px;border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:6px;padding:8px">
+<strong>Before（757e68c5c）: 置き換えた generation の check を捨てる</strong>
+<svg viewBox="0 0 340 300" width="100%" role="img" aria-label="修正前: stage し直した A は check を持たない" style="font-family:var(--review-mono)">
+<g fill="var(--review-surface)" stroke="var(--review-muted)"><rect x="10" y="8" width="320" height="38" rx="6"/><rect x="10" y="70" width="320" height="38" rx="6"/></g>
+<g fill="var(--review-surface)" stroke="var(--review-danger)"><rect x="10" y="132" width="320" height="38" rx="6"/><rect x="10" y="194" width="320" height="38" rx="6"/><rect x="10" y="256" width="320" height="38" rx="6"/></g>
+<g stroke="var(--review-muted)" stroke-width="1.5"><path d="M170 46v24M170 108v24M170 170v24M170 232v24"/></g>
+<g fill="var(--review-fg)" font-size="12" text-anchor="middle"><text x="170" y="31">offer A を適用、A 宛ての check を受ける</text><text x="170" y="93">createOffer() で B を stage</text><text x="170" y="155">A の receivedChecks は end() で消える</text><text x="170" y="217">answer A → A を stage し直す（空）</text><text x="170" y="279">commit A: 再生する check がない</text></g>
+</svg></div>
+<div style="flex:1;min-width:300px;border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:6px;padding:8px">
+<strong>After（HEAD）: setAside に残して取り戻す</strong>
+<svg viewBox="0 0 340 300" width="100%" role="img" aria-label="修正後: 同じ資格情報の stage で check が戻る" style="font-family:var(--review-mono)">
+<g fill="var(--review-surface)" stroke="var(--review-muted)"><rect x="10" y="8" width="320" height="38" rx="6"/><rect x="10" y="70" width="320" height="38" rx="6"/></g>
+<g fill="var(--review-surface)" stroke="var(--review-success)"><rect x="10" y="132" width="320" height="38" rx="6"/><rect x="10" y="194" width="320" height="38" rx="6"/><rect x="10" y="256" width="320" height="38" rx="6"/></g>
+<g stroke="var(--review-muted)" stroke-width="1.5"><path d="M170 46v24M170 108v24M170 170v24M170 232v24"/></g>
+<g fill="var(--review-fg)" font-size="12" text-anchor="middle"><text x="170" y="31">offer A を適用、A 宛ての check を受ける</text><text x="170" y="93">createOffer() で B を stage</text><text x="170" y="155">endKeepingChecks(): A を setAside へ</text><text x="170" y="217">answer A → ufrag と password 一致で復元</text><text x="170" y="279">commit A: 復元した check を再生して接続</text></g>
+</svg></div></div>
+
+
+- 置き換えや `discardStagedLocalCredentials` で外れた generation の check は、`setAside` に残します（[packages/ice/src/provisional.ts:130](review-file:packages/ice/src/provisional.ts:130)）。最大 2 generation、それぞれ 32 件までです。
+- `stage()` は、ufrag と password の両方が一致したときだけ check を取り戻します。ほかの資格情報では空から始まります。
+- 退避は `endKeepingChecks()`（[packages/ice/src/provisional.ts:158](review-file:packages/ice/src/provisional.ts:158)）が行います。`reset()`（[packages/ice/src/provisional.ts:176](review-file:packages/ice/src/provisional.ts:176)）は `setAside` も捨てます。
+- `restart()`、`restartRemote()`、`close()` は `reset()` を、`discardStagedLocalCredentials` は `endKeepingChecks()` を呼びます（[packages/ice/src/ice.ts:949](review-file:packages/ice/src/ice.ts:949)）。
+
+### 2.5 transport ごとの照合（6 回目・8 回目の指摘。restart 以外にも効く）
+
+<div style="font-family:var(--review-font);display:flex;flex-wrap:wrap;gap:12px">
+<div style="flex:1;min-width:300px;border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:6px;padding:8px">
+<strong>Before: host / port だけで候補を探す</strong>
+<svg viewBox="0 0 340 210" width="100%" role="img" aria-label="修正前: TCP の check が UDP 候補と組む" style="font-family:var(--review-mono)">
+<rect x="10" y="10" width="140" height="44" rx="6" fill="var(--review-surface)" stroke="var(--review-muted)"/><text x="80" y="29" fill="var(--review-fg)" font-size="12" text-anchor="middle">TCP socket</text><text x="80" y="45" fill="var(--review-muted)" font-size="11" text-anchor="middle">check from X</text>
+<rect x="190" y="10" width="140" height="44" rx="6" fill="var(--review-surface)" stroke="var(--review-danger)"/><text x="260" y="29" fill="var(--review-fg)" font-size="12" text-anchor="middle">UDP 候補 X</text><text x="260" y="45" fill="var(--review-muted)" font-size="11" text-anchor="middle">signaling 済み</text>
+<path d="M150 32h40" stroke="var(--review-danger)" stroke-width="1.5"/><path d="M190 32 l-8 -4 v8 z" fill="var(--review-danger)"/>
+<rect x="10" y="90" width="320" height="44" rx="6" fill="var(--review-surface)" stroke="var(--review-danger)"/><text x="170" y="109" fill="var(--review-fg)" font-size="12" text-anchor="middle">pair = TCP socket × UDP 候補</text><text x="170" y="125" fill="var(--review-danger)" font-size="11" text-anchor="middle">transport が食い違う pair</text>
+<path d="M170 54v36" stroke="var(--review-muted)" stroke-width="1.5"/>
+<text x="170" y="170" fill="var(--review-muted)" font-size="11" text-anchor="middle">ensureIncomingPair: c.host === host &amp;&amp; c.port === port</text>
+</svg></div>
+<div style="flex:1;min-width:300px;border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:6px;padding:8px">
+<strong>After: remoteCandidateAt() が transport も比べる</strong>
+<svg viewBox="0 0 340 210" width="100%" role="img" aria-label="修正後: TCP の check は TCP の prflx 候補と組む" style="font-family:var(--review-mono)">
+<rect x="10" y="10" width="140" height="44" rx="6" fill="var(--review-surface)" stroke="var(--review-muted)"/><text x="80" y="29" fill="var(--review-fg)" font-size="12" text-anchor="middle">TCP socket</text><text x="80" y="45" fill="var(--review-muted)" font-size="11" text-anchor="middle">check from X</text>
+<rect x="190" y="10" width="140" height="44" rx="6" fill="var(--review-surface)" stroke="var(--review-muted)"/><text x="260" y="29" fill="var(--review-fg)" font-size="12" text-anchor="middle">UDP 候補 X</text><text x="260" y="45" fill="var(--review-muted)" font-size="11" text-anchor="middle">そのまま残る</text>
+<rect x="10" y="90" width="320" height="44" rx="6" fill="var(--review-surface)" stroke="var(--review-success)"/><text x="170" y="109" fill="var(--review-fg)" font-size="12" text-anchor="middle">新しい TCP prflx 候補 X（tcptype active）</text><text x="170" y="125" fill="var(--review-success)" font-size="11" text-anchor="middle">pair = TCP socket × TCP 候補</text>
+<path d="M80 54v36" stroke="var(--review-success)" stroke-width="1.5"/>
+<text x="170" y="170" fill="var(--review-muted)" font-size="11" text-anchor="middle">live（ensureIncomingPair）と再生（learnPeerReflexive）で共通</text>
+</svg></div></div>
+
+
+- 修正前の `ensureIncomingPair` は、host と port だけで remote candidate を探していました。そのため、TCP socket に届いた check が、同じアドレスの UDP 候補（signaling 済みのものを含む）と pair になりえました。RFC 8445 §5.1.1 では、transport が違えば別の候補です。
+- 新しい `remoteCandidateAt(addr, protocol)`（[packages/ice/src/ice.ts:3753](review-file:packages/ice/src/ice.ts:3753)）は、socket の transport も比べます。live の `ensureIncomingPair`（[packages/ice/src/ice.ts:3633](review-file:packages/ice/src/ice.ts:3633)）と、閉じた relay 用の `learnPeerReflexive`（[packages/ice/src/ice.ts:3771](review-file:packages/ice/src/ice.ts:3771)）の両方がこれを使います。
+- 該当する remote candidate がないと、TCP の prflx 候補を作ります。tcptype には `remoteTcpTypeForIncoming` の値が入ります（passive の socket なら active）。
 
 ## 3. 主要変更
 
+コミットごとの差分は次のとおりです。
+
+| コミット | 内容 |
+| --- | --- |
+| `0767eeacb` | 初版（保存・退避・再生・閉じた relay） |
+| `6e6d2d4ae` | 再指名の保持、SPED の扱い |
+| `d6f6d3049` | 再生中の restart |
+| `757e68c5c` | pranswer で始めた generation、置換 pranswer |
+| `8452f17e4` | stage し直し、`learnPeerReflexive` の照合、ログ |
+| `dea080fe1` | leak probe の計測と上限 |
+| `e52f5a1aa` | transport ごとの照合、残りのログ、コメント |
+
+各コミットの差分: [packages/ice/src/ice.ts](review-diff:packages/ice/src/ice.ts:commit:0767eeacb)（初版）、[packages/ice/src/provisional.ts](review-diff:packages/ice/src/provisional.ts:commit:0767eeacb)（初版）、[packages/ice/src/provisional.ts](review-diff:packages/ice/src/provisional.ts:commit:6e6d2d4ae)（再指名）、[packages/ice/src/ice.ts](review-diff:packages/ice/src/ice.ts:commit:d6f6d3049)（再生中の restart）、[packages/ice/src/ice.ts](review-diff:packages/ice/src/ice.ts:commit:757e68c5c)（pranswer）、[packages/ice/src/provisional.ts](review-diff:packages/ice/src/provisional.ts:commit:8452f17e4)（stage し直し）、[packages/webrtc/tests/pbt/leak/leakProbe.ts](review-diff:packages/webrtc/tests/pbt/leak/leakProbe.ts:commit:dea080fe1)（leak 上限）、[packages/ice/src/ice.ts](review-diff:packages/ice/src/ice.ts:commit:e52f5a1aa)（transport の照合）。
+
+以下の行番号付きリンクは、HEAD のファイルを開きます。
+
 ### 3.1 check の記録（`provisional.ts`）
 
-- [packages/ice/src/provisional.ts:578](review-diff:packages/ice/src/provisional.ts:commit:0767eeacb:578): 応答対象の check を `receivedChecks` に記録します。記録位置は `allows()` と remote ufrag の判定より後です。除外されるソケットの check や、既知の remote ufrag と異なる check は残りません。
-- [packages/ice/src/provisional.ts:688](review-diff:packages/ice/src/provisional.ts:commit:0767eeacb:688): `rememberStagedCheck` は上限を 32 件（`MAX_CARRIED_CHECKS`）にします。pranswer がない時点では相手の ufrag が分からないため、次の規則で正しい check が押し出されるのを防ぎます。
-  - 送信元 ufrag、アドレス、ソケットが同じ check は、新しいもので置き換えます。
-  - ただし、保存済みの check の指名の値が新しい check より大きい場合は置き換えません（2.2 節。この条件は `6e6d2d4ae` で変えたため、上のリンクが開く初版の差分とは異なります）。
-  - 満杯なら、最も多くの件数を持つ送信元 ufrag の最古の 1 件を捨てます。
+- [packages/ice/src/provisional.ts:638](review-file:packages/ice/src/provisional.ts:638): 応答する check を `receivedChecks` に記録します。記録するのは、`allows()`、remote ufrag の判定、`resolveRoleConflict` を通った後です。除外されるソケットの check、pranswer の remote ufrag と異なる check、487 で応答した check は残りません。
+- [packages/ice/src/provisional.ts:756](review-file:packages/ice/src/provisional.ts:756): `rememberStagedCheck` は 32 件（`MAX_CARRIED_CHECKS`、[packages/ice/src/provisional.ts:731](review-file:packages/ice/src/provisional.ts:731)）までです。次の規則で、正しい check が押し出されるのを防ぎます。
+  - 送信元 ufrag、アドレス、ソケットが同じ check は置き換えます。ただし、保存済みの指名の値のほうが大きいときは置き換えません（2.2 節）。
+  - 満杯なら、最も多くの件数を持つ送信元 ufrag の、最も古い 1 件を捨てます。
 
 ### 3.2 引き継ぎの受け渡し（`ice.ts`）
 
 check は `receivedChecks` → `endedStagedChecks` → `carriedChecks` の順に移ります。
 
-- [packages/ice/src/ice.ts:770](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:770): `restart()` は `end()` の前に記録を退避します。pranswer で checks を始めた（`started`）generation も対象です（5 回目のレビュー指摘で対象外をやめました。チケット 10.10 節）。置換 pranswer では、置き換えられた資格情報で届いた check を `setRemoteParams` が捨てます。同じ資格情報で stage し直した generation は、`setAside` に残した check を取り戻します（6 回目のレビュー指摘、チケット 10.11 節）。
-- [packages/ice/src/ice.ts:983](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:983): `commitLocalCredentials()` は、退避した ufrag が commit する ufrag と一致し、`earlyChecksDone` が false のときだけ `carriedChecks` に移します。
-- [packages/ice/src/ice.ts:1946](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:1946): `connect()` は通常の `earlyChecks` より先に再生します。送信元が answer の remote ufrag と一致しない check は捨てます。
-- 再生した check には、early check と同じく `settleSpedUnconfirmed` と `maybeSendSpedFallback` を適用します（[packages/ice/src/ice.ts:1961](review-diff:packages/ice/src/ice.ts:commit:6e6d2d4ae:1961)）。restart は SPED runtime を reset するため、新しい generation でも SPED が動きます。session が fallback になっていれば、再生で学んだ経路へ handshake の flight を直送します。
-- 再生中に generation が終わると、`connect()` は `IceRestartedError` などの `connectError()` で抜けます（2.3 節）。
-- 破棄する経路は、置き換えの offer（[packages/ice/src/ice.ts:942](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:942)）、`restartRemote()`（[packages/ice/src/ice.ts:914](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:914)）、`close()`（[packages/ice/src/ice.ts:2308](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:2308)）です。次の `restart()` も `carriedChecks` を空にします。rollback は staged generation を先に捨てるため、退避する対象がありません。
+- [packages/ice/src/ice.ts:774](review-file:packages/ice/src/ice.ts:774): `restart()` は、`provisionalChecklist.reset()` の前に staged generation の check を退避します。
+- [packages/ice/src/ice.ts:981](review-file:packages/ice/src/ice.ts:981): `commitLocalCredentials()` は、退避した ufrag が commit する ufrag と一致し、`earlyChecksDone` が false のときだけ `carriedChecks` に移します。
+- [packages/ice/src/ice.ts:1949](review-file:packages/ice/src/ice.ts:1949): `connect()` は、通常の `earlyChecks` より先にこれを再生します。送信元が answer の remote ufrag と一致しない check は捨てます。再生した check には、early check と同じく `settleSpedUnconfirmed` と `maybeSendSpedFallback` を適用します。
+- 何も引き継がない経路は、置き換えの offer、rollback、`restartRemote()`、`close()` です。
 
 ```mermaid
 flowchart TD
@@ -166,172 +232,107 @@ flowchart TD
   E -- いいえ --> X
 ```
 
-### 3.5 pranswer で始めた generation の引き継ぎ（5 回目の指摘）
-
-pranswer で check を始めた（`started`）generation は、これまで引き継ぎの対象外でした。`nominationHint` は既存の pair を優先するだけで pair を作らないため、final answer に候補がなく、相手が成功済みの check を再送しないと、live の checklist が空のままになっていました。
-
-- [packages/ice/src/ice.ts:773](review-diff:packages/ice/src/ice.ts:773): `restart()` は `started` かどうかに関わらず、staged generation の check を退避します。nomination は従来どおり `nominationHint` が決めます。controlling 側は provisional で選んだ経路を nominate し、controlled 側は引き継いだ USE-CANDIDATE の経路を選びます。
-- [packages/ice/src/provisional.ts:189](review-diff:packages/ice/src/provisional.ts:189): `setRemoteParams` は、最初の pranswer では保存済みの check のうちその remote ufrag から届いたものだけを残します。置換 pranswer（ufrag かパスワードが変わる）では、保存済みの check をすべて捨てます。
-- テストは [packages/ice/tests/ice/restart-early-checks.test.ts:306](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:306)（controlling 側が候補なしの final answer で provisional と同じ 5-tuple を選ぶ）、[packages/ice/tests/ice/restart-early-checks.test.ts:344](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:344)（controlled 側が a の nominate した経路を選ぶ）、[packages/ice/tests/ice/restart-early-checks.test.ts:377](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:377)（置換 pranswer の資格情報の分離）の 3 件です。共通の準備は [packages/ice/tests/utils.ts:4816](review-file:packages/ice/tests/utils.ts:4816) の `createPranswerCheckedBeforeFinalAnswer` などです。`nomination.test.ts` の「空の checklist で待つ」テストは、`forgetStagedChecks` で引き継ぐ check がない状態にそろえました。
-- 注意: チケット 5 章の「pranswer の経路は今の挙動を変えない」は、引き継ぐ check についてだけ変わります。
-
-### 3.6 stage し直しでの check の復元と周辺の修正（6 回目の指摘、チケット 10.11 節）
-
-offer A を適用した後に `restartIce()` + `createOffer()` で B を stage し、そのあと answer A が届くと、webrtc 層の `discardUnappliedLocalRestart` が A を stage し直します。修正前は B を stage した時点で A の `receivedChecks` が捨てられ、A の commit で引き継ぐ check がありませんでした。
-
-- [packages/ice/src/provisional.ts:121](review-diff:packages/ice/src/provisional.ts:121): `setAside` に、stage の置き換えや `discardStagedLocalCredentials` で外れた generation の check を最大 2 generation（それぞれ 32 件まで）残します。`stage()` は同じ ufrag と password のときだけ取り戻し、ほかの資格情報は空から始めます。
-- [packages/ice/src/provisional.ts:153](review-diff:packages/ice/src/provisional.ts:153): `endKeepingChecks()` が退避、`reset()` が `setAside` も捨てます。`restart()`、`restartRemote()`、`close()`、`discardStaged…` 以外の終了は `reset()` を使い、古い check は残りません（[packages/ice/src/ice.ts:776](review-diff:packages/ice/src/ice.ts:776)）。上限 2 は、webrtc 層が持つ generation が 3 つ（適用済み offer、最新の offer、最新の answer）で、stage されていないものが最大 2 つだからです。
-- [packages/ice/src/ice.ts:3771](review-diff:packages/ice/src/ice.ts:3771): `learnPeerReflexive` は host / port に加えて transport も比べます。TCP の候補には `remoteTcpTypeForIncoming` の tcptype を付け、`checkIncoming` と同じ形にします。
-- [packages/ice/src/ice.ts:1936](review-diff:packages/ice/src/ice.ts:1936): `earlyChecks` のログは password の代わりに ufrag を出します。`setRemoteParams` のログからも remote password を外しました。
-- leak probe の `ice.carriedChecks` に `setAside` を加えました（[packages/webrtc/tests/pbt/leak/leakProbe.ts](review-diff:packages/webrtc/tests/pbt/leak/leakProbe.ts)）。
-- 新しいテスト 2 件は [packages/ice/tests/ice/restart-early-checks.test.ts](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts) にあります。B を stage して捨て、A を stage し直すと check が戻る場合と、閉じた relay 上で UDP と TCP の check が別の prflx 候補になる場合です。共通の準備は [packages/ice/tests/utils.ts](review-diff:packages/ice/tests/utils.ts) の `commitWithCarriedChecks` / `stagedCheckMessage` / `closedRelayProtocol` です。
-
-対応しなかった指摘（チケット 10.11 節）: pranswer の後に remote ufrag が変わる場合（forking など）の check と、再生する check の ICE-CONTROLLING / ICE-CONTROLLED の再検証です。前者は changelog に書いた仕様どおりで Firefox は pranswer を使いません。後者は role が offer 適用時に決まり、記録前に `resolveRoleConflict` を通るためです。どちらもベースからの回帰ではありません。
-
-### 3.7 transport 単位の照合と password のログ（8 回目の指摘、チケット 10.13 節）
-
-TCP socket に届いた check が、同じアドレスの UDP 候補（signaling されたものを含む）と pair になりえました。修正前の `ensureIncomingPair` は host と port だけで remote candidate を探していたためです。RFC 8445 §5.1.1 では transport が違えば別の候補です。
-
-- [packages/ice/src/ice.ts:3753](review-diff:packages/ice/src/ice.ts:3753): 新しい `remoteCandidateAt(addr, protocol)` が、host / port に加えて socket の transport も比べて remote candidate を探します。
-- [packages/ice/src/ice.ts:3641](review-diff:packages/ice/src/ice.ts:3641): `ensureIncomingPair` はこれを使います。UDP 候補しか知らないアドレスから TCP socket に check が届くと、新しい TCP の prflx 候補（tcptype は active）と pair になります。
-- [packages/ice/src/ice.ts:3780](review-diff:packages/ice/src/ice.ts:3780): `learnPeerReflexive` も同じ関数で照合します。3.6 節で入れた個別の照合を置き換えたものです。
-- password のログ: check の "response received" / "failure case"、"Triggered Checks" のログから `localPassword` / `remotePassword` を外しました（[packages/ice/src/ice.ts:3103](review-diff:packages/ice/src/ice.ts:3103)、[packages/ice/src/ice.ts:3697](review-diff:packages/ice/src/ice.ts:3697)）。3.6 節の分と合わせて、`packages/ice/src` のログに password は出ません。
-- コメントを `provisionalChecklist.reset()` に合わせ、`setAside` も restart で捨てることを書きました（[packages/ice/src/ice.ts:740](review-diff:packages/ice/src/ice.ts:740)）。
-- テスト: [packages/ice/tests/ice/tcp.test.ts:339](review-diff:packages/ice/tests/ice/tcp.test.ts:339) は、相手の UDP 候補を知る agent の TCP socket に同じアドレスから check を送り、UDP 候補ではなく TCP の prflx と pair になることを確かめます。[packages/ice/tests/ice/restart-early-checks.test.ts](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts) では、stage と check の投入を Act に移しました。
-- changelog: transport 単位の照合とログの password を、`## Unreleased` に別の項目として足しました（[changelog.md:9](review-file:changelog.md:9) 付近）。
-
-対応しなかった指摘（チケット 10.13 節。どれもベースからの回帰ではありません）:
-
-- pranswer の後に最終 answer の remote ufrag が変わる場合（forking など）。changelog に仕様として書いてあり、Firefox は pranswer を使いません。
-- 非 SPED の carried check の MESSAGE-INTEGRITY 検証。現行 generation の check も同じ方針で、別件で追跡されています。
-- TURN の再 gather が終わる前に `connect()` が始まる場合。古い relay の protocol は gather の開始時に同期的に外れるので、その relay に届いた check は prflx の学習だけになります。実 TURN サーバーでは確認していません。
-
 ### 3.3 閉じた TURN allocation の扱い
 
-commit で TURN allocation が差し替わると、その allocation では応答できません。この場合は [packages/ice/src/ice.ts:3743](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:3743) の `learnPeerReflexive` が相手のアドレスだけを prflx 候補にし、現在のソケットから確認します。旧 pair への指名は引き継ぎません。
+commit で TURN allocation が差し替わると、古い allocation では応答できません。この場合、`learnPeerReflexive`（[packages/ice/src/ice.ts:3771](review-file:packages/ice/src/ice.ts:3771)）は相手のアドレスを prflx 候補として学ぶだけで、確認は現在のソケットから行います。旧 pair への指名（USE-CANDIDATE）は引き継ぎません。この挙動は changelog にも書きました。
 
-チケット 10.2 節には「今も使っているソケットに届いたものだけを再生する」とだけあり、この relay の分岐は書かれていません。`checkIncoming()` で再生しないという意味では一致しますが、アドレスは学習される点に注意してください。
+確認レビューでは、gather を始めた時点で、古い relay の protocol が `this.protocols` から同期的に外れることも確かめています。そのため、再 gather の完了前に `connect()` が始まっても、古い relay に届いた check に応答することはありません。
 
-### 3.4 テスト、リーク監視、changelog
+### 3.4 pranswer で始めた generation（5 回目の指摘）
 
-- [packages/ice/tests/ice/restart-early-checks.test.ts:12](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:commit:0767eeacb:12): 初版で 7 ケースを追加しました。内容は、主ケース（nominate と双方向のデータ）、置き換えの offer、rollback、別の remote ufrag、別 ufrag の check 64 件による容量超過、指名の保持、閉じた relay です。
-- [packages/ice/tests/utils.ts:4547](review-diff:packages/ice/tests/utils.ts:commit:0767eeacb:4547): 共通の Arrange です。`b` は check を終えたあと再送せず指名を待ち、answer は使える候補を持ちません。`incomingCheckTimeout` は 1 秒です。
-- [packages/ice/tests/ice/restart-early-checks.test.ts:184](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:commit:6e6d2d4ae:184): 再指名の 3 ケースを追加し、合計 10 ケースになりました。大きい値での置換、小さい値や通常の check で消えないこと、commit 後に A が選ばれることを確かめます。共通の準備は [packages/ice/tests/utils.ts:4689](review-file:packages/ice/tests/utils.ts:4689) の `createRenominatedBeforeAnswer` です。
-- [packages/ice/tests/ice/restart-early-checks.test.ts:256](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:commit:d6f6d3049:256): 再生中の `restart` / `restartRemote` の 2 ケースを追加し、合計 12 ケースになりました。古い `connect()` が `IceRestartedError` で終わること、次世代の early check が残ること、その check から接続してデータが流れることを確かめます。共通の準備は [packages/ice/tests/utils.ts:4749](review-file:packages/ice/tests/utils.ts:4749) の `interruptCarriedReplay` と [packages/ice/tests/utils.ts:4785](review-file:packages/ice/tests/utils.ts:4785) の `checkNextGenerationBeforeAnswer` です。
-- [packages/ice/tests/sped/restart.test.ts:391](review-diff:packages/ice/tests/sped/restart.test.ts:commit:6e6d2d4ae:391): 再生した check の経路へ fallback の flight を直送するテストを追加しました。テストは fallback への移行を直接起こし、mock の `Protocol` で送信を記録します。実際の DTLS と組み合わせた restart ではありません。
-- [packages/webrtc/tests/pbt/leak/leakProbe.ts:491](review-diff:packages/webrtc/tests/pbt/leak/leakProbe.ts:commit:0767eeacb:491): leak probe に `ice.carriedChecks` を追加しました。`endedStagedChecks` の件数も合算します。
-- [changelog.md:7](review-file:changelog.md:7): この変更の項目です。`## Unreleased` → `### 🐛 Bug Fixes` にあります（5 節の 1）。
+- [packages/ice/src/ice.ts:774](review-file:packages/ice/src/ice.ts:774): pranswer で check を始めた（`started`）generation の check も引き継ぎます。nomination は従来どおり `nominationHint` が決めます。controlling 側は provisional で選んだ経路を nominate し、controlled 側は引き継いだ USE-CANDIDATE の経路を選びます。
+- [packages/ice/src/provisional.ts:237](review-file:packages/ice/src/provisional.ts:237): `setRemoteParams` は、最初の pranswer では、その remote ufrag から届いた check だけを残します。置換 pranswer（ufrag かパスワードが変わる）では、保存済みの check をすべて捨てます。
+- チケット 5 章の「pranswer の経路は今の挙動を変えない」は、引き継ぐ check についてだけ変わります。
 
-ICE の行番号付き diff リンクは、コミットを固定しています。`0767eeacb` が初版、`6e6d2d4ae` が再指名と SPED の指摘への対応、`d6f6d3049` が再生中の restart への対応です。行番号は各コミット時点のものです。HEAD の ICE ソースには途中の develop マージも入っているため、固定した行番号は HEAD の行番号と一致しない場合があります。
+### 3.5 リーク監視（7 回目の指摘）
+
+- [packages/webrtc/tests/pbt/leak/leakProbe.ts:503](review-file:packages/webrtc/tests/pbt/leak/leakProbe.ts:503): `ice.carriedChecks` は、この変更で持つ 4 つの状態をすべて合算します。`carriedChecks`、`endedStagedChecks`、stage 中の `generation.receivedChecks`、`setAside` です。
+- [packages/webrtc/tests/pbt/leak/leakProbe.ts:1165](review-file:packages/webrtc/tests/pbt/leak/leakProbe.ts:1165): `BOUNDED_METRICS` の上限は、ICE transport ごとに `(2 + MAX_SET_ASIDE_GENERATIONS) × MAX_CARRIED_CHECKS` = 128 件です。内訳は次の 3 つで、それぞれ 32 件までです。
+  - stage 中の generation
+  - stage し直しを待つ generation（2 個まで）
+  - commit 済みで再生を待つもの
+
+### 3.6 ログとコメント（6 回目・8 回目の指摘）
+
+- 次のログから password を外しました。ufrag は残しています。
+  - `setRemoteParams`（[packages/ice/src/ice.ts:1057](review-file:packages/ice/src/ice.ts:1057)）
+  - `earlyChecks`（[packages/ice/src/ice.ts:1939](review-file:packages/ice/src/ice.ts:1939)）
+  - "response received"（[packages/ice/src/ice.ts:3106](review-file:packages/ice/src/ice.ts:3106)）
+  - "failure case"（[packages/ice/src/ice.ts:3137](review-file:packages/ice/src/ice.ts:3137)）
+  - "Triggered Checks"（[packages/ice/src/ice.ts:3700](review-file:packages/ice/src/ice.ts:3700)）
+- `packages/ice/src` のログに、password はもう出ません。
+- `restart()` のコメントを、実際に呼ぶ `provisionalChecklist.reset()` に合わせました（[packages/ice/src/ice.ts:740](review-file:packages/ice/src/ice.ts:740)、[packages/ice/src/ice.ts:766](review-file:packages/ice/src/ice.ts:766)）。
+
+### 3.7 テストと changelog
+
+- [packages/ice/tests/ice/restart-early-checks.test.ts:29](review-file:packages/ice/tests/ice/restart-early-checks.test.ts:29): restart の引き継ぎのテストは 18 件です。
+  - 主ケース（候補のない answer で nominate し、双方向にデータが流れる）
+  - 置き換えの offer / rollback / 別の remote ufrag は引き継がない
+  - 別 ufrag の大量の check に押し出されない
+  - 指名の保持と再指名（4 件）
+  - 閉じた relay（UDP、および UDP と TCP の混在）
+  - 保持数の上限と restart での解放（[packages/ice/tests/ice/restart-early-checks.test.ts:186](review-file:packages/ice/tests/ice/restart-early-checks.test.ts:186)）
+  - stage し直しでの復元（[packages/ice/tests/ice/restart-early-checks.test.ts:255](review-file:packages/ice/tests/ice/restart-early-checks.test.ts:255)）
+  - 再生中の `restart` / `restartRemote`（[packages/ice/tests/ice/restart-early-checks.test.ts:353](review-file:packages/ice/tests/ice/restart-early-checks.test.ts:353)）
+  - pranswer の 3 件（[packages/ice/tests/ice/restart-early-checks.test.ts:400](review-file:packages/ice/tests/ice/restart-early-checks.test.ts:400) 以降）
+- 共通の Arrange は `tests/utils.ts` にあります。たとえば [packages/ice/tests/utils.ts:4572](review-file:packages/ice/tests/utils.ts:4572) の `createRestartCheckedBeforeAnswer`、[packages/ice/tests/utils.ts:4875](review-file:packages/ice/tests/utils.ts:4875) の `commitWithCarriedChecks`、[packages/ice/tests/utils.ts:4899](review-file:packages/ice/tests/utils.ts:4899) の `createPranswerCheckedBeforeFinalAnswer` です。
+- [packages/ice/tests/ice/tcp.test.ts:339](review-file:packages/ice/tests/ice/tcp.test.ts:339): TCP socket に届いた check が、同じアドレスの UDP 候補と組まないことを確かめます。
+- `tests/sped/restart.test.ts`: 再生した check の経路へ、fallback の flight を直送することを確かめます。テストは mock の `Protocol` を使い、実際の DTLS と組み合わせた restart ではありません。
+- `nomination.test.ts` の「空の checklist で待つ」テストは、`forgetStagedChecks` で、引き継ぐ check がない状態にそろえました。
+- 修正前のコードでは、各回で追加したテストが失敗することを確かめています（チケット 10.6〜10.13 節）。
+- changelog: [changelog.md:7](review-file:changelog.md:7) がこの修正の項目です。transport ごとの照合（[changelog.md:8](review-file:changelog.md:8)）とログの password（[changelog.md:9](review-file:changelog.md:9)）は、別の項目にしました。3 つとも `## Unreleased` → `### 🐛 Bug Fixes` にあり、`## v0.29.1`（[changelog.md:11](review-file:changelog.md:11)）と `## v0.29.0` の節には入っていません。
 
 ## 4. 判断理由
 
 - **check を再生する方式（チケットの案 1）**: 初回接続の early check と同じ `checkIncoming()` を通るため、prflx の学習、triggered check、指名の反映を作り直さずに済みます。
 - **provisional の prflx 候補を live に移す方式（案 2）は不採用**: answer が届くまで remote ufrag が分からず、live の pair が持つ ufrag 照合の条件と整合させる処理が必要になります。
-- **タイマーでの再送や Firefox だけの分岐は不採用**: チケットが対症療法として除外しています。原因は werift が受信内容を捨てることにあります。
-- **`started` の generation も引き継ぐ**: 当初は `nominationHint` に任せて除外していました。しかし `nominationHint` は既存の pair を優先するだけで pair を作らないので、候補のない final answer と check を再送しない相手の組み合わせでは接続できませんでした。今は check も引き継ぎ、nomination は引き続き `nominationHint` が決めます（チケット 10.10 節）。
-- **stage し直しで check を戻す方式**: 戻す条件は ufrag と password の両方の一致にしました。別の資格情報へ check を移すと、古い generation の check が新しい checklist に入るためです。保持数を 2 generation × 32 件に固定し、leak probe で監視します。
-- **webrtc の negotiation case は追加しない**: werift 同士の answer には候補が入るため再現しません。他実装の SDP の形を `tests/negotiation/cases` で作ることも禁止されています（チケット 10.2 節）。
+- **タイマーでの再送や Firefox だけの分岐は不採用**: チケットが対症療法として除外しています。原因は、werift が受信した内容を捨てることにあります。
+- **`started` の generation も引き継ぐ**: `nominationHint` は既存の pair を優先するだけで、pair を作りません。候補のない final answer と、check を再送しない相手の組み合わせでは、引き継がないと接続できません。
+- **stage し直しでは、ufrag と password の両方が一致したときだけ check を戻す**: 別の資格情報へ check を移すと、古い generation の check が新しい checklist に入るためです。保持数は 2 generation × 32 件に固定し、leak probe で監視します。
+- **照合を 1 つの関数にまとめる**: live と再生で同じ照合を使い、transport が食い違う pair をどちらの経路でも作らないようにしました。
+- **webrtc の negotiation case は追加しない**: werift 同士の answer には候補が入るため再現しません。他の実装の SDP の形を `tests/negotiation/cases` で作ることも禁止されています（チケット 10.2 節）。
 
-詳しい調査記録は [docs/tickets/TICKET-ticket-bfc84a9e-9ca3-4900-8210-00854f576265.md:107](review-file:docs/tickets/TICKET-ticket-bfc84a9e-9ca3-4900-8210-00854f576265.md:107) 以降にあります。
+詳しい調査記録は、[docs/tickets/TICKET-ticket-bfc84a9e-9ca3-4900-8210-00854f576265.md:107](review-file:docs/tickets/TICKET-ticket-bfc84a9e-9ca3-4900-8210-00854f576265.md:107) 以降にあります。追加要件は 9.1 節にあります。
 
 ## 5. レビュアーが確認すべき点とリスク
 
-1. **changelog の節（修正済み）**: この変更の項目は [changelog.md:7](review-file:changelog.md:7) の `## Unreleased` → `### 🐛 Bug Fixes` にあり、changelog には 1 か所だけです。`v0.29.1` の節（[changelog.md:11](review-file:changelog.md:11)）と `v0.29.0` の節（[changelog.md:31](review-file:changelog.md:31)）には入っていません。develop が v0.29.1 をリリースしましたが、項目は Unreleased にあります。`v0.29.0` タグ（`36f413e62`）にも、この項目はありません。
-
-   経緯: `e72cbd57e` で一度 `## Unreleased` に置いたが、develop が v0.29.0 をリリースしたときに同じ見出しを `## v0.29.0` に変えたため、develop のマージで項目が公開済みの節に入っていた。その後、先頭に `## Unreleased` を作り直して項目を移した（チケット 10.8 節）。チケット 10.4 節の「`## Unreleased` へ移した」は v0.28.0 のときの記録で、10.8 節がその後の状態を記録している。
-2. **Firefox の確認は現行コードより前の結果**: チケットの目的は Firefox との相互接続ですが、直結確認の後に `ice.ts` と `provisional.ts` を変えています。18/18 の対象は `0767eeacb` です。チケット 9 章はすべてチェック済みですが、一部は移植前の結果に基づきます（10.4 節）。
-3. **再指名の途中経過**: commit 直後に B が一時的に選ばれ、その後 A に移ることがあります。確認はテスト内の ICE agent 同士で、実際の controlling peer との再指名は試していません。
-4. **32 件の上限が守る範囲**: 1 つの誤った ufrag からの大量の check は、別の ufrag の check を押し出しにくい作りです。一方、全送信元が 1 件ずつで満杯の場合は、先に登録された送信元の check から落ちます。テストが確かめているのは、1 つの別 ufrag から 64 件届く場合です。
-5. **挙動の変化**: answer の前に check を受けた restart では、commit 後の checklist に prflx の pair が加わります。answer に候補がある相手でも同じです。再生時には SPED の fallback flight を直送することもあります。commit 時に `nominated` を捨て、再指名まで送信しない仕様は変えていません。
-6. **relay の分岐のテスト**: テストは `carriedChecks` に偽の relay `Protocol` を直接入れています。実際の TURN サーバーで allocation が差し替わる流れは通していません。
-7. **再生中の restart のテスト範囲**: 追加した 2 ケースは、carried check の再生中に割り込みます。通常の early check のループに足した確認には、専用のテストを追加していません。差分を読んで確認してください。
-8. **別件の DTLS 不具合**: werift が初回の offer を出し、Firefox が DTLS client になる構成では、HelloVerifyRequest に Firefox が `decode_error` を返します。ベース `7ca1d86aa` でも再現すると報告されています（現行の develop での再確認は記録にありません）。この差分は dtls に触れていません。別チケットでの調査が推奨されています。
+1. **挙動の変化（restart）**: answer の前に check を受けた restart では、commit 後の checklist に prflx の pair が加わります。answer に候補がある相手でも同じです。再生時には、SPED の fallback flight を直送することもあります。commit 時に `nominated` を捨て、再指名まで送信しない仕様は変えていません。
+2. **Firefox の確認は現行コードより前の結果**: Firefox との直結確認（18/18）は `0767eeacb` が対象です。その後 `ice.ts` と `provisional.ts` を何度も変えています。チケット 9 章はすべてチェック済みですが、一部は移植前の結果に基づきます（10.4 節）。
+3. **transport の照合は restart 以外の live 経路にも効く**: TCP 候補を使う接続では、同じアドレスに UDP 候補があると、以前は UDP 候補と組んでいた check が、新しい TCP の prflx 候補と組むようになります。`packages/ice` と `packages/webrtc` のテストは通っていますが、この変更の後に Chrome の E2E（TCP の経路を含む）は実行していません。
+4. **再指名の途中経過**: commit 直後に B が一時的に選ばれ、その後 A に移ることがあります。確認したのはテスト内の ICE agent 同士で、実際の controlling peer との再指名は試していません。
+5. **32 件の上限が守る範囲**: 1 つの誤った ufrag から大量の check が来ても、別の ufrag の check は押し出されにくい作りです。一方、すべての送信元が 1 件ずつで満杯になった場合は、先に登録された送信元の check から落ちます。
+6. **relay と SPED のテストの範囲**: 閉じた relay のテストは、偽の relay `Protocol` を直接入れています。実際の TURN サーバーで allocation が差し替わる流れは通していません。SPED のテストも、mock の `Protocol` によるものです。
+7. **early check のループに足した確認**: 再生中の restart のテストは、carried check の再生中に割り込むものです。通常の early check のループに足した確認には、専用のテストがありません。差分を読んで確認してください。
+8. **対応しなかった指摘**（どれもベースからの回帰ではありません。チケット 10.11 / 10.13 節）:
+   - pranswer の後に、最終 answer の remote ufrag が変わる場合（forking など）。changelog に仕様として書いてあり、Firefox は pranswer を使いません。
+   - 非 SPED の carried check の MESSAGE-INTEGRITY 検証。現行 generation の check も同じ方針で、別件で追跡されています。
+   - 再生する check の role の再検証。role は offer の適用時に決まり、check は `resolveRoleConflict` を通ってから記録されます。
 
 ## 6. 検証結果
 
-対象リビジョンごとに分けます。「この文書の作成時」以外は、レビュー記録、チケット、CI 履歴からの転記で、再実行していません。
+### HEAD（`24f4345e8`。コードは `c1fcacf53` と同じ）
 
-### HEAD（`c1fcacf53`）
-
-この文書の作成時には、テストを再実行していません。次はチケット 10.13 節の記録からの転記です。
+この文書の作成時に実行した結果です。
 
 | 項目 | 結果 |
 | --- | --- |
-| `packages/ice` の `npm test` | 2,442 件が成功 |
-| `packages/webrtc` の `npm test` | 3,476 件が成功 |
-| `npm run type` | 成功 |
-| `packages/ice` の `npm run pbt:deep` | 全件成功 |
-| `npm run format` | 実行済み（関係のない 3 ファイルの変更は戻した） |
+| `npm run type`（ルート） | 成功 |
+| `packages/ice` の `npm test` | 2,442 件が成功、10 件は skip |
+| `packages/webrtc` の `npm test` | 3,476 件が成功、194 件は skip |
 
-未実行: Firefox 実機での相互接続（現行 HEAD、全ポリシー、トリクル）、候補のない answer より先に check が届く経路の Firefox E2E、実 TURN サーバーでの allocation の差し替え、transport 照合の変更後の Chrome E2E、negotiation-diff の seeds 41–80、webrtc の `pbt:deep`（直近の leak 検査は `8452f17e4` で実施。後続は ice の変更のみ）。
+未実行: Firefox 実機での相互接続（全ポリシー、互換モード、トリクル）、候補のない answer より先に check が届く経路の Firefox E2E、実 TURN サーバーでの allocation の差し替え、Chrome の E2E、webrtc の `pbt:deep`、negotiation-diff の seeds 41–80。
 
-### 前回版（`8452f17e4`。参考。HEAD の結果ではない）
-
-次はチケット 10.11 / 10.12 節の記録からの転記です。
-
-| 項目 | 結果 |
-| --- | --- |
-| `packages/ice` の `npm test` | 2,441 件が成功 |
-| `packages/webrtc` の `npm test` | 3,476 件が成功 |
-| `npm run type` | 成功 |
-| `packages/webrtc` の `pbt:deep --suite leak` | 652/654 件成功。失敗は heap seed 2 / 4 で、develop でも出る統計判定 |
-
-### 前回版（`757e68c5c`。参考。HEAD の結果ではない）
-
-次はチケット 10.10 節の記録からの転記です。
-
-| 項目 | 結果 |
-| --- | --- |
-| `packages/ice` の `npm test` | 2,438 件が成功 |
-| 新しいテストと `nomination.test.ts` を 6 回続けて実行 | 全件成功 |
-| `packages/webrtc` の `npm test` | 3,476 件が成功 |
-| `npm run type` | 成功 |
-| `packages/ice` の `npm run pbt:deep` | 30,800 件すべて成功 |
-| 修正前のコード（`started` の除外と `setRemoteParams` を戻したもの）での新しい 3 テスト | 3 件とも失敗 |
-
-未実行: Firefox 直結の全マトリクスとトリクル、実 TURN サーバーでの allocation の差し替え、negotiation-diff の seeds 41–80、webrtc の `pbt:deep`。
-
-### 前々回版（`d6f6d3049`。参考。HEAD の結果ではない）
-
-| 実行者 | 項目 | 結果 |
-| --- | --- | --- |
-| この文書の作成時 | `packages/ice` で `npx vitest run`（`tests/ice/restart-early-checks.test.ts`、`tests/ice/provisional.test.ts`、`tests/sped/restart.test.ts`） | 3 ファイル、35 件がすべて成功 |
-| この文書の作成時 | `packages/ice` で `npm run type` | 成功 |
-| 最終承認レビュー | `packages/ice` の全テスト | 2,419 件が成功、10 件は skip |
-
-最終承認レビューでは、ICE の型検査は共有キューの順番待ちで実行されていません。上の型検査は、この文書の作成時に実行したものです。
-
-### 3 回目の指摘への対応時（チケット 10.7 節。基準 `21f075dbc` に修正を加えた状態）
-
-- `packages/ice` 2,419 件、`packages/webrtc` 3,428 件が成功し、`npm run type` も成功しました。`npm run format` も実行しています。
-- 再生中の restart の 2 ケースは、修正前の `21f075dbc` では `earlyChecksDone` が true になって失敗すると記録されています。この文書の作成時には再現していません。
-
-### 前回版のリビジョン（参考。HEAD の結果ではない）
+### 途中のリビジョンでの結果（チケットからの転記。HEAD の結果ではない）
 
 | 対象 | 項目 | 結果 |
 | --- | --- | --- |
-| `6e6d2d4ae` | 2 回目の承認レビュー: `packages/ice` の全テスト | 2,415 件が成功、10 件は skip |
-| `6e6d2d4ae` | 同上: ICE deep property search | 30,800 件が成功 |
-| 10.6 節の作業ツリー | `packages/webrtc` の全テスト、`npm run type` | 3,322 件が成功、型検査も成功 |
-| 10.6 節の作業ツリー | negotiation-diff（`b925ad42d` と比較、seeds 11–40、各 12 steps） | regressions / divergences / hangs / transceiver state differences はすべて 0 |
+| `c1fcacf53` の作業ツリー（10.13 節） | `packages/ice` の `pbt:deep` | 全件成功 |
+| `dea080fe1` の作業ツリー（10.12 節） | `packages/webrtc` の `pbt:deep --suite leak` | 652/654 件が成功。失敗は heap seed 2 / 4 で、develop でも出る統計判定。負荷が高い 1 回目の実行では 3 shard が「vitest exited with code 1」になったが、単独と 2 回目の全体実行では通った |
+| `757e68c5c` の作業ツリー（10.10 節） | 新しいテストと `nomination.test.ts` を 6 回続けて実行 | 全件成功 |
+| `6e6d2d4ae` の作業ツリー（10.6 節） | negotiation-diff（seeds 11–40、各 12 steps） | regressions / divergences / hangs / transceiver state differences はすべて 0。seeds 1–10 は、それ以前のレビューで 0 |
+| `e72cbd57e`（1 回目の最終承認レビュー） | Chrome / DTLS の E2E | 108 件が成功 |
+| `0767eeacb`（初回レビュー） | Firefox 157 との直結確認 | ベースは 2/18、修正後は 18/18 が成功 |
+| `0767eeacb`（初回レビュー） | Chrome の E2E | restart は `--retry=0` の 5 回で 10/10 が成功。全体は 71 件成功、6 件失敗（relay 関連の 6 件は、ベースでも失敗） |
 
-negotiation-diff の seeds 1–10 の 0 件は、さらに前のレビューの結果です。seeds 41–80 は実行していません。
-
-### 追加修正より前のリビジョン（参考。HEAD の結果ではない）
-
-| 対象 | 項目 | 結果 |
-| --- | --- | --- |
-| `e72cbd57e` | 自動 CI の `npm run ci`（チケットの CI 履歴にある記録はこの 1 件） | 成功 |
-| `e72cbd57e` | 1 回目の最終承認レビュー: Chrome / DTLS E2E | 108 件が成功 |
-| `e72cbd57e` | 同上: WebRTC deep search | fuzz / model / scenario と leak の構造検査は成功。heap slope の seed 2 / 4 は失敗し、develop でも同じ seed が失敗 |
-| `0767eeacb` | 初回レビュー: Firefox 157 の直結確認 | ベースは 2/18、修正後は 18/18 が成功 |
-| `0767eeacb` | 同上: Chrome の E2E | restart は `--retry=0` の 5 回で 10/10 が成功。全体は 71 件成功、6 件失敗（失敗した relay 関連はベースでも失敗） |
-
-- Firefox の 18/18 の条件は、3 ポリシー × `legacy` / `compatible` × 3 回で、Firefox が初回の offer を出し（werift が DTLS client）、各側が gathering の完了後に SDP を渡す方式です。トリクルと、werift が初回の offer を出す構成は含みません。
-- heap slope の seed 2 / 4 は、初回レビューの単独再実行ではベースと変更後の両方で成功しました。後のレビューやチケット 10.4 節（develop でも失敗）と異なるため、結果が安定しない検査として扱ってください。
+- Firefox の 18/18 の条件は、3 ポリシー × `legacy` / `compatible` × 3 回です。Firefox が初回の offer を出し（werift が DTLS client）、両側とも gathering の完了後に SDP を渡しました。トリクルと、werift が初回の offer を出す構成は含みません。後者は当時、別の DTLS の不具合で失敗していました。この不具合は develop の「DTLS 1.2 HelloVerifyRequest cookie fits in 32 bytes again」で修正されています（チケット 10.9 節）。
 - 移植前の別ブランチ（基準 `dc95a5a49`）では、Firefox の直結確認が 36/36、80 seeds の negotiation-diff が差分 0 でした（チケット 10.3 節）。
-
-### HEAD で結果の記録を確認できなかったもの
-
-Firefox の直結確認（全ポリシー・互換モード・トリクル）、実 TURN サーバーでの allocation の差し替え、Chrome の E2E、WebRTC の deep property search、80 seeds 全体の negotiation-diff です。Firefox の一時 harness はチケットが指す場所になく、再実行できなかったと 10.6 節に記録されています。チケットの CI 履歴にある `npm run ci` の記録は、`e72cbd57e` の 1 件だけです。
