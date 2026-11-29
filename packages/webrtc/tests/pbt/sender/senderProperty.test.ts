@@ -5,12 +5,12 @@ import {
   propertySeeds,
   seededRandom,
 } from "../../../../pbt/src";
+import type { RtpPacket } from "../../../src";
 import {
   GccBandwidthEstimator,
   kProbePaddingPacketBytes,
   MediaStreamTrack,
   type RtpHeader,
-  type RtpPacket,
   type SentInfo,
 } from "../../../src";
 import { attachPacedFifoEstimator, createRtpPacket } from "../../fixture";
@@ -89,8 +89,14 @@ async function forward(script: ForwardStep[], path: "lightweight" | "paced") {
     epochs.at(-1)!.push(step);
   }
   await setTimeout(20);
+  // stop は NACK 履歴を捨てるので、その前の内容を写しておく
+  const historyBeforeStop = new Map<number, RtpPacket>();
+  for (let seq = 0; seq <= 0xffff; seq++) {
+    const packet = sender.retransmissionHistory.peek(seq);
+    if (packet) historyBeforeStop.set(seq, packet);
+  }
   sender.stop();
-  return { sender, sentPackets, epochs };
+  return { sender, sentPackets, epochs, historyBeforeStop };
 }
 
 describe("rtp sender property", propertyOptions(), () => {
@@ -103,7 +109,10 @@ describe("rtp sender property", propertyOptions(), () => {
       const script = randomForwardScript(seededRandom(seed), steps);
 
       // Act
-      const { sender, sentPackets, epochs } = await forward(script, path);
+      const { sender, sentPackets, epochs, historyBeforeStop } = await forward(
+        script,
+        path,
+      );
 
       // Assert: 転送した packet はすべて media SSRC に出る（自前 padding は出ない）
       const media = sentPackets.filter((p) => p.header.ssrc === sender.ssrc);
@@ -151,22 +160,27 @@ describe("rtp sender property", propertyOptions(), () => {
         );
       }
 
-      // Assert: NACK 用 cache（切替で空になる）は最後の epoch の各番号の最後の media を
-      //         保持し、padding-only では上書きされない
-      const lastBySlot = new Map<
-        number,
-        { wire: number; payloadByte: number }
-      >();
+      // Assert: NACK 履歴（切替で空になる）は最後の epoch の media を送信順に数えた直近 128 個で、
+      //         同じ番号は最後に送った中身に置き換わり、padding-only では上書きされない
+      const model = new Map<number, number>();
       for (const s of epochs.at(-1)!) {
         if (s.forwardedPadding) continue;
         const wire = (s.seq + lastOffset) & 0xffff;
-        lastBySlot.set(wire % 128, { wire, payloadByte: s.payloadByte });
+        model.delete(wire);
+        model.set(wire, s.payloadByte);
+        if (model.size > 128) model.delete(model.keys().next().value!);
       }
-      const cache = (sender as any).rtpCache as RtpPacket[];
-      for (const [slot, s] of lastBySlot) {
-        expect(cache[slot]?.header.sequenceNumber).toBe(s.wire);
-        expect(cache[slot]?.payload[0]).toBe(s.payloadByte);
+      expect([...historyBeforeStop.keys()].sort((a, b) => a - b)).toEqual(
+        [...model.keys()].sort((a, b) => a - b),
+      );
+      for (const [wire, payloadByte] of model) {
+        const kept = historyBeforeStop.get(wire);
+        expect(kept?.header.sequenceNumber).toBe(wire);
+        expect(kept?.payload[0]).toBe(payloadByte);
       }
+      // Assert: 履歴は既定の 128 個を超えず、stop で空になる
+      expect(historyBeforeStop.size).toBeLessThanOrEqual(128);
+      expect(sender.retransmissionHistory.size).toBe(0);
     },
   );
 
