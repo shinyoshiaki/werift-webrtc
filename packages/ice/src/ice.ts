@@ -1239,7 +1239,9 @@ export class Connection implements IceConnection {
     // route to the configured STUN / TURN servers (none without one: no
     // other address is probed). Its host candidate gets the highest local preference, and its
     // socket is a representative of the family's server-reflexive queries.
-    // Probed while the sockets bind: no server work waits for it.
+    // Probed while the sockets bind. A host candidate waits for it (its
+    // priority is final once trickled): a hostname lookup is bounded to 1 s
+    // and no packet is sent, so no STUN / TURN server's answer is waited for.
     const defaultRoutes = this.untilSettledOrClosed(
       getDefaultRouteAddresses(this.options.useIpv4, this.options.useIpv6, [
         ...this.stunServers.map(([host]) => host),
@@ -1362,13 +1364,18 @@ export class Connection implements IceConnection {
   /**
    * Resolves once the current generation's host candidates are gathered and
    * reported through `onIceCandidate`: the UDP host sockets are bound and the
-   * TCP ones opened. No STUN / TURN server is waited for; those candidates
-   * keep trickling and {@link Connection.gatherCandidates} still waits for
+   * TCP ones opened. No STUN / TURN server's answer is waited for; those
+   * candidates keep trickling and {@link Connection.gatherCandidates} still waits for
    * them. Also resolves when the gathering fails, the agent closes, or an
    * ICE restart replaced the generation, and at once when the current
    * generation has not started gathering. After an ICE restart the kept
    * sockets are re-advertised synchronously, so only newly opened host
-   * sockets are waited for.
+   * sockets are waited for. A host candidate's priority depends on the
+   * default-route probe toward the configured servers, so this also waits
+   * for it: a hostname lookup bounded to 1 s and a UDP `connect()` that
+   * sends nothing.
+   *
+   * @see packages/ice/tests/ice/host-candidates-ready.test.ts「waits for a hanging hostname lookup of the default-route probe at most its bound, never for a server」
    */
   async waitForHostCandidates() {
     const ready = this.hostCandidatesReady;

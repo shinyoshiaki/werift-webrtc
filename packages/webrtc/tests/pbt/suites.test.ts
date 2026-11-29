@@ -8,8 +8,8 @@ import {
   statisticalExcess,
 } from "../../../pbt/src";
 import {
-  detectCodeGrowth,
   detectLeak,
+  detectTailGrowth,
   syntheticSamples,
 } from "../memleak/heapUtils";
 import { HEAP_VERDICT, heapVerdictExcess } from "./suites";
@@ -53,16 +53,22 @@ function retainedError(retainedHeapUsed: (cycle: number) => number) {
   );
 }
 
-/** The AssertionError of verdict (b) over `codeHeapUsed`, as the P3 test writes it (marked). */
-function codeError(codeHeapUsed: (cycle: number) => number) {
-  const verdict = detectCodeGrowth(syntheticSamples(60, { codeHeapUsed }), {
+/** The AssertionError of verdict (b) over `codeHeapUsed` or (c) over `heapUsed`, as the P3 test writes it (marked). */
+function tailError(
+  metric: "codeHeapUsed" | "heapUsed",
+  values: (cycle: number) => number,
+) {
+  const verdict = detectTailGrowth(syntheticSamples(60, { [metric]: values }), {
+    metric,
     slopeThresholdBytes: 16 * 1024,
   });
   return failedExpect(
     verdict.grew,
-    `${STATISTICAL_FAILURE_MARKER} ["re-offer"]: codeHeapUsed: ${verdict.reason}`,
+    `${STATISTICAL_FAILURE_MARKER} ["re-offer"]: ${metric}: ${verdict.reason}`,
   );
 }
+const codeError = (values: (cycle: number) => number) =>
+  tailError("codeHeapUsed", values);
 
 /** The error of `expect(failed, message).toBe(false)`; throws when it passes. */
 function failedExpect(failed: boolean, message: string) {
@@ -272,6 +278,12 @@ describe("pbt:deep P3 heap verdict", () => {
       large: () => codeError((i) => 10 * MiB + i * 40_000),
       length: 1,
     },
+    {
+      name: "(c) heapUsed growth",
+      small: () => tailError("heapUsed", (i) => 10 * MiB + i * 20_000),
+      large: () => tailError("heapUsed", (i) => 10 * MiB + i * 40_000),
+      length: 1,
+    },
   ])(
     "the split verdict $name is statistical and its excess grows with the leak",
     ({ small, large, length }) => {
@@ -302,14 +314,17 @@ describe("pbt:deep P3 heap verdict", () => {
     },
   );
 
-  test("the excess of (b) is the code slope over its threshold", () => {
-    // Act / Assert: コード領域の判定は、傾きから閾値を引いた bytes を 1 つ返す。
-    expect(
-      heapVerdictExcess(
-        '["re-offer"]: codeHeapUsed: grew 20.00 KiB/cycle over the last 66 cycles, more than 16.00 KiB/cycle: expected true to be false // Object.is equality',
-      ),
-    ).toEqual([4 * 1024]);
-  });
+  test.each(["codeHeapUsed", "heapUsed"])(
+    "the excess of the %s tail verdict is its slope over the threshold",
+    (metric) => {
+      // Act / Assert: 後半 1/3 の判定 ((b) と (c)) は、傾きから閾値を引いた bytes を 1 つ返す。
+      expect(
+        heapVerdictExcess(
+          `["re-offer"]: ${metric}: grew 20.00 KiB/cycle over the last 66 cycles, more than 16.00 KiB/cycle: expected true to be false // Object.is equality`,
+        ),
+      ).toEqual([4 * 1024]);
+    },
+  );
 
   test.each([
     // 判定の名前と理由が食い違う、または理由が欠けた・続きのある文言。
@@ -319,6 +334,8 @@ describe("pbt:deep P3 heap verdict", () => {
     '["re-offer"]: retainedHeapUsed: undefined: expected true to be false // Object.is equality',
     '["re-offer"]: codeHeapUsed: grew 20.00 KiB/cycle over the last 66 cycles, more than 16.00 KiB/cycle: expected 1 to be 2',
     '["re-offer"]: heapUsed: slope 20.00 KiB/cycle (R²=0.99) exceeds 16.00 KiB/cycle: expected true to be false // Object.is equality',
+    '["re-offer"]: heapUsed: undefined: expected true to be false // Object.is equality',
+    '["re-offer"]: codeHeapUsed: grew 20.00 KiB/cycle over the last 66 cycles, more than 16.00 KiB/cycle and final median 1.00 MiB exceeds baseline 512.00 KiB + margin 100.00 KiB: expected true to be false // Object.is equality',
   ])("an unreadable form is not statistical: %s", (message) => {
     // Arrange: マーカー付きの AssertionError にする。
     const error = {
@@ -335,6 +352,7 @@ describe("pbt:deep P3 heap verdict", () => {
     '["re-offer"]: codeHeapUsed: slope 20.00 KiB/cycle (R²=0.99) exceeds 16.00 KiB/cycle: expected true to be false // Object.is equality',
     '["re-offer"]: codeHeapUsed: grew 20.00 KiB/cycle: expected true to be false // Object.is equality',
     '["re-offer"]: retainedHeapUsed: undefined: expected true to be false // Object.is equality',
+    '["re-offer"]: heapUsed: grew 20.00 KiB/cycle over many cycles: expected true to be false // Object.is equality',
   ])(
     "an excess that cannot be read is NaN and stays confirmed: %s",
     (message) => {
@@ -388,6 +406,10 @@ describe("pbt:deep P3 heap verdict", () => {
     {
       name: "(b) here and develop's heapUsed verdict",
       current: () => codeError((i) => 10 * MiB + i * 20_000),
+    },
+    {
+      name: "(c) here and develop's heapUsed verdict",
+      current: () => tailError("heapUsed", (i) => 10 * MiB + i * 20_000),
     },
   ])(
     "a split verdict is not the baseline's heapUsed verdict: $name",

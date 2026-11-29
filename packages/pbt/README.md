@@ -85,23 +85,27 @@ that threw (also an `Error` with the marker's text), a marked assertion that is
 not the verdict, a timeout, a hook, an unhandled error, a crash. Thresholds are
 not loosened instead.
 
-The webrtc leak P3 has two such verdicts, both at its unchanged threshold of
+The webrtc leak P3 has three such verdicts, all at its unchanged threshold of
 16 KiB/cycle (warmup, margin ratio 0.3 and 200 cycles unchanged too). It splits
 the used V8 heap by space (`CODE_HEAP_SPACES` in
 `packages/webrtc/tests/memleak/heapUtils.ts`): (a) the retained heap (every
-space but code) is judged by `detectLeak` exactly as heapUsed was, and (b) the
-code spaces (compiled code and its trusted metadata) must not grow faster than
-the threshold over the last third of the cycles (`detectCodeGrowth`), so code
-created anew each cycle is still found. They are judged apart because V8's
-optimizing tiers keep compiling a long run's hot functions: that growth slows
-from cycle to cycle (about 25 -> 12 -> 8 KiB/cycle by thirds on seeds 2 and 4)
-but alone carried heapUsed past the threshold on develop and on branches alike,
-with nothing retained. A sample V8 cannot split (none of `CODE_HEAP_SPACES`
-found) makes the verdicts throw, so the test fails as a normal failure instead
-of passing. Both messages carry the marker and match webrtc's `HEAP_VERDICT`
-(`retainedHeapUsed: ` / `codeHeapUsed: ` before the reason); the heapUsed
-verdict of a baseline from before the split has another form, so a failure of
-either new verdict stays confirmed against it.
+space but code) is judged by `detectLeak` exactly as heapUsed was; (b) the code
+spaces (compiled code and its trusted metadata) and (c) the whole heapUsed must
+not grow faster than the threshold over the last third of the cycles
+(`detectTailGrowth`), so code created anew each cycle fails (b) and a leak
+split between objects and code fails (c) through the sum. Code is not judged
+from the warmup on because V8's optimizing tiers keep compiling a long run's
+hot functions: that growth slows from cycle to cycle (about 36 -> 12 -> 8
+KiB/cycle by thirds on seed 4) but alone carried the whole-run heapUsed slope
+past the threshold on develop and on branches alike, with nothing retained.
+The measurements and the injected leaks each verdict finds are in the JSDoc of
+`negotiationLeakProperty.test.ts`. A sample V8 cannot split (none of
+`CODE_HEAP_SPACES` found) makes the verdicts throw, so the test fails as a
+normal failure instead of passing. All three messages carry the marker and
+match webrtc's `HEAP_VERDICT` (`retainedHeapUsed: ` / `codeHeapUsed: ` /
+`heapUsed: ` before the reason); the heapUsed verdict of a baseline from before
+the split has another form, so a failure of any new verdict stays confirmed
+against it.
 
 With `--baseline`, the signature of a statistical assertion has every measured
 value replaced by `<n>` together with its unit (B, KiB, MiB, GiB, kB, MB, GB,

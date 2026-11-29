@@ -175,6 +175,20 @@
   - P3 の判定から heap 全体を外さない（コード領域にも判定を残す）。
   - 機能本体を JIT コード量に合わせて書き換えない。
 - leak テストの冒頭 JSDoc と `packages/pbt/README.md` の P3 の説明を、測定対象と分けた理由に合わせて直し、閾値を変えていないことを明記する。
+- 確認レビュー（2026-11-29）の指摘を受けて、次を加える。
+  - (c) `heapUsed`（heap 全体）の後半 1/3 の傾きも、同じ閾値 16 KiB/cycle で判定する（`detectTailGrowth`）。保持とコードに分かれて (a)・(b) それぞれは閾値内に収まるリークも、和で検出するため。
+  - 測定の根拠（HEAD と develop の比較、注入したリークの検出結果）を leak テストの JSDoc に、変更の意図を `changelog.md` の「🧪 Testing & tooling」に残す。
+
+### background の host 段階と default-route probe（確認レビュー 2026-11-29 の指摘）
+
+- host candidate の追加は、設定した STUN / TURN サーバーへの経路 probe（`getDefaultRouteAddresses`）を待つ。この probe は develop から存在し、default route の host candidate に最上位の local preference を与える（multi-NIC 対応）。
+- Trickle で送った candidate の優先度は後から変えられない。そのため、background でもこの待ちを外さない仕様とする。
+- 待つのはサーバーの応答ではなく、ローカルの処理だけである。
+  - ホスト名の解決は 1 s で打ち切る。
+  - UDP socket の `connect()` は packet を送らない。
+  - 応答しない resolver の場合、resolve が最大約 1 s 遅れる。
+- `peerConfig.ts`、`packages/webrtc/README.md`、`changelog.md`、`Connection.waitForHostCandidates()`、`RTCIceTransport.gather()` の説明をこの挙動に合わせる。
+- 解決が終わらない DNS で、host 段階が約 1 s で進み、TURN を待たないことをテストで確認する（`packages/ice/tests/ice/host-candidates-ready.test.ts`）。
 
 ### 完了条件
 
@@ -182,6 +196,7 @@
   - 毎周期 `injectSyntheticLeak(20 * 1024)` を入れると (a) が失敗する。
   - 16〜17 KiB の境界付近の量を入れ、閾値をまたぐ挙動を確認する。
   - 毎周期、中身の違う `new Function` を保持すると (b) が失敗する。
+  - 保持とコードに分かれたリークで (a)・(b) が閾値内のとき、(c) が失敗する。
 - 変更後の測定で seed 1〜4 を HEAD と develop（テスト側の変更だけを当てた worktree）で 3 回ずつ実行し、全部合格すること、(a) の傾きに差がないことを表にする。
 - 恒久テストを追加する（Arrange / Act / Assert、日本語コメント、共通の準備は既存の utility に置く）。
   - 領域名が見つからないときに失敗すること。

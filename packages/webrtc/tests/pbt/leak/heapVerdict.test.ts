@@ -2,8 +2,8 @@ import { getHeapSpaceStatistics } from "node:v8";
 import { describe, expect, test } from "vitest";
 import {
   CODE_HEAP_SPACES,
-  detectCodeGrowth,
   detectLeak,
+  detectTailGrowth,
   sampleMemory,
   splitHeapSpaces,
   syntheticSamples,
@@ -12,9 +12,9 @@ import {
 /**
  * The verdicts of the leak property's P3 (negotiationLeakProperty.test.ts)
  * on synthetic samples: the split of the V8 heap spaces into retained heap
- * and code, verdict (a) on `retainedHeapUsed` with `detectLeak` and verdict
- * (b) on the last third of `codeHeapUsed` with `detectCodeGrowth`, at the
- * thresholds P3 uses.
+ * and code, verdict (a) on `retainedHeapUsed` with `detectLeak`, and
+ * verdicts (b) on `codeHeapUsed` and (c) on `heapUsed` over the last third
+ * of the cycles with `detectTailGrowth`, at the thresholds P3 uses.
  */
 const KiB = 1024;
 const MiB = 1024 * KiB;
@@ -65,7 +65,10 @@ describe("P3 heap verdicts", () => {
       detectLeak(samples, { ...P3, metric: "retainedHeapUsed" }),
     ).toThrow(/cannot judge retainedHeapUsed.*code_space/);
     expect(() =>
-      detectCodeGrowth(samples, { slopeThresholdBytes: 16 * KiB }),
+      detectTailGrowth(samples, {
+        metric: "codeHeapUsed",
+        slopeThresholdBytes: 16 * KiB,
+      }),
     ).toThrow(/cannot judge codeHeapUsed/);
   });
 
@@ -83,7 +86,10 @@ describe("P3 heap verdicts", () => {
       detectLeak(samples, { ...P3, metric: "retainedHeapUsed" }),
     ).toThrow(/cycle 150/);
     expect(() =>
-      detectCodeGrowth(samples, { slopeThresholdBytes: 16 * KiB }),
+      detectTailGrowth(samples, {
+        metric: "codeHeapUsed",
+        slopeThresholdBytes: 16 * KiB,
+      }),
     ).toThrow(/cycle 180/);
   });
 
@@ -137,7 +143,8 @@ describe("P3 heap verdicts", () => {
     });
 
     // Act: 後半 1/3 の傾きで判定する。
-    const verdict = detectCodeGrowth(samples, {
+    const verdict = detectTailGrowth(samples, {
+      metric: "codeHeapUsed",
       slopeThresholdBytes: 16 * KiB,
     });
 
@@ -162,7 +169,45 @@ describe("P3 heap verdicts", () => {
 
     // Act / Assert: 判定できないので合格とせず throw する。
     expect(() =>
-      detectCodeGrowth(samples, { slopeThresholdBytes: 16 * KiB }),
+      detectTailGrowth(samples, {
+        metric: "codeHeapUsed",
+        slopeThresholdBytes: 16 * KiB,
+      }),
     ).toThrow(/at least 8 needed/);
+  });
+
+  test.each([
+    // 保持 10 KiB/cycle とコード 10 KiB/cycle に分かれたリーク: (a) と (b) は閾値内でも和は超える。
+    {
+      name: "a leak split between retained heap and code",
+      retained: (i: number) => 8 * MiB + i * 10 * KiB,
+      code: (i: number) => 4 * MiB + i * 10 * KiB,
+      verdicts: { a: false, b: false, c: true },
+    },
+    // P3 で測った形: 保持は 4 KiB/cycle、コードは立ち上がりで前半だけ速く増える。
+    {
+      name: "a JIT warm-up over a steady retained heap",
+      retained: (i: number) => 8 * MiB + i * 4 * KiB,
+      code: (i: number) => 4 * MiB + 30 * KiB * 60 * (1 - Math.exp(-i / 60)),
+      verdicts: { a: false, b: false, c: false },
+    },
+  ])("(a), (b) and (c) on $name", ({ retained, code, verdicts }) => {
+    // Arrange: 保持とコードを与え、heapUsed はその和になるサンプル列。
+    const samples = syntheticSamples(200, {
+      retainedHeapUsed: retained,
+      codeHeapUsed: code,
+    });
+
+    // Act: P3 と同じ 3 つの判定をする。
+    const a = detectLeak(samples, { ...P3, metric: "retainedHeapUsed" });
+    const tail = (metric: "codeHeapUsed" | "heapUsed") =>
+      detectTailGrowth(samples, { metric, slopeThresholdBytes: 16 * KiB });
+
+    // Assert: 分かれたリークは heap 全体の後半 (c) で見つかり、立ち上がりだけならどれも合格する。
+    expect({
+      a: a.leaked,
+      b: tail("codeHeapUsed").grew,
+      c: tail("heapUsed").grew,
+    }).toEqual(verdicts);
   });
 });

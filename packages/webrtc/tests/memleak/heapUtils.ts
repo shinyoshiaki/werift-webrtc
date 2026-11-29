@@ -32,7 +32,7 @@ export type MemorySample = {
    * Used size of the V8 heap spaces outside `CODE_HEAP_SPACES` (what the heap
    * retains as objects). Undefined when none of `CODE_HEAP_SPACES` is among
    * the spaces V8 reports, so a verdict on it cannot be made
-   * (`detectLeak` / `detectCodeGrowth` throw).
+   * (`detectLeak` / `detectTailGrowth` throw).
    */
   retainedHeapUsed?: number;
   /** Used size of `CODE_HEAP_SPACES` (compiled code and its metadata); undefined as `retainedHeapUsed`. */
@@ -414,7 +414,7 @@ export function detectLeak(
   };
 }
 
-export type CodeGrowthVerdict = {
+export type TailGrowthVerdict = {
   grew: boolean;
   reason?: string;
   slopeBytesPerCycle: number;
@@ -423,25 +423,30 @@ export type CodeGrowthVerdict = {
 };
 
 /**
- * コード領域 (`codeHeapUsed`) の後半 1/3 のサンプルの傾きが閾値を超えるかを判定する。
- * V8 の最適化コンパイルの立ち上がりは周期を重ねるほど小さくなり後半には落ち着くが、
- * 周期ごとに新しいコードを作るリーク (`new Function`、動的な正規表現など) は後半も
- * 同じ速さで増え続ける。R² は要求しない (傾きだけで判定する)。
+ * `metric` の後半 1/3 のサンプルの傾きが閾値を超えるかを判定する (leak property P3 の
+ * (b) codeHeapUsed と (c) heapUsed)。V8 の最適化コンパイルの立ち上がりは周期を重ねるほど
+ * 小さくなり後半には落ち着くが、毎周期のリーク (保持するオブジェクトでも、`new Function`・
+ * 動的な正規表現のように新しく作るコードでも) は後半も同じ速さで増え続ける。
+ * 平滑化は detectLeak と同じ移動中央値 (窓 5)。R² は要求しない (傾きだけで判定する)。
  * 後半のサンプルが `minSamples` (既定 8) 未満のとき、または値のないサンプルがあるときは
  * 判定できないので throw する。
  */
-export function detectCodeGrowth(
+export function detectTailGrowth(
   samples: MemorySample[],
-  options: { slopeThresholdBytes: number; minSamples?: number },
-): CodeGrowthVerdict {
+  options: {
+    metric: HeapMetric;
+    slopeThresholdBytes: number;
+    minSamples?: number;
+  },
+): TailGrowthVerdict {
   const minSamples = options.minSamples ?? 8;
   const tail = samples.slice(samples.length - Math.floor(samples.length / 3));
   if (tail.length < minSamples) {
     throw new Error(
-      `cannot judge codeHeapUsed: ${tail.length} samples in the last third of ${samples.length}, at least ${minSamples} needed`,
+      `cannot judge ${options.metric}: ${tail.length} samples in the last third of ${samples.length}, at least ${minSamples} needed`,
     );
   }
-  const smoothed = movingMedian(metricValues(tail, "codeHeapUsed"), 5);
+  const smoothed = movingMedian(metricValues(tail, options.metric), 5);
   const { slope } = linearRegression(
     tail.map((s) => s.cycle),
     smoothed,

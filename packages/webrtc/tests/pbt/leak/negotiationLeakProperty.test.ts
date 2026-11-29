@@ -4,8 +4,8 @@ import {
   STATISTICAL_FAILURE_MARKER,
 } from "../../../../pbt/src";
 import {
-  detectCodeGrowth,
   detectLeak,
+  detectTailGrowth,
   formatBytes,
 } from "../../memleak/heapUtils";
 import { NegotiationCase } from "../../negotiation/harness/negotiationCase";
@@ -45,26 +45,38 @@ import { CLOSED_SCENES, LEAK_CYCLES } from "./scenes";
  * - P3 (heap slope, statistical): `WERIFT_NEGOTIATION_LEAK_HEAP=1` repeats a
  *   P2 cycle `WERIFT_NEGOTIATION_LEAK_HEAP_CYCLES` (default 200) times, GCs
  *   after each and splits the used heap by V8 heap space
- *   (`splitHeapSpaces` of tests/memleak, `CODE_HEAP_SPACES`). Two verdicts,
- *   both with the threshold of 16 KiB/cycle (unchanged, as are the warmup,
- *   the margin ratio 0.3 and the cycle count):
- *   (a) `retainedHeapUsed`, the spaces that hold objects, with `detectLeak`
- *   of tests/memleak exactly as heapUsed was judged before;
- *   (b) `codeHeapUsed`, compiled code and its metadata, whose slope over the
- *   last third of the cycles must stay within the threshold
- *   (`detectCodeGrowth`), so code created anew each cycle (`new Function`,
- *   dynamic regular expressions) is still found.
- *   The code spaces are judged apart because V8 keeps compiling the hot
- *   functions of a long run into its optimizing tiers: on seeds 2 and 4 they
- *   grew about 13-15 KiB/cycle over the whole run (25 -> 12 -> 8 KiB/cycle
- *   from first to last third; measured 2026-11 on develop and on a branch
- *   alike), with the rest of the heap at about 4 KiB/cycle, so heapUsed
- *   crossed 16 KiB/cycle without anything being retained (with
- *   `--no-maglev --no-turbofan --no-sparkplug --max-lazy` heapUsed grew about
- *   2.6 KiB/cycle). A sample without the split (none of `CODE_HEAP_SPACES`
- *   found) fails the test instead of skipping a verdict. Not run in CI.
- *   The thresholds are not loosened for noise: `npm run pbt:deep` marks P3
- *   as statistical and counts a failure of these verdicts only against a
+ *   (`splitHeapSpaces` of tests/memleak, `CODE_HEAP_SPACES`). Three
+ *   verdicts, all at the threshold of 16 KiB/cycle (unchanged, as are the
+ *   warmup, the margin ratio 0.3 and the cycle count):
+ *   (a) `retainedHeapUsed`, every space but code, with `detectLeak` of
+ *   tests/memleak exactly as heapUsed was judged before (slope after the
+ *   warmup and final median over baseline + margin);
+ *   (b) `codeHeapUsed`, compiled code and its metadata, and
+ *   (c) `heapUsed`, the whole heap, each with its slope over the last third
+ *   of the cycles (`detectTailGrowth`): code created anew each cycle
+ *   (`new Function`, dynamic regular expressions) fails (b), and a leak
+ *   split between objects and code that stays under the threshold in each
+ *   fails (c) through their sum.
+ *   Why code is not judged from the warmup on: V8 keeps compiling the hot
+ *   functions of a long run into its optimizing tiers, which grows the code
+ *   spaces fast early and slower each cycle (seed 4: about 36 -> 12 -> 8
+ *   KiB/cycle from first to last third), so the whole-run heapUsed slope
+ *   crossed 16 KiB/cycle on develop as on a branch with nothing retained.
+ *   Measured 2026-11-29 (`f5917590b` develop and `d5987b287`, seeds 1-4,
+ *   3 runs each): whole-run heapUsed 14.7-19.5 KiB/cycle (seeds 2 and 4
+ *   over 16 on both), of which code 11.6-15.4; (a) 3.1-4.1 on both
+ *   revisions with no difference between them; last third (b) 2.4-8.4 and
+ *   (c) 3.5-9.6. With `--no-maglev --no-turbofan --no-sparkplug --max-lazy`
+ *   heapUsed grew about 2.6 KiB/cycle. Leaks injected each cycle into seed 4
+ *   are found: 20 KiB `injectSyntheticLeak` fails (a) (17.8 KiB/cycle
+ *   retained; its strings hold about 0.7 of the requested bytes), 18 KiB
+ *   fails it at 16.4 while 16-17 KiB pass at 15.0-15.8; 12 retained
+ *   `new Function`s fail (b) at 17.8 with (a) at 12.9; 8 KiB plus 5
+ *   functions fails (c) at 22.6 with (a) 13.4 and (b) 12.0.
+ *   A sample without the split (none of `CODE_HEAP_SPACES` found) makes the
+ *   verdicts throw, so the test fails instead of skipping one. Not run in
+ *   CI. The thresholds are not loosened for noise: `npm run pbt:deep` marks
+ *   P3 as statistical and counts a failure of these verdicts only against a
  *   `--baseline` revision (tests/pbt/suites.ts). Its other failures count
  *   as usual.
  *
@@ -350,17 +362,26 @@ describeLeak("negotiation leak property", () => {
             slopeThresholdBytes: 16 * 1024,
             marginRatio: 0.3,
           };
-          // Act: コード領域を除いた heap (a) と、コード領域の後半 (b) を判定する (値のない領域分けは throw)。
+          // Act: コード領域を除いた heap (a)、コード領域の後半 (b)、heap 全体の後半 (c) を判定する
+          // (領域分けのないサンプルは判定できないので throw する)。
           const retained = detectLeak(samples, {
             ...leakOptions,
             metric: "retainedHeapUsed",
           });
-          const code = detectCodeGrowth(samples, {
-            slopeThresholdBytes: leakOptions.slopeThresholdBytes,
-          });
-          const whole = detectLeak(samples, leakOptions);
+          const tail = (metric: "codeHeapUsed" | "heapUsed") =>
+            detectTailGrowth(samples, {
+              metric,
+              slopeThresholdBytes: leakOptions.slopeThresholdBytes,
+            });
+          const code = tail("codeHeapUsed");
+          const whole = tail("heapUsed");
+          const slope = (metric: "codeHeapUsed" | "heapUsed") =>
+            formatBytes(
+              detectLeak(samples, { ...leakOptions, metric })
+                .slopeBytesPerCycle,
+            );
           console.info(
-            `heap seed ${seed}: heapUsed ${formatBytes(whole.slopeBytesPerCycle)}/cycle, retainedHeapUsed ${formatBytes(retained.slopeBytesPerCycle)}/cycle (R²=${retained.rSquared.toFixed(2)}), codeHeapUsed ${formatBytes(detectLeak(samples, { ...leakOptions, metric: "codeHeapUsed" }).slopeBytesPerCycle)}/cycle, last ${code.samplesUsed} cycles ${formatBytes(code.slopeBytesPerCycle)}/cycle`,
+            `heap seed ${seed} slopes per cycle after the warmup: heapUsed ${slope("heapUsed")}, retainedHeapUsed ${formatBytes(retained.slopeBytesPerCycle)} (R²=${retained.rSquared.toFixed(2)}), codeHeapUsed ${slope("codeHeapUsed")}; over the last ${code.samplesUsed} cycles: codeHeapUsed ${formatBytes(code.slopeBytesPerCycle)}, heapUsed ${formatBytes(whole.slopeBytesPerCycle)}`,
           );
           // Assert: (a) ウォームアップ後のコード領域以外の傾きとマージンが閾値に収まる (tests/memleak と同じ判定)。
           expect(
@@ -371,6 +392,11 @@ describeLeak("negotiation leak property", () => {
           expect(
             code.grew,
             `${STATISTICAL_FAILURE_MARKER} ${templates}: codeHeapUsed: ${code.reason}`,
+          ).toBe(false);
+          // Assert: (c) heap 全体の後半 1/3 の傾きも閾値に収まる (保持とコードに分かれたリークの和も見る)。
+          expect(
+            whole.grew,
+            `${STATISTICAL_FAILURE_MARKER} ${templates}: heapUsed: ${whole.reason}`,
           ).toBe(false);
         },
       );

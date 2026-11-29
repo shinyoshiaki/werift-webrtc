@@ -129,7 +129,11 @@ candidates of the representative sockets (`iceGatheringCompletion:
 by up to `iceStunGatherTimeout` / `iceTurnConnectTimeout` (or a UDP TURN
 transaction timeout). With `iceGatheringCompletion: "background"` it
 resolves as soon as the description is applied and the host candidates are
-gathered; the server work goes on and its candidates trickle:
+gathered; the server work goes on and its candidates trickle. No server's
+answer is waited for; the host candidates do wait for the local default-route
+probe that sets their priority (a configured server hostname is resolved
+within 1 s, so a resolver that does not answer delays the resolve by up to
+about 1 s):
 
 ```ts
 const pc = new RTCPeerConnection({

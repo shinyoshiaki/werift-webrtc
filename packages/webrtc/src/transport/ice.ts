@@ -1181,7 +1181,8 @@ export class RTCIceGatherer {
    *   otherwise it resolves at once.
    * - `until: "host"`: resolves once the host candidates are reported
    *   (`IceConnection.waitForHostCandidates`), without waiting for a
-   *   server; the rest keeps trickling and ends with end-of-candidates and
+   *   server's answer (only for the default-route probe that sets the host
+   *   candidates' priority, a hostname lookup bounded to 1 s); the rest keeps trickling and ends with end-of-candidates and
    *   `"complete"`. It never rejects: a failure is reported through
    *   `onGatheringError` / `onIceCandidateError`. A call while the gathering
    *   already runs waits for the same host candidates.

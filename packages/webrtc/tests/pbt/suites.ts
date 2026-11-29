@@ -41,25 +41,25 @@ import type { DeepSearchConfig } from "../../../pbt/src";
 const bytes = String.raw`-?\d+(?:\.\d+)? (?:B|KiB|MiB)`;
 const slope = String.raw`slope ${bytes}/cycle \(R²=-?\d+\.\d+\) exceeds ${bytes}/cycle`;
 const margin = String.raw`final median ${bytes} exceeds baseline ${bytes} \+ margin ${bytes}`;
-/** The reason of `detectCodeGrowth` (tests/memleak). */
-const codeGrowth = String.raw`grew ${bytes}/cycle over the last \d+ cycles, more than ${bytes}/cycle`;
+/** The reason of `detectTailGrowth` (tests/memleak). */
+const tailGrowth = String.raw`grew ${bytes}/cycle over the last \d+ cycles, more than ${bytes}/cycle`;
 /** The prefix of verdict (a) before its `detectLeak` reason; a revision from before the split judged heapUsed without one. */
 const RETAINED = "retainedHeapUsed: ";
-/** The prefix of verdict (b) before its `detectCodeGrowth` reason. */
-const CODE = "codeHeapUsed: ";
+/** The prefixes of verdicts (b) and (c) before their `detectTailGrowth` reason. */
+const TAIL = ["codeHeapUsed: ", "heapUsed: "] as const;
 
 /**
  * The whole message of a P3 heap verdict without
  * `STATISTICAL_FAILURE_MARKER` (`DeepShard.statisticalVerdict`): the cycle's
  * templates, then either (a) `retainedHeapUsed: ` and a reason of
- * `detectLeak` (tests/memleak), or (b) `codeHeapUsed: ` and the reason of
- * `detectCodeGrowth`, and `toBe(false)`. A marked failure of this revision is
+ * `detectLeak` (tests/memleak), or (b) `codeHeapUsed: ` / (c) `heapUsed: `
+ * and the reason of `detectTailGrowth`, and `toBe(false)`. A marked failure of this revision is
  * statistical only when the rest matches it, and a `--baseline` revision from
  * before the marker fails (a) in this form without the marker; one from
  * before the split judged heapUsed and writes the reason without a prefix.
  */
 export const HEAP_VERDICT = new RegExp(
-  String.raw`^\[.*\]: (?:(?:${RETAINED})?(?:${slope}(?: and ${margin})?|${margin})|${CODE}${codeGrowth}): expected true to be false // Object\.is equality$`,
+  String.raw`^\[.*\]: (?:(?:${RETAINED})?(?:${slope}(?: and ${margin})?|${margin})|(?:${TAIL.join("|")})${tailGrowth}): expected true to be false // Object\.is equality$`,
 );
 
 const unit = { B: 1, KiB: 1024, MiB: 1024 * 1024 } as const;
@@ -71,17 +71,18 @@ const amount = String.raw`(-?\d+(?:\.\d+)?) (B|KiB|MiB)`;
  * How far a heap verdict (`HEAP_VERDICT`) went past its thresholds, in bytes
  * (`DeepShard.statisticalExcess`): for (a), the slope over its threshold and
  * the final median over baseline + margin, for each check the reason names;
- * for (b), the code heap's slope over its threshold. A `--baseline` failure
+ * for (b) and (c), the slope over the last third over its threshold. A `--baseline` failure
  * of the same verdict hides this one only when none is smaller there.
  * Undefined for a message that is neither (`statisticalExcess` turns it into
  * `NaN`, which is never hidden).
  */
 export function heapVerdictExcess(message: string) {
-  const verdict = message.match(/^\[.*?\]: ((?:retained|code)HeapUsed: )?/);
-  if (verdict?.[1] === CODE) {
+  const verdict = message.match(/^\[.*?\]: ((?:retainedH|codeH|h)eapUsed: )?/);
+  const prefix = verdict?.[1];
+  if (prefix && (TAIL as readonly string[]).includes(prefix)) {
     const g = message.match(
       new RegExp(
-        String.raw`^\[.*\]: ${CODE}grew ${amount}/cycle over the last \d+ cycles, more than ${amount}/cycle: `,
+        String.raw`^\[.*?\]: ${prefix}grew ${amount}/cycle over the last \d+ cycles, more than ${amount}/cycle: `,
       ),
     );
     return g ? [toBytes(g[1], g[2]) - toBytes(g[3], g[4])] : undefined;

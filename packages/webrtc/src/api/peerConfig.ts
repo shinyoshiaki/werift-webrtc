@@ -147,7 +147,13 @@ export interface PeerConfig {
    *   `a=end-of-candidates`.
    * - `"background"`: for Trickle ICE. It resolves once the description is
    *   applied and the host candidates are gathered, without waiting for any
-   *   STUN / TURN server. The ICE credentials, DTLS fingerprint / setup,
+   *   STUN / TURN server to answer. The host stage does wait for the local
+   *   default-route probe (see `iceInterfaceAddresses` above), which gives a
+   *   host candidate its priority before it is signaled: a configured server
+   *   hostname is resolved within 1 s (an IP literal needs no lookup) and a
+   *   UDP socket is `connect()`ed to it without sending a packet. A resolver
+   *   that does not answer thus delays the resolve by up to about 1 s, a
+   *   slow or unreachable server not at all. The ICE credentials, DTLS fingerprint / setup,
    *   m-lines, MIDs and BUNDLE group of the local description are final;
    *   its candidates are the host ones so far (none under
    *   `iceTransportPolicy: "relay"`), without `a=end-of-candidates`, and
