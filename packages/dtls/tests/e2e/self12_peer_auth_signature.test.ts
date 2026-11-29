@@ -13,6 +13,7 @@ import {
   localAlert,
   mismatchedKeyPem,
   observeDtlsPair,
+  rsaCertificateOptionsOfSize,
   sentRecords,
   waitUntil,
 } from "../utils";
@@ -480,4 +481,185 @@ describe("e2e/self12 peer auth: forged copy that arrives before the genuine one 
       ),
     ).toBe(false);
   });
+});
+
+/**
+ * pion/dtls v3.1.13 / v3.1.14 と同種の修正: 大きすぎる RSA 鍵（GHSA-jp25-wc3w-p9xp）、
+ * 空の証明書エントリ、要求していないクライアント証明書。
+ */
+describe("e2e/self12 peer auth: peer certificate limits", () => {
+  test("a peer RSA key over 8192 bits is refused before its signature is verified", async () => {
+    // Arrange: 8200 bit の RSA 鍵の証明書を持つ server / client（相手はそれぞれ通常の証明書）
+    const oversized = rsaCertificateOptionsOfSize(8200);
+    const toClient = createDtlsPair({ server: oversized });
+    const toServer = createDtlsPair({
+      server: { certificateRequest: true },
+      client: oversized,
+    });
+    const seenByClient = observeDtlsPair(toClient);
+    const seenByServer = observeDtlsPair(toServer);
+
+    // Act: どちらのペアもハンドシェイクを開始する
+    void toClient.client.connect().catch(() => {});
+    void toServer.client.connect().catch(() => {});
+    await waitUntil(
+      () =>
+        seenByClient.clientErrors.length > 0 &&
+        seenByServer.serverErrors.length > 0,
+      10_000,
+    );
+
+    // Assert: 相手の鍵を受け取った側が unsupported_certificate で失敗し、接続しない
+    expect(localAlert(seenByClient.clientErrors)?.description).toBe(
+      AlertDesc.UnsupportedCertificate,
+    );
+    expect(localAlert(seenByServer.serverErrors)?.description).toBe(
+      AlertDesc.UnsupportedCertificate,
+    );
+    expect(seenByClient.clientConnected || seenByServer.serverConnected).toBe(
+      false,
+    );
+  }, 30_000);
+
+  test("a peer RSA key of exactly 8192 bits is accepted", async () => {
+    // Arrange: 8192 bit（上限ちょうど）の RSA 鍵の証明書を持つ server
+    const pair = createDtlsPair({ server: rsaCertificateOptionsOfSize(8192) });
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect().catch(() => {});
+    await waitUntil(
+      () =>
+        (seen.clientConnected && seen.serverConnected) ||
+        seen.clientErrors.length > 0,
+      10_000,
+    );
+
+    // Assert: 上限ちょうどの鍵では接続する
+    expect(seen.clientErrors).toEqual([]);
+    expect(seen.clientConnected).toBe(true);
+  }, 30_000);
+
+  test.each(["client", "server"] as const)(
+    "a Certificate with an empty certificate entry fails with decode_error (both roles: %s receives it)",
+    async (receiver) => {
+      // Arrange: 受け取る側へ向かう Certificate を、長さ 0 のエントリ 1 つだけの本文に書き換える
+      const verified: Buffer[] = [];
+      const pair = createDtlsPair({
+        server: {
+          certificateRequest: true,
+          verifyRemoteCertificate: (c) => (verified.push(c), true),
+        },
+        client: { verifyRemoteCertificate: (c) => (verified.push(c), true) },
+      });
+      const sender =
+        receiver === "client" ? pair.serverTransport : pair.clientTransport;
+      sender.impair = createHandshakeTamper({
+        msgType: HandshakeType.certificate_11,
+        mutate: () => Buffer.from([0, 0, 3, 0, 0, 0]),
+      });
+      const seen = observeDtlsPair(pair);
+      const errorsOf = () =>
+        receiver === "client" ? seen.clientErrors : seen.serverErrors;
+
+      // Act: ハンドシェイクを開始する
+      void pair.client.connect().catch(() => {});
+      await waitUntil(() => errorsOf().length > 0, 10_000);
+
+      // Assert: 受け取った側が decode_error で失敗し、空の証明書は verifyRemoteCertificate に渡らない
+      expect(localAlert(errorsOf())?.description).toBe(AlertDesc.DecodeError);
+      expect(verified.every((c) => c.length > 0)).toBe(true);
+      expect(seen.clientConnected || seen.serverConnected).toBe(false);
+    },
+  );
+
+  test("an unrequested client Certificate fails with unexpected_message before verifyRemoteCertificate", async () => {
+    // Arrange: certificateRequest なしの server と、CertificateRequest を受けたかのように
+    // Certificate / CertificateVerify を送る client
+    let verifierCalls = 0;
+    const pair = createDtlsPair({
+      server: {
+        verifyRemoteCertificate: () => {
+          verifierCalls++;
+          return true;
+        },
+      },
+    });
+    const clientDtls = (pair.client as any).dtls;
+    clientDtls.requestedCertificateTypes = [1, 64];
+    clientDtls.requestedSignatureAlgorithms = [{ hash: 4, signature: 1 }];
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect().catch(() => {});
+    await waitUntil(() => seen.serverErrors.length > 0, 10_000);
+
+    // Assert: server は要求していない証明書を unexpected_message で拒否し、
+    // verifyRemoteCertificate も呼ばずに接続しない
+    expect(localAlert(seen.serverErrors)?.description).toBe(
+      AlertDesc.UnexpectedMessage,
+    );
+    expect(verifierCalls).toBe(0);
+    expect((pair.server as any).cipher.remoteCertificate).toBeUndefined();
+    expect(seen.serverConnected).toBe(false);
+  });
+});
+
+describe("e2e/self12 peer auth: CertificateRequest the client cannot satisfy", () => {
+  /** CertificateRequest body: certificate_types, (hash, signature) pairs, no authorities. */
+  const certificateRequestBody = (
+    types: number[],
+    pairs: [hash: number, signature: number][],
+  ) =>
+    Buffer.from([
+      types.length,
+      ...types,
+      0,
+      pairs.length * 2,
+      ...pairs.flat(),
+      0,
+      0,
+    ]);
+
+  test.each([
+    {
+      name: "ecdsa certificate, only rsa_sign requested",
+      client: certificateOptions("ec"),
+      body: certificateRequestBody([1], [[4, 1]]),
+    },
+    {
+      name: "rsa certificate, only sha384 signatures requested",
+      client: certificateOptions("rsa"),
+      body: certificateRequestBody([1, 64], [[5, 1]]),
+    },
+  ])(
+    "a CertificateRequest that does not list this client's certificate type or signature algorithm fails with insufficient_security ($name)",
+    async ({ client, body }) => {
+      // Arrange: server の CertificateRequest を、client の証明書の種類または署名方式を含まない内容に書き換える
+      const pair = createDtlsPair({
+        server: { certificateRequest: true },
+        client,
+      });
+      pair.serverTransport.impair = createHandshakeTamper({
+        msgType: HandshakeType.certificate_request_13,
+        mutate: () => body,
+      });
+      const seen = observeDtlsPair(pair);
+
+      // Act: ハンドシェイクを開始する
+      void pair.client.connect().catch(() => {});
+      await waitUntil(() => seen.clientErrors.length > 0, 10_000);
+
+      // Assert: client は Flight5 を送る前に insufficient_security で失敗する
+      expect(localAlert(seen.clientErrors)?.description).toBe(
+        AlertDesc.InsufficientSecurity,
+      );
+      expect(
+        sentRecords(pair.clientTransport.sent).some(
+          (r) => r.contentType === ContentType.changeCipherSpec,
+        ),
+      ).toBe(false);
+      expect(seen.clientConnected).toBe(false);
+    },
+  );
 });

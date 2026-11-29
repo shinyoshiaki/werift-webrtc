@@ -6,6 +6,7 @@ import {
   prfPreMasterSecret,
 } from "../../cipher/prf";
 import {
+  decodePeerCertificate,
   HandshakeVerificationError,
   signatureSchemeOf,
   verifyCertificateVerify12,
@@ -64,7 +65,7 @@ export class Flight6 extends Flight {
     switch (handshake.msg_type) {
       case HandshakeType.certificate_11:
         {
-          const message = Certificate.deSerialize(handshake.fragment);
+          const message = decodePeerCertificate(handshake.fragment);
           log(this.dtls.sessionId, "handshake certificate", message);
           this.cipher.remoteCertificate = message.certificateList[0];
         }

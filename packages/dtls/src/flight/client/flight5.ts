@@ -12,6 +12,7 @@ import {
   prfPreMasterSecret,
 } from "../../cipher/prf";
 import {
+  decodePeerCertificate,
   HandshakeVerificationError,
   signatureSchemeOf,
   verifyFinished12,
@@ -93,7 +94,7 @@ export class Flight5 extends Flight {
         case HandshakeType.server_hello_2:
           return ServerHello.deSerialize(handshake.fragment);
         case HandshakeType.certificate_11:
-          return Certificate.deSerialize(handshake.fragment);
+          return decodePeerCertificate(handshake.fragment);
         // ServerKeyExchange is decoded once, in verifyServerFlight: a
         // malformed one fails with decode_error there, and its ECDHE key is
         // adopted only after the signature verified.
@@ -291,8 +292,43 @@ export class Flight5 extends Flight {
       curve: message.namedCurve,
       publicKey: message.publicKey,
     };
+    if (this.dtls.requestedCertificateTypes.length > 0) {
+      this.assertCertificateRequestSatisfiable();
+    }
     this.serverFlightVerified = true;
     log(this.dtls.sessionId, "ServerKeyExchange signature verified");
+  }
+
+  /**
+   * RFC 5246 §7.4.4 / §7.4.8: the certificate this client sends must be of a
+   * type the CertificateRequest lists, and its CertificateVerify must use a
+   * signature algorithm the CertificateRequest lists; otherwise the handshake
+   * fails with insufficient_security before Flight5 is sent (as pion/dtls),
+   * instead of sending a CertificateVerify the server must reject.
+   * Test: tests/e2e/self12_peer_auth_signature.test.ts "a CertificateRequest that does not list this client's certificate type or signature algorithm fails with insufficient_security"
+   */
+  private assertCertificateRequestSatisfiable() {
+    const local = this.cipher.signatureHashAlgorithm;
+    const certificateType =
+      local?.signature === SignatureAlgorithm.ecdsa_3
+        ? 64 // ecdsa_sign
+        : local?.signature === SignatureAlgorithm.rsa_1
+          ? 1 // rsa_sign
+          : undefined;
+    const typeRequested =
+      certificateType !== undefined &&
+      this.dtls.requestedCertificateTypes.includes(certificateType);
+    const algorithmRequested =
+      !!local &&
+      this.dtls.requestedSignatureAlgorithms.some(
+        (a) => a.hash === local.hash && a.signature === local.signature,
+      );
+    if (!typeRequested || !algorithmRequested) {
+      throw new HandshakeVerificationError(
+        AlertDesc.InsufficientSecurity,
+        "CertificateRequest does not allow this client's certificate type / signature algorithm",
+      );
+    }
   }
 
   /**

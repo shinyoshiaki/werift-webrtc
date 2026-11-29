@@ -232,6 +232,35 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - **changelog**: develop が 0.29.1 をリリースした（`55639dc5d`、develop の Unreleased の項目を `## v0.29.1` に移動）。develop を取り込み（`--no-commit`、外部ツールがコミット）、`changelog.md` は develop の内容にこのチケットの項目だけを `## Unreleased` として足した形で解消した（develop との差分は Unreleased の追加だけ）。HVR の項目の「OpenSSL は ClientHello の message_seq を返す」という誤りを、レコード番号の echo に基づく記述に直した。
    - レビュー資料（`reviews/7c150f1d-dtls12-peer-authentication.md`）の `clearEarlyDataBuffer()` の説明を、保留 Finished を残す現在の実装（追加要件 21）に合わせた。
 
+28. **追加要件（ユーザー指示）: pion/dtls v3.1.13 / v3.1.14 の同種の修正との照合と不足分の対応**
+   - 要件: [pion/dtls v3.1.13](https://github.com/pion/dtls/releases/tag/v3.1.13) と [v3.1.14](https://github.com/pion/dtls/releases/tag/v3.1.14)（2026-10-16、Anthropic OSS Scanner による報告の修正、GHSA-7c2r-jhm9-43vf / -jp25-wc3w-p9xp / -jm57-r6vj-mwg9 / -qpgj-64qg-5m4r / -hhpj-h56m-9f2p / -cqhp-ggp7-58qj）の各修正が、このチケット（DTLS 1.2 のピア認証）で同様に行われているかを調べ、不足があれば修正する。
+   - 照合結果（各コミットの内容は GitHub のコミットページ・Advisory で確認。80b6c18 は題名で判断）:
+
+     | pion のコミット | 内容 | werift | 対応 |
+     |---|---|---|---|
+     | cb56053 Validate handshake signature against certificate keys（GHSA-7c2r-jhm9-43vf） | SKE / CV の署名方式を証明書の鍵種別・ハッシュと照合 | P0-1 / P0-2 で対応済み（提示した方式・鍵種別・suite の照合、`signature12.ts`） | 済 |
+     | ab433f0 Verify client Finished in DTLS 1.2 full handshakes | server が client Finished を検証 | P0-3 で対応済み（両方向） | 済 |
+     | 37cd0b4 Reject unoffered curves in DTLS client key exchange | client が提示外の SKE の曲線を `illegal_parameter` で拒否 | 追加要件 16 で対応済み | 済 |
+     | 80b6c18 Negotiate DTLS parameters from the cookie CH | cookie 付き ClientHello で交渉 | develop（v0.29.0）で対応済み（changelog「DTLS 1.2 ClientHello negotiation」） | 済 |
+     | 979ad79 Process the client cert flight once per handshake（GHSA-qpgj-64qg-5m4r） | 追加の通信で証明書・CV の検証を繰り返さない | CV / Finished の検証は `verifiedClientFinished` で 1 回、重複メッセージは `alreadyCached` で処理しない、`verifyRemoteCertificate` は追加要件 18 で 1 回 | 済 |
+     | f444d08 Bound handshake cache memory usage（GHSA-jm57-r6vj-mwg9） | handshake cache の件数・バイト上限、完了後は追加しない | cache は flight ごとに msg_type で重複排除（受信は各 flight の既知の型だけ）、各メッセージは再組み立ての上限（64 KiB / 256 範囲）内、接続後の epoch 0 handshake は破棄 | 済（構造的に上限あり） |
+     | 22bf92f Prevent early application data from blocking handshakes | 認証前の app data でハンドシェイクが止まらない | P1-7 / 追加要件 9 の上限付き保留（超過は破棄） | 済 |
+     | **fa6e8d3 Limit peer RSA key sizes before signature verification（GHSA-jp25-wc3w-p9xp）** | 8192 bit を超える相手の RSA 鍵を署名検証の前に拒否 | **不足していた** | **対応**: `MAX_PEER_RSA_KEY_BITS = 8192`（`cipher/const.ts`）。1.2 の SKE / CV は `unsupported_certificate`、1.3 の CertificateVerify も同じ上限 |
+     | **252cf49 Honor local signature policy for CertificateVerify** | client が CertificateRequest と自分の方針の両方に合う方式で署名し、なければ `insufficient_security` | werift の署名は sha256 固定（弱いハッシュは使わない）が、CertificateRequest に含まれない方式でも送っていた | **対応**: CertificateRequest が自分の証明書の種類・署名方式を含まなければ Flight5 の前に `insufficient_security`（RFC 5246 §7.4.4 / §7.4.8） |
+     | **ad3c3e0 Reject unrequested client certificates** | 要求していないクライアント証明書を `unexpected_message` で拒否 | Finished の時点で `unexpected_message` になっていたが、その前に証明書をキャッシュし `verifyRemoteCertificate` を呼んでいた | **対応**: `certificateRequest` なしの server は client の Certificate / CertificateVerify を受けた時点で `unexpected_message`（キャッシュ・検証コールバックなし） |
+     | **a1332da Reject empty certificate entries** | 長さ 0 の証明書エントリを拒否 | 空のエントリが `verifyRemoteCertificate` に空の Buffer として渡り、解析できない Certificate は alert なしで終了していた | **対応**: `decodePeerCertificate()`（`signature12.ts`）で解析失敗・空エントリを `decode_error`（両ロール、キャッシュ・検証コールバックの前） |
+     | 7c42263 Check server certificate keys against the cipher suite | 鍵種別と suite の照合 | P0-1 で対応済み（`unsupported_certificate`） | 済 |
+     | fe06b60 Backport late plaintext alert validation | 接続後の epoch 0 の平文 alert を破棄 | 対応済み（`alert.test.ts`「確立後に届いた epoch 0 の平文 close_notify / fatal alert は破棄し、接続を終了しない」） | 済 |
+     | 0c3b8c4 Reject unsupported DTLS record epochs | epoch > 1 のレコードと epoch ≠ 0 の CCS を破棄 | 対応済み（復号できず破棄、CCS は P0-4）。回帰テストを追加 | 済（テスト追加） |
+     | ec46cde Retransmit cookie challenges only for ClientHello retries | HVR を ClientHello の再送にだけ返す | 対応済み（HVR は cookie なしの ClientHello にだけ返し、再送タイマーを持たない。cookie 前の他のメッセージは破棄、追加要件 11） | 済 |
+     | da75e4d Backport record-layer validation fixes | CBC パディング・CID の境界 | werift の 1.2 は AEAD（GCM）の suite だけで CID もない | 対象外 |
+     | 9d0557b Distinguish RSA-PSS certificate signature schemes | 証明書チェーンの署名方式の照合 | werift は証明書チェーンを検証しない（`verifyRemoteCertificate` / SDP fingerprint に委ねる） | 対象外 |
+     | セッション再開・PSK・ALPN・SNI・UDP listener 関連（66a9ff3, 9365bfd, 1b7dd0b, 93a9fd1, ff414eb, a470668, 2b234cd, ce84b97, a3c7992, ffac271, a460d83, 4a04e7c, a4f3e27, 72b2865。GHSA-hhpj-h56m-9f2p / -cqhp-ggp7-58qj を含む） | | werift の DTLS 1.2 はセッション再開・PSK（定義のみで suite に含まれない）・ALPN・SNI・複数接続の listener を持たない | 対象外 |
+
+   - 回帰テスト（いずれも修正前の HEAD で失敗）: `self12_peer_auth_signature.test.ts`「peer certificate limits」（8200 bit の RSA 鍵は両ロールで `unsupported_certificate`、8192 bit は接続する、空の証明書エントリは両ロールで `decode_error` で `verifyRemoteCertificate` に空の証明書が渡らない、要求していない client 証明書は `unexpected_message` で検証コールバックを呼ばない）と「CertificateRequest the client cannot satisfy」（証明書の種類・署名方式のどちらかが含まれない CertificateRequest で client が Flight5 の前に `insufficient_security`）、`tests/cipher/tls13/signature.test.ts`（1.3 の CertificateVerify も 8192 bit 超の RSA 鍵を検証前に拒否）。既存の挙動の固定: `self12_peer_auth_boundaries.test.ts`「unsupported record epochs」（epoch 2 の各レコードと epoch 1 を名乗る CCS を黙って破棄し、接続が続く。修正前から通る）。
+   - ドキュメント: `packages/dtls/README.md`「DTLS 1.2 peer authentication」、`changelog.md`（Unreleased の Bug Fixes）。
+   - 検証（2026-11-29、HEAD `54bf68c6c` + 本項目の未コミットの変更）: `npm run type`、DTLS の全テスト（130 files）、`test:boringssl`、`npm run test:small`、`npm run e2e`（Chrome）、`cd e2e && npm run firefox:ci`（68 passed・0 failed・9 skipped）がすべて通過。`MAX_PEER_RSA_KEY_BITS` は公開の定数として生成 docs に載る。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -326,6 +355,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 25（ローカル fatal 後に残す 1.3 エンジンが公開の onError / onConnect / onData を出さない、`PeerConfig.dtls` の非オブジェクトが TypeError）がテストで示されている。
 - [ ] 追加要件 26（develop `f6a886755` までのマージ監査、#898 の cookie への追従、webrtc src のコメントのテストリンク化）が満たされ、取り込み後の HEAD で検証が通る。
 - [ ] 追加要件 27（cookie 交換を分割しない・mtu 下限 60、OpenSSL `DTLSv1_listen()` の mtu 61 と再チャレンジで接続、HVR がレコード番号を返す、changelog を 0.29.1 と統合）がテストで示されている。
+- [ ] 追加要件 28（pion/dtls v3.1.13 / v3.1.14 の各修正との照合結果が記録され、不足していた RSA 鍵長の上限・CertificateRequest に合わない client 証明書・要求していない client 証明書・空の証明書エントリの修正がテストで示されている）。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

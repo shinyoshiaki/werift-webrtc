@@ -1527,7 +1527,13 @@ export class DtlsClient extends DtlsSocket {
             // handshake: an old datagram's Certificate must neither enter the
             // current transcript nor reach verifyRemoteCertificate.
             if (!isActive() || this.handshakeStopped) return;
-            this.flight5?.handleHandshake(handshake);
+            try {
+              this.flight5?.handleHandshake(handshake);
+            } catch (error) {
+              if (!(error instanceof HandshakeVerificationError)) throw error;
+              this.failLegacy12HandshakeVerification(error);
+              return;
+            }
             // Reject the server certificate before flight 5 (Finished) is sent.
             if (!this.verifyRemoteCertificate()) return;
           }

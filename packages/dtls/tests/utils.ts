@@ -846,6 +846,30 @@ export const largeCertificateOptions = () => ({
   },
 });
 
+/** Options with a self-signed RSA certificate whose key has `bits` bits. */
+export const rsaCertificateOptionsOfSize = (bits: number) => {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: bits,
+  });
+  const notBefore = new Date();
+  const cert = createSelfSignedCertificatePem({
+    publicKey,
+    privateKey,
+    signatureAlgorithm: "rsa-sha256",
+    name: [["CN", `werift-rsa-${bits}`]],
+    notBefore,
+    notAfter: new Date(notBefore.getTime() + 24 * 60 * 60 * 1000),
+  });
+  return {
+    cert,
+    key: privateKey.export({ type: "pkcs8", format: "pem" }) as string,
+    signatureHash: {
+      hash: HashAlgorithm.sha256_4,
+      signature: SignatureAlgorithm.rsa_1,
+    },
+  };
+};
+
 /**
  * Options with a freshly generated ECDSA P-256 certificate whose DER is over
  * 16 KiB (a long subject), larger than one plaintext record (2^14 bytes).

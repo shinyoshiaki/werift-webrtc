@@ -5,10 +5,12 @@ import {
   timingSafeEqual,
   X509Certificate,
 } from "node:crypto";
+import { Certificate } from "../handshake/message/certificate";
 import { AlertDesc } from "../record/const";
 import {
   CipherSuite,
   CurveType,
+  MAX_PEER_RSA_KEY_BITS,
   SignatureAlgorithm,
   type SignatureHash,
 } from "./const";
@@ -64,16 +66,57 @@ function signatureAlgorithmOfKey(key: KeyObject): number | undefined {
   return undefined;
 }
 
-/** Public key of the peer's end-entity certificate (DER). */
-export function publicKeyOfCertificate(certDer: Buffer): KeyObject {
+/**
+ * Decode the peer's DTLS 1.2 Certificate message. A body that does not parse
+ * or a zero-length certificate entry fails with decode_error (RFC 5246
+ * §7.4.2: `opaque ASN.1Cert<1..2^24-1>`), before the certificate is cached
+ * or handed to `verifyRemoteCertificate`.
+ * Test: tests/e2e/self12_peer_auth_signature.test.ts "a Certificate with an empty certificate entry fails with decode_error (both roles)"
+ */
+export function decodePeerCertificate(fragment: Buffer): Certificate {
+  let message: Certificate;
   try {
-    return new X509Certificate(certDer).publicKey;
+    message = Certificate.deSerialize(fragment);
+  } catch {
+    throw new HandshakeVerificationError(
+      AlertDesc.DecodeError,
+      "malformed Certificate",
+    );
+  }
+  if (message.certificateList.some((entry) => entry.length === 0)) {
+    throw new HandshakeVerificationError(
+      AlertDesc.DecodeError,
+      "Certificate with an empty certificate entry",
+    );
+  }
+  return message;
+}
+
+/**
+ * Public key of the peer's end-entity certificate (DER). An RSA key over
+ * {@link MAX_PEER_RSA_KEY_BITS} is refused before any signature is verified.
+ * Test: tests/e2e/self12_peer_auth_signature.test.ts "a peer RSA key over 8192 bits is refused before its signature is verified"
+ */
+export function publicKeyOfCertificate(certDer: Buffer): KeyObject {
+  let key: KeyObject;
+  try {
+    key = new X509Certificate(certDer).publicKey;
   } catch (error) {
     throw new HandshakeVerificationError(
       AlertDesc.BadCertificate,
       `cannot parse peer certificate: ${(error as Error).message}`,
     );
   }
+  if (
+    key.asymmetricKeyType === "rsa" &&
+    (key.asymmetricKeyDetails?.modulusLength ?? 0) > MAX_PEER_RSA_KEY_BITS
+  ) {
+    throw new HandshakeVerificationError(
+      AlertDesc.UnsupportedCertificate,
+      `peer RSA key exceeds ${MAX_PEER_RSA_KEY_BITS} bits`,
+    );
+  }
+  return key;
 }
 
 /**

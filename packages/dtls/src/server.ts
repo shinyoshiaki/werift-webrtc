@@ -477,6 +477,22 @@ export class DtlsServer extends DtlsSocket {
           {
             if (this.connected || this.associationTornDown) return;
             if (!isActive()) return;
+            // A client Certificate / CertificateVerify this side did not ask
+            // for (certificateRequest off) ends the handshake before it is
+            // cached or handed to verifyRemoteCertificate.
+            // Test: tests/e2e/self12_peer_auth_signature.test.ts "an unrequested client Certificate fails with unexpected_message before verifyRemoteCertificate"
+            if (
+              !this.options.certificateRequest &&
+              handshake.msg_type !== HandshakeType.client_key_exchange_16
+            ) {
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.UnexpectedMessage,
+                  "client Certificate / CertificateVerify without a CertificateRequest",
+                ),
+              );
+              return;
+            }
             // Do not replace Flight6 on retransmitted Flight5 fragments —
             // ClientKeyExchange handler is idempotent via cache, but replacing
             // the instance mid-waitForReady would race Finished processing.
@@ -487,7 +503,13 @@ export class DtlsServer extends DtlsSocket {
                 this.cipher,
               );
             }
-            this.flight6.handleHandshake(handshake);
+            try {
+              this.flight6.handleHandshake(handshake);
+            } catch (error) {
+              if (!(error instanceof HandshakeVerificationError)) throw error;
+              this.failLegacy12HandshakeVerification(error);
+              return;
+            }
             // Reject the client certificate before our Finished is sent.
             if (
               handshake.msg_type === HandshakeType.certificate_11 &&

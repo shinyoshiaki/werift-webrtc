@@ -516,6 +516,7 @@
 - [kTrendlineWindowSize](variables/kTrendlineWindowSize.md)
 - [kTwccFeedbackHistoryMaxSeqSpan](variables/kTwccFeedbackHistoryMaxSeqSpan.md)
 - [MASKED\_REASON\_TEXT](variables/MASKED_REASON_TEXT.md)
+- [MAX\_PEER\_RSA\_KEY\_BITS](variables/MAX_PEER_RSA_KEY_BITS.md)
 - [milliTime](variables/milliTime.md)
 - [MIN\_PINGS\_AT\_WEAK\_PING\_INTERVAL](variables/MIN_PINGS_AT_WEAK_PING_INTERVAL.md)
 - [MLineReuseModes](variables/MLineReuseModes.md)

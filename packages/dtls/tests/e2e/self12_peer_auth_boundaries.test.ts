@@ -4,12 +4,14 @@ import { DtlsAlertError, DtlsClient, DtlsServer, DtlsVersion } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { Certificate } from "../../src/handshake/message/certificate";
 import { CertificateVerify } from "../../src/handshake/message/client/certificateVerify";
+import { createPlaintext } from "../../src/record/builder";
 import { AlertDesc, ContentType } from "../../src/record/const";
 import { FragmentedHandshake } from "../../src/record/message/fragment";
 import { parsePacket } from "../../src/record/receive";
 import { ecdsaP256CertPem } from "../fixture";
 import {
   carriesClientHelloOnly,
+  connectDtlsPair,
   createDtlsPair,
   createHandshakeRecord,
   createHandshakeTamper,
@@ -726,4 +728,52 @@ describe("e2e/self12 peer auth: local fatal teardown, limit validation, Finished
     await pair.client.close();
     await pair.server.close();
   }, 10_000);
+});
+
+describe("e2e/self12 peer auth: unsupported record epochs", () => {
+  test("records of an unsupported epoch (2) and a ChangeCipherSpec of epoch 1 are dropped without ending the connection", async () => {
+    // Arrange: 接続済みのペアと、DTLS 1.2 では使わない epoch 2 のレコード（各 content type）
+    const pair = createDtlsPair();
+    const seen = observeDtlsPair(pair);
+    await connectDtlsPair(pair);
+    const epoch2 = (type: number, fragment: Buffer) =>
+      createPlaintext({ ...(pair.server as any).dtls, epoch: 2 })(
+        [{ type, fragment }],
+        500,
+      )[0].serialize();
+    const ccsEpoch1 = createPlaintext({
+      ...(pair.client as any).dtls,
+      epoch: 1,
+    })(
+      [{ type: ContentType.changeCipherSpec, fragment: Buffer.from([1]) }],
+      600,
+    )[0].serialize();
+
+    // Act: epoch 2 のアプリデータ・alert・handshake・CCS と、epoch 1 を名乗る CCS を届け、
+    // その後に正規のアプリデータを送る
+    for (const [type, fragment] of [
+      [ContentType.applicationData, Buffer.alloc(40, 1)],
+      [ContentType.alert, Buffer.from([2, AlertDesc.HandshakeFailure])],
+      [ContentType.handshake, Buffer.alloc(30, 0)],
+      [ContentType.changeCipherSpec, Buffer.from([1])],
+    ] as const) {
+      pair.clientTransport.onData(
+        epoch2(type, fragment),
+        pair.serverTransport.address,
+      );
+    }
+    pair.serverTransport.onData(ccsEpoch1, pair.clientTransport.address);
+    await pair.server.send(Buffer.from("still connected"));
+    await waitUntil(() => seen.clientData.length > 0, 2000);
+
+    // Assert: どれも黙って捨てられ（エラー・切断なし、読み込み epoch も変わらない）、
+    // 正規のアプリデータだけが届く
+    expect(seen.clientErrors).toEqual([]);
+    expect(seen.serverErrors).toEqual([]);
+    expect(pair.client.connected && pair.server.connected).toBe(true);
+    expect(seen.clientData.map((d) => d.toString())).toEqual([
+      "still connected",
+    ]);
+    expect((pair.server as any).dtls.remoteEpoch).toBe(1);
+  });
 });
