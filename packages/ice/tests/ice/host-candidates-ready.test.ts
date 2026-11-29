@@ -150,4 +150,35 @@ describe("Connection.waitForHostCandidates", () => {
       }
     },
   );
+
+  test("repeated waits in one generation leave no registration behind", async () => {
+    // Arrange: host 段階を終えた、restart しない agent
+    const { agent, close } = await createSlowServerAgent();
+    try {
+      void agent.gatherCandidates().catch(() => {});
+      await agent.waitForHostCandidates();
+      const registrations = () =>
+        (agent as unknown as { generationWaitReleases: Set<unknown> })
+          .generationWaitReleases.size;
+
+      // Act: 同じ世代で host / 完了の待ちを繰り返す
+      for (let i = 0; i < 20; i++) {
+        await agent.waitForHostCandidates();
+        await agent.waitForLocalCandidatesEnd();
+      }
+
+      // Assert: 自然に settle した待ちの登録は残らない
+      expect(registrations()).toBe(0);
+
+      // Act: 待機中に閉じる
+      const waiting = agent.waitForLocalCandidatesEnd();
+      await agent.close();
+      await waiting;
+
+      // Assert: close 後も登録は残らない
+      expect(registrations()).toBe(0);
+    } finally {
+      await close();
+    }
+  });
 });

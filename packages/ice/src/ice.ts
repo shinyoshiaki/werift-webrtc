@@ -481,7 +481,7 @@ export class Connection implements IceConnection {
    * candidates, end of gathering), which would otherwise stay bound to a
    * stalled gathering of the old generation.
    */
-  private generationWaitReleases: Array<() => void> = [];
+  private generationWaitReleases = new Set<() => void>();
   /** ICE restart generation checked beside the selected current pair. */
   private readonly provisionalChecklist = new ProvisionalChecklist({
     closed: () => this.closed,
@@ -724,9 +724,7 @@ export class Connection implements IceConnection {
     this.remoteResolutions.clear();
     this.localCandidatesEnd = false;
     this.localCandidatesEndPromise = undefined;
-    const releases = this.generationWaitReleases;
-    this.generationWaitReleases = [];
-    for (const release of releases) release();
+    this.releaseGenerationWaits();
     this.checksBegun = false;
     this.schedulingStopped = false;
     this.state = "new";
@@ -1343,15 +1341,21 @@ export class Connection implements IceConnection {
    * replaces the generation the caller started waiting in.
    */
   private untilReplacedOrSettled(work: Promise<unknown>): Promise<void> {
-    return this.untilSettledOrClosed(
-      Promise.race([
-        work,
-        new Promise<void>((resolve) => {
-          this.generationWaitReleases.push(resolve);
-        }),
-      ]),
-      undefined,
-    ).then(() => {});
+    let release!: () => void;
+    const replaced = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.generationWaitReleases.add(release);
+    return this.untilSettledOrClosed(Promise.race([work, replaced]), undefined)
+      .then(() => {})
+      .finally(() => this.generationWaitReleases.delete(release));
+  }
+
+  /** Resolve every wait of the generation that ends (restart or close). */
+  private releaseGenerationWaits() {
+    const releases = [...this.generationWaitReleases];
+    this.generationWaitReleases.clear();
+    for (const release of releases) release();
   }
 
   /**
@@ -2301,6 +2305,7 @@ export class Connection implements IceConnection {
     this.onGatheringError.complete();
     this.onIceServerReached.complete();
     this.closing.abort();
+    this.releaseGenerationWaits();
     this.cancelChecks();
     this.provisionalChecklist.end();
     // Before the first await: a pending mDNS lookup is cancelled here, so no
