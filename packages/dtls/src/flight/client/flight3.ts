@@ -112,11 +112,16 @@ export class Flight3 extends Flight {
    *
    * - A message_seq above 0 and not lower than the current ClientHello's
    *   echoes it (errata 5186, werift): a new cookie is a re-challenge.
-   * - A record number this client sent a ClientHello under is an echo
-   *   (RFC 6347 §4.2.1; OpenSSL's `DTLSv1_listen()`, werift): one below the
-   *   first record of the current ClientHello answers an older copy; one of
-   *   the current ClientHello is a re-challenge, also with message_seq 0
-   *   and an unchanged (deterministic) cookie, as OpenSSL sends it.
+   * - A record number this client sent a ClientHello under is taken as an
+   *   echo (RFC 6347 §4.2.1; OpenSSL's `DTLSv1_listen()`, werift) and decides
+   *   without the cookie: one below the first record of the current
+   *   ClientHello answers an older copy; one of the current ClientHello is a
+   *   re-challenge, also with message_seq 0 and an unchanged (deterministic)
+   *   cookie, as OpenSSL sends it. A server that numbers its records itself
+   *   and hits such a number by chance with a repeat of the HelloVerifyRequest
+   *   in use makes the client send its ClientHello once more, unchanged (same
+   *   cookie and message_seq, like a retransmission).
+   *   Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello"
    * - Any other record number is the server's own (a server that numbers
    *   independently, such as werift before this change): then the cookie
    *   already in use or a lower message_seq marks an older answer. Known

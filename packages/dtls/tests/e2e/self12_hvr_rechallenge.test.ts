@@ -604,3 +604,29 @@ test("unit/flight3: a re-challenge from a server that numbers its records indepe
 
   await transport.close().catch(() => {});
 });
+
+/**
+ * 独自に採番する server の番号が偶然 client の ClientHello のレコード番号と同じで、
+ * 使用中の cookie の HelloVerifyRequest を繰り返した場合: echo とみなして従うが、
+ * 送り直す ClientHello は cookie も message_seq も同じ（再送と同じ内容）。
+ */
+test("unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello", async () => {
+  // Arrange: cookie 付き ClientHello を送信済みの client 状態
+  const { transport, sent, dtls, hello, udp, hvr } = await arrangeFlight3Client(
+    { sentClientHello: true },
+  );
+  await new Flight3(udp, dtls).exec(hvr(0xa1), 0, 1);
+  dtls.flight = 3;
+  const current = dtls.cookieClientHelloFirstRecordSequence as number;
+  const before = { sent: sent.length, messageSeq: hello.messageSeq };
+
+  // Act: 使用中の cookie の HelloVerifyRequest が、現在の ClientHello と同じレコード番号で届く
+  await new Flight3(udp, dtls).exec(hvr(0xa1), 0, current);
+
+  // Assert: ClientHello を送り直すが、cookie と message_seq は変わらない（再送と同じ内容）
+  expect(sent.length).toBeGreaterThan(before.sent);
+  expect(hello.cookie.equals(Buffer.alloc(20, 0xa1))).toBe(true);
+  expect(hello.messageSeq).toBe(before.messageSeq);
+
+  await transport.close().catch(() => {});
+});

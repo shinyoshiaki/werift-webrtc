@@ -123,15 +123,16 @@ export class Flight4 extends Flight {
 
   private sendServerKeyExchange() {
     const signature = this.cipher.generateKeySignature("sha256");
-    if (!this.cipher.signatureHashAlgorithm) throw new Error("not exist");
+    const signed = this.cipher.signedSignatureHash;
+    if (!signed) throw new Error("not exist");
 
     const keyExchange = new ServerKeyExchange(
       CurveType.named_curve_3,
       this.cipher.namedCurve,
       this.cipher.localKeyPair.publicKey.length,
       this.cipher.localKeyPair.publicKey,
-      this.cipher.signatureHashAlgorithm.hash,
-      this.cipher.signatureHashAlgorithm.signature,
+      signed.hash,
+      signed.signature,
       signature.length,
       signature,
     );

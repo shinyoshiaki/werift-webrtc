@@ -274,6 +274,16 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - **Assert コメント（指摘 4）**: `tests/cipher/signature12.test.ts` の alert 名だけの Assert コメント 5 か所を、確認する結果の日本語の説明に直した。このブランチで変更したテストファイルの Act / Assert コメントを走査し（`git blame` でこのブランチが追加した行に限定）、ほかに日本語の説明がないものはないことを確認した。
    - 回帰テスト（いずれも修正前の HEAD で失敗）: `self12_peer_auth_signature.test.ts`「a malformed handshake message fails with decode_error (both roles)」（壊れた CertificateRequest を受けた client、壊れた ClientKeyExchange を受けた server が `decode_error` の alert を送り、相手はその alert を受けて失敗する）、「a cookie-validated ClientHello without a common parameter fails with handshake_failure on an authenticated path」（共通の SRTP profile がない ClientHello で ICE 認証済みの server が `handshake_failure` を送る）。
 
+31. **レビューでの決定: 署名に実際に使うハッシュと照合の不一致、HVR のレコード番号の衝突**
+   - **実際の署名（SHA-256）で照合・広告する（指摘 1 と同種の箇所）**: werift の DTLS 1.2 の署名（ServerKeyExchange、CertificateVerify）は常に SHA-256 だが、`signatureHash.hash` に sha384 などを指定すると、(1) 追加要件 28 の client の CertificateRequest の照合が sha384 で行われ、sha256 だけを列挙する server に `insufficient_security` で中断していた（develop では接続。指摘 1）、(2) server の ServerKeyExchange が sha384 を名乗って sha256 で署名し、このチケットの client の検証で `decrypt_error` になっていた（同種の箇所。develop の client は検証しないため接続していた）、(3) server の交渉が client に sha384 の提示を求めていた（hash と signature を別々に照合）。`CipherContext.signedSignatureHash`（SHA-256 + 設定の署名方式）を追加し、ServerKeyExchange の広告・server の交渉（RFC 5246 §7.4.1.4.1 に従い組で照合）・client の CertificateRequest の照合をこの組で行う。`RTCPeerConnection` の証明書は常に sha256 のため WebRTC の経路には影響しない。
+   - **HVR のレコード番号の衝突（指摘 2、コメントを実挙動に合わせる）**: client の ClientHello のレコード番号と同じ番号の HVR は、cookie を見ずに echo として判定する（OpenSSL の決定的 cookie の再チャレンジは同じ cookie で届くため、cookie で捨てると従えない）。独自採番の server の番号が偶然一致し、使用中の cookie の HVR を繰り返した場合は、ClientHello を 1 回送り直すが、cookie も message_seq も変わらない（再送と同じ内容）ため、ハンドシェイクは影響を受けない。`isStaleHelloVerifyRequest` の JSDoc をこの挙動に合わせ、テストで固定した。
+   - 回帰テスト: `self12_peer_auth_signature.test.ts`「a signatureHash naming sha384 signs and advertises sha256 (both roles)」（server / client とも sha384 を指定してクライアント認証ありで接続する。修正前の HEAD で失敗）、`self12_hvr_rechallenge.test.ts`「unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello」（挙動の固定。修正前から通る）。
+
+32. **レビューでの決定（5 回目のレビュー、リトライ上限到達後の対応）: DTLS 1.3 の RSA 鍵長上限で送る alert**
+   - 追加要件 28 で DTLS 1.3 の CertificateVerify にも入れた RSA 鍵長の上限は、`Error("unsupported_certificate: ...")` を投げていたため、1.3 エンジンの `alertDescForHandshakeError`（`flight-tx.ts`）がメッセージの `certificate` に合致させて `decrypt_error` を送っていた（README / changelog は `unsupported_certificate` と記載）。`DtlsProtocolError(message, AlertDesc.UnsupportedCertificate)` で投げ、`alertDescription` から `unsupported_certificate` を送る。
+   - 回帰テスト: `tests/cipher/tls13/signature.test.ts` は例外メッセージに加え、`alertDescForHandshakeError` が返す alert が `unsupported_certificate` であることを確認する（plain の `Error` に戻すと 51 になり失敗することを確認）。
+   - この修正は 5 回目（上限）のレビューの指摘への対応で、確認レビューは受けていない。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -371,6 +381,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 28（pion/dtls v3.1.13 / v3.1.14 の各修正との照合結果が記録され、不足していた RSA 鍵長の上限・CertificateRequest に合わない client 証明書・要求していない client 証明書・空の証明書エントリの修正がテストで示されている）。
 - [ ] 追加要件 29（cookie 前の ClientHello で server の採番が変わらない、48 bit の番号が wrap しない、独自採番の server の再チャレンジに従う）がテストで示されている。
 - [ ] 追加要件 30（decode / 交渉の失敗で alert を送る、すべてのレコード番号が同じ採番を通る、echo しない server の既知の制約の理由が記載されている）がテストと文書で示されている。
+- [ ] 追加要件 31（DTLS 1.2 の署名の広告・交渉・CertificateRequest の照合が実際の SHA-256 の組で行われる、HVR のレコード番号の衝突時の挙動が文書・テストと一致する）がテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

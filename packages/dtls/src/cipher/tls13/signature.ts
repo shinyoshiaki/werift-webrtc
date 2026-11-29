@@ -7,6 +7,8 @@ import {
 } from "crypto";
 import { normalizePem } from "../../context/cipher";
 import { buildCertificateVerifyContent } from "../../handshake/message/tls13/certificateVerify";
+import { AlertDesc } from "../../record/const";
+import { DtlsProtocolError } from "../../version";
 import { MAX_PEER_RSA_KEY_BITS, SignatureScheme } from "../const";
 import { hashSha256 } from "./hkdf";
 
@@ -151,8 +153,9 @@ export function verifyCertificateVerify(
     key.asymmetricKeyType === "rsa" &&
     (key.asymmetricKeyDetails?.modulusLength ?? 0) > MAX_PEER_RSA_KEY_BITS
   ) {
-    throw new Error(
+    throw new DtlsProtocolError(
       `unsupported_certificate: peer RSA key exceeds ${MAX_PEER_RSA_KEY_BITS} bits`,
+      AlertDesc.UnsupportedCertificate,
     );
   }
 

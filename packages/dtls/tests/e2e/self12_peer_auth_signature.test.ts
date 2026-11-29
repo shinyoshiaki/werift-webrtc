@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { DtlsAlertError } from "../../src";
+import type { HashAlgorithm } from "../../src/cipher/const";
 import { HandshakeType } from "../../src/handshake/const";
 import { Certificate } from "../../src/handshake/message/certificate";
 import { AlertDesc, ContentType } from "../../src/record/const";
@@ -736,5 +737,39 @@ describe("e2e/self12 peer auth: negotiation failure on an authenticated path", (
     const remote = seen.clientErrors[0] as DtlsAlertError;
     expect(remote.source).toBe("remote");
     expect(remote.description).toBe(AlertDesc.HandshakeFailure);
+  });
+});
+
+describe("e2e/self12 peer auth: configured signatureHash and the hash actually signed", () => {
+  test("a signatureHash naming sha384 signs and advertises sha256 (both roles)", async () => {
+    // Arrange: server / client とも signatureHash に sha384 を指定し、クライアント認証あり
+    //（werift の DTLS 1.2 の署名は常に SHA-256）
+    const sha384 = (type: "ec" | "rsa") => ({
+      ...certificateOptions(type),
+      signatureHash: {
+        ...certificateOptions(type).signatureHash,
+        hash: 5 as typeof HashAlgorithm.sha256_4, // sha384
+      },
+    });
+    const pair = createDtlsPair({
+      server: { ...sha384("rsa"), certificateRequest: true },
+      client: sha384("ec"),
+    });
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect().catch(() => {});
+    await waitUntil(
+      () =>
+        (seen.clientConnected && seen.serverConnected) ||
+        seen.clientErrors.length + seen.serverErrors.length > 0,
+      10_000,
+    );
+
+    // Assert: ServerKeyExchange / CertificateVerify は実際の署名（sha256）を名乗り、
+    // 交渉・CertificateRequest の照合も sha256 で行われて両側が接続する
+    expect(seen.clientErrors).toEqual([]);
+    expect(seen.serverErrors).toEqual([]);
+    expect(seen.clientConnected && seen.serverConnected).toBe(true);
   });
 });

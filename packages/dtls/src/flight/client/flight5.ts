@@ -294,7 +294,8 @@ export class Flight5 extends Flight {
    * Test: tests/e2e/self12_peer_auth_signature.test.ts "a CertificateRequest that does not list this client's certificate type or signature algorithm fails with insufficient_security"
    */
   private assertCertificateRequestSatisfiable() {
-    const local = this.cipher.signatureHashAlgorithm;
+    // The pair the CertificateVerify is actually signed with (sha256).
+    const local = this.cipher.signedSignatureHash;
     const certificateType =
       local?.signature === SignatureAlgorithm.ecdsa_3
         ? 64 // ecdsa_sign

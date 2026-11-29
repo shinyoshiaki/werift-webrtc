@@ -42,6 +42,20 @@ export class CipherContext {
   cipher!: AEADCipher;
   namedCurve!: NamedCurveAlgorithms;
   signatureHashAlgorithm?: SignatureHash;
+
+  /**
+   * The (hash, signature) pair this side's DTLS 1.2 signatures (ServerKeyExchange,
+   * CertificateVerify) are made with: always SHA-256 with the configured
+   * signature algorithm, whatever hash `signatureHash` names. Negotiation and
+   * the advertised algorithm use this pair so they match what is signed.
+   * Test: tests/e2e/self12_peer_auth_signature.test.ts "a signatureHash naming sha384 signs and advertises sha256 (both roles)"
+   */
+  get signedSignatureHash(): SignatureHash | undefined {
+    const configured = this.signatureHashAlgorithm;
+    return configured
+      ? { hash: HashAlgorithm.sha256_4, signature: configured.signature }
+      : undefined;
+  }
   localCert!: Buffer;
   localPrivateKey!: KeyObject;
 

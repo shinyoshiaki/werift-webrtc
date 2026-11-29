@@ -78,13 +78,15 @@ export function validateAndNegotiateClientHello(
 
           const signatureHash = Signature.fromData(extension.data).data;
           log(dtls.sessionId, "hash,signature", signatureHash);
-          const signature = signatureHash.find(
-            (v) => v.signature === cipher.signatureHashAlgorithm?.signature,
-          )?.signature;
-          const hash = signatureHash.find(
-            (v) => v.hash === cipher.signatureHashAlgorithm?.hash,
-          )?.hash;
-          if (signature == undefined || hash == undefined) {
+          // RFC 5246 §7.4.1.4.1: the pair this side signs with
+          // (ServerKeyExchange) must be one the client offered.
+          const signed = cipher.signedSignatureHash;
+          if (
+            !signed ||
+            !signatureHash.some(
+              (v) => v.hash === signed.hash && v.signature === signed.signature,
+            )
+          ) {
             throw new Error("invalid signatureHash");
           }
         }
