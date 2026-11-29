@@ -62,8 +62,18 @@ export function randomForwardScript(
 
 /** One operation on a NACK retransmission history (`retransmissionHistory.ts`). */
 export type HistoryStep =
-  /** Send the next media packet (contiguous seq) of `bytes`, `advanceMs` after the previous step. */
-  | { type: "put"; bytes: number; advanceMs: number }
+  /**
+   * Send a media packet of `bytes`, `advanceMs` after the previous step: the
+   * next seq after skipping `gap` numbers (a relay that lost packets), or with
+   * `duplicate` the seq of the previous packet again (a replaced entry).
+   */
+  | {
+      type: "put";
+      bytes: number;
+      advanceMs: number;
+      gap: number;
+      duplicate: boolean;
+    }
   /**
    * NACK the packet sent `back` packets ago (0 = the latest), or with
    * `repeat` the same packet as the previous NACK.
@@ -72,7 +82,8 @@ export type HistoryStep =
 
 /**
  * Random history bounds (each may be omitted or invalid) and `length` steps
- * of contiguous media from a random start seq (so many seeds wrap at 65535),
+ * of media (with gaps and repeated seqs) from a random start seq (so many
+ * seeds wrap at 65535),
  * with NACKs reaching beyond every bound.
  */
 export function randomHistoryScript(rng: SeededRandom, length: number) {
@@ -98,7 +109,13 @@ export function randomHistoryScript(rng: SeededRandom, length: number) {
         advanceMs,
       });
     } else {
-      steps.push({ type: "put", bytes: rng.int(13, 1500), advanceMs });
+      steps.push({
+        type: "put",
+        bytes: rng.int(13, 1500),
+        advanceMs,
+        gap: rng.chance(0.3) ? rng.int(1, 40) : 0,
+        duplicate: rng.chance(0.05),
+      });
     }
   }
   return { options, startSeq, steps };

@@ -169,21 +169,23 @@ describe("rtp sender property", propertyOptions(), () => {
         );
       }
 
-      // Assert: NACK 用 cache（切替で空になる）は最後の epoch の各番号の最後の media を
-      //         保持し、padding-only では上書きされない
-      const lastBySlot = new Map<
-        number,
-        { wire: number; payloadByte: number }
-      >();
+      // Assert: NACK 履歴（切替で空になる）は最後の epoch の media を送信順に数えた直近 128 個で、
+      //         同じ番号は最後に送った中身に置き換わり、padding-only では上書きされない
+      const model = new Map<number, number>();
       for (const s of epochs.at(-1)!) {
         if (s.forwardedPadding) continue;
         const wire = (s.seq + lastOffset) & 0xffff;
-        lastBySlot.set(wire % 128, { wire, payloadByte: s.payloadByte });
+        model.delete(wire);
+        model.set(wire, s.payloadByte);
+        if (model.size > 128) model.delete(model.keys().next().value!);
       }
-      for (const s of lastBySlot.values()) {
-        const kept = historyBeforeStop.get(s.wire);
-        expect(kept?.header.sequenceNumber).toBe(s.wire);
-        expect(kept?.payload[0]).toBe(s.payloadByte);
+      expect([...historyBeforeStop.keys()].sort((a, b) => a - b)).toEqual(
+        [...model.keys()].sort((a, b) => a - b),
+      );
+      for (const [wire, payloadByte] of model) {
+        const kept = historyBeforeStop.get(wire);
+        expect(kept?.header.sequenceNumber).toBe(wire);
+        expect(kept?.payload[0]).toBe(payloadByte);
       }
       // Assert: 履歴は既定の 128 個を超えず、stop で空になる
       expect(historyBeforeStop.size).toBeLessThanOrEqual(128);
@@ -262,6 +264,8 @@ describe("rtp sender property", propertyOptions(), () => {
     evictedByCount: 0,
     evictedByBytes: 0,
     wrapped: 0,
+    gapped: 0,
+    replaced: 0,
   };
 
   test.each(cases)(
@@ -295,16 +299,31 @@ describe("rtp sender property", propertyOptions(), () => {
         }
       };
       let now = 0;
-      let sent = 0;
+      let nextSeq = startSeq;
+      // 送った順の seq (飛び番号・重複を含む)
+      const sentSeqs: number[] = [];
       let lastNackIndex: number | undefined;
 
       for (const step of script) {
         now += step.advanceMs;
         if (step.type === "put") {
           // Act: 次の連番を送る
-          const seq = (startSeq + sent++) & 0xffff;
-          if (seq === 0 && sent > 1) historyCoverage.wrapped++;
+          if (step.duplicate && sentSeqs.length > 0) {
+            historyCoverage.replaced++;
+          } else {
+            nextSeq += step.gap;
+            if (step.gap > 0) historyCoverage.gapped++;
+          }
+          const seq =
+            step.duplicate && sentSeqs.length > 0
+              ? sentSeqs.at(-1)!
+              : nextSeq++ & 0xffff;
+          sentSeqs.push(seq);
+          if (sentSeqs.length > 1 && seq < sentSeqs.at(-2)!)
+            historyCoverage.wrapped++;
           history.put(historyPacket(seq, step.bytes), now);
+          const replaced = model.findIndex((e) => e.seq === seq);
+          if (replaced >= 0) model.splice(replaced, 1);
           model.push({
             seq,
             bytes: step.bytes,
@@ -317,9 +336,10 @@ describe("rtp sender property", propertyOptions(), () => {
           const index =
             step.repeat && lastNackIndex !== undefined
               ? lastNackIndex
-              : sent - 1 - step.back;
+              : sentSeqs.length - 1 - step.back;
           lastNackIndex = index;
-          const seq = (startSeq + index) & 0xffff;
+          // 何も送っていない・範囲外の index は、送っていない seq の NACK
+          const seq = index >= 0 ? sentSeqs[index] : (startSeq - 1) & 0xffff;
           const got = history.getForRetransmission(seq, now);
           evictModel(now);
           const entry =
@@ -366,6 +386,8 @@ describe("rtp sender property", propertyOptions(), () => {
       expect(historyCoverage.evictedByCount).toBeGreaterThan(0);
       expect(historyCoverage.evictedByBytes).toBeGreaterThan(0);
       expect(historyCoverage.wrapped).toBeGreaterThan(0);
+      expect(historyCoverage.gapped).toBeGreaterThan(0);
+      expect(historyCoverage.replaced).toBeGreaterThan(0);
     },
   );
 });

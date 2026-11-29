@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   GccBandwidthEstimator,
   RTCPeerConnection,
+  RTCRtpCodecParameters,
   type RTCRtpSender,
   RtpPacket,
   type SentInfo,
@@ -171,6 +172,65 @@ describe("RetransmissionHistory bounds", () => {
     expect(history.getForRetransmission(7, 49)).toBeUndefined();
     expect(history.getForRetransmission(7, 50)).toBeDefined();
     expect(history.getStats()).toMatchObject({ hits: 2, suppressed: 1 });
+  });
+
+  test("seq が飛んでも件数は実際の保持数で数え、衝突する seq を早期に失わない", () => {
+    // Arrange: 4 個まで保持する履歴に、スロット数で衝突しうる seq (1 と 5) を入れる
+    const history = new RetransmissionHistory({ maxPackets: 4 });
+
+    // Act: 飛び番号 (中継元で欠落) を含む seq を送る
+    for (const seq of [1, 5, 9, 13]) history.put(historyPacket(seq), 0);
+
+    // Assert: 4 個すべてが引け、追い出しは起きていない
+    expect([1, 5, 9, 13].map((seq) => history.peek(seq) !== undefined)).toEqual(
+      [true, true, true, true],
+    );
+    expect(history.size).toBe(4);
+    expect(history.getStats().evictedByCount).toBe(0);
+
+    // Act: 5 個目を入れる
+    history.put(historyPacket(17), 0);
+
+    // Assert: 最も古い seq 1 だけが件数超過で追い出される
+    expect(history.peek(1)).toBeUndefined();
+    expect([5, 9, 13, 17].every((seq) => history.peek(seq))).toBe(true);
+    expect(history.getStats().evictedByCount).toBe(1);
+  });
+
+  test("同じ seq の再登録は置き換えで、追い出しとして数えず byte も二重に数えない", () => {
+    // Arrange
+    const history = new RetransmissionHistory({ maxPackets: 4 });
+    history.put(historyPacket(7, 1000, 1), 0);
+    history.put(historyPacket(8, 500), 0);
+    const bytesBefore = history.bytes;
+
+    // Act: seq 7 を別内容 (同じサイズ) で再登録する
+    history.put(historyPacket(7, 1000, 2), 1);
+
+    // Assert: 件数・byte・統計は変わらず、新しい内容が引ける
+    expect(history.size).toBe(2);
+    expect(history.bytes).toBe(bytesBefore);
+    expect(history.getStats()).toMatchObject({
+      evictedByCount: 0,
+      evictedByBytes: 0,
+      evictedByAge: 0,
+    });
+    expect(history.getForRetransmission(7, 1)!.payload[0]).toBe(2);
+  });
+
+  test("再登録した seq は送信順で最新になり、古い順の追い出しに使われない", () => {
+    // Arrange: 3 個保持する履歴に 1,2,3 を入れ、1 を再登録する
+    const history = new RetransmissionHistory({ maxPackets: 3 });
+    for (const seq of [1, 2, 3]) history.put(historyPacket(seq), 0);
+    history.put(historyPacket(1), 1);
+
+    // Act
+    history.put(historyPacket(4), 2);
+
+    // Assert: 最も古い 2 が追い出され、再登録した 1 は残る
+    expect(history.peek(2)).toBeUndefined();
+    expect([1, 3, 4].every((seq) => history.peek(seq))).toBe(true);
+    expect(history.getStats().evictedByCount).toBe(1);
   });
 
   test("clear 後は何も引けず、byte もパケット数も 0 に戻る", () => {
@@ -398,6 +458,86 @@ describe("RTCRtpSender retransmissionHistory", () => {
       packets: 0,
       bytes: 0,
     });
+  });
+
+  test("RED: 再送は実際に送った RED payload / PT で、RTX あり・なしの両方で復元できる", async () => {
+    // Arrange: RED (PT 98, 主 codec VP8 PT 96) を送信 codec にした sender
+    const codecs = [
+      new RTCRtpCodecParameters({
+        mimeType: "video/red",
+        clockRate: 90000,
+        payloadType: 98,
+        parameters: "96/96",
+      }),
+      new RTCRtpCodecParameters({
+        mimeType: "video/VP8",
+        clockRate: 90000,
+        payloadType: 96,
+      }),
+      new RTCRtpCodecParameters({
+        mimeType: "video/rtx",
+        clockRate: 90000,
+        payloadType: 97,
+        parameters: "apt=96",
+      }),
+    ];
+    for (const rtx of [false, true]) {
+      const { sender, sentPackets } = await prepareConnectedSender(undefined, {
+        codecs: rtx ? codecs : codecs.slice(0, 2),
+        retransmissionHistory: { maxPackets: 64 },
+      });
+      started.push(sender);
+      await sendMediaRange(sender, 0, 3, 50);
+      const original = sentPackets[1];
+      sentPackets.length = 0;
+
+      // Act: 2 番目のパケットを NACK する
+      nack(sender, [original.header.sequenceNumber]);
+      await vi.waitFor(() => expect(sentPackets).toHaveLength(1));
+
+      // Assert: 再送の payload は元の wire payload (RED 化後) と同じで、
+      // 履歴が RED 化前の payload を持つことはない
+      const resent = sentPackets[0];
+      const restored = rtx
+        ? unwrapRtx(
+            new RtpPacket(resent.header, resent.payload),
+            98,
+            sender.ssrc,
+          )
+        : new RtpPacket(resent.header, resent.payload);
+      expect(restored.payload.equals(original.payload)).toBe(true);
+      expect(restored.header.payloadType).toBe(original.header.payloadType);
+      expect(restored.header.sequenceNumber).toBe(
+        original.header.sequenceNumber,
+      );
+      expect(restored.payload.length).toBeGreaterThan(50);
+      // Assert: RTX の場合は RTX SSRC / PT で送られている
+      if (rtx) expect(resent.header.payloadType).toBe(97);
+    }
+  });
+
+  test("GCC: キューで待つ再送はソース切替で捨てられ、切替後に旧ソースのパケットを送らない", async () => {
+    // Arrange: 速い pacing で 10 個送り、その後 pacing を絞って再送を待たせる
+    const gcc = new GccBandwidthEstimator(100_000);
+    const { sender, sentPackets } = await prepareConnectedSender(gcc, {
+      rtx: false,
+      retransmissionHistory: { maxPackets: 64 },
+    });
+    started.push(sender);
+    settleGccProbe(gcc, { pacingBps: 50_000_000 });
+    await sendMediaRange(sender, 0, 10, 1000);
+    settleGccProbe(gcc, { pacingBps: 8_000 });
+    sentPackets.length = 0;
+
+    // Act: 複数の seq を NACK し、キューまたは pacing 待ちの間にソースを切り替える
+    nack(sender, [1, 2, 3, 4, 5]);
+    await setTimeout(0);
+    const sentBeforeSwitch = sentPackets.length;
+    sender.replaceRTP({ sequenceNumber: 5000, timestamp: 0 });
+    await setTimeout(1500);
+
+    // Assert: 切替後に旧ソースの再送は 1 つも送られない
+    expect(sentPackets.length).toBe(sentBeforeSwitch);
   });
 
   test("padding-only の seq は履歴に入らず、NACK されても再送しない", async () => {

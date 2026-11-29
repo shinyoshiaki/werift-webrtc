@@ -1127,6 +1127,7 @@ export class RTCRtpSender {
       });
       rtpPayload = this.redEncoder.build().serialize();
     }
+    const redPayload = rtpPayload;
     const payloadOctetsForSr = rtpPayload.length;
     if (header.padding && header.paddingSize > 0) {
       rtpPayload = appendRfc3550Padding(rtpPayload, header.paddingSize);
@@ -1150,7 +1151,12 @@ export class RTCRtpSender {
     } else {
       this.stats.recordMediaSent(header.serializeSize, payloadOctetsForSr);
       if (!isPaddingOnlyRtpPacket(rtp)) {
-        this.retransmissionHistory.put(rtp, performance.now());
+        // Keep what went on the wire: a RED packet is retransmitted with its
+        // RED payload (padding is re-appended from the header on resend).
+        this.retransmissionHistory.put(
+          useRed ? new RtpPacket(header, redPayload) : rtp,
+          performance.now(),
+        );
       }
     }
 
@@ -1278,13 +1284,21 @@ export class RTCRtpSender {
       } else {
         retransmission = cached.clone();
       }
+      // A retransmission belongs to the source it was sent under: a source
+      // switch while it waits (queue / pacing) drops it.
+      const sourceEpoch = this.sourceEpoch;
       this.dispatchOutgoing(
         () =>
           this.sendRtpInternal(retransmission, {
             injectProbePadding: false,
             isRetransmission: true,
+            sourceEpoch,
           }),
-        { kind: "rtx", bytes: estimateOutgoingBytes(retransmission) },
+        {
+          kind: "rtx",
+          bytes: estimateOutgoingBytes(retransmission),
+          sourceEpoch,
+        },
       ).catch((error) => log("retransmission failed", seqNum, error));
     }
   }
