@@ -378,7 +378,7 @@ Each `RTCRtpSender` keeps the media packets it sent (as sent on the wire: SSRC, 
 | --- | --- | --- |
 | `durationMs` | a packet sent longer ago is not retransmitted | no age limit |
 | `maxPackets` | packets kept (at most 32768) | 128, or 4096 with `durationMs` |
-| `maxBytes` | logical bytes kept (RTP header + payload; a payload shared by several senders counts for each) | unlimited, or 8 MiB with `durationMs` |
+| `maxBytes` | logical bytes kept (RTP header + every payload an entry holds: with RED both the RED payload and the payload before RED encoding; a payload shared by several senders counts for each) | unlimited, or 8 MiB with `durationMs` |
 | `minRetransmitIntervalMs` | a repeated NACK for a packet retransmitted less than this long ago is ignored | 0 (always retransmit) |
 
 ```ts
@@ -394,7 +394,7 @@ const pc = new RTCPeerConnection({
 sender.getRetransmissionHistoryStats(); // { packets, bytes, hits, misses, suppressed, evictedByAge, evictedByCount, evictedByBytes }
 ```
 
-The setting applies to senders created afterwards (`setConfiguration()` does not change existing senders). The history is emptied when the sender's source changes (`replaceTrack(track)`, `onSourceChanged`) and when the sender stops. Budget memory per viewer: N senders keep up to N × `maxBytes`, though payloads relayed from one track are shared.
+The setting applies to senders created afterwards (`setConfiguration()` does not change existing senders). The history is emptied, and retransmissions still waiting to be written are dropped, when the sender's source changes (`replaceTrack(track)`, `replaceTrack(null)`, `onSourceChanged`), when a negotiation changes the send codec, its primary codec, RED or the header extension IDs (a change of the RTX payload type alone keeps the history), and when the sender stops. Budget memory per viewer: N senders count at most N × `maxBytes` of payload and header bytes. Payloads relayed from one track are shared, so the memory actually used can be lower; per-packet bookkeeping (about one small object per kept packet) comes on top.
 
 ## Demos
 

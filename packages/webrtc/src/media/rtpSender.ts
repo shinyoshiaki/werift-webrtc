@@ -268,6 +268,14 @@ export class RTCRtpSender {
   private sourceEpoch = 0;
   /** Aborted on every source epoch bump to wake probe / pacing waits. */
   private sourceEpochCancel = new AbortController();
+  /**
+   * Bumped when a negotiation changes what the sent bits mean (send codec,
+   * primary codec, RED, header extension IDs). Every history entry and every
+   * queued retransmission belongs to the current one; see
+   * {@link refreshSendFormat}.
+   */
+  private sendFormatEpoch = 0;
+  private sendFormatKey = "";
   private readonly pendingRtpEnabled: boolean;
   codec?: RTCRtpCodecParameters;
   private negotiatedCodecs: RTCRtpCodecParameters[] = [];
@@ -486,6 +494,43 @@ export class RTCRtpSender {
     }
     this.rtxPayloadType = snapshot.rtxPayloadType;
     this.redRedundantPayloadType = snapshot.redRedundantPayloadType;
+    this.refreshSendFormat();
+  }
+
+  /**
+   * A kept packet is retransmitted with the payload type it was sent with
+   * (same SSRC) or inside RTX bound to its primary codec (apt), and with the
+   * header extensions it was sent with. Both are only valid while those
+   * payload types and extension IDs mean the same thing, so a negotiation
+   * that changes the send / primary codec, RED or the extension map drops
+   * the history and the retransmissions still waiting to be written. An RTX
+   * payload type change alone keeps them: RTX is wrapped at retransmission
+   * time.
+   */
+  private refreshSendFormat() {
+    const codecKey = (codec: RTCRtpCodecParameters | undefined) =>
+      codec
+        ? [
+            codec.payloadType,
+            codec.mimeType.toLowerCase(),
+            codec.clockRate,
+            codec.channels ?? "",
+            codec.parameters ?? "",
+          ].join(":")
+        : "-";
+    const key = [
+      codecKey(this.codec),
+      codecKey(this.sendPrimaryCodec),
+      this.redRedundantPayloadType ?? "-",
+      this.headerExtensions
+        .map(({ id, uri }) => `${id}=${uri}`)
+        .sort()
+        .join(","),
+    ].join("|");
+    if (key === this.sendFormatKey) return;
+    this.sendFormatKey = key;
+    this.sendFormatEpoch++;
+    this.retransmissionHistory.clear();
   }
 
   prepareSend(params: RTCRtpSendParameters) {
@@ -523,6 +568,7 @@ export class RTCRtpSender {
     ) {
       this.redRedundantPayloadType = this.sendPrimaryCodec.payloadType;
     }
+    this.refreshSendFormat();
     void this.drainPendingRtp();
   }
 
@@ -985,6 +1031,11 @@ export class RTCRtpSender {
       sourceEpoch?: number;
       /** Called once the packet was written to the DTLS transport. */
       onWritten?: () => void;
+      /**
+       * Retransmission only: the send format epoch it was taken from the
+       * history under; dropped when a negotiation changed it meanwhile.
+       */
+      sendFormatEpoch?: number;
     } = {},
   ) {
     if (this.stopped) return;
@@ -1053,6 +1104,8 @@ export class RTCRtpSender {
       header.payloadType = this.codec.payloadType;
       header.timestamp = this.continuity.mapTimestamp(inputTimestamp);
     }
+    // The payload type above (and the RED decision below) belong to this epoch.
+    const sendFormatEpoch = this.sendFormatEpoch;
 
     header.extensions = buildSendHeaderExtensions(
       header.extensions,
@@ -1109,6 +1162,13 @@ export class RTCRtpSender {
     if (this.isStaleSource(opts.sourceEpoch)) {
       return;
     }
+    // A retransmission prepared under other payload type / extension meanings.
+    if (
+      opts.sendFormatEpoch !== undefined &&
+      opts.sendFormatEpoch !== this.sendFormatEpoch
+    ) {
+      return;
+    }
 
     if (opts.isProbePadding) {
       // RTX owns its sequence space, so padding never shifts media numbers.
@@ -1154,7 +1214,12 @@ export class RTCRtpSender {
       this.stats.recordRetransmissionSent(header.serializeSize, payload.length);
     } else {
       this.stats.recordMediaSent(header.serializeSize, payloadOctetsForSr);
-      if (!isPaddingOnlyRtpPacket(rtp)) {
+      // A negotiation during the pacing wait cleared the history for other
+      // payload type meanings: do not put this packet into the new one.
+      if (
+        !isPaddingOnlyRtpPacket(rtp) &&
+        sendFormatEpoch === this.sendFormatEpoch
+      ) {
         // Keep what went on the wire: a RED packet is retransmitted with its
         // RED payload (padding is re-appended from the header on resend).
         // RTX is associated with the primary codec (apt), so an RTX
@@ -1293,9 +1358,11 @@ export class RTCRtpSender {
       } else {
         retransmission = cached.clone();
       }
-      // A retransmission belongs to the source it was sent under: a source
-      // switch while it waits (queue / pacing) drops it.
+      // A retransmission belongs to the source and the payload type meanings
+      // it was sent under: a source switch or codec renegotiation while it
+      // waits (queue / pacing) drops it.
       const sourceEpoch = this.sourceEpoch;
+      const sendFormatEpoch = this.sendFormatEpoch;
       let written = false;
       this.dispatchOutgoing(
         () =>
@@ -1303,6 +1370,7 @@ export class RTCRtpSender {
             injectProbePadding: false,
             isRetransmission: true,
             sourceEpoch,
+            sendFormatEpoch,
             onWritten: () => {
               written = true;
               this.retransmissionHistory.retransmissionWritten(

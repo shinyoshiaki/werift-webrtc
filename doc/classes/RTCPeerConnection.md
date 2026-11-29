@@ -1639,8 +1639,9 @@ Default: no age limit (only the packet / byte caps apply).
 
 > `optional` **maxBytes?**: `number`
 
-Max logical bytes kept (RTP header + payload of each packet; payloads
-shared with other senders are counted by every sender). Default
+Max logical bytes kept: RTP header + every payload buffer an entry
+holds (with RED, the RED payload and the payload before RED encoding).
+A payload shared with other senders is counted by every sender. Default
 unlimited, or 8 MiB when `durationMs` is set.
 
 ###### retransmissionHistory.maxPackets?
@@ -1648,7 +1649,7 @@ unlimited, or 8 MiB when `durationMs` is set.
 > `optional` **maxPackets?**: `number`
 
 Max packets kept. Default 128, or 4096 when `durationMs` is set.
-Clamped to 1..MAX\_RETRANSMISSION\_HISTORY\_PACKETS.
+Clamped to 1..32768 (half the 16-bit sequence space).
 
 ###### retransmissionHistory.minRetransmitIntervalMs?
 

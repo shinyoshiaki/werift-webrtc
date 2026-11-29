@@ -4,7 +4,9 @@ import {
   GccBandwidthEstimator,
   RTCPeerConnection,
   RTCRtpCodecParameters,
+  RTCRtpHeaderExtensionParameters,
   type RTCRtpSender,
+  RTP_EXTENSION_URI,
   RtpPacket,
   type SentInfo,
   unwrapRtx,
@@ -17,8 +19,10 @@ import {
 import { mockMonotonicClock } from "../fixture";
 import {
   arrangeHistorySender,
+  decodeRetransmission,
   historyPacket,
   nack,
+  renegotiationCases,
   retransmittedSeqs,
   sendMediaRange,
 } from "./retransmissionHistoryTestUtils";
@@ -602,6 +606,211 @@ describe("RTCRtpSender retransmissionHistory", () => {
       // Assert: RTX の場合は RTX SSRC / PT で送られている
       if (rtx) expect(resent.header.payloadType).toBe(97);
     }
+  });
+
+  const sameCodec = (a: RTCRtpCodecParameters, b: RTCRtpCodecParameters) =>
+    a.mimeType.toLowerCase() === b.mimeType.toLowerCase() &&
+    a.clockRate === b.clockRate &&
+    (a.channels ?? 0) === (b.channels ?? 0) &&
+    (a.parameters ?? "") === (b.parameters ?? "");
+  const renegotiationMatrix = [false, true].flatMap((rtx) =>
+    renegotiationCases(rtx).cases.map((c) => ({ rtx, ...c })),
+  );
+
+  test.each(renegotiationMatrix)(
+    "codec 再交渉 (RTX=$rtx, $name): 再送は今の交渉で元と同じ codec・payload に復元でき、意味が変わる交渉では旧 seq を送らない",
+    async ({ rtx, codecs, keeps }) => {
+      // Arrange: VP8 PT 96 (RTX ありなら RTX 97 apt=96) で 3 個送り、再交渉する
+      const { base } = renegotiationCases(rtx);
+      const { sender, sentPackets } = await prepareConnectedSender(undefined, {
+        codecs: base,
+        twcc: false,
+        retransmissionHistory: { maxPackets: 64 },
+      });
+      started.push(sender);
+      await sendMediaRange(sender, 0, 3, 50);
+      const original = sentPackets[1];
+      sender.prepareSend({
+        codecs,
+        headerExtensions: [],
+        muxId: "0",
+        rtcp: { cname: "test", mux: true },
+      });
+      sentPackets.length = 0;
+
+      // Act: 再交渉前に送った seq を NACK する
+      nack(sender, [original.header.sequenceNumber]);
+      await setTimeout(20);
+
+      // Assert: 送られた再送はどれも、今の交渉の PT / apt で元の VP8 と同じ codec・seq・payload に復元できる
+      for (const resent of sentPackets) {
+        const decoded = decodeRetransmission(sender, codecs, resent);
+        expect(decoded).toBeDefined();
+        expect(sameCodec(decoded!.codec, base[0])).toBe(true);
+        expect(decoded!.seq).toBe(original.header.sequenceNumber);
+        expect(decoded!.payload.equals(original.payload)).toBe(true);
+      }
+      // Assert: PT の意味が同じ交渉なら再送し、変わる交渉なら履歴ごと捨てて送らない
+      expect(sentPackets).toHaveLength(keeps ? 1 : 0);
+      if (!keeps) {
+        expect(sender.getRetransmissionHistoryStats().packets).toBe(0);
+      }
+    },
+  );
+
+  test.each([
+    { name: "同じ ID", twccId: 3, keeps: true },
+    { name: "ID を付け替え", twccId: 5, keeps: false },
+  ])(
+    "ヘッダー拡張の再交渉 ($name): 拡張 ID の意味が変わる交渉では旧 seq を送らない",
+    async ({ twccId, keeps }) => {
+      // Arrange: VP8 + RTX + TWCC (id 3) で 3 個送り、TWCC の ID だけ変えうる再交渉をする
+      const { sender, sentPackets } = await prepareConnectedSender(undefined, {
+        retransmissionHistory: { maxPackets: 64 },
+      });
+      started.push(sender);
+      await sendMediaRange(sender, 0, 3, 50);
+      const original = sentPackets[1];
+      sender.prepareSend({
+        codecs: renegotiationCases(true).base,
+        headerExtensions: [
+          new RTCRtpHeaderExtensionParameters({
+            id: twccId,
+            uri: RTP_EXTENSION_URI.transportWideCC,
+          }),
+        ],
+        muxId: "0",
+        rtcp: { cname: "test", mux: true },
+      });
+      sentPackets.length = 0;
+
+      // Act: 再交渉前に送った seq を NACK する
+      nack(sender, [original.header.sequenceNumber]);
+      await setTimeout(20);
+
+      // Assert: 拡張 ID が同じなら再送し、付け替えたら履歴ごと捨てて送らない
+      expect(sentPackets).toHaveLength(keeps ? 1 : 0);
+    },
+  );
+
+  test("codec 再交渉: pacing で待つ再送は捨てられ、待っていたメディアは新しい履歴に入らない", async () => {
+    // Arrange: 速い pacing で 10 個送り、その後 pacing を絞る
+    const gcc = new GccBandwidthEstimator(100_000);
+    const { sender, sentPackets } = await prepareConnectedSender(gcc, {
+      rtx: true,
+      retransmissionHistory: { maxPackets: 64 },
+    });
+    started.push(sender);
+    settleGccProbe(gcc, { pacingBps: 50_000_000 });
+    await sendMediaRange(sender, 0, 10, 1000);
+    settleGccProbe(gcc, { pacingBps: 8_000 });
+    sentPackets.length = 0;
+    const h264 = [
+      new RTCRtpCodecParameters({
+        mimeType: "video/H264",
+        clockRate: 90000,
+        payloadType: 98,
+        parameters: "packetization-mode=1",
+      }),
+      new RTCRtpCodecParameters({
+        mimeType: "video/rtx",
+        clockRate: 90000,
+        payloadType: 99,
+        parameters: "apt=98",
+      }),
+    ];
+
+    // Act: 再送とメディアを pacing で待たせている間に H.264 へ再交渉する
+    nack(sender, [1, 2, 3, 4, 5]);
+    void sendMediaRange(sender, 10, 3, 1000);
+    await setTimeout(0);
+    const sentBeforeSwitch = sentPackets.length;
+    sender.prepareSend({
+      codecs: h264,
+      headerExtensions: [
+        new RTCRtpHeaderExtensionParameters({
+          id: 3,
+          uri: RTP_EXTENSION_URI.transportWideCC,
+        }),
+      ],
+      muxId: "0",
+      rtcp: { cname: "test", mux: true },
+    });
+    await setTimeout(1500);
+
+    // Assert: 再交渉後に旧 codec の再送 (RTX PT 99 で包んだ VP8) は送られない
+    const resentAfter = sentPackets
+      .slice(sentBeforeSwitch)
+      .filter((p) => p.header.ssrc === sender.rtxSsrc);
+    expect(resentAfter).toHaveLength(0);
+    // Assert: 履歴に残るのは新しい codec (PT 98) で送ったパケットだけ
+    for (let seq = 0; seq < 13; seq++) {
+      const kept = sender.retransmissionHistory.peek(seq);
+      if (kept) expect(kept.header.payloadType).toBe(98);
+    }
+
+    // Act: 再送なしでメディアだけを pacing で待たせ、待っている間に VP8 へ戻す
+    sentPackets.length = 0;
+    void sendMediaRange(sender, 100, 3, 1000);
+    await setTimeout(0);
+    sender.prepareSend({
+      codecs: [
+        new RTCRtpCodecParameters({
+          mimeType: "video/VP8",
+          clockRate: 90000,
+          payloadType: 96,
+        }),
+      ],
+      headerExtensions: [
+        new RTCRtpHeaderExtensionParameters({
+          id: 3,
+          uri: RTP_EXTENSION_URI.transportWideCC,
+        }),
+      ],
+      muxId: "0",
+      rtcp: { cname: "test", mux: true },
+    });
+    await setTimeout(1500);
+
+    // Assert: 再交渉前に PT を決めて待っていたメディア (PT 98) は新しい履歴に入らず、
+    // 残っているのは今の codec (PT 96) で送ったものだけ
+    expect(sentPackets.some((p) => p.header.payloadType === 98)).toBe(true);
+    for (const sent of sentPackets) {
+      const kept = sender.retransmissionHistory.peek(
+        sent.header.sequenceNumber,
+      );
+      if (kept) expect(kept.header.payloadType).toBe(96);
+    }
+  });
+
+  test("RED: byte 計上は RED payload と RED 化前の payload の両方を含む", async () => {
+    // Arrange: RED (PT 98, 主 codec VP8 PT 96) の sender
+    const { sender, sentPackets } = await prepareConnectedSender(undefined, {
+      codecs: [
+        new RTCRtpCodecParameters({
+          mimeType: "video/red",
+          clockRate: 90000,
+          payloadType: 98,
+          parameters: "96/96",
+        }),
+        new RTCRtpCodecParameters({
+          mimeType: "video/VP8",
+          clockRate: 90000,
+          payloadType: 96,
+        }),
+      ],
+      retransmissionHistory: { maxPackets: 64 },
+    });
+    started.push(sender);
+
+    // Act: 50 byte の payload を 1 個送る
+    await sendMediaRange(sender, 0, 1, 50);
+
+    // Assert: 履歴の byte は wire の RED パケット + 保持している主 payload 50 byte
+    expect(sentPackets).toHaveLength(1);
+    expect(sender.getRetransmissionHistoryStats().bytes).toBe(
+      sentPackets[0].size + 50,
+    );
   });
 
   test("GCC: キューで待つ再送はソース切替で捨てられ、切替後に旧ソースのパケットを送らない", async () => {

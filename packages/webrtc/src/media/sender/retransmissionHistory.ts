@@ -13,12 +13,13 @@ export type RetransmissionHistoryOptions = {
   durationMs?: number;
   /**
    * Max packets kept. Default 128, or 4096 when `durationMs` is set.
-   * Clamped to 1..{@link MAX_RETRANSMISSION_HISTORY_PACKETS}.
+   * Clamped to 1..32768 (half the 16-bit sequence space).
    */
   maxPackets?: number;
   /**
-   * Max logical bytes kept (RTP header + payload of each packet; payloads
-   * shared with other senders are counted by every sender). Default
+   * Max logical bytes kept: RTP header + every payload buffer an entry
+   * holds (with RED, the RED payload and the payload before RED encoding).
+   * A payload shared with other senders is counted by every sender. Default
    * unlimited, or 8 MiB when `durationMs` is set.
    */
   maxBytes?: number;
@@ -150,7 +151,13 @@ export class RetransmissionHistory {
       packet,
       primary,
       sentAt: nowMs,
-      size: packet.header.serializeSize + packet.payload.length,
+      // RED keeps two payloads (the RED-encoded copy and the primary).
+      size:
+        packet.header.serializeSize +
+        packet.payload.length +
+        (primary && primary.payload !== packet.payload
+          ? primary.payload.length
+          : 0),
       lastRetransmitAt: -Infinity,
       retransmitPending: false,
       prev: this.newest,
