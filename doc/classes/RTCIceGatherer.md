@@ -154,8 +154,9 @@ joins the running gathering).
 - `until: "complete"` (default): resolves when the representative
   sockets' server-reflexive queries and the TURN allocations settled
   (the historical `setLocalDescription()` wait), and rejects when the
-  gathering failed. A call while the gathering already runs resolves at
-  once.
+  gathering failed. A call while a gathering that a background call
+  started still runs joins it (resolves when it settles, never rejects);
+  otherwise it resolves at once.
 - `until: "host"`: resolves once the host candidates are reported
   (`IceConnection.waitForHostCandidates`), without waiting for a
   server; the rest keeps trickling and ends with end-of-candidates and
