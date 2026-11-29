@@ -118,7 +118,15 @@ export class Flight6 extends Flight {
       log(this.dtls.sessionId, "ClientKeyExchange waits for earlier messages");
       return;
     }
-    const message = ClientKeyExchange.deSerialize(cke.fragment);
+    let message: ClientKeyExchange;
+    try {
+      message = ClientKeyExchange.deSerialize(cke.fragment);
+    } catch {
+      throw new HandshakeVerificationError(
+        AlertDesc.DecodeError,
+        "malformed ClientKeyExchange",
+      );
+    }
     deriveKeys(
       this.dtls,
       this.cipher,

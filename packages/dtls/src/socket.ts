@@ -1276,7 +1276,14 @@ export class DtlsSocket {
           );
           return;
         }
-        // Post-pin: handshake failure is association-fatal.
+        // Post-pin: handshake failure is association-fatal. A check that
+        // names its alert (e.g. decode_error of a malformed message) sends
+        // it, as the verification paths do.
+        // Test: tests/e2e/self12_peer_auth_signature.test.ts "a malformed handshake message fails with decode_error (both roles)"
+        if (error instanceof HandshakeVerificationError) {
+          this.failLegacy12HandshakeVerification(error);
+          return;
+        }
         this.reportLegacy12Fatal(e);
       },
     );
@@ -1935,7 +1942,7 @@ export class DtlsSocket {
     }
     const pkt = createPlaintext(this.dtls)(
       [{ type: ContentType.applicationData, fragment: buf }],
-      ++this.dtls.recordSequenceNumber,
+      this.dtls.nextRecordSequenceNumber(),
     )[0];
     // Prefer explicit addr, else TransportContext.pinnedPeer (association pin).
     // Never rely solely on last UDP rinfo (spoof hijack).
@@ -2322,7 +2329,7 @@ export class DtlsSocket {
     const alert = Buffer.from([2, description]); // fatal
     const pkt = createPlaintext(this.dtls)(
       [{ type: ContentType.alert, fragment: alert }],
-      ++this.dtls.recordSequenceNumber,
+      this.dtls.nextRecordSequenceNumber(),
     )[0];
     await this.transport.send(pkt.serialize(), dest);
   }

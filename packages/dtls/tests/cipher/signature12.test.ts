@@ -117,7 +117,7 @@ describe("signature12: verifyServerKeyExchangeSignature", () => {
       // Act: 検証する
       const alert = alertOf(() => verifyServerKeyExchangeSignature(args));
 
-      // Assert: decrypt_error
+      // Assert: 証明書と別の鍵による署名は検証に失敗し、decrypt_error になる
       expect(alert).toBe(AlertDesc.DecryptError);
     },
   );
@@ -139,7 +139,7 @@ describe("signature12: verifyServerKeyExchangeSignature", () => {
     // Act: 検証する
     const alert = alertOf(() => verifyServerKeyExchangeSignature(tampered));
 
-    // Assert: decrypt_error
+    // Assert: 署名対象（ECDHE 公開鍵・client random）が変わると検証に失敗し、decrypt_error になる
     expect(alert).toBe(AlertDesc.DecryptError);
   });
 
@@ -155,7 +155,7 @@ describe("signature12: verifyServerKeyExchangeSignature", () => {
       }),
     );
 
-    // Assert: unsupported_certificate
+    // Assert: 証明書の鍵種別（RSA）が suite（ECDHE_ECDSA）と合わないので unsupported_certificate になる
     expect(alert).toBe(AlertDesc.UnsupportedCertificate);
   });
 
@@ -168,7 +168,7 @@ describe("signature12: verifyServerKeyExchangeSignature", () => {
       verifyServerKeyExchangeSignature({ ...args, signatureAlgorithm: 1 }),
     );
 
-    // Assert: illegal_parameter
+    // Assert: 署名方式（rsa）が証明書の鍵種別（ECDSA）と合わないので illegal_parameter になる
     expect(alert).toBe(AlertDesc.IllegalParameter);
   });
 });
@@ -225,7 +225,7 @@ describe("signature12: verifyCertificateVerify12", () => {
       }),
     );
 
-    // Assert: illegal_parameter
+    // Assert: CertificateRequest で許していない方式（sha384 / rsa）なので illegal_parameter になる
     expect(alert).toBe(AlertDesc.IllegalParameter);
   });
 });

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import type { DtlsAlertError } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { Certificate } from "../../src/handshake/message/certificate";
 import { AlertDesc, ContentType } from "../../src/record/const";
@@ -662,4 +663,78 @@ describe("e2e/self12 peer auth: CertificateRequest the client cannot satisfy", (
       expect(seen.clientConnected).toBe(false);
     },
   );
+});
+
+describe("e2e/self12 peer auth: malformed handshake messages", () => {
+  test.each([
+    {
+      receiver: "client" as const,
+      msgType: HandshakeType.certificate_request_13,
+      body: Buffer.from([5]),
+    },
+    {
+      receiver: "server" as const,
+      msgType: HandshakeType.client_key_exchange_16,
+      body: Buffer.alloc(0),
+    },
+  ])(
+    "a malformed handshake message fails with decode_error (both roles)",
+    async ({ receiver, msgType, body }) => {
+      // Arrange: 受け取る側へ向かうメッセージ（CertificateRequest / ClientKeyExchange）の本文を壊す
+      const pair = createDtlsPair({ server: { certificateRequest: true } });
+      const sender =
+        receiver === "client" ? pair.serverTransport : pair.clientTransport;
+      sender.impair = createHandshakeTamper({ msgType, mutate: () => body });
+      const seen = observeDtlsPair(pair);
+      const errorsOf = () =>
+        receiver === "client" ? seen.clientErrors : seen.serverErrors;
+      const peerErrorsOf = () =>
+        receiver === "client" ? seen.serverErrors : seen.clientErrors;
+
+      // Act: ハンドシェイクを開始する
+      void pair.client.connect().catch(() => {});
+      await waitUntil(
+        () => errorsOf().length > 0 && peerErrorsOf().length > 0,
+        10_000,
+      );
+
+      // Assert: 受け取った側は decode_error の fatal alert で失敗し（黙って終了しない）、
+      // 相手はその alert を受けて再送を続けずに失敗する
+      expect(localAlert(errorsOf())?.description).toBe(AlertDesc.DecodeError);
+      const remote = peerErrorsOf()[0] as DtlsAlertError;
+      expect(remote.source).toBe("remote");
+      expect(remote.description).toBe(AlertDesc.DecodeError);
+      expect(seen.clientConnected || seen.serverConnected).toBe(false);
+    },
+  );
+});
+
+describe("e2e/self12 peer auth: negotiation failure on an authenticated path", () => {
+  test("a cookie-validated ClientHello without a common parameter fails with handshake_failure on an authenticated path", async () => {
+    // Arrange: ICE 認証済み（authenticated-single-peer）の server と、共通の SRTP profile がない client
+    const pair = createDtlsPair({
+      server: {
+        peerIdentityMode: "authenticated-single-peer",
+        srtpProfiles: [7],
+      },
+      client: { srtpProfiles: [1] },
+    });
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始する
+    void pair.client.connect().catch(() => {});
+    await waitUntil(
+      () => seen.serverErrors.length > 0 && seen.clientErrors.length > 0,
+      8000,
+    );
+
+    // Assert: server は handshake_failure の fatal alert で終了し（黙って終了しない）、
+    // client はその alert を受けて再送を続けずに失敗する
+    expect(localAlert(seen.serverErrors)?.description).toBe(
+      AlertDesc.HandshakeFailure,
+    );
+    const remote = seen.clientErrors[0] as DtlsAlertError;
+    expect(remote.source).toBe("remote");
+    expect(remote.description).toBe(AlertDesc.HandshakeFailure);
+  });
 });

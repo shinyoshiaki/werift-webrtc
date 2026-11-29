@@ -89,21 +89,7 @@ export class Flight5 extends Flight {
       return;
     }
 
-    const message = (() => {
-      switch (handshake.msg_type) {
-        case HandshakeType.server_hello_2:
-          return ServerHello.deSerialize(handshake.fragment);
-        case HandshakeType.certificate_11:
-          return decodePeerCertificate(handshake.fragment);
-        // ServerKeyExchange is decoded once, in verifyServerFlight: a
-        // malformed one fails with decode_error there, and its ECDHE key is
-        // adopted only after the signature verified.
-        case HandshakeType.certificate_request_13:
-          return ServerCertificateRequest.deSerialize(handshake.fragment);
-        case HandshakeType.server_hello_done_14:
-          return ServerHelloDone.deSerialize(handshake.fragment);
-      }
-    })();
+    const message = decodeServerFlightMessage(handshake);
 
     if (message) {
       handlers[message.msgType]({
@@ -504,6 +490,37 @@ export class Flight5 extends Flight {
     );
     log(this.dtls.sessionId, "finished", this.cipher.cipher.summary);
     return datagram;
+  }
+}
+
+/**
+ * Decode a message of the server's Flight4. A body that does not parse fails
+ * with decode_error (sent as a fatal alert), not a silent teardown.
+ * Test: tests/e2e/self12_peer_auth_signature.test.ts "a malformed handshake message fails with decode_error (both roles)"
+ */
+function decodeServerFlightMessage(handshake: FragmentedHandshake) {
+  try {
+    return (() => {
+      switch (handshake.msg_type) {
+        case HandshakeType.server_hello_2:
+          return ServerHello.deSerialize(handshake.fragment);
+        case HandshakeType.certificate_11:
+          return decodePeerCertificate(handshake.fragment);
+        // ServerKeyExchange is decoded once, in verifyServerFlight: a
+        // malformed one fails with decode_error there, and its ECDHE key is
+        // adopted only after the signature verified.
+        case HandshakeType.certificate_request_13:
+          return ServerCertificateRequest.deSerialize(handshake.fragment);
+        case HandshakeType.server_hello_done_14:
+          return ServerHelloDone.deSerialize(handshake.fragment);
+      }
+    })();
+  } catch (error) {
+    if (error instanceof HandshakeVerificationError) throw error;
+    throw new HandshakeVerificationError(
+      AlertDesc.DecodeError,
+      `malformed handshake message ${handshake.msg_type}`,
+    );
   }
 }
 

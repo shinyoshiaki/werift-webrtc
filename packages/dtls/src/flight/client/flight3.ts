@@ -119,7 +119,11 @@ export class Flight3 extends Flight {
    *   and an unchanged (deterministic) cookie, as OpenSSL sends it.
    * - Any other record number is the server's own (a server that numbers
    *   independently, such as werift before this change): then the cookie
-   *   already in use or a lower message_seq marks an older answer.
+   *   already in use or a lower message_seq marks an older answer. Known
+   *   limitation: such a server's re-challenge with message_seq 0 is not
+   *   followed; it cannot be told from a late answer to an older copy, and
+   *   following that would resend the ClientHello with a cookie the server
+   *   did not commit.
    */
   private isStaleHelloVerifyRequest(
     clientHello: ClientHello,

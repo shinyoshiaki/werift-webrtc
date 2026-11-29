@@ -267,6 +267,13 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 類似箇所の確認: cookie 前の入力で変わる server の状態は、`flight2` の `dtls.flight = 2` と表示用の `dtls.cookie`（`sessionId`）だけで、コミット後の cookie なし ClientHello は従来どおり無視する。cookie 前のハンドシェイクメッセージ（ClientHello 以外）は追加要件 11 で破棄している。
    - 回帰テスト（いずれも修正前の HEAD で失敗）: `self12_hvr_rechallenge.test.ts`「a pre-cookie ClientHello with the largest record number does not move the server's counters」（別の送信元からレコード番号 2^48 − 1 の cookie なし ClientHello を受けた後も、正当な client と接続する）、「unit/flight2: HVR echoes the message_seq and the record sequence number of the ClientHello」（HVR は番号を返すだけで server のカウンター・`message_seq` を変えない）、「unit/flight3: a re-challenge from a server that numbers its records independently is followed」（client の番号より小さい server 独自の番号でも、新しい cookie・`message_seq` 1 の再チャレンジに従い、`message_seq` 0 の古い応答は捨てる）。`tests/context/dtls.test.ts`（epoch の 48 bit の番号を使い切ると例外）。
 
+30. **レビューでの決定: echo しない server の message_seq 0 の再チャレンジ、decode / 交渉失敗の alert、レコード番号の採番の統一、Assert コメント**
+   - **echo しない server の message_seq 0・新しい cookie の HVR（指摘 1、変更しない）**: レコード番号を echo せず（RFC 6347 §4.2.1 違反）、message_seq 0 で再チャレンジし、ハンドシェイク中に cookie secret を替える server には従わない（develop は新しい cookie の HVR すべてに従っていた）。そのような HVR は「独自採番・message_seq 0・ClientHello のコピーごとに新しい cookie を返す server（変更前の werift）が高 RTT・複製の経路で遅れて返す、古い ClientHello への応答」と区別できない。後者に従うと、server が確定した cookie と違う cookie で ClientHello を送り直し、transcript がずれて Finished の検証に失敗する（追加要件 16 の元の不具合）。回数制限付きで従う案も、1 回目で同じ失敗になるため採らない。前者（3 条件の組み合わせ）のほうがまれで、RFC 準拠の server（OpenSSL `DTLSv1_listen()`、werift）では起きないため、既知の制約として changelog / README / JSDoc に理由とともに記載した。
+   - **decode 失敗・交渉失敗で alert を送る（指摘 2 と同種の箇所）**: socket の handshake のエラー処理（`processLegacy12Handshake` の catch）は、ピアが確定した association で `HandshakeVerificationError` を受けたら、その alert を送る `failLegacy12HandshakeVerification` で終了する（従来は alert なしの `reportLegacy12Fatal`）。client の Flight4 のメッセージ（ServerHello / CertificateRequest / ServerHelloDone）の decode は `decodeServerFlightMessage()`（`flight5.ts`）で、server の ClientKeyExchange の decode は `Flight6.tryDeriveKeys()` で `decode_error` にする（Certificate / SKE / CV は追加要件 28 までで対応済み）。同種の箇所として、ICE 認証済み（`authenticated-single-peer`）の server が cookie 検証済みの ClientHello と交渉できない（共通の曲線・suite・SRTP profile がない）場合も、alert なしの終了から `handshake_failure`（RFC 5246 §7.2.2）に変えた。pin 前（cookie 前・未認証）の入力は従来どおり alert を送らず破棄する。
+   - **レコード番号の採番を 1 か所に（指摘 3）**: アプリデータの `send()`、`sendPlaintextAlert()`、`createAlertRecord()`（`alert.ts`、同種の箇所）の `++dtls.recordSequenceNumber` を `nextRecordSequenceNumber()` に替え、epoch のすべてのレコードが 2^48 − 1 を超えない同じ採番を通る。
+   - **Assert コメント（指摘 4）**: `tests/cipher/signature12.test.ts` の alert 名だけの Assert コメント 5 か所を、確認する結果の日本語の説明に直した。このブランチで変更したテストファイルの Act / Assert コメントを走査し（`git blame` でこのブランチが追加した行に限定）、ほかに日本語の説明がないものはないことを確認した。
+   - 回帰テスト（いずれも修正前の HEAD で失敗）: `self12_peer_auth_signature.test.ts`「a malformed handshake message fails with decode_error (both roles)」（壊れた CertificateRequest を受けた client、壊れた ClientKeyExchange を受けた server が `decode_error` の alert を送り、相手はその alert を受けて失敗する）、「a cookie-validated ClientHello without a common parameter fails with handshake_failure on an authenticated path」（共通の SRTP profile がない ClientHello で ICE 認証済みの server が `handshake_failure` を送る）。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -363,6 +370,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 27（cookie 交換を分割しない・mtu 下限 60、OpenSSL `DTLSv1_listen()` の mtu 61 と再チャレンジで接続、HVR がレコード番号を返す、changelog を 0.29.1 と統合）がテストで示されている。
 - [ ] 追加要件 28（pion/dtls v3.1.13 / v3.1.14 の各修正との照合結果が記録され、不足していた RSA 鍵長の上限・CertificateRequest に合わない client 証明書・要求していない client 証明書・空の証明書エントリの修正がテストで示されている）。
 - [ ] 追加要件 29（cookie 前の ClientHello で server の採番が変わらない、48 bit の番号が wrap しない、独自採番の server の再チャレンジに従う）がテストで示されている。
+- [ ] 追加要件 30（decode / 交渉の失敗で alert を送る、すべてのレコード番号が同じ採番を通る、echo しない server の既知の制約の理由が記載されている）がテストと文書で示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

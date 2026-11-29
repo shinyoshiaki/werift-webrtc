@@ -447,9 +447,15 @@ export class DtlsServer extends DtlsSocket {
                 // UDP without pin: keep listening (do not DoS the server).
                 // Authenticated-single-peer (ICE): handshake failed with the
                 // only peer — association-fatal.
+                // RFC 5246 §7.2.2: no acceptable set of parameters is a
+                // handshake_failure alert, not a silent teardown.
+                // Test: tests/e2e/self12_peer_auth_signature.test.ts "a cookie-validated ClientHello without a common parameter fails with handshake_failure on an authenticated path"
                 if (this.hasAssociationPeerAuth()) {
-                  this.reportLegacy12Fatal(
-                    e instanceof Error ? e : new Error(String(e)),
+                  this.failLegacy12HandshakeVerification(
+                    new HandshakeVerificationError(
+                      AlertDesc.HandshakeFailure,
+                      `ClientHello negotiation failed: ${e instanceof Error ? e.message : String(e)}`,
+                    ),
                   );
                 }
                 return;
