@@ -319,12 +319,20 @@ export class Connection implements IceConnection {
    */
   private checkListState = new PQueue<number>();
   /**
-   * The check list failed for good (`concludeCheckListIfExhausted`: every
-   * pair failed and neither side can add a candidate), so connect() ends
-   * with the ICE_FAILED it reads instead of waiting for a pair that can no
-   * longer come. Reset with the check list.
+   * Advances whenever a pair joins the check list (`addPair`), also a
+   * peer-reflexive one a check from the peer forms after both sides ended
+   * their candidates.
    */
-  private checkListExhausted = false;
+  private checkListEpoch = 0;
+  /**
+   * The `checkListEpoch` at which the check list failed for good
+   * (`concludeCheckListIfExhausted`: every pair failed, none was
+   * missing, and neither side can add a candidate). connect() ends with an
+   * ICE_FAILED it reads only while no pair joined since: a failure queued
+   * before a later pair is stale, and that pair is checked (it fails the
+   * list again if it fails too). Reset with the check list.
+   */
+  private exhaustedEpoch: number | undefined;
   private earlyChecks: [Message, Address, Protocol][] = [];
   private earlyChecksDone = false;
   /**
@@ -764,7 +772,7 @@ export class Connection implements IceConnection {
     this.cancelChecks();
     this.checkList = [];
     this.checkListDone = false;
-    this.checkListExhausted = false;
+    this.exhaustedEpoch = undefined;
     this.checkListState = new PQueue<number>();
     this.earlyChecks = [];
     this.earlyChecksDone = false;
@@ -929,7 +937,7 @@ export class Connection implements IceConnection {
     this.cancelChecks();
     this.checkList = [];
     this.checkListDone = false;
-    this.checkListExhausted = false;
+    this.exhaustedEpoch = undefined;
     this.checkListState = new PQueue<number>();
     this.earlyChecks = [];
     this.earlyChecksDone = false;
@@ -2103,7 +2111,7 @@ export class Connection implements IceConnection {
           if (res === ICE_COMPLETED) {
             break;
           }
-          if (res === ICE_FAILED && this.checkListExhausted) break;
+          if (res === ICE_FAILED && this.checkListFailedForGood()) break;
         }
 
         if (res !== ICE_COMPLETED && !this.nominated) {
@@ -2159,7 +2167,7 @@ export class Connection implements IceConnection {
       // A failed pair alone does not fail the check list (a trickled
       // candidate may still pair); an exhausted one does.
       // テスト: host-candidates-ready.test.ts「connect() rejects when the peer's end-of-candidates comes after every pair failed」
-      if (res === ICE_FAILED && this.checkListExhausted) break;
+      if (res === ICE_FAILED && this.checkListFailedForGood()) break;
     }
 
     // # cancel remaining checks
@@ -3115,7 +3123,7 @@ export class Connection implements IceConnection {
       this.remoteCandidatesEnd
     ) {
       log("ICE failed");
-      this.checkListExhausted = true;
+      this.exhaustedEpoch = this.checkListEpoch;
       this.checkListState.put(
         new Promise((r) => {
           r(ICE_FAILED);
@@ -3712,7 +3720,20 @@ export class Connection implements IceConnection {
     );
   }
 
+  /**
+   * Whether the check list failed for good and no pair joined since (an
+   * ICE_FAILED read is not stale).
+   * @see packages/ice/tests/ice/host-candidates-ready.test.ts「a peer-reflexive pair formed after the failure still connects」
+   */
+  private checkListFailedForGood() {
+    return (
+      this.exhaustedEpoch !== undefined &&
+      this.exhaustedEpoch === this.checkListEpoch
+    );
+  }
+
   private addPair(pair: CandidatePair) {
+    this.checkListEpoch++;
     const best = this.bestValidPair(this.checkList);
     this.checkList.push(pair);
     this.sortCheckList();

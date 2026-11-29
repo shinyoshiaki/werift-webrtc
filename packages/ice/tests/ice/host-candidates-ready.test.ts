@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { Candidate } from "../../src";
 import { CandidatePairState } from "../../src/iceBase";
 import { getHostAddresses } from "../../src/utils";
@@ -7,6 +8,8 @@ import {
   createRejectingStunPeer,
   createSilentUdpServer,
   createTestConnection,
+  deliverLocalCandidates,
+  exchangeIceCredentials,
   proxiedTurnOptions,
   waitUntil,
 } from "../utils";
@@ -345,4 +348,45 @@ describe("a check list that failed before the candidates ended", () => {
       await agent.close();
     }
   }, 30_000);
+});
+
+describe("a stale check list failure", () => {
+  test.each([
+    ["a full agent", false],
+    ["an ICE-lite agent", true],
+  ] as const)(
+    "%s: a peer-reflexive pair formed after the failure still connects",
+    async (_, iceLite) => {
+      // Arrange: 相手の candidate を持たない a (full なら controlling、ICE-lite なら controlled) と、
+      // その相手 b。どちらも server を持たない
+      const host = getHostAddresses(true, false)[0]!;
+      const options = {
+        useIpv6: false,
+        stunServer: undefined,
+        interfaceAddresses: { udp4: host },
+      };
+      const a = createTestConnection(!iceLite, { ...options, iceLite });
+      const b = createTestConnection(iceLite, options);
+      try {
+        await Promise.all([a.gatherCandidates(), b.gatherCandidates()]);
+        exchangeIceCredentials(a, b);
+        const connecting = a.connect();
+        connecting.catch(() => {});
+
+        // Act: a の candidate がない check list に相手の end-of-candidates を渡す (pair がないまま両側が終わる)
+        await a.addRemoteCandidate(undefined);
+        await delay(100);
+        // Act: b が a の candidate で check し、a に peer-reflexive pair ができる
+        await deliverLocalCandidates(a, b, { endOfCandidates: true });
+        await b.connect();
+
+        // Assert: a は先に積まれた失敗で終わらず、peer-reflexive pair で接続する
+        await expect(connecting).resolves.toBeUndefined();
+        expect(a.state).toBe("connected");
+      } finally {
+        await Promise.allSettled([a.close(), b.close()]);
+      }
+    },
+    30_000,
+  );
 });

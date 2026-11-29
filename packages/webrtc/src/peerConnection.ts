@@ -250,6 +250,18 @@ export class RTCPeerConnection extends EventTarget {
    * resolves, so it keeps its historical shape).
    */
   private localGatheringCompletion: IceGatheringCompletion = "blocking";
+  /** The `iceGatheringCompletion` of the setLocalDescription() running now (`withGatheringMode`). */
+  private applyingGatheringCompletion: IceGatheringCompletion | undefined;
+  /**
+   * The mode of the setLocalDescription() that started each ICE
+   * transport's current gathering: its later candidates and its
+   * end-of-candidates follow that mode, not the one of a later call.
+   * @see tests/transport/iceGatheringCompletion.test.ts "blocking after a background setLocalDescription() waits for the gathering still running"
+   */
+  private gatheringModes = new WeakMap<
+    RTCIceTransport,
+    IceGatheringCompletion
+  >();
   /**
    * With "background", an ICE transport ended its candidates while another
    * still gathers: the connection's end-of-candidates (`candidate: null`)
@@ -504,10 +516,15 @@ export class RTCPeerConnection extends EventTarget {
     );
     this.secureManager.iceGatheringStateChange.subscribe((state) => {
       // テスト: tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
-      if (state !== "complete") {
+      if (state === "gathering") {
         // A new gathering (a transport added, an ICE restart) has its own end.
+        // ("new": a transport that has not gathered yet; the end waits for it.)
         this.endOfCandidatesPending = false;
-      } else if (this.endOfCandidatesPending && this.everyGatheringEnded()) {
+      } else if (
+        state === "complete" &&
+        this.endOfCandidatesPending &&
+        this.everyGatheringEnded()
+      ) {
         this.endOfCandidatesPending = false;
         if (!this.isClosed && this.localDescription) this.fireEndOfCandidates();
       }
@@ -684,7 +701,8 @@ export class RTCPeerConnection extends EventTarget {
     if (held.length === 0) return;
     for (const replay of held) replay();
     if (this.secureManager.iceGatheringState !== "gathering") {
-      this.judgeUnreachableServers();
+      // As at the end of a gathering: its handlers still read "gathering".
+      this.fireUnreachableServerErrors();
     }
   }
 
@@ -1272,6 +1290,12 @@ export class RTCPeerConnection extends EventTarget {
     // apart from those the ended gathering already fired.
     // テスト: tests/transport/iceGatheringCompletion.test.ts "701 of a new BUNDLE owner transport"
     iceTransport.addEventListener("gatheringstatechange", () => {
+      if (iceTransport.gatheringState === "gathering") {
+        this.gatheringModes.set(
+          iceTransport,
+          this.applyingGatheringCompletion ?? this.localGatheringCompletion,
+        );
+      }
       if (
         iceTransport.gatheringState === "gathering" &&
         this.secureManager.iceGatheringState !== "gathering"
@@ -1345,7 +1369,7 @@ export class RTCPeerConnection extends EventTarget {
           this.negotiation.isPendingOnlyTransport(iceTransport.id) &&
           this.secureManager.iceGatheringState !== "gathering"
         ) {
-          this.judgeUnreachableServers();
+          this.fireUnreachableServerErrors();
           if (this.isClosed) return;
         }
         // The m-lines of this transport get a=end-of-candidates now.
@@ -1355,7 +1379,7 @@ export class RTCPeerConnection extends EventTarget {
           this.sctpTransport,
           this.negotiation.transportByMid,
         );
-        this.endOfCandidates(this.localGatheringCompletion, iceTransport);
+        this.endOfCandidates(this.gatheringModeOf(iceTransport), iceTransport);
         return;
       }
 
@@ -1375,7 +1399,7 @@ export class RTCPeerConnection extends EventTarget {
       // too (refreshing keeps the applied generation, so a replaced
       // generation's candidate is not added).
       // テスト: tests/transport/iceGatheringCompletion.test.ts "trickled candidates are added to localDescription"
-      if (this.localGatheringCompletion === "background") {
+      if (this.gatheringModeOf(iceTransport) === "background") {
         this.sdpManager.setLocal(
           this._localDescription,
           this.transceiverManager.getTransceivers(),
@@ -1435,13 +1459,37 @@ export class RTCPeerConnection extends EventTarget {
     );
   }
 
+  /** Run `operation` (a setLocalDescription()) with `mode` as the mode of the gatherings it starts. */
+  private async withGatheringMode<T>(
+    mode: IceGatheringCompletion,
+    operation: () => Promise<T>,
+  ) {
+    this.applyingGatheringCompletion = mode;
+    try {
+      return await operation();
+    } finally {
+      this.applyingGatheringCompletion = undefined;
+    }
+  }
+
+  /** The mode the current gathering of `iceTransport` follows. */
+  private gatheringModeOf(iceTransport: RTCIceTransport) {
+    return (
+      this.gatheringModes.get(iceTransport) ?? this.localGatheringCompletion
+    );
+  }
+
   /** Fire the connection's end-of-candidates (`candidate: null`) on its three surfaces. */
   private fireEndOfCandidates() {
     this.onIceCandidate.execute(undefined);
-    if (this.onicecandidate) {
-      this.onicecandidate({ candidate: undefined });
-    }
-    this.emit("icecandidate", { candidate: undefined });
+    // The event of every candidate: `type` included, as the transports'
+    // end-of-candidates had it (secureManager.onIceCandidate).
+    const event: RTCPeerConnectionIceEvent = {
+      type: "icecandidate",
+      candidate: undefined,
+    };
+    this.onicecandidate?.(event);
+    this.emit("icecandidate", event);
   }
 
   /**Resolve candidate metadata from an accepted m-line that owns this transport. */
@@ -1553,7 +1601,7 @@ export class RTCPeerConnection extends EventTarget {
     // Read when the call starts, before it queues behind earlier operations:
     // a later setConfiguration() applies from the next setLocalDescription().
     const gatheringCompletion = this.config.iceGatheringCompletion;
-    return this.enqueueDescriptionOperation(async () => {
+    const operation = async () => {
       // https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection/setLocalDescription#type
       const implicitOfferState: RTCSignalingState[] = [
         "stable",
@@ -2091,7 +2139,10 @@ export class RTCPeerConnection extends EventTarget {
 
       this.invalidateLastCreatedDescriptions();
       return description;
-    });
+    };
+    return this.enqueueDescriptionOperation(() =>
+      this.withGatheringMode(gatheringCompletion, operation),
+    );
   }
 
   private async gatherCandidates(until: GatherUntil = "complete") {

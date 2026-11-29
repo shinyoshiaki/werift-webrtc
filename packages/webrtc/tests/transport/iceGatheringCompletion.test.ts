@@ -779,11 +779,16 @@ describe("iceGatheringCompletion", () => {
         bundlePolicy: "max-compat",
       });
       const statesAtEnd: string[] = [];
+      const endEvents: unknown[] = [];
       peer.pc.addEventListener("icecandidate", (event) => {
         if (!(event as { candidate?: unknown }).candidate) {
           statesAtEnd.push(peer.pc.iceGatheringState);
+          endEvents.push(event);
         }
       });
+      peer.pc.onicecandidate = (event) => {
+        if (!event.candidate) endEvents.push(event);
+      };
       try {
         peer.pc.addTransceiver("audio");
         peer.pc.addTransceiver("audio");
@@ -817,6 +822,11 @@ describe("iceGatheringCompletion", () => {
             .sort(),
         ).toEqual(["0", "1"]);
         expect(statesAtEnd).toEqual(["complete"]);
+        // Assert: onicecandidate と icecandidate の両方に、type 付きの従来の形で届く
+        expect(endEvents).toEqual([
+          { type: "icecandidate", candidate: undefined },
+          { type: "icecandidate", candidate: undefined },
+        ]);
         // Assert: 両方の m-line に a=end-of-candidates が付く
         const sdp = peer.pc.localDescription!.sdp;
         expect(hasEndOfCandidates(sdpMediaSection(sdp, "0"))).toBe(true);
@@ -975,6 +985,10 @@ describe("iceGatheringCompletion", () => {
           sdp.replace(/^a=group:BUNDLE 0 1/m, "a=group:BUNDLE 0"),
         );
         const before = offerer.errors.length;
+        const statesAt701: string[] = [];
+        offerer.pc.addEventListener("icecandidateerror", () => {
+          statesAt701.push(offerer.pc.iceGatheringState);
+        });
 
         // Act: MID 1 を BUNDLE から外した offer を適用し (新しい transport が告知され trickle する)、
         // gathering の完了を待つ
@@ -995,6 +1009,8 @@ describe("iceGatheringCompletion", () => {
             .slice(before)
             .map(({ errorCode, url }) => [errorCode, url]),
         ).toEqual([[701, stun.url]]);
+        // Assert: ほかの 701 と同じく、handler からは gathering 中に見える
+        expect(statesAt701).toEqual(["gathering"]);
       } finally {
         await pair.close();
         await stun.close();
@@ -1017,6 +1033,10 @@ describe("iceGatheringCompletion", () => {
         );
         const before = offerer.errors.length;
         const url = "stun:unreached.example:3478";
+        const statesAt701: string[] = [];
+        offerer.pc.addEventListener("icecandidateerror", () => {
+          statesAt701.push(offerer.pc.iceGatheringState);
+        });
         const { statesAtAnnounce } = failBeforeAnnouncing(offerer.pc, {
           errorCode: 701,
           url,
@@ -1034,6 +1054,8 @@ describe("iceGatheringCompletion", () => {
             .slice(before)
             .map(({ errorCode, url }) => [errorCode, url]),
         ).toEqual([[701, url]]);
+        // Assert: 告知の時に出る 701 も、handler からは gathering 中に見える
+        expect(statesAt701).toEqual(["gathering"]);
       } finally {
         await pair.close();
       }

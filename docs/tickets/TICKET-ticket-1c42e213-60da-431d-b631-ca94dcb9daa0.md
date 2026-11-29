@@ -226,6 +226,18 @@
   - 告知前に保留した 701 が、集約 gathering の終了後の告知時に出る。
   - ICE restart と同時に作った新しい BUNDLE owner が長く gathering しても、`null` は最後に 1 回だけ出る。
 
+### 確認レビュー（2026-11-29、5 回目）の指摘への対応
+
+- **古い ICE_FAILED（ICE 層）**
+  - check list の失敗を、pair が加わるたびに進む epoch（`checkListEpoch`）と結び付ける。
+  - `connect()` は、失敗を確定した epoch から pair が増えていないときだけ、読んだ ICE_FAILED で終わる。
+  - 失敗の後で相手の check から peer-reflexive pair ができたら、その失敗は古いものとして扱う。その pair を check し、それも失敗すれば改めて失敗する。
+  - テスト：相手の candidate がないまま end-of-candidates を受けた後でも、相手の check による peer-reflexive pair で接続する。full agent と ICE-lite の両方で確かめる（`host-candidates-ready.test.ts`）。
+- **701 と状態の順序**：保留した event の再生と、新しい BUNDLE owner の終了時の判定も `fireUnreachableServerErrors()` を通す。どちらの handler からも `iceGatheringState` は `"gathering"` に見える。
+- **end-of-candidates の event の形**：`onicecandidate` と `icecandidate` の両方に `{ type: "icecandidate", candidate: undefined }` を渡す。
+- **保留中の `null`**：新しい gathering（集約が `"gathering"`）が始まったときだけ破棄する。集約が `"new"` になっても保持し、gathering する transport を待つ。
+- **後着候補のモード**：各 transport の gathering を始めた `setLocalDescription()` のモードに従う（`gatheringModes`）。後の呼び出しのモードには影響されない。
+
 ### 完了条件
 
 - 検出力の確認（一時的な注入で確認し、確認後は戻す）。
