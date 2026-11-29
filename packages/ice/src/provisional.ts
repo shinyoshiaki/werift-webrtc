@@ -118,6 +118,20 @@ export type ProvisionalHost = {
 export class ProvisionalChecklist {
   /** The staged generation, if any. */
   generation?: ProvisionalGeneration;
+  /**
+   * The checks of staged generations a later stage or a discard replaced
+   * (at most `MAX_SET_ASIDE_GENERATIONS`, the newest first): staging the
+   * same credentials again (the webrtc transport re-selects the applied
+   * offer's generation, `discardUnappliedLocalRestart` / `selectGeneration`)
+   * takes them back, so a check that arrived before the replacement still
+   * reaches the commit. Dropped with the staged generation by `reset()`.
+   * @internal
+   */
+  setAside: {
+    localUsername: string;
+    localPassword: string;
+    receivedChecks: [Message, Address, Protocol][];
+  }[] = [];
   private readonly host: ProvisionalHost;
 
   constructor(host: ProvisionalHost) {
@@ -136,18 +150,55 @@ export class ProvisionalChecklist {
     this.generation = undefined;
   }
 
+  /**
+   * `end()`, keeping the staged generation's checks in case the same
+   * credentials are staged again (a discarded or replaced staged generation,
+   * not one a restart or close ended).
+   */
+  endKeepingChecks() {
+    const generation = this.generation;
+    if (generation && generation.receivedChecks.length > 0) {
+      this.setAside = [
+        {
+          localUsername: generation.localUsername,
+          localPassword: generation.localPassword,
+          receivedChecks: generation.receivedChecks,
+        },
+        ...this.setAside.filter(
+          (kept) => kept.localUsername !== generation.localUsername,
+        ),
+      ].slice(0, MAX_SET_ASIDE_GENERATIONS);
+    }
+    this.end();
+  }
+
+  /** `end()` and forget every set-aside generation (restart, remote restart, close). */
+  reset() {
+    this.end();
+    this.setAside = [];
+  }
+
   /** Stage a provisional generation for the local credentials of an ICE restart offer. */
   stage(
     usernameFragment: string,
     password: string,
     gatherOptions?: Partial<IceOptions>,
   ) {
-    this.end();
+    this.endKeepingChecks();
+    // The same credentials staged again take back the checks they received;
+    // other credentials start with none.
+    const index = this.setAside.findIndex(
+      (kept) =>
+        kept.localUsername === usernameFragment &&
+        kept.localPassword === password,
+    );
+    const receivedChecks =
+      index >= 0 ? this.setAside.splice(index, 1)[0].receivedChecks : [];
     const generation: ProvisionalGeneration = {
       localUsername: usernameFragment,
       localPassword: password,
       gatherOptions,
-      receivedChecks: [],
+      receivedChecks,
       remoteCandidates: [],
       remoteCandidatesEnd: false,
       remoteCandidatesEndRequested: false,
@@ -678,6 +729,13 @@ export class ProvisionalChecklist {
 
 /** Upper bound of the checks a staged generation keeps for its commit. */
 export const MAX_CARRIED_CHECKS = 32;
+
+/**
+ * Upper bound of the replaced staged generations whose checks are kept: the
+ * webrtc transport keeps the applied offer's generation and the latest
+ * offer's and answer's, so at most two are not staged at a time.
+ */
+export const MAX_SET_ASIDE_GENERATIONS = 2;
 
 const senderOfCheck = (message: Message) => {
   const username = message.getAttributeValue("USERNAME");

@@ -1,13 +1,12 @@
 import { IceRestartedError } from "../../src/exceptions";
 import type { Connection } from "../../src/ice";
 import { CandidatePairState } from "../../src/iceBase";
-import { classes, methods } from "../../src/stun/const";
-import { Message } from "../../src/stun/message";
-import type { Protocol } from "../../src/types/model";
 import {
   carriedCheckCount,
   checkNextGenerationBeforeAnswer,
+  closedRelayProtocol,
   commitRestartWithoutCandidates,
+  commitWithCarriedChecks,
   createPranswerCheckedBeforeFinalAnswer,
   createRenominatedBeforeAnswer,
   createRestartCheckedBeforeAnswer,
@@ -15,6 +14,7 @@ import {
   injectStagedChecksFrom,
   interruptCarriedReplay,
   settlesWithin,
+  stagedCheckMessage,
   stagedChecks,
   stagedNominations,
   waitUntil,
@@ -148,30 +148,21 @@ describe("checks a staged ICE restart received before its answer", () => {
   }, 20000);
 
   test("a check received on a TURN allocation the commit replaced still teaches the peer's address", async () => {
-    // Arrange: relay allocation 経由で届いた check を持つ a。commit でその allocation は閉じられる。
+    // Arrange: relay allocation 経由で届いた check を持つ a。commit でその allocation は閉じられ、b の answer に候補はない。
     const { a, b, staged } = await createRestartCheckedBeforeAnswer();
-    const message = new Message(methods.BINDING, classes.REQUEST);
-    message
-      .setAttribute("USERNAME", `${staged.usernameFragment}:${b.localUsername}`)
-      .setAttribute("PRIORITY", 1)
-      .setAttribute("USE-CANDIDATE", null);
-    const closedRelay = {
-      localCandidate: { type: "relay", transport: "udp" },
-    } as unknown as Protocol;
     try {
-      await a.restart();
-      a.commitLocalCredentials(staged.usernameFragment, staged.password);
-      (a as unknown as { carriedChecks: unknown[] }).carriedChecks = [
-        [message, ["203.0.113.7", 45000], closedRelay],
-      ];
-      await a.gatherCandidates();
-      a.remoteUsername = b.localUsername;
-      a.remotePassword = b.localPassword;
-      await a.addRemoteCandidate(undefined);
+      await commitWithCarriedChecks(a, b, staged, [
+        [
+          stagedCheckMessage(staged.usernameFragment, b.localUsername, {
+            useCandidate: true,
+          }),
+          ["203.0.113.7", 45000],
+          closedRelayProtocol(),
+        ],
+      ]);
 
-      // Act: 候補のない answer で connect し、先行 check を再生する。
-      const connected = a.connect();
-      connected.catch(() => {});
+      // Act: connect し、先行 check を再生する。
+      a.connect().catch(() => {});
 
       // Assert: 閉じた relay には応答せず、相手のアドレスが prflx 候補として学習される。
       expect(
@@ -182,6 +173,65 @@ describe("checks a staged ICE restart received before its answer", () => {
       ).toBe(true);
       // Assert: 旧 relay 上の nomination は現行 pair に持ち越さない（相手が再度 nominate する）。
       expect(a.checkList.some((p) => p.remoteNominated)).toBe(false);
+    } finally {
+      await Promise.allSettled([a.close(), b.close()]);
+    }
+  }, 20000);
+
+  test("a TCP check on a closed TURN allocation learns a TCP candidate beside a UDP one at the same address", async () => {
+    // Arrange: 同じアドレスの UDP と TCP の check が、閉じた relay allocation 経由で届いている。
+    const { a, b, staged } = await createRestartCheckedBeforeAnswer();
+    try {
+      const message = stagedCheckMessage(
+        staged.usernameFragment,
+        b.localUsername,
+      );
+      await commitWithCarriedChecks(a, b, staged, [
+        [message, ["203.0.113.8", 45000], closedRelayProtocol("udp")],
+        [message, ["203.0.113.8", 45000], closedRelayProtocol("tcp")],
+      ]);
+
+      // Act: connect し、先行 check を再生する。
+      a.connect().catch(() => {});
+
+      // Assert: transport ごとに別の prflx 候補になり、TCP の候補には tcptype が付く。
+      const learned = a.remoteCandidates.filter(
+        (c) => c.host === "203.0.113.8" && c.port === 45000,
+      );
+      expect(learned.map((c) => c.transport.toLowerCase()).sort()).toEqual([
+        "tcp",
+        "udp",
+      ]);
+      expect(
+        learned.find((c) => c.transport.toLowerCase() === "tcp")!.tcptype,
+      ).toBeDefined();
+    } finally {
+      await Promise.allSettled([a.close(), b.close()]);
+    }
+  }, 20000);
+
+  test("staging the same generation again after another offer keeps the checks it received", async () => {
+    // Arrange: b が staged generation (rstA) を check した後、a は別の offer (rstB) を stage し、それを捨てて rstA を stage し直す (webrtc の discardUnappliedLocalRestart)。
+    const { a, b, staged, bConnected } =
+      await createRestartCheckedBeforeAnswer();
+    try {
+      const received = stagedChecks(a).length;
+      a.discardStagedLocalCredentials(staged.usernameFragment);
+      a.stageLocalCredentials("rstB", "restart-password-b-0000");
+      a.discardStagedLocalCredentials("rstB");
+      a.stageLocalCredentials(staged.usernameFragment, staged.password);
+
+      // Assert: 受け取っていた check は stage し直した generation に戻る。
+      expect(received).toBeGreaterThan(0);
+      expect(stagedChecks(a)).toHaveLength(received);
+
+      // Act: a が候補を含まない answer で rstA を commit する。
+      await commitRestartWithoutCandidates(a, b, staged);
+      await bConnected;
+
+      // Assert: 戻した check から相手を学び、新 generation で接続してデータが流れる。
+      expect(a.nominated!.remoteCandidate.type).toBe("prflx");
+      await expectDataFlows(a, b, "after-restage");
     } finally {
       await Promise.allSettled([a.close(), b.close()]);
     }

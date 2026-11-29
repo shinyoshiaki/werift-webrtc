@@ -773,7 +773,7 @@ export class Connection implements IceConnection {
     this.endedStagedChecks = staged
       ? { localUsername: staged.localUsername, checks: staged.receivedChecks }
       : undefined;
-    this.provisionalChecklist.end();
+    this.provisionalChecklist.reset();
   }
 
   /** DTLS handshake datagram on an authenticated current-generation pair. */
@@ -914,7 +914,7 @@ export class Connection implements IceConnection {
     this.endedStagedChecks = undefined;
     this.carriedChecks = [];
     this.consent.stop();
-    this.provisionalChecklist.end();
+    this.provisionalChecklist.reset();
   }
 
   /**
@@ -945,7 +945,7 @@ export class Connection implements IceConnection {
 
   discardStagedLocalCredentials(usernameFragment: string) {
     if (this.provisional?.localUsername === usernameFragment) {
-      this.provisionalChecklist.end();
+      this.provisionalChecklist.endKeepingChecks();
     }
     if (usernameFragment !== this.localUsername) {
       delete this.userHistory[usernameFragment];
@@ -1052,7 +1052,8 @@ export class Connection implements IceConnection {
     usernameFragment: string;
     password: string;
   }) {
-    log("setRemoteParams", { iceLite, usernameFragment, password });
+    // The password stays out of the log.
+    log("setRemoteParams", { iceLite, usernameFragment });
     this.remoteIsLite = iceLite;
     if (usernameFragment !== this.remoteUsername) this.retireRemoteUsername();
     this.retiredRemoteUsernames = this.retiredRemoteUsernames.filter(
@@ -1932,9 +1933,10 @@ export class Connection implements IceConnection {
       this.unfreezeInitial();
     }
 
+    // The ufrag names the generation; the password stays out of the log.
     log(
       "earlyChecks",
-      this.localPassword,
+      this.localUsername,
       this.earlyChecks.length,
       this.carriedChecks.length,
     );
@@ -2314,7 +2316,7 @@ export class Connection implements IceConnection {
     this.onIceServerReached.complete();
     this.closing.abort();
     this.cancelChecks();
-    this.provisionalChecklist.end();
+    this.provisionalChecklist.reset();
     this.endedStagedChecks = undefined;
     this.carriedChecks = [];
     // Before the first await: a pending mDNS lookup is cancelled here, so no
@@ -3760,19 +3762,32 @@ export class Connection implements IceConnection {
     protocol: Protocol,
   ) {
     const [host, port] = addr;
-    if (this._remoteCandidates.some((c) => c.host === host && c.port === port))
+    const transport = protocol.localCandidate?.transport ?? "udp";
+    // A candidate of another transport at the same address is another
+    // candidate (RFC 8445 §5.1.1); a TCP one gets the tcptype a peer-reflexive
+    // candidate learned on this socket has (as `checkIncoming` forms it).
+    if (
+      this._remoteCandidates.some(
+        (c) =>
+          c.host === host &&
+          c.port === port &&
+          c.transport.toLowerCase() === transport.toLowerCase(),
+      )
+    )
       return;
     const remoteCandidate = new Candidate(
       randomString(10),
       1,
-      protocol.localCandidate?.transport ?? "udp",
+      transport,
       message.getAttributeValue("PRIORITY"),
       host,
       port,
       "prflx",
       undefined,
       undefined,
-      undefined,
+      transport.toLowerCase() === "tcp"
+        ? remoteTcpTypeForIncoming(protocol.localCandidate?.tcptype)
+        : undefined,
       undefined,
       undefined,
     );

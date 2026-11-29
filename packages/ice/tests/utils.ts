@@ -4805,6 +4805,53 @@ export async function checkNextGenerationBeforeAnswer(
 }
 
 /**
+ * Arrange helper: a Binding request for `stagedUfrag` from `senderUfrag`, as
+ * a check the staged generation received.
+ */
+export function stagedCheckMessage(
+  stagedUfrag: string,
+  senderUfrag: string,
+  { useCandidate = false } = {},
+) {
+  const message = new Message(methods.BINDING, classes.REQUEST);
+  message
+    .setAttribute("USERNAME", `${stagedUfrag}:${senderUfrag}`)
+    .setAttribute("PRIORITY", 1);
+  if (useCandidate) message.setAttribute("USE-CANDIDATE", null);
+  return message;
+}
+
+/**
+ * Arrange helper: a socket the commit closed (a TURN allocation an ICE
+ * restart replaced): it is not among the agent's protocols any more.
+ */
+export function closedRelayProtocol(transport: "udp" | "tcp" = "udp") {
+  return {
+    localCandidate: { type: "relay", transport, tcptype: undefined },
+  } as unknown as Protocol;
+}
+
+/**
+ * Shared Arrange: `a` commits `staged` with `checks` as the checks carried
+ * into connect() (instead of those its staged generation received), and
+ * applies `b`'s answer without candidates. The caller starts `a.connect()`.
+ */
+export async function commitWithCarriedChecks(
+  a: Connection,
+  b: Connection,
+  staged: { usernameFragment: string; password: string },
+  checks: [Message, Address, Protocol][],
+) {
+  await a.restart();
+  a.commitLocalCredentials(staged.usernameFragment, staged.password);
+  (a as unknown as { carriedChecks: unknown[] }).carriedChecks = checks;
+  await a.gatherCandidates();
+  a.remoteUsername = b.localUsername;
+  a.remotePassword = b.localPassword;
+  await a.addRemoteCandidate(undefined);
+}
+
+/**
  * Shared Arrange: `createProvisionalRestartPair` whose pranswer checklist
  * selected one path (the controlling `a` nominated it and the controlled `b`
  * accepted it), with each agent holding checks the peer's provisional

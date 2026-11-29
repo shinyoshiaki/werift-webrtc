@@ -314,6 +314,8 @@ type IceTransportInternals = {
     spedBindingCache: { size: number };
     carriedChecks: unknown[];
     endedStagedChecks?: { checks: unknown[] };
+    /** Checks of replaced staged generations kept for their re-stage. */
+    provisionalChecklist: { setAside: { receivedChecks: unknown[] }[] };
   };
 };
 type EventInternals = {
@@ -492,7 +494,11 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
       ice,
       (t) =>
         t.connection.carriedChecks.length +
-        (t.connection.endedStagedChecks?.checks.length ?? 0),
+        (t.connection.endedStagedChecks?.checks.length ?? 0) +
+        t.connection.provisionalChecklist.setAside.reduce(
+          (total, kept) => total + kept.receivedChecks.length,
+          0,
+        ),
     ),
     "sctp.dataChannels": sctpManager.dataChannels.length,
     "sctp.routedChannels": Object.keys(sctp?.dataChannels ?? {}).length,

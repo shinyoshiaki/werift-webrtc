@@ -138,7 +138,7 @@ carried check の再生ループは、SPED を使わなくても `await maybeSen
 
 check は `receivedChecks` → `endedStagedChecks` → `carriedChecks` の順に移ります。
 
-- [packages/ice/src/ice.ts:770](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:770): `restart()` は `end()` の前に記録を退避します。pranswer で checks を始めた（`started`）generation も対象です（5 回目のレビュー指摘で対象外をやめました。チケット 10.10 節）。置換 pranswer では、置き換えられた資格情報で届いた check を `setRemoteParams` が捨てます。
+- [packages/ice/src/ice.ts:770](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:770): `restart()` は `end()` の前に記録を退避します。pranswer で checks を始めた（`started`）generation も対象です（5 回目のレビュー指摘で対象外をやめました。チケット 10.10 節）。置換 pranswer では、置き換えられた資格情報で届いた check を `setRemoteParams` が捨てます。同じ資格情報で stage し直した generation は、`setAside` に残した check を取り戻します（6 回目のレビュー指摘、チケット 10.11 節）。
 - [packages/ice/src/ice.ts:983](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:983): `commitLocalCredentials()` は、退避した ufrag が commit する ufrag と一致し、`earlyChecksDone` が false のときだけ `carriedChecks` に移します。
 - [packages/ice/src/ice.ts:1946](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:1946): `connect()` は通常の `earlyChecks` より先に再生します。送信元が answer の remote ufrag と一致しない check は捨てます。
 - 再生した check には、early check と同じく `settleSpedUnconfirmed` と `maybeSendSpedFallback` を適用します（[packages/ice/src/ice.ts:1961](review-diff:packages/ice/src/ice.ts:commit:6e6d2d4ae:1961)）。restart は SPED runtime を reset するため、新しい generation でも SPED が動きます。session が fallback になっていれば、再生で学んだ経路へ handshake の flight を直送します。
