@@ -1349,7 +1349,7 @@ promise resolves after that).
 
 ### sendPlaintextAlert()
 
-> `protected` **sendPlaintextAlert**(`description`, `dest?`): `Promise`\<`void`\>
+> `protected` **sendPlaintextAlert**(`description`, `dest?`, `echoRecordSequence?`): `Promise`\<`void`\>
 
 Send a fatal DTLSPlaintext alert (used for protocol_version mismatch).
 
@@ -1368,6 +1368,15 @@ readonly \[`string`, `number`\]
 Explicit peer for this reply. Required pre-cookie so a concurrent
   spoof cannot redirect via mutable transport.rinfo; post-pin falls back to
   TransportContext.pinnedPeer when omitted.
+
+##### echoRecordSequence?
+
+`number`
+
+Before a valid cookie: the record number of the record answered. The
+alert echoes it (as the HelloVerifyRequest does) instead of moving
+this side's counter for unauthenticated input.
+Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie protocol_version alert echoes the ClientHello record number and keeps the server's counter"
 
 #### Returns
 

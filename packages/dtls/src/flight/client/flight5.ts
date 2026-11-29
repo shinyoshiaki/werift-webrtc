@@ -389,11 +389,21 @@ export class Flight5 extends Flight {
 
     if (!remoteKeyPair.publicKey) throw new Error("not exist");
 
-    const preMasterSecret = prfPreMasterSecret(
-      remoteKeyPair.publicKey,
-      localKeyPair.privateKey,
-      localKeyPair.curve,
-    );
+    // A ServerKeyExchange public key the curve rejects is an
+    // illegal_parameter alert (see deriveKeys of Flight6).
+    let preMasterSecret: Buffer;
+    try {
+      preMasterSecret = prfPreMasterSecret(
+        remoteKeyPair.publicKey,
+        localKeyPair.privateKey,
+        localKeyPair.curve,
+      );
+    } catch (error) {
+      throw new HandshakeVerificationError(
+        AlertDesc.IllegalParameter,
+        `invalid ServerKeyExchange public key: ${(error as Error).message}`,
+      );
+    }
 
     log(
       this.dtls.sessionId,

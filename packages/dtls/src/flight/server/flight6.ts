@@ -334,11 +334,23 @@ function deriveKeys(
   )
     throw new Error("not exist");
 
-  const preMasterSecret = prfPreMasterSecret(
-    cipher.remoteKeyPair.publicKey,
-    cipher.localKeyPair.privateKey,
-    cipher.localKeyPair.curve,
-  );
+  // A ClientKeyExchange public key the curve rejects (wrong length, an
+  // all-zero X25519 key or shared secret, a P-256 point off the curve) is an
+  // illegal_parameter alert, not a silent teardown.
+  // Test: tests/e2e/self12_peer_auth_signature.test.ts "an invalid ECDHE public key fails with illegal_parameter (both roles)"
+  let preMasterSecret: Buffer;
+  try {
+    preMasterSecret = prfPreMasterSecret(
+      cipher.remoteKeyPair.publicKey,
+      cipher.localKeyPair.privateKey,
+      cipher.localKeyPair.curve,
+    );
+  } catch (error) {
+    throw new HandshakeVerificationError(
+      AlertDesc.IllegalParameter,
+      `invalid ClientKeyExchange public key: ${(error as Error).message}`,
+    );
+  }
 
   log(
     dtls.sessionId,

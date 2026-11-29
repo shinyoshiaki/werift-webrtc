@@ -338,7 +338,11 @@ export class DtlsServer extends DtlsSocket {
               // only when the peer is authenticated (UDP pin after cookie,
               // or ICE / authenticated-single-peer). Pre-auth UDP must not
               // DoS the listening server.
-              await this.sendPlaintextAlert(AlertDesc.ProtocolVersion, replyTo);
+              await this.sendPlaintextAlert(
+                AlertDesc.ProtocolVersion,
+                replyTo,
+                this.dtls.clientHelloCommitted ? undefined : recordSequence,
+              );
               if (!isActive()) return;
               if (this.hasAssociationPeerAuth()) {
                 this.reportLegacy12Fatal(

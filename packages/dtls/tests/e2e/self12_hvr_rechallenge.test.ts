@@ -9,10 +9,12 @@ import { TransportContext } from "../../src/context/transport";
 import { Flight3 } from "../../src/flight/client/flight3";
 import { flight2 } from "../../src/flight/server/flight2";
 import { HandshakeType } from "../../src/handshake/const";
+import { SupportedVersions } from "../../src/handshake/extensions/supportedVersions";
 import { ServerHelloVerifyRequest } from "../../src/handshake/message/server/helloVerifyRequest";
 import { DtlsRandom } from "../../src/handshake/random";
-import { ContentType } from "../../src/record/const";
+import { AlertDesc, ContentType } from "../../src/record/const";
 import { parsePacket } from "../../src/record/receive";
+import { DTLS_1_3_VERSION, DtlsVersion } from "../../src/version";
 import { certPem, keyPem } from "../fixture";
 import {
   arrangeFlight3Client,
@@ -664,4 +666,35 @@ test("unit/flight3: a late HVR echoing an older cookie ClientHello copy is ignor
   expect(hello.messageSeq).toBe(1);
 
   await transport.close().catch(() => {});
+});
+
+test("a pre-cookie protocol_version alert echoes the ClientHello record number and keeps the server's counter", async () => {
+  // Arrange: DTLS 1.2 専用の server と、DTLS 1.3 だけを提示する cookie なしの ClientHello（レコード 777）
+  const pair = createDtlsPair({
+    server: { protocolVersions: [DtlsVersion.V1_2] },
+  });
+  const hello = createClientHelloHandshake({
+    random: new DtlsRandom(),
+    extraExtensions: [
+      SupportedVersions.forClient([DTLS_1_3_VERSION]).clientExtension,
+    ],
+  });
+  const before = (pair.server as any).dtls.peekNextRecordSequenceNumber(0);
+
+  // Act: 別の送信元からその ClientHello を server に届ける
+  pair.serverTransport.onData(
+    createHandshakeRecord(hello, { sequenceNumber: 777 }),
+    { address: "10.0.0.9", port: 9 } as any,
+  );
+  await waitUntil(() => pair.serverTransport.sent.length > 0, 2000);
+
+  // Assert: protocol_version の alert は ClientHello のレコード番号を返し、
+  // server の epoch 0 の採番は変わらない（cookie 前の入力で状態を変えない）
+  const [alert] = parsePacket(pair.serverTransport.sent[0]);
+  expect(alert.recordLayerHeader.contentType).toBe(ContentType.alert);
+  expect(alert.fragment[1]).toBe(AlertDesc.ProtocolVersion);
+  expect(alert.recordLayerHeader.sequenceNumber).toBe(777);
+  expect((pair.server as any).dtls.peekNextRecordSequenceNumber(0)).toBe(
+    before,
+  );
 });

@@ -304,6 +304,11 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 判定の順序を変えた: HVR のレコード番号がこの client の ClientHello のレコード番号（`clientHelloRecordSequences`）なら、それだけで決める（古いコピーなら捨て、現在の ClientHello なら再チャレンジ）。message_seq と cookie の規則は、レコード番号が client の番号でない場合（独自採番の server）だけに使う。独自採番の server の番号が偶然 client の古い ClientHello の番号と一致した再チャレンジは、次の再送への応答（新しい番号）まで無視される（トレードオフとして JSDoc・README に記載）。
    - 回帰テスト: `self12_hvr_rechallenge.test.ts`「unit/flight3: a late HVR echoing an older cookie ClientHello copy is ignored although its cookie is new and its message_seq current」（cookie A の ClientHello（recA）→ 再チャレンジ B1（recA を echo）に従う → recA を echo する遅延 HVR B2（新しい cookie、message_seq 1）では cookie・送信数・再送世代が変わらない。修正前の HEAD で失敗）。既存の独自採番 server の再チャレンジ・衝突時の再送のテストも通る。
 
+36. **レビューでの決定: 不正な ECDHE 公開鍵の alert、cookie 前の protocol_version alert のレコード番号、CertificateRequest を満たせない client の扱い**
+   - **不正な ECDHE 公開鍵で `illegal_parameter`**（既存の問題、このチケットで対応）: ServerKeyExchange / ClientKeyExchange の公開鍵が曲線で受け付けられない（X25519 の長さ不正・全ゼロの鍵や共有秘密、曲線外の P-256 点）と、`prfPreMasterSecret` の通常の `Error` で alert なしに終了していた（develop も同じ）。server の `deriveKeys`（`flight6.ts`）と client の `Flight5.sendClientKeyExchange` で `HandshakeVerificationError(IllegalParameter)` に変え、socket のエラー処理（追加要件 30）で alert を送る。回帰テスト: `self12_peer_auth_signature.test.ts`「an invalid ECDHE public key fails with illegal_parameter (both roles)」（server: client の ClientKeyExchange を全ゼロの X25519 鍵に書き換える、client: server の ECDHE 鍵を全ゼロにして署名は正しい ServerKeyExchange を送らせる。受け取った側が `illegal_parameter` を送り、相手がそれを受ける。2 件とも修正前の HEAD で失敗）。
+   - **cookie 前の `protocol_version` alert も採番を変えない**（既存の問題、changelog の statelessness の記述と一致させる）: 1.2 専用の server が DTLS 1.3 だけを提示する ClientHello に返す `protocol_version` の平文 alert は、cookie 前でも epoch 0 の送信カウンターを進めていた。cookie 前は HelloVerifyRequest と同じく受けた ClientHello のレコード番号を返し、カウンターは変えない（`sendPlaintextAlert` の `echoRecordSequence`）。回帰テスト: `self12_hvr_rechallenge.test.ts`「a pre-cookie protocol_version alert echoes the ClientHello record number and keeps the server's counter」（修正前の HEAD で失敗）。
+   - **CertificateRequest を満たせない client（設計判断、変更しない）**: RFC 5246 §7.4.6 は適合する証明書がなければ空の Certificate を送るとするが、werift の client は追加要件 28 のとおり `insufficient_security` で中断する（pion/dtls v3.1.13 の 252cf49 と同じ）。werift の client に証明書がある場合だけの判断で、WebRTC（双方が ECDSA / RSA の sha256 を列挙）では起きない。影響しうるのはクライアント認証を任意にしつつ限られた種類を列挙する WebRTC 以外の server だけで、changelog / README に記載済み。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -405,6 +410,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 33（dual-stack client が遅延・複製のある経路で 1.2 の cookie server と接続する、旧 werift client との非互換が changelog にある、ClientKeyExchange 前の欠番が `handshake_failure` で終わる）がテストで示されている。
 - [ ] 追加要件 34（終了後の `renegotiation()` が onError で拒否される、CertificateRequest の条件の記述が実装と一致する）がテストと文書で示されている。
 - [ ] 追加要件 35（HVR の判定でレコード番号の echo が message_seq より優先される）がテストで示されている。
+- [ ] 追加要件 36（不正な ECDHE 公開鍵で `illegal_parameter`、cookie 前の `protocol_version` alert が採番を変えない）がテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

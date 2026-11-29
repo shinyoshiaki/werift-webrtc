@@ -773,3 +773,53 @@ describe("e2e/self12 peer auth: configured signatureHash and the hash actually s
     expect(seen.clientConnected && seen.serverConnected).toBe(true);
   });
 });
+
+describe("e2e/self12 peer auth: invalid ECDHE public keys", () => {
+  test.each(["server", "client"] as const)(
+    "an invalid ECDHE public key fails with illegal_parameter (both roles: %s receives it)",
+    async (receiver) => {
+      // Arrange: 受け取る側に全ゼロの X25519 公開鍵を届ける。server が受け取る場合は
+      // client の ClientKeyExchange を書き換え、client が受け取る場合は server の ECDHE
+      // 鍵を全ゼロにして（署名は正しいまま）ServerKeyExchange を送らせる
+      const pair = createDtlsPair();
+      if (receiver === "server") {
+        pair.clientTransport.impair = createHandshakeTamper({
+          msgType: HandshakeType.client_key_exchange_16,
+          mutate: () => Buffer.concat([Buffer.from([32]), Buffer.alloc(32)]),
+        });
+      } else {
+        const cipher = (pair.server as any).cipher;
+        let keyPair: unknown;
+        Object.defineProperty(cipher, "localKeyPair", {
+          configurable: true,
+          get: () => keyPair,
+          set: (v: { publicKey: Buffer }) => {
+            keyPair = { ...v, publicKey: Buffer.alloc(v.publicKey.length) };
+          },
+        });
+      }
+      const seen = observeDtlsPair(pair);
+      const errorsOf = () =>
+        receiver === "client" ? seen.clientErrors : seen.serverErrors;
+      const peerErrorsOf = () =>
+        receiver === "client" ? seen.serverErrors : seen.clientErrors;
+
+      // Act: ハンドシェイクを開始する
+      void pair.client.connect().catch(() => {});
+      await waitUntil(
+        () => errorsOf().length > 0 && peerErrorsOf().length > 0,
+        10_000,
+      );
+
+      // Assert: 受け取った側は illegal_parameter の fatal alert で失敗し（黙って終了しない）、
+      // 相手はその alert を受けて失敗する
+      expect(localAlert(errorsOf())?.description).toBe(
+        AlertDesc.IllegalParameter,
+      );
+      const remote = peerErrorsOf()[0] as DtlsAlertError;
+      expect(remote.source).toBe("remote");
+      expect(remote.description).toBe(AlertDesc.IllegalParameter);
+      expect(seen.clientConnected || seen.serverConnected).toBe(false);
+    },
+  );
+});

@@ -2334,11 +2334,18 @@ export class DtlsSocket {
   protected async sendPlaintextAlert(
     description: number,
     dest?: Address,
+    /**
+     * Before a valid cookie: the record number of the record answered. The
+     * alert echoes it (as the HelloVerifyRequest does) instead of moving
+     * this side's counter for unauthenticated input.
+     * Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie protocol_version alert echoes the ClientHello record number and keeps the server's counter"
+     */
+    echoRecordSequence?: number,
   ): Promise<void> {
     const alert = Buffer.from([2, description]); // fatal
     const pkt = createPlaintext(this.dtls)(
       [{ type: ContentType.alert, fragment: alert }],
-      this.dtls.nextRecordSequenceNumber(),
+      echoRecordSequence ?? this.dtls.nextRecordSequenceNumber(),
     )[0];
     await this.transport.send(pkt.serialize(), dest);
   }
