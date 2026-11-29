@@ -142,7 +142,8 @@ const pc = new RTCPeerConnection({
 });
 pc.onicecandidate = ({ candidate }) => {
   // srflx / relay candidates (with sdpMid, sdpMLineIndex and
-  // usernameFragment), then null once, when gathering is complete
+  // usernameFragment), then null once, when every transport's gathering
+  // is complete (iceGatheringState already reads "complete")
   signaling.send({ candidate: candidate ?? null });
 };
 
@@ -154,10 +155,12 @@ The credentials, fingerprint, m-lines and BUNDLE group of that description
 are final; it has no `a=end-of-candidates` and `iceGatheringState` stays
 `"gathering"` (unless gathering already finished). Each trickled candidate
 is also added to `pc.localDescription`, and `a=end-of-candidates` follows
-the last one. Server failures arrive as `icecandidateerror` and
-`onIceGatheringError`, never as a rejection. An answer starts the
-connectivity checks at once and relay candidates that arrive later are
-paired as they come. The timeouts are unchanged: a slow TURN server is still
+the last one of its m-line's transport; with several transports the `null`
+still comes once, after all of them. Server failures arrive as
+`icecandidateerror` and `onIceGatheringError`, never as a rejection. An
+answer starts the connectivity checks at once and relay candidates that
+arrive later are paired as they come; `iceConnectionState` becomes
+`"failed"` once every pair failed and neither side can add a candidate. The timeouts are unchanged: a slow TURN server is still
 waited for, only not by `setLocalDescription()`. The next operation
 (`setRemoteDescription()`, `addIceCandidate()`, `createOffer()`) does not
 wait for it either. `setConfiguration({ iceGatheringCompletion })` applies

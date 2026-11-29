@@ -49,6 +49,14 @@ class ProposalResources {
    * gathering events are announced as they come.
    */
   readonly trickling = new Set<string>();
+  /**
+   * Gathering events (`onIceServerReached`, `onGatheringError`,
+   * `onIceCandidateError`) of a pending-only transport while they stay
+   * unannounced (`holdsGatheringEventsOf`), by ICE transport id: a
+   * "background" description that announces the transport replays them
+   * (`takeHeldGatheringEvents`); otherwise they are dropped with it.
+   */
+  readonly heldGatheringEvents = new Map<string, (() => void)[]>();
   /** The description the transports were prepared for. */
   preparedFor?: SessionDescription;
 
@@ -74,6 +82,10 @@ class ProposalResources {
     replaceSet(this.owners, source.owners);
     replaceSet(this.emittedCandidates, source.emittedCandidates);
     replaceSet(this.trickling, source.trickling);
+    this.heldGatheringEvents.clear();
+    for (const [id, events] of source.heldGatheringEvents) {
+      this.heldGatheringEvents.set(id, [...events]);
+    }
     this.prepared.clear();
     for (const [mid, transport] of source.prepared) {
       this.prepared.set(mid, transport);
@@ -636,6 +648,32 @@ export class NegotiationTransaction {
     this.resources.trickling.add(transport.iceTransport.id);
   }
 
+  /**
+   * Keep `replay` (a gathering event of `iceTransportId`) while the
+   * transport's gathering events stay unannounced; false when they are
+   * announced now (the caller handles the event itself).
+   */
+  holdGatheringEvent(iceTransportId: string, replay: () => void) {
+    if (!this.holdsGatheringEventsOf(iceTransportId)) return false;
+    const held = this.resources.heldGatheringEvents;
+    const events = held.get(iceTransportId) ?? [];
+    events.push(replay);
+    held.set(iceTransportId, events);
+    return true;
+  }
+
+  /**
+   * The gathering events held for `iceTransportId` so far, in order; they
+   * are no longer held.
+   * @see tests/transport/iceGatheringCompletion.test.ts "gathering events of a new BUNDLE owner transport"
+   */
+  takeHeldGatheringEvents(iceTransportId: string) {
+    const held = this.resources.heldGatheringEvents;
+    const events = held.get(iceTransportId) ?? [];
+    held.delete(iceTransportId);
+    return events;
+  }
+
   takePreparedCandidateTransports() {
     const { pendingOnly, emittedCandidates } = this.resources;
     const transports = [...pendingOnly].filter(
@@ -665,6 +703,7 @@ export class NegotiationTransaction {
     pendingOnly.clear();
     emittedCandidates.clear();
     this.resources.trickling.clear();
+    this.resources.heldGatheringEvents.clear();
     this.resources.preparedFor = undefined;
     await Promise.allSettled(stopping.map((transport) => transport.stop()));
   }

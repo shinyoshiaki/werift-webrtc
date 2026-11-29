@@ -1419,10 +1419,20 @@ is a `TypeError`. `compatibility: "standard"` does not change it.
   `onicecandidate` / `icecandidate` / `onIceCandidate` and are added to
   `pendingLocalDescription` / `currentLocalDescription` as they arrive;
   end-of-candidates (`candidate: null`) and `iceGatheringState`
-  `"complete"` follow the last of them. Gathering failures are reported
+  `"complete"` follow the last of them. With several ICE transports
+  (`bundlePolicy: "max-compat"` before BUNDLE is negotiated, an m-line
+  outside BUNDLE) the `null` comes once, after the last candidate of
+  every transport, when `iceGatheringState` already reads `"complete"`
+  (a peer takes a `null` without `sdpMid` as the end of every m-line);
+  each m-line gets its `a=end-of-candidates` when its own transport
+  ends. `"blocking"` keeps one `null` per transport, all before
+  `setLocalDescription()` resolves. Gathering failures are reported
   through `icecandidateerror` and `onIceGatheringError`, never as a
-  rejection. An answer starts connectivity checks at once; relay
-  candidates that arrive later are paired as they come.
+  rejection, also those of a new BUNDLE owner transport from before
+  the description announced it. An answer starts connectivity checks at
+  once; relay candidates that arrive later are paired as they come, and
+  `iceConnectionState` becomes `"failed"` once every pair failed and
+  neither side can add a candidate.
 
 Validation errors still reject `setLocalDescription()` in both modes.
 The timeouts and servers are not changed: a slow TURN server is still
@@ -1436,6 +1446,7 @@ returns (it is part of the answer it creates).
 
  - tests/transport/iceGatheringCompletion.test.ts "resolves at the host candidates while the TURN allocation and STUN query hang"
  - tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+ - tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
 
 ##### iceIncomingCheckTimeout
 

@@ -315,3 +315,41 @@ export async function exchangeTrickle(
   answerer.markResolved();
   await offerer.pc.setRemoteDescription(answerer.pc.localDescription!);
 }
+
+/**
+ * Shared Arrange: the new BUNDLE owner transports the next local
+ * description of `pc` announces (`takePreparedCandidateTransports`) each
+ * report a TURN server's error response and a `gathering-failed` gathering
+ * error just before they are announced: while the description still holds
+ * their gathering events (pending only, not trickling yet).
+ */
+export function failBeforeAnnouncing(pc: RTCPeerConnection) {
+  const negotiation = (
+    pc as unknown as {
+      negotiation: {
+        takePreparedCandidateTransports: () => {
+          iceTransport: RTCIceTransport;
+        }[];
+      };
+    }
+  ).negotiation;
+  const take = negotiation.takePreparedCandidateTransports.bind(negotiation);
+  negotiation.takePreparedCandidateTransports = () => {
+    negotiation.takePreparedCandidateTransports = take;
+    const transports = take();
+    for (const { iceTransport } of transports) {
+      iceTransport.onIceCandidateError.execute({
+        address: null,
+        port: null,
+        url: "turn:failing.example:3478?transport=udp",
+        errorCode: 401,
+        errorText: "Unauthorized",
+      });
+      iceTransport.onGatheringError.execute({
+        reason: "gathering-failed",
+        errorText: "the server failed",
+      });
+    }
+    return transports;
+  };
+}

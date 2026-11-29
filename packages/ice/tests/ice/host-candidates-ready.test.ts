@@ -1,10 +1,14 @@
+import { Candidate } from "../../src";
+import { CandidatePairState } from "../../src/iceBase";
 import { getHostAddresses } from "../../src/utils";
 import {
   createHeldUdpProxy,
   createLocalTurnServer,
+  createRejectingStunPeer,
   createSilentUdpServer,
   createTestConnection,
   proxiedTurnOptions,
+  waitUntil,
 } from "../utils";
 
 // The default-route probe (internal/defaultRoute.ts) resolves STUN / TURN
@@ -29,9 +33,12 @@ vi.mock("node:dns/promises", async (importOriginal) => {
  */
 async function createSlowServerAgent({
   stunHostname,
+  turnPassword,
 }: {
   /** A STUN server hostname to configure instead of the silent server's address. */
   stunHostname?: string;
+  /** A TURN password other than the server's (its allocation then fails with 401). */
+  turnPassword?: string;
 } = {}) {
   const host = getHostAddresses(true, false)[0]!;
   const stun = await createSilentUdpServer(host);
@@ -39,6 +46,7 @@ async function createSlowServerAgent({
   const proxy = await createHeldUdpProxy(turn.address!);
   const agent = createTestConnection(true, {
     ...proxiedTurnOptions(proxy),
+    ...(turnPassword ? { turnPassword } : {}),
     forceTurn: false,
     stunServer: stunHostname ? [stunHostname, 3478] : stun.address,
     stunGatherTimeout: 3,
@@ -47,6 +55,7 @@ async function createSlowServerAgent({
   });
   return {
     agent,
+    host,
     proxy,
     close: async () => {
       proxy.release();
@@ -233,4 +242,107 @@ describe("Connection.waitForHostCandidates", () => {
       await close();
     }
   });
+});
+
+/**
+ * Shared Arrange: `agent` checks only against a peer that rejects every
+ * check, so its pairs fail at once; the peer's candidates are complete
+ * unless `remoteEnd` is false.
+ */
+async function checkAgainstRejectingPeer(
+  agent: ReturnType<typeof createTestConnection>,
+  host: string,
+  { remoteEnd = true }: { remoteEnd?: boolean } = {},
+) {
+  agent.remoteUsername = "peer";
+  agent.remotePassword = "peer-password";
+  const peer = await createRejectingStunPeer(agent.remotePassword, host);
+  await agent.addRemoteCandidate(
+    Candidate.fromSdp(
+      `1 1 udp 2130706431 ${peer.address[0]} ${peer.address[1]} typ host`,
+    ),
+  );
+  if (remoteEnd) await agent.addRemoteCandidate(undefined);
+  let settled = false;
+  const connecting = agent.connect().finally(() => {
+    settled = true;
+  });
+  connecting.catch(() => {});
+  const allPairsFailed = () =>
+    agent.candidatePairs.length > 0 &&
+    agent.candidatePairs.every(
+      ({ state }) => state === CandidatePairState.FAILED,
+    );
+  return { peer, connecting, settled: () => settled, allPairsFailed };
+}
+
+describe("a check list that failed before the candidates ended", () => {
+  test("connect() rejects when the gathering ends without a relay after every pair failed during the host stage", async () => {
+    // Arrange: TURN の認証が通らず (保留中)、STUN も応答しない agent の host 段階で connect する
+    const { agent, host, proxy, close } = await createSlowServerAgent({
+      turnPassword: "wrong-password",
+    });
+    try {
+      const gathering = agent.gatherCandidates().catch(() => {});
+      await agent.waitForHostCandidates();
+      const check = await checkAgainstRejectingPeer(agent, host);
+      try {
+        // Act: 全 pair が失敗するまで待つ
+        await waitUntil(check.allPairsFailed);
+
+        // Assert: TURN がまだ決着しないので、connect() は失敗にせず待っている
+        expect(check.settled()).toBe(false);
+        expect(agent.localCandidatesEnd).toBe(false);
+
+        // Act: TURN を通し (認証で失敗する)、gathering を relay なしで終わらせる
+        proxy.release();
+        await gathering;
+
+        // Assert: local の candidate が尽きた時点で check list が失敗し、connect() が reject する
+        expect(agent.localCandidatesEnd).toBe(true);
+        await expect(check.connecting).rejects.toThrow(
+          "ICE negotiation failed",
+        );
+      } finally {
+        await check.peer.close();
+      }
+    } finally {
+      await close();
+    }
+  }, 30_000);
+
+  test("connect() rejects when the peer's end-of-candidates comes after every pair failed", async () => {
+    // Arrange: server のない agent が gathering を終え、相手の end-of-candidates の前に connect する
+    const host = getHostAddresses(true, false)[0]!;
+    const agent = createTestConnection(true, {
+      useIpv6: false,
+      stunServer: undefined,
+      interfaceAddresses: { udp4: host },
+    });
+    try {
+      await agent.gatherCandidates();
+      const check = await checkAgainstRejectingPeer(agent, host, {
+        remoteEnd: false,
+      });
+      try {
+        // Act: 全 pair が失敗するまで待つ
+        await waitUntil(check.allPairsFailed);
+
+        // Assert: 相手がまだ candidate を足せるので、connect() は待っている
+        expect(check.settled()).toBe(false);
+
+        // Act: 相手の end-of-candidates を受ける
+        await agent.addRemoteCandidate(undefined);
+
+        // Assert: もう pair が増えないので check list が失敗し、connect() が reject する
+        await expect(check.connecting).rejects.toThrow(
+          "ICE negotiation failed",
+        );
+      } finally {
+        await check.peer.close();
+      }
+    } finally {
+      await agent.close();
+    }
+  }, 30_000);
 });

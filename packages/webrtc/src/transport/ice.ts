@@ -1208,7 +1208,16 @@ export class RTCIceGatherer {
       () => {},
       (error) => log("gathering failed", error),
     );
-    const hostCandidates = this.connection.waitForHostCandidates?.();
+    // An agent whose waitForHostCandidates throws (a mock, a custom
+    // IceConnection) waits for the whole gathering instead: gather() never
+    // throws synchronously.
+    // テスト: tests/transport/iceGatheringCompletion.test.ts "an agent whose waitForHostCandidates throws still gathers, and so does the next transport"
+    let hostCandidates: Promise<void> | undefined;
+    try {
+      hostCandidates = this.connection.waitForHostCandidates?.();
+    } catch (error) {
+      log("waitForHostCandidates failed", error);
+    }
     const hostReady = hostCandidates
       ? Promise.race([hostCandidates.catch(() => {}), settled])
       : settled;

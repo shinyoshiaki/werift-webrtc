@@ -190,6 +190,26 @@
 - `peerConfig.ts`、`packages/webrtc/README.md`、`changelog.md`、`Connection.waitForHostCandidates()`、`RTCIceTransport.gather()` の説明をこの挙動に合わせる。
 - 解決が終わらない DNS で、host 段階が約 1 s で進み、TURN を待たないことをテストで確認する（`packages/ice/tests/ice/host-candidates-ready.test.ts`）。
 
+### 確認レビュー（2026-11-29、3 回目）の指摘への対応
+
+- **check list の失敗（ICE 層）**
+  - local candidate の終了（primary の完了、他の socket の srflx の完了、gathering の例外）と、相手の end-of-candidates の受信のどちらでも、`checksBegun` なら check list の失敗を判定する（`concludeCheckListIfExhausted`）。
+  - `connect()` の完了待ちは、1 つの pair の失敗による ICE_FAILED を無視してきた。check list が尽きた（全 pair が失敗し、両側とも candidate を足せない）ときの ICE_FAILED では reject する（ICE-lite の経路も同じ）。これは develop からある「全 pair 失敗で `connect()` が終わらない」問題で、background の初回接続で起きやすくなっていた。
+  - 回帰テスト：host 段階で connect して全 pair が失敗し、TURN が認証で失敗して gathering が relay なしで終わると reject される。相手の end-of-candidates が全 pair の失敗の後に届いたときも reject される（`packages/ice/tests/ice/host-candidates-ready.test.ts`）。
+- **end-of-candidates の `null`（background、複数 transport）**
+  - PC レベルの `null` は、集約 `iceGatheringState` が `"complete"` になったときに 1 回だけ出す。`iceGatheringState` はその時点で `"complete"` を返す。
+  - 各 m-line の `a=end-of-candidates` は、その transport の終了時に SDP へ入る。
+  - `"blocking"` は develop と同じく transport ごとに `null` を出す（すべて resolve の前）。既定モードの event を変えないため。
+  - テスト：max-compat の 2 transport と TURN の遅延で、`null` が 1 回だけ最後に出る。blocking では transport ごとの `null` が resolve 前に出る。
+- **新しい BUNDLE owner の gathering event**
+  - pending-only として登録されてから告知（`markTrickling`）までの `icecandidateerror` / `onIceGatheringError` / `onIceServerReached` は保留する。
+  - background の description が transport を告知するときに、保留した event を再生する。
+  - 世代が置き換わった event と、close 後の event は再生しない。
+  - blocking は develop と同じく破棄する。
+- **`stillGathering`**：実際に告知した（`mediaIndex >= 0`）transport からだけ求める。
+- **`RTCIceGatherer.gather()`**：`waitForHostCandidates` が同期で throw しても例外を外に出さず、gathering 全体の完了を待つ。後続の transport の gathering も止まらない。
+- **Firefox の記録**：レビュー CLI は未コミットの差分をレビューするため、記録は未コミットの作業ツリー（`-dirty`）で取る。旧記録の整理は `firefox:record` 自身の保持数（最新 20 件）に任せる。
+
 ### 完了条件
 
 - 検出力の確認（一時的な注入で確認し、確認後は戻す）。

@@ -238,6 +238,13 @@ export class RTCPeerConnection extends EventTarget {
    * resolves, so it keeps its historical shape).
    */
   private localGatheringCompletion: IceGatheringCompletion = "blocking";
+  /**
+   * With "background", an ICE transport ended its candidates while another
+   * still gathers: the connection's end-of-candidates (`candidate: null`)
+   * waits until the aggregate `iceGatheringState` is `"complete"`, so it is
+   * announced once, after the last candidate of every transport.
+   */
+  private endOfCandidatesPending = false;
   private lastCreatedAnswer?: RTCSessionDescription;
   /** Reusable by a parameterless setLocalDescription while still valid. */
   private lastCreatedOffer?: RTCSessionDescription;
@@ -484,6 +491,14 @@ export class RTCPeerConnection extends EventTarget {
       },
     );
     this.secureManager.iceGatheringStateChange.subscribe((state) => {
+      // テスト: tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
+      const endsCandidates =
+        this.endOfCandidatesPending && state === "complete";
+      // A new gathering (a transport added, an ICE restart) has its own end.
+      this.endOfCandidatesPending = false;
+      if (endsCandidates && !this.isClosed && this.localDescription) {
+        this.fireEndOfCandidates();
+      }
       if (state === "gathering") {
         this.gatheringServerOutcomes = new Map();
       } else {
@@ -1184,50 +1199,57 @@ export class RTCPeerConnection extends EventTarget {
     iceTransport.onNegotiationNeeded.subscribe(() => {
       this.needNegotiation();
     });
-    iceTransport.onIceServerReached.subscribe((urls) => {
-      if (
-        this.isClosed ||
-        this.negotiation.holdsGatheringEventsOf(iceTransport.id)
-      ) {
+    // The gathering events of a pending-only transport stay unannounced
+    // until its description announces it; a "background" one replays them
+    // then (holdGatheringEvent / takeHeldGatheringEvents), unless the
+    // connection closed or an ICE restart replaced their generation.
+    const announce = (handle: () => void) => {
+      if (this.isClosed) return;
+      const generation = iceTransport.connection.generation;
+      const replay = () => {
+        if (this.isClosed) return;
+        if (iceTransport.connection.generation !== generation) return;
+        handle();
+      };
+      if (this.negotiation.holdGatheringEvent(iceTransport.id, replay)) {
         return;
       }
-      for (const url of urls) {
-        this.gatheringServerOutcome(url).reached.push({
-          transport: iceTransport,
-          generation: iceTransport.connection.generation,
-        });
-      }
+      handle();
+    };
+    iceTransport.onIceServerReached.subscribe((urls) => {
+      const generation = iceTransport.connection.generation;
+      announce(() => {
+        for (const url of urls) {
+          this.gatheringServerOutcome(url).reached.push({
+            transport: iceTransport,
+            generation,
+          });
+        }
+      });
     });
     iceTransport.onGatheringError.subscribe((details) => {
       // テスト: iceGatheringError.test.ts「nothing is reported after close」「a transport a rollback discards」「without BUNDLE each transport」
-      if (
-        this.isClosed ||
-        this.negotiation.holdsGatheringEventsOf(iceTransport.id)
-      ) {
-        return;
-      }
-      this.onIceGatheringError.execute({ ...details, iceTransport });
+      announce(() => {
+        this.onIceGatheringError.execute({ ...details, iceTransport });
+      });
     });
     iceTransport.onIceCandidateError.subscribe((details) => {
       // A closed connection fires nothing; a transport a rollback discards
       // (pending only) is not announced, as for its candidates.
-      if (
-        this.isClosed ||
-        this.negotiation.holdsGatheringEventsOf(iceTransport.id)
-      ) {
-        return;
-      }
-      // A 701 waits for the end of the gathering (fireUnreachableServerErrors);
-      // a server's error response (300-699) fires now.
-      if (details.errorCode === 701) {
-        this.gatheringServerOutcome(details.url).unreached.push({
-          transport: iceTransport,
-          generation: iceTransport.connection.generation,
-          details,
-        });
-        return;
-      }
-      this.dispatchIceCandidateError(details);
+      const generation = iceTransport.connection.generation;
+      announce(() => {
+        // A 701 waits for the end of the gathering (fireUnreachableServerErrors);
+        // a server's error response (300-699) fires now.
+        if (details.errorCode === 701) {
+          this.gatheringServerOutcome(details.url).unreached.push({
+            transport: iceTransport,
+            generation,
+            details,
+          });
+          return;
+        }
+        this.dispatchIceCandidateError(details);
+      });
     });
     iceTransport.onIceCandidate.subscribe((candidate) => {
       if (
@@ -1240,17 +1262,14 @@ export class RTCPeerConnection extends EventTarget {
         return;
       }
       if (!candidate) {
+        // The m-lines of this transport get a=end-of-candidates now.
         this.sdpManager.setLocal(
           this._localDescription!,
           this.transceiverManager.getTransceivers(),
           this.sctpTransport,
           this.negotiation.transportByMid,
         );
-        this.onIceCandidate.execute(undefined);
-        if (this.onicecandidate) {
-          this.onicecandidate({ candidate: undefined });
-        }
-        this.emit("icecandidate", { candidate: undefined });
+        this.endOfCandidates(this.localGatheringCompletion);
         return;
       }
 
@@ -1286,6 +1305,35 @@ export class RTCPeerConnection extends EventTarget {
     });
 
     return dtlsTransport;
+  }
+
+  /**
+   * An ICE transport (or the batch of transports a description announced)
+   * ended its candidates. "blocking" announces it at once, as before (one
+   * `null` per transport, all before setLocalDescription() resolves). With
+   * "background" the description was signalled already and a peer takes a
+   * `null` without sdpMid as the end of every m-line, so it waits for the
+   * aggregate `iceGatheringState` to be `"complete"`
+   * (`endOfCandidatesPending`) and comes once, after the last candidate.
+   */
+  private endOfCandidates(mode: IceGatheringCompletion) {
+    if (
+      mode === "background" &&
+      this.secureManager.iceGatheringState !== "complete"
+    ) {
+      this.endOfCandidatesPending = true;
+      return;
+    }
+    this.fireEndOfCandidates();
+  }
+
+  /** Fire the connection's end-of-candidates (`candidate: null`) on its three surfaces. */
+  private fireEndOfCandidates() {
+    this.onIceCandidate.execute(undefined);
+    if (this.onicecandidate) {
+      this.onicecandidate({ candidate: undefined });
+    }
+    this.emit("icecandidate", { candidate: undefined });
   }
 
   /**Resolve candidate metadata from an accepted m-line that owns this transport. */
@@ -1809,6 +1857,9 @@ export class RTCPeerConnection extends EventTarget {
 
       if (["offer", "answer", "pranswer"].includes(description.type)) {
         const prepared = this.negotiation.takePreparedCandidateTransports();
+        // The transports whose candidates this description announces (an
+        // m-line of it uses them); only they announce their end below.
+        const announced: typeof prepared = [];
         for (const transport of prepared) {
           const mediaIndex = description.media.findIndex(
             (media) =>
@@ -1816,6 +1867,7 @@ export class RTCPeerConnection extends EventTarget {
               transport,
           );
           if (mediaIndex < 0) continue;
+          announced.push(transport);
           for (const described of transport.iceTransport.localCandidates) {
             // Notify a copy: the transport's candidates also render the local
             // description, whose foundation must stay without "candidate:".
@@ -1839,7 +1891,7 @@ export class RTCPeerConnection extends EventTarget {
         // A transport still gathering ("background") announces its later
         // candidates and its own end-of-candidates as they come.
         // テスト: tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner transport trickles"
-        const stillGathering = prepared.filter(
+        const stillGathering = announced.filter(
           (transport) =>
             gatheringCompletion === "background" &&
             transport.iceTransport.gatheringState === "gathering",
@@ -1847,8 +1899,18 @@ export class RTCPeerConnection extends EventTarget {
         for (const transport of stillGathering) {
           this.negotiation.markTrickling(transport);
         }
+        // The gathering events an announced transport had so far: a
+        // "background" description reports them now (its failures are
+        // events, as for every transport); "blocking" drops them as before.
+        for (const transport of announced) {
+          const held = this.negotiation.takeHeldGatheringEvents(
+            transport.iceTransport.id,
+          );
+          if (gatheringCompletion !== "background") continue;
+          for (const replay of held) replay();
+        }
         if (prepared.length > 0 && stillGathering.length === 0) {
-          this.secureManager.onIceCandidate.execute(undefined);
+          this.endOfCandidates(gatheringCompletion);
         }
       }
 

@@ -1720,6 +1720,42 @@ export async function createSilentUdpServer(host = "127.0.0.1") {
   };
 }
 
+/**
+ * Shared Arrange: a UDP peer that answers every Binding request with a 400
+ * error response (signed with `password`, the remote password the checking
+ * agent was given), so each check to it fails at once instead of timing out.
+ */
+export async function createRejectingStunPeer(
+  password: string,
+  host = "127.0.0.1",
+) {
+  const socket = dgram.createSocket("udp4");
+  socket.on("message", (data, rinfo) => {
+    const request = parseMessage(data);
+    if (
+      !request ||
+      request.messageClass !== classes.REQUEST ||
+      request.messageMethod !== methods.BINDING
+    ) {
+      return;
+    }
+    const response = new Message(
+      methods.BINDING,
+      classes.ERROR,
+      request.transactionId,
+    );
+    response.setAttribute("ERROR-CODE", [400, "Bad Request"]);
+    response.addMessageIntegrity(Buffer.from(password, "utf8"));
+    response.addFingerprint();
+    socket.send(response.bytes, rinfo.port, rinfo.address);
+  });
+  await new Promise<void>((resolve) => socket.bind(0, host, () => resolve()));
+  return {
+    address: [host, socket.address().port] as Address,
+    close: () => new Promise<void>((resolve) => socket.close(() => resolve())),
+  };
+}
+
 // --- late TURN relay candidates ---
 
 /** Poll until `predicate` holds (rejects after `timeoutMs`). */

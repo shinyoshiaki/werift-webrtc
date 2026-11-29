@@ -318,6 +318,13 @@ export class Connection implements IceConnection {
    * stops on that generation's `remoteChecks` signal instead (connectError).
    */
   private checkListState = new PQueue<number>();
+  /**
+   * The check list failed for good (`concludeCheckListIfExhausted`: every
+   * pair failed and neither side can add a candidate), so connect() ends
+   * with the ICE_FAILED it reads instead of waiting for a pair that can no
+   * longer come. Reset with the check list.
+   */
+  private checkListExhausted = false;
   private earlyChecks: [Message, Address, Protocol][] = [];
   private earlyChecksDone = false;
   /**
@@ -757,6 +764,7 @@ export class Connection implements IceConnection {
     this.cancelChecks();
     this.checkList = [];
     this.checkListDone = false;
+    this.checkListExhausted = false;
     this.checkListState = new PQueue<number>();
     this.earlyChecks = [];
     this.earlyChecksDone = false;
@@ -921,6 +929,7 @@ export class Connection implements IceConnection {
     this.cancelChecks();
     this.checkList = [];
     this.checkListDone = false;
+    this.checkListExhausted = false;
     this.checkListState = new PQueue<number>();
     this.earlyChecks = [];
     this.earlyChecksDone = false;
@@ -1280,12 +1289,20 @@ export class Connection implements IceConnection {
       ).then(() => {
         if (!this.isGathering(generation)) return;
         this.endLocalCandidates(generation);
-        if (this.checksBegun) this.concludeCheckListIfExhausted();
       });
     }
   }
 
-  /** @see packages/ice/tests/ice/interface-enumeration.test.ts「without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates」 */
+  /**
+   * End the local candidates of `generation`. Connectivity checks may have
+   * begun before (a caller that trickles connects after the host stage):
+   * once neither side can add a candidate, a check list whose pairs all
+   * failed fails now, whichever way the gathering ended (its primary work,
+   * the other sockets' server-reflexive queries, or an exception).
+   *
+   * @see packages/ice/tests/ice/interface-enumeration.test.ts「without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates」
+   * @see packages/ice/tests/ice/host-candidates-ready.test.ts「connect() rejects when the gathering ends without a relay after every pair failed during the host stage」
+   */
   private endLocalCandidates(generation: number) {
     if (this.localCandidates.length === 0) {
       this.emitGatheringError(
@@ -1298,6 +1315,7 @@ export class Connection implements IceConnection {
     if (!this.isGathering(generation)) return;
     this.localCandidatesEnd = true;
     this.wakeIncomingCheckWaits();
+    if (this.checksBegun) this.concludeCheckListIfExhausted();
   }
 
   /** @see packages/ice/tests/ice/interface-enumeration.test.ts「nothing is reported after close」 */
@@ -2085,6 +2103,7 @@ export class Connection implements IceConnection {
           if (res === ICE_COMPLETED) {
             break;
           }
+          if (res === ICE_FAILED && this.checkListExhausted) break;
         }
 
         if (res !== ICE_COMPLETED && !this.nominated) {
@@ -2137,6 +2156,10 @@ export class Connection implements IceConnection {
       // is the new generation's.
       if (ended.aborted) throw this.connectError();
       log("checkListState", res);
+      // A failed pair alone does not fail the check list (a trickled
+      // candidate may still pair); an exhausted one does.
+      // テスト: host-candidates-ready.test.ts「connect() rejects when the peer's end-of-candidates comes after every pair failed」
+      if (res === ICE_FAILED && this.checkListExhausted) break;
     }
 
     // # cancel remaining checks
@@ -2485,6 +2508,9 @@ export class Connection implements IceConnection {
       }
       this.remoteCandidatesEnd = true;
       this.nomination.evaluate();
+      // テスト: host-candidates-ready.test.ts「connect() rejects when the peer's end-of-candidates comes after every pair failed」
+      // Every pair may have failed while the peer could still add one.
+      if (this.checksBegun) this.concludeCheckListIfExhausted();
       const settled = this.settleSpedUnconfirmed();
       await this.flushSpedUnconfirmedFallback(settled);
       return;
@@ -3089,6 +3115,7 @@ export class Connection implements IceConnection {
       this.remoteCandidatesEnd
     ) {
       log("ICE failed");
+      this.checkListExhausted = true;
       this.checkListState.put(
         new Promise((r) => {
           r(ICE_FAILED);

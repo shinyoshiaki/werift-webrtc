@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import { RTCPeerConnection } from "../../src";
+import type { RTCIceTransport } from "../../src/transport/ice";
 import { createRewrittenOffer } from "../negotiation/harness/negotiationTransactionUtils";
 import {
   activeResourceCount,
@@ -10,6 +11,7 @@ import {
   createTricklePeer,
   delay,
   exchangeTrickle,
+  failBeforeAnnouncing,
   gatheringComplete,
   hasEndOfCandidates,
   holdHostStage,
@@ -757,5 +759,174 @@ describe("iceGatheringCompletion", () => {
         await pair.close();
       }
     });
+  });
+
+  describe("end-of-candidates of several transports", () => {
+    /** The ICE transports of `pc`. */
+    const transportsOf = (pc: RTCPeerConnection) =>
+      (
+        pc as unknown as {
+          secureManager: { iceTransports: RTCIceTransport[] };
+        }
+      ).secureManager.iceTransports;
+
+    test("with two transports end-of-candidates comes once, after the last candidate", async () => {
+      // Arrange: BUNDLE しない (max-compat) 2 つの audio と、保留した TURN を持つ background の peer
+      const turn = await createHeldTurnServer();
+      const peer = createTricklePeer({
+        iceServers: [turn.iceServer],
+        bundlePolicy: "max-compat",
+      });
+      const statesAtEnd: string[] = [];
+      peer.pc.addEventListener("icecandidate", (event) => {
+        if (!(event as { candidate?: unknown }).candidate) {
+          statesAtEnd.push(peer.pc.iceGatheringState);
+        }
+      });
+      try {
+        peer.pc.addTransceiver("audio");
+        peer.pc.addTransceiver("audio");
+        const offer = await peer.pc.createOffer();
+
+        // Act: offer を適用する (TURN は保留中)
+        await peer.pc.setLocalDescription(offer);
+        peer.markResolved();
+
+        // Assert: transport が 2 つあり、end-of-candidates はまだ出ていない
+        expect(transportsOf(peer.pc)).toHaveLength(2);
+        expect(peer.trickled.filter(({ type }) => type === null)).toEqual([]);
+
+        // Act: TURN を通し、gathering の完了を待つ
+        turn.release();
+        await gatheringComplete(peer.pc);
+        await waitFor(
+          () => peer.trickled.some(({ type }) => type === null),
+          "no end-of-candidates",
+        );
+        await delay(50);
+
+        // Assert: relay は MID ごとに出て、null は全部の後に 1 回だけ、集約状態が complete のときに出る
+        const types = peer.trickled.map(({ type }) => type);
+        expect(types.filter((type) => type === null)).toHaveLength(1);
+        expect(types.at(-1)).toBeNull();
+        expect(
+          peer.trickled
+            .filter(({ type }) => type === "relay")
+            .map(({ sdpMid }) => sdpMid)
+            .sort(),
+        ).toEqual(["0", "1"]);
+        expect(statesAtEnd).toEqual(["complete"]);
+        // Assert: 両方の m-line に a=end-of-candidates が付く
+        const sdp = peer.pc.localDescription!.sdp;
+        expect(hasEndOfCandidates(sdpMediaSection(sdp, "0"))).toBe(true);
+        expect(hasEndOfCandidates(sdpMediaSection(sdp, "1"))).toBe(true);
+      } finally {
+        await peer.pc.close();
+        await turn.close();
+      }
+    });
+
+    test("blocking keeps one end-of-candidates per transport, all before it resolves", async () => {
+      // Arrange: BUNDLE しない 2 つの audio を持つ blocking の peer (server なし)
+      const peer = createTricklePeer({
+        iceGatheringCompletion: "blocking",
+        bundlePolicy: "max-compat",
+      });
+      try {
+        peer.pc.addTransceiver("audio");
+        peer.pc.addTransceiver("audio");
+
+        // Act: offer を適用する
+        await peer.pc.setLocalDescription(await peer.pc.createOffer());
+        peer.markResolved();
+
+        // Assert: 従来どおり transport ごとの null が resolve 前に出る
+        expect(transportsOf(peer.pc)).toHaveLength(2);
+        expect(peer.trickled.filter(({ type }) => type === null)).toHaveLength(
+          2,
+        );
+        expect(peer.trickled.some(({ afterResolve }) => afterResolve)).toBe(
+          false,
+        );
+      } finally {
+        await peer.pc.close();
+      }
+    });
+  });
+
+  describe("gathering events of a new BUNDLE owner transport", () => {
+    test.each([
+      ["background", true],
+      ["blocking", false],
+    ] as const)(
+      "%s: the events it had before its offer was applied are reported: %s",
+      async (mode, reported) => {
+        // Arrange: 2 つの audio を BUNDLE で交渉済みの組。次の offer の新しい transport は、
+        // 告知される直前 (イベントを保留している間) に失敗を報告する
+        const pair = await createTricklePair();
+        const { offerer } = pair;
+        try {
+          offerer.pc.addTransceiver("audio");
+          offerer.pc.addTransceiver("audio");
+          pair.turn.release();
+          await exchangeTrickle(pair);
+          await gatheringComplete(offerer.pc);
+          offerer.pc.setConfiguration({ iceGatheringCompletion: mode });
+          const split = await createRewrittenOffer(offerer.pc, (sdp) =>
+            sdp.replace(/^a=group:BUNDLE 0 1/m, "a=group:BUNDLE 0"),
+          );
+          const errorsBefore = offerer.errors.length;
+          const gatheringErrorsBefore = offerer.gatheringErrors.length;
+          failBeforeAnnouncing(offerer.pc);
+
+          // Act: MID 1 を BUNDLE から外した offer を適用する
+          await offerer.pc.setLocalDescription(split);
+          await gatheringComplete(offerer.pc);
+
+          // Assert: background は保留した icecandidateerror と onIceGatheringError を告知の時に 1 回ずつ出し、
+          // blocking は従来どおり出さない (告知前の pending-only transport のイベントは捨てる)
+          const errors = offerer.errors
+            .slice(errorsBefore)
+            .map(({ errorCode, url }) => [errorCode, url]);
+          const gatheringErrors = offerer.gatheringErrors.slice(
+            gatheringErrorsBefore,
+          );
+          expect(errors).toEqual(
+            reported ? [[401, "turn:failing.example:3478?transport=udp"]] : [],
+          );
+          expect(gatheringErrors).toEqual(reported ? ["gathering-failed"] : []);
+        } finally {
+          await pair.close();
+        }
+      },
+    );
+  });
+
+  test("an agent whose waitForHostCandidates throws still gathers, and so does the next transport", async () => {
+    // Arrange: BUNDLE しない 2 つの transport のうち、最初の ICE agent の host 段階の待ちが同期で throw する
+    const peer = createTricklePeer({ bundlePolicy: "max-compat" });
+    try {
+      peer.pc.addTransceiver("audio");
+      peer.pc.addTransceiver("audio");
+      const connection = iceTransportOf(peer.pc).connection as unknown as {
+        waitForHostCandidates: () => Promise<void>;
+      };
+      connection.waitForHostCandidates = () => {
+        throw new Error("waitForHostCandidates failed synchronously");
+      };
+
+      // Act: offer を適用する
+      await peer.pc.setLocalDescription(await peer.pc.createOffer());
+      await gatheringComplete(peer.pc);
+
+      // Assert: setLocalDescription() は resolve し、両方の m-line が host 候補と end-of-candidates を持つ
+      const sdp = peer.pc.localDescription!.sdp;
+      for (const mid of ["0", "1"]) {
+        expect(sdpCandidateTypes(sdpMediaSection(sdp, mid))).toEqual(["host"]);
+        expect(hasEndOfCandidates(sdpMediaSection(sdp, mid))).toBe(true);
+      }
+    } finally {
+      await peer.pc.close();
+    }
   });
 });
