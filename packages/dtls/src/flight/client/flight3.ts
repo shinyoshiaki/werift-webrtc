@@ -33,14 +33,16 @@ export class Flight3 extends Flight {
    * This is the receive rule of RFC 6347 §4.2.2 (a handshake message whose
    * message_seq is lower than the next expected one is discarded). It cannot
    * be relaxed by counting: a duplicated cookie-less ClientHello also makes
-   * the server mint a second HelloVerifyRequest with another cookie. Known
+   * the server answer again, with another cookie when its cookie is not
+   * deterministic (werift's changes with the second it was issued in). Known
    * limitation: a server that re-challenges the cookie ClientHello with a
    * HelloVerifyRequest of message_seq 0 instead of echoing the ClientHello's
    * (errata 5186) is not followed; the client retransmits its ClientHello
    * until the handshake times out.
    *
    * A HelloVerifyRequest whose cookie is the one already in use (a copy
-   * duplicated on the path, or a server with deterministic cookies) is
+   * duplicated on the path, or an answer to a ClientHello copy from a server
+   * with deterministic cookies, such as werift within the same second) is
    * ignored too: a re-challenge always carries a new cookie.
    *
    * @param hvrMessageSeq message_seq of the HelloVerifyRequest; omitted when

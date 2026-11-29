@@ -136,6 +136,22 @@ describe("PeerConfig.dtls early application-data limits", () => {
     },
   );
 
+  test("dtls: null counts as omitted", async () => {
+    // Arrange: 既定設定の PeerConnection
+    const pc = createLocalPeerConnection();
+    try {
+      // Act: dtls に null を渡す
+      const create = () => createLocalPeerConnection({ dtls: null as any });
+      // Assert: 例外にならず、既存の dtls 設定（protocolVersions）も変わらない
+      const before = pc.getConfiguration().dtls;
+      expect(create).not.toThrow();
+      expect(() => pc.setConfiguration({ dtls: null as any })).not.toThrow();
+      expect(pc.getConfiguration().dtls).toEqual(before);
+    } finally {
+      await pc.close();
+    }
+  });
+
   test("the limits cannot be changed after a DTLS transport is created", async () => {
     // Arrange: 上限を指定し、offer の適用で DTLS transport を作った PeerConnection
     const pc = createLocalPeerConnection({

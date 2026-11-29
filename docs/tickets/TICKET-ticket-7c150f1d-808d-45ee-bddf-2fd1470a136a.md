@@ -216,6 +216,12 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
      - server は、未接続のまま Flight6 を送った後（同期的に接続するため実際の窓はごく短い）に重複した cookie ClientHello が届くと、Flight4 を作り直す経路に入る。接続後の ClientHello は従来どおり無視する。
      - どちらも 1.3 の交渉経路・server の状態遷移の変更を伴うため別チケットで扱う。
 
+26. **マージ監査（develop @ `f6a886755` まで）と develop の方針への追従**
+   - 監査の方法: 基準を SHA で固定し（元の基準 `7a5227824`、最後に取り込んだ develop `f6a886755`）、このブランチの develop 取り込み（`440d7a79a`、`e4f32cbed`、`c3dc6636a`、`38d408e9f`）を確認した。衝突は 3 回とも `changelog.md` だけで、`git show --remerge-diff` で両側の項目が残り、このチケットの項目は `## Unreleased` にあることを確認した。develop とこのブランチの両方が変更した 11 ファイルについて、develop が追加した行がすべて HEAD にあり、develop が削除した行が戻っていないことを確認した（`flight2.ts` の HVR cookie 長の検査、`context/dtls.ts` の `sessionId`、`tests/fixture.ts`、`peerConfig.ts` の `dataChannelBinaryType` など）。submodule の gitlink と生成物の混入もない。
+   - **#898 の HVR cookie（32 byte・発行秒ごとに決定的）への追従**: `flight3.ts` の JSDoc は「複製された cookie なし ClientHello に server は別の cookie で応答する」と旧 cookie（毎回 salt を含む 104 byte）を前提にしていた。新しい cookie は同じ秒・同じ ClientHello なら同じ値になるため、同じ秒の応答は「使用中の cookie と同じ HVR は無視する」判定で、秒をまたいだ応答は message_seq の判定で無視されることに書き直した（挙動は変えない）。追加要件 17・18 の記述は当時の cookie での経緯として残す。dual-stack の複製経路の既知の制約は新しい cookie でも同じ（片道 300 ms は接続、全 datagram の複製は接続しない）ことを再確認した。
+   - **src のコメントをテストへのリンクにする方針（`packages/webrtc` / `packages/sctp` の src は `tests/sourceTestLinks.test.ts` がリンク先のテストとタイトルの実在を検査する）**: このチケットが `packages/webrtc/src` に追加したコメントを、タイトル付きのリンク（`@see` / `// Test:` + `tests/... "<タイトル>"`）と 1 行の要約に置き換えた（`PeerConfig.dtls.maxEarlyAppDataRecords` の TSDoc は従来タイトルのない `@see` で、検査の対象外だった）。リンクのない主張だった「`dtls: null` は省略扱い」にはテスト（`dtlsEarlyAppDataLimits.test.ts`「dtls: null counts as omitted」）を追加した。`packages/dtls` は検査の対象外で、develop 側の DTLS の変更（#898）も通常のコメントのため、このチケットの DTLS のコメントは変えない。
+   - Firefox E2E は develop で CI（`firefox-e2e` ジョブ）に入った。このチケットの DTLS 1.2 の変更は Firefox（NSS）との相互接続に影響するため、ローカルで `cd e2e && npm run firefox:ci` を実行して確認した（2026-11-29、HEAD `9900c975b` + 未コミットの本項目の変更、Firefox 157: 26 files passed / 1 skipped、68 passed・0 failed・9 skipped。skip は develop の `firefoxUnsupported` のもの）。記録はリポジトリ外（`-dirty`）のためコミットしない。取り込み後の HEAD で `npm run type`・DTLS の全テスト（129 files）・`test:boringssl`・`npm run test:small`・`npm run e2e`（Chrome）も通過。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -308,6 +314,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 23（`waitForReady` が期限の直前に条件を再確認する、HVR 系単体テストの Arrange が `tests/utils.ts` にある）がテストで示されている。
 - [ ] 追加要件 24（1.2 専用 socket での早着上限の検証が changelog に記載されている）。
 - [ ] 追加要件 25（ローカル fatal 後に残す 1.3 エンジンが公開の onError / onConnect / onData を出さない、`PeerConfig.dtls` の非オブジェクトが TypeError）がテストで示されている。
+- [ ] 追加要件 26（develop `f6a886755` までのマージ監査、#898 の cookie への追従、webrtc src のコメントのテストリンク化）が満たされ、取り込み後の HEAD で検証が通る。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

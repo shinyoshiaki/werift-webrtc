@@ -281,22 +281,18 @@ export interface PeerConfig {
      */
     helloRetryRequest?: boolean;
     /**
-     * Max application-data records received before the peer is
-     * authenticated that are held instead of dropped (DTLS 1.2: records
-     * that overtook the peer's Finished, delivered once it verified; DTLS
-     * 1.3: early epoch-3 records; and the SDP fingerprint gate). Default 256.
-     * A positive integer, or `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for no
-     * record cap. Another value throws from the constructor /
-     * `setConfiguration()`. Cannot be changed after a DTLS transport is
-     * created; passing the effective value again (an omitted value is the
-     * default) is allowed.
-     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts
+     * Max application-data records held before the peer is authenticated
+     * (DTLS 1.2 records that overtook the peer's Finished, DTLS 1.3 early
+     * records, the SDP fingerprint gate). Default 256; a positive integer or
+     * `EARLY_APP_DATA_UNLIMITED`. Fixed once a DTLS transport exists.
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "constructor limits reach the DTLS socket and the fingerprint gate of a connected transport"
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "the limits cannot be changed after a DTLS transport is created"
      */
     maxEarlyAppDataRecords?: number;
     /**
-     * Max bytes of such held application data. Default 256 KiB. A positive
-     * integer, or `EARLY_APP_DATA_UNLIMITED` (`Infinity`). Same validation
-     * and immutability as `maxEarlyAppDataRecords`.
+     * Max bytes of that held data. Default 256 KiB; same rules as
+     * `maxEarlyAppDataRecords`.
      */
     maxEarlyAppDataBytes?: number;
   }>;
@@ -1023,14 +1019,12 @@ export function mergePeerConfiguration(
   // deepMerge skips undefined source values. Nested dtls must use the same
   // contract so `{ protocolVersions: undefined }` cannot drop DTLS 1.3.
   const nextDtls = { ...config.dtls };
-  // Validate explicit early app-data limits before the merge: deepMerge
-  // treats null like an omitted value, which would hide a bad input.
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
   const requestedDtls = normalizedConfig.dtls as
     | Record<string, unknown>
     | undefined;
-  // A non-object (a JS caller's mistake) fails with a clear configuration
-  // error instead of a TypeError from the `in` checks below. `null` keeps
-  // meaning "omitted" (deepMerge skips it).
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "a dtls value that is not an object (%s) throws a configuration TypeError"
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "dtls: null counts as omitted"
   if (
     requestedDtls !== undefined &&
     requestedDtls !== null &&
@@ -1093,8 +1087,7 @@ export function mergePeerConfiguration(
   }
 
   if (dtlsTransportCreated) {
-    // Compare the effective limits: an omitted value is the default
-    // (256 records / 256 KiB), so passing that default again is no change.
+    // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "after a DTLS transport is created, passing the default values to a connection that omitted them is not a change"
     if (
       resolveMaxEarlyAppDataRecords(nextDtls.maxEarlyAppDataRecords) !==
         resolveMaxEarlyAppDataRecords(config.dtls.maxEarlyAppDataRecords) ||

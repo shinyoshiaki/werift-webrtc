@@ -1314,27 +1314,23 @@ ms
 
 > `optional` **maxEarlyAppDataBytes?**: `number`
 
-Max bytes of such held application data. Default 256 KiB. A positive
-integer, or `EARLY_APP_DATA_UNLIMITED` (`Infinity`). Same validation
-and immutability as `maxEarlyAppDataRecords`.
+Max bytes of that held data. Default 256 KiB; same rules as
+`maxEarlyAppDataRecords`.
 
 ###### dtls.maxEarlyAppDataRecords?
 
 > `optional` **maxEarlyAppDataRecords?**: `number`
 
-Max application-data records received before the peer is
-authenticated that are held instead of dropped (DTLS 1.2: records
-that overtook the peer's Finished, delivered once it verified; DTLS
-1.3: early epoch-3 records; and the SDP fingerprint gate). Default 256.
-A positive integer, or `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for no
-record cap. Another value throws from the constructor /
-`setConfiguration()`. Cannot be changed after a DTLS transport is
-created; passing the effective value again (an omitted value is the
-default) is allowed.
+Max application-data records held before the peer is authenticated
+(DTLS 1.2 records that overtook the peer's Finished, DTLS 1.3 early
+records, the SDP fingerprint gate). Default 256; a positive integer or
+`EARLY_APP_DATA_UNLIMITED`. Fixed once a DTLS transport exists.
 
 ###### See
 
-tests/integrate/dtlsEarlyAppDataLimits.test.ts
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "constructor limits reach the DTLS socket and the fingerprint gate of a connected transport"
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "the limits cannot be changed after a DTLS transport is created"
 
 ###### dtls.protocolVersions
 

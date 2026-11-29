@@ -846,8 +846,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       protocolVersions: this.config.protocolVersions,
       peerIdentityMode: "authenticated-single-peer" as const,
       handshakeValidation: this.config.handshakeValidation,
-      // Pre-authentication application data: DTLS 1.2 records held until
-      // the peer's Finished verifies, DTLS 1.3 early epoch-3 records.
       maxEarlyAppDataRecords: this.config.maxEarlyAppDataRecords,
       maxEarlyAppDataBytes: this.config.maxEarlyAppDataBytes,
       addressValidation,
