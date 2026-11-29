@@ -107,4 +107,47 @@ describe("Connection.waitForHostCandidates", () => {
       await close();
     }
   });
+
+  test.each(["waitForHostCandidates", "waitForLocalCandidatesEnd"] as const)(
+    "%s resolves when an ICE restart replaces the generation while its gathering is stalled",
+    async (method) => {
+      // Arrange: host socket の bind が止まったままの gathering (host も primary も settle しない)
+      const { agent, close } = await createSlowServerAgent();
+      try {
+        const never = new Promise<never>(() => {});
+        const gatherer = (
+          agent as unknown as {
+            gatherer: { candidatePromises: () => unknown };
+          }
+        ).gatherer;
+        gatherer.candidatePromises = () => ({
+          primary: [never],
+          background: [],
+          host: [never],
+        });
+        void agent.gatherCandidates().catch(() => {});
+        if (method === "waitForLocalCandidatesEnd") {
+          // 完了待ちの Promise は primary が終わってから作られるので、直接差し込む
+          (
+            agent as unknown as { localCandidatesEndPromise?: Promise<void> }
+          ).localCandidatesEndPromise = never;
+        }
+        let settled = false;
+        const waiting = agent[method]().then(() => {
+          settled = true;
+        });
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(settled).toBe(false);
+
+        // Act: 待機中に ICE restart で世代を置き換える
+        agent.restart();
+
+        // Assert: 旧世代の gathering が止まっていても待ちは settle する
+        await waiting;
+        expect(settled).toBe(true);
+      } finally {
+        await close();
+      }
+    },
+  );
 });

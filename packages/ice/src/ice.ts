@@ -476,6 +476,12 @@ export class Connection implements IceConnection {
    * {@link Connection.waitForHostCandidates}).
    */
   private hostCandidatesReady?: { generation: number; ready: Promise<void> };
+  /**
+   * Resolves the waits of the generation an ICE restart replaces (host
+   * candidates, end of gathering), which would otherwise stay bound to a
+   * stalled gathering of the old generation.
+   */
+  private generationWaitReleases: Array<() => void> = [];
   /** ICE restart generation checked beside the selected current pair. */
   private readonly provisionalChecklist = new ProvisionalChecklist({
     closed: () => this.closed,
@@ -718,6 +724,9 @@ export class Connection implements IceConnection {
     this.remoteResolutions.clear();
     this.localCandidatesEnd = false;
     this.localCandidatesEndPromise = undefined;
+    const releases = this.generationWaitReleases;
+    this.generationWaitReleases = [];
+    for (const release of releases) release();
     this.checksBegun = false;
     this.schedulingStopped = false;
     this.state = "new";
@@ -1308,7 +1317,8 @@ export class Connection implements IceConnection {
    * agent closes or restarts (the generation ends without its end).
    */
   async waitForLocalCandidatesEnd() {
-    await this.localCandidatesEndPromise;
+    const end = this.localCandidatesEndPromise;
+    if (end) await this.untilReplacedOrSettled(end);
   }
 
   /**
@@ -1325,7 +1335,23 @@ export class Connection implements IceConnection {
   async waitForHostCandidates() {
     const ready = this.hostCandidatesReady;
     if (!ready || ready.generation !== this.generation) return;
-    await this.untilSettledOrClosed(ready.ready, undefined);
+    await this.untilReplacedOrSettled(ready.ready);
+  }
+
+  /**
+   * Resolves when `work` settles, the agent closes, or an ICE restart
+   * replaces the generation the caller started waiting in.
+   */
+  private untilReplacedOrSettled(work: Promise<unknown>): Promise<void> {
+    return this.untilSettledOrClosed(
+      Promise.race([
+        work,
+        new Promise<void>((resolve) => {
+          this.generationWaitReleases.push(resolve);
+        }),
+      ]),
+      undefined,
+    ).then(() => {});
   }
 
   /**
