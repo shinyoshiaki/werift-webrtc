@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "werift 起点の ICE restart と Firefox: answer 前の check の引き継ぎ"
   dock: right
-  baseCommit: 8452f17e4fdbe59340ccfbf619d1f8310e3ae072
+  baseCommit: c1fcacf530379165ce0c070605303c2178a121bc
 ---
 # werift 起点の ICE restart で Firefox への送信が止まる不具合の修正
 
@@ -12,9 +12,15 @@ ide:
 
 answer の適用前に新しい ufrag 宛てに届いた connectivity check を、restart の commit 後に再生するようにしました。修正前はこの check から学んだ内容が commit で消えていました。Firefox の restart answer には候補がなく、成功した check も再送されないため、werift は新しい generation の pair を作れず、Firefox へ RTP も DataChannel も送れませんでした。
 
-変更は ICE 層の内部に閉じています。`Connection` の公開 API と `iceBase.ts` は変えておらず、SDP の出力も変わらない想定です。比較範囲はベースの `develop`（`f6a886755`、マージ済み）から HEAD の `8452f17e4` までです。
+変更は ICE 層の内部に閉じています。`Connection` の公開 API と `iceBase.ts` は変えておらず、SDP の出力も変わらない想定です。比較範囲はベースの `develop`（`f6a886755`、マージ済み）から HEAD の `c1fcacf53` までです。
 
-レビューは `8452f17e4` で最終承認されました（再レビュー 1 回目）。前回版（`757e68c5c`）の後に、6 回目のレビュー指摘への対応が入っています（3.6 節）。それより前の版との差は次のとおりです（前々回版は `d6f6d3049`）。
+レビューは `c1fcacf53` で最終承認されました（再レビュー 1 回目）。前回版（`8452f17e4`）の後に、8 回目のレビュー指摘への対応が入っています（3.7 節）。それより前の版との差は次のとおりです。
+
+- 入ってくる check の照合を transport 単位にしました。TCP socket に届いた check が同じアドレスの UDP 候補と pair になる問題を直しています（3.7 節）。
+- debug ログから ICE password をすべて外しました（3.7 節）。
+- `develop` の v0.29.1 リリースを取り込みました。この変更の項目は `## Unreleased` に残っており、`## v0.29.1` の節には入っていません（5 節の 1）。
+
+前々回版（`757e68c5c`）からの差は次のとおりです。
 
 - 同じ ufrag / password で stage し直すと、受信済みの check が消えていました。`setAside` に残して戻すようにしました（3.6 節）。
 - `learnPeerReflexive` が transport を見ずに既存候補と照合していました。UDP と TCP が同じアドレスで混ざる場合に別候補として扱います（3.6 節）。
@@ -23,7 +29,7 @@ answer の適用前に新しい ufrag 宛てに届いた connectivity check を�
 - carried check や early check の再生中に restart が起きると、古い `connect()` が次の generation の early check を消していました（2.3 節）。
 - pranswer で check を始めた generation の受信済み check が、commit で引き継がれていませんでした。候補のない final answer と、check を再送しない相手の組み合わせで、checklist が空のまま失敗します。今は引き継ぎます。置換 pranswer では、置き換えられた資格情報の check を捨てます（3.5 節）。
 
-**マージ前に確認してください。** **現行コードでは Firefox の実機確認をしていません**（6 節）。changelog の項目は一時、公開済みの `## v0.29.0` の節に入っていましたが、`## Unreleased` に移しました（5 節の 1、チケット 10.8 節）。
+**マージ前に確認してください。** **現行コードでは Firefox の実機確認をしていません**（6 節）。changelog の項目は `## Unreleased` にあります（5 節の 1、チケット 10.8 節・10.13 節）。
 
 ## 2. 修正前と修正後の流れ
 
@@ -175,12 +181,30 @@ offer A を適用した後に `restartIce()` + `createOffer()` で B を stage �
 
 - [packages/ice/src/provisional.ts:121](review-diff:packages/ice/src/provisional.ts:121): `setAside` に、stage の置き換えや `discardStagedLocalCredentials` で外れた generation の check を最大 2 generation（それぞれ 32 件まで）残します。`stage()` は同じ ufrag と password のときだけ取り戻し、ほかの資格情報は空から始めます。
 - [packages/ice/src/provisional.ts:153](review-diff:packages/ice/src/provisional.ts:153): `endKeepingChecks()` が退避、`reset()` が `setAside` も捨てます。`restart()`、`restartRemote()`、`close()`、`discardStaged…` 以外の終了は `reset()` を使い、古い check は残りません（[packages/ice/src/ice.ts:776](review-diff:packages/ice/src/ice.ts:776)）。上限 2 は、webrtc 層が持つ generation が 3 つ（適用済み offer、最新の offer、最新の answer）で、stage されていないものが最大 2 つだからです。
-- [packages/ice/src/ice.ts:3765](review-diff:packages/ice/src/ice.ts:3765): `learnPeerReflexive` は host / port に加えて transport も比べます。TCP の候補には `remoteTcpTypeForIncoming` の tcptype を付け、`checkIncoming` と同じ形にします。
+- [packages/ice/src/ice.ts:3771](review-diff:packages/ice/src/ice.ts:3771): `learnPeerReflexive` は host / port に加えて transport も比べます。TCP の候補には `remoteTcpTypeForIncoming` の tcptype を付け、`checkIncoming` と同じ形にします。
 - [packages/ice/src/ice.ts:1936](review-diff:packages/ice/src/ice.ts:1936): `earlyChecks` のログは password の代わりに ufrag を出します。`setRemoteParams` のログからも remote password を外しました。
 - leak probe の `ice.carriedChecks` に `setAside` を加えました（[packages/webrtc/tests/pbt/leak/leakProbe.ts](review-diff:packages/webrtc/tests/pbt/leak/leakProbe.ts)）。
 - 新しいテスト 2 件は [packages/ice/tests/ice/restart-early-checks.test.ts](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts) にあります。B を stage して捨て、A を stage し直すと check が戻る場合と、閉じた relay 上で UDP と TCP の check が別の prflx 候補になる場合です。共通の準備は [packages/ice/tests/utils.ts](review-diff:packages/ice/tests/utils.ts) の `commitWithCarriedChecks` / `stagedCheckMessage` / `closedRelayProtocol` です。
 
 対応しなかった指摘（チケット 10.11 節）: pranswer の後に remote ufrag が変わる場合（forking など）の check と、再生する check の ICE-CONTROLLING / ICE-CONTROLLED の再検証です。前者は changelog に書いた仕様どおりで Firefox は pranswer を使いません。後者は role が offer 適用時に決まり、記録前に `resolveRoleConflict` を通るためです。どちらもベースからの回帰ではありません。
+
+### 3.7 transport 単位の照合と password のログ（8 回目の指摘、チケット 10.13 節）
+
+TCP socket に届いた check が、同じアドレスの UDP 候補（signaling されたものを含む）と pair になりえました。修正前の `ensureIncomingPair` は host と port だけで remote candidate を探していたためです。RFC 8445 §5.1.1 では transport が違えば別の候補です。
+
+- [packages/ice/src/ice.ts:3753](review-diff:packages/ice/src/ice.ts:3753): 新しい `remoteCandidateAt(addr, protocol)` が、host / port に加えて socket の transport も比べて remote candidate を探します。
+- [packages/ice/src/ice.ts:3641](review-diff:packages/ice/src/ice.ts:3641): `ensureIncomingPair` はこれを使います。UDP 候補しか知らないアドレスから TCP socket に check が届くと、新しい TCP の prflx 候補（tcptype は active）と pair になります。
+- [packages/ice/src/ice.ts:3780](review-diff:packages/ice/src/ice.ts:3780): `learnPeerReflexive` も同じ関数で照合します。3.6 節で入れた個別の照合を置き換えたものです。
+- password のログ: check の "response received" / "failure case"、"Triggered Checks" のログから `localPassword` / `remotePassword` を外しました（[packages/ice/src/ice.ts:3103](review-diff:packages/ice/src/ice.ts:3103)、[packages/ice/src/ice.ts:3697](review-diff:packages/ice/src/ice.ts:3697)）。3.6 節の分と合わせて、`packages/ice/src` のログに password は出ません。
+- コメントを `provisionalChecklist.reset()` に合わせ、`setAside` も restart で捨てることを書きました（[packages/ice/src/ice.ts:740](review-diff:packages/ice/src/ice.ts:740)）。
+- テスト: [packages/ice/tests/ice/tcp.test.ts:339](review-diff:packages/ice/tests/ice/tcp.test.ts:339) は、相手の UDP 候補を知る agent の TCP socket に同じアドレスから check を送り、UDP 候補ではなく TCP の prflx と pair になることを確かめます。[packages/ice/tests/ice/restart-early-checks.test.ts](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts) では、stage と check の投入を Act に移しました。
+- changelog: transport 単位の照合とログの password を、`## Unreleased` に別の項目として足しました（[changelog.md:9](review-file:changelog.md:9) 付近）。
+
+対応しなかった指摘（チケット 10.13 節。どれもベースからの回帰ではありません）:
+
+- pranswer の後に最終 answer の remote ufrag が変わる場合（forking など）。changelog に仕様として書いてあり、Firefox は pranswer を使いません。
+- 非 SPED の carried check の MESSAGE-INTEGRITY 検証。現行 generation の check も同じ方針で、別件で追跡されています。
+- TURN の再 gather が終わる前に `connect()` が始まる場合。古い relay の protocol は gather の開始時に同期的に外れるので、その relay に届いた check は prflx の学習だけになります。実 TURN サーバーでは確認していません。
 
 ### 3.3 閉じた TURN allocation の扱い
 
@@ -213,7 +237,7 @@ ICE の行番号付き diff リンクは、コミットを固定しています�
 
 ## 5. レビュアーが確認すべき点とリスク
 
-1. **changelog の節（修正済み）**: この変更の項目は [changelog.md:7](review-file:changelog.md:7) の `## Unreleased` → `### 🐛 Bug Fixes` にあり、changelog には 1 か所だけです。`v0.29.0` の節（[changelog.md:9](review-file:changelog.md:9)）には入っていません。`v0.29.0` タグ（`36f413e62`）にも、この項目はありません。
+1. **changelog の節（修正済み）**: この変更の項目は [changelog.md:7](review-file:changelog.md:7) の `## Unreleased` → `### 🐛 Bug Fixes` にあり、changelog には 1 か所だけです。`v0.29.1` の節（[changelog.md:11](review-file:changelog.md:11)）と `v0.29.0` の節（[changelog.md:31](review-file:changelog.md:31)）には入っていません。develop が v0.29.1 をリリースしましたが、項目は Unreleased にあります。`v0.29.0` タグ（`36f413e62`）にも、この項目はありません。
 
    経緯: `e72cbd57e` で一度 `## Unreleased` に置いたが、develop が v0.29.0 をリリースしたときに同じ見出しを `## v0.29.0` に変えたため、develop のマージで項目が公開済みの節に入っていた。その後、先頭に `## Unreleased` を作り直して項目を移した（チケット 10.8 節）。チケット 10.4 節の「`## Unreleased` へ移した」は v0.28.0 のときの記録で、10.8 節がその後の状態を記録している。
 2. **Firefox の確認は現行コードより前の結果**: チケットの目的は Firefox との相互接続ですが、直結確認の後に `ice.ts` と `provisional.ts` を変えています。18/18 の対象は `0767eeacb` です。チケット 9 章はすべてチェック済みですが、一部は移植前の結果に基づきます（10.4 節）。
@@ -228,20 +252,30 @@ ICE の行番号付き diff リンクは、コミットを固定しています�
 
 対象リビジョンごとに分けます。「この文書の作成時」以外は、レビュー記録、チケット、CI 履歴からの転記で、再実行していません。
 
-### HEAD（`8452f17e4`）
+### HEAD（`c1fcacf53`）
 
-この文書の作成時には、テストを再実行していません。次はチケット 10.11 節の記録からの転記です。
+この文書の作成時には、テストを再実行していません。次はチケット 10.13 節の記録からの転記です。
 
 | 項目 | 結果 |
 | --- | --- |
-| `packages/ice` の `npm test` | 2,440 件が成功 |
+| `packages/ice` の `npm test` | 2,442 件が成功 |
 | `packages/webrtc` の `npm test` | 3,476 件が成功 |
 | `npm run type` | 成功 |
 | `packages/ice` の `npm run pbt:deep` | 全件成功 |
-| `packages/webrtc` の `pbt:deep --suite leak` | 652/654 件成功。`ice.carriedChecks` を含む構造面の検査はすべて成功。失敗は heap seed 2 / 4 で、develop でも出る統計判定 |
-| 修正前のコードでの新しい 2 テスト | 2 件とも失敗 |
+| `npm run format` | 実行済み（関係のない 3 ファイルの変更は戻した） |
 
-未実行: Firefox 直結の全マトリクスとトリクル、候補のない answer より先に check が届く経路の Firefox E2E（answer の時機を E2E から制御できず harness もない）、実 TURN サーバーでの allocation の差し替え、negotiation-diff の seeds 41–80。
+未実行: Firefox 実機での相互接続（現行 HEAD、全ポリシー、トリクル）、候補のない answer より先に check が届く経路の Firefox E2E、実 TURN サーバーでの allocation の差し替え、transport 照合の変更後の Chrome E2E、negotiation-diff の seeds 41–80、webrtc の `pbt:deep`（直近の leak 検査は `8452f17e4` で実施。後続は ice の変更のみ）。
+
+### 前回版（`8452f17e4`。参考。HEAD の結果ではない）
+
+次はチケット 10.11 / 10.12 節の記録からの転記です。
+
+| 項目 | 結果 |
+| --- | --- |
+| `packages/ice` の `npm test` | 2,441 件が成功 |
+| `packages/webrtc` の `npm test` | 3,476 件が成功 |
+| `npm run type` | 成功 |
+| `packages/webrtc` の `pbt:deep --suite leak` | 652/654 件成功。失敗は heap seed 2 / 4 で、develop でも出る統計判定 |
 
 ### 前回版（`757e68c5c`。参考。HEAD の結果ではない）
 
