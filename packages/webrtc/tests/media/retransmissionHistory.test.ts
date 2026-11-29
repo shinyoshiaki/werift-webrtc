@@ -561,6 +561,24 @@ describe("RTCRtpSender retransmissionHistory", () => {
     expect(sentPackets.length).toBe(sentBeforeSwitch);
   });
 
+  test("replaceTrack(null) で履歴を捨て、切り離し後の NACK で旧ソースの seq を再送しない", async () => {
+    // Arrange: 長い履歴の sender で 20 個送る
+    const { sender, sendRtp } = arrange({
+      retransmissionHistory: { durationMs: 2000 },
+    });
+    await sendMediaRange(sender, 0, 20);
+    sendRtp.mockClear();
+
+    // Act: トラックを切り離してから旧 seq を NACK する
+    await sender.replaceTrack(null);
+    nack(sender, [3, 10]);
+    await setTimeout(10);
+
+    // Assert: 何も再送されず、履歴は空
+    expect(sendRtp).not.toHaveBeenCalled();
+    expect(sender.getRetransmissionHistoryStats().packets).toBe(0);
+  });
+
   test("padding-only の seq は履歴に入らず、NACK されても再送しない", async () => {
     // Arrange: media / padding-only / media を送る
     const { sender, sendRtp } = arrange({

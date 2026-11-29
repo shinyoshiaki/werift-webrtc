@@ -657,6 +657,8 @@ export class RTCRtpSender {
     this.continuity.cancel();
     this.pendingRtp.discard();
     this.invalidateQueuedSource();
+    // 切り離しもソース境界: 旧ソースの seq は再送しない。
+    this.retransmissionHistory.clear();
     if (this.disposeTrack) {
       this.disposeTrack();
       this.disposeTrack = undefined;
