@@ -185,8 +185,9 @@ describe("e2e/self12 peer auth: datagram size", () => {
 
 describe("e2e/self12 peer auth: record size and numbering limits", () => {
   test("a HelloVerifyRequest split by a small mtu gets one record sequence number per record", async () => {
-    // Arrange: mtu=100 の両側、server → client に replay window を持たせる
-    const pair = createDtlsPair({ server: { mtu: 100 }, client: { mtu: 100 } });
+    // Arrange: mtu=50（下限）の両側にする（cookie が 32 バイトなので HelloVerifyRequest は
+    // 60 バイトあり、mtu=100 では分割されない）。server → client に replay window を持たせる
+    const pair = createDtlsPair({ server: { mtu: 50 }, client: { mtu: 50 } });
     const window = createReplayWindowImpairment();
     pair.serverTransport.impair = window.impair;
     const seen = observeDtlsPair(pair);
