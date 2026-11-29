@@ -3,6 +3,10 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import type { Candidate } from "../../../../ice/src/candidate";
 import {
+  MAX_CARRIED_CHECKS,
+  MAX_SET_ASIDE_GENERATIONS,
+} from "../../../../ice/src/provisional";
+import {
   createLocalStunServer,
   createSilentUdpServer,
 } from "../../../../ice/tests/utils";
@@ -314,8 +318,14 @@ type IceTransportInternals = {
     spedBindingCache: { size: number };
     carriedChecks: unknown[];
     endedStagedChecks?: { checks: unknown[] };
-    /** Checks of replaced staged generations kept for their re-stage. */
-    provisionalChecklist: { setAside: { receivedChecks: unknown[] }[] };
+    /**
+     * The staged generation's checks kept for its commit, and those of
+     * replaced staged generations kept for their re-stage.
+     */
+    provisionalChecklist: {
+      generation?: { receivedChecks: unknown[] };
+      setAside: { receivedChecks: unknown[] }[];
+    };
   };
 };
 type EventInternals = {
@@ -495,6 +505,8 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
       (t) =>
         t.connection.carriedChecks.length +
         (t.connection.endedStagedChecks?.checks.length ?? 0) +
+        (t.connection.provisionalChecklist.generation?.receivedChecks.length ??
+          0) +
         t.connection.provisionalChecklist.setAside.reduce(
           (total, kept) => total + kept.receivedChecks.length,
           0,
@@ -1145,6 +1157,13 @@ export const BOUNDED_METRICS: Record<
   "ice.prflxCandidates": ({ pc }) => prflxSourceBound(pc),
   "ice.prflxPairs": ({ pc }) =>
     sumIce(pc, (t) => prflxSources(t) * t.connection.protocols.length),
+  // answer より前に staged generation が受けた check は、commit で再生するために保持する
+  // (restart-early-checks テスト)。transport ごとに、stage 中の generation、置き換えられて
+  // stage し直しを待つ generation (最大 MAX_SET_ASIDE_GENERATIONS)、commit 済みで connect()
+  // の再生を待つもの (endedStagedChecks / carriedChecks のどちらか一方) が、それぞれ最大
+  // MAX_CARRIED_CHECKS 件。restart / remote restart / close で捨てられる。
+  "ice.carriedChecks": ({ pc }) =>
+    sumIce(pc, () => (2 + MAX_SET_ASIDE_GENERATIONS) * MAX_CARRIED_CHECKS),
   // 退役した remote ufrag は遅れて届く callback を拒否するために最大 64 個保持する。
   "negotiation.retiredRemoteUfrags": () => 64,
   // 周期的な timer (RTCP、consent、SCTP heartbeat) は、流れた traffic と、ICE 再 gather の

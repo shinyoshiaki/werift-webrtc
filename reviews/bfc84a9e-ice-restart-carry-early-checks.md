@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "werift 起点の ICE restart と Firefox: answer 前の check の引き継ぎ"
   dock: right
-  baseCommit: 757e68c5c430dfc34fa9d7a13a37499c4f927ae5
+  baseCommit: 8452f17e4fdbe59340ccfbf619d1f8310e3ae072
 ---
 # werift 起点の ICE restart で Firefox への送信が止まる不具合の修正
 
@@ -12,9 +12,13 @@ ide:
 
 answer の適用前に新しい ufrag 宛てに届いた connectivity check を、restart の commit 後に再生するようにしました。修正前はこの check から学んだ内容が commit で消えていました。Firefox の restart answer には候補がなく、成功した check も再送されないため、werift は新しい generation の pair を作れず、Firefox へ RTP も DataChannel も送れませんでした。
 
-変更は ICE 層の内部に閉じています。`Connection` の公開 API と `iceBase.ts` は変えておらず、SDP の出力も変わらない想定です。比較範囲はベースの `develop`（`f6a886755`、マージ済み）から HEAD の `757e68c5c` までです。
+変更は ICE 層の内部に閉じています。`Connection` の公開 API と `iceBase.ts` は変えておらず、SDP の出力も変わらない想定です。比較範囲はベースの `develop`（`f6a886755`、マージ済み）から HEAD の `8452f17e4` までです。
 
-レビューは `757e68c5c` で最終承認されました。前回版（`d6f6d3049`）の後は、develop のマージ（`a0cb1cff4`）と、5 回目のレビュー指摘への対応（`757e68c5c`）が入っています。
+レビューは `8452f17e4` で最終承認されました（再レビュー 1 回目）。前回版（`757e68c5c`）の後に、6 回目のレビュー指摘への対応が入っています（3.6 節）。それより前の版との差は次のとおりです（前々回版は `d6f6d3049`）。
+
+- 同じ ufrag / password で stage し直すと、受信済みの check が消えていました。`setAside` に残して戻すようにしました（3.6 節）。
+- `learnPeerReflexive` が transport を見ずに既存候補と照合していました。UDP と TCP が同じアドレスで混ざる場合に別候補として扱います（3.6 節）。
+- debug ログから ICE password を外しました（3.6 節）。
 
 - carried check や early check の再生中に restart が起きると、古い `connect()` が次の generation の early check を消していました（2.3 節）。
 - pranswer で check を始めた generation の受信済み check が、commit で引き継がれていませんでした。候補のない final answer と、check を再送しない相手の組み合わせで、checklist が空のまま失敗します。今は引き継ぎます。置換 pranswer では、置き換えられた資格情報の check を捨てます（3.5 節）。
@@ -165,6 +169,19 @@ pranswer で check を始めた（`started`）generation は、これまで引�
 - テストは [packages/ice/tests/ice/restart-early-checks.test.ts:306](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:306)（controlling 側が候補なしの final answer で provisional と同じ 5-tuple を選ぶ）、[packages/ice/tests/ice/restart-early-checks.test.ts:344](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:344)（controlled 側が a の nominate した経路を選ぶ）、[packages/ice/tests/ice/restart-early-checks.test.ts:377](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts:377)（置換 pranswer の資格情報の分離）の 3 件です。共通の準備は [packages/ice/tests/utils.ts:4816](review-file:packages/ice/tests/utils.ts:4816) の `createPranswerCheckedBeforeFinalAnswer` などです。`nomination.test.ts` の「空の checklist で待つ」テストは、`forgetStagedChecks` で引き継ぐ check がない状態にそろえました。
 - 注意: チケット 5 章の「pranswer の経路は今の挙動を変えない」は、引き継ぐ check についてだけ変わります。
 
+### 3.6 stage し直しでの check の復元と周辺の修正（6 回目の指摘、チケット 10.11 節）
+
+offer A を適用した後に `restartIce()` + `createOffer()` で B を stage し、そのあと answer A が届くと、webrtc 層の `discardUnappliedLocalRestart` が A を stage し直します。修正前は B を stage した時点で A の `receivedChecks` が捨てられ、A の commit で引き継ぐ check がありませんでした。
+
+- [packages/ice/src/provisional.ts:121](review-diff:packages/ice/src/provisional.ts:121): `setAside` に、stage の置き換えや `discardStagedLocalCredentials` で外れた generation の check を最大 2 generation（それぞれ 32 件まで）残します。`stage()` は同じ ufrag と password のときだけ取り戻し、ほかの資格情報は空から始めます。
+- [packages/ice/src/provisional.ts:153](review-diff:packages/ice/src/provisional.ts:153): `endKeepingChecks()` が退避、`reset()` が `setAside` も捨てます。`restart()`、`restartRemote()`、`close()`、`discardStaged…` 以外の終了は `reset()` を使い、古い check は残りません（[packages/ice/src/ice.ts:776](review-diff:packages/ice/src/ice.ts:776)）。上限 2 は、webrtc 層が持つ generation が 3 つ（適用済み offer、最新の offer、最新の answer）で、stage されていないものが最大 2 つだからです。
+- [packages/ice/src/ice.ts:3765](review-diff:packages/ice/src/ice.ts:3765): `learnPeerReflexive` は host / port に加えて transport も比べます。TCP の候補には `remoteTcpTypeForIncoming` の tcptype を付け、`checkIncoming` と同じ形にします。
+- [packages/ice/src/ice.ts:1936](review-diff:packages/ice/src/ice.ts:1936): `earlyChecks` のログは password の代わりに ufrag を出します。`setRemoteParams` のログからも remote password を外しました。
+- leak probe の `ice.carriedChecks` に `setAside` を加えました（[packages/webrtc/tests/pbt/leak/leakProbe.ts](review-diff:packages/webrtc/tests/pbt/leak/leakProbe.ts)）。
+- 新しいテスト 2 件は [packages/ice/tests/ice/restart-early-checks.test.ts](review-diff:packages/ice/tests/ice/restart-early-checks.test.ts) にあります。B を stage して捨て、A を stage し直すと check が戻る場合と、閉じた relay 上で UDP と TCP の check が別の prflx 候補になる場合です。共通の準備は [packages/ice/tests/utils.ts](review-diff:packages/ice/tests/utils.ts) の `commitWithCarriedChecks` / `stagedCheckMessage` / `closedRelayProtocol` です。
+
+対応しなかった指摘（チケット 10.11 節）: pranswer の後に remote ufrag が変わる場合（forking など）の check と、再生する check の ICE-CONTROLLING / ICE-CONTROLLED の再検証です。前者は changelog に書いた仕様どおりで Firefox は pranswer を使いません。後者は role が offer 適用時に決まり、記録前に `resolveRoleConflict` を通るためです。どちらもベースからの回帰ではありません。
+
 ### 3.3 閉じた TURN allocation の扱い
 
 commit で TURN allocation が差し替わると、その allocation では応答できません。この場合は [packages/ice/src/ice.ts:3743](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:3743) の `learnPeerReflexive` が相手のアドレスだけを prflx 候補にし、現在のソケットから確認します。旧 pair への指名は引き継ぎません。
@@ -189,6 +206,7 @@ ICE の行番号付き diff リンクは、コミットを固定しています�
 - **provisional の prflx 候補を live に移す方式（案 2）は不採用**: answer が届くまで remote ufrag が分からず、live の pair が持つ ufrag 照合の条件と整合させる処理が必要になります。
 - **タイマーでの再送や Firefox だけの分岐は不採用**: チケットが対症療法として除外しています。原因は werift が受信内容を捨てることにあります。
 - **`started` の generation も引き継ぐ**: 当初は `nominationHint` に任せて除外していました。しかし `nominationHint` は既存の pair を優先するだけで pair を作らないので、候補のない final answer と check を再送しない相手の組み合わせでは接続できませんでした。今は check も引き継ぎ、nomination は引き続き `nominationHint` が決めます（チケット 10.10 節）。
+- **stage し直しで check を戻す方式**: 戻す条件は ufrag と password の両方の一致にしました。別の資格情報へ check を移すと、古い generation の check が新しい checklist に入るためです。保持数を 2 generation × 32 件に固定し、leak probe で監視します。
 - **webrtc の negotiation case は追加しない**: werift 同士の answer には候補が入るため再現しません。他実装の SDP の形を `tests/negotiation/cases` で作ることも禁止されています（チケット 10.2 節）。
 
 詳しい調査記録は [docs/tickets/TICKET-ticket-bfc84a9e-9ca3-4900-8210-00854f576265.md:107](review-file:docs/tickets/TICKET-ticket-bfc84a9e-9ca3-4900-8210-00854f576265.md:107) 以降にあります。
@@ -210,9 +228,24 @@ ICE の行番号付き diff リンクは、コミットを固定しています�
 
 対象リビジョンごとに分けます。「この文書の作成時」以外は、レビュー記録、チケット、CI 履歴からの転記で、再実行していません。
 
-### HEAD（`757e68c5c`）
+### HEAD（`8452f17e4`）
 
-この文書の作成時には、テストを再実行していません。次はチケット 10.10 節の記録からの転記です。
+この文書の作成時には、テストを再実行していません。次はチケット 10.11 節の記録からの転記です。
+
+| 項目 | 結果 |
+| --- | --- |
+| `packages/ice` の `npm test` | 2,440 件が成功 |
+| `packages/webrtc` の `npm test` | 3,476 件が成功 |
+| `npm run type` | 成功 |
+| `packages/ice` の `npm run pbt:deep` | 全件成功 |
+| `packages/webrtc` の `pbt:deep --suite leak` | 652/654 件成功。`ice.carriedChecks` を含む構造面の検査はすべて成功。失敗は heap seed 2 / 4 で、develop でも出る統計判定 |
+| 修正前のコードでの新しい 2 テスト | 2 件とも失敗 |
+
+未実行: Firefox 直結の全マトリクスとトリクル、候補のない answer より先に check が届く経路の Firefox E2E（answer の時機を E2E から制御できず harness もない）、実 TURN サーバーでの allocation の差し替え、negotiation-diff の seeds 41–80。
+
+### 前回版（`757e68c5c`。参考。HEAD の結果ではない）
+
+次はチケット 10.10 節の記録からの転記です。
 
 | 項目 | 結果 |
 | --- | --- |

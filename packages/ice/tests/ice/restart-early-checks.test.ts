@@ -2,6 +2,10 @@ import { IceRestartedError } from "../../src/exceptions";
 import type { Connection } from "../../src/ice";
 import { CandidatePairState } from "../../src/iceBase";
 import {
+  MAX_CARRIED_CHECKS,
+  MAX_SET_ASIDE_GENERATIONS,
+} from "../../src/provisional";
+import {
   carriedCheckCount,
   checkNextGenerationBeforeAnswer,
   closedRelayProtocol,
@@ -13,6 +17,7 @@ import {
   expectDataFlows,
   injectStagedChecksFrom,
   interruptCarriedReplay,
+  provisionalChecklistOf,
   settlesWithin,
   stagedCheckMessage,
   stagedChecks,
@@ -173,6 +178,39 @@ describe("checks a staged ICE restart received before its answer", () => {
       ).toBe(true);
       // Assert: 旧 relay 上の nomination は現行 pair に持ち越さない（相手が再度 nominate する）。
       expect(a.checkList.some((p) => p.remoteNominated)).toBe(false);
+    } finally {
+      await Promise.allSettled([a.close(), b.close()]);
+    }
+  }, 20000);
+
+  test("checks kept for replaced staged generations stay within their bounds and go away with a restart", async () => {
+    // Arrange: 接続済みの a が 4 つの generation を順に stage し、それぞれに上限を超える 40 件の check が届いてから置き換えられる。
+    const { a, b } = await createRestartCheckedBeforeAnswer();
+    try {
+      for (const ufrag of ["gen1", "gen2", "gen3", "gen4"]) {
+        a.stageLocalCredentials(ufrag, `restart-password-${ufrag}-000`);
+        injectStagedChecksFrom(a, ufrag, "peer", MAX_CARRIED_CHECKS + 8);
+        // Assert: stage 中の generation は MAX_CARRIED_CHECKS 件までしか持たない。
+        expect(stagedChecks(a)).toHaveLength(MAX_CARRIED_CHECKS);
+      }
+
+      // Act: stage 中の generation を捨てる。
+      a.discardStagedLocalCredentials("gen4");
+
+      // Assert: 置き換えた generation は新しい順に MAX_SET_ASIDE_GENERATIONS 個まで、各 MAX_CARRIED_CHECKS 件まで残る。
+      const kept = provisionalChecklistOf(a).setAside;
+      expect(kept.map((g) => g.localUsername)).toEqual(["gen4", "gen3"]);
+      expect(kept).toHaveLength(MAX_SET_ASIDE_GENERATIONS);
+      for (const generation of kept) {
+        expect(generation.receivedChecks).toHaveLength(MAX_CARRIED_CHECKS);
+      }
+
+      // Act: a が ICE restart する。
+      await a.restart();
+
+      // Assert: 残していた check はすべて捨てられる。
+      expect(provisionalChecklistOf(a).setAside).toHaveLength(0);
+      expect(carriedCheckCount(a)).toBe(0);
     } finally {
       await Promise.allSettled([a.close(), b.close()]);
     }
