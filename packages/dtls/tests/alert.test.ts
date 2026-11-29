@@ -1374,3 +1374,57 @@ describe("close() after a local fatal alert", () => {
     }, 10_000);
   }
 });
+
+describe("renegotiation() after the connection ended", () => {
+  test.each([
+    "client: verifyRemoteCertificate rejects",
+    "server: sendAlert(fatal) after connect",
+  ] as const)(
+    "renegotiation() after a local fatal alert is rejected instead of stalling (%s)",
+    async (scenario) => {
+      // Arrange: fatal alert を送る側（local）と、その onError の中で renegotiation() を呼ぶアプリ
+      const clientRejects = scenario.startsWith("client");
+      const pair = createDtlsPair({
+        client: clientRejects ? { verifyRemoteCertificate: () => false } : {},
+      });
+      const local = clientRejects ? pair.client : pair.server;
+      const errors: Error[] = [];
+      let contextBefore: unknown;
+      local.onError.subscribe((e) => {
+        errors.push(e);
+        if (errors.length === 1) {
+          contextBefore = (local as any).dtls;
+          local.renegotiation();
+        }
+      });
+
+      // Act: local 側に fatal alert を送らせる
+      if (clientRejects) {
+        void pair.client.connect().catch(() => {});
+      } else {
+        await connectDtlsPair(pair);
+        await local.sendAlert(AlertLevel.fatal, AlertDesc.InternalError);
+      }
+      for (let i = 0; i < 100 && errors.length < 2; i++) {
+        await setTimeout(10);
+      }
+      const sentAfter = (
+        clientRejects ? pair.clientTransport : pair.serverTransport
+      ).sent.length;
+      await setTimeout(600);
+
+      // Assert: renegotiation() は「closed」として onError で拒否され、状態を作り直さず、
+      // 新しいハンドシェイク（Flight1 など）も送らない
+      expect((errors[0] as DtlsAlertError).source).toBe("local");
+      expect(errors[1]?.message).toBe(
+        "DTLS association is closed; cannot renegotiation",
+      );
+      expect(errors).toHaveLength(2);
+      expect((local as any).dtls).toBe(contextBefore);
+      expect(
+        (clientRejects ? pair.clientTransport : pair.serverTransport).sent
+          .length,
+      ).toBe(sentAfter);
+    },
+  );
+});

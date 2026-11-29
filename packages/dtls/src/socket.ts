@@ -554,8 +554,17 @@ export class DtlsSocket {
 
   renegotiation() {
     // Terminal association must not re-init flight/cipher state (invariant:
-    // reconnect / renegotiation on a closed association is prohibited).
-    if (this.associationTornDown) {
+    // reconnect / renegotiation on a closed association is prohibited). That
+    // includes a connection that already ended (a fatal alert sent or
+    // received, close_notify, close()), also before the transport closed:
+    // its receive path drops every record, so a new handshake would stall.
+    // Test: tests/alert.test.ts "renegotiation() after a local fatal alert is rejected instead of stalling"
+    if (
+      this.associationTornDown ||
+      this.ended ||
+      this.alertSent ||
+      this.transport.closed
+    ) {
       const error = new Error(
         "DTLS association is closed; cannot renegotiation",
       );

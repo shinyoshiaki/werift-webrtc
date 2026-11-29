@@ -246,7 +246,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
      | f444d08 Bound handshake cache memory usage（GHSA-jm57-r6vj-mwg9） | handshake cache の件数・バイト上限、完了後は追加しない | cache は flight ごとに msg_type で重複排除（受信は各 flight の既知の型だけ）、各メッセージは再組み立ての上限（64 KiB / 256 範囲）内、接続後の epoch 0 handshake は破棄 | 済（構造的に上限あり） |
      | 22bf92f Prevent early application data from blocking handshakes | 認証前の app data でハンドシェイクが止まらない | P1-7 / 追加要件 9 の上限付き保留（超過は破棄） | 済 |
      | **fa6e8d3 Limit peer RSA key sizes before signature verification（GHSA-jp25-wc3w-p9xp）** | 8192 bit を超える相手の RSA 鍵を署名検証の前に拒否 | **不足していた** | **対応**: `MAX_PEER_RSA_KEY_BITS = 8192`（`cipher/const.ts`）。1.2 の SKE / CV は `unsupported_certificate`、1.3 の CertificateVerify も同じ上限 |
-     | **252cf49 Honor local signature policy for CertificateVerify** | client が CertificateRequest と自分の方針の両方に合う方式で署名し、なければ `insufficient_security` | werift の署名は sha256 固定（弱いハッシュは使わない）が、CertificateRequest に含まれない方式でも送っていた | **対応**: CertificateRequest が自分の証明書の種類・署名方式を含まなければ Flight5 の前に `insufficient_security`（RFC 5246 §7.4.4 / §7.4.8） |
+     | **252cf49 Honor local signature policy for CertificateVerify** | client が CertificateRequest と自分の方針の両方に合う方式で署名し、なければ `insufficient_security` | werift の署名は sha256 固定（弱いハッシュは使わない）が、CertificateRequest に含まれない方式でも送っていた | **対応**: CertificateRequest が自分の証明書の種類と署名方式のどちらか一方でも含まなければ Flight5 の前に `insufficient_security`（RFC 5246 §7.4.4 / §7.4.8） |
      | **ad3c3e0 Reject unrequested client certificates** | 要求していないクライアント証明書を `unexpected_message` で拒否 | Finished の時点で `unexpected_message` になっていたが、その前に証明書をキャッシュし `verifyRemoteCertificate` を呼んでいた | **対応**: `certificateRequest` なしの server は client の Certificate / CertificateVerify を受けた時点で `unexpected_message`（キャッシュ・検証コールバックなし） |
      | **a1332da Reject empty certificate entries** | 長さ 0 の証明書エントリを拒否 | 空のエントリが `verifyRemoteCertificate` に空の Buffer として渡り、解析できない Certificate は alert なしで終了していた | **対応**: `decodePeerCertificate()`（`signature12.ts`）で解析失敗・空エントリを `decode_error`（両ロール、キャッシュ・検証コールバックの前） |
      | 7c42263 Check server certificate keys against the cipher suite | 鍵種別と suite の照合 | P0-1 で対応済み（`unsupported_certificate`） | 済 |
@@ -292,6 +292,12 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
      - 回帰テスト: `self12_high_latency_hvr.test.ts`「dual-stack client falling back to DTLS 1.2 over a path that delays or duplicates HelloVerifyRequests」（片道 600 ms・HVR の複製（RTT 100 ms）・全 datagram の複製 × EMS なし / あり の 6 通りで、エラーなく接続する。6 通りとも修正前の HEAD で失敗）。changelog / README の既知の制約から dual-stack の複製・遅延の経路を外した（`DTLSv1_listen()` との非接続だけが残る）。
    - **旧 werift client との非互換を Breaking changes に明記（指摘 2）**: develop 以前の werift client は、RTT 500 ms 超や HVR の複製の経路で ClientHello を新しい message_seq で送り直す。この版の server は client flight が cookie 検証済みの ClientHello の message_seq に続くことを確認するため、EMS なしでは `handshake_failure` になる（develop 同士は transcript を検証せずに接続していた。EMS ありは develop 同士でも接続しない）。changelog の「DTLS 1.2 peer authentication」の旧 werift との非互換の記述に追記した。
    - **ClientKeyExchange 前の欠番での停止（任意の提案）**: EMS ありでは ClientKeyExchange より前のメッセージ（Certificate など）が揃うまで鍵を導出しないため、それが届かないと Finished を復号できず、alert なしで止まっていた（develop も同じ）。ClientKeyExchange を受けて鍵がまだ導出できないときは `waitForReady`（約 4.5 秒、相手の再送で埋まる猶予）を待ち、期限切れなら `handshake_failure` で終了する（`Flight6.keysReady` は `@internal`）。回帰テスト: `self12_peer_auth_boundaries.test.ts`「a client message before the ClientKeyExchange that never arrives fails with handshake_failure (extended master secret)」（Certificate を毎回落とすと server が `handshake_failure` を送り、client がそれを受ける。修正前の HEAD は 12 秒でも終わらない）。
+
+34. **レビューでの決定: 接続が終わった後の `renegotiation()`、CertificateRequest の条件の記述**
+   - **終了後の `renegotiation()` を拒否する**: `renegotiation()` は `associationTornDown` と DTLS 1.3 だけを拒否していたため、この側が fatal alert を送った直後（onError の中など、`ended` は立つが `associationTornDown` はまだ）に呼ぶと、状態を作り直して Flight1 を送る一方、受信は `ended` ですべて破棄され、新しいハンドシェイクがエラーなしで止まっていた（develop も同じ。このチケットで fatal alert を送る経路が増えた）。README の「`renegotiation()` 後に始めたハンドシェイクは接続する」に反する。接続が終わった（`ended`、終了の alert を送った `alertSent`、transport が閉じた）後の `renegotiation()` は、`associationTornDown` と同じ「DTLS association is closed; cannot renegotiation」の onError で拒否し、状態を変えない（README の表のとおり、終了した association は再利用しない）。類似箇所: `connect()` はローカル fatal 後に `dualPhase` が closed で拒否され、`send()` は終了後は破棄する（既存）。README に明記。
+   - 回帰テスト: `alert.test.ts`「renegotiation() after a local fatal alert is rejected instead of stalling」（client の `verifyRemoteCertificate` の拒否・server の接続後の `sendAlert(fatal)` の onError の中で `renegotiation()` を呼ぶと、「closed」の onError で拒否され、DtlsContext を作り直さず、新しいフライトを送らない。2 件とも修正前の HEAD で失敗）。
+   - **CertificateRequest の条件の記述**: README / changelog は「証明書の種類と署名方式のどちらも含まない」と読めたが、実装（`assertCertificateRequestSatisfiable`）はどちらか一方でも含まなければ `insufficient_security` になる。記述を実装に合わせた（追加要件 28 の表も同様に修正）。
+   - 前回の指摘 3（dual-stack の epoch 0 のレコード番号の記述）は、レビューで不具合として再確認されなかった（新しいレコードは共有カウンターの続番で、CH-A の再送だけが元の番号を保つ）ため変更しない。
 
 ## 3. 技術的な実装アプローチ（調査結果）
 
@@ -392,6 +398,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 30（decode / 交渉の失敗で alert を送る、すべてのレコード番号が同じ採番を通る、echo しない server の既知の制約の理由が記載されている）がテストと文書で示されている。
 - [ ] 追加要件 31（DTLS 1.2 の署名の広告・交渉・CertificateRequest の照合が実際の SHA-256 の組で行われる、HVR のレコード番号の衝突時の挙動が文書・テストと一致する）がテストで示されている。
 - [ ] 追加要件 33（dual-stack client が遅延・複製のある経路で 1.2 の cookie server と接続する、旧 werift client との非互換が changelog にある、ClientKeyExchange 前の欠番が `handshake_failure` で終わる）がテストで示されている。
+- [ ] 追加要件 34（終了後の `renegotiation()` が onError で拒否される、CertificateRequest の条件の記述が実装と一致する）がテストと文書で示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。
