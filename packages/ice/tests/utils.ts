@@ -4804,6 +4804,59 @@ export async function checkNextGenerationBeforeAnswer(
   return { bConnected, queued: internals.earlyChecks.length };
 }
 
+/**
+ * Shared Arrange: `createProvisionalRestartPair` whose pranswer checklist
+ * selected one path (the controlling `a` nominated it and the controlled `b`
+ * accepted it), with each agent holding checks the peer's provisional
+ * checklist sent. Neither agent checks again until its own final answer is
+ * applied, so the agent that commits first learns the peer only from the
+ * checks it received before the commit. `provisional` is the path as `a`
+ * sees it (`a`'s local address, `b`'s address).
+ */
+export async function createPranswerCheckedBeforeFinalAnswer() {
+  const pair = await createProvisionalRestartPair();
+  const { a, b } = pair;
+  await pair.startProvisional();
+  await waitUntil(
+    () =>
+      a.provisionalNominated !== undefined &&
+      b.provisionalNominated !== undefined &&
+      stagedChecks(a).length > 0 &&
+      stagedChecks(b).length > 0,
+  );
+  const nominated = a.provisionalNominated!;
+  const provisional = {
+    local: [nominated.localCandidate.host, nominated.localCandidate.port],
+    remote: nominated.remoteAddr,
+  };
+  return { ...pair, provisional };
+}
+
+/**
+ * Act helper: `connecting` settles within `ms` (a connect() that waits for a
+ * check the peer never repeats would only fail after `incomingCheckTimeout`).
+ */
+export async function settlesWithin(connecting: Promise<unknown>, ms: number) {
+  connecting.catch(() => {});
+  return Promise.race([
+    connecting.then(
+      () => "connected" as const,
+      () => "failed" as const,
+    ),
+    new Promise<"pending">((resolve) =>
+      setTimeout(() => resolve("pending"), ms),
+    ),
+  ]);
+}
+
+/**
+ * Arrange helper: `a` forgets the checks its staged generation received, as
+ * if none of the peer's checks had reached it before the commit.
+ */
+export function forgetStagedChecks(a: Connection) {
+  stagedChecks(a).length = 0;
+}
+
 // --- TURN failure propagation ---
 
 /**

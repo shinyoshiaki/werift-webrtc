@@ -137,7 +137,7 @@ carried check の再生ループは、SPED を使わなくても `await maybeSen
 
 check は `receivedChecks` → `endedStagedChecks` → `carriedChecks` の順に移ります。
 
-- [packages/ice/src/ice.ts:770](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:770): `restart()` は `end()` の前に記録を退避します。pranswer で checks を始めた（`started`）generation は対象外です。
+- [packages/ice/src/ice.ts:770](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:770): `restart()` は `end()` の前に記録を退避します。pranswer で checks を始めた（`started`）generation も対象です（5 回目のレビュー指摘で対象外をやめました。チケット 10.10 節）。置換 pranswer では、置き換えられた資格情報で届いた check を `setRemoteParams` が捨てます。
 - [packages/ice/src/ice.ts:983](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:983): `commitLocalCredentials()` は、退避した ufrag が commit する ufrag と一致し、`earlyChecksDone` が false のときだけ `carriedChecks` に移します。
 - [packages/ice/src/ice.ts:1946](review-diff:packages/ice/src/ice.ts:commit:0767eeacb:1946): `connect()` は通常の `earlyChecks` より先に再生します。送信元が answer の remote ufrag と一致しない check は捨てます。
 - 再生した check には、early check と同じく `settleSpedUnconfirmed` と `maybeSendSpedFallback` を適用します（[packages/ice/src/ice.ts:1961](review-diff:packages/ice/src/ice.ts:commit:6e6d2d4ae:1961)）。restart は SPED runtime を reset するため、新しい generation でも SPED が動きます。session が fallback になっていれば、再生で学んだ経路へ handshake の flight を直送します。
@@ -178,7 +178,7 @@ ICE の行番号付き diff リンクは、コミットを固定しています�
 - **check を再生する方式（チケットの案 1）**: 初回接続の early check と同じ `checkIncoming()` を通るため、prflx の学習、triggered check、指名の反映を作り直さずに済みます。
 - **provisional の prflx 候補を live に移す方式（案 2）は不採用**: answer が届くまで remote ufrag が分からず、live の pair が持つ ufrag 照合の条件と整合させる処理が必要になります。
 - **タイマーでの再送や Firefox だけの分岐は不採用**: チケットが対症療法として除外しています。原因は werift が受信内容を捨てることにあります。
-- **`started` の generation を除外**: pranswer の経路は `nominationHint` で経路を引き継ぎます。この既存の挙動を変えないためです。
+- **`started` の generation も引き継ぐ**: 当初は `nominationHint` に任せて除外していました。しかし `nominationHint` は既存の pair を優先するだけで pair を作らないので、候補のない final answer と check を再送しない相手の組み合わせでは接続できませんでした。今は check も引き継ぎ、nomination は引き続き `nominationHint` が決めます（チケット 10.10 節）。
 - **webrtc の negotiation case は追加しない**: werift 同士の answer には候補が入るため再現しません。他実装の SDP の形を `tests/negotiation/cases` で作ることも禁止されています（チケット 10.2 節）。
 
 詳しい調査記録は [docs/tickets/TICKET-ticket-bfc84a9e-9ca3-4900-8210-00854f576265.md:107](review-file:docs/tickets/TICKET-ticket-bfc84a9e-9ca3-4900-8210-00854f576265.md:107) 以降にあります。

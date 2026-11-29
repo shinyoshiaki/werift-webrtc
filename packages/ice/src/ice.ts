@@ -764,14 +764,15 @@ export class Connection implements IceConnection {
     this.spedBindingCache.clear();
     this.spedRuntime?.reset(this.generation);
     // Taken before `provisionalChecklist.end()` drops the staged generation.
-    // A generation a pranswer started checking hands its path over through
-    // `nominationHint` instead (the peer's check re-forms it after the commit).
+    // A generation a pranswer started checking carries its checks too: its
+    // `nominationHint` only prefers a pair, it creates none, so a final
+    // answer without candidates from a peer that does not repeat a check
+    // that succeeded would otherwise leave the checklist empty.
     const staged = this.provisional;
     this.carriedChecks = [];
-    this.endedStagedChecks =
-      staged && !staged.started
-        ? { localUsername: staged.localUsername, checks: staged.receivedChecks }
-        : undefined;
+    this.endedStagedChecks = staged
+      ? { localUsername: staged.localUsername, checks: staged.receivedChecks }
+      : undefined;
     this.provisionalChecklist.end();
   }
 

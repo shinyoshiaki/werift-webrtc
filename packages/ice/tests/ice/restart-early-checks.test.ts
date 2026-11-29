@@ -1,4 +1,5 @@
 import { IceRestartedError } from "../../src/exceptions";
+import type { Connection } from "../../src/ice";
 import { CandidatePairState } from "../../src/iceBase";
 import { classes, methods } from "../../src/stun/const";
 import { Message } from "../../src/stun/message";
@@ -7,11 +8,13 @@ import {
   carriedCheckCount,
   checkNextGenerationBeforeAnswer,
   commitRestartWithoutCandidates,
+  createPranswerCheckedBeforeFinalAnswer,
   createRenominatedBeforeAnswer,
   createRestartCheckedBeforeAnswer,
   expectDataFlows,
   injectStagedChecksFrom,
   interruptCarriedReplay,
+  settlesWithin,
   stagedChecks,
   stagedNominations,
   waitUntil,
@@ -291,4 +294,114 @@ describe("checks a staged ICE restart received before its answer", () => {
     },
     30000,
   );
+});
+
+describe("checks a restart negotiated with a pranswer received before its final answer", () => {
+  const senders = (a: Connection) =>
+    stagedChecks(a).map(
+      ([message]) =>
+        String(message.getAttributeValue("USERNAME")).split(":")[1],
+    );
+
+  test("the controlling agent reconnects on the provisional path from a final answer without candidates", async () => {
+    vi.useRealTimers();
+    // Arrange: pranswer の provisional checklist で a が経路を nominate し、b は以後 check を再送しない。
+    const { a, b, provisional, commit } =
+      await createPranswerCheckedBeforeFinalAnswer();
+    try {
+      // Act: a だけが候補なし (end-of-candidates のみ) の final answer を確定して接続確認を始める。
+      const outcome = await settlesWithin(
+        commit(a, { signalCandidates: false }),
+        10_000,
+      );
+
+      // Assert: answer 前に受けた check から相手を学び直し、incomingCheckTimeout を待たずに接続する。
+      expect(outcome).toBe("connected");
+      expect(a.nominated!.remoteCandidate.type).toBe("prflx");
+      // Assert: nominate したのは provisional で選んだ経路と同じ 5-tuple (nominationHint と整合する)。
+      expect([
+        a.nominated!.localCandidate.host,
+        a.nominated!.localCandidate.port,
+      ]).toEqual(provisional.local);
+      expect(a.nominated!.remoteAddr).toEqual(provisional.remote);
+
+      // Act: b も候補なしの final answer を確定する。
+      await commit(b, { signalCandidates: false });
+
+      // Assert: 両端が同じ 5-tuple を選び、データが双方向に流れる。
+      expect(b.nominated!.remoteAddr).toEqual(provisional.local);
+      expect([
+        b.nominated!.localCandidate.host,
+        b.nominated!.localCandidate.port,
+      ]).toEqual(provisional.remote);
+      await expectDataFlows(a, b, "after-final-answer-a-to-b");
+      await expectDataFlows(b, a, "after-final-answer-b-to-a");
+    } finally {
+      await Promise.allSettled([a.close(), b.close()]);
+    }
+  }, 40_000);
+
+  test("the controlled agent selects the path the peer nominated in the pranswer checklist", async () => {
+    vi.useRealTimers();
+    // Arrange: pranswer の provisional checklist で b が a の nomination を受理し、a は以後 check を再送しない。
+    const { a, b, provisional, commit } =
+      await createPranswerCheckedBeforeFinalAnswer();
+    try {
+      // Act: controlled の b だけが候補なしの final answer を確定して接続確認を始める。
+      const outcome = await settlesWithin(
+        commit(b, { signalCandidates: false }),
+        10_000,
+      );
+
+      // Assert: 引き継いだ USE-CANDIDATE の経路を選び、a が provisional で選んだ 5-tuple と一致する。
+      expect(outcome).toBe("connected");
+      expect(b.nominated!.remoteCandidate.type).toBe("prflx");
+      expect(b.nominated!.remoteAddr).toEqual(provisional.local);
+      expect([
+        b.nominated!.localCandidate.host,
+        b.nominated!.localCandidate.port,
+      ]).toEqual(provisional.remote);
+
+      // Act: a も候補なしの final answer を確定する。
+      await commit(a, { signalCandidates: false });
+
+      // Assert: a も同じ経路を nominate し、データが双方向に流れる。
+      expect(a.nominated!.remoteAddr).toEqual(provisional.remote);
+      await expectDataFlows(a, b, "after-controlled-commit-a-to-b");
+      await expectDataFlows(b, a, "after-controlled-commit-b-to-a");
+    } finally {
+      await Promise.allSettled([a.close(), b.close()]);
+    }
+  }, 40_000);
+
+  test("the first pranswer keeps only its remote ufrag's checks and a replacement pranswer carries none", async () => {
+    // Arrange: answer 前に別の ufrag ("other") と b から staged ufrag への check が届いている。
+    const { a, b } = await createRestartCheckedBeforeAnswer((a) =>
+      injectStagedChecksFrom(a, "rstA", "other", 3),
+    );
+    try {
+      expect(senders(a)).toContain("other");
+
+      // Act: b の資格情報を持つ pranswer を適用する。
+      a.setProvisionalRemoteParams({
+        usernameFragment: b.localUsername,
+        password: b.localPassword,
+      });
+
+      // Assert: 保持するのは pranswer の remote ufrag から届いた check だけ。
+      expect(senders(a).length).toBeGreaterThan(0);
+      expect(new Set(senders(a))).toEqual(new Set([b.localUsername]));
+
+      // Act: 同じ ufrag でパスワードだけ異なる置換 pranswer を適用する。
+      a.setProvisionalRemoteParams({
+        usernameFragment: b.localUsername,
+        password: "replaced-password-b-00000",
+      });
+
+      // Assert: 置き換えられた資格情報で届いた check は commit に引き継がない。
+      expect(stagedChecks(a)).toHaveLength(0);
+    } finally {
+      await Promise.allSettled([a.close(), b.close()]);
+    }
+  }, 20000);
 });

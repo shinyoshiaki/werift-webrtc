@@ -178,7 +178,16 @@ export class ProvisionalChecklist {
       return;
     }
     // A replacement pranswer starts a new provisional checklist; candidates
-    // still resolving for the replaced one are dropped by `revision`.
+    // still resolving for the replaced one are dropped by `revision`. The
+    // checks kept for the commit stay only if they came from these
+    // credentials: those the replaced pranswer's credentials sent are not
+    // carried (even when only the password changed), and of the checks that
+    // arrived before the first pranswer only this sender's are kept.
+    generation.receivedChecks = generation.remoteUsername
+      ? []
+      : generation.receivedChecks.filter(
+          ([message]) => senderOfCheck(message) === usernameFragment,
+        );
     generation.remoteUsername = usernameFragment;
     generation.remotePassword = password;
     generation.remoteCandidates = [];
