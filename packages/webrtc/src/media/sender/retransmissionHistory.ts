@@ -102,6 +102,8 @@ type HistoryEntry = {
   sentAt: number;
   size: number;
   lastRetransmitAt: number;
+  /** `lastRetransmitAt` before the latest mark, restored when that send did not happen. */
+  previousRetransmitAt: number;
   prev: HistoryEntry | undefined;
   next: HistoryEntry | undefined;
 };
@@ -145,6 +147,7 @@ export class RetransmissionHistory {
       sentAt: nowMs,
       size: packet.header.serializeSize + packet.payload.length,
       lastRetransmitAt: -Infinity,
+      previousRetransmitAt: -Infinity,
       prev: this.newest,
       next: undefined,
     };
@@ -174,10 +177,23 @@ export class RetransmissionHistory {
         this.suppressed++;
         return undefined;
       }
+      entry.previousRetransmitAt = entry.lastRetransmitAt;
       entry.lastRetransmitAt = nowMs;
     }
     this.hits++;
     return entry.packet;
+  }
+
+  /**
+   * The retransmission of `packet` (as returned by
+   * {@link getForRetransmission}) was not written (send failed, was dropped
+   * or cancelled): forget its mark so that the next NACK retransmits again
+   * instead of being suppressed by `minRetransmitIntervalMs`.
+   */
+  cancelRetransmission(packet: RtpPacket) {
+    const entry = this.entries.get(packet.header.sequenceNumber);
+    if (entry?.packet !== packet) return;
+    entry.lastRetransmitAt = entry.previousRetransmitAt;
   }
 
   /** @internal The kept packet with `seq`, without eviction or counters (tests). */

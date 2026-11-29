@@ -981,6 +981,8 @@ export class RTCRtpSender {
       isRetransmission?: boolean;
       /** Source epoch at sendRtp acceptance; stale media is dropped. */
       sourceEpoch?: number;
+      /** Called once the packet was written to the DTLS transport. */
+      onWritten?: () => void;
     } = {},
   ) {
     if (this.stopped) return;
@@ -1168,6 +1170,7 @@ export class RTCRtpSender {
       sendingAtMs,
     );
     const sentAtMs = milliTime();
+    opts.onWritten?.();
 
     if (
       !opts.isProbePadding &&
@@ -1287,19 +1290,28 @@ export class RTCRtpSender {
       // A retransmission belongs to the source it was sent under: a source
       // switch while it waits (queue / pacing) drops it.
       const sourceEpoch = this.sourceEpoch;
+      let written = false;
       this.dispatchOutgoing(
         () =>
           this.sendRtpInternal(retransmission, {
             injectProbePadding: false,
             isRetransmission: true,
             sourceEpoch,
+            onWritten: () => {
+              written = true;
+            },
           }),
         {
           kind: "rtx",
           bytes: estimateOutgoingBytes(retransmission),
           sourceEpoch,
         },
-      ).catch((error) => log("retransmission failed", seqNum, error));
+      )
+        .catch((error) => log("retransmission failed", seqNum, error))
+        .finally(() => {
+          // 送れなかった (失敗・破棄・キャンセル) 再送は抑制の起点にしない
+          if (!written) this.retransmissionHistory.cancelRetransmission(cached);
+        });
     }
   }
 

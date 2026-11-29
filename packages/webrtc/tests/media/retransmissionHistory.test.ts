@@ -233,6 +233,27 @@ describe("RetransmissionHistory bounds", () => {
     expect(history.getStats().evictedByCount).toBe(1);
   });
 
+  test("cancelRetransmission: 送れなかった再送は抑制の起点にならず、直前の成功した再送の時刻に戻る", () => {
+    // Arrange: 抑制間隔 50 ms。0 ms の再送は成功、60 ms の再送は送れなかった
+    const history = new RetransmissionHistory({ minRetransmitIntervalMs: 50 });
+    history.put(historyPacket(7), 0);
+    history.getForRetransmission(7, 0);
+    const failed = history.getForRetransmission(7, 60)!;
+
+    // Act: 60 ms の再送を取り消す
+    history.cancelRetransmission(failed);
+
+    // Assert: 61 ms の再要求は 0 ms の再送から 50 ms 以上経っているので再送できる
+    expect(history.getForRetransmission(61, 61)).toBeUndefined();
+    expect(history.getForRetransmission(7, 61)).toBeDefined();
+    // Assert: 別の packet (置き換え後の同じ seq) には効かない
+    const replaced = historyPacket(7);
+    history.put(replaced, 62);
+    history.getForRetransmission(7, 62);
+    history.cancelRetransmission(failed);
+    expect(history.getForRetransmission(7, 63)).toBeUndefined();
+  });
+
   test("clear 後は何も引けず、byte もパケット数も 0 に戻る", () => {
     // Arrange
     const history = new RetransmissionHistory({ maxPackets: 16 });
@@ -597,6 +618,32 @@ describe("RTCRtpSender retransmissionHistory", () => {
     // Assert: 履歴エントリの header (TWCC 拡張) は送信時のまま
     expect(sender.retransmissionHistory.peek(10)).toBe(entry);
     expect(twccOf(entry.header.extensions)).toBe(entryTwcc);
+  });
+
+  test("minRetransmitIntervalMs: DTLS 書き込みに失敗した再送は抑制せず、次の NACK で再送する", async () => {
+    // Arrange: 抑制間隔 10 s の sender。最初の再送の書き込みを失敗させる
+    const { sender, sendRtp } = arrange({
+      retransmissionHistory: {
+        maxPackets: 512,
+        minRetransmitIntervalMs: 10_000,
+      },
+    });
+    await sendMediaRange(sender, 0, 5);
+    sendRtp.mockClear();
+    sendRtp.mockRejectedValueOnce(new Error("write failed"));
+    sendRtp.mockResolvedValue(12);
+
+    // Act: 失敗する NACK、続けて同じ seq の NACK、さらに成功後の NACK
+    nack(sender, [2]);
+    await setTimeout(10);
+    nack(sender, [2]);
+    await setTimeout(10);
+    nack(sender, [2]);
+    await setTimeout(10);
+
+    // Assert: 失敗した分は再試行され、成功した再送の後だけ抑制される
+    expect(sendRtp).toHaveBeenCalledTimes(2);
+    expect(sender.getRetransmissionHistoryStats().suppressed).toBe(1);
   });
 
   test("再送の DTLS 書き込みが失敗しても未処理の reject を出さない", async () => {
