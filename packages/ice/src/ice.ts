@@ -320,6 +320,23 @@ export class Connection implements IceConnection {
   private checkListState = new PQueue<number>();
   private earlyChecks: [Message, Address, Protocol][] = [];
   private earlyChecksDone = false;
+  /**
+   * Checks the staged generation the last restart() replaced received
+   * before the commit (the peer applied the offer and checked the staged
+   * ufrag before its answer arrived). Held only until the commit tells
+   * whether that generation became live (`commitLocalCredentials`).
+   */
+  private endedStagedChecks?: {
+    localUsername: string;
+    checks: [Message, Address, Protocol][];
+  };
+  /**
+   * The committed generation's checks of `endedStagedChecks`: connect()
+   * replays those from the live remote ufrag as early checks. A peer that
+   * does not repeat a check that already succeeded (Firefox) is otherwise
+   * never learned as a peer-reflexive candidate of the new generation.
+   */
+  private carriedChecks: [Message, Address, Protocol][] = [];
   private localCandidatesStart = false;
   private protocols: Protocol[] = [];
   /** RFC 7675 consent freshness of the selected pair. */
@@ -732,7 +749,7 @@ export class Connection implements IceConnection {
     this.lookup = undefined;
     this.nominated = undefined;
     this.liteNominating = false;
-    // Taken before `provisionalChecklist.end()` drops the provisional checklist.
+    // Taken before `provisionalChecklist.reset()` drops the provisional checklist.
     const hint = this.provisionalNominationHint();
     this.nomination.reset();
     this.selection.abort();
@@ -758,7 +775,18 @@ export class Connection implements IceConnection {
     this.consent.stop();
     this.spedBindingCache.clear();
     this.spedRuntime?.reset(this.generation);
-    this.provisionalChecklist.end();
+    // Taken before `provisionalChecklist.reset()` drops the staged generation
+    // (and the checks of replaced staged generations it kept). A generation
+    // a pranswer started checking carries its checks too: its
+    // `nominationHint` only prefers a pair, it creates none, so a final
+    // answer without candidates from a peer that does not repeat a check
+    // that succeeded would otherwise leave the checklist empty.
+    const staged = this.provisional;
+    this.carriedChecks = [];
+    this.endedStagedChecks = staged
+      ? { localUsername: staged.localUsername, checks: staged.receivedChecks }
+      : undefined;
+    this.provisionalChecklist.reset();
   }
 
   /** DTLS handshake datagram on an authenticated current-generation pair. */
@@ -896,8 +924,10 @@ export class Connection implements IceConnection {
     this.checkListState = new PQueue<number>();
     this.earlyChecks = [];
     this.earlyChecksDone = false;
+    this.endedStagedChecks = undefined;
+    this.carriedChecks = [];
     this.consent.stop();
-    this.provisionalChecklist.end();
+    this.provisionalChecklist.reset();
   }
 
   /**
@@ -921,12 +951,14 @@ export class Connection implements IceConnection {
     gatherOptions?: Partial<IceOptions>,
   ) {
     this.userHistory[usernameFragment] = password;
+    // A new offer replaces whatever an earlier restart left to commit.
+    this.endedStagedChecks = undefined;
     this.provisionalChecklist.stage(usernameFragment, password, gatherOptions);
   }
 
   discardStagedLocalCredentials(usernameFragment: string) {
     if (this.provisional?.localUsername === usernameFragment) {
-      this.provisionalChecklist.end();
+      this.provisionalChecklist.endKeepingChecks();
     }
     if (usernameFragment !== this.localUsername) {
       delete this.userHistory[usernameFragment];
@@ -959,6 +991,13 @@ export class Connection implements IceConnection {
 
   /** Called after restart, before re-gathering the chosen generation. */
   commitLocalCredentials(usernameFragment: string, password: string) {
+    // Only the checks addressed to the committed ufrag carry over; a staged
+    // generation a replacement offer or a rollback dropped never reaches here.
+    const ended = this.endedStagedChecks;
+    this.endedStagedChecks = undefined;
+    if (ended?.localUsername === usernameFragment && !this.earlyChecksDone) {
+      this.carriedChecks = ended.checks;
+    }
     // The credentials restart() generated were never signalled: these replace them.
     if (this.localUsername !== usernameFragment) {
       delete this.userHistory[this.localUsername];
@@ -1026,7 +1065,8 @@ export class Connection implements IceConnection {
     usernameFragment: string;
     password: string;
   }) {
-    log("setRemoteParams", { iceLite, usernameFragment, password });
+    // The password stays out of the log.
+    log("setRemoteParams", { iceLite, usernameFragment });
     this.remoteIsLite = iceLite;
     if (usernameFragment !== this.remoteUsername) this.retireRemoteUsername();
     this.retiredRemoteUsernames = this.retiredRemoteUsernames.filter(
@@ -1963,13 +2003,53 @@ export class Connection implements IceConnection {
       this.unfreezeInitial();
     }
 
-    log("earlyChecks", this.localPassword, this.earlyChecks.length);
+    // The ufrag names the generation; the password stays out of the log.
+    log(
+      "earlyChecks",
+      this.localUsername,
+      this.earlyChecks.length,
+      this.carriedChecks.length,
+    );
     // # handle early checks
+    // Checks the staged generation received before the commit come first:
+    // only those from the remote ufrag the answer carried and on a socket
+    // the generation still uses (an older remote generation's checks are
+    // not part of this checklist).
+    const carried = this.carriedChecks;
+    this.carriedChecks = [];
+    this.endedStagedChecks = undefined;
+    for (const [message, addr, protocol] of carried) {
+      const txUsername = message.getAttributeValue("USERNAME");
+      if (
+        typeof txUsername !== "string" ||
+        decodeTxUsername(txUsername).localUsername !== this.remoteUsername
+      ) {
+        continue;
+      }
+      if (this.protocols.includes(protocol)) {
+        // Replayed as an early check is, SPED included: restart() reset the
+        // SPED session for this generation (probing, peer support unknown).
+        this.checkIncoming(message, addr, protocol);
+        this.settleSpedUnconfirmed(this.findPairByAddr(protocol, addr));
+        await this.maybeSendSpedFallback(protocol, addr, this.generation);
+        // A restart during the wait ended this generation: the replay must
+        // not go on into (or clear the early checks of) the next one.
+        if (ended.aborted) throw this.connectError();
+      } else if (protocol.localCandidate?.type === "relay") {
+        // The commit replaced the TURN allocation the check arrived on, so
+        // it cannot be answered there; the peer's address is still learned
+        // and checked from the current sockets.
+        this.learnPeerReflexive(message, addr, protocol);
+      }
+    }
     for (const earlyCheck of this.earlyChecks) {
       this.checkIncoming(...earlyCheck);
       const [, addr, protocol] = earlyCheck;
       this.settleSpedUnconfirmed(this.findPairByAddr(protocol, addr));
       await this.maybeSendSpedFallback(protocol, addr, this.generation);
+      // As above: the next generation keeps its own early checks and
+      // `earlyChecksDone`.
+      if (ended.aborted) throw this.connectError();
     }
     this.earlyChecks = [];
     this.earlyChecksDone = true;
@@ -2307,7 +2387,9 @@ export class Connection implements IceConnection {
     this.closing.abort();
     this.releaseGenerationWaits();
     this.cancelChecks();
-    this.provisionalChecklist.end();
+    this.provisionalChecklist.reset();
+    this.endedStagedChecks = undefined;
+    this.carriedChecks = [];
     // Before the first await: a pending mDNS lookup is cancelled here, so no
     // response arriving while the protocols close adds a remote candidate.
     this.lookup?.close?.();
@@ -3090,10 +3172,10 @@ export class Connection implements IceConnection {
         const rtt = (endTime - startTime) / 1000;
         pair.recordRoundTrip(rtt);
 
+        // The password stays out of the log.
         log("response received", request.toJSON(), response.toJSON(), addr, {
           localUsername,
           remoteUsername,
-          remotePassword,
           generation,
           rtt,
         });
@@ -3125,10 +3207,10 @@ export class Connection implements IceConnection {
           "failure case",
           request.toJSON(),
           exc.response ? JSON.stringify(exc.response.toJSON(), null, 2) : error,
+          // The password stays out of the log.
           {
             localUsername,
             remoteUsername,
-            remotePassword,
             generation,
           },
           pair.remoteAddr,
@@ -3626,14 +3708,8 @@ export class Connection implements IceConnection {
     const txUsername = message.getAttributeValue("USERNAME");
     const { remoteUsername: localUsername } = decodeTxUsername(txUsername);
 
-    let remoteCandidate: Candidate | undefined;
+    let remoteCandidate = this.remoteCandidateAt(addr, protocol);
     const [host, port] = addr;
-    for (const c of this.remoteCandidates) {
-      if (c.host === host && c.port === port) {
-        remoteCandidate = c;
-        break;
-      }
-    }
     if (!remoteCandidate && isConnectionSpedEnabled(this)) {
       // SPED: a pair of this protocol and remote address exists already (its
       // candidate is no longer listed). The check belongs to it: a second
@@ -3690,11 +3766,10 @@ export class Connection implements IceConnection {
     // on the old pair during an ICE restart) must not relabel it, or the next
     // description would advertise it under that old ufrag.
 
+    // The passwords stay out of the log.
     log("Triggered Checks", message.toJSON(), pair.toJSON(), {
       localUsername: this.localUsername,
       remoteUsername: this.remoteUsername,
-      localPassword: this.localPassword,
-      remotePassword: this.remotePassword,
       generation: this.generation,
     });
 
@@ -3737,6 +3812,60 @@ export class Connection implements IceConnection {
         this.checkComplete(pair);
       }
     }
+  }
+
+  /**
+   * The remote candidate a check from `addr` on `protocol` comes from: same
+   * address and the socket's transport. A candidate of another transport at
+   * the same address is another candidate (RFC 8445 §5.1.1), so a check on a
+   * TCP socket never pairs with a UDP candidate of that address.
+   */
+  private remoteCandidateAt([host, port]: Address, protocol: Protocol) {
+    const transport = (
+      protocol.localCandidate?.transport ?? "udp"
+    ).toLowerCase();
+    return this.remoteCandidates.find(
+      (c) =>
+        c.host === host &&
+        c.port === port &&
+        c.transport.toLowerCase() === transport,
+    );
+  }
+
+  /**
+   * 7.2.1.3: learn a peer-reflexive remote candidate without answering on
+   * `protocol`. A USE-CANDIDATE on the check is not carried over: it
+   * nominated the pair of the replaced socket, which no longer exists, so the
+   * peer nominates again on the pairs of the current sockets.
+   */
+  private learnPeerReflexive(
+    message: Message,
+    addr: Address,
+    protocol: Protocol,
+  ) {
+    const [host, port] = addr;
+    const transport = protocol.localCandidate?.transport ?? "udp";
+    // A TCP candidate gets the tcptype a peer-reflexive candidate learned on
+    // this socket has (as `ensureIncomingPair` forms it).
+    if (this.remoteCandidateAt(addr, protocol)) return;
+    const remoteCandidate = new Candidate(
+      randomString(10),
+      1,
+      transport,
+      message.getAttributeValue("PRIORITY"),
+      host,
+      port,
+      "prflx",
+      undefined,
+      undefined,
+      transport.toLowerCase() === "tcp"
+        ? remoteTcpTypeForIncoming(protocol.localCandidate?.tcptype)
+        : undefined,
+      undefined,
+      undefined,
+    );
+    this._remoteCandidates.push(remoteCandidate);
+    this.pairRemoteCandidate(remoteCandidate);
   }
 
   /**

@@ -4559,6 +4559,387 @@ export async function createRttSwitchRealPair({
   };
 }
 
+// --- checks a staged restart receives before its answer ---
+
+/**
+ * Shared Arrange: `a` (controlling) staged an ICE restart (its offer) and
+ * `b`, which applied that offer, restarted and checked the staged ufrag
+ * before its answer reached `a`. Like Firefox, `b` does not repeat a check
+ * that succeeded: it is controlled and only waits for the nomination
+ * (`bConnected`). Resolves once every check of `b` finished.
+ * `incomingCheckTimeout` is 1 s.
+ */
+export async function createRestartCheckedBeforeAnswer(
+  beforeBChecks?: (a: Connection) => void,
+) {
+  // A generation left without a pair fails after 1 s instead of waiting the
+  // default 30 s for a check that the peer never repeats.
+  const { a, b } = await createConnectedPair({ incomingCheckTimeout: 1 });
+  const staged = {
+    usernameFragment: "rstA",
+    password: "restart-password-a-0000",
+  };
+  a.stageLocalCredentials(staged.usernameFragment, staged.password);
+  beforeBChecks?.(a);
+  await b.restart();
+  await b.gatherCandidates();
+  b.remoteUsername = staged.usernameFragment;
+  b.remotePassword = staged.password;
+  for (const candidate of a.localCandidates) {
+    await b.addRemoteCandidate(
+      remoteHostCandidate(candidate.port, candidate.host),
+    );
+  }
+  await b.addRemoteCandidate(undefined);
+  const bConnected = b.connect();
+  // close() で終わる場合もあるので未処理の reject にしない。
+  bConnected.catch(() => {});
+  await waitUntil(
+    () =>
+      b.checkList.length > 0 &&
+      b.checkList.every((pair) =>
+        (
+          [
+            CandidatePairState.SUCCEEDED,
+            CandidatePairState.FAILED,
+          ] as CandidatePairState[]
+        ).includes(pair.state),
+      ),
+  );
+  return { a, b, staged, bConnected };
+}
+
+/**
+ * Act helper: `a` applies the answer of `b` (ICE restart commit, as
+ * `RTCIceTransport.commitLocalRestartIfStaged` does) with `committed` as the
+ * live local credentials. The answer carries no candidate `a` can use, only
+ * end-of-candidates (as Firefox's restart answer); `remoteUsername` defaults
+ * to `b`'s current ufrag.
+ */
+export async function commitRestartWithoutCandidates(
+  a: Connection,
+  b: Connection,
+  committed: { usernameFragment: string; password: string },
+  remoteUsername = b.localUsername,
+) {
+  await a.restart();
+  a.commitLocalCredentials(committed.usernameFragment, committed.password);
+  await a.gatherCandidates();
+  a.remoteUsername = remoteUsername;
+  a.remotePassword = b.localPassword;
+  await a.addRemoteCandidate(undefined);
+  return a.connect();
+}
+
+/** Test-only observation of the checks `connection` carries into its next connect(). */
+export function carriedCheckCount(connection: Connection) {
+  const internals = connection as unknown as {
+    carriedChecks: unknown[];
+    endedStagedChecks?: { checks: unknown[] };
+    earlyChecks: unknown[];
+  };
+  return (
+    internals.carriedChecks.length +
+    (internals.endedStagedChecks?.checks.length ?? 0) +
+    internals.earlyChecks.length
+  );
+}
+
+/**
+ * Arrange helper: `count` checks for `a`'s staged ufrag from `senderUfrag`
+ * (a remote generation the answer will not carry), each from its own address.
+ */
+export function injectStagedChecksFrom(
+  a: Connection,
+  stagedUfrag: string,
+  senderUfrag: string,
+  count: number,
+  options: { useCandidate?: boolean; port?: (i: number) => number } = {},
+) {
+  const checklist = provisionalChecklistOf(a);
+  const protocol = (a as unknown as { protocols: Protocol[] }).protocols[0];
+  for (let i = 0; i < count; i++) {
+    const message = new Message(methods.BINDING, classes.REQUEST);
+    message
+      .setAttribute("USERNAME", `${stagedUfrag}:${senderUfrag}`)
+      .setAttribute("PRIORITY", 1);
+    if (options.useCandidate) message.setAttribute("USE-CANDIDATE", null);
+    checklist.checkIncoming(
+      checklist.generation!,
+      message,
+      ["203.0.113.1", options.port?.(i) ?? 40000 + i],
+      protocol,
+    );
+  }
+}
+
+/** Test-only observation of the checks the staged generation of `a` keeps for its commit. */
+export function stagedChecks(a: Connection) {
+  return provisionalGeneration(a)?.receivedChecks ?? [];
+}
+
+/**
+ * Shared Arrange: `a` (controlled, renomination) staged an ICE restart; the
+ * controlling peer `b`, which applied that offer and restarted, renominated
+ * on its two host paths before its answer reached `a`: `nominations` lists
+ * the NOMINATION value of each check in arrival order, by path (`0` / `1`,
+ * `b`'s first and second socket). `b` never repeats a check, so only these
+ * checks tell `a` the path `b` selected. `paths` are `b`'s addresses.
+ */
+export async function createRenominatedBeforeAnswer(
+  nominations: { path: 0 | 1; value: number }[],
+) {
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    additionalHostAddresses: ["127.0.0.1"],
+    renomination: true,
+    incomingCheckTimeout: 1,
+  };
+  const a = createTestConnection(false, shared);
+  const b = createTestConnection(true, shared);
+  a.remoteRenomination = true;
+  b.remoteRenomination = true;
+  await inviteAccept(a, b);
+  await Promise.all([a.connect(), b.connect()]);
+  const staged = {
+    usernameFragment: "rstR",
+    password: "restart-password-r-0000",
+  };
+  a.stageLocalCredentials(staged.usernameFragment, staged.password);
+  await b.restart();
+  await b.gatherCandidates();
+  b.remoteUsername = staged.usernameFragment;
+  b.remotePassword = staged.password;
+  const bHosts = b.localCandidates.filter((c) => c.type === "host");
+  const paths = [bHosts[0], bHosts[1]].map((c) => [c.host, c.port] as Address);
+  const checklist = provisionalChecklistOf(a);
+  const aProtocol = (a as unknown as { protocols: Protocol[] }).protocols[0];
+  for (const { path, value } of nominations) {
+    const message = new Message(methods.BINDING, classes.REQUEST);
+    message
+      .setAttribute("USERNAME", `${staged.usernameFragment}:${b.localUsername}`)
+      .setAttribute("PRIORITY", 1)
+      .setAttribute("ICE-CONTROLLING", BigInt(1))
+      .setAttribute("NOMINATION", value);
+    checklist.checkIncoming(
+      checklist.generation!,
+      message,
+      paths[path],
+      aProtocol,
+    );
+  }
+  return { a, b, staged, paths };
+}
+
+/** The NOMINATION value each stored staged check of `a` carries, by sender address. */
+export function stagedNominations(a: Connection) {
+  return stagedChecks(a).map(([message, addr]) => ({
+    addr,
+    nomination: message.getAttributeValue("NOMINATION") as number | undefined,
+  }));
+}
+
+/**
+ * Shared Arrange / Act: `a` committed a restart that carried a staged check
+ * (`createRestartCheckedBeforeAnswer`), started `connect()` and, while that
+ * connect() still replays the carried check, `interrupt` ends the generation
+ * (`restart()` or `restartRemote()`). Resolves with the interrupted connect()
+ * (already settled) and `earlyChecksDone` right after it settled.
+ */
+export async function interruptCarriedReplay(
+  interrupt: "restart" | "restartRemote",
+) {
+  const pair = await createRestartCheckedBeforeAnswer();
+  const { a, b, staged } = pair;
+  await a.restart();
+  a.commitLocalCredentials(staged.usernameFragment, staged.password);
+  await a.gatherCandidates();
+  a.remoteUsername = b.localUsername;
+  a.remotePassword = b.localPassword;
+  await a.addRemoteCandidate(undefined);
+  // connect() は carried check の再生中に await で中断する。その間に世代を終わらせる。
+  const interrupted = a.connect();
+  if (interrupt === "restart") {
+    void a.restart();
+    await a.gatherCandidates();
+  } else {
+    a.restartRemote();
+  }
+  const outcome = await interrupted.then(
+    () => "connected" as const,
+    (error: Error) => error,
+  );
+  const internals = a as unknown as {
+    earlyChecksDone: boolean;
+    earlyChecks: unknown[];
+  };
+  return { ...pair, outcome, earlyChecksDone: internals.earlyChecksDone };
+}
+
+/**
+ * Act helper: `b` restarts toward `a`'s current local credentials and
+ * candidates and checks them (`b` keeps checking until `a` nominates); `a`
+ * has not applied `b`'s new credentials yet. Resolves once `a` queued an early
+ * check of `b`'s new generation, with the count queued.
+ */
+export async function checkNextGenerationBeforeAnswer(
+  a: Connection,
+  b: Connection,
+) {
+  await b.restart();
+  await b.gatherCandidates();
+  b.remoteUsername = a.localUsername;
+  b.remotePassword = a.localPassword;
+  for (const candidate of a.localCandidates) {
+    await b.addRemoteCandidate(
+      remoteHostCandidate(candidate.port, candidate.host),
+    );
+  }
+  await b.addRemoteCandidate(undefined);
+  const bConnected = b.connect();
+  // close() で終わる場合もあるので未処理の reject にしない。
+  bConnected.catch(() => {});
+  const internals = a as unknown as { earlyChecks: unknown[] };
+  await waitUntil(() => internals.earlyChecks.length > 0);
+  return { bConnected, queued: internals.earlyChecks.length };
+}
+
+/**
+ * Arrange helper: a Binding request for `stagedUfrag` from `senderUfrag`, as
+ * a check the staged generation received.
+ */
+export function stagedCheckMessage(
+  stagedUfrag: string,
+  senderUfrag: string,
+  { useCandidate = false } = {},
+) {
+  const message = new Message(methods.BINDING, classes.REQUEST);
+  message
+    .setAttribute("USERNAME", `${stagedUfrag}:${senderUfrag}`)
+    .setAttribute("PRIORITY", 1);
+  if (useCandidate) message.setAttribute("USE-CANDIDATE", null);
+  return message;
+}
+
+/**
+ * Arrange helper: a socket the commit closed (a TURN allocation an ICE
+ * restart replaced): it is not among the agent's protocols any more.
+ */
+export function closedRelayProtocol(transport: "udp" | "tcp" = "udp") {
+  return {
+    localCandidate: { type: "relay", transport, tcptype: undefined },
+  } as unknown as Protocol;
+}
+
+/**
+ * Shared Arrange: an ICE-lite agent (it sends no triggered check) that knows
+ * the peer's UDP candidate at `peer`, and a passive TCP socket of its own,
+ * so a check from that address can arrive on TCP as well. `checkOnTcp`
+ * delivers such a check.
+ */
+export function createLiteAgentWithUdpPeerAt(peer: Address) {
+  const agent = createTestConnection(false, { iceLite: true });
+  agent.remoteUsername = "peer";
+  agent.remotePassword = "peer-password-0000000000";
+  agent.remoteCandidates.push(
+    new Candidate("udp1", 1, "udp", 100, peer[0], peer[1], "host"),
+  );
+  const tcpSocket = {
+    localCandidate: new Candidate(
+      "tcp1",
+      1,
+      "tcp",
+      200,
+      "192.0.2.10",
+      9,
+      "host",
+      undefined,
+      undefined,
+      "passive",
+    ),
+  } as unknown as Protocol;
+  const checkOnTcp = () =>
+    agent.checkIncoming(
+      stagedCheckMessage(agent.localUsername, "peer"),
+      peer,
+      tcpSocket,
+    );
+  return { agent, checkOnTcp };
+}
+
+/**
+ * Shared Arrange: `a` commits `staged` with `checks` as the checks carried
+ * into connect() (instead of those its staged generation received), and
+ * applies `b`'s answer without candidates. The caller starts `a.connect()`.
+ */
+export async function commitWithCarriedChecks(
+  a: Connection,
+  b: Connection,
+  staged: { usernameFragment: string; password: string },
+  checks: [Message, Address, Protocol][],
+) {
+  await a.restart();
+  a.commitLocalCredentials(staged.usernameFragment, staged.password);
+  (a as unknown as { carriedChecks: unknown[] }).carriedChecks = checks;
+  await a.gatherCandidates();
+  a.remoteUsername = b.localUsername;
+  a.remotePassword = b.localPassword;
+  await a.addRemoteCandidate(undefined);
+}
+
+/**
+ * Shared Arrange: `createProvisionalRestartPair` whose pranswer checklist
+ * selected one path (the controlling `a` nominated it and the controlled `b`
+ * accepted it), with each agent holding checks the peer's provisional
+ * checklist sent. Neither agent checks again until its own final answer is
+ * applied, so the agent that commits first learns the peer only from the
+ * checks it received before the commit. `provisional` is the path as `a`
+ * sees it (`a`'s local address, `b`'s address).
+ */
+export async function createPranswerCheckedBeforeFinalAnswer() {
+  const pair = await createProvisionalRestartPair();
+  const { a, b } = pair;
+  await pair.startProvisional();
+  await waitUntil(
+    () =>
+      a.provisionalNominated !== undefined &&
+      b.provisionalNominated !== undefined &&
+      stagedChecks(a).length > 0 &&
+      stagedChecks(b).length > 0,
+  );
+  const nominated = a.provisionalNominated!;
+  const provisional = {
+    local: [nominated.localCandidate.host, nominated.localCandidate.port],
+    remote: nominated.remoteAddr,
+  };
+  return { ...pair, provisional };
+}
+
+/**
+ * Act helper: `connecting` settles within `ms` (a connect() that waits for a
+ * check the peer never repeats would only fail after `incomingCheckTimeout`).
+ */
+export async function settlesWithin(connecting: Promise<unknown>, ms: number) {
+  connecting.catch(() => {});
+  return Promise.race([
+    connecting.then(
+      () => "connected" as const,
+      () => "failed" as const,
+    ),
+    new Promise<"pending">((resolve) =>
+      setTimeout(() => resolve("pending"), ms),
+    ),
+  ]);
+}
+
+/**
+ * Arrange helper: `a` forgets the checks its staged generation received, as
+ * if none of the peer's checks had reached it before the commit.
+ */
+export function forgetStagedChecks(a: Connection) {
+  stagedChecks(a).length = 0;
+}
+
 // --- TURN failure propagation ---
 
 /**

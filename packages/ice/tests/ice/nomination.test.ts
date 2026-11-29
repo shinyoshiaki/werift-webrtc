@@ -8,6 +8,7 @@ import {
   createProvisionalRestartPair,
   createRelayProvisionalRestartPair,
   dropNominationResponses,
+  forgetStagedChecks,
   ignoreRequestsOn,
   nominationChecklist,
   nominationInFlight,
@@ -733,9 +734,10 @@ describe("nomination over real sockets", () => {
       await createProvisionalRestartPair();
 
     try {
-      // Arrange: provisional checklist で a が nominate を確定させる。
+      // Arrange: provisional checklist で a が nominate を確定させる。b の provisional check は a に届かなかったものとする (引き継ぐ check がない)。
       await startProvisional();
       await waitUntil(() => a.provisionalNominated !== undefined);
+      forgetStagedChecks(a);
 
       // Act: a が候補なし・end-of-candidates だけの final answer を確定し、空の checklist で connect() を始める。
       const aConnected = commit(a, { signalCandidates: false });
