@@ -172,7 +172,11 @@ export interface PeerConfig {
    *   `setLocalDescription()` resolves. Gathering failures are reported
    *   through `icecandidateerror` and `onIceGatheringError`, never as a
    *   rejection, also those of a new BUNDLE owner transport from before
-   *   the description announced it. An answer starts connectivity checks at
+   *   the description announced it (a 701 of such a transport, which
+   *   gathers outside the aggregate `iceGatheringState` until the answer,
+   *   fires when its own gathering ends, before its end-of-candidates, or
+   *   at the announcement when it ended before; a new BUNDLE owner still
+   *   gathering also holds back the end-of-candidates `null`). An answer starts connectivity checks at
    *   once; relay candidates that arrive later are paired as they come, and
    *   `iceConnectionState` becomes `"failed"` once every pair failed and
    *   neither side can add a candidate.

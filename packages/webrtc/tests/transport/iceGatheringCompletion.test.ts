@@ -15,6 +15,7 @@ import {
   gatheringComplete,
   hasEndOfCandidates,
   holdHostStage,
+  holdNewTransportsGatheringEnd,
   iceTransportOf,
   sdpCandidateLines,
   sdpCandidateTypes,
@@ -826,6 +827,60 @@ describe("iceGatheringCompletion", () => {
       }
     });
 
+    test("a new BUNDLE owner that gathers longer than the others ends the candidates once", async () => {
+      // Arrange: 2 つの audio を BUNDLE で交渉済みの、server を持たない background の組。
+      // 次の offer で新しくできる transport は、gathering の終了を保留する
+      const pair = await createTricklePair({ offerer: { iceServers: [] } });
+      const { offerer } = pair;
+      try {
+        offerer.pc.addTransceiver("audio");
+        offerer.pc.addTransceiver("audio");
+        await exchangeTrickle(pair);
+        await gatheringComplete(offerer.pc);
+        const hold = holdNewTransportsGatheringEnd(transportsOf(offerer.pc));
+        // ICE restart で既存の transport も集め直し、MID 1 を BUNDLE から外す
+        const split = await createRewrittenOffer(
+          offerer.pc,
+          (sdp) => sdp.replace(/^a=group:BUNDLE 0 1/m, "a=group:BUNDLE 0"),
+          { iceRestart: true },
+        );
+        const before = offerer.trickled.length;
+        try {
+          // Act: offer を適用し、既存の transport の gathering が終わるのを待つ
+          await offerer.pc.setLocalDescription(split);
+          await gatheringComplete(offerer.pc);
+          await delay(100);
+
+          // Assert: 新しい transport がまだ集めているので end-of-candidates は出ない
+          const atAggregateEnd = offerer.trickled.slice(before);
+          expect(atAggregateEnd.filter(({ type }) => type === null)).toEqual(
+            [],
+          );
+          expect(atAggregateEnd.map(({ sdpMid }) => sdpMid).sort()).toContain(
+            "1",
+          );
+
+          // Act: 新しい transport の gathering を終わらせる
+          hold.release();
+          await waitFor(
+            () =>
+              offerer.trickled.slice(before).some(({ type }) => type === null),
+            "no end-of-candidates",
+          );
+          await delay(50);
+
+          // Assert: null は全部の後に 1 回だけ出る
+          const types = offerer.trickled.slice(before).map(({ type }) => type);
+          expect(types.filter((type) => type === null)).toHaveLength(1);
+          expect(types.at(-1)).toBeNull();
+        } finally {
+          hold.restore();
+        }
+      } finally {
+        await pair.close();
+      }
+    });
+
     test("blocking keeps one end-of-candidates per transport, all before it resolves", async () => {
       // Arrange: BUNDLE しない 2 つの audio を持つ blocking の peer (server なし)
       const peer = createTricklePeer({
@@ -900,6 +955,89 @@ describe("iceGatheringCompletion", () => {
         }
       },
     );
+  });
+
+  describe("701 of a new BUNDLE owner transport", () => {
+    test("a server it does not reach after the offer announced it fires one 701 at the end of the gathering", async () => {
+      // Arrange: 2 つの audio を BUNDLE で交渉済みの、応答しない STUN を使う background の組
+      const stun = await createSilentStunServer();
+      const pair = await createTricklePair({
+        offerer: { iceServers: [{ urls: stun.url }], iceStunGatherTimeout: 1 },
+      });
+      const { offerer } = pair;
+      try {
+        offerer.pc.addTransceiver("audio");
+        offerer.pc.addTransceiver("audio");
+        pair.turn.release();
+        await exchangeTrickle(pair);
+        await gatheringComplete(offerer.pc);
+        const split = await createRewrittenOffer(offerer.pc, (sdp) =>
+          sdp.replace(/^a=group:BUNDLE 0 1/m, "a=group:BUNDLE 0"),
+        );
+        const before = offerer.errors.length;
+
+        // Act: MID 1 を BUNDLE から外した offer を適用し (新しい transport が告知され trickle する)、
+        // gathering の完了を待つ
+        await offerer.pc.setLocalDescription(split);
+        const errorsAtResolve = offerer.errors.length - before;
+        const ended = offerer.trickled.length;
+        await waitFor(
+          () => offerer.trickled.slice(ended).some(({ type }) => type === null),
+          "the new transport did not end its candidates",
+        );
+        await delay(50);
+
+        // Assert: resolve の時点では 701 は出ていない
+        expect(errorsAtResolve).toBe(0);
+        // Assert: 告知の後で STUN の待ちが切れ、その URL の 701 が新しい transport の終了時に 1 回だけ出る
+        expect(
+          offerer.errors
+            .slice(before)
+            .map(({ errorCode, url }) => [errorCode, url]),
+        ).toEqual([[701, stun.url]]);
+      } finally {
+        await pair.close();
+        await stun.close();
+      }
+    });
+
+    test("a 701 held until the offer announced it fires then, after the gathering ended", async () => {
+      // Arrange: 2 つの audio を BUNDLE で交渉済みの、server を持たない background の組。
+      // 新しい transport は告知の直前 (イベントを保留している間) に 701 を報告する
+      const pair = await createTricklePair({ offerer: { iceServers: [] } });
+      const { offerer } = pair;
+      try {
+        offerer.pc.addTransceiver("audio");
+        offerer.pc.addTransceiver("audio");
+        pair.turn.release();
+        await exchangeTrickle(pair);
+        await gatheringComplete(offerer.pc);
+        const split = await createRewrittenOffer(offerer.pc, (sdp) =>
+          sdp.replace(/^a=group:BUNDLE 0 1/m, "a=group:BUNDLE 0"),
+        );
+        const before = offerer.errors.length;
+        const url = "stun:unreached.example:3478";
+        const { statesAtAnnounce } = failBeforeAnnouncing(offerer.pc, {
+          errorCode: 701,
+          url,
+          gatheringError: false,
+        });
+
+        // Act: MID 1 を BUNDLE から外した offer を適用する
+        await offerer.pc.setLocalDescription(split);
+        await delay(50);
+
+        // Assert: 告知の時点で gathering は終わっていて、保留した 701 はそのとき 1 回だけ出る
+        expect(statesAtAnnounce).toEqual(["complete"]);
+        expect(
+          offerer.errors
+            .slice(before)
+            .map(({ errorCode, url }) => [errorCode, url]),
+        ).toEqual([[701, url]]);
+      } finally {
+        await pair.close();
+      }
+    });
   });
 
   test("an agent whose waitForHostCandidates throws still gathers, and so does the next transport", async () => {

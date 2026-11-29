@@ -210,6 +210,22 @@
 - **`RTCIceGatherer.gather()`**：`waitForHostCandidates` が同期で throw しても例外を外に出さず、gathering 全体の完了を待つ。後続の transport の gathering も止まらない。
 - **Firefox の記録**：レビュー CLI は未コミットの差分をレビューするため、記録は未コミットの作業ツリー（`-dirty`）で取る。旧記録の整理は `firefox:record` 自身の保持数（最新 20 件）に任せる。
 
+### 確認レビュー（2026-11-29、4 回目）の指摘への対応：新しい BUNDLE owner の 701
+
+- 新しい BUNDLE owner（pending-only）は、answer で commit されるまで集約 `iceGatheringState` にも、PC の ICE transport の一覧にも入らない。
+- **701 の判定対象**：閉じていない transport のうち、gathering event をまだ保留している transport だけを除外する。告知した pending-only transport は対象に含める。
+- **判定のタイミング**
+  - 集約 gathering の終了時に判定する（従来どおり）。
+  - 告知済みの pending-only transport の gathering が集約より後に終わったときは、その end-of-candidates の直前に判定する。
+  - 保留した event を、集約 gathering が終わった後に再生したときは、その場で判定する。
+  - 判定は、その gathering でそれまでに判定した結果と合わせて行う。同じ URL の 701 は gathering ごとに 1 回で、他の transport が到達した URL では出さない。
+- **新しい gathering の扱い**：集約 gathering の外で transport が gathering を始めたら、新しい gathering として判定結果をリセットする。
+- **end-of-candidates の `null`**：告知済み、またはこれから告知する pending-only transport が gathering している間は待つ（ICE restart と同時に新しい BUNDLE owner を作る offer で、`null` が途中で出ないようにする）。transport の gathering が終わるたびに、保留中の `null` を出せるか確かめる。
+- **テスト**
+  - 告知後に応答しない STUN の 701 が 1 回だけ出る。
+  - 告知前に保留した 701 が、集約 gathering の終了後の告知時に出る。
+  - ICE restart と同時に作った新しい BUNDLE owner が長く gathering しても、`null` は最後に 1 回だけ出る。
+
 ### 完了条件
 
 - 検出力の確認（一時的な注入で確認し、確認後は戻す）。

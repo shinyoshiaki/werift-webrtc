@@ -13,7 +13,7 @@ import {
   type RTCPeerConnectionConfig,
   type RTCPeerConnectionIceErrorEvent,
 } from "../../src";
-import type { RTCIceTransport } from "../../src/transport/ice";
+import { RTCIceTransport } from "../../src/transport/ice";
 
 /**
  * Shared Arrange for the `iceGatheringCompletion` tests
@@ -319,11 +319,20 @@ export async function exchangeTrickle(
 /**
  * Shared Arrange: the new BUNDLE owner transports the next local
  * description of `pc` announces (`takePreparedCandidateTransports`) each
- * report a TURN server's error response and a `gathering-failed` gathering
- * error just before they are announced: while the description still holds
- * their gathering events (pending only, not trickling yet).
+ * report a TURN server's error response (`errorCode`, 401 by default; a 701
+ * is "not reached") and, unless `gatheringError` is false, a
+ * `gathering-failed` gathering error just before they are announced: while
+ * the description still holds their gathering events (pending only, not
+ * trickling yet). `statesAtAnnounce` records `pc.iceGatheringState` then.
  */
-export function failBeforeAnnouncing(pc: RTCPeerConnection) {
+export function failBeforeAnnouncing(
+  pc: RTCPeerConnection,
+  {
+    errorCode = 401,
+    url = "turn:failing.example:3478?transport=udp",
+    gatheringError = true,
+  }: { errorCode?: number; url?: string; gatheringError?: boolean } = {},
+) {
   const negotiation = (
     pc as unknown as {
       negotiation: {
@@ -333,23 +342,67 @@ export function failBeforeAnnouncing(pc: RTCPeerConnection) {
       };
     }
   ).negotiation;
+  const statesAtAnnounce: string[] = [];
   const take = negotiation.takePreparedCandidateTransports.bind(negotiation);
   negotiation.takePreparedCandidateTransports = () => {
     negotiation.takePreparedCandidateTransports = take;
     const transports = take();
+    statesAtAnnounce.push(pc.iceGatheringState);
     for (const { iceTransport } of transports) {
       iceTransport.onIceCandidateError.execute({
-        address: null,
-        port: null,
-        url: "turn:failing.example:3478?transport=udp",
-        errorCode: 401,
-        errorText: "Unauthorized",
+        address: errorCode === 701 ? completionTestHost : null,
+        port: errorCode === 701 ? 9 : null,
+        url,
+        errorCode,
+        errorText: errorCode === 701 ? "not reached" : "Unauthorized",
       });
-      iceTransport.onGatheringError.execute({
-        reason: "gathering-failed",
-        errorText: "the server failed",
-      });
+      if (gatheringError) {
+        iceTransport.onGatheringError.execute({
+          reason: "gathering-failed",
+          errorText: "the server failed",
+        });
+      }
     }
     return transports;
+  };
+  return { statesAtAnnounce };
+}
+
+/**
+ * Shared Arrange: until `restore()`, the gathering of an ICE transport not
+ * in `existing` that starts (a new BUNDLE owner) ends only after
+ * `release()`: its host candidates come as usual, then its agent's
+ * `gatherCandidates()` waits for the release before it returns.
+ */
+export function holdNewTransportsGatheringEnd(existing: RTCIceTransport[]) {
+  const gather = RTCIceTransport.prototype.gather;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const held = new WeakSet<RTCIceTransport>();
+  RTCIceTransport.prototype.gather = function (
+    this: RTCIceTransport,
+    ...args: Parameters<typeof gather>
+  ) {
+    if (!existing.includes(this) && !held.has(this)) {
+      held.add(this);
+      const connection = this.connection as unknown as {
+        gatherCandidates: () => Promise<void>;
+      };
+      const gatherCandidates = connection.gatherCandidates.bind(connection);
+      connection.gatherCandidates = async () => {
+        connection.gatherCandidates = gatherCandidates;
+        await gatherCandidates();
+        await released;
+      };
+    }
+    return gather.apply(this, args);
+  };
+  return {
+    release,
+    restore: () => {
+      RTCIceTransport.prototype.gather = gather;
+    },
   };
 }

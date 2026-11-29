@@ -649,6 +649,37 @@ export class NegotiationTransaction {
   }
 
   /**
+   * The ICE transports of the pending-only transports whose gathering
+   * events are announced (`markTrickling`): new BUNDLE owners a
+   * "background" description announced. The connection's ICE transports
+   * (and its aggregate `iceGatheringState`) do not include them until the
+   * answer commits them.
+   */
+  announcedPendingOnlyIceTransports() {
+    return [...this.resources.pendingOnly]
+      .map((transport) => transport.iceTransport)
+      .filter(({ id }) => this.resources.trickling.has(id));
+  }
+
+  /**
+   * The ICE transports of the pending-only transports whose candidates are
+   * or are about to be announced: those announced while they gather
+   * (`markTrickling`) and those the current description has not emitted
+   * yet (`takePreparedCandidateTransports` takes them next). Not closed.
+   */
+  announcingPendingOnlyIceTransports() {
+    const { pendingOnly, trickling, emittedCandidates } = this.resources;
+    return [...pendingOnly]
+      .filter(
+        (transport) =>
+          trickling.has(transport.iceTransport.id) ||
+          !emittedCandidates.has(transport.id),
+      )
+      .map((transport) => transport.iceTransport)
+      .filter((iceTransport) => iceTransport.state !== "closed");
+  }
+
+  /**
    * Keep `replay` (a gathering event of `iceTransportId`) while the
    * transport's gathering events stay unannounced; false when they are
    * announced now (the caller handles the event itself).
