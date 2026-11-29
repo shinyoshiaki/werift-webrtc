@@ -3,6 +3,10 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import type { Candidate } from "../../../../ice/src/candidate";
 import {
+  MAX_CARRIED_CHECKS,
+  MAX_SET_ASIDE_GENERATIONS,
+} from "../../../../ice/src/provisional";
+import {
   createLocalStunServer,
   createSilentUdpServer,
 } from "../../../../ice/tests/utils";
@@ -312,6 +316,16 @@ type IceTransportInternals = {
     earlyChecks: unknown[];
     /** SPED Binding Response replay cache (stays empty without SPED). */
     spedBindingCache: { size: number };
+    carriedChecks: unknown[];
+    endedStagedChecks?: { checks: unknown[] };
+    /**
+     * The staged generation's checks kept for its commit, and those of
+     * replaced staged generations kept for their re-stage.
+     */
+    provisionalChecklist: {
+      generation?: { receivedChecks: unknown[] };
+      setAside: { receivedChecks: unknown[] }[];
+    };
   };
 };
 type EventInternals = {
@@ -490,6 +504,18 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     "ice.spedBindingResponses": sum(
       ice,
       (t) => t.connection.spedBindingCache.size,
+    ),
+    "ice.carriedChecks": sum(
+      ice,
+      (t) =>
+        t.connection.carriedChecks.length +
+        (t.connection.endedStagedChecks?.checks.length ?? 0) +
+        (t.connection.provisionalChecklist.generation?.receivedChecks.length ??
+          0) +
+        t.connection.provisionalChecklist.setAside.reduce(
+          (total, kept) => total + kept.receivedChecks.length,
+          0,
+        ),
     ),
     "sctp.dataChannels": sctpManager.dataChannels.length,
     "sctp.routedChannels": Object.keys(sctp?.dataChannels ?? {}).length,
@@ -1138,6 +1164,13 @@ export const BOUNDED_METRICS: Record<
   "ice.prflxCandidates": ({ pc }) => prflxSourceBound(pc),
   "ice.prflxPairs": ({ pc }) =>
     sumIce(pc, (t) => prflxSources(t) * t.connection.protocols.length),
+  // answer より前に staged generation が受けた check は、commit で再生するために保持する
+  // (restart-early-checks テスト)。transport ごとに、stage 中の generation、置き換えられて
+  // stage し直しを待つ generation (最大 MAX_SET_ASIDE_GENERATIONS)、commit 済みで connect()
+  // の再生を待つもの (endedStagedChecks / carriedChecks のどちらか一方) が、それぞれ最大
+  // MAX_CARRIED_CHECKS 件。restart / remote restart / close で捨てられる。
+  "ice.carriedChecks": ({ pc }) =>
+    sumIce(pc, () => (2 + MAX_SET_ASIDE_GENERATIONS) * MAX_CARRIED_CHECKS),
   // 退役した remote ufrag は遅れて届く callback を拒否するために最大 64 個保持する。
   "negotiation.retiredRemoteUfrags": () => 64,
   // NACK 用の送信履歴は sender ごとに maxPackets 個まで (stop で空になる)。
