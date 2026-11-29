@@ -23,7 +23,8 @@ export type RetransmissionHistoryOptions = {
    */
   maxBytes?: number;
   /**
-   * A packet already retransmitted less than this many ms ago is not
+   * A packet whose last retransmission was written less than this many ms
+   * ago, or whose retransmission is still waiting to be written, is not
    * retransmitted again for a repeated NACK. Default 0 (always retransmit).
    */
   minRetransmitIntervalMs?: number;
@@ -101,9 +102,10 @@ type HistoryEntry = {
   packet: RtpPacket;
   sentAt: number;
   size: number;
+  /** When the latest retransmission was actually written. */
   lastRetransmitAt: number;
-  /** `lastRetransmitAt` before the latest mark, restored when that send did not happen. */
-  previousRetransmitAt: number;
+  /** A retransmission handed out and not yet written / cancelled. */
+  retransmitPending: boolean;
   prev: HistoryEntry | undefined;
   next: HistoryEntry | undefined;
 };
@@ -147,7 +149,7 @@ export class RetransmissionHistory {
       sentAt: nowMs,
       size: packet.header.serializeSize + packet.payload.length,
       lastRetransmitAt: -Infinity,
-      previousRetransmitAt: -Infinity,
+      retransmitPending: false,
       prev: this.newest,
       next: undefined,
     };
@@ -173,12 +175,15 @@ export class RetransmissionHistory {
     }
     const interval = this.options.minRetransmitIntervalMs;
     if (interval > 0) {
-      if (nowMs - entry.lastRetransmitAt < interval) {
+      // 保留中の再送、または最後に実際に書き込んだ再送から間隔内なら送らない。
+      if (
+        entry.retransmitPending ||
+        nowMs - entry.lastRetransmitAt < interval
+      ) {
         this.suppressed++;
         return undefined;
       }
-      entry.previousRetransmitAt = entry.lastRetransmitAt;
-      entry.lastRetransmitAt = nowMs;
+      entry.retransmitPending = true;
     }
     this.hits++;
     return entry.packet;
@@ -186,14 +191,25 @@ export class RetransmissionHistory {
 
   /**
    * The retransmission of `packet` (as returned by
-   * {@link getForRetransmission}) was not written (send failed, was dropped
-   * or cancelled): forget its mark so that the next NACK retransmits again
-   * instead of being suppressed by `minRetransmitIntervalMs`.
+   * {@link getForRetransmission}) was written at `nowMs`: the interval of
+   * `minRetransmitIntervalMs` counts from here.
+   */
+  retransmissionWritten(packet: RtpPacket, nowMs: number) {
+    const entry = this.entries.get(packet.header.sequenceNumber);
+    if (entry?.packet !== packet) return;
+    entry.lastRetransmitAt = nowMs;
+    entry.retransmitPending = false;
+  }
+
+  /**
+   * The retransmission of `packet` was not written (send failed, dropped or
+   * cancelled): the next NACK may retransmit again. A written retransmission
+   * keeps its time.
    */
   cancelRetransmission(packet: RtpPacket) {
     const entry = this.entries.get(packet.header.sequenceNumber);
     if (entry?.packet !== packet) return;
-    entry.lastRetransmitAt = entry.previousRetransmitAt;
+    entry.retransmitPending = false;
   }
 
   /** @internal The kept packet with `seq`, without eviction or counters (tests). */

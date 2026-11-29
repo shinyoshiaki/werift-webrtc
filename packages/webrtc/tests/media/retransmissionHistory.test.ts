@@ -168,7 +168,8 @@ describe("RetransmissionHistory bounds", () => {
     history.put(historyPacket(7), 0);
 
     // Act / Assert: 1 回目は引け、49 ms 後は抑制、50 ms 後は再び引ける
-    expect(history.getForRetransmission(7, 0)).toBeDefined();
+    const first = history.getForRetransmission(7, 0)!;
+    history.retransmissionWritten(first, 0);
     expect(history.getForRetransmission(7, 49)).toBeUndefined();
     expect(history.getForRetransmission(7, 50)).toBeDefined();
     expect(history.getStats()).toMatchObject({ hits: 2, suppressed: 1 });
@@ -233,25 +234,43 @@ describe("RetransmissionHistory bounds", () => {
     expect(history.getStats().evictedByCount).toBe(1);
   });
 
-  test("cancelRetransmission: 送れなかった再送は抑制の起点にならず、直前の成功した再送の時刻に戻る", () => {
-    // Arrange: 抑制間隔 50 ms。0 ms の再送は成功、60 ms の再送は送れなかった
+  test("minRetransmitIntervalMs: 間隔は実際の書き込み時刻から数え、保留中の再送がある間は重ねて取り出さない", () => {
+    // Arrange: 間隔 1000 ms。0 ms の NACK の再送が 900 ms に書き込まれる
+    const history = new RetransmissionHistory({
+      minRetransmitIntervalMs: 1000,
+    });
+    history.put(historyPacket(7), 0);
+    const first = history.getForRetransmission(7, 0)!;
+
+    // Act / Assert: 書き込み前の NACK は保留中として抑制される
+    expect(history.getForRetransmission(7, 500)).toBeUndefined();
+    history.retransmissionWritten(first, 900);
+
+    // Assert: 取得から 1000 ms 経っていても、書き込み (900 ms) から 1000 ms 未満は抑制する
+    expect(history.getForRetransmission(7, 1001)).toBeUndefined();
+    expect(history.getForRetransmission(7, 1900)).toBeDefined();
+  });
+
+  test("cancelRetransmission: 送れなかった再送は保留を解いて再試行でき、書き込み済みの時刻は巻き戻さない", () => {
+    // Arrange: 間隔 50 ms。0 ms の再送は書き込み済み、60 ms の再送は送れなかった
     const history = new RetransmissionHistory({ minRetransmitIntervalMs: 50 });
     history.put(historyPacket(7), 0);
-    history.getForRetransmission(7, 0);
+    history.retransmissionWritten(history.getForRetransmission(7, 0)!, 0);
     const failed = history.getForRetransmission(7, 60)!;
 
-    // Act: 60 ms の再送を取り消す
+    // Act
     history.cancelRetransmission(failed);
 
-    // Assert: 61 ms の再要求は 0 ms の再送から 50 ms 以上経っているので再送できる
-    expect(history.getForRetransmission(61, 61)).toBeUndefined();
-    expect(history.getForRetransmission(7, 61)).toBeDefined();
-    // Assert: 別の packet (置き換え後の同じ seq) には効かない
-    const replaced = historyPacket(7);
-    history.put(replaced, 62);
-    history.getForRetransmission(7, 62);
+    // Assert: 保留が解け、0 ms の書き込みから 50 ms 以上なので再送できる
+    const retry = history.getForRetransmission(7, 61)!;
+    expect(retry).toBeDefined();
+    // Assert: 古い試行の取り消しは新しい試行の保留を解かない (別 packet には効かない)
+    history.put(historyPacket(7), 62);
+    const newer = history.getForRetransmission(7, 62)!;
     history.cancelRetransmission(failed);
-    expect(history.getForRetransmission(7, 63)).toBeUndefined();
+    expect(history.getForRetransmission(7, 200)).toBeUndefined();
+    history.cancelRetransmission(newer);
+    expect(history.getForRetransmission(7, 201)).toBeDefined();
   });
 
   test("clear 後は何も引けず、byte もパケット数も 0 に戻る", () => {
@@ -445,13 +464,55 @@ describe("RTCRtpSender retransmissionHistory", () => {
 
     // Act: 同じ seq を即座に 2 回、100 ms 後に 1 回 NACK する
     nack(sender, [3, 3]);
+    await setTimeout(0);
     clock.advance(100);
     nack(sender, [3]);
     await setTimeout(0);
 
-    // Assert: 間隔内の重複だけが抑制される
+    // Assert: 間隔内の重複 (書き込み前の保留中を含む) だけが抑制される
     expect(retransmittedSeqs(sender, sendRtp.mock.calls)).toEqual([3, 3]);
     expect(sender.getRetransmissionHistoryStats().suppressed).toBe(1);
+  });
+
+  test("minRetransmitIntervalMs: pacing で書き込みが遅れても、間隔は書き込み時刻から数え、保留中の再 NACK は重ねて送らない", async () => {
+    // Arrange: 間隔 1000 ms。書き込みを手動で保留できる sender
+    const clock = mockMonotonicClock(1000);
+    const { sender, sendRtp } = arrange({
+      rtx: true,
+      retransmissionHistory: { maxPackets: 512, minRetransmitIntervalMs: 1000 },
+    });
+    await sendMediaRange(sender, 0, 10);
+    sendRtp.mockClear();
+    let release!: () => void;
+    sendRtp.mockImplementationOnce(
+      () => new Promise((resolve) => (release = () => resolve(12))),
+    );
+
+    // Act: t=0 の NACK は書き込み待ち。その間の再 NACK、書き込み (t=900)、t=1001 の NACK
+    nack(sender, [3]);
+    await setTimeout(0);
+    clock.advance(500);
+    nack(sender, [3]);
+    await setTimeout(0);
+    clock.advance(400);
+    release();
+    await setTimeout(0);
+    clock.advance(101);
+    nack(sender, [3]);
+    await setTimeout(0);
+
+    // Assert: 保留中の再 NACK も、書き込みから 101 ms 後の NACK も送られない
+    expect(sendRtp).toHaveBeenCalledTimes(1);
+    expect(sender.getRetransmissionHistoryStats().suppressed).toBe(2);
+
+    // Act: 書き込み (t=900) から 1000 ms 後
+    clock.advance(899);
+    nack(sender, [3]);
+    await setTimeout(0);
+
+    // Assert: 再送される
+    expect(sendRtp).toHaveBeenCalledTimes(2);
+    clock.restore();
   });
 
   test("ソース切替・stop で履歴を捨て、切替前の seq を再送しない", async () => {

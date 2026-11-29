@@ -358,6 +358,8 @@ describe("rtp sender property", propertyOptions(), () => {
             if (bounds.minRetransmitIntervalMs > 0)
               entry.lastRetransmitAt = now;
             expect(got?.header.sequenceNumber).toBe(seq);
+            // 取り出した再送はその時刻に書き込まれたものとする
+            if (got) history.retransmissionWritten(got, now);
             expect(got?.payload[0]).toBe(seq & 0xff);
             historyCoverage.hits++;
           }

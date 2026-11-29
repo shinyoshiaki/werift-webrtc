@@ -1301,6 +1301,10 @@ export class RTCRtpSender {
             sourceEpoch,
             onWritten: () => {
               written = true;
+              this.retransmissionHistory.retransmissionWritten(
+                cached,
+                performance.now(),
+              );
             },
           }),
         {

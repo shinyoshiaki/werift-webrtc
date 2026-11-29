@@ -1654,7 +1654,8 @@ Clamped to 1..MAX\_RETRANSMISSION\_HISTORY\_PACKETS.
 
 > `optional` **minRetransmitIntervalMs?**: `number`
 
-A packet already retransmitted less than this many ms ago is not
+A packet whose last retransmission was written less than this many ms
+ago, or whose retransmission is still waiting to be written, is not
 retransmitted again for a repeated NACK. Default 0 (always retransmit).
 
 ##### rtcpMuxPolicy
