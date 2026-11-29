@@ -184,15 +184,19 @@ describe("checks a staged ICE restart received before its answer", () => {
   }, 20000);
 
   test("checks kept for replaced staged generations stay within their bounds and go away with a restart", async () => {
-    // Arrange: 接続済みの a が 4 つの generation を順に stage し、それぞれに上限を超える 40 件の check が届いてから置き換えられる。
+    // Arrange: 接続済みの a。
     const { a, b } = await createRestartCheckedBeforeAnswer();
     try {
+      // Act: 4 つの generation を順に stage し、それぞれに上限を超える 40 件の check を入れる。
+      const stagedCounts: number[] = [];
       for (const ufrag of ["gen1", "gen2", "gen3", "gen4"]) {
         a.stageLocalCredentials(ufrag, `restart-password-${ufrag}-000`);
         injectStagedChecksFrom(a, ufrag, "peer", MAX_CARRIED_CHECKS + 8);
-        // Assert: stage 中の generation は MAX_CARRIED_CHECKS 件までしか持たない。
-        expect(stagedChecks(a)).toHaveLength(MAX_CARRIED_CHECKS);
+        stagedCounts.push(stagedChecks(a).length);
       }
+
+      // Assert: stage 中の generation はそれぞれ MAX_CARRIED_CHECKS 件までしか持たない。
+      expect(stagedCounts).toEqual(Array(4).fill(MAX_CARRIED_CHECKS));
 
       // Act: stage 中の generation を捨てる。
       a.discardStagedLocalCredentials("gen4");
@@ -249,11 +253,13 @@ describe("checks a staged ICE restart received before its answer", () => {
   }, 20000);
 
   test("staging the same generation again after another offer keeps the checks it received", async () => {
-    // Arrange: b が staged generation (rstA) を check した後、a は別の offer (rstB) を stage し、それを捨てて rstA を stage し直す (webrtc の discardUnappliedLocalRestart)。
+    // Arrange: b が a の staged generation (rstA) を check し、a はその check を保持している。
     const { a, b, staged, bConnected } =
       await createRestartCheckedBeforeAnswer();
     try {
       const received = stagedChecks(a).length;
+
+      // Act: a は別の offer (rstB) を stage し、それを捨てて rstA を stage し直す (webrtc の discardUnappliedLocalRestart)。
       a.discardStagedLocalCredentials(staged.usernameFragment);
       a.stageLocalCredentials("rstB", "restart-password-b-0000");
       a.discardStagedLocalCredentials("rstB");

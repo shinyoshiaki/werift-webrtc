@@ -737,7 +737,7 @@ export class Connection implements IceConnection {
     this.lookup = undefined;
     this.nominated = undefined;
     this.liteNominating = false;
-    // Taken before `provisionalChecklist.end()` drops the provisional checklist.
+    // Taken before `provisionalChecklist.reset()` drops the provisional checklist.
     const hint = this.provisionalNominationHint();
     this.nomination.reset();
     this.selection.abort();
@@ -763,8 +763,9 @@ export class Connection implements IceConnection {
     this.consent.stop();
     this.spedBindingCache.clear();
     this.spedRuntime?.reset(this.generation);
-    // Taken before `provisionalChecklist.end()` drops the staged generation.
-    // A generation a pranswer started checking carries its checks too: its
+    // Taken before `provisionalChecklist.reset()` drops the staged generation
+    // (and the checks of replaced staged generations it kept). A generation
+    // a pranswer started checking carries its checks too: its
     // `nominationHint` only prefers a pair, it creates none, so a final
     // answer without candidates from a peer that does not repeat a check
     // that succeeded would otherwise leave the checklist empty.
@@ -3101,10 +3102,10 @@ export class Connection implements IceConnection {
         const rtt = (endTime - startTime) / 1000;
         pair.recordRoundTrip(rtt);
 
+        // The password stays out of the log.
         log("response received", request.toJSON(), response.toJSON(), addr, {
           localUsername,
           remoteUsername,
-          remotePassword,
           generation,
           rtt,
         });
@@ -3136,10 +3137,10 @@ export class Connection implements IceConnection {
           "failure case",
           request.toJSON(),
           exc.response ? JSON.stringify(exc.response.toJSON(), null, 2) : error,
+          // The password stays out of the log.
           {
             localUsername,
             remoteUsername,
-            remotePassword,
             generation,
           },
           pair.remoteAddr,
@@ -3637,14 +3638,8 @@ export class Connection implements IceConnection {
     const txUsername = message.getAttributeValue("USERNAME");
     const { remoteUsername: localUsername } = decodeTxUsername(txUsername);
 
-    let remoteCandidate: Candidate | undefined;
+    let remoteCandidate = this.remoteCandidateAt(addr, protocol);
     const [host, port] = addr;
-    for (const c of this.remoteCandidates) {
-      if (c.host === host && c.port === port) {
-        remoteCandidate = c;
-        break;
-      }
-    }
     if (!remoteCandidate && isConnectionSpedEnabled(this)) {
       // SPED: a pair of this protocol and remote address exists already (its
       // candidate is no longer listed). The check belongs to it: a second
@@ -3701,11 +3696,10 @@ export class Connection implements IceConnection {
     // on the old pair during an ICE restart) must not relabel it, or the next
     // description would advertise it under that old ufrag.
 
+    // The passwords stay out of the log.
     log("Triggered Checks", message.toJSON(), pair.toJSON(), {
       localUsername: this.localUsername,
       remoteUsername: this.remoteUsername,
-      localPassword: this.localPassword,
-      remotePassword: this.remotePassword,
       generation: this.generation,
     });
 
@@ -3751,6 +3745,24 @@ export class Connection implements IceConnection {
   }
 
   /**
+   * The remote candidate a check from `addr` on `protocol` comes from: same
+   * address and the socket's transport. A candidate of another transport at
+   * the same address is another candidate (RFC 8445 §5.1.1), so a check on a
+   * TCP socket never pairs with a UDP candidate of that address.
+   */
+  private remoteCandidateAt([host, port]: Address, protocol: Protocol) {
+    const transport = (
+      protocol.localCandidate?.transport ?? "udp"
+    ).toLowerCase();
+    return this.remoteCandidates.find(
+      (c) =>
+        c.host === host &&
+        c.port === port &&
+        c.transport.toLowerCase() === transport,
+    );
+  }
+
+  /**
    * 7.2.1.3: learn a peer-reflexive remote candidate without answering on
    * `protocol`. A USE-CANDIDATE on the check is not carried over: it
    * nominated the pair of the replaced socket, which no longer exists, so the
@@ -3763,18 +3775,9 @@ export class Connection implements IceConnection {
   ) {
     const [host, port] = addr;
     const transport = protocol.localCandidate?.transport ?? "udp";
-    // A candidate of another transport at the same address is another
-    // candidate (RFC 8445 §5.1.1); a TCP one gets the tcptype a peer-reflexive
-    // candidate learned on this socket has (as `checkIncoming` forms it).
-    if (
-      this._remoteCandidates.some(
-        (c) =>
-          c.host === host &&
-          c.port === port &&
-          c.transport.toLowerCase() === transport.toLowerCase(),
-      )
-    )
-      return;
+    // A TCP candidate gets the tcptype a peer-reflexive candidate learned on
+    // this socket has (as `ensureIncomingPair` forms it).
+    if (this.remoteCandidateAt(addr, protocol)) return;
     const remoteCandidate = new Candidate(
       randomString(10),
       1,

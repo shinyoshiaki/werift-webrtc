@@ -4832,6 +4832,42 @@ export function closedRelayProtocol(transport: "udp" | "tcp" = "udp") {
 }
 
 /**
+ * Shared Arrange: an ICE-lite agent (it sends no triggered check) that knows
+ * the peer's UDP candidate at `peer`, and a passive TCP socket of its own,
+ * so a check from that address can arrive on TCP as well. `checkOnTcp`
+ * delivers such a check.
+ */
+export function createLiteAgentWithUdpPeerAt(peer: Address) {
+  const agent = createTestConnection(false, { iceLite: true });
+  agent.remoteUsername = "peer";
+  agent.remotePassword = "peer-password-0000000000";
+  agent.remoteCandidates.push(
+    new Candidate("udp1", 1, "udp", 100, peer[0], peer[1], "host"),
+  );
+  const tcpSocket = {
+    localCandidate: new Candidate(
+      "tcp1",
+      1,
+      "tcp",
+      200,
+      "192.0.2.10",
+      9,
+      "host",
+      undefined,
+      undefined,
+      "passive",
+    ),
+  } as unknown as Protocol;
+  const checkOnTcp = () =>
+    agent.checkIncoming(
+      stagedCheckMessage(agent.localUsername, "peer"),
+      peer,
+      tcpSocket,
+    );
+  return { agent, checkOnTcp };
+}
+
+/**
  * Shared Arrange: `a` commits `staged` with `checks` as the checks carried
  * into connect() (instead of those its staged generation received), and
  * applies `b`'s answer without candidates. The caller starts `a.connect()`.
