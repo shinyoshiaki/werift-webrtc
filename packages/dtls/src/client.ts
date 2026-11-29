@@ -173,6 +173,12 @@ export class DtlsClient extends DtlsSocket {
    * same as without dual-stack probing).
    */
   private shareEpoch0RecordSequence(engine: Dtls13Connection) {
+    // Every epoch-0 record the engine sent so far is CH-A (or a cached
+    // resend of it): a HelloVerifyRequest echoing one of these numbers
+    // answers CH-A, not the cookie-bearing ClientHello.
+    for (let seq = 0; seq < engine.recordSeqEpoch0; seq++) {
+      this.dtls.clientHelloRecordSequences.add(seq);
+    }
     this.dtls.continueRecordSequenceFrom(0, engine.recordSeqEpoch0);
     Object.defineProperty(engine, "recordSeqEpoch0", {
       configurable: true,
@@ -210,9 +216,13 @@ export class DtlsClient extends DtlsSocket {
       !strict13 && supportsVersion(this.protocolVersions, DtlsVersion.V1_2);
 
     this.bridgeEngine13(engine, {
+      // The HelloVerifyRequest that starts probing, and any copy of it the
+      // parked engine still receives (a duplicated or late HelloVerifyRequest;
+      // the 1.2 cookie path judges those itself), is not an error.
+      // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects ($path, extendedMasterSecret=$extendedMasterSecret)"
       filterError: (e) =>
         dualCanContinue12 &&
-        this.dualPhase === "none" &&
+        (this.dualPhase === "none" || this.dualPhase === "probing") &&
         e instanceof DtlsVersionSelected &&
         e.version === DtlsVersion.V1_2,
     });

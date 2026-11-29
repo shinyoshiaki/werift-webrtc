@@ -39,6 +39,13 @@ export class Flight1 extends Flight {
     this.cipher.localRandom = DtlsRandom.from(hello.random);
 
     const datagram = this.createPacket([hello]);
+    // A cookie-bearing ClientHello sent here (the dual-stack cookie path)
+    // is judged like Flight3's: HelloVerifyRequests answering an older
+    // ClientHello are ignored (see Flight3).
+    if (hello.cookie.length > 0) {
+      this.dtls.cookieClientHelloFirstRecordSequence =
+        this.dtls.peekNextRecordSequenceNumber(0);
+    }
     await this.transmit([datagram]);
   }
 }

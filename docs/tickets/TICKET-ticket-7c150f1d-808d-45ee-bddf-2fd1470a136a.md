@@ -184,7 +184,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
      - 確認結果: 平文の handshake レコードは client の書き込み epoch が進んだ後はレコード層で捨てられる（`isAuthenticatedLegacy12Record`）ため、指摘の注入は現状の受信経路では cache[4] に届かない（修正前の HEAD でも、平文注入のテストは接続する）。transcript の固定は多層防御として入れ、テストは cache への直接投入で再現する。
      - 回帰テスト: `self12_peer_auth_finished.test.ts`「server Finished transcript is fixed at Flight5」（Flight6 の保留中に server が送っていない CertificateRequest を client の cache[4] に入れても、両側がエラーなく接続する。修正前の HEAD では client が `decrypt_error`）。
    - **`DtlsContext.checkHandshakesExist` を削除**: 呼び出し元がなく、型の有無だけでフライトの完了を判定する方式（message_seq の欠番を見ない）が再び使われないようにする。
-   - **既知の制約（develop と同じ挙動で、今回は変更しない）**: dual-stack client（`[V1_3, V1_2]`）が 1.2 専用 server へ datagram を複製する経路でつなぐと接続しない（develop でも同じ。`DtlsVersionSelected` が onError に出たまま 10 秒以内に接続しない）。cookie 付き ClientHello を 1.3 の交渉経路（Flight1、message_seq 0）から送るため、追加要件 18 の判定（`flight === 3` と message_seq の比較）の外にある。高 RTT（片道 300 ms）の dual-stack は develop と同じく接続する。changelog と README の「複製する経路」の記述を 1.2 の client に限定し、この制約を明記した。dual-stack の cookie 経路の修正は 1.3 の交渉経路（`resendDualClientHelloWithCookie`）の変更を伴うため別チケットで扱う。
+   - **既知の制約（追加要件 33 で撤回）**: dual-stack client の複製・遅延のある経路は追加要件 33 で対応した。当時の「develop でも同じ」は EMS ありの場合だけ正しく、EMS なしの develop は transcript の食い違いを検証しないまま接続していた。
 
 21. **レビューでの決定: JSDoc の位置、`clearEarlyDataBuffer()` と保留 Finished**
    - **JSDoc**: `Flight5.finishedTranscript` の追加で `offeredSignatureSchemes()` の JSDoc がフィールドの上に移っていたのを、メソッドの直前に戻した。このブランチで変更したファイルを「JSDoc が 2 つ続く」形で走査し、ほかに該当がないことを確認した。develop からある `socket.ts` の対象を持たない JSDoc（「A received close_notify is a half-close …」）も削除した。
@@ -284,6 +284,15 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 回帰テスト: `tests/cipher/tls13/signature.test.ts` は例外メッセージに加え、`alertDescForHandshakeError` が返す alert が `unsupported_certificate` であることを確認する（plain の `Error` に戻すと 51 になり失敗することを確認）。
    - この修正は 5 回目（上限）のレビューの指摘への対応で、確認レビューは受けていない。
 
+33. **レビューでの決定: dual-stack の cookie 経路の古い HVR、旧 werift client との非互換の明記、ClientKeyExchange 前の欠番での停止**
+   - **dual-stack の cookie 経路でも古い HVR を無視する（指摘 1）**: dual-stack client（`[V1_3, V1_2]`）の cookie 付き ClientHello は Flight1 から message_seq 0 で送られ、`dtls.flight` は 1 のままのため、追加要件 16–31 の古い HVR の判定（`flight === 3` のときだけ）が働かず、2 通目の HVR を最初の HVR として ClientHello を message_seq 1 で出し直していた。server は message_seq 0 で確定しているので client の ClientKeyExchange（message_seq 2）を受け付けず `handshake_failure` になっていた（EMS なし、片道 520 ms 以上・HVR の複製・全 datagram の複製。develop は transcript の食い違いを検証せずに接続していた。EMS ありは develop でも接続しない）。次の 3 点で直した。
+     - `Flight3.exec` の再チャレンジ判定を「flight 3 または現在の ClientHello がすでに cookie を持つ」にし、dual-stack の cookie 経路でも `isStaleHelloVerifyRequest` を通す（再チャレンジでは message_seq 0 のまま送り直す）。
+     - Flight1 が cookie 付き ClientHello を送るときに最初のレコード番号（`cookieClientHelloFirstRecordSequence`）を記録し、`shareEpoch0RecordSequence` は 1.3 エンジンが CH-A に使った epoch 0 の番号を `clientHelloRecordSequences` に入れる（CH-A への HVR を echo として古い応答と判定できる）。
+     - 複製された HVR は、probing に入った後も待機中の 1.3 エンジンに届き、`DtlsVersionSelected` が公開の onError に出て association を終了させていた（全 datagram の複製で develop も失敗していた原因）。bridge の `filterError` は probing 中の `DtlsVersionSelected`（1.2）も握りつぶす（1.2 の cookie 経路がその HVR を判定する）。
+     - 回帰テスト: `self12_high_latency_hvr.test.ts`「dual-stack client falling back to DTLS 1.2 over a path that delays or duplicates HelloVerifyRequests」（片道 600 ms・HVR の複製（RTT 100 ms）・全 datagram の複製 × EMS なし / あり の 6 通りで、エラーなく接続する。6 通りとも修正前の HEAD で失敗）。changelog / README の既知の制約から dual-stack の複製・遅延の経路を外した（`DTLSv1_listen()` との非接続だけが残る）。
+   - **旧 werift client との非互換を Breaking changes に明記（指摘 2）**: develop 以前の werift client は、RTT 500 ms 超や HVR の複製の経路で ClientHello を新しい message_seq で送り直す。この版の server は client flight が cookie 検証済みの ClientHello の message_seq に続くことを確認するため、EMS なしでは `handshake_failure` になる（develop 同士は transcript を検証せずに接続していた。EMS ありは develop 同士でも接続しない）。changelog の「DTLS 1.2 peer authentication」の旧 werift との非互換の記述に追記した。
+   - **ClientKeyExchange 前の欠番での停止（任意の提案）**: EMS ありでは ClientKeyExchange より前のメッセージ（Certificate など）が揃うまで鍵を導出しないため、それが届かないと Finished を復号できず、alert なしで止まっていた（develop も同じ）。ClientKeyExchange を受けて鍵がまだ導出できないときは `waitForReady`（約 4.5 秒、相手の再送で埋まる猶予）を待ち、期限切れなら `handshake_failure` で終了する（`Flight6.keysReady` は `@internal`）。回帰テスト: `self12_peer_auth_boundaries.test.ts`「a client message before the ClientKeyExchange that never arrives fails with handshake_failure (extended master secret)」（Certificate を毎回落とすと server が `handshake_failure` を送り、client がそれを受ける。修正前の HEAD は 12 秒でも終わらない）。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -382,6 +391,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 29（cookie 前の ClientHello で server の採番が変わらない、48 bit の番号が wrap しない、独自採番の server の再チャレンジに従う）がテストで示されている。
 - [ ] 追加要件 30（decode / 交渉の失敗で alert を送る、すべてのレコード番号が同じ採番を通る、echo しない server の既知の制約の理由が記載されている）がテストと文書で示されている。
 - [ ] 追加要件 31（DTLS 1.2 の署名の広告・交渉・CertificateRequest の照合が実際の SHA-256 の組で行われる、HVR のレコード番号の衝突時の挙動が文書・テストと一致する）がテストで示されている。
+- [ ] 追加要件 33（dual-stack client が遅延・複製のある経路で 1.2 の cookie server と接続する、旧 werift client との非互換が changelog にある、ClientKeyExchange 前の欠番が `handshake_failure` で終わる）がテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

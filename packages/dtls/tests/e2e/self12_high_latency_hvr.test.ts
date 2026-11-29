@@ -1,4 +1,7 @@
 import { describe, expect, test } from "vitest";
+import { HandshakeType } from "../../src/handshake/const";
+import { ContentType } from "../../src/record/const";
+import { parsePacket } from "../../src/record/receive";
 import { DtlsVersion } from "../../src/version";
 import { createDtlsPair, observeDtlsPair, waitUntil } from "../utils";
 
@@ -118,5 +121,82 @@ describe("DTLS 1.2 over a path that duplicates every datagram", () => {
       }
     },
     10_000,
+  );
+});
+
+/**
+ * dual-stack client（[V1_3, V1_2]）が DTLS 1.2 専用の cookie server にフォールバックする経路。
+ * cookie 付き ClientHello は 1.3 の交渉経路（Flight1、message_seq 0）から送られるが、
+ * 遅れて・重複して届く古い HelloVerifyRequest で ClientHello を出し直さない。
+ */
+describe("dual-stack client falling back to DTLS 1.2 over a path that delays or duplicates HelloVerifyRequests", () => {
+  const isHelloVerifyRequest = (data: Buffer) =>
+    parsePacket(data).some(
+      (p) =>
+        p.recordLayerHeader.contentType === ContentType.handshake &&
+        p.recordLayerHeader.epoch === 0 &&
+        p.fragment[0] === HandshakeType.hello_verify_request_3,
+    );
+  const paths = {
+    "600 ms one way": (pair: ReturnType<typeof createDtlsPair>) => {
+      pair.clientTransport.delayMs = 600;
+      pair.serverTransport.delayMs = 600;
+    },
+    "duplicated HelloVerifyRequests (RTT 100 ms)": (
+      pair: ReturnType<typeof createDtlsPair>,
+    ) => {
+      pair.clientTransport.delayMs = 50;
+      pair.serverTransport.delayMs = 50;
+      pair.serverTransport.impair = (data) =>
+        isHelloVerifyRequest(data) ? [data, data] : [data];
+    },
+    "every datagram duplicated": (pair: ReturnType<typeof createDtlsPair>) => {
+      for (const t of [pair.clientTransport, pair.serverTransport]) {
+        t.impair = (data) => [data, data];
+      }
+    },
+  } as const;
+  const cases = (Object.keys(paths) as (keyof typeof paths)[]).flatMap((path) =>
+    [false, true].map((extendedMasterSecret) => ({
+      path,
+      extendedMasterSecret,
+    })),
+  );
+
+  test.each(cases)(
+    "connects ($path, extendedMasterSecret=$extendedMasterSecret)",
+    async ({ path, extendedMasterSecret }) => {
+      // Arrange: dual-stack client と DTLS 1.2 専用の server、指定の経路
+      const pair = createDtlsPair({
+        client: {
+          extendedMasterSecret,
+          protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+        },
+        server: { extendedMasterSecret, protocolVersions: [DtlsVersion.V1_2] },
+      });
+      paths[path](pair);
+      const seen = observeDtlsPair(pair);
+
+      try {
+        // Act: ハンドシェイクを始め、両側の接続を待つ
+        void pair.client.connect().catch(() => {});
+        await waitUntil(
+          () =>
+            (seen.clientConnected && seen.serverConnected) ||
+            seen.serverErrors.length > 0,
+          15_000,
+        );
+
+        // Assert: 古い HelloVerifyRequest で ClientHello を出し直さず、重複した
+        // HelloVerifyRequest も公開のエラーにならずに、両側が接続する
+        expect(seen.serverErrors).toEqual([]);
+        expect(seen.clientErrors).toEqual([]);
+        expect(seen.clientConnected && seen.serverConnected).toBe(true);
+      } finally {
+        await pair.client.close().catch(() => {});
+        await pair.server.close().catch(() => {});
+      }
+    },
+    25_000,
   );
 });

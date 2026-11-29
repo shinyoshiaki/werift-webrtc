@@ -777,3 +777,42 @@ describe("e2e/self12 peer auth: unsupported record epochs", () => {
     expect((pair.server as any).dtls.remoteEpoch).toBe(1);
   });
 });
+
+describe("e2e/self12 peer auth: missing message before the ClientKeyExchange", () => {
+  test("a client message before the ClientKeyExchange that never arrives fails with handshake_failure (extended master secret)", async () => {
+    // Arrange: EMS ありでクライアント認証を求める server と、Certificate を毎回落とす経路
+    const pair = createDtlsPair({
+      server: { certificateRequest: true, extendedMasterSecret: true },
+      client: { extendedMasterSecret: true },
+    });
+    pair.clientTransport.impair = (data) => {
+      const kept = parsePacket(data).filter(
+        (p) =>
+          !(
+            p.recordLayerHeader.contentType === ContentType.handshake &&
+            p.recordLayerHeader.epoch === 0 &&
+            p.fragment[0] === HandshakeType.certificate_11
+          ),
+      );
+      return kept.length > 0
+        ? [Buffer.concat(kept.map((p) => p.serialize()))]
+        : [];
+    };
+    const seen = observeDtlsPair(pair);
+
+    // Act: ハンドシェイクを開始し、server のエラーを待つ
+    void pair.client.connect().catch(() => {});
+    await waitUntil(() => seen.serverErrors.length > 0, 12_000);
+
+    // Assert: server は無通知で止まらず、handshake_failure の fatal alert で終了し、
+    // client はその alert を受けて失敗する
+    expect(localAlert(seen.serverErrors)?.description).toBe(
+      AlertDesc.HandshakeFailure,
+    );
+    await waitUntil(() => seen.clientErrors.length > 0, 2000);
+    const remote = seen.clientErrors[0] as DtlsAlertError;
+    expect(remote.source).toBe("remote");
+    expect(remote.description).toBe(AlertDesc.HandshakeFailure);
+    expect(seen.clientConnected || seen.serverConnected).toBe(false);
+  }, 20_000);
+});

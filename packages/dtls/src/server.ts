@@ -536,6 +536,37 @@ export class DtlsServer extends DtlsSocket {
             ) {
               return;
             }
+            // With the extended master secret the keys wait for every client
+            // message before the ClientKeyExchange; one that never arrives
+            // fails with handshake_failure instead of a silent stall (the
+            // Finished cannot be decrypted without the keys).
+            // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "a client message before the ClientKeyExchange that never arrives fails with handshake_failure (extended master secret)"
+            if (
+              handshake.msg_type === HandshakeType.client_key_exchange_16 &&
+              !this.flight6.keysReady
+            ) {
+              const flight6 = this.flight6;
+              try {
+                await this.waitForReady(
+                  () => flight6.keysReady || this.connected,
+                );
+              } catch {
+                if (
+                  !isActive() ||
+                  this.handshakeStopped ||
+                  this.associationTornDown ||
+                  this.connected ||
+                  this.flight6 !== flight6
+                )
+                  return;
+                this.failLegacy12HandshakeVerification(
+                  new HandshakeVerificationError(
+                    AlertDesc.HandshakeFailure,
+                    "client flight before ClientKeyExchange incomplete",
+                  ),
+                );
+              }
+            }
           }
           break;
         case HandshakeType.finished_20:

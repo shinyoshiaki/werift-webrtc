@@ -34,6 +34,11 @@ export class Flight6 extends Flight {
   private cipher: CipherContext;
   /** Keys (master secret + AEAD) were derived from the ClientKeyExchange. */
   private keysDerived = false;
+
+  /** @internal The ClientKeyExchange keys were derived (see tryDeriveKeys). */
+  get keysReady() {
+    return this.keysDerived;
+  }
   /**
    * Body of the client Finished that passed verification. A Finished
    * retransmitted after connect only re-triggers Flight6 when it is the same.

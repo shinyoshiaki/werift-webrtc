@@ -54,7 +54,10 @@ export class Flight3 extends Flight {
     if (!clientHello) {
       throw new Error("Flight3: no ClientHello in lastFlight for HVR cookie");
     }
-    const rechallenge = this.dtls.flight === 3;
+    // A ClientHello that already carries a cookie was answered before: the
+    // cookie ClientHello of Flight3, or the dual-stack one sent by Flight1.
+    // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects ($path, extendedMasterSecret=$extendedMasterSecret)"
+    const rechallenge = this.dtls.flight === 3 || clientHello.cookie.length > 0;
     if (
       rechallenge &&
       this.isStaleHelloVerifyRequest(
