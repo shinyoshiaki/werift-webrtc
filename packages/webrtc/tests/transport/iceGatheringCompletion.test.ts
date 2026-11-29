@@ -837,6 +837,52 @@ describe("iceGatheringCompletion", () => {
       }
     });
 
+    test("the 701s of the gathering come before its end-of-candidates", async () => {
+      // Arrange: BUNDLE しない (max-compat) 2 つの audio と、応答しない STUN を持つ background の peer
+      const stun = await createSilentStunServer();
+      const peer = createTricklePeer({
+        iceServers: [{ urls: stun.url }],
+        iceStunGatherTimeout: 1,
+        bundlePolicy: "max-compat",
+      });
+      const order: [string, string][] = [];
+      peer.pc.addEventListener("icecandidateerror", (event) => {
+        order.push([
+          `701 ${(event as { url?: string }).url}`,
+          peer.pc.iceGatheringState,
+        ]);
+      });
+      peer.pc.addEventListener("icecandidate", (event) => {
+        if (!(event as { candidate?: unknown }).candidate) {
+          order.push(["null", peer.pc.iceGatheringState]);
+        }
+      });
+      try {
+        peer.pc.addTransceiver("audio");
+        peer.pc.addTransceiver("audio");
+
+        // Act: offer を適用し、STUN の待ちが切れて gathering が完了するのを待つ
+        await peer.pc.setLocalDescription(await peer.pc.createOffer());
+        expect(transportsOf(peer.pc)).toHaveLength(2);
+        await gatheringComplete(peer.pc);
+        await waitFor(
+          () => order.some(([name]) => name === "null"),
+          "no end-of-candidates",
+        );
+        await delay(50);
+
+        // Assert: その URL の 701 が 1 回だけ null より先に出て、701 の handler は gathering、
+        // null の handler は complete を見る
+        expect(order).toEqual([
+          [`701 ${stun.url}`, "gathering"],
+          ["null", "complete"],
+        ]);
+      } finally {
+        await peer.pc.close();
+        await stun.close();
+      }
+    });
+
     test("a new BUNDLE owner that gathers longer than the others ends the candidates once", async () => {
       // Arrange: 2 つの audio を BUNDLE で交渉済みの、server を持たない background の組。
       // 次の offer で新しくできる transport は、gathering の終了を保留する

@@ -516,24 +516,27 @@ export class RTCPeerConnection extends EventTarget {
     );
     this.secureManager.iceGatheringStateChange.subscribe((state) => {
       // テスト: tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
+      // テスト: tests/transport/iceGatheringCompletion.test.ts "the 701s of the gathering come before its end-of-candidates"
       if (state === "gathering") {
         // A new gathering (a transport added, an ICE restart) has its own end.
         // ("new": a transport that has not gathered yet; the end waits for it.)
         this.endOfCandidatesPending = false;
-      } else if (
-        state === "complete" &&
-        this.endOfCandidatesPending &&
-        this.everyGatheringEnded()
-      ) {
-        this.endOfCandidatesPending = false;
-        if (!this.isClosed && this.localDescription) this.fireEndOfCandidates();
-      }
-      if (state === "gathering") {
         this.gatheringServerOutcomes = new Map();
         this.judgedServerOutcomes = new Map();
       } else {
-        // The gathering ended: its 701s fire before the state change.
+        // The gathering ended: its 701s fire first (while it still reads
+        // "gathering"), then its pending end-of-candidates, then the state
+        // change.
         this.fireUnreachableServerErrors();
+        if (
+          state === "complete" &&
+          this.endOfCandidatesPending &&
+          this.everyGatheringEnded()
+        ) {
+          this.endOfCandidatesPending = false;
+          if (!this.isClosed && this.localDescription)
+            this.fireEndOfCandidates();
+        }
       }
       // A closed connection fires no event (also when a handler of those
       // 701s closed it, or a transport closing mid-gathering ends it).
@@ -1304,11 +1307,15 @@ export class RTCPeerConnection extends EventTarget {
       }
       // A transport that stops gathering (ended, stopped or discarded) may
       // have been the last one a pending end-of-candidates waited for.
+      // Its 701s (judged with the ended gathering's) come before that
+      // end-of-candidates, as at the end of the aggregate gathering.
       if (
         iceTransport.gatheringState !== "gathering" &&
         this.endOfCandidatesPending &&
         this.everyGatheringEnded()
       ) {
+        this.fireUnreachableServerErrors();
+        if (!this.endOfCandidatesPending || !this.everyGatheringEnded()) return;
         this.endOfCandidatesPending = false;
         if (!this.isClosed && this.localDescription) this.fireEndOfCandidates();
       }
