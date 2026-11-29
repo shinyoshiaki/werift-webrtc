@@ -47,8 +47,8 @@ export type RetransmissionHistoryStats = {
 };
 
 /**
- * Hard cap of `maxPackets`: half the 16-bit sequence space, so an entry is
- * always evicted before its sequence number can come round again.
+ * Hard cap of `maxPackets`: half the 16-bit sequence space, so a kept entry
+ * is far from the sequence number coming round again.
  */
 export const MAX_RETRANSMISSION_HISTORY_PACKETS = 32768;
 const DEFAULT_MAX_PACKETS = 128;
@@ -96,32 +96,32 @@ export function resolveRetransmissionHistoryOptions(
   };
 }
 
+type HistoryEntry = {
+  seq: number;
+  packet: RtpPacket;
+  sentAt: number;
+  size: number;
+  lastRetransmitAt: number;
+  prev: HistoryEntry | undefined;
+  next: HistoryEntry | undefined;
+};
+
 /**
- * Media packets as sent on the wire (after SSRC / PT / continuity rewrite),
- * looked up by sequence number for NACK.
+ * Media packets as sent on the wire (after SSRC / PT / continuity rewrite and
+ * RED encoding), looked up by sequence number for NACK.
  *
- * Slots are indexed by `seq % slotCount` (a power of two ≥ maxPackets, so
- * 65536 is a multiple and wraparound keeps slots evenly spaced) and each slot
- * keeps the full sequence number, so a lookup never returns a packet of
- * another sequence number. A send-order FIFO of (slot, token) drives the
- * count / age / byte eviction; a slot overwritten or cleared bumps its token,
- * which turns its FIFO entry into a tombstone. `put` is amortized O(1).
+ * A `Map` keyed by the full sequence number finds an entry (never one of
+ * another sequence number), and a send-order doubly linked list drives the
+ * count / age / byte eviction. The number of kept packets is the number of
+ * entries, so gaps in the sequence numbers (a relay that lost packets
+ * upstream) do not cost history. Registering a sequence number that is kept
+ * replaces the old entry (not an eviction). `put` is O(1).
  */
 export class RetransmissionHistory {
   readonly options: ResolvedRetransmissionHistoryOptions;
-  private readonly slotMask: number;
-  private readonly packets: (RtpPacket | undefined)[];
-  private readonly seqs: Int32Array;
-  private readonly sentAt: Float64Array;
-  private readonly lastRetransmitAt: Float64Array;
-  private readonly sizes: Float64Array;
-  private readonly tokens: Uint32Array;
-  // send-order FIFO (ring of slot / token pairs; grows only with tombstones)
-  private fifoSlots: Int32Array;
-  private fifoTokens: Uint32Array;
-  private fifoHead = 0;
-  private fifoLength = 0;
-  private liveCount = 0;
+  private readonly entries = new Map<number, HistoryEntry>();
+  private oldest: HistoryEntry | undefined;
+  private newest: HistoryEntry | undefined;
   private liveBytes = 0;
   private hits = 0;
   private misses = 0;
@@ -132,37 +132,27 @@ export class RetransmissionHistory {
 
   constructor(options?: RetransmissionHistoryOptions) {
     this.options = resolveRetransmissionHistoryOptions(options);
-    let slotCount = 1;
-    while (slotCount < this.options.maxPackets) slotCount *= 2;
-    this.slotMask = slotCount - 1;
-    this.packets = new Array(slotCount).fill(undefined);
-    this.seqs = new Int32Array(slotCount).fill(-1);
-    this.sentAt = new Float64Array(slotCount);
-    this.lastRetransmitAt = new Float64Array(slotCount).fill(-Infinity);
-    this.sizes = new Float64Array(slotCount);
-    this.tokens = new Uint32Array(slotCount);
-    this.fifoSlots = new Int32Array(slotCount * 2);
-    this.fifoTokens = new Uint32Array(slotCount * 2);
   }
 
   /** Record a sent media packet. The history keeps `packet` as is: do not mutate it afterwards. */
   put(packet: RtpPacket, nowMs: number) {
     const seq = packet.header.sequenceNumber;
-    const slot = seq & this.slotMask;
-    if (this.packets[slot] !== undefined) {
-      // 同じスロットの古い周回 (または同じ seq の再登録) を上書きする。
-      this.release(slot);
-      if (this.seqs[slot] !== seq) this.evictedByCount++;
-    }
-    const size = packet.header.serializeSize + packet.payload.length;
-    this.packets[slot] = packet;
-    this.seqs[slot] = seq;
-    this.sentAt[slot] = nowMs;
-    this.lastRetransmitAt[slot] = -Infinity;
-    this.sizes[slot] = size;
-    this.liveCount++;
-    this.liveBytes += size;
-    this.pushFifo(slot, this.tokens[slot]);
+    const previous = this.entries.get(seq);
+    if (previous) this.remove(previous);
+    const entry: HistoryEntry = {
+      seq,
+      packet,
+      sentAt: nowMs,
+      size: packet.header.serializeSize + packet.payload.length,
+      lastRetransmitAt: -Infinity,
+      prev: this.newest,
+      next: undefined,
+    };
+    if (this.newest) this.newest.next = entry;
+    else this.oldest = entry;
+    this.newest = entry;
+    this.entries.set(seq, entry);
+    this.liveBytes += entry.size;
     this.evict(nowMs);
   }
 
@@ -173,41 +163,38 @@ export class RetransmissionHistory {
    */
   getForRetransmission(seq: number, nowMs: number): RtpPacket | undefined {
     this.evict(nowMs);
-    const slot = seq & this.slotMask;
-    const packet = this.packets[slot];
-    if (packet === undefined || this.seqs[slot] !== seq) {
+    const entry = this.entries.get(seq);
+    if (entry === undefined) {
       this.misses++;
       return undefined;
     }
     const interval = this.options.minRetransmitIntervalMs;
     if (interval > 0) {
-      if (nowMs - this.lastRetransmitAt[slot] < interval) {
+      if (nowMs - entry.lastRetransmitAt < interval) {
         this.suppressed++;
         return undefined;
       }
-      this.lastRetransmitAt[slot] = nowMs;
+      entry.lastRetransmitAt = nowMs;
     }
     this.hits++;
-    return packet;
+    return entry.packet;
   }
 
   /** @internal The kept packet with `seq`, without eviction or counters (tests). */
   peek(seq: number): RtpPacket | undefined {
-    const slot = seq & this.slotMask;
-    return this.seqs[slot] === seq ? this.packets[slot] : undefined;
+    return this.entries.get(seq)?.packet;
   }
 
   /** Drop every packet (source switch, stop). Counters are kept. */
   clear() {
-    for (let slot = 0; slot <= this.slotMask; slot++) {
-      if (this.packets[slot] !== undefined) this.release(slot);
-    }
-    this.fifoHead = 0;
-    this.fifoLength = 0;
+    this.entries.clear();
+    this.oldest = undefined;
+    this.newest = undefined;
+    this.liveBytes = 0;
   }
 
   get size() {
-    return this.liveCount;
+    return this.entries.size;
   }
 
   get bytes() {
@@ -216,7 +203,7 @@ export class RetransmissionHistory {
 
   getStats(): RetransmissionHistoryStats {
     return {
-      packets: this.liveCount,
+      packets: this.entries.size,
       bytes: this.liveBytes,
       hits: this.hits,
       misses: this.misses,
@@ -227,69 +214,32 @@ export class RetransmissionHistory {
     };
   }
 
-  private release(slot: number) {
-    this.packets[slot] = undefined;
-    this.seqs[slot] = -1;
-    this.liveCount--;
-    this.liveBytes -= this.sizes[slot];
-    this.sizes[slot] = 0;
-    this.tokens[slot] = (this.tokens[slot] + 1) >>> 0;
+  private remove(entry: HistoryEntry) {
+    this.entries.delete(entry.seq);
+    if (entry.prev) entry.prev.next = entry.next;
+    else this.oldest = entry.next;
+    if (entry.next) entry.next.prev = entry.prev;
+    else this.newest = entry.prev;
+    entry.prev = undefined;
+    entry.next = undefined;
+    this.liveBytes -= entry.size;
   }
 
   /** Evict from the oldest end while any bound is exceeded. */
   private evict(nowMs: number) {
     const { maxPackets, maxBytes, durationMs } = this.options;
-    while (this.fifoLength > 0) {
-      const index = this.fifoHead;
-      const slot = this.fifoSlots[index];
-      if (this.fifoTokens[index] !== this.tokens[slot]) {
-        this.shiftFifo();
-        continue;
-      }
-      if (this.liveCount > maxPackets) {
+    while (this.oldest) {
+      const entry = this.oldest;
+      if (this.entries.size > maxPackets) {
         this.evictedByCount++;
       } else if (this.liveBytes > maxBytes) {
         this.evictedByBytes++;
-      } else if (nowMs - this.sentAt[slot] > durationMs) {
+      } else if (nowMs - entry.sentAt > durationMs) {
         this.evictedByAge++;
       } else {
         return;
       }
-      this.release(slot);
-      this.shiftFifo();
+      this.remove(entry);
     }
-  }
-
-  private shiftFifo() {
-    this.fifoHead = (this.fifoHead + 1) % this.fifoSlots.length;
-    this.fifoLength--;
-  }
-
-  private pushFifo(slot: number, token: number) {
-    if (this.fifoLength === this.fifoSlots.length) this.compactFifo();
-    const index = (this.fifoHead + this.fifoLength) % this.fifoSlots.length;
-    this.fifoSlots[index] = slot;
-    this.fifoTokens[index] = token;
-    this.fifoLength++;
-  }
-
-  /** Drop tombstones; live entries never exceed the slot count, so this frees room. */
-  private compactFifo() {
-    const capacity = this.fifoSlots.length;
-    const slots = new Int32Array(capacity);
-    const tokens = new Uint32Array(capacity);
-    let length = 0;
-    for (let i = 0; i < this.fifoLength; i++) {
-      const index = (this.fifoHead + i) % capacity;
-      const slot = this.fifoSlots[index];
-      if (this.fifoTokens[index] !== this.tokens[slot]) continue;
-      slots[length] = slot;
-      tokens[length] = this.fifoTokens[index];
-      length++;
-    }
-    this.fifoSlots = slots;
-    this.fifoTokens = tokens;
-    this.fifoHead = 0;
-    this.fifoLength = length;
   }
 }
