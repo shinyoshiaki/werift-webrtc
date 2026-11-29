@@ -25,3 +25,16 @@ instance created from [PeerConfig.bandwidthEstimator](../interfaces/PeerConfig.m
 > `optional` **pendingRtp?**: `boolean` \| [`PendingRtpOptions`](PendingRtpOptions.md)
 
 Pending RTP cache. Disabled by default. Pass `true` or `{ maxLength }` to enable.
+
+***
+
+### retransmissionHistory?
+
+> `optional` **retransmissionHistory?**: [`RetransmissionHistoryOptions`](RetransmissionHistoryOptions.md)
+
+Bounds of the NACK retransmission history (werift extension). Default:
+the last 128 media packets, no age limit.
+
+#### See
+
+tests/media/retransmissionHistory.test.ts

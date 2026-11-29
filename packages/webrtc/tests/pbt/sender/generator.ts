@@ -59,3 +59,47 @@ export function randomForwardScript(
   }
   return steps;
 }
+
+/** One operation on a NACK retransmission history (`retransmissionHistory.ts`). */
+export type HistoryStep =
+  /** Send the next media packet (contiguous seq) of `bytes`, `advanceMs` after the previous step. */
+  | { type: "put"; bytes: number; advanceMs: number }
+  /**
+   * NACK the packet sent `back` packets ago (0 = the latest), or with
+   * `repeat` the same packet as the previous NACK.
+   */
+  | { type: "nack"; back: number; repeat: boolean; advanceMs: number };
+
+/**
+ * Random history bounds (each may be omitted or invalid) and `length` steps
+ * of contiguous media from a random start seq (so many seeds wrap at 65535),
+ * with NACKs reaching beyond every bound.
+ */
+export function randomHistoryScript(rng: SeededRandom, length: number) {
+  const maybe = (value: () => number) =>
+    rng.chance(0.25) ? undefined : rng.chance(0.05) ? -1 : value();
+  const options = {
+    durationMs: maybe(() => rng.int(1, 400)),
+    maxPackets: maybe(() => rng.int(1, 300)),
+    maxBytes: maybe(() => rng.int(500, 60_000)),
+    minRetransmitIntervalMs: rng.chance(0.3) ? rng.int(1, 50) : undefined,
+  };
+  const startSeq = rng.chance(0.5)
+    ? rng.int(0xffff - length, 0x10000)
+    : rng.int(0, 0x10000);
+  const steps: HistoryStep[] = [];
+  for (let i = 0; i < length; i++) {
+    const advanceMs = rng.chance(0.7) ? 0 : rng.int(1, 40);
+    if (rng.chance(0.3)) {
+      steps.push({
+        type: "nack",
+        back: rng.int(0, 400),
+        repeat: rng.chance(0.3),
+        advanceMs,
+      });
+    } else {
+      steps.push({ type: "put", bytes: rng.int(13, 1500), advanceMs });
+    }
+  }
+  return { options, startSeq, steps };
+}

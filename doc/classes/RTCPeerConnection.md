@@ -1624,6 +1624,39 @@ Queue RTP until DTLS is connected and a codec is set. Default true when this obj
 
 Max queued packets when enabled. Oldest packets are dropped. Default 256.
 
+##### retransmissionHistory
+
+> **retransmissionHistory**: `object`
+
+###### retransmissionHistory.durationMs?
+
+> `optional` **durationMs?**: `number`
+
+A packet sent longer ago than this (ms) is not retransmitted.
+Default: no age limit (only the packet / byte caps apply).
+
+###### retransmissionHistory.maxBytes?
+
+> `optional` **maxBytes?**: `number`
+
+Max logical bytes kept (RTP header + payload of each packet; payloads
+shared with other senders are counted by every sender). Default
+unlimited, or 8 MiB when `durationMs` is set.
+
+###### retransmissionHistory.maxPackets?
+
+> `optional` **maxPackets?**: `number`
+
+Max packets kept. Default 128, or 4096 when `durationMs` is set.
+Clamped to 1..MAX\_RETRANSMISSION\_HISTORY\_PACKETS.
+
+###### retransmissionHistory.minRetransmitIntervalMs?
+
+> `optional` **minRetransmitIntervalMs?**: `number`
+
+A packet already retransmitted less than this many ms ago is not
+retransmitted again for a repeated NACK. Default 0 (always retransmit).
+
 ##### rtcpMuxPolicy
 
 > **rtcpMuxPolicy**: `"require"`

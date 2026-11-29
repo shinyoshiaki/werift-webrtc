@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### ✨ Features
+
+- **Configurable NACK retransmission history** (`werift`): `PeerConfig.retransmissionHistory` / `RTCRtpSenderOptions.retransmissionHistory` (`{ durationMs?, maxPackets?, maxBytes?, minRetransmitIntervalMs? }`) bounds how long each `RTCRtpSender` keeps sent media packets for Generic NACK, so SFU / high-bitrate relays can recover losses whose NACK arrives after the default 128 packets (under 200 ms of 1080p60). Every bound is always enforced (`maxPackets` at most 32768; `durationMs` alone defaults to 4096 packets / 8 MiB). Retransmissions still go through RTX, pacing and TWCC. `sender.getRetransmissionHistoryStats()` reports kept packets / bytes, hits, misses, suppressed repeats and evictions (werift extension). Without the option the sender keeps the last 128 packets as before. See "NACK retransmission history" in `packages/webrtc/README.md`.
+
+### 🐛 Bug Fixes
+
+- **NACK retransmission no longer rewrites the kept packet or leaks rejections** (`werift`): a same-SSRC retransmission (no RTX) used to send the cached packet object itself, so its header extensions (TWCC sequence, abs-send-time) were rewritten by every retransmission; it now sends a copy. A failed retransmission write is logged instead of becoming an unhandled rejection. `RTCRtpSender.stop()` now empties the history.
+
 ## v0.30.0
 
 This release collects everything merged since v0.29.0.

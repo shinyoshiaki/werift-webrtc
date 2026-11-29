@@ -76,6 +76,11 @@ import {
   PendingRtpQueue,
   resolvePendingRtpOptions,
 } from "./sender/pendingRtp";
+import {
+  RetransmissionHistory,
+  type RetransmissionHistoryOptions,
+  type RetransmissionHistoryStats,
+} from "./sender/retransmissionHistory";
 import { estimateOutgoingBytes, sendDtlsRtp } from "./sender/rtpWire";
 import {
   LightweightBandwidthEstimator,
@@ -97,11 +102,12 @@ import {
 } from "./track";
 
 export type { PendingRtpOptions } from "./sender/pendingRtp";
+export type {
+  RetransmissionHistoryOptions,
+  RetransmissionHistoryStats,
+} from "./sender/retransmissionHistory";
 
 const log = debug("werift:packages/webrtc/src/media/rtpSender.ts");
-
-/** NACK history: the last sent media packets by sequence number modulo this. */
-const RTP_HISTORY_SIZE = 128;
 
 export type RTCRtpSenderOptions = {
   /**
@@ -112,6 +118,12 @@ export type RTCRtpSenderOptions = {
   bandwidthEstimator?: BandwidthEstimator;
   /** Pending RTP cache. Disabled by default. Pass `true` or `{ maxLength }` to enable. */
   pendingRtp?: boolean | PendingRtpOptions;
+  /**
+   * Bounds of the NACK retransmission history (werift extension). Default:
+   * the last 128 media packets, no age limit.
+   * @see tests/media/retransmissionHistory.test.ts
+   */
+  retransmissionHistory?: RetransmissionHistoryOptions;
 };
 
 // RTCRtpSender sends one media stream: negotiation parameters, track binding,
@@ -122,6 +134,7 @@ export type RTCRtpSenderOptions = {
 // - outgoingQueue.ts / sendPacer.ts: the GCC send FIFO and pacing
 // - padding.ts: probe / loss padding drain on the RTX stream
 // - pendingRtp.ts: RTP held until DTLS connects
+// - retransmissionHistory.ts: sent media packets kept for NACK
 // - senderStats.ts: counters, reception reports, Sender Reports, stats
 // - rtpWire.ts: send FIFO size estimate and the DTLS write
 // Generic RTP pieces (RtpContinuity, header extension rebuild / hop-by-hop
@@ -243,7 +256,8 @@ export class RTCRtpSender {
 
   // rtp
   private readonly continuity = new RtpContinuity();
-  private rtpCache: RtpPacket[] = [];
+  /** @internal sent media packets for NACK; cleared on source switch and stop. */
+  readonly retransmissionHistory: RetransmissionHistory;
   private readonly pendingRtp: PendingRtpQueue;
   /**
    * Bumped on replaceTrack / detachTrack / onSourceChanged. Media accepted
@@ -280,6 +294,9 @@ export class RTCRtpSender {
     const pendingRtp = resolvePendingRtpOptions(options.pendingRtp);
     this.pendingRtpEnabled = pendingRtp.enabled;
     this.pendingRtp = new PendingRtpQueue(pendingRtp.maxLength);
+    this.retransmissionHistory = new RetransmissionHistory(
+      options.retransmissionHistory,
+    );
     this.kind =
       typeof this.trackOrKind === "string"
         ? this.trackOrKind
@@ -655,6 +672,7 @@ export class RTCRtpSender {
     this.dtlsDisposer = [];
     this.continuity.cancel();
     this.pendingRtp.discard();
+    this.retransmissionHistory.clear();
     // Invalidate in-flight sendRtp / maybeInjectProbePadding before dispose
     // so they cannot emit padding or revive a disposed estimator.
     this.bwe.bumpGeneration();
@@ -787,7 +805,7 @@ export class RTCRtpSender {
   private scheduleRtpContinuity(timestampStep = 1) {
     this.invalidateQueuedSource();
     this.continuity.schedule(timestampStep);
-    this.rtpCache = [];
+    this.retransmissionHistory.clear();
   }
 
   private dispatchMedia(packet: RtpPacket, sourceEpoch: number) {
@@ -1132,7 +1150,7 @@ export class RTCRtpSender {
     } else {
       this.stats.recordMediaSent(header.serializeSize, payloadOctetsForSr);
       if (!isPaddingOnlyRtpPacket(rtp)) {
-        this.rtpCache[header.sequenceNumber % RTP_HISTORY_SIZE] = rtp;
+        this.retransmissionHistory.put(rtp, performance.now());
       }
     }
 
@@ -1230,6 +1248,47 @@ export class RTCRtpSender {
     );
   }
 
+  /** Werift extension: counters of the NACK retransmission history. */
+  getRetransmissionHistoryStats(): RetransmissionHistoryStats {
+    return this.retransmissionHistory.getStats();
+  }
+
+  /**
+   * NACKed media packets from the history, through the normal send path
+   * (RTX wrap when negotiated, new TWCC seq, pacing, BWE SentInfo).
+   */
+  private retransmit(lost: number[]) {
+    for (const seqNum of lost) {
+      const cached = this.retransmissionHistory.getForRetransmission(
+        seqNum,
+        performance.now(),
+      );
+      if (!cached || isPaddingOnlyRtpPacket(cached)) continue;
+      // The history entry stays as sent: the send path rewrites the header
+      // extensions (TWCC seq, abs-send-time) of the packet it is given.
+      let retransmission: RtpPacket;
+      if (this.rtxPayloadType != undefined) {
+        retransmission = wrapRtx(
+          cached,
+          this.rtxPayloadType,
+          this.rtxSequenceNumber,
+          this.rtxSsrc,
+        );
+        this.rtxSequenceNumber = uint16Add(this.rtxSequenceNumber, 1);
+      } else {
+        retransmission = cached.clone();
+      }
+      this.dispatchOutgoing(
+        () =>
+          this.sendRtpInternal(retransmission, {
+            injectProbePadding: false,
+            isRetransmission: true,
+          }),
+        { kind: "rtx", bytes: estimateOutgoingBytes(retransmission) },
+      ).catch((error) => log("retransmission failed", seqNum, error));
+    }
+  }
+
   /**
    * @param firEntries Internal: the FCI entries of a FIR the router resolved to
    * this sender (see `KeyFrameRequestRouting`). Defaults to the entries for
@@ -1269,44 +1328,7 @@ export class RTCRtpSender {
               {
                 const feedback = packet.feedback as GenericNack;
                 this.stats.nackCount++;
-                feedback.lost.forEach(async (seqNum) => {
-                  let packet: RtpPacket | undefined =
-                    this.rtpCache[seqNum % RTP_HISTORY_SIZE];
-                  if (packet && packet.header.sequenceNumber !== seqNum) {
-                    packet = undefined;
-                  }
-                  if (packet && isPaddingOnlyRtpPacket(packet)) {
-                    packet = undefined;
-                  }
-                  if (packet) {
-                    if (this.rtxPayloadType != undefined) {
-                      packet = wrapRtx(
-                        packet,
-                        this.rtxPayloadType,
-                        this.rtxSequenceNumber,
-                        this.rtxSsrc,
-                      );
-                      this.rtxSequenceNumber = uint16Add(
-                        this.rtxSequenceNumber,
-                        1,
-                      );
-                    }
-                    const retransmission = packet;
-                    // Route through sendRtpInternal: new TWCC seq, pacing,
-                    // BWE SentInfo. Do not reuse the original transport-wide seq.
-                    await this.dispatchOutgoing(
-                      () =>
-                        this.sendRtpInternal(retransmission, {
-                          injectProbePadding: false,
-                          isRetransmission: true,
-                        }),
-                      {
-                        kind: "rtx",
-                        bytes: estimateOutgoingBytes(retransmission),
-                      },
-                    );
-                  }
-                });
+                this.retransmit(feedback.lost);
                 this.onGenericNack.execute(feedback);
               }
               break;
