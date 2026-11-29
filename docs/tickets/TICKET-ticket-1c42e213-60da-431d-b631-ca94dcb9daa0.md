@@ -144,6 +144,51 @@
 
 - `peerConfig.ts` の JSDoc、`doc/README.md` の Trickle ICE 節、`changelog.md`、生成 doc が実装と一致している。
 
+## 7. 追加要件：leak P3 の heap 判定を「保持されるヒープ」と「コード領域」に分ける（2026-11-29 追加）
+
+### 背景
+
+- `pbt:deep --baseline` で leak P3 heap seed 4（seed 2 も同じ構造）が confirmed になり、レビュー承認を阻んでいた。
+- 計測（2026-11-29、HEAD `d5987b287` / develop `f5917590b`、seed 4 を交互に 8 回）では次のとおり。
+  - heapUsed の傾きは HEAD 17.35、develop 17.19 KiB/cycle で、どちらも閾値 16 を超える。
+  - そのうちコード領域（`code_space`、`code_large_object_space`、`trusted_space`、`trusted_large_object_space`）が HEAD 13.48、develop 13.32 KiB/cycle。それ以外は 3.90 と 3.89 で差がない。
+  - コード領域の傾きは前半・中盤・後半で 25 → 12 → 8 KiB/cycle と減る。V8 の最適化コンパイルの立ち上がりであり、保持（リーク）ではない。
+  - JIT を止める V8 フラグ（`--no-maglev --no-turbofan --no-sparkplug --max-lazy`）を付けると、両側とも約 2.6 KiB/cycle で合格する。
+- `sameFailure()` は両側の最大超過量を比べるため、この分布では deep search の判定が実行ごとに揺れる。
+
+### 要件（テスト側の変更だけ。機能本体は変えない）
+
+- `tests/memleak/heapUtils.ts`
+  - `sampleMemory()` に `retainedHeapUsed`（コード領域以外）と `codeHeapUsed`（コード領域）を加える。どちらも `v8.getHeapSpaceStatistics()` から求める。
+  - 対象の領域名は 1 か所の定数（`CODE_HEAP_SPACES`）にまとめる。
+  - 想定した領域名が 1 つも見つからない場合は判定不能として扱い、テストを失敗させる（スキップしない）。
+  - `detectLeak` は対象の指標を options で指定できるようにする。既定は heapUsed のままにし、`npm run memleak` の既定の判定は変えない。
+- P3 の判定は次の 2 つにする。
+  - (a) `retainedHeapUsed` に、今と同じ `detectLeak` を同じ閾値・warmup・margin で適用する。
+  - (b) `codeHeapUsed` の後半 1/3 の傾きが 16 KiB/cycle 以下であること（`new Function` など、コード自体のリークを見逃さない）。
+  - どちらの失敗メッセージにも `STATISTICAL_FAILURE_MARKER` を付ける。
+  - `suites.ts` の `HEAP_VERDICT` と `heapVerdictExcess` は両方の形を読み、両方の超過量を比較できる数値で返す。読めない形は NaN（confirmed）になる。
+- 変えてはいけないもの。
+  - 閾値（16 KiB/cycle）、warmup、marginRatio 0.3、cycle 数。
+  - `deep.ts` の `sameFailure`。
+  - 既知の失敗リストは作らない。
+  - P3 の判定から heap 全体を外さない（コード領域にも判定を残す）。
+  - 機能本体を JIT コード量に合わせて書き換えない。
+- leak テストの冒頭 JSDoc と `packages/pbt/README.md` の P3 の説明を、測定対象と分けた理由に合わせて直し、閾値を変えていないことを明記する。
+
+### 完了条件
+
+- 検出力の確認（一時的な注入で確認し、確認後は戻す）。
+  - 毎周期 `injectSyntheticLeak(20 * 1024)` を入れると (a) が失敗する。
+  - 16〜17 KiB の境界付近の量を入れ、閾値をまたぐ挙動を確認する。
+  - 毎周期、中身の違う `new Function` を保持すると (b) が失敗する。
+- 変更後の測定で seed 1〜4 を HEAD と develop（テスト側の変更だけを当てた worktree）で 3 回ずつ実行し、全部合格すること、(a) の傾きに差がないことを表にする。
+- 恒久テストを追加する（Arrange / Act / Assert、日本語コメント、共通の準備は既存の utility に置く）。
+  - 領域名が見つからないときに失敗すること。
+  - 合成したサンプル列で、(a) と (b) がそれぞれ失敗と合格を判定すること。
+- `npm run pbt:deep -- --baseline <develop worktree>` を全 suite で実行し、confirmed 0 を確認する。develop でも同じく失敗する seed は、seed ごとに develop での結果を書く。
+- 6 章の検証コマンドに加え、`npm run e2e` と `cd e2e && npm run firefox:record` を実行する。Firefox の記録はコミット対象に含める。
+
 ## 参考
 
 - Downstream：https://github.com/badman99dev/sansadshowdown-bot/commit/7fff388c2001a3514375d2429b2e39bdfd88a3ab

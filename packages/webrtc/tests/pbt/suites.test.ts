@@ -7,16 +7,18 @@ import {
   sameFailure,
   statisticalExcess,
 } from "../../../pbt/src";
-import { detectLeak, type MemorySample } from "../memleak/heapUtils";
+import {
+  detectCodeGrowth,
+  detectLeak,
+  syntheticSamples,
+} from "../memleak/heapUtils";
 import { HEAP_VERDICT, heapVerdictExcess } from "./suites";
 
 const MiB = 1024 * 1024;
 
 /** Heap samples whose heapUsed after cycle `i` is `heapUsed(i)`. */
 const samples = (heapUsed: (cycle: number) => number) =>
-  [...Array(40).keys()].map(
-    (cycle) => ({ cycle, heapUsed: heapUsed(cycle) }) as MemorySample,
-  );
+  syntheticSamples(40, { heapUsed });
 
 /** The AssertionError of the P3 verdict over `heapUsed`, with `prefix` before its message. */
 function verdictError(heapUsed: (cycle: number) => number, prefix = "") {
@@ -30,6 +32,42 @@ function verdictError(heapUsed: (cycle: number) => number, prefix = "") {
       verdict.leaked,
       `${prefix}${JSON.stringify(["re-offer"])}: ${verdict.reason}`,
     ).toBe(false);
+  } catch (error) {
+    const { name, message } = error as Error;
+    return { name, message };
+  }
+  throw new Error("the verdict did not fail");
+}
+
+/** The AssertionError of verdict (a) over `retainedHeapUsed`, as the P3 test writes it (marked). */
+function retainedError(retainedHeapUsed: (cycle: number) => number) {
+  const verdict = detectLeak(syntheticSamples(40, { retainedHeapUsed }), {
+    warmup: 0,
+    slopeThresholdBytes: 16 * 1024,
+    marginRatio: 0.3,
+    metric: "retainedHeapUsed",
+  });
+  return failedExpect(
+    verdict.leaked,
+    `${STATISTICAL_FAILURE_MARKER} ["re-offer"]: retainedHeapUsed: ${verdict.reason}`,
+  );
+}
+
+/** The AssertionError of verdict (b) over `codeHeapUsed`, as the P3 test writes it (marked). */
+function codeError(codeHeapUsed: (cycle: number) => number) {
+  const verdict = detectCodeGrowth(syntheticSamples(60, { codeHeapUsed }), {
+    slopeThresholdBytes: 16 * 1024,
+  });
+  return failedExpect(
+    verdict.grew,
+    `${STATISTICAL_FAILURE_MARKER} ["re-offer"]: codeHeapUsed: ${verdict.reason}`,
+  );
+}
+
+/** The error of `expect(failed, message).toBe(false)`; throws when it passes. */
+function failedExpect(failed: boolean, message: string) {
+  try {
+    expect(failed, message).toBe(false);
   } catch (error) {
     const { name, message } = error as Error;
     return { name, message };
@@ -210,6 +248,159 @@ describe("pbt:deep P3 heap verdict", () => {
 
       // Assert: 形は同じでも、bytes に換算した超過量が比較元より大きいので同じ失敗ではない。
       expect(failureSignature(current, "/root", HEAP_VERDICT)).toEqual(
+        failureSignature(baseline, "/root", HEAP_VERDICT),
+      );
+      expect(same).toBe(false);
+    },
+  );
+  test.each([
+    {
+      name: "(a) retainedHeapUsed slope",
+      small: () => retainedError((i) => 100 * MiB + i * 20_000),
+      large: () => retainedError((i) => 100 * MiB + i * 40_000),
+      length: 1,
+    },
+    {
+      name: "(a) retainedHeapUsed slope and margin",
+      small: () => retainedError((i) => MiB + i * 100_000),
+      large: () => retainedError((i) => MiB + i * 200_000),
+      length: 2,
+    },
+    {
+      name: "(b) codeHeapUsed growth",
+      small: () => codeError((i) => 10 * MiB + i * 20_000),
+      large: () => codeError((i) => 10 * MiB + i * 40_000),
+      length: 1,
+    },
+  ])(
+    "the split verdict $name is statistical and its excess grows with the leak",
+    ({ small, large, length }) => {
+      // Act: P3 の 2 つの判定を、小さく増える推移と大きく増える推移で失敗させる。
+      const a = small();
+      const b = large();
+
+      // Assert: どちらもマーカー付きの統計的な判定としてパターンに合う。
+      expect(isStatisticalError(a, HEAP_VERDICT)).toBe(true);
+      expect(isStatisticalError(b, HEAP_VERDICT)).toBe(true);
+      // Assert: 判定ごとの超過量が bytes の有限値で読め、大きい推移の方が小さくない。
+      const smallExcess = statisticalExcess(
+        [a],
+        HEAP_VERDICT,
+        heapVerdictExcess,
+      );
+      const largeExcess = statisticalExcess(
+        [b],
+        HEAP_VERDICT,
+        heapVerdictExcess,
+      );
+      expect(smallExcess).toHaveLength(length);
+      expect(smallExcess?.every(Number.isFinite)).toBe(true);
+      expect(largeExcess).toHaveLength(length);
+      largeExcess?.forEach((n, i) => {
+        expect(n).toBeGreaterThan(smallExcess?.[i] ?? Infinity);
+      });
+    },
+  );
+
+  test("the excess of (b) is the code slope over its threshold", () => {
+    // Act / Assert: コード領域の判定は、傾きから閾値を引いた bytes を 1 つ返す。
+    expect(
+      heapVerdictExcess(
+        '["re-offer"]: codeHeapUsed: grew 20.00 KiB/cycle over the last 66 cycles, more than 16.00 KiB/cycle: expected true to be false // Object.is equality',
+      ),
+    ).toEqual([4 * 1024]);
+  });
+
+  test.each([
+    // 判定の名前と理由が食い違う、または理由が欠けた・続きのある文言。
+    '["re-offer"]: codeHeapUsed: slope 20.00 KiB/cycle (R²=0.99) exceeds 16.00 KiB/cycle: expected true to be false // Object.is equality',
+    '["re-offer"]: retainedHeapUsed: grew 20.00 KiB/cycle over the last 66 cycles, more than 16.00 KiB/cycle: expected true to be false // Object.is equality',
+    '["re-offer"]: codeHeapUsed: undefined: expected true to be false // Object.is equality',
+    '["re-offer"]: retainedHeapUsed: undefined: expected true to be false // Object.is equality',
+    '["re-offer"]: codeHeapUsed: grew 20.00 KiB/cycle over the last 66 cycles, more than 16.00 KiB/cycle: expected 1 to be 2',
+    '["re-offer"]: heapUsed: slope 20.00 KiB/cycle (R²=0.99) exceeds 16.00 KiB/cycle: expected true to be false // Object.is equality',
+  ])("an unreadable form is not statistical: %s", (message) => {
+    // Arrange: マーカー付きの AssertionError にする。
+    const error = {
+      name: "AssertionError",
+      message: `${STATISTICAL_FAILURE_MARKER} ${message}`,
+    };
+
+    // Act / Assert: パターンに合わないので統計的な判定として扱わない (通常の失敗として数える)。
+    expect(message).not.toMatch(HEAP_VERDICT);
+    expect(isStatisticalError(error, HEAP_VERDICT)).toBe(false);
+  });
+
+  test.each([
+    '["re-offer"]: codeHeapUsed: slope 20.00 KiB/cycle (R²=0.99) exceeds 16.00 KiB/cycle: expected true to be false // Object.is equality',
+    '["re-offer"]: codeHeapUsed: grew 20.00 KiB/cycle: expected true to be false // Object.is equality',
+    '["re-offer"]: retainedHeapUsed: undefined: expected true to be false // Object.is equality',
+  ])(
+    "an excess that cannot be read is NaN and stays confirmed: %s",
+    (message) => {
+      // Arrange: 形だけはどんな文言も受け入れる判定で、マーカー付きの失敗にする。
+      const error = {
+        name: "AssertionError",
+        message: `${STATISTICAL_FAILURE_MARKER} ${message}`,
+      };
+      const anyVerdict = /^/;
+
+      // Act: 超過量を読み、同じ文言で失敗した比較元と比べる。
+      const excess = statisticalExcess([error], anyVerdict, heapVerdictExcess);
+      const form = failureSignature(error, "/root", anyVerdict) as string;
+      const same = sameFailure(
+        {
+          id: "heap seed 4",
+          kind: "test",
+          forms: [form],
+          excess: excess ? { [form]: excess } : undefined,
+        },
+        [
+          {
+            failed: [
+              {
+                id: "heap seed 4",
+                title: "heap seed 4",
+                signature: form,
+                statistical: true,
+                excess,
+              },
+            ],
+            outside: [],
+            signal: null,
+            reported: true,
+          },
+        ],
+      );
+
+      // Assert: 読めない超過量は NaN になり、比較元が同じでも以前からの失敗にならない。
+      expect(heapVerdictExcess(message)).toBeUndefined();
+      expect(excess).toEqual([NaN]);
+      expect(same).toBe(false);
+    },
+  );
+
+  test.each([
+    {
+      name: "(a) here and develop's heapUsed verdict",
+      current: () => retainedError((i) => 100 * MiB + i * 20_000),
+    },
+    {
+      name: "(b) here and develop's heapUsed verdict",
+      current: () => codeError((i) => 10 * MiB + i * 20_000),
+    },
+  ])(
+    "a split verdict is not the baseline's heapUsed verdict: $name",
+    ({ current }) => {
+      // Arrange: 比較元 (領域分けの前) は heapUsed を接頭辞なしで判定し、より大きく超えている。
+      const here = current();
+      const baseline = verdictError((i) => 100 * MiB + i * 400_000);
+
+      // Act: pbt:deep --baseline と同じように比べる。
+      const same = sameAsBaseline(here, baseline);
+
+      // Assert: 測る値が違う判定なので形が異なり、比較元の失敗では隠れない (confirmed)。
+      expect(failureSignature(here, "/root", HEAP_VERDICT)).not.toEqual(
         failureSignature(baseline, "/root", HEAP_VERDICT),
       );
       expect(same).toBe(false);
