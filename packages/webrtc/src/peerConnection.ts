@@ -1394,10 +1394,10 @@ export class RTCPeerConnection extends EventTarget {
   async setLocalDescription(
     sessionDescription?: RTCLocalSessionDescriptionInit,
   ): Promise<SessionDescription | void> {
+    // Read when the call starts, before it queues behind earlier operations:
+    // a later setConfiguration() applies from the next setLocalDescription().
+    const gatheringCompletion = this.config.iceGatheringCompletion;
     return this.enqueueDescriptionOperation(async () => {
-      // Read once per call: setConfiguration() during this operation applies
-      // from the next setLocalDescription().
-      const gatheringCompletion = this.config.iceGatheringCompletion;
       // https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection/setLocalDescription#type
       const implicitOfferState: RTCSignalingState[] = [
         "stable",

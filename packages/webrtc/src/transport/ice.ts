@@ -1082,7 +1082,11 @@ export class RTCIceGatherer {
   gatheringState: IceGathererState = "new";
   readonly connection: IceConnection;
   /** The gathering `gather()` started and the wait for its host candidates. */
-  private running?: { generation: number; hostReady: Promise<void> };
+  private running?: {
+    generation: number;
+    hostReady: Promise<void>;
+    settled: Promise<void>;
+  };
   private unreachableUrls = { generation: -1, urls: new Set<string>() };
   /** @see packages/webrtc/tests/transport/iceGatheringError.test.ts「of an agent that reported gathering-failed itself: it is not reported twice」 */
   private failureReportedGeneration = -1;
@@ -1170,8 +1174,8 @@ export class RTCIceGatherer {
    * - `until: "complete"` (default): resolves when the representative
    *   sockets' server-reflexive queries and the TURN allocations settled
    *   (the historical `setLocalDescription()` wait), and rejects when the
-   *   gathering failed. A call while the gathering already runs resolves at
-   *   once.
+   *   gathering failed. A call while the gathering already runs joins it
+   *   (resolves when it settles, never rejects).
    * - `until: "host"`: resolves once the host candidates are reported
    *   (`IceConnection.waitForHostCandidates`), without waiting for a
    *   server; the rest keeps trickling and ends with end-of-candidates and
@@ -1182,12 +1186,11 @@ export class RTCIceGatherer {
   gather({ until = "complete" }: { until?: GatherUntil } = {}): Promise<void> {
     if (this.gatheringState !== "new") {
       const running = this.running;
-      if (
-        until === "host" &&
-        running &&
-        running.generation === this.connection.generation
-      ) {
-        return running.hostReady;
+      if (running && running.generation === this.connection.generation) {
+        // Join the running gathering of this generation: "host" waits for
+        // its host candidates, "complete" for the same end as the first
+        // caller (a failure is reported through the gathering events).
+        return until === "host" ? running.hostReady : running.settled;
       }
       return Promise.resolve();
     }
@@ -1203,7 +1206,7 @@ export class RTCIceGatherer {
     const hostReady = hostCandidates
       ? Promise.race([hostCandidates.catch(() => {}), settled])
       : settled;
-    this.running = { generation, hostReady };
+    this.running = { generation, hostReady, settled };
     void settled.then(() => {
       if (this.running?.hostReady === hostReady) this.running = undefined;
     });

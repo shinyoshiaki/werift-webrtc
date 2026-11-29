@@ -840,10 +840,10 @@ export class SecureTransportManager {
    * `until: "host"` (`iceGatheringCompletion: "background"`) waits only
    * for the host candidates; the rest keeps running on each transport's
    * gatherer (which logs its failure; the gathering events report it) and
-   * trickles. With `"host"`, a transport
-   * that is already gathering for the current generation (started by a
-   * previous background operation) is waited for up to its host
-   * candidates as well.
+   * trickles. A transport that is already gathering for the current
+   * generation (started by a previous background operation) is joined: a
+   * `"complete"` caller waits for it to settle too, a `"host"` caller for
+   * its host candidates.
    * @see tests/transport/iceGatheringCompletion.test.ts "resolves at the host candidates while the TURN allocation and STUN query hang"
    */
   async gatherCandidates(until: GatherUntil = "complete") {
@@ -853,7 +853,7 @@ export class SecureTransportManager {
       (iceTransport) =>
         iceTransport.state !== "closed" &&
         (iceTransport.gatheringState === "new" ||
-          (until === "host" && iceTransport.gatheringState === "gathering")),
+          iceTransport.gatheringState === "gathering"),
     );
     if (until === "host") {
       // gather({ until: "host" }) never rejects.
