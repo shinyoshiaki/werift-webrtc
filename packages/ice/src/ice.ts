@@ -3722,7 +3722,15 @@ export class Connection implements IceConnection {
 
   /**
    * Whether the check list failed for good and no pair joined since (an
-   * ICE_FAILED read is not stale).
+   * ICE_FAILED read is not stale). A triggered check of a FAILED pair
+   * (RFC 8445 §7.2.1.4) does not make it stale: a check list whose every
+   * pair failed while neither side could add a candidate is Failed, which
+   * RFC 8445 §6.1.2.1 / §8.1.2 treat as final, and connect() reads that
+   * failure as soon as the last pair fails, before a late check from the
+   * peer could arrive. A peer that starts checking only after its own
+   * end-of-candidates and the last check timeout is not waited for; an ICE
+   * restart recovers. Only a new pair (a peer-reflexive one included) makes
+   * the failure stale.
    * @see packages/ice/tests/ice/host-candidates-ready.test.ts「a peer-reflexive pair formed after the failure still connects」
    */
   private checkListFailedForGood() {

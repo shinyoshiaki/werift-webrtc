@@ -284,6 +284,8 @@ type PeerInternals = {
       pendingOnly: Set<unknown>;
       owners: Set<unknown>;
       emittedCandidates: Set<string>;
+      trickling: Set<string>;
+      heldGatheringEvents: Map<string, unknown[]>;
     };
     retiredRemoteUfrags: Set<string>;
     createdTransports: Set<unknown>;
@@ -521,6 +523,12 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     "negotiation.owners": negotiation.resources.owners.size,
     "negotiation.emittedCandidates":
       negotiation.resources.emittedCandidates.size,
+    // New BUNDLE owners a "background" offer announced while they gather,
+    // and the gathering events (closures) held for pending-only transports.
+    "negotiation.trickling": negotiation.resources.trickling.size,
+    "negotiation.heldGatheringEvents": [
+      ...negotiation.resources.heldGatheringEvents.values(),
+    ].reduce((sum, events) => sum + events.length, 0),
     "negotiation.createdTransports": negotiation.createdTransports.size,
     "negotiation.retiredRemoteUfrags": negotiation.retiredRemoteUfrags.size,
     "sdp.seenMid": internal.sdpManager.seenMid.size,
@@ -920,6 +928,14 @@ const LEAK_STEPS: Record<string, CycleStep> = {
       );
     },
   },
+  /** `pc` sets `iceGatheringCompletion` to `mode` ("background" or "blocking"). */
+  gatheringCompletion: {
+    run: async ({ pc }, _w, { mode }) => {
+      pc.setConfiguration({
+        iceGatheringCompletion: mode as "background" | "blocking",
+      });
+    },
+  },
   /** `pc` stops the last transceiver a cycle added (index 2 or later). */
   stopAdded: {
     run: async ({ pc }) => {
@@ -1007,6 +1023,32 @@ export const CYCLE_TEMPLATES: CycleTemplate[] = [
       [x, "splitOffer", { mid: "2" }],
       [y, "rollback"],
       [x, "rollback"],
+    ],
+  },
+  {
+    // A "background" offer announces the new BUNDLE owner while it gathers
+    // (negotiation.trickling) and replays the gathering events it held
+    // (negotiation.heldGatheringEvents); the answer commits it.
+    name: "background BUNDLE split and merge",
+    fixedOnly: true,
+    ops: (x, y) => [
+      [x, "gatheringCompletion", { mode: "background" }],
+      [x, "splitOffer", { mid: "2" }],
+      [y, "answer"],
+      [x, "offer", { iceRestart: false }],
+      [y, "answer"],
+      [x, "gatheringCompletion", { mode: "blocking" }],
+    ],
+  },
+  {
+    name: "background BUNDLE split offer rolled back on both sides",
+    fixedOnly: true,
+    ops: (x, y) => [
+      [x, "gatheringCompletion", { mode: "background" }],
+      [x, "splitOffer", { mid: "2" }],
+      [y, "rollback"],
+      [x, "rollback"],
+      [x, "gatheringCompletion", { mode: "blocking" }],
     ],
   },
   {
@@ -1187,6 +1229,8 @@ export const STABLE_ZERO_METRICS = [
   "negotiation.prepared",
   "negotiation.pendingOnly",
   "negotiation.owners",
+  "negotiation.trickling",
+  "negotiation.heldGatheringEvents",
   "negotiation.createdTransports",
   "remoteCandidates.queued",
   "ice.heldCandidateEvents",

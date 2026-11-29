@@ -139,7 +139,8 @@ const pc = new RTCPeerConnection({
 pc.onicecandidate = ({ candidate }) => {
   // srflx / relay candidates (with sdpMid, sdpMLineIndex and
   // usernameFragment), then null once, when every transport's gathering
-  // is complete (iceGatheringState already reads "complete")
+  // is complete (iceGatheringState already reads "complete"; the null comes
+  // before icegatheringstatechange, unlike W3C's order)
   signaling.send({ candidate: candidate ?? null });
 };
 
@@ -177,6 +178,13 @@ signaling.send({ description: pc.localDescription }); // with a=end-of-candidate
 ```
 
 `examples/ice/trickle/offer.ts` sends its offer at once and trickles the rest.
+Its candidates can reach the peer before the offer is applied there (the
+offer and the candidates travel as separate messages, and the peer may still
+wait for `getUserMedia()`): the peer keeps every candidate that arrives
+before its `setRemoteDescription(offer)` resolves and adds them then, as
+`examples/ice/trickle/answer.html` does. A candidate it drops instead (one
+`onmessage` for the offer, another for the candidates set up later) may be
+the server-reflexive or relay candidate a NAT needs.
 
 ## Diagnosing STUN / TURN failures
 

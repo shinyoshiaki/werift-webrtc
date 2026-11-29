@@ -254,6 +254,26 @@
   - `firefox:record` は取り直さない。wire 上の挙動を変えない、ローカルのイベント順序の修正のため。
 - **最終検証**：結果はレビュー報告に記録する。ブラウザ E2E と examples:e2e は、同じ理由で実行しない。
 
+### 確認レビュー（2026-11-29、承認後の再レビュー）の指摘への対応
+
+- **trickle example**
+  - `examples/ice/trickle/answer.html` は最初から 1 つの `onmessage` で受け、`setRemoteDescription(offer)` が解決するまで candidate を溜める。解決後にまとめて `addIceCandidate()` する。
+  - background の offerer の srflx / relay は offer の直後に届く。このため `getUserMedia()` の待ちの間に届いた candidate も捨てない。
+  - `packages/webrtc/README.md` の Trickle ICE 節にも、受信側が早く届いた candidate を溜める必要があることを書く。
+  - `doc/_media` のコピーは `npm run doc` で再生成する。
+- **leak metric**
+  - `leakFootprint` に `negotiation.trickling` と `negotiation.heldGatheringEvents`（保持している closure の総数）を足す。どちらも commit と rollback で解放されるので、`STABLE_ZERO_METRICS` に入れる。
+  - background の BUNDLE 分割と統合、および両側の rollback を繰り返す固定 cycle（P2）"a background BUNDLE split releases what it announced and held" を足す。
+  - 解放を外す一時的な変更で、`negotiation.trickling` が cycle ごとに増えて検出されることを確かめた（確認後に戻した）。
+- **FAILED pair の triggered check**
+  - epoch は進めない。理由は `checkListFailedForGood` の TSDoc に書く。
+    - 全 pair が失敗し、両側とも candidate を足せない check list は Failed で、RFC 8445 では確定的に扱う。
+    - `connect()` は最後の pair が失敗した時点で失敗を読む。そのため、遅れて届く相手の check を待つことにはならない（試作した回帰テストでもそうだった）。
+  - 新しい pair（peer-reflexive を含む）ができたときだけ、その失敗を古いものとして扱う。
+- **イベント順序**
+  - background の `null` は、その gathering の 701 の後、`icegatheringstatechange` の前に出す。blocking も同じ順序である（W3C は状態変化が先）。
+  - この順序をチケット 2.2(4) に合わせて保つ。W3C と違うことは `peerConfig.ts` と README に書く。
+
 ### 完了条件
 
 - 検出力の確認（一時的な注入で確認し、確認後は戻す）。

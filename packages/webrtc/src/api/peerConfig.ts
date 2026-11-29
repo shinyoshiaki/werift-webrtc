@@ -166,7 +166,9 @@ export interface PeerConfig {
    *   (`bundlePolicy: "max-compat"` before BUNDLE is negotiated, an m-line
    *   outside BUNDLE) the `null` comes once, after the last candidate of
    *   every transport, when `iceGatheringState` already reads `"complete"`
-   *   (a peer takes a `null` without `sdpMid` as the end of every m-line);
+   *   (a peer takes a `null` without `sdpMid` as the end of every m-line),
+   *   after that gathering's 701s and before its `icegatheringstatechange`
+   *   (werift's order in both modes; W3C fires the state change first);
    *   each m-line gets its `a=end-of-candidates` when its own transport
    *   ends. `"blocking"` keeps one `null` per transport, all before
    *   `setLocalDescription()` resolves. Gathering failures are reported
