@@ -100,6 +100,8 @@ export function resolveRetransmissionHistoryOptions(
 type HistoryEntry = {
   seq: number;
   packet: RtpPacket;
+  /** The packet before RED encoding, for an RTX retransmission (RED only). */
+  primary: RtpPacket | undefined;
   sentAt: number;
   size: number;
   /** When the latest retransmission was actually written. */
@@ -139,13 +141,14 @@ export class RetransmissionHistory {
   }
 
   /** Record a sent media packet. The history keeps `packet` as is: do not mutate it afterwards. */
-  put(packet: RtpPacket, nowMs: number) {
+  put(packet: RtpPacket, nowMs: number, primary?: RtpPacket) {
     const seq = packet.header.sequenceNumber;
     const previous = this.entries.get(seq);
     if (previous) this.remove(previous);
     const entry: HistoryEntry = {
       seq,
       packet,
+      primary,
       sentAt: nowMs,
       size: packet.header.serializeSize + packet.payload.length,
       lastRetransmitAt: -Infinity,
@@ -210,6 +213,16 @@ export class RetransmissionHistory {
     const entry = this.entries.get(packet.header.sequenceNumber);
     if (entry?.packet !== packet) return;
     entry.retransmitPending = false;
+  }
+
+  /**
+   * What an RTX retransmission of `packet` (from {@link getForRetransmission})
+   * carries: RTX is bound to the primary codec (apt), so a RED packet goes as
+   * its payload before RED encoding.
+   */
+  rtxSourceOf(packet: RtpPacket): RtpPacket {
+    const entry = this.entries.get(packet.header.sequenceNumber);
+    return entry?.packet === packet && entry.primary ? entry.primary : packet;
   }
 
   /** @internal The kept packet with `seq`, without eviction or counters (tests). */

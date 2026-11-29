@@ -1157,9 +1157,12 @@ export class RTCRtpSender {
       if (!isPaddingOnlyRtpPacket(rtp)) {
         // Keep what went on the wire: a RED packet is retransmitted with its
         // RED payload (padding is re-appended from the header on resend).
+        // RTX is associated with the primary codec (apt), so an RTX
+        // retransmission carries the payload before RED encoding.
         this.retransmissionHistory.put(
           useRed ? new RtpPacket(header, redPayload) : rtp,
           performance.now(),
+          useRed ? rtp : undefined,
         );
       }
     }
@@ -1172,7 +1175,8 @@ export class RTCRtpSender {
       sendingAtMs,
     );
     const sentAtMs = milliTime();
-    opts.onWritten?.();
+    // size 0: the transport did not write (closed / failed) without rejecting.
+    if (size > 0) opts.onWritten?.();
 
     if (
       !opts.isProbePadding &&
@@ -1280,7 +1284,7 @@ export class RTCRtpSender {
       let retransmission: RtpPacket;
       if (this.rtxPayloadType != undefined) {
         retransmission = wrapRtx(
-          cached,
+          this.retransmissionHistory.rtxSourceOf(cached),
           this.rtxPayloadType,
           this.rtxSequenceNumber,
           this.rtxSsrc,

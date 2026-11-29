@@ -580,19 +580,25 @@ describe("RTCRtpSender retransmissionHistory", () => {
       // Assert: 再送の payload は元の wire payload (RED 化後) と同じで、
       // 履歴が RED 化前の payload を持つことはない
       const resent = sentPackets[0];
+      // RTX は主 codec (apt=96) に結び付くので RED 化前の payload、非 RTX は RED payload のまま
       const restored = rtx
         ? unwrapRtx(
             new RtpPacket(resent.header, resent.payload),
-            98,
+            96,
             sender.ssrc,
           )
         : new RtpPacket(resent.header, resent.payload);
-      expect(restored.payload.equals(original.payload)).toBe(true);
-      expect(restored.header.payloadType).toBe(original.header.payloadType);
+      const expectedPayload = rtx
+        ? Buffer.alloc(50, original.header.sequenceNumber & 0xff)
+        : original.payload;
+      expect(restored.payload.equals(expectedPayload)).toBe(true);
+      if (!rtx) {
+        expect(restored.header.payloadType).toBe(original.header.payloadType);
+      }
       expect(restored.header.sequenceNumber).toBe(
         original.header.sequenceNumber,
       );
-      expect(restored.payload.length).toBeGreaterThan(50);
+      if (!rtx) expect(restored.payload.length).toBeGreaterThan(50);
       // Assert: RTX の場合は RTX SSRC / PT で送られている
       if (rtx) expect(resent.header.payloadType).toBe(97);
     }
@@ -721,6 +727,32 @@ describe("RTCRtpSender retransmissionHistory", () => {
     await setTimeout(10);
 
     // Assert: 失敗した分は再試行され、成功した再送の後だけ抑制される
+    expect(sendRtp).toHaveBeenCalledTimes(2);
+    expect(sender.getRetransmissionHistoryStats().suppressed).toBe(1);
+  });
+
+  test("minRetransmitIntervalMs: DTLS が size 0 (未書き込み) を返した再送は抑制せず、次の NACK で再送する", async () => {
+    // Arrange: 実際の RTCDtlsTransport と同じく、reject せず 0 を返す書き込み
+    const { sender, sendRtp } = arrange({
+      retransmissionHistory: {
+        maxPackets: 512,
+        minRetransmitIntervalMs: 10_000,
+      },
+    });
+    await sendMediaRange(sender, 0, 5);
+    sendRtp.mockClear();
+    sendRtp.mockResolvedValueOnce(0);
+    sendRtp.mockResolvedValue(12);
+
+    // Act
+    nack(sender, [2]);
+    await setTimeout(10);
+    nack(sender, [2]);
+    await setTimeout(10);
+    nack(sender, [2]);
+    await setTimeout(10);
+
+    // Assert: 0 を返した分は再試行され、書き込めた再送の後だけ抑制される
     expect(sendRtp).toHaveBeenCalledTimes(2);
     expect(sender.getRetransmissionHistoryStats().suppressed).toBe(1);
   });
