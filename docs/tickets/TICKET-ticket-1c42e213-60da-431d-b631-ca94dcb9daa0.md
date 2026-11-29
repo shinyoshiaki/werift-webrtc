@@ -238,6 +238,22 @@
 - **保留中の `null`**：新しい gathering（集約が `"gathering"`）が始まったときだけ破棄する。集約が `"new"` になっても保持し、gathering する transport を待つ。
 - **後着候補のモード**：各 transport の gathering を始めた `setLocalDescription()` のモードに従う（`gatheringModes`）。後の呼び出しのモードには影響されない。
 
+### 打開策による最終修正（2026-11-29、Hook Chat `bc6e2bc36`）
+
+- **今回の修正：集約 gathering の終了時の順序**
+  - 順序は「その gathering の 701 → 保留していた `null` → `icegatheringstatechange`」とする（チケット 2.2(4)「701 は complete への遷移より前」）。
+  - `secureManager.iceGatheringStateChange` では、`gathering` 以外の状態でまず `fireUnreachableServerErrors()` を呼ぶ。保留中の `null` を出すのは、`complete` かつ `everyGatheringEnded()` のときだけにする。
+  - transport の `gatheringstatechange` 経路でも、保留中の `null` を出す前に `fireUnreachableServerErrors()` を呼び、条件を確かめ直す。
+  - 回帰テスト：`iceGatheringCompletion.test.ts` "the 701s of the gathering come before its end-of-candidates"（max-compat の 2 transport と、応答しない STUN）。
+    - 期待値は、701 が URL ごとに 1 回、`null` より先に出ること。
+    - 701 の handler からは `"gathering"`、`null` の handler からは `"complete"` が見える。
+- **変えない判断**
+  - blocking の挙動（transport ごとの `null` を resolve 前に出す）は変えない。保留中の `null` が立つのは background だけなので、この並べ替えは blocking に影響しない。
+  - `gatheringstatechange` 経路には専用テストを追加しない。この経路は、集約に入らない新しい BUNDLE owner が最後に終わる場合に、集約経路と同じ順序を保つためのものである。条件と出し方は集約経路と同じで、新しい BUNDLE owner の 701 の既存テスト 2 件（告知後、replay）が `"gathering"` に見えることを確かめている。
+  - leak P3 の判定と閾値には手を入れない。
+  - `firefox:record` は取り直さない。wire 上の挙動を変えない、ローカルのイベント順序の修正のため。
+- **最終検証**：結果はレビュー報告に記録する。ブラウザ E2E と examples:e2e は、同じ理由で実行しない。
+
 ### 完了条件
 
 - 検出力の確認（一時的な注入で確認し、確認後は戻す）。
