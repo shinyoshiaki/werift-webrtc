@@ -1,5 +1,6 @@
 import type { DtlsContext } from "../context/dtls";
 import type { TransportContext } from "../context/transport";
+import { HandshakeType } from "../handshake/const";
 import { debug } from "../imports/common";
 import {
   createFragments,
@@ -241,9 +242,17 @@ export abstract class Flight {
     const maxSize = dtls12DatagramSize(this.dtls);
     const wire = datagrams.flatMap((datagram) =>
       packDatagrams(
-        serializeFlightRecords(this.dtls, datagram, (record) =>
-          this.sealRecord(record),
-        ),
+        serializeFlightRecords(this.dtls, datagram, (record) => {
+          const header = record.recordLayerHeader;
+          if (
+            header.contentType === ContentType.handshake &&
+            header.epoch === 0 &&
+            record.fragment[0] === HandshakeType.client_hello_1
+          ) {
+            this.dtls.clientHelloRecordSequences.add(header.sequenceNumber);
+          }
+          return this.sealRecord(record);
+        }),
         maxSize,
       ),
     );

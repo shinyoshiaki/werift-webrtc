@@ -10,9 +10,20 @@ import { Flight3 } from "../../src/flight/client/flight3";
 import { flight2 } from "../../src/flight/server/flight2";
 import { HandshakeType } from "../../src/handshake/const";
 import { ServerHelloVerifyRequest } from "../../src/handshake/message/server/helloVerifyRequest";
+import { DtlsRandom } from "../../src/handshake/random";
 import { ContentType } from "../../src/record/const";
+import { parsePacket } from "../../src/record/receive";
 import { certPem, keyPem } from "../fixture";
-import { arrangeFlight3Client, createTestDtls12ClientHello } from "../utils";
+import {
+  arrangeFlight3Client,
+  createClientHelloHandshake,
+  createDtlsPair,
+  createHandshakeRecord,
+  createTestDtls12ClientHello,
+  observeDtlsPair,
+  sentRecordNumbers,
+  waitUntil,
+} from "../utils";
 
 const sig = {
   hash: HashAlgorithm.sha256_4,
@@ -217,7 +228,8 @@ test("unit/flight2: HVR echoes the message_seq and the record sequence number of
   const next = dtls.nextRecordSequenceNumber(0);
 
   // Assert: HVR は 1 レコードで、ClientHello の message_seq とレコード番号を返し
-  //（RFC 6347 §4.2.1 / errata 5186）、server の後続のレコードは返した番号より大きい
+  //（RFC 6347 §4.2.1 / errata 5186）、cookie 前なので server の採番（レコード番号・
+  // handshake の message_seq）は変えない
   expect(sent.length).toBe(2);
   const hvr0 = handshakeSeqsFromDatagram(sent[0]);
   const hvr1 = handshakeSeqsFromDatagram(sent[1]);
@@ -230,7 +242,8 @@ test("unit/flight2: HVR echoes the message_seq and the record sequence number of
   expect(hvr0[0].epoch).toBe(0);
   expect(hvr0[0].recordSeq).toBe(7);
   expect(hvr1[0].recordSeq).toBe(9);
-  expect(next).toBe(10);
+  expect(next).toBe(1);
+  expect(dtls.sequenceNumber).toBe(0);
 
   await transport.close().catch(() => {});
 });
@@ -517,6 +530,77 @@ test("unit/flight3: HVRs for an older ClientHello or with the cookie in use are 
   expect(hello.cookie.equals(Buffer.alloc(20, 0xc1))).toBe(true);
   expect(hello.messageSeq).toBe(1);
   expect(sent.length).toBeGreaterThan(afterIgnored);
+
+  await transport.close().catch(() => {});
+});
+
+test("a pre-cookie ClientHello with the largest record number does not move the server's counters", async () => {
+  // Arrange: 正規の client と接続する server に、別の送信元から cookie なしの
+  // ClientHello（レコード番号 2^48 − 1）を先に届ける。その HelloVerifyRequest は client へ届けない
+  const pair = createDtlsPair();
+  const seen = observeDtlsPair(pair);
+  const largest = 2 ** 48 - 1;
+  pair.serverTransport.impair = (data) =>
+    parsePacket(data).some(
+      (p) => p.recordLayerHeader.sequenceNumber === largest,
+    )
+      ? []
+      : [data];
+  const spoofed = createHandshakeRecord(
+    createClientHelloHandshake({ random: new DtlsRandom() }),
+    { sequenceNumber: largest },
+  );
+
+  // Act: 偽の ClientHello を受けた後に、正規の client が接続する
+  pair.serverTransport.onData(spoofed, { address: "10.0.0.9", port: 9 } as any);
+  void pair.client.connect().catch(() => {});
+  await waitUntil(() => seen.clientConnected && seen.serverConnected, 5000);
+
+  // Assert: 偽の ClientHello は server の採番を動かさず、正規の client と接続する
+  // （server の HelloVerifyRequest 以外のレコード番号は 2^48 − 1 に届かない）
+  expect(seen.serverErrors).toEqual([]);
+  expect(seen.clientConnected && seen.serverConnected).toBe(true);
+  const own = sentRecordNumbers(pair.serverTransport.sent).filter(
+    (n) => !n.endsWith(`:${largest}`),
+  );
+  expect(own.length).toBeGreaterThan(0);
+});
+
+/**
+ * 独自に採番する server（変更前の werift など）: HelloVerifyRequest のレコード番号は
+ * client の ClientHello の番号ではない。小さい番号でも、新しい cookie で現在の
+ * message_seq を返す再チャレンジには従い、message_seq 0 の古い応答は捨てる。
+ */
+test("unit/flight3: a re-challenge from a server that numbers its records independently is followed", async () => {
+  // Arrange: message_seq 0 の ClientHello を送信済みの client 状態
+  const { transport, sent, dtls, hello, udp, hvr } = await arrangeFlight3Client(
+    { sentClientHello: true },
+  );
+  const receive = async (fill: number, messageSeq: number, record: number) => {
+    await new Flight3(udp, dtls).exec(hvr(fill), messageSeq, record);
+    dtls.flight = 3;
+  };
+
+  // Act: 最初の HelloVerifyRequest（server 独自の番号 1）を処理する
+  await receive(0xa1, 0, 1);
+  // Assert: cookie 付き ClientHello を送り、そのレコード番号は server の番号と無関係
+  expect(hello.cookie.equals(Buffer.alloc(20, 0xa1))).toBe(true);
+  const firstRecord = dtls.cookieClientHelloFirstRecordSequence as number;
+  expect(dtls.clientHelloRecordSequences.has(0)).toBe(false);
+
+  // Act: 古い応答（message_seq 0、別 cookie、client の ClientHello にない番号 0）が届く
+  const before = sent.length;
+  await receive(0xa2, 0, 0);
+  // Assert: 古い応答として捨て、何も送らない
+  expect(hello.cookie.equals(Buffer.alloc(20, 0xa1))).toBe(true);
+  expect(sent.length).toBe(before);
+
+  // Act: 再チャレンジ（message_seq 1、新しい cookie、client の番号より小さい server 独自の番号 0）が届く
+  await receive(0xb1, 1, 0);
+  // Assert: 番号が小さくても再チャレンジとして新しい cookie で送り直す
+  expect(firstRecord).toBeGreaterThan(0);
+  expect(hello.cookie.equals(Buffer.alloc(20, 0xb1))).toBe(true);
+  expect(sent.length).toBeGreaterThan(before);
 
   await transport.close().catch(() => {});
 });

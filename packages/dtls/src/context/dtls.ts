@@ -9,6 +9,9 @@ import type { Handshake } from "../typings/domain";
 
 const log = debug("werift-dtls : packages/dtls/src/context/dtls.ts : log");
 
+/** Largest 48-bit DTLS record sequence number (RFC 6347 §4.1). */
+export const DTLS12_MAX_RECORD_SEQUENCE = 2 ** 48 - 1;
+
 export class DtlsContext {
   public options: Options;
   public sessionType: SessionTypes;
@@ -69,6 +72,12 @@ export class DtlsContext {
    */
   cookieClientHelloFirstRecordSequence?: number;
   /**
+   * @internal Record sequence numbers this client sent ClientHello records
+   * under in this handshake: a HelloVerifyRequest carrying one of them
+   * echoes it (RFC 6347 §4.2.1); any other number is the server's own.
+   */
+  readonly clientHelloRecordSequences = new Set<number>();
+  /**
    * Association-wide flight TX generation. Bumped on hard-close / version
    * commit away from 1.2 / fatal so in-flight `transport.send` completions
    * cannot surface error callbacks or drive further retransmit side effects.
@@ -120,6 +129,10 @@ export class DtlsContext {
   /** Allocate the next record sequence number of a write epoch. */
   nextRecordSequenceNumber(epoch = this.epoch): number {
     const next = this.lastWriteSequence(epoch) + 1;
+    // RFC 6347 §4.1: the 48-bit number must not wrap within an epoch.
+    if (next > DTLS12_MAX_RECORD_SEQUENCE) {
+      throw new Error(`record sequence numbers of epoch ${epoch} exhausted`);
+    }
     this.lastWriteSequenceByEpoch[epoch] = next;
     return next;
   }

@@ -27,7 +27,8 @@ export class Flight3 extends Flight {
    * re-sending would advance message_seq past the ClientHello the server
    * committed to.
    * Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: HVRs for an older ClientHello or with the cookie in use are ignored; re-challenges are followed"
-   * Test: tests/e2e/self12_high_latency_hvr.test.ts "a server that re-challenges with message_seq 0 and echoes the record sequence number (DTLSv1_listen) is followed"
+   * Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a re-challenge from a server that numbers its records independently is followed"
+   * Test: tests/e2e/self12_openssl_record_recovery.test.ts "an OpenSSL DTLSv1_listen re-challenge (message_seq 0, the same deterministic cookie) is followed at once"
    *
    * @param hvrMessageSeq message_seq of the HelloVerifyRequest; omitted when
    *   the caller has no handshake header (then every HVR is processed).
@@ -109,14 +110,16 @@ export class Flight3 extends Flight {
    * an older ClientHello (or repeats one already answered) rather than
    * re-challenging the current cookie-bearing ClientHello.
    *
-   * The server echoes the record sequence number of the ClientHello it
-   * answers (RFC 6347 §4.2.1; OpenSSL's `DTLSv1_listen()`, werift). When it
-   * is known, it decides alone: a number below the first record of the
-   * current ClientHello answers an older copy; any other number means the
-   * server rejected the current ClientHello, so it is a re-challenge even
-   * with message_seq 0 (OpenSSL) or an unchanged, deterministic cookie.
-   * Without it: the cookie already in use is a repeat, and a message_seq
-   * lower than the current ClientHello's (errata 5186) answers an older one.
+   * - A message_seq above 0 and not lower than the current ClientHello's
+   *   echoes it (errata 5186, werift): a new cookie is a re-challenge.
+   * - A record number this client sent a ClientHello under is an echo
+   *   (RFC 6347 §4.2.1; OpenSSL's `DTLSv1_listen()`, werift): one below the
+   *   first record of the current ClientHello answers an older copy; one of
+   *   the current ClientHello is a re-challenge, also with message_seq 0
+   *   and an unchanged (deterministic) cookie, as OpenSSL sends it.
+   * - Any other record number is the server's own (a server that numbers
+   *   independently, such as werift before this change): then the cookie
+   *   already in use or a lower message_seq marks an older answer.
    */
   private isStaleHelloVerifyRequest(
     clientHello: ClientHello,
@@ -124,11 +127,24 @@ export class Flight3 extends Flight {
     hvrMessageSeq: number | undefined,
     hvrRecordSequence: number | undefined,
   ) {
+    const sameCookie = clientHello.cookie.equals(verifyReq.cookie);
+    if (
+      !sameCookie &&
+      hvrMessageSeq !== undefined &&
+      hvrMessageSeq > 0 &&
+      hvrMessageSeq >= clientHello.messageSeq
+    ) {
+      return false;
+    }
     const firstRecord = this.dtls.cookieClientHelloFirstRecordSequence;
-    if (hvrRecordSequence !== undefined && firstRecord !== undefined) {
+    if (
+      hvrRecordSequence !== undefined &&
+      firstRecord !== undefined &&
+      this.dtls.clientHelloRecordSequences.has(hvrRecordSequence)
+    ) {
       return hvrRecordSequence < firstRecord;
     }
-    if (clientHello.cookie.equals(verifyReq.cookie)) return true;
+    if (sameCookie) return true;
     return (
       hvrMessageSeq !== undefined &&
       clientHello.messageSeq !== undefined &&

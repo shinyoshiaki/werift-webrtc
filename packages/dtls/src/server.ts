@@ -1,5 +1,6 @@
 import { HandshakeVerificationError } from "./cipher/signature12";
 import { SessionType } from "./cipher/suites/abstract";
+import { DTLS12_MAX_RECORD_SEQUENCE } from "./context/dtls";
 import { Dtls13Connection } from "./engine/v1_3/connection";
 import { commitClientHelloToAssociation } from "./flight/server/commitClientHello";
 import { flight2 } from "./flight/server/flight2";
@@ -455,6 +456,18 @@ export class DtlsServer extends DtlsSocket {
               }
               this.dtls.clientHelloCommitted = true;
               this.dtls.cookie = Buffer.from(clientHello.cookie);
+              // The HelloVerifyRequests echoed this client's record numbers
+              // (flight2, stateless): continue above the cookie-validated
+              // ClientHello's, so no record of this side repeats one of them,
+              // as OpenSSL's DTLSv1_listen() does. Only a number that leaves
+              // the 48-bit space room is taken (it comes from the peer).
+              // Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie ClientHello with the largest record number does not move the server's counters"
+              if (
+                recordSequence !== undefined &&
+                recordSequence < DTLS12_MAX_RECORD_SEQUENCE - 2 ** 32
+              ) {
+                this.dtls.continueRecordSequenceFrom(0, recordSequence + 1);
+              }
               // Pin even when cookie validation is explicitly disabled: the
               // selected ClientHello source owns this trusted no-cookie path.
               this.pinSendPeer(replyTo, "set-if-empty");

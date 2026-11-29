@@ -9,7 +9,7 @@ import type { ClientHello } from "../../handshake/message/client/hello";
 import { ServerHelloVerifyRequest } from "../../handshake/message/server/helloVerifyRequest";
 import type { Address } from "../../imports/common";
 import { debug } from "../../imports/rtp";
-import { createFragments, createPlaintext } from "../../record/builder";
+import { createPlaintext } from "../../record/builder";
 import { ContentType } from "../../record/const";
 
 const log = debug("werift-dtls : packages/dtls/flight/server/flight2.ts : log");
@@ -43,9 +43,10 @@ export const flight2 =
     // answers: the handshake message_seq (errata 5186) and the record
     // sequence number (RFC 6347 §4.2.1, as OpenSSL's DTLSv1_listen()), so a
     // client can tell a late answer to an older ClientHello copy from a
-    // re-challenge of its current one.
+    // re-challenge of its current one. It is stateless: an unauthenticated
+    // ClientHello changes none of this side's counters.
     // Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight2: HVR echoes the message_seq and the record sequence number of the ClientHello"
-    dtls.sequenceNumber = clientHelloMessageSeq;
+    // Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie ClientHello with the largest record number does not move the server's counters"
 
     const chBody = clientHello.serialize();
     const cookie = mintDtls12HelloVerifyCookie(
@@ -67,11 +68,10 @@ export const flight2 =
       cookie,
     );
     // One record: the cookie exchange is never fragmented.
-    const [fragment] = createFragments(dtls)([helloVerifyReq]);
+    helloVerifyReq.messageSeq = clientHelloMessageSeq;
+    const fragment = helloVerifyReq.toFragment();
     const recordSequence =
       clientHelloRecordSequence ?? dtls.nextRecordSequenceNumber(0);
-    // Later records of this side continue above the echoed number.
-    dtls.continueRecordSequenceFrom(0, recordSequence + 1);
     const packets = createPlaintext(dtls)(
       [{ type: ContentType.handshake, fragment: fragment.serialize() }],
       recordSequence,
