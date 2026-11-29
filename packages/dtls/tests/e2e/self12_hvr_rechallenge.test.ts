@@ -630,3 +630,38 @@ test("unit/flight3: a repeated HVR whose record number collides with a ClientHel
 
   await transport.close().catch(() => {});
 });
+
+/**
+ * 再チャレンジの ClientHello は同じ message_seq で送り直すため、message_seq では
+ * 古い cookie 付き ClientHello のコピーへの応答と現在の ClientHello への再チャレンジを
+ * 区別できない。レコード番号が古いコピーのものなら、新しい cookie でも捨てる。
+ */
+test("unit/flight3: a late HVR echoing an older cookie ClientHello copy is ignored although its cookie is new and its message_seq current", async () => {
+  // Arrange: cookie A の ClientHello（レコード recA）を送り、再チャレンジ B1（recA を echo）に
+  // 従って cookie B1 の ClientHello（レコード recB）を送り直した client 状態
+  const { transport, sent, dtls, hello, udp, hvr } = await arrangeFlight3Client(
+    { sentClientHello: true },
+  );
+  const receive = async (fill: number, messageSeq: number, record: number) => {
+    await new Flight3(udp, dtls).exec(hvr(fill), messageSeq, record);
+    dtls.flight = 3;
+  };
+  await receive(0xa1, 0, 0);
+  const recA = dtls.cookieClientHelloFirstRecordSequence as number;
+  await receive(0xb1, 1, recA);
+  const recB = dtls.cookieClientHelloFirstRecordSequence as number;
+  expect(hello.cookie.equals(Buffer.alloc(20, 0xb1))).toBe(true);
+  expect(recB).toBeGreaterThan(recA);
+  const before = { sent: sent.length, generation: dtls.hvrGeneration };
+
+  // Act: 古いコピー（recA）への遅延した応答 B2（新しい cookie、message_seq 1）が届く
+  await receive(0xb2, 1, recA);
+
+  // Assert: 古い応答として捨て、cookie・送信数・再送世代を変えない
+  expect(hello.cookie.equals(Buffer.alloc(20, 0xb1))).toBe(true);
+  expect(sent.length).toBe(before.sent);
+  expect(dtls.hvrGeneration).toBe(before.generation);
+  expect(hello.messageSeq).toBe(1);
+
+  await transport.close().catch(() => {});
+});

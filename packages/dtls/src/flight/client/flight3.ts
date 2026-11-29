@@ -113,25 +113,31 @@ export class Flight3 extends Flight {
    * an older ClientHello (or repeats one already answered) rather than
    * re-challenging the current cookie-bearing ClientHello.
    *
-   * - A message_seq above 0 and not lower than the current ClientHello's
-   *   echoes it (errata 5186, werift): a new cookie is a re-challenge.
    * - A record number this client sent a ClientHello under is taken as an
    *   echo (RFC 6347 §4.2.1; OpenSSL's `DTLSv1_listen()`, werift) and decides
-   *   without the cookie: one below the first record of the current
-   *   ClientHello answers an older copy; one of the current ClientHello is a
-   *   re-challenge, also with message_seq 0 and an unchanged (deterministic)
-   *   cookie, as OpenSSL sends it. A server that numbers its records itself
-   *   and hits such a number by chance with a repeat of the HelloVerifyRequest
-   *   in use makes the client send its ClientHello once more, unchanged (same
-   *   cookie and message_seq, like a retransmission).
-   *   Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello"
+   *   alone, before the cookie and message_seq (a re-challenge resends the
+   *   ClientHello with the same message_seq, so message_seq cannot tell an
+   *   older copy from the current one): a number below the first record of
+   *   the current ClientHello answers an older copy; one of the current
+   *   ClientHello is a re-challenge, also with message_seq 0 and an unchanged
+   *   (deterministic) cookie, as OpenSSL sends it.
+   *   Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a late HVR echoing an older cookie ClientHello copy is ignored although its cookie is new and its message_seq current"
    * - Any other record number is the server's own (a server that numbers
-   *   independently, such as werift before this change): then the cookie
-   *   already in use or a lower message_seq marks an older answer. Known
-   *   limitation: such a server's re-challenge with message_seq 0 is not
-   *   followed; it cannot be told from a late answer to an older copy, and
-   *   following that would resend the ClientHello with a cookie the server
-   *   did not commit.
+   *   independently, such as werift before this change): a new cookie with a
+   *   message_seq above 0 and not lower than the current ClientHello's
+   *   (errata 5186) is a re-challenge; otherwise the cookie already in use or
+   *   a lower message_seq marks an older answer.
+   *   Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a re-challenge from a server that numbers its records independently is followed"
+   * Trade-offs of such an independently numbering server: a number that
+   * collides by chance with a record of this client is judged as an echo. A
+   * re-challenge colliding with an older ClientHello record is ignored until
+   * the server answers the next retransmission (with a new number); a repeat
+   * of the HelloVerifyRequest in use colliding with a current record resends
+   * the same ClientHello (same cookie and message_seq, like a retransmission).
+   * Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello"
+   * Known limitation: its re-challenge with message_seq 0 is not followed; it
+   * cannot be told from a late answer to an older copy, and following that
+   * would resend the ClientHello with a cookie the server did not commit.
    */
   private isStaleHelloVerifyRequest(
     clientHello: ClientHello,
@@ -139,15 +145,6 @@ export class Flight3 extends Flight {
     hvrMessageSeq: number | undefined,
     hvrRecordSequence: number | undefined,
   ) {
-    const sameCookie = clientHello.cookie.equals(verifyReq.cookie);
-    if (
-      !sameCookie &&
-      hvrMessageSeq !== undefined &&
-      hvrMessageSeq > 0 &&
-      hvrMessageSeq >= clientHello.messageSeq
-    ) {
-      return false;
-    }
     const firstRecord = this.dtls.cookieClientHelloFirstRecordSequence;
     if (
       hvrRecordSequence !== undefined &&
@@ -156,7 +153,15 @@ export class Flight3 extends Flight {
     ) {
       return hvrRecordSequence < firstRecord;
     }
+    const sameCookie = clientHello.cookie.equals(verifyReq.cookie);
     if (sameCookie) return true;
+    if (
+      hvrMessageSeq !== undefined &&
+      hvrMessageSeq > 0 &&
+      hvrMessageSeq >= clientHello.messageSeq
+    ) {
+      return false;
+    }
     return (
       hvrMessageSeq !== undefined &&
       clientHello.messageSeq !== undefined &&
