@@ -525,19 +525,16 @@ export class RTCPeerConnection extends EventTarget {
         this.judgedServerOutcomes = new Map();
       } else {
         // The gathering ended: its 701s fire first (while it still reads
-        // "gathering"), then its pending end-of-candidates, then the state
-        // change.
+        // "gathering"), then the state change, then its pending
+        // end-of-candidates (W3C "update the ICE gathering state": the
+        // icegatheringstatechange before the null candidate).
         this.fireUnreachableServerErrors();
-        if (
-          state === "complete" &&
-          this.endOfCandidatesPending &&
-          this.everyGatheringEnded()
-        ) {
-          this.endOfCandidatesPending = false;
-          if (!this.isClosed && this.localDescription)
-            this.fireEndOfCandidates();
-        }
       }
+      const endsCandidates =
+        state === "complete" &&
+        this.endOfCandidatesPending &&
+        this.everyGatheringEnded();
+      if (endsCandidates) this.endOfCandidatesPending = false;
       // A closed connection fires no event (also when a handler of those
       // 701s closed it, or a transport closing mid-gathering ends it).
       if (this.isClosed) return;
@@ -546,6 +543,11 @@ export class RTCPeerConnection extends EventTarget {
         new globalThis.Event("icegatheringstatechange"),
       );
       this.emit("icegatheringstatechange");
+      // テスト: tests/transport/iceGatheringCompletion.test.ts "the state change comes before the end-of-candidates on every surface"
+      // A state-change handler may close the connection.
+      if (endsCandidates && !this.isClosed && this.localDescription) {
+        this.fireEndOfCandidates();
+      }
     });
     this.secureManager.iceConnectionStateChange.subscribe((state) => {
       if (state === "closed") {

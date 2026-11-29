@@ -271,8 +271,18 @@
     - `connect()` は最後の pair が失敗した時点で失敗を読む。そのため、遅れて届く相手の check を待つことにはならない（試作した回帰テストでもそうだった）。
   - 新しい pair（peer-reflexive を含む）ができたときだけ、その失敗を古いものとして扱う。
 - **イベント順序**
-  - background の `null` は、その gathering の 701 の後、`icegatheringstatechange` の前に出す。blocking も同じ順序である（W3C は状態変化が先）。
-  - この順序をチケット 2.2(4) に合わせて保つ。W3C と違うことは `peerConfig.ts` と README に書く。
+  - 当初は「background の `null` を 701 の後、`icegatheringstatechange` の前に出し、W3C と違うことを文書に書く」としていた。この方針は次の再レビューの指摘で改めた（次節）。
+
+### 確認レビュー（2026-11-29、承認後の再レビュー 2 回目）の指摘への対応：`null` と状態変化の順序
+
+- background で保留した `null` は、集約 gathering の完了時に次の順で出す（W3C「update the ICE gathering state」と同じ順序）。
+  1. その gathering の 701
+  2. `icegatheringstatechange`（`iceGatheringStateChange` / `onicegatheringstatechange` / listener）
+  3. `null`（`onIceCandidate` / `onicecandidate` / listener）
+- 状態変化の handler が接続を閉じた場合、`null` は出さない。
+- blocking は従来の順序を変えない（transport ごとの `null` を状態変化より前に出す。既定モードの event 順序を変えない、というチケット 4 章の制約による）。この違いは `peerConfig.ts` に書く。
+- 回帰テスト：`iceGatheringCompletion.test.ts` "the state change comes before the end-of-candidates on every surface"（max-compat の 2 transport と、遅れる TURN）。6 つの面の順序を確かめる。修正前のコードでは失敗する。
+- 集約の状態変化を伴わない経路（新しい BUNDLE owner の終了、transport の `gatheringstatechange`）では、接続の `icegatheringstatechange` が出ないため、順序の問題は起きない。
 
 ### 完了条件
 

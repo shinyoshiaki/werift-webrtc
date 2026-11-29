@@ -937,6 +937,68 @@ describe("iceGatheringCompletion", () => {
       }
     });
 
+    test("the state change comes before the end-of-candidates on every surface", async () => {
+      // Arrange: BUNDLE しない 2 つの audio と、保留した TURN を持つ background の peer。
+      // gathering の完了と end-of-candidates を、3 つの面それぞれで記録する
+      const turn = await createHeldTurnServer();
+      const peer = createTricklePeer({
+        iceServers: [turn.iceServer],
+        bundlePolicy: "max-compat",
+      });
+      const events: string[] = [];
+      const pc = peer.pc;
+      pc.iceGatheringStateChange.subscribe((state) => {
+        if (state === "complete") events.push("state: iceGatheringStateChange");
+      });
+      pc.onicegatheringstatechange = () => {
+        if (pc.iceGatheringState === "complete") {
+          events.push("state: onicegatheringstatechange");
+        }
+      };
+      pc.addEventListener("icegatheringstatechange", () => {
+        if (pc.iceGatheringState === "complete") {
+          events.push("state: icegatheringstatechange");
+        }
+      });
+      pc.onIceCandidate.subscribe((candidate) => {
+        if (!candidate) events.push("null: onIceCandidate");
+      });
+      pc.onicecandidate = ({ candidate }) => {
+        if (!candidate) events.push("null: onicecandidate");
+      };
+      pc.addEventListener("icecandidate", (event) => {
+        if (!(event as { candidate?: unknown }).candidate) {
+          events.push("null: icecandidate");
+        }
+      });
+      try {
+        pc.addTransceiver("audio");
+        pc.addTransceiver("audio");
+        await pc.setLocalDescription(await pc.createOffer());
+
+        // Act: TURN を通し、両方の transport の gathering を終わらせる
+        turn.release();
+        await waitFor(
+          () => events.some((event) => event.startsWith("null")),
+          "no end-of-candidates",
+        );
+        await delay(50);
+
+        // Assert: complete への状態変化が 3 つの面すべてで先に届き、その後で null が 1 回ずつ届く
+        expect(events).toEqual([
+          "state: iceGatheringStateChange",
+          "state: onicegatheringstatechange",
+          "state: icegatheringstatechange",
+          "null: onIceCandidate",
+          "null: onicecandidate",
+          "null: icecandidate",
+        ]);
+      } finally {
+        await pc.close();
+        await turn.close();
+      }
+    });
+
     test("blocking keeps one end-of-candidates per transport, all before it resolves", async () => {
       // Arrange: BUNDLE しない 2 つの audio を持つ blocking の peer (server なし)
       const peer = createTricklePeer({

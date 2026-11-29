@@ -139,8 +139,8 @@ const pc = new RTCPeerConnection({
 pc.onicecandidate = ({ candidate }) => {
   // srflx / relay candidates (with sdpMid, sdpMLineIndex and
   // usernameFragment), then null once, when every transport's gathering
-  // is complete (iceGatheringState already reads "complete"; the null comes
-  // before icegatheringstatechange, unlike W3C's order)
+  // is complete (iceGatheringState already reads "complete"), right after
+  // icegatheringstatechange, as W3C orders them
   signaling.send({ candidate: candidate ?? null });
 };
 
