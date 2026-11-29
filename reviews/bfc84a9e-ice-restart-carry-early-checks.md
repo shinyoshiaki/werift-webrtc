@@ -27,8 +27,24 @@ werift が ICE restart の offer を出すと、Firefox は answer を返す前�
 
 **マージ前に確認してください。**
 
-- **現行コードでは Firefox の実機確認をしていません**（5 節の 2、6 節）。
-- **transport の照合を変えた後、Chrome の E2E を実行していません**（5 節の 3）。
+- **Firefox との直結 harness による全ポリシー・互換モードの確認は、現行コードでしていません**（5 節の 2、6 節）。
+- **Firefox / Chrome の E2E は現行コードで全件成功しましたが、候補のない answer の条件を E2E が再現しているかは確かめていません。**この条件は受け入れテストが担います。
+
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/ice/tests/ice/restart-acceptance.test.ts:1](review-file:packages/ice/tests/ice/restart-acceptance.test.ts:1) の 4 件が、チケットの目的を利用者から見える振る舞いで確かめます。実ソケットの ICE agent 同士で動き、実行は `cd packages/ice && npx vitest run tests/ice/restart-acceptance.test.ts`（約 0.3 秒）です。
+
+| テスト | 確かめること |
+| --- | --- |
+| 9章 | 相手が answer より先に check を送り、以後再送せず、answer に候補がない（Firefox の動き）。この場合も新しい generation で両端が nominate され、データが双方向に届く |
+| 10.10 節 | pranswer で始めた restart でも、候補のない final answer で、provisional と同じ経路に再接続する |
+| 10.11 節 | 未適用の offer を捨てて同じ generation を stage し直しても、届いていた check で再接続する |
+| 9.1 節 | TCP socket に届いた check は、同じアドレスの UDP 候補と組まない |
+
+- 10 回続けて実行し、すべて成功しました。
+- 仕組みを 1 か所ずつ壊した 5 通り（引き継がない、pranswer の generation を外す、stage し直しで戻さない、transport を比べない、記録しない）は、すべていずれかの件で落ちます。
+- 修正前の develop（`55639dc5d`）では 4 件とも落ちます（9章は `ICE negotiation failed`）。詳細はチケット 11 章です。
+- Chrome / Firefox の E2E も `057e72960` で全件成功しました（Firefox 68 件、skip 9 件はすべてブラウザー非対応の理由付き。チケット 10.14 節）。
 
 ## 2. 修正前と修正後の流れ
 
@@ -297,8 +313,8 @@ commit で TURN allocation が差し替わると、古い allocation では応�
 ## 5. レビュアーが確認すべき点とリスク
 
 1. **挙動の変化（restart）**: answer の前に check を受けた restart では、commit 後の checklist に prflx の pair が加わります。answer に候補がある相手でも同じです。再生時には、SPED の fallback flight を直送することもあります。commit 時に `nominated` を捨て、再指名まで送信しない仕様は変えていません。
-2. **Firefox の確認は現行コードより前の結果**: Firefox との直結確認（18/18）は `0767eeacb` が対象です。その後 `ice.ts` と `provisional.ts` を何度も変えています。チケット 9 章はすべてチェック済みですが、一部は移植前の結果に基づきます（10.4 節）。
-3. **transport の照合は restart 以外の live 経路にも効く**: TCP 候補を使う接続では、同じアドレスに UDP 候補があると、以前は UDP 候補と組んでいた check が、新しい TCP の prflx 候補と組むようになります。`packages/ice` と `packages/webrtc` のテストは通っていますが、この変更の後に Chrome の E2E（TCP の経路を含む）は実行していません。
+2. **Firefox の確認の範囲**: 3 ポリシー × 互換モードの直結確認（18/18）は `0767eeacb` が対象で、その後 `ice.ts` と `provisional.ts` を何度も変えています。現行コード（`057e72960`）では、e2e の Firefox スイートが全件成功しています（werift 起点の restart の `ice_restart_node_trigger` を含む。チケット 10.14 節）。ただし、この E2E が「候補のない answer より先に check が届く」条件を再現しているかは確かめていません。この条件は受け入れテストが ICE agent 同士で確かめます。
+3. **transport の照合は restart 以外の live 経路にも効く**: TCP 候補を使う接続では、同じアドレスに UDP 候補があると、以前は UDP 候補と組んでいた check が、新しい TCP の prflx 候補と組むようになります。`packages/ice` と `packages/webrtc` のテスト、および `057e72960` での Chrome（77 件）と Firefox（68 件）の E2E は通っています。
 4. **再指名の途中経過**: commit 直後に B が一時的に選ばれ、その後 A に移ることがあります。確認したのはテスト内の ICE agent 同士で、実際の controlling peer との再指名は試していません。
 5. **32 件の上限が守る範囲**: 1 つの誤った ufrag から大量の check が来ても、別の ufrag の check は押し出されにくい作りです。一方、すべての送信元が 1 件ずつで満杯になった場合は、先に登録された送信元の check から落ちます。
 6. **relay と SPED のテストの範囲**: 閉じた relay のテストは、偽の relay `Protocol` を直接入れています。実際の TURN サーバーで allocation が差し替わる流れは通していません。SPED のテストも、mock の `Protocol` によるものです。
@@ -319,8 +335,12 @@ commit で TURN allocation が差し替わると、古い allocation では応�
 | `npm run type`（ルート） | 成功 |
 | `packages/ice` の `npm test` | 2,442 件が成功、10 件は skip |
 | `packages/webrtc` の `npm test` | 3,476 件が成功、194 件は skip |
+| `npm run e2e`（Chrome、`057e72960`） | 77/77 件、DTLS スイート 31/31 件が成功 |
+| `cd e2e && npm run firefox:record`（Firefox 157、`057e72960`） | 68 件成功、0 件失敗、9 件 skip（理由付き） |
+| 受け入れテスト `restart-acceptance.test.ts` | 4/4 件が成功（10 回連続）。修正前の develop では 4 件とも失敗 |
+| 受け入れテスト追加後の `packages/ice` の `npm test` | 2,446 件が成功 |
 
-未実行: Firefox 実機での相互接続（全ポリシー、互換モード、トリクル）、候補のない answer より先に check が届く経路の Firefox E2E、実 TURN サーバーでの allocation の差し替え、Chrome の E2E、webrtc の `pbt:deep`、negotiation-diff の seeds 41–80。
+未実行: Firefox 実機での相互接続（全ポリシー、互換モード、トリクル）、候補のない answer より先に check が届く経路の Firefox E2E、実 TURN サーバーでの allocation の差し替え、webrtc の `pbt:deep`、negotiation-diff の seeds 41–80。
 
 ### 途中のリビジョンでの結果（チケットからの転記。HEAD の結果ではない）
 
