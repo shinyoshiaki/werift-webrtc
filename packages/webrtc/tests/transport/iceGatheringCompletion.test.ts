@@ -254,6 +254,70 @@ describe("iceGatheringCompletion", () => {
       }
     });
 
+    test("a change queued behind a pending setLocalDescription() does not affect the queued call", async () => {
+      // Arrange: background の peer、保留した TURN、host 段階を保留した先行 SLD
+      const turn = await createHeldTurnServer();
+      const peer = createTricklePeer({ iceServers: [turn.iceServer] });
+      try {
+        peer.pc.addTransceiver("audio");
+        const releaseHost = holdHostStage(iceTransportOf(peer.pc));
+        const first = peer.pc.setLocalDescription(await peer.pc.createOffer());
+        let secondSettled = false;
+        // 2 回目は background のまま呼び出し開始 (先行操作の後ろで待つ)
+        const second = peer.pc.setLocalDescription().then(() => {
+          secondSettled = true;
+        });
+
+        // Act: 2 回目の呼び出し後に blocking へ変更し、host 段階を進める
+        await delay(50);
+        peer.pc.setConfiguration({ iceGatheringCompletion: "blocking" });
+        releaseHost();
+        await first;
+        await second;
+
+        // Assert: 2 回目は呼び出し時の background のまま、TURN (保留中) を待たずに resolve した
+        expect(secondSettled).toBe(true);
+        expect(peer.pc.iceGatheringState).toBe("gathering");
+      } finally {
+        await peer.pc.close();
+        await turn.close();
+      }
+    });
+
+    test("blocking after a background setLocalDescription() waits for the gathering still running", async () => {
+      // Arrange: background の offer を適用済みで、TURN だけ保留中の peer
+      const turn = await createHeldTurnServer();
+      const peer = createTricklePeer({ iceServers: [turn.iceServer] });
+      try {
+        await applyLocalOffer(peer);
+        expect(peer.pc.iceGatheringState).toBe("gathering");
+
+        // Act: blocking に変更して次の offer を適用する (TURN は保留のまま)
+        peer.pc.setConfiguration({ iceGatheringCompletion: "blocking" });
+        let settled = false;
+        const next = peer.pc.setLocalDescription().then(() => {
+          settled = true;
+        });
+        await delay(300);
+
+        // Assert: 進行中の収集 (TURN) が終わるまで resolve しない
+        expect(settled).toBe(false);
+
+        // Act: TURN を通す
+        turn.release();
+        await next;
+
+        // Assert: relay を含んだ状態で resolve し、blocking の localDescription に relay が載る
+        expect(sdpCandidateTypes(peer.pc.localDescription!.sdp).sort()).toEqual(
+          ["host", "relay"],
+        );
+        expect(peer.pc.iceGatheringState).toBe("complete");
+      } finally {
+        await peer.pc.close();
+        await turn.close();
+      }
+    });
+
     test.each([["host"], [""], [1], [null]])(
       "an invalid value %j is a TypeError",
       (value) => {
