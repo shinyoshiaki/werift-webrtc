@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### 🚀 Features
+
+- **`iceGatheringCompletion: "background"`: Trickle ICE without waiting for STUN / TURN** (`werift`, `werift-ice`). A new `PeerConfig` option (`"blocking"` by default, the historical behavior). With `"background"`, `setLocalDescription()` resolves once the description is applied and the host candidates are gathered, instead of after every TURN allocation and the representative server-reflexive queries (which a slow or unreachable server could hold for 13–25 s). The description's credentials, fingerprint, m-lines and BUNDLE group are final; its candidates are the host ones so far, without `a=end-of-candidates`, and `iceGatheringState` stays `"gathering"`. Server-reflexive and relay candidates trickle through `onicecandidate` / `icecandidate` / `onIceCandidate`, are added to `pendingLocalDescription` / `currentLocalDescription` (W3C "surface the candidate"), and are followed by one end-of-candidates `null` and `"complete"`. Validation errors still reject; gathering failures are `icecandidateerror` / `onIceGatheringError` events. An answer starts its connectivity checks at once (late relay candidates are paired as they come), and the next `setRemoteDescription()` / `addIceCandidate()` / `createOffer()` no longer waits for the gathering. A new BUNDLE owner transport of a renegotiated local offer trickles the same way; `createAnswer()` still gathers one before it returns. The mode is read when each `setLocalDescription()` starts (`setConfiguration()` changes it; another value is a `TypeError`); `compatibility: "standard"` does not set it, and the STUN / TURN timeouts are unchanged. `werift-ice`: `Connection.waitForHostCandidates()` (optional `IceConnection.waitForHostCandidates`) resolves once the current generation's host candidates are reported. `RTCIceTransport.gather({ until: "host" })` waits for that stage only. See "Trickle ICE" in `packages/webrtc/README.md`; `examples/ice/trickle/offer.ts` uses it.
+
 ## v0.30.0
 
 This release collects everything merged since v0.29.0.

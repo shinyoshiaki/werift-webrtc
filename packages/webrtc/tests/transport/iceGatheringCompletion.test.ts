@@ -1,0 +1,697 @@
+import { vi } from "vitest";
+import { RTCPeerConnection } from "../../src";
+import { createRewrittenOffer } from "../negotiation/harness/negotiationTransactionUtils";
+import {
+  activeResourceCount,
+  applyLocalOffer,
+  createHeldTurnServer,
+  createSilentStunServer,
+  createTricklePair,
+  createTricklePeer,
+  delay,
+  exchangeTrickle,
+  gatheringComplete,
+  hasEndOfCandidates,
+  holdHostStage,
+  iceTransportOf,
+  sdpCandidateLines,
+  sdpCandidateTypes,
+  sdpMediaSection,
+  sdpUfrags,
+  trickleTo,
+  waitFor,
+} from "./iceGatheringCompletionUtils";
+
+describe("iceGatheringCompletion", () => {
+  describe("background: setLocalDescription() does not wait for slow servers", () => {
+    test("resolves at the host candidates while the TURN allocation and STUN query hang", async () => {
+      // Arrange: 応答しない STUN と、datagram を保留する TURN を持つ peer
+      const turn = await createHeldTurnServer();
+      const stun = await createSilentStunServer();
+      const peer = createTricklePeer({
+        iceServers: [{ urls: stun.url }, turn.iceServer],
+        iceStunGatherTimeout: 3,
+      });
+      try {
+        // Act: offer を適用する (TURN / STUN は保留中)
+        const elapsed = await applyLocalOffer(peer);
+
+        // Assert: server を待たずに resolve し、host candidate だけを含む SDP で gathering 中
+        expect(elapsed).toBeLessThan(2500);
+        expect(peer.pc.iceGatheringState).toBe("gathering");
+        const sdp = peer.pc.localDescription!.sdp;
+        expect(sdpCandidateTypes(sdp)).toEqual(["host"]);
+        expect(hasEndOfCandidates(sdp)).toBe(false);
+        expect(peer.trickled.filter(({ type }) => type === null)).toEqual([]);
+
+        // Act: TURN の保留を解き、gathering の完了を待つ
+        turn.release();
+        await gatheringComplete(peer.pc);
+
+        // Assert: relay が resolve 後に trickle され、最後に null が 1 回だけ来る
+        const types = peer.trickled.map(({ type }) => type);
+        expect(types.filter((type) => type === null)).toHaveLength(1);
+        expect(types.at(-1)).toBeNull();
+        const relay = peer.trickled.find(({ type }) => type === "relay")!;
+        expect(relay.afterResolve).toBe(true);
+        expect(relay.sdpMid).toBe("0");
+        expect(relay.sdpMLineIndex).toBe(0);
+        expect(relay.usernameFragment).toBe(sdpUfrags(sdp)[0]);
+        // STUN は応答しないので 701 が gathering の終了前に出る
+        expect(peer.errors.map(({ errorCode }) => errorCode)).toEqual([701]);
+      } finally {
+        await peer.pc.close();
+        await turn.close();
+        await stun.close();
+      }
+    });
+
+    test("trickled candidates are added to localDescription", async () => {
+      // Arrange: TURN を保留した peer で offer を適用済み
+      const turn = await createHeldTurnServer();
+      const peer = createTricklePeer({ iceServers: [turn.iceServer] });
+      try {
+        await applyLocalOffer(peer);
+        const before = peer.pc.localDescription!.sdp;
+
+        // relay の icecandidate を受けた時点の localDescription を記録する
+        let afterRelay = "";
+        peer.pc.onIceCandidate.subscribe((candidate) => {
+          if (candidate?.candidate.includes(" typ relay")) {
+            afterRelay = peer.pc.localDescription!.sdp;
+          }
+        });
+
+        // Act: relay を届かせ、gathering を完了させる
+        turn.release();
+        await gatheringComplete(peer.pc);
+        const after = peer.pc.localDescription!.sdp;
+
+        // Assert: relay は通知と同時に pending local description へ入り、end-of-candidates は最後に付く
+        expect(sdpCandidateTypes(afterRelay).sort()).toEqual(["host", "relay"]);
+        expect(hasEndOfCandidates(afterRelay)).toBe(false);
+        expect(peer.pc.pendingLocalDescription!.sdp).toBe(after);
+        expect(sdpCandidateTypes(after).sort()).toEqual(["host", "relay"]);
+        expect(hasEndOfCandidates(after)).toBe(true);
+        // 資格情報 / fingerprint / m-line は resolve 時点から変わらない
+        const stable = (sdp: string) =>
+          sdp
+            .split("\r\n")
+            .filter(
+              (line) =>
+                line.startsWith("a=ice-") ||
+                line.startsWith("a=fingerprint") ||
+                line.startsWith("a=setup") ||
+                line.startsWith("m=") ||
+                line.startsWith("a=mid") ||
+                line.startsWith("a=group"),
+            );
+        expect(stable(after)).toEqual(stable(before));
+        // 通知された候補はすべて SDP に入っている
+        const lines = sdpCandidateLines(after);
+        for (const { candidate } of peer.trickled.filter(({ type }) => type)) {
+          expect(lines).toContain(`a=${candidate}`);
+        }
+      } finally {
+        await peer.pc.close();
+        await turn.close();
+      }
+    });
+
+    test("without servers the gathering is complete when it resolves", async () => {
+      // Arrange: server の無い background peer
+      const peer = createTricklePeer();
+      try {
+        // Act: offer を適用する
+        await applyLocalOffer(peer);
+
+        // Assert: 待つものが無いので resolve 時点で complete、SDP も完全
+        expect(peer.pc.iceGatheringState).toBe("complete");
+        expect(hasEndOfCandidates(peer.pc.localDescription!.sdp)).toBe(true);
+        expect(peer.trickled.map(({ type }) => type)).toEqual(["host", null]);
+      } finally {
+        await peer.pc.close();
+      }
+    });
+
+    test("relay-only policy: resolves with no candidate", async () => {
+      // Arrange: relay だけを集める peer と保留した TURN
+      const turn = await createHeldTurnServer();
+      const peer = createTricklePeer({
+        iceServers: [turn.iceServer],
+        iceTransportPolicy: "relay",
+      });
+      try {
+        // Act: offer を適用する
+        await applyLocalOffer(peer);
+
+        // Assert: host が無いので candidate 0 個、gathering 中
+        expect(sdpCandidateTypes(peer.pc.localDescription!.sdp)).toEqual([]);
+        expect(peer.pc.iceGatheringState).toBe("gathering");
+
+        // Act: TURN を通す
+        turn.release();
+        await gatheringComplete(peer.pc);
+
+        // Assert: relay と null が resolve 後に来る
+        expect(peer.trickled.map(({ type }) => type)).toEqual(["relay", null]);
+        expect(peer.trickled.every(({ afterResolve }) => afterResolve)).toBe(
+          true,
+        );
+      } finally {
+        await peer.pc.close();
+        await turn.close();
+      }
+    });
+  });
+
+  describe("blocking (default) keeps the historical wait", () => {
+    test.each([
+      ["default", {}],
+      ["explicit blocking", { iceGatheringCompletion: "blocking" as const }],
+    ])("%s: the description is complete when it resolves", async (_, mode) => {
+      // Arrange: 300 ms 後に保留を解く TURN を持つ peer
+      const turn = await createHeldTurnServer();
+      const peer = createTricklePeer({
+        iceServers: [turn.iceServer],
+        iceGatheringCompletion: undefined,
+        ...mode,
+      });
+      try {
+        const releasing = delay(300).then(() => turn.release());
+
+        // Act: offer を適用する
+        const elapsed = await applyLocalOffer(peer);
+        await releasing;
+
+        // Assert: TURN を待って resolve し、全候補と end-of-candidates を含み、候補はすべて resolve 前に出ている
+        expect(elapsed).toBeGreaterThanOrEqual(250);
+        const sdp = peer.pc.localDescription!.sdp;
+        expect(sdpCandidateTypes(sdp).sort()).toEqual(["host", "relay"]);
+        expect(hasEndOfCandidates(sdp)).toBe(true);
+        expect(peer.pc.iceGatheringState).toBe("complete");
+        expect(peer.trickled.map(({ type }) => type)).toEqual([
+          "host",
+          "relay",
+          null,
+        ]);
+        expect(peer.trickled.some(({ afterResolve }) => afterResolve)).toBe(
+          false,
+        );
+      } finally {
+        await peer.pc.close();
+        await turn.close();
+      }
+    });
+  });
+
+  describe("setConfiguration()", () => {
+    test("a change applies from the next setLocalDescription()", async () => {
+      // Arrange: blocking で始め、保留した TURN を持つ peer
+      const turn = await createHeldTurnServer();
+      const peer = createTricklePeer({
+        iceServers: [turn.iceServer],
+        iceGatheringCompletion: "blocking",
+      });
+      try {
+        // Act: background に切り替えてから offer を適用する
+        peer.pc.setConfiguration({ iceGatheringCompletion: "background" });
+        await applyLocalOffer(peer);
+
+        // Assert: 新しいモードで server を待たずに resolve する
+        expect(peer.pc.iceGatheringState).toBe("gathering");
+        expect(peer.pc.getConfiguration().iceGatheringCompletion).toBe(
+          "background",
+        );
+      } finally {
+        await peer.pc.close();
+        await turn.close();
+      }
+    });
+
+    test("a change during setLocalDescription() does not affect it", async () => {
+      // Arrange: background の peer と保留した TURN (host 段階も保留する)
+      const turn = await createHeldTurnServer();
+      const peer = createTricklePeer({ iceServers: [turn.iceServer] });
+      try {
+        peer.pc.addTransceiver("audio");
+        const releaseHost = holdHostStage(iceTransportOf(peer.pc));
+        const applying = peer.pc.setLocalDescription(
+          await peer.pc.createOffer(),
+        );
+
+        // Act: 適用中に blocking へ戻し、host 段階を進める
+        await delay(50);
+        peer.pc.setConfiguration({ iceGatheringCompletion: "blocking" });
+        releaseHost();
+        await applying;
+
+        // Assert: 呼び出し開始時の background のまま TURN を待たずに resolve した
+        expect(peer.pc.iceGatheringState).toBe("gathering");
+      } finally {
+        await peer.pc.close();
+        await turn.close();
+      }
+    });
+
+    test.each([["host"], [""], [1], [null]])(
+      "an invalid value %j is a TypeError",
+      (value) => {
+        // Arrange: 既定の peer
+        const pc = new RTCPeerConnection();
+        try {
+          // Act / Assert: 不正な値は constructor でも setConfiguration でも TypeError
+          expect(() =>
+            pc.setConfiguration({ iceGatheringCompletion: value as never }),
+          ).toThrow(TypeError);
+          expect(
+            () =>
+              new RTCPeerConnection({
+                iceGatheringCompletion: value as never,
+              }),
+          ).toThrow(TypeError);
+          expect(pc.getConfiguration().iceGatheringCompletion).toBe("blocking");
+        } finally {
+          void pc.close();
+        }
+      },
+    );
+  });
+
+  describe("operations chain", () => {
+    test("the next operations do not wait for the background gathering", async () => {
+      // Arrange: offerer だけが保留した TURN を使う peer の組
+      const pair = await createTricklePair();
+      try {
+        // Act: offer / answer を交換し、続けて addIceCandidate と次の createOffer を行う (TURN は保留のまま)
+        await exchangeTrickle(pair);
+        await pair.offerer.pc.addIceCandidate(
+          pair.answerer.trickled.find(({ type }) => type === "host")!,
+        );
+        const next = await pair.offerer.pc.createOffer();
+
+        // Assert: どれも TURN を待たずに完了し、offerer は gathering 中のまま stable になった
+        expect(pair.offerer.pc.signalingState).toBe("stable");
+        expect(pair.offerer.pc.iceGatheringState).toBe("gathering");
+        expect(next.sdp).toContain("a=ice-ufrag:");
+
+        // Act: TURN を通して gathering を完了させる
+        pair.turn.release();
+        await gatheringComplete(pair.offerer.pc);
+
+        // Assert: 同じ候補は二度通知されず、current local description にも重複が無い
+        const candidates = pair.offerer.trickled
+          .filter(({ type }) => type)
+          .map(({ candidate }) => candidate);
+        expect(new Set(candidates).size).toBe(candidates.length);
+        const lines = sdpCandidateLines(
+          pair.offerer.pc.currentLocalDescription!.sdp,
+        );
+        expect(new Set(lines).size).toBe(lines.length);
+        expect(sdpCandidateTypes(lines.join("\r\n")).sort()).toEqual([
+          "host",
+          "relay",
+        ]);
+        expect(
+          pair.offerer.trickled.filter(({ type }) => type === null),
+        ).toHaveLength(1);
+      } finally {
+        await pair.close();
+      }
+    });
+  });
+
+  describe("renegotiation", () => {
+    test("a new BUNDLE owner transport trickles", async () => {
+      // Arrange: 2 つの audio を BUNDLE で交渉済みの組 (offerer だけが TURN を使う)
+      const pair = await createTricklePair();
+      const { offerer } = pair;
+      try {
+        offerer.pc.addTransceiver("audio");
+        offerer.pc.addTransceiver("audio");
+        pair.turn.release();
+        await exchangeTrickle(pair);
+        await gatheringComplete(offerer.pc);
+        // 次の allocation (分かれた transport の分) を保留する
+        pair.turn.proxy.hold();
+        const split = await createRewrittenOffer(offerer.pc, (sdp) =>
+          sdp.replace(/^a=group:BUNDLE 0 1/m, "a=group:BUNDLE 0"),
+        );
+        const before = offerer.trickled.length;
+
+        // Act: MID 1 を BUNDLE から外した offer を適用する
+        await offerer.pc.setLocalDescription(split);
+        const atResolve = offerer.trickled.slice(before);
+        const sdpAtResolve = offerer.pc.localDescription!.sdp;
+
+        // Assert: 新しい transport の host だけが出て、null はまだ出ない
+        expect(atResolve.map(({ type, sdpMid }) => [type, sdpMid])).toEqual([
+          ["host", "1"],
+        ]);
+        const mid1 = sdpMediaSection(sdpAtResolve, "1");
+        expect(sdpCandidateTypes(mid1)).toEqual(["host"]);
+        expect(hasEndOfCandidates(mid1)).toBe(false);
+
+        // Act: 保留した allocation を通す
+        pair.turn.release();
+        await waitFor(
+          () =>
+            offerer.trickled.slice(before).some(({ type }) => type === null),
+          "the new transport did not end its candidates",
+        );
+
+        // Assert: relay と null が MID 1 について 1 回ずつ後から出て、SDP にも入る
+        expect(
+          offerer.trickled
+            .slice(before)
+            .map(({ type, sdpMid }) => [type, sdpMid]),
+        ).toEqual([
+          ["host", "1"],
+          ["relay", "1"],
+          [null, undefined],
+        ]);
+        const mid1After = sdpMediaSection(
+          offerer.pc.localDescription!.sdp,
+          "1",
+        );
+        expect(sdpCandidateTypes(mid1After).sort()).toEqual(["host", "relay"]);
+        expect(hasEndOfCandidates(mid1After)).toBe(true);
+      } finally {
+        await pair.close();
+      }
+    });
+  });
+
+  describe("connectivity over a relay trickled after the description", () => {
+    test.each([["offerer"], ["answerer"]] as const)(
+      "relay-only %s: connects once its relay candidate trickles",
+      async (heldSide) => {
+        // Arrange: held side は relay だけを使い、TURN を保留する
+        const pair = await createTricklePair({
+          heldSide,
+          [heldSide]: { iceTransportPolicy: "relay" },
+        });
+        try {
+          // Act: 候補の無い description で交換し、その後に TURN を通す
+          await exchangeTrickle(pair);
+          expect(sdpCandidateTypes(pair.held.pc.localDescription!.sdp)).toEqual(
+            [],
+          );
+          pair.turn.release();
+
+          // Assert: resolve 後に trickle した relay だけで両者が接続する
+          await waitFor(
+            () =>
+              pair.offerer.pc.connectionState === "connected" &&
+              pair.answerer.pc.connectionState === "connected",
+            "peers did not connect over the trickled relay",
+          );
+          const relay = pair.held.trickled.find(
+            ({ type }) => type === "relay",
+          )!;
+          expect(relay.afterResolve).toBe(true);
+        } finally {
+          await pair.close();
+        }
+      },
+    );
+  });
+
+  describe("errors", () => {
+    test("a validation error still rejects", async () => {
+      // Arrange: background の peer と、自分で作っていない offer
+      const peer = createTricklePeer();
+      const other = createTricklePeer();
+      try {
+        other.pc.addTransceiver("audio");
+        const foreign = await other.pc.createOffer();
+
+        // Act / Assert: 適用は InvalidModificationError で reject される
+        await expect(peer.pc.setLocalDescription(foreign)).rejects.toThrow(
+          expect.objectContaining({ name: "InvalidModificationError" }),
+        );
+        expect(peer.pc.signalingState).toBe("stable");
+      } finally {
+        await Promise.all([peer.pc.close(), other.pc.close()]);
+      }
+    });
+
+    test("a TURN authentication failure is an icecandidateerror, not a rejection", async () => {
+      // Arrange: 誤った資格情報で TURN を使う background peer
+      const turn = await createHeldTurnServer();
+      turn.release();
+      const peer = createTricklePeer({
+        iceServers: [{ ...turn.iceServer, credential: "wrong" }],
+      });
+      try {
+        // Act: offer を適用し、gathering の完了を待つ
+        await applyLocalOffer(peer);
+        await gatheringComplete(peer.pc);
+
+        // Assert: TURN の 4xx が icecandidateerror で届き、gathering は完了する
+        expect(peer.errors.length).toBeGreaterThan(0);
+        expect(peer.errors[0].errorCode).toBeGreaterThanOrEqual(400);
+        expect(peer.trickled.at(-1)!.type).toBeNull();
+      } finally {
+        await peer.pc.close();
+        await turn.close();
+      }
+    });
+
+    test("a TURN server whose name does not resolve does not hold the description", async () => {
+      // Arrange: 解決できない名前の TURN を使う background peer
+      const peer = createTricklePeer({
+        iceServers: [
+          {
+            urls: "turn:werift-unresolvable.invalid:3478?transport=udp",
+            username: "user",
+            credential: "pass",
+          },
+        ],
+      });
+      try {
+        // Act: offer を適用し、gathering の完了を待つ
+        const elapsed = await applyLocalOffer(peer);
+        await gatheringComplete(peer.pc);
+
+        // Assert: 名前解決 (上限あり) 以外は待たず、失敗は gathering の event として届く
+        expect(elapsed).toBeLessThan(2500);
+        expect(sdpCandidateTypes(peer.pc.localDescription!.sdp)).toEqual([
+          "host",
+        ]);
+        expect(peer.errors.map(({ errorCode }) => errorCode)).toContain(701);
+      } finally {
+        await peer.pc.close();
+      }
+    });
+
+    test("a failing ICE agent reports gathering-failed and setLocalDescription() resolves", async () => {
+      // Arrange: gatherCandidates が失敗する agent を持つ background peer
+      const peer = createTricklePeer();
+      peer.pc.addTransceiver("audio");
+      const connection = iceTransportOf(peer.pc).connection;
+      vi.spyOn(connection, "gatherCandidates").mockRejectedValue(
+        new Error("boom"),
+      );
+      try {
+        // Act: offer を適用する
+        await peer.pc.setLocalDescription(await peer.pc.createOffer());
+        await gatheringComplete(peer.pc);
+
+        // Assert: reject せず gathering-failed が届き、gathering は完了扱いになる
+        expect(peer.gatheringErrors).toContain("gathering-failed");
+        expect(peer.trickled.at(-1)!.type).toBeNull();
+      } finally {
+        await peer.pc.close();
+      }
+    });
+  });
+
+  /**
+   * {close, rollback, ICE restart} × {before the host stage, waiting for
+   * TURN} × {offerer, answerer}: the side that waits for TURN gathers in
+   * the background when the action happens.
+   */
+  describe("lifecycle matrix", () => {
+    type Action = "close" | "rollback" | "restart";
+    type Phase = "beforeHost" | "turnWait";
+    type Side = "offerer" | "answerer";
+    const cases: [Action, Phase, Side][] = [];
+    for (const action of ["close", "rollback", "restart"] as const) {
+      for (const phase of ["beforeHost", "turnWait"] as const) {
+        for (const side of ["offerer", "answerer"] as const) {
+          cases.push([action, phase, side]);
+        }
+      }
+    }
+
+    test.each(cases)("%s %s on the %s", async (action, phase, side) => {
+      // Arrange: side だけが保留した TURN を使う peer の組 (UDP socket 数の基準を先に取る)
+      const pair = await createTricklePair({ heldSide: side });
+      const socketsBefore = activeResourceCount("UDPWrap");
+      const { offerer, answerer, held } = pair;
+      const other = side === "offerer" ? answerer : offerer;
+      try {
+        offerer.pc.createDataChannel("matrix");
+        if (side === "answerer") {
+          await offerer.pc.setLocalDescription(await offerer.pc.createOffer());
+          await answerer.pc.setRemoteDescription(offerer.pc.localDescription!);
+        }
+        const releaseHost =
+          phase === "beforeHost"
+            ? holdHostStage(iceTransportOf(held.pc))
+            : () => {};
+        const local =
+          side === "offerer"
+            ? offerer.pc.createOffer()
+            : answerer.pc.createAnswer();
+        const applying = held.pc.setLocalDescription(await local);
+        const applied = applying.then(() => held.markResolved());
+        // close で reject されうる。結果は Assert で確かめる
+        applied.catch(() => {});
+        if (phase === "turnWait") await applied;
+        const firstUfrag = iceTransportOf(held.pc).connection.localUsername;
+        // 相手側へ description を渡す (適用が終わってから。offer を取り消す場合は渡さない)
+        const signals = !(action === "rollback" && side === "offerer");
+        const signalled = applied.then(async () => {
+          if (!signals) return;
+          if (side === "offerer") {
+            await answerer.pc.setRemoteDescription(
+              offerer.pc.localDescription!,
+            );
+            await answerer.pc.setLocalDescription(
+              await answerer.pc.createAnswer(),
+            );
+            await offerer.pc.setRemoteDescription(
+              answerer.pc.localDescription!,
+            );
+          } else {
+            await offerer.pc.setRemoteDescription(
+              answerer.pc.localDescription!,
+            );
+          }
+        });
+        signalled.catch(() => {});
+
+        // Act: phase の時点で action を行う
+        let afterAction = 0;
+        let acting: Promise<unknown>;
+        if (action === "close") {
+          acting = held.pc.close();
+          await acting;
+          afterAction = held.trickled.length;
+          releaseHost();
+        } else if (action === "rollback") {
+          acting = (async () => {
+            if (side === "offerer") {
+              // 初回 offer を取り消す (適用待ちの後ろに並ぶ)
+              await held.pc.setLocalDescription({ type: "rollback" });
+            } else {
+              // answer の gathering 中に自分の offer を出して取り消す
+              await applied;
+              await held.pc.setLocalDescription(await held.pc.createOffer());
+              await held.pc.setLocalDescription({ type: "rollback" });
+            }
+            afterAction = held.trickled.length;
+          })();
+          await delay(50);
+          releaseHost();
+          await acting;
+        } else {
+          acting = (async () => {
+            await signalled;
+            // offerer が restart offer を出し、answer まで交換する
+            offerer.pc.restartIce();
+            await offerer.pc.setLocalDescription(
+              await offerer.pc.createOffer(),
+            );
+            await answerer.pc.setRemoteDescription(
+              offerer.pc.localDescription!,
+            );
+            await answerer.pc.setLocalDescription(
+              await answerer.pc.createAnswer(),
+            );
+            await offerer.pc.setRemoteDescription(
+              answerer.pc.localDescription!,
+            );
+            afterAction = held.trickled.length;
+          })();
+          await delay(50);
+          releaseHost();
+          await acting;
+        }
+        // 保留した TURN を通し、残りの gathering を終わらせる
+        pair.turn.release();
+        const settled = await Promise.allSettled([applying, signalled]);
+        if (action !== "close") await gatheringComplete(held.pc);
+        await delay(100);
+
+        // Assert: SLD の Promise は settle し、action ごとの世代の約束を守る
+        if (action === "close") {
+          // close() に追い越された適用は InvalidStateError で reject される (beforeHost)
+          if (phase === "beforeHost") {
+            expect(settled[0].status).toBe("rejected");
+          }
+        } else {
+          expect(settled.map(({ status }) => status)).toEqual([
+            "fulfilled",
+            "fulfilled",
+          ]);
+        }
+        const later = held.trickled.slice(afterAction);
+        if (action === "close") {
+          expect(held.pc.connectionState).toBe("closed");
+          expect(later).toEqual([]);
+        } else if (action === "rollback" && side === "offerer") {
+          // 取り消した offer の候補 / null は出ない
+          expect(later).toEqual([]);
+          expect(held.pc.localDescription).toBeNull();
+        } else if (action === "rollback") {
+          // answer の世代はそのまま続き、relay と null が 1 回ずつ出る
+          expect(later.map(({ type }) => type)).toEqual(["relay", null]);
+          expect(
+            later.every(({ usernameFragment, type }) =>
+              type === null ? true : usernameFragment === firstUfrag,
+            ),
+          ).toBe(true);
+          const sdp = held.pc.currentLocalDescription!.sdp;
+          expect(sdpCandidateTypes(sdp).sort()).toEqual(["host", "relay"]);
+          expect(hasEndOfCandidates(sdp)).toBe(true);
+        } else {
+          // restart 後は新しい世代の候補だけが出て、新しい description に古い候補は混ざらない
+          const sdp = held.pc.currentLocalDescription!.sdp;
+          const ufrag = sdpUfrags(sdp)[0];
+          expect(ufrag).not.toBe(firstUfrag);
+          expect(
+            later
+              .filter(({ type }) => type !== null)
+              .every(({ usernameFragment }) => usernameFragment === ufrag),
+          ).toBe(true);
+          expect(
+            later.filter(({ type }) => type === null).length,
+          ).toBeLessThanOrEqual(1);
+          expect(
+            sdpCandidateTypes(sdp).filter((t) => t === "relay").length,
+          ).toBeLessThanOrEqual(1);
+          for (const line of sdpCandidateLines(sdp)) {
+            expect(line).not.toContain(`ufrag ${firstUfrag}`);
+          }
+        }
+        // 701 は出ない (server は保留しただけ)
+        expect(held.errors).toEqual([]);
+        expect(other.pc.signalingState).not.toBe("closed");
+
+        // Act: 両 peer を閉じる
+        await Promise.allSettled([offerer.pc.close(), answerer.pc.close()]);
+        await delay(100);
+
+        // Assert: TURN allocation / socket は残らない
+        expect(activeResourceCount("UDPWrap")).toBeLessThanOrEqual(
+          socketsBefore,
+        );
+      } finally {
+        await pair.close();
+      }
+    });
+  });
+});

@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import {
   clonePeerConfiguration,
   generateDefaultPeerConfig,
+  type IceGatheringCompletion,
   mergePeerConfiguration,
   type PeerConfig,
   type RTCPeerConnectionConfig,
@@ -63,6 +64,7 @@ import { type RTCSessionDescriptionInit, SDPManager } from "./sdpManager";
 import { SecureTransportManager } from "./secureTransportManager";
 import type { DtlsRole, RTCDtlsTransport } from "./transport/dtls";
 import type {
+  GatherUntil,
   IceCandidateErrorDetails,
   IceGathererState,
   RTCIceCandidate,
@@ -95,6 +97,8 @@ export {
   DtlsHandshakeValidationModes,
   defaultPeerConfig,
   findCodecByMimeType,
+  type IceGatheringCompletion,
+  IceGatheringCompletionModes,
   MLineReuseModes,
   type PeerConfig,
   type RTCBundlePolicy,
@@ -227,6 +231,13 @@ export class RTCPeerConnection extends EventTarget {
   };
   /** Marks the running operation's description as applied (see descriptionTail). */
   private markDescriptionApplied = () => {};
+  /**
+   * `iceGatheringCompletion` of the setLocalDescription() that applied the
+   * local description in place: with `"background"` a trickled candidate is
+   * also added to it (the "blocking" description is complete when it
+   * resolves, so it keeps its historical shape).
+   */
+  private localGatheringCompletion: IceGatheringCompletion = "blocking";
   private lastCreatedAnswer?: RTCSessionDescription;
   /** Reusable by a parameterless setLocalDescription while still valid. */
   private lastCreatedOffer?: RTCSessionDescription;
@@ -1176,7 +1187,7 @@ export class RTCPeerConnection extends EventTarget {
     iceTransport.onIceServerReached.subscribe((urls) => {
       if (
         this.isClosed ||
-        this.negotiation.isPendingOnlyTransport(iceTransport.id)
+        this.negotiation.holdsGatheringEventsOf(iceTransport.id)
       ) {
         return;
       }
@@ -1191,7 +1202,7 @@ export class RTCPeerConnection extends EventTarget {
       // テスト: iceGatheringError.test.ts「nothing is reported after close」「a transport a rollback discards」「without BUNDLE each transport」
       if (
         this.isClosed ||
-        this.negotiation.isPendingOnlyTransport(iceTransport.id)
+        this.negotiation.holdsGatheringEventsOf(iceTransport.id)
       ) {
         return;
       }
@@ -1202,7 +1213,7 @@ export class RTCPeerConnection extends EventTarget {
       // (pending only) is not announced, as for its candidates.
       if (
         this.isClosed ||
-        this.negotiation.isPendingOnlyTransport(iceTransport.id)
+        this.negotiation.holdsGatheringEventsOf(iceTransport.id)
       ) {
         return;
       }
@@ -1221,7 +1232,7 @@ export class RTCPeerConnection extends EventTarget {
     iceTransport.onIceCandidate.subscribe((candidate) => {
       if (
         this.applyingIceRestart ||
-        this.negotiation.isPendingOnlyTransport(iceTransport.id)
+        this.negotiation.holdsGatheringEventsOf(iceTransport.id)
       )
         return;
       if (!this.localDescription) {
@@ -1254,6 +1265,19 @@ export class RTCPeerConnection extends EventTarget {
         log("no accepted m-line owns the ice transport", iceTransport.id);
         return;
       }
+      // W3C "surface the candidate": with "background" the description was
+      // signalled before this candidate, so it is added to the description
+      // too (refreshing keeps the applied generation, so a replaced
+      // generation's candidate is not added).
+      // テスト: tests/transport/iceGatheringCompletion.test.ts "trickled candidates are added to localDescription"
+      if (this.localGatheringCompletion === "background") {
+        this.sdpManager.setLocal(
+          this._localDescription,
+          this.transceiverManager.getTransceivers(),
+          this.sctpTransport,
+          this.negotiation.transportByMid,
+        );
+      }
       this.secureManager.handleNewIceCandidate({
         candidate,
         sdpMid: owner.mid,
@@ -1268,11 +1292,24 @@ export class RTCPeerConnection extends EventTarget {
   private resolveLocalCandidateOwner(iceTransport: RTCIceTransport) {
     const description = this._localDescription;
     if (!description) return;
+    // A pending-only transport (a new BUNDLE owner a background offer still
+    // gathers for, see markTrickling) is bound to its m-lines only by the
+    // proposal until the answer commits it.
+    const pendingOnly = this.negotiation.isPendingOnlyTransport(
+      iceTransport.id,
+    );
     const owners = description.media
       .map((media, index) => ({ media, index }))
       .filter(({ media }) => {
         if (media.port === 0) return false;
         const mid = media.rtp.muxId;
+        if (pendingOnly) {
+          return (
+            !!mid &&
+            this.negotiation.transportByMid.get(mid)?.iceTransport.id ===
+              iceTransport.id
+          );
+        }
         if (media.kind === "application") {
           return (
             !!this.sctpTransport &&
@@ -1358,6 +1395,9 @@ export class RTCPeerConnection extends EventTarget {
     sessionDescription?: RTCLocalSessionDescriptionInit,
   ): Promise<SessionDescription | void> {
     return this.enqueueDescriptionOperation(async () => {
+      // Read once per call: setConfiguration() during this operation applies
+      // from the next setLocalDescription().
+      const gatheringCompletion = this.config.iceGatheringCompletion;
       // https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection/setLocalDescription#type
       const implicitOfferState: RTCSignalingState[] = [
         "stable",
@@ -1478,7 +1518,11 @@ export class RTCPeerConnection extends EventTarget {
       // Stage the offer's new transports before retiring anything pending.
       const stagedOfferTopology =
         description.type === "offer"
-          ? await this.topology.stageLocalOffer(description, assignedTransports)
+          ? await this.topology.stageLocalOffer(
+              description,
+              assignedTransports,
+              gatheringCompletion === "background" ? "host" : "complete",
+            )
           : undefined;
       this.assertOpenAfterYield();
 
@@ -1792,7 +1836,18 @@ export class RTCPeerConnection extends EventTarget {
             this.secureManager.onIceCandidate.execute(candidate);
           }
         }
-        if (prepared.length > 0) {
+        // A transport still gathering ("background") announces its later
+        // candidates and its own end-of-candidates as they come.
+        // テスト: tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner transport trickles"
+        const stillGathering = prepared.filter(
+          (transport) =>
+            gatheringCompletion === "background" &&
+            transport.iceTransport.gatheringState === "gathering",
+        );
+        for (const transport of stillGathering) {
+          this.negotiation.markTrickling(transport);
+        }
+        if (prepared.length > 0 && stillGathering.length === 0) {
           this.secureManager.onIceCandidate.execute(undefined);
         }
       }
@@ -1806,8 +1861,15 @@ export class RTCPeerConnection extends EventTarget {
       // The description is in place: a queued addIceCandidate need not wait
       // for the gathering below.
       this.markDescriptionApplied();
+      this.localGatheringCompletion = gatheringCompletion;
       // テスト: iceGatheringError.test.ts「of a mocked agent: setLocalDescription succeeds」
-      await this.gatherCandidates().catch((e) => {
+      // "background" waits for the host candidates only; the server work
+      // goes on after this operation ended (its candidates trickle, its
+      // failures are gathering events) so the next operation need not wait.
+      // テスト: tests/transport/iceGatheringCompletion.test.ts "the next operations do not wait for the background gathering"
+      await this.gatherCandidates(
+        gatheringCompletion === "background" ? "host" : "complete",
+      ).catch((e) => {
         log("gatherCandidates failed", e);
       });
       this.assertOpenAfterYield();
@@ -1859,8 +1921,8 @@ export class RTCPeerConnection extends EventTarget {
     });
   }
 
-  private async gatherCandidates() {
-    await this.secureManager.gatherCandidates();
+  private async gatherCandidates(until: GatherUntil = "complete") {
+    await this.secureManager.gatherCandidates(until);
   }
 
   /**

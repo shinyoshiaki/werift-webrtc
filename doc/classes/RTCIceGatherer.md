@@ -146,7 +146,30 @@ an error response): called with the URLs naming it.
 
 ### gather()
 
-> **gather**(): `Promise`\<`void`\>
+> **gather**(`__namedParameters?`): `Promise`\<`void`\>
+
+Start gathering the current generation's candidates (once; a later call
+joins the running gathering).
+
+- `until: "complete"` (default): resolves when the representative
+  sockets' server-reflexive queries and the TURN allocations settled
+  (the historical `setLocalDescription()` wait), and rejects when the
+  gathering failed. A call while the gathering already runs resolves at
+  once.
+- `until: "host"`: resolves once the host candidates are reported
+  (`IceConnection.waitForHostCandidates`), without waiting for a
+  server; the rest keeps trickling and ends with end-of-candidates and
+  `"complete"`. It never rejects: a failure is reported through
+  `onGatheringError` / `onIceCandidateError`. A call while the gathering
+  already runs waits for the same host candidates.
+
+#### Parameters
+
+##### \_\_namedParameters?
+
+###### until?
+
+[`GatherUntil`](../type-aliases/GatherUntil.md) = `"complete"`
 
 #### Returns
 

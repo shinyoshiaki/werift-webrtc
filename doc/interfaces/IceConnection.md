@@ -546,6 +546,20 @@ the sockets those options allow. Defaults to the current options.
 
 ***
 
+### waitForHostCandidates()?
+
+> `optional` **waitForHostCandidates**(): `Promise`\<`void`\>
+
+Resolves once the host candidates of the current generation's gathering
+are reported, without waiting for a STUN / TURN server. Optional; without
+it a caller waits for `gatherCandidates()`.
+
+#### Returns
+
+`Promise`\<`void`\>
+
+***
+
 ### waitForLocalCandidatesEnd()?
 
 > `optional` **waitForLocalCandidatesEnd**(): `Promise`\<`void`\>

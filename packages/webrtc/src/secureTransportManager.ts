@@ -24,7 +24,12 @@ import type {
   RTCIceCandidateInit,
   RTCIceConnectionState,
 } from "./transport/ice";
-import { IceCandidate, RTCIceGatherer, RTCIceTransport } from "./transport/ice";
+import {
+  type GatherUntil,
+  IceCandidate,
+  RTCIceGatherer,
+  RTCIceTransport,
+} from "./transport/ice";
 import type { RTCSctpTransport } from "./transport/sctp";
 import type { ConnectionState } from "./types/domain";
 import { parseIceServers, resolveTurnTransport } from "./utils";
@@ -827,17 +832,40 @@ export class SecureTransportManager {
     }
   }
 
-  async gatherCandidates() {
+  /**
+   * Gather every live ICE transport that has not started yet.
+   *
+   * `until: "complete"` waits as `setLocalDescription()` always did (the
+   * representative server-reflexive queries and the TURN allocations).
+   * `until: "host"` (`iceGatheringCompletion: "background"`) waits only
+   * for the host candidates; the rest keeps running on each transport's
+   * gatherer (which logs its failure; the gathering events report it) and
+   * trickles. With `"host"`, a transport
+   * that is already gathering for the current generation (started by a
+   * previous background operation) is waited for up to its host
+   * candidates as well.
+   * @see tests/transport/iceGatheringCompletion.test.ts "resolves at the host candidates while the TURN allocation and STUN query hang"
+   */
+  async gatherCandidates(until: GatherUntil = "complete") {
     // Partial BUNDLE topology can have an established owner and newly added transports.
     // テスト: iceGatheringError.test.ts「of a mocked agent: setLocalDescription succeeds」
+    const transports = this.iceTransports.filter(
+      (iceTransport) =>
+        iceTransport.state !== "closed" &&
+        (iceTransport.gatheringState === "new" ||
+          (until === "host" && iceTransport.gatheringState === "gathering")),
+    );
+    if (until === "host") {
+      // gather({ until: "host" }) never rejects.
+      await Promise.all(
+        transports.map((iceTransport) =>
+          iceTransport.gather({ until: "host" }),
+        ),
+      );
+      return;
+    }
     const results = await Promise.allSettled(
-      this.iceTransports
-        .filter(
-          (iceTransport) =>
-            iceTransport.state !== "closed" &&
-            iceTransport.gatheringState === "new",
-        )
-        .map((iceTransport) => iceTransport.gather()),
+      transports.map((iceTransport) => iceTransport.gather()),
     );
     for (const result of results) {
       if (result.status === "rejected") {

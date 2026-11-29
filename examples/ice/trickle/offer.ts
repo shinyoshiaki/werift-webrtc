@@ -5,7 +5,9 @@ const server = new WebSocketServer({ port: 8888 });
 console.log("start");
 
 server.on("connection", async (socket) => {
-  const pc = new RTCPeerConnection({});
+  // Resolve setLocalDescription() at the host candidates: the offer goes out
+  // at once and STUN / TURN candidates trickle through onIceCandidate.
+  const pc = new RTCPeerConnection({ iceGatheringCompletion: "background" });
   pc.onIceCandidate.subscribe((candidate) => {
     if (candidate) {
       socket.send(JSON.stringify(candidate));

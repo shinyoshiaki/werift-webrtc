@@ -43,6 +43,12 @@ class ProposalResources {
   readonly owners = new Set<RTCDtlsTransport>();
   /** Pending-only transports whose candidates were already emitted. */
   readonly emittedCandidates = new Set<string>();
+  /**
+   * Pending-only transports emitted while they still gathered
+   * (`iceGatheringCompletion: "background"`): their later candidates and
+   * gathering events are announced as they come.
+   */
+  readonly trickling = new Set<string>();
   /** The description the transports were prepared for. */
   preparedFor?: SessionDescription;
 
@@ -67,6 +73,7 @@ class ProposalResources {
     replaceSet(this.pendingOnly, source.pendingOnly);
     replaceSet(this.owners, source.owners);
     replaceSet(this.emittedCandidates, source.emittedCandidates);
+    replaceSet(this.trickling, source.trickling);
     this.prepared.clear();
     for (const [mid, transport] of source.prepared) {
       this.prepared.set(mid, transport);
@@ -607,6 +614,28 @@ export class NegotiationTransaction {
     );
   }
 
+  /**
+   * Whether the gathering events of `iceTransportId` stay unannounced: a
+   * pending-only transport until its candidates are emitted with the local
+   * description, unless it still trickles after that (see
+   * {@link markTrickling}).
+   */
+  holdsGatheringEventsOf(iceTransportId: string) {
+    return (
+      this.isPendingOnlyTransport(iceTransportId) &&
+      !this.resources.trickling.has(iceTransportId)
+    );
+  }
+
+  /**
+   * A pending-only transport whose candidates were emitted while it still
+   * gathers: its later candidates and end-of-candidates are announced live.
+   * @see tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner transport trickles"
+   */
+  markTrickling(transport: RTCDtlsTransport) {
+    this.resources.trickling.add(transport.iceTransport.id);
+  }
+
   takePreparedCandidateTransports() {
     const { pendingOnly, emittedCandidates } = this.resources;
     const transports = [...pendingOnly].filter(
@@ -635,6 +664,7 @@ export class NegotiationTransaction {
     prepared.clear();
     pendingOnly.clear();
     emittedCandidates.clear();
+    this.resources.trickling.clear();
     this.resources.preparedFor = undefined;
     await Promise.allSettled(stopping.map((transport) => transport.stop()));
   }

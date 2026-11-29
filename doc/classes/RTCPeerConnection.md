@@ -1387,6 +1387,50 @@ to `IceOptions.failover`; each unset or invalid value keeps its default
 If provided, is called on each STUN request.
 Return `true` if a STUN response should be sent, false if it should be skipped.
 
+##### iceGatheringCompletion
+
+> **iceGatheringCompletion**: [`IceGatheringCompletion`](../type-aliases/IceGatheringCompletion.md)
+
+werift extension. How long `setLocalDescription()` waits for ICE
+candidate gathering. Read when each `setLocalDescription()` call starts,
+so `setConfiguration()` changes it from the next call on; another value
+is a `TypeError`. `compatibility: "standard"` does not change it.
+
+- `"blocking"` (default): it resolves once gathering is done: the host
+  candidates, every TURN allocation and the server-reflexive queries of
+  the representative sockets (see `iceInterfaceAddresses` and the
+  timeouts above). The local description then carries those candidates
+  and, unless other interfaces' server-reflexive queries still run,
+  `a=end-of-candidates`.
+- `"background"`: for Trickle ICE. It resolves once the description is
+  applied and the host candidates are gathered, without waiting for any
+  STUN / TURN server. The ICE credentials, DTLS fingerprint / setup,
+  m-lines, MIDs and BUNDLE group of the local description are final;
+  its candidates are the host ones so far (none under
+  `iceTransportPolicy: "relay"`), without `a=end-of-candidates`, and
+  `iceGatheringState` stays `"gathering"` (unless gathering already
+  completed). Server-reflexive and relay candidates follow through
+  `onicecandidate` / `icecandidate` / `onIceCandidate` and are added to
+  `pendingLocalDescription` / `currentLocalDescription` as they arrive;
+  end-of-candidates (`candidate: null`) and `iceGatheringState`
+  `"complete"` follow the last of them. Gathering failures are reported
+  through `icecandidateerror` and `onIceGatheringError`, never as a
+  rejection. An answer starts connectivity checks at once; relay
+  candidates that arrive later are paired as they come.
+
+Validation errors still reject `setLocalDescription()` in both modes.
+The timeouts and servers are not changed: a slow TURN server is still
+waited for, only not by `setLocalDescription()`. A peer that cannot
+trickle waits for `iceGatheringState` `"complete"` (or the `null`
+candidate) and sends `localDescription` then. `createAnswer()` still
+gathers a new BUNDLE owner transport a renegotiation needs before it
+returns (it is part of the answer it creates).
+
+###### See
+
+ - tests/transport/iceGatheringCompletion.test.ts "resolves at the host candidates while the TURN allocation and STUN query hang"
+ - tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+
 ##### iceIncomingCheckTimeout
 
 > **iceIncomingCheckTimeout**: `number` \| `undefined`
@@ -1514,8 +1558,10 @@ the attribute regardless. Defaults to false.
 > **iceStunGatherTimeout**: `number` \| `undefined`
 
 Seconds to wait for server-reflexive candidates while gathering.
-Defaults to 5 when undefined. `setLocalDescription()` waits for it only
-on the wildcard and default-route sockets (see `iceInterfaceAddresses`).
+Defaults to 5 when undefined. With `iceGatheringCompletion: "blocking"`
+(the default), `setLocalDescription()` waits for it only on the wildcard
+and default-route sockets (see `iceInterfaceAddresses`); with
+`"background"` it does not wait for it at all.
 
 ##### iceTcpPassive
 
@@ -1532,7 +1578,8 @@ Gather passive (listening) TCP host candidates. Defaults to true.
 > **iceTurnConnectTimeout**: `number` \| `undefined`
 
 Seconds to wait for a TURN TCP/TLS connection to be established.
-Defaults to 8 when undefined.
+Defaults to 8 when undefined. With `iceGatheringCompletion: "blocking"`
+(the default), `setLocalDescription()` waits for every TURN allocation.
 
 ##### iceUseDefaultStunServer
 

@@ -71,6 +71,12 @@ export interface IceConnection {
    * `gatherCandidates()` returns.
    */
   waitForLocalCandidatesEnd?(): Promise<void>;
+  /**
+   * Resolves once the host candidates of the current generation's gathering
+   * are reported, without waiting for a STUN / TURN server. Optional; without
+   * it a caller waits for `gatherCandidates()`.
+   */
+  waitForHostCandidates?(): Promise<void>;
   state: IceState;
   lookup?: MdnsLookup;
   nominated?: CandidatePair;

@@ -1,0 +1,317 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { getHostAddresses } from "../../../ice/src/utils";
+import {
+  activeResourceCount,
+  createHeldUdpProxy,
+  createLocalTurnServer,
+  createSilentUdpServer,
+  TURN_TEST_PASSWORD,
+  TURN_TEST_USERNAME,
+} from "../../../ice/tests/utils";
+import {
+  RTCPeerConnection,
+  type RTCPeerConnectionConfig,
+  type RTCPeerConnectionIceErrorEvent,
+} from "../../src";
+import type { RTCIceTransport } from "../../src/transport/ice";
+
+/**
+ * Shared Arrange for the `iceGatheringCompletion` tests
+ * (iceGatheringCompletion.test.ts): local STUN / TURN servers that answer
+ * late or never, and peers that record what they trickle.
+ */
+
+export const completionTestHost = getHostAddresses(true, false)[0]!;
+
+export { activeResourceCount, delay };
+
+/**
+ * A local TURN server reached through a proxy that holds every datagram
+ * until `release()` (a TURN allocation that takes as long as the test wants,
+ * like the 13–25 s of a slow server). `iceServer` names the proxy.
+ */
+export async function createHeldTurnServer() {
+  const server = await createLocalTurnServer(completionTestHost);
+  const proxy = await createHeldUdpProxy(server.address!);
+  return {
+    server,
+    proxy,
+    iceServer: {
+      urls: `turn:${completionTestHost}:${proxy.address[1]}?transport=udp`,
+      username: TURN_TEST_USERNAME,
+      credential: TURN_TEST_PASSWORD,
+    },
+    release: () => proxy.release(),
+    close: async () => {
+      proxy.release();
+      proxy.close();
+      await server.close();
+    },
+  };
+}
+
+/** A STUN server URL whose server never answers (a 701 after `iceStunGatherTimeout`). */
+export async function createSilentStunServer() {
+  const silent = await createSilentUdpServer(completionTestHost);
+  return {
+    url: `stun:${completionTestHost}:${silent.address[1]}`,
+    close: silent.close,
+  };
+}
+
+/** One trickled `icecandidate`: the candidate type, or `null` for end-of-candidates. */
+export type TrickleRecord = {
+  type: string | null;
+  sdpMid?: string;
+  sdpMLineIndex?: number;
+  usernameFragment?: string;
+  candidate?: string;
+  /** Whether setLocalDescription() had resolved when it fired. */
+  afterResolve: boolean;
+};
+
+/**
+ * A peer with one IPv4 UDP host socket, no built-in STUN server and
+ * `iceGatheringCompletion: "background"` (unless `config` says otherwise),
+ * recording every `icecandidate` (`trickled`), `icecandidateerror`
+ * (`errors`) and `onIceGatheringError` (`gatheringErrors`).
+ * `markResolved()` flags the following records as fired after
+ * setLocalDescription() resolved.
+ */
+export function createTricklePeer(
+  config: Partial<RTCPeerConnectionConfig> = {},
+) {
+  const pc = new RTCPeerConnection({
+    iceUseIpv6: false,
+    iceInterfaceAddresses: { udp4: completionTestHost },
+    iceUseDefaultStunServer: false,
+    iceServers: [],
+    iceGatheringCompletion: "background",
+    ...config,
+  });
+  const trickled: TrickleRecord[] = [];
+  const errors: RTCPeerConnectionIceErrorEvent[] = [];
+  const gatheringErrors: string[] = [];
+  let resolved = false;
+  pc.addEventListener("icecandidate", (event) => {
+    const candidate = (
+      event as {
+        candidate?: {
+          sdpMid?: string;
+          sdpMLineIndex?: number;
+          usernameFragment?: string;
+          candidate: string;
+        } | null;
+      }
+    ).candidate;
+    trickled.push(
+      candidate
+        ? {
+            // "candidate:<foundation> <component> <protocol> <priority> <ip> <port> typ <type>"
+            type: candidate.candidate.split(" ")[7] ?? null,
+            sdpMid: candidate.sdpMid,
+            sdpMLineIndex: candidate.sdpMLineIndex,
+            usernameFragment: candidate.usernameFragment,
+            candidate: candidate.candidate,
+            afterResolve: resolved,
+          }
+        : { type: null, afterResolve: resolved },
+    );
+  });
+  pc.addEventListener("icecandidateerror", (event) => {
+    errors.push(event as RTCPeerConnectionIceErrorEvent);
+  });
+  pc.onIceGatheringError.subscribe((details) => {
+    gatheringErrors.push(details.reason);
+  });
+  return {
+    pc,
+    trickled,
+    errors,
+    gatheringErrors,
+    markResolved: () => {
+      resolved = true;
+    },
+  };
+}
+
+/**
+ * Act helper: apply a local offer (one audio transceiver unless the peer
+ * already has one) and return how long setLocalDescription() took, in ms.
+ */
+export async function applyLocalOffer(
+  peer: ReturnType<typeof createTricklePeer>,
+) {
+  if (peer.pc.getTransceivers().length === 0) peer.pc.addTransceiver("audio");
+  const offer = await peer.pc.createOffer();
+  const started = Date.now();
+  await peer.pc.setLocalDescription(offer);
+  peer.markResolved();
+  return Date.now() - started;
+}
+
+/** Candidate types (`host`, `srflx`, `relay`) of the `a=candidate` lines of `sdp`. */
+export function sdpCandidateTypes(sdp: string) {
+  return sdp
+    .split("\r\n")
+    .filter((line) => line.startsWith("a=candidate:"))
+    .map((line) => line.split(" ")[7]);
+}
+
+/** The `a=candidate` lines of `sdp`. */
+export function sdpCandidateLines(sdp: string) {
+  return sdp.split("\r\n").filter((line) => line.startsWith("a=candidate:"));
+}
+
+/** The media section of `sdp` whose `a=mid` is `mid`. */
+export function sdpMediaSection(sdp: string, mid: string) {
+  return (
+    sdp
+      .split("\r\nm=")
+      .slice(1)
+      .find((section) => section.split("\r\n").includes(`a=mid:${mid}`)) ?? ""
+  );
+}
+
+/** Whether `sdp` carries `a=end-of-candidates`. */
+export function hasEndOfCandidates(sdp: string) {
+  return sdp.split("\r\n").includes("a=end-of-candidates");
+}
+
+/** The `a=ice-ufrag` values of `sdp`. */
+export function sdpUfrags(sdp: string) {
+  return sdp
+    .split("\r\n")
+    .filter((line) => line.startsWith("a=ice-ufrag:"))
+    .map((line) => line.slice("a=ice-ufrag:".length));
+}
+
+/** Resolves when `pc.iceGatheringState` is "complete". */
+export async function gatheringComplete(pc: RTCPeerConnection) {
+  while (pc.iceGatheringState !== "complete") {
+    await pc.iceGatheringStateChange.asPromise();
+  }
+}
+
+/** Poll until `condition` holds (rejects after `timeout` ms). */
+export async function waitFor(
+  condition: () => boolean,
+  message: string,
+  timeout = 10_000,
+) {
+  const deadline = Date.now() + timeout;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(message);
+    await delay(20);
+  }
+}
+
+/** The first ICE transport of `pc`. */
+export function iceTransportOf(pc: RTCPeerConnection) {
+  return (
+    pc as unknown as { secureManager: { iceTransports: RTCIceTransport[] } }
+  ).secureManager.iceTransports[0]!;
+}
+
+/**
+ * Hold the host stage of `transport`'s next gathering: its agent does not
+ * start gathering until the returned `release()` (setLocalDescription()
+ * waits for the host candidates, so it stays pending meanwhile).
+ */
+export function holdHostStage(transport: RTCIceTransport) {
+  const connection = transport.connection as unknown as {
+    gatherCandidates: () => Promise<void>;
+    waitForHostCandidates: () => Promise<void>;
+    state: string;
+  };
+  const gatherCandidates = connection.gatherCandidates.bind(connection);
+  const waitForHostCandidates =
+    connection.waitForHostCandidates.bind(connection);
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  // 両方とも release まで待つ。release 後は gatherCandidates が先に走り
+  // (同じ Promise の継続は登録順)、host 段階の待ちはその世代を待つ。
+  connection.gatherCandidates = async () => {
+    connection.gatherCandidates = gatherCandidates;
+    await released;
+    if (connection.state === "closed") return;
+    return gatherCandidates();
+  };
+  connection.waitForHostCandidates = async () => {
+    connection.waitForHostCandidates = waitForHostCandidates;
+    await released;
+    return waitForHostCandidates();
+  };
+  return release;
+}
+
+/**
+ * Shared Arrange: deliver every candidate `from` trickles to `to`, as a
+ * trickle signaling channel would (end-of-candidates is not needed to pair).
+ */
+export function trickleTo(from: RTCPeerConnection, to: RTCPeerConnection) {
+  from.onIceCandidate.subscribe((candidate) => {
+    if (!candidate || to.signalingState === "closed") return;
+    to.addIceCandidate(candidate).catch(() => {
+      // 相手が既に閉じた / 世代が置き換わった候補は無視する
+    });
+  });
+}
+
+/**
+ * Shared Arrange: an offerer and an answerer (both {@link createTricklePeer})
+ * that trickle to each other, and a held TURN server only `heldSide` uses.
+ * `close()` closes the peers and the server.
+ */
+export async function createTricklePair({
+  heldSide = "offerer",
+  offerer: offererConfig = {},
+  answerer: answererConfig = {},
+}: {
+  heldSide?: "offerer" | "answerer";
+  offerer?: Partial<RTCPeerConnectionConfig>;
+  answerer?: Partial<RTCPeerConnectionConfig>;
+} = {}) {
+  const turn = await createHeldTurnServer();
+  const held = { iceServers: [turn.iceServer] };
+  const offerer = createTricklePeer({
+    ...(heldSide === "offerer" ? held : {}),
+    ...offererConfig,
+  });
+  const answerer = createTricklePeer({
+    ...(heldSide === "answerer" ? held : {}),
+    ...answererConfig,
+  });
+  trickleTo(offerer.pc, answerer.pc);
+  trickleTo(answerer.pc, offerer.pc);
+  return {
+    turn,
+    offerer,
+    answerer,
+    held: heldSide === "offerer" ? offerer : answerer,
+    close: async () => {
+      await Promise.allSettled([offerer.pc.close(), answerer.pc.close()]);
+      await turn.close();
+    },
+  };
+}
+
+/**
+ * Act helper: one offer/answer exchange of `pair` (a data channel on the
+ * offerer), each description sent as soon as setLocalDescription()
+ * resolved.
+ */
+export async function exchangeTrickle(
+  pair: Awaited<ReturnType<typeof createTricklePair>>,
+) {
+  const { offerer, answerer } = pair;
+  if (!offerer.pc.sctpTransport) offerer.pc.createDataChannel("trickle");
+  await offerer.pc.setLocalDescription(await offerer.pc.createOffer());
+  offerer.markResolved();
+  await answerer.pc.setRemoteDescription(offerer.pc.localDescription!);
+  await answerer.pc.setLocalDescription(await answerer.pc.createAnswer());
+  answerer.markResolved();
+  await offerer.pc.setRemoteDescription(answerer.pc.localDescription!);
+}

@@ -1041,6 +1041,30 @@ Start checks for the provisional generation; the selected pair is kept.
 
 ***
 
+### waitForHostCandidates()
+
+> **waitForHostCandidates**(): `Promise`\<`void`\>
+
+Resolves once the current generation's host candidates are gathered and
+reported through `onIceCandidate`: the UDP host sockets are bound and the
+TCP ones opened. No STUN / TURN server is waited for; those candidates
+keep trickling and [Connection.gatherCandidates](#gathercandidates) still waits for
+them. Also resolves when the gathering fails, the agent closes, or an
+ICE restart replaced the generation, and at once when the current
+generation has not started gathering. After an ICE restart the kept
+sockets are re-advertised synchronously, so only newly opened host
+sockets are waited for.
+
+#### Returns
+
+`Promise`\<`void`\>
+
+#### Implementation of
+
+[`IceConnection`](../interfaces/IceConnection.md).[`waitForHostCandidates`](../interfaces/IceConnection.md#waitforhostcandidates)
+
+***
+
 ### waitForLocalCandidatesEnd()
 
 > **waitForLocalCandidatesEnd**(): `Promise`\<`void`\>

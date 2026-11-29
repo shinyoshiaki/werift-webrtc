@@ -121,15 +121,57 @@ export interface PeerConfig {
   iceTcpPassive: boolean;
   /**
    * Seconds to wait for server-reflexive candidates while gathering.
-   * Defaults to 5 when undefined. `setLocalDescription()` waits for it only
-   * on the wildcard and default-route sockets (see `iceInterfaceAddresses`).
+   * Defaults to 5 when undefined. With `iceGatheringCompletion: "blocking"`
+   * (the default), `setLocalDescription()` waits for it only on the wildcard
+   * and default-route sockets (see `iceInterfaceAddresses`); with
+   * `"background"` it does not wait for it at all.
    */
   iceStunGatherTimeout: number | undefined;
   /**
    * Seconds to wait for a TURN TCP/TLS connection to be established.
-   * Defaults to 8 when undefined.
+   * Defaults to 8 when undefined. With `iceGatheringCompletion: "blocking"`
+   * (the default), `setLocalDescription()` waits for every TURN allocation.
    */
   iceTurnConnectTimeout: number | undefined;
+  /**
+   * werift extension. How long `setLocalDescription()` waits for ICE
+   * candidate gathering. Read when each `setLocalDescription()` call starts,
+   * so `setConfiguration()` changes it from the next call on; another value
+   * is a `TypeError`. `compatibility: "standard"` does not change it.
+   *
+   * - `"blocking"` (default): it resolves once gathering is done: the host
+   *   candidates, every TURN allocation and the server-reflexive queries of
+   *   the representative sockets (see `iceInterfaceAddresses` and the
+   *   timeouts above). The local description then carries those candidates
+   *   and, unless other interfaces' server-reflexive queries still run,
+   *   `a=end-of-candidates`.
+   * - `"background"`: for Trickle ICE. It resolves once the description is
+   *   applied and the host candidates are gathered, without waiting for any
+   *   STUN / TURN server. The ICE credentials, DTLS fingerprint / setup,
+   *   m-lines, MIDs and BUNDLE group of the local description are final;
+   *   its candidates are the host ones so far (none under
+   *   `iceTransportPolicy: "relay"`), without `a=end-of-candidates`, and
+   *   `iceGatheringState` stays `"gathering"` (unless gathering already
+   *   completed). Server-reflexive and relay candidates follow through
+   *   `onicecandidate` / `icecandidate` / `onIceCandidate` and are added to
+   *   `pendingLocalDescription` / `currentLocalDescription` as they arrive;
+   *   end-of-candidates (`candidate: null`) and `iceGatheringState`
+   *   `"complete"` follow the last of them. Gathering failures are reported
+   *   through `icecandidateerror` and `onIceGatheringError`, never as a
+   *   rejection. An answer starts connectivity checks at once; relay
+   *   candidates that arrive later are paired as they come.
+   *
+   * Validation errors still reject `setLocalDescription()` in both modes.
+   * The timeouts and servers are not changed: a slow TURN server is still
+   * waited for, only not by `setLocalDescription()`. A peer that cannot
+   * trickle waits for `iceGatheringState` `"complete"` (or the `null`
+   * candidate) and sends `localDescription` then. `createAnswer()` still
+   * gathers a new BUNDLE owner transport a renegotiation needs before it
+   * returns (it is part of the answer it creates).
+   * @see tests/transport/iceGatheringCompletion.test.ts "resolves at the host candidates while the TURN allocation and STUN query hang"
+   * @see tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+   */
+  iceGatheringCompletion: IceGatheringCompletion;
   /**
    * Seconds ICE waits for a connectivity check from the peer when it has no
    * candidate pair of its own to check after both sides ended their
@@ -429,6 +471,13 @@ export interface PeerConfig {
   compatibility: CompatibilityPreset | undefined;
 }
 
+/** How long `setLocalDescription()` waits for ICE gathering. See {@link PeerConfig.iceGatheringCompletion}. */
+export type IceGatheringCompletion = "blocking" | "background";
+export const IceGatheringCompletionModes: readonly IceGatheringCompletion[] = [
+  "blocking",
+  "background",
+];
+
 /** Which default DTLS certificate is used. See {@link PeerConfig.certificateScope}. */
 export type CertificateScope = CompatibilityOptionValue<"certificateScope">;
 export const CertificateScopeModes: readonly CertificateScope[] =
@@ -639,6 +688,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     iceTcpPassive: true,
     iceStunGatherTimeout: undefined,
     iceTurnConnectTimeout: undefined,
+    iceGatheringCompletion: "blocking",
     iceIncomingCheckTimeout: undefined,
     iceNominationDelayMs: undefined,
     iceNomination: undefined,
@@ -942,6 +992,17 @@ export function mergePeerConfiguration(
     throw createWebRtcDomException(
       "InvalidModificationError",
       "bundleCandidates cannot be changed",
+    );
+  }
+
+  if (
+    normalizedConfig.iceGatheringCompletion !== undefined &&
+    !IceGatheringCompletionModes.includes(
+      normalizedConfig.iceGatheringCompletion,
+    )
+  ) {
+    throw createWebRtcTypeError(
+      `iceGatheringCompletion must be one of ${IceGatheringCompletionModes.join(", ")}`,
     );
   }
 

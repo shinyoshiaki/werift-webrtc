@@ -116,6 +116,61 @@ npm run wpt:stable-baseline -- /tmp/wpt-*.json
 WPT_UPDATE_COVERAGE_BASELINE=1 npm run wpt:coverage
 ```
 
+## Trickle ICE: send the description before the servers answer
+
+By default `setLocalDescription()` resolves once ICE gathering is done: the
+local description then carries every TURN relay and the server-reflexive
+candidates of the representative sockets (`iceGatheringCompletion:
+"blocking"`). A slow or unreachable STUN / TURN server therefore delays it
+by up to `iceStunGatherTimeout` / `iceTurnConnectTimeout` (or a UDP TURN
+transaction timeout). With `iceGatheringCompletion: "background"` it
+resolves as soon as the description is applied and the host candidates are
+gathered; the server work goes on and its candidates trickle:
+
+```ts
+const pc = new RTCPeerConnection({
+  iceServers: [{ urls: "turn:turn.example.com", username, credential }],
+  iceGatheringCompletion: "background",
+});
+pc.onicecandidate = ({ candidate }) => {
+  // srflx / relay candidates (with sdpMid, sdpMLineIndex and
+  // usernameFragment), then null once, when gathering is complete
+  signaling.send({ candidate: candidate ?? null });
+};
+
+await pc.setLocalDescription(); // rejects on a validation error, as before
+signaling.send({ description: pc.localDescription }); // host candidates only
+```
+
+The credentials, fingerprint, m-lines and BUNDLE group of that description
+are final; it has no `a=end-of-candidates` and `iceGatheringState` stays
+`"gathering"` (unless gathering already finished). Each trickled candidate
+is also added to `pc.localDescription`, and `a=end-of-candidates` follows
+the last one. Server failures arrive as `icecandidateerror` and
+`onIceGatheringError`, never as a rejection. An answer starts the
+connectivity checks at once and relay candidates that arrive later are
+paired as they come. The timeouts are unchanged: a slow TURN server is still
+waited for, only not by `setLocalDescription()`. The next operation
+(`setRemoteDescription()`, `addIceCandidate()`, `createOffer()`) does not
+wait for it either. `setConfiguration({ iceGatheringCompletion })` applies
+from the next `setLocalDescription()`; `compatibility: "standard"` does not
+change it. `createAnswer()` still gathers a new BUNDLE owner transport that
+a renegotiation needs before it returns.
+
+A peer that cannot trickle waits for the end of gathering and sends the
+complete description:
+
+```ts
+await pc.setLocalDescription();
+// also observable as `icegatheringstatechange` / the null `icecandidate`
+while (pc.iceGatheringState !== "complete") {
+  await pc.iceGatheringStateChange.asPromise();
+}
+signaling.send({ description: pc.localDescription }); // with a=end-of-candidates
+```
+
+`examples/ice/trickle/offer.ts` sends its offer at once and trickles the rest.
+
 ## Diagnosing STUN / TURN failures
 
 When a configured STUN or TURN server cannot be used while gathering (a wrong

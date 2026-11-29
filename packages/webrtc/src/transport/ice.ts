@@ -743,8 +743,9 @@ export class RTCIceTransport {
     }
   }
 
-  gather() {
-    return this.iceGather.gather();
+  /** Gather the current generation's candidates (see {@link RTCIceGatherer.gather}). */
+  gather(options: { until?: GatherUntil } = {}) {
+    return this.iceGather.gather(options);
   }
 
   setIceServers(options: Partial<IceOptions>) {
@@ -1028,6 +1029,9 @@ export type RTCIceConnectionState = (typeof IceTransportStates)[number];
 export const IceGathererStates = ["new", "gathering", "complete"] as const;
 export type IceGathererState = (typeof IceGathererStates)[number];
 
+/** How far {@link RTCIceGatherer.gather} waits: the host candidates or the server work too. */
+export type GatherUntil = "host" | "complete";
+
 /**
  * One failing server URL of an `icecandidateerror`: the members of
  * `RTCPeerConnectionIceErrorEvent` (see there for their meaning).
@@ -1077,6 +1081,8 @@ export class RTCIceGatherer {
   onGatheringError: (details: IceGatheringErrorDetails) => void = () => {};
   gatheringState: IceGathererState = "new";
   readonly connection: IceConnection;
+  /** The gathering `gather()` started and the wait for its host candidates. */
+  private running?: { generation: number; hostReady: Promise<void> };
   private unreachableUrls = { generation: -1, urls: new Set<string>() };
   /** @see packages/webrtc/tests/transport/iceGatheringError.test.ts「of an agent that reported gathering-failed itself: it is not reported twice」 */
   private failureReportedGeneration = -1;
@@ -1157,65 +1163,110 @@ export class RTCIceGatherer {
     });
   }
 
-  async gather() {
-    if (this.gatheringState === "new") {
-      this.setState("gathering");
-      const generation = this.connection.generation;
-      const complete = () => {
-        this.onIceCandidate(undefined);
-        this.setState("complete");
-      };
-      try {
-        await this.connection.gatherCandidates();
-      } catch (error) {
-        // テスト: iceGatheringError.test.ts「of an ICE agent without onGatheringError」
-        if (this.connection.generation === generation) {
-          if (this.connection.state === "closed") {
-            this.setState("complete");
-          } else {
-            if (this.failureReportedGeneration !== generation) {
-              this.failureReportedGeneration = generation;
-              this.reportGatheringError({
-                reason: IceGatheringErrorReason.gatheringFailed,
-                errorText: `gathering failed: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-                cause: error,
-              });
-            }
-            // テスト: iceGatheringError.test.ts「of an agent restarted by the gathering-failed listener」
-            if (!this.gatheringReplaced(generation)) complete();
-          }
-        }
-        throw error;
-      }
-      // ICE restart で世代が置き換わった場合は新世代自身の完了通知に任せる。
-      if (this.connection.generation !== generation) return;
-      // gathering 中に閉じた transport は候補を終え、集約状態を先へ進める。
-      if (this.connection.state === "closed") {
-        this.setState("complete");
-        return;
-      }
-      const replaced = () =>
-        this.connection.generation !== generation ||
-        this.connection.state === "closed";
+  /**
+   * Start gathering the current generation's candidates (once; a later call
+   * joins the running gathering).
+   *
+   * - `until: "complete"` (default): resolves when the representative
+   *   sockets' server-reflexive queries and the TURN allocations settled
+   *   (the historical `setLocalDescription()` wait), and rejects when the
+   *   gathering failed. A call while the gathering already runs resolves at
+   *   once.
+   * - `until: "host"`: resolves once the host candidates are reported
+   *   (`IceConnection.waitForHostCandidates`), without waiting for a
+   *   server; the rest keeps trickling and ends with end-of-candidates and
+   *   `"complete"`. It never rejects: a failure is reported through
+   *   `onGatheringError` / `onIceCandidateError`. A call while the gathering
+   *   already runs waits for the same host candidates.
+   */
+  gather({ until = "complete" }: { until?: GatherUntil } = {}): Promise<void> {
+    if (this.gatheringState !== "new") {
+      const running = this.running;
       if (
-        this.connection.localCandidatesEnd ||
-        !this.connection.waitForLocalCandidatesEnd
+        until === "host" &&
+        running &&
+        running.generation === this.connection.generation
       ) {
-        complete();
-        return;
+        return running.hostReady;
       }
-      // The representative sockets are done, so the description need not
-      // wait; the other sockets' server-reflexive candidates trickle and
-      // end-of-candidates follows them.
-      void this.connection
-        .waitForLocalCandidatesEnd()
-        .then(() => {
-          if (!replaced() && this.connection.localCandidatesEnd) complete();
-        })
-        .catch((error) => log("gathering failed", error));
+      return Promise.resolve();
     }
+    const generation = this.connection.generation;
+    const done = this.gatherGeneration();
+    // A caller that stops at the host candidates leaves the rest running:
+    // its failure is reported through the gathering events, never unhandled.
+    const settled = done.then(
+      () => {},
+      (error) => log("gathering failed", error),
+    );
+    const hostCandidates = this.connection.waitForHostCandidates?.();
+    const hostReady = hostCandidates
+      ? Promise.race([hostCandidates.catch(() => {}), settled])
+      : settled;
+    this.running = { generation, hostReady };
+    void settled.then(() => {
+      if (this.running?.hostReady === hostReady) this.running = undefined;
+    });
+    return until === "host" ? hostReady : done;
+  }
+
+  private async gatherGeneration() {
+    this.setState("gathering");
+    const generation = this.connection.generation;
+    const complete = () => {
+      this.onIceCandidate(undefined);
+      this.setState("complete");
+    };
+    try {
+      await this.connection.gatherCandidates();
+    } catch (error) {
+      // テスト: iceGatheringError.test.ts「of an ICE agent without onGatheringError」
+      if (this.connection.generation === generation) {
+        if (this.connection.state === "closed") {
+          this.setState("complete");
+        } else {
+          if (this.failureReportedGeneration !== generation) {
+            this.failureReportedGeneration = generation;
+            this.reportGatheringError({
+              reason: IceGatheringErrorReason.gatheringFailed,
+              errorText: `gathering failed: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+              cause: error,
+            });
+          }
+          // テスト: iceGatheringError.test.ts「of an agent restarted by the gathering-failed listener」
+          if (!this.gatheringReplaced(generation)) complete();
+        }
+      }
+      throw error;
+    }
+    // ICE restart で世代が置き換わった場合は新世代自身の完了通知に任せる。
+    if (this.connection.generation !== generation) return;
+    // gathering 中に閉じた transport は候補を終え、集約状態を先へ進める。
+    if (this.connection.state === "closed") {
+      this.setState("complete");
+      return;
+    }
+    const replaced = () =>
+      this.connection.generation !== generation ||
+      this.connection.state === "closed";
+    if (
+      this.connection.localCandidatesEnd ||
+      !this.connection.waitForLocalCandidatesEnd
+    ) {
+      complete();
+      return;
+    }
+    // The representative sockets are done, so the description need not
+    // wait; the other sockets' server-reflexive candidates trickle and
+    // end-of-candidates follows them.
+    void this.connection
+      .waitForLocalCandidatesEnd()
+      .then(() => {
+        if (!replaced() && this.connection.localCandidatesEnd) complete();
+      })
+      .catch((error) => log("gathering failed", error));
   }
 
   setIceServers(options: Partial<IceOptions>) {
