@@ -32,16 +32,19 @@ export const flight2 =
     clientHelloMessageSeq = 0,
     /** Cookie peer binding; defaults to the ClientHello source address. */
     peerKey = peerKeyFromAddr(dest),
+    /** Record sequence number of the ClientHello record being answered. */
+    clientHelloRecordSequence?: number,
   ) => {
     log("dtls version", clientHello.clientVersion);
 
     dtls.flight = 2;
 
-    // Handshake message_seq tracks the ClientHello we are answering
-    // (CH1=0 → HVR=0; re-challenge CH2=1 → HVR=1). Errata 5186: RFC 6347's
-    // "record sequence number" wording here means handshake message_seq.
-    // Epoch-0 record sequence must keep increasing — never rewind — or a
-    // replay window will discard HVR2 as a duplicate of HVR1.
+    // The HelloVerifyRequest echoes both numbers of the ClientHello it
+    // answers: the handshake message_seq (errata 5186) and the record
+    // sequence number (RFC 6347 §4.2.1, as OpenSSL's DTLSv1_listen()), so a
+    // client can tell a late answer to an older ClientHello copy from a
+    // re-challenge of its current one.
+    // Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight2: HVR echoes the message_seq and the record sequence number of the ClientHello"
     dtls.sequenceNumber = clientHelloMessageSeq;
 
     const chBody = clientHello.serialize();
@@ -63,15 +66,15 @@ export const flight2 =
       },
       cookie,
     );
-    const fragments = createFragments(dtls)([helloVerifyReq]);
-    // One record per fragment, each with its own epoch-0 record sequence
-    // number (RFC 6347 §4.1): a replay window would drop repeated numbers.
-    const packets = fragments.map(
-      (fragment) =>
-        createPlaintext(dtls)(
-          [{ type: ContentType.handshake, fragment: fragment.serialize() }],
-          dtls.nextRecordSequenceNumber(0),
-        )[0],
+    // One record: the cookie exchange is never fragmented.
+    const [fragment] = createFragments(dtls)([helloVerifyReq]);
+    const recordSequence =
+      clientHelloRecordSequence ?? dtls.nextRecordSequenceNumber(0);
+    // Later records of this side continue above the echoed number.
+    dtls.continueRecordSequenceFrom(0, recordSequence + 1);
+    const packets = createPlaintext(dtls)(
+      [{ type: ContentType.handshake, fragment: fragment.serialize() }],
+      recordSequence,
     );
 
     const chunk = packets.map((v) => v.serialize());

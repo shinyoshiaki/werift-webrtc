@@ -1,5 +1,5 @@
 import { X509Certificate } from "crypto";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { DtlsAlertError, DtlsClient, DtlsServer, DtlsVersion } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { Certificate } from "../../src/handshake/message/certificate";
@@ -9,6 +9,7 @@ import { FragmentedHandshake } from "../../src/record/message/fragment";
 import { parsePacket } from "../../src/record/receive";
 import { ecdsaP256CertPem } from "../fixture";
 import {
+  carriesClientHelloOnly,
   createDtlsPair,
   createHandshakeRecord,
   createHandshakeTamper,
@@ -184,10 +185,9 @@ describe("e2e/self12 peer auth: datagram size", () => {
 });
 
 describe("e2e/self12 peer auth: record size and numbering limits", () => {
-  test("a HelloVerifyRequest split by a small mtu gets one record sequence number per record", async () => {
-    // Arrange: mtu=50（下限）の両側にする（cookie が 32 バイトなので HelloVerifyRequest は
-    // 60 バイトあり、mtu=100 では分割されない）。server → client に replay window を持たせる
-    const pair = createDtlsPair({ server: { mtu: 50 }, client: { mtu: 50 } });
+  test("with the smallest mtu (60) the cookie exchange is sent whole and the HelloVerifyRequest echoes the ClientHello record number", async () => {
+    // Arrange: mtu=60（下限）の両側にし、server → client に replay window を持たせる
+    const pair = createDtlsPair({ server: { mtu: 60 }, client: { mtu: 60 } });
     const window = createReplayWindowImpairment();
     pair.serverTransport.impair = window.impair;
     const seen = observeDtlsPair(pair);
@@ -196,16 +196,35 @@ describe("e2e/self12 peer auth: record size and numbering limits", () => {
     void pair.client.connect();
     await waitUntil(() => seen.clientConnected && seen.serverConnected, 8000);
 
-    // Assert: HelloVerifyRequest は複数レコードに分割され、server の全レコード番号が一意で、
-    // replay window で何も捨てられずに接続する
-    const hvrRecords = sentRecords(pair.serverTransport.sent)
-      .filter((r) => r.contentType === ContentType.handshake && r.epoch === 0)
-      .filter(
-        (r) =>
-          FragmentedHandshake.deSerialize(r.fragment).msg_type ===
-          HandshakeType.hello_verify_request_3,
-      );
-    expect(hvrRecords.length).toBeGreaterThan(1);
+    // Assert: ClientHello と HelloVerifyRequest はそれぞれ 1 レコード（分割しない）で、
+    // HelloVerifyRequest（60 byte）は mtu に収まる
+    const recordsOf = (datagrams: Buffer[], type: number) =>
+      sentRecords(datagrams)
+        .filter((r) => r.contentType === ContentType.handshake && r.epoch === 0)
+        .filter(
+          (r) => FragmentedHandshake.deSerialize(r.fragment).msg_type === type,
+        );
+    const hellos = recordsOf(
+      pair.clientTransport.sent,
+      HandshakeType.client_hello_1,
+    );
+    const hvrs = recordsOf(
+      pair.serverTransport.sent,
+      HandshakeType.hello_verify_request_3,
+    );
+    expect(hvrs).toHaveLength(1);
+    for (const r of [...hellos, ...hvrs]) {
+      const f = FragmentedHandshake.deSerialize(r.fragment);
+      expect(f.fragment_length).toBe(f.length);
+    }
+    expect(
+      pair.serverTransport.sent.filter(
+        (d) => recordsOf([d], HandshakeType.hello_verify_request_3).length > 0,
+      )[0].length,
+    ).toBeLessThanOrEqual(60);
+    // Assert: HelloVerifyRequest は最初の ClientHello のレコード番号を返し（RFC 6347 §4.2.1）、
+    // server の全レコード番号は一意で、replay window で何も捨てられずに接続する
+    expect(hvrs[0].sequenceNumber).toBe(hellos[0].sequenceNumber);
     const numbers = sentRecordNumbers(pair.serverTransport.sent);
     expect(new Set(numbers).size).toBe(numbers.length);
     expect(window.discarded).toEqual([]);
@@ -296,23 +315,23 @@ describe("e2e/self12 peer auth: early data stats and minimum mtu", () => {
     });
   });
 
-  test("mtu below the smallest protected record (49) is rejected before sending", () => {
-    // Arrange / Act / Assert: DTLS 1.2 で mtu=49 は client / server とも生成時に例外となる
-    expect(() => createDtlsPair({ client: { mtu: 49 } })).toThrow(
-      "mtu must be an integer of at least 50 bytes for DTLS 1.2",
+  test("mtu below the unfragmented HelloVerifyRequest (59) is rejected before sending", () => {
+    // Arrange / Act / Assert: DTLS 1.2 で mtu=59 は client / server とも生成時に例外となる
+    expect(() => createDtlsPair({ client: { mtu: 59 } })).toThrow(
+      "mtu must be an integer of at least 60 bytes for DTLS 1.2",
     );
-    expect(() => createDtlsPair({ server: { mtu: 49 } })).toThrow(
-      "mtu must be an integer of at least 50 bytes for DTLS 1.2",
+    expect(() => createDtlsPair({ server: { mtu: 59 } })).toThrow(
+      "mtu must be an integer of at least 60 bytes for DTLS 1.2",
     );
   });
 
-  test("mtu=50 connects over a path that drops datagrams larger than 50 bytes", async () => {
-    // Arrange: 50 byte を超える datagram を落とす経路と mtu=50 の両側
-    const pair = createDtlsPair({ client: { mtu: 50 }, server: { mtu: 50 } });
+  test("mtu=60 connects over a path that drops datagrams larger than 60 bytes except the whole ClientHello", async () => {
+    // Arrange: ClientHello（分割しない）以外で 60 byte を超える datagram を落とす経路と mtu=60 の両側
+    const pair = createDtlsPair({ client: { mtu: 60 }, server: { mtu: 60 } });
     const oversized: number[] = [];
     for (const t of [pair.clientTransport, pair.serverTransport]) {
       t.impair = (data) => {
-        if (data.length > 50) {
+        if (data.length > 60 && !carriesClientHelloOnly(data)) {
           oversized.push(data.length);
           return [];
         }
@@ -325,7 +344,7 @@ describe("e2e/self12 peer auth: early data stats and minimum mtu", () => {
     void pair.client.connect();
     await waitUntil(() => seen.clientConnected && seen.serverConnected, 15_000);
 
-    // Assert: 上限を超える datagram は 1 つも送られず、両側が接続する
+    // Assert: ClientHello 以外に上限を超える datagram は 1 つも送られず、両側が接続する
     expect(oversized).toEqual([]);
     expect(seen.clientConnected).toBe(true);
     expect(seen.serverConnected).toBe(true);
@@ -341,10 +360,23 @@ const finishedRecords = (data: Buffer) =>
   ).length;
 
 describe("e2e/self12 peer auth: held Finished, missing ServerHello, dual-stack numbering", () => {
-  test("mtu=50: every fragment of the server Finished arrives twice before the CCS → connected on the first CCS", async () => {
-    // Arrange: mtu=50 で server の Finished（12 byte）は 1 byte の 12 断片になる。
+  test("every 1-byte fragment of the server Finished arrives twice before the CCS → connected on the first CCS", async () => {
+    // Arrange: server の Finished（12 byte）を 1 byte の 12 断片で送らせる。
     // 各断片を 2 回ずつ届け、全断片の後に最初の CCS を届ける
-    const pair = createDtlsPair({ client: { mtu: 50 }, server: { mtu: 50 } });
+    const chunk = FragmentedHandshake.prototype.chunk;
+    const spy = vi
+      .spyOn(FragmentedHandshake.prototype, "chunk")
+      .mockImplementation(function (
+        this: FragmentedHandshake,
+        maxFragmentLength?: number,
+      ) {
+        return chunk.call(
+          this,
+          this.msg_type === HandshakeType.finished_20 ? 1 : maxFragmentLength,
+        );
+      });
+    onTestFinished(() => spy.mockRestore());
+    const pair = createDtlsPair();
     let heldCcs: Buffer | undefined;
     let released = false;
     let fragments = 0;
@@ -452,14 +484,14 @@ describe("e2e/self12 peer auth: held Finished, missing ServerHello, dual-stack n
     expect(seen.clientConnected || seen.serverConnected).toBe(false);
   }, 20_000);
 
-  test("dual-stack client [1.3, 1.2] with mtu=50 falling back to a 1.2 server never reuses an epoch-0 record number", async () => {
-    // Arrange: mtu=50 の dual-stack client と 1.2 のみの server、client → server に replay window
+  test("dual-stack client [1.3, 1.2] with mtu=60 falling back to a 1.2 server never reuses an epoch-0 record number", async () => {
+    // Arrange: mtu=60 の dual-stack client と 1.2 のみの server、client → server に replay window
     const pair = createDtlsPair({
       client: {
-        mtu: 50,
+        mtu: 60,
         protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
       },
-      server: { mtu: 50 },
+      server: { mtu: 60 },
     });
     const window = createReplayWindowImpairment();
     pair.clientTransport.impair = window.impair;

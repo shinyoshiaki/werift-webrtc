@@ -884,6 +884,17 @@ export const seededLoss = (rate: number, seed: number) => {
   };
 };
 
+/** Whether `data` is one plaintext ClientHello record (never fragmented). */
+export const carriesClientHelloOnly = (data: Buffer) => {
+  const records = parsePacket(data);
+  return (
+    records.length === 1 &&
+    records[0].recordLayerHeader.contentType === ContentType.handshake &&
+    records[0].recordLayerHeader.epoch === 0 &&
+    records[0].fragment[0] === HandshakeType.client_hello_1
+  );
+};
+
 /**
  * DTLS 1.2 wire invariants of everything one side sent: every datagram fits
  * `maxDatagram`, every plaintext record body is at most 2^14 bytes, and
@@ -895,7 +906,10 @@ export const wireInvariantViolations = (
 ) => {
   const violations: string[] = [];
   for (const d of datagrams) {
-    if (d.length > maxDatagram) violations.push(`datagram ${d.length} bytes`);
+    // The cookie exchange is sent whole whatever the mtu is.
+    if (d.length > maxDatagram && !carriesClientHelloOnly(d)) {
+      violations.push(`datagram ${d.length} bytes`);
+    }
   }
   for (const r of sentRecords(datagrams)) {
     if (r.epoch === 0 && r.fragment.length > 2 ** 14) {

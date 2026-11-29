@@ -1,5 +1,7 @@
 import { CipherSuite } from "../cipher/const";
 import type { DtlsContext } from "../context/dtls";
+import { HandshakeType } from "../handshake/const";
+import { DTLS12_HVR_COOKIE_MAX_LENGTH } from "../handshake/extensions/cookie";
 import type { Handshake } from "../typings/domain";
 import { DtlsPlaintext } from "./message/plaintext";
 
@@ -53,12 +55,32 @@ export const dtls12MaxFragmentLength = (dtls: DtlsContext) =>
   );
 
 /**
- * Smallest `Options.mtu` DTLS 1.2 can honour: one protected (epoch 1)
- * handshake record carrying a 1-byte fragment — record header, handshake
- * header, AEAD nonce / tag and one byte.
+ * Handshake messages of the cookie exchange, sent as one record each
+ * (never fragmented, whatever `Options.mtu` is): a stateless server such as
+ * OpenSSL's `DTLSv1_listen()` only accepts a ClientHello that arrives whole
+ * in one record.
+ * @see tests/e2e/self12_openssl_record_recovery.test.ts "werift client with mtu 61 connects to an OpenSSL server that listens with cookies (DTLSv1_listen)"
  */
-export const DTLS12_MIN_DATAGRAM_SIZE =
-  DTLS12_RECORD_HEADER + DTLS12_HANDSHAKE_HEADER + DTLS12_AEAD_OVERHEAD + 1;
+const UNFRAGMENTED_HANDSHAKES: ReadonlySet<number> = new Set([
+  HandshakeType.client_hello_1,
+  HandshakeType.hello_verify_request_3,
+]);
+
+/**
+ * Smallest `Options.mtu` DTLS 1.2 can honour: the unfragmented
+ * HelloVerifyRequest this side sends as a server (record header, handshake
+ * header, server_version, cookie length and the largest cookie, 60 bytes),
+ * which is larger than one protected handshake record with a 1-byte
+ * fragment (record header, handshake header, AEAD nonce / tag, one byte).
+ */
+export const DTLS12_MIN_DATAGRAM_SIZE = Math.max(
+  DTLS12_RECORD_HEADER +
+    DTLS12_HANDSHAKE_HEADER +
+    2 +
+    1 +
+    DTLS12_HVR_COOKIE_MAX_LENGTH,
+  DTLS12_RECORD_HEADER + DTLS12_HANDSHAKE_HEADER + DTLS12_AEAD_OVERHEAD + 1,
+);
 
 /**
  * Validate `Options.mtu` for DTLS 1.2 before anything is sent: a smaller
@@ -89,6 +111,7 @@ export const createFragments =
     return handshakes.flatMap((handshake) => {
       handshake.messageSeq = dtls.sequenceNumber++;
       const fragment = handshake.toFragment();
+      if (UNFRAGMENTED_HANDSHAKES.has(fragment.msg_type)) return [fragment];
       const fragments = fragment.chunk(maxFragmentLength);
       return fragments;
     });

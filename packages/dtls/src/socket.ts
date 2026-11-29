@@ -138,6 +138,8 @@ export class DtlsSocket {
     assembled: FragmentedHandshake[],
     peer?: Address,
     meta?: DatagramRxMeta,
+    /** Record sequence number of the record that completed `assembled`. */
+    recordSequence?: number,
   ) => Promise<void>;
 
   /** Partially received handshake messages (RFC 6347 §4.2.3). */
@@ -928,6 +930,7 @@ export class DtlsSocket {
                   recordEpoch,
                   peer,
                   meta,
+                  packet.recordLayerHeader.sequenceNumber,
                 );
               }
               break;
@@ -1237,6 +1240,7 @@ export class DtlsSocket {
     recordEpoch: number,
     peer: Address | undefined,
     meta: DatagramRxMeta | undefined,
+    recordSequence?: number,
   ) {
     const assembled = this.handleFragmentHandshake(
       [handshake],
@@ -1246,34 +1250,36 @@ export class DtlsSocket {
     // Pass the datagram source so async Flight2 / protocol alerts
     // do not depend on mutable UdpTransport.rinfo after await.
     const ownership = this.legacy12HandshakeOwnership;
-    this.onHandleHandshakes(assembled, peer, meta).catch((error) => {
-      err(this.dtls.sessionId, "onHandleHandshakes error", error);
-      const e = error instanceof Error ? error : new Error(String(error));
-      // Reject resumes after the async handshake boundary.  The
-      // datagram may belong to an old ICE generation or to a
-      // released dual-stack candidate; neither may tear down a
-      // current association.
-      if (!this.ownsLegacy12Handshake(ownership, meta?.rxGeneration, peer)) {
-        log(
-          this.dtls.sessionId,
-          "DTLS 1.2: drop stale async handshake error",
-          e.message,
-        );
-        return;
-      }
-      // Pre-cookie / unpinned: drop per-source only — never tear down
-      // the listening association (unauthenticated DoS).
-      if (!this.hasAssociationPeerAuth()) {
-        log(
-          this.dtls.sessionId,
-          "DTLS 1.2: drop pre-auth handshake error (no association fatal)",
-          e.message,
-        );
-        return;
-      }
-      // Post-pin: handshake failure is association-fatal.
-      this.reportLegacy12Fatal(e);
-    });
+    this.onHandleHandshakes(assembled, peer, meta, recordSequence).catch(
+      (error) => {
+        err(this.dtls.sessionId, "onHandleHandshakes error", error);
+        const e = error instanceof Error ? error : new Error(String(error));
+        // Reject resumes after the async handshake boundary.  The
+        // datagram may belong to an old ICE generation or to a
+        // released dual-stack candidate; neither may tear down a
+        // current association.
+        if (!this.ownsLegacy12Handshake(ownership, meta?.rxGeneration, peer)) {
+          log(
+            this.dtls.sessionId,
+            "DTLS 1.2: drop stale async handshake error",
+            e.message,
+          );
+          return;
+        }
+        // Pre-cookie / unpinned: drop per-source only — never tear down
+        // the listening association (unauthenticated DoS).
+        if (!this.hasAssociationPeerAuth()) {
+          log(
+            this.dtls.sessionId,
+            "DTLS 1.2: drop pre-auth handshake error (no association fatal)",
+            e.message,
+          );
+          return;
+        }
+        // Post-pin: handshake failure is association-fatal.
+        this.reportLegacy12Fatal(e);
+      },
+    );
   }
 
   /**
@@ -2386,9 +2392,12 @@ export interface Options {
    * fragmented so each record fits (and no plaintext record exceeds 2^14
    * bytes), and records are packed into datagrams of at most this size.
    * Default 1200; a larger value than a UDP datagram carries (65507) is
-   * capped to it. With DTLS 1.2 offered it must be an integer of at least 50
-   * (one protected handshake record with a 1-byte fragment); a smaller value
-   * throws from the constructor. Only handshake flights follow it:
+   * capped to it. With DTLS 1.2 offered it must be an integer of at least 60
+   * (the unfragmented HelloVerifyRequest); a smaller value throws from the
+   * constructor. The cookie exchange (ClientHello, HelloVerifyRequest) is
+   * never fragmented, so a stateless server such as OpenSSL's
+   * `DTLSv1_listen()` gets the whole ClientHello: with an `mtu` below its
+   * size, that datagram is larger than `mtu`. Only handshake flights follow it:
    * application data (`send()`) and alerts are one record each, sent as they
    * are, so the application keeps its own messages within the path MTU
    * (SCTP over DTLS does).

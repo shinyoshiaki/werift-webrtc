@@ -245,6 +245,7 @@ export class DtlsServer extends DtlsSocket {
     assembled: FragmentedHandshake[],
     peer?: Address,
     meta?: DatagramRxMeta,
+    recordSequence?: number,
   ) => {
     if (this.engine13) return;
     const rxGeneration = meta?.rxGeneration;
@@ -369,6 +370,7 @@ export class DtlsServer extends DtlsSocket {
                 replyTo,
                 handshake.message_seq,
                 this.cookiePeerKey(replyTo),
+                recordSequence,
               );
             } else {
               // Cookie must bind source address + ClientHello parameters
@@ -405,6 +407,7 @@ export class DtlsServer extends DtlsSocket {
                   replyTo,
                   handshake.message_seq,
                   peerKey,
+                  recordSequence,
                 );
                 return;
               }

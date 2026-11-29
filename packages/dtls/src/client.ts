@@ -1354,6 +1354,7 @@ export class DtlsClient extends DtlsSocket {
     assembled: FragmentedHandshake[],
     _peer?: Address,
     meta?: DatagramRxMeta,
+    recordSequence?: number,
   ) => {
     if (this.engine13) return;
     if (this.dualPhase === "closed") return;
@@ -1393,6 +1394,7 @@ export class DtlsClient extends DtlsSocket {
             await new Flight3(this.transport, this.dtls).exec(
               verifyReq,
               handshake.message_seq,
+              recordSequence,
             );
             if (!isActive()) return;
             // Do not overwrite dualResume with the cookie-bearing CH2 body.

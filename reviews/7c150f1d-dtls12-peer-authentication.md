@@ -263,7 +263,7 @@ epoch 1 の Finished が ChangeCipherSpec（CCS）より先に届いた場合は
 - 認証前の app data は、保留から 2 秒を超えると、接続に成功しても配送されません。Flight の再送で Server Finished の到着が遅れる経路では、上位に再送のない DTLS 単体の利用者はデータを失います。上限を超えた分も破棄します。
 - 全フライトの送信経路が変わっています（Flight1、3、4、5、6）。再送のバイト一致を前提にしていた既存テスト 3 件は、「レコード内容は同じで番号だけが新しい」ことを確認する形に変わりました。
 - werift の DTLS 1.2 受信側には、今回も anti-replay window がありません。
-- `clearEarlyDataBuffer()` は 1.2 の保留データと保留 Finished も消します。WebRTC 層の呼び出し元は [packages/webrtc/src/transport/dtls.ts:635](review-file:packages/webrtc/src/transport/dtls.ts:635) を含む 3 か所です。
+- `clearEarlyDataBuffer()` は 1.2 の保留アプリデータを消します（破棄として計上）。CCS を追い越して届いた保留 Finished は残し、CCS の到着時に ICE RX 世代・ハンドシェイクの所有権・`DtlsContext` を確認して旧 attempt のものを落とします（追加要件 21）。WebRTC 層の呼び出し元は [packages/webrtc/src/transport/dtls.ts:635](review-file:packages/webrtc/src/transport/dtls.ts:635) を含む 3 か所です。
 
 ## 検証結果
 

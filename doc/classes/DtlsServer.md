@@ -164,7 +164,7 @@ peer certificate), and with other errors raised by the handshake.
 
 ### onHandleHandshakes
 
-> **onHandleHandshakes**: (`assembled`, `peer?`, `meta?`) => `Promise`\<`void`\>
+> **onHandleHandshakes**: (`assembled`, `peer?`, `meta?`, `recordSequence?`) => `Promise`\<`void`\>
 
 Assembled handshake handler. `peer` is the source of the datagram that
 produced these messages (explicit UDP/inject addr) — async handlers must
@@ -183,6 +183,12 @@ readonly \[`string`, `number`\]
 ##### meta?
 
 [`DatagramRxMeta`](../interfaces/DatagramRxMeta.md)
+
+##### recordSequence?
+
+`number`
+
+Record sequence number of the record that completed `assembled`.
 
 #### Returns
 

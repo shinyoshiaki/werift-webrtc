@@ -176,7 +176,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 類似箇所の確認: エンジン側の fatal（`failAssociationFromEngine13`）と受信した fatal alert は association を終端するので、getter は従来どおり「closed」で拒否する（README の表のとおり）。ローカル fatal だけが `close()` まで終端を延ばす。
    - 回帰テスト: `alert.test.ts`「close() after a local fatal alert」に dual-stack client（1.3 で接続）・1.3 client・1.3 server の `sendAlert(fatal)` を追加し、getter の判定を「throw しない」から「空でない Buffer を返す」に強めた（server も常に `certificateRequest: true`）。送信後 300 ms エラーが 1 回のまま、`close()` 後に getter が拒否され `engine13` と transport が解放されることも確認する。client の 2 ケースは修正前の HEAD で失敗する（1.3 server は修正前から通る）。
    - **既知の制約（develop と同じ挙動で、今回は変更しない）**:
-     - server の HelloVerifyRequest（Flight2）のレコード番号は ClientHello の番号を echo せず、自分の epoch 0 カウンターを使う（RFC 6347 §4.2.1 は echo を MUST とする）。echo にすると後続のフライトとの番号の関係や相手の replay window に影響するため、別チケットで扱う。
+     - server の HelloVerifyRequest（Flight2）のレコード番号の echo: 追加要件 27 で対応した（ClientHello の番号を返し、以後の番号はその次から）。
      - `clearEarlyDataBuffer()` と先着 Finished: 追加要件 21 で変更（アプリデータだけを破棄し、保留 Finished は残す）。
 
 20. **レビューでの決定: server Finished の transcript の固定、未使用の `checkHandshakesExist`、dual-stack の cookie 経路の HVR**
@@ -221,6 +221,16 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - **#898 の HVR cookie（32 byte・発行秒ごとに決定的）への追従**: `flight3.ts` の JSDoc は「複製された cookie なし ClientHello に server は別の cookie で応答する」と旧 cookie（毎回 salt を含む 104 byte）を前提にしていた。新しい cookie は同じ秒・同じ ClientHello なら同じ値になるため、同じ秒の応答は「使用中の cookie と同じ HVR は無視する」判定で、秒をまたいだ応答は message_seq の判定で無視されることに書き直した（挙動は変えない）。追加要件 17・18 の記述は当時の cookie での経緯として残す。dual-stack の複製経路の既知の制約は新しい cookie でも同じ（片道 300 ms は接続、全 datagram の複製は接続しない）ことを再確認した。
    - **src のコメントをテストへのリンクにする方針（`packages/webrtc` / `packages/sctp` の src は `tests/sourceTestLinks.test.ts` がリンク先のテストとタイトルの実在を検査する）**: このチケットが `packages/webrtc/src` に追加したコメントを、タイトル付きのリンク（`@see` / `// Test:` + `tests/... "<タイトル>"`）と 1 行の要約に置き換えた（`PeerConfig.dtls.maxEarlyAppDataRecords` の TSDoc は従来タイトルのない `@see` で、検査の対象外だった）。リンクのない主張だった「`dtls: null` は省略扱い」にはテスト（`dtlsEarlyAppDataLimits.test.ts`「dtls: null counts as omitted」）を追加した。`packages/dtls` は検査の対象外で、develop 側の DTLS の変更（#898）も通常のコメントのため、このチケットの DTLS のコメントは変えない。
    - Firefox E2E は develop で CI（`firefox-e2e` ジョブ）に入った。このチケットの DTLS 1.2 の変更は Firefox（NSS）との相互接続に影響するため、ローカルで `cd e2e && npm run firefox:ci` を実行して確認した（2026-11-29、HEAD `9900c975b` + 未コミットの本項目の変更、Firefox 157: 26 files passed / 1 skipped、68 passed・0 failed・9 skipped。skip は develop の `firefoxUnsupported` のもの）。記録はリポジトリ外（`-dirty`）のためコミットしない。取り込み後の HEAD で `npm run type`・DTLS の全テスト（129 files）・`test:boringssl`・`npm run test:small`・`npm run e2e`（Chrome）も通過。
+
+27. **レビューでの決定: cookie 交換の MTU、OpenSSL `DTLSv1_listen()` の再チャレンジ、changelog の 0.29.1 との統合**
+   - **cookie 交換は分割しない**: OpenSSL 3.0.13 の `DTLSv1_listen()` は分割された ClientHello を受け付けない（`fragoff != 0 || fraglen > msglen` で破棄）ため、`mtu: 61` の client は cookie 付き ClientHello を分割して接続できなかった（develop は 1.2 に `mtu` による分割がなく接続）。ClientHello と HelloVerifyRequest は `mtu` によらず 1 レコードで送る（`record/builder.ts` の `UNFRAGMENTED_HANDSHAKES`）。ClientHello より小さい `mtu` ではその datagram だけが `mtu` を超える（README / `Options.mtu` に明記）。
+   - **DTLS 1.2 の `mtu` の下限を 60 にする**: server が送る分割しない HelloVerifyRequest（レコードヘッダー 13 + ハンドシェイクヘッダー 12 + server_version 2 + cookie 長 1 + cookie 32 = 60 byte）が収まる値。従来の下限 50（保護された 1 byte 断片のレコード）も満たす。50–59 は生成時に例外。マトリクステスト・境界テストの mtu 50 は 60 に、mtu 49 の拒否は 59 に変更した。`wireInvariantViolations` は ClientHello だけの datagram を `mtu` 超過から除外する（`tests/utils.ts` の `carriesClientHelloOnly`）。先着 Finished の重複断片のテストは mtu 50 で 12 断片になっていたため、`chunk` を 1 byte に固定して同じ 12 断片を作る。
+   - **HVR のレコード番号で古い応答と再チャレンジを区別する**: OpenSSL の `DTLSv1_listen()` は HVR の message_seq を常に 0 にし、レコード番号を ClientHello のものにする（RFC 6347 §4.2.1 の MUST）。追加要件 18 の判定（古い message_seq は常に無視）では OpenSSL の再チャレンジを捨てていた。client は cookie 付き ClientHello を送るたびに最初のレコード番号を `DtlsContext.cookieClientHelloFirstRecordSequence`（`@internal`）に記録し、HVR のレコード番号（socket から `onHandleHandshakes` に渡す）がそれ以上なら再チャレンジ（message_seq 0・同じ決定的 cookie でも）、未満なら古い応答として無視する。レコード番号がない場合だけ従来の判定（使用中の cookie、古い message_seq）を使う（`Flight3.isStaleHelloVerifyRequest`）。werift の server も HVR のレコード番号を ClientHello のものにし（追加要件 19 の既知の制約を解消）、以後の自分のレコードはその次の番号から振る。
+   - **再チャレンジの ClientHello は message_seq を変えない**: `DTLSv1_listen()` は有効な cookie の後、ClientHello の message_seq によらず `handshake_read_seq = 1` で続けるため、message_seq 2 の ClientHello には応答しなかった（実機で確認）。再チャレンジでは cookie だけを替え、message_seq は 1 のまま送り直す。werift の server は確定した ClientHello の message_seq に従うので影響しない。develop からある `self12_hvr_rechallenge.test.ts`「e2e/self12: re-HVR wire message_seq and record_seq progress」の期待値（CH3=2, SH=2）を CH3=1, SH=1 に変更した。
+   - 回帰テスト（いずれも修正前の HEAD で失敗）: `self12_openssl_record_recovery.test.ts`「e2e/self12 vs OpenSSL -listen」（mtu 61 / 1200 の werift client が `s_server -listen` と接続し ClientHello が分割されない、最初の cookie 付き ClientHello の cookie を壊すと OpenSSL の再チャレンジ（message_seq 0・同じ cookie）にすぐ従って message_seq 1 のまま送り直す）、`self12_hvr_rechallenge.test.ts`（Flight2 が message_seq とレコード番号を返す、Flight3 がレコード番号で古い応答を捨て OpenSSL 型の再チャレンジに従う）、`self12_peer_auth_boundaries.test.ts`（mtu 60 で cookie 交換が 1 レコードずつ・HVR が 60 byte 以内で ClientHello のレコード番号を返す、mtu 59 の拒否）。
+   - **既知の制約（develop と同じ挙動で、今回は変更しない）**: dual-stack client の cookie 付き ClientHello は 1.3 の交渉経路から message_seq 0 で送るため、`DTLSv1_listen()` とは接続しない（develop でも同じことを確認）。message_seq 1 にすると dual-stack / 1.3 の server が CH-A の再送ではなく新しい ClientHello として扱い `unexpected_message` で失敗する（`self13_dual_hvr_resume.test.ts` の 2 件）ため変えない。CH-A 自体の分割は 1.3 エンジンの規則のまま。
+   - **changelog**: develop が 0.29.1 をリリースした（`55639dc5d`、develop の Unreleased の項目を `## v0.29.1` に移動）。develop を取り込み（`--no-commit`、外部ツールがコミット）、`changelog.md` は develop の内容にこのチケットの項目だけを `## Unreleased` として足した形で解消した（develop との差分は Unreleased の追加だけ）。HVR の項目の「OpenSSL は ClientHello の message_seq を返す」という誤りを、レコード番号の echo に基づく記述に直した。
+   - レビュー資料（`reviews/7c150f1d-dtls12-peer-authentication.md`）の `clearEarlyDataBuffer()` の説明を、保留 Finished を残す現在の実装（追加要件 21）に合わせた。
 
 ## 3. 技術的な実装アプローチ（調査結果）
 
@@ -315,6 +325,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 24（1.2 専用 socket での早着上限の検証が changelog に記載されている）。
 - [ ] 追加要件 25（ローカル fatal 後に残す 1.3 エンジンが公開の onError / onConnect / onData を出さない、`PeerConfig.dtls` の非オブジェクトが TypeError）がテストで示されている。
 - [ ] 追加要件 26（develop `f6a886755` までのマージ監査、#898 の cookie への追従、webrtc src のコメントのテストリンク化）が満たされ、取り込み後の HEAD で検証が通る。
+- [ ] 追加要件 27（cookie 交換を分割しない・mtu 下限 60、OpenSSL `DTLSv1_listen()` の mtu 61 と再チャレンジで接続、HVR がレコード番号を返す、changelog を 0.29.1 と統合）がテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

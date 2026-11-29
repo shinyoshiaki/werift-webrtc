@@ -199,7 +199,7 @@ function assertUniqueEpochRecordSeq(rows: WireHs[]) {
 /**
  * P2 unit: re-HVR は ClientHello の message_seq に合わせ、record_seq は巻き戻さない。
  */
-test("unit/flight2: HVR message_seq follows ClientHello; record_seq increases", async () => {
+test("unit/flight2: HVR echoes the message_seq and the record sequence number of the ClientHello", async () => {
   // Arrange
   const transport = await UdpTransport.init("udp4");
   const sent: Buffer[] = [];
@@ -210,11 +210,14 @@ test("unit/flight2: HVR message_seq follows ClientHello; record_seq increases", 
   const udp = new TransportContext(transport);
   const hello = createTestDtls12ClientHello();
 
-  // Act: CH seq=0 → HVR、続けて CH seq=1 → 再 HVR
-  flight2(udp, dtls)(hello, ["127.0.0.1", 9], 0);
-  flight2(udp, dtls)(hello, ["127.0.0.1", 9], 1);
+  // Act: CH（message_seq 0、レコード 7）→ HVR、続けて CH（message_seq 1、レコード 9）→ 再 HVR、
+  // その後 server が自分のレコードを 1 つ送る
+  flight2(udp, dtls)(hello, ["127.0.0.1", 9], 0, undefined, 7);
+  flight2(udp, dtls)(hello, ["127.0.0.1", 9], 1, undefined, 9);
+  const next = dtls.nextRecordSequenceNumber(0);
 
-  // Assert: handshake seq は CH に追従、record seq は epoch 0 で単調増加
+  // Assert: HVR は 1 レコードで、ClientHello の message_seq とレコード番号を返し
+  //（RFC 6347 §4.2.1 / errata 5186）、server の後続のレコードは返した番号より大きい
   expect(sent.length).toBe(2);
   const hvr0 = handshakeSeqsFromDatagram(sent[0]);
   const hvr1 = handshakeSeqsFromDatagram(sent[1]);
@@ -225,16 +228,17 @@ test("unit/flight2: HVR message_seq follows ClientHello; record_seq increases", 
   expect(hvr0[0].messageSeq).toBe(0);
   expect(hvr1[0].messageSeq).toBe(1);
   expect(hvr0[0].epoch).toBe(0);
-  expect(hvr1[0].epoch).toBe(0);
-  expect(hvr1[0].recordSeq).toBeGreaterThan(hvr0[0].recordSeq);
-  assertUniqueEpochRecordSeq([...hvr0, ...hvr1]);
+  expect(hvr0[0].recordSeq).toBe(7);
+  expect(hvr1[0].recordSeq).toBe(9);
+  expect(next).toBe(10);
 
   await transport.close().catch(() => {});
 });
 
 /**
  * P2 E2E: cookie re-challenge の wire 上 handshake / record sequence。
- * CH1=0 → HVR1 msg=0 rec=1 → CH2=1 → HVR2 msg=1 rec>1 → CH3=2 → SH msg=2 rec>HVR2
+ * CH1=0 → HVR1 msg=0 → CH2=1 → HVR2 msg=1 rec>HVR1 → CH3=1（cookie 付き ClientHello は
+ * 再チャレンジでも message_seq 1 のまま。OpenSSL の DTLSv1_listen() に合わせる）→ SH msg=1 rec>HVR2
  */
 test("e2e/self12: re-HVR wire message_seq and record_seq progress", async () => {
   // Arrange
@@ -311,11 +315,11 @@ test("e2e/self12: re-HVR wire message_seq and record_seq progress", async () => 
   const sh = firstOfType(serverHs, HandshakeType.server_hello_2);
   const cert = firstOfType(serverHs, HandshakeType.certificate_11);
   expect(hvrCount).toBeGreaterThanOrEqual(2);
-  expect(chs.map((c) => c.messageSeq)).toEqual([0, 1, 2]);
+  expect(chs.map((c) => c.messageSeq)).toEqual([0, 1, 1]);
   expect(hvrs[0].messageSeq).toBe(0);
   expect(hvrs[1].messageSeq).toBe(1);
-  expect(sh?.messageSeq).toBe(2);
-  expect(cert?.messageSeq).toBe(3);
+  expect(sh?.messageSeq).toBe(1);
+  expect(cert?.messageSeq).toBe(2);
   expect(hvrs[0].epoch).toBe(0);
   expect(hvrs[1].epoch).toBe(0);
   expect(sh?.epoch).toBe(0);
@@ -440,8 +444,9 @@ test("e2e/openssl: re-HVR after cookie rotation completes DTLS 1.2", async () =>
  * 高遅延・複製のある経路: cookie 付き ClientHello（message_seq 1）を送った後に届く
  * 初回 ClientHello への HelloVerifyRequest（message_seq 0）は古い応答であり、
  * 使用中の cookie と同じ HelloVerifyRequest は複製なので、どちらも再チャレンジとして
- * 扱わない（RFC 6347 §4.2.2: 期待より小さい message_seq は破棄）。message_seq を
- * echo する server の再チャレンジ（最新の message_seq・新しい cookie）は処理する。
+ * 扱わない。message_seq を echo する server の再チャレンジ（最新の message_seq）と、
+ * message_seq 0 のまま現在の ClientHello のレコード番号を返す server（OpenSSL の
+ * DTLSv1_listen()、RFC 6347 §4.2.1）の再チャレンジは処理する。
  */
 test("unit/flight3: HVRs for an older ClientHello or with the cookie in use are ignored; re-challenges are followed", async () => {
   // Arrange: message_seq 0 の ClientHello を送信済みの client 状態
@@ -451,8 +456,12 @@ test("unit/flight3: HVRs for an older ClientHello or with the cookie in use are 
     },
   );
   /** ServerHello 待ち（flight 3）で HelloVerifyRequest を処理させる */
-  const receive = async (fill: number, messageSeq: number) => {
-    await new Flight3(udp, dtls).exec(hvr(fill), messageSeq);
+  const receive = async (
+    fill: number,
+    messageSeq: number,
+    recordSequence?: number,
+  ) => {
+    await new Flight3(udp, dtls).exec(hvr(fill), messageSeq, recordSequence);
     dtls.flight = 3;
   };
   /** cookie・message_seq・送信数・再送世代が変わっていないことを確かめる */
@@ -484,12 +493,29 @@ test("unit/flight3: HVRs for an older ClientHello or with the cookie in use are 
   // Assert: 複製なので何も変えず、何も送らない
   check();
 
+  // Act: 初回 ClientHello のコピーのレコード番号を返す古い応答（message_seq 0、別 cookie）が届く
+  const firstRecord = dtls.cookieClientHelloFirstRecordSequence as number;
+  check = expectUnchanged(0xa1, 1);
+  await receive(0xa3, 0, firstRecord - 1);
+  // Assert: cookie 付き ClientHello より前のレコードへの応答なので何も変えない
+  check();
+
   // Act: message_seq を echo する server の再チャレンジ（message_seq 1、新しい cookie）が届く
-  const afterIgnored = sent.length;
+  let afterIgnored = sent.length;
   await receive(0xb1, 1);
-  // Assert: 新しい cookie で ClientHello を message_seq 2 で出し直す
+  // Assert: 新しい cookie で ClientHello を出し直す（message_seq は 1 のまま）
   expect(hello.cookie.equals(Buffer.alloc(20, 0xb1))).toBe(true);
-  expect(hello.messageSeq).toBe(2);
+  expect(hello.messageSeq).toBe(1);
+  expect(sent.length).toBeGreaterThan(afterIgnored);
+
+  // Act: OpenSSL の DTLSv1_listen() の再チャレンジ（message_seq 0 のまま、
+  // 現在の cookie 付き ClientHello のレコード番号を返す、新しい cookie）が届く
+  afterIgnored = sent.length;
+  const currentRecord = dtls.cookieClientHelloFirstRecordSequence as number;
+  await receive(0xc1, 0, currentRecord);
+  // Assert: 再チャレンジとして新しい cookie で ClientHello を出し直す（message_seq は 1 のまま）
+  expect(hello.cookie.equals(Buffer.alloc(20, 0xc1))).toBe(true);
+  expect(hello.messageSeq).toBe(1);
   expect(sent.length).toBeGreaterThan(afterIgnored);
 
   await transport.close().catch(() => {});

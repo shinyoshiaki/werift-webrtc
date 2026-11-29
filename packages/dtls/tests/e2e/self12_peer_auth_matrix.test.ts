@@ -91,7 +91,7 @@ const arrangeMatrixPair = ({
   return { pair, windows: [toServer, toClient] };
 };
 
-const cases = ([50, 61, 100, 1200, 20_000] as const).flatMap((mtu) =>
+const cases = ([60, 61, 100, 1200, 20_000] as const).flatMap((mtu) =>
   (["small", "2.5KB", "16KiB+"] as const).flatMap((certificate) =>
     [false, true].flatMap((clientAuth) =>
       (["none", "flight6", "10%"] as const).map(
@@ -167,7 +167,7 @@ describe("e2e/self12 peer auth matrix: mtu × certificate × client auth × loss
   }, 15_000);
 
   test.each(
-    ([50, 61, 1200] as const).flatMap((mtu) =>
+    ([60, 61, 1200] as const).flatMap((mtu) =>
       (["small", "2.5KB"] as const).flatMap((certificate) =>
         (["none", "10%"] as const).map(
           (loss) => [mtu, certificate, loss] as const,

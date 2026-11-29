@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vitest";
 import { type Address, UdpTransport } from "../../../common/src";
 import { DtlsClient } from "../../src/client";
+import { HandshakeType } from "../../src/handshake/const";
 import { ContentType } from "../../src/record/const";
+import { FragmentedHandshake } from "../../src/record/message/fragment";
 import { parsePacket } from "../../src/record/receive";
 import { DtlsServer } from "../../src/server";
 import {
@@ -12,6 +14,7 @@ import {
   spawnOpensslDtls12Server,
 } from "../fixture";
 import {
+  certificateOptions,
   largeCertificateOptions,
   sentRecordNumbers,
   wireInvariantViolations,
@@ -312,4 +315,170 @@ describe("e2e/self12 vs OpenSSL: mtu matrix with a large certificate and client 
     },
     20_000,
   );
+});
+
+describe("e2e/self12 vs OpenSSL -listen: stateless cookie exchange (DTLSv1_listen)", () => {
+  /** 共通 Arrange: `s_server -listen` と、送信を記録できる werift client */
+  const arrangeListeningServer = async (mtu?: number) => {
+    const server = await spawnOpensslDtls12Server(["-listen"]);
+    const transport = await UdpTransport.init("udp4");
+    transport.rinfo = { address: "127.0.0.1", port: server.port };
+    const sent: Buffer[] = [];
+    const clientHelloSentAt: number[] = [];
+    const helloVerifyRequestAt: { at: number; helloesSent: number }[] = [];
+    const isHandshake = (data: Buffer, type: number) =>
+      parsePacket(data).some(
+        (p) =>
+          p.recordLayerHeader.contentType === ContentType.handshake &&
+          p.recordLayerHeader.epoch === 0 &&
+          p.fragment[0] === type,
+      );
+    const send = transport.send.bind(transport);
+    let rewrite: ((data: Buffer) => Buffer) | undefined;
+    transport.send = (data: Buffer, ...rest: any[]) => {
+      const out = rewrite ? rewrite(data) : data;
+      sent.push(out);
+      if (isHandshake(out, HandshakeType.client_hello_1)) {
+        clientHelloSentAt.push(Date.now());
+      }
+      return (send as any)(out, ...rest);
+    };
+    const client = new DtlsClient({
+      ...certificateOptions("rsa"),
+      transport,
+      mtu,
+    });
+    const deliver = transport.onData;
+    transport.onData = ((data: Buffer, ...rest: any[]) => {
+      if (isHandshake(data, HandshakeType.hello_verify_request_3)) {
+        helloVerifyRequestAt.push({
+          at: Date.now(),
+          helloesSent: clientHelloSentAt.length,
+        });
+      }
+      return (deliver as any)(data, ...rest);
+    }) as typeof transport.onData;
+    const errors: Error[] = [];
+    client.onError.subscribe((e) => errors.push(e));
+    return {
+      server,
+      client,
+      errors,
+      sent,
+      setRewrite: (f: (data: Buffer) => Buffer) => {
+        rewrite = f;
+      },
+      /** Time from the second HelloVerifyRequest to the next ClientHello sent. */
+      rechallengeAnsweredInMs: () => {
+        const hvr = helloVerifyRequestAt[1];
+        const next = hvr && clientHelloSentAt[hvr.helloesSent];
+        return hvr === undefined || next === undefined
+          ? Number.POSITIVE_INFINITY
+          : next - hvr.at;
+      },
+      close: async () => {
+        server.close();
+        await client.close().catch(() => {});
+      },
+    };
+  };
+
+  /** Handshake message_seq of every plaintext ClientHello record werift sent. */
+  const clientHelloMessageSeqs = (datagrams: Buffer[]) =>
+    datagrams.flatMap((d) =>
+      parsePacket(d)
+        .filter(
+          (p) =>
+            p.recordLayerHeader.contentType === ContentType.handshake &&
+            p.recordLayerHeader.epoch === 0 &&
+            p.fragment[0] === HandshakeType.client_hello_1,
+        )
+        .map((p) => p.fragment.readUInt16BE(4)),
+    );
+
+  test.each([61, 1200])(
+    "werift client with mtu %s connects to an OpenSSL server that listens with cookies (DTLSv1_listen)",
+    async (mtu) => {
+      // Arrange: cookie 付き ClientHello を 1 レコードで受け取る必要がある OpenSSL の待受
+      const peer = await arrangeListeningServer(mtu);
+      const marker = `listen_mtu_${mtu}`;
+      peer.client.onConnect.subscribe(() => {
+        void peer.client.send(Buffer.from(marker));
+      });
+
+      try {
+        // Act: 接続して werift からアプリデータを送る
+        const received = waitForOutput(peer.server.stdout, marker, 10_000);
+        void peer.client.connect().catch((e) => peer.errors.push(e));
+        await received;
+
+        // Assert: エラーなく接続し、ClientHello はどれも 1 レコード（分割なし）
+        expect(peer.errors).toEqual([]);
+        expect(peer.client.connected).toBe(true);
+        for (const d of peer.sent) {
+          for (const p of parsePacket(d)) {
+            if (
+              p.recordLayerHeader.contentType !== ContentType.handshake ||
+              p.recordLayerHeader.epoch !== 0 ||
+              p.fragment[0] !== HandshakeType.client_hello_1
+            )
+              continue;
+            const f = FragmentedHandshake.deSerialize(p.fragment);
+            expect(f.fragment_length).toBe(f.length);
+          }
+        }
+      } finally {
+        await peer.close();
+      }
+    },
+    15_000,
+  );
+
+  test("an OpenSSL DTLSv1_listen re-challenge (message_seq 0, the same deterministic cookie) is followed at once", async () => {
+    // Arrange: 最初の cookie 付き ClientHello の cookie を経路上で 1 byte 壊し、
+    // OpenSSL に再チャレンジ（message_seq 0 の HelloVerifyRequest）を送らせる
+    const peer = await arrangeListeningServer();
+    let corrupted = false;
+    peer.setRewrite((data) => {
+      const [p] = parsePacket(data);
+      if (
+        corrupted ||
+        !p ||
+        p.recordLayerHeader.contentType !== ContentType.handshake ||
+        p.fragment[0] !== HandshakeType.client_hello_1
+      ) {
+        return data;
+      }
+      // body: version(2) random(32) session_id<1> cookie<1>
+      const body = 13 + 12;
+      const sessionIdLength = data[body + 34];
+      const cookieLengthAt = body + 35 + sessionIdLength;
+      if (data[cookieLengthAt] === 0) return data;
+      corrupted = true;
+      const copy = Buffer.from(data);
+      copy[cookieLengthAt + 1] ^= 0xff;
+      return copy;
+    });
+    const marker = "listen_rechallenge";
+    peer.client.onConnect.subscribe(() => {
+      void peer.client.send(Buffer.from(marker));
+    });
+
+    try {
+      // Act: 接続して werift からアプリデータを送る
+      const received = waitForOutput(peer.server.stdout, marker, 10_000);
+      void peer.client.connect().catch((e) => peer.errors.push(e));
+      await received;
+
+      // Assert: 壊した cookie は拒否されて再チャレンジ（現在の ClientHello のレコード番号を
+      // 返す、cookie は同じ）が届き、client はすぐに ClientHello を message_seq 2 で
+      // 送り直して接続する（再チャレンジを捨てて再送タイマーに頼らない）
+      expect(corrupted).toBe(true);
+      expect(peer.errors).toEqual([]);
+      expect(clientHelloMessageSeqs(peer.sent)).not.toContain(2);
+      expect(peer.rechallengeAnsweredInMs()).toBeLessThan(250);
+    } finally {
+      await peer.close();
+    }
+  }, 15_000);
 });

@@ -22,33 +22,23 @@ export class Flight3 extends Flight {
    * flight is still 1; a re-challenge HVR arrives while flight is 3 (waiting
    * for Flight4). Do not throw on the second case.
    *
-   * A HelloVerifyRequest that answers an older ClientHello than the one last
-   * sent is stale, not a re-challenge: the server echoes the message_seq of
-   * the ClientHello it answers (RFC 6347 §4.2.2, errata 5186), and on a path
-   * whose RTT exceeds the first retransmission timeout every copy of the
-   * cookie-less ClientHello gets its own HelloVerifyRequest. Re-sending the
-   * ClientHello for it would advance message_seq past the ClientHello the
-   * server already committed to, so the handshake could never complete.
-   *
-   * This is the receive rule of RFC 6347 §4.2.2 (a handshake message whose
-   * message_seq is lower than the next expected one is discarded). It cannot
-   * be relaxed by counting: a duplicated cookie-less ClientHello also makes
-   * the server answer again, with another cookie when its cookie is not
-   * deterministic (werift's changes with the second it was issued in). Known
-   * limitation: a server that re-challenges the cookie ClientHello with a
-   * HelloVerifyRequest of message_seq 0 instead of echoing the ClientHello's
-   * (errata 5186) is not followed; the client retransmits its ClientHello
-   * until the handshake times out.
-   *
-   * A HelloVerifyRequest whose cookie is the one already in use (a copy
-   * duplicated on the path, or an answer to a ClientHello copy from a server
-   * with deterministic cookies, such as werift within the same second) is
-   * ignored too: a re-challenge always carries a new cookie.
+   * While waiting for Flight4, a HelloVerifyRequest that only repeats or
+   * answers an older ClientHello is ignored ({@link isStaleHelloVerifyRequest}):
+   * re-sending would advance message_seq past the ClientHello the server
+   * committed to.
+   * Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: HVRs for an older ClientHello or with the cookie in use are ignored; re-challenges are followed"
+   * Test: tests/e2e/self12_high_latency_hvr.test.ts "a server that re-challenges with message_seq 0 and echoes the record sequence number (DTLSv1_listen) is followed"
    *
    * @param hvrMessageSeq message_seq of the HelloVerifyRequest; omitted when
    *   the caller has no handshake header (then every HVR is processed).
+   * @param hvrRecordSequence record sequence number of the record that
+   *   carried the HelloVerifyRequest.
    */
-  async exec(verifyReq: ServerHelloVerifyRequest, hvrMessageSeq?: number) {
+  async exec(
+    verifyReq: ServerHelloVerifyRequest,
+    hvrMessageSeq?: number,
+    hvrRecordSequence?: number,
+  ) {
     // After ServerHello path advanced, ignore late HVR.
     if (this.dtls.flight > 3) {
       log(
@@ -64,29 +54,21 @@ export class Flight3 extends Flight {
       throw new Error("Flight3: no ClientHello in lastFlight for HVR cookie");
     }
     const rechallenge = this.dtls.flight === 3;
-    // A copy of the HelloVerifyRequest already answered (duplicated on the
-    // path, or a server answering every ClientHello copy with the same
-    // cookie): a real re-challenge always carries a new cookie, so it changes
-    // nothing — re-sending would advance message_seq past the ClientHello the
-    // server committed to.
-    if (rechallenge && clientHello.cookie.equals(verifyReq.cookie)) {
-      log(
-        this.dtls.sessionId,
-        "ignore HelloVerifyRequest with the cookie already in use",
-      );
-      return;
-    }
     if (
       rechallenge &&
-      hvrMessageSeq !== undefined &&
-      clientHello.messageSeq !== undefined &&
-      hvrMessageSeq < clientHello.messageSeq
+      this.isStaleHelloVerifyRequest(
+        clientHello,
+        verifyReq,
+        hvrMessageSeq,
+        hvrRecordSequence,
+      )
     ) {
-      log(
-        this.dtls.sessionId,
-        "ignore stale HelloVerifyRequest for an older ClientHello",
-        { hvrMessageSeq, clientHelloMessageSeq: clientHello.messageSeq },
-      );
+      log(this.dtls.sessionId, "ignore stale HelloVerifyRequest", {
+        hvrMessageSeq,
+        clientHelloMessageSeq: clientHello.messageSeq,
+        hvrRecordSequence,
+        firstRecord: this.dtls.cookieClientHelloFirstRecordSequence,
+      });
       return;
     }
     this.dtls.flight = 3;
@@ -109,7 +91,48 @@ export class Flight3 extends Flight {
     clientHello.cookie = verifyReq.cookie;
     this.dtls.cookie = verifyReq.cookie;
 
+    // A re-challenge re-sends the cookie-bearing ClientHello with the same
+    // message_seq: OpenSSL's DTLSv1_listen() continues every handshake at
+    // message_seq 1 after a valid cookie, whatever the ClientHello carried
+    // (werift's server follows the ClientHello it commits).
+    // Test: tests/e2e/self12_openssl_record_recovery.test.ts "an OpenSSL DTLSv1_listen re-challenge (message_seq 0, the same deterministic cookie) is followed at once"
+    if (rechallenge) this.dtls.sequenceNumber = clientHello.messageSeq;
     const datagram = this.createPacket([clientHello]);
+    // Every copy of this ClientHello is sent from this record number on.
+    this.dtls.cookieClientHelloFirstRecordSequence =
+      this.dtls.peekNextRecordSequenceNumber(0);
     await this.transmit([datagram]);
+  }
+
+  /**
+   * Whether a HelloVerifyRequest received while waiting for Flight4 answers
+   * an older ClientHello (or repeats one already answered) rather than
+   * re-challenging the current cookie-bearing ClientHello.
+   *
+   * The server echoes the record sequence number of the ClientHello it
+   * answers (RFC 6347 §4.2.1; OpenSSL's `DTLSv1_listen()`, werift). When it
+   * is known, it decides alone: a number below the first record of the
+   * current ClientHello answers an older copy; any other number means the
+   * server rejected the current ClientHello, so it is a re-challenge even
+   * with message_seq 0 (OpenSSL) or an unchanged, deterministic cookie.
+   * Without it: the cookie already in use is a repeat, and a message_seq
+   * lower than the current ClientHello's (errata 5186) answers an older one.
+   */
+  private isStaleHelloVerifyRequest(
+    clientHello: ClientHello,
+    verifyReq: ServerHelloVerifyRequest,
+    hvrMessageSeq: number | undefined,
+    hvrRecordSequence: number | undefined,
+  ) {
+    const firstRecord = this.dtls.cookieClientHelloFirstRecordSequence;
+    if (hvrRecordSequence !== undefined && firstRecord !== undefined) {
+      return hvrRecordSequence < firstRecord;
+    }
+    if (clientHello.cookie.equals(verifyReq.cookie)) return true;
+    return (
+      hvrMessageSeq !== undefined &&
+      clientHello.messageSeq !== undefined &&
+      hvrMessageSeq < clientHello.messageSeq
+    );
   }
 }

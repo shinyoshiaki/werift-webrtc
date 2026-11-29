@@ -64,6 +64,11 @@ export class DtlsContext {
    */
   hvrGeneration = 0;
   /**
+   * @internal Record sequence number of the first record of the
+   * cookie-bearing ClientHello this client sent last (see Flight3).
+   */
+  cookieClientHelloFirstRecordSequence?: number;
+  /**
    * Association-wide flight TX generation. Bumped on hard-close / version
    * commit away from 1.2 / fatal so in-flight `transport.send` completions
    * cannot surface error callbacks or drive further retransmit side effects.
