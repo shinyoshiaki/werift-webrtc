@@ -3,7 +3,7 @@ import type { RtpPacket } from "../../imports/rtp";
 /**
  * Bounds of the sender's NACK retransmission history (werift extension).
  * Every bound is always enforced; omitted values take the defaults below.
- * @see tests/media/retransmissionHistory.test.ts
+ * @see tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts
  */
 export type RetransmissionHistoryOptions = {
   /**

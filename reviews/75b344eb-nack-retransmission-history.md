@@ -14,6 +14,18 @@ ide:
 
 履歴は sequence 剰余のスロット配列から、sequence 番号をキーにした `Map` と送信順の双方向リストに置き換えました。再送は既存の RTX / pacing / TWCC 経路をそのまま通ります。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[acceptance.test.ts](review-file:packages/webrtc/tests/media/retransmissionHistory/acceptance.test.ts)（準備処理は [retransmissionHistoryTestUtils.ts](review-file:packages/webrtc/tests/media/retransmissionHistoryTestUtils.ts) の `connectVideoRelay`）。werift 同士を実際の ICE / DTLS / SRTP でつなぎ、受信側の NACK もそのまま使います。差し込むのは経路上の損失（パケット 100〜109）と NACK の遅延（400 パケット後に届く）だけです。
+
+| テスト | 確認すること |
+| --- | --- |
+| `(durationMs: 2000)` | バーストの NACK が 400 パケット後に届いても、10 個すべてが再送として受信側の track に届く。履歴は上限内 |
+| `(未指定 (既定 128 パケット))` | 同じ条件で、従来どおり履歴のミスになり何も届かない（後方互換） |
+
+- 実行: `cd packages/webrtc && npx vitest run tests/media/retransmissionHistory/acceptance.test.ts`（約 0.7 秒、10 回連続で成功）
+- 壊して確かめた箇所（どれも 1 件が落ちる）: `PeerConfig` から sender への配線、`durationMs` の解釈、NACK 時の履歴参照、時間による破棄、既定の 128。
+
 ## 2. 修正前の問題と修正後の仕組み
 
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font:13px/1.5 sans-serif">
@@ -70,8 +82,14 @@ ide:
 
 ### 3.4 テスト・文書
 
-- [retransmissionHistory.test.ts](review-file:packages/webrtc/tests/media/retransmissionHistory.test.ts) と [共通ユーティリティ](review-file:packages/webrtc/tests/media/retransmissionHistoryTestUtils.ts) を追加しました。
-- [senderProperty.test.ts](review-diff:packages/webrtc/tests/pbt/sender/senderProperty.test.ts) と [leakProbe.ts](review-diff:packages/webrtc/tests/pbt/leak/leakProbe.ts) に property test とリーク検査を追加しました。
+- [retransmissionHistoryProperty.test.ts](review-file:packages/webrtc/tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts)（生成器は [generator.ts](review-file:packages/webrtc/tests/pbt/retransmissionHistory/generator.ts)）に、履歴の仕様を property test としてまとめました。内容は 4 つです。
+  - options: 設定値の解釈。
+  - model: 送信順 FIFO の参照モデルとの一致。
+  - sustained: N 視聴者の高ビットレート送信。
+  - sender: 再交渉・切替・切り離し・RED・padding・繰り返し NACK をまたいで、再送が今の交渉で元に戻ること。
+  `tests/pbt/suites.ts` の `retransmissionHistory` に登録しています。
+- 個別テスト [retransmissionHistory.test.ts](review-file:packages/webrtc/tests/media/retransmissionHistory.test.ts) には、時間の制御・失敗の注入・GCC の pacing・SRTP のように property にしにくいものだけを残しました。
+- [共通ユーティリティ](review-file:packages/webrtc/tests/media/retransmissionHistoryTestUtils.ts) と [leakProbe.ts](review-diff:packages/webrtc/tests/pbt/leak/leakProbe.ts) も更新しています。
 - [changelog.md](review-diff:changelog.md)、[packages/webrtc/README.md](review-diff:packages/webrtc/README.md)、`doc/` を更新しました。
 
 ## 4. 判断理由
@@ -92,5 +110,9 @@ ide:
 
 ## 6. 検証結果
 
-- 実施: `cd packages/webrtc && npm test`（vitest。`retransmissionHistory.test.ts` を含む `./tests` 全体）。結果は 151 ファイル成功、5 スキップ（3541 テスト成功、194 スキップ）で、失敗はありません。
-- 未実施: `npm run type`、`npm run doc:check`、`npm run pbt:deep`、`npm run wpt`、E2E。このドキュメント作成時点では再実行していません。
+- 実施（受け入れテストと property 化の後、HEAD `6dd7ef075` に未コミットの差分を載せた状態）:
+  - `cd packages/webrtc && npm test`: 153 ファイル成功、5 スキップ（3537 テスト成功、194 スキップ）。失敗はありません。
+  - `npm run type`: 成功。
+  - `npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory`: confirmed 0（retransmissionHistory は 1200 件）。
+  - `npm run doc`: エラー 0。
+- 未実施: `npm run wpt`、ブラウザー E2E、修正前リビジョンでの受け入れテスト（修正前には API がないため型の段階で失敗します）。

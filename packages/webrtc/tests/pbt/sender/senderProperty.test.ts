@@ -13,21 +13,12 @@ import {
   type RtpHeader,
   type SentInfo,
 } from "../../../src";
-import {
-  RetransmissionHistory,
-  resolveRetransmissionHistoryOptions,
-} from "../../../src/media/sender/retransmissionHistory";
 import { attachPacedFifoEstimator, createRtpPacket } from "../../fixture";
-import { historyPacket } from "../../media/retransmissionHistoryTestUtils";
 import {
   prepareConnectedSender,
   startGccProbing,
 } from "../../media/twccTestUtils";
-import {
-  type ForwardStep,
-  randomForwardScript,
-  randomHistoryScript,
-} from "./generator";
+import { type ForwardStep, randomForwardScript } from "./generator";
 
 /**
  * RTP sender property test: claims about `RTCRtpSender`'s send path for any
@@ -39,7 +30,7 @@ import {
  * the length of a forwarded stream. A failing title prints the replay
  * environment.
  */
-const { seeds, steps, replay, seedSelected } = propertySeeds("WERIFT_SENDER", {
+const { seeds, steps, replay } = propertySeeds("WERIFT_SENDER", {
   seeds: 12,
   steps: 300,
 });
@@ -253,143 +244,6 @@ describe("rtp sender property", propertyOptions(), () => {
         Array.from({ length: sentSeqs.length }, (_, i) => i + 1),
       );
       expect(wireTsns).toEqual(sentSeqs);
-    },
-  );
-
-  const historyCoverage = {
-    hits: 0,
-    misses: 0,
-    suppressed: 0,
-    evictedByAge: 0,
-    evictedByCount: 0,
-    evictedByBytes: 0,
-    wrapped: 0,
-    gapped: 0,
-    replaced: 0,
-  };
-
-  test.each(cases)(
-    title(
-      "retransmission history: 上限 (数・byte・時間) を超えず、保持中の seq だけを正しい中身で返す",
-    ),
-    ({ seed }) => {
-      // Arrange: ランダムな上限 (省略・不正値を含む) と、送信・NACK・時間経過の列
-      const {
-        options,
-        startSeq,
-        steps: script,
-      } = randomHistoryScript(seededRandom(seed), steps);
-      const bounds = resolveRetransmissionHistoryOptions(options);
-      const history = new RetransmissionHistory(options);
-      // 参照モデル: 送信順の FIFO を先頭から上限で捨てる
-      const model: {
-        seq: number;
-        bytes: number;
-        sentAt: number;
-        lastRetransmitAt: number;
-      }[] = [];
-      const evictModel = (now: number) => {
-        while (
-          model.length > 0 &&
-          (model.length > bounds.maxPackets ||
-            model.reduce((total, e) => total + e.bytes, 0) > bounds.maxBytes ||
-            now - model[0].sentAt > bounds.durationMs)
-        ) {
-          model.shift();
-        }
-      };
-      let now = 0;
-      let nextSeq = startSeq;
-      // 送った順の seq (飛び番号・重複を含む)
-      const sentSeqs: number[] = [];
-      let lastNackIndex: number | undefined;
-
-      for (const step of script) {
-        now += step.advanceMs;
-        if (step.type === "put") {
-          // Act: 次の連番を送る
-          if (step.duplicate && sentSeqs.length > 0) {
-            historyCoverage.replaced++;
-          } else {
-            nextSeq += step.gap;
-            if (step.gap > 0) historyCoverage.gapped++;
-          }
-          const seq =
-            step.duplicate && sentSeqs.length > 0
-              ? sentSeqs.at(-1)!
-              : nextSeq++ & 0xffff;
-          sentSeqs.push(seq);
-          if (sentSeqs.length > 1 && seq < sentSeqs.at(-2)!)
-            historyCoverage.wrapped++;
-          history.put(historyPacket(seq, step.bytes), now);
-          const replaced = model.findIndex((e) => e.seq === seq);
-          if (replaced >= 0) model.splice(replaced, 1);
-          model.push({
-            seq,
-            bytes: step.bytes,
-            sentAt: now,
-            lastRetransmitAt: -Infinity,
-          });
-          evictModel(now);
-        } else {
-          // Act: back 個前に送った seq (repeat なら直前の NACK と同じ seq) を NACK する
-          const index =
-            step.repeat && lastNackIndex !== undefined
-              ? lastNackIndex
-              : sentSeqs.length - 1 - step.back;
-          lastNackIndex = index;
-          // 何も送っていない・範囲外の index は、送っていない seq の NACK
-          const seq = index >= 0 ? sentSeqs[index] : (startSeq - 1) & 0xffff;
-          const got = history.getForRetransmission(seq, now);
-          evictModel(now);
-          const entry =
-            index >= 0 ? model.find((e) => e.seq === seq) : undefined;
-          // Assert: 参照モデルが保持している seq だけを、その seq と中身で返す
-          if (!entry) {
-            expect(got).toBeUndefined();
-            historyCoverage.misses++;
-          } else if (
-            now - entry.lastRetransmitAt <
-            bounds.minRetransmitIntervalMs
-          ) {
-            expect(got).toBeUndefined();
-            historyCoverage.suppressed++;
-          } else {
-            if (bounds.minRetransmitIntervalMs > 0)
-              entry.lastRetransmitAt = now;
-            expect(got?.header.sequenceNumber).toBe(seq);
-            // 取り出した再送はその時刻に書き込まれたものとする
-            if (got) history.retransmissionWritten(got, now);
-            expect(got?.payload[0]).toBe(seq & 0xff);
-            historyCoverage.hits++;
-          }
-        }
-        // Assert: どの時点でもパケット数と byte は上限内で、参照モデルと一致する
-        expect(history.size).toBeLessThanOrEqual(bounds.maxPackets);
-        expect(history.bytes).toBeLessThanOrEqual(bounds.maxBytes);
-        expect(history.size).toBe(model.length);
-        expect(history.bytes).toBe(model.reduce((t, e) => t + e.bytes, 0));
-      }
-      const stats = history.getStats();
-      historyCoverage.evictedByAge += stats.evictedByAge;
-      historyCoverage.evictedByCount += stats.evictedByCount;
-      historyCoverage.evictedByBytes += stats.evictedByBytes;
-    },
-  );
-
-  test.skipIf(seedSelected)(
-    "retransmission history coverage: ヒット・ミス・抑制・3 種の破棄・折り返しを踏む",
-    () => {
-      // Assert: 各 oracle の分岐をどれかの seed が通っている
-      expect(historyCoverage.hits).toBeGreaterThan(0);
-      expect(historyCoverage.misses).toBeGreaterThan(0);
-      expect(historyCoverage.suppressed).toBeGreaterThan(0);
-      expect(historyCoverage.evictedByAge).toBeGreaterThan(0);
-      expect(historyCoverage.evictedByCount).toBeGreaterThan(0);
-      expect(historyCoverage.evictedByBytes).toBeGreaterThan(0);
-      expect(historyCoverage.wrapped).toBeGreaterThan(0);
-      expect(historyCoverage.gapped).toBeGreaterThan(0);
-      expect(historyCoverage.replaced).toBeGreaterThan(0);
     },
   );
 });

@@ -13,7 +13,7 @@ Every bound is always enforced; omitted values take the defaults below.
 
 ## See
 
-tests/media/retransmissionHistory.test.ts
+tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts
 
 ## Properties
 
