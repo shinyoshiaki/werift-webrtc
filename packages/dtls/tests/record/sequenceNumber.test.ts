@@ -1,4 +1,7 @@
 import { ContentType } from "../../src";
+import { SessionType } from "../../src/cipher/suites/abstract";
+import { DtlsContext } from "../../src/context/dtls";
+import { HandshakeType } from "../../src/handshake/const";
 import {
   connectDtlsPair,
   createDtlsPair,
@@ -41,4 +44,46 @@ describe("record sequence number (RFC 6347 §4.1)", () => {
       ]);
     },
   );
+
+  test("every write epoch, epoch 0 included, numbers its records from 0", () => {
+    // Arrange: まだ何も送っていない DTLS 1.2 の context
+    const dtls = new DtlsContext({} as any, SessionType.CLIENT);
+
+    // Act / Assert: epoch 0 と epoch 1 の最初の番号はどちらも 0 で、epoch ごとに独立して 1 ずつ増える
+    expect(dtls.recordSequenceNumber).toBe(-1);
+    expect(dtls.peekNextRecordSequenceNumber(0)).toBe(0);
+    expect(dtls.nextRecordSequenceNumber(0)).toBe(0);
+    expect(dtls.nextRecordSequenceNumber(0)).toBe(1);
+    expect(dtls.peekNextRecordSequenceNumber(1)).toBe(0);
+    expect(dtls.nextRecordSequenceNumber(1)).toBe(0);
+    expect(dtls.nextRecordSequenceNumber(0)).toBe(2);
+    expect(dtls.nextRecordSequenceNumber(1)).toBe(1);
+  });
+
+  test("the first ClientHello of a handshake is record 0 of epoch 0, and the client's epoch-0 numbers are 0, 1, 2, … without gaps", async () => {
+    // Arrange: DTLS 1.2 のペア
+    const pair = createDtlsPair({ server: { certificateRequest: true } });
+
+    // Act: 損失のない経路で接続する
+    await connectDtlsPair(pair);
+
+    // Assert: client の最初の epoch 0 レコードは ClientHello で番号 0、以後は欠番も重複もない
+    const records = sentRecords(pair.clientTransport.sent).filter(
+      (r) => r.epoch === 0,
+    );
+    expect(records[0].contentType).toBe(ContentType.handshake);
+    expect(records[0].fragment[0]).toBe(HandshakeType.client_hello_1);
+    expect(records.map((r) => r.sequenceNumber)).toEqual(
+      records.map((_, i) => i),
+    );
+    // Assert: server の HelloVerifyRequest は最初の ClientHello の番号 0 を echo する
+    const server = sentRecords(pair.serverTransport.sent).filter(
+      (r) => r.epoch === 0,
+    );
+    expect(server[0].fragment[0]).toBe(HandshakeType.hello_verify_request_3);
+    expect(server[0].sequenceNumber).toBe(0);
+
+    await pair.client.close().catch(() => {});
+    await pair.server.close().catch(() => {});
+  });
 });

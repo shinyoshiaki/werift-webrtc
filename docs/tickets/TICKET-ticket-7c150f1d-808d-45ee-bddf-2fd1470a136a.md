@@ -325,6 +325,11 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - **`engine/v1_3/AGENTS.md` と dual-stack の epoch 0 採番共有**（軽微、追加要件 13 の設計を guide に反映）: guide の「1.3 の可変状態を 1.2 と共有しない」に、待機中のエンジンの `recordSeqEpoch0` だけは `DtlsClient.shareEpoch0RecordSequence` が 1.2 context の epoch 0 カウンターに差し替えるという例外を明記し、`recordSeqEpoch0` はインクリメントだけにする規則を加えた。共有中に小さい値（0 へのリセットなど）を代入すると黙って無視されず例外になるようにした（`connection-base.ts` のフィールドにも TSDoc）。回帰テスト: `self12_peer_auth_boundaries.test.ts`「a parked DTLS 1.3 engine draws epoch-0 record numbers from the shared counter and cannot move it back」。
    - **対象外（既知の問題として記録）**: 独自採番 server が cookie を変えて message_seq 0 で再チャレンジする場合に従わない件は、README に記載済みの既知の制約（遅延経路の古い HVR と区別できない）のまま。持続的な損失で約 4.5 秒後に `handshake_failure` で打ち切る件（`waitForReady` の待ち時間が再送スケジュールと連動しない）は develop も同じ時点で（alert なしで）失敗する既存の問題で、別チケットで扱う。
 
+40. **レビューでの決定: DTLS 1.2 の epoch 0 の record sequence number を 0 から始める**
+   - `DtlsContext.lastWriteSequence()` は未使用の epoch 0 を 0（epoch 1 以降は -1）と返していたため、`nextRecordSequenceNumber()` が epoch 0 の最初のレコード（ClientHello）に 1 を割り当て、RFC 6347 §4.1（各 epoch の番号は 0 から）に反していた（develop も `++recordSequenceNumber` で同じ。既存の `sequenceNumber.test.ts` は epoch 1 だけを検査していた）。未使用の epoch はすべて -1 とし、epoch 0 も 0 から採番する。HVR の echo、cookie 後の server の採番、dual-stack の 65536 からの続番は `continueRecordSequenceFrom` / echo の経路でそのまま動く。
+   - 同種の確認として、dtls / sctp / srtp の送信側の番号・message_seq の前置インクリメントと 1 始まりの初期値を検索し、該当はない（DTLS 1.3 の ClientHello の message_seq は 0 から、HRR 後の 2 通目が 1 で正しい）。
+   - 回帰テスト: `tests/record/sequenceNumber.test.ts`「every write epoch, epoch 0 included, numbers its records from 0」（context 単体で epoch 0 / 1 が独立に 0 から増える）、「the first ClientHello of a handshake is record 0 of epoch 0, and the client's epoch-0 numbers are 0, 1, 2, … without gaps」（接続で client の最初の ClientHello が 0 番、欠番なし、server の HVR が 0 を echo）。epoch 0 が 1 から始まることを前提にしていた `self12_hvr_rechallenge.test.ts` の 2 件（cookie 前の HVR 後の次の番号、独自採番 server の番号の例）を 0 始まりに合わせて直した（判定の内容は変えない）。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -430,6 +435,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 37（dual-stack client が独自採番 server の遅れた HVR に従わず接続する、空の Certificate が verifier の有無にかかわらず `handshake_failure` と同じ理由になる、証明書のない client が空の Certificate を送る、src のテスト参照がタイトルと一致する）がテストと文書で示されている。
 - [ ] 追加要件 38（`HandshakeVerificationError` の TSDoc がクラスに付いている、再チャレンジで message_seq を据え置く理由が README にある）が文書で示されている。
 - [ ] 追加要件 39（フライト全体を詰め CCS と Finished が同じ datagram で送られる、待機中の 1.3 エンジンとの epoch 0 採番共有が guide に明記され後戻りが例外になる）がテストと文書で示されている。
+- [ ] 追加要件 40（DTLS 1.2 の epoch 0 を含むすべての epoch の record sequence number が 0 から始まる）がテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

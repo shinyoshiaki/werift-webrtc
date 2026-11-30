@@ -116,7 +116,7 @@ export class DtlsContext {
 
   /**
    * Last record sequence number sent in the current write {@link epoch}
-   * (epoch 0 starts after 0, later epochs at 0).
+   * (-1 before the first record; every epoch starts at 0).
    */
   get recordSequenceNumber(): number {
     return this.lastWriteSequence(this.epoch);
@@ -155,7 +155,10 @@ export class DtlsContext {
   }
 
   private lastWriteSequence(epoch: number): number {
-    return this.lastWriteSequenceByEpoch[epoch] ?? (epoch === 0 ? 0 : -1);
+    // Nothing sent yet: every epoch, epoch 0 included, starts at 0
+    // (RFC 6347 §4.1).
+    // Test: tests/record/sequenceNumber.test.ts "every write epoch, epoch 0 included, numbers its records from 0"
+    return this.lastWriteSequenceByEpoch[epoch] ?? -1;
   }
 
   /**

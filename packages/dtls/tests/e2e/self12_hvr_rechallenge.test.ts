@@ -244,7 +244,8 @@ test("unit/flight2: HVR echoes the message_seq and the record sequence number of
   expect(hvr0[0].epoch).toBe(0);
   expect(hvr0[0].recordSeq).toBe(7);
   expect(hvr1[0].recordSeq).toBe(9);
-  expect(next).toBe(1);
+  // 未使用の epoch 0 の最初の番号 0（ClientHello の番号を引き継がない）
+  expect(next).toBe(0);
   expect(dtls.sequenceNumber).toBe(0);
 
   await transport.close().catch(() => {});
@@ -583,24 +584,23 @@ test("unit/flight3: a re-challenge from a server that numbers its records indepe
     dtls.flight = 3;
   };
 
-  // Act: 最初の HelloVerifyRequest（server 独自の番号 1）を処理する
-  await receive(0xa1, 0, 1);
+  // Act: 最初の HelloVerifyRequest（server 独自の番号 7）を処理する
+  await receive(0xa1, 0, 7);
   // Assert: cookie 付き ClientHello を送り、そのレコード番号は server の番号と無関係
   expect(hello.cookie.equals(Buffer.alloc(20, 0xa1))).toBe(true);
-  const firstRecord = dtls.cookieClientHelloFirstRecordSequence as number;
-  expect(dtls.clientHelloRecordSequences.has(0)).toBe(false);
+  expect(dtls.clientHelloRecordSequences.has(7)).toBe(false);
 
-  // Act: 古い応答（message_seq 0、別 cookie、client の ClientHello にない番号 0）が届く
+  // Act: 古い応答（message_seq 0、別 cookie、client の ClientHello にない番号 5）が届く
   const before = sent.length;
-  await receive(0xa2, 0, 0);
+  await receive(0xa2, 0, 5);
   // Assert: 古い応答として捨て、何も送らない
   expect(hello.cookie.equals(Buffer.alloc(20, 0xa1))).toBe(true);
   expect(sent.length).toBe(before);
 
-  // Act: 再チャレンジ（message_seq 1、新しい cookie、client の番号より小さい server 独自の番号 0）が届く
-  await receive(0xb1, 1, 0);
-  // Assert: 番号が小さくても再チャレンジとして新しい cookie で送り直す
-  expect(firstRecord).toBeGreaterThan(0);
+  // Act: 再チャレンジ（message_seq 1、新しい cookie、client の ClientHello にない server 独自の番号 3）が届く
+  await receive(0xb1, 1, 3);
+  // Assert: echo でない番号なので message_seq と cookie で判定し、再チャレンジとして新しい cookie で送り直す
+  expect(dtls.clientHelloRecordSequences.has(3)).toBe(false);
   expect(hello.cookie.equals(Buffer.alloc(20, 0xb1))).toBe(true);
   expect(sent.length).toBeGreaterThan(before);
 
