@@ -10,6 +10,7 @@ import {
   SERVER_SENT_NO_CERTIFICATE,
 } from "./cipher/signature12";
 import { SessionType } from "./cipher/suites/abstract";
+import { COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE } from "./context/dtls";
 import {
   Dtls13Connection,
   type DualResumeClientHello,
@@ -53,12 +54,6 @@ import {
 } from "./version";
 
 const log = debug("werift-dtls : packages/dtls/src/client.ts : log");
-
-/**
- * First epoch-0 record number of a dual-stack client's DTLS 1.2 cookie path
- * (see shareEpoch0RecordSequence). Immutable.
- */
-const DUAL_COOKIE_PATH_FIRST_RECORD_SEQUENCE = 0x10000;
 
 /**
  * Dual-stack association phase machine.
@@ -188,16 +183,17 @@ export class DtlsClient extends DtlsSocket {
     for (let seq = 0; seq < engine.recordSeqEpoch0; seq++) {
       this.dtls.clientHelloRecordSequences.add(seq);
     }
-    // CH-A resends repeat CH-A's own number, so a server that numbers its
-    // HelloVerifyRequests itself (0, 1, 2, … — werift before this change)
-    // would soon reach the number right after CH-A, and its late answer to a
-    // CH-A copy would look like an echo of the cookie ClientHello. The cookie
-    // path therefore continues far above any number such a server reaches
-    // with HelloVerifyRequests (records may skip numbers, RFC 6347 §4.1).
+    // The cookie path continues from COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE
+    // as in a DTLS 1.2-only client (CH-A resends repeat CH-A's own number, so
+    // a server that numbers its HelloVerifyRequests itself would otherwise
+    // reach the cookie ClientHello's number at once).
     // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects ($path, extendedMasterSecret=$extendedMasterSecret)"
     this.dtls.continueRecordSequenceFrom(
       0,
-      Math.max(engine.recordSeqEpoch0, DUAL_COOKIE_PATH_FIRST_RECORD_SEQUENCE),
+      Math.max(
+        engine.recordSeqEpoch0,
+        COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE,
+      ),
     );
     Object.defineProperty(engine, "recordSeqEpoch0", {
       configurable: true,

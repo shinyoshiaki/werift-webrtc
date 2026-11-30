@@ -1,4 +1,7 @@
-import type { DtlsContext } from "../../context/dtls";
+import {
+  COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE,
+  type DtlsContext,
+} from "../../context/dtls";
 import type { TransportContext } from "../../context/transport";
 import type { ClientHello } from "../../handshake/message/client/hello";
 import type { ServerHelloVerifyRequest } from "../../handshake/message/server/helloVerifyRequest";
@@ -105,6 +108,14 @@ export class Flight3 extends Flight {
     // Test: tests/e2e/self12_openssl_record_recovery.test.ts "an OpenSSL DTLSv1_listen re-challenge (message_seq 0, the same deterministic cookie) is followed at once"
     if (rechallenge) this.dtls.sequenceNumber = clientHello.messageSeq;
     const datagram = this.createPacket([clientHello]);
+    // The cookie ClientHello's records start far above the first
+    // ClientHello's (see COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE), so a late
+    // HelloVerifyRequest of a server that numbers its own records does not
+    // carry a number of the cookie ClientHello.
+    this.dtls.continueRecordSequenceFrom(
+      0,
+      COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE,
+    );
     // Every copy of this ClientHello is sent from this record number on.
     this.dtls.cookieClientHelloFirstRecordSequence =
       this.dtls.peekNextRecordSequenceNumber(0);
@@ -131,20 +142,26 @@ export class Flight3 extends Flight {
    *   (errata 5186) is a re-challenge; otherwise the cookie already in use or
    *   a lower message_seq marks an older answer.
    *   Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a re-challenge from a server that numbers its records independently is followed"
-   * Trade-offs of such an independently numbering server: a number that
-   * collides by chance with a record of this client is judged as an echo. A
-   * re-challenge colliding with an older ClientHello record is ignored until
-   * the server answers the next retransmission (with a new number); a repeat
-   * of the HelloVerifyRequest in use colliding with a current record resends
-   * the same ClientHello (same cookie and message_seq, like a retransmission).
+   * Such a server answers each copy of the first ClientHello with the next
+   * number of its own (werift before this change: 1, 2, …), so its numbers
+   * regularly equal the first ClientHello's records, which are taken as
+   * echoes of an older copy (ignored, which is right for its late answers).
+   * The cookie ClientHello starts far above them
+   * (COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE, both the DTLS 1.2-only and
+   * the dual-stack path), so its numbers do not reach the cookie
+   * ClientHello's.
+   * Test: tests/e2e/self12_high_latency_hvr.test.ts "connects (server numbers from $firstNumber, extendedMasterSecret=$extendedMasterSecret)"
+   * Trade-offs that remain: a re-challenge whose number equals an older
+   * ClientHello record is ignored until the server answers the next
+   * retransmission (with a new number); a repeat of the HelloVerifyRequest
+   * in use whose number equals a current record (only after tens of
+   * thousands of HelloVerifyRequests) resends the same ClientHello (same
+   * cookie and message_seq, like a retransmission).
    * Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello"
    * Known limitation: its re-challenge with message_seq 0 is not followed
    * (also for the dual-stack cookie ClientHello, whose message_seq is 0); it
    * cannot be told from a late answer to an older copy, and following that
    * would resend the ClientHello with a cookie the server did not commit.
-   * The dual-stack cookie path starts its record numbers far above the
-   * first ClientHello's (client.ts shareEpoch0RecordSequence), so such a
-   * server's numbers do not collide with the cookie ClientHello's.
    */
   private isStaleHelloVerifyRequest(
     clientHello: ClientHello,

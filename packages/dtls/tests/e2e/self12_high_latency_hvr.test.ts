@@ -124,46 +124,114 @@ describe("DTLS 1.2 over a path that duplicates every datagram", () => {
   );
 });
 
+/** server が送る datagram が HelloVerifyRequest を含むか */
+const isHelloVerifyRequest = (data: Buffer) =>
+  parsePacket(data).some(
+    (p) =>
+      p.recordLayerHeader.contentType === ContentType.handshake &&
+      p.recordLayerHeader.epoch === 0 &&
+      p.fragment[0] === HandshakeType.hello_verify_request_3,
+  );
+
+/**
+ * 共通 Arrange: HelloVerifyRequest のレコード番号を echo せず独自に振る server
+ * （この変更前の werift は 1, 2, … と振る）を模す。server→client の
+ * HelloVerifyRequest のレコード番号を `firstNumber` から 1 ずつ振り直し、
+ * 2 通目以降の cookie を 1 通目と違う値にする（発行秒が変わった場合）。
+ */
+const numberHelloVerifyRequestsIndependently = (
+  pair: ReturnType<typeof createDtlsPair>,
+  firstNumber: number,
+) => {
+  let count = 0;
+  pair.serverTransport.impair = (data) => {
+    if (!isHelloVerifyRequest(data)) return [data];
+    const copy = Buffer.from(data);
+    // DTLSPlaintext: type(1) version(2) epoch(2) sequence_number(6)
+    copy.writeUIntBE(firstNumber + count, 5, 6);
+    // record header 13 + handshake header 12 + server_version 2 + cookie length 1
+    if (count > 0) copy[13 + 12 + 3] ^= count;
+    count += 1;
+    return [copy];
+  };
+};
+
+/**
+ * DTLS 1.2 専用の client と、HelloVerifyRequest を独自に採番する server
+ * （この変更前の werift）。往復 1.2 s で最初の ClientHello が再送され、
+ * 2 通目の ClientHello への遅れた HelloVerifyRequest（別の cookie）が
+ * cookie 付き ClientHello の後に届く。その番号が cookie 付き ClientHello の
+ * 番号と重なって再チャレンジと判定されると、server が確定していない cookie で
+ * ClientHello を出し直して接続しない。
+ */
+describe("DTLS 1.2 client and a server that numbers its HelloVerifyRequests itself, over a path whose RTT exceeds the first ClientHello RTO", () => {
+  const cases = [0, 1].flatMap((firstNumber) =>
+    [false, true].map((extendedMasterSecret) => ({
+      firstNumber,
+      extendedMasterSecret,
+    })),
+  );
+  test.each(cases)(
+    "connects (server numbers from $firstNumber, extendedMasterSecret=$extendedMasterSecret)",
+    async ({ firstNumber, extendedMasterSecret }) => {
+      // Arrange: DTLS 1.2 専用の両側、HelloVerifyRequest を独自に採番する server、
+      // 往復 1.2 s（impair を使う向きには delayMs が効かないため client→server に寄せる）
+      const pair = createDtlsPair({
+        client: { extendedMasterSecret, protocolVersions: [DtlsVersion.V1_2] },
+        server: { extendedMasterSecret, protocolVersions: [DtlsVersion.V1_2] },
+      });
+      pair.clientTransport.delayMs = 1_200;
+      numberHelloVerifyRequestsIndependently(pair, firstNumber);
+      const seen = observeDtlsPair(pair);
+
+      try {
+        // Act: ハンドシェイクを始め、両側の接続を待つ
+        void pair.client.connect().catch(() => {});
+        await waitUntil(
+          () =>
+            (seen.clientConnected && seen.serverConnected) ||
+            seen.serverErrors.length > 0 ||
+            seen.clientErrors.length > 0,
+          15_000,
+        );
+
+        // Assert: 最初の ClientHello は再送されて複数の HelloVerifyRequest が返り、
+        // 遅れた HelloVerifyRequest に従わずに、両側がエラーなく接続する
+        expect(
+          pair.serverTransport.sent.filter(isHelloVerifyRequest).length,
+        ).toBeGreaterThan(1);
+        expect(seen.serverErrors).toEqual([]);
+        expect(seen.clientErrors).toEqual([]);
+        expect(seen.clientConnected && seen.serverConnected).toBe(true);
+      } finally {
+        await pair.client.close().catch(() => {});
+        await pair.server.close().catch(() => {});
+      }
+    },
+    25_000,
+  );
+});
+
 /**
  * dual-stack client（[V1_3, V1_2]）が DTLS 1.2 専用の cookie server にフォールバックする経路。
  * cookie 付き ClientHello は 1.3 の交渉経路（Flight1、message_seq 0）から送られるが、
  * 遅れて・重複して届く古い HelloVerifyRequest で ClientHello を出し直さない。
  */
 describe("dual-stack client falling back to DTLS 1.2 over a path that delays or duplicates HelloVerifyRequests", () => {
-  const isHelloVerifyRequest = (data: Buffer) =>
-    parsePacket(data).some(
-      (p) =>
-        p.recordLayerHeader.contentType === ContentType.handshake &&
-        p.recordLayerHeader.epoch === 0 &&
-        p.fragment[0] === HandshakeType.hello_verify_request_3,
-    );
-  /**
-   * HelloVerifyRequest のレコード番号を echo せず独自に振る server（この変更前の
-   * werift など）を模す: server→client の HelloVerifyRequest のレコード番号を
-   * 0, 1, 2, … に書き換え、2 通目以降の cookie を 1 通目と違う値にする。
-   */
-  const numberHelloVerifyRequestsIndependently = (
-    pair: ReturnType<typeof createDtlsPair>,
-  ) => {
-    let count = 0;
-    pair.serverTransport.impair = (data) => {
-      if (!isHelloVerifyRequest(data)) return [data];
-      const copy = Buffer.from(data);
-      // DTLSPlaintext: type(1) version(2) epoch(2) sequence_number(6)
-      copy.writeUIntBE(count, 5, 6);
-      // record header 13 + handshake header 12 + server_version 2 + cookie length 1
-      if (count > 0) copy[13 + 12 + 3] ^= count;
-      count += 1;
-      return [copy];
-    };
-  };
   const paths = {
     // impair を使う向きには delayMs が効かないため、往復遅延（1.2 s）は client→server に寄せる
-    "RTT 1.2 s, a server that numbers its HelloVerifyRequests itself": (
+    "RTT 1.2 s, a server that numbers its HelloVerifyRequests itself from 0": (
       pair: ReturnType<typeof createDtlsPair>,
     ) => {
       pair.clientTransport.delayMs = 1_200;
-      numberHelloVerifyRequestsIndependently(pair);
+      numberHelloVerifyRequestsIndependently(pair, 0);
+    },
+    // この変更前の werift の採番（1 から）
+    "RTT 1.2 s, a server that numbers its HelloVerifyRequests itself from 1": (
+      pair: ReturnType<typeof createDtlsPair>,
+    ) => {
+      pair.clientTransport.delayMs = 1_200;
+      numberHelloVerifyRequestsIndependently(pair, 1);
     },
     "600 ms one way": (pair: ReturnType<typeof createDtlsPair>) => {
       pair.clientTransport.delayMs = 600;

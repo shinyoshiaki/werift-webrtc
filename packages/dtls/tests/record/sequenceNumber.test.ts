@@ -1,6 +1,9 @@
 import { ContentType } from "../../src";
 import { SessionType } from "../../src/cipher/suites/abstract";
-import { DtlsContext } from "../../src/context/dtls";
+import {
+  COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE,
+  DtlsContext,
+} from "../../src/context/dtls";
 import { HandshakeType } from "../../src/handshake/const";
 import {
   connectDtlsPair,
@@ -60,21 +63,26 @@ describe("record sequence number (RFC 6347 §4.1)", () => {
     expect(dtls.nextRecordSequenceNumber(1)).toBe(1);
   });
 
-  test("the first ClientHello of a handshake is record 0 of epoch 0, and the client's epoch-0 numbers are 0, 1, 2, … without gaps", async () => {
+  test("the first ClientHello of a handshake is record 0 of epoch 0, and the cookie ClientHello continues from 65536 without gaps", async () => {
     // Arrange: DTLS 1.2 のペア
     const pair = createDtlsPair({ server: { certificateRequest: true } });
 
     // Act: 損失のない経路で接続する
     await connectDtlsPair(pair);
 
-    // Assert: client の最初の epoch 0 レコードは ClientHello で番号 0、以後は欠番も重複もない
+    // Assert: client の最初の epoch 0 レコードは ClientHello で番号 0
     const records = sentRecords(pair.clientTransport.sent).filter(
       (r) => r.epoch === 0,
     );
     expect(records[0].contentType).toBe(ContentType.handshake);
     expect(records[0].fragment[0]).toBe(HandshakeType.client_hello_1);
-    expect(records.map((r) => r.sequenceNumber)).toEqual(
-      records.map((_, i) => i),
+    expect(records[0].sequenceNumber).toBe(0);
+    // Assert: cookie 付き ClientHello から後は 65536 から欠番も重複もなく続く
+    //（独自採番の server の HelloVerifyRequest の番号と重ならない）
+    const cookiePath = records.slice(1);
+    expect(cookiePath[0].fragment[0]).toBe(HandshakeType.client_hello_1);
+    expect(cookiePath.map((r) => r.sequenceNumber)).toEqual(
+      cookiePath.map((_, i) => COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE + i),
     );
     // Assert: server の HelloVerifyRequest は最初の ClientHello の番号 0 を echo する
     const server = sentRecords(pair.serverTransport.sent).filter(

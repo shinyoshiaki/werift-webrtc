@@ -12,6 +12,21 @@ const log = debug("werift-dtls : packages/dtls/src/context/dtls.ts : log");
 /** Largest 48-bit DTLS record sequence number (RFC 6347 §4.1). */
 export const DTLS12_MAX_RECORD_SEQUENCE = 2 ** 48 - 1;
 
+/**
+ * First epoch-0 record number of a cookie-bearing ClientHello (DTLS 1.2
+ * only, and the dual-stack cookie path). A server that numbers its
+ * HelloVerifyRequests itself (werift before this change: 1, 2, …) answers
+ * each copy of the first ClientHello with the next number of its own, so
+ * its late answer would carry the number right after the client's last
+ * ClientHello copy and look like an echo of the cookie ClientHello. Starting
+ * the cookie ClientHello far above any number such a server reaches with
+ * HelloVerifyRequests keeps the two apart; echoing servers (werift, OpenSSL)
+ * are still told apart by the echoed number. Records may skip numbers
+ * (RFC 6347 §4.1). Immutable.
+ * Test: tests/e2e/self12_high_latency_hvr.test.ts "connects (server numbers from $firstNumber, extendedMasterSecret=$extendedMasterSecret)"
+ */
+export const COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE = 0x10000;
+
 export class DtlsContext {
   public options: Options;
   public sessionType: SessionTypes;
