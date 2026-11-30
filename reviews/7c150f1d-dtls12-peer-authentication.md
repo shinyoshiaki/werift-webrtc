@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "DTLS 1.2 ピア認証の欠落修正：レビュアー向け解説"
   dock: right
-  baseCommit: c7c747a5ab56afe3f0b011fc8630b65e434779bd
+  baseCommit: 63553c57b5f4529cb9d5bd6e57e13f0cc7dac012
 ---
 # DTLS 1.2 ピア認証の欠落修正：レビュアー向け解説
 
@@ -12,7 +12,7 @@ ide:
 
 DTLS 1.2 の client / server は、ServerKeyExchange（SKE）署名、CertificateVerify（CV）署名、双方向の Finished を検証し、すべて通るまで `connected` / `onConnect` にならないようになりました。修正前は SDP fingerprint の照合だけに頼っていたため、メディア経路上で DTLS の通信を中継・改変できる者（TURN などの中継を含む）が、秘密鍵を持たずに正規ピアの証明書を提示できる余地がありました。新しい検証は TURN の有無にかかわらずすべての経路で働きます。適用条件は README と同じです（クライアントは SKE 署名を常に検証し、サーバーは `certificateRequest: true` のときに CV を検証し、期待する証明書かどうかは `verifyRemoteCertificate` が判定します）。あわせて、フライトの再送が OpenSSL などに重複として捨てられる不具合を直し、認証前データの保留上限を `RTCPeerConnection` で設定できるようにしています。
 
-対象は `develop`（`73e59216d`）と HEAD `c7c747a5a` の差分です。前回の解説は `2ddf680f7` 時点で、その後に pion/dtls v3.1.13 / v3.1.14 の同種の修正との照合（`1f89b469d`、`c7c747a5a`）が加わりました。追加分は「pion/dtls 相当の追加修正」節にまとめています。レビュアーに確認してほしいのは次の 4 点です。
+対象は `develop`（`73e59216d`）と HEAD `63553c57b` の差分です。前回の解説は `2ddf680f7` 時点で、その後に pion/dtls v3.1.13 / v3.1.14 の同種の修正との照合（`1f89b469d`、`c7c747a5a`）が加わりました。今回の更新ではさらに、再レビューの指摘への対応 8 コミット（`f9c1bf0f7` から `63553c57b`、追加要件 33〜38）を反映しています。追加分は「pion/dtls 相当の追加修正」節と「11. 再レビュー対応」節にまとめています。レビュアーに確認してほしいのは次の 4 点です。
 
 - **チケット要件が実装中に書き換わり、追加されています**（P0-4、P1-7、P1-8、追加要件 9 と 10、§4、§5、完了条件）。
 - **偽の平文 SKE / CV が正規のものより先に届くと、接続は失敗します。** この挙動を理由に一度非承認になり、コードを変えず、fail-closed の方針をチケットに追記して承認されました。
@@ -246,6 +246,27 @@ pion/dtls の同種の修正が、このチケットで行われているかを�
 
 テストは `self12_peer_auth_signature`（8192 bit 超、空エントリ）、`self12_peer_auth_boundaries`、`self12_hvr_rechallenge`（Flight2 の無状態性、独自採番の server への追従）、`tests/cipher/tls13/signature.test.ts`、`tests/context/dtls.test.ts` に追加しました。
 
+### 11. 再レビュー対応（`c7c747a5a` 以降の 8 コミット、追加要件 33〜38）
+
+`c7c747a5a` のあとに、最終承認前の再レビューで 6 件の指摘が出て、すべて `packages/dtls` 内で直しました。ハンドシェイクの検証方針（fail-closed、署名・Finished の検証）は変えていません。
+
+| 指摘された状況 | 修正前に起きていたこと | 修正後 | 実装 |
+|---|---|---|---|
+| dual-stack client が cookie 付き ClientHello を Flight1 から送る経路で、遅延・複製された HelloVerifyRequest（HVR）が届く | `dtls.flight` が 1 のままなので古い HVR の判定が働かず、ClientHello を message_seq 1 で出し直す。server は message_seq 0 で確定済みのため `handshake_failure`。複製された HVR は待機中の 1.3 エンジンの `DtlsVersionSelected` として公開 `onError` に出て、association も終わる | 「flight 3、または現在の ClientHello がすでに cookie を持つ」なら再チャレンジ判定を通す。Flight1 は cookie 付き送信時に最初のレコード番号を記録し、1.3 エンジンの CH-A が使った epoch 0 の番号は echo として扱う。probing 中の `DtlsVersionSelected` も握りつぶす。cookie 経路のレコード番号は `0x10000` から始め、独自採番の旧 werift server と衝突させない | [packages/dtls/src/flight/client/flight3.ts:63](review-file:packages/dtls/src/flight/client/flight3.ts:63)、[packages/dtls/src/flight/client/flight1.ts:46](review-file:packages/dtls/src/flight/client/flight1.ts:46)、[packages/dtls/src/client.ts:184](review-file:packages/dtls/src/client.ts:184) |
+| 古い cookie 付き ClientHello のコピーに対する遅れた HVR が、新しい cookie・現在以上の message_seq で届く | message_seq の規則を先に評価して再チャレンジとして従い、server が確定していない cookie で ClientHello を送ってしまう | HVR のレコード番号がこの client の ClientHello の番号なら、それだけで判定する（古いコピーなら捨て、現在のものなら再チャレンジ）。message_seq と cookie の規則は、番号が client のものでない（独自採番の server の）場合だけに使う | [packages/dtls/src/flight/client/flight3.ts:149](review-file:packages/dtls/src/flight/client/flight3.ts:149) |
+| 署名ハッシュに sha384 などを設定 | ServerKeyExchange が sha384 を名乗って sha256 で署名し、新しい client 検証で `decrypt_error`。client の CertificateRequest 照合も sha384 で行い、sha256 だけを挙げる server で `insufficient_security` | 実際に署名する (SHA-256, 設定の署名方式) を `signedSignatureHash` として一元化し、server のネゴシエーション、ServerKeyExchange の署名、client の照合がすべて同じ組を使う | [packages/dtls/src/context/cipher.ts:53](review-file:packages/dtls/src/context/cipher.ts:53)、[packages/dtls/src/flight/server/commitClientHello.ts:83](review-file:packages/dtls/src/flight/server/commitClientHello.ts:83) |
+| 解析できない handshake メッセージ、曲線が拒否する ECDHE 公開鍵、共通パラメーターがない ClientHello | alert を送らずに接続を落とす（`reportLegacy12Fatal`） | `decode_error` / `illegal_parameter` / `handshake_failure` を送って終了する。client の Flight4 のメッセージは `decodeServerFlightMessage()`、server の ClientKeyExchange は `tryDeriveKeys()` で変換する | [packages/dtls/src/flight/client/flight5.ts:537](review-file:packages/dtls/src/flight/client/flight5.ts:537)、[packages/dtls/src/flight/server/flight6.ts:133](review-file:packages/dtls/src/flight/server/flight6.ts:133)、[packages/dtls/src/socket.ts:1292](review-file:packages/dtls/src/socket.ts:1292) |
+| 空の client / server Certificate | `verifyRemoteCertificate` の有無で失敗の経路と `error.reason` が違う | どちらでも `handshake_failure` と同じ reason。検証器は証明書があるときだけ呼ぶ。証明書を持たない client は、CertificateRequest に空の Certificate で答える（RFC 5246 §7.4.6） | [packages/dtls/src/server.ts:550](review-file:packages/dtls/src/server.ts:550)、[packages/dtls/src/client.ts:1573](review-file:packages/dtls/src/client.ts:1573)、[packages/dtls/src/flight/client/flight5.ts:300](review-file:packages/dtls/src/flight/client/flight5.ts:300) |
+| EMS ありで ClientKeyExchange より前のメッセージが欠ける、終了後の `renegotiation()` | 鍵を導出できず Finished を復号できないまま、alert なしで止まる。終了後の `renegotiation()` は新しいハンドシェイクを始めるが受信がすべて捨てられ、エラーなしで止まる | ClientKeyExchange 後に最大約 4.5 秒待ち、期限切れで `handshake_failure`。`renegotiation()` は `ended` / `alertSent` / transport closed でも拒否する | [packages/dtls/src/server.ts:569](review-file:packages/dtls/src/server.ts:569)、[packages/dtls/src/socket.ts:564](review-file:packages/dtls/src/socket.ts:564) |
+
+そのほかの変更です。
+
+- アプリデータの `send()`、`sendPlaintextAlert()`、`createAlertRecord()` の record sequence number を `nextRecordSequenceNumber()` に統一し、2^48 − 1 を超えない同じ採番を通します（[packages/dtls/src/alert.ts:83](review-file:packages/dtls/src/alert.ts:83)）。cookie 検証前の `protocol_version` alert は、server のカウンターを動かさず、ClientHello のレコード番号を echo します（[packages/dtls/src/socket.ts:2349](review-file:packages/dtls/src/socket.ts:2349)）。
+- DTLS 1.3 の CertificateVerify が RSA 鍵長の上限に達したときは、`DtlsProtocolError(UnsupportedCertificate)` で投げ、`decrypt_error` ではなく `unsupported_certificate` を送ります（[packages/dtls/src/cipher/tls13/signature.ts:156](review-file:packages/dtls/src/cipher/tls13/signature.ts:156)）。
+- 最後のコミット `63553c57b` は、`HandshakeVerificationError` の TSDoc を class の直前に戻し、`alert` フィールドに説明を付けただけです（動作は変わりません）。README には、再チャレンジの ClientHello を +1 でなく同じ message_seq で送る理由（OpenSSL の `DTLSv1_listen()` は message_seq 2 の ClientHello に応答しない）を追記しました（[packages/dtls/src/cipher/signature12.ts:34](review-file:packages/dtls/src/cipher/signature12.ts:34)）。
+
+echo しない server が message_seq 0 の新しい cookie で再チャレンジする場合は、従わない方針です。古い ClientHello への遅れた応答と区別できず、従うと server が確定していない cookie を送るためです。これは既知の制約として README と changelog に書かれています。
+
 ## 判断理由
 
 - **報告者のパッチは取り込まない**: ECDSA P-256 専用で RSA を拒否するため、互換性を保てません。
@@ -303,7 +324,15 @@ pion/dtls の同種の修正が、このチケットで行われているかを�
 | OpenSSL 相手の欠落・順序逆転・大きな証明書 | [packages/dtls/tests/e2e/self12_openssl_record_recovery.test.ts:99](review-file:packages/dtls/tests/e2e/self12_openssl_record_recovery.test.ts:99) |
 | `PeerConfig.dtls` の保留上限 | [packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts:32](review-file:packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts:32) |
 
-### 追加修正時の再実行（HEAD `c7c747a5a`、Node.js 24.22.3）
+### 今回の更新時の再実行（HEAD `63553c57b`、Node.js 24.22.3）
+
+| 実行内容 | 結果 |
+|---|---|
+| `packages/dtls`: `npx vitest run signature self12_hvr self12_peer_auth self12_high_latency alert tests/context tests/flight tls13/signature` | 25 ファイル、348 件がすべて成功 |
+
+型検査、`packages/webrtc` のテスト、`npm run doc:check`、OpenSSL 相手の `self12_openssl_record_recovery`、ブラウザ E2E は、この更新では再実行していません。追加要件 33〜38 は DTLS 1.2 の HVR・alert・署名ハッシュの経路で、`packages/webrtc` の `PeerConfig.dtls` の変更はありません。
+
+### 前々回の追加修正時の再実行（HEAD `c7c747a5a`、Node.js 24.22.3）
 
 | 実行内容 | 結果 |
 |---|---|
