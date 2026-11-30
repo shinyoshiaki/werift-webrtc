@@ -137,7 +137,34 @@ describe("dual-stack client falling back to DTLS 1.2 over a path that delays or 
         p.recordLayerHeader.epoch === 0 &&
         p.fragment[0] === HandshakeType.hello_verify_request_3,
     );
+  /**
+   * HelloVerifyRequest のレコード番号を echo せず独自に振る server（この変更前の
+   * werift など）を模す: server→client の HelloVerifyRequest のレコード番号を
+   * 0, 1, 2, … に書き換え、2 通目以降の cookie を 1 通目と違う値にする。
+   */
+  const numberHelloVerifyRequestsIndependently = (
+    pair: ReturnType<typeof createDtlsPair>,
+  ) => {
+    let count = 0;
+    pair.serverTransport.impair = (data) => {
+      if (!isHelloVerifyRequest(data)) return [data];
+      const copy = Buffer.from(data);
+      // DTLSPlaintext: type(1) version(2) epoch(2) sequence_number(6)
+      copy.writeUIntBE(count, 5, 6);
+      // record header 13 + handshake header 12 + server_version 2 + cookie length 1
+      if (count > 0) copy[13 + 12 + 3] ^= count;
+      count += 1;
+      return [copy];
+    };
+  };
   const paths = {
+    // impair を使う向きには delayMs が効かないため、往復遅延（1.2 s）は client→server に寄せる
+    "RTT 1.2 s, a server that numbers its HelloVerifyRequests itself": (
+      pair: ReturnType<typeof createDtlsPair>,
+    ) => {
+      pair.clientTransport.delayMs = 1_200;
+      numberHelloVerifyRequestsIndependently(pair);
+    },
     "600 ms one way": (pair: ReturnType<typeof createDtlsPair>) => {
       pair.clientTransport.delayMs = 600;
       pair.serverTransport.delayMs = 600;

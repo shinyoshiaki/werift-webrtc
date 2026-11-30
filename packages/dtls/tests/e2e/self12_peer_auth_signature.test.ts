@@ -1,6 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { DtlsAlertError } from "../../src";
 import type { HashAlgorithm } from "../../src/cipher/const";
+import {
+  CLIENT_SENT_NO_CERTIFICATE,
+  SERVER_SENT_NO_CERTIFICATE,
+} from "../../src/cipher/signature12";
+import { Flight4 } from "../../src/flight/server/flight4";
 import { HandshakeType } from "../../src/handshake/const";
 import { Certificate } from "../../src/handshake/message/certificate";
 import { AlertDesc, ContentType } from "../../src/record/const";
@@ -333,17 +338,130 @@ describe("e2e/self12 peer auth: CertificateVerify signature (server)", () => {
     expect(seen.clientConnected).toBe(false);
   });
 
-  test("certificateRequest without a verifier refuses an empty client Certificate → server handshake_failure", async () => {
-    // Arrange: verifier なしの certificateRequest server と、空の Certificate を送り CV を省く client
-    const pair = createDtlsPair({ server: { certificateRequest: true } });
+  test.each([false, true])(
+    "a client without a certificate answers a CertificateRequest with an empty Certificate; the server fails it with handshake_failure (verifier: %s)",
+    async (withVerifier) => {
+      // Arrange: certificateRequest の server（verifier あり／なし）と、証明書・鍵のない client
+      const verified: Buffer[] = [];
+      const pair = createDtlsPair({
+        client: { cert: undefined, key: undefined },
+        server: {
+          certificateRequest: true,
+          verifyRemoteCertificate: withVerifier
+            ? (certificate) => {
+                verified.push(certificate);
+                return true;
+              }
+            : undefined,
+        },
+      });
+      const seen = observeDtlsPair(pair);
+
+      // Act: ハンドシェイクを開始する
+      void pair.client.connect();
+      await waitUntil(() => seen.serverErrors.length > 0);
+
+      // Assert: client は空の Certificate を送り、CertificateVerify を送らない（RFC 5246 §7.4.6）
+      const handshakes = sentRecords(pair.clientTransport.sent).filter(
+        (r) => r.contentType === ContentType.handshake && r.epoch === 0,
+      );
+      const certificates = handshakes.filter(
+        (r) => r.fragment[0] === HandshakeType.certificate_11,
+      );
+      expect(certificates.length).toBeGreaterThan(0);
+      for (const r of certificates) {
+        expect(
+          Certificate.deSerialize(r.fragment.subarray(12)).certificateList,
+        ).toEqual([]);
+      }
+      expect(
+        handshakes.some(
+          (r) => r.fragment[0] === HandshakeType.certificate_verify_15,
+        ),
+      ).toBe(false);
+      // Assert: verifier の有無にかかわらず server は同じ handshake_failure と理由で失敗し、
+      // verifier は呼ばれず、どちらも接続しない
+      const alert = localAlert(seen.serverErrors);
+      expect(alert?.description).toBe(AlertDesc.HandshakeFailure);
+      expect((alert?.reason as Error | undefined)?.message).toBe(
+        CLIENT_SENT_NO_CERTIFICATE,
+      );
+      expect(verified).toEqual([]);
+      expect(seen.serverConnected).toBe(false);
+      expect(seen.clientConnected).toBe(false);
+    },
+  );
+
+  test.each([false, true])(
+    "an empty server Certificate fails with handshake_failure, with and without a verifier (verifier: %s)",
+    async (withVerifier) => {
+      // Arrange: 空の Certificate を送る server と、verifier あり／なしの client
+      const verified: Buffer[] = [];
+      const pair = createDtlsPair({
+        client: {
+          verifyRemoteCertificate: withVerifier
+            ? (certificate) => {
+                verified.push(certificate);
+                return true;
+              }
+            : undefined,
+        },
+      });
+      const spy = vi
+        .spyOn(Flight4.prototype as any, "sendCertificate")
+        .mockImplementation(function (this: any) {
+          return this.createPacket([new Certificate([])]);
+        });
+      const seen = observeDtlsPair(pair);
+
+      try {
+        // Act: ハンドシェイクを開始する
+        void pair.client.connect().catch(() => {});
+        await waitUntil(() => seen.clientErrors.length > 0);
+
+        // Assert: verifier の有無にかかわらず client は同じ handshake_failure と理由で失敗し、
+        // verifier は呼ばれず、Flight5 を送らない
+        const alert = localAlert(seen.clientErrors);
+        expect(alert?.description).toBe(AlertDesc.HandshakeFailure);
+        expect((alert?.reason as Error | undefined)?.message).toBe(
+          SERVER_SENT_NO_CERTIFICATE,
+        );
+        expect(verified).toEqual([]);
+        expect(
+          sentRecords(pair.clientTransport.sent).some(
+            (r) =>
+              r.contentType === ContentType.handshake &&
+              r.fragment[0] === HandshakeType.client_key_exchange_16,
+          ),
+        ).toBe(false);
+        expect(seen.clientConnected).toBe(false);
+      } finally {
+        spy.mockRestore();
+        await pair.client.close().catch(() => {});
+        await pair.server.close().catch(() => {});
+      }
+    },
+  );
+
+  test("certificateRequest with a verifier fails a client flight without a Certificate like without one (handshake_failure)", async () => {
+    // Arrange: verifier ありの certificateRequest server と、Certificate と CV を省く client
+    const verified: Buffer[] = [];
+    const pair = createDtlsPair({
+      server: {
+        certificateRequest: true,
+        verifyRemoteCertificate: (certificate) => {
+          verified.push(certificate);
+          return true;
+        },
+      },
+    });
     const seen = observeDtlsPair(pair);
     const client = pair.client as any;
     const handleHandshakes = client.onHandleHandshakes;
     client.onHandleHandshakes = async (...args: any[]) => {
       const flight5 = client.flight5;
       if (flight5) {
-        flight5.sendCertificate = () =>
-          flight5.createPacket([new Certificate([])]);
+        flight5.sendCertificate = () => undefined;
         flight5.sendCertificateVerify = () => undefined;
       }
       return handleHandshakes(...args);
@@ -353,12 +471,12 @@ describe("e2e/self12 peer auth: CertificateVerify signature (server)", () => {
     void pair.client.connect();
     await waitUntil(() => seen.serverErrors.length > 0);
 
-    // Assert: 証明書の所有証明がないため server は handshake_failure で失敗し、接続しない
-    expect(localAlert(seen.serverErrors)?.description).toBe(
-      AlertDesc.HandshakeFailure,
-    );
+    // Assert: bad_certificate ではなく、verifier なしと同じ handshake_failure（理由つき）で失敗する
+    const alert = localAlert(seen.serverErrors);
+    expect(alert?.description).toBe(AlertDesc.HandshakeFailure);
+    expect(alert?.reason).toBeInstanceOf(Error);
+    expect(verified).toEqual([]);
     expect(seen.serverConnected).toBe(false);
-    expect(seen.clientConnected).toBe(false);
   });
 });
 

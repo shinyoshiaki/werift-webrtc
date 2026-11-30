@@ -558,7 +558,7 @@ export class DtlsSocket {
     // includes a connection that already ended (a fatal alert sent or
     // received, close_notify, close()), also before the transport closed:
     // its receive path drops every record, so a new handshake would stall.
-    // Test: tests/alert.test.ts "renegotiation() after a local fatal alert is rejected instead of stalling"
+    // Test: tests/alert.test.ts "renegotiation() after a local fatal alert is rejected instead of stalling (%s)"
     if (
       this.associationTornDown ||
       this.ended ||
@@ -1731,7 +1731,13 @@ export class DtlsSocket {
     if (certificate && certificate === this.acceptedRemoteCertificate) {
       return true;
     }
-    let reason: unknown;
+    // Only reached without a certificate by a server that set a verifier but
+    // not certificateRequest (an empty Certificate fails before this).
+    let reason: unknown = certificate
+      ? undefined
+      : new Error(
+          "verifyRemoteCertificate: no peer certificate was received (a server needs certificateRequest: true)",
+        );
     try {
       if (certificate && verify(Buffer.from(certificate))) {
         this.acceptedRemoteCertificate = certificate;
@@ -2455,7 +2461,9 @@ export interface Options {
    * flight 5, the server checks the client certificate before sending its
    * Finished. onError receives a {@link DtlsAlertError} with
    * `source: "local"`. Called once per handshake for the adopted
-   * certificate: a retransmitted Certificate does not call it again.
+   * certificate: a retransmitted Certificate does not call it again. An
+   * empty DTLS 1.2 peer Certificate does not call it: it fails with
+   * handshake_failure, as without a verifier.
    */
   verifyRemoteCertificate?: (certificate: Buffer) => boolean;
 }

@@ -20,6 +20,15 @@ import {
  * Finished, required message or algorithm checks). Carries the fatal alert
  * the receiving side sends before ending the association.
  */
+/**
+ * `error.reason` messages of an empty peer Certificate, shared by the checks
+ * at the Certificate (with `verifyRemoteCertificate`) and at the end of the
+ * peer's flight, so both report the same reason.
+ */
+export const CLIENT_SENT_NO_CERTIFICATE =
+  "certificateRequest: the client sent no certificate";
+export const SERVER_SENT_NO_CERTIFICATE = "server sent no certificate";
+
 export class HandshakeVerificationError extends Error {
   readonly alert: AlertDesc;
 
@@ -71,7 +80,7 @@ function signatureAlgorithmOfKey(key: KeyObject): number | undefined {
  * or a zero-length certificate entry fails with decode_error (RFC 5246
  * §7.4.2: `opaque ASN.1Cert<1..2^24-1>`), before the certificate is cached
  * or handed to `verifyRemoteCertificate`.
- * Test: tests/e2e/self12_peer_auth_signature.test.ts "a Certificate with an empty certificate entry fails with decode_error (both roles)"
+ * Test: tests/e2e/self12_peer_auth_signature.test.ts "a Certificate with an empty certificate entry fails with decode_error (both roles: %s receives it)"
  */
 export function decodePeerCertificate(fragment: Buffer): Certificate {
   let message: Certificate;

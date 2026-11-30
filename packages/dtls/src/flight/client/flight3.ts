@@ -31,7 +31,10 @@ export class Flight3 extends Flight {
    * Test: tests/e2e/self12_openssl_record_recovery.test.ts "an OpenSSL DTLSv1_listen re-challenge (message_seq 0, the same deterministic cookie) is followed at once"
    *
    * @param hvrMessageSeq message_seq of the HelloVerifyRequest; omitted when
-   *   the caller has no handshake header (then every HVR is processed).
+   *   the caller has no handshake header. Then only the record number and the
+   *   cookie judge a HelloVerifyRequest received while waiting for Flight4:
+   *   one repeating the cookie in use (or echoing an older ClientHello record)
+   *   is still ignored, any other is processed.
    * @param hvrRecordSequence record sequence number of the record that
    *   carried the HelloVerifyRequest.
    */
@@ -135,9 +138,13 @@ export class Flight3 extends Flight {
    * of the HelloVerifyRequest in use colliding with a current record resends
    * the same ClientHello (same cookie and message_seq, like a retransmission).
    * Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello"
-   * Known limitation: its re-challenge with message_seq 0 is not followed; it
+   * Known limitation: its re-challenge with message_seq 0 is not followed
+   * (also for the dual-stack cookie ClientHello, whose message_seq is 0); it
    * cannot be told from a late answer to an older copy, and following that
    * would resend the ClientHello with a cookie the server did not commit.
+   * The dual-stack cookie path starts its record numbers far above the
+   * first ClientHello's (client.ts shareEpoch0RecordSequence), so such a
+   * server's numbers do not collide with the cookie ClientHello's.
    */
   private isStaleHelloVerifyRequest(
     clientHello: ClientHello,
@@ -162,10 +169,14 @@ export class Flight3 extends Flight {
     ) {
       return false;
     }
+    // message_seq 0 cannot re-challenge a cookie ClientHello that carries
+    // message_seq 0 either (the dual-stack one, sent by Flight1): it is the
+    // message_seq of every answer to the first ClientHello.
+    // Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: on the dual-stack cookie path, an HVR with message_seq 0 and a number this client never sent is ignored"
     return (
       hvrMessageSeq !== undefined &&
       clientHello.messageSeq !== undefined &&
-      hvrMessageSeq < clientHello.messageSeq
+      (hvrMessageSeq === 0 || hvrMessageSeq < clientHello.messageSeq)
     );
   }
 }

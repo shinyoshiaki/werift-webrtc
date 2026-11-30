@@ -6,6 +6,7 @@ import {
   prfPreMasterSecret,
 } from "../../cipher/prf";
 import {
+  CLIENT_SENT_NO_CERTIFICATE,
   decodePeerCertificate,
   HandshakeVerificationError,
   signatureSchemeOf,
@@ -206,7 +207,7 @@ export class Flight6 extends Flight {
     ) {
       throw new HandshakeVerificationError(
         AlertDesc.HandshakeFailure,
-        "certificateRequest: the client sent no certificate",
+        CLIENT_SENT_NO_CERTIFICATE,
       );
     }
     if (
@@ -337,7 +338,7 @@ function deriveKeys(
   // A ClientKeyExchange public key the curve rejects (wrong length, an
   // all-zero X25519 key or shared secret, a P-256 point off the curve) is an
   // illegal_parameter alert, not a silent teardown.
-  // Test: tests/e2e/self12_peer_auth_signature.test.ts "an invalid ECDHE public key fails with illegal_parameter (both roles)"
+  // Test: tests/e2e/self12_peer_auth_signature.test.ts "an invalid ECDHE public key fails with illegal_parameter (both roles: %s receives it)"
   let preMasterSecret: Buffer;
   try {
     preMasterSecret = prfPreMasterSecret(

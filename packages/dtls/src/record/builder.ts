@@ -59,7 +59,7 @@ export const dtls12MaxFragmentLength = (dtls: DtlsContext) =>
  * (never fragmented, whatever `Options.mtu` is): a stateless server such as
  * OpenSSL's `DTLSv1_listen()` only accepts a ClientHello that arrives whole
  * in one record.
- * @see tests/e2e/self12_openssl_record_recovery.test.ts "werift client with mtu 61 connects to an OpenSSL server that listens with cookies (DTLSv1_listen)"
+ * @see tests/e2e/self12_openssl_record_recovery.test.ts "werift client with mtu %s connects to an OpenSSL server that listens with cookies (DTLSv1_listen)"
  */
 const UNFRAGMENTED_HANDSHAKES: ReadonlySet<number> = new Set([
   HandshakeType.client_hello_1,

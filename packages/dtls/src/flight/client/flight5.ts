@@ -14,6 +14,7 @@ import {
 import {
   decodePeerCertificate,
   HandshakeVerificationError,
+  SERVER_SENT_NO_CERTIFICATE,
   signatureSchemeOf,
   verifyFinished12,
   verifyServerKeyExchangeSignature,
@@ -218,7 +219,7 @@ export class Flight5 extends Flight {
     if (!this.cipher.remoteCertificate) {
       throw new HandshakeVerificationError(
         AlertDesc.HandshakeFailure,
-        "server sent no certificate",
+        SERVER_SENT_NO_CERTIFICATE,
       );
     }
     const ske = messages.find(
@@ -278,11 +279,30 @@ export class Flight5 extends Flight {
       curve: message.namedCurve,
       publicKey: message.publicKey,
     };
-    if (this.dtls.requestedCertificateTypes.length > 0) {
+    if (
+      this.dtls.requestedCertificateTypes.length > 0 &&
+      this.hasLocalCertificate
+    ) {
       this.assertCertificateRequestSatisfiable();
     }
     this.serverFlightVerified = true;
     log(this.dtls.sessionId, "ServerKeyExchange signature verified");
+  }
+
+  /**
+   * Whether this client has a certificate and key to authenticate with. A
+   * client without one answers a CertificateRequest with an empty
+   * Certificate and no CertificateVerify (RFC 5246 §7.4.6); the server
+   * decides whether that is acceptable (werift's fails it with
+   * handshake_failure).
+   * Test: tests/e2e/self12_peer_auth_signature.test.ts "a client without a certificate answers a CertificateRequest with an empty Certificate; the server fails it with handshake_failure (verifier: %s)"
+   */
+  private get hasLocalCertificate() {
+    return (
+      !!this.cipher.localCert &&
+      !!this.cipher.localPrivateKey &&
+      !!this.cipher.signedSignatureHash
+    );
   }
 
   /**
@@ -291,7 +311,7 @@ export class Flight5 extends Flight {
    * signature algorithm the CertificateRequest lists; otherwise the handshake
    * fails with insufficient_security before Flight5 is sent (as pion/dtls),
    * instead of sending a CertificateVerify the server must reject.
-   * Test: tests/e2e/self12_peer_auth_signature.test.ts "a CertificateRequest that does not list this client's certificate type or signature algorithm fails with insufficient_security"
+   * Test: tests/e2e/self12_peer_auth_signature.test.ts "a CertificateRequest that does not list this client's certificate type or signature algorithm fails with insufficient_security ($name)"
    */
   private assertCertificateRequestSatisfiable() {
     // The pair the CertificateVerify is actually signed with (sha256).
@@ -361,7 +381,9 @@ export class Flight5 extends Flight {
     const messages = [
       needCertificate && this.sendCertificate(),
       this.sendClientKeyExchange(),
-      needCertificate && this.sendCertificateVerify(),
+      needCertificate &&
+        this.hasLocalCertificate &&
+        this.sendCertificateVerify(),
       this.sendChangeCipherSpec(),
       this.sendFinished(),
     ].filter((v) => v) as FlightDatagram[];
@@ -371,7 +393,10 @@ export class Flight5 extends Flight {
   }
 
   private sendCertificate() {
-    const certificate = new Certificate([Buffer.from(this.cipher.localCert)]);
+    // Empty without a certificate of this client (RFC 5246 §7.4.6).
+    const certificate = new Certificate(
+      this.hasLocalCertificate ? [Buffer.from(this.cipher.localCert)] : [],
+    );
 
     return this.createPacket([certificate]);
   }

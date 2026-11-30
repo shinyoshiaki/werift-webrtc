@@ -5,7 +5,10 @@ import {
   type NamedCurveAlgorithms,
 } from "./cipher/const";
 import { generateKeyPair } from "./cipher/namedCurve";
-import { HandshakeVerificationError } from "./cipher/signature12";
+import {
+  HandshakeVerificationError,
+  SERVER_SENT_NO_CERTIFICATE,
+} from "./cipher/signature12";
 import { SessionType } from "./cipher/suites/abstract";
 import {
   Dtls13Connection,
@@ -50,6 +53,12 @@ import {
 } from "./version";
 
 const log = debug("werift-dtls : packages/dtls/src/client.ts : log");
+
+/**
+ * First epoch-0 record number of a dual-stack client's DTLS 1.2 cookie path
+ * (see shareEpoch0RecordSequence). Immutable.
+ */
+const DUAL_COOKIE_PATH_FIRST_RECORD_SEQUENCE = 0x10000;
 
 /**
  * Dual-stack association phase machine.
@@ -179,7 +188,17 @@ export class DtlsClient extends DtlsSocket {
     for (let seq = 0; seq < engine.recordSeqEpoch0; seq++) {
       this.dtls.clientHelloRecordSequences.add(seq);
     }
-    this.dtls.continueRecordSequenceFrom(0, engine.recordSeqEpoch0);
+    // CH-A resends repeat CH-A's own number, so a server that numbers its
+    // HelloVerifyRequests itself (0, 1, 2, … — werift before this change)
+    // would soon reach the number right after CH-A, and its late answer to a
+    // CH-A copy would look like an echo of the cookie ClientHello. The cookie
+    // path therefore continues far above any number such a server reaches
+    // with HelloVerifyRequests (records may skip numbers, RFC 6347 §4.1).
+    // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects ($path, extendedMasterSecret=$extendedMasterSecret)"
+    this.dtls.continueRecordSequenceFrom(
+      0,
+      Math.max(engine.recordSeqEpoch0, DUAL_COOKIE_PATH_FIRST_RECORD_SEQUENCE),
+    );
     Object.defineProperty(engine, "recordSeqEpoch0", {
       configurable: true,
       enumerable: true,
@@ -1542,6 +1561,18 @@ export class DtlsClient extends DtlsSocket {
             } catch (error) {
               if (!(error instanceof HandshakeVerificationError)) throw error;
               this.failLegacy12HandshakeVerification(error);
+              return;
+            }
+            // An empty server Certificate fails with handshake_failure (and
+            // the same reason) whether or not a verifier is set.
+            // Test: tests/e2e/self12_peer_auth_signature.test.ts "an empty server Certificate fails with handshake_failure, with and without a verifier (verifier: %s)"
+            if (!this.cipher.remoteCertificate) {
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.HandshakeFailure,
+                  SERVER_SENT_NO_CERTIFICATE,
+                ),
+              );
               return;
             }
             // Reject the server certificate before flight 5 (Finished) is sent.

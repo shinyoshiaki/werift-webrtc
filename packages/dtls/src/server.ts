@@ -1,4 +1,7 @@
-import { HandshakeVerificationError } from "./cipher/signature12";
+import {
+  CLIENT_SENT_NO_CERTIFICATE,
+  HandshakeVerificationError,
+} from "./cipher/signature12";
 import { SessionType } from "./cipher/suites/abstract";
 import { DTLS12_MAX_RECORD_SEQUENCE } from "./context/dtls";
 import { Dtls13Connection } from "./engine/v1_3/connection";
@@ -533,6 +536,22 @@ export class DtlsServer extends DtlsSocket {
               this.failLegacy12HandshakeVerification(error);
               return;
             }
+            // An empty client Certificate fails with handshake_failure (and
+            // the same reason) whether or not a verifier is set; the verifier
+            // is only asked about a certificate.
+            // Test: tests/e2e/self12_peer_auth_signature.test.ts "a client without a certificate answers a CertificateRequest with an empty Certificate; the server fails it with handshake_failure (verifier: %s)"
+            if (
+              handshake.msg_type === HandshakeType.certificate_11 &&
+              !this.cipher.remoteCertificate
+            ) {
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.HandshakeFailure,
+                  CLIENT_SENT_NO_CERTIFICATE,
+                ),
+              );
+              return;
+            }
             // Reject the client certificate before our Finished is sent.
             if (
               handshake.msg_type === HandshakeType.certificate_11 &&
@@ -662,9 +681,12 @@ export class DtlsServer extends DtlsSocket {
               return;
             if (
               this.options.verifyRemoteCertificate &&
+              !this.options.certificateRequest &&
               !this.cipher.remoteCertificate
             ) {
               // A verifier needs the client certificate (certificateRequest).
+              // With certificateRequest, a missing Certificate is judged by
+              // verifyClientFlight like without a verifier.
               this.verifyRemoteCertificate();
               return;
             }

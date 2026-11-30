@@ -181,7 +181,9 @@ established: the client checks the server certificate before sending
 flight 5, the server checks the client certificate before sending its
 Finished. onError receives a [DtlsAlertError](../classes/DtlsAlertError.md) with
 `source: "local"`. Called once per handshake for the adopted
-certificate: a retransmitted Certificate does not call it again.
+certificate: a retransmitted Certificate does not call it again. An
+empty DTLS 1.2 peer Certificate does not call it: it fails with
+handshake_failure, as without a verifier.
 
 #### Parameters
 

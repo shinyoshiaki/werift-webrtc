@@ -759,8 +759,20 @@ export const createTestDtls12ClientHello = () =>
  */
 export const arrangeFlight3Client = async ({
   sentClientHello = false,
+  dualStackCookieClientHello,
 }: {
   sentClientHello?: boolean;
+  /**
+   * The state after a dual-stack client's Flight1 sent its cookie-bearing
+   * ClientHello (message_seq 0, cookie filled with `cookieFill`): the first
+   * ClientHello went out under the record numbers `firstClientHelloRecords`,
+   * and the cookie ClientHello from `firstRecord` on.
+   */
+  dualStackCookieClientHello?: {
+    cookieFill: number;
+    firstClientHelloRecords: number[];
+    firstRecord: number;
+  };
 } = {}) => {
   const transport = await UdpTransport.init("udp4");
   transport.rinfo = { address: "127.0.0.1", port: 9 } as any;
@@ -778,6 +790,22 @@ export const arrangeFlight3Client = async ({
   if (sentClientHello) {
     hello.messageSeq = 0;
     dtls.sequenceNumber = 1;
+  }
+  if (dualStackCookieClientHello) {
+    hello.messageSeq = 0;
+    hello.cookie = Buffer.alloc(20, dualStackCookieClientHello.cookieFill);
+    dtls.cookie = hello.cookie;
+    dtls.sequenceNumber = 1;
+    for (const seq of dualStackCookieClientHello.firstClientHelloRecords) {
+      dtls.clientHelloRecordSequences.add(seq);
+    }
+    dtls.clientHelloRecordSequences.add(dualStackCookieClientHello.firstRecord);
+    dtls.cookieClientHelloFirstRecordSequence =
+      dualStackCookieClientHello.firstRecord;
+    dtls.continueRecordSequenceFrom(
+      0,
+      dualStackCookieClientHello.firstRecord + 1,
+    );
   }
   dtls.lastFlight = [hello] as any;
   return {

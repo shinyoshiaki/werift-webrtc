@@ -608,6 +608,51 @@ test("unit/flight3: a re-challenge from a server that numbers its records indepe
 });
 
 /**
+ * dual-stack client の cookie 付き ClientHello（Flight1 が送る、message_seq 0）では、
+ * message_seq 0 は最初の ClientHello への応答すべてと同じ値で、再チャレンジの印にならない。
+ * client が送ったことのないレコード番号（独自に採番する server）の message_seq 0 の
+ * HelloVerifyRequest は、cookie が新しくても古い応答として捨てる。
+ */
+test("unit/flight3: on the dual-stack cookie path, an HVR with message_seq 0 and a number this client never sent is ignored", async () => {
+  // Arrange: 最初の ClientHello をレコード 0 で送り、cookie A の ClientHello を
+  // レコード 0x10000 から送った dual-stack client の状態
+  const firstRecord = 0x10000;
+  const { transport, sent, dtls, hello, udp, hvr } = await arrangeFlight3Client(
+    {
+      dualStackCookieClientHello: {
+        cookieFill: 0xa1,
+        firstClientHelloRecords: [0],
+        firstRecord,
+      },
+    },
+  );
+  const receive = (fill: number, messageSeq: number, record: number) =>
+    new Flight3(udp, dtls).exec(hvr(fill), messageSeq, record);
+  const before = { sent: sent.length, generation: dtls.hvrGeneration };
+
+  // Act: 独自採番の server が最初の ClientHello の再送に返した遅れた応答
+  // （message_seq 0、別の cookie、client の ClientHello にない番号 1 と 2）が届く
+  await receive(0xa2, 0, 1);
+  await receive(0xa3, 0, 2);
+  // Act: 最初の ClientHello を echo する遅れた応答（番号 0）が届く
+  await receive(0xa4, 0, 0);
+
+  // Assert: どれも古い応答として捨て、cookie・送信数・再送世代を変えない
+  expect(hello.cookie.equals(Buffer.alloc(20, 0xa1))).toBe(true);
+  expect(sent.length).toBe(before.sent);
+  expect(dtls.hvrGeneration).toBe(before.generation);
+
+  // Act: cookie 付き ClientHello のレコード番号を echo する再チャレンジ（message_seq 0）が届く
+  await receive(0xb1, 0, firstRecord);
+  // Assert: echo する server の再チャレンジには従い、新しい cookie・同じ message_seq で送り直す
+  expect(hello.cookie.equals(Buffer.alloc(20, 0xb1))).toBe(true);
+  expect(hello.messageSeq).toBe(0);
+  expect(sent.length).toBeGreaterThan(before.sent);
+
+  await transport.close().catch(() => {});
+});
+
+/**
  * 独自に採番する server の番号が偶然 client の ClientHello のレコード番号と同じで、
  * 使用中の cookie の HelloVerifyRequest を繰り返した場合: echo とみなして従うが、
  * 送り直す ClientHello は cookie も message_seq も同じ（再送と同じ内容）。
