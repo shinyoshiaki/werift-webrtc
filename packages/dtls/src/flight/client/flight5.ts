@@ -368,6 +368,13 @@ export class Flight5 extends Flight {
   }
 
   async exec() {
+    // A later flight (or close, flight 99) was reached: this flight is never
+    // built again; doing so would move the handshake back to flight 5.
+    // Test: tests/e2e/self12_stale_waiter_after_connect.test.ts "e2e/self12: a Flight4 handler that wakes after connect does not touch the association" (case: ServerHelloDone waiting for a lost Certificate / ServerKeyExchange)
+    if (this.dtls.flight > 5) {
+      log(this.dtls.sessionId, "flight5 after flight", this.dtls.flight);
+      return;
+    }
     if (this.dtls.flight === 5) {
       log(this.dtls.sessionId, "flight5 twice");
       this.resendLastFlight();

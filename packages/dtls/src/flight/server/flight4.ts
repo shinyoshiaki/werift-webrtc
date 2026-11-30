@@ -46,6 +46,12 @@ export class Flight4 extends Flight {
     clientHello: ClientHello,
     certificateRequest: boolean = false,
   ) {
+    // A later flight (or close, flight 99) was reached: never rebuild
+    // Flight4 (new server random / ECDHE) for a late duplicate ClientHello.
+    if (this.dtls.flight > 4) {
+      log(this.dtls.sessionId, "flight4 after flight", this.dtls.flight);
+      return;
+    }
     if (this.dtls.flight === 4) {
       log(this.dtls.sessionId, "flight4 twice");
       this.resendLastFlight();

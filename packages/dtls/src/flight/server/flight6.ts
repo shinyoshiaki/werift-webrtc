@@ -266,6 +266,12 @@ export class Flight6 extends Flight {
   }
 
   async exec() {
+    // A later flight (or close, flight 99) was reached: this flight is never
+    // built again; doing so would move the handshake back to flight 6.
+    if (this.dtls.flight > 6) {
+      log(this.dtls.sessionId, "flight6 after flight", this.dtls.flight);
+      return;
+    }
     if (this.dtls.flight === 6) {
       log(this.dtls.sessionId, "flight6 twice");
       this.resendLastFlight();

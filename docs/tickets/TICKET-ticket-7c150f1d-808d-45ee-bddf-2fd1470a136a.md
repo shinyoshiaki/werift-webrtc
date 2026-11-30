@@ -330,6 +330,13 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 同種の確認として、dtls / sctp / srtp の送信側の番号・message_seq の前置インクリメントと 1 始まりの初期値を検索し、該当はない（DTLS 1.3 の ClientHello の message_seq は 0 から、HRR 後の 2 通目が 1 で正しい）。
    - 回帰テスト: `tests/record/sequenceNumber.test.ts`「every write epoch, epoch 0 included, numbers its records from 0」（context 単体で epoch 0 / 1 が独立に 0 から増える）、「the first ClientHello of a handshake is record 0 of epoch 0, and the client's epoch-0 numbers are 0, 1, 2, … without gaps」（接続で client の最初の ClientHello が 0 番、欠番なし、server の HVR が 0 を echo）。epoch 0 が 1 から始まることを前提にしていた `self12_hvr_rechallenge.test.ts` の 2 件（cookie 前の HVR 後の次の番号、独自採番 server の番号の例）を 0 始まりに合わせて直した（判定の内容は変えない）。
 
+41. **レビューでの決定: 接続済みの DTLS 1.2 client が Flight5 を作り直さない（待機後のガードに接続済みを含める）**
+   - develop から存在する不具合（このチケットで頻度は下がったが RSA では残っていた）: ServerHelloDone のハンドラーは `waitForReady` で server flight の残りを待つ。Flight4 が複数 datagram（RSA 2048 など）でその一部が失われると、待機中に再送 Flight4 の別のハンドラーが Flight5 を送って接続を完了し、先のハンドラーが目覚めたときのガードが `this.connected` を見ず、`Flight5.exec()` も `flight === 5` でしか抜けないため、flight 7 → 5 に戻って ClientKeyExchange / Finished を作り直していた（EMS ありでは接続後にアプリケーションデータが双方向とも届かない）。同じ形の兄弟として、ServerHello を待つ Certificate / ServerKeyExchange のハンドラーも接続後に目覚めて transcript に積み、Certificate は `verifyRemoteCertificate` を 2 回目に呼んでいた。
+   - 対応（不変条件「待機を挟んだハンドラーは、待機中にハンドシェイクが完了していれば何もしない」「フライトは後のフライトに進んだ後で作り直さない」）: client の Certificate / ServerKeyExchange・CertificateRequest / ServerHelloDone のすべての await 後のガードに `this.connected` と `handshakeStopped` を含めた。`Flight5.exec()`・`Flight6.exec()`・`Flight4.exec()` は `dtls.flight` が自分より大きい（後のフライト、または close の 99）とき何もしない（Flight3 は既に `> 3` で抜ける）。server 側の待機（ClientKeyExchange の鍵待ち、Finished の client flight 待ち）は既に待機後に `this.connected` を見ており、Flight6 の `transmit` は再送タイマーを持たず await 中に他の datagram が割り込まないことを確認した。
+   - 回帰テスト: `self12_stale_waiter_after_connect.test.ts`（RSA の fixture、EMS あり／なし、client・server とも verifier あり、server は certificateRequest。Flight4 の一部だけを渡してハンドラーを 200 ms の待機に入れ、その間に再送 Flight4 全体で接続を完了させ、待機が明けた後に client が flight 7 のまま、各側 1 回だけ接続・検証、エラーなし、アプリケーションデータが双方向に届く）の 3 件「ServerHelloDone waiting for a lost Certificate / ServerKeyExchange」「Certificate waiting for a lost ServerHello」「ServerKeyExchange waiting for a lost ServerHello」。3 件とも修正前の HEAD（`c24859041`）で flight 5 になり失敗することを確認した。
+   - レビューと同じ条件の乱択確認（メモリ内 transport、接続後 1.5 秒で client の flight が 7 でない、またはデータが届かない件数）: RSA・損失 5% は修正前 9/200 → 修正後 0/200、RSA・損失 12%＋複製 15%＋30 ms 以内の順序入れ替えは 24/240 → 0/240、ECDSA＋certificateRequest はどちらも 0。
+   - **対象外（既知の問題、develop と同じ）**: 持続的な損失で約 4.5 秒後に `handshake_failure` で打ち切る件（追加要件 39）、server が ClientHello にない `extended_master_secret` / `renegotiation_info` を ServerHello に入れる件、DTLS 1.2 の受信側に anti-replay window がない件は別チケットで扱う。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -436,6 +443,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 38（`HandshakeVerificationError` の TSDoc がクラスに付いている、再チャレンジで message_seq を据え置く理由が README にある）が文書で示されている。
 - [ ] 追加要件 39（フライト全体を詰め CCS と Finished が同じ datagram で送られる、待機中の 1.3 エンジンとの epoch 0 採番共有が guide に明記され後戻りが例外になる）がテストと文書で示されている。
 - [ ] 追加要件 40（DTLS 1.2 の epoch 0 を含むすべての epoch の record sequence number が 0 から始まる）がテストで示されている。
+- [ ] 追加要件 41（待機中に接続が完了したハンドラーが何もせず、接続済みの client が Flight5 を作り直さない）がテストで示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

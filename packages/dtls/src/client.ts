@@ -1563,10 +1563,12 @@ export class DtlsClient extends DtlsSocket {
         case HandshakeType.certificate_11:
           {
             if (!(await this.waitForServerHello(isActive))) return;
-            // The wait may have spanned an ICE generation change or a new
-            // handshake: an old datagram's Certificate must neither enter the
+            // The wait may have spanned an ICE generation change, a new
+            // handshake or the completion of this one by a retransmitted
+            // Flight4: an old datagram's Certificate must neither enter the
             // current transcript nor reach verifyRemoteCertificate.
-            if (!isActive() || this.handshakeStopped) return;
+            // Test: tests/e2e/self12_stale_waiter_after_connect.test.ts "e2e/self12: a Flight4 handler that wakes after connect does not touch the association" (case: Certificate waiting for a lost ServerHello)
+            if (!isActive() || this.handshakeStopped || this.connected) return;
             try {
               this.flight5?.handleHandshake(handshake);
             } catch (error) {
@@ -1594,15 +1596,17 @@ export class DtlsClient extends DtlsSocket {
         case HandshakeType.certificate_request_13:
           {
             if (!(await this.waitForServerHello(isActive))) return;
-            // 解放済み candidate に触れないよう await 後に再検証
-            if (!isActive()) return;
+            // 解放済み candidate に触れないよう await 後に再検証。待機中に
+            // 再送 Flight4 でハンドシェイクが完了していれば何もしない。
+            // Test: tests/e2e/self12_stale_waiter_after_connect.test.ts "e2e/self12: a Flight4 handler that wakes after connect does not touch the association" (case: ServerKeyExchange waiting for a lost ServerHello)
+            if (!isActive() || this.handshakeStopped || this.connected) return;
             this.flight5?.handleHandshake(handshake);
           }
           break;
         case HandshakeType.server_hello_done_14:
           {
             if (!(await this.waitForServerHello(isActive))) return;
-            if (!isActive()) return;
+            if (!isActive() || this.handshakeStopped || this.connected) return;
             this.flight5?.handleHandshake(handshake);
 
             // Every server message between ServerHello and ServerHelloDone
@@ -1624,8 +1628,18 @@ export class DtlsClient extends DtlsSocket {
               );
               return;
             }
-            // close / commit13 後は Flight5.exec も onConnect も行わない
-            if (!isActive() || this.handshakeStopped || !this.flight5) return;
+            // close / commit13 後は Flight5.exec も onConnect も行わない。
+            // 待機中に別の ServerHelloDone handler（再送 Flight4）が接続を
+            // 完了していれば、Flight5 を作り直さない（flight 7 → 5 に戻ると
+            // 接続済みの association が使えなくなる）。
+            // Test: tests/e2e/self12_stale_waiter_after_connect.test.ts "e2e/self12: a Flight4 handler that wakes after connect does not touch the association" (case: ServerHelloDone waiting for a lost Certificate / ServerKeyExchange)
+            if (
+              !isActive() ||
+              this.handshakeStopped ||
+              this.connected ||
+              !this.flight5
+            )
+              return;
             // Peer authentication: the ServerKeyExchange must be signed by
             // the server certificate key before any key is derived / sent.
             if (!this.flight5.serverFlightVerified) {
