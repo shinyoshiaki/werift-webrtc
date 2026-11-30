@@ -729,6 +729,28 @@ export const isFlight6Datagram = (data: Buffer) =>
         p.recordLayerHeader.epoch > 0),
   );
 
+/**
+ * Make `transport` send each DTLS record of a datagram as its own datagram,
+ * as a peer that does not pack the records of a flight together does
+ * (werift before it packed whole flights). Tests that reorder, hold or drop
+ * a ChangeCipherSpec apart from the Finished of the same flight use it,
+ * since werift now sends both in one datagram. Wraps the current `send`, so
+ * call it after any `send` interception the test installs (an `impair`
+ * function then sees one record per call).
+ */
+export const sendEachRecordAlone = (transport: { send: Transport["send"] }) => {
+  const send = transport.send;
+  transport.send = async (data: Buffer, ...rest: unknown[]) => {
+    const records: Buffer[] = [];
+    for (let offset = 0; offset + 13 <= data.length; ) {
+      const end = offset + 13 + data.readUInt16BE(offset + 11);
+      records.push(data.subarray(offset, end));
+      offset = end;
+    }
+    await Promise.all(records.map((record) => (send as any)(record, ...rest)));
+  };
+};
+
 /** Whether `data` carries a ChangeCipherSpec record. */
 export const isChangeCipherSpecDatagram = (data: Buffer) =>
   parsePacket(data).some(

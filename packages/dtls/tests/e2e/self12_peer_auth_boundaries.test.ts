@@ -23,6 +23,7 @@ import {
   largeCertificateOptions,
   localAlert,
   observeDtlsPair,
+  sendEachRecordAlone,
   sentRecordNumbers,
   sentRecords,
   waitUntil,
@@ -111,6 +112,9 @@ describe("e2e/self12 peer auth: missing message in the client flight", () => {
     // Arrange: certificateRequest の server へ、client の CertificateVerify を毎回落として届ける
     //（message_seq に欠番が残り、暗号化 Finished は届く）
     const pair = createDtlsPair({ server: { certificateRequest: true } });
+    // 各 record を別の datagram で送る相手（CCS と Finished を分けて送る実装）を模す
+    sendEachRecordAlone(pair.clientTransport);
+    sendEachRecordAlone(pair.serverTransport);
     pair.clientTransport.impair = (data) =>
       parsePacket(data).some(
         (p) =>
@@ -379,6 +383,9 @@ describe("e2e/self12 peer auth: held Finished, missing ServerHello, dual-stack n
       });
     onTestFinished(() => spy.mockRestore());
     const pair = createDtlsPair();
+    // 各 record を別の datagram で送る相手（CCS と Finished を分けて送る実装）を模す
+    sendEachRecordAlone(pair.clientTransport);
+    sendEachRecordAlone(pair.serverTransport);
     let heldCcs: Buffer | undefined;
     let released = false;
     let fragments = 0;
@@ -419,6 +426,9 @@ describe("e2e/self12 peer auth: held Finished, missing ServerHello, dual-stack n
   test("a Finished held longer than 2 s before its CCS is dropped, and the handshake completes through retransmission", async () => {
     // Arrange: server の最初の Finished だけを先に届けて保留させ、CCS と以後の Flight6 を 2.15 秒止める
     const pair = createDtlsPair();
+    // 各 record を別の datagram で送る相手（CCS と Finished を分けて送る実装）を模す
+    sendEachRecordAlone(pair.clientTransport);
+    sendEachRecordAlone(pair.serverTransport);
     let heldCcs: Buffer | undefined;
     let blockedUntil: number | undefined;
     let finishedDelivered = false;
@@ -510,12 +520,56 @@ describe("e2e/self12 peer auth: held Finished, missing ServerHello, dual-stack n
     expect(numbers.length - new Set(numbers).size).toBe(0);
     expect(window.discarded).toEqual([]);
   }, 20_000);
+
+  test("a parked DTLS 1.3 engine draws epoch-0 record numbers from the shared counter and cannot move it back", async () => {
+    // Arrange: dual-stack client と 1.2 のみの server。server からは HelloVerifyRequest
+    // だけを届け、client を cookie 経路（1.3 エンジンを待機させた状態）に留める
+    const pair = createDtlsPair({
+      client: { protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2] },
+    });
+    pair.serverTransport.impair = (data) =>
+      parsePacket(data).some(
+        (p) =>
+          p.recordLayerHeader.contentType === ContentType.handshake &&
+          p.fragment[0] === HandshakeType.hello_verify_request_3,
+      )
+        ? [data]
+        : [];
+    const client = pair.client as any;
+    try {
+      void pair.client.connect().catch(() => {});
+      await waitUntil(() => client.dualPhase === "probing", 3000);
+      const engine = client.parkedEngine13;
+      const shared = () => client.dtls.peekNextRecordSequenceNumber(0);
+
+      // Act: 待機中のエンジンが epoch 0 のレコード番号を 1 つ使う
+      const before = shared();
+      const drawn = engine.recordSeqEpoch0++;
+
+      // Assert: 共有カウンターの番号（cookie 経路の 65536 以上）を使い、共有カウンターが進む
+      expect(drawn).toBe(before);
+      expect(drawn).toBeGreaterThanOrEqual(0x10000);
+      expect(shared()).toBe(before + 1);
+
+      // Act / Assert: 小さい値（0 へのリセット）の代入は黙って無視されずに例外になり、番号は戻らない
+      expect(() => {
+        engine.recordSeqEpoch0 = 0;
+      }).toThrow(/cannot move back/);
+      expect(shared()).toBe(before + 1);
+    } finally {
+      await pair.client.close().catch(() => {});
+      await pair.server.close().catch(() => {});
+    }
+  }, 10_000);
 });
 
 describe("e2e/self12 peer auth: client close and stale-generation Certificate", () => {
   test("close() of a client holding an early Finished and application data releases both before it resolves", async () => {
     // Arrange: server の CCS を止め、Finished とアプリデータだけを client に先に届けて保留させる
     const pair = createDtlsPair();
+    // 各 record を別の datagram で送る相手（CCS と Finished を分けて送る実装）を模す
+    sendEachRecordAlone(pair.clientTransport);
+    sendEachRecordAlone(pair.serverTransport);
     pair.serverTransport.impair = (data) =>
       isChangeCipherSpecDatagram(data) ? [] : [data];
     const seen = observeDtlsPair(pair);
@@ -700,6 +754,9 @@ describe("e2e/self12 peer auth: local fatal teardown, limit validation, Finished
   test("a Finished held before its CCS is released by its timer 2 s later without further input", async () => {
     // Arrange: server の最初の Finished だけを届け、以後 server → client を止める
     const pair = createDtlsPair();
+    // 各 record を別の datagram で送る相手（CCS と Finished を分けて送る実装）を模す
+    sendEachRecordAlone(pair.clientTransport);
+    sendEachRecordAlone(pair.serverTransport);
     let finishedDelivered = false;
     pair.serverTransport.impair = (data) => {
       if (finishedDelivered) return [];

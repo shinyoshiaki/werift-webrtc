@@ -14,6 +14,7 @@ import {
   isFlight6Datagram,
   localAlert,
   observeDtlsPair,
+  sendEachRecordAlone,
   sentRecords,
   waitUntil,
 } from "../utils";
@@ -206,6 +207,9 @@ describe("e2e/self12 peer auth: Finished verification", () => {
   test("a Finished that overtakes its ChangeCipherSpec is processed once the CCS arrives, without a retransmission", async () => {
     // Arrange: 両方向で最初の Finished（epoch 1）を対応する CCS より先に届ける
     const pair = createDtlsPair();
+    // 各 record を別の datagram で送る相手（CCS と Finished を分けて送る実装）を模す
+    sendEachRecordAlone(pair.clientTransport);
+    sendEachRecordAlone(pair.serverTransport);
     for (const t of [pair.clientTransport, pair.serverTransport]) {
       let held: Buffer | undefined;
       let reordered = false;
@@ -266,6 +270,9 @@ describe("e2e/self12 peer auth: Finished verification", () => {
       });
     try {
       const pair = createDtlsPair();
+      // 各 record を別の datagram で送る相手（CCS と Finished を分けて送る実装）を模す
+      sendEachRecordAlone(pair.clientTransport);
+      sendEachRecordAlone(pair.serverTransport);
       const finishedFragments = { client: 0, server: 0 };
       for (const [side, t] of [
         ["client", pair.clientTransport],
@@ -580,6 +587,9 @@ describe("e2e/self12 peer auth: clearEarlyDataBuffer() and a held Finished", () 
   test("clearEarlyDataBuffer() drops held application data but keeps a Finished held until its CCS", async () => {
     // Arrange: server の CCS を含む datagram を保留し、Finished だけを client に先着させる
     const pair = createDtlsPair();
+    // 各 record を別の datagram で送る相手（CCS と Finished を分けて送る実装）を模す
+    sendEachRecordAlone(pair.clientTransport);
+    sendEachRecordAlone(pair.serverTransport);
     const seen = observeDtlsPair(pair);
     let heldCcs: Buffer[] | undefined = [];
     pair.serverTransport.impair = (data) => {

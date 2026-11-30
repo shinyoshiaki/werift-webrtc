@@ -237,24 +237,30 @@ export abstract class Flight {
   protected send = async (datagrams: FlightDatagram[]) => {
     if (this.transport.closedSignal.aborted) return [];
     // Serialized per (re)send: fresh record sequence numbers each time.
-    // Records are packed into datagrams within the DTLS 1.2 datagram size
-    // (`Options.mtu`), so a large flight never needs IP fragmentation.
+    // The records of the whole flight are packed together into datagrams
+    // within the DTLS 1.2 datagram size (`Options.mtu`), so a large flight
+    // never needs IP fragmentation and small records share a datagram with
+    // their neighbours: the ChangeCipherSpec travels with the Finished, so it
+    // cannot be lost alone (the receiver holds a Finished until its
+    // ChangeCipherSpec, which would otherwise cost a retransmission round).
+    // Test: tests/flight/datagramPacking.test.ts "the ChangeCipherSpec and the Finished of a flight are sent in one datagram (%s)"
     const maxSize = dtls12DatagramSize(this.dtls);
-    const wire = datagrams.flatMap((datagram) =>
-      packDatagrams(
-        serializeFlightRecords(this.dtls, datagram, (record) => {
-          const header = record.recordLayerHeader;
-          if (
-            header.contentType === ContentType.handshake &&
-            header.epoch === 0 &&
-            record.fragment[0] === HandshakeType.client_hello_1
-          ) {
-            this.dtls.clientHelloRecordSequences.add(header.sequenceNumber);
-          }
-          return this.sealRecord(record);
-        }),
-        maxSize,
-      ),
+    const records = datagrams.flatMap((datagram) =>
+      serializeFlightRecords(this.dtls, datagram, (record) => {
+        const header = record.recordLayerHeader;
+        if (
+          header.contentType === ContentType.handshake &&
+          header.epoch === 0 &&
+          record.fragment[0] === HandshakeType.client_hello_1
+        ) {
+          this.dtls.clientHelloRecordSequences.add(header.sequenceNumber);
+        }
+        return this.sealRecord(record);
+      }),
+    );
+    const wire = packDatagrams(
+      keepChangeCipherSpecWithNext(records, maxSize),
+      maxSize,
     );
     return Promise.all(wire.map((v) => this.transport.send(v)));
   };
@@ -275,6 +281,30 @@ export abstract class Flight {
     this.state = state;
   }
 }
+
+/**
+ * Join each ChangeCipherSpec record to the record after it (the Finished)
+ * when both fit in one datagram, so {@link packDatagrams} never ends a
+ * datagram between them.
+ */
+const keepChangeCipherSpecWithNext = (records: Buffer[], maxSize: number) => {
+  const units: Buffer[] = [];
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    const next = records[i + 1];
+    if (
+      record[0] === ContentType.changeCipherSpec &&
+      next &&
+      record.length + next.length <= maxSize
+    ) {
+      units.push(Buffer.concat([record, next]));
+      i++;
+    } else {
+      units.push(record);
+    }
+  }
+  return units;
+};
 
 /**
  * Merge the wire fragments of each handshake message (grouped by

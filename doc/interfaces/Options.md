@@ -89,7 +89,9 @@ retention.
 Max UDP payload (bytes) of a handshake datagram. DTLS 1.3: carrier MTU
 hint for handshake fragmentation. DTLS 1.2: handshake messages are
 fragmented so each record fits (and no plaintext record exceeds 2^14
-bytes), and records are packed into datagrams of at most this size.
+bytes), and the records of a whole flight are packed together into
+datagrams of at most this size (the ChangeCipherSpec always travels with
+the Finished when both fit).
 Default 1200; a larger value than a UDP datagram carries (65507) is
 capped to it. With DTLS 1.2 offered it must be an integer of at least 60
 (the unfragmented HelloVerifyRequest); a smaller value throws from the

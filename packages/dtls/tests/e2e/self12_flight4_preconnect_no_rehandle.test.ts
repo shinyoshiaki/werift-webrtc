@@ -5,6 +5,7 @@ import { HashAlgorithm, SignatureAlgorithm } from "../../src/cipher/const";
 import { HandshakeType } from "../../src/handshake/const";
 import { ContentType } from "../../src/record/const";
 import { certPem, keyPem } from "../fixture";
+import { sendEachRecordAlone } from "../utils";
 
 const sig = {
   hash: HashAlgorithm.sha256_4,
@@ -66,6 +67,8 @@ test("e2e/self12: pre-connect Flight4 re-inject does not re-run Flight5 handlers
     }
     return origServerSend(buf, addr);
   };
+  // 上の振り分けは datagram の先頭 record で判定するため、各 record を別の datagram で送る
+  sendEachRecordAlone(serverTransport);
 
   void client.connect();
 

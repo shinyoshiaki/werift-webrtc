@@ -21,7 +21,7 @@ Instructions for coding agents working in `packages/dtls/src/engine/v1_3`.
 
 - Do not add `class A extends B extends C` (or abstract mixin classes) to split flights or I/O layers.
 - Do not introduce new `extends` under this directory except the existing Connection → Base pair.
-- Do not share mutable 1.3 epoch/transcript/key state with the DTLS 1.2 engine.
+- Do not share mutable 1.3 epoch/transcript/key state with the DTLS 1.2 engine. One exception: while a dual-stack client keeps the engine parked during its DTLS 1.2 cookie path, `DtlsClient.shareEpoch0RecordSequence` (`src/client.ts`) redirects `recordSeqEpoch0` to the 1.2 context's epoch-0 counter, so both draw record numbers from one space (RFC 6347 §4.1). Only increment `recordSeqEpoch0` (`recordSeqEpoch0++`); assigning a smaller value throws while it is shared.
 
 ## Commands
 

@@ -9,6 +9,7 @@ import {
   isChangeCipherSpecDatagram,
   isFlight6Datagram,
   observeDtlsPair,
+  sendEachRecordAlone,
   sentRecords,
   waitUntil,
 } from "../utils";
@@ -26,6 +27,8 @@ import {
  */
 const arrangeHeldEarlyData = () => {
   const pair = createDtlsPair();
+  // server は各 record を別の datagram で送る（Flight6 の CCS と Finished を別々に届けられる）
+  sendEachRecordAlone(pair.serverTransport);
   let generation = 1;
   pair.client.setExpectedRxGeneration(() => generation);
   deliverWithRxGeneration(pair.clientTransport, () => generation);

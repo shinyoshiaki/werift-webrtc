@@ -114,6 +114,12 @@ export class Dtls13ConnectionBase {
   readonly hasLocalIdentity: boolean;
 
   messageSeq = 0;
+  /**
+   * Next epoch-0 record sequence number. Only ever incremented: while a
+   * dual-stack client keeps this engine parked during its DTLS 1.2 cookie
+   * path, `DtlsClient` redirects this field to the shared epoch-0 counter of
+   * the 1.2 context (see `engine/v1_3/AGENTS.md`).
+   */
   recordSeqEpoch0 = 0;
   transcript = new HandshakeTranscript();
   cookie = Buffer.alloc(0);

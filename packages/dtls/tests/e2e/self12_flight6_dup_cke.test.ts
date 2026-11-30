@@ -21,6 +21,7 @@ import { DtlsRandom } from "../../src/handshake/random";
 import { ContentType } from "../../src/record/const";
 import { FragmentedHandshake } from "../../src/record/message/fragment";
 import { certPem, keyPem } from "../fixture";
+import { sendEachRecordAlone } from "../utils";
 
 const sig = {
   hash: HashAlgorithm.sha256_4,
@@ -85,6 +86,8 @@ test("e2e/self12: duplicate Flight5 CKE/Finished does not re-init server cipher"
     }
     return origClientSend(buf, addr);
   };
+  // 上の振り分けは datagram の先頭 record で判定するため、各 record を別の datagram で送る
+  sendEachRecordAlone(clientTransport);
 
   void client.connect();
 

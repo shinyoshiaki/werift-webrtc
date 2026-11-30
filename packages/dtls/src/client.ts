@@ -203,7 +203,18 @@ export class DtlsClient extends DtlsSocket {
       configurable: true,
       enumerable: true,
       get: () => this.dtls.peekNextRecordSequenceNumber(0),
-      set: (next: number) => this.dtls.continueRecordSequenceFrom(0, next),
+      // The engine only ever increments it (`recordSeqEpoch0++`). A smaller
+      // value (e.g. a reset to 0) would reuse epoch-0 record numbers; fail
+      // loudly instead of silently keeping the shared counter.
+      // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "a parked DTLS 1.3 engine draws epoch-0 record numbers from the shared counter and cannot move it back"
+      set: (next: number) => {
+        if (next < this.dtls.peekNextRecordSequenceNumber(0)) {
+          throw new Error(
+            `epoch-0 record sequence shared with the DTLS 1.2 cookie path cannot move back (${next})`,
+          );
+        }
+        this.dtls.continueRecordSequenceFrom(0, next);
+      },
     });
   }
 

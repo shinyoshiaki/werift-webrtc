@@ -12,6 +12,7 @@ import {
   isChangeCipherSpecDatagram,
   largeCertificateOptions,
   observeDtlsPair,
+  sendEachRecordAlone,
   sentRecords,
 } from "../utils";
 
@@ -84,6 +85,9 @@ describe("e2e/self12 peer auth: compatible handshakes", () => {
       server: { certificateRequest: true, extendedMasterSecret: true },
       client: { extendedMasterSecret: true },
     });
+    // 各 record を別の datagram で送る相手（CCS と Finished を分けて送る実装）を模す
+    sendEachRecordAlone(pair.clientTransport);
+    sendEachRecordAlone(pair.serverTransport);
     const order: number[] = [];
     for (const t of [pair.clientTransport, pair.serverTransport]) {
       t.reverseOrder = true;

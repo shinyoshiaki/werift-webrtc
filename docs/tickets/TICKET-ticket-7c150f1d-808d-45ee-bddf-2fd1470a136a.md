@@ -319,6 +319,12 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - 追加要件 37 で `CLIENT_SENT_NO_CERTIFICATE` / `SERVER_SENT_NO_CERTIFICATE` を `HandshakeVerificationError` の TSDoc とクラスの間に入れたため、クラスに説明が付かず、冒頭の TSDoc がどの宣言にも付かなくなっていた（動作への影響なし）。定数とその TSDoc をクラスの前に独立して置き、クラスの TSDoc をクラスの直前に戻し、`alert` フィールドにも説明を付けた。同種の確認として、このチケットで変更した `packages/*/src` のファイルで TSDoc が別の TSDoc の直後に続く箇所（宣言に付かないブロック）をスクリプトで探し、該当はファイル冒頭の説明として意図した `alert.ts` だけ（このチケットの変更外）であることを確認した。
    - README の HVR の節に、再チャレンジの ClientHello を RFC 6347 §4.2.2 の +1 でなく同じ message_seq で送る理由（OpenSSL `DTLSv1_listen()` は状態を持たず cookie の検証後に常に message_seq 1 で再開し、message_seq 2 の ClientHello には応答しない、受け取った ClientHello の message_seq から続ける server（werift）も同じ値を受け入れる）を明記し、+1 に戻す退行を防ぐ。根拠のテストは `self12_openssl_record_recovery.test.ts`「an OpenSSL DTLSv1_listen re-challenge (message_seq 0, the same deterministic cookie) is followed at once」。HVR 後も peer ごとの状態を持ち message_seq の増加を期待する server が実在するかは未確認（既知の不確実性）。
 
+39. **レビューでの決定: フライト全体の record をまとめて datagram に詰める、待機中の 1.3 エンジンとの epoch 0 採番共有を guide に明記**
+   - **CCS だけの欠落による再送 1 ラウンドの遅延**（develop からの退行として対応）: `Flight.send` は record をメッセージごとに `packDatagrams` へ渡しており、ChangeCipherSpec（14 byte）と Finished は必ず別の datagram だった。このチケットで受信側が CCS が届くまで Finished を保留するようにしたため（追加要件 10）、CCS の datagram だけが失われると再送 1 ラウンド（約 500 ms）遅れるようになっていた（レビューの実測: 10% 損失の平均 604 ms、develop 504 ms）。フライト全体の record をまとめて詰め、さらに CCS は直後の record（Finished）と両方が収まる限り同じ datagram に入れる（`keepChangeCipherSpecWithNext`。貪欲な詰め方だと mtu の境目で CCS だけが前の datagram の末尾に残るため）。README・changelog・`Options.mtu` の JSDoc の「records are packed into datagrams」を実際の挙動（フライト単位、CCS と Finished は同じ datagram）に合わせた。回帰テスト: `tests/flight/datagramPacking.test.ts`「the ChangeCipherSpec and the Finished of a flight are sent in one datagram (%s)」（client / server、既定と 80〜423 の mtu。境目の処理を外すと mtu 80 で失敗することを確認）、「a lost datagram of the final flights costs no more than the flight it carried: the CCS is never lost alone」。
+   - 既存テストのうち、CCS と Finished を別々に保留・順序入れ替え・欠落させるもの、datagram の先頭 record で振り分けるもの（14 件）は、各 record を別の datagram で送る相手（この変更前の werift など、CCS と Finished を分けて送る実装）を模す共通ユーティリティ `sendEachRecordAlone`（`tests/utils.ts`）を使うようにした。受信側の保留・再組立ての検証対象は変わらない。
+   - **`engine/v1_3/AGENTS.md` と dual-stack の epoch 0 採番共有**（軽微、追加要件 13 の設計を guide に反映）: guide の「1.3 の可変状態を 1.2 と共有しない」に、待機中のエンジンの `recordSeqEpoch0` だけは `DtlsClient.shareEpoch0RecordSequence` が 1.2 context の epoch 0 カウンターに差し替えるという例外を明記し、`recordSeqEpoch0` はインクリメントだけにする規則を加えた。共有中に小さい値（0 へのリセットなど）を代入すると黙って無視されず例外になるようにした（`connection-base.ts` のフィールドにも TSDoc）。回帰テスト: `self12_peer_auth_boundaries.test.ts`「a parked DTLS 1.3 engine draws epoch-0 record numbers from the shared counter and cannot move it back」。
+   - **対象外（既知の問題として記録）**: 独自採番 server が cookie を変えて message_seq 0 で再チャレンジする場合に従わない件は、README に記載済みの既知の制約（遅延経路の古い HVR と区別できない）のまま。持続的な損失で約 4.5 秒後に `handshake_failure` で打ち切る件（`waitForReady` の待ち時間が再送スケジュールと連動しない）は develop も同じ時点で（alert なしで）失敗する既存の問題で、別チケットで扱う。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -423,6 +429,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 36（不正な ECDHE 公開鍵で `illegal_parameter`、cookie 前の `protocol_version` alert が採番を変えない）がテストで示されている。
 - [ ] 追加要件 37（dual-stack client が独自採番 server の遅れた HVR に従わず接続する、空の Certificate が verifier の有無にかかわらず `handshake_failure` と同じ理由になる、証明書のない client が空の Certificate を送る、src のテスト参照がタイトルと一致する）がテストと文書で示されている。
 - [ ] 追加要件 38（`HandshakeVerificationError` の TSDoc がクラスに付いている、再チャレンジで message_seq を据え置く理由が README にある）が文書で示されている。
+- [ ] 追加要件 39（フライト全体を詰め CCS と Finished が同じ datagram で送られる、待機中の 1.3 エンジンとの epoch 0 採番共有が guide に明記され後戻りが例外になる）がテストと文書で示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

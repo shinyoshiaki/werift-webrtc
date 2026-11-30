@@ -28,6 +28,7 @@ import {
   createDtlsPair,
   createEpoch0HandshakeRecord,
   createMultiAlertRecord,
+  sendEachRecordAlone,
   sentRecords,
 } from "./utils";
 
@@ -880,6 +881,8 @@ describe("Finished と alert が同じ datagram に入っている場合", () =>
         }
         return send(data);
       };
+      // 上の振り分けは datagram の先頭 record で判定するため、各 record を別の datagram で送る
+      sendEachRecordAlone(pair.serverTransport);
       const serverConnected = pair.server.onConnect.asPromise();
       void pair.client.connect().catch(() => undefined);
       await serverConnected;
