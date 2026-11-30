@@ -16,20 +16,23 @@ import {
 } from "./const";
 
 /**
- * A DTLS 1.2 handshake message failed peer authentication (signature,
- * Finished, required message or algorithm checks). Carries the fatal alert
- * the receiving side sends before ending the association.
- */
-/**
- * `error.reason` messages of an empty peer Certificate, shared by the checks
+ * `error.reason` message of an empty client Certificate (see also
+ * {@link SERVER_SENT_NO_CERTIFICATE}), shared by the checks
  * at the Certificate (with `verifyRemoteCertificate`) and at the end of the
  * peer's flight, so both report the same reason.
  */
 export const CLIENT_SENT_NO_CERTIFICATE =
   "certificateRequest: the client sent no certificate";
+/** See {@link CLIENT_SENT_NO_CERTIFICATE}: the server's empty Certificate. */
 export const SERVER_SENT_NO_CERTIFICATE = "server sent no certificate";
 
+/**
+ * A DTLS 1.2 handshake message failed peer authentication (signature,
+ * Finished, required message or algorithm checks). Carries the fatal alert
+ * the receiving side sends before ending the association.
+ */
 export class HandshakeVerificationError extends Error {
+  /** The fatal alert the receiving side sends for this failure. */
   readonly alert: AlertDesc;
 
   constructor(alert: AlertDesc, message: string) {

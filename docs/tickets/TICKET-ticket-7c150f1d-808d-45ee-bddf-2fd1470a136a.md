@@ -315,6 +315,10 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - **証明書のない client は空の Certificate を送る**（追加要件 36 の設計判断で未決だった範囲）: `cert` / `key` のない DTLS 1.2 client は CertificateRequest を受けると「証明書の種類が許可されていない」の `insufficient_security` で終えていた。RFC 5246 §7.4.6 のとおり空の Certificate を送り CertificateVerify を送らず、受け入れるかは server に任せる（werift の server は上記の `handshake_failure`。DTLS 1.3 の client が証明書なしで空の Certificate を送るのと同じ）。証明書がある client で CertificateRequest に合わない場合の `insufficient_security`（追加要件 36）は変えない。回帰テストは上記の 1 件目（client が空の Certificate を送り CertificateVerify を送らないことを送信レコードで確認）。
    - **テスト参照と JSDoc の正確さ**: 存在しないテスト名を引用していたコメント（`signature12.ts`、`flight6.ts`、`record/builder.ts`、ほかに `socket.ts` の `renegotiation()`、`flight5.ts` の insufficient_security）を実際のタイトル（`test.each` の書式を含む）に直し、`packages/dtls/src` のすべての「`*.test.ts` "タイトル"」参照がテストファイルのタイトルと完全一致することをスクリプトで確認した。`Flight3.exec` の `hvrMessageSeq` の JSDoc を実装に合わせた（省略時もレコード番号と cookie で判定し、使用中の cookie の HVR は捨てる）。
 
+38. **レビューでの決定: `HandshakeVerificationError` の TSDoc の位置、再チャレンジで message_seq を据え置く理由の明記**
+   - 追加要件 37 で `CLIENT_SENT_NO_CERTIFICATE` / `SERVER_SENT_NO_CERTIFICATE` を `HandshakeVerificationError` の TSDoc とクラスの間に入れたため、クラスに説明が付かず、冒頭の TSDoc がどの宣言にも付かなくなっていた（動作への影響なし）。定数とその TSDoc をクラスの前に独立して置き、クラスの TSDoc をクラスの直前に戻し、`alert` フィールドにも説明を付けた。同種の確認として、このチケットで変更した `packages/*/src` のファイルで TSDoc が別の TSDoc の直後に続く箇所（宣言に付かないブロック）をスクリプトで探し、該当はファイル冒頭の説明として意図した `alert.ts` だけ（このチケットの変更外）であることを確認した。
+   - README の HVR の節に、再チャレンジの ClientHello を RFC 6347 §4.2.2 の +1 でなく同じ message_seq で送る理由（OpenSSL `DTLSv1_listen()` は状態を持たず cookie の検証後に常に message_seq 1 で再開し、message_seq 2 の ClientHello には応答しない、受け取った ClientHello の message_seq から続ける server（werift）も同じ値を受け入れる）を明記し、+1 に戻す退行を防ぐ。根拠のテストは `self12_openssl_record_recovery.test.ts`「an OpenSSL DTLSv1_listen re-challenge (message_seq 0, the same deterministic cookie) is followed at once」。HVR 後も peer ごとの状態を持ち message_seq の増加を期待する server が実在するかは未確認（既知の不確実性）。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -418,6 +422,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 35（HVR の判定でレコード番号の echo が message_seq より優先される）がテストで示されている。
 - [ ] 追加要件 36（不正な ECDHE 公開鍵で `illegal_parameter`、cookie 前の `protocol_version` alert が採番を変えない）がテストで示されている。
 - [ ] 追加要件 37（dual-stack client が独自採番 server の遅れた HVR に従わず接続する、空の Certificate が verifier の有無にかかわらず `handshake_failure` と同じ理由になる、証明書のない client が空の Certificate を送る、src のテスト参照がタイトルと一致する）がテストと文書で示されている。
+- [ ] 追加要件 38（`HandshakeVerificationError` の TSDoc がクラスに付いている、再チャレンジで message_seq を据え置く理由が README にある）が文書で示されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。
