@@ -5,6 +5,7 @@ import { HashAlgorithm, SignatureAlgorithm } from "../../src/cipher/const";
 import { HandshakeType } from "../../src/handshake/const";
 import { ContentType } from "../../src/record/const";
 import { certPem, keyPem } from "../fixture";
+import { sendEachRecordAlone } from "../utils";
 
 const sig = {
   hash: HashAlgorithm.sha256_4,
@@ -66,15 +67,24 @@ test("e2e/self12: pre-connect Flight4 re-inject does not re-run Flight5 handlers
     }
     return origServerSend(buf, addr);
   };
+  // 上の振り分けは datagram の先頭 record で判定するため、各 record を別の datagram で送る
+  sendEachRecordAlone(serverTransport);
 
   void client.connect();
 
-  // Wait until Flight5 exists and localKeyPair is set (SKX processed), SHD held
+  // Wait until Flight5 exists and the ServerKeyExchange is cached, SHD held.
+  // The ECDHE key is adopted only after the ServerKeyExchange signature is
+  // verified (after ServerHelloDone), so localKeyPair is still unset here.
+  const hasSke = () =>
+    !!((client as any).dtls.handshakeCache[4]?.data ?? []).some(
+      (t: { msg_type: number }) =>
+        t.msg_type === HandshakeType.server_key_exchange_12,
+    );
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     if (
       (client as any).flight5 &&
-      (client as any).cipher.localKeyPair &&
+      hasSke() &&
       flight4PreShd.length > 0 &&
       shdHold.length > 0
     ) {
@@ -83,15 +93,14 @@ test("e2e/self12: pre-connect Flight4 re-inject does not re-run Flight5 handlers
     await new Promise((r) => setTimeout(r, 20));
   }
   expect((client as any).flight5).toBeTruthy();
-  expect((client as any).cipher.localKeyPair).toBeTruthy();
+  expect(hasSke()).toBe(true);
+  expect((client as any).cipher.localKeyPair).toBeUndefined();
   expect(flight4PreShd.length).toBeGreaterThan(0);
   expect(shdHold.length).toBeGreaterThan(0);
   // Still epoch 0 — otherwise wire re-inject of Flight4 would be dropped
   expect((client as any).dtls.epoch).toBe(0);
   expect(client.connected).toBe(false);
 
-  const keyPairBefore = (client as any).cipher.localKeyPair;
-  const keyBefore = Buffer.from(keyPairBefore.publicKey as Buffer);
   const remoteRandomBefore = (client as any).cipher.remoteRandom;
   const cacheLenBefore = ((client as any).dtls.handshakeCache[4]?.data ?? [])
     .length;
@@ -119,14 +128,12 @@ test("e2e/self12: pre-connect Flight4 re-inject does not re-run Flight5 handlers
   }
   await new Promise((r) => setTimeout(r, 40));
 
-  const keyPairAfter = (client as any).cipher.localKeyPair;
-  const keyAfter = Buffer.from(keyPairAfter.publicKey as Buffer);
   const cacheLenAfter = ((client as any).dtls.handshakeCache[4]?.data ?? [])
     .length;
 
-  // Assert: ECDHE 鍵 / remoteRandom / cache は同一のまま（handler は cache 済みで副作用を飛ばす）
-  expect(keyPairAfter).toBe(keyPairBefore);
-  expect(keyAfter.equals(keyBefore)).toBe(true);
+  // Assert: 検証前なので ECDHE 鍵は未採用のまま、remoteRandom / cache も同一のまま
+  // （handler は cache 済みで副作用を飛ばす）
+  expect((client as any).cipher.localKeyPair).toBeUndefined();
   expect((client as any).cipher.remoteRandom).toBe(remoteRandomBefore);
   expect(cacheLenAfter).toBe(cacheLenBefore);
   // Wire path must hit Flight5.handleHandshake; apply path must not re-run

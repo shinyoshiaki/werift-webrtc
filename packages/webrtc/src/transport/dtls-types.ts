@@ -7,6 +7,10 @@ export interface DtlsTransportConfig {
   helloRetryRequest?: boolean;
   /** PeerConfig.dtlsHandshakeValidation (DTLS 1.2 handshake validation). */
   handshakeValidation?: HandshakeValidation;
+  /** PeerConfig.dtls.maxEarlyAppDataRecords (pre-authentication app data). */
+  maxEarlyAppDataRecords?: number;
+  /** PeerConfig.dtls.maxEarlyAppDataBytes (pre-authentication app data). */
+  maxEarlyAppDataBytes?: number;
   warp?: {
     allowEarlyServerData?: boolean;
     earlyMediaPolicy?: "drop" | "buffer";

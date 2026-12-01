@@ -127,9 +127,6 @@ export class Transaction {
   private waitResolve?: () => void;
   private onAbort?: () => void;
 
-  /** First-send snapshot so STUN retransmits do not re-run SPED round-robin. */
-  private readonly requestBytes: Buffer;
-
   constructor(
     request: Message,
     addr: Address,
@@ -153,12 +150,9 @@ export class Transaction {
     this.failOnSendError = options.failOnSendError ?? false;
     this.expectedAddr = addr;
     this.integrityKey = options.integrityKey;
-    this.requestBytes = Buffer.from(request.bytes);
-    Object.defineProperty(request, "bytes", {
-      configurable: true,
-      enumerable: false,
-      get: () => this.requestBytes,
-    });
+    // A retransmission repeats the first send (no new SPED round-robin).
+    // Test: tests/sped/transaction-bytes.test.ts "再送は最初の serialize bytes を使い round-robin をやり直さない"
+    request.fixBytes();
   }
 
   /**
@@ -360,12 +354,9 @@ export class Transaction {
       this.signal.removeEventListener("abort", this.onAbort);
       this.onAbort = undefined;
     }
-    // Restore Message.bytes so TURN 401 retries can re-sign the same object.
-    if (Object.hasOwn(this.request, "bytes")) {
-      // Instance defineProperty must be removed; assignment would shadow the getter.
-      // biome-ignore lint/performance/noDelete: restore prototype Message.bytes getter
-      delete (this.request as { bytes?: Buffer }).bytes;
-    }
+    // TURN 401 / 438 retries re-sign the same Message.
+    // Test: tests/ice/turn.test.ts "connects through local turn server over udp"
+    this.request.releaseBytes();
   }
 }
 

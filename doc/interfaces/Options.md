@@ -60,7 +60,7 @@ validates strictly.
 Max bytes of epoch-3 application data buffered before `onConnect`.
 Default 256 KiB. Raise together with `maxEarlyAppDataRecords`, or pass
 `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for trusted P2P with no record /
-byte cap (the 2 s retention still applies).
+byte cap (the 2 s retention still applies). Also caps the DTLS 1.2 hold.
 
 ***
 
@@ -73,7 +73,12 @@ Max epoch-3 application-data records buffered before `onConnect`
 Default 256 — sized for WebRTC DataChannel (64 KiB `maxMessageSize`
 plus SCTP control and reorder burst).
 Pass `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for trusted P2P with no record /
-byte cap (the 2 s retention still applies).
+byte cap (the 2 s retention still applies). Also caps DTLS 1.2 data held
+until the peer's Finished verified.
+
+#### See
+
+tests/e2e/self12_peer_auth_finished.test.ts "the hold before the server Finished is bounded by maxEarlyAppDataRecords / maxEarlyAppDataBytes"
 
 ***
 
@@ -81,7 +86,17 @@ byte cap (the 2 s retention still applies).
 
 > `optional` **mtu?**: `number`
 
-DTLS 1.3 carrier MTU hint for handshake fragmentation (bytes).
+Max UDP payload (bytes) of a handshake datagram (default 1200, capped to
+65507). DTLS 1.2: an integer of at least 60, else the constructor throws;
+the ClientHello / HelloVerifyRequest are never fragmented, and only
+handshake flights follow it (application data and alerts are one record
+each).
+
+#### See
+
+ - tests/e2e/self12_peer_auth_boundaries.test.ts "mtu below the unfragmented HelloVerifyRequest (59) is rejected before sending"
+ - tests/e2e/self12_peer_auth_matrix.test.ts "mtu=70000 is capped to the UDP maximum payload (65507) with a certificate over 16 KiB"
+ - tests/pbt/recordPacking/recordPackingProperty.test.ts "DTLS 1.2 flight records packed into datagrams (property)"
 
 ***
 
@@ -162,7 +177,8 @@ the peer learns the failure before it considers the connection
 established: the client checks the server certificate before sending
 flight 5, the server checks the client certificate before sending its
 Finished. onError receives a [DtlsAlertError](../classes/DtlsAlertError.md) with
-`source: "local"`.
+`source: "local"`. Called once per handshake; not called for an empty
+DTLS 1.2 peer Certificate.
 
 #### Parameters
 
@@ -173,3 +189,8 @@ Finished. onError receives a [DtlsAlertError](../classes/DtlsAlertError.md) with
 #### Returns
 
 `boolean`
+
+#### See
+
+ - tests/e2e/self12_peer_auth_compat.test.ts "each role asks its verifier once although every flight arrives twice"
+ - tests/e2e/self12_peer_auth_signature.test.ts "an empty server Certificate fails with handshake_failure, with and without a verifier (verifier: %s)"
