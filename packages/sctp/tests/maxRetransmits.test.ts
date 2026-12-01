@@ -172,7 +172,9 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
       await settle();
       const abandonedZ = sentQueueOf(sctp).find((c) => c.tsn === z);
       expect(abandonedZ?.abandoned).toBe(true);
-      const cwndBefore = (sctp as any).cwnd;
+      // T3 で縮んだ cwnd / ssthresh を大きな既知値に戻し、loss 判定による変化を検出できるようにする
+      (sctp as any).cwnd = 20000;
+      (sctp as any).ssthresh = 100000;
 
       // Act: R と後続 W を新たに gap-ack する SACK で、破棄済み Z の欠落を 3 回報告する
       for (let i = 0; i < 3; i++) {
@@ -185,8 +187,9 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
         );
       }
 
-      // Assert: 破棄済みチャンクの miss は loss 扱いされず、cwnd は下がらない
-      expect((sctp as any).cwnd).toBeGreaterThanOrEqual(cwndBefore);
+      // Assert: 破棄済みチャンクの miss は loss 扱いされず、ssthresh も cwnd も縮まない
+      expect((sctp as any).ssthresh).toBe(100000);
+      expect((sctp as any).cwnd).toBeGreaterThanOrEqual(20000);
       expect((sctp as any).fastRecoveryExit).toBeUndefined();
     } finally {
       await disposeMockSctp(sctp);

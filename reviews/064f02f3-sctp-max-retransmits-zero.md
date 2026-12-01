@@ -10,9 +10,9 @@ ide:
 
 ## 1. 概要
 
-`SCTP.maybeAbandon()` が `!!chunk.maxRetransmits` で判定していたため、`maxRetransmits: 0` が「制限なし」と同じに扱われ、PR-SCTP の破棄が働いていませんでした。判定を `!= undefined` に直し、`0` を「初回送信のみ・再送しない」として扱うようにしました。実装の変更は判定 1 箇所で、残りはテストと changelog です。
+`SCTP.maybeAbandon()` が `!!chunk.maxRetransmits` で判定していたため、`maxRetransmits: 0` が「制限なし」と同じに扱われ、PR-SCTP の破棄が働いていませんでした。判定を `!= undefined` に直し、`0` を「初回送信のみ・再送しない」として扱うようにしました。実装の変更は 2 箇所です。`maybeAbandon()` の判定と、`strikeChunk` の破棄済みチャンクのガードです。残りはテストと changelog です。
 
-HEAD は `a5d38a435` です。
+`baseCommit` は最初の実装コミット `a5d38a435` です。その後のレビュー指摘への修正（`strikeChunk` のガード、共有ヘルパー移動、changelog の修正）は後続コミットに含まれます。
 
 ## 2. 修正前の問題
 
@@ -55,6 +55,7 @@ HEAD は `a5d38a435` です。
 - `sentCount` は `number` 初期化済みなので、不要な `!` を外しました。
 - `send()` の `maxRetransmits` オプションに TSDoc を追加しました。[packages/sctp/src/sctp.ts:1305](review-file:packages/sctp/src/sctp.ts:1305)
 - `strikeChunk` の直前に重複していた旧コメントを削除しました。
+- `strikeChunk` の先頭に `if (chunk.abandoned || chunk.fastRetransmitted) return false;` を追加しました。破棄済みチャンクの欠落報告が 3 回溜まると loss と判定され、再送対象がないのに ssthresh と cwnd が半減し fast recovery に入っていたためです（既存の欠陥ですが、`maxRetransmits: 0` で到達しやすくなりました）。
 
 ### テスト
 
@@ -65,12 +66,14 @@ HEAD は `a5d38a435` です。
   - `expiry` と `maxRetransmits` は OR 条件。
   - 損失注入した実 SCTP ペアで、1 件目を落としても 2 件目が届く。
   - 信頼メッセージ A、`maxRetransmits: 0` の分割メッセージ B、信頼メッセージ C を並べ、B のみ破棄する。ordered / unordered の両方を検証する。
+- 破棄済みチャンクへの miss 報告の回帰テストを追加しました。cwnd=20000 / ssthresh=100000 に設定し、3 回の SACK 後も ssthresh が変わらず `fastRecoveryExit` が未設定であることを確認します。ガードを外すと失敗します。
+- `sentForwardTsns` / `sendMessage` を `tests/utils.ts` の共有ヘルパーに移しました。
 - `fireT3` を describe ローカルから共有ユーティリティへ移しました。[packages/sctp/tests/utils.ts:519](review-file:packages/sctp/tests/utils.ts:519) / [packages/sctp/tests/sctp.test.ts](review-diff:packages/sctp/tests/sctp.test.ts)
 - webrtc 層で、送信側チャネルと DCEP で作られた受信側チャネルの両方が SCTP へ `maxRetransmits: 0` を渡すことを検証します。[packages/webrtc/tests/transport/sctp.test.ts](review-diff:packages/webrtc/tests/transport/sctp.test.ts)
 
 ### changelog
 
-[changelog.md](review-diff:changelog.md) の Bug Fixes に追記しました。
+[changelog.md](review-diff:changelog.md) の Bug Fixes に追記しました。`bufferedAmount` は最初にネットワークへ渡した時点で減り、破棄で解放されるのは未送信の断片だけ、という実際の挙動に合わせた記述です。
 
 ## 5. 判断理由
 
@@ -82,12 +85,14 @@ HEAD は `a5d38a435` です。
 
 - 挙動が変わるのは `maxRetransmits: 0` を明示した利用者だけです。未指定、`1` 以上、`maxPacketLifeTime` の挙動は変わりません。
 - 破棄は初回送信直後ではなく、最初の再送判断（T3-rtx または 3 回の miss indication）で行われます。この設計は従来どおりです。
+- 既知の残件（本変更の範囲外）: Fast Retransmit で破棄だけが起きたとき `fastRecoveryTransmit` が消費されず残る（影響は最大 1 MTU 程度で、develop でも寿命切れ破棄で同経路）。
 - 公開 API のシグネチャは変わらないため、`npm run doc` の再生成は行っていません。TSDoc は内部寄りの `send()` オプションに追加したもので、`npm run doc:check` は実行していません。
-- Fast Retransmit 経路は `fastRetransmitted` フラグ付きの現行 `strikeChunk` を前提にしています。破棄判定が先に走るため、フラグの有無とは独立に FORWARD-TSN が送られます。
+- Fast Retransmit 経路は `fastRetransmitted` と `abandoned` のガード付きの `strikeChunk` を前提にしています。破棄判定が先に走るため、フラグの有無とは独立に FORWARD-TSN が送られます。
 
 ## 7. 検証結果
 
-- 実行済み（今回、HEAD 上）:
-  - `packages/sctp`: `npx vitest run tests/maxRetransmits.test.ts tests/sctp.test.ts tests/lifetime.test.ts` → 3 ファイル / 68 テスト pass
-  - `packages/webrtc`: `npx vitest run tests/transport/sctp.test.ts` → 27 テスト pass
-- 今回は実行していません: `npm run type`、`npm run test:small` 全体、`npm run format`、`npm run doc:check`、`npm run pbt:deep`。
+- 実行済み:
+  - `packages/sctp`: `npm test`（型チェック + vitest 全件）→ 19 ファイル pass（本節の最終実行結果は報告参照）
+  - `packages/webrtc`: `npx vitest run tests/transport/sctp.test.ts` → 27 テスト pass（前回実行）
+  - 確認レビューのキューで `npm run type` が成功
+- 実行していません: `npm run test:small` 全体、`npm run doc:check`、`npm run pbt:deep`。
