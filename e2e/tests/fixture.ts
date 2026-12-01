@@ -13,12 +13,7 @@ export const isFirefox = browserName === "Firefox";
  * When the ticket is fixed, find its skips with
  * `grep -rn "firefox-known:<name>" e2e/tests` and remove them.
  */
-export const firefoxKnownIssue = {
-  iceTcpActiveOnly:
-    "[firefox-known:ice-tcp-active-only] 8b7c8e4a: 相手が active の TCP 候補だけだと werift の ICE が check を待たずに failed になる",
-  simulcastSsrcTrack:
-    "[firefox-known:simulcast-ssrc-track] be690c2e: a=ssrc 付き simulcast answer で SSRC のトラックが別に作られ、そのレイヤーの RTX がそちらへ復元される",
-} as const;
+export const firefoxKnownIssue = {} as const;
 
 /**
  * Why a test is skipped in Firefox: the test relies on something Firefox (or
@@ -30,6 +25,12 @@ export const firefoxUnsupported = {
     "[firefox-unsupported:encoded-streams] Chrome 独自の RTCRtpReceiver.createEncodedStreams() で RED を読む",
   turnsIpLiteral:
     "[firefox-unsupported:turns-ip-literal] Firefox の TURNS は FQDN と信頼済み証明書が必要（e2e の TURN は 127.0.0.1 と自己署名証明書）",
+  renomination:
+    "[firefox-unsupported:renomination] Firefox (nICEr) は ICE renomination を実装していない（自身の SDP に a=ice-options:renomination を出さず、STUN の NOMINATION 属性も扱わない）",
+  lateTrickleAfterCompleted:
+    '[firefox-unsupported:late-trickle-after-completed] Firefox は ICE stream の完了（指名）後に trickle された候補を捨てる（MOZ_LOG: "Trickle candidate is redundant ... because it is completed"、nICEr の R_ALREADY）ため、指名後に host 経路が生まれない',
+  lowerPriorityNomination:
+    "[firefox-unsupported:lower-priority-nomination] Firefox (nICEr, controlled) は指名済みペアより優先度の低いペアの USE-CANDIDATE を無視する（nr_ice_component_nominated_pair）ため、host から relay への切り替えに追従しない",
 } as const;
 
 type FirefoxSkipReason =
@@ -469,7 +470,10 @@ export async function getTurnRelayConfig(): Promise<TurnRelayConfig> {
   return response.json() as Promise<TurnRelayConfig>;
 }
 
-export function waitForIceGatheringComplete(connection: RTCPeerConnection) {
+export function waitForIceGatheringComplete(
+  connection: RTCPeerConnection,
+  timeoutMs = 20_000,
+) {
   if (connection.iceGatheringState === "complete") {
     return Promise.resolve();
   }
@@ -481,7 +485,7 @@ export function waitForIceGatheringComplete(connection: RTCPeerConnection) {
         handleIceGatheringStateChange,
       );
       reject(new Error("ICE gathering did not complete in time"));
-    }, 20_000);
+    }, timeoutMs);
 
     const handleIceGatheringStateChange = () => {
       if (connection.iceGatheringState !== "complete") {
@@ -502,7 +506,10 @@ export function waitForIceGatheringComplete(connection: RTCPeerConnection) {
   });
 }
 
-export function waitForPeerConnection(connection: RTCPeerConnection) {
+export function waitForPeerConnection(
+  connection: RTCPeerConnection,
+  timeoutMs = 20_000,
+) {
   if (connection.connectionState === "connected") {
     return Promise.resolve();
   }
@@ -518,7 +525,7 @@ export function waitForPeerConnection(connection: RTCPeerConnection) {
           `peer connection did not connect: ${connection.connectionState}`,
         ),
       );
-    }, 20_000);
+    }, timeoutMs);
 
     const handleStateChange = () => {
       if (connection.connectionState !== "connected") {
@@ -536,7 +543,10 @@ export function waitForPeerConnection(connection: RTCPeerConnection) {
   });
 }
 
-export function waitForDataChannelOpen(channel: RTCDataChannel) {
+export function waitForDataChannelOpen(
+  channel: RTCDataChannel,
+  timeoutMs = 20_000,
+) {
   if (channel.readyState === "open") {
     return Promise.resolve();
   }
@@ -545,7 +555,7 @@ export function waitForDataChannelOpen(channel: RTCDataChannel) {
     const timer = setTimeout(() => {
       channel.removeEventListener("open", handleOpen);
       reject(new Error("data channel did not open in time"));
-    }, 20_000);
+    }, timeoutMs);
 
     const handleOpen = () => {
       clearTimeout(timer);
@@ -1213,11 +1223,13 @@ export async function decodeAudioFile(
   };
 }
 
-/** The addresses and types of the candidate pair Chrome selected. */
+/** The addresses and types of the candidate pair the browser selected. */
 export type SelectedCandidatePairAddresses = {
   localAddress?: string;
   localPort?: number;
   localCandidateType?: string;
+  remoteAddress?: string;
+  remotePort?: number;
   remoteCandidateType?: string;
 };
 
@@ -1236,12 +1248,16 @@ export async function getSelectedCandidatePairAddresses(
         | undefined)
     : undefined;
   const remote = pair.remoteCandidateId
-    ? statsMap.get(pair.remoteCandidateId)
+    ? (statsMap.get(pair.remoteCandidateId) as
+        | (RTCStats & { address?: string; port?: number })
+        | undefined)
     : undefined;
   return {
     localAddress: local?.address,
     localPort: local?.port,
     localCandidateType: readStatString(local, "candidateType"),
+    remoteAddress: remote?.address,
+    remotePort: remote?.port,
     remoteCandidateType: readStatString(remote, "candidateType"),
   };
 }

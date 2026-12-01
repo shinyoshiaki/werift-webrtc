@@ -15,6 +15,8 @@ import {
   installPolyfill,
 } from "../../src/polyfill";
 import "../../src/polyfill";
+import * as nonstandard from "../../src/nonstandard";
+import type { UdpSocketFactory } from "../../src/polyfill/sourceIo";
 import {
   encodeLengthPrefixed,
   openPacketSource,
@@ -470,7 +472,9 @@ describe("werift/polyfill installPolyfill", () => {
   test("restores globals on uninstall", () => {
     const previous = (globalThis as any).RTCPeerConnection;
     const uninstall = installTestPolyfill([]);
-    expect((globalThis as any).RTCPeerConnection).toBe(RTCPeerConnection);
+    expect(Object.getPrototypeOf((globalThis as any).RTCPeerConnection)).toBe(
+      RTCPeerConnection,
+    );
     uninstall();
     expect((globalThis as any).RTCPeerConnection).toBe(previous);
   });
@@ -539,7 +543,9 @@ describe("werift/polyfill installPolyfill", () => {
       existingMediaDevices: "noop",
     });
     expect(target.navigator.mediaDevices).toBe(existing);
-    expect(target.RTCPeerConnection).toBe(RTCPeerConnection);
+    expect(Object.getPrototypeOf(target.RTCPeerConnection)).toBe(
+      RTCPeerConnection,
+    );
     uninstallNoop();
 
     const uninstallOverwrite = installPolyfill({
@@ -924,7 +930,9 @@ describe("werift/polyfill builtin registers", () => {
 
     // 検証: インストールは同期で成功し、ファイル未検出は getUserMedia まで遅延する。
     expect(typeof uninstall).toBe("function");
-    expect(target.RTCPeerConnection).toBe(RTCPeerConnection);
+    expect(Object.getPrototypeOf(target.RTCPeerConnection)).toBe(
+      RTCPeerConnection,
+    );
     uninstall();
   });
 
@@ -1402,7 +1410,6 @@ describe("werift/polyfill builtin registers", () => {
 
 describe("nonstandard getUserMedia({ path }) removal", () => {
   test("werift/nonstandard no longer exports getUserMedia", async () => {
-    const nonstandard = await import("../../src/nonstandard");
     expect("getUserMedia" in nonstandard).toBe(false);
   });
 
@@ -1555,11 +1562,17 @@ test("mp4/webm hanging stream read is aborted on uninstall", async () => {
 });
 
 test("same rtp/encoded udp register can be acquired twice and all sockets close", async () => {
-  await assertUdpAcquisitionsReleased(() =>
-    createRtpRtcpRegister({ mimeType: "video/VP8", udp: { port: 0 } }),
+  await assertUdpAcquisitionsReleased((createUdpSocket) =>
+    createRtpRtcpRegister({
+      mimeType: "video/VP8",
+      udp: { port: 0, createSocket: createUdpSocket },
+    }),
   );
-  await assertUdpAcquisitionsReleased(() =>
-    createEncodedBinaryRegister({ mimeType: "video/VP8", udp: { port: 0 } }),
+  await assertUdpAcquisitionsReleased((createUdpSocket) =>
+    createEncodedBinaryRegister({
+      mimeType: "video/VP8",
+      udp: { port: 0, createSocket: createUdpSocket },
+    }),
   );
 });
 
@@ -1638,12 +1651,14 @@ test("same rtp/encoded web stream register can be acquired twice", async () => {
 });
 
 async function assertUdpAcquisitionsReleased(
-  createRegister: () => Parameters<
-    typeof installPolyfill
-  >[0]["mediaRegister"][number],
+  createRegister: (
+    createUdpSocket: UdpSocketFactory,
+  ) => Parameters<typeof installPolyfill>[0]["mediaRegister"][number],
 ) {
   await withUdpSocketCounter(async (sockets) => {
-    const uninstall = installPolyfill({ mediaRegister: [createRegister()] });
+    const uninstall = installPolyfill({
+      mediaRegister: [createRegister(sockets.createSocket)],
+    });
     let uninstalled = false;
     const uninstallOnce = () => {
       if (uninstalled) {
