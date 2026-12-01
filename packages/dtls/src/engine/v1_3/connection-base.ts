@@ -1,5 +1,4 @@
 import { randomBytes } from "crypto";
-
 import { DirectHandshakeCarrier } from "../../carrier/direct";
 import type {
   DtlsHandshakeCarrier,
@@ -34,6 +33,7 @@ import {
   EarlyDataBuffer,
   type EarlyDataBufferStats,
 } from "./early-data-buffer";
+import { Epoch0RecordSequence } from "./epoch0-record-sequence";
 import { HandshakeTranscript } from "./transcript";
 import {
   type AddressValidationMode,
@@ -114,12 +114,8 @@ export class Dtls13ConnectionBase {
   readonly hasLocalIdentity: boolean;
 
   messageSeq = 0;
-  /**
-   * Next epoch-0 record sequence number; only increment it (shared while
-   * parked, see `engine/v1_3/AGENTS.md`).
-   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "a parked DTLS 1.3 engine draws epoch-0 record numbers from the shared counter and cannot move it back"
-   */
-  recordSeqEpoch0 = 0;
+  /** @internal Epoch-0 record numbers; drawn through `nextEpoch0RecordSequence`. */
+  readonly epoch0RecordSequence = new Epoch0RecordSequence();
   transcript = new HandshakeTranscript();
   cookie = Buffer.alloc(0);
   localKeyPair = generateKeyPair(NamedCurveAlgorithm.x25519_29);

@@ -384,6 +384,25 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 48. **changelog: 8192 bit 超の RSA 鍵の拒否も Breaking changes にしない**（ユーザーの指示）
    - 実際の影響が小さい（WebRTC の証明書は ECDSA P-256 か 2048 bit 程度の RSA が一般的で、8192 bit を超える鍵は Go crypto/tls・pion/dtls も拒否する）ため、Breaking changes の項目「A peer certificate with an RSA key over 8192 bits is refused」を削除し、🐛 Bug Fixes の「DTLS 1.2 peer certificate checks as in pion/dtls v3.1.13 / v3.1.14」の項目の中で、その相手とは `RTCPeerConnection` でも接続しないことを書いた。Unreleased に Breaking changes の節はなくなった。レビュー解説ドキュメントの記述も合わせた。
 
+49. **`packages/` のモンキーパッチを禁止し、既存の違反を正式な差し込み口に直す**（ユーザーの指示）
+   - **ルール**: 直下の `AGENTS.md` の Don't に追加した。`packages/*/src` のコードは、自分のモジュールの外で定義されたクラスのインスタンス・prototype・export されたオブジェクトのプロパティ／メソッドを、手段を問わず（`Object.defineProperty(ies)`、`Object.assign`、`Object.setPrototypeOf`、`obj.method = …`、prototype の書き換え）再定義・差し替えしない。変える側に型で見える差し込み口（コンストラクタのオプション、注入する関数・インターフェース、`@internal` のメソッド）を用意する。例外は DOM / Web API の Event の意味論と `packages/webrtc/src/polyfill/*` が導入するグローバルだけで、宣言箇所に理由をコメントする。テストは対象外（本番の差し込み口があればそれを使う）。
+   - **違反と修正**（`grep` と新しい静的チェックで `packages/*/src` 全体を確認。HEAD では次の 6 か所を検出）:
+
+     | 箇所 | 違反 | 修正 |
+     |---|---|---|
+     | `dtls/src/client.ts` `shareEpoch0RecordSequence` | `Object.defineProperty(engine, "recordSeqEpoch0", { get, set })` で 1.3 エンジンの番号を差し替え | エンジンに `@internal` の `Epoch0RecordSequence`（`engine/v1_3/epoch0-record-sequence.ts`、`#source` を持つ値オブジェクト、`extends` なし）と発行元のインターフェース `{ next(); peekNext() }` を置き、既定は内部カウンタ。`this: Dtls13Host` の関数 `nextEpoch0RecordSequence` / `useEpoch0RecordSequence`（`flight-tx.ts`、`host.ts` の `Dtls13HostMethods` に追加）で使い、8 か所の `recordSeqEpoch0++` を置き換えた。`recordSeqEpoch0` フィールドはなくし、`use()` は使用済みの番号より小さい発行元を例外で拒否する（番号が戻らない）。client は cookie 経路へ進むときだけ 1.2 の `DtlsContext` を使う発行元に切り替える（`clientHelloRecordSequences` への登録と `COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE` との max はそのまま） |
+     | `ice/src/stun/transaction.ts` | `Object.defineProperty(request, "bytes", …)` で再送のバイト列を固定し、終了時に `delete` で戻す | `Message`（`ice-server/src/stun/message.ts`）に `@internal` の `fixBytes(bytes?)` / `releaseBytes()` を追加。Transaction は生成時に `fixBytes()`、終了時に `releaseBytes()`（TURN の 401 / 438 の再試行で同じ Message を署名し直す） |
+     | `ice/src/ice.ts`（Binding Response の再送） | `Object.defineProperty(replay, "bytes", …)` | `new Message(…).fixBytes(cachedBytes)`。`sendStun` の呼び出し元とテストの `Protocol` 実装はすべて `Message` を受け取り属性を読むため、`Buffer` を受け取る形にはしなかった |
+     | `webrtc/src/nonstandard/navigator.ts` | `track.stop` を保存して差し替え（ソースの停止） | `MediaStreamTrack` に `@internal` の `onStopping`（`Event<[]>`、`stop()` が ended にする前に 1 回呼ぶ）を追加し、購読する |
+     | `webrtc/src/polyfill/mediaDevices.ts` | 同上（polyfill だがグローバルの導入ではない） | 同上 |
+
+     守った挙動: 1.2 と 1.3 が epoch 0 で同じ番号を出さない、待機中の 1.3 エンジンの CH-A の再送は CH-A の番号を保つ、再送は同じバイト列で MESSAGE-INTEGRITY / FINGERPRINT を再計算しない、TURN の認証の再試行は署名し直す。
+   - **例外として残した箇所**（各宣言に `Allowed monkey-patch (root AGENTS.md): …` のコメント）: `webrtc/src/helper.ts`（イベント風の引数の `type`）、`dataChannel.ts`（自身で dispatch するイベントの target / currentTarget）、`media/domEventTarget.ts`（passive listener の `preventDefault` を隠して戻す、`delete` を含む）、`peerConnection.ts`（dispatch の target / currentTarget / eventPhase / `isTrusted` / `stopImmediatePropagation`）、`polyfill/install.ts`（グローバルの導入と復元）、`polyfill/browserIdentity.ts`（グローバルの navigator の userAgent）。違反でないと判断したもの: コンストラクタの `Object.assign(this, props)`、自分で作ったオブジェクト（`common/src/log.ts` の logger 関数、候補のコピー）やデータの表への代入、Error サブクラスの `setPrototypeOf(this, new.target.prototype)`、型で宣言されたコールバック用フィールド（`transport.onData` など）への代入。
+   - **再発防止**: `packages/webrtc/tests/monkeyPatch.test.ts`（`moduleState.test.ts` と同じ方式で `packages/*/src` を走査。検出するのは、自分で作っていない対象への `defineProperty(ies)` / `setPrototypeOf`、クラスや prototype への `Object.assign`、`.prototype.x =`、元のメソッドを保存して呼ぶ差し替え、`delete (x as …).p`。許可リストは上の例外だけで、許可の実在も確認する。検出器が代表的な書き方を拾うことも確認する）。HEAD に対して実行すると上の 5 件の違反（`client.ts`、`transaction.ts`、`ice.ts`、`navigator.ts`、`mediaDevices.ts`）をすべて検出した。
+   - **テスト**: `self12_peer_auth_boundaries.test.ts`「a parked DTLS 1.3 engine draws epoch-0 record numbers from the shared counter and cannot move it back」を新しい API（`nextEpoch0RecordSequence` が共有カウンターの番号を使い、番号を 0 に戻す発行元への切り替えは例外で、番号は進み続ける）に書き換えた（`use()` の検査を外す・共有の発行元を渡さない、の両方で失敗することを確認）。「dual-stack client [1.3, 1.2] with mtu=60 …」と `self12_high_latency_hvr.test.ts` は変更なしで通る。追加: `ice-server/tests/message-integrity.test.ts`「fixBytes keeps the bytes a message is sent with」、`webrtc/tests/nonstandard/navigator.test.ts`「stopping a track stops its source once and forgets it」、`polyfillCleanup.test.ts`「a track the application stops is no longer held for cleanup」（それぞれ購読を外すと失敗することを確認）。
+   - **ドキュメント**: 直下の `AGENTS.md` の Don't に追加、`engine/v1_3/AGENTS.md` の Don't から共有の項目を例外の説明ごと削除し、Do に「epoch-0 の番号は注入された発行元から取る」を追加、`engine/v1_3/README.md` のファイル表に `epoch0-record-sequence.ts` を追加。`packages/dtls/AGENTS.md` / `packages/ice/AGENTS.md` に該当する記述はなかった。公開 API は変えていない（追加はすべて `@internal`。`Message.bytes` の型が変わらないよう固定値を `Buffer<ArrayBuffer>` にし、`npm run doc` の結果は変化なし）。振る舞いを変えない内部の整理なので changelog は変更しない。
+   - **検証**（`ticket queue-command`）: `packages/dtls` の `npm run type && npm test`（144 files）、`packages/ice` の `npm run type && npm test`（93 files 成功、2 skipped）、`packages/ice-server` の型とテスト、直下の `npm run type`、`npm run test:small`（全パッケージ成功）、`npm run format`。途中で Transaction が終了時に固定を解かず TURN の再試行が失敗する退行（ice の TURN 系 24 files）を出したが、`releaseBytes()` を追加して解消した（HEAD の一時 worktree では同じテストが通ることを確認）。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -498,6 +517,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 46（このチケットで追加したコードコメントが要約とテストへのリンクに置き換わり、対応するテストがなかった主張にテストがある）。
 - [ ] 追加要件 47（受け入れテストが §7 のとおり通り検出力が記録され、5 つの property suite が CI の既定と `npm run pbt:deep` で通る）。
 - [ ] 追加要件 48（changelog の Unreleased に Breaking changes がなく、8192 bit 超の RSA 鍵の拒否は Bug Fixes の項目にある）。
+- [ ] 追加要件 49（`packages/*/src` にモンキーパッチがなく（例外は DOM の Event と polyfill のグローバルだけ、理由のコメント付き）、`monkeyPatch.test.ts` が検査し、直下と v1_3 の AGENTS.md が更新されている）。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

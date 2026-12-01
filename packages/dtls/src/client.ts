@@ -173,32 +173,21 @@ export class DtlsClient extends DtlsSocket {
    * Make the parked 1.3 engine draw epoch-0 record numbers from the 1.2
    * context's counter (its cached CH-A resends keep CH-A's number).
    * @see tests/e2e/self12_peer_auth_boundaries.test.ts "dual-stack client [1.3, 1.2] with mtu=60 falling back to a 1.2 server never reuses an epoch-0 record number"
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "a parked DTLS 1.3 engine draws epoch-0 record numbers from the shared counter and cannot move it back"
    */
   private shareEpoch0RecordSequence(engine: Dtls13Connection) {
-    for (let seq = 0; seq < engine.recordSeqEpoch0; seq++) {
+    const usedByEngine = engine.epoch0RecordSequence.peekNext();
+    for (let seq = 0; seq < usedByEngine; seq++) {
       this.dtls.clientHelloRecordSequences.add(seq);
     }
     // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects ($path, extendedMasterSecret=$extendedMasterSecret)"
     this.dtls.continueRecordSequenceFrom(
       0,
-      Math.max(
-        engine.recordSeqEpoch0,
-        COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE,
-      ),
+      Math.max(usedByEngine, COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE),
     );
-    Object.defineProperty(engine, "recordSeqEpoch0", {
-      configurable: true,
-      enumerable: true,
-      get: () => this.dtls.peekNextRecordSequenceNumber(0),
-      // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "a parked DTLS 1.3 engine draws epoch-0 record numbers from the shared counter and cannot move it back"
-      set: (next: number) => {
-        if (next < this.dtls.peekNextRecordSequenceNumber(0)) {
-          throw new Error(
-            `epoch-0 record sequence shared with the DTLS 1.2 cookie path cannot move back (${next})`,
-          );
-        }
-        this.dtls.continueRecordSequenceFrom(0, next);
-      },
+    engine.useEpoch0RecordSequence({
+      next: () => this.dtls.nextRecordSequenceNumber(0),
+      peekNext: () => this.dtls.peekNextRecordSequenceNumber(0),
     });
   }
 

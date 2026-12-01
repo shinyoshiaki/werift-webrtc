@@ -263,6 +263,7 @@ export class Message extends AttributeRepository {
   /** Every ALTERNATE-SERVER attribute, in wire order. */
   public alternateServers: [string, number][];
   #wireState: MessageWireState = { wire: [], raw: [] };
+  #fixedBytes?: Buffer<ArrayBuffer>;
 
   /** @internal The wire-order attribute state of `message`. */
   static wireStateOf(message: Message): MessageWireState {
@@ -369,7 +370,30 @@ export class Message extends AttributeRepository {
     return super.setAttribute(key, value);
   }
 
+  /**
+   * @internal Send exactly `bytes` (default: the current serialization) from
+   * now on, whatever the attributes become: a retransmission repeats the
+   * first send and a cached response is replayed byte for byte, without
+   * computing MESSAGE-INTEGRITY / FINGERPRINT again.
+   * @see tests/message-integrity.test.ts "fixBytes keeps the bytes a message is sent with"
+   */
+  fixBytes(bytes: Buffer = this.bytes): this {
+    this.#fixedBytes = Buffer.from(bytes);
+    return this;
+  }
+
+  /**
+   * @internal Serialize the attributes again (undo {@link fixBytes}), e.g. to
+   * sign a retried request anew.
+   * @see tests/message-integrity.test.ts "fixBytes keeps the bytes a message is sent with"
+   */
+  releaseBytes(): this {
+    this.#fixedBytes = undefined;
+    return this;
+  }
+
   get bytes() {
+    if (this.#fixedBytes) return this.#fixedBytes;
     const body = Buffer.concat(
       this.serializedAttributes.map((attribute) =>
         serializeAttribute(attribute.type, attribute.value),

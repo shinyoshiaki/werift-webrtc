@@ -1,6 +1,7 @@
 import { X509Certificate } from "crypto";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { DtlsAlertError, DtlsClient, DtlsServer, DtlsVersion } from "../../src";
+import type { Dtls13Connection } from "../../src/engine/v1_3/connection";
 import { HandshakeType } from "../../src/handshake/const";
 import { Certificate } from "../../src/handshake/message/certificate";
 import { CertificateVerify } from "../../src/handshake/message/client/certificateVerify";
@@ -539,23 +540,26 @@ describe("e2e/self12 peer auth: held Finished, missing ServerHello, dual-stack n
     try {
       void pair.client.connect().catch(() => {});
       await waitUntil(() => client.dualPhase === "probing", 3000);
-      const engine = client.parkedEngine13;
+      const engine: Dtls13Connection = client.parkedEngine13;
       const shared = () => client.dtls.peekNextRecordSequenceNumber(0);
 
       // Act: 待機中のエンジンが epoch 0 のレコード番号を 1 つ使う
       const before = shared();
-      const drawn = engine.recordSeqEpoch0++;
+      const drawn = engine.nextEpoch0RecordSequence();
 
       // Assert: 共有カウンターの番号（cookie 経路の 65536 以上）を使い、共有カウンターが進む
       expect(drawn).toBe(before);
       expect(drawn).toBeGreaterThanOrEqual(0x10000);
       expect(shared()).toBe(before + 1);
+      expect(engine.epoch0RecordSequence.peekNext()).toBe(before + 1);
 
-      // Act / Assert: 小さい値（0 へのリセット）の代入は黙って無視されずに例外になり、番号は戻らない
-      expect(() => {
-        engine.recordSeqEpoch0 = 0;
-      }).toThrow(/cannot move back/);
-      expect(shared()).toBe(before + 1);
+      // Act / Assert: 番号を 0 から振り直す発行元への切り替えは例外になり、番号は戻らない
+      const restart = { next: () => 0, peekNext: () => 0 };
+      expect(() => engine.useEpoch0RecordSequence(restart)).toThrow(
+        /cannot move back/,
+      );
+      expect(engine.nextEpoch0RecordSequence()).toBe(before + 1);
+      expect(shared()).toBe(before + 2);
     } finally {
       await pair.client.close().catch(() => {});
       await pair.server.close().catch(() => {});
