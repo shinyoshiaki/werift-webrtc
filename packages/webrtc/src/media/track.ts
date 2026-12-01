@@ -287,10 +287,18 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
     return this.stopped ? "ended" : "live";
   }
 
+  /**
+   * @internal Runs once when {@link stop} ends this track, before it is
+   * marked ended (the owner of a capture source releases it).
+   * @see tests/nonstandard/navigator.test.ts "stopping a track stops its source once and forgets it"
+   */
+  readonly onStopping = new Event<[]>();
+
   stop = () => {
     if (this.stopped) {
       return;
     }
+    this.onStopping.execute();
     this.stopped = true;
     this.muted = true;
     this.onReceiveRtp.complete();

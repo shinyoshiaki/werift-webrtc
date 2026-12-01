@@ -80,7 +80,7 @@ export const createAlertRecord = (
         fragment: new Alert(alert.level, alert.description).serialize(),
       },
     ],
-    ++dtls.recordSequenceNumber,
+    dtls.nextRecordSequenceNumber(),
   );
   return dtls.epoch > 0
     ? cipher.encryptPacket(packet).serialize()

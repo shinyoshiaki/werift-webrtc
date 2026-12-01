@@ -4,6 +4,8 @@ import { SessionType } from "../../src/cipher/suites/abstract";
 import { DtlsContext } from "../../src/context/dtls";
 import { TransportContext } from "../../src/context/transport";
 import { Flight } from "../../src/flight/flight";
+import type { FlightDatagram } from "../../src/record/builder";
+import { ContentType } from "../../src/record/const";
 
 /**
  * Flight.transmit must not surface send errors after cancelFlightTimers
@@ -13,8 +15,8 @@ class TestFlight extends Flight {
   constructor(udp: TransportContext, dtls: DtlsContext) {
     super(udp, dtls, 4, 6);
   }
-  run(bufs: Buffer[]) {
-    return this.transmit(bufs);
+  run(datagrams: FlightDatagram[]) {
+    return this.transmit(datagrams);
   }
 }
 
@@ -40,7 +42,9 @@ test("unit/flight: stale send rejection after cancelFlightTimers is ignored", as
   const origErr = console.error;
   // Capture debug path indirectly: we assert generation advanced and no throw
   const flight = new TestFlight(new TransportContext(transport), dtls);
-  const p = flight.run([Buffer.from("hs")]);
+  const p = flight.run([
+    [{ type: ContentType.handshake, epoch: 0, fragment: Buffer.from("hs") }],
+  ]);
   await new Promise((r) => setTimeout(r, 20));
 
   const genBefore = dtls.flightTxGeneration;

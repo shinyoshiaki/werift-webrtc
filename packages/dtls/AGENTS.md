@@ -32,10 +32,12 @@ Instructions for coding agents working in `packages/dtls`.
 | package CI | `npm run ci` |
 | BoringSSL DTLS 1.3 interop | `npm run test:boringssl` |
 | BoringSSL interop in Docker | `npm run test:boringssl:docker` |
+| deep property search (DTLS 1.2 handshake under impairment, tampering, HelloVerifyRequest, record packing / numbering; options in `packages/pbt/README.md`) | `npm run pbt:deep` |
 
 ## Validation
 
 * Logic changes in `src`: `npm run type` and `npm test`.
+* DTLS 1.2 handshake, record or HelloVerifyRequest changes, or `tests/pbt`: also `npm run pbt:deep` before review (`-- --baseline <develop worktree>` leaves failures develop repeats out of the exit code); property tests follow `packages/pbt/README.md` and are listed in `tests/pbt/suites.ts`.
 * DTLS 1.3 interop: `npm run test:boringssl` when handshake/record/crypto paths change and the harness is available. When host git cannot clone BoringSSL (wrapper / insteadOf), use `npm run test:boringssl:docker`.
 
 ## Maintenance

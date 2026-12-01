@@ -152,6 +152,44 @@ describe("nonstandard/navigator dummy media", () => {
     cloned.stop();
     navigator.mediaDevices.cleanup();
   });
+
+  test("stopping a track stops its source once and forgets it", async () => {
+    // Arrange: 既存ソースを clone した track と、届いた RTP の数
+    const source = new MediaStreamTrack({ kind: "audio" });
+    const navigator = new Navigator({ audio: source });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const [cloned] = stream.getAudioTracks();
+    const rtp = {
+      clone() {
+        return this;
+      },
+      header: { sequenceNumber: 1, timestamp: 0 },
+      payload: Buffer.alloc(0),
+    } as unknown as RtpPacket;
+    let forwarded = 0;
+    cloned.onReceiveRtp.subscribe(() => forwarded++);
+    let ended = 0;
+    cloned.addEventListener("ended", () => ended++);
+
+    // Act: track を 2 回止め、そのあとソースに RTP を流す
+    cloned.stop();
+    cloned.stop();
+    source.onReceiveRtp.execute(rtp);
+
+    // Assert: track は 1 回だけ ended になり、ソースからの転送は止まり、
+    // cleanup が止める対象からも外れている（ソースの購読は残らない）
+    expect(cloned.readyState).toBe("ended");
+    expect(ended).toBe(1);
+    expect(forwarded).toBe(0);
+    expect(
+      (
+        navigator.mediaDevices as unknown as {
+          activeSourceStops: Map<unknown, unknown>;
+        }
+      ).activeSourceStops.size,
+    ).toBe(0);
+    navigator.mediaDevices.cleanup();
+  });
 });
 
 /** `next` の sequence が `prev` から何進んだか (16 bit で折り返す)。 */

@@ -2,11 +2,23 @@ import { randomBytes } from "crypto";
 import type { HashAlgorithms, SignatureAlgorithms } from "../cipher/const";
 import type { SessionTypes } from "../cipher/suites/abstract";
 import { debug } from "../imports/common";
+import type { FlightDatagram } from "../record/builder";
 import type { FragmentedHandshake } from "../record/message/fragment";
 import type { Options } from "../socket";
 import type { Handshake } from "../typings/domain";
 
 const log = debug("werift-dtls : packages/dtls/src/context/dtls.ts : log");
+
+/** Largest 48-bit DTLS record sequence number (RFC 6347 §4.1). */
+export const DTLS12_MAX_RECORD_SEQUENCE = 2 ** 48 - 1;
+
+/**
+ * First epoch-0 record number of a cookie-bearing ClientHello, far above the
+ * numbers a server that numbers its HelloVerifyRequests itself reaches.
+ * @see tests/e2e/self12_high_latency_hvr.test.ts "connects (server numbers from $firstNumber, extendedMasterSecret=$extendedMasterSecret)"
+ * @see tests/record/sequenceNumber.test.ts "the first ClientHello of a handshake is record 0 of epoch 0, and the cookie ClientHello continues from 65536 without gaps"
+ */
+export const COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE = 0x10000;
 
 export class DtlsContext {
   public options: Options;
@@ -15,10 +27,15 @@ export class DtlsContext {
   version = { major: 255 - 1, minor: 255 - 2 };
 
   lastFlight: Handshake[] = [];
-  lastMessage: Buffer[] = [];
-  recordSequenceNumber = 0;
+  /** Last sent 1.2 flight, as records without sequence numbers. */
+  lastMessage: FlightDatagram[] = [];
   sequenceNumber = 0;
   epoch = 0;
+  /**
+   * Last record sequence number sent, per write epoch.
+   * @see tests/e2e/self12_record_sequence.test.ts "a peer with a replay window answers the retransmitted Flight5 when the server's Flight6 is lost"
+   */
+  private readonly lastWriteSequenceByEpoch: number[] = [];
   /** Highest epoch of a received record that was successfully decrypted. */
   remoteEpoch = 0;
   flight = 0;
@@ -50,6 +67,10 @@ export class DtlsContext {
    * Older Flight3 retransmit loops observe a mismatch and stop (stale cookie).
    */
   hvrGeneration = 0;
+  /** @internal First record number of the last cookie-bearing ClientHello. */
+  cookieClientHelloFirstRecordSequence?: number;
+  /** @internal Record numbers of the ClientHello records sent in this handshake. */
+  readonly clientHelloRecordSequences = new Set<number>();
   /**
    * Association-wide flight TX generation. Bumped on hard-close / version
    * commit away from 1.2 / fatal so in-flight `transport.send` completions
@@ -63,6 +84,11 @@ export class DtlsContext {
     signature: SignatureAlgorithms;
   }[] = [];
   remoteExtendedMasterSecret = false;
+  /**
+   * Epoch the peer's ChangeCipherSpec announced (0 before it arrived).
+   * @see tests/e2e/self12_peer_auth_finished.test.ts "stripping ChangeCipherSpec in both directions keeps both sides unconnected"
+   */
+  remoteChangeCipherSpecEpoch = 0;
   /**
    * Set when a fatal peer alert / hard error aborts the 1.2 flight loop.
    * Flight.transmit checks this to stop retransmit and rethrow.
@@ -79,6 +105,46 @@ export class DtlsContext {
   constructor(options: Options, sessionType: SessionTypes) {
     this.options = options;
     this.sessionType = sessionType;
+  }
+
+  /** Last record sequence number sent in the current write {@link epoch}. */
+  get recordSequenceNumber(): number {
+    return this.lastWriteSequence(this.epoch);
+  }
+
+  set recordSequenceNumber(value: number) {
+    this.lastWriteSequenceByEpoch[this.epoch] = value;
+  }
+
+  /** Allocate the next record sequence number of a write epoch. */
+  nextRecordSequenceNumber(epoch = this.epoch): number {
+    const next = this.lastWriteSequence(epoch) + 1;
+    // Test: tests/pbt/recordSequence/recordSequenceProperty.test.ts "DTLS 1.2 record sequence numbers per epoch (property)"
+    if (next > DTLS12_MAX_RECORD_SEQUENCE) {
+      throw new Error(`record sequence numbers of epoch ${epoch} exhausted`);
+    }
+    this.lastWriteSequenceByEpoch[epoch] = next;
+    return next;
+  }
+
+  /** The record sequence number {@link nextRecordSequenceNumber} would return. */
+  peekNextRecordSequenceNumber(epoch: number): number {
+    return this.lastWriteSequence(epoch) + 1;
+  }
+
+  /**
+   * @see tests/pbt/recordSequence/recordSequenceProperty.test.ts "DTLS 1.2 record sequence numbers per epoch (property)"
+   */
+  continueRecordSequenceFrom(epoch: number, next: number): void {
+    this.lastWriteSequenceByEpoch[epoch] = Math.max(
+      this.lastWriteSequence(epoch),
+      next - 1,
+    );
+  }
+
+  private lastWriteSequence(epoch: number): number {
+    // Test: tests/pbt/recordSequence/recordSequenceProperty.test.ts "DTLS 1.2 record sequence numbers per epoch (property)"
+    return this.lastWriteSequenceByEpoch[epoch] ?? -1;
   }
 
   /**
@@ -144,11 +210,51 @@ export class DtlsContext {
       );
   }
 
-  checkHandshakesExist = (handshakes: number[]) =>
-    !handshakes.find(
-      (type) =>
-        this.sortedHandshakeCache.find((h) => h.msg_type === type) == undefined,
+  /**
+   * Transcript messages before `messageSeq` of `flight` (inclusive if asked).
+   * @see tests/cipher/signature12.test.ts "cuts the transcript by message_seq whatever order the messages were cached in"
+   */
+  handshakesBefore(
+    flight: number,
+    messageSeq: number,
+    inclusive = false,
+  ): FragmentedHandshake[] {
+    return Object.entries(this.handshakeCache)
+      .sort(([a], [b]) => Number(a) - Number(b))
+      .flatMap(([f, { data }]) => {
+        const n = Number(f);
+        if (n > flight) return [];
+        const sorted = data.sort((a, b) => a.message_seq - b.message_seq);
+        if (n < flight) return sorted;
+        return sorted.filter((h) =>
+          inclusive ? h.message_seq <= messageSeq : h.message_seq < messageSeq,
+        );
+      });
+  }
+
+  /** Serialized {@link handshakesBefore} (the hashed / signed bytes). */
+  transcriptBefore(flight: number, messageSeq: number, inclusive = false) {
+    return Buffer.concat(
+      this.handshakesBefore(flight, messageSeq, inclusive).map((h) =>
+        h.serialize(),
+      ),
     );
+  }
+
+  /**
+   * Received messages of `flight` in `fromSeq..toSeq` and whether none is missing.
+   * @see tests/context/dtls.test.ts "receivedRange tells whether the received messages of a flight form a contiguous message_seq range"
+   */
+  receivedRange(flight: number, fromSeq: number, toSeq: number) {
+    const messages = (this.handshakeCache[flight]?.data ?? [])
+      .filter((h) => h.message_seq >= fromSeq && h.message_seq <= toSeq)
+      .sort((a, b) => a.message_seq - b.message_seq);
+    const complete =
+      toSeq >= fromSeq &&
+      messages.length === toSeq - fromSeq + 1 &&
+      messages.every((h, i) => h.message_seq === fromSeq + i);
+    return { messages, complete };
+  }
 
   bufferHandshakeCache(
     handshakes: FragmentedHandshake[],

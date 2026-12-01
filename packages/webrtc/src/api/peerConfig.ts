@@ -1,6 +1,11 @@
 // RTCPeerConnection configuration: the public configuration types, their
 // defaults, input normalization (W3C RTCConfiguration compatibility) and the
 // validation `setConfiguration` applies before merging.
+
+import {
+  resolveMaxEarlyAppDataBytes,
+  resolveMaxEarlyAppDataRecords,
+} from "../../../dtls/src/internal";
 import { DEFAULT_SCTP_MTU, validateSctpMtu } from "../../../sctp/src";
 import type { RTCDataChannelBinaryType } from "../dataChannel";
 import { createWebRtcDomException, createWebRtcTypeError } from "../errors";
@@ -278,6 +283,21 @@ export interface PeerConfig {
      * Cannot be combined with {@link PeerConfig.sped} `true`.
      */
     helloRetryRequest?: boolean;
+    /**
+     * Max application-data records held before the peer is authenticated
+     * (DTLS 1.2 records that overtook the peer's Finished, DTLS 1.3 early
+     * records, the SDP fingerprint gate). Default 256; a positive integer or
+     * `EARLY_APP_DATA_UNLIMITED`. Fixed once a DTLS transport exists.
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "constructor limits reach the DTLS socket and the fingerprint gate of a connected transport"
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "the limits cannot be changed after a DTLS transport is created"
+     */
+    maxEarlyAppDataRecords?: number;
+    /**
+     * Max bytes of that held data. Default 256 KiB; same rules as
+     * `maxEarlyAppDataRecords`.
+     */
+    maxEarlyAppDataBytes?: number;
   }>;
   icePasswordPrefix: string | undefined;
   bundlePolicy: BundlePolicy;
@@ -1024,6 +1044,35 @@ export function mergePeerConfiguration(
   // deepMerge skips undefined source values. Nested dtls must use the same
   // contract so `{ protocolVersions: undefined }` cannot drop DTLS 1.3.
   const nextDtls = { ...config.dtls };
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
+  const requestedDtls = normalizedConfig.dtls as
+    | Record<string, unknown>
+    | undefined;
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "a dtls value that is not an object (%s) throws a configuration TypeError"
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "dtls: null counts as omitted"
+  if (
+    requestedDtls !== undefined &&
+    requestedDtls !== null &&
+    (typeof requestedDtls !== "object" || Array.isArray(requestedDtls))
+  ) {
+    throw createWebRtcTypeError("dtls must be an object");
+  }
+  if (requestedDtls) {
+    if (
+      "maxEarlyAppDataRecords" in requestedDtls &&
+      requestedDtls.maxEarlyAppDataRecords !== undefined
+    ) {
+      resolveMaxEarlyAppDataRecords(
+        requestedDtls.maxEarlyAppDataRecords as number,
+      );
+    }
+    if (
+      "maxEarlyAppDataBytes" in requestedDtls &&
+      requestedDtls.maxEarlyAppDataBytes !== undefined
+    ) {
+      resolveMaxEarlyAppDataBytes(requestedDtls.maxEarlyAppDataBytes as number);
+    }
+  }
   if (normalizedConfig.dtls !== undefined) {
     deepMerge(nextDtls, normalizedConfig.dtls);
     normalizedConfig.dtls = nextDtls;
@@ -1055,7 +1104,25 @@ export function mergePeerConfiguration(
     throw new Error("warp.sendBeforeNomination requires PeerConfig.sped");
   }
 
+  if (nextDtls.maxEarlyAppDataRecords !== undefined) {
+    resolveMaxEarlyAppDataRecords(nextDtls.maxEarlyAppDataRecords);
+  }
+  if (nextDtls.maxEarlyAppDataBytes !== undefined) {
+    resolveMaxEarlyAppDataBytes(nextDtls.maxEarlyAppDataBytes);
+  }
+
   if (dtlsTransportCreated) {
+    // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "after a DTLS transport is created, passing the default values to a connection that omitted them is not a change"
+    if (
+      resolveMaxEarlyAppDataRecords(nextDtls.maxEarlyAppDataRecords) !==
+        resolveMaxEarlyAppDataRecords(config.dtls.maxEarlyAppDataRecords) ||
+      resolveMaxEarlyAppDataBytes(nextDtls.maxEarlyAppDataBytes) !==
+        resolveMaxEarlyAppDataBytes(config.dtls.maxEarlyAppDataBytes)
+    ) {
+      throw new Error(
+        "dtls.maxEarlyAppDataRecords / maxEarlyAppDataBytes cannot be changed after a DTLS transport is created",
+      );
+    }
     if ("sped" in normalizedConfig && normalizedConfig.sped !== config.sped) {
       throw new Error(
         "sped cannot be changed after a DTLS transport is created",
