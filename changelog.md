@@ -14,7 +14,7 @@
 
 - **The leak property's heap verdict (P3) judges the retained heap and compiled code apart** (`werift` tests, `npm run pbt:deep`). V8's optimizing compilers keep adding code over a long run (fast at first, slower each cycle), which alone carried the whole-run heapUsed slope of seeds 2 and 4 past 16 KiB/cycle on develop too, with nothing retained. P3 now splits the heap by V8 space (`CODE_HEAP_SPACES`): (a) the retained heap gets the former `detectLeak` verdict, and (b) the code spaces and (c) the whole heapUsed must stay within the same threshold over the last third of the cycles. Thresholds, warmup, margin and cycle count are unchanged; a heap V8 cannot split fails the test. The measurements and the injected leaks each verdict finds are in `packages/webrtc/tests/pbt/leak/negotiationLeakProperty.test.ts`.
 
-## v0.30.0
+## v0.29.2
 
 This release collects everything merged since v0.29.1. DTLS 1.2 now authenticates its peer (Finished, ServerKeyExchange / CertificateVerify signatures), so a peer whose handshake fails these checks, including werift before this release in the cases listed under "DTLS 1.2 peers are authenticated", no longer connects.
 

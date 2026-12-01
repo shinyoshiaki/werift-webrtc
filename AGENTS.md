@@ -28,6 +28,7 @@ Rules that apply to one package or directory belong in the nearest `AGENTS.md`.
 10. Keep CI-facing nested dependency installs cache-friendly and non-auditing (`npm install --prefer-offline --no-audit --no-fund --no-update-notifier`).
 11. Generated docs (`doc/`, `packages/*/doc`): resolve conflicts by regenerating with `npm run doc` from the final source, not by merging text. After a merge, check that public APIs match the generated docs, READMEs, and `changelog.md`.
 12. When code and docs disagree, decide the correct behavior from history, requirements, specs, and compatibility, then fix the side that is wrong.
+13. Choose a release version (`packages/webrtc/package.json`, the `changelog.md` heading, the `v<version>` tag) by impact: bump the patch version (`0.x.y` → `0.x.(y+1)`) unless the release contains a serious breaking change that affects many users; only then bump the minor version (`0.(x+1).0`). New features, bug fixes, security fixes and breaking changes that affect few users ship as a patch release.
 
 ## Don't
 
