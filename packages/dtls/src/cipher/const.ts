@@ -65,7 +65,7 @@ export const signatures = [
 /**
  * Largest peer RSA modulus (bits) a DTLS signature (ServerKeyExchange,
  * CertificateVerify) is verified with, as Go's crypto/tls and pion/dtls
- * (GHSA-jp25-wc3w-p9xp): verifying with a larger key costs the CPU a peer
+ * (fa6e8d3): verifying with a larger key costs the CPU a peer
  * can make this side spend before any check fails.
  */
 export const MAX_PEER_RSA_KEY_BITS = 8192;

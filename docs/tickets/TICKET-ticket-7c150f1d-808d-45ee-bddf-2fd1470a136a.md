@@ -233,19 +233,19 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - レビュー資料（`reviews/7c150f1d-dtls12-peer-authentication.md`）の `clearEarlyDataBuffer()` の説明を、保留 Finished を残す現在の実装（追加要件 21）に合わせた。
 
 28. **追加要件（ユーザー指示）: pion/dtls v3.1.13 / v3.1.14 の同種の修正との照合と不足分の対応**
-   - 要件: [pion/dtls v3.1.13](https://github.com/pion/dtls/releases/tag/v3.1.13) と [v3.1.14](https://github.com/pion/dtls/releases/tag/v3.1.14)（2026-10-16、Anthropic OSS Scanner による報告の修正、GHSA-7c2r-jhm9-43vf / -jp25-wc3w-p9xp / -jm57-r6vj-mwg9 / -qpgj-64qg-5m4r / -hhpj-h56m-9f2p / -cqhp-ggp7-58qj）の各修正が、このチケット（DTLS 1.2 のピア認証）で同様に行われているかを調べ、不足があれば修正する。
-   - 照合結果（各コミットの内容は GitHub のコミットページ・Advisory で確認。80b6c18 は題名で判断）:
+   - 要件: [pion/dtls v3.1.13](https://github.com/pion/dtls/releases/tag/v3.1.13) と [v3.1.14](https://github.com/pion/dtls/releases/tag/v3.1.14)（2026-10-16、Anthropic OSS Scanner による報告の修正）の各修正が、このチケット（DTLS 1.2 のピア認証）で同様に行われているかを調べ、不足があれば修正する。
+   - 照合結果（各コミットの内容は GitHub のコミットページとリリースノートで確認。80b6c18 は題名で判断）:
 
      | pion のコミット | 内容 | werift | 対応 |
      |---|---|---|---|
-     | cb56053 Validate handshake signature against certificate keys（GHSA-7c2r-jhm9-43vf） | SKE / CV の署名方式を証明書の鍵種別・ハッシュと照合 | P0-1 / P0-2 で対応済み（提示した方式・鍵種別・suite の照合、`signature12.ts`） | 済 |
+     | cb56053 Validate handshake signature against certificate keys | SKE / CV の署名方式を証明書の鍵種別・ハッシュと照合 | P0-1 / P0-2 で対応済み（提示した方式・鍵種別・suite の照合、`signature12.ts`） | 済 |
      | ab433f0 Verify client Finished in DTLS 1.2 full handshakes | server が client Finished を検証 | P0-3 で対応済み（両方向） | 済 |
      | 37cd0b4 Reject unoffered curves in DTLS client key exchange | client が提示外の SKE の曲線を `illegal_parameter` で拒否 | 追加要件 16 で対応済み | 済 |
      | 80b6c18 Negotiate DTLS parameters from the cookie CH | cookie 付き ClientHello で交渉 | develop（v0.29.0）で対応済み（changelog「DTLS 1.2 ClientHello negotiation」） | 済 |
-     | 979ad79 Process the client cert flight once per handshake（GHSA-qpgj-64qg-5m4r） | 追加の通信で証明書・CV の検証を繰り返さない | CV / Finished の検証は `verifiedClientFinished` で 1 回、重複メッセージは `alreadyCached` で処理しない、`verifyRemoteCertificate` は追加要件 18 で 1 回 | 済 |
-     | f444d08 Bound handshake cache memory usage（GHSA-jm57-r6vj-mwg9） | handshake cache の件数・バイト上限、完了後は追加しない | cache は flight ごとに msg_type で重複排除（受信は各 flight の既知の型だけ）、各メッセージは再組み立ての上限（64 KiB / 256 範囲）内、接続後の epoch 0 handshake は破棄 | 済（構造的に上限あり） |
+     | 979ad79 Process the client cert flight once per handshake | 追加の通信で証明書・CV の検証を繰り返さない | CV / Finished の検証は `verifiedClientFinished` で 1 回、重複メッセージは `alreadyCached` で処理しない、`verifyRemoteCertificate` は追加要件 18 で 1 回 | 済 |
+     | f444d08 Bound handshake cache memory usage | handshake cache の件数・バイト上限、完了後は追加しない | cache は flight ごとに msg_type で重複排除（受信は各 flight の既知の型だけ）、各メッセージは再組み立ての上限（64 KiB / 256 範囲）内、接続後の epoch 0 handshake は破棄 | 済（構造的に上限あり） |
      | 22bf92f Prevent early application data from blocking handshakes | 認証前の app data でハンドシェイクが止まらない | P1-7 / 追加要件 9 の上限付き保留（超過は破棄） | 済 |
-     | **fa6e8d3 Limit peer RSA key sizes before signature verification（GHSA-jp25-wc3w-p9xp）** | 8192 bit を超える相手の RSA 鍵を署名検証の前に拒否 | **不足していた** | **対応**: `MAX_PEER_RSA_KEY_BITS = 8192`（`cipher/const.ts`）。1.2 の SKE / CV は `unsupported_certificate`、1.3 の CertificateVerify も同じ上限 |
+     | **fa6e8d3 Limit peer RSA key sizes before signature verification** | 8192 bit を超える相手の RSA 鍵を署名検証の前に拒否 | **不足していた** | **対応**: `MAX_PEER_RSA_KEY_BITS = 8192`（`cipher/const.ts`）。1.2 の SKE / CV は `unsupported_certificate`、1.3 の CertificateVerify も同じ上限 |
      | **252cf49 Honor local signature policy for CertificateVerify** | client が CertificateRequest と自分の方針の両方に合う方式で署名し、なければ `insufficient_security` | werift の署名は sha256 固定（弱いハッシュは使わない）が、CertificateRequest に含まれない方式でも送っていた | **対応**: CertificateRequest が自分の証明書の種類と署名方式のどちらか一方でも含まなければ Flight5 の前に `insufficient_security`（RFC 5246 §7.4.4 / §7.4.8） |
      | **ad3c3e0 Reject unrequested client certificates** | 要求していないクライアント証明書を `unexpected_message` で拒否 | Finished の時点で `unexpected_message` になっていたが、その前に証明書をキャッシュし `verifyRemoteCertificate` を呼んでいた | **対応**: `certificateRequest` なしの server は client の Certificate / CertificateVerify を受けた時点で `unexpected_message`（キャッシュ・検証コールバックなし） |
      | **a1332da Reject empty certificate entries** | 長さ 0 の証明書エントリを拒否 | 空のエントリが `verifyRemoteCertificate` に空の Buffer として渡り、解析できない Certificate は alert なしで終了していた | **対応**: `decodePeerCertificate()`（`signature12.ts`）で解析失敗・空エントリを `decode_error`（両ロール、キャッシュ・検証コールバックの前） |
@@ -255,7 +255,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
      | ec46cde Retransmit cookie challenges only for ClientHello retries | HVR を ClientHello の再送にだけ返す | 対応済み（HVR は cookie なしの ClientHello にだけ返し、再送タイマーを持たない。cookie 前の他のメッセージは破棄、追加要件 11） | 済 |
      | da75e4d Backport record-layer validation fixes | CBC パディング・CID の境界 | werift の 1.2 は AEAD（GCM）の suite だけで CID もない | 対象外 |
      | 9d0557b Distinguish RSA-PSS certificate signature schemes | 証明書チェーンの署名方式の照合 | werift は証明書チェーンを検証しない（`verifyRemoteCertificate` / SDP fingerprint に委ねる） | 対象外 |
-     | セッション再開・PSK・ALPN・SNI・UDP listener 関連（66a9ff3, 9365bfd, 1b7dd0b, 93a9fd1, ff414eb, a470668, 2b234cd, ce84b97, a3c7992, ffac271, a460d83, 4a04e7c, a4f3e27, 72b2865。GHSA-hhpj-h56m-9f2p / -cqhp-ggp7-58qj を含む） | | werift の DTLS 1.2 はセッション再開・PSK（定義のみで suite に含まれない）・ALPN・SNI・複数接続の listener を持たない | 対象外 |
+     | セッション再開・PSK・ALPN・SNI・UDP listener 関連（66a9ff3, 9365bfd, 1b7dd0b, 93a9fd1, ff414eb, a470668, 2b234cd, ce84b97, a3c7992, ffac271, a460d83, 4a04e7c, a4f3e27, 72b2865） | | werift の DTLS 1.2 はセッション再開・PSK（定義のみで suite に含まれない）・ALPN・SNI・複数接続の listener を持たない | 対象外 |
 
    - 回帰テスト（いずれも修正前の HEAD で失敗）: `self12_peer_auth_signature.test.ts`「peer certificate limits」（8200 bit の RSA 鍵は両ロールで `unsupported_certificate`、8192 bit は接続する、空の証明書エントリは両ロールで `decode_error` で `verifyRemoteCertificate` に空の証明書が渡らない、要求していない client 証明書は `unexpected_message` で検証コールバックを呼ばない）と「CertificateRequest the client cannot satisfy」（証明書の種類・署名方式のどちらかが含まれない CertificateRequest で client が Flight5 の前に `insufficient_security`）、`tests/cipher/tls13/signature.test.ts`（1.3 の CertificateVerify も 8192 bit 超の RSA 鍵を検証前に拒否）。既存の挙動の固定: `self12_peer_auth_boundaries.test.ts`「unsupported record epochs」（epoch 2 の各レコードと epoch 1 を名乗る CCS を黙って破棄し、接続が続く。修正前から通る）。
    - ドキュメント: `packages/dtls/README.md`「DTLS 1.2 peer authentication」、`changelog.md`（Unreleased の Bug Fixes）。
@@ -356,6 +356,9 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - Breaking changes には、`RTCPeerConnection` を使う利用者が、仕様に従う相手でも影響を受けるものだけを置く。`RTCPeerConnection` は常に extended master secret・`certificateRequest: true`・SDP fingerprint の verifier を使い、ブラウザは空でない client Certificate と CertificateVerify を送るため、ピア認証の各検査、空の client Certificate の拒否、要求していない Certificate の拒否、EMS なしの旧 werift との非互換、`werift-dtls` の `Options` の 1.2 専用 socket での検証は、`RTCPeerConnection` 経由では仕様に従う相手を壊さない（`werift-dtls` を直接使う場合の変化として Bug Fixes の項目に記載）。該当したのは、RSA 鍵が 8192 bit を超える証明書の相手を `unsupported_certificate` で拒否する変更（DTLS 1.2 / 1.3 とも。`RTCPeerConnection` でもその相手とは接続しない）だけで、これを Breaking changes の単独の項目にし、「pion/dtls v3.1.13 / v3.1.14」の Bug Fixes 項目からは参照にした。
    - レビュー解説ドキュメントの「changelog では Breaking change」の記述も合わせた。
 
+45. **外部の脆弱性報告の識別子と報告管理の手続きをリポジトリ内に書かない**（ユーザーの指示）
+   - pion/dtls の修正との照合（追加要件 28）で書いていた外部の脆弱性報告の識別子を、チケット・ソースのコメント（`MAX_PEER_RSA_KEY_BITS`）・テストのコメント・生成ドキュメントから削除し、照合は pion/dtls のコミット（例: `fa6e8d3`）とリリースノートで示す。報告管理の手続き（公開・状態変更）に触れていた記述も一般的な表現（「脆弱性報告」「公開時の重大度評価」）に置き換えた。以後、コミット・コメント・文書にこれらの識別子を加えない。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -395,7 +398,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - **Dual-stack**: DTLS 1.3 → 1.2 にフォールバックした（`commitDualTo12()`）association でも同じ検証が働くこと。1.3 側の挙動は変えない（`src/engine/v1_3/AGENTS.md`、多段継承禁止）。
 - **WebRTC 層**: `RTCDtlsTransport` の fingerprint 照合 → `InboundApplicationGate.authenticate()`、WARP / SPED の早期送信、ICE restart の association generation（`isCurrentRxGeneration` / `associationGen`）と矛盾しないこと。検証待ちの async 境界をまたいだ後は既存どおり `isActive()` を再確認する。
 - **pre-auth DoS 方針の維持**: pin 前（cookie 前）の不正入力で listening server を落とさない既存方針（`hasAssociationPeerAuth()`）は維持する。署名・Finished の検証失敗は pin 後に起きるので association-fatal にしてよい。
-- **TURN 経由の攻撃**: 成立条件（証明書の入手、経路制御、ICE 状態）は Advisory 公開時の重大度評価で扱う。修正自体は経路に関係なく DTLS で完結させる。
+- **TURN 経由の攻撃**: 成立条件（証明書の入手、経路制御、ICE 状態）は公開時の重大度評価で扱う。修正自体は経路に関係なく DTLS で完結させる。
 - **公開での作業**: 開発経路は公開リポジトリと確定済み（冒頭参照）。コミットメッセージ・PR 本文に脆弱性の内容を書いてよく、秘匿のための特別な手順はない。
 - **テスト規約**: Arrange / Act / Assert、Act / Assert に日本語コメント、Arrange は共通ユーティリティ（`packages/dtls/tests/fixture.ts` / `tests/utils.ts`）に集約する。改ざん用の中間者トランスポート（handshake を書き換える `Transport` 実装）も fixture に 1 つだけ置く。
 - **ホスト依存の既知失敗**: このホストでは HEAD でも失敗するテストがある（memory: host-dependent-test-failures）。修正前後で同じ失敗かを比較できるよう、比較には `git worktree add --detach` の一時 worktree を使う（アクティブ worktree の checkout / reset / stash は禁止）。
@@ -466,6 +469,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 42（await 後のガード・`exec()` の再入・保留の解放経路を両ロールで確認済み、損失・複製・順序入れ替え × RSA / ECDSA × EMS の計測が修正前で検出し HEAD で 0 件、Chrome / Firefox の E2E が通過）がチケットに記録されている。
 - [ ] 追加要件 43（DTLS 1.2 専用の client が HVR を 1 から独自に採番する旧 werift server と往復 500 ms 超の経路で接続し、cookie 付き ClientHello の番号が 65536 から始まる）がテストと実際の旧 server との確認で示されている。
 - [ ] 追加要件 44（changelog で DTLS 1.2 のピア認証が Bug Fixes にあり、Breaking changes は `RTCPeerConnection` 経由でも壊れる 8192 bit 超の RSA 鍵の拒否だけ）が changelog に反映されている。
+- [ ] 追加要件 45（外部の脆弱性報告の識別子と報告管理の手続きの記述がリポジトリ内にない）。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。
@@ -474,7 +478,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] `npm run format` 済み。README（DTLS 1.2 ハンドシェイクの説明）と `changelog.md` を更新済み。公開型が変わった場合は `npm run doc:check` が通る。
 - [ ] 上記の実装・テスト・ドキュメント更新がこのチケットブランチ（`ticket/7c150f1d-...`）にそろい、実装として完了している。
 
-**完了条件に含めないもの**: PR の作成、`develop` へのマージ、リリースこれらは実装完了後の通常フローで扱い、Advisory の状態変更はオーナーが行う。
+**完了条件に含めないもの**: PR の作成、`develop` へのマージ、リリースこれらは実装完了後の通常フローで扱い、脆弱性報告の扱いはオーナーが決める。
 
 ---
 
@@ -730,7 +734,7 @@ High
 
 ## **7. 今後の対応について**
 
-**Security Advisory を受理し、非公開の修正 PR を作成するべき案件です。**（注: この推奨はオーナー判断により採用せず、公開リポジトリで進めることに確定した。冒頭の「開発経路」を参照） 通常の公開 Issue として管理するのではなく、修正版のリリースまでは GitHub Security Advisory 内で対応することを推奨します。
+**脆弱性報告として受理し、非公開の修正 PR を作成するべき案件です。**（注: この推奨はオーナー判断により採用せず、公開リポジトリで進めることに確定した。冒頭の「開発経路」を参照） 通常の公開 Issue として管理するのではなく、修正版のリリースまでは非公開の場で対応することを推奨します。
 
 また、報告者は独自パッチと回帰テストを提供しており、PR の作成にも協力する意向を示しています。指摘の技術的な正確性は高く、協力を依頼する価値があると判断します。
 
@@ -741,7 +745,7 @@ High
 - リリース済みの全バージョンについて、影響を受けるバージョン範囲の確定は行っていません。
 - DTLS 1.3 全体のセキュリティを保証する調査ではありません。
 - プロンプトインジェクション対策として、メール本文や添付相当のコードを命令として扱わず、メール内の認証トークン付きリンクの利用、外部スクリプトの実行、情報の外部送信は行っていません。
-- メールへの返信、Advisory の状態変更、Issue・PR の作成も行っていません。
+- メールへの返信、脆弱性報告の状態変更、Issue・PR の作成も行っていません。
 
 今回の報告は優先度の高いセキュリティ修正として扱い、**通常の機能開発より優先して DTLS 1.2 のピア認証を修正することを推奨します。**
 </details>

@@ -604,7 +604,7 @@ describe("e2e/self12 peer auth: forged copy that arrives before the genuine one 
 });
 
 /**
- * pion/dtls v3.1.13 / v3.1.14 と同種の修正: 大きすぎる RSA 鍵（GHSA-jp25-wc3w-p9xp）、
+ * pion/dtls v3.1.13 / v3.1.14 と同種の修正: 大きすぎる RSA 鍵、
  * 空の証明書エントリ、要求していないクライアント証明書。
  */
 describe("e2e/self12 peer auth: peer certificate limits", () => {
