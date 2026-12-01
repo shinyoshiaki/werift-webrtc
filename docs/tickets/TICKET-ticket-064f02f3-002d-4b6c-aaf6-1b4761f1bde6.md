@@ -47,6 +47,17 @@ const abandon =
 
 # 詳細化（2026-11-19 調査, `develop` = `da3d300c1`）
 
+## 0. 最新 develop での修正状況（2026-12-01 確認, `origin/develop` = `948a001b2`）
+
+**未修正。** `origin/develop` の `packages/sctp/src/sctp.ts:1915-1917` の `maybeAbandon()` は、現在も `!!chunk.maxRetransmits && chunk.maxRetransmits < chunk.sentCount!` のままです。`maxRetransmits` に関するコミット、`maxRetransmits: 0` の SCTP テスト、changelog の記載はいずれも追加されていません（SCTP テストは `sctp.test.ts:844` の `maxRetransmits: 1` のみ）。
+
+調査時点（`da3d300c1`）以降に develop へ入った、本チケットに関係する変更:
+
+- **行番号のずれ**: `maybeAbandon` は `:1910`、`timer3Expired` は `:1681`（`maybeAbandon` の呼び出しは `:1693`）、`transmit()` 再送ループの expiry 判定は `:1450`、`strikeChunk` は `:1935`、`updateAdvancedPeerAckPoint` は `:1880`、`abandonMessage` は `:1967`。以下の本文中の行番号は `da3d300c1` 時点の値なので、実装時は develop に rebase してから読み替える。
+- **`strikeChunk` に `fastRetransmitted` フラグが追加された**: 1 chunk につき Fast Retransmit は 1 回だけで、以降の損失は T3-rtx に任せる（RFC 9260 §7.2.4）。`maxRetransmits: 0` の chunk は最初の 3 miss で `maybeAbandon` に入るため、修正後は Fast Retransmit 経路でも破棄される。テスト #2 は、`fastRetransmitted` によって 2 回目以降の strike が無視されても FORWARD-TSN が送られることを確認する。
+- `strikeChunk` の直前に TSDoc が 2 つ重複している（`:1934` の旧コメントが残っている）。本チケットの範囲外だが、同じ箇所を触るなら旧コメントを削除してよい。
+- changelog の未リリース節に、PR-SCTP で破棄された message（`maxRetransmits` / `maxPacketLifeTime`）の分は `bufferedAmount` から差し引かれる、という記述が追加された。修正後は `maxRetransmits: 0` の破棄でも `bufferedAmount` が減ることを、webrtc 統合テスト（#10）で併せて確認するとよい。
+
 ## 1. 目的と背景
 
 - RFC 3758（PR-SCTP）/ RFC 8831・8832 の「再送回数制限」ポリシーでは `maxRetransmits = n` は「初回送信 + 最大 n 回の再送」。`n = 0` は**再送しない**であり、`undefined`（未指定 = 完全信頼）とは意味が異なる。
