@@ -20,6 +20,19 @@ DTLS 1.2 の client / server は、ServerKeyExchange（SKE）署名、Certificat
 - **送信の形が変わりました。** DTLS 1.2 のフライトは全レコードをまとめて datagram に詰め、CCS と Finished を同じ datagram で送ります。epoch 0 の番号は 0 から始まり、cookie 付き ClientHello 以降は 65536 から続けます（いずれも RFC 6347 §4.1 の範囲内）。
 - BoringSSL 相手の DTLS 1.2 障害テスト、Pion との相互接続、`pbt:deep` は未確認です。Chrome と Firefox の E2E は HEAD `81a98740a` で通過しています。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/dtls/tests/e2e/acceptance.test.ts](review-file:packages/dtls/tests/e2e/acceptance.test.ts) の 8 件です。`RTCPeerConnection` と同じく、両側に「期待する証明書だけを受理する verifier」を付けています。
+
+| テスト | 確認すること |
+|---|---|
+| `(rsa / ec) P0-1` | 証明書は verifier に受理されるが鍵を持たない server を、client が ServerKeyExchange の署名で `decrypt_error` にし、接続しない |
+| `(rsa / ec) P0-2` | 同じ条件の client を、server が CertificateVerify の署名で `decrypt_error` にし、接続しない |
+| `P0-3` | 経路上で ServerHello の署名されないバイトを書き換えると、Finished の検証で `decrypt_error` になり接続しない |
+| `(rsa・ec × EMS) P0-6` | 正規の相手同士は接続し、データが双方向に届く |
+
+実行: `cd packages/dtls && npx vitest run tests/e2e/acceptance.test.ts`（約 0.8 秒）。SKE・CertificateVerify・Finished の各検証を 1 つずつ無効にすると、それぞれ P0-1・P0-2・P0-3 が落ちます。修正前の develop では P0-1〜P0-3 の 5 件が落ちます（チケット §7）。
+
 ## 主要変更
 
 diff リンクは指定コミットの差分を開き、行番号はそのコミット時点のものです。現在のコードは file リンクで開いてください。

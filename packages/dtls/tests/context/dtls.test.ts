@@ -23,33 +23,6 @@ const handshakeWithSeq = (messageSeq: number) =>
     Buffer.alloc(0),
   );
 
-describe("DtlsContext record sequence numbers", () => {
-  test("the 48-bit record sequence number of an epoch does not wrap", () => {
-    // Arrange: epoch 0 の最後の番号まで使った context
-    const dtls = new DtlsContext({} as any, SessionType.SERVER);
-    dtls.continueRecordSequenceFrom(0, DTLS12_MAX_RECORD_SEQUENCE);
-
-    // Act / Assert: 最後の番号は振れ、その次は（書けない番号を作らず）例外になる
-    expect(dtls.nextRecordSequenceNumber(0)).toBe(DTLS12_MAX_RECORD_SEQUENCE);
-    expect(() => dtls.nextRecordSequenceNumber(0)).toThrow(
-      "record sequence numbers of epoch 0 exhausted",
-    );
-  });
-
-  test("continueRecordSequenceFrom never moves the numbering of an epoch back", () => {
-    // Arrange: epoch 0 の番号を 10 まで使った context
-    const dtls = new DtlsContext({} as any, SessionType.CLIENT);
-    dtls.continueRecordSequenceFrom(0, 10);
-
-    // Act: より小さい番号からの続番を指示する
-    dtls.continueRecordSequenceFrom(0, 3);
-
-    // Assert: 番号は戻らず 10 から続き、別の epoch は影響を受けない
-    expect(dtls.nextRecordSequenceNumber(0)).toBe(10);
-    expect(dtls.nextRecordSequenceNumber(1)).toBe(0);
-  });
-});
-
 describe("DtlsContext received flight range", () => {
   test("receivedRange tells whether the received messages of a flight form a contiguous message_seq range", () => {
     // Arrange: flight 5 で message_seq 3 と 5 だけを受け取った context（4 が欠落）

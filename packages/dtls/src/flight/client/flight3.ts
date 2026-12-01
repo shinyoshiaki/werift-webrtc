@@ -25,7 +25,7 @@ export class Flight3 extends Flight {
    * flight is still 1; a re-challenge HVR arrives while flight is 3 (waiting
    * for Flight4). Do not throw on the second case.
    *
-   * @see tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: HVRs for an older ClientHello or with the cookie in use are ignored; re-challenges are followed"
+   * @see tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "DTLS 1.2 client HelloVerifyRequest judgement (property)"
    * @param hvrMessageSeq message_seq of the HelloVerifyRequest, if known.
    * @param hvrRecordSequence record sequence number that carried it.
    */
@@ -108,8 +108,7 @@ export class Flight3 extends Flight {
    * cookie and message_seq do. Known limitation: a non-echoing server's
    * re-challenge with message_seq 0 is not followed (indistinguishable from
    * a late answer).
-   * @see tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a late HVR echoing an older cookie ClientHello copy is ignored although its cookie is new and its message_seq current"
-   * @see tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a re-challenge from a server that numbers its records independently is followed"
+   * @see tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "DTLS 1.2 client HelloVerifyRequest judgement (property)"
    * @see tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello"
    */
   private isStaleHelloVerifyRequest(
@@ -135,7 +134,7 @@ export class Flight3 extends Flight {
     ) {
       return false;
     }
-    // Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: on the dual-stack cookie path, an HVR with message_seq 0 and a number this client never sent is ignored"
+    // Test: tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "DTLS 1.2 client HelloVerifyRequest judgement (property)"
     return (
       hvrMessageSeq !== undefined &&
       clientHello.messageSeq !== undefined &&

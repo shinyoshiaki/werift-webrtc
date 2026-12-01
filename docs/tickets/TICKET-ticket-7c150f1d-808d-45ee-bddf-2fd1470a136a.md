@@ -486,6 +486,33 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 
 **完了条件に含めないもの**: PR の作成、`develop` へのマージ、リリースこれらは実装完了後の通常フローで扱い、脆弱性報告の扱いはオーナーが決める。
 
+## 7. 受け入れテスト
+
+`packages/dtls/tests/e2e/acceptance.test.ts`（8 件、約 0.8 秒）だけで、このチケットの目的が達成されたことを確認できる。網羅は既存の個別テストと property テスト（追加要件 47）が担う。
+
+- 目的（Before → After）: 期待する証明書を提示する（verifier、つまり SDP fingerprint の照合は通る）が秘密鍵を持たない DTLS 1.2 の相手、または経路上で改ざんされたハンドシェイクは、修正前は接続していた。修正後は fatal な `decrypt_error` で終わり接続しない。正規の相手同士は従来どおり接続してデータを交換する。
+- 構成: メモリ内 transport、fixture の証明書、`RTCPeerConnection` と同じく両側に「期待する証明書だけを受理する verifier」を付け、server は `certificateRequest: true`（P0-3 だけは CertificateVerify のない `certificateRequest: false`）。
+
+| テスト | 確認すること |
+|---|---|
+| `(rsa / ec) P0-1` | 鍵を持たない server: 証明書は verifier に受理されるが、client が ServerKeyExchange の署名で `decrypt_error` を送り、どちらも接続しない |
+| `(rsa / ec) P0-2` | 鍵を持たない client: 証明書は verifier に受理されるが、server が CertificateVerify の署名で `decrypt_error` を送り、どちらも接続しない |
+| `P0-3` | 経路上で ServerHello の署名されないバイト（session_id）を書き換えると、server が client Finished で `decrypt_error` を送り、どちらも接続しない（extended master secret なし。develop ではこのまま接続していた） |
+| `(rsa・ec × EMS) P0-6` | 正規の相手同士はエラーなく接続し、verifier が各側 1 回呼ばれ、データが双方向に届く |
+
+検出力（`src` を 1 か所ずつ壊して受け入れテストだけを実行。スクリプトで書き換え、`finally` で戻し、`src` に差分が残らないことを確認）:
+
+| 壊した箇所 | 落ちた件 |
+|---|---|
+| `verifyServerKeyExchangeSignature` を何もしないようにする | P0-1（rsa、ec） |
+| `verifyCertificateVerify12` を何もしないようにする | P0-2（rsa、ec） |
+| `verifyFinished12` を何もしないようにする | P0-3 |
+| （修正前の develop `948a001b2` の一時 worktree で実行） | P0-1・P0-2・P0-3 の 5 件が失敗（エラーが起きない）、P0-6 の 3 件は成功 |
+
+- 判断: 最初の P0-3 は `certificateRequest: true` で書いたが、`verifyFinished12` を壊しても落ちなかった。CertificateVerify の署名が同じ transcript（ServerHello を含む）を守るため、改ざんは CertificateVerify で先に検出される。Finished の検証が単独で transcript を守るのは client 証明書を要求しない server なので、P0-3 をその構成に変えた（期待を変えたのではなく、Finished の検証を確かめる構成に直した）。
+- 実行: `cd packages/dtls && npx vitest run tests/e2e/acceptance.test.ts`。10 回連続で成功（各 0.74〜0.81 秒）。
+
+
 ---
 
 <details>

@@ -39,7 +39,7 @@ export class Flight1 extends Flight {
     this.cipher.localRandom = DtlsRandom.from(hello.random);
 
     const datagram = this.createPacket([hello]);
-    // Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: on the dual-stack cookie path, an HVR with message_seq 0 and a number this client never sent is ignored"
+    // Test: tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "DTLS 1.2 client HelloVerifyRequest judgement (property)"
     if (hello.cookie.length > 0) {
       this.dtls.cookieClientHelloFirstRecordSequence =
         this.dtls.peekNextRecordSequenceNumber(0);

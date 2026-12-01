@@ -227,7 +227,7 @@ export abstract class Flight {
    */
   protected send = async (datagrams: FlightDatagram[]) => {
     if (this.transport.closedSignal.aborted) return [];
-    // Test: tests/flight/datagramPacking.test.ts "the ChangeCipherSpec and the Finished of a flight are sent in one datagram (%s)"
+    // Test: tests/pbt/recordPacking/recordPackingProperty.test.ts "DTLS 1.2 flight records packed into datagrams (property)"
     // Test: tests/flight/datagramPacking.test.ts "a lost datagram of the final flights costs no more than the flight it carried: the CCS is never lost alone"
     const maxSize = dtls12DatagramSize(this.dtls);
     const records = datagrams.flatMap((datagram) =>

@@ -27,7 +27,7 @@ export const UDP_MAX_PAYLOAD = 65_507;
 // RFC 5246 §6.2.1
 const DTLS12_MAX_PLAINTEXT = 2 ** 14;
 
-// Test: tests/record/builder.test.ts "a handshake fragment fits one datagram and its plaintext never exceeds 2^14 bytes, whatever the mtu"
+// Test: tests/pbt/recordPacking/recordPackingProperty.test.ts "DTLS 1.2 flight records packed into datagrams (property)"
 export const dtls12MaxFragmentLength = (dtls: DtlsContext) =>
   Math.max(
     1,
@@ -41,7 +41,7 @@ export const dtls12MaxFragmentLength = (dtls: DtlsContext) =>
   );
 
 // OpenSSL's DTLSv1_listen() only accepts a ClientHello that arrives whole.
-// Test: tests/record/builder.test.ts "a ClientHello and a HelloVerifyRequest are never fragmented, whatever the mtu"
+// Test: tests/pbt/recordPacking/recordPackingProperty.test.ts "DTLS 1.2 flight records packed into datagrams (property)"
 // Test: tests/e2e/self12_openssl_record_recovery.test.ts "werift client with mtu %s connects to an OpenSSL server that listens with cookies (DTLSv1_listen)"
 const UNFRAGMENTED_HANDSHAKES: ReadonlySet<number> = new Set([
   HandshakeType.client_hello_1,
@@ -115,7 +115,7 @@ export type FlightRecord = {
 
 export type FlightDatagram = FlightRecord[];
 
-// Test: tests/record/builder.test.ts "records are packed in order into datagrams of at most the size, and a larger record goes alone"
+// Test: tests/pbt/recordPacking/recordPackingProperty.test.ts "DTLS 1.2 flight records packed into datagrams (property)"
 export const packDatagrams = (records: Buffer[], maxSize: number) => {
   const datagrams: Buffer[][] = [];
   let current: Buffer[] = [];

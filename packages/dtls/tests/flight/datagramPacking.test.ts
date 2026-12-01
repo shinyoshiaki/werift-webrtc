@@ -31,49 +31,6 @@ const changeCipherSpecDatagrams = (datagrams: Buffer[]) =>
     );
 
 describe("DTLS 1.2 flight datagram packing", () => {
-  test.each(["client", "server"] as const)(
-    "the ChangeCipherSpec and the Finished of a flight are sent in one datagram (%s)",
-    async (role) => {
-      // Arrange: 既定の mtu から、CCS と Finished がちょうど datagram の境目にかかる小さな値まで
-      const mtus = [
-        undefined,
-        ...Array.from({ length: 50 }, (_, i) => 80 + i * 7),
-      ];
-      for (const mtu of mtus) {
-        const pair = arrangePair(mtu);
-        const transport =
-          role === "client" ? pair.clientTransport : pair.serverTransport;
-        try {
-          // Act: 損失のない経路で接続する
-          await connectDtlsPair(pair);
-
-          // Assert: CCS を含む datagram はちょうど 1 つで、CCS の直後に epoch 1 の Finished が続く
-          const datagrams = changeCipherSpecDatagrams(transport.sent);
-          expect(datagrams, `mtu ${mtu}`).toHaveLength(1);
-          const records = datagrams[0];
-          const ccs = records.findIndex(
-            (r) => r.contentType === ContentType.changeCipherSpec,
-          );
-          expect(records[ccs + 1]?.contentType, `mtu ${mtu}`).toBe(
-            ContentType.handshake,
-          );
-          expect(records[ccs + 1]?.epoch, `mtu ${mtu}`).toBe(1);
-          // Assert: CCS と Finished の datagram も mtu を超えない
-          //（ClientHello は分割しないため mtu を超えうるので対象外）
-          const bytes = records.reduce(
-            (sum, r) => sum + 13 + r.fragment.length,
-            0,
-          );
-          expect(bytes, `mtu ${mtu}`).toBeLessThanOrEqual(mtu ?? 1200);
-        } finally {
-          await pair.client.close().catch(() => {});
-          await pair.server.close().catch(() => {});
-        }
-      }
-    },
-    30_000,
-  );
-
   test("a lost datagram of the final flights costs no more than the flight it carried: the CCS is never lost alone", async () => {
     // Arrange: client と server それぞれの CCS を含む最初の datagram を 1 回だけ落とす経路
     const pair = arrangePair();

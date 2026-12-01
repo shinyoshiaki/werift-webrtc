@@ -119,7 +119,7 @@ export class DtlsContext {
   /** Allocate the next record sequence number of a write epoch. */
   nextRecordSequenceNumber(epoch = this.epoch): number {
     const next = this.lastWriteSequence(epoch) + 1;
-    // Test: tests/context/dtls.test.ts "the 48-bit record sequence number of an epoch does not wrap"
+    // Test: tests/pbt/recordSequence/recordSequenceProperty.test.ts "DTLS 1.2 record sequence numbers per epoch (property)"
     if (next > DTLS12_MAX_RECORD_SEQUENCE) {
       throw new Error(`record sequence numbers of epoch ${epoch} exhausted`);
     }
@@ -133,7 +133,7 @@ export class DtlsContext {
   }
 
   /**
-   * @see tests/context/dtls.test.ts "continueRecordSequenceFrom never moves the numbering of an epoch back"
+   * @see tests/pbt/recordSequence/recordSequenceProperty.test.ts "DTLS 1.2 record sequence numbers per epoch (property)"
    */
   continueRecordSequenceFrom(epoch: number, next: number): void {
     this.lastWriteSequenceByEpoch[epoch] = Math.max(
@@ -143,7 +143,7 @@ export class DtlsContext {
   }
 
   private lastWriteSequence(epoch: number): number {
-    // Test: tests/record/sequenceNumber.test.ts "every write epoch, epoch 0 included, numbers its records from 0"
+    // Test: tests/pbt/recordSequence/recordSequenceProperty.test.ts "DTLS 1.2 record sequence numbers per epoch (property)"
     return this.lastWriteSequenceByEpoch[epoch] ?? -1;
   }
 
