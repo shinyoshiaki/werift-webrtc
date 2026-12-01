@@ -1,5 +1,4 @@
 import { randomBytes } from "crypto";
-
 import { DirectHandshakeCarrier } from "../../carrier/direct";
 import type {
   DtlsHandshakeCarrier,
@@ -34,6 +33,7 @@ import {
   EarlyDataBuffer,
   type EarlyDataBufferStats,
 } from "./early-data-buffer";
+import { Epoch0RecordSequence } from "./epoch0-record-sequence";
 import { HandshakeTranscript } from "./transcript";
 import {
   type AddressValidationMode,
@@ -114,7 +114,8 @@ export class Dtls13ConnectionBase {
   readonly hasLocalIdentity: boolean;
 
   messageSeq = 0;
-  recordSeqEpoch0 = 0;
+  /** @internal Epoch-0 record numbers; drawn through `nextEpoch0RecordSequence`. */
+  readonly epoch0RecordSequence = new Epoch0RecordSequence();
   transcript = new HandshakeTranscript();
   cookie = Buffer.alloc(0);
   localKeyPair = generateKeyPair(NamedCurveAlgorithm.x25519_29);
