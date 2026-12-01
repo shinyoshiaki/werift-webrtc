@@ -196,6 +196,25 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
     }
   });
 
+  test("maxRetransmits: 0 abandoned by Fast Retransmit leaves no fastRecoveryTransmit allowance", async () => {
+    // Arrange: 再送しない先頭メッセージの後ろに信頼メッセージを 3 件送る
+    const { sctp } = createMockSctp({ established: true });
+    try {
+      const [t0] = await sendMessage(sctp, 100, { maxRetransmits: 0 });
+      for (let i = 0; i < 3; i++) await sendMessage(sctp, 100);
+
+      // Act: 先頭だけ欠けた Gap SACK を 3 回受け、Fast Retransmit で先頭を破棄させる
+      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 2]]));
+      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 3]]));
+      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 4]]));
+
+      // Assert: 再送対象がないので、cwnd 超過送信の許可が残らない
+      expect((sctp as any).fastRecoveryTransmit).toBe(false);
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
   test("expiry and maxRetransmits are OR conditions", async () => {
     // Arrange: 寿命は十分長いが再送しない設定のチャンクを送信済みにする
     const { sctp, transport } = createMockSctp({ established: true });

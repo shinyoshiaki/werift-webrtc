@@ -10,7 +10,7 @@ ide:
 
 ## 1. 概要
 
-`SCTP.maybeAbandon()` が `!!chunk.maxRetransmits` で判定していたため、`maxRetransmits: 0` が「制限なし」と同じに扱われ、PR-SCTP の破棄が働いていませんでした。判定を `!= undefined` に直し、`0` を「初回送信のみ・再送しない」として扱うようにしました。実装の変更は 2 箇所です。`maybeAbandon()` の判定と、`strikeChunk` の破棄済みチャンクのガードです。残りはテストと changelog です。
+`SCTP.maybeAbandon()` が `!!chunk.maxRetransmits` で判定していたため、`maxRetransmits: 0` が「制限なし」と同じに扱われ、PR-SCTP の破棄が働いていませんでした。判定を `!= undefined` に直し、`0` を「初回送信のみ・再送しない」として扱うようにしました。実装の変更は 3 箇所です。`maybeAbandon()` の判定、`strikeChunk` の破棄済みチャンクのガード、`fastRecoveryTransmit` を再送対象があるときだけ立てる変更です。残りはテストと changelog です。
 
 `baseCommit` は最初の実装コミット `a5d38a435` です。その後のレビュー指摘への修正（`strikeChunk` のガード、共有ヘルパー移動、changelog の修正）は後続コミットに含まれます。
 
@@ -66,6 +66,7 @@ ide:
   - `expiry` と `maxRetransmits` は OR 条件。
   - 損失注入した実 SCTP ペアで、1 件目を落としても 2 件目が届く。
   - 信頼メッセージ A、`maxRetransmits: 0` の分割メッセージ B、信頼メッセージ C を並べ、B のみ破棄する。ordered / unordered の両方を検証する。
+- `receiveSackChunk` の loss 処理で、再送待ちチャンクが 1 つもないとき（全て破棄された Fast Retransmit）は `fastRecoveryTransmit` を立てないようにしました。消費されない cwnd 超過許可が残るのを防ぎます。回帰テストあり。
 - 破棄済みチャンクへの miss 報告の回帰テストを追加しました。cwnd=20000 / ssthresh=100000 に設定し、3 回の SACK 後も ssthresh が変わらず `fastRecoveryExit` が未設定であることを確認します。ガードを外すと失敗します。
 - `sentForwardTsns` / `sendMessage` を `tests/utils.ts` の共有ヘルパーに移しました。
 - `fireT3` を describe ローカルから共有ユーティリティへ移しました。[packages/sctp/tests/utils.ts:519](review-file:packages/sctp/tests/utils.ts:519) / [packages/sctp/tests/sctp.test.ts](review-diff:packages/sctp/tests/sctp.test.ts)
@@ -77,7 +78,7 @@ ide:
 
 ## 5. 判断理由
 
-- 修正範囲は判定 1 箇所に絞りました。破棄タイミングを初回送信直後に前倒しする案や、下流 dronelink パッチ全体の移植は、RFC 3758 の「再送判断時に abandon 判定する」規則から外れるため採用していません。
+- 修正範囲は `maybeAbandon()` の判定、`strikeChunk` の破棄済みガード、`fastRecoveryTransmit` の立て方に絞りました。破棄タイミングを初回送信直後に前倒しする案や、下流 dronelink パッチ全体の移植は、RFC 3758 の「再送判断時に abandon 判定する」規則から外れるため採用していません。
 - `send()` で `null` を `undefined` に正規化する案より、`!= undefined` の 1 判定のほうが変更が小さいため、後者にしました。
 - DCEP から `sctp.send()` への受け渡し（webrtc 層）は元から 0 を保持していたため、コードは変更せずテストだけ追加しました。
 
@@ -85,7 +86,6 @@ ide:
 
 - 挙動が変わるのは `maxRetransmits: 0` を明示した利用者だけです。未指定、`1` 以上、`maxPacketLifeTime` の挙動は変わりません。
 - 破棄は初回送信直後ではなく、最初の再送判断（T3-rtx または 3 回の miss indication）で行われます。この設計は従来どおりです。
-- 既知の残件（本変更の範囲外）: Fast Retransmit で破棄だけが起きたとき `fastRecoveryTransmit` が消費されず残る（影響は最大 1 MTU 程度で、develop でも寿命切れ破棄で同経路）。
 - 公開 API のシグネチャは変わらないため、`npm run doc` の再生成は行っていません。TSDoc は内部寄りの `send()` オプションに追加したもので、`npm run doc:check` は実行していません。
 - Fast Retransmit 経路は `fastRetransmitted` と `abandoned` のガード付きの `strikeChunk` を前提にしています。破棄判定が先に走るため、フラグの有無とは独立に FORWARD-TSN が送られます。
 
