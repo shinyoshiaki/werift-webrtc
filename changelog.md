@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.30.0
+## v0.29.2
 
 This release collects everything merged since v0.29.1. DTLS 1.2 now authenticates its peer (Finished, ServerKeyExchange / CertificateVerify signatures), so a peer whose handshake fails these checks, including werift before this release in the cases listed under "DTLS 1.2 peers are authenticated", no longer connects.
 
