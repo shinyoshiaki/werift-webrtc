@@ -25,7 +25,10 @@ import type {
   RTCRtpHeaderExtensionParameters,
 } from "../media/parameters";
 import type { KeyFrameRequestRouting } from "../media/router";
-import type { RTCRtpSenderOptions } from "../media/rtpSender";
+import type {
+  RetransmissionHistoryOptions,
+  RTCRtpSenderOptions,
+} from "../media/rtpSender";
 import type { BandwidthEstimatorOption } from "../media/sender/createBandwidthEstimator";
 import type { BundlePolicy } from "../sdp";
 import {
@@ -329,6 +332,18 @@ export interface PeerConfig {
    * Disabled by default. Pass `true` or `{ enabled: true, maxLength }` to buffer.
    */
   pendingRtp: NonNullable<RTCRtpSenderOptions["pendingRtp"]>;
+  /**
+   * Bounds of each new sender's NACK retransmission history (werift
+   * extension, {@link RetransmissionHistoryOptions}). Default `{}`: the last
+   * 128 media packets, no age limit. For SFU / high-bitrate relays, e.g.
+   * `{ durationMs: 2000, maxPackets: 4096, maxBytes: 8 * 1024 * 1024 }`.
+   * `setConfiguration()` may change it; the new value applies to senders
+   * created afterwards.
+   * @see tests/media/retransmissionHistory.test.ts
+   */
+  retransmissionHistory: NonNullable<
+    RTCRtpSenderOptions["retransmissionHistory"]
+  >;
   /**
    * How local SDP marks inactive / stopped m-lines (see {@link CompatibilityOptionValues}).
    * Cannot be changed after construction.
@@ -674,6 +689,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     bandwidthEstimator: "lightweight",
     sctp: { mtu: DEFAULT_SCTP_MTU },
     pendingRtp: false,
+    retransmissionHistory: {},
     mLineReuse: "standard",
     transceiverPairing: "byKind",
     keyFrameRequestRouting: "fallback",
@@ -694,6 +710,14 @@ function normalizePeerConfiguration(
 
   if (input.sctp !== undefined) {
     normalizedConfig.sctp = { ...input.sctp } as PeerConfig["sctp"];
+  }
+
+  if ("retransmissionHistory" in input) {
+    // Own a copy: later mutation of the caller's object must not reach new senders.
+    normalizedConfig.retransmissionHistory =
+      input.retransmissionHistory == undefined
+        ? {}
+        : { ...input.retransmissionHistory };
   }
 
   if (input.bundlePolicy === "balanced") {
@@ -819,6 +843,7 @@ export function clonePeerConfiguration(config: PeerConfig) {
       typeof config.pendingRtp === "object" && config.pendingRtp != undefined
         ? { ...config.pendingRtp }
         : config.pendingRtp,
+    retransmissionHistory: { ...config.retransmissionHistory },
   };
 }
 

@@ -776,7 +776,7 @@ describe("media/sender bandwidth estimator", () => {
       const sendSpy = dtls.sendRtp as ReturnType<typeof vi.fn>;
       sendSpy.mockClear();
       const countBefore = (sender as any).stats.packetCount;
-      const cacheBefore = (sender as any).rtpCache.filter(Boolean).length;
+      const cacheBefore = sender.retransmissionHistory.size;
       (sender as any).awaitPacingBudget = async () => {
         sender.stop();
         return false;
@@ -787,9 +787,7 @@ describe("media/sender bandwidth estimator", () => {
 
       // Assert
       expect((sender as any).stats.packetCount).toBe(countBefore);
-      expect((sender as any).rtpCache.filter(Boolean)).toHaveLength(
-        cacheBefore,
-      );
+      expect(sender.retransmissionHistory.size).toBe(cacheBefore);
       expect(sendSpy).not.toHaveBeenCalled();
     });
 
