@@ -403,6 +403,14 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - **ドキュメント**: 直下の `AGENTS.md` の Don't に追加、`engine/v1_3/AGENTS.md` の Don't から共有の項目を例外の説明ごと削除し、Do に「epoch-0 の番号は注入された発行元から取る」を追加、`engine/v1_3/README.md` のファイル表に `epoch0-record-sequence.ts` を追加。`packages/dtls/AGENTS.md` / `packages/ice/AGENTS.md` に該当する記述はなかった。公開 API は変えていない（追加はすべて `@internal`。`Message.bytes` の型が変わらないよう固定値を `Buffer<ArrayBuffer>` にし、`npm run doc` の結果は変化なし）。振る舞いを変えない内部の整理なので changelog は変更しない。
    - **検証**（`ticket queue-command`）: `packages/dtls` の `npm run type && npm test`（144 files）、`packages/ice` の `npm run type && npm test`（93 files 成功、2 skipped）、`packages/ice-server` の型とテスト、直下の `npm run type`、`npm run test:small`（全パッケージ成功）、`npm run format`。途中で Transaction が終了時に固定を解かず TURN の再試行が失敗する退行（ice の TURN 系 24 files）を出したが、`releaseBytes()` を追加して解消した（HEAD の一時 worktree では同じテストが通ることを確認）。
 
+50. **未実行だった検証と相互接続試験の実施結果**（ユーザーの指示。HEAD `d693687f8`、コードの変更なし）
+   - `npm run ci`（import の整列、全型検査、`doc:check`、build、`test:small`、Chrome E2E）: 成功。`cd e2e && npm run firefox:ci`: 68 成功 / 0 失敗 / 9 skipped。
+   - `npm run pbt:deep`: dtls（handshake / tamper 各 200 seeds、helloVerifyRequest / recordPacking / recordSequence 各 300 seeds）と ice（8 suite）で確定した失敗 0。1 回目の dtls の handshake で 1 shard（seeds 49〜60）が「テスト結果の外のエラーで vitest が exit 1」となり単独の再実行で成功（runner の判定は flaky）。同じ shard の単独実行 4 回、同時 6〜8 プロセスでの 1,000 seeds、runner と同じ reporter・shard 分割・同時実行数で全 dtls suite を再現する実行をこのコンテナとキューの実行環境で各 3 回（計 510 shard）、公式の `pbt:deep` をさらに 2 回行い、いずれも再現しなかった。エラー本文は runner が報告を消すため取得できていない（再発したら shard の報告を残して原因を調べる）。
+   - **Pion との相互接続**（pion/webrtc v4.2.29、pion/dtls v3.1.16。Go の peer を `/tmp` に作り、stdio の JSON でシグナリングして DataChannel で双方向にやり取り）: 12/12 成功。Pion が offer / answer、Pion が DTLS client / server（werift が server / client）、Pion と werift の証明書がそれぞれ ECDSA / RSA の全組み合わせ。
+   - **BoringSSL との DTLS 1.2 の相互接続と障害**（リポジトリの `dtls13_echo` を DTLS 1.2 に変えた版を `/tmp` でビルド。元のツールは DTLS 1.3 専用で、ブロッキングの BIO が BoringSSL の再送タイマーを動かさないため、受信タイムアウトと `DTLSv1_handle_timeout()` を加えた）: werift client / server × EMS あり / なし × server の certificateRequest あり / なし × 損失 20% / 複製 30% / 損失 15%＋複製 15%（werift 側の送信に seed 付きで適用）の 60 件ですべてのハンドシェイクが完了し、データが双方向に届いた（`TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`、X25519）。werift の Flight6 が失われた場合に werift が接続直後に送ったアプリケーションデータが、Flight6 の再送を待つ BoringSSL に捨てられることがある（DTLS はアプリケーションデータを再送しない。接続 1.5 秒後に再送すると 60/60 で届く）。werift の不具合ではない。
+   - **dual-stack client と werift の DTLS 1.2 server（RSA）**: 以前のレビューで「develop では invalid signatureHash で失敗」と報告されていた組み合わせは、HEAD で client / server の RSA / ECDSA × EMS あり / なしの 8 通りすべて接続した（追加要件 31 の署名ハッシュの一元化で解消したとみられる）。
+   - 相互接続用の peer とスクリプトは `/tmp` に置いたもので、リポジトリには追加していない。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -518,6 +526,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 47（受け入れテストが §7 のとおり通り検出力が記録され、5 つの property suite が CI の既定と `npm run pbt:deep` で通る）。
 - [ ] 追加要件 48（changelog の Unreleased に Breaking changes がなく、8192 bit 超の RSA 鍵の拒否は Bug Fixes の項目にある）。
 - [ ] 追加要件 49（`packages/*/src` にモンキーパッチがなく（例外は DOM の Event と polyfill のグローバルだけ、理由のコメント付き）、`monkeyPatch.test.ts` が検査し、直下と v1_3 の AGENTS.md が更新されている）。
+- [ ] 追加要件 50（`npm run ci`、Firefox E2E、`pbt:deep`、Pion と BoringSSL（DTLS 1.2、障害あり）との相互接続が通り、結果が記録されている）。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。
