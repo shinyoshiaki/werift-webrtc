@@ -1,0 +1,3 @@
+# Patch guidelines
+
+Prefer a minimal, maintainable TypeScript fix at the root cause. Follow existing repository style and package boundaries. Add a deterministic Vitest regression test demonstrating the vulnerable behavior and the corrected behavior, including relevant negative or malformed inputs. Preserve public API and protocol interoperability unless necessary to fix the vulnerability; explain any behavioral change. Do not weaken certificate, authentication, replay, or integrity checks to make tests pass. Avoid unrelated refactors, new dependencies and generated build output. Describe exact test commands and whether they passed; never claim unexecuted tests passed. Use local fixtures and offline dependencies.

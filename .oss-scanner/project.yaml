@@ -1,0 +1,14 @@
+# Copy to anthropics/oss-scanner: projects/werift/project.yaml
+repo: https://github.com/shinyoshiaki/werift-webrtc#develop
+primary_contact: shinyoshiaki2012@gmail.com
+homepage: https://github.com/shinyoshiaki/werift-webrtc
+dockerfile: .oss-scanner/Dockerfile
+threat_model: .oss-scanner/threat_model.md
+report_guidelines: .oss-scanner/report_guidelines.md
+patch_guidelines: .oss-scanner/patch_guidelines.md
+output_format:
+  email:
+    min_severity: low
+  github_security_advisory:
+    min_severity: none
+disabled: false
