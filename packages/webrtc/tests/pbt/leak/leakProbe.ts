@@ -439,6 +439,11 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
         (receiver as unknown as { nack: { ssrcs: number[] } }).nack.ssrcs
           .length,
     ),
+    // NACK 用の送信履歴 (sender ごとに maxPackets / maxBytes / durationMs で上限、stop で破棄)。
+    "sender.retransmissionHistory": sum(
+      transceivers,
+      ({ sender }) => sender.retransmissionHistory.size,
+    ),
     "ice.localGenerations": sum(ice, (t) => t.localGenerations.size),
     "ice.heldCandidateEvents": sum(
       ice,
@@ -1145,6 +1150,8 @@ function prflxSourceBound(pc: RTCPeerConnection) {
  *   (`senderBWE.ts`); the cycles carry no RTP, `senderBWE.test.ts` checks it.
  * - sent RTCP Sender Reports matched for RTT: 30 s and 32 per sender
  *   (`senderReportHistory.ts`); `senderReportHistory.test.ts` checks it.
+ * - sent media packets kept for NACK: `maxPackets` (default 128) per sender
+ *   (`retransmissionHistory.ts`); `retransmissionHistory.test.ts` checks it.
  */
 export const BOUNDED_METRICS: Record<
   string,
@@ -1166,6 +1173,15 @@ export const BOUNDED_METRICS: Record<
     sumIce(pc, () => (2 + MAX_SET_ASIDE_GENERATIONS) * MAX_CARRIED_CHECKS),
   // 退役した remote ufrag は遅れて届く callback を拒否するために最大 64 個保持する。
   "negotiation.retiredRemoteUfrags": () => 64,
+  // NACK 用の送信履歴は sender ごとに maxPackets 個まで (stop で空になる)。
+  "sender.retransmissionHistory": ({ pc }) =>
+    pc
+      .getTransceivers()
+      .reduce(
+        (total, { sender }) =>
+          total + sender.retransmissionHistory.options.maxPackets,
+        0,
+      ),
   // 周期的な timer (RTCP、consent、SCTP heartbeat) は、流れた traffic と、ICE 再 gather の
   // STUN 問い合わせの timeout (数秒で消える) によって数が揺れる。最初の 2 回の最大に
   // 余裕 (TIMER_SLACK) を足したものを上限にする。残り続ける増加だけを粗く捕まえ、

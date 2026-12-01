@@ -334,6 +334,18 @@ The same sender can resume sending after `replaceTrack(track)`.
 
 ***
 
+### getRetransmissionHistoryStats()
+
+> **getRetransmissionHistoryStats**(): [`RetransmissionHistoryStats`](../type-aliases/RetransmissionHistoryStats.md)
+
+Werift extension: counters of the NACK retransmission history.
+
+#### Returns
+
+[`RetransmissionHistoryStats`](../type-aliases/RetransmissionHistoryStats.md)
+
+***
+
 ### getStats()
 
 > **getStats**(): `Promise`\<[`RTCStatsReport`](RTCStatsReport.md)\>

@@ -497,6 +497,23 @@ Disabled by default. Pass `true` or `{ enabled: true, maxLength }` to buffer.
 
 ***
 
+### retransmissionHistory
+
+> **retransmissionHistory**: [`RetransmissionHistoryOptions`](../type-aliases/RetransmissionHistoryOptions.md)
+
+Bounds of each new sender's NACK retransmission history (werift
+extension, [RetransmissionHistoryOptions](../type-aliases/RetransmissionHistoryOptions.md)). Default `{}`: the last
+128 media packets, no age limit. For SFU / high-bitrate relays, e.g.
+`{ durationMs: 2000, maxPackets: 4096, maxBytes: 8 * 1024 * 1024 }`.
+`setConfiguration()` may change it; the new value applies to senders
+created afterwards.
+
+#### See
+
+tests/media/retransmissionHistory.test.ts
+
+***
+
 ### rtcpMuxPolicy
 
 > **rtcpMuxPolicy**: `"require"`

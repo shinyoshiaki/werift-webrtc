@@ -15,8 +15,10 @@
  *   sender    tests/pbt/sender/senderProperty.test.ts, 300 seeds x 300 steps
  *   receiver  tests/pbt/receiver/receiverProperty.test.ts, 300 seeds x 300 steps
  *   simulcastRtx tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts, 300 seeds x 300 steps
+ *   retransmissionHistory tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts,
+ *             300 seeds x 300 steps (a fifth of them per sender seed)
  *
- *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx
+ *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory
  * The heap slope verdict of P3 is statistical (`DeepShard.statistical`, the
  * `expect` marked with `STATISTICAL_FAILURE_MARKER` whose message matches
  * `HEAP_VERDICT`): its failure counts in the exit code only when the
@@ -220,6 +222,10 @@ const config: DeepSearchConfig = {
     simulcastRtx: {
       file: "tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts",
       prefix: "WERIFT_SIMULCAST_RTX",
+    },
+    retransmissionHistory: {
+      file: "tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts",
+      prefix: "WERIFT_RETRANSMISSION_HISTORY",
     },
     bwe: { file: "tests/pbt/bwe/bweProperty.test.ts", prefix: "WERIFT_BWE" },
     twcc: {
