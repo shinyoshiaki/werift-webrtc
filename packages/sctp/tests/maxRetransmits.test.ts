@@ -1,0 +1,302 @@
+import { afterEach, describe, expect, test } from "vitest";
+
+import type { SCTP } from "../src";
+import { type DataChunk, ForwardTsnChunk } from "../src/chunk";
+import {
+  advancePastT3,
+  buildSack,
+  createLossyPrSctpPair,
+  createMockSctp,
+  disposeMockSctp,
+  expectFlightSizeInvariant,
+  findFlightSizeViolation,
+  fireT3,
+  flightSizeOf,
+  flushImmediates,
+  type MockSctpTransport,
+  receiveSack,
+  recordedData,
+  recordedForwardTsns,
+  sentChunks,
+  sentDataTsns,
+  sentQueueOf,
+  settle,
+  tsnBefore,
+} from "./utils";
+
+/** FORWARD-TSN chunks sent through the mock transport from call index `from`. */
+const sentForwardTsns = (transport: MockSctpTransport, from = 0) =>
+  sentChunks(transport, from).filter(
+    (c): c is ForwardTsnChunk => c instanceof ForwardTsnChunk,
+  );
+
+/** Sends one message and returns the TSNs of its chunks. */
+const sendMessage = async (
+  sctp: SCTP,
+  size: number,
+  options: Parameters<SCTP["send"]>[3] = {},
+) => {
+  const before = sentQueueOf(sctp).length;
+  await sctp.send(0, 51, Buffer.alloc(size, 1), options);
+  await settle();
+  return sentQueueOf(sctp)
+    .slice(before)
+    .map((c) => c.tsn);
+};
+
+describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
+  test.each([
+    { maxRetransmits: 0 },
+    { maxRetransmits: 1 },
+    { maxRetransmits: 2 },
+  ])(
+    "maxRetransmits: $maxRetransmits retransmits that many times on T3-rtx, then abandons with FORWARD-TSN",
+    async ({ maxRetransmits }) => {
+      // Arrange: 再送上限付きの単一チャンクを送信済みにする
+      const { sctp, transport } = createMockSctp({ established: true });
+      try {
+        const [tsn] = await sendMessage(sctp, 100, { maxRetransmits });
+
+        for (let i = 0; i < maxRetransmits; i++) {
+          // Act: 上限内の T3-rtx を発火させる
+          const before = transport.send.mock.calls.length;
+          await fireT3(sctp);
+          // Assert: 同じ TSN の DATA が 1 回だけ再送され、FORWARD-TSN は送られない
+          expect(sentDataTsns(transport, before)).toEqual([tsn]);
+          expect(sentForwardTsns(transport, before)).toEqual([]);
+          expectFlightSizeInvariant(sctp);
+        }
+
+        // Act: 上限を超える T3-rtx を発火させる
+        const before = transport.send.mock.calls.length;
+        await fireT3(sctp);
+
+        // Assert: DATA は再送されず、破棄した TSN を累積 TSN とする FORWARD-TSN が送られる
+        expect(sentDataTsns(transport, before)).toEqual([]);
+        const forwardTsns = sentForwardTsns(transport, before);
+        expect(forwardTsns.map((c) => c.cumulativeTsn)).toEqual([tsn]);
+        // Assert: 送信キューと flightSize に計上が残らない
+        expect(sentQueueOf(sctp)).toHaveLength(0);
+        expect(flightSizeOf(sctp)).toBe(0);
+      } finally {
+        await disposeMockSctp(sctp);
+      }
+    },
+  );
+
+  test("unspecified maxRetransmits keeps retransmitting on every T3-rtx", async () => {
+    // Arrange: 再送上限なしの単一チャンクを送信済みにする
+    const { sctp, transport } = createMockSctp({ established: true });
+    try {
+      const [tsn] = await sendMessage(sctp, 100);
+
+      for (let i = 0; i < 4; i++) {
+        // Act: T3-rtx を発火させる
+        const before = transport.send.mock.calls.length;
+        await fireT3(sctp);
+        // Assert: 毎回同じ TSN が再送され、破棄も FORWARD-TSN も起きない
+        expect(sentDataTsns(transport, before)).toEqual([tsn]);
+        expect(sentForwardTsns(transport, before)).toEqual([]);
+        expect(sentQueueOf(sctp).map((c) => c.abandoned)).toEqual([false]);
+        expectFlightSizeInvariant(sctp);
+      }
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
+  test("null maxRetransmits from a JavaScript caller is treated as unlimited", async () => {
+    // Arrange: JS 利用者が null を渡した単一チャンクを送信済みにする
+    const { sctp, transport } = createMockSctp({ established: true });
+    try {
+      const [tsn] = await sendMessage(sctp, 100, {
+        maxRetransmits: null as unknown as undefined,
+      });
+
+      // Act: T3-rtx を発火させる
+      const before = transport.send.mock.calls.length;
+      await fireT3(sctp);
+
+      // Assert: 破棄されず再送される
+      expect(sentDataTsns(transport, before)).toEqual([tsn]);
+      expect(sentForwardTsns(transport, before)).toEqual([]);
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
+  test("maxRetransmits: 0 still sends the message once and releases it on SACK", async () => {
+    // Arrange: 再送しない設定のモック SCTP
+    const { sctp, transport } = createMockSctp({ established: true });
+    try {
+      // Act: 損失なしで送信し、累積 ACK を受ける
+      const [tsn] = await sendMessage(sctp, 100, { maxRetransmits: 0 });
+      // Assert: 初回送信は行われ、まだ破棄されていない
+      expect(sentDataTsns(transport)).toEqual([tsn]);
+      expect(sentQueueOf(sctp).map((c) => c.abandoned)).toEqual([false]);
+
+      // Act: 累積 ACK を受ける
+      await receiveSack(sctp, buildSack(tsn));
+
+      // Assert: 通常通り送信キューから外れ、FORWARD-TSN は送られない
+      expect(sentQueueOf(sctp)).toHaveLength(0);
+      expect(flightSizeOf(sctp)).toBe(0);
+      expect(sentForwardTsns(transport)).toEqual([]);
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
+  test("maxRetransmits: 0 abandons on Fast Retransmit instead of resending", async () => {
+    // Arrange: 再送しない先頭メッセージの後ろに信頼メッセージを 3 件送る
+    const { sctp, transport } = createMockSctp({ established: true });
+    try {
+      const [t0] = await sendMessage(sctp, 100, { maxRetransmits: 0 });
+      for (let i = 0; i < 3; i++) await sendMessage(sctp, 100);
+      const before = transport.send.mock.calls.length;
+
+      // Act: 先頭だけ欠けた Gap SACK を 3 回受け、Fast Retransmit を発火させる
+      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 2]]));
+      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 3]]));
+      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 4]]));
+      // Act: 3 回目以降の miss も受ける (fastRetransmitted で無視される)
+      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 4]]));
+      await settle();
+
+      // Assert: 先頭 DATA は再送されず、先頭 TSN を越える FORWARD-TSN が送られる
+      expect(sentDataTsns(transport, before)).not.toContain(t0);
+      const forwardTsns = sentForwardTsns(transport, before);
+      expect(forwardTsns.length).toBeGreaterThan(0);
+      expect(forwardTsns[0].cumulativeTsn).toBe(t0);
+      // Assert: 先頭チャンクは再送待ちとして残らない
+      expect(
+        sentQueueOf(sctp).filter((c) => c.tsn === t0 && !c.abandoned),
+      ).toEqual([]);
+      expectFlightSizeInvariant(sctp);
+      expect(findFlightSizeViolation(sctp)).toBeUndefined();
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
+  test("expiry and maxRetransmits are OR conditions", async () => {
+    // Arrange: 寿命は十分長いが再送しない設定のチャンクを送信済みにする
+    const { sctp, transport } = createMockSctp({ established: true });
+    try {
+      const [tsn] = await sendMessage(sctp, 100, {
+        expiry: Date.now() + 60_000,
+        maxRetransmits: 0,
+      });
+
+      // Act: T3-rtx を発火させる
+      const before = transport.send.mock.calls.length;
+      await fireT3(sctp);
+
+      // Assert: 寿命内でも再送回数の上限で破棄される
+      expect(sentDataTsns(transport, before)).toEqual([]);
+      expect(sentForwardTsns(transport, before).map((c) => c.cumulativeTsn)).toEqual(
+        [tsn],
+      );
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
+  describe("over a lossy association", () => {
+    let stop: (() => Promise<void>) | undefined;
+
+    afterEach(async () => {
+      await stop?.();
+      stop = undefined;
+    });
+
+    test("{ ordered: false, maxRetransmits: 0 } drops a lost message and the next one is delivered", async () => {
+      // Arrange: クライアントの DATA を破棄する損失ペア
+      const pair = await createLossyPrSctpPair();
+      stop = pair.stop;
+      pair.recorder.dropData = true;
+      const received: string[] = [];
+      pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
+        received.push(data.toString());
+      });
+      const options = { ordered: false, maxRetransmits: 0 };
+
+      // Act: 1 件目を送って失わせ、T3-rtx を超えて時間を進める
+      await pair.client.send(0, 53, Buffer.from("lost"), options);
+      await flushImmediates();
+      const lost = recordedData(pair.recorder)[0]!;
+      pair.recorder.dropData = false;
+      await advancePastT3();
+
+      // Assert: 1 件目は再送されず、FORWARD-TSN で受信側の累積 TSN が進む
+      expect(recordedData(pair.recorder).map((c) => c.tsn)).toEqual([lost.tsn]);
+      const forwardTsn = recordedForwardTsns(pair.recorder)[0];
+      expect(forwardTsn?.cumulativeTsn).toBe(lost.tsn);
+      expect(forwardTsn?.streams).toEqual([]);
+      expect((pair.server as any).lastReceivedTsn).toBe(lost.tsn);
+      expect(sentQueueOf(pair.client)).toHaveLength(0);
+
+      // Act: 2 件目を送る
+      await pair.client.send(0, 53, Buffer.from("next"), options);
+      await flushImmediates();
+
+      // Assert: 2 件目だけが届き、送信キューが空になる
+      expect(received).toEqual(["next"]);
+      expect(sentQueueOf(pair.client)).toHaveLength(0);
+      expect(findFlightSizeViolation(pair.client)).toBeUndefined();
+    });
+
+    test.each([{ ordered: true }, { ordered: false }])(
+      "abandons only the fragments of the maxRetransmits: 0 message between reliable ones (ordered: $ordered)",
+      async ({ ordered }) => {
+        // Arrange: クライアントの DATA を破棄する損失ペア
+        const pair = await createLossyPrSctpPair();
+        stop = pair.stop;
+        pair.recorder.dropData = true;
+        const received: string[] = [];
+        pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
+          received.push(data.length > 10 ? "B" : data.toString());
+        });
+
+        // Act: 信頼 A / 再送しない断片化 B / 信頼 C を送ってすべて失わせる
+        await pair.client.send(0, 53, Buffer.from("A"), { ordered });
+        await pair.client.send(0, 53, Buffer.alloc(3_000, 1), {
+          ordered,
+          maxRetransmits: 0,
+        });
+        await pair.client.send(0, 53, Buffer.from("C"), { ordered });
+        await flushImmediates();
+        const firstSent = recordedData(pair.recorder);
+        const bTsns = firstSent
+          .filter((c) => c.userData.length > 10)
+          .map((c) => c.tsn);
+        const bSsn = firstSent.find((c) => c.userData.length > 10)!
+          .streamSeqNum;
+        // Act: 損失を止め、T3-rtx を超えて時間を進める
+        pair.recorder.dropData = false;
+        await advancePastT3();
+
+        // Assert: B の断片は再送されず、A と C だけが再送される
+        const retransmitted = recordedData(pair.recorder).slice(
+          firstSent.length,
+        );
+        expect(retransmitted.map((c) => c.userData.toString())).toEqual([
+          "A",
+          "C",
+        ]);
+        expect(bTsns.length).toBeGreaterThan(1);
+        // Assert: B の最終断片までの FORWARD-TSN が送られ、ordered なら B の SSN が載る
+        const forwardTsn: ForwardTsnChunk | undefined = recordedForwardTsns(
+          pair.recorder,
+        ).at(-1);
+        expect(forwardTsn?.cumulativeTsn).toBe(bTsns.at(-1));
+        expect(forwardTsn?.streams).toEqual(ordered ? [[0, bSsn]] : []);
+        // Assert: 受信側は A と C を配送し、B は届かない
+        expect(received.sort()).toEqual(["A", "C"]);
+        const sentQueue: DataChunk[] = sentQueueOf(pair.client);
+        expect(sentQueue).toHaveLength(0);
+        expect(findFlightSizeViolation(pair.client)).toBeUndefined();
+      },
+    );
+  });
+});

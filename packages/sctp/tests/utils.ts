@@ -516,6 +516,13 @@ export const settle = async (times = 5) => {
   }
 };
 
+/** Act: fires the T3-rtx timer of a mock SCTP immediately and lets the transmit settle. */
+export const fireT3 = async (sctp: SCTP) => {
+  (sctp as any).timer3Cancel();
+  (sctp as any).timer3Expired();
+  await settle();
+};
+
 /** Chunks of every packet sent through the mock transport from call index `from`. */
 export const sentChunks = (transport: MockSctpTransport, from = 0): Chunk[] =>
   transport.send.mock.calls

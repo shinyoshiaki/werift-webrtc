@@ -1302,6 +1302,11 @@ export class SCTP {
        * message is abandoned (PR-SCTP, RFC 3758) if it is still unacknowledged.
        */
       expiry?: number | undefined;
+      /**
+       * Upper bound on retransmissions after the first send (PR-SCTP, RFC 3758).
+       * `0` sends the message once and never retransmits it; `undefined`
+       * retransmits until acknowledged.
+       */
       maxRetransmits?: number | undefined;
       ordered?: boolean;
     } = { expiry: undefined, maxRetransmits: undefined, ordered: true },
@@ -1913,7 +1918,10 @@ export class SCTP {
     // make the FORWARD-TSN discard data the receiver could deliver.
     if (chunk.acked) return false;
     const abandon =
-      (!!chunk.maxRetransmits && chunk.maxRetransmits < chunk.sentCount!) ||
+      // maxRetransmits counts retransmissions after the first send, so 0 means
+      // "never retransmit"; only undefined / null means fully reliable.
+      (chunk.maxRetransmits != undefined &&
+        chunk.maxRetransmits < chunk.sentCount) ||
       this.isExpired(chunk);
     if (!abandon) return false;
 
@@ -1923,7 +1931,6 @@ export class SCTP {
     return true;
   }
 
-  /** Counts a miss indication; on the third, marks the chunk for Fast Retransmit (or abandons it). */
   /**
    * One miss indication for `chunk`; the third marks it for Fast Retransmit
    * (RFC 9260 §7.2.4). A chunk is fast-retransmitted once: the SACKs that

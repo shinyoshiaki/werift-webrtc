@@ -364,6 +364,40 @@ describe("RTCSctpTransportTest", () => {
 
     await Promise.all([client.stop(), server.stop()]);
   });
+  test("passes maxRetransmits: 0 to SCTP from both the local and the DCEP-created remote channel", async () => {
+    // Arrange: SCTP association を確立し、両端の SCTP.send 呼び出しを記録する。
+    const { client, server } = await connectedPair();
+    const clientCalls = captureSctpSendOptions(client);
+    const serverCalls = captureSctpSendOptions(server);
+    const remote = server.onDataChannel.asPromise();
+    const local = new RTCDataChannel(
+      client,
+      new RTCDataChannelParameters({
+        label: "control",
+        ordered: false,
+        maxRetransmits: 0,
+      }),
+    );
+    const [received] = await remote;
+    const reply = local.onMessage.asPromise();
+
+    // Act: 送信側チャネルと、OPEN から構築された受信側チャネルの両方で送る。
+    local.send(Buffer.from("ping"));
+    received.send(Buffer.from("pong"));
+    await reply;
+
+    // Assert: どちらも 0 を「未指定」に落とさず SCTP へ maxRetransmits: 0 として渡す。
+    const expected = { ordered: false, maxRetransmits: 0, expiry: undefined };
+    expect(clientCalls.find((c) => c.ppId === WEBRTC_BINARY)?.options).toEqual(
+      expected,
+    );
+    expect(serverCalls.find((c) => c.ppId === WEBRTC_BINARY)?.options).toEqual(
+      expected,
+    );
+
+    await Promise.all([client.stop(), server.stop()]);
+  });
+
   test.each([
     { name: "ASCII", label: "chat", protocol: "json" },
     {
