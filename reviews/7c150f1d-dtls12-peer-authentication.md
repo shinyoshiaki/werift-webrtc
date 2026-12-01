@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "DTLS 1.2 ピア認証の欠落修正：レビュアー向け解説"
   dock: right
-  baseCommit: 63553c57b5f4529cb9d5bd6e57e13f0cc7dac012
+  baseCommit: 81a98740a
 ---
 # DTLS 1.2 ピア認証の欠落修正：レビュアー向け解説
 
@@ -12,12 +12,13 @@ ide:
 
 DTLS 1.2 の client / server は、ServerKeyExchange（SKE）署名、CertificateVerify（CV）署名、双方向の Finished を検証し、すべて通るまで `connected` / `onConnect` にならないようになりました。修正前は SDP fingerprint の照合だけに頼っていたため、メディア経路上で DTLS の通信を中継・改変できる者（TURN などの中継を含む）が、秘密鍵を持たずに正規ピアの証明書を提示できる余地がありました。新しい検証は TURN の有無にかかわらずすべての経路で働きます。適用条件は README と同じです（クライアントは SKE 署名を常に検証し、サーバーは `certificateRequest: true` のときに CV を検証し、期待する証明書かどうかは `verifyRemoteCertificate` が判定します）。あわせて、フライトの再送が OpenSSL などに重複として捨てられる不具合を直し、認証前データの保留上限を `RTCPeerConnection` で設定できるようにしています。
 
-対象は `develop`（`73e59216d`）と HEAD `63553c57b` の差分です。前回の解説は `2ddf680f7` 時点で、その後に pion/dtls v3.1.13 / v3.1.14 の同種の修正との照合（`1f89b469d`、`c7c747a5a`）が加わりました。今回の更新ではさらに、再レビューの指摘への対応 8 コミット（`f9c1bf0f7` から `63553c57b`、追加要件 33〜38）を反映しています。追加分は「pion/dtls 相当の追加修正」節と「11. 再レビュー対応」節にまとめています。レビュアーに確認してほしいのは次の 4 点です。
+対象は `develop`（`73e59216d`）と HEAD `81a98740a` の差分です。前々回の解説は `2ddf680f7` 時点で、その後に pion/dtls v3.1.13 / v3.1.14 の同種の修正との照合（`1f89b469d`、`c7c747a5a`）と、再レビューの指摘への対応 8 コミット（`f9c1bf0f7` から `63553c57b`、追加要件 33〜38）が加わりました。今回の更新では、さらにその後の再レビュー対応（`740b609b8` から `81a98740a`、追加要件 39〜43）を反映しています。追加分は「10. pion/dtls 相当の追加修正」「11. 再レビュー対応」「12. 再レビュー対応（その 2）」の各節にまとめています。レビュアーに確認してほしいのは次の 5 点です。
 
 - **チケット要件が実装中に書き換わり、追加されています**（P0-4、P1-7、P1-8、追加要件 9 と 10、§4、§5、完了条件）。
 - **偽の平文 SKE / CV が正規のものより先に届くと、接続は失敗します。** この挙動を理由に一度非承認になり、コードを変えず、fail-closed の方針をチケットに追記して承認されました。
 - 非互換があります。8192 bit を超える RSA 証明書のピアも拒否します。特に `certificateRequest: true` の server は、空の client Certificate を拒否します。
-- Firefox E2E、BoringSSL 相手の DTLS 1.2 障害テスト、Pion との相互接続、`pbt:deep` は未確認です。
+- **送信の形が変わりました。** DTLS 1.2 のフライトは全レコードをまとめて datagram に詰め、CCS と Finished を同じ datagram で送ります。epoch 0 の番号は 0 から始まり、cookie 付き ClientHello 以降は 65536 から続けます（いずれも RFC 6347 §4.1 の範囲内）。
+- BoringSSL 相手の DTLS 1.2 障害テスト、Pion との相互接続、`pbt:deep` は未確認です。Chrome と Firefox の E2E は HEAD `81a98740a` で通過しています。
 
 ## 主要変更
 
@@ -267,6 +268,127 @@ pion/dtls の同種の修正が、このチケットで行われているかを�
 
 echo しない server が message_seq 0 の新しい cookie で再チャレンジする場合は、従わない方針です。古い ClientHello への遅れた応答と区別できず、従うと server が確定していない cookie を送るためです。これは既知の制約として README と changelog に書かれています。
 
+### 12. 再レビュー対応（その 2、`740b609b8` 以降の 5 コミット、追加要件 39〜43）
+
+`63553c57b` のあとの再レビューで、さらに 4 件の指摘が出ました。うち 2 件はこのブランチ内の退行で、1 件は `develop` からの不具合です。すべて `packages/dtls` 内で直しています。検証方針（fail-closed、署名と Finished の検証）は変えていません。
+
+#### 12-1. フライト全体を 1 つの datagram 列に詰める（追加要件 39）
+
+受信側が「CCS が届くまで Finished を保留する」ようになったため（§7）、CCS の datagram だけが失われると、再送 1 ラウンド（約 500 ms）待つようになっていました。送信側がメッセージごとに datagram を分けていたのが原因です。
+
+<div style="display:flex;flex-wrap:wrap;gap:12px;color:var(--review-fg);font-family:var(--review-font)">
+<div style="flex:1;min-width:280px;border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:6px;padding:8px 12px">
+<strong>Before（`63553c57b`）</strong>
+<div style="margin:8px 0;font-family:var(--review-mono);font-size:12px">
+<div style="display:flex;gap:6px;flex-wrap:wrap">
+<span style="border:2px solid var(--review-border);border-radius:6px;padding:3px 8px">dgram 1: Certificate</span>
+<span style="border:2px solid var(--review-border);border-radius:6px;padding:3px 8px">dgram 2: ClientKeyExchange</span>
+<span style="border:2px solid var(--review-border);border-radius:6px;padding:3px 8px">dgram 3: CertificateVerify</span>
+<span style="border:2px dashed var(--review-danger);border-radius:6px;padding:3px 8px;text-decoration:line-through">dgram 4: CCS（消失）</span>
+<span style="border:2px solid var(--review-warning);border-radius:6px;padding:3px 8px">dgram 5: Finished</span>
+</div></div>
+<div>受信側: Finished だけが届く → CCS 待ちで保留 → <strong style="color:var(--review-danger)">再送まで約 500 ms</strong></div>
+<div style="color:var(--review-muted);margin-top:4px">レビューの実測: 10% 損失の平均 604 ms（develop は CCS を見ないので 504 ms）</div>
+</div>
+<div style="flex:1;min-width:280px;border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:6px;padding:8px 12px">
+<strong>After（`740b609b8` 以降）</strong>
+<div style="margin:8px 0;font-family:var(--review-mono);font-size:12px">
+<div style="display:flex;gap:6px;flex-wrap:wrap">
+<span style="border:2px solid var(--review-border);border-radius:6px;padding:3px 8px">dgram 1: Certificate + ClientKeyExchange</span>
+<span style="border:2px solid var(--review-success);border-radius:6px;padding:3px 8px">dgram 2: CertificateVerify + <strong>CCS + Finished</strong></span>
+</div></div>
+<div>CCS は直後の Finished と同じ datagram に入る → <strong style="color:var(--review-success)">CCS だけが消えることはない</strong></div>
+<div style="color:var(--review-muted);margin-top:4px">mtu の境目で CCS だけが前の datagram に残らないよう、両方が収まる限り結合してから詰める</div>
+</div>
+</div>
+
+- 送信: [packages/dtls/src/flight/flight.ts:261](review-file:packages/dtls/src/flight/flight.ts:261)、CCS と次のレコードの結合: [packages/dtls/src/flight/flight.ts:290](review-file:packages/dtls/src/flight/flight.ts:290)（[差分](review-diff:packages/dtls/src/flight/flight.ts:commit:740b609b8:261)）
+- 回帰テスト: [packages/dtls/tests/flight/datagramPacking.test.ts:35](review-file:packages/dtls/tests/flight/datagramPacking.test.ts:35)（既定と 80〜423 の mtu で、CCS の datagram は 1 つで直後が epoch 1 の Finished。結合処理を外すと mtu 80 で失敗することを確認）
+- CCS と Finished を別々に保留・入れ替え・欠落させる既存テスト 14 件は、各レコードを別の datagram で送る相手（この変更前の werift など）を模す共通ユーティリティ [packages/dtls/tests/utils.ts:741](review-file:packages/dtls/tests/utils.ts:741) `sendEachRecordAlone` を使う形に変えました。受信側で確認する内容は同じです。
+- 待機中の 1.3 エンジンと 1.2 の context が epoch 0 の採番を共有する設計（追加要件 13）は、`engine/v1_3/AGENTS.md` の「1.3 の可変状態を共有しない」と矛盾していました。guide に例外を書き（[packages/dtls/src/engine/v1_3/AGENTS.md:24](review-file:packages/dtls/src/engine/v1_3/AGENTS.md:24)）、共有中に番号を戻す代入は例外にしました（[packages/dtls/src/client.ts:209](review-file:packages/dtls/src/client.ts:209)、テスト [packages/dtls/tests/e2e/self12_peer_auth_boundaries.test.ts:524](review-file:packages/dtls/tests/e2e/self12_peer_auth_boundaries.test.ts:524)）。
+
+#### 12-2. epoch 0 の番号の起点と cookie 付き ClientHello（追加要件 40、43）
+
+epoch 0 の最初のレコードが 1 番になっていた点（`develop` から。RFC 6347 §4.1 は 0 から）を直したところ、HelloVerifyRequest を echo せず 1, 2, … と独自に採番する旧 werift server との番号が、往復 500 ms 超の経路で必ず衝突するようになりました（このブランチ内の退行）。下図は、最初の ClientHello が 1 回再送された場合の番号です。
+
+<svg viewBox="0 0 760 330" width="100%" role="img" aria-label="cookie 付き ClientHello のレコード番号と旧 werift server の HelloVerifyRequest の番号" font-family="var(--review-font)" font-size="12">
+<text x="190" y="18" font-size="14" font-weight="bold" text-anchor="middle" fill="var(--review-danger)">Before（`c24859041`〜`89ec4a555`）</text>
+<text x="570" y="18" font-size="14" font-weight="bold" text-anchor="middle" fill="var(--review-success)">After（`81a98740a`）</text>
+<line x1="380" y1="8" x2="380" y2="322" stroke="var(--review-border)" stroke-dasharray="4 4"/>
+<g fill="var(--review-fg)" text-anchor="middle">
+<text x="90" y="44">client（新）</text><text x="290" y="44">旧 werift server</text>
+<text x="470" y="44">client（新）</text><text x="670" y="44">旧 werift server</text>
+</g>
+<g stroke="var(--review-muted)" fill="none">
+<path d="M90 70 H290 M283 66 L290 70 L283 74"/><path d="M90 100 H290 M283 96 L290 100 L283 104"/>
+<path d="M290 130 H90 M97 126 L90 130 L97 134"/><path d="M90 160 H290 M283 156 L290 160 L283 164"/>
+<path d="M470 70 H670 M663 66 L670 70 L663 74"/><path d="M470 100 H670 M663 96 L670 100 L663 104"/>
+<path d="M670 130 H470 M477 126 L470 130 L477 134"/><path d="M470 160 H670 M663 156 L670 160 L663 164"/>
+</g>
+<path d="M290 190 H90 M97 186 L90 190 L97 194" stroke="var(--review-danger)" stroke-width="2" fill="none"/>
+<path d="M670 190 H470 M477 186 L470 190 L477 194" stroke="var(--review-success)" stroke-width="2" fill="none"/>
+<g fill="var(--review-fg)" text-anchor="middle" font-family="var(--review-mono)">
+<text x="190" y="64">ClientHello #0</text><text x="190" y="94">ClientHello #1（再送）</text>
+<text x="190" y="124">HVR #1（cookie A）</text><text x="190" y="154">cookie ClientHello <tspan fill="var(--review-danger)" font-weight="bold">#2</tspan></text>
+<text x="190" y="184">遅れた HVR <tspan fill="var(--review-danger)" font-weight="bold">#2</tspan>（cookie B）</text>
+<text x="570" y="64">ClientHello #0</text><text x="570" y="94">ClientHello #1（再送）</text>
+<text x="570" y="124">HVR #1（cookie A）</text><text x="570" y="154">cookie ClientHello <tspan fill="var(--review-success)" font-weight="bold">#65536</tspan></text>
+<text x="570" y="184">遅れた HVR #2（cookie B）</text>
+</g>
+<rect x="20" y="210" width="340" height="104" rx="6" fill="var(--review-surface)" stroke="var(--review-danger)" stroke-width="2"/>
+<rect x="400" y="210" width="340" height="104" rx="6" fill="var(--review-surface)" stroke="var(--review-success)" stroke-width="2"/>
+<g fill="var(--review-fg)" text-anchor="middle">
+<text x="190" y="234">#2 = cookie ClientHello の番号</text>
+<text x="190" y="254">→「現在の ClientHello の echo」＝再チャレンジ</text>
+<text x="190" y="274">→ server が確定していない cookie B で送り直す</text>
+<text x="190" y="298" fill="var(--review-danger)" font-weight="bold">EMS なし decrypt_error / EMS あり 停止</text>
+<text x="570" y="234">#2 は cookie ClientHello の番号ではない</text>
+<text x="570" y="254">→ message_seq 0 &lt; 1 なので古い応答</text>
+<text x="570" y="274">→ 無視して cookie A のまま進む</text>
+<text x="570" y="298" fill="var(--review-success)" font-weight="bold">接続する</text>
+</g>
+</svg>
+
+`740b609b8` までは epoch 0 が 1 始まりで、cookie 付き ClientHello が 3 番になり、偶然衝突を避けていました。修正では起点を 0 のまま、cookie 付き ClientHello 以降を 65536 から送ります（dual-stack の経路が追加要件 37 で使っていた値を共通の定数にしました）。番号を echo する server（werift、OpenSSL）の再チャレンジは、cookie 付き ClientHello の番号の echo で従来どおり判定します。
+
+- 起点: [packages/dtls/src/context/dtls.ts:176](review-file:packages/dtls/src/context/dtls.ts:176)、定数: [packages/dtls/src/context/dtls.ts:28](review-file:packages/dtls/src/context/dtls.ts:28)、DTLS 1.2 専用の client の Flight3: [packages/dtls/src/flight/client/flight3.ts:117](review-file:packages/dtls/src/flight/client/flight3.ts:117)、判定の JSDoc: [packages/dtls/src/flight/client/flight3.ts:166](review-file:packages/dtls/src/flight/client/flight3.ts:166)
+- 回帰テスト: [packages/dtls/tests/record/sequenceNumber.test.ts:51](review-file:packages/dtls/tests/record/sequenceNumber.test.ts:51)（epoch ごとに 0 から、最初の ClientHello は 0 番、cookie 付き ClientHello 以降は 65536 から欠番なし）、[packages/dtls/tests/e2e/self12_high_latency_hvr.test.ts:175](review-file:packages/dtls/tests/e2e/self12_high_latency_hvr.test.ts:175)（DTLS 1.2 専用の両側、往復 1.2 s、HVR を 0 と 1 から独自に採番する server。修正前は 1 始まりの 2 件が失敗。dual-stack の模擬も 0 と 1 の両方で検査）
+- 実際の旧 werift server（一時 worktree の `develop` の `DtlsServer`、片道 600 ms、開始を 137 ms ずつずらした 8 回）: 修正後の client は EMS なし・ありとも 8/8、修正の 1 行を外すと 4/8・4/8（レビューの実測と一致）、dual-stack client は 8/8・8/8。
+
+#### 12-3. 接続後に Flight5 を作り直さない（追加要件 41）
+
+`develop` からの不具合です（レビューの計測では develop で 47/200）。Flight4 が複数の datagram に分かれ（RSA 2048 など）、その一部が失われたときに起きます。
+
+<div style="display:flex;flex-wrap:wrap;gap:12px;color:var(--review-fg);font-family:var(--review-font)">
+<div style="flex:1;min-width:280px;border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:6px;padding:8px 12px"><strong>Before（`c24859041` まで）</strong>
+<div style="margin:6px 0;font-family:var(--review-mono);font-size:12px;line-height:2">
+<span style="border:2px solid var(--review-border);border-radius:6px;padding:3px 8px">ServerHelloDone ハンドラー A</span> → <span style="border:2px solid var(--review-border);border-radius:6px;padding:3px 8px">waitForReady（残りの Flight4 待ち）</span><br>
+　　└ 待機中に再送 Flight4 のハンドラー B が Flight5 を送り <span style="border:2px solid var(--review-success);border-radius:6px;padding:3px 8px">接続（flight 7）</span><br>
+<span style="border:2px solid var(--review-border);border-radius:6px;padding:3px 8px">A が目覚める</span> → <span style="border:2px solid var(--review-danger);border-radius:6px;padding:3px 8px">connected を見ない</span> → <span style="border:2px solid var(--review-danger);border-radius:6px;padding:3px 8px">Flight5.exec()：flight 7 → 5、CKE / Finished を作り直す</span></div>
+<div style="color:var(--review-muted)">EMS ありでは接続後のアプリケーションデータが双方向とも届かない</div></div>
+<div style="flex:1;min-width:280px;border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:6px;padding:8px 12px"><strong>After（`31627504c`）</strong>
+<div style="margin:6px 0;font-family:var(--review-mono);font-size:12px;line-height:2">
+<span style="border:2px solid var(--review-border);border-radius:6px;padding:3px 8px">A が目覚める</span> → <span style="border:2px solid var(--review-success);border-radius:6px;padding:3px 8px">connected / handshakeStopped なら何もしない</span><br>
+<span style="border:2px solid var(--review-success);border-radius:6px;padding:3px 8px">Flight4 / 5 / 6.exec()：後のフライトに進んでいれば何もしない</span></div>
+<div style="color:var(--review-muted)">不変条件 2 つ: 待機中に接続が完了したハンドラーは何もしない／フライトは後のフライトに進んだ後で作り直さない</div></div>
+</div>
+
+- client の待機後のガード: [packages/dtls/src/client.ts:1602](review-file:packages/dtls/src/client.ts:1602) 付近（Certificate、ServerKeyExchange / CertificateRequest、ServerHelloDone）。`exec()` の再入防止: [packages/dtls/src/flight/client/flight5.ts:374](review-file:packages/dtls/src/flight/client/flight5.ts:374)、[packages/dtls/src/flight/server/flight4.ts:51](review-file:packages/dtls/src/flight/server/flight4.ts:51)、[packages/dtls/src/flight/server/flight6.ts:271](review-file:packages/dtls/src/flight/server/flight6.ts:271)
+- 兄弟ケース（レビューでは未指摘）: ServerHello を待っていた Certificate / ServerKeyExchange のハンドラーも接続後に client を flight 5 に戻し、`verifyRemoteCertificate` が 2 回目に呼ばれる経路がありました。
+- 回帰テスト: [packages/dtls/tests/e2e/self12_stale_waiter_after_connect.test.ts:42](review-file:packages/dtls/tests/e2e/self12_stale_waiter_after_connect.test.ts:42)（3 ケース × EMS あり／なし。修正前の `c24859041` で 3 件とも flight 5 になって失敗）
+- server 側の待機（ClientKeyExchange の鍵待ち、client flight 待ち、Flight6 待ち）は待機後に `connected` を見ており、保留した Finished の解放は Finished ハンドラーを、保留したアプリケーションデータの解放は記録ごとの `connected` / 世代の確認を通ることを読んで確認しました（追加要件 42）。
+
+**計測（追加要件 41、42）**: メモリ内 transport、接続から 1.5 秒後に client の flight が 7 でない・双方向のアプリケーションデータが届かない・接続しない件数です。
+
+| 条件 | 修正前 | 修正後（`31627504c` 以降） |
+|---|---|---|
+| RSA・損失 5%（200 回、追加要件 41） | 9/200 | 0/200 |
+| RSA・損失 12%＋複製 15%＋順序入れ替え（240 回） | 24/240 | 0/240 |
+| RSA × EMS なし／あり × 上の 2 条件（各 100 回、追加要件 42） | 7、10、6、6 /100 | すべて 0/100 |
+| ECDSA × EMS なし／あり × 上の 2 条件（各 100 回） | 未計測 | すべて 0/100 |
+
+`develop` と同じ既存問題（持続的な損失で約 4.5 秒後に `handshake_failure` で打ち切る件、ServerHello に ClientHello にない `extended_master_secret` / `renegotiation_info` が入る件、DTLS 1.2 の受信側に anti-replay window がない件）は、追加要件 41・42 で別チケットとして記録しています。
+
 ## 判断理由
 
 - **報告者のパッチは取り込まない**: ECDSA P-256 専用で RSA を拒否するため、互換性を保てません。
@@ -278,6 +400,8 @@ echo しない server が message_seq 0 の新しい cookie で再チャレン�
 - **空の client Certificate は拒否する**: RFC 5246 §7.4.6 では、継続するか拒否するかを server が決めます。werift は、要求した認証を必須にします。任意にする場合は、設定の契約を別に決める必要があります。
 - **CCS は epoch 0 だけを認める**: 別の epoch を名乗る CCS で期待 epoch が進むと、正規の Finished を拒否し続けるためです。
 - **RSA 鍵長の上限は 8192 bit**: Go の crypto/tls と pion/dtls に合わせました。これより大きい鍵の検証は、ピアが CPU 消費を誘発できるためです。
+- **cookie 付き ClientHello は 65536 から番号を振る**: 番号の飛びは RFC 6347 §4.1 で許されています。独自採番の server の HVR の番号は最初の ClientHello の写しの数しか進まないため、離れた番号から始めれば衝突しません。epoch 0 を 1 始まりに戻す案は、RFC と食い違ううえ、衝突を「偶然」避けるだけなので採りませんでした。
+- **フライト単位で詰める**: 受信側の「CCS 前の Finished の保留」を緩める代わりに、送信側で CCS と Finished を分けないようにしました。検証の強さは変わりません。
 - **DTLS 1.3 エンジンの検証処理は、鍵長の上限以外は変えない**: CV と Finished は検証済みです。dual-stack で 1.2 にフォールバックした経路には、今回の 1.2 の検証が適用されます。
 
 ## レビュアーが確認すべき点・リスク
@@ -293,6 +417,8 @@ echo しない server が message_seq 0 の新しい cookie で再チャレン�
 ### 互換性と公開面
 
 - 署名や Finished が不正なピアは接続できません。changelog では Breaking change です。
+- **送信の形（`740b609b8` 以降）**: フライトの全レコードを mtu 以内でまとめて送るため、1 datagram に複数の epoch（epoch 0 の handshake と epoch 1 の Finished）が入ります。RFC 6347 §4.1.1 で許され、Chrome / Firefox / OpenSSL / BoringSSL のテストは通っていますが、Pion とは未確認です。
+- **レコード番号**: epoch 0 は 0 から、cookie 付き ClientHello 以降は 65536 から続きます。server は cookie 検証後、その番号の上から採番します。
 - `certificateRequest: true` の server は、`verifyRemoteCertificate` が未設定でも、空の client Certificate を `handshake_failure` で拒否します。`develop` では届かない CV を待ち続けていました。client 証明書を任意にする設定はありません。
 - `certificateRequest` が false の server は、要求していない client Certificate を `unexpected_message` で拒否します。以前は許容していました。
 - 公開 API の追加は、意図したものが `PeerConfig.dtls` の 2 項目です。生成ドキュメントには、`CipherContext.remoteVerifyData()`、`DtlsSocket` の protected メソッド（`clearLegacy12EarlyAppData`、`failLegacy12HandshakeVerification`、`flushLegacy12EarlyAppData`）、static 定数 `MaxHeldFinishedLength` / `MaxHeldFinishedFragments` も現れます。内部用なら `@internal` にするか検討してください。定数については `3d9b2b691` の opus のレビューも同じ提案をしています（[doc/classes/DtlsSocket.md:188](review-file:doc/classes/DtlsSocket.md:188)）。
@@ -324,7 +450,19 @@ echo しない server が message_seq 0 の新しい cookie で再チャレン�
 | OpenSSL 相手の欠落・順序逆転・大きな証明書 | [packages/dtls/tests/e2e/self12_openssl_record_recovery.test.ts:99](review-file:packages/dtls/tests/e2e/self12_openssl_record_recovery.test.ts:99) |
 | `PeerConfig.dtls` の保留上限 | [packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts:32](review-file:packages/webrtc/tests/integrate/dtlsEarlyAppDataLimits.test.ts:32) |
 
-### 今回の更新時の再実行（HEAD `63553c57b`、Node.js 24.22.3）
+### 今回の更新時点の検証（HEAD `81a98740a`、追加要件 39〜43 の各コミットで実施）
+
+以下は、各コミットの作業時に `ticket queue-command` で実行した結果です。この解説の更新自体ではテストを再実行していません。
+
+| 実行内容 | 結果 |
+|---|---|
+| `packages/dtls`: `npm run type && npm test && npm run test:boringssl`（`81a98740a` の内容） | 133 ファイル成功（1 skip）、BoringSSL 1 ファイル成功 |
+| ルート `npm run test:small`（同） | 全パッケージ成功（webrtc 151 ファイル成功、5 skip） |
+| `npm run e2e`（Chrome、同） | 27 + 3 ファイル成功 |
+| `cd e2e && npm run firefox:ci`（同） | 68 件成功、0 件失敗、9 件 skip |
+| 旧 werift server（`develop`）との往復 1.2 s の確認、損失・複製・順序入れ替えの計測 | 12-2、12-3 の表のとおり |
+
+### 前回の更新時の再実行（HEAD `63553c57b`、Node.js 24.22.3）
 
 | 実行内容 | 結果 |
 |---|---|
@@ -340,7 +478,7 @@ echo しない server が message_seq 0 の新しい cookie で再チャレン�
 
 型検査、`packages/webrtc` のテスト、`npm run doc:check` は、この更新では再実行していません。作業ツリーに別のマージ途中の変更（`changelog.md` が未解決）があるため、`changelog.md` の記述は確認していません。
 
-### 前回の解説更新時（HEAD `2ddf680f7`、Node.js 24.22.3、OpenSSL 3.0.13）
+### `2ddf680f7` の解説更新時（HEAD `2ddf680f7`、Node.js 24.22.3、OpenSSL 3.0.13）
 
 | 実行内容 | 結果 |
 |---|---|
@@ -386,6 +524,6 @@ echo しない server が message_seq 0 の新しい cookie で再チャレン�
 
 ### 未確認
 
-- Firefox（NSS）E2E の実行記録はありません。`3d9b2b691` の opus のレビューは相互接続の失敗リスクを低いと判断していますが、実測はしておらず、リリース前の確認を推奨しています。ルートの `AGENTS.md` では、Firefox E2E は `cd e2e && npm run firefox:record` で実行し、記録を変更と一緒にコミットします。
+- Firefox（NSS）E2E は CI と同じ `npm run firefox:ci` で通過しています（`81a98740a`）。`npm run firefox:record` による実行記録はコミットしていません。
 - 欠落や順序逆転の障害テストは、werift の client / server の両方を OpenSSL 相手に実行しています。BoringSSL 相手の DTLS 1.2 の障害テストは実行記録がありません（`test:boringssl` は DTLS 1.3 が対象です）。
 - Pion との相互接続と `pbt:deep` は未実施です。
