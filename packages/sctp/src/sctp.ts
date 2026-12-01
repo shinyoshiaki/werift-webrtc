@@ -1156,9 +1156,7 @@ export class SCTP {
         // The one-chunk cwnd allowance is for the Fast Retransmit; when every
         // struck chunk was abandoned there is none, so it would only linger
         // and let a later retransmission exceed cwnd.
-        this.fastRecoveryTransmit = [...this.sentQueue].some(
-          (c) => c.retransmit,
-        );
+        this.fastRecoveryTransmit = this.retransmitCount > 0;
       }
     } else if (uint32Gte(chunk.cumulativeTsn, this.fastRecoveryExit)) {
       this.fastRecoveryExit = undefined;
