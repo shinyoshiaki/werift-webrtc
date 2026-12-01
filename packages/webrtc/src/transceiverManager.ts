@@ -551,6 +551,7 @@ export class TransceiverManager {
         this.config.bandwidthEstimator,
       ),
       pendingRtp: this.config.pendingRtp,
+      retransmissionHistory: this.config.retransmissionHistory,
     });
     const receiver = new RTCRtpReceiver(this.config, kind, sender.ssrc);
     const newTransceiver = new RTCRtpTransceiver(

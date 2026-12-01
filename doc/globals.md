@@ -355,6 +355,8 @@
 - [ProbePacingController](type-aliases/ProbePacingController.md)
 - [ProbeState](type-aliases/ProbeState.md)
 - [RequireAtLeastOne](type-aliases/RequireAtLeastOne.md)
+- [RetransmissionHistoryOptions](type-aliases/RetransmissionHistoryOptions.md)
+- [RetransmissionHistoryStats](type-aliases/RetransmissionHistoryStats.md)
 - [RoundTripTimeConsumer](type-aliases/RoundTripTimeConsumer.md)
 - [RTCBundlePolicy](type-aliases/RTCBundlePolicy.md)
 - [RTCDataChannelMessageData](type-aliases/RTCDataChannelMessageData.md)
