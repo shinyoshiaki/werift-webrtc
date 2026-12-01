@@ -370,3 +370,38 @@ describe("Message.removeAttribute", () => {
     expect(request.bytes).toEqual(before);
   });
 });
+
+describe("Message.fixBytes", () => {
+  it("fixBytes keeps the bytes a message is sent with", () => {
+    // Arrange: 署名済みの Binding response と、その時点のバイト列
+    const message = bindingResponse().addMessageIntegrity(key).addFingerprint();
+    const signed = Buffer.from(message.bytes);
+
+    // Act: バイト列を固定してから属性を足す
+    message.fixBytes();
+    message.setAttribute("SOFTWARE", "changed after fixBytes");
+
+    // Assert: 送るバイト列は固定した時点のまま（MESSAGE-INTEGRITY / FINGERPRINT を計算し直さない）
+    expect(message.bytes.equals(signed)).toBe(true);
+    expect(parseMessage(message.bytes, key)).toBeDefined();
+
+    // Act: 別のバイト列を明示して固定する
+    const replay = new Message(
+      methods.BINDING,
+      classes.RESPONSE,
+      message.transactionId,
+    ).fixBytes(signed);
+
+    // Assert: 新しい Message も渡したバイト列をそのまま送る
+    expect(replay.bytes.equals(signed)).toBe(true);
+
+    // Act: 固定を解く
+    message.releaseBytes();
+
+    // Assert: 属性から改めて組み立てたバイト列になる（足した SOFTWARE が載る）
+    expect(message.bytes.equals(signed)).toBe(false);
+    expect(message.bytes.includes(Buffer.from("changed after fixBytes"))).toBe(
+      true,
+    );
+  });
+});

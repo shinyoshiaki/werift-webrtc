@@ -137,7 +137,6 @@ export class MediaDevices extends EventTarget {
 
   private attachTrackStop(track: MediaStreamTrack, stop: () => void) {
     let disposed = false;
-    const originalStop = track.stop;
     const dispose = () => {
       if (disposed) {
         return;
@@ -147,10 +146,7 @@ export class MediaDevices extends EventTarget {
       this.activeSourceStops.delete(track);
     };
 
-    track.stop = () => {
-      dispose();
-      originalStop();
-    };
+    track.onStopping.subscribe(dispose);
 
     this.activeSourceStops.set(track, dispose);
   }

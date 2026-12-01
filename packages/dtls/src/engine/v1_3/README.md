@@ -27,6 +27,7 @@ Version-neutral helpers used by both DTLS 1.2 and 1.3:
 | `host.ts`                                   | `Dtls13Host` (`this` for flight/record functions)              | shared                  |
 | `transcript.ts`                             | Handshake transcript hash                                      | all flights             |
 | `early-data-buffer.ts`                      | 256 record / 256 KiB / 2 second ordered pre-auth buffer        | shared                  |
+| `epoch0-record-sequence.ts`                 | Epoch-0 record numbers; injectable source, never moves back    | shared                  |
 | `connection-base.ts`                        | Session state, epochs, `fail` / lifecycle                      | stack foundation        |
 | `flight-tx.ts`                              | Outbound records, retransmit, anti-amp, ACK send               | all `-------->` arrows  |
 | `record-rx.ts`                              | Inbound datagrams, reassembly, allowlist, ACK/alert RX         | all `<--------` arrows  |

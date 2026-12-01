@@ -64,6 +64,8 @@ export class Dtls13Connection
   }
 
   sendHandshakeFlight = flightTx.sendHandshakeFlight;
+  nextEpoch0RecordSequence = flightTx.nextEpoch0RecordSequence;
+  useEpoch0RecordSequence = flightTx.useEpoch0RecordSequence;
   rebuildPendingFlightFromRecords = flightTx.rebuildPendingFlightFromRecords;
   refragmentPendingFlightIfNeeded = flightTx.refragmentPendingFlightIfNeeded;
   consumeSendBudget = flightTx.consumeSendBudget;
@@ -235,7 +237,7 @@ export class Dtls13Connection
           confirm: true,
         });
       } else if (!this.hasProtectedWriteKeys()) {
-        const seq = this.recordSeqEpoch0++;
+        const seq = this.nextEpoch0RecordSequence();
         const record = serializePlaintextRecord(
           ContentType.alert,
           0,

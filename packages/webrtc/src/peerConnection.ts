@@ -732,6 +732,7 @@ export class RTCPeerConnection extends EventTarget {
         currentTarget,
         eventPhase,
       })) {
+        // Allowed monkey-patch (root AGENTS.md): DOM Event dispatch state.
         Object.defineProperty(event, key, {
           value,
           configurable: true,
@@ -742,6 +743,7 @@ export class RTCPeerConnection extends EventTarget {
     setDispatchState(this, 2);
     // Fired by the connection (the user agent), not constructed by the
     // application: a trusted event (W3C DOM `isTrusted`).
+    // Allowed monkey-patch (root AGENTS.md): DOM Event `isTrusted`.
     Object.defineProperty(event, "isTrusted", {
       value: true,
       enumerable: true,
@@ -750,6 +752,7 @@ export class RTCPeerConnection extends EventTarget {
     // DOM), in the order below.
     let stopped = false;
     const stopImmediatePropagation = event.stopImmediatePropagation.bind(event);
+    // Allowed monkey-patch (root AGENTS.md): DOM stopImmediatePropagation().
     Object.defineProperty(event, "stopImmediatePropagation", {
       value: () => {
         stopped = true;

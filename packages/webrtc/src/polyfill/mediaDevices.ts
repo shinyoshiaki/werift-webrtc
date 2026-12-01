@@ -235,11 +235,10 @@ export class MediaDevices extends EventTarget {
   }
 
   private watchTrack(track: MediaStreamTrack) {
-    const originalStop = track.stop;
-    track.stop = () => {
+    // Test: tests/nonstandard/polyfillCleanup.test.ts "a track the application stops is no longer held for cleanup"
+    track.onStopping.subscribe(() => {
       this.activeStops.delete(track);
-      originalStop.call(track);
-    };
+    });
     this.activeStops.set(track, () => track.stop());
   }
 

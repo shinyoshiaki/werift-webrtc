@@ -38,8 +38,12 @@ export class Flight1 extends Flight {
     this.dtls.version = hello.clientVersion;
     this.cipher.localRandom = DtlsRandom.from(hello.random);
 
-    const packets = this.createPacket([hello]);
-    const buf = Buffer.concat(packets.map((v) => v.serialize()));
-    await this.transmit([buf]);
+    const datagram = this.createPacket([hello]);
+    // Test: tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "DTLS 1.2 client HelloVerifyRequest judgement (property)"
+    if (hello.cookie.length > 0) {
+      this.dtls.cookieClientHelloFirstRecordSequence =
+        this.dtls.peekNextRecordSequenceNumber(0);
+    }
+    await this.transmit([datagram]);
   }
 }

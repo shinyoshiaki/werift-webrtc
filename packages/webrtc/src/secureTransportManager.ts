@@ -301,6 +301,8 @@ export class SecureTransportManager {
         helloRetryRequest: this.config.dtls.helloRetryRequest,
         warp: this.config.warp,
         handshakeValidation: this.config.dtlsHandshakeValidation,
+        maxEarlyAppDataRecords: this.config.dtls.maxEarlyAppDataRecords,
+        maxEarlyAppDataBytes: this.config.dtls.maxEarlyAppDataBytes,
       },
       iceTransport,
       this.certificate,

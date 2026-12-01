@@ -1310,6 +1310,28 @@ ms
 
 > `optional` **keys?**: [`DtlsKeys`](../type-aliases/DtlsKeys.md)
 
+###### dtls.maxEarlyAppDataBytes?
+
+> `optional` **maxEarlyAppDataBytes?**: `number`
+
+Max bytes of that held data. Default 256 KiB; same rules as
+`maxEarlyAppDataRecords`.
+
+###### dtls.maxEarlyAppDataRecords?
+
+> `optional` **maxEarlyAppDataRecords?**: `number`
+
+Max application-data records held before the peer is authenticated
+(DTLS 1.2 records that overtook the peer's Finished, DTLS 1.3 early
+records, the SDP fingerprint gate). Default 256; a positive integer or
+`EARLY_APP_DATA_UNLIMITED`. Fixed once a DTLS transport exists.
+
+###### See
+
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "constructor limits reach the DTLS socket and the fingerprint gate of a connected transport"
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "the limits cannot be changed after a DTLS transport is created"
+
 ###### dtls.protocolVersions
 
 > **protocolVersions**: [`DtlsVersion`](../enumerations/DtlsVersion.md)[] \| `undefined`

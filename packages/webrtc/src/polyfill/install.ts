@@ -290,6 +290,7 @@ function restoreOwnProperty(
 ) {
   if (hadOwn) {
     if (descriptor) {
+      // Allowed monkey-patch (root AGENTS.md): the polyfill restores a global.
       Object.defineProperty(target, key, descriptor);
     }
     return;
@@ -306,6 +307,7 @@ function hasOwn(target: object, key: string) {
 function restore(target: Record<string, unknown>, previous: Snapshot) {
   for (const [key, descriptor] of Object.entries(previous)) {
     if (descriptor) {
+      // Allowed monkey-patch (root AGENTS.md): the polyfill restores a global.
       Object.defineProperty(target, key, descriptor);
     } else {
       delete target[key];
@@ -314,6 +316,7 @@ function restore(target: Record<string, unknown>, previous: Snapshot) {
 }
 
 function assign(target: Record<string, unknown>, key: string, value: unknown) {
+  // Allowed monkey-patch (root AGENTS.md): the polyfill installs a process-wide global.
   Object.defineProperty(target, key, {
     configurable: true,
     enumerable: true,

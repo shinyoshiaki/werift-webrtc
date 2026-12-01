@@ -10,6 +10,7 @@ import type { FragmentedHandshake } from "../../record/message/fragment";
 import type { EpochProtection } from "../../record/v1_3/record";
 import type { Extension } from "../../typings/domain";
 import type { Dtls13ConnectionBase } from "./connection-base";
+import type { Epoch0RecordSequenceSource } from "./epoch0-record-sequence";
 
 /** True when an async receive continuation belongs to an obsolete carrier generation. */
 export function isStaleRxGeneration(
@@ -22,6 +23,8 @@ export function isStaleRxGeneration(
 }
 
 export interface Dtls13HostMethods {
+  nextEpoch0RecordSequence(): number;
+  useEpoch0RecordSequence(source: Epoch0RecordSequenceSource): void;
   sendHandshakeFlight(
     fragments: FragmentedHandshake[],
     epoch: number,

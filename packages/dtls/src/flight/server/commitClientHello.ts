@@ -78,13 +78,14 @@ export function validateAndNegotiateClientHello(
 
           const signatureHash = Signature.fromData(extension.data).data;
           log(dtls.sessionId, "hash,signature", signatureHash);
-          const signature = signatureHash.find(
-            (v) => v.signature === cipher.signatureHashAlgorithm?.signature,
-          )?.signature;
-          const hash = signatureHash.find(
-            (v) => v.hash === cipher.signatureHashAlgorithm?.hash,
-          )?.hash;
-          if (signature == undefined || hash == undefined) {
+          // Test: tests/e2e/self12_peer_auth_signature.test.ts "a signatureHash naming sha384 signs and advertises sha256 (both roles)"
+          const signed = cipher.signedSignatureHash;
+          if (
+            !signed ||
+            !signatureHash.some(
+              (v) => v.hash === signed.hash && v.signature === signed.signature,
+            )
+          ) {
             throw new Error("invalid signatureHash");
           }
         }

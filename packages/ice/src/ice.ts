@@ -1836,12 +1836,7 @@ export class Connection implements IceConnection {
         methods.BINDING,
         classes.RESPONSE,
         verified.transactionId,
-      );
-      Object.defineProperty(replay, "bytes", {
-        configurable: true,
-        enumerable: false,
-        get: () => bytes,
-      });
+      ).fixBytes(bytes);
       protocol.sendStun(replay, addr).catch((e) => {
         log("sendStun error", e);
       });

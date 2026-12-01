@@ -9,11 +9,23 @@ import { TransportContext } from "../../src/context/transport";
 import { Flight3 } from "../../src/flight/client/flight3";
 import { flight2 } from "../../src/flight/server/flight2";
 import { HandshakeType } from "../../src/handshake/const";
-import { ClientHello } from "../../src/handshake/message/client/hello";
+import { SupportedVersions } from "../../src/handshake/extensions/supportedVersions";
 import { ServerHelloVerifyRequest } from "../../src/handshake/message/server/helloVerifyRequest";
 import { DtlsRandom } from "../../src/handshake/random";
-import { ContentType } from "../../src/record/const";
+import { AlertDesc, ContentType } from "../../src/record/const";
+import { parsePacket } from "../../src/record/receive";
+import { DTLS_1_3_VERSION, DtlsVersion } from "../../src/version";
 import { certPem, keyPem } from "../fixture";
+import {
+  arrangeFlight3Client,
+  createClientHelloHandshake,
+  createDtlsPair,
+  createHandshakeRecord,
+  createTestDtls12ClientHello,
+  observeDtlsPair,
+  sentRecordNumbers,
+  waitUntil,
+} from "../utils";
 
 const sig = {
   hash: HashAlgorithm.sha256_4,
@@ -26,32 +38,7 @@ const sig = {
  */
 test("unit/flight3: second HVR re-challenge updates cookie without throw", async () => {
   // Arrange: minimal Flight3 with lastFlight ClientHello
-  const transport = await UdpTransport.init("udp4");
-  transport.rinfo = { address: "127.0.0.1", port: 9 } as any;
-  const sent: Buffer[] = [];
-  transport.send = async (buf: Buffer) => {
-    sent.push(Buffer.from(buf));
-  };
-
-  const dtls = new DtlsContext({ transport } as any, SessionType.CLIENT);
-  dtls.flight = 1;
-  // End Flight3 retransmit loop after first send (advance past nextFlight=5)
-  dtls.flightSleep = async () => {
-    dtls.flight = 5;
-  };
-
-  const hello = new ClientHello(
-    { major: 254, minor: 253 },
-    new DtlsRandom(),
-    Buffer.alloc(0),
-    Buffer.alloc(0),
-    [0xc02f],
-    [0],
-    [],
-  );
-  dtls.lastFlight = [hello] as any;
-
-  const udp = new TransportContext(transport);
+  const { transport, sent, dtls, hello, udp } = await arrangeFlight3Client();
   const flight3 = new Flight3(udp, dtls);
 
   const hvr1 = new ServerHelloVerifyRequest(
@@ -225,7 +212,7 @@ function assertUniqueEpochRecordSeq(rows: WireHs[]) {
 /**
  * P2 unit: re-HVR は ClientHello の message_seq に合わせ、record_seq は巻き戻さない。
  */
-test("unit/flight2: HVR message_seq follows ClientHello; record_seq increases", async () => {
+test("unit/flight2: HVR echoes the message_seq and the record sequence number of the ClientHello", async () => {
   // Arrange
   const transport = await UdpTransport.init("udp4");
   const sent: Buffer[] = [];
@@ -234,21 +221,17 @@ test("unit/flight2: HVR message_seq follows ClientHello; record_seq increases", 
   };
   const dtls = new DtlsContext({ transport } as any, SessionType.SERVER);
   const udp = new TransportContext(transport);
-  const hello = new ClientHello(
-    { major: 254, minor: 253 },
-    new DtlsRandom(),
-    Buffer.alloc(0),
-    Buffer.alloc(0),
-    [0xc02f],
-    [0],
-    [],
-  );
+  const hello = createTestDtls12ClientHello();
 
-  // Act: CH seq=0 → HVR、続けて CH seq=1 → 再 HVR
-  flight2(udp, dtls)(hello, ["127.0.0.1", 9], 0);
-  flight2(udp, dtls)(hello, ["127.0.0.1", 9], 1);
+  // Act: CH（message_seq 0、レコード 7）→ HVR、続けて CH（message_seq 1、レコード 9）→ 再 HVR、
+  // その後 server が自分のレコードを 1 つ送る
+  flight2(udp, dtls)(hello, ["127.0.0.1", 9], 0, undefined, 7);
+  flight2(udp, dtls)(hello, ["127.0.0.1", 9], 1, undefined, 9);
+  const next = dtls.nextRecordSequenceNumber(0);
 
-  // Assert: handshake seq は CH に追従、record seq は epoch 0 で単調増加
+  // Assert: HVR は 1 レコードで、ClientHello の message_seq とレコード番号を返し
+  //（RFC 6347 §4.2.1 / errata 5186）、cookie 前なので server の採番（レコード番号・
+  // handshake の message_seq）は変えない
   expect(sent.length).toBe(2);
   const hvr0 = handshakeSeqsFromDatagram(sent[0]);
   const hvr1 = handshakeSeqsFromDatagram(sent[1]);
@@ -259,16 +242,19 @@ test("unit/flight2: HVR message_seq follows ClientHello; record_seq increases", 
   expect(hvr0[0].messageSeq).toBe(0);
   expect(hvr1[0].messageSeq).toBe(1);
   expect(hvr0[0].epoch).toBe(0);
-  expect(hvr1[0].epoch).toBe(0);
-  expect(hvr1[0].recordSeq).toBeGreaterThan(hvr0[0].recordSeq);
-  assertUniqueEpochRecordSeq([...hvr0, ...hvr1]);
+  expect(hvr0[0].recordSeq).toBe(7);
+  expect(hvr1[0].recordSeq).toBe(9);
+  // 未使用の epoch 0 の最初の番号 0（ClientHello の番号を引き継がない）
+  expect(next).toBe(0);
+  expect(dtls.sequenceNumber).toBe(0);
 
   await transport.close().catch(() => {});
 });
 
 /**
  * P2 E2E: cookie re-challenge の wire 上 handshake / record sequence。
- * CH1=0 → HVR1 msg=0 rec=1 → CH2=1 → HVR2 msg=1 rec>1 → CH3=2 → SH msg=2 rec>HVR2
+ * CH1=0 → HVR1 msg=0 → CH2=1 → HVR2 msg=1 rec>HVR1 → CH3=1（cookie 付き ClientHello は
+ * 再チャレンジでも message_seq 1 のまま。OpenSSL の DTLSv1_listen() に合わせる）→ SH msg=1 rec>HVR2
  */
 test("e2e/self12: re-HVR wire message_seq and record_seq progress", async () => {
   // Arrange
@@ -345,11 +331,11 @@ test("e2e/self12: re-HVR wire message_seq and record_seq progress", async () => 
   const sh = firstOfType(serverHs, HandshakeType.server_hello_2);
   const cert = firstOfType(serverHs, HandshakeType.certificate_11);
   expect(hvrCount).toBeGreaterThanOrEqual(2);
-  expect(chs.map((c) => c.messageSeq)).toEqual([0, 1, 2]);
+  expect(chs.map((c) => c.messageSeq)).toEqual([0, 1, 1]);
   expect(hvrs[0].messageSeq).toBe(0);
   expect(hvrs[1].messageSeq).toBe(1);
-  expect(sh?.messageSeq).toBe(2);
-  expect(cert?.messageSeq).toBe(3);
+  expect(sh?.messageSeq).toBe(1);
+  expect(cert?.messageSeq).toBe(2);
   expect(hvrs[0].epoch).toBe(0);
   expect(hvrs[1].epoch).toBe(0);
   expect(sh?.epoch).toBe(0);
@@ -469,3 +455,92 @@ test("e2e/openssl: re-HVR after cookie rotation completes DTLS 1.2", async () =>
     await serverTransport.close().catch(() => {});
   }
 }, 20_000);
+
+test("a pre-cookie ClientHello with the largest record number does not move the server's counters", async () => {
+  // Arrange: 正規の client と接続する server に、別の送信元から cookie なしの
+  // ClientHello（レコード番号 2^48 − 1）を先に届ける。その HelloVerifyRequest は client へ届けない
+  const pair = createDtlsPair();
+  const seen = observeDtlsPair(pair);
+  const largest = 2 ** 48 - 1;
+  pair.serverTransport.impair = (data) =>
+    parsePacket(data).some(
+      (p) => p.recordLayerHeader.sequenceNumber === largest,
+    )
+      ? []
+      : [data];
+  const spoofed = createHandshakeRecord(
+    createClientHelloHandshake({ random: new DtlsRandom() }),
+    { sequenceNumber: largest },
+  );
+
+  // Act: 偽の ClientHello を受けた後に、正規の client が接続する
+  pair.serverTransport.onData(spoofed, { address: "10.0.0.9", port: 9 } as any);
+  void pair.client.connect().catch(() => {});
+  await waitUntil(() => seen.clientConnected && seen.serverConnected, 5000);
+
+  // Assert: 偽の ClientHello は server の採番を動かさず、正規の client と接続する
+  // （server の HelloVerifyRequest 以外のレコード番号は 2^48 − 1 に届かない）
+  expect(seen.serverErrors).toEqual([]);
+  expect(seen.clientConnected && seen.serverConnected).toBe(true);
+  const own = sentRecordNumbers(pair.serverTransport.sent).filter(
+    (n) => !n.endsWith(`:${largest}`),
+  );
+  expect(own.length).toBeGreaterThan(0);
+});
+
+/**
+ * 独自に採番する server の番号が偶然 client の ClientHello のレコード番号と同じで、
+ * 使用中の cookie の HelloVerifyRequest を繰り返した場合: echo とみなして従うが、
+ * 送り直す ClientHello は cookie も message_seq も同じ（再送と同じ内容）。
+ */
+test("unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello", async () => {
+  // Arrange: cookie 付き ClientHello を送信済みの client 状態
+  const { transport, sent, dtls, hello, udp, hvr } = await arrangeFlight3Client(
+    { sentClientHello: true },
+  );
+  await new Flight3(udp, dtls).exec(hvr(0xa1), 0, 1);
+  dtls.flight = 3;
+  const current = dtls.cookieClientHelloFirstRecordSequence as number;
+  const before = { sent: sent.length, messageSeq: hello.messageSeq };
+
+  // Act: 使用中の cookie の HelloVerifyRequest が、現在の ClientHello と同じレコード番号で届く
+  await new Flight3(udp, dtls).exec(hvr(0xa1), 0, current);
+
+  // Assert: ClientHello を送り直すが、cookie と message_seq は変わらない（再送と同じ内容）
+  expect(sent.length).toBeGreaterThan(before.sent);
+  expect(hello.cookie.equals(Buffer.alloc(20, 0xa1))).toBe(true);
+  expect(hello.messageSeq).toBe(before.messageSeq);
+
+  await transport.close().catch(() => {});
+});
+
+test("a pre-cookie protocol_version alert echoes the ClientHello record number and keeps the server's counter", async () => {
+  // Arrange: DTLS 1.2 専用の server と、DTLS 1.3 だけを提示する cookie なしの ClientHello（レコード 777）
+  const pair = createDtlsPair({
+    server: { protocolVersions: [DtlsVersion.V1_2] },
+  });
+  const hello = createClientHelloHandshake({
+    random: new DtlsRandom(),
+    extraExtensions: [
+      SupportedVersions.forClient([DTLS_1_3_VERSION]).clientExtension,
+    ],
+  });
+  const before = (pair.server as any).dtls.peekNextRecordSequenceNumber(0);
+
+  // Act: 別の送信元からその ClientHello を server に届ける
+  pair.serverTransport.onData(
+    createHandshakeRecord(hello, { sequenceNumber: 777 }),
+    { address: "10.0.0.9", port: 9 } as any,
+  );
+  await waitUntil(() => pair.serverTransport.sent.length > 0, 2000);
+
+  // Assert: protocol_version の alert は ClientHello のレコード番号を返し、
+  // server の epoch 0 の採番は変わらない（cookie 前の入力で状態を変えない）
+  const [alert] = parsePacket(pair.serverTransport.sent[0]);
+  expect(alert.recordLayerHeader.contentType).toBe(ContentType.alert);
+  expect(alert.fragment[1]).toBe(AlertDesc.ProtocolVersion);
+  expect(alert.recordLayerHeader.sequenceNumber).toBe(777);
+  expect((pair.server as any).dtls.peekNextRecordSequenceNumber(0)).toBe(
+    before,
+  );
+});
