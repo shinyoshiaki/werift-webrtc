@@ -10,7 +10,7 @@ ide:
 
 ## 1. 概要
 
-`SCTP.maybeAbandon()` が `!!chunk.maxRetransmits` で判定していたため、`maxRetransmits: 0` が「制限なし」と同じに扱われ、PR-SCTP の破棄が働いていませんでした。判定を `!= undefined` に直し、`0` を「初回送信のみ・再送しない」として扱うようにしました。実装の変更は 3 箇所です。`maybeAbandon()` の判定、`strikeChunk` の破棄済みチャンクのガード、`fastRecoveryTransmit` を再送対象があるときだけ立てる変更です。残りはテストと changelog です。
+`SCTP.maybeAbandon()` が `!!chunk.maxRetransmits` で判定していたため、`maxRetransmits: 0` が「制限なし」と同じに扱われ、PR-SCTP の破棄が働いていませんでした。判定を `!= undefined` に直し、`0` を「初回送信のみ・再送しない」として扱うようにしました。実装の変更は 3 箇所です。`maybeAbandon()` の判定、`strikeChunk` の破棄済みチャンクのガード、`fastRecoveryTransmit` を再送対象があるときだけ立て、`transmitOnce()` で再送対象が残らなければ下ろす変更です。残りはテストと changelog です。
 
 `baseCommit` は最初の実装コミット `a5d38a435` です。その後のレビュー指摘への修正（`strikeChunk` のガード、共有ヘルパー移動、changelog の修正）は後続コミットに含まれます。
 
@@ -66,7 +66,7 @@ ide:
   - `expiry` と `maxRetransmits` は OR 条件。
   - 損失注入した実 SCTP ペアで、1 件目を落としても 2 件目が届く。
   - 信頼メッセージ A、`maxRetransmits: 0` の分割メッセージ B、信頼メッセージ C を並べ、B のみ破棄する。ordered / unordered の両方を検証する。
-- `receiveSackChunk` の loss 処理で、再送待ちチャンクが 1 つもないとき（全て破棄された Fast Retransmit）は `fastRecoveryTransmit` を立てないようにしました。消費されない cwnd 超過許可が残るのを防ぎます。回帰テストあり。
+- `receiveSackChunk` の loss 処理で、再送待ちチャンクが 1 つもないとき（全て破棄された Fast Retransmit）は `fastRecoveryTransmit` を立てないようにしました。また `transmitOnce()` の再送処理後に `retransmitCount === 0` なら同フラグを下ろします（期限切れで再送前に破棄された場合など）。消費されない cwnd 超過許可が残るのを防ぎます。回帰テストあり。
 - 破棄済みチャンクへの miss 報告の回帰テストを追加しました。cwnd=20000 / ssthresh=100000 に設定し、3 回の SACK 後も ssthresh が変わらず `fastRecoveryExit` が未設定であることを確認します。ガードを外すと失敗します。
 - `sentForwardTsns` / `sendMessage` を `tests/utils.ts` の共有ヘルパーに移しました。
 - `fireT3` を describe ローカルから共有ユーティリティへ移しました。[packages/sctp/tests/utils.ts:519](review-file:packages/sctp/tests/utils.ts:519) / [packages/sctp/tests/sctp.test.ts](review-diff:packages/sctp/tests/sctp.test.ts)

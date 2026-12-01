@@ -1483,6 +1483,9 @@ export class SCTP {
         retransmitEarliest = false;
       }
     }
+    // Nothing is left to resend (for example it expired while waiting for
+    // cwnd), so the Fast Retransmit allowance must not outlive it.
+    if (this.retransmitCount === 0) this.fastRecoveryTransmit = false;
 
     // Drain queued outbound DATA; retransmission pacing is controlled by RTO/T3.
     while (this.outboundQueue.length > 0) {

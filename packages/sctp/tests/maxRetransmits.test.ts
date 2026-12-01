@@ -215,6 +215,23 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
     }
   });
 
+  test("a Fast Retransmit allowance with nothing left to resend is dropped on transmit", async () => {
+    // Arrange: 再送待ちチャンクが無い (期限切れ等で破棄済み) のに許可だけが立っている状態
+    const { sctp } = createMockSctp({ established: true });
+    try {
+      await sendMessage(sctp, 100);
+      (sctp as any).fastRecoveryTransmit = true;
+
+      // Act: 送信処理を 1 回走らせる
+      await (sctp as any).transmitOnce();
+
+      // Assert: 消費されない許可は残らない
+      expect((sctp as any).fastRecoveryTransmit).toBe(false);
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
   test("expiry and maxRetransmits are OR conditions", async () => {
     // Arrange: 寿命は十分長いが再送しない設定のチャンクを送信済みにする
     const { sctp, transport } = createMockSctp({ established: true });
