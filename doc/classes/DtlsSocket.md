@@ -1124,10 +1124,11 @@ Explicit peer for this reply. Required pre-cookie so a concurrent
 
 `number`
 
-Before a valid cookie: the record number of the record answered. The
-alert echoes it (as the HelloVerifyRequest does) instead of moving
-this side's counter for unauthenticated input.
-Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie protocol_version alert echoes the ClientHello record number and keeps the server's counter"
+Pre-cookie: the record number of the record answered, echoed.
+
+**See**
+
+tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie protocol_version alert echoes the ClientHello record number and keeps the server's counter"
 
 #### Returns
 
@@ -1187,16 +1188,15 @@ Drop bridge subscriptions for a disposed or replaced 1.3 candidate.
 
 Call `options.verifyRemoteCertificate` with the received peer
 certificate. When it returns false or throws, the handshake is aborted
-with a fatal bad_certificate alert and false is returned. The callback
-runs once per adopted certificate: a retransmitted Certificate is not
-adopted again (the first copy stays), so it is not asked again either
-(a stateful callback, e.g. one that allows a certificate once, is not
-made to reject the genuine peer). A new handshake (renegotiation())
-adopts a new certificate, which is verified again.
+with a fatal bad_certificate alert and false is returned.
 
 #### Returns
 
 `boolean`
+
+#### See
+
+tests/e2e/self12_peer_auth_compat.test.ts "each role asks its verifier once although every flight arrives twice"
 
 ***
 

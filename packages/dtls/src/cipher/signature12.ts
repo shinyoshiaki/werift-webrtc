@@ -15,24 +15,15 @@ import {
   type SignatureHash,
 } from "./const";
 
-/**
- * `error.reason` message of an empty client Certificate (see also
- * {@link SERVER_SENT_NO_CERTIFICATE}), shared by the checks
- * at the Certificate (with `verifyRemoteCertificate`) and at the end of the
- * peer's flight, so both report the same reason.
- */
+// `error.reason` of an empty peer Certificate, with or without a verifier.
+// Test: tests/e2e/self12_peer_auth_signature.test.ts "a client without a certificate answers a CertificateRequest with an empty Certificate; the server fails it with handshake_failure (verifier: %s)"
+// Test: tests/e2e/self12_peer_auth_signature.test.ts "an empty server Certificate fails with handshake_failure, with and without a verifier (verifier: %s)"
 export const CLIENT_SENT_NO_CERTIFICATE =
   "certificateRequest: the client sent no certificate";
-/** See {@link CLIENT_SENT_NO_CERTIFICATE}: the server's empty Certificate. */
 export const SERVER_SENT_NO_CERTIFICATE = "server sent no certificate";
 
-/**
- * A DTLS 1.2 handshake message failed peer authentication (signature,
- * Finished, required message or algorithm checks). Carries the fatal alert
- * the receiving side sends before ending the association.
- */
+/** DTLS 1.2 peer authentication failed; `alert` is the fatal alert to send. */
 export class HandshakeVerificationError extends Error {
-  /** The fatal alert the receiving side sends for this failure. */
   readonly alert: AlertDesc;
 
   constructor(alert: AlertDesc, message: string) {
@@ -42,12 +33,7 @@ export class HandshakeVerificationError extends Error {
   }
 }
 
-/**
- * SignatureAndHashAlgorithm / SignatureScheme code points this verifier
- * understands in a TLS 1.2 ServerKeyExchange / CertificateVerify, with the
- * certificate key type they require. A scheme is only accepted when this
- * side offered it (ClientHello signature_algorithms or CertificateRequest).
- */
+// Test: tests/cipher/signature12.test.ts "accepts rsa_pss_rsae_sha256 when it was offered (dual-stack ClientHello)"
 const verifiableSchemes12: Readonly<
   Record<number, { key: "rsa" | "ec"; hash: string; pss: boolean }>
 > = Object.freeze({
@@ -62,12 +48,10 @@ const verifiableSchemes12: Readonly<
   2054: { key: "rsa", hash: "sha512", pss: true }, // rsa_pss_rsae_sha512
 });
 
-/** 16-bit code point of a TLS 1.2 SignatureAndHashAlgorithm pair. */
 export function signatureSchemeOf(pair: SignatureHash): number {
   return (pair.hash << 8) | pair.signature;
 }
 
-/** Signature algorithm the certificate key can produce in TLS 1.2. */
 function signatureAlgorithmOfKey(key: KeyObject): number | undefined {
   switch (key.asymmetricKeyType) {
     case "rsa":
@@ -78,13 +62,7 @@ function signatureAlgorithmOfKey(key: KeyObject): number | undefined {
   return undefined;
 }
 
-/**
- * Decode the peer's DTLS 1.2 Certificate message. A body that does not parse
- * or a zero-length certificate entry fails with decode_error (RFC 5246
- * §7.4.2: `opaque ASN.1Cert<1..2^24-1>`), before the certificate is cached
- * or handed to `verifyRemoteCertificate`.
- * Test: tests/e2e/self12_peer_auth_signature.test.ts "a Certificate with an empty certificate entry fails with decode_error (both roles: %s receives it)"
- */
+// Test: tests/e2e/self12_peer_auth_signature.test.ts "a Certificate with an empty certificate entry fails with decode_error (both roles: %s receives it)"
 export function decodePeerCertificate(fragment: Buffer): Certificate {
   let message: Certificate;
   try {
@@ -104,11 +82,7 @@ export function decodePeerCertificate(fragment: Buffer): Certificate {
   return message;
 }
 
-/**
- * Public key of the peer's end-entity certificate (DER). An RSA key over
- * {@link MAX_PEER_RSA_KEY_BITS} is refused before any signature is verified.
- * Test: tests/e2e/self12_peer_auth_signature.test.ts "a peer RSA key over 8192 bits is refused before its signature is verified"
- */
+// Test: tests/e2e/self12_peer_auth_signature.test.ts "a peer RSA key over 8192 bits is refused before its signature is verified"
 export function publicKeyOfCertificate(certDer: Buffer): KeyObject {
   let key: KeyObject;
   try {
@@ -131,16 +105,8 @@ export function publicKeyOfCertificate(certDer: Buffer): KeyObject {
   return key;
 }
 
-/**
- * Check that `scheme` was offered by this side and matches the certificate
- * key type, then verify `signature` over `data`.
- *
- * rsa_pkcs1_* is PKCS#1 v1.5 and ecdsa_* is DER-encoded, which is what
- * `createVerify` expects by default and what `CipherContext.signatureData` /
- * `generateKeySignature` produce; rsa_pss_rsae_* (offered by the dual-stack
- * ClientHello, RFC 8446 §4.2.3 also allows it in TLS 1.2) uses a salt as
- * long as the digest.
- */
+// Test: tests/cipher/signature12.test.ts "rejects a signature algorithm that does not match the key type (illegal_parameter)"
+// Test: tests/cipher/signature12.test.ts "rejects a %s signature made with another key (decrypt_error)"
 function verifySignature12(args: {
   key: KeyObject;
   scheme: number;
@@ -194,7 +160,6 @@ function verifySignature12(args: {
   }
 }
 
-/** Certificate key type each DTLS 1.2 ECDHE cipher suite requires. */
 function signatureAlgorithmForSuite(cipherSuite: number): number | undefined {
   switch (cipherSuite) {
     case CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195:
@@ -205,11 +170,7 @@ function signatureAlgorithmForSuite(cipherSuite: number): number | undefined {
   return undefined;
 }
 
-/**
- * The ServerECDHParams bytes of a ServerKeyExchange body
- * (`curve_type(1) || named_curve(2) || pubkey_len(1) || pubkey`), sliced
- * from the received bytes so the signed value never depends on re-encoding.
- */
+// Test: tests/cipher/signature12.test.ts "serverEcdhParamsBytes returns the received ServerECDHParams bytes and rejects a truncated or non-named-curve body"
 export function serverEcdhParamsBytes(serverKeyExchangeBody: Buffer): Buffer {
   if (serverKeyExchangeBody.length < 4) {
     throw new HandshakeVerificationError(
@@ -233,22 +194,18 @@ export function serverEcdhParamsBytes(serverKeyExchangeBody: Buffer): Buffer {
   return serverKeyExchangeBody.subarray(0, end);
 }
 
-/**
- * RFC 5246 §7.4.3 / RFC 8422 §5.4: verify the ServerKeyExchange signature
- * over `client_random || server_random || ServerECDHParams` with the server
- * certificate key, and check the key type against the selected cipher suite.
- */
+// Test: tests/cipher/signature12.test.ts "rejects a modified %s (decrypt_error)"
+// Test: tests/cipher/signature12.test.ts "rejects a certificate key that does not match the cipher suite (unsupported_certificate)"
+/** RFC 5246 §7.4.3 / RFC 8422 §5.4 */
 export function verifyServerKeyExchangeSignature(args: {
   certDer: Buffer;
   clientRandom: Buffer;
   serverRandom: Buffer;
-  /** Received ServerKeyExchange body (handshake fragment). */
   serverKeyExchangeBody: Buffer;
   hashAlgorithm: number;
   signatureAlgorithm: number;
   signature: Buffer;
   cipherSuite: number;
-  /** signature_algorithms (16-bit schemes) this side offered in ClientHello. */
   offered: readonly number[];
 }) {
   const key = publicKeyOfCertificate(args.certDer);
@@ -276,17 +233,14 @@ export function verifyServerKeyExchangeSignature(args: {
   });
 }
 
-/**
- * RFC 5246 §7.4.8: verify the client CertificateVerify signature over the
- * handshake messages from ClientHello up to (not including) CertificateVerify.
- * `algorithm` is the 16-bit SignatureAndHashAlgorithm (hash << 8 | signature).
- */
+// Test: tests/cipher/signature12.test.ts "accepts a %s CertificateVerify and rejects a modified transcript"
+// Test: tests/cipher/signature12.test.ts "rejects an algorithm outside the CertificateRequest list (illegal_parameter)"
+/** RFC 5246 §7.4.8 */
 export function verifyCertificateVerify12(args: {
   certDer: Buffer;
   transcript: Buffer;
   algorithm: number;
   signature: Buffer;
-  /** supported_signature_algorithms (16-bit schemes) sent in CertificateRequest. */
   allowed: readonly number[];
 }) {
   const key = publicKeyOfCertificate(args.certDer);
@@ -300,10 +254,8 @@ export function verifyCertificateVerify12(args: {
   });
 }
 
-/**
- * RFC 5246 §7.4.9: compare the peer's Finished verify_data with the value
- * computed from this side's transcript (constant time, length checked first).
- */
+// Test: tests/cipher/signature12.test.ts "accepts the expected verify_data and rejects a mismatch or wrong length"
+/** RFC 5246 §7.4.9 */
 export function verifyFinished12(expected: Buffer, received: Buffer) {
   if (
     received.length !== expected.length ||

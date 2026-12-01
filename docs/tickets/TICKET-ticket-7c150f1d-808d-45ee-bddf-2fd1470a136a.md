@@ -359,6 +359,11 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 45. **外部の脆弱性報告の識別子と報告管理の手続きをリポジトリ内に書かない**（ユーザーの指示）
    - pion/dtls の修正との照合（追加要件 28）で書いていた外部の脆弱性報告の識別子を、チケット・ソースのコメント（`MAX_PEER_RSA_KEY_BITS`）・テストのコメント・生成ドキュメントから削除し、照合は pion/dtls のコミット（例: `fa6e8d3`）とリリースノートで示す。報告管理の手続き（公開・状態変更）に触れていた記述も一般的な表現（「脆弱性報告」「公開時の重大度評価」）に置き換えた。以後、コミット・コメント・文書にこれらの識別子を加えない。
 
+46. **このチケットで追加したコードコメントをテストとリンクに置き換えて減らす**（ユーザーの指示）
+   - 対象は `git diff 948a001b2`（develop の取り込み先）で追加・変更されたコメント（`//`、`/* */`、TSDoc）で、`packages/dtls/src`、`packages/dtls/tests/utils.ts` / `fixture.ts`、webrtc の関連ファイル。挙動の説明は、その挙動を題名で述べるテストへの `// Test:` / `@see` リンク（題名は文字列のまま一致）に置き換え、残すのは 1 行の要約、`@internal` / `@throws` / `@param`、RFC の節、仕様からの逸脱と既知の制約、テストで示せない短い理由だけにした。関数名を言い換えるだけのコメントは削除した。追加したコメント行は約 1,020 行から約 400 行になった（develop から移動しただけのコメントは対象外）。
+   - 対応するテストがなかった主張にはテストを追加し、それぞれ実装を一時的に壊して失敗することを確認した: `tests/context/dtls.test.ts`「continueRecordSequenceFrom never moves the numbering of an epoch back」「receivedRange tells whether the received messages of a flight form a contiguous message_seq range」、`tests/e2e/self12_client_late_hvr.test.ts`「a HelloVerifyRequest that arrives after the ServerHello is ignored, even when it echoes the cookie ClientHello」、`tests/e2e/self12_client_server_flight_gap.test.ts`「a ServerKeyExchange gap that retransmissions never fill → client handshake_failure alert」、`tests/e2e/self12_server_flight_reentry.test.ts`「Flight4.exec on a server that reached Flight6 sends nothing and keeps its random」「Flight6.exec after the flights were aborted (flight 99) sends nothing」、`tests/e2e/self12_socket_change_cipher_spec.test.ts`「only a well-formed epoch-0 ChangeCipherSpec received after this side's flight starts the peer's epoch 1」、`tests/e2e/self12_socket_verify_remote_certificate.test.ts`「a server with a verifier but without certificateRequest fails with bad_certificate and a reason, without calling the verifier」、`tests/cipher/signature12.test.ts`「serverEcdhParamsBytes returns the received ServerECDHParams bytes and rejects a truncated or non-named-curve body」、`tests/record/builder.test.ts` の 3 件（2^14 の上限、ClientHello / HelloVerifyRequest を分割しない、datagram への詰め方）。`tests/flight/retransmission.test.ts` はリンクできるよう題名を `test.each` の文字列にした。
+   - `packages/dtls/src` のすべてのテスト参照がテストの題名と一致すること（スクリプト）、webrtc の `sourceTestLinks.test.ts`、生成ドキュメントの再生成を確認した。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -470,6 +475,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 43（DTLS 1.2 専用の client が HVR を 1 から独自に採番する旧 werift server と往復 500 ms 超の経路で接続し、cookie 付き ClientHello の番号が 65536 から始まる）がテストと実際の旧 server との確認で示されている。
 - [ ] 追加要件 44（changelog で DTLS 1.2 のピア認証が Bug Fixes にあり、Breaking changes は `RTCPeerConnection` 経由でも壊れる 8192 bit 超の RSA 鍵の拒否だけ）が changelog に反映されている。
 - [ ] 追加要件 45（外部の脆弱性報告の識別子と報告管理の手続きの記述がリポジトリ内にない）。
+- [ ] 追加要件 46（このチケットで追加したコードコメントが要約とテストへのリンクに置き換わり、対応するテストがなかった主張にテストがある）。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

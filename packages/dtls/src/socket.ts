@@ -74,15 +74,9 @@ const err = debug("werift-dtls : packages/dtls/src/socket.ts : err");
 export class DtlsSocket {
   /** Default upper bound (ms) for waiting until an alert has been sent. */
   static AlertSendTimeoutMs = 200;
-  /**
-   * Max `length` of a Finished held before its CCS (verify_data is 12 bytes).
-   * @internal
-   */
+  /** @internal Max `length` of a Finished held before its CCS. */
   static readonly MaxHeldFinishedLength = 64;
-  /**
-   * Max fragments of one Finished held before its CCS.
-   * @internal
-   */
+  /** @internal Max fragments of one Finished held before its CCS. */
   static readonly MaxHeldFinishedFragments = 16;
 
   public options: Options;
@@ -145,43 +139,26 @@ export class DtlsSocket {
   /** Partially received handshake messages (RFC 6347 §4.2.3). */
   private readonly reassembler = new HandshakeReassembler();
   /**
-   * DTLS 1.2 application data that decrypted with the handshake keys but
-   * arrived before the peer was authenticated (its Finished overtaken on the
-   * path). Delivered after onConnect, dropped when the handshake fails or
-   * when a record was held for {@link EARLY_APP_DATA_RETENTION_MS}.
+   * DTLS 1.2 application data received before the peer was authenticated.
+   * Test: tests/e2e/self12_peer_auth_finished.test.ts "application data that overtakes the server Finished is delivered after onConnect"
    */
   private legacy12EarlyAppData: {
     data: Buffer;
-    /** Carrier (ICE) RX generation the record was accepted in. */
     rxGeneration?: number;
-    /** `Date.now()` when the record was held (retention). */
     receivedAt: number;
   }[] = [];
   private legacy12EarlyAppDataBytes = 0;
-  /** `maxEarlyAppDataRecords` / `Bytes`, validated by the constructor. */
   private readonly maxLegacy12EarlyRecords: number;
   private readonly maxLegacy12EarlyBytes: number;
-  /** Drops a Finished held before its CCS after the 2 s retention. */
   private legacy12EarlyFinishedTimer?: ReturnType<typeof globalThis.setTimeout>;
-  /**
-   * Association-lifetime DTLS 1.2 pre-authentication application data that
-   * was dropped (over the caps, retention, stale RX generation, failure,
-   * teardown, renegotiation), for {@link earlyDataStats}.
-   */
   private legacy12EarlyDroppedPackets = 0;
   private legacy12EarlyDroppedBytes = 0;
   /**
-   * The peer's Finished that decrypted in epoch 1 but arrived before the
-   * peer's ChangeCipherSpec (UDP reordering within or across datagrams).
-   * One logical Finished (all of its fragments, RFC 6347 §4.2.3), replayed
-   * into the handshake once that CCS is accepted, dropped with the other
-   * pre-authentication records (failure, teardown, RX generation reset,
-   * renegotiation).
+   * The peer's epoch-1 Finished that arrived before its ChangeCipherSpec.
+   * Test: tests/e2e/self12_peer_auth_finished.test.ts "a Finished split into fragments that all overtake the CCS is reassembled after the CCS, without a retransmission"
    */
   private legacy12EarlyFinished?: {
-    /** Fragments of the same message_seq / length, in arrival order. */
     fragments: FragmentedHandshake[];
-    /** `Date.now()` when holding started (2 s retention, like held app data). */
     heldAt: number;
     recordEpoch: number;
     peer?: Address;
@@ -189,15 +166,12 @@ export class DtlsSocket {
     ownership: number;
     dtls: DtlsContext;
   };
-  /** Drops expired held 1.2 records (so memory is freed without new input). */
   private legacy12EarlyAppDataTimer?: ReturnType<typeof globalThis.setTimeout>;
   /** close_notify or a fatal alert was sent: no record is sent any more. */
   private alertSent = false;
   /**
-   * This side sent a fatal alert (and reported its single local
-   * DtlsAlertError). A DTLS 1.3 engine kept for the getters until close()
-   * must not report anything more (no second onError, no late onConnect /
-   * onData); its onClose still delivers the close() of a 1.3 association.
+   * This side sent a fatal alert: a kept DTLS 1.3 engine reports nothing more.
+   * Test: tests/alert.test.ts "close() after a local fatal alert"
    */
   private localFatalAlertSent = false;
   /** The alert that is being sent (shared with concurrent close calls). */
@@ -234,8 +208,7 @@ export class DtlsSocket {
     if (this.protocolVersions.includes(DtlsVersion.V1_2)) {
       assertDtls12Mtu(this.options.mtu);
     }
-    // Validate the pre-authentication limits now (a bad value throws from
-    // the constructor, not later inside the receive path).
+    // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "DTLS 1.2 rejects an invalid %s (%s) in the constructor"
     this.maxLegacy12EarlyRecords = resolveMaxEarlyAppDataRecords(
       this.options.maxEarlyAppDataRecords,
     );
@@ -286,19 +259,14 @@ export class DtlsSocket {
   }
 
   /**
-   * @internal Read-only snapshot of the pre-authentication application-data
-   * queue: the active DTLS 1.3 engine's early-data buffer, or the DTLS 1.2
-   * records held until the peer's Finished verified (with their cumulative
-   * drops).
+   * @internal Pre-authentication application data held / dropped (DTLS 1.3 or 1.2).
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "earlyDataStats reports the records held and dropped before the server Finished"
    */
   get earlyDataStats(): EarlyDataBufferStats {
     return this.engine13?.earlyDataStats ?? this.legacy12EarlyDataStats();
   }
 
-  /**
-   * DTLS 1.2 held / dropped pre-authentication application data.
-   * @internal
-   */
+  /** @internal */
   protected legacy12EarlyDataStats(): EarlyDataBufferStats {
     return {
       bufferedPackets: this.legacy12EarlyAppData.length,
@@ -308,7 +276,6 @@ export class DtlsSocket {
     };
   }
 
-  /** Count one dropped DTLS 1.2 pre-authentication application-data record. */
   private countLegacy12EarlyDrop(bytes: number) {
     this.legacy12EarlyDroppedPackets += 1;
     this.legacy12EarlyDroppedBytes += bytes;
@@ -340,14 +307,10 @@ export class DtlsSocket {
   }
 
   /**
-   * @internal Drop pre-authentication application records: the DTLS 1.3
-   * early app-data buffer and the DTLS 1.2 records held until the peer's
-   * Finished is verified (counted as dropped). A DTLS 1.2 Finished held until
-   * its ChangeCipherSpec is kept: it is handed to the handshake only while
-   * its RX generation, handshake and context are still current, so one of
-   * an abandoned attempt is dropped then, and the current attempt (e.g.
-   * after a SPED fallback) does not wait for the peer's retransmission.
-   * Failure, teardown and renegotiation() drop it as well.
+   * @internal Drop held pre-authentication application data (a held DTLS 1.2
+   * Finished is kept).
+   * @see tests/e2e/self12_peer_auth_finished.test.ts "clearEarlyDataBuffer() drops held application data but keeps a Finished held until its CCS"
+   * @see tests/e2e/self12_peer_auth_generation.test.ts "a Finished held before its ChangeCipherSpec in an old generation is not processed after a generation switch"
    */
   clearEarlyDataBuffer(): void {
     this.engine13?.clearEarlyAppData();
@@ -554,10 +517,7 @@ export class DtlsSocket {
 
   renegotiation() {
     // Terminal association must not re-init flight/cipher state (invariant:
-    // reconnect / renegotiation on a closed association is prohibited). That
-    // includes a connection that already ended (a fatal alert sent or
-    // received, close_notify, close()), also before the transport closed:
-    // its receive path drops every record, so a new handshake would stall.
+    // reconnect / renegotiation on a closed association is prohibited).
     // Test: tests/alert.test.ts "renegotiation() after a local fatal alert is rejected instead of stalling (%s)"
     if (
       this.associationTornDown ||
@@ -581,8 +541,7 @@ export class DtlsSocket {
     }
     log("renegotiation", this.sessionType);
     this.invalidateLegacy12HandshakeOwnership();
-    // Role state bound to the old DtlsContext / CipherContext (the client's
-    // Flight5, the server's Flight6) must not serve the new handshake.
+    // Test: tests/e2e/self12_peer_auth_renegotiation.test.ts "%s resets first; the new handshake connects with fresh role state"
     this.resetLegacy12RoleHandshake();
     this.connected = false;
     // Cancel retransmit timers on the *old* context before abandoning it.
@@ -592,9 +551,7 @@ export class DtlsSocket {
     this.abortAssociationWaits();
     // Fresh AbortController for the new handshake waits (previous signal aborted).
     this.associationAbort = new AbortController();
-    // Pre-authentication records of the old handshake (held application
-    // data, its retention timer, an early Finished) belong to the old keys:
-    // drop them before the context is replaced, even within one RX generation.
+    // Test: tests/e2e/self12_peer_auth_finished.test.ts "renegotiation() drops held application data and its retention timer within one RX generation"
     this.clearLegacy12EarlyAppData();
     this.cipher = new CipherContext(
       this.sessionType,
@@ -773,11 +730,9 @@ export class DtlsSocket {
   }
 
   /**
-   * Capture the DTLS 1.2 handshake an async handler starts in. The returned
-   * predicate is false once {@link renegotiation} (or a version commit)
-   * replaced that handshake, so a wait that resolves or is aborted afterwards
-   * must neither cache, verify, alert nor send for the new DtlsContext.
-   * @internal
+   * @internal Predicate: false once the handshake an async handler started in
+   * was replaced (renegotiation(), version commit).
+   * @see tests/e2e/self12_peer_auth_renegotiation.test.ts "Finished waiting for a missing CertificateVerify (the client flight wait is aborted)"
    */
   protected captureLegacy12Handshake(): () => boolean {
     const ownership = this.legacy12HandshakeOwnership;
@@ -786,10 +741,7 @@ export class DtlsSocket {
       ownership === this.legacy12HandshakeOwnership && dtls === this.dtls;
   }
 
-  /**
-   * Drop role-specific DTLS 1.2 handshake state on {@link renegotiation}.
-   * @internal
-   */
+  /** @internal Drop role-specific DTLS 1.2 handshake state on {@link renegotiation}. */
   protected resetLegacy12RoleHandshake(): void {}
 
   /** Restore transport.rinfo to pin so spoof sources do not stick for later TX fallbacks. */
@@ -885,12 +837,8 @@ export class DtlsSocket {
                   break;
                 }
                 const handshake = message.data as FragmentedHandshake;
-                // RFC 6347 §4.2.1: until a cookie-validated ClientHello is
-                // committed, a server keeps no state for the peer. Any other
-                // handshake message (a Flight5 Certificate, a Finished, ...)
-                // is dropped before the reassembler, the transcript cache
-                // and verifyRemoteCertificate, so pre-cookie input cannot
-                // change or end the association a genuine peer completes.
+                // RFC 6347 §4.2.1: no server state before a cookie-validated ClientHello.
+                // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "a Certificate injected before the cookie reaches neither the verifier nor the transcript"
                 if (
                   this.sessionType === SessionType.SERVER &&
                   !this.dtls.clientHelloCommitted &&
@@ -903,19 +851,12 @@ export class DtlsSocket {
                   );
                   break;
                 }
-                // Finished is always sent after ChangeCipherSpec, protected
-                // with the new epoch's keys. It never reaches the reassembler
-                // or the transcript cache (where it could shadow the real
-                // one) before the peer's ChangeCipherSpec: an epoch-1
-                // Finished that overtook its CCS is held until that CCS,
-                // anything else (plaintext epoch 0, other epochs) is dropped.
+                // Test: tests/e2e/self12_peer_auth_finished.test.ts "a plaintext (epoch 0) Finished injected before the real one does not block the handshake"
                 if (
                   handshake.msg_type === HandshakeType.finished_20 &&
                   !this.isAcceptableLegacy12Finished(recordEpoch)
                 ) {
-                  // UDP may deliver the Finished ahead of its CCS: hold it
-                  // until that CCS arrives instead of relying on the
-                  // peer's retransmission.
+                  // Test: tests/e2e/self12_peer_auth_finished.test.ts "a Finished that overtakes its ChangeCipherSpec is processed once the CCS arrives, without a retransmission"
                   if (
                     this.holdLegacy12EarlyFinished(
                       handshake,
@@ -961,13 +902,8 @@ export class DtlsSocket {
                   );
                   break;
                 }
-                // AEAD only proves the sender knows the record keys; the
-                // peer is authenticated once its Finished (and the
-                // CertificateVerify / ServerKeyExchange signature) verified.
-                // The peer may send data right after its own Finished
-                // (RFC 5246 §7.4.9), and UDP can deliver it before that
-                // Finished: hold it (bounded) until this side verified the
-                // peer, never hand it to onData before.
+                // AEAD alone does not authenticate the peer: hold until its Finished verified.
+                // Test: tests/e2e/self12_peer_auth_finished.test.ts "application data that overtakes a wrong server Finished is never delivered"
                 if (!this.connected) {
                   this.holdLegacy12EarlyAppData(
                     message.data as Buffer,
@@ -1240,9 +1176,8 @@ export class DtlsSocket {
   }
 
   /**
-   * Hand one received DTLS 1.2 handshake fragment to the reassembler and
-   * the flight handlers. A rejection after the async boundary only fails the
-   * association while this datagram still owns the handshake.
+   * Hand one received DTLS 1.2 handshake fragment to the reassembler and the flight handlers.
+   * Test: tests/e2e/self12_peer_auth_generation.test.ts "a server Finished handler of an old generation that resumes after its wait does not verify, alert or connect"
    */
   private processLegacy12Handshake(
     handshake: FragmentedHandshake,
@@ -1285,9 +1220,7 @@ export class DtlsSocket {
           );
           return;
         }
-        // Post-pin: handshake failure is association-fatal. A check that
-        // names its alert (e.g. decode_error of a malformed message) sends
-        // it, as the verification paths do.
+        // Post-pin: handshake failure is association-fatal.
         // Test: tests/e2e/self12_peer_auth_signature.test.ts "a malformed handshake message fails with decode_error (both roles)"
         if (error instanceof HandshakeVerificationError) {
           this.failLegacy12HandshakeVerification(error);
@@ -1299,11 +1232,9 @@ export class DtlsSocket {
   }
 
   /**
-   * Hold the peer's Finished that arrived before its ChangeCipherSpec: only
-   * an epoch-1 record (it decrypted with the handshake keys, so it comes
-   * from the key holder) while this side waits for the peer's Finished and
-   * no CCS was accepted yet. A later one replaces it. Returns false when the
-   * Finished is not held (it is then dropped).
+   * Hold an epoch-1 Finished that overtook its ChangeCipherSpec; false = drop it.
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "every 1-byte fragment of the server Finished arrives twice before the CCS → connected on the first CCS"
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "a Finished held longer than 2 s before its CCS is dropped, and the handshake completes through retransmission"
    */
   private holdLegacy12EarlyFinished(
     handshake: FragmentedHandshake,
@@ -1317,8 +1248,6 @@ export class DtlsSocket {
     }
     const waitingFlight = this.sessionType === SessionType.SERVER ? 4 : 5;
     if (this.dtls.flight < waitingFlight) return false;
-    // A Finished body is the 12-byte verify_data (RFC 5246 §7.4.9); bound
-    // what is held for a fragmented one.
     if (
       handshake.length > DtlsSocket.MaxHeldFinishedLength ||
       handshake.fragment_offset + handshake.fragment_length > handshake.length
@@ -1347,8 +1276,6 @@ export class DtlsSocket {
       current.fragments[0].message_seq === handshake.message_seq &&
       current.fragments[0].length === handshake.length;
     if (current && sameMessage) {
-      // A duplicate (the same byte range again, e.g. a retransmission that
-      // also overtook the CCS) is absorbed without using a slot.
       const duplicate = current.fragments.some(
         (f) =>
           f.fragment_offset === handshake.fragment_offset &&
@@ -1361,7 +1288,6 @@ export class DtlsSocket {
       }
       current.fragments.push(handshake);
     } else {
-      // A different message (or handshake / generation) replaces the slot.
       this.armLegacy12EarlyFinishedTimer();
       this.legacy12EarlyFinished = {
         fragments: [handshake],
@@ -1378,12 +1304,9 @@ export class DtlsSocket {
   }
 
   /**
-   * Record the peer's ChangeCipherSpec (RFC 5246 §7.1) for the current
-   * handshake: only a well-formed one (a single byte 1), received while this
-   * side waits for the peer's Finished (the server after its Flight4, the
-   * client after its Flight5) and before the handshake completed. A Finished
-   * held because it overtook this CCS is then handed to the handshake, if it
-   * still belongs to the same handshake, peer and RX generation.
+   * Accept the peer's ChangeCipherSpec and release a Finished held before it.
+   * @see tests/e2e/self12_socket_change_cipher_spec.test.ts "only a well-formed epoch-0 ChangeCipherSpec received after this side's flight starts the peer's epoch 1"
+   * @see tests/e2e/self12_peer_auth_generation.test.ts "a Finished held before its ChangeCipherSpec in an old generation is not processed after a generation switch"
    */
   private handleLegacy12ChangeCipherSpec(
     fragment: Buffer,
@@ -1404,10 +1327,7 @@ export class DtlsSocket {
       );
       return;
     }
-    // The handshake runs in epoch 0 (werift's renegotiation() restarts a
-    // fresh epoch-0 context), so the peer's CCS is an epoch-0 record that
-    // starts epoch 1. A CCS claiming another epoch is not this handshake's
-    // and must not move the epoch a Finished is expected in.
+    // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "records of an unsupported epoch (2) and a ChangeCipherSpec of epoch 1 are dropped without ending the connection"
     if (epoch !== 0) {
       log(
         this.dtls.sessionId,
@@ -1437,8 +1357,7 @@ export class DtlsSocket {
       return;
     }
     log(this.dtls.sessionId, "DTLS 1.2: process held Finished after its CCS");
-    // Every held fragment goes through the reassembler, which delivers the
-    // logical Finished once it is complete (and the handshake verifies it).
+    // Test: tests/e2e/self12_peer_auth_finished.test.ts "a Finished split into fragments that all overtake the CCS is reassembled after the CCS, without a retransmission"
     for (const fragment of held.fragments) {
       if (this.associationTornDown || this.ended) return;
       this.processLegacy12Handshake(
@@ -1451,20 +1370,14 @@ export class DtlsSocket {
   }
 
   /**
-   * A Finished is accepted only in an AEAD-protected record (epoch>0) of the
-   * epoch the peer's ChangeCipherSpec started. After the handshake completed
-   * a retransmitted Finished of that epoch is still handled (Flight6 resend).
+   * @see tests/e2e/self12_peer_auth_finished.test.ts "a plaintext (epoch 0) Finished does not complete the server handshake"
+   * @see tests/e2e/self12_peer_auth_finished.test.ts "stripping ChangeCipherSpec in both directions keeps both sides unconnected"
    */
   private isAcceptableLegacy12Finished(epoch: number) {
     return epoch > 0 && epoch === this.dtls.remoteChangeCipherSpecEpoch;
   }
 
-  /**
-   * Hold one pre-authentication 1.2 application-data record: only epoch 1
-   * (the epoch the peer's Finished starts), within the
-   * `maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` caps; the rest is
-   * dropped.
-   */
+  /** @see tests/e2e/self12_peer_auth_finished.test.ts "the hold before the server Finished is bounded by maxEarlyAppDataRecords / maxEarlyAppDataBytes" */
   private holdLegacy12EarlyAppData(
     data: Buffer,
     epoch: number,
@@ -1492,11 +1405,7 @@ export class DtlsSocket {
     this.armLegacy12EarlyAppDataTimer(now);
   }
 
-  /**
-   * Same retention as the DTLS 1.3 early buffer: a held record older than
-   * {@link EARLY_APP_DATA_RETENTION_MS} is dropped (also with
-   * `EARLY_APP_DATA_UNLIMITED` caps).
-   */
+  /** @see tests/e2e/self12_peer_auth_finished.test.ts "data held longer than the 2 s retention is dropped, also with unlimited caps" */
   private expireLegacy12EarlyAppData(now: number) {
     while (
       this.legacy12EarlyAppData.length > 0 &&
@@ -1513,7 +1422,6 @@ export class DtlsSocket {
     }
   }
 
-  /** Arm the retention timer for the oldest held record (one timer at most). */
   private armLegacy12EarlyAppDataTimer(now: number) {
     if (this.legacy12EarlyAppDataTimer || !this.legacy12EarlyAppData.length) {
       return;
@@ -1534,11 +1442,7 @@ export class DtlsSocket {
     this.legacy12EarlyAppDataTimer = timer;
   }
 
-  /**
-   * Drop held pre-authentication 1.2 records: application data and a
-   * Finished waiting for its ChangeCipherSpec.
-   * @internal
-   */
+  /** @internal Drop held DTLS 1.2 application data and a held Finished. */
   protected clearLegacy12EarlyAppData() {
     for (const { data } of this.legacy12EarlyAppData) {
       this.countLegacy12EarlyDrop(data.length);
@@ -1546,11 +1450,7 @@ export class DtlsSocket {
     this.takeLegacy12EarlyAppData();
   }
 
-  /**
-   * (Re)arm the retention timer of a newly held Finished: it is released
-   * after {@link EARLY_APP_DATA_RETENTION_MS} even if no CCS or other record
-   * arrives.
-   */
+  /** @see tests/e2e/self12_peer_auth_boundaries.test.ts "a Finished held before its CCS is released by its timer 2 s later without further input" */
   private armLegacy12EarlyFinishedTimer() {
     this.clearLegacy12EarlyFinishedTimer();
     const timer = globalThis.setTimeout(() => {
@@ -1574,7 +1474,6 @@ export class DtlsSocket {
     }
   }
 
-  /** Drop the held DTLS 1.2 application data (not a held Finished). */
   private dropLegacy12EarlyAppDataRecords() {
     for (const { data } of this.legacy12EarlyAppData) {
       this.countLegacy12EarlyDrop(data.length);
@@ -1587,7 +1486,6 @@ export class DtlsSocket {
     }
   }
 
-  /** Empty the 1.2 hold (and its timer, the early Finished) without counting. */
   private takeLegacy12EarlyAppData() {
     const held = this.legacy12EarlyAppData;
     this.legacy12EarlyFinished = undefined;
@@ -1602,12 +1500,8 @@ export class DtlsSocket {
   }
 
   /**
-   * After the peer was authenticated and onConnect fired: deliver the held
-   * 1.2 application data in arrival order. Each record is delivered only
-   * while its accept-time RX generation is still current (a record from an
-   * older ICE generation is dropped), re-checked per record because an
-   * onData listener may switch the generation.
-   * @internal
+   * @internal Deliver the held DTLS 1.2 application data after onConnect.
+   * @see tests/e2e/self12_peer_auth_generation.test.ts "a generation switch inside onData stops the delivery of the remaining held data"
    */
   protected flushLegacy12EarlyAppData() {
     this.expireLegacy12EarlyAppData(Date.now());
@@ -1632,12 +1526,8 @@ export class DtlsSocket {
   }
 
   /**
-   * DTLS 1.2 peer authentication failed (ServerKeyExchange / CertificateVerify
-   * signature, Finished, required messages): stop the flight retransmits and
-   * end the handshake with the matching fatal alert. onError receives one
-   * local {@link DtlsAlertError} whose `reason` is the verification error;
-   * connected / onConnect are never reached.
-   * @internal
+   * @internal End the handshake with the fatal alert of a failed DTLS 1.2 peer check.
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "a ServerHello lost in every transmission → client handshake_failure alert, one local DtlsAlertError"
    */
   protected failLegacy12HandshakeVerification(error: unknown) {
     err(this.dtls.sessionId, "DTLS 1.2 peer authentication failed", error);
@@ -1646,17 +1536,14 @@ export class DtlsSocket {
         ? error.alert
         : AlertDesc.HandshakeFailure;
     this.clearLegacy12EarlyAppData();
-    // The alert stops the flights (transport.stopFlights) first, so the
-    // retransmit sleepers woken below observe the stop and exit quietly.
     this.abortWithFatalAlert(alert, error);
     this.cancelLegacy12FlightTimers();
   }
 
   /**
-   * @internal Called once when this side sends a fatal alert, before
-   * onError: stop pending association waits. The dual-stack client also
-   * hard-disposes its 1.3 candidates and carrier. Must not close the
-   * transport (the alert is still being sent).
+   * @internal Called once, before onError, when this side sends a fatal alert;
+   * must not close the transport (the alert is still being sent).
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "dual-stack client whose ServerHello never arrives: one local handshake_failure, candidates released, alert delivered"
    */
   protected endAssociationOnLocalFatalAlert(): void {
     this.abortAssociationWaits();
@@ -1689,9 +1576,6 @@ export class DtlsSocket {
     this.ended = true;
     this.localFatalAlertSent = true;
     this.clearLegacy12EarlyAppData();
-    // Stop everything else this association owns (dual-stack candidates,
-    // carrier, waits) before onError, so nothing reports again afterwards.
-    // The transport itself stays open until the alert was sent.
     this.endAssociationOnLocalFatalAlert();
     this.transport.stopFlights();
     // The transport closes once the alert was sent, whatever a listener does.
@@ -1708,21 +1592,13 @@ export class DtlsSocket {
     return done;
   }
 
-  /**
-   * The peer certificate `options.verifyRemoteCertificate` already accepted
-   * in this handshake (the adopted object of the current CipherContext).
-   */
   private acceptedRemoteCertificate?: Buffer;
 
   /**
    * Call `options.verifyRemoteCertificate` with the received peer
    * certificate. When it returns false or throws, the handshake is aborted
-   * with a fatal bad_certificate alert and false is returned. The callback
-   * runs once per adopted certificate: a retransmitted Certificate is not
-   * adopted again (the first copy stays), so it is not asked again either
-   * (a stateful callback, e.g. one that allows a certificate once, is not
-   * made to reject the genuine peer). A new handshake (renegotiation())
-   * adopts a new certificate, which is verified again.
+   * with a fatal bad_certificate alert and false is returned.
+   * @see tests/e2e/self12_peer_auth_compat.test.ts "each role asks its verifier once although every flight arrives twice"
    */
   protected verifyRemoteCertificate() {
     const verify = this.options.verifyRemoteCertificate;
@@ -1731,8 +1607,7 @@ export class DtlsSocket {
     if (certificate && certificate === this.acceptedRemoteCertificate) {
       return true;
     }
-    // Only reached without a certificate by a server that set a verifier but
-    // not certificateRequest (an empty Certificate fails before this).
+    // Test: tests/e2e/self12_socket_verify_remote_certificate.test.ts "a server with a verifier but without certificateRequest fails with bad_certificate and a reason, without calling the verifier"
     let reason: unknown = certificate
       ? undefined
       : new Error(
@@ -1834,8 +1709,7 @@ export class DtlsSocket {
           return;
         }
       }
-      // The last sleep may have brought the missing message (a retransmission
-      // in the final ~0.9 s): check once more before giving up.
+      // The last sleep may have delivered the missing message.
       if (this.associationTornDown || this.associationAbort.signal.aborted) {
         f(new Error("association closed during waitForReady"));
         return;
@@ -2292,8 +2166,7 @@ export class DtlsSocket {
       .subscribe((e) => {
         // HVR soft dual transition only: do not public-error or fatal-teardown.
         if (options?.filterError?.(e)) return;
-        // After this side's fatal alert the association already reported its
-        // single local DtlsAlertError; close() disposes the kept engine.
+        // Test: tests/alert.test.ts "close() after a local fatal alert"
         if (this.localFatalAlertSent) return;
         this.connected = false;
         // Tear down association before public onError so handlers observe
@@ -2341,10 +2214,8 @@ export class DtlsSocket {
     description: number,
     dest?: Address,
     /**
-     * Before a valid cookie: the record number of the record answered. The
-     * alert echoes it (as the HelloVerifyRequest does) instead of moving
-     * this side's counter for unauthenticated input.
-     * Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie protocol_version alert echoes the ClientHello record number and keeps the server's counter"
+     * Pre-cookie: the record number of the record answered, echoed.
+     * @see tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie protocol_version alert echoes the ClientHello record number and keeps the server's counter"
      */
     echoRecordSequence?: number,
   ): Promise<void> {
@@ -2416,22 +2287,14 @@ export interface Options {
    */
   namedGroups?: readonly NamedCurveAlgorithms[];
   /**
-   * Max UDP payload (bytes) of a handshake datagram. DTLS 1.3: carrier MTU
-   * hint for handshake fragmentation. DTLS 1.2: handshake messages are
-   * fragmented so each record fits (and no plaintext record exceeds 2^14
-   * bytes), and the records of a whole flight are packed together into
-   * datagrams of at most this size (the ChangeCipherSpec always travels with
-   * the Finished when both fit).
-   * Default 1200; a larger value than a UDP datagram carries (65507) is
-   * capped to it. With DTLS 1.2 offered it must be an integer of at least 60
-   * (the unfragmented HelloVerifyRequest); a smaller value throws from the
-   * constructor. The cookie exchange (ClientHello, HelloVerifyRequest) is
-   * never fragmented, so a stateless server such as OpenSSL's
-   * `DTLSv1_listen()` gets the whole ClientHello: with an `mtu` below its
-   * size, that datagram is larger than `mtu`. Only handshake flights follow it:
-   * application data (`send()`) and alerts are one record each, sent as they
-   * are, so the application keeps its own messages within the path MTU
-   * (SCTP over DTLS does).
+   * Max UDP payload (bytes) of a handshake datagram (default 1200, capped to
+   * 65507). DTLS 1.2: an integer of at least 60, else the constructor throws;
+   * the ClientHello / HelloVerifyRequest are never fragmented, and only
+   * handshake flights follow it (application data and alerts are one record
+   * each).
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "mtu below the unfragmented HelloVerifyRequest (59) is rejected before sending"
+   * @see tests/e2e/self12_peer_auth_matrix.test.ts "mtu=70000 is capped to the UDP maximum payload (65507) with a certificate over 16 KiB"
+   * @see tests/flight/datagramPacking.test.ts "the ChangeCipherSpec and the Finished of a flight are sent in one datagram (%s)"
    */
   mtu?: number;
   /**
@@ -2440,19 +2303,16 @@ export interface Options {
    * Default 256 — sized for WebRTC DataChannel (64 KiB `maxMessageSize`
    * plus SCTP control and reorder burst).
    * Pass `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for trusted P2P with no record /
-   * byte cap (the 2 s retention still applies).
-   * DTLS 1.2 applies the same cap to epoch-1 application data that arrives
-   * before the peer's Finished was verified: it is delivered right after
-   * `onConnect`, or dropped when the handshake fails or after the same 2 s
-   * retention.
+   * byte cap (the 2 s retention still applies). Also caps DTLS 1.2 data held
+   * until the peer's Finished verified.
+   * @see tests/e2e/self12_peer_auth_finished.test.ts "the hold before the server Finished is bounded by maxEarlyAppDataRecords / maxEarlyAppDataBytes"
    */
   maxEarlyAppDataRecords?: number;
   /**
    * Max bytes of epoch-3 application data buffered before `onConnect`.
    * Default 256 KiB. Raise together with `maxEarlyAppDataRecords`, or pass
    * `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for trusted P2P with no record /
-   * byte cap (the 2 s retention still applies). Also caps the DTLS 1.2
-   * pre-`onConnect` hold (see `maxEarlyAppDataRecords`).
+   * byte cap (the 2 s retention still applies). Also caps the DTLS 1.2 hold.
    */
   maxEarlyAppDataBytes?: number;
   /**
@@ -2462,10 +2322,10 @@ export interface Options {
    * established: the client checks the server certificate before sending
    * flight 5, the server checks the client certificate before sending its
    * Finished. onError receives a {@link DtlsAlertError} with
-   * `source: "local"`. Called once per handshake for the adopted
-   * certificate: a retransmitted Certificate does not call it again. An
-   * empty DTLS 1.2 peer Certificate does not call it: it fails with
-   * handshake_failure, as without a verifier.
+   * `source: "local"`. Called once per handshake; not called for an empty
+   * DTLS 1.2 peer Certificate.
+   * @see tests/e2e/self12_peer_auth_compat.test.ts "each role asks its verifier once although every flight arrives twice"
+   * @see tests/e2e/self12_peer_auth_signature.test.ts "an empty server Certificate fails with handshake_failure, with and without a verifier (verifier: %s)"
    */
   verifyRemoteCertificate?: (certificate: Buffer) => boolean;
 }

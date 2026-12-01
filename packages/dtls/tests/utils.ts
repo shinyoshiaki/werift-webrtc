@@ -434,11 +434,7 @@ export const sentRecords = (datagrams: Buffer[]) =>
     })),
   );
 
-/**
- * Sent records without their record sequence number: a resent flight must
- * repeat the plaintext records of its first send, with new sequence numbers
- * (RFC 6347 §4.1).
- */
+/** Sent records without sequence numbers (a resend repeats them with new numbers). */
 export const recordsWithoutSequence = (datagrams: Buffer[]) =>
   sentRecords(datagrams).map(({ contentType, epoch, fragment }) => ({
     contentType,
@@ -446,18 +442,12 @@ export const recordsWithoutSequence = (datagrams: Buffer[]) =>
     fragment: fragment.toString("hex"),
   }));
 
-/** `epoch:sequenceNumber` of every sent record (each must be unique). */
 export const sentRecordNumbers = (datagrams: Buffer[]) =>
   sentRecords(datagrams).map(
     ({ epoch, sequenceNumber }) => `${epoch}:${sequenceNumber}`,
   );
 
-/**
- * Network impairment that gives the receiving peer an anti-replay window
- * (RFC 6347 §4.1.2.6), as OpenSSL / BoringSSL have: a record whose epoch /
- * sequence number was already received is discarded. `lose` drops a whole
- * datagram on the path, before it reaches the window.
- */
+/** Anti-replay window of the receiving peer (RFC 6347 §4.1.2.6, as OpenSSL / BoringSSL); `lose` drops datagrams before it. */
 export const createReplayWindowImpairment = (
   lose: (data: Buffer, index: number) => boolean = () => false,
 ) => {
@@ -586,14 +576,7 @@ export const createRefragmentingImpairment = ({
     });
 };
 
-/**
- * On-path attacker for {@link PairedTransport.impair} (the single
- * handshake-rewriting MITM of the DTLS 1.2 peer-authentication tests):
- * every unfragmented plaintext (epoch 0) handshake message of `msgType` is
- * passed to `mutate`, which returns the replacement body (the handshake
- * header length is updated) or `undefined` to drop the message. Other
- * records are forwarded unchanged.
- */
+/** On-path MITM: `mutate` rewrites (or drops, `undefined`) each unfragmented epoch-0 handshake message of `msgType`. */
 export const createHandshakeTamper = ({
   msgType,
   mutate,
@@ -640,7 +623,6 @@ export const createHandshakeTamper = ({
     });
 };
 
-/** Copy of `buf` with the byte at `index` (negative: from the end) XOR-ed. */
 export const flipByte = (buf: Buffer, index: number) => {
   const copy = Buffer.from(buf);
   const i = index < 0 ? copy.length + index : index;
@@ -648,7 +630,6 @@ export const flipByte = (buf: Buffer, index: number) => {
   return copy;
 };
 
-/** Certificate / key / signatureHash options of one key type (DTLS 1.2). */
 export const certificateOptions = (type: "ec" | "rsa") =>
   type === "rsa"
     ? {
@@ -668,20 +649,12 @@ export const certificateOptions = (type: "ec" | "rsa") =>
         },
       };
 
-/**
- * A private key of the same type that does not belong to the certificate of
- * {@link certificateOptions}: signatures made with it fail verification.
- */
 export const mismatchedKeyPem = (type: "ec" | "rsa") =>
   createCertificateKeyPair(type).privateKey.export({
     type: "pkcs8",
     format: "pem",
   }) as string;
 
-/**
- * Shared Arrange of the DTLS 1.2 peer-authentication tests: a pair made by
- * {@link createDtlsPair} whose public events are recorded.
- */
 export const observeDtlsPair = (pair: ReturnType<typeof createDtlsPair>) => {
   const seen = {
     clientConnected: false,
@@ -704,10 +677,7 @@ export const observeDtlsPair = (pair: ReturnType<typeof createDtlsPair>) => {
   return seen;
 };
 
-/**
- * The single local {@link DtlsAlertError} reported on onError, or undefined
- * (no error, another error, or more than one).
- */
+/** The only error, when it is a local DtlsAlertError; otherwise undefined. */
 export const localAlert = (errors: Error[]) => {
   const alerts = errors.filter(
     (e): e is DtlsAlertError =>
@@ -716,11 +686,7 @@ export const localAlert = (errors: Error[]) => {
   return alerts.length === 1 && errors.length === 1 ? alerts[0] : undefined;
 };
 
-/**
- * Whether a datagram sent by a DTLS 1.2 server carries its Flight6: the
- * ChangeCipherSpec or a protected (epoch > 0) handshake record (Finished).
- * Application data and alerts are not Flight6.
- */
+/** CCS or an epoch>0 handshake record (Finished); not application data / alerts. */
 export const isFlight6Datagram = (data: Buffer) =>
   parsePacket(data).some(
     (p) =>
@@ -729,15 +695,7 @@ export const isFlight6Datagram = (data: Buffer) =>
         p.recordLayerHeader.epoch > 0),
   );
 
-/**
- * Make `transport` send each DTLS record of a datagram as its own datagram,
- * as a peer that does not pack the records of a flight together does
- * (werift before it packed whole flights). Tests that reorder, hold or drop
- * a ChangeCipherSpec apart from the Finished of the same flight use it,
- * since werift now sends both in one datagram. Wraps the current `send`, so
- * call it after any `send` interception the test installs (an `impair`
- * function then sees one record per call).
- */
+/** Emulates a peer that sends each record alone (werift before flight packing); install after any `send` interception. */
 export const sendEachRecordAlone = (transport: { send: Transport["send"] }) => {
   const send = transport.send;
   transport.send = async (data: Buffer, ...rest: unknown[]) => {
@@ -751,16 +709,11 @@ export const sendEachRecordAlone = (transport: { send: Transport["send"] }) => {
   };
 };
 
-/** Whether `data` carries a ChangeCipherSpec record. */
 export const isChangeCipherSpecDatagram = (data: Buffer) =>
   parsePacket(data).some(
     (p) => p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
   );
 
-/**
- * A minimal DTLS 1.2 ClientHello (TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256, no
- * extensions) for unit tests that drive the HelloVerifyRequest flights.
- */
 export const createTestDtls12ClientHello = () =>
   new ClientHello(
     { major: 254, minor: 253 },
@@ -772,24 +725,13 @@ export const createTestDtls12ClientHello = () =>
     [],
   );
 
-/**
- * Shared Arrange of the Flight3 (HelloVerifyRequest) unit tests: a client
- * DtlsContext in flight 1 whose last flight is the ClientHello `hello`
- * (message_seq 0 already sent when `sentClientHello`), a transport that
- * records every datagram, and a retransmission sleep that ends the Flight3
- * loop after its first send.
- */
+/** Client DtlsContext in flight 1 whose Flight3 loop ends after its first send; `sent` records every datagram. */
 export const arrangeFlight3Client = async ({
   sentClientHello = false,
   dualStackCookieClientHello,
 }: {
   sentClientHello?: boolean;
-  /**
-   * The state after a dual-stack client's Flight1 sent its cookie-bearing
-   * ClientHello (message_seq 0, cookie filled with `cookieFill`): the first
-   * ClientHello went out under the record numbers `firstClientHelloRecords`,
-   * and the cookie ClientHello from `firstRecord` on.
-   */
+  /** State after a dual-stack Flight1 sent its cookie ClientHello (message_seq 0) from `firstRecord`. */
   dualStackCookieClientHello?: {
     cookieFill: number;
     firstClientHelloRecords: number[];
@@ -804,7 +746,6 @@ export const arrangeFlight3Client = async ({
   };
   const dtls = new DtlsContext({ transport } as any, SessionType.CLIENT);
   dtls.flight = 1;
-  // End the Flight3 retransmit loop after the first send (past nextFlight=5).
   dtls.flightSleep = async () => {
     dtls.flight = 5;
   };
@@ -836,7 +777,6 @@ export const arrangeFlight3Client = async ({
     dtls,
     hello,
     udp: new TransportContext(transport),
-    /** A HelloVerifyRequest whose 20-byte cookie is filled with `fill`. */
     hvr: (fill: number) =>
       new ServerHelloVerifyRequest(
         { major: 254, minor: 253 },
@@ -845,7 +785,6 @@ export const arrangeFlight3Client = async ({
   };
 };
 
-/** Poll `condition` every 10 ms; resolves true when met, false after `timeoutMs`. */
 export const waitUntil = async (condition: () => boolean, timeoutMs = 5000) => {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -855,12 +794,7 @@ export const waitUntil = async (condition: () => boolean, timeoutMs = 5000) => {
   return condition();
 };
 
-/**
- * Shared Arrange for RX-generation (ICE restart) tests: every datagram the
- * socket bound to `transport` receives carries `rxGeneration: current()`
- * unless a meta is passed explicitly. Call after the socket was created
- * (it installs `transport.onData`).
- */
+/** Tags every received datagram with `rxGeneration: current()`; call after the socket installed `onData`. */
 export const deliverWithRxGeneration = (
   transport: PairedTransport,
   current: () => number,
@@ -876,17 +810,12 @@ export const deliverWithRxGeneration = (
     meta?: { rxGeneration?: number },
   ) => deliver(data, addr, meta ?? { rxGeneration: current() })) as any;
   return {
-    /** Deliver `data` as if received in `rxGeneration`. */
     inject: (data: Buffer, rxGeneration: number) =>
       deliver(data, transport.peer?.address, { rxGeneration }),
   };
 };
 
-/**
- * Options with the multi-KB RSA certificate in `assets/large_cert.pem`
- * (2.5 KB DER): its Certificate message is larger than one DTLS 1.2
- * handshake fragment, so the sender itself splits it on the wire.
- */
+/** RSA certificate (2.5 KB DER) larger than one DTLS 1.2 handshake fragment. */
 export const largeCertificateOptions = () => ({
   cert: readFileSync(join(__dirname, "../assets/large_cert.pem"), "utf8"),
   key: readFileSync(join(__dirname, "../assets/large_key.pem"), "utf8"),
@@ -896,7 +825,6 @@ export const largeCertificateOptions = () => ({
   },
 });
 
-/** Options with a self-signed RSA certificate whose key has `bits` bits. */
 export const rsaCertificateOptionsOfSize = (bits: number) => {
   const { publicKey, privateKey } = generateKeyPairSync("rsa", {
     modulusLength: bits,
@@ -920,10 +848,7 @@ export const rsaCertificateOptionsOfSize = (bits: number) => {
   };
 };
 
-/**
- * Options with a freshly generated ECDSA P-256 certificate whose DER is over
- * 16 KiB (a long subject), larger than one plaintext record (2^14 bytes).
- */
+/** ECDSA P-256 certificate whose DER exceeds one plaintext record (2^14 bytes). */
 export const hugeCertificateOptions = () => {
   const { publicKey, privateKey } = createCertificateKeyPair("ec");
   const notBefore = new Date();
@@ -958,7 +883,6 @@ export const seededLoss = (rate: number, seed: number) => {
   };
 };
 
-/** Whether `data` is one plaintext ClientHello record (never fragmented). */
 export const carriesClientHelloOnly = (data: Buffer) => {
   const records = parsePacket(data);
   return (
@@ -969,18 +893,13 @@ export const carriesClientHelloOnly = (data: Buffer) => {
   );
 };
 
-/**
- * DTLS 1.2 wire invariants of everything one side sent: every datagram fits
- * `maxDatagram`, every plaintext record body is at most 2^14 bytes, and
- * every record has its own epoch / sequence number. Returns the violations.
- */
+/** Violations of: datagram ≤ `maxDatagram`, record plaintext ≤ 2^14, unique epoch / sequence number. */
 export const wireInvariantViolations = (
   datagrams: Buffer[],
   maxDatagram: number,
 ) => {
   const violations: string[] = [];
   for (const d of datagrams) {
-    // The cookie exchange is sent whole whatever the mtu is.
     if (d.length > maxDatagram && !carriesClientHelloOnly(d)) {
       violations.push(`datagram ${d.length} bytes`);
     }
@@ -1008,13 +927,7 @@ export const plaintextHandshakeType = (record: Buffer) => {
     : -1;
 };
 
-/**
- * Shared Arrange for tests that drive the client through the server's
- * Flight4 one message at a time: every record the server sends after its
- * HelloVerifyRequest is captured (not delivered) until `release()`.
- * `deliver(type)` hands the captured record of that handshake type to the
- * client.
- */
+/** Captures the server's Flight4 records after its HelloVerifyRequest until `release()`; `deliver(type)` hands one to the client. */
 export const captureServerFlight4 = (
   pair: ReturnType<typeof createDtlsPair>,
 ) => {

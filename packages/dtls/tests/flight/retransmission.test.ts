@@ -110,8 +110,9 @@ describe("flight resend for a repeated peer flight", () => {
     },
   ];
 
-  for (const c of cases) {
-    test(`${c.name}: a failing resend is logged, not an unhandled rejection`, async () => {
+  test.each(cases)(
+    "$name: a failing resend is logged, not an unhandled rejection",
+    async (c) => {
       // Arrange: unhandledRejection を記録する
       const unhandled: unknown[] = [];
       const onUnhandled = (reason: unknown) => unhandled.push(reason);
@@ -129,6 +130,6 @@ describe("flight resend for a repeated peer flight", () => {
       } finally {
         process.off("unhandledRejection", onUnhandled);
       }
-    });
-  }
+    },
+  );
 });

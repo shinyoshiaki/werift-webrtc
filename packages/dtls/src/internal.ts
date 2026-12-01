@@ -69,9 +69,8 @@ export function refragmentPendingFlightIfNeeded(socket: DtlsSocket): boolean {
 }
 
 /**
- * @internal Pre-authentication buffer using {@link EARLY_DATA_LIMITS}, or the
- * given `maxRecords` / `maxBytes` (same contract as
- * `Options.maxEarlyAppDataRecords` / `maxEarlyAppDataBytes`).
+ * @internal Pre-authentication buffer using {@link EARLY_DATA_LIMITS}, or
+ * `maxRecords` / `maxBytes` as `Options.maxEarlyAppDataRecords` / `maxEarlyAppDataBytes`.
  * `enabled: false` creates a zero-capacity buffer that drops every push
  * (used when early media buffering is not opted in).
  */

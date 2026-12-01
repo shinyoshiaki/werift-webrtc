@@ -55,10 +55,7 @@ const log = debug(
 export class Flight5 extends Flight {
   private cipher: CipherContext;
   private srtp: SrtpContext;
-  /**
-   * The server flight (ServerHello .. ServerHelloDone) passed the order and
-   * ServerKeyExchange signature checks; Flight5 may be sent.
-   */
+  /** The server flight passed {@link verifyServerFlight}. */
   serverFlightVerified = false;
 
   constructor(
@@ -105,16 +102,12 @@ export class Flight5 extends Flight {
     return this.dtls.handshakeCache[4]?.data.find((h) => h.msg_type === type);
   }
 
-  /**
-   * Transcript the server Finished is verified over (every handshake message
-   * up to and including this side's Finished), fixed when Flight5 is built.
-   */
+  /** Transcript the server Finished is verified over, fixed by Flight5. */
   private finishedTranscript?: Buffer;
 
   /**
-   * signature_algorithms (16-bit schemes) of the ClientHello this client
-   * sent: the pure 1.2 list or the dual-stack 1.3 list (which adds
-   * rsa_pss_rsae_sha256 a TLS 1.2 server may pick for ServerKeyExchange).
+   * signature_algorithms of the ClientHello sent (pure 1.2 or dual-stack list).
+   * @see tests/cipher/signature12.test.ts "accepts rsa_pss_rsae_sha256 when it was offered (dual-stack ClientHello)"
    */
   private offeredSignatureSchemes(): number[] {
     const hello = this.dtls.sortedHandshakeCache.find(
@@ -134,12 +127,7 @@ export class Flight5 extends Flight {
     return schemes;
   }
 
-  /**
-   * Named groups this client offered in the supported_groups
-   * (elliptic_curves) extension of the ClientHello the server answered;
-   * undefined when the ClientHello carried none (RFC 8422 §4: then the server
-   * may choose any group).
-   */
+  /** supported_groups of the ClientHello sent; undefined when absent (RFC 8422 §4). */
   private offeredNamedGroups(): number[] | undefined {
     const hello = this.dtls.sortedHandshakeCache.find(
       (h) => h.msg_type === HandshakeType.client_hello_1,
@@ -158,10 +146,7 @@ export class Flight5 extends Flight {
     return groups;
   }
 
-  /**
-   * Every server message between ServerHello and ServerHelloDone arrived
-   * (no message_seq gap), so the flight can be verified.
-   */
+  /** No message_seq gap between ServerHello and ServerHelloDone. */
   serverFlightReceived() {
     const hello = this.cachedServerMessage(HandshakeType.server_hello_2);
     const done = this.cachedServerMessage(HandshakeType.server_hello_done_14);
@@ -171,12 +156,10 @@ export class Flight5 extends Flight {
   }
 
   /**
-   * Authenticate the server flight before sending Flight5: ServerHello,
-   * Certificate, ServerKeyExchange, optional CertificateRequest and
-   * ServerHelloDone in this order, and the ServerKeyExchange signature over
-   * `client_random || server_random || ServerECDHParams` made with the key
-   * of the server certificate (RFC 5246 §7.4.3, RFC 8422 §5.4).
-   * Throws {@link HandshakeVerificationError}.
+   * Check the server flight order and its ServerKeyExchange signature
+   * (RFC 5246 §7.4.3) before Flight5.
+   * @throws {@link HandshakeVerificationError}
+   * @see tests/e2e/self12_peer_auth_signature.test.ts "server key does not match its %s certificate → client decrypt_error, no Flight5"
    */
   verifyServerFlight() {
     const hello = this.cachedServerMessage(HandshakeType.server_hello_2);
@@ -242,8 +225,7 @@ export class Flight5 extends Flight {
         "malformed ServerKeyExchange",
       );
     }
-    // RFC 8422 §5.4: the server's ECDHE parameters must use a named curve
-    // from the client's supported_groups (and the named_curve form).
+    // Test: tests/e2e/self12_peer_auth_signature.test.ts "ServerKeyExchange named curve not in the offered supported_groups ($name) → client illegal_parameter"
     const offeredGroups = this.offeredNamedGroups();
     if (
       message.ellipticCurveType !== CurveType.named_curve_3 ||
@@ -290,12 +272,8 @@ export class Flight5 extends Flight {
   }
 
   /**
-   * Whether this client has a certificate and key to authenticate with. A
-   * client without one answers a CertificateRequest with an empty
-   * Certificate and no CertificateVerify (RFC 5246 §7.4.6); the server
-   * decides whether that is acceptable (werift's fails it with
-   * handshake_failure).
-   * Test: tests/e2e/self12_peer_auth_signature.test.ts "a client without a certificate answers a CertificateRequest with an empty Certificate; the server fails it with handshake_failure (verifier: %s)"
+   * Without one, a CertificateRequest gets an empty Certificate (RFC 5246 §7.4.6).
+   * @see tests/e2e/self12_peer_auth_signature.test.ts "a client without a certificate answers a CertificateRequest with an empty Certificate; the server fails it with handshake_failure (verifier: %s)"
    */
   private get hasLocalCertificate() {
     return (
@@ -306,15 +284,11 @@ export class Flight5 extends Flight {
   }
 
   /**
-   * RFC 5246 §7.4.4 / §7.4.8: the certificate this client sends must be of a
-   * type the CertificateRequest lists, and its CertificateVerify must use a
-   * signature algorithm the CertificateRequest lists; otherwise the handshake
-   * fails with insufficient_security before Flight5 is sent (as pion/dtls),
-   * instead of sending a CertificateVerify the server must reject.
-   * Test: tests/e2e/self12_peer_auth_signature.test.ts "a CertificateRequest that does not list this client's certificate type or signature algorithm fails with insufficient_security ($name)"
+   * RFC 5246 §7.4.4 / §7.4.8, as pion/dtls.
+   * @see tests/e2e/self12_peer_auth_signature.test.ts "a CertificateRequest that does not list this client's certificate type or signature algorithm fails with insufficient_security ($name)"
    */
   private assertCertificateRequestSatisfiable() {
-    // The pair the CertificateVerify is actually signed with (sha256).
+    // Test: tests/e2e/self12_peer_auth_signature.test.ts "a signatureHash naming sha384 signs and advertises sha256 (both roles)"
     const local = this.cipher.signedSignatureHash;
     const certificateType =
       local?.signature === SignatureAlgorithm.ecdsa_3
@@ -339,10 +313,9 @@ export class Flight5 extends Flight {
   }
 
   /**
-   * RFC 5246 §7.4.9: the server Finished (received in epoch 1) must carry
-   * PRF(master_secret, "server finished", Hash(every handshake message up
-   * to and including the client Finished)). Throws
-   * {@link HandshakeVerificationError}.
+   * RFC 5246 §7.4.9.
+   * @throws {@link HandshakeVerificationError}
+   * @see tests/e2e/self12_peer_auth_finished.test.ts "server Finished verify_data mismatch → client decrypt_error, not connected (extendedMasterSecret=%s)"
    */
   verifyServerFinished(finished: FragmentedHandshake) {
     const done = this.cachedServerMessage(HandshakeType.server_hello_done_14);
@@ -368,9 +341,7 @@ export class Flight5 extends Flight {
   }
 
   async exec() {
-    // A later flight (or close, flight 99) was reached: this flight is never
-    // built again; doing so would move the handshake back to flight 5.
-    // Test: tests/e2e/self12_stale_waiter_after_connect.test.ts "e2e/self12: a Flight4 handler that wakes after connect does not touch the association" (case: ServerHelloDone waiting for a lost Certificate / ServerKeyExchange)
+    // Test: tests/e2e/self12_stale_waiter_after_connect.test.ts "%s (extended master secret on and off)"
     if (this.dtls.flight > 5) {
       log(this.dtls.sessionId, "flight5 after flight", this.dtls.flight);
       return;
@@ -400,7 +371,6 @@ export class Flight5 extends Flight {
   }
 
   private sendCertificate() {
-    // Empty without a certificate of this client (RFC 5246 §7.4.6).
     const certificate = new Certificate(
       this.hasLocalCertificate ? [Buffer.from(this.cipher.localCert)] : [],
     );
@@ -421,8 +391,7 @@ export class Flight5 extends Flight {
 
     if (!remoteKeyPair.publicKey) throw new Error("not exist");
 
-    // A ServerKeyExchange public key the curve rejects is an
-    // illegal_parameter alert (see deriveKeys of Flight6).
+    // Test: tests/e2e/self12_peer_auth_signature.test.ts "an invalid ECDHE public key fails with illegal_parameter (both roles: %s receives it)"
     let preMasterSecret: Buffer;
     try {
       preMasterSecret = prfPreMasterSecret(
@@ -503,7 +472,6 @@ export class Flight5 extends Flight {
     ];
   }
 
-  /** Finished (epoch 1) is protected with this side's write keys. */
   protected override sealRecord(record: DtlsPlaintext): Buffer {
     if (record.recordLayerHeader.epoch === 0) return record.serialize();
     return this.cipher.encryptPacket(record).serialize();
@@ -516,16 +484,10 @@ export class Flight5 extends Flight {
     const localVerifyData = this.cipher.verifyData(cache);
 
     const finish = new Finished(localVerifyData);
-    // RFC 6347 §4.1: the epoch-1 record sequence numbers start at 0, so the
-    // first send of Finished is record 0 of epoch 1; a retransmission and
-    // later records take the following numbers (none is used twice).
+    // Test: tests/record/sequenceNumber.test.ts "%s の Finished は epoch 1 の 0 番で、epoch 1 の番号は重複しない"
     this.dtls.epoch = 1;
     const datagram = this.createPacket([finish]);
-    // The server Finished covers exactly what this side hashed for its own
-    // Finished plus that Finished: the server flight verified before Flight5
-    // (ServerHello .. ServerHelloDone) and this client flight. Frozen here so
-    // a message cached later (e.g. a plaintext CertificateRequest injected
-    // after Flight5) cannot make the genuine server Finished mismatch.
+    // Test: tests/e2e/self12_peer_auth_finished.test.ts "a server message cached after Flight5 does not fail the genuine server Finished"
     this.finishedTranscript = this.dtls.transcriptBefore(
       5,
       finish.messageSeq!,
@@ -537,9 +499,7 @@ export class Flight5 extends Flight {
 }
 
 /**
- * Decode a message of the server's Flight4. A body that does not parse fails
- * with decode_error (sent as a fatal alert), not a silent teardown.
- * Test: tests/e2e/self12_peer_auth_signature.test.ts "a malformed handshake message fails with decode_error (both roles)"
+ * @see tests/e2e/self12_peer_auth_signature.test.ts "a malformed handshake message fails with decode_error (both roles)"
  */
 function decodeServerFlightMessage(handshake: FragmentedHandshake) {
   try {
@@ -549,9 +509,7 @@ function decodeServerFlightMessage(handshake: FragmentedHandshake) {
           return ServerHello.deSerialize(handshake.fragment);
         case HandshakeType.certificate_11:
           return decodePeerCertificate(handshake.fragment);
-        // ServerKeyExchange is decoded once, in verifyServerFlight: a
-        // malformed one fails with decode_error there, and its ECDHE key is
-        // adopted only after the signature verified.
+        // ServerKeyExchange: decoded in verifyServerFlight.
         case HandshakeType.certificate_request_13:
           return ServerCertificateRequest.deSerialize(handshake.fragment);
         case HandshakeType.server_hello_done_14:

@@ -269,11 +269,7 @@ export async function spawnOpensslDtls12Server(
   }
 }
 
-/**
- * Arrange: `openssl s_client -dtls1_2` connecting to a werift server on
- * `127.0.0.1:port` (OpenSSL keeps an anti-replay window, RFC 6347
- * §4.1.2.6). Stop it with `close()` (by PID).
- */
+/** `openssl s_client -dtls1_2` to `127.0.0.1:port`; `close()` stops it by PID. */
 export function spawnOpensslDtls12Client(
   port: number,
   extraArgs: string[] = [],

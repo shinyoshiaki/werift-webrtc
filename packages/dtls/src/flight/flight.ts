@@ -54,16 +54,10 @@ export abstract class Flight {
     this.sendGeneration = dtls.flightTxGeneration;
   }
 
-  /**
-   * Fragment handshake messages into the records of one datagram, in the
-   * current write epoch, and add them to the transcript. Record sequence
-   * numbers are assigned when the datagram is (re)sent.
-   */
   protected createPacket(handshakes: Handshake[]): FlightDatagram {
     const fragments = createFragments(this.dtls)(handshakes);
-    // The transcript holds every handshake message once, as if it were sent
-    // as a single fragment (RFC 6347 §4.2.6) — the same form the peer's
-    // reassembler produces — not the MTU-sized wire fragments.
+    // RFC 6347 §4.2.6: the transcript holds each message unfragmented.
+    // Test: tests/e2e/self12_peer_auth_compat.test.ts "a certificate the sender splits into several fragments connects (certificateRequest=%s, extendedMasterSecret=%s)"
     this.dtls.bufferHandshakeCache(
       wholeHandshakeMessages(fragments),
       true,
@@ -77,10 +71,7 @@ export abstract class Flight {
     }));
   }
 
-  /**
-   * Wire bytes of one record. Epoch 0 is plaintext; flights that send
-   * protected records (Finished) override this with their write cipher.
-   */
+  /** Flights that send a protected record (Finished) override this. */
   protected sealRecord(record: DtlsPlaintext): Buffer {
     if (record.recordLayerHeader.epoch !== 0) {
       throw new Error(
@@ -236,14 +227,8 @@ export abstract class Flight {
    */
   protected send = async (datagrams: FlightDatagram[]) => {
     if (this.transport.closedSignal.aborted) return [];
-    // Serialized per (re)send: fresh record sequence numbers each time.
-    // The records of the whole flight are packed together into datagrams
-    // within the DTLS 1.2 datagram size (`Options.mtu`), so a large flight
-    // never needs IP fragmentation and small records share a datagram with
-    // their neighbours: the ChangeCipherSpec travels with the Finished, so it
-    // cannot be lost alone (the receiver holds a Finished until its
-    // ChangeCipherSpec, which would otherwise cost a retransmission round).
     // Test: tests/flight/datagramPacking.test.ts "the ChangeCipherSpec and the Finished of a flight are sent in one datagram (%s)"
+    // Test: tests/flight/datagramPacking.test.ts "a lost datagram of the final flights costs no more than the flight it carried: the CCS is never lost alone"
     const maxSize = dtls12DatagramSize(this.dtls);
     const records = datagrams.flatMap((datagram) =>
       serializeFlightRecords(this.dtls, datagram, (record) => {
@@ -265,11 +250,7 @@ export abstract class Flight {
     return Promise.all(wire.map((v) => this.transport.send(v)));
   };
 
-  /**
-   * Resend the last flight once because the peer repeated its own flight
-   * ("flight twice"). Fire-and-forget like a {@link transmit} wave: a send or
-   * seal failure is logged, never left as an unhandled rejection.
-   */
+  // Test: tests/flight/retransmission.test.ts "$name: a failing resend is logged, not an unhandled rejection"
   protected resendLastFlight() {
     this.send(this.dtls.lastMessage).catch((e) => {
       if (this.dtls.flight === 99 || this.dtls.fatalError) return;
@@ -282,11 +263,6 @@ export abstract class Flight {
   }
 }
 
-/**
- * Join each ChangeCipherSpec record to the record after it (the Finished)
- * when both fit in one datagram, so {@link packDatagrams} never ends a
- * datagram between them.
- */
 const keepChangeCipherSpecWithNext = (records: Buffer[], maxSize: number) => {
   const units: Buffer[] = [];
   for (let i = 0; i < records.length; i++) {
@@ -306,11 +282,6 @@ const keepChangeCipherSpecWithNext = (records: Buffer[], maxSize: number) => {
   return units;
 };
 
-/**
- * Merge the wire fragments of each handshake message (grouped by
- * `message_seq`, in order) into one message with `fragment_offset` 0 and
- * `fragment_length === length`.
- */
 export function wholeHandshakeMessages(
   fragments: FragmentedHandshake[],
 ): FragmentedHandshake[] {

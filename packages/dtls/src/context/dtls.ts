@@ -13,17 +13,10 @@ const log = debug("werift-dtls : packages/dtls/src/context/dtls.ts : log");
 export const DTLS12_MAX_RECORD_SEQUENCE = 2 ** 48 - 1;
 
 /**
- * First epoch-0 record number of a cookie-bearing ClientHello (DTLS 1.2
- * only, and the dual-stack cookie path). A server that numbers its
- * HelloVerifyRequests itself (werift before this change: 1, 2, …) answers
- * each copy of the first ClientHello with the next number of its own, so
- * its late answer would carry the number right after the client's last
- * ClientHello copy and look like an echo of the cookie ClientHello. Starting
- * the cookie ClientHello far above any number such a server reaches with
- * HelloVerifyRequests keeps the two apart; echoing servers (werift, OpenSSL)
- * are still told apart by the echoed number. Records may skip numbers
- * (RFC 6347 §4.1). Immutable.
- * Test: tests/e2e/self12_high_latency_hvr.test.ts "connects (server numbers from $firstNumber, extendedMasterSecret=$extendedMasterSecret)"
+ * First epoch-0 record number of a cookie-bearing ClientHello, far above the
+ * numbers a server that numbers its HelloVerifyRequests itself reaches.
+ * @see tests/e2e/self12_high_latency_hvr.test.ts "connects (server numbers from $firstNumber, extendedMasterSecret=$extendedMasterSecret)"
+ * @see tests/record/sequenceNumber.test.ts "the first ClientHello of a handshake is record 0 of epoch 0, and the cookie ClientHello continues from 65536 without gaps"
  */
 export const COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE = 0x10000;
 
@@ -34,20 +27,13 @@ export class DtlsContext {
   version = { major: 255 - 1, minor: 255 - 2 };
 
   lastFlight: Handshake[] = [];
-  /**
-   * Datagrams of the last sent 1.2 flight, as unsequenced records: each
-   * (re)send stamps fresh record sequence numbers (see
-   * {@link nextRecordSequenceNumber}).
-   */
+  /** Last sent 1.2 flight, as records without sequence numbers. */
   lastMessage: FlightDatagram[] = [];
   sequenceNumber = 0;
   epoch = 0;
   /**
-   * Last record sequence number sent, per write epoch. RFC 6347 §4.1: every
-   * record of an epoch gets its own sequence number, also a retransmitted
-   * one, so a peer's replay window never discards a retransmission as a
-   * duplicate. The epoch-0 counter keeps running after the switch to epoch 1
-   * (a resent flight still contains epoch-0 records).
+   * Last record sequence number sent, per write epoch.
+   * @see tests/e2e/self12_record_sequence.test.ts "a peer with a replay window answers the retransmitted Flight5 when the server's Flight6 is lost"
    */
   private readonly lastWriteSequenceByEpoch: number[] = [];
   /** Highest epoch of a received record that was successfully decrypted. */
@@ -81,16 +67,9 @@ export class DtlsContext {
    * Older Flight3 retransmit loops observe a mismatch and stop (stale cookie).
    */
   hvrGeneration = 0;
-  /**
-   * @internal Record sequence number of the first record of the
-   * cookie-bearing ClientHello this client sent last (see Flight3).
-   */
+  /** @internal First record number of the last cookie-bearing ClientHello. */
   cookieClientHelloFirstRecordSequence?: number;
-  /**
-   * @internal Record sequence numbers this client sent ClientHello records
-   * under in this handshake: a HelloVerifyRequest carrying one of them
-   * echoes it (RFC 6347 §4.2.1); any other number is the server's own.
-   */
+  /** @internal Record numbers of the ClientHello records sent in this handshake. */
   readonly clientHelloRecordSequences = new Set<number>();
   /**
    * Association-wide flight TX generation. Bumped on hard-close / version
@@ -106,9 +85,8 @@ export class DtlsContext {
   }[] = [];
   remoteExtendedMasterSecret = false;
   /**
-   * Epoch the peer announced with its ChangeCipherSpec during the current
-   * handshake (record epoch + 1), 0 before it arrived. A Finished is only
-   * accepted in this epoch, i.e. after the peer's ChangeCipherSpec.
+   * Epoch the peer's ChangeCipherSpec announced (0 before it arrived).
+   * @see tests/e2e/self12_peer_auth_finished.test.ts "stripping ChangeCipherSpec in both directions keeps both sides unconnected"
    */
   remoteChangeCipherSpecEpoch = 0;
   /**
@@ -129,10 +107,7 @@ export class DtlsContext {
     this.sessionType = sessionType;
   }
 
-  /**
-   * Last record sequence number sent in the current write {@link epoch}
-   * (-1 before the first record; every epoch starts at 0).
-   */
+  /** Last record sequence number sent in the current write {@link epoch}. */
   get recordSequenceNumber(): number {
     return this.lastWriteSequence(this.epoch);
   }
@@ -144,7 +119,7 @@ export class DtlsContext {
   /** Allocate the next record sequence number of a write epoch. */
   nextRecordSequenceNumber(epoch = this.epoch): number {
     const next = this.lastWriteSequence(epoch) + 1;
-    // RFC 6347 §4.1: the 48-bit number must not wrap within an epoch.
+    // Test: tests/context/dtls.test.ts "the 48-bit record sequence number of an epoch does not wrap"
     if (next > DTLS12_MAX_RECORD_SEQUENCE) {
       throw new Error(`record sequence numbers of epoch ${epoch} exhausted`);
     }
@@ -158,9 +133,7 @@ export class DtlsContext {
   }
 
   /**
-   * Continue the numbering of `epoch` from `next` (never backwards): another
-   * sender of the same epoch on this association (the parked DTLS 1.3
-   * engine of a dual-stack client) used the numbers below it.
+   * @see tests/context/dtls.test.ts "continueRecordSequenceFrom never moves the numbering of an epoch back"
    */
   continueRecordSequenceFrom(epoch: number, next: number): void {
     this.lastWriteSequenceByEpoch[epoch] = Math.max(
@@ -170,8 +143,6 @@ export class DtlsContext {
   }
 
   private lastWriteSequence(epoch: number): number {
-    // Nothing sent yet: every epoch, epoch 0 included, starts at 0
-    // (RFC 6347 §4.1).
     // Test: tests/record/sequenceNumber.test.ts "every write epoch, epoch 0 included, numbers its records from 0"
     return this.lastWriteSequenceByEpoch[epoch] ?? -1;
   }
@@ -240,13 +211,8 @@ export class DtlsContext {
   }
 
   /**
-   * Handshake messages of the transcript in send order, up to a message of
-   * `flight`: every message of an earlier flight, then the messages of
-   * `flight` whose `message_seq` is below `messageSeq` (or equal to it when
-   * `inclusive`). Verification transcripts (CertificateVerify, Finished,
-   * extended master secret) are cut by sequence number instead of "whatever
-   * the cache holds when the handler runs", so a retransmitted, duplicated
-   * or reordered message never leaks into (or out of) the signed range.
+   * Transcript messages before `messageSeq` of `flight` (inclusive if asked).
+   * @see tests/cipher/signature12.test.ts "cuts the transcript by message_seq whatever order the messages were cached in"
    */
   handshakesBefore(
     flight: number,
@@ -276,9 +242,8 @@ export class DtlsContext {
   }
 
   /**
-   * Received messages of `flight` sorted by `message_seq`, and whether they
-   * form the contiguous range `fromSeq..toSeq` (no gap: every message the
-   * peer sent in between has arrived).
+   * Received messages of `flight` in `fromSeq..toSeq` and whether none is missing.
+   * @see tests/context/dtls.test.ts "receivedRange tells whether the received messages of a flight form a contiguous message_seq range"
    */
   receivedRange(flight: number, fromSeq: number, toSeq: number) {
     const messages = (this.handshakeCache[flight]?.data ?? [])

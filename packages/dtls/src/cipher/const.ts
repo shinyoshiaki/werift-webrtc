@@ -63,9 +63,9 @@ export const signatures = [
 ];
 
 /**
- * Largest peer RSA modulus (bits) a DTLS signature (ServerKeyExchange,
- * CertificateVerify) is verified with, as Go's crypto/tls and pion/dtls
- * (fa6e8d3): verifying with a larger key costs the CPU a peer
- * can make this side spend before any check fails.
+ * Largest peer RSA modulus (bits) a DTLS signature is verified with (as Go's
+ * crypto/tls and pion/dtls): a larger key would let a peer make this side
+ * spend CPU before any check fails.
+ * @see tests/e2e/self12_peer_auth_signature.test.ts "a peer RSA key over 8192 bits is refused before its signature is verified"
  */
 export const MAX_PEER_RSA_KEY_BITS = 8192;

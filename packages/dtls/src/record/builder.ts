@@ -7,41 +7,27 @@ import { DtlsPlaintext } from "./message/plaintext";
 
 export type Message = { type: number; fragment: Buffer };
 
-/**
- * Default DTLS 1.2 datagram size (bytes of UDP payload) when `Options.mtu`
- * is not set; same default as the DTLS 1.3 carrier.
- */
+/** Default `Options.mtu` (UDP payload bytes), as the DTLS 1.3 carrier. */
 export const DTLS12_DEFAULT_DATAGRAM_SIZE = 1200;
-/** DTLS record header bytes. */
 const DTLS12_RECORD_HEADER = 13;
-/** Handshake message header bytes. */
 const DTLS12_HANDSHAKE_HEADER = 12;
-/**
- * Per-record expansion of a protected (epoch>0) record for every DTLS 1.2
- * cipher suite werift negotiates (`CipherSuiteList`). Both are AES-128-GCM:
- * explicit nonce (8) + tag (16). A suite added to `CipherSuiteList` must be
- * added here too (`tests/record/builder.test.ts` checks it), otherwise the
- * fragment length would silently exceed `Options.mtu`.
- */
+// AES-128-GCM: explicit nonce (8) + tag (16).
+// Test: tests/record/builder.test.ts "every DTLS 1.2 cipher suite has a record expansion equal to its real AEAD overhead"
 export const DTLS12_RECORD_EXPANSION: Readonly<Record<number, number>> =
   Object.freeze({
     [CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195]: 8 + 16,
     [CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199]: 8 + 16,
   });
-/** The largest expansion among the suites (fragments are cut before the suite is known). */
+// Fragments are cut before the suite is known.
 const DTLS12_AEAD_OVERHEAD = Math.max(
   ...Object.values(DTLS12_RECORD_EXPANSION),
 );
-/** Largest UDP payload over IPv4 (65535 − 20 IP − 8 UDP). */
+// 65535 − 20 (IPv4) − 8 (UDP)
 export const UDP_MAX_PAYLOAD = 65_507;
-/** RFC 5246 §6.2.1 / RFC 6347 §4.1: a plaintext record body is at most 2^14 bytes. */
+// RFC 5246 §6.2.1
 const DTLS12_MAX_PLAINTEXT = 2 ** 14;
 
-/**
- * Max handshake fragment body for the current write epoch: the record must
- * fit one datagram (RFC 6347 §4.1.1.1) and its plaintext must not exceed
- * 2^14 bytes, whatever `Options.mtu` is.
- */
+// Test: tests/record/builder.test.ts "a handshake fragment fits one datagram and its plaintext never exceeds 2^14 bytes, whatever the mtu"
 export const dtls12MaxFragmentLength = (dtls: DtlsContext) =>
   Math.max(
     1,
@@ -54,25 +40,17 @@ export const dtls12MaxFragmentLength = (dtls: DtlsContext) =>
     ),
   );
 
-/**
- * Handshake messages of the cookie exchange, sent as one record each
- * (never fragmented, whatever `Options.mtu` is): a stateless server such as
- * OpenSSL's `DTLSv1_listen()` only accepts a ClientHello that arrives whole
- * in one record.
- * @see tests/e2e/self12_openssl_record_recovery.test.ts "werift client with mtu %s connects to an OpenSSL server that listens with cookies (DTLSv1_listen)"
- */
+// OpenSSL's DTLSv1_listen() only accepts a ClientHello that arrives whole.
+// Test: tests/record/builder.test.ts "a ClientHello and a HelloVerifyRequest are never fragmented, whatever the mtu"
+// Test: tests/e2e/self12_openssl_record_recovery.test.ts "werift client with mtu %s connects to an OpenSSL server that listens with cookies (DTLSv1_listen)"
 const UNFRAGMENTED_HANDSHAKES: ReadonlySet<number> = new Set([
   HandshakeType.client_hello_1,
   HandshakeType.hello_verify_request_3,
 ]);
 
-/**
- * Smallest `Options.mtu` DTLS 1.2 can honour: the unfragmented
- * HelloVerifyRequest this side sends as a server (record header, handshake
- * header, server_version, cookie length and the largest cookie, 60 bytes),
- * which is larger than one protected handshake record with a 1-byte
- * fragment (record header, handshake header, AEAD nonce / tag, one byte).
- */
+// The unfragmented HelloVerifyRequest (60 bytes) or one protected record
+// with a 1-byte fragment, whichever is larger.
+// Test: tests/e2e/self12_peer_auth_boundaries.test.ts "mtu below the unfragmented HelloVerifyRequest (59) is rejected before sending"
 export const DTLS12_MIN_DATAGRAM_SIZE = Math.max(
   DTLS12_RECORD_HEADER +
     DTLS12_HANDSHAKE_HEADER +
@@ -82,11 +60,7 @@ export const DTLS12_MIN_DATAGRAM_SIZE = Math.max(
   DTLS12_RECORD_HEADER + DTLS12_HANDSHAKE_HEADER + DTLS12_AEAD_OVERHEAD + 1,
 );
 
-/**
- * Validate `Options.mtu` for DTLS 1.2 before anything is sent: a smaller
- * value could not fit the Finished record, which would then be sent over
- * the limit (and dropped by a path that enforces it).
- */
+// Test: tests/e2e/self12_peer_auth_boundaries.test.ts "mtu below the unfragmented HelloVerifyRequest (59) is rejected before sending"
 export const assertDtls12Mtu = (mtu: number | undefined) => {
   if (mtu === undefined) return;
   if (!Number.isInteger(mtu) || mtu < DTLS12_MIN_DATAGRAM_SIZE) {
@@ -96,10 +70,7 @@ export const assertDtls12Mtu = (mtu: number | undefined) => {
   }
 };
 
-/**
- * Max UDP payload of one DTLS 1.2 handshake datagram for `dtls`:
- * `Options.mtu` (default 1200), never more than a UDP datagram can carry.
- */
+// Test: tests/record/builder.test.ts "the datagram size is capped to the UDP maximum payload"
 export const dtls12DatagramSize = (dtls: DtlsContext) =>
   Math.min(dtls.options.mtu ?? DTLS12_DEFAULT_DATAGRAM_SIZE, UDP_MAX_PAYLOAD);
 
@@ -135,23 +106,16 @@ export const createPlaintext =
     });
   };
 
-/** One record of a flight, before its record sequence number is assigned. */
+/** A flight record before its record sequence number is assigned. */
 export type FlightRecord = {
   type: number;
-  /** Write epoch of the record (0: plaintext, >0: protected). */
   epoch: number;
-  /** Plaintext record body. */
   fragment: Buffer;
 };
 
-/** The records sent together in one datagram. */
 export type FlightDatagram = FlightRecord[];
 
-/**
- * Pack sealed records into UDP datagrams of at most `maxSize` bytes, in
- * order (RFC 6347 §4.1.1.1: a record never spans datagrams). A record that
- * alone exceeds `maxSize` is sent in a datagram of its own.
- */
+// Test: tests/record/builder.test.ts "records are packed in order into datagrams of at most the size, and a larger record goes alone"
 export const packDatagrams = (records: Buffer[], maxSize: number) => {
   const datagrams: Buffer[][] = [];
   let current: Buffer[] = [];
@@ -169,14 +133,9 @@ export const packDatagrams = (records: Buffer[], maxSize: number) => {
   return datagrams.map((parts) => Buffer.concat(parts));
 };
 
-/**
- * Seal the records of one flight datagram for a (re)send. Each record gets the next
- * record sequence number of its epoch (RFC 6347 §4.1 / §4.2.4: a
- * retransmitted record carries a new sequence number, so the peer's replay
- * window does not discard it as a duplicate), then `protect` turns it into
- * wire bytes (plaintext for epoch 0, AEAD for later epochs).
- * The records are then packed into datagrams by {@link packDatagrams}.
- */
+// A resend gets new record sequence numbers (RFC 6347 §4.1 / §4.2.4).
+// Test: tests/e2e/self12_record_sequence.test.ts "every record has its own epoch / sequence number: fragments, retransmissions, a resent Flight6 and application data"
+// Test: tests/e2e/self12_record_sequence.test.ts "a peer with a replay window answers the retransmitted Flight5 when the server's Flight6 is lost"
 export const serializeFlightRecords = (
   dtls: DtlsContext,
   datagram: FlightDatagram,

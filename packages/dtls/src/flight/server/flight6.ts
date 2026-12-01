@@ -33,16 +33,15 @@ const log = debug("werift-dtls : packages/dtls/flight/server/flight6.ts");
 
 export class Flight6 extends Flight {
   private cipher: CipherContext;
-  /** Keys (master secret + AEAD) were derived from the ClientKeyExchange. */
   private keysDerived = false;
 
-  /** @internal The ClientKeyExchange keys were derived (see tryDeriveKeys). */
+  /** @internal */
   get keysReady() {
     return this.keysDerived;
   }
   /**
-   * Body of the client Finished that passed verification. A Finished
-   * retransmitted after connect only re-triggers Flight6 when it is the same.
+   * Body of the verified client Finished (a repeat of it re-sends Flight6).
+   * @see tests/e2e/self12_peer_auth_generation.test.ts "only a copy from the current RX generation makes the connected server resend Flight6"
    */
   verifiedClientFinished?: Buffer;
 
@@ -77,20 +76,17 @@ export class Flight6 extends Flight {
         }
         break;
       case HandshakeType.certificate_verify_15:
-        // Verified in verifyClientFlight once the transcript before it is
-        // complete (it may arrive before Certificate / ClientKeyExchange).
+        // Test: tests/e2e/self12_peer_auth_compat.test.ts "reordered and duplicated flights (CertificateVerify before ClientKeyExchange) connect with EMS"
         log(this.dtls.sessionId, "certificate_verify received");
         break;
       case HandshakeType.client_key_exchange_16:
       case HandshakeType.finished_20:
         break;
     }
-    // A late Certificate can complete the range the extended master secret
-    // session_hash covers, so retry after every message.
+    // Test: tests/e2e/self12_peer_auth_compat.test.ts "certificateRequest with extendedMasterSecret=%s connects"
     this.tryDeriveKeys();
   }
 
-  /** message_seq of the cookie-validated ClientHello this flight answers. */
   private clientHelloSeq() {
     return this.dtls.handshakeCache[4]?.data.find(
       (h) => h.msg_type === HandshakeType.client_hello_1,
@@ -98,14 +94,10 @@ export class Flight6 extends Flight {
   }
 
   /**
-   * Derive the master secret and AEAD keys from the ClientKeyExchange. With
-   * the extended master secret, the session_hash covers ClientHello ..
-   * ClientKeyExchange (RFC 7627 §3) and never the CertificateVerify, even
-   * when it was received first, so the keys wait until every client message
-   * before the ClientKeyExchange (the Certificate when requested) arrived.
-   * Without it the master secret depends only on the ClientKeyExchange and
-   * both randoms (RFC 5246 §8.1), so a reordered Flight5 (Certificate after
-   * the Finished) does not have to wait for a retransmission.
+   * Derive the keys once the ClientKeyExchange (and, with the extended master
+   * secret, every message before it: RFC 7627 §3) arrived.
+   * @see tests/e2e/self12_peer_auth_compat.test.ts "certificateRequest with extendedMasterSecret=%s connects"
+   * @see tests/e2e/self12_peer_auth_compat.test.ts "reordered and duplicated flights (CertificateVerify before ClientKeyExchange) connect with EMS"
    */
   private tryDeriveKeys() {
     if (this.keysDerived) return;
@@ -145,8 +137,8 @@ export class Flight6 extends Flight {
   }
 
   /**
-   * The client flight up to its Finished has arrived without a gap (every
-   * message_seq between the ClientHello and the Finished).
+   * No message_seq gap between the ClientHello and the client Finished.
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "a CertificateVerify gap that retransmissions never fill → server handshake_failure alert"
    */
   clientFlightReceived() {
     const chSeq = this.clientHelloSeq();
@@ -158,10 +150,10 @@ export class Flight6 extends Flight {
   }
 
   /**
-   * Authenticate the client flight before Flight6 / connect: the expected
-   * messages in order, the CertificateVerify signature with the client
-   * certificate key (RFC 5246 §7.4.8) and the client Finished verify_data
-   * (§7.4.9). Throws {@link HandshakeVerificationError}.
+   * Check the client flight order, CertificateVerify (RFC 5246 §7.4.8) and
+   * Finished (§7.4.9) before Flight6.
+   * @throws {@link HandshakeVerificationError}
+   * @see tests/e2e/self12_peer_auth_signature.test.ts "client key does not match its %s certificate → server decrypt_error, no Flight6"
    */
   verifyClientFlight() {
     const chSeq = this.clientHelloSeq();
@@ -188,10 +180,8 @@ export class Flight6 extends Flight {
         "client flight is incomplete or out of order",
       );
     }
-    // certificateRequest: the client must authenticate with a certificate
-    // and prove its key with CertificateVerify. An empty Certificate is
-    // refused (RFC 5246 §7.4.6 leaves this to the server; werift requires
-    // client authentication whenever it asks for it).
+    // werift requires the authentication it requests (RFC 5246 §7.4.6
+    // leaves an empty Certificate to the server).
     const certificateRequested = !!this.dtls.options.certificateRequest;
     const expected = [
       certificateRequested && HandshakeType.certificate_11,
@@ -215,8 +205,7 @@ export class Flight6 extends Flight {
       actual.some((t, i) => t !== expected[i])
     ) {
       throw new HandshakeVerificationError(
-        // A certificate without its CertificateVerify fails the handshake
-        // (RFC 5246 §7.4.8); any other shape is an unexpected message.
+        // Test: tests/e2e/self12_peer_auth_signature.test.ts "client sends a Certificate without CertificateVerify → server handshake_failure"
         certificateRequested &&
           !actual.includes(HandshakeType.certificate_verify_15)
           ? AlertDesc.HandshakeFailure
@@ -249,7 +238,7 @@ export class Flight6 extends Flight {
         transcript: this.dtls.transcriptBefore(5, cv.message_seq),
         algorithm: message.algorithm,
         signature: message.signature,
-        // The supported_signature_algorithms sent in CertificateRequest.
+        // Test: tests/e2e/self12_peer_auth_signature.test.ts "CertificateVerify algorithm outside CertificateRequest → server illegal_parameter"
         allowed: signatures.map(signatureSchemeOf),
       });
       log(this.dtls.sessionId, "certificate_verify verified");
@@ -266,8 +255,7 @@ export class Flight6 extends Flight {
   }
 
   async exec() {
-    // A later flight (or close, flight 99) was reached: this flight is never
-    // built again; doing so would move the handshake back to flight 6.
+    // Test: tests/e2e/self12_server_flight_reentry.test.ts "Flight6.exec after the flights were aborted (flight 99) sends nothing"
     if (this.dtls.flight > 6) {
       log(this.dtls.sessionId, "flight6 after flight", this.dtls.flight);
       return;
@@ -295,9 +283,7 @@ export class Flight6 extends Flight {
   }
 
   private sendFinished(): FlightDatagram {
-    // Every handshake message up to and including the (verified) client
-    // Finished, cut by its message_seq: a message cached after it (e.g. a
-    // plaintext message injected later) must not change the transcript.
+    // Test: tests/cipher/signature12.test.ts "cuts the transcript by message_seq whatever order the messages were cached in"
     const clientFinished = this.dtls.handshakeCache[5]?.data.find(
       (h) => h.msg_type === HandshakeType.finished_20,
     );
@@ -308,15 +294,11 @@ export class Flight6 extends Flight {
     const localVerifyData = this.cipher.verifyData(cache);
     const finish = new Finished(localVerifyData);
 
-    // RFC 6347 §4.1: the epoch-1 record sequence numbers start at 0, so the
-    // first send of Finished is record 0 of epoch 1; a resent Flight6 (the
-    // client repeated its flight) and application data take the following
-    // numbers (none is used twice).
+    // Test: tests/record/sequenceNumber.test.ts "%s の Finished は epoch 1 の 0 番で、epoch 1 の番号は重複しない"
     this.dtls.epoch = 1;
     return this.createPacket([finish]);
   }
 
-  /** Finished (epoch 1) is protected with this side's write keys. */
   protected override sealRecord(record: DtlsPlaintext): Buffer {
     if (record.recordLayerHeader.epoch === 0) return record.serialize();
     return this.cipher.encryptPacket(record).serialize();
@@ -341,9 +323,6 @@ function deriveKeys(
   )
     throw new Error("not exist");
 
-  // A ClientKeyExchange public key the curve rejects (wrong length, an
-  // all-zero X25519 key or shared secret, a P-256 point off the curve) is an
-  // illegal_parameter alert, not a silent teardown.
   // Test: tests/e2e/self12_peer_auth_signature.test.ts "an invalid ECDHE public key fails with illegal_parameter (both roles: %s receives it)"
   let preMasterSecret: Buffer;
   try {

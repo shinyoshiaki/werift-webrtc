@@ -227,7 +227,7 @@ export class DtlsServer extends DtlsSocket {
 
   private flight6?: Flight6;
 
-  /** renegotiation(): the old Flight6 belongs to the replaced DtlsContext. @internal */
+  /** @internal */
   protected resetLegacy12RoleHandshake(): void {
     this.flight6 = undefined;
   }
@@ -253,8 +253,7 @@ export class DtlsServer extends DtlsSocket {
   ) => {
     if (this.engine13) return;
     const rxGeneration = meta?.rxGeneration;
-    // Ownership of the handshake this datagram started in: renegotiation()
-    // keeps the RX generation but replaces the DtlsContext.
+    // Test: tests/e2e/self12_peer_auth_renegotiation.test.ts "Finished waiting for a missing CertificateVerify (the client flight wait is aborted)"
     const ownsHandshake = this.captureLegacy12Handshake();
     const isActive = () =>
       ownsHandshake() &&
@@ -454,8 +453,6 @@ export class DtlsServer extends DtlsSocket {
                 // UDP without pin: keep listening (do not DoS the server).
                 // Authenticated-single-peer (ICE): handshake failed with the
                 // only peer — association-fatal.
-                // RFC 5246 §7.2.2: no acceptable set of parameters is a
-                // handshake_failure alert, not a silent teardown.
                 // Test: tests/e2e/self12_peer_auth_signature.test.ts "a cookie-validated ClientHello without a common parameter fails with handshake_failure on an authenticated path"
                 if (this.hasAssociationPeerAuth()) {
                   this.failLegacy12HandshakeVerification(
@@ -469,11 +466,8 @@ export class DtlsServer extends DtlsSocket {
               }
               this.dtls.clientHelloCommitted = true;
               this.dtls.cookie = Buffer.from(clientHello.cookie);
-              // The HelloVerifyRequests echoed this client's record numbers
-              // (flight2, stateless): continue above the cookie-validated
-              // ClientHello's, so no record of this side repeats one of them,
-              // as OpenSSL's DTLSv1_listen() does. Only a number that leaves
-              // the 48-bit space room is taken (it comes from the peer).
+              // Continue above the echoed ClientHello number (as OpenSSL), if
+              // it leaves 48-bit room.
               // Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie ClientHello with the largest record number does not move the server's counters"
               if (
                 recordSequence !== undefined &&
@@ -503,9 +497,6 @@ export class DtlsServer extends DtlsSocket {
           {
             if (this.connected || this.associationTornDown) return;
             if (!isActive()) return;
-            // A client Certificate / CertificateVerify this side did not ask
-            // for (certificateRequest off) ends the handshake before it is
-            // cached or handed to verifyRemoteCertificate.
             // Test: tests/e2e/self12_peer_auth_signature.test.ts "an unrequested client Certificate fails with unexpected_message before verifyRemoteCertificate"
             if (
               !this.options.certificateRequest &&
@@ -536,9 +527,6 @@ export class DtlsServer extends DtlsSocket {
               this.failLegacy12HandshakeVerification(error);
               return;
             }
-            // An empty client Certificate fails with handshake_failure (and
-            // the same reason) whether or not a verifier is set; the verifier
-            // is only asked about a certificate.
             // Test: tests/e2e/self12_peer_auth_signature.test.ts "a client without a certificate answers a CertificateRequest with an empty Certificate; the server fails it with handshake_failure (verifier: %s)"
             if (
               handshake.msg_type === HandshakeType.certificate_11 &&
@@ -559,10 +547,6 @@ export class DtlsServer extends DtlsSocket {
             ) {
               return;
             }
-            // With the extended master secret the keys wait for every client
-            // message before the ClientKeyExchange; one that never arrives
-            // fails with handshake_failure instead of a silent stall (the
-            // Finished cannot be decrypted without the keys).
             // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "a client message before the ClientKeyExchange that never arrives fails with handshake_failure (extended master secret)"
             if (
               handshake.msg_type === HandshakeType.client_key_exchange_16 &&
@@ -599,10 +583,8 @@ export class DtlsServer extends DtlsSocket {
               // The client retransmitted Flight5: our Flight6 (ChangeCipherSpec
               // + Finished, which has no retransmission timer of its own) was
               // lost. Send it again (RFC 6347 §4.2.4) without re-entering the
-              // connect path (onConnect fires once). Only the very Finished
-              // that was verified re-triggers it.
-              // A copy from an old ICE RX generation or a replaced handshake
-              // does not make this side send again.
+              // connect path (onConnect fires once).
+              // Test: tests/e2e/self12_peer_auth_generation.test.ts "only a copy from the current RX generation makes the connected server resend Flight6"
               if (
                 isActive() &&
                 !this.handshakeStopped &&
@@ -616,10 +598,8 @@ export class DtlsServer extends DtlsSocket {
               }
               return;
             }
-            // The Finished decrypts only with the keys of a ClientKeyExchange,
-            // which creates Flight6, so this wait normally resolves at once;
-            // if it does not, the client flight is incomplete: fail with the
-            // same handshake_failure as the gap wait below.
+            // Normally resolves at once: the Finished decrypts only with the
+            // ClientKeyExchange keys, which create Flight6.
             try {
               await this.waitForReady(() => !!this.flight6);
             } catch (error) {
@@ -641,13 +621,8 @@ export class DtlsServer extends DtlsSocket {
             if (!isActive() || this.connected) return;
             this.flight6?.handleHandshake(handshake);
 
-            // Every client message between the ClientHello and the Finished
-            // (Certificate, ClientKeyExchange, CertificateVerify) must have
-            // arrived; Flight5 retransmits fill gaps left by loss/reordering.
-            // Flight5 retransmits get the whole waitForReady budget (~4.5 s)
-            // to fill a gap. A gap that remains on the current handshake is
-            // a missing message (e.g. CertificateVerify): fail with a fatal
-            // alert instead of a silent teardown.
+            // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "a CertificateVerify gap that retransmissions never fill → server handshake_failure alert"
+            // Test: tests/e2e/self12_peer_auth_compat.test.ts "re-fragmented flights with a lost fragment connect with mutual auth"
             try {
               await this.waitForReady(
                 () => !!this.flight6?.clientFlightReceived(),
@@ -668,9 +643,7 @@ export class DtlsServer extends DtlsSocket {
               );
               return;
             }
-            // close/fatal or an ICE generation change during waitForReady
-            // must not verify, alert, Flight6.exec or onConnect: a stale
-            // datagram's handler must not fail the current association.
+            // Test: tests/e2e/self12_peer_auth_generation.test.ts "a server Finished handler of an old generation that resumes after its wait does not verify, alert or connect"
             if (
               !isActive() ||
               this.handshakeStopped ||
@@ -685,13 +658,11 @@ export class DtlsServer extends DtlsSocket {
               !this.cipher.remoteCertificate
             ) {
               // A verifier needs the client certificate (certificateRequest).
-              // With certificateRequest, a missing Certificate is judged by
-              // verifyClientFlight like without a verifier.
+              // Test: tests/e2e/self12_peer_auth_signature.test.ts "certificateRequest with a verifier fails a client flight without a Certificate like without one (handshake_failure)"
               this.verifyRemoteCertificate();
               return;
             }
-            // Peer authentication: CertificateVerify signature and client
-            // Finished verify_data must pass before our Finished / connect.
+            // Test: tests/e2e/self12_peer_auth_signature.test.ts "client key does not match its %s certificate → server decrypt_error, no Flight6"
             if (!this.flight6.verifiedClientFinished) {
               try {
                 this.flight6.verifyClientFlight();

@@ -39,12 +39,8 @@ export const flight2 =
 
     dtls.flight = 2;
 
-    // The HelloVerifyRequest echoes both numbers of the ClientHello it
-    // answers: the handshake message_seq (errata 5186) and the record
-    // sequence number (RFC 6347 §4.2.1, as OpenSSL's DTLSv1_listen()), so a
-    // client can tell a late answer to an older ClientHello copy from a
-    // re-challenge of its current one. It is stateless: an unauthenticated
-    // ClientHello changes none of this side's counters.
+    // Stateless: echoes the ClientHello's message_seq (errata 5186) and
+    // record number (RFC 6347 §4.2.1).
     // Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight2: HVR echoes the message_seq and the record sequence number of the ClientHello"
     // Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie ClientHello with the largest record number does not move the server's counters"
 
@@ -67,7 +63,7 @@ export const flight2 =
       },
       cookie,
     );
-    // One record: the cookie exchange is never fragmented.
+    // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "with the smallest mtu (60) the cookie exchange is sent whole and the HelloVerifyRequest echoes the ClientHello record number"
     helloVerifyReq.messageSeq = clientHelloMessageSeq;
     const fragment = helloVerifyReq.toFragment();
     const recordSequence =

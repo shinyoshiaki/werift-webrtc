@@ -43,13 +43,8 @@ export class CipherContext {
   namedCurve!: NamedCurveAlgorithms;
   signatureHashAlgorithm?: SignatureHash;
 
-  /**
-   * The (hash, signature) pair this side's DTLS 1.2 signatures (ServerKeyExchange,
-   * CertificateVerify) are made with: always SHA-256 with the configured
-   * signature algorithm, whatever hash `signatureHash` names. Negotiation and
-   * the advertised algorithm use this pair so they match what is signed.
-   * Test: tests/e2e/self12_peer_auth_signature.test.ts "a signatureHash naming sha384 signs and advertises sha256 (both roles)"
-   */
+  // DTLS 1.2 signatures are always SHA-256, whatever `signatureHash` names.
+  // Test: tests/e2e/self12_peer_auth_signature.test.ts "a signatureHash naming sha384 signs and advertises sha256 (both roles)"
   get signedSignatureHash(): SignatureHash | undefined {
     const configured = this.signatureHashAlgorithm;
     return configured
@@ -160,12 +155,9 @@ export class CipherContext {
     else return prfVerifyDataServer(this.masterSecret, buf);
   }
 
-  /**
-   * verify_data the peer must send in its Finished (RFC 5246 §7.4.9): the
-   * PRF with the peer role's label ("server finished" on the client,
-   * "client finished" on the server) over the handshake messages before it.
-   * {@link verifyData} computes this side's own Finished.
-   */
+  /** verify_data the peer's Finished must carry (RFC 5246 §7.4.9). */
+  // Test: tests/e2e/self12_peer_auth_finished.test.ts "server Finished verify_data mismatch → client decrypt_error, not connected (extendedMasterSecret=%s)"
+  // Test: tests/e2e/self12_peer_auth_finished.test.ts "client Finished verify_data mismatch → server decrypt_error, not connected (extendedMasterSecret=%s)"
   remoteVerifyData(buf: Buffer) {
     if (this.sessionType === SessionType.CLIENT)
       return prfVerifyDataServer(this.masterSecret, buf);

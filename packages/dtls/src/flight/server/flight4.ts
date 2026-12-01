@@ -46,8 +46,7 @@ export class Flight4 extends Flight {
     clientHello: ClientHello,
     certificateRequest: boolean = false,
   ) {
-    // A later flight (or close, flight 99) was reached: never rebuild
-    // Flight4 (new server random / ECDHE) for a late duplicate ClientHello.
+    // Test: tests/e2e/self12_server_flight_reentry.test.ts "Flight4.exec on a server that reached Flight6 sends nothing and keeps its random"
     if (this.dtls.flight > 4) {
       log(this.dtls.sessionId, "flight4 after flight", this.dtls.flight);
       return;

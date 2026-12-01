@@ -78,8 +78,7 @@ export function validateAndNegotiateClientHello(
 
           const signatureHash = Signature.fromData(extension.data).data;
           log(dtls.sessionId, "hash,signature", signatureHash);
-          // RFC 5246 §7.4.1.4.1: the pair this side signs with
-          // (ServerKeyExchange) must be one the client offered.
+          // Test: tests/e2e/self12_peer_auth_signature.test.ts "a signatureHash naming sha384 signs and advertises sha256 (both roles)"
           const signed = cipher.signedSignatureHash;
           if (
             !signed ||

@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import { CipherSuite, NamedCurveAlgorithm } from "../../src/cipher/const";
 import {
   HandshakeVerificationError,
+  serverEcdhParamsBytes,
   verifyCertificateVerify12,
   verifyFinished12,
   verifyServerKeyExchangeSignature,
@@ -170,6 +171,38 @@ describe("signature12: verifyServerKeyExchangeSignature", () => {
 
     // Assert: 署名方式（rsa）が証明書の鍵種別（ECDSA）と合わないので illegal_parameter になる
     expect(alert).toBe(AlertDesc.IllegalParameter);
+  });
+});
+
+describe("signature12: serverEcdhParamsBytes", () => {
+  test("serverEcdhParamsBytes returns the received ServerECDHParams bytes and rejects a truncated or non-named-curve body", () => {
+    // Arrange: 署名付きの SKE 本文と、その ServerECDHParams 部分（curve_type || named_curve || 長さ || 公開鍵）
+    const { serverKeyExchangeBody } = arrangeServerKeyExchange("ec");
+    const paramsLength = 4 + serverKeyExchangeBody[3];
+
+    // Act: 正しい本文、公開鍵が途中で切れた本文、named_curve 以外の curve_type の本文を渡す
+    const params = serverEcdhParamsBytes(serverKeyExchangeBody);
+    const truncated = alertOf(() =>
+      serverEcdhParamsBytes(
+        serverKeyExchangeBody.subarray(0, paramsLength - 1),
+      ),
+    );
+    const short = alertOf(() =>
+      serverEcdhParamsBytes(serverKeyExchangeBody.subarray(0, 3)),
+    );
+    const explicitCurve = Buffer.from(serverKeyExchangeBody);
+    explicitCurve[0] = 1;
+    const notNamed = alertOf(() => serverEcdhParamsBytes(explicitCurve));
+
+    // Assert: 受信したバイト列そのもの（再エンコードしない）を返し、途中で切れた本文は decode_error、
+    // named_curve 以外は illegal_parameter になる
+    expect(params.equals(serverKeyExchangeBody.subarray(0, paramsLength))).toBe(
+      true,
+    );
+    expect(params.buffer).toBe(serverKeyExchangeBody.buffer);
+    expect(truncated).toBe(AlertDesc.DecodeError);
+    expect(short).toBe(AlertDesc.DecodeError);
+    expect(notNamed).toBe(AlertDesc.IllegalParameter);
   });
 });
 

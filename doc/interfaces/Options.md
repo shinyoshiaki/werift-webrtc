@@ -60,8 +60,7 @@ validates strictly.
 Max bytes of epoch-3 application data buffered before `onConnect`.
 Default 256 KiB. Raise together with `maxEarlyAppDataRecords`, or pass
 `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for trusted P2P with no record /
-byte cap (the 2 s retention still applies). Also caps the DTLS 1.2
-pre-`onConnect` hold (see `maxEarlyAppDataRecords`).
+byte cap (the 2 s retention still applies). Also caps the DTLS 1.2 hold.
 
 ***
 
@@ -74,11 +73,12 @@ Max epoch-3 application-data records buffered before `onConnect`
 Default 256 — sized for WebRTC DataChannel (64 KiB `maxMessageSize`
 plus SCTP control and reorder burst).
 Pass `EARLY_APP_DATA_UNLIMITED` (`Infinity`) for trusted P2P with no record /
-byte cap (the 2 s retention still applies).
-DTLS 1.2 applies the same cap to epoch-1 application data that arrives
-before the peer's Finished was verified: it is delivered right after
-`onConnect`, or dropped when the handshake fails or after the same 2 s
-retention.
+byte cap (the 2 s retention still applies). Also caps DTLS 1.2 data held
+until the peer's Finished verified.
+
+#### See
+
+tests/e2e/self12_peer_auth_finished.test.ts "the hold before the server Finished is bounded by maxEarlyAppDataRecords / maxEarlyAppDataBytes"
 
 ***
 
@@ -86,22 +86,17 @@ retention.
 
 > `optional` **mtu?**: `number`
 
-Max UDP payload (bytes) of a handshake datagram. DTLS 1.3: carrier MTU
-hint for handshake fragmentation. DTLS 1.2: handshake messages are
-fragmented so each record fits (and no plaintext record exceeds 2^14
-bytes), and the records of a whole flight are packed together into
-datagrams of at most this size (the ChangeCipherSpec always travels with
-the Finished when both fit).
-Default 1200; a larger value than a UDP datagram carries (65507) is
-capped to it. With DTLS 1.2 offered it must be an integer of at least 60
-(the unfragmented HelloVerifyRequest); a smaller value throws from the
-constructor. The cookie exchange (ClientHello, HelloVerifyRequest) is
-never fragmented, so a stateless server such as OpenSSL's
-`DTLSv1_listen()` gets the whole ClientHello: with an `mtu` below its
-size, that datagram is larger than `mtu`. Only handshake flights follow it:
-application data (`send()`) and alerts are one record each, sent as they
-are, so the application keeps its own messages within the path MTU
-(SCTP over DTLS does).
+Max UDP payload (bytes) of a handshake datagram (default 1200, capped to
+65507). DTLS 1.2: an integer of at least 60, else the constructor throws;
+the ClientHello / HelloVerifyRequest are never fragmented, and only
+handshake flights follow it (application data and alerts are one record
+each).
+
+#### See
+
+ - tests/e2e/self12_peer_auth_boundaries.test.ts "mtu below the unfragmented HelloVerifyRequest (59) is rejected before sending"
+ - tests/e2e/self12_peer_auth_matrix.test.ts "mtu=70000 is capped to the UDP maximum payload (65507) with a certificate over 16 KiB"
+ - tests/flight/datagramPacking.test.ts "the ChangeCipherSpec and the Finished of a flight are sent in one datagram (%s)"
 
 ***
 
@@ -182,10 +177,8 @@ the peer learns the failure before it considers the connection
 established: the client checks the server certificate before sending
 flight 5, the server checks the client certificate before sending its
 Finished. onError receives a [DtlsAlertError](../classes/DtlsAlertError.md) with
-`source: "local"`. Called once per handshake for the adopted
-certificate: a retransmitted Certificate does not call it again. An
-empty DTLS 1.2 peer Certificate does not call it: it fails with
-handshake_failure, as without a verifier.
+`source: "local"`. Called once per handshake; not called for an empty
+DTLS 1.2 peer Certificate.
 
 #### Parameters
 
@@ -196,3 +189,8 @@ handshake_failure, as without a verifier.
 #### Returns
 
 `boolean`
+
+#### See
+
+ - tests/e2e/self12_peer_auth_compat.test.ts "each role asks its verifier once although every flight arrives twice"
+ - tests/e2e/self12_peer_auth_signature.test.ts "an empty server Certificate fails with handshake_failure, with and without a verifier (verifier: %s)"
