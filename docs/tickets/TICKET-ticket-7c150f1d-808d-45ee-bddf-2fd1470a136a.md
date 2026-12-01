@@ -351,6 +351,11 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
    - **実際の旧 werift server との確認**（追加要件 42 の方針 2。一時 worktree の develop の `DtlsServer` を import、メモリ内 transport、片道 600 ms、開始を 137 ms ずつずらした 8 回で両側がエラーなく接続した回数）: 修正後の DTLS 1.2 専用 client × develop server は EMS なし 8/8・あり 8/8、修正の 1 行を外すと 4/8・4/8（レビューの実測と一致）、dual-stack client × develop server は 8/8・8/8。計測用ファイルと一時 worktree は削除した。
    - **同種の確認**: テストの模擬で採番の起点を仮定している箇所（独自採番 server の模擬）を 0 / 1 の両方にした。サーバー側は受け取った ClientHello の番号を echo し、cookie 後はその番号の上から続けるため、旧 werift client（1 始まり）にも新しい client（0 始まり・65536 からの cookie ClientHello）にも同じ扱いになる。
 
+44. **changelog の分類: DTLS 1.2 のピア認証は Bug Fixes、`RTCPeerConnection` 経由でも壊れるものだけを Breaking changes に置く**（ユーザーの指示）
+   - 「DTLS 1.2 peer authentication」の項目は Breaking changes から 🐛 Bug Fixes の先頭に移し、見出しを「DTLS 1.2 peers are authenticated（security fix）」にした。本文（検証内容、alert、保留、旧 werift との非互換の説明、`werift-dtls` の `Options` 検証など）は変えていない。追加要件 22・33 などで「Breaking changes に明記」とした旧 werift との非互換の説明は、この Bug Fixes の項目の中に残る。
+   - Breaking changes には、`RTCPeerConnection` を使う利用者が、仕様に従う相手でも影響を受けるものだけを置く。`RTCPeerConnection` は常に extended master secret・`certificateRequest: true`・SDP fingerprint の verifier を使い、ブラウザは空でない client Certificate と CertificateVerify を送るため、ピア認証の各検査、空の client Certificate の拒否、要求していない Certificate の拒否、EMS なしの旧 werift との非互換、`werift-dtls` の `Options` の 1.2 専用 socket での検証は、`RTCPeerConnection` 経由では仕様に従う相手を壊さない（`werift-dtls` を直接使う場合の変化として Bug Fixes の項目に記載）。該当したのは、RSA 鍵が 8192 bit を超える証明書の相手を `unsupported_certificate` で拒否する変更（DTLS 1.2 / 1.3 とも。`RTCPeerConnection` でもその相手とは接続しない）だけで、これを Breaking changes の単独の項目にし、「pion/dtls v3.1.13 / v3.1.14」の Bug Fixes 項目からは参照にした。
+   - レビュー解説ドキュメントの「changelog では Breaking change」の記述も合わせた。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 既存コードの構造
@@ -460,6 +465,7 @@ DTLS 1.2 ハンドシェイクで **相手が証明書の秘密鍵を持って�
 - [ ] 追加要件 41（待機中に接続が完了したハンドラーが何もせず、接続済みの client が Flight5 を作り直さない）がテストで示されている。
 - [ ] 追加要件 42（await 後のガード・`exec()` の再入・保留の解放経路を両ロールで確認済み、損失・複製・順序入れ替え × RSA / ECDSA × EMS の計測が修正前で検出し HEAD で 0 件、Chrome / Firefox の E2E が通過）がチケットに記録されている。
 - [ ] 追加要件 43（DTLS 1.2 専用の client が HVR を 1 から独自に採番する旧 werift server と往復 500 ms 超の経路で接続し、cookie 付き ClientHello の番号が 65536 から始まる）がテストと実際の旧 server との確認で示されている。
+- [ ] 追加要件 44（changelog で DTLS 1.2 のピア認証が Bug Fixes にあり、Breaking changes は `RTCPeerConnection` 経由でも壊れる 8192 bit 超の RSA 鍵の拒否だけ）が changelog に反映されている。
 - [ ] P1-8 の transcript 切り出しの確認結果（EMS の順序逆転を含む）がテストか記録で示されている。
 - [ ] §5 の回帰テストが追加され、改ざんケースは修正前の一時 worktree（`develop` @ `7a5227824`）で失敗し、修正後に成功することを確認済み。
 - [ ] `cd packages/dtls && npm run type && npm test` が通る（ホスト依存の既知失敗は HEAD と同じものだけ）。

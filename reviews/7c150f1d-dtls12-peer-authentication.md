@@ -416,7 +416,7 @@ epoch 0 の最初のレコードが 1 番になっていた点（`develop` か�
 
 ### 互換性と公開面
 
-- 署名や Finished が不正なピアは接続できません。changelog では Breaking change です。
+- 署名や Finished が不正なピアは接続できません。changelog ではセキュリティ修正として 🐛 Bug Fixes に置き、Breaking changes には `RTCPeerConnection` 経由でも仕様に従う相手を拒否しうる「RSA 鍵が 8192 bit を超える証明書の拒否」だけを置いています（追加要件 44）。EMS なしの旧 werift との非互換や `werift-dtls` の `Options` の検証は、Bug Fixes の項目の本文に書いています。
 - **送信の形（`740b609b8` 以降）**: フライトの全レコードを mtu 以内でまとめて送るため、1 datagram に複数の epoch（epoch 0 の handshake と epoch 1 の Finished）が入ります。RFC 6347 §4.1.1 で許され、Chrome / Firefox / OpenSSL / BoringSSL のテストは通っていますが、Pion とは未確認です。
 - **レコード番号**: epoch 0 は 0 から、cookie 付き ClientHello 以降は 65536 から続きます。server は cookie 検証後、その番号の上から採番します。
 - `certificateRequest: true` の server は、`verifyRemoteCertificate` が未設定でも、空の client Certificate を `handshake_failure` で拒否します。`develop` では届かない CV を待ち続けていました。client 証明書を任意にする設定はありません。
