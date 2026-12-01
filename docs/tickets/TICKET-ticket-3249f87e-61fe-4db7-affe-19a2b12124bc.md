@@ -2,6 +2,10 @@
 
 Refs #572, #876。既存のWebRTC仕様への違反を直すものではなく、互換性を保ったままopt-inで機能を拡張する。
 
+> **調査基準リビジョン**: `origin/develop` = `099c81408`（2026-12-01 時点）。
+> このチケットブランチは `f5917590b` から分岐しているため、PR #910（DTLS 1.2 peer authentication, ticket 7c150f1d）などの develop の変更を含んでいない。
+> **実装の前に develop を取り込むこと。** 以下の行番号はすべて develop 側の値。
+
 ---
 
 ## 1. 目的と背景
@@ -11,7 +15,8 @@ Refs #572, #876。既存のWebRTC仕様への違反を直すものではなく�
 - PR #876 で DTLS 1.3 は opt-in 実装済み（`protocolVersions: ["1.3"]`）。ただし同PRで耐量子鍵交換は対象外と明記されている。
 - develop の鍵交換は従来方式だけである。
   - `packages/dtls/src/cipher/const.ts`: `NamedCurveAlgorithm = { x25519_29, secp256r1_23 }`
-  - DTLS 1.3 のデフォルトグループは X25519 → P-256（`engine/v1_3/connection-base.ts:441-444`）。
+  - DTLS 1.3 のデフォルトグループは X25519 → P-256（`engine/v1_3/connection-base.ts:442-445`）。
+  - develop の `const.ts` に追加された `MAX_PEER_RSA_KEY_BITS` や `cipher/signature12.ts`（PR #910）は、署名・認証側の変更であり、鍵交換には関係しない。
 - IETF はハイブリッド鍵交換グループ X25519MLKEM768（codepoint `0x11EC` = 4588）を定めている（ticket 記載の RFC 10024。元の draft は `draft-ietf-tls-ecdhe-mlkem`）。Chrome / Firefox / Cloudflare などの TLS 1.3 では事実上の標準になっている。
 
 ### 目的
@@ -45,40 +50,43 @@ Refs #572, #876。既存のWebRTC仕様への違反を直すものではなく�
 ### 3.1 現状の鍵交換経路（DTLS 1.3）
 | 箇所 | 現状 | 必要な変更 |
 | --- | --- | --- |
-| `src/handshake/extensions/keyShare.ts` `expectedKeyExchangeLength` | X25519=32, P-256=65 のみ。未知のグループは長さを検査しない | `0x11EC` を追加する。client は 1216、server は 1120 と**方向ごとに長さが異なる**ので、`fromClientData` / `fromServerData` 側から方向を渡す |
-| `src/cipher/namedCurve.ts` `generateKeyPair` / `src/cipher/prf.ts` `prfPreMasterSecret` | 両者が対称な ECDH（鍵ペア + 相手の公開鍵 → 共有秘密）を前提にしている | KEM は非対称（server は鍵ペアを作らず encapsulate する）ため、1.3 用に別の抽象が必要。§4.2 参照 |
-| `engine/v1_3/connection-base.ts:120-122,445` | `localKeyPair` / `selectedGroup` を ECDH の鍵ペアとして保持し、constructor で `groups[0]` から生成する | 「client の鍵交換状態（秘密鍵）」と「server の応答」に分ける。hybrid では constructor で生成しない（1.2 経路や server 側で無駄な ML-KEM keygen を避ける） |
+| `src/handshake/extensions/keyShare.ts:16` `expectedKeyExchangeLength` | X25519=32, P-256=65 のみ。未知のグループは長さを検査しない | `0x11EC` を追加する。client は 1216、server は 1120 と**方向ごとに長さが異なる**ので、`fromClientData`（:76）/ `fromServerData`（:104）側から方向を渡す |
+| `src/cipher/namedCurve.ts` `generateKeyPair` / `src/cipher/prf.ts:35` `prfPreMasterSecret` | 両者が対称な ECDH（鍵ペア + 相手の公開鍵 → 共有秘密）を前提にしている | KEM は非対称（server は鍵ペアを作らず encapsulate する）ため、1.3 用に別の抽象が必要。§4.2 参照 |
+| `engine/v1_3/connection-base.ts:121-123,442-452` | `localKeyPair` / `selectedGroup` を ECDH の鍵ペアとして保持し、constructor で `groups[0]` から生成する | 「client の鍵交換状態（秘密鍵）」と「server の応答」に分ける。hybrid では constructor で生成しない（1.2 経路や server 側で無駄な ML-KEM keygen を避ける） |
 | `engine/v1_3/flight/client/flight1.ts:36,73,106` | CH の key_share は単一エントリ（`initialKeyShareGroups = [selectedGroup]`） | hybrid と X25519 の 2 share 送出に対応する（§4.3） |
-| `engine/v1_3/flight/client/flight4.ts:142-243` | HRR の selected_group 検証と、SH の `server_share.group === selectedGroup` 検証のあと ECDH | 複数 share を送ったなら、SH の group は送った share のどれかと一致すればよい。一致した group の状態で decapsulate + ECDH する |
+| `engine/v1_3/flight/client/flight4.ts:142-240` | HRR の selected_group 検証と、SH の `server_share.group === selectedGroup` 検証のあと ECDH | 複数 share を送ったなら、SH の group は送った share のどれかと一致すればよい。一致した group の状態で decapsulate + ECDH する |
 | `engine/v1_3/flight/server/flight4.ts:175-396` | supported_groups ∩ server groups から、**client の share 順で最初に一致したもの**を選ぶ。その後 `generateKeyPair(selectedGroup)` | 選択規則を **server の優先順位** で決める（ダウングレード耐性。§4.3）。hybrid では encapsulate で server share と共有秘密を同時に作る |
-| `engine/v1_3/flight/server/flight4.ts:457-488` `sendServerFlight` | SH 送出時に `prfPreMasterSecret` を呼ぶ | 事前に計算済みの共有秘密を使う |
+| `engine/v1_3/flight/server/flight4.ts:452-490` `sendServerFlight` | SH 送出時に `prfPreMasterSecret` を呼ぶ | 事前に計算済みの共有秘密を使う |
 | `engine/v1_3/flight/server/flight2.ts` / `handshake/extensions/cookie.ts` | HRR の selected_group を cookie に埋め込み、CH2 の key_share を単一エントリとして検証する | group 値が 0x11EC になるだけで、構造は流用できる。CH2 で 1216 B の share が 1 エントリだけ来ることをテストする |
-| `engine/v1_3/connection.ts:425-450` `primeFromSentClientHello` | dual-stack（1.2/1.3 同時 offer）の client が、送信済み CH と ECDH の鍵ペア（Buffer）を 1.3 engine に引き継ぐ | ML-KEM の秘密鍵（KeyObject、または `raw-seed` 64 B）も引き継げるよう `DualResumeClientHello` を拡張する。`client.ts:776-852` の dual CH 生成も同様 |
+| `engine/v1_3/connection.ts:426-450` `primeFromSentClientHello` | dual-stack（1.2/1.3 同時 offer）の client が、送信済み CH と ECDH の鍵ペア（Buffer）を 1.3 engine に引き継ぐ | ML-KEM の秘密鍵（KeyObject、または `raw-seed` 64 B）も引き継げるよう `DualResumeClientHello` を拡張する |
+| `client.ts:800-960`（dual CH 生成） | `named[0]` で `generateKeyPair` し、単一の key_share と `keyPair.{publicKey,privateKey}`（Buffer）を作って 1.3 engine に渡す。デフォルトのリストは :894 付近 | hybrid のときは 2 share の生成と ML-KEM 秘密鍵の受け渡しに対応する。1.2 にフォールバックしたら秘密鍵を破棄する |
+| `client.ts:178-269` `shareEpoch0RecordSequence`（develop で追加） | dual-stack client が epoch-0 の record 番号を 1.2 と 1.3 engine で共有し、番号を戻せないようにしている（`Epoch0RecordSequence.use`） | hybrid CH は断片が増えて epoch-0 record を多く消費する。1.2 へのフォールバックや HRR 再送でも番号が単調増加することを確認する（§3.3） |
 | `engine/v1_3/record-rx.ts:308` | `illegal_parameter|...|key_share` のエラー文言で alert を分類している | 新しいエラー文言（ML-KEM 長さ不正・modulus check 失敗）が `illegal_parameter` に分類されることを確認する |
-| `src/socket.ts:1759-1762` `namedGroups?: readonly NamedCurveAlgorithms[]` | DTLS 1.3 のグループ優先順位を指定する公開オプション | 型を広げる（§4.1） |
+| `src/socket.ts:2285-2288` `namedGroups?: readonly NamedCurveAlgorithms[]` | DTLS 1.3 のグループ優先順位を指定する公開オプション。`client.ts:205,1241` と `server.ts:99` から engine の `groups` に渡る | 型を広げる（§4.1） |
 
 ### 3.2 DTLS 1.2 への漏れに注意
-- `NamedCurveAlgorithmList = Object.values(NamedCurveAlgorithm)` を DTLS 1.2 の `supported_elliptic_curves` 送出（`socket.ts:1152`）と server の曲線選択（`flight/server/commitClientHello.ts:65,133`）で使っている。
+- `NamedCurveAlgorithmList = Object.values(NamedCurveAlgorithm)` を DTLS 1.2 の `supported_elliptic_curves` 送出（`socket.ts:1657`）と server の曲線選択（`flight/server/commitClientHello.ts:65,133`）で使っている。
 - **`NamedCurveAlgorithm` に 0x11EC を足すと、DTLS 1.2 の ClientHello が hybrid を広告してしまう。** 1.3 専用の定数（例: `NamedGroup13` / `HybridNamedGroup`）に分けるか、1.2 側を明示的なリストに固定する。DTLS 1.2 の回帰テストで wire bytes が変わらないことを確認する。
 
 ### 3.3 サイズ・断片化
 - 実測の目安: 現行の 1.3 ClientHello に 1216+4 B が加わる。hybrid と X25519 の 2 share なら、さらに +36 B で **約 1.5 KB**。デフォルト MTU は `carrier/direct.ts:12` の `DEFAULT_MTU = 1200`。
   → **ClientHello は必ず 2 datagram 以上に断片化される。** 現状 1.3 の CH は通常 1 datagram に収まっているため、断片化された CH1 を受ける経路が十分にテストされていない可能性が高い。
 - 確認すべき経路:
-  - DTLS 1.3 server の pre-association / 送信元アドレス検証前の CH 再組み立て（`server.ts:239-300` の assembled → `selectVersionFromClientHello`、`self13_server_preauth_dos.test.ts` の DoS 上限との整合）。
+  - DTLS 1.3 server の pre-association / 送信元アドレス検証前の CH 再組み立て（`server.ts:249-312` の assembled → `selectVersionFromClientHello`（:185）、`self13_server_preauth_dos.test.ts` の DoS 上限との整合）。
+  - epoch-0 の record 番号: develop では `engine/v1_3/epoch0-record-sequence.ts` に集約され、`nextEpoch0RecordSequence`（`flight-tx.ts:971`）経由でしか採番しない（`engine/v1_3/AGENTS.md` Do 5）。断片化した CH / SH の送信と再送でも、独自のカウンタを持たずにこの API を使う。既存の `self12_peer_auth_boundaries.test.ts` の「dual-stack client [1.3, 1.2] with mtu=60 … never reuses an epoch-0 record number」と同じ観点で hybrid 版を追加する。
   - dual server（1.2/1.3 同時待ち受け）の version 選択前の再組み立て。
   - `engine/v1_3/types.ts:35-37`（`MAX_FRAGMENT_BUFFER_MESSAGES = 8` / `MAX_FRAGMENT_BUFFER_BYTES = 128 KiB` / `MAX_FRAGMENTS_PER_MESSAGE = 64`）の上限内に収まること。
   - 断片の一部が失われたときの CH 再送。RFC 9147 の ACK による部分再送を含む。
   - cookie HRR を有効にした場合、CH1（約 1.5 KB × 2 断片）→ HRR（小）→ CH2（約 1.5 KB）となる。
   - anti-amplification: server の応答（SH 1120 B share + 暗号化 flight）は、断片化された CH の合計バイト数に対して 3 倍上限（`anti_amp.test.ts`）を満たすか。
-- SH も 1120 B share を含むため、ServerHello 単体で 1200 B MTU に近い（または超える）。`flight-tx.ts:23-50`（SH を最初の暗号化 datagram に同梱する処理）と、SH 自体の断片化を確認する。
+- SH も 1120 B share を含むため、ServerHello 単体で 1200 B MTU に近い（または超える）。`flight-tx.ts:27` `spedNotifySources`（SH を最初の暗号化 datagram に同梱する処理）と、SH 自体の断片化を確認する。
 
 ### 3.4 SPED（DTLS-in-STUN, draft-hancke-webrtc-sped-00）
 - `packages/ice/src/sped/draft00/constants.ts`: `SPED_OUTER_MTU = 1200`（STUN の外側の上限）。
-- SPED は CH / SH を STUN Binding に載せ、断片を L1 として運ぶ（`engine/v1_3/flight-tx.ts:23-50,327-425` の `spedNotifySources` / `publishSpedNotifyFlight`）。hybrid では CH / SH ともに複数断片になる。SPED が複数断片を正しく運べるか、運べない場合は通常の DTLS に明示的にフォールバックするかを決め、テストで固定する。
-- 方針案: SPED + hybrid が成立しない場合は黙ってダウングレードせず、(a) SPED を使わず通常の DTLS で hybrid を使う、(b) 設定時にエラーにする、のどちらかを仕様化する。`webrtc/src/api/peerConfig.ts` の SPED 検証（`sped` には DTLS 1.3 が必要、など）と同じ場所で行う。
+- SPED は CH / SH を STUN Binding に載せ、断片を L1 として運ぶ（`engine/v1_3/flight-tx.ts:27` `spedNotifySources`、:332 `refragmentPendingFlightIfNeeded`、:349 `publishSpedNotifyFlight`）。hybrid では CH / SH ともに複数断片になる。SPED が複数断片を正しく運べるか、運べない場合は通常の DTLS に明示的にフォールバックするかを決め、テストで固定する。
+- 方針案: SPED + hybrid が成立しない場合は黙ってダウングレードせず、(a) SPED を使わず通常の DTLS で hybrid を使う、(b) 設定時にエラーにする、のどちらかを仕様化する。`webrtc/src/api/peerConfig.ts:1087` の SPED 検証（`sped` には DTLS 1.3 が必要、など）と同じ場所で行う。
 
-### 3.5 Node.js ランタイム（実測: Node v24.18.0 / OpenSSL 3.5.7）
+### 3.5 Node.js ランタイム（実測: Node v24.18.0 / OpenSSL 3.5.7。2026-12-01 時点、develop でも `engines` と CI matrix は変わっていない）
 - `crypto.generateKeyPairSync("ml-kem-768")`、`crypto.encapsulate(publicKey)` → `{ sharedKey (32B), ciphertext (1088B) }`、`crypto.decapsulate(privateKey, ct)` → 32B：すべて動作し、共有秘密は一致した。
 - `publicKey.export({ format: "raw-public" })` = 1184 B。`createPublicKey({ key, format: "raw-public", asymmetricKeyType: "ml-kem-768" })` で raw から import できる。
 - 係数を 0xFFF 超にした不正な encapsulation key は import 時に `Invalid key data` で**拒否された**（modulus check 相当）。
@@ -91,7 +99,7 @@ Refs #572, #876。既存のWebRTC仕様への違反を直すものではなく�
 ### 3.6 相互運用先（実装時に要確認。TLS 1.3 での対応を DTLS 1.3 での対応と同一視しない）
 | 実装 | 想定 | 確認事項 |
 | --- | --- | --- |
-| BoringSSL（既存の P0 interop ハーネス） | `SSL_GROUP_X25519_MLKEM768` (0x11EC) を持つ | 固定 revision `a204be27…`（`tools/boringssl-dtls13/BORINGSSL_REVISION`）で、**DTLS 1.3 でも** hybrid を negotiate できるか。`dtls13_echo.c:148-179` は X25519 を固定・検証しているので、groups リストと期待グループを引数か環境変数で指定できるようにする |
+| BoringSSL（既存の P0 interop ハーネス） | `SSL_GROUP_X25519_MLKEM768` (0x11EC) を持つ | 固定 revision `a204be27…`（`packages/dtls/tools/boringssl-dtls13/BORINGSSL_REVISION`。develop でも変更なし）で、**DTLS 1.3 でも** hybrid を negotiate できるか。`tools/boringssl-dtls13/native/dtls13_echo.c:148-179` は X25519 を固定・検証しているので、groups リストと期待グループを引数か環境変数で指定できるようにする |
 | Chromium / libwebrtc | TLS では X25519MLKEM768 がデフォルト。WebRTC の DTLS 1.3 と PQC は field trial（例: `WebRTC-EnableDtlsPqc` 系）で段階的に導入中と見られる | 実際の Chrome バージョンと flag 名、デフォルトかどうかを確認する。確認できなければ E2E は「Chrome 側が hybrid を出さない場合は X25519 にフォールバックすること」の回帰に限定する |
 | Firefox (NSS) | NSS は DTLS 1.3 と mlkem768x25519 を持つ。WebRTC 向けの pref 有無は要確認 | `e2e` の Firefox job で negotiate されたグループを観測できるか |
 | OpenSSL | 3.5 は TLS 1.3 の hybrid に対応。DTLS 1.3 は 3.5 時点で未対応のはず | DTLS 1.3 interop の対象外であることを明記する。DTLS 1.2 の E2E（`client_dual_openssl.test.ts`）に影響しないこと |
@@ -110,8 +118,10 @@ Refs #572, #876。既存のWebRTC仕様への違反を直すものではなく�
   - 未対応ランタイムで 0x11EC を指定したら、`DtlsClient` / `DtlsServer` の構築時に**明示的なエラー**にする。黙って除外しない。除外したい利用者は、機能検出関数を見て自分でリストを組む。
   - 交渉結果を観測できる getter（例: `DtlsSocket.negotiatedGroup` / ログ）を追加する。
 - **`packages/webrtc`**
-  - `PeerConfig.dtls` に `namedGroups`（あるいは `keyExchange: "classic" | "hybrid-preferred" | "hybrid-required"` のような高水準オプション。どちらにするか API レビューで決める）を追加し、`secureTransportManager.ts:295` 付近から DTLS に渡す。
-  - `dtls.protocolVersions` に `"1.3"` がないのに hybrid を指定した場合は、SPED と同様に constructor / `setConfiguration()` で設定エラーにする（`peerConfig.ts:615,1000-1013` の検証パターンを踏襲）。
+  - `PeerConfig.dtls` に `namedGroups`（あるいは `keyExchange: "classic" | "hybrid-preferred" | "hybrid-required"` のような高水準オプション。どちらにするか API レビューで決める）を追加する。
+    - 型は `transport/dtls-types.ts` の `DtlsTransportConfig` に足し、`secureTransportManager.ts:295-300` で DTLS に渡す。
+    - develop で追加された `dtls.maxEarlyAppDataRecords` / `maxEarlyAppDataBytes`（`peerConfig.ts:285-300`、検証は :1062-1108、テストは `tests/integrate/dtlsEarlyAppDataLimits.test.ts`）と同じ流儀にそろえる。つまり「constructor と `setConfiguration()` で検証し、不正なら throw する」「DTLS transport ができた後は変更不可」。
+  - `dtls.protocolVersions` に `"1.3"` がないのに hybrid を指定した場合は、SPED と同様に constructor / `setConfiguration()` で設定エラーにする（`peerConfig.ts:654` の 1.3 判定と :1087 の SPED 検証のパターンを踏襲）。
   - `getStats()` の transport stats（`transport/dtls-stats.ts:117-118`）で交渉されたグループを確認できるようにする。W3C webrtc-stats に該当フィールド（`tlsGroup` 等）があるか確認する。無ければ werift 独自である旨を doc に書く。
 
 ### 4.2 鍵交換の抽象化（`src/cipher/tls13/` 配下に新設）
@@ -126,7 +136,7 @@ clientSharedSecret(secret, serverKeyExchange) -> Buffer                         
 - X25519 / P-256 は既存の `generateKeyPair` / `prfPreMasterSecret` をラップするだけにし、wire と挙動を変えない。
 - hybrid は `node:crypto` の ML-KEM API と既存の X25519 処理を組み合わせる。連結順は `mlkem ‖ x25519` とする。
 - 状態は connection のフィールドに持つ（module scope 禁止）。handshake 完了後や close 時は秘密鍵への参照を捨てる。
-- `engine/v1_3/host.ts`（`Dtls13HostMethods`）と `README.md` の配置図を合わせて更新する。継承は追加しない（`engine/v1_3/AGENTS.md`）。
+- `engine/v1_3/host.ts`（`Dtls13HostMethods`）と `README.md` の配置図を合わせて更新する。継承は追加しない（`engine/v1_3/AGENTS.md`）。epoch-0 の採番は `nextEpoch0RecordSequence` だけを使う（同 Do 5）。
 
 ### 4.3 ネゴシエーション
 - **client**: `namedGroups` の先頭が hybrid で、後続に従来グループがあるときは、**hybrid + 次点の従来グループ（通常 X25519）の 2 share** を初回 CH に載せ、非対応 server との HRR 往復を避ける（Chrome の TLS と同じ方針）。`initialKeyShareGroups` を複数対応にし、HRR の selected_group がそのどれかと一致したら拒否する既存規則（`client/flight4.ts:153`）を維持する。
@@ -187,8 +197,9 @@ clientSharedSecret(secret, serverKeyExchange) -> Buffer                         
 - 再送と ACK による部分再送。
 - anti-amplification 上限の遵守（`anti_amp.test.ts` の拡張）。
 - dual-stack（1.2/1.3 offer）client × 1.3 server / 1.2 server で hybrid の秘密鍵が正しく引き継がれる（`self13_dual_*` 系）。1.2 に落ちたときに hybrid が 1.2 の wire に現れないこと。
+- dual-stack + hybrid で CH が断片化した状態で 1.2 にフォールバックしても、epoch-0 の record 番号を再利用しないこと（`self12_peer_auth_boundaries.test.ts` の mtu=60 ケースの hybrid 版）。
 - 非対応ランタイムを模擬（test seam で検出結果を差し替え）し、hybrid を指定したときに構築時エラーになること。
-- 必要なら `tests/pbt/` に key_share パーサの property test を追加し、`tests/pbt/suites.ts` に登録する。
+- property test: develop の `packages/dtls` には `tests/pbt/`（handshake / tamper / helloVerifyRequest / recordPacking / recordSequence）と `npm run pbt:deep` がある。ここに key_share パーサ（長さ・グループ・方向の組み合わせ）と、hybrid CH の断片化 × 損失 / 順序入れ替えの property test を `tests/pbt/<name>/` として追加し、`tests/pbt/suites.ts` に登録する。`packages/pbt/README.md` の規約（seed 変数、タイトルに再現用の環境変数、coverage check）に従う。
 
 ### 6.3 webrtc / SPED
 - `packages/webrtc` で DTLS 1.3 + hybrid の PeerConnection 同士が SRTP（メディア）と DataChannel で接続でき、`getStats()` で交渉グループを確認できる。
@@ -201,6 +212,7 @@ clientSharedSecret(secret, serverKeyExchange) -> Buffer                         
 
 ### 6.5 回帰
 - `cd packages/dtls && npm run type && npm test`（DTLS 1.2 / 1.3 の全既存テスト）。
+- property test を追加・変更したら `npm run pbt:deep --workspace packages/dtls`（develop で既に失敗する seed は `-- --baseline <develop worktree>` で切り分ける）。
 - `npm run type` / `npm run test:small`（cross-package・公開 API の変更があるため）。
 - `npm run doc:check`。
 - 必要に応じて `npm run e2e` と Firefox job（`cd e2e && npm run firefox:record`）。
@@ -209,11 +221,12 @@ clientSharedSecret(secret, serverKeyExchange) -> Buffer                         
 
 ## 7. 完了条件
 
+- [ ] develop（`099c81408` 以降）を取り込んだ上で実装されている。
 - [ ] 0x11EC の key_share を規格どおりに生成・解析できる（client 1216 B / server 1120 B、連結順 `mlkem ‖ x25519`、共有秘密 64 B）。長さ不正・modulus check 違反・X25519 の low-order を `illegal_parameter` で拒否する。
 - [ ] 鍵交換の抽象化を入れても、X25519 / P-256 の wire と挙動は変わらない。DTLS 1.2 の ClientHello に hybrid が現れない。
 - [ ] `namedGroups`（と webrtc 側の設定）で優先 / 必須の opt-in ができる。デフォルトは不変。必須モードでは従来方式へ黙ってダウングレードせず、明示的に失敗する。
 - [ ] 未対応ランタイム（Node 22 / OpenSSL < 3.5）で hybrid を指定すると明示エラーになり、機能検出関数が公開されている。
-- [ ] HRR（group / cookie / 両方）、断片化された CH / SH、順序逆転・ロス・再送、anti-amplification、dual-stack を含む werift 同士の E2E が通る。
+- [ ] HRR（group / cookie / 両方）、断片化された CH / SH、順序逆転・ロス・再送、anti-amplification、dual-stack（epoch-0 の record 番号を再利用しないことを含む）を含む werift 同士の E2E が通る。key_share パーサと断片化の property test が `tests/pbt/suites.ts` に登録され、`pbt:deep` が通る。
 - [ ] webrtc の PeerConnection 同士で DTLS 1.3 + hybrid のまま SRTP と DataChannel が動き、`getStats()` などで交渉グループを確認できる。
 - [ ] SPED 使用時の挙動（成立する、または明示的にフォールバック / 設定エラー）が仕様化され、テストされている。
 - [ ] BoringSSL ハーネスで双方向に hybrid の interop が通る。または pin が非対応である根拠と対応方針を記録する。Chromium / Firefox の対応状況を調べ、結果を README に記録する。
