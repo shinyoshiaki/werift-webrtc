@@ -687,6 +687,26 @@ export const recordedForwardTsns = (recorder: { sentChunks: Chunk[] }) =>
     (c): c is ForwardTsnChunk => c instanceof ForwardTsnChunk,
   );
 
+/** FORWARD-TSN chunks sent through the mock transport from call index `from`. */
+export const sentForwardTsns = (transport: MockSctpTransport, from = 0) =>
+  sentChunks(transport, from).filter(
+    (c): c is ForwardTsnChunk => c instanceof ForwardTsnChunk,
+  );
+
+/** Sends one message and returns the TSNs of its chunks. */
+export const sendMessage = async (
+  sctp: SCTP,
+  size: number,
+  options: Parameters<SCTP["send"]>[3] = {},
+) => {
+  const before = sentQueueOf(sctp).length;
+  await sctp.send(0, 51, Buffer.alloc(size, 1), options);
+  await settle();
+  return sentQueueOf(sctp)
+    .slice(before)
+    .map((c) => c.tsn);
+};
+
 /** Lets MemoryTransport deliveries (setImmediate) and their handlers run. */
 export const flushImmediates = async (rounds = 10) => {
   for (let i = 0; i < rounds; i++) {

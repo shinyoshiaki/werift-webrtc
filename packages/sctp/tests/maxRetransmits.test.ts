@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 
 import type { SCTP } from "../src";
-import { type DataChunk, ForwardTsnChunk } from "../src/chunk";
+import type { DataChunk, ForwardTsnChunk } from "../src/chunk";
 import {
   advancePastT3,
   buildSack,
@@ -17,32 +17,14 @@ import {
   receiveSack,
   recordedData,
   recordedForwardTsns,
+  sendMessage,
   sentChunks,
   sentDataTsns,
+  sentForwardTsns,
   sentQueueOf,
   settle,
   tsnBefore,
 } from "./utils";
-
-/** FORWARD-TSN chunks sent through the mock transport from call index `from`. */
-const sentForwardTsns = (transport: MockSctpTransport, from = 0) =>
-  sentChunks(transport, from).filter(
-    (c): c is ForwardTsnChunk => c instanceof ForwardTsnChunk,
-  );
-
-/** Sends one message and returns the TSNs of its chunks. */
-const sendMessage = async (
-  sctp: SCTP,
-  size: number,
-  options: Parameters<SCTP["send"]>[3] = {},
-) => {
-  const before = sentQueueOf(sctp).length;
-  await sctp.send(0, 51, Buffer.alloc(size, 1), options);
-  await settle();
-  return sentQueueOf(sctp)
-    .slice(before)
-    .map((c) => c.tsn);
-};
 
 describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
   test.each([
@@ -179,6 +161,38 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
     }
   });
 
+  test("miss reports for an already abandoned chunk do not shrink cwnd again", async () => {
+    // Arrange: 信頼 R の後ろに再送しない Z、その後ろに信頼 W を送り、T3 で Z だけ破棄する
+    const { sctp } = createMockSctp({ established: true });
+    try {
+      const [r] = await sendMessage(sctp, 100);
+      const [z] = await sendMessage(sctp, 100, { maxRetransmits: 0 });
+      for (let i = 0; i < 3; i++) await sendMessage(sctp, 100);
+      await fireT3(sctp);
+      await settle();
+      const abandonedZ = sentQueueOf(sctp).find((c) => c.tsn === z);
+      expect(abandonedZ?.abandoned).toBe(true);
+      const cwndBefore = (sctp as any).cwnd;
+
+      // Act: R と後続 W を新たに gap-ack する SACK で、破棄済み Z の欠落を 3 回報告する
+      for (let i = 0; i < 3; i++) {
+        await receiveSack(
+          sctp,
+          buildSack(tsnBefore(r), [
+            [1, 1],
+            [3, 3 + i],
+          ]),
+        );
+      }
+
+      // Assert: 破棄済みチャンクの miss は loss 扱いされず、cwnd は下がらない
+      expect((sctp as any).cwnd).toBeGreaterThanOrEqual(cwndBefore);
+      expect((sctp as any).fastRecoveryExit).toBeUndefined();
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
   test("expiry and maxRetransmits are OR conditions", async () => {
     // Arrange: 寿命は十分長いが再送しない設定のチャンクを送信済みにする
     const { sctp, transport } = createMockSctp({ established: true });
@@ -194,9 +208,9 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
 
       // Assert: 寿命内でも再送回数の上限で破棄される
       expect(sentDataTsns(transport, before)).toEqual([]);
-      expect(sentForwardTsns(transport, before).map((c) => c.cumulativeTsn)).toEqual(
-        [tsn],
-      );
+      expect(
+        sentForwardTsns(transport, before).map((c) => c.cumulativeTsn),
+      ).toEqual([tsn]);
     } finally {
       await disposeMockSctp(sctp);
     }
@@ -270,8 +284,9 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
         const bTsns = firstSent
           .filter((c) => c.userData.length > 10)
           .map((c) => c.tsn);
-        const bSsn = firstSent.find((c) => c.userData.length > 10)!
-          .streamSeqNum;
+        const bSsn = firstSent.find(
+          (c) => c.userData.length > 10,
+        )!.streamSeqNum;
         // Act: 損失を止め、T3-rtx を超えて時間を進める
         pair.recorder.dropData = false;
         await advancePastT3();

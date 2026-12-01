@@ -1940,7 +1940,9 @@ export class SCTP {
    * timer, which makes the chunk eligible again.
    */
   private strikeChunk(chunk: DataChunk) {
-    if (chunk.fastRetransmitted) return false;
+    // An abandoned chunk is never resent, so a miss report must not count as a
+    // loss (it would halve cwnd again for nothing).
+    if (chunk.abandoned || chunk.fastRetransmitted) return false;
     chunk.misses++;
     if (chunk.misses < 3) return false;
     chunk.misses = 0;
