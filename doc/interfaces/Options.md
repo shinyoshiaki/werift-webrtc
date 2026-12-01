@@ -96,7 +96,7 @@ each).
 
  - tests/e2e/self12_peer_auth_boundaries.test.ts "mtu below the unfragmented HelloVerifyRequest (59) is rejected before sending"
  - tests/e2e/self12_peer_auth_matrix.test.ts "mtu=70000 is capped to the UDP maximum payload (65507) with a certificate over 16 KiB"
- - tests/flight/datagramPacking.test.ts "the ChangeCipherSpec and the Finished of a flight are sent in one datagram (%s)"
+ - tests/pbt/recordPacking/recordPackingProperty.test.ts "DTLS 1.2 flight records packed into datagrams (property)"
 
 ***
 

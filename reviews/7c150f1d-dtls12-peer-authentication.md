@@ -33,6 +33,8 @@ DTLS 1.2 の client / server は、ServerKeyExchange（SKE）署名、Certificat
 
 実行: `cd packages/dtls && npx vitest run tests/e2e/acceptance.test.ts`（約 0.8 秒）。SKE・CertificateVerify・Finished の各検証を 1 つずつ無効にすると、それぞれ P0-1・P0-2・P0-3 が落ちます。修正前の develop では P0-1〜P0-3 の 5 件が落ちます（チケット §7）。
 
+網羅は個別テストと、`packages/dtls/tests/pbt/` の 5 つの property テスト（`handshake`、`tamper`、`helloVerifyRequest`、`recordPacking`、`recordSequence`。`cd packages/dtls && npm run pbt:deep` で深い探索）が担います（追加要件 47）。
+
 ## 主要変更
 
 diff リンクは指定コミットの差分を開き、行番号はそのコミット時点のものです。現在のコードは file リンクで開いてください。
@@ -429,7 +431,7 @@ epoch 0 の最初のレコードが 1 番になっていた点（`develop` か�
 
 ### 互換性と公開面
 
-- 署名や Finished が不正なピアは接続できません。changelog ではセキュリティ修正として 🐛 Bug Fixes に置き、Breaking changes には `RTCPeerConnection` 経由でも仕様に従う相手を拒否しうる「RSA 鍵が 8192 bit を超える証明書の拒否」だけを置いています（追加要件 44）。EMS なしの旧 werift との非互換や `werift-dtls` の `Options` の検証は、Bug Fixes の項目の本文に書いています。
+- 署名や Finished が不正なピアは接続できません。changelog ではセキュリティ修正として 🐛 Bug Fixes に置いています。RSA 鍵が 8192 bit を超える証明書の拒否も、実際の影響が小さいため Breaking changes にせず、Bug Fixes の「pion/dtls 相当の証明書の検査」の項目に書いています（追加要件 44、48）。
 - **送信の形（`740b609b8` 以降）**: フライトの全レコードを mtu 以内でまとめて送るため、1 datagram に複数の epoch（epoch 0 の handshake と epoch 1 の Finished）が入ります。RFC 6347 §4.1.1 で許され、Chrome / Firefox / OpenSSL / BoringSSL のテストは通っていますが、Pion とは未確認です。
 - **レコード番号**: epoch 0 は 0 から、cookie 付き ClientHello 以降は 65536 から続きます。server は cookie 検証後、その番号の上から採番します。
 - `certificateRequest: true` の server は、`verifyRemoteCertificate` が未設定でも、空の client Certificate を `handshake_failure` で拒否します。`develop` では届かない CV を待ち続けていました。client 証明書を任意にする設定はありません。

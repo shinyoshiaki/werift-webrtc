@@ -86,17 +86,33 @@ export const applyTamper = (
     case "clientKeyMismatch":
       return;
     case "serverKeyExchange":
-      return tamperOn(pair.serverTransport, HandshakeType.server_key_exchange_12, (b) => at(b, position));
+      return tamperOn(
+        pair.serverTransport,
+        HandshakeType.server_key_exchange_12,
+        (b) => at(b, position),
+      );
     case "certificateVerify":
-      return tamperOn(pair.clientTransport, HandshakeType.certificate_verify_15, (b) => at(b, position));
+      return tamperOn(
+        pair.clientTransport,
+        HandshakeType.certificate_verify_15,
+        (b) => at(b, position),
+      );
     case "serverHelloRandom":
       // server_version(2) || random(32)
-      return tamperOn(pair.serverTransport, HandshakeType.server_hello_2, (b) => at(b, position, 2, 34));
+      return tamperOn(pair.serverTransport, HandshakeType.server_hello_2, (b) =>
+        at(b, position, 2, 34),
+      );
     case "serverHelloSessionId":
       // session_id_length(1) at 34, the 1-byte session_id at 35 (not signed)
-      return tamperOn(pair.serverTransport, HandshakeType.server_hello_2, () => 35);
+      return tamperOn(
+        pair.serverTransport,
+        HandshakeType.server_hello_2,
+        () => 35,
+      );
     case "serverCertificate":
-      return tamperOn(pair.serverTransport, HandshakeType.certificate_11, (b) => at(b, position));
+      return tamperOn(pair.serverTransport, HandshakeType.certificate_11, (b) =>
+        at(b, position),
+      );
     case "clientFinishedVerifyData":
       return corruptOwnVerifyData(pair.client, position);
     case "serverFinishedVerifyData":

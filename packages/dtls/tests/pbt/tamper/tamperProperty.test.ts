@@ -60,7 +60,9 @@ describe("DTLS 1.2 handshake with one tampered byte (property)", () => {
   const exercised = new Map<TamperKind, number>();
 
   test.each(cases)(
-    title("refuses every tampered authenticated byte and recovers from a dropped Finished record"),
+    title(
+      "refuses every tampered authenticated byte and recovers from a dropped Finished record",
+    ),
     async ({ seed }) => {
       // Arrange: 乱数で選んだ構成のペアに、乱数で選んだ 1 か所の改ざんを仕込む
       const scenario = drawTamperScenario(seededRandom(seed));

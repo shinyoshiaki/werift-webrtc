@@ -34,6 +34,12 @@ export const drawHandshakeScenario = (
 ): HandshakeScenario => {
   const clientToServer = drawPath(random);
   const serverToClient = drawPath(random);
+  // 一部だけ失われる複数 datagram のフライト: server の Flight4 の最初の
+  // datagram（HelloVerifyRequest の次）を初回だけ落とし、残りは届ける
+  if (random.chance(0.35)) {
+    serverToClient.dropAt = [1];
+    serverToClient.loss = 0;
+  }
   return {
     clientToServer,
     serverToClient,

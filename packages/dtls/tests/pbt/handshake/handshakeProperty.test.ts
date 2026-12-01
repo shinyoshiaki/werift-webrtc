@@ -17,21 +17,22 @@ import { drawHandshakeScenario, impairPath } from "./generator";
  * certificate type (RSA / ECDSA), extended master secret, `certificateRequest`
  * and client (DTLS 1.2-only or dual-stack [1.3, 1.2] falling back to a 1.2
  * server), with verifiers on both sides and the impairment active for the
- * first 2 s,
+ * first 2 s (in about a third of the seeds the first datagram of the server's
+ * multi-datagram Flight4 is lost on its first send),
  * - both sides connect without any error, `onConnect` fires once per side and
  *   each verifier is called exactly once;
  * - the client stays at flight 7 for 1.5 s after connecting (a late handler
  *   never rebuilds Flight5);
  * - application data sent each way after connecting arrives once, in order.
  *
- * CI runs `WERIFT_DTLS_HANDSHAKE_SEEDS` (default 6) seeds from
+ * CI runs `WERIFT_DTLS_HANDSHAKE_SEEDS` (default 8) seeds from
  * `WERIFT_DTLS_HANDSHAKE_SEED` (default 1); real time, so it keeps the
  * package retry. A failing title prints the replay environment.
  */
 describe("DTLS 1.2 handshake under random impairment (property)", () => {
   const { cases, title, seedSelected } = propertySeeds(
     "WERIFT_DTLS_HANDSHAKE",
-    { seeds: 6 },
+    { seeds: 8 },
   );
   const coverage = { lost: 0, duplicated: 0, reordered: 0, rsa: 0, ec: 0 };
   const IMPAIRMENT_MS = 2_000;
@@ -73,8 +74,18 @@ describe("DTLS 1.2 handshake under random impairment (property)", () => {
       const started = Date.now();
       const active = () => Date.now() - started < IMPAIRMENT_MS;
       const counts = [
-        impairPath(pair.clientTransport, scenario.clientToServer, random, active),
-        impairPath(pair.serverTransport, scenario.serverToClient, random, active),
+        impairPath(
+          pair.clientTransport,
+          scenario.clientToServer,
+          random,
+          active,
+        ),
+        impairPath(
+          pair.serverTransport,
+          scenario.serverToClient,
+          random,
+          active,
+        ),
       ];
       const seen = observeDtlsPair(pair);
       const connects = { client: 0, server: 0 };
@@ -138,10 +149,15 @@ describe("DTLS 1.2 handshake under random impairment (property)", () => {
     "the seeds lost, duplicated and reordered datagrams with both certificate types",
     () => {
       // Assert: 乱択が損失・複製・順序入れ替えと両方の証明書の種類を実際に通った
-      for (const key of ["lost", "duplicated", "reordered", "rsa", "ec"] as const) {
+      for (const key of [
+        "lost",
+        "duplicated",
+        "reordered",
+        "rsa",
+        "ec",
+      ] as const) {
         expect(coverage[key], key).toBeGreaterThan(0);
       }
     },
   );
-
 });
