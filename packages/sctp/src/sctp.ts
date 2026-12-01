@@ -1153,9 +1153,10 @@ export class SCTP {
         this.cwnd = this.ssthresh;
         this.partialBytesAcked = 0;
         this.fastRecoveryExit = this.sentQueue.last()!.tsn;
-        // The one-chunk cwnd allowance is for the Fast Retransmit; when every
-        // struck chunk was abandoned there is none, so it would only linger
-        // and let a later retransmission exceed cwnd.
+        // The one-chunk cwnd allowance is for the Fast Retransmit (the oldest
+        // chunk waiting for retransmission, RFC 9260 §7.2.4). With no chunk
+        // waiting (every struck chunk was abandoned) it is not set, or it
+        // would linger and let a later retransmission exceed cwnd.
         this.fastRecoveryTransmit = this.retransmitCount > 0;
       }
     } else if (uint32Gte(chunk.cumulativeTsn, this.fastRecoveryExit)) {
@@ -1307,8 +1308,8 @@ export class SCTP {
       expiry?: number | undefined;
       /**
        * Upper bound on retransmissions after the first send (PR-SCTP, RFC 3758).
-       * `0` sends the message once and never retransmits it; `undefined`
-       * retransmits until acknowledged.
+       * `0` sends the message once and never retransmits it; `undefined` (or
+       * `null` from JavaScript) retransmits until acknowledged.
        */
       maxRetransmits?: number | undefined;
       ordered?: boolean;

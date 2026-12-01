@@ -10,9 +10,15 @@ ide:
 
 ## 1. 概要
 
-`SCTP.maybeAbandon()` が `!!chunk.maxRetransmits` で判定していたため、`maxRetransmits: 0` が「制限なし」と同じに扱われ、PR-SCTP の破棄が働いていませんでした。判定を `!= undefined` に直し、`0` を「初回送信のみ・再送しない」として扱うようにしました。実装の変更は 3 箇所です。`maybeAbandon()` の判定、`strikeChunk` の破棄済みチャンクのガード、`fastRecoveryTransmit` を再送対象があるときだけ立て、`transmitOnce()` で再送対象が残らなければ下ろす変更です。残りはテストと changelog です。
+`SCTP.maybeAbandon()` が `!!chunk.maxRetransmits` で判定していたため、`maxRetransmits: 0` が「制限なし」と同じに扱われ、PR-SCTP の破棄が働いていませんでした。判定を `!= undefined` に直し、`0` を「初回送信のみ・再送しない」として扱うようにしました。実装（`packages/sctp/src/sctp.ts`）の変更は次の 3 点です。
 
-`baseCommit` は最初の実装コミット `a5d38a435` です。その後のレビュー指摘への修正（`strikeChunk` のガード、共有ヘルパー移動、changelog の修正）は後続コミットに含まれます。
+1. `maybeAbandon()` の判定（本題）
+2. `strikeChunk` の破棄済みチャンクのガード（破棄済みチャンクへの miss 報告を loss と数えない）
+3. `fastRecoveryTransmit`（cwnd を 1 チャンク超えて送る許可）を、再送待ちのチャンクがあるときだけ立て、`transmitOnce()` の再送処理後に再送待ちが残らなければ下ろす
+
+2 と 3 は輻輳制御の副作用の修正で、`maxRetransmits: 0` に限らず、`maxPacketLifeTime` や `maxRetransmits: n` による破棄にも効きます。残りはテスト、changelog、TSDoc とコメントです。
+
+`baseCommit` は最初の実装コミット `a5d38a435` です。2 と 3、テストヘルパーの共有化、changelog の修正（bufferedAmount と `null` の移行注意）は後続コミットに含まれるため、差分は develop（merge-base `948a001b2`）から見てください。
 
 ## 2. 修正前の問題
 
@@ -38,7 +44,7 @@ ide:
 <li>損失 → <code>timer3Expired</code> / <code>strikeChunk</code>（3 miss）</li>
 <li><code>maybeAbandon()</code>: <code>0 != undefined &amp;&amp; 0 &lt; 1</code> = true → <b style="color:#1e8449">メッセージ単位で破棄</b></li>
 <li><b style="color:#1e8449">再送 DATA なし。FORWARD-TSN で受信側を先へ進める</b></li>
-<li>bufferedAmount を解放し、後続メッセージを配送</li>
+<li>後続メッセージを配送（bufferedAmount は初回送信時に減っており、破棄では変わらない）</li>
 </ol>
 </div>
 </div>
@@ -56,6 +62,7 @@ ide:
 - `send()` の `maxRetransmits` オプションに TSDoc を追加しました。[packages/sctp/src/sctp.ts:1305](review-file:packages/sctp/src/sctp.ts:1305)
 - `strikeChunk` の直前に重複していた旧コメントを削除しました。
 - `strikeChunk` の先頭に `if (chunk.abandoned || chunk.fastRetransmitted) return false;` を追加しました。破棄済みチャンクの欠落報告が 3 回溜まると loss と判定され、再送対象がないのに ssthresh と cwnd が半減し fast recovery に入っていたためです（既存の欠陥ですが、`maxRetransmits: 0` で到達しやすくなりました）。
+- `receiveSackChunk` の loss 処理で、`fastRecoveryTransmit` を `this.retransmitCount > 0`（再送待ちのチャンクがある）のときだけ立てます。また `transmitOnce()` の再送処理後に `retransmitCount === 0` なら同フラグを下ろします（期限切れで再送前に破棄された場合など）。消費されない cwnd 超過許可が残るのを防ぎます。許可が使われるのは最も古い再送待ちチャンクで、RFC 9260 §7.2.4 どおりです。
 
 ### テスト
 
@@ -66,33 +73,41 @@ ide:
   - `expiry` と `maxRetransmits` は OR 条件。
   - 損失注入した実 SCTP ペアで、1 件目を落としても 2 件目が届く。
   - 信頼メッセージ A、`maxRetransmits: 0` の分割メッセージ B、信頼メッセージ C を並べ、B のみ破棄する。ordered / unordered の両方を検証する。
-- `receiveSackChunk` の loss 処理で、再送待ちチャンクが 1 つもないとき（全て破棄された Fast Retransmit）は `fastRecoveryTransmit` を立てないようにしました。また `transmitOnce()` の再送処理後に `retransmitCount === 0` なら同フラグを下ろします（期限切れで再送前に破棄された場合など）。消費されない cwnd 超過許可が残るのを防ぎます。回帰テストあり。
+- `fastRecoveryTransmit` の回帰テストを 2 件追加しました（Fast Retransmit で破棄だけが起きた場合、再送待ちがないのに許可が立っている状態で `transmitOnce()` を走らせた場合）。
 - 破棄済みチャンクへの miss 報告の回帰テストを追加しました。cwnd=20000 / ssthresh=100000 に設定し、3 回の SACK 後も ssthresh が変わらず `fastRecoveryExit` が未設定であることを確認します。ガードを外すと失敗します。
-- `sentForwardTsns` / `sendMessage` を `tests/utils.ts` の共有ヘルパーに移しました。
+- `sentForwardTsns` / `sendMessage` を `tests/utils.ts` の共有ヘルパーに移しました。`sendMessage` は `SCTP.send()` の既定と同じく、`ordered: false` を渡さない限り ordered で送ります。
 - `fireT3` を describe ローカルから共有ユーティリティへ移しました。[packages/sctp/tests/utils.ts:519](review-file:packages/sctp/tests/utils.ts:519) / [packages/sctp/tests/sctp.test.ts](review-diff:packages/sctp/tests/sctp.test.ts)
 - webrtc 層で、送信側チャネルと DCEP で作られた受信側チャネルの両方が SCTP へ `maxRetransmits: 0` を渡すことを検証します。[packages/webrtc/tests/transport/sctp.test.ts](review-diff:packages/webrtc/tests/transport/sctp.test.ts)
+- `createDataChannel()` が `maxRetransmits: null` を WebIDL どおり `0` に変換し、`undefined` だけが信頼チャネル（`null`）のまま残ることを固定しました（changelog の移行注意の根拠）。[packages/webrtc/tests/integrate/peerConnection.test.ts](review-diff:packages/webrtc/tests/integrate/peerConnection.test.ts)
 
 ### changelog
 
-[changelog.md](review-diff:changelog.md) の Bug Fixes に追記しました。`bufferedAmount` は最初にネットワークへ渡した時点で減り、破棄で解放されるのは未送信の断片だけ、という実際の挙動に合わせた記述です。
+[changelog.md](review-diff:changelog.md) の Bug Fixes に追記しました。
+
+- `bufferedAmount` は最初にネットワークへ渡した時点で減り、破棄で解放されるのは未送信の断片だけ、という実際の挙動に合わせています。
+- FORWARD-TSN は、前に送ったチャンクが ACK または破棄で片付いてから送られることを明記しています。
+- 移行上の注意: `createDataChannel()` は `maxRetransmits: null` を `0` に変換するため、`null` を渡していたチャネルも今回から再送しません。`null` を無制限として扱うのは `werift-sctp` の `SCTP.send()` だけです。
+- 上記 2・3 の輻輳制御の副作用も記載しています。
 
 ## 5. 判断理由
 
-- 修正範囲は `maybeAbandon()` の判定、`strikeChunk` の破棄済みガード、`fastRecoveryTransmit` の立て方に絞りました。破棄タイミングを初回送信直後に前倒しする案や、下流 dronelink パッチ全体の移植は、RFC 3758 の「再送判断時に abandon 判定する」規則から外れるため採用していません。
+- 修正範囲は `maybeAbandon()` の判定、`strikeChunk` の破棄済みガード、`fastRecoveryTransmit` の立て方と下ろし方に絞りました。破棄タイミングを初回送信直後に前倒しする案や、下流 dronelink パッチ全体の移植は、RFC 3758 の「再送判断時に abandon 判定する」規則から外れるため採用していません。
 - `send()` で `null` を `undefined` に正規化する案より、`!= undefined` の 1 判定のほうが変更が小さいため、後者にしました。
 - DCEP から `sctp.send()` への受け渡し（webrtc 層）は元から 0 を保持していたため、コードは変更せずテストだけ追加しました。
 
 ## 6. レビュアーが確認すべき点・リスク
 
-- 挙動が変わるのは `maxRetransmits: 0` を明示した利用者だけです。未指定、`1` 以上、`maxPacketLifeTime` の挙動は変わりません。
+- 再送の挙動が変わるのは、SCTP に `maxRetransmits: 0` が渡るチャネルです。`0` を明示した利用者に加え、`createDataChannel()` に `maxRetransmits: null` を渡した利用者も含みます（WebIDL どおり `0` になるため）。未指定（プロパティなし / `undefined`）、`1` 以上、`maxPacketLifeTime` の再送・破棄の条件は変わりません。
+- 輻輳制御（上記 2・3）は、破棄の原因にかかわらず変わります。破棄済みチャンクへの miss 報告で cwnd が半減しなくなり、再送待ちがないときに cwnd 超過の許可が残らなくなります。
 - 破棄は初回送信直後ではなく、最初の再送判断（T3-rtx または 3 回の miss indication）で行われます。この設計は従来どおりです。
-- 公開 API のシグネチャは変わらないため、`npm run doc` の再生成は行っていません。TSDoc は内部寄りの `send()` オプションに追加したもので、`npm run doc:check` は実行していません。
-- Fast Retransmit 経路は `fastRetransmitted` と `abandoned` のガード付きの `strikeChunk` を前提にしています。破棄判定が先に走るため、フラグの有無とは独立に FORWARD-TSN が送られます。
+- 公開 API のシグネチャは変わりません。TSDoc を `send()` のオプション（`maxRetransmits`、`null` も無制限）に追加したため、`npm run doc:check` で生成ドキュメントとの一致を確認してください（§7）。
+- Fast Retransmit 経路は `fastRetransmitted` と `abandoned` のガード付きの `strikeChunk` を前提にしています。`maxRetransmits: 0` のチャンクは 3 回目の miss で `maybeAbandon()` により破棄され、以降の miss は `abandoned` ガードで無視されます。
 
 ## 7. 検証結果
 
-- 実行済み:
-  - `packages/sctp`: `npm test`（型チェック + vitest 全件）→ 19 ファイル pass（本節の最終実行結果は報告参照）
-  - `packages/webrtc`: `npx vitest run tests/transport/sctp.test.ts` → 27 テスト pass（前回実行）
-  - 確認レビューのキューで `npm run type` が成功
-- 実行していません: `npm run test:small` 全体、`npm run doc:check`、`npm run pbt:deep`。
+最新の結果は修正報告を参照してください。本文書の更新時点で実行したもの:
+
+- `packages/sctp`: `npm test`（型チェック + vitest 全件）
+- `packages/webrtc`: `npx vitest run tests/transport/sctp.test.ts tests/datachannel tests/integrate/peerConnection.test.ts`
+- `npm run doc:check`、`npm run type`
+- 実行していません: `npm run test:small` 全体、E2E、`npm run pbt:deep`

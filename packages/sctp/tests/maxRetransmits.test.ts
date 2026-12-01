@@ -141,7 +141,7 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
       await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 2]]));
       await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 3]]));
       await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 4]]));
-      // Act: 3 回目以降の miss も受ける (fastRetransmitted で無視される)
+      // Act: 4 回目の miss も受ける (先頭は破棄済みなので strikeChunk で無視される)
       await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 4]]));
       await settle();
 

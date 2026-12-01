@@ -693,14 +693,17 @@ export const sentForwardTsns = (transport: MockSctpTransport, from = 0) =>
     (c): c is ForwardTsnChunk => c instanceof ForwardTsnChunk,
   );
 
-/** Sends one message and returns the TSNs of its chunks. */
+/**
+ * Sends one message and returns the TSNs of its chunks. Ordered unless
+ * `options.ordered` is `false`, like `SCTP.send()` without options.
+ */
 export const sendMessage = async (
   sctp: SCTP,
   size: number,
   options: Parameters<SCTP["send"]>[3] = {},
 ) => {
   const before = sentQueueOf(sctp).length;
-  await sctp.send(0, 51, Buffer.alloc(size, 1), options);
+  await sctp.send(0, 51, Buffer.alloc(size, 1), { ordered: true, ...options });
   await settle();
   return sentQueueOf(sctp)
     .slice(before)

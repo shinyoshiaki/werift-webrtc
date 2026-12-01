@@ -769,6 +769,27 @@ describe("peerConnection", () => {
     }
   });
 
+  test("createDataChannel converts maxRetransmits: null to 0, a channel that never retransmits", async () => {
+    const pc = new RTCPeerConnection();
+
+    try {
+      // Act: null を渡す (WebIDL の unsigned short 変換では未指定ではなく 0 になる)
+      const fromNull = pc.createDataChannel("null", {
+        maxRetransmits: null as any,
+      });
+      const fromUndefined = pc.createDataChannel("undefined", {
+        maxRetransmits: undefined,
+      });
+
+      // Assert: null は 0 (初回送信のみ) になり、undefined だけが信頼チャネル (null) のまま残る
+      expect(fromNull.maxRetransmits).toBe(0);
+      expect(fromNull.maxPacketLifeTime).toBeNull();
+      expect(fromUndefined.maxRetransmits).toBeNull();
+    } finally {
+      await pc.close();
+    }
+  });
+
   test("setRemoteDescription implicitly rolls back a local offer before applying a remote offer", async () => {
     const pc1 = new RTCPeerConnection();
     const pc2 = new RTCPeerConnection();
