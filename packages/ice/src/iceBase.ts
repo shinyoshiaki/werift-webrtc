@@ -550,6 +550,12 @@ export type StunServerUrl = { address: Address; url: string };
  * Thresholds of the failover of the selected pair ({@link IceOptions.failover}),
  * after libwebrtc's `RTCConfiguration` fields of the same meaning. Lower
  * values fail over sooner and also on a shorter loss burst.
+ *
+ * `unwritableMinChecks`, `unwritableTimeout` and `receivingTimeout` also
+ * decide when the agent becomes `disconnected` (its selected pair is
+ * unwritable) in every mode that sends consent checks, including those
+ * failover does not apply to (regular nomination, an ICE-lite peer, an
+ * ICE-TCP selected pair).
  */
 export interface IceFailoverOptions {
   /**
@@ -670,7 +676,8 @@ export interface IceOptions {
   renomination?: boolean;
   /**
    * Thresholds of the failover of the selected pair without an ICE restart
-   * (semi-aggressive nomination or renomination, full ICE, not ICE-TCP).
+   * (semi-aggressive nomination or renomination, full ICE, not ICE-TCP), and
+   * of the `disconnected` state of every non-ICE-lite agent.
    * Each unset or invalid value keeps its default, which follows libwebrtc.
    * See {@link IceFailoverOptions}.
    */

@@ -10,6 +10,10 @@ import {
   CandidatePairState,
   type Protocol,
 } from "../../ice/src";
+import {
+  TransactionCancelled,
+  TransactionTimeout,
+} from "../../ice/src/exceptions";
 import { getHostAddresses } from "../../ice/src/utils";
 import {
   createLocalStunServer,
@@ -1069,5 +1073,57 @@ export async function startActivationWaiting(
     running,
     end,
     cleanup,
+  };
+}
+
+/**
+ * Shared Arrange: cut the network path of `pcs` without closing anything
+ * (ticket 6bbd76d2): while `cut` is set, every STUN request the ICE agents
+ * send is lost (it times out as a transaction does, or is cancelled by its
+ * signal) and every datagram they send (DTLS, SCTP, RTP) is dropped.
+ * Returns the switch; `restore()` ends the spies.
+ */
+export function cutNetworkPath(...pcs: RTCPeerConnection[]) {
+  const path = { cut: false };
+  const spies: Mock[] = [];
+  for (const pc of pcs) {
+    const { connection } = firstIceTransport(pc);
+    const protocols = (connection as unknown as { protocols: Protocol[] })
+      .protocols;
+    for (const protocol of protocols) {
+      const request = protocol.request.bind(protocol);
+      const sendData = protocol.sendData.bind(protocol);
+      spies.push(
+        vi
+          .spyOn(protocol, "request")
+          .mockImplementation(async (message, addr, integrityKey, options) => {
+            if (!path.cut) {
+              return request(message, addr, integrityKey, options);
+            }
+            const opts = typeof options === "object" ? options : {};
+            const retransmissions = opts.retransmissions ?? 0;
+            const timeout = opts.responseTimeout ?? 500;
+            let wait = 0;
+            for (let i = 0; i <= retransmissions; i++) wait += timeout * 2 ** i;
+            try {
+              await delay(wait, undefined, { signal: opts.signal });
+            } catch {
+              throw new TransactionCancelled();
+            }
+            throw new TransactionTimeout();
+          }) as Mock,
+        vi
+          .spyOn(protocol, "sendData")
+          .mockImplementation(async (data, addr) => {
+            if (!path.cut) await sendData(data, addr);
+          }) as Mock,
+      );
+    }
+  }
+  return {
+    path,
+    restore: () => {
+      for (const spy of spies) spy.mockRestore();
+    },
   };
 }

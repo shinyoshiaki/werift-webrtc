@@ -1,4 +1,8 @@
-## Status (investigated 2026-11-19 against develop `e069c5c84`)
+## Status (implemented 2026-12-02 on HEAD `480a65568` = develop `7556adc12` + merge)
+
+- **Implemented** (uncommitted on this ticket branch): detection and `disconnected` now apply to regular nomination, an ICE-lite remote and an ICE-TCP selected pair too. Start condition D3 holds: `git merge-base --is-ancestor 1fad7f60e develop` is true. Measurements, tests and validation are in "# 実施結果 (2026-12-02)" at the end.
+
+### Earlier status (investigated 2026-11-19 against develop `e069c5c84`)
 
 - **Fixed on review branches for the default configuration; not in develop yet.** Nothing in develop's `packages/ice/src` sets `"disconnected"`, so after a path loss the agent stays `connected` until consent expires (~30 s) and then goes straight to `failed`.
 - Review branches `ticket/6b2d7627-9106-41e3-95ed-692fc4828d3f` (ICE failover) and `ticket/205c811f-cfd9-4b04-b1a0-792c9e586eb9` (ICE controller) add `updateLinkState()` in `packages/ice/src/ice.ts`. It moves the state to `disconnected` when the selected pair stops answering and back to `connected` when it recovers. `secureTransportManager.ts` gains the matching `connectionState` `disconnected` → `connected` recovery.
@@ -275,14 +279,103 @@ This is a request to verify whether a defect remains, not a confirmed regression
 
 ## 7. 完了条件
 
-- [ ] 着手時点で D3 の着手条件（`1fad7f60e` が develop に含まれる、または 6b2d7627 の PR がマージ済み）を確かめ、その revision を記録している。D3 の取り下げ時の方針に切り替えた場合は、その経緯と利用者の了承をこのチケットに書いている。
-- [ ] §4.1 の計測結果（修正前 / 6b2d7627 マージ後 / 本チケット適用後の時刻表、可能ならブラウザとの比較）がこのチケットに書かれている。
-- [ ] 既定構成と範囲外の 3 構成（regular nomination、相手が ICE-lite、selected pair が ICE-TCP で経路だけ切れる）の両方で、持続的な経路断から 10 秒以内に `RTCIceTransport.state`、`iceConnectionState`、`connectionState` が `disconnected` になり、最後の有効な consent 応答から 30 秒で `failed` になる。
-- [ ] 一時的な断から回復すると、ICE とピア接続の状態が元の状態（`connected` / `completed`）に戻る。
-- [ ] 無音の健全な接続（受信専用、メディアなし）は `connected` のまま。
-- [ ] 自分が ICE-lite の場合と、ICE-TCP の接続が閉じた場合は、従来どおりの挙動。
-- [ ] 退避の処理（backup の監視、指名、失効の猶予）は 6b2d7627 の範囲のまま。範囲外の構成で backup の check が送られていない。
-- [ ] 判定のための定数、タイマー、状態遷移が二重になっていない（`disconnected` を `setState` するのは `updateLinkState()` だけ）。
-- [ ] `IceOptions` / `PeerConfig` に設定項目が増えていない（D2）。`changelog.md` に挙動の変更（範囲外の構成でも約 5〜10 秒で `disconnected` になること、受信無通信のヒューリスティックは不要なこと）が書かれている。
-- [ ] §4.4 のテストが Arrange / Act / Assert 形式で、日本語のコメント付きで追加されている。6b2d7627 の F7 のテストは、意図を書いて更新されている。
-- [ ] 検証: `cd packages/ice && npm test && npm run type`、`cd packages/webrtc && npm test`、`npm run type`、`npm run test:small`、`npm run format`。`npm run e2e`（Firefox なら `npm run firefox:record`）。`npm run wpt`。相手が lite の構成は `integration/werift-mediasoup-interop` の手順に従う。
+- [x] 着手時点で D3 の着手条件（`1fad7f60e` が develop に含まれる、または 6b2d7627 の PR がマージ済み）を確かめ、その revision を記録している。D3 の取り下げ時の方針に切り替えた場合は、その経緯と利用者の了承をこのチケットに書いている。
+- [x] §4.1 の計測結果（修正前 / 6b2d7627 マージ後 / 本チケット適用後の時刻表、可能ならブラウザとの比較）がこのチケットに書かれている。
+- [x] 既定構成と範囲外の 3 構成（regular nomination、相手が ICE-lite、selected pair が ICE-TCP で経路だけ切れる）の両方で、持続的な経路断から 10 秒以内に `RTCIceTransport.state`、`iceConnectionState`、`connectionState` が `disconnected` になり、最後の有効な consent 応答から 30 秒で `failed` になる。
+- [x] 一時的な断から回復すると、ICE とピア接続の状態が元の状態（`connected` / `completed`）に戻る。
+- [x] 無音の健全な接続（受信専用、メディアなし）は `connected` のまま。
+- [x] 自分が ICE-lite の場合と、ICE-TCP の接続が閉じた場合は、従来どおりの挙動。
+- [x] 退避の処理（backup の監視、指名、失効の猶予）は 6b2d7627 の範囲のまま。範囲外の構成で backup の check が送られていない。
+- [x] 判定のための定数、タイマー、状態遷移が二重になっていない（`disconnected` を `setState` するのは `updateLinkState()` だけ）。
+- [x] `IceOptions` / `PeerConfig` に設定項目が増えていない（D2）。`changelog.md` に挙動の変更（範囲外の構成でも約 5〜10 秒で `disconnected` になること、受信無通信のヒューリスティックは不要なこと）が書かれている。
+- [x] §4.4 のテストが Arrange / Act / Assert 形式で、日本語のコメント付きで追加されている。6b2d7627 の F7 のテストは、意図を書いて更新されている。
+- [x] 検証: `cd packages/ice && npm test && npm run type`、`cd packages/webrtc && npm test`、`npm run type`、`npm run test:small`、`npm run format`。`npm run e2e`（Firefox なら `npm run firefox:record`）。`npm run wpt`。相手が lite の構成は `integration/werift-mediasoup-interop` の手順に従う。
+
+---
+
+# 実施結果 (2026-12-02)
+
+## 着手条件 (D3)
+
+- `git merge-base --is-ancestor 1fad7f60e develop` が真（develop `7556adc12`、作業 HEAD `480a65568`）。failover の実装は develop に入っている。取り下げ時の方針への切り替えはしていない。
+- マージされた版と §2.6 の調査の違い: 閾値は `IceOptions.failover` / `PeerConfig.iceFailover`（`IceFailoverOptions`）として公開済みだった（v0.29.0）。D2 の「将来の扱い」（failover と `disconnected` の両方に効く一つの設定）にすでに合っている。そのため、新しい設定項目は足さず、この既存の設定が `disconnected` にも効くことを docs に書いた。
+
+## 実装 (§4.2 / §4.3)
+
+- `packages/ice/src/ice.ts`: `linkMonitorEnabled()` を追加した（自分が ICE-lite でない、selected pair がある、`closed` でない）。次の 4 か所の条件を `failoverEnabled()` からこれに替えた。
+  - consent の failover フックの `enabled`（weak のときの 900 ms 間隔、`responded` / `unanswered`）
+  - `onDataReceived` の最終受信時刻の更新（weak の判定にだけ使う）
+  - `updateLinkState()`
+  - `failoverPathBroken()`（`onPathBroken` で selected pair を書き込み不可にする）
+- consent 失効フック `expired()`: `failoverEnabled()` でないときは猶予なしで `failed` にする（範囲外には退避先がない）。
+- `packages/ice/src/failover.ts`: `FailoverHost.monitorsSelection()` を追加した。`FailoverMonitor.selected()` は selected pair の liveness をこの条件で記録する。退避先の監視（`refresh()` / `keeps()`）は従来どおり `enabled()`（= `failoverEnabled()`）の範囲だけで動く。
+- 判定の定数、タイマー、状態遷移は新しく作っていない。`setState("disconnected")` は `updateLinkState()` の中の 2 か所だけ。
+- webrtc 層の `src` は変えていない（`connectionState` の復帰は 6b2d7627 で入っている）。`PeerConfig.iceFailover` の TSDoc だけ更新した。
+
+## 計測 (§4.1)
+
+### ICE 層（fake timers、`createLinkMonitorHarness`、退避先なし、`Math.random = 0.5`）
+
+経路断のタイミングは 2 通りで測った。「直後」は consent 応答の直後に切った場合（最悪）、「直前」は前回の check から 4.9 s 後に切った場合。
+
+| 構成 | 修正前（develop `7556adc12`） | 修正後 |
+| --- | --- | --- |
+| semi-aggressive / renomination、相手 full、UDP（failover の範囲内） | 断から 7.1 s（直後）/ 4.7 s（直前）で `disconnected`、最後の応答から 30.0 s で `failed` | 同じ |
+| semi-aggressive / renomination、TCP または相手 lite | `disconnected` なし。最後の応答から 30.0 s で直接 `failed` | 7.1 s / 4.7 s で `disconnected`、30.0 s で `failed` |
+| regular（相手 full / lite、UDP / TCP、controlling / controlled） | `disconnected` なし。30.0 s で直接 `failed` | 7.1 s / 4.7 s で `disconnected`、30.0 s で `failed` |
+
+全 18 構成 × 2 タイミング = 36 ケースで、修正後は 4.7〜7.1 s で `disconnected`、最後の有効な応答から 30.0 s で `failed` になった。修正前は範囲外の 24 ケースで `disconnected` がなかった。
+
+### webrtc 層（実ソケット、loopback、DataChannel のみ、`close()` を呼ばず STUN と datagram をすべて落とす）
+
+`packages/webrtc/tests/transport/iceDisconnected.test.ts` と同じ手順で測った。
+
+| 構成 | 修正前 | 修正後 |
+| --- | --- | --- |
+| 既定（semi-aggressive） | 断から約 6.6 s で `disconnected` | 断から約 6.6 s で `disconnected`、経路を戻して 0.4 s で `connected`。持続的な断では 29.9 s で `failed` |
+| `iceNomination: "regular"` | 15 s 待っても `disconnected` にならず、断から約 30 s で直接 `failed` | 既定と同じ（約 6.6 s で `disconnected`、0.4 s で回復、29.9 s で `failed`） |
+
+`RTCIceTransport.state`、`iceConnectionState`、`connectionState` のイベントは、同じ時刻にそれぞれ 1 回ずつ出た。ブラウザとの比較（§4.1 の 4、任意）はしていない。libwebrtc の既定値（5 回かつ 5 s）と同じ判定なので、同じくらいの時間になる見込み。
+
+## テスト (§4.4)
+
+- 新規: `packages/ice/tests/ice/link-monitor.test.ts`（85 件）
+  - 行列: nomination {semi-aggressive, renomination, regular} × 相手 {full, lite} × transport {udp, tcp} × ロール。相手が lite のときは controlling だけなので 18 構成。シナリオは次の 4 つ。
+    - 持続的な断: 10 s 以内に `disconnected`、30 s ちょうどで `failed`、その後は送信も check もしない。
+    - 一時的な断: 1 s 以内に回復し、期限が張り直される。
+    - 判定に届かない短い断: `connected` のまま。
+    - 無音の健全な接続を 60 s: `connected` のまま。
+  - 範囲外の 3 構成: `disconnected` 中の restart / `resetNominatedPair` / close で、check、タイマー、後からの状態変化が残らない。
+  - 相手が lite で controlling: weak の間の check が 900 ms 間隔で、すべて USE-CANDIDATE 付き。
+  - RTT 1.2 s で 2 回連続して落ちても `disconnected` にならない。
+  - 自分が ICE-lite: check を送らず、`disconnected` にならない。
+  - 修正前の src では、範囲外の構成の 38 件が失敗し、範囲内の 47 件は通る（一時 worktree で確認）。
+- 新規: `packages/webrtc/tests/transport/iceDisconnected.test.ts`（実ソケット）。
+  - 既定と regular で、一時的な断（`disconnected` → `connected` が各イベント 1 回ずつ）と持続的な断（10 s 以内に `disconnected`、25〜31 s で `failed`）を確かめる。
+  - 無音の健全な接続が 12 s の間 `connected` のままであることを確かめる。
+  - 修正前の src では regular の 2 件が失敗する。
+- 更新（6b2d7627 の F7）: `failover.test.ts` の「out of scope」3 件は、退避先に check を送らないことはそのままに、`disconnected` → `failed` を期待するように変えた。`failover-detection.test.ts` の regular nomination の経路消失は、`disconnected` → `connected` を期待するように変えた。テスト名とコメントに意図を書いた。
+- ICE-TCP の接続が閉じたら即 `failed` になることは、既存の `tcp.test.ts`「fails the agent when the selected TCP connection is closed」で確かめている（通過）。
+- 共通の準備: `packages/ice/tests/utils.ts` に `createLinkMonitorHarness` / `LINK_MONITOR_CONFIGS` を足し、`createFailoverHarness` に `iceLite` を足した。`selectDirectly` でも、選択時と同じく liveness を記録するようにした。`packages/webrtc/tests/utils.ts` に `cutNetworkPath` を足した。
+
+## docs / changelog
+
+- `changelog.md` に `## Unreleased` / Bug Fixes の項目を足した。範囲外の構成でも約 5〜10 s で `disconnected` になること、受信無通信のヒューリスティックは不要で無音のストリームを誤検知すること、silent pair の check 間隔が約 2.5 s になることを書いた。バージョンの更新とタグ付けはしていない。
+- `packages/ice/README.md` に「The selected pair's liveness」の節を足し、failover の節の "Not covered" と consent の節を直した。`IceFailoverOptions` / `IceOptions.failover` / `PeerConfig.iceFailover` の TSDoc も直した。
+- `npm run doc` で docs を再生成した（`doc/`、`packages/ice/doc`）。
+
+## 検証
+
+| 検証 | 結果 |
+| --- | --- |
+| `cd packages/ice && npm run type` | エラーなし |
+| ice のテスト | 2531 passed / 10 skipped |
+| `npm run type` | エラーなし |
+| webrtc のテスト | 3568 passed |
+| `npm run test:small` | exit 0 |
+| `npm run format` | 無関係の 2 ファイル（`packages/sctp/src/index.ts`、`polyfillDomCompile/consumer.ts`）が書き換わったので元に戻した |
+| `npm run e2e`（Chrome、`ice/failover` を含む） | 77 + 31 passed |
+| `cd e2e && npm run firefox:record` | 68 passed / 0 failed / 9 skipped。記録は `e2e/firefox-runs/20261202T031958Z-480a65568-dirty.json` |
+| `npm run wpt` | REGRESSION 0 |
+| `integration/werift-mediasoup-interop` の `npm test` | small と現行 mediasoup の interop は 20 件すべて通過。`mediasoup-legacy` の 7 件は、コンテナに pip がなく worker を作れないため失敗（`mediasoup-worker ENOENT`、環境の制約） |
+| `npm run doc:check` | 再生成した docs が未コミットのため差分ありと出る（`git status --porcelain` で判定している）。コミットすれば通る |

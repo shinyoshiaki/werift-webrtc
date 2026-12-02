@@ -3862,7 +3862,7 @@ export const FAILOVER_LOW = 100;
  *   renomination and regular nomination: then the nomination check).
  * - controlled: the peer nominates it with USE-CANDIDATE.
  * - `selectDirectly`: the pair is set as the selection without checks (an
- *   ICE-TCP selection).
+ *   ICE-TCP selection); its liveness is tracked as a selection's is.
  */
 export async function createFailoverHarness({
   iceControlling = true,
@@ -3878,8 +3878,11 @@ export async function createFailoverHarness({
   selectDirectly = false,
   responseDelayMs = 0,
   failover,
+  iceLite = false,
 }: {
   iceControlling?: boolean;
+  /** The agent itself is ICE-lite (controlled; it sends no consent checks). */
+  iceLite?: boolean;
   nomination?: "regular" | "semi-aggressive";
   renomination?: boolean;
   /** `IceOptions.failover` (thresholds). */
@@ -3907,6 +3910,7 @@ export async function createFailoverHarness({
     nomination,
     renomination,
     failover,
+    iceLite,
   });
   connection.remoteIsLite = remoteIsLite;
   connection.remoteRenomination = renomination;
@@ -3919,6 +3923,7 @@ export async function createFailoverHarness({
     queryConsent(): void;
     switchRole(controlling: boolean): void;
     selection: { evaluate(): void };
+    failover: { selected(pair: CandidatePair): void };
   };
   internals.protocols.push(...protocols);
   for (const protocol of protocols) internals.ensureProtocol(protocol);
@@ -3962,6 +3967,9 @@ export async function createFailoverHarness({
     selection.nominated = true;
     selection.updateState(CandidatePairState.SUCCEEDED);
     connection.nominated = selection;
+    // As the selecting check's success (checkComplete) does: the selected
+    // pair's liveness is kept from now on.
+    internals.failover.selected(selection);
   } else if (iceControlling) {
     selection.handle = connection.checkStart(selection);
     // Regular nomination waits for nominationDelayMs before its check.
@@ -5049,4 +5057,61 @@ export async function createFaultyTurnTcpServer(
     sockets,
     close: stop,
   };
+}
+
+/** One configuration of the link-monitor matrix (`createLinkMonitorHarness`). */
+export type LinkMonitorConfig = {
+  nomination: "semi-aggressive" | "renomination" | "regular";
+  peer: "full" | "lite";
+  transport: "udp" | "tcp";
+  role: "controlling" | "controlled";
+};
+
+/**
+ * Every link-monitor matrix configuration: nomination × peer × the selected
+ * pair's transport × role. An ICE-lite peer is always controlled, so the
+ * agent is controlling against it.
+ */
+export const LINK_MONITOR_CONFIGS: LinkMonitorConfig[] = (
+  ["semi-aggressive", "renomination", "regular"] as const
+).flatMap((nomination) =>
+  (["full", "lite"] as const).flatMap((peer) =>
+    (["udp", "tcp"] as const).flatMap((transport) =>
+      (["controlling", "controlled"] as const)
+        .filter((role) => peer === "full" || role === "controlling")
+        .map((role) => ({ nomination, peer, transport, role })),
+    ),
+  ),
+);
+
+/**
+ * Shared Arrange for the selected pair's liveness (`disconnected`) in every
+ * mode (ticket 6bbd76d2): a failover harness with a single local socket (no
+ * backup, so failover has nothing to move to even where it applies) in the
+ * configuration `config`. An ICE-TCP selection is set directly, as in the
+ * failover harness.
+ */
+export async function createLinkMonitorHarness(
+  config: LinkMonitorConfig,
+  extra: { responseDelayMs?: number } = {},
+) {
+  const tcp = config.transport === "tcp";
+  return createFailoverHarness({
+    ...extra,
+    iceControlling: config.role === "controlling",
+    nomination: config.nomination === "regular" ? "regular" : "semi-aggressive",
+    renomination: config.nomination === "renomination",
+    remoteIsLite: config.peer === "lite",
+    locals: [
+      {
+        type: tcp ? "tcp" : "stun",
+        candidateType: "host",
+        priority: FAILOVER_HIGH,
+        transport: config.transport,
+      },
+    ],
+    remotes: [FAILOVER_HIGH],
+    remoteTransports: [config.transport],
+    selectDirectly: tcp,
+  });
 }

@@ -208,7 +208,10 @@ renomination): how soon a pair is unwritable (`unwritableMinChecks`,
 `unwritableTimeout`) and how soon a selected pair that stopped receiving
 moves to a backup (`receivingTimeout`, `receivingSwitchingDelay`). Maps
 to `IceOptions.failover`; each unset or invalid value keeps its default
-(libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms).
+(libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms). The unwritable
+thresholds also decide when `iceConnectionState` / `connectionState`
+become `disconnected` in every nomination mode (regular nomination, an
+ICE-lite peer and an ICE-TCP selected pair included).
 
 ***
 

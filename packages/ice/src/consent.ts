@@ -63,8 +63,9 @@ export type ConsentHost = {
     generation: number,
   ) => Promise<void> | void;
   /**
-   * Failover of the selected pair (`FailoverMonitor`): when `enabled()`,
-   * consent checks follow its pacing and report their outcome to it.
+   * The selected pair's liveness (`FailoverMonitor`): when `enabled()` (every
+   * agent that sends consent checks, also outside failover's scope), consent
+   * checks follow its pacing and report their outcome to it.
    */
   failover?: ConsentFailoverHooks;
 };

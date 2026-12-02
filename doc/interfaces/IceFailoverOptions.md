@@ -10,6 +10,12 @@ Thresholds of the failover of the selected pair ([IceOptions.failover](IceOption
 after libwebrtc's `RTCConfiguration` fields of the same meaning. Lower
 values fail over sooner and also on a shorter loss burst.
 
+`unwritableMinChecks`, `unwritableTimeout` and `receivingTimeout` also
+decide when the agent becomes `disconnected` (its selected pair is
+unwritable) in every mode that sends consent checks, including those
+failover does not apply to (regular nomination, an ICE-lite peer, an
+ICE-TCP selected pair).
+
 ## Properties
 
 ### receivingSwitchingDelay?

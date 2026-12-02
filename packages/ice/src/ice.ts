@@ -362,7 +362,9 @@ export class Connection implements IceConnection {
     onResponse: (response, addr, pair, generation) =>
       this.consumeSpedStun(response, addr, pair.protocol, pair, generation),
     failover: {
-      enabled: () => this.failoverEnabled(),
+      // The selected pair's liveness (and so `disconnected`) is kept in every
+      // mode that sends consent checks, not only where failover applies.
+      enabled: () => this.linkMonitorEnabled(),
       liveness: (pair) => this.failover.livenessOf(pair),
       thresholds: () => this.failoverThresholds,
       responded: (pair) => {
@@ -380,8 +382,9 @@ export class Connection implements IceConnection {
         // fails unless the selection moves within
         // FAILOVER_CONSENT_EXPIRED_GRACE (or once no writable backup is
         // left, updateLinkState). The expired pair is not checked any more:
-        // it is used again only if selected anew.
-        if (!this.failover.hasWritableBackup()) {
+        // it is used again only if selected anew. Outside failover's scope
+        // there is no backup: the agent fails as RFC 7675 asks.
+        if (!this.failoverEnabled() || !this.failover.hasWritableBackup()) {
           this.failover.reset();
           this.switching.stop();
           return false;
@@ -1461,7 +1464,7 @@ export class Connection implements IceConnection {
           activePair.packetsReceived++;
           activePair.bytesReceived += data.length;
         }
-        if (addr && this.failoverEnabled()) {
+        if (addr && this.linkMonitorEnabled()) {
           this.failoverDataReceived(protocol, addr);
         }
         if (!this.iceControlling && addr) {
@@ -3903,6 +3906,23 @@ export class Connection implements IceConnection {
     );
   }
 
+  /**
+   * Whether the agent watches the liveness of its selected pair and reports
+   * `disconnected` when it stops answering (`updateLinkState`): whenever it
+   * sends consent checks, i.e. it is not ICE-lite itself, a pair is selected
+   * and it is open. Unlike {@link failoverEnabled} this does not depend on
+   * the nomination mode, on the peer being ICE-lite or on the selected pair
+   * being ICE-TCP (a TCP path can break without FIN / RST): those modes have
+   * no backup to move to, but a dead selected pair is still told within
+   * seconds instead of only at consent expiry (W3C `disconnected`). Only
+   * consent responses make the pair writable; media or data silence does
+   * not make it unwritable.
+   * @see tests/ice/link-monitor.test.ts
+   */
+  private linkMonitorEnabled() {
+    return !this.iceLite && this.state !== "closed" && !!this.nominated;
+  }
+
   /** `IceOptions.failover` with its defaults (resolved again when the options change). */
   private get failoverThresholds(): FailoverThresholds {
     const source = this.options.failover;
@@ -3954,6 +3974,7 @@ export class Connection implements IceConnection {
   private failoverHost(): FailoverHost {
     return {
       enabled: () => this.failoverEnabled(),
+      monitorsSelection: () => this.linkMonitorEnabled(),
       selected: () => this.nominated,
       pairs: () => this.checkList,
       eligible: (pair) => this.replacesWith(pair),
@@ -4021,7 +4042,8 @@ export class Connection implements IceConnection {
   }
 
   /**
-   * Failover: the agent's state from the selected pair and the backups.
+   * The agent's state from the selected pair and the backups (see
+   * `linkMonitorEnabled`: also without failover, where no backup exists).
    * `disconnected` while the selected pair is unwritable and no backup is
    * writable; back to the state it replaced only once the selected pair is
    * writable again (it recovered, or the selection moved to a backup); a
@@ -4030,7 +4052,7 @@ export class Connection implements IceConnection {
    * writable backup left.
    */
   private updateLinkState() {
-    if (!this.failoverEnabled()) return;
+    if (!this.linkMonitorEnabled()) return;
     const state = this.state;
     if (
       state !== "connected" &&
@@ -4119,7 +4141,7 @@ export class Connection implements IceConnection {
     remoteAddr: Address | undefined,
     error: Error,
   ) {
-    if (!this.failoverEnabled()) return;
+    if (!this.linkMonitorEnabled()) return;
     if (this.state === "closed" || this.state === "failed") return;
     if (!this.failover.broken(protocol, remoteAddr)) return;
     log("failover path broken", remoteAddr, error);

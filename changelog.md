@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### 🐛 Bug Fixes
+
+- **A lost network path is `disconnected` within seconds in every ICE mode, not only where failover applies** (`werift-ice`, `werift`). With regular nomination (`iceNomination: "regular"`), an ICE-lite peer (an SFU such as mediasoup or Janus) or an ICE-TCP selected pair whose path broke without a FIN / RST, `RTCIceTransport.state`, `iceConnectionState` and `connectionState` stayed `connected` for about 30 s after the path was lost and then went straight to `failed`. The selected pair's liveness of the failover (weak 900 ms consent checks, unwritable after 5 unanswered checks and 5 s since the last response) now applies to every agent that sends consent checks: these modes become `disconnected` about 5–10 s after the path broke (measured: 4.7–7.1 s with fake timers, about 6.6 s over real loopback sockets), return to `connected` at the next valid consent response, and fail 30 s after the last one (RFC 7675, unchanged). Backups, failover nominations and the consent-expiry grace stay limited to the failover scope, and the thresholds are still `IceOptions.failover` / `PeerConfig.iceFailover` (no new option). Only consent responses count: a silent but healthy receive-only or muted stream stays `connected`, so an application no longer needs a receive-inactivity heuristic to detect a lost path (and such a heuristic misreports idle streams). Consent checks of a silent selected pair in these modes are now sent about every 2.5 s, and every 900 ms while checks go unanswered (as libwebrtc). A local ICE-lite agent and a closed ICE-TCP connection behave as before. See "The selected pair's liveness" in the `werift-ice` README.
+
 ## v0.29.2
 
 This release collects everything merged since v0.29.1. DTLS 1.2 now authenticates its peer (Finished, ServerKeyExchange / CertificateVerify signatures), so a peer whose handshake fails these checks, including werift before this release in the cases listed under "DTLS 1.2 peers are authenticated", no longer connects.

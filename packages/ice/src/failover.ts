@@ -244,6 +244,12 @@ export interface FailoverHost {
    * or renomination, a selected pair that is not ICE-TCP, an open agent.
    */
   enabled(): boolean;
+  /**
+   * The selected pair's liveness is kept (its consent checks report to the
+   * monitor), also where failover does not apply: regular nomination, an
+   * ICE-lite peer, an ICE-TCP selected pair. Backups need `enabled()`.
+   */
+  monitorsSelection(): boolean;
   selected(): CandidatePair | undefined;
   /** The checklist, highest priority first. */
   pairs(): readonly CandidatePair[];
@@ -308,7 +314,9 @@ type BackupRecord = {
  *
  * The selected pair is checked by the consent freshness checks (the agent
  * reports their outcome with `responded` / `unanswered`); the monitor keeps
- * its liveness beside the backups'.
+ * its liveness beside the backups'. That liveness is kept wherever the agent
+ * sends consent checks (`FailoverHost.monitorsSelection`), so the agent tells
+ * a dead selected pair (`disconnected`) without failover too.
  */
 export class FailoverMonitor {
   private liveness = new WeakMap<CandidatePair, PairLiveness>();
@@ -435,10 +443,11 @@ export class FailoverMonitor {
 
   /**
    * `pair` was selected (first selection, or a replacement): its check was
-   * just answered. The monitor follows the new selection.
+   * just answered. The monitor follows the new selection (its backups only
+   * where failover applies, see `FailoverHost.monitorsSelection`).
    */
   selected(pair: CandidatePair) {
-    if (!this.host.enabled()) return;
+    if (!this.host.monitorsSelection()) return;
     this.track(pair);
     this.responded(pair);
     this.refresh();
