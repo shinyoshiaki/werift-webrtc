@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
 const webrtcDir = join(repoRoot, "packages", "webrtc");
-const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+const npm = "npm";
 const npmFlags = [
   "--prefer-offline",
   "--no-audit",
@@ -35,6 +35,8 @@ const npmFlags = [
 const modes = {
   homebridge: { strict: false },
   strict: { strict: true },
+  // DOM の型が公開宣言へ漏れていないこと (Node だけを対象とする利用者)
+  nodom: { strict: true, lib: ["ES2024"] },
 };
 
 /** 検査対象の宣言が実際に読まれたことを確かめるファイル (空振り防止)。 */
@@ -56,7 +58,6 @@ const tsc = createRequire(join(repoRoot, "package.json")).resolve(
 
 // macOS の tmpdir は /var -> /private/var のシンボリックリンク。tsc --listFiles は実パスを出すため実パスにそろえる
 const work = realpathSync(mkdtempSync(join(tmpdir(), "werift-types-")));
-let failed = false;
 try {
   // Arrange: ワークスペースの外に一時プロジェクトを作り、開発用 @types やパス別名が届かないことを確かめる
   if (!relative(repoRoot, work).startsWith("..")) {
@@ -89,7 +90,7 @@ try {
     )}\n`,
   );
   copyFileSync(join(here, "types", "consumer.ts"), join(work, "consumer.ts"));
-  for (const [name, { strict }] of Object.entries(modes)) {
+  for (const [name, { strict, lib }] of Object.entries(modes)) {
     writeFileSync(
       join(work, `tsconfig.${name}.json`),
       `${JSON.stringify(
@@ -100,6 +101,7 @@ try {
             moduleResolution: "NodeNext",
             types: ["node"],
             strict,
+            ...(lib ? { lib } : {}),
             skipLibCheck: false,
             noEmit: true,
           },
@@ -131,7 +133,7 @@ try {
 
     // Assert: 型エラーが 0 件で終了する
     if (result.status !== 0 || errors.length > 0) {
-      failed = true;
+      process.exitCode = 1;
       console.error(`[types:${name}] tsc failed (exit ${result.status})`);
       console.error(errors.join("\n") || result.stderr);
       continue;
@@ -139,7 +141,7 @@ try {
     // Assert: 公開エントリから WebRTC / DTLS / ICE の宣言まで実際に読まれている
     const missing = mustRead.filter((file) => !listed.has(file));
     if (missing.length > 0) {
-      failed = true;
+      process.exitCode = 1;
       console.error(
         `[types:${name}] declarations were not checked: ${missing.join(", ")}`,
       );
@@ -150,4 +152,3 @@ try {
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
-if (failed) process.exitCode = 1;

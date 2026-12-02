@@ -27,6 +27,7 @@ import type { RTCSignalingState } from "../types/domain";
  *   transport it leaves is not restarted.
  * - An answer leaves an m-line it rejects out of its group (RFC 8843 section
  *   7.3.3); werift's port-0 `inactive` m-lines are not rejections and stay.
+ * @internal
  */
 export class BundleTopology {
   private readonly sdp: SDPManager;
