@@ -49,4 +49,12 @@ declare global {
   }
 
   var navigator: Navigator;
+
+  // `window` and its event methods (`polyfills.window` / `windowEvents`):
+  // browser code registers `beforeunload` there, and the application
+  // dispatches it (`window.dispatchEvent(new Event("beforeunload"))`).
+  var window: typeof globalThis;
+  var addEventListener: EventTarget["addEventListener"];
+  var removeEventListener: EventTarget["removeEventListener"];
+  var dispatchEvent: EventTarget["dispatchEvent"];
 }

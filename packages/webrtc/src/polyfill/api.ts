@@ -37,4 +37,6 @@ export {
   createEncodedBinaryRegister,
   createRtpRtcpRegister,
 } from "./registers/rtpRtcp";
+export type { PolyfillTarget, PolyfillTargetOptions } from "./targets";
+export { PolyfillTargets } from "./targets";
 export { WeriftOverconstrainedError as OverconstrainedError };

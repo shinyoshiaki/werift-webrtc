@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+Browser WebRTC libraries run on `werift/polyfill` with less adaptation: `werift/polyfill` connections now default to `compatibility: "standard"`, and a modified local offer (SDP munging) is accepted as Chrome does, an intentional deviation from W3C.
+
+### 🔄 Behavior changes
+
+- **`werift/polyfill` connections default to `compatibility: "standard"`** (`werift`): every `RTCPeerConnection` `installPolyfill()` installs is created with the browser behavior of every compatibility option (`certificateScope` — a DTLS certificate per connection —, `transceiverPairing` — JSEP 5.10 —, `keyFrameRequestRouting`, `dtlsHandshakeValidation` — RFC-strict DTLS 1.2 —, `dataChannelBinaryType` — `"arraybuffer"` as before; `mLineReuse` was already `"standard"`). It only affects polyfill users; the core `werift` entry point keeps its defaults. `peerConnectionConfig` and the constructor configuration still win: to go back to werift's own behavior give the options one by one, e.g. `installPolyfill({ mediaRegister, peerConnectionConfig: { certificateScope: "process", transceiverPairing: "byKind", keyFrameRequestRouting: "fallback", dtlsHandshakeValidation: "lenient", dataChannelBinaryType: "arraybuffer" } })` (`compatibility: undefined` does not undo it). See "Browser behavior by default" in `docs/polyfill/guide.md`.
+- **`setLocalDescription()` accepts a modified local offer (SDP munging) — intentional deviation from W3C** (`werift`): an offer whose SDP differs from the last `createOffer()` result is no longer rejected with `InvalidModificationError` (W3C `[[LastCreatedOffer]]`, checked since 2026-05). As in Chrome, and as werift did before that check, it is negotiated with the modified content: reordered / removed codecs, changed fmtp, removed rtcp-fb lines and header extensions reach `localDescription`, the answer and the sender. Changes werift cannot apply (m-lines, MIDs, kinds, directions, codecs or payload types the created offer did not have, BUNDLE, ICE credentials, DTLS fingerprint, SSRCs / RIDs) are still rejected with `InvalidModificationError` naming the change, before any state changes. There is no option, also under `compatibility: "standard"`. The upstream WPT runner keeps the strict check in its wrapper. See "Local offer SDP munging" in `docs/browser-api-compatibility.md`.
+
+### 🚀 Features
+
+- **Window events in `werift/polyfill`** (`werift`): `installPolyfill()` adds `addEventListener` / `removeEventListener` / `dispatchEvent` to a `window` that has none (an `EventTarget` per install, without a listener limit), so browser code can register `beforeunload`; the application dispatches it with `window.dispatchEvent(new Event("beforeunload"))`. `uninstall()` removes them.
+- **`installPolyfill({ polyfills })`** (`werift`): turns single install targets off — each global constructor, `mediaDevices`, `userAgent`, `window` and `windowEvents` (`PolyfillTargets`, `PolyfillTarget`, `PolyfillTargetOptions`, exported from `werift/polyfill` and `werift/polyfill/dom`). A target set to `false` is neither installed nor touched by `uninstall()`; an invalid value, an unknown target, or `userAgent: false` with the `userAgent` option is a `TypeError` that installs nothing.
+
+### 🐛 Bug Fixes
+
+- **`track` fires after the description is applied** (`werift`, W3C webrtc-pc "set the session description"): `track` (`ontrack`, `addEventListener("track")` and werift's `onTrack`) now fires after `remoteDescription` / `localDescription` and `signalingState` are updated and `signalingstatechange` fired, before the operation resolves. A `track` handler used to run in the middle of `setRemoteDescription()`, where `pc.remoteDescription` did not have the new m-line yet (`null` on the first offer); browser libraries read the codec of the track from there. A failed operation fires no `track`.
+
 ## v0.29.2
 
 This release collects everything merged since v0.29.1. DTLS 1.2 now authenticates its peer (Finished, ServerKeyExchange / CertificateVerify signatures), so a peer whose handshake fails these checks, including werift before this release in the cases listed under "DTLS 1.2 peers are authenticated", no longer connects.

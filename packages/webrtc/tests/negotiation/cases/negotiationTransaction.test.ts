@@ -375,7 +375,7 @@ describeCases("negotiation transaction", () => {
   );
 
   negotiationCase(
-    "setLocalDescription accepts only the last created offer",
+    "setLocalDescription applies an offer against the last created offer",
     { ref: "2.9-4 2.9-T10 2.9-T11" },
     async (c) => {
       // Arrange: offer を 2 回作り、1 回目の offer と書き換えた最新 offer を用意する。
@@ -385,8 +385,8 @@ describeCases("negotiation transaction", () => {
       const latest = await a.createOffer();
       expect(older.sdp).not.toEqual(latest.sdp);
 
-      // Act: 最新ではない / 書き換えた local offer を適用する。W3C どおり InvalidModificationError で拒否し、状態は変えない。
-      await c.setLocal(a, older, { rejects: "InvalidModificationError" });
+      // Act: 最新 offer に適用できない書き換え (direction / ICE の資格情報) をした offer を適用する。
+      // munging は受け付けるが (W3C からの意図的な逸脱)、適用できない変更は InvalidModificationError で拒否し、状態は変えない。
       await c.setLocal(a, latest.sdp.replace("a=sendrecv", "a=recvonly"), {
         rejects: "InvalidModificationError",
       });
@@ -403,9 +403,11 @@ describeCases("negotiation transaction", () => {
       expect(a.signalingState).toEqual("stable");
       expect(a.pendingLocalDescription).toEqual(null);
 
-      await c.setLocal(a, latest);
+      // Act: 1 回目の offer を適用する。最新 offer と違うのは o= の版だけなので、
+      // 最新 offer を書き換えた offer として受け付ける (以前は拒否していた)。
+      await c.setLocal(a, older);
 
-      // Assert: 最新 offer だけが pending になる。
+      // Assert: 最新 offer の世代で pending になる。
       expect(a.signalingState).toEqual("have-local-offer");
       expect(a.pendingLocalDescription!.sdp).toContain("a=sendrecv");
     },

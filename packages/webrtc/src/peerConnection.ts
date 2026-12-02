@@ -45,6 +45,7 @@ import { BundleTopology } from "./negotiation/bundleTopology";
 import { DescriptionValidation } from "./negotiation/descriptionValidation";
 import { IceRestartRequest } from "./negotiation/iceRestartRequest";
 import { NegotiationNeeded } from "./negotiation/negotiationNeeded";
+import { assertApplicableOfferModification } from "./negotiation/offerMunging";
 import {
   normalizeCandidateUfrag,
   normalizeEmptyCandidateMid,
@@ -116,6 +117,9 @@ export {
 } from "./api/peerConnectionEvents";
 
 const log = debug("werift:packages/webrtc/src/peerConnection.ts");
+
+/** A remote track the transceivers announced, before its `track` event. */
+type TrackNotice = Parameters<TransceiverManager["onTrack"]["execute"]>[0];
 
 /**
  * W3C compatibility notes kept near the public RTCPeerConnection surface so the
@@ -225,6 +229,12 @@ export class RTCPeerConnection extends EventTarget {
     done: Promise.resolve(),
     applied: Promise.resolve(),
   };
+  /**
+   * The `track` events of the running setLocalDescription /
+   * setRemoteDescription, held until the description and the signaling state
+   * are updated (see holdTrackEvents).
+   */
+  private heldTrackEvents?: TrackNotice[];
   /** Marks the running operation's description as applied (see descriptionTail). */
   private markDescriptionApplied = () => {};
   private lastCreatedAnswer?: RTCSessionDescription;
@@ -233,8 +243,9 @@ export class RTCPeerConnection extends EventTarget {
   /**
    * W3C [[LastCreatedOffer]] and its generation record: the SDP of this
    * peer's latest createOffer and the transceiver each of its MIDs was
-   * created for. Only createOffer replaces it; an explicit local offer must
-   * match the SDP. Applying the offer takes the MIDs from the SDP and this
+   * created for. Only createOffer replaces it; an explicit local offer is
+   * applied against it (its SDP as created, or modified within what
+   * assertApplicableOfferModification accepts). Applying the offer takes the MIDs from the SDP and this
    * record (never from state kept elsewhere); its ICE restart generations are
    * registered on the transports (see RTCIceTransport.localGenerationFor).
    */
@@ -375,21 +386,13 @@ export class RTCPeerConnection extends EventTarget {
     this.transceiverManager.onRemoteTransceiverAdded.pipe(
       this.onRemoteTransceiverAdded,
     );
-    this.transceiverManager.onTrack.subscribe(
-      ({ track, streams, transceiver }) => {
-        const event = new RTCTrackEvent({
-          track,
-          streams,
-          transceiver,
-          receiver: transceiver.receiver,
-        });
-        this.onTrack.execute(track);
-        this.emit("track", event);
-        if (this.ontrack) {
-          this.ontrack(event);
-        }
-      },
-    );
+    this.transceiverManager.onTrack.subscribe((notice) => {
+      if (this.heldTrackEvents) {
+        this.heldTrackEvents.push(notice);
+      } else {
+        this.dispatchTrackEvent(notice);
+      }
+    });
     this.transceiverManager.onNegotiationNeeded.subscribe(() =>
       this.needNegotiation(),
     );
@@ -1026,10 +1029,11 @@ export class RTCPeerConnection extends EventTarget {
    * the MID for while it is still unassociated (an offer created while a
    * remote offer was pending, or one whose rollback took the MID back).
    */
-  private planOfferAssignments(description: SessionDescription, sdp: string) {
+  private planOfferAssignments(description: SessionDescription) {
     const transceivers = this.transceiverManager.getTransceivers();
-    const record =
-      this.createdOffer?.sdp === sdp ? this.createdOffer : undefined;
+    // Every applied offer (as created or modified) has the MIDs of the last
+    // created offer (assertApplicableOfferModification).
+    const record = this.createdOffer;
     const assignments: {
       transceiver: RTCRtpTransceiver;
       mid: string;
@@ -1360,506 +1364,531 @@ export class RTCPeerConnection extends EventTarget {
   async setLocalDescription(
     sessionDescription?: RTCLocalSessionDescriptionInit,
   ): Promise<SessionDescription | void> {
-    return this.enqueueDescriptionOperation(async () => {
-      // https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection/setLocalDescription#type
-      const implicitOfferState: RTCSignalingState[] = [
-        "stable",
-        "have-local-offer",
-        "have-remote-pranswer",
-      ];
+    return this.enqueueDescriptionOperation(() =>
+      this.holdTrackEvents(() =>
+        this.applyLocalDescription(sessionDescription),
+      ),
+    );
+  }
 
-      await this.waitForPendingDescriptionTask();
+  private async applyLocalDescription(
+    sessionDescription?: RTCLocalSessionDescriptionInit,
+  ): Promise<SessionDescription | void> {
+    // https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection/setLocalDescription#type
+    const implicitOfferState: RTCSignalingState[] = [
+      "stable",
+      "have-local-offer",
+      "have-remote-pranswer",
+    ];
 
-      if (sessionDescription?.type === "rollback") {
+    await this.waitForPendingDescriptionTask();
+
+    if (sessionDescription?.type === "rollback") {
+      this.negotiation.retireRemoteGeneration(
+        this.sdpManager.pendingRemoteDescription,
+      );
+      this.sdpManager.rollbackLocalDescription(this.signalingState);
+      this.secureManager.rollbackStagedIceRestart();
+      await this.negotiation.rollback();
+      this.assertOpenAfterYield();
+      await this.activation.cleanupInitialProvisional();
+      this.assertOpenAfterYield();
+      this.setSignalingState("stable");
+      this.negotiationNeed.discardPendingOffer();
+      // An unsatisfied restartIce() request makes negotiation needed again.
+      if (this.negotiationNeed.recheck || this.needRestart) {
+        this.negotiationNeed.schedule();
+      }
+      this.invalidateLastCreatedDescriptions();
+      return;
+    }
+
+    const needsGeneratedDescription =
+      !sessionDescription?.type ||
+      !sessionDescription.sdp ||
+      sessionDescription.sdp.length === 0;
+
+    const generatedDescription = needsGeneratedDescription
+      ? sessionDescription?.type === "offer"
+        ? (this.lastCreatedOffer ?? (await this.createOfferNow()))
+        : sessionDescription?.type === "answer" ||
+            sessionDescription?.type === "pranswer"
+          ? (this.lastCreatedAnswer ?? (await this.createAnswerNow()))
+          : implicitOfferState.includes(this.signalingState)
+            ? (this.lastCreatedOffer ?? (await this.createOfferNow()))
+            : (this.lastCreatedAnswer ?? (await this.createAnswerNow()))
+      : undefined;
+    this.assertOpenAfterYield();
+
+    sessionDescription = {
+      type: sessionDescription?.type ?? generatedDescription!.type,
+      sdp:
+        sessionDescription?.sdp && sessionDescription.sdp.length > 0
+          ? sessionDescription.sdp
+          : generatedDescription!.sdp,
+    };
+
+    // An offer is applied against the last offer this peer's createOffer
+    // produced (its ICE / DTLS generation record). A peer that never
+    // created an offer has nothing to apply an offer against, so it accepts
+    // none; this is not a munging check.
+    if (sessionDescription.type === "offer" && !this.createdOffer) {
+      throw createWebRtcDomException(
+        "InvalidModificationError",
+        "setLocalDescription(offer) needs an offer created by createOffer()",
+      );
+    }
+    // Intentional deviation from W3C webrtc-pc: an offer whose SDP differs
+    // from [[LastCreatedOffer]] is not rejected (W3C throws
+    // InvalidModificationError). Like Chrome, werift negotiates with the
+    // modified ("munged") SDP, which browser libraries depend on (codec
+    // order / fmtp). Changes werift cannot apply
+    // are rejected below (assertApplicableOfferModification) before any
+    // state changes. The upstream WPT wrapper restores the strict check.
+    // See docs/browser-api-compatibility.md "Remaining differences".
+    const modifiedOffer =
+      sessionDescription.type === "offer" &&
+      sessionDescription.sdp !== this.createdOffer!.sdp;
+
+    // # build the proposal from the SDP and its generation record
+    // Nothing below writes live or transaction state until every check
+    // passed: a failure while parsing, validating or staging leaves the
+    // peer exactly as it was.
+    const descriptionType = sessionDescription.type as Exclude<
+      RTCSessionDescriptionInit["type"],
+      "rollback" | undefined
+    >;
+    // A modification is compared before the description is validated, so
+    // every change werift cannot apply is an InvalidModificationError.
+    if (modifiedOffer) {
+      assertApplicableOfferModification(
+        SessionDescription.parse(this.createdOffer!.sdp),
+        SessionDescription.parse(sessionDescription.sdp!),
+      );
+    }
+    const description = this.sdpManager.parseSdp({
+      sdp: sessionDescription.sdp!,
+      isLocal: true,
+      signalingState: this.signalingState,
+      type: descriptionType,
+    });
+    const offerAssignments =
+      description.type === "offer"
+        ? this.planOfferAssignments(description)
+        : [];
+    // The SCTP m-line of an offer belongs to the SCTP transport (a
+    // rollback may have taken its MID back).
+    const sctpAssignment =
+      description.type === "offer" && this.sctpTransport
+        ? description.media
+            .map((media, index) => ({ media, index }))
+            .find(
+              ({ media }) =>
+                media.kind === "application" &&
+                media.port !== 0 &&
+                !!media.rtp.muxId &&
+                (this.sctpTransport!.mid == undefined ||
+                  this.sctpTransport!.mid === media.rtp.muxId),
+            )
+        : undefined;
+    const assignedTransports = new Map(
+      offerAssignments.map(({ mid, transceiver }) => [
+        mid,
+        transceiver.dtlsTransport,
+      ]),
+    );
+    if (sctpAssignment && this.sctpTransport) {
+      assignedTransports.set(
+        sctpAssignment.media.rtp.muxId!,
+        this.sctpTransport.dtlsTransport,
+      );
+    }
+    this.validator.validateLocal(description, (mid) =>
+      assignedTransports.get(mid),
+    );
+    // Stage the offer's new transports before retiring anything pending.
+    const stagedOfferTopology =
+      description.type === "offer"
+        ? await this.topology.stageLocalOffer(description, assignedTransports)
+        : undefined;
+    this.assertOpenAfterYield();
+
+    // # apply
+    try {
+      if (
+        description.type === "offer" &&
+        this.signalingState === "have-remote-pranswer"
+      ) {
         this.negotiation.retireRemoteGeneration(
           this.sdpManager.pendingRemoteDescription,
         );
-        this.sdpManager.rollbackLocalDescription(this.signalingState);
+        this.sdpManager.setRemoteDescription(
+          { type: "rollback" },
+          this.signalingState,
+        );
         this.secureManager.rollbackStagedIceRestart();
         await this.negotiation.rollback();
         this.assertOpenAfterYield();
         await this.activation.cleanupInitialProvisional();
         this.assertOpenAfterYield();
         this.setSignalingState("stable");
-        this.negotiationNeed.discardPendingOffer();
-        // An unsatisfied restartIce() request makes negotiation needed again.
-        if (this.negotiationNeed.recheck || this.needRestart) {
-          this.negotiationNeed.schedule();
-        }
-        this.invalidateLastCreatedDescriptions();
-        return;
-      }
-
-      const needsGeneratedDescription =
-        !sessionDescription?.type ||
-        !sessionDescription.sdp ||
-        sessionDescription.sdp.length === 0;
-
-      const generatedDescription = needsGeneratedDescription
-        ? sessionDescription?.type === "offer"
-          ? (this.lastCreatedOffer ?? (await this.createOfferNow()))
-          : sessionDescription?.type === "answer" ||
-              sessionDescription?.type === "pranswer"
-            ? (this.lastCreatedAnswer ?? (await this.createAnswerNow()))
-            : implicitOfferState.includes(this.signalingState)
-              ? (this.lastCreatedOffer ?? (await this.createOfferNow()))
-              : (this.lastCreatedAnswer ?? (await this.createAnswerNow()))
-        : undefined;
-      this.assertOpenAfterYield();
-
-      sessionDescription = {
-        type: sessionDescription?.type ?? generatedDescription!.type,
-        sdp:
-          sessionDescription?.sdp && sessionDescription.sdp.length > 0
-            ? sessionDescription.sdp
-            : generatedDescription!.sdp,
-      };
-
-      // W3C setLocalDescription: an offer must be the last one this peer's
-      // createOffer produced. A peer that never created an offer accepts none,
-      // so an offer from another peer and local SDP munging (codec,
-      // direction, BUNDLE, ICE) are refused before any transaction or live
-      // state is touched.
-      if (
-        sessionDescription.type === "offer" &&
-        sessionDescription.sdp !== this.createdOffer?.sdp
-      ) {
-        throw createWebRtcDomException(
-          "InvalidModificationError",
-          "setLocalDescription must use the latest created offer",
-        );
-      }
-
-      // # build the proposal from the SDP and its generation record
-      // Nothing below writes live or transaction state until every check
-      // passed: a failure while parsing, validating or staging leaves the
-      // peer exactly as it was.
-      const descriptionType = sessionDescription.type as Exclude<
-        RTCSessionDescriptionInit["type"],
-        "rollback" | undefined
-      >;
-      const description = this.sdpManager.parseSdp({
-        sdp: sessionDescription.sdp!,
-        isLocal: true,
-        signalingState: this.signalingState,
-        type: descriptionType,
-      });
-      const offerAssignments =
-        description.type === "offer"
-          ? this.planOfferAssignments(description, sessionDescription.sdp!)
-          : [];
-      // The SCTP m-line of an offer belongs to the SCTP transport (a
-      // rollback may have taken its MID back).
-      const sctpAssignment =
-        description.type === "offer" && this.sctpTransport
-          ? description.media
-              .map((media, index) => ({ media, index }))
-              .find(
-                ({ media }) =>
-                  media.kind === "application" &&
-                  media.port !== 0 &&
-                  !!media.rtp.muxId &&
-                  (this.sctpTransport!.mid == undefined ||
-                    this.sctpTransport!.mid === media.rtp.muxId),
-              )
-          : undefined;
-      const assignedTransports = new Map(
-        offerAssignments.map(({ mid, transceiver }) => [
-          mid,
-          transceiver.dtlsTransport,
-        ]),
-      );
-      if (sctpAssignment && this.sctpTransport) {
-        assignedTransports.set(
-          sctpAssignment.media.rtp.muxId!,
-          this.sctpTransport.dtlsTransport,
-        );
-      }
-      this.validator.validateLocal(description, (mid) =>
-        assignedTransports.get(mid),
-      );
-      // Stage the offer's new transports before retiring anything pending.
-      const stagedOfferTopology =
-        description.type === "offer"
-          ? await this.topology.stageLocalOffer(description, assignedTransports)
-          : undefined;
-      this.assertOpenAfterYield();
-
-      // # apply
-      try {
-        if (
-          description.type === "offer" &&
-          this.signalingState === "have-remote-pranswer"
-        ) {
-          this.negotiation.retireRemoteGeneration(
-            this.sdpManager.pendingRemoteDescription,
-          );
-          this.sdpManager.setRemoteDescription(
-            { type: "rollback" },
-            this.signalingState,
-          );
-          this.secureManager.rollbackStagedIceRestart();
-          await this.negotiation.rollback();
-          this.assertOpenAfterYield();
-          await this.activation.cleanupInitialProvisional();
-          this.assertOpenAfterYield();
-          this.setSignalingState("stable");
-          // A "stable" handler may close the connection.
-          this.assertOpenAfterYield();
-        }
-        if (description.type === "offer") {
-          if (this.signalingState === "have-local-offer") {
-            await this.negotiation.replace();
-            this.assertOpenAfterYield();
-            this.sdpManager.pendingLocalDescription = undefined;
-          } else {
-            this.negotiation.begin({ fromCreatedOffer: true });
-          }
-          for (const { transceiver, mid, index } of offerAssignments) {
-            transceiver.mid = mid;
-            transceiver.mLineIndex = index;
-            transceiver.pendingLocalOfferCodecs = [
-              ...description.media[index].rtp.codecs,
-            ];
-          }
-          if (sctpAssignment && this.sctpTransport) {
-            this.sctpTransport.mid = sctpAssignment.media.rtp.muxId;
-            this.sctpTransport.mLineIndex = sctpAssignment.index;
-          }
-        }
-        // Each transport takes the ICE generation the description carries.
-        this.selectDescribedIceGenerations(description);
-        this.negotiation.validate();
-        this.negotiation.prepare();
-        if (stagedOfferTopology) {
-          this.topology.installLocalOffer(description, stagedOfferTopology);
-        }
-      } catch (error) {
-        // Staged transports not yet owned by the transaction are stopped.
-        await Promise.allSettled(
-          (stagedOfferTopology ?? [])
-            .filter(
-              ({ transport, pendingOnly }) =>
-                pendingOnly &&
-                !this.negotiation.isPendingOnlyTransport(
-                  transport.iceTransport.id,
-                ),
-            )
-            .map(({ transport }) => transport.stop()),
-        );
-        throw error;
-      }
-
-      // The applied answer (or pranswer) fixes the codecs: the transceiver
-      // takes them from the description itself. Whatever was resolved since
-      // createAnswer() (setCodecPreferences, addTrack, or a createOffer() that
-      // was never applied) does not reach the sender / receiver; it is
-      // resolved again for the next offer.
-      const resolveAfterAnswer: RTCRtpTransceiver[] = [];
-      if (description.type === "answer" || description.type === "pranswer") {
-        for (const transceiver of this.transceiverManager.getTransceivers()) {
-          if (!transceiver.mid || transceiver.stopping || transceiver.stopped) {
-            continue;
-          }
-          const answered = description.media.find(
-            (media) =>
-              media.rtp.muxId === transceiver.mid &&
-              media.kind === transceiver.kind &&
-              media.port !== 0,
-          );
-          if (!answered || answered.rtp.codecs.length === 0) continue;
-          const resolved = transceiver.codecs;
-          const stale = transceiver.negotiatedCodecsStale;
-          transceiver.codecs = [...answered.rtp.codecs];
-          if (stale || !sameCodecList(resolved, transceiver.codecs)) {
-            resolveAfterAnswer.push(transceiver);
-          }
-        }
-      }
-
-      if (
-        description.type === "answer" &&
-        this.sdpManager.currentRemoteDescription
-      ) {
-        this.topology.applyPending(description);
-        await this.commitIceRestartIfAnyStaged();
+        // A "stable" handler may close the connection.
         this.assertOpenAfterYield();
-        await this.activation.activatePendingRemote();
-        this.assertOpenAfterYield();
-        for (const transceiver of this.transceiverManager.getTransceivers()) {
-          if (transceiver.mid && transceiver.codecs.length > 0) {
-            transceiver.sender.prepareSend(
-              this.transceiverManager.getLocalRtpParams(transceiver),
-            );
-          }
-        }
-        this.commitAnsweredCodecs();
       }
-      if (
-        description.type === "pranswer" &&
-        this.sdpManager.currentRemoteDescription
-      ) {
-        await this.activation.activatePendingRemote(true);
-        this.assertOpenAfterYield();
-        // Like a remote pranswer, a local one sends provisionally with the
-        // codecs it answered; the baseline restores them on rollback.
-        for (const transceiver of this.transceiverManager.getTransceivers()) {
-          if (transceiver.mid && transceiver.codecs.length > 0) {
-            transceiver.sender.prepareSend(
-              this.transceiverManager.getLocalRtpParams(transceiver),
-            );
-          }
+      if (description.type === "offer") {
+        if (this.signalingState === "have-local-offer") {
+          await this.negotiation.replace();
+          this.assertOpenAfterYield();
+          this.sdpManager.pendingLocalDescription = undefined;
+        } else {
+          this.negotiation.begin({ fromCreatedOffer: true });
+        }
+        for (const { transceiver, mid, index } of offerAssignments) {
+          transceiver.mid = mid;
+          transceiver.mLineIndex = index;
+          transceiver.pendingLocalOfferCodecs = [
+            ...description.media[index].rtp.codecs,
+          ];
+        }
+        if (sctpAssignment && this.sctpTransport) {
+          this.sctpTransport.mid = sctpAssignment.media.rtp.muxId;
+          this.sctpTransport.mLineIndex = sctpAssignment.index;
         }
       }
-      // A first negotiation has no current session to protect: its pranswer
-      // already sends and receives with the codecs it answered (a rollback
-      // returns to the baseline), and the final answer commits them.
-      if (
-        (description.type === "answer" || description.type === "pranswer") &&
-        !this.sdpManager.currentRemoteDescription
-      ) {
-        this.commitAnsweredCodecs();
+      // Each transport takes the ICE generation the description carries.
+      this.selectDescribedIceGenerations(description);
+      this.negotiation.validate();
+      this.negotiation.prepare();
+      if (stagedOfferTopology) {
+        this.topology.installLocalOffer(description, stagedOfferTopology);
       }
-      for (const transceiver of resolveAfterAnswer) {
-        transceiver.codecPreferencesNeedResolution = true;
-      }
-
-      // # assign MID
-      for (const [i, media] of enumerate(description.media)) {
-        const mid = media.rtp.muxId!;
-        this.sdpManager.registerMid(mid);
-        if (["audio", "video"].includes(media.kind) && media.port !== 0) {
-          // 停止済み、別 kind、別 MID の transceiver には割り当てない (MID の一意性を保つ)
-          const transceiver = this.transceiverManager
-            .getTransceivers()
-            .find(
-              (t) =>
-                t.mLineIndex === i &&
-                !t.stopped &&
-                t.kind === media.kind &&
-                (t.mid == null || t.mid === mid),
-            );
-          if (transceiver) {
-            transceiver.mid = mid;
-          }
-        }
-        // A rejected application m-line binds no SCTP transport: one the
-        // application created stays unbound for the next offer.
-        if (
-          media.kind === "application" &&
-          media.port !== 0 &&
-          this.sctpTransport
-        ) {
-          this.sctpTransport.mid = mid;
-        }
-      }
-
-      // setup ice,dtls role. Each transport takes the role of its own m-line:
-      // a BUNDLE split owner is a new association whose role can differ from
-      // the transport the first m-line keeps.
-      const fallbackRole = description.media.find((media) => media.dtlsParams)
-        ?.dtlsParams?.role;
-      const roleByTransport = new Map<RTCDtlsTransport, DtlsRole>();
-      for (const media of description.media) {
-        const transport = this.topology.currentTransportForMid(
-          media.rtp.muxId ?? "",
-        );
-        const role = media.dtlsParams?.role;
-        if (transport && role && !roleByTransport.has(transport)) {
-          roleByTransport.set(transport, role);
-        }
-      }
-
-      this.secureManager.setLocalRole({
-        type: description.type === "offer" ? "offer" : "answer",
-        // A transport without an m-line of its own here only takes the
-        // fallback while it has no role yet; an established association
-        // (such as a BUNDLE split owner) keeps its role.
-        role: (transport) =>
-          roleByTransport.get(transport) ??
-          (transport.role === "auto" ? fallbackRole : undefined),
-      });
-
-      // # configure direction
-      if (["answer", "pranswer"].includes(description.type)) {
-        // Only transceivers with an m-line in this answer are negotiated; one
-        // the application added after the offer stays without a direction.
-        const answeredMids = new Set(
-          description.media.map((media) => media.rtp.muxId),
-        );
-        for (const t of this.transceiverManager.getTransceivers()) {
-          if (!t.mid || !answeredMids.has(t.mid)) continue;
-          if (t.stopped || t.pendingRejection) continue;
-          // The direction the applied answer / pranswer carries (it is what
-          // the peer was told), else the one the transceiver would answer.
-          const answered = description.media.find(
-            (media) => media.rtp.muxId === t.mid && media.port !== 0,
-          )?.direction;
-          const direction = t.stopping
-            ? "inactive"
-            : (answered ?? andDirection(t.direction, t.offerDirection));
-          t.setCurrentDirection(direction);
-        }
-      }
-      if (description.type === "answer") {
-        // answer の確定で拒否予定の m-line を停止し、RTP pipeline を解放する
-        this.transceiverManager.commitRemoteOffer();
-        // port 0 で答えた m-line (mLineReuse: "aggressive" の inactive など) は offerer 側で拒否として
-        // 停止が確定する。answerer 側も同じ位置を停止確定にし、offerer が新 MID で再利用できるようにする
-        for (const media of description.media) {
-          if (!["audio", "video"].includes(media.kind) || media.port !== 0) {
-            continue;
-          }
-          const transceiver = this.transceiverManager
-            .getTransceivers()
-            .find((t) => t.mid === media.rtp.muxId && !t.stopped);
-          transceiver?.commitStopped({ rejected: true });
-        }
-        // A local answer rejecting m=application (RFC 8841 section 10.4)
-        // closes the association an earlier pranswer started, without
-        // waiting for the remote ABORT. One the baseline negotiated keeps
-        // running.
-        if (
-          !this.negotiation.baselineNegotiatedSctp &&
-          description.media.some(
-            (media) => media.kind === "application" && media.port === 0,
+    } catch (error) {
+      // Staged transports not yet owned by the transaction are stopped.
+      await Promise.allSettled(
+        (stagedOfferTopology ?? [])
+          .filter(
+            ({ transport, pendingOnly }) =>
+              pendingOnly &&
+              !this.negotiation.isPendingOnlyTransport(
+                transport.iceTransport.id,
+              ),
           )
-        ) {
-          await this.sctpManager.rejectApplication();
-        }
-      }
-
-      // for trickle ice
-      this.sdpManager.setLocal(
-        description,
-        this.transceiverManager.getTransceivers(),
-        this.sctpTransport,
-        this.negotiation.transportByMid,
+          .map(({ transport }) => transport.stop()),
       );
+      throw error;
+    }
 
-      this.assignDataChannelIds(description);
-
-      if (description.type === "offer") {
-        this.secureManager.markStagedIceRestartApplied();
-        this.negotiation.settle();
-        // この offer は作成時点までの変更を含む。answer の適用で交渉済みにする
-        this.negotiationNeed.noteAppliedOffer(this.createdOffer!.changeSeq);
-        this.setSignalingState("have-local-offer");
-      } else if (description.type === "answer") {
-        this.setSignalingState("stable");
-      } else if (description.type === "pranswer") {
-        // The final answer reuses the restart credentials this pranswer
-        // already signalled.
-        this.secureManager.markStagedIceRestartApplied();
-        this.negotiation.stopUnusedProposalChecks(
-          this.topology.transportsOf(description),
+    // The applied answer (or pranswer) fixes the codecs: the transceiver
+    // takes them from the description itself. Whatever was resolved since
+    // createAnswer() (setCodecPreferences, addTrack, or a createOffer() that
+    // was never applied) does not reach the sender / receiver; it is
+    // resolved again for the next offer.
+    const resolveAfterAnswer: RTCRtpTransceiver[] = [];
+    if (description.type === "answer" || description.type === "pranswer") {
+      for (const transceiver of this.transceiverManager.getTransceivers()) {
+        if (!transceiver.mid || transceiver.stopping || transceiver.stopped) {
+          continue;
+        }
+        const answered = description.media.find(
+          (media) =>
+            media.rtp.muxId === transceiver.mid &&
+            media.kind === transceiver.kind &&
+            media.port !== 0,
         );
-        this.negotiation.settle();
-        this.setSignalingState("have-local-pranswer");
+        if (!answered || answered.rtp.codecs.length === 0) continue;
+        const resolved = transceiver.codecs;
+        const stale = transceiver.negotiatedCodecsStale;
+        transceiver.codecs = [...answered.rtp.codecs];
+        if (stale || !sameCodecList(resolved, transceiver.codecs)) {
+          resolveAfterAnswer.push(transceiver);
+        }
       }
-      // A signalingstatechange handler may close the connection.
+    }
+
+    if (
+      description.type === "answer" &&
+      this.sdpManager.currentRemoteDescription
+    ) {
+      this.topology.applyPending(description);
+      await this.commitIceRestartIfAnyStaged();
       this.assertOpenAfterYield();
-
-      if (description.type === "offer") {
-        this.secureManager.emitStagedIceCandidates();
-      } else if (description.type === "answer") {
-        this.secureManager.emitCommittedIceCandidates();
-      }
-
-      if (["offer", "answer", "pranswer"].includes(description.type)) {
-        const prepared = this.negotiation.takePreparedCandidateTransports();
-        for (const transport of prepared) {
-          const mediaIndex = description.media.findIndex(
-            (media) =>
-              this.negotiation.transportByMid.get(media.rtp.muxId ?? "") ===
-              transport,
+      await this.activation.activatePendingRemote();
+      this.assertOpenAfterYield();
+      for (const transceiver of this.transceiverManager.getTransceivers()) {
+        if (transceiver.mid && transceiver.codecs.length > 0) {
+          transceiver.sender.prepareSend(
+            this.transceiverManager.getLocalRtpParams(transceiver),
           );
-          if (mediaIndex < 0) continue;
-          for (const described of transport.iceTransport.localCandidates) {
-            // Notify a copy: the transport's candidates also render the local
-            // description, whose foundation must stay without "candidate:".
-            const candidate = Object.assign(
-              Object.create(Object.getPrototypeOf(described)),
-              described,
-              {
-                sdpMid: description.media[mediaIndex].rtp.muxId,
-                sdpMLineIndex: mediaIndex,
-              },
-            ) as typeof described;
-            if (
-              candidate.foundation &&
-              !candidate.foundation.startsWith("candidate:")
-            ) {
-              candidate.foundation = `candidate:${candidate.foundation}`;
-            }
-            this.secureManager.onIceCandidate.execute(candidate);
-          }
-        }
-        if (prepared.length > 0) {
-          this.secureManager.onIceCandidate.execute(undefined);
         }
       }
-
-      if (description.type === "answer") {
-        await this.negotiation.commit();
-        this.assertOpenAfterYield();
-        this.completeEndedCurrentGenerations();
-      }
-
-      // The description is in place: a queued addIceCandidate need not wait
-      // for the gathering below.
-      this.markDescriptionApplied();
-      // テスト: iceGatheringError.test.ts「of a mocked agent: setLocalDescription succeeds」
-      await this.gatherCandidates().catch((e) => {
-        log("gatherCandidates failed", e);
-      });
+      this.commitAnsweredCodecs();
+    }
+    if (
+      description.type === "pranswer" &&
+      this.sdpManager.currentRemoteDescription
+    ) {
+      await this.activation.activatePendingRemote(true);
       this.assertOpenAfterYield();
-
-      // connect transports
-      if (description.type === "answer" || description.type === "pranswer") {
-        if (description.type === "pranswer") {
-          this.activation
-            .connectPending()
-            .catch((err) => log("pending connect failed", err));
+      // Like a remote pranswer, a local one sends provisionally with the
+      // codecs it answered; the baseline restores them on rollback.
+      for (const transceiver of this.transceiverManager.getTransceivers()) {
+        if (transceiver.mid && transceiver.codecs.length > 0) {
+          transceiver.sender.prepareSend(
+            this.transceiverManager.getLocalRtpParams(transceiver),
+          );
         }
-        this.connect().catch((err) => {
-          log("connect failed", err);
-          this.secureManager.setConnectionState("failed");
-        });
       }
+    }
+    // A first negotiation has no current session to protect: its pranswer
+    // already sends and receives with the codecs it answered (a rollback
+    // returns to the baseline), and the final answer commits them.
+    if (
+      (description.type === "answer" || description.type === "pranswer") &&
+      !this.sdpManager.currentRemoteDescription
+    ) {
+      this.commitAnsweredCodecs();
+    }
+    for (const transceiver of resolveAfterAnswer) {
+      transceiver.codecPreferencesNeedResolution = true;
+    }
 
-      this.sdpManager.setLocal(
-        description,
-        this.transceiverManager.getTransceivers(),
-        this.sctpTransport,
-        this.negotiation.transportByMid,
-      );
-
-      if (description.type === "answer")
-        this.iceRestartRequest.settle(this.sdpManager.currentLocalDescription);
-      // answerer の stop() は次の自分の offer で交渉する
-      const hasUnnegotiatedStop =
-        description.type === "answer" && this.settleStoppingTransceivers();
-      // W3C "check if negotiation is needed": under "standard" pairing a remote
-      // offer leaves an addTransceiver() transceiver unassociated (JSEP
-      // 5.10), so returning to stable fires negotiationneeded for it.
-      const hasUnassociatedTransceiver =
-        description.type === "answer" &&
-        this.config.transceiverPairing === "standard" &&
-        this.transceiverManager
+    // # assign MID
+    for (const [i, media] of enumerate(description.media)) {
+      const mid = media.rtp.muxId!;
+      this.sdpManager.registerMid(mid);
+      if (["audio", "video"].includes(media.kind) && media.port !== 0) {
+        // 停止済み、別 kind、別 MID の transceiver には割り当てない (MID の一意性を保つ)
+        const transceiver = this.transceiverManager
           .getTransceivers()
-          .some((t) => t.mid == null && !t.stopping && !t.stopped);
-      if (
-        this.negotiationNeed.recheck ||
-        hasUnnegotiatedStop ||
-        hasUnassociatedTransceiver
-      ) {
-        this.negotiationNeed.schedule();
+          .find(
+            (t) =>
+              t.mLineIndex === i &&
+              !t.stopped &&
+              t.kind === media.kind &&
+              (t.mid == null || t.mid === mid),
+          );
+        if (transceiver) {
+          transceiver.mid = mid;
+        }
       }
+      // A rejected application m-line binds no SCTP transport: one the
+      // application created stays unbound for the next offer.
+      if (
+        media.kind === "application" &&
+        media.port !== 0 &&
+        this.sctpTransport
+      ) {
+        this.sctpTransport.mid = mid;
+      }
+    }
 
-      this.invalidateLastCreatedDescriptions();
-      return description;
+    // setup ice,dtls role. Each transport takes the role of its own m-line:
+    // a BUNDLE split owner is a new association whose role can differ from
+    // the transport the first m-line keeps.
+    const fallbackRole = description.media.find((media) => media.dtlsParams)
+      ?.dtlsParams?.role;
+    const roleByTransport = new Map<RTCDtlsTransport, DtlsRole>();
+    for (const media of description.media) {
+      const transport = this.topology.currentTransportForMid(
+        media.rtp.muxId ?? "",
+      );
+      const role = media.dtlsParams?.role;
+      if (transport && role && !roleByTransport.has(transport)) {
+        roleByTransport.set(transport, role);
+      }
+    }
+
+    this.secureManager.setLocalRole({
+      type: description.type === "offer" ? "offer" : "answer",
+      // A transport without an m-line of its own here only takes the
+      // fallback while it has no role yet; an established association
+      // (such as a BUNDLE split owner) keeps its role.
+      role: (transport) =>
+        roleByTransport.get(transport) ??
+        (transport.role === "auto" ? fallbackRole : undefined),
     });
+
+    // # configure direction
+    if (["answer", "pranswer"].includes(description.type)) {
+      // Only transceivers with an m-line in this answer are negotiated; one
+      // the application added after the offer stays without a direction.
+      const answeredMids = new Set(
+        description.media.map((media) => media.rtp.muxId),
+      );
+      for (const t of this.transceiverManager.getTransceivers()) {
+        if (!t.mid || !answeredMids.has(t.mid)) continue;
+        if (t.stopped || t.pendingRejection) continue;
+        // The direction the applied answer / pranswer carries (it is what
+        // the peer was told), else the one the transceiver would answer.
+        const answered = description.media.find(
+          (media) => media.rtp.muxId === t.mid && media.port !== 0,
+        )?.direction;
+        const direction = t.stopping
+          ? "inactive"
+          : (answered ?? andDirection(t.direction, t.offerDirection));
+        t.setCurrentDirection(direction);
+      }
+    }
+    if (description.type === "answer") {
+      // answer の確定で拒否予定の m-line を停止し、RTP pipeline を解放する
+      this.transceiverManager.commitRemoteOffer();
+      // port 0 で答えた m-line (mLineReuse: "aggressive" の inactive など) は offerer 側で拒否として
+      // 停止が確定する。answerer 側も同じ位置を停止確定にし、offerer が新 MID で再利用できるようにする
+      for (const media of description.media) {
+        if (!["audio", "video"].includes(media.kind) || media.port !== 0) {
+          continue;
+        }
+        const transceiver = this.transceiverManager
+          .getTransceivers()
+          .find((t) => t.mid === media.rtp.muxId && !t.stopped);
+        transceiver?.commitStopped({ rejected: true });
+      }
+      // A local answer rejecting m=application (RFC 8841 section 10.4)
+      // closes the association an earlier pranswer started, without
+      // waiting for the remote ABORT. One the baseline negotiated keeps
+      // running.
+      if (
+        !this.negotiation.baselineNegotiatedSctp &&
+        description.media.some(
+          (media) => media.kind === "application" && media.port === 0,
+        )
+      ) {
+        await this.sctpManager.rejectApplication();
+      }
+    }
+
+    // for trickle ice
+    this.sdpManager.setLocal(
+      description,
+      this.transceiverManager.getTransceivers(),
+      this.sctpTransport,
+      this.negotiation.transportByMid,
+    );
+
+    this.assignDataChannelIds(description);
+
+    if (description.type === "offer") {
+      this.secureManager.markStagedIceRestartApplied();
+      this.negotiation.settle();
+      // この offer は作成時点までの変更を含む。answer の適用で交渉済みにする
+      this.negotiationNeed.noteAppliedOffer(this.createdOffer!.changeSeq);
+      this.setSignalingState("have-local-offer");
+    } else if (description.type === "answer") {
+      this.setSignalingState("stable");
+    } else if (description.type === "pranswer") {
+      // The final answer reuses the restart credentials this pranswer
+      // already signalled.
+      this.secureManager.markStagedIceRestartApplied();
+      this.negotiation.stopUnusedProposalChecks(
+        this.topology.transportsOf(description),
+      );
+      this.negotiation.settle();
+      this.setSignalingState("have-local-pranswer");
+    }
+    // A signalingstatechange handler may close the connection.
+    this.assertOpenAfterYield();
+    // W3C: track events fire after signalingstatechange.
+    this.releaseTrackEvents();
+
+    if (description.type === "offer") {
+      this.secureManager.emitStagedIceCandidates();
+    } else if (description.type === "answer") {
+      this.secureManager.emitCommittedIceCandidates();
+    }
+
+    if (["offer", "answer", "pranswer"].includes(description.type)) {
+      const prepared = this.negotiation.takePreparedCandidateTransports();
+      for (const transport of prepared) {
+        const mediaIndex = description.media.findIndex(
+          (media) =>
+            this.negotiation.transportByMid.get(media.rtp.muxId ?? "") ===
+            transport,
+        );
+        if (mediaIndex < 0) continue;
+        for (const described of transport.iceTransport.localCandidates) {
+          // Notify a copy: the transport's candidates also render the local
+          // description, whose foundation must stay without "candidate:".
+          const candidate = Object.assign(
+            Object.create(Object.getPrototypeOf(described)),
+            described,
+            {
+              sdpMid: description.media[mediaIndex].rtp.muxId,
+              sdpMLineIndex: mediaIndex,
+            },
+          ) as typeof described;
+          if (
+            candidate.foundation &&
+            !candidate.foundation.startsWith("candidate:")
+          ) {
+            candidate.foundation = `candidate:${candidate.foundation}`;
+          }
+          this.secureManager.onIceCandidate.execute(candidate);
+        }
+      }
+      if (prepared.length > 0) {
+        this.secureManager.onIceCandidate.execute(undefined);
+      }
+    }
+
+    if (description.type === "answer") {
+      await this.negotiation.commit();
+      this.assertOpenAfterYield();
+      this.completeEndedCurrentGenerations();
+    }
+
+    // The description is in place: a queued addIceCandidate need not wait
+    // for the gathering below.
+    this.markDescriptionApplied();
+    // テスト: iceGatheringError.test.ts「of a mocked agent: setLocalDescription succeeds」
+    await this.gatherCandidates().catch((e) => {
+      log("gatherCandidates failed", e);
+    });
+    this.assertOpenAfterYield();
+
+    // connect transports
+    if (description.type === "answer" || description.type === "pranswer") {
+      if (description.type === "pranswer") {
+        this.activation
+          .connectPending()
+          .catch((err) => log("pending connect failed", err));
+      }
+      this.connect().catch((err) => {
+        log("connect failed", err);
+        this.secureManager.setConnectionState("failed");
+      });
+    }
+
+    this.sdpManager.setLocal(
+      description,
+      this.transceiverManager.getTransceivers(),
+      this.sctpTransport,
+      this.negotiation.transportByMid,
+    );
+
+    if (description.type === "answer")
+      this.iceRestartRequest.settle(this.sdpManager.currentLocalDescription);
+    // answerer の stop() は次の自分の offer で交渉する
+    const hasUnnegotiatedStop =
+      description.type === "answer" && this.settleStoppingTransceivers();
+    // W3C "check if negotiation is needed": under "standard" pairing a remote
+    // offer leaves an addTransceiver() transceiver unassociated (JSEP
+    // 5.10), so returning to stable fires negotiationneeded for it.
+    const hasUnassociatedTransceiver =
+      description.type === "answer" &&
+      this.config.transceiverPairing === "standard" &&
+      this.transceiverManager
+        .getTransceivers()
+        .some((t) => t.mid == null && !t.stopping && !t.stopped);
+    if (
+      this.negotiationNeed.recheck ||
+      hasUnnegotiatedStop ||
+      hasUnassociatedTransceiver
+    ) {
+      this.negotiationNeed.schedule();
+    }
+
+    this.invalidateLastCreatedDescriptions();
+    return description;
   }
 
   private async gatherCandidates() {
@@ -1951,294 +1980,303 @@ export class RTCPeerConnection extends EventTarget {
   }
 
   async setRemoteDescription(sessionDescription: RTCSessionDescriptionInit) {
-    return this.enqueueDescriptionOperation(async () => {
-      if (sessionDescription instanceof SessionDescription) {
-        sessionDescription = sessionDescription.toSdp();
-      }
+    return this.enqueueDescriptionOperation(() =>
+      this.holdTrackEvents(async () => {
+        if (sessionDescription instanceof SessionDescription) {
+          sessionDescription = sessionDescription.toSdp();
+        }
 
-      await this.waitForPendingDescriptionTask();
+        await this.waitForPendingDescriptionTask();
 
-      if (sessionDescription.type === "rollback") {
-        this.negotiation.retireRemoteGeneration(
-          this.sdpManager.pendingRemoteDescription,
+        if (sessionDescription.type === "rollback") {
+          this.negotiation.retireRemoteGeneration(
+            this.sdpManager.pendingRemoteDescription,
+          );
+          this.sdpManager.setRemoteDescription(
+            sessionDescription,
+            this.signalingState,
+          );
+          this.secureManager.rollbackStagedIceRestart();
+          await this.negotiation.rollback();
+          this.assertOpenAfterYield();
+          await this.activation.cleanupInitialProvisional();
+          this.assertOpenAfterYield();
+          this.setSignalingState("stable");
+          this.negotiationNeed.discardPendingOffer();
+          if (this.negotiationNeed.recheck || this.needRestart) {
+            this.negotiationNeed.schedule();
+          }
+          this.invalidateLastCreatedDescriptions();
+          return;
+        }
+
+        if (!sessionDescription.type || !sessionDescription.sdp) {
+          throw createWebRtcDomException(
+            "OperationError",
+            "Invalid remote description",
+          );
+        }
+        const previousPending = this.sdpManager.pendingRemoteDescription;
+        if (
+          previousPending?.type === sessionDescription.type &&
+          previousPending.toJSON().sdp === sessionDescription.sdp
+        ) {
+          return;
+        }
+
+        // Validate the whole proposal before implicit rollback, publication or any
+        // media/transport mutation. A rejected proposal leaves the old transaction.
+        const remoteSdp = this.sdpManager.parseSdp({
+          sdp: sessionDescription.sdp,
+          isLocal: false,
+          signalingState: this.signalingState,
+          type: sessionDescription.type,
+        });
+        this.validator.validateRemote(remoteSdp, this.signalingState);
+
+        const needsImplicitLocalRollback =
+          sessionDescription.type === "offer" &&
+          ["have-local-offer", "have-local-pranswer"].includes(
+            this.signalingState,
+          );
+        // Resolve codec compatibility before implicit rollback or any transaction
+        // mutation, then pass the same plan into the staged m-line application.
+        // The plan pairs m-lines with the transceivers as the application will
+        // see them after the implicit rollback / replacement / revert, so both
+        // pair every m-line with the same transceiver.
+        const codecPlan = this.remoteMedia.planCodecs(
+          remoteSdp,
+          remoteSdp.type === "offer"
+            ? this.negotiation.pairingViewForRemoteOffer(
+                remoteSdp,
+                needsImplicitLocalRollback
+                  ? "rollback"
+                  : this.signalingState === "have-remote-offer"
+                    ? "replace"
+                    : undefined,
+              )
+            : undefined,
         );
-        this.sdpManager.setRemoteDescription(
-          sessionDescription,
-          this.signalingState,
-        );
-        this.secureManager.rollbackStagedIceRestart();
-        await this.negotiation.rollback();
+
+        // Queued candidates are placed against the parsed proposal before any
+        // state changes or application events (track, transceiver) fire.
+        // Only a non-empty queue awaits, so ordinary offers keep their timing.
+        if (this.remoteCandidates.queued.length > 0) {
+          await this.remoteCandidates.validateQueued(remoteSdp);
+          this.assertOpenAfterYield();
+        }
+
+        if (needsImplicitLocalRollback) {
+          this.negotiation.retireRemoteGeneration(
+            this.sdpManager.pendingRemoteDescription,
+          );
+          this.sdpManager.rollbackLocalDescription(this.signalingState);
+          this.secureManager.rollbackStagedIceRestart();
+          await this.negotiation.rollback();
+          this.assertOpenAfterYield();
+          await this.activation.cleanupInitialProvisional();
+          this.assertOpenAfterYield();
+          this.negotiationNeed.discardPendingOffer();
+          this.negotiationNeed.recheck = true;
+          this.setSignalingState("stable");
+          // The implicit rollback's "stable" is observable on its own: yield a
+          // task so handlers run before the offer moves to have-remote-offer.
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          this.assertOpenAfterYield();
+        }
+        if (
+          remoteSdp.type === "offer" &&
+          this.signalingState === "have-remote-offer"
+        ) {
+          // A replacement offer retires the old proposal before it can donate
+          // transceivers, routes or candidates to the new revision.
+          this.negotiation.retireRemoteGeneration(
+            this.sdpManager.pendingRemoteDescription,
+          );
+          await this.negotiation.replace(remoteSdp);
+          this.assertOpenAfterYield();
+          this.secureManager.rollbackStagedIceRestart();
+          this.sdpManager.pendingRemoteDescription = undefined;
+        }
+        if (
+          remoteSdp.type === "offer" &&
+          this.signalingState !== "have-remote-offer"
+        ) {
+          this.negotiation.begin();
+        }
+        this.negotiation.validate();
+        this.negotiation.prepare();
+
+        // Pre-validation rejects every known failure before this point. Should
+        // applying still throw, undo this operation's own changes so no partial
+        // application stays. An offer rolls its transaction back to stable (a
+        // replacement offer has already released the previous proposal); an
+        // answer or pranswer returns to the checkpoint of its pending offer.
+        const openedHere = remoteSdp.type === "offer";
+        const checkpoint = this.negotiation.checkpoint();
+        try {
+          if (remoteSdp.type === "answer" || remoteSdp.type === "pranswer") {
+            this.negotiation.discardStagedRemoteAnswer();
+          }
+          if (remoteSdp.type === "answer") {
+            this.topology.applyPending(remoteSdp);
+          }
+
+          const {
+            preserveCurrentTransport,
+            transportUpdates,
+            endOfCandidates,
+            provisionalIce,
+            associated,
+          } = this.remoteMedia.apply(remoteSdp, codecPlan);
+
+          if (remoteSdp.type === "answer") {
+            // Every answer reaches this point, but it only actually restarts
+            // ICE on transports that staged a restart for the applied offer
+            // (see commitIceRestartIfAnyStaged). Run after every fallible step
+            // and before its remote ICE parameters apply, so only the
+            // generation the applied offer carries is switched.
+            this.secureManager.discardUnappliedIceRestart();
+            await this.commitIceRestartIfAnyStaged();
+            this.assertOpenAfterYield();
+          }
+          for (const update of transportUpdates) await update();
+          for (const iceTransport of new Set(endOfCandidates)) {
+            iceTransport.deliverRemoteCandidate(undefined);
+          }
+          if (preserveCurrentTransport) {
+            await this.remoteCandidates.deliverSameGenerationDescription(
+              remoteSdp,
+            );
+            this.assertOpenAfterYield();
+          }
+          // A description that repeats an ICE generation which already ended
+          // on its transport records that end too, so it cannot become current
+          // promising candidates the live transport no longer accepts.
+          this.remoteCandidates.completeSharedTransportMedia(
+            remoteSdp,
+            remoteSdp.media.map((_, index) => index),
+          );
+          for (const [iceTransport, media] of provisionalIce) {
+            await this.activation.applyProvisionalIce(iceTransport, media);
+            this.assertOpenAfterYield();
+          }
+
+          if (remoteSdp.type === "answer") {
+            // answer に含まれない既存 m-line は remote 起因の停止として確定する。
+            // 適用していない createOffer が予約しただけの MID (answer する offer にも
+            // current にも m-line がない) は m-line を持たないので停止せず、予約を
+            // 外す (確定した session の後の remote offer がその MID を使える)。その
+            // offer を後で適用するときは生成記録から MID を取り直す。
+            const described = new Set(
+              [
+                this.sdpManager.pendingLocalDescription,
+                this.sdpManager.currentLocalDescription,
+              ].flatMap(
+                (description) =>
+                  description?.media.map((media) => media.rtp.muxId) ?? [],
+              ),
+            );
+            for (const transceiver of this.transceiverManager.getTransceivers()) {
+              if (
+                associated.has(transceiver) ||
+                transceiver.mid == undefined ||
+                transceiver.stopped
+              ) {
+                continue;
+              }
+              if (described.has(transceiver.mid)) {
+                transceiver.commitStopped({ rejected: true });
+              } else {
+                transceiver.mid = null;
+                transceiver.mLineIndex = undefined;
+              }
+            }
+            // SCTP の予約だけの MID も同じく外す。
+            const sctp = this.sctpTransport;
+            if (sctp?.mid != undefined && !described.has(sctp.mid)) {
+              sctp.mid = undefined;
+              sctp.mLineIndex = undefined;
+            }
+          }
+        } catch (error) {
+          // close() already released everything: recovery would only create
+          // state (or transports) on a closed connection.
+          if (this.isClosed) throw error;
+          if (openedHere) {
+            this.secureManager.rollbackStagedIceRestart();
+            await this.negotiation.rollback();
+            await this.activation.cleanupInitialProvisional();
+            if (this.signalingState !== "stable")
+              this.setSignalingState("stable");
+          } else {
+            await this.negotiation.restoreCheckpoint(checkpoint);
+          }
+          throw error;
+        }
+
+        this.assignDataChannelIds(remoteSdp);
+
+        if (remoteSdp.type === "offer") {
+          this.sdpManager.applyRemoteDescription(remoteSdp);
+          this.negotiation.settle();
+          this.setSignalingState("have-remote-offer");
+        } else if (remoteSdp.type === "answer") {
+          this.sdpManager.applyRemoteDescription(remoteSdp);
+          await this.negotiation.commit();
+          this.assertOpenAfterYield();
+          this.completeEndedCurrentGenerations();
+          this.setSignalingState("stable");
+          // Candidates a committed ICE restart gathered with changed servers.
+          this.secureManager.emitCommittedIceCandidates();
+        } else if (remoteSdp.type === "pranswer") {
+          this.sdpManager.applyRemoteDescription(remoteSdp);
+          this.negotiation.stopUnusedProposalChecks(
+            this.topology.transportsOf(remoteSdp),
+          );
+          this.negotiation.settle();
+          this.setSignalingState("have-remote-pranswer");
+        }
+        // A signalingstatechange handler may close the connection; otherwise
+        // the description's track events fire now (W3C: after
+        // signalingstatechange).
         this.assertOpenAfterYield();
-        await this.activation.cleanupInitialProvisional();
+        this.releaseTrackEvents();
+
+        await this.remoteCandidates.flushQueued();
         this.assertOpenAfterYield();
-        this.setSignalingState("stable");
-        this.negotiationNeed.discardPendingOffer();
-        if (this.negotiationNeed.recheck || this.needRestart) {
+
+        // connect transports
+        if (remoteSdp.type === "answer" || remoteSdp.type === "pranswer") {
+          log("caller start connect");
+          if (remoteSdp.type === "pranswer") {
+            this.activation
+              .connectPending()
+              .catch((err) => log("pending connect failed", err));
+          }
+          this.connect().catch((err) => {
+            log("connect failed", err);
+            this.secureManager.setConnectionState("failed");
+          });
+        }
+
+        this.negotiationneeded = false;
+        if (remoteSdp.type === "answer") {
+          // 確定した local offer が反映していた変更は交渉済みになる
+          this.negotiationNeed.commitPendingOffer();
+        }
+        if (remoteSdp.type === "answer")
+          this.iceRestartRequest.settle(
+            this.sdpManager.currentLocalDescription,
+          );
+        const hasUnnegotiatedStop =
+          remoteSdp.type === "answer" && this.settleStoppingTransceivers();
+        if (this.negotiationNeed.recheck || hasUnnegotiatedStop) {
           this.negotiationNeed.schedule();
         }
         this.invalidateLastCreatedDescriptions();
-        return;
-      }
-
-      if (!sessionDescription.type || !sessionDescription.sdp) {
-        throw createWebRtcDomException(
-          "OperationError",
-          "Invalid remote description",
-        );
-      }
-      const previousPending = this.sdpManager.pendingRemoteDescription;
-      if (
-        previousPending?.type === sessionDescription.type &&
-        previousPending.toJSON().sdp === sessionDescription.sdp
-      ) {
-        return;
-      }
-
-      // Validate the whole proposal before implicit rollback, publication or any
-      // media/transport mutation. A rejected proposal leaves the old transaction.
-      const remoteSdp = this.sdpManager.parseSdp({
-        sdp: sessionDescription.sdp,
-        isLocal: false,
-        signalingState: this.signalingState,
-        type: sessionDescription.type,
-      });
-      this.validator.validateRemote(remoteSdp, this.signalingState);
-
-      const needsImplicitLocalRollback =
-        sessionDescription.type === "offer" &&
-        ["have-local-offer", "have-local-pranswer"].includes(
-          this.signalingState,
-        );
-      // Resolve codec compatibility before implicit rollback or any transaction
-      // mutation, then pass the same plan into the staged m-line application.
-      // The plan pairs m-lines with the transceivers as the application will
-      // see them after the implicit rollback / replacement / revert, so both
-      // pair every m-line with the same transceiver.
-      const codecPlan = this.remoteMedia.planCodecs(
-        remoteSdp,
-        remoteSdp.type === "offer"
-          ? this.negotiation.pairingViewForRemoteOffer(
-              remoteSdp,
-              needsImplicitLocalRollback
-                ? "rollback"
-                : this.signalingState === "have-remote-offer"
-                  ? "replace"
-                  : undefined,
-            )
-          : undefined,
-      );
-
-      // Queued candidates are placed against the parsed proposal before any
-      // state changes or application events (track, transceiver) fire.
-      // Only a non-empty queue awaits, so ordinary offers keep their timing.
-      if (this.remoteCandidates.queued.length > 0) {
-        await this.remoteCandidates.validateQueued(remoteSdp);
-        this.assertOpenAfterYield();
-      }
-
-      if (needsImplicitLocalRollback) {
-        this.negotiation.retireRemoteGeneration(
-          this.sdpManager.pendingRemoteDescription,
-        );
-        this.sdpManager.rollbackLocalDescription(this.signalingState);
-        this.secureManager.rollbackStagedIceRestart();
-        await this.negotiation.rollback();
-        this.assertOpenAfterYield();
-        await this.activation.cleanupInitialProvisional();
-        this.assertOpenAfterYield();
-        this.negotiationNeed.discardPendingOffer();
-        this.negotiationNeed.recheck = true;
-        this.setSignalingState("stable");
-        // The implicit rollback's "stable" is observable on its own: yield a
-        // task so handlers run before the offer moves to have-remote-offer.
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        this.assertOpenAfterYield();
-      }
-      if (
-        remoteSdp.type === "offer" &&
-        this.signalingState === "have-remote-offer"
-      ) {
-        // A replacement offer retires the old proposal before it can donate
-        // transceivers, routes or candidates to the new revision.
-        this.negotiation.retireRemoteGeneration(
-          this.sdpManager.pendingRemoteDescription,
-        );
-        await this.negotiation.replace(remoteSdp);
-        this.assertOpenAfterYield();
-        this.secureManager.rollbackStagedIceRestart();
-        this.sdpManager.pendingRemoteDescription = undefined;
-      }
-      if (
-        remoteSdp.type === "offer" &&
-        this.signalingState !== "have-remote-offer"
-      ) {
-        this.negotiation.begin();
-      }
-      this.negotiation.validate();
-      this.negotiation.prepare();
-
-      // Pre-validation rejects every known failure before this point. Should
-      // applying still throw, undo this operation's own changes so no partial
-      // application stays. An offer rolls its transaction back to stable (a
-      // replacement offer has already released the previous proposal); an
-      // answer or pranswer returns to the checkpoint of its pending offer.
-      const openedHere = remoteSdp.type === "offer";
-      const checkpoint = this.negotiation.checkpoint();
-      try {
-        if (remoteSdp.type === "answer" || remoteSdp.type === "pranswer") {
-          this.negotiation.discardStagedRemoteAnswer();
-        }
-        if (remoteSdp.type === "answer") {
-          this.topology.applyPending(remoteSdp);
-        }
-
-        const {
-          preserveCurrentTransport,
-          transportUpdates,
-          endOfCandidates,
-          provisionalIce,
-          associated,
-        } = this.remoteMedia.apply(remoteSdp, codecPlan);
-
-        if (remoteSdp.type === "answer") {
-          // Every answer reaches this point, but it only actually restarts
-          // ICE on transports that staged a restart for the applied offer
-          // (see commitIceRestartIfAnyStaged). Run after every fallible step
-          // and before its remote ICE parameters apply, so only the
-          // generation the applied offer carries is switched.
-          this.secureManager.discardUnappliedIceRestart();
-          await this.commitIceRestartIfAnyStaged();
-          this.assertOpenAfterYield();
-        }
-        for (const update of transportUpdates) await update();
-        for (const iceTransport of new Set(endOfCandidates)) {
-          iceTransport.deliverRemoteCandidate(undefined);
-        }
-        if (preserveCurrentTransport) {
-          await this.remoteCandidates.deliverSameGenerationDescription(
-            remoteSdp,
-          );
-          this.assertOpenAfterYield();
-        }
-        // A description that repeats an ICE generation which already ended
-        // on its transport records that end too, so it cannot become current
-        // promising candidates the live transport no longer accepts.
-        this.remoteCandidates.completeSharedTransportMedia(
-          remoteSdp,
-          remoteSdp.media.map((_, index) => index),
-        );
-        for (const [iceTransport, media] of provisionalIce) {
-          await this.activation.applyProvisionalIce(iceTransport, media);
-          this.assertOpenAfterYield();
-        }
-
-        if (remoteSdp.type === "answer") {
-          // answer に含まれない既存 m-line は remote 起因の停止として確定する。
-          // 適用していない createOffer が予約しただけの MID (answer する offer にも
-          // current にも m-line がない) は m-line を持たないので停止せず、予約を
-          // 外す (確定した session の後の remote offer がその MID を使える)。その
-          // offer を後で適用するときは生成記録から MID を取り直す。
-          const described = new Set(
-            [
-              this.sdpManager.pendingLocalDescription,
-              this.sdpManager.currentLocalDescription,
-            ].flatMap(
-              (description) =>
-                description?.media.map((media) => media.rtp.muxId) ?? [],
-            ),
-          );
-          for (const transceiver of this.transceiverManager.getTransceivers()) {
-            if (
-              associated.has(transceiver) ||
-              transceiver.mid == undefined ||
-              transceiver.stopped
-            ) {
-              continue;
-            }
-            if (described.has(transceiver.mid)) {
-              transceiver.commitStopped({ rejected: true });
-            } else {
-              transceiver.mid = null;
-              transceiver.mLineIndex = undefined;
-            }
-          }
-          // SCTP の予約だけの MID も同じく外す。
-          const sctp = this.sctpTransport;
-          if (sctp?.mid != undefined && !described.has(sctp.mid)) {
-            sctp.mid = undefined;
-            sctp.mLineIndex = undefined;
-          }
-        }
-      } catch (error) {
-        // close() already released everything: recovery would only create
-        // state (or transports) on a closed connection.
-        if (this.isClosed) throw error;
-        if (openedHere) {
-          this.secureManager.rollbackStagedIceRestart();
-          await this.negotiation.rollback();
-          await this.activation.cleanupInitialProvisional();
-          if (this.signalingState !== "stable")
-            this.setSignalingState("stable");
-        } else {
-          await this.negotiation.restoreCheckpoint(checkpoint);
-        }
-        throw error;
-      }
-
-      this.assignDataChannelIds(remoteSdp);
-
-      if (remoteSdp.type === "offer") {
-        this.sdpManager.applyRemoteDescription(remoteSdp);
-        this.negotiation.settle();
-        this.setSignalingState("have-remote-offer");
-      } else if (remoteSdp.type === "answer") {
-        this.sdpManager.applyRemoteDescription(remoteSdp);
-        await this.negotiation.commit();
-        this.assertOpenAfterYield();
-        this.completeEndedCurrentGenerations();
-        this.setSignalingState("stable");
-        // Candidates a committed ICE restart gathered with changed servers.
-        this.secureManager.emitCommittedIceCandidates();
-      } else if (remoteSdp.type === "pranswer") {
-        this.sdpManager.applyRemoteDescription(remoteSdp);
-        this.negotiation.stopUnusedProposalChecks(
-          this.topology.transportsOf(remoteSdp),
-        );
-        this.negotiation.settle();
-        this.setSignalingState("have-remote-pranswer");
-      }
-
-      await this.remoteCandidates.flushQueued();
-      this.assertOpenAfterYield();
-
-      // connect transports
-      if (remoteSdp.type === "answer" || remoteSdp.type === "pranswer") {
-        log("caller start connect");
-        if (remoteSdp.type === "pranswer") {
-          this.activation
-            .connectPending()
-            .catch((err) => log("pending connect failed", err));
-        }
-        this.connect().catch((err) => {
-          log("connect failed", err);
-          this.secureManager.setConnectionState("failed");
-        });
-      }
-
-      this.negotiationneeded = false;
-      if (remoteSdp.type === "answer") {
-        // 確定した local offer が反映していた変更は交渉済みになる
-        this.negotiationNeed.commitPendingOffer();
-      }
-      if (remoteSdp.type === "answer")
-        this.iceRestartRequest.settle(this.sdpManager.currentLocalDescription);
-      const hasUnnegotiatedStop =
-        remoteSdp.type === "answer" && this.settleStoppingTransceivers();
-      if (this.negotiationNeed.recheck || hasUnnegotiatedStop) {
-        this.negotiationNeed.schedule();
-      }
-      this.invalidateLastCreatedDescriptions();
-    });
+      }),
+    );
   }
 
   /**
@@ -2399,6 +2437,53 @@ export class RTCPeerConnection extends EventTarget {
         "InvalidStateError",
         "RTCPeerConnection is closed",
       );
+    }
+  }
+
+  /**
+   * W3C webrtc-pc "set the session description": the `track` events of a
+   * description fire after the description and the signaling state are
+   * updated and `signalingstatechange` fired, so a `track` handler already
+   * sees the m-line of `transceiver.mid` in `remoteDescription` (browser
+   * libraries read the codec from it there). The operation's track
+   * notifications are held while it runs and released by
+   * releaseTrackEvents() once its state is updated (or when it succeeds);
+   * a failed operation, whose rollback restores the announced tracks, fires
+   * none.
+   * @see tests/negotiation/cases/trackEventOrder.test.ts
+   */
+  private async holdTrackEvents<T>(operation: () => Promise<T>): Promise<T> {
+    this.heldTrackEvents = [];
+    try {
+      const result = await operation();
+      this.releaseTrackEvents();
+      return result;
+    } finally {
+      this.heldTrackEvents = undefined;
+    }
+  }
+
+  /** Fires the held `track` events; later ones of the operation fire at once. */
+  private releaseTrackEvents() {
+    const held = this.heldTrackEvents;
+    this.heldTrackEvents = undefined;
+    if (!held || this.isClosed) return;
+    for (const notice of held) {
+      this.dispatchTrackEvent(notice);
+    }
+  }
+
+  private dispatchTrackEvent({ track, streams, transceiver }: TrackNotice) {
+    const event = new RTCTrackEvent({
+      track,
+      streams,
+      transceiver,
+      receiver: transceiver.receiver,
+    });
+    this.onTrack.execute(track);
+    this.emit("track", event);
+    if (this.ontrack) {
+      this.ontrack(event);
     }
   }
 
