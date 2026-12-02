@@ -224,6 +224,41 @@ export async function connectPeerConnections(
   );
 }
 
+/**
+ * Like {@link connectPeerConnections}, but only the ICE-TCP candidates are
+ * exchanged (both peers need `iceUseTcp`), so the selected pair is ICE-TCP.
+ */
+export async function connectPeerConnectionsOverTcp(
+  offerer: RTCPeerConnection,
+  answerer: RTCPeerConnection,
+) {
+  const tcpOnly = (sdp: string) =>
+    sdp
+      .split(/\r?\n/)
+      .filter(
+        (line) =>
+          !line.startsWith("a=candidate:") || /\s(?:TCP|tcp)\s/.test(line),
+      )
+      .join("\r\n");
+  offerer.createDataChannel("connect");
+  await offerer.setLocalDescription(await offerer.createOffer());
+  await answerer.setRemoteDescription({
+    type: "offer",
+    sdp: tcpOnly(offerer.localDescription!.sdp),
+  });
+  await answerer.setLocalDescription(await answerer.createAnswer());
+  await offerer.setRemoteDescription({
+    type: "answer",
+    sdp: tcpOnly(answerer.localDescription!.sdp),
+  });
+  await waitUntil(
+    () =>
+      offerer.connectionState === "connected" &&
+      answerer.connectionState === "connected",
+    "peers did not connect over ICE-TCP",
+  );
+}
+
 /** Complete one offer/answer exchange started by `offerer`. */
 export async function negotiate(
   offerer: RTCPeerConnection,

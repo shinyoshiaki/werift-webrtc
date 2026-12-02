@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { CandidatePair } from "../../src/iceBase";
 import {
+  createConsentCandidate,
+  createConsentNetworkHarness,
   createFailoverHarness,
   createLinkMonitorHarness,
   LINK_MONITOR_CONFIGS,
@@ -320,4 +323,142 @@ describe("link monitor: a local ICE-lite agent", () => {
       await h.connection.close();
     }
   });
+});
+
+/**
+ * Stale responses while disconnected (ticket 6bbd76d2, §4.4): with a real
+ * StunProtocol and real transactions, responses that were in flight when the
+ * agent became disconnected arrive after the session, pair or generation they
+ * belong to ended, or from another source address. None of them may bring the
+ * agent back to `connected` or renew the consent; a genuine response of the
+ * current session still does (the control case).
+ */
+describe("link monitor: stale responses while disconnected", () => {
+  const UDP_CONFIGS = LINK_MONITOR_CONFIGS.filter(
+    ({ transport }) => transport === "udp",
+  );
+  const harnesses: ReturnType<typeof createConsentNetworkHarness>[] = [];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+  });
+  afterEach(async () => {
+    await Promise.all(harnesses.splice(0).map((h) => h.dispose()));
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  /**
+   * Arrange: an agent in `config` that was healthy for 10 s, then the peer's
+   * responses take 15 s (`from`: and come from another address). It returns
+   * once the agent is `disconnected`, with those responses still in flight.
+   */
+  const createDisconnected = async (
+    config: LinkMonitorConfig,
+    from?: [string, number],
+  ) => {
+    const h = createConsentNetworkHarness(() => ({ delay: 10 }), {
+      remoteIsLite: config.peer === "lite",
+      iceControlling: config.role === "controlling",
+      iceOptions: {
+        nomination:
+          config.nomination === "regular" ? "regular" : "semi-aggressive",
+        renomination: config.nomination === "renomination",
+      },
+    });
+    harnesses.push(h);
+    const events: string[] = [];
+    h.connection.stateChanged.subscribe((state) => events.push(state));
+    // As the selection does: the selected pair's liveness is kept from now on.
+    (h.connection as any).failover.selected(h.nominated);
+    await vi.advanceTimersByTimeAsync(10_000);
+    h.setScript(() => ({ delay: 15_000, from }));
+    for (let i = 0; i < 150 && h.connection.state !== "disconnected"; i++) {
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(h.connection.state).toBe("disconnected");
+    expect(events).toEqual(["disconnected"]);
+    // 新しく送る check には応答しない (すでに飛んでいる古い応答だけが届く)。
+    h.setScript(() => ({ delay: 0, drop: true }));
+    return { h, events };
+  };
+
+  test.each(UDP_CONFIGS.map((config) => ({ name: label(config), config })))(
+    "control ($name): the same delayed response of the current session restores connected",
+    async ({ config }) => {
+      const { h, events } = await createDisconnected(config);
+
+      // Act: 15 s の応答が現在の session・pair・generation のまま届く。
+      await vi.advanceTimersByTimeAsync(16_000);
+
+      // Assert: 有効な応答なので connected に戻る (以降の古い応答のテストが空振りでないことの確認)。
+      expect(h.deliveries.some((d) => d.accepted)).toBe(true);
+      expect(events).toEqual(["disconnected", "connected"]);
+    },
+  );
+
+  const STALE = [
+    "another source address",
+    "before an ICE restart",
+    "before resetNominatedPair",
+    "another selected pair",
+    "another remote generation",
+    "another consent session",
+  ] as const;
+
+  test.each(
+    UDP_CONFIGS.flatMap((config) =>
+      STALE.map((kind) => ({
+        name: `${kind} / ${label(config)}`,
+        config,
+        kind,
+      })),
+    ),
+  )(
+    "$name: the response does not restore connected or renew the consent",
+    async ({ config, kind }) => {
+      const { h, events } = await createDisconnected(
+        config,
+        kind === STALE[0] ? ["198.51.100.9", 5000] : undefined,
+      );
+      const received = h.nominated.responsesReceived;
+      const warmup = h.deliveries.length;
+      let next: CandidatePair | undefined;
+
+      // Act: 飛んでいる応答が届く前に、その応答の前提 (session / pair / generation) を変える。
+      if (kind === "before an ICE restart") await h.connection.restart();
+      else if (kind === "before resetNominatedPair") {
+        h.connection.resetNominatedPair();
+      } else if (kind === "another selected pair") {
+        next = new CandidatePair(
+          h.protocol,
+          createConsentCandidate("192.0.2.3", 5001, "remote"),
+          config.role === "controlling",
+        );
+        next.nominated = true;
+        h.connection.nominated = next;
+      } else if (kind === "another remote generation") {
+        (h.connection as any).remoteGeneration++;
+      } else if (kind === "another consent session") {
+        (h.connection as any).consent.start();
+      }
+      events.length = 0;
+      await vi.advanceTimersByTimeAsync(16_000);
+
+      // Assert: 古い応答は実際に届いたが受理されず、connected には戻らず、consent も更新されない。
+      const late = h.deliveries.slice(warmup);
+      expect(late.length).toBeGreaterThan(0);
+      expect(late.some((d) => d.accepted)).toBe(false);
+      expect(h.nominated.responsesReceived).toBe(received);
+      if (next) {
+        // 選択を別の pair に移す操作そのものは、(consent が失効していない) 新しい pair では
+        // 正当な回復なので状態は見ない。旧 pair の応答がどちらの pair にも数えられないことを確かめる。
+        expect(next.responsesReceived).toBe(0);
+      } else {
+        expect(events).not.toContain("connected");
+        expect(h.connection.state).not.toBe("connected");
+      }
+    },
+  );
 });

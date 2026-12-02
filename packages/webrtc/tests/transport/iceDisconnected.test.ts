@@ -1,6 +1,7 @@
 import { type PeerConfig, RTCPeerConnection } from "../../src";
 import {
   connectPeerConnections,
+  connectPeerConnectionsOverTcp,
   cutNetworkPath,
   firstIceTransport,
   waitUntil,
@@ -14,16 +15,49 @@ import {
  * 30 s after the last consent response, in the default configuration and in
  * the ones failover does not apply to (regular nomination).
  */
-const CONFIGS: { name: string; config: Partial<PeerConfig> }[] = [
+const CONFIGS: {
+  name: string;
+  /** The caller's (the agent that is watched) configuration. */
+  config: Partial<PeerConfig>;
+  /** The callee's configuration (default: the caller's). */
+  calleeConfig?: Partial<PeerConfig>;
+  /** Only ICE-TCP candidates are exchanged. */
+  tcp?: boolean;
+}[] = [
   { name: "default (semi-aggressive nomination)", config: {} },
   { name: "regular nomination", config: { iceNomination: "regular" } },
+  {
+    name: "ICE-lite peer (default nomination)",
+    config: {},
+    calleeConfig: { iceLite: true },
+  },
+  {
+    name: "ICE-lite peer (regular nomination)",
+    config: { iceNomination: "regular" },
+    calleeConfig: { iceLite: true },
+  },
+  {
+    name: "ICE-TCP selected pair",
+    config: { iceUseTcp: true, iceUseIpv6: false },
+    tcp: true,
+  },
 ];
 
 /** Arrange: two connected peers (DataChannel only) that record their states from now on. */
-const createConnectedPeers = async (config: Partial<PeerConfig>) => {
+const createConnectedPeers = async (
+  config: Partial<PeerConfig>,
+  { calleeConfig = config, tcp = false } = {},
+) => {
   const caller = new RTCPeerConnection({ iceServers: [], ...config });
-  const callee = new RTCPeerConnection({ iceServers: [], ...config });
-  await connectPeerConnections(caller, callee);
+  const callee = new RTCPeerConnection({ iceServers: [], ...calleeConfig });
+  if (tcp) await connectPeerConnectionsOverTcp(caller, callee);
+  else await connectPeerConnections(caller, callee);
+  // Arrange の前提: 相手が ICE-lite / selected pair が ICE-TCP であること。
+  const calleeIce = firstIceTransport(callee).connection;
+  expect(calleeIce.iceLite).toBe(calleeConfig.iceLite === true);
+  expect(
+    firstIceTransport(caller).connection.nominated?.remoteCandidate.transport,
+  ).toBe(tcp ? "tcp" : "udp");
   const events = {
     ice: [] as { state: string; at: number }[],
     connection: [] as { state: string; at: number }[],
@@ -57,8 +91,8 @@ const statesOf = (events: { state: string }[]) =>
 describe("a network path lost without close()", () => {
   test.concurrent.each(CONFIGS)(
     "$name: disconnected within 10 s, connected again when the path comes back (each event once)",
-    async ({ config }) => {
-      const peers = await createConnectedPeers(config);
+    async ({ config, calleeConfig, tcp }) => {
+      const peers = await createConnectedPeers(config, { calleeConfig, tcp });
       const { caller, events, network } = peers;
 
       try {
@@ -103,8 +137,8 @@ describe("a network path lost without close()", () => {
 
   test.concurrent.each(CONFIGS)(
     "$name: a sustained loss is disconnected within 10 s and failed about 30 s after the cut",
-    async ({ config }) => {
-      const peers = await createConnectedPeers(config);
+    async ({ config, calleeConfig, tcp }) => {
+      const peers = await createConnectedPeers(config, { calleeConfig, tcp });
       const { caller, events, network } = peers;
 
       try {
