@@ -24,36 +24,40 @@ import { MediaDevices } from "./mediaDevices";
 import type { BoundMediaRegister, MediaRegister } from "./mediaRegister";
 import { createPolyfillRTCPeerConnection } from "./peerConnectionConfig";
 import { createEmptyRegister } from "./registers/empty";
-
-const INSTALLED_KEYS = [
-  "RTCPeerConnection",
-  "RTCSessionDescription",
-  "RTCIceCandidate",
-  "RTCDataChannel",
-  "MediaStream",
-  "MediaStreamTrack",
-  "RTCRtpSender",
-  "RTCRtpReceiver",
-  "RTCRtpTransceiver",
-  "RTCIceTransport",
-  "RTCDtlsTransport",
-  "RTCTrackEvent",
-  "RTCPeerConnectionIceErrorEvent",
-  "OverconstrainedError",
-] as const;
+import {
+  POLYFILL_GLOBAL_CONSTRUCTORS,
+  type PolyfillTargetOptions,
+  PolyfillTargets,
+  resolvePolyfillTargets,
+} from "./targets";
+import { WindowEventsPolyfill } from "./windowEvents";
 
 export interface InstallPolyfillOptions {
   mediaRegister: MediaRegister[];
   /**
    * Default configuration for every RTCPeerConnection created by this install.
-   * `dataChannelBinaryType` defaults to `"arraybuffer"` (the W3C default)
-   * when not given here; a configuration passed to the constructor wins.
+   * The polyfill defaults to `compatibility: "standard"`: every
+   * compatibility option behaves as the W3C specification and browsers do
+   * (`dataChannelBinaryType: "arraybuffer"`, per-connection certificates,
+   * JSEP transceiver pairing, …). An option given here wins over it, and a
+   * configuration passed to the constructor wins over both; to go back to
+   * werift's own behavior give the compatibility options one by one (for
+   * example `certificateScope: "process"`) or `compatibility` with another
+   * value.
    */
   peerConnectionConfig?: RTCPeerConnectionConfig;
   existingMediaDevices?: ExistingMediaDevicesMode;
   target?: object;
   /** navigator.userAgent に設定する値。指定時は既存値より優先する */
   userAgent?: string;
+  /**
+   * Turns off single targets (see {@link PolyfillTargets}): `false` neither
+   * installs the target nor touches it on uninstall. Omitted targets are
+   * installed. An unknown target, a non-boolean value or
+   * `userAgent: false` together with the `userAgent` option is a
+   * `TypeError` and installs nothing.
+   */
+  polyfills?: PolyfillTargetOptions;
 }
 
 export function installPolyfill(options: InstallPolyfillOptions): () => void {
@@ -79,68 +83,99 @@ export function installPolyfill(options: InstallPolyfillOptions): () => void {
   const explicitUserAgent = browserIdentity.assertUserAgentOption(
     options.userAgent,
   );
+  const enabled = resolvePolyfillTargets(options.polyfills);
+  if (!enabled(PolyfillTargets.userAgent) && explicitUserAgent !== undefined) {
+    throw new TypeError(
+      "userAgent cannot be given while polyfills.userAgent is false",
+    );
+  }
 
   const target = (options.target ?? globalThis) as Record<string, unknown>;
-  const mediaAction = shouldInstallMediaDevices(
-    getExistingMediaDevices(target),
-    options.existingMediaDevices ?? "overwrite",
-  );
+  const mediaAction = enabled(PolyfillTargets.mediaDevices)
+    ? shouldInstallMediaDevices(
+        getExistingMediaDevices(target),
+        options.existingMediaDevices ?? "overwrite",
+      )
+    : "skip";
   const registers =
     options.mediaRegister.length === 0
       ? [createEmptyRegister()]
       : options.mediaRegister;
   const boundRegisters = bindRegisters(registers);
-  const previous = snapshot(target, INSTALLED_KEYS);
-  previous.window = descriptorOf(target, "window");
+  const constructors = POLYFILL_GLOBAL_CONSTRUCTORS.filter(enabled);
+  const previous = snapshot(target, constructors);
+  const installWindow = enabled(PolyfillTargets.window);
+  if (installWindow) {
+    previous.window = descriptorOf(target, "window");
+  }
   const previousNavigator = snapshotNavigator(target);
+  const installUserAgent = enabled(PolyfillTargets.userAgent);
 
   const mediaDevices = new MediaDevices(boundRegisters);
+  let windowEvents: WindowEventsPolyfill | undefined;
+  const values: Record<(typeof constructors)[number], unknown> = {
+    RTCPeerConnection: createPolyfillRTCPeerConnection(
+      options.peerConnectionConfig,
+    ),
+    RTCSessionDescription,
+    RTCIceCandidate,
+    RTCDataChannel,
+    MediaStream,
+    MediaStreamTrack,
+    RTCRtpSender,
+    RTCRtpReceiver,
+    RTCRtpTransceiver,
+    RTCIceTransport,
+    RTCDtlsTransport,
+    RTCTrackEvent,
+    RTCPeerConnectionIceErrorEvent,
+    OverconstrainedError,
+  };
+  const uninstall = () => {
+    windowEvents?.uninstall();
+    restore(target, previous);
+    restoreNavigator(target, previousNavigator, {
+      mediaDevices: enabled(PolyfillTargets.mediaDevices),
+      userAgent: installUserAgent,
+    });
+    mediaDevices.cleanup();
+  };
   try {
-    assign(
-      target,
-      "RTCPeerConnection",
-      createPolyfillRTCPeerConnection(options.peerConnectionConfig),
-    );
-    assign(target, "RTCSessionDescription", RTCSessionDescription);
-    assign(target, "RTCIceCandidate", RTCIceCandidate);
-    assign(target, "RTCDataChannel", RTCDataChannel);
-    assign(target, "MediaStream", MediaStream);
-    assign(target, "MediaStreamTrack", MediaStreamTrack);
-    assign(target, "RTCRtpSender", RTCRtpSender);
-    assign(target, "RTCRtpReceiver", RTCRtpReceiver);
-    assign(target, "RTCRtpTransceiver", RTCRtpTransceiver);
-    assign(target, "RTCIceTransport", RTCIceTransport);
-    assign(target, "RTCDtlsTransport", RTCDtlsTransport);
-    assign(target, "RTCTrackEvent", RTCTrackEvent);
-    assign(
-      target,
-      "RTCPeerConnectionIceErrorEvent",
-      RTCPeerConnectionIceErrorEvent,
-    );
-    assign(target, "OverconstrainedError", OverconstrainedError);
-
-    if (mediaAction === "install") {
-      installMediaDevices(target, mediaDevices);
+    for (const key of constructors) {
+      assign(target, key, values[key]);
     }
 
-    const navigatorObject = ensureNavigator(target);
-    browserIdentity.installUserAgent(navigatorObject, explicitUserAgent);
+    if (mediaAction === "install" || installUserAgent) {
+      const navigatorObject = ensureNavigator(target);
+      if (mediaAction === "install") {
+        assign(navigatorObject, "mediaDevices", mediaDevices);
+      }
+      if (installUserAgent) {
+        browserIdentity.installUserAgent(navigatorObject, explicitUserAgent);
+      }
+    }
 
-    if (target.window == null) {
+    if (installWindow && target.window == null) {
       assign(target, "window", target);
     }
+
+    if (enabled(PolyfillTargets.windowEvents)) {
+      // Without `window` (polyfills.window: false and none present) the
+      // events go to the target, which is what `window` would have been.
+      const windowValue = target.window;
+      windowEvents = new WindowEventsPolyfill(
+        windowValue != null && typeof windowValue === "object"
+          ? windowValue
+          : target,
+      );
+      windowEvents.install();
+    }
   } catch (error) {
-    restore(target, previous);
-    restoreNavigator(target, previousNavigator);
-    mediaDevices.cleanup();
+    uninstall();
     throw error;
   }
 
-  return () => {
-    restore(target, previous);
-    restoreNavigator(target, previousNavigator);
-    mediaDevices.cleanup();
-  };
+  return uninstall;
 }
 
 function bindRegisters(registers: MediaRegister[]): BoundMediaRegister[] {
@@ -214,13 +249,6 @@ function ensureNavigator(target: Record<string, unknown>) {
   return navigatorValue as Record<string, unknown>;
 }
 
-function installMediaDevices(
-  target: Record<string, unknown>,
-  mediaDevices: MediaDevices,
-) {
-  assign(ensureNavigator(target), "mediaDevices", mediaDevices);
-}
-
 type Snapshot = Partial<Record<string, PropertyDescriptor | undefined>>;
 
 function snapshot(target: Record<string, unknown>, keys: readonly string[]) {
@@ -256,24 +284,35 @@ function snapshotNavigator(target: Record<string, unknown>) {
   };
 }
 
+/**
+ * Restores what the install may have changed under `navigator`: only the
+ * enabled targets (a disabled one keeps whatever the application set), and
+ * `navigator` itself when one of them was enabled.
+ */
 function restoreNavigator(
   target: Record<string, unknown>,
   previous: ReturnType<typeof snapshotNavigator>,
+  restoring: { mediaDevices: boolean; userAgent: boolean },
 ) {
   if (previous.navigatorObject) {
-    restoreOwnProperty(
-      previous.navigatorObject,
-      "userAgent",
-      previous.hadOwnUserAgent,
-      previous.userAgentDesc,
-    );
-    restoreOwnProperty(
-      previous.navigatorObject,
-      "mediaDevices",
-      previous.hadOwnMediaDevices,
-      previous.mediaDevicesDesc,
-    );
+    if (restoring.userAgent) {
+      restoreOwnProperty(
+        previous.navigatorObject,
+        "userAgent",
+        previous.hadOwnUserAgent,
+        previous.userAgentDesc,
+      );
+    }
+    if (restoring.mediaDevices) {
+      restoreOwnProperty(
+        previous.navigatorObject,
+        "mediaDevices",
+        previous.hadOwnMediaDevices,
+        previous.mediaDevicesDesc,
+      );
+    }
   }
+  if (!restoring.mediaDevices && !restoring.userAgent) return;
   restoreOwnProperty(
     target,
     "navigator",

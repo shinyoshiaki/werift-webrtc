@@ -1,6 +1,8 @@
 import {
   RTCSessionDescription as CoreRTCSessionDescription,
   useH264,
+  MediaStream as WeriftMediaStream,
+  MediaStreamTrack as WeriftMediaStreamTrack,
   type RTCDataChannel as WeriftRTCDataChannel,
 } from "../../../src";
 import {
@@ -9,15 +11,11 @@ import {
   createEncodedBinaryRegister,
   createMp4WebmRegister,
   createRtpRtcpRegister,
-  installPolyfill,
-} from "../../../src/polyfill/dom";
-import {
-  MediaStream as WeriftMediaStream,
-  MediaStreamTrack as WeriftMediaStreamTrack,
-} from "../../../src";
-import {
   MediaStream as DomMediaStream,
   MediaStreamTrack as DomMediaStreamTrack,
+  installPolyfill,
+  type PolyfillTarget,
+  PolyfillTargets,
 } from "../../../src/polyfill/dom";
 
 const uninstall = installPolyfill({
@@ -131,3 +129,11 @@ void domOnReceiveRtp;
 void weriftTrack.applyConstraints({ width: { exact: 1920 } });
 void weriftTrack.applyConstraints({ width: { ideal: 640 } });
 void track.applyConstraints({ width: { exact: 1920 } });
+
+// window のイベント (lib.dom の window) と対象ごとのオプトアウト。
+window.addEventListener("beforeunload", () => {});
+const optOut: PolyfillTarget = PolyfillTargets.mediaDevices;
+installPolyfill({
+  mediaRegister: [],
+  polyfills: { [optOut]: false, windowEvents: false },
+})();

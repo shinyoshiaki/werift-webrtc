@@ -417,7 +417,8 @@ const contract: { [name: string]: { result: string; basis: string } } = {
   },
   "stale offer (an unapplied newer offer exists)": {
     result: "InvalidModificationError",
-    basis: "W3C: sdp is not [[LastCreatedOffer]]; develop rejects too",
+    basis:
+      "applied as a modification of [[LastCreatedOffer]] (intentional W3C deviation, offerMunging.ts), whose ICE credentials it changes; develop rejects too",
   },
   "offer re-applied after its answer made the session stable": {
     result: "ok",
@@ -425,7 +426,8 @@ const contract: { [name: string]: { result: string; basis: string } } = {
   },
   "munged local offer": {
     result: "InvalidModificationError",
-    basis: "W3C: sdp is not [[LastCreatedOffer]]; develop rejects too",
+    basis:
+      "munging is accepted (intentional W3C deviation, offerMunging.ts) but not a changed ICE ufrag; develop rejects too",
   },
   "the peer's previous answer (fewer m-lines) applied to a new offer": {
     result: "ok",
