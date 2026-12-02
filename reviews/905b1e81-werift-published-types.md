@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "werift 配布型宣言の修正"
   dock: right
-  baseCommit: b052a3ddd9d49552127b9798fa95e3e16f42fd54
+  baseCommit: 3f11d914ee3c96843b977f085fdb10cbfd607b64
 ---
 # werift 配布型宣言の修正（`skipLibCheck: false` で通る .d.ts）
 
@@ -53,6 +53,8 @@ werift 0.28.0〜0.29.2 の `.d.ts` は、`stripInternal` で削除された型�
 
 - RTCRtpReceiver のフォールバック SSRC 処理。[bindFallbackSsrc](review-diff:packages/webrtc/src/media/rtpReceiver.ts:370) と [releaseFallbackSsrc](review-diff:packages/webrtc/src/media/rtpReceiver.ts:477) に `@internal` を付けました。
 - 交渉ロールバックのスナップショット。[RTCRtpReceiver.snapshotNegotiationState](review-diff:packages/webrtc/src/media/rtpReceiver.ts:690)、[RTCRtpTransceiver.snapshotNegotiationState](review-diff:packages/webrtc/src/media/rtpTransceiver.ts:251)、[TransceiverManager](review-diff:packages/webrtc/src/transceiverManager.ts:207) の `snapshot` / `restore` / `revertUnappliedAssociations`、`SctpTransportManager` の同系メソッドと推論型の別名（[internalState.ts](review-diff:packages/webrtc/src/negotiation/internalState.ts:10)、[sctpManager.ts](review-diff:packages/webrtc/src/sctpManager.ts:21)）が対象です。
+- ルーターのスナップショット。[RtpRouter](review-diff:packages/webrtc/src/media/router.ts:370) の `snapshotStaged` / `restoreStaged` / `snapshotRoutes` / `restoreRoutes` にも `@internal` を付けました（再レビューでの追加）。`RouterSnapshot` は `snapshotRoutes` の戻り値から推論されるため、メソッドを宣言から外すと型の別名も [internalState.ts](review-diff:packages/webrtc/src/negotiation/internalState.ts:20) で `@internal` にそろえる必要がありました。
+- 交渉の内部クラス。[BundleTopology](review-diff:packages/webrtc/src/negotiation/bundleTopology.ts:32)、[DescriptionValidation](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:28)、[RemoteCandidates](review-diff:packages/webrtc/src/negotiation/remoteCandidates.ts:96)、[RemoteMediaApplication](review-diff:packages/webrtc/src/negotiation/remoteMediaApplication.ts:68)、[TransportActivation](review-diff:packages/webrtc/src/negotiation/transportActivation.ts:25) にクラス単位の `@internal` を付けました（再レビューでの追加）。
 - 公開入口から届かない [NegotiationTransaction](review-diff:packages/webrtc/src/negotiationTransaction.ts:224) とその型。
 - DTLS 1.3 の epoch-0 シーケンス注入。[connection.ts](review-diff:packages/dtls/src/engine/v1_3/connection.ts:69) と [host.ts](review-diff:packages/dtls/src/engine/v1_3/host.ts:28) の `useEpoch0RecordSequence`（0.29.2 で TS2551 / TS2305 になっていた箇所）。
 
@@ -66,7 +68,7 @@ werift 0.28.0〜0.29.2 の `.d.ts` は、`stripInternal` で削除された型�
 
 ### 3.4 配布物の型検査（回帰テスト）
 
-[import-test/type-check.mjs](review-file:import-test/type-check.mjs:1) は、ビルド済みの `packages/webrtc` を `npm pack` し、ワークスペース外の一時 ESM プロジェクトへインストールします。そこで [consumer.ts](review-file:import-test/types/consumer.ts:1) を `skipLibCheck: false` の `tsc --noEmit` で検査します。設定は Homebridge 相当（`NodeNext`、`strict: false`）と `strict: true` の 2 つです。エラーがあれば失敗し、WebRTC / DTLS / ICE の宣言が実際に読まれたかも `--listFiles` で確認します。[import-test/package.json](review-diff:import-test/package.json:8) の `npm test` に組み込み、`test:types` も追加しました。[packages/webrtc/package.json](review-diff:packages/webrtc/package.json:51) の `deploy` では publish の前にこの検査を実行します。
+[import-test/type-check.mjs](review-file:import-test/type-check.mjs:1) は、ビルド済みの `packages/webrtc` を `npm pack` し、ワークスペース外の一時 ESM プロジェクトへインストールします。そこで [consumer.ts](review-file:import-test/types/consumer.ts:1) を `skipLibCheck: false` の `tsc --noEmit` で検査します。設定は Homebridge 相当（`NodeNext`、`strict: false`）、`strict: true`、`strict: true` かつ `lib: ["ES2024"]`（DOM 型なし、[type-check.mjs](review-diff:import-test/type-check.mjs:39)）の 3 つです。3 つ目は、Node だけを対象とする利用者に DOM の型が公開宣言から漏れていないことを確かめます（再レビューでの追加）。あわせて失敗フラグを `process.exitCode = 1` の直接設定に変え、Windows 用の `npm.cmd` 分岐は、Windows 非対応のため削除しました。エラーがあれば失敗し、WebRTC / DTLS / ICE の宣言が実際に読まれたかも `--listFiles` で確認します。[import-test/package.json](review-diff:import-test/package.json:8) の `npm test` に組み込み、`test:types` も追加しました。[packages/webrtc/package.json](review-diff:packages/webrtc/package.json:51) の `deploy` では publish の前にこの検査を実行します。
 
 ### 3.5 文書
 
@@ -85,13 +87,14 @@ werift 0.28.0〜0.29.2 の `.d.ts` は、`stripInternal` で削除された型�
 
 - 公開 API の縮小。`RTCRtpReceiver` / `RTCRtpTransceiver` / `TransceiverManager` の内部メソッドが宣言から消えます。型だけで依存していた外部コードは型エラーになります（ランタイムのメソッド自体は残ります）。changelog の列挙が実差分（[doc/](review-file:doc/globals.md:1) の差分）と合っているか確認してください。
 - 依存関係の増加。`@types/multicast-dns` が production 依存になり、`@types/node` などが利用側に入ります。`@types/dns-packet` は `@types/node` を範囲 `*` で要求するため、利用側の `@types/node` の隣に 2 つ目が入る場合があります（changelog に記載済み）。
+- 再レビューで `@internal` の対象が広がりました。`RtpRouter` のスナップショット系と交渉の内部クラスが宣言から消えます。公開入口から届かないことを [doc/](review-file:doc/globals.md:1) と tarball の型検査で確認してください。
 - `werift/polyfill` は DOM 型が必要なため、`skipLibCheck` か DOM `lib` が引き続き必要です。今回の検査対象外です。
 - `werift-ice` 単体の tarball は `import-test` の検査対象外です（changelog は手動確認済みと記載）。
 - Homebridge 側の置き換え（`werift-types.ts` の削除）は、修正版が npm に公開された後の下流作業です。
 
 ## 6. 検証結果
 
-このドキュメントの作成では検証コマンドを再実行していません。次はコミット済みの changelog に記録されている結果で、今回は未再確認です。
+このドキュメントの作成では検証コマンドを再実行していません。再レビューで追加した `nodom` 設定と `@internal` の結果も、実行結果は未確認です。次はコミット済みの changelog に記録されている結果で、今回は未再確認です。
 
 - 修正前の 0.28.0 は Homebridge `fac2de6` で `npm run typecheck:server` が失敗し、修正版の tarball では `typecheck:server` と `build:server` が終了コード 0 になる。
 - `werift-ice` の tarball は `strict: true`、`skipLibCheck: false` でコンパイルできる。
