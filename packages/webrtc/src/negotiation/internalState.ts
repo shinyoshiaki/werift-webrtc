@@ -17,7 +17,7 @@ export type ReceiverNegotiationState = ReturnType<
   RTCRtpReceiver["snapshotNegotiationState"]
 >;
 
-/** The routes of a router, for a negotiation rollback baseline. */
+/** The routes of a router, for a negotiation rollback baseline. @internal */
 export type RouterSnapshot = ReturnType<RtpRouter["snapshotRoutes"]>;
 
 /** The transceivers of a PeerConnection and their negotiation state. @internal */

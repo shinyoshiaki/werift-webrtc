@@ -382,7 +382,7 @@ export class RtpRouter {
     this.provisionalSsrc = new PendingSsrcRoutes(snapshot.provisional);
   }
 
-  /** Internal: every route a negotiation may change, for a rollback baseline. */
+  /** Every route a negotiation may change, for a rollback baseline. @internal */
   snapshotRoutes() {
     return {
       /** Every route (description, sender and packet-driven ones). */
@@ -394,13 +394,14 @@ export class RtpRouter {
   }
 
   /**
-   * Internal: return to a negotiation baseline. Two kinds of route are not
+   * Return to a negotiation baseline. Two kinds of route are not
    * description state and survive: SSRCs learned from packets for an endpoint
    * still attached, and the own SSRC of every live sender (including one the
    * application added while the description was pending). Likewise a route
    * packets taught before the baseline and later dropped (an SSRC retired by
    * a media SSRC change of its RID, or evicted) stays dropped: the baseline
    * does not bring packet-driven routes back.
+   * @internal
    */
   restoreRoutes(
     snapshot: RouterSnapshot,
