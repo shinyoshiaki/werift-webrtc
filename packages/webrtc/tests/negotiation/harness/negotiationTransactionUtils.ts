@@ -2032,9 +2032,10 @@ export async function createSplitOffer(pc: RTCPeerConnection, mid: string) {
 
 /**
  * Test-only stand-in for createOffer under another local policy (for example
- * a BUNDLE group that leaves a MID out). Applications cannot munge a local
- * offer: setLocalDescription accepts only the last created offer. This helper
- * records the rewritten SDP as that offer, as createOffer would have.
+ * a BUNDLE group that leaves a MID out). setLocalDescription applies a
+ * modified offer only within what offerMunging.ts accepts (a BUNDLE change is
+ * refused). This helper records the rewritten SDP as the last created offer,
+ * as createOffer would have.
  */
 export async function createRewrittenOffer(
   pc: RTCPeerConnection,
