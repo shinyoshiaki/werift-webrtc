@@ -53,8 +53,24 @@ declare global {
   // `window` and its event methods (`polyfills.window` / `windowEvents`):
   // browser code registers `beforeunload` there, and the application
   // dispatches it (`window.dispatchEvent(new Event("beforeunload"))`).
-  var window: typeof globalThis;
-  var addEventListener: EventTarget["addEventListener"];
-  var removeEventListener: EventTarget["removeEventListener"];
-  var dispatchEvent: EventTarget["dispatchEvent"];
+  // Declared as lib.dom does (`Window & typeof globalThis`, methods and
+  // functions), so these declarations merge with lib.dom's instead of
+  // conflicting with them.
+  interface Window {
+    addEventListener(
+      ...args: Parameters<EventTarget["addEventListener"]>
+    ): void;
+    removeEventListener(
+      ...args: Parameters<EventTarget["removeEventListener"]>
+    ): void;
+    dispatchEvent(event: Event): boolean;
+  }
+  var window: Window & typeof globalThis;
+  function addEventListener(
+    ...args: Parameters<EventTarget["addEventListener"]>
+  ): void;
+  function removeEventListener(
+    ...args: Parameters<EventTarget["removeEventListener"]>
+  ): void;
+  function dispatchEvent(event: Event): boolean;
 }

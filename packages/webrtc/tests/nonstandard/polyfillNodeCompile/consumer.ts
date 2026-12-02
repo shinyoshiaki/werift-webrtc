@@ -42,6 +42,12 @@ void produce({ track }).then((producer) => {
 window.addEventListener("beforeunload", () => {});
 const notCanceled: boolean = window.dispatchEvent(new Event("beforeunload"));
 void notCanceled;
+// globalThis の関数としても呼べる (window = globalThis)。
+const onUnload = () => {};
+addEventListener("beforeunload", onUnload);
+removeEventListener("beforeunload", onUnload);
+const dispatched: boolean = dispatchEvent(new Event("beforeunload"));
+void dispatched;
 const target: PolyfillTarget = PolyfillTargets.windowEvents;
 installPolyfill({
   mediaRegister: [],

@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { MediaStreamTrack } from "../../../src";
 import {
   addAudioAndVideo,
   CONFIGURATIONS,
+  createDeferredRidTrackPeers,
   createPeers,
   type DescriptionEvent,
   recordDescriptionEvents,
@@ -188,6 +189,95 @@ describe.each(CONFIGURATIONS)("track event order ($name)", (configuration) => {
     expect(seen).toHaveLength(2);
     expect(b.signalingState).toBe("stable");
     expect(a.signalingState).toBe("stable");
+  });
+
+  async function arrangeDeferredRidTrack() {
+    const peers = await createDeferredRidTrackPeers(configuration);
+    cleanups.push(peers.close);
+    await peers.reoffer();
+    return peers;
+  }
+
+  test("a local answer whose commit announces a track fires it after signalingstatechange, before the promise resolves", async () => {
+    const { b } = await arrangeDeferredRidTrack();
+    const events = recordDescriptionEvents(b);
+    const answer = await b.createAnswer();
+
+    // Act: RID を得た m-line の track を commit で通知する answer を適用する
+    await b.setLocalDescription(answer);
+    const resolvedAt = events.length;
+
+    // Assert: RID の track が stable への signalingstatechange の後、promise の解決前に届く
+    expectTracksAfterSignalingChange(events, 0, "stable", resolvedAt, 1);
+    expect(b.getTransceivers()[0].receiver.track.rid).toBe("high");
+  });
+
+  test("a local answer that fails after its commit fires no track", async () => {
+    const { b } = await arrangeDeferredRidTrack();
+    const events = recordDescriptionEvents(b);
+    const answer = await b.createAnswer();
+    // commit の後の完了処理を 1 回だけ失敗させる (失敗注入)
+    const internal = b as unknown as {
+      completeEndedCurrentGenerations: () => void;
+    };
+    vi.spyOn(
+      internal,
+      "completeEndedCurrentGenerations",
+    ).mockImplementationOnce(() => {
+      throw new Error("injected failure after commit");
+    });
+
+    // Act: commit の後で失敗する answer を適用する
+    const result = b.setLocalDescription(answer);
+
+    // Assert: 操作は reject され、commit が通知した track は発火しない
+    await expect(result).rejects.toThrow("injected failure after commit");
+    expect(trackEventsSince(events, 0)).toEqual([]);
+  });
+
+  test("a track a failed answer held is announced by the next commit", async () => {
+    const { a, b } = await arrangeDeferredRidTrack();
+    const internal = b as unknown as {
+      completeEndedCurrentGenerations: () => void;
+    };
+    vi.spyOn(
+      internal,
+      "completeEndedCurrentGenerations",
+    ).mockImplementationOnce(() => {
+      throw new Error("injected failure after commit");
+    });
+    await expect(
+      b.setLocalDescription(await b.createAnswer()),
+    ).rejects.toThrow();
+    await a.setRemoteDescription(b.localDescription!);
+    const events = recordDescriptionEvents(b);
+
+    // Act: 次の offer / answer で交渉し直す
+    await a.setLocalDescription(await a.createOffer());
+    await b.setRemoteDescription(a.localDescription!);
+    await b.setLocalDescription(await b.createAnswer());
+
+    // Assert: 失敗で捨てた RID の track が次の commit で通知される (取りこぼさない)
+    const tracks = trackEventsSince(events, 0);
+    expect(tracks).toHaveLength(3);
+    expect(b.getTransceivers()[0].receiver.track.rid).toBe("high");
+  });
+
+  test("close() in a track handler stops the remaining track events", async () => {
+    const { a, b } = arrange();
+    addAudioAndVideo(a);
+    await a.setLocalDescription(await a.createOffer());
+    let fired = 0;
+    b.ontrack = () => {
+      fired++;
+      b.close();
+    };
+
+    // Act: 最初の track の handler で接続を閉じる (offer には 2 本の track がある)
+    await b.setRemoteDescription(a.localDescription!).catch(() => {});
+
+    // Assert: 閉じた後の track は発火しない
+    expect(fired).toBe(1);
   });
 
   test("a refused remote offer fires no track", async () => {

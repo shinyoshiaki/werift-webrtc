@@ -1800,8 +1800,10 @@ export class RTCPeerConnection extends EventTarget {
     }
     // A signalingstatechange handler may close the connection.
     this.assertOpenAfterYield();
-    // W3C: track events fire after signalingstatechange.
-    this.releaseTrackEvents();
+    // W3C: track events fire after signalingstatechange. An answer's commit
+    // may still announce tracks (an m-line that gets its RIDs), so they are
+    // released after it (below).
+    if (description.type !== "answer") this.releaseTrackEvents();
 
     if (description.type === "offer") {
       this.secureManager.emitStagedIceCandidates();
@@ -1847,6 +1849,7 @@ export class RTCPeerConnection extends EventTarget {
       await this.negotiation.commit();
       this.assertOpenAfterYield();
       this.completeEndedCurrentGenerations();
+      this.releaseTrackEvents();
     }
 
     // The description is in place: a queued addIceCandidate need not wait
@@ -2461,8 +2464,10 @@ export class RTCPeerConnection extends EventTarget {
    * libraries read the codec from it there). The operation's track
    * notifications are held while it runs and released by
    * releaseTrackEvents() once its state is updated (or when it succeeds);
-   * a failed operation, whose rollback restores the announced tracks, fires
-   * none.
+   * a failed operation fires none: its rollback restores the announced
+   * tracks, and a notice still held when it fails (after a commit) is
+   * forgotten, so the next commit announces the track
+   * (TransceiverManager.discardTrackNotices).
    * @see tests/negotiation/cases/trackEventOrder.test.ts
    */
   private async holdTrackEvents<T>(operation: () => Promise<T>): Promise<T> {
@@ -2471,6 +2476,11 @@ export class RTCPeerConnection extends EventTarget {
       const result = await operation();
       this.releaseTrackEvents();
       return result;
+    } catch (error) {
+      const held = this.heldTrackEvents;
+      this.heldTrackEvents = undefined;
+      if (held) this.transceiverManager.discardTrackNotices(held);
+      throw error;
     } finally {
       this.heldTrackEvents = undefined;
     }
@@ -2480,8 +2490,10 @@ export class RTCPeerConnection extends EventTarget {
   private releaseTrackEvents() {
     const held = this.heldTrackEvents;
     this.heldTrackEvents = undefined;
-    if (!held || this.isClosed) return;
+    if (!held) return;
     for (const notice of held) {
+      // A track handler may close the connection: the rest do not fire.
+      if (this.isClosed) return;
       this.dispatchTrackEvent(notice);
     }
   }

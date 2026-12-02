@@ -1,4 +1,9 @@
-import { MediaStreamTrack, type RTCPeerConnection } from "../../../src";
+import {
+  MediaStreamTrack,
+  type RTCPeerConnection,
+  useSdesMid,
+  useSdesRTPStreamId,
+} from "../../../src";
 import { createLocalPeerConnection } from "../../utils";
 
 /**
@@ -216,4 +221,51 @@ export function signalingChangeIndex(
       event.event === "signalingstatechange" &&
       event.state === state,
   );
+}
+
+/**
+ * Shared Arrange: `a` sends simulcast video (RIDs "high" / "low") and the
+ * first offer reaches `b` without its `a=ssrc` / `a=rid` / `a=simulcast`
+ * lines (stripped on the wire), so `b` negotiates an m-line without SSRC and
+ * RID. `reoffer()` delivers `a`'s next offer unchanged: `b` gets the RIDs
+ * while it is pending and announces the RID track when its answer commits.
+ */
+export async function createDeferredRidTrackPeers(
+  configuration: CaseConfiguration,
+) {
+  const config = {
+    ...configuration.config,
+    headerExtensions: { video: [useSdesMid(), useSdesRTPStreamId()] },
+  };
+  const a = createLocalPeerConnection(config);
+  const b = createLocalPeerConnection(config);
+  a.addTransceiver(new MediaStreamTrack({ kind: "video" }), {
+    direction: "sendonly",
+    sendEncodings: [{ rid: "high" }, { rid: "low" }],
+  });
+  const strip = (sdp: string) =>
+    sdp
+      .split("\r\n")
+      .filter((line) => !/^a=(ssrc|ssrc-group|rid|simulcast):/.test(line))
+      .join("\r\n");
+  await a.setLocalDescription(await a.createOffer());
+  await b.setRemoteDescription({
+    type: "offer",
+    sdp: strip(a.localDescription!.sdp),
+  });
+  await b.setLocalDescription(await b.createAnswer());
+  await a.setRemoteDescription(b.localDescription!);
+  return {
+    a,
+    b,
+    close() {
+      a.close();
+      b.close();
+    },
+    /** Delivers `a`'s next offer to `b` (its answer is applied by the test). */
+    async reoffer() {
+      await a.setLocalDescription(await a.createOffer());
+      await b.setRemoteDescription(a.localDescription!);
+    },
+  };
 }
