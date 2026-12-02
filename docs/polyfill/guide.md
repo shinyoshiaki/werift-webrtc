@@ -25,10 +25,11 @@ fails.
 | Option | Required | Description |
 | --- | --- | --- |
 | `mediaRegister` | yes | An array of media registers. An empty array uses the built-in plain empty-track register. |
-| `peerConnectionConfig` | no | Defaults applied to every polyfill-created `RTCPeerConnection`, over the polyfill's own default `dataChannelBinaryType: "arraybuffer"`. Explicit constructor values win; `codecs` and `headerExtensions` are replaced per media kind. |
+| `peerConnectionConfig` | no | Defaults applied to every polyfill-created `RTCPeerConnection`, over the polyfill's own default `compatibility: "standard"` (see [Browser behavior by default](#browser-behavior-by-default-compatibility-standard)). Explicit constructor values win; `codecs` and `headerExtensions` are replaced per media kind. |
 | `target` | no | Object receiving the globals. Defaults to `globalThis`. |
 | `existingMediaDevices` | no | How an existing `navigator.mediaDevices` is handled. Defaults to `"overwrite"`. |
 | `userAgent` | no | A non-empty string to install as `navigator.userAgent`. |
+| `polyfills` | no | Turns single install targets off: `{ <target>: false }`. Omitted targets (or `true`) are installed. See [Turning single targets off](#turning-single-targets-off-polyfills). |
 
 The supported `existingMediaDevices` modes are:
 
@@ -66,11 +67,74 @@ When the target has no `window`, the installer points `window` at the target.
 This is useful for browser-oriented libraries that check for a window-like
 global, but it does not provide a DOM.
 
+### Window events (`beforeunload`)
+
+When `window` has no `addEventListener`, the installer adds
+`addEventListener`, `removeEventListener` and `dispatchEvent` to it, backed by
+an `EventTarget` owned by this install (a `window` that already has
+`addEventListener`, such as a browser-like sandbox, is left alone). Browser
+libraries register window events there, for example to leave a session on
+`beforeunload`. Like a browser window, it has no listener limit (no
+`MaxListenersExceededWarning`).
+
+Node.js has no page unload, so nothing dispatches `beforeunload` by itself:
+the polyfill does not hook `SIGINT` / `SIGTERM` / `beforeExit`, which would
+change how the process exits. Dispatch it yourself when the application shuts
+down:
+
+```ts
+process.once("SIGINT", () => {
+  window.dispatchEvent(new Event("beforeunload"));
+  // ...then exit once the library finished its cleanup
+});
+```
+
+`uninstall()` removes the methods (restoring any previous descriptors) and
+drops the `EventTarget` with its listeners. `on*` properties such as
+`onbeforeunload` are not installed.
+
+### Turning single targets off (`polyfills`)
+
+Every target the installer writes can be turned off one by one, for example
+when the environment already has its own implementation or only part of the
+polyfill is wanted:
+
+```ts
+import { installPolyfill, PolyfillTargets } from "werift/polyfill";
+
+installPolyfill({
+  mediaRegister: [],
+  polyfills: {
+    windowEvents: false,
+    [PolyfillTargets.MediaStream]: false,
+  },
+});
+```
+
+| Target | What it installs |
+| --- | --- |
+| `RTCPeerConnection`, `RTCSessionDescription`, `RTCIceCandidate`, `RTCDataChannel`, `MediaStream`, `MediaStreamTrack`, `RTCRtpSender`, `RTCRtpReceiver`, `RTCRtpTransceiver`, `RTCIceTransport`, `RTCDtlsTransport`, `RTCTrackEvent`, `RTCPeerConnectionIceErrorEvent`, `OverconstrainedError` | The global constructor of that name |
+| `mediaDevices` | `navigator.mediaDevices` (skipped whatever `existingMediaDevices` says) |
+| `userAgent` | `navigator.userAgent` |
+| `window` | `window = target` when the target has none |
+| `windowEvents` | `addEventListener` / `removeEventListener` / `dispatchEvent` on `window` (on the target itself when `window` is off and missing) |
+
+- A target set to `false` is neither installed nor touched by `uninstall()`,
+  so a value the application sets later stays.
+- `navigator` is created only when `mediaDevices` or `userAgent` is installed.
+- The option is validated before anything changes: a non-object, an unknown
+  target, a non-boolean value, or `userAgent: false` together with the
+  `userAgent` option throws `TypeError` and installs nothing.
+- `PolyfillTargets` (an `as const` object) and the `PolyfillTarget` /
+  `PolyfillTargetOptions` types are exported from `werift/polyfill` and
+  `werift/polyfill/dom`.
+
 ### Cleanup and restoration
 
 The returned function restores the previous property descriptors for the
 installed globals, `navigator`, `navigator.mediaDevices`,
-`navigator.userAgent`, and `window`. It also stops active tracks, closes
+`navigator.userAgent`, `window` and the window event methods (targets turned
+off with `polyfills` are not touched). It also stops active tracks, closes
 register-owned input, and aborts in-flight register work.
 
 Keep the cleanup function for the whole lifetime of the media scope:
@@ -135,6 +199,46 @@ installPolyfill({
 Constructor values override install defaults. Codec and header-extension
 arrays use kind-level replacement, so an explicit video array does not append
 to the install array and does not replace the audio array.
+
+### Browser behavior by default (`compatibility: "standard"`)
+
+Code written for browsers expects browser behavior, so every
+`RTCPeerConnection` the polyfill creates defaults to
+`compatibility: "standard"`: every compatibility option behaves as the W3C
+specification and browsers do.
+
+| Option | Polyfill default | werift's own default (`werift`) |
+| --- | --- | --- |
+| `certificateScope` | `"standard"`: a DTLS certificate per connection | `"process"`: one shared certificate |
+| `mLineReuse` | `"standard"` | `"standard"` (`"aggressive"` reuses accepted `inactive` m-lines) |
+| `transceiverPairing` | `"standard"`: JSEP 5.10 | `"byKind"` |
+| `keyFrameRequestRouting` | `"standard"` | `"fallback"` |
+| `dtlsHandshakeValidation` | `"standard"`: RFC-strict | `"lenient"` |
+| `dataChannelBinaryType` | `"standard"`: `"arraybuffer"` | `"nodebuffer"` |
+
+The order of precedence is the core one: the polyfill default <
+`installPolyfill({ peerConnectionConfig })` < the constructor configuration,
+and an option given one by one wins over `compatibility` (see the
+"Compatibility options" section of the package README). To go back to
+werift's own behavior, give the options one by one; `compatibility:
+undefined` does not undo the default, because `undefined` values are ignored
+when the configurations are merged. The polyfill defaults up to v0.29.2 were:
+
+```ts
+installPolyfill({
+  mediaRegister,
+  peerConnectionConfig: {
+    certificateScope: "process",
+    transceiverPairing: "byKind",
+    keyFrameRequestRouting: "fallback",
+    dtlsHandshakeValidation: "lenient",
+    dataChannelBinaryType: "arraybuffer", // "nodebuffer" is the core default
+  },
+});
+```
+
+`iceServers` (werift's default Google STUN server), `iceUseDefaultStunServer`
+and `bundlePolicy` are not compatibility options and keep werift's defaults.
 
 ## Media registers and input formats
 
@@ -570,11 +674,11 @@ compatibility.
 ### Data channel binary messages
 
 Connections created through the polyfill use the W3C default
-`binaryType === "arraybuffer"`, so binary messages arrive as `ArrayBuffer`
-(set `channel.binaryType = "blob"` for `Blob`). The core `werift` entrypoint
-keeps `"nodebuffer"` (Node.js `Buffer`); choose per connection with
-`peerConnectionConfig: { dataChannelBinaryType }` or the constructor
-configuration.
+`binaryType === "arraybuffer"` (`compatibility: "standard"`), so binary
+messages arrive as `ArrayBuffer` (set `channel.binaryType = "blob"` for
+`Blob`). The core `werift` entrypoint keeps `"nodebuffer"` (Node.js `Buffer`);
+choose per connection with `peerConnectionConfig: { dataChannelBinaryType }`
+or the constructor configuration.
 
 ### Runtime scope
 
