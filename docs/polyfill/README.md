@@ -96,7 +96,17 @@ The installer provides browser-shaped globals such as
 `RTCDataChannel`, `MediaStream`, `MediaStreamTrack`, RTP sender/receiver and
 transceiver classes, ICE/DTLS transport classes, `RTCTrackEvent`, and
 `OverconstrainedError`. It also provides `navigator.mediaDevices` when the
-selected installation mode allows it.
+selected installation mode allows it, a Chromium-compatible
+`navigator.userAgent`, `window` when there is none, and window events
+(`addEventListener` / `removeEventListener` / `dispatchEvent`, for example for
+`beforeunload`). Each of them can be turned off with the `polyfills` option.
+
+`RTCPeerConnection`s created through the polyfill default to
+`compatibility: "standard"`, the browser behavior of every compatibility
+option; `peerConnectionConfig` and the constructor configuration can set the
+options one by one.
+
+mediasoup-client runs on the polyfill without changes.
 
 The available media sources are deliberately register-based. Choose the
 appropriate guide above for file playback, RTP/RTCP ingestion, encoded binary

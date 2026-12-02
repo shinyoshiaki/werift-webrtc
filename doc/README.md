@@ -369,7 +369,7 @@ new RTCPeerConnection({ compatibility: "standard" }); // every option above is "
 new RTCPeerConnection({ compatibility: "standard", certificateScope: "process" }); // all but certificateScope
 ```
 
-Two more defaults differ from a browser: the default `iceServers` is a public STUN server (`stun:stun.l.google.com:19302`, a browser's default is `[]`), and `iceUseDefaultStunServer: true` (default) also uses that server when `iceServers` has no STUN URL. `bundlePolicy: "balanced"` is read as `"max-compat"` (no browser-equivalent value). For code written for browsers (for example with `werift/polyfill` and its `peerConnectionConfig`), create connections with:
+Two more defaults differ from a browser: the default `iceServers` is a public STUN server (`stun:stun.l.google.com:19302`, a browser's default is `[]`), and `iceUseDefaultStunServer: true` (default) also uses that server when `iceServers` has no STUN URL. `bundlePolicy: "balanced"` is read as `"max-compat"` (no browser-equivalent value). `werift/polyfill` creates its connections with `compatibility: "standard"` by default (its `peerConnectionConfig` and the constructor can set the options one by one). For other code written for browsers, create connections with:
 
 ```ts
 new RTCPeerConnection({
@@ -387,7 +387,7 @@ The upstream WPT runner (`npm run wpt`) creates every `RTCPeerConnection` with t
 - [API Reference](https://shinyoshiaki.github.io/werift-webrtc/website/build/docs/api)
 - [Examples](_media/examples)
 - [Polyfill guide](_media/README-1.md)
-- [Browser API compatibility differences](_media/browser-api-compatibility.md)
+- [Browser API compatibility differences](_media/browser-api-compatibility.md) (intentional differences from W3C, such as accepting a modified local offer — SDP munging — as Chrome does)
 
 ## TWCC send-side bandwidth estimation
 

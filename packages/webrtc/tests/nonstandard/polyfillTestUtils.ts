@@ -11,6 +11,8 @@ import {
   type InstallPolyfillOptions,
   installPolyfill,
   type MediaRegister,
+  type PolyfillTarget,
+  PolyfillTargets,
 } from "../../src/polyfill";
 import type { UdpSocketFactory } from "../../src/polyfill/sourceIo";
 import { connectPeerConnections } from "../utils";
@@ -225,3 +227,65 @@ export async function arrangePolyfilledProducer() {
   };
   return { produce, remoteTrack, ended, close };
 }
+
+/** Shared Arrange: every target `installPolyfill({ polyfills })` can turn off. */
+export const ALL_POLYFILL_TARGETS = Object.values(PolyfillTargets);
+
+/**
+ * Shared Arrange: a sandbox `target` with an existing `navigator` object, so
+ * a test can see what the install did to each target.
+ */
+export function createPolyfillSandbox(): Record<string, any> {
+  return { navigator: {} };
+}
+
+/** Reads where `name` lives on a sandbox `target` (see PolyfillTargets). */
+export function readPolyfillTarget(
+  target: Record<string, any>,
+  name: PolyfillTarget,
+): unknown {
+  switch (name) {
+    case "mediaDevices":
+    case "userAgent":
+      return Object.getOwnPropertyDescriptor(target.navigator ?? {}, name)
+        ?.value;
+    case "window":
+      return Object.getOwnPropertyDescriptor(target, "window")?.value;
+    case "windowEvents":
+      return Object.getOwnPropertyDescriptor(target, "addEventListener")?.value;
+    default:
+      return Object.getOwnPropertyDescriptor(target, name)?.value;
+  }
+}
+
+/** Writes an application value where `name` lives on a sandbox `target`. */
+export function writePolyfillTarget(
+  target: Record<string, any>,
+  name: PolyfillTarget,
+  value: unknown,
+) {
+  switch (name) {
+    case "mediaDevices":
+    case "userAgent":
+      target.navigator[name] = value;
+      return;
+    case "window":
+      target.window = value;
+      return;
+    case "windowEvents":
+      target.addEventListener = value;
+      return;
+    default:
+      target[name] = value;
+  }
+}
+
+/** The compatibility options `compatibility: "standard"` sets. */
+export const COMPATIBILITY_OPTIONS = [
+  "certificateScope",
+  "mLineReuse",
+  "transceiverPairing",
+  "keyFrameRequestRouting",
+  "dtlsHandshakeValidation",
+  "dataChannelBinaryType",
+] as const;

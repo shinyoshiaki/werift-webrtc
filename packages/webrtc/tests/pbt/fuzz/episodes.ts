@@ -379,7 +379,8 @@ export async function fuzzDescriptionPool(ctx: FuzzContext, rng: SeededRandom) {
   const committedUfrag = ufragOf(offerer.pc.currentLocalDescription?.sdp);
   const offers = [await offerer.pc.createOffer({ iceRestart })];
   if (rng.chance(0.5)) {
-    // 後から作った (適用しない) offer が最新になり、先の offer は適用できない。
+    // 後から作った (適用しない) offer が最新になり、先の offer は適用できない
+    // (munging は受け付けるが、別の createOffer() の offer は o= 行が違うので拒否する)。
     offers.push(await offerer.pc.createOffer({ iceRestart: rng.chance(0.5) }));
     ctx.log.push("  stale offer refused");
     await expectRejectedAtomically(session, () =>
