@@ -10,7 +10,12 @@
  * One instance per connection (a field of the WPT `RTCPeerConnection`
  * wrapper): it compares with the SDP that connection's last `createOffer()`
  * returned, as werift did before the deviation. An offer without SDP (the
- * implicit `setLocalDescription()`) is not checked.
+ * implicit `setLocalDescription()`) is not checked; the offer it creates
+ * becomes the last created one (W3C sets `[[LastCreatedOffer]]` there). A
+ * closed connection is not checked, so werift's `InvalidStateError` comes
+ * first as in W3C. The check runs when `setLocalDescription()` is called, not
+ * in the operations chain: an offer created by a `createOffer()` still
+ * pending then is not known yet (upstream WPT awaits `createOffer()`).
  */
 export class StrictLocalOfferCheck {
   private lastCreatedOfferSdp?: string;
@@ -24,7 +29,13 @@ export class StrictLocalOfferCheck {
    * The rejection W3C gives `setLocalDescription(description)`, or
    * `undefined` when werift may apply it.
    */
-  rejection(description: unknown): DOMException | undefined {
+  rejection(
+    description: unknown,
+    signalingState?: string,
+  ): DOMException | undefined {
+    if (signalingState === "closed") {
+      return undefined;
+    }
     if (description == null || typeof description !== "object") {
       return undefined;
     }

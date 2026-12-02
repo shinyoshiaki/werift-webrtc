@@ -1072,6 +1072,18 @@ export class RTCPeerConnection extends EventTarget {
     }
   }
 
+  /** The DTLS transport an m-line of `mid` uses now, if any. */
+  private transportOfMid(mid: string | undefined) {
+    if (mid == undefined) return undefined;
+    const sctp = this.sctpTransport;
+    return (
+      this.negotiation.transportByMid.get(mid) ??
+      this.transceiverManager.getTransceivers().find((t) => t.mid === mid)
+        ?.dtlsTransport ??
+      (sctp?.mid === mid ? sctp.dtlsTransport : undefined)
+    );
+  }
+
   private invalidateLastCreatedDescriptions() {
     this.lastCreatedAnswer = undefined;
     this.lastCreatedOffer = undefined;
@@ -1464,6 +1476,7 @@ export class RTCPeerConnection extends EventTarget {
       assertApplicableOfferModification(
         SessionDescription.parse(this.createdOffer!.sdp),
         SessionDescription.parse(sessionDescription.sdp!),
+        (mid) => (this.transportOfMid(mid)?.state ?? "new") === "new",
       );
     }
     const description = this.sdpManager.parseSdp({
@@ -2480,11 +2493,14 @@ export class RTCPeerConnection extends EventTarget {
       transceiver,
       receiver: transceiver.receiver,
     });
-    this.onTrack.execute(track);
-    this.emit("track", event);
-    if (this.ontrack) {
-      this.ontrack(event);
-    }
+    // Each listener is isolated, as for the other notifications: an
+    // application handler that throws must not stop the other listeners,
+    // the remaining track events, nor the rest of the description operation.
+    // Test: tests/negotiation/cases/trackEventOrder.test.ts "a throwing track listener stops neither the other listeners, the other tracks nor the operation"
+    const onError = (error: unknown) => log("track listener failed", error);
+    this.onTrack.executeIsolated(onError, track);
+    this.emitIsolated(onError, "track", event);
+    notifySafely(log, "ontrack", () => this.ontrack?.(event));
   }
 
   private setSignalingState(state: RTCSignalingState) {

@@ -9,16 +9,17 @@ import type { MediaDescription, SessionDescription } from "../sdp";
  * `[[LastCreatedOffer]]` with `InvalidModificationError`. werift, like
  * Chrome, accepts a modified ("munged") offer and negotiates with the
  * modified content, because browser libraries rewrite the codecs of the
- * offer they created and apply it again. werift also accepted such offers before the check was
- * added in 2026-05. The upstream WPT run reproduces the strict check in its
- * wrapper (`tools/wpt-runner`).
+ * offer they created and apply it again. werift also accepted such offers
+ * before the check was added in 2026-05. The upstream WPT run reproduces the
+ * strict check in its wrapper (`tools/wpt-runner`).
  *
  * The modified offer is applied against the last created offer (its ICE /
  * DTLS generation record), so only changes that narrow what the offer
  * proposes are applied:
  *
- * - reordering or removing codecs of an m-line (at least one primary codec
- *   stays), changing their fmtp, removing their rtcp-fb;
+ * - reordering or removing codecs of an m-line (at least one primary codec,
+ *   not RTX / RED / FEC / telephone-event / CN, stays), changing their fmtp,
+ *   removing their rtcp-fb;
  * - removing header extensions;
  * - any other line werift does not interpret (it is kept as written).
  *
@@ -26,15 +27,22 @@ import type { MediaDescription, SessionDescription } from "../sdp";
  * rejected with `InvalidModificationError` naming the change, before any
  * state changes:
  *
+ * - an offer another `createOffer()` created (its `o=` line differs from
+ *   the last created offer): it carries an older state (for instance the
+ *   streams before `setStreams()`), and its answer would mark the changes
+ *   made since as negotiated;
  * - the number of m-lines, an m-line's kind, MID, rejection (port 0) or
  *   direction;
+ * - the `a=msid` lines of an m-line or the `msid` of its SSRCs (the streams
+ *   of the sender);
  * - a codec or payload type the created offer did not have (or a changed
  *   name / clock rate / channels of a payload type), an rtcp-fb or header
  *   extension the created offer did not have, an RTX codec left without its
  *   primary codec;
  * - the BUNDLE groups;
  * - ICE ufrag / pwd, DTLS fingerprint, or a setup role other than the
- *   created one or `actpass`;
+ *   created one (`actpass` is accepted only while the m-line's transport has
+ *   not connected, as werift's own localDescription writes it then);
  * - SSRCs, SSRC groups, simulcast RIDs, the SCTP port.
  *
  * @see docs/browser-api-compatibility.md "Remaining differences"
@@ -43,6 +51,8 @@ import type { MediaDescription, SessionDescription } from "../sdp";
 export function assertApplicableOfferModification(
   created: SessionDescription,
   modified: SessionDescription,
+  /** Whether the transport of `mid` has never connected (state `new`). */
+  isNewAssociation: (mid: string | undefined) => boolean,
 ) {
   const unsupported = (what: string) =>
     createWebRtcDomException(
@@ -50,6 +60,9 @@ export function assertApplicableOfferModification(
       `setLocalDescription: the modified offer cannot be applied (${what})`,
     );
 
+  if (created.origin !== modified.origin) {
+    throw unsupported("the offer is not the last created offer (o= line)");
+  }
   if (created.media.length !== modified.media.length) {
     throw unsupported("the number of m-lines changed");
   }
@@ -91,15 +104,17 @@ export function assertApplicableOfferModification(
     ) {
       throw unsupported(`the ICE credentials of ${at} changed`);
     }
-    // `actpass` in place of the created role is accepted: werift's own
-    // localDescription writes it for a transport that has not connected yet
-    // (libraries modify `pc.localDescription`), and the answer decides the
-    // role of a local offer.
+    // `actpass` in place of the created role is accepted for a transport
+    // that has not connected yet: werift's own localDescription writes it
+    // then (libraries modify `pc.localDescription`), and the answer decides
+    // the role of the new association. A connected association keeps its
+    // role.
     const role = media.dtlsParams?.role;
     if (
       fingerprintKey(media.dtlsParams?.fingerprints ?? []) !==
         fingerprintKey(createdMedia.dtlsParams?.fingerprints ?? []) ||
-      (role !== createdMedia.dtlsParams?.role && role !== "auto")
+      (role !== createdMedia.dtlsParams?.role &&
+        !(role === "auto" && isNewAssociation(media.rtp.muxId)))
     ) {
       throw unsupported(`the DTLS parameters of ${at} changed`);
     }
@@ -112,6 +127,9 @@ export function assertApplicableOfferModification(
       !sameStrings(simulcastKeys(media), simulcastKeys(createdMedia))
     ) {
       throw unsupported(`the SSRCs or RIDs of ${at} changed`);
+    }
+    if (!sameStrings(msidKeys(media), msidKeys(createdMedia))) {
+      throw unsupported(`the msid of ${at} changed`);
     }
     if (media.kind === "application") {
       if (media.sctpPort !== createdMedia.sctpPort) {
@@ -142,7 +160,7 @@ function assertCodecsNarrowed(
 ) {
   if (media.port === 0) return;
   const codecs = media.rtp.codecs;
-  if (!codecs.some((codec) => !isRtx(codec))) {
+  if (!codecs.some(isPrimary)) {
     throw unsupported(`${at} has no codec left`);
   }
   for (const codec of codecs) {
@@ -188,6 +206,25 @@ function assertCodecsNarrowed(
 
 function isRtx(codec: RTCRtpCodecParameters) {
   return codec.mimeType.toLowerCase().endsWith("/rtx");
+}
+
+/** A codec that carries media by itself (not a repair / redundancy format). */
+function isPrimary(codec: RTCRtpCodecParameters) {
+  const name = codec.mimeType.toLowerCase().split("/")[1] ?? "";
+  return !(
+    ["rtx", "red", "ulpfec", "telephone-event", "cn"].includes(name) ||
+    name.startsWith("flexfec")
+  );
+}
+
+/** The `a=msid` lines and the `msid` of each SSRC of an m-line. */
+function msidKeys(media: MediaDescription) {
+  return [
+    ...media.msids.map((msid) => `msid ${msid}`),
+    ...media.ssrc
+      .filter((ssrc) => ssrc.msid != undefined)
+      .map((ssrc) => `ssrc ${ssrc.ssrc} ${ssrc.msid}`),
+  ];
 }
 
 function groupKeys(description: SessionDescription) {

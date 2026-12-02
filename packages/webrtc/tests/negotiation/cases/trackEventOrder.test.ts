@@ -163,6 +163,33 @@ describe.each(CONFIGURATIONS)("track event order ($name)", (configuration) => {
     expect(trackEventsSince(events, 0)).toEqual([]);
   });
 
+  test("a throwing track listener stops neither the other listeners, the other tracks nor the operation", async () => {
+    const { a, b } = arrange();
+    addAudioAndVideo(a);
+    await a.setLocalDescription(await a.createOffer());
+    const seen: string[] = [];
+    b.ontrack = () => {
+      throw new Error("ontrack failed");
+    };
+    b.addEventListener("track", (event) => {
+      seen.push(`listener ${event.transceiver.mid}`);
+      throw new Error("listener failed");
+    });
+    b.onTrack.subscribe(() => {
+      throw new Error("onTrack failed");
+    });
+
+    // Act: どの track の通知でも例外を投げる handler を付けて offer を適用し、answer まで交渉する
+    await b.setRemoteDescription(a.localDescription!);
+    await b.setLocalDescription(await b.createAnswer());
+    await a.setRemoteDescription(b.localDescription!);
+
+    // Assert: 操作は成功し、2 本の track それぞれで listener が呼ばれ、交渉が stable まで進む
+    expect(seen).toHaveLength(2);
+    expect(b.signalingState).toBe("stable");
+    expect(a.signalingState).toBe("stable");
+  });
+
   test("a refused remote offer fires no track", async () => {
     const { a, b } = arrange();
     addAudioAndVideo(a);

@@ -763,11 +763,22 @@ function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
       ) => {
         // W3C [[LastCreatedOffer]]: werift accepts a modified local offer on
         // purpose; upstream WPT expects the strict rejection.
-        const rejection = this.strictLocalOffer.rejection(sldArgs[0]);
+        const rejection = this.strictLocalOffer.rejection(
+          sldArgs[0],
+          this.signalingState,
+        );
         if (rejection) return Promise.reject(rejection);
+        const implicit = !(sldArgs[0] as { sdp?: string } | undefined)?.sdp;
         return this.holdIceCandidatesDuring(() =>
           setLocalDescription(...sldArgs),
-        );
+        ).then((result) => {
+          // W3C: the implicit setLocalDescription() sets [[LastCreatedOffer]].
+          const local = this.pendingLocalDescription;
+          if (implicit && local?.type === "offer") {
+            this.strictLocalOffer.recordCreatedOffer(local.sdp);
+          }
+          return result;
+        });
       }) as RTCPeerConnection["setLocalDescription"];
     }
 

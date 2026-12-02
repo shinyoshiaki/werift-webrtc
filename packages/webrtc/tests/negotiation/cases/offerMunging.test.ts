@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test } from "vitest";
 
+import { MediaStream, RTCRtpCodecParameters } from "../../../src";
+import {
+  connectPeerConnections,
+  createLocalPeerConnection,
+  negotiateWithoutCandidates,
+} from "../../utils";
 import {
   addAudioAndVideo,
   CONFIGURATIONS,
@@ -148,6 +154,18 @@ describe.each(CONFIGURATIONS)(
           ),
       },
       {
+        change: "the o= line (an offer another createOffer() created)",
+        rewrite: (sdp) => sdp.replace(/^o=- \d+ /m, "o=- 1 "),
+      },
+      {
+        change: "the msid of an m-line",
+        rewrite: (sdp, mid) =>
+          rewriteMedia(sdp, mid, (section) => [
+            ...section,
+            "a=msid:munged-stream munged-track",
+          ]),
+      },
+      {
         change: "the BUNDLE group",
         rewrite: (sdp, mid) =>
           sdp.replace(/^a=group:BUNDLE .*$/m, `a=group:BUNDLE ${mid}`),
@@ -213,6 +231,120 @@ describe.each(CONFIGURATIONS)(
       await expect(result).rejects.toThrow();
       expect(a.signalingState).toBe("stable");
       expect(a.localDescription).toBeNull();
+    });
+
+    test("an offer an earlier createOffer() created is refused after setStreams()", async () => {
+      const { a, b } = arrange();
+      const audio = a.getTransceivers()[0];
+      const older = await a.createOffer();
+      audio.sender.setStreams([new MediaStream([audio.sender.track!])]);
+      const latest = await a.createOffer();
+      const streamId = /^a=msid:(\S+) /m.exec(latest.sdp)![1];
+
+      // Act: setStreams() より前に作った offer を適用する (m-line・direction・ICE は同じ)
+      const result = a.setLocalDescription(older);
+
+      // Assert: 最後に作った offer ではないので拒否され、状態は変わらない
+      await expect(result).rejects.toMatchObject({
+        name: "InvalidModificationError",
+      });
+      expect(a.signalingState).toBe("stable");
+      expect(a.localDescription).toBeNull();
+
+      // Act: 最後に作った offer から msid を消した offer を適用する
+      const withoutMsid = latest.sdp
+        .split("\r\n")
+        .filter((line) => !line.startsWith("a=msid:"))
+        .join("\r\n");
+      const munged = a.setLocalDescription({ type: "offer", sdp: withoutMsid });
+
+      // Assert: 送信側のストリームと食い違うので拒否される
+      await expect(munged).rejects.toMatchObject({
+        name: "InvalidModificationError",
+      });
+      expect(a.signalingState).toBe("stable");
+
+      // Act: 最後に作った offer で交渉する
+      await a.setLocalDescription(latest);
+      await b.setRemoteDescription(a.localDescription!);
+      await b.setLocalDescription(await b.createAnswer());
+      await a.setRemoteDescription(b.localDescription!);
+
+      // Assert: 相手は新しいストリームを受け取る
+      expect(a.signalingState).toBe("stable");
+      expect(b.remoteDescription!.sdp).toContain(`a=msid:${streamId} `);
+    });
+
+    test("an m-line left with only RED is refused and changes nothing", async () => {
+      const codec = (mimeType: string) =>
+        new RTCRtpCodecParameters({ mimeType, clockRate: 48000, channels: 2 });
+      const a = createLocalPeerConnection({
+        ...configuration.config,
+        codecs: { audio: [codec("audio/red"), codec("audio/opus")] },
+      });
+      cleanups.push(() => a.close());
+      a.addTransceiver("audio", { direction: "sendrecv" });
+      const offer = await a.createOffer();
+      const mid = a.getTransceivers()[0].mid!;
+      const opus = payloadTypes(offer.sdp, mid).find((pt) =>
+        new RegExp(`^a=rtpmap:${pt} opus/`, "im").test(offer.sdp),
+      )!;
+
+      // Act: Opus を消して RED だけを残した offer を適用する
+      const result = a.setLocalDescription({
+        type: "offer",
+        sdp: removeCodec(offer.sdp, mid, opus),
+      });
+
+      // Assert: media を運ぶコーデックがないので拒否され、状態は変わらない
+      await expect(result).rejects.toMatchObject({
+        name: "InvalidModificationError",
+      });
+      expect(a.signalingState).toBe("stable");
+      expect(a.localDescription).toBeNull();
+    });
+
+    test("actpass is accepted for a transport that has not connected yet", async () => {
+      const { a, b } = arrange();
+      await negotiateWithoutCandidates(a, b);
+      const offer = await a.createOffer();
+      expect(offer.sdp).not.toContain("a=setup:actpass");
+      await a.setLocalDescription(offer);
+      const audioMid = a.getTransceivers()[0].mid!;
+      const [opus] = payloadTypes(offer.sdp, audioMid);
+      // localDescription は未接続の transport に actpass を書く
+      expect(a.localDescription!.sdp).toContain("a=setup:actpass");
+
+      // Act: localDescription の fmtp を書き換えてもう一度適用する
+      await a.setLocalDescription({
+        type: "offer",
+        sdp: setFmtp(a.localDescription!.sdp, audioMid, opus, "usedtx=1"),
+      });
+
+      // Assert: actpass のまま受け付けられ、書き換えた fmtp が localDescription に入る
+      expect(a.signalingState).toBe("have-local-offer");
+      expect(a.localDescription!.sdp).toContain(`a=fmtp:${opus} usedtx=1`);
+    });
+
+    test("actpass is refused for a connected transport and changes nothing", async () => {
+      const { a, b } = arrange();
+      await connectPeerConnections(a, b);
+      const offer = await a.createOffer();
+      const role = /^a=setup:(\S+)$/m.exec(offer.sdp)![1];
+      expect(role).not.toBe("actpass");
+
+      // Act: 接続済みの association の role を actpass に書き換えた offer を適用する
+      const result = a.setLocalDescription({
+        type: "offer",
+        sdp: offer.sdp.replaceAll(`a=setup:${role}`, "a=setup:actpass"),
+      });
+
+      // Assert: DTLS の role が変わりうるので拒否され、状態は変わらない
+      await expect(result).rejects.toMatchObject({
+        name: "InvalidModificationError",
+      });
+      expect(a.signalingState).toBe("stable");
+      expect(a.connectionState).toBe("connected");
     });
 
     test("a peer that never created an offer still refuses an offer", async () => {

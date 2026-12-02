@@ -379,19 +379,13 @@ export async function fuzzDescriptionPool(ctx: FuzzContext, rng: SeededRandom) {
   const committedUfrag = ufragOf(offerer.pc.currentLocalDescription?.sdp);
   const offers = [await offerer.pc.createOffer({ iceRestart })];
   if (rng.chance(0.5)) {
-    // 後から作った (適用しない) offer が最新になる。先の offer は最新 offer を
-    // 書き換えた offer として扱われる (W3C からの意図的な逸脱, offerMunging.ts):
-    // ICE の資格情報が違えば適用できずに拒否され、同じなら受け付けられる。
+    // 後から作った (適用しない) offer が最新になり、先の offer は適用できない
+    // (munging は受け付けるが、別の createOffer() の offer は o= 行が違うので拒否する)。
     offers.push(await offerer.pc.createOffer({ iceRestart: rng.chance(0.5) }));
-    if (ufragOf(offers[0].sdp) !== ufragOf(offers[1].sdp)) {
-      ctx.log.push("  stale offer refused");
-      await expectRejectedAtomically(session, () =>
-        offerer.pc.setLocalDescription(offers[0]),
-      );
-    } else {
-      ctx.log.push("  stale offer applied as a modified latest offer");
-      await step(session, () => offerer.pc.setLocalDescription(offers[0]));
-    }
+    ctx.log.push("  stale offer refused");
+    await expectRejectedAtomically(session, () =>
+      offerer.pc.setLocalDescription(offers[0]),
+    );
   }
   const offer = offers[offers.length - 1];
   await step(session, () => offerer.pc.setLocalDescription(offer));

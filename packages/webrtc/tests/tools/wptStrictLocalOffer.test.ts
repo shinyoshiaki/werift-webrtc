@@ -78,10 +78,33 @@ describe("WPT strict local offer check", () => {
     }
   });
 
+  test("a closed connection is not checked, so werift's InvalidStateError comes first", async () => {
+    const { pc, check, offer } = await arrange();
+    await pc.close();
+    const modified = offer.sdp.replace(
+      "a=sendrecv",
+      "a=sendrecv\r\na=x-munged",
+    );
+
+    // Act: closed の接続で書き換えた offer を確かめ、werift に適用する
+    const rejection = check.rejection(
+      { type: "offer", sdp: modified },
+      pc.signalingState,
+    );
+    const result = pc.setLocalDescription({ type: "offer", sdp: modified });
+
+    // Assert: check は拒否せず、werift が W3C どおり InvalidStateError で拒否する
+    expect(rejection).toBeUndefined();
+    await expect(result).rejects.toMatchObject({ name: "InvalidStateError" });
+  });
+
   test("werift itself applies the offer the check rejects", async () => {
     const { pc, check, offer } = await arrange();
     try {
-      const modified = offer.sdp.replace(/^o=- (\d+) 0/m, "o=- $1 1");
+      const modified = offer.sdp.replace(
+        "a=sendrecv",
+        "a=sendrecv\r\na=x-munged",
+      );
       expect(check.rejection({ type: "offer", sdp: modified })).toBeDefined();
 
       // Act: 同じ offer を werift に直接適用する

@@ -34,13 +34,14 @@ packetizer, follow the modified list.
 
 | Applied | Rejected with `InvalidModificationError` (nothing changes) |
 | --- | --- |
-| Reordering codecs of an m-line | A different number of m-lines; a changed kind, MID, rejection (port 0) or direction of an m-line |
-| Removing codecs (at least one primary codec stays) | A codec or payload type the created offer did not have, or a changed name / clock rate / channels of a payload type |
-| Changing a codec's fmtp (for example `usedtx`, `stereo`) | An RTX codec left without its primary codec |
-| Removing rtcp-fb lines of a codec | An rtcp-fb line or header extension the created offer did not have |
-| Removing header extensions | A changed BUNDLE group |
-| `a=setup:actpass` in place of the created role (werift's own `localDescription` writes it for a transport that has not connected yet) | Changed ICE ufrag / pwd, DTLS fingerprint, or another `a=setup` role |
-| Lines werift does not interpret (they are kept as written) | Changed SSRCs, SSRC groups, simulcast RIDs, or SCTP port |
+| Reordering codecs of an m-line | An offer another `createOffer()` created (its `o=` line differs from the last created offer, for example one created before `setStreams()`) |
+| Removing codecs (at least one primary codec, not RTX / RED / FEC / `telephone-event` / CN, stays) | A different number of m-lines; a changed kind, MID, rejection (port 0) or direction of an m-line |
+| Changing a codec's fmtp (for example `usedtx`, `stereo`) | A codec or payload type the created offer did not have, or a changed name / clock rate / channels of a payload type |
+| Removing rtcp-fb lines of a codec | An RTX codec left without its primary codec, or an m-line left with only RTX / RED / FEC codecs |
+| Removing header extensions | An rtcp-fb line or header extension the created offer did not have |
+| `a=setup:actpass` in place of the created role while the m-line's transport has not connected (werift's own `localDescription` writes it then) | A changed BUNDLE group |
+| Lines werift does not interpret (they are kept as written) | Changed ICE ufrag / pwd, DTLS fingerprint, or another `a=setup` role (also `actpass` for a transport that has connected) |
+| | Changed `a=msid` lines or SSRC `msid` (the sender's streams), SSRCs, SSRC groups, simulcast RIDs, or SCTP port |
 
 Matching Chrome in every detail is not a goal; the goal is that the typical
 munging of browser libraries (codecs and fmtp) works. The munging of a local
