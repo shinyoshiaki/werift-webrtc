@@ -70,6 +70,7 @@
     "test:sim": "vitest run --config ./simulations/vitest.config.mts"
   },
   "dependencies": {
+    "@types/multicast-dns": "^7.2.4",
     "buffer": "^6.0.3",
     "mediabunny": "^1.62.1",
     "multicast-dns": "^7.2.5"

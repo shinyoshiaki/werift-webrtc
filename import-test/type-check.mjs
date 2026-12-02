@@ -9,6 +9,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   mkdtempSync,
+  realpathSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -52,7 +53,8 @@ const tsc = createRequire(join(repoRoot, "package.json")).resolve(
   "typescript/bin/tsc",
 );
 
-const work = mkdtempSync(join(tmpdir(), "werift-types-"));
+// macOS の tmpdir は /var -> /private/var のシンボリックリンク。tsc --listFiles は実パスを出すため実パスにそろえる
+const work = realpathSync(mkdtempSync(join(tmpdir(), "werift-types-")));
 let failed = false;
 try {
   // Arrange: ワークスペースの外に一時プロジェクトを作り、開発用 @types やパス別名が届かないことを確かめる
