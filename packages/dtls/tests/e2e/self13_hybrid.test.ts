@@ -594,6 +594,53 @@ describe("e2e/self13 hybrid key exchange: dual-stack and configuration", () => {
     }
   });
 
+  test("the dual-stack ClientHello carries X25519MLKEM768 in supported_groups / key_share, a 1.2-only one never does, and a 1.2-only server picks X25519", async () => {
+    // Arrange: dual-stack の hybrid 優先 client と 1.2 のみの client（どちらも 1.2 のみの server へ）
+    const dual = createDtlsPair({
+      client: {
+        protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+        namedGroups: groupModes.hybridPreferred,
+      },
+      server: {},
+    });
+    const only12 = createDtlsPair({
+      client: { protocolVersions: [DtlsVersion.V1_2] },
+      server: {},
+    });
+    try {
+      // Act: 両方を接続する
+      const dualResult = await connectAndEcho(dual);
+      await connectAndEcho(only12);
+
+      // Assert: dual CH は 1.3 の key_share のために hybrid を supported_groups と key_share に載せる
+      // 1.2 server の HelloVerifyRequest 後の再送で同じ seq の本文が混ざらないよう、最初の CH の datagram だけを見る
+      const [dualCh] = epoch0Messages(
+        dual.clientTransport.sent.slice(0, 2),
+        CLIENT_HELLO,
+      );
+      expect(clientHelloGroups(dualCh).supportedGroups).toContain(
+        X25519MLKEM768,
+      );
+      expect(clientHelloGroups(dualCh).keyShares.map((k) => k.group)).toEqual([
+        X25519MLKEM768,
+        X25519,
+      ]);
+      // Assert: 1.2 のみの CH には現れず、dual でも 1.2 server は X25519 を選ぶ
+      const [only12Ch] = epoch0Messages(
+        only12.clientTransport.sent.slice(0, 1),
+        CLIENT_HELLO,
+      );
+      expect(clientHelloGroups(only12Ch).supportedGroups).not.toContain(
+        X25519MLKEM768,
+      );
+      expect(dualResult.client).toBe(X25519);
+      expect(dualResult.server).toBe(X25519);
+    } finally {
+      await closePair(dual);
+      await closePair(only12);
+    }
+  }, 20_000);
+
   test("dual-stack client hybrid preferred × 1.2-only server with mtu=60 falls back to ECDHE and never reuses an epoch-0 record number", async () => {
     // Arrange: mtu=60 で hybrid CH が大量の断片になる dual-stack client と 1.2 のみの server
     const pair = createDtlsPair({

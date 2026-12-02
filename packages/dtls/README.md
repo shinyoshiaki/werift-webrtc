@@ -66,16 +66,16 @@ client.onConnect.subscribe(() => client.send(Buffer.from("hello-1.3")));
 await client.connect();
 ```
 
-| `protocolVersions` | Behavior |
-| --- | --- |
-| omitted / `[V1_2]` | DTLS 1.2 only (default, WebRTC-safe) |
-| `[V1_3]` | DTLS 1.3 only (`TLS_AES_128_GCM_SHA256`, X25519/P-256) |
-| `[V1_3, V1_2]` | Prefer 1.3; fall back to 1.2 if peer is 1.2-only |
+| `protocolVersions` | Behavior                                               |
+| ------------------ | ------------------------------------------------------ |
+| omitted / `[V1_2]` | DTLS 1.2 only (default, WebRTC-safe)                   |
+| `[V1_3]`           | DTLS 1.3 only (`TLS_AES_128_GCM_SHA256`, X25519/P-256) |
+| `[V1_3, V1_2]`     | Prefer 1.3; fall back to 1.2 if peer is 1.2-only       |
 
-| `addressValidation` | Behavior (DTLS 1.3 server) |
-| --- | --- |
-| `"dtls-cookie"` (default) | HRR + TLS cookie before amplifying server flight; 3× anti-amplification |
-| `"ice-authenticated"` / `"none"` | Skip cookie (path already trusted / tests) |
+| `addressValidation`              | Behavior (DTLS 1.3 server)                                              |
+| -------------------------------- | ----------------------------------------------------------------------- |
+| `"dtls-cookie"` (default)        | HRR + TLS cookie before amplifying server flight; 3× anti-amplification |
+| `"ice-authenticated"` / `"none"` | Skip cookie (path already trusted / tests)                              |
 
 Mismatch **1.3-only × 1.2-only** fails with `ProtocolVersionError` / `protocol_version` alert (not a silent timeout).
 
@@ -112,18 +112,17 @@ await client.connect();
 client.negotiatedGroup; // 0x11ec (X25519MLKEM768), or 29 (X25519) with a classic peer
 ```
 
-| `namedGroups` | Behavior |
-| --- | --- |
-| omitted / `[x25519_29, secp256r1_23]` | Classic ECDHE only (default, unchanged) |
-| `[X25519MLKEM768, x25519_29, secp256r1_23]` | **Preferred**: the client sends both an X25519MLKEM768 and an X25519 key_share, so a server without hybrid support picks X25519 without a HelloRetryRequest |
-| `[X25519MLKEM768]` | **Required**: a peer without hybrid support fails with `handshake_failure`; never a silent fallback to ECDHE. `protocolVersions` must not contain `DtlsVersion.V1_2` (the constructor throws), because a DTLS 1.2 peer would otherwise connect with ECDHE depending on the DTLS role |
-
+| `namedGroups`                               | Behavior                                                                                                                                                                                                                                                                             |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| omitted / `[x25519_29, secp256r1_23]`       | Classic ECDHE only (default, unchanged)                                                                                                                                                                                                                                              |
+| `[X25519MLKEM768, x25519_29, secp256r1_23]` | **Preferred**: the client sends both an X25519MLKEM768 and an X25519 key_share, so a server without hybrid support picks X25519 without a HelloRetryRequest                                                                                                                          |
+| `[X25519MLKEM768]`                          | **Required**: a peer without hybrid support fails with `handshake_failure`; never a silent fallback to ECDHE. `protocolVersions` must not contain `DtlsVersion.V1_2` (the constructor throws), because a DTLS 1.2 peer would otherwise connect with ECDHE depending on the DTLS role |
 - **Server selection** follows the server's `namedGroups` order among the groups the client sent a share for. When the server ranks X25519MLKEM768 above the share it got and the client lists it in `supported_groups` without a share (e.g. Firefox's default, see `tests/e2e/boringssl/README.md`), the server asks for it with a HelloRetryRequest instead of settling for ECDHE. Between classic groups the server's order decides too (a client that sends both an X25519 and a P-256 share gets the group the server ranks first); a client that sends a single share gets that group, as before.
 - **Validation**: a key_share whose length does not match the direction (client 1216 bytes = ML-KEM-768 encapsulation key 1184 ‖ X25519 32, server 1120 bytes = ciphertext 1088 ‖ X25519 32), an encapsulation key that fails the FIPS 203 modulus check, or an all-zero / low-order X25519 half is rejected with `illegal_parameter`. A tampered ciphertext of the right length makes ML-KEM's implicit rejection yield a different secret, so the handshake fails at Finished. Each ClientHello gets a fresh ML-KEM key pair (also after a HelloRetryRequest); key pairs are dropped once the handshake secret is derived. With `addressValidation: "dtls-cookie"`, the server encapsulates only for the ClientHello that carries a valid cookie.
 - **Observing the result**: `negotiatedGroup` on `DtlsClient` / `DtlsServer` (`DtlsSocket`) returns the group of the key exchange (`0x11ec`, `29`, `23`; for DTLS 1.2 the ECDHE curve), and is kept after close.
 - **Only the key exchange is post-quantum.** Certificates, CertificateVerify signatures and the SDP / fingerprint authentication stay RSA / ECDSA, so an active attacker with a quantum computer at connection time is not stopped; this is not "quantum-safe DTLS".
-- **Runtime**: ML-KEM-768 comes from `node:crypto` only (no extra dependency): Node.js 24.7+ built with OpenSSL 3.5+ (the CI runs Node.js 24 / 26). On Node.js 22, or on a Node.js linked to an older OpenSSL, `isX25519MLKEM768Supported()` returns `false`, and passing X25519MLKEM768 in `namedGroups` makes the `DtlsClient` / `DtlsServer` constructor throw instead of dropping the group silently. It also throws when `protocolVersions` has no DTLS 1.3, or when a hybrid-only list (required) is combined with DTLS 1.2: DTLS 1.2 never advertises or uses the hybrid group (its `supported_elliptic_curves` stay X25519 / P-256).
-- **Size**: the hybrid ClientHello is about 1.5 KB (two key_shares) and the ServerHello about 1.2 KB, so at the default `mtu` (1200) the ClientHello spans two datagrams, and at a smaller `mtu` both are fragmented further (reassembly, partial ACK and retransmission work as for any fragmented flight). A dual-stack client (`[V1_3, V1_2]`) sends the same ClientHello, which a DTLS 1.2-only server answers with X25519 / P-256. SPED (DTLS-in-STUN in `werift`) carries the fragmented ClientHello / ServerHello under its 1200-byte limit.
+- **Runtime**: ML-KEM-768 comes from `node:crypto` only (no extra dependency): Node.js 24.7+ built with OpenSSL 3.5+ (the CI runs Node.js 24 / 26). On Node.js 22, or on a Node.js linked to an older OpenSSL, `isX25519MLKEM768Supported()` returns `false`, and passing X25519MLKEM768 in `namedGroups` makes the `DtlsClient` / `DtlsServer` constructor throw instead of dropping the group silently. It also throws when `protocolVersions` has no DTLS 1.3, or when a hybrid-only list (required) is combined with DTLS 1.2: a DTLS 1.2-only ClientHello never advertises the hybrid group (its `supported_elliptic_curves` stay X25519 / P-256), and a DTLS 1.2 handshake never uses it.
+- **Size**: the hybrid ClientHello is about 1.5 KB (two key_shares) and the ServerHello about 1.2 KB, so at the default `mtu` (1200) the ClientHello spans two datagrams, and at a smaller `mtu` both are fragmented further (reassembly, partial ACK and retransmission work as for any fragmented flight). A dual-stack client (`[V1_3, V1_2]`) sends the same ClientHello (its `supported_groups` and `key_share` carry X25519MLKEM768, because DTLS 1.3 needs it there), which a DTLS 1.2-only server ignores and answers with X25519 / P-256; DTLS 1.2 never selects the hybrid group. SPED (DTLS-in-STUN in `werift`) carries the fragmented ClientHello / ServerHello under its 1200-byte limit.
 - **Interop**: BoringSSL in both directions; Chromium / Firefox status: `tests/e2e/boringssl/README.md`.
 
 `maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` bound epoch-3 application data buffered before `onConnect` (UDP reorder and 0.5-RTT). Defaults are 256 records / 256 KiB — sized for WebRTC DataChannel (`maxMessageSize` 64 KiB plus SCTP control). Raise both for larger messages, or set `EARLY_APP_DATA_UNLIMITED` (`Infinity`) on trusted P2P paths (no hidden ceiling).
@@ -134,11 +133,11 @@ Wire-initiated renegotiation is not supported after connect; post-handshake epoc
 
 One `DtlsClient` / `DtlsServer` instance is a **single association**. After any terminal transition the socket is not reusable:
 
-| Terminal cause | Events | `send` | exporter / `remoteCertificate` / `connect` |
-| --- | --- | --- | --- |
-| Local `close()` | `onClose` once | Dropped (resolves, sends nothing) | Rejected (`DTLS association is closed`) |
-| Peer `close_notify` | `onClose` once (no `onError`) | Dropped | Rejected |
-| Fatal alert / handshake failure | `onError` once (no `onClose`) | Dropped | Rejected |
+| Terminal cause                  | Events                        | `send`                            | exporter / `remoteCertificate` / `connect` |
+| ------------------------------- | ----------------------------- | --------------------------------- | ------------------------------------------ |
+| Local `close()`                 | `onClose` once                | Dropped (resolves, sends nothing) | Rejected (`DTLS association is closed`)    |
+| Peer `close_notify`             | `onClose` once (no `onError`) | Dropped                           | Rejected                                   |
+| Fatal alert / handshake failure | `onError` once (no `onClose`) | Dropped                           | Rejected                                   |
 
 `onClose` reports a close (close_notify or a local `close()`) only; a fatal alert or another fatal error ends the association with `onError` alone, for DTLS 1.2, 1.3 and dual alike. After this side sent a fatal alert, the association ends at the next local `close()`: until then `remoteCertificate` and the exporter stay readable (for example in the `onError` listener; with DTLS 1.3 from the selected engine, which a dual-stack client keeps until `close()`), and that `close()` fires `onClose` once, for `DtlsClient` (also dual-stack) and `DtlsServer`, DTLS 1.2 and 1.3 alike.
 
@@ -146,11 +145,11 @@ Other warning alerts keep the association open. Create a **new** client/server f
 
 `peerIdentityMode` selects how the association identifies its peer:
 
-| `peerIdentityMode` | Default when | Behavior |
-| --- | --- | --- |
-| `"unpinned"` | DTLS 1.2 only (`protocolVersions` without `"1.3"`) | No address pin: datagrams from any source are processed and TX follows the transport's last remote address (`rinfo`), as before the association pin. DTLS 1.2 only; a DTLS 1.3 association always pins. |
-| `"datagram-address"` | `protocolVersions` offers `"1.3"` | Opt-in for DTLS 1.2. Outbound **and inbound** traffic use an **association-owned peer pin**, not the last UDP `rinfo` alone: after cookie verification (server) or `connect()` (client), non-pin peers are dropped on RX and cannot redirect TX. **Before the pin** the association ignores unauthenticated alerts and malformed handshake errors without teardown (per-source drop only). |
-| `"authenticated-single-peer"` | `addressValidation: "ice-authenticated"` / `transport.peerAuthenticated` (WebRTC over ICE) | The transport path is the peer. Addressless or changed 5-tuples are not dropped, and the DTLS 1.2 HelloVerifyRequest cookie is not bound to an address (the ICE nominated pair may move between the two ClientHellos). |
+| `peerIdentityMode`            | Default when                                                                               | Behavior                                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `"unpinned"`                  | DTLS 1.2 only (`protocolVersions` without `"1.3"`)                                         | No address pin: datagrams from any source are processed and TX follows the transport's last remote address (`rinfo`), as before the association pin. DTLS 1.2 only; a DTLS 1.3 association always pins.                                                                                                                                                                                    |
+| `"datagram-address"`          | `protocolVersions` offers `"1.3"`                                                          | Opt-in for DTLS 1.2. Outbound **and inbound** traffic use an **association-owned peer pin**, not the last UDP `rinfo` alone: after cookie verification (server) or `connect()` (client), non-pin peers are dropped on RX and cannot redirect TX. **Before the pin** the association ignores unauthenticated alerts and malformed handshake errors without teardown (per-source drop only). |
+| `"authenticated-single-peer"` | `addressValidation: "ice-authenticated"` / `transport.peerAuthenticated` (WebRTC over ICE) | The transport path is the peer. Addressless or changed 5-tuples are not dropped, and the DTLS 1.2 HelloVerifyRequest cookie is not bound to an address (the ICE nominated pair may move between the two ClientHellos).                                                                                                                                                                     |
 
 The DTLS 1.2 HelloVerifyRequest cookie is an HMAC over the peer binding above and the ClientHello parameters except `random` and the cookie, valid for 60 s and at most 32 bytes (NSS / Firefox rejects a longer one with `decode_error`, keeping the RFC 4347 `cookie<0..32>` bound). Once this side advanced its write epoch, only AEAD-protected (epoch > 0) records are accepted, except a plaintext alert before the handshake completed (e.g. the server's `bad_certificate` answering the client's Flight5).
 
@@ -207,12 +206,10 @@ server.onError.subscribe((error) => {
 ## DTLS 1.2 peer authentication
 
 A DTLS 1.2 handshake completes (`connected`, `onConnect`) only after these checks pass (RFC 5246 §7.4.3, §7.4.8, §7.4.9). There is no option to turn them off.
-
 - Both roles always verify the peer's Finished, so the handshake transcript matches on both sides.
 - The client always verifies that the server holds the private key of its certificate (the ServerKeyExchange signature).
 - The server verifies that the client holds the private key of its certificate (CertificateVerify) only with `certificateRequest: true`, since only then does the client authenticate with a certificate. Without it, the client is not authenticated by a certificate. `RTCPeerConnection` always sets it.
 - These checks prove possession of the key on the DTLS path. Whether that certificate is the expected one is a separate check: `verifyRemoteCertificate` (WebRTC: the SDP fingerprint). The fingerprint check relies on the SDP coming from the peer, and the DTLS checks show that whoever answered on the DTLS path holds that certificate's key.
-
 
 - Client: the ServerKeyExchange signature over `client_random || server_random || ServerECDHParams` is verified with the server certificate key before Flight5 is sent. Its scheme must be in the ClientHello `signature_algorithms` and match the key type, and the key type must match the cipher suite (`ECDHE_ECDSA` = EC key, `ECDHE_RSA` = RSA key). The ECDHE curve must be a named curve from the ClientHello `supported_groups` (RFC 8422 §5.4), otherwise `illegal_parameter`. The server Finished is verified before `onConnect`.
 - Server: with `certificateRequest: true` the client must send a non-empty Certificate and a CertificateVerify (an empty Certificate fails with `handshake_failure` and the same `error.reason` whether or not `verifyRemoteCertificate` is set; the verifier is not called, and a flight without a Certificate fails as without a verifier too); the CertificateVerify is verified over ClientHello .. ClientKeyExchange with the client certificate key. Its scheme must be in the CertificateRequest. The client Finished is verified before Flight6 is sent. A retransmitted client Finished makes the server resend Flight6 only when it is the verified one.
@@ -249,7 +246,6 @@ const client = new DtlsClient({
 # Handshake fragments
 
 A handshake message larger than the path MTU arrives in several fragments (RFC 6347 §4.2.3). `DtlsSocket` reassembles them before the handshake sees the message:
-
 - Fragments are grouped by record epoch, `msg_type`, `message_seq` and `length`; a message is delivered only once every byte of `[0, length)` was received, in any order.
 - Every record gets its own sequence number in its epoch (RFC 6347 §4.1): each fragment of a split message, and every record of a retransmitted or resent flight (the epoch-0 records as well as the re-encrypted Finished). A peer with an anti-replay window (OpenSSL, BoringSSL) therefore answers a retransmitted flight instead of discarding it as a duplicate.
 - Duplicate and overlapping fragments (a retransmission, also split at other boundaries) are accepted when the overlapping bytes match; a mismatch discards the partial message (no alert is sent, the retransmission can complete it).

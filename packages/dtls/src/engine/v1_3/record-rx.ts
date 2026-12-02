@@ -122,6 +122,7 @@ export async function handleDatagramAsync(
   this.currentPeerKey = peerKey;
   this.currentPeerAddr = peerAddr;
   this.currentDatagramBytes = data.length;
+  this.currentDatagramFragmentRxBytes = 0;
   this.currentDatagramCounted = false;
   // Already-associated peer: count RX for anti-amp immediately
   const expected = this.expectedPeerKey();
@@ -138,6 +139,7 @@ export async function handleDatagramAsync(
     this.currentDatagramBytes = 0;
     this.currentDatagramCounted = false;
     this.currentMessagePriorRxBytes = 0;
+    this.currentDatagramFragmentRxBytes = 0;
   }
 }
 
@@ -1045,10 +1047,9 @@ export function reassemble(
   const source = this.currentPeerKey ?? "unknown";
   const priorFromSource = entry.rxBytesByPeer.get(source) ?? 0;
   // DTLSPlaintext header (13) + handshake header (12) + fragment
-  entry.rxBytesByPeer.set(
-    source,
-    priorFromSource + 13 + 12 + hs.fragment_length,
-  );
+  const fragmentRxBytes = 13 + 12 + hs.fragment_length;
+  entry.rxBytesByPeer.set(source, priorFromSource + fragmentRxBytes);
+  this.currentDatagramFragmentRxBytes += fragmentRxBytes;
 
   // Coverage check + keep coveredBytes in sync for diagnostics / accounting
   const covered = new Uint8Array(entry.total);
@@ -1066,7 +1067,12 @@ export function reassemble(
   if (coveredCount < entry.total) return null;
 
   this.fragmentBuffer.delete(key);
-  this.currentMessagePriorRxBytes = priorFromSource;
+  // Fragments received in this very datagram are already part of
+  // currentDatagramBytes: count only the ones from earlier datagrams.
+  this.currentMessagePriorRxBytes = Math.max(
+    0,
+    priorFromSource + fragmentRxBytes - this.currentDatagramFragmentRxBytes,
+  );
   // Free the reservation charged at entry creation (full message length)
   this.fragmentBufferBytes -= entry.total;
   if (this.fragmentBufferBytes < 0) this.fragmentBufferBytes = 0;

@@ -351,6 +351,12 @@ export class Dtls13ConnectionBase {
    */
   currentMessagePriorRxBytes = 0;
   /**
+   * Handshake-fragment bytes (record + handshake headers included) of the
+   * datagram being processed; subtracted from the prior bytes of a message so
+   * a fragment that arrives in the completing datagram is counted once.
+   */
+  currentDatagramFragmentRxBytes = 0;
+  /**
    * Where to retransmit the pending flight when peer is not yet pinned
    * (e.g. server HRR with cookie before address validation).
    */

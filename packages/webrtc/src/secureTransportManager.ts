@@ -299,6 +299,7 @@ export class SecureTransportManager {
         maxEarlyAppDataRecords: this.config.dtls.maxEarlyAppDataRecords,
         maxEarlyAppDataBytes: this.config.dtls.maxEarlyAppDataBytes,
         keyExchange: this.config.dtls.keyExchange,
+        isX25519MLKEM768Supported: this.config.dtls.isX25519MLKEM768Supported,
       },
       iceTransport,
       this.certificate,

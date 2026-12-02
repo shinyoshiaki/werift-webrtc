@@ -68,6 +68,8 @@ export interface DtlsTransportConfig {
   maxEarlyAppDataBytes?: number;
   /** PeerConfig.dtls.keyExchange (DTLS 1.3 key_share groups). Default `"classic"`. */
   keyExchange?: DtlsKeyExchange;
+  /** @internal PeerConfig.dtls.isX25519MLKEM768Supported (test seam of the hybrid runtime check). */
+  isX25519MLKEM768Supported?: () => boolean;
   warp?: {
     allowEarlyServerData?: boolean;
     earlyMediaPolicy?: "drop" | "buffer";

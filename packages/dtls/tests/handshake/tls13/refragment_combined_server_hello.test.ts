@@ -401,6 +401,8 @@ describe("SPED notify sources / combined ServerHello re-fragment", () => {
       });
       if (failure) throw failure;
 
+      // Assert: 再分割後もハンドシェイクが完了している
+      expect(server.negotiatedGroup).toBe(HybridNamedGroup.X25519MLKEM768);
       // Assert: 元の SH は新 MTU を超えていたが、再送用 SH は全 datagram が新 MTU 以下
       expect(before).toBeGreaterThan(shrunkMtu);
       expect(after.length).toBeGreaterThan(1);
