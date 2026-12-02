@@ -298,6 +298,7 @@ export class SecureTransportManager {
         handshakeValidation: this.config.dtlsHandshakeValidation,
         maxEarlyAppDataRecords: this.config.dtls.maxEarlyAppDataRecords,
         maxEarlyAppDataBytes: this.config.dtls.maxEarlyAppDataBytes,
+        keyExchange: this.config.dtls.keyExchange,
       },
       iceTransport,
       this.certificate,

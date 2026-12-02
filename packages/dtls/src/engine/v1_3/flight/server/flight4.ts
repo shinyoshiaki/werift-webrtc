@@ -1,10 +1,9 @@
 import { createHandshakeDatagram } from "../../../../carrier/direct";
+import { CipherSuite, type Dtls13NamedGroups } from "../../../../cipher/const";
 import {
-  CipherSuite,
-  type NamedCurveAlgorithms,
-} from "../../../../cipher/const";
-import { generateKeyPair } from "../../../../cipher/namedCurve";
-import { prfPreMasterSecret } from "../../../../cipher/prf";
+  createServerKeyShare,
+  isHybridNamedGroup,
+} from "../../../../cipher/tls13/keyExchange";
 import {
   selectSignatureScheme,
   signCertificateVerify,
@@ -46,6 +45,7 @@ import {
   selectVersion,
   WireVersion,
 } from "../../../../version";
+import { serverHelloDatagrams } from "../../flight-tx";
 import type { Dtls13Host } from "../../host";
 import { HandshakeTranscript } from "../../transcript";
 import { assertUniqueExtensions, EXT_EARLY_DATA } from "../extensions";
@@ -214,17 +214,46 @@ export async function onClientHello(
     );
   }
   const ks = KeyShare.fromClientData(keyShareExt.data);
-  // Accept only shares in the intersection (not merely server groups)
-  const clientShare = ks.clientShares?.find((s) =>
-    groupIntersection.includes(s.group as NamedCurveAlgorithms),
-  );
-  // HRR selected_group: first intersection group not already in client key_share
-  const offeredShareGroups = new Set(
-    (ks.clientShares ?? []).map((s) => s.group),
-  );
-  const hrrGroupCandidate = groupIntersection.find(
-    (g) => !offeredShareGroups.has(g),
-  );
+  const shares = ks.clientShares ?? [];
+  // RFC 8446 §4.2.8: one KeyShareEntry per group at most
+  const offeredShareGroups = new Set(shares.map((s) => s.group));
+  if (offeredShareGroups.size !== shares.length) {
+    throw new DtlsProtocolError(
+      "illegal_parameter: ClientHello key_share lists a group twice",
+      AlertDesc.IllegalParameter,
+    );
+  }
+  // Server preference decides among the client's shares (only groups in the
+  // intersection, not merely server groups), so the client's share order
+  // cannot steer the server to a group it ranks lower.
+  const shareGroup = groupIntersection.find((g) => offeredShareGroups.has(g));
+  // Hybrid upgrade: when the server ranks a hybrid group the client supports
+  // (supported_groups) above the share it would pick but the client sent no
+  // share for it, ask for it with HRR instead of settling for ECDHE. Only on
+  // the first ClientHello: after an HRR (or with a cookie) the shares are final.
+  // Test: tests/e2e/self13_hybrid.test.ts "server hybrid preferred × client with X25519 share only and hybrid in supported_groups: HRR for X25519MLKEM768"
+  const mayUpgrade =
+    !this.awaitingHrr &&
+    this.hrrCount === 0 &&
+    !ch.extensions.some((e) => e.type === CookieExtension.type);
+  const upgradeGroup = mayUpgrade
+    ? groupIntersection.find(
+        (g) =>
+          isHybridNamedGroup(g) &&
+          !offeredShareGroups.has(g) &&
+          (shareGroup === undefined ||
+            groupIntersection.indexOf(g) <
+              groupIntersection.indexOf(shareGroup)),
+      )
+    : undefined;
+  const clientShare =
+    upgradeGroup === undefined && shareGroup !== undefined
+      ? shares.find((s) => s.group === shareGroup)
+      : undefined;
+  // HRR selected_group: the hybrid upgrade, else the first intersection
+  // group not already in client key_share
+  const hrrGroupCandidate =
+    upgradeGroup ?? groupIntersection.find((g) => !offeredShareGroups.has(g));
   const needGroupHrr = !clientShare;
   if (needGroupHrr && hrrGroupCandidate === undefined) {
     throw new DtlsProtocolError(
@@ -392,8 +421,7 @@ export async function onClientHello(
     );
   }
   this.remoteKeyShare = clientShare;
-  this.selectedGroup = clientShare.group as NamedCurveAlgorithms;
-  this.localKeyPair = generateKeyPair(this.selectedGroup);
+  this.selectedGroup = clientShare.group as Dtls13NamedGroups;
   this.clientRandom = DtlsRandom.from(ch.random as any);
   // sessionId stays zero-length for DTLS 1.3 (no echo)
   // Server message_seq: first ServerHello is 0; after HRR (already 0) continue at 1
@@ -450,13 +478,32 @@ export async function onClientHello(
 }
 
 export async function sendServerFlight(this: Dtls13Host): Promise<void> {
+  const group = this.selectedGroup;
+  if (group === undefined || !this.remoteKeyShare) {
+    throw new Error("sendServerFlight: no client key_share selected");
+  }
+  // Key exchange — ECDHE: ephemeral key pair + DH; X25519MLKEM768: ML-KEM
+  // encapsulate + X25519 DH. Runs only for the ClientHello that gets a
+  // ServerHello (after cookie validation when dtls-cookie is on), never for
+  // one answered with HRR. Cryptographically invalid share (wrong length,
+  // ML-KEM modulus check, X25519 low-order) → illegal_parameter (not timeout).
+  let serverShare: { keyExchange: Buffer; sharedSecret: Buffer };
+  try {
+    serverShare = createServerKeyShare(group, this.remoteKeyShare.keyExchange);
+  } catch (e) {
+    throw new DtlsProtocolError(
+      `illegal_parameter: invalid peer key_share / ECDH (${e instanceof Error ? e.message : String(e)})`,
+      AlertDesc.IllegalParameter,
+    );
+  }
+
   // ServerHello (plaintext epoch 0)
   this.serverRandom = new DtlsRandom();
   const shExtensions: Extension[] = [
     SupportedVersions.forServer(DTLS_1_3_VERSION).serverExtension,
     KeyShare.forServer({
-      group: this.selectedGroup,
-      keyExchange: this.localKeyPair.publicKey,
+      group,
+      keyExchange: serverShare.keyExchange,
     }).serverExtension,
   ];
   // use_srtp is carried in EncryptedExtensions (TLS 1.3), not ServerHello
@@ -475,25 +522,12 @@ export async function sendServerFlight(this: Dtls13Host): Promise<void> {
   const shBody = sh.serialize();
   this.transcript.add(HandshakeType.server_hello_2, shBody);
 
-  // ECDHE — cryptographically invalid share → illegal_parameter (not timeout)
-  let shared: Buffer;
-  try {
-    shared = prfPreMasterSecret(
-      this.remoteKeyShare!.keyExchange,
-      this.localKeyPair.privateKey,
-      this.selectedGroup,
-    );
-  } catch (e) {
-    throw new DtlsProtocolError(
-      `illegal_parameter: invalid peer key_share / ECDH (${e instanceof Error ? e.message : String(e)})`,
-      AlertDesc.IllegalParameter,
-    );
-  }
   const hsSecrets = this.keySchedule.deriveHandshakeSecrets(
-    shared,
+    serverShare.sharedSecret,
     this.transcript.bytes,
   );
   this.handshakeSecret = hsSecrets.handshakeSecret;
+  this.negotiatedGroup = group;
   this.clientHsTraffic = hsSecrets.clientHandshakeTrafficSecret;
   this.serverHsTraffic = hsSecrets.serverHandshakeTrafficSecret;
 
@@ -639,23 +673,31 @@ export async function sendServerFlight(this: Dtls13Host): Promise<void> {
     shFrag.fragment_length,
     Buffer.from(shFrag.fragment),
   );
-  const shBytes = serializePlaintextRecord(
-    ContentType.handshake,
-    0,
-    this.nextEpoch0RecordSequence(),
-    shFrag.serialize(),
-  );
-  this.pendingServerHello = createHandshakeDatagram(
-    shBytes,
-    this.flightId + 1,
-    0,
-    true,
+  // One record when it fits the MTU (classic ECDHE); the hybrid ServerHello
+  // (1120-byte key_share) is fragmented like any other handshake message.
+  const shDatagrams = serverHelloDatagrams(
+    this,
+    this.pendingServerHelloSource,
+    this.carrier.getMtu(),
+  ) ?? [
+    serializePlaintextRecord(
+      ContentType.handshake,
+      0,
+      this.nextEpoch0RecordSequence(),
+      shFrag.serialize(),
+    ),
+  ];
+  this.pendingServerHello = shDatagrams.map((bytes, i) =>
+    createHandshakeDatagram(bytes, this.flightId + 1, i, true),
   );
   // Budget-checked (same anti-amp path as flights / ACK / alerts)
-  if (!this.consumeSendBudget(shBytes.length)) {
+  const shLength = shDatagrams.reduce((n, d) => n + d.length, 0);
+  if (!this.consumeSendBudget(shLength)) {
     throw new Error("anti-amplification: budget exhausted for ServerHello");
   }
-  await this.carrier.send(this.pendingServerHello, this.getSendAddr());
+  for (const datagram of this.pendingServerHello) {
+    await this.carrier.send(datagram, this.getSendAddr());
+  }
 
   await this.sendHandshakeFlight(encFragsList, 2, true);
   this.localFinishedSent = true;

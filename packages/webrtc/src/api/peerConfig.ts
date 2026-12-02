@@ -15,7 +15,7 @@ import type {
   InterfaceAddresses,
   TlsConnectionOptions,
 } from "../imports/common";
-import type { DtlsVersion } from "../imports/dtls";
+import { type DtlsVersion, isX25519MLKEM768Supported } from "../imports/dtls";
 import type {
   CandidatePair,
   IceFailoverOptions,
@@ -42,6 +42,11 @@ import {
   type MLineReuse,
 } from "../sdpManager";
 import type { DtlsKeys, RTCCertificate } from "../transport/dtls";
+import {
+  type DtlsKeyExchange,
+  DtlsKeyExchangeModes,
+  isHybridDtlsKeyExchange,
+} from "../transport/dtls-types";
 import { DEFAULT_MAX_MESSAGE_SIZE } from "../transport/sctp";
 import { deepMerge } from "../utils";
 import {
@@ -298,6 +303,48 @@ export interface PeerConfig {
      * `maxEarlyAppDataRecords`.
      */
     maxEarlyAppDataBytes?: number;
+    /**
+     * DTLS 1.3 key exchange (the key_share groups the handshake offers and
+     * accepts). DTLS 1.2 is not affected.
+     * - `"classic"` (default, same as omitting it): X25519, then P-256.
+     * - `"hybrid-preferred"`: the hybrid post-quantum group X25519MLKEM768
+     *   (ML-KEM-768 + X25519, TLS NamedGroup 0x11EC) first, then X25519 and
+     *   P-256. As DTLS client werift sends an X25519MLKEM768 and an X25519
+     *   key share, so a peer without hybrid support completes with X25519
+     *   (no extra round trip).
+     * - `"hybrid-required"`: X25519MLKEM768 only. A peer without hybrid
+     *   support fails the DTLS handshake (`handshake_failure`, the transport
+     *   and the connection become `"failed"`); it never falls back to ECDHE
+     *   silently.
+     *
+     * Only the key exchange is post-quantum. Certificates, CertificateVerify
+     * signatures and the SDP fingerprint stay RSA / ECDSA, so the hybrid group
+     * protects recorded traffic against later decryption
+     * (harvest-now-decrypt-later) but authentication is not post-quantum.
+     *
+     * The hybrid modes need DTLS 1.3 in `protocolVersions` and ML-KEM-768 in
+     * `node:crypto` (Node.js 24.7+ built with OpenSSL 3.5+; not Node.js 22);
+     * otherwise the constructor and `setConfiguration()` throw. Check the
+     * runtime with `isX25519MLKEM768Supported()`. The hybrid ClientHello
+     * (about 1.5 KB) and ServerHello (about 1.2 KB) are fragmented over
+     * several datagrams at the 1200-byte handshake MTU. With
+     * {@link PeerConfig.sped} the fragments ride the ICE Binding requests and
+     * responses like any other flight (the handshake stays on SPED).
+     * `getStats()` reports the negotiated group in the transport stats
+     * (`warpTlsGroup`, e.g. `"X25519MLKEM768"` or `"x25519"`). Fixed once a
+     * DTLS transport exists.
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-preferred peers negotiate X25519MLKEM768 and carry DataChannel and SRTP media"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "%s (offerer, DTLS server) × %s (answerer, DTLS client) falls back to x25519"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-required fails against a classic peer instead of falling back (%s offerer × %s answerer)"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "SPED carries the fragmented hybrid ClientHello / ServerHello in ICE Binding and negotiates X25519MLKEM768"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "keyExchange cannot be changed after a DTLS transport is created"
+     */
+    keyExchange?: DtlsKeyExchange;
+    /**
+     * @internal Test seam: whether this runtime supports X25519MLKEM768
+     * (default `isX25519MLKEM768Supported` of the DTLS package).
+     */
+    isX25519MLKEM768Supported?: () => boolean;
   }>;
   icePasswordPrefix: string | undefined;
   bundlePolicy: BundlePolicy;
@@ -1072,6 +1119,17 @@ export function mergePeerConfiguration(
     ) {
       resolveMaxEarlyAppDataBytes(requestedDtls.maxEarlyAppDataBytes as number);
     }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "an invalid keyExchange (%s) throws a configuration TypeError"
+    if (
+      requestedDtls.keyExchange !== undefined &&
+      !DtlsKeyExchangeModes.includes(
+        requestedDtls.keyExchange as DtlsKeyExchange,
+      )
+    ) {
+      throw createWebRtcTypeError(
+        `dtls.keyExchange must be one of ${DtlsKeyExchangeModes.join(", ")}`,
+      );
+    }
   }
   if (normalizedConfig.dtls !== undefined) {
     deepMerge(nextDtls, normalizedConfig.dtls);
@@ -1103,6 +1161,22 @@ export function mergePeerConfiguration(
   if (nextWarp.sendBeforeNomination === true && nextSped !== true) {
     throw new Error("warp.sendBeforeNomination requires PeerConfig.sped");
   }
+  if (isHybridDtlsKeyExchange(nextDtls.keyExchange)) {
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "a hybrid keyExchange without DTLS 1.3 throws from the constructor and setConfiguration (%s, protocolVersions %j)"
+    if (!nextHasDtls13) {
+      throw new Error(
+        `dtls.keyExchange "${nextDtls.keyExchange}" requires DTLS 1.3 in dtls.protocolVersions`,
+      );
+    }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "a hybrid keyExchange on a runtime without ML-KEM-768 throws instead of downgrading (%s)"
+    const supported =
+      nextDtls.isX25519MLKEM768Supported ?? isX25519MLKEM768Supported;
+    if (!supported()) {
+      throw new Error(
+        `dtls.keyExchange "${nextDtls.keyExchange}" requires ML-KEM-768 in node:crypto (Node.js 24.7+ with OpenSSL 3.5+)`,
+      );
+    }
+  }
 
   if (nextDtls.maxEarlyAppDataRecords !== undefined) {
     resolveMaxEarlyAppDataRecords(nextDtls.maxEarlyAppDataRecords);
@@ -1121,6 +1195,15 @@ export function mergePeerConfiguration(
     ) {
       throw new Error(
         "dtls.maxEarlyAppDataRecords / maxEarlyAppDataBytes cannot be changed after a DTLS transport is created",
+      );
+    }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "keyExchange cannot be changed after a DTLS transport is created"
+    if (
+      (nextDtls.keyExchange ?? "classic") !==
+      (config.dtls.keyExchange ?? "classic")
+    ) {
+      throw new Error(
+        "dtls.keyExchange cannot be changed after a DTLS transport is created",
       );
     }
     if ("sped" in normalizedConfig && normalizedConfig.sped !== config.sped) {

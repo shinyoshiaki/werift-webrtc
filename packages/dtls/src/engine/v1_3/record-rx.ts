@@ -30,6 +30,7 @@ import {
   MAX_FRAGMENT_BUFFER_MESSAGES,
   MAX_FRAGMENTS_PER_MESSAGE,
   MAX_HS_MESSAGE_BYTES,
+  type ReceivedHandshake,
 } from "./types";
 
 /**
@@ -136,6 +137,7 @@ export async function handleDatagramAsync(
     this.currentPeerAddr = undefined;
     this.currentDatagramBytes = 0;
     this.currentDatagramCounted = false;
+    this.currentMessagePriorRxBytes = 0;
   }
 }
 
@@ -893,6 +895,12 @@ export async function enqueueHandshake(
   // Unassociated server (no provisional/pin): a new ClientHello is a fresh
   // cookie attempt from any source — do not treat message_seq 0 as a duplicate
   // of a prior attacker's abandoned CH (return-routability / DoS resistance).
+  // The rewind is undone when that ClientHello is refused (throws), so a
+  // refused duplicate CH1 cannot strand a queued CH2 behind message_seq 0.
+  // Test: tests/handshake/tls13/pre_cookie_and_validation.test.ts "a refused duplicate ClientHello1 does not rewind message_seq past a queued ClientHello2"
+  let rewound:
+    | { nextReceiveSeq: number; inbox: [number, ReceivedHandshake][] }
+    | undefined;
   if (
     this.role === "server" &&
     !this.expectedPeerKey() &&
@@ -900,6 +908,10 @@ export async function enqueueHandshake(
     this.hsPhase === "wait_client_hello"
   ) {
     if (hs.message_seq < this.nextReceiveSeq) {
+      rewound = {
+        nextReceiveSeq: this.nextReceiveSeq,
+        inbox: [...this.handshakeInbox],
+      };
       this.nextReceiveSeq = hs.message_seq;
       this.handshakeInbox.clear();
     }
@@ -923,7 +935,17 @@ export async function enqueueHandshake(
     return;
   }
   // seq === nextReceiveSeq
-  await this.dispatchHandshake(hs, epoch);
+  try {
+    await this.dispatchHandshake(hs, epoch);
+  } catch (e) {
+    if (rewound) {
+      this.nextReceiveSeq = rewound.nextReceiveSeq;
+      this.handshakeInbox.clear();
+      for (const [s, queued] of rewound.inbox)
+        this.handshakeInbox.set(s, queued);
+    }
+    throw e;
+  }
   this.nextReceiveSeq += 1;
   // Drain consecutive queued messages using the epoch captured at enqueue
   while (this.handshakeInbox.has(this.nextReceiveSeq)) {
@@ -990,6 +1012,7 @@ export function reassemble(
       total: hs.length,
       createdAt: Date.now(),
       coveredBytes: 0,
+      rxBytesByPeer: new Map(),
     };
     this.fragmentBuffer.set(key, entry);
     this.fragmentBufferBytes += hs.length;
@@ -1019,6 +1042,13 @@ export function reassemble(
   }
 
   entry.parts.push(hs);
+  const source = this.currentPeerKey ?? "unknown";
+  const priorFromSource = entry.rxBytesByPeer.get(source) ?? 0;
+  // DTLSPlaintext header (13) + handshake header (12) + fragment
+  entry.rxBytesByPeer.set(
+    source,
+    priorFromSource + 13 + 12 + hs.fragment_length,
+  );
 
   // Coverage check + keep coveredBytes in sync for diagnostics / accounting
   const covered = new Uint8Array(entry.total);
@@ -1036,6 +1066,7 @@ export function reassemble(
   if (coveredCount < entry.total) return null;
 
   this.fragmentBuffer.delete(key);
+  this.currentMessagePriorRxBytes = priorFromSource;
   // Free the reservation charged at entry creation (full message length)
   this.fragmentBufferBytes -= entry.total;
   if (this.fragmentBufferBytes < 0) this.fragmentBufferBytes = 0;

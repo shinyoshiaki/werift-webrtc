@@ -28,6 +28,14 @@ PeerConfig.dtlsHandshakeValidation (DTLS 1.2 handshake validation).
 
 ***
 
+### keyExchange?
+
+> `optional` **keyExchange?**: [`DtlsKeyExchange`](../type-aliases/DtlsKeyExchange.md)
+
+PeerConfig.dtls.keyExchange (DTLS 1.3 key_share groups). Default `"classic"`.
+
+***
+
 ### maxEarlyAppDataBytes?
 
 > `optional` **maxEarlyAppDataBytes?**: `number`

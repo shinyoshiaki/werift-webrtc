@@ -132,13 +132,13 @@ describe("SPED notify sources / combined ServerHello re-fragment", () => {
         const engine = (
           server as unknown as {
             engine13?: {
-              pendingServerHello?: { bytes: Buffer };
+              pendingServerHello?: { bytes: Buffer }[];
               pendingFlight: { bytes: Buffer }[];
               pendingFlightSource?: unknown;
             };
           }
         ).engine13;
-        const serverHello = engine?.pendingServerHello?.bytes;
+        const serverHello = engine?.pendingServerHello?.[0]?.bytes;
         const first = engine?.pendingFlight[0]?.bytes;
         if (!engine?.pendingFlightSource || !serverHello || !first) {
           return;
@@ -248,13 +248,13 @@ describe("SPED notify sources / combined ServerHello re-fragment", () => {
         const engine = (
           server as unknown as {
             engine13?: {
-              pendingServerHello?: { bytes: Buffer };
+              pendingServerHello?: { bytes: Buffer }[];
               pendingServerHelloSource?: unknown;
               pendingFlightSource?: unknown;
             };
           }
         ).engine13;
-        const serverHello = engine?.pendingServerHello?.bytes;
+        const serverHello = engine?.pendingServerHello?.[0]?.bytes;
         if (
           !engine?.pendingFlightSource ||
           !engine.pendingServerHelloSource ||

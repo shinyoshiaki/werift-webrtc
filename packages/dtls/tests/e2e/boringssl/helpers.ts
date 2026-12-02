@@ -1,6 +1,21 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "child_process";
-import { existsSync, readFileSync } from "fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
+import { UdpTransport } from "../../../../common/src";
+import {
+  type Dtls13NamedGroups,
+  DtlsClient,
+  DtlsServer,
+  DtlsVersion,
+} from "../../../src";
+import { certPem, keyPem } from "../../fixture";
 
 /** Pinned BoringSSL revision (BORINGSSL_REVISION file is source of truth). */
 export const BORINGSSL_PIN_REVISION = (() => {
@@ -84,4 +99,438 @@ export async function waitForExit(
       resolve({ code, stdout, stderr });
     });
   });
+}
+
+/** Persist flight/alert diagnostics for failed interop runs (CI artifacts). */
+const INTEROP_LOG_DIR = join(tmpdir(), `werift-bssl-logs-${process.pid}`);
+export function interopLog(name: string, body: string) {
+  try {
+    mkdirSync(INTEROP_LOG_DIR, { recursive: true });
+    const path = join(INTEROP_LOG_DIR, `${name}.log`);
+    appendFileSync(path, body + "\n");
+    console.info(`[boringssl] log written: ${path}`);
+  } catch (e) {
+    console.error("[boringssl] failed to write log", e);
+  }
+}
+
+/**
+ * Native harness path (preferred). Built via ./build-bssl-echo.sh / fetch-and-build-boringssl.sh.
+ * Override: WERIFT_BORINGSSL_DTLS_ECHO
+ */
+export function resolveEchoPath(): string | undefined {
+  if (process.env.WERIFT_BORINGSSL_DTLS_ECHO) {
+    return process.env.WERIFT_BORINGSSL_DTLS_ECHO;
+  }
+  const local = join(__dirname, "dtls13_echo");
+  if (existsSync(local)) return local;
+  return undefined;
+}
+
+/**
+ * Options of `dtls13_echo` (see tools/boringssl-dtls13/native/dtls13_echo.c).
+ * Omitted fields keep the harness default: groups "X25519", expected group X25519.
+ */
+export interface EchoOptions {
+  /** `--groups`: SSL_CTX_set1_groups_list, e.g. "X25519MLKEM768:X25519". */
+  groups?: string;
+  /** `--expect-group`: name / number SSL_get_group_id must match, or "any". */
+  expectGroup?: string;
+  /** `--key-shares` (client): groups of the initial key_share. */
+  keyShares?: string;
+  /** `--server-preference` (server): pick the group by the server's order. */
+  serverPreference?: boolean;
+}
+
+function echoOptionArgs(o: EchoOptions = {}): string[] {
+  return [
+    ...(o.groups ? ["--groups", o.groups] : []),
+    ...(o.expectGroup ? ["--expect-group", o.expectGroup] : []),
+    ...(o.keyShares ? ["--key-shares", o.keyShares] : []),
+    ...(o.serverPreference ? ["--server-preference"] : []),
+  ];
+}
+
+export function spawnEcho(args: string[]): ChildProcessWithoutNullStreams {
+  const echoPath = resolveEchoPath();
+  if (!echoPath) {
+    throw new Error(
+      "dtls13_echo missing; run fetch-and-build-boringssl.sh or set WERIFT_BORINGSSL_DTLS_ECHO",
+    );
+  }
+  return spawn(echoPath, args, { stdio: ["pipe", "pipe", "pipe"] });
+}
+
+export function writeCerts() {
+  const dir = join(tmpdir(), `werift-bssl-${process.pid}-${Date.now()}`);
+  mkdirSync(dir, { recursive: true });
+  const certPath = join(dir, "cert.pem");
+  const keyPath = join(dir, "key.pem");
+  writeFileSync(certPath, certPem);
+  writeFileSync(keyPath, keyPem);
+  return { dir, certPath, keyPath };
+}
+
+/** What the harness reported from SSL_get_current_cipher / SSL_get_group_id. */
+export interface BsslNegotiated {
+  cipher: string;
+  groupName: string;
+  /** SSL_get_group_id (e.g. 0x11ec for X25519MLKEM768, 29 for X25519). */
+  groupId: number;
+  /** SSL_used_hello_retry_request. */
+  hrr: boolean;
+}
+
+/** Parses the `bssl-echo: negotiated ...` line of the harness stderr. */
+export function parseBsslNegotiated(
+  stderr: string,
+): BsslNegotiated | undefined {
+  const m =
+    /negotiated cipher=(\S+) group=(\S+) group_id=0x([0-9a-f]+) hrr=([01])/.exec(
+      stderr,
+    );
+  if (!m) return undefined;
+  return {
+    cipher: m[1],
+    groupName: m[2],
+    groupId: Number.parseInt(m[3], 16),
+    hrr: m[4] === "1",
+  };
+}
+
+/**
+ * Child stderr can arrive after the UDP echo; poll for the negotiated line
+ * rather than racing the pipe.
+ */
+async function waitForBsslNegotiated(
+  stderr: () => string,
+  timeoutMs: number,
+): Promise<BsslNegotiated> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const parsed = parseBsslNegotiated(stderr());
+    if (parsed) return parsed;
+    if (Date.now() > deadline) {
+      throw new Error(
+        `missing negotiated cipher/group in bssl stderr=${stderr()}`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+/** Result of one werift × BoringSSL handshake + echo round trip. */
+export interface InteropResult {
+  /** werift `negotiatedGroup` getter after the handshake. */
+  weriftGroup: number | undefined;
+  /** Harness report (SSL_get_group_id etc.). */
+  bssl: BsslNegotiated;
+  /** Application data the werift side received. */
+  received: string;
+  stderr: string;
+  stdout: string;
+}
+
+/**
+ * werift DtlsClient (DTLS 1.3 only) against a `dtls13_echo server`: handshake,
+ * send "hello-bssl", wait for the echo and the harness negotiated line.
+ */
+export async function weriftClientToBsslServer(params: {
+  logName: string;
+  namedGroups?: readonly Dtls13NamedGroups[];
+  echo?: EchoOptions;
+}): Promise<InteropResult> {
+  const { certPath, keyPath } = writeCerts();
+  const port = 45000 + Math.floor(Math.random() * 1000);
+
+  const serverProc = spawnEcho([
+    ...echoOptionArgs(params.echo),
+    "server",
+    String(port),
+    certPath,
+    keyPath,
+  ]);
+  let stderr = "";
+  let stdout = "";
+  serverProc.stderr.on("data", (d) => {
+    stderr += d.toString();
+  });
+  serverProc.stdout.on("data", (d) => {
+    stdout += d.toString();
+  });
+
+  await new Promise((r) => setTimeout(r, 200));
+
+  const transport = await UdpTransport.init("udp4");
+  transport.rinfo = { address: "127.0.0.1", port };
+
+  const client = new DtlsClient({
+    transport,
+    cert: certPem,
+    key: keyPem,
+    protocolVersions: [DtlsVersion.V1_3],
+    addressValidation: "none",
+    ...(params.namedGroups ? { namedGroups: params.namedGroups } : {}),
+  });
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const fail = (tag: string, msg: string) => {
+        clearTimeout(timer);
+        interopLog(`${params.logName}-${tag}`, msg);
+        reject(new Error(msg));
+      };
+      const timer = setTimeout(
+        () =>
+          fail("timeout", `BoringSSL server interop timeout\nstderr=${stderr}`),
+        15_000,
+      );
+      client.onConnect.subscribe(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      client.onError.subscribe((e) => {
+        fail("error", `${e.message}\nstderr=${stderr}`);
+      });
+      serverProc.on("exit", (code) => {
+        if (code !== 0 && code !== null) {
+          fail("exit", `bssl server exit ${code}\nstderr=${stderr}`);
+        }
+      });
+      client.connect().catch((e) => {
+        fail("connect", `${String(e)}\nstderr=${stderr}`);
+      });
+    });
+    const weriftGroup = client.negotiatedGroup;
+
+    const received = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const msg = `data exchange timeout\nstderr=${stderr}`;
+        interopLog(`${params.logName}-data`, msg);
+        reject(new Error(msg));
+      }, 5_000);
+      client.onData.subscribe((data) => {
+        clearTimeout(timer);
+        resolve(data.toString());
+      });
+      void client.send(Buffer.from("hello-bssl"));
+    });
+    const bssl = await waitForBsslNegotiated(() => stderr, 2_000);
+    interopLog(
+      `${params.logName}-ok`,
+      `handshake+bidirectional data ok weriftGroup=${weriftGroup}\nstderr=${stderr}`,
+    );
+    return { weriftGroup, bssl, received, stderr, stdout };
+  } finally {
+    client.close();
+    serverProc.kill("SIGTERM");
+  }
+}
+
+/**
+ * `dtls13_echo client` against a werift DtlsServer (DTLS 1.3 only): the server
+ * echoes the client's "hello-from-bssl", which the harness prints to stdout.
+ */
+export async function bsslClientToWeriftServer(params: {
+  logName: string;
+  namedGroups?: readonly Dtls13NamedGroups[];
+  echo?: EchoOptions;
+}): Promise<InteropResult> {
+  const { certPath, keyPath } = writeCerts();
+  const serverTransport = await UdpTransport.init("udp4");
+  const port = serverTransport.address.port;
+
+  const server = new DtlsServer({
+    transport: serverTransport,
+    cert: certPem,
+    key: keyPem,
+    protocolVersions: [DtlsVersion.V1_3],
+    addressValidation: "none",
+    ...(params.namedGroups ? { namedGroups: params.namedGroups } : {}),
+  });
+
+  let received = "";
+  const dataPromise = new Promise<void>((resolve) => {
+    server.onData.subscribe((d) => {
+      received = d.toString();
+      void server.send(d); // echo
+      resolve();
+    });
+  });
+
+  const clientProc = spawnEcho([
+    ...echoOptionArgs(params.echo),
+    "client",
+    "127.0.0.1",
+    String(port),
+    certPath,
+    keyPath,
+  ]);
+  let stderr = "";
+  let stdout = "";
+  clientProc.stderr.on("data", (d) => {
+    stderr += d.toString();
+  });
+  clientProc.stdout.on("data", (d) => {
+    stdout += d.toString();
+  });
+  const fail = (tag: string, msg: string) => {
+    interopLog(`${params.logName}-${tag}`, msg);
+    return new Error(msg);
+  };
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(
+          fail(
+            "timeout",
+            `BoringSSL client interop timeout\nstderr=${stderr}\nstdout=${stdout}`,
+          ),
+        );
+      }, 15_000);
+      server.onConnect.subscribe(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      server.onError.subscribe((e) => {
+        clearTimeout(timer);
+        reject(
+          fail("error", `${e.message}\nstderr=${stderr}\nstdout=${stdout}`),
+        );
+      });
+      clientProc.on("exit", (code) => {
+        if (code !== 0 && code !== null) {
+          clearTimeout(timer);
+          reject(
+            fail(
+              "exit",
+              `bssl client exit ${code}\nstderr=${stderr}\nstdout=${stdout}`,
+            ),
+          );
+        }
+      });
+    });
+    const weriftGroup = server.negotiatedGroup;
+
+    await Promise.race([
+      dataPromise,
+      new Promise<void>((_, reject) =>
+        setTimeout(
+          () =>
+            reject(
+              fail(
+                "no-data",
+                `server did not receive client app data\nstderr=${stderr}\nstdout=${stdout}`,
+              ),
+            ),
+          5_000,
+        ),
+      ),
+    ]);
+
+    // The client prints the echo response to stdout.
+    const deadline = Date.now() + 5_000;
+    while (!stdout.includes("hello-from-bssl")) {
+      if (Date.now() > deadline) {
+        throw fail(
+          "no-echo",
+          `client did not print echo response\nstdout=${stdout}\nstderr=${stderr}`,
+        );
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const bssl = await waitForBsslNegotiated(() => stderr, 2_000);
+    interopLog(
+      `${params.logName}-ok`,
+      `handshake+bidirectional data ok gotData=${received} weriftGroup=${weriftGroup}\nstdout=${stdout}\nstderr=${stderr}`,
+    );
+    return { weriftGroup, bssl, received, stderr, stdout };
+  } finally {
+    clientProc.kill("SIGTERM");
+    server.close();
+  }
+}
+
+/**
+ * werift DtlsClient against a `dtls13_echo server` whose handshake is expected
+ * to fail (e.g. no shared group). Resolves with the werift error and the
+ * harness exit code / stderr once both sides gave up.
+ */
+export async function weriftClientToBsslServerExpectFailure(params: {
+  logName: string;
+  namedGroups?: readonly Dtls13NamedGroups[];
+  echo?: EchoOptions;
+}): Promise<{
+  weriftError: Error;
+  bsslExitCode: number | null;
+  stderr: string;
+}> {
+  const { certPath, keyPath } = writeCerts();
+  const port = 45000 + Math.floor(Math.random() * 1000);
+
+  const serverProc = spawnEcho([
+    ...echoOptionArgs(params.echo),
+    "server",
+    String(port),
+    certPath,
+    keyPath,
+  ]);
+  let stderr = "";
+  serverProc.stderr.on("data", (d) => {
+    stderr += d.toString();
+  });
+  const exited = new Promise<number | null>((resolve) => {
+    serverProc.on("exit", (code) => resolve(code));
+  });
+
+  await new Promise((r) => setTimeout(r, 200));
+
+  const transport = await UdpTransport.init("udp4");
+  transport.rinfo = { address: "127.0.0.1", port };
+
+  const client = new DtlsClient({
+    transport,
+    cert: certPem,
+    key: keyPem,
+    protocolVersions: [DtlsVersion.V1_3],
+    addressValidation: "none",
+    ...(params.namedGroups ? { namedGroups: params.namedGroups } : {}),
+  });
+
+  try {
+    const weriftError = await new Promise<Error>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const msg = `expected handshake failure, got none\nstderr=${stderr}`;
+        interopLog(`${params.logName}-timeout`, msg);
+        reject(new Error(msg));
+      }, 15_000);
+      client.onConnect.subscribe(() => {
+        clearTimeout(timer);
+        const msg = `handshake unexpectedly succeeded\nstderr=${stderr}`;
+        interopLog(`${params.logName}-connected`, msg);
+        reject(new Error(msg));
+      });
+      client.onError.subscribe((e) => {
+        clearTimeout(timer);
+        resolve(e);
+      });
+      client.connect().catch((e) => {
+        clearTimeout(timer);
+        resolve(e instanceof Error ? e : new Error(String(e)));
+      });
+    });
+    const bsslExitCode = await Promise.race([
+      exited,
+      new Promise<null>((r) => setTimeout(() => r(null), 5_000)),
+    ]);
+    interopLog(
+      `${params.logName}-ok`,
+      `expected failure: ${weriftError.message}\nbssl exit=${bsslExitCode}\nstderr=${stderr}`,
+    );
+    return { weriftError, bsslExitCode, stderr };
+  } finally {
+    client.close();
+    serverProc.kill("SIGTERM");
+  }
 }

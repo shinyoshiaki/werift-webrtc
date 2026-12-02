@@ -9,7 +9,7 @@
 import type { DeepSearchConfig } from "../../../pbt/src";
 
 const config: DeepSearchConfig = {
-  // 1 seed あたりの時間が長い順 (実時間の handshake、乱択の Flight3 判定、純粋な規則)。
+  // 1 seed あたりの時間が長い順 (実時間の handshake (DTLS 1.2 / 1.3 hybrid)、乱択の Flight3 判定、純粋な規則)。
   suites: {
     handshake: {
       file: "tests/pbt/handshake/handshakeProperty.test.ts",
@@ -21,9 +21,18 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_DTLS_TAMPER",
       seeds: 200,
     },
+    hybridHandshake: {
+      file: "tests/pbt/hybridHandshake/hybridHandshakeProperty.test.ts",
+      prefix: "WERIFT_DTLS_HYBRID_HANDSHAKE",
+      seeds: 200,
+    },
     helloVerifyRequest: {
       file: "tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts",
       prefix: "WERIFT_DTLS_HVR",
+    },
+    keyShare: {
+      file: "tests/pbt/keyShare/keyShareProperty.test.ts",
+      prefix: "WERIFT_DTLS_KEY_SHARE",
     },
     recordPacking: {
       file: "tests/pbt/recordPacking/recordPackingProperty.test.ts",

@@ -102,10 +102,32 @@ each).
 
 ### namedGroups?
 
-> `optional` **namedGroups?**: readonly [`NamedCurveAlgorithms`](../type-aliases/NamedCurveAlgorithms.md)[]
+> `optional` **namedGroups?**: readonly [`Dtls13NamedGroups`](../type-aliases/Dtls13NamedGroups.md)[]
 
-DTLS 1.3 named groups preference order (key_share).
-Default: X25519 then P-256. Use `[NamedCurveAlgorithm.secp256r1_23]` for P-256 only.
+DTLS 1.3 named groups preference order (key_share). DTLS 1.2 ignores it.
+Default: X25519 then P-256 (`[NamedCurveAlgorithm.x25519_29,
+NamedCurveAlgorithm.secp256r1_23]`). Use `[NamedCurveAlgorithm.secp256r1_23]`
+for P-256 only.
+
+Hybrid post-quantum key exchange (opt-in, DTLS 1.3 only):
+- preferred: `[HybridNamedGroup.X25519MLKEM768, NamedCurveAlgorithm.x25519_29,
+  NamedCurveAlgorithm.secp256r1_23]` — the client sends X25519MLKEM768 and
+  X25519 shares; a peer without hybrid support completes with X25519.
+- required: `[HybridNamedGroup.X25519MLKEM768]` — a peer without hybrid
+  support fails with handshake_failure (never a silent ECDHE fallback).
+
+Only the key exchange is post-quantum; certificates, CertificateVerify and
+fingerprints stay RSA / ECDSA. The hybrid ClientHello (~1.5 KB) and
+ServerHello (~1.2 KB) span several datagrams at the default mtu.
+X25519MLKEM768 needs ML-KEM-768 in `node:crypto` (Node.js 24.7+ with
+OpenSSL 3.5+); on other runtimes, and without DTLS 1.3 in
+`protocolVersions`, the constructor throws. Check
+`isX25519MLKEM768Supported()` to build the list. `negotiatedGroup` reports
+the group in use.
+
+#### See
+
+tests/e2e/self13_hybrid.test.ts "client hybrid required × classic server fails with handshake_failure"
 
 ***
 

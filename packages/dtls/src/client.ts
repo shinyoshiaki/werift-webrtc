@@ -1,15 +1,15 @@
 import type { DtlsHandshakeCarrier } from "./carrier/types";
-import {
-  CipherSuite,
-  NamedCurveAlgorithm,
-  type NamedCurveAlgorithms,
-} from "./cipher/const";
-import { generateKeyPair } from "./cipher/namedCurve";
+import { CipherSuite, type Dtls13NamedGroups } from "./cipher/const";
 import {
   HandshakeVerificationError,
   SERVER_SENT_NO_CERTIFICATE,
 } from "./cipher/signature12";
 import { SessionType } from "./cipher/suites/abstract";
+import {
+  createClientKeyShare,
+  DEFAULT_DTLS13_NAMED_GROUPS,
+  initialKeyShareGroups,
+} from "./cipher/tls13/keyExchange";
 import { COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE } from "./context/dtls";
 import {
   Dtls13Connection,
@@ -887,15 +887,13 @@ export class DtlsClient extends DtlsSocket {
     gen = this.associationGen,
   ) {
     if (!this.isDualCookiePathActive(gen)) return;
-    const named =
-      this.options.namedGroups?.length && this.options.namedGroups.length > 0
-        ? ([...this.options.namedGroups] as NamedCurveAlgorithms[])
-        : ([
-            NamedCurveAlgorithm.x25519_29,
-            NamedCurveAlgorithm.secp256r1_23,
-          ] as NamedCurveAlgorithms[]);
-    const group = named[0];
-    const keyPair = generateKeyPair(group);
+    const named: Dtls13NamedGroups[] = this.options.namedGroups?.length
+      ? [...this.options.namedGroups]
+      : [...DEFAULT_DTLS13_NAMED_GROUPS];
+    // Same key_share rule as the 1.3 engine (hybrid first → hybrid + classic).
+    // A DTLS 1.2 server ignores key_share and the unknown 0x11ec in
+    // supported_groups; 1.2 ServerKeyExchange never accepts a hybrid group.
+    const keyShares = initialKeyShareGroups(named).map(createClientKeyShare);
     const curves = EllipticCurves.createEmpty();
     curves.data = named as any;
 
@@ -909,8 +907,9 @@ export class DtlsClient extends DtlsSocket {
     const extensions = [
       SupportedVersions.forClient(wireVersions).clientExtension,
       curves.extension,
-      KeyShare.forClient([{ group, keyExchange: keyPair.publicKey }])
-        .clientExtension,
+      KeyShare.forClient(
+        keyShares.map((s) => ({ group: s.group, keyExchange: s.keyExchange })),
+      ).clientExtension,
       SignatureAlgorithms.create(schemes).extension,
       ...this.extensions.filter(
         (e) =>
@@ -947,12 +946,7 @@ export class DtlsClient extends DtlsSocket {
     const body = hello.serialize();
     this.dualResume = {
       clientHelloBody: Buffer.from(body),
-      keyPair: {
-        publicKey: Buffer.from(keyPair.publicKey),
-        privateKey: Buffer.from(keyPair.privateKey),
-        curve: group,
-      },
-      group,
+      keyShares,
     };
 
     // Flight retransmit until HVR (flight 3) or we stop on 1.3 resume

@@ -1,75 +1,43 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "child_process";
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
-import { UdpTransport } from "../../../../common/src";
-import { DtlsClient, DtlsServer, DtlsVersion } from "../../../src";
-import { certPem, keyPem } from "../../fixture";
+import { existsSync } from "fs";
+import {
+  HybridNamedGroup,
+  isX25519MLKEM768Supported,
+  NamedCurveAlgorithm,
+} from "../../../src";
 import {
   BORINGSSL_PIN_REVISION,
+  bsslClientToWeriftServer,
   readBuiltRevision,
   resolveBsslPath,
+  resolveEchoPath,
+  weriftClientToBsslServer,
+  weriftClientToBsslServerExpectFailure,
 } from "./helpers";
 
-/** Persist flight/alert diagnostics for failed interop runs (CI artifacts). */
-const INTEROP_LOG_DIR = join(tmpdir(), `werift-bssl-logs-${process.pid}`);
-function interopLog(name: string, body: string) {
-  try {
-    mkdirSync(INTEROP_LOG_DIR, { recursive: true });
-    const path = join(INTEROP_LOG_DIR, `${name}.log`);
-    appendFileSync(path, body + "\n");
-    console.info(`[boringssl] log written: ${path}`);
-  } catch (e) {
-    console.error("[boringssl] failed to write log", e);
-  }
-}
+const X25519MLKEM768 = HybridNamedGroup.X25519MLKEM768;
+const X25519 = NamedCurveAlgorithm.x25519_29;
+const P256 = NamedCurveAlgorithm.secp256r1_23;
 
-/**
- * Native harness path (preferred). Built via ./build-bssl-echo.sh / fetch-and-build-boringssl.sh.
- * Override: WERIFT_BORINGSSL_DTLS_ECHO
- */
-function resolveEchoPath(): string | undefined {
-  if (process.env.WERIFT_BORINGSSL_DTLS_ECHO) {
-    return process.env.WERIFT_BORINGSSL_DTLS_ECHO;
-  }
-  const local = join(__dirname, "dtls13_echo");
-  if (existsSync(local)) return local;
-  return undefined;
-}
+/** werift `namedGroups` of each opt-in mode. */
+const hybridPreferred = [X25519MLKEM768, X25519, P256];
+const hybridRequired = [X25519MLKEM768];
+/** Classic first, hybrid also supported: the initial key_share is X25519 only. */
+const classicFirstHybridSupported = [X25519, X25519MLKEM768];
 
 const echoPath = resolveEchoPath();
 const bsslPath = resolveBsslPath();
 const hasHarness = !!echoPath;
+/** ML-KEM-768 in node:crypto (Node.js 24.7+ with OpenSSL 3.5+). */
+const hybridSupported = isX25519MLKEM768Supported();
 /**
  * Require harness only when explicitly opted in (dedicated CI job sets this).
  * Do NOT key off CI=true — the main `build` job runs npm test without the
  * BoringSSL pin build; only `dtls13-boringssl` must enforce interop.
  */
 const requireHarness = process.env.WERIFT_REQUIRE_BORINGSSL === "1";
-const describeBssl = hasHarness
-  ? describe
-  : requireHarness
-    ? describe
-    : describe.skip;
-
-function spawnEcho(args: string[]): ChildProcessWithoutNullStreams {
-  if (!echoPath) {
-    throw new Error(
-      "dtls13_echo missing; run fetch-and-build-boringssl.sh or set WERIFT_BORINGSSL_DTLS_ECHO",
-    );
-  }
-  return spawn(echoPath, args, { stdio: ["pipe", "pipe", "pipe"] });
-}
-
-function writeCerts() {
-  const dir = join(tmpdir(), `werift-bssl-${process.pid}-${Date.now()}`);
-  mkdirSync(dir, { recursive: true });
-  const certPath = join(dir, "cert.pem");
-  const keyPath = join(dir, "key.pem");
-  writeFileSync(certPath, certPem);
-  writeFileSync(keyPath, keyPem);
-  return { dir, certPath, keyPath };
-}
+const describeBssl = hasHarness || requireHarness ? describe : describe.skip;
+const describeHybrid =
+  (hasHarness && hybridSupported) || requireHarness ? describe : describe.skip;
 
 describe("e2e/boringssl harness gate", () => {
   test("CI requires dtls13_echo harness (P0 interop)", () => {
@@ -86,6 +54,20 @@ describe("e2e/boringssl harness gate", () => {
       );
     }
     expect(BORINGSSL_PIN_REVISION.length).toBeGreaterThan(8);
+  });
+
+  test("required interop runs on a runtime with ML-KEM-768 (X25519MLKEM768 interop)", () => {
+    // Act / Assert: 必須モードでは hybrid の interop を黙って skip させない
+    if (requireHarness) {
+      expect(
+        hybridSupported,
+        "X25519MLKEM768 interop needs node:crypto ML-KEM-768 (Node.js 24.7+ with OpenSSL 3.5+)",
+      ).toBe(true);
+    } else if (!hybridSupported) {
+      console.info(
+        "[boringssl] hybrid interop skipped: node:crypto has no ML-KEM-768",
+      );
+    }
   });
 
   test("built revision matches pin when .built-revision present", () => {
@@ -114,220 +96,158 @@ describeBssl("e2e/boringssl DTLS 1.3 interop", () => {
   });
 
   test("werift client connects to BoringSSL DTLS 1.3 server with bidirectional data", async () => {
-    // Arrange: 前提を準備する
-    const { certPath, keyPath } = writeCerts();
-    const port = 45000 + Math.floor(Math.random() * 1000);
-
-    const serverProc = spawnEcho(["server", String(port), certPath, keyPath]);
-    let stderr = "";
-    serverProc.stderr.on("data", (d) => {
-      stderr += d.toString();
+    // Act: 既定設定 (X25519) でハンドシェイクし、データを往復させる
+    const result = await weriftClientToBsslServer({
+      logName: "werift-client-bssl-server",
     });
 
-    await new Promise((r) => setTimeout(r, 200));
-
-    const transport = await UdpTransport.init("udp4");
-    transport.rinfo = { address: "127.0.0.1", port };
-
-    const client = new DtlsClient({
-      transport,
-      cert: certPem,
-      key: keyPem,
-      protocolVersions: [DtlsVersion.V1_3],
-      addressValidation: "none",
-    });
-
-    try {
-      // Act: ハンドシェイクを検証する
-      await new Promise<void>(async (resolve, reject) => {
-        const timer = setTimeout(() => {
-          const msg = `BoringSSL server interop timeout\nstderr=${stderr}`;
-          interopLog("werift-client-bssl-server-timeout", msg);
-          reject(new Error(msg));
-        }, 15_000);
-        client.onConnect.subscribe(() => {
-          clearTimeout(timer);
-          resolve();
-        });
-        client.onError.subscribe((e) => {
-          clearTimeout(timer);
-          const msg = `${e.message}\nstderr=${stderr}`;
-          interopLog("werift-client-bssl-server-error", msg);
-          reject(new Error(msg));
-        });
-        try {
-          await client.connect();
-        } catch (e) {
-          clearTimeout(timer);
-          interopLog(
-            "werift-client-bssl-server-connect",
-            String(e) + "\n" + stderr,
-          );
-          reject(e);
-        }
-      });
-
-      // Assert: 双方向データ（echo）
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          const msg = `data exchange timeout\nstderr=${stderr}`;
-          interopLog("werift-client-bssl-server-data", msg);
-          reject(new Error(msg));
-        }, 5_000);
-        client.onData.subscribe((data) => {
-          expect(data.toString()).toBe("hello-bssl");
-          clearTimeout(timer);
-          resolve();
-        });
-        void client.send(Buffer.from("hello-bssl"));
-      });
-      // Child stderr can arrive after the UDP echo; wait rather than racing the pipe.
-      await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 2_000;
-        const tick = () => {
-          if (
-            /negotiated cipher=TLS_AES_128_GCM_SHA256/.test(stderr) &&
-            /group=X25519/.test(stderr)
-          ) {
-            resolve();
-            return;
-          }
-          if (Date.now() > deadline) {
-            reject(
-              new Error(
-                `missing negotiated cipher/group in server stderr=${stderr}`,
-              ),
-            );
-            return;
-          }
-          setTimeout(tick, 20);
-        };
-        tick();
-      });
-      interopLog(
-        "werift-client-bssl-server-ok",
-        `handshake+bidirectional data ok\nstderr=${stderr}`,
-      );
-    } finally {
-      client.close();
-      serverProc.kill("SIGTERM");
-    }
+    // Assert: echo が返り、BoringSSL 側も TLS_AES_128_GCM_SHA256 / X25519 を報告する
+    expect(result.received).toBe("hello-bssl");
+    expect(result.bssl.cipher).toBe("TLS_AES_128_GCM_SHA256");
+    expect(result.bssl.groupId).toBe(X25519);
+    expect(result.weriftGroup).toBe(X25519);
   }, 25_000);
 
   test("BoringSSL client → werift server: must receive client data and echo response", async () => {
-    // Arrange: 前提を準備する
-    const { certPath, keyPath } = writeCerts();
-    const serverTransport = await UdpTransport.init("udp4");
-    const port = serverTransport.address.port;
-
-    const server = new DtlsServer({
-      transport: serverTransport,
-      cert: certPem,
-      key: keyPem,
-      protocolVersions: [DtlsVersion.V1_3],
-      addressValidation: "none",
+    // Act: BoringSSL client から既定設定 (X25519) で接続する
+    const result = await bsslClientToWeriftServer({
+      logName: "bssl-client-werift-server",
     });
 
-    let gotData = "";
-    let dataResolve: (() => void) | undefined;
-    const dataPromise = new Promise<void>((resolve) => {
-      dataResolve = resolve;
-    });
-    server.onData.subscribe((d) => {
-      gotData = d.toString();
-      void server.send(d); // echo
-      dataResolve?.();
-    });
-
-    const clientProc = spawnEcho([
-      "client",
-      "127.0.0.1",
-      String(port),
-      certPath,
-      keyPath,
-    ]);
-    let stderr = "";
-    let stdout = "";
-    clientProc.stderr.on("data", (d) => {
-      stderr += d.toString();
-    });
-    clientProc.stdout.on("data", (d) => {
-      stdout += d.toString();
-    });
-
-    try {
-      // Act: 相互接続を検証する
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          const msg = `BoringSSL client interop timeout\nstderr=${stderr}\nstdout=${stdout}`;
-          interopLog("bssl-client-werift-server-timeout", msg);
-          reject(new Error(msg));
-        }, 15_000);
-        server.onConnect.subscribe(() => {
-          clearTimeout(timer);
-          resolve();
-        });
-        server.onError.subscribe((e) => {
-          clearTimeout(timer);
-          const msg = `${e.message}\nstderr=${stderr}\nstdout=${stdout}`;
-          interopLog("bssl-client-werift-server-error", msg);
-          reject(new Error(msg));
-        });
-        clientProc.on("exit", (code) => {
-          if (code !== 0 && code !== null) {
-            clearTimeout(timer);
-            const msg = `bssl client exit ${code}\nstderr=${stderr}\nstdout=${stdout}`;
-            interopLog("bssl-client-werift-server-exit", msg);
-            reject(new Error(msg));
-          }
-        });
-      });
-
-      // Assert: サーバが client 送信データを必ず受信
-      await Promise.race([
-        dataPromise,
-        new Promise<void>((_, reject) =>
-          setTimeout(() => {
-            const msg = `server did not receive client app data\nstderr=${stderr}\nstdout=${stdout}`;
-            interopLog("bssl-client-werift-server-no-data", msg);
-            reject(new Error(msg));
-          }, 5_000),
-        ),
-      ]);
-      expect(gotData).toContain("hello-from-bssl");
-
-      // Assert: client が echo を受信（stdout に出力）
-      await new Promise<void>((resolve, reject) => {
-        const deadline = Date.now() + 5_000;
-        const tick = () => {
-          if (stdout.includes("hello-from-bssl")) {
-            resolve();
-            return;
-          }
-          if (Date.now() > deadline) {
-            const msg = `client did not print echo response\nstdout=${stdout}\nstderr=${stderr}`;
-            interopLog("bssl-client-werift-server-no-echo", msg);
-            reject(new Error(msg));
-            return;
-          }
-          setTimeout(tick, 50);
-        };
-        tick();
-      });
-      // Peer may send close_notify after app data; association teardown sets
-      // connected=false intentionally (public lifecycle parity with local close).
-      expect(gotData).toContain("hello-from-bssl");
-      expect(stderr).toMatch(/negotiated cipher=TLS_AES_128_GCM_SHA256/);
-      expect(stderr).toMatch(/group=X25519/);
-      interopLog(
-        "bssl-client-werift-server-ok",
-        `handshake+bidirectional data ok gotData=${gotData}\nstdout=${stdout}\nstderr=${stderr}`,
-      );
-    } finally {
-      clientProc.kill("SIGTERM");
-      server.close();
-    }
+    // Assert: server が client のデータを受け取り、client が echo を受け取る
+    expect(result.received).toContain("hello-from-bssl");
+    expect(result.stdout).toContain("hello-from-bssl");
+    expect(result.bssl.cipher).toBe("TLS_AES_128_GCM_SHA256");
+    expect(result.bssl.groupId).toBe(X25519);
+    expect(result.weriftGroup).toBe(X25519);
   }, 30_000);
+});
+
+describeHybrid("e2e/boringssl DTLS 1.3 X25519MLKEM768 interop", () => {
+  test("werift client (hybrid preferred) × BoringSSL server (hybrid preferred): X25519MLKEM768", async () => {
+    // Act: 双方 hybrid 優先で接続する (werift は hybrid + X25519 の key_share を送る)
+    const result = await weriftClientToBsslServer({
+      logName: "hybrid-werift-client-bssl-server",
+      namedGroups: hybridPreferred,
+      echo: { groups: "X25519MLKEM768:X25519", expectGroup: "X25519MLKEM768" },
+    });
+
+    // Assert: SSL_get_group_id と werift の negotiatedGroup がともに 0x11EC、HRR なし
+    expect(result.received).toBe("hello-bssl");
+    expect(result.bssl.groupId).toBe(0x11ec);
+    expect(result.bssl.hrr).toBe(false);
+    expect(result.weriftGroup).toBe(X25519MLKEM768);
+  }, 25_000);
+
+  test("BoringSSL client (hybrid preferred) × werift server (hybrid preferred): X25519MLKEM768", async () => {
+    // Act: BoringSSL client が hybrid + X25519 の key_share を送る
+    const result = await bsslClientToWeriftServer({
+      logName: "hybrid-bssl-client-werift-server",
+      namedGroups: hybridPreferred,
+      echo: { groups: "X25519MLKEM768:X25519", expectGroup: "X25519MLKEM768" },
+    });
+
+    // Assert: 双方が 0x11EC を報告し、アプリケーションデータが往復する
+    expect(result.received).toContain("hello-from-bssl");
+    expect(result.stdout).toContain("hello-from-bssl");
+    expect(result.bssl.groupId).toBe(0x11ec);
+    expect(result.bssl.hrr).toBe(false);
+    expect(result.weriftGroup).toBe(X25519MLKEM768);
+  }, 30_000);
+
+  test("werift client (hybrid required) × BoringSSL server (hybrid preferred): X25519MLKEM768", async () => {
+    // Act: werift は hybrid の key_share 1 つだけを送る
+    const result = await weriftClientToBsslServer({
+      logName: "hybrid-required-werift-client-bssl-server",
+      namedGroups: hybridRequired,
+      echo: { groups: "X25519MLKEM768:X25519", expectGroup: "X25519MLKEM768" },
+    });
+
+    // Assert: 0x11EC が交渉される
+    expect(result.bssl.groupId).toBe(0x11ec);
+    expect(result.weriftGroup).toBe(X25519MLKEM768);
+  }, 25_000);
+
+  test("fallback: werift client (hybrid preferred) × BoringSSL server (X25519 only): X25519", async () => {
+    // Act: BoringSSL server は X25519 だけを許可する
+    const result = await weriftClientToBsslServer({
+      logName: "fallback-werift-client-bssl-server",
+      namedGroups: hybridPreferred,
+      echo: { groups: "X25519", expectGroup: "X25519" },
+    });
+
+    // Assert: hybrid 優先の werift が HRR なしで X25519 にフォールバックする
+    expect(result.received).toBe("hello-bssl");
+    expect(result.bssl.groupId).toBe(X25519);
+    expect(result.bssl.hrr).toBe(false);
+    expect(result.weriftGroup).toBe(X25519);
+  }, 25_000);
+
+  test("fallback: BoringSSL client (X25519 only) × werift server (hybrid preferred): X25519", async () => {
+    // Act: BoringSSL client は X25519 だけを広告する
+    const result = await bsslClientToWeriftServer({
+      logName: "fallback-bssl-client-werift-server",
+      namedGroups: hybridPreferred,
+      echo: { groups: "X25519", expectGroup: "X25519" },
+    });
+
+    // Assert: werift server が X25519 を選ぶ
+    expect(result.stdout).toContain("hello-from-bssl");
+    expect(result.bssl.groupId).toBe(X25519);
+    expect(result.weriftGroup).toBe(X25519);
+  }, 30_000);
+
+  test("HRR: BoringSSL server (server preference, hybrid first) asks the X25519-first werift client for X25519MLKEM768", async () => {
+    // Act: werift は X25519 の key_share だけを送り、BoringSSL server が HRR で 0x11EC を要求する
+    const result = await weriftClientToBsslServer({
+      logName: "hrr-werift-client-bssl-server",
+      namedGroups: classicFirstHybridSupported,
+      echo: {
+        groups: "X25519MLKEM768:X25519",
+        expectGroup: "X25519MLKEM768",
+        serverPreference: true,
+      },
+    });
+
+    // Assert: CH2 の hybrid key_share (1216 B) で 0x11EC が交渉される
+    expect(result.received).toBe("hello-bssl");
+    expect(result.bssl.groupId).toBe(0x11ec);
+    expect(result.bssl.hrr).toBe(true);
+    expect(result.weriftGroup).toBe(X25519MLKEM768);
+  }, 25_000);
+
+  test("HRR: werift server (hybrid preferred) asks the X25519-share BoringSSL client for X25519MLKEM768", async () => {
+    // Act: BoringSSL client は両グループを広告するが key_share は X25519 だけ
+    const result = await bsslClientToWeriftServer({
+      logName: "hrr-bssl-client-werift-server",
+      namedGroups: hybridPreferred,
+      echo: {
+        groups: "X25519MLKEM768:X25519",
+        keyShares: "X25519",
+        expectGroup: "X25519MLKEM768",
+      },
+    });
+
+    // Assert: werift server の HRR で 0x11EC が交渉される
+    expect(result.stdout).toContain("hello-from-bssl");
+    expect(result.bssl.groupId).toBe(0x11ec);
+    expect(result.bssl.hrr).toBe(true);
+    expect(result.weriftGroup).toBe(X25519MLKEM768);
+  }, 30_000);
+
+  test("downgrade refused: werift client (hybrid required) × BoringSSL server (X25519 only) fails", async () => {
+    // Act: 共通グループがない組み合わせで接続する
+    const result = await weriftClientToBsslServerExpectFailure({
+      logName: "hybrid-required-werift-client-bssl-x25519-server",
+      namedGroups: hybridRequired,
+      echo: { groups: "X25519", expectGroup: "any" },
+    });
+
+    // Assert: werift がエラーを通知し、BoringSSL は共通グループなしで失敗する
+    expect(result.weriftError.message).toMatch(/HandshakeFailure/);
+    expect(result.bsslExitCode).toBe(1);
+    expect(result.stderr).toMatch(/NO_SHARED_GROUP/);
+  }, 25_000);
 });
 
 if (!hasHarness && !requireHarness) {

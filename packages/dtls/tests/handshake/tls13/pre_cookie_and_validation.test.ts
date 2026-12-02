@@ -4,6 +4,8 @@ import { UdpTransport } from "../../../../common/src";
 import { DtlsClient, DtlsServer, DtlsVersion } from "../../../src";
 import { CipherSuite, NamedCurveAlgorithm } from "../../../src/cipher/const";
 import { generateKeyPair } from "../../../src/cipher/namedCurve";
+import { SessionType } from "../../../src/cipher/suites/abstract";
+import { Dtls13Connection } from "../../../src/engine/v1_3/connection";
 import {
   ADDRESS_COOKIE_LENGTH,
   CookieExtension,
@@ -23,6 +25,7 @@ import { ClientHello } from "../../../src/handshake/message/client/hello";
 import { CertificateVerify13 } from "../../../src/handshake/message/tls13/certificateVerify";
 import { DtlsRandom } from "../../../src/handshake/random";
 import { ContentType } from "../../../src/record/const";
+import { FragmentedHandshake } from "../../../src/record/message/fragment";
 import { serializePlaintextRecord } from "../../../src/record/v1_3/record";
 import { DTLS_1_3_VERSION, WireVersion } from "../../../src/version";
 import {
@@ -32,6 +35,7 @@ import {
   ecdsaP256KeyPem,
   keyPem,
 } from "../../fixture";
+import { createDtlsPair } from "../../utils";
 
 describe("P1: pre-cookie multi-source must not wipe legitimate CH1", () => {
   test("A→valid CH, B→missing signature_algorithms CH, A still completes cookie path", async () => {
@@ -680,5 +684,41 @@ describe("P2/P3: strict cookie and CertificateVerify codecs", () => {
     expect(() => CertificateVerify13.deSerialize(body)).toThrow(
       /length mismatch/i,
     );
+  });
+});
+
+describe("P1: a refused pre-cookie ClientHello keeps the receive state", () => {
+  test("a refused duplicate ClientHello1 does not rewind message_seq past a queued ClientHello2", async () => {
+    // Arrange: 未関連付けの dtls-cookie server engine。CH1 は処理済み（次は seq 1）で、
+    // seq 2 のメッセージが受信箱に待っている
+    const { serverTransport } = createDtlsPair();
+    const engine = new Dtls13Connection(
+      {
+        transport: serverTransport,
+        cert: certPem,
+        key: keyPem,
+        addressValidation: "dtls-cookie",
+      },
+      SessionType.SERVER,
+    );
+    const ch1 = FragmentedHandshake.deSerialize(
+      build13ClientHelloRecord().subarray(13),
+    );
+    const queued = { handshake: ch1, epoch: 0 };
+    engine.nextReceiveSeq = 1;
+    engine.handshakeInbox.set(2, queued);
+    const refusal = new Error("anti-amplification: budget exhausted");
+    engine.dispatchHandshake = async () => {
+      throw refusal;
+    };
+
+    // Act: 重複した CH1（seq 0）が拒否される
+    const result = engine.enqueueHandshake(ch1, 0);
+
+    // Assert: 例外は伝わるが、受信位置（seq 1）と待機中のメッセージは元に戻る
+    await expect(result).rejects.toBe(refusal);
+    expect(engine.nextReceiveSeq).toBe(1);
+    expect([...engine.handshakeInbox.entries()]).toEqual([[2, queued]]);
+    engine.close();
   });
 });

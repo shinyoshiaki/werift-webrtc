@@ -48,6 +48,29 @@ const cookieHrr = new RTCPeerConnection({
 
 `getStats()` transport `tlsVersion` is `"DTLS 1.2"` or `"DTLS 1.3"`. Successful DTLS 1.3 reports `dtlsCipher` `"TLS_AES_128_GCM_SHA256"`.
 
+### Hybrid post-quantum key exchange (DTLS 1.3, opt-in)
+
+`dtls.keyExchange` selects the DTLS 1.3 key exchange. The default `"classic"` (same as omitting it) keeps X25519, then P-256. The hybrid group X25519MLKEM768 (ML-KEM-768 combined with X25519, TLS NamedGroup `0x11EC`) is opt-in:
+
+- `"hybrid-preferred"`: X25519MLKEM768 first, then X25519 and P-256. As the DTLS client werift sends an X25519MLKEM768 and an X25519 key share, so a peer without hybrid support completes with X25519 without an extra round trip.
+- `"hybrid-required"`: X25519MLKEM768 only. A peer without hybrid support fails the handshake with `handshake_failure` (the DTLS transport and the connection become `"failed"`); it never falls back to ECDHE silently.
+
+```ts
+import { DtlsVersion, isX25519MLKEM768Supported, RTCPeerConnection } from "werift";
+
+const pc = new RTCPeerConnection({
+  dtls: {
+    protocolVersions: [DtlsVersion.V1_3],
+    keyExchange: isX25519MLKEM768Supported() ? "hybrid-preferred" : "classic",
+  },
+});
+```
+
+- Only the key exchange is post-quantum. It protects recorded traffic against later decryption (harvest-now-decrypt-later). Certificates, CertificateVerify signatures and the SDP `a=fingerprint` stay RSA / ECDSA, so authentication is not post-quantum.
+- The hybrid modes need DTLS 1.3 in `dtls.protocolVersions` (`[1.3]` or `[1.3, 1.2]`; a connection that falls back to DTLS 1.2 uses its usual ECDHE curves). They also need ML-KEM-768 in `node:crypto`: Node.js 24.7+ built with OpenSSL 3.5+ (not Node.js 22). Otherwise the constructor and `setConfiguration()` throw, and the configuration stays unchanged. `isX25519MLKEM768Supported()` checks the runtime. `keyExchange` cannot be changed after a DTLS transport is created.
+- The hybrid ClientHello (about 1.5 KB) and ServerHello (about 1.2 KB) do not fit one 1200-byte handshake datagram. Each is sent as several fragments. With `sped: true` the fragments ride the ICE Binding requests and responses like any other flight, and the handshake stays on SPED.
+- The transport stats report the negotiated group in `warpTlsGroup` as an IANA TLS Supported Groups name: `"X25519MLKEM768"`, `"x25519"` or `"secp256r1"` (for DTLS 1.2, the ECDHE curve). This field is werift-specific: webrtc-stats `RTCTransportStats` has no key exchange group member.
+
 ## DTLS early application-data limits
 
 Application data that arrives before the peer is authenticated is held, never delivered, until authentication completes: DTLS 1.2 records that overtook the peer's Finished (delivered once it verified), DTLS 1.3 early records, and data waiting for the SDP fingerprint check. `dtls.maxEarlyAppDataRecords` / `dtls.maxEarlyAppDataBytes` set how much each DTLS transport holds (default 256 records / 256 KiB; data over the limit is dropped). Each value must be a positive integer or `EARLY_APP_DATA_UNLIMITED` (`Infinity`, no cap; the 2 s retention still applies). Another value (an explicit `null` included) throws from the constructor and `setConfiguration()`, which leave the configuration unchanged. The limits cannot be changed after a DTLS transport is created; passing the effective values again (an omitted limit is the default) is allowed.

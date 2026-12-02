@@ -1,6 +1,7 @@
 import { createHandshakeDatagram } from "../../carrier/direct";
 import type { AckRecordNumber } from "../../handshake/message/tls13/ack";
 import { DtlsAck } from "../../handshake/message/tls13/ack";
+import type { TransportSendOptions } from "../../imports/common";
 import { AlertDesc, ContentType } from "../../record/const";
 import { FragmentedHandshake } from "../../record/message/fragment";
 import {
@@ -70,16 +71,46 @@ function packRecordsIntoDatagrams(
 }
 
 /**
- * Epoch-0 ServerHello datagrams under `mtu`. Uses the original record when it
+ * ServerHello handshake message as epoch-0 records (each fragment at most
+ * `mtu` − record / handshake headers) packed into datagrams of at most `mtu`.
+ * A ServerHello that fits stays a single record (the classic ECDHE wire); the
+ * hybrid X25519MLKEM768 ServerHello (~1.2 KB) is split at a smaller MTU.
+ * Returns undefined when `mtu` leaves no room for a fragment.
+ * @see tests/e2e/self13_hybrid.test.ts "fragmented hybrid ClientHello / ServerHello survive impairment (%s)"
+ */
+export function serverHelloDatagrams(
+  host: Dtls13Host,
+  source: FragmentedHandshake,
+  mtu: number,
+): Buffer[] | undefined {
+  const maxFrag = mtu - 13 - 12;
+  if (maxFrag < 1) {
+    return undefined;
+  }
+  const chunks =
+    source.fragment.length > maxFrag ? source.chunk(maxFrag) : [source];
+  const records = chunks.map((chunk) =>
+    serializePlaintextRecord(
+      ContentType.handshake,
+      0,
+      host.nextEpoch0RecordSequence(),
+      chunk.serialize(),
+    ),
+  );
+  return packRecordsIntoDatagrams(records, mtu);
+}
+
+/**
+ * Epoch-0 ServerHello datagrams under `mtu`. Uses the original records when they
  * still fits; otherwise re-chunks pendingServerHelloSource.
  */
 export function fragmentPendingServerHello(
   host: Dtls13Host,
   mtu: number,
 ): Buffer[] {
-  const current = host.pendingServerHello?.bytes;
-  if (current && current.length <= mtu) {
-    return [Buffer.from(current)];
+  const current = host.pendingServerHello;
+  if (current?.every((datagram) => datagram.bytes.length <= mtu)) {
+    return current.map((datagram) => Buffer.from(datagram.bytes));
   }
   const cached = host.pendingServerHelloNotify;
   if (
@@ -90,28 +121,15 @@ export function fragmentPendingServerHello(
     return cached.datagrams.map((datagram) => Buffer.from(datagram));
   }
   const source = host.pendingServerHelloSource;
+  const unchanged = () =>
+    current ? current.map((datagram) => Buffer.from(datagram.bytes)) : [];
   if (!source) {
-    return current ? [Buffer.from(current)] : [];
+    return unchanged();
   }
-  const maxFrag = mtu - 13 - 12;
-  if (maxFrag < 1) {
-    return current ? [Buffer.from(current)] : [];
+  const datagrams = serverHelloDatagrams(host, source, mtu);
+  if (!datagrams) {
+    return unchanged();
   }
-  const chunks =
-    source.fragment.length > maxFrag ? source.chunk(maxFrag) : [source];
-  const records: Buffer[] = [];
-  for (const chunk of chunks) {
-    const seq = host.nextEpoch0RecordSequence();
-    records.push(
-      serializePlaintextRecord(
-        ContentType.handshake,
-        0,
-        seq,
-        chunk.serialize(),
-      ),
-    );
-  }
-  const datagrams = packRecordsIntoDatagrams(records, mtu);
   host.pendingServerHelloNotify = {
     mtu,
     datagrams: datagrams.map((datagram) => Buffer.from(datagram)),
@@ -535,6 +553,7 @@ export async function sendWithBudget(
 
   record: Buffer,
   dest?: [string, number],
+  sendOptions?: TransportSendOptions,
 ): Promise<boolean> {
   const to = dest ?? this.getSendAddr();
   if (!this.consumeSendBudget(record.length, to)) {
@@ -546,7 +565,7 @@ export async function sendWithBudget(
     );
     return false;
   }
-  await this.options.transport.send(record, to);
+  await this.options.transport.send(record, to, sendOptions);
   return true;
 }
 
@@ -626,8 +645,7 @@ export async function doRetransmit(this: Dtls13Host): Promise<void> {
   // bytes into smaller records (and optionally back off record size).
   const anyOversized =
     this.pendingFlightRecordBytes.some((b) => b.length > mtu) ||
-    (this.pendingServerHello != null &&
-      this.pendingServerHello.bytes.length > mtu);
+    (this.pendingServerHello?.some((d) => d.bytes.length > mtu) ?? false);
   if (anyOversized && this.pendingFlightSource) {
     const savedCount = this.retransmitCount;
     const src = this.pendingFlightSource;
@@ -650,7 +668,7 @@ export async function doRetransmit(this: Dtls13Host): Promise<void> {
 
   // ServerHello is retransmitted with the encrypted flight until fully ACK'd
   const toSend = this.pendingServerHello
-    ? [this.pendingServerHello, ...this.pendingFlight]
+    ? [...this.pendingServerHello, ...this.pendingFlight]
     : this.pendingFlight;
   const sendAddr = this.getSendAddr();
   for (const p of toSend) {
@@ -814,18 +832,22 @@ export async function sendFatalAlert(
   const alert = Buffer.from([2, description]); // fatal
   // Prefer explicit dest, then the datagram being processed, then pin/retransmit
   const to = dest ?? this.currentPeerAddr ?? this.getSendAddr();
+  // `confirm`: wait until the OS took the datagram, so the teardown that
+  // follows a fatal alert (transport close) does not drop it — as close_notify.
+  // Test: tests/e2e/self13_hybrid.test.ts "client hybrid required × classic server fails with handshake_failure"
+  const confirm = { confirm: true };
   try {
     if (this.writeEpoch >= 2) {
       const ep = this.epochs.get(this.writeEpoch);
       if (ep?.writeKeys) {
         const record = encryptRecord(alert, ContentType.alert, ep);
-        await this.sendWithBudget(record, to);
+        await this.sendWithBudget(record, to, confirm);
         return;
       }
     }
     const seq = this.nextEpoch0RecordSequence();
     const record = serializePlaintextRecord(ContentType.alert, 0, seq, alert);
-    await this.sendWithBudget(record, to);
+    await this.sendWithBudget(record, to, confirm);
   } catch (e) {
     log("sendFatalAlert failed", e);
   }

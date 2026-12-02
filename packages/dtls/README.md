@@ -81,7 +81,50 @@ Mismatch **1.3-only × 1.2-only** fails with `ProtocolVersionError` / `protocol_
 
 `certificateRequest: true` enables TLS 1.3 mutual authentication (CertificateRequest + client Certificate / CertificateVerify).
 
-`namedGroups` selects DTLS 1.3 key_share preference (e.g. `[NamedCurveAlgorithm.secp256r1_23]` for P-256 only). `mtu` controls handshake fragmentation.
+`namedGroups` selects DTLS 1.3 key_share preference (e.g. `[NamedCurveAlgorithm.secp256r1_23]` for P-256 only; default `[x25519_29, secp256r1_23]`). `mtu` controls handshake fragmentation.
+
+## Hybrid post-quantum key exchange (X25519MLKEM768, opt-in)
+
+DTLS 1.3 can establish its keys with the hybrid group **X25519MLKEM768** (NamedGroup `0x11EC`, RFC 10024; IANA TLS Supported Groups value 4588, DTLS-OK). The key schedule input is the ML-KEM-768 shared secret followed by the X25519 shared secret (64 bytes), so traffic stays confidential as long as either of them holds. This protects recorded traffic against later decryption by a quantum computer ("harvest now, decrypt later").
+
+```typescript
+import {
+  DtlsClient,
+  DtlsVersion,
+  HybridNamedGroup,
+  NamedCurveAlgorithm,
+  isX25519MLKEM768Supported,
+} from "werift-dtls";
+
+const client = new DtlsClient({
+  transport,
+  protocolVersions: [DtlsVersion.V1_3],
+  // Preferred: hybrid first, X25519 / P-256 as fallback for classic peers
+  namedGroups: isX25519MLKEM768Supported()
+    ? [
+        HybridNamedGroup.X25519MLKEM768,
+        NamedCurveAlgorithm.x25519_29,
+        NamedCurveAlgorithm.secp256r1_23,
+      ]
+    : [NamedCurveAlgorithm.x25519_29, NamedCurveAlgorithm.secp256r1_23],
+});
+await client.connect();
+client.negotiatedGroup; // 0x11ec (X25519MLKEM768), or 29 (X25519) with a classic peer
+```
+
+| `namedGroups` | Behavior |
+| --- | --- |
+| omitted / `[x25519_29, secp256r1_23]` | Classic ECDHE only (default, unchanged) |
+| `[X25519MLKEM768, x25519_29, secp256r1_23]` | **Preferred**: the client sends both an X25519MLKEM768 and an X25519 key_share, so a server without hybrid support picks X25519 without a HelloRetryRequest |
+| `[X25519MLKEM768]` | **Required**: a peer without hybrid support fails with `handshake_failure`; never a silent fallback to ECDHE |
+
+- **Server selection** follows the server's `namedGroups` order among the groups the client sent a share for. When the server ranks X25519MLKEM768 above the share it got and the client lists it in `supported_groups` without a share (e.g. Firefox's default, see `tests/e2e/boringssl/README.md`), the server asks for it with a HelloRetryRequest instead of settling for ECDHE. Between classic groups the group of the client's share is kept, as before.
+- **Validation**: a key_share whose length does not match the direction (client 1216 bytes = ML-KEM-768 encapsulation key 1184 ‖ X25519 32, server 1120 bytes = ciphertext 1088 ‖ X25519 32), an encapsulation key that fails the FIPS 203 modulus check, or an all-zero / low-order X25519 half is rejected with `illegal_parameter`. A tampered ciphertext of the right length makes ML-KEM's implicit rejection yield a different secret, so the handshake fails at Finished. Each ClientHello gets a fresh ML-KEM key pair (also after a HelloRetryRequest); key pairs are dropped once the handshake secret is derived. With `addressValidation: "dtls-cookie"`, the server encapsulates only for the ClientHello that carries a valid cookie.
+- **Observing the result**: `negotiatedGroup` on `DtlsClient` / `DtlsServer` (`DtlsSocket`) returns the group of the key exchange (`0x11ec`, `29`, `23`; for DTLS 1.2 the ECDHE curve), and is kept after close.
+- **Only the key exchange is post-quantum.** Certificates, CertificateVerify signatures and the SDP / fingerprint authentication stay RSA / ECDSA, so an active attacker with a quantum computer at connection time is not stopped; this is not "quantum-safe DTLS".
+- **Runtime**: ML-KEM-768 comes from `node:crypto` only (no extra dependency): Node.js 24.7+ built with OpenSSL 3.5+ (the CI runs Node.js 24 / 26). On Node.js 22, or on a Node.js linked to an older OpenSSL, `isX25519MLKEM768Supported()` returns `false`, and passing X25519MLKEM768 in `namedGroups` makes the `DtlsClient` / `DtlsServer` constructor throw instead of dropping the group silently. It also throws when `protocolVersions` has no DTLS 1.3: DTLS 1.2 never advertises or uses the hybrid group (its `supported_elliptic_curves` stay X25519 / P-256).
+- **Size**: the hybrid ClientHello is about 1.5 KB (two key_shares) and the ServerHello about 1.2 KB, so at the default `mtu` (1200) the ClientHello spans two datagrams, and at a smaller `mtu` both are fragmented further (reassembly, partial ACK and retransmission work as for any fragmented flight). A dual-stack client (`[V1_3, V1_2]`) sends the same ClientHello, which a DTLS 1.2-only server answers with X25519 / P-256. SPED (DTLS-in-STUN in `werift`) carries the fragmented ClientHello / ServerHello under its 1200-byte limit.
+- **Interop**: BoringSSL in both directions; Chromium / Firefox status: `tests/e2e/boringssl/README.md`.
 
 `maxEarlyAppDataRecords` / `maxEarlyAppDataBytes` bound epoch-3 application data buffered before `onConnect` (UDP reorder and 0.5-RTT). Defaults are 256 records / 256 KiB — sized for WebRTC DataChannel (`maxMessageSize` 64 KiB plus SCTP control). Raise both for larger messages, or set `EARLY_APP_DATA_UNLIMITED` (`Infinity`) on trusted P2P paths (no hidden ceiling).
 
@@ -218,6 +261,7 @@ A handshake message larger than the path MTU arrives in several fragments (RFC 6
 
 - RFC5246 / RFC6347 (DTLS 1.2)
 - RFC8446 / RFC9147 (TLS 1.3 / DTLS 1.3)
+- RFC10024 (X25519MLKEM768 hybrid key exchange), FIPS 203 (ML-KEM)
 - pion/dtls https://github.com/pion/dtls
 - nodertc/dtls https://github.com/nodertc/dtls
 - node-dtls https://github.com/Rantanen/node-dtls

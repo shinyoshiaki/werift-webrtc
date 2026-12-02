@@ -52,12 +52,13 @@ import { TransportReadiness } from "./dtls-readiness";
 import { runSpedHandshake } from "./dtls-sped-handshake";
 import { decryptRtcp, decryptRtp, SrtpAccess } from "./dtls-srtp";
 import { buildDtlsTransportStats } from "./dtls-stats";
-import type {
-  DtlsRole,
-  DtlsState,
-  DtlsTransportConfig,
-  DtlsTransportStats,
-  TransportAttempt,
+import {
+  type DtlsRole,
+  type DtlsState,
+  type DtlsTransportConfig,
+  type DtlsTransportStats,
+  dtlsKeyExchangeNamedGroups,
+  type TransportAttempt,
 } from "./dtls-types";
 import type { RTCIceTransport } from "./ice";
 import type { IceSpedTransport } from "./sped";
@@ -69,6 +70,8 @@ export {
   RTCDtlsParameters,
 } from "./dtls-certificate";
 export {
+  type DtlsKeyExchange,
+  DtlsKeyExchangeModes,
   type DtlsRole,
   type DtlsState,
   DtlsStates,
@@ -848,6 +851,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       handshakeValidation: this.config.handshakeValidation,
       maxEarlyAppDataRecords: this.config.maxEarlyAppDataRecords,
       maxEarlyAppDataBytes: this.config.maxEarlyAppDataBytes,
+      namedGroups: dtlsKeyExchangeNamedGroups(this.config.keyExchange),
       addressValidation,
       verifyRemoteCertificate: (certificate: Buffer) => {
         try {

@@ -3,7 +3,7 @@
  * See packages/dtls/src/index.ts Figure 3 for the flight sequence.
  */
 import type { DtlsHandshakeCarrier } from "../../carrier/types";
-import type { NamedCurveAlgorithms } from "../../cipher/const";
+import type { Dtls13NamedGroups } from "../../cipher/const";
 import type { Transport } from "../../imports/common";
 import { debug } from "../../imports/common";
 import type { SrtpProfile } from "../../imports/rtp";
@@ -171,8 +171,12 @@ export interface Dtls13Options {
    */
   extendedMasterSecret?: boolean;
   certificateRequest?: boolean;
-  /** Preferred named groups order */
-  groups?: NamedCurveAlgorithms[];
+  /**
+   * Preferred named groups order (default X25519, P-256). May include the
+   * hybrid `HybridNamedGroup.X25519MLKEM768`; the public constructors check
+   * runtime support (`assertDtls13NamedGroups`).
+   */
+  groups?: Dtls13NamedGroups[];
   mtu?: number;
   /**
    * Max epoch-3 application-data records buffered before markConnected

@@ -1,0 +1,356 @@
+import { DtlsVersion, isX25519MLKEM768Supported } from "../../src";
+import {
+  createLocalPeerConnection,
+  exchangeIceCandidates,
+  exchangeOfferAnswer,
+  waitForConnectionState,
+} from "../utils";
+import {
+  connectWithMediaAndDataChannel,
+  createKeyExchangePeer,
+  createKeyExchangePeers,
+  handshakeStatsOf,
+  keyExchangePeerConfig,
+  recordSpedL1Flights,
+  roundTrip,
+  sendRtpUntil,
+} from "./dtlsHybridArrange";
+import { transportStatsOf } from "./warpArrange";
+
+/**
+ * PeerConfig.dtls.keyExchange: the DTLS 1.3 hybrid post-quantum key exchange
+ * (X25519MLKEM768) between werift PeerConnections, its fallback / failure
+ * against a classic peer, SPED, getStats() and the configuration errors.
+ */
+describe("PeerConfig.dtls.keyExchange (DTLS 1.3 X25519MLKEM768)", () => {
+  test("the runtime of this suite supports X25519MLKEM768", () => {
+    // Assert: CI の Node.js (24.7+ / OpenSSL 3.5+) は ML-KEM-768 を持つ。
+    // 持たない環境では以下の接続テストが構築時エラーで失敗する (skip しない)
+    expect(isX25519MLKEM768Supported()).toBe(true);
+  });
+
+  test("hybrid-preferred peers negotiate X25519MLKEM768 and carry DataChannel and SRTP media", async () => {
+    // Arrange: 双方 DTLS 1.3 + hybrid-preferred
+    const { pc1, pc2, close } = createKeyExchangePeers(
+      "hybrid-preferred",
+      "hybrid-preferred",
+    );
+    try {
+      const { dc1, dc2, track1, track2, receivedBy1, receivedBy2 } =
+        await connectWithMediaAndDataChannel(pc1, pc2);
+
+      // Act: DataChannel を往復させ、双方向に RTP を送る
+      const ping = await roundTrip(dc1, dc2, "ping");
+      const pong = await roundTrip(dc2, dc1, "pong");
+      const rtpAt2 = await sendRtpUntil(track1, "from-pc1", receivedBy2);
+      const rtpAt1 = await sendRtpUntil(track2, "from-pc2", receivedBy1);
+
+      // Assert: メッセージと SRTP のメディアが届き、両側の getStats() が hybrid グループを報告する
+      expect([ping, pong]).toEqual(["ping", "pong"]);
+      expect(rtpAt2.toString()).toBe("from-pc1");
+      expect(rtpAt1.toString()).toBe("from-pc2");
+      for (const pc of [pc1, pc2]) {
+        expect(await handshakeStatsOf(pc)).toEqual({
+          tlsVersion: "DTLS 1.3",
+          warpTlsGroup: "X25519MLKEM768",
+          srtpCipher: expect.any(String),
+        });
+      }
+    } finally {
+      await close();
+    }
+  }, 30_000);
+
+  test.each([
+    ["hybrid-preferred", "classic"],
+    ["classic", "hybrid-preferred"],
+    ["hybrid-preferred", undefined],
+  ] as const)(
+    "%s (offerer, DTLS server) × %s (answerer, DTLS client) falls back to x25519",
+    async (offerer, answerer) => {
+      // Arrange: 片側だけ hybrid-preferred、もう片側は従来方式
+      const { pc1, pc2, close } = createKeyExchangePeers(offerer, answerer);
+      try {
+        const { dc1, dc2 } = await connectWithMediaAndDataChannel(pc1, pc2);
+
+        // Act: DataChannel でメッセージを送る
+        const received = await roundTrip(dc1, dc2, "classic-peer");
+
+        // Assert: 接続でき、offerer が DTLS server、両側とも X25519 で合意している
+        expect(received).toBe("classic-peer");
+        expect((await transportStatsOf(pc1)).dtlsRole).toBe("server");
+        expect((await transportStatsOf(pc2)).dtlsRole).toBe("client");
+        for (const pc of [pc1, pc2]) {
+          expect(await handshakeStatsOf(pc)).toMatchObject({
+            tlsVersion: "DTLS 1.3",
+            warpTlsGroup: "x25519",
+          });
+        }
+      } finally {
+        await close();
+      }
+    },
+    30_000,
+  );
+
+  test("a default DTLS 1.2 connection reports its ECDHE curve in warpTlsGroup", async () => {
+    // Arrange: keyExchange も protocolVersions も指定しない (DTLS 1.2 only) 2 者
+    const pc1 = createLocalPeerConnection();
+    const pc2 = createLocalPeerConnection();
+    try {
+      // Act: DataChannel を開いて接続する
+      await connectWithMediaAndDataChannel(pc1, pc2);
+
+      // Assert: DTLS 1.2 の ECDHE 曲線 (X25519) が IANA 名で報告される
+      for (const pc of [pc1, pc2]) {
+        expect(await handshakeStatsOf(pc)).toMatchObject({
+          tlsVersion: "DTLS 1.2",
+          warpTlsGroup: "x25519",
+        });
+      }
+    } finally {
+      await Promise.allSettled([pc1.close(), pc2.close()]);
+    }
+  }, 30_000);
+
+  test.each([
+    ["hybrid-required", "hybrid-preferred"],
+    ["hybrid-preferred", "hybrid-required"],
+  ] as const)(
+    "%s (offerer) × %s (answerer) negotiates X25519MLKEM768",
+    async (offerer, answerer) => {
+      // Arrange: 片側が hybrid-required、もう片側が hybrid-preferred
+      const { pc1, pc2, close } = createKeyExchangePeers(offerer, answerer);
+      try {
+        const { dc1, dc2 } = await connectWithMediaAndDataChannel(pc1, pc2);
+
+        // Act: DataChannel でメッセージを送る
+        const received = await roundTrip(dc1, dc2, "required");
+
+        // Assert: hybrid グループで接続する
+        expect(received).toBe("required");
+        expect((await handshakeStatsOf(pc1)).warpTlsGroup).toBe(
+          "X25519MLKEM768",
+        );
+        expect((await handshakeStatsOf(pc2)).warpTlsGroup).toBe(
+          "X25519MLKEM768",
+        );
+      } finally {
+        await close();
+      }
+    },
+    30_000,
+  );
+
+  test.each([
+    ["hybrid-required", "classic"],
+    ["classic", "hybrid-required"],
+  ] as const)(
+    "hybrid-required fails against a classic peer instead of falling back (%s offerer × %s answerer)",
+    async (offerer, answerer) => {
+      // Arrange: hybrid-required と従来方式の組み合わせ
+      const { pc1, pc2, close } = createKeyExchangePeers(offerer, answerer);
+      try {
+        // Act: DataChannel を作って交渉し、接続の失敗を待つ
+        pc1.createDataChannel("dc");
+        exchangeIceCandidates(pc1, pc2);
+        await exchangeOfferAnswer(pc1, pc2);
+        await Promise.all([
+          waitForConnectionState(pc1, "failed", 10_000),
+          waitForConnectionState(pc2, "failed", 10_000),
+        ]);
+
+        // Assert: どちらも X25519 に落とさず handshake_failure (alert 40) で失敗し、
+        // DTLS transport も failed になる
+        for (const pc of [pc1, pc2]) {
+          expect(pc.dtlsTransports.map((t) => t.state)).toEqual(["failed"]);
+          expect(pc.dtlsTransports[0].lastError?.message).toMatch(
+            /handshake_failure|\(HandshakeFailure\)/,
+          );
+          expect((await transportStatsOf(pc)).warpTlsGroup).toBeUndefined();
+        }
+      } finally {
+        await close();
+      }
+    },
+    30_000,
+  );
+
+  test("SPED carries the fragmented hybrid ClientHello / ServerHello in ICE Binding and negotiates X25519MLKEM768", async () => {
+    // Arrange: SPED + DTLS 1.3 + hybrid-preferred の 2 者と、SPED L1 flight の記録
+    const flights = recordSpedL1Flights();
+    const { pc1, pc2, close } = createKeyExchangePeers(
+      "hybrid-preferred",
+      "hybrid-preferred",
+      { sped: true },
+    );
+    try {
+      // Act: メディアと DataChannel を接続し、メッセージを往復させる
+      const { dc1, dc2, track1, receivedBy2 } =
+        await connectWithMediaAndDataChannel(pc1, pc2);
+      const ping = await roundTrip(dc1, dc2, "sped-hybrid");
+      const rtp = await sendRtpUntil(track1, "sped-media", receivedBy2);
+
+      // Assert: SPED のまま（fallback せず）hybrid グループで接続し、
+      // CH / SH はそれぞれ複数断片として L1 (ICE Binding) で運ばれた
+      expect(ping).toBe("sped-hybrid");
+      expect(rtp.toString()).toBe("sped-media");
+      for (const pc of [pc1, pc2]) {
+        const stats = await transportStatsOf(pc);
+        expect({
+          warpSpedState: stats.warpSpedState,
+          warpTlsGroup: stats.warpTlsGroup,
+        }).toEqual({ warpSpedState: "active", warpTlsGroup: "X25519MLKEM768" });
+      }
+      const hellos = flights.maxHelloFragments();
+      expect(hellos.clientHello).toBeGreaterThan(1);
+      expect(hellos.serverHello).toBeGreaterThan(1);
+      expect(flights.maxDatagramBytes()).toBeLessThanOrEqual(1200);
+    } finally {
+      flights.stop();
+      await close();
+    }
+  }, 30_000);
+
+  describe("configuration", () => {
+    test("keyExchange defaults to classic and reaches every DTLS transport", async () => {
+      // Arrange: 既定と hybrid-preferred の PeerConnection
+      const classic = createLocalPeerConnection({
+        dtls: { protocolVersions: [DtlsVersion.V1_3] },
+      });
+      const hybrid = createKeyExchangePeer("hybrid-preferred");
+      try {
+        // Act: DataChannel の offer を適用して DTLS transport を作る
+        for (const pc of [classic, hybrid]) {
+          pc.createDataChannel("dc");
+          await pc.setLocalDescription(await pc.createOffer());
+        }
+
+        // Assert: 既定は未指定（classic）のまま、指定値は DTLS transport の設定に入る
+        expect(classic.getConfiguration().dtls.keyExchange).toBeUndefined();
+        expect(classic.dtlsTransports[0].config.keyExchange).toBeUndefined();
+        expect(hybrid.getConfiguration().dtls.keyExchange).toBe(
+          "hybrid-preferred",
+        );
+        expect(hybrid.dtlsTransports[0].config.keyExchange).toBe(
+          "hybrid-preferred",
+        );
+      } finally {
+        await Promise.allSettled([classic.close(), hybrid.close()]);
+      }
+    });
+
+    test.each(["quantum", "", 1, null])(
+      "an invalid keyExchange (%s) throws a configuration TypeError",
+      async (value) => {
+        // Arrange: DTLS 1.3 の PeerConnection
+        const pc = createKeyExchangePeer(undefined);
+        try {
+          const config = keyExchangePeerConfig(value as any);
+
+          // Act / Assert: コンストラクタと setConfiguration が TypeError を同期的に投げ、設定は変わらない
+          expect(() => createKeyExchangePeer(value as any)).toThrow(
+            "dtls.keyExchange must be one of classic, hybrid-preferred, hybrid-required",
+          );
+          expect(() => pc.setConfiguration(config)).toThrow(TypeError);
+          expect(pc.getConfiguration().dtls.keyExchange).toBeUndefined();
+        } finally {
+          await pc.close();
+        }
+      },
+    );
+
+    test.each([
+      ["hybrid-preferred", undefined],
+      ["hybrid-required", [DtlsVersion.V1_2]],
+      ["hybrid-preferred", []],
+    ] as const)(
+      "a hybrid keyExchange without DTLS 1.3 throws from the constructor and setConfiguration (%s, protocolVersions %j)",
+      async (keyExchange, protocolVersions) => {
+        // Arrange: DTLS 1.2 のみの PeerConnection
+        const pc = createLocalPeerConnection();
+        const config = { dtls: { keyExchange, protocolVersions } };
+        try {
+          // Act / Assert: どちらも同期的に例外を投げ、設定は変わらない
+          const message = `dtls.keyExchange "${keyExchange}" requires DTLS 1.3 in dtls.protocolVersions`;
+          expect(() => createLocalPeerConnection(config)).toThrow(message);
+          expect(() => pc.setConfiguration(config)).toThrow(message);
+          expect(pc.getConfiguration().dtls.keyExchange).toBeUndefined();
+        } finally {
+          await pc.close();
+        }
+      },
+    );
+
+    test("a dual-stack [1.3, 1.2] PeerConnection accepts a hybrid keyExchange", async () => {
+      // Arrange / Act: DTLS 1.3 を含む dual-stack で hybrid を指定する
+      const pc = createLocalPeerConnection({
+        dtls: {
+          protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+          keyExchange: "hybrid-preferred",
+        },
+      });
+      try {
+        // Assert: 設定がそのまま入る
+        expect(pc.getConfiguration().dtls).toMatchObject({
+          protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+          keyExchange: "hybrid-preferred",
+        });
+      } finally {
+        await pc.close();
+      }
+    });
+
+    test.each(["hybrid-preferred", "hybrid-required"] as const)(
+      "a hybrid keyExchange on a runtime without ML-KEM-768 throws instead of downgrading (%s)",
+      async (keyExchange) => {
+        // Arrange: ML-KEM-768 がないランタイムを test seam で模擬した classic の PeerConnection
+        const unsupported = () => false;
+        const pc = createKeyExchangePeer("classic", {
+          dtls: { isX25519MLKEM768Supported: unsupported },
+        });
+        try {
+          const message = `dtls.keyExchange "${keyExchange}" requires ML-KEM-768 in node:crypto (Node.js 24.7+ with OpenSSL 3.5+)`;
+
+          // Act / Assert: hybrid の指定はコンストラクタでも setConfiguration でも例外になり、classic のまま
+          expect(() =>
+            createKeyExchangePeer(keyExchange, {
+              dtls: { isX25519MLKEM768Supported: unsupported },
+            }),
+          ).toThrow(message);
+          expect(() => pc.setConfiguration({ dtls: { keyExchange } })).toThrow(
+            message,
+          );
+          expect(pc.getConfiguration().dtls.keyExchange).toBe("classic");
+        } finally {
+          await pc.close();
+        }
+      },
+    );
+
+    test("keyExchange cannot be changed after a DTLS transport is created", async () => {
+      // Arrange: keyExchange 未指定のまま offer を適用して DTLS transport を作った PeerConnection
+      const pc = createKeyExchangePeer(undefined);
+      try {
+        pc.createDataChannel("dc");
+        await pc.setLocalDescription(await pc.createOffer());
+        expect(pc.dtlsTransports.length).toBeGreaterThan(0);
+
+        // Act: 実効値が同じ "classic" と、異なる hybrid で setConfiguration する
+        const same = () =>
+          pc.setConfiguration({ dtls: { keyExchange: "classic" } });
+        const changed = () =>
+          pc.setConfiguration({ dtls: { keyExchange: "hybrid-preferred" } });
+
+        // Assert: 実効値が同じなら許され、変更は例外になり設定は保たれる
+        expect(same).not.toThrow();
+        expect(changed).toThrow(
+          "dtls.keyExchange cannot be changed after a DTLS transport is created",
+        );
+        expect(pc.getConfiguration().dtls.keyExchange).toBe("classic");
+      } finally {
+        await pc.close();
+      }
+    });
+  });
+});

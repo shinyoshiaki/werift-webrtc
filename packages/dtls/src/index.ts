@@ -5,6 +5,7 @@ export {
   DtlsAlertError,
 } from "./alert";
 export * from "./cipher/const";
+export { isX25519MLKEM768Supported } from "./cipher/tls13/keyExchange";
 export { DtlsClient } from "./client";
 export * from "./context/cipher";
 export * from "./context/srtp";

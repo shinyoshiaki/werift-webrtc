@@ -1,8 +1,5 @@
-import {
-  CipherSuite,
-  type NamedCurveAlgorithms,
-} from "../../../../cipher/const";
-import { prfPreMasterSecret } from "../../../../cipher/prf";
+import { CipherSuite, type Dtls13NamedGroups } from "../../../../cipher/const";
+import { deriveClientSharedSecret } from "../../../../cipher/tls13/keyExchange";
 import { schemesForKey } from "../../../../cipher/tls13/signature";
 import { HandshakeType } from "../../../../handshake/const";
 import { CookieExtension } from "../../../../handshake/extensions/cookie";
@@ -144,7 +141,7 @@ export async function onServerHello(
       ? KeyShare.fromServerData(ksExt.data).selectedGroup
       : undefined;
     if (group !== undefined) {
-      if (!this.groups.includes(group as NamedCurveAlgorithms)) {
+      if (!this.groups.includes(group as Dtls13NamedGroups)) {
         throw new DtlsProtocolError(
           `HRR selected_group 0x${group.toString(16)} not in client supported_groups`,
           AlertDesc.IllegalParameter,
@@ -211,14 +208,19 @@ export async function onServerHello(
     );
   }
   const serverShare = KeyShare.fromServerData(ksExt.data).serverShare!;
-  // RFC 8446: server_share.group must match the KeyShareEntry the client sent
-  // in the (post-HRR) ClientHello — tracked as this.selectedGroup.
-  if (serverShare.group !== this.selectedGroup) {
+  // RFC 8446 §4.2.8: server_share.group must match a KeyShareEntry the client
+  // sent in the (post-HRR) ClientHello. A hybrid-first CH carries two shares
+  // (e.g. X25519MLKEM768 + X25519); the server may pick either.
+  const localShare = this.clientKeyShares.find(
+    (s) => s.group === serverShare.group,
+  );
+  if (!localShare) {
     throw new DtlsProtocolError(
-      `ServerHello key_share group 0x${serverShare.group.toString(16)} does not match offered 0x${this.selectedGroup.toString(16)}`,
+      `ServerHello key_share group 0x${serverShare.group.toString(16)} does not match offered ${this.clientKeyShares.map((s) => `0x${s.group.toString(16)}`).join(", ")}`,
       AlertDesc.IllegalParameter,
     );
   }
+  this.selectedGroup = localShare.group;
   this.remoteKeyShare = serverShare;
   this.serverRandom = DtlsRandom.from(sh.random as any);
   // Client continues its own message_seq after ClientHello (0)
@@ -232,11 +234,8 @@ export async function onServerHello(
 
   let shared: Buffer;
   try {
-    shared = prfPreMasterSecret(
-      serverShare.keyExchange,
-      this.localKeyPair.privateKey,
-      this.selectedGroup,
-    );
+    // ECDHE: DH; X25519MLKEM768: ML-KEM decapsulate ‖ X25519 DH
+    shared = deriveClientSharedSecret(localShare, serverShare.keyExchange);
   } catch (e) {
     throw new DtlsProtocolError(
       `illegal_parameter: invalid peer key_share / ECDH (${e instanceof Error ? e.message : String(e)})`,
@@ -248,6 +247,9 @@ export async function onServerHello(
     this.transcript.bytes,
   );
   this.handshakeSecret = hsSecrets.handshakeSecret;
+  this.negotiatedGroup = localShare.group;
+  // The key exchange is done: drop every ECDHE / ML-KEM private key.
+  this.clientKeyShares = [];
   this.clientHsTraffic = hsSecrets.clientHandshakeTrafficSecret;
   this.serverHsTraffic = hsSecrets.serverHandshakeTrafficSecret;
 

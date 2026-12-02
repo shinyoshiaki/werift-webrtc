@@ -1,0 +1,192 @@
+import { setTimeout } from "timers/promises";
+
+import { vi } from "vitest";
+import { SpedSession } from "../../../ice/src/internal/sped";
+import {
+  type DtlsKeyExchange,
+  DtlsVersion,
+  MediaStreamTrack,
+  type RTCDataChannel,
+  RTCPeerConnection,
+  type RTCPeerConnectionConfig,
+  RtpHeader,
+  RtpPacket,
+} from "../../src";
+import { createDataChannelPair } from "../utils";
+import { transportStatsOf } from "./warpArrange";
+
+/**
+ * Shared Arrange / Assert helpers of the DTLS 1.3 hybrid key exchange tests
+ * (`PeerConfig.dtls.keyExchange`).
+ */
+
+/** Arrange: a local-only config with DTLS 1.3 and the given key exchange. */
+export function keyExchangePeerConfig(
+  keyExchange: DtlsKeyExchange | undefined,
+  extra: RTCPeerConnectionConfig = {},
+): RTCPeerConnectionConfig {
+  return {
+    iceServers: [],
+    iceUseDefaultStunServer: false,
+    ...extra,
+    dtls: {
+      protocolVersions: [DtlsVersion.V1_3],
+      keyExchange,
+      ...extra.dtls,
+    },
+  };
+}
+
+/** Arrange: a local-only DTLS 1.3 PeerConnection with the given key exchange. */
+export function createKeyExchangePeer(
+  keyExchange: DtlsKeyExchange | undefined,
+  extra: RTCPeerConnectionConfig = {},
+) {
+  return new RTCPeerConnection(keyExchangePeerConfig(keyExchange, extra));
+}
+
+/** Arrange: two PeerConnections with the given key exchange modes. */
+export function createKeyExchangePeers(
+  a: DtlsKeyExchange | undefined,
+  b: DtlsKeyExchange | undefined,
+  extra: RTCPeerConnectionConfig = {},
+) {
+  const pc1 = createKeyExchangePeer(a, extra);
+  const pc2 = createKeyExchangePeer(b, extra);
+  return {
+    pc1,
+    pc2,
+    close: () => Promise.allSettled([pc1.close(), pc2.close()]),
+  };
+}
+
+/**
+ * Arrange: a video transceiver on each side plus a DataChannel, negotiated
+ * and open. Returns the local tracks and the first RTP payload each side
+ * receives.
+ */
+export async function connectWithMediaAndDataChannel(
+  pc1: RTCPeerConnection,
+  pc2: RTCPeerConnection,
+) {
+  const track1 = new MediaStreamTrack({ kind: "video" });
+  const track2 = new MediaStreamTrack({ kind: "video" });
+  const transceiver1 = pc1.addTransceiver(track1);
+  const transceiver2 = pc2.addTransceiver(track2);
+  const firstRtpPayload = (transceiver: typeof transceiver1) =>
+    new Promise<Buffer>((resolve) => {
+      transceiver.onTrack.subscribe((track) => {
+        track.onReceiveRtp.subscribe((rtp) => resolve(rtp.payload));
+      });
+    });
+  const receivedBy1 = firstRtpPayload(transceiver1);
+  const receivedBy2 = firstRtpPayload(transceiver2);
+  const [dc1, dc2] = await createDataChannelPair(undefined, pc1, pc2);
+  return { dc1, dc2, track1, track2, receivedBy1, receivedBy2 };
+}
+
+/** Act helper: write RTP on `track` every 100 ms until `received` settles. */
+export async function sendRtpUntil(
+  track: MediaStreamTrack,
+  payload: string,
+  received: Promise<Buffer>,
+  timeoutMs = 5_000,
+) {
+  let settled = false;
+  void received.finally(() => {
+    settled = true;
+  });
+  const deadline = Date.now() + timeoutMs;
+  while (!settled && Date.now() < deadline) {
+    track.writeRtp(
+      new RtpPacket(new RtpHeader(), Buffer.from(payload)).serialize(),
+    );
+    await setTimeout(100);
+  }
+  if (!settled) throw new Error(`RTP "${payload}" was not received`);
+  return received;
+}
+
+/** Act helper: send `message` on `from` and resolve with what `to` receives. */
+export function roundTrip(
+  from: RTCDataChannel,
+  to: RTCDataChannel,
+  message: string,
+) {
+  const received = new Promise<string>((resolve) => {
+    to.onmessage = ({ data }) => resolve(data.toString());
+  });
+  from.send(message);
+  return received;
+}
+
+/** Assert helper: transport stats fields that show the negotiated handshake. */
+export async function handshakeStatsOf(pc: RTCPeerConnection) {
+  const stats = await transportStatsOf(pc);
+  return {
+    tlsVersion: stats.tlsVersion,
+    warpTlsGroup: stats.warpTlsGroup,
+    srtpCipher: stats.srtpCipher,
+  };
+}
+
+const DTLS_HANDSHAKE = 22;
+const DTLS_CLIENT_HELLO = 1;
+const DTLS_SERVER_HELLO = 2;
+
+/** Epoch-0 ClientHello / ServerHello records carried in one datagram. */
+function countEpoch0Hellos(packet: Buffer) {
+  let pos = 0;
+  const count = { clientHello: 0, serverHello: 0 };
+  while (pos + 13 <= packet.length && packet[pos] === DTLS_HANDSHAKE) {
+    const epoch = packet.readUInt16BE(pos + 3);
+    const end = pos + 13 + packet.readUInt16BE(pos + 11);
+    if (end > packet.length) break;
+    if (epoch === 0 && packet[pos + 13] === DTLS_CLIENT_HELLO) {
+      count.clientHello++;
+    }
+    if (epoch === 0 && packet[pos + 13] === DTLS_SERVER_HELLO) {
+      count.serverHello++;
+    }
+    pos = end;
+  }
+  return count;
+}
+
+/**
+ * Arrange: record every SPED L1 flight (the DTLS datagrams a SPED session
+ * embeds in ICE Binding requests / responses) of every session.
+ */
+export function recordSpedL1Flights() {
+  const flights: Buffer[][] = [];
+  const original = SpedSession.prototype.replaceL1;
+  const spy = vi
+    .spyOn(SpedSession.prototype, "replaceL1")
+    .mockImplementation(function (this: SpedSession, packets) {
+      flights.push(packets.map((packet) => Buffer.from(packet)));
+      original.call(this, packets);
+    });
+  return {
+    /** Largest ClientHello / ServerHello fragment count of one L1 flight. */
+    maxHelloFragments: () =>
+      flights.reduce(
+        (max, flight) => {
+          const sum = flight.map(countEpoch0Hellos).reduce(
+            (a, b) => ({
+              clientHello: a.clientHello + b.clientHello,
+              serverHello: a.serverHello + b.serverHello,
+            }),
+            { clientHello: 0, serverHello: 0 },
+          );
+          return {
+            clientHello: Math.max(max.clientHello, sum.clientHello),
+            serverHello: Math.max(max.serverHello, sum.serverHello),
+          };
+        },
+        { clientHello: 0, serverHello: 0 },
+      ),
+    maxDatagramBytes: () =>
+      Math.max(0, ...flights.flat().map((packet) => packet.length)),
+    stop: () => spy.mockRestore(),
+  };
+}

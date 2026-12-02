@@ -3,8 +3,27 @@
  * Uses a custom UDP BIO (BoringSSL has no BIO_new_dgram).
  *
  * Usage:
- *   dtls13_echo server <port> <cert.pem> <key.pem>
- *   dtls13_echo client <host> <port> <cert.pem> <key.pem>
+ *   dtls13_echo [options] server <port> <cert.pem> <key.pem>
+ *   dtls13_echo [options] client <host> <port> <cert.pem> <key.pem>
+ *
+ * Options (each also readable from the environment; the flag wins):
+ *   --groups <list>         SSL_CTX_set1_groups_list, colon separated
+ *                           (env DTLS13_ECHO_GROUPS, default "X25519").
+ *                           Example: "X25519MLKEM768:X25519".
+ *   --expect-group <name>   group SSL_get_group_id must return after the
+ *                           handshake: a group name ("X25519MLKEM768"), a
+ *                           number ("0x11ec" / "4588") or "any"
+ *                           (env DTLS13_ECHO_EXPECT_GROUP, default "X25519").
+ *   --key-shares <list>     client only: SSL_set1_client_key_shares, the
+ *                           groups of the initial key_share (default: BoringSSL
+ *                           picks the first group plus one of the other kind).
+ *   --server-preference     server only: SSL_OP_CIPHER_SERVER_PREFERENCE, so
+ *                           the server picks the group by its own order (and
+ *                           sends HelloRetryRequest when the client has no
+ *                           share for it).
+ *
+ * After the handshake it prints one line to stderr:
+ *   bssl-echo: negotiated cipher=<suite> group=<name> group_id=0x<hex> hrr=<0|1>
  */
 #include <openssl/bio.h>
 #include <openssl/err.h>
@@ -134,7 +153,45 @@ static BIO_METHOD *udp_method(void) {
 #define SSL_GROUP_X25519 29
 #endif
 
-static void check_negotiated(SSL *ssl) {
+/* Harness configuration from the command line / environment. */
+typedef struct {
+  const char *groups;       /* SSL_CTX_set1_groups_list */
+  const char *expect_group; /* name, number or "any" */
+  const char *key_shares;   /* client: SSL_set1_client_key_shares, or NULL */
+  int server_preference;    /* server: SSL_OP_CIPHER_SERVER_PREFERENCE */
+} EchoConfig;
+
+/* Group IDs the pinned BoringSSL knows, for name <-> ID lookups. */
+static const uint16_t kKnownGroups[] = {23, 24, 25, 29, 0x11ec, 0x0202};
+
+/* Parses a group name ("X25519MLKEM768") or number ("0x11ec", "4588"). */
+static int parse_group(const char *s, size_t len, uint16_t *out) {
+  char buf[64];
+  if (len == 0 || len >= sizeof(buf)) return 0;
+  memcpy(buf, s, len);
+  buf[len] = 0;
+  char *end = NULL;
+  unsigned long v = strtoul(buf, &end, 0);
+  if (end && *end == 0 && v > 0 && v <= 0xffff) {
+    *out = (uint16_t)v;
+    return 1;
+  }
+  for (size_t i = 0; i < sizeof(kKnownGroups) / sizeof(kKnownGroups[0]); i++) {
+    const char *name = SSL_get_group_name(kKnownGroups[i]);
+    if (name && strcmp(name, buf) == 0) {
+      *out = kKnownGroups[i];
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static const char *group_name(uint16_t id) {
+  const char *name = SSL_get_group_name(id);
+  return name ? name : "(unknown)";
+}
+
+static void check_negotiated(SSL *ssl, const EchoConfig *cfg) {
   const SSL_CIPHER *cipher = SSL_get_current_cipher(ssl);
   const char *name = cipher ? SSL_CIPHER_standard_name(cipher) : NULL;
   if (!name) {
@@ -146,13 +203,45 @@ static void check_negotiated(SSL *ssl) {
     exit(1);
   }
   uint16_t gid = SSL_get_group_id(ssl);
-  if (gid != SSL_GROUP_X25519) {
-    fprintf(stderr, "bssl-echo: negotiated group=%u, expected X25519 (%u)\n",
-            (unsigned)gid, (unsigned)SSL_GROUP_X25519);
-    exit(1);
+  int hrr = SSL_used_hello_retry_request(ssl) ? 1 : 0;
+  if (strcmp(cfg->expect_group, "any") != 0) {
+    uint16_t want = 0;
+    if (!parse_group(cfg->expect_group, strlen(cfg->expect_group), &want)) {
+      fprintf(stderr, "bssl-echo: bad --expect-group %s\n", cfg->expect_group);
+      exit(2);
+    }
+    if (gid != want) {
+      fprintf(stderr,
+              "bssl-echo: negotiated group=%s group_id=0x%04x, expected %s (0x%04x)\n",
+              group_name(gid), (unsigned)gid, group_name(want), (unsigned)want);
+      exit(1);
+    }
   }
-  fprintf(stderr, "bssl-echo: negotiated cipher=TLS_AES_128_GCM_SHA256 group=X25519\n");
+  fprintf(stderr,
+          "bssl-echo: negotiated cipher=TLS_AES_128_GCM_SHA256 group=%s group_id=0x%04x hrr=%d\n",
+          group_name(gid), (unsigned)gid, hrr);
   fflush(stderr);
+}
+
+/* Client: initial key_share groups from a colon separated list. */
+static void apply_client_key_shares(SSL *ssl, const char *list) {
+  uint16_t ids[8];
+  size_t n = 0;
+  const char *p = list;
+  while (*p) {
+    const char *colon = strchr(p, ':');
+    size_t len = colon ? (size_t)(colon - p) : strlen(p);
+    if (n == sizeof(ids) / sizeof(ids[0]) || !parse_group(p, len, &ids[n])) {
+      fprintf(stderr, "bssl-echo: bad --key-shares %s\n", list);
+      exit(2);
+    }
+    n++;
+    p += len;
+    if (*p == ':') p++;
+  }
+  if (!SSL_set1_client_key_shares(ssl, ids, n)) {
+    die_ssl("SSL_set1_client_key_shares");
+  }
 }
 
 static BIO *BIO_new_udp(int fd) {
@@ -162,7 +251,8 @@ static BIO *BIO_new_udp(int fd) {
   return bio;
 }
 
-static SSL_CTX *make_ctx(const char *cert, const char *key) {
+static SSL_CTX *make_ctx(const char *cert, const char *key,
+                         const EchoConfig *cfg) {
   SSL_CTX *ctx = SSL_CTX_new(DTLS_method());
   if (!ctx) die_ssl("SSL_CTX_new");
 
@@ -174,9 +264,14 @@ static SSL_CTX *make_ctx(const char *cert, const char *key) {
   /* BoringSSL TLS 1.3 ciphers are not configured via SSL_CTX_set_strict_cipher_list
    * (that API is TLS 1.2-only and rejects TLS_AES_128_GCM_SHA256). The 1.3 suite
    * is verified after handshake in check_negotiated(). */
-  /* Ticket P0: X25519 is the required group. P-256 is optional elsewhere. */
-  if (!SSL_CTX_set1_groups_list(ctx, "X25519")) {
-    die_ssl("SSL_CTX_set1_groups_list X25519");
+  /* Default "X25519" (ticket P0 required group); hybrid interop passes
+   * "X25519MLKEM768:X25519" and friends via --groups. */
+  if (!SSL_CTX_set1_groups_list(ctx, cfg->groups)) {
+    fprintf(stderr, "bssl-echo: groups=%s\n", cfg->groups);
+    die_ssl("SSL_CTX_set1_groups_list");
+  }
+  if (cfg->server_preference) {
+    SSL_CTX_set_options(ctx, SSL_OP_CIPHER_SERVER_PREFERENCE);
   }
 
   if (SSL_CTX_use_certificate_file(ctx, cert, SSL_FILETYPE_PEM) != 1) {
@@ -189,8 +284,9 @@ static SSL_CTX *make_ctx(const char *cert, const char *key) {
   return ctx;
 }
 
-static int run_server(int port, const char *cert, const char *key) {
-  SSL_CTX *ctx = make_ctx(cert, key);
+static int run_server(int port, const char *cert, const char *key,
+                      const EchoConfig *cfg) {
+  SSL_CTX *ctx = make_ctx(cert, key, cfg);
 
   int fd = socket(AF_INET, SOCK_DGRAM, 0);
   if (fd < 0) {
@@ -209,7 +305,8 @@ static int run_server(int port, const char *cert, const char *key) {
     return 1;
   }
 
-  fprintf(stderr, "bssl-echo: server listening on UDP %d (DTLS 1.3)\n", port);
+  fprintf(stderr, "bssl-echo: server listening on UDP %d (DTLS 1.3) groups=%s\n",
+          port, cfg->groups);
   fflush(stderr);
 
   BIO *bio = BIO_new_udp(fd);
@@ -220,7 +317,7 @@ static int run_server(int port, const char *cert, const char *key) {
   if (SSL_accept(ssl) != 1) {
     die_ssl("SSL_accept");
   }
-  check_negotiated(ssl);
+  check_negotiated(ssl, cfg);
   fprintf(stderr, "bssl-echo: server handshake done\n");
   fflush(stderr);
 
@@ -239,8 +336,8 @@ static int run_server(int port, const char *cert, const char *key) {
 }
 
 static int run_client(const char *host, int port, const char *cert,
-                      const char *key) {
-  SSL_CTX *ctx = make_ctx(cert, key);
+                      const char *key, const EchoConfig *cfg) {
+  SSL_CTX *ctx = make_ctx(cert, key, cfg);
 
   int fd = socket(AF_INET, SOCK_DGRAM, 0);
   if (fd < 0) {
@@ -269,11 +366,14 @@ static int run_client(const char *host, int port, const char *cert,
   SSL *ssl = SSL_new(ctx);
   SSL_set_bio(ssl, bio, bio);
   SSL_set_connect_state(ssl);
+  if (cfg->key_shares) {
+    apply_client_key_shares(ssl, cfg->key_shares);
+  }
 
   if (SSL_connect(ssl) != 1) {
     die_ssl("SSL_connect");
   }
-  check_negotiated(ssl);
+  check_negotiated(ssl, cfg);
   fprintf(stderr, "bssl-echo: client handshake done\n");
   fflush(stderr);
 
@@ -298,18 +398,45 @@ static int run_client(const char *host, int port, const char *cert,
 
 int main(int argc, char **argv) {
   setvbuf(stderr, NULL, _IONBF, 0);
-  if (argc < 2) {
+  EchoConfig cfg;
+  const char *env_groups = getenv("DTLS13_ECHO_GROUPS");
+  const char *env_expect = getenv("DTLS13_ECHO_EXPECT_GROUP");
+  cfg.groups = env_groups && *env_groups ? env_groups : "X25519";
+  cfg.expect_group = env_expect && *env_expect ? env_expect : "X25519";
+  cfg.key_shares = NULL;
+  cfg.server_preference = 0;
+
+  int i = 1;
+  for (; i < argc && strncmp(argv[i], "--", 2) == 0; i++) {
+    if (strcmp(argv[i], "--groups") == 0 && i + 1 < argc) {
+      cfg.groups = argv[++i];
+    } else if (strcmp(argv[i], "--expect-group") == 0 && i + 1 < argc) {
+      cfg.expect_group = argv[++i];
+    } else if (strcmp(argv[i], "--key-shares") == 0 && i + 1 < argc) {
+      cfg.key_shares = argv[++i];
+    } else if (strcmp(argv[i], "--server-preference") == 0) {
+      cfg.server_preference = 1;
+    } else {
+      fprintf(stderr, "bad option %s\n", argv[i]);
+      return 2;
+    }
+  }
+  int rest = argc - i;
+  char **args = argv + i;
+  if (rest < 1) {
     fprintf(stderr,
-            "usage: %s server <port> <cert> <key>\n"
-            "       %s client <host> <port> <cert> <key>\n",
+            "usage: %s [--groups LIST] [--expect-group NAME|ID|any] "
+            "[--server-preference] server <port> <cert> <key>\n"
+            "       %s [--groups LIST] [--expect-group NAME|ID|any] "
+            "[--key-shares LIST] client <host> <port> <cert> <key>\n",
             argv[0], argv[0]);
     return 2;
   }
-  if (strcmp(argv[1], "server") == 0 && argc == 5) {
-    return run_server(atoi(argv[2]), argv[3], argv[4]);
+  if (strcmp(args[0], "server") == 0 && rest == 4 && !cfg.key_shares) {
+    return run_server(atoi(args[1]), args[2], args[3], &cfg);
   }
-  if (strcmp(argv[1], "client") == 0 && argc == 6) {
-    return run_client(argv[2], atoi(argv[3]), argv[4], argv[5]);
+  if (strcmp(args[0], "client") == 0 && rest == 5 && !cfg.server_preference) {
+    return run_client(args[1], atoi(args[2]), args[3], args[4], &cfg);
   }
   fprintf(stderr, "bad arguments\n");
   return 2;

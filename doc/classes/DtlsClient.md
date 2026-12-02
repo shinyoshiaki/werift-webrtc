@@ -330,6 +330,31 @@ True when this socket is operating on the DTLS 1.3 engine.
 
 ***
 
+### negotiatedGroup
+
+#### Get Signature
+
+> **get** **negotiatedGroup**(): `number` \| `undefined`
+
+Named group of the key exchange, or undefined before it is fixed.
+DTLS 1.3: the ServerHello key_share group (e.g. `HybridNamedGroup.X25519MLKEM768`
+= 0x11ec, `NamedCurveAlgorithm.x25519_29` = 29), kept after close.
+DTLS 1.2: the ECDHE curve of ServerKeyExchange.
+
+##### See
+
+tests/e2e/self13_hybrid.test.ts "both hybrid preferred: X25519MLKEM768 is negotiated and application data round-trips"
+
+##### Returns
+
+`number` \| `undefined`
+
+#### Inherited from
+
+[`DtlsSocket`](DtlsSocket.md).[`negotiatedGroup`](DtlsSocket.md#negotiatedgroup)
+
+***
+
 ### peerIdentityMode
 
 #### Get Signature

@@ -7,14 +7,18 @@ import {
 } from "./alert";
 import type { DtlsHandshakeCarrier } from "./carrier/types";
 import {
+  type Dtls13NamedGroups,
   NamedCurveAlgorithmList,
-  type NamedCurveAlgorithms,
   type SignatureHash,
   signatures,
 } from "./cipher/const";
 import { exportKeyingMaterial } from "./cipher/prf";
 import { HandshakeVerificationError } from "./cipher/signature12";
 import { SessionType, type SessionTypes } from "./cipher/suites/abstract";
+import {
+  assertDtls13NamedGroups,
+  isHybridNamedGroup,
+} from "./cipher/tls13/keyExchange";
 import { CipherContext } from "./context/cipher";
 import { DtlsContext } from "./context/dtls";
 import { SrtpContext } from "./context/srtp";
@@ -112,6 +116,8 @@ export class DtlsSocket {
    * keep reporting exactly what was reached.
    */
   private retiredEngine13Readiness?: DtlsReadiness;
+  /** Key exchange group of the selected DTLS 1.3 engine after it retired. */
+  private retiredEngine13NegotiatedGroup?: number;
 
   get connected(): boolean {
     return this._connected;
@@ -208,6 +214,11 @@ export class DtlsSocket {
     if (this.protocolVersions.includes(DtlsVersion.V1_2)) {
       assertDtls12Mtu(this.options.mtu);
     }
+    assertNamedGroupsOption(
+      this.options.namedGroups,
+      this.protocolVersions,
+      (this.options as DtlsInternalOptions).isX25519MLKEM768Supported,
+    );
     // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "DTLS 1.2 rejects an invalid %s (%s) in the constructor"
     this.maxLegacy12EarlyRecords = resolveMaxEarlyAppDataRecords(
       this.options.maxEarlyAppDataRecords,
@@ -230,6 +241,21 @@ export class DtlsSocket {
   /** True when this socket is operating on the DTLS 1.3 engine. */
   get isDtls13(): boolean {
     return !!this.engine13;
+  }
+
+  /**
+   * Named group of the key exchange, or undefined before it is fixed.
+   * DTLS 1.3: the ServerHello key_share group (e.g. `HybridNamedGroup.X25519MLKEM768`
+   * = 0x11ec, `NamedCurveAlgorithm.x25519_29` = 29), kept after close.
+   * DTLS 1.2: the ECDHE curve of ServerKeyExchange.
+   * @see tests/e2e/self13_hybrid.test.ts "both hybrid preferred: X25519MLKEM768 is negotiated and application data round-trips"
+   */
+  get negotiatedGroup(): number | undefined {
+    if (this.engine13) return this.engine13.negotiatedGroup;
+    if (this.retiredEngine13NegotiatedGroup !== undefined) {
+      return this.retiredEngine13NegotiatedGroup;
+    }
+    return this.cipher.localKeyPair?.curve;
   }
 
   /**
@@ -2033,6 +2059,9 @@ export class DtlsSocket {
     const engine = this.engine13;
     if (!engine) return;
     const reached = engine.readiness;
+    if (engine.negotiatedGroup !== undefined) {
+      this.retiredEngine13NegotiatedGroup = engine.negotiatedGroup;
+    }
     const previous = this.retiredEngine13Readiness;
     this.retiredEngine13Readiness = {
       writeReady: reached.writeReady || !!previous?.writeReady,
@@ -2282,10 +2311,29 @@ export interface Options {
    */
   handshakeValidation?: HandshakeValidation;
   /**
-   * DTLS 1.3 named groups preference order (key_share).
-   * Default: X25519 then P-256. Use `[NamedCurveAlgorithm.secp256r1_23]` for P-256 only.
+   * DTLS 1.3 named groups preference order (key_share). DTLS 1.2 ignores it.
+   * Default: X25519 then P-256 (`[NamedCurveAlgorithm.x25519_29,
+   * NamedCurveAlgorithm.secp256r1_23]`). Use `[NamedCurveAlgorithm.secp256r1_23]`
+   * for P-256 only.
+   *
+   * Hybrid post-quantum key exchange (opt-in, DTLS 1.3 only):
+   * - preferred: `[HybridNamedGroup.X25519MLKEM768, NamedCurveAlgorithm.x25519_29,
+   *   NamedCurveAlgorithm.secp256r1_23]` — the client sends X25519MLKEM768 and
+   *   X25519 shares; a peer without hybrid support completes with X25519.
+   * - required: `[HybridNamedGroup.X25519MLKEM768]` — a peer without hybrid
+   *   support fails with handshake_failure (never a silent ECDHE fallback).
+   *
+   * Only the key exchange is post-quantum; certificates, CertificateVerify and
+   * fingerprints stay RSA / ECDSA. The hybrid ClientHello (~1.5 KB) and
+   * ServerHello (~1.2 KB) span several datagrams at the default mtu.
+   * X25519MLKEM768 needs ML-KEM-768 in `node:crypto` (Node.js 24.7+ with
+   * OpenSSL 3.5+); on other runtimes, and without DTLS 1.3 in
+   * `protocolVersions`, the constructor throws. Check
+   * `isX25519MLKEM768Supported()` to build the list. `negotiatedGroup` reports
+   * the group in use.
+   * @see tests/e2e/self13_hybrid.test.ts "client hybrid required × classic server fails with handshake_failure"
    */
-  namedGroups?: readonly NamedCurveAlgorithms[];
+  namedGroups?: readonly Dtls13NamedGroups[];
   /**
    * Max UDP payload (bytes) of a handshake datagram (default 1200, capped to
    * 65507). DTLS 1.2: an integer of at least 60, else the constructor throws;
@@ -2339,6 +2387,34 @@ export interface Options {
  */
 export type DtlsInternalOptions = Options & {
   handshakeCarrier?: DtlsHandshakeCarrier;
+  /**
+   * Test seam: runtime check for X25519MLKEM768 used by the constructor's
+   * `namedGroups` validation (default `isX25519MLKEM768Supported`).
+   */
+  isX25519MLKEM768Supported?: () => boolean;
 };
+
+/**
+ * Constructor check of `Options.namedGroups`: a hybrid group needs DTLS 1.3
+ * in `protocolVersions` and ML-KEM in the runtime; with DTLS 1.3 offered every
+ * entry must be a DTLS 1.3 group. Throws rather than dropping a group.
+ * @see tests/e2e/self13_hybrid.test.ts "X25519MLKEM768 on a runtime without ML-KEM throws in the DtlsClient / DtlsServer constructor (%s)"
+ */
+function assertNamedGroupsOption(
+  namedGroups: readonly number[] | undefined,
+  protocolVersions: readonly DtlsVersion[],
+  hybridSupported?: () => boolean,
+): void {
+  if (!namedGroups) return;
+  if (!protocolVersions.includes(DtlsVersion.V1_3)) {
+    if (namedGroups.some(isHybridNamedGroup)) {
+      throw new Error(
+        "namedGroups: X25519MLKEM768 is DTLS 1.3 only; add DtlsVersion.V1_3 to protocolVersions",
+      );
+    }
+    return;
+  }
+  assertDtls13NamedGroups(namedGroups, hybridSupported);
+}
 
 export { DtlsVersion };
