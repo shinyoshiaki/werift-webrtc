@@ -362,7 +362,7 @@ This is a request to verify whether a defect remains, not a confirmed regression
 
 ## docs / changelog
 
-- `changelog.md` に `## Unreleased` / Bug Fixes の項目を足した。範囲外の構成でも約 5〜10 s で `disconnected` になること、受信無通信のヒューリスティックは不要で無音のストリームを誤検知すること、silent pair の check 間隔が約 2.5 s になることを書いた。バージョンの更新とタグ付けはしていない。
+- `changelog.md` に `## Unreleased` / Bug Fixes の項目を足した。範囲外の構成でも約 5〜10 s で `disconnected` になること、受信無通信のヒューリスティックは不要で無音のストリームを誤検知すること、健全な pair の check 間隔は従来の 4〜6 s のままで、weak（未応答）のときだけ 900 ms になることを書いた。バージョンの更新とタグ付けはしていない。
 - `packages/ice/README.md` に「The selected pair's liveness」の節を足し、failover の節の "Not covered" と consent の節を直した。`IceFailoverOptions` / `IceOptions.failover` / `PeerConfig.iceFailover` の TSDoc も直した。
 - `npm run doc` で docs を再生成した（`doc/`、`packages/ice/doc`）。
 
