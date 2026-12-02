@@ -367,6 +367,7 @@ export class Connection implements IceConnection {
       enabled: () => this.linkMonitorEnabled(),
       liveness: (pair) => this.failover.livenessOf(pair),
       thresholds: () => this.failoverThresholds,
+      shortenBySilence: () => this.failoverEnabled(),
       responded: (pair) => {
         this.failover.responded(pair);
         this.onLinkChanged();
@@ -3094,6 +3095,9 @@ export class Connection implements IceConnection {
 
         pair.responsesReceived++;
         this.failover.responded(pair);
+        // A response of the selected pair (an answer to its nomination
+        // check, say) can end `disconnected` at once.
+        if (pair.id === this.nominated?.id) this.onLinkChanged();
 
         // Calculate RTT
         const endTime = performance.now();

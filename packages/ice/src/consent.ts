@@ -77,6 +77,12 @@ export type ConsentFailoverHooks = {
   liveness: (pair: CandidatePair) => PairLiveness | undefined;
   /** The thresholds in use (`IceOptions.failover`, for `nextPingAt`). */
   thresholds: () => FailoverThresholds;
+  /**
+   * Failover applies to the selected pair: a silent pair is checked sooner
+   * (`nextPingAt`). Otherwise a healthy pair keeps the consent interval and
+   * only unanswered checks make the pacing weak.
+   */
+  shortenBySilence: () => boolean;
   /** A consent check of `pair` was answered. */
   responded: (pair: CandidatePair) => void;
   /** A consent check of `pair` went unanswered (its RTT-based deadline passed). */
@@ -173,7 +179,7 @@ export class ConsentFreshness {
   /**
    * Failover: compute the next request's due time again now (the selected
    * pair's path was reported gone, so it is checked at the weak interval:
-   * `nextPingAt`). Without failover, or with no session, nothing happens.
+   * `nextPingAt`). With no session, nothing happens.
    */
   recheck() {
     this.wakeLoop?.();
@@ -321,6 +327,7 @@ export class ConsentFreshness {
               lastSentAt,
               stableInterval,
               hooks!.thresholds(),
+              hooks!.shortenBySilence(),
             )
           : lastSentAt + stableInterval;
       };

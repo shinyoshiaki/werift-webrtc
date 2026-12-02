@@ -381,3 +381,10 @@ This is a request to verify whether a defect remains, not a confirmed regression
 | `npm run wpt` | REGRESSION 0 |
 | `integration/werift-mediasoup-interop` の `npm test` | small と現行 mediasoup の interop は 20 件すべて通過。`mediasoup-legacy` の 7 件は、コンテナに pip がなく worker を作れないため失敗（`mediasoup-worker ENOENT`、環境の制約） |
 | `npm run doc:check` | 再生成した docs が未コミットのため差分ありと出る（`git status --porcelain` で判定している）。コミットすれば通る |
+
+## レビュー修正 (2 回目: 定常間隔)
+
+- 指摘: 範囲外の構成（regular / 相手が lite / ICE-TCP）で、健全で無音の pair の consent 間隔が 4〜6 s から約 2.5 s になっていた。§4.2 / §5 の「短い間隔は weak のときだけ」に反するため、設計に合わせて直した。
+- 修正: `nextPingAt` に `shortenBySilence`（既定 true）を足し、`ConsentFailoverHooks.shortenBySilence()`（= `failoverEnabled()`）で渡す。範囲外では、未応答または経路断のときだけ 900 ms、それ以外は従来のランダム化した consent 間隔（4〜6 s）。定数・タイマー・状態遷移は増やしていない。無音による前倒しは failover の範囲だけ。
+- 他: `recheck()` の古いコメントを修正。check 応答（指名 check）の経路でも、selected pair なら `onLinkChanged()` を呼ぶ。
+- テスト: `link-monitor.test.ts` に定常間隔の回帰（18 構成。範囲外は 4〜6 s、範囲内は 3 s 以下）を追加。旧挙動に戻すと 14 件が失敗する。ice 全体 2612 passed。`changelog.md` と `packages/ice/README.md` の「約 2.5 s」の記述を直し、docs を再生成した。

@@ -218,16 +218,23 @@ export const backupPingInterval = (liveness: PairLiveness) =>
  *   than the weak interval.
  * Something received later only moves it later: a caller that wakes up at
  * the time computed earlier computes it again.
+ *
+ * `shortenBySilence` false (the selected pair outside failover's scope: its
+ * liveness only tells `disconnected`): silence does not bring the next check
+ * forward, so a healthy pair keeps `stableInterval` (the consent interval),
+ * and only an unanswered check or a broken path makes it weak.
  */
 export const nextPingAt = (
   liveness: PairLiveness,
   lastSentAt: number,
   stableInterval: number,
   thresholds: FailoverThresholds = DEFAULT_FAILOVER_THRESHOLDS,
+  shortenBySilence = true,
 ) => {
   const weakAt =
     lastSentAt + WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL;
   if (liveness.unanswered > 0 || liveness.broken) return weakAt;
+  if (!shortenBySilence) return Math.max(weakAt, lastSentAt + stableInterval);
   return Math.max(
     weakAt,
     Math.min(

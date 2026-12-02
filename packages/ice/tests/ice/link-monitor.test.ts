@@ -147,6 +147,43 @@ describe("link monitor: the selected pair's loss in every mode", () => {
   );
 
   test.each(cases)(
+    "steady cadence of a silent but healthy pair ($name): the consent interval outside failover's scope, shortened by silence only inside it",
+    async ({ config }) => {
+      const h = await createLinkMonitorHarness(config);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const inFailoverScope =
+        config.nomination !== "regular" &&
+        config.peer === "full" &&
+        config.transport === "udp";
+
+      try {
+        // Act: 60 s 何も受信しない健全な pair の consent check の間隔を測る。
+        const from = Date.now();
+        await vi.advanceTimersByTimeAsync(60_000);
+        const checks = h
+          .requestsTo(h.selection)
+          .filter(({ at }) => at >= from)
+          .map(({ at }) => at);
+        const gaps = checks.slice(1).map((at, i) => at - checks[i]);
+
+        // Assert: 範囲外は従来どおり 4〜6 s (RFC 7675 の 5 s の 0.8〜1.2 倍)、範囲内は無音で 2.5 s 付近に短縮される。
+        expect(gaps.length).toBeGreaterThan(5);
+        if (inFailoverScope) {
+          for (const gap of gaps) expect(gap).toBeLessThanOrEqual(3000);
+        } else {
+          for (const gap of gaps) {
+            expect(gap).toBeGreaterThanOrEqual(4000);
+            expect(gap).toBeLessThanOrEqual(6000);
+          }
+        }
+        expect(h.states).toEqual([]);
+      } finally {
+        await h.connection.close();
+      }
+    },
+  );
+
+  test.each(cases)(
     "a silent but healthy pair ($name): no media or data for 60 s, consent answered, stays connected",
     async ({ config }) => {
       const h = await createLinkMonitorHarness(config);

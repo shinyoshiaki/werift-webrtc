@@ -263,9 +263,11 @@ consent response, and `failed` 30 s after the last one (RFC 7675, no grace).
 
 - Only consent responses make the pair writable. Media or data silence never
   makes it unwritable: a receive-only or muted stream whose consent checks
-  are answered stays `connected` (silence only makes the next check come
-  sooner, about every 2.5 s). An application does not need a
-  receive-inactivity heuristic to detect a lost path.
+  are answered stays `connected`. Inside failover's scope silence also makes
+  the next check come sooner (about every 2.5 s); outside it the checks keep
+  the 4–6 s consent interval until one goes unanswered (then 900 ms). An
+  application does not need a receive-inactivity heuristic to detect a lost
+  path.
 - `disconnected` changes nothing on the wire: consent is still fresh, so
   application data is still sent until it expires.
 - Against an ICE-lite peer the controlling agent's consent checks carry
