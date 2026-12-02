@@ -3,6 +3,7 @@ import { DtlsSocket } from "../src";
 import { SessionType } from "../src/cipher/suites/abstract";
 import { DtlsRandom } from "../src/handshake/random";
 import { certPem, keyPem } from "./fixture";
+import { createDtlsPair } from "./utils";
 
 describe("socket", () => {
   test("TestExportKeyingMaterial", async () => {
@@ -38,4 +39,43 @@ describe("socket", () => {
       expectedClientKey,
     );
   });
+});
+
+describe("waitForReady", () => {
+  /** 共通 Arrange: 接続前の DTLS 1.2 client（waitForReady の待ちを直接使う） */
+  const arrangeWaiter = () => {
+    const { client } = createDtlsPair();
+    return (client as any).waitForReady as (
+      condition: () => boolean,
+    ) => Promise<void>;
+  };
+
+  test("resolves when the condition becomes true during the last sleep", async () => {
+    // Arrange: 最後の条件確認（約 3.6 s）より後、期限（約 4.5 s）より前に満たされる条件
+    const waitForReady = arrangeWaiter();
+    const start = Date.now();
+
+    // Act: 約 4.0 s 後に満たされる条件で待つ
+    const result = await waitForReady(() => Date.now() - start >= 4_000).then(
+      () => "resolved",
+      (e: Error) => e.message,
+    );
+
+    // Assert: 期限の直前にもう一度確認して resolve する（timeout にしない）
+    expect(result).toBe("resolved");
+  }, 10_000);
+
+  test("rejects with a timeout when the condition never holds", async () => {
+    // Arrange: 満たされない条件
+    const waitForReady = arrangeWaiter();
+
+    // Act: 期限まで待つ
+    const result = await waitForReady(() => false).then(
+      () => "resolved",
+      (e: Error) => e.message,
+    );
+
+    // Assert: 期限切れで reject する
+    expect(result).toBe("waitForReady timeout");
+  }, 10_000);
 });

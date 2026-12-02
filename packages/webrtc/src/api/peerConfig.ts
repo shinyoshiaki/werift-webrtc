@@ -1,7 +1,13 @@
 // RTCPeerConnection configuration: the public configuration types, their
 // defaults, input normalization (W3C RTCConfiguration compatibility) and the
 // validation `setConfiguration` applies before merging.
+
+import {
+  resolveMaxEarlyAppDataBytes,
+  resolveMaxEarlyAppDataRecords,
+} from "../../../dtls/src/internal";
 import { DEFAULT_SCTP_MTU, validateSctpMtu } from "../../../sctp/src";
+import type { RTCDataChannelBinaryType } from "../dataChannel";
 import { createWebRtcDomException, createWebRtcTypeError } from "../errors";
 import { enumerate } from "../helper";
 import type {
@@ -9,8 +15,10 @@ import type {
   InterfaceAddresses,
   TlsConnectionOptions,
 } from "../imports/common";
+import type { DtlsVersion } from "../imports/dtls";
 import type {
   CandidatePair,
+  IceFailoverOptions,
   Message,
   MessageIntegrityMode,
   Protocol,
@@ -22,7 +30,10 @@ import type {
   RTCRtpHeaderExtensionParameters,
 } from "../media/parameters";
 import type { KeyFrameRequestRouting } from "../media/router";
-import type { RTCRtpSenderOptions } from "../media/rtpSender";
+import type {
+  RetransmissionHistoryOptions,
+  RTCRtpSenderOptions,
+} from "../media/rtpSender";
 import type { BandwidthEstimatorOption } from "../media/sender/createBandwidthEstimator";
 import type { BundlePolicy } from "../sdp";
 import {
@@ -128,6 +139,18 @@ export interface PeerConfig {
    */
   iceTurnConnectTimeout: number | undefined;
   /**
+   * Seconds ICE waits for a connectivity check from the peer when it has no
+   * candidate pair of its own to check after both sides ended their
+   * candidates (the peer offered only active TCP candidates, as Firefox does
+   * for ICE-TCP, or none werift can reach). Without a check in that time the
+   * ICE transport fails. With `iceLite`, which sends no checks, ICE waits the
+   * same time whenever it has no candidate pair, also while it still
+   * gathers. The deadline is fixed when the wait begins; once gathering ended
+   * without a socket that could receive a check, ICE fails at once. Defaults
+   * to 30 when undefined; 0 fails at once.
+   */
+  iceIncomingCheckTimeout: number | undefined;
+  /**
    * werift extension. With `iceNomination: "regular"`: milliseconds the
    * controlling ICE agent keeps checking before it nominates a candidate pair,
    * so a higher-priority candidate trickled shortly after a lower-priority one
@@ -156,6 +179,16 @@ export interface PeerConfig {
    * the attribute regardless. Defaults to false.
    */
   iceRenomination: boolean;
+  /**
+   * werift extension. Thresholds of the failover of the selected candidate
+   * pair without an ICE restart (with semi-aggressive nomination or
+   * renomination): how soon a pair is unwritable (`unwritableMinChecks`,
+   * `unwritableTimeout`) and how soon a selected pair that stopped receiving
+   * moves to a backup (`receivingTimeout`, `receivingSwitchingDelay`). Maps
+   * to `IceOptions.failover`; each unset or invalid value keeps its default
+   * (libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms).
+   */
+  iceFailover: IceFailoverOptions | undefined;
   turnTransport: "udp" | "tcp" | "tls" | undefined;
   turnTlsOptions: TlsConnectionOptions | undefined;
   /**
@@ -174,6 +207,45 @@ export interface PeerConfig {
     | ((message: Message, addr: Address, protocol: Protocol) => boolean)
     | undefined;
   iceFilterCandidatePair: ((pair: CandidatePair) => boolean) | undefined;
+  /**
+   * Opt-in SPED (DTLS handshake embedded in ICE Binding).
+   * Omit or false: ICE completes, then DTLS starts (current serial path).
+   * true: this PeerConnection only overlaps ICE checks with DTLS 1.3 handshake.
+   * Requires explicit DTLS 1.3 in `dtls.protocolVersions`
+   * (`dtls.protocolVersions` defaults to empty / DTLS 1.2 only).
+   * Cannot be combined with `dtls.helloRetryRequest: true`
+   * (SPED uses ICE-authenticated address validation, not a DTLS cookie).
+   * Both are validated by the constructor and `setConfiguration()`, which
+   * throw synchronously and leave the configuration unchanged.
+   */
+  sped?: boolean;
+  /**
+   * WARP early outbound and encrypted-media buffering policy.
+   * - `allowEarlyServerData` (default false): the DTLS server may send
+   *   application data / media before the SDP fingerprint is verified.
+   *   Requires {@link PeerConfig.sped} `true` and DTLS 1.3; the constructor
+   *   and `setConfiguration()` throw synchronously otherwise.
+   * - `earlyMediaPolicy` (default `"drop"`): `"buffer"` retains inbound
+   *   encrypted media received before authentication (bounded) instead of
+   *   dropping it. Inbound data is never delivered before authentication.
+   * - `sendBeforeNomination` (default false): once the DTLS handshake is
+   *   done on this side (the DTLS client right after its Finished) and the
+   *   peer is authenticated, send application data and media on a valid
+   *   candidate pair (its own connectivity check succeeded) instead of
+   *   waiting for ICE nomination and consent (RFC 8445 §12.1, SPED
+   *   draft-00 §3.1.2.2). Applies only until a selected pair exists; never
+   *   during an ICE restart or on relay pairs. A peer that drops data
+   *   arriving before its own nomination only loses it like any packet loss
+   *   (SCTP retransmits). Requires {@link PeerConfig.sped} `true`; the
+   *   constructor and `setConfiguration()` throw synchronously otherwise.
+   * `setConfiguration()` merges these fields and applies them to every open
+   * DTLS transport, including ones a pending description prepared.
+   */
+  warp?: {
+    allowEarlyServerData?: boolean;
+    earlyMediaPolicy?: "drop" | "buffer";
+    sendBeforeNomination?: boolean;
+  };
   /**
    * Integrity attributes of the ICE connectivity checks and consent requests
    * werift sends (RFC 8489 short-term credentials). Applies to ICE transports
@@ -197,6 +269,35 @@ export interface PeerConfig {
   iceOptionIce2: boolean;
   dtls: Partial<{
     keys: DtlsKeys;
+    /**
+     * DTLS protocol versions in preference order.
+     * Unspecified / empty keeps DTLS 1.2 only. DTLS 1.3 requires explicit opt-in.
+     * Independent of {@link PeerConfig.sped} (SPED also requires DTLS 1.3; validated by the constructor / setConfiguration()).
+     */
+    protocolVersions: readonly DtlsVersion[];
+    /**
+     * DTLS 1.3 HelloRetryRequest cookie exchange.
+     * Default false: ICE-authenticated path omits cookie HRR and saves 1 RTT.
+     * true: send a cookie-bearing HRR (mapped internally to addressValidation: "dtls-cookie").
+     * Group-only HRR for key_share correction is independent of this option.
+     * Cannot be combined with {@link PeerConfig.sped} `true`.
+     */
+    helloRetryRequest?: boolean;
+    /**
+     * Max application-data records held before the peer is authenticated
+     * (DTLS 1.2 records that overtook the peer's Finished, DTLS 1.3 early
+     * records, the SDP fingerprint gate). Default 256; a positive integer or
+     * `EARLY_APP_DATA_UNLIMITED`. Fixed once a DTLS transport exists.
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "constructor limits reach the DTLS socket and the fingerprint gate of a connected transport"
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "the limits cannot be changed after a DTLS transport is created"
+     */
+    maxEarlyAppDataRecords?: number;
+    /**
+     * Max bytes of that held data. Default 256 KiB; same rules as
+     * `maxEarlyAppDataRecords`.
+     */
+    maxEarlyAppDataBytes?: number;
   }>;
   icePasswordPrefix: string | undefined;
   bundlePolicy: BundlePolicy;
@@ -219,6 +320,25 @@ export interface PeerConfig {
   /** Advertised local SCTP max-message-size in SDP. Use 0 for unlimited. */
   maxMessageSize: number;
   /**
+   * The initial `binaryType` of every data channel this connection creates,
+   * by `createDataChannel()` or announced by the remote peer (a compatibility
+   * option, see {@link CompatibilityOptionValues} and
+   * {@link RTCDataChannelBinaryType}).
+   * - `"nodebuffer"` (default, werift's own value): binary messages arrive as
+   *   a Node.js `Buffer`, as before this option existed.
+   * - `"standard"`: the browser default, `"arraybuffer"` (W3C); the channel's
+   *   `binaryType` reads `"arraybuffer"`.
+   * - `"arraybuffer"` / `"blob"`: binary messages arrive as an `ArrayBuffer`
+   *   / a `Blob` (`werift/polyfill` uses `"arraybuffer"`).
+   *
+   * Another value is a `TypeError`. `compatibility: "standard"` sets it to
+   * `"standard"` when it is not given. `setConfiguration()` may change it; the
+   * new value applies to channels created afterwards, and an existing
+   * channel changes with its own `binaryType` setter.
+   * @see tests/datachannel/binaryType.test.ts "dataChannelBinaryType: standard gives channels the W3C default arraybuffer"
+   */
+  dataChannelBinaryType: DataChannelBinaryTypeOption;
+  /**
    * When true, padding-only RTP is omitted from onReceiveRtp and later media
    * sequence numbers are compacted. Default false preserves wire RTP events.
    */
@@ -232,6 +352,18 @@ export interface PeerConfig {
    * Disabled by default. Pass `true` or `{ enabled: true, maxLength }` to buffer.
    */
   pendingRtp: NonNullable<RTCRtpSenderOptions["pendingRtp"]>;
+  /**
+   * Bounds of each new sender's NACK retransmission history (werift
+   * extension, {@link RetransmissionHistoryOptions}). Default `{}`: the last
+   * 128 media packets, no age limit. For SFU / high-bitrate relays, e.g.
+   * `{ durationMs: 2000, maxPackets: 4096, maxBytes: 8 * 1024 * 1024 }`.
+   * `setConfiguration()` may change it; the new value applies to senders
+   * created afterwards.
+   * @see tests/media/retransmissionHistory.test.ts
+   */
+  retransmissionHistory: NonNullable<
+    RTCRtpSenderOptions["retransmissionHistory"]
+  >;
   /**
    * How local SDP marks inactive / stopped m-lines (see {@link CompatibilityOptionValues}).
    * Cannot be changed after construction.
@@ -278,6 +410,19 @@ export interface PeerConfig {
    */
   keyFrameRequestRouting: KeyFrameRequestRouting;
   /**
+   * How strictly the DTLS 1.2 handshake validates the peer's messages (see
+   * {@link CompatibilityOptionValues}). Cannot be changed after construction.
+   * - `"lenient"` (default): a malformed `supported_versions` is ignored and
+   *   DTLS 1.2 negotiated, duplicate extensions are accepted and `use_srtp`
+   *   is read without length checks, as before the strict checks.
+   * - `"standard"`: RFC-strict; these fail the handshake (a malformed
+   *   `supported_versions` with a `protocol_version` alert).
+   *
+   * A `supported_versions` without an overlapping version fails either way,
+   * and DTLS 1.3 always validates strictly.
+   */
+  dtlsHandshakeValidation: DtlsHandshakeValidation;
+  /**
    * Which m-lines of a BUNDLE group carry the local ICE candidates.
    * Cannot be changed after construction. See {@link BundleCandidates}.
    * - `"legacy"` (default): every m-line repeats its transport's candidates and
@@ -288,7 +433,8 @@ export interface PeerConfig {
   bundleCandidates: BundleCandidates;
   /**
    * Sets every compatibility option (`certificateScope`, `mLineReuse`,
-   * `transceiverPairing`, `keyFrameRequestRouting`, see
+   * `transceiverPairing`, `keyFrameRequestRouting`,
+   * `dtlsHandshakeValidation`, `dataChannelBinaryType`, see
    * {@link CompatibilityOptionValues}) to the specification / browser behavior
    * at once. Cannot be changed after construction.
    * - `undefined` (default): each option keeps its own default.
@@ -298,19 +444,22 @@ export interface PeerConfig {
    * An option given explicitly always takes precedence over `compatibility`:
    * a value given in the same configuration (an old name included) is kept,
    * and `setConfiguration()` treats the options as if `compatibility` were
-   * not set (`keyFrameRequestRouting` may change, the others cannot). An
+   * not set (`keyFrameRequestRouting` and `dataChannelBinaryType` may
+   * change, the others cannot). An
    * option given as `undefined` counts as not given.
    *
    * ```ts
    * new RTCPeerConnection({ compatibility: "standard" });
-   * // certificateScope, mLineReuse, transceiverPairing and
-   * // keyFrameRequestRouting are all "standard"
+   * // certificateScope, mLineReuse, transceiverPairing,
+   * // keyFrameRequestRouting, dtlsHandshakeValidation and
+   * // dataChannelBinaryType are all "standard"
    * new RTCPeerConnection({ compatibility: "standard", certificateScope: "process" });
-   * // certificateScope is "process", the other three are "standard"
+   * // certificateScope is "process", the others are "standard"
    * ```
    *
    * It does not change `iceServers` / `iceUseDefaultStunServer`, which are not
    * compatibility options.
+   * @see tests/datachannel/binaryType.test.ts "compatibility: standard makes data channels deliver ArrayBuffer unless dataChannelBinaryType is given"
    */
   compatibility: CompatibilityPreset | undefined;
 }
@@ -328,6 +477,37 @@ export const MLineReuseModes: readonly MLineReuse[] =
 export type TransceiverPairing = CompatibilityOptionValue<"transceiverPairing">;
 export const TransceiverPairingModes: readonly TransceiverPairing[] =
   CompatibilityOptionValues.transceiverPairing;
+
+/** How strictly the DTLS 1.2 handshake validates the peer. See {@link PeerConfig.dtlsHandshakeValidation}. */
+export type DtlsHandshakeValidation =
+  CompatibilityOptionValue<"dtlsHandshakeValidation">;
+export const DtlsHandshakeValidationModes: readonly DtlsHandshakeValidation[] =
+  CompatibilityOptionValues.dtlsHandshakeValidation;
+
+/** The initial `binaryType` of new data channels. See {@link PeerConfig.dataChannelBinaryType}. */
+export type DataChannelBinaryTypeOption =
+  CompatibilityOptionValue<"dataChannelBinaryType">;
+export const DataChannelBinaryTypeModes: readonly DataChannelBinaryTypeOption[] =
+  CompatibilityOptionValues.dataChannelBinaryType;
+
+/**
+ * @internal
+ * The `binaryType` a {@link PeerConfig.dataChannelBinaryType} gives a new
+ * channel: `"standard"` is the W3C default `"arraybuffer"`.
+ */
+export function resolveDataChannelBinaryType(
+  option: DataChannelBinaryTypeOption,
+): RTCDataChannelBinaryType {
+  return option === "standard" ? "arraybuffer" : option;
+}
+
+/** The compatibility options `setConfiguration()` may change. */
+const CHANGEABLE_COMPATIBILITY_OPTIONS: readonly CompatibilityOption[] = [
+  // the router uses the new value from the next request
+  "keyFrameRequestRouting",
+  // channels created afterwards take the new value
+  "dataChannelBinaryType",
+];
 
 /** The values of {@link PeerConfig.compatibility}. */
 export type CompatibilityPreset = "standard";
@@ -466,7 +646,15 @@ export type RTCPeerConnectionConfig = Partial<
       | DeprecatedKeyFrameRequestRouting;
   };
 
-export function generateDefaultPeerConfig(): PeerConfig {
+export function peerConfigHasDtls13(config: PeerConfig): boolean {
+  const versions = config.dtls.protocolVersions;
+  if (!versions || versions.length === 0) {
+    return false;
+  }
+  return versions.some((version) => version === "1.3");
+}
+
+export function generateDefaultPeerConfig(): Required<PeerConfig> {
   return {
     codecs: defaultCodecs(),
     headerExtensions: {
@@ -486,9 +674,11 @@ export function generateDefaultPeerConfig(): PeerConfig {
     iceTcpPassive: true,
     iceStunGatherTimeout: undefined,
     iceTurnConnectTimeout: undefined,
+    iceIncomingCheckTimeout: undefined,
     iceNominationDelayMs: undefined,
     iceNomination: undefined,
     iceRenomination: false,
+    iceFailover: undefined,
     turnTransport: undefined,
     turnTlsOptions: undefined,
     turnUdpFamily: undefined,
@@ -499,6 +689,12 @@ export function generateDefaultPeerConfig(): PeerConfig {
     icePasswordPrefix: undefined,
     iceUseLinkLocalAddress: undefined,
     dtls: {},
+    sped: false,
+    warp: {
+      allowEarlyServerData: false,
+      earlyMediaPolicy: "drop",
+      sendBeforeNomination: false,
+    },
     bundlePolicy: "max-compat",
     rtcpMuxPolicy: "require",
     iceCandidatePoolSize: 0,
@@ -508,13 +704,16 @@ export function generateDefaultPeerConfig(): PeerConfig {
     midSuffix: false,
     forceTurnTCP: false,
     maxMessageSize: DEFAULT_MAX_MESSAGE_SIZE,
+    dataChannelBinaryType: "nodebuffer",
     filterProbePaddingOnReceiveRtp: false,
     bandwidthEstimator: "lightweight",
     sctp: { mtu: DEFAULT_SCTP_MTU },
     pendingRtp: false,
+    retransmissionHistory: {},
     mLineReuse: "standard",
     transceiverPairing: "byKind",
     keyFrameRequestRouting: "fallback",
+    dtlsHandshakeValidation: "lenient",
     bundleCandidates: "legacy",
     compatibility: undefined,
   };
@@ -531,6 +730,14 @@ function normalizePeerConfiguration(
 
   if (input.sctp !== undefined) {
     normalizedConfig.sctp = { ...input.sctp } as PeerConfig["sctp"];
+  }
+
+  if ("retransmissionHistory" in input) {
+    // Own a copy: later mutation of the caller's object must not reach new senders.
+    normalizedConfig.retransmissionHistory =
+      input.retransmissionHistory == undefined
+        ? {}
+        : { ...input.retransmissionHistory };
   }
 
   if (input.bundlePolicy === "balanced") {
@@ -572,7 +779,28 @@ function normalizePeerConfiguration(
     );
   }
 
+  if ("sped" in input) {
+    normalizedConfig.sped = input.sped === true;
+  }
+
+  if ("warp" in input) {
+    if (
+      input.warp?.earlyMediaPolicy !== undefined &&
+      input.warp.earlyMediaPolicy !== "drop" &&
+      input.warp.earlyMediaPolicy !== "buffer"
+    ) {
+      throw createWebRtcTypeError(
+        'warp.earlyMediaPolicy must be "drop" or "buffer"',
+      );
+    }
+    normalizedConfig.warp = input.warp ? { ...input.warp } : {};
+  }
+
   return normalizedConfig;
+}
+
+function dtlsProtocolVersionsKey(versions: readonly DtlsVersion[] | undefined) {
+  return (versions ?? []).join(",");
 }
 
 function coerceUnsignedShort(value: unknown, name: string) {
@@ -620,7 +848,14 @@ export function clonePeerConfiguration(config: PeerConfig) {
     iceAdditionalHostAddresses: config.iceAdditionalHostAddresses
       ? [...config.iceAdditionalHostAddresses]
       : undefined,
-    dtls: { ...config.dtls },
+    dtls: {
+      ...config.dtls,
+      protocolVersions: config.dtls.protocolVersions
+        ? [...config.dtls.protocolVersions]
+        : undefined,
+      helloRetryRequest: config.dtls.helloRetryRequest,
+    },
+    warp: config.warp ? { ...config.warp } : undefined,
     certificates: [...config.certificates],
     debug: { ...config.debug },
     sctp: { ...config.sctp },
@@ -628,6 +863,7 @@ export function clonePeerConfiguration(config: PeerConfig) {
       typeof config.pendingRtp === "object" && config.pendingRtp != undefined
         ? { ...config.pendingRtp }
         : config.pendingRtp,
+    retransmissionHistory: { ...config.retransmissionHistory },
   };
 }
 
@@ -649,13 +885,18 @@ export function mergePeerConfiguration(
     isReconfiguration,
     hasLocalDescription,
     hasSctpTransport,
+    dtlsTransportCreated,
   }: {
     isReconfiguration: boolean;
     hasLocalDescription: boolean;
     hasSctpTransport: boolean;
+    dtlsTransportCreated: boolean;
   },
 ) {
   const normalizedConfig = normalizePeerConfiguration(input);
+  if (normalizedConfig.warp !== undefined) {
+    normalizedConfig.warp = { ...config.warp, ...normalizedConfig.warp };
+  }
 
   if (
     normalizedConfig.rtcpMuxPolicy &&
@@ -717,10 +958,9 @@ export function mergePeerConfiguration(
         `${option} must be one of ${values.join(", ")}`,
       );
     }
-    // keyFrameRequestRouting は接続中に切り替えられる (router が次の要求から使う)
     if (
       isReconfiguration &&
-      option !== "keyFrameRequestRouting" &&
+      !CHANGEABLE_COMPATIBILITY_OPTIONS.includes(option) &&
       value !== config[option]
     ) {
       throw createWebRtcDomException(
@@ -799,6 +1039,111 @@ export function mergePeerConfiguration(
 
   if ((normalizedConfig.iceCandidatePoolSize ?? 0) > 0) {
     throw new Error("iceCandidatePoolSize > 0 is not supported");
+  }
+
+  // deepMerge skips undefined source values. Nested dtls must use the same
+  // contract so `{ protocolVersions: undefined }` cannot drop DTLS 1.3.
+  const nextDtls = { ...config.dtls };
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
+  const requestedDtls = normalizedConfig.dtls as
+    | Record<string, unknown>
+    | undefined;
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "a dtls value that is not an object (%s) throws a configuration TypeError"
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "dtls: null counts as omitted"
+  if (
+    requestedDtls !== undefined &&
+    requestedDtls !== null &&
+    (typeof requestedDtls !== "object" || Array.isArray(requestedDtls))
+  ) {
+    throw createWebRtcTypeError("dtls must be an object");
+  }
+  if (requestedDtls) {
+    if (
+      "maxEarlyAppDataRecords" in requestedDtls &&
+      requestedDtls.maxEarlyAppDataRecords !== undefined
+    ) {
+      resolveMaxEarlyAppDataRecords(
+        requestedDtls.maxEarlyAppDataRecords as number,
+      );
+    }
+    if (
+      "maxEarlyAppDataBytes" in requestedDtls &&
+      requestedDtls.maxEarlyAppDataBytes !== undefined
+    ) {
+      resolveMaxEarlyAppDataBytes(requestedDtls.maxEarlyAppDataBytes as number);
+    }
+  }
+  if (normalizedConfig.dtls !== undefined) {
+    deepMerge(nextDtls, normalizedConfig.dtls);
+    normalizedConfig.dtls = nextDtls;
+  }
+  const nextWarp = { ...config.warp, ...normalizedConfig.warp };
+  const nextSped = normalizedConfig.sped ?? config.sped;
+  const nextHasDtls13 = (nextDtls.protocolVersions ?? []).some(
+    (version) => String(version) === "1.3",
+  );
+  if (nextSped === true && !nextHasDtls13) {
+    throw new Error(
+      "PeerConfig.sped requires DTLS 1.3 in dtls.protocolVersions",
+    );
+  }
+  if (nextSped === true && nextDtls.helloRetryRequest) {
+    throw new Error(
+      "PeerConfig.sped cannot be combined with dtls.helloRetryRequest",
+    );
+  }
+  if (
+    nextWarp.allowEarlyServerData === true &&
+    (nextSped !== true || !nextHasDtls13)
+  ) {
+    throw new Error(
+      "warp.allowEarlyServerData requires PeerConfig.sped and DTLS 1.3",
+    );
+  }
+  if (nextWarp.sendBeforeNomination === true && nextSped !== true) {
+    throw new Error("warp.sendBeforeNomination requires PeerConfig.sped");
+  }
+
+  if (nextDtls.maxEarlyAppDataRecords !== undefined) {
+    resolveMaxEarlyAppDataRecords(nextDtls.maxEarlyAppDataRecords);
+  }
+  if (nextDtls.maxEarlyAppDataBytes !== undefined) {
+    resolveMaxEarlyAppDataBytes(nextDtls.maxEarlyAppDataBytes);
+  }
+
+  if (dtlsTransportCreated) {
+    // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "after a DTLS transport is created, passing the default values to a connection that omitted them is not a change"
+    if (
+      resolveMaxEarlyAppDataRecords(nextDtls.maxEarlyAppDataRecords) !==
+        resolveMaxEarlyAppDataRecords(config.dtls.maxEarlyAppDataRecords) ||
+      resolveMaxEarlyAppDataBytes(nextDtls.maxEarlyAppDataBytes) !==
+        resolveMaxEarlyAppDataBytes(config.dtls.maxEarlyAppDataBytes)
+    ) {
+      throw new Error(
+        "dtls.maxEarlyAppDataRecords / maxEarlyAppDataBytes cannot be changed after a DTLS transport is created",
+      );
+    }
+    if ("sped" in normalizedConfig && normalizedConfig.sped !== config.sped) {
+      throw new Error(
+        "sped cannot be changed after a DTLS transport is created",
+      );
+    }
+    if (
+      dtlsProtocolVersionsKey(nextDtls.protocolVersions) !==
+      dtlsProtocolVersionsKey(config.dtls.protocolVersions)
+    ) {
+      throw new Error(
+        "dtls.protocolVersions cannot be changed after a DTLS transport is created",
+      );
+    }
+    if (
+      Boolean(nextDtls.helloRetryRequest) !==
+      Boolean(config.dtls.helloRetryRequest)
+    ) {
+      throw new Error(
+        "dtls.helloRetryRequest cannot be changed after a DTLS transport is created",
+      );
+    }
   }
 
   if (normalizedConfig.sctp !== undefined) {

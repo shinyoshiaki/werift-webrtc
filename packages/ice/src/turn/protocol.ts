@@ -23,10 +23,12 @@ import {
   type TlsConnectionOptions,
   TlsTransport,
   type Transport,
+  type TransportSendOptions,
   UdpTransport,
 } from "../imports/common";
 import { classes, methods } from "../stun/const";
 import { Message, paddingLength, parseMessage } from "../stun/message";
+import { DataSendConfirmation, isPathBrokenSendError } from "../stun/protocol";
 import {
   addressEquals,
   buildTransactionOptions,
@@ -112,12 +114,19 @@ export class StunOverTurnProtocol implements Protocol {
   private disposer = new EventDisposer();
   onRequestReceived: Event<[Message, Address, Buffer]> = new Event();
   onDataReceived: Event<[Buffer, Address]> = new Event();
+  /** See `Protocol.onPathBroken`: the TURN allocation is lost (every path of this protocol). */
+  readonly onPathBroken = new Event<[Address | undefined, Error]>();
 
   constructor(turn: TurnProtocol) {
     this.turn = turn;
     turn.onData
       .subscribe((data, addr) => {
         this.handleStunMessage(data, addr);
+      })
+      .disposer(this.disposer);
+    turn.onAllocationLost
+      .subscribe((error) => {
+        this.onPathBroken.execute(undefined, error);
       })
       .disposer(this.disposer);
   }
@@ -179,6 +188,8 @@ export class StunOverTurnProtocol implements Protocol {
     // allocation/refresh policy on TurnProtocol.
     // Peer addresses are already IPs from candidates; resolve for safety.
     const resolvedAddr = await resolveRequestAddress(addr);
+    // The allocation may have gone before or during the lookup.
+    this.turn.assertUsable();
     const transaction = new Transaction(request, resolvedAddr, this, options);
     this.turn.transactions[request.transactionIdHex] = transaction;
 
@@ -195,10 +206,13 @@ export class StunOverTurnProtocol implements Protocol {
     await this.turn.sendData(data, addr);
   }
   async sendStun(message: Message, addr: Address) {
-    await this.turn.sendData(message.bytes, addr);
+    // Confirmed: the send error of a check tells a TURN server that cannot
+    // be reached (`TurnProtocol.onAllocationLost`).
+    await this.turn.sendData(message.bytes, addr, { confirm: true });
   }
   async close() {
     this.disposer.dispose();
+    this.onPathBroken.complete();
     return this.turn.close();
   }
 }
@@ -233,6 +247,17 @@ export class TurnProtocol implements Protocol {
   static type = "turn";
   readonly type = TurnProtocol.type;
   readonly onData = new Event<[Buffer, Address]>();
+  /**
+   * The allocation is lost while in use (once, never after `close()`): the
+   * TCP/TLS connection to the server closed, a Refresh failed, or sending to
+   * the server failed with a routing error (`PATH_BROKEN_SEND_ERRORS`).
+   */
+  readonly onAllocationLost = new Event<[Error]>();
+  /** The allocation succeeded and is not lost yet (see `onAllocationLost`). */
+  private allocated = false;
+  /** Why the connection to the server closed by itself (see `transportLost`). */
+  private lostTransportError?: Error;
+  private readonly dataConfirmation = new DataSendConfirmation();
   onRequestReceived: Event<[Message, Address, Buffer]> = new Event();
   onDataReceived: Event<[Buffer, Address]> = new Event();
   integrityKey?: Buffer;
@@ -322,15 +347,61 @@ export class TurnProtocol implements Protocol {
 
     // close() ran while the response was in flight: no refresh starts.
     if (this.closed) throw new TransactionCancelled();
+    this.allocated = true;
     this.refresh(exp);
   }
 
+  /**
+   * The connection to the server closed by itself: nothing sent on it can be
+   * answered any more. The refresh loop stops, requests in flight fail with
+   * `error` instead of retransmitting until their timeout, and later
+   * requests fail at once.
+   */
+  private transportLost(error: Error) {
+    if (this.closed || this.lostTransportError) return;
+    this.lostTransportError = error;
+    this.refreshHandle?.resolve?.();
+    for (const transaction of Object.values(this.transactions)) {
+      transaction.fail(error);
+    }
+    this.allocationLost(error);
+  }
+
+  /**
+   * Throws why no new transaction can start: the connection to the server is
+   * lost, or `close()` ran. Call it right before registering a transaction,
+   * with no `await` in between: `transportLost()` and `close()` only end the
+   * transactions registered by then.
+   *
+   * @internal
+   */
+  assertUsable() {
+    if (this.lostTransportError) throw this.lostTransportError;
+    if (this.closed) throw new TransactionCancelled();
+  }
+
+  /** See `onAllocationLost`. */
+  private allocationLost(error: Error) {
+    if (!this.allocated || this.closed) return;
+    this.allocated = false;
+    log("allocation lost", error);
+    this.onAllocationLost.execute(error);
+  }
+
   private attachTransport() {
-    this.transport.onData = (data, addr) => {
+    const transport = this.transport;
+    transport.onData = (data, addr) => {
       this.dataReceived(data, addr);
     };
-    this.transport.onError?.subscribe((error) => {
+    transport.onError?.subscribe((error) => {
       log("transport error", error);
+    });
+    transport.onClosed?.subscribe(() => {
+      // A transport replaced by a redirect closes locally.
+      if (this.transport !== transport) return;
+      this.transportLost(
+        new Error(`connection to the TURN server closed (${transport.type})`),
+      );
     });
   }
 
@@ -536,15 +607,33 @@ export class TurnProtocol implements Protocol {
     }
   }
 
-  private async send(data: Buffer, addr: Address) {
+  private async send(
+    data: Buffer,
+    addr: Address,
+    options?: TransportSendOptions,
+  ) {
     if (this.transport.closed) {
       return;
     }
 
-    await this.transport.send(
-      isStreamTransport(this.transport) ? padTurnFrame(data) : data,
-      addr,
-    );
+    const stream = isStreamTransport(this.transport);
+    try {
+      await this.transport.send(
+        stream ? padTurnFrame(data) : data,
+        addr,
+        options,
+      );
+    } catch (error) {
+      // The server cannot be reached: every path through it is gone.
+      if (isPathBrokenSendError(error)) this.allocationLost(error);
+      // A datagram to an IP address reported no error before `confirm`
+      // (the callers do not expect one); the others still reject.
+      if (!stream && isIP(addr[0]) !== 0) {
+        log("send failed", addr, error);
+        return;
+      }
+      throw error;
+    }
   }
 
   private async createPermission(peerAddress: Address) {
@@ -598,6 +687,12 @@ export class TurnProtocol implements Protocol {
             return;
           }
           log("refresh error", error);
+          // RFC 8656 §7: a Refresh that failed (an error response such as
+          // 437 Allocation Mismatch, or no response) leaves no allocation
+          // to rely on.
+          this.allocationLost(
+            error instanceof Error ? error : new Error(String(error)),
+          );
         }
       }
     });
@@ -614,6 +709,7 @@ export class TurnProtocol implements Protocol {
     if (this.transactions[request.transactionIdHex]) {
       throw new Error("exist");
     }
+    if (this.lostTransportError) throw this.lostTransportError;
     // Long-term credentials stay MESSAGE-INTEGRITY (SHA-1): SHA-256 needs the
     // PASSWORD-ALGORITHM(S) negotiation of RFC 8489 §9.2, which is out of
     // scope here (options.integrityAlgorithm is not applied).
@@ -640,8 +736,8 @@ export class TurnProtocol implements Protocol {
     // callers pass explicit options. Peer consent goes through StunOverTurnProtocol.
     // Prefer the TURN session integrity key for response verification.
     const resolvedAddr = await this.resolveRequestTarget(addr);
-    // close() ran during the lookup: no transaction starts on a closed client.
-    if (this.closed) throw new TransactionCancelled();
+    // close() or a connection loss during the lookup: no transaction starts.
+    this.assertUsable();
     const options = buildTransactionOptions(
       signing.integrityKey,
       retransmissionsOrOptions,
@@ -802,7 +898,16 @@ export class TurnProtocol implements Protocol {
     }
   }
 
-  async sendData(data: Buffer, addr: Address) {
+  /**
+   * Relay `data` to the peer `addr` (ChannelData, else a Send indication).
+   * `options.confirm` waits for the datagram's send error (a STUN check,
+   * see `onAllocationLost`); application data is confirmed only as a sample
+   * (`DataSendConfirmation`), for speed.
+   */
+  async sendData(data: Buffer, addr: Address, options?: TransportSendOptions) {
+    if (!options?.confirm && this.dataConfirmation.due()) {
+      options = { ...options, confirm: true };
+    }
     let channel: TurnChannel | undefined;
     try {
       channel = await this.getChannel(addr);
@@ -824,6 +929,7 @@ export class TurnProtocol implements Protocol {
     await this.send(
       encodeChannelData(channel.number, data),
       await this.serverDestination(),
+      options,
     );
   }
 
@@ -973,7 +1079,7 @@ export class TurnProtocol implements Protocol {
   }
 
   async sendStun(message: Message, addr: Address) {
-    await this.send(message.bytes, addr);
+    await this.send(message.bytes, addr, { confirm: true });
   }
 
   /**
@@ -991,6 +1097,7 @@ export class TurnProtocol implements Protocol {
     }
     this.refreshHandle?.resolve?.();
     await this.transport.close();
+    this.onAllocationLost.complete();
   }
 }
 
@@ -1015,8 +1122,10 @@ export interface TurnClientOptions {
    */
   udpFamily?: 4 | 6;
   /**
-   * Aborting it while the allocation runs closes the client (its socket and
-   * transactions) and rejects with `TransactionCancelled`.
+   * Aborting it while the TCP/TLS connection is established or the
+   * allocation runs closes the client (its socket and transactions) and
+   * rejects with `TransactionCancelled`, without waiting for
+   * `connectTimeoutMs`.
    */
   signal?: AbortSignal;
 }
@@ -1061,15 +1170,25 @@ export async function createTurnClient(
 ) {
   lifetime ??= DEFAULT_ALLOCATION_LIFETIME;
   transportType ??= ssl ? "tls" : "udp";
-  const transport =
-    transportType === "udp"
-      ? await UdpTransport.init(selectTurnUdpSocketType(address, udpFamily), {
-          portRange,
-          interfaceAddresses,
-        })
-      : transportType === "tcp"
-        ? await TcpTransport.init(address, { connectTimeoutMs })
-        : await TlsTransport.init(address, tlsOptions, { connectTimeoutMs });
+  // The signal also aborts a TCP/TLS connect still in progress, so a closed
+  // owner does not keep the socket until connectTimeoutMs.
+  const streamOptions = { connectTimeoutMs, signal };
+  let transport: Transport;
+  try {
+    transport =
+      transportType === "udp"
+        ? await UdpTransport.init(selectTurnUdpSocketType(address, udpFamily), {
+            portRange,
+            interfaceAddresses,
+          })
+        : transportType === "tcp"
+          ? await TcpTransport.init(address, streamOptions)
+          : await TlsTransport.init(address, tlsOptions, streamOptions);
+  } catch (error) {
+    // init() already released the socket of an aborted connect.
+    if (signal?.aborted) throw new TransactionCancelled();
+    throw error;
+  }
 
   const turn = new TurnProtocol(
     address,
@@ -1083,11 +1202,11 @@ export async function createTurnClient(
           ? undefined
           : (alternate, alternateDomain) =>
               transportType === "tcp"
-                ? TcpTransport.init(alternate, { connectTimeoutMs })
+                ? TcpTransport.init(alternate, streamOptions)
                 : TlsTransport.init(
                     alternate,
                     alternateTlsOptions(address, alternateDomain, tlsOptions),
-                    { connectTimeoutMs },
+                    streamOptions,
                   ),
     },
   );
@@ -1111,7 +1230,8 @@ export async function createTurnClient(
     } catch (closeError) {
       log("failed to close TURN client after allocation failure", closeError);
     }
-    throw error;
+    // A redirect's reconnect the abort interrupted fails with its own error.
+    throw signal?.aborted ? new TransactionCancelled() : error;
   } finally {
     signal?.removeEventListener("abort", abort);
   }

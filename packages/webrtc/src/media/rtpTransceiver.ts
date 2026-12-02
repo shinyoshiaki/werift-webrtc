@@ -3,11 +3,7 @@ import type { RTCDtlsTransport } from "..";
 import { SenderDirections } from "../const";
 import { createWebRtcTypeError } from "../errors";
 import { Event } from "../imports/common";
-import {
-  getApplicationStopRevision,
-  noteApplicationStop,
-  type TransceiverNegotiationState,
-} from "../negotiation/internalState";
+import type { TransceiverNegotiationState } from "../negotiation/internalState";
 import type { Kind } from "../types/domain";
 import { cloneCodecParameters } from "./codec";
 import type {
@@ -57,7 +53,13 @@ export class RTCRtpTransceiver {
    * (JSEP 4.1.8.2), so a later remote offer can associate it again.
    */
   reusedForAddTrack = false;
-  /**should not be reused because it has been used for sending before. */
+  /**
+   * `currentDirection` has been `sendrecv` / `sendonly` (a pranswer's
+   * included): `addTrack()` does not reuse this transceiver (W3C addTrack).
+   * It never goes back to false, also not by a rollback.
+   * @see tests/negotiation/cases/negotiationTransactionAddTrackReuse.test.ts "addTrack() does not reuse a transceiver negotiated to send whose track $detach took off"
+   * @see tests/negotiation/cases/negotiationTransactionAddTrackReuse.test.ts "addTrack() does not reuse a transceiver a remote pranswer negotiated to send, after the $finish"
+   */
   usedForSender = false;
   private _currentDirection?: CurrentDirection;
   offerDirection!: MediaDirection;
@@ -86,6 +88,17 @@ export class RTCRtpTransceiver {
    * keeps such a change instead of restoring the baseline's resolved codecs.
    */
   private codecChangeRevision = 0;
+  /**
+   * Counts application `stop()` calls. An application operation: it is not
+   * restored by a rollback, which keeps a stop made during the rolled-back
+   * negotiation.
+   */
+  private _applicationStopRevision = 0;
+
+  /** @internal How many times the application called `stop()`. */
+  get applicationStopRevision() {
+    return this._applicationStopRevision;
+  }
 
   get codecPreferences(): readonly RTCRtpCodecParameters[] | undefined {
     return this._codecPreferences;
@@ -198,13 +211,6 @@ export class RTCRtpTransceiver {
 
   setDirection(direction: MediaDirection) {
     this._direction = direction;
-    if (
-      this._currentDirection &&
-      this._currentDirection !== "stopped" &&
-      SenderDirections.includes(this._currentDirection)
-    ) {
-      this.usedForSender = true;
-    }
   }
 
   /**RFC 8829 4.2.5. last negotiated direction */
@@ -224,10 +230,8 @@ export class RTCRtpTransceiver {
     if (
       direction &&
       direction !== "stopped" &&
-      SenderDirections.includes(direction) &&
-      this.sender.track
+      SenderDirections.includes(direction)
     ) {
-      // 実際に送信へ使われた sender は addTrack の自動再使用対象から外す
       this.usedForSender = true;
     }
   }
@@ -261,7 +265,7 @@ export class RTCRtpTransceiver {
       rejected: this.rejected,
       pendingRejection: this.pendingRejection,
       firedReceiving: this.firedReceiving,
-      applicationStopRevision: getApplicationStopRevision(this),
+      applicationStopRevision: this._applicationStopRevision,
       dtlsTransport: this.dtlsTransport,
       sender: this.sender.snapshotSendParams(),
       receiver: this.receiver.snapshotNegotiationState(),
@@ -298,7 +302,7 @@ export class RTCRtpTransceiver {
     // negotiation stays.
     this.stopping =
       state.stopping ||
-      getApplicationStopRevision(this) !== state.applicationStopRevision;
+      this._applicationStopRevision !== state.applicationStopRevision;
     this.stopped = state.stopped;
     this.rejected = state.rejected;
     this.pendingRejection = state.pendingRejection;
@@ -309,13 +313,23 @@ export class RTCRtpTransceiver {
   }
 
   /**
-   * Internal: the application sends on this transceiver (its sender has a
-   * track), so a rollback keeps it even if a remote offer created it. As in
-   * develop, only a track counts: stop(), a direction or codec preferences
-   * set on a remote-created transceiver do not keep it.
+   * Internal: the application uses this transceiver, so a rollback keeps it
+   * even if a remote offer created it. It is held once `addTrack()` attached a
+   * track to it (W3C rollback: only a transceiver addTrack never touched is
+   * removed), also after `replaceTrack(null)` / `removeTrack()` detached that
+   * track, or while its sender has a track (werift keeps one given a track by
+   * `replaceTrack()` alone). stop(), a direction or codec preferences set on a
+   * remote-created transceiver do not keep it. Only a remote-created
+   * transceiver can be removed, and `addTrack()` reusing one sets
+   * `reusedForAddTrack`; one `addTrack()` created has `createdBy: "addTrack"`.
+   * Both are instance state a rollback does not restore.
    */
   get heldByApplication() {
-    return !!this.sender.track;
+    return (
+      this.createdBy === "addTrack" ||
+      this.reusedForAddTrack ||
+      !!this.sender.track
+    );
   }
 
   get msid() {
@@ -346,7 +360,7 @@ export class RTCRtpTransceiver {
    * 冪等で、2 回目以降は何もしない。
    */
   stop() {
-    noteApplicationStop(this);
+    this._applicationStopRevision++;
     if (this.stopping) {
       return;
     }

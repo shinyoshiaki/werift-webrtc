@@ -9,6 +9,7 @@ import {
   DtlsClient,
   DtlsServer,
   DtlsSocket,
+  DtlsVersion,
 } from "../src";
 import {
   HashAlgorithm,
@@ -27,6 +28,7 @@ import {
   createDtlsPair,
   createEpoch0HandshakeRecord,
   createMultiAlertRecord,
+  sendEachRecordAlone,
   sentRecords,
 } from "./utils";
 
@@ -851,7 +853,10 @@ describe("Finished と alert が同じ datagram に入っている場合", () =>
     async (_, level, description) => {
       // Arrange: server の Finished（epoch 1 の handshake record）を保留し、
       // server が接続した直後に送る alert と 1 つの datagram にまとめて client へ届ける
-      const pair = createDtlsPair();
+      const pair = createDtlsPair({
+        client: { protocolVersions: [DtlsVersion.V1_2] },
+        server: { protocolVersions: [DtlsVersion.V1_2] },
+      });
       const events: string[] = [];
       pair.client.onConnect.subscribe(() => events.push("connect"));
       pair.client.onClose.subscribe(() => events.push("close"));
@@ -876,6 +881,8 @@ describe("Finished と alert が同じ datagram に入っている場合", () =>
         }
         return send(data);
       };
+      // 上の振り分けは datagram の先頭 record で判定するため、各 record を別の datagram で送る
+      sendEachRecordAlone(pair.serverTransport);
       const serverConnected = pair.server.onConnect.asPromise();
       void pair.client.connect().catch(() => undefined);
       await serverConnected;
@@ -1202,4 +1209,225 @@ describe("実 UDP socket での close の完了待ち", () => {
       await Promise.allSettled([client.close(), server.close()]);
     }
   }, 10_000);
+});
+
+/**
+ * 自分が fatal alert を送った後の close(): client / server とも終端状態
+ * （connected = false）になり、onClose を 1 回だけ発火する。dual-stack client
+ * の fatal alert 用終了処理（1.3 候補の破棄）が close() の終端遷移を飛ばして
+ * いた退行の回帰テスト。
+ */
+describe("close() after a local fatal alert", () => {
+  type Role = "client" | "server";
+  const cases: {
+    name: string;
+    role: Role;
+    trigger: "sendAlert" | "verifyRemoteCertificate";
+    clientVersions?: DtlsVersion[];
+    serverVersions?: DtlsVersion[];
+  }[] = [
+    {
+      name: "client, sendAlert after connect",
+      role: "client",
+      trigger: "sendAlert",
+    },
+    {
+      name: "server, sendAlert after connect",
+      role: "server",
+      trigger: "sendAlert",
+    },
+    {
+      name: "dual-stack client, sendAlert after DTLS 1.2 connect",
+      role: "client",
+      trigger: "sendAlert",
+      clientVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+    },
+    {
+      name: "dual-stack client, sendAlert after DTLS 1.3 connect",
+      role: "client",
+      trigger: "sendAlert",
+      clientVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+      serverVersions: [DtlsVersion.V1_3],
+    },
+    {
+      name: "DTLS 1.3 client, sendAlert after connect",
+      role: "client",
+      trigger: "sendAlert",
+      clientVersions: [DtlsVersion.V1_3],
+      serverVersions: [DtlsVersion.V1_3],
+    },
+    {
+      name: "DTLS 1.3 server, sendAlert after connect",
+      role: "server",
+      trigger: "sendAlert",
+      clientVersions: [DtlsVersion.V1_3],
+      serverVersions: [DtlsVersion.V1_3],
+    },
+    {
+      name: "client, verifyRemoteCertificate rejects",
+      role: "client",
+      trigger: "verifyRemoteCertificate",
+    },
+    {
+      name: "server, verifyRemoteCertificate rejects",
+      role: "server",
+      trigger: "verifyRemoteCertificate",
+    },
+  ];
+
+  for (const c of cases) {
+    test(`${c.name}: close() fires onClose once and ends the connection`, async () => {
+      // Arrange: fatal alert を送る側（local）を決めたペア
+      const reject = c.trigger === "verifyRemoteCertificate";
+      const pair = createDtlsPair({
+        client: {
+          ...(c.clientVersions && { protocolVersions: c.clientVersions }),
+          ...(reject &&
+            c.role === "client" && { verifyRemoteCertificate: () => false }),
+        },
+        server: {
+          protocolVersions: c.serverVersions ?? [DtlsVersion.V1_2],
+          ...(c.serverVersions && { addressValidation: "none" as const }),
+          // server も相手の証明書を持つよう、常にクライアント証明書を要求する
+          certificateRequest: true,
+          ...(reject &&
+            c.role === "server" && { verifyRemoteCertificate: () => false }),
+        },
+      });
+      const local = pair[c.role];
+      const errors: Error[] = [];
+      const onClose = vi.fn();
+      // onError の中で公開 getter を読んだ結果（throw したかどうか）を記録する
+      const readInOnError: { certificate?: boolean; exporter?: boolean } = {};
+      // 読めた = throw せず、空でない Buffer（証明書 / 鍵素材）を返した
+      const readable = (read: () => unknown) => {
+        try {
+          const value = read();
+          return Buffer.isBuffer(value) && value.length > 0;
+        } catch {
+          return false;
+        }
+      };
+      local.onError.subscribe((e) => {
+        errors.push(e);
+        readInOnError.certificate = readable(() => local.remoteCertificate);
+        if (local.connected) {
+          readInOnError.exporter = readable(() =>
+            local.exportKeyingMaterial("EXTRACTOR-dtls_srtp", 16),
+          );
+        }
+      });
+      local.onClose.subscribe(() => {
+        onClose();
+        // onClose の中から再度 close() しても 2 回目は発火しない
+        void local.close();
+      });
+
+      try {
+        // Act: local 側に fatal alert を送らせる
+        if (reject) {
+          void pair.client.connect().catch(() => {});
+          for (let i = 0; i < 200 && errors.length === 0; i++) {
+            await setTimeout(10);
+          }
+        } else {
+          await connectDtlsPair(pair);
+          await local.sendAlert(AlertLevel.fatal, AlertDesc.InternalError);
+        }
+        // Act: 残した DTLS 1.3 エンジンが後からエラー・データを出す（再送上限など）
+        const lateData: Buffer[] = [];
+        local.onData.subscribe((d) => lateData.push(d));
+        const keptEngine = (local as any).engine13;
+        if (keptEngine) {
+          keptEngine.onError.execute(new Error("late engine error"));
+          keptEngine.onData.execute(Buffer.from("late"));
+        }
+        // 残した DTLS 1.3 エンジンなどが後からエラーを出さないかを見るため少し待つ
+        await setTimeout(300);
+        // Assert: エンジンの後発のエラー・データは公開イベントに届かない
+        expect(lateData).toEqual([]);
+        // Assert: local の DtlsAlertError が 1 回だけ出て、まだ onClose は出ない
+        expect(errors).toHaveLength(1);
+        expect((errors[0] as DtlsAlertError).source).toBe("local");
+        expect(onClose).not.toHaveBeenCalled();
+        // Assert: onError の中では client / server とも remoteCertificate（接続後は
+        // exporter も）を読める（close() までは association を終端しない）
+        expect(readInOnError.certificate).toBe(true);
+        expect(readInOnError.exporter).toBe(reject ? undefined : true);
+
+        // Act: アプリケーションが close() する（2 回呼ぶ）
+        await local.close();
+        await local.close();
+
+        // Assert: onClose は 1 回だけ発火し、終端状態になっている
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(local.connected).toBe(false);
+        expect(errors).toHaveLength(1);
+        // Assert: close() の後は両ロールとも公開 getter が拒否され、DTLS 1.3
+        // エンジンと transport も解放されている
+        expect(() => local.remoteCertificate).toThrow(/closed/i);
+        expect((local as any).engine13).toBeUndefined();
+        expect(
+          (c.role === "client" ? pair.clientTransport : pair.serverTransport)
+            .closed,
+        ).toBe(true);
+      } finally {
+        await Promise.allSettled([pair.client.close(), pair.server.close()]);
+      }
+    }, 10_000);
+  }
+});
+
+describe("renegotiation() after the connection ended", () => {
+  test.each([
+    "client: verifyRemoteCertificate rejects",
+    "server: sendAlert(fatal) after connect",
+  ] as const)(
+    "renegotiation() after a local fatal alert is rejected instead of stalling (%s)",
+    async (scenario) => {
+      // Arrange: fatal alert を送る側（local）と、その onError の中で renegotiation() を呼ぶアプリ
+      const clientRejects = scenario.startsWith("client");
+      const pair = createDtlsPair({
+        client: clientRejects ? { verifyRemoteCertificate: () => false } : {},
+      });
+      const local = clientRejects ? pair.client : pair.server;
+      const errors: Error[] = [];
+      let contextBefore: unknown;
+      local.onError.subscribe((e) => {
+        errors.push(e);
+        if (errors.length === 1) {
+          contextBefore = (local as any).dtls;
+          local.renegotiation();
+        }
+      });
+
+      // Act: local 側に fatal alert を送らせる
+      if (clientRejects) {
+        void pair.client.connect().catch(() => {});
+      } else {
+        await connectDtlsPair(pair);
+        await local.sendAlert(AlertLevel.fatal, AlertDesc.InternalError);
+      }
+      for (let i = 0; i < 100 && errors.length < 2; i++) {
+        await setTimeout(10);
+      }
+      const sentAfter = (
+        clientRejects ? pair.clientTransport : pair.serverTransport
+      ).sent.length;
+      await setTimeout(600);
+
+      // Assert: renegotiation() は「closed」として onError で拒否され、状態を作り直さず、
+      // 新しいハンドシェイク（Flight1 など）も送らない
+      expect((errors[0] as DtlsAlertError).source).toBe("local");
+      expect(errors[1]?.message).toBe(
+        "DTLS association is closed; cannot renegotiation",
+      );
+      expect(errors).toHaveLength(2);
+      expect((local as any).dtls).toBe(contextBefore);
+      expect(
+        (clientRejects ? pair.clientTransport : pair.serverTransport).sent
+          .length,
+      ).toBe(sentAfter);
+    },
+  );
 });
