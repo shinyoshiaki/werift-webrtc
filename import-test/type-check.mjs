@@ -4,13 +4,14 @@
 // 検出できないため、tarball を一時 ESM プロジェクトに入れて
 // `skipLibCheck: false` の `tsc --noEmit` を実行する。設定は Homebridge
 // Config UI X 相当 (`NodeNext`, `strict: false`) と `strict: true` の 2 つ。
+// 対象は werift の tarball のみ (werift-ice 単体の tarball は検査しない)。
 // 前提: packages/webrtc が build 済み (`npm test` が先に build する)。
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   mkdtempSync,
-  realpathSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
