@@ -175,7 +175,29 @@ export class TransceiverManager {
       streams: remoteStreamIds.map(
         (id) => new MediaStream({ id, tracks: [track] }),
       ),
+      previous,
     });
+  }
+
+  /**
+   * Internal: the notices a failed description operation held were never
+   * fired. A notice whose track is still recorded as announced (no rollback
+   * restored the baseline, for instance a failure after the commit) gets the
+   * state from before it back, so a later commit announces the track again.
+   * @see tests/negotiation/cases/trackEventOrder.test.ts "a track a failed answer held is announced by the next commit"
+   * @internal
+   */
+  discardTrackNotices(
+    notices: readonly {
+      track: MediaStreamTrack;
+      transceiver: RTCRtpTransceiver;
+      previous?: { track: MediaStreamTrack; streams: string[] };
+    }[],
+  ) {
+    for (const { track, transceiver, previous } of [...notices].reverse()) {
+      if (this.notifiedRemoteTrack.get(transceiver)?.track !== track) continue;
+      this.restoreNotifiedRemoteTrack(transceiver, previous);
+    }
   }
 
   /**
@@ -346,6 +368,8 @@ export class TransceiverManager {
         track: MediaStreamTrack;
         transceiver: RTCRtpTransceiver;
         streams: MediaStream[];
+        /** What was announced for the transceiver before (see discardTrackNotices). */
+        previous?: { track: MediaStreamTrack; streams: string[] };
       },
     ]
   >();
