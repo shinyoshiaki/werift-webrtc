@@ -10,7 +10,7 @@ import type { MediaDescription, SessionDescription } from "../sdp";
  * Chrome, accepts a modified ("munged") offer and negotiates with the
  * modified content, because browser libraries rewrite the codecs of the
  * offer they created and apply it again. werift also accepted such offers
- * before the check was added in 2026-05. The upstream WPT run reproduces the
+ * before the check was added in v0.26.0 (2026-09). The upstream WPT run reproduces the
  * strict check in its wrapper (`tools/wpt-runner`).
  *
  * The modified offer is applied against the last created offer (its ICE /
