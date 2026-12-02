@@ -311,6 +311,26 @@ describe("e2e/self13 hybrid key exchange (X25519MLKEM768) negotiation", () => {
     }
   });
 
+  test("server [X25519, hybrid] × client whose only share (P-256) is unacceptable: the HRR asks for X25519, the server's first choice", async () => {
+    // Arrange: client の share は P-256 だけ（server は非対応）で、X25519 と hybrid は supported_groups のみ
+    const pair = createDtlsPair({
+      client: dtls13Options([P256, X25519, X25519MLKEM768]),
+      server: dtls13Options([X25519, X25519MLKEM768]),
+    });
+    try {
+      // Act: 接続する
+      const result = await connectAndEcho(pair);
+
+      // Assert: HRR のアップグレードは server が上位に置く X25519 を無視せず、X25519 を要求する
+      const [hrr] = serverHellos(pair);
+      expect(serverHelloKeyShare(hrr)?.selectedGroup).toBe(X25519);
+      expect(result.client).toBe(X25519);
+      expect(result.server).toBe(X25519);
+    } finally {
+      await closePair(pair);
+    }
+  });
+
   test("server classic preference over shares: X25519 picked from hybrid + X25519 shares when the server ranks X25519 first", async () => {
     // Arrange: client は hybrid 優先、server は X25519 を hybrid より上位にする
     const pair = createDtlsPair({

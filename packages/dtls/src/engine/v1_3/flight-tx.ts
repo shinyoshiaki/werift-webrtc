@@ -664,6 +664,13 @@ export async function doRetransmit(this: Dtls13Host): Promise<void> {
           this.pendingServerHello = rechunked.map((bytes, i) =>
             createHandshakeDatagram(bytes, savedSh[0].flightId, i, true),
           );
+          // Send the re-chunked ServerHello now (the rebuilt flight went out
+          // already), not one RTO later.
+          const shAddr = this.getSendAddr();
+          for (const datagram of this.pendingServerHello) {
+            if (!this.consumeSendBudget(datagram.bytes.length, shAddr)) break;
+            await this.carrier.send(datagram, shAddr);
+          }
         }
       }
       this.retransmitCount = savedCount;

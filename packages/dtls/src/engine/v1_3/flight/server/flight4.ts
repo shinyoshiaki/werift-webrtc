@@ -241,9 +241,10 @@ export async function onClientHello(
         (g) =>
           isHybridNamedGroup(g) &&
           !offeredShareGroups.has(g) &&
-          (shareGroup === undefined ||
-            groupIntersection.indexOf(g) <
-              groupIntersection.indexOf(shareGroup)),
+          // Without any acceptable share the HRR group below is already the
+          // server's first choice, so only a share-backed pick is upgraded.
+          shareGroup !== undefined &&
+          groupIntersection.indexOf(g) < groupIntersection.indexOf(shareGroup),
       )
     : undefined;
   const clientShare =
