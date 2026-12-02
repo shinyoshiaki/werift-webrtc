@@ -1,4 +1,7 @@
-import type { DtlsContext } from "../../context/dtls";
+import {
+  COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE,
+  type DtlsContext,
+} from "../../context/dtls";
 import type { TransportContext } from "../../context/transport";
 import type { ClientHello } from "../../handshake/message/client/hello";
 import type { ServerHelloVerifyRequest } from "../../handshake/message/server/helloVerifyRequest";
@@ -21,8 +24,16 @@ export class Flight3 extends Flight {
    * expired cookie, server restart, address change). First HVR arrives while
    * flight is still 1; a re-challenge HVR arrives while flight is 3 (waiting
    * for Flight4). Do not throw on the second case.
+   *
+   * @see tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "DTLS 1.2 client HelloVerifyRequest judgement (property)"
+   * @param hvrMessageSeq message_seq of the HelloVerifyRequest, if known.
+   * @param hvrRecordSequence record sequence number that carried it.
    */
-  async exec(verifyReq: ServerHelloVerifyRequest) {
+  async exec(
+    verifyReq: ServerHelloVerifyRequest,
+    hvrMessageSeq?: number,
+    hvrRecordSequence?: number,
+  ) {
     // After ServerHello path advanced, ignore late HVR.
     if (this.dtls.flight > 3) {
       log(
@@ -33,7 +44,29 @@ export class Flight3 extends Flight {
       return;
     }
 
-    const rechallenge = this.dtls.flight === 3;
+    const [clientHello] = this.dtls.lastFlight as [ClientHello];
+    if (!clientHello) {
+      throw new Error("Flight3: no ClientHello in lastFlight for HVR cookie");
+    }
+    // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects ($path, extendedMasterSecret=$extendedMasterSecret)"
+    const rechallenge = this.dtls.flight === 3 || clientHello.cookie.length > 0;
+    if (
+      rechallenge &&
+      this.isStaleHelloVerifyRequest(
+        clientHello,
+        verifyReq,
+        hvrMessageSeq,
+        hvrRecordSequence,
+      )
+    ) {
+      log(this.dtls.sessionId, "ignore stale HelloVerifyRequest", {
+        hvrMessageSeq,
+        clientHelloMessageSeq: clientHello.messageSeq,
+        hvrRecordSequence,
+        firstRecord: this.dtls.cookieClientHelloFirstRecordSequence,
+      });
+      return;
+    }
     this.dtls.flight = 3;
     // Invalidate any prior Flight3 retransmit loop (stale cookie).
     this.dtls.hvrGeneration += 1;
@@ -43,10 +76,6 @@ export class Flight3 extends Flight {
     // (Object map — do not assign [].)
     this.dtls.handshakeCache = {};
 
-    const [clientHello] = this.dtls.lastFlight as [ClientHello];
-    if (!clientHello) {
-      throw new Error("Flight3: no ClientHello in lastFlight for HVR cookie");
-    }
     log(
       this.dtls.sessionId,
       rechallenge ? "HVR re-challenge" : "HVR first",
@@ -58,9 +87,58 @@ export class Flight3 extends Flight {
     clientHello.cookie = verifyReq.cookie;
     this.dtls.cookie = verifyReq.cookie;
 
-    const packets = this.createPacket([clientHello]);
+    // Same message_seq: OpenSSL's DTLSv1_listen() resumes at message_seq 1.
+    // Test: tests/e2e/self12_openssl_record_recovery.test.ts "an OpenSSL DTLSv1_listen re-challenge (message_seq 0, the same deterministic cookie) is followed at once"
+    if (rechallenge) this.dtls.sequenceNumber = clientHello.messageSeq;
+    const datagram = this.createPacket([clientHello]);
+    // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects (server numbers from $firstNumber, extendedMasterSecret=$extendedMasterSecret)"
+    this.dtls.continueRecordSequenceFrom(
+      0,
+      COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE,
+    );
+    this.dtls.cookieClientHelloFirstRecordSequence =
+      this.dtls.peekNextRecordSequenceNumber(0);
+    await this.transmit([datagram]);
+  }
 
-    const buf = Buffer.concat(packets.map((v) => v.serialize()));
-    await this.transmit([buf]);
+  /**
+   * Whether a HelloVerifyRequest received while waiting for Flight4 answers
+   * an older ClientHello instead of re-challenging the current one. An echoed
+   * ClientHello record number (RFC 6347 §4.2.1) decides first; otherwise the
+   * cookie and message_seq do. Known limitation: a non-echoing server's
+   * re-challenge with message_seq 0 is not followed (indistinguishable from
+   * a late answer).
+   * @see tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "DTLS 1.2 client HelloVerifyRequest judgement (property)"
+   * @see tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello"
+   */
+  private isStaleHelloVerifyRequest(
+    clientHello: ClientHello,
+    verifyReq: ServerHelloVerifyRequest,
+    hvrMessageSeq: number | undefined,
+    hvrRecordSequence: number | undefined,
+  ) {
+    const firstRecord = this.dtls.cookieClientHelloFirstRecordSequence;
+    if (
+      hvrRecordSequence !== undefined &&
+      firstRecord !== undefined &&
+      this.dtls.clientHelloRecordSequences.has(hvrRecordSequence)
+    ) {
+      return hvrRecordSequence < firstRecord;
+    }
+    const sameCookie = clientHello.cookie.equals(verifyReq.cookie);
+    if (sameCookie) return true;
+    if (
+      hvrMessageSeq !== undefined &&
+      hvrMessageSeq > 0 &&
+      hvrMessageSeq >= clientHello.messageSeq
+    ) {
+      return false;
+    }
+    // Test: tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "DTLS 1.2 client HelloVerifyRequest judgement (property)"
+    return (
+      hvrMessageSeq !== undefined &&
+      clientHello.messageSeq !== undefined &&
+      (hvrMessageSeq === 0 || hvrMessageSeq < clientHello.messageSeq)
+    );
   }
 }

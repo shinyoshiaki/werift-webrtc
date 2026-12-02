@@ -90,6 +90,7 @@ export class EventTarget extends EventEmitter {
     const [event, ...rest] = args;
     if (event && typeof event === "object" && !("type" in event)) {
       try {
+        // Allowed monkey-patch (root AGENTS.md): DOM Event `type` of an event-like handler argument.
         Object.defineProperty(event, "type", {
           configurable: true,
           enumerable: true,

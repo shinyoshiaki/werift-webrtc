@@ -42,6 +42,15 @@ export class CipherContext {
   cipher!: AEADCipher;
   namedCurve!: NamedCurveAlgorithms;
   signatureHashAlgorithm?: SignatureHash;
+
+  // DTLS 1.2 signatures are always SHA-256, whatever `signatureHash` names.
+  // Test: tests/e2e/self12_peer_auth_signature.test.ts "a signatureHash naming sha384 signs and advertises sha256 (both roles)"
+  get signedSignatureHash(): SignatureHash | undefined {
+    const configured = this.signatureHashAlgorithm;
+    return configured
+      ? { hash: HashAlgorithm.sha256_4, signature: configured.signature }
+      : undefined;
+  }
   localCert!: Buffer;
   localPrivateKey!: KeyObject;
 
@@ -144,6 +153,15 @@ export class CipherContext {
     if (this.sessionType === SessionType.CLIENT)
       return prfVerifyDataClient(this.masterSecret, buf);
     else return prfVerifyDataServer(this.masterSecret, buf);
+  }
+
+  /** verify_data the peer's Finished must carry (RFC 5246 §7.4.9). */
+  // Test: tests/e2e/self12_peer_auth_finished.test.ts "server Finished verify_data mismatch → client decrypt_error, not connected (extendedMasterSecret=%s)"
+  // Test: tests/e2e/self12_peer_auth_finished.test.ts "client Finished verify_data mismatch → server decrypt_error, not connected (extendedMasterSecret=%s)"
+  remoteVerifyData(buf: Buffer) {
+    if (this.sessionType === SessionType.CLIENT)
+      return prfVerifyDataServer(this.masterSecret, buf);
+    else return prfVerifyDataClient(this.masterSecret, buf);
   }
 
   signatureData(data: Buffer, hash: string) {

@@ -48,6 +48,16 @@ const cookieHrr = new RTCPeerConnection({
 
 `getStats()` transport `tlsVersion` is `"DTLS 1.2"` or `"DTLS 1.3"`. Successful DTLS 1.3 reports `dtlsCipher` `"TLS_AES_128_GCM_SHA256"`.
 
+## DTLS early application-data limits
+
+Application data that arrives before the peer is authenticated is held, never delivered, until authentication completes: DTLS 1.2 records that overtook the peer's Finished (delivered once it verified), DTLS 1.3 early records, and data waiting for the SDP fingerprint check. `dtls.maxEarlyAppDataRecords` / `dtls.maxEarlyAppDataBytes` set how much each DTLS transport holds (default 256 records / 256 KiB; data over the limit is dropped). Each value must be a positive integer or `EARLY_APP_DATA_UNLIMITED` (`Infinity`, no cap; the 2 s retention still applies). Another value (an explicit `null` included) throws from the constructor and `setConfiguration()`, which leave the configuration unchanged. The limits cannot be changed after a DTLS transport is created; passing the effective values again (an omitted limit is the default) is allowed.
+
+```typescript
+const pc = new RTCPeerConnection({
+  dtls: { maxEarlyAppDataRecords: 512, maxEarlyAppDataBytes: 1024 * 1024 },
+});
+```
+
 ## SPED opt-in
 
 `PeerConfig.sped` defaults to `false`: ICE completes, then DTLS starts. Set `sped: true` together with DTLS 1.3 so this PeerConnection embeds the DTLS 1.3 handshake in authenticated ICE Binding attributes (`0xC070` / `0xC071`). The `RTCPeerConnection` constructor and `setConfiguration()` throw synchronously (and leave the configuration unchanged) if `sped` is true and `dtls.protocolVersions` does not include `"1.3"`. Against a peer without SPED (no `0xC070` in its first authenticated Binding) the first DTLS flight is sent directly with the same bytes, never re-serialized. If `dtls.protocolVersions` also offers `"1.2"`, a dual-stack client's first ClientHello carries the DTLS 1.2 extensions, so a DTLS 1.2-only peer answers it and still connects over DTLS 1.2. SPED is not carried over relay / TURN: when ICE selects such a pair before the peer's SPED support is known, DTLS goes direct on that pair in the same way. `sped: true` cannot be combined with `dtls.helloRetryRequest: true` (SPED uses ICE-authenticated address validation, not a DTLS cookie); this is rejected the same way. Only a `sped: true` PeerConnection applies the SPED request boundary on its ICE agent: incoming Binding requests must carry a valid `MESSAGE-INTEGRITY` (others are dropped), a check carrying an older generation's ufrag is answered without touching the current checklist, and checks arriving before `connect()` are paired at once and held until it. Without `sped` the ICE agent keeps its default request handling.
@@ -367,6 +377,34 @@ Until TWCC is negotiated and enough samples arrive, `availableBitrate` may stay 
 - `sender.senderBWE.onCongestion` / `onCongestionScore` remain a **one-release TypeScript compatibility surface**. They fire only on `LightweightBandwidthEstimator`; GCC/disabled expose no-op Events. Prefer `sender.senderBWE as LightweightBandwidthEstimator` or `isLightweightBandwidthEstimator`.
 - GCC follows libwebrtc goog_cc as a reference, but does not aim for a 1:1 match. Tests check GCC behavior in a simulated bottleneck: it backs off under congestion and loss, ramps up with probes, and backs off when feedback stops. They do not pin libwebrtc's exact order of operations or boundary values. `GCC_KNOWN_DIFFERENCES` (`GccBandwidthEstimator.knownDifferences`) lists known gaps (no REMB, lightweight pacer, float/clock drift, etc.) for reference.
 - Bottleneck simulations are **CI-excluded**: `cd packages/webrtc && npm run test:sim`, and `cd e2e && npm run test:sim` (Chrome). Run them before merging GCC/TWCC changes.
+
+## NACK retransmission history
+
+Each `RTCRtpSender` keeps the media packets it sent (as sent on the wire: SSRC, payload type and sequence number rewritten) so it can answer a Generic NACK, through RTX when it is negotiated and through the same pacing / TWCC path as other packets. By default it keeps the last 128 packets, which is under 200 ms of 1080p60 video. Viewers with a longer RTT or burst loss can NACK packets that are already gone, and playback then waits for a key frame.
+
+`retransmissionHistory` (werift extension, `PeerConfig` or `RTCRtpSenderOptions`) bounds a longer history. Every bound is always enforced:
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `durationMs` | a packet sent longer ago is not retransmitted | no age limit |
+| `maxPackets` | packets kept (at most 32768) | 128, or 4096 with `durationMs` |
+| `maxBytes` | logical bytes kept (RTP header + every payload an entry holds: with RED both the RED payload and the payload before RED encoding; a payload shared by several senders counts for each) | unlimited, or 8 MiB with `durationMs` |
+| `minRetransmitIntervalMs` | a repeated NACK for a packet retransmitted less than this long ago is ignored | 0 (always retransmit) |
+
+```ts
+// SFU / relay of 1080p60 (about 8 Mbps / 1200 B ≈ 830 packets/s): 2 s ≈ 1700 packets ≈ 2 MB per sender.
+const pc = new RTCPeerConnection({
+  retransmissionHistory: {
+    durationMs: 2000,
+    maxPackets: 4096,
+    maxBytes: 4 * 1024 * 1024,
+    minRetransmitIntervalMs: 50,
+  },
+});
+sender.getRetransmissionHistoryStats(); // { packets, bytes, hits, misses, suppressed, evictedByAge, evictedByCount, evictedByBytes }
+```
+
+The setting applies to senders created afterwards (`setConfiguration()` does not change existing senders). The history is emptied, and retransmissions still waiting to be written are dropped, when the sender's source changes (`replaceTrack(track)`, `replaceTrack(null)`, `onSourceChanged`), when a negotiation changes the send codec, its primary codec, RED or the header extension IDs (a change of the RTX payload type alone keeps the history), and when the sender stops. Budget memory per viewer: N senders count at most N × `maxBytes` of payload and header bytes. Payloads relayed from one track are shared, so the memory actually used can be lower; per-packet bookkeeping (about one small object per kept packet) comes on top.
 
 ## Demos
 

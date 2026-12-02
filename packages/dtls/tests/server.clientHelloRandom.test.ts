@@ -4,6 +4,8 @@ import {
   createClientHelloHandshake,
   createEcdsaDtlsServer,
   findServerKeyExchange,
+  recordsWithoutSequence,
+  sentRecordNumbers,
   verifyServerKeyExchangeSignature,
 } from "./utils";
 
@@ -128,9 +130,14 @@ describe("server: ClientHello random after HelloVerifyRequest", () => {
     expect(server.cipher.remoteRandom.serialize()).toEqual(
       secondRandom.serialize(),
     );
-    // キャッシュ済みの flight4 がそのまま再送される
+    // キャッシュ済みの flight4 が同じ record 内容で再送される
     expect(server.dtls.lastMessage).toBe(lastMessage);
-    expect(transport.sent).toEqual(firstFlight4);
-    expect(transport.sent).toEqual(lastMessage);
+    expect(recordsWithoutSequence(transport.sent)).toEqual(
+      recordsWithoutSequence(firstFlight4),
+    );
+    // 再送の各 record は初回と重ならない新しい sequence number を持つ
+    // (RFC 6347 §4.1: replay window で重複として破棄されない)
+    const numbers = sentRecordNumbers([...firstFlight4, ...transport.sent]);
+    expect(new Set(numbers).size).toBe(numbers.length);
   });
 });

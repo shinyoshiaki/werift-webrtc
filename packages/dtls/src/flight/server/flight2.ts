@@ -9,7 +9,7 @@ import type { ClientHello } from "../../handshake/message/client/hello";
 import { ServerHelloVerifyRequest } from "../../handshake/message/server/helloVerifyRequest";
 import type { Address } from "../../imports/common";
 import { debug } from "../../imports/rtp";
-import { createFragments, createPlaintext } from "../../record/builder";
+import { createPlaintext } from "../../record/builder";
 import { ContentType } from "../../record/const";
 
 const log = debug("werift-dtls : packages/dtls/flight/server/flight2.ts : log");
@@ -32,17 +32,17 @@ export const flight2 =
     clientHelloMessageSeq = 0,
     /** Cookie peer binding; defaults to the ClientHello source address. */
     peerKey = peerKeyFromAddr(dest),
+    /** Record sequence number of the ClientHello record being answered. */
+    clientHelloRecordSequence?: number,
   ) => {
     log("dtls version", clientHello.clientVersion);
 
     dtls.flight = 2;
 
-    // Handshake message_seq tracks the ClientHello we are answering
-    // (CH1=0 → HVR=0; re-challenge CH2=1 → HVR=1). Errata 5186: RFC 6347's
-    // "record sequence number" wording here means handshake message_seq.
-    // Epoch-0 record sequence must keep increasing — never rewind — or a
-    // replay window will discard HVR2 as a duplicate of HVR1.
-    dtls.sequenceNumber = clientHelloMessageSeq;
+    // Stateless: echoes the ClientHello's message_seq (errata 5186) and
+    // record number (RFC 6347 §4.2.1).
+    // Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight2: HVR echoes the message_seq and the record sequence number of the ClientHello"
+    // Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie ClientHello with the largest record number does not move the server's counters"
 
     const chBody = clientHello.serialize();
     const cookie = mintDtls12HelloVerifyCookie(
@@ -63,13 +63,14 @@ export const flight2 =
       },
       cookie,
     );
-    const fragments = createFragments(dtls)([helloVerifyReq]);
+    // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "with the smallest mtu (60) the cookie exchange is sent whole and the HelloVerifyRequest echoes the ClientHello record number"
+    helloVerifyReq.messageSeq = clientHelloMessageSeq;
+    const fragment = helloVerifyReq.toFragment();
+    const recordSequence =
+      clientHelloRecordSequence ?? dtls.nextRecordSequenceNumber(0);
     const packets = createPlaintext(dtls)(
-      fragments.map((fragment) => ({
-        type: ContentType.handshake,
-        fragment: fragment.serialize(),
-      })),
-      ++dtls.recordSequenceNumber,
+      [{ type: ContentType.handshake, fragment: fragment.serialize() }],
+      recordSequence,
     );
 
     const chunk = packets.map((v) => v.serialize());

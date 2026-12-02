@@ -134,7 +134,7 @@ tests/datachannel/binaryType.test.ts "dataChannelBinaryType: standard gives chan
 
 ### dtls
 
-> **dtls**: `Partial`\<\{ `helloRetryRequest?`: `boolean`; `keys`: [`DtlsKeys`](../type-aliases/DtlsKeys.md); `protocolVersions`: readonly [`DtlsVersion`](../enumerations/DtlsVersion.md)[]; \}\>
+> **dtls**: `Partial`\<\{ `helloRetryRequest?`: `boolean`; `keys`: [`DtlsKeys`](../type-aliases/DtlsKeys.md); `maxEarlyAppDataBytes?`: `number`; `maxEarlyAppDataRecords?`: `number`; `protocolVersions`: readonly [`DtlsVersion`](../enumerations/DtlsVersion.md)[]; \}\>
 
 ***
 
@@ -494,6 +494,23 @@ Also accepts the v0.27.0 name `"compatible"` (= `"standard"`).
 
 Queue outbound RTP on each sender until DTLS is connected.
 Disabled by default. Pass `true` or `{ enabled: true, maxLength }` to buffer.
+
+***
+
+### retransmissionHistory
+
+> **retransmissionHistory**: [`RetransmissionHistoryOptions`](../type-aliases/RetransmissionHistoryOptions.md)
+
+Bounds of each new sender's NACK retransmission history (werift
+extension, [RetransmissionHistoryOptions](../type-aliases/RetransmissionHistoryOptions.md)). Default `{}`: the last
+128 media packets, no age limit. For SFU / high-bitrate relays, e.g.
+`{ durationMs: 2000, maxPackets: 4096, maxBytes: 8 * 1024 * 1024 }`.
+`setConfiguration()` may change it; the new value applies to senders
+created afterwards.
+
+#### See
+
+tests/media/retransmissionHistory.test.ts
 
 ***
 

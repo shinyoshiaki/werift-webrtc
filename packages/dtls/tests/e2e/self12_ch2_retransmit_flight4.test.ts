@@ -4,6 +4,7 @@ import { DtlsClient, DtlsServer } from "../../src";
 import { HashAlgorithm, SignatureAlgorithm } from "../../src/cipher/const";
 import { ContentType } from "../../src/record/const";
 import { certPem, keyPem } from "../fixture";
+import { recordsWithoutSequence, sentRecordNumbers } from "../utils";
 
 const sig = {
   hash: HashAlgorithm.sha256_4,
@@ -12,9 +13,11 @@ const sig = {
 
 /**
  * P1: first Flight4 is lost; client retransmits CH2; server must NOT regenerate
- * serverRandom/ECDHE — cached Flight4 is bit-identical and handshake completes.
+ * serverRandom/ECDHE — the cached Flight4 records are resent unchanged (only
+ * the record sequence numbers are new, RFC 6347 §4.1) and the handshake
+ * completes.
  */
-test("e2e/self12: CH2 retransmit resends bit-identical Flight4 without re-commit", async () => {
+test("e2e/self12: CH2 retransmit resends the cached Flight4 without re-commit", async () => {
   // Arrange: DTLS 1.2 の UDP ペアを作り、最初の Flight4 を落とす送信フックを仕込む
   const serverTransport = await UdpTransport.init("udp4");
   const clientTransport = await UdpTransport.init("udp4");
@@ -76,15 +79,18 @@ test("e2e/self12: CH2 retransmit resends bit-identical Flight4 without re-commit
     );
     client.onConnect.subscribe(() => {
       try {
-        // Assert: 再送された Flight4 の先頭は落とした Flight4 とビット一致し、commit も維持される
+        // Assert: 再送された Flight4 の先頭は落とした Flight4 と同じ record 内容で、
+        // record sequence number だけが新しい。commit も維持される
         expect(firstFlight4.length).toBeGreaterThan(0);
         expect(resentFlight4.length).toBeGreaterThan(0);
-        const a = Buffer.concat(firstFlight4);
+        const a = recordsWithoutSequence(firstFlight4);
         // Resend may include timer-driven Flight4 retransmits after the cached
-        // resend; the first wave of resent bytes must match the dropped Flight4.
-        const b = Buffer.concat(resentFlight4);
+        // resend; the first wave of resent records must match the dropped Flight4.
+        const b = recordsWithoutSequence(resentFlight4);
         expect(b.length).toBeGreaterThanOrEqual(a.length);
-        expect(b.subarray(0, a.length).equals(a)).toBe(true);
+        expect(b.slice(0, a.length)).toEqual(a);
+        const numbers = sentRecordNumbers([...firstFlight4, ...resentFlight4]);
+        expect(new Set(numbers).size).toBe(numbers.length);
         expect((server as any).dtls.clientHelloCommitted).toBe(true);
         void client.send(Buffer.from("ch2-rtx-ok"));
       } catch (e) {

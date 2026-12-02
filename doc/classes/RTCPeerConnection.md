@@ -1310,6 +1310,28 @@ ms
 
 > `optional` **keys?**: [`DtlsKeys`](../type-aliases/DtlsKeys.md)
 
+###### dtls.maxEarlyAppDataBytes?
+
+> `optional` **maxEarlyAppDataBytes?**: `number`
+
+Max bytes of that held data. Default 256 KiB; same rules as
+`maxEarlyAppDataRecords`.
+
+###### dtls.maxEarlyAppDataRecords?
+
+> `optional` **maxEarlyAppDataRecords?**: `number`
+
+Max application-data records held before the peer is authenticated
+(DTLS 1.2 records that overtook the peer's Finished, DTLS 1.3 early
+records, the SDP fingerprint gate). Default 256; a positive integer or
+`EARLY_APP_DATA_UNLIMITED`. Fixed once a DTLS transport exists.
+
+###### See
+
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "constructor limits reach the DTLS socket and the fingerprint gate of a connected transport"
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "the limits cannot be changed after a DTLS transport is created"
+
 ###### dtls.protocolVersions
 
 > **protocolVersions**: [`DtlsVersion`](../enumerations/DtlsVersion.md)[] \| `undefined`
@@ -1623,6 +1645,41 @@ Queue RTP until DTLS is connected and a codec is set. Default true when this obj
 > `optional` **maxLength?**: `number`
 
 Max queued packets when enabled. Oldest packets are dropped. Default 256.
+
+##### retransmissionHistory
+
+> **retransmissionHistory**: `object`
+
+###### retransmissionHistory.durationMs?
+
+> `optional` **durationMs?**: `number`
+
+A packet sent longer ago than this (ms) is not retransmitted.
+Default: no age limit (only the packet / byte caps apply).
+
+###### retransmissionHistory.maxBytes?
+
+> `optional` **maxBytes?**: `number`
+
+Max logical bytes kept: RTP header + every payload buffer an entry
+holds (with RED, the RED payload and the payload before RED encoding).
+A payload shared with other senders is counted by every sender. Default
+unlimited, or 8 MiB when `durationMs` is set.
+
+###### retransmissionHistory.maxPackets?
+
+> `optional` **maxPackets?**: `number`
+
+Max packets kept. Default 128, or 4096 when `durationMs` is set.
+Clamped to 1..32768 (half the 16-bit sequence space).
+
+###### retransmissionHistory.minRetransmitIntervalMs?
+
+> `optional` **minRetransmitIntervalMs?**: `number`
+
+A packet whose last retransmission was written less than this many ms
+ago, or whose retransmission is still waiting to be written, is not
+retransmitted again for a repeated NACK. Default 0 (always retransmit).
 
 ##### rtcpMuxPolicy
 
