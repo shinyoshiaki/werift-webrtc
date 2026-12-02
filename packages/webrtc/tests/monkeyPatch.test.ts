@@ -22,6 +22,10 @@ const ALLOWED: Record<string, string> = {
     "DOM Event: restores preventDefault() after a passive listener",
   "webrtc/src/polyfill/browserIdentity.ts: defineProperty(navigatorObject":
     "polyfill: the global navigator's userAgent",
+  "webrtc/src/polyfill/windowEvents.ts: defineProperty(this.window":
+    "polyfill: addEventListener / removeEventListener / dispatchEvent on the global window (and their restore)",
+  "webrtc/src/polyfill/windowEvents.ts: delete(this.window":
+    "polyfill: uninstall removes the window event methods it added",
 };
 
 function sourceFiles(dir: string): string[] {
