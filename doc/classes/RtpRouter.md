@@ -366,24 +366,6 @@ removed (`takeDroppedFidRtxSsrcs`)
 
 ***
 
-### restoreStaged()
-
-> **restoreStaged**(`snapshot`): `void`
-
-Internal: restore staged routes (an empty snapshot discards them).
-
-#### Parameters
-
-##### snapshot
-
-`StagedRoutes`
-
-#### Returns
-
-`void`
-
-***
-
 ### routeRtcp()
 
 > **routeRtcp**(`packet`, `dtlsTransport?`): `void`
@@ -429,18 +411,6 @@ an RTCP RR); later packets of the SSRC are routed by SSRC alone.
 #### Returns
 
 `void`
-
-***
-
-### snapshotStaged()
-
-> **snapshotStaged**(): `StagedRoutes`
-
-Internal: capture staged routes for a transaction baseline or checkpoint.
-
-#### Returns
-
-`StagedRoutes`
 
 ***
 

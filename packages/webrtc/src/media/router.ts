@@ -366,7 +366,7 @@ export class RtpRouter {
     this.provisionalSsrc.clear();
   }
 
-  /** Internal: capture staged routes for a transaction baseline or checkpoint. */
+  /** Capture staged routes for a transaction baseline or checkpoint. @internal */
   snapshotStaged(): StagedRoutes {
     return {
       ssrc: this.stagedSsrc.entries(),
@@ -375,7 +375,7 @@ export class RtpRouter {
     };
   }
 
-  /** Internal: restore staged routes (an empty snapshot discards them). */
+  /** Restore staged routes (an empty snapshot discards them). @internal */
   restoreStaged(snapshot: StagedRoutes) {
     this.stagedSsrc = new PendingSsrcRoutes(snapshot.ssrc);
     this.stagedRid = new Map(snapshot.rid);
