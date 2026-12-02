@@ -121,7 +121,7 @@ fingerprints stay RSA / ECDSA. The hybrid ClientHello (~1.5 KB) and
 ServerHello (~1.2 KB) span several datagrams at the default mtu.
 X25519MLKEM768 needs ML-KEM-768 in `node:crypto` (Node.js 24.7+ with
 OpenSSL 3.5+); on other runtimes, and without DTLS 1.3 in
-`protocolVersions`, the constructor throws. Check
+`protocolVersions` (or with a hybrid-only list next to DTLS 1.2), the constructor throws. Check
 `isX25519MLKEM768Supported()` to build the list. `negotiatedGroup` reports
 the group in use.
 

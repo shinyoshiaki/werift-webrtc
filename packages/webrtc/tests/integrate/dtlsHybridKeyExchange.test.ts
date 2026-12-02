@@ -282,6 +282,29 @@ describe("PeerConfig.dtls.keyExchange (DTLS 1.3 X25519MLKEM768)", () => {
       },
     );
 
+    test.each([
+      [[DtlsVersion.V1_3, DtlsVersion.V1_2]],
+      [[DtlsVersion.V1_2, DtlsVersion.V1_3]],
+    ])(
+      "hybrid-required with DTLS 1.2 in protocolVersions throws from the constructor and setConfiguration (%j)",
+      async (protocolVersions) => {
+        // Arrange: DTLS 1.2 を含む dual-stack の PeerConnection（required は 1.2 peer と ECDHE で繋がってしまう）
+        const pc = createLocalPeerConnection();
+        const config = {
+          dtls: { keyExchange: "hybrid-required" as const, protocolVersions },
+        };
+        try {
+          // Act / Assert: どちらも同期的に例外を投げ、設定は変わらない
+          const message = /"hybrid-required" cannot be combined with DTLS 1.2/;
+          expect(() => createLocalPeerConnection(config)).toThrow(message);
+          expect(() => pc.setConfiguration(config)).toThrow(message);
+          expect(pc.getConfiguration().dtls.keyExchange).toBeUndefined();
+        } finally {
+          await pc.close();
+        }
+      },
+    );
+
     test("a dual-stack [1.3, 1.2] PeerConnection accepts a hybrid keyExchange", async () => {
       // Arrange / Act: DTLS 1.3 を含む dual-stack で hybrid を指定する
       const pc = createLocalPeerConnection({

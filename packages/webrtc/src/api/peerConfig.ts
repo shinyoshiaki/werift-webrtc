@@ -322,7 +322,7 @@ export interface PeerConfig {
      * protects recorded traffic against later decryption
      * (harvest-now-decrypt-later) but authentication is not post-quantum.
      *
-     * The hybrid modes need DTLS 1.3 in `protocolVersions` and ML-KEM-768 in
+     * The hybrid modes need DTLS 1.3 in `protocolVersions` (`"hybrid-required"` cannot be combined with DTLS 1.2: a DTLS 1.2 peer would connect with ECDHE) and ML-KEM-768 in
      * `node:crypto` (Node.js 24.7+ built with OpenSSL 3.5+; not Node.js 22);
      * otherwise the constructor and `setConfiguration()` throw. Check the
      * runtime with `isX25519MLKEM768Supported()`. The hybrid ClientHello
@@ -1166,6 +1166,17 @@ export function mergePeerConfiguration(
     if (!nextHasDtls13) {
       throw new Error(
         `dtls.keyExchange "${nextDtls.keyExchange}" requires DTLS 1.3 in dtls.protocolVersions`,
+      );
+    }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-required with DTLS 1.2 in protocolVersions throws from the constructor and setConfiguration (%j)"
+    if (
+      nextDtls.keyExchange === "hybrid-required" &&
+      (nextDtls.protocolVersions ?? []).some(
+        (version) => String(version) === "1.2",
+      )
+    ) {
+      throw new Error(
+        'dtls.keyExchange "hybrid-required" cannot be combined with DTLS 1.2 in dtls.protocolVersions: a DTLS 1.2 peer would connect with ECDHE; use [1.3] or "hybrid-preferred"',
       );
     }
     // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "a hybrid keyExchange on a runtime without ML-KEM-768 throws instead of downgrading (%s)"

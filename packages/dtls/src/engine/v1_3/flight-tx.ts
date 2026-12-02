@@ -654,8 +654,18 @@ export async function doRetransmit(this: Dtls13Host): Promise<void> {
       // Rebuild flight under current MTU (new record sequence numbers)
       this.pendingServerHello = undefined;
       await this.sendHandshakeFlight(src.fragments, src.epoch, true);
-      // Keep SH for retransmit if still pending (plaintext SH not re-chunked)
+      // Keep SH for retransmit if still pending; re-chunk it when the lowered
+      // MTU no longer fits (a hybrid ServerHello is ~1.2 KB), else the skip
+      // below would stall the handshake until retransmission is exhausted.
       this.pendingServerHello = savedSh;
+      if (savedSh?.some((d) => d.bytes.length > mtu)) {
+        const rechunked = fragmentPendingServerHello(this, mtu);
+        if (rechunked.every((bytes) => bytes.length <= mtu)) {
+          this.pendingServerHello = rechunked.map((bytes, i) =>
+            createHandshakeDatagram(bytes, savedSh[0].flightId, i, true),
+          );
+        }
+      }
       this.retransmitCount = savedCount;
       this.scheduleRetransmit();
       return;

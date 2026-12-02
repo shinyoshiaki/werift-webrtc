@@ -737,6 +737,38 @@ describe("e2e/self13 hybrid key exchange: dual-stack and configuration", () => {
     ).toThrow(/X25519MLKEM768 is DTLS 1.3 only/);
   });
 
+  test.each([
+    ["DtlsClient", createDtlsClientInternal],
+    ["DtlsServer", createDtlsServerInternal],
+  ] as const)(
+    "a hybrid-only namedGroups with DTLS 1.2 in protocolVersions throws, so required never downgrades to ECDHE (%s)",
+    (_name, create) => {
+      // Arrange: dual-stack の protocolVersions
+      const { clientTransport } = createDtlsPair();
+      const options = {
+        transport: clientTransport,
+        cert: certPem,
+        key: keyPem,
+        protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+      };
+
+      // Act / Assert: required（hybrid のみ）は構築時エラー、preferred は構築できる
+      expect(() =>
+        create({ ...options, namedGroups: groupModes.hybridRequired }),
+      ).toThrow(/hybrid-only list .* cannot be combined with DtlsVersion.V1_2/);
+      expect(() =>
+        create({ ...options, namedGroups: groupModes.hybridPreferred }),
+      ).not.toThrow();
+      expect(() =>
+        create({
+          ...options,
+          protocolVersions: [DtlsVersion.V1_3],
+          namedGroups: groupModes.hybridRequired,
+        }),
+      ).not.toThrow();
+    },
+  );
+
   test("the handshake keeps no key_share secret after the key exchange", async () => {
     // Arrange: 双方 hybrid 優先
     const pair = createDtlsPair({

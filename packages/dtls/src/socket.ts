@@ -2328,7 +2328,7 @@ export interface Options {
    * ServerHello (~1.2 KB) span several datagrams at the default mtu.
    * X25519MLKEM768 needs ML-KEM-768 in `node:crypto` (Node.js 24.7+ with
    * OpenSSL 3.5+); on other runtimes, and without DTLS 1.3 in
-   * `protocolVersions`, the constructor throws. Check
+   * `protocolVersions` (or with a hybrid-only list next to DTLS 1.2), the constructor throws. Check
    * `isX25519MLKEM768Supported()` to build the list. `negotiatedGroup` reports
    * the group in use.
    * @see tests/e2e/self13_hybrid.test.ts "client hybrid required × classic server fails with handshake_failure"
@@ -2397,7 +2397,8 @@ export type DtlsInternalOptions = Options & {
 /**
  * Constructor check of `Options.namedGroups`: a hybrid group needs DTLS 1.3
  * in `protocolVersions` and ML-KEM in the runtime; with DTLS 1.3 offered every
- * entry must be a DTLS 1.3 group. Throws rather than dropping a group.
+ * entry must be a DTLS 1.3 group; a hybrid-only list cannot be combined with
+ * DTLS 1.2 (no silent ECDHE downgrade). Throws rather than dropping a group.
  * @see tests/e2e/self13_hybrid.test.ts "X25519MLKEM768 on a runtime without ML-KEM throws in the DtlsClient / DtlsServer constructor (%s)"
  */
 function assertNamedGroupsOption(
@@ -2413,6 +2414,18 @@ function assertNamedGroupsOption(
       );
     }
     return;
+  }
+  // A hybrid-only list is "required": the DTLS 1.2 path (dual-stack server or a
+  // client that falls back) negotiates ECDHE and ignores namedGroups, so the
+  // required guarantee would depend on the DTLS role. Reject it up front.
+  if (
+    protocolVersions.includes(DtlsVersion.V1_2) &&
+    namedGroups.length > 0 &&
+    namedGroups.every(isHybridNamedGroup)
+  ) {
+    throw new Error(
+      "namedGroups: a hybrid-only list (X25519MLKEM768 required) cannot be combined with DtlsVersion.V1_2 in protocolVersions, because a DTLS 1.2 peer would connect with ECDHE; add X25519 / P-256 after the hybrid group for a preference, or use protocolVersions [DtlsVersion.V1_3]",
+    );
   }
   assertDtls13NamedGroups(namedGroups, hybridSupported);
 }
