@@ -141,7 +141,7 @@ the transport a new transceiver starts on: it is
 
 ###### createdBy?
 
-`TransceiverOrigin` = `...`
+[`TransceiverOrigin`](../type-aliases/TransceiverOrigin.md) = `...`
 
 The operation creating it (JSEP 5.10 pairing). Defaults to
 `"remote"` with `remoteMLineIndex`, else `"addTransceiver"`.
@@ -555,67 +555,6 @@ Rules (RFC 8829 §5.2.2, RFC 3264 §8.3.2):
 
 ***
 
-### restoreNegotiationState()
-
-> **restoreNegotiationState**(`snapshot`, `added`, `createdState?`, `carried?`, `notified?`): [`RTCDtlsTransport`](RTCDtlsTransport.md)[]
-
-Internal: return to a negotiation baseline. Transceivers in `added` were
-created by the rolled-back proposal: they are removed unless the
-application uses them, in which case only their m-line association goes.
-Transceivers in `notified` (a replacement offer describes them again)
-keep the track event they delivered.
-
-#### Parameters
-
-##### snapshot
-
-`TransceiversNegotiationState`
-
-##### added
-
-`Iterable`\<[`RTCRtpTransceiver`](RTCRtpTransceiver.md)\>
-
-##### createdState?
-
-(`transceiver`) => \{ `applicationStopRevision`: `number`; `codecChangeRevision`: `number`; `codecPreferencesNeedResolution`: `boolean`; `codecs`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[]; `currentDirection`: [`CurrentDirection`](../type-aliases/CurrentDirection.md) \| `null`; `dtlsTransport`: [`RTCDtlsTransport`](RTCDtlsTransport.md); `firedReceiving`: `boolean`; `headerExtensions`: [`RTCRtpHeaderExtensionParameters`](RTCRtpHeaderExtensionParameters.md)[]; `mid`: `string` \| `null`; `mLineIndex`: `number` \| `undefined`; `negotiatedCodecsStale`: `boolean`; `offerDirection`: `"inactive"` \| `"sendonly"` \| `"recvonly"` \| `"sendrecv"`; `pendingLocalOfferCodecs`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[] \| `undefined`; `pendingRejection`: `boolean`; `receiver`: \{ `deferredRemote`: `DeferredRemoteRtp` \| `undefined`; `learnedTrackSsrcs`: `number`[]; `receiverTWCC`: `ReceiverTWCC` \| `undefined`; `receiveTables`: \{ `codecs`: \{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \}; `ridFidMediaByRtx`: \{\[`rtxSsrc`: `number`\]: `number`; \}; `ssrcByRtx`: \{\[`rtxSsrc`: `number`\]: `number`; \}; `stagedCodecs`: \{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \}; `stagedRidFidTable`: \{\[`rtxSsrc`: `number`\]: `number`; \} \| `undefined`; `stagedSsrcByRtx`: \{\[`rtxSsrc`: `number`\]: `number`; \}; \}; `remoteStreamId`: `string` \| `undefined`; `remoteStreamIds`: `string`[]; `remoteTrackId`: `string` \| `undefined`; `trackByRID`: \{\[`rid`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>; \}; `trackBySSRC`: \{\[`ssrc`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>; \}; `tracks`: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>[]; `unboundTracks`: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>[]; \}; `rejected`: `boolean`; `sender`: \{ `cname`: `string` \| `undefined`; `codec`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`; `headerExtensions`: [`RTCRtpHeaderExtensionParameters`](RTCRtpHeaderExtensionParameters.md)[]; `mid`: `string` \| `undefined`; `negotiatedCodecs`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[]; `proposedPrimaryCodec`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`; `redRedundantPayloadType`: `number` \| `undefined`; `repairedRtpStreamId`: `string` \| `undefined`; `rtpStreamId`: `string` \| `undefined`; `rtxPayloadType`: `number` \| `undefined`; `sendPrimaryCodec`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`; `track`: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\> \| `null`; `trackCodec`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`; \}; `stopped`: `boolean`; `stopping`: `boolean`; \} \| `undefined`
-
-##### carried?
-
-`ReadonlySet`\<[`RTCRtpTransceiver`](RTCRtpTransceiver.md)\> = `...`
-
-##### notified?
-
-`ReadonlySet`\<[`RTCRtpTransceiver`](RTCRtpTransceiver.md)\> = `...`
-
-#### Returns
-
-[`RTCDtlsTransport`](RTCDtlsTransport.md)[]
-
-transports of the removed transceivers (the caller stops unused ones)
-
-***
-
-### revertUnappliedAssociations()
-
-> **revertUnappliedAssociations**(`snapshot`): `void`
-
-Internal: a created offer that was never applied must not leave its MID
-and m-line assignments behind (W3C associates a MID only when a
-description is set). Transceivers the session never negotiated go back to
-`snapshot`.
-
-#### Parameters
-
-##### snapshot
-
-`TransceiversNegotiationState`
-
-#### Returns
-
-`void`
-
-***
-
 ### setRemoteRTP()
 
 > **setRemoteRTP**(`transceiver`, `remoteMedia`, `type`, `mLineIndex`, `codecs`): `boolean`
@@ -675,15 +614,3 @@ answer 確定後に、stopping のまま交渉対象になり得ない transceiv
 `boolean`
 
 次の自分の offer で port 0 を交渉すべき transceiver があるか
-
-***
-
-### snapshotNegotiationState()
-
-> **snapshotNegotiationState**(): `TransceiversNegotiationState`
-
-Internal: the transceivers, their order and negotiation state, for a rollback baseline.
-
-#### Returns
-
-`TransceiversNegotiationState`

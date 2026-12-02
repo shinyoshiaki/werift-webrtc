@@ -22,9 +22,10 @@ import {
 import type { MediaStream, MediaStreamTrack } from "./track";
 
 /**
- * @internal The operation that created a transceiver. Under
+ * The operation that created a transceiver. Under
  * `transceiverPairing: "standard"` only an `"addTrack"` one may be associated
  * with a remote offer m-section whose MID it does not have (RFC 8829 5.10).
+ * Declared publicly because `TransceiverManager.addTransceiver` takes it.
  */
 export type TransceiverOrigin = "addTrack" | "addTransceiver" | "remote";
 
@@ -193,6 +194,7 @@ export class RTCRtpTransceiver {
   /**
    * Internal: the negotiation state the transceiver was created with, so a
    * rollback can return one that no description committed to it.
+   * @internal
    */
   createdNegotiationState?: TransceiverNegotiationState;
 
@@ -245,6 +247,7 @@ export class RTCRtpTransceiver {
    * Internal: everything a negotiation may change on this transceiver, its
    * sender and its receiver, for a rollback baseline. Codec preferences are an
    * application choice and are not part of it.
+   * @internal
    */
   snapshotNegotiationState() {
     return {
@@ -272,7 +275,10 @@ export class RTCRtpTransceiver {
     };
   }
 
-  /** Internal: return to a negotiation baseline taken by `snapshotNegotiationState`. */
+  /**
+   * Internal: return to a negotiation baseline taken by `snapshotNegotiationState`.
+   * @internal
+   */
   restoreNegotiationState(state: TransceiverNegotiationState) {
     this.mid = state.mid;
     this.mLineIndex = state.mLineIndex;

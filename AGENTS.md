@@ -62,6 +62,7 @@ Rules that apply to one package or directory belong in the nearest `AGENTS.md`.
 | format code | `npm run format` |
 | regenerate docs | `npm run doc` |
 | verify docs match sources | `npm run doc:check` |
+| type-check the npm tarball's declarations with `skipLibCheck: false` (after `npm run build` in `packages/webrtc`; part of `import-test`'s `npm test`) | `npm run test:types --workspace import-test` |
 | memory leak test (Node 24+, local only, not in CI) | `cd packages/webrtc && npm run memleak` |
 
 Package builds don't run the formatter; run `npm run format` before review.
@@ -71,7 +72,7 @@ For targeted work, start with the package's own commands, for example `cd packag
 
 Start with the narrowest package command, and widen to workspace commands only when a change crosses package boundaries.
 
-* Docs-only edits: no code validation needed. Public API / Typedoc surface changes: `npm run doc:check` so committed `doc/` and `packages/*/doc` match sources (also part of `npm run ci`).
+* Docs-only edits: no code validation needed. Public API / Typedoc surface changes: `npm run doc:check` so committed `doc/` and `packages/*/doc` match sources (also part of `npm run ci`). Changes to `@internal` tags or exported types: `npm run test:types --workspace import-test`, because `stripInternal` can leave a published declaration naming a removed type that the source type-check does not see.
 * Single-package logic: that package's test and/or type-check command.
 * Cross-package, public API, or protocol changes: `npm run type` and `npm run test:small`; `npm run ci` when the change spans the full stack.
 * Property tests or `packages/pbt`: the package's `npm test`, then `npm run pbt:deep` in the affected packages (`-- --dry-run` checks the shard plan; `-- --baseline <develop worktree>` leaves failures develop repeats out of the exit code).

@@ -49,6 +49,7 @@ const defaultMulticastInterface = (
 
 /**
  * The default mDNS socket of {@link MdnsLookup} (package-private).
+ * @internal
  * @see packages/ice/tests/ice/mdns-enumeration.test.ts「multicast-dns never enumerates by itself: werift enumerates once at creation and once per 5 second update」
  * @see packages/ice/tests/ice/mdns-enumeration.test.ts「an enumeration throwing on the 5 second membership update only warns, and close() leaves no timer」
  * @see packages/ice/tests/ice/mdns-enumeration.test.ts「an interface that appears after creation is joined by the 5 second update」
@@ -122,6 +123,11 @@ export function createMulticastDns(options: mdns.Options = {}) {
  */
 export class MdnsLookup {
   cache = new Map<string, Promise<string>>();
+  /**
+   * The mDNS socket. Internal: its `multicast-dns` type stays out of the
+   * published declarations, so consumers need no `@types/multicast-dns`.
+   * @internal
+   */
   mdnsInstance: mdns.MulticastDNS;
   private closed = false;
   /** Cancels each pending lookup (rejects it and releases its timer and listener). */
@@ -130,7 +136,11 @@ export class MdnsLookup {
   /** @see packages/ice/tests/ice/mdns-enumeration.test.ts「an enumeration failing at creation opens no socket and rejects lookups at once」 */
   private failure?: unknown;
 
-  /** @param createMdns creates the mDNS socket; tests inject a fake one. */
+  /**
+   * @param createMdns creates the mDNS socket; tests inject a fake one.
+   * @internal The socket factory seam is package-private; the published
+   * declarations keep the implicit `new MdnsLookup()`.
+   */
   constructor(
     createMdns: () => mdns.MulticastDNS = () => createMulticastDns(),
   ) {
