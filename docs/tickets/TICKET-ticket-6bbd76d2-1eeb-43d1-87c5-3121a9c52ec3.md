@@ -1,3 +1,15 @@
+## Status (investigated 2026-11-19 against develop `e069c5c84`)
+
+- **Fixed on review branches for the default configuration; not in develop yet.** Nothing in develop's `packages/ice/src` sets `"disconnected"`, so after a path loss the agent stays `connected` until consent expires (~30 s) and then goes straight to `failed`.
+- Review branches `ticket/6b2d7627-9106-41e3-95ed-692fc4828d3f` (ICE failover) and `ticket/205c811f-cfd9-4b04-b1a0-792c9e586eb9` (ICE controller) add `updateLinkState()` in `packages/ice/src/ice.ts`. It moves the state to `disconnected` when the selected pair stops answering and back to `connected` when it recovers. `secureTransportManager.ts` gains the matching `connectionState` `disconnected` → `connected` recovery.
+- **Remaining for this ticket:**
+  1. `updateLinkState()` returns early unless `failoverEnabled()` is true. Regular nomination, an ICE-lite remote and an ICE-TCP selected pair still stay `connected` for ~30 s and then go to `failed`. Extend detection to these cases.
+  2. Take the measurements this ticket asks for (timer values, state transition timing) on top of the merged implementation.
+  3. Add the deterministic test matrix: transient loss, recovery, sustained failure, and silent but healthy receive-only streams.
+- Start after 6b2d7627 / 205c811f merge into develop.
+
+---
+
 ## Problem
 Downstream react-x11-components PR #1582 reports that a werift connection can remain `connected` for roughly 30 seconds after connectivity is lost; the downstream adapter added a 7-second receive-inactivity heuristic to report `disconnected`.
 
