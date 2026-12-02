@@ -62,7 +62,7 @@ Rules that apply to one package or directory belong in the nearest `AGENTS.md`.
 | format code | `npm run format` |
 | regenerate docs | `npm run doc` |
 | verify docs match sources | `npm run doc:check` |
-| type-check the npm tarball's declarations with `skipLibCheck: false` (after `npm run build` in `packages/webrtc`; part of `import-test`'s `npm test`) | `npm run test:types --workspace import-test` |
+| type-check the `werift` and `werift-ice` npm tarballs' declarations with `skipLibCheck: false` (builds `werift-ice` itself; after `npm run build` in `packages/webrtc`; part of `import-test`'s `npm test`) | `npm run test:types --workspace import-test` |
 | memory leak test (Node 24+, local only, not in CI) | `cd packages/webrtc && npm run memleak` |
 
 Package builds don't run the formatter; run `npm run format` before review.

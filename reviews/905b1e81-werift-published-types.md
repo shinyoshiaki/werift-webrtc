@@ -68,7 +68,17 @@ werift 0.28.0〜0.29.2 の `.d.ts` は、`stripInternal` で削除された型�
 
 ### 3.4 配布物の型検査（回帰テスト）
 
-[import-test/type-check.mjs](review-file:import-test/type-check.mjs:1) は、ビルド済みの `packages/webrtc` を `npm pack` し、ワークスペース外の一時 ESM プロジェクトへインストールします。そこで [consumer.ts](review-file:import-test/types/consumer.ts:1) を `skipLibCheck: false` の `tsc --noEmit` で検査します。設定は Homebridge 相当（`NodeNext`、`strict: false`）、`strict: true`、`strict: true` かつ `lib: ["ES2024"]`（DOM 型なし、[type-check.mjs](review-diff:import-test/type-check.mjs:39)）の 3 つです。3 つ目は、Node だけを対象とする利用者に DOM の型が公開宣言から漏れていないことを確かめます（再レビューでの追加）。あわせて失敗フラグを `process.exitCode = 1` の直接設定に変え、Windows 用の `npm.cmd` 分岐は、Windows 非対応のため削除しました。エラーがあれば失敗し、WebRTC / DTLS / ICE の宣言が実際に読まれたかも `--listFiles` で確認します。[import-test/package.json](review-diff:import-test/package.json:8) の `npm test` に組み込み、`test:types` も追加しました。[packages/webrtc/package.json](review-diff:packages/webrtc/package.json:51) の `deploy` では publish の前にこの検査を実行します。
+[import-test/type-check.mjs](review-file:import-test/type-check.mjs:1) は、ビルド済みの `packages/webrtc` と、その場で build した `packages/ice` を `npm pack` し、ワークスペース外の一時 ESM プロジェクトへインストールします。そこで `skipLibCheck: false` の `tsc --noEmit` を 5 つの構成で実行します（[type-check.mjs](review-diff:import-test/type-check.mjs:64)）。
+
+- werift の利用側コード [consumer.ts](review-file:import-test/types/consumer.ts:1) を、Homebridge 相当（`NodeNext`、`strict: false`）、`strict: true`、`strict: true` かつ `lib: ["ES2024"]`（DOM 型なし）の 3 構成で検査します。DOM なしの構成は、Node だけを対象とする利用者に DOM の型が公開宣言から漏れていないことを確かめます。
+- `all`: werift の tarball 内の全 `.d.ts` を直接検査します。公開エントリから辿れない宣言が、`stripInternal` で消えた型を参照していないことを確かめます。除外するのは、DOM と同名のグローバルを宣言する `polyfill/**` と、polyfill だけが使う `nonstandard/userMedia`（mediabunny 経由の `@types/dom-webcodecs` が DOM の lib と衝突する）だけです。
+- `ice`: werift-ice の利用側コード [ice-consumer.ts](review-file:import-test/types/ice-consumer.ts:1) と、tarball 内の全 `.d.ts` を `strict: true` で検査します。
+
+エラーがあれば失敗し、検査対象の宣言が実際に読まれたかも `--listFiles` で確認します。失敗フラグは `process.exitCode = 1` で設定し、Windows 用の `npm.cmd` 分岐は Windows 非対応のため置いていません。[import-test/package.json](review-diff:import-test/package.json:8) の `npm test` に組み込み、`test:types` も追加しました。[packages/webrtc/package.json](review-diff:packages/webrtc/package.json:51) の `deploy` では publish の前にこの検査を実行します。
+
+`all` を追加する際、辿れない宣言に既存の未解決参照が 5 件見つかったため、合わせて直しました。`dtls/src/internal.ts` と `ice/src/internal/sped.ts` は、ファイル冒頭の JSDoc に付いた internal タグが最初の import に掛かり、`DualAssociationPhase` / `Connection` の import が宣言から消えていました。冒頭を通常のコメントに変え、`DtlsInternalOptions` の再エクスポートと、internal の関数だけが使う型 import を internal にしています。`extra/processor` の `retryTransientFsError` / `createWebmFileWriter` は internal のテスト用オプション型を引数に取るため、関数も internal にしました（どちらもパッケージのエントリからは export されていません）。
+
+検査に使う TypeScript はワークスペースの版です。公開宣言は `@types/node` 22 のジェネリクス `Buffer` を使うため、TypeScript 5.7 以上が前提です（5.6 では TS2315）。これを changelog に明記しました。
 
 ### 3.5 文書
 
