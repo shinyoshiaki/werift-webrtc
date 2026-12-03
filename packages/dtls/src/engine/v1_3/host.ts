@@ -24,6 +24,7 @@ export function isStaleRxGeneration(
 
 export interface Dtls13HostMethods {
   nextEpoch0RecordSequence(): number;
+  /** @internal */
   useEpoch0RecordSequence(source: Epoch0RecordSequenceSource): void;
   sendHandshakeFlight(
     fragments: FragmentedHandshake[],

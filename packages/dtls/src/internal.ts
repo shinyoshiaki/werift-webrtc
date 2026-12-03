@@ -1,5 +1,6 @@
-/**
- * @internal
+// Internal module. The header must not carry the internal tag: under
+// `stripInternal` it attaches to the first import and drops it from the .d.ts.
+/*
  * Non-public factories for unit tests and Epic 2 SPED carrier injection.
  * Not re-exported from package root (`src/index.ts`).
  */
@@ -11,6 +12,7 @@ import {
   resolveMaxEarlyAppDataRecords,
 } from "./engine/v1_3/types";
 import { DtlsServer } from "./server";
+/** @internal only the internal factories below use these types */
 import type { DtlsInternalOptions, DtlsSocket, Options } from "./socket";
 
 export type { EarlyDataBufferStats } from "./engine/v1_3/early-data-buffer";
@@ -52,7 +54,7 @@ export function dualAssociationPhaseOf(
   return client.dualAssociationPhase;
 }
 
-// Re-export type for tests without promoting it through package root.
+/** @internal Re-export type for tests without promoting it through package root. */
 export type { DtlsInternalOptions, DualAssociationPhase };
 
 /**
