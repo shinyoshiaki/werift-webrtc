@@ -26,9 +26,28 @@
 
 ## 2. 実装する機能・変更内容
 
+### 2.0 公開 API の方針（決定）: `createFileMediaPlayer` は公開せず、`createRemoteMediaPlayer` を新設する
+
+**結論**: 内部の再生エンジンはシークできるように拡張して共有する。公開 API は `createRemoteMediaPlayer` として新設する。`createFileMediaPlayer` は内部 API のまま残す。
+
+| 観点 | A: `createFileMediaPlayer` を拡張して公開 | B: `createRemoteMediaPlayer` を新設（採用） |
+| --- | --- | --- |
+| 公開状況 | 今は `werift/nonstandard` から export されていない内部関数（利用者は polyfill の `createMp4WebmRegister` と e2e だけ）。#729 でファイル再生の公開経路は `werift/polyfill` の `getUserMedia` に一本化済み。これを公開すると、その方針を戻すことになる | 新しいユースケース（外から操作できる再生ソース）として `nonstandard` に足すので、#729 の整理と矛盾しない |
+| 公開型 | 戻り値は export されていない `MediaPlayer` クラスからの推論型。`userMedia.d.ts` は mediabunny → `@types/dom-webcodecs` を読むので、`import-test/type-check.mjs` の検査対象から外されている（82〜87 行）。公開するには型の整理と除外の解除が要り、実質的に作り直しになる | mediabunny 型を一切出さない宣言を最初から設計できる。新しい `.d.ts` は除外せずに検査する |
+| ライフサイクル | `start()` / 終端の `stop()` / `loop` だけ。polyfill は「最初の `createTracks` で `start()`、clone したトラックが全部止まったら `stop()`」に依存している（`mp4Webm.ts:98-127`）。`pause` / `seek` / `state` を足すと、polyfill が使わない状態遷移が増え、`start()` の起動待ち（`startupPending`）や `loop` の PictureID 連続性（changelog 189 / 516 行）を回帰させるおそれがある | 状態機械（`idle` / `playing` / `paused` / `ended` / `stopped`）を新しい API だけで定義できる。polyfill の挙動は変わらない |
+| 実装の重複 | なし | 再生エンジンを共有すれば重複しない（下記） |
+
+**構成**:
+
+- `userMedia.ts` の `MediaPlayer` / `TrackPlaybackRunner` / セッション生成 / コーデック照合を、シークできる内部エンジン（例: `src/nonstandard/userMedia/playbackEngine.ts`、`@internal`）に切り出す。エンジンは「再生区間（segment）」単位で動き、開始パケットとメディア起点時刻を受け取る（3.2）。
+- `createFileMediaPlayer` は、このエンジンを `start()` / `stop()` / `loop` だけで使う薄いラッパーにする。公開範囲と挙動は変えない。
+- `createRemoteMediaPlayer` は、同じエンジンに `play` / `pause` / `seek` / `duration` / `currentTime` / 状態イベントを被せる公開ファサードにする。
+- 宣言に内部の型を出さないように、公開するのは `interface RemoteMediaPlayer` とファクトリ関数だけにする。実装クラスは export しない（クラスを export すると、コンストラクタ引数にエンジンの型が出る）。
+- 名前について: WebRTC では「remote」が受信側のトラック（`RTCRtpReceiver.track`）を連想させる。ただしチケットタイトルとサンプルの用途（対向からリモート操作されるプレイヤー）に合わせて `createRemoteMediaPlayer` を採用し、TSDoc の冒頭で「werift 側でファイルを再生して送出し、アプリのコントロールプレーンから操作するソース」と明記する。制御プロトコル（DataChannel のメッセージ）はライブラリに含めず、サンプルで実装する。
+
 ### 2.1 ライブラリ（`packages/webrtc/src/nonstandard`）
 
-新しいファイル `src/nonstandard/remoteMediaPlayer.ts`（名前は実装時に確定する）を追加し、`src/nonstandard/index.ts` から export する。
+新しいファイル `src/nonstandard/remoteMediaPlayer.ts` を追加し、`src/nonstandard/index.ts` から export する（2.0 の方針どおり、公開するのはファクトリ関数・interface・関連型だけ）。
 
 API 案:
 
@@ -51,14 +70,14 @@ export interface RemoteMediaPlayerSeekResult {
 
 export declare function createRemoteMediaPlayer(options: RemoteMediaPlayerOptions): Promise<RemoteMediaPlayer>;
 
-export declare class RemoteMediaPlayer {
+export interface RemoteMediaPlayer {
   readonly audio?: MediaStreamTrack;
   readonly video?: MediaStreamTrack;
   /** 総再生時間（秒）。Duration 要素がなければ computeDuration で求める */
   readonly duration: number;
   /** 現在の再生位置（秒、メディア先頭を 0 とする） */
-  get currentTime(): number;
-  get state(): RemoteMediaPlayerState;
+  readonly currentTime: number; // getter で実装
+  readonly state: RemoteMediaPlayerState; // getter で実装
 
   play(): Promise<void>;
   pause(): void;
@@ -84,7 +103,7 @@ export declare class RemoteMediaPlayer {
 - 再生中・一時停止中・終端到達後（`ended`）のどれでも `seek` できる。一時停止中の `seek` は位置だけ変えて `paused` のままにする。シークを連続で呼んだら最後の要求を優先し、古い要求の Promise は解決する（または `AbortError` で reject する。どちらにするかは実装時に決めて TSDoc に書く）。
 - `pause()` は runner を止めて位置を保持する。`play()` で再開するときは保持した位置へ `seek` するのと同じ手順を踏む（キーフレームから再開。少し前に戻ることがあると TSDoc に書く）。
 - `currentTime` は「シーク / 再開時の `actual` + そこからの経過時間」で求める（送出スケジュールと同じ時計）。
-- 既存の `createFileMediaPlayer` / `createMp4WebmRegister` の挙動は変えない。共通部分（`TrackPlaybackRunner`、セッション生成、コーデック照合）は `userMedia.ts` から共有できる形に切り出し、二重実装しない。`TrackPlaybackRunner.play()` は開始パケットとメディア起点時刻を受け取れるようにする。
+- 既存の `createFileMediaPlayer` / `createMp4WebmRegister` の挙動は変えない。共通部分（`TrackPlaybackRunner`、セッション生成、コーデック照合）は 2.0 の内部エンジンに切り出し、二重実装しない。`TrackPlaybackRunner.play()` は開始パケットとメディア起点時刻を受け取れるようにする。`createFileMediaPlayer` は引き続き `werift/nonstandard` から export しない。
 
 ### 2.2 サンプルアプリ（`examples/`）
 
@@ -198,11 +217,12 @@ export declare class RemoteMediaPlayer {
 
 ### ライブラリ
 
-- [ ] `werift/nonstandard` から `createRemoteMediaPlayer`（名前は確定させる）と関連する型が公開され、`duration` / `currentTime` / `state` / `play` / `pause` / `seek` / `stop` / イベントが動く。
+- [ ] `werift/nonstandard` から `createRemoteMediaPlayer` と関連する型（`RemoteMediaPlayer` interface など）が公開され、`duration` / `currentTime` / `state` / `play` / `pause` / `seek` / `stop` / イベントが動く。
 - [ ] `seek(t)` が `t` 以前で最も近いキーフレームから再生をやり直し、`actual` がそのキーフレームの時刻（メディア先頭を 0 とする秒）になる。先頭キーより前や `duration` を超える値は丸める。
 - [ ] シークの前後で送出 RTP の seq が連続し（欠番やジャンプがない）、シーク後最初の映像フレームがキーフレームである。古い区間のパケットが新しい区間に混ざらない。
 - [ ] 3.3 の RTP タイムライン方針を決めて実装し、シーク後に A/V の相対的なずれが大きくならないことをテスト（または Chromium の stats）で確かめる。
-- [ ] 既存の `createFileMediaPlayer` / `createMp4WebmRegister` の挙動が変わらない（既存テストがすべて通る）。
+- [ ] 既存の `createFileMediaPlayer` / `createMp4WebmRegister` の挙動が変わらない（既存テストがすべて通る）。両者が同じ内部再生エンジンを使い、`createFileMediaPlayer` は内部 API のまま（`werift/nonstandard` から export されない）。
+- [ ] 公開宣言 `nonstandard/remoteMediaPlayer.d.ts` が `./userMedia` と mediabunny を import せず、`import-test/type-check.mjs` の除外リストに追加しないまま検査に通る。
 - [ ] 単体テストを `packages/webrtc/tests/nonstandard/` に追加する（AAA と日本語コメント付き）:
   - werift の `MediaRecorder` で録画した WebM（Cues / Duration あり）で、総再生時間・シーク位置・シーク後の最初のフレームがキーフレームであること
   - Cues のない WebM と MP4（H264）でシークできること
