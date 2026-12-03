@@ -402,6 +402,7 @@
 - [TelephoneEventPacketizeInput](type-aliases/TelephoneEventPacketizeInput.md)
 - [TelephoneEventPacketizerOptions](type-aliases/TelephoneEventPacketizerOptions.md)
 - [TlsConnectionOptions](type-aliases/TlsConnectionOptions.md)
+- [TransceiverOrigin](type-aliases/TransceiverOrigin.md)
 - [TransceiverPairing](type-aliases/TransceiverPairing.md)
 - [TransportWideCCPayload](type-aliases/TransportWideCCPayload.md)
 - [TurnRedirectFailureReason](type-aliases/TurnRedirectFailureReason.md)

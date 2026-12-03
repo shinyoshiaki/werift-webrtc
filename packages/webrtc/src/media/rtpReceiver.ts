@@ -365,6 +365,7 @@ export class RTCRtpReceiver {
    * oldest beyond the bound is forgotten and handed to the router through
    * {@link takeForgottenSsrcs}. `from` carries the stream state when a MID
    * moves the SSRC here from another m-line.
+   * @internal
    */
   bindFallbackSsrc(
     ssrc: number,
@@ -471,6 +472,7 @@ export class RTCRtpReceiver {
    * to the m-line a newer MID names): its track entry, NACK holes and
    * per-SSRC receive state go, and {@link takeForgottenSsrcs} hands it to the
    * router to drop its learned route. Returns its stream state.
+   * @internal
    */
   releaseFallbackSsrc(ssrc: number) {
     const stream = this.fallbackStreams.get(ssrc);
@@ -683,6 +685,7 @@ export class RTCRtpReceiver {
    * Internal: everything a negotiation may change on this receiver, for a
    * rollback baseline. Packet-driven runtime (statistics, NACK, RTCP) is not
    * part of it.
+   * @internal
    */
   snapshotNegotiationState() {
     return {
@@ -701,7 +704,10 @@ export class RTCRtpReceiver {
     };
   }
 
-  /** Internal: return to a negotiation baseline taken by `snapshotNegotiationState`. */
+  /**
+   * Internal: return to a negotiation baseline taken by `snapshotNegotiationState`.
+   * @internal
+   */
   restoreNegotiationState(state: ReceiverNegotiationState) {
     // Transport-cc feedback a pending description started for this receiver
     // stops; the current session's feedback (if any) remains.

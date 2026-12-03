@@ -19,6 +19,7 @@ import type { RTCDtlsTransport } from "./transport/dtls";
  * The reversible state of a negotiation. Each component captures and restores
  * its own part, so a new piece of state is added where it lives (its
  * `snapshot*` / `restore*` pair), not here.
+ * @internal
  */
 type Baseline = {
   transceivers: TransceiversNegotiationState;
@@ -94,6 +95,7 @@ class ProposalResources {
   }
 }
 
+/** @internal */
 export type NegotiationCheckpoint = {
   state: Baseline;
   resources: ProposalResources;
@@ -236,6 +238,7 @@ const RETIRED_UFRAG_HISTORY = 64;
  * | `TransceiverManager` | `snapshotNegotiationState` / `restoreNegotiationState` | transceivers the application uses (`heldByApplication`: one `addTrack()` attached a track to, also after the track was detached, or whose sender has a track); what created each transceiver (`createdBy`), except that a kept remote one `addTrack()` reused becomes `addTrack` |
  * | `RtpRouter` | `snapshotRoutes` / `restoreRoutes` | packet-learned SSRC routes (one packets dropped after the baseline is not restored), every live sender's route |
  * | `SctpTransportManager` | `snapshotNegotiationState` / `restoreNegotiationState` | an application-created SCTP transport (a pending-only association is replaced by an unstarted one) and its channels whose DCEP OPEN was not sent (their reserved stream ID is released) |
+ * @internal
  */
 export class NegotiationTransaction {
   private readonly sdp: SDPManager;

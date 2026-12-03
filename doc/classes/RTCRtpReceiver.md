@@ -460,37 +460,6 @@ it is that RID's media SSRC (learned, so later packets without
 
 ***
 
-### bindFallbackSsrc()
-
-> **bindFallbackSsrc**(`ssrc`, `payloadType`, `from`): `void`
-
-Internal (router): learn `ssrc` for the default track (see
-fallbackStreams). Earlier SSRCs stay mapped to the same track (a
-late packet of a replaced stream is delivered, nothing is reset); the
-oldest beyond the bound is forgotten and handed to the router through
-[takeForgottenSsrcs](#takeforgottenssrcs). `from` carries the stream state when a MID
-moves the SSRC here from another m-line.
-
-#### Parameters
-
-##### ssrc
-
-`number`
-
-##### payloadType
-
-`number`
-
-##### from
-
-`FallbackStream` \| \{ `mid`: `boolean`; `sequenceNumber`: `number`; \}
-
-#### Returns
-
-`void`
-
-***
-
 ### collectStats()
 
 > **collectStats**(`timestamp`): [`RTCStats`](../interfaces/RTCStats.md)[]
@@ -897,27 +866,6 @@ Internal (router): the payload type is a negotiated RTX codec of this receiver.
 
 ***
 
-### releaseFallbackSsrc()
-
-> **releaseFallbackSsrc**(`ssrc`): `FallbackStream` \| `undefined`
-
-Internal (router): forget one learned fallback SSRC (evicted, or moved
-to the m-line a newer MID names): its track entry, NACK holes and
-per-SSRC receive state go, and [takeForgottenSsrcs](#takeforgottenssrcs) hands it to the
-router to drop its learned route. Returns its stream state.
-
-#### Parameters
-
-##### ssrc
-
-`number`
-
-#### Returns
-
-`FallbackStream` \| `undefined`
-
-***
-
 ### releaseFallbackSsrcs()
 
 > **releaseFallbackSsrcs**(): `number`[]
@@ -964,92 +912,6 @@ Internal: a superseded pending description no longer routes `ssrc`.
 ##### ssrc
 
 `number`
-
-#### Returns
-
-`void`
-
-***
-
-### restoreNegotiationState()
-
-> **restoreNegotiationState**(`state`): `void`
-
-Internal: return to a negotiation baseline taken by `snapshotNegotiationState`.
-
-#### Parameters
-
-##### state
-
-###### deferredRemote
-
-`DeferredRemoteRtp` \| `undefined` = `...`
-
-###### learnedTrackSsrcs
-
-`number`[] = `...`
-
-SSRCs of `trackBySSRC` that packets taught (not description state).
-
-###### receiverTWCC
-
-`ReceiverTWCC` \| `undefined` = `...`
-
-###### receiveTables
-
-\{ `codecs`: \{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \}; `ridFidMediaByRtx`: \{\[`rtxSsrc`: `number`\]: `number`; \}; `ssrcByRtx`: \{\[`rtxSsrc`: `number`\]: `number`; \}; `stagedCodecs`: \{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \}; `stagedRidFidTable`: \{\[`rtxSsrc`: `number`\]: `number`; \} \| `undefined`; `stagedSsrcByRtx`: \{\[`rtxSsrc`: `number`\]: `number`; \}; \} = `...`
-
-###### receiveTables.codecs
-
-\{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \} = `...`
-
-###### receiveTables.ridFidMediaByRtx
-
-\{\[`rtxSsrc`: `number`\]: `number`; \} = `...`
-
-###### receiveTables.ssrcByRtx
-
-\{\[`rtxSsrc`: `number`\]: `number`; \} = `...`
-
-###### receiveTables.stagedCodecs
-
-\{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \} = `...`
-
-###### receiveTables.stagedRidFidTable
-
-\{\[`rtxSsrc`: `number`\]: `number`; \} \| `undefined` = `...`
-
-###### receiveTables.stagedSsrcByRtx
-
-\{\[`rtxSsrc`: `number`\]: `number`; \} = `...`
-
-###### remoteStreamId
-
-`string` \| `undefined` = `...`
-
-###### remoteStreamIds
-
-`string`[] = `...`
-
-###### remoteTrackId
-
-`string` \| `undefined` = `...`
-
-###### trackByRID
-
-\{\[`rid`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>; \} = `...`
-
-###### trackBySSRC
-
-\{\[`ssrc`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>; \} = `...`
-
-###### tracks
-
-[`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>[] = `...`
-
-###### unboundTracks
-
-[`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>[] = `...`
 
 #### Returns
 
@@ -1184,116 +1046,6 @@ transport-wide sequences are not reported as loss.
 #### Returns
 
 `void`
-
-***
-
-### snapshotNegotiationState()
-
-> **snapshotNegotiationState**(): `object`
-
-Internal: everything a negotiation may change on this receiver, for a
-rollback baseline. Packet-driven runtime (statistics, NACK, RTCP) is not
-part of it.
-
-#### Returns
-
-##### deferredRemote
-
-> **deferredRemote**: `DeferredRemoteRtp` \| `undefined`
-
-##### learnedTrackSsrcs
-
-> **learnedTrackSsrcs**: `number`[]
-
-SSRCs of `trackBySSRC` that packets taught (not description state).
-
-##### receiverTWCC
-
-> **receiverTWCC**: `ReceiverTWCC` \| `undefined`
-
-##### receiveTables
-
-> **receiveTables**: `object`
-
-###### receiveTables.codecs
-
-> **codecs**: `object`
-
-###### Index Signature
-
-\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)
-
-###### receiveTables.ridFidMediaByRtx
-
-> **ridFidMediaByRtx**: `object`
-
-###### Index Signature
-
-\[`rtxSsrc`: `number`\]: `number`
-
-###### receiveTables.ssrcByRtx
-
-> **ssrcByRtx**: `object`
-
-###### Index Signature
-
-\[`rtxSsrc`: `number`\]: `number`
-
-###### receiveTables.stagedCodecs
-
-> **stagedCodecs**: `object`
-
-###### Index Signature
-
-\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)
-
-###### receiveTables.stagedRidFidTable
-
-> **stagedRidFidTable**: \{\[`rtxSsrc`: `number`\]: `number`; \} \| `undefined`
-
-###### receiveTables.stagedSsrcByRtx
-
-> **stagedSsrcByRtx**: `object`
-
-###### Index Signature
-
-\[`rtxSsrc`: `number`\]: `number`
-
-##### remoteStreamId
-
-> **remoteStreamId**: `string` \| `undefined`
-
-##### remoteStreamIds
-
-> **remoteStreamIds**: `string`[]
-
-##### remoteTrackId
-
-> **remoteTrackId**: `string` \| `undefined`
-
-##### trackByRID
-
-> **trackByRID**: `object`
-
-###### Index Signature
-
-\[`rid`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>
-
-##### trackBySSRC
-
-> **trackBySSRC**: `object`
-
-###### Index Signature
-
-\[`ssrc`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>
-
-##### tracks
-
-> **tracks**: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>[]
-
-##### unboundTracks
-
-> **unboundTracks**: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>[]
 
 ***
 
