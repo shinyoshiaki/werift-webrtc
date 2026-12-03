@@ -89,12 +89,14 @@ describe("link monitor: the selected pair's loss in every mode", () => {
    * The slowest detection: the cut comes right after an answer, the next
    * check waits the longest consent interval (1.2 × 5 s), its response
    * deadline D (RTT-based, `consentResponseTimeoutMs`) confirms the first
-   * unanswered check, the next ones follow every 900 ms (or D, if longer,
-   * for the second), and the fifth is confirmed at its own deadline D.
+   * unanswered check, then four more checks follow every 900 ms (the second
+   * after D, if longer), and the fifth counts when it is sent. So up to 10 s
+   * while D is at most 1 s, and longer by D − 1 s on a slower path (the
+   * RTT-based deadline is what keeps a slow but healthy path connected).
    */
   const slowestDetectionMs = (rttSeconds: number | undefined) => {
     const deadline = consentResponseTimeoutMs(rttSeconds);
-    return 6000 + Math.max(900, deadline) + 3 * 900 + deadline;
+    return 6000 + Math.max(900, deadline) + 3 * 900;
   };
 
   test.each(
@@ -128,6 +130,10 @@ describe("link monitor: the selected pair's loss in every mode", () => {
         expect(h.states[0]?.state).toBe("disconnected");
         expect(h.states[0].at - lastAnsweredAt(h)).toBeGreaterThanOrEqual(5000);
         expect(h.states[0].at - cutAt).toBeLessThanOrEqual(bound + 300);
+        // Assert: 応答期限が 1 s 以下の経路 (RTT 150 ms 以下か未測定) では、完了条件の 10 s 以内。
+        if (consentResponseTimeoutMs(h.selection.rtt) <= 1000) {
+          expect(h.states[0].at - cutAt).toBeLessThanOrEqual(10_000);
+        }
       } finally {
         await h.connection.close();
       }

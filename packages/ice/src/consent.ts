@@ -417,7 +417,16 @@ export class ConsentFreshness {
           // consent; ending it at the estimate would drop every response
           // once the RTT rose above it, and the estimate is only updated by
           // a response it took.
-          const rttTimeout = consentResponseTimeoutMs(nominated.rtt);
+          // Once a check of the pair went unanswered (weak), the next ones
+          // are counted by the next check's turn at the latest: the RTT-based
+          // deadline keeps the pair from being suspected at the first miss,
+          // it does not make each further miss wait for it again.
+          const rttTimeout = hooks?.liveness(nominated)?.unanswered
+            ? Math.min(
+                consentResponseTimeoutMs(nominated.rtt),
+                WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL,
+              )
+            : consentResponseTimeoutMs(nominated.rtt);
           const responseTimeout = CONSENT_TIMEOUT * 1000;
           const requestStartedAt = performance.now();
           let countedUnanswered = false;
@@ -437,6 +446,22 @@ export class ConsentFreshness {
             hooks.unanswered(nominated);
             wake();
           };
+          // The check that would be the last one needed to tell the pair
+          // unwritable counts when it is sent, not only at its own deadline:
+          // the earlier ones already went unanswered past their RTT-based
+          // deadlines, and libwebrtc counts every ping sent. A response to
+          // it still ends the count (`responded`). Without this the slowest
+          // detection exceeds 10 s by that last deadline.
+          const sendEarly = () => {
+            const liveness = hooks?.liveness(nominated);
+            if (
+              liveness &&
+              liveness.unanswered > 0 &&
+              liveness.unanswered >= hooks!.thresholds().unwritableMinChecks - 1
+            ) {
+              countUnanswered();
+            }
+          };
           // The deadline timer and its abort listener live only while the
           // request is in flight (the signal is shared by the session's
           // requests, so a listener left on it would pile up).
@@ -451,6 +476,7 @@ export class ConsentFreshness {
             once: true,
           });
           if (failover) {
+            sendEarly();
             deadline = setTimeout(() => {
               deadline = undefined;
               countUnanswered();
