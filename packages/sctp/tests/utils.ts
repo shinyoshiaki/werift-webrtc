@@ -735,6 +735,23 @@ export const reportHeadMissing = async (sctp: SCTP, head: number) => {
   }
 };
 
+/**
+ * Arrange: `createLossyPrSctpPair` whose client DATA is dropped
+ * (`recorder.dropData = true`) and whose server deliveries are collected in
+ * `received`, each mapped by `label` (the payload as a string by default).
+ */
+export const createDataLossPair = async (
+  label: (data: Buffer) => string = (data) => data.toString(),
+) => {
+  const pair = await createLossyPrSctpPair();
+  pair.recorder.dropData = true;
+  const received: string[] = [];
+  pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
+    received.push(label(data));
+  });
+  return { pair, received };
+};
+
 /** Lets MemoryTransport deliveries (setImmediate) and their handlers run. */
 export const flushImmediates = async (rounds = 10) => {
   for (let i = 0; i < rounds; i++) {

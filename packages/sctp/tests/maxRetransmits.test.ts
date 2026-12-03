@@ -4,7 +4,7 @@ import type { DataChunk, ForwardTsnChunk } from "../src/chunk";
 import {
   advancePastT3,
   buildSack,
-  createLossyPrSctpPair,
+  createDataLossPair,
   createMockSctp,
   disposeMockSctp,
   expectFlightSizeInvariant,
@@ -284,14 +284,9 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
     });
 
     test("{ ordered: false, maxRetransmits: 0 } drops a lost message and the next one is delivered", async () => {
-      // Arrange: クライアントの DATA を破棄する損失ペア
-      const pair = await createLossyPrSctpPair();
+      // Arrange: クライアントの DATA を破棄し、受信内容を記録する損失ペア
+      const { pair, received } = await createDataLossPair();
       stop = pair.stop;
-      pair.recorder.dropData = true;
-      const received: string[] = [];
-      pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
-        received.push(data.toString());
-      });
       const options = { ordered: false, maxRetransmits: 0 };
 
       // Act: 1 件目を送って失わせ、T3-rtx を超えて時間を進める
@@ -322,14 +317,11 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
     test.each([{ ordered: true }, { ordered: false }])(
       "abandons only the fragments of the maxRetransmits: 0 message between reliable ones (ordered: $ordered)",
       async ({ ordered }) => {
-        // Arrange: クライアントの DATA を破棄する損失ペア
-        const pair = await createLossyPrSctpPair();
+        // Arrange: クライアントの DATA を破棄し、受信内容を記録する損失ペア (断片化した B は "B" と記録)
+        const { pair, received } = await createDataLossPair((data) =>
+          data.length > 10 ? "B" : data.toString(),
+        );
         stop = pair.stop;
-        pair.recorder.dropData = true;
-        const received: string[] = [];
-        pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
-          received.push(data.length > 10 ? "B" : data.toString());
-        });
 
         // Act: 信頼 A / 再送しない断片化 B / 信頼 C を送ってすべて失わせる
         await pair.client.send(0, 53, Buffer.from("A"), { ordered });

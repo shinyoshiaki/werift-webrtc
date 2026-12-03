@@ -10,16 +10,20 @@ import {
   findFlightSizeViolation,
   flushImmediates,
   outboundQueueOf,
+  recordedData,
   recordedForwardTsns,
 } from "../../utils";
 
 /**
  * PR-SCTP property: with DATA, SACK and FORWARD-TSN lost at random (20 %),
- * messages of several streams, sizes and lifetimes keep delivery (no
- * duplicate, order per ordered stream, every message without a lifetime),
- * lifetimes (`send()` settles by its expiry) and flightSize consistent, and
- * the sender drains completely. A coverage check makes sure the seeds
- * exercise abandonment and FORWARD-TSN.
+ * messages of several streams, sizes, lifetimes and retransmission limits
+ * (`maxRetransmits` 0–2 on part of the messages without a lifetime) keep
+ * delivery (no duplicate, order per ordered stream, every message without a
+ * lifetime or limit), lifetimes (`send()` settles by its expiry), limits (no
+ * DATA of a message with `maxRetransmits: n` goes on the wire more than
+ * n + 1 times) and flightSize consistent, and the sender drains completely.
+ * Coverage checks make sure the seeds exercise abandonment by lifetime and by
+ * retransmission count, and FORWARD-TSN.
  *
  * CI runs `WERIFT_SCTP_LOSS_SEEDS` (default 100) seeds from
  * `WERIFT_SCTP_LOSS_SEED` (default 1). A failing title prints the replay
@@ -41,7 +45,15 @@ describe(
     const STREAMS = 3;
     const SIZES = [16, 1_500, 4_000];
     /** How often the seeds exercised abandonment; a property that never abandons proves nothing about lifetimes. */
-    const coverage = { abandonedMessages: 0, forwardTsns: 0 };
+    const coverage = {
+      abandonedMessages: 0,
+      /** Messages with a `maxRetransmits` limit that were abandoned (never delivered). */
+      countAbandonedMessages: 0,
+      forwardTsns: 0,
+    };
+    /** DATA chunk B / E bits (RFC 9260 §3.3.1): first and last fragment of a message. */
+    const FIRST_FRAG = 0x02;
+    const LAST_FRAG = 0x01;
 
     test.each(cases)(
       title("keeps delivery, lifetimes and flightSize consistent"),
@@ -50,6 +62,8 @@ describe(
         const pair = await createLossyPrSctpPair();
         try {
           const random = seededRandom(seed).next;
+          // 再送上限は別の乱数列から引く (各シードで生成するメッセージのサイズ・ストリーム・順序・寿命を変えない)
+          const limitRandom = seededRandom(seed + 0x9e3779b9).next;
           pair.recorder.dropIf = () => random() < LOSS_RATE;
           pair.serverRecorder.dropIf = () => random() < LOSS_RATE;
           const messages = Array.from({ length: 12 }, (_, id) => {
@@ -58,12 +72,20 @@ describe(
               id,
             );
             data.writeUInt32BE(id, 0);
+            // random() の引き順は size → streamId → ordered → lifetime のまま
+            const streamId = Math.floor(random() * STREAMS);
+            const ordered = random() < 0.8;
+            const lifetime =
+              random() < 0.5 ? 50 + Math.floor(random() * 2_000) : undefined;
             return {
               id,
-              streamId: Math.floor(random() * STREAMS),
-              ordered: random() < 0.8,
-              lifetime:
-                random() < 0.5 ? 50 + Math.floor(random() * 2_000) : undefined,
+              streamId,
+              ordered,
+              lifetime,
+              maxRetransmits:
+                lifetime === undefined && limitRandom() < 0.5
+                  ? Math.floor(limitRandom() * 3)
+                  : undefined,
               data,
               expiry: undefined as number | undefined,
               resolvedAt: undefined as number | undefined,
@@ -87,6 +109,7 @@ describe(
               .send(m.streamId, 53, m.data, {
                 ordered: m.ordered,
                 expiry: m.expiry,
+                maxRetransmits: m.maxRetransmits,
               })
               .then(() => {
                 m.resolvedAt = Date.now();
@@ -146,9 +169,51 @@ describe(
             expect(d.streamId).toBe(m.streamId);
             expect(d.data.equals(m.data)).toBe(true);
           }
-          for (const m of messages.filter((m) => m.lifetime === undefined)) {
+          for (const m of messages.filter(
+            (m) => m.lifetime === undefined && m.maxRetransmits === undefined,
+          )) {
             expect(ids).toContain(m.id);
           }
+          // Assert: maxRetransmits: n のメッセージの各 TSN は、初回送信 + n 回を超えて送信されない
+          // (送信 TSN はメッセージ単位で連続するので、先頭断片の id から最後の断片まで対応付ける)
+          const sendsByTsn = new Map<number, number>();
+          const messageOfTsn = new Map<number, number>();
+          const dataChunks = recordedData(pair.recorder);
+          for (const c of dataChunks) {
+            sendsByTsn.set(c.tsn, (sendsByTsn.get(c.tsn) ?? 0) + 1);
+          }
+          const firstSends = [
+            ...new Map(dataChunks.map((c) => [c.tsn, c])).values(),
+          ].sort(
+            // TSN は 2^32 で一周しうるので、最初に送った TSN からの距離で並べる
+            (a, b) =>
+              ((a.tsn - dataChunks[0].tsn + 0x100000000) % 0x100000000) -
+              ((b.tsn - dataChunks[0].tsn + 0x100000000) % 0x100000000),
+          );
+          let current: number | undefined;
+          for (const c of firstSends) {
+            if (c.flags & FIRST_FRAG) current = c.userData.readUInt32BE(0);
+            if (current !== undefined) messageOfTsn.set(c.tsn, current);
+            if (c.flags & LAST_FRAG) current = undefined;
+          }
+          const overSent = [...sendsByTsn]
+            .map(([tsn, sends]) => ({
+              tsn,
+              sends,
+              message: messages[messageOfTsn.get(tsn) ?? -1],
+            }))
+            .filter(
+              ({ sends, message }) =>
+                message?.maxRetransmits !== undefined &&
+                sends > message.maxRetransmits + 1,
+            )
+            .map(({ tsn, sends, message }) => ({
+              tsn,
+              sends,
+              id: message.id,
+              maxRetransmits: message.maxRetransmits,
+            }));
+          expect(overSent).toEqual([]);
           // Assert: 各ストリームの順序付きメッセージは送信順に届く
           for (let streamId = 0; streamId < STREAMS; streamId++) {
             const orderedIds = ids.filter((id) => {
@@ -160,6 +225,9 @@ describe(
           coverage.abandonedMessages += messages.filter(
             (m) => !ids.includes(m.id),
           ).length;
+          coverage.countAbandonedMessages += messages.filter(
+            (m) => m.maxRetransmits !== undefined && !ids.includes(m.id),
+          ).length;
           coverage.forwardTsns += recordedForwardTsns(pair.recorder).length;
         } finally {
           await pair.stop();
@@ -168,10 +236,12 @@ describe(
     );
 
     test.skipIf(seedSelected)(
-      "the seeds above exercise lifetime abandonment and FORWARD-TSN",
+      "the seeds above exercise lifetime and retransmission-count abandonment and FORWARD-TSN",
       () => {
         // Assert: 寿命破棄の経路が一度も通らない (寿命が効かない) と、上のプロパティは空振りでも成功してしまう
         expect(coverage.abandonedMessages).toBeGreaterThan(0);
+        // Assert: 再送回数による破棄も一度は通る (通らないと再送上限の検査が空振りになる)
+        expect(coverage.countAbandonedMessages).toBeGreaterThan(0);
         expect(coverage.forwardTsns).toBeGreaterThan(0);
       },
     );

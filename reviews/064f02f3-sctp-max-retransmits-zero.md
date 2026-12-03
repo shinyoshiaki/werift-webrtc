@@ -78,7 +78,14 @@ ide:
   - transmit 側: 寿命付きの先頭チャンクが 3 回目の miss で再送マークされ（許可が立つ）、`onSackReceived` の中で fake の `Date` を進めて transmit の前に寿命を切らします。transmit で再送されずに破棄されて FORWARD-TSN が送られ、許可が残らないことを確認します。`transmitOnce()` の `retransmitCount === 0` の判定を消すと失敗します。
 - 破棄済みチャンクへの miss 報告の回帰テストを追加しました。cwnd=20000 / ssthresh=100000 に設定し、3 回の SACK 後も ssthresh が変わらず `fastRecoveryExit` が未設定であることを確認します。ガードを外すと失敗します。
 - `sentForwardTsns` / `sendMessage` を `tests/utils.ts` の共有ヘルパーに移しました。Fast Retransmit を起こす 3 テストの共通の Arrange / Act は、`sendHeadWithThreeFollowers`（先頭メッセージ + 信頼メッセージ 3 件）と `reportHeadMissing`（先頭が欠けた Gap SACK を 3 回）にまとめています。`sendMessage` は `SCTP.send()` の既定と同じく、`ordered: false` を渡さない限り ordered で送ります。
-- `fireT3` を describe ローカルから共有ユーティリティへ移しました。[packages/sctp/tests/utils.ts:519](review-file:packages/sctp/tests/utils.ts:519) / [packages/sctp/tests/sctp.test.ts](review-diff:packages/sctp/tests/sctp.test.ts)
+- 損失ペアの 2 テスト（「over a lossy association」）の共通の Arrange（クライアントの DATA を落とす損失ペア + 受信内容の記録）を `tests/utils.ts` の `createDataLossPair` にまとめました。
+- プロパティテスト [packages/sctp/tests/pbt/loss/lossProperty.test.ts](review-diff:packages/sctp/tests/pbt/loss/lossProperty.test.ts) で、寿命なしのメッセージの一部（約半数）に `maxRetransmits` 0〜2 を付けるようにしました。複数メッセージ・複数ストリーム・断片化・DATA / SACK / FORWARD-TSN の 20 % 損失の下で、次を確認します。
+  - `maxRetransmits: n` のメッセージの各 TSN が、初回送信 + n 回を超えて送信されない（新しい不変条件）。
+  - 既存の不変条件（flightSize の勘定、送信側が片付くこと、二重配送なし、ordered の順序）が保たれる。「必ず届く」の対象は、寿命も再送上限もないメッセージだけにしました。
+  - カバレッジ確認に、再送回数による破棄が 1 件以上起きたことを加えました。
+  - 再送上限は別のシード列（`seed + 0x9e3779b9`）から引くため、各シードで生成されるメッセージ（サイズ・ストリーム・順序・寿命）は変更前と同じです。ただし再送上限付きのメッセージは再送されずに破棄されるので、送るパケットが変わり、それ以降のパケット損失の乱数の割り当ては変更前と異なりえます。過去に不具合を再現したシード（6, 37, 38, 78）は 100 シードの既定実行に含まれ、すべて成功しています。
+  - `maybeAbandon()` を元の `!!chunk.maxRetransmits` に戻すと、100 シード中 31 シードで上限超えの再送を検出して失敗します。`strikeChunk` の破棄済みガードと `fastRecoveryTransmit` の条件は輻輳制御の性能面の修正で、このプロパティの不変条件（正しさ）では検出しません。これらは例示テストで確認しています。
+- `fireT3` を describe ローカルから共有ユーティリティへ移しました。[packages/sctp/tests/utils.ts:520](review-file:packages/sctp/tests/utils.ts:520) / [packages/sctp/tests/sctp.test.ts](review-diff:packages/sctp/tests/sctp.test.ts)
 - webrtc 層で、送信側チャネルと DCEP で作られた受信側チャネルの両方が SCTP へ `maxRetransmits: 0` を渡すことを検証します。失敗時も transport が残らないよう、`stop()` は `finally` で呼びます。[packages/webrtc/tests/transport/sctp.test.ts](review-diff:packages/webrtc/tests/transport/sctp.test.ts)
 - `createDataChannel()` が `maxRetransmits: null` を WebIDL どおり `0` に変換し、`undefined` だけが信頼チャネル（`null`）のまま残ることを固定しました（changelog の移行注意の根拠）。[packages/webrtc/tests/integrate/peerConnection.test.ts](review-diff:packages/webrtc/tests/integrate/peerConnection.test.ts)
 
@@ -112,6 +119,7 @@ ide:
 - `maxPacketLifeTime: 0`: webrtc 層は `expiry = Date.now() + 0` を渡し、`isExpired()` は `expiry <= Date.now()` で判定するため、メッセージは初回送信の前に寿命切れとして破棄されます（`maxRetransmits: 0` と違い、一度も送られません）。
 - T3-rtx の RTO バックオフ: `timer3Expired()` は RTO を倍にしません（RFC 9260 §6.3.3 E2 の未実装）。
 - `SCTP.send()` の `maxRetransmits` の検証: `NaN` や負値を検証しません。`NaN` は `NaN < sentCount` が常に false なので無制限、負値は `0` と同じに振る舞います（develop の `!!` 判定でも同じ結果です）。`RTCPeerConnection.createDataChannel()` は `coerceUnsignedShortOption` で 0〜65535 の整数以外を `TypeError` にするので、webrtc 経由では到達しません。
+- RFC 8832 §6（DATA_CHANNEL_ACK を受け取るまでは順序付きで送る）: `packages/webrtc/src/transport/sctp.ts` の `dataChannelFlush()` は、ACK の受信前でもユーザーデータを `ordered: channel.ordered` で送ります。DATA_CHANNEL_OPEN より先に順序なしの DATA が届くと受信側はそれを捨てるので、開設直後のメッセージが失われることがあります。本チケットは webrtc の `src` を変更しておらず、`maxRetransmits` の値にかかわらず同じ挙動です。別チケットで扱います。
 
 ## 7. 検証結果
 
@@ -121,4 +129,5 @@ ide:
 - `packages/webrtc`: `npx vitest run tests/transport/sctp.test.ts tests/datachannel tests/integrate/peerConnection.test.ts`
 - `npm run type`、`npm run doc:check`
 - 変異確認: `fastRecoveryTransmit` の loss 分岐と transmit 側の判定をそれぞれ元に戻すと、対応する回帰テストが 1 件ずつ失敗することを確認しました（確認後に src は元に戻しています）。
-- 実行していません: `npm run test:small` 全体、E2E、`npm run pbt:deep`
+- `packages/sctp`: `npm run pbt:deep -- --suite loss --seeds 5000`（5000 シードすべて成功）
+- 実行していません: `npm run test:small` 全体、E2E、ほかの suite の `pbt:deep`

@@ -214,3 +214,27 @@ npm run format
 - [x] 追加・変更したテストファイルに未使用の import がない。
 - [x] Fast Retransmit の共通 Arrange / Act が共有ヘルパーにまとまっている。
 - [x] 確認レビューで `reviewStatus=approved`（2026-12-03, iteration 1/5 で承認）。
+
+# 追加要件（2026-12-03, レビュー修正ラウンド 11）
+
+## 背景
+
+レビューの残る不確実性として、次の 3 点が挙がった（ブロッカーではない）。
+
+- SCTP の損失プロパティテスト（`packages/sctp/tests/pbt/loss/lossProperty.test.ts`）は `expiry` だけを生成し、`maxRetransmits` を生成していなかった。そのため、回数による破棄は例示テストでしか確認されていなかった。
+- RFC 8832 §6: `dataChannelFlush()` は DATA_CHANNEL_ACK の受信前でも `ordered: channel.ordered` で送る。本チケットの変更前からの挙動で、本チケットでは webrtc の `src` を変更していない。
+- `maxRetransmits.test.ts` の損失ペアの 2 テストで、Arrange（損失ペアの作成と受信内容の記録）が重複していた。
+
+## 要件
+
+1. 損失プロパティテストで、寿命なしのメッセージの一部に `maxRetransmits`（0〜2）を付ける。`maxRetransmits: n` のメッセージの各 TSN が初回送信 + n 回を超えて送信されないことを不変条件に加え、再送回数による破棄が起きたことをカバレッジ確認に加える。メッセージ生成の乱数の引き順は変えない（再送上限は別のシード列から引き、各シードのメッセージのサイズ・ストリーム・順序・寿命を保つ。再送上限付きメッセージの破棄で送るパケットが変わると、それ以降の損失の割り当ては変わりうる）。
+2. RFC 8832 §6 の件は本チケットの範囲外とし、レビュー文書 §6 の「範囲外の既存事項」に記載する（別チケットで対応する）。
+3. 損失ペアの共通 Arrange を `packages/sctp/tests/utils.ts` の `createDataLossPair` にまとめる。
+
+## 完了条件（ラウンド 11）
+
+- [x] 損失プロパティテストが `maxRetransmits` を生成し、上限超えの再送を不変条件で検査する。`maybeAbandon()` を元の `!!` 判定に戻すと、100 シード中 31 シードで失敗する（変異確認済み）。
+- [x] `npm run pbt:deep -- --suite loss --seeds 5000` が成功する。
+- [x] RFC 8832 §6 の件がレビュー文書 §6 に範囲外として記載されている。
+- [x] 損失ペアの共通 Arrange が `createDataLossPair` にまとまっている。
+- [ ] 確認レビューで `reviewStatus=approved`。
