@@ -250,12 +250,34 @@ changelog の Behavior changes に「`null` を `undefined`（無制限）と同
 1. changelog の該当文を「`null` を `0` に変換するのは `createDataChannel()` だけで、`SCTP.send()` と `new RTCDataChannelParameters({ maxRetransmits: null })` から直接作ったチャネルでは `null` は無制限（信頼チャネル）のまま」に直す。レビュー文書の同じ記述（§4 changelog、§6 影響範囲）とテストのコメントも揃える。
 2. この記述を裏付ける webrtc テストを追加する（`packages/webrtc/tests/transport/sctp.test.ts`）。直接作ったチャネルの `maxRetransmits` が `null`、SCTP へは `maxRetransmits: undefined` で渡り、受信側のチャネルも `null`（DCEP で信頼チャネルとして通知）であることを確認する。
 3. `maxRetransmits.test.ts` の Arrange 内の前提確認に日本語コメントを付け、コメント「Z だけが破棄されている」のとおり、破棄済みが Z だけであることも検査する。
-4. `remotePartialReliability` の初期値が `true` で、相手が PR-SCTP を通知しなくても破棄と FORWARD-TSN が行われる件は、本チケットの範囲外（develop と同じ既存の挙動。別チケット）として、レビュー文書 §6 に記載する。
+4. `remotePartialReliability` の初期値が `true` で、相手が PR-SCTP を通知しなくても破棄と FORWARD-TSN が行われる件は、本チケットの範囲外（develop と同じ既存の挙動。別チケット）として、レビュー文書 §6 に記載する。→ 確認レビューで根拠のある問題とされたため、ラウンド 13 で本チケットで修正した（下記）。
 
 ## 完了条件（ラウンド 12）
 
 - [x] changelog・レビュー文書・テストコメントの `null` の扱いの記述が、`createDataChannel()` / `RTCDataChannelParameters` の直接利用 / `SCTP.send()` の 3 経路について実装と一致している。
 - [x] 直接作ったチャネルで `null` が信頼チャネルのまま残ることを確かめる webrtc テストがある。
 - [x] Arrange 内の前提確認にコメントがあり、破棄済みが Z だけであることを検査している。
-- [x] `remotePartialReliability` の件がレビュー文書 §6 に範囲外として記載されている。
+- [x] `remotePartialReliability` の件がレビュー文書 §6 に範囲外として記載されている（ラウンド 13 で修正に切り替え、範囲外の記載は削除）。
+- [x] 確認レビュー（iteration 4/5）は未承認。残った指摘はラウンド 13 で対応。
+
+# 追加要件（2026-12-03, レビュー修正ラウンド 13）
+
+## 背景
+
+確認レビュー（iteration 4/5）で、次が根拠のある問題とされた。`SCTP.remotePartialReliability` は初期値が `true` で、`sctp.ts` の中で読まれていない。そのため、PR-SCTP（Forward-TSN-Supported）を通知しない相手にも破棄と FORWARD-TSN が行われる。RFC 3758 §3.3 は、通知のない相手に FORWARD-TSN を送ることを禁じている。本変更で `maxRetransmits: 0` が実際に破棄されるようになったため、この経路に入りやすくなった。FORWARD-TSN（チャンク種別 `0xC0`）を知らない受信側はそれを読み飛ばして報告し（RFC 9260 §3.2）、破棄された TSN を待ち続けるので、その association の配送が止まる。
+
+## 要件
+
+1. `remotePartialReliability` の初期値を `false` にし、相手の INIT / INIT-ACK に Forward-TSN-Supported パラメータ（`0xC000`）があるか、Supported Extensions に FORWARD-TSN（`0xC0`）が載っているときだけ `true` にする。pion/sctp は後者だけで通知する。
+2. `false` の間は、`expiry` / `maxRetransmits` によるメッセージの破棄を行わず（`maybeAbandon()` と `isExpired()` を false にする）、信頼送信する。FORWARD-TSN も送らない。送信待ちの寿命タイマーは何もせずに戻り、過去の期限で空回りしない。
+3. `SCTP.send()` の `expiry` / `maxRetransmits` の TSDoc に、相手が PR-SCTP を通知しないときは無視されることを書く。changelog の Behavior changes に項目を加え、Bug Fixes の `maxRetransmits: 0` の説明にこの前提を書く。レビュー文書の該当箇所（§1、§4、§6、§7）も揃え、§6 の範囲外の記載から削除する。
+4. テスト: INIT_ACK のパラメータごとの判定、werift 同士で両端が `true` になること、通知しない相手で `maxRetransmits: 0` / 寿命切れのメッセージが破棄されず再送され FORWARD-TSN が出ないこと、送信待ちの寿命タイマーが空回りしないこと。各変更を元に戻すと対応するテストが失敗することを確認する。
+5. ブラウザ（Chrome / Firefox）が PR-SCTP を通知し、`RTCDataChannel` の挙動が変わらないことを相互接続で確認する。
+
+## 完了条件（ラウンド 13）
+
+- [x] `remotePartialReliability` が相手の通知で決まり、通知がなければ破棄も FORWARD-TSN も行わない。
+- [x] 5 つの変更（初期値、Supported Extensions の判定、`maybeAbandon()`・`isExpired()`・寿命タイマーのガード）をそれぞれ元に戻すと、対応するテストが失敗する（変異確認済み）。
+- [x] headless の Chrome / Firefox との DataChannel 接続で `remotePartialReliability` が `true` になり、`{ ordered: false, maxRetransmits: 0 }` のメッセージが届く（Playwright で確認。pion との接続は未実施）。
+- [x] TSDoc・changelog・レビュー文書がこの挙動と一致している。
 - [ ] 確認レビューで `reviewStatus=approved`。

@@ -1,17 +1,23 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import type { DataChunk, ForwardTsnChunk } from "../src/chunk";
+import { SCTP } from "../src";
+import { type DataChunk, ForwardTsnChunk, ReConfigChunk } from "../src/chunk";
 import {
   advancePastT3,
   buildSack,
+  createConnectedSctpPair,
+  createControlledTransport,
   createDataLossPair,
   createMockSctp,
+  createZeroWindowMockSctp,
   disposeMockSctp,
   expectFlightSizeInvariant,
   findFlightSizeViolation,
   fireT3,
   flightSizeOf,
   flushImmediates,
+  outboundQueueOf,
+  receiveInitAck,
   receiveSack,
   reportHeadMissing,
   recordedData,
@@ -370,5 +376,119 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
         expect(findFlightSizeViolation(pair.client)).toBeUndefined();
       },
     );
+  });
+});
+
+describe("PR-SCTP is used only with a peer that announced it (RFC 3758 §3.3)", () => {
+  /** Forward-TSN-Supported parameter and Supported Extensions parameter (RFC 3758 §3.1, RFC 5061 §4.2.7). */
+  const FORWARD_TSN_SUPPORTED = 0xc000;
+  const SUPPORTED_EXTENSIONS = 0x8008;
+
+  test.each([
+    { name: "no announcement", params: [], expected: false },
+    {
+      name: "Forward-TSN-Supported parameter",
+      params: [[FORWARD_TSN_SUPPORTED, Buffer.alloc(0)]],
+      expected: true,
+    },
+    {
+      name: "FORWARD-TSN in Supported Extensions (pion/sctp)",
+      params: [
+        [
+          SUPPORTED_EXTENSIONS,
+          Buffer.from([ReConfigChunk.type, ForwardTsnChunk.type]),
+        ],
+      ],
+      expected: true,
+    },
+    {
+      name: "Supported Extensions without FORWARD-TSN",
+      params: [[SUPPORTED_EXTENSIONS, Buffer.from([ReConfigChunk.type])]],
+      expected: false,
+    },
+  ] as { name: string; params: [number, Buffer][]; expected: boolean }[])(
+    "INIT_ACK with $name sets remotePartialReliability to $expected",
+    async ({ params, expected }) => {
+      // Arrange: INIT を送って COOKIE_WAIT にいる initiator
+      const { transport } = createControlledTransport();
+      const sctp = SCTP.client(transport, 5000);
+      try {
+        await sctp.start(5001);
+        // Assert (前提): 相手の通知を受けるまでは PR-SCTP を使わない
+        expect(sctp.remotePartialReliability).toBe(false);
+
+        // Act: 指定のパラメータ付きの INIT_ACK を受ける
+        await receiveInitAck(sctp, params);
+
+        // Assert: 通知があるときだけ PR-SCTP を使う
+        expect(sctp.remotePartialReliability).toBe(expected);
+      } finally {
+        await sctp.stop();
+      }
+    },
+  );
+
+  test("two werift endpoints announce PR-SCTP to each other", async () => {
+    // Act: werift 同士でハンドシェイクする
+    const pair = await createConnectedSctpPair();
+    try {
+      // Assert: 両端とも相手の PR-SCTP 通知を受けている
+      expect(pair.client.remotePartialReliability).toBe(true);
+      expect(pair.server.remotePartialReliability).toBe(true);
+    } finally {
+      await pair.stop();
+    }
+  });
+
+  test("a peer that did not announce PR-SCTP gets maxRetransmits: 0 messages reliably and no FORWARD-TSN", async () => {
+    // Arrange: PR-SCTP を通知しなかった相手との association で、再送しない設定と寿命切れのメッセージを送信済みにする
+    const { sctp, transport } = createMockSctp({ established: true });
+    sctp.remotePartialReliability = false;
+    try {
+      const [zero] = await sendMessage(sctp, 100, { maxRetransmits: 0 });
+      const [expired] = await sendMessage(sctp, 100, {
+        expiry: Date.now() - 1,
+      });
+      const before = transport.send.mock.calls.length;
+
+      // Act: T3-rtx を発火させる
+      await fireT3(sctp);
+
+      // Assert: どちらも破棄されずに再送され、FORWARD-TSN は送られない
+      expect(sentDataTsns(transport, before)).toEqual([zero, expired]);
+      expect(sentForwardTsns(transport)).toEqual([]);
+      expect(sentQueueOf(sctp).some((c) => c.abandoned)).toBe(false);
+      expectFlightSizeInvariant(sctp);
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
+  test("a message waiting for the window past its expiry is kept, without spinning the expiry timer", async () => {
+    // Arrange: PR-SCTP を通知しなかった相手が受信ウィンドウ 0 を通知し、寿命付きメッセージが送信待ちに残る
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { sctp } = createZeroWindowMockSctp();
+    sctp.remotePartialReliability = false;
+    try {
+      let result: unknown;
+      void sctp
+        .send(0, 51, Buffer.alloc(100, 1), { expiry: Date.now() + 100 })
+        .then((r) => {
+          result = r;
+        });
+      await settle();
+
+      // Act: 寿命を過ぎるまで時間を進める (期限切れのタイマーが張り直され続けると fake timer が上限で失敗する)
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      // Assert: メッセージは破棄されず送信待ちのまま残り、send() も未解決
+      expect(outboundQueueOf(sctp).length).toBe(1);
+      expect(outboundQueueOf(sctp).peek()?.abandoned).toBe(false);
+      expect(result).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await disposeMockSctp(sctp);
+      vi.useRealTimers();
+    }
   });
 });

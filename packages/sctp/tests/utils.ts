@@ -76,8 +76,14 @@ export function createControlledTransport() {
   };
 }
 
-/** Arrange: deliver an INIT_ACK (with state cookie) to an initiator in COOKIE_WAIT. */
-export async function receiveInitAck(sctp: SCTP) {
+/**
+ * Arrange: deliver an INIT_ACK (with state cookie) to an initiator in
+ * COOKIE_WAIT. `params` are added to it (e.g. the PR-SCTP announcement).
+ */
+export async function receiveInitAck(
+  sctp: SCTP,
+  params: [number, Buffer][] = [],
+) {
   const ack = new InitAckChunk();
   ack.initiateTag = 0x5678;
   ack.advertisedRwnd = 131072;
@@ -85,6 +91,7 @@ export async function receiveInitAck(sctp: SCTP) {
   ack.inboundStreams = 65535;
   ack.initialTsn = 1;
   ack.params.push([0x0007, Buffer.from("cookie")]);
+  ack.params.push(...params);
   const packet = serializePacket(
     5001,
     5000,
@@ -495,6 +502,9 @@ export const createMockSctp = ({ established = false } = {}) => {
   sctp.setRemotePort(5001);
   if (established) {
     (sctp as any).associationState = SCTP_STATE.ESTABLISHED;
+    // As after a handshake with a peer that announced PR-SCTP (as werift and
+    // browsers do); a test of a peer without it sets this back to false.
+    sctp.remotePartialReliability = true;
   }
   return { sctp, transport };
 };

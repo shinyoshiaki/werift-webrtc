@@ -216,7 +216,14 @@ export class SCTP {
   private localVerificationTag = random32();
 
   remoteExtensions: number[] = [];
-  remotePartialReliability = true;
+  /**
+   * Whether the peer announced PR-SCTP in its INIT / INIT-ACK (Forward-TSN-
+   * Supported parameter, or FORWARD-TSN in Supported Extensions). Until it
+   * does, messages are not abandoned by `expiry` / `maxRetransmits` and no
+   * FORWARD-TSN is sent: they are delivered reliably (RFC 3758 §3.3).
+   * @see tests/maxRetransmits.test.ts "a peer that did not announce PR-SCTP gets maxRetransmits: 0 messages reliably and no FORWARD-TSN"
+   */
+  remotePartialReliability = false;
   private remotePort?: number;
   private remoteVerificationTag = 0;
 
@@ -754,6 +761,11 @@ export class SCTP {
         this.remotePartialReliability = true;
       } else if (k === SCTP_SUPPORTED_CHUNK_EXT) {
         this.remoteExtensions = [...v];
+        // Some stacks (e.g. pion/sctp) announce PR-SCTP only by listing
+        // FORWARD-TSN here.
+        if (this.remoteExtensions.includes(ForwardTsnChunk.type)) {
+          this.remotePartialReliability = true;
+        }
       }
     }
   }
@@ -1304,12 +1316,16 @@ export class SCTP {
       /**
        * Absolute time in `Date.now()` epoch milliseconds after which the
        * message is abandoned (PR-SCTP, RFC 3758) if it is still unacknowledged.
+       * Ignored (the message is sent reliably) unless the peer announced
+       * PR-SCTP; see {@link SCTP.remotePartialReliability}.
        */
       expiry?: number | undefined;
       /**
        * Upper bound on retransmissions after the first send (PR-SCTP, RFC 3758).
        * `0` sends the message once and never retransmits it; `undefined` (or
-       * `null` from JavaScript) retransmits until acknowledged.
+       * `null` from JavaScript) retransmits until acknowledged. Ignored (the
+       * message is sent reliably) unless the peer announced PR-SCTP; see
+       * {@link SCTP.remotePartialReliability}.
        */
       maxRetransmits?: number | undefined;
       ordered?: boolean;
@@ -1749,6 +1765,9 @@ export class SCTP {
     this.outboundExpiryHandle = undefined;
     this.outboundExpiryAt = undefined;
     if (this.isStopped) return;
+    // Without PR-SCTP on the peer nothing expires (see isExpired); re-arming
+    // for an already passed expiry would only spin the timer.
+    if (!this.remotePartialReliability) return;
     let nextExpiry: number | undefined;
     for (const chunk of this.outboundQueue) {
       if (chunk.abandoned || chunk.expiry === undefined) continue;
@@ -1924,6 +1943,9 @@ export class SCTP {
     // The peer already holds an acked chunk (gap SACK); abandoning it would
     // make the FORWARD-TSN discard data the receiver could deliver.
     if (chunk.acked) return false;
+    // Without PR-SCTP on the peer a message is never abandoned: a FORWARD-TSN
+    // must not be sent (RFC 3758 §3.3), so the message is sent reliably.
+    if (!this.remotePartialReliability) return false;
     const abandon =
       // maxRetransmits counts retransmissions after the first send, so 0 means
       // "never retransmit"; only undefined / null means fully reliable.
@@ -1962,8 +1984,13 @@ export class SCTP {
     return true;
   }
 
+  /** True when `chunk`'s lifetime ran out and PR-SCTP may abandon it (the peer announced PR-SCTP). */
   private isExpired(chunk: DataChunk) {
-    return chunk.expiry !== undefined && chunk.expiry <= Date.now();
+    return (
+      this.remotePartialReliability &&
+      chunk.expiry !== undefined &&
+      chunk.expiry <= Date.now()
+    );
   }
 
   /**
