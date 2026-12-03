@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import type { SCTP } from "../src";
 import type { DataChunk, ForwardTsnChunk } from "../src/chunk";
@@ -196,39 +196,69 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
     }
   });
 
-  test("maxRetransmits: 0 abandoned by Fast Retransmit leaves no fastRecoveryTransmit allowance", async () => {
-    // Arrange: 再送しない先頭メッセージの後ろに信頼メッセージを 3 件送る
+  test("maxRetransmits: 0 abandoned by Fast Retransmit: the SACK's loss handling sets no fastRecoveryTransmit allowance", async () => {
+    // Arrange: 再送しない先頭メッセージの後ろに信頼メッセージを 3 件送り、
+    // SACK 処理の loss 分岐直後 (transmit より前) の許可を onSackReceived で記録する
     const { sctp } = createMockSctp({ established: true });
     try {
       const [t0] = await sendMessage(sctp, 100, { maxRetransmits: 0 });
       for (let i = 0; i < 3; i++) await sendMessage(sctp, 100);
+      const allowanceBeforeTransmit: boolean[] = [];
+      sctp.onSackReceived = async () => {
+        allowanceBeforeTransmit.push((sctp as any).fastRecoveryTransmit);
+      };
 
       // Act: 先頭だけ欠けた Gap SACK を 3 回受け、Fast Retransmit で先頭を破棄させる
       await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 2]]));
       await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 3]]));
       await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 4]]));
 
-      // Assert: 再送対象がないので、cwnd 超過送信の許可が残らない
+      // Assert: 3 回目で fast recovery に入るが、再送対象がないので loss 分岐は許可を立てない
+      expect((sctp as any).fastRecoveryExit).toBeDefined();
+      expect(allowanceBeforeTransmit).toEqual([false, false, false]);
+      // Assert: transmit 後も許可は残らない
       expect((sctp as any).fastRecoveryTransmit).toBe(false);
     } finally {
       await disposeMockSctp(sctp);
     }
   });
 
-  test("a Fast Retransmit allowance with nothing left to resend is dropped on transmit", async () => {
-    // Arrange: 再送待ちチャンクが無い (期限切れ等で破棄済み) のに許可だけが立っている状態
-    const { sctp } = createMockSctp({ established: true });
+  test("a Fast Retransmit allowance whose chunk expires before transmit does not outlive it", async () => {
+    // Arrange: 寿命付きの先頭メッセージの後ろに信頼メッセージを 3 件送る (Date だけ fake)
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { sctp, transport } = createMockSctp({ established: true });
     try {
-      await sendMessage(sctp, 100);
-      (sctp as any).fastRecoveryTransmit = true;
+      const [t0] = await sendMessage(sctp, 100, {
+        expiry: Date.now() + 1_000,
+      });
+      for (let i = 0; i < 3; i++) await sendMessage(sctp, 100);
+      const allowanceBeforeTransmit: boolean[] = [];
+      sctp.onSackReceived = async () => {
+        allowanceBeforeTransmit.push((sctp as any).fastRecoveryTransmit);
+        // SACK 処理 (再送マーク) と transmit の間で先頭の寿命を切らす
+        if (allowanceBeforeTransmit.length === 3) vi.advanceTimersByTime(2_000);
+      };
+      const before = transport.send.mock.calls.length;
 
-      // Act: 送信処理を 1 回走らせる
-      await (sctp as any).transmitOnce();
+      // Act: 先頭だけ欠けた Gap SACK を 3 回受け、Fast Retransmit の再送マークを付けさせる
+      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 2]]));
+      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 3]]));
+      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 4]]));
+      await settle();
 
-      // Assert: 消費されない許可は残らない
+      // Assert: SACK 処理では寿命内なので再送対象があり、許可が立つ
+      expect(allowanceBeforeTransmit[2]).toBe(true);
+      // Assert: transmit で寿命切れとして破棄され、再送されずに FORWARD-TSN が送られる
+      expect(sentDataTsns(transport, before)).not.toContain(t0);
+      expect(
+        sentForwardTsns(transport, before).map((c) => c.cumulativeTsn),
+      ).toContain(t0);
+      // Assert: 使われなかった許可は残らない
       expect((sctp as any).fastRecoveryTransmit).toBe(false);
+      expectFlightSizeInvariant(sctp);
     } finally {
       await disposeMockSctp(sctp);
+      vi.useRealTimers();
     }
   });
 

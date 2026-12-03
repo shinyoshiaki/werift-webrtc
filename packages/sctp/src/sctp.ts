@@ -1155,7 +1155,7 @@ export class SCTP {
         this.fastRecoveryExit = this.sentQueue.last()!.tsn;
         // The one-chunk cwnd allowance is for the Fast Retransmit (the oldest
         // chunk waiting for retransmission, RFC 9260 §7.2.4). With no chunk
-        // waiting (every struck chunk was abandoned) it is not set, or it
+        // waiting (e.g. every struck chunk was abandoned) it is not set, or it
         // would linger and let a later retransmission exceed cwnd.
         this.fastRecoveryTransmit = this.retransmitCount > 0;
       }

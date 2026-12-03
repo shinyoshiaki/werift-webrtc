@@ -162,3 +162,33 @@ npm run format
 - [ ] webrtc 層で `RTCDataChannel` の `maxRetransmits: 0` が送信側・DCEP 受信側の両方から `sctp.send()` に 0 として渡ることを検証するテストがある。
 - [ ] 上記テストが `npm run test:small`（CI）に含まれ pass。`npm run type` pass、`npm run format` 済み。
 - [ ] `changelog.md` 追記。
+
+---
+
+# 追加要件（2026-12-03, レビュー修正ラウンド 9 以降）
+
+## 背景
+
+本体のコードはラウンド 3 以降のレビューで正しいと判定されている。それ以降の非承認は、すべて「文書・コメントの記述が実装と食い違う」指摘だった（ラウンド 3: cwnd のアサーションが常に成立する／レビュー文書が古い、ラウンド 4・5: `fastRecoveryTransmit` が残る経路、ラウンド 9: changelog の「`null` は無制限」が `createDataChannel` の `null` → `0` 変換と矛盾）。原因は、指摘された 1 文だけを直し、同じ種類の誤りが他の場所に残っていたこと。
+
+補足: §0 の「修正後は `maxRetransmits: 0` の破棄でも `bufferedAmount` が減ることを確認するとよい」は実装と異なる。`RTCSctpTransport` は `SCTP.send()` が `sent` で解決した時点（最後の断片の初回送信時）に `bufferedAmount` を減らし、破棄で解放されるのは未送信の断片（`SctpSendResult.abandoned`）だけである。changelog とレビュー文書はこの実際の挙動で記述している。
+
+## 要件
+
+1. diff 内のすべての主張（`changelog.md` の該当エントリ、`reviews/064f02f3-sctp-max-retransmits-zero.md` の全節、`sctp.ts` の差分のコメントと TSDoc、テストの Act / Assert コメント）を、公開 API → webrtc の transport → `SCTP` の経路まで含めて実装と突き合わせ、食い違いをまとめて直す。
+2. changelog の主張には裏付けるテストを用意する（`createDataChannel({ maxRetransmits: null })` が `0` になり、`undefined` は信頼チャネルのまま: `packages/webrtc/tests/integrate/peerConnection.test.ts`）。
+3. `fastRecoveryTransmit` の回帰テストは、内部状態を手で書き換えず実経路で再現し、各テストが対応する実装変更 1 つずつを単独で検出できるようにする。
+   - loss 分岐（`= this.retransmitCount > 0`）: SACK 処理と transmit の間の状態を公開フック `onSackReceived` で観測する。
+   - transmit 側（`retransmitCount === 0` なら下ろす）: 寿命付きチャンクに 3 回の miss を与え、`onSackReceived` の中で fake の `Date` を進めて transmit 前に寿命を切らす。
+4. webrtc の追加テストは、失敗時も transport が残らないよう `stop()` を `finally` で呼ぶ。
+5. 範囲外の既存事項（`maxPacketLifeTime: 0` は初回送信前に破棄される、T3-rtx の RTO バックオフなし、`SCTP.send()` が `maxRetransmits` の `NaN` / 負値を検証しない）は、develop と同じ挙動で本チケットの範囲外であることをレビュー文書 §6 に明記する。
+6. 変更は未コミットのまま `ticket review`（`--review-agent-source` なし）で確認レビューに出し、承認は `ticket get` の `reviewStatus` だけで判断する。
+
+## 完了条件（追加）
+
+- [x] changelog・レビュー文書・コメント・TSDoc・テストコメントの主張が実装と一致している（ラウンド 9 の修正と本追加対応）。
+- [x] changelog の移行注意（`null` → `0`）を裏付けるテストがある。
+- [x] `fastRecoveryTransmit` の 2 件の回帰テストが実経路で再現し、loss 分岐・transmit 側の変更をそれぞれ元に戻すと対応するテストが 1 件ずつ失敗する（変異確認済み）。
+- [x] webrtc の追加テストが `finally` で `stop()` する。
+- [x] レビュー文書 §6 に範囲外の既存事項を明記した。
+- [ ] 確認レビューで `reviewStatus=approved`。
