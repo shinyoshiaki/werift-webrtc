@@ -1451,7 +1451,10 @@ is a `TypeError`. `compatibility: "standard"` does not change it.
   `null` before the state change);
   each m-line gets its `a=end-of-candidates` when its own transport
   ends. `"blocking"` keeps one `null` per transport, all before
-  `setLocalDescription()` resolves. Gathering failures are reported
+  `setLocalDescription()` resolves, except while a gathering a
+  `"background"` call started still trickles (the mode was changed in
+  between): then its `null` waits for that gathering too and comes
+  once, after the last candidate. Gathering failures are reported
   through `icecandidateerror` and `onIceGatheringError`, never as a
   rejection, also those of a new BUNDLE owner transport from before
   the description announced it (a 701 of such a transport, which
@@ -1476,6 +1479,7 @@ returns (it is part of the answer it creates).
  - tests/transport/iceGatheringCompletion.test.ts "resolves at the host candidates while the TURN allocation and STUN query hang"
  - tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
  - tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
+ - tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a background gathering"
 
 ##### iceIncomingCheckTimeout
 

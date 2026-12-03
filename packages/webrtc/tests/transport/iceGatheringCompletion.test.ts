@@ -5,6 +5,7 @@ import { createRewrittenOffer } from "../negotiation/harness/negotiationTransact
 import {
   activeResourceCount,
   applyLocalOffer,
+  clearIceServersOf,
   createHeldTurnServer,
   createSilentStunServer,
   createTricklePair,
@@ -827,6 +828,71 @@ describe("iceGatheringCompletion", () => {
           { type: "icecandidate", candidate: undefined },
           { type: "icecandidate", candidate: undefined },
         ]);
+        // Assert: 両方の m-line に a=end-of-candidates が付く
+        const sdp = peer.pc.localDescription!.sdp;
+        expect(hasEndOfCandidates(sdpMediaSection(sdp, "0"))).toBe(true);
+        expect(hasEndOfCandidates(sdpMediaSection(sdp, "1"))).toBe(true);
+      } finally {
+        await peer.pc.close();
+        await turn.close();
+      }
+    });
+
+    test("a blocking transport that ends first does not end the candidates of a background gathering", async () => {
+      // Arrange: max-compat の peer で、background の offer により MID 0 の transport が保留 TURN を収集中。
+      // blocking に切り替え、server を使わない (先に収集を終える) MID 1 の transport を追加した offer を作る
+      const turn = await createHeldTurnServer();
+      const peer = createTricklePeer({
+        iceServers: [turn.iceServer],
+        bundlePolicy: "max-compat",
+      });
+      try {
+        await applyLocalOffer(peer);
+        const [first] = transportsOf(peer.pc);
+        expect(peer.pc.iceGatheringState).toBe("gathering");
+        peer.pc.setConfiguration({ iceGatheringCompletion: "blocking" });
+        peer.pc.addTransceiver("audio");
+        const offer = await peer.pc.createOffer();
+        const second = transportsOf(peer.pc).find(
+          (transport) => transport !== first,
+        )!;
+        clearIceServersOf(second);
+
+        // Act: blocking で offer を適用し、MID 1 の収集が終わるまで待つ (MID 0 の TURN は保留のまま)
+        let settled = false;
+        const applying = peer.pc.setLocalDescription(offer).then(() => {
+          settled = true;
+        });
+        await waitFor(
+          () => second.gatheringState === "complete",
+          "the second transport did not end its gathering",
+        );
+        await delay(100);
+
+        // Assert: MID 1 の host は出たが、MID 0 が収集中なので end-of-candidates はまだ出ない
+        expect(
+          peer.trickled.some(
+            ({ type, sdpMid }) => type === "host" && sdpMid === "1",
+          ),
+        ).toBe(true);
+        expect(peer.trickled.filter(({ type }) => type === null)).toEqual([]);
+        expect(settled).toBe(false);
+
+        // Act: TURN を通し、setLocalDescription と収集の完了を待つ
+        turn.release();
+        await applying;
+        await gatheringComplete(peer.pc);
+        await delay(50);
+
+        // Assert: MID 0 の relay の後に、null が 1 回だけ最後に出る
+        const types = peer.trickled.map(({ type }) => type);
+        expect(types.filter((type) => type === null)).toHaveLength(1);
+        expect(types.at(-1)).toBeNull();
+        expect(
+          peer.trickled.some(
+            ({ type, sdpMid }) => type === "relay" && sdpMid === "0",
+          ),
+        ).toBe(true);
         // Assert: 両方の m-line に a=end-of-candidates が付く
         const sdp = peer.pc.localDescription!.sdp;
         expect(hasEndOfCandidates(sdpMediaSection(sdp, "0"))).toBe(true);

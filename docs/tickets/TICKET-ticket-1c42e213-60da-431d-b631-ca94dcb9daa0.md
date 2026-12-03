@@ -284,6 +284,15 @@
 - 回帰テスト：`iceGatheringCompletion.test.ts` "the state change comes before the end-of-candidates on every surface"（max-compat の 2 transport と、遅れる TURN）。6 つの面の順序を確かめる。修正前のコードでは失敗する。
 - 集約の状態変化を伴わない経路（新しい BUNDLE owner の終了、transport の `gatheringstatechange`）では、接続の `icegatheringstatechange` が出ないため、順序の問題は起きない。
 
+### 確認レビュー（2026-12-03）の指摘への対応：混在する収集モードの end-of-candidates
+
+- 指摘の内容：background で始めた収集（TURN 保留中）が残っているときに、`setConfiguration` で blocking に切り替えて追加した transport が先に収集を終えると、その transport の `null` がすぐに出ていた。結果の順序は `host(0) → host(1) → null → relay(0) → null` だった。
+- 修正（`peerConnection.ts` `endOfCandidates` / `backgroundGatheringRunning`）：終了した transport が blocking でも、background モードの収集を続けている他の transport があれば、`null` を保留する（`endOfCandidatesPending`）。保留した `null` は、既存の経路（集約状態の complete、または新しい BUNDLE owner の `gatheringstatechange`）で 1 回だけ出す。イベントを保留している、まだ告知していない pending-only transport は判定に含めない。
+- background の収集が残っていない場合、blocking の挙動は従来どおり（transport ごとの `null` を resolve 前に出す）。既定の blocking を使うテストは変更なしで合格している。
+- 同種の経路も確認した。blocking の SLD が告知の直後に呼ぶ `endOfCandidates(gatheringCompletion)`（`ending` なし）も同じ判定を通る。逆の順序（background が先に終わり、blocking の transport が後で終わる）は、blocking の `null` が最後の候補の後に 1 回出るので問題ない。
+- 回帰テスト：`iceGatheringCompletion.test.ts` "a blocking transport that ends first does not end the candidates of a background gathering"。共通の準備は `iceGatheringCompletionUtils.ts` の `clearIceServersOf` に置いた。修正前のコードでは、`null` が保留されずに失敗することを確認した。
+- 文書：`peerConfig.ts` の JSDoc、README の Trickle ICE 節、`changelog.md` に追記した。`npm run doc` で再生成した。
+
 ### 完了条件
 
 - 検出力の確認（一時的な注入で確認し、確認後は戻す）。

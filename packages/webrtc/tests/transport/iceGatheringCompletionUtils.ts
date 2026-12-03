@@ -406,3 +406,16 @@ export function holdNewTransportsGatheringEnd(existing: RTCIceTransport[]) {
     },
   };
 }
+
+/**
+ * Shared Arrange: `transport` gathers without any STUN / TURN server (its
+ * gathering ends at its host candidates), whatever the configuration says.
+ */
+export function clearIceServersOf(transport: RTCIceTransport) {
+  const connection = transport.connection as unknown as {
+    stunServers: unknown[];
+    turnServers: unknown[];
+  };
+  connection.stunServers = [];
+  connection.turnServers = [];
+}

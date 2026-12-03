@@ -163,7 +163,8 @@ are final; it has no `a=end-of-candidates` and `iceGatheringState` stays
 `"gathering"` (unless gathering already finished). Each trickled candidate
 is also added to `pc.localDescription`, and `a=end-of-candidates` follows
 the last one of its m-line's transport; with several transports the `null`
-still comes once, after all of them. Server failures arrive as
+still comes once, after all of them (also when a `"blocking"` call, after a
+`setConfiguration()` change, adds a transport that ends first). Server failures arrive as
 `icecandidateerror` and `onIceGatheringError`, never as a rejection. An
 answer starts the connectivity checks at once and relay candidates that
 arrive later are paired as they come; `iceConnectionState` becomes

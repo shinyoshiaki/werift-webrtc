@@ -345,7 +345,7 @@ export class RTCPeerConnection extends EventTarget {
     return this.eventHandlers.onicecandidate ?? null;
   }
 
-  set onicecandidate(value: CallbackWithValue<RTCPeerConnectionIceEvent> | null) {
+  set onicecandidate(value: CallbackWithValue<RTCPeerConnectionIceEvent> | null,) {
     this.eventHandlers.onicecandidate = value ?? undefined;
   }
 
@@ -1448,7 +1448,8 @@ export class RTCPeerConnection extends EventTarget {
   /**
    * An ICE transport (or the batch of transports a description announced)
    * ended its candidates. "blocking" announces it at once, as before (one
-   * `null` per transport, all before setLocalDescription() resolves). With
+   * `null` per transport, all before setLocalDescription() resolves),
+   * unless a "background" gathering still trickles (`backgroundGatheringRunning`). With
    * "background" the description was signalled already and a peer takes a
    * `null` without sdpMid as the end of every m-line, so it waits for the
    * aggregate `iceGatheringState` to be `"complete"` and for the announced
@@ -1461,7 +1462,14 @@ export class RTCPeerConnection extends EventTarget {
     mode: IceGatheringCompletion,
     ending?: RTCIceTransport,
   ) {
-    if (mode === "background" && !this.everyGatheringEnded(ending)) {
+    // A "blocking" end waits too while a "background" gathering still
+    // trickles (the mode was switched between them): its later candidates
+    // must not follow an end-of-candidates.
+    // テスト: tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a background gathering"
+    if (
+      (mode === "background" && !this.everyGatheringEnded(ending)) ||
+      this.backgroundGatheringRunning(ending)
+    ) {
       this.endOfCandidatesPending = true;
       return;
     }
@@ -1484,6 +1492,24 @@ export class RTCPeerConnection extends EventTarget {
           (transport) =>
             transport === except || transport.gatheringState !== "gathering",
         )
+    );
+  }
+
+  /**
+   * Whether a transport but `except` still gathers in "background" mode
+   * (its candidates trickle after its description was signalled).
+   * @see tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a background gathering"
+   */
+  private backgroundGatheringRunning(except?: RTCIceTransport) {
+    return [
+      ...this.secureManager.iceTransports,
+      ...this.negotiation.announcingPendingOnlyIceTransports(),
+    ].some(
+      (transport) =>
+        transport !== except &&
+        transport.gatheringState === "gathering" &&
+        !this.negotiation.holdsGatheringEventsOf(transport.id) &&
+        this.gatheringModeOf(transport) === "background",
     );
   }
 
