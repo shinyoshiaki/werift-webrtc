@@ -1,0 +1,225 @@
+# nonstandard にリモートメディアプレイヤーを追加する（シーク可能なファイル再生 + DataChannel 制御サンプル）
+
+## 1. 目的と背景
+
+### 目的
+
+- werift で録画した動画ファイル（`MediaRecorder` が書く WebM、`save_to_disk/mp4` の MP4 など）を読み込み、`MediaStreamTrack` として対向 peer に送出する **リモートメディアプレイヤー** を `werift/nonstandard` に追加する。
+- 対向（ブラウザなど）は **コントロールプレーン** から再生位置を指示できる。プレイヤーは指示位置以前で最も近いキーフレームから再生をやり直し、対向のデコーダがすぐ復帰できるようにする。
+- Node.js（werift、送信側）とブラウザ（受信・操作側）で実際に動くサンプルアプリを用意する。コントロールプレーンには DataChannel を使い、総再生時間・現在位置・シーク要求をやり取りする。
+
+### 背景（現状のコード）
+
+- ファイル再生エンジンはすでにある: `packages/webrtc/src/nonstandard/userMedia.ts` の `createFileMediaPlayer`（mediabunny で MP4 / WebM を demux し、`userMedia/packetizer.ts` が `packages/rtp` の各パケタイザで RTP にする）。
+  - 対応コーデック: H264(avc) / VP8 / VP9 / AV1 / Opus。
+  - 今できるのは `start()` / `stop()`（stop すると以後再開できない）と `loop` だけ。**シーク・一時停止・総再生時間・現在位置の取得はない。**
+  - `TrackPlaybackRunner.play()` は `EncodedPacketSink.packets()` を先頭から順に読み、`performance.now()` 基準で各パケットの送出時刻まで待つ。
+  - ループの境目では `MediaStreamTrack.notifySourceChanged(header)` → `RTCRtpSender.replaceRTP()` で、送出する seq / timestamp を前のパケットから連続させている（`rtpSender.ts:631`, `:785-810`）。
+- `createFileMediaPlayer` は `werift/nonstandard` から公開されておらず、使っているのは polyfill の `createMp4WebmRegister`（`src/polyfill/registers/mp4Webm.ts`）と e2e（`e2e/server/handler/mediachannel/vp8Playback.ts`）だけ。
+- 録画側: `MediaRecorder`（`src/nonstandard/recorder`）は `path` 指定時、終了（eol）で **Cues と Duration** を WebM に書き込む（`packages/rtp/src/extra/processor/webm.ts:351-372`, `webmFileWriter.ts`）。そのため werift が正常終了まで録画したファイルはインデックス付きでシークできる。途中で止まった録画や `stream` 出力では Cues / Duration がないことがある。
+- mediabunny 1.62.1 にシークに使える API がある:
+  - `EncodedPacketSink.getKeyPacket(timestamp, { verifyKeyPackets })`: 指定時刻以前で最後のキーパケット
+  - `getPacket(timestamp)`、`getNextKeyPacket(packet)`
+  - `packets(startPacket, endPacket, options)`: 任意のパケットから反復する
+  - `Input.computeDuration(tracks)`
+  - `FilePathSource`（ファイル全体をメモリに読まずに済む）
+
+## 2. 実装する機能・変更内容
+
+### 2.1 ライブラリ（`packages/webrtc/src/nonstandard`）
+
+新しいファイル `src/nonstandard/remoteMediaPlayer.ts`（名前は実装時に確定する）を追加し、`src/nonstandard/index.ts` から export する。
+
+API 案:
+
+```ts
+export interface RemoteMediaPlayerOptions {
+  /** path / buffer / stream のいずれか（FileMediaTrackSource と同じ） */
+  path?: string; buffer?: Buffer | ArrayBuffer | ArrayBufferView; stream?: Readable | ReadableStream<Uint8Array>;
+  /** 終端に達したら先頭へ戻る（既定 false） */
+  loop?: boolean;
+}
+
+export type RemoteMediaPlayerState = "idle" | "playing" | "paused" | "ended" | "stopped";
+
+export interface RemoteMediaPlayerSeekResult {
+  /** 要求位置（秒、[0, duration] に丸めた値） */
+  requested: number;
+  /** 実際に再生を始めたキーフレームの位置（秒、メディア先頭を 0 とする） */
+  actual: number;
+}
+
+export declare function createRemoteMediaPlayer(options: RemoteMediaPlayerOptions): Promise<RemoteMediaPlayer>;
+
+export declare class RemoteMediaPlayer {
+  readonly audio?: MediaStreamTrack;
+  readonly video?: MediaStreamTrack;
+  /** 総再生時間（秒）。Duration 要素がなければ computeDuration で求める */
+  readonly duration: number;
+  /** 現在の再生位置（秒、メディア先頭を 0 とする） */
+  get currentTime(): number;
+  get state(): RemoteMediaPlayerState;
+
+  play(): Promise<void>;
+  pause(): void;
+  /** position 以前で最も近いキーフレームから再生をやり直す */
+  seek(position: number): Promise<RemoteMediaPlayerSeekResult>;
+  stop(): void; // 終端。以後は使えない
+
+  readonly onStateChange: Event<[RemoteMediaPlayerState]>;
+  readonly onSeeked: Event<[RemoteMediaPlayerSeekResult]>;
+  readonly onEnded: Event<[]>;
+  readonly onError: Event<[Error]>;
+}
+```
+
+- 対象は `createFileMediaPlayer` と同じコンテナ（MP4 / WebM）とコーデック（H264 / VP8 / VP9 / AV1 / Opus）。それ以外は今と同じエラーで拒否する。
+- `seek` の挙動:
+  1. `position` を `[0, duration]` に丸める。
+  2. 映像トラックがあれば `getKeyPacket(position, { verifyKeyPackets: true })` で開始キーパケットを決める。null（先頭キーより前）なら最初のキーパケットを使う。音声だけのファイルでは `getPacket(position)` を使う。
+  3. 実行中の runner を中断し、終了まで待つ（`AbortController`）。古い runner のパケットを新しい再生に混ぜない。
+  4. 音声は映像キーフレームの時刻から始める（`getPacket(keyTs)` 以降）。A/V が同じ起点から再開するようにする。
+  5. 各トラックで最初に送るパケットの前に source change を通知し、送出 seq / timestamp を連続させる（詳細は 3.3）。
+  6. `onSeeked` に `{ requested, actual }` を通知し、`currentTime` は `actual` から進める。
+- 再生中・一時停止中・終端到達後（`ended`）のどれでも `seek` できる。一時停止中の `seek` は位置だけ変えて `paused` のままにする。シークを連続で呼んだら最後の要求を優先し、古い要求の Promise は解決する（または `AbortError` で reject する。どちらにするかは実装時に決めて TSDoc に書く）。
+- `pause()` は runner を止めて位置を保持する。`play()` で再開するときは保持した位置へ `seek` するのと同じ手順を踏む（キーフレームから再開。少し前に戻ることがあると TSDoc に書く）。
+- `currentTime` は「シーク / 再開時の `actual` + そこからの経過時間」で求める（送出スケジュールと同じ時計）。
+- 既存の `createFileMediaPlayer` / `createMp4WebmRegister` の挙動は変えない。共通部分（`TrackPlaybackRunner`、セッション生成、コーデック照合）は `userMedia.ts` から共有できる形に切り出し、二重実装しない。`TrackPlaybackRunner.play()` は開始パケットとメディア起点時刻を受け取れるようにする。
+
+### 2.2 サンプルアプリ（`examples/`）
+
+置き場所の案: `examples/mediachannel/remote_player/`
+
+- `server.ts`（Node.js / werift）
+  - WebSocket でシグナリングする（既存サンプルにならう。ポートは既存と重ならないものを選ぶ）。
+  - 再生するファイルは `WERIFT_EXAMPLE_MEDIA_PATH`。既定は既存サンプルと同じく `~/Downloads/test.webm`、または `process.argv[2]`。
+  - `createRemoteMediaPlayer` で作った audio / video トラックを `sendonly` で追加し、`"control"` という DataChannel を作る。
+  - `connected` になり DataChannel が開いたら再生を始め、メタデータを送る。
+- `index.html`（ブラウザ）
+  - 受信した映像・音声を `<video>` に表示する。
+  - シークバー（`<input type="range">`、最大値 = 総再生時間）、再生 / 一時停止ボタン、現在位置 / 総再生時間の表示。
+  - シークバーを操作したら DataChannel で `seek` を送り、`seeked` を受けたらバーを `actual` に合わせる。
+  - 既存の Babel / React 形式（CDN URL は e2e で `examples/e2e/vendor/` にルーティングされる）か、素の JS で書く。
+
+コントロールプレーンのメッセージ（JSON 文字列）案:
+
+| 方向 | メッセージ | 用途 |
+| --- | --- | --- |
+| Node → Browser | `{ "type": "metadata", "duration": number, "hasAudio": boolean, "hasVideo": boolean }` | DataChannel が開いたとき（再接続時も） |
+| Node → Browser | `{ "type": "position", "position": number, "state": RemoteMediaPlayerState }` | 定期通知（例: 250 ms ごと）と状態変化時 |
+| Node → Browser | `{ "type": "seeked", "requested": number, "actual": number }` | シーク完了 |
+| Node → Browser | `{ "type": "ended" }` / `{ "type": "error", "message": string }` | 終端 / エラー |
+| Browser → Node | `{ "type": "seek", "position": number }` | 再生位置の指示（秒） |
+| Browser → Node | `{ "type": "play" }` / `{ "type": "pause" }` | 再生制御 |
+
+- 不正なメッセージ（JSON でない、`position` が有限数でない、未知の type）は無視して `error` を返す。プロセスは落とさない。
+- 「werift で録画したファイル」の流れを見せるため、README（`examples/mediachannel/remote_player/README.md` または既存の `README.txt` 形式）に `save_to_disk/*.ts` で録画したファイルをそのまま渡す手順を書く。
+
+### 2.3 ドキュメント・変更履歴
+
+- `changelog.md` の `## Unreleased` に ✨ Features として追加する（API 名・シークの意味（直前のキーフレーム）・対応コンテナとコーデック・サンプルの場所）。
+- ルート `README.md` の nonstandard / media の節（136〜148 行付近）にリモートメディアプレイヤーとサンプルへのリンクを足す。
+- `examples/AGENTS.md` の Catalog 表と `examples/e2e/tests/helpers/catalog.ts` を同時に更新する。
+- 公開 API の TSDoc（シーク粒度、`pause` → `play` でキーフレームまで戻ること、`stop` が終端であること、Cues のないファイルの性能）。
+
+## 3. 技術的な実装アプローチ（調査結果）
+
+### 3.1 再利用できるもの
+
+| 要素 | 場所 | 使い方 |
+| --- | --- | --- |
+| demux / コーデック判定 / トラック作成 | `nonstandard/userMedia.ts`（`selectPlaybackTracks`, `createPlaybackTrack`, `requireNegotiatedCodec`） | そのまま共有する |
+| RTP パケタイザ | `nonstandard/userMedia/packetizer.ts` → `packages/rtp` | runner ごとに使い回す（VP8 PictureID などの連続性を保つ。既存のループ処理と同じ） |
+| 送出 seq / timestamp の連続化 | `MediaStreamTrack.notifySourceChanged` → `RTCRtpSender.replaceRTP(header, discontinuity, timestampStep)` | シークの境目で呼ぶ |
+| キーフレーム探索 | mediabunny `EncodedPacketSink.getKeyPacket` / `packets(startPacket)` | シーク開始点 |
+| 総再生時間 | mediabunny `Input.computeDuration()` | `duration` |
+| 録画ファイルの Cues / Duration | `packages/rtp/src/extra/processor/webm.ts` | 正常終了した録画は高速にシークできる |
+
+### 3.2 シーク時の runner 制御
+
+- 今の `MediaPlayer.run()` は `startedAt` を固定してループする作り。これを「再生区間（segment）」単位に変える: `{ startPacketPerTrack, mediaOrigin = keyTs, startedAt = performance.now() }`。シーク / 再開 / ループのたびに新しい segment を作る。
+- 送出予定時刻は `(packet.timestamp - mediaOrigin) * 1000` ms。待機には既存の `wait(ms, undefined, { signal })` を使い、`AbortSignal` で中断する。
+- runner の終了を待ってから次の segment を始める。これで古い segment のパケットが新しい segment の seq 範囲に混ざらない（sender の `sourceEpoch` は前の source のキュー済みパケットを捨てるが、play ループ自体はプレイヤー側で止める必要がある）。
+- B フレームを含む H264（デコード順と表示順が違う）: `packets()` はデコード順に返す。送出スケジュールは今の実装どおり `packet.timestamp` 基準になる。キーパケットから始めればデコード順で破綻しないことをテストで確かめる。
+
+### 3.3 RTP タイムラインとリップシンク（要検証）
+
+- `RTCRtpSender.replaceRTP` の既定 `timestampStep = 1` のままだと、シークの境目で RTP timestamp が 1 tick しか進まない。音声と映像では「最後に送ったパケットからシーク後最初のパケットまでの実時間」がトラックごとに違う。
+- RTCP SR（`media/sender/senderStats.ts:177-193`）は最後に送ったパケットの RTP timestamp と経過実時間から NTP ⇔ RTP の対応を外挿する。境目で詰めた時間が音声と映像で違うと、受信側のリップシンクがずれる可能性がある。
+- 案:
+  - (a) 境目で `timestampStep` に「前のパケット送出からの実経過時間 × clockRate」を渡し、RTP timestamp を実時間に沿わせる。そのために `MediaStreamTrack.notifySourceChanged` に `timestampStep` を渡せる経路を足す（public / `@internal` のどちらにするか決める。public なら docs と changelog も更新）。
+  - (b) プレイヤーが A/V で共通の「壁時計基準タイムライン」から RTP timestamp を作る。
+- どちらを選ぶかはプロトタイプで決める。Chrome の `getStats()`（`inbound-rtp` の `framesDecoded`、音声の `jitterBufferDelay` など）と `<video>` の再生が、シーク前後で止まらないことを確認する。
+
+### 3.4 キーフレーム要求（PLI / FIR）
+
+- `RTCRtpSender.onKeyFrameRequest`（`"pli" | "fir"`）がある。ファイル再生ではエンコーダにキーフレームを要求できないので、まずは無視して TSDoc にそう書く。
+- 余裕があれば「直近のキーフレームへ再シーク」をオプション（既定 off）で用意する。ただし対向が PLI を連発するとループするため、レート制限が要る。本チケットでは必須にしない。
+
+### 3.5 公開型の制約（重要）
+
+- `import-test/type-check.mjs` は `skipLibCheck: false` と `lib: ["ES2024"]`（DOM なし）で `werift/nonstandard` の宣言を検査する。mediabunny の型は `@types/dom-webcodecs` を通じて DOM 型を読むので、`nonstandard/userMedia.d.ts` と `nonstandard/userMedia/**` は検査対象から外されている（82〜87 行）。
+- 新しいプレイヤーを `werift/nonstandard` から公開すると、その `.d.ts` は検査対象になる。**公開型（引数・戻り値・フィールド）に mediabunny の型や `userMedia.ts` の型を出してはいけない。** 公開 API は werift 自身の型（`MediaStreamTrack`、`Event`、Node の `Readable` など）だけで閉じ、mediabunny を使う部分は `private` / `@internal` のフィールドか、宣言に出ない関数に閉じ込める。生成された `.d.ts` が `./userMedia` を import していないことを確認する。
+- `werift/nonstandard` を import しただけで mediabunny が実行時に読み込まれるようになる（mediabunny 自体は `packages/webrtc` の dependencies に入っている）。起動コストが問題になるなら `createRemoteMediaPlayer` の中で `await import(...)` する遅延読み込みを検討する。
+
+### 3.6 入力ソース
+
+- 今は `readFile` でファイル全体を `BufferSource` に読み込んでいる。長時間の録画ではメモリを圧迫する。`path` 指定なら mediabunny の `FilePathSource` を使い、必要な範囲だけ読むことを検討する（既存の `createFileMediaPlayer` の挙動は変えなくてよい）。
+- `stream` 入力はシークのため全体をバッファしなければならない（既存の `createReplayableSource` と同じ）。TSDoc に書く。
+
+### 3.7 サンプル E2E（`examples/e2e`）
+
+- `catalog.ts` にエントリを追加する（`group`: Chromium のみで済むなら werift + browser 群。フィクスチャ webm を使い gst / ffmpeg は不要）。
+- 種類別のテスト（例: `examples/e2e/tests/mediachannel/remotePlayer.test.ts`）で次を確かめる:
+  1. DataChannel で `metadata.duration` が届き、ファイルの長さと一致する
+  2. 映像を受信して `<video>` の再生が進む
+  3. UI からシークすると `seeked.actual <= requested` で、ファイルのキーフレーム時刻と一致する
+  4. シーク後も `framesDecoded` が増え続け、`position` が `actual` から進む
+- 使えるフィクスチャ: `packages/webrtc/tests/data/nonstandard/userMedia-e2e/vp8-opus.webm`（`fixtureWebm`）、`h264-opus.mp4`。シークを検証するには **キーフレームが複数あり、数秒以上の長さがある** ファイルが要る。既存フィクスチャで足りなければ、werift の `MediaRecorder` で dummy media（`keyframeIntervalFrames` 指定）を録画した小さな WebM を追加する。これで「werift で録画したファイルを再生できる」ことも同時に確かめられる。
+
+## 4. 制約・注意点
+
+- **リポジトリ規約（AGENTS.md）**
+  - `enum` とパラメータプロパティを使わない（`erasableSyntaxOnly`）。状態の列挙は `as const` オブジェクト + 同名の union 型にする。
+  - モジュールスコープに実行時状態を置かない（`tests/moduleState.test.ts`）。状態はすべてプレイヤーインスタンスに持たせる。
+  - モンキーパッチしない（`tests/monkeyPatch.test.ts`）。`MediaStreamTrack` / `RTCRtpSender` に手を入れるときは型付きの注入点（オプション、`@internal` メソッド）を追加する。
+  - 非同期通知は独自の `Event` クラスで行う。
+  - テストは Arrange / Act / Assert で書き、Act / Assert には日本語コメントを付ける。共通の Arrange は `tests/nonstandard/userMediaTestUtils.ts`（または新しい `remoteMediaPlayerTestUtils.ts`）に 1 か所でまとめる。
+  - TypeScript は `node --import <rel>/tools/node-ts/register.mjs` で実行する（`tsx` を戻さない）。
+- **後方互換**: `createFileMediaPlayer` / `createMp4WebmRegister` / `loop` の VP8 PictureID 連続性（changelog の過去修正 189 / 516 行）を壊さない。既存の `userMedia*.test.ts`、`polyfill*.test.ts`、e2e `vp8Playback.test.ts` を回帰の根拠にする。
+- **コーデック照合**: 対向のアンサーにファイルのコーデックが入っていなければ、今と同じく `requireNegotiatedCodec` のエラーで失敗する。サンプルではブラウザ（Chromium）が受け入れるコーデック（VP8 / Opus など）のファイルを使う。H264 は profile-level-id が一致する必要がある。
+- **シークの粒度**: 着地点は常に指示位置「以前」のキーフレーム。キーフレーム間隔が長いファイルでは大きく戻る。仕様として TSDoc とサンプル UI（`actual` を表示する）で明示する。正確な位置から始めるには再エンコードが要るので、本チケットの範囲外。
+- **Cues / Duration のないファイル**（録画中断、`stream` 出力）: mediabunny のスキャンにかかる時間で動作が遅くなる可能性はあるが、正しく動くこと。`duration` は `computeDuration` で補う。
+- **同時操作**: シーク中のシーク、`stop` 中のシーク、`pause` 中の `seek` → `play`、終端（`ended`）後の `seek`、`loop: true` の終端をまたぐ場合の状態遷移を決めて、テストで固定する。
+- **リソース解放**: `stop()` で runner を中断し、`Input.dispose()`、トラックを停止する。DataChannel や PeerConnection が閉じたら、サンプルではプレイヤーも止める。
+- **Firefox などの他ブラウザ**: 必須の検証対象は Chromium（examples e2e）。Firefox E2E は本チケットでは任意。
+
+## 5. 完了条件
+
+### ライブラリ
+
+- [ ] `werift/nonstandard` から `createRemoteMediaPlayer`（名前は確定させる）と関連する型が公開され、`duration` / `currentTime` / `state` / `play` / `pause` / `seek` / `stop` / イベントが動く。
+- [ ] `seek(t)` が `t` 以前で最も近いキーフレームから再生をやり直し、`actual` がそのキーフレームの時刻（メディア先頭を 0 とする秒）になる。先頭キーより前や `duration` を超える値は丸める。
+- [ ] シークの前後で送出 RTP の seq が連続し（欠番やジャンプがない）、シーク後最初の映像フレームがキーフレームである。古い区間のパケットが新しい区間に混ざらない。
+- [ ] 3.3 の RTP タイムライン方針を決めて実装し、シーク後に A/V の相対的なずれが大きくならないことをテスト（または Chromium の stats）で確かめる。
+- [ ] 既存の `createFileMediaPlayer` / `createMp4WebmRegister` の挙動が変わらない（既存テストがすべて通る）。
+- [ ] 単体テストを `packages/webrtc/tests/nonstandard/` に追加する（AAA と日本語コメント付き）:
+  - werift の `MediaRecorder` で録画した WebM（Cues / Duration あり）で、総再生時間・シーク位置・シーク後の最初のフレームがキーフレームであること
+  - Cues のない WebM と MP4（H264）でシークできること
+  - 状態遷移（play / pause / seek / ended / loop / stop、連続シーク）
+  - 音声のみのファイル
+  - 不正な入力（NaN / 負数 / Infinity）
+
+### サンプルアプリ
+
+- [ ] `examples/mediachannel/remote_player/`（仮）の Node + ブラウザ構成で、DataChannel により総再生時間・現在位置を表示し、シークバーと再生 / 一時停止を操作できる。
+- [ ] `examples/e2e` の catalog とテストを追加し、`cd examples/e2e && npm run type` と `npm run ci:silent`（または `npm run examples:e2e`）が通る。
+- [ ] `examples/AGENTS.md` の Catalog 表を更新する。サンプルの README に、werift で録画したファイルを渡す手順を書く。
+
+### 検証・ドキュメント
+
+- [ ] `cd packages/webrtc && npm run type && npm test` が通る。
+- [ ] `npm run test:types --workspace import-test` が通る。`werift/nonstandard` の宣言に mediabunny / DOM 型が漏れていない。
+- [ ] `npm run doc:check` が通る（nonstandard が typedoc の対象外であることも確認する）。
+- [ ] `npm run format` を実行する。
+- [ ] `changelog.md`（Unreleased / Features）と `README.md` を更新する。
