@@ -137,7 +137,15 @@ export async function receiveInitAndTakeCookie(
 export async function receiveInitTagged(
   sctp: SCTP,
   tag: number,
-  { initiateTag = 0x5678, initialTsn = 1 } = {},
+  {
+    initiateTag = 0x5678,
+    initialTsn = 1,
+    params = [],
+  }: {
+    initiateTag?: number;
+    initialTsn?: number;
+    params?: [number, Buffer][];
+  } = {},
 ) {
   const init = new InitChunk();
   init.initiateTag = initiateTag;
@@ -145,6 +153,7 @@ export async function receiveInitTagged(
   init.outboundStreams = 65535;
   init.inboundStreams = 65535;
   init.initialTsn = initialTsn;
+  init.params.push(...params);
   await (sctp as unknown as SctpInternals).handleData(
     serializePacket(5001, 5000, tag, init),
   );

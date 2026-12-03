@@ -18,6 +18,7 @@ import {
   flushImmediates,
   outboundQueueOf,
   receiveInitAck,
+  receiveInitTagged,
   receiveSack,
   reportHeadMissing,
   recordedData,
@@ -427,6 +428,26 @@ describe("PR-SCTP is used only with a peer that announced it (RFC 3758 §3.3)", 
       }
     },
   );
+
+  test("a restarted peer whose INIT no longer announces PR-SCTP turns PR-SCTP off", async () => {
+    // Arrange: PR-SCTP を通知した INIT_ACK を受けた initiator
+    const { transport } = createControlledTransport();
+    const sctp = SCTP.client(transport, 5000);
+    try {
+      await sctp.start(5001);
+      await receiveInitAck(sctp, [[FORWARD_TSN_SUPPORTED, Buffer.alloc(0)]]);
+      // Assert (前提): 最初の association では PR-SCTP を使う
+      expect(sctp.remotePartialReliability).toBe(true);
+
+      // Act: 別の initiate tag (相手の restart) で、PR-SCTP の通知がない INIT を受ける
+      await receiveInitTagged(sctp, 0, { initiateTag: 0x9999 });
+
+      // Assert: 以前の通知を引き継がず、PR-SCTP を使わない
+      expect(sctp.remotePartialReliability).toBe(false);
+    } finally {
+      await sctp.stop();
+    }
+  });
 
   test("two werift endpoints announce PR-SCTP to each other", async () => {
     // Act: werift 同士でハンドシェイクする

@@ -280,4 +280,22 @@ changelog の Behavior changes に「`null` を `undefined`（無制限）と同
 - [x] 5 つの変更（初期値、Supported Extensions の判定、`maybeAbandon()`・`isExpired()`・寿命タイマーのガード）をそれぞれ元に戻すと、対応するテストが失敗する（変異確認済み）。
 - [x] headless の Chrome / Firefox との DataChannel 接続で `remotePartialReliability` が `true` になり、`{ ordered: false, maxRetransmits: 0 }` のメッセージが届く（Playwright で確認。pion との接続は未実施）。
 - [x] TSDoc・changelog・レビュー文書がこの挙動と一致している。
-- [ ] 確認レビューで `reviewStatus=approved`。
+- [x] 確認レビュー（iteration 5/5、リトライ上限）は未承認。残った指摘はラウンド 14 で対応（再レビューは未実施）。
+
+# 追加要件（2026-12-03, レビュー修正ラウンド 14 / リトライ上限到達後）
+
+## 背景
+
+確認レビュー（iteration 5/5）で、次が根拠のある問題とされた。restart（別の initiate tag の INIT）を受けても `remotePartialReliability` が `false` に戻らない。`getExtensions()` は通知があるときだけ `true` にし、通知がなければ前の値を残す。そのため、最初の association で PR-SCTP を通知した相手が、restart 後に通知しなくなっても、破棄と FORWARD-TSN が続く。
+
+## 要件
+
+1. `getExtensions()` は INIT / INIT-ACK を受けるたびに、`remotePartialReliability` を `false`、`remoteExtensions` を空に戻してから判定し直す。
+2. テスト: PR-SCTP を通知した INIT_ACK の後、別の initiate tag で通知のない INIT を受けると `false` に戻る。この変更を元に戻すとテストが失敗する。
+3. changelog とレビュー文書に反映する。
+
+## 完了条件（ラウンド 14）
+
+- [x] restart 後に PR-SCTP の通知がなければ `remotePartialReliability` が `false` に戻る（変異確認済み）。
+- [x] changelog・レビュー文書に反映した。
+- [ ] 確認レビューで `reviewStatus=approved`（リトライ上限 5/5 に達したため、本ラウンドの再レビューは未実施）。

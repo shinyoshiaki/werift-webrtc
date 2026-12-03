@@ -756,6 +756,10 @@ export class SCTP {
   }
 
   private getExtensions(params: [number, Buffer][]) {
+    // Every INIT / INIT-ACK states the peer's capabilities anew (a restarted
+    // peer may no longer support PR-SCTP), so nothing carries over.
+    this.remotePartialReliability = false;
+    this.remoteExtensions = [];
     for (const [k, v] of params) {
       if (k === SCTP_PRSCTP_SUPPORTED) {
         this.remotePartialReliability = true;
