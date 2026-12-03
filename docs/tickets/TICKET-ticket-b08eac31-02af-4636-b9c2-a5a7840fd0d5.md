@@ -122,6 +122,7 @@ export interface RemoteMediaPlayer {
   - WebSocket でシグナリングする（既存サンプルにならう。ポートは既存と重ならないものを選ぶ）。
   - 再生するファイルは `WERIFT_EXAMPLE_MEDIA_PATH`。既定は既存サンプルと同じく `~/Downloads/test.webm`、または `process.argv[2]`。
   - `createRemoteMediaPlayer` で作った audio / video トラックを `sendonly` で追加し、`"control"` という DataChannel を作る。
+  - `installPolyfill` を有効にし、接続ごとに別のプレイヤーを作る（2.5 のスニペットの形）。ブラウザのタブごとに独立して再生・シークできる。
   - `connected` になり DataChannel が開いたら再生を始め、メタデータを送る。
 - `index.html`（ブラウザ）
   - 受信した映像・音声を `<video>` に表示する。
@@ -198,6 +199,133 @@ export function createMp4WebmRegister(options: CreateMp4WebmRegisterOptions): Mp
   - `docs/polyfill/guide.md` の「Built-in register factories」の表（289 行付近）と「MP4/WebM playback」の節（差し替えの例、codec を変えられないこと、トラックを取得済みかどうかでの違い）
   - `changelog.md` の Unreleased / Features
   - `createMp4WebmRegister` の TSDoc
+
+### 2.5 利用例: polyfill を有効にしたサーバで、PeerConnection ごとに別のプレイヤーを使う
+
+`installPolyfill` はプロセスで 1 回だけ呼ぶ。これでブラウザと同じ書き方（`RTCPeerConnection` / `MediaStream` のグローバル、`onxxx` / `addEventListener`、`ArrayBuffer` の DataChannel）でサーバを書ける。プレイヤーは接続ごとに `createRemoteMediaPlayer` で作り、`getUserMedia` は通さずに `addTrack` する。接続ごとに再生位置・状態・シークが独立する。
+
+```ts
+import { WebSocketServer } from "ws";
+import { createRemoteMediaPlayer, type RemoteMediaPlayer } from "werift/nonstandard";
+import { installPolyfill } from "werift/polyfill";
+
+// プロセスで 1 回。getUserMedia は使わないので register は空でよい
+installPolyfill({ mediaRegister: [] });
+
+const mediaPath = process.env.WERIFT_EXAMPLE_MEDIA_PATH ?? "~/Downloads/test.webm";
+const server = new WebSocketServer({ port: 8890 });
+
+server.on("connection", async (socket) => {
+  // 接続ごとに独立したプレイヤー（再生位置・状態・シークを共有しない）
+  const player = await createRemoteMediaPlayer({ path: mediaPath });
+  const pc = new RTCPeerConnection();
+
+  // プレイヤーのトラックは codec がファイルで固定されているので、
+  // offer にはそのファイルの codec だけが載る（3.5 / 4. コーデック照合）
+  const stream = new MediaStream(
+    [player.audio, player.video].filter((t) => t != undefined),
+  );
+  for (const track of stream.getTracks()) {
+    pc.addTransceiver(track, { direction: "sendonly", streams: [stream] });
+  }
+
+  const control = pc.createDataChannel("control");
+  const send = (message: object) => {
+    if (control.readyState === "open") control.send(JSON.stringify(message));
+  };
+
+  // 接続が確立し、コントロールプレーンが開いてから再生を始める
+  let connected = false;
+  let opened = false;
+  const startIfReady = () => {
+    if (!connected || !opened || player.state !== "idle") return;
+    send({
+      type: "metadata",
+      duration: player.duration,
+      hasAudio: player.audio != undefined,
+      hasVideo: player.video != undefined,
+    });
+    void player.play();
+  };
+
+  control.onopen = () => {
+    opened = true;
+    startIfReady();
+  };
+  control.onmessage = async (event) => {
+    let message: { type?: unknown; position?: unknown };
+    try {
+      message = JSON.parse(String(event.data));
+    } catch {
+      return send({ type: "error", message: "invalid JSON" });
+    }
+    try {
+      switch (message.type) {
+        case "seek":
+          if (typeof message.position !== "number" || !Number.isFinite(message.position)) {
+            return send({ type: "error", message: "invalid position" });
+          }
+          await player.seek(message.position); // onSeeked から seeked を送る
+          break;
+        case "play":
+          await player.play();
+          break;
+        case "pause":
+          player.pause();
+          break;
+        default:
+          send({ type: "error", message: "unknown type" });
+      }
+    } catch (error) {
+      send({ type: "error", message: String(error) });
+    }
+  };
+
+  player.onSeeked.subscribe(({ requested, actual }) =>
+    send({ type: "seeked", requested, actual }),
+  );
+  player.onStateChange.subscribe((state) =>
+    send({ type: "position", position: player.currentTime, state }),
+  );
+  player.onEnded.subscribe(() => send({ type: "ended" }));
+  player.onError.subscribe((error) => send({ type: "error", message: error.message }));
+  const ticker = setInterval(
+    () => send({ type: "position", position: player.currentTime, state: player.state }),
+    250,
+  );
+
+  // 後片付け: PeerConnection を閉じてもプレイヤーは止まらないので、明示的に stop する
+  const dispose = () => {
+    clearInterval(ticker);
+    player.stop(); // runner の中断、Input.dispose、トラックの停止
+    pc.close();
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "connected") {
+      connected = true;
+      startIfReady();
+    }
+    if (pc.connectionState === "failed" || pc.connectionState === "closed") dispose();
+  };
+  socket.on("close", dispose);
+
+  // シグナリング（既存サンプルと同じく、werift が offer する）
+  await pc.setLocalDescription(await pc.createOffer());
+  socket.send(JSON.stringify(pc.localDescription));
+  socket.on("message", (data) => {
+    void pc.setRemoteDescription(JSON.parse(data.toString()));
+  });
+});
+```
+
+このスニペットから決まること・注意点:
+
+- **`installPolyfill` はプロセスで 1 回だけ呼ぶ。** `examples/mediachannel/sendonly/av.ts` は接続のたびに `installPolyfill` を呼んでいるが、真似しない。終了時には戻り値の uninstall を呼ぶ。
+- **`createRemoteMediaPlayer` は polyfill の有無に関係なく動く。** プレイヤーが返すのは werift の `MediaStreamTrack`、polyfill が入れるグローバルは werift の `RTCPeerConnection` / `MediaStream` そのもの（`polyfill/globals.ts`）。そのため、そのまま `addTrack` / `addTransceiver` に渡せる。`stop()` と同じく、`dispose` も何度呼ばれてもよい作りにする（`onconnectionstatechange` と `socket.close` の両方から呼ばれる）。
+- **`getUserMedia` / `createMp4WebmRegister` は使わない。** register は `installPolyfill` 単位で 1 つのデバイスになり、同じ register から取ったトラックは同じプレイヤーの clone になる（`mp4Webm.ts:83-108`）。接続ごとの独立したシークには向かない。`getUserMedia` からプレイヤーを取る register（例: `createRemoteMediaPlayerRegister`）は、取得したトラックからプレイヤーを引く手段が要るので、本チケットでは作らない。
+- **再生開始のタイミング**: プレイヤーのトラックは codec を作成時に決めるが、RTP を送るには sender に結び付いている必要がある。サンプルでは `connected` と DataChannel の `open` の両方を待ってから `play()` する。`play()` を早く呼んだ場合の扱い（sender がなければ待つか、エラーにするか）は 2.1 の実装で決めて TSDoc に書く。
+- **メモリ**: 接続ごとに `Input` を開くので、`path` 入力は `FilePathSource` で必要な範囲だけ読む（3.6）。`buffer` 入力を接続ごとに渡すと、接続数ぶんメモリを使う。
+- **接続ごとの独立性**をサンプル E2E で確かめる（任意）: 2 つのページを同時に開き、片方のシークがもう片方の `position` に影響しないこと。
 
 ## 3. 技術的な実装アプローチ（調査結果）
 
@@ -297,6 +425,7 @@ export function createMp4WebmRegister(options: CreateMp4WebmRegisterOptions): Mp
 
 - [ ] `examples/mediachannel/remote_player/`（仮）の Node + ブラウザ構成で、DataChannel により総再生時間・現在位置を表示し、シークバーと再生 / 一時停止を操作できる。
 - [ ] `examples/e2e` の catalog とテストを追加し、`cd examples/e2e && npm run type` と `npm run ci:silent`（または `npm run examples:e2e`）が通る。
+- [ ] サンプルのサーバが 2.5 の形（polyfill をプロセスで 1 回だけ有効にし、接続ごとに別のプレイヤーを使い、接続が終わったら `stop()` する）になっている。
 - [ ] `examples/AGENTS.md` の Catalog 表を更新する。サンプルの README に、werift で録画したファイルを渡す手順を書く。
 
 ### 検証・ドキュメント
