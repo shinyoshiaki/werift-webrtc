@@ -75,6 +75,7 @@ export class Dtls13Connection
 
   sendHandshakeFlight = flightTx.sendHandshakeFlight;
   nextEpoch0RecordSequence = flightTx.nextEpoch0RecordSequence;
+  /** @internal */
   useEpoch0RecordSequence = flightTx.useEpoch0RecordSequence;
   rebuildPendingFlightFromRecords = flightTx.rebuildPendingFlightFromRecords;
   refragmentPendingFlightIfNeeded = flightTx.refragmentPendingFlightIfNeeded;

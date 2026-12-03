@@ -366,74 +366,6 @@ removed (`takeDroppedFidRtxSsrcs`)
 
 ***
 
-### restoreRoutes()
-
-> **restoreRoutes**(`snapshot`, `__namedParameters`): `void`
-
-Internal: return to a negotiation baseline. Two kinds of route are not
-description state and survive: SSRCs learned from packets for an endpoint
-still attached, and the own SSRC of every live sender (including one the
-application added while the description was pending). Likewise a route
-packets taught before the baseline and later dropped (an SSRC retired by
-a media SSRC change of its RID, or evicted) stays dropped: the baseline
-does not bring packet-driven routes back.
-
-#### Parameters
-
-##### snapshot
-
-###### extIdUriMap
-
-\{\[`id`: `number`\]: `string`; \} = `...`
-
-###### ridTable
-
-\{\[`midAndRid`: `string`\]: [`RTCRtpReceiver`](RTCRtpReceiver.md) \| [`RTCRtpSender`](RTCRtpSender.md); \} = `...`
-
-###### routes
-
-(readonly \[`number`, `object`[]\])[] = `...`
-
-Every route (description, sender and packet-driven ones).
-
-###### staged
-
-`StagedRoutes` = `...`
-
-##### \_\_namedParameters
-
-###### endpoints
-
-`Set`\<[`RTCRtpReceiver`](RTCRtpReceiver.md) \| [`RTCRtpSender`](RTCRtpSender.md)\>
-
-###### liveSenders
-
-[`RTCRtpSender`](RTCRtpSender.md)[]
-
-#### Returns
-
-`void`
-
-***
-
-### restoreStaged()
-
-> **restoreStaged**(`snapshot`): `void`
-
-Internal: restore staged routes (an empty snapshot discards them).
-
-#### Parameters
-
-##### snapshot
-
-`StagedRoutes`
-
-#### Returns
-
-`void`
-
-***
-
 ### routeRtcp()
 
 > **routeRtcp**(`packet`, `dtlsTransport?`): `void`
@@ -479,54 +411,6 @@ an RTCP RR); later packets of the SSRC are routed by SSRC alone.
 #### Returns
 
 `void`
-
-***
-
-### snapshotRoutes()
-
-> **snapshotRoutes**(): `object`
-
-Internal: every route a negotiation may change, for a rollback baseline.
-
-#### Returns
-
-##### extIdUriMap
-
-> **extIdUriMap**: `object`
-
-###### Index Signature
-
-\[`id`: `number`\]: `string`
-
-##### ridTable
-
-> **ridTable**: `object`
-
-###### Index Signature
-
-\[`midAndRid`: `string`\]: [`RTCRtpReceiver`](RTCRtpReceiver.md) \| [`RTCRtpSender`](RTCRtpSender.md)
-
-##### routes
-
-> **routes**: (readonly \[`number`, `object`[]\])[]
-
-Every route (description, sender and packet-driven ones).
-
-##### staged
-
-> **staged**: `StagedRoutes`
-
-***
-
-### snapshotStaged()
-
-> **snapshotStaged**(): `StagedRoutes`
-
-Internal: capture staged routes for a transaction baseline or checkpoint.
-
-#### Returns
-
-`StagedRoutes`
 
 ***
 

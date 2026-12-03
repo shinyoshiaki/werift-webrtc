@@ -21,6 +21,7 @@ const log = debug(
  * SCTP bindings, connecting a provisional (pranswer) generation beside them,
  * activating the transport parameters a re-offer staged once its answer
  * commits, and retiring a first negotiation's provisional connection.
+ * @internal
  */
 export class TransportActivation {
   private readonly sdp: SDPManager;
