@@ -237,4 +237,4 @@ npm run format
 - [x] `npm run pbt:deep -- --suite loss --seeds 5000` が成功する。
 - [x] RFC 8832 §6 の件がレビュー文書 §6 に範囲外として記載されている。
 - [x] 損失ペアの共通 Arrange が `createDataLossPair` にまとまっている。
-- [ ] 確認レビューで `reviewStatus=approved`。
+- [x] 確認レビューで `reviewStatus=approved`（2026-12-03, iteration 2/5 で承認）。
