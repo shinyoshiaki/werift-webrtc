@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { SCTP } from "../src";
+import { SCTP, SctpSendResult } from "../src";
 import { type DataChunk, ForwardTsnChunk, ReConfigChunk } from "../src/chunk";
 import {
   advancePastT3,
@@ -446,6 +446,59 @@ describe("PR-SCTP is used only with a peer that announced it (RFC 3758 §3.3)", 
       expect(sctp.remotePartialReliability).toBe(false);
     } finally {
       await sctp.stop();
+    }
+  });
+
+  test("a FORWARD-TSN built before the peer stopped announcing PR-SCTP is not sent", async () => {
+    // Arrange: PR-SCTP を通知した相手に maxRetransmits: 0 のメッセージを T3 で破棄し、FORWARD-TSN を作らせる
+    const { sctp, transport } = createMockSctp({ established: true });
+    try {
+      await sendMessage(sctp, 100, { maxRetransmits: 0 });
+      await fireT3(sctp);
+      // Assert (前提): PR-SCTP が有効な間は FORWARD-TSN が送られる
+      expect(sentForwardTsns(transport).length).toBeGreaterThan(0);
+      // 相手が restart で PR-SCTP を通知しなくなった状態にする
+      sctp.remotePartialReliability = false;
+      const before = transport.send.mock.calls.length;
+
+      // Act: T3-rtx を発火させる (未確認の FORWARD-TSN を再送しようとする)
+      await fireT3(sctp);
+
+      // Assert: PR-SCTP を通知していない相手には FORWARD-TSN を送らない
+      expect(sentForwardTsns(transport, before)).toEqual([]);
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
+  test("a message queued with a lifetime before the handshake is abandoned once the peer announces PR-SCTP", async () => {
+    // Arrange: ハンドシェイク前 (COOKIE_WAIT) に送信待ちの寿命付きメッセージを作り、PR-SCTP 未通知のまま寿命を過ぎさせる
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { transport } = createControlledTransport();
+    const sctp = SCTP.client(transport, 5000);
+    try {
+      await sctp.start(5001);
+      // 受信ウィンドウ 0 として、メッセージを送信待ちに留める
+      (sctp as any).peerAdvertisedRwnd = 0;
+      let result: SctpSendResult | undefined;
+      void sctp
+        .send(0, 51, Buffer.alloc(100, 1), { expiry: Date.now() + 100 })
+        .then((r) => {
+          result = r;
+        });
+      await vi.advanceTimersByTimeAsync(200);
+      // Assert (前提): PR-SCTP の通知前なので寿命では破棄されていない
+      expect(result).toBeUndefined();
+
+      // Act: PR-SCTP を通知する INIT_ACK を受け、寿命タイマーを動かす
+      await receiveInitAck(sctp, [[FORWARD_TSN_SUPPORTED, Buffer.alloc(0)]]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Assert: 通知を受けた時点で寿命切れのメッセージは破棄され、send() は abandoned で解決する
+      expect(result).toBe(SctpSendResult.abandoned);
+    } finally {
+      await sctp.stop();
+      vi.useRealTimers();
     }
   });
 

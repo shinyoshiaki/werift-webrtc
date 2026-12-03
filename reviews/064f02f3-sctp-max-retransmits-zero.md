@@ -56,22 +56,22 @@ ide:
 
 ### 本体: 判定の修正
 
-[packages/sctp/src/sctp.ts:1956](review-file:packages/sctp/src/sctp.ts:1956) で `chunk.maxRetransmits != undefined && chunk.maxRetransmits < chunk.sentCount` にしました。変更の核は [packages/sctp/src/sctp.ts](review-diff:packages/sctp/src/sctp.ts:1956) です。
+[packages/sctp/src/sctp.ts:1974](review-file:packages/sctp/src/sctp.ts:1974) で `chunk.maxRetransmits != undefined && chunk.maxRetransmits < chunk.sentCount` にしました。変更の核は [packages/sctp/src/sctp.ts](review-diff:packages/sctp/src/sctp.ts:1974) です。
 
 - `undefined` と `null` は無制限のままです。`null` は JavaScript から `werift-sctp` を直接使う場合に備えて除外しています。
 - `sentCount` は `number` 初期化済みなので、不要な `!` を外しました。
-- `send()` の `maxRetransmits` オプションに TSDoc を追加しました。[packages/sctp/src/sctp.ts:1328](review-file:packages/sctp/src/sctp.ts:1328)
+- `send()` の `maxRetransmits` オプションに TSDoc を追加しました。[packages/sctp/src/sctp.ts:1340](review-file:packages/sctp/src/sctp.ts:1340)
 - `strikeChunk` の直前に重複していた旧コメントを削除しました。
-- `strikeChunk` の先頭に `if (chunk.abandoned || chunk.fastRetransmitted) return false;` を追加しました（[packages/sctp/src/sctp.ts:1978](review-file:packages/sctp/src/sctp.ts:1978)）。破棄済みチャンクの欠落報告が 3 回溜まると loss と判定され、再送対象がないのに ssthresh と cwnd が半減し fast recovery に入っていたためです（既存の欠陥ですが、`maxRetransmits: 0` で到達しやすくなりました）。
-- `receiveSackChunk` の loss 処理で、`fastRecoveryTransmit` を `this.retransmitCount > 0`（再送待ちのチャンクがある）のときだけ立てます（[packages/sctp/src/sctp.ts:1176](review-file:packages/sctp/src/sctp.ts:1176)）。また `transmitOnce()` の再送処理後（[packages/sctp/src/sctp.ts:1507](review-file:packages/sctp/src/sctp.ts:1507)）に `retransmitCount === 0` なら同フラグを下ろします（期限切れで再送前に破棄された場合など）。消費されない cwnd 超過許可が残るのを防ぎます。許可が使われるのは最も古い再送待ちチャンクで、RFC 9260 §7.2.4 どおりです。
+- `strikeChunk` の先頭に `if (chunk.abandoned || chunk.fastRetransmitted) return false;` を追加しました（[packages/sctp/src/sctp.ts:1996](review-file:packages/sctp/src/sctp.ts:1996)）。破棄済みチャンクの欠落報告が 3 回溜まると loss と判定され、再送対象がないのに ssthresh と cwnd が半減し fast recovery に入っていたためです（既存の欠陥ですが、`maxRetransmits: 0` で到達しやすくなりました）。
+- `receiveSackChunk` の loss 処理で、`fastRecoveryTransmit` を `this.retransmitCount > 0`（再送待ちのチャンクがある）のときだけ立てます（[packages/sctp/src/sctp.ts:1188](review-file:packages/sctp/src/sctp.ts:1188)）。また `transmitOnce()` の再送処理後（[packages/sctp/src/sctp.ts:1525](review-file:packages/sctp/src/sctp.ts:1525)）に `retransmitCount === 0` なら同フラグを下ろします（期限切れで再送前に破棄された場合など）。消費されない cwnd 超過許可が残るのを防ぎます。許可が使われるのは最も古い再送待ちチャンクで、RFC 9260 §7.2.4 どおりです。
 
 ### PR-SCTP は相手が通知したときだけ使う（RFC 3758 §3.3）
 
 レビューで、`remotePartialReliability` の初期値が `true` のまま読まれておらず、PR-SCTP を通知しない相手にも破棄と FORWARD-TSN が行われると指摘されました。本変更で `maxRetransmits: 0` が実際に破棄されるようになり、この経路に入る機会が増えるため、本チケットで直しました。
 
 - `remotePartialReliability` の初期値を `false` にしました（[packages/sctp/src/sctp.ts:226](review-file:packages/sctp/src/sctp.ts:226)）。相手の INIT / INIT-ACK に Forward-TSN-Supported パラメータ（`0xC000`）があるか、Supported Extensions に FORWARD-TSN（`0xC0`）が載っていれば `true` にします（[packages/sctp/src/sctp.ts:758](review-file:packages/sctp/src/sctp.ts:758)）。pion/sctp は Supported Extensions だけで通知するため、後者も認めています。INIT / INIT-ACK を受けるたびに `false` から判定し直すので、restart した相手が通知しなくなれば `false` に戻ります（確認レビュー iteration 5 の指摘で追加）。
-- `false` の間は、`maybeAbandon()`（[packages/sctp/src/sctp.ts:1952](review-file:packages/sctp/src/sctp.ts:1952)）と `isExpired()`（[packages/sctp/src/sctp.ts:1992](review-file:packages/sctp/src/sctp.ts:1992)）がどちらも false になり、メッセージは破棄されずに信頼送信されます。破棄がないので FORWARD-TSN も作られません。破棄の経路（T3-rtx、Fast Retransmit、transmit の再送・送信待ちの寿命判定、送信待ちの寿命タイマー）はすべてこの 2 つを通ります。
-- 送信待ちの寿命タイマー（`outboundExpiryExpired`）は、`false` の間は何もせずに戻ります（[packages/sctp/src/sctp.ts:1774](review-file:packages/sctp/src/sctp.ts:1774)）。`isExpired()` が false のまま過去の期限で張り直すと、タイマーが空回りするためです。
+- `false` の間は、`maybeAbandon()`（[packages/sctp/src/sctp.ts:1970](review-file:packages/sctp/src/sctp.ts:1970)）と `isExpired()`（[packages/sctp/src/sctp.ts:2010](review-file:packages/sctp/src/sctp.ts:2010)）がどちらも false になり、メッセージは破棄されずに信頼送信されます。破棄がないので FORWARD-TSN も作られません。さらに `transmitOnce()` は、`remotePartialReliability` が `false` のときは作成済みの FORWARD-TSN も送りません（[packages/sctp/src/sctp.ts:1465](review-file:packages/sctp/src/sctp.ts:1465)）。PR-SCTP が有効な間に作った FORWARD-TSN が、相手の restart で通知がなくなった後に再送されるのを防ぎます。破棄の経路（T3-rtx、Fast Retransmit、transmit の再送・送信待ちの寿命判定、送信待ちの寿命タイマー）はすべてこの 2 つを通ります。
+- 送信待ちの寿命タイマー（`outboundExpiryExpired`）は、`false` の間は何もせずに戻ります（[packages/sctp/src/sctp.ts:1792](review-file:packages/sctp/src/sctp.ts:1792)）。`isExpired()` が false のまま過去の期限で張り直すと、タイマーが空回りするためです。そのため `getExtensions()` は PR-SCTP を有効にしたとき、送信待ちの寿命付きメッセージのうち最も早い期限でタイマーを張り直します。ハンドシェイク前に寿命付きで送り、送信待ちのまま寿命が切れたメッセージも、相手の通知を受けた時点で破棄され `send()` が解決します（確認レビュー iteration 6 の指摘で追加）。
 - `send()` の `expiry` / `maxRetransmits` の TSDoc に、相手が PR-SCTP を通知しないときは無視される（信頼送信になる）ことを追記しました。
 - werift とブラウザは PR-SCTP を通知するので、`RTCDataChannel` の挙動は変わりません。headless の Chrome と Firefox（Playwright）に werift から DataChannel をつなぎ、両方で `remotePartialReliability` が `true` になり、`{ ordered: false, maxRetransmits: 0 }` のメッセージが届くことを確認しました（§7）。
 - 変更前は、PR-SCTP を通知しない相手にも FORWARD-TSN を送っていました。FORWARD-TSN のチャンク種別 `0xC0` は、知らない受信側では「読み飛ばして報告する」扱い（RFC 9260 §3.2）なので、受信側は破棄された TSN を待ち続け、その association の配送が止まります。
@@ -100,9 +100,11 @@ ide:
 - PR-SCTP の通知の判定と、通知しない相手での挙動のテストを追加しました（`maxRetransmits.test.ts` の「PR-SCTP is used only with a peer that announced it」）。
   - INIT_ACK のパラメータ（なし / Forward-TSN-Supported / Supported Extensions に FORWARD-TSN あり / なし）ごとに `remotePartialReliability` を確認します。werift 同士のハンドシェイクでは両端が `true` になります。
   - PR-SCTP を通知した INIT_ACK の後、別の initiate tag（restart）で通知のない INIT を受けると `false` に戻ります。
+  - PR-SCTP が有効な間に作った FORWARD-TSN は、`remotePartialReliability` が `false` になった後の T3-rtx では送られません。
+  - ハンドシェイク前（COOKIE_WAIT）に送信待ちのまま寿命が切れたメッセージは、PR-SCTP を通知する INIT_ACK を受けた時点で破棄され、`send()` が `abandoned` で解決します。
   - 通知しない相手では、`maxRetransmits: 0` と寿命切れのメッセージが T3-rtx で破棄されずに再送され、FORWARD-TSN が送られません。
   - 受信ウィンドウ 0 で送信待ちに残った寿命付きメッセージは、期限を過ぎても破棄されず、寿命タイマーも残りません（空回りすると fake timer が上限で失敗します）。
-  - 6 つの変更（初期値、Supported Extensions の判定、INIT / INIT-ACK ごとの判定し直し、`maybeAbandon()`・`isExpired()`・寿命タイマーのガード）をそれぞれ元に戻すと、対応するテストが失敗することを確認しました。
+  - 8 つの変更（初期値、Supported Extensions の判定、INIT / INIT-ACK ごとの判定し直し、通知時の寿命タイマーの張り直し、`maybeAbandon()`・`isExpired()`・寿命タイマー・FORWARD-TSN 送信のガード）をそれぞれ元に戻すと、対応するテストが失敗することを確認しました。
   - 状態を作らない mock（`createMockSctp({ established: true })`）は、ハンドシェイクで PR-SCTP を通知された状態として `remotePartialReliability = true` にしています。
 - `fireT3` を describe ローカルから共有ユーティリティへ移しました。[packages/sctp/tests/utils.ts:539](review-file:packages/sctp/tests/utils.ts:539) / [packages/sctp/tests/sctp.test.ts](review-diff:packages/sctp/tests/sctp.test.ts)
 - webrtc 層で、送信側チャネルと DCEP で作られた受信側チャネルの両方が SCTP へ `maxRetransmits: 0` を渡すことを検証します。失敗時も transport が残らないよう、`stop()` は `finally` で呼びます。[packages/webrtc/tests/transport/sctp.test.ts](review-diff:packages/webrtc/tests/transport/sctp.test.ts)

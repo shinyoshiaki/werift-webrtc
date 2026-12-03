@@ -299,3 +299,40 @@ changelog の Behavior changes に「`null` を `undefined`（無制限）と同
 - [x] restart 後に PR-SCTP の通知がなければ `remotePartialReliability` が `false` に戻る（変異確認済み）。
 - [x] changelog・レビュー文書に反映した。
 - [ ] 確認レビューで `reviewStatus=approved`（リトライ上限 5/5 に達したため、本ラウンドの再レビューは未実施）。
+
+# 追加要件（2026-12-03, レビュー修正ラウンド 15）
+
+## 背景
+
+iteration 4 の指摘（`remotePartialReliability` の初期値が `true` で、PR-SCTP を通知しない相手にも破棄と FORWARD-TSN が行われる）が再提示された。初期値を `false` にして相手の通知で決める修正はラウンド 13・14 で入っている（`sctp.ts` の `remotePartialReliability = false`、`getExtensions()`、`maybeAbandon()` / `isExpired()` / 寿命タイマーのガード）。指摘のうち「送信処理（`transmitOnce()`）がこの値を確認せず pending FORWARD-TSN を送る」点は残っていた。PR-SCTP が有効な間に作った FORWARD-TSN は、相手が restart で通知しなくなった後も T3-rtx で再送されうる。
+
+## 要件
+
+1. `transmitOnce()` は `remotePartialReliability` が `false` のとき、作成済みの FORWARD-TSN を送らない。
+2. テスト: PR-SCTP が有効な間に FORWARD-TSN を作り、`remotePartialReliability` を `false` にした後の T3-rtx で FORWARD-TSN が送られない。ガードを外すとテストが失敗する。
+3. changelog・レビュー文書に反映する。
+
+## 完了条件（ラウンド 15）
+
+- [x] 作成済みの FORWARD-TSN も、PR-SCTP を通知していない相手には送らない（変異確認済み）。
+- [x] changelog・レビュー文書に反映した。
+- [x] 確認レビュー（iteration 6、上限 5 を超過）は未承認。残った指摘はラウンド 16 で対応。
+
+# 追加要件（2026-12-03, レビュー修正ラウンド 16 / リトライ上限超過後）
+
+## 背景
+
+確認レビュー（iteration 6）で、次が根拠のある問題とされた。`remotePartialReliability` が `false` の間、送信待ちの寿命タイマー（`outboundExpiryExpired`）は張り直さずに戻る。`getExtensions()` が PR-SCTP を有効にしても張り直す処理がない。そのため、ハンドシェイク前に `expiry` 付きで送り、cwnd / rwnd で送信待ちのまま寿命が切れたメッセージは、ハンドシェイク後も破棄されず、`send()` も解決しない。develop では初期値が `true` だったので起きなかった。`RTCDataChannel` は ESTABLISHED まで送らないので影響せず、`werift-sctp` を単体で使う場合に限られる。
+
+## 要件
+
+1. `getExtensions()` は PR-SCTP を有効にしたとき、送信待ちの寿命付きメッセージのうち最も早い期限で寿命タイマーを張り直す。
+2. テスト: COOKIE_WAIT で受信ウィンドウ 0 のため送信待ちに残った寿命付きメッセージが、PR-SCTP 未通知の間は破棄されず、通知する INIT_ACK を受けた時点で破棄されて `send()` が `abandoned` で解決する。張り直しを外すとテストが失敗する。
+3. changelog・レビュー文書に反映する。
+
+## 完了条件（ラウンド 16）
+
+- [x] 通知前に寿命が切れた送信待ちメッセージが、通知を受けた時点で破棄される（変異確認済み）。
+- [x] changelog・レビュー文書に反映した。
+- [ ] 確認レビューで `reviewStatus=approved`（リトライ上限を超えているため、本ラウンドの再レビューは未実施）。
+

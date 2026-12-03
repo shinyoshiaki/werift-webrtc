@@ -772,6 +772,18 @@ export class SCTP {
         }
       }
     }
+    // The outbound expiry timer stops while PR-SCTP is off; messages queued
+    // with a lifetime before the handshake need it again now.
+    if (this.remotePartialReliability) {
+      let nextExpiry: number | undefined;
+      for (const chunk of this.outboundQueue) {
+        if (chunk.abandoned || chunk.expiry === undefined) continue;
+        if (nextExpiry === undefined || chunk.expiry < nextExpiry) {
+          nextExpiry = chunk.expiry;
+        }
+      }
+      if (nextExpiry !== undefined) this.armOutboundExpiry(nextExpiry);
+    }
   }
 
   private async receiveReconfigParam(param: StreamParam) {
@@ -1448,7 +1460,13 @@ export class SCTP {
     // """
 
     // # send FORWARD TSN
-    if (this.forwardTsnChunk && this.forwardTsnPending) {
+    // Never to a peer without PR-SCTP (RFC 3758 §3.3), e.g. one that stopped
+    // announcing it on a restart after this FORWARD-TSN was built.
+    if (
+      this.forwardTsnChunk &&
+      this.forwardTsnPending &&
+      this.remotePartialReliability
+    ) {
       this.forwardTsnPending = false;
       await this.sendChunk(this.forwardTsnChunk).catch((err: Error) => {
         log("send forwardTsn failed", err.message);
