@@ -4,7 +4,7 @@
 
 ### 🔄 Behavior changes
 
-- **`createDataChannel({ maxRetransmits: null })` channels no longer retransmit lost messages** (`werift`): `createDataChannel()` converts `maxRetransmits: null` to `0`, as WebIDL and browsers do (`channel.maxRetransmits` reads `0` and the peer is told `0`). Until now such a channel was reliable only because of the `maxRetransmits: 0` bug fixed below; it now drops a lost message instead of retransmitting it. For a reliable channel, omit the property or pass `undefined`. Only `werift-sctp`'s `SCTP.send()` treats `null` like `undefined` (unlimited).
+- **`createDataChannel({ maxRetransmits: null })` channels no longer retransmit lost messages** (`werift`): `createDataChannel()` converts `maxRetransmits: null` to `0`, as WebIDL and browsers do (`channel.maxRetransmits` reads `0` and the peer is told `0`). Until now such a channel was reliable only because of the `maxRetransmits: 0` bug fixed below; it now drops a lost message instead of retransmitting it. For a reliable channel, omit the property or pass `undefined`. Only `createDataChannel()` converts `null`: `werift-sctp`'s `SCTP.send()` and a channel built directly with `new RTCDataChannel(transport, new RTCDataChannelParameters({ maxRetransmits: null }))` still treat `null` like `undefined` (unlimited, a reliable channel).
 
 ### 🐛 Bug Fixes
 

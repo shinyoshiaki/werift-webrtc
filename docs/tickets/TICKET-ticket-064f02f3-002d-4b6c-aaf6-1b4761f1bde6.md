@@ -238,3 +238,24 @@ npm run format
 - [x] RFC 8832 §6 の件がレビュー文書 §6 に範囲外として記載されている。
 - [x] 損失ペアの共通 Arrange が `createDataLossPair` にまとまっている。
 - [x] 確認レビューで `reviewStatus=approved`（2026-12-03, iteration 2/5 で承認）。
+
+# 追加要件（2026-12-03, レビュー修正ラウンド 12）
+
+## 背景
+
+changelog の Behavior changes に「`null` を `undefined`（無制限）と同じに扱うのは `werift-sctp` の `SCTP.send()` だけ」と書いていたが、事実と異なる。`werift` が公開する `RTCDataChannelParameters` / `RTCDataChannel` を直接使う経路でも `null` は信頼チャネルのまま残る。`RTCDataChannelParameters` は `Object.assign` で `null` を保持し、`RTCDataChannel.maxRetransmits` は `?? null` を返す。`transport/sctp.ts` は `!== null` で DCEP の信頼性種別を決め、`?? undefined` で SCTP に渡す。
+
+## 要件
+
+1. changelog の該当文を「`null` を `0` に変換するのは `createDataChannel()` だけで、`SCTP.send()` と `new RTCDataChannelParameters({ maxRetransmits: null })` から直接作ったチャネルでは `null` は無制限（信頼チャネル）のまま」に直す。レビュー文書の同じ記述（§4 changelog、§6 影響範囲）とテストのコメントも揃える。
+2. この記述を裏付ける webrtc テストを追加する（`packages/webrtc/tests/transport/sctp.test.ts`）。直接作ったチャネルの `maxRetransmits` が `null`、SCTP へは `maxRetransmits: undefined` で渡り、受信側のチャネルも `null`（DCEP で信頼チャネルとして通知）であることを確認する。
+3. `maxRetransmits.test.ts` の Arrange 内の前提確認に日本語コメントを付け、コメント「Z だけが破棄されている」のとおり、破棄済みが Z だけであることも検査する。
+4. `remotePartialReliability` の初期値が `true` で、相手が PR-SCTP を通知しなくても破棄と FORWARD-TSN が行われる件は、本チケットの範囲外（develop と同じ既存の挙動。別チケット）として、レビュー文書 §6 に記載する。
+
+## 完了条件（ラウンド 12）
+
+- [x] changelog・レビュー文書・テストコメントの `null` の扱いの記述が、`createDataChannel()` / `RTCDataChannelParameters` の直接利用 / `SCTP.send()` の 3 経路について実装と一致している。
+- [x] 直接作ったチャネルで `null` が信頼チャネルのまま残ることを確かめる webrtc テストがある。
+- [x] Arrange 内の前提確認にコメントがあり、破棄済みが Z だけであることを検査している。
+- [x] `remotePartialReliability` の件がレビュー文書 §6 に範囲外として記載されている。
+- [ ] 確認レビューで `reviewStatus=approved`。

@@ -167,7 +167,13 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
       await fireT3(sctp);
       await settle();
       const abandonedZ = sentQueueOf(sctp).find((c) => c.tsn === z);
+      // Assert (前提): T3 で Z だけが破棄されている
       expect(abandonedZ?.abandoned).toBe(true);
+      expect(
+        sentQueueOf(sctp)
+          .filter((c) => c.abandoned)
+          .map((c) => c.tsn),
+      ).toEqual([z]);
       // T3 で縮んだ cwnd / ssthresh を大きな既知値に戻し、loss 判定による変化を検出できるようにする
       (sctp as any).cwnd = 20000;
       (sctp as any).ssthresh = 100000;

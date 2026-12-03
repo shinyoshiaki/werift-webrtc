@@ -781,7 +781,7 @@ describe("peerConnection", () => {
         maxRetransmits: undefined,
       });
 
-      // Assert: null は 0 (初回送信のみ) になり、undefined だけが信頼チャネル (null) のまま残る
+      // Assert: createDataChannel() では null は 0 (初回送信のみ) になり、undefined だけが信頼チャネル (null) のまま残る
       expect(fromNull.maxRetransmits).toBe(0);
       expect(fromNull.maxPacketLifeTime).toBeNull();
       expect(fromUndefined.maxRetransmits).toBeNull();

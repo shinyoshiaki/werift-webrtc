@@ -87,7 +87,8 @@ ide:
   - `maybeAbandon()` を元の `!!chunk.maxRetransmits` に戻すと、100 シード中 31 シードで上限超えの再送を検出して失敗します。`strikeChunk` の破棄済みガードと `fastRecoveryTransmit` の条件は輻輳制御の性能面の修正で、このプロパティの不変条件（正しさ）では検出しません。これらは例示テストで確認しています。
 - `fireT3` を describe ローカルから共有ユーティリティへ移しました。[packages/sctp/tests/utils.ts:520](review-file:packages/sctp/tests/utils.ts:520) / [packages/sctp/tests/sctp.test.ts](review-diff:packages/sctp/tests/sctp.test.ts)
 - webrtc 層で、送信側チャネルと DCEP で作られた受信側チャネルの両方が SCTP へ `maxRetransmits: 0` を渡すことを検証します。失敗時も transport が残らないよう、`stop()` は `finally` で呼びます。[packages/webrtc/tests/transport/sctp.test.ts](review-diff:packages/webrtc/tests/transport/sctp.test.ts)
-- `createDataChannel()` が `maxRetransmits: null` を WebIDL どおり `0` に変換し、`undefined` だけが信頼チャネル（`null`）のまま残ることを固定しました（changelog の移行注意の根拠）。[packages/webrtc/tests/integrate/peerConnection.test.ts](review-diff:packages/webrtc/tests/integrate/peerConnection.test.ts)
+- `createDataChannel()` が `maxRetransmits: null` を WebIDL どおり `0` に変換し、`createDataChannel()` では `undefined` だけが信頼チャネル（`null`）のまま残ることを固定しました（changelog の移行注意の根拠）。
+- `createDataChannel()` を経ずに `new RTCDataChannelParameters({ maxRetransmits: null })` から直接作ったチャネルは、`null` が `0` に変換されず信頼チャネルのまま（`maxRetransmits` は `null`、SCTP へは未指定、DCEP でも信頼チャネルとして通知）であることを固定しました（changelog の「`null` を変換するのは `createDataChannel()` だけ」の根拠）。[packages/webrtc/tests/transport/sctp.test.ts](review-diff:packages/webrtc/tests/transport/sctp.test.ts)[packages/webrtc/tests/integrate/peerConnection.test.ts](review-diff:packages/webrtc/tests/integrate/peerConnection.test.ts)
 
 ### changelog
 
@@ -95,7 +96,7 @@ ide:
 
 - `bufferedAmount` は最初にネットワークへ渡した時点で減り、破棄で解放されるのは未送信の断片だけ、という実際の挙動に合わせています。
 - FORWARD-TSN は、前に送ったチャンクが ACK または破棄で片付いてから送られることを明記しています。
-- Behavior changes: `createDataChannel()` は `maxRetransmits: null` を `0` に変換するため、`null` を渡していたチャネルも今回から再送しません。信頼チャネルにはプロパティを省くか `undefined` を渡します。`null` を無制限として扱うのは `werift-sctp` の `SCTP.send()` だけです。
+- Behavior changes: `createDataChannel()` は `maxRetransmits: null` を `0` に変換するため、`null` を渡していたチャネルも今回から再送しません。信頼チャネルにはプロパティを省くか `undefined` を渡します。`null` を `0` に変換するのは `createDataChannel()` だけで、`werift-sctp` の `SCTP.send()` と、`new RTCDataChannelParameters({ maxRetransmits: null })` から直接作ったチャネルでは、`null` は従来どおり無制限（信頼チャネル）です。
 - 上記 2・3 の輻輳制御の副作用も記載しています。
 
 ## 5. 判断理由
@@ -106,7 +107,7 @@ ide:
 
 ## 6. レビュアーが確認すべき点・リスク
 
-- 再送の挙動が変わるのは、SCTP に `maxRetransmits: 0` が渡るチャネルです。`0` を明示した利用者に加え、`createDataChannel()` に `maxRetransmits: null` を渡した利用者も含みます（WebIDL どおり `0` になるため）。未指定（プロパティなし / `undefined`）、`1` 以上、`maxPacketLifeTime` の再送・破棄の条件は変わりません。
+- 再送の挙動が変わるのは、SCTP に `maxRetransmits: 0` が渡るチャネルです。`0` を明示した利用者に加え、`createDataChannel()` に `maxRetransmits: null` を渡した利用者も含みます（WebIDL どおり `0` になるため）。未指定（プロパティなし / `undefined`）、`RTCDataChannelParameters` に直接渡した `null`、`SCTP.send()` の `null`、`1` 以上、`maxPacketLifeTime` の再送・破棄の条件は変わりません。
 - 輻輳制御（上記 2・3）は、破棄の原因にかかわらず変わります。破棄済みチャンクへの miss 報告で cwnd が半減しなくなり、再送待ちがないときに cwnd 超過の許可が残らなくなります。
 - 破棄は初回送信直後ではなく、最初の再送判断（T3-rtx または 3 回の miss indication）で行われます。この設計は従来どおりです。
 - 公開 API のシグネチャは変わりません。TSDoc を `send()` のオプション（`maxRetransmits`、`null` も無制限）に追加したため、`npm run doc:check` で生成ドキュメントとの一致を確認してください（§7）。
@@ -119,6 +120,7 @@ ide:
 - `maxPacketLifeTime: 0`: webrtc 層は `expiry = Date.now() + 0` を渡し、`isExpired()` は `expiry <= Date.now()` で判定するため、メッセージは初回送信の前に寿命切れとして破棄されます（`maxRetransmits: 0` と違い、一度も送られません）。
 - T3-rtx の RTO バックオフ: `timer3Expired()` は RTO を倍にしません（RFC 9260 §6.3.3 E2 の未実装）。
 - `SCTP.send()` の `maxRetransmits` の検証: `NaN` や負値を検証しません。`NaN` は `NaN < sentCount` が常に false なので無制限、負値は `0` と同じに振る舞います（develop の `!!` 判定でも同じ結果です）。`RTCPeerConnection.createDataChannel()` は `coerceUnsignedShortOption` で 0〜65535 の整数以外を `TypeError` にするので、webrtc 経由では到達しません。
+- PR-SCTP 対応の確認: `SCTP` の `remotePartialReliability` は初期値が `true` で、`sctp.ts` の中で読まれていません。相手が PR-SCTP（`SCTP_PRSCTP_SUPPORTED`）を通知しなくても、破棄と FORWARD-TSN は行われます。本変更で `maxRetransmits: 0` が最初の再送判断で破棄されるようになったため、この経路に入る機会は増えます。WebRTC の相手は RFC 8831 で PR-SCTP 対応が必須なので、DataChannel では問題になりにくく、`werift-sctp` を PR-SCTP 非対応の相手と単体で使う場合に限られます。初期値を `false` にして通知を確認する変更は別チケットで扱います。
 - RFC 8832 §6（DATA_CHANNEL_ACK を受け取るまでは順序付きで送る）: `packages/webrtc/src/transport/sctp.ts` の `dataChannelFlush()` は、ACK の受信前でもユーザーデータを `ordered: channel.ordered` で送ります。DATA_CHANNEL_OPEN より先に順序なしの DATA が届くと受信側はそれを捨てるので、開設直後のメッセージが失われることがあります。本チケットは webrtc の `src` を変更しておらず、`maxRetransmits` の値にかかわらず同じ挙動です。別チケットで扱います。
 
 ## 7. 検証結果
@@ -130,4 +132,5 @@ ide:
 - `npm run type`、`npm run doc:check`
 - 変異確認: `fastRecoveryTransmit` の loss 分岐と transmit 側の判定をそれぞれ元に戻すと、対応する回帰テストが 1 件ずつ失敗することを確認しました（確認後に src は元に戻しています）。
 - `packages/sctp`: `npm run pbt:deep -- --suite loss --seeds 5000`（5000 シードすべて成功）
+- 上記の webrtc テストには、`RTCDataChannelParameters` に直接 `null` を渡したチャネルが信頼チャネルのまま残るテストを含みます。
 - 実行していません: `npm run test:small` 全体、E2E、ほかの suite の `pbt:deep`

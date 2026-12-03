@@ -400,6 +400,42 @@ describe("RTCSctpTransportTest", () => {
     }
   });
 
+  test("a channel built directly from RTCDataChannelParameters with maxRetransmits: null stays reliable", async () => {
+    // Arrange: SCTP association を確立し、送信側の SCTP.send 呼び出しを記録する。
+    const { client, server } = await connectedPair();
+    try {
+      const clientCalls = captureSctpSendOptions(client);
+      const remote = server.onDataChannel.asPromise();
+
+      // Act: createDataChannel() を経ずに、JavaScript から null を渡してチャネルを作り送信する。
+      const local = new RTCDataChannel(
+        client,
+        new RTCDataChannelParameters({
+          label: "direct-null",
+          maxRetransmits: null as unknown as undefined,
+        }),
+      );
+      const [received] = await remote;
+      const echoed = received.onMessage.asPromise();
+      local.send(Buffer.from("ping"));
+      await echoed;
+
+      // Assert: null は 0 に変換されず信頼チャネルのまま (maxRetransmits は null、SCTP へは未指定で渡る)。
+      expect(local.maxRetransmits).toBeNull();
+      expect(
+        clientCalls.find((c) => c.ppId === WEBRTC_BINARY)?.options,
+      ).toEqual({
+        ordered: true,
+        maxRetransmits: undefined,
+        expiry: undefined,
+      });
+      // Assert: DCEP でも信頼チャネルとして通知され、受信側のチャネルも maxRetransmits が null になる。
+      expect(received.maxRetransmits).toBeNull();
+    } finally {
+      await Promise.all([client.stop(), server.stop()]);
+    }
+  });
+
   test.each([
     { name: "ASCII", label: "chat", protocol: "json" },
     {
