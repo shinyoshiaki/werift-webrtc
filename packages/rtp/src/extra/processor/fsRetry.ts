@@ -38,6 +38,8 @@ const sleepFor = (ms: number) =>
  * `MaxAttempts` times and `MaxTotalDelayMs` of waiting in total. `op` must be
  * idempotent. Any other error, or the last transient one once the limits are
  * reached, is thrown as is (its `code` is kept). The first attempt never waits.
+ *
+ * @internal takes the internal test seam {@link RetryTransientFsErrorOptions}
  */
 export async function retryTransientFsError<T>(
   op: () => Promise<T>,
