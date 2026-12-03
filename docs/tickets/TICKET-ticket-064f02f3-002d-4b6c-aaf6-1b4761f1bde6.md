@@ -192,3 +192,25 @@ npm run format
 - [x] webrtc の追加テストが `finally` で `stop()` する。
 - [x] レビュー文書 §6 に範囲外の既存事項を明記した。
 - [x] 確認レビューで `reviewStatus=approved`（2026-12-03 確認）。
+
+# 追加要件（2026-12-03, レビュー修正ラウンド 10）
+
+## 背景
+
+- develop の取り込みで、changelog のエントリが公開済みの `## v0.29.2` の Bug Fixes に紛れ込んでいた（develop `7dda17488` と同じ種類の問題）。`v0.29.2` / `v0.29.3` はタグ付け・npm 公開済み（npm の最新は `0.29.3`）。§5 の「次版 Bug Fixes に追記」は `## Unreleased` を指す。
+- `tests/maxRetransmits.test.ts` に未使用の import（`MockSctpTransport`, `sentChunks`, `SCTP`）があった。
+- Fast Retransmit を起こす Arrange（先頭メッセージ + 信頼メッセージ 3 件 + Gap SACK 3 回）が 3 テストで重複していた（AGENTS.md Do 6）。
+
+## 要件
+
+1. changelog のエントリを `## Unreleased` に置く。バグ修正は `### 🐛 Bug Fixes`、`createDataChannel({ maxRetransmits: null })` が `0` になり再送しなくなる移行注意は、v0.29.3 と同じ形式の `### 🔄 Behavior changes` に独立した項目として置く。公開済みの節（`v0.29.2` 以前）には残さない。
+2. 本チケットで追加・変更したテストファイルに未使用の import / 変数を残さない（`biome lint --only=correctness/noUnusedImports` で確認。`sctp.ts` と `sctp.test.ts` の既存の未使用 import は develop と同じで範囲外）。
+3. Fast Retransmit の共通 Arrange / Act を `packages/sctp/tests/utils.ts` の `sendHeadWithThreeFollowers` / `reportHeadMissing` にまとめる。
+4. レビュー文書の changelog 節を、置き場所（Unreleased / Behavior changes）に合わせて更新する。
+
+## 完了条件（ラウンド 10）
+
+- [x] changelog のエントリが `## Unreleased` の Bug Fixes と Behavior changes にあり、`## v0.29.2` から削除されている。
+- [x] 追加・変更したテストファイルに未使用の import がない。
+- [x] Fast Retransmit の共通 Arrange / Act が共有ヘルパーにまとまっている。
+- [ ] 確認レビューで `reviewStatus=approved`。

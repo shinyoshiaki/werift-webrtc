@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import type { SCTP } from "../src";
 import type { DataChunk, ForwardTsnChunk } from "../src/chunk";
 import {
   advancePastT3,
@@ -13,12 +12,12 @@ import {
   fireT3,
   flightSizeOf,
   flushImmediates,
-  type MockSctpTransport,
   receiveSack,
+  reportHeadMissing,
   recordedData,
   recordedForwardTsns,
+  sendHeadWithThreeFollowers,
   sendMessage,
-  sentChunks,
   sentDataTsns,
   sentForwardTsns,
   sentQueueOf,
@@ -133,14 +132,11 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
     // Arrange: 再送しない先頭メッセージの後ろに信頼メッセージを 3 件送る
     const { sctp, transport } = createMockSctp({ established: true });
     try {
-      const [t0] = await sendMessage(sctp, 100, { maxRetransmits: 0 });
-      for (let i = 0; i < 3; i++) await sendMessage(sctp, 100);
+      const t0 = await sendHeadWithThreeFollowers(sctp, { maxRetransmits: 0 });
       const before = transport.send.mock.calls.length;
 
       // Act: 先頭だけ欠けた Gap SACK を 3 回受け、Fast Retransmit を発火させる
-      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 2]]));
-      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 3]]));
-      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 4]]));
+      await reportHeadMissing(sctp, t0);
       // Act: 4 回目の miss も受ける (先頭は破棄済みなので strikeChunk で無視される)
       await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 4]]));
       await settle();
@@ -201,17 +197,14 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
     // SACK 処理の loss 分岐直後 (transmit より前) の許可を onSackReceived で記録する
     const { sctp } = createMockSctp({ established: true });
     try {
-      const [t0] = await sendMessage(sctp, 100, { maxRetransmits: 0 });
-      for (let i = 0; i < 3; i++) await sendMessage(sctp, 100);
+      const t0 = await sendHeadWithThreeFollowers(sctp, { maxRetransmits: 0 });
       const allowanceBeforeTransmit: boolean[] = [];
       sctp.onSackReceived = async () => {
         allowanceBeforeTransmit.push((sctp as any).fastRecoveryTransmit);
       };
 
       // Act: 先頭だけ欠けた Gap SACK を 3 回受け、Fast Retransmit で先頭を破棄させる
-      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 2]]));
-      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 3]]));
-      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 4]]));
+      await reportHeadMissing(sctp, t0);
 
       // Assert: 3 回目で fast recovery に入るが、再送対象がないので loss 分岐は許可を立てない
       expect((sctp as any).fastRecoveryExit).toBeDefined();
@@ -228,10 +221,9 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const { sctp, transport } = createMockSctp({ established: true });
     try {
-      const [t0] = await sendMessage(sctp, 100, {
+      const t0 = await sendHeadWithThreeFollowers(sctp, {
         expiry: Date.now() + 1_000,
       });
-      for (let i = 0; i < 3; i++) await sendMessage(sctp, 100);
       const allowanceBeforeTransmit: boolean[] = [];
       sctp.onSackReceived = async () => {
         allowanceBeforeTransmit.push((sctp as any).fastRecoveryTransmit);
@@ -241,9 +233,7 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
       const before = transport.send.mock.calls.length;
 
       // Act: 先頭だけ欠けた Gap SACK を 3 回受け、Fast Retransmit の再送マークを付けさせる
-      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 2]]));
-      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 3]]));
-      await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 4]]));
+      await reportHeadMissing(sctp, t0);
       await settle();
 
       // Assert: SACK 処理では寿命内なので再送対象があり、許可が立つ

@@ -710,6 +710,31 @@ export const sendMessage = async (
     .map((c) => c.tsn);
 };
 
+/**
+ * Arrange for Fast Retransmit of a head message: sends one message with
+ * `headOptions` and then three reliable messages behind it, and returns the
+ * head TSN. Pair it with `reportHeadMissing`.
+ */
+export const sendHeadWithThreeFollowers = async (
+  sctp: SCTP,
+  headOptions: Parameters<SCTP["send"]>[3] = {},
+) => {
+  const [head] = await sendMessage(sctp, 100, headOptions);
+  for (let i = 0; i < 3; i++) await sendMessage(sctp, 100);
+  return head;
+};
+
+/**
+ * Act: receives three SACKs that each gap-ack one more follower of `head`
+ * (sent by `sendHeadWithThreeFollowers`) and report `head` missing, so the
+ * third one is the third miss indication (RFC 9260 §7.2.4).
+ */
+export const reportHeadMissing = async (sctp: SCTP, head: number) => {
+  for (const end of [2, 3, 4]) {
+    await receiveSack(sctp, buildSack(tsnBefore(head), [[2, end]]));
+  }
+};
+
 /** Lets MemoryTransport deliveries (setImmediate) and their handlers run. */
 export const flushImmediates = async (rounds = 10) => {
   for (let i = 0; i < rounds; i++) {

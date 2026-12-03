@@ -77,18 +77,18 @@ ide:
   - loss 分岐: `maxRetransmits: 0` の先頭チャンクが Fast Retransmit で破棄されて fast recovery に入るとき、transmit より前の時点で許可が立っていないことを確認します。loss 分岐の変更（`= this.retransmitCount > 0`）を `= true` に戻すと失敗します。
   - transmit 側: 寿命付きの先頭チャンクが 3 回目の miss で再送マークされ（許可が立つ）、`onSackReceived` の中で fake の `Date` を進めて transmit の前に寿命を切らします。transmit で再送されずに破棄されて FORWARD-TSN が送られ、許可が残らないことを確認します。`transmitOnce()` の `retransmitCount === 0` の判定を消すと失敗します。
 - 破棄済みチャンクへの miss 報告の回帰テストを追加しました。cwnd=20000 / ssthresh=100000 に設定し、3 回の SACK 後も ssthresh が変わらず `fastRecoveryExit` が未設定であることを確認します。ガードを外すと失敗します。
-- `sentForwardTsns` / `sendMessage` を `tests/utils.ts` の共有ヘルパーに移しました。`sendMessage` は `SCTP.send()` の既定と同じく、`ordered: false` を渡さない限り ordered で送ります。
+- `sentForwardTsns` / `sendMessage` を `tests/utils.ts` の共有ヘルパーに移しました。Fast Retransmit を起こす 3 テストの共通の Arrange / Act は、`sendHeadWithThreeFollowers`（先頭メッセージ + 信頼メッセージ 3 件）と `reportHeadMissing`（先頭が欠けた Gap SACK を 3 回）にまとめています。`sendMessage` は `SCTP.send()` の既定と同じく、`ordered: false` を渡さない限り ordered で送ります。
 - `fireT3` を describe ローカルから共有ユーティリティへ移しました。[packages/sctp/tests/utils.ts:519](review-file:packages/sctp/tests/utils.ts:519) / [packages/sctp/tests/sctp.test.ts](review-diff:packages/sctp/tests/sctp.test.ts)
 - webrtc 層で、送信側チャネルと DCEP で作られた受信側チャネルの両方が SCTP へ `maxRetransmits: 0` を渡すことを検証します。失敗時も transport が残らないよう、`stop()` は `finally` で呼びます。[packages/webrtc/tests/transport/sctp.test.ts](review-diff:packages/webrtc/tests/transport/sctp.test.ts)
 - `createDataChannel()` が `maxRetransmits: null` を WebIDL どおり `0` に変換し、`undefined` だけが信頼チャネル（`null`）のまま残ることを固定しました（changelog の移行注意の根拠）。[packages/webrtc/tests/integrate/peerConnection.test.ts](review-diff:packages/webrtc/tests/integrate/peerConnection.test.ts)
 
 ### changelog
 
-[changelog.md](review-diff:changelog.md) の Bug Fixes に追記しました。
+[changelog.md](review-diff:changelog.md) の `## Unreleased` に追記しました（`v0.29.3` まで公開済みで、どちらも未公開の節です）。バグ修正は `### 🐛 Bug Fixes`、`maxRetransmits: null` の移行注意は利用者が挙動変更を探せるよう `### 🔄 Behavior changes` に独立した項目として置いています。
 
 - `bufferedAmount` は最初にネットワークへ渡した時点で減り、破棄で解放されるのは未送信の断片だけ、という実際の挙動に合わせています。
 - FORWARD-TSN は、前に送ったチャンクが ACK または破棄で片付いてから送られることを明記しています。
-- 移行上の注意: `createDataChannel()` は `maxRetransmits: null` を `0` に変換するため、`null` を渡していたチャネルも今回から再送しません。`null` を無制限として扱うのは `werift-sctp` の `SCTP.send()` だけです。
+- Behavior changes: `createDataChannel()` は `maxRetransmits: null` を `0` に変換するため、`null` を渡していたチャネルも今回から再送しません。信頼チャネルにはプロパティを省くか `undefined` を渡します。`null` を無制限として扱うのは `werift-sctp` の `SCTP.send()` だけです。
 - 上記 2・3 の輻輳制御の副作用も記載しています。
 
 ## 5. 判断理由
