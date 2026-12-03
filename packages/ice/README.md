@@ -257,9 +257,20 @@ agent that sends consent checks, also where failover does not: regular
 nomination, an ICE-lite peer (an SFU such as mediasoup or Janus) and an
 ICE-TCP selected pair whose path breaks without a FIN / RST. With no backup to
 move to, the agent is `disconnected` once the selected pair is unwritable
-(5 unanswered checks and 5 s since its last response: about 5–10 s after the
-path broke, as Chrome), back to the state it replaced at the next valid
+(5 unanswered checks and 5 s since its last response: about 5–11 s after the
+path broke, as Chrome; worst case below), back to the state it replaced at the next valid
 consent response, and `failed` 30 s after the last one (RFC 7675, no grace).
+
+The slowest detection is a cut right after an answer: the next check waits the
+longest consent interval (6 s), the first unanswered check is confirmed at its
+response deadline D (`consentResponseTimeoutMs`: 500 ms for a measured RTT up
+to 150 ms, 1 s while the RTT is unknown, `2 × RTT + 200 ms` above), then four
+more checks follow every 900 ms and the fifth is confirmed at its own
+deadline: `6 s + max(0.9 s, D) + 2.7 s + D`, i.e. about 10.1 s (D = 500 ms) to
+10.7 s (D = 1 s), and longer on a slow path because the RTT-based deadline is
+what keeps a slow but healthy path from being mistaken for a lost one (inside
+failover's scope silence shortens it to about 7 s). The 5 unanswered checks and
+5 s thresholds are `IceOptions.failover`.
 
 - Only consent responses make the pair writable. Media or data silence never
   makes it unwritable: a receive-only or muted stream whose consent checks

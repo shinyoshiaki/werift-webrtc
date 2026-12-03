@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { CandidatePair } from "../../src/iceBase";
+import { CandidatePair, consentResponseTimeoutMs } from "../../src/iceBase";
 import {
   createConsentCandidate,
   createConsentNetworkHarness,
@@ -79,6 +79,55 @@ describe("link monitor: the selected pair's loss in every mode", () => {
         const sent = h.requestsTo(h.selection).length;
         await vi.advanceTimersByTimeAsync(10_000);
         expect(h.requestsTo(h.selection)).toHaveLength(sent);
+      } finally {
+        await h.connection.close();
+      }
+    },
+  );
+
+  /**
+   * The slowest detection: the cut comes right after an answer, the next
+   * check waits the longest consent interval (1.2 × 5 s), its response
+   * deadline D (RTT-based, `consentResponseTimeoutMs`) confirms the first
+   * unanswered check, the next ones follow every 900 ms (or D, if longer,
+   * for the second), and the fifth is confirmed at its own deadline D.
+   */
+  const slowestDetectionMs = (rttSeconds: number | undefined) => {
+    const deadline = consentResponseTimeoutMs(rttSeconds);
+    return 6000 + Math.max(900, deadline) + 3 * 900 + deadline;
+  };
+
+  test.each(
+    cases.flatMap((c) =>
+      [0.001, 0.999].flatMap((random) =>
+        [0, 1200].map((responseDelayMs) => ({
+          name: `${c.name}, random ${random}, response ${responseDelayMs} ms`,
+          config: c.config,
+          random,
+          responseDelayMs,
+        })),
+      ),
+    ),
+  )(
+    "worst-case timing ($name): disconnected within the derived bound after a cut right after an answer",
+    async ({ config, random, responseDelayMs }) => {
+      vi.spyOn(Math, "random").mockReturnValue(random);
+      const h = await createLinkMonitorHarness(config, { responseDelayMs });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      try {
+        // Act: 応答の直後に経路を切り、disconnected まで進める。
+        const cutAt = await h.cutRightAfterAnswer(0);
+        const bound = slowestDetectionMs(h.selection.rtt);
+        await h.advanceUntil(
+          () => h.connection.state === "disconnected",
+          bound + 5000,
+        );
+
+        // Assert: 最後の応答から 5 s 以上、かつ通常間隔の上限 + 弱い間隔の check 5 回 + 応答期限で決まる上限 (+ 時計の刻み 300 ms) 以内。
+        expect(h.states[0]?.state).toBe("disconnected");
+        expect(h.states[0].at - lastAnsweredAt(h)).toBeGreaterThanOrEqual(5000);
+        expect(h.states[0].at - cutAt).toBeLessThanOrEqual(bound + 300);
       } finally {
         await h.connection.close();
       }

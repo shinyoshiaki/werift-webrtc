@@ -388,3 +388,11 @@ This is a request to verify whether a defect remains, not a confirmed regression
 - 修正: `nextPingAt` に `shortenBySilence`（既定 true）を足し、`ConsentFailoverHooks.shortenBySilence()`（= `failoverEnabled()`）で渡す。範囲外では、未応答または経路断のときだけ 900 ms、それ以外は従来のランダム化した consent 間隔（4〜6 s）。定数・タイマー・状態遷移は増やしていない。無音による前倒しは failover の範囲だけ。
 - 他: `recheck()` の古いコメントを修正。check 応答（指名 check）の経路でも、selected pair なら `onLinkChanged()` を呼ぶ。
 - テスト: `link-monitor.test.ts` に定常間隔の回帰（18 構成。範囲外は 4〜6 s、範囲内は 3 s 以下）を追加。旧挙動に戻すと 14 件が失敗する。ice 全体 2612 passed。`changelog.md` と `packages/ice/README.md` の「約 2.5 s」の記述を直し、docs を再生成した。
+
+## レビュー修正 (3 回目: 最悪時の検知時間)
+
+- 指摘: 乱数の上限付近（`Math.random()` = 0.999）で、応答直後に切れた範囲外の pair が 10.694 s（応答遅延 1.2 s では 12.694 s）で `disconnected` になる。
+- 原因（実測）: 経路断の直後の check は通常間隔の上限（5 s × 1.2 = 6 s）まで送られない。最初の未応答は応答期限 D で確定し（RTT 未測定は 1 s、測定済みなら 500 ms 以上）、弱い間隔（900 ms）の check が 5 回目まで続き、5 回目も自身の期限 D で確定する。最悪値は `6 s + max(0.9 s, D) + 2.7 s + D`（D = 1 s で 10.7 s、D = 500 ms で 10.1 s）。範囲内の構成は無音で次の check が前倒しされるので 7.1〜8.7 s。
+- 判断: 「5 回かつ 5 s」（D3）と RTT に基づく応答期限は、高 RTT の誤検知を防ぐための判定で、期限 D を短くする（RTT を無視して数える）と RTT 4 s の遅いが健全な経路を誤検知する。無音による前倒しを範囲外に戻すと、健全な pair の間隔が縮む（2 回目のレビュー指摘）。そのため 10 秒の完了条件は、**「約 5〜11 秒。最悪値は上の式で、RTT が大きい経路では応答期限の分だけ延びる」**と明確にする（§4.4 の「経路断から 10 秒以内」と §7 の 10 秒以内は、この式に読み替える）。ブラウザでも、libwebrtc は consent の 2.5 s 間隔（werift は RFC 7675 の 5 s）が最悪値の差になる。
+- テスト: `link-monitor.test.ts` に最悪時の検証を追加（18 構成 × 乱数 {0.001, 0.999} × 応答遅延 {0, 1200 ms} = 72 件）。応答直後の切断から、式の上限（時計の刻み 300 ms を含む）以内に `disconnected` になり、最後の応答から 5 s 以上であることを確かめる。通常の持続断テスト（乱数 0.5）の 10 s はそのまま通る。
+- docs: `packages/ice/README.md` に最悪値の式を書き、`changelog.md` の「約 5〜10 s」を「約 5〜11 s」に直した。
