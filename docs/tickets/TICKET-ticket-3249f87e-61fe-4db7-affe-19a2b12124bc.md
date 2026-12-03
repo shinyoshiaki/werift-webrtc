@@ -232,3 +232,20 @@ clientSharedSecret(secret, serverKeyExchange) -> Buffer                         
 - [ ] BoringSSL ハーネスで双方向に hybrid の interop が通る。または pin が非対応である根拠と対応方針を記録する。Chromium / Firefox の対応状況を調べ、結果を README に記録する。
 - [ ] 既存の DTLS 1.2 / 1.3 の回帰テスト、`npm run type`、`npm run test:small`、`npm run doc:check` が通る。
 - [ ] README / JSDoc / changelog / 生成 doc に、設定方法・ランタイム要件・交渉グループの確認方法・「署名と認証は従来方式のまま」の注記・MTU / SPED への影響が記載されている。
+- [ ] （追加要件）Chromium / Firefox を相手にした E2E を `e2e/` に追加し、実ブラウザとの間で X25519MLKEM768 が交渉されることを確認している（§8）。
+
+---
+
+## 8. 追加要件: Chromium / Firefox を相手にした E2E（レビュー後に追加）
+
+§6.4 では「対応状況を調べ、結果に応じて E2E を追加する」としていたが、ブラウザを相手にした E2E を必須とする。
+
+- **Chromium（DTLS スイート、`e2e/tests/dtls/hybridKeyExchange.test.ts`）**: Playwright Chromium（`vitest.dtls.config.mts`、PQC 用の起動フラグなし）を相手に、次を werift が DTLS client（Chromium が offer）と DTLS server（werift が offer）の両方で確認する。共通の Arrange は `e2e/tests/dtls/fixture.ts` の `BROWSER_HYBRID_DTLS_CASES` に置く。
+  - `keyExchange: "hybrid-preferred"` + `[1.3]` / `[1.3, 1.2]`、`"hybrid-required"` + `[1.3]`: DataChannel が往復し、werift の `getStats()` の `warpTlsGroup` が `"X25519MLKEM768"`、DTLS 1.3 になる。
+  - `"hybrid-required"`: SRTP メディアが双方向に流れる（両 DTLS ロール）。
+  - `"classic"`（デフォルト）: Chromium が hybrid を提示しても `"x25519"` のまま（デフォルト不変の回帰）。
+- **Chrome / Firefox 共通（`e2e/tests/datachannel/hybridKeyExchange.test.ts`）**: 通常の Chrome スイートと CI の `firefox-e2e` job の両方で動く。`"hybrid-preferred"` / `"hybrid-required"` + `[1.3]` で、両 DTLS ロールの DataChannel と `warpTlsGroup = "X25519MLKEM768"` を確認する。Firefox で skip しない。
+- e2e サーバ（`e2e/server/fixture.ts` の `peerConfigWithDtls`、`server/handler/dtls/{datachannel,media}.ts`）は `keyExchange` を受け取り、`diagnostics.ts` は `warpTlsGroup` を `tlsGroup` として返す。
+- ブラウザの `getStats()` は鍵交換グループを報告しないため、判定は werift 側の `warpTlsGroup` で行う。
+- 結果は `packages/dtls/tests/e2e/boringssl/README.md`（Browser E2E）、`packages/dtls/README.md` / `packages/webrtc/README.md`、`changelog.md` に記録する。
+- 範囲外: Firefox 158 以降（X25519 の share だけを送る）を相手にした HelloRetryRequest 経路は、Playwright の Firefox が 157 のため実ブラウザでは確認しない（BoringSSL のシナリオ 7 で確認済み）。

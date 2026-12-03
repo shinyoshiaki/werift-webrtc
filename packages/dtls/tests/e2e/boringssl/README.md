@@ -270,6 +270,22 @@ all ClientHello fragments): local 5 × 14 passed, Docker 14 passed.
   BoringSSL). A werift client that prefers it sends both shares, and Firefox
   picks the group.
 
+**Browser E2E** (`e2e/`, checked 2026-12-03 with werift `PeerConfig.dtls.keyExchange`
+and the werift `getStats()` field `warpTlsGroup`; the browsers do not report
+the group in their own `getStats()`):
+- `e2e/tests/dtls/hybridKeyExchange.test.ts` (DTLS suite, Playwright
+  Chromium 156 without PQC flags): `"hybrid-preferred"` with `[1.3]` and
+  `[1.3, 1.2]`, and `"hybrid-required"` with `[1.3]`, negotiate X25519MLKEM768
+  with werift as DTLS client and as DTLS server (DataChannel; SRTP media in both
+  directions for `"hybrid-required"`); `"classic"` still negotiates X25519
+  against Chromium's hybrid offer.
+- `e2e/tests/datachannel/hybridKeyExchange.test.ts` (Chrome suite and the
+  Firefox job): `"hybrid-preferred"` / `"hybrid-required"` with `[1.3]`
+  negotiate X25519MLKEM768 over DataChannel in both DTLS roles against Google
+  Chrome 158 and Playwright Firefox 157. Firefox 157 still sends the hybrid
+  share; the HelloRetryRequest path of Firefox 158+ (X25519 share only) is
+  covered against BoringSSL (scenario 7), not against a browser.
+
 **Unverified**: which NSS release first shipped `mlkem768x25519`, and whether
 the Chrome rollout runs through Finch on top of the default-on feature.
 

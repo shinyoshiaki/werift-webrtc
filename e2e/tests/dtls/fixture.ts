@@ -78,12 +78,70 @@ export const BROWSER_DTLS_CASES: BrowserDtlsTestCase[] = [
   },
 ];
 
+type WeriftKeyExchange =
+  | "classic"
+  | "hybrid-preferred"
+  | "hybrid-required";
+
+export type BrowserHybridDtlsTestCase = BrowserDtlsTestCase & {
+  /** werift `PeerConfig.dtls.keyExchange`. */
+  weriftKeyExchange: WeriftKeyExchange;
+  /** werift `getStats()` transport `warpTlsGroup`. */
+  expectedWeriftGroup: "X25519MLKEM768" | "x25519";
+};
+
+/**
+ * X25519MLKEM768 (0x11EC) against Chromium. Chromium 149+ offers the hybrid
+ * group first in WebRTC DTLS 1.3 by default (Blink feature `WebRtcPqcForDtls`,
+ * see packages/dtls/tests/e2e/boringssl/README.md) and sends a hybrid share
+ * plus an X25519 share, so no launch flag is needed. Chromium's getStats()
+ * has no key exchange group field; werift's `warpTlsGroup` is the check.
+ */
+export const BROWSER_HYBRID_DTLS_CASES: BrowserHybridDtlsTestCase[] = [
+  {
+    // デフォルト (classic) は Chromium が hybrid を出しても従来どおり X25519
+    name: "classic DTLS 1.3 keeps X25519",
+    weriftVersions: ["1.3"],
+    weriftKeyExchange: "classic",
+    expectedWeriftVersion: "DTLS 1.3",
+    expectedChromiumVersion: "FEFC",
+    expectedWeriftGroup: "x25519",
+  },
+  {
+    name: "hybrid-preferred DTLS 1.3",
+    weriftVersions: ["1.3"],
+    weriftKeyExchange: "hybrid-preferred",
+    expectedWeriftVersion: "DTLS 1.3",
+    expectedChromiumVersion: "FEFC",
+    expectedWeriftGroup: "X25519MLKEM768",
+  },
+  {
+    name: "hybrid-required DTLS 1.3",
+    weriftVersions: ["1.3"],
+    weriftKeyExchange: "hybrid-required",
+    expectedWeriftVersion: "DTLS 1.3",
+    expectedChromiumVersion: "FEFC",
+    expectedWeriftGroup: "X25519MLKEM768",
+  },
+  {
+    // dual-stack ClientHello (werift client) / dual server (werift server)
+    name: "hybrid-preferred 1.3 preferred",
+    weriftVersions: ["1.3", "1.2"],
+    weriftKeyExchange: "hybrid-preferred",
+    expectedWeriftVersion: "DTLS 1.3",
+    expectedChromiumVersion: "FEFC",
+    expectedWeriftGroup: "X25519MLKEM768",
+  },
+];
+
 export type WeriftDtlsDiagnostics = {
   connectionState: string;
   dtlsState?: string;
   dtlsRole?: string;
   tlsVersion?: string;
   dtlsCipher?: string;
+  /** Negotiated key exchange group (werift RTCTransportStats warpTlsGroup). */
+  tlsGroup?: string;
   srtpCipher?: string;
   lastError?: { name: string; message: string; code?: string };
   rtpPacketsReceived: number;
@@ -211,6 +269,11 @@ export async function assertNegotiatedVersions(
   );
   if (testCase.expectedWeriftVersion === "DTLS 1.3") {
     expect(werift.dtlsCipher).toBe("TLS_AES_128_GCM_SHA256");
+  }
+  if ("expectedWeriftGroup" in testCase) {
+    expect(werift.tlsGroup, `werift tlsGroup for ${testCase.name}`).toBe(
+      (testCase as BrowserHybridDtlsTestCase).expectedWeriftGroup,
+    );
   }
   return { chromium, werift };
 }
