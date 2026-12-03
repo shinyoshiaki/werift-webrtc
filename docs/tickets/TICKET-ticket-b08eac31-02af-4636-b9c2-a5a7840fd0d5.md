@@ -382,6 +382,28 @@ server.on("connection", async (socket) => {
   4. シーク後も `framesDecoded` が増え続け、`position` が `actual` から進む
 - 使えるフィクスチャ: `packages/webrtc/tests/data/nonstandard/userMedia-e2e/vp8-opus.webm`（`fixtureWebm`）、`h264-opus.mp4`。シークを検証するには **キーフレームが複数あり、数秒以上の長さがある** ファイルが要る。既存フィクスチャで足りなければ、werift の `MediaRecorder` で dummy media（`keyframeIntervalFrames` 指定）を録画した小さな WebM を追加する。これで「werift で録画したファイルを再生できる」ことも同時に確かめられる。
 
+### 3.8 `installPolyfill({ mediaRegister: [] })` で公式 SkyWay JS SDK を動かした場合（調査結果）
+
+2026-12-04 に確かめた。条件は、werift `933fcfad3`、`@skyway-sdk/room` 2.5.2、test-skyway（ticket 3d5f0189 の参照リポジトリ）のハーネス（`test/helpers/skyway.mjs`）、実際の SkyWay サービス。`test/setup.mjs` の `createDummyRegister()` を `mediaRegister: []` に替えた使い捨てスクリプトで試した。リポジトリには何も残していない。ファイル再生には、今ある内部 API の `createFileMediaPlayer`（`vp8-opus.webm`、`loop: true`）を `createRemoteMediaPlayer` の代わりに使った。
+
+| # | 操作 | 結果 |
+| --- | --- | --- |
+| S0 | `SkyWayStreamFactory.enumerateDevices()` | 成功。`audioinput` と `videoinput` が 1 つずつ返る（label `werift empty media`）。`mediaRegister: []` は暗黙の `createEmptyRegister()` になる（`polyfill/install.ts:101`） |
+| S1 | `createMicrophoneAudioAndCameraStream()` → publish → 相手が subscribe（P2P / SFU） | **エラーにならず publish / subscribe が成功する。** codec は Opus / VP8 で交渉される。ただし受信 RTP は 4 秒で **0 パケット**。空レジスタのトラックは codec なしで RTP を出さないので、「つながっているのに映像も音声も来ない」状態になる |
+| S2 | `new LocalAudioStream(player.audio)` / `new LocalVideoStream(player.video)` → publish → subscribe（P2P / SFU） | 成功。4 秒で音声約 200 / 映像約 110〜130 パケットを受信した。**`getUserMedia` を通さずに werift の `MediaStreamTrack` を Stream に包めば、SkyWay から送れる** |
+| S3 | S2 のあと `publication.disable()` → `enable()`（`stopTrackWhenDisabled` を指定しない = false） | disable 中は 0 パケット。enable 後はプレイヤーの元のトラックに戻り、RTP が再開する（`stream.track === player.video`） |
+| S4 | `stopTrackWhenDisabled: true` で S3 と同じ操作 | **enable 後は 0 パケット。** SkyWay が disable 時にプレイヤーのトラックを `stop()` し（`readyState: "ended"`）、enable 時に `navigator.mediaDevices.getUserMedia` で新しいトラックを取り直す（`LocalVideoStream.enableCamera`）。そこで空レジスタのトラックに差し替わる |
+
+ここから分かること（チケットへの反映）:
+
+- **`mediaRegister: []` でも SkyWay は読み込めるし、ルーム参加・DataStream・publish / subscribe も動く。** SkyWay は読み込み時に `navigator.mediaDevices` があるかを見る（`StreamFactory` のコンストラクタ）。`mediaRegister: []` でも `mediaDevices` は入るので問題ない。ただし `installPolyfill` は SkyWay を import する **前** に呼ぶ必要がある（test-skyway の `node --import ./test/setup.mjs` と同じ）。
+- **SkyWay の `SkyWayStreamFactory.create*Stream()` と `getUserMedia` 経由のメディアは使えない（無音・無映像になる）。** エラーにならず黙って何も送らないので、間違えると気付きにくい。プレイヤーのトラックは `new LocalAudioStream(track)` / `new LocalVideoStream(track)` で包んで publish する。
+- **`stopTrackWhenDisabled: true` を指定しない。** `create*Stream()` は既定で true にするが、Stream を直接 new したときの既定は false。true にすると disable でプレイヤーのトラックが止められ、enable で空のトラックに差し替わる。2.5 のスニペットの SkyWay 版を README / TSDoc に載せるなら、この注意も書く。
+- **`LocalStream.release()` は渡したトラックを `stop()` する**（SkyWay の TSDoc「trackを使い続けたい場合は`track.clone()`したものをStreamに渡してください」）。プレイヤーと Stream の寿命をそろえる（release したらプレイヤーも `stop()` する）か、`player.video.clone()` を渡す。clone を渡すと、source → clone への RTP 配送（`TrackBroadcastSource`）と source change が clone にも届く。
+- **「PeerConnection ごとに別のプレイヤー」は、SkyWay では「publication ごとに別のプレイヤー」になる。** SkyWay は PeerConnection を自分で作る。P2P ルームでは 1 つの publication を複数の subscriber にそれぞれの PeerConnection で送るが、トラックは共有される。そのため subscriber ごとに再生位置を分けるには、subscriber ごとに別のプレイヤーを作って別の publication にする（`publish(stream, { subscribers: [memberId] })` などで届け先を絞る）。SFU ルームでは 1 publication が全員に同じ映像で配られるので、位置を分けられない。
+- **codec**: プレイヤーのトラックは codec がファイルで固定され、PC の capability を絞る。VP8 / Opus のファイルは P2P・SFU とも交渉できた。H264 / VP9 / AV1 のファイルは、SkyWay の `codecCapabilities` と SFU（mediasoup）が受け付けるかを未確認。サンプルや README では VP8 / Opus のファイルを前提にする。
+- **やらないこと**: `mediaRegister: []` のときに `getUserMedia` を失敗させる（`NotFoundError`）変更は、本チケットでは行わない。空トラックを返すのは #729 で決めた仕様で、SkyWay の空トラック経路（S1）も問題なく動く。
+
 ## 4. 制約・注意点
 
 - **リポジトリ規約（AGENTS.md）**
@@ -398,6 +420,7 @@ server.on("connection", async (socket) => {
 - **ソース差し替えの制約**: 取得済みのトラックの codec はネゴシエーションで固定されているので、差し替え先も同じ codec / パラメータでなければならない。解像度の違い（同じ codec で SPS が違う H264、VP8 のキーフレームサイズの変更）はデコーダが追従するので許す。ただし H264 の SPS / PPS が avcC にしかないファイルでは、差し替え後の最初の IDR の前に新しい SPS / PPS を送ることを確かめる。
 - **同時操作**: シーク中のシーク、`stop` 中のシーク、`pause` 中の `seek` → `play`、終端（`ended`）後の `seek`、`loop: true` の終端をまたぐ場合の状態遷移を決めて、テストで固定する。
 - **リソース解放**: `stop()` で runner を中断し、`Input.dispose()`、トラックを停止する。DataChannel や PeerConnection が閉じたら、サンプルではプレイヤーも止める。
+- **SkyWay JS SDK など、polyfill 上で動くブラウザ向け SDK と組み合わせる場合**: プレイヤーのトラックは SDK の Stream に直接渡す（`getUserMedia` 経由にしない）。SDK がトラックを止める・取り直す設定（SkyWay の `stopTrackWhenDisabled: true`）を避ける。詳細は 3.8。
 - **Firefox などの他ブラウザ**: 必須の検証対象は Chromium（examples e2e）。Firefox E2E は本チケットでは任意。
 
 ## 5. 完了条件
