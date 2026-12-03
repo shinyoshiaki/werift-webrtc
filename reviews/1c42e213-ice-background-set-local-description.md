@@ -4,11 +4,11 @@ ide:
   version: 1
   title: "iceGatheringCompletion background のレビュー解説"
   dock: right
-  baseCommit: 97215675f6eb9cbdbf58c58149747c4a5784d6ae
+  baseCommit: 0d1e4fcbd212bdfcdf7af0e37762686a380139aa
 ---
 # `iceGatheringCompletion: "background"` のレビュー解説
 
-> 対象: ticket `1c42e213`（reviewIteration 3、headCommit `6727b6e75`）。比較基準は develop `f5917590b`。HEAD の後に未コミットの修正（end-of-candidates の `null` と `icegatheringstatechange` の順序、README / changelog / `peerConfig.ts` の説明、`iceGatheringCompletion.test.ts` の回帰テスト）が作業ツリーにあります。本文のリンクは作業ツリーの状態を指します。
+> 対象: ticket `1c42e213`（headCommit `0d1e4fcbd`、reviewIteration 1 の再レビュー承認時点）。develop との merge 済みの状態を対象にしています。
 
 ## 1. 概要
 
@@ -64,9 +64,13 @@ ide:
 - 後着 candidate の SDP への追記、end-of-candidates の `null` の 1 回化、701 の判定、後着 candidate が従うモード（`gatheringModes`）は [packages/webrtc/src/peerConnection.ts](review-diff:packages/webrtc/src/peerConnection.ts) にあります。
 - 新しい BUNDLE owner transport が告知される前の gathering event は保留し、告知時に再生します（[packages/webrtc/src/negotiationTransaction.ts:647](review-file:packages/webrtc/src/negotiationTransaction.ts:647)）。保留分は commit / rollback で解放されます。`bundleTopology.stageLocalOffer()` は background で待ちません（[packages/webrtc/src/negotiation/bundleTopology.ts](review-diff:packages/webrtc/src/negotiation/bundleTopology.ts)）。`createAnswer()` 内の `preparePending()` は従来どおり gather します。
 
-### 未コミット分: `null` と状態変化の順序
+### `null` の順序と、混在する収集モードでの end-of-candidates
 
-background の end-of-candidates は、701 → `icegatheringstatechange` → `null` の順で出ます（W3C の "update the ICE gathering state" と同じ）。状態変化の handler が接続を閉じた場合、`null` は出しません。`"blocking"` は transport ごとの `null` を状態変化より前に出す従来の順序のままです。実装は [packages/webrtc/src/peerConnection.ts:525](review-file:packages/webrtc/src/peerConnection.ts:525) 付近、回帰テストは [packages/webrtc/tests/transport/iceGatheringCompletion.test.ts](review-diff:packages/webrtc/tests/transport/iceGatheringCompletion.test.ts) の "the state change comes before the end-of-candidates on every surface" です。
+background の end-of-candidates は、701 → `icegatheringstatechange` → `null` の順で出ます（W3C の "update the ICE gathering state" と同じ）。状態変化の handler が接続を閉じた場合、`null` は出しません。`"blocking"` は transport ごとの `null` を状態変化より前に出す従来の順序のままです。回帰テストは [packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:1006](review-file:packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:1006) です。
+
+最新コミット `0d1e4fcbd` の指摘対応です。background で開始した transport がまだ gathering 中に `setConfiguration()` で `"blocking"` へ切り替え、別の transport が先に収集を終えると、MID なしの `null`（全 m-line の終了）が後着の relay candidate より前に出ていました。相手が `null` 以降の candidate を無視すると、relay だけが到達可能な経路で接続できません。
+
+[packages/webrtc/src/peerConnection.ts:1461](review-file:packages/webrtc/src/peerConnection.ts:1461) の `endOfCandidates()` は、終了した transport が blocking でも、`backgroundGatheringRunning()`（[packages/webrtc/src/peerConnection.ts:1503](review-file:packages/webrtc/src/peerConnection.ts:1503)）が真の間は `null` を保留します（`endOfCandidatesPending`）。変更の核は [packages/webrtc/src/peerConnection.ts](review-diff:packages/webrtc/src/peerConnection.ts) です。回帰テストは [packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:841](review-file:packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:841) です。MID 0 を保留 TURN の background、MID 1 をサーバーなしの blocking にし、MID 1 が先に完了しても `null` が出ないこと、TURN を通した後に relay、最後に `null` が 1 回だけ出ること、両 m-line に `a=end-of-candidates` が付くことを確認します。共有 Arrange の `clearIceServersOf` は [packages/webrtc/tests/transport/iceGatheringCompletionUtils.ts](review-diff:packages/webrtc/tests/transport/iceGatheringCompletionUtils.ts) にあります。
 
 ### ドキュメント・example
 
@@ -97,12 +101,14 @@ background の end-of-candidates は、701 → `icegatheringstatechange` → `nu
 - **ICE の check list**: `connect()` が ICE_FAILED を確定として扱う条件（`checkListEpoch`）は、挙動が変わる箇所です。develop からの既存問題の修正ですが、blocking にも効きます。
 - **"blocking" と "background" の `null` 順序の違い**は意図的で、`peerConfig.ts` に書いてあります。
 - **resolver 遅延**: 応答しない DNS で resolve が最大約 1 秒遅れます。
-- **未コミット分**: 上記の順序修正は HEAD に含まれていません。レビュー対象に含めるか確認してください。
+- **混在モード**: 既定の `"blocking"` のみで使う限り `backgroundGatheringRunning()` は常に偽で、挙動は変わりません。`setConfiguration()` でモードを切り替えたときだけ、`null` が最後の candidate の後に 1 回になります。
+- **未対応として残した点**: 前回レビューで「承認を妨げない」とされた、破棄された新 BUNDLE owner が gathering 中のときに `null` が失われうるケースは、このコミットでは変更していません。
 
 ## 6. 検証結果
 
-この文書の作成時には、テストやビルドを再実行していません。以下は ticket ファイルと diff から読み取った内容です。
+この文書の作成時には、テストやビルドを再実行していません。以下は diff とコミットから読み取った内容です。実行結果は、レビューの報告側に記録されています。
 
-- 追加・更新された主なテスト: [packages/ice/tests/ice/host-candidates-ready.test.ts](review-diff:packages/ice/tests/ice/host-candidates-ready.test.ts)、[packages/webrtc/tests/transport/iceGatheringCompletion.test.ts](review-diff:packages/webrtc/tests/transport/iceGatheringCompletion.test.ts)、[packages/webrtc/tests/pbt/leak/heapVerdict.test.ts](review-diff:packages/webrtc/tests/pbt/leak/heapVerdict.test.ts)。leak scene に `negotiation.trickling` / `heldGatheringEvents` の metric と BUNDLE 分割のシーンも足されています（[packages/webrtc/tests/pbt/leak/scenes.ts](review-diff:packages/webrtc/tests/pbt/leak/scenes.ts)）。
+- 最新コミットで追加した回帰テスト: [packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:841](review-file:packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:841)。
+- そのほかの主なテスト: [packages/ice/tests/ice/host-candidates-ready.test.ts](review-diff:packages/ice/tests/ice/host-candidates-ready.test.ts)、[packages/webrtc/tests/pbt/leak/heapVerdict.test.ts](review-diff:packages/webrtc/tests/pbt/leak/heapVerdict.test.ts)。leak scene の追加は [packages/webrtc/tests/pbt/leak/scenes.ts](review-diff:packages/webrtc/tests/pbt/leak/scenes.ts) です。
 - ticket の「打開策による最終修正」節は、ブラウザ E2E と `examples:e2e` を、wire 上の挙動を変えないローカルのイベント順序の修正であることを理由に再実行しない、としています。
-- 最終的なテスト結果は、ticket の指示どおりレビュー報告側に記録されます。この文書には含めていません。
+- `doc/` と `changelog.md`、`peerConfig.ts` の JSDoc は、最新コミットで混在モードの説明に更新されています。
