@@ -82,6 +82,11 @@ export declare function createRemoteMediaPlayer(options: RemoteMediaPlayerOption
 export interface RemoteMediaPlayer {
   readonly audio?: MediaStreamTrack;
   readonly video?: MediaStreamTrack;
+  /**
+   * audio / video（ファイルにあるものだけ）をこの順で入れた MediaStream。
+   * 毎回同じインスタンスを返す。id はトラックの streamId と同じ（a=msid がそろう）
+   */
+  readonly mediaStream: MediaStream;
   /** 総再生時間（秒）。Duration 要素がなければ computeDuration で求める */
   readonly duration: number;
   /** 現在の再生位置（秒、メディア先頭を 0 とする） */
@@ -101,6 +106,13 @@ export interface RemoteMediaPlayer {
 }
 ```
 
+- `mediaStream`:
+  - プレイヤーを作るときに 1 つだけ作り、プロパティで返す（呼ぶたびに作り直さない）。サンプルやアプリで `new MediaStream(...)` を組み立てずに、`pc.addTrack(track, player.mediaStream)` や `addTransceiver(track, { streams: [player.mediaStream] })` に渡せるようにする。
+  - 中身は `audio` → `video` の順で、ファイルにある kind だけを入れる（`getTracks()` / `getAudioTracks()` / `getVideoTracks()` がそのまま使える）。
+  - `id` はプレイヤーのトラックの `streamId`（`createFileMediaPlayer` の `randomUUID()`）と同じにする。`new MediaStream([audio, video])`（配列の形）は `id` を新しく作り、トラックの `streamId` を書き換えないので（`media/track.ts:515-523`）、`new MediaStream({ id: streamId })` に `addTrack` で入れる。こうすると SDP の `a=msid` と、受信側の `event.streams[0]` が 1 つのストリームにそろう（A/V が同じストリームとして扱われ、ブラウザ側で lip sync の対象になる）。
+  - シーク・一時停止・ソース差し替えをしてもトラックは同じなので、`mediaStream` の中身は変わらない。`stop()` の後もトラックは残る（`readyState` が `ended` になり、`active` が false になる。DOM と同じ）。
+  - アプリが `mediaStream.addTrack` / `removeTrack` で中身を変えても、プレイヤーの動作（`audio` / `video` への送出）には影響しない。別のストリームが要るときは `mediaStream.clone()` を使う。clone したトラックにも、source → clone の RTP 配送で同じ映像・音声が届く。
+  - 名前は `stream` ではなく `mediaStream` にする。`RemoteMediaPlayerOptions.stream`（入力の `Readable`）と取り違えないため。
 - 対象は `createFileMediaPlayer` と同じコンテナ（MP4 / WebM）とコーデック（H264 / VP8 / VP9 / AV1 / Opus）。それ以外は今と同じエラーで拒否する。
 - `seek` の挙動:
   1. `position` を `[0, duration]` に丸める。
@@ -121,7 +133,7 @@ export interface RemoteMediaPlayer {
 - `server.ts`（Node.js / werift）
   - WebSocket でシグナリングする（既存サンプルにならう。ポートは既存と重ならないものを選ぶ）。
   - 再生するファイルは `WERIFT_EXAMPLE_MEDIA_PATH`。既定は既存サンプルと同じく `~/Downloads/test.webm`、または `process.argv[2]`。
-  - `createRemoteMediaPlayer` で作った audio / video トラックを `sendonly` で追加し、`"control"` という DataChannel を作る。
+  - `createRemoteMediaPlayer` で作った audio / video トラックを、`player.mediaStream` と一緒に `sendonly` で追加し、`"control"` という DataChannel を作る。
   - `installPolyfill` を有効にし、接続ごとに別のプレイヤーを作る（2.5 のスニペットの形）。ブラウザのタブごとに独立して再生・シークできる。
   - `connected` になり DataChannel が開いたら再生を始め、メタデータを送る。
 - `index.html`（ブラウザ）
@@ -220,11 +232,10 @@ server.on("connection", async (socket) => {
   const player = await createRemoteMediaPlayer({ path: mediaPath });
   const pc = new RTCPeerConnection();
 
+  // プレイヤーが持つ MediaStream をそのまま使う（id はトラックの streamId と同じ）。
   // プレイヤーのトラックは codec がファイルで固定されているので、
   // offer にはそのファイルの codec だけが載る（3.5 / 4. コーデック照合）
-  const stream = new MediaStream(
-    [player.audio, player.video].filter((t) => t != undefined),
-  );
+  const stream = player.mediaStream;
   for (const track of stream.getTracks()) {
     pc.addTransceiver(track, { direction: "sendonly", streams: [stream] });
   }
@@ -320,6 +331,7 @@ server.on("connection", async (socket) => {
 
 このスニペットから決まること・注意点:
 
+- **`MediaStream` はプレイヤーから取る。** `player.mediaStream`（2.1）を使い、サンプルで `new MediaStream(...)` を組み立てない。`pc.addTrack(track, player.mediaStream)` でもよい。
 - **`installPolyfill` はプロセスで 1 回だけ呼ぶ。** `examples/mediachannel/sendonly/av.ts` は接続のたびに `installPolyfill` を呼んでいるが、真似しない。終了時には戻り値の uninstall を呼ぶ。
 - **`createRemoteMediaPlayer` は polyfill の有無に関係なく動く。** プレイヤーが返すのは werift の `MediaStreamTrack`、polyfill が入れるグローバルは werift の `RTCPeerConnection` / `MediaStream` そのもの（`polyfill/globals.ts`）。そのため、そのまま `addTrack` / `addTransceiver` に渡せる。`stop()` と同じく、`dispose` も何度呼ばれてもよい作りにする（`onconnectionstatechange` と `socket.close` の両方から呼ばれる）。
 - **`getUserMedia` / `createMp4WebmRegister` は使わない。** register は `installPolyfill` 単位で 1 つのデバイスになり、同じ register から取ったトラックは同じプレイヤーの clone になる（`mp4Webm.ts:83-108`）。接続ごとの独立したシークには向かない。`getUserMedia` からプレイヤーを取る register（例: `createRemoteMediaPlayerRegister`）は、取得したトラックからプレイヤーを引く手段が要るので、本チケットでは作らない。
@@ -427,7 +439,8 @@ server.on("connection", async (socket) => {
 
 ### ライブラリ
 
-- [ ] `werift/nonstandard` から `createRemoteMediaPlayer` と関連する型（`RemoteMediaPlayer` interface など）が公開され、`duration` / `currentTime` / `state` / `play` / `pause` / `seek` / `stop` / イベントが動く。
+- [ ] `werift/nonstandard` から `createRemoteMediaPlayer` と関連する型（`RemoteMediaPlayer` interface など）が公開され、`mediaStream` / `duration` / `currentTime` / `state` / `play` / `pause` / `seek` / `stop` / イベントが動く。
+- [ ] `player.mediaStream` が毎回同じインスタンスで、ファイルにある audio / video のトラックだけを含み、`id` がトラックの `streamId` と一致する。`addTrack(track, player.mediaStream)` で作った offer の `a=msid` の stream id が `mediaStream.id` で、相手の `track` イベントの `streams[0].id` も同じになる。
 - [ ] `seek(t)` が `t` 以前で最も近いキーフレームから再生をやり直し、`actual` がそのキーフレームの時刻（メディア先頭を 0 とする秒）になる。先頭キーより前や `duration` を超える値は丸める。
 - [ ] シークの前後で送出 RTP の seq が連続し（欠番やジャンプがない）、シーク後最初の映像フレームがキーフレームである。古い区間のパケットが新しい区間に混ざらない。
 - [ ] 3.3 の RTP タイムライン方針を決めて実装し、シーク後に A/V の相対的なずれが大きくならないことをテスト（または Chromium の stats）で確かめる。
@@ -440,7 +453,8 @@ server.on("connection", async (socket) => {
   - werift の `MediaRecorder` で録画した WebM（Cues / Duration あり）で、総再生時間・シーク位置・シーク後の最初のフレームがキーフレームであること
   - Cues のない WebM と MP4（H264）でシークできること
   - 状態遷移（play / pause / seek / ended / loop / stop、連続シーク）
-  - 音声のみのファイル
+  - 音声のみのファイル（`mediaStream.getTracks()` が音声 1 本だけ）
+  - `mediaStream` の同一性・`id` と `streamId` の一致・offer の `a=msid`・`stop()` 後の `active === false`
   - 不正な入力（NaN / 負数 / Infinity）
   - `replaceSource`（`tests/nonstandard/polyfill.test.ts` または新しい `polyfillMp4WebmReplaceSource.test.ts`。Arrange は `userMediaTestUtils.ts` に寄せる）: トラック取得前後での差し替え、同じ codec の別ファイル（VP8 → VP8、H264 → H264）、codec 不一致の拒否、`loop` との組み合わせ、`stream` ソース、abort・連続呼び出し
 
@@ -448,7 +462,7 @@ server.on("connection", async (socket) => {
 
 - [ ] `examples/mediachannel/remote_player/`（仮）の Node + ブラウザ構成で、DataChannel により総再生時間・現在位置を表示し、シークバーと再生 / 一時停止を操作できる。
 - [ ] `examples/e2e` の catalog とテストを追加し、`cd examples/e2e && npm run type` と `npm run ci:silent`（または `npm run examples:e2e`）が通る。
-- [ ] サンプルのサーバが 2.5 の形（polyfill をプロセスで 1 回だけ有効にし、接続ごとに別のプレイヤーを使い、接続が終わったら `stop()` する）になっている。
+- [ ] サンプルのサーバが 2.5 の形（polyfill をプロセスで 1 回だけ有効にし、接続ごとに別のプレイヤーを使い、`player.mediaStream` を使って `new MediaStream` を組み立てず、接続が終わったら `stop()` する）になっている。
 - [ ] `examples/AGENTS.md` の Catalog 表を更新する。サンプルの README に、werift で録画したファイルを渡す手順を書く。
 
 ### 検証・ドキュメント
