@@ -24,6 +24,7 @@ function fingerprintKey(params: NonNullable<MediaDescription["dtlsParams"]>) {
  * Validation of a description before any transaction or live state changes.
  * A description that fails here leaves the signaling state, both
  * descriptions and every transport as they were.
+ * @internal
  */
 export class DescriptionValidation {
   private readonly config: PeerConfig;

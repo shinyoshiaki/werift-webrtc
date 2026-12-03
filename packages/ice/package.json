@@ -32,10 +32,8 @@
     "upgrade-interactive": "npx npm-check-updates -i"
   },
   "dependencies": {
+    "@types/multicast-dns": "^7.2.4",
     "multicast-dns": "^7.2.5"
-  },
-  "devDependencies": {
-    "@types/multicast-dns": "^7.2.4"
   },
   "engines": {
     "node": ">=22"

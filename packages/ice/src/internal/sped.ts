@@ -1,5 +1,6 @@
-/**
- * @internal
+// Internal module. The header must not carry the internal tag: under
+// `stripInternal` it attaches to the first import and drops it from the .d.ts.
+/*
  * Package-private SPED attachment for RTCPeerConnection and ice tests.
  * Not re-exported from `src/index.ts`.
  */
