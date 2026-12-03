@@ -7,6 +7,7 @@
 - werift で録画した動画ファイル（`MediaRecorder` が書く WebM、`save_to_disk/mp4` の MP4 など）を読み込み、`MediaStreamTrack` として対向 peer に送出する **リモートメディアプレイヤー** を `werift/nonstandard` に追加する。
 - 対向（ブラウザなど）は **コントロールプレーン** から再生位置を指示できる。プレイヤーは指示位置以前で最も近いキーフレームから再生をやり直し、対向のデコーダがすぐ復帰できるようにする。
 - Node.js（werift、送信側）とブラウザ（受信・操作側）で実際に動くサンプルアプリを用意する。コントロールプレーンには DataChannel を使い、総再生時間・現在位置・シーク要求をやり取りする。
+- `werift/polyfill` の `createMp4WebmRegister` で、入力ソース（path / binary / stream）を作成後に差し替えられるようにする。`getUserMedia` で取得済みのトラックは止めずに、送出する中身だけを新しいファイルに切り替える（2.3）。
 
 ### 背景（現状のコード）
 
@@ -16,6 +17,13 @@
   - `TrackPlaybackRunner.play()` は `EncodedPacketSink.packets()` を先頭から順に読み、`performance.now()` 基準で各パケットの送出時刻まで待つ。
   - ループの境目では `MediaStreamTrack.notifySourceChanged(header)` → `RTCRtpSender.replaceRTP()` で、送出する seq / timestamp を前のパケットから連続させている（`rtpSender.ts:631`, `:785-810`）。
 - `createFileMediaPlayer` は `werift/nonstandard` から公開されておらず、使っているのは polyfill の `createMp4WebmRegister`（`src/polyfill/registers/mp4Webm.ts`）と e2e（`e2e/server/handler/mediachannel/vp8Playback.ts`）だけ。
+- `createMp4WebmRegister(options)` の入力ソースは、作成時の `options`（`path` / `binary` / `stream` のどれか 1 つ）で決まり、後から変えられない。
+  - 戻り値の型は `MediaRegister` だけ（`mimeType` / `kinds` / `prepare` / `createTracks` / `stop`）。最初の `prepare` / `createTracks` でファイルを解決し、`createFileMediaPlayer` を 1 つ作ってキャッシュする（`resolvedFile` / `playerPromise`）。
+  - `createTracks` はプレイヤーの source トラックを `clone()` して返す。RTP は source → clone へ `TrackBroadcastSource` で配られる（`media/track.ts:96-147`）。source change（`notifySourceChanged`）も clone に伝わる。
+  - トラックの codec はファイルを調べた結果（または `codecs` ヒント）で固定し、`setTrackSourceCodecs` で PC の capability を絞る（`mp4Webm.ts:299-331`）。つまり、対向とネゴシエーションした codec はファイルの codec に縛られる。
+  - `installPolyfill` の `bindRegisters`（`polyfill/install.ts:181-216`）は `mimeType` / `kinds` を getter で読み続ける。そのため register 側の値が変われば `enumerateDevices` / `getUserMedia` の選択に反映される。
+  - `MediaDevices.prepareRegisters`（`polyfill/mediaDevices.ts:130-146`）は、`prepare` が一度失敗した register を `failedRegisters` に入れる。この集合から外す処理はなく、失敗したら以後ずっと選ばれない。
+  - 内部の `selectPlaybackTracks(input, streamId, existingTracks)` は、既存の `MediaStreamTrack` を新しい `Input` に結び直せる（`userMedia.ts:236`, `:664-672`）。ソース差し替えの土台として使える。
 - 録画側: `MediaRecorder`（`src/nonstandard/recorder`）は `path` 指定時、終了（eol）で **Cues と Duration** を WebM に書き込む（`packages/rtp/src/extra/processor/webm.ts:351-372`, `webmFileWriter.ts`）。そのため werift が正常終了まで録画したファイルはインデックス付きでシークできる。途中で止まった録画や `stream` 出力では Cues / Duration がないことがある。
 - mediabunny 1.62.1 にシークに使える API がある:
   - `EncodedPacketSink.getKeyPacket(timestamp, { verifyKeyPackets })`: 指定時刻以前で最後のキーパケット
@@ -34,13 +42,14 @@
 | --- | --- | --- |
 | 公開状況 | 今は `werift/nonstandard` から export されていない内部関数（利用者は polyfill の `createMp4WebmRegister` と e2e だけ）。#729 でファイル再生の公開経路は `werift/polyfill` の `getUserMedia` に一本化済み。これを公開すると、その方針を戻すことになる | 新しいユースケース（外から操作できる再生ソース）として `nonstandard` に足すので、#729 の整理と矛盾しない |
 | 公開型 | 戻り値は export されていない `MediaPlayer` クラスからの推論型。`userMedia.d.ts` は mediabunny → `@types/dom-webcodecs` を読むので、`import-test/type-check.mjs` の検査対象から外されている（82〜87 行）。公開するには型の整理と除外の解除が要り、実質的に作り直しになる | mediabunny 型を一切出さない宣言を最初から設計できる。新しい `.d.ts` は除外せずに検査する |
-| ライフサイクル | `start()` / 終端の `stop()` / `loop` だけ。polyfill は「最初の `createTracks` で `start()`、clone したトラックが全部止まったら `stop()`」に依存している（`mp4Webm.ts:98-127`）。`pause` / `seek` / `state` を足すと、polyfill が使わない状態遷移が増え、`start()` の起動待ち（`startupPending`）や `loop` の PictureID 連続性（changelog 189 / 516 行）を回帰させるおそれがある | 状態機械（`idle` / `playing` / `paused` / `ended` / `stopped`）を新しい API だけで定義できる。polyfill の挙動は変わらない |
+| ライフサイクル | `start()` / 終端の `stop()` / `loop` だけ。polyfill は「最初の `createTracks` で `start()`、clone したトラックが全部止まったら `stop()`」に依存している（`mp4Webm.ts:98-127`）。`pause` / `seek` / `state` を足すと、polyfill が使わない状態遷移が増え、`start()` の起動待ち（`startupPending`）や `loop` の PictureID 連続性（changelog 189 / 516 行）を回帰させるおそれがある | 状態機械（`idle` / `playing` / `paused` / `ended` / `stopped`）を新しい API だけで定義できる。polyfill への追加はソース差し替え（2.3）だけで、呼ばなければ今の挙動のまま |
 | 実装の重複 | なし | 再生エンジンを共有すれば重複しない（下記） |
 
 **構成**:
 
 - `userMedia.ts` の `MediaPlayer` / `TrackPlaybackRunner` / セッション生成 / コーデック照合を、シークできる内部エンジン（例: `src/nonstandard/userMedia/playbackEngine.ts`、`@internal`）に切り出す。エンジンは「再生区間（segment）」単位で動き、開始パケットとメディア起点時刻を受け取る（3.2）。
-- `createFileMediaPlayer` は、このエンジンを `start()` / `stop()` / `loop` だけで使う薄いラッパーにする。公開範囲と挙動は変えない。
+- `createFileMediaPlayer` は、このエンジンを `start()` / `stop()` / `loop` と、ソース差し替え（2.3 の `replaceSource` から使う内部メソッド）だけで使う薄いラッパーにする。公開範囲は変えない。
+- エンジンには「入力（`Input`）の差し替え」を、シーク・ループと同じ「新しい segment を始める」操作として持たせる。シークとソース差し替えで、runner の中断・source change 通知・パケタイザの引き継ぎを共通の 1 つの経路にする。
 - `createRemoteMediaPlayer` は、同じエンジンに `play` / `pause` / `seek` / `duration` / `currentTime` / 状態イベントを被せる公開ファサードにする。
 - 宣言に内部の型を出さないように、公開するのは `interface RemoteMediaPlayer` とファクトリ関数だけにする。実装クラスは export しない（クラスを export すると、コンストラクタ引数にエンジンの型が出る）。
 - 名前について: WebRTC では「remote」が受信側のトラック（`RTCRtpReceiver.track`）を連想させる。ただしチケットタイトルとサンプルの用途（対向からリモート操作されるプレイヤー）に合わせて `createRemoteMediaPlayer` を採用し、TSDoc の冒頭で「werift 側でファイルを再生して送出し、アプリのコントロールプレーンから操作するソース」と明記する。制御プロトコル（DataChannel のメッセージ）はライブラリに含めず、サンプルで実装する。
@@ -103,7 +112,7 @@ export interface RemoteMediaPlayer {
 - 再生中・一時停止中・終端到達後（`ended`）のどれでも `seek` できる。一時停止中の `seek` は位置だけ変えて `paused` のままにする。シークを連続で呼んだら最後の要求を優先し、古い要求の Promise は解決する（または `AbortError` で reject する。どちらにするかは実装時に決めて TSDoc に書く）。
 - `pause()` は runner を止めて位置を保持する。`play()` で再開するときは保持した位置へ `seek` するのと同じ手順を踏む（キーフレームから再開。少し前に戻ることがあると TSDoc に書く）。
 - `currentTime` は「シーク / 再開時の `actual` + そこからの経過時間」で求める（送出スケジュールと同じ時計）。
-- 既存の `createFileMediaPlayer` / `createMp4WebmRegister` の挙動は変えない。共通部分（`TrackPlaybackRunner`、セッション生成、コーデック照合）は 2.0 の内部エンジンに切り出し、二重実装しない。`TrackPlaybackRunner.play()` は開始パケットとメディア起点時刻を受け取れるようにする。`createFileMediaPlayer` は引き続き `werift/nonstandard` から export しない。
+- 既存の `createFileMediaPlayer` / `createMp4WebmRegister` の挙動は、2.3 の `replaceSource` を呼ばない限り変えない。共通部分（`TrackPlaybackRunner`、セッション生成、コーデック照合）は 2.0 の内部エンジンに切り出し、二重実装しない。`TrackPlaybackRunner.play()` は開始パケットとメディア起点時刻を受け取れるようにする。`createFileMediaPlayer` は引き続き `werift/nonstandard` から export しない。
 
 ### 2.2 サンプルアプリ（`examples/`）
 
@@ -134,12 +143,61 @@ export interface RemoteMediaPlayer {
 - 不正なメッセージ（JSON でない、`position` が有限数でない、未知の type）は無視して `error` を返す。プロセスは落とさない。
 - 「werift で録画したファイル」の流れを見せるため、README（`examples/mediachannel/remote_player/README.md` または既存の `README.txt` 形式）に `save_to_disk/*.ts` で録画したファイルをそのまま渡す手順を書く。
 
-### 2.3 ドキュメント・変更履歴
+### 2.3 `createMp4WebmRegister` の入力ソース差し替え（`werift/polyfill`）
+
+用途: 1 つの `getUserMedia` トラック（＝ 1 本の送出ストリーム）で、再生するファイルを順番に切り替える（プレイリスト、番組の差し替え、録画ファイルの選び直しなど）。`RTCRtpSender.replaceTrack` や再ネゴシエーションは不要にする。
+
+API 案:
+
+```ts
+export type Mp4WebmSource =
+  | { path: string; binary?: never; stream?: never }
+  | { path?: never; binary: BinaryLike; stream?: never }
+  | { path?: never; binary?: never; stream: Readable | ReadableStream<Uint8Array> };
+
+export interface Mp4WebmRegister extends MediaRegister {
+  /**
+   * 入力ソースを差し替える。取得済みのトラックは止めずに、新しいソースの先頭から送出を続ける。
+   * 新しいソースを開いて検証できてから切り替える。失敗したら元のソースの再生を続ける。
+   */
+  replaceSource(source: Mp4WebmSource, options?: { signal?: AbortSignal }): Promise<void>;
+}
+
+export function createMp4WebmRegister(options: CreateMp4WebmRegisterOptions): Mp4WebmRegister;
+```
+
+- 戻り値の型を `MediaRegister` から、そのサブタイプ `Mp4WebmRegister` に広げる。既存の呼び出し側（`mediaRegister: [createMp4WebmRegister(...)]`）はそのまま型が合う。`Mp4WebmSource`（今は export されていない内部型）と `Mp4WebmRegister` を `polyfill/api.ts` から export する。
+- `replaceSource` の挙動は、トラックを取得済みかどうかで分ける:
+
+| 状態 | 挙動 |
+| --- | --- |
+| まだトラックを取得していない（install 直後、`prepare` だけ済み、取得したトラックが全部止まって player を解放した後） | 次の `prepare` / `createTracks` で新しいソースを開くように、`resolvedFile` / `playerPromise` を捨てて差し替える。`kinds` / `mimeType` は新しいソースから求め直す。install 時にファイルを開かないという今の約束（`polyfill.test.ts:925`）は、作成時だけでなく差し替え時も守る（`replaceSource` はファイルを開かない）。`Promise` はすぐ resolve する |
+| トラックを取得済み（live なトラックがある） | 新しいソースで `Input` を開き、既存の source トラックに結び直す（`selectPlaybackTracks` の `existingTracks`）。下の互換性チェックに通ったら、エンジンで今の runner を中断して終了を待ち、新しい segment を先頭から始める。古い `Input` を dispose する。`Promise` は切り替えが確定したら resolve する |
+| `register.stop()` の後 | `InvalidStateError` の `DOMException` で reject する |
+
+- **互換性チェック**（live なトラックがあるときだけ。通らなければ reject し、元のソースの再生を続ける）:
+  - 新しいソースに、live なトラックの kind（audio / video）がすべてある。足りなければ `NotFoundError`。新しいソースにだけある kind は使わない（`kinds` も増やさない）。
+  - kind ごとに、新しいソースの codec が live なトラックの codec（ネゴシエーション済みならその codec、未ネゴシエーションなら `applyInspectedOrExplicitCodec` で決めた codec）と一致する。mime type・clock rate・音声のチャンネル数・H264 の `packetization-mode` / `profile-level-id` を比べる（今の `requireNegotiatedCodec` / `assertCodecParameters` を共有する）。合わなければ `OverconstrainedError("mimeType", ...)`。codec が違うファイルに切り替えるには、アプリが新しい register / トラックを作って `replaceTrack` する必要がある。そう TSDoc に書く。
+  - `codecs` ヒントを指定していた場合は、そのヒントとも一致する。
+- **送出の連続性**: 差し替え後の最初のパケットの前に `notifySourceChanged` を呼び、送出 seq / timestamp を前のパケットから連続させる（`loop` の境目と同じ経路）。パケタイザは runner ではなくトラックごとにエンジンで持ち、`packetizerStateKey` が同じなら引き継ぐ。VP8 PictureID は差し替えの前後で連続する（changelog 189 / 516 行の修正を回帰させない）。映像は新しいソースの最初のキーパケットから送る。
+- **`loop`**: register の `loop` 設定を新しいソースにも使う。`loop: false` で前のソースが終端まで再生し終えていても、live なトラックがあれば新しいソースの再生を始める。
+- **同時呼び出し**: `replaceSource` を続けて呼んだら最後の呼び出しを優先し、それより前で未確定の呼び出しは `AbortError` で reject する。`options.signal` が abort されたら差し替えを取り消し、`AbortError` で reject する（元のソースの再生を続ける）。`stream` ソースを読み終わる前に取り消されたら、読み取りも止める（今の `ioAbort` と同じ扱い）。
+- **エラーの型**: 読めない・壊れたファイル、対応外のコンテナや codec は、今の `mapMediaIoError` と同じく `NotReadableError` にする。
+- **polyfill 側の修正**:
+  - `MediaDevices.prepareRegisters` で、`prepare` が成功した register を `failedRegisters` から外す。差し替えで直った register を、再び `getUserMedia` で選べるようにする。
+  - 差し替えで `kinds` が変わったときに `devicechange` を発火するかは任意（必要なら `MediaRegister` に型付きの通知点を足す。モンキーパッチしない）。本チケットでは必須にしない。
+- 終端の通知（`loop: false` で再生し終えたことをアプリが知り、次のファイルに `replaceSource` する、といったプレイリスト用途）は本チケットの範囲外とし、TSDoc で触れるだけにする。必要なら別チケットにする。
+
+### 2.4 ドキュメント・変更履歴
 
 - `changelog.md` の `## Unreleased` に ✨ Features として追加する（API 名・シークの意味（直前のキーフレーム）・対応コンテナとコーデック・サンプルの場所）。
 - ルート `README.md` の nonstandard / media の節（136〜148 行付近）にリモートメディアプレイヤーとサンプルへのリンクを足す。
 - `examples/AGENTS.md` の Catalog 表と `examples/e2e/tests/helpers/catalog.ts` を同時に更新する。
 - 公開 API の TSDoc（シーク粒度、`pause` → `play` でキーフレームまで戻ること、`stop` が終端であること、Cues のないファイルの性能）。
+- `createMp4WebmRegister().replaceSource` について、次の 3 か所を更新する:
+  - `docs/polyfill/guide.md` の「Built-in register factories」の表（289 行付近）と「MP4/WebM playback」の節（差し替えの例、codec を変えられないこと、トラックを取得済みかどうかでの違い）
+  - `changelog.md` の Unreleased / Features
+  - `createMp4WebmRegister` の TSDoc
 
 ## 3. 技術的な実装アプローチ（調査結果）
 
@@ -209,6 +267,7 @@ export interface RemoteMediaPlayer {
 - **コーデック照合**: 対向のアンサーにファイルのコーデックが入っていなければ、今と同じく `requireNegotiatedCodec` のエラーで失敗する。サンプルではブラウザ（Chromium）が受け入れるコーデック（VP8 / Opus など）のファイルを使う。H264 は profile-level-id が一致する必要がある。
 - **シークの粒度**: 着地点は常に指示位置「以前」のキーフレーム。キーフレーム間隔が長いファイルでは大きく戻る。仕様として TSDoc とサンプル UI（`actual` を表示する）で明示する。正確な位置から始めるには再エンコードが要るので、本チケットの範囲外。
 - **Cues / Duration のないファイル**（録画中断、`stream` 出力）: mediabunny のスキャンにかかる時間で動作が遅くなる可能性はあるが、正しく動くこと。`duration` は `computeDuration` で補う。
+- **ソース差し替えの制約**: 取得済みのトラックの codec はネゴシエーションで固定されているので、差し替え先も同じ codec / パラメータでなければならない。解像度の違い（同じ codec で SPS が違う H264、VP8 のキーフレームサイズの変更）はデコーダが追従するので許す。ただし H264 の SPS / PPS が avcC にしかないファイルでは、差し替え後の最初の IDR の前に新しい SPS / PPS を送ることを確かめる。
 - **同時操作**: シーク中のシーク、`stop` 中のシーク、`pause` 中の `seek` → `play`、終端（`ended`）後の `seek`、`loop: true` の終端をまたぐ場合の状態遷移を決めて、テストで固定する。
 - **リソース解放**: `stop()` で runner を中断し、`Input.dispose()`、トラックを停止する。DataChannel や PeerConnection が閉じたら、サンプルではプレイヤーも止める。
 - **Firefox などの他ブラウザ**: 必須の検証対象は Chromium（examples e2e）。Firefox E2E は本チケットでは任意。
@@ -222,6 +281,9 @@ export interface RemoteMediaPlayer {
 - [ ] シークの前後で送出 RTP の seq が連続し（欠番やジャンプがない）、シーク後最初の映像フレームがキーフレームである。古い区間のパケットが新しい区間に混ざらない。
 - [ ] 3.3 の RTP タイムライン方針を決めて実装し、シーク後に A/V の相対的なずれが大きくならないことをテスト（または Chromium の stats）で確かめる。
 - [ ] 既存の `createFileMediaPlayer` / `createMp4WebmRegister` の挙動が変わらない（既存テストがすべて通る）。両者が同じ内部再生エンジンを使い、`createFileMediaPlayer` は内部 API のまま（`werift/nonstandard` から export されない）。
+- [ ] `createMp4WebmRegister` の戻り値（`Mp4WebmRegister`）に `replaceSource` があり、2.3 の表どおりに動く。トラックを取得していない register では次の `getUserMedia` が新しいソースを使い、`kinds` / `mimeType` も新しいソースのものになる。取得済みのトラックは止まらずに新しいソースの RTP を送り、差し替えの前後で seq / timestamp / VP8 PictureID が連続し、差し替え後最初の映像フレームがキーフレームである。
+- [ ] codec の合わないソース、kind が足りないソース、読めないソース、`stop()` 後の呼び出し、abort、連続呼び出しは、2.3 で決めたエラーで reject され、元のソースの再生が続く。
+- [ ] `prepare` に失敗した register が、`replaceSource` で正しいソースに直した後の `getUserMedia` で選ばれる（`failedRegisters` の修正）。
 - [ ] 公開宣言 `nonstandard/remoteMediaPlayer.d.ts` が `./userMedia` と mediabunny を import せず、`import-test/type-check.mjs` の除外リストに追加しないまま検査に通る。
 - [ ] 単体テストを `packages/webrtc/tests/nonstandard/` に追加する（AAA と日本語コメント付き）:
   - werift の `MediaRecorder` で録画した WebM（Cues / Duration あり）で、総再生時間・シーク位置・シーク後の最初のフレームがキーフレームであること
@@ -229,6 +291,7 @@ export interface RemoteMediaPlayer {
   - 状態遷移（play / pause / seek / ended / loop / stop、連続シーク）
   - 音声のみのファイル
   - 不正な入力（NaN / 負数 / Infinity）
+  - `replaceSource`（`tests/nonstandard/polyfill.test.ts` または新しい `polyfillMp4WebmReplaceSource.test.ts`。Arrange は `userMediaTestUtils.ts` に寄せる）: トラック取得前後での差し替え、同じ codec の別ファイル（VP8 → VP8、H264 → H264）、codec 不一致の拒否、`loop` との組み合わせ、`stream` ソース、abort・連続呼び出し
 
 ### サンプルアプリ
 
@@ -242,4 +305,5 @@ export interface RemoteMediaPlayer {
 - [ ] `npm run test:types --workspace import-test` が通る。`werift/nonstandard` の宣言に mediabunny / DOM 型が漏れていない。
 - [ ] `npm run doc:check` が通る（nonstandard が typedoc の対象外であることも確認する）。
 - [ ] `npm run format` を実行する。
-- [ ] `changelog.md`（Unreleased / Features）と `README.md` を更新する。
+- [ ] `changelog.md`（Unreleased / Features）と `README.md`、`docs/polyfill/guide.md`（`replaceSource`）を更新する。
+- [ ] `tests/nonstandard/polyfillDomCompile/consumer.ts` から `replaceSource` を呼び、DOM 型と一緒に使っても型が通る。
