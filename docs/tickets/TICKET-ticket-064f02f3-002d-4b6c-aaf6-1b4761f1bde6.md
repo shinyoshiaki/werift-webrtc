@@ -191,4 +191,4 @@ npm run format
 - [x] `fastRecoveryTransmit` の 2 件の回帰テストが実経路で再現し、loss 分岐・transmit 側の変更をそれぞれ元に戻すと対応するテストが 1 件ずつ失敗する（変異確認済み）。
 - [x] webrtc の追加テストが `finally` で `stop()` する。
 - [x] レビュー文書 §6 に範囲外の既存事項を明記した。
-- [ ] 確認レビューで `reviewStatus=approved`。
+- [x] 確認レビューで `reviewStatus=approved`（2026-12-03 確認）。
