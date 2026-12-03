@@ -213,4 +213,4 @@ npm run format
 - [x] changelog のエントリが `## Unreleased` の Bug Fixes と Behavior changes にあり、`## v0.29.2` から削除されている。
 - [x] 追加・変更したテストファイルに未使用の import がない。
 - [x] Fast Retransmit の共通 Arrange / Act が共有ヘルパーにまとまっている。
-- [ ] 確認レビューで `reviewStatus=approved`。
+- [x] 確認レビューで `reviewStatus=approved`（2026-12-03, iteration 1/5 で承認）。
