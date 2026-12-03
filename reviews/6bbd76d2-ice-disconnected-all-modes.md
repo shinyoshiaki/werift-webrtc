@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "経路断を全 ICE モードで数秒以内に disconnected にする"
   dock: right
-  baseCommit: 59efadddda78a38e599cafb0bddc853212e225bf
+  baseCommit: c5a07b45d13ec56bd838e56341d800e1567d103f
 ---
 # 経路断を全 ICE モードで数秒以内に `disconnected` にする
 
@@ -12,7 +12,7 @@ ide:
 
 経路が切れたとき、`RTCIceTransport.state` / `iceConnectionState` / `connectionState` が `disconnected` になる条件を広げました。これまでは failover の適用範囲（full ICE・相手も full ICE・semi-aggressive または renomination・ICE-TCP でない）の中だけでした。regular nomination、相手が ICE-lite（SFU）、ICE-TCP の selected pair では、断から約 30 秒 `connected` のままで、その後いきなり `failed` になっていました。
 
-修正後は、自分が ICE-lite でなく selected pair がある限り、どの構成でも約 5〜10 秒で `disconnected` になります。計測値は fake timers で 4.7〜7.1 秒、実ソケット（loopback）で約 6.6 秒です。回復すれば `connected` に戻り、最後の有効な consent 応答から 30 秒で `failed` になります（RFC 7675、変更なし）。判定に使うのは consent（STUN Binding）の応答だけで、メディアやデータの無音は使いません。受信専用やミュートの健全なストリームは `connected` のままです。
+修正後は、自分が ICE-lite でなく selected pair がある限り、どの構成でも約 5〜10 秒で `disconnected` になります（応答直後に切れた最悪値は `6 s + max(0.9 s, D) + 2.7 s`、D は応答期限で 1 s 以下なら 9.7 s 以内）。計測値は fake timers で 4.7〜7.1 秒、実ソケット（loopback）で約 6.6 秒です。回復すれば `connected` に戻り、最後の有効な consent 応答から 30 秒で `failed` になります（RFC 7675、変更なし）。判定に使うのは consent（STUN Binding）の応答だけで、メディアやデータの無音は使いません。受信専用やミュートの健全なストリームは `connected` のままです。
 
 新しい設定項目も定数もタイマーも増やしていません。既存の `IceOptions.failover` / `PeerConfig.iceFailover` の閾値が、範囲外の構成の `disconnected` にも効きます。
 
@@ -106,6 +106,17 @@ selected pair の応答（nomination check への応答）でも `onLinkChanged(
 - 共通の準備: [packages/ice/tests/utils.ts](review-diff:packages/ice/tests/utils.ts)、[packages/webrtc/tests/utils.ts](review-diff:packages/webrtc/tests/utils.ts)。
 - 既存の期待値の更新: [packages/ice/tests/ice/failover.test.ts](review-diff:packages/ice/tests/ice/failover.test.ts)（範囲外の 3 件が `disconnected` → `failed`）、[packages/ice/tests/ice/failover-detection.test.ts](review-diff:packages/ice/tests/ice/failover-detection.test.ts)（regular の経路消失が `disconnected` → `connected`）。
 
+### 3.8 最悪時の検知時間を 10 秒以内にする（レビュー 3 回目の修正、`consent.ts`）
+
+応答直後に切れ、乱数が上限付近の範囲外 pair で、`disconnected` まで 10.694 s かかっていました。原因は、5 回目の未応答も自身の応答期限 D が過ぎてから数えていたことです。2 つの変更で最悪値を `6 s + max(0.9 s, D) + 2.7 s` にしました。
+
+- すでに未応答がある pair の check は、応答期限を 900 ms で頭打ちにします: [packages/ice/src/consent.ts:424](review-file:packages/ice/src/consent.ts:424)（差分: [packages/ice/src/consent.ts](review-diff:packages/ice/src/consent.ts:424)）
+- 必要回数に達する最後の check は、送信時に未応答として数えます（応答が来れば `responded` で数え直し）: [packages/ice/src/consent.ts:455](review-file:packages/ice/src/consent.ts:455)（呼び出し: [packages/ice/src/consent.ts:479](review-file:packages/ice/src/consent.ts:479)）
+- テスト: [packages/ice/tests/ice/link-monitor.test.ts:114](review-file:packages/ice/tests/ice/link-monitor.test.ts:114)。18 構成 × 乱数 {0.001, 0.999} × 応答遅延 {0, 1200 ms} の 72 件。
+- 数式の根拠と D の値は [packages/ice/README.md](review-diff:packages/ice/README.md) と `changelog.md` に反映しました。
+
+定数・タイマー・状態遷移は増やしていません。範囲内の最悪値は、無音の前倒しにより約 7 s のままです。
+
 ## 4. 判断理由
 
 - **新しい判定やタイマーを作らず、failover の liveness を共通化した。** すでに libwebrtc と同じ「未応答 5 回かつ 5 秒」の判定があり、範囲を広げるだけで同じ挙動が全モードで得られる。
@@ -116,6 +127,8 @@ selected pair の応答（nomination check への応答）でも `onLinkChanged(
 - **ICE-lite のローカルは対象外。** consent check を送らないため、自分では断を検知できない。
 
 ## 5. レビュアーが確認すべき点・リスク
+
+- **【未合意】10 秒条件と高 RTT の両立。** D が 1 s 以下（RTT 150 ms 以下か未測定）の経路は 9.7 s 以内で、テストで固定しています。D が 1 s を超える経路（例: RTT 1.2 s で D 約 2 s）は D − 1 s だけ延び、約 10.7〜12.7 s です。10 s を守るには (a) RTT ベースの応答期限を無視する（遅いが健全な経路を誤検知する）、(b) 応答待ち中も 900 ms 間隔で check を送る（健全な高 RTT 経路の通常間隔が崩れる）のどちらかが要りますが、どちらも採っていません。「D > 1 s では 10 s を D − 1 s だけ超えてよい」という読み替えは、ユーザーの合意をまだ得ていません。合意されれば条件つきの文に直し、されなければ (a) か (b) を選ぶ必要があります。
 
 - 挙動の変化: 範囲外の構成で、`disconnected` イベントが約 30 秒の `connected` の途中に新しく出る。`disconnected` を `failed` 相当として扱うアプリがあれば影響する（W3C 上は回復しうる過渡状態）。
 - 誤検知: 高 RTT・高ロス下で連続して応答が落ちると、範囲外でも `disconnected` と `connected` を行き来しうる。RTT 1.2 秒で 2 回連続で落ちても `disconnected` にならないことをテストで確認済み。閾値は `iceFailover` で調整できる。
@@ -129,7 +142,7 @@ selected pair の応答（nomination check への応答）でも `onLinkChanged(
 | 検証 | 結果 |
 | --- | --- |
 | `cd packages/ice && npm run type` / `npm run type` | エラーなし |
-| ice のテスト | 初回 2531 passed / 10 skipped、定常間隔の修正後は 2612 passed |
+| ice のテスト | 初回 2531 passed / 10 skipped、定常間隔の修正後は 2612 passed、最悪時の修正後は 2684 passed（チケット記載） |
 | webrtc のテスト | 3568 passed |
 | `npm run test:small` | exit 0 |
 | 修正前の src に対する新規テスト | 範囲外の ice 38 件と webrtc の regular 2 件が失敗、範囲内は通る |
@@ -138,5 +151,7 @@ selected pair の応答（nomination check への応答）でも `onLinkChanged(
 | `npm run wpt` | REGRESSION 0 |
 | `integration/werift-mediasoup-interop` | small と現行 mediasoup の 20 件は通過。`mediasoup-legacy` の 7 件は pip 不在で worker を作れず失敗（環境の制約） |
 | `npm run doc:check` | 再生成した docs が未コミットのため差分ありと出る。コミットすれば通る |
+
+最悪時の修正（3 回目）後に webrtc・e2e・WPT などを再実行した記録は、チケットにありません。本文書でも再実行していません。
 
 実測した経路断から `disconnected` までの時間は、fake timers で 4.7〜7.1 秒（36 ケース）、実ソケットで約 6.6 秒、回復は 0.4 秒、持続的な断の `failed` は 29.9 秒です。
