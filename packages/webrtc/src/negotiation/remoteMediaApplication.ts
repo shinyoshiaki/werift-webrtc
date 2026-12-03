@@ -64,6 +64,7 @@ export type RemoteMediaPlan = {
  * replacement or the unapplied-createOffer revert of the remote offer, so it
  * takes the view of the state after them (`NegotiationTransaction.
  * pairingViewForRemoteOffer`).
+ * @internal
  */
 export class RemoteMediaApplication {
   private readonly sdp: SDPManager;

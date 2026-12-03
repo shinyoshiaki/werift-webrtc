@@ -226,7 +226,10 @@ export class TransceiverManager {
     else this.notifiedRemoteTrack.delete(transceiver);
   }
 
-  /** Internal: the transceivers, their order and negotiation state, for a rollback baseline. */
+  /**
+   * Internal: the transceivers, their order and negotiation state, for a rollback baseline.
+   * @internal
+   */
   snapshotNegotiationState(): TransceiversNegotiationState {
     return {
       order: [...this.transceivers],
@@ -249,6 +252,7 @@ export class TransceiverManager {
    * Transceivers in `notified` (a replacement offer describes them again)
    * keep the track event they delivered.
    * @returns transports of the removed transceivers (the caller stops unused ones)
+   * @internal
    */
   restoreNegotiationState(
     snapshot: TransceiversNegotiationState,
@@ -351,6 +355,7 @@ export class TransceiverManager {
    * and m-line assignments behind (W3C associates a MID only when a
    * description is set). Transceivers the session never negotiated go back to
    * `snapshot`.
+   * @internal
    */
   revertUnappliedAssociations(snapshot: TransceiversNegotiationState) {
     for (const [transceiver, { transceiver: state }] of snapshot.states) {
