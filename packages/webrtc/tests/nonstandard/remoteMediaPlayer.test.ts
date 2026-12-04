@@ -855,17 +855,63 @@ describe("nonstandard/remoteMediaPlayer", () => {
         }
         await sleep(200);
 
-        // Assert: actual は 1.07 秒を含む音声パケット (1.06 秒) で、再生はそこから続く (0 秒のキーフレームへ戻らない)。
-        expect(result.actual).toBeCloseTo(1.06, 6);
-        expect(player.currentTime).toBeGreaterThanOrEqual(1.06);
+        // Assert: actual は映像の終端 (1.0667 秒) 以降に始まる最初の音声パケット (1.08 秒) で、
+        // 再生はそこから続く (0 秒のキーフレームへ戻らない)。
+        expect(result.actual).toBeCloseTo(1.08, 6);
+        expect(player.currentTime).toBeGreaterThanOrEqual(1.08);
         expect(player.currentTime).toBeLessThan(1.5);
-        // Assert: 終わった映像は送らず、音声は 1.06 秒から送る。
+        // Assert: 終わった映像は送らず、音声は 1.08 秒から送る。
         expect(video.packets).toEqual([]);
         expect(audio.packets.length).toBeGreaterThan(3);
         audio.dispose();
         video.dispose();
       } finally {
         player.stop();
+      }
+    },
+  );
+
+  test.each([
+    [
+      "MP4 (the last frame has a duration)",
+      async () =>
+        createRemoteMediaPlayer({
+          buffer: await createH264Mp4({ seconds: 1, audioSeconds: 3 }),
+        }),
+      0.97,
+    ],
+    [
+      "WebM (the last frame has no duration)",
+      async () => {
+        const media = await recordWeriftWebm({ seconds: 3, videoSeconds: 1 });
+        const player = await createRemoteMediaPlayer({ path: media.path });
+        return Object.assign(player, { cleanupMedia: media.cleanup });
+      },
+      0.98,
+    ],
+  ] as const)(
+    "video shorter than audio, %s: a seek inside the last video frame keeps the key frame rule and sends the video",
+    async (_, open, position) => {
+      // Arrange: 映像 1 秒 (キーフレームは 0 秒) / 音声 3 秒のファイルを開く。最後の映像フレームは約 0.9667 秒から表示される。
+      const player = (await open()) as Awaited<
+        ReturnType<typeof createRemoteMediaPlayer>
+      > & { cleanupMedia?: () => Promise<void> };
+      try {
+        const video = captureTrackRtp(player.video!);
+
+        // Act: 最後の映像フレームの表示中の位置へシークして再生する。
+        const result = await player.seek(position);
+        await player.play();
+        await waitUntil(() => video.packets.length > 0, 1_000);
+
+        // Assert: 映像はまだあるので、前のキーフレーム (0 秒) から映像を送る。
+        expect(result.actual).toBe(0);
+        const [first] = splitFrames(video.packets.map(({ packet }) => packet));
+        expect(first.length).toBeGreaterThan(0);
+        video.dispose();
+      } finally {
+        player.stop();
+        await player.cleanupMedia?.();
       }
     },
   );
@@ -899,7 +945,9 @@ describe("nonstandard/remoteMediaPlayer", () => {
     ];
     try {
       for (const player of players) {
-        for (const position of [0.3, 0.5, 0.99, 1.0, 1.04, 1.07, 1.5, 2.2]) {
+        for (const position of [
+          0.3, 0.5, 0.97, 0.99, 1.0, 1.04, 1.07, 1.5, 2.2,
+        ]) {
           // Act: シークし、返った actual へもう一度シークする。
           const first = await player.seek(position);
           const again = await player.seek(first.actual);

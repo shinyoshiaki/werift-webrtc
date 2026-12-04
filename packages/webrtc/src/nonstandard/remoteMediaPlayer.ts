@@ -67,12 +67,14 @@ export interface RemoteMediaPlayerSeekResult {
    * restarts from: the last video key frame at or before `requested` (the
    * first key frame when `requested` is earlier), or for audio-only media the
    * audio packet covering `requested`. When there is no video for
-   * `requested` while the audio goes on (the video starts after it, or it is
-   * over by the end of the audio packet covering `requested`, as a camera
-   * turned off mid-recording; `requested` may also be inside the last audio
-   * packet), the audio packet covering `requested`, and the video joins at
-   * its next key frame if any. At the very end of the file (no audio after it
-   * either) the key frame rule applies. Seeking to `actual` again gives the
+   * `requested` while the audio goes on, the audio leads and the video joins
+   * at its next key frame if any: before the video starts, from the audio
+   * packet covering `requested`; at or after the end of the last video frame
+   * (a camera turned off mid-recording; `requested` may also be inside the
+   * last audio packet), from the first audio packet starting at or after
+   * that end (up to one audio packet after `requested`). Inside the video,
+   * also inside its last frame, and at the very end of the file (no audio
+   * after it either) the key frame rule applies. Seeking to `actual` again gives the
    * same `actual`, and playback (also a later `play()` after a seek while
    * paused) starts exactly there. A track that ended before
    * `actual` (audio shorter than video) sends nothing until the next loop: it

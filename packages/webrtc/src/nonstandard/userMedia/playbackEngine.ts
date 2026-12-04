@@ -542,6 +542,45 @@ export class PlaybackEngine {
     return startedAt;
   }
 
+  /**
+   * The audio packet a segment for `target` starts from when there is no
+   * video for `target` while the audio goes on (see planSegment), else null.
+   */
+  private async audioLeadPacket(
+    session: PlaybackSession,
+    videoIndex: number,
+    audioIndex: number,
+    target: number,
+  ): Promise<EncodedPacket | null> {
+    if (videoIndex < 0 || audioIndex < 0) {
+      return null;
+    }
+    const videoSink = session.runners[videoIndex].sink;
+    const audioSink = session.runners[audioIndex].sink;
+    const covering = await coveringPacket(audioSink, target);
+    if (!covering) {
+      return null;
+    }
+    const firstVideo = await videoSink.getFirstPacket();
+    if (firstVideo && target < firstVideo.timestamp) {
+      return audioGoesOn(audioSink, covering, target);
+    }
+    const lastVideo = await videoSink.getPacket(Number.MAX_VALUE);
+    if (!lastVideo) {
+      return audioGoesOn(audioSink, covering, target);
+    }
+    const videoEnd = await packetEnd(videoSink, lastVideo);
+    if (target < videoEnd) {
+      // Inside the video, also inside its last frame.
+      return null;
+    }
+    const lead =
+      covering.timestamp + SEEK_TOLERANCE_SECONDS >= videoEnd
+        ? covering
+        : await audioSink.getNextPacket(covering);
+    return lead ? audioGoesOn(audioSink, lead, target) : null;
+  }
+
   private async planSegment(
     session: PlaybackSession,
     position: number | undefined,
@@ -569,40 +608,26 @@ export class PlaybackEngine {
     let leadIndex: number;
     const startPackets: (EncodedPacket | null | undefined)[] =
       session.runners.map(() => undefined);
-    const audioAtTarget =
-      audioIndex >= 0
-        ? await coveringPacket(session.runners[audioIndex].sink, target)
-        : null;
-    // No video for the target while the audio goes on: the video has not
-    // started yet at the target, or it is over by the end of the audio packet
-    // covering the target (a camera turned off mid-recording). Start from
-    // that audio packet instead of jumping back to the last key frame (or
-    // ahead to the next one); the video joins at its next key frame if any.
-    // Judged per audio packet, so looking the reported position (the packet's
-    // start) up again gives the same plan. The audio goes on when the
-    // covering packet ends after the target (a target inside the last audio
-    // packet too) or another packet follows it. A target at the end of the
-    // file (no audio after it) keeps the key frame rule.
-    const audioEnd =
-      audioAtTarget !== null
-        ? await packetEnd(session.runners[audioIndex].sink, audioAtTarget)
-        : Number.NEGATIVE_INFINITY;
-    const audioGoesOn =
-      audioAtTarget !== null &&
-      (audioEnd > target ||
-        (await session.runners[audioIndex].sink.getNextPacket(
-          audioAtTarget,
-        )) !== null);
-    const noVideoAtTarget =
-      videoIndex >= 0 &&
-      audioGoesOn &&
-      ((await coveringPacket(session.runners[videoIndex].sink, target)) ===
-        null ||
-        (await nextPacketAfter(
-          session.runners[videoIndex].sink,
-          audioEnd - SEEK_TOLERANCE_SECONDS,
-        )) === null);
-    if (videoIndex >= 0 && !noVideoAtTarget) {
+    // Where the audio leads (null: the video leads with the key frame rule).
+    // No video for the target while the audio goes on:
+    // - before the first video packet (the video starts later): from the
+    //   audio packet covering the target;
+    // - at or after the end of the last video packet (the video ended first,
+    //   a camera turned off mid-recording): from the first audio packet
+    //   starting at or after that end (the one covering the target, or the
+    //   next one when the covering one began while the last frame was still
+    //   shown). Starting it inside the video would make a lookup of the
+    //   reported position find the old key frame instead.
+    // A target inside the video (also inside its last frame) keeps the key
+    // frame rule, and so does the very end of the file (no audio after the
+    // target). The video joins at its next key frame if any.
+    const audioLead = await this.audioLeadPacket(
+      session,
+      videoIndex,
+      audioIndex,
+      target,
+    );
+    if (videoIndex >= 0 && !audioLead) {
       const sink = session.runners[videoIndex].sink;
       const options = { verifyKeyPackets: true };
       const key =
@@ -617,7 +642,8 @@ export class PlaybackEngine {
     } else {
       const audioSink = session.runners[audioIndex].sink;
       const packet =
-        audioAtTarget ??
+        audioLead ??
+        (await coveringPacket(audioSink, target)) ??
         (await audioSink.getPacket(target)) ??
         (await audioSink.getFirstPacket());
       if (!packet) {
@@ -1296,14 +1322,39 @@ async function coveringPacket(sink: EncodedPacketSink, timestamp: number) {
 
 /**
  * End of `packet` in seconds: its timestamp + duration, or, without a known
- * duration, the next packet's timestamp (its own timestamp for the last one).
+ * duration, the next packet's timestamp (for the last one, its timestamp +
+ * the previous interval).
  */
 async function packetEnd(sink: EncodedPacketSink, packet: EncodedPacket) {
   if (packet.duration > 0) {
     return packet.timestamp + packet.duration;
   }
   const next = await sink.getNextPacket(packet);
-  return next ? next.timestamp : packet.timestamp;
+  if (next) {
+    return next.timestamp;
+  }
+  // The last packet without a duration (WebM): it lasts as long as the
+  // previous one did.
+  const previous = await sink.getPacket(packet.timestamp - 1e-7);
+  if (previous && previous.timestamp < packet.timestamp) {
+    return packet.timestamp + (packet.timestamp - previous.timestamp);
+  }
+  return packet.timestamp;
+}
+
+/**
+ * `packet` when the audio goes on from it past `target` (it ends after the
+ * target, or another packet follows it), else null (the end of the file).
+ */
+async function audioGoesOn(
+  sink: EncodedPacketSink,
+  packet: EncodedPacket,
+  target: number,
+) {
+  if ((await packetEnd(sink, packet)) > target) {
+    return packet;
+  }
+  return (await sink.getNextPacket(packet)) ? packet : null;
 }
 
 /** First key packet at or after `timestamp`; null when there is none. */
