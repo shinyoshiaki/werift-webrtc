@@ -60,8 +60,10 @@ const SEEK_TOLERANCE_SECONDS = 1e-6;
  * How the RTP timestamp continues across a segment boundary (loop, seek,
  * resume, source replacement).
  * - `restart`: step 1 from the last sent packet (createFileMediaPlayer).
- * - `wallclock`: step = scheduled real time between the last packet of the
- *   old segment and the first packet of the new one, so every track keeps
+ * - `wallclock`: step = scheduled real time between the last packet the
+ *   old segment wrote and the first packet of the new one (the sender counts
+ *   it from that written packet even if it was dropped from its queue), so
+ *   every track keeps
  *   `RTP timestamp ≈ clockRate × send time` and audio / video stay in sync
  *   for receivers and RTCP sender reports.
  */
@@ -629,12 +631,19 @@ export class TrackPlaybackRunner {
 
         const scheduledAt = startedAt + dueAtMs;
         if (sourceChanged && !sourceChangeNotified) {
-          this.props.track.notifySourceChanged(packets[0].header, {
-            timestampStep:
-              timeline === PlaybackTimeline.wallclock
-                ? wallclockTimestampStep(output, scheduledAt, codec.clockRate)
-                : 1,
-          });
+          if (timeline === PlaybackTimeline.wallclock) {
+            // Step measured from the last written packet (see notifySourceChanged).
+            this.props.track.notifySourceChanged(packets[0].header, {
+              timestampStep: wallclockTimestampStep(
+                output,
+                scheduledAt,
+                codec.clockRate,
+              ),
+            });
+          } else {
+            // restart: no options = step 1 from the last sent packet, as before.
+            this.props.track.notifySourceChanged(packets[0].header);
+          }
           sourceChangeNotified = true;
         }
         output.lastScheduledAt = scheduledAt;

@@ -95,6 +95,7 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
     });
     const { video } = await acquire({ video: true });
     const peers = await connectTracks([video!]);
+    const local = captureTrackRtp(video!);
     try {
       await waitUntil(() => !!peers.remote.video);
       const received = captureTrackRtp(peers.remote.video!);
@@ -133,8 +134,12 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
       for (let i = 1; i < pictureIds.length; i++) {
         expect(pictureIds[i]).toBe((pictureIds[i - 1] + 1) & 0x7fff);
       }
+      // Assert: restart タイムラインは options なしで通知する (最後に送ったパケット + 1 の従来の経路)。
+      expect(local.sourceChanges).toHaveLength(1);
+      expect(local.sourceChanges[0].timestampStep).toBeUndefined();
       received.dispose();
     } finally {
+      local.dispose();
       await peers.close();
       cleanup();
     }
@@ -258,7 +263,7 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
     }
   });
 
-  test("lazy replace overlapping requests that were waiting before it: an old request's abort does not cancel the new source, and old waiters get a live player of the new source", async () => {
+  test("lazy replace overlapping requests that were waiting before it: an old request's abort does not cancel the new source, and the old request waiting on the old stream rejects with AbortError", async () => {
     // Arrange: 終わらない stream の register と、置き換え先の録画。
     const b = await record({ tag: 2, seconds: 1 });
     const { register, cleanup } = arrangeMp4WebmRegister({
@@ -282,7 +287,7 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
       // Act: 新しいソースの要求 B を出し、古い要求の signal を abort する。
       const next = register.createTracks(request("video"));
       oldAbort.abort();
-      const [nextTracks] = await Promise.all([next, oldRequest]);
+      const [nextTracks, oldOutcome] = await Promise.all([next, oldRequest]);
       tracks.push(...nextTracks);
       const local = captureTrackRtp(nextTracks[0]);
       await waitUntil(() => local.packets.length > 0);
@@ -291,6 +296,8 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
       // Assert: 古い要求の abort で新しいソースの要求 B は reject されず、RTP が流れる。
       expect(nextTracks[0].readyState).toBe("live");
       expect(local.packets.length).toBeGreaterThan(0);
+      // Assert: 古い stream を待っていた要求は、遅延差し替えが古い読み込みを止めるので AbortError で reject される。
+      expectDomException(oldOutcome, "AbortError");
     } finally {
       for (const track of tracks) {
         track.stop();
@@ -300,7 +307,7 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
     }
   });
 
-  test("lazy replace while a request waits for the old source: the waiter never gets a silent track of the stopped old player", async () => {
+  test("lazy replace while a request waits for the old source: the waiter rejects with AbortError instead of getting a silent track of the stopped old player", async () => {
     // Arrange: 録画 A を後から流せる stream で持つ register と、置き換え先の録画 B。
     const a = await record({ tag: 1, seconds: 1 });
     const b = await record({ tag: 2, seconds: 1 });
@@ -324,16 +331,13 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
       oldStream.end(await readFile(a.path));
       const outcome = await oldAudio;
 
-      // Assert: 古い要求は reject か、RTP が流れる track のどちらか (停止済み player の無音 track にならない)。
-      if (Array.isArray(outcome)) {
-        tracks.push(...outcome);
-        const local = captureTrackRtp(outcome[0]);
-        await waitUntil(() => local.packets.length > 0);
-        local.dispose();
-        expect(local.packets.length).toBeGreaterThan(0);
-      } else {
-        expect(outcome).toBeInstanceOf(Error);
-      }
+      // Assert: 古い要求は、遅延差し替えが古い読み込みを止めるので AbortError で reject される (停止済み player の無音 track にならない)。
+      expectDomException(outcome, "AbortError");
+      // Assert: 新しいソースの video 要求は live で RTP が流れる。
+      const local = captureTrackRtp(tracks[0]);
+      await waitUntil(() => local.packets.length > 0);
+      local.dispose();
+      expect(tracks[0].readyState).toBe("live");
     } finally {
       for (const track of tracks) {
         track.stop();

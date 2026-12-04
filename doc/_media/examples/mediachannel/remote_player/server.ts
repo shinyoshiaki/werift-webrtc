@@ -77,6 +77,22 @@ server.on("connection", async (socket) => {
       state: player.state,
     });
 
+  // A startup error of play() is reported both by onError and by the play()
+  // rejection (the same Error object): forward each error once.
+  const reported = new WeakSet<object>();
+  const reportError = (error: unknown) => {
+    if (typeof error === "object" && error !== null) {
+      if (reported.has(error)) {
+        return;
+      }
+      reported.add(error);
+    }
+    send({
+      type: "error",
+      message: error instanceof Error ? error.message : String(error),
+    });
+  };
+
   // Start once the connection is up and the control plane is open.
   let connected = false;
   let opened = false;
@@ -91,9 +107,7 @@ server.on("connection", async (socket) => {
       hasVideo: player.video != undefined,
     });
     if (player.state === "idle") {
-      player.play().catch((error) => {
-        send({ type: "error", message: String(error) });
-      });
+      player.play().catch(reportError);
     } else {
       sendPosition();
     }
@@ -136,7 +150,7 @@ server.on("connection", async (socket) => {
     } catch (error) {
       // A seek superseded by a newer one rejects with AbortError: not an error.
       if ((error as Error)?.name !== "AbortError") {
-        send({ type: "error", message: String(error) });
+        reportError(error);
       }
     }
   };
@@ -150,9 +164,7 @@ server.on("connection", async (socket) => {
     sendPosition();
   });
   player.onEnded.subscribe(() => send({ type: "ended" }));
-  player.onError.subscribe((error) =>
-    send({ type: "error", message: error.message }),
-  );
+  player.onError.subscribe(reportError);
   const ticker = setInterval(sendPosition, 250);
 
   // The peer connection does not stop the player: stop it explicitly.

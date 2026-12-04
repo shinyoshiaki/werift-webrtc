@@ -539,3 +539,7 @@ server.on("connection", async (socket) => {
 | 行列 `newKindGetUserMedia × switch` | 確定直後に新しい kind を取得すると `NotFoundError` | 意図した挙動として文書化 | 確定時に live でなかった kind は register から外れる（`Mp4WebmRegister.replaceSource` の TSDoc、`docs/polyfill/guide.md`） |
 | 1 回目 軽微 | `getOrCreateSession` / `replaceSource` が `seekable` を引き継がない | 対象外 | remote player は再オープンしない。register は `path` を全体読み込みで開く既存の挙動のまま |
 | チケット任意項目 | `kinds` が変わったときの `devicechange` | 対象外 | 2.3 で任意とした |
+| 12 回目 #1 | 切り替え直後の 1 パケット目が送信前に落ちると、`WrittenRtpTimeline` が書き込んだパケットで offset を確定し、以後の基準が 1 パケット分先に進む | 対応済み | offset は最初に送信したパケット（`RtpContinuity` が書き換えるパケット）で確定し、それまでは最初の書き込みからの暫定値を使う。`rtpSender.test.ts`「切り替え直後の 1 パケット目が送信前に落ちても…」（`9f893117a` では 960 tick 先に進んで失敗）、`writtenTimeline.test.ts` |
+| 12 回目 #2 | `PlaybackTimeline.restart` が `{ timestampStep: 1 }` を渡し、TSDoc（最後の送信 + 1）と食い違う | 対応済み | `restart` は develop と同じく options なしで `notifySourceChanged(header)` を呼ぶ。`polyfillMp4WebmReplaceSource.test.ts`「live VP8 → VP8」で options なしの通知を確認。`wallclock` の TSDoc に「書き込んだパケットから数える」を追記 |
+| 12 回目 #3 | 開始時の `play()` 失敗で example が `error` を二重に送る | 対応済み | `server.ts` はエラーを同一オブジェクトで重複除去して 1 回だけ送る（`startIfReady` と、同じ問題があった `play` メッセージの処理の両方） |
+| 12 回目 #4 | 遅延差し替えの前から待っていた要求のテスト名が挙動と合わず、結果を検証していない | 対応済み | テスト名を実際の挙動（古い stream を待つ要求は `AbortError`）に合わせ、`AbortError` を assert。同じく「reject と live のどちらも許容」していた「lazy replace while a request waits for the old source」も `AbortError` に絞った |

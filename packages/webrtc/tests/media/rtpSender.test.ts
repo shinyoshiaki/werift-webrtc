@@ -1381,6 +1381,55 @@ describe("media/rtpSender RTP continuity", () => {
     );
   });
 
+  test("切り替え直後の 1 パケット目が送信前に落ちても、次の切り替えは実際に送った最後のパケット + step から続く", async () => {
+    const { sender, track, sendRtp } = arrangeSender({ twcc: true });
+    vi.spyOn(sender, "maybeInjectProbePadding").mockResolvedValue(0);
+    // Arrange: pacing なしの estimator で旧ソースの 1 件目を送る。
+    const fast = () => {
+      const gcc = new GccBandwidthEstimator(300_000);
+      gcc.getPacingBitrateBps = () => 0;
+      gcc.shouldTagProbePacket = () => false;
+      return gcc;
+    };
+    sender.setBandwidthEstimator(fast());
+    track.onReceiveRtp.execute(createRtpPacket(1, 1000));
+    await waitForSent(sendRtp, 1);
+    const first = sentRtpHeaders(sendRtp)[0];
+
+    // Act: 960 ticks 後に新ソースへ切り替え、新ソースの 1 件目を pacing 待ちにしてから estimator を差し替えて落とす。
+    track.notifySourceChanged(
+      { sequenceNumber: 0, timestamp: 0 },
+      { timestampStep: 960 },
+    );
+    const slow = new GccBandwidthEstimator(300_000);
+    slow.getPacingBitrateBps = () => 80;
+    slow.shouldTagProbePacket = () => false;
+    sender.setBandwidthEstimator(slow);
+    track.onReceiveRtp.execute(createRtpPacket(100, 50_000));
+    await setTimeout(10);
+    sender.setBandwidthEstimator(fast());
+    // Act: 新ソースの 2 件目 (20 ms 後) を送り、さらに 960 ticks 後に次のソースへ切り替えて 1 件送る。
+    track.onReceiveRtp.execute(createRtpPacket(101, 50_960));
+    await waitForSent(sendRtp, 2);
+    track.notifySourceChanged(
+      { sequenceNumber: 0, timestamp: 0 },
+      { timestampStep: 960 },
+    );
+    track.onReceiveRtp.execute(createRtpPacket(500, 90_000));
+    await waitForSent(sendRtp, 3);
+    await setTimeout(10);
+
+    // Assert: 落ちた 1 件目は送られず、2 件目は切り替え元 + step から始まる。
+    const headers = sentRtpHeaders(sendRtp);
+    expect(headers).toHaveLength(3);
+    expect(headers[1].timestamp).toBe((first.timestamp + 960) >>> 0);
+    // Assert: 次の切り替えは実際に送った 2 件目 + step から続く (落ちた 1 件目を基準にしない)。
+    expect(headers[2].timestamp).toBe((headers[1].timestamp + 960) >>> 0);
+    expect(headers[2].sequenceNumber).toBe(
+      (headers[1].sequenceNumber + 1) & 0xffff,
+    );
+  });
+
   test("replaceRTP の明示 timestampStep は従来どおり最後に送ったパケットから数える", async () => {
     const { sender, track, sendRtp } = arrangeSender();
     // Arrange: 1 件目の DTLS 送信を保留し、2 件目を送信キューに残す。

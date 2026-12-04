@@ -14,33 +14,52 @@ import { uint32Add } from "../../imports/common";
  * the last written packet would have had, so the step is counted from it.
  *
  * The offset of the current source is learnt from the first packet actually
- * sent (or set by a switch counted from here); until then {@link lastOutput}
- * is unknown and the caller falls back to the last sent packet.
+ * sent, which is the packet the sender's continuity rewrite applies to. After
+ * a switch counted from here, the first written packet gives a provisional
+ * offset until then (nothing sent yet); without a switch, {@link lastOutput}
+ * stays unknown until the first send and the caller falls back to the last
+ * sent packet.
  */
 export class WrittenRtpTimeline {
   /** Input timestamp of the last packet written since the last switch. */
   private lastInput?: number;
-  /** Output = input + offset for the current source; undefined = unknown. */
+  /**
+   * Output = input + offset for the current source, confirmed by the first
+   * packet actually sent (the one `RtpContinuity` rewrites); undefined until
+   * then.
+   */
   private offset?: number;
-  /** A switch counted from here, applied to the next written packet. */
+  /**
+   * Offset assumed from the first packet written after a switch, used only
+   * until a packet is sent: that packet may still be dropped before sending
+   * (pacing, estimator swap, queue overflow …), and the rewrite then applies
+   * to a later packet.
+   */
+  private provisionalOffset?: number;
+  /** A switch counted from here, applied to the first packet sent after it. */
   private pending?: { from: number; step: number };
 
   /** A media packet of the current source was accepted for sending. */
   written(inputTimestamp: number) {
-    if (this.pending) {
-      this.offset = uint32Add(
+    if (
+      this.pending &&
+      this.offset === undefined &&
+      this.provisionalOffset === undefined
+    ) {
+      this.provisionalOffset = uint32Add(
         uint32Add(this.pending.from, this.pending.step),
         -inputTimestamp,
       );
-      this.pending = undefined;
     }
     this.lastInput = inputTimestamp;
   }
 
   /** A media packet of the current source was sent with `outputTimestamp`. */
   sent(inputTimestamp: number, outputTimestamp: number) {
-    if (this.offset === undefined && this.pending === undefined) {
+    if (this.offset === undefined) {
       this.offset = uint32Add(outputTimestamp, -inputTimestamp);
+      this.provisionalOffset = undefined;
+      this.pending = undefined;
     }
   }
 
@@ -49,19 +68,18 @@ export class WrittenRtpTimeline {
    * since the previous switch, the one that switch counted from).
    */
   lastOutput(): number | undefined {
-    if (this.lastInput !== undefined && this.offset !== undefined) {
-      return uint32Add(this.lastInput, this.offset);
-    }
     if (this.lastInput === undefined) {
       return this.pending?.from;
     }
-    return undefined;
+    const offset = this.offset ?? this.provisionalOffset;
+    return offset === undefined ? undefined : uint32Add(this.lastInput, offset);
   }
 
   /** A switch whose new source starts `step` after `from` (see {@link lastOutput}). */
   switchFrom(from: number, step: number) {
     this.lastInput = undefined;
     this.offset = undefined;
+    this.provisionalOffset = undefined;
     this.pending = { from, step };
   }
 
@@ -69,6 +87,7 @@ export class WrittenRtpTimeline {
   reset() {
     this.lastInput = undefined;
     this.offset = undefined;
+    this.provisionalOffset = undefined;
     this.pending = undefined;
   }
 }
