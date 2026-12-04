@@ -448,7 +448,8 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
    * connection). Each `RTCRtpSender` continues its output sequence number /
    * timestamp from the last sent packet (timestamp step
    * `options.timestampStep`, default 1, as `RTCRtpSender.replaceRTP`) and
-   * drops queued packets of the old source. `header` is kept for compatibility
+   * drops queued packets of the old source (`timestampStep` must be an
+   * integer in `[0, 2^32 - 1]`, else `RangeError`). `header` is kept for compatibility
    * and is not used for the offsets. Without an `RTCRtpSender`, use
    * `RtpTimelineRewriter`.
    */
@@ -456,6 +457,15 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
     header: Pick<RtpHeader, "sequenceNumber" | "timestamp">,
     options?: MediaStreamTrackSourceChangeOptions,
   ) {
+    const step = options?.timestampStep;
+    if (
+      step !== undefined &&
+      !(Number.isInteger(step) && step >= 0 && step <= 0xffff_ffff)
+    ) {
+      throw new RangeError(
+        `timestampStep must be an integer in [0, 4294967295]: ${String(step)}`,
+      );
+    }
     this.broadcastSource.deliverSourceChanged(header, options);
   }
 

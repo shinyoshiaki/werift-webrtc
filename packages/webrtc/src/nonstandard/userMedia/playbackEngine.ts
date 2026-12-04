@@ -317,8 +317,9 @@ export class PlaybackEngine {
     }: {
       validate?: (playbackTracks: PlaybackTrack[]) => void;
       /**
-       * The kinds to bind to the new source (default: every kind the player
-       * has), read again at the switch. Other kinds stop being played: a kind
+       * The kinds to keep playing (default: every kind the player has), read
+       * at the switch: the new source is opened with every kind the player
+       * has, so a kind that became live meanwhile is still there. Other kinds stop being played: a kind
        * nobody checked, or whose track stopped while the source was opening,
        * must not fail its runner and take the others down.
        */
@@ -332,14 +333,8 @@ export class PlaybackEngine {
     }
     // Kinds the player does not have are ignored: the output tracks stay.
     const existing = buildExistingTrackMap(this.audio, this.video);
-    const openKinds = kinds?.();
     const session = await openPlaybackSession(source, this.streamId, {
-      existingTracks: Object.fromEntries(
-        Object.entries(existing).filter(
-          ([kind]) =>
-            openKinds == undefined || openKinds.includes(kind as PlaybackKind),
-        ),
-      ),
+      existingTracks: existing,
       existingKindsOnly: true,
       allowEmpty: validate != undefined,
     });
@@ -394,7 +389,12 @@ export class PlaybackEngine {
   ) {
     let position = from;
     do {
-      const plan = await this.planSegment(session, position);
+      const plan = await this.planSegment(
+        session,
+        // Position 0 is the start of the file, not a key frame lookup: audio
+        // may begin before the first video key frame.
+        position != undefined && position <= 0 ? undefined : position,
+      );
       if (abortController.signal.aborted) {
         return;
       }

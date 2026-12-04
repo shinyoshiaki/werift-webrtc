@@ -443,6 +443,89 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
     }
   });
 
+  test("the last track stops while the new source is read and another getUserMedia creates a new player: the new track is switched, not silenced", async () => {
+    // Arrange: 録画 A (path) の track X を取得して再生中にし、録画 B を後から流せる stream を用意する。
+    const a = await record({ tag: 1, seconds: 2 });
+    const b = await record({ tag: 2, seconds: 2 });
+    const { register, cleanup } = arrangeMp4WebmRegister({
+      path: a.path,
+      loop: true,
+    });
+    const request = {
+      kind: "video" as const,
+      deviceId: "",
+      constraints: {},
+    };
+    const tracks: MediaStreamTrack[] = [];
+    try {
+      const [first] = await register.createTracks(request);
+      tracks.push(first);
+      const stream = createHangingNodeStream();
+
+      // Act: stream の読み込み中に X を止め、別の取得 (新しい player) で track Y を作ってから stream を終える。
+      const replaced = register.replaceSource({ stream });
+      await sleep(50);
+      first.stop();
+      const [second] = await register.createTracks(request);
+      tracks.push(second);
+      const local = captureTrackRtp(second);
+      stream.end(await readFile(b.path));
+      await replaced;
+      await waitUntil(() => splitFrames(local.sinceChange(1)).length > 0);
+
+      // Assert: Y は live のまま B の映像を送る (停止済みの player に取り残されない)。
+      expect(second.readyState).toBe("live");
+      expect(vp8FrameInfo(splitFrames(local.sinceChange(1))[0])).toMatchObject({
+        key: true,
+        tag: 2,
+      });
+      local.dispose();
+    } finally {
+      for (const track of tracks) {
+        track.stop();
+      }
+      register.stop();
+      cleanup();
+    }
+  });
+
+  test("engine: a kind that became live while the new source opened is bound too", async () => {
+    // Arrange: VP8+Opus を送るプレイヤー。差し替え開始時は映像だけが live 扱い。
+    const player = await createFileMediaPlayer({
+      buffer: await createAvWebmBuffer(),
+      loop: true,
+    });
+    player.audio!.codec = useOPUS();
+    player.video!.codec = useVP8();
+    const audio = captureTrackRtp(player.audio!);
+    void player.start();
+    try {
+      await waitUntil(() => audio.packets.length > 0);
+
+      // Act: 検証 (1 回目) の後で音声も live になった状態で差し替える。
+      let live: ("audio" | "video")[] = ["video"];
+      const validated: string[][] = [];
+      await player.replaceSource(
+        { buffer: await createAvWebmBuffer() },
+        {
+          restart: () => true,
+          kinds: () => live,
+          validate: (tracks) => {
+            validated.push(tracks.map(({ track }) => track.kind).sort());
+            live = ["audio", "video"];
+          },
+        },
+      );
+      await waitUntil(() => audio.sourceChanges.length === 1);
+
+      // Assert: 新しいセッションには音声と映像の両方が結び付き、音声の RTP が新しいソースで続く。
+      expect(validated[1]).toEqual(["audio", "video"]);
+      audio.dispose();
+    } finally {
+      player.stop();
+    }
+  });
+
   test("a new source without any live kind rejects with NotFoundError and keeps playing", async () => {
     // Arrange: 映像だけの録画の映像を取得して再生中にする。
     const a = await record({ tag: 1, seconds: 2, audio: false });

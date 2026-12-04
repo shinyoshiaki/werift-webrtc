@@ -206,63 +206,81 @@ export function createMp4WebmRegister(
         once: true,
       });
       try {
-        const current = playerPromise;
-        if (liveTracks.size === 0 || !current) {
-          // Nothing is playing: switch lazily, without opening the source.
-          switchLazily(nextSource);
-          return;
-        }
-
-        const player = await current;
-        const file = await resolveFile(nextSource, controller.signal).catch(
-          (error) => {
-            throw mapMediaIoError(error);
-          },
-        );
-        controller.signal.throwIfAborted();
-        // The last track may have stopped (and released the player) while the
-        // new source was opening: nothing is playing any more.
-        const released = () =>
-          liveTracks.size === 0 || playerPromise !== current;
-        if (released()) {
-          switchLazily(nextSource, file);
-          return;
-        }
-        let nextKinds: MediaKind[] = [];
-        try {
-          await player.replaceSource(file, {
-            validate: (playbackTracks) => {
-              validateReplacement(player, playbackTracks);
-              nextKinds = playbackTracks
-                .map(({ track }) => track.kind)
-                .filter(
-                  (kind): kind is MediaKind =>
-                    kind === "audio" || kind === "video",
-                );
-            },
-            restart: () => liveTracks.size > 0,
-            signal: controller.signal,
-            // Kinds without a live track are not checked: they leave the register.
-            kinds: liveKinds,
-          });
-        } catch (error) {
-          if (released() && !controller.signal.aborted) {
-            // The player was stopped concurrently: same as nothing playing.
+        let file: ResolvedFile | undefined;
+        // A player swap while the source opened (all tracks stopped, then a
+        // new `getUserMedia` created another player) retries on the new player.
+        for (;;) {
+          const current = playerPromise;
+          if (liveTracks.size === 0 || !current) {
+            // Nothing is playing: switch lazily, without opening the source.
             switchLazily(nextSource, file);
             return;
           }
-          throw mapMediaIoError(error);
+
+          const player = await current;
+          file ??= await resolveFile(nextSource, controller.signal).catch(
+            (error) => {
+              throw mapMediaIoError(error);
+            },
+          );
+          controller.signal.throwIfAborted();
+          // Nothing is playing any more: the last track stopped meanwhile.
+          const noTracks = () => liveTracks.size === 0;
+          // Another player took over: switch that one instead.
+          const swapped = () => playerPromise !== current;
+          if (noTracks()) {
+            switchLazily(nextSource, file);
+            return;
+          }
+          if (swapped()) {
+            continue;
+          }
+          let nextKinds: MediaKind[] = [];
+          try {
+            await player.replaceSource(file, {
+              validate: (playbackTracks) => {
+                validateReplacement(player, playbackTracks);
+                nextKinds = playbackTracks
+                  .map(({ track }) => track.kind)
+                  .filter(
+                    (kind): kind is MediaKind =>
+                      kind === "audio" || kind === "video",
+                  );
+              },
+              restart: () => liveTracks.size > 0,
+              signal: controller.signal,
+              // Kinds without a live track are not checked: they leave the register.
+              kinds: liveKinds,
+            });
+          } catch (error) {
+            if (controller.signal.aborted) {
+              throw mapMediaIoError(error);
+            }
+            if (noTracks()) {
+              // The player was stopped concurrently: same as nothing playing.
+              switchLazily(nextSource, file);
+              return;
+            }
+            if (swapped()) {
+              continue;
+            }
+            throw mapMediaIoError(error);
+          }
+          // A newer call took over while the engine switched: it decides the
+          // register's state, not this one.
+          controller.signal.throwIfAborted();
+          sourceGeneration += 1;
+          source = nextSource;
+          resolvedFile = file;
+          // Only the kinds both sources have can still be acquired.
+          const remaining = kinds.filter((kind) => nextKinds.includes(kind));
+          kinds.splice(0, kinds.length, ...remaining);
+          mimeType = mimeTypeFromContainer(
+            containerOf(source, "buffer" in file ? file.buffer : undefined),
+            kinds,
+          );
+          return;
         }
-        sourceGeneration += 1;
-        source = nextSource;
-        resolvedFile = file;
-        // Only the kinds both sources have can still be acquired.
-        const remaining = kinds.filter((kind) => nextKinds.includes(kind));
-        kinds.splice(0, kinds.length, ...remaining);
-        mimeType = mimeTypeFromContainer(
-          containerOf(source, "buffer" in file ? file.buffer : undefined),
-          kinds,
-        );
       } finally {
         replaceOptions.signal?.removeEventListener("abort", onAbort);
         if (pendingReplace === controller) {

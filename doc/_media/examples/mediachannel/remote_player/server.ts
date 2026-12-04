@@ -180,7 +180,19 @@ server.on("connection", async (socket) => {
   cleanup = dispose;
 
   // Signaling: werift offers, the browser answers (non-trickle).
-  await pc.setLocalDescription(await pc.createOffer());
+  try {
+    await pc.setLocalDescription(await pc.createOffer());
+  } catch (error) {
+    // The browser may leave while the offer is created (dispose closed pc).
+    if (!disposed) {
+      console.error("createOffer", error);
+      dispose();
+    }
+    return;
+  }
+  if (disposed) {
+    return;
+  }
   socket.send(JSON.stringify(pc.localDescription));
   socket.on("message", (data) => {
     pc.setRemoteDescription(JSON.parse(data.toString())).catch((error) => {

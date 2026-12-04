@@ -846,7 +846,8 @@ now comes from another source (for example a recreated upstream
 connection). Each `RTCRtpSender` continues its output sequence number /
 timestamp from the last sent packet (timestamp step
 `options.timestampStep`, default 1, as `RTCRtpSender.replaceRTP`) and
-drops queued packets of the old source. `header` is kept for compatibility
+drops queued packets of the old source (`timestampStep` must be an
+integer in `[0, 2^32 - 1]`, else `RangeError`). `header` is kept for compatibility
 and is not used for the offsets. Without an `RTCRtpSender`, use
 `RtpTimelineRewriter`.
 
