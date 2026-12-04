@@ -185,6 +185,19 @@ Both were repeated after later `packages/dtls/src` changes (ServerHello
 fragmented to the MTU, fatal alerts with confirm, anti-amplification budget over
 all ClientHello fragments): local 5 × 14 passed, Docker 14 passed.
 
+2026-12-04, after the hybrid-preferred client started sending only the X25519
+share (scenario 1 now goes through a HelloRetryRequest, scenario 1b keeps the
+two-share ClientHello with `keyShareGroups`) and DTLS 1.3 moved to the shared
+handshake reassembler: Docker `npm run test:boringssl:docker` → 15 passed.
+
+**wolfSSL** (not run): by default (without `WOLFSSL_DTLS_CH_FRAG`) it refuses a
+fragmented first ClientHello, which the hybrid-preferred client no longer
+sends. Whether such a server, when it prefers X25519MLKEM768 and asks for it
+with a HelloRetryRequest, accepts the fragmented ~1.5 KB second ClientHello is
+unverified. The self tests model only the first-ClientHello rule
+(`tests/e2e/self13_hybrid.test.ts`, "a server that refuses a fragmented first
+ClientHello").
+
 ### Specification (checked 2026-12-02)
 
 - IANA TLS Supported Groups

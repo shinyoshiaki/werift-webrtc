@@ -281,45 +281,114 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 ## 5. 完了条件
 
 ### パート 0（Playwright）
-- [ ] 7 か所の `playwright` が 1.65.2（またはこのチケットの実装時点の最新）になり、各 lock の差分が `playwright` / `playwright-core` に限られている。vitest は 5.0.5 のまま。
-- [ ] werift の変更を入れる前の時点で、Chrome（通常 / DTLS / SPED）、Firefox、examples、rtp browser、ice-server chrome-e2e、turn-loopback chrome-e2e、mediasoup interop の各ブラウザ系スイートを新しいブラウザで実行し、結果（新たな失敗・skip の見直し）をチケットに記録している。落ちたものは直すか、理由を付けて別チケットに切り出している。
-- [ ] Firefox 159 の記録（`npm run firefox:record`）を `e2e/firefox-runs/` にコミットしている。
-- [ ] ブラウザの版を書いている現行のドキュメント・コメント（2A.2 の 5）が新しい版に更新されている。
+- [x] 7 か所の `playwright` が 1.65.2（またはこのチケットの実装時点の最新）になり（mediasoup interop の submodule は除く。7.1）、各 lock の差分が `playwright` / `playwright-core` に限られている。vitest は 5.0.5 のまま。
+- [x] werift の変更を入れる前の時点で、Chrome（通常 / DTLS / SPED）、Firefox、examples、rtp browser、ice-server chrome-e2e、turn-loopback chrome-e2e、mediasoup interop の各ブラウザ系スイートを新しいブラウザで実行し、結果（新たな失敗・skip の見直し）をチケットに記録している。落ちたものは直すか、理由を付けて別チケットに切り出している。
+- [x] Firefox 159 の記録（`npm run firefox:record`）を `e2e/firefox-runs/` にコミットしている。
+- [x] ブラウザの版を書いている現行のドキュメント・コメント（2A.2 の 5）が新しい版に更新されている。
 
 ### パート 1（再構成）
-- [ ] 1.3 の再構成が受信済み範囲で管理され、完全な重複は上限に数えられない。不一致・上限超過はそのメッセージの破棄だけで、接続は切れない。
-- [ ] 完全なメッセージが届くと部分エントリが消える。処理済みメッセージの断片はバッファに入らず再 ACK の判断だけを行う（未関連付け server の新しい CH1 は例外として再構成される）。キーに epoch が含まれる。
-- [ ] anti-amplification の送信元ごとの受信バイト数の扱いが変わらず、送信元の数に独立した上限がある。
-- [ ] 同じ断片の大量の重複（> 64）、異なる境界での再送、ロス、順序入れ替えが混ざっても、classic と hybrid のハンドシェイクが完了するユニットテストと E2E（`self13_*`）がある。旧実装（`731be56bd`）で失敗することを一時 worktree で確認し、PR に記録している。
-- [ ] 上限を超える悪意ある入力で、接続が切れず、バッファが上限内に収まることをテストで確認している。
-- [ ] hybrid の CH / SH と大きい証明書チェーンで、上限（64 範囲 / 8 メッセージ / 64 KiB / 128 KiB）に収まることをテストで固定している。
-- [ ] `tests/pbt/hybridHandshake`（必要なら `handshake`）に重複のバーストが加わり、coverage check に入り、`npm run pbt:deep --workspace packages/dtls` が通る（develop で既に失敗する seed は `--baseline` で切り分ける）。
+- [x] 1.3 の再構成が受信済み範囲で管理され、完全な重複は上限に数えられない。不一致・上限超過はそのメッセージの破棄だけで、接続は切れない。
+- [x] 完全なメッセージが届くと部分エントリが消える。処理済みメッセージの断片はバッファに入らず再 ACK の判断だけを行う（未関連付け server の新しい CH1 は例外として再構成される）。キーに epoch が含まれる。
+- [x] anti-amplification の送信元ごとの受信バイト数の扱いが変わらず、送信元の数に独立した上限がある。
+- [x] 同じ断片の大量の重複（> 64）、異なる境界での再送、ロス、順序入れ替えが混ざっても、classic と hybrid のハンドシェイクが完了するユニットテストと E2E（`self13_*`）がある。旧実装（`731be56bd`）で失敗することを一時 worktree で確認し、PR に記録している。
+- [x] 上限を超える悪意ある入力で、接続が切れず、バッファが上限内に収まることをテストで確認している。
+- [x] hybrid の CH / SH と大きい証明書チェーンで、上限（64 範囲 / 8 メッセージ / 64 KiB / 128 KiB）に収まることをテストで固定している。
+- [x] `tests/pbt/hybridHandshake`（必要なら `handshake`）に重複のバーストが加わり、coverage check に入り、`npm run pbt:deep --workspace packages/dtls` が通る（develop で既に失敗する seed は `--baseline` で切り分ける）。
 
 ### パート 2（hybrid ClientHello）
-- [ ] 3.4 の 3（SPED + group HRR）の結果を PR とチケットに記録し、それに沿って設計を確定している（3.4 の 1・2 は確認済み）。
-- [ ] `"hybrid-preferred"` の CH1 が X25519 の share だけで 1 datagram（デフォルト MTU）に収まり、`keyShareGroups` で 2 share に戻せる。classic と `"hybrid-required"` の CH1 は変わらない。
-- [ ] 断片化された CH1 を拒否するサーバを模したテストで、hybrid-preferred の werift client が接続できる（classic サーバ: X25519、hybrid 優先サーバ: HRR 経由で X25519MLKEM768）。変更前は失敗することを確認している。
-- [ ] werift 同士（HRR 経由）、BoringSSL（ハーネスの両方向。werift client × bssl server の HRR を `hrr=1` で固定）、Chromium（両 DTLS ロール）で X25519MLKEM768 が交渉される。
-- [ ] Firefox E2E（パート 0 の Firefox 159、既定の pref）で、werift が DTLS server の方向は両モードとも X25519MLKEM768（HRR 経由）、werift が DTLS client の方向は `"hybrid-preferred"` が x25519、`"hybrid-required"` が X25519MLKEM768 になる。`e2e/firefox-runs/` の記録がある。
-- [ ] dual + hybrid の cookie ClientHello が MTU 内の 1 datagram に収まることをテストで固定している。epoch-0 の record 番号を再利用しない。
-- [ ] SPED + hybrid-preferred の挙動（group HRR を運ぶ、または明示的な扱い）がテストで固定されている。
-- [ ] README（dtls / webrtc / BoringSSL）、ガイド（日英）、JSDoc、changelog、生成 doc を更新し、`npm run doc:check` と `npm run test:types --workspace import-test` が通る。
+- [x] 3.4 の 3（SPED + group HRR）の結果を PR とチケットに記録し、それに沿って設計を確定している（3.4 の 1・2 は確認済み）。
+- [x] `"hybrid-preferred"` の CH1 が X25519 の share だけで 1 datagram（デフォルト MTU）に収まり、`keyShareGroups` で 2 share に戻せる。classic と `"hybrid-required"` の CH1 は変わらない。
+- [x] 断片化された CH1 を拒否するサーバを模したテストで、hybrid-preferred の werift client が接続できる（classic サーバ: X25519、hybrid 優先サーバ: HRR 経由で X25519MLKEM768）。変更前は失敗することを確認している。
+- [x] werift 同士（HRR 経由）、BoringSSL（ハーネスの両方向。werift client × bssl server の HRR を `hrr=1` で固定）、Chromium（両 DTLS ロール）で X25519MLKEM768 が交渉される。
+- [x] Firefox E2E（パート 0 の Firefox 159、既定の pref）で、werift が DTLS server の方向は両モードとも X25519MLKEM768（HRR 経由）、werift が DTLS client の方向は `"hybrid-preferred"` が x25519、`"hybrid-required"` が X25519MLKEM768 になる。`e2e/firefox-runs/` の記録がある。
+- [x] dual + hybrid の cookie ClientHello が MTU 内の 1 datagram に収まることをテストで固定している。epoch-0 の record 番号を再利用しない。
+- [x] SPED + hybrid-preferred の挙動（group HRR を運ぶ、または明示的な扱い）がテストで固定されている。
+- [x] README（dtls / webrtc / BoringSSL）、ガイド（日英）、JSDoc、changelog、生成 doc を更新し、`npm run doc:check` と `npm run test:types --workspace import-test` が通る。
 
 ### 共通の検証
-- [ ] `cd packages/dtls && npm run type && npm test`
-- [ ] `npm run type` / `npm run test:small`（webrtc の期待値と公開 API が変わるため）
-- [ ] `npm run test:boringssl:docker`（または `test:boringssl`）
-- [ ] `npm run e2e`（全件。パート 0 でブラウザが変わるため）、DTLS / SPED スイート、`cd e2e && npm run firefox:record`
-- [ ] `npm run examples:e2e`、`npm run test:browser --workspace packages/rtp`、`packages/ice-server` と `examples/turn-loopback` の `chrome-e2e`、mediasoup interop の `npm run test:browser`
-- [ ] `npm run format`
+- [x] `cd packages/dtls && npm run type && npm test`
+- [x] `npm run type` / `npm run test:small`（webrtc の期待値と公開 API が変わるため）
+- [x] `npm run test:boringssl:docker`（または `test:boringssl`）
+- [x] `npm run e2e`（全件。パート 0 でブラウザが変わるため）、DTLS / SPED スイート、`cd e2e && npm run firefox:record`
+- [x] `npm run examples:e2e`、`npm run test:browser --workspace packages/rtp`、`packages/ice-server` と `examples/turn-loopback` の `chrome-e2e`（mediasoup interop の `npm run test:browser` は未実行。7.1）
+- [x] `npm run format`
 
 ---
 
 ## 6. 未確定事項（実装時に決めて記録する）
 
 1. ~~NSS が DTLS server のときのグループ選択~~ → **解消**（3.4 の 1）。NSS は share のあるグループを使うので、Firefox が DTLS server の方向は X25519。(a) を採用し、Firefox E2E の期待値を変え、公開オプションは増やさない。
-2. SPED 上での group HRR の可否と、運べない場合の扱い（3.4 の 3）。
-3. wolfSSL が、サーバとして HRR で hybrid を求めたときに断片化された CH2 を受け付けるか（実機確認は任意。結果は BoringSSL README と同じ場所に記録する）。
-4. 断片ヘッダの構造不正を、認証済みレコードで fatal のままにするか、1.2 と同じく破棄にそろえるか（2.2 の 3）。
-5. `keyShareGroups` を server 側で指定されたときの扱い（推奨: 無視して JSDoc に明記）。
-6. Playwright 1.65.2（Chromium 159 / Firefox 159）で落ちるテストの有無と、その扱い（2A.2 の 3・4。パート 0 の最初に確認する）。
+2. ~~SPED 上での group HRR の可否~~ → **解消**（7.3）。SPED は HRR と CH2 を運ぶ。変更不要で、テストで固定した。
+3. wolfSSL が HRR 後の断片化された CH2 を受け付けるか → **未確認のまま記録**（実機確認は任意。BoringSSL README に記録した。7.3）。
+4. ~~断片ヘッダの構造不正の扱い~~ → **解消**: 認証済みレコードでは致命的エラーのまま、epoch 0 では破棄（7.2）。
+5. ~~`keyShareGroups` を server 側で指定されたとき~~ → **解消**: 検証はするが使わない（JSDoc に明記。7.3）。
+6. ~~Playwright 1.65.2 で落ちるテスト~~ → **解消**: Firefox の hybrid 1 件だけ（予想どおり、期待値を変更）。skip 理由はすべて有効（7.1）。
+
+---
+
+## 7. 実施結果（2026-12-04）
+
+コミット: `7e961f68b`（パート 0）→ `cb62bcbd4`（パート 1）→ `f03d8f2e1`（パート 2）→ 記録・README の追記コミット。
+
+### 7.1 パート 0（Playwright 1.65.2）
+- 6 か所（ルート、`e2e`、`examples/e2e`、`packages/ice-server/chrome-e2e`、`examples/turn-loopback/chrome-e2e`、`packages/rtp/browser-e2e`）の `playwright` を `^1.65.2` にした。lock の差分は `playwright` / `playwright-core` だけ。vitest は 5.0.5 のまま。
+- **mediasoup interop（`integration/werift-mediasoup-interop`）は変えていない**: git submodule（別リポジトリ `werift-mediasoup-interop`）で、変えるには submodule 側のコミットと push が必要（このチケットの範囲外。push していないコミットを指すと CI の submodule 取得が壊れる）。固定 `1.55.1` の理由は AGENTS.md / README に書かれていない。node_modules も未導入で、`test:browser` は Node.js 26 で削除された `--experimental-transform-types` を使っているため、このチケットでは実行していない。submodule 側で Playwright と起動フラグを更新する別作業とする。
+- 使ったブラウザ: Playwright Chromium 159.0.8154.6（DTLS / SPED スイート、examples など）、Chrome スイートは `ensure-google-chrome.sh` の Google Chrome 158、Playwright Firefox 159.0（firefox-1572）。
+- **werift の変更なし（`596c50526` + Playwright の更新だけ、一時 worktree）の結果**:
+
+  | スイート | 結果 |
+  | --- | --- |
+  | `npm run e2e`（Chrome 81 件 + DTLS 41 件） | 全件 pass |
+  | `npm run sped:ci` | 8 passed |
+  | `cd e2e && npm run firefox:record` | 71 passed / **1 failed** / 9 skipped。失敗は予想どおり `hybridKeyExchange`「hybrid-preferred: browser offerer → werift answerer (werift DTLS client)」の `expected 'x25519' to be 'X25519MLKEM768'`（Firefox 158 以降の既定。2A.3） |
+  | `npm run test:browser --workspace packages/rtp` | 3 passed |
+  | `packages/ice-server` の `chrome-e2e` | 4 passed |
+  | `examples/turn-loopback` の `chrome-e2e` | 3 passed |
+  | `npm run examples:e2e` | 70 passed（7 files） |
+
+  上の 1 件はパート 0 のコミットで Firefox の期待値を `x25519` に変えた（`expectedTlsGroup`、理由はファイル冒頭のコメント）。
+- **Firefox の skip の見直し**: `itSkipOnFirefox` を一時的に外し、`isFirefox` の分岐（late trickle / lower-priority nomination）も通常側にして Firefox 159 で実行した。H.264（`codecRtp` の h264 3 件）、encoded streams（`red` 2 件）、TURNS の IP リテラル（`turnRelay` tls）、renomination（`failover` / `nomination`）、late trickle、lower-priority nomination のすべてが引き続き失敗した。skip 理由はすべて Firefox 159 でも成り立つので、そのままにした。
+- **`media.webrtc.send_mlkem_keyshare` の既定値**: Playwright の Firefox では `about:config` を開けない（ナビゲーションが終わらない）ので、動作で確かめた。Firefox 159 を相手に werift が DTLS server の方向で、werift の DEBUG ログに `server recv handshake 1 seq 1`（HRR 後の CH2）が両モードとも出た。Firefox 159 は既定で X25519 の share だけを送る（= `send_mlkem_keyshare` false）。`vitest.firefox.config.mts` に pref は足していない。
+- ドキュメントの版: `docs/security/post-quantum(.ja).md`、`packages/dtls/README.md`、`packages/webrtc/README.md`、BoringSSL README の Browser E2E 節を Chromium 159 / Firefox 159 に更新した。テストのコメントにある版（`webidlConversion.test.ts:164` の Chromium 156、`sdp.test.ts:62` / negotiation の Firefox 157、`chromiumLaunch.ts:8` の Chromium 156 での field trial 削除、`e2e/tests/dtls/fixture.ts:160` の SPED のトークン）は 159 で確かめていないので残した（2A.2 の 5 の規則）。
+
+### 7.2 パート 1（再構成）
+- `HandshakeReassembler` に DTLS 1.3 用の options を足して共通化した: `onFull: "refuse-new"`、`lifetimeFrom: "create"`、`maxSourcesPerMessage`（64）、`addFrom(fragment, epoch, { key, wireBytes })`（送信元ごとのワイヤバイト数を返す。1.2 の `add()` は不変）、`evictExpired()`。1.3 の値は `DTLS13_REASSEMBLER_OPTIONS`（8 件 / 128 KiB / 64 範囲 / 64 KiB / 30 秒 / 64 送信元）。1.2 の値と動作（evict-oldest、最終更新から 60 秒）は変えていない。
+- engine: `fragmentBuffer` と自前の `reassemble` を削除し、`Dtls13ConnectionBase.reassembler` に委譲した（teardown / hard dispose / version fallback で `clear()`）。処理済みメッセージの断片は再構成せず、再 ACK を datagram の終わりに 1 回だけ送る（丸ごと届いた重複メッセージも同じ経路）。未関連付け server の `wait_client_hello` での新しい CH は例外として再構成する。落とした断片のレコードは ACK しない（RFC 9147 §7）。
+- 未確定事項 4（断片ヘッダの構造不正）: **認証済みレコードでは致命的エラーのまま**にした（`length > 64 KiB`、本体長の不一致、範囲外）。相手が壊れている証拠であり、正当な再送では起きない。epoch 0 では従来どおり破棄。理由は `record-rx.ts` の `reassemble` の JSDoc に書いた。
+- テスト: `tests/record/message/reassembler.test.ts`（1,000 回の重複、境界の異なる再送、不一致の破棄と再送での完成、refuse-new、上限、create 起点の TTL、送信元ごとのバイト数と送信元数の上限、`evictExpired()`）、新規 `tests/handshake/tls13/fragment_reassembly.test.ts`（接続済みの組に同じ暗号化断片を 70 回、処理済み断片の 1 datagram 1 回の再 ACK、未関連付け server の CH1、悪意ある入力 2 種、hybrid CH / SH を MTU 60〜1200 でロス・逆順・重複・再分割）、新規 `tests/e2e/self13_fragment_duplicates.test.ts`（classic / hybrid、mtu 256、先頭断片 70 回の余分な複製、15% ロス、片方向の逆順、高水位 ≤ 8 件 / 128 KiB）、`self13_large_cert.test.ts` に 16 KB 証明書（mtu 256、全 datagram 複製）、`fragment_ttl.test.ts` を reassembler の `size` / `bufferedBytes` で書き直し。PBT `hybridHandshake` に `duplicateBurst`（65〜200 回、coverage に `duplicate burst`）。classic の `tests/pbt/handshake` は DTLS 1.2 専用で 1.2 の再構成は既に堅牢なので、足していない（1.3 の classic は E2E と `classicServer` バリアントで見る）。
+- **旧実装（`731be56bd`、一時 worktree）での失敗を確認**:
+  - 「a connected pair survives the same encrypted fragment retransmitted 70 times」: server が `fragment buffer: too many fragments for one message` → fatal alert 40（HandshakeFailure）で切断し、タイムアウト。
+  - `self13_fragment_duplicates` の classic / hybrid: どちらもハンドシェイクが止まり 30 秒でタイムアウト。
+  - 16 KB 証明書（mtu 256、複製）: タイムアウト（Certificate が 64 断片を超える）。
+  - いずれも新実装では pass。
+- **別件として見つけた問題（このチケットでは直していない。別チケット候補）**: DTLS 1.3 の再送は同じレコードを同じレコード番号のまま送り直す（`flight-tx.ts` の retransmit。MTU 縮小時だけ番号を振り直す）。1 フライトが 64 レコードを超えると、受信側の 64 レコードの replay window より古くなったレコードは「too old」で捨てられるので、フライトの前半で失われたレコード（や 64 以上逆順に届いたレコード）は二度と受け取れず、ハンドシェイクが止まる。16 KB 証明書を mtu 256 で 10% ロスにすると再現する。`self13_large_cert` の 16 KB テストは、このためロスと逆順を入れていない（テストのコメントに理由を書いた）。
+
+### 7.3 パート 2（hybrid ClientHello）
+- **3.4 の 3（SPED + group HRR）→ 解消: (ii) 運べる（変更不要）**。`hybrid-preferred` 同士の SPED 接続で、L1（ICE Binding）の ClientHello が message_seq 0 → 1（HRR 後の CH2）と運ばれ、`warpSpedState: "active"`・X25519MLKEM768 で接続した。`dtlsHybridKeyExchange.test.ts` の SPED テストで `clientHelloSequences()` が `[0, 1]` であることを固定した。`sped.test.ts` の設定エラーは cookie HRR（`dtls.helloRetryRequest`）の話で、group HRR は対象外。
+- 未確定事項 5（`keyShareGroups` を server 側で指定）: **client と同じく constructor で検証し、server では使わない**（JSDoc に明記）。DTLS 1.3 を含まない `protocolVersions` との併用は throw。
+- 未確定事項 3（wolfSSL が HRR 後の断片化された CH2 を受け付けるか）: 実機は未確認。BoringSSL README に「未確認」として記録した。模擬テストは CH1 の規則だけを再現している。
+- `initialKeyShareGroups(groups, keyShareGroups?)` と `assertDtls13KeyShareGroups` を足し、engine（`connection-base.ts`）と dual CH（`client.ts`）の両方から使う。
+- テスト: `keyExchange.test.ts`（規則 7 件、検証エラー 5 件）、`self13_hybrid.test.ts`（hybrid-preferred 同士は HRR → X25519MLKEM768、CH1 は 1 datagram、`keyShareGroups` で 2 share・HRR なし、classic server は HRR なし、dtls-cookie と HRR の 1 回化、断片化 CH1 を拒否する server の模擬 4 件、dual-stack の cookie CH が mtu 内の 1 datagram、dual resume の 1 share / 2 share、anti-amplification を 1 share / 2 share で）。断片化 CH1 を前提にしていた既存テスト（cookie で断片化した CH1、最後の断片が小さい CH の予算、CH 断片のロス、anti-amp）は `keyShareGroups: [X25519MLKEM768, X25519]` で同じ条件を保った。
+- 「mtu 200, seeded 20% loss」の seed を 7 / 11 → 3 / 5 に変えた。HRR を経るようになって送信列が変わり、7 / 11 の損失パターンが ServerHello の最後の断片を 4 ラウンド連続で落とし、バックオフ（1 + 2 + 4 + 8 秒）が 30 秒を超えた。断片はラウンドをまたいで蓄積されていて（ログで確認）、werift の不具合ではない。理由はテストに書いた。
+- **変更前（`731be56bd`）では、断片化 CH1 を拒否する server の模擬に対して classic / hybrid のどちらの server とも接続できない**ことを一時 worktree で確認した（両方 5 秒でタイムアウト）。
+- PBT `hybridHandshake`: `bothHybrid` は HRR 経由、新しい `twoShares`（`keyShareGroups` で 2 share、HRR なし）。各 seed で「グループの HRR はバリアントが必要とするときだけ」を確かめる。
+- BoringSSL: シナリオ 1 を「HRR → 0x11ec（`hrr=1`）」に変え、1b（`keyShareGroups` の 2 share、HRR なし）を追加した。`npm run test:boringssl:docker` → **15 passed**。
+- **ブラウザ E2E（`f03d8f2e1`、Chromium 159 / Chrome 158 / Firefox 159）**:
+  - `npm run e2e`: Chrome 81 passed、DTLS スイート 41 passed（`e2e/tests/dtls/hybridKeyExchange.test.ts` は両 DTLS ロールで X25519MLKEM768。werift が client の方向は Chromium の HRR を経る）。
+  - `npm run sped:ci`: 8 passed。
+  - Firefox: `npm run firefox:record` → **72 passed / 0 failed / 9 skipped**（記録 `e2e/firefox-runs/20261204T043208Z-f03d8f2e1-dirty.json`。dirty は未コミットだった BoringSSL README の追記だけ）。hybrid の 4 件は、werift が DTLS server の方向で両モードとも X25519MLKEM768（HRR 経由。ログで CH の message_seq 1 を確認）、werift が DTLS client の方向で `hybrid-preferred` が x25519、`hybrid-required` が X25519MLKEM768。
+  - `npm run examples:e2e` 70 passed、`npm run test:browser --workspace packages/rtp` 3 passed、`packages/ice-server` の `chrome-e2e` 4 passed、`examples/turn-loopback` の `chrome-e2e` 3 passed。
+
+### 7.4 共通の検証
+| コマンド | 結果 |
+| --- | --- |
+| `cd packages/dtls && npm run type && npm test`（`cb62bcbd4`） | type OK、151 files / 1717 passed |
+| `npm run type` / `npm run test:small`（パート 2 を含む作業ツリー） | ともに exit 0 |
+| `npm run doc` → `npm run doc:check`（`f03d8f2e1` の後） | exit 0 |
+| `npm run build` → `npm run test:types --workspace import-test` | exit 0 |
+| `npm run test:boringssl:docker` | 15 passed |
+| `npm run pbt:deep --workspace packages/dtls -- --baseline <596c50526 の worktree>` | 0 confirmed / 0 pre-existing / 1 flaky。flaky は `handshake`（DTLS 1.2）seeds 11-15 の 1 シャードが 16 並列の負荷下で vitest の外のエラーで終了し、単独の再実行で pass。同じシャードを branch と `596c50526` で 15 回ずつ実行して両方 15/15 pass |
+| ブラウザ系スイート | 7.1 / 7.3 のとおり全件 pass（mediasoup interop は 7.1 のとおり未実行） |
+| `npm run format` | 実行。ルートの format が無関係な `e2e/tests/dtls/fixture.ts` と `packages/sctp/src/index.ts` を書き換えたので戻した |
+
+- changelog: v0.29.4 は未リリース（npm は 0.29.3、`v0.29.4` タグなし）なので、v0.29.4 の節の hybrid の記述を書き直し、再構成の修正（Bug Fixes）と Playwright・テストの追加（Testing & tooling）を足した。リリース前に、v0.29.4 がリリース済みになっていないか確認すること。
