@@ -243,9 +243,7 @@ export function createMp4WebmRegister(
             restart: () => liveTracks.size > 0,
             signal: controller.signal,
             // Kinds without a live track are not checked: they leave the register.
-            kinds: [...new Set([...liveTracks].map(({ kind }) => kind))].filter(
-              (kind): kind is MediaKind => kind === "audio" || kind === "video",
-            ),
+            kinds: liveKinds,
           });
         } catch (error) {
           if (released() && !controller.signal.aborted) {
@@ -289,6 +287,12 @@ export function createMp4WebmRegister(
     },
   };
   return register;
+
+  function liveKinds(): MediaKind[] {
+    return [...new Set([...liveTracks].map(({ kind }) => kind))].filter(
+      (kind): kind is MediaKind => kind === "audio" || kind === "video",
+    );
+  }
 
   function validateReplacement(
     player: FilePlayer,

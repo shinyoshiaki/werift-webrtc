@@ -317,11 +317,12 @@ export class PlaybackEngine {
     }: {
       validate?: (playbackTracks: PlaybackTrack[]) => void;
       /**
-       * Only these kinds are bound to the new source (default: every kind the
-       * player has). Other kinds stop being played: a kind nobody checked must
-       * not fail its runner and take the others down.
+       * The kinds to bind to the new source (default: every kind the player
+       * has), read again at the switch. Other kinds stop being played: a kind
+       * nobody checked, or whose track stopped while the source was opening,
+       * must not fail its runner and take the others down.
        */
-      kinds?: PlaybackKind[];
+      kinds?: () => PlaybackKind[];
       restart: () => boolean;
       signal?: AbortSignal;
     },
@@ -331,11 +332,12 @@ export class PlaybackEngine {
     }
     // Kinds the player does not have are ignored: the output tracks stay.
     const existing = buildExistingTrackMap(this.audio, this.video);
+    const openKinds = kinds?.();
     const session = await openPlaybackSession(source, this.streamId, {
       existingTracks: Object.fromEntries(
         Object.entries(existing).filter(
           ([kind]) =>
-            kinds == undefined || kinds.includes(kind as PlaybackKind),
+            openKinds == undefined || openKinds.includes(kind as PlaybackKind),
         ),
       ),
       existingKindsOnly: true,
@@ -353,6 +355,23 @@ export class PlaybackEngine {
       signal?.throwIfAborted();
       if (this.stopped) {
         throw new Error("The media source has already been stopped");
+      }
+      // A kind may have stopped while the source opened: keep only what is
+      // live now, and check that again, synchronously with the switch.
+      const liveKinds = kinds?.();
+      if (liveKinds) {
+        session.playbackTracks = session.playbackTracks.filter(({ track }) =>
+          liveKinds.includes(track.kind as PlaybackKind),
+        );
+        session.runners = session.runners.filter(({ track }) =>
+          liveKinds.includes(track.kind as PlaybackKind),
+        );
+        validate?.(session.playbackTracks);
+        if (session.playbackTracks.length === 0) {
+          throw new Error(
+            "The media source does not contain playable audio or video tracks",
+          );
+        }
       }
     } catch (error) {
       session.input.dispose();

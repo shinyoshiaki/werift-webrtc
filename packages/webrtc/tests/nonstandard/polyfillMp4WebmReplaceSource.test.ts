@@ -1,5 +1,7 @@
 import { readFile } from "fs/promises";
 import { Readable } from "stream";
+import { useOPUS, useVP8 } from "../../src";
+import { createFileMediaPlayer } from "../../src/nonstandard/userMedia";
 import { Vp8RtpPayload } from "../../src";
 import {
   createHangingNodeStream,
@@ -20,6 +22,7 @@ import {
 import {
   arrangeMp4WebmRegister,
   createAvMp4Buffer,
+  createAvWebmBuffer,
   createOpusWebmBuffer,
   waitUntil,
 } from "./userMediaTestUtils";
@@ -392,6 +395,51 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
       local.dispose();
     } finally {
       cleanup();
+    }
+  });
+
+  test("engine: a kind that stopped while the new source opened is not bound, so its codec mismatch cannot stop the remaining track", async () => {
+    // Arrange: VP8+Opus を送るプレイヤー (音声・映像とも live 扱い)。
+    const player = await createFileMediaPlayer({
+      buffer: await createAvWebmBuffer(),
+      loop: true,
+    });
+    player.audio!.codec = useOPUS();
+    player.video!.codec = useVP8();
+    const audio = captureTrackRtp(player.audio!);
+    void player.start();
+    try {
+      await waitUntil(() => audio.packets.length > 0);
+
+      // Act: H264 の MP4 へ差し替える。検証 (1 回目) の後で映像が止まった状態にする。
+      let live: ("audio" | "video")[] = ["audio", "video"];
+      let validations = 0;
+      await player.replaceSource(
+        { buffer: await createAvMp4Buffer() },
+        {
+          restart: () => true,
+          kinds: () => live,
+          validate: (tracks) => {
+            validations += 1;
+            if (validations === 1) {
+              // 映像の codec 違いは live でなくなってから検査される。
+              live = ["audio"];
+              return;
+            }
+            expect(tracks.map(({ track }) => track.kind)).toEqual(["audio"]);
+          },
+        },
+      );
+      await waitUntil(() => audio.sourceChanges.length === 1);
+      const before = audio.packets.length;
+      await sleep(300);
+
+      // Assert: 音声の RTP は止まらない (映像 runner の codec 不一致で巻き添えにならない)。
+      expect(validations).toBe(2);
+      expect(audio.packets.length).toBeGreaterThan(before + 5);
+      audio.dispose();
+    } finally {
+      player.stop();
     }
   });
 

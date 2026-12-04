@@ -99,8 +99,8 @@ class MediaPlayer {
       validate?: (playbackTracks: PlaybackTrack[]) => void;
       restart: () => boolean;
       signal?: AbortSignal;
-      /** Bind only these kinds to the new source. */
-      kinds?: ("audio" | "video")[];
+      /** Kinds to bind to the new source, read again at the switch. */
+      kinds?: () => ("audio" | "video")[];
     },
   ) {
     await this.engine.replaceSource(source, options);
