@@ -94,7 +94,7 @@ export interface PlaybackSession {
 }
 
 /** Start point of one segment, in container seconds. */
-interface SegmentPlan {
+export interface SegmentPlan {
   /**
    * First packet per runner; undefined = the track's first packet, null = the
    * track has nothing at or after the origin (it ended earlier), so it sends
@@ -105,6 +105,8 @@ interface SegmentPlan {
   mediaOrigin: number;
   /** Position of the segment start, seconds from the media start. */
   position: number;
+  /** Session whose packets `startPackets` are (a plan is only valid for it). */
+  session?: PlaybackSession;
 }
 
 /** Packetizer / timeline state of one output track across segments and sources. */
@@ -226,10 +228,14 @@ export class PlaybackEngine {
 
   /**
    * Abort the running run (if any), wait for it, then start a new run from
-   * `position` (undefined = the beginning of the media). Throws once
+   * `position` (undefined = the beginning of the media). `plan` (from
+   * {@link locate}) starts the first segment exactly where that lookup
+   * reported, instead of looking `position` up again: a reported `actual`
+   * looked up again may land elsewhere (an audio packet that starts before
+   * the end of the video finds the old video key frame). Throws once
    * {@link stop} was called.
    */
-  launch(position: number | undefined): PlaybackRun {
+  launch(position: number | undefined, plan?: SegmentPlan): PlaybackRun {
     if (this.stopped) {
       throw new Error("The media source has already been stopped");
     }
@@ -258,8 +264,12 @@ export class PlaybackEngine {
       if (abortController.signal.aborted || this.stopped) {
         return;
       }
-      await this.run(session, abortController, position, (value) =>
-        started.resolve(value),
+      await this.run(
+        session,
+        abortController,
+        position,
+        (value) => started.resolve(value),
+        plan,
       );
     })();
 
@@ -429,15 +439,20 @@ export class PlaybackEngine {
     abortController: AbortController,
     from: number | undefined,
     onStarted: (position: number) => void,
+    firstPlan?: SegmentPlan,
   ) {
     let position = from;
+    let given = firstPlan?.session === session ? firstPlan : undefined;
     do {
-      const plan = await this.planSegment(
-        session,
-        // Position 0 is the start of the file, not a key frame lookup: audio
-        // may begin before the first video key frame.
-        position != undefined && position <= 0 ? undefined : position,
-      );
+      const plan =
+        given ??
+        (await this.planSegment(
+          session,
+          // Position 0 is the start of the file, not a key frame lookup: audio
+          // may begin before the first video key frame.
+          position != undefined && position <= 0 ? undefined : position,
+        ));
+      given = undefined;
       if (abortController.signal.aborted) {
         return;
       }
@@ -537,6 +552,7 @@ export class PlaybackEngine {
         startPackets: session.runners.map(() => undefined),
         mediaOrigin: start,
         position: 0,
+        session,
       };
     }
 
@@ -557,25 +573,35 @@ export class PlaybackEngine {
       audioIndex >= 0
         ? await coveringPacket(session.runners[audioIndex].sink, target)
         : null;
-    // No video at the target (it ended, has not started yet, or is in a gap:
-    // a camera turned off mid-recording) while the audio goes on: start from
-    // the audio at the target instead of jumping back to the last key frame
-    // (or ahead to the next one); the video joins at its next key frame. The
-    // audio goes on when the covering packet ends after the target (a target
-    // inside the last audio packet too) or another packet follows it. A
-    // target at the end of the file (no audio after it) keeps the key frame
-    // rule.
+    // No video for the target while the audio goes on: the video has not
+    // started yet at the target, or it is over by the end of the audio packet
+    // covering the target (a camera turned off mid-recording). Start from
+    // that audio packet instead of jumping back to the last key frame (or
+    // ahead to the next one); the video joins at its next key frame if any.
+    // Judged per audio packet, so looking the reported position (the packet's
+    // start) up again gives the same plan. The audio goes on when the
+    // covering packet ends after the target (a target inside the last audio
+    // packet too) or another packet follows it. A target at the end of the
+    // file (no audio after it) keeps the key frame rule.
+    const audioEnd =
+      audioAtTarget !== null
+        ? await packetEnd(session.runners[audioIndex].sink, audioAtTarget)
+        : Number.NEGATIVE_INFINITY;
     const audioGoesOn =
       audioAtTarget !== null &&
-      ((await packetEnd(session.runners[audioIndex].sink, audioAtTarget)) >
-        target ||
+      (audioEnd > target ||
         (await session.runners[audioIndex].sink.getNextPacket(
           audioAtTarget,
         )) !== null);
     const noVideoAtTarget =
       videoIndex >= 0 &&
       audioGoesOn &&
-      (await coveringPacket(session.runners[videoIndex].sink, target)) === null;
+      ((await coveringPacket(session.runners[videoIndex].sink, target)) ===
+        null ||
+        (await nextPacketAfter(
+          session.runners[videoIndex].sink,
+          audioEnd - SEEK_TOLERANCE_SECONDS,
+        )) === null);
     if (videoIndex >= 0 && !noVideoAtTarget) {
       const sink = session.runners[videoIndex].sink;
       const options = { verifyKeyPackets: true };
@@ -623,6 +649,7 @@ export class PlaybackEngine {
       startPackets,
       mediaOrigin: origin,
       position: Math.max(0, origin - start),
+      session,
     };
   }
 

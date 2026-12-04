@@ -10,6 +10,7 @@ import {
   openPlaybackSession,
   PlaybackEngine,
   PlaybackTimeline,
+  type SegmentPlan,
 } from "./userMedia/playbackEngine";
 
 /**
@@ -65,13 +66,15 @@ export interface RemoteMediaPlayerSeekResult {
    * Position (seconds from the start of the media) of the key frame playback
    * restarts from: the last video key frame at or before `requested` (the
    * first key frame when `requested` is earlier), or for audio-only media the
-   * audio packet covering `requested`. When there is no video at
-   * `requested` while the audio goes on there (the video ended before it, as
-   * a camera turned off mid-recording, or starts after it; `requested` may
-   * also be inside the last audio packet), the audio packet covering
-   * `requested`, and the video joins at its next key frame if any. At the
-   * very end of the file (no audio after it either) the key frame rule
-   * applies. A track that ended before
+   * audio packet covering `requested`. When there is no video for
+   * `requested` while the audio goes on (the video starts after it, or it is
+   * over by the end of the audio packet covering `requested`, as a camera
+   * turned off mid-recording; `requested` may also be inside the last audio
+   * packet), the audio packet covering `requested`, and the video joins at
+   * its next key frame if any. At the very end of the file (no audio after it
+   * either) the key frame rule applies. Seeking to `actual` again gives the
+   * same `actual`, and playback (also a later `play()` after a seek while
+   * paused) starts exactly there. A track that ended before
    * `actual` (audio shorter than video) sends nothing until the next loop: it
    * neither resends its last packet nor delays the other tracks.
    */
@@ -232,6 +235,14 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
   /** Committed position while not playing (seconds). */
   private position = 0;
   /**
+   * The lookup a seek made for {@link position} while not playing: play()
+   * starts exactly there instead of looking the reported `actual` up again,
+   * which can find another start (an audio packet that begins before the end
+   * of the video finds the old video key frame). Valid while `position` is
+   * still that seek's `actual`.
+   */
+  private positionPlan?: SegmentPlan;
+  /**
    * Requested position of a seek still looking up its key frame while not
    * playing. It becomes {@link position} only when that seek succeeds and is
    * the latest; a failed or superseded seek leaves `position` unchanged.
@@ -309,8 +320,14 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     // (a pause() meanwhile keeps the paused position).
     this.seekStartedByPlay = this.pendingSeek?.generation;
     this.pendingSeek = undefined;
+    // Resume exactly where the last seek reported, not a new lookup of it.
+    const plan =
+      this.positionPlan && this.positionPlan.position === from
+        ? this.positionPlan
+        : undefined;
+    this.positionPlan = undefined;
     this.position = from;
-    const run = this.launch(from);
+    const run = this.launch(from, plan);
     this.setState(RemoteMediaPlayerState.playing);
     try {
       await run.started;
@@ -396,10 +413,11 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
       this._state === RemoteMediaPlayerState.playing ||
       endedDuringLookup
     ) {
-      this.launch(actual);
+      this.launch(actual, plan);
       this.setState(RemoteMediaPlayerState.playing);
     } else {
       this.position = actual;
+      this.positionPlan = plan;
       if (this._state === RemoteMediaPlayerState.ended) {
         this.setState(RemoteMediaPlayerState.paused);
       }
@@ -422,8 +440,8 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     this.setState(RemoteMediaPlayerState.stopped);
   }
 
-  private launch(position: number) {
-    const run = this.engine.launch(position);
+  private launch(position: number, plan?: SegmentPlan) {
+    const run = this.engine.launch(position, plan);
     // Errors after the start reach onError; play() also sees startup errors.
     run.startupPending = false;
     this.segment = { position, startedAt: performance.now() };
