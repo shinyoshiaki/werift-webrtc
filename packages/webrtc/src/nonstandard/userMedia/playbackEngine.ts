@@ -111,6 +111,10 @@ interface TrackOutput {
   packetizer?: { codecKey: string; packetizer: Packetizer };
   /** performance.now() at which the last written packet was scheduled. */
   lastScheduledAt?: number;
+  /** performance.now() at which the last written packet's duration ends. */
+  lastEndAt?: number;
+  /** Duration of the last packet with a known duration (ms). */
+  lastDurationMs?: number;
   /**
    * RTP ticks the output runs ahead of real time. A segment boundary cannot
    * step backwards, so a first packet scheduled before the last one leaves a
@@ -434,7 +438,7 @@ export class PlaybackEngine {
       }
       const sourceChanged = this.segmentsStarted > 0;
       this.segmentsStarted += 1;
-      const startedAt = performance.now();
+      const startedAt = this.segmentStartTime(session, plan, sourceChanged);
       this.onSegmentStart.execute(plan.position, startedAt);
       onStarted(plan.position);
       // A failing runner stops its siblings (they would keep writing RTP while
@@ -479,6 +483,35 @@ export class PlaybackEngine {
       }
       position = undefined;
     } while (!abortController.signal.aborted);
+  }
+
+  /**
+   * performance.now() origin of a new segment. On the wallclock timeline a
+   * boundary waits until every track's last written packet has ended (its
+   * first new packet may start before the origin: audio covering the key
+   * frame), so the new packet never overlaps the previous one on the
+   * receiver's timeline and the timestamp step is at least that packet's
+   * duration. The wait is at most about one packet.
+   */
+  private segmentStartTime(
+    session: PlaybackSession,
+    plan: SegmentPlan,
+    sourceChanged: boolean,
+  ) {
+    let startedAt = performance.now();
+    if (this.timeline !== PlaybackTimeline.wallclock || !sourceChanged) {
+      return startedAt;
+    }
+    for (const [index, runner] of session.runners.entries()) {
+      const lastEndAt = this.outputs.get(runner.track)?.lastEndAt;
+      if (lastEndAt == undefined) {
+        continue;
+      }
+      const first = plan.startPackets[index];
+      const dueAtMs = first ? (first.timestamp - plan.mediaOrigin) * 1_000 : 0;
+      startedAt = Math.max(startedAt, lastEndAt - dueAtMs);
+    }
+    return startedAt;
   }
 
   private async planSegment(
@@ -658,6 +691,14 @@ export class TrackPlaybackRunner {
           sourceChangeNotified = true;
         }
         output.lastScheduledAt = scheduledAt;
+        // The last packet of a file may carry no duration: assume the
+        // previous one's (audio packets have a fixed length).
+        const durationMs =
+          packet.duration > 0
+            ? packet.duration * 1_000
+            : (output.lastDurationMs ?? 0);
+        output.lastDurationMs = durationMs;
+        output.lastEndAt = scheduledAt + durationMs;
 
         for (const rtpPacket of packets) {
           this.props.track.writeRtp(rtpPacket);

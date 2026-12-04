@@ -186,7 +186,7 @@ export function createMp4WebmRegister(options: CreateMp4WebmRegisterOptions): Mp
 | --- | --- |
 | まだトラックを取得していない（install 直後、`prepare` だけ済み、取得したトラックが全部止まって player を解放した後） | 次の `prepare` / `createTracks` で新しいソースを開くように、`resolvedFile` / `playerPromise` を捨てて差し替える。`kinds` / `mimeType` は新しいソースから求め直す。install 時にファイルを開かないという今の約束（`polyfill.test.ts:925`）は、作成時だけでなく差し替え時も守る（`replaceSource` はファイルを開かない）。`Promise` はすぐ resolve する |
 | トラックを取得済み（live なトラックがある） | 新しいソースで `Input` を開き、既存の source トラックに結び直す（`selectPlaybackTracks` の `existingTracks`）。開き終えたら、下の互換性チェックと切り替えを 1 回の同期処理で行う（2.6）: 今の run を中断し、新しい segment を先頭から始める（新しい run は旧 run の終了を待ってから送る）。古い `Input` は旧 run が終わってから dispose する。`Promise` は切り替えが確定したら resolve する |
-| `register.stop()` の後 | `InvalidStateError` の `DOMException` で reject する |
+| `register.stop()` の後 | live なトラックがないので、上の「まだトラックを取得していない」と同じく遅延で差し替える。`stop()` は終端にしない（develop と他の組み込み register と同じく、`uninstall()` → 再 install で同じ register を再利用できる）。`stop()` の時点で進行中の `prepare` / `getUserMedia` / `replaceSource` は `AbortError` で reject し、`stop()` の後に player を作らない（14 回目のレビューで、当初の `InvalidStateError` 案を develop との互換性を理由に改めた） |
 
 - **互換性チェック**（live なトラックがあるときだけ。通らなければ reject し、元のソースの再生を続ける）:
   - 新しいソースに、live なトラックの kind（audio / video）がすべてある。足りなければ `NotFoundError`。新しいソースにだけある kind は使わない（`kinds` も増やさない）。
@@ -473,7 +473,7 @@ server.on("connection", async (socket) => {
 - [ ] 3.3 の RTP タイムライン方針を決めて実装し、シーク後に A/V の相対的なずれが大きくならないことをテスト（または Chromium の stats）で確かめる。
 - [ ] 既存の `createFileMediaPlayer` / `createMp4WebmRegister` の挙動が変わらない（既存テストがすべて通る）。両者が同じ内部再生エンジンを使い、`createFileMediaPlayer` は内部 API のまま（`werift/nonstandard` から export されない）。
 - [ ] `createMp4WebmRegister` の戻り値（`Mp4WebmRegister`）に `replaceSource` があり、2.3 の表どおりに動く。トラックを取得していない register では次の `getUserMedia` が新しいソースを使い、`kinds` / `mimeType` も新しいソースのものになる。取得済みのトラックは止まらずに新しいソースの RTP を送り、差し替えの前後で seq / timestamp / VP8 PictureID が連続し、差し替え後最初の映像フレームがキーフレームである。
-- [ ] codec の合わないソース、kind が足りないソース、読めないソース、`stop()` 後の呼び出し、abort、連続呼び出しは、2.3 で決めたエラーで reject され、元のソースの再生が続く。
+- [ ] codec の合わないソース、kind が足りないソース、読めないソース、abort、連続呼び出しは、2.3 で決めたエラーで reject され、元のソースの再生が続く。`register.stop()` は終端でなく、`uninstall()` → 再 install で同じ register が `getUserMedia` に応え、`stop()` 後の `replaceSource` は遅延で差し替える。
 - [ ] `prepare` に失敗した register が、`replaceSource` で正しいソースに直した後の `getUserMedia` で選ばれる（`failedRegisters` の修正）。
 - [ ] 公開宣言 `nonstandard/remoteMediaPlayer.d.ts` が `./userMedia` と mediabunny を import せず、`import-test/type-check.mjs` の除外リストに追加しないまま検査に通る。
 - [ ] 単体テストを `packages/webrtc/tests/nonstandard/` に追加する（AAA と日本語コメント付き）:
@@ -515,7 +515,7 @@ server.on("connection", async (socket) => {
 | --- | --- | --- | --- |
 | live でない kind の codec 指摘の回 #1 | live でない kind の codec が違うソースに差し替えると、その runner の失敗で live なトラックも止まる | 対応済み | 確定時に `kinds()`（live な kind）だけを結び付ける。`polyfillMp4WebmReplaceSource.test.ts`「only audio is live and the new source's video codec differs」 |
 | 同 #2 | 新しいソースに player の kind が 1 つもないと `NotReadableError` になる | 対応済み | 空セッションでも `validate` まで届け `NotFoundError`。同ファイル「a new source without any live kind rejects with NotFoundError」 |
-| 同 軽微 | `register.stop()` 後も `prepare` / `createTracks` が player を作れる | 対応済み | `InvalidStateError` を返す（`mp4Webm.ts`） |
+| 同 軽微 | `register.stop()` 後も `prepare` / `createTracks` が player を作れる | 対応済み（14 回目に方式を変更） | `stop()` の時点で進行中の要求は `AbortError` で reject し、`stop()` の後に player を作らない（`stopGeneration`）。`stop()` 自体は終端にしない（14 回目 #1）。「stop() while a request waits for the player」 |
 | 同 軽微 | `play()` の TSDoc（stop が開始前なら `AbortError`）と実装（`InvalidStateError`）の食い違い | 意図した挙動として文書化 | `RemoteMediaPlayer.play` の TSDoc を実装に合わせた |
 | 同 軽微 | `onError` の TSDoc（seek の失敗も通知）と実装の食い違い | 意図した挙動として文書化 | `onError` の TSDoc を「seek の検索失敗は seek の reject だけ」に修正 |
 | 同 軽微 | request の signal を abort すると register 全体の `ioAbort` が止まる | 対象外 | develop 由来の既存の挙動。差し替え後の新しいソースには波及しない（`getPlayer` が要求時点の controller を取る。`polyfillMp4WebmReplaceSource.test.ts`「an old request's abort does not cancel the new source」） |
@@ -546,3 +546,8 @@ server.on("connection", async (socket) => {
 | 13 回目 #1 | 前の run を待っている間に中断された run（セッション未取得）が、finally で現在のセッションを破棄し、次の run が `kinds` フィルタも `validate` もなしに開き直す | 対応済み | `launch()` の finally は自分が得たセッションだけを解放し、新しい run が使っている現在のセッションは残す。停止時は最後に終わる run が現在のセッションを解放する。`disposeSession` の既定引数をやめた。`polyfillMp4WebmReplaceSource.test.ts`「engine: a run aborted while it still waited for the previous run…」（`ec1cc9aec` では開き直して失敗）、「engine: stop() while a run still waits…」 |
 | 13 回目 #2 | 再生中の seek でキーフレーム検索中に終端へ達すると `paused` になる | 対応済み | 再生中に始めた seek は、検索中に `ended` になっても `actual` から再生を続ける（pause / エラーは優先）。TSDoc に明記。`remoteMediaPlayer.test.ts`「seek while playing that reaches the end during the lookup…」（`ec1cc9aec` では `paused` で失敗） |
 | 13 回目 #3 | live でない kind が非対応コーデック（AAC など）の新ソースは `NotReadableError` になり、TSDoc の「whatever their codec」と読み違えうる | 意図した挙動として文書化 | 最初に開くときと同じく読めないファイルとして扱う。`Mp4WebmRegister.replaceSource` の TSDoc・`docs/polyfill/guide.md`・changelog に、対象はサポートするコーデックに限ることと `NotReadableError` を明記。guide に抜けていた「live でない kind は `kinds` から外れる」も追記（台帳の既存行の根拠と一致させた） |
+| 14 回目 #1 | `stop()` が終端になり、`uninstall()` → 再 install で mp4/webm register が使えない（develop からの挙動変更） | 対応済み | develop と他の register に合わせ、`stop()` を再利用可能に戻した（進行中の要求は `AbortError`、`ioAbort` は作り直す）。2.3 の表と完了条件、TSDoc・`docs/polyfill/guide.md`・changelog を更新。`polyfillMp4WebmReplaceSource.test.ts`「uninstall then install again…」（`e3b8f58f2` では失敗）、行列 `registerStop` は stop 後の差し替えと取得を確認 |
+| 14 回目 #2 | wallclock の step が直前パケットの開始時刻から数えられ、境界で新しい 1 パケット目が直前パケットと重なる | 対応済み | wallclock の境界では、新しいセグメントの開始を各トラックの直前パケットの終端まで待つ（最大で約 1 パケット）。duration のない最後のパケットは直前の長さを使う。`remoteMediaPlayer.test.ts`「seek and loop boundaries never overlap…」（`e3b8f58f2` では失敗） |
+| 14 回目 #3 | 検索中に `play()` が保留位置を使った seek が、検索完了後にもう一度 launch する | 対応済み | `play()` が使った seek は検索完了後に再 launch しない。TSDoc に「`play()` は保留位置からすぐ始める」を明記。「seek while not playing…」で launch が 1 回だけであることを確認（`e3b8f58f2` では失敗） |
+| 14 回目 #4 | example の `startIfReady` が `play()` の `AbortError` を error として転送する | 対応済み | `startIfReady` でも `AbortError` を除外（`onmessage` と同じ） |
+| 14 回目 #5 | mono Opus のファイルは channels チェックで再生できない | 意図した挙動として文書化 | develop からある制約。`RemoteMediaPlayer` の TSDoc と changelog に「Opus は stereo が必要」と明記 |

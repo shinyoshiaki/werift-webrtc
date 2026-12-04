@@ -7,6 +7,7 @@ import {
   PlaybackEngine,
   PlaybackTimeline,
 } from "../../src/nonstandard/userMedia/playbackEngine";
+import { createMp4WebmRegister, installPolyfill } from "../../src/polyfill";
 import {
   createHangingNodeStream,
   expectDomException,
@@ -67,6 +68,63 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
         navigator.mediaDevices.getUserMedia({ video: true }),
       ).rejects.toMatchObject({ name: "NotFoundError" });
     } finally {
+      cleanup();
+    }
+  });
+
+  test("uninstall then install again: the same register serves getUserMedia again (stop is not terminal)", async () => {
+    // Arrange: 録画 A の register を install して映像を取得する。
+    const a = await record({ tag: 1, seconds: 1 });
+    const register = createMp4WebmRegister({ path: a.path, loop: true });
+    const first = installPolyfill({ mediaRegister: [register] });
+    const tracks: MediaStreamTrack[] = [];
+    try {
+      const before = await navigator.mediaDevices.getUserMedia({ video: true });
+      tracks.push(...(before.getTracks() as MediaStreamTrack[]));
+
+      // Act: uninstall (register.stop()) してから同じ register をもう一度 install し、映像を取得する。
+      first();
+      const second = installPolyfill({ mediaRegister: [register] });
+      try {
+        const after = await navigator.mediaDevices.getUserMedia({
+          video: true,
+        });
+        const [video] = after.getTracks() as MediaStreamTrack[];
+        tracks.push(video);
+        const local = captureTrackRtp(video);
+        await waitUntil(() => local.packets.length > 0);
+        local.dispose();
+
+        // Assert: 1 回目のトラックは uninstall で終わり、2 回目の取得は live で RTP が流れる。
+        expect(tracks[0].readyState).toBe("ended");
+        expect(video.readyState).toBe("live");
+      } finally {
+        second();
+      }
+    } finally {
+      for (const track of tracks) {
+        track.stop();
+      }
+    }
+  });
+
+  test("stop() while a request waits for the player: the request rejects with AbortError and no player is started after the stop", async () => {
+    // Arrange: 終わらない stream の register。
+    const stream = createHangingNodeStream();
+    const { register, cleanup } = arrangeMp4WebmRegister({ stream });
+    try {
+      // Act: 読み込み中の要求を出してから stop する。
+      const pending = register
+        .createTracks({ kind: "video", deviceId: "", constraints: {} })
+        .catch((error) => error);
+      await sleep(30);
+      register.stop();
+      const outcome = await pending;
+
+      // Assert: 待っていた要求は AbortError で終わる。
+      expectDomException(outcome, "AbortError");
+    } finally {
+      register.stop();
       cleanup();
     }
   });
@@ -217,7 +275,7 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
     }
   });
 
-  test("abort, overlapping calls and stop: cancelled calls reject with AbortError, the last call wins, stop rejects with InvalidStateError", async () => {
+  test("abort, overlapping calls and stop: cancelled calls reject with AbortError, the last call wins, and replaceSource after stop switches lazily", async () => {
     // Arrange: 録画 A を取得して再生する。
     const a = await record({ tag: 1 });
     const b = await record({ tag: 2 });
@@ -252,12 +310,13 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
         index: 0,
       });
 
-      // Act / Assert: stop 後は InvalidStateError。
+      // Act: stop した後に差し替える。
       register.stop();
-      expectDomException(
-        await register.replaceSource({ path: a.path }).catch((e) => e),
-        "InvalidStateError",
-      );
+      await register.replaceSource({ path: a.path });
+
+      // Assert: stop は終端ではなく、live なトラックがないので遅延で差し替わる (kinds は A のもの)。
+      expect(video!.readyState).toBe("ended");
+      expect(register.kinds).toEqual(["audio", "video"]);
       local.dispose();
     } finally {
       cleanup();

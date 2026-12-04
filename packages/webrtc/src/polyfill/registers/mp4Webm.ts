@@ -104,8 +104,8 @@ export interface Mp4WebmRegister extends MediaRegister {
    *   the abort reason. Cancellation is only possible before the switch is
    *   committed: the checks and the switch run in one synchronous step after
    *   the new source opened, and a call whose switch happened resolves even
-   *   if it is aborted afterwards. After `stop()` it rejects with
-   *   `InvalidStateError`.
+   *   if it is aborted afterwards. After `stop()` there is no live track, so
+   *   a call switches lazily.
    *
    * There is no end-of-media notification yet, so a playlist has to schedule
    * the next `replaceSource` itself.
@@ -114,7 +114,13 @@ export interface Mp4WebmRegister extends MediaRegister {
     source: Mp4WebmSource,
     options?: Mp4WebmReplaceSourceOptions,
   ): Promise<void>;
-  /** Stops every acquired track and releases the player; terminal. */
+  /**
+   * Stops every acquired track and releases the player (called by the
+   * polyfill's uninstall). Pending `prepare` / `getUserMedia` / `replaceSource`
+   * calls reject with `AbortError`. Not terminal: the register can be
+   * installed again, and the next `prepare` / `getUserMedia` opens the current
+   * source again (a `stream` source only if it was read to the end before).
+   */
   stop(): void;
 }
 
@@ -137,7 +143,12 @@ export function createMp4WebmRegister(
   /** Bumped when the source changes; stale player setups are discarded. */
   let sourceGeneration = 0;
   let started = false;
-  let stopped = false;
+  /**
+   * Bumped by stop(). stop() is not terminal (uninstall, then install again
+   * reuses the register, as the other registers): it only cancels what is in
+   * flight, and requests made before it must not create a player after it.
+   */
+  let stopGeneration = 0;
   const liveTracks = new Set<MediaStreamTrack>();
   let ioAbort = new AbortController();
   let pendingReplace: AbortController | undefined;
@@ -153,22 +164,18 @@ export function createMp4WebmRegister(
     groupId: options.groupId,
     label: options.label,
     async prepare() {
-      if (stopped) {
-        throw createWebRtcDomException(
-          "InvalidStateError",
-          "the mp4/webm register has been stopped",
-        );
-      }
       await getPlayer();
     },
     async createTracks(request: MediaGetUserMediaRequest) {
-      if (stopped) {
+      const stopAt = stopGeneration;
+      const player = await getPlayer(request.signal);
+      if (stopAt !== stopGeneration) {
+        // stop() came while this request waited: do not start a player after it.
         throw createWebRtcDomException(
-          "InvalidStateError",
+          "AbortError",
           "the mp4/webm register has been stopped",
         );
       }
-      const player = await getPlayer(request.signal);
       const sourceTrack =
         request.kind === "audio" ? player.audio : player.video;
       if (!sourceTrack || !kinds.includes(request.kind)) {
@@ -198,12 +205,6 @@ export function createMp4WebmRegister(
       return [track];
     },
     async replaceSource(next, replaceOptions = {}) {
-      if (stopped) {
-        throw createWebRtcDomException(
-          "InvalidStateError",
-          "the mp4/webm register has been stopped",
-        );
-      }
       const nextSource = pickSource(next as CreateMp4WebmRegisterOptions);
       if (replaceOptions.signal?.aborted) {
         throw toAbortError(replaceOptions.signal.reason);
@@ -297,8 +298,10 @@ export function createMp4WebmRegister(
       }
     },
     stop() {
-      stopped = true;
+      stopGeneration += 1;
+      // Stop reading the current source; later requests use a fresh controller.
       ioAbort.abort();
+      ioAbort = new AbortController();
       pendingReplace?.abort(
         createWebRtcDomException(
           "AbortError",
@@ -416,6 +419,7 @@ export function createMp4WebmRegister(
       signal?.addEventListener("abort", onAbort, { once: true });
     }
     const generation = sourceGeneration;
+    const stopAt = stopGeneration;
     const current = source;
     playerPromise ??= (async () => {
       try {
@@ -445,7 +449,7 @@ export function createMp4WebmRegister(
         // The player was released (replaceSource switched sources, or the
         // last track stopped) while this request waited for it.
         player.stop();
-        if (stopped) {
+        if (stopAt !== stopGeneration) {
           throw createWebRtcDomException(
             "AbortError",
             "the mp4/webm register has been stopped",

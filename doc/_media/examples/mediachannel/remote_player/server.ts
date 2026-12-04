@@ -107,7 +107,12 @@ server.on("connection", async (socket) => {
       hasVideo: player.video != undefined,
     });
     if (player.state === "idle") {
-      player.play().catch(reportError);
+      player.play().catch((error) => {
+        // pause() right after the start rejects play() with AbortError: not an error.
+        if ((error as Error)?.name !== "AbortError") {
+          reportError(error);
+        }
+      });
     } else {
       sendPosition();
     }

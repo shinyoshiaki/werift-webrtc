@@ -99,6 +99,9 @@ export interface RemoteMediaPlayerSeekResult {
  *   peer connection only offers / accepts that codec for them; an answer
  *   without it is reported through `onError` and the player goes back to
  *   `paused`; `play()` itself has already resolved by then.
+ * - Opus audio has to be stereo: Opus is always negotiated with 2 channels,
+ *   and the channel check rejects mono Opus files (the same limitation as the
+ *   `werift/polyfill` mp4/webm register).
  */
 export interface RemoteMediaPlayer {
   /** Audio track, when the file has one. */
@@ -145,9 +148,10 @@ export interface RemoteMediaPlayer {
    * reaches its end while the key frame is looked up), paused / idle
    * (only moves the position) and ended (moves to `paused`). While not
    * playing, `currentTime` reports the requested position during the key
-   * frame lookup and `play()` starts from it; the position is committed only
-   * when the seek succeeds and is the latest, so a failed or superseded seek
-   * leaves it unchanged. When seeks overlap, the last one wins and earlier
+   * frame lookup and `play()` starts from it right away (the seek then does
+   * not restart playback a second time when its lookup ends); otherwise the
+   * position is committed only when the seek succeeds and is the latest, so a
+   * failed or superseded seek leaves it unchanged. When seeks overlap, the last one wins and earlier
    * unresolved ones reject with `AbortError`. Rejects with `TypeError` for
    * non-finite positions and `InvalidStateError` after `stop()`.
    */
@@ -221,6 +225,11 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
    * the latest; a failed or superseded seek leaves `position` unchanged.
    */
   private pendingSeek?: { generation: number; position: number };
+  /**
+   * Generation of the pending seek whose position play() already started
+   * from: that seek must not restart the same key frame when its lookup ends.
+   */
+  private seekStartedByPlay?: number;
   /** Running segment while playing: start position and performance.now() origin. */
   private segment = { position: 0, startedAt: 0 };
   private seekGeneration = 0;
@@ -266,7 +275,11 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
       // Like HTMLMediaElement while seeking: report the requested position.
       return this.pendingSeek?.position ?? this.position;
     }
-    const elapsed = (performance.now() - this.segment.startedAt) / 1_000;
+    // A wallclock boundary may start the segment a little in the future.
+    const elapsed = Math.max(
+      0,
+      (performance.now() - this.segment.startedAt) / 1_000,
+    );
     return clamp(this.segment.position + elapsed, 0, this.duration);
   }
 
@@ -279,6 +292,7 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     const from =
       this.pendingSeek?.position ??
       (this._state === RemoteMediaPlayerState.ended ? 0 : this.position);
+    this.seekStartedByPlay = this.pendingSeek?.generation;
     this.position = from;
     const run = this.launch(from);
     this.setState(RemoteMediaPlayerState.playing);
@@ -334,6 +348,9 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
       plan = await this.engine.locate(requested);
     } catch (error) {
       settlePending();
+      if (this.seekStartedByPlay === generation) {
+        this.seekStartedByPlay = undefined;
+      }
       // stop() disposes the Input under the lookup: report it as stopped.
       this.assertNotStopped();
       throw error;
@@ -351,7 +368,15 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     // user). pause() / an error during the lookup still win.
     const endedDuringLookup =
       wasPlaying && this._state === RemoteMediaPlayerState.ended;
-    if (this._state === RemoteMediaPlayerState.playing || endedDuringLookup) {
+    const startedByPlay = this.seekStartedByPlay === generation;
+    this.seekStartedByPlay = undefined;
+    if (startedByPlay && this._state === RemoteMediaPlayerState.playing) {
+      // play() during the lookup already started from this seek's key frame:
+      // restarting it would only send the same key frame again.
+    } else if (
+      this._state === RemoteMediaPlayerState.playing ||
+      endedDuringLookup
+    ) {
       this.launch(actual);
       this.setState(RemoteMediaPlayerState.playing);
     } else {

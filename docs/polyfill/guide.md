@@ -395,8 +395,14 @@ await clip.replaceSource({ path: "./media/second.webm" });
   register has, even when that kind is not live, as when the register opens
   the file first. A newer call,
   `signal` or `register.stop()` cancels a pending call with `AbortError`
-  (whatever the abort reason), and after `stop()` it rejects with
-  `InvalidStateError`. On every rejection the current source keeps playing.
+  (whatever the abort reason). On every rejection the current source keeps
+  playing.
+- **`register.stop()` is not terminal.** The polyfill's uninstall calls it: it
+  stops the acquired tracks and cancels pending `getUserMedia` /
+  `replaceSource` calls (`AbortError`). The same register can be installed
+  again; the next `getUserMedia` opens the current source again (a `stream`
+  source only if it had been read to the end), and a `replaceSource` after
+  `stop()` switches lazily because no track is live.
 - **Cancellation ends at the switch.** The new file is opened first; then the
   checks and the switch run in one synchronous step. An abort before that
   step rejects and leaves the current source playing; once the switch happened

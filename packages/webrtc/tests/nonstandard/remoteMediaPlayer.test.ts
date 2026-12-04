@@ -212,16 +212,21 @@ describe("nonstandard/remoteMediaPlayer", () => {
       // Act: 検索中に play() する。
       const releaseThird = holdLookup();
       const third = player.seek(3.5);
+      const launch = vi.spyOn(PlaybackEngine.prototype, "launch");
       await player.play();
       const startedAt = player.currentTime;
       releaseThird();
       const result = await third;
+      const launches = launch.mock.calls.length;
+      launch.mockRestore();
 
       // Assert: play() は検索中のシークの位置 (3.5 以前のキーフレーム = 3 秒) から始まり、再生を続ける。
       expect(startedAt).toBeGreaterThanOrEqual(2.9);
       expect(startedAt).toBeLessThan(3.5);
       expect(result.actual).toBeCloseTo(3, 1);
       expect(player.state).toBe("playing");
+      // Assert: 検索が終わってもシークは同じキーフレームから再開し直さない (launch は play() の 1 回だけ)。
+      expect(launches).toBe(1);
     } finally {
       locate.mockRestore();
       await cleanup();
@@ -618,6 +623,41 @@ describe("nonstandard/remoteMediaPlayer", () => {
       ).toBeLessThan(20);
       audio.dispose();
       video.dispose();
+    } finally {
+      await peers.close();
+      await cleanup();
+    }
+  });
+
+  test("seek and loop boundaries never overlap the previous audio packet on the receiver's timeline", async () => {
+    // Arrange: キーフレームが音声の境界に乗らない 2 秒の録画を loop で開き、werift の受信側につなぐ。
+    const { player, cleanup } = await createRecordedPlayer(
+      { seconds: 2, keyframeIntervalFrames: 25 },
+      { loop: true },
+    );
+    const peers = await connectPlayer(player);
+    try {
+      await waitUntil(() => !!peers.remote.audio);
+      const audio = captureTrackRtp(peers.remote.audio!);
+
+      // Act: 再生しながらシークを 15 回繰り返し、ループの境界もまたぐ。
+      await player.play();
+      await sleep(300);
+      for (let i = 0; i < 15; i++) {
+        await player.seek(0.2 + ((i * 0.37) % 1.6));
+        await sleep(45);
+      }
+      await sleep(2_200);
+
+      // Assert: 受信した音声の連続するパケットは、必ず 1 パケット (20 ms = 960 tick) 以上離れる (重ならない)。
+      const timestamps = audio.packets.map(
+        ({ packet }) => packet.header.timestamp,
+      );
+      expect(timestamps.length).toBeGreaterThan(50);
+      for (let i = 1; i < timestamps.length; i++) {
+        expect((timestamps[i] - timestamps[i - 1]) >>> 0 >= 960).toBe(true);
+      }
+      audio.dispose();
     } finally {
       await peers.close();
       await cleanup();

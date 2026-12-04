@@ -43,7 +43,7 @@ type Interruption =
 interface Expectation {
   /** Outcome of the interrupted replaceSource call. */
   replace: "resolve" | "AbortError";
-  /** Recording tag the video tracks send afterwards; undefined = register stopped. */
+  /** Recording tag the video tracks send afterwards; undefined = register stopped (then reused). */
   tag?: 1 | 2 | 3;
   /** Outcome of the interruption itself, when it is an operation. */
   interruption?: "resolve" | "NotFoundError" | "NotReadableError";
@@ -189,13 +189,17 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource races (interrupt
         }
 
         if (expected.tag === undefined) {
-          // Assert: register.stop() の後はトラックが終わり、以後の差し替えは InvalidStateError。
+          // Assert: register.stop() の後はトラックが終わる。
           expect(tracks.every((track) => track.readyState === "ended")).toBe(
             true,
           );
+          // Act / Assert: stop は終端ではない。live なトラックがないので差し替えは遅延で resolve し、次の取得は B を送る。
           expect(
             outcomeName(await settle(register.replaceSource({ path: b.path }))),
-          ).toBe("InvalidStateError");
+          ).toBe("resolve");
+          const fresh = await take({ video: true });
+          await expectRtpWithin(fresh.video!, 1_000);
+          await expectVideoTag(fresh.video!, 2);
           return;
         }
 
