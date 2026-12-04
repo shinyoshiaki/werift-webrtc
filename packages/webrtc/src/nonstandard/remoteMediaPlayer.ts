@@ -97,7 +97,8 @@ export interface RemoteMediaPlayerSeekResult {
  *   produce a new key frame. Seek to `currentTime` to resend one.
  * - The track codecs are fixed by the file (`MediaStreamTrack.codec`), so a
  *   peer connection only offers / accepts that codec for them; an answer
- *   without it makes `play()` fail.
+ *   without it is reported through `onError` and the player goes back to
+ *   `paused`; `play()` itself has already resolved by then.
  */
 export interface RemoteMediaPlayer {
   /** Audio track, when the file has one. */
@@ -304,10 +305,11 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     }
 
     const plan = await this.engine.locate(requested);
+    // stop() bumps seekGeneration too: report it as stopped, not superseded.
+    this.assertNotStopped();
     if (generation !== this.seekGeneration) {
       throw createAbortError("The seek was superseded by a newer seek");
     }
-    this.assertNotStopped();
 
     const actual = plan.position;
     if (this._state === RemoteMediaPlayerState.playing) {
