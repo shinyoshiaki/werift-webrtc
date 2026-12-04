@@ -7,8 +7,8 @@ not, and how to configure werift and your application around it. It is written
 for people who run werift in production (SFUs, media servers, gateways, bots)
 and are asked to move away from elliptic-curve cryptography early.
 
-Checked on 2026-12-03 with werift (this repository), Node.js 24.22 / OpenSSL
-3.5.9, Chromium 156, Google Chrome 158 and Firefox 157.
+Checked on 2026-12-04 with werift (this repository), Node.js 24.22 / OpenSSL
+3.5.9, Chromium 159, Google Chrome 158 and Firefox 159.
 
 ## Summary
 
@@ -174,8 +174,19 @@ const pc = new RTCPeerConnection({
 });
 ```
 
-Chrome 149+ and Firefox negotiate X25519MLKEM768 with this. A peer without
+Chrome 149+ negotiates X25519MLKEM768 with this in both DTLS roles, and so
+does Firefox when werift is the DTLS server. When Firefox 158+ is the DTLS
+server (werift answers its offer), it keeps X25519: it uses a group the client
+sent a share for and ranks X25519 first. Use the strict policy below when the
+key exchange must be post-quantum in that direction too. A peer without
 DTLS 1.3 or without the hybrid group still connects, with classical ECDHE.
+
+As DTLS client, werift lists X25519MLKEM768 first but sends only an X25519
+key share, so its first ClientHello fits one datagram (some servers, such as
+wolfSSL by default, refuse a fragmented first ClientHello, and large first
+ClientHellos have stalled on TURN relay-only paths). A server that prefers the
+hybrid group (werift, Chrome) asks for it with a HelloRetryRequest: one more
+round trip, then a ~1.5 KB ClientHello in two datagrams.
 
 ### Strict policy (post-quantum key exchange required)
 
@@ -209,6 +220,9 @@ for (const report of stats.values()) {
   `getStats()`.
 - Browsers that fail this policy: Chrome before 149 (classical groups or DTLS
   1.2 only) and any browser with DTLS 1.3 turned off.
+- As DTLS client, the first ClientHello carries the ~1.5 KB hybrid key share
+  and spans two datagrams, so a server that refuses a fragmented first
+  ClientHello (wolfSSL by default) cannot be reached.
 
 ## Checklist for applications and operators
 
@@ -240,14 +254,14 @@ werift cannot enforce these; your application and deployment must.
 
 ## Browser support
 
-Checked 2026-12-03 against real browsers (the ClientHello they send to werift)
+Checked 2026-12-04 against real browsers (the ClientHello they send to werift)
 and their source code.
 
 | | Chrome / Chromium | Firefox |
 | --- | --- | --- |
 | DTLS 1.3 in WebRTC | Default since 149 | Default since 127 |
 | X25519MLKEM768 (key exchange) | Offered first by default since 149 (hybrid + X25519 shares) | Listed; 146–157 also send the hybrid share, 158+ send only X25519 (werift answers with a HelloRetryRequest) |
-| Negotiated with werift (E2E) | Yes: Chromium 156, Chrome 158, werift as DTLS client and server | Yes: Firefox 157, werift as DTLS client and server |
+| Negotiated with werift (E2E) | Yes: Chromium 159, Chrome 158, werift as DTLS client and server | Firefox 159: yes with werift as DTLS server (HelloRetryRequest); with werift as DTLS client, `"hybrid-preferred"` ends with X25519 (Firefox as server uses the X25519 share) and `"hybrid-required"` gets X25519MLKEM768 |
 | Post-quantum signatures (ML-DSA) in WebRTC | No: `generateCertificate()` accepts only ECDSA / RSA; `signature_algorithms` has no ML-DSA | No: same; NSS supports ML-DSA for TLS, enabled only in Nightly HTTPS |
 
 Details and sources: `packages/dtls/tests/e2e/boringssl/README.md`. Browser

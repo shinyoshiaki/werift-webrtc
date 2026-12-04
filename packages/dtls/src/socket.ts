@@ -16,6 +16,7 @@ import { exportKeyingMaterial } from "./cipher/prf";
 import { HandshakeVerificationError } from "./cipher/signature12";
 import { SessionType, type SessionTypes } from "./cipher/suites/abstract";
 import {
+  assertDtls13KeyShareGroups,
   assertDtls13NamedGroups,
   isHybridNamedGroup,
 } from "./cipher/tls13/keyExchange";
@@ -215,6 +216,12 @@ export class DtlsSocket {
       assertDtls12Mtu(this.options.mtu);
     }
     assertNamedGroupsOption(
+      this.options.namedGroups,
+      this.protocolVersions,
+      (this.options as DtlsInternalOptions).isX25519MLKEM768Supported,
+    );
+    assertKeyShareGroupsOption(
+      this.options.keyShareGroups,
       this.options.namedGroups,
       this.protocolVersions,
       (this.options as DtlsInternalOptions).isX25519MLKEM768Supported,
@@ -2318,13 +2325,18 @@ export interface Options {
    *
    * Hybrid post-quantum key exchange (opt-in, DTLS 1.3 only):
    * - preferred: `[HybridNamedGroup.X25519MLKEM768, NamedCurveAlgorithm.x25519_29,
-   *   NamedCurveAlgorithm.secp256r1_23]` — the client sends X25519MLKEM768 and
-   *   X25519 shares; a peer without hybrid support completes with X25519.
+   *   NamedCurveAlgorithm.secp256r1_23]` — the client lists X25519MLKEM768
+   *   first but sends only an X25519 share in its first ClientHello (one
+   *   datagram, also for servers that refuse a fragmented first
+   *   ClientHello): a server that prefers the hybrid group asks for it with a
+   *   HelloRetryRequest (one more round trip), a peer without hybrid support
+   *   completes with X25519. `keyShareGroups` changes the shares sent.
    * - required: `[HybridNamedGroup.X25519MLKEM768]` — a peer without hybrid
    *   support fails with handshake_failure (never a silent ECDHE fallback).
    *
    * Only the key exchange is post-quantum; certificates, CertificateVerify and
-   * fingerprints stay RSA / ECDSA. The hybrid ClientHello (~1.5 KB) and
+   * fingerprints stay RSA / ECDSA. A ClientHello with the hybrid share
+   * (~1.5 KB: required mode, or after a HelloRetryRequest) and the hybrid
    * ServerHello (~1.2 KB) span several datagrams at the default mtu.
    * X25519MLKEM768 needs ML-KEM-768 in `node:crypto` (Node.js 24.7+ with
    * OpenSSL 3.5+); on other runtimes, and without DTLS 1.3 in
@@ -2334,6 +2346,22 @@ export interface Options {
    * @see tests/e2e/self13_hybrid.test.ts "client hybrid required × classic server fails with handshake_failure"
    */
   namedGroups?: readonly Dtls13NamedGroups[];
+  /**
+   * DTLS 1.3 client: the groups whose key shares the first ClientHello
+   * carries, in this order (like BoringSSL's `SSL_set1_client_key_shares`).
+   * Each must be one of `namedGroups` (default X25519, P-256), without
+   * duplicates and not empty; otherwise the constructor throws (also with
+   * DTLS 1.3 missing from `protocolVersions`). Default: the first group of
+   * `namedGroups`, except that a hybrid group followed by classic groups
+   * sends only the first classic share (see `namedGroups`).
+   * `[X25519MLKEM768, X25519]` sends both shares, so a server that prefers
+   * the hybrid group needs no HelloRetryRequest, at the cost of a ~1.5 KB
+   * first ClientHello in two datagrams. A `DtlsServer` validates it the same
+   * way and does not use it.
+   * @see tests/e2e/self13_hybrid.test.ts "keyShareGroups [X25519MLKEM768, X25519] sends both shares and needs no HelloRetryRequest"
+   * @see tests/cipher/tls13/keyExchange.test.ts "assertDtls13KeyShareGroups rejects %s"
+   */
+  keyShareGroups?: readonly Dtls13NamedGroups[];
   /**
    * Max UDP payload (bytes) of a handshake datagram (default 1200, capped to
    * 65507). DTLS 1.2: an integer of at least 60, else the constructor throws;
@@ -2428,6 +2456,31 @@ function assertNamedGroupsOption(
     );
   }
   assertDtls13NamedGroups(namedGroups, hybridSupported);
+}
+
+/**
+ * Constructor check of `Options.keyShareGroups`: DTLS 1.3 only, and a
+ * non-empty list of distinct `namedGroups` entries
+ * ({@link assertDtls13KeyShareGroups}).
+ * @see tests/cipher/tls13/keyExchange.test.ts "assertDtls13KeyShareGroups rejects %s"
+ */
+function assertKeyShareGroupsOption(
+  keyShareGroups: readonly number[] | undefined,
+  namedGroups: readonly number[] | undefined,
+  protocolVersions: readonly DtlsVersion[],
+  hybridSupported?: () => boolean,
+): void {
+  if (keyShareGroups === undefined) return;
+  if (!protocolVersions.includes(DtlsVersion.V1_3)) {
+    throw new Error(
+      "keyShareGroups: key shares are DTLS 1.3 only; add DtlsVersion.V1_3 to protocolVersions",
+    );
+  }
+  assertDtls13KeyShareGroups(
+    keyShareGroups,
+    namedGroups?.length ? namedGroups : undefined,
+    hybridSupported,
+  );
 }
 
 export { DtlsVersion };

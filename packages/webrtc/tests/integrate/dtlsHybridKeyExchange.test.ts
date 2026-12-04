@@ -176,7 +176,7 @@ describe("PeerConfig.dtls.keyExchange (DTLS 1.3 X25519MLKEM768)", () => {
     30_000,
   );
 
-  test("SPED carries the fragmented hybrid ClientHello / ServerHello in ICE Binding and negotiates X25519MLKEM768", async () => {
+  test("SPED carries the HelloRetryRequest and the fragmented hybrid ClientHello / ServerHello in ICE Binding and negotiates X25519MLKEM768", async () => {
     // Arrange: SPED + DTLS 1.3 + hybrid-preferred の 2 者と、SPED L1 flight の記録
     const flights = recordSpedL1Flights();
     const { pc1, pc2, close } = createKeyExchangePeers(
@@ -192,7 +192,8 @@ describe("PeerConfig.dtls.keyExchange (DTLS 1.3 X25519MLKEM768)", () => {
       const rtp = await sendRtpUntil(track1, "sped-media", receivedBy2);
 
       // Assert: SPED のまま（fallback せず）hybrid グループで接続し、
-      // CH / SH はそれぞれ複数断片として L1 (ICE Binding) で運ばれた
+      // X25519 の share だけの CH1 → HelloRetryRequest → hybrid の CH2 (message_seq 1) が
+      // L1 (ICE Binding) で運ばれ、CH2 / SH はそれぞれ複数断片だった
       expect(ping).toBe("sped-hybrid");
       expect(rtp.toString()).toBe("sped-media");
       for (const pc of [pc1, pc2]) {
@@ -202,6 +203,7 @@ describe("PeerConfig.dtls.keyExchange (DTLS 1.3 X25519MLKEM768)", () => {
           warpTlsGroup: stats.warpTlsGroup,
         }).toEqual({ warpSpedState: "active", warpTlsGroup: "X25519MLKEM768" });
       }
+      expect(flights.clientHelloSequences()).toEqual([0, 1]);
       const hellos = flights.maxHelloFragments();
       expect(hellos.clientHello).toBeGreaterThan(1);
       expect(hellos.serverHello).toBeGreaterThan(1);

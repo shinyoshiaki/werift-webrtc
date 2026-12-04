@@ -160,16 +160,17 @@ npm run test:boringssl:docker   # clone + build + test inside Docker
 werift `namedGroups`: hybrid preferred = `[0x11ec, 29, 23]`, hybrid required =
 `[0x11ec]`, classic first = `[29, 0x11ec]`.
 
-| #   | werift                                            | BoringSSL (`dtls13_echo`)                                        | Expected                                                                            | Result |
-| --- | ------------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------ |
-| 1   | client, hybrid preferred (shares 0x11ec + X25519) | server `--groups X25519MLKEM768:X25519`                          | 0x11ec, no HRR                                                                      | pass   |
-| 2   | server, hybrid preferred                          | client `--groups X25519MLKEM768:X25519` (shares 0x11ec + X25519) | 0x11ec, no HRR                                                                      | pass   |
-| 3   | client, hybrid required (share 0x11ec only)       | server `--groups X25519MLKEM768:X25519`                          | 0x11ec                                                                              | pass   |
-| 4   | client, hybrid preferred                          | server `--groups X25519`                                         | fallback to X25519 (29), no HRR                                                     | pass   |
-| 5   | server, hybrid preferred                          | client `--groups X25519`                                         | X25519 (29)                                                                         | pass   |
-| 6   | client, classic first (share X25519 only)         | server `--groups X25519MLKEM768:X25519 --server-preference`      | HRR to 0x11ec, CH2 with the 1216-byte share                                         | pass   |
-| 7   | server, hybrid preferred                          | client `--groups X25519MLKEM768:X25519 --key-shares X25519`      | werift HRR to 0x11ec                                                                | pass   |
-| 8   | client, hybrid required                           | server `--groups X25519`                                         | no downgrade: BoringSSL `NO_SHARED_GROUP`, werift gets alert 40 (handshake_failure) | pass   |
+| #   | werift                                                      | BoringSSL (`dtls13_echo`)                                        | Expected                                                                            | Result |
+| --- | ----------------------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------ |
+| 1   | client, hybrid preferred (share X25519 only)                | server `--groups X25519MLKEM768:X25519`                          | HRR to 0x11ec (`hrr=1`)                                                             | pass   |
+| 1b  | client, hybrid preferred, `keyShareGroups` [0x11ec, X25519] | server `--groups X25519MLKEM768:X25519`                          | 0x11ec, no HRR                                                                      | pass   |
+| 2   | server, hybrid preferred                                    | client `--groups X25519MLKEM768:X25519` (shares 0x11ec + X25519) | 0x11ec, no HRR                                                                      | pass   |
+| 3   | client, hybrid required (share 0x11ec only)                 | server `--groups X25519MLKEM768:X25519`                          | 0x11ec                                                                              | pass   |
+| 4   | client, hybrid preferred                                    | server `--groups X25519`                                         | fallback to X25519 (29), no HRR                                                     | pass   |
+| 5   | server, hybrid preferred                                    | client `--groups X25519`                                         | X25519 (29)                                                                         | pass   |
+| 6   | client, classic first (share X25519 only)                   | server `--groups X25519MLKEM768:X25519 --server-preference`      | HRR to 0x11ec, CH2 with the 1216-byte share                                         | pass   |
+| 7   | server, hybrid preferred                                    | client `--groups X25519MLKEM768:X25519 --key-shares X25519`      | werift HRR to 0x11ec                                                                | pass   |
+| 8   | client, hybrid required                                     | server `--groups X25519`                                         | no downgrade: BoringSSL `NO_SHARED_GROUP`, werift gets alert 40 (handshake_failure) | pass   |
 
 Every success case also round-trips application data in both directions.
 

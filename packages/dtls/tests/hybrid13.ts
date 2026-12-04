@@ -161,6 +161,47 @@ export const epoch0FragmentCount = (
 ): number =>
   epoch0Handshakes(datagrams).filter((f) => f.msg_type === msgType).length;
 
+/**
+ * Number of epoch-0 fragments of `msgType` the datagrams carried, per
+ * message_seq (index): e.g. `[1, 3]` = the first ClientHello in one
+ * fragment, the one after a HelloRetryRequest in three.
+ */
+export const epoch0FragmentCounts = (
+  datagrams: readonly Buffer[],
+  msgType: number,
+): number[] => {
+  const counts: number[] = [];
+  for (const f of epoch0Handshakes(datagrams)) {
+    if (f.msg_type !== msgType) continue;
+    counts[f.message_seq] = (counts[f.message_seq] ?? 0) + 1;
+  }
+  return Array.from(counts, (n) => n ?? 0);
+};
+
+/**
+ * {@link PairedTransport.impair} for the client → server direction that
+ * models a server refusing a fragmented first ClientHello (wolfSSL's default
+ * without `WOLFSSL_DTLS_CH_FRAG`): a datagram carrying an epoch-0
+ * ClientHello fragment of message_seq 0 shorter than the message is dropped.
+ * The ClientHello after a HelloRetryRequest (message_seq 1) passes, fragmented
+ * or not.
+ */
+export const createFragmentedClientHello1Filter = () => {
+  const counts = { dropped: 0, passedClientHello1: 0 };
+  const impair = (data: Buffer): Buffer[] => {
+    const hellos = epoch0Handshakes([data]).filter(
+      (f) => f.msg_type === CLIENT_HELLO && f.message_seq === 0,
+    );
+    if (hellos.some((f) => f.fragment_length < f.length)) {
+      counts.dropped++;
+      return [];
+    }
+    if (hellos.length > 0) counts.passedClientHello1++;
+    return [data];
+  };
+  return { impair, counts };
+};
+
 /** Group list of the ClientHello key_share and supported_groups. */
 export const clientHelloGroups = (body: Buffer) => {
   const ch = ClientHello.deSerialize(body);

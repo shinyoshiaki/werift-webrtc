@@ -124,11 +124,27 @@ describeBssl("e2e/boringssl DTLS 1.3 interop", () => {
 });
 
 describeHybrid("e2e/boringssl DTLS 1.3 X25519MLKEM768 interop", () => {
-  test("werift client (hybrid preferred) × BoringSSL server (hybrid preferred): X25519MLKEM768", async () => {
-    // Act: 双方 hybrid 優先で接続する (werift は hybrid + X25519 の key_share を送る)
+  test("werift client (hybrid preferred) × BoringSSL server (hybrid preferred): HRR to X25519MLKEM768", async () => {
+    // Act: 双方 hybrid 優先で接続する (werift の CH1 は X25519 の key_share だけ、hybrid は supported_groups の先頭)
     const result = await weriftClientToBsslServer({
       logName: "hybrid-werift-client-bssl-server",
       namedGroups: hybridPreferred,
+      echo: { groups: "X25519MLKEM768:X25519", expectGroup: "X25519MLKEM768" },
+    });
+
+    // Assert: BoringSSL は client の supported_groups の順で 0x11EC を選び、share がないので HRR で求める
+    expect(result.received).toBe("hello-bssl");
+    expect(result.bssl.groupId).toBe(0x11ec);
+    expect(result.bssl.hrr).toBe(true);
+    expect(result.weriftGroup).toBe(X25519MLKEM768);
+  }, 25_000);
+
+  test("werift client (hybrid preferred, keyShareGroups hybrid + X25519) × BoringSSL server (hybrid preferred): X25519MLKEM768 without HRR", async () => {
+    // Act: werift は keyShareGroups で hybrid + X25519 の key_share を CH1 に載せる
+    const result = await weriftClientToBsslServer({
+      logName: "hybrid-two-shares-werift-client-bssl-server",
+      namedGroups: hybridPreferred,
+      keyShareGroups: [X25519MLKEM768, X25519],
       echo: { groups: "X25519MLKEM768:X25519", expectGroup: "X25519MLKEM768" },
     });
 
@@ -176,7 +192,7 @@ describeHybrid("e2e/boringssl DTLS 1.3 X25519MLKEM768 interop", () => {
       echo: { groups: "X25519", expectGroup: "X25519" },
     });
 
-    // Assert: hybrid 優先の werift が HRR なしで X25519 にフォールバックする
+    // Assert: hybrid 優先の werift が CH1 の X25519 の share で、HRR なしに X25519 にフォールバックする
     expect(result.received).toBe("hello-bssl");
     expect(result.bssl.groupId).toBe(X25519);
     expect(result.bssl.hrr).toBe(false);

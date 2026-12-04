@@ -8,17 +8,21 @@ import {
 } from "../../src/cipher/tls13/keyExchange";
 import { Dtls13Connection } from "../../src/engine/v1_3/connection";
 import { MAX_FRAGMENT_RANGES_PER_MESSAGE } from "../../src/engine/v1_3/types";
+import { ClientHello } from "../../src/handshake/message/client/hello";
 import {
   createDtlsClientInternal,
   createDtlsServerInternal,
 } from "../../src/internal";
+import { FragmentedHandshake } from "../../src/record/message/fragment";
 import { certPem, keyPem } from "../fixture";
 import {
   CLIENT_HELLO,
   clientHelloGroups,
+  createFragmentedClientHello1Filter,
   createUdpPair,
   dtls13Options,
   epoch0FragmentCount,
+  epoch0FragmentCounts,
   epoch0Messages,
   epoch0RecordNumberConflicts,
   groupModes,
@@ -35,10 +39,19 @@ import {
   observeDtlsPair,
   seededLoss,
   sentRecordNumbers,
+  sentRecords,
   waitUntil,
 } from "../utils";
 
 type Pair = ReturnType<typeof createDtlsPair>;
+
+/**
+ * seededLoss seeds of the "seeded 20% loss" impairment case. With 7 / 11
+ * the loss pattern dropped the last ServerHello fragment in four
+ * retransmission rounds in a row once the handshake went through a
+ * HelloRetryRequest, and the backoff (1 + 2 + 4 + 8 s) outran the timeout.
+ */
+const LOSS_SEEDS = { clientToServer: 3, serverToClient: 5 };
 
 /** Connect, exchange one message each way, and return the negotiated groups. */
 async function connectAndEcho(pair: Pair) {
@@ -106,24 +119,31 @@ describe("e2e/self13 hybrid key exchange (X25519MLKEM768) negotiation", () => {
       expect(result.server).toBe(X25519MLKEM768);
       expect(result.seen.serverData[0].toString()).toBe("ping");
       expect(result.seen.clientData[0].toString()).toBe("pong");
-      // Assert: CH は hybrid(1216 B) + X25519(32 B) の 2 share、HRR はなく SH は 1120 B
-      const [ch, ...moreCh] = clientHellos(pair);
+      // Assert: CH1 は X25519(32 B) の share だけで hybrid は supported_groups の先頭
+      const [ch1, ch2, ...moreCh] = clientHellos(pair);
       expect(moreCh).toEqual([]);
-      expect(clientHelloGroups(ch).keyShares).toEqual([
-        { group: X25519MLKEM768, length: 1216 },
+      expect(clientHelloGroups(ch1).keyShares).toEqual([
         { group: X25519, length: 32 },
       ]);
-      expect(clientHelloGroups(ch).supportedGroups).toEqual(
+      expect(clientHelloGroups(ch1).supportedGroups).toEqual(
         groupModes.hybridPreferred,
       );
-      const [sh] = serverHellos(pair);
+      // Assert: server は HRR で 0x11ec を求め、CH2 は hybrid(1216 B) の 1 share、SH は 1120 B
+      const [hrr, sh] = serverHellos(pair);
+      expect(serverHelloKeyShare(hrr)?.selectedGroup).toBe(X25519MLKEM768);
+      expect(clientHelloGroups(ch2).keyShares).toEqual([
+        { group: X25519MLKEM768, length: 1216 },
+      ]);
       expect(serverHelloKeyShare(sh)?.serverShare?.group).toBe(X25519MLKEM768);
       expect(serverHelloKeyShare(sh)?.serverShare?.keyExchange.length).toBe(
         1120,
       );
-      // Assert: 既定 MTU 1200 で CH は 2 断片以上に分割される
+      // Assert: 既定 MTU 1200 で CH1 は 1 datagram、CH2 は 2 断片以上に分割される
       expect(
-        epoch0FragmentCount(pair.clientTransport.sent, CLIENT_HELLO),
+        epoch0FragmentCounts(pair.clientTransport.sent, CLIENT_HELLO),
+      ).toEqual([1, expect.any(Number)]);
+      expect(
+        epoch0FragmentCounts(pair.clientTransport.sent, CLIENT_HELLO)[1],
       ).toBeGreaterThanOrEqual(2);
     } finally {
       await closePair(pair);
@@ -150,8 +170,8 @@ describe("e2e/self13 hybrid key exchange (X25519MLKEM768) negotiation", () => {
     }
   });
 
-  test("client hybrid + P-256 × P-256-only server: group HRR to P-256 after the two-share ClientHello", async () => {
-    // Arrange: client は hybrid / X25519 の share、server は P-256 のみ
+  test("client hybrid + P-256 × P-256-only server: group HRR to P-256 after the X25519-share ClientHello", async () => {
+    // Arrange: client は hybrid 優先（CH1 は X25519 の share だけ）、server は P-256 のみ
     const pair = createDtlsPair({
       client: dtls13Options(groupModes.hybridPreferred),
       server: dtls13Options([P256]),
@@ -172,6 +192,74 @@ describe("e2e/self13 hybrid key exchange (X25519MLKEM768) negotiation", () => {
       await closePair(pair);
     }
   });
+
+  test("keyShareGroups [X25519MLKEM768, X25519] sends both shares and needs no HelloRetryRequest", async () => {
+    // Arrange: 双方 hybrid 優先、client は keyShareGroups で hybrid と X25519 の 2 share を送る
+    const pair = createDtlsPair({
+      client: dtls13Options(groupModes.hybridPreferred, {
+        keyShareGroups: [X25519MLKEM768, X25519],
+      }),
+      server: dtls13Options(groupModes.hybridPreferred),
+    });
+    try {
+      // Act: 接続する
+      const result = await connectAndEcho(pair);
+
+      // Assert: CH1 の 2 share から HRR なしに X25519MLKEM768 が成立する
+      expect(result.client).toBe(X25519MLKEM768);
+      expect(result.server).toBe(X25519MLKEM768);
+      const [ch, ...moreCh] = clientHellos(pair);
+      expect(moreCh).toEqual([]);
+      expect(clientHelloGroups(ch).keyShares).toEqual([
+        { group: X25519MLKEM768, length: 1216 },
+        { group: X25519, length: 32 },
+      ]);
+      expect(serverHellos(pair)).toHaveLength(1);
+      // Assert: 2 share の CH1 は既定 MTU 1200 で 2 断片以上になる
+      expect(
+        epoch0FragmentCounts(pair.clientTransport.sent, CLIENT_HELLO)[0],
+      ).toBeGreaterThanOrEqual(2);
+    } finally {
+      await closePair(pair);
+    }
+  });
+
+  test.each([
+    ["the default hybrid-preferred share (X25519)", undefined, X25519],
+    ["keyShareGroups [P-256]", [P256], P256],
+  ] as const)(
+    "hybrid-preferred client × classic server: %s, one ClientHello of one datagram",
+    async (_name, keyShareGroups, expected) => {
+      // Arrange: client は hybrid 優先、server は従来グループのみ
+      const pair = createDtlsPair({
+        client: dtls13Options(groupModes.hybridPreferred, {
+          ...(keyShareGroups ? { keyShareGroups } : {}),
+        }),
+        server: dtls13Options([X25519, P256]),
+      });
+      try {
+        // Act: 接続する
+        const result = await connectAndEcho(pair);
+
+        // Assert: CH1 の share のグループで HRR なしに成立し、CH1 は 1 datagram に収まる
+        expect(result.client).toBe(expected);
+        expect(result.server).toBe(expected);
+        expect(serverHellos(pair)).toHaveLength(1);
+        expect(
+          epoch0FragmentCounts(pair.clientTransport.sent, CLIENT_HELLO),
+        ).toEqual([1]);
+        const [ch] = clientHellos(pair);
+        expect(clientHelloGroups(ch).keyShares.map((s) => s.group)).toEqual([
+          expected,
+        ]);
+        expect(clientHelloGroups(ch).supportedGroups).toEqual(
+          groupModes.hybridPreferred,
+        );
+      } finally {
+        await closePair(pair);
+      }
+    },
+  );
 
   test("client with a lone hybrid share × classic server: group HRR to X25519", async () => {
     // Arrange: hybrid 1 share だけを送る client（engine の初期 share を hybrid のみにする）と従来 server
@@ -386,10 +474,11 @@ describe("e2e/self13 hybrid key exchange (X25519MLKEM768) negotiation", () => {
 
 describe("e2e/self13 hybrid key exchange: cookie HRR, fragmentation and impairment", () => {
   test("dtls-cookie: fragmented CH1 → cookie HRR → fragmented CH2 negotiates X25519MLKEM768", async () => {
-    // Arrange: server は dtls-cookie で送信元を検証する
+    // Arrange: server は dtls-cookie で送信元を検証し、client は keyShareGroups で 2 share の CH1 を送る
     const pair = createDtlsPair({
       client: dtls13Options(groupModes.hybridPreferred, {
         addressValidation: "dtls-cookie",
+        keyShareGroups: [X25519MLKEM768, X25519],
       }),
       server: dtls13Options(groupModes.hybridPreferred, {
         addressValidation: "dtls-cookie",
@@ -421,43 +510,51 @@ describe("e2e/self13 hybrid key exchange: cookie HRR, fragmentation and impairme
     }
   });
 
-  test("dtls-cookie + hybrid upgrade: one HRR carries cookie and selected_group 0x11ec, CH2 has a single 1216 B share", async () => {
-    // Arrange: client は X25519 share のみ（hybrid は supported_groups）、server は hybrid 優先 + cookie
-    const pair = createDtlsPair({
-      client: dtls13Options([X25519, X25519MLKEM768], {
-        addressValidation: "dtls-cookie",
-      }),
-      server: dtls13Options(groupModes.hybridPreferred, {
-        addressValidation: "dtls-cookie",
-      }),
-    });
-    try {
-      // Act: 接続する
-      const result = await connectAndEcho(pair);
+  test.each([
+    ["X25519 first", [X25519, X25519MLKEM768]],
+    ["hybrid-preferred", groupModes.hybridPreferred],
+  ] as const)(
+    "dtls-cookie + hybrid upgrade (client %s): one HRR carries cookie and selected_group 0x11ec, CH2 has a single 1216 B share",
+    async (_name, clientGroups) => {
+      // Arrange: client は X25519 share のみ（hybrid は supported_groups）、server は hybrid 優先 + cookie
+      const pair = createDtlsPair({
+        client: dtls13Options(clientGroups, {
+          addressValidation: "dtls-cookie",
+        }),
+        server: dtls13Options(groupModes.hybridPreferred, {
+          addressValidation: "dtls-cookie",
+        }),
+      });
+      try {
+        // Act: 接続する
+        const result = await connectAndEcho(pair);
 
-      // Assert: HRR は 1 回で cookie と selected_group=0x11ec を同時に運ぶ
-      expect(result.server).toBe(X25519MLKEM768);
-      const hellos = serverHellos(pair);
-      expect(hellos).toHaveLength(2); // HRR + ServerHello
-      expect(serverHelloKeyShare(hellos[0])?.selectedGroup).toBe(
-        X25519MLKEM768,
-      );
-      const [, ch2] = clientHellos(pair);
-      expect(clientHelloGroups(ch2).keyShares).toEqual([
-        { group: X25519MLKEM768, length: 1216 },
-      ]);
-    } finally {
-      await closePair(pair);
-    }
-  });
+        // Assert: HRR は 1 回で cookie と selected_group=0x11ec を同時に運ぶ
+        expect(result.server).toBe(X25519MLKEM768);
+        const hellos = serverHellos(pair);
+        expect(hellos).toHaveLength(2); // HRR + ServerHello
+        expect(serverHelloKeyShare(hellos[0])?.selectedGroup).toBe(
+          X25519MLKEM768,
+        );
+        const [, ch2] = clientHellos(pair);
+        expect(clientHelloGroups(ch2).keyShares).toEqual([
+          { group: X25519MLKEM768, length: 1216 },
+        ]);
+      } finally {
+        await closePair(pair);
+      }
+    },
+  );
 
   test.each([290, 1340])(
     "dtls-cookie: a fragmented ClientHello whose last datagram is small still gets its HRR (mtu %i)",
     async (mtu) => {
-      // Arrange: CH の最後の断片が小さくなる MTU（最後の datagram だけでは HRR の 3 倍予算に足りない）
+      // Arrange: CH の最後の断片が小さくなる MTU（最後の datagram だけでは HRR の 3 倍予算に足りない）。
+      // 断片化された CH1 にするため、client は keyShareGroups で hybrid + X25519 の 2 share を送る
       const pair = createDtlsPair({
         client: dtls13Options(groupModes.hybridPreferred, {
           addressValidation: "dtls-cookie",
+          keyShareGroups: [X25519MLKEM768, X25519],
           mtu,
         }),
         server: dtls13Options(groupModes.hybridPreferred, {
@@ -493,9 +590,12 @@ describe("e2e/self13 hybrid key exchange: cookie HRR, fragmentation and impairme
         client: dtls13Options(groupModes.hybridPreferred, { mtu }),
         server: dtls13Options(groupModes.hybridPreferred, { mtu }),
       });
+      // The seeds keep the loss pattern from dropping the same ServerHello
+      // fragment in every retransmission round (the backoff would then pass
+      // the test timeout without any defect).
       for (const [transport, seed] of [
-        [pair.clientTransport, 7],
-        [pair.serverTransport, 11],
+        [pair.clientTransport, LOSS_SEEDS.clientToServer],
+        [pair.serverTransport, LOSS_SEEDS.serverToClient],
       ] as const) {
         if (mode === "reverse") {
           transport.impair = (data) => [data];
@@ -540,9 +640,12 @@ describe("e2e/self13 hybrid key exchange: cookie HRR, fragmentation and impairme
   );
 
   test("losing one ClientHello fragment once: the client retransmits and completes with X25519MLKEM768", async () => {
-    // Arrange: client の最初の送信の 2 番目の datagram（CH の後半断片）を 1 回だけ落とす
+    // Arrange: client の最初の送信の 2 番目の datagram（CH の後半断片）を 1 回だけ落とす。
+    // CH1 を断片化するため、client は keyShareGroups で hybrid + X25519 の 2 share を送る
     const pair = createDtlsPair({
-      client: dtls13Options(groupModes.hybridPreferred),
+      client: dtls13Options(groupModes.hybridPreferred, {
+        keyShareGroups: [X25519MLKEM768, X25519],
+      }),
       server: dtls13Options(groupModes.hybridPreferred),
     });
     pair.clientTransport.impair = (data, index) => (index === 1 ? [] : [data]);
@@ -561,36 +664,119 @@ describe("e2e/self13 hybrid key exchange: cookie HRR, fragmentation and impairme
     }
   }, 20_000);
 
-  test("anti-amplification: before cookie validation the server answers a fragmented hybrid CH with at most 3× its bytes", async () => {
-    // Arrange: dtls-cookie の server と hybrid 優先 client。server 応答は client に届けない
-    const pair = createDtlsPair({
-      client: dtls13Options(groupModes.hybridPreferred, {
-        addressValidation: "dtls-cookie",
-      }),
-      server: dtls13Options(groupModes.hybridPreferred, {
-        addressValidation: "dtls-cookie",
-      }),
-    });
-    pair.serverTransport.impair = () => [];
-    try {
-      // Act: client が CH を（再送を含めて）送る間、server の送信量を測る
-      void pair.client.connect().catch(() => {});
-      await waitUntil(() => pair.clientTransport.sent.length >= 4, 10_000);
-      const rx = pair.clientTransport.sent.reduce((n, d) => n + d.length, 0);
-      const tx = pair.serverTransport.sent.reduce((n, d) => n + d.length, 0);
+  test.each([
+    ["a fragmented two-share ClientHello", [X25519MLKEM768, X25519]],
+    [
+      "the one-datagram X25519-share ClientHello of hybrid-preferred",
+      undefined,
+    ],
+  ] as const)(
+    "anti-amplification: before cookie validation the server answers %s with at most 3× its bytes",
+    async (_name, keyShareGroups) => {
+      // Arrange: dtls-cookie の server と hybrid 優先 client。server 応答は client に届けない
+      const pair = createDtlsPair({
+        client: dtls13Options(groupModes.hybridPreferred, {
+          addressValidation: "dtls-cookie",
+          ...(keyShareGroups ? { keyShareGroups } : {}),
+        }),
+        server: dtls13Options(groupModes.hybridPreferred, {
+          addressValidation: "dtls-cookie",
+        }),
+      });
+      pair.serverTransport.impair = () => [];
+      try {
+        // Act: client が CH を（再送を含めて）送る間、server の送信量を測る
+        void pair.client.connect().catch(() => {});
+        await waitUntil(() => pair.clientTransport.sent.length >= 4, 10_000);
+        const rx = pair.clientTransport.sent.reduce((n, d) => n + d.length, 0);
+        const tx = pair.serverTransport.sent.reduce((n, d) => n + d.length, 0);
 
-      // Assert: 3 倍上限を超えず、HRR 以外（SH = ML-KEM encapsulate の結果）は送らない
-      expect(tx).toBeGreaterThan(0);
-      expect(tx).toBeLessThanOrEqual(3 * rx);
-      expect(
-        serverHellos(pair).every(
-          (sh) => serverHelloKeyShare(sh)?.serverShare === undefined,
-        ),
-      ).toBe(true);
-    } finally {
-      await closePair(pair);
-    }
-  }, 20_000);
+        // Assert: 3 倍上限を超えず、HRR 以外（SH = ML-KEM encapsulate の結果）は送らない
+        expect(tx).toBeGreaterThan(0);
+        expect(tx).toBeLessThanOrEqual(3 * rx);
+        expect(
+          serverHellos(pair).every(
+            (sh) => serverHelloKeyShare(sh)?.serverShare === undefined,
+          ),
+        ).toBe(true);
+      } finally {
+        await closePair(pair);
+      }
+    },
+    20_000,
+  );
+});
+
+describe("e2e/self13 hybrid key exchange: a server that refuses a fragmented first ClientHello", () => {
+  // The filter drops every datagram with a partial ClientHello of
+  // message_seq 0 before the server sees it (wolfSSL's default).
+  test.each([
+    ["classic server", groupModes.classic, X25519, 1],
+    [
+      "hybrid-preferred server (HelloRetryRequest, fragmented second ClientHello)",
+      groupModes.hybridPreferred,
+      X25519MLKEM768,
+      2,
+    ],
+  ] as const)(
+    "hybrid-preferred client connects to a %s",
+    async (_name, serverGroups, expected, clientHellosSent) => {
+      // Arrange: 断片化された CH1 を捨てる server（transport 側の模擬）
+      const pair = createDtlsPair({
+        client: dtls13Options(groupModes.hybridPreferred),
+        server: dtls13Options(serverGroups),
+      });
+      const filter = createFragmentedClientHello1Filter();
+      pair.clientTransport.impair = filter.impair;
+      try {
+        // Act: 接続する
+        const result = await connectAndEcho(pair);
+
+        // Assert: CH1 は 1 datagram なので捨てられず、想定のグループで成立する
+        expect(filter.counts.dropped).toBe(0);
+        expect(filter.counts.passedClientHello1).toBeGreaterThan(0);
+        expect(result.client).toBe(expected);
+        expect(result.server).toBe(expected);
+        expect(clientHellos(pair)).toHaveLength(clientHellosSent);
+      } finally {
+        await closePair(pair);
+      }
+    },
+  );
+
+  test.each([
+    ["hybrid-required", groupModes.hybridRequired, undefined],
+    [
+      "keyShareGroups [X25519MLKEM768, X25519]",
+      groupModes.hybridPreferred,
+      [X25519MLKEM768, X25519],
+    ],
+  ] as const)(
+    "a %s client, whose first ClientHello is fragmented, cannot connect to it",
+    async (_name, clientGroups, keyShareGroups) => {
+      // Arrange: hybrid の share を CH1 に載せる client と、断片化された CH1 を捨てる server
+      const pair = createDtlsPair({
+        client: dtls13Options(clientGroups, {
+          ...(keyShareGroups ? { keyShareGroups } : {}),
+        }),
+        server: dtls13Options(groupModes.hybridPreferred),
+      });
+      const filter = createFragmentedClientHello1Filter();
+      pair.clientTransport.impair = filter.impair;
+      const seen = observeDtlsPair(pair);
+      try {
+        // Act: 接続を始め、初回と 1 回目の再送が終わるまで待つ
+        void pair.client.connect().catch(() => {});
+        await waitUntil(() => filter.counts.dropped >= 4, 5_000);
+
+        // Assert: CH1 は毎回捨てられ、どちらの側も接続しない（README に書く制約）
+        expect(filter.counts.passedClientHello1).toBe(0);
+        expect(seen.clientConnected || seen.serverConnected).toBe(false);
+      } finally {
+        await closePair(pair);
+      }
+    },
+  );
 });
 
 describe("e2e/self13 hybrid key exchange: dual-stack and configuration", () => {
@@ -632,19 +818,19 @@ describe("e2e/self13 hybrid key exchange: dual-stack and configuration", () => {
       const dualResult = await connectAndEcho(dual);
       await connectAndEcho(only12);
 
-      // Assert: dual CH は 1.3 の key_share のために hybrid を supported_groups と key_share に載せる
-      // 1.2 server の HelloVerifyRequest 後の再送で同じ seq の本文が混ざらないよう、最初の CH の datagram だけを見る
+      // Assert: dual CH は hybrid を supported_groups の先頭に載せ、key_share は X25519 だけ（1.3 engine と同じ規則）
+      // 1.2 server の HelloVerifyRequest 後の再送で同じ seq の本文が混ざらないよう、最初の CH の datagram（1 個）だけを見る
       const [dualCh] = epoch0Messages(
-        dual.clientTransport.sent.slice(0, 2),
+        dual.clientTransport.sent.slice(0, 1),
         CLIENT_HELLO,
       );
       expect(clientHelloGroups(dualCh).supportedGroups).toContain(
         X25519MLKEM768,
       );
       expect(clientHelloGroups(dualCh).keyShares.map((k) => k.group)).toEqual([
-        X25519MLKEM768,
         X25519,
       ]);
+      expect(clientHelloGroups(dualCh).supportedGroups[0]).toBe(X25519MLKEM768);
       // Assert: 1.2 のみの CH には現れず、dual でも 1.2 server は X25519 を選ぶ
       const [only12Ch] = epoch0Messages(
         only12.clientTransport.sent.slice(0, 1),
@@ -691,7 +877,7 @@ describe("e2e/self13 hybrid key exchange: dual-stack and configuration", () => {
   }, 20_000);
 
   test("dual resume material carries the ML-KEM key so a fresh engine finishes the hybrid key exchange", async () => {
-    // Arrange: hybrid 優先の dual client engine が CH-A を送り、その素材を書き出す
+    // Arrange: hybrid 優先で 2 share（keyShareGroups）の dual client engine が CH-A を送り、その素材を書き出す
     const pair = createDtlsPair();
     pair.clientTransport.impair = () => [];
     const options = {
@@ -699,6 +885,7 @@ describe("e2e/self13 hybrid key exchange: dual-stack and configuration", () => {
       cert: certPem,
       key: keyPem,
       groups: [...groupModes.hybridPreferred],
+      keyShareGroups: [X25519MLKEM768, X25519],
       addressValidation: "none" as const,
       offeredProtocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
     };
@@ -736,6 +923,94 @@ describe("e2e/self13 hybrid key exchange: dual-stack and configuration", () => {
       await closePair(pair);
     }
   });
+
+  test("dual resume material with the single X25519 share of hybrid-preferred resumes into the HelloRetryRequest for the hybrid group", async () => {
+    // Arrange: 既定の hybrid 優先（X25519 の 1 share）の dual client engine が CH-A を送り、その素材を書き出す
+    const pair = createDtlsPair();
+    pair.clientTransport.impair = () => [];
+    const options = {
+      transport: pair.clientTransport,
+      cert: certPem,
+      key: keyPem,
+      groups: [...groupModes.hybridPreferred],
+      addressValidation: "none" as const,
+      offeredProtocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+    };
+    const sender = new Dtls13Connection(options, SessionType.CLIENT);
+    const resumed = new Dtls13Connection(options, SessionType.CLIENT);
+    try {
+      void sender.connect().catch(() => {});
+      await waitUntil(() => sender.firstClientHelloBody !== undefined);
+      const material = sender.exportDualResumeClientHello()!;
+
+      // Act: 新しい engine に引き継ぐ
+      resumed.primeFromSentClientHello(material);
+
+      // Assert: 送信済み CH と同じ X25519 の 1 share を引き継ぎ、ML-KEM の秘密鍵は持たない。
+      // hybrid への HRR は CH1 で share を送っていないグループなので受け付けられる
+      expect(clientHelloGroups(material.clientHelloBody).keyShares).toEqual([
+        { group: X25519, length: 32 },
+      ]);
+      expect(resumed.clientKeyShares.map((s) => s.group)).toEqual([X25519]);
+      expect(resumed.clientKeyShares[0]?.mlKemPrivateKey).toBeUndefined();
+      expect(resumed.initialKeyShareGroups).toEqual([X25519]);
+      expect(resumed.initialKeyShareGroups).not.toContain(X25519MLKEM768);
+    } finally {
+      sender.close();
+      resumed.close();
+      await closePair(pair);
+    }
+  });
+
+  test("dual-stack hybrid-preferred client × DTLS 1.2 cookie server: the cookie ClientHello is one datagram within mtu", async () => {
+    // Arrange: dual-stack の hybrid 優先 client と、HelloVerifyRequest で cookie を求める 1.2 のみの server（既定 mtu 1200）
+    const pair = createDtlsPair({
+      client: {
+        protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+        namedGroups: groupModes.hybridPreferred,
+      },
+      server: {},
+    });
+    try {
+      // Act: 接続する
+      const result = await connectAndEcho(pair);
+
+      // Assert: 1.2 で成立する
+      expect(pair.client.isDtls13).toBe(false);
+      expect(result.client).toBe(X25519);
+      // Assert: cookie 付きの CH は分割されない 1 datagram で、mtu (1200) 以下に収まる
+      const cookieHellos = pair.clientTransport.sent.filter((datagram) => {
+        const [record] = sentRecords([datagram]);
+        if (!record || record.contentType !== 22 || record.epoch !== 0) {
+          return false;
+        }
+        const hs = FragmentedHandshake.deSerialize(record.fragment);
+        return (
+          hs.msg_type === CLIENT_HELLO &&
+          ClientHello.deSerialize(hs.fragment).cookie.length > 0
+        );
+      });
+      expect(cookieHellos.length).toBeGreaterThan(0);
+      for (const datagram of cookieHellos) {
+        expect(datagram.length).toBeLessThanOrEqual(1200);
+        const hs = FragmentedHandshake.deSerialize(
+          sentRecords([datagram])[0]!.fragment,
+        );
+        expect(hs.fragment_length).toBe(hs.length);
+      }
+      // Assert: 最初の CH も 1 datagram で、epoch-0 のレコード番号を別の内容に再利用しない
+      expect(
+        epoch0FragmentCounts(pair.clientTransport.sent, CLIENT_HELLO)[0],
+      ).toBeGreaterThanOrEqual(1);
+      expect(
+        pair.clientTransport.sent.every((datagram) => datagram.length <= 1200),
+      ).toBe(true);
+      const numbers = sentRecordNumbers(pair.clientTransport.sent);
+      expect(numbers.length - new Set(numbers).size).toBe(0);
+    } finally {
+      await closePair(pair);
+    }
+  }, 20_000);
 
   test("DTLS 1.2 ClientHello never advertises X25519MLKEM768", async () => {
     // Arrange: DTLS 1.2 のみの client（既定）

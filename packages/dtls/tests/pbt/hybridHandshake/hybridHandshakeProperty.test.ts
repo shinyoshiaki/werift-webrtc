@@ -23,9 +23,11 @@ import {
  * DTLS 1.3 hybrid key exchange (X25519MLKEM768, 0x11ec) handshake under
  * random loss, duplication, reordering and re-fragmentation (RFC 9147 §5.8
  * retransmission, §4.2.1 record numbers): for a random `namedGroups` variant
- * (both hybrid-preferred; hybrid-preferred client × classic server;
- * hybrid-required client × hybrid server; X25519-first client × hybrid-only
- * server, which needs a HelloRetryRequest), server `addressValidation`
+ * (both hybrid-preferred, which needs a HelloRetryRequest for the hybrid
+ * group; the same with `keyShareGroups` [X25519MLKEM768, X25519], which does
+ * not; hybrid-preferred client × classic server; hybrid-required client ×
+ * hybrid server; X25519-first client × hybrid-only server, which needs a
+ * HelloRetryRequest), server `addressValidation`
  * ("dtls-cookie" stateless HRR or "none") and per-side `mtu` (200 / 290 / 400 / 1340 /
  * 1200, so the ~1.5 KB hybrid ClientHello and ~1.2 KB ServerHello span
  * several datagrams), with each direction impaired for the first 2 s (at most
@@ -34,9 +36,10 @@ import {
  * repeat their first partial epoch-0 fragment 65..200 times, past the
  * reassembler's 64-range limit; the variant and the
  * address validation cycle with the seed, so 8 consecutive seeds cover every
- * pair),
+ * variant and both address validations),
  * - both sides connect without any error, once each, with the variant's
- *   group as `negotiatedGroup` on both sides;
+ *   group as `negotiatedGroup` on both sides, through a HelloRetryRequest
+ *   for the group exactly when the variant needs one;
  * - application data sent each way after the impairment arrives once, in
  *   order;
  * - every datagram a side sends fits its own `mtu` (the hybrid ServerHello
@@ -48,6 +51,12 @@ import {
  * `WERIFT_DTLS_HYBRID_HANDSHAKE_SEED` (default 1); real time, so it keeps the
  * package retry. A failing title prints the replay environment.
  */
+/** HelloRetryRequests (selected_group set) among the epoch-0 ServerHellos the server sent. */
+const groupRetries = (datagrams: readonly Buffer[]) =>
+  epoch0Messages(datagrams, SERVER_HELLO).filter(
+    (body) => serverHelloKeyShare(body)?.selectedGroup !== undefined,
+  ).length;
+
 describe("DTLS 1.3 hybrid key exchange handshake under random impairment (property)", () => {
   const { cases, title, seedSelected } = propertySeeds(
     "WERIFT_DTLS_HYBRID_HANDSHAKE",
@@ -68,7 +77,12 @@ describe("DTLS 1.3 hybrid key exchange handshake under random impairment (proper
       const scenario = drawHybridHandshakeScenario(random, seed);
       const variant = GROUP_VARIANTS[scenario.variant];
       const pair = createDtlsPair({
-        client: dtls13Options(variant.client, { mtu: scenario.clientMtu }),
+        client: dtls13Options(variant.client, {
+          mtu: scenario.clientMtu,
+          ...("keyShareGroups" in variant
+            ? { keyShareGroups: variant.keyShareGroups }
+            : {}),
+        }),
         server: dtls13Options(variant.server, {
           mtu: scenario.serverMtu,
           addressValidation: scenario.addressValidation,
@@ -109,6 +123,10 @@ describe("DTLS 1.3 hybrid key exchange handshake under random impairment (proper
         expect(seen.clientConnected && seen.serverConnected).toBe(true);
         expect(pair.client.negotiatedGroup).toBe(variant.expected);
         expect(pair.server.negotiatedGroup).toBe(variant.expected);
+        // Assert: グループの HelloRetryRequest はバリアントが必要とするときだけ送られる
+        expect(groupRetries(pair.serverTransport.sent) > 0).toBe(
+          variant.groupRetry,
+        );
 
         // Act: 経路の乱れが終わってから、遅れて届く datagram を処理させ、双方向に 3 件ずつ送る
         await waitUntil(() => !active(), IMPAIRMENT_MS);
@@ -154,11 +172,7 @@ describe("DTLS 1.3 hybrid key exchange handshake under random impairment (proper
         if (epoch0FragmentCount(pair.clientTransport.sent, CLIENT_HELLO) > 1) {
           count("fragmented ClientHello");
         }
-        if (
-          epoch0Messages(pair.serverTransport.sent, SERVER_HELLO).some(
-            (body) => serverHelloKeyShare(body)?.selectedGroup !== undefined,
-          )
-        ) {
+        if (groupRetries(pair.serverTransport.sent) > 0) {
           count("HelloRetryRequest");
         }
         await pair.client.close().catch(() => {});

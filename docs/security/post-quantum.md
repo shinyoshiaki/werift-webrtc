@@ -181,6 +181,13 @@ sent a share for and ranks X25519 first. Use the strict policy below when the
 key exchange must be post-quantum in that direction too. A peer without
 DTLS 1.3 or without the hybrid group still connects, with classical ECDHE.
 
+As DTLS client, werift lists X25519MLKEM768 first but sends only an X25519
+key share, so its first ClientHello fits one datagram (some servers, such as
+wolfSSL by default, refuse a fragmented first ClientHello, and large first
+ClientHellos have stalled on TURN relay-only paths). A server that prefers the
+hybrid group (werift, Chrome) asks for it with a HelloRetryRequest: one more
+round trip, then a ~1.5 KB ClientHello in two datagrams.
+
 ### Strict policy (post-quantum key exchange required)
 
 ```ts
@@ -213,6 +220,9 @@ for (const report of stats.values()) {
   `getStats()`.
 - Browsers that fail this policy: Chrome before 149 (classical groups or DTLS
   1.2 only) and any browser with DTLS 1.3 turned off.
+- As DTLS client, the first ClientHello carries the ~1.5 KB hybrid key share
+  and spans two datagrams, so a server that refuses a fragmented first
+  ClientHello (wolfSSL by default) cannot be reached.
 
 ## Checklist for applications and operators
 

@@ -153,6 +153,23 @@ function countEpoch0Hellos(packet: Buffer) {
   return count;
 }
 
+/** message_seq of the epoch-0 ClientHello fragments in one datagram. */
+function epoch0ClientHelloSequences(packet: Buffer) {
+  const sequences: number[] = [];
+  let pos = 0;
+  while (pos + 13 <= packet.length && packet[pos] === DTLS_HANDSHAKE) {
+    const epoch = packet.readUInt16BE(pos + 3);
+    const end = pos + 13 + packet.readUInt16BE(pos + 11);
+    if (end > packet.length) break;
+    // handshake header: msg_type (1), length (3), message_seq (2)
+    if (epoch === 0 && packet[pos + 13] === DTLS_CLIENT_HELLO) {
+      sequences.push(packet.readUInt16BE(pos + 13 + 4));
+    }
+    pos = end;
+  }
+  return sequences;
+}
+
 /**
  * Arrange: record every SPED L1 flight (the DTLS datagrams a SPED session
  * embeds in ICE Binding requests / responses) of every session.
@@ -184,6 +201,11 @@ export function recordSpedL1Flights() {
           };
         },
         { clientHello: 0, serverHello: 0 },
+      ),
+    /** message_seq values of the epoch-0 ClientHello fragments (1 = after a HelloRetryRequest). */
+    clientHelloSequences: () =>
+      [...new Set(flights.flat().flatMap(epoch0ClientHelloSequences))].sort(
+        (a, b) => a - b,
       ),
     maxDatagramBytes: () =>
       Math.max(0, ...flights.flat().map((packet) => packet.length)),

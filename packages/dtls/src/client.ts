@@ -205,6 +205,9 @@ export class DtlsClient extends DtlsSocket {
         groups: this.options.namedGroups
           ? [...this.options.namedGroups]
           : undefined,
+        keyShareGroups: this.options.keyShareGroups
+          ? [...this.options.keyShareGroups]
+          : undefined,
         mtu: this.options.mtu,
         maxEarlyAppDataRecords: this.options.maxEarlyAppDataRecords,
         maxEarlyAppDataBytes: this.options.maxEarlyAppDataBytes,
@@ -890,10 +893,16 @@ export class DtlsClient extends DtlsSocket {
     const named: Dtls13NamedGroups[] = this.options.namedGroups?.length
       ? [...this.options.namedGroups]
       : [...DEFAULT_DTLS13_NAMED_GROUPS];
-    // Same key_share rule as the 1.3 engine (hybrid first → hybrid + classic).
+    // Same key_share rule as the 1.3 engine (hybrid first → the classic share
+    // only, unless keyShareGroups says otherwise), so the cookie ClientHello
+    // of the DTLS 1.2 rule (never fragmented) fits mtu with hybrid-preferred.
     // A DTLS 1.2 server ignores key_share and the unknown 0x11ec in
     // supported_groups; 1.2 ServerKeyExchange never accepts a hybrid group.
-    const keyShares = initialKeyShareGroups(named).map(createClientKeyShare);
+    // Test: tests/e2e/self13_hybrid.test.ts "dual-stack hybrid-preferred client × DTLS 1.2 cookie server: the cookie ClientHello is one datagram within mtu"
+    const keyShares = initialKeyShareGroups(
+      named,
+      this.options.keyShareGroups,
+    ).map(createClientKeyShare);
     const curves = EllipticCurves.createEmpty();
     curves.data = named as any;
 
@@ -1234,6 +1243,9 @@ export class DtlsClient extends DtlsSocket {
         peerIdentityMode: this.peerIdentityMode,
         groups: this.options.namedGroups
           ? [...this.options.namedGroups]
+          : undefined,
+        keyShareGroups: this.options.keyShareGroups
+          ? [...this.options.keyShareGroups]
           : undefined,
         mtu: this.options.mtu,
         maxEarlyAppDataRecords: this.options.maxEarlyAppDataRecords,

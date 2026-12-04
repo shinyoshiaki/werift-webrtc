@@ -7,10 +7,16 @@ import { groupModes, P256, X25519, X25519MLKEM768 } from "../../hybrid13";
 import type { PairedTransport } from "../../utils";
 
 /**
- * `namedGroups` of both sides and the group both must end up with.
- * - bothHybrid: hybrid preferred on both sides.
- * - classicServer: hybrid-preferred client (X25519MLKEM768 + X25519 shares)
- *   against a server without hybrid: X25519 from the first ClientHello.
+ * `namedGroups` of both sides (and the client's `keyShareGroups`), the group
+ * both must end up with, and whether the server sends a HelloRetryRequest
+ * for the group.
+ * - bothHybrid: hybrid preferred on both sides: the first ClientHello carries
+ *   only an X25519 share, so the server asks for 0x11ec with a
+ *   HelloRetryRequest and the second ClientHello is the fragmented hybrid one.
+ * - twoShares: the same with `keyShareGroups` [X25519MLKEM768, X25519]: a
+ *   fragmented first ClientHello and no HelloRetryRequest.
+ * - classicServer: hybrid-preferred client (X25519 share) against a server
+ *   without hybrid: X25519 from the first ClientHello.
  * - requiredClient: hybrid-only client against a hybrid-preferred server.
  * - hybridRetry: the client's first share is X25519 but the server only
  *   accepts X25519MLKEM768: HelloRetryRequest for 0x11ec, then a hybrid
@@ -21,28 +27,41 @@ export const GROUP_VARIANTS = {
     client: groupModes.hybridPreferred,
     server: groupModes.hybridPreferred,
     expected: X25519MLKEM768,
+    groupRetry: true,
+  },
+  twoShares: {
+    client: groupModes.hybridPreferred,
+    keyShareGroups: [X25519MLKEM768, X25519],
+    server: groupModes.hybridPreferred,
+    expected: X25519MLKEM768,
+    groupRetry: false,
   },
   classicServer: {
     client: groupModes.hybridPreferred,
     server: groupModes.classic,
     expected: X25519,
+    groupRetry: false,
   },
   requiredClient: {
     client: groupModes.hybridRequired,
     server: groupModes.hybridPreferred,
     expected: X25519MLKEM768,
+    groupRetry: false,
   },
   hybridRetry: {
     client: [X25519, X25519MLKEM768, P256],
     server: groupModes.hybridRequired,
     expected: X25519MLKEM768,
+    groupRetry: true,
   },
 } as const satisfies Record<
   string,
   {
     client: readonly Dtls13NamedGroups[];
+    keyShareGroups?: readonly Dtls13NamedGroups[];
     server: readonly Dtls13NamedGroups[];
     expected: number;
+    groupRetry: boolean;
   }
 >;
 export type GroupVariant = keyof typeof GROUP_VARIANTS;
@@ -100,7 +119,8 @@ const cycle = (n: number) =>
 
 /**
  * The `namedGroups` variant and the address validation cycle with the seed
- * (any 8 consecutive seeds cover every pair), and so do the client / server
+ * (any 10 consecutive seeds cover every pair, any 8 every variant and both
+ * address validations), and so do the client / server
  * `mtu` (any 5 consecutive seeds cover every value); impairment is random.
  */
 export const drawHybridHandshakeScenario = (

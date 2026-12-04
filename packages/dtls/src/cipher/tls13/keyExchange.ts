@@ -167,21 +167,61 @@ export function assertDtls13NamedGroups(
 }
 
 /**
- * Groups the client puts in the first ClientHello key_share. A hybrid group
- * first in preference is sent together with the next classic (ECDHE) group,
- * so a server without hybrid support picks the classic share without a
- * HelloRetryRequest; a hybrid-only list (required mode) sends one share.
- * Otherwise only the preferred group is sent (unchanged behavior).
+ * Validate a `keyShareGroups` option against the `namedGroups` in use
+ * (`DEFAULT_DTLS13_NAMED_GROUPS` when unset): not empty, no duplicates, every
+ * entry one of the named groups (so a hybrid entry already passed the
+ * runtime check of {@link assertDtls13NamedGroups}). Throws.
+ * @see tests/cipher/tls13/keyExchange.test.ts "assertDtls13KeyShareGroups rejects %s"
+ */
+export function assertDtls13KeyShareGroups(
+  keyShareGroups: readonly number[],
+  namedGroups: readonly number[] = DEFAULT_DTLS13_NAMED_GROUPS,
+  hybridSupported: () => boolean = isX25519MLKEM768Supported,
+): void {
+  if (keyShareGroups.length === 0) {
+    throw new Error(
+      "keyShareGroups: empty; omit it for the default, or list at least one of namedGroups",
+    );
+  }
+  const seen = new Set<number>();
+  for (const group of keyShareGroups) {
+    if (seen.has(group)) {
+      throw new Error(
+        `keyShareGroups: duplicate named group 0x${group.toString(16)}`,
+      );
+    }
+    seen.add(group);
+    if (!namedGroups.includes(group)) {
+      throw new Error(
+        `keyShareGroups: 0x${group.toString(16)} is not in namedGroups; a key share is only sent for a group the ClientHello lists`,
+      );
+    }
+  }
+  assertDtls13NamedGroups(keyShareGroups, hybridSupported);
+}
+
+/**
+ * Groups the client puts in the first ClientHello key_share:
+ * `keyShareGroups` when given (in that order); otherwise, when a hybrid group
+ * leads and a classic (ECDHE) group follows, only the first classic group
+ * (the hybrid group stays first in supported_groups, and a server that
+ * prefers it asks for it with a HelloRetryRequest, so the first ClientHello
+ * fits one datagram, ~250 bytes, for servers that refuse a fragmented first
+ * ClientHello); a hybrid-only list (required mode) sends its one share;
+ * otherwise only the preferred group (unchanged classic behavior).
+ * @see tests/cipher/tls13/keyExchange.test.ts "initialKeyShareGroups: %s"
  * @see tests/e2e/self13_hybrid.test.ts "client hybrid preferred × classic server: X25519 share from the first ClientHello, no HRR"
  */
 export function initialKeyShareGroups(
   groups: readonly Dtls13NamedGroups[],
+  keyShareGroups?: readonly Dtls13NamedGroups[],
 ): Dtls13NamedGroups[] {
+  if (keyShareGroups?.length) return [...keyShareGroups];
   const [first] = groups;
   if (first === undefined) return [];
   if (!isHybridNamedGroup(first)) return [first];
   const classic = groups.find((g) => !isHybridNamedGroup(g));
-  return classic === undefined ? [first] : [first, classic];
+  return classic === undefined ? [first] : [classic];
 }
 
 /** Client side of a key_share: what was sent and the secret to finish it. */

@@ -209,8 +209,9 @@ export async function onServerHello(
   }
   const serverShare = KeyShare.fromServerData(ksExt.data).serverShare!;
   // RFC 8446 §4.2.8: server_share.group must match a KeyShareEntry the client
-  // sent in the (post-HRR) ClientHello. A hybrid-first CH carries two shares
-  // (e.g. X25519MLKEM768 + X25519); the server may pick either.
+  // sent in the (post-HRR) ClientHello. A ClientHello may carry several shares
+  // (e.g. X25519MLKEM768 + X25519 with `keyShareGroups`); the server may pick
+  // any of them.
   const localShare = this.clientKeyShares.find(
     (s) => s.group === serverShare.group,
   );

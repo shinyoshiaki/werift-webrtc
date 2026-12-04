@@ -1318,13 +1318,21 @@ accepts). DTLS 1.2 is not affected.
 - `"classic"` (default, same as omitting it): X25519, then P-256.
 - `"hybrid-preferred"`: the hybrid post-quantum group X25519MLKEM768
   (ML-KEM-768 + X25519, TLS NamedGroup 0x11EC) first, then X25519 and
-  P-256. As DTLS client werift sends an X25519MLKEM768 and an X25519
-  key share, so a peer without hybrid support completes with X25519
-  (no extra round trip).
+  P-256. As DTLS client werift lists X25519MLKEM768 first but sends only
+  an X25519 key share in its first ClientHello, so it fits one datagram
+  (some servers refuse a fragmented first ClientHello): a peer without
+  hybrid support completes with X25519 (no extra round trip), and a
+  server that prefers the hybrid group asks for it with a
+  HelloRetryRequest (one more round trip; werift, Chromium). As DTLS
+  server werift picks X25519MLKEM768 whenever the client lists it.
+  Firefox as DTLS server uses the X25519 share and stays on X25519; use
+  `"hybrid-required"` when that direction must be post-quantum too.
 - `"hybrid-required"`: X25519MLKEM768 only. A peer without hybrid
   support fails the DTLS handshake (`handshake_failure`, the transport
   and the connection become `"failed"`); it never falls back to ECDHE
-  silently.
+  silently. As DTLS client the first ClientHello carries the ~1.5 KB
+  hybrid share and spans two datagrams, so a server that refuses a
+  fragmented first ClientHello cannot be reached.
 
 Only the key exchange is post-quantum. Certificates, CertificateVerify
 signatures and the SDP fingerprint stay RSA / ECDSA, so the hybrid group
@@ -1334,11 +1342,12 @@ protects recorded traffic against later decryption
 The hybrid modes need DTLS 1.3 in `protocolVersions` (`"hybrid-required"` cannot be combined with DTLS 1.2: a DTLS 1.2 peer would connect with ECDHE) and ML-KEM-768 in
 `node:crypto` (Node.js 24.7+ built with OpenSSL 3.5+; not Node.js 22);
 otherwise the constructor and `setConfiguration()` throw. Check the
-runtime with `isX25519MLKEM768Supported()`. The hybrid ClientHello
-(about 1.5 KB) and ServerHello (about 1.2 KB) are fragmented over
-several datagrams at the 1200-byte handshake MTU. With
-[PeerConfig.sped](../interfaces/PeerConfig.md#sped) the fragments ride the ICE Binding requests and
-responses like any other flight (the handshake stays on SPED).
+runtime with `isX25519MLKEM768Supported()`. A ClientHello with the
+hybrid share (about 1.5 KB) and the hybrid ServerHello (about 1.2 KB)
+are fragmented over several datagrams at the 1200-byte handshake MTU.
+With [PeerConfig.sped](../interfaces/PeerConfig.md#sped) the HelloRetryRequest and the fragments
+ride the ICE Binding requests and responses like any other flight (the
+handshake stays on SPED).
 `getStats()` reports the negotiated group in the transport stats
 (`warpTlsGroup`, e.g. `"X25519MLKEM768"` or `"x25519"`). Fixed once a
 DTLS transport exists.
@@ -1348,7 +1357,7 @@ DTLS transport exists.
  - tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-preferred peers negotiate X25519MLKEM768 and carry DataChannel and SRTP media"
  - tests/integrate/dtlsHybridKeyExchange.test.ts "%s (offerer, DTLS server) × %s (answerer, DTLS client) falls back to x25519"
  - tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-required fails against a classic peer instead of falling back (%s offerer × %s answerer)"
- - tests/integrate/dtlsHybridKeyExchange.test.ts "SPED carries the fragmented hybrid ClientHello / ServerHello in ICE Binding and negotiates X25519MLKEM768"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "SPED carries the HelloRetryRequest and the fragmented hybrid ClientHello / ServerHello in ICE Binding and negotiates X25519MLKEM768"
  - tests/integrate/dtlsHybridKeyExchange.test.ts "keyExchange cannot be changed after a DTLS transport is created"
 
 ###### dtls.keys?

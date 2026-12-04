@@ -238,6 +238,8 @@ export interface InteropResult {
 export async function weriftClientToBsslServer(params: {
   logName: string;
   namedGroups?: readonly Dtls13NamedGroups[];
+  /** werift `keyShareGroups` (groups of the first ClientHello key_share). */
+  keyShareGroups?: readonly Dtls13NamedGroups[];
   echo?: EchoOptions;
 }): Promise<InteropResult> {
   const { certPath, keyPath } = writeCerts();
@@ -271,6 +273,7 @@ export async function weriftClientToBsslServer(params: {
     protocolVersions: [DtlsVersion.V1_3],
     addressValidation: "none",
     ...(params.namedGroups ? { namedGroups: params.namedGroups } : {}),
+    ...(params.keyShareGroups ? { keyShareGroups: params.keyShareGroups } : {}),
   });
 
   try {

@@ -143,6 +143,7 @@ const pc = new RTCPeerConnection({
 - この設定で、Chrome 149 以降はどちらの DTLS ロールでも X25519MLKEM768 で接続します。Firefox も、werift が DTLS server のときは X25519MLKEM768 です。
 - Firefox 158 以降が DTLS server のとき(werift が Firefox の offer に answer するとき)は X25519 になります。Firefox は client が share を送ったグループを使い、X25519 を優先するためです。この方向でも鍵交換を耐量子にする必要があるなら、次の厳格なポリシーを使ってください。
 - DTLS 1.3 や hybrid に対応していない相手とも、従来の ECDHE で接続できます。
+- werift が DTLS client のときは、X25519MLKEM768 を先頭に並べますが、key share は X25519 のものだけを送ります。そのため最初の ClientHello は 1 datagram に収まります(断片化された最初の ClientHello を受け付けないサーバ(wolfSSL のデフォルトなど)があり、大きい最初の ClientHello は TURN relay だけの経路でハンドシェイクを止めたことがあるためです)。hybrid を優先するサーバ(werift、Chrome)は HelloRetryRequest で hybrid を求めます。1 往復増え、その後の ClientHello は約 1.5 KB で 2 datagram になります。
 
 ### 厳格なポリシー(耐量子の鍵交換を必須にする)
 
@@ -171,6 +172,7 @@ for (const report of stats.values()) {
 - Node.js 24.7 以降で、OpenSSL 3.5 以降でビルドされたものが必要です(Node.js 22 は不可)。それ以外の環境では構築時に例外になります。`isX25519MLKEM768Supported()` で環境を確認できます。
 - `warpTlsGroup` は werift 独自のフィールドです。ブラウザの `getStats()` はグループを報告しません。
 - このポリシーで接続できないブラウザ:Chrome 148 以前(従来のグループのみ、または DTLS 1.2 のみ)と、DTLS 1.3 を無効にしたブラウザ。
+- werift が DTLS client のときは、最初の ClientHello が約 1.5 KB の hybrid の key share を含み、2 datagram に分かれます。断片化された最初の ClientHello を受け付けないサーバ(wolfSSL のデフォルト)とは接続できません。
 
 ## アプリ・運用側のチェックリスト
 

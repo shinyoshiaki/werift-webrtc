@@ -209,6 +209,11 @@ export interface Dtls13Options {
    * runtime support (`assertDtls13NamedGroups`).
    */
   groups?: Dtls13NamedGroups[];
+  /**
+   * Client: groups of the first ClientHello key_share (`Options.keyShareGroups`,
+   * validated by the public constructors); default `initialKeyShareGroups`.
+   */
+  keyShareGroups?: Dtls13NamedGroups[];
   mtu?: number;
   /**
    * Max epoch-3 application-data records buffered before markConnected

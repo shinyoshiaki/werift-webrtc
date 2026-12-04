@@ -483,9 +483,13 @@ export class Dtls13ConnectionBase {
     this.offeredProtocolVersions = normalizeProtocolVersions(
       options.offeredProtocolVersions ?? [DtlsVersion.V1_3],
     );
-    // Client key_share: the preferred group (plus the next classic group when
-    // a hybrid group leads); key pairs are made with the first ClientHello.
-    this.initialKeyShareGroups = initialKeyShareGroups(this.groups);
+    // Client key_share: `keyShareGroups`, else the preferred group (the first
+    // classic group when a hybrid group leads); key pairs are made with the
+    // first ClientHello.
+    this.initialKeyShareGroups = initialKeyShareGroups(
+      this.groups,
+      options.keyShareGroups,
+    );
     this.addressValidation = options.addressValidation ?? "dtls-cookie";
     // ICE-authenticated / none: address already trusted for amplification purposes
     this.addressValidated =
