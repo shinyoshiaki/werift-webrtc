@@ -19,6 +19,7 @@ import {
   dtls13Engine,
   echoBothWays,
   encryptedHandshakeRecord,
+  encryptedHandshakeRecordWithNumber,
   fragmentHandshake,
   seededLoss,
   settlePairedTransport,
@@ -75,6 +76,161 @@ describe("DTLS 1.3 fragment reassembly", () => {
       expect(echoed.client?.toString()).toBe("ping");
       // 重複は 1 範囲にまとまり、部分メッセージは 1 件だけ残る
       expect(dtls13Engine(pair.server).reassembler.size).toBe(1);
+    } finally {
+      pair.client.close();
+      pair.server.close();
+    }
+  });
+
+  /** Fill the server's buffer with partial messages seqAhead 3.. (one record each). */
+  const fillBuffer = async (
+    pair: Awaited<ReturnType<typeof connectDtls13PairedPair>>,
+    count: number,
+  ) => {
+    for (let i = 0; i < count; i++) {
+      await pair.clientTransport.send(
+        encryptedHandshakeRecord(
+          pair.client,
+          futureFragment(pair.server, { seqAhead: 3 + i }),
+        ),
+      );
+    }
+    await settlePairedTransport();
+  };
+
+  /** Free one buffer slot: the unfragmented message `seqAhead` removes its partial copy. */
+  const freeOneSlot = async (
+    pair: Awaited<ReturnType<typeof connectDtls13PairedPair>>,
+    seqAhead: number,
+  ) => {
+    await pair.clientTransport.send(
+      encryptedHandshakeRecord(
+        pair.client,
+        futureFragment(pair.server, { seqAhead, start: 0, end: 600 }),
+      ),
+    );
+    await settlePairedTransport();
+  };
+
+  test("a record whose fragment the full buffer refused is not ACKed, and its retransmission with the same record number is buffered once a slot frees", async () => {
+    // Arrange
+    // 部分メッセージで満杯（8 件）の server と、9 件目の断片を運ぶ暗号化レコード
+    const pair = await connectDtls13PairedPair();
+    const server = dtls13Engine(pair.server);
+    await fillBuffer(pair, MAX_FRAGMENT_BUFFER_MESSAGES);
+    const target = encryptedHandshakeRecordWithNumber(pair.client, [
+      futureFragment(pair.server, {
+        seqAhead: 3 + MAX_FRAGMENT_BUFFER_MESSAGES,
+      }),
+    ]);
+    try {
+      // Act
+      // 満杯の状態でレコードを送る
+      await pair.clientTransport.send(target.record);
+      await settlePairedTransport();
+      const sizeWhenFull = server.reassembler.size;
+      const ackedWhenFull = server.wasHandshakeRecordAccepted(
+        target.epoch,
+        target.sequenceNumber,
+      );
+      // 1 件分を空けてから、同じレコード（同じレコード番号・同じバイト列）を再送する
+      await freeOneSlot(pair, 3);
+      const sizeAfterFree = server.reassembler.size;
+      await pair.clientTransport.send(target.record);
+      await settlePairedTransport();
+      const echoed = await echoBothWays(pair, pair.seen);
+
+      // Assert
+      // 満杯のときは断片を捨て、そのレコードを ACK 対象にしない
+      expect(sizeWhenFull).toBe(MAX_FRAGMENT_BUFFER_MESSAGES);
+      expect(ackedWhenFull).toBe(false);
+      // 再送は replay として捨てられず、空いた枠に入って ACK 対象になる
+      expect(sizeAfterFree).toBe(MAX_FRAGMENT_BUFFER_MESSAGES - 1);
+      expect(server.reassembler.size).toBe(MAX_FRAGMENT_BUFFER_MESSAGES);
+      expect(
+        server.wasHandshakeRecordAccepted(target.epoch, target.sequenceNumber),
+      ).toBe(true);
+      // 接続は保たれる
+      expect(pair.seen.serverErrors).toEqual([]);
+      expect(echoed.server?.toString()).toBe("ping");
+    } finally {
+      pair.client.close();
+      pair.server.close();
+    }
+  });
+
+  test("a record with two fragments, one refused by the full buffer, is not ACKed and its retransmission buffers both", async () => {
+    // Arrange
+    // 部分メッセージ 7 件の server と、8 件目・9 件目の断片を 1 レコードに入れた暗号化レコード
+    const pair = await connectDtls13PairedPair();
+    const server = dtls13Engine(pair.server);
+    await fillBuffer(pair, MAX_FRAGMENT_BUFFER_MESSAGES - 1);
+    const target = encryptedHandshakeRecordWithNumber(pair.client, [
+      futureFragment(pair.server, {
+        seqAhead: 3 + MAX_FRAGMENT_BUFFER_MESSAGES - 1,
+      }),
+      futureFragment(pair.server, {
+        seqAhead: 3 + MAX_FRAGMENT_BUFFER_MESSAGES,
+      }),
+    ]);
+    try {
+      // Act
+      // 1 つ目だけが入り 2 つ目が満杯で捨てられる状態でレコードを送る
+      await pair.clientTransport.send(target.record);
+      await settlePairedTransport();
+      const sizeAfterFirst = server.reassembler.size;
+      const ackedAfterFirst = server.wasHandshakeRecordAccepted(
+        target.epoch,
+        target.sequenceNumber,
+      );
+      // 1 件分を空けてから同じレコードを再送する
+      await freeOneSlot(pair, 3);
+      await pair.clientTransport.send(target.record);
+      await settlePairedTransport();
+
+      // Assert
+      // 一部の断片を捨てたレコードは ACK 対象にしない
+      expect(sizeAfterFirst).toBe(MAX_FRAGMENT_BUFFER_MESSAGES);
+      expect(ackedAfterFirst).toBe(false);
+      // 再送で両方の断片がバッファに入り（1 つ目は重複としてまとまる）、レコードが ACK 対象になる
+      expect(server.reassembler.size).toBe(MAX_FRAGMENT_BUFFER_MESSAGES);
+      expect(
+        server.wasHandshakeRecordAccepted(target.epoch, target.sequenceNumber),
+      ).toBe(true);
+      expect(pair.seen.serverErrors).toEqual([]);
+    } finally {
+      pair.client.close();
+      pair.server.close();
+    }
+  });
+
+  test("an authenticated fragment of a processed message with a range beyond its length is fatal", async () => {
+    // Arrange
+    // 処理済みの message_seq で、length=1・offset=1・fragment_length=1（範囲外）の断片
+    const pair = await connectDtls13PairedPair();
+    const server = dtls13Engine(pair.server);
+    const broken = new FragmentedHandshake(
+      HandshakeType.finished_20,
+      1,
+      server.nextReceiveSeq - 1,
+      1,
+      1,
+      Buffer.from([0]),
+    );
+    const sendAck = vi.spyOn(server, "sendAck");
+    try {
+      // Act
+      // 暗号化レコードで送る
+      await pair.clientTransport.send(
+        encryptedHandshakeRecord(pair.client, broken),
+      );
+      await settlePairedTransport();
+
+      // Assert
+      // 処理済みの重複扱い（再 ACK）にせず、構造不正として致命的エラーで終わる
+      expect(pair.seen.serverErrors.length).toBeGreaterThan(0);
+      expect(server.closed).toBe(true);
+      expect(sendAck).not.toHaveBeenCalled();
     } finally {
       pair.client.close();
       pair.server.close();

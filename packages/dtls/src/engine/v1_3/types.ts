@@ -55,8 +55,11 @@ export const FRAGMENT_TTL_MS = 30_000;
  * `HandshakeReassembler` options of the DTLS 1.3 engine. A new partial
  * message beyond the limits is refused rather than evicting a buffered one
  * (an unvalidated source must not push out another source's ClientHello),
- * and the lifetime counts from the first fragment (a source trickling
- * fragments cannot keep a message alive).
+ * the lifetime counts from the first fragment (a source trickling fragments
+ * cannot keep a message alive), and an inconsistent or over-limit fragment
+ * is dropped alone: the bytes already received were ACKed, so the peer
+ * would never resend them. A dropped fragment's record is not ACKed (see
+ * `processHandshakeBytes`), so the peer resends it.
  */
 export const DTLS13_REASSEMBLER_OPTIONS = Object.freeze({
   maxMessageLength: MAX_HS_MESSAGE_BYTES,
@@ -67,6 +70,7 @@ export const DTLS13_REASSEMBLER_OPTIONS = Object.freeze({
   entryLifetimeMs: FRAGMENT_TTL_MS,
   onFull: "refuse-new",
   lifetimeFrom: "create",
+  onInvalidFragment: "drop-fragment",
 } satisfies HandshakeReassemblerOptions);
 
 /** Post-handshake / KeyUpdate epoch retention (time + count). */

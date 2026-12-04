@@ -1060,6 +1060,27 @@ export const encryptedHandshakeRecord = (
   return encryptRecord(fragment.serialize(), ContentType.handshake, epoch);
 };
 
+/**
+ * One epoch ≥ 2 handshake record of `sender` carrying `fragments` (several
+ * handshake fragments in one record), with its record number, so a test can
+ * resend the very same record (same bytes, same record number).
+ */
+export const encryptedHandshakeRecordWithNumber = (
+  sender: DtlsClient | DtlsServer,
+  fragments: readonly FragmentedHandshake[],
+) => {
+  const engine = dtls13Engine(sender);
+  const epoch = engine.epochs.get(engine.writeEpoch);
+  if (!epoch?.writeKeys) throw new Error("no DTLS 1.3 write keys");
+  const sequenceNumber = epoch.writeSequence;
+  const record = encryptRecord(
+    Buffer.concat(fragments.map((f) => f.serialize())),
+    ContentType.handshake,
+    epoch,
+  );
+  return { record, epoch: epoch.epoch, sequenceNumber };
+};
+
 /** Let the PairedTransport deliveries and the handlers they trigger run. */
 export const settlePairedTransport = async (rounds = 20) => {
   for (let i = 0; i < rounds; i++) {

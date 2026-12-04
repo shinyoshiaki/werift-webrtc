@@ -613,64 +613,48 @@ describe("record/message/reassembler", () => {
       );
     });
 
-    test("discards only the inconsistent message, without an exception, and a correct retransmission completes it", () => {
+    test("drop-fragment keeps the received bytes of a message when a fragment contradicts them or adds a range over the limit", () => {
       // Arrange
-      const hello = createHello();
-      const other = createHello();
-      other.message_seq = 1;
-      const reassembler = createDtls13Reassembler();
-      reassembler.add(sliceHandshake(hello, 0, 100));
-      reassembler.add(sliceHandshake(other, 0, 100));
-      const tampered = Buffer.from(hello.fragment.subarray(50, 150));
-      tampered[0] ^= 0xff;
-
-      // Act
-      // 受信済みのバイトと食い違う断片を投入し、その後に正しい再送を投入する
-      const conflicting = reassembler.add(
-        sliceHandshake(hello, 50, 150, tampered),
-      );
-      const sizeAfterConflict = reassembler.size;
-      const retransmitted = addAllFragments(
-        reassembler,
-        fragmentHandshake(hello, 100),
-      );
-
-      // Assert
-      // 食い違ったメッセージだけが例外なしに捨てられ、別メッセージは残る
-      expect(conflicting).toBeUndefined();
-      expect(sizeAfterConflict).toBe(1);
-      // 正しい再送で完成する
-      expect(retransmitted.at(-1)?.serialize()).toEqual(hello.serialize());
-    });
-
-    test("discards a message with more than MAX_FRAGMENT_RANGES_PER_MESSAGE gaps, and the buffer stays within its limits", () => {
-      // Arrange
+      // 先頭 100 バイトを受信済み（相手からは ACK 済みとみなされ、再送されない）のメッセージ
       const hello = createLargeClientHelloHandshake({
         random: new DtlsRandom(),
         keyShareLength: 1200,
       });
       const reassembler = createDtls13Reassembler();
-      const everyOther = fragmentHandshake(hello, 4).filter(
-        (_, i) => i % 2 === 0,
+      reassembler.add(sliceHandshake(hello, 0, 100));
+      const tampered = Buffer.from(hello.fragment.subarray(50, 150));
+      tampered[0] ^= 0xff;
+      // 1 バイトずつ隙間を空け、範囲が上限 + 1 個になる断片
+      const gaps = Array.from(
+        { length: MAX_FRAGMENT_RANGES_PER_MESSAGE },
+        (_, i) => sliceHandshake(hello, 200 + i * 2, 201 + i * 2),
       );
 
       // Act
-      // 1 バイトずつ隙間を空けた断片を、上限 + 1 個の範囲になるまで投入する
-      addAllFragments(
-        reassembler,
-        everyOther.slice(0, MAX_FRAGMENT_RANGES_PER_MESSAGE),
+      // 受信済みのバイトと食い違う断片、範囲数を上限より増やす断片を投入する
+      const conflicting = reassembler.add(
+        sliceHandshake(hello, 50, 150, tampered),
       );
-      const sizeAtLimit = reassembler.size;
-      const over = reassembler.add(
-        everyOther[MAX_FRAGMENT_RANGES_PER_MESSAGE]!,
+      const sizeAfterConflict = reassembler.size;
+      const gapResults = addAllFragments(reassembler, gaps);
+      const sizeAfterGaps = reassembler.size;
+      const bytesAfterGaps = reassembler.bufferedBytes;
+      // 正しい断片（先頭 100 バイトは送り直さない）で残りを埋める
+      const rest = addAllFragments(
+        reassembler,
+        fragmentHandshake(hello, 100).slice(1),
       );
 
       // Assert
-      // 64 範囲までは保持し、65 範囲目でメッセージを破棄する（例外にしない）
-      expect(sizeAtLimit).toBe(1);
-      expect(over).toBeUndefined();
+      // 不正な断片だけが例外なしに捨てられ、受信済みのバイトを持つ部分メッセージは残る
+      expect(conflicting).toBeUndefined();
+      expect(sizeAfterConflict).toBe(1);
+      expect(gapResults.every((r) => r === undefined)).toBe(true);
+      expect(sizeAfterGaps).toBe(1);
+      expect(bytesAfterGaps).toBe(hello.length);
+      // 先頭を送り直さなくても、残りの正しい断片で元のメッセージが完成する
+      expect(rest.at(-1)?.serialize()).toEqual(hello.serialize());
       expect(reassembler.size).toBe(0);
-      expect(reassembler.bufferedBytes).toBe(0);
     });
 
     test("create lifetime expires a partial message that keeps receiving fragments", () => {

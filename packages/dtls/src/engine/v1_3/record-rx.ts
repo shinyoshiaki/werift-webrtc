@@ -239,6 +239,15 @@ export async function processDatagramRecords(
         if (isStaleRxGeneration(this, rxGeneration)) return;
       } else {
         const accepted = await this.onCiphertextRecordAsync(rec, rxGeneration);
+        if (!accepted && rec.contentType === ContentType.handshake) {
+          // Handshake content dropped (not ACKed): forget the record number,
+          // so the peer's retransmission of this same record is processed
+          // again instead of being discarded as a replay.
+          // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record whose fragment the full buffer refused is not ACKed, and its retransmission with the same record number is buffered once a slot frees"
+          this.epochs
+            .get(rec.epoch)
+            ?.readReplay.unmarkReceived(rec.sequenceNumber);
+        }
         if (accepted && rec.contentType === ContentType.handshake) {
           // Finished の検証後に世代が変わっても、受理記録を残して ACK
           // を処理する。以降の record は世代チェックで配送しない。
@@ -838,7 +847,13 @@ export async function processHandshakeBytes(
   epoch: number,
 ): Promise<boolean> {
   let offset = 0;
+  // The record is ACKed only when every fragment in it was buffered,
+  // completed a message or was a retransmission of a processed message: a
+  // record with a dropped fragment stays unacknowledged, so the peer resends
+  // the whole record (RFC 9147 §7).
+  // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record with two fragments, one refused by the full buffer, is not ACKed and its retransmission buffers both"
   let accepted = false;
+  let dropped = false;
   while (offset < raw.length) {
     const remaining = raw.length - offset;
     if (remaining === 0) break;
@@ -872,6 +887,10 @@ export async function processHandshakeBytes(
       log("drop disallowed epoch-0 handshake", hs.msg_type);
       continue;
     }
+    // Structure first, also for a message already processed: a contradictory
+    // header in an authenticated record stays fatal.
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "an authenticated fragment of a processed message with a range beyond its length is fatal"
+    assertFragmentHeader(hs);
     // A retransmission (or a fragment of one) of a message already processed:
     // only re-ACK. Buffering it would keep a partial copy until the TTL and
     // fill the buffer with flights that are already done.
@@ -884,14 +903,43 @@ export async function processHandshakeBytes(
     const { complete, buffered } = this.reassemble(hs, epoch);
     // A dropped fragment is not acknowledged, so the peer retransmits it
     // (RFC 9147 §7: only processed or buffered handshake data is ACKed).
-    if (!complete && !buffered) continue;
+    if (!complete && !buffered) {
+      dropped = true;
+      continue;
+    }
     accepted = true;
     if (complete) {
       // Queue by message_seq for reorder safety (RFC 9147 §5.2)
       await this.enqueueHandshake(complete, epoch);
     }
   }
-  return accepted;
+  return accepted && !dropped;
+}
+
+/**
+ * Throws for a handshake fragment header that contradicts itself (message
+ * length over {@link MAX_HS_MESSAGE_BYTES}, body length, range beyond the
+ * message): a broken peer, fatal in an authenticated record and dropped at
+ * epoch 0.
+ */
+function assertFragmentHeader(hs: FragmentedHandshake): void {
+  if (hs.length < 0 || hs.length > MAX_HS_MESSAGE_BYTES) {
+    throw new Error(
+      `handshake message length ${hs.length} exceeds limit ${MAX_HS_MESSAGE_BYTES}`,
+    );
+  }
+  if (hs.fragment_length !== hs.fragment.length) {
+    throw new Error("fragment_length does not match buffer size");
+  }
+  if (
+    hs.fragment_offset < 0 ||
+    hs.fragment_length < 0 ||
+    hs.fragment_offset + hs.fragment_length > hs.length
+  ) {
+    throw new Error(
+      `invalid fragment range offset=${hs.fragment_offset} length=${hs.fragment_length} total=${hs.length}`,
+    );
+  }
 }
 
 /**
@@ -1028,23 +1076,7 @@ export function reassemble(
   hs: FragmentedHandshake,
   epoch: number,
 ): { complete: FragmentedHandshake | null; buffered: boolean } {
-  if (hs.length < 0 || hs.length > MAX_HS_MESSAGE_BYTES) {
-    throw new Error(
-      `handshake message length ${hs.length} exceeds limit ${MAX_HS_MESSAGE_BYTES}`,
-    );
-  }
-  if (hs.fragment_length !== hs.fragment.length) {
-    throw new Error("fragment_length does not match buffer size");
-  }
-  if (
-    hs.fragment_offset < 0 ||
-    hs.fragment_length < 0 ||
-    hs.fragment_offset + hs.fragment_length > hs.length
-  ) {
-    throw new Error(
-      `invalid fragment range offset=${hs.fragment_offset} length=${hs.fragment_length} total=${hs.length}`,
-    );
-  }
+  assertFragmentHeader(hs);
 
   // DTLSPlaintext header (13) + handshake header (12) + fragment
   const wireBytes = 13 + 12 + hs.fragment_length;

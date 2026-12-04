@@ -54,6 +54,15 @@ export interface HandshakeReassemblerOptions
    * lifetime expires a partial message that keeps receiving fragments"
    */
   lifetimeFrom?: "update" | "create";
+  /**
+   * A fragment that contradicts received bytes or would split the message
+   * into more than `maxRangesPerMessage` ranges: `"discard-message"`
+   * (default, DTLS 1.2) drops the whole partial message; `"drop-fragment"`
+   * (DTLS 1.3) drops only that fragment and keeps the received bytes, which
+   * the peer may already consider delivered (ACKed) and will not resend.
+   * Spec: "drop-fragment keeps the received bytes of a message when a fragment contradicts them or adds a range over the limit"
+   */
+  onInvalidFragment?: "discard-message" | "drop-fragment";
 }
 
 /** Sender of a fragment, for {@link HandshakeReassembler.addFrom}. */
@@ -126,6 +135,7 @@ export class HandshakeReassembler {
   private readonly now: () => number;
   private readonly onFull: "evict-oldest" | "refuse-new";
   private readonly lifetimeFrom: "update" | "create";
+  private readonly onInvalidFragment: "discard-message" | "drop-fragment";
   private readonly entries = new Map<string, Entry>();
   private buffered = 0;
 
@@ -147,6 +157,7 @@ export class HandshakeReassembler {
     this.now = options.now ?? (() => Date.now());
     this.onFull = options.onFull ?? "evict-oldest";
     this.lifetimeFrom = options.lifetimeFrom ?? "update";
+    this.onInvalidFragment = options.onInvalidFragment ?? "discard-message";
   }
 
   /** Partially received messages currently buffered. */
@@ -295,25 +306,32 @@ export class HandshakeReassembler {
         overlapEnd - start,
       );
       if (!received.equals(incoming)) {
-        err("discard a handshake message with inconsistent fragments", {
+        err("drop a handshake fragment inconsistent with received bytes", {
           key,
           overlapStart,
           overlapEnd,
+          policy: this.onInvalidFragment,
         });
-        this.delete(key);
+        this.dropInvalid(key, entry);
         return notBuffered;
       }
     }
 
-    fragment.fragment.copy(entry.buffer, start);
-    entry.ranges = mergeRange(entry.ranges, start, end);
-    entry.updatedAt = now;
-
-    if (entry.ranges.length > this.limits.maxRangesPerMessage) {
-      err("discard a handshake message split into too many ranges", { key });
-      this.delete(key);
+    const ranges = mergeRange(entry.ranges, start, end);
+    if (ranges.length > this.limits.maxRangesPerMessage) {
+      err(
+        "drop a handshake fragment that splits its message into too many ranges",
+        {
+          key,
+          policy: this.onInvalidFragment,
+        },
+      );
+      this.dropInvalid(key, entry);
       return notBuffered;
     }
+    fragment.fragment.copy(entry.buffer, start);
+    entry.ranges = ranges;
+    entry.updatedAt = now;
 
     let sourceWireBytes = 0;
     if (source) {
@@ -346,6 +364,16 @@ export class HandshakeReassembler {
       };
     }
     return { buffered: true, sourceWireBytes: 0 };
+  }
+
+  /** Apply `onInvalidFragment`; a just-created empty entry is always removed. */
+  private dropInvalid(key: string, entry: Entry) {
+    if (
+      this.onInvalidFragment === "discard-message" ||
+      entry.ranges.length === 0
+    ) {
+      this.delete(key);
+    }
   }
 
   private delete(key: string) {
