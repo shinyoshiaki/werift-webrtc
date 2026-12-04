@@ -5,7 +5,7 @@
 このガイドでは、werift の耐量子対応で何が守られ、何が守られないのかを説明します。そのうえで、werift とアプリをどう設定すればよいかをまとめます。
 対象は、werift を本番環境で動かしていて(SFU、メディアサーバ、ゲートウェイ、ボットなど)、楕円曲線暗号からの早期移行を求められている人です。
 
-確認環境(2026-12-03):werift(このリポジトリ)、Node.js 24.22 / OpenSSL 3.5.9、Chromium 156、Google Chrome 158、Firefox 157。
+確認環境(2026-12-04):werift(このリポジトリ)、Node.js 24.22 / OpenSSL 3.5.9、Chromium 159、Google Chrome 158、Firefox 159。
 
 ## 要点
 
@@ -140,7 +140,8 @@ const pc = new RTCPeerConnection({
 });
 ```
 
-- この設定で、Chrome 149 以降と Firefox は X25519MLKEM768 で接続します。
+- この設定で、Chrome 149 以降はどちらの DTLS ロールでも X25519MLKEM768 で接続します。Firefox も、werift が DTLS server のときは X25519MLKEM768 です。
+- Firefox 158 以降が DTLS server のとき(werift が Firefox の offer に answer するとき)は X25519 になります。Firefox は client が share を送ったグループを使い、X25519 を優先するためです。この方向でも鍵交換を耐量子にする必要があるなら、次の厳格なポリシーを使ってください。
 - DTLS 1.3 や hybrid に対応していない相手とも、従来の ECDHE で接続できます。
 
 ### 厳格なポリシー(耐量子の鍵交換を必須にする)
@@ -193,13 +194,13 @@ for (const report of stats.values()) {
 
 ## ブラウザの対応状況
 
-2026-12-03 に、実ブラウザ(werift に送られた ClientHello)とソースコードで確認しました。
+2026-12-04 に、実ブラウザ(werift に送られた ClientHello)とソースコードで確認しました。
 
 | | Chrome / Chromium | Firefox |
 | --- | --- | --- |
 | WebRTC の DTLS 1.3 | 149 からデフォルト | 127 からデフォルト |
 | X25519MLKEM768(鍵交換) | 149 からデフォルトで先頭に提示(hybrid と X25519 の share を送る) | 提示する。146〜157 は hybrid の share も送り、158 以降は X25519 の share のみ(werift は HelloRetryRequest で hybrid を求める) |
-| werift との交渉(E2E) | 成立:Chromium 156、Chrome 158。werift が DTLS client のときも server のときも | 成立:Firefox 157。werift が DTLS client のときも server のときも |
+| werift との交渉(E2E) | 成立:Chromium 159、Chrome 158。werift が DTLS client のときも server のときも | Firefox 159:werift が DTLS server のときは成立(HelloRetryRequest を経る)。werift が DTLS client のときは、`"hybrid-preferred"` は X25519(server の Firefox は X25519 の share を使う)、`"hybrid-required"` は X25519MLKEM768 |
 | WebRTC の耐量子署名(ML-DSA) | 非対応:`generateCertificate()` は ECDSA / RSA のみ。`signature_algorithms` に ML-DSA なし | 非対応:同上。NSS は TLS で ML-DSA に対応しているが、有効なのは Nightly の HTTPS だけ |
 
 詳細と出典:`packages/dtls/tests/e2e/boringssl/README.md`。ブラウザ E2E:`e2e/tests/dtls/hybridKeyExchange.test.ts`、`e2e/tests/datachannel/hybridKeyExchange.test.ts`。
