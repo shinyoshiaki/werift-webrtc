@@ -451,24 +451,26 @@ describe("media/rtpSender", () => {
     expect(spy).toHaveBeenCalledWith({ sequenceNumber: 10, timestamp: 100 });
   });
 
-  test("notifySourceChanged passes timestampStep to replaceRTP", () => {
-    const track = new MediaStreamTrack({ kind: "audio", remote: true });
-    const sender = new RTCRtpSender(track);
-    sender.setDtlsTransport(createDtlsTransport());
-    const spy = vi.spyOn(sender, "replaceRTP");
+  test("notifySourceChanged の timestampStep が境界の timestamp 増分になる", async () => {
+    const { sender, track, sendRtp } = createConnectedRtpSender();
+    try {
+      await sender.sendRtp(createRtpPacket(1, 2));
+      const last = sentRtpHeaders(sendRtp).at(-1)!;
 
-    // 実行: timestampStep を付けて source change を通知する。
-    track.notifySourceChanged(
-      { sequenceNumber: 1, timestamp: 2 },
-      { timestampStep: 4_800 },
-    );
+      // 実行: timestampStep を付けて source change を通知し、新ソースを送る。
+      track.notifySourceChanged(
+        { sequenceNumber: 1, timestamp: 2 },
+        { timestampStep: 4_800 },
+      );
+      await sender.sendRtp(createRtpPacket(500, 90_000));
 
-    // 検証: 指定した step が replaceRTP の timestampStep に届く。
-    expect(spy).toHaveBeenCalledWith(
-      { sequenceNumber: 1, timestamp: 2 },
-      false,
-      4_800,
-    );
+      // 検証: 指定した step だけ timestamp が進み、seq は 1 つ進む。
+      const next = sentRtpHeaders(sendRtp).at(-1)!;
+      expect(next.timestamp).toBe((last.timestamp + 4_800) >>> 0);
+      expect(next.sequenceNumber).toBe((last.sequenceNumber + 1) & 0xffff);
+    } finally {
+      sender.stop();
+    }
   });
 
   test("abort runRtcp", async () =>
@@ -1344,6 +1346,59 @@ describe("media/rtpSender RTP continuity", () => {
     expect(sentRtpHeaders(sendRtp).at(-1)!.sequenceNumber).toBe(
       (afterDefault.sequenceNumber + 1) & 0xffff,
     );
+  });
+
+  test("notifySourceChanged の timestampStep は、境界で捨てた送信キュー待ちのパケットも含めて最後に書き込んだパケットから数える", async () => {
+    const { sender, track, sendRtp } = arrangeSender();
+    // Arrange: 送信キューを使う estimator にし、1 件目の DTLS 送信を保留する。
+    attachPacedFifoEstimator(sender);
+    const { release } = holdFirstDtlsWrite(sendRtp);
+    track.onReceiveRtp.execute(createRtpPacket(1, 1000));
+    await waitForSent(sendRtp, 1);
+    // Arrange: 2〜3 件目 (20 ms = 960 ticks 刻み) を送信キューに残す。
+    track.onReceiveRtp.execute(createRtpPacket(2, 1960));
+    track.onReceiveRtp.execute(createRtpPacket(3, 2920));
+
+    // Act: 最後に書き込んだ 3 件目の 960 ticks 後に新ソースが始まると通知し、保留を解いて新ソースを送る。
+    track.notifySourceChanged(
+      { sequenceNumber: 0, timestamp: 0 },
+      { timestampStep: 960 },
+    );
+    release();
+    track.onReceiveRtp.execute(createRtpPacket(100, 50_000));
+    await waitForSent(sendRtp, 2);
+    await setTimeout(10);
+
+    // Assert: キュー待ちの 2〜3 件目は送られず、seq は送った 1 件目から連続する。
+    const headers = sentRtpHeaders(sendRtp);
+    expect(headers).toHaveLength(2);
+    expect(headers[1].sequenceNumber).toBe(
+      (headers[0].sequenceNumber + 1) & 0xffff,
+    );
+    // Assert: timestamp は捨てた 3 件目の位置 (+1920) から step (+960) 進む (送った 1 件目からではない)。
+    expect(headers[1].timestamp).toBe(
+      (headers[0].timestamp + 1920 + 960) >>> 0,
+    );
+  });
+
+  test("replaceRTP の明示 timestampStep は従来どおり最後に送ったパケットから数える", async () => {
+    const { sender, track, sendRtp } = arrangeSender();
+    // Arrange: 1 件目の DTLS 送信を保留し、2 件目を送信キューに残す。
+    attachPacedFifoEstimator(sender);
+    const { release } = holdFirstDtlsWrite(sendRtp);
+    track.onReceiveRtp.execute(createRtpPacket(1, 1000));
+    await waitForSent(sendRtp, 1);
+    track.onReceiveRtp.execute(createRtpPacket(2, 1960));
+
+    // Act: 公開 API の replaceRTP で境界を作り、新ソースを送る。
+    sender.replaceRTP({ sequenceNumber: 0, timestamp: 0 }, false, 960);
+    release();
+    track.onReceiveRtp.execute(createRtpPacket(100, 50_000));
+    await waitForSent(sendRtp, 2);
+
+    // Assert: replaceRTP の意味は変わらず、送った 1 件目から step だけ進む。
+    const headers = sentRtpHeaders(sendRtp);
+    expect(headers[1].timestamp).toBe((headers[0].timestamp + 960) >>> 0);
   });
 
   test("境界 timestamp は 32bit 演算のみで、uint16 では壊れる値でも連続する", async () => {

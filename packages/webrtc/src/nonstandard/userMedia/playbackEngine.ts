@@ -49,7 +49,8 @@ export type UserMediaSource =
     };
 
 export type ReplayableUserMediaSource =
-  { path: string; buffer?: never } | { path?: never; buffer: Buffer };
+  | { path: string; buffer?: never }
+  | { path?: never; buffer: Buffer };
 
 export type PlaybackKind = "audio" | "video";
 
@@ -77,7 +78,9 @@ export interface PlaybackTrack {
   track: MediaStreamTrack;
   sourceCodec: SupportedSourceCodec;
   decoderDescription?:
-    ArrayBufferLike | ArrayBufferView<ArrayBufferLike> | null;
+    | ArrayBufferLike
+    | ArrayBufferView<ArrayBufferLike>
+    | null;
   sourceChannels?: number;
 }
 
@@ -300,12 +303,21 @@ export class PlaybackEngine {
   }
 
   /**
-   * Replace the input with `source`. The new Input is opened and checked
-   * (`validate`) before anything changes; on failure the current playback
-   * continues. On success the running segment ends and, when `restart` is
-   * true, a new run starts from the beginning of the new source. The output
-   * tracks, the packetizer state (VP8 PictureID …) and the RTP sequence /
-   * timestamp continuity are kept.
+   * Replace the input with `source`.
+   *
+   * Two phases, so a failure never touches the current playback:
+   * 1. Prepare (may fail, current playback continues): open the new Input.
+   *    This is the only await.
+   * 2. Check and commit, synchronously in one turn: `signal` / stop checks,
+   *    binding only the kinds `kinds()` returns, `validate`, then the switch
+   *    itself (abort the running segment, swap the session, `onCommit`, and
+   *    a new run from the beginning when `restart()` is true). Nothing can
+   *    interleave between the checks and the switch, and once the switch
+   *    happened the call resolves: a later abort no longer cancels it.
+   *
+   * The output tracks, the packetizer state (VP8 PictureID …) and the RTP
+   * sequence / timestamp continuity are kept. The old Input is released once
+   * the old run has ended.
    */
   async replaceSource(
     source: ReplayableUserMediaSource,
@@ -314,18 +326,22 @@ export class PlaybackEngine {
       restart,
       signal,
       kinds,
+      onCommit,
     }: {
       validate?: (playbackTracks: PlaybackTrack[]) => void;
       /**
        * The kinds to keep playing (default: every kind the player has), read
-       * at the switch: the new source is opened with every kind the player
-       * has, so a kind that became live meanwhile is still there. Other kinds stop being played: a kind
-       * nobody checked, or whose track stopped while the source was opening,
-       * must not fail its runner and take the others down.
+       * at the commit: the new source is opened with every kind the player
+       * has, so a kind that became live meanwhile is still there. Other kinds
+       * stop being played: a kind nobody checked, or whose track stopped while
+       * the source was opening, must not fail its runner and take the others
+       * down.
        */
       kinds?: () => PlaybackKind[];
       restart: () => boolean;
       signal?: AbortSignal;
+      /** Called in the same turn as the switch, with the tracks now played. */
+      onCommit?: (playbackTracks: PlaybackTrack[]) => void;
     },
   ) {
     if (this.stopped) {
@@ -338,21 +354,13 @@ export class PlaybackEngine {
       existingKindsOnly: true,
       allowEmpty: validate != undefined,
     });
+
+    // From here on everything runs synchronously until the switch.
     try {
-      signal?.throwIfAborted();
-      validate?.(session.playbackTracks);
-      if (session.playbackTracks.length === 0) {
-        throw new Error(
-          "The media source does not contain playable audio or video tracks",
-        );
-      }
-      await this.halt();
       signal?.throwIfAborted();
       if (this.stopped) {
         throw new Error("The media source has already been stopped");
       }
-      // A kind may have stopped while the source opened: keep only what is
-      // live now, and check that again, synchronously with the switch.
       const liveKinds = kinds?.();
       if (liveKinds) {
         session.playbackTracks = session.playbackTracks.filter(({ track }) =>
@@ -361,23 +369,33 @@ export class PlaybackEngine {
         session.runners = session.runners.filter(({ track }) =>
           liveKinds.includes(track.kind as PlaybackKind),
         );
-        validate?.(session.playbackTracks);
-        if (session.playbackTracks.length === 0) {
-          throw new Error(
-            "The media source does not contain playable audio or video tracks",
-          );
-        }
+      }
+      validate?.(session.playbackTracks);
+      if (session.playbackTracks.length === 0) {
+        throw new Error(
+          "The media source does not contain playable audio or video tracks",
+        );
       }
     } catch (error) {
       session.input.dispose();
       throw error;
     }
 
-    this.disposeSession();
+    // Commit: nothing below can fail or be interleaved.
+    const previousSession = this.session;
+    const previousRun = this.running;
+    this.abortController?.abort();
     this.source = source;
     this.session = session;
+    onCommit?.(session.playbackTracks);
     if (restart()) {
+      // launch() waits for the aborted run before the new one sends.
       this.launch(undefined).startupPending = false;
+    }
+    if (previousSession && previousSession !== session) {
+      // The old run may still be reading its Input until it sees the abort.
+      const dispose = () => previousSession.input.dispose();
+      void (previousRun ?? Promise.resolve()).then(dispose, dispose);
     }
   }
 
@@ -518,19 +536,28 @@ export class PlaybackEngine {
     return output;
   }
 
-  private async getOrCreateSession() {
-    if (this.session) {
-      return this.session;
+  private async getOrCreateSession(): Promise<PlaybackSession> {
+    for (;;) {
+      if (this.session) {
+        return this.session;
+      }
+      const source = this.source;
+      const session = await openPlaybackSession(source, this.streamId, {
+        existingTracks: buildExistingTrackMap(this.audio, this.video),
+      });
+      if (this.stopped) {
+        session.input.dispose();
+        throw createAbortError();
+      }
+      if (this.session || this.source !== source) {
+        // replaceSource committed while this opened the old source: its
+        // session wins, never overwrite it with the old one.
+        session.input.dispose();
+        continue;
+      }
+      this.session = session;
+      return session;
     }
-    const session = await openPlaybackSession(this.source, this.streamId, {
-      existingTracks: buildExistingTrackMap(this.audio, this.video),
-    });
-    if (this.stopped) {
-      session.input.dispose();
-      throw createAbortError();
-    }
-    this.session = session;
-    return session;
   }
 
   private disposeSession(session = this.session) {
@@ -854,7 +881,9 @@ async function createPlaybackTrack(
 function codecParametersForSource(
   sourceCodec: SupportedSourceCodec,
   decoderDescription?:
-    ArrayBufferLike | ArrayBufferView<ArrayBufferLike> | null,
+    | ArrayBufferLike
+    | ArrayBufferView<ArrayBufferLike>
+    | null,
 ) {
   switch (sourceCodec) {
     case "avc": {
@@ -1012,7 +1041,9 @@ function assertCodecParameters({
   codec: RTCRtpCodecParameters;
   sourceCodec: SupportedSourceCodec;
   decoderDescription?:
-    ArrayBufferLike | ArrayBufferView<ArrayBufferLike> | null;
+    | ArrayBufferLike
+    | ArrayBufferView<ArrayBufferLike>
+    | null;
   sourceChannels?: number;
 }) {
   if (sourceCodec === "opus" && sourceChannels && codec.channels != undefined) {
@@ -1065,7 +1096,9 @@ function assertCodecParameters({
 
 function getH264ProfileLevelId(
   decoderDescription?:
-    ArrayBufferLike | ArrayBufferView<ArrayBufferLike> | null,
+    | ArrayBufferLike
+    | ArrayBufferView<ArrayBufferLike>
+    | null,
 ) {
   if (!decoderDescription) {
     return undefined;
@@ -1081,7 +1114,9 @@ function getH264ProfileLevelId(
 
 function descriptionHex(
   decoderDescription?:
-    ArrayBufferLike | ArrayBufferView<ArrayBufferLike> | null,
+    | ArrayBufferLike
+    | ArrayBufferView<ArrayBufferLike>
+    | null,
 ) {
   return decoderDescription
     ? toDescriptionBuffer(decoderDescription).toString("hex")

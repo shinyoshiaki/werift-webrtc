@@ -90,8 +90,10 @@ class MediaPlayer {
   /**
    * @internal Switch to `source` without changing the output tracks (polyfill
    * `replaceSource`). `validate` rejects incompatible sources before anything
-   * changes. Playback restarts from the beginning of the new source when
-   * `restart()` returns true at the switch.
+   * changes; the checks and the switch run synchronously after the new source
+   * opened (see {@link PlaybackEngine.replaceSource}). Playback restarts from
+   * the beginning of the new source when `restart()` returns true at the
+   * switch.
    */
   async replaceSource(
     source: ReplayableUserMediaSource,
@@ -99,8 +101,10 @@ class MediaPlayer {
       validate?: (playbackTracks: PlaybackTrack[]) => void;
       restart: () => boolean;
       signal?: AbortSignal;
-      /** Kinds to bind to the new source, read again at the switch. */
+      /** Kinds to bind to the new source, read at the switch. */
       kinds?: () => ("audio" | "video")[];
+      /** Runs in the same turn as the switch (commit the caller's state). */
+      onCommit?: (playbackTracks: PlaybackTrack[]) => void;
     },
   ) {
     await this.engine.replaceSource(source, options);

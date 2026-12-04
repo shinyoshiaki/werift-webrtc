@@ -185,7 +185,7 @@ export function createMp4WebmRegister(options: CreateMp4WebmRegisterOptions): Mp
 | 状態 | 挙動 |
 | --- | --- |
 | まだトラックを取得していない（install 直後、`prepare` だけ済み、取得したトラックが全部止まって player を解放した後） | 次の `prepare` / `createTracks` で新しいソースを開くように、`resolvedFile` / `playerPromise` を捨てて差し替える。`kinds` / `mimeType` は新しいソースから求め直す。install 時にファイルを開かないという今の約束（`polyfill.test.ts:925`）は、作成時だけでなく差し替え時も守る（`replaceSource` はファイルを開かない）。`Promise` はすぐ resolve する |
-| トラックを取得済み（live なトラックがある） | 新しいソースで `Input` を開き、既存の source トラックに結び直す（`selectPlaybackTracks` の `existingTracks`）。下の互換性チェックに通ったら、エンジンで今の runner を中断して終了を待ち、新しい segment を先頭から始める。古い `Input` を dispose する。`Promise` は切り替えが確定したら resolve する |
+| トラックを取得済み（live なトラックがある） | 新しいソースで `Input` を開き、既存の source トラックに結び直す（`selectPlaybackTracks` の `existingTracks`）。開き終えたら、下の互換性チェックと切り替えを 1 回の同期処理で行う（2.6）: 今の run を中断し、新しい segment を先頭から始める（新しい run は旧 run の終了を待ってから送る）。古い `Input` は旧 run が終わってから dispose する。`Promise` は切り替えが確定したら resolve する |
 | `register.stop()` の後 | `InvalidStateError` の `DOMException` で reject する |
 
 - **互換性チェック**（live なトラックがあるときだけ。通らなければ reject し、元のソースの再生を続ける）:
@@ -194,7 +194,7 @@ export function createMp4WebmRegister(options: CreateMp4WebmRegisterOptions): Mp
   - `codecs` ヒントを指定していた場合は、そのヒントとも一致する。
 - **送出の連続性**: 差し替え後の最初のパケットの前に `notifySourceChanged` を呼び、送出 seq / timestamp を前のパケットから連続させる（`loop` の境目と同じ経路）。パケタイザは runner ではなくトラックごとにエンジンで持ち、`packetizerStateKey` が同じなら引き継ぐ。VP8 PictureID は差し替えの前後で連続する（changelog 189 / 516 行の修正を回帰させない）。映像は新しいソースの最初のキーパケットから送る。
 - **`loop`**: register の `loop` 設定を新しいソースにも使う。`loop: false` で前のソースが終端まで再生し終えていても、live なトラックがあれば新しいソースの再生を始める。
-- **同時呼び出し**: `replaceSource` を続けて呼んだら最後の呼び出しを優先し、それより前で未確定の呼び出しは `AbortError` で reject する。`options.signal` が abort されたら差し替えを取り消し、`AbortError` で reject する（元のソースの再生を続ける）。`stream` ソースを読み終わる前に取り消されたら、読み取りも止める（今の `ioAbort` と同じ扱い）。
+- **同時呼び出し**: `replaceSource` を続けて呼んだら最後の呼び出しを優先し、それより前で未確定の呼び出しは `AbortError` で reject する。`options.signal` が abort されたら差し替えを取り消し、`AbortError` で reject する（元のソースの再生を続ける）。abort の理由（`signal.reason`）が何であっても `AbortError` にそろえる。取り消せるのは切り替えの確定前だけで、確定した呼び出しはその後に abort されても resolve する（2.6）。`stream` ソースを読み終わる前に取り消されたら、読み取りも止める（今の `ioAbort` と同じ扱い）。
 - **エラーの型**: 読めない・壊れたファイル、対応外のコンテナや codec は、今の `mapMediaIoError` と同じく `NotReadableError` にする。
 - **polyfill 側の修正**:
   - `MediaDevices.prepareRegisters` で、`prepare` が成功した register を `failedRegisters` から外す。差し替えで直った register を、再び `getUserMedia` で選べるようにする。
@@ -339,6 +339,33 @@ server.on("connection", async (socket) => {
 - **メモリ**: 接続ごとに `Input` を開くので、`path` 入力は `FilePathSource` で必要な範囲だけ読む（3.6）。`buffer` 入力を接続ごとに渡すと、接続数ぶんメモリを使う。
 - **接続ごとの独立性**をサンプル E2E で確かめる（任意）: 2 つのページを同時に開き、片方のシークがもう片方の `position` に影響しないこと。
 
+### 2.6 追加要件: `replaceSource` の確定を同期にする（レビュー打開策）
+
+背景: レビューの却下の大半（1, 5, 6, 7, 9, 11 回目）が `replaceSource` の競合だった。修正のたびに「await の後で状態を見直す」分岐（`noTracks()` / `swapped()` / `kinds()` の再読み込み / `throwIfAborted`）を足し、そのたびに新しい割り込み点ができていた。エンジンに「失敗しうる準備」と「失敗しない確定」の境界がなく、`await this.halt()` が確定の途中に挟まっていたことが根本原因。11 回目の指摘 A（halt の後に abort や validate が失敗すると、reject しても旧ソースが止まったまま RTP が 0 になる）は 7 回目にも指摘されていたが、修正されないまま残っていた。
+
+1. **エンジンの確定を同期にする**（`PlaybackEngine.replaceSource`）
+   - `openPlaybackSession` を最後の await にする。その後は同期で、abort の確認 → stopped の確認 → `kinds()` による絞り込み → `validate`（1 回）→ 空セッションの確認を行う。
+   - 同じ同期処理の中で旧 run を abort し、`this.session` を差し替え、`onCommit` を呼び、`restart()` なら `launch()` する。`launch()` は前の run の終了を待つので、`halt()` を await しない。
+   - 旧 `Input` の dispose は旧 run が終わってから行う。
+   - 確定の前に失敗したら、新しい `Input` を dispose するだけで、今の再生には一切触れない（止めてから失敗する経路をなくす）。
+   - `getOrCreateSession` が旧ソースを開いている間に確定したら、開いた旧ソースを捨てて新しいセッションを使う（確定したセッションを上書きしない）。
+2. **register の状態も同じ同期処理で確定する**（`createMp4WebmRegister`）
+   - `engine.replaceSource` に `onCommit` を渡し、切り替えと同じ同期処理で `source` / `resolvedFile` / `kinds` / `mimeType` を書き換える。エンジンが再生しているソースと register の状態がずれない。
+   - 確定した後の abort（`signal`、後続の呼び出し、`register.stop()`）は無視して resolve する。TSDoc・`docs/polyfill/guide.md`・changelog に「abort は切り替えの確定前だけ有効」と書く。
+   - abort 由来のエラーは理由にかかわらずすべて `AbortError` にする（指摘 D）。
+3. **回帰テストを「割り込み × 割り込み点」の行列にする**（`tests/nonstandard/polyfillMp4WebmReplaceSourceRaces.test.ts`）
+   - 割り込み: abort（`Error` を理由にする）、後続の呼び出し（成功・読めないソースで失敗）、最後のトラックの停止、同じ kind の `getUserMedia`、新しい kind の `getUserMedia`、`register.stop()`。
+   - 割り込み点: stream 読み込み中（終わらない stream）、ソースを開いている間（mediabunny の `Input.canRead` を止める）、切り替え時（エンジンの `halt()` / `launch()` の早い方。今の実装では確定の直後、旧実装では halt と確定の間の窓）。「確定の直前」は開き終えた直後の同期処理で、外から割り込めないので「開いている間」が代表する。
+   - 全マス共通の期待値: 表のとおりに settle する。settle 後、live なトラックはすべて 1 秒以内に RTP を受け取る。映像は表のソースを送る。register の `kinds` にある kind を新たに取得すると、エンジンが再生しているのと同じソースの RTP が届く。
+   - Arrange の割り込みフック（`holdNextInputOpen` / `interruptAtNextSwitch`）は `tests/nonstandard/userMediaTestUtils.ts` に置く。
+4. **残っていた軽微な指摘を同じ回で片付ける**
+   - **D**: 上記 2。
+   - **E / F**: `RemoteMediaPlayer` は保留中の seek 位置を `position` と別に持ち、seek が成功して最新のときだけ確定する。失敗・追い越された seek は位置を変えない。再生していない間の `currentTime` は検索中の要求位置を返し、`play()` は保留中の seek 位置を優先する（`ended` からの seek 直後の `play()` も 0 からではなく seek 位置から始める）。
+   - **C**: ペーサーに溜まった分による A/V ずれを計測テストで確かめ、直す。`RtpContinuity` は「最後に送った」パケットから step を数えるので、境界で捨てたキュー待ちの分だけ RTP が実時間より遅れる（送信キューを保留した単体テストで 2 パケット = 40 ms の遅れを再現）。`MediaStreamTrack.notifySourceChanged(header, { timestampStep })` の step は「最後に書き込んだ」パケットから数える（`media/sender/writtenTimeline.ts`）。公開 API `RTCRtpSender.replaceRTP(header, discontinuity, timestampStep)` の意味は変えない。
+5. **進め方**
+   - 7 回目以降のすべての指摘を下の台帳（6 章）にまとめ、「対応済み / 意図した挙動として文書化 / 対象外」のどれかを付けてから再レビューに出す。
+   - 修正はコミットせずにレビューに出す（コミット済みで差分がないと `no-uncommitted-changes` でレビューがスキップされる）。
+
 ## 3. 技術的な実装アプローチ（調査結果）
 
 ### 3.1 再利用できるもの
@@ -458,6 +485,12 @@ server.on("connection", async (socket) => {
   - 不正な入力（NaN / 負数 / Infinity）
   - `replaceSource`（`tests/nonstandard/polyfill.test.ts` または新しい `polyfillMp4WebmReplaceSource.test.ts`。Arrange は `userMediaTestUtils.ts` に寄せる）: トラック取得前後での差し替え、同じ codec の別ファイル（VP8 → VP8、H264 → H264）、codec 不一致の拒否、`loop` との組み合わせ、`stream` ソース、abort・連続呼び出し
 
+- [ ] （2.6）`PlaybackEngine.replaceSource` は、新しいソースを開いた後の検査と切り替えを 1 回の同期処理で行い、`halt()` を await しない。確定前のどの失敗でも今の再生は止まらない。
+- [ ] （2.6）register の `source` / `resolvedFile` / `kinds` / `mimeType` は、エンジンの切り替えと同じ同期処理（`onCommit`）で確定する。確定後の abort では resolve し、abort 由来のエラーは理由にかかわらず `AbortError` になる。
+- [ ] （2.6）「割り込み × 割り込み点」の行列テストが全マス通り、旧実装（`17416d01c`）では指摘 A（abort 後に RTP が 0）・B・D のマスが失敗する。
+- [ ] （2.6）`RemoteMediaPlayer.seek` は保留中の位置を別に持ち、失敗・追い越された seek で位置が変わらない。`play()` は保留中の seek 位置から始まる（`ended` からも）。
+- [ ] （2.6）`notifySourceChanged` の `timestampStep` は最後に書き込んだパケットから数え、送信キューで捨てた分で RTP が遅れない（単体テスト）。`replaceRTP` の意味は変わらない。
+
 ### サンプルアプリ
 
 - [ ] `examples/mediachannel/remote_player/`（仮）の Node + ブラウザ構成で、DataChannel により総再生時間・現在位置を表示し、シークバーと再生 / 一時停止を操作できる。
@@ -473,3 +506,36 @@ server.on("connection", async (socket) => {
 - [ ] `npm run format` を実行する。
 - [ ] `changelog.md`（Unreleased / Features）と `README.md`、`docs/polyfill/guide.md`（`replaceSource`）を更新する。
 - [ ] `tests/nonstandard/polyfillDomCompile/consumer.ts` から `replaceSource` を呼び、DOM 型と一緒に使っても型が通る。
+
+## 6. レビュー指摘の台帳
+
+7 回目以降の指摘（回が特定できないものは、会話記録に残っている指摘をすべて含める）を 1 行ずつ記録し、状態を付ける。状態は「対応済み」「意図した挙動として文書化」「対象外」のどれか。再レビューに出す前に、未記入の行が残っていないことを確かめる。
+
+| 出典 | 指摘 | 状態 | 根拠（コード / テスト / 文書） |
+| --- | --- | --- | --- |
+| live でない kind の codec 指摘の回 #1 | live でない kind の codec が違うソースに差し替えると、その runner の失敗で live なトラックも止まる | 対応済み | 確定時に `kinds()`（live な kind）だけを結び付ける。`polyfillMp4WebmReplaceSource.test.ts`「only audio is live and the new source's video codec differs」 |
+| 同 #2 | 新しいソースに player の kind が 1 つもないと `NotReadableError` になる | 対応済み | 空セッションでも `validate` まで届け `NotFoundError`。同ファイル「a new source without any live kind rejects with NotFoundError」 |
+| 同 軽微 | `register.stop()` 後も `prepare` / `createTracks` が player を作れる | 対応済み | `InvalidStateError` を返す（`mp4Webm.ts`） |
+| 同 軽微 | `play()` の TSDoc（stop が開始前なら `AbortError`）と実装（`InvalidStateError`）の食い違い | 意図した挙動として文書化 | `RemoteMediaPlayer.play` の TSDoc を実装に合わせた |
+| 同 軽微 | `onError` の TSDoc（seek の失敗も通知）と実装の食い違い | 意図した挙動として文書化 | `onError` の TSDoc を「seek の検索失敗は seek の reject だけ」に修正 |
+| 同 軽微 | request の signal を abort すると register 全体の `ioAbort` が止まる | 対象外 | develop 由来の既存の挙動。差し替え後の新しいソースには波及しない（`getPlayer` が要求時点の controller を取る。`polyfillMp4WebmReplaceSource.test.ts`「an old request's abort does not cancel the new source」） |
+| kinds スナップショットの回 | 両 kind が live のまま開いている間に video を止めると、停止済みの video runner が codec 不一致で失敗し audio も止まる | 対応済み | 2.6: `kinds()` を確定の同期処理で読む。「engine: a kind that stopped while the new source opened is not bound」、行列 `lastTrackStop` |
+| 1〜7 の回 #1 | 差し替え途中に別の player で取得したトラックが無音になる | 対応済み | player が入れ替わったら新しい player で再試行。「the last track stops while the new source is read and another getUserMedia creates a new player」 |
+| 同 #2 | 古い呼び出しの結果が新しい呼び出しの結果を上書きする | 対応済み | 2.6: register の状態を `onCommit` で切り替えと同じ同期処理で確定。行列 `newerCall` / `newerCallFails` |
+| 同 #3 | 開いている間に kind が増えると誤った `NotFoundError` | 対応済み | エンジンは全 kind で開き、確定時に絞る。「engine: a kind that became live while the new source opened is bound too」、行列 `newKindGetUserMedia`（read / open） |
+| 同 #4 | サンプルサーバが接続直後の切断で unhandled rejection | 対応済み | `examples/mediachannel/remote_player/server.ts` の signaling を try/catch |
+| 同 #5 | 位置 0 の再生で先頭の音声が送られない | 対応済み | `planSegment` は位置 0 以下をファイル先頭として扱う |
+| 同 #6 / 11 回目 C | ペーサーに溜まった未送信分を境界で捨てると、シークのたびに A/V がずれる | 対応済み | 計測テストで再現（2 パケット = 40 ms 遅れ）し修正。`media/sender/writtenTimeline.ts`、`rtpSender.test.ts`「notifySourceChanged の timestampStep は、境界で捨てた送信キュー待ちのパケットも含めて…」 |
+| 同 #7 | `timestampStep` を検証しない | 対応済み | `RangeError`。`notifySourceChanged.test.ts` |
+| 7 回目 | halt の後に abort すると旧ソースが止まったまま | 対応済み | 2.6-1（11 回目 A と同じ） |
+| 8 回目 | `npm run format` 未実行 | 対応済み | 今回の修正後に `npm run format` を実行（無関係な書き換えは戻す） |
+| 11 回目 A (a) | halt の待ち中に `signal` が abort されると、reject 後に RTP が 0 | 対応済み | 2.6-1: halt を await しない。行列 `abort × switch`（`17416d01c` では 1 秒間 RTP が届かず失敗） |
+| 11 回目 A (b) | 後続の呼び出しが古い呼び出しを abort し、自身も失敗する | 対応済み | 行列 `newerCallFails`（全割り込み点で live トラックの RTP が続く） |
+| 11 回目 A (c) | 開いている間に live になった kind の codec が合わない | 対応済み | 確定時の validate 1 回で reject、今の再生は止めない。「a kind that became live while the new source opened and whose codec differs」 |
+| 11 回目 B | 切り替え後の abort で register の状態が古いまま | 対応済み | 2.6-2: `onCommit` で確定、確定後の abort は resolve。行列 `abort / newerCall / registerStop × switch` |
+| 11 回目 D | abort の理由によって `NotReadableError` などになる | 対応済み | `toAbortError` で統一。行列 `abort` は `new Error("custom reason")` で abort する |
+| 11 回目 E | 失敗・追い越された seek の位置が残る | 対応済み | `pendingSeek`。`remoteMediaPlayer.test.ts`「seek while not playing: …」 |
+| 11 回目 F | `ended` から seek 直後の `play()` が 0 から始まる | 対応済み | `play()` は保留中の seek 位置を優先。「ended → seek → play() during the lookup」 |
+| 行列 `newKindGetUserMedia × switch` | 確定直後に新しい kind を取得すると `NotFoundError` | 意図した挙動として文書化 | 確定時に live でなかった kind は register から外れる（`Mp4WebmRegister.replaceSource` の TSDoc、`docs/polyfill/guide.md`） |
+| 1 回目 軽微 | `getOrCreateSession` / `replaceSource` が `seekable` を引き継がない | 対象外 | remote player は再オープンしない。register は `path` を全体読み込みで開く既存の挙動のまま |
+| チケット任意項目 | `kinds` が変わったときの `devicechange` | 対象外 | 2.3 で任意とした |

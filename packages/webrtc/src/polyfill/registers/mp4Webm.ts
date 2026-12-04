@@ -42,7 +42,9 @@ export type Mp4WebmSource =
     };
 
 export type Mp4WebmCodecHint =
-  string | RtpCodecFromMimeTypeOptions | RTCRtpCodecParameters;
+  | string
+  | RtpCodecFromMimeTypeOptions
+  | RTCRtpCodecParameters;
 
 export type CreateMp4WebmRegisterOptions = Mp4WebmSource &
   MediaRegisterCommonOptions & {
@@ -59,7 +61,11 @@ export type CreateMp4WebmRegisterOptions = Mp4WebmSource &
 
 /** Options of {@link Mp4WebmRegister.replaceSource}. */
 export interface Mp4WebmReplaceSourceOptions {
-  /** Cancels the replacement (`AbortError`); the current source keeps playing. */
+  /**
+   * Cancels the replacement (`AbortError`, whatever `signal.reason` is); the
+   * current source keeps playing. Only effective before the switch is
+   * committed: once playback switched, the call resolves.
+   */
   signal?: AbortSignal;
 }
 
@@ -90,8 +96,12 @@ export interface Mp4WebmRegister extends MediaRegister {
    * - Unreadable or unsupported files reject with `NotReadableError`.
    * - On any rejection the current source keeps playing.
    * - A newer call, `options.signal` or `register.stop()` cancels a pending
-   *   call with `AbortError` (a pending `stream` read stops too). After
-   *   `stop()` it rejects with `InvalidStateError`.
+   *   call with `AbortError` (a pending `stream` read stops too), whatever
+   *   the abort reason. Cancellation is only possible before the switch is
+   *   committed: the checks and the switch run in one synchronous step after
+   *   the new source opened, and a call whose switch happened resolves even
+   *   if it is aborted afterwards. After `stop()` it rejects with
+   *   `InvalidStateError`.
    *
    * There is no end-of-media notification yet, so a playlist has to schedule
    * the next `replaceSource` itself.
@@ -191,7 +201,9 @@ export function createMp4WebmRegister(
         );
       }
       const nextSource = pickSource(next as CreateMp4WebmRegisterOptions);
-      replaceOptions.signal?.throwIfAborted();
+      if (replaceOptions.signal?.aborted) {
+        throw toAbortError(replaceOptions.signal.reason);
+      }
 
       pendingReplace?.abort(
         createWebRtcDomException(
@@ -224,63 +236,55 @@ export function createMp4WebmRegister(
             },
           );
           controller.signal.throwIfAborted();
-          // Nothing is playing any more: the last track stopped meanwhile.
-          const noTracks = () => liveTracks.size === 0;
-          // Another player took over: switch that one instead.
-          const swapped = () => playerPromise !== current;
-          if (noTracks()) {
+          if (liveTracks.size === 0) {
+            // The last track stopped meanwhile: nothing is playing any more.
             switchLazily(nextSource, file);
             return;
           }
-          if (swapped()) {
+          if (playerPromise !== current) {
+            // Another player took over: switch that one instead.
             continue;
           }
-          let nextKinds: MediaKind[] = [];
+          const resolved = file;
           try {
-            await player.replaceSource(file, {
-              validate: (playbackTracks) => {
-                validateReplacement(player, playbackTracks);
-                nextKinds = playbackTracks
-                  .map(({ track }) => track.kind)
-                  .filter(
-                    (kind): kind is MediaKind =>
-                      kind === "audio" || kind === "video",
-                  );
-              },
+            // The engine checks and switches synchronously after opening the
+            // source; the register's state is committed in that same turn
+            // (onCommit), so it always names what the engine plays. Once
+            // committed, the call resolves even if it is aborted later.
+            await player.replaceSource(resolved, {
+              validate: (playbackTracks) =>
+                validateReplacement(player, playbackTracks),
               restart: () => liveTracks.size > 0,
               signal: controller.signal,
               // Kinds without a live track are not checked: they leave the register.
               kinds: liveKinds,
+              onCommit: (playbackTracks) =>
+                commitReplacement(nextSource, resolved, playbackTracks),
             });
+            return;
           } catch (error) {
             if (controller.signal.aborted) {
-              throw mapMediaIoError(error);
+              throw error;
             }
-            if (noTracks()) {
+            if (liveTracks.size === 0) {
               // The player was stopped concurrently: same as nothing playing.
               switchLazily(nextSource, file);
               return;
             }
-            if (swapped()) {
+            if (playerPromise !== current) {
               continue;
             }
             throw mapMediaIoError(error);
           }
-          // A newer call took over while the engine switched: it decides the
-          // register's state, not this one.
-          controller.signal.throwIfAborted();
-          sourceGeneration += 1;
-          source = nextSource;
-          resolvedFile = file;
-          // Only the kinds both sources have can still be acquired.
-          const remaining = kinds.filter((kind) => nextKinds.includes(kind));
-          kinds.splice(0, kinds.length, ...remaining);
-          mimeType = mimeTypeFromContainer(
-            containerOf(source, "buffer" in file ? file.buffer : undefined),
-            kinds,
-          );
-          return;
         }
+      } catch (error) {
+        // Whatever the abort reason (a user `signal.reason`, a newer call,
+        // stop()) or where it surfaced (stream read, engine), a cancelled
+        // call rejects with AbortError.
+        if (controller.signal.aborted) {
+          throw toAbortError(controller.signal.reason);
+        }
+        throw error;
       } finally {
         replaceOptions.signal?.removeEventListener("abort", onAbort);
         if (pendingReplace === controller) {
@@ -346,6 +350,25 @@ export function createMp4WebmRegister(
         }
       }
     }
+  }
+
+  /** Adopt the source the engine switched to (same turn as the switch). */
+  function commitReplacement(
+    nextSource: Mp4WebmSource,
+    file: ResolvedFile,
+    playbackTracks: PlaybackTrack[],
+  ) {
+    sourceGeneration += 1;
+    source = nextSource;
+    resolvedFile = file;
+    // Only the kinds the engine plays now can still be acquired.
+    const played = playbackTracks.map(({ track }) => track.kind);
+    const remaining = kinds.filter((kind) => played.includes(kind));
+    kinds.splice(0, kinds.length, ...remaining);
+    mimeType = mimeTypeFromContainer(
+      containerOf(source, "buffer" in file ? file.buffer : undefined),
+      kinds,
+    );
   }
 
   /** Switch the source without a live player; `file` is already read. */
@@ -571,6 +594,18 @@ function inspectWebmKinds(buffer: Buffer): MediaKind[] {
     }
   }
   return [...found];
+}
+
+function toAbortError(reason: unknown) {
+  if (reason instanceof DOMException && reason.name === "AbortError") {
+    return reason;
+  }
+  return createWebRtcDomException(
+    "AbortError",
+    reason instanceof Error && reason.message
+      ? `replaceSource was aborted: ${reason.message}`
+      : "replaceSource was aborted",
+  );
 }
 
 function mapMediaIoError(error: unknown) {

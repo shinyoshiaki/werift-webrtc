@@ -3,6 +3,7 @@ import {
   createRemoteMediaPlayer,
   type RemoteMediaPlayerState,
 } from "../../src/nonstandard";
+import { PlaybackEngine } from "../../src/nonstandard/userMedia/playbackEngine";
 import {
   captureTrackRtp,
   connectPlayer,
@@ -161,6 +162,109 @@ describe("nonstandard/remoteMediaPlayer", () => {
         "stopped",
       ]);
     } finally {
+      await cleanup();
+    }
+  });
+
+  test("seek while not playing: currentTime reports the requested position during the lookup, play() starts from it, and a failed or superseded seek leaves the committed position unchanged", async () => {
+    // Arrange: キーフレームが 1 秒ごとの 4 秒の録画を開き、1 秒へシークしておく。key frame の検索は止められるようにする。
+    const { player, cleanup } = await createRecordedPlayer({ seconds: 4 });
+    const original = PlaybackEngine.prototype.locate;
+    const locate = vi.spyOn(PlaybackEngine.prototype, "locate");
+    const holdLookup = () => {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      locate.mockImplementationOnce(async function (
+        this: PlaybackEngine,
+        position: number,
+      ) {
+        await released;
+        return original.call(this, position);
+      });
+      return release;
+    };
+    try {
+      const committed = (await player.seek(1.0)).actual;
+
+      // Act: 検索が失敗するシーク。
+      locate.mockRejectedValueOnce(new Error("lookup failed"));
+      const failed = await player.seek(3.2).catch((error) => error);
+
+      // Assert: 失敗したシークは確定済みの位置を変えない。
+      expect((failed as Error).message).toBe("lookup failed");
+      expect(player.currentTime).toBe(committed);
+
+      // Act: 検索中のシークを後のシークで追い越す。
+      const releaseFirst = holdLookup();
+      const first = player.seek(3.2).catch((error) => error);
+      const duringLookup = player.currentTime;
+      const second = await player.seek(2.5);
+      releaseFirst();
+
+      // Assert: 検索中は要求した位置を返し、追い越されたシークは AbortError で、位置は最新のシークの結果になる。
+      expect(duringLookup).toBe(3.2);
+      expect((await first).name).toBe("AbortError");
+      expect(second.actual).toBeCloseTo(2, 1);
+      expect(player.currentTime).toBe(second.actual);
+
+      // Act: 検索中に play() する。
+      const releaseThird = holdLookup();
+      const third = player.seek(3.5);
+      await player.play();
+      const startedAt = player.currentTime;
+      releaseThird();
+      const result = await third;
+
+      // Assert: play() は検索中のシークの位置 (3.5 以前のキーフレーム = 3 秒) から始まり、再生を続ける。
+      expect(startedAt).toBeGreaterThanOrEqual(2.9);
+      expect(startedAt).toBeLessThan(3.5);
+      expect(result.actual).toBeCloseTo(3, 1);
+      expect(player.state).toBe("playing");
+    } finally {
+      locate.mockRestore();
+      await cleanup();
+    }
+  });
+
+  test("ended → seek → play() during the lookup: playback starts from the seek position, not from 0", async () => {
+    // Arrange: 3 秒の録画を最後まで再生して ended にし、key frame の検索を止められるようにする。
+    const { player, cleanup } = await createRecordedPlayer({ seconds: 3 });
+    const original = PlaybackEngine.prototype.locate;
+    const locate = vi.spyOn(PlaybackEngine.prototype, "locate");
+    const starts: number[] = [];
+    try {
+      await player.seek(player.duration - 0.2);
+      await player.play();
+      await waitUntil(() => player.state === "ended", 3_000);
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      locate.mockImplementationOnce(async function (
+        this: PlaybackEngine,
+        position: number,
+      ) {
+        await released;
+        return original.call(this, position);
+      });
+      player.onStateChange.subscribe(() => starts.push(player.currentTime));
+
+      // Act: ended のまま 1.5 秒へシークし、検索中に play() する。
+      const seeked = player.seek(1.5);
+      await player.play();
+      const startedAt = player.currentTime;
+      release();
+      const result = await seeked;
+
+      // Assert: play() は 0 からではなく、シーク位置 (1.5 以前のキーフレーム = 1 秒) から始まる。
+      expect(starts[0]).toBeCloseTo(1.5, 2);
+      expect(startedAt).toBeGreaterThanOrEqual(0.9);
+      expect(result.actual).toBeCloseTo(1, 1);
+      expect(player.state).toBe("playing");
+    } finally {
+      locate.mockRestore();
       await cleanup();
     }
   });

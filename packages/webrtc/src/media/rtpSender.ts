@@ -88,6 +88,7 @@ import {
 } from "./sender/senderBWE";
 import { SenderStatistics, senderStatsIds } from "./sender/senderStats";
 import { MediaPacer, waitForProbeSendTime } from "./sender/sendPacer";
+import { WrittenRtpTimeline } from "./sender/writtenTimeline";
 import {
   buildStatsReport,
   getStatsTimestamp,
@@ -256,6 +257,8 @@ export class RTCRtpSender {
 
   // rtp
   private readonly continuity = new RtpContinuity();
+  /** Output timestamps of written (not only sent) media, for wallclock source switches. */
+  private readonly writtenTimeline = new WrittenRtpTimeline();
   /** @internal sent media packets for NACK; cleared on source switch and stop. */
   readonly retransmissionHistory: RetransmissionHistory;
   private readonly pendingRtp: PendingRtpQueue;
@@ -632,7 +635,7 @@ export class RTCRtpSender {
         if (options?.timestampStep === undefined) {
           this.replaceRTP(header);
         } else {
-          this.replaceRTP(header, false, options.timestampStep);
+          this.switchSourceFromWritten(options.timestampStep);
         }
       });
     this.track = track;
@@ -705,6 +708,7 @@ export class RTCRtpSender {
    */
   detachTrack() {
     this.continuity.cancel();
+    this.writtenTimeline.reset();
     this.pendingRtp.discard();
     this.invalidateQueuedSource();
     // 切り離しもソース境界: 旧ソースの seq は再送しない。
@@ -857,7 +861,35 @@ export class RTCRtpSender {
   private scheduleRtpContinuity(timestampStep = 1) {
     this.invalidateQueuedSource();
     this.continuity.schedule(timestampStep);
+    this.writtenTimeline.reset();
     this.retransmissionHistory.clear();
+  }
+
+  /**
+   * Source switch announced by the track with an explicit `timestampStep`
+   * (`MediaStreamTrack.notifySourceChanged`): the writer measured the step
+   * from its last **written** packet, so the new source continues from that
+   * packet's output timestamp even when it was still queued and is dropped
+   * here. Otherwise every switch would lose the queued duration and the
+   * stream would fall behind real time. Sequence numbers still continue
+   * from the last sent packet. Falls back to the last sent packet while the
+   * written timeline is unknown.
+   */
+  private switchSourceFromWritten(timestampStep: number) {
+    const from = this.writtenTimeline.lastOutput();
+    const sequenceNumber = this.continuity.sequenceNumber;
+    if (from === undefined || sequenceNumber === undefined) {
+      this.scheduleRtpContinuity(timestampStep);
+    } else {
+      this.invalidateQueuedSource();
+      this.continuity.schedule(timestampStep, {
+        sequenceNumber,
+        timestamp: from,
+      });
+      this.writtenTimeline.switchFrom(from, timestampStep);
+      this.retransmissionHistory.clear();
+    }
+    log("notifySourceChanged", sequenceNumber, from, timestampStep);
   }
 
   private dispatchMedia(packet: RtpPacket, sourceEpoch: number) {
@@ -908,9 +940,13 @@ export class RTCRtpSender {
       const packet = Buffer.isBuffer(rtp)
         ? RtpPacket.deSerialize(rtp)
         : rtp.clone();
+      this.writtenTimeline.written(packet.header.timestamp);
       await this.dispatchMedia(packet, this.sourceEpoch);
       return;
     }
+    this.writtenTimeline.written(
+      Buffer.isBuffer(rtp) ? rtp.readUInt32BE(4) : rtp.header.timestamp,
+    );
     await new Promise<void>((resolve, reject) => {
       this.pendingRtp.enqueue(rtp, this.sourceEpoch, resolve, reject);
       void this.drainPendingRtp();
@@ -1184,6 +1220,7 @@ export class RTCRtpSender {
         // ソース境界を SR の RTP/NTP 基準にも反映する。
         this.stats.resetClockAnchor();
       }
+      this.writtenTimeline.sent(inputTimestamp, header.timestamp);
     }
 
     let rtpPayload = payload;

@@ -38,6 +38,7 @@ import {
   WebmCallback,
 } from "../../src/nonstandard";
 import { createFileMediaPlayer } from "../../src/nonstandard/userMedia";
+import { PlaybackEngine } from "../../src/nonstandard/userMedia/playbackEngine";
 import { createMp4WebmRegister, installPolyfill } from "../../src/polyfill";
 import "../../src/polyfill";
 
@@ -803,6 +804,75 @@ export function arrangeMp4WebmRegister(
         uninstalled = true;
         uninstall();
       }
+    },
+  };
+}
+
+/**
+ * Interruption point "while the new source opens": holds the next mediabunny
+ * `Input` open (its `canRead`) until `release()`. `reached` resolves when the
+ * open is held. Arm it right before the call whose open should be held.
+ */
+export function holdNextInputOpen() {
+  const original = Input.prototype.canRead;
+  let markReached!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    markReached = resolve;
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const spy = vi
+    .spyOn(Input.prototype, "canRead")
+    .mockImplementationOnce(async function (this: Input) {
+      markReached();
+      await released;
+      return original.call(this);
+    });
+  return { reached, release, restore: () => spy.mockRestore() };
+}
+
+/**
+ * Interruption point "the switch": runs `interrupt` synchronously at the first
+ * of `PlaybackEngine.halt` / `PlaybackEngine.launch` during a source switch.
+ * The current engine never halts there: it checks and switches in one turn
+ * and launches the new run, so `interrupt` runs right after the commit,
+ * before the `replaceSource` call resolves. An engine that halts the old run
+ * before its checks would be interrupted inside that window instead.
+ */
+export function interruptAtNextSwitch(interrupt: () => void) {
+  const originalLaunch = PlaybackEngine.prototype.launch;
+  const originalHalt = PlaybackEngine.prototype.halt;
+  let called = false;
+  const fire = () => {
+    if (!called) {
+      called = true;
+      interrupt();
+    }
+  };
+  const launch = vi
+    .spyOn(PlaybackEngine.prototype, "launch")
+    .mockImplementationOnce(function (
+      this: PlaybackEngine,
+      position: number | undefined,
+    ) {
+      const run = originalLaunch.call(this, position);
+      fire();
+      return run;
+    });
+  const halt = vi
+    .spyOn(PlaybackEngine.prototype, "halt")
+    .mockImplementationOnce(function (this: PlaybackEngine) {
+      const halted = originalHalt.call(this);
+      fire();
+      return halted;
+    });
+  return {
+    called: () => called,
+    restore: () => {
+      launch.mockRestore();
+      halt.mockRestore();
     },
   };
 }

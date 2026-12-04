@@ -142,10 +142,13 @@ export interface RemoteMediaPlayer {
   /**
    * Restart from the key frame at or before `position` (seconds, clamped to
    * `[0, duration]`). Works while playing (keeps playing), paused / idle
-   * (only moves the position) and ended (moves to `paused`). When seeks
-   * overlap, the last one wins and earlier unresolved ones reject with
-   * `AbortError`. Rejects with `TypeError` for non-finite positions and
-   * `InvalidStateError` after `stop()`.
+   * (only moves the position) and ended (moves to `paused`). While not
+   * playing, `currentTime` reports the requested position during the key
+   * frame lookup and `play()` starts from it; the position is committed only
+   * when the seek succeeds and is the latest, so a failed or superseded seek
+   * leaves it unchanged. When seeks overlap, the last one wins and earlier
+   * unresolved ones reject with `AbortError`. Rejects with `TypeError` for
+   * non-finite positions and `InvalidStateError` after `stop()`.
    */
   seek(position: number): Promise<RemoteMediaPlayerSeekResult>;
   /**
@@ -209,8 +212,14 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
 
   private readonly engine: PlaybackEngine;
   private _state: RemoteMediaPlayerState = RemoteMediaPlayerState.idle;
-  /** Position while not playing (seconds). */
+  /** Committed position while not playing (seconds). */
   private position = 0;
+  /**
+   * Requested position of a seek still looking up its key frame while not
+   * playing. It becomes {@link position} only when that seek succeeds and is
+   * the latest; a failed or superseded seek leaves `position` unchanged.
+   */
+  private pendingSeek?: { generation: number; position: number };
   /** Running segment while playing: start position and performance.now() origin. */
   private segment = { position: 0, startedAt: 0 };
   private seekGeneration = 0;
@@ -253,7 +262,8 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
 
   get currentTime() {
     if (this._state !== RemoteMediaPlayerState.playing) {
-      return this.position;
+      // Like HTMLMediaElement while seeking: report the requested position.
+      return this.pendingSeek?.position ?? this.position;
     }
     const elapsed = (performance.now() - this.segment.startedAt) / 1_000;
     return clamp(this.segment.position + elapsed, 0, this.duration);
@@ -264,8 +274,10 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     if (this._state === RemoteMediaPlayerState.playing) {
       return;
     }
+    // A seek still looking up its key frame decides where play() starts.
     const from =
-      this._state === RemoteMediaPlayerState.ended ? 0 : this.position;
+      this.pendingSeek?.position ??
+      (this._state === RemoteMediaPlayerState.ended ? 0 : this.position);
     this.position = from;
     const run = this.launch(from);
     this.setState(RemoteMediaPlayerState.playing);
@@ -305,15 +317,26 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     const requested = clamp(position, 0, this.duration);
     const generation = ++this.seekGeneration;
     if (this._state !== RemoteMediaPlayerState.playing) {
-      // play() during the lookup starts from the requested position.
-      this.position = requested;
+      // play() during the lookup starts from the requested position; the
+      // committed position only changes when this seek succeeds.
+      this.pendingSeek = { generation, position: requested };
     }
+    const settlePending = () => {
+      if (this.pendingSeek?.generation === generation) {
+        this.pendingSeek = undefined;
+      }
+    };
 
-    const plan = await this.engine.locate(requested).catch((error) => {
+    let plan: Awaited<ReturnType<PlaybackEngine["locate"]>>;
+    try {
+      plan = await this.engine.locate(requested);
+    } catch (error) {
+      settlePending();
       // stop() disposes the Input under the lookup: report it as stopped.
       this.assertNotStopped();
       throw error;
-    });
+    }
+    settlePending();
     // stop() bumps seekGeneration too: report it as stopped, not superseded.
     this.assertNotStopped();
     if (generation !== this.seekGeneration) {
@@ -340,6 +363,7 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     }
     this.seekGeneration++;
     this.position = this.currentTime;
+    this.pendingSeek = undefined;
     this.engine.stop();
     this.audio?.stop();
     this.video?.stop();

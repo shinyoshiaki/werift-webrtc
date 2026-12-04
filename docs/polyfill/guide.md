@@ -388,9 +388,13 @@ await clip.replaceSource({ path: "./media/second.webm" });
   only the new file has are ignored. To change the codec, create another
   register / track and use `RTCRtpSender.replaceTrack`.
 - Unreadable or unsupported files reject with `NotReadableError`. A newer call,
-  `signal` or `register.stop()` cancels a pending call with `AbortError`, and
-  after `stop()` it rejects with `InvalidStateError`. On every rejection the
-  current source keeps playing.
+  `signal` or `register.stop()` cancels a pending call with `AbortError`
+  (whatever the abort reason), and after `stop()` it rejects with
+  `InvalidStateError`. On every rejection the current source keeps playing.
+- **Cancellation ends at the switch.** The new file is opened first; then the
+  checks and the switch run in one synchronous step. An abort before that
+  step rejects and leaves the current source playing; once the switch happened
+  the call resolves, even if `signal` aborts afterwards.
 
 There is no end-of-media event yet; a playlist schedules the next
 `replaceSource()` itself. For a seekable, remotely controlled file source

@@ -1,8 +1,7 @@
 import { readFile } from "fs/promises";
 import { Readable } from "stream";
-import { useOPUS, useVP8 } from "../../src";
+import { useOPUS, useVP8, Vp8RtpPayload } from "../../src";
 import { createFileMediaPlayer } from "../../src/nonstandard/userMedia";
-import { Vp8RtpPayload } from "../../src";
 import {
   createHangingNodeStream,
   expectDomException,
@@ -24,6 +23,7 @@ import {
   createAvMp4Buffer,
   createAvWebmBuffer,
   createOpusWebmBuffer,
+  holdNextInputOpen,
   waitUntil,
 } from "./userMediaTestUtils";
 
@@ -408,37 +408,39 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
     player.video!.codec = useVP8();
     const audio = captureTrackRtp(player.audio!);
     void player.start();
+    const hold = holdNextInputOpen();
     try {
       await waitUntil(() => audio.packets.length > 0);
 
-      // Act: H264 の MP4 へ差し替える。検証 (1 回目) の後で映像が止まった状態にする。
+      // Act: H264 の MP4 へ差し替え、新しいソースを開いている間に映像を live でなくする。
       let live: ("audio" | "video")[] = ["audio", "video"];
-      let validations = 0;
-      await player.replaceSource(
+      const validated: string[][] = [];
+      const replaced = player.replaceSource(
         { buffer: await createAvMp4Buffer() },
         {
           restart: () => true,
           kinds: () => live,
           validate: (tracks) => {
-            validations += 1;
-            if (validations === 1) {
-              // 映像の codec 違いは live でなくなってから検査される。
-              live = ["audio"];
-              return;
-            }
-            expect(tracks.map(({ track }) => track.kind)).toEqual(["audio"]);
+            validated.push(tracks.map(({ track }) => track.kind));
           },
         },
       );
+      await hold.reached;
+      live = ["audio"];
+      hold.release();
+      await replaced;
       await waitUntil(() => audio.sourceChanges.length === 1);
       const before = audio.packets.length;
       await sleep(300);
 
+      // Assert: 検証は確定時に 1 回だけで、映像 (codec 違い) は結び付かない。
+      expect(validated).toEqual([["audio"]]);
       // Assert: 音声の RTP は止まらない (映像 runner の codec 不一致で巻き添えにならない)。
-      expect(validations).toBe(2);
       expect(audio.packets.length).toBeGreaterThan(before + 5);
       audio.dispose();
     } finally {
+      hold.release();
+      hold.restore();
       player.stop();
     }
   });
@@ -499,30 +501,81 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
     player.video!.codec = useVP8();
     const audio = captureTrackRtp(player.audio!);
     void player.start();
+    const hold = holdNextInputOpen();
     try {
       await waitUntil(() => audio.packets.length > 0);
 
-      // Act: 検証 (1 回目) の後で音声も live になった状態で差し替える。
+      // Act: 新しいソースを開いている間に音声も live になった状態で差し替える。
       let live: ("audio" | "video")[] = ["video"];
       const validated: string[][] = [];
-      await player.replaceSource(
+      const replaced = player.replaceSource(
         { buffer: await createAvWebmBuffer() },
         {
           restart: () => true,
           kinds: () => live,
           validate: (tracks) => {
             validated.push(tracks.map(({ track }) => track.kind).sort());
-            live = ["audio", "video"];
           },
         },
       );
+      await hold.reached;
+      live = ["audio", "video"];
+      hold.release();
+      await replaced;
       await waitUntil(() => audio.sourceChanges.length === 1);
+      const before = audio.packets.length;
+      await waitUntil(() => audio.packets.length > before);
 
-      // Assert: 新しいセッションには音声と映像の両方が結び付き、音声の RTP が新しいソースで続く。
-      expect(validated[1]).toEqual(["audio", "video"]);
+      // Assert: 確定時の検証には音声と映像の両方が並び、音声の RTP が新しいソースで続く。
+      expect(validated).toEqual([["audio", "video"]]);
       audio.dispose();
     } finally {
+      hold.release();
+      hold.restore();
       player.stop();
+    }
+  });
+
+  test("a kind that became live while the new source opened and whose codec differs: rejects with OverconstrainedError and both live tracks keep playing the current source", async () => {
+    // Arrange: VP8+Opus の register から音声だけを取得して再生中にする。
+    const { register, acquire, cleanup } = arrangeMp4WebmRegister({
+      binary: await createAvWebmBuffer(),
+      loop: true,
+    });
+    let hold: ReturnType<typeof holdNextInputOpen> | undefined;
+    try {
+      const { audio } = await acquire({ audio: true });
+      const mp4 = await createAvMp4Buffer();
+      hold = holdNextInputOpen();
+
+      // Act: H264+Opus の MP4 へ差し替え、新しいソースを開いている間に映像 (VP8) も取得する。
+      const replaced = register
+        .replaceSource({ binary: mp4 })
+        .catch((error) => error);
+      await hold.reached;
+      const { video } = await acquire({ video: true });
+      hold.release();
+      const error = await replaced;
+      const audioRtp = captureTrackRtp(audio!);
+      const videoRtp = captureTrackRtp(video!);
+      await waitUntil(
+        () => audioRtp.packets.length > 0 && videoRtp.packets.length > 0,
+        1_000,
+      );
+
+      // Assert: 確定時の検証で映像の codec 違いを拒否し、音声・映像とも今のソースの RTP が続く (止めてから失敗しない)。
+      expectOverconstrainedError(error, "mimeType");
+      expect(audioRtp.sourceChanges).toHaveLength(0);
+      expect(videoRtp.sourceChanges).toHaveLength(0);
+      expect(register.kinds).toEqual(
+        expect.arrayContaining(["audio", "video"]),
+      );
+      audioRtp.dispose();
+      videoRtp.dispose();
+    } finally {
+      hold?.release();
+      hold?.restore();
+      cleanup();
     }
   });
 
