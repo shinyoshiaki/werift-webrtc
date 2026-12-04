@@ -1,56 +1,237 @@
 # [DTLS 1.3] 断片の再構成の堅牢化と、hybrid ClientHello の相互運用性
 
-親: X25519MLKEM768 チケット（#572）。Pion DTLS メンテナの記事「How hard could implementing DTLS 1.3 possibly be?」（https://joturk.net/posts/dtls 、2026-11-06）の論点をもとに werift（HEAD `e4b122fdb`）を監査した結果のうち、記事の 4・5 番に当たる 2 件を扱う。
+親: X25519MLKEM768 チケット（#572、ticket 3249f87e）。Pion DTLS メンテナの記事「How hard could implementing DTLS 1.3 possibly be?」（https://joturk.net/posts/dtls 、2026-11-06）の論点をもとに werift を監査した結果のうち、記事の 4・5 番に当たる 2 件を扱う。
 
-## 1. DTLS 1.3 で、正当な相手が送った重複断片が接続を切る（重要）
+> **調査基準リビジョン**: `731be56bd`（このチケットブランチの HEAD。コードは監査時の `e4b122fdb` と同じ）。以下の行番号はこのリビジョンの値。
+> 2 件は独立している。**パート 1（再構成）を先に入れる**と、パート 2 で CH2 が断片化される経路（HRR 後の hybrid CH）の土台が安定する。
 
-### 現状
-- 断片の境界が再送ごとに異なる場合の再構成そのものは、DTLS 1.2（`record/message/reassembler.ts`）でも 1.3（`engine/v1_3/record-rx.ts` の `reassemble`）でも正しく動く。
-- 1.3 の `reassemble` には次の問題がある。
-  - **完全に重複した断片も `entry.parts` に積まれ**、`MAX_FRAGMENTS_PER_MESSAGE = 64`（`engine/v1_3/types.ts:37`）に数えられる（`record-rx.ts:1023` の上限チェック、:1043 の push）。
-  - 上限超過の例外は、暗号化されたレコードでは `processDatagramRecords` の catch から `failAuthenticatedHandshake`（`record-rx.ts:301`）に進み、**fatal alert で切断される**。
-  - 「未完了メッセージが多すぎる」（`MAX_FRAGMENT_BUFFER_MESSAGES = 8`、:1006）と「重なり部分のデータ不一致」も同じく致命的なエラーになる。
-  - 完全な 1 メッセージが届く高速経路（:997）は、同じメッセージの部分的なエントリを削除しない。
-  - 処理済みメッセージ（seq < `nextReceiveSeq`）の断片も、重複チェック（:922）より前に再構成へ回るので（:858）、バッファに溜まる。エントリは 30 秒（`FRAGMENT_TTL_MS`）経たないと消えない。
-  - バッファのキーに epoch が含まれない（:1003）。1.2 の再構成処理は含んでいる。
-- 再現（一時スクリプト）: 接続済みの 1.3 の組で、正しく暗号化した同一断片を 70 回送ると、サーバが「fragment buffer: too many fragments for one message」で `HandshakeFailure` を送って切断した。
-- 現実に起こる条件: 小さい断片を使う相手（記事では OpenSSL 系の OvenMediaEngine が 256 バイト断片）、パケットロス、数回の再送が重なる場合。例: Certificate が 15 断片で 5 回再送されると 64 を超える。hybrid（ClientHello 約 1.5 KB、ServerHello 約 1.2 KB）や ML-DSA の証明書では断片数がさらに増える。
-- 既存テスト: `tests/handshake/tls13/security_bounds.test.ts`「security bounds: fragment reassembly」（`assemble` 単体）、`fragment_ttl.test.ts`、`e2e/self13_large_cert.test.ts`。重複断片のテストはない。
+---
 
-### 対応
-- 1.2 の `HandshakeReassembler` と同じ方針にそろえる（共通化してもよい）。
-  - 受信済みのバイト範囲を記録し、重複は範囲にマージして上限に数えない。
-  - 上限超過・不一致のときは、例外で接続を切らず、そのメッセージを破棄して黙って捨てる（DoS 耐性は上限で保つ）。
-  - 完全なメッセージが届いたら部分エントリを削除する。
-  - 処理済み seq の断片はバッファに入れない（再 ACK の判断だけ行う）。
-  - キーに epoch を含める。
-- 上限（64 / 8 / 64 KiB / 128 KiB）の妥当性を、hybrid と大きい証明書チェーンで確認する。
+## 1. 目的と背景
 
-### 完了条件
-- 同じ断片の大量の重複、異なる境界での再送、ロス、順序入れ替えが混ざっても、ハンドシェイクが完了する E2E（`self13_*`）とユニットテストがある。旧実装では失敗することを確認する。
-- 上限を超える悪意ある入力では、接続を切らずにそのメッセージだけが捨てられ、メモリが上限内に収まることをテストで確認する。
-- `tests/pbt/`（断片化 × ロス / 順序入れ替え / 重複）に重複断片を加え、`pbt:deep` を通す。
+### 目的
+1. **DTLS 1.3 の再構成**: 正当な相手が送った重複断片・再送で接続が切れないようにする。上限は DoS 耐性のために残すが、超えたときは「そのメッセージを捨てる」にとどめ、接続を fatal alert で切らない（DTLS 1.2 の `HandshakeReassembler` と同じ方針）。
+2. **hybrid ClientHello の相互運用性**: `"hybrid-preferred"` の werift client が、断片化された最初の ClientHello（CH1）を受け付けないサーバ（wolfSSL のデフォルト、組み込み機器に多い）とも接続できるようにする。あわせて、dual-stack（`[1.3, 1.2]`）+ hybrid の cookie ClientHello を MTU 内に収める。
 
-## 2. hybrid-preferred の ClientHello が常に断片化され、断片化された CH1 を受け付けないサーバと接続できない（重要、hybrid 有効時のみ）
+### 背景
+- 記事の 4 番（断片の再構成）: OpenSSL 系の実装（OvenMediaEngine）は 256 B の小さい断片を使う。ロスと再送が重なると同じ断片が何度も届く。
+- 記事の 5 番（hybrid CH の大きさ）: Pion は素の X25519 の share を先に置き、サーバが PQ を望むときだけ HelloRetryRequest（HRR）で ML-KEM を求めてもらう方式にした（pion/dtls PR #1289 / #1292）。理由は wolfSSL がデフォルトで断片化された CH1 を拒否するため。early data を使うクライアントだけは ML-KEM を先にする（werift は 0-RTT を送らないので該当しない）。
+- Firefox も 158（2026-10）で、WebRTC の ClientHello に ML-KEM の share を載せるのをやめた（bug 2047968。大きい ClientHello が TURN relay だけの経路でハンドシェイクを止めたため）。hybrid は supported_groups に載せるだけになっている（`packages/dtls/tests/e2e/boringssl/README.md` の Firefox 節）。
 
-### 現状
-- `keyExchange: "hybrid-preferred"`（`namedGroups: [X25519MLKEM768, X25519, P-256]`）の werift client は、key_share を `[X25519MLKEM768 (1216 B), X25519 (32 B)]` の順で送る（`cipher/tls13/keyExchange.ts:177-185`）。ClientHello の本体は 1.3 のみで 1335 B、dual で 1352 B になり、デフォルトの MTU 1200 では常に 2 datagram に分かれる。
-- Pion は、素の X25519 を先に置き（pion/dtls PR #1289 / #1292）、サーバが PQ を望むなら HelloRetryRequest で求めてもらう方式にしている。理由は、wolfSSL が**デフォルトでは断片化された最初の ClientHello を受け付けない**こと（組み込み機器で多い）。early data を使うクライアントだけは ML-KEM を先にする（再試行で early data が捨てられるため）。
-- dual（`[1.3, 1.2]`）+ hybrid で DTLS 1.2 の HelloVerifyRequest を受けると、cookie 付き ClientHello は 1.2 の規則（`record/builder.ts:42-48, 86`。OpenSSL `DTLSv1_listen` のため ClientHello は分割しない）で **1409 B の 1 datagram**として MTU を超えて送られる（ガイドと dtls README に注記済み）。最初の CH は 1.3 engine が分割するので、OpenSSL `DTLSv1_listen` の 1.2 サーバには届かない可能性が高い（コードからの推論、未実機確認）。
-- サーバ側（werift が受ける側）は、1.2 のみ・1.3 のみ・dual のいずれも、cookie 交換前の断片化された CH1 を受け付ける（監査で確認済み）。
+---
 
-### 対応（案。設計判断が必要）
-- hybrid-preferred の初回 ClientHello で、X25519 の share だけを送る（supported_groups には hybrid を先頭で載せる）か、X25519 を先に置く。サーバが hybrid を優先するなら HRR で hybrid を求めてもらう。
-  - 比較検討: 1 往復の追加（HRR）と相互運用性。Chrome 149 以降は hybrid と X25519 の 2 share を送るが、BoringSSL サーバは share がある X25519 と hybrid のどちらを選ぶか確認する（werift server は自分の優先順位で HRR する。Firefox 158 以降と同じ形になる）。
-  - option で切り替え可能にする案（例: 初回に hybrid share を送るか）も検討する。
-- dual + hybrid の cookie ClientHello を MTU 内に収める（初回 CH と同じく X25519 share だけにすれば約 200 B で収まる）。
-- ガイド（日英）、dtls / webrtc の README、changelog の「hybrid の ClientHello は複数 datagram に分かれる」「cookie ClientHello は約 1.4 KB」の記述を更新する。
+## 2. パート 1: DTLS 1.3 で、正当な相手が送った重複断片が接続を切る（重要）
 
-### 完了条件
-- 断片化された CH1 を拒否するサーバを模したテスト（または wolfSSL との実機確認）で、hybrid-preferred の werift client が接続できる（X25519、またはサーバが望めば HRR 経由で hybrid）。
-- werift 同士、BoringSSL、Chromium / Firefox の hybrid E2E（`e2e/tests/dtls/hybridKeyExchange.test.ts`、`e2e/tests/datachannel/hybridKeyExchange.test.ts`）で、引き続き X25519MLKEM768 が交渉される。
-- dual + hybrid の cookie ClientHello が MTU 内に収まることをテストで固定する。
+### 2.1 現状（コードで確認済み）
 
-## 制約
-- AGENTS.md の規約（module state 禁止、erasable syntax、v1_3 に多段継承を入れない、AAA 形式と日本語コメント、property test の規約、epoch-0 の採番は `nextEpoch0RecordSequence` だけ）に従う。
-- 挙動を変えたら、README / changelog / ガイド（`docs/security/post-quantum.md` / `.ja.md`）を更新する。
+| 箇所 | 内容 |
+| --- | --- |
+| `packages/dtls/src/engine/v1_3/types.ts:33-38` | `MAX_HS_MESSAGE_BYTES = 64 KiB`、`MAX_FRAGMENT_BUFFER_MESSAGES = 8`、`MAX_FRAGMENT_BUFFER_BYTES = 128 KiB`、`MAX_FRAGMENTS_PER_MESSAGE = 64`、`FRAGMENT_TTL_MS = 30_000` |
+| `engine/v1_3/connection-base.ts:245-261` | `fragmentBuffer: Map<string, { parts, total, createdAt, coveredBytes, rxBytesByPeer }>` と `fragmentBufferBytes`。`rxBytesByPeer` は断片化された CH への返答の anti-amplification 予算に使う。現状は「parts 数 ≤ 64」で間接的に上限がかかっている |
+| `engine/v1_3/record-rx.ts:974-1080` `reassemble` | 次の問題がある |
+| 〃 :997 | 完全な 1 メッセージ（offset 0・全長）の高速経路は、同じメッセージの部分エントリを**削除しない** |
+| 〃 :1003 | キーは `${msg_type}:${message_seq}:${length}` で、**epoch を含まない**（1.2 の `reassembler.ts:120` は `${epoch}:...` を含む） |
+| 〃 :1006-1011 | 未完了メッセージが 8 個、または合計 128 KiB を超えると **throw** |
+| 〃 :1023-1025 | `entry.parts.length >= 64` で **throw**。**完全に同じ断片も parts に push される**（:1043）ので、重複が上限に数えられる |
+| 〃 :1028-1041 | 重なり部分のデータ不一致で **throw** |
+| 〃 :1053-1064 | 毎回 `Uint8Array(total)` を作って全 parts を走査する（O(parts × bytes)。重複が多いと無駄が大きい） |
+| `record-rx.ts:858` → :922 | 再構成（:858）が、処理済みメッセージの重複判定（`enqueueHandshake` の `seq < nextReceiveSeq`、:922）より**前**に走る。処理済みメッセージの断片がバッファに入り、TTL（30 秒）まで残る。完了したメッセージの遅れた断片もエントリを作り直す |
+| `record-rx.ts:286-293` | 上の throw は、暗号化レコード（`rec.kind === "ciphertext"`）では `failAuthenticatedHandshake` に進み、**fatal alert で切断**される。epoch 0 の平文では :295-321 の正規表現に一致しないので、ログを出して破棄される（DoS 面では現状でも切断しない） |
+| `record-rx.ts:938-943` | 順序が入れ替わった完全メッセージが 32 個を超えると throw（`handshake inbox overflow`）。正当なフライトでは届かない値なので本チケットでは変えないが、ACK や再送の扱いを変えるときに巻き込まないこと |
+
+- 再現（監査時の一時スクリプト）: 接続済みの 1.3 の組で、正しく暗号化した同じ断片を 70 回送ると、サーバが「fragment buffer: too many fragments for one message」で `HandshakeFailure` を送って切断した。
+- 現実に起こる条件: 小さい断片（256 B）× ロス × 数回の再送。例: Certificate が 15 断片で 5 回再送されると 64 を超える。hybrid（CH 約 1.5 KB、SH 約 1.2 KB）や ML-DSA の証明書で断片数はさらに増える。処理済みの断片が残る問題は、上限 8 メッセージを再送フライトで埋めて「too many incomplete messages」による切断も起こしうる。
+- DTLS 1.2 側（`src/record/message/reassembler.ts`、`socket.ts:146` で使用）はすでに堅牢化済み（changelog の「DTLS handshake fragments are reassembled only once every byte was received」）: 受信済みバイト範囲（`ranges`）をマージし、重複は数えず、不一致・上限超過はそのメッセージを破棄して黙って捨てる。上限は 16 メッセージ / 256 KiB / 256 範囲 / 60 秒（最終更新から）。
+
+### 2.2 実装方針
+
+**推奨: `HandshakeReassembler` を 1.2 / 1.3 で共通化する。** 範囲のマージ、重なりの一致検査、上限の扱いを 1 か所にまとめ、1.3 固有の要件は options で切り替える。1.3 の `fragmentBuffer` の Map と `reassemble` の自前実装は削除する。
+
+1. **共通化する部分**（`src/record/message/reassembler.ts`）
+   - 受信済み範囲 `[start, end)` を記録し、隣接・重複する範囲をマージする（既存の `mergeRange`）。完全な重複は範囲を増やさない。上限は「断片数」ではなく「範囲数」（`maxRangesPerMessage`）で数える。
+   - 重なり部分の不一致、範囲数の超過は、そのメッセージを破棄して `undefined` を返す（例外にしない）。
+   - 完全な 1 メッセージが届いたら、同じキーの部分エントリを削除する（1.2 では実装済み、:136-139）。
+   - キーは `${epoch}:${msg_type}:${message_seq}:${length}`。
+   - 被覆判定は範囲が 1 つで `[0, length)` かどうかで行い、毎回の全走査（O(parts × bytes)）をやめる。
+2. **1.3 のために options に足すもの**
+   - **満杯時の方針**: 1.2 は最古のエントリを追い出す（`evictOldest`）。1.3 は新しいエントリを拒否する（現在の動作）。認証前の server（epoch 0、送信元未検証）で偽装した送信元が正当な CH の部分エントリを追い出せないよう、**1.3 では「新規を拒否して黙って捨てる」を維持する**（例: `onFull: "evict-oldest" | "refuse-new"`）。`self13_server_preauth_dos.test.ts` の前提を変えないこと。
+   - **TTL の起点**: 1.3 は作成時刻（`createdAt`）から 30 秒、1.2 は最終更新から 60 秒。1.3 は作成時刻のままにする（断片を少しずつ送り続けてエントリを延命させる攻撃を防ぐ）。`fragment_ttl.test.ts` はエントリの時刻を直接書き換えているので、`now` の注入（既存の `HandshakeReassemblerOptions.now`）で書き直す。
+   - **送信元ごとの受信バイト数**（anti-amplification 用）: 現在の `rxBytesByPeer` / `currentMessagePriorRxBytes` / `currentDatagramFragmentRxBytes`（`connection-base.ts:352-358`、`record-rx.ts:1044-1048, 1067-1072`）の意味を変えずに移す。重複断片も実際に受信したバイトなので、予算には数えてよい（RFC 9147 §5.2 の「受信したバイト数」）。ただし **parts 数による間接的な上限がなくなるので、送信元の数に独立した上限**（例: 64）を設け、超えた送信元は記録しない。`add()` の戻り値（完成したメッセージ）に「この送信元が以前の datagram で送ったバイト数」を添える形（または engine 側から引ける getter）にし、1.2 の呼び出し元（`socket.ts`）は影響を受けないようにする。
+   - 上限値は 1.3 の既存値（8 / 128 KiB / 64 / 64 KiB / 30 秒）を options で渡す。共通化しても 1.2 の値（16 / 256 KiB / 256 / 60 秒）は変えない。
+3. **engine 側の変更**（`engine/v1_3/record-rx.ts`。`this: Dtls13Host` の関数のままにし、継承を足さない）
+   - `reassemble` は reassembler への委譲だけにする。`host.ts:112-113` の `evictExpiredFragments` / `reassemble` の型と `connection.ts:110-111` の割り当ても合わせる。reassembler のインスタンスは `Dtls13ConnectionBase` のフィールドに持つ（module state 禁止）。close / restart（ICE restart の世代切り替え）で `clear()` する。既存の `fragmentBuffer` / `fragmentBufferBytes` を参照しているテスト（`fragment_ttl.test.ts` など）は reassembler の `size` / `bufferedBytes` で書き直す。
+   - **処理済みメッセージの断片はバッファに入れない**: `processHandshakeRecord`（:850-862）で、`hs.message_seq < this.nextReceiveSeq` の断片は再構成せず、`enqueueHandshake` の重複時と同じ再 ACK の判断だけを行う。**例外**: 未関連付けの server が `wait_client_hello` で受ける新しい CH1（`enqueueHandshake` :905-920 の rewind 条件）は、別の送信元からの新しい試行なので再構成に回す。
+   - 再 ACK は 1 datagram につき 1 回にまとめる（同じ datagram に重複断片が多数入っていても ACK を量産しない）。
+   - 例外として残すもの: 断片ヘッダの構造不正（`fragment_length` と本体長の不一致、`offset + length > total`、`length > MAX_HS_MESSAGE_BYTES`）。これらは相手が壊れている証拠なので、認証済みのレコードでは現状どおり致命的エラーにする。epoch 0 では現状どおり破棄する。**判断が必要なら 1.2 と同じく「破棄」にそろえてもよい**が、その場合も理由をコメントに書く。
+4. **上限の妥当性の確認**（テストで数値を固定する）
+   - hybrid CH（約 1.5 KB）・SH（約 1.2 KB）を MTU 60〜1200 で分割し、ロス・順序入れ替え・重複・異なる境界での再送を混ぜても、範囲数が `maxRangesPerMessage = 64` を超えないこと（範囲はマージされるので、順序どおりに届けば 1 個）。
+   - サーバのフライト（EncryptedExtensions / CertificateRequest / Certificate / CertificateVerify / Finished の 5 メッセージ）と、前のフライトの再送が混ざっても 8 メッセージに収まること。
+   - 大きい証明書チェーン（例: 16 KB 程度。ML-DSA-65 の 3 段チェーンを想定）が 64 KiB / 128 KiB に収まること（`self13_large_cert.test.ts` を拡張する）。
+
+### 2.3 テスト
+
+共通の Arrange は既存の `tests/utils.ts`（または hybrid 系は `tests/hybrid13.ts`）にまとめる。AAA 形式で、Act / Assert に日本語コメントを付ける。
+
+- **ユニット**（`tests/record/message/reassembler.test.ts` の拡張と、新規の `tests/handshake/tls13/fragment_reassembly.test.ts`）
+  - 同じ断片を 1,000 回入れても範囲は 1 つで、残りの断片で完成する。
+  - 異なる境界での再送（例: 0-100, 50-150, 100-200）で完成する。
+  - 重なりの不一致 → そのメッセージだけ破棄され、例外は出ない。その後の正しい再送で完成する。
+  - 範囲数・メッセージ数・バイト数の上限超過 → 破棄 / 新規拒否され、`bufferedBytes` が上限内に収まる。
+  - 完全なメッセージが届くと、同じメッセージの部分エントリが消える。
+  - epoch が違う同じ `(type, seq, length)` の断片が混ざらない。
+  - 送信元ごとの受信バイト数（anti-amplification 用）が、共通化の前後で同じ値になる。送信元の数が上限を超えても記録が増えない。
+- **engine（1.3 の接続を使う）**
+  - 接続済みの 1.3 の組で、正しく暗号化した同じ断片を 70 回以上送っても切断されない（監査時の再現スクリプトをテストにする）。**旧実装（`731be56bd`）では失敗すること**を一時 worktree（`git worktree add --detach <tmp> 731be56bd`）で確認し、結果を PR に書く。
+  - 処理済みメッセージの断片を送ると、バッファに入らず再 ACK される。未関連付け server の新しい CH1 の断片は従来どおり再構成される。
+  - 上限を超える悪意ある入力（範囲を細かく空けた断片の大量送信、未完了メッセージの大量送信）で、接続は切れず、`bufferedBytes` が上限内に収まる。
+- **E2E**（新規 `tests/e2e/self13_fragment_duplicates.test.ts`。`self13_loss.test.ts` / `self13_hybrid.test.ts` の impair パターンを流用する）
+  - 小さい MTU（例: 256）で、同じ datagram を N 回（N > 64）複製する経路、ロス + 再送、順序の逆転、異なる境界での再分割を混ぜて、classic と hybrid の両方でハンドシェイクが完了し、データが往復する。
+- **property test**: `tests/pbt/hybridHandshake/generator.ts` の経路モデル（`loss` / `duplicate` / `reorderMs` / 再分割）に「同じ datagram の大量複製（バースト）」を加える（例: `duplicateBurst: random.chance(p) ? random.int(65, 200) : 0`）。classic（`tests/pbt/handshake`）にも同じ観点を入れるか検討する。`packages/pbt/README.md` の規約（seed 変数、タイトルに再現用の環境変数、coverage check に「バーストあり」を追加）に従い、`npm run pbt:deep --workspace packages/dtls` を通す。
+
+---
+
+## 3. パート 2: hybrid-preferred の ClientHello が常に断片化される（重要、hybrid 有効時のみ）
+
+### 3.1 現状（コードで確認済み）
+
+| 箇所 | 内容 |
+| --- | --- |
+| `src/cipher/tls13/keyExchange.ts:169-185` `initialKeyShareGroups` | 先頭が hybrid なら「hybrid + 最初の classic」の 2 share、hybrid だけのリスト（required）なら 1 share、それ以外は先頭だけ |
+| `engine/v1_3/connection-base.ts:489` | engine の初期値は `initialKeyShareGroups(this.groups)` |
+| `engine/v1_3/flight/client/flight1.ts:31-42, 73-78` | CH1 は `initialKeyShareGroups` の share を作る。HRR 後の CH2 は selected_group の share 1 つだけ（新しい鍵） |
+| `engine/v1_3/flight/client/flight4.ts:150` | HRR の selected_group が CH1 で share を送ったグループなら拒否する（RFC 8446 §4.1.4）。CH1 が X25519 だけなら hybrid への HRR は受け付ける |
+| `client.ts:885-950` `sendDualNegotiationClientHello` | dual-stack の CH も `initialKeyShareGroups(named)` で share を作る。HelloVerifyRequest 後の cookie 付き CH（`legacyCookie`）も同じ関数で作り直す |
+| `record/builder.ts:42-48, 86` | DTLS 1.2 の規則では ClientHello / HelloVerifyRequest を分割しない（OpenSSL `DTLSv1_listen` のため）。そのため dual + hybrid の cookie CH は **約 1409 B の 1 datagram** になり MTU を超える |
+| `packages/webrtc/src/transport/dtls-types.ts:33-48` `dtlsKeyExchangeNamedGroups` | `"hybrid-preferred"` → `[X25519MLKEM768, X25519, P-256]`、`"hybrid-required"` → `[X25519MLKEM768]` |
+
+- CH の本体は 1.3 だけで 1335 B、dual で 1352 B。デフォルト MTU 1200 では常に 2 datagram になる。
+- 最初の dual CH は 1.3 engine が分割して送る。OpenSSL `DTLSv1_listen` の 1.2 サーバには届かない可能性が高い（コードからの推論。未実機確認）。
+- サーバ側（werift が受ける側）は、1.2 のみ・1.3 のみ・dual のいずれでも、cookie 交換前の断片化された CH1 を受け付ける（監査で確認済み）。werift server は自分の優先順位でグループを選び、優先するグループの share がなければ HRR する。
+
+### 3.2 相手側のグループ選択（調査結果）
+
+| 相手（DTLS server） | 選び方 | werift client が「X25519 の share だけ + supported_groups は hybrid が先頭」を送った場合 |
+| --- | --- | --- |
+| werift | server の `groups` の優先順位。share がなければ HRR | server が hybrid を優先 → HRR → CH2（hybrid、約 1.5 KB で断片化）→ X25519MLKEM768 |
+| BoringSSL（= Chromium、pin `a204be27…`） | `ssl/extensions.cc` `tls1_get_shared_group`: デフォルトは **client の supported_groups の順**（`SSL_OP_CIPHER_SERVER_PREFERENCE` 時だけ server の順）で 1 つ選び、そのグループの share がなければ HRR（`ssl/tls13_server.cc:670-691`）。share の有無で選び直さない | client が hybrid を先頭に置けば hybrid を選び、HRR → X25519MLKEM768（ソースから推論。ハーネスで要確認） |
+| NSS（= Firefox） | **要確認**。NSS は「サーバの優先順位で、client が share を送ったグループがあればそれを使い、HRR を避ける」実装だった記憶がある（未確認） | Firefox 157（Playwright。hybrid が先頭）でも X25519 を選ぶ可能性がある。Firefox 158 以降はサーバとしても X25519 が先頭なので、現在の 2 share でも X25519 になる |
+| wolfSSL（デフォルト） | 断片化された CH1 を受け付けない（`WOLFSSL_DTLS_CH_FRAG` 未定義時） | CH1 が 1 datagram に収まるので接続できる。サーバが hybrid を HRR で求めた場合、断片化された CH2 を受け付けるかは**要確認**（受け付けなければ、それはサーバ側の設定の問題として記録する） |
+
+### 3.3 設計判断（推奨）
+
+**推奨: `"hybrid-preferred"` の CH1 は X25519 の share だけを送り、supported_groups には hybrid を先頭で載せる（Pion / Firefox 158 と同じ形）。** サーバが hybrid を優先するなら HRR で hybrid に上げる。
+
+- 理由: (1) CH1 が 1 datagram（約 200 B、実装時に実測）に収まり、断片化された CH1 を拒否するサーバ・TURN relay だけの経路・SPED の制約を避けられる。(2) dual + hybrid の cookie CH も同じ規則で作るので、自動的に MTU に収まる。(3) Chromium（BoringSSL）と werift のサーバは HRR で hybrid を選ぶので、X25519MLKEM768 は引き続き交渉される。代償は hybrid を選ぶ相手との間の 1 往復の追加。
+- `"hybrid-required"`（`[X25519MLKEM768]`）は今までどおり hybrid の share 1 つ（X25519 の share を送ると意味がないため）。CH1 は断片化されるので、README に「断片化された CH1 を拒否するサーバとは接続できない」と書く。
+- **切り替えの option**（`werift-dtls`）: CH1 で share を送るグループを明示できる `Options.keyShareGroups?: readonly Dtls13NamedGroups[]` を追加する（BoringSSL の `SSL_set1_client_key_shares` と同じ考え方）。
+  - 検証: `namedGroups`（未指定時はデフォルト）の部分集合であること、重複がないこと、空でないこと。違反は constructor で throw する。hybrid を含めるならランタイム検出（既存の `isX25519MLKEM768Supported()`）も通ること。
+  - 未指定時の既定: `namedGroups` の先頭が hybrid で classic が続くときは「最初の classic だけ」、hybrid だけのリストなら「hybrid だけ」、それ以外は「先頭だけ」（既存の classic の動作は変えない）。
+  - `[X25519MLKEM768, X25519]` を指定すれば、現在の 2 share の動作に戻せる。
+  - 状態は engine / client のフィールドに持つ（module state 禁止）。`initialKeyShareGroups(groups, keyShareGroups?)` の 1 か所で決め、engine（`connection-base.ts:489`）と dual CH（`client.ts:896`）の両方から使う。
+- **`werift`（webrtc）**: `PeerConfig.dtls.keyExchange` のモードは増やさない（`"hybrid-preferred"` の CH1 が X25519 の share だけになる、という意味の変更にとどめる）。2 share に戻す高水準オプションが必要かは、3.4 の確認結果で決める（下記）。
+
+### 3.4 実装前に確認すること（判断ゲート）
+
+1. **NSS（Playwright Firefox 157）が DTLS server のとき**、werift client（X25519 の share だけ + hybrid 先頭）に対して HRR で hybrid を選ぶか、share のある X25519 を選ぶか。`e2e/tests/datachannel/hybridKeyExchange.test.ts` の「werift が DTLS client」方向を、変更後の client で実行して `warpTlsGroup` を見る。
+   - HRR で hybrid を選ぶ → 推奨案のまま進める。
+   - X25519 を選ぶ → 「Chromium / Firefox の hybrid E2E で引き続き X25519MLKEM768」の完了条件と衝突する。次のどちらかを PR で決めて記録する。
+     - (a) 推奨案のまま進め、Firefox が DTLS server の方向の期待値を「Firefox の選択（X25519）」に変える。理由として、Firefox 158 以降はサーバとしても X25519 を先頭にするので、現在の 2 share でも X25519 になること（Firefox 自身の方針に従う）を書く。
+     - (b) `PeerConfig.dtls` に CH1 の share を選べる設定を加え、2 share を選べるようにする（例: `keyExchange: "hybrid-preferred"` の既定は X25519 だけ、2 share は別の設定）。公開 API が増えるので API レビューが必要。
+   - **推奨は (a)**（互換性と Firefox の方針の両方に合う）。ただし判断はユーザーに確認する。
+2. **BoringSSL ハーネス**（`npm run test:boringssl` / `test:boringssl:docker`）で、werift client（hybrid-preferred、X25519 の share だけ）× bssl server `--groups X25519MLKEM768:X25519`（`--server-preference` **なし**）が HRR → 0x11EC になること。3.2 のソースからの推論を実測で確かめる。
+3. **SPED + group HRR**: 現在 `"hybrid-preferred"` 同士の SPED 接続（`packages/webrtc/tests/integrate/dtlsHybridKeyExchange.test.ts` の SPED テスト）は 2 share なので HRR が起きない。変更後は werift 同士で group HRR が必ず起きる。SPED は cookie HRR（`dtls.helloRetryRequest`）との併用を設定エラーにしている（`sped.test.ts:1787-1792`）。**group HRR が SPED の STUN Binding 上で運べるか**を確認し、運べないなら (i) SPED 時は 2 share のまま、(ii) 運べるように直す、のどちらかを決めてテストで固定する（黙って classic に落とさない）。
+
+### 3.5 実装内容
+
+1. `cipher/tls13/keyExchange.ts`: `initialKeyShareGroups` を 3.3 の規則に変え、`keyShareGroups` の検証関数を足す（`validateNamedGroups` の隣）。JSDoc の `@see` を更新する。
+2. `socket.ts` の `Options`（`namedGroups` の隣、`:2285` 付近）に `keyShareGroups` を足し、`client.ts` / `server.ts`（server では無視する。指定されたら throw するか無視するかを決めて JSDoc に書く。推奨: client 専用として、server では無視し JSDoc に明記）→ engine に渡す。
+3. dual-stack: `client.ts:896` の share 生成を同じ規則にする。`DualResumeClientHello`（`engine/v1_3/connection.ts:426-450` `primeFromSentClientHello`）は share が 1 つでも 2 つでも引き継げることを確認する。1.2 へフォールバックしたら ML-KEM の秘密鍵を持たない（X25519 だけなら元から持たない）。
+4. dual + hybrid の cookie CH が MTU 内に収まることをテストで固定する（`record/builder.ts` の「CH は分割しない」規則は変えない）。
+5. HRR 後の CH2（hybrid 1 share、約 1.5 KB）は 1.3 engine が分割する。epoch-0 の採番は `nextEpoch0RecordSequence` だけを使う（`engine/v1_3/AGENTS.md` Do 5）。cookie HRR（`addressValidation: "dtls-cookie"`）と group HRR を 1 回の HRR にまとめる既存の動作が変わらないこと、HRR を 2 回求められたら拒否する規則が保たれることを確認する。
+6. 観測: `DtlsSocket.negotiatedGroup` は既存。HRR が起きたかをテストで確認できるよう、既存のテスト用ヘルパ（`tests/hybrid13.ts` など）で HRR の有無を見られるようにする（公開 API は増やさない）。
+
+### 3.6 テスト
+
+- **ユニット**（`tests/cipher/tls13/keyExchange.test.ts`）: `initialKeyShareGroups` の規則（hybrid 先頭 + classic → classic だけ / hybrid だけ → hybrid / classic → 先頭 / `keyShareGroups` 指定時はその値）。`keyShareGroups` の検証エラー（部分集合でない、重複、空、未対応ランタイムで hybrid）。
+- **断片化された CH1 を拒否するサーバの模擬**（`tests/e2e/self13_hybrid.test.ts` に追加）: テスト用の transport ラッパで、cookie 交換前に server へ届く epoch-0 の ClientHello レコードのうち `fragment_length < length` のもの（断片）を捨てる（wolfSSL のデフォルトを模す。本体のコードには strict モードを入れない）。
+  - hybrid-preferred client × 模擬 server（classic）: X25519 で接続する。
+  - hybrid-preferred client × 模擬 server（hybrid 優先）: HRR → hybrid で接続する（CH2 は断片化されるが、模擬は CH1 だけを拒否する。wolfSSL の CH2 の扱いは 3.2 のとおり要確認として README に記録する）。
+  - **変更前（`731be56bd`）では classic サーバ相手でも接続できない**ことを一時 worktree で確認する。
+  - hybrid-required client × 模擬 server: 接続できない（README に書く制約の固定）。
+- **werift 同士**（既存テストの更新）: `self13_hybrid.test.ts:133`「client hybrid preferred × classic server: X25519 share from the first ClientHello, no HRR」は維持。hybrid-preferred 同士は HRR を経て X25519MLKEM768 になる（現在の「HRR なし」の期待値を変える）。`:731` の `resumed.initialKeyShareGroups` の期待値を `[X25519]` に変える。`keyShareGroups: [X25519MLKEM768, X25519]` で HRR なしに戻せること。
+- **dual-stack**: hybrid-preferred + `[1.3, 1.2]` × DTLS 1.2 cookie server で、cookie 付き CH が 1 datagram かつ `mtu` 以下（デフォルト 1200）であることを datagram の大きさで固定する。`self12_openssl_record_recovery.test.ts` の OpenSSL `DTLSv1_listen` ケースに hybrid-preferred の dual client を足せるか確認する（既知の制約「dual client の cookie CH は message_seq 0 で `DTLSv1_listen` と完了しない」は別問題として変えない）。epoch-0 の record 番号を再利用しないこと（既存の mtu=60 ケースの hybrid 版）。
+- **anti-amplification**: CH1 が小さくなるので、HRR（cookie 付きを含む）が 3 倍の予算に収まることを確認する（`anti_amp.test.ts` / `self13_hybrid.test.ts` の dtls-cookie ケース）。
+- **property test**: `tests/pbt/hybridHandshake` の variant に「hybrid-preferred 同士（HRR 経由）」と「`keyShareGroups` で 2 share」を入れ、coverage check で両方が出ることを確認する。
+- **BoringSSL ハーネス**: シナリオ 1（werift client, hybrid preferred）の期待値を「HRR → 0x11EC」に変え、2 share の動作は `keyShareGroups` 指定のシナリオとして残す。シナリオ 4（bssl server `--groups X25519`）は「X25519、HRR なし」のまま。`helpers.ts` / `interop.test.ts` と README の表を更新する。
+- **webrtc**: `tests/integrate/dtlsHybridKeyExchange.test.ts`（DataChannel / SRTP / SPED / `getStats()`）が引き続き X25519MLKEM768 になる。SPED は 3.4 の 3 の結論どおりに固定する。
+- **ブラウザ E2E**: `e2e/tests/dtls/hybridKeyExchange.test.ts`（Chromium、両 DTLS ロール）と `e2e/tests/datachannel/hybridKeyExchange.test.ts`（Chrome / Firefox）。Firefox は `cd e2e && npm run firefox:record` で記録を残す。3.4 の 1 の結論に合わせて期待値を決める。
+
+### 3.7 ドキュメント
+
+次の記述を新しい動作に合わせて書き直す。
+- `packages/dtls/README.md:125-126`（「ClientHello は約 1.5 KB で 2 datagram」「dual の cookie ClientHello は約 1.4 KB で MTU を超える。`[V1_3]` を使え」）→ CH1 は X25519 の share だけで 1 datagram、hybrid は HRR で選ばれる、`keyShareGroups` で 2 share に戻せる、hybrid-required は CH1 が断片化される。
+- `packages/webrtc/README.md:71`（hybrid の CH / SH が複数断片、SPED が運ぶ）。
+- `docs/security/post-quantum.md` / `post-quantum.ja.md`（hybrid の ClientHello の大きさ・断片化、相互運用の説明）。
+- `changelog.md` の Unreleased（現在 v0.29.4 の節に入っている hybrid の記述 :13 の「the client sends hybrid and X25519 key shares, so a classic server completes with X25519 without a HelloRetryRequest」を含む。v0.29.4 がリリース済みかを確認し、リリース済みなら新しい節に「動作の変更」として書く）。
+- `packages/dtls/tests/e2e/boringssl/README.md`（シナリオ表、Firefox / Chromium の節の「A werift client that prefers it sends both shares」）。
+- `PeerConfig.dtls.keyExchange` の JSDoc（`packages/webrtc/src/api/peerConfig.ts:305-342`）と `Options.namedGroups` / `keyShareGroups` の JSDoc。
+- 公開 API（`keyShareGroups`）が増えるので `npm run doc` で再生成し、`npm run doc:check` を通す。`npm run test:types --workspace import-test` も通す。
+
+---
+
+## 4. 制約・注意点
+
+- AGENTS.md の規約:
+  - module scope に状態を持たない（reassembler・share 選択の状態は connection / client のフィールド）。`moduleState.test.ts` を通す。
+  - erasable syntax のみ（`enum` 禁止、parameter properties 禁止）。
+  - `engine/v1_3` に多段継承を入れない。flight / record の処理は `this: Dtls13Host` の関数のまま。
+  - epoch-0 の採番は `nextEpoch0RecordSequence` / `useEpoch0RecordSequence` だけ。
+  - monkey-patch 禁止。テストの「断片化 CH1 を拒否するサーバ」は transport ラッパ（テスト側）で作り、`src` に strict モードを入れない。
+  - テストは AAA 形式、Act / Assert に日本語コメント、共通の Arrange は 1 ファイルに集約する。
+  - property test は `packages/pbt/README.md` の規約に従い、`tests/pbt/suites.ts` に登録する。
+  - 旧リビジョンとの比較は一時 worktree で行い、作業中の worktree を checkout / reset / stash しない。
+- **デフォルトは不変**: DTLS 1.2 がデフォルト、1.3 は opt-in、1.3 のデフォルトグループは X25519 → P-256。classic の CH1（X25519 の share 1 つ）の wire は変えない。
+- DTLS 1.2 の再構成の上限値と動作（evict-oldest、60 秒）を、共通化で変えない。1.2 の既存テスト（`tests/record/message/reassembler.test.ts`、`tests/server.test.ts`「drops invalid and inconsistent handshake fragments without an alert」）が通ること。
+- 認証前の server の DoS 耐性（新規エントリを拒否、cookie 前は fail しない、anti-amplification 3 倍）を弱めない。
+- 上限超過で「黙って捨てる」ようにすると、壊れた相手とのハンドシェイクは切断ではなくタイムアウトで失敗する。ログ（`debug`）には理由を残す。
+- 「hybrid-required」は CH1 が必ず断片化される。断片化 CH1 を拒否するサーバと接続できないことは仕様として README に書く（required の意味を変えない）。
+- 動作の変更（hybrid-preferred が HRR を経るようになる）は changelog に書く。リリースのバージョンは AGENTS.md の Do 13 に従い、パッチ版を基本とする。
+
+---
+
+## 5. 完了条件
+
+### パート 1（再構成）
+- [ ] 1.3 の再構成が受信済み範囲で管理され、完全な重複は上限に数えられない。不一致・上限超過はそのメッセージの破棄だけで、接続は切れない。
+- [ ] 完全なメッセージが届くと部分エントリが消える。処理済みメッセージの断片はバッファに入らず再 ACK の判断だけを行う（未関連付け server の新しい CH1 は例外として再構成される）。キーに epoch が含まれる。
+- [ ] anti-amplification の送信元ごとの受信バイト数の扱いが変わらず、送信元の数に独立した上限がある。
+- [ ] 同じ断片の大量の重複（> 64）、異なる境界での再送、ロス、順序入れ替えが混ざっても、classic と hybrid のハンドシェイクが完了するユニットテストと E2E（`self13_*`）がある。旧実装（`731be56bd`）で失敗することを一時 worktree で確認し、PR に記録している。
+- [ ] 上限を超える悪意ある入力で、接続が切れず、バッファが上限内に収まることをテストで確認している。
+- [ ] hybrid の CH / SH と大きい証明書チェーンで、上限（64 範囲 / 8 メッセージ / 64 KiB / 128 KiB）に収まることをテストで固定している。
+- [ ] `tests/pbt/hybridHandshake`（必要なら `handshake`）に重複のバーストが加わり、coverage check に入り、`npm run pbt:deep --workspace packages/dtls` が通る（develop で既に失敗する seed は `--baseline` で切り分ける）。
+
+### パート 2（hybrid ClientHello）
+- [ ] 3.4 の判断ゲート（NSS の選択、BoringSSL の HRR、SPED + group HRR）の結果を PR とチケットに記録し、それに沿って設計を確定している。
+- [ ] `"hybrid-preferred"` の CH1 が X25519 の share だけで 1 datagram（デフォルト MTU）に収まり、`keyShareGroups` で 2 share に戻せる。classic と `"hybrid-required"` の CH1 は変わらない。
+- [ ] 断片化された CH1 を拒否するサーバを模したテストで、hybrid-preferred の werift client が接続できる（classic サーバ: X25519、hybrid 優先サーバ: HRR 経由で X25519MLKEM768）。変更前は失敗することを確認している。
+- [ ] werift 同士（HRR 経由）、BoringSSL（ハーネスの両方向）、Chromium（両 DTLS ロール）で X25519MLKEM768 が交渉される。Firefox は 3.4 の 1 で決めた期待値で通り、`e2e/firefox-runs/` の記録がある。
+- [ ] dual + hybrid の cookie ClientHello が MTU 内の 1 datagram に収まることをテストで固定している。epoch-0 の record 番号を再利用しない。
+- [ ] SPED + hybrid-preferred の挙動（group HRR を運ぶ、または明示的な扱い）がテストで固定されている。
+- [ ] README（dtls / webrtc / BoringSSL）、ガイド（日英）、JSDoc、changelog、生成 doc を更新し、`npm run doc:check` と `npm run test:types --workspace import-test` が通る。
+
+### 共通の検証
+- [ ] `cd packages/dtls && npm run type && npm test`
+- [ ] `npm run type` / `npm run test:small`（webrtc の期待値と公開 API が変わるため）
+- [ ] `npm run test:boringssl:docker`（または `test:boringssl`）
+- [ ] `npm run e2e`（少なくとも hybrid の 2 ファイル）と `cd e2e && npm run firefox:record`
+- [ ] `npm run format`
+
+---
+
+## 6. 未確定事項（実装時に決めて記録する）
+
+1. NSS が DTLS server のときのグループ選択（3.4 の 1）と、それに応じた Firefox E2E の期待値（推奨は (a)）。
+2. SPED 上での group HRR の可否と、運べない場合の扱い（3.4 の 3）。
+3. wolfSSL が、サーバとして HRR で hybrid を求めたときに断片化された CH2 を受け付けるか（実機確認は任意。結果は BoringSSL README と同じ場所に記録する）。
+4. 断片ヘッダの構造不正を、認証済みレコードで fatal のままにするか、1.2 と同じく破棄にそろえるか（2.2 の 3）。
+5. `keyShareGroups` を server 側で指定されたときの扱い（推奨: 無視して JSDoc に明記）。
