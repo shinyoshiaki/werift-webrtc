@@ -77,7 +77,7 @@ An attacker harms users only when **all** of these hold:
 | A. Can break ECDSA | Computes a private key from a public key (quantum computer or a new classical attack) |
 | B. On the media path | Same Wi-Fi, ISP, a compromised router, the operator of a TURN server, a state-level tap |
 | C. Has the victim's certificate | Needs the public key; the `a=fingerprint` hash does not reveal it |
-| D. Breaks it in time | With per-connection certificates, within the handshake timeout (seconds); with a reused certificate, offline with no time limit |
+| D. Breaks it in time | With per-connection certificates, within the handshake timeout (seconds to tens of seconds); with a reused certificate, offline with no time limit |
 | E. Cannot change signaling | Otherwise the attacker just replaces the `a=fingerprint` and needs no cryptanalysis at all |
 
 **How an attacker gets the certificate (condition C): by connecting as a
@@ -106,7 +106,8 @@ key exchange), or attack connections whose path it is not on.
 
 ### Does authenticated, post-quantum signaling remove the threat?
 
-No, not by itself. Suppose your signaling is post-quantum protected, peers are
+Not by itself, but together with the other recommended measures it is
+practically safe. Suppose your signaling is post-quantum protected, peers are
 authenticated there, and ICE never starts with an unauthenticated peer:
 
 - An attacker **off the path** is locked out: it never learns the ICE
@@ -117,9 +118,21 @@ authenticated there, and ICE never starts with an unauthenticated peer:
   authenticated signaling and the DTLS session is the certificate, and its key
   is ECDSA.
 
-With per-connection certificates and DTLS 1.3 the attacker must break keys in
-real time during one handshake, which raises the bar a lot, but the threat
-remains as long as authentication is ECDSA.
+**With all the recommended measures together, this is practically safe**:
+post-quantum authenticated signaling, one certificate per connection (the
+default since v0.29.4), and DTLS 1.3 with X25519MLKEM768. The on-path attacker
+then gets a certificate only inside the target handshake (DTLS 1.3 encrypts it
+and it is never used again), so it must compute the ECDSA P-256 private key
+before that handshake times out (seconds to tens of seconds), and, to relay,
+do it for both peers one after the other. As of 2026-12-03 no publicly known
+attack and no published estimate for quantum computers comes anywhere near
+that speed. What remains is the risk that such an attack appears; post-quantum
+signatures (ML-DSA, see [Roadmap](#roadmap)) would remove it.
+
+This rests on the signaling authentication being post-quantum as well. If the
+signaling server is authenticated by a long-lived ECDSA / RSA HTTPS
+certificate, that key can be broken offline and the signaling taken over,
+which bypasses everything above.
 
 Note that post-quantum **authentication** of signaling is itself hard on the
 public web as of 2026-12-03: HTTPS server certificates are ECDSA / RSA, Chrome
