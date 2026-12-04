@@ -574,11 +574,15 @@ export class PlaybackEngine {
       // Inside the video, also inside its last frame.
       return null;
     }
+    // Start at or after the video end when the audio allows it (so the
+    // reported position, looked up again, is past the video too). The last
+    // audio packet straddling the video end has no later packet: start from
+    // it (looking its start up again lands inside the video's last frame).
     const lead =
       covering.timestamp + SEEK_TOLERANCE_SECONDS >= videoEnd
         ? covering
-        : await audioSink.getNextPacket(covering);
-    return lead ? audioGoesOn(audioSink, lead, target) : null;
+        : ((await audioSink.getNextPacket(covering)) ?? covering);
+    return audioGoesOn(audioSink, lead, target);
   }
 
   private async planSegment(

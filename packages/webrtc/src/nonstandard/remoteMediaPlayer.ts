@@ -72,11 +72,14 @@ export interface RemoteMediaPlayerSeekResult {
    * packet covering `requested`; at or after the end of the last video frame
    * (a camera turned off mid-recording; `requested` may also be inside the
    * last audio packet), from the first audio packet starting at or after
-   * that end (up to one audio packet after `requested`). Inside the video,
-   * also inside its last frame, and at the very end of the file (no audio
-   * after it either) the key frame rule applies. Seeking to `actual` again gives the
-   * same `actual`, and playback (also a later `play()` after a seek while
-   * paused) starts exactly there. A track that ended before
+   * that end (up to one audio packet after `requested`), or from the audio
+   * packet covering `requested` when it is the last one and began before
+   * that end. Inside the video, also inside its last frame, and at the very
+   * end of the file (no audio after it either) the key frame rule applies.
+   * Seeking to `actual` again gives the same `actual` (except for that last
+   * audio packet: its start is inside the video's last frame), and playback
+   * (also a later `play()` after a seek while paused) starts exactly there.
+   * A track that ended before
    * `actual` (audio shorter than video) sends nothing until the next loop: it
    * neither resends its last packet nor delays the other tracks.
    */

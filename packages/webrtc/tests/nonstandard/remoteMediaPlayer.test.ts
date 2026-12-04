@@ -916,6 +916,37 @@ describe("nonstandard/remoteMediaPlayer", () => {
     },
   );
 
+  test("the last audio packet straddles the end of the video: a seek inside it after the video end starts from that audio packet and sends no video", async () => {
+    // Arrange: 映像 32 フレーム (1.0667 秒で終わる、キーフレームは 0 秒だけ) / 音声 1.08 秒の MP4 を開く。
+    // 最後の音声パケット (1.06〜1.08 秒) が映像の終端をまたぐ。
+    const player = await createRemoteMediaPlayer({
+      buffer: await createH264Mp4({
+        seconds: 1.06,
+        keyframeIntervalFrames: 60,
+        audioSeconds: 1.08,
+      }),
+    });
+    try {
+      const audio = captureTrackRtp(player.audio!);
+      const video = captureTrackRtp(player.video!);
+
+      // Act: 映像の終端より後 (1.07 秒) へシークして最後まで再生する。
+      const result = await player.seek(1.07);
+      await player.play();
+      await waitUntil(() => player.state === "ended", 1_000);
+
+      // Assert: 0 秒のキーフレームへ戻らず、最後の音声パケット (1.06 秒) だけを送り、終わった映像は送らない。
+      expect(player.duration).toBeCloseTo(1.08, 6);
+      expect(result.actual).toBeCloseTo(1.06, 6);
+      expect(audio.packets.length).toBe(1);
+      expect(video.packets).toEqual([]);
+      audio.dispose();
+      video.dispose();
+    } finally {
+      player.stop();
+    }
+  });
+
   test("seeking to a reported actual again reports the same actual (tracks of different lengths and starts)", async () => {
     // Arrange: 映像の終端を音声パケットがまたぐ MP4、映像が短い / 音声が短い / 音声が遅れて始まる WebM。
     const fixtures = [
