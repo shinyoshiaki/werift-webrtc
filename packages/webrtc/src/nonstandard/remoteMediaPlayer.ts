@@ -150,7 +150,10 @@ export interface RemoteMediaPlayer {
    * playing, `currentTime` reports the requested position during the key
    * frame lookup and `play()` starts from it right away: play() takes the
    * seek over, so when its lookup ends the seek neither restarts playback nor
-   * moves the position (a `pause()` meanwhile keeps its position); otherwise the
+   * moves the position (a `pause()` meanwhile keeps its position). A seek
+   * started while playing still moves the position when `pause()` comes
+   * during its lookup: the player stays paused at `actual`, as an
+   * HTMLMediaElement completes a seek after `pause()`. Otherwise the
    * position is committed only when the seek succeeds and is the latest, so a
    * failed or superseded seek leaves it unchanged. When seeks overlap, the last one wins and earlier
    * unresolved ones reject with `AbortError`. Rejects with `TypeError` for
@@ -370,7 +373,9 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     const actual = plan.position;
     // A seek made while playing keeps playing even if the media reached its
     // end during the lookup (`ended` came from the old segment, not from the
-    // user). pause() / an error during the lookup still win.
+    // user). A pause() / an error during the lookup keeps the player paused,
+    // but the seek still moves it to `actual` (as HTMLMediaElement: the seek
+    // completes, so the position matches the result and onSeeked).
     const endedDuringLookup =
       wasPlaying && this._state === RemoteMediaPlayerState.ended;
     const startedByPlay = this.seekStartedByPlay === generation;

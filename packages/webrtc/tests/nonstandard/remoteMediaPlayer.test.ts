@@ -275,6 +275,42 @@ describe("nonstandard/remoteMediaPlayer", () => {
     }
   });
 
+  test("seek while playing → pause() during the lookup: the seek still completes and the player stays paused at its key frame", async () => {
+    // Arrange: キーフレームが 1 秒ごとの 5 秒の録画を 3.5 秒付近から再生し、key frame の検索を止められるようにする。
+    const { player, cleanup } = await createRecordedPlayer({ seconds: 5 });
+    const original = PlaybackEngine.prototype.locate;
+    const locate = vi.spyOn(PlaybackEngine.prototype, "locate");
+    try {
+      await player.seek(3.5);
+      await player.play();
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      locate.mockImplementationOnce(async function (
+        this: PlaybackEngine,
+        position: number,
+      ) {
+        await released;
+        return original.call(this, position);
+      });
+
+      // Act: 再生中に 1.5 秒へシークし、検索中に pause() してから検索を終える。
+      const seeked = player.seek(1.5);
+      player.pause();
+      release();
+      const result = await seeked;
+
+      // Assert: HTMLMediaElement と同じく、シークは完了して paused のままその位置 (1 秒のキーフレーム) に移る。
+      expect(player.state).toBe("paused");
+      expect(result.actual).toBeCloseTo(1, 1);
+      expect(player.currentTime).toBe(result.actual);
+    } finally {
+      locate.mockRestore();
+      await cleanup();
+    }
+  });
+
   test("ended → seek → play() during the lookup: playback starts from the seek position, not from 0", async () => {
     // Arrange: 3 秒の録画を最後まで再生して ended にし、key frame の検索を止められるようにする。
     const { player, cleanup } = await createRecordedPlayer({ seconds: 3 });
