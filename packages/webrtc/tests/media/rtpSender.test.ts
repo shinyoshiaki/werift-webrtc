@@ -451,6 +451,26 @@ describe("media/rtpSender", () => {
     expect(spy).toHaveBeenCalledWith({ sequenceNumber: 10, timestamp: 100 });
   });
 
+  test("notifySourceChanged passes timestampStep to replaceRTP", () => {
+    const track = new MediaStreamTrack({ kind: "audio", remote: true });
+    const sender = new RTCRtpSender(track);
+    sender.setDtlsTransport(createDtlsTransport());
+    const spy = vi.spyOn(sender, "replaceRTP");
+
+    // 実行: timestampStep を付けて source change を通知する。
+    track.notifySourceChanged(
+      { sequenceNumber: 1, timestamp: 2 },
+      { timestampStep: 4_800 },
+    );
+
+    // 検証: 指定した step が replaceRTP の timestampStep に届く。
+    expect(spy).toHaveBeenCalledWith(
+      { sequenceNumber: 1, timestamp: 2 },
+      false,
+      4_800,
+    );
+  });
+
   test("abort runRtcp", async () =>
     new Promise<void>(async (done) => {
       const dtls = createDtlsTransport();

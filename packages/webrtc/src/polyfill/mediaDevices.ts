@@ -135,6 +135,9 @@ export class MediaDevices extends EventTarget {
           this.throwIfDisposed();
           await register.prepare?.();
           this.throwIfDisposed();
+          // A register fixed later (for example mp4/webm replaceSource) is
+          // selectable again once its prepare succeeds.
+          this.failedRegisters.delete(register);
         } catch (error) {
           if (this.disposed || isAbortError(error)) {
             throw abortedException();

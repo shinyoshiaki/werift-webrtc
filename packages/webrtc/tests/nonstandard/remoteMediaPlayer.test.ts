@@ -1,0 +1,432 @@
+import { useOPUS } from "../../src";
+import {
+  createRemoteMediaPlayer,
+  type RemoteMediaPlayerState,
+} from "../../src/nonstandard";
+import {
+  captureTrackRtp,
+  connectPlayer,
+  createH264Mp4,
+  createRecordedPlayer,
+  expectedKeyframe,
+  h264FrameInfo,
+  inspectMedia,
+  recordWeriftWebm,
+  sleep,
+  splitFrames,
+  vp8FrameInfo,
+} from "./remoteMediaPlayerTestUtils";
+import { createOpusWebmBuffer, waitUntil } from "./userMediaTestUtils";
+
+describe("nonstandard/remoteMediaPlayer", () => {
+  test("plays a WebM recorded by werift MediaRecorder (Cues + Duration) and seeks to the preceding key frame", async () => {
+    // Arrange: werift の MediaRecorder で 4 秒 / 1 秒ごとにキーフレームの WebM を録画して開く。
+    const { media, player, cleanup } = await createRecordedPlayer();
+    try {
+      const { keyframes, duration } = await inspectMedia(media.path);
+      const video = captureTrackRtp(player.video!);
+
+      // Act: 再生を始め、少し流してから 2.5 秒へシークする。
+      await player.play();
+      await sleep(200);
+      const result = await player.seek(2.5);
+      await waitUntil(() => video.sourceChanges.length === 1);
+      await waitUntil(() => splitFrames(video.sinceChange(1)).length >= 3);
+
+      // Assert: 総再生時間はファイルと一致し、着地点は 2.5 秒以前で最も近いキーフレーム。
+      expect(player.duration).toBeCloseTo(duration, 3);
+      expect(keyframes.length).toBeGreaterThan(2);
+      expect(result.requested).toBe(2.5);
+      expect(result.actual).toBeCloseTo(expectedKeyframe(keyframes, 2.5), 6);
+      expect(result.actual).toBeLessThanOrEqual(result.requested);
+      // Assert: シーク後に最初に送るフレームはそのキーフレーム、以降は続きのフレーム。
+      const frames = splitFrames(video.sinceChange(1)).map(vp8FrameInfo);
+      expect(frames[0].key).toBe(true);
+      expect(frames[0].index).toBe(Math.round(result.actual * 30));
+      expect(frames[1].index).toBe(frames[0].index + 1);
+      // Assert: 再生位置は actual から進む。
+      expect(player.currentTime).toBeGreaterThanOrEqual(result.actual);
+      expect(player.currentTime).toBeLessThan(result.actual + 1);
+      video.dispose();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test.each([
+    ["WebM without Cues / Duration", "webm"],
+    ["MP4 (H264)", "mp4"],
+  ] as const)("seeks in %s", async (_, kind) => {
+    // Arrange: Cues のない WebM (中断された録画相当) と H264 の MP4 を用意する。
+    const recorded = kind === "webm" ? await recordWeriftWebm() : undefined;
+    const buffer =
+      kind === "webm" ? recorded!.streamBuffer : await createH264Mp4();
+    const player = await createRemoteMediaPlayer({ buffer });
+    try {
+      const { keyframes, duration } = await inspectMedia(buffer);
+      const video = captureTrackRtp(player.video!);
+
+      // Act: 再生中に 1.5 秒へシークする。
+      await player.play();
+      await sleep(100);
+      const result = await player.seek(1.5);
+      await waitUntil(() => splitFrames(video.sinceChange(1)).length >= 2);
+
+      // Assert: インデックスがなくても総再生時間とシーク位置が求まり、キーフレームから再開する。
+      expect(player.duration).toBeCloseTo(duration, 3);
+      expect(result.actual).toBeCloseTo(expectedKeyframe(keyframes, 1.5), 6);
+      const [first] = splitFrames(video.sinceChange(1));
+      const info = kind === "webm" ? vp8FrameInfo(first) : h264FrameInfo(first);
+      expect(info.key).toBe(true);
+      expect(info.index).toBe(Math.round(result.actual * 30));
+      if (kind === "mp4") {
+        // H264: avcC の SPS / PPS を IDR の前に送る。
+        expect(h264FrameInfo(first).nalTypes.slice(0, 3)).toEqual([7, 8, 5]);
+      }
+      video.dispose();
+    } finally {
+      player.stop();
+      await recorded?.cleanup();
+    }
+  });
+
+  test("state transitions: play / pause / seek while paused / ended / seek after end / play after end / stop", async () => {
+    // Arrange: 1 秒の短い録画を開き、状態変化を記録する。
+    const { player, cleanup } = await createRecordedPlayer({
+      seconds: 1,
+      keyframeIntervalFrames: 10,
+    });
+    const states: RemoteMediaPlayerState[] = [];
+    player.onStateChange.subscribe((state) => states.push(state));
+    let ended = 0;
+    player.onEnded.subscribe(() => ended++);
+    try {
+      // Act / Assert: 作成直後は idle、play で playing。
+      expect(player.state).toBe("idle");
+      await player.play();
+      expect(player.state).toBe("playing");
+
+      // Act / Assert: pause で位置を保ったまま paused になり、位置は進まない。
+      await sleep(150);
+      player.pause();
+      const pausedAt = player.currentTime;
+      await sleep(100);
+      expect(player.state).toBe("paused");
+      expect(player.currentTime).toBe(pausedAt);
+      expect(pausedAt).toBeGreaterThan(0.05);
+
+      // Act / Assert: 一時停止中のシークは位置だけ変え、paused のまま。
+      const seeked = await player.seek(0.5);
+      expect(player.state).toBe("paused");
+      expect(player.currentTime).toBe(seeked.actual);
+
+      // Act / Assert: play で再開し、終端で ended になり onEnded が 1 回届く。
+      await player.play();
+      await waitUntil(() => player.state === "ended", 3_000);
+      expect(ended).toBe(1);
+      expect(player.currentTime).toBe(player.duration);
+
+      // Act / Assert: 終端後のシークは paused へ移り、位置が変わる。
+      const afterEnd = await player.seek(0.2);
+      expect(player.state).toBe("paused");
+      expect(player.currentTime).toBe(afterEnd.actual);
+
+      // Act / Assert: ended の後の play は先頭から再生する。
+      await player.seek(player.duration);
+      await player.play();
+      await waitUntil(() => player.state === "ended", 3_000);
+      await player.play();
+      expect(player.state).toBe("playing");
+      expect(player.currentTime).toBeLessThan(0.3);
+
+      // Act / Assert: stop は終端。以後の play / seek は InvalidStateError。
+      player.stop();
+      player.stop();
+      expect(player.state).toBe("stopped");
+      await expect(player.play()).rejects.toMatchObject({
+        name: "InvalidStateError",
+      });
+      await expect(player.seek(0)).rejects.toMatchObject({
+        name: "InvalidStateError",
+      });
+      expect(states).toEqual([
+        "playing",
+        "paused",
+        "playing",
+        "ended",
+        "paused",
+        "playing",
+        "ended",
+        "playing",
+        "stopped",
+      ]);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("loop: true keeps playing across the end and restarts the position from 0", async () => {
+    // Arrange: 1 秒の録画を loop で開く。
+    const { player, cleanup } = await createRecordedPlayer(
+      { seconds: 1, keyframeIntervalFrames: 10 },
+      { loop: true },
+    );
+    try {
+      const video = captureTrackRtp(player.video!);
+      let ended = 0;
+      player.onEnded.subscribe(() => ended++);
+
+      // Act: 終端の手前へシークして再生し、終端をまたぐ。
+      await player.seek(player.duration);
+      await player.play();
+      await waitUntil(() => video.sourceChanges.length >= 1, 3_000);
+      await waitUntil(() => splitFrames(video.sinceChange(1)).length >= 1);
+
+      // Assert: ended にならず、先頭のキーフレームから再生を続ける。
+      expect(player.state).toBe("playing");
+      expect(ended).toBe(0);
+      expect(player.currentTime).toBeLessThan(0.5);
+      const [first] = splitFrames(video.sinceChange(1));
+      expect(vp8FrameInfo(first)).toMatchObject({ key: true, index: 0 });
+      video.dispose();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("overlapping seeks: the last one wins and earlier ones reject with AbortError", async () => {
+    // Arrange: 4 秒の録画を開いて再生する。
+    const { player, cleanup } = await createRecordedPlayer();
+    try {
+      await player.play();
+      const seekedEvents: number[] = [];
+      player.onSeeked.subscribe(({ actual }) => seekedEvents.push(actual));
+
+      // Act: 3 回続けてシークする。
+      const results = await Promise.allSettled([
+        player.seek(1.2),
+        player.seek(2.2),
+        player.seek(3.2),
+      ]);
+
+      // Assert: 最後の要求だけが解決し、前の要求は AbortError。onSeeked も最後の 1 回だけ。
+      expect(results[0]).toMatchObject({
+        status: "rejected",
+        reason: { name: "AbortError" },
+      });
+      expect(results[1]).toMatchObject({
+        status: "rejected",
+        reason: { name: "AbortError" },
+      });
+      expect(results[2]).toMatchObject({
+        status: "fulfilled",
+        value: { requested: 3.2, actual: 3 },
+      });
+      expect(seekedEvents).toEqual([3]);
+      expect(player.state).toBe("playing");
+      expect(player.currentTime).toBeGreaterThanOrEqual(3);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("play() followed at once by seek() resolves and keeps playing from the seek position", async () => {
+    // Arrange: 4 秒の録画を開く。
+    const { player, cleanup } = await createRecordedPlayer();
+    try {
+      // Act: play の完了を待たずにシークする。
+      const playing = player.play();
+      const seeked = await player.seek(2.5);
+
+      // Assert: play は reject されず、シーク位置から再生が続く。
+      await expect(playing).resolves.toBeUndefined();
+      expect(seeked.actual).toBe(2);
+      expect(player.state).toBe("playing");
+      expect(player.currentTime).toBeGreaterThanOrEqual(2);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("rejects non-finite positions and clamps negative / too large ones", async () => {
+    // Arrange: 4 秒の録画を開く。
+    const { player, cleanup } = await createRecordedPlayer();
+    try {
+      // Act / Assert: NaN / Infinity は TypeError で、状態も位置も変えない。
+      for (const position of [Number.NaN, Infinity, -Infinity]) {
+        await expect(player.seek(position)).rejects.toBeInstanceOf(TypeError);
+      }
+      await expect(
+        player.seek("1" as unknown as number),
+      ).rejects.toBeInstanceOf(TypeError);
+      expect(player.state).toBe("idle");
+      expect(player.currentTime).toBe(0);
+
+      // Act / Assert: 負数は 0 に、duration を超える値は duration に丸める。
+      expect(await player.seek(-3)).toEqual({ requested: 0, actual: 0 });
+      const end = await player.seek(1_000);
+      expect(end.requested).toBe(player.duration);
+      expect(end.actual).toBe(3);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("audio-only file: mediaStream contains one audio track and seeks to the covering packet", async () => {
+    // Arrange: 音声だけの WebM を開く。
+    const recorded = await recordWeriftWebm({ video: false, seconds: 2 });
+    const player = await createRemoteMediaPlayer({ path: recorded.path });
+    try {
+      // Act: 0.51 秒へシークする。
+      const result = await player.seek(0.51);
+
+      // Assert: トラックは音声 1 本だけで、着地点は 0.51 秒を含む 20 ms パケットの先頭。
+      expect(player.video).toBeUndefined();
+      expect(player.mediaStream.getTracks()).toEqual([player.audio]);
+      expect(player.mediaStream.getVideoTracks()).toEqual([]);
+      expect(result.actual).toBeCloseTo(0.5, 6);
+    } finally {
+      player.stop();
+      await recorded.cleanup();
+    }
+  });
+
+  test("opens an audio-only file from a buffer whose audio is Opus", async () => {
+    // Arrange: 既存の Opus WebM フィクスチャ。
+    const player = await createRemoteMediaPlayer({
+      buffer: await createOpusWebmBuffer(),
+    });
+    try {
+      // Assert: 音声トラックの codec はファイルの Opus。
+      expect(player.audio!.codec!.mimeType.toLowerCase()).toBe(
+        useOPUS().mimeType.toLowerCase(),
+      );
+      expect(player.duration).toBeGreaterThan(0);
+    } finally {
+      player.stop();
+    }
+  });
+
+  test("mediaStream: same instance, audio then video, id = streamId, a=msid and remote streams[0].id match, inactive after stop", async () => {
+    // Arrange: 録画を開き、mediaStream と一緒に werift の PeerConnection で送る。
+    const { player, cleanup } = await createRecordedPlayer();
+    const stream = player.mediaStream;
+    const peers = await connectPlayer(player);
+    try {
+      // Act: 相手側が両方の track イベントを受けるまで待つ。
+      await waitUntil(() => peers.remoteStreamIds.length === 2);
+
+      // Assert: 同じインスタンスで、audio → video の順、id はトラックの streamId。
+      expect(player.mediaStream).toBe(stream);
+      expect(stream.getTracks()).toEqual([player.audio, player.video]);
+      expect(stream.id).toBe(player.audio!.streamId);
+      expect(stream.id).toBe(player.video!.streamId);
+      // Assert: offer の a=msid と相手の streams[0].id が mediaStream.id にそろう。
+      const msidStreamIds = [
+        ...peers.offerSdp.matchAll(/^a=msid:(\S+) /gm),
+      ].map(([, id]) => id);
+      expect(msidStreamIds).toEqual([stream.id, stream.id]);
+      expect(peers.remoteStreamIds).toEqual([stream.id, stream.id]);
+
+      // Act: stop する。
+      player.stop();
+
+      // Assert: トラックは残ったまま ended になり、active は false。
+      expect(stream.getTracks()).toHaveLength(2);
+      expect(player.audio!.readyState).toBe("ended");
+      expect(stream.active).toBe(false);
+    } finally {
+      await peers.close();
+      await cleanup();
+    }
+  });
+
+  test("over a peer connection: seq stays continuous, the first frame after a seek is a key frame, and RTP time follows real time for audio and video across seek and pause", async () => {
+    // Arrange: 録画を werift 同士の PeerConnection で送り、受信側で RTP と到着時刻を記録する。
+    const { player, cleanup } = await createRecordedPlayer();
+    const peers = await connectPlayer(player);
+    try {
+      await waitUntil(() => !!peers.remote.audio && !!peers.remote.video);
+      const audio = captureTrackRtp(peers.remote.audio!);
+      const video = captureTrackRtp(peers.remote.video!);
+
+      // Act: 0.6 秒再生 → 2.4 秒へシークして 0.4 秒 → 0.3 秒一時停止 → 再開して 0.4 秒受信する。
+      await player.play();
+      await sleep(600);
+      const seekAt = performance.now();
+      const { actual } = await player.seek(2.4);
+      await sleep(400);
+      player.pause();
+      await sleep(300);
+      const resumeAt = performance.now();
+      await player.play();
+      await sleep(400);
+
+      // Assert: 受信した seq は映像・音声とも欠番なく連続する。
+      for (const { packets } of [audio, video]) {
+        expect(packets.length).toBeGreaterThan(20);
+        for (let i = 1; i < packets.length; i++) {
+          expect(packets[i].packet.header.sequenceNumber).toBe(
+            (packets[i - 1].packet.header.sequenceNumber + 1) & 0xffff,
+          );
+        }
+      }
+      // Assert: シーク後に最初に届いた映像フレームはキーフレームで、古い区間のフレームは混ざらない。
+      const afterSeek = splitFrames(
+        video.packets
+          .filter(({ at }) => at > seekAt && at < resumeAt)
+          .map(({ packet }) => packet),
+      ).map(vp8FrameInfo);
+      const firstNew = afterSeek.findIndex(({ index }) => index >= 60);
+      expect(afterSeek[firstNew]).toMatchObject({
+        key: true,
+        index: actual * 30,
+      });
+      expect(afterSeek.slice(firstNew).every(({ index }) => index >= 60)).toBe(
+        true,
+      );
+      // Assert: 「到着時刻 - RTP 時刻」は区間 (シーク前 / シーク後 / 再開後) をまたいでも
+      // 映像・音声それぞれ 40 ms 以上ずれず、A/V の差も保たれる。
+      const offset = (
+        entries: typeof audio.packets,
+        clockRate: number,
+        from: number,
+        to: number,
+      ) => {
+        const values = entries
+          .filter(({ at }) => at >= from && at < to)
+          .map(
+            ({ at, packet }) =>
+              at - (packet.header.timestamp / clockRate) * 1_000,
+          )
+          .sort((a, b) => a - b);
+        return values[Math.floor(values.length / 2)];
+      };
+      const windows = [
+        [seekAt - 400, seekAt],
+        [seekAt + 100, seekAt + 400],
+        [resumeAt + 100, resumeAt + 400],
+      ];
+      const videoOffsets = windows.map(([from, to]) =>
+        offset(video.packets, 90_000, from, to),
+      );
+      const audioOffsets = windows.map(([from, to]) =>
+        offset(audio.packets, 48_000, from, to),
+      );
+      for (const offsets of [videoOffsets, audioOffsets]) {
+        for (const value of offsets.slice(1)) {
+          expect(Math.abs(value - offsets[0])).toBeLessThan(40);
+        }
+      }
+      const skews = windows.map((_, i) => videoOffsets[i] - audioOffsets[i]);
+      for (const skew of skews.slice(1)) {
+        expect(Math.abs(skew - skews[0])).toBeLessThan(40);
+      }
+      audio.dispose();
+      video.dispose();
+    } finally {
+      await peers.close();
+      await cleanup();
+    }
+  });
+});

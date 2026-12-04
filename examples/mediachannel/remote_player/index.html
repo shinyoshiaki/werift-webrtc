@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <title>werift remote media player</title>
+    <style>
+      body {
+        font-family: sans-serif;
+        margin: 16px;
+      }
+      video {
+        width: 640px;
+        max-width: 100%;
+        background: #000;
+      }
+      .controls {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        width: 640px;
+        max-width: 100%;
+      }
+      #seekbar {
+        flex: 1;
+      }
+      #log {
+        height: 160px;
+        overflow: auto;
+        background: #f4f4f4;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>werift remote media player</h1>
+    <p>
+      werift (Node.js) plays a file and sends it over WebRTC. The seek bar and
+      buttons control it through the <code>"control"</code> DataChannel; a
+      seek lands on the key frame at or before the requested position.
+    </p>
+    <button id="start">start</button>
+    <div>
+      <video id="video" autoplay playsinline muted controls></video>
+    </div>
+    <div class="controls">
+      <button id="toggle" disabled>pause</button>
+      <input id="seekbar" type="range" min="0" max="0" step="0.01" value="0" disabled />
+      <span><span id="position">0.00</span> / <span id="duration">0.00</span> s</span>
+    </div>
+    <div>
+      state: <span id="state">-</span> / last seek:
+      <span id="seeked">-</span>
+    </div>
+    <pre id="log"></pre>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const video = $("video");
+      const toggle = $("toggle");
+      const seekbar = $("seekbar");
+
+      // State shared with the page (also read by the examples E2E test).
+      const player = {
+        metadata: undefined,
+        state: undefined,
+        position: 0,
+        seeked: [],
+        positions: [],
+        errors: [],
+      };
+      window.remotePlayer = player;
+      let control;
+      let dragging = false;
+
+      const log = (...args) => {
+        $("log").textContent += `${args.map(String).join(" ")}\n`;
+        $("log").scrollTop = $("log").scrollHeight;
+      };
+      const send = (message) => {
+        if (control?.readyState === "open") {
+          control.send(JSON.stringify(message));
+        }
+      };
+      const render = () => {
+        $("position").textContent = player.position.toFixed(2);
+        $("state").textContent = player.state ?? "-";
+        toggle.textContent = player.state === "playing" ? "pause" : "play";
+        if (!dragging) {
+          seekbar.value = String(player.position);
+        }
+      };
+
+      const onControlMessage = (message) => {
+        switch (message.type) {
+          case "metadata":
+            player.metadata = message;
+            $("duration").textContent = message.duration.toFixed(2);
+            seekbar.max = String(message.duration);
+            seekbar.disabled = false;
+            toggle.disabled = false;
+            log("metadata", JSON.stringify(message));
+            break;
+          case "position":
+            player.position = message.position;
+            player.state = message.state;
+            player.positions.push(message);
+            break;
+          case "seeked":
+            // Move the bar to the key frame playback restarted from.
+            player.position = message.actual;
+            player.seeked.push(message);
+            $("seeked").textContent = `${message.requested.toFixed(2)} → ${message.actual.toFixed(2)} s`;
+            log("seeked", JSON.stringify(message));
+            break;
+          case "ended":
+            log("ended");
+            break;
+          case "error":
+            player.errors.push(message.message);
+            log("error", message.message);
+            break;
+        }
+        render();
+      };
+
+      toggle.onclick = () => {
+        send({ type: player.state === "playing" ? "pause" : "play" });
+      };
+      seekbar.oninput = () => {
+        dragging = true;
+        $("position").textContent = Number(seekbar.value).toFixed(2);
+      };
+      seekbar.onchange = () => {
+        dragging = false;
+        send({ type: "seek", position: Number(seekbar.value) });
+      };
+
+      $("start").onclick = async () => {
+        $("start").disabled = true;
+        const socket = new WebSocket("ws://localhost:8890");
+        const offer = await new Promise((resolve) => {
+          socket.onmessage = (event) => resolve(JSON.parse(event.data));
+        });
+
+        const pc = new RTCPeerConnection({ iceServers: [] });
+        window.rtc = pc;
+        pc.ontrack = ({ streams, track }) => {
+          // Audio and video arrive in the player's one MediaStream.
+          log("track", track.kind, "stream", streams[0]?.id);
+          if (video.srcObject !== streams[0]) {
+            video.srcObject = streams[0];
+          }
+        };
+        pc.ondatachannel = ({ channel }) => {
+          if (channel.label !== "control") return;
+          control = channel;
+          channel.onmessage = (event) => onControlMessage(JSON.parse(event.data));
+        };
+        pc.onconnectionstatechange = () => log("connection", pc.connectionState);
+
+        await pc.setRemoteDescription(offer);
+        await pc.setLocalDescription(await pc.createAnswer());
+        // Non-trickle: send the answer once gathering is complete.
+        await new Promise((resolve) => {
+          if (pc.iceGatheringState === "complete") return resolve();
+          pc.onicegatheringstatechange = () => {
+            if (pc.iceGatheringState === "complete") resolve();
+          };
+        });
+        socket.send(JSON.stringify(pc.localDescription));
+      };
+    </script>
+  </body>
+</html>

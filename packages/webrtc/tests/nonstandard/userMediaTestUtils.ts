@@ -771,3 +771,38 @@ async function createTrackRecorder({
     },
   };
 }
+
+/**
+ * Shared Arrange for `createMp4WebmRegister().replaceSource`: installs the
+ * polyfill with one mp4/webm register. `acquire` takes tracks with
+ * `getUserMedia`; `cleanup` stops them and uninstalls.
+ */
+export function arrangeMp4WebmRegister(
+  options: Parameters<typeof createMp4WebmRegister>[0],
+) {
+  const register = createMp4WebmRegister(options);
+  const uninstall = installPolyfill({ mediaRegister: [register] });
+  const acquired: MediaStreamTrack[] = [];
+  let uninstalled = false;
+  return {
+    register,
+    acquire: async (constraints: { audio?: boolean; video?: boolean }) => {
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      const tracks = stream.getTracks() as MediaStreamTrack[];
+      acquired.push(...tracks);
+      return {
+        audio: tracks.find(({ kind }) => kind === "audio"),
+        video: tracks.find(({ kind }) => kind === "video"),
+      };
+    },
+    cleanup: () => {
+      for (const track of acquired.splice(0)) {
+        track.stop();
+      }
+      if (!uninstalled) {
+        uninstalled = true;
+        uninstall();
+      }
+    },
+  };
+}

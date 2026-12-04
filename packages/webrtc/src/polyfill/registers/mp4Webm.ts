@@ -3,7 +3,11 @@ import type { Readable } from "stream";
 import { createWebRtcDomException, OverconstrainedError } from "../../errors";
 import { RTCRtpCodecParameters } from "../../media/parameters";
 import { type MediaStreamTrack, setTrackSourceCodecs } from "../../media/track";
-import { createFileMediaPlayer } from "../../nonstandard/userMedia";
+import {
+  assertPlaybackCodec,
+  createFileMediaPlayer,
+  type PlaybackTrack,
+} from "../../nonstandard/userMedia";
 import type {
   MediaGetUserMediaRequest,
   MediaKind,
@@ -22,7 +26,13 @@ import {
 } from "../sourceIo";
 import { bindOwnTrackStop } from "../trackStop";
 
-type Mp4WebmSource =
+/**
+ * Input of {@link createMp4WebmRegister} and
+ * {@link Mp4WebmRegister.replaceSource}: exactly one of `path`, `binary` or
+ * `stream`. A `stream` is read to the end (and buffered) when the source is
+ * opened.
+ */
+export type Mp4WebmSource =
   | { path: string; binary?: never; stream?: never }
   | { path?: never; binary: BinaryLike; stream?: never }
   | {
@@ -49,24 +59,76 @@ export type CreateMp4WebmRegisterOptions = Mp4WebmSource &
     };
   };
 
+/** Options of {@link Mp4WebmRegister.replaceSource}. */
+export interface Mp4WebmReplaceSourceOptions {
+  /** Cancels the replacement (`AbortError`); the current source keeps playing. */
+  signal?: AbortSignal;
+}
+
+/** The register {@link createMp4WebmRegister} returns. */
+export interface Mp4WebmRegister extends MediaRegister {
+  /**
+   * Replace the input source (`path` / `binary` / `stream`). Tracks already
+   * acquired through `getUserMedia` keep running and continue with the new
+   * source from its beginning; no `replaceTrack` or renegotiation is needed.
+   *
+   * - No live track (before the first `getUserMedia`, after `prepare` only,
+   *   or after every acquired track stopped): resolves at once without
+   *   opening anything; the next `prepare` / `getUserMedia` opens the new
+   *   source and `kinds` / `mimeType` follow it.
+   * - Live tracks: the new source is opened and checked first, then playback
+   *   switches at a segment boundary. RTP sequence numbers / timestamps and
+   *   the VP8 PictureID continue, and the first video frame is the new
+   *   source's first key frame. The register's `loop` applies to the new
+   *   source; playback restarts even if the old one had already ended.
+   *   The new source must contain every live kind (`NotFoundError`) with the
+   *   same codec as the live track: mime type, clock rate, Opus channels,
+   *   H264 `packetization-mode` / `profile-level-id`, and the `codecs` hint
+   *   (`OverconstrainedError` with constraint `mimeType`). Kinds only the new
+   *   source has are ignored. To switch codecs, create a new register / track
+   *   and use `RTCRtpSender.replaceTrack`.
+   * - Unreadable or unsupported files reject with `NotReadableError`.
+   * - On any rejection the current source keeps playing.
+   * - A newer call, `options.signal` or `register.stop()` cancels a pending
+   *   call with `AbortError` (a pending `stream` read stops too). After
+   *   `stop()` it rejects with `InvalidStateError`.
+   *
+   * There is no end-of-media notification yet, so a playlist has to schedule
+   * the next `replaceSource` itself.
+   */
+  replaceSource(
+    source: Mp4WebmSource,
+    options?: Mp4WebmReplaceSourceOptions,
+  ): Promise<void>;
+  /** Stops every acquired track and releases the player; terminal. */
+  stop(): void;
+}
+
 type FilePlayer = Awaited<ReturnType<typeof createFileMediaPlayer>>;
+type ResolvedFile = { path: string } | { buffer: Buffer };
 
 /**
  * Synchronous factory. Container I/O and player setup run in `prepare` /
  * `createTracks`, so install does not open files or consume live streams.
+ * The source can be replaced later with {@link Mp4WebmRegister.replaceSource}.
  */
 export function createMp4WebmRegister(
   options: CreateMp4WebmRegisterOptions,
-): MediaRegister {
-  let mimeType = initialMimeType(options);
-  const kinds: MediaKind[] = [...initialKinds(options)];
+): Mp4WebmRegister {
+  let source: Mp4WebmSource = pickSource(options);
+  let mimeType = initialMimeType(source);
+  const kinds: MediaKind[] = [...initialKinds(source)];
   let playerPromise: Promise<FilePlayer> | undefined;
-  let resolvedFile: { path: string } | { buffer: Buffer } | undefined;
+  let resolvedFile: ResolvedFile | undefined;
+  /** Bumped when the source changes; stale player setups are discarded. */
+  let sourceGeneration = 0;
   let started = false;
+  let stopped = false;
   const liveTracks = new Set<MediaStreamTrack>();
-  const ioAbort = new AbortController();
+  let ioAbort = new AbortController();
+  let pendingReplace: AbortController | undefined;
 
-  const register: MediaRegister = {
+  const register: Mp4WebmRegister = {
     get mimeType() {
       return mimeType;
     },
@@ -81,16 +143,17 @@ export function createMp4WebmRegister(
     },
     async createTracks(request: MediaGetUserMediaRequest) {
       const player = await getPlayer(request.signal);
-      const source = request.kind === "audio" ? player.audio : player.video;
-      if (!source) {
+      const sourceTrack =
+        request.kind === "audio" ? player.audio : player.video;
+      if (!sourceTrack) {
         throw createWebRtcDomException(
           "NotFoundError",
           `mp4/webm source has no ${request.kind} track`,
         );
       }
-      const track = source.clone();
+      const track = sourceTrack.clone();
       applyInspectedOrExplicitCodec(
-        source,
+        sourceTrack,
         track,
         request.kind,
         options.codecs?.[request.kind],
@@ -108,8 +171,81 @@ export function createMp4WebmRegister(
       }
       return [track];
     },
+    async replaceSource(next, replaceOptions = {}) {
+      if (stopped) {
+        throw createWebRtcDomException(
+          "InvalidStateError",
+          "the mp4/webm register has been stopped",
+        );
+      }
+      const nextSource = pickSource(next as CreateMp4WebmRegisterOptions);
+      replaceOptions.signal?.throwIfAborted();
+
+      pendingReplace?.abort(
+        createWebRtcDomException(
+          "AbortError",
+          "replaced by a newer replaceSource call",
+        ),
+      );
+      const controller = new AbortController();
+      pendingReplace = controller;
+      const onAbort = () => controller.abort(replaceOptions.signal?.reason);
+      replaceOptions.signal?.addEventListener("abort", onAbort, {
+        once: true,
+      });
+      try {
+        if (liveTracks.size === 0) {
+          // Nothing is playing: switch lazily, without opening the source.
+          releasePlayer();
+          sourceGeneration += 1;
+          source = nextSource;
+          resolvedFile = undefined;
+          ioAbort = new AbortController();
+          kinds.splice(0, kinds.length, ...initialKinds(source));
+          mimeType = initialMimeType(source);
+          return;
+        }
+
+        const player = await playerPromise!;
+        const file = await resolveFile(nextSource, controller.signal).catch(
+          (error) => {
+            throw mapMediaIoError(error);
+          },
+        );
+        controller.signal.throwIfAborted();
+        await player
+          .replaceSource(file, {
+            validate: (playbackTracks) =>
+              validateReplacement(player, playbackTracks),
+            restart: () => liveTracks.size > 0,
+            signal: controller.signal,
+          })
+          .catch((error) => {
+            throw mapMediaIoError(error);
+          });
+        sourceGeneration += 1;
+        source = nextSource;
+        resolvedFile = file;
+        mimeType = mimeTypeFromContainer(
+          containerOf(source, "buffer" in file ? file.buffer : undefined),
+          kinds,
+        );
+      } finally {
+        replaceOptions.signal?.removeEventListener("abort", onAbort);
+        if (pendingReplace === controller) {
+          pendingReplace = undefined;
+        }
+      }
+    },
     stop() {
+      stopped = true;
       ioAbort.abort();
+      pendingReplace?.abort(
+        createWebRtcDomException(
+          "AbortError",
+          "the mp4/webm register has been stopped",
+        ),
+      );
       for (const track of [...liveTracks]) {
         track.stop();
       }
@@ -118,6 +254,42 @@ export function createMp4WebmRegister(
     },
   };
   return register;
+
+  function validateReplacement(
+    player: FilePlayer,
+    playbackTracks: PlaybackTrack[],
+  ) {
+    for (const kind of new Set([...liveTracks].map(({ kind }) => kind))) {
+      const playbackTrack = playbackTracks.find(
+        ({ track }) => track.kind === kind,
+      );
+      if (!playbackTrack) {
+        throw createWebRtcDomException(
+          "NotFoundError",
+          `the new mp4/webm source has no ${kind} track`,
+        );
+      }
+      const sourceTrack = kind === "audio" ? player.audio : player.video;
+      const codecs = [
+        ...[...liveTracks]
+          .filter((track) => track.kind === kind)
+          .map(({ codec }) => codec),
+        sourceTrack?.codec,
+      ].filter((codec): codec is RTCRtpCodecParameters => codec != undefined);
+      for (const codec of codecs) {
+        try {
+          assertPlaybackCodec(playbackTrack, codec);
+        } catch (error) {
+          throw new OverconstrainedError(
+            "mimeType",
+            `the new mp4/webm source does not match the live ${kind} track: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+    }
+  }
 
   function releasePlayer() {
     started = false;
@@ -129,48 +301,80 @@ export function createMp4WebmRegister(
     );
   }
 
-  async function getPlayer(signal?: AbortSignal) {
+  async function getPlayer(signal?: AbortSignal): Promise<FilePlayer> {
     const onAbort = () => ioAbort.abort();
     if (signal?.aborted) {
       ioAbort.abort();
     } else {
       signal?.addEventListener("abort", onAbort, { once: true });
     }
+    const generation = sourceGeneration;
+    const current = source;
+    const abort = ioAbort;
     playerPromise ??= (async () => {
       try {
-        resolvedFile ??= await resolveFile(options, ioAbort.signal);
+        const file = resolvedFile ?? (await resolveFile(current, abort.signal));
+        if (generation === sourceGeneration) {
+          resolvedFile = file;
+        }
         const player = await createFileMediaPlayer({
           loop: options.loop,
-          ...resolvedFile,
+          ...file,
         });
-        applyInspectedMetadata(resolvedFile, player);
+        if (generation === sourceGeneration) {
+          applyInspectedMetadata(file, player);
+        }
         return player;
       } catch (error) {
-        playerPromise = undefined;
+        if (generation === sourceGeneration) {
+          playerPromise = undefined;
+        }
         throw mapMediaIoError(error);
       }
     })();
+    const pending = playerPromise;
     try {
-      return await playerPromise;
+      const player = await pending;
+      if (generation !== sourceGeneration && liveTracks.size === 0) {
+        // replaceSource switched sources while this player was opening.
+        player.stop();
+        return await getPlayer(signal);
+      }
+      return player;
     } finally {
       signal?.removeEventListener("abort", onAbort);
     }
   }
 
-  function applyInspectedMetadata(
-    file: { path: string } | { buffer: Buffer },
-    player: FilePlayer,
-  ) {
+  function applyInspectedMetadata(file: ResolvedFile, player: FilePlayer) {
     kinds.splice(0, kinds.length, ...kindsFromPlayer(player));
     const container = containerOf(
-      options,
+      source,
       "buffer" in file ? file.buffer : undefined,
     );
     mimeType = mimeTypeFromContainer(container, kinds);
   }
 }
 
-function initialKinds(options: CreateMp4WebmRegisterOptions): MediaKind[] {
+function pickSource(options: CreateMp4WebmRegisterOptions): Mp4WebmSource {
+  const count = [options.path, options.binary, options.stream].filter(
+    (value) => value != undefined,
+  ).length;
+  if (count !== 1) {
+    throw new TypeError(
+      "an mp4/webm source needs exactly one of path, binary or stream",
+    );
+  }
+  if (options.path != undefined) {
+    return { path: options.path };
+  }
+  if (options.binary != undefined) {
+    return { binary: options.binary };
+  }
+  return { stream: options.stream! };
+}
+
+function initialKinds(options: Mp4WebmSource): MediaKind[] {
   if ("binary" in options && options.binary != undefined) {
     return (
       inspectKindsFromBuffer(toBuffer(options.binary)) ?? ["audio", "video"]
@@ -179,15 +383,12 @@ function initialKinds(options: CreateMp4WebmRegisterOptions): MediaKind[] {
   return ["audio", "video"];
 }
 
-function initialMimeType(options: CreateMp4WebmRegisterOptions): string {
+function initialMimeType(options: Mp4WebmSource): string {
   const kinds = initialKinds(options);
   return mimeTypeFromContainer(containerOf(options), kinds);
 }
 
-function containerOf(
-  options: CreateMp4WebmRegisterOptions,
-  buffer?: Buffer,
-): "webm" | "mp4" {
+function containerOf(options: Mp4WebmSource, buffer?: Buffer): "webm" | "mp4" {
   if (buffer) {
     return isWebmContainer(buffer) ? "webm" : "mp4";
   }
@@ -201,9 +402,9 @@ function containerOf(
 }
 
 async function resolveFile(
-  options: CreateMp4WebmRegisterOptions,
+  options: Mp4WebmSource,
   signal: AbortSignal,
-): Promise<{ path: string } | { buffer: Buffer }> {
+): Promise<ResolvedFile> {
   if ("path" in options && options.path != undefined) {
     return { path: options.path };
   }

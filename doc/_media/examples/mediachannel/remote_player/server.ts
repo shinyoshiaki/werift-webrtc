@@ -1,0 +1,184 @@
+// Remote media player sample: werift plays a recorded file to the browser and
+// the browser controls it (seek / play / pause) over a DataChannel.
+//
+//   node --import ../../../tools/node-ts/register.mjs server.ts [file.webm|file.mp4]
+//   open index.html (http://localhost:<any static server>/index.html)
+//
+// See README.md.
+import { WebSocketServer } from "ws";
+import {
+  createRemoteMediaPlayer,
+  type RemoteMediaPlayer,
+} from "../../../packages/webrtc/src/nonstandard";
+import { installPolyfill } from "../../../packages/webrtc/src/polyfill";
+
+// Once per process. getUserMedia is not used, so no register is needed.
+const uninstall = installPolyfill({ mediaRegister: [] });
+
+const mediaPath =
+  process.argv[2] ??
+  process.env.WERIFT_EXAMPLE_MEDIA_PATH ??
+  "~/Downloads/test.webm";
+const loop = process.env.WERIFT_EXAMPLE_LOOP === "1";
+const port = 8890;
+
+const server = new WebSocketServer({ port });
+console.log("start", { port, mediaPath, loop });
+
+type ControlMessage = { type?: unknown; position?: unknown };
+
+server.on("connection", async (socket) => {
+  // One player per connection: position, state and seeks are not shared.
+  let player: RemoteMediaPlayer;
+  try {
+    player = await createRemoteMediaPlayer({ path: mediaPath, loop });
+  } catch (error) {
+    console.error("cannot open media", error);
+    socket.close();
+    return;
+  }
+  console.log("opened", {
+    duration: player.duration,
+    audio: player.audio?.codec?.mimeType,
+    video: player.video?.codec?.mimeType,
+  });
+  const pc = new RTCPeerConnection();
+
+  // The player's MediaStream: a=msid groups audio and video in the browser.
+  // Its tracks have the file's codecs, so the offer only carries those.
+  const stream = player.mediaStream;
+  for (const track of stream.getTracks()) {
+    pc.addTransceiver(track, { direction: "sendonly", streams: [stream] });
+  }
+
+  const control = pc.createDataChannel("control");
+  const send = (message: object) => {
+    if (control.readyState === "open") {
+      control.send(JSON.stringify(message));
+    }
+  };
+  const sendPosition = () =>
+    send({
+      type: "position",
+      position: player.currentTime,
+      state: player.state,
+    });
+
+  // Start once the connection is up and the control plane is open.
+  let connected = false;
+  let opened = false;
+  const startIfReady = () => {
+    if (!connected || !opened) {
+      return;
+    }
+    send({
+      type: "metadata",
+      duration: player.duration,
+      hasAudio: player.audio != undefined,
+      hasVideo: player.video != undefined,
+    });
+    if (player.state === "idle") {
+      player.play().catch((error) => {
+        send({ type: "error", message: String(error) });
+      });
+    } else {
+      sendPosition();
+    }
+  };
+
+  control.onopen = () => {
+    opened = true;
+    startIfReady();
+  };
+  control.onmessage = async (event) => {
+    let message: ControlMessage;
+    try {
+      message = JSON.parse(String(event.data));
+    } catch {
+      send({ type: "error", message: "invalid JSON" });
+      return;
+    }
+    try {
+      switch (message.type) {
+        case "seek":
+          if (
+            typeof message.position !== "number" ||
+            !Number.isFinite(message.position)
+          ) {
+            send({ type: "error", message: "invalid position" });
+            return;
+          }
+          // seeked is sent from onSeeked.
+          await player.seek(message.position);
+          break;
+        case "play":
+          await player.play();
+          break;
+        case "pause":
+          player.pause();
+          break;
+        default:
+          send({ type: "error", message: "unknown type" });
+      }
+    } catch (error) {
+      // A seek superseded by a newer one rejects with AbortError: not an error.
+      if ((error as Error)?.name !== "AbortError") {
+        send({ type: "error", message: String(error) });
+      }
+    }
+  };
+
+  player.onSeeked.subscribe(({ requested, actual }) => {
+    console.log("seeked", { requested, actual });
+    send({ type: "seeked", requested, actual });
+  });
+  player.onStateChange.subscribe((state) => {
+    console.log("state", state);
+    sendPosition();
+  });
+  player.onEnded.subscribe(() => send({ type: "ended" }));
+  player.onError.subscribe((error) =>
+    send({ type: "error", message: error.message }),
+  );
+  const ticker = setInterval(sendPosition, 250);
+
+  // The peer connection does not stop the player: stop it explicitly.
+  let disposed = false;
+  const dispose = () => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    clearInterval(ticker);
+    player.stop();
+    pc.close();
+    console.log("disposed");
+  };
+  pc.onconnectionstatechange = () => {
+    console.log("connection state", pc.connectionState);
+    if (pc.connectionState === "connected") {
+      connected = true;
+      startIfReady();
+    }
+    if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+      dispose();
+    }
+  };
+  socket.on("close", dispose);
+
+  // Signaling: werift offers, the browser answers (non-trickle).
+  await pc.setLocalDescription(await pc.createOffer());
+  socket.send(JSON.stringify(pc.localDescription));
+  socket.on("message", (data) => {
+    pc.setRemoteDescription(JSON.parse(data.toString())).catch((error) => {
+      console.error("setRemoteDescription", error);
+      dispose();
+    });
+  });
+});
+
+process.on("SIGINT", () => {
+  server.close();
+  uninstall();
+  process.exit(0);
+});

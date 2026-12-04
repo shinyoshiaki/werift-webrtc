@@ -1,0 +1,385 @@
+import { randomUUID } from "crypto";
+import type { Readable } from "stream";
+
+import { createWebRtcDomException } from "../errors";
+import { Event } from "../imports/common";
+import { MediaStream, type MediaStreamTrack } from "../media/track";
+import {
+  createAbortError,
+  createReplayableSource,
+  openPlaybackSession,
+  PlaybackEngine,
+  PlaybackTimeline,
+} from "./userMedia/playbackEngine";
+
+/**
+ * Input of {@link createRemoteMediaPlayer}: exactly one of `path`, `buffer`
+ * or `stream`.
+ *
+ * - `path` is read on demand (only the ranges playback and seek need), so
+ *   long recordings are not loaded into memory. `~/` is expanded.
+ * - `buffer` is kept in memory for the player's lifetime.
+ * - `stream` is read to the end and buffered first: seeking needs random
+ *   access to the whole file.
+ */
+export type RemoteMediaPlayerSource =
+  | { path: string; buffer?: never; stream?: never }
+  | {
+      path?: never;
+      buffer: Buffer | ArrayBuffer | ArrayBufferView;
+      stream?: never;
+    }
+  | {
+      path?: never;
+      buffer?: never;
+      stream: Readable | ReadableStream<Uint8Array>;
+    };
+
+export type RemoteMediaPlayerOptions = RemoteMediaPlayerSource & {
+  /** Restart from the beginning when the end is reached (default false). */
+  loop?: boolean;
+};
+
+/**
+ * - `idle`: created, never played (position 0 or the last `seek`)
+ * - `playing`: sending RTP
+ * - `paused`: not sending, position kept
+ * - `ended`: reached the end without `loop` (`currentTime === duration`)
+ * - `stopped`: terminal, after {@link RemoteMediaPlayer.stop}
+ */
+export const RemoteMediaPlayerState = {
+  idle: "idle",
+  playing: "playing",
+  paused: "paused",
+  ended: "ended",
+  stopped: "stopped",
+} as const;
+/** @enum */
+export type RemoteMediaPlayerState =
+  (typeof RemoteMediaPlayerState)[keyof typeof RemoteMediaPlayerState];
+
+export interface RemoteMediaPlayerSeekResult {
+  /** Requested position in seconds, clamped to `[0, duration]`. */
+  requested: number;
+  /**
+   * Position (seconds from the start of the media) of the key frame playback
+   * restarts from: the last video key frame at or before `requested` (the
+   * first key frame when `requested` is earlier), or for audio-only media the
+   * audio packet covering `requested`.
+   */
+  actual: number;
+}
+
+/**
+ * A media file (MP4 / WebM; H264, VP8, VP9, AV1, Opus) played on the werift
+ * side and sent as `MediaStreamTrack`s, controlled by the application's own
+ * control plane (for example a DataChannel driven by the remote peer). The
+ * control protocol is up to the application; see
+ * `examples/mediachannel/remote_player` for a DataChannel version.
+ *
+ * "Remote" means remote-controlled: the tracks are local sending tracks, not
+ * `RTCRtpReceiver` tracks.
+ *
+ * - Seeking is key-frame accurate: playback restarts from the last video key
+ *   frame at or before the requested position (see
+ *   {@link RemoteMediaPlayerSeekResult.actual}), so receivers can decode
+ *   right away. Files with long key frame intervals jump back further; exact
+ *   positions would need re-encoding.
+ * - Across seek / pause → play / loop the RTP sequence numbers continue and
+ *   the RTP timestamps follow the real time between the last packet before
+ *   and the first packet after the boundary, for audio and video alike, so
+ *   receivers keep lip sync. The first video frame after a boundary is a key
+ *   frame.
+ * - Files without an index (WebM without Cues, for example an interrupted
+ *   werift recording or `stream` output) still seek correctly; mediabunny
+ *   scans the file, which can make seeks slower.
+ * - PLI / FIR from the receiver are not answered: a file has no encoder to
+ *   produce a new key frame. Seek to `currentTime` to resend one.
+ * - The track codecs are fixed by the file (`MediaStreamTrack.codec`), so a
+ *   peer connection only offers / accepts that codec for them; an answer
+ *   without it makes `play()` fail.
+ */
+export interface RemoteMediaPlayer {
+  /** Audio track, when the file has one. */
+  readonly audio?: MediaStreamTrack;
+  /** Video track, when the file has one. */
+  readonly video?: MediaStreamTrack;
+  /**
+   * The same `MediaStream` on every access: `audio`, then `video` (only the
+   * kinds in the file). Its `id` is the tracks' `streamId`, so
+   * `pc.addTrack(track, player.mediaStream)` puts one stream id in `a=msid`
+   * and the remote `track` event's `streams[0]` groups audio and video.
+   * Seek / pause / play keep the same tracks; after {@link stop} the tracks
+   * are ended and `active` is false. Changing its track list does not affect
+   * the player; use `mediaStream.clone()` for another stream.
+   */
+  readonly mediaStream: MediaStream;
+  /** Total duration in seconds (container metadata, or computed from the packets). */
+  readonly duration: number;
+  /**
+   * Current position in seconds from the start of the media: the start
+   * position of the running segment (seek / resume `actual`) plus the elapsed
+   * time on the send schedule's clock.
+   */
+  readonly currentTime: number;
+  readonly state: RemoteMediaPlayerState;
+
+  /**
+   * Start or resume sending. Resuming after `pause()` restarts from the key
+   * frame at or before the paused position (like `seek`), so a little may be
+   * replayed. After `ended`, playback restarts from 0. No-op while playing.
+   * Resolves when the first segment is scheduled; RTP written before the
+   * tracks are attached to an `RTCRtpSender` is dropped, so call it once the
+   * connection is up. Rejects with `InvalidStateError` after `stop()` and
+   * with `AbortError` when `pause()` / `stop()` comes before the start.
+   */
+  play(): Promise<void>;
+  /** Stop sending and keep the position. No-op unless playing. */
+  pause(): void;
+  /**
+   * Restart from the key frame at or before `position` (seconds, clamped to
+   * `[0, duration]`). Works while playing (keeps playing), paused / idle
+   * (only moves the position) and ended (moves to `paused`). When seeks
+   * overlap, the last one wins and earlier unresolved ones reject with
+   * `AbortError`. Rejects with `TypeError` for non-finite positions and
+   * `InvalidStateError` after `stop()`.
+   */
+  seek(position: number): Promise<RemoteMediaPlayerSeekResult>;
+  /**
+   * Terminal: stop sending, close the file and end the tracks. Idempotent.
+   * The player cannot be used afterwards.
+   */
+  stop(): void;
+
+  readonly onStateChange: Event<[RemoteMediaPlayerState]>;
+  readonly onSeeked: Event<[RemoteMediaPlayerSeekResult]>;
+  /** Reached the end without `loop`. */
+  readonly onEnded: Event<[]>;
+  /** Playback errors (also those that reject `play` / `seek`). Playback pauses. */
+  readonly onError: Event<[Error]>;
+}
+
+/**
+ * Open a media file for {@link RemoteMediaPlayer}. Rejects for containers
+ * other than MP4 / WebM, unsupported codecs and files without audio or
+ * video. Independent of `werift/polyfill`; create one player per peer
+ * connection when each peer seeks independently.
+ */
+export async function createRemoteMediaPlayer(
+  options: RemoteMediaPlayerOptions,
+): Promise<RemoteMediaPlayer> {
+  assertSingleSource(options);
+  const source = await createReplayableSource(options);
+  const streamId = randomUUID();
+  const session = await openPlaybackSession(source, streamId, {
+    seekable: true,
+  });
+  const engine = new PlaybackEngine({
+    source,
+    session,
+    streamId,
+    loop: options.loop ?? false,
+    timeline: PlaybackTimeline.wallclock,
+    keepSessionOnEnd: true,
+  });
+  try {
+    const duration = await engine.duration();
+    return new RemoteMediaPlayerImpl(engine, duration);
+  } catch (error) {
+    engine.stop();
+    throw error;
+  }
+}
+
+class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
+  readonly audio?: MediaStreamTrack;
+  readonly video?: MediaStreamTrack;
+  readonly mediaStream: MediaStream;
+  readonly duration: number;
+  readonly onStateChange = new Event<[RemoteMediaPlayerState]>();
+  readonly onSeeked = new Event<[RemoteMediaPlayerSeekResult]>();
+  readonly onEnded = new Event<[]>();
+  readonly onError = new Event<[Error]>();
+
+  private readonly engine: PlaybackEngine;
+  private _state: RemoteMediaPlayerState = RemoteMediaPlayerState.idle;
+  /** Position while not playing (seconds). */
+  private position = 0;
+  /** Running segment while playing: start position and performance.now() origin. */
+  private segment = { position: 0, startedAt: 0 };
+  private seekGeneration = 0;
+
+  constructor(engine: PlaybackEngine, duration: number) {
+    this.engine = engine;
+    this.duration = duration;
+    this.audio = engine.audio;
+    this.video = engine.video;
+    this.mediaStream = new MediaStream({ id: engine.streamId });
+    for (const track of [this.audio, this.video]) {
+      if (track) {
+        this.mediaStream.addTrack(track);
+      }
+    }
+
+    engine.onSegmentStart.subscribe((position, startedAt) => {
+      this.segment = { position, startedAt };
+    });
+    engine.onEnded.subscribe(() => {
+      if (this._state !== RemoteMediaPlayerState.playing) {
+        return;
+      }
+      this.position = this.duration;
+      this.setState(RemoteMediaPlayerState.ended);
+      this.onEnded.execute();
+    });
+    engine.onError.subscribe((error) => {
+      if (this._state === RemoteMediaPlayerState.playing) {
+        this.position = this.currentTime;
+        this.setState(RemoteMediaPlayerState.paused);
+      }
+      this.onError.execute(error);
+    });
+  }
+
+  get state() {
+    return this._state;
+  }
+
+  get currentTime() {
+    if (this._state !== RemoteMediaPlayerState.playing) {
+      return this.position;
+    }
+    const elapsed = (performance.now() - this.segment.startedAt) / 1_000;
+    return clamp(this.segment.position + elapsed, 0, this.duration);
+  }
+
+  async play() {
+    this.assertNotStopped();
+    if (this._state === RemoteMediaPlayerState.playing) {
+      return;
+    }
+    const from =
+      this._state === RemoteMediaPlayerState.ended ? 0 : this.position;
+    this.position = from;
+    const run = this.launch(from);
+    this.setState(RemoteMediaPlayerState.playing);
+    try {
+      await run.started;
+    } catch (error) {
+      if (this.engine.isStopped) {
+        throw createWebRtcDomException(
+          "InvalidStateError",
+          "The remote media player has been stopped",
+        );
+      }
+      // A seek right after play() restarts the run: still playing.
+      if ((error as Error)?.name === "AbortError" && this.isPlaying()) {
+        return;
+      }
+      throw error;
+    }
+  }
+
+  pause() {
+    if (this._state !== RemoteMediaPlayerState.playing) {
+      return;
+    }
+    this.position = this.currentTime;
+    this.setState(RemoteMediaPlayerState.paused);
+    void this.engine.halt();
+  }
+
+  async seek(position: number): Promise<RemoteMediaPlayerSeekResult> {
+    if (typeof position !== "number" || !Number.isFinite(position)) {
+      throw new TypeError(
+        `seek position must be a finite number of seconds: ${String(position)}`,
+      );
+    }
+    this.assertNotStopped();
+    const requested = clamp(position, 0, this.duration);
+    const generation = ++this.seekGeneration;
+    if (this._state !== RemoteMediaPlayerState.playing) {
+      // play() during the lookup starts from the requested position.
+      this.position = requested;
+    }
+
+    const plan = await this.engine.locate(requested);
+    if (generation !== this.seekGeneration) {
+      throw createAbortError("The seek was superseded by a newer seek");
+    }
+    this.assertNotStopped();
+
+    const actual = plan.position;
+    if (this._state === RemoteMediaPlayerState.playing) {
+      this.launch(actual);
+    } else {
+      this.position = actual;
+      if (this._state === RemoteMediaPlayerState.ended) {
+        this.setState(RemoteMediaPlayerState.paused);
+      }
+    }
+    const result = { requested, actual };
+    this.onSeeked.execute(result);
+    return result;
+  }
+
+  stop() {
+    if (this._state === RemoteMediaPlayerState.stopped) {
+      return;
+    }
+    this.seekGeneration++;
+    this.position = this.currentTime;
+    this.engine.stop();
+    this.audio?.stop();
+    this.video?.stop();
+    this.setState(RemoteMediaPlayerState.stopped);
+  }
+
+  private launch(position: number) {
+    const run = this.engine.launch(position);
+    // Errors after the start reach onError; play() also sees startup errors.
+    run.startupPending = false;
+    this.segment = { position, startedAt: performance.now() };
+    return run;
+  }
+
+  /** Not narrowed by earlier checks: the state can change while awaiting. */
+  private isPlaying() {
+    return this._state === RemoteMediaPlayerState.playing;
+  }
+
+  private setState(state: RemoteMediaPlayerState) {
+    if (this._state === state) {
+      return;
+    }
+    this._state = state;
+    this.onStateChange.execute(state);
+  }
+
+  private assertNotStopped() {
+    if (
+      this._state === RemoteMediaPlayerState.stopped ||
+      this.engine.isStopped
+    ) {
+      throw createWebRtcDomException(
+        "InvalidStateError",
+        "The remote media player has been stopped",
+      );
+    }
+  }
+}
+
+function assertSingleSource(options: RemoteMediaPlayerOptions) {
+  const count = [options.path, options.buffer, options.stream].filter(
+    (value) => value != undefined,
+  ).length;
+  if (count !== 1) {
+    throw new TypeError(
+      "createRemoteMediaPlayer needs exactly one of path, buffer or stream",
+    );
+  }
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(Math.max(value, min), max);
+}

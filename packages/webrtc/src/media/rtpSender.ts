@@ -628,8 +628,12 @@ export class RTCRtpSender {
       },
     );
     const { unSubscribe: unSubscribeSourceChanged } =
-      track.onSourceChanged.subscribe((header) => {
-        this.replaceRTP(header);
+      track.onSourceChanged.subscribe((header, options) => {
+        if (options?.timestampStep === undefined) {
+          this.replaceRTP(header);
+        } else {
+          this.replaceRTP(header, false, options.timestampStep);
+        }
       });
     this.track = track;
     this.disposeTrack = () => {
