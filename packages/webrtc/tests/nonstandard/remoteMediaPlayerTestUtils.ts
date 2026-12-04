@@ -68,6 +68,7 @@ export async function recordWeriftWebm({
   seconds = 4,
   audioSeconds = seconds,
   videoSeconds = seconds,
+  audioStartSeconds = 0,
   keyframeIntervalFrames = 30,
   audio = true,
   video = true,
@@ -81,6 +82,8 @@ export async function recordWeriftWebm({
   keyframeIntervalFrames?: number;
   audio?: boolean;
   video?: boolean;
+  /** Audio starts this late (its first packet), and ends at `audioSeconds`. */
+  audioStartSeconds?: number;
   /** Byte written into every frame to tell recordings apart. */
   tag?: number;
 } = {}): Promise<RecordedMedia> {
@@ -130,7 +133,7 @@ export async function recordWeriftWebm({
 
   const videoFrames = videoSeconds * 30;
   const audioFrames = audioSeconds * 50;
-  let audioIndex = 0;
+  let audioIndex = Math.round(audioStartSeconds * 50);
   // 映像が音声より短い録画でも、音声を最後まで入れるだけのフレーム時間を回す。
   const frameSlots = Math.max(videoFrames, Math.ceil(audioSeconds * 30), 1);
   for (let frame = 0; frame < frameSlots; frame++) {

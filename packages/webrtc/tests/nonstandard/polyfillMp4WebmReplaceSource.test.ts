@@ -832,6 +832,60 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
     }
   });
 
+  test("restart timeline loop with audio shorter than video (mp4/webm register): every lap restarts the audio, and RTP neither stops nor resends", async () => {
+    // Arrange: 映像 2 秒 / 音声 1 秒で録った録画の register から音声と映像を取得し、werift の受信側につなぐ。
+    const a = await record({ tag: 1, seconds: 2, audioSeconds: 1 });
+    const { register, acquire, cleanup } = arrangeMp4WebmRegister({
+      path: a.path,
+      loop: true,
+    });
+    const { audio, video } = await acquire({ audio: true, video: true });
+    const peers = await connectTracks([audio!, video!]);
+    try {
+      await waitUntil(() => !!peers.remote.audio && !!peers.remote.video);
+      const remoteAudio = captureTrackRtp(peers.remote.audio!);
+      const remoteVideo = captureTrackRtp(peers.remote.video!);
+
+      // Act: 3 周目に入るまで受信する (1 周は約 1.5 秒)。
+      await sleep(3_600);
+
+      // Assert: 音声は各周の先頭から再開する (無音区間をはさんで 3 回のまとまりで届く)。
+      const audioAt = remoteAudio.packets.map(({ at }) => at);
+      const bursts =
+        1 + audioAt.slice(1).filter((at, i) => at - audioAt[i] > 300).length;
+      expect(bursts).toBeGreaterThanOrEqual(3);
+      // Assert: 音声・映像とも seq は 1 ずつ続き、timestamp は戻らない (止まらず、送り直さない)。
+      for (const capture of [remoteAudio, remoteVideo]) {
+        const headers = capture.packets.map(({ packet }) => packet.header);
+        expect(headers.length).toBeGreaterThan(50);
+        for (let i = 1; i < headers.length; i++) {
+          expect(headers[i].sequenceNumber).toBe(
+            (headers[i - 1].sequenceNumber + 1) & 0xffff,
+          );
+          expect(
+            (headers[i].timestamp - headers[i - 1].timestamp) | 0,
+          ).toBeGreaterThan(0);
+        }
+      }
+      // Assert: 周ごとの音声パケット数は録画の 1 秒ぶん (約 50) で、余分な再送はない。
+      const perBurst: number[] = [0];
+      for (let i = 0; i < audioAt.length; i++) {
+        if (i > 0 && audioAt[i] - audioAt[i - 1] > 300) {
+          perBurst.push(0);
+        }
+        perBurst[perBurst.length - 1] += 1;
+      }
+      for (const count of perBurst.slice(1, -1)) {
+        expect(count).toBe(50);
+      }
+      remoteAudio.dispose();
+      remoteVideo.dispose();
+    } finally {
+      await peers.close();
+      cleanup();
+    }
+  });
+
   test("loop: true keeps looping the new source", async () => {
     // Arrange: loop: true の register で録画 A を再生する。
     const a = await record({ tag: 1, seconds: 1, keyframeIntervalFrames: 10 });

@@ -597,6 +597,155 @@ describe("nonstandard/remoteMediaPlayer", () => {
     }
   });
 
+  test("loop: true with audio shorter than video: every lap restarts the audio, its RTP never overlaps, and A/V stay on real time across laps", async () => {
+    // Arrange: 映像 2 秒 / 音声 1 秒の録画を loop で開き、werift の受信側につなぐ。
+    const { player, cleanup } = await createRecordedPlayer(
+      { seconds: 2, audioSeconds: 1 },
+      { loop: true },
+    );
+    const peers = await connectPlayer(player);
+    try {
+      await waitUntil(() => !!peers.remote.audio && !!peers.remote.video);
+      const audio = captureTrackRtp(peers.remote.audio!);
+      const video = captureTrackRtp(peers.remote.video!);
+      const offset = (
+        entries: typeof audio.packets,
+        clockRate: number,
+        from: number,
+        to: number,
+      ) => {
+        const values = entries
+          .filter(({ at }) => at >= from && at < to)
+          .map(
+            ({ at, packet }) =>
+              at - (packet.header.timestamp / clockRate) * 1_000,
+          )
+          .sort((a, b) => a - b);
+        return values[Math.floor(values.length / 2)];
+      };
+
+      // Act: 3 周目に入るまで再生する (1 周 = duration)。
+      const lapMs = player.duration * 1_000;
+      await player.play();
+      const playedAt = performance.now();
+      await sleep(lapMs * 2 + 600);
+
+      // Assert: 各周の音声区間 (先頭 1 秒) に音声が届く (2 周目以降も先頭から再開する)。
+      const lap = (index: number, from: number, to: number) =>
+        audio.packets.filter(
+          ({ at }) =>
+            at >= playedAt + index * lapMs + from &&
+            at < playedAt + index * lapMs + to,
+        ).length;
+      expect(lap(0, 100, 800)).toBeGreaterThan(25);
+      expect(lap(1, 100, 800)).toBeGreaterThan(25);
+      expect(lap(2, 100, 400)).toBeGreaterThan(8);
+      // Assert: 音声の無い区間 (各周の 1 秒以降) には音声を送らない。
+      expect(lap(0, 1_100, lapMs - 100)).toBe(0);
+      expect(lap(1, 1_100, lapMs - 100)).toBe(0);
+      // Assert: 受信した音声の連続するパケットは周をまたいでも 1 パケット (960 tick) 以上離れる。
+      const timestamps = audio.packets.map(
+        ({ packet }) => packet.header.timestamp,
+      );
+      for (let i = 1; i < timestamps.length; i++) {
+        expect((timestamps[i] - timestamps[i - 1]) >>> 0 >= 960).toBe(true);
+      }
+      // Assert: 「到着時刻 - RTP 時刻」は音声・映像とも周をまたいで 40 ms 以上動かず、A/V の差も保たれる。
+      const window = (index: number) =>
+        [
+          playedAt + index * lapMs + 100,
+          playedAt + index * lapMs + 800,
+        ] as const;
+      const audio0 = offset(audio.packets, 48_000, ...window(0));
+      const audio1 = offset(audio.packets, 48_000, ...window(1));
+      const video0 = offset(video.packets, 90_000, ...window(0));
+      const video1 = offset(video.packets, 90_000, ...window(1));
+      expect(Math.abs(audio1 - audio0)).toBeLessThan(40);
+      expect(Math.abs(video1 - video0)).toBeLessThan(40);
+      expect(Math.abs(video1 - audio1 - (video0 - audio0))).toBeLessThan(40);
+      audio.dispose();
+      video.dispose();
+    } finally {
+      await peers.close();
+      await cleanup();
+    }
+  });
+
+  test.each([
+    ["audio ended (audio shorter)", { seconds: 3, audioSeconds: 1 }],
+    ["video ended (video shorter)", { seconds: 3, videoSeconds: 1 }],
+  ] as const)(
+    "paused → seek where the %s → play(): reaches the end like an aligned recording (onEnded once, currentTime === duration)",
+    async (_, recording) => {
+      // Arrange: 片方のトラックが 1 秒で終わる 3 秒の録画を開き、状態変化と終端を記録する。
+      const { player, cleanup } = await createRecordedPlayer(recording);
+      const states: RemoteMediaPlayerState[] = [];
+      player.onStateChange.subscribe((state) => states.push(state));
+      let ended = 0;
+      player.onEnded.subscribe(() => ended++);
+      try {
+        await player.play();
+        await sleep(100);
+        player.pause();
+
+        // Act: 片方のトラックが終わった後の 2 秒へシークし、最後まで再生する。
+        const result = await player.seek(2.0);
+        await player.play();
+        await waitUntil(() => player.state === "ended", 3_000);
+        await sleep(200);
+
+        // Assert: 2 秒から再生して終端で ended になり、onEnded は 1 回、位置は duration。
+        expect(result.actual).toBeCloseTo(2, 6);
+        expect(ended).toBe(1);
+        expect(player.currentTime).toBe(player.duration);
+        expect(states).toEqual(["playing", "paused", "playing", "ended"]);
+      } finally {
+        await cleanup();
+      }
+    },
+  );
+
+  test("audio starting after the video: a seek to the first key frame starts the video at once and the audio from its first packet, without delaying the video", async () => {
+    // Arrange: 音声が 0.5 秒から始まる 3 秒の録画を開き、再生中にする。
+    const { player, cleanup } = await createRecordedPlayer({
+      seconds: 3,
+      audioStartSeconds: 0.5,
+    });
+    try {
+      await player.play();
+      await sleep(1_200);
+      const audio = captureTrackRtp(player.audio!);
+      const video = captureTrackRtp(player.video!);
+
+      // Act: 先頭のキーフレーム (0 秒) へ戻るシークをする。
+      const result = await player.seek(0.2);
+      const seekedAt = performance.now();
+      await waitUntil(() => audio.sinceChange(1).length >= 3, 2_000);
+      const firstVideoAt = video.packets.find(
+        ({ at }) => at >= video.sourceChanges[0].at,
+      )!.at;
+      const firstAudioAt = audio.packets.find(
+        ({ at }) => at >= audio.sourceChanges[0].at,
+      )!.at;
+
+      // Assert: 着地点は 0 秒。映像はすぐ (300 ms 以内) 先頭のキーフレームから再開する。
+      expect(result.actual).toBe(0);
+      expect(firstVideoAt - seekedAt).toBeLessThan(300);
+      const [first] = splitFrames(video.sinceChange(1)).map(vp8FrameInfo);
+      expect(first).toMatchObject({ key: true, index: 0 });
+      // Assert: 音声は origin より後の最初のパケット (0.5 秒) から、映像の約 0.5 秒後に始まる。
+      expect(firstAudioAt - firstVideoAt).toBeGreaterThan(400);
+      expect(firstAudioAt - firstVideoAt).toBeLessThan(700);
+      expect(
+        audio.sinceChange(1)[0].header.sequenceNumber,
+      ).toBeGreaterThanOrEqual(0);
+      audio.dispose();
+      video.dispose();
+    } finally {
+      await cleanup();
+    }
+  });
+
   test("opens an audio-only file from a buffer whose audio is Opus", async () => {
     // Arrange: 既存の Opus WebM フィクスチャ。
     const player = await createRemoteMediaPlayer({

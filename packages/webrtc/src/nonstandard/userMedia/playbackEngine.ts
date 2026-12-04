@@ -1245,13 +1245,6 @@ function toRtpTimestamp(
  * boundaries, so repeated seeks do not accumulate drift.
  */
 /**
- * RTP ticks from the last written packet to a new segment's first packet.
- * The step is clamped to `[1, 2^31 - 1]` (it cannot go back, and a larger
- * jump would read as going back); what the clamp adds or cuts is carried in
- * `timestampAhead` (positive: ahead of real time, negative: behind) and taken
- * back at the next boundaries, so every track stays on real time.
- */
-/**
  * Packet playing at `timestamp` (it starts at or before it and has not ended
  * yet), or null in a gap, after the track's end or before its first packet.
  * A packet without a known duration lasts until the next packet.
@@ -1275,6 +1268,13 @@ async function nextPacketAfter(sink: EncodedPacketSink, timestamp: number) {
   return before ? sink.getNextPacket(before) : sink.getFirstPacket();
 }
 
+/**
+ * RTP ticks from the last written packet to a new segment's first packet.
+ * The step is clamped to `[1, 2^31 - 1]` (it cannot go back, and a larger
+ * jump would read as going back); what the clamp adds or cuts is carried in
+ * `timestampAhead` (positive: ahead of real time, negative: behind) and taken
+ * back at the next boundaries, so every track stays on real time.
+ */
 export function wallclockTimestampStep(
   output: TrackOutput,
   scheduledAt: number,
