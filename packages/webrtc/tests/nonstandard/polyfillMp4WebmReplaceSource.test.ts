@@ -19,6 +19,7 @@ import {
 } from "./remoteMediaPlayerTestUtils";
 import {
   arrangeMp4WebmRegister,
+  createAvMp4Buffer,
   createOpusWebmBuffer,
   waitUntil,
 } from "./userMediaTestUtils";
@@ -359,6 +360,63 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
       expect(register.mimeType).toBe("audio/webm");
       expect(audio?.readyState).toBe("live");
       expectDomException(video, "NotFoundError");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("only audio is live and the new source's video codec differs: the audio keeps playing and the video kind leaves the register", async () => {
+    // Arrange: VP8+Opus の録画から音声だけを取得して再生中にする。
+    const a = await record({ tag: 1, seconds: 2 });
+    const { register, acquire, cleanup } = arrangeMp4WebmRegister({
+      path: a.path,
+      loop: true,
+    });
+    try {
+      const { audio } = await acquire({ audio: true });
+      const local = captureTrackRtp(audio!);
+      await waitUntil(() => local.packets.length > 0);
+
+      // Act: 映像が H264 の MP4 (音声は Opus) へ差し替え、続けて映像を取得しようとする。
+      await register.replaceSource({ binary: await createAvMp4Buffer() });
+      await waitUntil(() => local.sourceChanges.length === 1);
+      const before = local.packets.length;
+      await sleep(300);
+      const video = await acquire({ video: true }).catch((error) => error);
+
+      // Assert: 差し替えは成功し、音声の RTP は止まらず、映像は NotFoundError。
+      expect(local.packets.length).toBeGreaterThan(before + 5);
+      expect(audio?.readyState).toBe("live");
+      expect(register.kinds).toEqual(["audio"]);
+      expectDomException(video, "NotFoundError");
+      local.dispose();
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("a new source without any live kind rejects with NotFoundError and keeps playing", async () => {
+    // Arrange: 映像だけの録画の映像を取得して再生中にする。
+    const a = await record({ tag: 1, seconds: 2, audio: false });
+    const { register, acquire, cleanup } = arrangeMp4WebmRegister({
+      path: a.path,
+    });
+    try {
+      const { video } = await acquire({ video: true });
+      const local = captureTrackRtp(video!);
+      await waitUntil(() => local.packets.length > 0);
+
+      // Act: 音声だけのソースへ差し替える。
+      const error = await register
+        .replaceSource({ binary: await createOpusWebmBuffer() })
+        .catch((e) => e);
+      const before = local.packets.length;
+      await sleep(200);
+
+      // Assert: NotFoundError で、元の再生が続く。
+      expectDomException(error, "NotFoundError");
+      expect(local.packets.length).toBeGreaterThan(before);
+      local.dispose();
     } finally {
       cleanup();
     }

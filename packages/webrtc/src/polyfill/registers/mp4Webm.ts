@@ -83,7 +83,9 @@ export interface Mp4WebmRegister extends MediaRegister {
    *   same codec as the live track: mime type, clock rate, Opus channels,
    *   H264 `packetization-mode` / `profile-level-id`, and the `codecs` hint
    *   (`OverconstrainedError` with constraint `mimeType`). Kinds only the new
-   *   source has are ignored. To switch codecs, create a new register / track
+   *   source has are ignored, and kinds without a live track are no longer
+   *   served (they leave `kinds`; `getUserMedia` for them rejects with
+   *   `NotFoundError`), whatever their codec in the new source. To switch codecs, create a new register / track
    *   and use `RTCRtpSender.replaceTrack`.
    * - Unreadable or unsupported files reject with `NotReadableError`.
    * - On any rejection the current source keeps playing.
@@ -137,13 +139,25 @@ export function createMp4WebmRegister(
     groupId: options.groupId,
     label: options.label,
     async prepare() {
+      if (stopped) {
+        throw createWebRtcDomException(
+          "InvalidStateError",
+          "the mp4/webm register has been stopped",
+        );
+      }
       await getPlayer();
     },
     async createTracks(request: MediaGetUserMediaRequest) {
+      if (stopped) {
+        throw createWebRtcDomException(
+          "InvalidStateError",
+          "the mp4/webm register has been stopped",
+        );
+      }
       const player = await getPlayer(request.signal);
       const sourceTrack =
         request.kind === "audio" ? player.audio : player.video;
-      if (!sourceTrack) {
+      if (!sourceTrack || !kinds.includes(request.kind)) {
         throw createWebRtcDomException(
           "NotFoundError",
           `mp4/webm source has no ${request.kind} track`,
@@ -228,6 +242,10 @@ export function createMp4WebmRegister(
             },
             restart: () => liveTracks.size > 0,
             signal: controller.signal,
+            // Kinds without a live track are not checked: they leave the register.
+            kinds: [...new Set([...liveTracks].map(({ kind }) => kind))].filter(
+              (kind): kind is MediaKind => kind === "audio" || kind === "video",
+            ),
           });
         } catch (error) {
           if (released() && !controller.signal.aborted) {

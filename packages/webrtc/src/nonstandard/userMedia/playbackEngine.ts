@@ -313,8 +313,15 @@ export class PlaybackEngine {
       validate,
       restart,
       signal,
+      kinds,
     }: {
       validate?: (playbackTracks: PlaybackTrack[]) => void;
+      /**
+       * Only these kinds are bound to the new source (default: every kind the
+       * player has). Other kinds stop being played: a kind nobody checked must
+       * not fail its runner and take the others down.
+       */
+      kinds?: PlaybackKind[];
       restart: () => boolean;
       signal?: AbortSignal;
     },
@@ -323,13 +330,25 @@ export class PlaybackEngine {
       throw new Error("The media source has already been stopped");
     }
     // Kinds the player does not have are ignored: the output tracks stay.
+    const existing = buildExistingTrackMap(this.audio, this.video);
     const session = await openPlaybackSession(source, this.streamId, {
-      existingTracks: buildExistingTrackMap(this.audio, this.video),
+      existingTracks: Object.fromEntries(
+        Object.entries(existing).filter(
+          ([kind]) =>
+            kinds == undefined || kinds.includes(kind as PlaybackKind),
+        ),
+      ),
       existingKindsOnly: true,
+      allowEmpty: validate != undefined,
     });
     try {
       signal?.throwIfAborted();
       validate?.(session.playbackTracks);
+      if (session.playbackTracks.length === 0) {
+        throw new Error(
+          "The media source does not contain playable audio or video tracks",
+        );
+      }
       await this.halt();
       signal?.throwIfAborted();
       if (this.stopped) {
@@ -675,7 +694,10 @@ export async function openPlaybackSession(
     existingTracks,
     existingKindsOnly = false,
     seekable = false,
+    allowEmpty = false,
   }: {
+    /** Return a session without tracks instead of throwing (the caller reports it). */
+    allowEmpty?: boolean;
     existingTracks?: Partial<Record<PlaybackKind, MediaStreamTrack>>;
     /** Skip tracks of kinds missing from `existingTracks`. */
     existingKindsOnly?: boolean;
@@ -696,9 +718,12 @@ export async function openPlaybackSession(
       existingKindsOnly,
     );
     if (playbackTracks.length === 0) {
-      throw new Error(
-        "The media source does not contain playable audio or video tracks",
-      );
+      if (!allowEmpty) {
+        throw new Error(
+          "The media source does not contain playable audio or video tracks",
+        );
+      }
+      return { input, mediaStartTimestamp: 0, playbackTracks, runners: [] };
     }
 
     const mediaStartTimestamp = await input.getFirstTimestamp(

@@ -132,8 +132,9 @@ export interface RemoteMediaPlayer {
    * replayed. After `ended`, playback restarts from 0. No-op while playing.
    * Resolves when the first segment is scheduled; RTP written before the
    * tracks are attached to an `RTCRtpSender` is dropped, so call it once the
-   * connection is up. Rejects with `InvalidStateError` after `stop()` and
-   * with `AbortError` when `pause()` / `stop()` comes before the start.
+   * connection is up. Rejects with `InvalidStateError` after `stop()` (also
+   * when `stop()` comes before the start) and with `AbortError` when
+   * `pause()` comes before the start.
    */
   play(): Promise<void>;
   /** Stop sending and keep the position. No-op unless playing. */
@@ -157,7 +158,10 @@ export interface RemoteMediaPlayer {
   readonly onSeeked: Event<[RemoteMediaPlayerSeekResult]>;
   /** Reached the end without `loop`. */
   readonly onEnded: Event<[]>;
-  /** Playback errors (also those that reject `play` / `seek`). Playback pauses. */
+  /**
+   * Errors raised while sending (also startup errors that reject `play`).
+   * Playback pauses. A failed lookup of `seek` only rejects `seek`.
+   */
   readonly onError: Event<[Error]>;
 }
 
