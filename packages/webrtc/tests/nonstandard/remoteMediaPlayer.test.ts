@@ -746,6 +746,85 @@ describe("nonstandard/remoteMediaPlayer", () => {
     }
   });
 
+  test("video shorter than audio (MP4, the last audio packet has a duration): a seek inside the last audio packet starts from it, and a seek to the very end follows the key frame rule", async () => {
+    // Arrange: 映像 1 秒 / 音声 3 秒の H.264 + Opus の MP4 を開く (最後の音声パケットは 2.98 秒から 20 ms)。
+    const player = await createRemoteMediaPlayer({
+      buffer: await createH264Mp4({ seconds: 1, audioSeconds: 3 }),
+    });
+    try {
+      const audio = captureTrackRtp(player.audio!);
+      const video = captureTrackRtp(player.video!);
+
+      // Act: 最後の音声パケットの途中 (2.99 秒) へシークして再生する。
+      const inside = await player.seek(2.99);
+      await player.play();
+      await waitUntil(() => player.state === "ended", 2_000);
+
+      // Assert: 古い映像キーフレーム (0 秒) へ戻らず、2.99 秒を含む最後の音声パケット (2.98 秒) から音声だけを送る。
+      expect(player.duration).toBeCloseTo(3, 3);
+      expect(inside.actual).toBeCloseTo(2.98, 6);
+      expect(audio.packets.length).toBe(1);
+      expect(video.packets).toEqual([]);
+
+      // Act: ファイル終端ちょうど (duration) へシークして再生する。
+      const atEnd = await player.seek(player.duration);
+      await player.play();
+      await waitUntil(() => player.state === "ended", 3_000);
+
+      // Assert: 音声も続かない終端なので、従来どおり最後の映像キーフレーム (0 秒) から再生する。
+      expect(atEnd.actual).toBe(0);
+      const [first] = splitFrames(
+        video.packets.map(({ packet }) => packet),
+      ).map(h264FrameInfo);
+      expect(first).toMatchObject({ key: true, index: 0 });
+      audio.dispose();
+      video.dispose();
+    } finally {
+      player.stop();
+    }
+  });
+
+  test.each([["before the video starts", 1, 0.5, 30]] as const)(
+    "a seek to a position with no video %s starts from the audio there, and the video joins at its next key frame",
+    async (_, videoStartSeconds, position, joinFrame) => {
+      // Arrange: 音声 3 秒、映像 1 秒目から 3 秒目までの H.264 + Opus の MP4 を開く。
+      const player = await createRemoteMediaPlayer({
+        buffer: await createH264Mp4({
+          seconds: 3,
+          audioSeconds: 3,
+          videoStartSeconds,
+        }),
+      });
+      try {
+        const audio = captureTrackRtp(player.audio!);
+        const video = captureTrackRtp(player.video!);
+
+        // Act: 映像の無い位置へシークして再生する。
+        const result = await player.seek(position);
+        await player.play();
+        const playedAt = performance.now();
+        await waitUntil(() => video.packets.length > 0, 2_000);
+        const firstVideoAt = video.packets[0].at;
+
+        // Assert: 前のキーフレームへ戻らず (次のキーフレームへも進まず)、要求位置を含む音声パケットから始まる。
+        expect(result.actual).toBeCloseTo(position, 6);
+        expect(audio.packets[0].at - playedAt).toBeLessThan(200);
+        // Assert: 映像は最初のキーフレームから、その時刻に合流する。
+        const [first] = splitFrames(
+          video.packets.map(({ packet }) => packet),
+        ).map(h264FrameInfo);
+        expect(first).toMatchObject({ key: true, index: joinFrame });
+        const joinDelayMs = (joinFrame / 30 - position) * 1_000;
+        expect(firstVideoAt - playedAt).toBeGreaterThan(joinDelayMs - 100);
+        expect(firstVideoAt - playedAt).toBeLessThan(joinDelayMs + 200);
+        audio.dispose();
+        video.dispose();
+      } finally {
+        player.stop();
+      }
+    },
+  );
+
   test("opens an audio-only file from a buffer whose audio is Opus", async () => {
     // Arrange: 既存の Opus WebM フィクスチャ。
     const player = await createRemoteMediaPlayer({

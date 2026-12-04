@@ -557,20 +557,26 @@ export class PlaybackEngine {
       audioIndex >= 0
         ? await coveringPacket(session.runners[audioIndex].sink, target)
         : null;
-    // Video that ended before the target while the audio goes on after it (a
-    // camera turned off mid-recording): start from the audio at the target
-    // instead of jumping back to the last key frame. A target at the end of
-    // the file (no audio after it) keeps the key frame rule.
-    const videoEndedBeforeAudio =
-      videoIndex >= 0 &&
+    // No video at the target (it ended, has not started yet, or is in a gap:
+    // a camera turned off mid-recording) while the audio goes on: start from
+    // the audio at the target instead of jumping back to the last key frame
+    // (or ahead to the next one); the video joins at its next key frame. The
+    // audio goes on when the covering packet ends after the target (a target
+    // inside the last audio packet too) or another packet follows it. A
+    // target at the end of the file (no audio after it) keeps the key frame
+    // rule.
+    const audioGoesOn =
       audioAtTarget !== null &&
-      (await session.runners[audioIndex].sink.getNextPacket(audioAtTarget)) !==
-        null &&
-      (await coveringPacket(session.runners[videoIndex].sink, target)) ===
-        null &&
-      (await nextPacketAfter(session.runners[videoIndex].sink, target)) ===
-        null;
-    if (videoIndex >= 0 && !videoEndedBeforeAudio) {
+      ((await packetEnd(session.runners[audioIndex].sink, audioAtTarget)) >
+        target ||
+        (await session.runners[audioIndex].sink.getNextPacket(
+          audioAtTarget,
+        )) !== null);
+    const noVideoAtTarget =
+      videoIndex >= 0 &&
+      audioGoesOn &&
+      (await coveringPacket(session.runners[videoIndex].sink, target)) === null;
+    if (videoIndex >= 0 && !noVideoAtTarget) {
       const sink = session.runners[videoIndex].sink;
       const options = { verifyKeyPackets: true };
       const key =
@@ -605,9 +611,12 @@ export class PlaybackEngine {
       // the origin even when the track ended long before: sending it would
       // resend stale media and push the segment start (segmentStartTime) far
       // into the future. Nothing at or after the origin: skip the track.
+      // Video that follows the audio lead joins at a key frame.
       startPackets[index] =
-        (await coveringPacket(runner.sink, origin)) ??
-        (await nextPacketAfter(runner.sink, origin));
+        index === videoIndex
+          ? await keyPacketAtOrAfter(runner.sink, origin)
+          : ((await coveringPacket(runner.sink, origin)) ??
+            (await nextPacketAfter(runner.sink, origin)));
     }
 
     return {
@@ -1254,12 +1263,36 @@ async function coveringPacket(sink: EncodedPacketSink, timestamp: number) {
   if (!packet) {
     return null;
   }
-  let end = packet.timestamp + packet.duration;
-  if (!(packet.duration > 0)) {
-    const next = await sink.getNextPacket(packet);
-    end = next ? next.timestamp : packet.timestamp;
-  }
+  const end = await packetEnd(sink, packet);
   return end + SEEK_TOLERANCE_SECONDS >= timestamp ? packet : null;
+}
+
+/**
+ * End of `packet` in seconds: its timestamp + duration, or, without a known
+ * duration, the next packet's timestamp (its own timestamp for the last one).
+ */
+async function packetEnd(sink: EncodedPacketSink, packet: EncodedPacket) {
+  if (packet.duration > 0) {
+    return packet.timestamp + packet.duration;
+  }
+  const next = await sink.getNextPacket(packet);
+  return next ? next.timestamp : packet.timestamp;
+}
+
+/** First key packet at or after `timestamp`; null when there is none. */
+async function keyPacketAtOrAfter(sink: EncodedPacketSink, timestamp: number) {
+  const options = { verifyKeyPackets: true };
+  const atOrBefore = await sink.getKeyPacket(timestamp, options);
+  if (
+    atOrBefore &&
+    atOrBefore.timestamp + SEEK_TOLERANCE_SECONDS >= timestamp
+  ) {
+    return atOrBefore;
+  }
+  const before = await sink.getPacket(timestamp);
+  return before
+    ? sink.getNextKeyPacket(before, options)
+    : sink.getFirstKeyPacket(options);
 }
 
 /** First packet starting after `timestamp`; null when the track ended before it. */

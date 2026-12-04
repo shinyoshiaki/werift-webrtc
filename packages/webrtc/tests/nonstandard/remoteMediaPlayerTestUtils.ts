@@ -2,6 +2,7 @@ import { readFile } from "fs/promises";
 import {
   BufferSource,
   BufferTarget,
+  EncodedAudioPacketSource,
   EncodedPacket,
   EncodedPacketSink,
   EncodedVideoPacketSource,
@@ -199,22 +200,71 @@ export async function createH264Mp4({
   seconds = 3,
   keyframeIntervalFrames = 30,
   tag = 0,
+  audioSeconds,
+  videoStartSeconds = 0,
 }: {
   seconds?: number;
   keyframeIntervalFrames?: number;
   /** Byte written into every slice to tell files apart. */
   tag?: number;
+  /**
+   * Adds an Opus track of this length (20 ms packets, every one with its
+   * duration, also the last one, unlike the WebM recordings).
+   */
+  audioSeconds?: number;
+  /**
+   * Video starts this late (its first frame, a key frame). A gap in the
+   * middle cannot be expressed: MP4 extends the frame before it.
+   */
+  videoStartSeconds?: number;
 } = {}) {
   const description = await readFixtureAvcDescription();
   const source = new EncodedVideoPacketSource("avc");
+  const audioSource =
+    audioSeconds != undefined
+      ? new EncodedAudioPacketSource("opus")
+      : undefined;
   const output = new Output({
     format: new Mp4OutputFormat(),
     target: new BufferTarget(),
   });
   output.addVideoTrack(source, { frameRate: 30 });
+  if (audioSource) {
+    output.addAudioTrack(audioSource);
+  }
   await output.start();
+  let audioIndex = 0;
+  const audioPackets = Math.round((audioSeconds ?? 0) * 50);
+  // Interleave in time order: audio up to `until` seconds.
+  const addAudio = async (until: number) => {
+    for (; audioSource && audioIndex < audioPackets; audioIndex++) {
+      if (audioIndex * 0.02 >= until) {
+        return;
+      }
+      await audioSource.add(
+        new EncodedPacket(
+          Buffer.from([0xfc, tag, audioIndex & 0xff, (audioIndex >> 8) & 0xff]),
+          "key",
+          audioIndex * 0.02,
+          0.02,
+        ),
+        {
+          decoderConfig: {
+            codec: "opus",
+            numberOfChannels: 2,
+            sampleRate: 48_000,
+          },
+        },
+      );
+    }
+  };
   for (let frame = 0; frame < seconds * 30; frame++) {
-    const key = frame % keyframeIntervalFrames === 0;
+    await addAudio((frame + 1) / 30);
+    const firstFrame = Math.round(videoStartSeconds * 30);
+    if (frame < firstFrame) {
+      continue;
+    }
+    const key = frame % keyframeIntervalFrames === 0 || frame === firstFrame;
     const marker = Buffer.from([tag, frame & 0xff, (frame >> 8) & 0xff]);
     const nal = key
       ? Buffer.concat([h264TestNalUnits.idr, marker])
@@ -236,6 +286,7 @@ export async function createH264Mp4({
       },
     );
   }
+  await addAudio(Number.POSITIVE_INFINITY);
   await output.finalize();
   return Buffer.from(output.target.buffer!);
 }
