@@ -28,6 +28,15 @@ console.log("start", { port, mediaPath, loop });
 type ControlMessage = { type?: unknown; position?: unknown };
 
 server.on("connection", async (socket) => {
+  // Subscribe before the first await: a browser that leaves while the file is
+  // opening must still release what is created afterwards.
+  let socketClosed = false;
+  let cleanup: (() => void) | undefined;
+  socket.on("close", () => {
+    socketClosed = true;
+    cleanup?.();
+  });
+
   // One player per connection: position, state and seeks are not shared.
   let player: RemoteMediaPlayer;
   try {
@@ -35,6 +44,10 @@ server.on("connection", async (socket) => {
   } catch (error) {
     console.error("cannot open media", error);
     socket.close();
+    return;
+  }
+  if (socketClosed) {
+    player.stop();
     return;
   }
   console.log("opened", {
@@ -164,7 +177,7 @@ server.on("connection", async (socket) => {
       dispose();
     }
   };
-  socket.on("close", dispose);
+  cleanup = dispose;
 
   // Signaling: werift offers, the browser answers (non-trickle).
   await pc.setLocalDescription(await pc.createOffer());

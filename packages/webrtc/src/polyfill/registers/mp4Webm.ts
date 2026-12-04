@@ -42,9 +42,7 @@ export type Mp4WebmSource =
     };
 
 export type Mp4WebmCodecHint =
-  | string
-  | RtpCodecFromMimeTypeOptions
-  | RTCRtpCodecParameters;
+  string | RtpCodecFromMimeTypeOptions | RTCRtpCodecParameters;
 
 export type CreateMp4WebmRegisterOptions = Mp4WebmSource &
   MediaRegisterCommonOptions & {
@@ -194,38 +192,57 @@ export function createMp4WebmRegister(
         once: true,
       });
       try {
-        if (liveTracks.size === 0) {
+        const current = playerPromise;
+        if (liveTracks.size === 0 || !current) {
           // Nothing is playing: switch lazily, without opening the source.
-          releasePlayer();
-          sourceGeneration += 1;
-          source = nextSource;
-          resolvedFile = undefined;
-          ioAbort = new AbortController();
-          kinds.splice(0, kinds.length, ...initialKinds(source));
-          mimeType = initialMimeType(source);
+          switchLazily(nextSource);
           return;
         }
 
-        const player = await playerPromise!;
+        const player = await current;
         const file = await resolveFile(nextSource, controller.signal).catch(
           (error) => {
             throw mapMediaIoError(error);
           },
         );
         controller.signal.throwIfAborted();
-        await player
-          .replaceSource(file, {
-            validate: (playbackTracks) =>
-              validateReplacement(player, playbackTracks),
+        // The last track may have stopped (and released the player) while the
+        // new source was opening: nothing is playing any more.
+        const released = () =>
+          liveTracks.size === 0 || playerPromise !== current;
+        if (released()) {
+          switchLazily(nextSource, file);
+          return;
+        }
+        let nextKinds: MediaKind[] = [];
+        try {
+          await player.replaceSource(file, {
+            validate: (playbackTracks) => {
+              validateReplacement(player, playbackTracks);
+              nextKinds = playbackTracks
+                .map(({ track }) => track.kind)
+                .filter(
+                  (kind): kind is MediaKind =>
+                    kind === "audio" || kind === "video",
+                );
+            },
             restart: () => liveTracks.size > 0,
             signal: controller.signal,
-          })
-          .catch((error) => {
-            throw mapMediaIoError(error);
           });
+        } catch (error) {
+          if (released() && !controller.signal.aborted) {
+            // The player was stopped concurrently: same as nothing playing.
+            switchLazily(nextSource, file);
+            return;
+          }
+          throw mapMediaIoError(error);
+        }
         sourceGeneration += 1;
         source = nextSource;
         resolvedFile = file;
+        // Only the kinds both sources have can still be acquired.
+        const remaining = kinds.filter((kind) => nextKinds.includes(kind));
+        kinds.splice(0, kinds.length, ...remaining);
         mimeType = mimeTypeFromContainer(
           containerOf(source, "buffer" in file ? file.buffer : undefined),
           kinds,
@@ -291,6 +308,26 @@ export function createMp4WebmRegister(
     }
   }
 
+  /** Switch the source without a live player; `file` is already read. */
+  function switchLazily(nextSource: Mp4WebmSource, file?: ResolvedFile) {
+    releasePlayer();
+    // Stop reading the old source (a pending `stream`); requests waiting on it
+    // reject, new requests use a fresh controller.
+    ioAbort.abort();
+    sourceGeneration += 1;
+    source = nextSource;
+    // A consumed `stream` cannot be read again: keep what was read.
+    resolvedFile = file;
+    ioAbort = new AbortController();
+    const buffer = file && "buffer" in file ? file.buffer : undefined;
+    kinds.splice(
+      0,
+      kinds.length,
+      ...(buffer ? initialKinds({ binary: buffer }) : initialKinds(nextSource)),
+    );
+    mimeType = mimeTypeFromContainer(containerOf(nextSource, buffer), kinds);
+  }
+
   function releasePlayer() {
     started = false;
     const pending = playerPromise;
@@ -302,15 +339,17 @@ export function createMp4WebmRegister(
   }
 
   async function getPlayer(signal?: AbortSignal): Promise<FilePlayer> {
-    const onAbort = () => ioAbort.abort();
+    // Capture the controller now: replaceSource swaps `ioAbort`, and an abort
+    // of a request made before the swap must not cancel the new source's I/O.
+    const abort = ioAbort;
+    const onAbort = () => abort.abort();
     if (signal?.aborted) {
-      ioAbort.abort();
+      abort.abort();
     } else {
       signal?.addEventListener("abort", onAbort, { once: true });
     }
     const generation = sourceGeneration;
     const current = source;
-    const abort = ioAbort;
     playerPromise ??= (async () => {
       try {
         const file = resolvedFile ?? (await resolveFile(current, abort.signal));
@@ -335,9 +374,16 @@ export function createMp4WebmRegister(
     const pending = playerPromise;
     try {
       const player = await pending;
-      if (generation !== sourceGeneration && liveTracks.size === 0) {
-        // replaceSource switched sources while this player was opening.
+      if (pending !== playerPromise) {
+        // The player was released (replaceSource switched sources, or the
+        // last track stopped) while this request waited for it.
         player.stop();
+        if (stopped) {
+          throw createWebRtcDomException(
+            "AbortError",
+            "the mp4/webm register has been stopped",
+          );
+        }
         return await getPlayer(signal);
       }
       return player;

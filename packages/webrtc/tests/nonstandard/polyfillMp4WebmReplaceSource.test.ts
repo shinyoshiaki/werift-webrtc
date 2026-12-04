@@ -254,6 +254,116 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
     }
   });
 
+  test("lazy replace overlapping requests that were waiting before it: an old request's abort does not cancel the new source, and old waiters get a live player of the new source", async () => {
+    // Arrange: 終わらない stream の register と、置き換え先の録画。
+    const b = await record({ tag: 2, seconds: 1 });
+    const { register, cleanup } = arrangeMp4WebmRegister({
+      stream: createHangingNodeStream(),
+    });
+    const request = (kind: "audio" | "video", signal?: AbortSignal) => ({
+      kind,
+      deviceId: "",
+      constraints: {},
+      signal,
+    });
+    const tracks: MediaStreamTrack[] = [];
+    try {
+      // Act: 古いソースの読み込みを待つ要求 A (signal 付き) を出してから遅延差し替えする。
+      const oldAbort = new AbortController();
+      const oldRequest = register
+        .createTracks(request("video", oldAbort.signal))
+        .catch((error) => error);
+      await sleep(50);
+      await register.replaceSource({ path: b.path });
+      // Act: 新しいソースの要求 B を出し、古い要求の signal を abort する。
+      const next = register.createTracks(request("video"));
+      oldAbort.abort();
+      const [nextTracks] = await Promise.all([next, oldRequest]);
+      tracks.push(...nextTracks);
+      const local = captureTrackRtp(nextTracks[0]);
+      await waitUntil(() => local.packets.length > 0);
+      local.dispose();
+
+      // Assert: 古い要求の abort で新しいソースの要求 B は reject されず、RTP が流れる。
+      expect(nextTracks[0].readyState).toBe("live");
+      expect(local.packets.length).toBeGreaterThan(0);
+    } finally {
+      for (const track of tracks) {
+        track.stop();
+      }
+      register.stop();
+      cleanup();
+    }
+  });
+
+  test("lazy replace while a request waits for the old source: the waiter never gets a silent track of the stopped old player", async () => {
+    // Arrange: 録画 A を後から流せる stream で持つ register と、置き換え先の録画 B。
+    const a = await record({ tag: 1, seconds: 1 });
+    const b = await record({ tag: 2, seconds: 1 });
+    const oldStream = createHangingNodeStream();
+    const { register, cleanup } = arrangeMp4WebmRegister({ stream: oldStream });
+    const request = (kind: "audio" | "video") => ({
+      kind,
+      deviceId: "",
+      constraints: {},
+    });
+    const tracks: MediaStreamTrack[] = [];
+    try {
+      // Act: 古いソースを待つ audio 要求を出し、遅延差し替え後に video 要求を先に完了させる。
+      const oldAudio = register
+        .createTracks(request("audio"))
+        .catch((error) => error);
+      await sleep(50);
+      await register.replaceSource({ path: b.path });
+      tracks.push(...(await register.createTracks(request("video"))));
+      // Act: その後で古いソースの読み込みを完了させる。
+      oldStream.end(await readFile(a.path));
+      const outcome = await oldAudio;
+
+      // Assert: 古い要求は reject か、RTP が流れる track のどちらか (停止済み player の無音 track にならない)。
+      if (Array.isArray(outcome)) {
+        tracks.push(...outcome);
+        const local = captureTrackRtp(outcome[0]);
+        await waitUntil(() => local.packets.length > 0);
+        local.dispose();
+        expect(local.packets.length).toBeGreaterThan(0);
+      } else {
+        expect(outcome).toBeInstanceOf(Error);
+      }
+    } finally {
+      for (const track of tracks) {
+        track.stop();
+      }
+      register.stop();
+      cleanup();
+    }
+  });
+
+  test("live replace to a source with fewer kinds: kinds drop the kind the new source lacks", async () => {
+    // Arrange: 音声+映像の録画から音声だけを取得して再生中にする。
+    const a = await record({ tag: 1, seconds: 1 });
+    const { register, acquire, cleanup } = arrangeMp4WebmRegister({
+      path: a.path,
+    });
+    try {
+      const { audio } = await acquire({ audio: true });
+      const kindsBefore = [...register.kinds];
+
+      // Act: 音声だけの binary へ live 差し替えし、映像を取得しようとする。
+      await register.replaceSource({ binary: await createOpusWebmBuffer() });
+      const video = await acquire({ video: true }).catch((error) => error);
+
+      // Assert: kinds から映像が消え、映像の取得は RTP の来ないトラックではなく NotFoundError になる。
+      expect(kindsBefore).toEqual(["audio", "video"]);
+      expect(register.kinds).toEqual(["audio"]);
+      expect(register.mimeType).toBe("audio/webm");
+      expect(audio?.readyState).toBe("live");
+      expectDomException(video, "NotFoundError");
+    } finally {
+      cleanup();
+    }
+  });
+
   test("loop: false: a source that already ended starts again with the new source while tracks are live", async () => {
     // Arrange: 1 秒の録画 A を loop なしで再生し、終端まで待つ。
     const a = await record({ tag: 1, seconds: 1, keyframeIntervalFrames: 10 });
