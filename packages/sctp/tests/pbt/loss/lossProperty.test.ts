@@ -44,9 +44,14 @@ describe(
     const LOSS_RATE = 0.2;
     const STREAMS = 3;
     const SIZES = [16, 1_500, 4_000];
-    /** How often the seeds exercised abandonment; a property that never abandons proves nothing about lifetimes. */
+    /**
+     * How often the seeds exercised each abandonment; a property that never
+     * abandons by lifetime (or by count) proves nothing about it. The two
+     * counters are independent: a message has a lifetime or a limit, never both.
+     */
     const coverage = {
-      abandonedMessages: 0,
+      /** Messages with a lifetime that were abandoned (never delivered). */
+      lifetimeAbandonedMessages: 0,
       /** Messages with a `maxRetransmits` limit that were abandoned (never delivered). */
       countAbandonedMessages: 0,
       forwardTsns: 0,
@@ -91,6 +96,12 @@ describe(
               resolvedAt: undefined as number | undefined,
             };
           });
+          // Assert (前提): 寿命と再送上限は排他的に生成される (破棄の原因を 1 つに決め、カバレッジを分けて数えるため)
+          expect(
+            messages.filter(
+              (m) => m.lifetime !== undefined && m.maxRetransmits !== undefined,
+            ),
+          ).toEqual([]);
           const delivered: { streamId: number; data: Buffer }[] = [];
           pair.server.onReceive.subscribe((streamId, _ppId, data) => {
             delivered.push({ streamId, data });
@@ -222,8 +233,8 @@ describe(
             });
             expect(orderedIds).toEqual([...orderedIds].sort((a, b) => a - b));
           }
-          coverage.abandonedMessages += messages.filter(
-            (m) => !ids.includes(m.id),
+          coverage.lifetimeAbandonedMessages += messages.filter(
+            (m) => m.lifetime !== undefined && !ids.includes(m.id),
           ).length;
           coverage.countAbandonedMessages += messages.filter(
             (m) => m.maxRetransmits !== undefined && !ids.includes(m.id),
@@ -239,7 +250,7 @@ describe(
       "the seeds above exercise lifetime and retransmission-count abandonment and FORWARD-TSN",
       () => {
         // Assert: 寿命破棄の経路が一度も通らない (寿命が効かない) と、上のプロパティは空振りでも成功してしまう
-        expect(coverage.abandonedMessages).toBeGreaterThan(0);
+        expect(coverage.lifetimeAbandonedMessages).toBeGreaterThan(0);
         // Assert: 再送回数による破棄も一度は通る (通らないと再送上限の検査が空振りになる)
         expect(coverage.countAbandonedMessages).toBeGreaterThan(0);
         expect(coverage.forwardTsns).toBeGreaterThan(0);
