@@ -141,7 +141,8 @@ export interface RemoteMediaPlayer {
   pause(): void;
   /**
    * Restart from the key frame at or before `position` (seconds, clamped to
-   * `[0, duration]`). Works while playing (keeps playing), paused / idle
+   * `[0, duration]`). Works while playing (keeps playing, also when the media
+   * reaches its end while the key frame is looked up), paused / idle
    * (only moves the position) and ended (moves to `paused`). While not
    * playing, `currentTime` reports the requested position during the key
    * frame lookup and `play()` starts from it; the position is committed only
@@ -316,7 +317,8 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     this.assertNotStopped();
     const requested = clamp(position, 0, this.duration);
     const generation = ++this.seekGeneration;
-    if (this._state !== RemoteMediaPlayerState.playing) {
+    const wasPlaying = this._state === RemoteMediaPlayerState.playing;
+    if (!wasPlaying) {
       // play() during the lookup starts from the requested position; the
       // committed position only changes when this seek succeeds.
       this.pendingSeek = { generation, position: requested };
@@ -344,8 +346,14 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     }
 
     const actual = plan.position;
-    if (this._state === RemoteMediaPlayerState.playing) {
+    // A seek made while playing keeps playing even if the media reached its
+    // end during the lookup (`ended` came from the old segment, not from the
+    // user). pause() / an error during the lookup still win.
+    const endedDuringLookup =
+      wasPlaying && this._state === RemoteMediaPlayerState.ended;
+    if (this._state === RemoteMediaPlayerState.playing || endedDuringLookup) {
       this.launch(actual);
+      this.setState(RemoteMediaPlayerState.playing);
     } else {
       this.position = actual;
       if (this._state === RemoteMediaPlayerState.ended) {

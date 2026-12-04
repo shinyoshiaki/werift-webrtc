@@ -3,6 +3,11 @@ import { Readable } from "stream";
 import { useOPUS, useVP8, Vp8RtpPayload } from "../../src";
 import { createFileMediaPlayer } from "../../src/nonstandard/userMedia";
 import {
+  openPlaybackSession,
+  PlaybackEngine,
+  PlaybackTimeline,
+} from "../../src/nonstandard/userMedia/playbackEngine";
+import {
   createHangingNodeStream,
   expectDomException,
   expectOverconstrainedError,
@@ -446,6 +451,80 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
       hold.release();
       hold.restore();
       player.stop();
+    }
+  });
+
+  test("engine: a run aborted while it still waited for the previous run does not dispose the current session (no reopen)", async () => {
+    // Arrange: loop で再生中の engine (keepSessionOnEnd: false) と、その現在のセッション。
+    const source = { buffer: await createAvWebmBuffer() };
+    const session = await openPlaybackSession(source, "stream");
+    for (const { track } of session.playbackTracks) {
+      track.codec = track.kind === "audio" ? useOPUS() : useVP8();
+    }
+    const engine = new PlaybackEngine({
+      source,
+      session,
+      streamId: "stream",
+      loop: true,
+      timeline: PlaybackTimeline.restart,
+      keepSessionOnEnd: false,
+    });
+    const audio = captureTrackRtp(engine.audio!);
+    try {
+      engine.launch(undefined).startupPending = false;
+      await waitUntil(() => audio.packets.length > 0);
+
+      // Act: B が A の終了を待っている間に C で B を中断し、C の再生開始を待つ。
+      const b = engine.launch(undefined);
+      b.startupPending = false;
+      const c = engine.launch(undefined);
+      c.startupPending = false;
+      await b.settled;
+      await c.started;
+
+      // Assert: 一度もセッションを得ていない B は現在のセッションを破棄せず、C は同じセッションを使う (開き直さない)。
+      expect(engine.session).toBe(session);
+      expect(session.input.disposed).toBe(false);
+      const before = audio.packets.length;
+      await waitUntil(() => audio.packets.length > before);
+    } finally {
+      audio.dispose();
+      engine.stop();
+    }
+  });
+
+  test("engine: stop() while a run still waits for the previous run releases the current session once both runs end", async () => {
+    // Arrange: loop で再生中の engine (keepSessionOnEnd: false)。
+    const source = { buffer: await createAvWebmBuffer() };
+    const session = await openPlaybackSession(source, "stream");
+    for (const { track } of session.playbackTracks) {
+      track.codec = track.kind === "audio" ? useOPUS() : useVP8();
+    }
+    const engine = new PlaybackEngine({
+      source,
+      session,
+      streamId: "stream",
+      loop: true,
+      timeline: PlaybackTimeline.restart,
+      keepSessionOnEnd: false,
+    });
+    const audio = captureTrackRtp(engine.audio!);
+    try {
+      engine.launch(undefined).startupPending = false;
+      await waitUntil(() => audio.packets.length > 0);
+
+      // Act: B が A の終了を待っている間に stop() し、B の終了を待つ。
+      const b = engine.launch(undefined);
+      b.startupPending = false;
+      engine.stop();
+      await b.settled;
+
+      // Assert: 現在のセッションは解放され、engine はセッションを持たない。
+      expect(session.input.disposed).toBe(true);
+      expect(engine.session).toBeUndefined();
+    } finally {
+      audio.dispose();
+      engine.stop();
     }
   });
 

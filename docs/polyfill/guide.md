@@ -385,9 +385,15 @@ await clip.replaceSource({ path: "./media/second.webm" });
   (`NotFoundError` otherwise) with the same codec as the live track: MIME type,
   clock rate, Opus channels, H.264 `packetization-mode` / `profile-level-id`,
   and the `codecs` hint (`OverconstrainedError`, constraint `mimeType`). Kinds
-  only the new file has are ignored. To change the codec, create another
-  register / track and use `RTCRtpSender.replaceTrack`.
-- Unreadable or unsupported files reject with `NotReadableError`. A newer call,
+  only the new file has are ignored. Kinds without a live track at the switch
+  are no longer served: they leave `kinds`, and `getUserMedia` for them
+  rejects with `NotFoundError`, whatever their codec in the new file among the
+  supported ones (H.264, VP8, VP9, AV1, Opus). To change the codec, create
+  another register / track and use `RTCRtpSender.replaceTrack`.
+- Unreadable or unsupported files reject with `NotReadableError`. This includes
+  a file with a track of an unsupported codec (for example AAC) in a kind the
+  register has, even when that kind is not live, as when the register opens
+  the file first. A newer call,
   `signal` or `register.stop()` cancels a pending call with `AbortError`
   (whatever the abort reason), and after `stop()` it rejects with
   `InvalidStateError`. On every rejection the current source keeps playing.

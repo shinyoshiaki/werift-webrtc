@@ -91,9 +91,13 @@ export interface Mp4WebmRegister extends MediaRegister {
    *   (`OverconstrainedError` with constraint `mimeType`). Kinds only the new
    *   source has are ignored, and kinds without a live track are no longer
    *   served (they leave `kinds`; `getUserMedia` for them rejects with
-   *   `NotFoundError`), whatever their codec in the new source. To switch codecs, create a new register / track
-   *   and use `RTCRtpSender.replaceTrack`.
-   * - Unreadable or unsupported files reject with `NotReadableError`.
+   *   `NotFoundError`), whatever their codec in the new source among the
+   *   supported ones (H.264, VP8, VP9, AV1, Opus). To switch codecs, create a
+   *   new register / track and use `RTCRtpSender.replaceTrack`.
+   * - Unreadable or unsupported files reject with `NotReadableError`. This
+   *   includes a new source with a track of an unsupported codec (for example
+   *   AAC) in a kind the register has, even when that kind is not live: the
+   *   same file fails when the register opens it first.
    * - On any rejection the current source keeps playing.
    * - A newer call, `options.signal` or `register.stop()` cancels a pending
    *   call with `AbortError` (a pending `stream` read stops too), whatever

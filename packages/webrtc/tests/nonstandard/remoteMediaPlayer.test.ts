@@ -269,6 +269,43 @@ describe("nonstandard/remoteMediaPlayer", () => {
     }
   });
 
+  test("seek while playing that reaches the end during the lookup keeps playing from the seek position", async () => {
+    // Arrange: 3 秒の録画を終端の直前から再生し、key frame の検索を止められるようにする。
+    const { player, cleanup } = await createRecordedPlayer({ seconds: 3 });
+    const original = PlaybackEngine.prototype.locate;
+    const locate = vi.spyOn(PlaybackEngine.prototype, "locate");
+    try {
+      await player.seek(player.duration - 0.3);
+      await player.play();
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      locate.mockImplementationOnce(async function (
+        this: PlaybackEngine,
+        position: number,
+      ) {
+        await released;
+        return original.call(this, position);
+      });
+
+      // Act: 再生中に 1 秒へシークし、検索中に終端へ達してから検索を終える。
+      const seeked = player.seek(1.0);
+      await waitUntil(() => player.state === "ended", 3_000);
+      release();
+      const result = await seeked;
+
+      // Assert: 再生中に始めたシークなので、終端の ended ではなくシーク位置から再生を続ける。
+      expect(result.actual).toBeCloseTo(1, 1);
+      expect(player.state).toBe("playing");
+      expect(player.currentTime).toBeGreaterThanOrEqual(0.9);
+      expect(player.currentTime).toBeLessThan(1.5);
+    } finally {
+      locate.mockRestore();
+      await cleanup();
+    }
+  });
+
   test("loop: true keeps playing across the end and restarts the position from 0", async () => {
     // Arrange: 1 秒の録画を loop で開く。
     const { player, cleanup } = await createRecordedPlayer(

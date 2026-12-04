@@ -274,11 +274,25 @@ export class PlaybackEngine {
       if (this.abortController === abortController) {
         this.abortController = undefined;
       }
-      if (this.running === settled) {
+      // A newer launch() aborted this run and now owns the session.
+      const superseded = this.running !== settled;
+      if (!superseded) {
         this.running = undefined;
       }
-      if (!this.keepSessionOnEnd || this.stopped) {
+      // Release only the session this run got: a run aborted before it got
+      // one (it was still waiting for the previous run) must not touch the
+      // current session, which may already be a newer source's. A superseded
+      // run leaves the current session to the run that replaced it.
+      if (
+        session &&
+        (this.stopped ||
+          (!this.keepSessionOnEnd && !(superseded && session === this.session)))
+      ) {
         this.disposeSession(session);
+      }
+      // stop(): the last run to end releases whatever is current.
+      if (this.stopped && !superseded && this.session) {
+        this.disposeSession(this.session);
       }
     });
     this.running = settled;
@@ -299,8 +313,8 @@ export class PlaybackEngine {
     }
     this.stopped = true;
     this.abortController?.abort();
-    if (!this.running) {
-      this.disposeSession();
+    if (!this.running && this.session) {
+      this.disposeSession(this.session);
     }
   }
 
@@ -562,10 +576,7 @@ export class PlaybackEngine {
     }
   }
 
-  private disposeSession(session = this.session) {
-    if (!session) {
-      return;
-    }
+  private disposeSession(session: PlaybackSession) {
     session.input.dispose();
     if (this.session === session) {
       this.session = undefined;
