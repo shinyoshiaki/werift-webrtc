@@ -148,8 +148,9 @@ export interface RemoteMediaPlayer {
    * reaches its end while the key frame is looked up), paused / idle
    * (only moves the position) and ended (moves to `paused`). While not
    * playing, `currentTime` reports the requested position during the key
-   * frame lookup and `play()` starts from it right away (the seek then does
-   * not restart playback a second time when its lookup ends); otherwise the
+   * frame lookup and `play()` starts from it right away: play() takes the
+   * seek over, so when its lookup ends the seek neither restarts playback nor
+   * moves the position (a `pause()` meanwhile keeps its position); otherwise the
    * position is committed only when the seek succeeds and is the latest, so a
    * failed or superseded seek leaves it unchanged. When seeks overlap, the last one wins and earlier
    * unresolved ones reject with `AbortError`. Rejects with `TypeError` for
@@ -292,7 +293,11 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     const from =
       this.pendingSeek?.position ??
       (this._state === RemoteMediaPlayerState.ended ? 0 : this.position);
+    // play() takes the pending seek over: its position becomes the committed
+    // one, and the seek no longer moves the position when its lookup ends
+    // (a pause() meanwhile keeps the paused position).
     this.seekStartedByPlay = this.pendingSeek?.generation;
+    this.pendingSeek = undefined;
     this.position = from;
     const run = this.launch(from);
     this.setState(RemoteMediaPlayerState.playing);
@@ -370,9 +375,10 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
       wasPlaying && this._state === RemoteMediaPlayerState.ended;
     const startedByPlay = this.seekStartedByPlay === generation;
     this.seekStartedByPlay = undefined;
-    if (startedByPlay && this._state === RemoteMediaPlayerState.playing) {
-      // play() during the lookup already started from this seek's key frame:
-      // restarting it would only send the same key frame again.
+    if (startedByPlay) {
+      // play() during the lookup already started from this seek's position:
+      // restarting would only send the same key frame again, and a pause()
+      // since then keeps its own position.
     } else if (
       this._state === RemoteMediaPlayerState.playing ||
       endedDuringLookup

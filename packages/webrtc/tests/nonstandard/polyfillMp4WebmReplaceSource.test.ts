@@ -1,4 +1,5 @@
 import { readFile } from "fs/promises";
+import { Input } from "mediabunny";
 import { Readable } from "stream";
 import { useOPUS, useVP8, Vp8RtpPayload } from "../../src";
 import { createFileMediaPlayer } from "../../src/nonstandard/userMedia";
@@ -124,6 +125,56 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
       // Assert: 待っていた要求は AbortError で終わる。
       expectDomException(outcome, "AbortError");
     } finally {
+      register.stop();
+      cleanup();
+    }
+  });
+
+  test("a player setup started before stop() that fails after it does not forget the setup a later request started", async () => {
+    // Arrange: 録画 A の register。最初の open (要求 A の player) を止めておき、解放したら失敗させる。
+    const a = await record({ tag: 1, seconds: 1 });
+    const { register, cleanup } = arrangeMp4WebmRegister({ path: a.path });
+    const request = { kind: "video" as const, deviceId: "", constraints: {} };
+    let opens = 0;
+    let fail!: () => void;
+    const failed = new Promise<void>((resolve) => {
+      fail = resolve;
+    });
+    const original = Input.prototype.canRead;
+    const canRead = vi
+      .spyOn(Input.prototype, "canRead")
+      .mockImplementation(async function (this: Input) {
+        opens += 1;
+        if (opens === 1) {
+          await failed;
+          throw new Error("setup failed after stop");
+        }
+        return original.call(this);
+      });
+    const tracks: MediaStreamTrack[] = [];
+    try {
+      // Act: 要求 A の準備中に stop し、要求 B を出してから A の準備を失敗させ、その後に要求 C を出す。
+      const first = register.createTracks(request).catch((error) => error);
+      await waitUntil(() => opens === 1);
+      register.stop();
+      const second = register.createTracks(request);
+      await waitUntil(() => opens === 2);
+      fail();
+      expectDomException(await first, "AbortError");
+      const third = register.createTracks(request);
+      tracks.push(...(await second), ...(await third));
+
+      // Assert: A の失敗は B の準備を消さず、C は B の player を共有する (open は A と B の 2 回だけ)。
+      expect(opens).toBe(2);
+      expect(tracks.map(({ readyState }) => readyState)).toEqual([
+        "live",
+        "live",
+      ]);
+    } finally {
+      canRead.mockRestore();
+      for (const track of tracks) {
+        track.stop();
+      }
       register.stop();
       cleanup();
     }

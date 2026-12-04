@@ -233,6 +233,48 @@ describe("nonstandard/remoteMediaPlayer", () => {
     }
   });
 
+  test("seek → play() → pause() during the lookup: the paused position is kept when the lookup ends, and the next play() resumes from it", async () => {
+    // Arrange: キーフレームが 1 秒ごとの 5 秒の録画を開き、key frame の検索を止められるようにする。
+    const { player, cleanup } = await createRecordedPlayer({ seconds: 5 });
+    const original = PlaybackEngine.prototype.locate;
+    const locate = vi.spyOn(PlaybackEngine.prototype, "locate");
+    try {
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      locate.mockImplementationOnce(async function (
+        this: PlaybackEngine,
+        position: number,
+      ) {
+        await released;
+        return original.call(this, position);
+      });
+
+      // Act: 2.5 秒へシークし、検索中に play() → 約 1.2 秒再生 → pause() してから検索を終える。
+      const seeked = player.seek(2.5);
+      await player.play();
+      await sleep(1_200);
+      player.pause();
+      const pausedAt = player.currentTime;
+      release();
+      await seeked;
+      const afterLookup = player.currentTime;
+      await player.play();
+      const resumedAt = player.currentTime;
+
+      // Assert: 一時停止位置 (2 秒のキーフレームから約 1.2 秒 = 約 3.2 秒) は検索の完了で上書きされない。
+      expect(pausedAt).toBeGreaterThan(2.9);
+      expect(afterLookup).toBe(pausedAt);
+      // Assert: 次の play() は一時停止位置以前のキーフレーム (3 秒) から再開する (シーク先 2 秒ではない)。
+      expect(resumedAt).toBeGreaterThanOrEqual(2.95);
+      expect(resumedAt).toBeLessThanOrEqual(pausedAt + 0.05);
+    } finally {
+      locate.mockRestore();
+      await cleanup();
+    }
+  });
+
   test("ended → seek → play() during the lookup: playback starts from the seek position, not from 0", async () => {
     // Arrange: 3 秒の録画を最後まで再生して ended にし、key frame の検索を止められるようにする。
     const { player, cleanup } = await createRecordedPlayer({ seconds: 3 });

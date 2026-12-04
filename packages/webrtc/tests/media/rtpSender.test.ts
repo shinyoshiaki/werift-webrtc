@@ -1430,6 +1430,32 @@ describe("media/rtpSender RTP continuity", () => {
     );
   });
 
+  test("送信しない方向の間に捨てた書き込みも、notifySourceChanged の timestampStep の基準に含める", async () => {
+    const { sender, track, sendRtp } = arrangeSender();
+    // Arrange: 旧ソースの 1 件目を送る。
+    track.onReceiveRtp.execute(createRtpPacket(1, 1000));
+    await waitForSent(sendRtp, 1);
+    const first = sentRtpHeaders(sendRtp)[0];
+
+    // Act: 送信しない方向の間に 2〜3 件目 (20 ms 刻み) を書き込み、960 ticks 後に新ソースへ切り替えてから送信を再開する。
+    sender.setSendSuppressed(true);
+    track.onReceiveRtp.execute(createRtpPacket(2, 1960));
+    track.onReceiveRtp.execute(createRtpPacket(3, 2920));
+    track.notifySourceChanged(
+      { sequenceNumber: 0, timestamp: 0 },
+      { timestampStep: 960 },
+    );
+    sender.setSendSuppressed(false);
+    track.onReceiveRtp.execute(createRtpPacket(100, 50_000));
+    await waitForSent(sendRtp, 2);
+
+    // Assert: 抑止中の 2〜3 件目は送られず、新ソースは最後に書き込んだ 3 件目 (+1920) から step (+960) 進む。
+    const headers = sentRtpHeaders(sendRtp);
+    expect(headers).toHaveLength(2);
+    expect(headers[1].timestamp).toBe((first.timestamp + 1920 + 960) >>> 0);
+    expect(headers[1].sequenceNumber).toBe((first.sequenceNumber + 1) & 0xffff);
+  });
+
   test("replaceRTP の明示 timestampStep は従来どおり最後に送ったパケットから数える", async () => {
     const { sender, track, sendRtp } = arrangeSender();
     // Arrange: 1 件目の DTLS 送信を保留し、2 件目を送信キューに残す。

@@ -551,3 +551,7 @@ server.on("connection", async (socket) => {
 | 14 回目 #3 | 検索中に `play()` が保留位置を使った seek が、検索完了後にもう一度 launch する | 対応済み | `play()` が使った seek は検索完了後に再 launch しない。TSDoc に「`play()` は保留位置からすぐ始める」を明記。「seek while not playing…」で launch が 1 回だけであることを確認（`e3b8f58f2` では失敗） |
 | 14 回目 #4 | example の `startIfReady` が `play()` の `AbortError` を error として転送する | 対応済み | `startIfReady` でも `AbortError` を除外（`onmessage` と同じ） |
 | 14 回目 #5 | mono Opus のファイルは channels チェックで再生できない | 意図した挙動として文書化 | develop からある制約。`RemoteMediaPlayer` の TSDoc と changelog に「Opus は stereo が必要」と明記 |
+| 15 回目 #1 | seek の検索中に `play()` → `pause()` すると、一時停止位置が seek 先で上書きされる | 対応済み | `play()` は保留中の seek を引き継ぎ（位置を `position` に移して保留を消す）、その seek は検索完了時に位置も再生も変えない。TSDoc に明記。`remoteMediaPlayer.test.ts`「seek → play() → pause() during the lookup…」（`eef40bb55` では失敗） |
+| 15 回目 #2 | 送信抑止（`sendSuppressed` / 送信できない状態）で捨てた書き込みが `WrittenRtpTimeline` に入らない | 対応済み | `sendRtp` は抑止で捨てる前に書き込みを記録する。`rtpSender.test.ts`「送信しない方向の間に捨てた書き込みも…」（`eef40bb55` では失敗） |
+| 15 回目 #3 | 約 6.6 時間を超える pause で 90 kHz の step が上限で削られ、その分が捨てられる | 対応済み | 上限・下限で調整した分を正負どちらも `timestampAhead` に持ち越し、次の境界で取り戻す。`wallclockTimestampStep.test.ts` |
+| 15 回目 #4 | stop 前に始まった player の準備が stop 後に失敗すると、stop 後の要求が始めた準備を消す | 対応済み | 失敗時に `playerPromise` を消すのは自分の準備のときだけ（promise の同一性で判定）。stop 時点で待っていた要求は準備の結果にかかわらず `AbortError`（TSDoc どおり）。`polyfillMp4WebmReplaceSource.test.ts`「a player setup started before stop() that fails after it…」（`eef40bb55` では失敗） |

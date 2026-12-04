@@ -104,7 +104,7 @@ interface SegmentPlan {
 }
 
 /** Packetizer / timeline state of one output track across segments and sources. */
-interface TrackOutput {
+export interface TrackOutput {
   // Reused across segments so per-stream packetizer state (e.g. VP8
   // PictureID) stays continuous; recreated only when the negotiated codec
   // (or the H264 parameter sets of a replaced source) changes.
@@ -116,9 +116,10 @@ interface TrackOutput {
   /** Duration of the last packet with a known duration (ms). */
   lastDurationMs?: number;
   /**
-   * RTP ticks the output runs ahead of real time. A segment boundary cannot
-   * step backwards, so a first packet scheduled before the last one leaves a
-   * surplus; the next boundaries take it back so seeks do not accumulate drift.
+   * RTP ticks the output runs ahead of (positive) or behind (negative) real
+   * time after a clamped boundary step: a step cannot go backwards, nor
+   * exceed 2^31 - 1 (a pause of hours on a 90 kHz track). The next
+   * boundaries take it back so the tracks do not drift apart.
    */
   timestampAhead?: number;
 }
@@ -1203,7 +1204,14 @@ function toRtpTimestamp(
  * clamps away is kept in `output.timestampAhead` and taken back at the next
  * boundaries, so repeated seeks do not accumulate drift.
  */
-function wallclockTimestampStep(
+/**
+ * RTP ticks from the last written packet to a new segment's first packet.
+ * The step is clamped to `[1, 2^31 - 1]` (it cannot go back, and a larger
+ * jump would read as going back); what the clamp adds or cuts is carried in
+ * `timestampAhead` (positive: ahead of real time, negative: behind) and taken
+ * back at the next boundaries, so every track stays on real time.
+ */
+export function wallclockTimestampStep(
   output: TrackOutput,
   scheduledAt: number,
   clockRate: number,
@@ -1215,7 +1223,7 @@ function wallclockTimestampStep(
     Math.round(((scheduledAt - output.lastScheduledAt) / 1_000) * clockRate) -
     (output.timestampAhead ?? 0);
   const step = Math.min(Math.max(1, wanted), 0x7fff_ffff);
-  output.timestampAhead = Math.max(0, step - wanted);
+  output.timestampAhead = step - wanted;
   return step;
 }
 

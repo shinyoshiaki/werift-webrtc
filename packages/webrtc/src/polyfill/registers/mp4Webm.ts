@@ -421,7 +421,8 @@ export function createMp4WebmRegister(
     const generation = sourceGeneration;
     const stopAt = stopGeneration;
     const current = source;
-    playerPromise ??= (async () => {
+    let created: Promise<FilePlayer> | undefined;
+    playerPromise ??= created = (async () => {
       try {
         const file = resolvedFile ?? (await resolveFile(current, abort.signal));
         if (generation === sourceGeneration) {
@@ -436,7 +437,9 @@ export function createMp4WebmRegister(
         }
         return player;
       } catch (error) {
-        if (generation === sourceGeneration) {
+        // Only forget this setup: after a stop() / source switch another
+        // request may already have started a newer one.
+        if (playerPromise === created) {
           playerPromise = undefined;
         }
         throw mapMediaIoError(error);
@@ -444,7 +447,17 @@ export function createMp4WebmRegister(
     })();
     const pending = playerPromise;
     try {
-      const player = await pending;
+      const player = await pending.catch((error) => {
+        // stop() came while this request waited: it is cancelled, whatever
+        // the setup's own outcome.
+        if (stopAt !== stopGeneration) {
+          throw createWebRtcDomException(
+            "AbortError",
+            "the mp4/webm register has been stopped",
+          );
+        }
+        throw error;
+      });
       if (pending !== playerPromise) {
         // The player was released (replaceSource switched sources, or the
         // last track stopped) while this request waited for it.

@@ -925,9 +925,20 @@ export class RTCRtpSender {
    * is enabled. Each call settles only after its own packet is sent or dropped.
    */
   async sendRtp(rtp: Buffer | RtpPacket) {
+    if (this.stopped) {
+      return;
+    }
+    // The track wrote this packet even if it is dropped below (direction not
+    // sending, transport not ready): a later notifySourceChanged step is
+    // measured from it.
+    if (!Buffer.isBuffer(rtp)) {
+      this.writtenTimeline.written(rtp.header.timestamp);
+    } else if (rtp.length >= 8) {
+      this.writtenTimeline.written(rtp.readUInt32BE(4));
+    }
     // Drop (do not queue) while the negotiated direction does not send, so
     // nothing is flushed in a burst when sending resumes.
-    if (this.stopped || this.sendSuppressed) {
+    if (this.sendSuppressed) {
       return;
     }
     if (!this.pendingRtpEnabled) {
@@ -940,13 +951,9 @@ export class RTCRtpSender {
       const packet = Buffer.isBuffer(rtp)
         ? RtpPacket.deSerialize(rtp)
         : rtp.clone();
-      this.writtenTimeline.written(packet.header.timestamp);
       await this.dispatchMedia(packet, this.sourceEpoch);
       return;
     }
-    this.writtenTimeline.written(
-      Buffer.isBuffer(rtp) ? rtp.readUInt32BE(4) : rtp.header.timestamp,
-    );
     await new Promise<void>((resolve, reject) => {
       this.pendingRtp.enqueue(rtp, this.sourceEpoch, resolve, reject);
       void this.drainPendingRtp();
