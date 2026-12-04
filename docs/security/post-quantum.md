@@ -17,7 +17,7 @@ Checked on 2026-12-03 with werift (this repository), Node.js 24.22 / OpenSSL
 | Key exchange (confidentiality of recorded traffic) | Post-quantum with **X25519MLKEM768** in DTLS 1.3 (opt-in) | Enable `dtls.keyExchange` (see [Recommended settings](#recommended-settings)) |
 | Authentication (who is on the other end) | **Classical**: ECDSA P-256 / RSA certificates checked against the SDP `a=fingerprint` | Do not reuse certificates, protect and authenticate signaling, see [Checklist](#checklist-for-applications-and-operators) |
 | DTLS 1.2 | **Classical only**; it cannot carry a post-quantum key exchange | Use DTLS 1.3 where the peer supports it |
-| DTLS certificate per connection | **Default** (`certificateScope: "standard"`) | Keep the default; do not pass long-lived `certificates` / `dtls.keys` |
+| DTLS certificate per connection | **Default since v0.29.4** (`certificateScope: "standard"`) | Keep the default; do not pass long-lived `certificates` / `dtls.keys` |
 
 ## Background
 
@@ -80,21 +80,15 @@ An attacker harms users only when **all** of these hold:
 | D. Breaks it in time | With per-connection certificates, within the handshake timeout (seconds); with a reused certificate, offline with no time limit |
 | E. Cannot change signaling | Otherwise the attacker just replaces the `a=fingerprint` and needs no cryptanalysis at all |
 
-How an attacker obtains a certificate (condition C):
-
-- **Connecting as a normal user.** Any peer that completes a handshake receives
-  the other side's certificate. If a server reuses one certificate for every
-  connection (the old werift default `certificateScope: "process"`), one
-  ordinary login gives the attacker the certificate that protects **every
-  other user's** connection. They can break it offline and later
-  impersonate the server to anyone. This is the most practical path, and the
-  reason the default changed (see [Certificates](#certificates-one-per-connection)).
-- **Watching DTLS 1.2.** DTLS 1.2 sends certificates in the clear.
-- **Active interception during the target connection.** Even with DTLS 1.3
-  (encrypted certificates) an on-path attacker can start its own handshake
-  with one side and receive that side's certificate, but must then break it
-  within the handshake timeout.
-- **Leaks**: logs, debug output, a compromised server.
+**How an attacker gets the certificate (condition C): by connecting as a
+normal user.** Any peer that completes a handshake receives the other side's
+certificate. If a server reuses one certificate for every connection (the
+werift default up to v0.29.3, `certificateScope: "process"`), one ordinary
+login gives the attacker the certificate that also protects every other
+user's connection; it can break the key offline and later impersonate the
+server to anyone. With one certificate per connection (the default since
+v0.29.4, see [Certificates](#certificates-one-per-connection)) the certificate
+it receives is never used again.
 
 What the attacker can then do:
 
@@ -124,31 +118,19 @@ authenticated there, and ICE never starts with an unauthenticated peer:
   is ECDSA.
 
 With per-connection certificates and DTLS 1.3 the attacker must break keys in
-real time during one handshake, which raises the bar a lot. Removing the threat
-needs one of:
-
-- **Channel binding**: after the handshake both sides exchange a DTLS exporter
-  value over the authenticated signaling channel and compare it before sending
-  application data. A man in the middle has two different sessions, so the
-  values differ. This relies on the hybrid key exchange (with classical ECDHE
-  alone, an attacker who breaks ECDH can forward the handshake unchanged and
-  derive the same keys). Browsers have no API to read the exporter, and
-  werift's `RTCDtlsTransport` does not expose one yet (see [Roadmap](#roadmap)).
-- **End-to-end encryption on top of DTLS** with keys distributed over the
-  post-quantum signaling channel: SFrame through Encoded Transforms for media,
-  WebCrypto for DataChannel payloads. Works with browsers today; does not hide
-  metadata such as RTCP, packet sizes and timing.
+real time during one handshake, which raises the bar a lot, but the threat
+remains as long as authentication is ECDSA.
 
 Note that post-quantum **authentication** of signaling is itself hard on the
-public web today: HTTPS server certificates are ECDSA / RSA, Chrome trusts
-ML-DSA certificates only from enterprise-installed roots, and Firefox enables
-ML-DSA only in Nightly.
+public web as of 2026-12-03: HTTPS server certificates are ECDSA / RSA, Chrome
+trusts ML-DSA certificates only from enterprise-installed roots, and Firefox
+enables ML-DSA only in Nightly.
 
 ## Recommended settings
 
 ### Certificates: one per connection
 
-Since this release `certificateScope` defaults to `"standard"`: every
+Since v0.29.4 `certificateScope` defaults to `"standard"`: every
 `RTCPeerConnection` generates its own ECDSA P-256 certificate, as browsers do.
 A certificate seen by one peer is never used for another connection.
 
@@ -238,11 +220,7 @@ werift cannot enforce these; your application and deployment must.
 5. **Use the strict policy between servers you control** (werift ↔ werift,
    SFU cascading, server-to-server media): both ends support it, so nothing
    needs the classical fallback.
-6. **If active attacks are in scope, add end-to-end encryption** (SFrame /
-   Encoded Transforms, keys over post-quantum signaling) for browser clients.
-   This is the only measure that protects against a broken ECDSA with browsers
-   today.
-7. **TURN over TLS (`turns:`)** uses Node.js TLS in werift and gets the same
+6. **TURN over TLS (`turns:`)** uses Node.js TLS in werift and gets the same
    hybrid key exchange on Node.js 24. TURN credentials and relay addresses are
    less sensitive than signaling, but a TURN operator is on the media path
    (condition B above).
@@ -269,9 +247,6 @@ Planned or under consideration (not implemented yet):
 
 - **Hybrid key exchange by default**: DTLS `[1.3, 1.2]` with
   `"hybrid-preferred"` when the runtime supports it.
-- **Channel binding API**: expose the DTLS exporter on `RTCDtlsTransport` so
-  werift ↔ werift deployments can verify the session over authenticated
-  signaling.
 - **ML-DSA certificates and CertificateVerify** (DTLS 1.3, `draft-ietf-tls-mldsa`)
   for werift ↔ werift, falling back to ECDSA for browsers until they support it.
 - **Retiring DTLS 1.2** as browsers move to DTLS 1.3.

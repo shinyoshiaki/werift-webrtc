@@ -25,7 +25,7 @@ Use the browser-compatible `RTCPeerConnection` API when you want to build quickl
 > [!IMPORTANT]
 > **Post-quantum migration and security guide** — [English](./docs/security/post-quantum.md) · [日本語](./docs/security/post-quantum.ja.md)
 >
-> DTLS 1.3 in werift supports the hybrid post-quantum key exchange X25519MLKEM768 (opt-in), and each `RTCPeerConnection` now gets its own DTLS certificate by default. Authentication (certificates and `a=fingerprint`) is still ECDSA / RSA. The guide explains the threat model, the recommended and strict settings, and what your application and deployment must do.
+> Since v0.29.4, DTLS 1.3 in werift supports the hybrid post-quantum key exchange X25519MLKEM768 (opt-in), and each `RTCPeerConnection` gets its own DTLS certificate by default. Authentication (certificates and `a=fingerprint`) is still ECDSA / RSA. The guide explains the threat model, the recommended and strict settings, and what your application and deployment must do.
 
 ## Why werift?
 
