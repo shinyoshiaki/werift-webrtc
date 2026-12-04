@@ -355,5 +355,5 @@ iteration 4 の指摘（`remotePartialReliability` の初期値が `true` で、
 - [x] 寿命と再送上限が排他的に生成されることを各シードで確認している。
 - [x] `isExpired()` を常に false にすると寿命のカバレッジ検査（だけ）が、`maybeAbandon()` の再送回数の条件を常に false にすると再送回数のカバレッジ検査が失敗する（変異確認済み）。
 - [x] レビュー文書に反映した。
-- [ ] 確認レビューで `reviewStatus=approved`。
+- [x] 確認レビューで `reviewStatus=approved`（2026-12-04, iteration 1/5 で承認）。
 
