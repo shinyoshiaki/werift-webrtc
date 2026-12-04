@@ -1,3 +1,9 @@
+import {
+  MAX_FRAGMENT_BUFFER_BYTES,
+  MAX_FRAGMENT_BUFFER_MESSAGES,
+  MAX_FRAGMENT_RANGES_PER_MESSAGE,
+  MAX_FRAGMENT_SOURCES_PER_MESSAGE,
+} from "../../../src/engine/v1_3/types";
 import { HandshakeType } from "../../../src/handshake/const";
 import { ClientHello } from "../../../src/handshake/message/client/hello";
 import { DtlsRandom } from "../../../src/handshake/random";
@@ -5,6 +11,7 @@ import { FragmentedHandshake } from "../../../src/record/message/fragment";
 import { HandshakeReassembler } from "../../../src/record/message/reassembler";
 import {
   addAllFragments,
+  createDtls13Reassembler,
   createLargeClientHelloHandshake,
   createPartialFragment,
   fragmentHandshake,
@@ -109,6 +116,65 @@ describe("record/message/reassembler", () => {
       // 未分割メッセージは再送も含めて毎回そのまま返り、部分バッファは破棄される
       expect(results).toEqual([hello, hello]);
       expect(reassembler.size).toBe(0);
+    });
+
+    test("an unfragmented message removes its partial copy", () => {
+      // Arrange
+      const hello = createHello();
+      const reassembler = createDtls13Reassembler();
+      reassembler.add(sliceHandshake(hello, 0, 10));
+      const sizeWhilePartial = reassembler.size;
+
+      // Act
+      // 部分受信中のメッセージの完全版を投入する
+      const result = reassembler.add(hello);
+
+      // Assert
+      // 完全版がそのまま返り、同じメッセージの部分エントリが消える
+      expect(sizeWhilePartial).toBe(1);
+      expect(result).toBe(hello);
+      expect(reassembler.size).toBe(0);
+      expect(reassembler.bufferedBytes).toBe(0);
+    });
+
+    test("counts a fragment repeated 1,000 times as one range", () => {
+      // Arrange
+      const hello = createHello();
+      const [first, ...rest] = fragmentHandshake(hello, 256);
+      const reassembler = createDtls13Reassembler();
+
+      // Act
+      // 同じ断片を 1,000 回投入してから残りの断片を投入する
+      const repeated = addAllFragments(
+        reassembler,
+        Array.from({ length: 1000 }, () => first),
+      );
+      const results = addAllFragments(reassembler, rest);
+
+      // Assert
+      // 重複は範囲を増やさないので範囲数の上限 (64) で破棄されず、残りで完成する
+      expect(repeated.every((r) => r === undefined)).toBe(true);
+      expect(results.at(-1)?.serialize()).toEqual(hello.serialize());
+      expect(reassembler.size).toBe(0);
+    });
+
+    test("completes a message retransmitted at other boundaries (0-100, 50-150, 100-end)", () => {
+      // Arrange
+      const hello = createHello();
+      const reassembler = createDtls13Reassembler();
+
+      // Act
+      // 境界の異なる再送を重ねて投入する
+      const results = [
+        reassembler.add(sliceHandshake(hello, 0, 100)),
+        reassembler.add(sliceHandshake(hello, 50, 150)),
+        reassembler.add(sliceHandshake(hello, 100, hello.length)),
+      ];
+
+      // Assert
+      // 最後の断片で全バイトがそろい、元と同じメッセージになる
+      expect(results.slice(0, 2)).toEqual([undefined, undefined]);
+      expect(results[2]?.serialize()).toEqual(hello.serialize());
     });
 
     test("accepts duplicate fragments and fragments split at other boundaries when the bytes match", () => {
@@ -460,6 +526,26 @@ describe("record/message/reassembler", () => {
       expect(reassembler.bufferedBytes).toBe(50);
     });
 
+    test("evictExpired() discards expired partial messages", () => {
+      // Arrange
+      const clock = { now: 0 };
+      const reassembler = new HandshakeReassembler({
+        entryLifetimeMs: 1000,
+        now: () => clock.now,
+      });
+      reassembler.add(createPartialFragment(clock, 0, 100));
+
+      // Act
+      // 寿命を超えたあと、断片を投入せずに期限切れの掃除だけを行う
+      clock.now = 2000;
+      reassembler.evictExpired();
+
+      // Assert
+      // 期限切れの部分メッセージが捨てられ、確保バイト数も戻る
+      expect(reassembler.size).toBe(0);
+      expect(reassembler.bufferedBytes).toBe(0);
+    });
+
     test("clear() discards every partial message", () => {
       // Arrange
       const hello = createHello();
@@ -474,6 +560,197 @@ describe("record/message/reassembler", () => {
       // バッファが空になる
       expect(reassembler.size).toBe(0);
       expect(reassembler.bufferedBytes).toBe(0);
+    });
+  });
+  describe("DTLS 1.3 options", () => {
+    test("refuse-new keeps the buffered messages and drops the new one", () => {
+      // Arrange
+      const clock = { now: 0 };
+      const reassembler = createDtls13Reassembler(clock);
+      const buffered = Array.from(
+        { length: MAX_FRAGMENT_BUFFER_MESSAGES },
+        (_, seq) => createPartialFragment(clock, seq, 100),
+      );
+      addAllFragments(reassembler, buffered);
+
+      // Act
+      // 上限 (8 件) に達した状態で新しい部分メッセージを投入する
+      const result = reassembler.addFrom(
+        createPartialFragment(clock, MAX_FRAGMENT_BUFFER_MESSAGES, 100),
+        0,
+        { key: "attacker", wireBytes: 26 },
+      );
+
+      // Assert
+      // 新しいメッセージは例外なく捨てられ、既存の 8 件は追い出されない
+      expect(result).toEqual({ buffered: false, sourceWireBytes: 0 });
+      expect(reassembler.size).toBe(MAX_FRAGMENT_BUFFER_MESSAGES);
+      expect(reassembler.bufferedBytes).toBe(
+        MAX_FRAGMENT_BUFFER_MESSAGES * 100,
+      );
+    });
+
+    test("refuse-new keeps the buffered bytes within maxBufferedBytes", () => {
+      // Arrange
+      const clock = { now: 0 };
+      const reassembler = createDtls13Reassembler(clock);
+      const length = 60 * 1024;
+
+      // Act
+      // 60 KiB の部分メッセージを 3 件投入する（合計 180 KiB）
+      addAllFragments(reassembler, [
+        createPartialFragment(clock, 0, length),
+        createPartialFragment(clock, 1, length),
+        createPartialFragment(clock, 2, length),
+      ]);
+
+      // Assert
+      // 上限 128 KiB に収まる 2 件だけが残る
+      expect(reassembler.size).toBe(2);
+      expect(reassembler.bufferedBytes).toBe(2 * length);
+      expect(reassembler.bufferedBytes).toBeLessThanOrEqual(
+        MAX_FRAGMENT_BUFFER_BYTES,
+      );
+    });
+
+    test("discards only the inconsistent message, without an exception, and a correct retransmission completes it", () => {
+      // Arrange
+      const hello = createHello();
+      const other = createHello();
+      other.message_seq = 1;
+      const reassembler = createDtls13Reassembler();
+      reassembler.add(sliceHandshake(hello, 0, 100));
+      reassembler.add(sliceHandshake(other, 0, 100));
+      const tampered = Buffer.from(hello.fragment.subarray(50, 150));
+      tampered[0] ^= 0xff;
+
+      // Act
+      // 受信済みのバイトと食い違う断片を投入し、その後に正しい再送を投入する
+      const conflicting = reassembler.add(
+        sliceHandshake(hello, 50, 150, tampered),
+      );
+      const sizeAfterConflict = reassembler.size;
+      const retransmitted = addAllFragments(
+        reassembler,
+        fragmentHandshake(hello, 100),
+      );
+
+      // Assert
+      // 食い違ったメッセージだけが例外なしに捨てられ、別メッセージは残る
+      expect(conflicting).toBeUndefined();
+      expect(sizeAfterConflict).toBe(1);
+      // 正しい再送で完成する
+      expect(retransmitted.at(-1)?.serialize()).toEqual(hello.serialize());
+    });
+
+    test("discards a message with more than MAX_FRAGMENT_RANGES_PER_MESSAGE gaps, and the buffer stays within its limits", () => {
+      // Arrange
+      const hello = createLargeClientHelloHandshake({
+        random: new DtlsRandom(),
+        keyShareLength: 1200,
+      });
+      const reassembler = createDtls13Reassembler();
+      const everyOther = fragmentHandshake(hello, 4).filter(
+        (_, i) => i % 2 === 0,
+      );
+
+      // Act
+      // 1 バイトずつ隙間を空けた断片を、上限 + 1 個の範囲になるまで投入する
+      addAllFragments(
+        reassembler,
+        everyOther.slice(0, MAX_FRAGMENT_RANGES_PER_MESSAGE),
+      );
+      const sizeAtLimit = reassembler.size;
+      const over = reassembler.add(
+        everyOther[MAX_FRAGMENT_RANGES_PER_MESSAGE]!,
+      );
+
+      // Assert
+      // 64 範囲までは保持し、65 範囲目でメッセージを破棄する（例外にしない）
+      expect(sizeAtLimit).toBe(1);
+      expect(over).toBeUndefined();
+      expect(reassembler.size).toBe(0);
+      expect(reassembler.bufferedBytes).toBe(0);
+    });
+
+    test("create lifetime expires a partial message that keeps receiving fragments", () => {
+      // Arrange
+      const clock = { now: 0 };
+      const reassembler = createDtls13Reassembler(clock);
+      const hello = createHello();
+      const fragments = fragmentHandshake(hello, 10);
+
+      // Act
+      // 寿命 (30 秒) 未満の間隔で断片を送り続け、作成から 30 秒を超えてから最後の断片を入れる
+      const results = fragments.map((fragment, i) => {
+        clock.now = i === fragments.length - 1 ? 30_001 : i;
+        return reassembler.add(fragment);
+      });
+
+      // Assert
+      // 作成時刻から寿命を数えるので、更新が続いていても期限切れで完成しない
+      expect(results.every((r) => r === undefined)).toBe(true);
+      expect(reassembler.size).toBe(1);
+    });
+
+    test("sums the wire bytes of each source, duplicates included", () => {
+      // Arrange
+      const hello = createHello();
+      const [first, second, ...rest] = fragmentHandshake(hello, 100);
+      const reassembler = createDtls13Reassembler();
+      const wire = (fragment: FragmentedHandshake) => ({
+        wireBytes: 13 + 12 + fragment.fragment_length,
+      });
+
+      // Act
+      // A が 1 個目を 2 回、B が 2 個目を送り、A が残りを送って完成させる
+      reassembler.addFrom(first!, 0, { key: "A", ...wire(first!) });
+      reassembler.addFrom(first!, 0, { key: "A", ...wire(first!) });
+      reassembler.addFrom(second!, 0, { key: "B", ...wire(second!) });
+      const results = rest.map((fragment) =>
+        reassembler.addFrom(fragment, 0, { key: "A", ...wire(fragment) }),
+      );
+
+      // Assert
+      // 完成時は A が送った全断片（重複を含む）のワイヤ長の合計を返し、B の分は含めない
+      const completed = results.at(-1)!;
+      expect(completed.message?.serialize()).toEqual(hello.serialize());
+      expect(completed.buffered).toBe(true);
+      expect(completed.sourceWireBytes).toBe(
+        [first!, first!, ...rest].reduce(
+          (sum, fragment) => sum + wire(fragment).wireBytes,
+          0,
+        ),
+      );
+      // 未完成の間と未分割メッセージでは 0
+      expect(results.slice(0, -1).map((r) => r.sourceWireBytes)).toEqual(
+        rest.slice(0, -1).map(() => 0),
+      );
+      expect(reassembler.addFrom(hello, 0, { key: "A", wireBytes: 1 })).toEqual(
+        { message: hello, buffered: false, sourceWireBytes: 0 },
+      );
+    });
+
+    test("records at most maxSourcesPerMessage sources per message", () => {
+      // Arrange
+      const hello = createHello();
+      const [first, ...rest] = fragmentHandshake(hello, 100);
+      const reassembler = createDtls13Reassembler();
+
+      // Act
+      // 上限 (64) を超える数の送信元から同じ断片を受け、最後の送信元が残りを送って完成させる
+      for (let i = 0; i < MAX_FRAGMENT_SOURCES_PER_MESSAGE; i++) {
+        reassembler.addFrom(first!, 0, { key: `s${i}`, wireBytes: 10 });
+      }
+      const results = rest.map((fragment) =>
+        reassembler.addFrom(fragment, 0, { key: "late", wireBytes: 10 }),
+      );
+
+      // Assert
+      // 上限を超えた送信元は記録されないので、完成時の受信バイト数は 0（予算は当該 datagram だけ）
+      const completed = results.at(-1)!;
+      expect(completed.message?.serialize()).toEqual(hello.serialize());
+      expect(completed.sourceWireBytes).toBe(0);
     });
   });
 });

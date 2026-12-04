@@ -364,6 +364,7 @@ export class Dtls13Connection
   releaseForVersionFallback(): void {
     // DTLS 1.2 was selected: the DTLS 1.3 key shares (incl. ML-KEM keys) are dead
     this.clientKeyShares = [];
+    this.reassembler.clear();
     this.clearPendingFlight();
     this.cancelEpochPrune?.();
     this.cancelEpochPrune = undefined;

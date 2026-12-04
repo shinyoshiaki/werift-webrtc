@@ -23,12 +23,8 @@ import {
 } from "../../version";
 import { type Dtls13Host, isStaleRxGeneration } from "./host";
 import {
-  FRAGMENT_TTL_MS,
   log,
   MAX_ACK_RECORD_NUMBERS,
-  MAX_FRAGMENT_BUFFER_BYTES,
-  MAX_FRAGMENT_BUFFER_MESSAGES,
-  MAX_FRAGMENTS_PER_MESSAGE,
   MAX_HS_MESSAGE_BYTES,
   type ReceivedHandshake,
 } from "./types";
@@ -133,7 +129,9 @@ export async function handleDatagramAsync(
 
   try {
     await this.processDatagramRecords(data, rxGeneration);
+    flushDuplicateHandshakeReAck(this, rxGeneration);
   } finally {
+    this.duplicateHandshakeReAckPending = false;
     this.currentPeerKey = undefined;
     this.currentPeerAddr = undefined;
     this.currentDatagramBytes = 0;
@@ -141,6 +139,25 @@ export async function handleDatagramAsync(
     this.currentMessagePriorRxBytes = 0;
     this.currentDatagramFragmentRxBytes = 0;
   }
+}
+
+/**
+ * Re-ACK once for the already processed handshake messages (and fragments
+ * of them) the datagram carried, after its records were noted for ACK, so
+ * a datagram of many retransmitted fragments yields one ACK.
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram"
+ */
+function flushDuplicateHandshakeReAck(
+  host: Dtls13Host,
+  rxGeneration: number | undefined,
+): void {
+  if (!host.duplicateHandshakeReAckPending) return;
+  host.duplicateHandshakeReAckPending = false;
+  if (host.closed || isStaleRxGeneration(host, rxGeneration)) return;
+  void host
+    .sendAck()
+    .then(() => completeServerHandshakeIfAcked(host))
+    .catch((e) => log("re-ACK on dup handshake failed", e));
 }
 
 /** Parse and dispatch all records in one UDP datagram. */
@@ -855,7 +872,19 @@ export async function processHandshakeBytes(
       log("drop disallowed epoch-0 handshake", hs.msg_type);
       continue;
     }
-    const complete = this.reassemble(hs);
+    // A retransmission (or a fragment of one) of a message already processed:
+    // only re-ACK. Buffering it would keep a partial copy until the TTL and
+    // fill the buffer with flights that are already done.
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram"
+    if (isProcessedHandshake(this, hs)) {
+      this.duplicateHandshakeReAckPending = true;
+      accepted = true;
+      continue;
+    }
+    const { complete, buffered } = this.reassemble(hs, epoch);
+    // A dropped fragment is not acknowledged, so the peer retransmits it
+    // (RFC 9147 §7: only processed or buffered handshake data is ACKed).
+    if (!complete && !buffered) continue;
     accepted = true;
     if (complete) {
       // Queue by message_seq for reorder safety (RFC 9147 §5.2)
@@ -888,6 +917,33 @@ export function isAllowedHandshake(
   return true;
 }
 
+/**
+ * The handshake message (or fragment) was already processed: its
+ * message_seq is below the next expected one. An unassociated server waiting
+ * for a ClientHello is the exception: a new ClientHello is a fresh attempt
+ * from any source (see {@link enqueueHandshake}), so it is reassembled.
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragmented new ClientHello1 of an unassociated server is still reassembled"
+ */
+function isProcessedHandshake(
+  host: Dtls13Host,
+  hs: FragmentedHandshake,
+): boolean {
+  if (hs.message_seq >= host.nextReceiveSeq) return false;
+  return !isFreshClientHelloAttempt(host, hs);
+}
+
+function isFreshClientHelloAttempt(
+  host: Dtls13Host,
+  hs: FragmentedHandshake,
+): boolean {
+  return (
+    host.role === "server" &&
+    !host.expectedPeerKey() &&
+    hs.msg_type === HandshakeType.client_hello_1 &&
+    host.hsPhase === "wait_client_hello"
+  );
+}
+
 export async function enqueueHandshake(
   this: Dtls13Host,
 
@@ -903,12 +959,7 @@ export async function enqueueHandshake(
   let rewound:
     | { nextReceiveSeq: number; inbox: [number, ReceivedHandshake][] }
     | undefined;
-  if (
-    this.role === "server" &&
-    !this.expectedPeerKey() &&
-    hs.msg_type === HandshakeType.client_hello_1 &&
-    this.hsPhase === "wait_client_hello"
-  ) {
+  if (isFreshClientHelloAttempt(this, hs)) {
     if (hs.message_seq < this.nextReceiveSeq) {
       rewound = {
         nextReceiveSeq: this.nextReceiveSeq,
@@ -920,10 +971,9 @@ export async function enqueueHandshake(
   }
   const seq = hs.message_seq;
   if (seq < this.nextReceiveSeq) {
-    // Duplicate handshake message (flight retransmit) — re-ACK so sender advances
-    void this.sendAck()
-      .then(() => completeServerHandshakeIfAcked(this))
-      .catch((e) => log("re-ACK on dup handshake failed", e));
+    // Duplicate handshake message (flight retransmit) — re-ACK (once per
+    // datagram, after its records were noted) so the sender advances
+    this.duplicateHandshakeReAckPending = true;
     return;
   }
   if (seq > this.nextReceiveSeq) {
@@ -959,23 +1009,25 @@ export async function enqueueHandshake(
 }
 
 export function evictExpiredFragments(this: Dtls13Host): void {
-  const now = Date.now();
-  for (const [key, entry] of this.fragmentBuffer) {
-    if (now - entry.createdAt > FRAGMENT_TTL_MS) {
-      // Accounting charges `total` when the entry is created (see reassemble).
-      // coveredBytes tracks filled range for diagnostics; free with total.
-      this.fragmentBufferBytes -= entry.total;
-      this.fragmentBuffer.delete(key);
-    }
-  }
-  if (this.fragmentBufferBytes < 0) this.fragmentBufferBytes = 0;
+  this.reassembler.evictExpired();
 }
 
+/**
+ * Hand one handshake fragment of a record of `epoch` to the reassembler.
+ * A fragment header that contradicts itself (length over the limit, body
+ * length, range beyond the message) is a broken peer: it throws, which is
+ * fatal in an authenticated record and a silent drop at epoch 0. A
+ * well-formed fragment never throws: a repeated or overlapping one merges
+ * into the received ranges, and an inconsistent one or one over a buffer
+ * limit is dropped (`buffered: false`) with a debug log, so a retransmitting
+ * peer is never cut off (the 1.2 policy).
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts
+ */
 export function reassemble(
   this: Dtls13Host,
   hs: FragmentedHandshake,
-): FragmentedHandshake | null {
-  // Strict range checks on every fragment
+  epoch: number,
+): { complete: FragmentedHandshake | null; buffered: boolean } {
   if (hs.length < 0 || hs.length > MAX_HS_MESSAGE_BYTES) {
     throw new Error(
       `handshake message length ${hs.length} exceeds limit ${MAX_HS_MESSAGE_BYTES}`,
@@ -994,87 +1046,23 @@ export function reassemble(
     );
   }
 
-  if (hs.fragment_length === hs.length && hs.fragment_offset === 0) {
-    return hs;
-  }
-
-  this.evictExpiredFragments();
-
-  const key = `${hs.msg_type}:${hs.message_seq}:${hs.length}`;
-  let entry = this.fragmentBuffer.get(key);
-  if (!entry) {
-    if (this.fragmentBuffer.size >= MAX_FRAGMENT_BUFFER_MESSAGES) {
-      throw new Error("fragment buffer: too many incomplete messages");
-    }
-    if (this.fragmentBufferBytes + hs.length > MAX_FRAGMENT_BUFFER_BYTES) {
-      throw new Error("fragment buffer: total bytes exceeded");
-    }
-    entry = {
-      parts: [],
-      total: hs.length,
-      createdAt: Date.now(),
-      coveredBytes: 0,
-      rxBytesByPeer: new Map(),
-    };
-    this.fragmentBuffer.set(key, entry);
-    this.fragmentBufferBytes += hs.length;
-  }
-
-  if (entry.parts.length >= MAX_FRAGMENTS_PER_MESSAGE) {
-    throw new Error("fragment buffer: too many fragments for one message");
-  }
-
-  // Reject conflicting overlaps; allow exact retransmission of same bytes
-  for (const prev of entry.parts) {
-    const a0 = prev.fragment_offset;
-    const a1 = prev.fragment_offset + prev.fragment_length;
-    const b0 = hs.fragment_offset;
-    const b1 = hs.fragment_offset + hs.fragment_length;
-    const overlapStart = Math.max(a0, b0);
-    const overlapEnd = Math.min(a1, b1);
-    if (overlapStart < overlapEnd) {
-      for (let i = overlapStart; i < overlapEnd; i++) {
-        const prevByte = prev.fragment[i - a0];
-        const newByte = hs.fragment[i - b0];
-        if (prevByte !== newByte) {
-          throw new Error("overlapping fragment with conflicting data");
-        }
-      }
-    }
-  }
-
-  entry.parts.push(hs);
-  const source = this.currentPeerKey ?? "unknown";
-  const priorFromSource = entry.rxBytesByPeer.get(source) ?? 0;
   // DTLSPlaintext header (13) + handshake header (12) + fragment
-  const fragmentRxBytes = 13 + 12 + hs.fragment_length;
-  entry.rxBytesByPeer.set(source, priorFromSource + fragmentRxBytes);
-  this.currentDatagramFragmentRxBytes += fragmentRxBytes;
-
-  // Coverage check + keep coveredBytes in sync for diagnostics / accounting
-  const covered = new Uint8Array(entry.total);
-  let coveredCount = 0;
-  for (const p of entry.parts) {
-    for (let i = 0; i < p.fragment_length; i++) {
-      const idx = p.fragment_offset + i;
-      if (!covered[idx]) {
-        covered[idx] = 1;
-        coveredCount++;
-      }
-    }
+  const wireBytes = 13 + 12 + hs.fragment_length;
+  const result = this.reassembler.addFrom(hs, epoch, {
+    key: this.currentPeerKey ?? "unknown",
+    wireBytes,
+  });
+  if (!result.buffered) {
+    // Unfragmented message (or a dropped fragment): no prior bytes
+    return { complete: result.message ?? null, buffered: false };
   }
-  entry.coveredBytes = coveredCount;
-  if (coveredCount < entry.total) return null;
-
-  this.fragmentBuffer.delete(key);
+  this.currentDatagramFragmentRxBytes += wireBytes;
+  if (!result.message) return { complete: null, buffered: true };
   // Fragments received in this very datagram are already part of
   // currentDatagramBytes: count only the ones from earlier datagrams.
   this.currentMessagePriorRxBytes = Math.max(
     0,
-    priorFromSource + fragmentRxBytes - this.currentDatagramFragmentRxBytes,
+    result.sourceWireBytes - this.currentDatagramFragmentRxBytes,
   );
-  // Free the reservation charged at entry creation (full message length)
-  this.fragmentBufferBytes -= entry.total;
-  if (this.fragmentBufferBytes < 0) this.fragmentBufferBytes = 0;
-  return FragmentedHandshake.assemble(entry.parts);
+  return { complete: result.message, buffered: true };
 }

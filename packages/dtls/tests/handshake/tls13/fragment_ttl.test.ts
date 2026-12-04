@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { UdpTransport } from "../../../../common/src";
 import { SessionType } from "../../../src/cipher/suites/abstract";
 import { Dtls13Connection } from "../../../src/engine/v1_3/connection";
@@ -8,10 +8,15 @@ import { FragmentedHandshake } from "../../../src/record/message/fragment";
 import { certPem, keyPem } from "../../fixture";
 
 /**
- * Fragment buffer accounting: on create we reserve `total` bytes;
- * on TTL expiry we must free `total` (not coveredBytes which starts at 0).
+ * Fragment buffer accounting of the DTLS 1.3 engine: a partial message
+ * reserves its full length; expiry (FRAGMENT_TTL_MS from the first fragment)
+ * frees it.
  */
 describe("security bounds: fragment TTL accounting", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   test("expired incomplete fragments free reserved bytes", async () => {
     // Arrange: 前提を準備する
     const transport = await UdpTransport.init("udp4");
@@ -24,45 +29,41 @@ describe("security bounds: fragment TTL accounting", () => {
       },
       SessionType.SERVER,
     );
-    const eng = server as any;
-    // Build an incomplete handshake fragment (first half only)
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
     const total = 100;
-    const part = new FragmentedHandshake(
-      HandshakeType.certificate_11,
-      total,
-      0,
-      0,
-      40,
-      Buffer.alloc(40, 0xab),
-    );
-    // Act: フラグメント処理を検証する
-    const incomplete = eng.reassemble(part);
-    expect(incomplete).toBeNull();
-    expect(eng.fragmentBuffer.size).toBe(1);
-    expect(eng.fragmentBufferBytes).toBe(total);
+    const fragment = (message_seq: number, fill: number) =>
+      new FragmentedHandshake(
+        HandshakeType.certificate_11,
+        total,
+        message_seq,
+        0,
+        40,
+        Buffer.alloc(40, fill),
+      );
 
-    // Age the entry past TTL
-    const key = [...eng.fragmentBuffer.keys()][0];
-    eng.fragmentBuffer.get(key).createdAt = Date.now() - FRAGMENT_TTL_MS - 1;
+    // Act: 前半だけの断片を再構成に渡す
+    const incomplete = server.reassemble(fragment(0, 0xab), 2);
 
-    // Act: フラグメント処理を検証する
-    eng.evictExpiredFragments();
+    // Assert: 未完成のまま全長分を確保する
+    expect(incomplete).toEqual({ complete: null, buffered: true });
+    expect(server.reassembler.size).toBe(1);
+    expect(server.reassembler.bufferedBytes).toBe(total);
 
-    // Assert: フラグメント処理を検証する
-    expect(eng.fragmentBuffer.size).toBe(0);
-    expect(eng.fragmentBufferBytes).toBe(0);
+    // Act: 寿命を過ぎてから期限切れの掃除を行う
+    now += FRAGMENT_TTL_MS + 1;
+    server.evictExpiredFragments();
 
-    // Act: フラグメント処理を検証する
-    const part2 = new FragmentedHandshake(
-      HandshakeType.certificate_11,
-      total,
-      1,
-      0,
-      40,
-      Buffer.alloc(40, 0xcd),
-    );
-    expect(eng.reassemble(part2)).toBeNull();
-    expect(eng.fragmentBufferBytes).toBe(total);
+    // Assert: エントリと確保バイト数が解放される
+    expect(server.reassembler.size).toBe(0);
+    expect(server.reassembler.bufferedBytes).toBe(0);
+
+    // Act: 別メッセージの断片を渡す
+    const next = server.reassemble(fragment(1, 0xcd), 2);
+
+    // Assert: 新しいエントリだけが全長分を確保する
+    expect(next.complete).toBeNull();
+    expect(server.reassembler.bufferedBytes).toBe(total);
 
     server.close();
   });

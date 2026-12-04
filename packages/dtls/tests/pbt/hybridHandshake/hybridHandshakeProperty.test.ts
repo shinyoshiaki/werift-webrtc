@@ -30,7 +30,9 @@ import {
  * 1200, so the ~1.5 KB hybrid ClientHello and ~1.2 KB ServerHello span
  * several datagrams), with each direction impaired for the first 2 s (at most
  * 1..4 datagrams lost per direction, so retransmission recovers; epoch-0
- * handshake records re-cut into 40..400-byte fragments; the variant and the
+ * handshake records re-cut into 40..400-byte fragments; half of the paths
+ * repeat their first partial epoch-0 fragment 65..200 times, past the
+ * reassembler's 64-range limit; the variant and the
  * address validation cycle with the seed, so 8 consecutive seeds cover every
  * pair),
  * - both sides connect without any error, once each, with the variant's
@@ -143,6 +145,7 @@ describe("DTLS 1.3 hybrid key exchange handshake under random impairment (proper
           count("duplicated", c.duplicated);
           count("reordered", c.reordered);
           count("refragmented", c.refragmented);
+          count("duplicate burst", c.burst);
         }
         count(`variant ${scenario.variant}`);
         count(`addressValidation ${scenario.addressValidation}`);
@@ -166,13 +169,14 @@ describe("DTLS 1.3 hybrid key exchange handshake under random impairment (proper
   );
 
   test.skipIf(seedSelected)(
-    "the seeds lost, duplicated, reordered and re-fragmented datagrams across every variant and mtu",
+    "the seeds lost, duplicated, burst-duplicated, reordered and re-fragmented datagrams across every variant and mtu",
     () => {
       const keys = [
         "lost",
         "duplicated",
         "reordered",
         "refragmented",
+        "duplicate burst",
         "fragmented ClientHello",
         "HelloRetryRequest",
         ...Object.keys(GROUP_VARIANTS).map((v) => `variant ${v}`),

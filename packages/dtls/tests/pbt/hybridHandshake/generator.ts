@@ -57,6 +57,12 @@ export type PathImpairment = {
   refragment: number;
   /** Each datagram is delivered after a random delay in `[0, reorderMs)`. */
   reorderMs: number;
+  /**
+   * Extra copies (65..200, above the reassembler's 64-range limit, or 0) of
+   * the first datagram that carries a partial epoch-0 handshake fragment,
+   * delivered before it.
+   */
+  duplicateBurst: number;
   /** Upper bound of datagrams this direction loses (retransmission recovers). */
   maxLost: number;
 };
@@ -77,6 +83,7 @@ const drawPath = (random: SeededRandom): PathImpairment => ({
   refragment: random.chance(0.5) ? random.between(0.2, 1) : 0,
   reorderMs: random.chance(0.6) ? random.int(1, 40) : 0,
   maxLost: random.int(1, 4),
+  duplicateBurst: random.chance(0.5) ? random.int(65, 200) : 0,
 });
 
 const VARIANTS = Object.keys(GROUP_VARIANTS) as GroupVariant[];
@@ -253,9 +260,26 @@ const refragment = (random: SeededRandom, datagram: Buffer): Buffer[] => {
   return out;
 };
 
+/** The datagram carries an epoch-0 handshake fragment shorter than its message. */
+const carriesPartialEpoch0Fragment = (datagram: Buffer) =>
+  splitDtls13Records(datagram).some((record) => {
+    if (
+      record.kind !== "plaintext" ||
+      record.contentType !== ContentType.handshake ||
+      record.epoch !== 0 ||
+      record.fragment.length < 12
+    ) {
+      return false;
+    }
+    const hs = FragmentedHandshake.deSerialize(record.fragment);
+    return hs.fragment_length < hs.length;
+  });
+
 /**
  * Impair what `transport` sends until `activeUntil()` is false (at most
- * `path.maxLost` datagrams are lost, so the retransmission timers recover);
+ * `path.maxLost` datagrams are lost, so the retransmission timers recover;
+ * the first datagram with a partial epoch-0 handshake fragment is repeated
+ * `path.duplicateBurst` times ahead of itself);
  * afterwards every datagram is delivered once, in order. Every sent datagram
  * is still recorded in `transport.sent` before the impairment.
  */
@@ -265,7 +289,13 @@ export const impairPath = (
   random: SeededRandom,
   activeUntil: () => boolean,
 ) => {
-  const counts = { lost: 0, duplicated: 0, reordered: 0, refragmented: 0 };
+  const counts = {
+    lost: 0,
+    duplicated: 0,
+    reordered: 0,
+    refragmented: 0,
+    burst: 0,
+  };
   let index = 0;
   transport.send = async (data: Buffer) => {
     transport.sent.push(data);
@@ -299,6 +329,17 @@ export const impairPath = (
     if (random.chance(path.duplicate)) {
       counts.duplicated++;
       datagrams = [...datagrams, ...datagrams];
+    }
+    const partial =
+      path.duplicateBurst > 0 && counts.burst === 0
+        ? datagrams.find(carriesPartialEpoch0Fragment)
+        : undefined;
+    if (partial) {
+      counts.burst++;
+      datagrams = [
+        ...Array.from({ length: path.duplicateBurst }, () => partial),
+        ...datagrams,
+      ];
     }
     for (const datagram of datagrams) {
       const jitter = path.reorderMs > 0 ? random.int(0, path.reorderMs) : 0;

@@ -110,7 +110,10 @@ export interface Dtls13HostMethods {
   ): void;
   isAllowedHandshake(msgType: number, epoch: number): boolean;
   evictExpiredFragments(): void;
-  reassemble(hs: FragmentedHandshake): FragmentedHandshake | null;
+  reassemble(
+    hs: FragmentedHandshake,
+    epoch: number,
+  ): { complete: FragmentedHandshake | null; buffered: boolean };
   buildHelloRetryRequestBody(
     group: number | undefined,
     cookie?: Buffer,

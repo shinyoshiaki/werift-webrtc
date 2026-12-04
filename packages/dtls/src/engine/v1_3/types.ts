@@ -9,6 +9,7 @@ import { debug } from "../../imports/common";
 import type { SrtpProfile } from "../../imports/rtp";
 import type { AddressValidationMode, PeerIdentityMode } from "../../peer";
 import type { FragmentedHandshake } from "../../record/message/fragment";
+import type { HandshakeReassemblerOptions } from "../../record/message/reassembler";
 import type { DtlsVersion } from "../../version";
 
 /** Anti-amplification: server may send at most 3× received before address validated. */
@@ -30,12 +31,43 @@ export {
 export const MAX_PRE_COOKIE_ATTEMPTS = 64;
 export const PRE_COOKIE_ATTEMPT_TTL_MS = 30_000;
 
-/** Fragment reassembly limits (RFC 9147: bound memory against abuse). */
+/**
+ * Fragment reassembly limits (RFC 9147: bound memory against abuse), passed
+ * to the shared `HandshakeReassembler` (`Dtls13ConnectionBase.reassembler`).
+ * A message over a limit is dropped, never answered with an alert.
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "the hybrid ClientHello / ServerHello and a 16 KB certificate chain fit the limits"
+ */
 export const MAX_HS_MESSAGE_BYTES = 64 * 1024;
+/** Partial messages; a new one beyond this is dropped (`onFull: "refuse-new"`). */
 export const MAX_FRAGMENT_BUFFER_MESSAGES = 8;
 export const MAX_FRAGMENT_BUFFER_BYTES = 128 * 1024;
-export const MAX_FRAGMENTS_PER_MESSAGE = 64;
+/**
+ * Disjoint received byte ranges of one message. Adjacent and repeated
+ * fragments merge, so in-order fragments count as one range.
+ */
+export const MAX_FRAGMENT_RANGES_PER_MESSAGE = 64;
+/** Sources whose bytes are recorded per message (anti-amplification budget). */
+export const MAX_FRAGMENT_SOURCES_PER_MESSAGE = 64;
+/** Lifetime of a partial message, from its first fragment. */
 export const FRAGMENT_TTL_MS = 30_000;
+
+/**
+ * `HandshakeReassembler` options of the DTLS 1.3 engine. A new partial
+ * message beyond the limits is refused rather than evicting a buffered one
+ * (an unvalidated source must not push out another source's ClientHello),
+ * and the lifetime counts from the first fragment (a source trickling
+ * fragments cannot keep a message alive).
+ */
+export const DTLS13_REASSEMBLER_OPTIONS = Object.freeze({
+  maxMessageLength: MAX_HS_MESSAGE_BYTES,
+  maxEntries: MAX_FRAGMENT_BUFFER_MESSAGES,
+  maxBufferedBytes: MAX_FRAGMENT_BUFFER_BYTES,
+  maxRangesPerMessage: MAX_FRAGMENT_RANGES_PER_MESSAGE,
+  maxSourcesPerMessage: MAX_FRAGMENT_SOURCES_PER_MESSAGE,
+  entryLifetimeMs: FRAGMENT_TTL_MS,
+  onFull: "refuse-new",
+  lifetimeFrom: "create",
+} satisfies HandshakeReassemblerOptions);
 
 /** Post-handshake / KeyUpdate epoch retention (time + count). */
 export const MAX_RETAINED_APP_EPOCHS = 4;

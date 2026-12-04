@@ -7,7 +7,7 @@ import {
   deriveClientSharedSecret,
 } from "../../src/cipher/tls13/keyExchange";
 import { Dtls13Connection } from "../../src/engine/v1_3/connection";
-import { MAX_FRAGMENTS_PER_MESSAGE } from "../../src/engine/v1_3/types";
+import { MAX_FRAGMENT_RANGES_PER_MESSAGE } from "../../src/engine/v1_3/types";
 import {
   createDtlsClientInternal,
   createDtlsServerInternal,
@@ -520,7 +520,7 @@ describe("e2e/self13 hybrid key exchange: cookie HRR, fragmentation and impairme
         );
         expect(chFragments).toBeGreaterThanOrEqual(2);
         expect(Math.ceil(1600 / (mtu - 25))).toBeLessThanOrEqual(
-          MAX_FRAGMENTS_PER_MESSAGE,
+          MAX_FRAGMENT_RANGES_PER_MESSAGE,
         );
         expect(
           epoch0FragmentCount(pair.serverTransport.sent, SERVER_HELLO),

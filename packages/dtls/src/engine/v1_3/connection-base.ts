@@ -20,6 +20,7 @@ import { DtlsRandom } from "../../handshake/random";
 import { Event } from "../../imports/common";
 import type { SrtpProfile } from "../../imports/rtp";
 import type { FragmentedHandshake } from "../../record/message/fragment";
+import { HandshakeReassembler } from "../../record/message/reassembler";
 import {
   createEpochProtection,
   type EpochProtection,
@@ -39,6 +40,7 @@ import { HandshakeTranscript } from "./transcript";
 import {
   type AddressValidationMode,
   associationHasPeerAuth,
+  DTLS13_REASSEMBLER_OPTIONS,
   type Dtls13Options,
   type DtlsReadiness,
   EARLY_DATA_LIMITS,
@@ -242,23 +244,13 @@ export class Dtls13ConnectionBase {
    * server's HRR selected_group when the client's share is unacceptable.
    */
   readonly groups: Dtls13NamedGroups[];
-  fragmentBuffer = new Map<
-    string,
-    {
-      parts: FragmentedHandshake[];
-      total: number;
-      createdAt: number;
-      coveredBytes: number;
-      /**
-       * Wire bytes (record + handshake headers + fragment) of the fragments
-       * each source sent for this message, for the anti-amplification budget
-       * of the reply to a fragmented ClientHello (at most
-       * MAX_FRAGMENTS_PER_MESSAGE sources).
-       */
-      rxBytesByPeer: Map<string, number>;
-    }
-  >();
-  fragmentBufferBytes = 0;
+  /**
+   * Partial handshake messages (RFC 9147 §5.5), with the reassembler of
+   * DTLS 1.2 and the limits of {@link DTLS13_REASSEMBLER_OPTIONS}. Cleared on
+   * teardown and version fallback.
+   * Test: tests/handshake/tls13/fragment_reassembly.test.ts
+   */
+  readonly reassembler = new HandshakeReassembler(DTLS13_REASSEMBLER_OPTIONS);
   /** Out-of-order complete handshake messages (by message_seq), with record epoch. */
   handshakeInbox = new Map<number, ReceivedHandshake>();
   nextReceiveSeq = 0;
@@ -356,6 +348,13 @@ export class Dtls13ConnectionBase {
    * a fragment that arrives in the completing datagram is counted once.
    */
   currentDatagramFragmentRxBytes = 0;
+  /**
+   * A retransmitted handshake message (or a fragment of one) that was
+   * already processed arrived in the current datagram: re-ACK once after
+   * the datagram, however many such records it carried.
+   * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram"
+   */
+  duplicateHandshakeReAckPending = false;
   /**
    * Where to retransmit the pending flight when peer is not yet pinned
    * (e.g. server HRR with cookie before address validation).
@@ -976,6 +975,7 @@ export class Dtls13ConnectionBase {
 
   teardownAssociation(opts?: { closeTransport?: boolean }): void {
     if (this.closed) return;
+    this.reassembler.clear();
     // Ensure onClosing ran even if teardown is called without beginGracefulClose.
     this.beginGracefulClose();
     this.closed = true;
@@ -1193,6 +1193,7 @@ export class Dtls13ConnectionBase {
    * Does not fire onError/onClose (association owns public lifecycle).
    */
   hardDisposeResources(): void {
+    this.reassembler.clear();
     this.clearPendingFlight();
     this.clearEarlyAppData();
     this.cancelEpochPrune?.();
