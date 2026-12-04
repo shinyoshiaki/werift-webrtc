@@ -3,7 +3,7 @@
 親: X25519MLKEM768 チケット（#572、ticket 3249f87e）。Pion DTLS メンテナの記事「How hard could implementing DTLS 1.3 possibly be?」（https://joturk.net/posts/dtls 、2026-11-06）の論点をもとに werift を監査した結果のうち、記事の 4・5 番に当たる 2 件を扱う。
 
 > **調査基準リビジョン**: `731be56bd`（このチケットブランチの HEAD。コードは監査時の `e4b122fdb` と同じ）。以下の行番号はこのリビジョンの値。
-> 2 件は独立している。**パート 1（再構成）を先に入れる**と、パート 2 で CH2 が断片化される経路（HRR 後の hybrid CH）の土台が安定する。
+> 3 つのパートで構成する。**パート 0（Playwright の最新化）を最初に単独のコミットで入れ**、ブラウザの更新による差分を werift の変更と切り分ける。続けてパート 1（再構成）、パート 2（hybrid ClientHello）の順に入れる。パート 1 を先に入れると、パート 2 で CH2 が断片化される経路（HRR 後の hybrid CH）の土台が安定する。
 
 ---
 
@@ -12,11 +12,59 @@
 ### 目的
 1. **DTLS 1.3 の再構成**: 正当な相手が送った重複断片・再送で接続が切れないようにする。上限は DoS 耐性のために残すが、超えたときは「そのメッセージを捨てる」にとどめ、接続を fatal alert で切らない（DTLS 1.2 の `HandshakeReassembler` と同じ方針）。
 2. **hybrid ClientHello の相互運用性**: `"hybrid-preferred"` の werift client が、断片化された最初の ClientHello（CH1）を受け付けないサーバ（wolfSSL のデフォルト、組み込み機器に多い）とも接続できるようにする。あわせて、dual-stack（`[1.3, 1.2]`）+ hybrid の cookie ClientHello を MTU 内に収める。
+3. **Playwright の最新化**: ブラウザ E2E を、現行の stable に近いブラウザ（Firefox 159 / Chromium 159）で実行する。Playwright 1.64.1 の Firefox 157 は、hybrid の share を送る古い既定のままで、現行の Firefox（158 以降）と動作が違う（3.4 の 1）。
 
 ### 背景
 - 記事の 4 番（断片の再構成）: OpenSSL 系の実装（OvenMediaEngine）は 256 B の小さい断片を使う。ロスと再送が重なると同じ断片が何度も届く。
 - 記事の 5 番（hybrid CH の大きさ）: Pion は素の X25519 の share を先に置き、サーバが PQ を望むときだけ HelloRetryRequest（HRR）で ML-KEM を求めてもらう方式にした（pion/dtls PR #1289 / #1292）。理由は wolfSSL がデフォルトで断片化された CH1 を拒否するため。early data を使うクライアントだけは ML-KEM を先にする（werift は 0-RTT を送らないので該当しない）。
 - Firefox も 158（2026-10）で、WebRTC の ClientHello に ML-KEM の share を載せるのをやめた（bug 2047968。大きい ClientHello が TURN relay だけの経路でハンドシェイクを止めたため）。hybrid は supported_groups に載せるだけになっている（`packages/dtls/tests/e2e/boringssl/README.md` の Firefox 節）。
+
+---
+
+## 2A. パート 0: Playwright の最新化（ユーザー依頼で追加）
+
+### 2A.1 現状（2026-12-04 に確認）
+
+| 項目 | 値 |
+| --- | --- |
+| 使用中 | `playwright` 1.64.1（lock の解決値。範囲は `^1.64.1`）→ Chromium 156.0.8078.4（revision 1248）、Firefox 157.0（1555） |
+| 最新 | `playwright` **1.65.2**（npm の `latest`）→ **Chromium 159.0.8154.6（1255）、Firefox 159.0（1572）**、WebKit 27.2 |
+| `@vitest/browser-playwright` | 5.0.5（`vitest` 5.0.5 に固定）。peerDependencies は `playwright: "*"` なので、Playwright だけを上げられる。vitest（最新 5.1.2）は**このチケットでは上げない** |
+
+`playwright` を宣言している場所（それぞれ lock を持つ。`doc/_media/...` は生成物なので `npm run doc` で再生成する）:
+
+| 場所 | 宣言 | lock | 実行経路 |
+| --- | --- | --- | --- |
+| ルート `package.json:66` | `^1.64.1` | `package-lock.json`（workspaces: `packages/*`, `examples/*`, `import-test`） | `npm run install:browsers`（`scripts/install-playwright-browsers.js`） |
+| `e2e/package.json:50` | `^1.64.1` | `e2e/package-lock.json` | `npm run e2e`（Chrome）、DTLS / SPED スイート、`firefox-e2e` job |
+| `examples/e2e/package.json:19` | `^1.64.1` | ルートの lock（workspace） | `npm run examples:e2e` |
+| `packages/ice-server/chrome-e2e/package.json:18` | `^1.64.1` | 自前の lock | `packages/ice-server` の `npm test` |
+| `examples/turn-loopback/chrome-e2e/package.json:16` | `^1.64.1` | 自前の lock | `examples/turn-loopback` の `chrome-e2e` |
+| `packages/rtp/browser-e2e/package.json:14` | `^1.64.1` | 自前の lock | CI「RTP browser smoke test」（`npm run test:browser --workspace packages/rtp`） |
+| `integration/werift-mediasoup-interop/package.json:27` | `1.55.1`（固定） | 自前の lock | CI の mediasoup interop job（`npm run install:browsers && npm run test:browser`、Chromium だけ） |
+
+CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browsers` で Chromium を入れる。`firefox-e2e` job は `e2e` の Playwright で `npx playwright install --with-deps firefox` を実行し、`PLAYWRIGHT_BROWSERS_PATH` を `e2e/node_modules/.cache/ms-playwright` にしている。どちらもブラウザの revision を Playwright の版から決めるので、**workflow の変更は要らない**（revision を直書きしている箇所はない）。
+
+### 2A.2 実装内容
+
+1. 上の 7 か所の `playwright` を `^1.65.2` にする（mediasoup interop も固定の `1.65.2` にそろえる。固定にしている理由が AGENTS.md / README にあれば従い、なければ他と同じ範囲指定にする）。各 lock を更新する（AGENTS.md Do 10 の `npm install --prefer-offline --no-audit --no-fund --no-update-notifier`）。lock の差分は `playwright` / `playwright-core` に限る。
+2. `npm run install:browsers`（ルート）と `cd e2e && npx playwright install firefox` で新しいブラウザを入れる。ハーネスごとのキャッシュ（`*/browsers-path.js`、`ensure-browser.js`）が新しい revision を入れることを確認する。
+3. **最初に、werift の変更なし（パート 0 だけ）で全ブラウザ系スイートを回し**、ブラウザの更新だけで起きる差分を洗い出す。
+   - Chrome: `npm run e2e`、DTLS スイート（`cd e2e && npm run dtls:prod` 相当）、SPED スイート（`npm run sped:ci`。`e2e/tests/dtls/chromiumLaunch.ts` の `--force-fieldtrials=WebRTC-IceHandshakeDtls/Enabled/` が Chromium 159 でも効くこと）。
+   - Firefox: `cd e2e && npm run firefox:record`（現在の記録 `e2e/firefox-runs/20261129T072821Z-057e72960.json` は 68 passed / 0 failed / 9 skipped）。`firefoxUnsupported` / `firefoxKnownIssue` の skip 理由が Firefox 159 でも成り立つかを見直す（例: renomination、late trickle、H.264 の有無）。新たに通るようになったものは skip を外し、新たに落ちるものは原因を調べる。
+   - その他: `npm run examples:e2e`、`npm run test:browser --workspace packages/rtp`、`packages/ice-server` の `chrome-e2e`、`examples/turn-loopback` の `chrome-e2e`、mediasoup interop の `npm run test:browser`。
+4. ブラウザの更新で落ちたテストは、werift の不具合なら直し（AGENTS.md「Fix root causes」）、ブラウザ側の仕様変更なら期待値と理由のコメントを更新する。範囲が大きくなる不具合は別チケットに切り出し、このチケットにはその判断と記録を残す（skip で黙らせない）。
+5. ブラウザの版を書いている現行のドキュメント・コメントを更新する（履歴である changelog の過去の節、過去のチケット、`reviews/` は書き換えない）。
+   - `docs/security/post-quantum.md:11, :250` / `post-quantum.ja.md:8, :202`（確認環境と相互運用の表）
+   - `packages/dtls/README.md:127`、`packages/dtls/tests/e2e/boringssl/README.md`（Browser E2E の節。「Playwright Chromium 156」「Playwright Firefox 157」）
+   - `e2e/tests/dtls/fixture.ts:160`（「Chromium 156」）、`e2e/tests/datachannel/hybridKeyExchange.test.ts` の冒頭コメント
+   - `packages/webrtc/tests/webidlConversion.test.ts:164` などテストのコメントにある版は、内容が 159 でも正しいかを確かめてから直す（確かめていないものは版を残す）。
+
+### 2A.3 hybrid の E2E との関係
+
+- Firefox 159 は、既定で hybrid の share を送らない（Firefox 158 以降の既定 `media.webrtc.send_mlkem_keyshare = false`。実装時に Firefox 159 で `about:config` 相当の値を確かめる）。したがって **3.4 の 1 で計画していた `vitest.firefox.config.mts` への pref の追加は不要**になる。Playwright を上げれば、werift が DTLS server の方向で「Firefox が X25519 の share だけを送り、werift が HRR で hybrid を求める」経路が既定のまま試験される。
+- 3.4 の 1 で決めた Firefox の期待値は、pref の値にかかわらず変わらない。werift client が X25519 の share だけを送ると、NSS は hybrid を優先していても share のある X25519 を使う（Firefox 157 の既定で実測済み）。werift server は自分の優先順位で hybrid を選ぶ（share があればそのまま、なければ HRR）。
+- **パート 0 だけを入れた時点**（werift client はまだ 2 share）で、`e2e/tests/datachannel/hybridKeyExchange.test.ts` の「`hybrid-preferred`、werift が DTLS client」は Firefox 159 で x25519 になり失敗する見込み（3.4 の表の「Firefox 158 の既定を再現 / 現行」と同じ条件）。パート 0 のコミットで、この 1 件の Firefox の期待値を x25519 に変える（理由: Firefox 158 以降はサーバとしても X25519 を優先する）。パート 2 の後も同じ期待値なので、二度手間にはならない。
 
 ---
 
@@ -157,7 +205,7 @@
 - 完了条件「Chromium / Firefox の hybrid E2E で引き続き X25519MLKEM768」は、次のように改める。
   - Chromium（両 DTLS ロール）と、Firefox で werift が DTLS server の方向: X25519MLKEM768。
   - Firefox で werift が DTLS client の方向: `"hybrid-preferred"` は x25519（Firefox の選択）、`"hybrid-required"` は X25519MLKEM768。
-- **Firefox E2E の設定**: `e2e/vitest.firefox.config.mts`（記録用の `vitest.firefox.record.config.mts` はこれを `mergeConfig` で引き継ぐ）に `"media.webrtc.send_mlkem_keyshare": false` を足し、Playwright の版にかかわらず Firefox 158 以降の既定（現行の stable）で試験する。これで、親チケット §8 で範囲外としていた「Firefox 158 以降が X25519 の share だけを送り、werift server が HRR で hybrid を求める」経路も実ブラウザで確認できる。設定のコメントに、理由（Firefox 158 以降の既定、bug 2047968）を書く。
+- **Firefox E2E の設定**: ~~`vitest.firefox.config.mts` に `"media.webrtc.send_mlkem_keyshare": false` を足す~~ → パート 0（Playwright 1.65.2、Firefox 159）で不要になった（2A.3）。Firefox 159 の既定で、親チケット §8 で範囲外としていた「Firefox 158 以降が X25519 の share だけを送り、werift server が HRR で hybrid を求める」経路が実ブラウザで試験される。
 
 #### 2. BoringSSL（Chromium）が DTLS server のとき → 解消
 - Chromium 151 を相手に、プローブの client（X25519 の share だけ）で `e2e/tests/dtls/hybridKeyExchange.test.ts` が 10/10 pass した。werift が DTLS client の方向でも X25519MLKEM768 になる（share のない hybrid が選ばれたので HRR を経ている）。3.2 のソースからの推論と一致する。
@@ -191,9 +239,9 @@
 - **BoringSSL ハーネス**: シナリオ 1（werift client, hybrid preferred）の期待値を「HRR → 0x11EC」に変え、2 share の動作は `keyShareGroups` 指定のシナリオとして残す。シナリオ 4（bssl server `--groups X25519`）は「X25519、HRR なし」のまま。`helpers.ts` / `interop.test.ts` と README の表を更新する。
 - **webrtc**: `tests/integrate/dtlsHybridKeyExchange.test.ts`（DataChannel / SRTP / SPED / `getStats()`）が引き続き X25519MLKEM768 になる。SPED は 3.4 の 3 の結論どおりに固定する。
 - **ブラウザ E2E**（期待値は 3.4 の 1 で確定）
-  - `e2e/tests/dtls/hybridKeyExchange.test.ts`（Chromium、両 DTLS ロール）: 変更なしで X25519MLKEM768（プローブで 10/10 pass を確認済み）。
+  - `e2e/tests/dtls/hybridKeyExchange.test.ts`（Chromium、両 DTLS ロール）: 変更なしで X25519MLKEM768（Chromium 151 + プローブで 10/10 pass を確認済み。パート 0 の後は Chromium 159 で確かめる）。
   - `e2e/tests/datachannel/hybridKeyExchange.test.ts`（Chrome / Firefox）: 期待値を `browserName` とロールで分ける。Chrome は両方向で X25519MLKEM768。Firefox は、werift が DTLS server の方向は X25519MLKEM768（werift の HRR）、werift が DTLS client の方向は `"hybrid-preferred"` が `"x25519"`、`"hybrid-required"` が X25519MLKEM768。期待値の分岐は fixture の 1 か所にまとめ、理由（NSS は share のあるグループを使う。Firefox 158 以降はサーバとしても X25519 を優先する）をコメントに書く。ファイル冒頭のコメント（「Firefox 146–157 also sends its share」など）も更新する。
-  - `e2e/vitest.firefox.config.mts` に `"media.webrtc.send_mlkem_keyshare": false` を足す（3.4 の 1）。werift が DTLS server の方向で、Firefox が X25519 の share だけを送り werift が HRR で hybrid を求める経路を、実ブラウザで固定する。
+  - Firefox 159（パート 0）の既定で、werift が DTLS server の方向は「Firefox が X25519 の share だけを送り、werift が HRR で hybrid を求める」経路になる。pref は足さない（2A.3）。
   - Firefox は `cd e2e && npm run firefox:record` で記録を残し、`e2e/firefox-runs/` の記録をコミットする。
 
 ### 3.7 ドキュメント
@@ -232,6 +280,12 @@
 
 ## 5. 完了条件
 
+### パート 0（Playwright）
+- [ ] 7 か所の `playwright` が 1.65.2（またはこのチケットの実装時点の最新）になり、各 lock の差分が `playwright` / `playwright-core` に限られている。vitest は 5.0.5 のまま。
+- [ ] werift の変更を入れる前の時点で、Chrome（通常 / DTLS / SPED）、Firefox、examples、rtp browser、ice-server chrome-e2e、turn-loopback chrome-e2e、mediasoup interop の各ブラウザ系スイートを新しいブラウザで実行し、結果（新たな失敗・skip の見直し）をチケットに記録している。落ちたものは直すか、理由を付けて別チケットに切り出している。
+- [ ] Firefox 159 の記録（`npm run firefox:record`）を `e2e/firefox-runs/` にコミットしている。
+- [ ] ブラウザの版を書いている現行のドキュメント・コメント（2A.2 の 5）が新しい版に更新されている。
+
 ### パート 1（再構成）
 - [ ] 1.3 の再構成が受信済み範囲で管理され、完全な重複は上限に数えられない。不一致・上限超過はそのメッセージの破棄だけで、接続は切れない。
 - [ ] 完全なメッセージが届くと部分エントリが消える。処理済みメッセージの断片はバッファに入らず再 ACK の判断だけを行う（未関連付け server の新しい CH1 は例外として再構成される）。キーに epoch が含まれる。
@@ -246,7 +300,7 @@
 - [ ] `"hybrid-preferred"` の CH1 が X25519 の share だけで 1 datagram（デフォルト MTU）に収まり、`keyShareGroups` で 2 share に戻せる。classic と `"hybrid-required"` の CH1 は変わらない。
 - [ ] 断片化された CH1 を拒否するサーバを模したテストで、hybrid-preferred の werift client が接続できる（classic サーバ: X25519、hybrid 優先サーバ: HRR 経由で X25519MLKEM768）。変更前は失敗することを確認している。
 - [ ] werift 同士（HRR 経由）、BoringSSL（ハーネスの両方向。werift client × bssl server の HRR を `hrr=1` で固定）、Chromium（両 DTLS ロール）で X25519MLKEM768 が交渉される。
-- [ ] Firefox E2E（`send_mlkem_keyshare = false` で Firefox 158 以降の既定を再現）で、werift が DTLS server の方向は両モードとも X25519MLKEM768（HRR 経由）、werift が DTLS client の方向は `"hybrid-preferred"` が x25519、`"hybrid-required"` が X25519MLKEM768 になる。`e2e/firefox-runs/` の記録がある。
+- [ ] Firefox E2E（パート 0 の Firefox 159、既定の pref）で、werift が DTLS server の方向は両モードとも X25519MLKEM768（HRR 経由）、werift が DTLS client の方向は `"hybrid-preferred"` が x25519、`"hybrid-required"` が X25519MLKEM768 になる。`e2e/firefox-runs/` の記録がある。
 - [ ] dual + hybrid の cookie ClientHello が MTU 内の 1 datagram に収まることをテストで固定している。epoch-0 の record 番号を再利用しない。
 - [ ] SPED + hybrid-preferred の挙動（group HRR を運ぶ、または明示的な扱い）がテストで固定されている。
 - [ ] README（dtls / webrtc / BoringSSL）、ガイド（日英）、JSDoc、changelog、生成 doc を更新し、`npm run doc:check` と `npm run test:types --workspace import-test` が通る。
@@ -255,7 +309,8 @@
 - [ ] `cd packages/dtls && npm run type && npm test`
 - [ ] `npm run type` / `npm run test:small`（webrtc の期待値と公開 API が変わるため）
 - [ ] `npm run test:boringssl:docker`（または `test:boringssl`）
-- [ ] `npm run e2e`（少なくとも hybrid の 2 ファイル）と `cd e2e && npm run firefox:record`
+- [ ] `npm run e2e`（全件。パート 0 でブラウザが変わるため）、DTLS / SPED スイート、`cd e2e && npm run firefox:record`
+- [ ] `npm run examples:e2e`、`npm run test:browser --workspace packages/rtp`、`packages/ice-server` と `examples/turn-loopback` の `chrome-e2e`、mediasoup interop の `npm run test:browser`
 - [ ] `npm run format`
 
 ---
@@ -267,3 +322,4 @@
 3. wolfSSL が、サーバとして HRR で hybrid を求めたときに断片化された CH2 を受け付けるか（実機確認は任意。結果は BoringSSL README と同じ場所に記録する）。
 4. 断片ヘッダの構造不正を、認証済みレコードで fatal のままにするか、1.2 と同じく破棄にそろえるか（2.2 の 3）。
 5. `keyShareGroups` を server 側で指定されたときの扱い（推奨: 無視して JSDoc に明記）。
+6. Playwright 1.65.2（Chromium 159 / Firefox 159）で落ちるテストの有無と、その扱い（2A.2 の 3・4。パート 0 の最初に確認する）。
