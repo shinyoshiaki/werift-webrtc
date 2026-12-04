@@ -429,4 +429,102 @@ describe("nonstandard/remoteMediaPlayer", () => {
       await cleanup();
     }
   });
+  test("repeated seeks while playing do not accumulate A/V RTP drift (key frames off the audio packet grid)", async () => {
+    // Arrange: キーフレームが 25 フレームごと (音声 20 ms の境界に乗らない) の録画を送る。
+    const { player, cleanup } = await createRecordedPlayer({
+      seconds: 6,
+      keyframeIntervalFrames: 25,
+    });
+    const peers = await connectPlayer(player);
+    try {
+      await waitUntil(() => !!peers.remote.audio && !!peers.remote.video);
+      const audio = captureTrackRtp(peers.remote.audio!);
+      const video = captureTrackRtp(peers.remote.video!);
+      const offset = (
+        entries: typeof audio.packets,
+        clockRate: number,
+        from: number,
+      ) => {
+        const values = entries
+          .filter(({ at }) => at >= from)
+          .map(
+            ({ at, packet }) =>
+              at - (packet.header.timestamp / clockRate) * 1_000,
+          )
+          .sort((a, b) => a - b);
+        return values[Math.floor(values.length / 2)];
+      };
+
+      // Act: 再生しながら基準を測り、シークを 40 回繰り返してもう一度測る。
+      await player.play();
+      await sleep(500);
+      const baseAudio = offset(audio.packets, 48_000, performance.now() - 400);
+      const baseVideo = offset(video.packets, 90_000, performance.now() - 400);
+      for (let i = 0; i < 40; i++) {
+        await player.seek(0.3 + ((i * 0.37) % 4.5));
+        await sleep(60);
+      }
+      await sleep(300);
+      const from = performance.now() - 250;
+      const lastAudio = offset(audio.packets, 48_000, from);
+      const lastVideo = offset(video.packets, 90_000, from);
+
+      // Assert: 「到着時刻 - RTP 時刻」が 40 回のシークの後も 20 ms 以上動かず、A/V の差も保たれる。
+      expect(Math.abs(lastAudio - baseAudio)).toBeLessThan(20);
+      expect(Math.abs(lastVideo - baseVideo)).toBeLessThan(20);
+      expect(
+        Math.abs(lastVideo - lastAudio - (baseVideo - baseAudio)),
+      ).toBeLessThan(20);
+      audio.dispose();
+      video.dispose();
+    } finally {
+      await peers.close();
+      await cleanup();
+    }
+  });
+
+  test("a failing runner stops the other tracks too: nothing is sent while paused, and play() after the error keeps one sender per track", async () => {
+    // Arrange: 音声+映像を送る player と、映像の送信だけを失敗させるスパイ。
+    const { player, cleanup } = await createRecordedPlayer({ seconds: 6 });
+    const peers = await connectPlayer(player);
+    try {
+      await waitUntil(() => !!peers.remote.audio && !!peers.remote.video);
+      const audio = captureTrackRtp(peers.remote.audio!);
+      const errors: Error[] = [];
+      player.onError.subscribe((error) => errors.push(error));
+      await player.play();
+      await sleep(300);
+
+      // Act: 再生中に映像 runner を失敗させる。
+      const spy = vi.spyOn(player.video!, "writeRtp").mockImplementation(() => {
+        throw new Error("video runner failure");
+      });
+      await waitUntil(() => errors.length > 0);
+      await sleep(100);
+      const countAfterError = audio.packets.length;
+      await sleep(400);
+
+      // Assert: エラーは通知され paused になり、音声の runner も止まって RTP は増えない。
+      expect(errors[0].message).toBe("video runner failure");
+      expect(player.state).toBe("paused");
+      expect(audio.packets.length).toBe(countAfterError);
+
+      // Act: 失敗を直して再開する。
+      spy.mockRestore();
+      await player.play();
+      await sleep(400);
+
+      // Assert: 音声の seq は欠番も重複もなく連続する (送り手は 1 つ)。
+      expect(audio.packets.length).toBeGreaterThan(countAfterError + 10);
+      for (let i = 1; i < audio.packets.length; i++) {
+        expect(audio.packets[i].packet.header.sequenceNumber).toBe(
+          (audio.packets[i - 1].packet.header.sequenceNumber + 1) & 0xffff,
+        );
+      }
+      audio.dispose();
+    } finally {
+      await peers.close();
+      await cleanup();
+    }
+  });
 });

@@ -49,8 +49,7 @@ export type UserMediaSource =
     };
 
 export type ReplayableUserMediaSource =
-  | { path: string; buffer?: never }
-  | { path?: never; buffer: Buffer };
+  { path: string; buffer?: never } | { path?: never; buffer: Buffer };
 
 export type PlaybackKind = "audio" | "video";
 
@@ -78,9 +77,7 @@ export interface PlaybackTrack {
   track: MediaStreamTrack;
   sourceCodec: SupportedSourceCodec;
   decoderDescription?:
-    | ArrayBufferLike
-    | ArrayBufferView<ArrayBufferLike>
-    | null;
+    ArrayBufferLike | ArrayBufferView<ArrayBufferLike> | null;
   sourceChannels?: number;
 }
 
@@ -109,6 +106,12 @@ interface TrackOutput {
   packetizer?: { codecKey: string; packetizer: Packetizer };
   /** performance.now() at which the last written packet was scheduled. */
   lastScheduledAt?: number;
+  /**
+   * RTP ticks the output runs ahead of real time. A segment boundary cannot
+   * step backwards, so a first packet scheduled before the last one leaves a
+   * surplus; the next boundaries take it back so seeks do not accumulate drift.
+   */
+  timestampAhead?: number;
 }
 
 /** One running sequence of segments (play → loop → loop …). */
@@ -362,19 +365,39 @@ export class PlaybackEngine {
       const startedAt = performance.now();
       this.onSegmentStart.execute(plan.position, startedAt);
       onStarted(plan.position);
-      await Promise.all(
+      // A failing runner stops its siblings (they would keep writing RTP while
+      // nobody can halt them); the first error is reported once all ended.
+      const segmentAbort = new AbortController();
+      const forwardAbort = () => segmentAbort.abort();
+      abortController.signal.addEventListener("abort", forwardAbort, {
+        once: true,
+      });
+      const results = await Promise.allSettled(
         session.runners.map((runner, index) =>
-          runner.play({
-            startPacket: plan.startPackets[index],
-            mediaOrigin: plan.mediaOrigin,
-            startedAt,
-            signal: abortController.signal,
-            sourceChanged,
-            output: this.outputFor(runner.track),
-            timeline: this.timeline,
-          }),
+          runner
+            .play({
+              startPacket: plan.startPackets[index],
+              mediaOrigin: plan.mediaOrigin,
+              startedAt,
+              signal: segmentAbort.signal,
+              sourceChanged,
+              output: this.outputFor(runner.track),
+              timeline: this.timeline,
+            })
+            .catch((error) => {
+              segmentAbort.abort();
+              throw error;
+            }),
         ),
       );
+      abortController.signal.removeEventListener("abort", forwardAbort);
+      const failure = results.find(
+        (result): result is PromiseRejectedResult =>
+          result.status === "rejected",
+      );
+      if (failure) {
+        throw failure.reason;
+      }
       if (abortController.signal.aborted) {
         return;
       }
@@ -544,19 +567,12 @@ export class TrackPlaybackRunner {
           this.props.track.notifySourceChanged(packets[0].header, {
             timestampStep:
               timeline === PlaybackTimeline.wallclock
-                ? wallclockTimestampStep(
-                    output.lastScheduledAt,
-                    scheduledAt,
-                    codec.clockRate,
-                  )
+                ? wallclockTimestampStep(output, scheduledAt, codec.clockRate)
                 : 1,
           });
           sourceChangeNotified = true;
         }
-        output.lastScheduledAt = Math.max(
-          scheduledAt,
-          output.lastScheduledAt ?? scheduledAt,
-        );
+        output.lastScheduledAt = scheduledAt;
 
         for (const rtpPacket of packets) {
           this.props.track.writeRtp(rtpPacket);
@@ -794,9 +810,7 @@ async function createPlaybackTrack(
 function codecParametersForSource(
   sourceCodec: SupportedSourceCodec,
   decoderDescription?:
-    | ArrayBufferLike
-    | ArrayBufferView<ArrayBufferLike>
-    | null,
+    ArrayBufferLike | ArrayBufferView<ArrayBufferLike> | null,
 ) {
   switch (sourceCodec) {
     case "avc": {
@@ -954,9 +968,7 @@ function assertCodecParameters({
   codec: RTCRtpCodecParameters;
   sourceCodec: SupportedSourceCodec;
   decoderDescription?:
-    | ArrayBufferLike
-    | ArrayBufferView<ArrayBufferLike>
-    | null;
+    ArrayBufferLike | ArrayBufferView<ArrayBufferLike> | null;
   sourceChannels?: number;
 }) {
   if (sourceCodec === "opus" && sourceChannels && codec.channels != undefined) {
@@ -1009,9 +1021,7 @@ function assertCodecParameters({
 
 function getH264ProfileLevelId(
   decoderDescription?:
-    | ArrayBufferLike
-    | ArrayBufferView<ArrayBufferLike>
-    | null,
+    ArrayBufferLike | ArrayBufferView<ArrayBufferLike> | null,
 ) {
   if (!decoderDescription) {
     return undefined;
@@ -1027,9 +1037,7 @@ function getH264ProfileLevelId(
 
 function descriptionHex(
   decoderDescription?:
-    | ArrayBufferLike
-    | ArrayBufferView<ArrayBufferLike>
-    | null,
+    ArrayBufferLike | ArrayBufferView<ArrayBufferLike> | null,
 ) {
   return decoderDescription
     ? toDescriptionBuffer(decoderDescription).toString("hex")
@@ -1051,20 +1059,24 @@ function toRtpTimestamp(
 
 /**
  * RTP timestamp step across a segment boundary that follows the scheduled
- * real time from the last written packet (at least 1).
+ * real time from the last written packet (at least 1). What the minimum
+ * clamps away is kept in `output.timestampAhead` and taken back at the next
+ * boundaries, so repeated seeks do not accumulate drift.
  */
 function wallclockTimestampStep(
-  lastScheduledAt: number | undefined,
+  output: TrackOutput,
   scheduledAt: number,
   clockRate: number,
 ) {
-  if (lastScheduledAt == undefined) {
+  if (output.lastScheduledAt == undefined) {
     return 1;
   }
-  const step = Math.round(
-    ((scheduledAt - lastScheduledAt) / 1_000) * clockRate,
-  );
-  return Math.min(Math.max(1, step), 0x7fff_ffff);
+  const wanted =
+    Math.round(((scheduledAt - output.lastScheduledAt) / 1_000) * clockRate) -
+    (output.timestampAhead ?? 0);
+  const step = Math.min(Math.max(1, wanted), 0x7fff_ffff);
+  output.timestampAhead = Math.max(0, step - wanted);
+  return step;
 }
 
 export function isAbortError(error: unknown) {

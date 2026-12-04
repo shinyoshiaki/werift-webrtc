@@ -111,8 +111,9 @@ export interface RemoteMediaPlayer {
    * `pc.addTrack(track, player.mediaStream)` puts one stream id in `a=msid`
    * and the remote `track` event's `streams[0]` groups audio and video.
    * Seek / pause / play keep the same tracks; after {@link stop} the tracks
-   * are ended and `active` is false. Changing its track list does not affect
-   * the player; use `mediaStream.clone()` for another stream.
+   * are ended and `active` is false. Adding or removing tracks does not
+   * change what the player sends, but `removeTrack` clears the track's
+   * `streamId` (later `a=msid`); use `mediaStream.clone()` for another stream.
    */
   readonly mediaStream: MediaStream;
   /** Total duration in seconds (container metadata, or computed from the packets). */
@@ -304,7 +305,11 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
       this.position = requested;
     }
 
-    const plan = await this.engine.locate(requested);
+    const plan = await this.engine.locate(requested).catch((error) => {
+      // stop() disposes the Input under the lookup: report it as stopped.
+      this.assertNotStopped();
+      throw error;
+    });
     // stop() bumps seekGeneration too: report it as stopped, not superseded.
     this.assertNotStopped();
     if (generation !== this.seekGeneration) {
