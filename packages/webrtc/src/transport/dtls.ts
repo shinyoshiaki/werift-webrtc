@@ -276,7 +276,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
    */
   onerror?: ((event: RTCDtlsTransportErrorEvent) => void) | undefined;
 
-  /** Process-wide default certificate cache, see {@link RTCDtlsTransport.SetupCertificate}. */
+  /** Process-wide certificate cache of `certificateScope: "process"`, see {@link RTCDtlsTransport.SetupCertificate}. */
   static localCertificate?: RTCCertificate;
   static localCertificatePromise?: Promise<RTCCertificate>;
   private remoteParameters?: RTCDtlsParameters;
@@ -414,7 +414,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   /**
    * Generates a new self-signed certificate (ECDSA P-256 / SHA-256) on every call.
-   * Used by an RTCPeerConnection created with `certificateScope: "standard"`
+   * Used by an RTCPeerConnection created with `certificateScope: "standard"` (the default)
    * when `RTCConfiguration.certificates` is not given.
    */
   static async generateCertificate() {
@@ -423,7 +423,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   /**
    * Returns the default certificate cached for the whole process
-   * (the default `certificateScope: "process"`).
+   * (`certificateScope: "process"`).
    */
   static async SetupCertificate() {
     if (this.localCertificate) {

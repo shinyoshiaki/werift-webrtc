@@ -354,10 +354,13 @@ export interface PeerConfig {
   /**
    * Which default DTLS certificate is used when neither `certificates` nor `dtls.keys` is given
    * (see {@link CompatibilityOptionValues}). Cannot be changed after construction.
-   * - `"process"` (default): one certificate shared by every RTCPeerConnection in the process,
-   *   so their `a=fingerprint` values are identical.
-   * - `"standard"`: each RTCPeerConnection generates its own certificate, as browsers do.
-   *   All DTLS transports of that connection share it.
+   * - `"standard"` (default): each RTCPeerConnection generates its own certificate, as browsers do.
+   *   All DTLS transports of that connection share it. A peer that learns one connection's
+   *   certificate cannot reuse it against another connection (see docs/security/post-quantum.md).
+   *   Generating one costs about 0.2 ms of CPU per connection.
+   * - `"process"` (the default up to v0.29.3): one certificate shared by every RTCPeerConnection
+   *   in the process, so their `a=fingerprint` values are identical. Anyone who connects once
+   *   gets that certificate, and its key protects every other connection of the process.
    *
    * Also accepts the v0.27.0 name `"peerConnection"` (= `"standard"`).
    */
@@ -746,7 +749,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     rtcpMuxPolicy: "require",
     iceCandidatePoolSize: 0,
     certificates: [],
-    certificateScope: "process",
+    certificateScope: "standard",
     debug: {},
     midSuffix: false,
     forceTurnTCP: false,

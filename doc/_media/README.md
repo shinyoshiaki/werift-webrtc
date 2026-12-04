@@ -12,7 +12,7 @@ Build media servers, gateways, recorders, bots, test peers, and custom real-time
 [![node](https://img.shields.io/node/v/werift)](https://www.npmjs.com/package/werift)
 [![GitHub stars](https://img.shields.io/github/stars/shinyoshiaki/werift-webrtc?style=social)](https://github.com/shinyoshiaki/werift-webrtc)
 
-[Documentation](https://shinyoshiaki.github.io/werift-webrtc/website/build/) · [API Reference](https://shinyoshiaki.github.io/werift-webrtc/website/build/docs/api) · [Examples](./examples) · [Interoperability](#interoperability) · [Roadmap](#roadmap)
+[Documentation](https://shinyoshiaki.github.io/werift-webrtc/website/build/) · [API Reference](https://shinyoshiaki.github.io/werift-webrtc/website/build/docs/api) · [Examples](./examples) · [Interoperability](#interoperability) · [Roadmap](#roadmap) · [Post-quantum guide](./docs/security/post-quantum.md)
 
 </div>
 
@@ -21,6 +21,11 @@ Build media servers, gateways, recorders, bots, test peers, and custom real-time
 **werift** (**We**b**R**TC **I**mplementation **f**or **T**ypeScript) is a WebRTC implementation for Node.js written in TypeScript.
 
 Use the browser-compatible `RTCPeerConnection` API when you want to build quickly, then drop down into ICE, DTLS, SCTP, RTP/RTCP, SRTP/SRTCP, or individual packets when your server-side application needs more control than a browser abstraction provides.
+
+> [!IMPORTANT]
+> **Post-quantum migration and security guide** — [English](./docs/security/post-quantum.md) · [日本語](./docs/security/post-quantum.ja.md)
+>
+> DTLS 1.3 in werift supports the hybrid post-quantum key exchange X25519MLKEM768 (opt-in), and each `RTCPeerConnection` now gets its own DTLS certificate by default. Authentication (certificates and `a=fingerprint`) is still ECDSA / RSA. The guide explains the threat model, the recommended and strict settings, and what your application and deployment must do.
 
 ## Why werift?
 
@@ -274,6 +279,7 @@ Because the implementation is TypeScript, protocol behavior can be traced direct
 - [Polyfill guide](./docs/polyfill/README.md)
 - [Examples](./examples)
 - [Browser API compatibility differences](./docs/browser-api-compatibility.md)
+- [Post-quantum migration and security guide](./docs/security/post-quantum.md) ([日本語](./docs/security/post-quantum.ja.md))
 
 Documentation coverage is still evolving. The examples and source remain useful references for developers working at protocol level.
 

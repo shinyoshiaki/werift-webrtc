@@ -249,3 +249,20 @@ clientSharedSecret(secret, serverKeyExchange) -> Buffer                         
 - ブラウザの `getStats()` は鍵交換グループを報告しないため、判定は werift 側の `warpTlsGroup` で行う。
 - 結果は `packages/dtls/tests/e2e/boringssl/README.md`（Browser E2E）、`packages/dtls/README.md` / `packages/webrtc/README.md`、`changelog.md` に記録する。
 - 範囲外: Firefox 158 以降（X25519 の share だけを送る）を相手にした HelloRetryRequest 経路は、Playwright の Firefox が 157 のため実ブラウザでは確認しない（BoringSSL のシナリオ 7 で確認済み）。
+
+---
+
+## 9. 追加要件: 証明書の既定を接続ごとにし、PQC 移行ガイドを作る（レビュー後に追加）
+
+PQC 移行の議論で、認証（ECDSA の証明書）の現実的な攻撃経路は「正規の利用者として接続し、プロセスで共有された証明書を入手してオフラインで解読する」ことだと判断した。そのため次を行う。
+
+- [ ] `PeerConfig.certificateScope` の既定値を `"process"` から `"standard"`（`RTCPeerConnection` ごとに証明書を生成）に変える。`"process"` は明示指定すれば引き続き使える。JSDoc、`packages/webrtc/README.md` の互換オプション表、`docs/browser-api-compatibility.md`、`docs/polyfill/guide.md`、`changelog.md`（Behavior changes）、生成 doc を更新する。既定値のテスト（`tests/integrate/certificate.test.ts`、`compatibilityOptions.test.ts`）を新しい既定に合わせ、`"process"` を明示したときの共有もテストする。
+  - 根拠（実測、Node.js 24.22）: 証明書の生成は 1 枚 0.18 ms。1,000 本を同時に作るとイベントループが合計約 60 ms 止まる。SFU の大量同時接続でも実害のある負荷にならない。
+- [ ] 脅威モデルと PQC 移行のガイドを、独立した 1 つの文書として英語版 `docs/security/post-quantum.md` と日本語版 `docs/security/post-quantum.ja.md` に作る。内容は次のとおり。
+  - hybrid 鍵交換が守るもの（記録された通信）と守らないもの（認証）
+  - 認証が破られたときの具体的な脅威と成立条件
+  - 耐量子で認証されたシグナリングだけでは脅威が消えない理由と、消すための手段（チャネルバインディング、E2EE）
+  - 推奨設定と厳格なポリシー（`"hybrid-required"` + `[1.3]`）の設定例
+  - アプリ・運用側のチェックリスト
+  - ブラウザの対応状況と今後の予定
+- [ ] ルートの `README.md` の目立つ位置（冒頭の案内と Documentation 節）から両方の版にリンクする。

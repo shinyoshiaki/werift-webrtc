@@ -70,7 +70,7 @@ const pc = new RTCPeerConnection({
 });
 ```
 
-- Only the key exchange is post-quantum. It protects recorded traffic against later decryption (harvest-now-decrypt-later). Certificates, CertificateVerify signatures and the SDP `a=fingerprint` stay RSA / ECDSA, so authentication is not post-quantum.
+- Only the key exchange is post-quantum. It protects recorded traffic against later decryption (harvest-now-decrypt-later). Certificates, CertificateVerify signatures and the SDP `a=fingerprint` stay RSA / ECDSA, so authentication is not post-quantum. The threat model, a strict-policy example and what applications must do: [Post-quantum migration and security guide](_media/post-quantum.md) ([日本語](_media/post-quantum.ja.md)).
 - The hybrid modes need DTLS 1.3 in `dtls.protocolVersions` (`[1.3]`, or `[1.3, 1.2]` for `"hybrid-preferred"`: a connection that falls back to DTLS 1.2 uses its usual ECDHE curves). `"hybrid-required"` with DTLS 1.2 in `protocolVersions` throws too, because a DTLS 1.2 peer would connect with ECDHE (depending on the DTLS role). They also need ML-KEM-768 in `node:crypto`: Node.js 24.7+ built with OpenSSL 3.5+ (not Node.js 22). Otherwise the constructor and `setConfiguration()` throw, and the configuration stays unchanged. `isX25519MLKEM768Supported()` checks the runtime. `keyExchange` cannot be changed after a DTLS transport is created.
 - The hybrid ClientHello (about 1.5 KB) and ServerHello (about 1.2 KB) do not fit one 1200-byte handshake datagram. Each is sent as several fragments. With `sped: true` the fragments ride the ICE Binding requests and responses like any other flight, and the handshake stays on SPED.
 - The transport stats report the negotiated group in `warpTlsGroup` as an IANA TLS Supported Groups name: `"X25519MLKEM768"`, `"x25519"` or `"secp256r1"` (for DTLS 1.2, the ECDHE curve). This field is werift-specific: webrtc-stats `RTCTransportStats` has no key exchange group member.
@@ -308,7 +308,7 @@ Where werift's own behavior differs from the specifications and browsers, a cons
 
 | Option | Default | werift's own value | `"standard"` | `setConfiguration()` | Old names still accepted |
 | --- | --- | --- | --- | --- | --- |
-| `certificateScope` | `"process"` | `"process"`: one default DTLS certificate shared by the process | a certificate per `RTCPeerConnection` | fixed | `"peerConnection"` (= `"standard"`) |
+| `certificateScope` | `"standard"` (up to v0.29.3: `"process"`) | `"process"`: one default DTLS certificate shared by the process | a certificate per `RTCPeerConnection` | fixed | `"peerConnection"` (= `"standard"`) |
 | `mLineReuse` | `"standard"` | `"aggressive"`: an accepted `inactive` m-line uses port 0, so its position is reused | an accepted `inactive` m-line keeps its port | fixed | `"compatible"` (= `"standard"`) |
 | `transceiverPairing` | `"byKind"` | `"byKind"`: a remote offer takes any unassociated transceiver of its kind | JSEP 5.10: only one `addTrack()` created | fixed | — |
 | `keyFrameRequestRouting` | `"fallback"` | `"fallback"`: a PLI / FIR for an unknown SSRC falls back to the RTX owner or the only video sender of the transport it arrived on | not delivered (RFC 4585 / RFC 5104) | changeable | `"compatible"` (= `"fallback"`), `"strict"` (= `"standard"`) |
@@ -320,7 +320,7 @@ Any other value is a `TypeError`, and changing a fixed option is an `InvalidModi
 
 ```ts
 new RTCPeerConnection({ compatibility: "standard" }); // every option above is "standard"
-new RTCPeerConnection({ compatibility: "standard", certificateScope: "process" }); // all but certificateScope
+new RTCPeerConnection({ compatibility: "standard", transceiverPairing: "byKind" }); // all but transceiverPairing
 ```
 
 Two more defaults differ from a browser: the default `iceServers` is a public STUN server (`stun:stun.l.google.com:19302`, a browser's default is `[]`), and `iceUseDefaultStunServer: true` (default) also uses that server when `iceServers` has no STUN URL. `bundlePolicy: "balanced"` is read as `"max-compat"` (no browser-equivalent value). `werift/polyfill` creates its connections with `compatibility: "standard"` by default (its `peerConnectionConfig` and the constructor can set the options one by one). For other code written for browsers, create connections with:
