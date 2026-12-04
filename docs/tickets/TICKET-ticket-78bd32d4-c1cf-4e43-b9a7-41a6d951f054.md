@@ -113,33 +113,59 @@
 | 相手（DTLS server） | 選び方 | werift client が「X25519 の share だけ + supported_groups は hybrid が先頭」を送った場合 |
 | --- | --- | --- |
 | werift | server の `groups` の優先順位。share がなければ HRR | server が hybrid を優先 → HRR → CH2（hybrid、約 1.5 KB で断片化）→ X25519MLKEM768 |
-| BoringSSL（= Chromium、pin `a204be27…`） | `ssl/extensions.cc` `tls1_get_shared_group`: デフォルトは **client の supported_groups の順**（`SSL_OP_CIPHER_SERVER_PREFERENCE` 時だけ server の順）で 1 つ選び、そのグループの share がなければ HRR（`ssl/tls13_server.cc:670-691`）。share の有無で選び直さない | client が hybrid を先頭に置けば hybrid を選び、HRR → X25519MLKEM768（ソースから推論。ハーネスで要確認） |
-| NSS（= Firefox） | **要確認**。NSS は「サーバの優先順位で、client が share を送ったグループがあればそれを使い、HRR を避ける」実装だった記憶がある（未確認） | Firefox 157（Playwright。hybrid が先頭）でも X25519 を選ぶ可能性がある。Firefox 158 以降はサーバとしても X25519 が先頭なので、現在の 2 share でも X25519 になる |
+| BoringSSL（= Chromium、pin `a204be27…`） | `ssl/extensions.cc` `tls1_get_shared_group`: デフォルトは **client の supported_groups の順**（`SSL_OP_CIPHER_SERVER_PREFERENCE` 時だけ server の順）で 1 つ選び、そのグループの share がなければ HRR（`ssl/tls13_server.cc:670-691`）。share の有無で選び直さない | **HRR → X25519MLKEM768（実測済み、3.4 の 2）** |
+| NSS（= Firefox） | **share を送ってきたグループがあれば、それを使って HRR を避ける**（実測。3.4 の 1）。Firefox 158 以降の既定（`media.webrtc.send_mlkem_keyshare = false`）では、サーバとしても X25519 を hybrid より優先する | **X25519**（Firefox 157、158 以降の既定のどちらでも。実測済み）。**現在の 2 share でも、Firefox 158 以降の既定では X25519 になる**（実測済み） |
 | wolfSSL（デフォルト） | 断片化された CH1 を受け付けない（`WOLFSSL_DTLS_CH_FRAG` 未定義時） | CH1 が 1 datagram に収まるので接続できる。サーバが hybrid を HRR で求めた場合、断片化された CH2 を受け付けるかは**要確認**（受け付けなければ、それはサーバ側の設定の問題として記録する） |
 
-### 3.3 設計判断（推奨）
+### 3.3 設計判断（確定）
 
-**推奨: `"hybrid-preferred"` の CH1 は X25519 の share だけを送り、supported_groups には hybrid を先頭で載せる（Pion / Firefox 158 と同じ形）。** サーバが hybrid を優先するなら HRR で hybrid に上げる。
+**決定: `"hybrid-preferred"` の CH1 は X25519 の share だけを送り、supported_groups には hybrid を先頭で載せる（Pion / Firefox 158 と同じ形）。** サーバが hybrid を優先するなら HRR で hybrid に上げる。Firefox が DTLS server の方向は、Firefox の選択（X25519）を期待値にする（3.4 の 1 の (a)）。
 
-- 理由: (1) CH1 が 1 datagram（約 200 B、実装時に実測）に収まり、断片化された CH1 を拒否するサーバ・TURN relay だけの経路・SPED の制約を避けられる。(2) dual + hybrid の cookie CH も同じ規則で作るので、自動的に MTU に収まる。(3) Chromium（BoringSSL）と werift のサーバは HRR で hybrid を選ぶので、X25519MLKEM768 は引き続き交渉される。代償は hybrid を選ぶ相手との間の 1 往復の追加。
+- 理由: (1) CH1 が 1 datagram（約 200 B、実装時に実測）に収まり、断片化された CH1 を拒否するサーバ・TURN relay だけの経路・SPED の制約を避けられる。(2) dual + hybrid の cookie CH も同じ規則で作るので、自動的に MTU に収まる。(3) Chromium（BoringSSL）と werift のサーバは HRR で hybrid を選ぶので、X25519MLKEM768 は引き続き交渉される（Chromium は実測済み）。代償は hybrid を選ぶ相手との間の 1 往復の追加。
 - `"hybrid-required"`（`[X25519MLKEM768]`）は今までどおり hybrid の share 1 つ（X25519 の share を送ると意味がないため）。CH1 は断片化されるので、README に「断片化された CH1 を拒否するサーバとは接続できない」と書く。
 - **切り替えの option**（`werift-dtls`）: CH1 で share を送るグループを明示できる `Options.keyShareGroups?: readonly Dtls13NamedGroups[]` を追加する（BoringSSL の `SSL_set1_client_key_shares` と同じ考え方）。
   - 検証: `namedGroups`（未指定時はデフォルト）の部分集合であること、重複がないこと、空でないこと。違反は constructor で throw する。hybrid を含めるならランタイム検出（既存の `isX25519MLKEM768Supported()`）も通ること。
   - 未指定時の既定: `namedGroups` の先頭が hybrid で classic が続くときは「最初の classic だけ」、hybrid だけのリストなら「hybrid だけ」、それ以外は「先頭だけ」（既存の classic の動作は変えない）。
   - `[X25519MLKEM768, X25519]` を指定すれば、現在の 2 share の動作に戻せる。
   - 状態は engine / client のフィールドに持つ（module state 禁止）。`initialKeyShareGroups(groups, keyShareGroups?)` の 1 か所で決め、engine（`connection-base.ts:489`）と dual CH（`client.ts:896`）の両方から使う。
-- **`werift`（webrtc）**: `PeerConfig.dtls.keyExchange` のモードは増やさない（`"hybrid-preferred"` の CH1 が X25519 の share だけになる、という意味の変更にとどめる）。2 share に戻す高水準オプションが必要かは、3.4 の確認結果で決める（下記）。
+- **`werift`（webrtc）**: `PeerConfig.dtls.keyExchange` のモードも、CH1 の share を選ぶ公開オプションも増やさない（`"hybrid-preferred"` の CH1 が X25519 の share だけになる、という意味の変更にとどめる）。理由は 3.4 の 1 を参照。
 
-### 3.4 実装前に確認すること（判断ゲート）
+### 3.4 確認結果と残りの判断ゲート
 
-1. **NSS（Playwright Firefox 157）が DTLS server のとき**、werift client（X25519 の share だけ + hybrid 先頭）に対して HRR で hybrid を選ぶか、share のある X25519 を選ぶか。`e2e/tests/datachannel/hybridKeyExchange.test.ts` の「werift が DTLS client」方向を、変更後の client で実行して `warpTlsGroup` を見る。
-   - HRR で hybrid を選ぶ → 推奨案のまま進める。
-   - X25519 を選ぶ → 「Chromium / Firefox の hybrid E2E で引き続き X25519MLKEM768」の完了条件と衝突する。次のどちらかを PR で決めて記録する。
-     - (a) 推奨案のまま進め、Firefox が DTLS server の方向の期待値を「Firefox の選択（X25519）」に変える。理由として、Firefox 158 以降はサーバとしても X25519 を先頭にするので、現在の 2 share でも X25519 になること（Firefox 自身の方針に従う）を書く。
-     - (b) `PeerConfig.dtls` に CH1 の share を選べる設定を加え、2 share を選べるようにする（例: `keyExchange: "hybrid-preferred"` の既定は X25519 だけ、2 share は別の設定）。公開 API が増えるので API レビューが必要。
-   - **推奨は (a)**（互換性と Firefox の方針の両方に合う）。ただし判断はユーザーに確認する。
-2. **BoringSSL ハーネス**（`npm run test:boringssl` / `test:boringssl:docker`）で、werift client（hybrid-preferred、X25519 の share だけ）× bssl server `--groups X25519MLKEM768:X25519`（`--server-preference` **なし**）が HRR → 0x11EC になること。3.2 のソースからの推論を実測で確かめる。
-3. **SPED + group HRR**: 現在 `"hybrid-preferred"` 同士の SPED 接続（`packages/webrtc/tests/integrate/dtlsHybridKeyExchange.test.ts` の SPED テスト）は 2 share なので HRR が起きない。変更後は werift 同士で group HRR が必ず起きる。SPED は cookie HRR（`dtls.helloRetryRequest`）との併用を設定エラーにしている（`sped.test.ts:1787-1792`）。**group HRR が SPED の STUN Binding 上で運べるか**を確認し、運べないなら (i) SPED 時は 2 share のまま、(ii) 運べるように直す、のどちらかを決めてテストで固定する（黙って classic に落とさない）。
+#### 実測の条件（2026-12-04）
+- 一時 worktree（`git worktree add --detach /tmp/... 2a317b69a`）で、`cipher/tls13/keyExchange.ts` の `initialKeyShareGroups` を 1 行だけ書き換えた（hybrid 先頭 + classic のとき `[first, classic]` → `[classic]`）。これを「プローブ」と呼ぶ。作業中の worktree には触れていない。一時 worktree は削除済み。
+- Firefox: `cd e2e && npm run firefox:record -- tests/datachannel/hybridKeyExchange.test.ts`（Playwright Firefox 157.0、Node v24.18.0）。Firefox 158 以降の既定は、`vitest.firefox.config.mts` の `firefoxUserPrefs` に `"media.webrtc.send_mlkem_keyshare": false` を足して再現した。
+- Chromium: `vitest.dtls.config.mts` で `e2e/tests/dtls/hybridKeyExchange.test.ts`（`DTLS_CHROME_BIN` に Chrome for Testing 151.0.7922.34。PQC 用の起動フラグなし）。
+- 判定は werift の `getStats()` の `warpTlsGroup`。
+
+| 相手 | werift client の CH1 | werift が DTLS client の方向 | werift が DTLS server の方向 |
+| --- | --- | --- | --- |
+| Firefox 157（既定） | 現行（hybrid + X25519 の 2 share） | X25519MLKEM768（4/4 pass、ベースライン） | X25519MLKEM768 |
+| Firefox 157（既定） | プローブ（X25519 だけ） | **x25519**（`hybrid-preferred` の 1 件だけ fail: `expected 'x25519' to be 'X25519MLKEM768'`） | X25519MLKEM768 |
+| Firefox 158 の既定を再現 | 現行（2 share） | **x25519**（同じ 1 件が fail） | X25519MLKEM768（werift が HRR で hybrid を求める） |
+| Firefox 158 の既定を再現 | プローブ（X25519 だけ） | **x25519**（同じ 1 件が fail） | X25519MLKEM768 |
+| Chromium 151 | プローブ（X25519 だけ） | **X25519MLKEM768**（10/10 pass。share のない hybrid を選ぶので HRR を経ている） | X25519MLKEM768 |
+
+`"hybrid-required"` は、どの組み合わせでも両方向とも X25519MLKEM768 だった（hybrid の share しか送らないため）。
+
+#### 1. NSS（Firefox）が DTLS server のとき → 解消: (a) を採用する
+- **結果**: NSS は、client が share を送ってきたグループがあれば HRR せずにそれを使う。X25519 の share だけを送る werift client に対して、Firefox 157 でも X25519 を選ぶ。
+- **さらに、Firefox 158 以降の既定では、現在の 2 share の client でも X25519 になる**。Firefox は 158 からサーバとしても X25519 を hybrid より優先する。現在の CI の期待値「Firefox E2E でも X25519MLKEM768」が通っているのは、Playwright の Firefox が 157 だからにすぎない。Playwright が 158 以降に上がれば、このチケットと関係なく失敗する。
+- **判断**: (a) を採用する。werift が DTLS client の方向で `"hybrid-preferred"` の Firefox E2E の期待値を、Firefox の選択（`"x25519"`）に変える。
+- **(b)（`PeerConfig.dtls` に CH1 の share を選ぶ公開オプションを加える）を採らない理由**: 2 share に戻しても、hybrid になるのは Firefox 146〜157 がサーバのときだけで、現行の Firefox（158 以降）には効かない。効果がほぼないのに公開 API と組み合わせのテストが増える。2 share が必要な `werift-dtls` の利用者は `Options.keyShareGroups` で指定できる。
+- **Firefox が DTLS server でも PQ が必要な場合**は `"hybrid-required"` を使う（実測で両方向とも X25519MLKEM768）。ガイドと README に書く。
+- 完了条件「Chromium / Firefox の hybrid E2E で引き続き X25519MLKEM768」は、次のように改める。
+  - Chromium（両 DTLS ロール）と、Firefox で werift が DTLS server の方向: X25519MLKEM768。
+  - Firefox で werift が DTLS client の方向: `"hybrid-preferred"` は x25519（Firefox の選択）、`"hybrid-required"` は X25519MLKEM768。
+- **Firefox E2E の設定**: `e2e/vitest.firefox.config.mts`（記録用の `vitest.firefox.record.config.mts` はこれを `mergeConfig` で引き継ぐ）に `"media.webrtc.send_mlkem_keyshare": false` を足し、Playwright の版にかかわらず Firefox 158 以降の既定（現行の stable）で試験する。これで、親チケット §8 で範囲外としていた「Firefox 158 以降が X25519 の share だけを送り、werift server が HRR で hybrid を求める」経路も実ブラウザで確認できる。設定のコメントに、理由（Firefox 158 以降の既定、bug 2047968）を書く。
+
+#### 2. BoringSSL（Chromium）が DTLS server のとき → 解消
+- Chromium 151 を相手に、プローブの client（X25519 の share だけ）で `e2e/tests/dtls/hybridKeyExchange.test.ts` が 10/10 pass した。werift が DTLS client の方向でも X25519MLKEM768 になる（share のない hybrid が選ばれたので HRR を経ている）。3.2 のソースからの推論と一致する。
+- 実装時は、BoringSSL ハーネスの新しいシナリオ（werift client hybrid-preferred × bssl server `--groups X25519MLKEM768:X25519`、`--server-preference` なし → `hrr=1`、0x11EC）で、HRR が起きたことも明示的に固定する（3.6）。
+
+#### 3. SPED + group HRR（未解消。実装の最初に確認する）
+
+現在 `"hybrid-preferred"` 同士の SPED 接続（`packages/webrtc/tests/integrate/dtlsHybridKeyExchange.test.ts` の SPED テスト）は 2 share なので HRR が起きない。変更後は werift 同士で group HRR が必ず起きる。SPED は cookie HRR（`dtls.helloRetryRequest`）との併用を設定エラーにしている（`sped.test.ts:1787-1792`）。**group HRR が SPED の STUN Binding 上で運べるか**を確認し、運べないなら (i) SPED 時は 2 share のまま、(ii) 運べるように直す、のどちらかを決めてテストで固定する（黙って classic に落とさない）。
 
 ### 3.5 実装内容
 
@@ -164,7 +190,11 @@
 - **property test**: `tests/pbt/hybridHandshake` の variant に「hybrid-preferred 同士（HRR 経由）」と「`keyShareGroups` で 2 share」を入れ、coverage check で両方が出ることを確認する。
 - **BoringSSL ハーネス**: シナリオ 1（werift client, hybrid preferred）の期待値を「HRR → 0x11EC」に変え、2 share の動作は `keyShareGroups` 指定のシナリオとして残す。シナリオ 4（bssl server `--groups X25519`）は「X25519、HRR なし」のまま。`helpers.ts` / `interop.test.ts` と README の表を更新する。
 - **webrtc**: `tests/integrate/dtlsHybridKeyExchange.test.ts`（DataChannel / SRTP / SPED / `getStats()`）が引き続き X25519MLKEM768 になる。SPED は 3.4 の 3 の結論どおりに固定する。
-- **ブラウザ E2E**: `e2e/tests/dtls/hybridKeyExchange.test.ts`（Chromium、両 DTLS ロール）と `e2e/tests/datachannel/hybridKeyExchange.test.ts`（Chrome / Firefox）。Firefox は `cd e2e && npm run firefox:record` で記録を残す。3.4 の 1 の結論に合わせて期待値を決める。
+- **ブラウザ E2E**（期待値は 3.4 の 1 で確定）
+  - `e2e/tests/dtls/hybridKeyExchange.test.ts`（Chromium、両 DTLS ロール）: 変更なしで X25519MLKEM768（プローブで 10/10 pass を確認済み）。
+  - `e2e/tests/datachannel/hybridKeyExchange.test.ts`（Chrome / Firefox）: 期待値を `browserName` とロールで分ける。Chrome は両方向で X25519MLKEM768。Firefox は、werift が DTLS server の方向は X25519MLKEM768（werift の HRR）、werift が DTLS client の方向は `"hybrid-preferred"` が `"x25519"`、`"hybrid-required"` が X25519MLKEM768。期待値の分岐は fixture の 1 か所にまとめ、理由（NSS は share のあるグループを使う。Firefox 158 以降はサーバとしても X25519 を優先する）をコメントに書く。ファイル冒頭のコメント（「Firefox 146–157 also sends its share」など）も更新する。
+  - `e2e/vitest.firefox.config.mts` に `"media.webrtc.send_mlkem_keyshare": false` を足す（3.4 の 1）。werift が DTLS server の方向で、Firefox が X25519 の share だけを送り werift が HRR で hybrid を求める経路を、実ブラウザで固定する。
+  - Firefox は `cd e2e && npm run firefox:record` で記録を残し、`e2e/firefox-runs/` の記録をコミットする。
 
 ### 3.7 ドキュメント
 
@@ -173,7 +203,8 @@
 - `packages/webrtc/README.md:71`（hybrid の CH / SH が複数断片、SPED が運ぶ）。
 - `docs/security/post-quantum.md` / `post-quantum.ja.md`（hybrid の ClientHello の大きさ・断片化、相互運用の説明）。
 - `changelog.md` の Unreleased（現在 v0.29.4 の節に入っている hybrid の記述 :13 の「the client sends hybrid and X25519 key shares, so a classic server completes with X25519 without a HelloRetryRequest」を含む。v0.29.4 がリリース済みかを確認し、リリース済みなら新しい節に「動作の変更」として書く）。
-- `packages/dtls/tests/e2e/boringssl/README.md`（シナリオ表、Firefox / Chromium の節の「A werift client that prefers it sends both shares」）。
+- `packages/dtls/tests/e2e/boringssl/README.md`（シナリオ表、Firefox / Chromium の節の「A werift client that prefers it sends both shares, and Firefox picks the group」、Browser E2E の節の「Firefox 157 … negotiate X25519MLKEM768 … in both DTLS roles」「the HelloRetryRequest path of Firefox 158+ … not against a browser」）。3.4 の実測結果（NSS は share のあるグループを使う、Firefox 158 以降はサーバとしても X25519 を優先する）を記録する。
+- `packages/dtls/README.md:127` と `docs/security/post-quantum.md:250`（日本語版の同じ表も）の「Firefox 157 negotiate it with werift as DTLS client and server」→ Firefox が DTLS server のときは `"hybrid-preferred"` では X25519 になり、PQ が必要なら `"hybrid-required"` を使う、と書く。
 - `PeerConfig.dtls.keyExchange` の JSDoc（`packages/webrtc/src/api/peerConfig.ts:305-342`）と `Options.namedGroups` / `keyShareGroups` の JSDoc。
 - 公開 API（`keyShareGroups`）が増えるので `npm run doc` で再生成し、`npm run doc:check` を通す。`npm run test:types --workspace import-test` も通す。
 
@@ -195,7 +226,7 @@
 - 認証前の server の DoS 耐性（新規エントリを拒否、cookie 前は fail しない、anti-amplification 3 倍）を弱めない。
 - 上限超過で「黙って捨てる」ようにすると、壊れた相手とのハンドシェイクは切断ではなくタイムアウトで失敗する。ログ（`debug`）には理由を残す。
 - 「hybrid-required」は CH1 が必ず断片化される。断片化 CH1 を拒否するサーバと接続できないことは仕様として README に書く（required の意味を変えない）。
-- 動作の変更（hybrid-preferred が HRR を経るようになる）は changelog に書く。リリースのバージョンは AGENTS.md の Do 13 に従い、パッチ版を基本とする。
+- 動作の変更（hybrid-preferred が HRR を経るようになる。Firefox が DTLS server のときは X25519 になる）は changelog に書く。Firefox が DTLS server のときに X25519 になるのは、現在の 2 share でも Firefox 158 以降の既定で同じなので、退行ではないことも書く。リリースのバージョンは AGENTS.md の Do 13 に従い、パッチ版を基本とする。
 
 ---
 
@@ -211,10 +242,11 @@
 - [ ] `tests/pbt/hybridHandshake`（必要なら `handshake`）に重複のバーストが加わり、coverage check に入り、`npm run pbt:deep --workspace packages/dtls` が通る（develop で既に失敗する seed は `--baseline` で切り分ける）。
 
 ### パート 2（hybrid ClientHello）
-- [ ] 3.4 の判断ゲート（NSS の選択、BoringSSL の HRR、SPED + group HRR）の結果を PR とチケットに記録し、それに沿って設計を確定している。
+- [ ] 3.4 の 3（SPED + group HRR）の結果を PR とチケットに記録し、それに沿って設計を確定している（3.4 の 1・2 は確認済み）。
 - [ ] `"hybrid-preferred"` の CH1 が X25519 の share だけで 1 datagram（デフォルト MTU）に収まり、`keyShareGroups` で 2 share に戻せる。classic と `"hybrid-required"` の CH1 は変わらない。
 - [ ] 断片化された CH1 を拒否するサーバを模したテストで、hybrid-preferred の werift client が接続できる（classic サーバ: X25519、hybrid 優先サーバ: HRR 経由で X25519MLKEM768）。変更前は失敗することを確認している。
-- [ ] werift 同士（HRR 経由）、BoringSSL（ハーネスの両方向）、Chromium（両 DTLS ロール）で X25519MLKEM768 が交渉される。Firefox は 3.4 の 1 で決めた期待値で通り、`e2e/firefox-runs/` の記録がある。
+- [ ] werift 同士（HRR 経由）、BoringSSL（ハーネスの両方向。werift client × bssl server の HRR を `hrr=1` で固定）、Chromium（両 DTLS ロール）で X25519MLKEM768 が交渉される。
+- [ ] Firefox E2E（`send_mlkem_keyshare = false` で Firefox 158 以降の既定を再現）で、werift が DTLS server の方向は両モードとも X25519MLKEM768（HRR 経由）、werift が DTLS client の方向は `"hybrid-preferred"` が x25519、`"hybrid-required"` が X25519MLKEM768 になる。`e2e/firefox-runs/` の記録がある。
 - [ ] dual + hybrid の cookie ClientHello が MTU 内の 1 datagram に収まることをテストで固定している。epoch-0 の record 番号を再利用しない。
 - [ ] SPED + hybrid-preferred の挙動（group HRR を運ぶ、または明示的な扱い）がテストで固定されている。
 - [ ] README（dtls / webrtc / BoringSSL）、ガイド（日英）、JSDoc、changelog、生成 doc を更新し、`npm run doc:check` と `npm run test:types --workspace import-test` が通る。
@@ -230,7 +262,7 @@
 
 ## 6. 未確定事項（実装時に決めて記録する）
 
-1. NSS が DTLS server のときのグループ選択（3.4 の 1）と、それに応じた Firefox E2E の期待値（推奨は (a)）。
+1. ~~NSS が DTLS server のときのグループ選択~~ → **解消**（3.4 の 1）。NSS は share のあるグループを使うので、Firefox が DTLS server の方向は X25519。(a) を採用し、Firefox E2E の期待値を変え、公開オプションは増やさない。
 2. SPED 上での group HRR の可否と、運べない場合の扱い（3.4 の 3）。
 3. wolfSSL が、サーバとして HRR で hybrid を求めたときに断片化された CH2 を受け付けるか（実機確認は任意。結果は BoringSSL README と同じ場所に記録する）。
 4. 断片ヘッダの構造不正を、認証済みレコードで fatal のままにするか、1.2 と同じく破棄にそろえるか（2.2 の 3）。
