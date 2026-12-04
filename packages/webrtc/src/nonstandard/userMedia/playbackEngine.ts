@@ -95,8 +95,12 @@ export interface PlaybackSession {
 
 /** Start point of one segment, in container seconds. */
 interface SegmentPlan {
-  /** First packet per runner; undefined = the track's first packet. */
-  startPackets: (EncodedPacket | undefined)[];
+  /**
+   * First packet per runner; undefined = the track's first packet, null = the
+   * track has nothing at or after the origin (it ended earlier), so it sends
+   * nothing in this segment.
+   */
+  startPackets: (EncodedPacket | null | undefined)[];
   /** Container timestamp scheduled at the segment start. */
   mediaOrigin: number;
   /** Position of the segment start, seconds from the media start. */
@@ -450,10 +454,15 @@ export class PlaybackEngine {
         once: true,
       });
       const results = await Promise.allSettled(
-        session.runners.map((runner, index) =>
-          runner
+        session.runners.map((runner, index) => {
+          const startPacket = plan.startPackets[index];
+          if (startPacket === null) {
+            // The track ended before the origin: nothing to send this segment.
+            return undefined;
+          }
+          return runner
             .play({
-              startPacket: plan.startPackets[index],
+              startPacket,
               mediaOrigin: plan.mediaOrigin,
               startedAt,
               signal: segmentAbort.signal,
@@ -464,8 +473,8 @@ export class PlaybackEngine {
             .catch((error) => {
               segmentAbort.abort();
               throw error;
-            }),
-        ),
+            });
+        }),
       );
       abortController.signal.removeEventListener("abort", forwardAbort);
       const failure = results.find(
@@ -509,6 +518,9 @@ export class PlaybackEngine {
         continue;
       }
       const first = plan.startPackets[index];
+      if (first === null) {
+        continue;
+      }
       const dueAtMs = first ? (first.timestamp - plan.mediaOrigin) * 1_000 : 0;
       startedAt = Math.max(startedAt, lastEndAt - dueAtMs);
     }
@@ -534,11 +546,31 @@ export class PlaybackEngine {
     const videoIndex = session.runners.findIndex(
       (runner) => runner.track.kind === "video",
     );
-    let origin: number;
-    const startPackets: (EncodedPacket | undefined)[] = session.runners.map(
-      () => undefined,
+    const audioIndex = session.runners.findIndex(
+      (runner) => runner.track.kind !== "video",
     );
-    if (videoIndex >= 0) {
+    let origin: number;
+    let leadIndex: number;
+    const startPackets: (EncodedPacket | null | undefined)[] =
+      session.runners.map(() => undefined);
+    const audioAtTarget =
+      audioIndex >= 0
+        ? await coveringPacket(session.runners[audioIndex].sink, target)
+        : null;
+    // Video that ended before the target while the audio goes on after it (a
+    // camera turned off mid-recording): start from the audio at the target
+    // instead of jumping back to the last key frame. A target at the end of
+    // the file (no audio after it) keeps the key frame rule.
+    const videoEndedBeforeAudio =
+      videoIndex >= 0 &&
+      audioAtTarget !== null &&
+      (await session.runners[audioIndex].sink.getNextPacket(audioAtTarget)) !==
+        null &&
+      (await coveringPacket(session.runners[videoIndex].sink, target)) ===
+        null &&
+      (await nextPacketAfter(session.runners[videoIndex].sink, target)) ===
+        null;
+    if (videoIndex >= 0 && !videoEndedBeforeAudio) {
       const sink = session.runners[videoIndex].sink;
       const options = { verifyKeyPackets: true };
       const key =
@@ -549,25 +581,33 @@ export class PlaybackEngine {
       }
       startPackets[videoIndex] = key;
       origin = key.timestamp;
+      leadIndex = videoIndex;
     } else {
-      const audioSink = session.runners[0].sink;
+      const audioSink = session.runners[audioIndex].sink;
       const packet =
+        audioAtTarget ??
         (await audioSink.getPacket(target)) ??
         (await audioSink.getFirstPacket());
       if (!packet) {
         return this.planSegment(session, undefined);
       }
+      startPackets[audioIndex] = packet;
       origin = packet.timestamp;
+      leadIndex = audioIndex;
     }
 
     for (const [index, runner] of session.runners.entries()) {
-      if (index === videoIndex) {
+      if (index === leadIndex) {
         continue;
       }
+      // The packet playing at the origin (audio covering the key frame), else
+      // the next one after it. getPacket alone returns the last packet before
+      // the origin even when the track ended long before: sending it would
+      // resend stale media and push the segment start (segmentStartTime) far
+      // into the future. Nothing at or after the origin: skip the track.
       startPackets[index] =
-        (await runner.sink.getPacket(origin)) ??
-        (await runner.sink.getFirstPacket()) ??
-        undefined;
+        (await coveringPacket(runner.sink, origin)) ??
+        (await nextPacketAfter(runner.sink, origin));
     }
 
     return {
@@ -1211,6 +1251,30 @@ function toRtpTimestamp(
  * `timestampAhead` (positive: ahead of real time, negative: behind) and taken
  * back at the next boundaries, so every track stays on real time.
  */
+/**
+ * Packet playing at `timestamp` (it starts at or before it and has not ended
+ * yet), or null in a gap, after the track's end or before its first packet.
+ * A packet without a known duration lasts until the next packet.
+ */
+async function coveringPacket(sink: EncodedPacketSink, timestamp: number) {
+  const packet = await sink.getPacket(timestamp);
+  if (!packet) {
+    return null;
+  }
+  let end = packet.timestamp + packet.duration;
+  if (!(packet.duration > 0)) {
+    const next = await sink.getNextPacket(packet);
+    end = next ? next.timestamp : packet.timestamp;
+  }
+  return end + SEEK_TOLERANCE_SECONDS >= timestamp ? packet : null;
+}
+
+/** First packet starting after `timestamp`; null when the track ended before it. */
+async function nextPacketAfter(sink: EncodedPacketSink, timestamp: number) {
+  const before = await sink.getPacket(timestamp);
+  return before ? sink.getNextPacket(before) : sink.getFirstPacket();
+}
+
 export function wallclockTimestampStep(
   output: TrackOutput,
   scheduledAt: number,

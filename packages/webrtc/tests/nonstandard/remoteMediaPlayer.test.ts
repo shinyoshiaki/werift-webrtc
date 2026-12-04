@@ -515,6 +515,88 @@ describe("nonstandard/remoteMediaPlayer", () => {
     }
   });
 
+  test.each([
+    ["while playing", true],
+    ["from paused", false],
+  ] as const)(
+    "audio shorter than video: a seek past the audio end %s restarts the video at once and resends no stale audio",
+    async (_, playing) => {
+      // Arrange: 映像 6 秒 / 音声 1 秒の録画を開き、音声が終わった後まで再生する。
+      const { player, cleanup } = await createRecordedPlayer({
+        seconds: 6,
+        audioSeconds: 1,
+      });
+      try {
+        await player.play();
+        await sleep(1_200);
+        if (!playing) {
+          player.pause();
+        }
+        const audio = captureTrackRtp(player.audio!);
+        const video = captureTrackRtp(player.video!);
+
+        // Act: 音声の終端より後のキーフレームへシークし、一時停止中なら再生を再開する。
+        const result = await player.seek(4.5);
+        const seekedAt = performance.now();
+        if (!playing) {
+          await player.play();
+        }
+        await waitUntil(() => splitFrames(video.sinceChange(1)).length >= 3);
+        const firstVideoAt = video.packets.find(
+          ({ at }) => at >= video.sourceChanges[0].at,
+        )!.at;
+        await sleep(200);
+
+        // Assert: 着地点は 4.5 秒以前のキーフレーム (4 秒) で、映像はすぐ (300 ms 以内) にそこから再開する。
+        expect(result.actual).toBeCloseTo(4, 6);
+        expect(firstVideoAt - seekedAt).toBeLessThan(300);
+        const [first] = splitFrames(video.sinceChange(1)).map(vp8FrameInfo);
+        expect(first.key).toBe(true);
+        expect(first.index).toBe(120);
+        // Assert: 終わった音声の最後のパケットを送り直さない。
+        expect(audio.packets).toEqual([]);
+        audio.dispose();
+        video.dispose();
+      } finally {
+        await cleanup();
+      }
+    },
+  );
+
+  test("video shorter than audio: a seek past the video end starts from the audio at the requested position and sends no stale video", async () => {
+    // Arrange: 映像 1 秒 / 音声 6 秒の録画を開き、映像が終わった後まで再生する。
+    const { player, cleanup } = await createRecordedPlayer({
+      seconds: 6,
+      videoSeconds: 1,
+    });
+    try {
+      await player.play();
+      await sleep(1_200);
+      const audio = captureTrackRtp(player.audio!);
+      const video = captureTrackRtp(player.video!);
+
+      // Act: 映像の終端より後の 4.01 秒へシークする。
+      const result = await player.seek(4.01);
+      const seekedAt = performance.now();
+      await waitUntil(() => audio.sinceChange(1).length >= 3);
+      const firstAudioAt = audio.packets.find(
+        ({ at }) => at >= audio.sourceChanges[0].at,
+      )!.at;
+      await sleep(200);
+
+      // Assert: 最後のキーフレーム (0 秒) へ戻らず、4.01 秒を含む音声パケット (4.0 秒) から音声がすぐ再開する。
+      expect(result.actual).toBeCloseTo(4, 6);
+      expect(firstAudioAt - seekedAt).toBeLessThan(300);
+      expect(player.currentTime).toBeGreaterThanOrEqual(result.actual);
+      // Assert: 終わった映像の古いフレームは送らない。
+      expect(video.packets).toEqual([]);
+      audio.dispose();
+      video.dispose();
+    } finally {
+      await cleanup();
+    }
+  });
+
   test("opens an audio-only file from a buffer whose audio is Opus", async () => {
     // Arrange: 既存の Opus WebM フィクスチャ。
     const player = await createRemoteMediaPlayer({

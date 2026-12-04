@@ -65,7 +65,11 @@ export interface RemoteMediaPlayerSeekResult {
    * Position (seconds from the start of the media) of the key frame playback
    * restarts from: the last video key frame at or before `requested` (the
    * first key frame when `requested` is earlier), or for audio-only media the
-   * audio packet covering `requested`.
+   * audio packet covering `requested`. When the video ended before
+   * `requested` while the audio goes on (a camera turned off mid-recording),
+   * the audio packet covering `requested`. A track that ended before
+   * `actual` (audio shorter than video) sends nothing until the next loop: it
+   * neither resends its last packet nor delays the other tracks.
    */
   actual: number;
 }

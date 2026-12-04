@@ -66,12 +66,18 @@ export interface RecordedMedia {
  */
 export async function recordWeriftWebm({
   seconds = 4,
+  audioSeconds = seconds,
+  videoSeconds = seconds,
   keyframeIntervalFrames = 30,
   audio = true,
   video = true,
   tag = 0,
 }: {
   seconds?: number;
+  /** Audio length (seconds) when it differs from the video (default `seconds`). */
+  audioSeconds?: number;
+  /** Video length (seconds) when it differs from the audio (default `seconds`). */
+  videoSeconds?: number;
   keyframeIntervalFrames?: number;
   audio?: boolean;
   video?: boolean;
@@ -122,10 +128,12 @@ export async function recordWeriftWebm({
     );
   }
 
-  const videoFrames = seconds * 30;
-  const audioFrames = seconds * 50;
+  const videoFrames = videoSeconds * 30;
+  const audioFrames = audioSeconds * 50;
   let audioIndex = 0;
-  for (let frame = 0; frame < Math.max(videoFrames, 1); frame++) {
+  // 映像が音声より短い録画でも、音声を最後まで入れるだけのフレーム時間を回す。
+  const frameSlots = Math.max(videoFrames, Math.ceil(audioSeconds * 30), 1);
+  for (let frame = 0; frame < frameSlots; frame++) {
     if (videoTrack && frame < videoFrames) {
       videoTrack.onReceiveRtp.execute(
         createVp8Rtp(frame, frame % keyframeIntervalFrames === 0, tag),
