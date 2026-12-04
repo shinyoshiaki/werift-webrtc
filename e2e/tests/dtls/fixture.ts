@@ -78,10 +78,7 @@ export const BROWSER_DTLS_CASES: BrowserDtlsTestCase[] = [
   },
 ];
 
-type WeriftKeyExchange =
-  | "classic"
-  | "hybrid-preferred"
-  | "hybrid-required";
+type WeriftKeyExchange = "classic" | "hybrid-preferred" | "hybrid-required";
 
 export type BrowserHybridDtlsTestCase = BrowserDtlsTestCase & {
   /** werift `PeerConfig.dtls.keyExchange`. */
