@@ -132,6 +132,20 @@ tests/datachannel/binaryType.test.ts "dataChannelBinaryType: standard gives chan
 
 ***
 
+### deliverUnknownPayloadRtp
+
+> **deliverUnknownPayloadRtp**: `boolean`
+
+When true, an RTP packet whose payload type was not negotiated (or was
+dropped by a renegotiation) is delivered on `onReceiveRtp` of the track it
+already resolved to, as `{ type: "unknownPayload" }`, on the SSRC and the
+RID route alike. For consumers that forward raw RTP. The packet is raw: not
+in the receive statistics or NACK, it does not unmute the track or update
+`track.header`, and padding-only packets are not delivered. Default false:
+such packets are dropped.
+
+***
+
 ### dtls
 
 > **dtls**: `Partial`\<\{ `helloRetryRequest?`: `boolean`; `keys`: [`DtlsKeys`](../type-aliases/DtlsKeys.md); `maxEarlyAppDataBytes?`: `number`; `maxEarlyAppDataRecords?`: `number`; `protocolVersions`: readonly [`DtlsVersion`](../enumerations/DtlsVersion.md)[]; \}\>

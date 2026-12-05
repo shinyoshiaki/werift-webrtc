@@ -58,11 +58,15 @@ export function setTrackMediaSettings(
  * - `padding`: RFC 3550 padding-only (e.g. GCC probe). Payload is empty after
  *   deserialize; do not decode. TWCC/NACK still observed it.
  * - `retransmission`: RTX unwrapped onto the original media SSRC
+ * - `unknownPayload`: raw packet of a payload type that was not negotiated,
+ *   delivered only with `deliverUnknownPayloadRtp`. Not counted in statistics
+ *   or NACK, and it neither unmutes the track nor updates `track.header`.
  */
 export const RtpReceivePacketType = {
   media: "media",
   padding: "padding",
   retransmission: "retransmission",
+  unknownPayload: "unknownPayload",
 } as const;
 export type RtpReceivePacketType =
   (typeof RtpReceivePacketType)[keyof typeof RtpReceivePacketType];
@@ -270,6 +274,7 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
     }
 
     this.onReceiveRtp.subscribe((rtp, _extensions, info) => {
+      if (info?.type === RtpReceivePacketType.unknownPayload) return;
       this.header = rtp.header;
       if (
         info?.type === RtpReceivePacketType.media ||
