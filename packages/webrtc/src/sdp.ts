@@ -7,7 +7,7 @@ import {
   FMTP_INT_PARAMETERS,
   SSRC_INFO_ATTRS,
 } from "./const";
-import { createWebRtcTypeError } from "./errors";
+import { createWebRtcDomException, createWebRtcTypeError } from "./errors";
 import { divide } from "./helper";
 import { Candidate } from "./imports/ice";
 import {
@@ -51,6 +51,111 @@ export function descriptionIceOptions(description: SessionDescription) {
   ].flatMap(parseIceOptions);
 }
 
+/**
+ * Bounds {@link SessionDescription.parse} enforces on every description it
+ * reads: remote offers / answers, and local ones passed to
+ * `setLocalDescription()` (also a munged SDP). A description outside them
+ * makes `parse()` throw an `OperationError` `DOMException` naming the limit, so
+ * `setRemoteDescription()` / `setLocalDescription()` reject and the
+ * negotiation stays where it was.
+ *
+ * Without them one offer of a few hundred KiB (N `a=rtpmap` lines with the
+ * same payload type and N `a=rtcp-fb:*` lines) made the parser build N²
+ * feedback objects synchronously until the process aborted out of heap
+ * (security audit 2026-12, SEC-05), and session-level `a=fingerprint` lines
+ * copied into every m-line did the same with session fingerprints × m-lines.
+ *
+ * The rules follow RFC 8866 / RFC 3550 / RFC 5761 and libwebrtc's SDP parser
+ * (`api/webrtc_sdp.cc`, `pc/sdp_offer_answer.cc`):
+ *
+ * - Payload types are 7 bit (RFC 8866 §6.6, RFC 3550 §5.1): on an RTP `m=`
+ *   line, every format of the fmt list and the payload type of every
+ *   `a=rtpmap`, `a=fmtp` and `a=rtcp-fb` (other than `*`) must be an integer
+ *   in 0–127, or the description is rejected (libwebrtc
+ *   `GetPayloadTypeFromString`). An m-line therefore has at most 128 codecs.
+ * - On an m-line with `a=rtcp-mux` (not rejected with port 0), a codec with a
+ *   payload type in 64–95 is rejected: those values collide with RTCP packet
+ *   types (RFC 5761 §4 "MUST NOT be used", libwebrtc `ValidatePayloadTypes`).
+ * - An `a=rtpmap` whose payload type is not in the fmt list of its `m=` line
+ *   is ignored (libwebrtc `ParseRtpmapAttribute`).
+ * - RFC 8866 §6.6 allows one `a=rtpmap` per format. A repeated one is handled
+ *   as libwebrtc does: an encoding name that differs (ASCII case-insensitive),
+ *   or on video a clock rate that differs, is rejected; otherwise the later
+ *   line updates the codec (clock rate and channels on audio).
+ * - An `a=fmtp` / `a=rtcp-fb` naming a payload type that has no `a=rtpmap`
+ *   rejects the description (libwebrtc: "Failed to parse codecs correctly"),
+ *   except a static audio payload type (0–18, RFC 3551 §6) listed in the fmt
+ *   list: libwebrtc creates that codec from the static table, werift has no
+ *   codec for it, so the line is ignored.
+ * - `a=rtcp-fb` entries repeating a (type, parameter) the codec already has,
+ *   compared ASCII case-insensitively, are dropped and the first spelling is
+ *   kept (`a=rtcp-fb:*` and `a=rtcp-fb:<pt>` alike), as libwebrtc's
+ *   `FeedbackParams::Add` does. Distinct entries are all kept.
+ * - `a=fingerprint` lines past {@link SDP_PARSE_LIMITS.maxFingerprints} at the
+ *   session level or in one m-line are rejected.
+ *
+ * The numeric limits in this object are werift's own: neither RFC 8866 nor
+ * libwebrtc bounds the SDP size, the number of `a=rtcp-fb` entries or the
+ * number of `a=fingerprint` lines. Each is set well above what browsers and
+ * RFC-conformant peers send.
+ *
+ * Scope: these limits bound what the attributes above make the parser
+ * allocate per line of SDP. They do not bound the number of m-lines, nor the
+ * time of the BUNDLE lookup an m-line without ICE credentials makes over the
+ * earlier m-lines; those (an SDP with many m-lines blocking the event loop)
+ * are handled separately (security audit 2026-12, SEC-06).
+ */
+export const SDP_PARSE_LIMITS = {
+  /**
+   * UTF-8 bytes of the whole SDP, checked before parsing. Neither RFC 8866
+   * nor libwebrtc sets a limit; a Chrome video m-line with every codec is
+   * about 4 KiB, so this leaves room for offers of several hundred
+   * transceivers (large SFUs) while bounding the input every other limit is
+   * measured against.
+   */
+  maxSdpBytes: 4 * 1024 * 1024,
+  /**
+   * Distinct `a=rtcp-fb` entries of the whole description (every codec of
+   * every m-line); a description over it is rejected. RFC 4585 and libwebrtc
+   * set no limit and keep every distinct entry, so werift bounds only the
+   * total: a Chrome video m-line has about 100, so this allows more than
+   * 2000 such m-lines, and caps what `a=rtcp-fb:*` lines (each applied to up
+   * to 128 codecs) repeated over many m-lines can allocate (about 20 MB of
+   * feedback objects).
+   */
+  maxRtcpFeedbackPerDescription: 262144,
+  /**
+   * `a=fingerprint` lines at the session level, and in each m-line; a
+   * description over it is rejected. Browsers send one. RFC 8122 §5.1 allows
+   * several (one per hash function for each certificate the endpoint may
+   * use) without an upper bound; libwebrtc keeps only one (a second one at
+   * the session level is a parse error, in an m-line the last wins). werift
+   * keeps all of them up to this bound. Every m-line copies the
+   * session-level fingerprints, so without it session fingerprints × m-lines
+   * (about 240 KiB of SDP for 8000 × 8000) filled the heap.
+   */
+  maxFingerprints: 16,
+} as const;
+
+/**
+ * Highest static audio payload type libwebrtc creates a codec for without
+ * an `a=rtpmap` (`kStaticPayloadAudioCodecs`, RFC 3551 §6: 0 PCMU … 18 G729).
+ */
+const MAX_STATIC_AUDIO_PAYLOAD_TYPE = 18;
+
+function sdpLimitError(message: string) {
+  return createWebRtcDomException("OperationError", message);
+}
+
+/** Throws when one more `a=fingerprint` would pass the limit of its level. */
+function checkFingerprintCount(count: number) {
+  if (count >= SDP_PARSE_LIMITS.maxFingerprints) {
+    throw sdpLimitError(
+      `SDP exceeds SDP_PARSE_LIMITS.maxFingerprints (${SDP_PARSE_LIMITS.maxFingerprints} a=fingerprint lines at the session level or in one m-line)`,
+    );
+  }
+}
+
 export class SessionDescription {
   version = 0;
   origin?: string;
@@ -70,8 +175,23 @@ export class SessionDescription {
   dtlsFingerprints: RTCDtlsFingerprint[] = [];
   private cachedJson?: RTCSessionDescription;
 
+  /**
+   * Parse an SDP. Throws an `OperationError` `DOMException` when the
+   * description is outside {@link SDP_PARSE_LIMITS}.
+   */
   static parse(sdp: string) {
+    if (
+      sdp.length > SDP_PARSE_LIMITS.maxSdpBytes ||
+      Buffer.byteLength(sdp, "utf8") > SDP_PARSE_LIMITS.maxSdpBytes
+    ) {
+      throw sdpLimitError(
+        `SDP exceeds SDP_PARSE_LIMITS.maxSdpBytes (${SDP_PARSE_LIMITS.maxSdpBytes} bytes)`,
+      );
+    }
     const [sessionLines, mediaGroups] = groupLines(sdp);
+    // a=rtcp-fb entries kept in the whole description
+    // (SDP_PARSE_LIMITS.maxRtcpFeedbackPerDescription)
+    let feedbackCount = 0;
 
     const session = new SessionDescription();
     sessionLines.forEach((line) => {
@@ -91,6 +211,7 @@ export class SessionDescription {
           case "fingerprint":
             {
               const [algorithm, fingerprint] = value?.split(" ") || [];
+              checkFingerprintCount(session.dtlsFingerprints.length);
               session.dtlsFingerprints.push(
                 new RTCDtlsFingerprint(algorithm, fingerprint),
               );
@@ -135,10 +256,19 @@ export class SessionDescription {
 
       const kind = m[1] as Kind;
       const fmt = m[4].split(" ");
+      const isRtpMedia = ["audio", "video"].includes(kind);
+      // an RTP fmt list holds 7-bit payload types (libwebrtc rejects others)
+      if (isRtpMedia && m[3].includes("RTP/")) {
+        for (const format of fmt) {
+          if (parseRtpPayloadType(format) === undefined) {
+            throw sdpLimitError(
+              `Invalid m=${kind} format ${JSON.stringify(format.slice(0, 16))} (must be an integer in 0-127)`,
+            );
+          }
+        }
+      }
       // todo fix
-      const fmtInt = ["audio", "video"].includes(kind)
-        ? fmt.map((v) => Number(v))
-        : undefined;
+      const fmtInt = isRtpMedia ? fmt.map((v) => Number(v)) : undefined;
 
       const currentMedia = new MediaDescription(
         kind,
@@ -159,6 +289,13 @@ export class SessionDescription {
 
       currentMedia.iceOptions = session.iceOptions;
       session.media.push(currentMedia);
+
+      // a=fingerprint lines of this m-line (SDP_PARSE_LIMITS.maxFingerprints)
+      let mediaFingerprintCount = 0;
+      // a=ssrc id -> its SsrcDescription on this m-line
+      const ssrcById = new Map<number, SsrcDescription>();
+      // payload type -> codec of this m-line
+      const codecByPayloadType = new Map<number, RTCRtpCodecParameters>();
 
       mediaLines.slice(1).forEach((line) => {
         if (line.startsWith("c=")) {
@@ -196,6 +333,7 @@ export class SessionDescription {
               {
                 if (!value) throw new Error();
                 const [algorithm, fingerprint] = value.split(" ");
+                checkFingerprintCount(mediaFingerprintCount++);
                 currentMedia.dtlsParams?.fingerprints.push(
                   new RTCDtlsFingerprint(algorithm, fingerprint),
                 );
@@ -246,18 +384,50 @@ export class SessionDescription {
               break;
             case "rtpmap":
               {
-                const [formatId, formatDesc] = divide(value, " ");
-                const [type, clock, channel] = formatDesc.split("/");
+                const [formatId, formatDesc] = divide(value ?? "", " ");
+                const payloadType = parseRtpPayloadType(formatId);
+                if (payloadType === undefined) {
+                  throw sdpLimitError(
+                    `Invalid a=rtpmap payload type ${JSON.stringify(formatId?.slice(0, 16))} (must be an integer in 0-127)`,
+                  );
+                }
+                // an rtpmap for a format the m= line does not list describes
+                // nothing: ignored, as libwebrtc does
+                if (fmtInt && !fmtInt.includes(payloadType)) break;
+                const [type, clock, channel] = (formatDesc ?? "").split("/");
                 let channels: number | undefined;
                 if (currentMedia.kind === "audio") {
                   channels = channel ? Number.parseInt(channel) : 1;
                 }
+                const clockRate = Number.parseInt(clock);
+                const mimeType = currentMedia.kind + "/" + type;
+                const previous = codecByPayloadType.get(payloadType);
+                if (previous) {
+                  // RFC 8866 §6.6: one rtpmap per format. As libwebrtc: a
+                  // different encoding name (or video clock rate) is
+                  // rejected, otherwise the later line updates the codec.
+                  if (
+                    previous.mimeType.toLowerCase() !==
+                      mimeType.toLowerCase() ||
+                    (currentMedia.kind === "video" &&
+                      previous.clockRate !== clockRate)
+                  ) {
+                    throw sdpLimitError(
+                      `Duplicate a=rtpmap for payload type ${payloadType} with a conflicting encoding name or clock rate`,
+                    );
+                  }
+                  previous.mimeType = mimeType;
+                  previous.clockRate = clockRate;
+                  previous.channels = channels;
+                  break;
+                }
                 const codec = new RTCRtpCodecParameters({
-                  mimeType: currentMedia.kind + "/" + type,
+                  mimeType,
                   channels,
-                  clockRate: Number.parseInt(clock),
-                  payloadType: Number.parseInt(formatId),
+                  clockRate,
+                  payloadType,
                 });
+                codecByPayloadType.set(payloadType, codec);
                 currentMedia.rtp.codecs.push(codec);
               }
               break;
@@ -278,9 +448,10 @@ export class SessionDescription {
                 const [ssrcStr, ssrcDesc] = divide(value, " ");
                 const ssrc = Number.parseInt(ssrcStr);
                 const [ssrcAttr, ssrcValue] = divide(ssrcDesc, ":");
-                let ssrcInfo = currentMedia.ssrc.find((v) => v.ssrc === ssrc);
+                let ssrcInfo = ssrcById.get(ssrc);
                 if (!ssrcInfo) {
                   ssrcInfo = new SsrcDescription({ ssrc });
+                  ssrcById.set(ssrc, ssrcInfo);
                   currentMedia.ssrc.push(ssrcInfo);
                 }
                 if (SSRC_INFO_ATTRS.includes(ssrcAttr)) {
@@ -345,28 +516,108 @@ export class SessionDescription {
         currentMedia.dtlsParams = undefined;
       }
 
-      const findCodec = (pt: number) =>
-        currentMedia.rtp.codecs.find((v) => v.payloadType === pt);
+      // RFC 5761 §4: under rtcp-mux, payload types 64-95 "MUST NOT be used"
+      // (they collide with RTCP packet types); libwebrtc's
+      // ValidatePayloadTypes rejects them on an m-line that is not rejected
+      if (currentMedia.rtcpMux && currentMedia.port !== 0) {
+        for (const codec of currentMedia.rtp.codecs) {
+          if (codec.payloadType >= 64 && codec.payloadType <= 95) {
+            throw sdpLimitError(
+              `Invalid payload type ${codec.payloadType} for ${codec.mimeType} on an m-line with a=rtcp-mux (64-95 collide with RTCP packet types, RFC 5761)`,
+            );
+          }
+        }
+      }
 
+      /**
+       * The codec an `a=fmtp` / `a=rtcp-fb` names. A payload type outside
+       * 0-127, or one without `a=rtpmap`, rejects the description as in
+       * libwebrtc; a static audio payload type of the fmt list (libwebrtc's
+       * codec from the static table, which werift does not model) is ignored.
+       */
+      const codecForAttribute = (
+        attr: string,
+        formatId: string | undefined,
+      ) => {
+        const payloadType = parseRtpPayloadType(formatId);
+        if (payloadType === undefined) {
+          throw sdpLimitError(
+            `Invalid a=${attr} payload type ${JSON.stringify(formatId?.slice(0, 16))} (must be an integer in 0-127)`,
+          );
+        }
+        const codec = codecByPayloadType.get(payloadType);
+        if (codec) return codec;
+        if (
+          currentMedia.kind === "audio" &&
+          payloadType <= MAX_STATIC_AUDIO_PAYLOAD_TYPE &&
+          fmtInt?.includes(payloadType)
+        ) {
+          return undefined;
+        }
+        throw sdpLimitError(
+          `a=${attr} for payload type ${payloadType} without a=rtpmap`,
+        );
+      };
+
+      // (type, parameter) pairs each codec already has, keyed by
+      // `${payloadType} ${type} ${parameter}` (a=rtcp-fb deduplication)
+      const feedbackKeys = new Set<string>();
+      // a=rtcp-fb:* (type, parameter) pairs already applied to every codec
+      const wildcardKeys = new Set<string>();
+      const addFeedback = (
+        codec: RTCRtpCodecParameters,
+        type: string,
+        parameter: string | undefined,
+      ) => {
+        // ASCII case-insensitive, as libwebrtc's FeedbackParam::operator==
+        // (`nack PLI` repeats `nack pli`); the first spelling is kept
+        const key =
+          `${codec.payloadType} ${type} ${parameter ?? ""}`.toLowerCase();
+        if (feedbackKeys.has(key)) return;
+        if (feedbackCount >= SDP_PARSE_LIMITS.maxRtcpFeedbackPerDescription) {
+          throw sdpLimitError(
+            `SDP exceeds SDP_PARSE_LIMITS.maxRtcpFeedbackPerDescription (${SDP_PARSE_LIMITS.maxRtcpFeedbackPerDescription} a=rtcp-fb entries)`,
+          );
+        }
+        feedbackKeys.add(key);
+        feedbackCount++;
+        codec.rtcpFeedback.push(new RTCRtcpFeedback({ type, parameter }));
+      };
+
+      if (!isRtpMedia) return;
       mediaLines.slice(1).forEach((line) => {
         if (line.startsWith("a=")) {
           const [attr, value] = parseAttr(line);
           if (attr === "fmtp") {
-            const [formatId, formatDesc] = divide(value, " ");
-            const codec = findCodec(Number(formatId))!;
-            codec.parameters = formatDesc;
+            const [formatId, formatDesc] = divide(value ?? "", " ");
+            const codec = codecForAttribute(attr, formatId);
+            if (codec) codec.parameters = formatDesc;
           } else if (attr === "rtcp-fb") {
-            const [payloadType, feedbackType, feedbackParam] = value.split(" ");
-            currentMedia.rtp.codecs.forEach((codec) => {
-              if (["*", codec.payloadType!.toString()].includes(payloadType)) {
-                codec.rtcpFeedback.push(
-                  new RTCRtcpFeedback({
-                    type: feedbackType,
-                    parameter: feedbackParam,
-                  }),
-                );
+            // rtcp-fb-pt SP rtcp-fb-val (RFC 4585 §4.2); the parameter is the
+            // rest of the line
+            const [payloadType, feedbackType, ...rest] = (value ?? "").split(
+              " ",
+            );
+            if (!feedbackType) {
+              throw sdpLimitError(
+                `a=rtcp-fb without a feedback type: ${JSON.stringify(line.slice(0, 32))}`,
+              );
+            }
+            const feedbackParam = rest.length ? rest.join(" ") : undefined;
+            if (payloadType === "*") {
+              // a repeated wildcard adds nothing: skip it without touching
+              // every codec (at most 128 per m-line)
+              const key =
+                `${feedbackType} ${feedbackParam ?? ""}`.toLowerCase();
+              if (wildcardKeys.has(key)) return;
+              wildcardKeys.add(key);
+              for (const codec of currentMedia.rtp.codecs) {
+                addFeedback(codec, feedbackType, feedbackParam);
               }
-            });
+            } else {
+              const codec = codecForAttribute(attr, payloadType);
+              if (codec) addFeedback(codec, feedbackType, feedbackParam);
+            }
           }
         }
       });
@@ -763,6 +1014,16 @@ export function candidateToSdp(c: IceCandidate) {
   }
 
   return sdp;
+}
+
+/**
+ * An RTP payload type written in decimal: 0-127 (RFC 3550 §5.1), or
+ * `undefined` for anything else (`-1`, `128`, `abc`, `96x`).
+ */
+function parseRtpPayloadType(value: string | undefined): number | undefined {
+  if (value === undefined || !/^[0-9]{1,3}$/.test(value)) return undefined;
+  const payloadType = Number(value);
+  return payloadType <= 127 ? payloadType : undefined;
 }
 
 function groupLines(sdp: string): [string[], string[][]] {
