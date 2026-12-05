@@ -371,6 +371,7 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
   - 残余リスクのうち「長さ 0 の部分断片を含む record が未 ACK になる」を直した: 長さ 0 の断片は捨てたものとして数えず、レコードを ACK 対象にする（`fragment_reassembly.test.ts`「a record with an empty fragment of a partial message is ACKed」）。
   - 追加した 5 件のテストは修正前のコミット `54f7df18c` で失敗し、修正後に pass することを一時 worktree で確認した。
   - 残りの残余リスク（拒否した暗号化レコードが 64 件の replay window の外に出た後の同番号再送、送信元 65 以上の先行受信量が予算に入らないこと、epoch 0 の枠の先取りと 30 秒失効）は変えていない。前の 2 つは下の「別件」と同じ根（再送でレコード番号を振り直さない）か、DoS 対策の上限による意図した制限、最後は認証前の DoS 耐性のための既存の方針（refuse-new / 作成時刻起点の TTL）。
+- **ガイドの位置づけの変更（ユーザー依頼、2026-12-05）**: `docs/security/post-quantum(.ja).md` をユーザー向けの移行ガイドとして書き直し、内部の詳細と不要な内容を削った。削ったもの: 確認環境の版、ClientHello の大きさ・datagram 数・HelloRetryRequest・wolfSSL / NSS の内部動作（3.7 で書くとしていた ClientHello の大きさ・断片化の説明はこの依頼で取りやめ、`packages/dtls/README.md` と BoringSSL README に残す）、テストファイルや BoringSSL README への参照、証明書生成コストの実測値、攻撃条件 A〜E の表とシグナリングの詳しい分析（結論だけを短く残した）、Firefox 146〜157 の経緯、AES-256 の予定。残したもの: 要点、移行の理由、守られるもの・守られないもの、推奨設定と厳格なポリシー、動作要件、チェックリスト、ブラウザの対応状況（利用者に見える結果だけ）、今後の予定、関連資料。changelog の説明と `doc/_media` の生成物を合わせた。
 - **別件として見つけた問題（このチケットでは直していない。別チケット候補）**: DTLS 1.3 の再送は同じレコードを同じレコード番号のまま送り直す（`flight-tx.ts` の retransmit。MTU 縮小時だけ番号を振り直す）。1 フライトが 64 レコードを超えると、受信側の 64 レコードの replay window より古くなったレコードは「too old」で捨てられるので、フライトの前半で失われたレコード（や 64 以上逆順に届いたレコード）は二度と受け取れず、ハンドシェイクが止まる。16 KB 証明書を mtu 256 で 10% ロスにすると再現する。`self13_large_cert` の 16 KB テストは、このためロスと逆順を入れていない（テストのコメントに理由を書いた）。
 
 ### 7.3 パート 2（hybrid ClientHello）

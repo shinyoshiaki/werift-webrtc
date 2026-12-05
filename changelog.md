@@ -23,7 +23,7 @@ This release collects everything merged since v0.29.3. DTLS 1.3 gains the opt-in
 
 ### 📚 Documentation
 
-- **Post-quantum migration and security guide** (`docs/security/post-quantum.md`, Japanese: `docs/security/post-quantum.ja.md`, linked from the root README): what the hybrid key exchange protects (recorded traffic) and what it does not (authentication stays ECDSA / RSA), the concrete impersonation threat and how an attacker gets a reused certificate, why authenticated post-quantum signaling alone does not remove it, the recommended and strict (`"hybrid-required"`) settings, a checklist for applications and operators (no certificate reuse, hybrid TLS for signaling, authentication before ICE / SPED, the strict policy between servers), browser support and the roadmap.
+- **Post-quantum migration and security guide** (`docs/security/post-quantum.md`, Japanese: `docs/security/post-quantum.ja.md`, linked from the root README), a migration guide for operators: what the hybrid key exchange protects (recorded traffic) and what it does not (authentication stays ECDSA / RSA, and why certificate reuse and unprotected signaling matter), the recommended and strict (`"hybrid-required"`) settings, a checklist for applications and operators (no certificate reuse, hybrid TLS for signaling, authentication before ICE, the strict policy between servers), browser support and the roadmap.
 
 ### 🧪 Testing & tooling
 
