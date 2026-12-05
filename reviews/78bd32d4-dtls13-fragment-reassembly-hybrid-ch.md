@@ -254,7 +254,7 @@ ide:
 | `npm run test:small` / `npm run doc:check` | exit 0 |
 | `npm run test:boringssl:docker` | 15 passed（レビュー対応前。以降は未再実行） |
 | `npm run e2e`（Chrome / DTLS） | Chrome 81 passed、DTLS 41 passed |
-| `npm run firefox:record` | 72 passed / 0 failed / 9 skipped（`e2e/firefox-runs/20261204T043208Z-f03d8f2e1-dirty.json`） |
+| `npm run firefox:record` | 72 passed / 0 failed / 9 skipped（レビュー #5 対応後の clean な `b4d2291a3` で取り直した `e2e/firefox-runs/20261205T123031Z-b4d2291a3.json`） |
 | examples / rtp / ice-server / turn-loopback | 70 / 3 / 4 / 3 passed |
 | `npm run pbt:deep --workspace packages/dtls` | 確定失敗 0（1 シャードは高負荷時のみ flaky、branch と基準で 15/15） |
 

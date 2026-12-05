@@ -396,7 +396,7 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 - **ブラウザ E2E（`f03d8f2e1`、Chromium 159 / Chrome 158 / Firefox 159）**:
   - `npm run e2e`: Chrome 81 passed、DTLS スイート 41 passed（`e2e/tests/dtls/hybridKeyExchange.test.ts` は両 DTLS ロールで X25519MLKEM768。werift が client の方向は Chromium の HRR を経る）。
   - `npm run sped:ci`: 8 passed。
-  - Firefox: `npm run firefox:record` → **72 passed / 0 failed / 9 skipped**（記録 `e2e/firefox-runs/20261204T043208Z-f03d8f2e1-dirty.json`。dirty は未コミットだった BoringSSL README の追記だけ）。hybrid の 4 件は、werift が DTLS server の方向で両モードとも X25519MLKEM768（HRR 経由。ログで CH の message_seq 1 を確認）、werift が DTLS client の方向で `hybrid-preferred` が x25519、`hybrid-required` が X25519MLKEM768。
+  - Firefox: `npm run firefox:record` → **72 passed / 0 failed / 9 skipped**（当時の記録 `20261204T043208Z-f03d8f2e1-dirty.json` は、レビュー #5 の対応後に clean な HEAD `b4d2291a3` で取り直した `e2e/firefox-runs/20261205T123031Z-b4d2291a3.json`（72 passed / 0 failed / 9 skipped）に置き換えて削除した）。hybrid の 4 件は、werift が DTLS server の方向で両モードとも X25519MLKEM768（HRR 経由。ログで CH の message_seq 1 を確認）、werift が DTLS client の方向で `hybrid-preferred` が x25519、`hybrid-required` が X25519MLKEM768。
   - `npm run examples:e2e` 70 passed、`npm run test:browser --workspace packages/rtp` 3 passed、`packages/ice-server` の `chrome-e2e` 4 passed、`examples/turn-loopback` の `chrome-e2e` 3 passed。
 
 ### 7.4 共通の検証
@@ -419,4 +419,5 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 - **ICE restart では再構成バッファを保持**: close / teardown / version fallback / hardDispose だけで clear し、rxGeneration の切り替えでは保持する（§2.2 を更新）。peer は ACK 済みの断片を再送しないので、clear するとハンドシェイクが止まる（テストで clear すると完了しないことを確認）。`self13_rx_generation.test.ts` に仕様を固定するテストを足した。
 - **PBT の式**: `drawHybridHandshakeScenario` は `i`（`seed - 1` を 50 seed の周期に折りたたんだ値）、`k = floor(i / 5)` で、variant `i mod 5`、address validation `k mod 2`、client mtu `HYBRID_MTUS[(2i + k) mod 5]`、server mtu `HYBRID_MTUS[(2i + 3k + 2) mod 5]`。連続 8 seed で全 variant・両 address validation・全 mtu、連続 25 seed で (variant, client mtu)、(variant, server mtu)、(client mtu, server mtu) の全 25 組が出る（`tests/pbt/hybridHandshake/generator.test.ts`）。乱数の消費順は変えていない。
 - そのほか: `self13_hybrid` の「server classic preference over shares」を `keyShareGroups` で実際に 2 share を送るケースにし、既定の 1 share のケースを別に残した。cookie 付き ClientHello は実測 185 B（既定 mtu 1200 でも mtu 60 でも同じ 1 datagram）で、DTLS README を「約 0.2 KB、小さい mtu でも断片化しない」に直した。SPED の記述（webrtc / dtls README、`keyExchange` の JSDoc）を「実際に SPED で進んだとき」に限り、fallback / relay では通常の datagram になること、relay では 2 share の CH1 が TURN 経由で届くことを書いた。
+- Firefox 記録: 上の変更をコミットした clean な HEAD `b4d2291a3` で `npm run firefox:record` を実行し、72 passed / 0 failed / 9 skipped（`e2e/firefox-runs/20261205T123031Z-b4d2291a3.json`、`dirty: false`）。古い dirty の記録は削除した。記録ツールが自動で消した無関係の古い記録（`20261116T011924Z-e535dc54d.json`）は依頼外なので戻した。
 - 対象外のまま（別のフォローアップ）: 64 レコードの replay window の外での同番号再送、送信元 64 件の上限、epoch 0 のバッファ枠の 30 秒失効。
