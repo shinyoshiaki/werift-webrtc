@@ -66,6 +66,18 @@ export interface PeerConfig {
     /**
      * When specifying a codec with a fixed payloadType such as PCMU,
      * it is necessary to set the correct PayloadType in RTCRtpCodecParameters in advance.
+     *
+     * A codec without a payloadType gets one when the configuration is
+     * normalized: the `i`-th codec of `audio` followed by `video` takes
+     * `96 + i` (an audio RED 63), or, when that is above 127 or already
+     * used, the first free one of 96-127, then 35-63. An RTX's `apt` names
+     * the codec before it, an audio RED's redundancy the codec after it.
+     * A `RangeError` is thrown when no payload type is free (61 at most) or
+     * a configured payloadType is not an integer in 0-63 or 96-127, and a
+     * `TypeError` when two different codecs of one kind are configured with
+     * the same payloadType: werift always uses rtcp-mux, under which 64-95
+     * must not be used (RFC 5761 §4), and its SDP parser accepts only 7-bit
+     * payload types with one `a=rtpmap` each (`SDP_PARSE_LIMITS`).
      */
     audio: RTCRtpCodecParameters[];
     video: RTCRtpCodecParameters[];
@@ -562,33 +574,128 @@ export const findCodecByMimeType = (
     ? target
     : undefined;
 
-function assignDynamicPayloadTypes(config: PeerConfig) {
-  for (const [i, codecParams] of enumerate([
-    ...(config.codecs.audio || []),
-    ...(config.codecs.video || []),
-  ])) {
-    if (codecParams.payloadType != undefined) {
-      continue;
-    }
+/**
+ * Payload types a configured codec without one may take, in the order they
+ * are tried after its preferred one: the dynamic range (RFC 3551 §6), then
+ * the unassigned static types below 64 (64-95 would collide with RTCP packet
+ * types under rtcp-mux, RFC 5761 §4).
+ */
+const DYNAMIC_PAYLOAD_TYPE_RANGES = [
+  [96, 127],
+  [35, 63],
+] as const;
 
-    codecParams.payloadType = 96 + i;
-    switch (codecParams.name.toLowerCase()) {
-      case "rtx":
-        {
-          codecParams.parameters = `apt=${codecParams.payloadType - 1}`;
-        }
-        break;
-      case "red":
-        {
-          if (codecParams.contentType === "audio") {
-            const redundant = codecParams.payloadType + 1;
-            codecParams.parameters = `${redundant}/${redundant}`;
-            codecParams.payloadType = 63;
+function sameRtpmap(a: RTCRtpCodecParameters, b: RTCRtpCodecParameters) {
+  return (
+    normalizeCodecMimeType(a.mimeType) === normalizeCodecMimeType(b.mimeType) &&
+    a.clockRate === b.clockRate &&
+    (a.channels ?? 1) === (b.channels ?? 1) &&
+    (a.parameters ?? "") === (b.parameters ?? "")
+  );
+}
+
+/**
+ * Give every configured codec without a payload type one, so the SDP werift
+ * writes passes its own parser (`SDP_PARSE_LIMITS`): a 7-bit payload type
+ * (0-127) that no other codec of the same kind uses, and that no other
+ * assigned codec uses at all.
+ *
+ * The `i`-th codec of `audio` followed by `video` takes `96 + i`, an audio RED
+ * takes 63, as before. When that value is above 127 or already used it takes
+ * the first free one of {@link DYNAMIC_PAYLOAD_TYPE_RANGES}; when none is
+ * free the configuration is rejected with a `RangeError`. An RTX's `apt`
+ * names the payload type of the codec before it and an audio RED's
+ * redundancy the codec after it, as those codecs were assigned.
+ *
+ * A configured payload type must be an integer in 0-63 or 96-127
+ * (`RangeError`; werift always uses rtcp-mux, and RFC 5761 §4 forbids 64-95
+ * under it), and
+ * two codecs of one kind may share one only if they are the same codec
+ * (`TypeError`): the parser keeps one `a=rtpmap` per payload type.
+ */
+function assignDynamicPayloadTypes(config: PeerConfig) {
+  const audio = config.codecs.audio || [];
+  const video = config.codecs.video || [];
+  const all = [...audio, ...video];
+  const isAudio = (index: number) => index < audio.length;
+
+  // payload types in use, per kind (configured ones) and by assigned codecs
+  const usedByKind = [
+    new Map<number, RTCRtpCodecParameters>(),
+    new Map<number, RTCRtpCodecParameters>(),
+  ];
+  const assigned = new Set<number>();
+  const configured = new Set<RTCRtpCodecParameters>();
+  all.forEach((codec, index) => {
+    if (codec.payloadType == undefined) return;
+    const payloadType = codec.payloadType;
+    if (
+      !Number.isInteger(payloadType) ||
+      payloadType < 0 ||
+      payloadType > 127 ||
+      (payloadType >= 64 && payloadType <= 95)
+    ) {
+      throw new RangeError(
+        `codec ${codec.mimeType} payloadType ${payloadType} must be an integer in 0-63 or 96-127 (64-95 collide with RTCP under rtcp-mux, RFC 5761)`,
+      );
+    }
+    const used = usedByKind[isAudio(index) ? 0 : 1];
+    const owner = used.get(payloadType);
+    if (owner && !sameRtpmap(owner, codec)) {
+      throw createWebRtcTypeError(
+        `payloadType ${payloadType} is configured for both ${owner.mimeType} and ${codec.mimeType}`,
+      );
+    }
+    used.set(payloadType, codec);
+    configured.add(codec);
+  });
+
+  const isFree = (payloadType: number, index: number) =>
+    payloadType >= 0 &&
+    payloadType <= 127 &&
+    !assigned.has(payloadType) &&
+    !usedByKind[isAudio(index) ? 0 : 1].has(payloadType);
+  const take = (preferred: number, index: number) => {
+    let payloadType: number | undefined;
+    if (isFree(preferred, index)) {
+      payloadType = preferred;
+    } else {
+      search: for (const [from, to] of DYNAMIC_PAYLOAD_TYPE_RANGES) {
+        for (let candidate = from; candidate <= to; candidate++) {
+          if (isFree(candidate, index)) {
+            payloadType = candidate;
+            break search;
           }
         }
-        break;
+      }
     }
-  }
+    if (payloadType == undefined) {
+      throw new RangeError(
+        `No free RTP payload type for codec ${all[index].mimeType}: at most ${DYNAMIC_PAYLOAD_TYPE_RANGES.reduce((sum, [from, to]) => sum + to - from + 1, 0)} codecs can be configured without a payloadType`,
+      );
+    }
+    assigned.add(payloadType);
+    return payloadType;
+  };
+  const isAudioRed = (codec: RTCRtpCodecParameters) =>
+    codec.name.toLowerCase() === "red" && codec.contentType === "audio";
+
+  // 1. payload types
+  all.forEach((codec, index) => {
+    if (configured.has(codec)) return;
+    codec.payloadType = take(isAudioRed(codec) ? 63 : 96 + index, index);
+  });
+  // 2. references to the neighbouring codecs
+  all.forEach((codec, index) => {
+    if (configured.has(codec)) return;
+    if (codec.name.toLowerCase() === "rtx") {
+      const primary = all[index - 1]?.payloadType ?? 96 + index - 1;
+      codec.parameters = `apt=${primary}`;
+    } else if (isAudioRed(codec)) {
+      const redundant = all[index + 1]?.payloadType ?? 96 + index + 1;
+      codec.parameters = `${redundant}/${redundant}`;
+    }
+  });
 }
 
 export type RTCIceServer = {
