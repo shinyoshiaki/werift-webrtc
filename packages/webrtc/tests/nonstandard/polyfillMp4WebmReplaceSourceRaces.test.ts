@@ -1,16 +1,5 @@
-// createMp4WebmRegister().replaceSource が他の操作と重なったときの行列テスト。
-// 割り込み (abort / 後続の呼び出し (成功・失敗) / 最後のトラックの停止 / 同じ kind の取得 /
-// 新しい kind の取得 / register.stop) × 割り込み点 (stream 読み込み中 / ソースを
-// 開いている間 / 切り替え時) の全マスで、次の共通の期待値を確かめる:
-// - replaceSource は表の結果で settle する (reject は表のエラー型)。
-// - settle 後、live なトラックはすべて 1 秒以内に RTP を受け取る。
-// - 映像トラックが送るのは表のソースで、register の kinds にある kind を新たに
-//   取得すると、同じソースの RTP が届く (register の状態 = エンジンの再生内容)。
-// 「確定の直前」はソースを開き終えた直後の同期処理で、外から割り込めないため、
-// 「開いている間」のマスがその窓を代表する。「切り替え時」はエンジンが旧 run を
-// 止め始めた瞬間 (halt) か新 run を launch した瞬間の早い方で割り込む。今の
-// エンジンは確定と同じ同期処理で launch するので「確定の直後」になり、確定前に
-// 旧 run を halt するエンジンなら、その halt と確定の間の窓を突く。
+// replaceSource と他の操作が重なる全組み合わせ (割り込み × 割り込み点) で、共通の期待値 (表の結果で settle、
+// live なトラックに RTP、register の状態 = エンジンの再生内容) を確かめる。
 import { readFile } from "fs/promises";
 import type { MediaStreamTrack } from "../../src";
 import type { Mp4WebmRegister } from "../../src/polyfill";

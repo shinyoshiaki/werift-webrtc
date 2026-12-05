@@ -773,11 +773,7 @@ async function createTrackRecorder({
   };
 }
 
-/**
- * Shared Arrange for `createMp4WebmRegister().replaceSource`: installs the
- * polyfill with one mp4/webm register. `acquire` takes tracks with
- * `getUserMedia`; `cleanup` stops them and uninstalls.
- */
+/** The polyfill installed with one mp4/webm register. */
 export function arrangeMp4WebmRegister(
   options: Parameters<typeof createMp4WebmRegister>[0],
 ) {
@@ -808,11 +804,7 @@ export function arrangeMp4WebmRegister(
   };
 }
 
-/**
- * Interruption point "while the new source opens": holds the next mediabunny
- * `Input` open (its `canRead`) until `release()`. `reached` resolves when the
- * open is held. Arm it right before the call whose open should be held.
- */
+/** Holds the next mediabunny `Input` open until `release()`. */
 export function holdNextInputOpen() {
   const original = Input.prototype.canRead;
   let markReached!: () => void;
@@ -833,14 +825,7 @@ export function holdNextInputOpen() {
   return { reached, release, restore: () => spy.mockRestore() };
 }
 
-/**
- * Interruption point "the switch": runs `interrupt` synchronously at the first
- * of `PlaybackEngine.halt` / `PlaybackEngine.launch` during a source switch.
- * The current engine never halts there: it checks and switches in one turn
- * and launches the new run, so `interrupt` runs right after the commit,
- * before the `replaceSource` call resolves. An engine that halts the old run
- * before its checks would be interrupted inside that window instead.
- */
+/** Runs `interrupt` at the first `halt()` / `launch()` of the next source switch. */
 export function interruptAtNextSwitch(interrupt: () => void) {
   const originalLaunch = PlaybackEngine.prototype.launch;
   const originalHalt = PlaybackEngine.prototype.halt;

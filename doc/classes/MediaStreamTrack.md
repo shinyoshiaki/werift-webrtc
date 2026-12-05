@@ -843,14 +843,9 @@ v0.1.26
 
 Tell the senders of this track that the RTP written with [writeRtp](#writertp)
 now comes from another source (for example a recreated upstream
-connection). Each `RTCRtpSender` drops queued packets of the old source
-and continues its output sequence number from the last sent packet. The
-timestamp continues from the last sent packet + 1 (as
-`RTCRtpSender.replaceRTP`), or, with `options.timestampStep`, from the
-last packet written into this track + `timestampStep` (an integer in
-`[0, 2^32 - 1]`, else `RangeError`). `header` is kept for compatibility
-and is not used for the offsets. Without an `RTCRtpSender`, use
-`RtpTimelineRewriter`.
+connection): each `RTCRtpSender` continues its sequence number and
+timestamp (see `options.timestampStep`). `header` is not used. Without an
+`RTCRtpSender`, use `RtpTimelineRewriter`.
 
 #### Parameters
 
@@ -865,6 +860,10 @@ and is not used for the offsets. Without an `RTCRtpSender`, use
 #### Returns
 
 `void`
+
+#### Throws
+
+RangeError unless `timestampStep` is an integer in `[0, 2^32 - 1]` (tests/media/notifySourceChanged.test.ts "rejects %s with RangeError")
 
 ***
 

@@ -1,4 +1,4 @@
-import { useOPUS } from "../../src";
+import { useH264, useOPUS } from "../../src";
 import {
   createRemoteMediaPlayer,
   type RemoteMediaPlayerState,
@@ -387,6 +387,67 @@ describe("nonstandard/remoteMediaPlayer", () => {
       locate.mockRestore();
       await cleanup();
     }
+  });
+
+  test("pause() before playback starts rejects play() with AbortError and leaves the player paused", async () => {
+    // Arrange: 1 秒の録画を開く。
+    const { player, cleanup } = await createRecordedPlayer({ seconds: 1 });
+    try {
+      // Act: play() の開始を待たずに pause() する。
+      const played = player.play().catch((error) => error);
+      player.pause();
+
+      // Assert: play() は AbortError で reject し、player は paused。
+      expect((await played).name).toBe("AbortError");
+      expect(player.state).toBe("paused");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("stop() before playback starts rejects play() with InvalidStateError", async () => {
+    // Arrange: 1 秒の録画を開く。
+    const { player, cleanup } = await createRecordedPlayer({ seconds: 1 });
+    try {
+      // Act: play() の開始を待たずに stop() する。
+      const played = player.play().catch((error) => error);
+      player.stop();
+
+      // Assert: play() は InvalidStateError で reject する。
+      expect((await played).name).toBe("InvalidStateError");
+      expect(player.state).toBe("stopped");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("a negotiated codec that cannot carry the file: play() resolves, then onError reports it and the player goes back to paused", async () => {
+    // Arrange: VP8 の録画を開き、映像トラックの codec をファイルと違う H264 にする (相手がその codec で answer した状態)。
+    const { player, cleanup } = await createRecordedPlayer({ seconds: 1 });
+    const errors: Error[] = [];
+    player.onError.subscribe((error) => errors.push(error));
+    try {
+      player.video!.codec = useH264();
+
+      // Act: 再生する。
+      await player.play();
+      await waitUntil(() => errors.length > 0);
+
+      // Assert: play() は resolve 済みで、codec の不一致は onError で届き、paused に戻る。
+      expect(errors[0].message).toMatch(/does not match negotiated codec/);
+      expect(player.state).toBe("paused");
+    } finally {
+      await cleanup();
+    }
+  });
+
+  test("createRemoteMediaPlayer rejects input that is not MP4 / WebM", async () => {
+    // Act / Assert: MP4 でも WebM でもないバッファは開けない。
+    await expect(
+      createRemoteMediaPlayer({
+        buffer: Buffer.from("not an mp4 / webm file"),
+      }),
+    ).rejects.toThrow();
   });
 
   test("loop: true keeps playing across the end and restarts the position from 0", async () => {

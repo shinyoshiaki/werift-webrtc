@@ -50,21 +50,14 @@ const VIDEO_FRAME_TICKS = 3_000; // 90 kHz / 30 fps
 const AUDIO_FRAME_TICKS = 960; // 48 kHz / 20 ms
 
 export interface RecordedMedia {
-  /** File written by MediaRecorder (`path` output: Cues + Duration). */
+  /** With Cues + Duration. */
   path: string;
-  /**
-   * The same recording cut before its Cues, as an interrupted recording or a
-   * `stream` output read before `stop()` (no Cues, no Duration).
-   */
+  /** The same recording cut before its Cues (no Cues, no Duration). */
   streamBuffer: Buffer;
   cleanup: () => Promise<void>;
 }
 
-/**
- * Records VP8 (30 fps, a key frame every `keyframeIntervalFrames`) and Opus
- * (20 ms) with werift's MediaRecorder, as a recorded peer would: both tracks
- * carry an RTCP SR, the RTP is fed faster than real time.
- */
+/** VP8 (30 fps) + Opus (20 ms) recorded by werift's MediaRecorder. */
 export async function recordWeriftWebm({
   seconds = 4,
   audioSeconds = seconds,
@@ -76,16 +69,13 @@ export async function recordWeriftWebm({
   tag = 0,
 }: {
   seconds?: number;
-  /** Audio length (seconds) when it differs from the video (default `seconds`). */
   audioSeconds?: number;
-  /** Video length (seconds) when it differs from the audio (default `seconds`). */
   videoSeconds?: number;
   keyframeIntervalFrames?: number;
   audio?: boolean;
   video?: boolean;
-  /** Audio starts this late (its first packet), and ends at `audioSeconds`. */
   audioStartSeconds?: number;
-  /** Byte written into every frame to tell recordings apart. */
+  /** Written into every frame. */
   tag?: number;
 } = {}): Promise<RecordedMedia> {
   const dir = await createRecordingDir();
@@ -135,7 +125,6 @@ export async function recordWeriftWebm({
   const videoFrames = videoSeconds * 30;
   const audioFrames = audioSeconds * 50;
   let audioIndex = Math.round(audioStartSeconds * 50);
-  // 映像が音声より短い録画でも、音声を最後まで入れるだけのフレーム時間を回す。
   const frameSlots = Math.max(videoFrames, Math.ceil(audioSeconds * 30), 1);
   for (let frame = 0; frame < frameSlots; frame++) {
     if (videoTrack && frame < videoFrames) {
@@ -143,7 +132,6 @@ export async function recordWeriftWebm({
         createVp8Rtp(frame, frame % keyframeIntervalFrames === 0, tag),
       );
     }
-    // 映像 1 フレーム (33.3 ms) ぶんの音声を交互に入れる。
     const audioUntil = video
       ? Math.min(audioFrames, Math.floor(((frame + 1) * 50) / 30))
       : audioFrames;
@@ -192,10 +180,7 @@ function createOpusRtp(index: number, tag: number) {
   );
 }
 
-/**
- * H264 MP4 (30 fps, IDR every `keyframeIntervalFrames`, avcC out of band) for
- * seek tests. Each slice carries its frame index in the last two bytes.
- */
+/** H264 MP4 (30 fps); each slice ends with tag + frame index. */
 export async function createH264Mp4({
   seconds = 3,
   keyframeIntervalFrames = 30,
@@ -205,17 +190,10 @@ export async function createH264Mp4({
 }: {
   seconds?: number;
   keyframeIntervalFrames?: number;
-  /** Byte written into every slice to tell files apart. */
+  /** Written into every slice. */
   tag?: number;
-  /**
-   * Adds an Opus track of this length (20 ms packets, every one with its
-   * duration, also the last one, unlike the WebM recordings).
-   */
+  /** Opus track whose last packet has a duration too (unlike the WebM recordings). */
   audioSeconds?: number;
-  /**
-   * Video starts this late (its first frame, a key frame). A gap in the
-   * middle cannot be expressed: MP4 extends the frame before it.
-   */
   videoStartSeconds?: number;
 } = {}) {
   const description = await readFixtureAvcDescription();
@@ -235,7 +213,6 @@ export async function createH264Mp4({
   await output.start();
   let audioIndex = 0;
   const audioPackets = Math.round((audioSeconds ?? 0) * 50);
-  // Interleave in time order: audio up to `until` seconds.
   const addAudio = async (until: number) => {
     for (; audioSource && audioIndex < audioPackets; audioIndex++) {
       if (audioIndex * 0.02 >= until) {
@@ -401,10 +378,7 @@ export function splitFrames(packets: RtpPacket[]) {
   return frames;
 }
 
-/**
- * Key flag and frame index of a VP8 frame of {@link recordWeriftWebm} (the
- * index is in the last two bytes of each frame).
- */
+/** Key flag, tag and frame index of a {@link recordWeriftWebm} VP8 frame. */
 export function vp8FrameInfo(frame: RtpPacket[]) {
   const { data } = dePacketizeRtpPackets("VP8", frame);
   return {
@@ -459,10 +433,7 @@ export async function connectPlayer(player: RemoteMediaPlayer) {
   return connectTracks(player.mediaStream.getTracks(), player.mediaStream);
 }
 
-/**
- * Sends `tracks` (sendonly, with `stream` when given) from a werift peer
- * connection to another one and waits until both are connected.
- */
+/** Sends `tracks` between two connected werift peer connections. */
 export async function connectTracks(
   tracks: MediaStreamTrack[],
   stream?: MediaStream,

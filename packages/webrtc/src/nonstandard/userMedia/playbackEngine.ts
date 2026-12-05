@@ -1,6 +1,5 @@
-// Seekable file playback engine shared by createFileMediaPlayer (polyfill
-// mp4/webm register) and createRemoteMediaPlayer. Internal: never exported
-// from werift/nonstandard, because its types reference mediabunny.
+// Internal (its types reference mediabunny): the engine behind
+// createFileMediaPlayer and createRemoteMediaPlayer.
 
 import { readFile } from "fs/promises";
 import {
@@ -57,15 +56,9 @@ export type PlaybackKind = "audio" | "video";
 const SEEK_TOLERANCE_SECONDS = 1e-6;
 
 /**
- * How the RTP timestamp continues across a segment boundary (loop, seek,
- * resume, source replacement).
- * - `restart`: step 1 from the last sent packet (createFileMediaPlayer).
- * - `wallclock`: step = scheduled real time between the last packet the
- *   old segment wrote and the first packet of the new one (the sender counts
- *   it from that written packet even if it was dropped from its queue), so
- *   every track keeps
- *   `RTP timestamp ≈ clockRate × send time` and audio / video stay in sync
- *   for receivers and RTCP sender reports.
+ * How the RTP timestamp continues across a segment boundary.
+ * restart: tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "live VP8 → VP8: the track keeps running, output seq / timestamp / PictureID continue and the first new frame is a key frame"
+ * wallclock: tests/nonstandard/remoteMediaPlayer.test.ts "over a peer connection: seq stays continuous, the first frame after a seek is a key frame, and RTP time follows real time for audio and video across seek and pause"
  */
 export const PlaybackTimeline = {
   restart: "restart",
@@ -96,45 +89,34 @@ export interface PlaybackSession {
 /** Start point of one segment, in container seconds. */
 export interface SegmentPlan {
   /**
-   * First packet per runner; undefined = the track's first packet, null = the
-   * track has nothing at or after the origin (it ended earlier), so it sends
-   * nothing in this segment.
+   * Per runner; undefined = the track's first packet, null = nothing to send
+   * (tests/nonstandard/remoteMediaPlayer.test.ts "audio shorter than video: a seek past the audio end %s restarts the video at once and resends no stale audio").
    */
   startPackets: (EncodedPacket | null | undefined)[];
   /** Container timestamp scheduled at the segment start. */
   mediaOrigin: number;
-  /** Position of the segment start, seconds from the media start. */
   position: number;
-  /** Session whose packets `startPackets` are (a plan is only valid for it). */
   session?: PlaybackSession;
 }
 
 /** Packetizer / timeline state of one output track across segments and sources. */
 export interface TrackOutput {
-  // Reused across segments so per-stream packetizer state (e.g. VP8
-  // PictureID) stays continuous; recreated only when the negotiated codec
-  // (or the H264 parameter sets of a replaced source) changes.
+  /** tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "live VP8 → VP8: the track keeps running, output seq / timestamp / PictureID continue and the first new frame is a key frame" */
   packetizer?: { codecKey: string; packetizer: Packetizer };
-  /** performance.now() at which the last written packet was scheduled. */
+  /** performance.now() of the last written packet. */
   lastScheduledAt?: number;
-  /** performance.now() at which the last written packet's duration ends. */
+  /** performance.now() at which the last written packet ends. */
   lastEndAt?: number;
-  /** Duration of the last packet with a known duration (ms). */
   lastDurationMs?: number;
-  /**
-   * RTP ticks the output runs ahead of (positive) or behind (negative) real
-   * time after a clamped boundary step: a step cannot go backwards, nor
-   * exceed 2^31 - 1 (a pause of hours on a 90 kHz track). The next
-   * boundaries take it back so the tracks do not drift apart.
-   */
+  /** RTP ticks ahead of (+) / behind (-) real time (tests/nonstandard/wallclockTimestampStep.test.ts "上限 2^31 - 1 で削った分は次の境界で取り戻す (約 7 時間の pause の 90 kHz 映像)"). */
   timestampAhead?: number;
 }
 
 /** One running sequence of segments (play → loop → loop …). */
 export interface PlaybackRun {
-  /** Resolves with the first segment's position (seconds); rejects when the run fails or is aborted first. */
+  /** The first segment's position (seconds). */
   readonly started: Promise<number>;
-  /** Settles when the run ends. Rejects only with errors raised while {@link startupPending}. */
+  /** Rejects only with errors raised while {@link startupPending}. */
   readonly settled: Promise<void>;
   startupPending: boolean;
 }
@@ -149,26 +131,19 @@ export interface PlaybackEngineOptions {
   keepSessionOnEnd: boolean;
 }
 
-/**
- * Plays an MP4 / WebM input as RTP into MediaStreamTracks, segment by
- * segment. A segment starts at a key packet (or the first packet) and is
- * scheduled against `performance.now()`; seek, resume, loop and source
- * replacement all end the running segment (abort + wait) and start a new one,
- * announcing the boundary with `notifySourceChanged`.
- */
+/** Plays an MP4 / WebM input as RTP into MediaStreamTracks, segment by segment. */
 export class PlaybackEngine {
   readonly audio?: MediaStreamTrack;
   readonly video?: MediaStreamTrack;
   readonly streamId: string;
   readonly onError = new Event<[Error]>();
-  /** A segment starts sending: its position (s) and its performance.now() origin. */
+  /** Position (s) and performance.now() origin of a segment that starts. */
   readonly onSegmentStart = new Event<[number, number]>();
-  /** The media reached its end without loop. */
   readonly onEnded = new Event<[]>();
 
-  /** @internal Current Input / runners; undefined after release. */
+  /** @internal */
   session?: PlaybackSession;
-  /** @internal The running run's settle promise. */
+  /** @internal */
   running?: Promise<void>;
 
   private source: ReplayableUserMediaSource;
@@ -203,11 +178,7 @@ export class PlaybackEngine {
     return this.running != undefined;
   }
 
-  /**
-   * Duration in seconds from the media start to the largest end timestamp.
-   * Computed from the packets: container metadata can be a placeholder (a
-   * werift `stream` recording keeps its initial Duration).
-   */
+  /** Seconds, from the packets (tests/nonstandard/remoteMediaPlayer.test.ts "seeks in %s"). */
   async duration() {
     const session = await this.getOrCreateSession();
     const tracks = session.playbackTracks.map(({ inputTrack }) => inputTrack);
@@ -215,25 +186,15 @@ export class PlaybackEngine {
     return Math.max(0, end - session.mediaStartTimestamp);
   }
 
-  /**
-   * Start point for `position` (seconds from the media start, already
-   * clamped): the last video key packet at or before it (the first key packet
-   * when it is earlier), audio from the packet covering that key packet.
-   * Audio-only media starts at the packet covering `position`.
-   */
+  /** Start point for `position` (seconds from the media start), see {@link planSegment}. */
   async locate(position: number) {
     const session = await this.getOrCreateSession();
     return this.planSegment(session, position);
   }
 
   /**
-   * Abort the running run (if any), wait for it, then start a new run from
-   * `position` (undefined = the beginning of the media). `plan` (from
-   * {@link locate}) starts the first segment exactly where that lookup
-   * reported, instead of looking `position` up again: a reported `actual`
-   * looked up again may land elsewhere (an audio packet that starts before
-   * the end of the video finds the old video key frame). Throws once
-   * {@link stop} was called.
+   * Abort the running run, then start one from `position` (undefined: the
+   * beginning), or exactly from `plan` (tests/nonstandard/remoteMediaPlayer.test.ts "an audio packet straddling the end of the video: a seek past the video end %s plays from the reported actual, not from a new lookup of it (no old key frame, no ended video)").
    */
   launch(position: number | undefined, plan?: SegmentPlan): PlaybackRun {
     if (this.stopped) {
@@ -245,8 +206,7 @@ export class PlaybackEngine {
     this.abortController = abortController;
 
     const started = createDeferred<number>();
-    // Callers that do not wait for the start position must not see an
-    // unhandled rejection.
+    // Unawaited and aborted: tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "engine: a run aborted while it still waited for the previous run does not dispose the current session (no reopen)"
     started.promise.catch(() => undefined);
     const run: PlaybackRun = {
       started: started.promise,
@@ -293,15 +253,11 @@ export class PlaybackEngine {
       if (this.abortController === abortController) {
         this.abortController = undefined;
       }
-      // A newer launch() aborted this run and now owns the session.
       const superseded = this.running !== settled;
       if (!superseded) {
         this.running = undefined;
       }
-      // Release only the session this run got: a run aborted before it got
-      // one (it was still waiting for the previous run) must not touch the
-      // current session, which may already be a newer source's. A superseded
-      // run leaves the current session to the run that replaced it.
+      // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "engine: a run aborted while it still waited for the previous run does not dispose the current session (no reopen)"
       if (
         session &&
         (this.stopped ||
@@ -309,7 +265,7 @@ export class PlaybackEngine {
       ) {
         this.disposeSession(session);
       }
-      // stop(): the last run to end releases whatever is current.
+      // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "engine: stop() while a run still waits for the previous run releases the current session once both runs end"
       if (this.stopped && !superseded && this.session) {
         this.disposeSession(this.session);
       }
@@ -338,21 +294,10 @@ export class PlaybackEngine {
   }
 
   /**
-   * Replace the input with `source`.
-   *
-   * Two phases, so a failure never touches the current playback:
-   * 1. Prepare (may fail, current playback continues): open the new Input.
-   *    This is the only await.
-   * 2. Check and commit, synchronously in one turn: `signal` / stop checks,
-   *    binding only the kinds `kinds()` returns, `validate`, then the switch
-   *    itself (abort the running segment, swap the session, `onCommit`, and
-   *    a new run from the beginning when `restart()` is true). Nothing can
-   *    interleave between the checks and the switch, and once the switch
-   *    happened the call resolves: a later abort no longer cancels it.
-   *
-   * The output tracks, the packetizer state (VP8 PictureID …) and the RTP
-   * sequence / timestamp continuity are kept. The old Input is released once
-   * the old run has ended.
+   * Replace the input with `source`: open it (the only await), then check and
+   * switch in one synchronous step
+   * (tests/nonstandard/polyfillMp4WebmReplaceSourceRaces.test.ts "%s while %s: settles as expected, live tracks get RTP and the register serves what the engine plays";
+   * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "engine: replaceSource keeps the old Input open until the switch and releases it once the old run has ended").
    */
   async replaceSource(
     source: ReplayableUserMediaSource,
@@ -365,24 +310,21 @@ export class PlaybackEngine {
     }: {
       validate?: (playbackTracks: PlaybackTrack[]) => void;
       /**
-       * The kinds to keep playing (default: every kind the player has), read
-       * at the commit: the new source is opened with every kind the player
-       * has, so a kind that became live meanwhile is still there. Other kinds
-       * stop being played: a kind nobody checked, or whose track stopped while
-       * the source was opening, must not fail its runner and take the others
-       * down.
+       * Kinds to keep playing, read at the switch
+       * (tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "engine: a kind that stopped while the new source opened is not bound, so its codec mismatch cannot stop the remaining track";
+       * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "engine: a kind that became live while the new source opened is bound too").
        */
       kinds?: () => PlaybackKind[];
       restart: () => boolean;
       signal?: AbortSignal;
-      /** Called in the same turn as the switch, with the tracks now played. */
+      /** Runs in the same turn as the switch. */
       onCommit?: (playbackTracks: PlaybackTrack[]) => void;
     },
   ) {
     if (this.stopped) {
       throw new Error("The media source has already been stopped");
     }
-    // Kinds the player does not have are ignored: the output tracks stay.
+    // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "live replace to a source with more kinds: the kind only the new source has is ignored and the live track keeps playing the new source"
     const existing = buildExistingTrackMap(this.audio, this.video);
     const session = await openPlaybackSession(source, this.streamId, {
       existingTracks: existing,
@@ -390,7 +332,6 @@ export class PlaybackEngine {
       allowEmpty: validate != undefined,
     });
 
-    // From here on everything runs synchronously until the switch.
     try {
       signal?.throwIfAborted();
       if (this.stopped) {
@@ -416,7 +357,6 @@ export class PlaybackEngine {
       throw error;
     }
 
-    // Commit: nothing below can fail or be interleaved.
     const previousSession = this.session;
     const previousRun = this.running;
     this.abortController?.abort();
@@ -424,11 +364,9 @@ export class PlaybackEngine {
     this.session = session;
     onCommit?.(session.playbackTracks);
     if (restart()) {
-      // launch() waits for the aborted run before the new one sends.
       this.launch(undefined).startupPending = false;
     }
     if (previousSession && previousSession !== session) {
-      // The old run may still be reading its Input until it sees the abort.
       const dispose = () => previousSession.input.dispose();
       void (previousRun ?? Promise.resolve()).then(dispose, dispose);
     }
@@ -448,8 +386,6 @@ export class PlaybackEngine {
         given ??
         (await this.planSegment(
           session,
-          // Position 0 is the start of the file, not a key frame lookup: audio
-          // may begin before the first video key frame.
           position != undefined && position <= 0 ? undefined : position,
         ));
       given = undefined;
@@ -461,8 +397,7 @@ export class PlaybackEngine {
       const startedAt = this.segmentStartTime(session, plan, sourceChanged);
       this.onSegmentStart.execute(plan.position, startedAt);
       onStarted(plan.position);
-      // A failing runner stops its siblings (they would keep writing RTP while
-      // nobody can halt them); the first error is reported once all ended.
+      // tests/nonstandard/remoteMediaPlayer.test.ts "a failing runner stops the other tracks too: nothing is sent while paused, and play() after the error keeps one sender per track"
       const segmentAbort = new AbortController();
       const forwardAbort = () => segmentAbort.abort();
       abortController.signal.addEventListener("abort", forwardAbort, {
@@ -472,7 +407,6 @@ export class PlaybackEngine {
         session.runners.map((runner, index) => {
           const startPacket = plan.startPackets[index];
           if (startPacket === null) {
-            // The track ended before the origin: nothing to send this segment.
             return undefined;
           }
           return runner
@@ -510,14 +444,7 @@ export class PlaybackEngine {
     } while (!abortController.signal.aborted);
   }
 
-  /**
-   * performance.now() origin of a new segment. On the wallclock timeline a
-   * boundary waits until every track's last written packet has ended (its
-   * first new packet may start before the origin: audio covering the key
-   * frame), so the new packet never overlaps the previous one on the
-   * receiver's timeline and the timestamp step is at least that packet's
-   * duration. The wait is at most about one packet.
-   */
+  /** performance.now() origin of a new segment (tests/nonstandard/remoteMediaPlayer.test.ts "seek and loop boundaries never overlap the previous audio packet on the receiver's timeline"). */
   private segmentStartTime(
     session: PlaybackSession,
     plan: SegmentPlan,
@@ -544,7 +471,13 @@ export class PlaybackEngine {
 
   /**
    * The audio packet a segment for `target` starts from when there is no
-   * video for `target` while the audio goes on (see planSegment), else null.
+   * video for it while the audio goes on, else null (the key frame rule):
+   * tests/nonstandard/remoteMediaPlayer.test.ts "a seek to a position with no video %s starts from the audio there, and the video joins at its next key frame";
+   * tests/nonstandard/remoteMediaPlayer.test.ts "video shorter than audio: a seek past the video end starts from the audio at the requested position and sends no stale video";
+   * tests/nonstandard/remoteMediaPlayer.test.ts "video shorter than audio, %s: a seek inside the last video frame keeps the key frame rule and sends the video";
+   * tests/nonstandard/remoteMediaPlayer.test.ts "an audio packet straddling the end of the video: a seek past the video end %s plays from the reported actual, not from a new lookup of it (no old key frame, no ended video)";
+   * tests/nonstandard/remoteMediaPlayer.test.ts "the last audio packet straddles the end of the video: a seek inside it after the video end starts from that audio packet and sends no video";
+   * tests/nonstandard/remoteMediaPlayer.test.ts "video shorter than audio (MP4, the last audio packet has a duration): a seek inside the last audio packet starts from it, and a seek to the very end follows the key frame rule".
    */
   private async audioLeadPacket(
     session: PlaybackSession,
@@ -571,13 +504,8 @@ export class PlaybackEngine {
     }
     const videoEnd = await packetEnd(videoSink, lastVideo);
     if (target < videoEnd) {
-      // Inside the video, also inside its last frame.
       return null;
     }
-    // Start at or after the video end when the audio allows it (so the
-    // reported position, looked up again, is past the video too). The last
-    // audio packet straddling the video end has no later packet: start from
-    // it (looking its start up again lands inside the video's last frame).
     const lead =
       covering.timestamp + SEEK_TOLERANCE_SECONDS >= videoEnd
         ? covering
@@ -599,8 +527,7 @@ export class PlaybackEngine {
       };
     }
 
-    // A position reported back as `actual` (key timestamp - start) must find
-    // the same key packet again despite floating point rounding.
+    // tests/nonstandard/remoteMediaPlayer.test.ts "seeking to a reported actual again reports the same actual (tracks of different lengths and starts)"
     const target = start + position + SEEK_TOLERANCE_SECONDS;
     const videoIndex = session.runners.findIndex(
       (runner) => runner.track.kind === "video",
@@ -612,19 +539,6 @@ export class PlaybackEngine {
     let leadIndex: number;
     const startPackets: (EncodedPacket | null | undefined)[] =
       session.runners.map(() => undefined);
-    // Where the audio leads (null: the video leads with the key frame rule).
-    // No video for the target while the audio goes on:
-    // - before the first video packet (the video starts later): from the
-    //   audio packet covering the target;
-    // - at or after the end of the last video packet (the video ended first,
-    //   a camera turned off mid-recording): from the first audio packet
-    //   starting at or after that end (the one covering the target, or the
-    //   next one when the covering one began while the last frame was still
-    //   shown). Starting it inside the video would make a lookup of the
-    //   reported position find the old key frame instead.
-    // A target inside the video (also inside its last frame) keeps the key
-    // frame rule, and so does the very end of the file (no audio after the
-    // target). The video joins at its next key frame if any.
     const audioLead = await this.audioLeadPacket(
       session,
       videoIndex,
@@ -662,12 +576,8 @@ export class PlaybackEngine {
       if (index === leadIndex) {
         continue;
       }
-      // The packet playing at the origin (audio covering the key frame), else
-      // the next one after it. getPacket alone returns the last packet before
-      // the origin even when the track ended long before: sending it would
-      // resend stale media and push the segment start (segmentStartTime) far
-      // into the future. Nothing at or after the origin: skip the track.
-      // Video that follows the audio lead joins at a key frame.
+      // tests/nonstandard/remoteMediaPlayer.test.ts "audio shorter than video: a seek past the audio end %s restarts the video at once and resends no stale audio";
+      // tests/nonstandard/remoteMediaPlayer.test.ts "audio starting after the video: a seek to the first key frame starts the video at once and the audio from its first packet, without delaying the video"
       startPackets[index] =
         index === videoIndex
           ? await keyPacketAtOrAfter(runner.sink, origin)
@@ -706,8 +616,7 @@ export class PlaybackEngine {
         throw createAbortError();
       }
       if (this.session || this.source !== source) {
-        // replaceSource committed while this opened the old source: its
-        // session wins, never overwrite it with the old one.
+        // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "engine: a switch committed while a run reopens the old source keeps the new source"
         session.input.dispose();
         continue;
       }
@@ -783,7 +692,6 @@ export class TrackPlaybackRunner {
         const scheduledAt = startedAt + dueAtMs;
         if (sourceChanged && !sourceChangeNotified) {
           if (timeline === PlaybackTimeline.wallclock) {
-            // Step measured from the last written packet (see notifySourceChanged).
             this.props.track.notifySourceChanged(packets[0].header, {
               timestampStep: wallclockTimestampStep(
                 output,
@@ -792,14 +700,13 @@ export class TrackPlaybackRunner {
               ),
             });
           } else {
-            // restart: no options = step 1 from the last sent packet, as before.
+            // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "live VP8 → VP8: the track keeps running, output seq / timestamp / PictureID continue and the first new frame is a key frame"
             this.props.track.notifySourceChanged(packets[0].header);
           }
           sourceChangeNotified = true;
         }
         output.lastScheduledAt = scheduledAt;
-        // The last packet of a file may carry no duration: assume the
-        // previous one's (audio packets have a fixed length).
+        // tests/nonstandard/remoteMediaPlayer.test.ts "seek and loop boundaries never overlap the previous audio packet on the receiver's timeline"
         const durationMs =
           packet.duration > 0
             ? packet.duration * 1_000
@@ -825,8 +732,7 @@ export class TrackPlaybackRunner {
     // by value; identity would reset PictureID at the next loop.
     // Raw fmtp is not compared either: answers may add parameters such as VP8
     // max-fs / max-fr that do not change the packetizer output.
-    // H264 parameter sets come from the source's avcC, so a replaced source
-    // with other SPS / PPS gets a new packetizer (H264 has no stream state).
+    // H264: a replaced source with other SPS / PPS (avcC) needs a new packetizer.
     const codecKey =
       packetizerStateKey({ codec, sourceCodec: this.props.sourceCodec }) +
       (this.props.sourceCodec === "avc"
@@ -857,11 +763,7 @@ export class TrackPlaybackRunner {
   }
 }
 
-/**
- * Throws when `codec` (negotiated, or chosen for the track before
- * negotiation) cannot carry `playbackTrack`'s source: mime type, clock rate,
- * Opus channels, H264 packetization-mode / profile-level-id.
- */
+/** Throws when `codec` cannot carry the source (tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "rejects a codec mismatch, a missing kind and an unreadable source, and keeps playing the current source"). */
 export function assertPlaybackCodec(
   playbackTrack: Pick<
     PlaybackTrack,
@@ -896,11 +798,7 @@ export function assertPlaybackCodec(
   });
 }
 
-/**
- * Open `source` as an Input and pick its playback tracks (the primary video
- * track and its pairable audio track). `existingTracks` re-binds already
- * created MediaStreamTracks to the new Input (source replacement).
- */
+/** Open `source` and pick its playback tracks; `existingTracks` are re-bound to it. */
 export async function openPlaybackSession(
   source: ReplayableUserMediaSource,
   streamId: string,
@@ -910,12 +808,12 @@ export async function openPlaybackSession(
     seekable = false,
     allowEmpty = false,
   }: {
-    /** Return a session without tracks instead of throwing (the caller reports it). */
+    /** tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "a new source without any live kind rejects with NotFoundError and keeps playing" */
     allowEmpty?: boolean;
     existingTracks?: Partial<Record<PlaybackKind, MediaStreamTrack>>;
-    /** Skip tracks of kinds missing from `existingTracks`. */
+    /** tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "live replace to a source with more kinds: the kind only the new source has is ignored and the live track keeps playing the new source" */
     existingKindsOnly?: boolean;
-    /** Read `path` sources through FilePathSource instead of loading the whole file. */
+    /** Read `path` on demand instead of loading the whole file. */
     seekable?: boolean;
   } = {},
 ): Promise<PlaybackSession> {
@@ -1113,7 +1011,6 @@ async function createInput(
     const path = resolveUserMediaPath(options.path);
     if (seekable) {
       return new Input({
-        // Reads only the ranges playback / seek needs instead of the whole file.
         source: new FilePathSource(path, {
           handleUnhandledError: () => undefined,
         }),
@@ -1304,17 +1201,7 @@ function toRtpTimestamp(
   return Math.round(relativeSeconds * clockRate) >>> 0;
 }
 
-/**
- * RTP timestamp step across a segment boundary that follows the scheduled
- * real time from the last written packet (at least 1). What the minimum
- * clamps away is kept in `output.timestampAhead` and taken back at the next
- * boundaries, so repeated seeks do not accumulate drift.
- */
-/**
- * Packet playing at `timestamp` (it starts at or before it and has not ended
- * yet), or null in a gap, after the track's end or before its first packet.
- * A packet without a known duration lasts until the next packet.
- */
+/** Packet playing at `timestamp`, or null. */
 async function coveringPacket(sink: EncodedPacketSink, timestamp: number) {
   const packet = await sink.getPacket(timestamp);
   if (!packet) {
@@ -1324,11 +1211,7 @@ async function coveringPacket(sink: EncodedPacketSink, timestamp: number) {
   return end + SEEK_TOLERANCE_SECONDS >= timestamp ? packet : null;
 }
 
-/**
- * End of `packet` in seconds: its timestamp + duration, or, without a known
- * duration, the next packet's timestamp (for the last one, its timestamp +
- * the previous interval).
- */
+/** End of `packet` in seconds (also without a known duration). */
 async function packetEnd(sink: EncodedPacketSink, packet: EncodedPacket) {
   if (packet.duration > 0) {
     return packet.timestamp + packet.duration;
@@ -1337,8 +1220,7 @@ async function packetEnd(sink: EncodedPacketSink, packet: EncodedPacket) {
   if (next) {
     return next.timestamp;
   }
-  // The last packet without a duration (WebM): it lasts as long as the
-  // previous one did.
+  // tests/nonstandard/remoteMediaPlayer.test.ts "video shorter than audio, %s: a seek inside the last video frame keeps the key frame rule and sends the video"
   const previous = await sink.getPacket(packet.timestamp - 1e-7);
   if (previous && previous.timestamp < packet.timestamp) {
     return packet.timestamp + (packet.timestamp - previous.timestamp);
@@ -1346,10 +1228,7 @@ async function packetEnd(sink: EncodedPacketSink, packet: EncodedPacket) {
   return packet.timestamp;
 }
 
-/**
- * `packet` when the audio goes on from it past `target` (it ends after the
- * target, or another packet follows it), else null (the end of the file).
- */
+/** `packet` when the audio goes on from it past `target`, else null. */
 async function audioGoesOn(
   sink: EncodedPacketSink,
   packet: EncodedPacket,
@@ -1361,7 +1240,6 @@ async function audioGoesOn(
   return (await sink.getNextPacket(packet)) ? packet : null;
 }
 
-/** First key packet at or after `timestamp`; null when there is none. */
 async function keyPacketAtOrAfter(sink: EncodedPacketSink, timestamp: number) {
   const options = { verifyKeyPackets: true };
   const atOrBefore = await sink.getKeyPacket(timestamp, options);
@@ -1377,18 +1255,15 @@ async function keyPacketAtOrAfter(sink: EncodedPacketSink, timestamp: number) {
     : sink.getFirstKeyPacket(options);
 }
 
-/** First packet starting after `timestamp`; null when the track ended before it. */
 async function nextPacketAfter(sink: EncodedPacketSink, timestamp: number) {
   const before = await sink.getPacket(timestamp);
   return before ? sink.getNextPacket(before) : sink.getFirstPacket();
 }
 
 /**
- * RTP ticks from the last written packet to a new segment's first packet.
- * The step is clamped to `[1, 2^31 - 1]` (it cannot go back, and a larger
- * jump would read as going back); what the clamp adds or cuts is carried in
- * `timestampAhead` (positive: ahead of real time, negative: behind) and taken
- * back at the next boundaries, so every track stays on real time.
+ * RTP ticks from the last written packet to a new segment's first packet
+ * (tests/nonstandard/wallclockTimestampStep.test.ts "上限 2^31 - 1 で削った分は次の境界で取り戻す (約 7 時間の pause の 90 kHz 映像)";
+ * tests/nonstandard/wallclockTimestampStep.test.ts "戻れない境界で足した分は次の境界で差し引く").
  */
 export function wallclockTimestampStep(
   output: TrackOutput,

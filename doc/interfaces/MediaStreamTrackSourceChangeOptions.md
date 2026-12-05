@@ -14,11 +14,6 @@ Options of [MediaStreamTrack.notifySourceChanged](../classes/MediaStreamTrack.md
 
 > `optional` **timestampStep?**: `number`
 
-RTP timestamp increment from the last packet of the old source written
-into this track to the first packet of the new one. A source that keeps a
-real time line (for example a seeking file player) passes the elapsed
-time in clock-rate units, so receivers and RTCP sender reports keep audio
-/ video in sync across the switch. The step counts from the last
-**written** packet even when that packet was still queued in the sender
-(pacing) and is dropped at the switch, so repeated switches do not fall
-behind real time. Omitted: step 1 from the last sent packet.
+RTP timestamp increment from the last packet written into this track
+(also one the sender dropped from its queue) to the new source's first
+packet; omitted: 1 from the last sent packet (tests/media/rtpSender.test.ts "notifySourceChanged の timestampStep は、境界で捨てた送信キュー待ちのパケットも含めて最後に書き込んだパケットから数える").

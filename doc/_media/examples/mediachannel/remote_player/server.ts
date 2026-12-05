@@ -1,10 +1,5 @@
-// Remote media player sample: werift plays a recorded file to the browser and
-// the browser controls it (seek / play / pause) over a DataChannel.
-//
+// Remote media player sample (README.md):
 //   node --import ../../../tools/node-ts/register.mjs server.ts [file.webm|file.mp4]
-//   open index.html (http://localhost:<any static server>/index.html)
-//
-// See README.md.
 import { WebSocketServer } from "ws";
 import {
   createRemoteMediaPlayer,
@@ -12,7 +7,7 @@ import {
 } from "../../../packages/webrtc/src/nonstandard";
 import { installPolyfill } from "../../../packages/webrtc/src/polyfill";
 
-// Once per process. getUserMedia is not used, so no register is needed.
+// Once per process.
 const uninstall = installPolyfill({ mediaRegister: [] });
 
 const mediaPath =
@@ -28,8 +23,6 @@ console.log("start", { port, mediaPath, loop });
 type ControlMessage = { type?: unknown; position?: unknown };
 
 server.on("connection", async (socket) => {
-  // Subscribe before the first await: a browser that leaves while the file is
-  // opening must still release what is created afterwards.
   let socketClosed = false;
   let cleanup: (() => void) | undefined;
   socket.on("close", () => {
@@ -37,7 +30,7 @@ server.on("connection", async (socket) => {
     cleanup?.();
   });
 
-  // One player per connection: position, state and seeks are not shared.
+  // One player per connection.
   let player: RemoteMediaPlayer;
   try {
     player = await createRemoteMediaPlayer({ path: mediaPath, loop });
@@ -57,8 +50,6 @@ server.on("connection", async (socket) => {
   });
   const pc = new RTCPeerConnection();
 
-  // The player's MediaStream: a=msid groups audio and video in the browser.
-  // Its tracks have the file's codecs, so the offer only carries those.
   const stream = player.mediaStream;
   for (const track of stream.getTracks()) {
     pc.addTransceiver(track, { direction: "sendonly", streams: [stream] });
@@ -77,8 +68,6 @@ server.on("connection", async (socket) => {
       state: player.state,
     });
 
-  // A startup error of play() is reported both by onError and by the play()
-  // rejection (the same Error object): forward each error once.
   const reported = new WeakSet<object>();
   const reportError = (error: unknown) => {
     if (typeof error === "object" && error !== null) {
@@ -93,7 +82,6 @@ server.on("connection", async (socket) => {
     });
   };
 
-  // Start once the connection is up and the control plane is open.
   let connected = false;
   let opened = false;
   const startIfReady = () => {
@@ -108,7 +96,6 @@ server.on("connection", async (socket) => {
     });
     if (player.state === "idle") {
       player.play().catch((error) => {
-        // pause() right after the start rejects play() with AbortError: not an error.
         if ((error as Error)?.name !== "AbortError") {
           reportError(error);
         }
@@ -140,7 +127,6 @@ server.on("connection", async (socket) => {
             send({ type: "error", message: "invalid position" });
             return;
           }
-          // seeked is sent from onSeeked.
           await player.seek(message.position);
           break;
         case "play":
@@ -153,7 +139,6 @@ server.on("connection", async (socket) => {
           send({ type: "error", message: "unknown type" });
       }
     } catch (error) {
-      // A seek superseded by a newer one rejects with AbortError: not an error.
       if ((error as Error)?.name !== "AbortError") {
         reportError(error);
       }
@@ -172,7 +157,7 @@ server.on("connection", async (socket) => {
   player.onError.subscribe(reportError);
   const ticker = setInterval(sendPosition, 250);
 
-  // The peer connection does not stop the player: stop it explicitly.
+  // The peer connection does not stop the player.
   let disposed = false;
   const dispose = () => {
     if (disposed) {
@@ -196,11 +181,9 @@ server.on("connection", async (socket) => {
   };
   cleanup = dispose;
 
-  // Signaling: werift offers, the browser answers (non-trickle).
   try {
     await pc.setLocalDescription(await pc.createOffer());
   } catch (error) {
-    // The browser may leave while the offer is created (dispose closed pc).
     if (!disposed) {
       console.error("createOffer", error);
       dispose();

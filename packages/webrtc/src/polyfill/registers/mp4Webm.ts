@@ -26,12 +26,7 @@ import {
 } from "../sourceIo";
 import { bindOwnTrackStop } from "../trackStop";
 
-/**
- * Input of {@link createMp4WebmRegister} and
- * {@link Mp4WebmRegister.replaceSource}: exactly one of `path`, `binary` or
- * `stream`. A `stream` is read to the end (and buffered) when the source is
- * opened.
- */
+/** Exactly one of `path`, `binary` or `stream` (read to the end when opened). */
 export type Mp4WebmSource =
   | { path: string; binary?: never; stream?: never }
   | { path?: never; binary: BinaryLike; stream?: never }
@@ -59,67 +54,35 @@ export type CreateMp4WebmRegisterOptions = Mp4WebmSource &
     };
   };
 
-/** Options of {@link Mp4WebmRegister.replaceSource}. */
 export interface Mp4WebmReplaceSourceOptions {
-  /**
-   * Cancels the replacement (`AbortError`, whatever `signal.reason` is); the
-   * current source keeps playing. Only effective before the switch is
-   * committed: once playback switched, the call resolves.
-   */
+  /** Cancels the replacement until the switch (tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "abort, overlapping calls and stop: cancelled calls reject with AbortError, the last call wins, and replaceSource after stop switches lazily"; tests/nonstandard/polyfillMp4WebmReplaceSourceRaces.test.ts "%s while %s: settles as expected, live tracks get RTP and the register serves what the engine plays"). */
   signal?: AbortSignal;
 }
 
-/** The register {@link createMp4WebmRegister} returns. */
 export interface Mp4WebmRegister extends MediaRegister {
   /**
-   * Replace the input source (`path` / `binary` / `stream`). Tracks already
-   * acquired through `getUserMedia` keep running and continue with the new
-   * source from its beginning; no `replaceTrack` or renegotiation is needed.
-   *
-   * - No live track (before the first `getUserMedia`, after `prepare` only,
-   *   or after every acquired track stopped): resolves at once without
-   *   opening anything; the next `prepare` / `getUserMedia` opens the new
-   *   source and `kinds` / `mimeType` follow it.
-   * - Live tracks: the new source is opened and checked first, then playback
-   *   switches at a segment boundary. RTP sequence numbers / timestamps and
-   *   the VP8 PictureID continue, and the first video frame is the new
-   *   source's first key frame. The register's `loop` applies to the new
-   *   source; playback restarts even if the old one had already ended.
-   *   The new source must contain every live kind (`NotFoundError`) with the
-   *   same codec as the live track: mime type, clock rate, Opus channels,
-   *   H264 `packetization-mode` / `profile-level-id`, and the `codecs` hint
-   *   (`OverconstrainedError` with constraint `mimeType`). Kinds only the new
-   *   source has are ignored, and kinds without a live track are no longer
-   *   served (they leave `kinds`; `getUserMedia` for them rejects with
-   *   `NotFoundError`), whatever their codec in the new source among the
-   *   supported ones (H.264, VP8, VP9, AV1, Opus). To switch codecs, create a
-   *   new register / track and use `RTCRtpSender.replaceTrack`.
-   * - Unreadable or unsupported files reject with `NotReadableError`. This
-   *   includes a new source with a track of an unsupported codec (for example
-   *   AAC) in a kind the register has, even when that kind is not live: the
-   *   same file fails when the register opens it first.
-   * - On any rejection the current source keeps playing.
-   * - A newer call, `options.signal` or `register.stop()` cancels a pending
-   *   call with `AbortError` (a pending `stream` read stops too), whatever
-   *   the abort reason. Cancellation is only possible before the switch is
-   *   committed: the checks and the switch run in one synchronous step after
-   *   the new source opened, and a call whose switch happened resolves even
-   *   if it is aborted afterwards. After `stop()` there is no live track, so
-   *   a call switches lazily.
-   *
-   * There is no end-of-media notification yet, so a playlist has to schedule
-   * the next `replaceSource` itself.
+   * Replace the input source under the acquired tracks; the codec cannot
+   * change (use a new register and `RTCRtpSender.replaceTrack` for that).
+   * There is no end-of-media notification for playlists yet.
+   * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "before any track: switches lazily without opening the source, and kinds / mimeType follow the new source";
+   * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "live VP8 → VP8: the track keeps running, output seq / timestamp / PictureID continue and the first new frame is a key frame";
+   * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "live H264 → H264 (MP4): the first new frame is an IDR preceded by SPS / PPS";
+   * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "rejects a codec mismatch, a missing kind and an unreadable source, and keeps playing the current source";
+   * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "live replace to a source with fewer kinds: kinds drop the kind the new source lacks";
+   * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "live replace to a source with more kinds: the kind only the new source has is ignored and the live track keeps playing the new source";
+   * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "only audio is live and the new source's video codec differs: the audio keeps playing and the video kind leaves the register";
+   * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "loop: false: a source that already ended starts again with the new source while tracks are live";
+   * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "abort, overlapping calls and stop: cancelled calls reject with AbortError, the last call wins, and replaceSource after stop switches lazily"; tests/nonstandard/polyfillMp4WebmReplaceSourceRaces.test.ts "%s while %s: settles as expected, live tracks get RTP and the register serves what the engine plays".
+   * A track of an unsupported codec (e.g. AAC) makes the file unreadable.
    */
   replaceSource(
     source: Mp4WebmSource,
     options?: Mp4WebmReplaceSourceOptions,
   ): Promise<void>;
   /**
-   * Stops every acquired track and releases the player (called by the
-   * polyfill's uninstall). Pending `prepare` / `getUserMedia` / `replaceSource`
-   * calls reject with `AbortError`. Not terminal: the register can be
-   * installed again, and the next `prepare` / `getUserMedia` opens the current
-   * source again (a `stream` source only if it was read to the end before).
+   * Stops every acquired track and releases the player; not terminal
+   * (tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "uninstall then install again: the same register serves getUserMedia again (stop is not terminal)";
+   * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "stop() while a request waits for the player: the request rejects with AbortError and no player is started after the stop").
    */
   stop(): void;
 }
@@ -130,7 +93,6 @@ type ResolvedFile = { path: string } | { buffer: Buffer };
 /**
  * Synchronous factory. Container I/O and player setup run in `prepare` /
  * `createTracks`, so install does not open files or consume live streams.
- * The source can be replaced later with {@link Mp4WebmRegister.replaceSource}.
  */
 export function createMp4WebmRegister(
   options: CreateMp4WebmRegisterOptions,
@@ -140,14 +102,10 @@ export function createMp4WebmRegister(
   const kinds: MediaKind[] = [...initialKinds(source)];
   let playerPromise: Promise<FilePlayer> | undefined;
   let resolvedFile: ResolvedFile | undefined;
-  /** Bumped when the source changes; stale player setups are discarded. */
+  /** tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "lazy replace while a request waits for the old source: the waiter rejects with AbortError instead of getting a silent track of the stopped old player" */
   let sourceGeneration = 0;
   let started = false;
-  /**
-   * Bumped by stop(). stop() is not terminal (uninstall, then install again
-   * reuses the register, as the other registers): it only cancels what is in
-   * flight, and requests made before it must not create a player after it.
-   */
+  /** tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "stop() while a request waits for the player: the request rejects with AbortError and no player is started after the stop" */
   let stopGeneration = 0;
   const liveTracks = new Set<MediaStreamTrack>();
   let ioAbort = new AbortController();
@@ -170,7 +128,6 @@ export function createMp4WebmRegister(
       const stopAt = stopGeneration;
       const player = await getPlayer(request.signal);
       if (stopAt !== stopGeneration) {
-        // stop() came while this request waited: do not start a player after it.
         throw createWebRtcDomException(
           "AbortError",
           "the mp4/webm register has been stopped",
@@ -224,12 +181,10 @@ export function createMp4WebmRegister(
       });
       try {
         let file: ResolvedFile | undefined;
-        // A player swap while the source opened (all tracks stopped, then a
-        // new `getUserMedia` created another player) retries on the new player.
+        // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "the last track stops while the new source is read and another getUserMedia creates a new player: the new track is switched, not silenced"
         for (;;) {
           const current = playerPromise;
           if (liveTracks.size === 0 || !current) {
-            // Nothing is playing: switch lazily, without opening the source.
             switchLazily(nextSource, file);
             return;
           }
@@ -242,26 +197,20 @@ export function createMp4WebmRegister(
           );
           controller.signal.throwIfAborted();
           if (liveTracks.size === 0) {
-            // The last track stopped meanwhile: nothing is playing any more.
             switchLazily(nextSource, file);
             return;
           }
           if (playerPromise !== current) {
-            // Another player took over: switch that one instead.
             continue;
           }
           const resolved = file;
           try {
-            // The engine checks and switches synchronously after opening the
-            // source; the register's state is committed in that same turn
-            // (onCommit), so it always names what the engine plays. Once
-            // committed, the call resolves even if it is aborted later.
+            // tests/nonstandard/polyfillMp4WebmReplaceSourceRaces.test.ts "%s while %s: settles as expected, live tracks get RTP and the register serves what the engine plays"
             await player.replaceSource(resolved, {
               validate: (playbackTracks) =>
                 validateReplacement(player, playbackTracks),
               restart: () => liveTracks.size > 0,
               signal: controller.signal,
-              // Kinds without a live track are not checked: they leave the register.
               kinds: liveKinds,
               onCommit: (playbackTracks) =>
                 commitReplacement(nextSource, resolved, playbackTracks),
@@ -272,7 +221,6 @@ export function createMp4WebmRegister(
               throw error;
             }
             if (liveTracks.size === 0) {
-              // The player was stopped concurrently: same as nothing playing.
               switchLazily(nextSource, file);
               return;
             }
@@ -283,9 +231,7 @@ export function createMp4WebmRegister(
           }
         }
       } catch (error) {
-        // Whatever the abort reason (a user `signal.reason`, a newer call,
-        // stop()) or where it surfaced (stream read, engine), a cancelled
-        // call rejects with AbortError.
+        // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "abort, overlapping calls and stop: cancelled calls reject with AbortError, the last call wins, and replaceSource after stop switches lazily"
         if (controller.signal.aborted) {
           throw toAbortError(controller.signal.reason);
         }
@@ -299,7 +245,6 @@ export function createMp4WebmRegister(
     },
     stop() {
       stopGeneration += 1;
-      // Stop reading the current source; later requests use a fresh controller.
       ioAbort.abort();
       ioAbort = new AbortController();
       pendingReplace?.abort(
@@ -359,7 +304,7 @@ export function createMp4WebmRegister(
     }
   }
 
-  /** Adopt the source the engine switched to (same turn as the switch). */
+  /** Runs in the same turn as the engine's switch. */
   function commitReplacement(
     nextSource: Mp4WebmSource,
     file: ResolvedFile,
@@ -368,7 +313,6 @@ export function createMp4WebmRegister(
     sourceGeneration += 1;
     source = nextSource;
     resolvedFile = file;
-    // Only the kinds the engine plays now can still be acquired.
     const played = playbackTracks.map(({ track }) => track.kind);
     const remaining = kinds.filter((kind) => played.includes(kind));
     kinds.splice(0, kinds.length, ...remaining);
@@ -381,12 +325,9 @@ export function createMp4WebmRegister(
   /** Switch the source without a live player; `file` is already read. */
   function switchLazily(nextSource: Mp4WebmSource, file?: ResolvedFile) {
     releasePlayer();
-    // Stop reading the old source (a pending `stream`); requests waiting on it
-    // reject, new requests use a fresh controller.
     ioAbort.abort();
     sourceGeneration += 1;
     source = nextSource;
-    // A consumed `stream` cannot be read again: keep what was read.
     resolvedFile = file;
     ioAbort = new AbortController();
     const buffer = file && "buffer" in file ? file.buffer : undefined;
@@ -409,8 +350,7 @@ export function createMp4WebmRegister(
   }
 
   async function getPlayer(signal?: AbortSignal): Promise<FilePlayer> {
-    // Capture the controller now: replaceSource swaps `ioAbort`, and an abort
-    // of a request made before the swap must not cancel the new source's I/O.
+    // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "lazy replace overlapping requests that were waiting before it: an old request's abort does not cancel the new source, and the old request waiting on the old stream rejects with AbortError"
     const abort = ioAbort;
     const onAbort = () => abort.abort();
     if (signal?.aborted) {
@@ -437,8 +377,7 @@ export function createMp4WebmRegister(
         }
         return player;
       } catch (error) {
-        // Only forget this setup: after a stop() / source switch another
-        // request may already have started a newer one.
+        // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "a player setup started before stop() that fails after it does not forget the setup a later request started"
         if (playerPromise === created) {
           playerPromise = undefined;
         }
@@ -448,8 +387,6 @@ export function createMp4WebmRegister(
     const pending = playerPromise;
     try {
       const player = await pending.catch((error) => {
-        // stop() came while this request waited: it is cancelled, whatever
-        // the setup's own outcome.
         if (stopAt !== stopGeneration) {
           throw createWebRtcDomException(
             "AbortError",
@@ -459,8 +396,6 @@ export function createMp4WebmRegister(
         throw error;
       });
       if (pending !== playerPromise) {
-        // The player was released (replaceSource switched sources, or the
-        // last track stopped) while this request waited for it.
         player.stop();
         if (stopAt !== stopGeneration) {
           throw createWebRtcDomException(

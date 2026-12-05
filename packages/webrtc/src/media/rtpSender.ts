@@ -257,7 +257,7 @@ export class RTCRtpSender {
 
   // rtp
   private readonly continuity = new RtpContinuity();
-  /** Output timestamps of written (not only sent) media, for wallclock source switches. */
+  /** Output timestamps of written (not only sent) media. */
   private readonly writtenTimeline = new WrittenRtpTimeline();
   /** @internal sent media packets for NACK; cleared on source switch and stop. */
   readonly retransmissionHistory: RetransmissionHistory;
@@ -865,16 +865,7 @@ export class RTCRtpSender {
     this.retransmissionHistory.clear();
   }
 
-  /**
-   * Source switch announced by the track with an explicit `timestampStep`
-   * (`MediaStreamTrack.notifySourceChanged`): the writer measured the step
-   * from its last **written** packet, so the new source continues from that
-   * packet's output timestamp even when it was still queued and is dropped
-   * here. Otherwise every switch would lose the queued duration and the
-   * stream would fall behind real time. Sequence numbers still continue
-   * from the last sent packet. Falls back to the last sent packet while the
-   * written timeline is unknown.
-   */
+  /** `notifySourceChanged` with `timestampStep` (tests/media/rtpSender.test.ts "notifySourceChanged の timestampStep は、境界で捨てた送信キュー待ちのパケットも含めて最後に書き込んだパケットから数える"; tests/media/rtpSender.test.ts "replaceRTP の明示 timestampStep は従来どおり最後に送ったパケットから数える"). */
   private switchSourceFromWritten(timestampStep: number) {
     const from = this.writtenTimeline.lastOutput();
     const sequenceNumber = this.continuity.sequenceNumber;
@@ -928,9 +919,7 @@ export class RTCRtpSender {
     if (this.stopped) {
       return;
     }
-    // The track wrote this packet even if it is dropped below (direction not
-    // sending, transport not ready): a later notifySourceChanged step is
-    // measured from it.
+    // tests/media/rtpSender.test.ts "送信しない方向の間に捨てた書き込みも、notifySourceChanged の timestampStep の基準に含める"
     if (!Buffer.isBuffer(rtp)) {
       this.writtenTimeline.written(rtp.header.timestamp);
     } else if (rtp.length >= 8) {

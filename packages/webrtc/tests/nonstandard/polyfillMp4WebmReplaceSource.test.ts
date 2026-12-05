@@ -487,6 +487,118 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource", () => {
     }
   });
 
+  test("live replace to a source with more kinds: the kind only the new source has is ignored and the live track keeps playing the new source", async () => {
+    // Arrange: 映像だけの録画 A の register から映像を取得して再生中にする。
+    const a = await record({ tag: 1, seconds: 1, audio: false });
+    const b = await record({ tag: 2, seconds: 1 });
+    const { register, acquire, cleanup } = arrangeMp4WebmRegister({
+      path: a.path,
+      loop: true,
+    });
+    try {
+      const { video } = await acquire({ video: true });
+      const local = captureTrackRtp(video!);
+      await waitUntil(() => local.packets.length > 0);
+
+      // Act: 音声と映像のある録画 B へ差し替える。
+      await register.replaceSource({ path: b.path });
+      await waitUntil(() => splitFrames(local.sinceChange(1)).length > 0);
+
+      // Assert: kinds は映像のまま (B にだけある音声は使わない) で、映像は B を送る。
+      expect([...register.kinds]).toEqual(["video"]);
+      expect(vp8FrameInfo(splitFrames(local.sinceChange(1))[0]).tag).toBe(2);
+      local.dispose();
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("engine: a switch committed while a run reopens the old source keeps the new source", async () => {
+    // Arrange: 再生し終えた (セッションを解放した) 録画 A の engine と、差し替え先の録画 B。
+    const a = await record({ tag: 1, seconds: 1, audio: false });
+    const b = await record({ tag: 2, seconds: 1, audio: false });
+    const session = await openPlaybackSession({ path: a.path }, "stream");
+    for (const { track } of session.playbackTracks) {
+      track.codec = useVP8();
+    }
+    const engine = new PlaybackEngine({
+      source: { path: a.path },
+      session,
+      streamId: "stream",
+      loop: false,
+      timeline: PlaybackTimeline.restart,
+      keepSessionOnEnd: false,
+    });
+    const video = captureTrackRtp(engine.video!);
+    let hold: ReturnType<typeof holdNextInputOpen> | undefined;
+    try {
+      const first = engine.launch(undefined);
+      first.startupPending = false;
+      await first.settled;
+      expect(engine.session).toBeUndefined();
+
+      // Act: 次の run が A を開き直している間に B への差し替えを確定させ、その後で A を開き終える。
+      hold = holdNextInputOpen();
+      engine.launch(undefined).startupPending = false;
+      await hold.reached;
+      await engine.replaceSource({ path: b.path }, { restart: () => true });
+      hold.release();
+      await waitUntil(() => splitFrames(video.sinceChange(1)).length > 0);
+
+      // Assert: 開き終えた A は確定した B を上書きせず、B の映像を送る。
+      expect(vp8FrameInfo(splitFrames(video.sinceChange(1))[0]).tag).toBe(2);
+      expect(engine.session?.input.disposed).toBe(false);
+    } finally {
+      hold?.release();
+      hold?.restore();
+      video.dispose();
+      engine.stop();
+    }
+  });
+
+  test("engine: replaceSource keeps the old Input open until the switch and releases it once the old run has ended", async () => {
+    // Arrange: loop で再生中の engine と、その現在のセッション。
+    const source = { buffer: await createAvWebmBuffer() };
+    const oldSession = await openPlaybackSession(source, "stream");
+    for (const { track } of oldSession.playbackTracks) {
+      track.codec = track.kind === "audio" ? useOPUS() : useVP8();
+    }
+    const engine = new PlaybackEngine({
+      source,
+      session: oldSession,
+      streamId: "stream",
+      loop: true,
+      timeline: PlaybackTimeline.restart,
+      keepSessionOnEnd: true,
+    });
+    const audio = captureTrackRtp(engine.audio!);
+    try {
+      engine.launch(undefined).startupPending = false;
+      await waitUntil(() => audio.packets.length > 0);
+
+      // Act: 新しいソースへ差し替え、確定の時点と、新しい run が送り始めた後で旧 Input を調べる。
+      let disposedAtCommit: boolean | undefined;
+      await engine.replaceSource(
+        { buffer: await createAvWebmBuffer() },
+        {
+          restart: () => true,
+          onCommit: () => {
+            disposedAtCommit = oldSession.input.disposed;
+          },
+        },
+      );
+      await waitUntil(() => audio.sourceChanges.length === 1);
+
+      // Assert: 確定の時点では旧 Input は開いたままで、旧 run が終わった後に解放される。
+      expect(disposedAtCommit).toBe(false);
+      await waitUntil(() => oldSession.input.disposed);
+      expect(engine.session).not.toBe(oldSession);
+    } finally {
+      audio.dispose();
+      engine.stop();
+    }
+  });
+
   test("only audio is live and the new source's video codec differs: the audio keeps playing and the video kind leaves the register", async () => {
     // Arrange: VP8+Opus の録画から音声だけを取得して再生中にする。
     const a = await record({ tag: 1, seconds: 2 });

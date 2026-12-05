@@ -58,7 +58,7 @@
       const toggle = $("toggle");
       const seekbar = $("seekbar");
 
-      // State shared with the page (also read by the examples E2E test).
+      // Read by the examples E2E test.
       const player = {
         metadata: undefined,
         state: undefined,
@@ -105,7 +105,6 @@
             player.positions.push(message);
             break;
           case "seeked":
-            // Move the bar to the key frame playback restarted from.
             player.position = message.actual;
             player.seeked.push(message);
             $("seeked").textContent = `${message.requested.toFixed(2)} → ${message.actual.toFixed(2)} s`;
@@ -144,7 +143,6 @@
         const pc = new RTCPeerConnection({ iceServers: [] });
         window.rtc = pc;
         pc.ontrack = ({ streams, track }) => {
-          // Audio and video arrive in the player's one MediaStream.
           log("track", track.kind, "stream", streams[0]?.id);
           if (video.srcObject !== streams[0]) {
             video.srcObject = streams[0];
@@ -159,7 +157,6 @@
 
         await pc.setRemoteDescription(offer);
         await pc.setLocalDescription(await pc.createAnswer());
-        // Non-trickle: send the answer once gathering is complete.
         await new Promise((resolve) => {
           if (pc.iceGatheringState === "complete") return resolve();
           pc.onicegatheringstatechange = () => {

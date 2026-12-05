@@ -1,42 +1,18 @@
 import { uint32Add } from "../../imports/common";
 
 /**
- * Output RTP timestamps of the media packets a track **wrote** into the
- * sender (sent, or still queued for pacing / DTLS), as opposed to
- * `RtpContinuity`, which only knows the packets actually sent.
- *
- * A source switch drops the queued packets of the old source. When the writer
- * chose `timestampStep` as the real time between its last written packet and
- * the new source's first one (`MediaStreamTrack.notifySourceChanged` with
- * `timestampStep`, e.g. the file players' wallclock timeline), counting the
- * step from the last *sent* packet would put the new source behind real time
- * by the dropped duration, once per switch. This keeps the output timestamp
- * the last written packet would have had, so the step is counted from it.
- *
- * The offset of the current source is learnt from the first packet actually
- * sent, which is the packet the sender's continuity rewrite applies to. After
- * a switch counted from here, the first written packet gives a provisional
- * offset until then (nothing sent yet); without a switch, {@link lastOutput}
- * stays unknown until the first send and the caller falls back to the last
- * sent packet.
+ * Output RTP timestamps of the media a track wrote into the sender (sent or
+ * still queued), so a `timestampStep` switch counts from the last written
+ * packet (tests/media/rtpSender.test.ts "notifySourceChanged の timestampStep は、境界で捨てた送信キュー待ちのパケットも含めて最後に書き込んだパケットから数える"; tests/media/rtpSender.test.ts "切り替え直後の 1 パケット目が送信前に落ちても、次の切り替えは実際に送った最後のパケット + step から続く"; tests/media/rtpSender.test.ts "送信しない方向の間に捨てた書き込みも、notifySourceChanged の timestampStep の基準に含める").
+ * Cases: tests/media/writtenTimeline.test.ts "media/sender/writtenTimeline".
  */
 export class WrittenRtpTimeline {
   /** Input timestamp of the last packet written since the last switch. */
   private lastInput?: number;
-  /**
-   * Output = input + offset for the current source, confirmed by the first
-   * packet actually sent (the one `RtpContinuity` rewrites); undefined until
-   * then.
-   */
+  /** Output = input + offset, learnt from the first packet sent. */
   private offset?: number;
-  /**
-   * Offset assumed from the first packet written after a switch, used only
-   * until a packet is sent: that packet may still be dropped before sending
-   * (pacing, estimator swap, queue overflow …), and the rewrite then applies
-   * to a later packet.
-   */
+  /** Until the first send after a switch (tests/media/writtenTimeline.test.ts "切り替え直後の 1 件目が送信前に落ちたら、実際に最初に送ったパケットで offset を確定する"). */
   private provisionalOffset?: number;
-  /** A switch counted from here, applied to the first packet sent after it. */
   private pending?: { from: number; step: number };
 
   /** A media packet of the current source was accepted for sending. */
@@ -63,10 +39,7 @@ export class WrittenRtpTimeline {
     }
   }
 
-  /**
-   * Output timestamp of the last written packet (or, when nothing was written
-   * since the previous switch, the one that switch counted from).
-   */
+  /** Output timestamp of the last written packet (tests/media/writtenTimeline.test.ts "書き込みのない切り替えが続けば、前の切り替えの基準を引き継ぐ"). */
   lastOutput(): number | undefined {
     if (this.lastInput === undefined) {
       return this.pending?.from;
@@ -75,7 +48,7 @@ export class WrittenRtpTimeline {
     return offset === undefined ? undefined : uint32Add(this.lastInput, offset);
   }
 
-  /** A switch whose new source starts `step` after `from` (see {@link lastOutput}). */
+  /** A switch whose new source starts `step` after `from`. */
   switchFrom(from: number, step: number) {
     this.lastInput = undefined;
     this.offset = undefined;
@@ -83,7 +56,7 @@ export class WrittenRtpTimeline {
     this.pending = { from, step };
   }
 
-  /** A switch counted from the last sent packet: relearn from the next send. */
+  /** A switch counted from the last sent packet (tests/media/writtenTimeline.test.ts "reset の後は次の送信まで基準が分からない"). */
   reset() {
     this.lastInput = undefined;
     this.offset = undefined;
