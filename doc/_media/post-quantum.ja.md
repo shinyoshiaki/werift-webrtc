@@ -26,7 +26,11 @@ WebRTC で考えるべき脅威は 2 つあり、それぞれ対策が違いま�
 
 ## werift が守るもの
 
-**鍵交換:守られる。** DTLS 1.3 で `dtls.keyExchange` を `"hybrid-preferred"` または `"hybrid-required"` にすると、X25519MLKEM768(ML-KEM-768 + X25519、RFC 10024)を使います。どちらか一方のアルゴリズムが安全である限りセッション鍵は漏れず、SRTP のメディアと DataChannel のデータの両方が守られます。
+**鍵交換:X25519MLKEM768 を交渉した接続は守られる。** DTLS 1.3 のハンドシェイクで X25519MLKEM768(ML-KEM-768 + X25519、RFC 10024)を交渉した接続では、どちらか一方のアルゴリズムが安全である限りセッション鍵は漏れず、SRTP のメディアと DataChannel のデータの両方が守られます。設定だけではこれは保証されません。
+
+- `dtls.keyExchange: "hybrid-preferred"` は X25519MLKEM768 を提示しますが、相手が X25519 を選べば X25519 で接続します(hybrid 非対応の相手や、X25519 を優先するサーバなど)。その接続は「今記録して、後で解読する」攻撃から**守られません**。
+- `"hybrid-required"` は X25519MLKEM768 でなければ接続しません。保護が必須の場合はこちらを使ってください。
+- 接続が実際に使っている鍵交換は、`getStats()` の transport の `warpTlsGroup`(`"X25519MLKEM768"` または `"x25519"`)で確認できます。
 
 **認証:耐量子ではない。** WebRTC は、相手の DTLS 証明書を、シグナリングで届いた `a=fingerprint` と照合して相手を確かめます。この証明書と署名は ECDSA P-256 または RSA で、現在どのブラウザも WebRTC ではそれ以外を使えません。そのため、どの WebRTC 実装でもこの段階はまだ耐量子にできません。
 
@@ -62,8 +66,8 @@ const pc = new RTCPeerConnection({
 });
 ```
 
-- X25519MLKEM768 に対応した相手とはそれを使い、対応していない相手とも従来の ECDHE で接続できます。
-- 例外:Firefox が DTLS server のとき(通常の構成では、Firefox が offer を出し werift が answer するとき)は、Firefox が X25519 を選びます。この方向でも耐量子にする必要があるなら、次の厳格なポリシーを使ってください。
+- X25519MLKEM768 に対応し、それを優先する相手(この設定の werift、Chrome / Chromium、DTLS client としての Firefox)とはそれを使います。対応していない相手とも従来の ECDHE で接続できますが、その接続は耐量子ではありません。
+- 鍵交換のグループは DTLS server が選びます。X25519 を優先する server は、双方が hybrid に対応していても X25519 を選びます。DTLS server としての Firefox(通常の構成では、Firefox が offer を出し werift が answer するとき)がこれに当たり、X25519 を上位に置く他の DTLS server も同様です。`getStats()` の `warpTlsGroup` で確認し、すべての接続を耐量子にする必要があるなら、次の厳格なポリシーを使ってください。
 
 ### 厳格なポリシー(耐量子の鍵交換を必須にする)
 

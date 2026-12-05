@@ -192,13 +192,15 @@ export async function processDatagramRecords(
         log("drop replay/too-old record", re.message);
         if (re.consumed > 0) {
           offset += re.consumed;
+          // Re-ACK once per datagram (flushed after all its records were
+          // noted), so a retransmitted flight of several records with the
+          // same record numbers yields one ACK listing them all.
+          // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a datagram of replayed handshake records with the same record numbers is re-ACKed once, listing every record"
           if (
             re.contentType === ContentType.handshake &&
             this.noteReplayForAck(re.epoch, re.sequenceNumber)
           ) {
-            void this.sendAck()
-              .then(() => completeServerHandshakeIfAcked(this))
-              .catch((err) => log("re-ACK after replay failed", err));
+            this.duplicateHandshakeReAckPending = true;
           }
           continue;
         }

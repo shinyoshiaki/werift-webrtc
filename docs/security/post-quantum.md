@@ -37,10 +37,20 @@ Two threats matter for WebRTC, and they need different answers:
 
 ## What werift protects
 
-**Key exchange: protected.** With DTLS 1.3 and `dtls.keyExchange` set to
-`"hybrid-preferred"` or `"hybrid-required"`, werift uses X25519MLKEM768
-(ML-KEM-768 + X25519, RFC 10024). The session keys stay secret as long as
-either algorithm holds, and SRTP media and DataChannel data are covered.
+**Key exchange: protected when X25519MLKEM768 is negotiated.** A connection
+whose DTLS 1.3 handshake negotiated X25519MLKEM768 (ML-KEM-768 + X25519,
+RFC 10024) keeps its session keys secret as long as either algorithm holds,
+and its SRTP media and DataChannel data are covered. The setting alone does
+not guarantee this:
+
+- `dtls.keyExchange: "hybrid-preferred"` offers X25519MLKEM768 but accepts
+  X25519 when the peer picks it (for example a peer that does not support
+  hybrid, or a server that prefers X25519). Such a connection is **not**
+  protected against harvest-now-decrypt-later.
+- `"hybrid-required"` refuses to connect without X25519MLKEM768. Use it when
+  protection is mandatory.
+- To see what a connection actually uses, read `warpTlsGroup` from the
+  transport stats of `getStats()` (`"X25519MLKEM768"` or `"x25519"`).
 
 **Authentication: not post-quantum.** WebRTC checks the peer's DTLS
 certificate against the `a=fingerprint` your signaling delivers. Those
@@ -98,11 +108,15 @@ const pc = new RTCPeerConnection({
 });
 ```
 
-- Peers that support X25519MLKEM768 use it; other peers still connect with
-  classical ECDHE.
-- One exception: when Firefox is the DTLS server (in the usual setup, Firefox
-  makes the offer and werift answers), Firefox chooses X25519. Use the strict
-  policy below where that direction must be post-quantum too.
+- Peers that support X25519MLKEM768 and prefer it (werift with this setting,
+  Chrome / Chromium, Firefox as the DTLS client) use it; other peers still
+  connect with classical ECDHE, which is not post-quantum.
+- The DTLS server picks the group. A server that prefers X25519 picks X25519
+  even when both sides support hybrid: Firefox as the DTLS server (in the
+  usual setup, Firefox makes the offer and werift answers) does this, and so
+  can any other DTLS server that ranks X25519 first. Check
+  `warpTlsGroup` in `getStats()`, and use the strict policy below where every
+  connection must be post-quantum.
 
 ### Strict policy (post-quantum key exchange required)
 

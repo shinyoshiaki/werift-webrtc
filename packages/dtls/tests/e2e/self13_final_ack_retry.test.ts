@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { arrangeDtls13EnginePair } from "../fixture";
+import { splitDtls13Records } from "../pbt/hybridHandshake/generator";
 
 /**
  * RFC 9147 §5.8.3: server が client Finished への ACK を送れなかった場合、
@@ -68,7 +69,9 @@ test("e2e/self13 最初の最終 ACK が失敗しても、再送 Finished への
 
 test("e2e/self13 相互認証で Finished の ACK が送れていない間は server を handshakeComplete にしない", async () => {
   // Arrange: 相互認証で client の最終 flight を Certificate / CertificateVerify /
-  // Finished に分け、server の受信 datagram に carrier 世代を付ける
+  // Finished に分け、server の受信 datagram に carrier 世代を付ける。
+  // ACK は datagram ごとにまとめて送られるため、record を 1 件ずつ別の
+  // datagram として届け、Finished を含まない ACK が送られ得る状況を作る
   const pair = await arrangeDtls13EnginePair({ certificateRequest: true });
   const { server, client, serverTransport } = pair;
   let generation = 0;
@@ -78,10 +81,11 @@ test("e2e/self13 相互認証で Finished の ACK が送れていない間は se
     addr: unknown,
     meta?: { rxGeneration?: number },
   ) => void;
-  serverTransport.onData = ((data: Buffer, addr: unknown) =>
-    deliver(data, addr, {
-      rxGeneration: generation,
-    })) as typeof serverTransport.onData;
+  serverTransport.onData = ((data: Buffer, addr: unknown) => {
+    for (const record of splitDtls13Records(data)) {
+      deliver(record.raw, addr, { rxGeneration: generation });
+    }
+  }) as typeof serverTransport.onData;
 
   // Finished を運んだ record 番号を、受理直後の ACK 処理で記録する
   let finishedRecord: { epoch: number; sequenceNumber: number } | undefined;
@@ -121,6 +125,9 @@ test("e2e/self13 相互認証で Finished の ACK が送れていない間は se
       server.sendWithBudget = originalSendWithBudget;
       failFinishedAcks--;
       finishedAckFailures++;
+      // 送信に時間がかかる間 (ACK 対象は queue から取り出し済み) に、後続
+      // datagram の record だけを含む ACK が先に送られるようにする
+      await new Promise((resolve) => setTimeout(resolve, 20));
       // 初回は Finished 処理中の世代変更と重なった失敗とする
       if (finishedAckFailures === 1) generation++;
       throw new Error("injected Finished ACK send failure");

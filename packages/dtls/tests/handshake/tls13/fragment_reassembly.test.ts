@@ -298,6 +298,57 @@ describe("DTLS 1.3 fragment reassembly", () => {
     }
   });
 
+  test("a datagram of replayed handshake records with the same record numbers is re-ACKed once, listing every record", async () => {
+    // Arrange
+    const pair = await connectDtls13PairedPair();
+    const server = dtls13Engine(pair.server);
+    const fragment = futureFragment(pair.server, {
+      seqAhead: -1,
+      msg_type: HandshakeType.finished_20,
+    });
+    // 処理済みメッセージの断片を載せた暗号化レコード 3 件（番号付き）
+    const records = Array.from({ length: 3 }, () =>
+      encryptedHandshakeRecordWithNumber(pair.client, [fragment]),
+    );
+    const datagram = Buffer.concat(records.map((r) => r.record));
+    // 1 回目の datagram で 3 件を受理済み（ACK 済み）にしておく
+    await pair.clientTransport.send(datagram);
+    await settlePairedTransport();
+    const ackedLists: { epoch: number; sequenceNumber: number }[][] = [];
+    const originalSendAck = server.sendAck.bind(server);
+    vi.spyOn(server, "sendAck").mockImplementation(async (opts) => {
+      ackedLists.push(
+        server.receivedRecordNumbers.map(({ epoch, sequenceNumber }) => ({
+          epoch,
+          sequenceNumber,
+        })),
+      );
+      return originalSendAck(opts);
+    });
+    try {
+      // Act
+      // 同じ datagram（同じバイト・同じレコード番号）をそのまま再送する
+      await pair.clientTransport.send(datagram);
+      await settlePairedTransport();
+
+      // Assert
+      // replay の 3 件は datagram の終わりに 1 回の ACK へまとめられ、3 件すべてを含む
+      expect(ackedLists).toHaveLength(1);
+      expect(ackedLists[0]).toEqual(
+        expect.arrayContaining(
+          records.map(({ epoch, sequenceNumber }) => ({
+            epoch,
+            sequenceNumber,
+          })),
+        ),
+      );
+      expect(pair.seen.serverErrors).toEqual([]);
+    } finally {
+      pair.client.close();
+      pair.server.close();
+    }
+  });
+
   test("a fragmented new ClientHello1 of an unassociated server is still reassembled", async () => {
     // Arrange
     const transport = await UdpTransport.init("udp4");
