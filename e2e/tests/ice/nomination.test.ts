@@ -162,16 +162,22 @@ describe("ice/nomination (semi-aggressive / renomination with the browser)", () 
           expect(before.nominated?.localCandidateType).toBe("relay");
           const browserPair = await getSelectedCandidatePairAddresses(pc);
           // ブラウザの選択ペアの相手は werift の relay 候補 (TURN の割り当てアドレス)。
-          expect(browserPair.remoteAddress).toBe(
-            before.nominated?.localAddress,
-          );
-          expect(browserPair.remotePort).toBe(before.nominated?.localPort);
+          if (browserPair.remoteCandidateType === "relay") {
+            // Assert: relay candidate が直接見える場合は、公開された値だけで tuple を照合する。
+            if (browserPair.remoteAddress) {
+              expect(browserPair.remoteAddress).toBe(
+                before.nominated?.localAddress,
+              );
+            }
+            expect(browserPair.remotePort).toBe(before.nominated?.localPort);
+          }
           // 候補の型の表記はブラウザ固有 (Firefox は prflx と記録する) なので Chrome だけで確かめる。
           if (!isFirefox) {
             if (offerer === "browser") {
               expect(browserPair.remoteCandidateType).toBe("relay");
             } else {
               // werift が controlling のとき、TURN source address の変換を Chrome が prflx と記録することがある。
+              // prflx の address / port は割り当て relay candidate と異なるため、tuple の照合はしない。
               expect(["relay", "prflx"]).toContain(
                 browserPair.remoteCandidateType,
               );

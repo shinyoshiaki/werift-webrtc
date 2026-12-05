@@ -1761,17 +1761,23 @@ export async function createLateRelaySetup({
     late: Connection,
   ) => Partial<IceOptions>;
 } = {}) {
-  const server = await createLocalTurnServer(getHostAddresses(true, false)[0]!);
+  // These real-socket scenarios test ICE pairing, not interface enumeration.
+  // Loopback keeps the advertised candidate and the socket's source address
+  // identical on multi-NIC hosts.
+  const host = "127.0.0.1";
+  const interfaceAddresses = { udp4: host };
+  const server = await createLocalTurnServer(host);
   const proxy = await createHeldUdpProxy(server.address!);
   const late = createTestConnection(true, {
+    interfaceAddresses,
     ...proxiedTurnOptions(proxy),
     forceTurn: false,
     ...lateOptions,
   });
-  const early = createTestConnection(
-    false,
-    earlyOptions ? earlyOptions(server, late) : localTurnOptions(server),
-  );
+  const early = createTestConnection(false, {
+    interfaceAddresses,
+    ...(earlyOptions ? earlyOptions(server, late) : localTurnOptions(server)),
+  });
   await early.gatherCandidates();
   const gathering = late.gatherCandidates();
   exchangeIceCredentials(late, early);
@@ -4233,9 +4239,16 @@ export async function createFailoverRealPair({
 }: {
   renomination?: boolean;
 } = {}) {
-  const host = getHostAddresses(true, false)[0]!;
+  // These real-socket scenarios test ICE failover, not interface enumeration.
+  // Loopback keeps the advertised candidate and the socket's source address
+  // identical on multi-NIC hosts.
+  const host = "127.0.0.1";
   const server = await createLocalTurnServer(host);
-  const shared: Partial<IceOptions> = { useIpv6: false, renomination };
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    renomination,
+    interfaceAddresses: { udp4: host },
+  };
   const a = createTestConnection(true, {
     ...shared,
     ...localTurnOptions(server),
@@ -4470,14 +4483,22 @@ export async function createRttSwitchRealPair({
 }: {
   renomination?: boolean;
 } = {}) {
-  const host = getHostAddresses(true, false)[0]!;
+  // These real-socket scenarios test path selection, not interface enumeration.
+  // Loopback keeps the advertised candidate and the socket's source address
+  // identical on multi-NIC hosts.
+  const host = "127.0.0.1";
+  const interfaceAddresses = { udp4: host };
   const server = await createLocalTurnServer(host);
   const proxies = [
     await createHeldUdpProxy(server.address!),
     await createHeldUdpProxy(server.address!),
   ];
   for (const proxy of proxies) proxy.release();
-  const shared: Partial<IceOptions> = { useIpv6: false, renomination };
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    renomination,
+    interfaceAddresses,
+  };
   const a = createTestConnection(true, {
     ...shared,
     stunServer: undefined,
@@ -4491,7 +4512,6 @@ export async function createRttSwitchRealPair({
   });
   const b = createTestConnection(false, {
     ...shared,
-    interfaceAddresses: { udp4: host },
   });
   a.remoteRenomination = renomination;
   b.remoteRenomination = renomination;
