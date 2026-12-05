@@ -220,6 +220,7 @@ export function createSimulcastRtxReceiver(
     mid?: string;
     /** Register on an existing router (several m-lines sharing RIDs). */
     router?: RtpRouter;
+    peerConfig?: PeerConfig;
   } = {},
 ) {
   const rids = options.rids ?? ["high", "low"];
@@ -234,7 +235,7 @@ export function createSimulcastRtxReceiver(
   const transceiver = new RTCRtpTransceiver(
     "video",
     dtls,
-    new RTCRtpReceiver(defaultPeerConfig, "video", 1234),
+    new RTCRtpReceiver(options.peerConfig ?? defaultPeerConfig, "video", 1234),
     new RTCRtpSender("video"),
     "recvonly",
   );
