@@ -366,6 +366,11 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
   - ACK の判定: 1 レコード内の全断片が「バッファに入った / 完成した / 処理済みの再送」のときだけ ACK 対象にする。1 つでも捨てたら ACK しない（再送で全体を処理し直す。入っていた断片は重複としてまとまる）。
   - 構造検証の順序: 断片ヘッダの検証（長さ上限・本体長・範囲）を処理済み判定より前に行う。認証済みレコードで処理済み message_seq の範囲外断片は致命的エラー。
   - 回帰テスト（実際の暗号化レコード、`fragment_reassembly.test.ts`）: 満杯で捨てたレコードを同じ番号で再送して回収、2 断片中 1 つを捨てたレコードを ACK しない・再送で両方回収、処理済み seq の範囲外断片が致命的。reassembler の単体テストで drop-fragment が受信済みバイトを保つこと。4 件とも修正前のコミット `208165331` で失敗し、修正後に pass することを一時 worktree で確認した。
+- **2 回目のレビュー指摘への対応（2026-12-04）**:
+  - `keyShareGroups` の順序: `assertDtls13KeyShareGroups` が `namedGroups` の順序を保つ部分列（間が空いてもよい）であることも検査し、逆順なら constructor で throw する（RFC 8446 §4.2.8: key_share は supported_groups と同じ順序）。JSDoc（`Options.keyShareGroups`、`initialKeyShareGroups`）と changelog を合わせた。テスト: 逆順 2 件の拒否、非連続・連続・単独の部分列の受理（`keyExchange.test.ts`）、DtlsClient / DtlsServer の constructor が逆順で throw（`self13_hybrid.test.ts`）。
+  - 残余リスクのうち「長さ 0 の部分断片を含む record が未 ACK になる」を直した: 長さ 0 の断片は捨てたものとして数えず、レコードを ACK 対象にする（`fragment_reassembly.test.ts`「a record with an empty fragment of a partial message is ACKed」）。
+  - 追加した 5 件のテストは修正前のコミット `54f7df18c` で失敗し、修正後に pass することを一時 worktree で確認した。
+  - 残りの残余リスク（拒否した暗号化レコードが 64 件の replay window の外に出た後の同番号再送、送信元 65 以上の先行受信量が予算に入らないこと、epoch 0 の枠の先取りと 30 秒失効）は変えていない。前の 2 つは下の「別件」と同じ根（再送でレコード番号を振り直さない）か、DoS 対策の上限による意図した制限、最後は認証前の DoS 耐性のための既存の方針（refuse-new / 作成時刻起点の TTL）。
 - **別件として見つけた問題（このチケットでは直していない。別チケット候補）**: DTLS 1.3 の再送は同じレコードを同じレコード番号のまま送り直す（`flight-tx.ts` の retransmit。MTU 縮小時だけ番号を振り直す）。1 フライトが 64 レコードを超えると、受信側の 64 レコードの replay window より古くなったレコードは「too old」で捨てられるので、フライトの前半で失われたレコード（や 64 以上逆順に届いたレコード）は二度と受け取れず、ハンドシェイクが止まる。16 KB 証明書を mtu 256 で 10% ロスにすると再現する。`self13_large_cert` の 16 KB テストは、このためロスと逆順を入れていない（テストのコメントに理由を書いた）。
 
 ### 7.3 パート 2（hybrid ClientHello）

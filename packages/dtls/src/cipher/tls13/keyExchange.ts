@@ -170,7 +170,9 @@ export function assertDtls13NamedGroups(
  * Validate a `keyShareGroups` option against the `namedGroups` in use
  * (`DEFAULT_DTLS13_NAMED_GROUPS` when unset): not empty, no duplicates, every
  * entry one of the named groups (so a hybrid entry already passed the
- * runtime check of {@link assertDtls13NamedGroups}). Throws.
+ * runtime check of {@link assertDtls13NamedGroups}), and in namedGroups
+ * order (a subsequence, gaps allowed), because the key_share entries must
+ * follow the supported_groups order (RFC 8446 §4.2.8). Throws.
  * @see tests/cipher/tls13/keyExchange.test.ts "assertDtls13KeyShareGroups rejects %s"
  */
 export function assertDtls13KeyShareGroups(
@@ -184,6 +186,7 @@ export function assertDtls13KeyShareGroups(
     );
   }
   const seen = new Set<number>();
+  let previousIndex = -1;
   for (const group of keyShareGroups) {
     if (seen.has(group)) {
       throw new Error(
@@ -191,18 +194,29 @@ export function assertDtls13KeyShareGroups(
       );
     }
     seen.add(group);
-    if (!namedGroups.includes(group)) {
+    const index = namedGroups.indexOf(group);
+    if (index < 0) {
       throw new Error(
         `keyShareGroups: 0x${group.toString(16)} is not in namedGroups; a key share is only sent for a group the ClientHello lists`,
       );
     }
+    // RFC 8446 §4.2.8: KeyShareEntry values MUST appear in the same order as
+    // in supported_groups (namedGroups); a server may abort with
+    // illegal_parameter otherwise.
+    if (index < previousIndex) {
+      throw new Error(
+        `keyShareGroups: 0x${group.toString(16)} comes before 0x${namedGroups[previousIndex]!.toString(16)} in namedGroups; list the key shares in namedGroups order (RFC 8446 §4.2.8)`,
+      );
+    }
+    previousIndex = index;
   }
   assertDtls13NamedGroups(keyShareGroups, hybridSupported);
 }
 
 /**
  * Groups the client puts in the first ClientHello key_share:
- * `keyShareGroups` when given (in that order); otherwise, when a hybrid group
+ * `keyShareGroups` when given (validated to follow the `groups` order, as
+ * RFC 8446 §4.2.8 requires); otherwise, when a hybrid group
  * leads and a classic (ECDHE) group follows, only the first classic group
  * (the hybrid group stays first in supported_groups, and a server that
  * prefers it asks for it with a HelloRetryRequest, so the first ClientHello

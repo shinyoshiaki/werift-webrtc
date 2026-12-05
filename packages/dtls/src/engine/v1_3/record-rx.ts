@@ -900,6 +900,13 @@ export async function processHandshakeBytes(
       accepted = true;
       continue;
     }
+    // An empty fragment of a longer message carries nothing to buffer:
+    // taken as is, so it does not hold back the ACK of its record.
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record with an empty fragment of a partial message is ACKed"
+    if (hs.fragment_length === 0 && hs.length > 0) {
+      accepted = true;
+      continue;
+    }
     const { complete, buffered } = this.reassemble(hs, epoch);
     // A dropped fragment is not acknowledged, so the peer retransmits it
     // (RFC 9147 §7: only processed or buffered handshake data is ACKed).

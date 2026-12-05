@@ -2348,9 +2348,12 @@ export interface Options {
   namedGroups?: readonly Dtls13NamedGroups[];
   /**
    * DTLS 1.3 client: the groups whose key shares the first ClientHello
-   * carries, in this order (like BoringSSL's `SSL_set1_client_key_shares`).
-   * Each must be one of `namedGroups` (default X25519, P-256), without
-   * duplicates and not empty; otherwise the constructor throws (also with
+   * carries (like BoringSSL's `SSL_set1_client_key_shares`). It must be a
+   * non-empty subsequence of `namedGroups` (default X25519, P-256): no
+   * duplicates, and in `namedGroups` order (gaps allowed, e.g.
+   * `[X25519MLKEM768, secp256r1_23]` for `[X25519MLKEM768, x25519_29,
+   * secp256r1_23]`), because the key shares must follow the supported_groups
+   * order (RFC 8446 §4.2.8); otherwise the constructor throws (also with
    * DTLS 1.3 missing from `protocolVersions`). Default: the first group of
    * `namedGroups`, except that a hybrid group followed by classic groups
    * sends only the first classic share (see `namedGroups`).

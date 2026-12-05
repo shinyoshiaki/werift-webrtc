@@ -193,6 +193,31 @@ describe("e2e/self13 hybrid key exchange (X25519MLKEM768) negotiation", () => {
     }
   });
 
+  test.each([
+    ["DtlsClient", createDtlsClientInternal],
+    ["DtlsServer", createDtlsServerInternal],
+  ] as const)(
+    "keyShareGroups out of namedGroups order throws in the %s constructor (RFC 8446 §4.2.8)",
+    (_name, create) => {
+      // Arrange
+      // 既定の namedGroups [X25519, P-256] と逆順の keyShareGroups
+      const { clientTransport } = createDtlsPair();
+      const options = {
+        transport: clientTransport,
+        cert: certPem,
+        key: keyPem,
+        protocolVersions: [DtlsVersion.V1_3],
+        keyShareGroups: [P256, X25519],
+      };
+
+      // Act / Assert
+      // supported_groups と逆順の key_share を送らないよう、構築時に例外になる
+      expect(() => create(options)).toThrow(
+        /keyShareGroups: 0x1d comes before 0x17 in namedGroups/,
+      );
+    },
+  );
+
   test("keyShareGroups [X25519MLKEM768, X25519] sends both shares and needs no HelloRetryRequest", async () => {
     // Arrange: 双方 hybrid 優先、client は keyShareGroups で hybrid と X25519 の 2 share を送る
     const pair = createDtlsPair({

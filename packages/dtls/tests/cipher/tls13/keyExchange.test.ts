@@ -286,18 +286,48 @@ describe("cipher/tls13 key exchange (ECDHE / X25519MLKEM768)", () => {
     },
   );
 
-  test("assertDtls13KeyShareGroups accepts a subset of namedGroups in any order", () => {
-    // Act / Assert
-    // namedGroups の部分集合なら順序に関係なく通る
-    expect(() =>
-      assertDtls13KeyShareGroups(
-        [X25519, X25519MLKEM768],
-        groupModes.hybridPreferred,
-        () => true,
-      ),
-    ).not.toThrow();
-    expect(() => assertDtls13KeyShareGroups([P256])).not.toThrow();
-  });
+  test.each([
+    ["the default namedGroups reversed", [P256, X25519], undefined],
+    [
+      "X25519 before the hybrid group of hybrid-preferred",
+      [X25519, X25519MLKEM768],
+      groupModes.hybridPreferred,
+    ],
+  ] as const)(
+    "assertDtls13KeyShareGroups rejects key shares out of namedGroups order (%s)",
+    (_name, keyShareGroups, namedGroups) => {
+      // Act / Assert
+      // supported_groups (namedGroups) と逆順の key_share は RFC 8446 §4.2.8 違反なので構築時に例外
+      expect(() =>
+        assertDtls13KeyShareGroups(keyShareGroups, namedGroups, () => true),
+      ).toThrow(
+        /keyShareGroups: 0x[0-9a-f]+ comes before 0x[0-9a-f]+ in namedGroups/,
+      );
+    },
+  );
+
+  test.each([
+    [
+      "non-contiguous (hybrid, P-256)",
+      [X25519MLKEM768, P256],
+      groupModes.hybridPreferred,
+    ],
+    [
+      "contiguous (hybrid, X25519)",
+      [X25519MLKEM768, X25519],
+      groupModes.hybridPreferred,
+    ],
+    ["a single later group (P-256)", [P256], undefined],
+  ] as const)(
+    "assertDtls13KeyShareGroups accepts a subsequence of namedGroups in its order: %s",
+    (_name, keyShareGroups, namedGroups) => {
+      // Act / Assert
+      // namedGroups と同じ順序の部分列なら、間が空いていても通る
+      expect(() =>
+        assertDtls13KeyShareGroups(keyShareGroups, namedGroups, () => true),
+      ).not.toThrow();
+    },
+  );
 
   test("assertDtls13NamedGroups rejects X25519MLKEM768 on a runtime without ML-KEM", () => {
     // Arrange: ML-KEM 非対応のランタイムを模擬する検出関数

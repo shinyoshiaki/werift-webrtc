@@ -204,6 +204,34 @@ describe("DTLS 1.3 fragment reassembly", () => {
     }
   });
 
+  test("a record with an empty fragment of a partial message is ACKed", async () => {
+    // Arrange
+    // 未処理の message_seq で長さ 0 の断片と通常の断片を 1 レコードに入れる
+    const pair = await connectDtls13PairedPair();
+    const server = dtls13Engine(pair.server);
+    const target = encryptedHandshakeRecordWithNumber(pair.client, [
+      futureFragment(pair.server, { start: 100, end: 100 }),
+      futureFragment(pair.server, { seqAhead: 4 }),
+    ]);
+    try {
+      // Act
+      // レコードを送る
+      await pair.clientTransport.send(target.record);
+      await settlePairedTransport();
+
+      // Assert
+      // 空の断片は何も捨てていないので、レコードは ACK 対象になる
+      expect(
+        server.wasHandshakeRecordAccepted(target.epoch, target.sequenceNumber),
+      ).toBe(true);
+      expect(server.reassembler.size).toBe(1);
+      expect(pair.seen.serverErrors).toEqual([]);
+    } finally {
+      pair.client.close();
+      pair.server.close();
+    }
+  });
+
   test("an authenticated fragment of a processed message with a range beyond its length is fatal", async () => {
     // Arrange
     // 処理済みの message_seq で、length=1・offset=1・fragment_length=1（範囲外）の断片
