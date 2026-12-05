@@ -319,17 +319,56 @@ export class ConsentFreshness {
       let wakeup: AbortController | undefined;
       let lastSentAt = Date.now();
       let stableInterval = nextConsentAt - lastSentAt;
+      // Checks sent and not yet answered nor counted as unanswered, with
+      // the pair they were sent to and the way to count them.
+      // Test: tests/ice/link-monitor.test.ts "worst-case timing"
+      const pendingChecks = new Set<{
+        pairId: string;
+        sentAt: number;
+        count: () => void;
+      }>();
+      // The last check sent to `pair` waits for an answer and nothing was
+      // answered since it was sent.
+      const lastCheckWaits = (pair: CandidatePair, lastResponse?: number) => {
+        if ((lastResponse ?? Number.NEGATIVE_INFINITY) >= lastSentAt) {
+          return false;
+        }
+        for (const check of pendingChecks) {
+          if (check.pairId === pair.id && check.sentAt === lastSentAt) {
+            return true;
+          }
+        }
+        return false;
+      };
       const failoverDueAt = (pair: CandidatePair) => {
         const liveness = hooks?.liveness(pair);
-        return liveness
-          ? nextPingAt(
-              liveness,
-              lastSentAt,
-              stableInterval,
-              hooks!.thresholds(),
-              hooks!.shortenBySilence(),
-            )
-          : lastSentAt + stableInterval;
+        if (!liveness) return lastSentAt + stableInterval;
+        const due = nextPingAt(
+          liveness,
+          lastSentAt,
+          stableInterval,
+          hooks!.thresholds(),
+          hooks!.shortenBySilence(),
+        );
+        // Outside failover's scope (the consent interval is not shortened
+        // by silence), a check still unanswered after
+        // WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL makes the
+        // pacing weak already, before its RTT-based deadline, as libwebrtc
+        // pings a connection whose ping is not answered yet: the checks that
+        // tell a lost path start right after the first one, so the slowest
+        // detection stays within 10 s on a high-RTT path too. A healthy
+        // high-RTT path only sends a check every 900 ms until the first
+        // answer, then goes back to the consent interval.
+        if (
+          !hooks!.shortenBySilence() &&
+          lastCheckWaits(pair, liveness.lastResponse)
+        ) {
+          return Math.min(
+            due,
+            lastSentAt + WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL,
+          );
+        }
+        return due;
       };
       const wake = () => wakeup?.abort();
       // When the request that gave the pair's current RTT was sent: a
@@ -443,8 +482,25 @@ export class ConsentFreshness {
               return;
             }
             countedUnanswered = true;
+            pendingChecks.delete(pendingCheck);
             hooks.unanswered(nominated);
+            // Outside failover's scope: once a check went unanswered past its
+            // RTT-based deadline, the checks of the pair sent after it count
+            // as well (libwebrtc counts every ping sent since the last
+            // response); a response to any of them ends the count
+            // (`responded`). The deadline still keeps a slow but healthy
+            // path from being suspected: its oldest check is answered in time.
+            if (!hooks.shortenBySilence()) {
+              for (const check of [...pendingChecks]) {
+                if (check.pairId === pairId) check.count();
+              }
+            }
             wake();
+          };
+          const pendingCheck = {
+            pairId,
+            sentAt: requestSentAt,
+            count: () => countUnanswered(),
           };
           // The check that would be the last one needed to tell the pair
           // unwritable counts when it is sent, not only at its own deadline:
@@ -457,7 +513,11 @@ export class ConsentFreshness {
             if (
               liveness &&
               liveness.unanswered > 0 &&
-              liveness.unanswered >= hooks!.thresholds().unwritableMinChecks - 1
+              // Outside failover's scope every check counts when it is sent
+              // once one went unanswered (see `countUnanswered`).
+              (!hooks!.shortenBySilence() ||
+                liveness.unanswered >=
+                  hooks!.thresholds().unwritableMinChecks - 1)
             ) {
               countUnanswered();
             }
@@ -469,6 +529,7 @@ export class ConsentFreshness {
           const settle = () => {
             if (deadline !== undefined) clearTimeout(deadline);
             deadline = undefined;
+            pendingChecks.delete(pendingCheck);
             this.outstanding.delete(requestAbort);
             requestAbort.signal.removeEventListener("abort", settle);
           };
@@ -476,7 +537,10 @@ export class ConsentFreshness {
             once: true,
           });
           if (failover) {
+            pendingChecks.add(pendingCheck);
             sendEarly();
+            // The next check's turn follows this one being in flight.
+            nextConsentAt = failoverDueAt(nominated);
             deadline = setTimeout(() => {
               deadline = undefined;
               countUnanswered();

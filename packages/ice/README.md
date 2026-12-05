@@ -262,22 +262,24 @@ path broke, as Chrome; worst case below), back to the state it replaced at the n
 consent response, and `failed` 30 s after the last one (RFC 7675, no grace).
 
 The slowest detection is a cut right after an answer: the next check waits
-the longest consent interval (6 s), the first unanswered check is confirmed at
-its response deadline D (`consentResponseTimeoutMs`: 500 ms for a measured RTT
-up to 150 ms, 1 s while the RTT is unknown, `2 × RTT + 200 ms` above), the
-following checks go out every 900 ms (the second after D, if longer), are
-counted at the next check's turn at the latest, and the fifth counts when it
-is sent: `6 s + max(0.9 s, D) + 2.7 s`, i.e. 9.6 s (D = 500 ms) to 9.7 s
-(D = 1 s), within 10 s; on a slower path (D above 1 s) it is longer by D − 1 s,
-because the RTT-based deadline keeps a slow but healthy path from being
-mistaken for a lost one. Inside failover's scope silence shortens it to about
-7 s. The 5 unanswered checks and 5 s thresholds are `IceOptions.failover`.
+the longest consent interval (6 s). Outside failover's scope a check still
+unanswered after 900 ms makes the pacing weak (as libwebrtc pings a
+connection whose ping is not answered yet), so four more checks follow every
+900 ms; once the first one passes its response deadline D
+(`consentResponseTimeoutMs`: 500 ms for a measured RTT up to 150 ms, 1 s
+while the RTT is unknown, `2 × RTT + 200 ms` above) every check sent since
+counts as unanswered. That is `6 s + max(3.6 s, D)`: 9.6 s, within 10 s, up
+to an RTT of 1.7 s (D = 3.6 s). The deadline D still keeps a slow but healthy
+path from being mistaken for a lost one: its first check is answered in time.
+Inside failover's scope silence shortens it to about 7 s. The 5 unanswered checks and 5 s thresholds are `IceOptions.failover`.
 
 - Only consent responses make the pair writable. Media or data silence never
   makes it unwritable: a receive-only or muted stream whose consent checks
   are answered stays `connected`. Inside failover's scope silence also makes
   the next check come sooner (about every 2.5 s); outside it the checks keep
-  the 4–6 s consent interval until one goes unanswered (then 900 ms). An
+  the 4–6 s consent interval while each is answered within 900 ms; a check
+  still waiting after 900 ms (a lost path, or an RTT above 900 ms) brings the
+  next one 900 ms after it, until an answer comes. An
   application does not need a receive-inactivity heuristic to detect a lost
   path.
 - `disconnected` changes nothing on the wire: consent is still fresh, so

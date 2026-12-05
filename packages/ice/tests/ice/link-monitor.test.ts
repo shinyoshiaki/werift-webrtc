@@ -86,23 +86,18 @@ describe("link monitor: the selected pair's loss in every mode", () => {
   );
 
   /**
-   * The slowest detection: the cut comes right after an answer, the next
-   * check waits the longest consent interval (1.2 × 5 s), its response
-   * deadline D (RTT-based, `consentResponseTimeoutMs`) confirms the first
-   * unanswered check, then four more checks follow every 900 ms (the second
-   * after D, if longer), and the fifth counts when it is sent. So up to 10 s
-   * while D is at most 1 s, and longer by D − 1 s on a slower path (the
-   * RTT-based deadline is what keeps a slow but healthy path connected).
+   * The slowest detection: the cut comes right after an answer and the next
+   * check waits the longest consent interval (1.2 × 5 s). From there the
+   * checks come every 900 ms, the unanswered one before its RTT-based
+   * deadline D (`consentResponseTimeoutMs`) too, and once the first one
+   * passed D every check sent since counts. The fifth check is sent 3.6 s
+   * after the first, so the bound is 6 s + max(3.6 s, D): 9.6 s up to an RTT
+   * of 1.7 s (D = 2 × RTT + 200 ms = 3.6 s; the harness connects up to an RTT of 1.5 s).
    */
-  const slowestDetectionMs = (rttSeconds: number | undefined) => {
-    const deadline = consentResponseTimeoutMs(rttSeconds);
-    return 6000 + Math.max(900, deadline) + 3 * 900;
-  };
-
   test.each(
     cases.flatMap((c) =>
       [0.001, 0.999].flatMap((random) =>
-        [0, 1200].map((responseDelayMs) => ({
+        [0, 1200, 1500].map((responseDelayMs) => ({
           name: `${c.name}, random ${random}, response ${responseDelayMs} ms`,
           config: c.config,
           random,
@@ -111,7 +106,7 @@ describe("link monitor: the selected pair's loss in every mode", () => {
       ),
     ),
   )(
-    "worst-case timing ($name): disconnected within the derived bound after a cut right after an answer",
+    "worst-case timing ($name): disconnected within 10 s of a cut right after an answer",
     async ({ config, random, responseDelayMs }) => {
       vi.spyOn(Math, "random").mockReturnValue(random);
       const h = await createLinkMonitorHarness(config, { responseDelayMs });
@@ -120,20 +115,18 @@ describe("link monitor: the selected pair's loss in every mode", () => {
       try {
         // Act: 応答の直後に経路を切り、disconnected まで進める。
         const cutAt = await h.cutRightAfterAnswer(0);
-        const bound = slowestDetectionMs(h.selection.rtt);
         await h.advanceUntil(
           () => h.connection.state === "disconnected",
-          bound + 5000,
+          15_000,
         );
 
-        // Assert: 最後の応答から 5 s 以上、かつ通常間隔の上限 + 弱い間隔の check 5 回 + 応答期限で決まる上限 (+ 時計の刻み 300 ms) 以内。
+        // Assert: 最後の応答から 5 s 以上たち、乱数の上限・高 RTT (応答期限 D ≤ 3.6 s) でも経路断から 10 s 以内に disconnected になる。
+        expect(consentResponseTimeoutMs(h.selection.rtt)).toBeLessThanOrEqual(
+          3600,
+        );
         expect(h.states[0]?.state).toBe("disconnected");
         expect(h.states[0].at - lastAnsweredAt(h)).toBeGreaterThanOrEqual(5000);
-        expect(h.states[0].at - cutAt).toBeLessThanOrEqual(bound + 300);
-        // Assert: 応答期限が 1 s 以下の経路 (RTT 150 ms 以下か未測定) では、完了条件の 10 s 以内。
-        if (consentResponseTimeoutMs(h.selection.rtt) <= 1000) {
-          expect(h.states[0].at - cutAt).toBeLessThanOrEqual(10_000);
-        }
+        expect(h.states[0].at - cutAt).toBeLessThanOrEqual(10_000);
       } finally {
         await h.connection.close();
       }
@@ -380,6 +373,45 @@ describe("link monitor: out of failover's scope", () => {
       await h.connection.close();
     }
   });
+
+  test.each(
+    cases.flatMap((c) =>
+      [1200, 1500].map((responseDelayMs) => ({
+        name: `${c.name}, response ${responseDelayMs} ms`,
+        config: c.config,
+        responseDelayMs,
+      })),
+    ),
+  )(
+    "a healthy high-RTT path ($name) stays connected; outside failover's scope it sends at most one check per 900 ms while one waits",
+    async ({ config, responseDelayMs }) => {
+      const h = await createLinkMonitorHarness(config, { responseDelayMs });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      try {
+        // Act: 応答の遅い健全な経路で 60 s 進める。
+        const from = Date.now();
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        // Assert: 応答期限内にすべて応答されるので、状態は connected のまま。
+        expect(h.states).toEqual([]);
+        expect(h.connection.canSendApplicationData()).toBe(true);
+        // Assert: check 間隔は 900 ms 以上で、通常間隔 (4〜6 s) あたりの追加は応答待ちの間の 900 ms ごとだけ。
+        const checks = h
+          .requestsTo(h.selection)
+          .filter(({ at }) => at >= from)
+          .map(({ at }) => at);
+        const gaps = checks.slice(1).map((at, i) => at - checks[i]);
+        for (const gap of gaps) expect(gap).toBeGreaterThanOrEqual(900);
+        const perInterval = Math.ceil(responseDelayMs / 900) + 1;
+        expect(checks.length).toBeLessThanOrEqual(
+          Math.ceil(60_000 / 4000) * perInterval + 1,
+        );
+      } finally {
+        await h.connection.close();
+      }
+    },
+  );
 });
 
 describe("link monitor: a local ICE-lite agent", () => {
