@@ -15,6 +15,7 @@ import {
 
 import {
   dePacketizeRtpPackets,
+  type RTCDataChannel,
   RTCPeerConnection,
   type RTCRtpTransceiver,
   useH264,
@@ -306,19 +307,35 @@ export async function inspectMedia(file: string | Buffer) {
     const tracks = await input.getTracks();
     const start = await input.getFirstTimestamp(tracks);
     const video = await input.getPrimaryVideoTrack();
+    const audio = await input.getPrimaryAudioTrack();
     const keyframes: number[] = [];
-    if (video) {
-      const sink = new EncodedPacketSink(video);
+    const packetsOf = async (track: typeof video | typeof audio) => {
+      const packets: { timestamp: number; duration: number; key: boolean }[] =
+        [];
+      if (!track) return packets;
+      const sink = new EncodedPacketSink(track);
       for await (const packet of sink.packets(undefined, undefined, {
-        verifyKeyPackets: true,
+        verifyKeyPackets: track.type === "video",
       })) {
-        if (packet.type === "key") {
-          keyframes.push(packet.timestamp - start);
-        }
+        packets.push({
+          timestamp: packet.timestamp - start,
+          duration: packet.duration,
+          key: packet.type === "key",
+        });
       }
-    }
+      return packets;
+    };
+    const videoPackets = await packetsOf(video);
+    const audioPackets = await packetsOf(audio);
+    keyframes.push(
+      ...videoPackets
+        .filter(({ key }) => key)
+        .map(({ timestamp }) => timestamp),
+    );
     return {
       keyframes,
+      videoPackets,
+      audioPackets,
       duration: (await input.computeDuration(tracks)) - start,
     };
   } finally {
@@ -437,6 +454,7 @@ export async function connectPlayer(player: RemoteMediaPlayer) {
 export async function connectTracks(
   tracks: MediaStreamTrack[],
   stream?: MediaStream,
+  { controlChannel = false }: { controlChannel?: boolean } = {},
 ) {
   const codecs = {
     audio: [useOPUS()],
@@ -460,6 +478,14 @@ export async function connectTracks(
       ...(stream ? { streams: [stream] } : {}),
     }),
   );
+  const control = controlChannel
+    ? {
+        sender: sender.createDataChannel("control"),
+        receiver: new Promise<RTCDataChannel>((resolve) =>
+          receiver.onDataChannel.subscribe(resolve),
+        ),
+      }
+    : undefined;
   sender.onIceCandidate.subscribe((candidate) => {
     if (candidate) void receiver.addIceCandidate(candidate).catch(() => {});
   });
@@ -485,6 +511,7 @@ export async function connectTracks(
     remote,
     remoteStreamIds,
     transceivers,
+    control,
     close: async () => {
       await Promise.allSettled([sender.close(), receiver.close()]);
     },

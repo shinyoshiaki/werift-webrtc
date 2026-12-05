@@ -570,3 +570,38 @@ server.on("connection", async (socket) => {
 | 19 回目（類似の先回り） | 返った `actual` へもう一度 `seek()` すると、別のキーフレームに戻る（探索の規則そのものが冪等でない） | 対応済み | 「映像がない」を、要求位置を覆う音声パケットの終端までに映像が終わっているか（またはまだ始まっていないか）で判定し、同じ音声パケットに対しては同じ結果になるようにした。MP4（またぐ録画・映像が遅れて始まる録画）と WebM（映像が短い・音声が短い・音声が遅れて始まる）の 5 種類 × 8 位置で `seek(actual)` が同じ `actual` を返すテストを追加。`actual` の TSDoc と changelog を更新 |
 | 20 回目 P2 | 最後の映像フレームの表示中の位置を「映像終了後」と誤判定し、音声から始めて映像を送らない | 対応済み | 「映像がない」を「最初の映像パケットより前」か「最後の映像パケットの終端以降」に限った（最後のフレームの表示中はキーフレームの規則）。映像終了後は、映像の終端以降に始まる最初の音声パケットから始める（終端をまたぐ音声パケットの途中なら次のパケット。`actual` が映像の中に入らないので、`seek(actual)` も同じ結果になる）。duration のない最後のパケット（WebM）の終端は直前の間隔から見積もる。MP4（最後のフレームに長さあり）と WebM（長さなし）で最後のフレームの途中へのシークが映像を送るテスト、終端をまたぐ音声パケットのテスト（`actual` 1.08 秒、映像なし）、冪等性テストに 0.97 秒を追加 |
 | 21 回目 P2（上限到達後） | 映像の終端をまたぐ音声パケットが音声の最後のパケットだと、次のパケットがないのでキーフレームの規則へ戻り、終わった映像を 0 秒から送る | 対応済み（再レビュー未実施） | 次のパケットがないときは、その最後の音声パケットから始める（再生は `seek` が求めた計画をそのまま使うので、映像は送らない）。この場合だけ `seek(actual)` は同じ `actual` を返さない（`actual` が映像の最後のフレームの中に入るため）ことを TSDoc と changelog に明記。「the last audio packet straddles the end of the video…」を追加。レビュー上限（5/5）に達したため、この修正はレビューを受けていない |
+
+| PBT 化で発見 | 明示 `timestampStep` の切り替え直後に、新ソースの最初の書き込みが送信前に落ちる（送信しない方向、pacing、estimator の差し替え）と、最初に**送った**パケットが切り替え位置に置かれ、落ちた分だけ RTP が書き手の時計より遅れる（12 回目の修正は次の切り替えの基準だけを直していた。そのテストの期待値はこの遅れを含んでいた） | 対応済み | 最初に送るパケットの書き換えを、切り替え後に最初に**書き込んだ**パケットが `from + step` になる位置で行う（`WrittenRtpTimeline.rewriteFor`）。`tests/pbt/writtenTimeline/writtenTimelineProperty.test.ts`（書き込み・切り替え・抑止・DTLS 保留の任意の手順で、送った全パケットが書き手の時計どおり。修正前は 20 seed 中 13 が失敗）。`rtpSender.test.ts` の該当テストの期待値を `+1920` に直した |
+## 7. 受け入れテスト
+
+`packages/webrtc/tests/remoteMediaPlayer/acceptance.test.ts`（3 件、約 2.6 秒、10 回連続で成功）。実部品: werift の `MediaRecorder` で録った WebM、loopback の werift `RTCPeerConnection` 2 つと DataChannel。タイミングの制御は、2.6 の件で切り替えの瞬間に abort する `interruptAtNextSwitch` だけ。
+
+| 件 | Before → After |
+| --- | --- |
+| 1章・2.1・2.2 | 3 秒から再生中に、相手が DataChannel で 1.5 秒へのシークを指示する → 返答は `actual: 1`（直前のキーフレーム）と総再生時間。相手には 1 秒のキーフレームから届き、seq は 1 ずつ続き、RTP timestamp は戻らない |
+| (no abort) 2.3 | 録画 A を送っている `getUserMedia` のトラックで `replaceSource(B)` → 同じトラックのまま、相手には B の最初のキーフレームから届く。seq は続き、timestamp は戻らない |
+| (abort at the switch) 2.6 | 同じ差し替えで、切り替えの瞬間に signal を abort する → resolve し（確定後の abort は無視）、B が届き続ける（無音にならない） |
+
+検出力（`src/nonstandard/userMedia/playbackEngine.ts` を 1 か所ずつ書き換えて実行し、元に戻した）:
+
+| 壊した箇所 | 落ちた件 |
+| --- | --- |
+| キーフレーム検索をやめ、指定位置のパケットから始める | 1章・2.1・2.2 |
+| 境界の `notifySourceChanged` を呼ばない（RTP を付け替えない） | 1章・2.1・2.2、(no abort) 2.3、(abort at the switch) 2.6 |
+| 差し替えの確定で新しいソースの再生を始めない | (no abort) 2.3、(abort at the switch) 2.6 |
+| 確定の前に旧 run を halt してから検査する（2.6 以前の形） | (abort at the switch) 2.6 |
+
+修正前のリビジョンでの実行はしていない。受け入れテストが使う `interruptAtNextSwitch` などの準備処理が、修正前のリビジョンには存在しないため。そのかわり、上の書き換えで目的を支える仕組みごとに検出力を確かめた。
+
+### 7.1 property テスト（PBT 化）
+
+このタスクで追加したテストのうち、seed で決定的に再現できるものを property テストにした（`tests/pbt/<name>/`、`tests/pbt/suites.ts` に登録）。元の具体例は各ファイルの fixed cases に残した。
+
+| suite | 主張 | 元のテスト |
+| --- | --- | --- |
+| `writtenTimeline` | 任意の書き込み・切り替え・抑止・DTLS 保留の手順で、送った全パケットの timestamp が書き手の時計どおりに進み、seq は同じソース内では入力どおり、切り替えで 1 進む | `tests/media/writtenTimeline.test.ts`（fixed cases へ移動） |
+| `wallclockTimestampStep` | step は `[1, 2^31 - 1]`、持ち越しがなければ実時間どおり、合計は実時間 + 持ち越し分 | `tests/nonstandard/wallclockTimestampStep.test.ts`（fixed cases へ移動） |
+| `notifySourceChanged` | 範囲内の整数だけを受け付け、同じ step を `onSourceChanged` に渡す | `tests/media/notifySourceChanged.test.ts`（fixed cases へ移動） |
+| `remotePlayerSeek` | 任意の形のファイル（トラックの長さ・開始のずれ、キーフレーム間隔）と位置で、`actual` が範囲内・規則どおりで、`seek(actual)` が同じ値を返す | `remoteMediaPlayer.test.ts` の「seeking to a reported actual again …」（fixed cases へ移動） |
+
+実時間・PeerConnection を使う再生のテスト（`remoteMediaPlayer.test.ts` の再生系、`polyfillMp4WebmReplaceSource.test.ts`、行列テスト）は seed で決定的に再現できないので、例のテストのまま残した（行列テストは割り込み × 割り込み点の全組み合わせで、既に網羅的）。

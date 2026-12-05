@@ -108,7 +108,7 @@ export interface TrackOutput {
   /** performance.now() at which the last written packet ends. */
   lastEndAt?: number;
   lastDurationMs?: number;
-  /** RTP ticks ahead of (+) / behind (-) real time (tests/nonstandard/wallclockTimestampStep.test.ts "上限 2^31 - 1 で削った分は次の境界で取り戻す (約 7 時間の pause の 90 kHz 映像)"). */
+  /** RTP ticks ahead of (+) / behind (-) real time (tests/pbt/wallclockTimestampStep/wallclockTimestampStepProperty.test.ts "上限 2^31 - 1 で削った分は次の境界で取り戻す (約 7 時間の pause の 90 kHz 映像)"). */
   timestampAhead?: number;
 }
 
@@ -527,7 +527,7 @@ export class PlaybackEngine {
       };
     }
 
-    // tests/nonstandard/remoteMediaPlayer.test.ts "seeking to a reported actual again reports the same actual (tracks of different lengths and starts)"
+    // tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts "seeking to a reported actual again reports the same actual (tracks of different lengths and starts)"
     const target = start + position + SEEK_TOLERANCE_SECONDS;
     const videoIndex = session.runners.findIndex(
       (runner) => runner.track.kind === "video",
@@ -1262,8 +1262,8 @@ async function nextPacketAfter(sink: EncodedPacketSink, timestamp: number) {
 
 /**
  * RTP ticks from the last written packet to a new segment's first packet
- * (tests/nonstandard/wallclockTimestampStep.test.ts "上限 2^31 - 1 で削った分は次の境界で取り戻す (約 7 時間の pause の 90 kHz 映像)";
- * tests/nonstandard/wallclockTimestampStep.test.ts "戻れない境界で足した分は次の境界で差し引く").
+ * (tests/pbt/wallclockTimestampStep/wallclockTimestampStepProperty.test.ts "上限 2^31 - 1 で削った分は次の境界で取り戻す (約 7 時間の pause の 90 kHz 映像)";
+ * tests/pbt/wallclockTimestampStep/wallclockTimestampStepProperty.test.ts "戻れない境界で足した分は次の境界で差し引く").
  */
 export function wallclockTimestampStep(
   output: TrackOutput,

@@ -22,6 +22,18 @@ ide:
 - `MediaStreamTrack.notifySourceChanged` に `timestampStep` オプションを追加しました。
 - polyfill の mp4/webm register に `replaceSource` を追加しました。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/remoteMediaPlayer/acceptance.test.ts:1](review-file:packages/webrtc/tests/remoteMediaPlayer/acceptance.test.ts:1)（3 件、約 2.6 秒）。実行: `cd packages/webrtc && npx vitest run tests/remoteMediaPlayer/acceptance.test.ts`
+
+| テスト | 確認すること |
+| --- | --- |
+| 1章・2.1・2.2 | werift の録画を相手へ送り、相手が DataChannel で送ったシーク指示に、直前のキーフレーム（1 秒）と総再生時間で返答し、相手にはそのキーフレームから届く。seq は続き、timestamp は戻らない |
+| (no abort) 2.3 | `getUserMedia` のトラックを止めずに別の録画へ差し替え、相手には新しい録画の最初のキーフレームから届く |
+| (abort at the switch) 2.6 | 切り替えの瞬間に abort しても resolve し、無音にならない |
+
+壊して確かめた箇所（すべて検出）: キーフレーム検索をやめる、境界の `notifySourceChanged` をやめる、差し替えの確定で新しいソースを始めない、確定の前に旧 run を止める（2.6 以前の形）。
+
 ## 2. 全体構成
 
 <div style="display:flex;gap:12px;flex-wrap:wrap;font-family:sans-serif;font-size:13px">

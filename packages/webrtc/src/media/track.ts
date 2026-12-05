@@ -446,7 +446,7 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
    * connection): each `RTCRtpSender` continues its sequence number and
    * timestamp (see `options.timestampStep`). `header` is not used. Without an
    * `RTCRtpSender`, use `RtpTimelineRewriter`.
-   * @throws RangeError unless `timestampStep` is an integer in `[0, 2^32 - 1]` (tests/media/notifySourceChanged.test.ts "rejects %s with RangeError")
+   * @throws RangeError unless `timestampStep` is an integer in `[0, 2^32 - 1]` (tests/pbt/notifySourceChanged/notifySourceChangedProperty.test.ts "rejects %s with RangeError")
    */
   notifySourceChanged(
     header: Pick<RtpHeader, "sequenceNumber" | "timestamp">,

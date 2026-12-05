@@ -1212,6 +1212,13 @@ export class RTCRtpSender {
       this.rtxSequenceNumber = uint16Add(this.rtxSequenceNumber, 1);
       header.timestamp = this.continuity.timestamp ?? header.timestamp;
     } else if (!opts.isRetransmission) {
+      const rewrite = this.writtenTimeline.rewriteFor(inputTimestamp);
+      if (rewrite && this.continuity.sequenceNumber !== undefined) {
+        this.continuity.schedule(rewrite.step, {
+          sequenceNumber: this.continuity.sequenceNumber,
+          timestamp: rewrite.from,
+        });
+      }
       if (this.continuity.assign(header, inputSequenceNumber, inputTimestamp)) {
         // ソース境界を SR の RTP/NTP 基準にも反映する。
         this.stats.resetClockAnchor();

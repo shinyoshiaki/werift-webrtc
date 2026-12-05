@@ -55,7 +55,7 @@ export interface RemoteMediaPlayerSeekResult {
    * before `requested`
    * (tests/nonstandard/remoteMediaPlayer.test.ts "plays a WebM recorded by werift MediaRecorder (Cues + Duration) and seeks to the preceding key frame";
    * tests/nonstandard/remoteMediaPlayer.test.ts "audio-only file: mediaStream contains one audio track and seeks to the covering packet";
-   * tests/nonstandard/remoteMediaPlayer.test.ts "seeking to a reported actual again reports the same actual (tracks of different lengths and starts)").
+   * tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts "seeking to a reported actual again reports the same actual (tracks of different lengths and starts)").
    * Tracks of different lengths: see `PlaybackEngine.audioLeadPacket`.
    */
   actual: number;

@@ -863,7 +863,7 @@ timestamp (see `options.timestampStep`). `header` is not used. Without an
 
 #### Throws
 
-RangeError unless `timestampStep` is an integer in `[0, 2^32 - 1]` (tests/media/notifySourceChanged.test.ts "rejects %s with RangeError")
+RangeError unless `timestampStep` is an integer in `[0, 2^32 - 1]` (tests/pbt/notifySourceChanged/notifySourceChangedProperty.test.ts "rejects %s with RangeError")
 
 ***
 

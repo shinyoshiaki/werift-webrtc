@@ -1381,7 +1381,7 @@ describe("media/rtpSender RTP continuity", () => {
     );
   });
 
-  test("切り替え直後の 1 パケット目が送信前に落ちても、次の切り替えは実際に送った最後のパケット + step から続く", async () => {
+  test("切り替え直後の 1 パケット目が送信前に落ちても、2 件目は書き手の時計どおりの位置で送られ、次の切り替えはそこから step だけ進む", async () => {
     const { sender, track, sendRtp } = arrangeSender({ twcc: true });
     vi.spyOn(sender, "maybeInjectProbePadding").mockResolvedValue(0);
     // Arrange: pacing なしの estimator で旧ソースの 1 件目を送る。
@@ -1419,11 +1419,11 @@ describe("media/rtpSender RTP continuity", () => {
     await waitForSent(sendRtp, 3);
     await setTimeout(10);
 
-    // Assert: 落ちた 1 件目は送られず、2 件目は切り替え元 + step から始まる。
+    // Assert: 落ちた 1 件目 (切り替え元 + 960) は送られず、2 件目はその 20 ms 後 (切り替え元 + 1920) で送られる。
     const headers = sentRtpHeaders(sendRtp);
     expect(headers).toHaveLength(3);
-    expect(headers[1].timestamp).toBe((first.timestamp + 960) >>> 0);
-    // Assert: 次の切り替えは実際に送った 2 件目 + step から続く (落ちた 1 件目を基準にしない)。
+    expect(headers[1].timestamp).toBe((first.timestamp + 1920) >>> 0);
+    // Assert: 次の切り替えは実際に送った 2 件目 + step から続く。
     expect(headers[2].timestamp).toBe((headers[1].timestamp + 960) >>> 0);
     expect(headers[2].sequenceNumber).toBe(
       (headers[1].sequenceNumber + 1) & 0xffff,
