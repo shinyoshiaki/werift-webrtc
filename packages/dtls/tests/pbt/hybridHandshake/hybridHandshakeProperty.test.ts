@@ -34,9 +34,11 @@ import {
  * 1..4 datagrams lost per direction, so retransmission recovers; epoch-0
  * handshake records re-cut into 40..400-byte fragments; half of the paths
  * repeat their first partial epoch-0 fragment 65..200 times, past the
- * reassembler's 64-range limit; the variant and the
- * address validation cycle with the seed, so 8 consecutive seeds cover every
- * variant and both address validations),
+ * reassembler's 64-range limit; the variant, the address validation and
+ * both `mtu` values are chosen by the seed, so 8 consecutive seeds cover
+ * every variant, both address validations and every client / server `mtu`,
+ * and 25 consecutive seeds every (variant, mtu) and (client mtu, server mtu)
+ * pair; see `drawHybridHandshakeScenario`),
  * - both sides connect without any error, once each, with the variant's
  *   group as `negotiatedGroup` on both sides, through a HelloRetryRequest
  *   for the group exactly when the variant needs one;

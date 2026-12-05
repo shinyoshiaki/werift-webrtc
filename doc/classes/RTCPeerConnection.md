@@ -1340,8 +1340,7 @@ accepts). DTLS 1.2 is not affected.
   (`a=ice-options` `sped`, or Chromium's `googspedv1` /
   `goog-sped-v1`) the first ClientHello carries the hybrid and the
   X25519 share instead, so a hybrid server needs no HelloRetryRequest
-  round trip on the ICE Binding exchange (SPED peers take the fragmented
-  ClientHello). As DTLS
+  round trip (SPED peers take the fragmented ClientHello). As DTLS
   server werift picks X25519MLKEM768 whenever the client lists it.
   Firefox as DTLS server uses the X25519 share and stays on X25519; use
   `"hybrid-required"` when that direction must be post-quantum too.
@@ -1365,8 +1364,13 @@ hybrid share (about 1.5 KB) and the hybrid ServerHello (about 1.2 KB)
 are fragmented over several datagrams at the 1200-byte handshake MTU.
 With [PeerConfig.sped](../interfaces/PeerConfig.md#sped) the fragments (and a HelloRetryRequest,
 when the remote description does not advertise SPED) ride the ICE
-Binding requests and responses like any other flight (the handshake
-stays on SPED).
+Binding requests and responses only when the handshake actually runs
+over SPED (`warpSpedState` `"active"` in `getStats()`); after a fallback
+to direct DTLS, or when ICE selects a relay / TURN pair (SPED does not
+carry relay), they are sent as ordinary DTLS datagrams. In that relay
+case the two-share first ClientHello chosen for a SPED advertisement
+reaches the peer fragmented through TURN (datagrams of at most 1200
+bytes; TURN over UDP, TCP and TLS are tested).
 `getStats()` reports the negotiated group in the transport stats
 (`warpTlsGroup`, e.g. `"X25519MLKEM768"` or `"x25519"`). Fixed once a
 DTLS transport exists.
@@ -1378,6 +1382,7 @@ DTLS transport exists.
  - tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-required fails against a classic peer instead of falling back (%s offerer × %s answerer)"
  - tests/integrate/dtlsHybridKeyExchange.test.ts "SPED with a peer that advertises SPED sends the hybrid and X25519 shares in the first ClientHello and negotiates X25519MLKEM768 without a HelloRetryRequest"
  - tests/integrate/dtlsHybridKeyExchange.test.ts "SPED carries the HelloRetryRequest and the fragmented hybrid ClientHello / ServerHello in ICE Binding when the remote description does not advertise SPED"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "SPED peers on a relay-only path (TURN over %s) send the two-share first ClientHello directly through TURN in datagrams of at most 1200 bytes and negotiate X25519MLKEM768"
  - tests/integrate/dtlsHybridKeyExchange.test.ts "keyExchange cannot be changed after a DTLS transport is created"
 
 ###### dtls.keys?

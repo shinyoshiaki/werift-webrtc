@@ -445,7 +445,40 @@ describe("e2e/self13 hybrid key exchange (X25519MLKEM768) negotiation", () => {
   });
 
   test("server classic preference over shares: X25519 picked from hybrid + X25519 shares when the server ranks X25519 first", async () => {
-    // Arrange: client は hybrid 優先、server は X25519 を hybrid より上位にする
+    // Arrange: client は hybrid 優先で keyShareGroups により hybrid と X25519 の 2 share を送り、
+    // server は X25519 を hybrid より上位にする
+    const pair = createDtlsPair({
+      client: dtls13Options(groupModes.hybridPreferred, {
+        keyShareGroups: [X25519MLKEM768, X25519],
+      }),
+      server: dtls13Options([X25519, X25519MLKEM768]),
+    });
+    try {
+      // Act: 接続する
+      const result = await connectAndEcho(pair);
+
+      // Assert: CH1 は hybrid と X25519 の 2 share を持つ 1 通だけ（HRR なし）
+      const [ch, ...moreCh] = clientHellos(pair);
+      expect(moreCh).toEqual([]);
+      expect(clientHelloGroups(ch).keyShares.map((s) => s.group)).toEqual([
+        X25519MLKEM768,
+        X25519,
+      ]);
+      const [sh, ...moreSh] = serverHellos(pair);
+      expect(moreSh).toEqual([]);
+      expect(serverHelloKeyShare(sh)?.selectedGroup).toBeUndefined();
+      // Assert: client の share 順（hybrid 先頭）ではなく server の優先順位で、
+      // 両側とも X25519 になる
+      expect(serverHelloKeyShare(sh)?.serverShare?.group).toBe(X25519);
+      expect(result.server).toBe(X25519);
+      expect(result.client).toBe(X25519);
+    } finally {
+      await closePair(pair);
+    }
+  });
+
+  test("server classic preference: the default hybrid-preferred client's single X25519 share is used without a HelloRetryRequest when the server ranks X25519 first", async () => {
+    // Arrange: client は既定の hybrid 優先（CH1 は X25519 の 1 share）、server は X25519 を hybrid より上位にする
     const pair = createDtlsPair({
       client: dtls13Options(groupModes.hybridPreferred),
       server: dtls13Options([X25519, X25519MLKEM768]),
@@ -454,9 +487,15 @@ describe("e2e/self13 hybrid key exchange (X25519MLKEM768) negotiation", () => {
       // Act: 接続する
       const result = await connectAndEcho(pair);
 
-      // Assert: client の share 順ではなく server の優先順位で X25519 を選ぶ
-      expect(result.server).toBe(X25519);
+      // Assert: CH1 は X25519 の 1 share だけで、HRR なしに両側とも X25519 になる
+      const [ch, ...moreCh] = clientHellos(pair);
+      expect(moreCh).toEqual([]);
+      expect(clientHelloGroups(ch).keyShares.map((s) => s.group)).toEqual([
+        X25519,
+      ]);
       expect(serverHellos(pair)).toHaveLength(1);
+      expect(result.server).toBe(X25519);
+      expect(result.client).toBe(X25519);
     } finally {
       await closePair(pair);
     }
@@ -987,55 +1026,76 @@ describe("e2e/self13 hybrid key exchange: dual-stack and configuration", () => {
     }
   });
 
-  test("dual-stack hybrid-preferred client × DTLS 1.2 cookie server: the cookie ClientHello is one datagram within mtu", async () => {
-    // Arrange: dual-stack の hybrid 優先 client と、HelloVerifyRequest で cookie を求める 1.2 のみの server（既定 mtu 1200）
-    const pair = createDtlsPair({
-      client: {
-        protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
-        namedGroups: groupModes.hybridPreferred,
-      },
-      server: {},
-    });
-    try {
-      // Act: 接続する
-      const result = await connectAndEcho(pair);
-
-      // Assert: 1.2 で成立する
-      expect(pair.client.isDtls13).toBe(false);
-      expect(result.client).toBe(X25519);
-      // Assert: cookie 付きの CH は分割されない 1 datagram で、mtu (1200) 以下に収まる
-      const cookieHellos = pair.clientTransport.sent.filter((datagram) => {
-        const [record] = sentRecords([datagram]);
-        if (!record || record.contentType !== 22 || record.epoch !== 0) {
-          return false;
-        }
-        const hs = FragmentedHandshake.deSerialize(record.fragment);
-        return (
-          hs.msg_type === CLIENT_HELLO &&
-          ClientHello.deSerialize(hs.fragment).cookie.length > 0
-        );
+  test.each([
+    ["the default mtu 1200", undefined, 1200],
+    ["mtu 60", 60, 60],
+  ] as const)(
+    "dual-stack hybrid-preferred client × DTLS 1.2 cookie server: the cookie ClientHello is one unfragmented datagram of about 0.2 KB at %s",
+    async (_name, mtu, limit) => {
+      // Arrange: dual-stack の hybrid 優先 client（mtu は既定 1200 または 60）と、
+      // HelloVerifyRequest で cookie を求める 1.2 のみの server
+      const pair = createDtlsPair({
+        client: {
+          protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+          namedGroups: groupModes.hybridPreferred,
+          ...(mtu === undefined ? {} : { mtu }),
+        },
+        server: {},
       });
-      expect(cookieHellos.length).toBeGreaterThan(0);
-      for (const datagram of cookieHellos) {
-        expect(datagram.length).toBeLessThanOrEqual(1200);
-        const hs = FragmentedHandshake.deSerialize(
-          sentRecords([datagram])[0]!.fragment,
-        );
-        expect(hs.fragment_length).toBe(hs.length);
+      try {
+        // Act: 接続する
+        const result = await connectAndEcho(pair);
+
+        // Assert: 1.2 で成立する
+        expect(pair.client.isDtls13).toBe(false);
+        expect(result.client).toBe(X25519);
+        // Assert: cookie 付きの CH は DTLS 1.2 の規則で断片化しない 1 datagram で、
+        // X25519 の share だけなので約 0.2 KB（256 B 以下）。既定の mtu 1200 には収まり、
+        // それより小さい mtu 60 ではそのまま mtu を超えて送る
+        const cookieHellos = pair.clientTransport.sent.filter((datagram) => {
+          const [record] = sentRecords([datagram]);
+          if (!record || record.contentType !== 22 || record.epoch !== 0) {
+            return false;
+          }
+          const hs = FragmentedHandshake.deSerialize(record.fragment);
+          // mtu 60 では cookie なしの最初の CH が断片化されるので、完全な CH だけを読む
+          return (
+            hs.msg_type === CLIENT_HELLO &&
+            hs.fragment_length === hs.length &&
+            ClientHello.deSerialize(hs.fragment).cookie.length > 0
+          );
+        });
+        expect(cookieHellos.length).toBeGreaterThan(0);
+        for (const datagram of cookieHellos) {
+          const hs = FragmentedHandshake.deSerialize(
+            sentRecords([datagram])[0]!.fragment,
+          );
+          expect(hs.fragment_length).toBe(hs.length);
+          expect(datagram.length).toBeGreaterThan(150);
+          expect(datagram.length).toBeLessThanOrEqual(256);
+          if (limit === 1200) {
+            expect(datagram.length).toBeLessThanOrEqual(limit);
+          } else {
+            expect(datagram.length).toBeGreaterThan(limit);
+          }
+        }
+        // Assert: epoch-0 のレコード番号を別の内容に再利用しない
+        const numbers = sentRecordNumbers(pair.clientTransport.sent);
+        expect(numbers.length - new Set(numbers).size).toBe(0);
+        if (limit === 1200) {
+          // Assert: 既定の mtu では最初の CH を含むどの datagram も mtu 以下
+          expect(
+            pair.clientTransport.sent.every(
+              (datagram) => datagram.length <= 1200,
+            ),
+          ).toBe(true);
+        }
+      } finally {
+        await closePair(pair);
       }
-      // Assert: 最初の CH も 1 datagram で、epoch-0 のレコード番号を別の内容に再利用しない
-      expect(
-        epoch0FragmentCounts(pair.clientTransport.sent, CLIENT_HELLO)[0],
-      ).toBeGreaterThanOrEqual(1);
-      expect(
-        pair.clientTransport.sent.every((datagram) => datagram.length <= 1200),
-      ).toBe(true);
-      const numbers = sentRecordNumbers(pair.clientTransport.sent);
-      expect(numbers.length - new Set(numbers).size).toBe(0);
-    } finally {
-      await closePair(pair);
-    }
-  }, 20_000);
+    },
+    20_000,
+  );
 
   test("DTLS 1.2 ClientHello never advertises X25519MLKEM768", async () => {
     // Arrange: DTLS 1.2 のみの client（既定）

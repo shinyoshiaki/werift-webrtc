@@ -389,13 +389,17 @@ type GenerationAware13Pair = {
   generations: { server: number; client: number };
 };
 
-async function createGenerationAware13Pair(): Promise<GenerationAware13Pair> {
+/** `serverOptions` adds server options, e.g. a small `mtu` to fragment its flight. */
+async function createGenerationAware13Pair(
+  serverOptions: { mtu?: number } = {},
+): Promise<GenerationAware13Pair> {
   const serverTransport = await UdpTransport.init("udp4");
   const clientTransport = await UdpTransport.init("udp4");
   clientTransport.rinfo = serverTransport.address;
   const server = new DtlsServer({
     transport: serverTransport,
     ...dtls13Options,
+    ...serverOptions,
   });
   const client = new DtlsClient({
     transport: clientTransport,
@@ -665,3 +669,102 @@ test.each(["close_notify", "fatal"] as const)(
   },
   20_000,
 );
+
+test("e2e/self13 ICE restart（RX 世代の切り替え）は受信途中のハンドシェイク断片を保持し、残りの断片で完了する", async () => {
+  // Arrange: server の mtu を小さくして暗号化フライト（Certificate など）を複数 datagram に分け、
+  // server → client は先頭 3 datagram（Certificate の途中まで）とその再送だけを届けて、
+  // 残りの datagram は保留する（再送で同じレコードが届くと client が受信済みを再 ACK する）
+  const pair = await createGenerationAware13Pair({ mtu: 300 });
+  const serverEngine = (
+    pair.server as unknown as {
+      engine13?: { readiness: { handshakeComplete: boolean } };
+    }
+  ).engine13;
+  const clientEngine = (
+    pair.client as unknown as {
+      engine13?: {
+        readiness: { handshakeComplete: boolean };
+        reassembler: { size: number };
+      };
+    }
+  ).engine13;
+  if (!serverEngine || !clientEngine) throw new Error("1.3 engine が無い");
+  const originalServerSend = pair.serverTransport.send.bind(
+    pair.serverTransport,
+  );
+  const passing = new Set<string>();
+  const held: {
+    data: Buffer;
+    addr: Parameters<typeof originalServerSend>[1];
+  }[] = [];
+  let holding = true;
+  pair.serverTransport.send = (async (data, addr) => {
+    const key = data.toString("hex");
+    if (holding && passing.size >= 3 && !passing.has(key)) {
+      held.push({ data: Buffer.from(data), addr });
+      return;
+    }
+    passing.add(key);
+    return originalServerSend(data, addr);
+  }) as typeof pair.serverTransport.send;
+  const clientSent: Buffer[] = [];
+  const originalClientSend = pair.clientTransport.send.bind(
+    pair.clientTransport,
+  );
+  pair.clientTransport.send = (async (data, addr) => {
+    clientSent.push(Buffer.from(data));
+    return originalClientSend(data, addr);
+  }) as typeof pair.clientTransport.send;
+  const failure = new Promise<never>((_, reject) => {
+    pair.server.onError.once(reject);
+    pair.client.onError.once(reject);
+  });
+  const completion = Promise.all([
+    pair.server.waitForHandshakeComplete(),
+    pair.client.waitForHandshakeComplete(),
+  ]);
+  let timeoutHandle: ReturnType<typeof globalThis.setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timeoutHandle = globalThis.setTimeout(
+      () => reject(new Error("restart reassembly recovery timeout")),
+      8_000,
+    );
+  });
+
+  try {
+    // Act: ハンドシェイクを始め、client が先頭の断片を受けて部分メッセージを持ち、
+    // それを ACK する（CH 以外の datagram を送る）まで待つ
+    void pair.client.connect().catch(() => undefined);
+    const deadline = Date.now() + 5_000;
+    while (clientEngine.reassembler.size === 0 || clientSent.length < 2) {
+      if (Date.now() > deadline)
+        throw new Error("部分メッセージの受信と ACK が起きない");
+      await setTimeout(10);
+    }
+    const bufferedBeforeRestart = clientEngine.reassembler.size;
+
+    // Act: client 側で ICE restart 相当の RX 世代切り替えを起こす
+    pair.generations.client += 1;
+    await setTimeout(20);
+
+    // Assert: 世代を切り替えても再構成バッファの部分メッセージは消えない
+    expect(bufferedBeforeRestart).toBeGreaterThan(0);
+    expect(clientEngine.reassembler.size).toBe(bufferedBeforeRestart);
+
+    // Act: 保留した残りの datagram を（新しい世代で）届ける
+    holding = false;
+    for (const { data, addr } of held.splice(0)) {
+      await originalServerSend(data, addr);
+    }
+    await Promise.race([completion, failure, timeout]);
+
+    // Assert: 残りの断片だけで両側の handshakeComplete に至る
+    expect(serverEngine.readiness.handshakeComplete).toBe(true);
+    expect(clientEngine.readiness.handshakeComplete).toBe(true);
+  } finally {
+    if (timeoutHandle !== undefined) globalThis.clearTimeout(timeoutHandle);
+    pair.server.setExpectedRxGeneration(undefined);
+    pair.client.setExpectedRxGeneration(undefined);
+    await Promise.allSettled([pair.client.close(), pair.server.close()]);
+  }
+}, 20_000);

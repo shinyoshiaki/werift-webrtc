@@ -112,34 +112,45 @@ const VARIANTS = Object.keys(GROUP_VARIANTS) as GroupVariant[];
  * fragment), 200 / 400 split the ServerHello too.
  */
 export const HYBRID_MTUS = [200, 290, 400, 1200, 1340] as const;
-const cycle = (n: number) =>
-  HYBRID_MTUS[
-    ((n % HYBRID_MTUS.length) + HYBRID_MTUS.length) % HYBRID_MTUS.length
-  ]!;
+/**
+ * Length of the seed pattern: the variant repeats every 5 seeds, the address
+ * validation and both `mtu` values depend on the block index `k` (5 seeds
+ * per block) modulo 2 and 5, so the whole pattern repeats every 50 seeds.
+ */
+const SEED_PERIOD = VARIANTS.length * 10;
 
 /**
- * The `namedGroups` variant and the address validation cycle with the seed
- * (any 10 consecutive seeds cover every pair, any 8 every variant and both
- * address validations), and so do the client / server
- * `mtu` (any 5 consecutive seeds cover every value); impairment is random.
+ * The `namedGroups` variant, the address validation and the client / server
+ * `mtu` are chosen by the seed (impairment is random). With `i` the
+ * 0-based seed index (`seed - 1`, folded into one period so it is never
+ * negative) and `k = floor(i / 5)`:
+ * - variant `i mod 5`, address validation `k mod 2`;
+ * - client `mtu` `HYBRID_MTUS[(2i + k) mod 5]`, server `mtu`
+ *   `HYBRID_MTUS[(2i + 3k + 2) mod 5]`, so the two `mtu` values move
+ *   independently of each other and of the variant.
+ *
+ * Any 8 consecutive seeds cover every variant, both address validations and
+ * every client / server `mtu`; any 10 cover every (variant, address
+ * validation) pair; any 25 cover all 25 (variant, client mtu),
+ * (variant, server mtu) and (client mtu, server mtu) pairs.
+ * @see tests/pbt/hybridHandshake/generator.test.ts "consecutive 25 seeds from seed %i cover every %s pair"
  */
 export const drawHybridHandshakeScenario = (
   random: SeededRandom,
   seed: number,
-): HybridHandshakeScenario => ({
-  variant:
-    VARIANTS[
-      (((seed - 1) % VARIANTS.length) + VARIANTS.length) % VARIANTS.length
-    ]!,
-  addressValidation:
-    Math.abs(Math.floor((seed - 1) / VARIANTS.length)) % 2 === 0
-      ? "dtls-cookie"
-      : "none",
-  clientMtu: cycle(seed - 1),
-  serverMtu: cycle(seed + 1),
-  clientToServer: drawPath(random),
-  serverToClient: drawPath(random),
-});
+): HybridHandshakeScenario => {
+  const i = (((seed - 1) % SEED_PERIOD) + SEED_PERIOD) % SEED_PERIOD;
+  const k = Math.floor(i / VARIANTS.length);
+  const mtu = (n: number) => HYBRID_MTUS[n % HYBRID_MTUS.length]!;
+  return {
+    variant: VARIANTS[i % VARIANTS.length]!,
+    addressValidation: k % 2 === 0 ? "dtls-cookie" : "none",
+    clientMtu: mtu(2 * i + k),
+    serverMtu: mtu(2 * i + 3 * k + 2),
+    clientToServer: drawPath(random),
+    serverToClient: drawPath(random),
+  };
+};
 
 /**
  * Records of a DTLS 1.3 datagram: DTLSPlaintext (13-byte header) records,
