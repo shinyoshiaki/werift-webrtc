@@ -265,19 +265,19 @@ The slowest detection is a cut right after an answer: the next check waits
 the longest consent interval, 6 s after the answered check was sent, i.e.
 6 s − RTT after the cut. Outside failover's scope a check still unanswered
 after 900 ms makes the pacing weak (as libwebrtc pings a connection whose
-ping is not answered yet), so four more checks follow every 900 ms. A check
-counts as unanswered at its response deadline D (`consentResponseTimeoutMs`:
-500 ms for a measured RTT up to 150 ms, 1 s while the RTT is unknown,
-`2 × RTT + 200 ms` above) unless a check sent after it was answered first
-(then it says nothing about the path any more). Once the oldest check since
-the last answer passed D, each later check counts as soon as it could have
-been answered: RTT + 200 ms after it was sent (200 ms while the RTT is
-unknown), at most its own D. The fifth check then counts at
-`6 s − RTT + 3.6 s + RTT + 200 ms` = 9.8 s after the cut, within 10 s, up to
-an RTT of 3.6 s (where the first check's D, `6 s − RTT + 2 × RTT + 200 ms`,
-reaches it). A slow but healthy path is not mistaken for a lost one: its
-checks are answered within D, and a lost check on it is outweighed by a later
-check answered before its D, or by later checks answered within RTT + 200 ms.
+ping is not answered yet), so more checks follow every 900 ms. Each check
+counts as unanswered only at its own response deadline, set when it is sent:
+D (`consentResponseTimeoutMs`: 500 ms for a measured RTT up to 150 ms, 1 s
+while the RTT is unknown, `2 × RTT + 200 ms` above), or, for a check sent
+once one already counted, `max(900 ms, RTT + 200 ms)` (at most D); the check
+that completes the 5 counts when it is sent. A check whose deadline passes
+after a check sent later was answered is not counted (it says nothing about
+the path any more). With the fake-timer matrix the slowest detection is
+9.6 s (RTT under 150 ms), 9.3 s (RTT 1.2 s) and 9.9 s (RTT 1.5 s), within
+10 s; above an RTT of about 1.5 s it grows past 10 s (about 10.6 s at 1.7 s),
+because no check is counted before its answer could have come back. That is
+what keeps a slow but healthy path, or one whose RTT just rose above its
+estimate, from being mistaken for a lost one.
 Inside failover's scope silence shortens it to about 7 s. The 5 unanswered checks and 5 s thresholds are `IceOptions.failover`.
 
 - Only consent responses make the pair writable. Media or data silence never

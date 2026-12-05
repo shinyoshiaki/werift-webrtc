@@ -90,11 +90,11 @@ describe("link monitor: the selected pair's loss in every mode", () => {
    * check waits the longest consent interval (1.2 × 5 s after the answered
    * check was sent, 6 s − RTT after the cut). From there the checks come
    * every 900 ms, the unanswered one before its RTT-based deadline D
-   * (`consentResponseTimeoutMs`) too; once the first one passed D, each later
-   * check counts RTT + 200 ms after it was sent (200 ms while the RTT is
-   * unknown). The fifth is sent 3.6 s after the first, so the bound is
-   * 6 s − RTT + 3.6 s + RTT + 200 ms = 9.8 s up to an RTT of 3.6 s (the
-   * harness connects up to an RTT of 1.5 s).
+   * (`consentResponseTimeoutMs`) too. Each check counts at its own deadline
+   * (D, or max(900 ms, RTT + 200 ms) for one sent once a check counted), and
+   * the one that completes the 5 counts when it is sent: 9.6 s (RTT under
+   * 150 ms), 9.3 s (1.2 s) and 9.9 s (1.5 s) at most. The harness connects
+   * up to an RTT of 1.5 s; above it the detection grows past 10 s.
    */
   test.each(
     cases.flatMap((c) =>
@@ -122,8 +122,8 @@ describe("link monitor: the selected pair's loss in every mode", () => {
           15_000,
         );
 
-        // Assert: 最後の応答から 5 s 以上たち、乱数の上限・高 RTT でも経路断から 10 s 以内に disconnected になる。
-        expect(h.selection.rtt ?? 0).toBeLessThanOrEqual(3.6);
+        // Assert: 最後の応答から 5 s 以上たち、乱数の上限・RTT 1.5 s までの高 RTT でも経路断から 10 s 以内に disconnected になる。
+        expect(h.selection.rtt ?? 0).toBeLessThanOrEqual(1.5);
         expect(h.states[0]?.state).toBe("disconnected");
         expect(h.states[0].at - lastAnsweredAt(h)).toBeGreaterThanOrEqual(5000);
         expect(h.states[0].at - cutAt).toBeLessThanOrEqual(10_000);
@@ -416,6 +416,51 @@ describe("link monitor: out of failover's scope", () => {
 
   test.each(
     cases.flatMap((c) =>
+      [9000, 12_100].map((delayMs) => ({
+        name: `${c.name}, response delay ${delayMs} ms`,
+        config: c.config,
+        delayMs,
+      })),
+    ),
+  )(
+    "the RTT rises above its estimate (6 s measured → $name) and the first check is lost: a later check is not counted before its own RTT-based deadline, no disconnected",
+    async ({ config, delayMs }) => {
+      const h = await createLinkMonitorHarness(config);
+      // Arrange: RTT を段階的に 6 s まで上げ、推定 RTT を 6 s (応答期限 D = 12.2 s) にする。
+      for (const step of [300, 500, 900, 1600, 2800, 4800, 6000]) {
+        h.protocols[0].responseDelayMs = step;
+        await vi.advanceTimersByTimeAsync(20_000);
+      }
+      expect(h.selection.rtt).toBe(6);
+      expect(h.states).toEqual([]);
+
+      try {
+        // Act: consent 応答の直後に、実際の応答遅延を推定より大きく (D 以内に) 上げ、次の consent check (通常間隔で約 5 s 後) だけを落として 60 s 進める。
+        const answered = () =>
+          h.requestsTo(h.selection).filter((request) => request.answered)
+            .length;
+        const before = answered();
+        while (answered() === before) await vi.advanceTimersByTimeAsync(10);
+        h.protocols[0].responseDelayMs = delayMs;
+        let index = 0;
+        h.protocols[0].dropRequest = () => index++ === 0;
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        // Assert: 先頭の check は失われ、後続の check は遅延して応答されている。
+        const after = h.requestsTo(h.selection).slice(-index);
+        expect(after[0].answered).toBe(false);
+        expect(after.slice(1).some((request) => request.answered)).toBe(true);
+        // Assert: 後続の check は自身の応答期限より前に未応答と数えられず、disconnected にならない。
+        expect(h.states).toEqual([]);
+        expect(h.connection.state).toBe("connected");
+      } finally {
+        await h.connection.close();
+      }
+    },
+  );
+
+  test.each(
+    cases.flatMap((c) =>
       [1500, 3000, 6000].flatMap((rttMs) =>
         [
           [0, 7],
@@ -432,7 +477,7 @@ describe("link monitor: out of failover's scope", () => {
       ),
     ),
   )(
-    "a few lost checks on a high-RTT path ($name), answered checks in between: a lost check's deadline after a later answer does not count, a later check counts only once it could have been answered, no disconnected",
+    "a few lost checks on a high-RTT path ($name), answered checks in between: a lost check's deadline after a later answer does not count, no disconnected",
     async ({ config, rttMs, drops }) => {
       const h = await createLinkMonitorHarness(config);
       // Arrange: 接続後に RTT を段階的に上げる (各段は直前の RTT による応答期限 2 × RTT + 200 ms より余裕をもって短いので、健全な経路として扱われる)。

@@ -325,9 +325,6 @@ export class ConsentFreshness {
       const pendingChecks = new Set<{
         pairId: string;
         sentAt: number;
-        count: () => void;
-        /** Count it once it could have been answered (see `countUnanswered`). */
-        expedite: () => void;
       }>();
       // The latest-sent check that was answered (accepted for the selected
       // pair): a check sent before it says nothing about the path any more.
@@ -363,7 +360,7 @@ export class ConsentFreshness {
         // pacing weak already, before its RTT-based deadline, as libwebrtc
         // pings a connection whose ping is not answered yet: the checks that
         // tell a lost path start right after the first one, so the slowest
-        // detection stays within 10 s on a high-RTT path too. A healthy
+        // detection stays within 10 s up to an RTT of 1.5 s. A healthy
         // high-RTT path only sends a check every 900 ms until the first
         // answer, then goes back to the consent interval.
         if (
@@ -467,10 +464,20 @@ export class ConsentFreshness {
           // are counted by the next check's turn at the latest: the RTT-based
           // deadline keeps the pair from being suspected at the first miss,
           // it does not make each further miss wait for it again.
+          // It is still no sooner than the latest RTT + 200 ms: a check is
+          // not counted before its answer could have come back, so a path
+          // whose RTT is above the weak interval is not counted unwritable
+          // check by check.
+          // Test: tests/ice/link-monitor.test.ts "a healthy high-RTT path"
           const rttTimeout = hooks?.liveness(nominated)?.unanswered
             ? Math.min(
                 consentResponseTimeoutMs(nominated.rtt),
-                WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL,
+                Math.max(
+                  WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL,
+                  nominated.rtt !== undefined && nominated.rtt > 0
+                    ? Math.round(nominated.rtt * 1000) + 200
+                    : 0,
+                ),
               )
             : consentResponseTimeoutMs(nominated.rtt);
           const responseTimeout = CONSENT_TIMEOUT * 1000;
@@ -501,53 +508,9 @@ export class ConsentFreshness {
             }
             pendingChecks.delete(pendingCheck);
             hooks.unanswered(nominated);
-            // Outside failover's scope: once a check went unanswered past its
-            // RTT-based deadline with no later check answered (the oldest
-            // check since the last answer: it waited at least D, twice the
-            // RTT), the checks of the pair sent after it count as well
-            // (libwebrtc counts every ping sent since the last response) once
-            // each could have been answered: `earlyMs` (the RTT + 200 ms,
-            // at most its own deadline) after it was sent, not before. A
-            // response to any of them ends the count (`responded`). The
-            // deadline still keeps a slow but healthy path from being
-            // suspected: its oldest check is answered in time.
-            if (!hooks.shortenBySilence()) {
-              for (const check of [...pendingChecks]) {
-                if (check.pairId === pairId) check.expedite();
-              }
-            }
             wake();
           };
-          // Outside failover's scope, how long after it was sent a check
-          // sent after an unanswered one counts: once it could have been
-          // answered (the latest RTT + 200 ms), at most its own deadline.
-          // The check before the last answer was sent an RTT before that
-          // answer, so the RTT cancels out of the slowest detection:
-          // 6 s − RTT + 3.6 s + RTT + 200 ms = 9.8 s.
-          const earlyMs =
-            nominated.rtt !== undefined && nominated.rtt > 0
-              ? Math.min(
-                  consentResponseTimeoutMs(nominated.rtt),
-                  Math.round(nominated.rtt * 1000) + 200,
-                )
-              : Math.min(consentResponseTimeoutMs(nominated.rtt), 200);
-          const pendingCheck = {
-            pairId,
-            sentAt: requestSentAt,
-            count: () => countUnanswered(),
-            expedite: () => {
-              const due = requestSentAt + earlyMs - Date.now();
-              if (due <= 0) {
-                countUnanswered();
-                return;
-              }
-              if (deadline !== undefined) clearTimeout(deadline);
-              deadline = setTimeout(() => {
-                deadline = undefined;
-                countUnanswered();
-              }, due);
-            },
-          };
+          const pendingCheck = { pairId, sentAt: requestSentAt };
           // The check that would be the last one needed to tell the pair
           // unwritable counts when it is sent, not only at its own deadline:
           // the earlier ones already went unanswered past their RTT-based
@@ -556,17 +519,10 @@ export class ConsentFreshness {
           // detection exceeds 10 s by that last deadline.
           const sendEarly = () => {
             const liveness = hooks?.liveness(nominated);
-            if (!liveness || liveness.unanswered === 0) return;
-            // Outside failover's scope a check sent once one went
-            // unanswered counts once it could have been answered
-            // (`earlyMs`, see `countUnanswered`).
-            if (!hooks!.shortenBySilence()) {
-              pendingCheck.expedite();
-              return;
-            }
             if (
-              liveness.unanswered >=
-              hooks!.thresholds().unwritableMinChecks - 1
+              liveness &&
+              liveness.unanswered > 0 &&
+              liveness.unanswered >= hooks!.thresholds().unwritableMinChecks - 1
             ) {
               countUnanswered();
             }
