@@ -58,6 +58,7 @@ import {
   type DtlsTransportConfig,
   type DtlsTransportStats,
   dtlsKeyExchangeNamedGroups,
+  dtlsSpedKeyShareGroups,
   type TransportAttempt,
 } from "./dtls-types";
 import type { RTCIceTransport } from "./ice";
@@ -909,10 +910,18 @@ export class RTCDtlsTransport implements DtlsTransportStats {
           transport,
           handshakeCarrier: carrier,
         };
+        // hybrid-preferred over SPED: no HelloRetryRequest round trip on the
+        // ICE Binding exchange when the peer advertises SPED.
+        const keyShareGroups = dtlsSpedKeyShareGroups(
+          this.config.keyExchange,
+          this.iceTransport.remoteIceOptions,
+        );
         const socket =
           this.role === "server"
             ? createDtlsServerInternal({ ...options, certificateRequest: true })
-            : createDtlsClientInternal(options);
+            : createDtlsClientInternal(
+                keyShareGroups ? { ...options, keyShareGroups } : options,
+              );
         this.dtls = socket;
         this.bindDtlsSocketEvents(resolve, reject);
         return socket;

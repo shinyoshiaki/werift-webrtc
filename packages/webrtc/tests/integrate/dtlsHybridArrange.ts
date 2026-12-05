@@ -12,7 +12,11 @@ import {
   RtpHeader,
   RtpPacket,
 } from "../../src";
-import { createDataChannelPair } from "../utils";
+import {
+  createDataChannelPair,
+  exchangeIceCandidates,
+  waitForConnectionState,
+} from "../utils";
 import { transportStatsOf } from "./warpArrange";
 
 /**
@@ -83,6 +87,44 @@ export async function connectWithMediaAndDataChannel(
   const receivedBy2 = firstRtpPayload(transceiver2);
   const [dc1, dc2] = await createDataChannelPair(undefined, pc1, pc2);
   return { dc1, dc2, track1, track2, receivedBy1, receivedBy2 };
+}
+
+/** Remove the `sped` token from every `a=ice-options` line of `sdp`. */
+function withoutSpedIceOption(sdp: string) {
+  return sdp.replace(/^a=ice-options:(.*)$/gm, (_line, value: string) => {
+    const tokens = value.split(/\s+/).filter((token) => token !== "sped");
+    return tokens.length
+      ? `a=ice-options:${tokens.join(" ")}`
+      : "a=ice-options:";
+  });
+}
+
+/**
+ * Arrange: negotiate a DataChannel between `pc1` (offerer, DTLS server) and
+ * `pc2` (answerer, DTLS client) with the `sped` ice-option removed from the
+ * offer `pc2` applies, then wait until both are connected. Only the SDP
+ * advertisement disappears: both sides still run SPED in ICE.
+ */
+export async function connectWithoutRemoteSpedOption(
+  pc1: RTCPeerConnection,
+  pc2: RTCPeerConnection,
+) {
+  pc1.createDataChannel("dc");
+  exchangeIceCandidates(pc1, pc2);
+  await pc1.setLocalDescription(await pc1.createOffer());
+  const offer = pc1.localDescription!;
+  await pc2.setRemoteDescription({
+    type: offer.type,
+    sdp: withoutSpedIceOption(offer.sdp),
+  });
+  const answer = await pc2.createAnswer();
+  await pc2.setLocalDescription(answer);
+  await pc1.setRemoteDescription(pc2.localDescription!);
+  await Promise.all([
+    waitForConnectionState(pc1, "connected", 10_000),
+    waitForConnectionState(pc2, "connected", 10_000),
+  ]);
+  return { strippedOfferSdp: withoutSpedIceOption(offer.sdp) };
 }
 
 /** Act helper: write RTP on `track` every 100 ms until `received` settles. */

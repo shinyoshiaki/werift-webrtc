@@ -314,7 +314,13 @@ export interface PeerConfig {
      *   (some servers refuse a fragmented first ClientHello): a peer without
      *   hybrid support completes with X25519 (no extra round trip), and a
      *   server that prefers the hybrid group asks for it with a
-     *   HelloRetryRequest (one more round trip; werift, Chromium). As DTLS
+     *   HelloRetryRequest (one more round trip; werift, Chromium). With
+     *   {@link PeerConfig.sped} and a remote description that advertises SPED
+     *   (`a=ice-options` `sped`, or Chromium's `googspedv1` /
+     *   `goog-sped-v1`) the first ClientHello carries the hybrid and the
+     *   X25519 share instead, so a hybrid server needs no HelloRetryRequest
+     *   round trip on the ICE Binding exchange (SPED peers take the fragmented
+     *   ClientHello). As DTLS
      *   server werift picks X25519MLKEM768 whenever the client lists it.
      *   Firefox as DTLS server uses the X25519 share and stays on X25519; use
      *   `"hybrid-required"` when that direction must be post-quantum too.
@@ -336,16 +342,18 @@ export interface PeerConfig {
      * runtime with `isX25519MLKEM768Supported()`. A ClientHello with the
      * hybrid share (about 1.5 KB) and the hybrid ServerHello (about 1.2 KB)
      * are fragmented over several datagrams at the 1200-byte handshake MTU.
-     * With {@link PeerConfig.sped} the HelloRetryRequest and the fragments
-     * ride the ICE Binding requests and responses like any other flight (the
-     * handshake stays on SPED).
+     * With {@link PeerConfig.sped} the fragments (and a HelloRetryRequest,
+     * when the remote description does not advertise SPED) ride the ICE
+     * Binding requests and responses like any other flight (the handshake
+     * stays on SPED).
      * `getStats()` reports the negotiated group in the transport stats
      * (`warpTlsGroup`, e.g. `"X25519MLKEM768"` or `"x25519"`). Fixed once a
      * DTLS transport exists.
      * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-preferred peers negotiate X25519MLKEM768 and carry DataChannel and SRTP media"
      * @see tests/integrate/dtlsHybridKeyExchange.test.ts "%s (offerer, DTLS server) × %s (answerer, DTLS client) falls back to x25519"
      * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-required fails against a classic peer instead of falling back (%s offerer × %s answerer)"
-     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "SPED carries the HelloRetryRequest and the fragmented hybrid ClientHello / ServerHello in ICE Binding and negotiates X25519MLKEM768"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "SPED with a peer that advertises SPED sends the hybrid and X25519 shares in the first ClientHello and negotiates X25519MLKEM768 without a HelloRetryRequest"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "SPED carries the HelloRetryRequest and the fragmented hybrid ClientHello / ServerHello in ICE Binding when the remote description does not advertise SPED"
      * @see tests/integrate/dtlsHybridKeyExchange.test.ts "keyExchange cannot be changed after a DTLS transport is created"
      */
     keyExchange?: DtlsKeyExchange;

@@ -11,6 +11,7 @@ import {
   iceServers,
   SPED_CASES,
   waitForInboundRtp,
+  weriftKeyExchange,
 } from "./fixture";
 
 /**
@@ -63,6 +64,7 @@ describe("Chromium SPED ↔ werift sped: true (media)", () => {
               payload: {
                 protocolVersions: testCase.weriftVersions,
                 sped: true,
+                keyExchange: weriftKeyExchange(testCase),
                 description: pc.localDescription,
               },
             });
@@ -73,6 +75,7 @@ describe("Chromium SPED ↔ werift sped: true (media)", () => {
               payload: {
                 protocolVersions: testCase.weriftVersions,
                 sped: true,
+                keyExchange: weriftKeyExchange(testCase),
               },
             });
             await pc.setRemoteDescription(offer.description);
