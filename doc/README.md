@@ -444,7 +444,7 @@ lightweight.onCongestionScore.subscribe((score) => { /* … */ });
 ```
 
 Until TWCC is negotiated and enough samples arrive, `availableBitrate` may stay `0`.
-`MediaStreamTrack.onReceiveRtp` delivers wire packets by default, including padding-only RTP as `{ type: "padding" }`. Set `filterProbePaddingOnReceiveRtp: true` only when a consumer needs GCC/SFU-style media-only sequence compaction.
+`MediaStreamTrack.onReceiveRtp` delivers wire packets by default, including padding-only RTP as `{ type: "padding" }`.  Packets of an unnegotiated payload type are dropped; set `deliverUnknownPayloadRtp: true` to receive them as `{ type: "unknownPayload" }` on the track the SSRC or RID already resolved (raw: no statistics, no NACK, no unmute). Set `filterProbePaddingOnReceiveRtp: true` only when a consumer needs GCC/SFU-style media-only sequence compaction.
 
 **Scope notes (ticket constraints / known differences):**
 
