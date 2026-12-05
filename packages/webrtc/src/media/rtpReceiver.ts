@@ -1208,14 +1208,16 @@ export class RTCRtpReceiver {
     }
     const codec = this.codecs[packet.header.payloadType];
     if (!codec) {
-      // 未交渉の payload type は媒体として扱わない (handleRTP も破棄する)。
-      // RID の媒体 SSRC の切り替えや経路・track の学習には使わない。
+      // 未交渉の payload type は媒体として扱わない。既定では handleRTP も破棄し、
+      // deliverUnknownPayloadRtp: true のときだけ解決済みの track へ生のまま渡す。
+      // どちらも RID の媒体 SSRC の切り替えや経路・track の学習には使わない。
       log("rid packet with unknown payload type", {
         rid,
         ssrc,
         payloadType: packet.header.payloadType,
       });
       this.rejectedSsrcs.push(ssrc);
+      this.deliverUnknownPayload(packet, extensions, track);
       return;
     }
     if (isRtxCodec(codec)) {
@@ -1565,7 +1567,8 @@ export class RTCRtpReceiver {
 
   /**
    * A packet whose payload {@link parseMediaPayload} rejected, dropped where
-   * it arrived like a packet of an unnegotiated payload type: it is not
+   * it arrived like a packet of an unnegotiated payload type (dropped unless
+   * {@link PeerConfig.deliverUnknownPayloadRtp}): it is not
    * delivered, counted in the receive statistics, used for NACK or RTCP, and
    * it teaches no route (`rejectedSsrcs`). Transport-wide CC still observes
    * it, as a late packet of a retired SSRC ({@link dropRetired}): its number
@@ -1584,6 +1587,32 @@ export class RTCRtpReceiver {
     });
     this.rejectedSsrcs.push(packet.header.ssrc);
     this.observeTransportCc(packet, extensions, this.aptOf(codec));
+  }
+
+  /**
+   * A packet of an unnegotiated payload type. Dropped by default. With
+   * {@link PeerConfig.deliverUnknownPayloadRtp} it is handed to the track it
+   * already resolved to (SSRC and RID routes alike) as
+   * {@link RtpReceivePacketType.unknownPayload}, through {@link emitReceiveRtp}.
+   * It is raw: not counted in the receive statistics, not used for NACK or
+   * RTCP, and it neither unmutes the track nor replaces `track.header`.
+   * Padding-only packets carry no media and are not delivered.
+   */
+  private deliverUnknownPayload(
+    packet: RtpPacket,
+    extensions: Extensions,
+    track: MediaStreamTrack | undefined,
+  ) {
+    if (
+      this.config.deliverUnknownPayloadRtp !== true ||
+      !track ||
+      isPaddingOnlyRtpPacket(packet)
+    ) {
+      return;
+    }
+    this.emitReceiveRtp(track, packet, extensions, {
+      type: RtpReceivePacketType.unknownPayload,
+    });
   }
 
   /** The codec an RTX codec's `apt` names, or `codec` itself. */
@@ -1627,6 +1656,7 @@ export class RTCRtpReceiver {
     const codec = this.codecs[packet.header.payloadType];
     if (!codec) {
       // log("unknown codec " + packet.header.payloadType);
+      this.deliverUnknownPayload(packet, extensions, track);
       return;
     }
     // 統計・TWCC・payloadTypeBySsrc を更新する前に、壊れた payload を破棄する。
