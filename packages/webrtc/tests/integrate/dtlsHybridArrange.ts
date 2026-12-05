@@ -263,12 +263,16 @@ export function recordSpedL1Flights() {
  */
 export function recordRelayedDtls() {
   const datagrams: Buffer[] = [];
+  const transports = new Set<string>();
   const original = StunOverTurnProtocol.prototype.sendData;
   const spy = vi
     .spyOn(StunOverTurnProtocol.prototype, "sendData")
     .mockImplementation(function (this: StunOverTurnProtocol, data, addr) {
       const first = data[0] ?? 0;
-      if (first >= 20 && first <= 63) datagrams.push(Buffer.from(data));
+      if (first >= 20 && first <= 63) {
+        datagrams.push(Buffer.from(data));
+        transports.add(this.turn.transport.constructor.name);
+      }
       return original.call(this, data, addr);
     });
   return {
@@ -282,6 +286,8 @@ export function recordRelayedDtls() {
       datagrams.map(countEpoch0Hellos).reduce((n, c) => n + c.clientHello, 0),
     maxDatagramBytes: () =>
       Math.max(0, ...datagrams.map((packet) => packet.length)),
+    /** Class names of the client-to-TURN-server transports that carried DTLS. */
+    turnTransports: () => [...transports].sort(),
     stop: () => spy.mockRestore(),
   };
 }

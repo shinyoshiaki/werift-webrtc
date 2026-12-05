@@ -2,6 +2,7 @@ import type { Connection } from "../../../ice/src";
 import { getHostAddresses } from "../../../ice/src/utils";
 import {
   createLocalTurnServer,
+  getLocalTurnClientTlsOptions,
   TURN_TEST_PASSWORD,
   TURN_TEST_USERNAME,
 } from "../../../ice/tests/utils";
@@ -225,54 +226,75 @@ describe("PeerConfig.dtls.keyExchange (DTLS 1.3 X25519MLKEM768)", () => {
     }
   }, 30_000);
 
-  test("SPED peers on a relay-only path send the two-share first ClientHello directly through TURN in datagrams of at most 1200 bytes and negotiate X25519MLKEM768", async () => {
-    // Arrange: SPED + hybrid-preferred の 2 者を relay 候補だけ（ローカル TURN）にし、
-    // TURN 経由で送る DTLS datagram を記録する（relay の pair は SPED を運ばない）
-    const host = getHostAddresses(true, false)[0]!;
-    const turn = await createLocalTurnServer(host);
-    const [turnHost, turnPort] = turn.address!;
-    const relayed = recordRelayedDtls();
-    const { pc1, pc2, close } = createKeyExchangePeers(
-      "hybrid-preferred",
-      "hybrid-preferred",
-      {
-        sped: true,
-        iceTransportPolicy: "relay",
-        iceServers: [
-          {
-            urls: `turn:${turnHost}:${turnPort}`,
-            username: TURN_TEST_USERNAME,
-            credential: TURN_TEST_PASSWORD,
-          },
-        ],
-      },
-    );
-    try {
-      // Act: DataChannel を接続し、メッセージを往復させる
-      const { dc1, dc2 } = await connectWithMediaAndDataChannel(pc1, pc2);
-      const ping = await roundTrip(dc1, dc2, "relay-hybrid");
+  test.each([
+    ["UDP", "udp", "UdpTransport"],
+    ["TCP", "tcp", "TcpTransport"],
+    ["TLS", "tls", "TlsTransport"],
+  ] as const)(
+    "SPED peers on a relay-only path (TURN over %s) send the two-share first ClientHello directly through TURN in datagrams of at most 1200 bytes and negotiate X25519MLKEM768",
+    async (_name, transport, transportClass) => {
+      // Arrange: SPED + hybrid-preferred の 2 者を relay 候補だけ（ローカル TURN、
+      // client ↔ TURN server を UDP / TCP / TLS）にし、TURN 経由で送る DTLS datagram を
+      // 記録する（relay の pair は SPED を運ばない）
+      const host = getHostAddresses(true, false)[0]!;
+      const turn = await createLocalTurnServer(host, {
+        tls: transport === "tls",
+      });
+      const [turnHost, turnPort] =
+        transport === "tls" ? turn.tlsAddress! : turn.address!;
+      const urls =
+        transport === "udp"
+          ? `turn:${turnHost}:${turnPort}`
+          : transport === "tcp"
+            ? `turn:${turnHost}:${turnPort}?transport=tcp`
+            : `turns:${turnHost}:${turnPort}?transport=tcp`;
+      const relayed = recordRelayedDtls();
+      const { pc1, pc2, close } = createKeyExchangePeers(
+        "hybrid-preferred",
+        "hybrid-preferred",
+        {
+          sped: true,
+          iceTransportPolicy: "relay",
+          iceServers: [
+            {
+              urls,
+              username: TURN_TEST_USERNAME,
+              credential: TURN_TEST_PASSWORD,
+            },
+          ],
+          turnTlsOptions: getLocalTurnClientTlsOptions(),
+        },
+      );
+      try {
+        // Act: DataChannel を接続し、メッセージを往復させる
+        const { dc1, dc2 } = await connectWithMediaAndDataChannel(pc1, pc2);
+        const ping = await roundTrip(dc1, dc2, "relay-hybrid");
 
-      // Assert: relay の pair で、2 share の CH1 (message_seq 0、複数断片) だけが
-      // TURN 経由で送られ（HelloRetryRequest なし）、どの DTLS datagram も
-      // 1200 B 以下で、X25519MLKEM768 で接続した
-      expect(ping).toBe("relay-hybrid");
-      for (const pc of [pc1, pc2]) {
-        const connection = pc.iceTransports[0]!
-          .connection as unknown as Connection;
-        expect(connection.nominated?.localCandidate.type).toBe("relay");
-        expect((await handshakeStatsOf(pc)).warpTlsGroup).toBe(
-          "X25519MLKEM768",
-        );
+        // Assert: relay の pair で、TURN server への指定どおりの transport を通り、
+        // 2 share の CH1 (message_seq 0、複数断片) だけが TURN 経由で送られ
+        // （HelloRetryRequest なし）、どの DTLS datagram も 1200 B 以下で、
+        // X25519MLKEM768 で接続した
+        expect(ping).toBe("relay-hybrid");
+        for (const pc of [pc1, pc2]) {
+          const connection = pc.iceTransports[0]!
+            .connection as unknown as Connection;
+          expect(connection.nominated?.localCandidate.type).toBe("relay");
+          expect((await handshakeStatsOf(pc)).warpTlsGroup).toBe(
+            "X25519MLKEM768",
+          );
+        }
+        expect(relayed.turnTransports()).toEqual([transportClass]);
+        expect(relayed.clientHelloSequences()).toEqual([0]);
+        expect(relayed.clientHelloFragments()).toBeGreaterThan(1);
+        expect(relayed.maxDatagramBytes()).toBeLessThanOrEqual(1200);
+      } finally {
+        relayed.stop();
+        await close();
+        await turn.close();
       }
-      expect(relayed.clientHelloSequences()).toEqual([0]);
-      expect(relayed.clientHelloFragments()).toBeGreaterThan(1);
-      expect(relayed.maxDatagramBytes()).toBeLessThanOrEqual(1200);
-    } finally {
-      relayed.stop();
-      await close();
-      await turn.close();
-    }
-  }, 30_000);
+    },
+    30_000,
+  );
 
   test("SPED carries the HelloRetryRequest and the fragmented hybrid ClientHello / ServerHello in ICE Binding when the remote description does not advertise SPED", async () => {
     // Arrange: SPED + DTLS 1.3 + hybrid-preferred の 2 者と SPED L1 flight の記録。
