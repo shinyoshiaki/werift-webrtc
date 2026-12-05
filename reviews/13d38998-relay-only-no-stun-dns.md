@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "relay-only 収集で STUN ホストを名前解決しない（#902）"
   dock: right
-  baseCommit: cd03b27b709234bb59a309b0ab5c6eca1b0f73ea
+  baseCommit: cb9e75567bde5e1161229b1bd4dae8b319517e3f
 ---
 # relay-only 収集で STUN ホストを名前解決しない（#902）
 
@@ -33,9 +33,9 @@ ide:
 
 ## 3. 主要変更
 
-- [packages/ice/src/ice.ts:1219](review-file:packages/ice/src/ice.ts:1219) で `routeProbeHosts` を組み立てます。`isRelayOnlyGathering(this.options)` が真なら STUN ホストを除き、TURN のホストだけにします。変更の核は [packages/ice/src/ice.ts:1219](review-diff:packages/ice/src/ice.ts:1219) です。
+- [packages/ice/src/ice.ts:1223](review-file:packages/ice/src/ice.ts:1223) で `routeProbeHosts` を組み立てます。`isRelayOnlyGathering(this.options)` が真なら STUN ホストを除き、TURN のホストだけにします。変更の核は [packages/ice/src/ice.ts:1223](review-diff:packages/ice/src/ice.ts:1223) です。
 - `this.stunServers` は変更していません。ICE restart で "relay" から "all" に戻すと、STUN ホストは再び探索対象になります。
-- [packages/ice/tests/ice/default-route.test.ts](review-diff:packages/ice/tests/ice/default-route.test.ts) に 9 件のテストを追加しました。内訳は次のとおりです。
+- [packages/ice/tests/ice/default-route.test.ts](review-diff:packages/ice/tests/ice/default-route.test.ts) に 8 件のテストを追加しました。内訳は次のとおりです。
   - 既定 STUN と明示 STUN が解決されないこと
   - STUN と TURN が同一ホストなら TURN として解決されること
   - "all" ポリシーが従来どおりであること
@@ -51,8 +51,14 @@ ide:
 
 - 公開 API の変更はありません。変わるのは relay-only 時の DNS 解決だけです。
 - STUN と TURN が同じホストの場合、TURN 側で解決されます。これはテストで確認しています。
-- relay-only では host / srflx 候補を収集しないため、探索結果を使う箇所が STUN 由来のアドレスに依存していないことは、差分上では読み取っていません。レビューで確認してください。
+- relay-only では `defaultRoutes` の利用者（host 候補の local preference と wildcard / representative STUN クエリの選別）が `localStunPromises` と `!gatherRelayOnly` ブロックの中だけにあり、relay-only では使われない、とチケットの調査にあります。この点は差分だけからは読み取れないので、[packages/ice/src/candidateGatherer.ts](review-file:packages/ice/src/candidateGatherer.ts) で確認してください。
+- 採らなかった案: relay-only ではルート探索自体を省く方法です。ネットワーク副作用はさらに減りますが、TURN ホストの探索を残して `all` との意味をそろえました。求められれば切り替えられます。
 
 ## 6. 検証結果
 
-この文書の作成時にテストは実行していません。上記のテストは `default-route.test.ts` に追加されたものです。実行結果はチケットのレビュー記録を参照してください。
+HEAD `cb9e75567` で次を実行しました（`packages/ice`）。
+
+- `npx vitest run tests/ice/default-route.test.ts tests/ice/restart-gather-options.test.ts tests/ice/turn.test.ts`: 3 ファイル、49 件すべて成功
+- `npm run type`: エラーなし
+
+次は今回実行していません。`npm test` 全体、webrtc 層のテスト（`iceRestartConfigMatrix.test.ts`、`iceGatheringMultiNic.test.ts`）、`npm run format`、`npm run doc:check` です。
