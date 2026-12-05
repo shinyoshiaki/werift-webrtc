@@ -405,7 +405,7 @@ This is a request to verify whether a defect remains, not a confirmed regression
 - 指摘: 応答期限 D が 1 s を超える経路（RTT 1.2 s で D = 2.6 s）では、最悪値 `6 s + max(0.9 s, D) + 2.7 s` が 10 s を超え、§4.4 / §7 の「経路断から 10 秒以内」に反する。前回提案した条件の読み替えは合意されていないため、要件は変えずに実装を直す。
 - 修正（`consent.ts`。範囲外の構成だけ。定数・タイマー・状態遷移は増やしていない）:
   1. ペーシング: 最後に送った check が 900 ms たっても応答されず、その後にどの応答も来ていなければ、次の check をその 900 ms 後に送る（libwebrtc が応答待ちの ping のある connection を weak の間隔で ping するのと同じ）。応答が来れば通常の 4〜6 s 間隔に戻る。
-  2. 数え方: ある check が RTT ベースの期限 D を過ぎて未応答と確定したら、それ以降に送った同じ pair の check もすべて未応答として数え、以後に送る check は送信時に数える（libwebrtc は最後の応答以降に送った ping を数える）。どれかに応答があれば `responded` で 0 に戻る。
+  2. 数え方: ある check が RTT ベースの期限 D を過ぎて未応答と確定したら、それ以降に送った同じ pair の check もすべて未応答として数え、以後に送る check は送信時に数える（libwebrtc は最後の応答以降に送った ping を数える）。どれかに応答があれば `responded` で 0 に戻る。（5 回目の修正で、応答の世代と経過時間を考慮する形に変更。下記）
   - 結果: 応答直後の切断の最悪値は `6 s + max(3.6 s, D)`。RTT 1.7 s（D = 3.6 s）まで 9.6 s で 10 s 以内。
   - 誤検知の防止: 健全な経路では最初の check が D 以内に応答されるため、未応答は数えられない（RTT ベースの期限の役割はそのまま）。
   - 代償: RTT が 900 ms を超える健全な経路では、通常間隔ごとに応答が来るまで 900 ms ごとの check が `ceil(RTT / 0.9 s) − 1` 回増える。RTT 900 ms 以下の健全な経路（通常の環境）の間隔は 4〜6 s のまま変わらない。範囲内の構成は変更なし（無音の前倒しで最悪約 7 s）。
@@ -414,3 +414,18 @@ This is a request to verify whether a defect remains, not a confirmed regression
   - 健全な高 RTT: 18 構成 × 応答遅延 {1200, 1500 ms} で 60 s 進め、`connected` のまま、check 間隔が 900 ms 以上、増える check の数が上の上限以内であることを検証する。
   - ice 全体: 2756 passed / 10 skipped。
 - docs: `packages/ice/README.md` と `changelog.md` の最悪値・間隔の記述を直した。
+
+## レビュー修正 (5 回目: 応答を挟んだ古い未応答の誤計数)
+
+- 指摘: `countUnanswered` は、後続の check が応答された後に期限を迎えた古い check も未応答に数え、さらに同じ pair の pending の check を期限前でもまとめて数えていた。regular nomination・RTT 6 s で 1 番目と 8 番目だけを落とすと、生きている経路が `disconnected` → `connected` になる。
+- 再現: `link-monitor.test.ts` に高 RTT の欠落行列を追加し、修正前の `consent.ts` で失敗することを確認した（下記）。単発の欠落でも、RTT 3 s では「期限切れの check の後に送った、まだ応答が戻り得ない若い check」を数えることで、応答の間隔（約 5.9 s）が 5 s を超えて誤検知していた。
+- 修正（`consent.ts`。定数・タイマー・状態遷移は増やしていない）:
+  1. 応答の世代: 受理した応答のうち最も新しく送った check（pair と送信時刻）を記録する。期限を迎えた check より後に送った check がすでに応答されていれば、その check は未応答に数えない（全構成に適用）。
+  2. 実際の経過時間（範囲外の構成）: 最も古い未応答の check が期限 D を過ぎた後、後続の check はすぐには数えない。送信から「応答が戻り得る時間」（直近 RTT + 200 ms、RTT 未測定は 200 ms、上限はその check の D）がたってから数える。送信時の即時計数とまとめての即時計数はやめた。
+  - 最悪値: 応答直後の切断では、次の check は応答された check の送信から 6 s 後（切断から 6 s − RTT）に送られるので、RTT が相殺されて 5 回目の計数は `6 s − RTT + 3.6 s + RTT + 200 ms` = 9.8 s。最初の check の D（`6 s − RTT + 2 × RTT + 200 ms`）が 9.8 s 以内に収まる RTT 3.6 s までこの上限が成り立つ（ハーネスで確かめたのは RTT 1.5 s まで）。
+- テスト（`link-monitor.test.ts`、`tests/utils.ts` の `FailoverPathProtocol` に指定した request を落とす `dropRequest` を追加）:
+  - 高 RTT の欠落: 18 構成 × RTT {1.5, 3, 6 s} × 欠落の並び {[0, 7], [0, 2, 7], [0, 3, 5, 9], [0, 3, 4, 9], [0, 2, 4, 6, 9]} = 270 件。RTT は応答期限に余裕をもって段階的に上げ、間の check は応答される。`disconnected` にならないことを確かめる。修正前の `consent.ts` では 70 件が失敗する。
+  - 応答の世代: 18 構成、RTT 6 s で 1 回だけ落とし、100 ms ごとに未応答数を見て 0 のままであることを確かめる。1 の判定を外すと 18 件すべて失敗する。2 の経過時間の待ちを外すと行列の 56 件が失敗する。
+  - 最悪時（乱数 0.999・応答遅延 1.5 s を含む 108 件）は `disconnectedAt - cutAt <= 10_000` のまま通る。
+  - ice 全体: 3044 passed / 10 skipped（この節の README 等の更新前に実行）。
+- docs: `packages/ice/README.md`（最悪値の導出と誤検知しない理由）と `changelog.md` を直した。

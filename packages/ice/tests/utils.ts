@@ -3713,6 +3713,8 @@ export class FailoverPathProtocol implements Protocol {
   readonly unreachable = new Set<number | "all">();
   /** The peer answers this long (ms) after a request; one slower than the response timeout times out. */
   responseDelayMs = 0;
+  /** A request for which this returns true is lost, as one to an unreachable address (called once per request, in order). */
+  dropRequest?: (request: FailoverRequest) => boolean;
   /** Nominations (USE-CANDIDATE / NOMINATION) wait unanswered until `releaseNominations()`. */
   holdNominations = false;
   private readonly heldNominations: (() => void)[] = [];
@@ -3791,7 +3793,8 @@ export class FailoverPathProtocol implements Protocol {
             );
           });
         }
-        if (!this.reaches(addr)) {
+        const dropped = this.dropRequest?.(entry) ?? false;
+        if (dropped || !this.reaches(addr)) {
           const retransmissions = opts.retransmissions ?? 0;
           const timeout = opts.responseTimeout ?? 50;
           let wait = 0;

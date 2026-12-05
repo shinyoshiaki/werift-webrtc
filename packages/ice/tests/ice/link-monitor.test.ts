@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { CandidatePair, consentResponseTimeoutMs } from "../../src/iceBase";
+import { CandidatePair } from "../../src/iceBase";
 import {
   createConsentCandidate,
   createConsentNetworkHarness,
@@ -87,12 +87,14 @@ describe("link monitor: the selected pair's loss in every mode", () => {
 
   /**
    * The slowest detection: the cut comes right after an answer and the next
-   * check waits the longest consent interval (1.2 × 5 s). From there the
-   * checks come every 900 ms, the unanswered one before its RTT-based
-   * deadline D (`consentResponseTimeoutMs`) too, and once the first one
-   * passed D every check sent since counts. The fifth check is sent 3.6 s
-   * after the first, so the bound is 6 s + max(3.6 s, D): 9.6 s up to an RTT
-   * of 1.7 s (D = 2 × RTT + 200 ms = 3.6 s; the harness connects up to an RTT of 1.5 s).
+   * check waits the longest consent interval (1.2 × 5 s after the answered
+   * check was sent, 6 s − RTT after the cut). From there the checks come
+   * every 900 ms, the unanswered one before its RTT-based deadline D
+   * (`consentResponseTimeoutMs`) too; once the first one passed D, each later
+   * check counts RTT + 200 ms after it was sent (200 ms while the RTT is
+   * unknown). The fifth is sent 3.6 s after the first, so the bound is
+   * 6 s − RTT + 3.6 s + RTT + 200 ms = 9.8 s up to an RTT of 3.6 s (the
+   * harness connects up to an RTT of 1.5 s).
    */
   test.each(
     cases.flatMap((c) =>
@@ -120,10 +122,8 @@ describe("link monitor: the selected pair's loss in every mode", () => {
           15_000,
         );
 
-        // Assert: 最後の応答から 5 s 以上たち、乱数の上限・高 RTT (応答期限 D ≤ 3.6 s) でも経路断から 10 s 以内に disconnected になる。
-        expect(consentResponseTimeoutMs(h.selection.rtt)).toBeLessThanOrEqual(
-          3600,
-        );
+        // Assert: 最後の応答から 5 s 以上たち、乱数の上限・高 RTT でも経路断から 10 s 以内に disconnected になる。
+        expect(h.selection.rtt ?? 0).toBeLessThanOrEqual(3.6);
         expect(h.states[0]?.state).toBe("disconnected");
         expect(h.states[0].at - lastAnsweredAt(h)).toBeGreaterThanOrEqual(5000);
         expect(h.states[0].at - cutAt).toBeLessThanOrEqual(10_000);
@@ -373,6 +373,97 @@ describe("link monitor: out of failover's scope", () => {
       await h.connection.close();
     }
   });
+
+  test.each(cases)(
+    "a lost check whose RTT-based deadline passes after a later check was answered ($name, RTT 6 s) is not counted as unanswered",
+    async ({ config }) => {
+      const h = await createLinkMonitorHarness(config);
+      const liveness = () =>
+        (
+          h.connection as unknown as {
+            failover: {
+              livenessOf(
+                pair: CandidatePair,
+              ): { unanswered: number } | undefined;
+            };
+          }
+        ).failover.livenessOf(h.selection);
+      // Arrange: 接続後に RTT を段階的に 6 s まで上げる (応答期限 D = 12.2 s)。
+      for (const step of [300, 500, 900, 1600, 2800, 4800, 6000]) {
+        h.protocols[0].responseDelayMs = step;
+        await vi.advanceTimersByTimeAsync(20_000);
+      }
+
+      try {
+        // Act: 次の consent check を 1 回だけ落とし、100 ms ごとに未応答数を見ながら 40 s 進める。
+        let index = 0;
+        h.protocols[0].dropRequest = () => index++ === 0;
+        let maxUnanswered = 0;
+        for (let t = 0; t < 40_000; t += 100) {
+          await vi.advanceTimersByTimeAsync(100);
+          maxUnanswered = Math.max(maxUnanswered, liveness()?.unanswered ?? 0);
+        }
+
+        // Assert: 落とした check の後に送った check が期限より先に応答されるので、落とした check の期限切れは未応答に数えられない。
+        expect(h.requestsTo(h.selection).at(-index)!.answered).toBe(false);
+        expect(maxUnanswered).toBe(0);
+        expect(h.states).toEqual([]);
+      } finally {
+        await h.connection.close();
+      }
+    },
+  );
+
+  test.each(
+    cases.flatMap((c) =>
+      [1500, 3000, 6000].flatMap((rttMs) =>
+        [
+          [0, 7],
+          [0, 2, 7],
+          [0, 3, 5, 9],
+          [0, 3, 4, 9],
+          [0, 2, 4, 6, 9],
+        ].map((drops) => ({
+          name: `${c.name}, RTT ${rttMs} ms, lost checks ${drops.join(" / ")}`,
+          config: c.config,
+          rttMs,
+          drops,
+        })),
+      ),
+    ),
+  )(
+    "a few lost checks on a high-RTT path ($name), answered checks in between: a lost check's deadline after a later answer does not count, a later check counts only once it could have been answered, no disconnected",
+    async ({ config, rttMs, drops }) => {
+      const h = await createLinkMonitorHarness(config);
+      // Arrange: 接続後に RTT を段階的に上げる (各段は直前の RTT による応答期限 2 × RTT + 200 ms より余裕をもって短いので、健全な経路として扱われる)。
+      for (const step of [300, 500, 900, 1600, 2800, 4800, rttMs]) {
+        h.protocols[0].responseDelayMs = Math.min(step, rttMs);
+        await vi.advanceTimersByTimeAsync(20_000);
+      }
+      expect(h.selection.rtt! * 1000).toBeGreaterThanOrEqual(rttMs);
+      expect(h.states).toEqual([]);
+
+      try {
+        // Act: 以降の consent check のうち指定した番目だけを落とし (その間の check は応答される)、90 s 進める。
+        let index = 0;
+        h.protocols[0].dropRequest = () => drops.includes(index++);
+        await vi.advanceTimersByTimeAsync(90_000);
+
+        // Assert: 落とした check は実際に失われ、後続の check は応答されている。
+        const after = h.requestsTo(h.selection).slice(-index);
+        expect(after.length).toBeGreaterThan(Math.max(...drops) + 3);
+        for (const i of drops) expect(after[i].answered).toBe(false);
+        expect(
+          after.filter((request, i) => request.answered && i > drops[0]),
+        ).not.toHaveLength(0);
+        // Assert: 後続の応答より前に送った check の期限切れでは未応答が積み上がらず、disconnected にならない。
+        expect(h.states).toEqual([]);
+        expect(h.connection.state).toBe("connected");
+      } finally {
+        await h.connection.close();
+      }
+    },
+  );
 
   test.each(
     cases.flatMap((c) =>
