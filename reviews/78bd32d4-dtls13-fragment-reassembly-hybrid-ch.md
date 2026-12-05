@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "DTLS 1.3 断片再構成の堅牢化と hybrid ClientHello"
   dock: right
-  baseCommit: 3af85cb6d4f48adcad73f447b2ef5c8ea2ef5646
+  baseCommit: 7b142c36bc69c2ef71c79238ae8dfe3b27bdc248
 ---
 # DTLS 1.3: 断片再構成の堅牢化と hybrid ClientHello の相互運用性
 
@@ -77,12 +77,14 @@ Playwright は 1.65.2（Chromium 159 / Firefox 159）に更新しました。ブ
 
 - 不一致・範囲数超過の断片は、その断片だけを捨てます。すでに受信済みで相手が ACK 済みとみなすバイトは残します（`dropInvalid`、[packages/dtls/src/record/message/reassembler.ts:370](review-diff:packages/dtls/src/record/message/reassembler.ts:370)）。
 - 1 レコード内に捨てた断片があれば、そのレコードを ACK しません。anti-replay の受信済み記録も消し、同じレコード番号での再送が再処理されるようにしました。[packages/dtls/src/engine/v1_3/record-rx.ts:249](review-diff:packages/dtls/src/engine/v1_3/record-rx.ts:249) と [packages/dtls/src/record/antiReplayWindow.ts:88](review-diff:packages/dtls/src/record/antiReplayWindow.ts:88) です。
+- 長さ 0 の断片（未処理メッセージの一部）は「捨てた断片」として数えません。バッファするものがないので、そのまま受理して同じレコードの ACK を妨げないようにしました（2 回目の指摘への対応）: [packages/dtls/src/engine/v1_3/record-rx.ts:906](review-diff:packages/dtls/src/engine/v1_3/record-rx.ts:906)。
 - 断片ヘッダの構造検証（長さ上限・本体長・範囲）は、処理済みメッセージの判定より前に行います（`assertFragmentHeader`）。認証済みレコードの矛盾したヘッダは従来どおり fatal です。
 
 ### 3.3 hybrid ClientHello
 
 - [packages/dtls/src/cipher/tls13/keyExchange.ts:215](review-diff:packages/dtls/src/cipher/tls13/keyExchange.ts:215) の `initialKeyShareGroups` を変更しました。hybrid 先頭で classic が続く場合は、最初の classic の share だけを送ります。hybrid のみ（required）は 1 share、classic のみは従来どおりです。
-- 公開オプション `keyShareGroups` を追加しました（[packages/dtls/src/socket.ts:2364](review-file:packages/dtls/src/socket.ts:2364)）。検証は [packages/dtls/src/cipher/tls13/keyExchange.ts:176](review-file:packages/dtls/src/cipher/tls13/keyExchange.ts:176) の `assertDtls13KeyShareGroups` で行います（空・重複・`namedGroups` 外・未対応ランタイムの hybrid は constructor で throw）。server では検証するだけで使いません。
+- 公開オプション `keyShareGroups` を追加しました（[packages/dtls/src/socket.ts:2367](review-file:packages/dtls/src/socket.ts:2367)）。検証は [packages/dtls/src/cipher/tls13/keyExchange.ts:178](review-diff:packages/dtls/src/cipher/tls13/keyExchange.ts:178) の `assertDtls13KeyShareGroups` で行います（空・重複・`namedGroups` 外・未対応ランタイムの hybrid は constructor で throw）。server では検証するだけで使いません。
+- **2 回目のレビュー指摘への対応（reviewIteration 2）**: `keyShareGroups` は `namedGroups` の順序を保つ部分列（間が空いてもよい）でなければならないようにしました。RFC 8446 §4.2.8 は key_share を supported_groups と同じ順序にするよう求めており、逆順を送ると相手が `illegal_parameter` で中断してよいためです。逆順は constructor で throw します。JSDoc と changelog も合わせました。
 - dual-stack（`[1.3, 1.2]`）の cookie ClientHello も同じ規則を使い、MTU 内の 1 datagram に収めます（[packages/dtls/src/client.ts:897](review-diff:packages/dtls/src/client.ts:897)）。
 - `PeerConfig.dtls` の JSDoc を更新しました: [packages/webrtc/src/api/peerConfig.ts](review-diff:packages/webrtc/src/api/peerConfig.ts)。
 
@@ -106,6 +108,7 @@ Playwright は 1.65.2（Chromium 159 / Firefox 159）に更新しました。ブ
 - **公開 API**: `keyShareGroups`（werift-dtls のオプション）が増えました。PeerConfig の JSDoc 変更に合わせて `doc/` を再生成済みです。
 - **ACK の厳格化**: 断片を 1 つでも捨てたレコードは ACK しません。相手が再送を続ける間、再処理されます。再送タイマーとの相互作用を見てください。
 - **changelog**: v0.29.4 は未リリース扱いで節を書き直しました。マージ前に、v0.29.4 が公開済みになっていないか確認が必要です。
+- **keyShareGroups の順序制約**: 既存の呼び出しが逆順の `keyShareGroups` を渡していると、constructor が throw するようになります（このオプションはこのチケットで追加したため未リリースの利用者には影響しませんが、公開前に確認してください）。
 - **未実施**: mediasoup interop の `npm run test:browser` は実行していません（チケット 7.1 の記載どおり）。
 
 ## 6. 検証結果
@@ -126,3 +129,14 @@ Playwright は 1.65.2（Chromium 159 / Firefox 159）に更新しました。ブ
 | `npm run pbt:deep --workspace packages/dtls -- --baseline` | 確定失敗 0。1 シャードが高負荷で flaky、単独再実行と branch・基準の 15 回実行で 15/15 pass |
 
 最終コミット `56c726341` は、破棄断片の回収と ACK の扱いに関する修正とテストです。
+
+### 2 回目のレビュー（reviewIteration 2、headCommit `7b142c36b`）で追加した変更
+
+| 変更 | テスト | 結果（チケット 7.2 の記載） |
+| --- | --- | --- |
+| `keyShareGroups` の順序検査 | [packages/dtls/tests/cipher/tls13/keyExchange.test.ts](review-file:packages/dtls/tests/cipher/tls13/keyExchange.test.ts)（逆順 2 件の拒否、非連続・連続・単独の部分列の受理）、[packages/dtls/tests/e2e/self13_hybrid.test.ts](review-file:packages/dtls/tests/e2e/self13_hybrid.test.ts)（DtlsClient / DtlsServer の constructor が throw） | 追加 5 件は修正前の `54f7df18c` で失敗し、修正後に pass（一時 worktree で確認） |
+| 長さ 0 の部分断片を含むレコードの ACK | [packages/dtls/tests/handshake/tls13/fragment_reassembly.test.ts](review-file:packages/dtls/tests/handshake/tls13/fragment_reassembly.test.ts)「a record with an empty fragment of a partial message is ACKed」 | 同上 |
+
+この 2 回目の変更後のテスト・型検査・doc の実行結果は、このドキュメントの作成時には再実行していません。チケットファイルに記録された結果を転記しています。
+
+残りの残余リスク（拒否した暗号化レコードが 64 件の replay window の外に出た後の同番号再送、送信元 65 以上の先行受信量が予算に入らないこと、epoch 0 の枠の先取りと 30 秒失効）は変えていません。別件として、DTLS 1.3 の再送がレコード番号を振り直さないため、64 レコードを超えるフライトで前半のレコードを失うと止まる問題が残っています（別チケット候補、チケット 7.2）。
