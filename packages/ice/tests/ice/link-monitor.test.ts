@@ -92,14 +92,14 @@ describe("link monitor: the selected pair's loss in every mode", () => {
    * every 900 ms, the unanswered one before its RTT-based deadline D
    * (`consentResponseTimeoutMs`) too. Each check counts at its own deadline
    * (D, or max(900 ms, RTT + 200 ms) for one sent once a check counted), and
-   * the one that completes the 5 counts when it is sent: 9.6 s (RTT under
-   * 150 ms), 9.3 s (1.2 s) and 9.9 s (1.5 s) at most. The harness connects
-   * up to an RTT of 1.5 s; above it the detection grows past 10 s.
+   * the one that completes the 5 counts as soon as the other 4 did: 9.6 s
+   * (RTT under 150 ms), 9.2 s (1.2 s), 9.8 s (1.5 s and 1.7 s) at most. From
+   * an RTT of 1.8 s it grows past 10 s (10.7 s), documented in the README.
    */
   test.each(
     cases.flatMap((c) =>
       [0.001, 0.999].flatMap((random) =>
-        [0, 1200, 1500].map((responseDelayMs) => ({
+        [0, 1200, 1500, 1700].map((responseDelayMs) => ({
           name: `${c.name}, random ${random}, response ${responseDelayMs} ms`,
           config: c.config,
           random,
@@ -111,8 +111,15 @@ describe("link monitor: the selected pair's loss in every mode", () => {
     "worst-case timing ($name): disconnected within 10 s of a cut right after an answer",
     async ({ config, random, responseDelayMs }) => {
       vi.spyOn(Math, "random").mockReturnValue(random);
-      const h = await createLinkMonitorHarness(config, { responseDelayMs });
+      // Arrange: ハーネスが接続できる RTT (1.5 s まで) で接続し、それより大きい RTT は接続後に上げて推定を追いつかせる。
+      const h = await createLinkMonitorHarness(config, {
+        responseDelayMs: Math.min(responseDelayMs, 1500),
+      });
       await vi.advanceTimersByTimeAsync(10_000);
+      if (responseDelayMs > 1500) {
+        h.protocols[0].responseDelayMs = responseDelayMs;
+        await vi.advanceTimersByTimeAsync(20_000);
+      }
 
       try {
         // Act: 応答の直後に経路を切り、disconnected まで進める。
@@ -122,8 +129,10 @@ describe("link monitor: the selected pair's loss in every mode", () => {
           15_000,
         );
 
-        // Assert: 最後の応答から 5 s 以上たち、乱数の上限・RTT 1.5 s までの高 RTT でも経路断から 10 s 以内に disconnected になる。
-        expect(h.selection.rtt ?? 0).toBeLessThanOrEqual(1.5);
+        // Assert: 最後の応答から 5 s 以上たち、乱数の上限・RTT 1.7 s までの高 RTT でも経路断から 10 s 以内に disconnected になる。
+        if (responseDelayMs > 0) {
+          expect(h.selection.rtt).toBe(responseDelayMs / 1000);
+        }
         expect(h.states[0]?.state).toBe("disconnected");
         expect(h.states[0].at - lastAnsweredAt(h)).toBeGreaterThanOrEqual(5000);
         expect(h.states[0].at - cutAt).toBeLessThanOrEqual(10_000);

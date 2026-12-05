@@ -325,6 +325,7 @@ export class ConsentFreshness {
       const pendingChecks = new Set<{
         pairId: string;
         sentAt: number;
+        count: () => void;
       }>();
       // The latest-sent check that was answered (accepted for the selected
       // pair): a check sent before it says nothing about the path any more.
@@ -360,7 +361,7 @@ export class ConsentFreshness {
         // pacing weak already, before its RTT-based deadline, as libwebrtc
         // pings a connection whose ping is not answered yet: the checks that
         // tell a lost path start right after the first one, so the slowest
-        // detection stays within 10 s up to an RTT of 1.5 s. A healthy
+        // detection stays within 10 s up to an RTT of 1.7 s. A healthy
         // high-RTT path only sends a check every 900 ms until the first
         // answer, then goes back to the consent interval.
         if (
@@ -508,9 +509,36 @@ export class ConsentFreshness {
             }
             pendingChecks.delete(pendingCheck);
             hooks.unanswered(nominated);
+            // This count leaves one check missing to tell the pair
+            // unwritable: the newest check still in flight completes it now,
+            // as a check sent at this point would (`sendEarly`), instead of
+            // waiting for the next check's turn. Every other check counted
+            // at its own deadline; an answer to any of them ends the count
+            // (`responded`).
+            // Test: tests/ice/link-monitor.test.ts "worst-case timing"
+            const liveness = hooks.liveness(nominated);
+            if (
+              liveness &&
+              liveness.unanswered === hooks.thresholds().unwritableMinChecks - 1
+            ) {
+              let newest: { sentAt: number; count: () => void } | undefined;
+              for (const check of pendingChecks) {
+                if (
+                  check.pairId === pairId &&
+                  (!newest || check.sentAt > newest.sentAt)
+                ) {
+                  newest = check;
+                }
+              }
+              newest?.count();
+            }
             wake();
           };
-          const pendingCheck = { pairId, sentAt: requestSentAt };
+          const pendingCheck = {
+            pairId,
+            sentAt: requestSentAt,
+            count: () => countUnanswered(),
+          };
           // The check that would be the last one needed to tell the pair
           // unwritable counts when it is sent, not only at its own deadline:
           // the earlier ones already went unanswered past their RTT-based

@@ -269,15 +269,20 @@ ping is not answered yet), so more checks follow every 900 ms. Each check
 counts as unanswered only at its own response deadline, set when it is sent:
 D (`consentResponseTimeoutMs`: 500 ms for a measured RTT up to 150 ms, 1 s
 while the RTT is unknown, `2 × RTT + 200 ms` above), or, for a check sent
-once one already counted, `max(900 ms, RTT + 200 ms)` (at most D); the check
-that completes the 5 counts when it is sent. A check whose deadline passes
-after a check sent later was answered is not counted (it says nothing about
-the path any more). With the fake-timer matrix the slowest detection is
-9.6 s (RTT under 150 ms), 9.3 s (RTT 1.2 s) and 9.9 s (RTT 1.5 s), within
-10 s; above an RTT of about 1.5 s it grows past 10 s (about 10.6 s at 1.7 s),
+once one already counted, `max(900 ms, RTT + 200 ms)` (at most D). The check
+that completes the 5 counts as soon as the other 4 did: the one sent then,
+or the newest one in flight. A check whose deadline passes after a check
+sent later was answered is not counted (it says nothing about the path any
+more). With the fake-timer matrix the slowest detection is 9.6 s (RTT under
+150 ms), 9.2 s (RTT 1.2 s), 9.8 s (RTT 1.5 s and 1.7 s), within 10 s; from an
+RTT of about 1.8 s it grows past 10 s (10.7 s at 1.8–2 s, 12.5 s at 3 s),
 because no check is counted before its answer could have come back. That is
 what keeps a slow but healthy path, or one whose RTT just rose above its
-estimate, from being mistaken for a lost one.
+estimate, from being mistaken for a lost one. (Whatever the counting, the
+first check after such a cut is not sent before 6 s − RTT and not counted
+before its deadline 2 × RTT + 200 ms, so no detection is within 10 s above an
+RTT of 3.8 s without checking a silent healthy pair more often than every
+4–6 s.)
 Inside failover's scope silence shortens it to about 7 s. The 5 unanswered checks and 5 s thresholds are `IceOptions.failover`.
 
 - Only consent responses make the pair writable. Media or data silence never
