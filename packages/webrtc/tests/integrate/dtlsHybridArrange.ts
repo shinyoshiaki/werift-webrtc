@@ -2,6 +2,7 @@ import { setTimeout } from "timers/promises";
 
 import { vi } from "vitest";
 import { SpedSession } from "../../../ice/src/internal/sped";
+import { StunOverTurnProtocol } from "../../../ice/src/turn/protocol";
 import {
   type DtlsKeyExchange,
   DtlsVersion,
@@ -251,6 +252,36 @@ export function recordSpedL1Flights() {
       ),
     maxDatagramBytes: () =>
       Math.max(0, ...flights.flat().map((packet) => packet.length)),
+    stop: () => spy.mockRestore(),
+  };
+}
+
+/**
+ * Arrange: record every DTLS datagram (first byte 20..63) werift relays
+ * through a TURN allocation (`StunOverTurnProtocol.sendData`: the direct
+ * DTLS path on a relay pair, which SPED does not carry).
+ */
+export function recordRelayedDtls() {
+  const datagrams: Buffer[] = [];
+  const original = StunOverTurnProtocol.prototype.sendData;
+  const spy = vi
+    .spyOn(StunOverTurnProtocol.prototype, "sendData")
+    .mockImplementation(function (this: StunOverTurnProtocol, data, addr) {
+      const first = data[0] ?? 0;
+      if (first >= 20 && first <= 63) datagrams.push(Buffer.from(data));
+      return original.call(this, data, addr);
+    });
+  return {
+    /** message_seq values of the relayed epoch-0 ClientHello fragments. */
+    clientHelloSequences: () =>
+      [...new Set(datagrams.flatMap(epoch0ClientHelloSequences))].sort(
+        (a, b) => a - b,
+      ),
+    /** Relayed epoch-0 ClientHello fragments (message_seq 0). */
+    clientHelloFragments: () =>
+      datagrams.map(countEpoch0Hellos).reduce((n, c) => n + c.clientHello, 0),
+    maxDatagramBytes: () =>
+      Math.max(0, ...datagrams.map((packet) => packet.length)),
     stop: () => spy.mockRestore(),
   };
 }

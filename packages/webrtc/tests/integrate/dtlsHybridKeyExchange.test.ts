@@ -1,3 +1,10 @@
+import type { Connection } from "../../../ice/src";
+import { getHostAddresses } from "../../../ice/src/utils";
+import {
+  createLocalTurnServer,
+  TURN_TEST_PASSWORD,
+  TURN_TEST_USERNAME,
+} from "../../../ice/tests/utils";
 import { DtlsVersion, isX25519MLKEM768Supported } from "../../src";
 import {
   createLocalPeerConnection,
@@ -12,6 +19,7 @@ import {
   createKeyExchangePeers,
   handshakeStatsOf,
   keyExchangePeerConfig,
+  recordRelayedDtls,
   recordSpedL1Flights,
   roundTrip,
   sendRtpUntil,
@@ -214,6 +222,55 @@ describe("PeerConfig.dtls.keyExchange (DTLS 1.3 X25519MLKEM768)", () => {
     } finally {
       flights.stop();
       await close();
+    }
+  }, 30_000);
+
+  test("SPED peers on a relay-only path send the two-share first ClientHello directly through TURN in datagrams of at most 1200 bytes and negotiate X25519MLKEM768", async () => {
+    // Arrange: SPED + hybrid-preferred の 2 者を relay 候補だけ（ローカル TURN）にし、
+    // TURN 経由で送る DTLS datagram を記録する（relay の pair は SPED を運ばない）
+    const host = getHostAddresses(true, false)[0]!;
+    const turn = await createLocalTurnServer(host);
+    const [turnHost, turnPort] = turn.address!;
+    const relayed = recordRelayedDtls();
+    const { pc1, pc2, close } = createKeyExchangePeers(
+      "hybrid-preferred",
+      "hybrid-preferred",
+      {
+        sped: true,
+        iceTransportPolicy: "relay",
+        iceServers: [
+          {
+            urls: `turn:${turnHost}:${turnPort}`,
+            username: TURN_TEST_USERNAME,
+            credential: TURN_TEST_PASSWORD,
+          },
+        ],
+      },
+    );
+    try {
+      // Act: DataChannel を接続し、メッセージを往復させる
+      const { dc1, dc2 } = await connectWithMediaAndDataChannel(pc1, pc2);
+      const ping = await roundTrip(dc1, dc2, "relay-hybrid");
+
+      // Assert: relay の pair で、2 share の CH1 (message_seq 0、複数断片) だけが
+      // TURN 経由で送られ（HelloRetryRequest なし）、どの DTLS datagram も
+      // 1200 B 以下で、X25519MLKEM768 で接続した
+      expect(ping).toBe("relay-hybrid");
+      for (const pc of [pc1, pc2]) {
+        const connection = pc.iceTransports[0]!
+          .connection as unknown as Connection;
+        expect(connection.nominated?.localCandidate.type).toBe("relay");
+        expect((await handshakeStatsOf(pc)).warpTlsGroup).toBe(
+          "X25519MLKEM768",
+        );
+      }
+      expect(relayed.clientHelloSequences()).toEqual([0]);
+      expect(relayed.clientHelloFragments()).toBeGreaterThan(1);
+      expect(relayed.maxDatagramBytes()).toBeLessThanOrEqual(1200);
+    } finally {
+      relayed.stop();
+      await close();
+      await turn.close();
     }
   }, 30_000);
 
