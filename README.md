@@ -130,7 +130,7 @@ DTLS and SRTP share the ICE transport, but media is **not tunneled through DTLS*
 | **Bandwidth estimation** | Sender-side estimator driven by Transport-Wide CC feedback |
 | **Statistics** | Browser-compatible `getStats()` report model for RTP, transport, ICE, codec, certificate, DataChannel, and related stats |
 | **Recording** | Nonstandard `MediaRecorder` / WebM writer paths for Opus, VP8, VP9, H.264, and AV1 tracks; Ogg Opus (`.ogg` / `.opus`, or `format: "ogg"` for `stream`) for a single Opus audio track |
-| **Nonstandard media** | MP4/WebM file playback via mediabunny plus configurable/dummy media-device sources |
+| **Nonstandard media** | MP4/WebM file playback via mediabunny (seekable, remote-controlled `createRemoteMediaPlayer`), plus configurable/dummy media-device sources |
 | **RTP processing** | Jitter buffer, RED encoder/decoder, DTX, NACK, lip sync, and other packet processors |
 
 > werift's core strength is WebRTC transport, negotiation, and media-packet control. Device capture, rendering, and general-purpose transcoding remain application concerns; optional nonstandard helpers cover selected server-side media sources and sinks.
@@ -145,7 +145,7 @@ A separate SFU project built with werift is available at [node-sfu](https://gith
 
 ### Recording and media ingestion
 
-Record incoming WebRTC media or connect RTP to your existing storage/transcoding pipeline. See [`examples/save_to_disk`](./examples/save_to_disk) and the nonstandard recorder APIs.
+Record incoming WebRTC media or connect RTP to your existing storage/transcoding pipeline. See [`examples/save_to_disk`](./examples/save_to_disk) and the nonstandard recorder APIs. To play a recording back to a peer, `createRemoteMediaPlayer` (`werift/nonstandard`) sends an MP4 / WebM file as `MediaStreamTrack`s and seeks to the key frame at or before a position your control plane asks for; see [`examples/mediachannel/remote_player`](./examples/mediachannel/remote_player).
 
 ### Gateways and protocol bridges
 
@@ -206,6 +206,7 @@ The [`examples`](./examples) directory contains runnable examples for high-level
 | --- | --- |
 | [`examples/datachannel`](./examples/datachannel) | DataChannel offer/answer and messaging |
 | [`examples/mediachannel`](./examples/mediachannel) | Sending and receiving WebRTC media (`installPolyfill` + `getUserMedia` for RTP ingest) |
+| [`examples/mediachannel/remote_player`](./examples/mediachannel/remote_player) | Playing a recorded file to a browser with `createRemoteMediaPlayer`; seek / play / pause over a DataChannel |
 | [`examples/save_to_disk`](./examples/save_to_disk) | Recording encoded WebRTC media |
 | [`examples/turn-loopback`](./examples/turn-loopback) | HTTPS + TURN/TLS multiplexed loopback and Chromium E2E |
 | [`examples/interop`](./examples/interop) | Local interoperability peers (`installPolyfill` for RTP ingest) |
