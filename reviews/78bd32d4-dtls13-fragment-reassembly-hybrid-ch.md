@@ -4,139 +4,263 @@ ide:
   version: 1
   title: "DTLS 1.3 断片再構成の堅牢化と hybrid ClientHello"
   dock: right
-  baseCommit: 7b142c36bc69c2ef71c79238ae8dfe3b27bdc248
+  baseCommit: a5fa8fc9bc0f29c0de1151ff08fe1a85184a2a8b
 ---
 # DTLS 1.3: 断片再構成の堅牢化と hybrid ClientHello の相互運用性
 
 ## 1. 概要
 
-DTLS 1.3 エンジンの断片再構成を、DTLS 1.2 で堅牢化済みの `HandshakeReassembler` に一本化しました。正当な相手が同じ断片を何度再送しても、接続が fatal alert で切れなくなります。
+このチケットでは次の 5 つを変更しました。
 
-あわせて、`"hybrid-preferred"` の werift client は最初の ClientHello（CH1）に X25519 の key_share だけを載せるようにしました。CH1 は 1 datagram（約 250 B）に収まり、断片化された CH1 を拒否するサーバ（wolfSSL の既定など）とも接続できます。サーバが hybrid を望むときは HelloRetryRequest（HRR）で要求します。
-
-Playwright は 1.65.2（Chromium 159 / Firefox 159）に更新しました。ブラウザ更新による差分を切り分けるため、最初に独立したコミットで入れています。
+- **断片の再構成**: DTLS 1.3 エンジンの断片再構成を、DTLS 1.2 で堅牢化済みの `HandshakeReassembler` に一本化しました。正当な相手が同じ断片を何度再送しても、接続が fatal alert で切れなくなります。
+- **hybrid ClientHello**: `"hybrid-preferred"` の werift client は、最初の ClientHello（CH1）に X25519 の key_share だけを載せます。CH1 は 1 datagram（約 250 B）に収まり、断片化された CH1 を拒否するサーバ（wolfSSL の既定など）とも接続できます。hybrid を望むサーバは HelloRetryRequest（HRR）で要求します。
+- **SPED では HRR の往復を省く**（ユーザー指摘で追加）: `sped: true` で、相手の SDP が SPED を広告しているときだけ、CH1 を従来の 2 share（X25519MLKEM768 + X25519）に戻します。SPED で HRR が起きると ICE Binding 上の往復が 1 回増えるためです。
+- **TURN 経由の確認**: 2 share の CH1 が TURN（UDP / TCP / TLS）を通る経路を、ローカル TURN で確かめました。werift 側の修正は不要でした。
+- **Playwright とガイド**: Playwright を 1.65.2（Chromium 159 / Firefox 159）に更新しました。`docs/security/post-quantum(.ja).md` は、利用者向けの移行ガイドに書き直しました。
 
 ## 2. 修正前の問題と修正後の仕組み
 
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-family:sans-serif;font-size:13px">
-<div style="border:1px solid #c0392b;border-radius:8px;padding:10px">
-<b style="color:#c0392b">Before: 重複断片で切断</b>
-<svg viewBox="0 0 300 250" width="100%" role="img" aria-label="Before flow">
-<rect x="10" y="10" width="280" height="36" rx="6" fill="#eee" stroke="#888"/><text x="20" y="33" font-size="12">暗号化レコード（同じ断片の再送）</text>
-<path d="M150 46v20" stroke="#888" marker-end="url(#a)"/>
-<rect x="10" y="66" width="280" height="36" rx="6" fill="#eee" stroke="#888"/><text x="20" y="89" font-size="12">reassemble: parts.push（重複も数える）</text>
-<path d="M150 102v20" stroke="#888"/>
-<rect x="10" y="122" width="280" height="36" rx="6" fill="#fadbd8" stroke="#c0392b"/><text x="20" y="145" font-size="12">parts.length &gt;= 64 → throw</text>
-<path d="M150 158v20" stroke="#c0392b"/>
-<rect x="10" y="178" width="280" height="50" rx="6" fill="#fadbd8" stroke="#c0392b"/><text x="20" y="198" font-size="12">failAuthenticatedHandshake</text><text x="20" y="215" font-size="12">→ fatal alert で切断</text>
-</svg></div>
-<div style="border:1px solid #1e8449;border-radius:8px;padding:10px">
-<b style="color:#1e8449">After: 範囲をマージして捨てるだけ</b>
-<svg viewBox="0 0 300 250" width="100%" role="img" aria-label="After flow">
-<rect x="10" y="10" width="280" height="36" rx="6" fill="#eee" stroke="#888"/><text x="20" y="33" font-size="12">暗号化レコード（同じ断片の再送）</text>
-<path d="M150 46v20" stroke="#888"/>
-<rect x="10" y="66" width="280" height="36" rx="6" fill="#d5f5e3" stroke="#1e8449"/><text x="20" y="89" font-size="12">HandshakeReassembler.addFrom</text>
-<path d="M150 102v20" stroke="#888"/>
-<rect x="10" y="122" width="280" height="36" rx="6" fill="#d5f5e3" stroke="#1e8449"/><text x="20" y="145" font-size="12">受信済み範囲 ranges をマージ（重複は数えない）</text>
-<path d="M150 158v20" stroke="#1e8449"/>
-<rect x="10" y="178" width="280" height="50" rx="6" fill="#d5f5e3" stroke="#1e8449"/><text x="20" y="198" font-size="12">上限超過・不一致は「その断片だけ」破棄</text><text x="20" y="215" font-size="12">レコードは ACK しない → 相手が再送</text>
-</svg></div>
+### 2.1 重複断片による切断
+
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-family:var(--review-font);font-size:13px;color:var(--review-fg)">
+<div style="border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:8px;padding:10px;background:var(--review-surface)">
+<b style="color:var(--review-danger)">Before: 重複も上限に数えて切断</b>
+<svg viewBox="0 0 300 250" width="100%" role="img" aria-label="Before: duplicate fragments cause fatal alert">
+<g font-size="12" fill="var(--review-fg)">
+<rect x="10" y="10" width="280" height="36" rx="6" fill="none" stroke="var(--review-border)"/><text x="20" y="33">暗号化レコード（同じ断片の再送）</text>
+<line x1="150" y1="46" x2="150" y2="66" stroke="var(--review-muted)"/>
+<rect x="10" y="66" width="280" height="36" rx="6" fill="none" stroke="var(--review-border)"/><text x="20" y="89">record-rx reassemble: parts.push</text>
+<line x1="150" y1="102" x2="150" y2="122" stroke="var(--review-danger)"/>
+<rect x="10" y="122" width="280" height="36" rx="6" fill="none" stroke="var(--review-danger)" stroke-width="2"/><text x="20" y="145">parts.length ≥ 64 → throw</text>
+<line x1="150" y1="158" x2="150" y2="178" stroke="var(--review-danger)"/>
+<rect x="10" y="178" width="280" height="50" rx="6" fill="none" stroke="var(--review-danger)" stroke-width="2"/><text x="20" y="198">failAuthenticatedHandshake</text><text x="20" y="215" fill="var(--review-danger)">→ alert 40 で切断</text>
+</g></svg></div>
+<div style="border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:8px;padding:10px;background:var(--review-surface)">
+<b style="color:var(--review-success)">After: 範囲をマージし、捨てるのは断片だけ</b>
+<svg viewBox="0 0 300 250" width="100%" role="img" aria-label="After: ranges merged, only the fragment dropped">
+<g font-size="12" fill="var(--review-fg)">
+<rect x="10" y="10" width="280" height="36" rx="6" fill="none" stroke="var(--review-border)"/><text x="20" y="33">暗号化レコード（同じ断片の再送）</text>
+<line x1="150" y1="46" x2="150" y2="66" stroke="var(--review-muted)"/>
+<rect x="10" y="66" width="280" height="36" rx="6" fill="none" stroke="var(--review-success)" stroke-width="2"/><text x="20" y="89">HandshakeReassembler.addFrom</text>
+<line x1="150" y1="102" x2="150" y2="122" stroke="var(--review-success)"/>
+<rect x="10" y="122" width="280" height="36" rx="6" fill="none" stroke="var(--review-success)" stroke-width="2"/><text x="20" y="145">受信済み範囲をマージ（重複は数えない）</text>
+<line x1="150" y1="158" x2="150" y2="178" stroke="var(--review-success)"/>
+<rect x="10" y="178" width="280" height="50" rx="6" fill="none" stroke="var(--review-success)" stroke-width="2"/><text x="20" y="198">上限超過・不一致は「その断片だけ」破棄</text><text x="20" y="215">レコードは ACK せず replay 記録も外す</text>
+</g></svg></div>
 </div>
 
-図: 同じ「重複断片を含む再送」が、修正前は上限 64 に数えられて切断に至り、修正後は範囲のマージで吸収されます。
+図: 同じ「重複断片を含む再送」が、修正前は上限 64 に数えられて切断に至り、修正後は範囲のマージで吸収されます。断片を捨てたレコードは ACK しないので、相手の再送で回収できます。
 
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-family:sans-serif;font-size:13px">
-<div style="border:1px solid #c0392b;border-radius:8px;padding:10px">
-<b style="color:#c0392b">Before: CH1 が 2 datagram</b>
-<svg viewBox="0 0 300 150" width="100%" role="img" aria-label="Before ClientHello">
-<rect x="10" y="10" width="135" height="40" rx="6" fill="#fadbd8" stroke="#c0392b"/><text x="18" y="35" font-size="11">CH1 断片 1/2</text>
-<rect x="155" y="10" width="135" height="40" rx="6" fill="#fadbd8" stroke="#c0392b"/><text x="163" y="35" font-size="11">CH1 断片 2/2</text>
-<text x="10" y="75" font-size="12">key_share: X25519MLKEM768 + X25519（約 1.5 KB）</text>
-<text x="10" y="100" font-size="12" fill="#c0392b">断片化 CH1 を拒否するサーバとは接続不可</text>
-</svg></div>
-<div style="border:1px solid #1e8449;border-radius:8px;padding:10px">
-<b style="color:#1e8449">After: CH1 は 1 datagram</b>
-<svg viewBox="0 0 300 150" width="100%" role="img" aria-label="After ClientHello">
-<rect x="10" y="10" width="135" height="40" rx="6" fill="#d5f5e3" stroke="#1e8449"/><text x="18" y="35" font-size="11">CH1（約 250 B）</text>
-<text x="10" y="75" font-size="12">supported_groups: hybrid 先頭 / share: X25519 のみ</text>
-<text x="10" y="100" font-size="12" fill="#1e8449">hybrid 非対応 → HRR なし / hybrid 優先 → HRR で CH2</text>
-</svg></div>
+- 再構成の本体は [packages/dtls/src/record/message/reassembler.ts:215](review-diff:packages/dtls/src/record/message/reassembler.ts:commit:56c726341:215)、DTLS 1.3 からの呼び出しは [packages/dtls/src/engine/v1_3/record-rx.ts:1074](review-diff:packages/dtls/src/engine/v1_3/record-rx.ts:commit:7b142c36b:1074) です。
+
+### 2.2 CH1 の大きさ
+
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-family:var(--review-font);font-size:13px;color:var(--review-fg)">
+<div style="border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:8px;padding:10px;background:var(--review-surface)">
+<b style="color:var(--review-danger)">Before: CH1 が 2 datagram</b>
+<svg viewBox="0 0 300 120" width="100%" role="img" aria-label="Before: two-datagram ClientHello">
+<g font-size="12" fill="var(--review-fg)">
+<rect x="10" y="10" width="135" height="40" rx="6" fill="none" stroke="var(--review-danger)" stroke-width="2"/><text x="18" y="35">CH1 断片 1/2</text>
+<rect x="155" y="10" width="135" height="40" rx="6" fill="none" stroke="var(--review-danger)" stroke-width="2"/><text x="163" y="35">CH1 断片 2/2</text>
+<text x="10" y="75">key_share: X25519MLKEM768 + X25519（約 1.5 KB）</text>
+<text x="10" y="100" fill="var(--review-danger)">断片化 CH1 を拒否するサーバとは接続不可</text>
+</g></svg></div>
+<div style="border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:8px;padding:10px;background:var(--review-surface)">
+<b style="color:var(--review-success)">After: CH1 は 1 datagram</b>
+<svg viewBox="0 0 300 120" width="100%" role="img" aria-label="After: one-datagram ClientHello">
+<g font-size="12" fill="var(--review-fg)">
+<rect x="10" y="10" width="135" height="40" rx="6" fill="none" stroke="var(--review-success)" stroke-width="2"/><text x="18" y="35">CH1（約 250 B）</text>
+<text x="10" y="75">supported_groups: hybrid 先頭 / share: X25519 のみ</text>
+<text x="10" y="100" fill="var(--review-success)">hybrid 非対応 → HRR なし / hybrid 優先 → HRR で CH2</text>
+</g></svg></div>
 </div>
 
-図: クライアントが送る key_share を減らし、CH1 を MTU 内に収めます。hybrid を望むサーバだけが HRR で 1 往復を足します。
+図: client が送る key_share を減らし、CH1 を MTU 内に収めます。hybrid を望むサーバだけが HRR で 1 往復を足します。
+
+- share の選び方は [packages/dtls/src/cipher/tls13/keyExchange.ts:229](review-diff:packages/dtls/src/cipher/tls13/keyExchange.ts:commit:f03d8f2e1:229) の `initialKeyShareGroups` です。
+
+### 2.3 SPED での HRR の往復（ユーザー指摘で追加）
+
+2.2 の変更で、SPED でも HRR が必ず起きるようになっていました。SPED では DTLS のフライトが ICE Binding の要求・応答に載るので、HRR は Binding の往復を 1 回増やします。
+
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-family:var(--review-font);font-size:12px;color:var(--review-fg)">
+<div style="border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:8px;padding:10px;background:var(--review-surface)">
+<b style="color:var(--review-danger)">Before（2.2 の直後）: SPED でも X25519 だけ</b>
+<svg viewBox="0 0 300 250" width="100%" role="img" aria-label="Before: SPED with HelloRetryRequest">
+<g font-size="11" fill="var(--review-fg)">
+<text x="20" y="16">werift client</text><text x="200" y="16">server（werift / Chromium）</text>
+<line x1="50" y1="24" x2="50" y2="240" stroke="var(--review-border)"/><line x1="250" y1="24" x2="250" y2="240" stroke="var(--review-border)"/>
+<line x1="50" y1="45" x2="250" y2="65" stroke="var(--review-muted)"/><text x="60" y="44">Binding req: CH1（X25519 のみ）</text>
+<line x1="250" y1="85" x2="50" y2="105" stroke="var(--review-danger)" stroke-width="2"/><text x="60" y="88" fill="var(--review-danger)">Binding resp: HelloRetryRequest</text>
+<line x1="50" y1="125" x2="250" y2="145" stroke="var(--review-danger)" stroke-width="2"/><text x="60" y="124" fill="var(--review-danger)">Binding req: CH2（hybrid、断片化）</text>
+<line x1="250" y1="165" x2="50" y2="185" stroke="var(--review-muted)"/><text x="60" y="168">Binding resp: ServerHello … Finished</text>
+<line x1="50" y1="205" x2="250" y2="225" stroke="var(--review-muted)"/><text x="60" y="204">Binding req: client Finished</text>
+</g></svg></div>
+<div style="border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:8px;padding:10px;background:var(--review-surface)">
+<b style="color:var(--review-success)">After: 相手が SPED を広告していれば 2 share</b>
+<svg viewBox="0 0 300 250" width="100%" role="img" aria-label="After: SPED without HelloRetryRequest">
+<g font-size="11" fill="var(--review-fg)">
+<text x="20" y="16">werift client</text><text x="200" y="16">server（werift / Chromium）</text>
+<line x1="50" y1="24" x2="50" y2="240" stroke="var(--review-border)"/><line x1="250" y1="24" x2="250" y2="240" stroke="var(--review-border)"/>
+<line x1="50" y1="45" x2="250" y2="65" stroke="var(--review-success)" stroke-width="2"/><text x="60" y="44" fill="var(--review-success)">Binding req: CH1（hybrid + X25519、断片化）</text>
+<line x1="250" y1="85" x2="50" y2="105" stroke="var(--review-muted)"/><text x="60" y="88">Binding resp: ServerHello … Finished</text>
+<line x1="50" y1="125" x2="250" y2="145" stroke="var(--review-muted)"/><text x="60" y="124">Binding req: client Finished</text>
+<text x="60" y="190" fill="var(--review-success)">HRR と CH2 の 1 往復がなくなる</text>
+</g></svg></div>
+</div>
+
+図: 同じ SPED 接続の Binding 交換です。After では HRR → CH2 の往復がなくなります。
+
+測定値（werift 同士、受信 datagram に片道遅延を入れた一時テスト）では、DTLS の完了までの時間は次のとおりでした。ICE の検査と重なる分があるので丸 1 RTT にはなりませんが、RTT に比例して差が広がります。
+
+<div style="font-family:var(--review-font);font-size:12px;color:var(--review-fg);display:grid;grid-template-columns:150px 1fr 60px;gap:6px 8px;align-items:center;max-width:620px">
+<span>RTT 100 ms・2 share</span><div style="height:14px;width:44.5%;background:var(--review-success);border-radius:3px"></div><span>229 ms</span>
+<span>RTT 100 ms・HRR あり</span><div style="height:14px;width:50.6%;background:var(--review-danger);border-radius:3px"></div><span>260 ms</span>
+<span>RTT 200 ms・2 share</span><div style="height:14px;width:84.0%;background:var(--review-success);border-radius:3px"></div><span>432 ms</span>
+<span>RTT 200 ms・HRR あり</span><div style="height:14px;width:100%;background:var(--review-danger);border-radius:3px"></div><span>514 ms</span>
+</div>
+
+図: DTLS 完了までの時間（RTT 100 ms は 10 回、200 ms は 5 回の代表値）。遅延なしのループバックでは差はありませんでした（約 24 ms）。
+
+2 share に戻す条件は次の判定です。
+
+<div style="font-family:var(--review-font);font-size:12px;color:var(--review-fg)">
+<svg viewBox="0 0 640 190" width="100%" role="img" aria-label="Key share decision for SPED">
+<g font-size="12" fill="var(--review-fg)">
+<rect x="10" y="20" width="170" height="44" rx="6" fill="none" stroke="var(--review-border)"/><text x="20" y="40">DTLS client・SPED 経路</text><text x="20" y="56">keyExchange = hybrid-preferred？</text>
+<rect x="230" y="20" width="190" height="44" rx="6" fill="none" stroke="var(--review-accent)" stroke-width="2"/><text x="240" y="40">remote の a=ice-options に</text><text x="240" y="56">sped / googspedv1 / goog-sped-v1？</text>
+<rect x="470" y="10" width="160" height="40" rx="6" fill="none" stroke="var(--review-success)" stroke-width="2"/><text x="480" y="34" fill="var(--review-success)">2 share（HRR なし）</text>
+<rect x="470" y="90" width="160" height="56" rx="6" fill="none" stroke="var(--review-warning)" stroke-width="2"/><text x="480" y="110">X25519 のみ（従来）</text><text x="480" y="126" fill="var(--review-muted)">fallback で同じ CH1 を</text><text x="480" y="140" fill="var(--review-muted)">direct DTLS に送るため</text>
+<line x1="180" y1="42" x2="230" y2="42" stroke="var(--review-muted)"/><text x="190" y="36" font-size="10">yes</text>
+<line x1="420" y1="34" x2="470" y2="30" stroke="var(--review-success)"/><text x="432" y="26" font-size="10">yes</text>
+<line x1="420" y1="56" x2="470" y2="110" stroke="var(--review-warning)"/><text x="432" y="92" font-size="10">no</text>
+<line x1="95" y1="64" x2="95" y2="170" stroke="var(--review-muted)"/><line x1="95" y1="170" x2="470" y2="170" stroke="var(--review-muted)"/><text x="105" y="164" font-size="10">no → 既定の規則（2.2）</text>
+</g></svg>
+</div>
+
+図: 判定は client 側の SPED 経路（`startWithSped`）だけで行います。server と非 SPED 経路は変わりません。
+
+- 判定の関数は [packages/webrtc/src/transport/dtls-types.ts:75](review-diff:packages/webrtc/src/transport/dtls-types.ts:commit:9e7f89088:75) の `dtlsSpedKeyShareGroups` です。
+- client の生成時に渡すのは [packages/webrtc/src/transport/dtls.ts:915](review-diff:packages/webrtc/src/transport/dtls.ts:commit:9e7f89088:915) です。
+
+### 2.4 TURN 経由になる場合（確認のみ・修正なし）
+
+相手が SPED を広告していても、ICE が relay の pair を選ぶと、DTLS は同じ CH1 を direct に送ります（SPED は relay を運びません）。このため 2 share の CH1 が TURN を通ります。これはこのチケット以前と同じ挙動です。
+
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-family:var(--review-font);font-size:12px;color:var(--review-fg)">
+<div style="border:1px solid var(--review-border);border-left:4px solid var(--review-warning);border-radius:8px;padding:10px;background:var(--review-surface)">
+<b style="color:var(--review-warning)">Firefox bug 2047968 の事例</b>
+<svg viewBox="0 0 300 130" width="100%" role="img" aria-label="Firefox large datagram over TURN">
+<g font-size="11" fill="var(--review-fg)">
+<rect x="10" y="20" width="70" height="34" rx="6" fill="none" stroke="var(--review-border)"/><text x="18" y="41">Firefox</text>
+<rect x="115" y="20" width="70" height="34" rx="6" fill="none" stroke="var(--review-border)"/><text x="122" y="41">TURN</text>
+<rect x="220" y="20" width="70" height="34" rx="6" fill="none" stroke="var(--review-border)"/><text x="232" y="41">peer</text>
+<line x1="80" y1="37" x2="115" y2="37" stroke="var(--review-muted)"/><text x="78" y="72">TCP/TLS:443</text>
+<line x1="185" y1="37" x2="220" y2="37" stroke="var(--review-danger)" stroke-width="2"/><text x="180" y="72" fill="var(--review-danger)">UDP 1452 B</text>
+<text x="10" y="100" fill="var(--review-danger)">CH の datagram が大きく、TURN から先で</text><text x="10" y="116" fill="var(--review-danger)">IP 断片化が疑われた（原因は未確定）</text>
+</g></svg></div>
+<div style="border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:8px;padding:10px;background:var(--review-surface)">
+<b style="color:var(--review-success)">werift: datagram は 1200 B 以下</b>
+<svg viewBox="0 0 300 130" width="100%" role="img" aria-label="werift small datagrams over TURN">
+<g font-size="11" fill="var(--review-fg)">
+<rect x="10" y="20" width="70" height="34" rx="6" fill="none" stroke="var(--review-border)"/><text x="18" y="41">werift</text>
+<rect x="115" y="20" width="70" height="34" rx="6" fill="none" stroke="var(--review-border)"/><text x="122" y="41">TURN</text>
+<rect x="220" y="20" width="70" height="34" rx="6" fill="none" stroke="var(--review-border)"/><text x="232" y="41">peer</text>
+<line x1="80" y1="37" x2="115" y2="37" stroke="var(--review-muted)"/><text x="72" y="72">UDP/TCP/TLS</text>
+<line x1="185" y1="37" x2="220" y2="37" stroke="var(--review-success)" stroke-width="2"/><text x="180" y="72" fill="var(--review-success)">UDP ≤ 1200 B</text>
+<text x="10" y="100" fill="var(--review-success)">TURN の包みと IP/UDP ヘッダを足しても</text><text x="10" y="116" fill="var(--review-success)">1500 B に収まる（datagram が 1→2 個になるだけ）</text>
+</g></svg></div>
+</div>
+
+図: Firefox の事例と werift の違いは、1 datagram の大きさです。
+
+- relay だけで接続するテストを、client ↔ TURN を UDP / TCP / TLS で切り替える 3 件にしました: [packages/webrtc/tests/integrate/dtlsHybridKeyExchange.test.ts:229](review-diff:packages/webrtc/tests/integrate/dtlsHybridKeyExchange.test.ts:commit:a5fa8fc9b:229)。TURN へ DTLS を運んだ transport のクラス、CH1 が message_seq 0 だけ（HRR なし）の複数断片であること、DTLS datagram が 1200 B 以下であること、両側が relay の pair で X25519MLKEM768 になることを確かめます。
+- TURN 経由の DTLS を記録する Arrange は [packages/webrtc/tests/integrate/dtlsHybridArrange.ts:264](review-file:packages/webrtc/tests/integrate/dtlsHybridArrange.ts:264) の `recordRelayedDtls` です。
 
 ## 3. 主要変更
 
 ### 3.1 再構成の共通化
 
-- `HandshakeReassembler` に 1.3 向けの options を追加しました: [packages/dtls/src/record/message/reassembler.ts:126](review-file:packages/dtls/src/record/message/reassembler.ts:126)。`onFull: "refuse-new"` / `lifetimeFrom: "create"` / `onInvalidFragment: "drop-fragment"` と、送信元ごとの受信バイト数を記録する `addFrom` です。変更の核は [packages/dtls/src/record/message/reassembler.ts:215](review-diff:packages/dtls/src/record/message/reassembler.ts:215) です。
-- 1.3 側の上限定義は [packages/dtls/src/engine/v1_3/types.ts:64](review-diff:packages/dtls/src/engine/v1_3/types.ts:64) の `DTLS13_REASSEMBLER_OPTIONS` に集約しました。以前の `MAX_FRAGMENTS_PER_MESSAGE`（parts 数）は、重複を数えない `MAX_FRAGMENT_RANGES_PER_MESSAGE` に置き換えています。
-- 独自の `fragmentBuffer` Map と自前の `reassemble` は削除し、[packages/dtls/src/engine/v1_3/connection-base.ts:253](review-diff:packages/dtls/src/engine/v1_3/connection-base.ts:253) の `reassembler` を使います。呼び出しは [packages/dtls/src/engine/v1_3/record-rx.ts:1074](review-diff:packages/dtls/src/engine/v1_3/record-rx.ts:1074) です。
+- `HandshakeReassembler` に 1.3 向けの options を足しました: [packages/dtls/src/record/message/reassembler.ts:126](review-file:packages/dtls/src/record/message/reassembler.ts:126)。`onFull: "refuse-new"` / `lifetimeFrom: "create"` / `onInvalidFragment: "drop-fragment"` と、送信元ごとの受信バイト数を記録する `addFrom` です。
+- 1.3 側の上限は [packages/dtls/src/engine/v1_3/types.ts:64](review-file:packages/dtls/src/engine/v1_3/types.ts:64) の `DTLS13_REASSEMBLER_OPTIONS` にまとめました。以前の `MAX_FRAGMENTS_PER_MESSAGE`（parts 数）は、重複を数えない `MAX_FRAGMENT_RANGES_PER_MESSAGE` に置き換えています。
+- 独自の `fragmentBuffer` と自前の `reassemble` は削除し、[packages/dtls/src/engine/v1_3/connection-base.ts:253](review-file:packages/dtls/src/engine/v1_3/connection-base.ts:253) の `reassembler` を使います。
 
-### 3.2 破棄した断片の回収（レビュー指摘への対応）
+### 3.2 破棄した断片の回収（1 回目のレビュー指摘への対応）
 
-- 不一致・範囲数超過の断片は、その断片だけを捨てます。すでに受信済みで相手が ACK 済みとみなすバイトは残します（`dropInvalid`、[packages/dtls/src/record/message/reassembler.ts:370](review-diff:packages/dtls/src/record/message/reassembler.ts:370)）。
-- 1 レコード内に捨てた断片があれば、そのレコードを ACK しません。anti-replay の受信済み記録も消し、同じレコード番号での再送が再処理されるようにしました。[packages/dtls/src/engine/v1_3/record-rx.ts:249](review-diff:packages/dtls/src/engine/v1_3/record-rx.ts:249) と [packages/dtls/src/record/antiReplayWindow.ts:88](review-diff:packages/dtls/src/record/antiReplayWindow.ts:88) です。
-- 長さ 0 の断片（未処理メッセージの一部）は「捨てた断片」として数えません。バッファするものがないので、そのまま受理して同じレコードの ACK を妨げないようにしました（2 回目の指摘への対応）: [packages/dtls/src/engine/v1_3/record-rx.ts:906](review-diff:packages/dtls/src/engine/v1_3/record-rx.ts:906)。
-- 断片ヘッダの構造検証（長さ上限・本体長・範囲）は、処理済みメッセージの判定より前に行います（`assertFragmentHeader`）。認証済みレコードの矛盾したヘッダは従来どおり fatal です。
+- 不一致・範囲数超過の断片は、その断片だけを捨てます。受信済みで相手が ACK 済みとみなすバイトは残します（`dropInvalid`、[packages/dtls/src/record/message/reassembler.ts:370](review-diff:packages/dtls/src/record/message/reassembler.ts:commit:56c726341:370)）。
+- 1 レコード内に捨てた断片があれば、そのレコードを ACK しません。anti-replay の受信済み記録も外し、同じレコード番号の再送を再処理します: [packages/dtls/src/engine/v1_3/record-rx.ts:249](review-file:packages/dtls/src/engine/v1_3/record-rx.ts:249)、[packages/dtls/src/record/antiReplayWindow.ts:88](review-diff:packages/dtls/src/record/antiReplayWindow.ts:commit:56c726341:88)。
+- 長さ 0 の断片（未処理メッセージの一部）は「捨てた断片」に数えません（2 回目の指摘への対応）: [packages/dtls/src/engine/v1_3/record-rx.ts:906](review-diff:packages/dtls/src/engine/v1_3/record-rx.ts:commit:7b142c36b:906)。
+- 断片ヘッダの構造検証は、処理済みメッセージの判定より前に行います（`assertFragmentHeader`、[packages/dtls/src/engine/v1_3/record-rx.ts:932](review-file:packages/dtls/src/engine/v1_3/record-rx.ts:932)）。認証済みレコードの矛盾したヘッダは従来どおり fatal です。
 
-### 3.3 hybrid ClientHello
+### 3.3 hybrid ClientHello と `keyShareGroups`
 
-- [packages/dtls/src/cipher/tls13/keyExchange.ts:215](review-diff:packages/dtls/src/cipher/tls13/keyExchange.ts:215) の `initialKeyShareGroups` を変更しました。hybrid 先頭で classic が続く場合は、最初の classic の share だけを送ります。hybrid のみ（required）は 1 share、classic のみは従来どおりです。
-- 公開オプション `keyShareGroups` を追加しました（[packages/dtls/src/socket.ts:2367](review-file:packages/dtls/src/socket.ts:2367)）。検証は [packages/dtls/src/cipher/tls13/keyExchange.ts:178](review-diff:packages/dtls/src/cipher/tls13/keyExchange.ts:178) の `assertDtls13KeyShareGroups` で行います（空・重複・`namedGroups` 外・未対応ランタイムの hybrid は constructor で throw）。server では検証するだけで使いません。
-- **2 回目のレビュー指摘への対応（reviewIteration 2）**: `keyShareGroups` は `namedGroups` の順序を保つ部分列（間が空いてもよい）でなければならないようにしました。RFC 8446 §4.2.8 は key_share を supported_groups と同じ順序にするよう求めており、逆順を送ると相手が `illegal_parameter` で中断してよいためです。逆順は constructor で throw します。JSDoc と changelog も合わせました。
-- dual-stack（`[1.3, 1.2]`）の cookie ClientHello も同じ規則を使い、MTU 内の 1 datagram に収めます（[packages/dtls/src/client.ts:897](review-diff:packages/dtls/src/client.ts:897)）。
-- `PeerConfig.dtls` の JSDoc を更新しました: [packages/webrtc/src/api/peerConfig.ts](review-diff:packages/webrtc/src/api/peerConfig.ts)。
+- 公開オプション `keyShareGroups` を足しました（[packages/dtls/src/socket.ts:2367](review-file:packages/dtls/src/socket.ts:2367)）。検証は [packages/dtls/src/cipher/tls13/keyExchange.ts:178](review-diff:packages/dtls/src/cipher/tls13/keyExchange.ts:commit:7b142c36b:178) の `assertDtls13KeyShareGroups` です。空・重複・`namedGroups` 外・未対応ランタイムの hybrid・`namedGroups` と逆の順序（RFC 8446 §4.2.8）は constructor で throw します。server では検証するだけで使いません。
+- dual-stack（`[1.3, 1.2]`）の cookie ClientHello も同じ規則で作り、MTU 内の 1 datagram に収めます（[packages/dtls/src/client.ts:897](review-file:packages/dtls/src/client.ts:897)）。
 
-### 3.4 Playwright 1.65.2 と E2E
+### 3.4 SPED での 2 share（2.3）
+
+- 判定と受け渡しは 2.3 のとおりです。`PeerConfig.dtls.keyExchange` の JSDoc（[packages/webrtc/src/api/peerConfig.ts:318](review-file:packages/webrtc/src/api/peerConfig.ts:318)）、webrtc README、dtls README、changelog に条件を書き、`doc/` を再生成しました。
+- `dtlsHybridKeyExchange.test.ts` の SPED テストは 2 件になりました: [packages/webrtc/tests/integrate/dtlsHybridKeyExchange.test.ts:189](review-file:packages/webrtc/tests/integrate/dtlsHybridKeyExchange.test.ts:189)（SPED を広告する相手には CH1 だけで X25519MLKEM768）と [packages/webrtc/tests/integrate/dtlsHybridKeyExchange.test.ts:299](review-file:packages/webrtc/tests/integrate/dtlsHybridKeyExchange.test.ts:299)（offer から `sped` だけを除くと HRR → CH2）。後者の Arrange は [packages/webrtc/tests/integrate/dtlsHybridArrange.ts:109](review-file:packages/webrtc/tests/integrate/dtlsHybridArrange.ts:109) です。
+- Chromium SPED E2E に `"hybrid-preferred"` の case を足しました（DataChannel / media、両方向）: [e2e/tests/sped/fixture.ts:39](review-diff:e2e/tests/sped/fixture.ts:commit:9e7f89088:39)。
+
+### 3.5 Playwright 1.65.2 と E2E
 
 - `playwright` を 7 か所のうち 6 か所で `^1.65.2` に更新しました（package.json と各 lock）。mediasoup interop は未更新です（5 節）。
-- Firefox 159 は既定で hybrid の share を送らないため、E2E の期待値を更新しました: [e2e/tests/datachannel/hybridKeyExchange.test.ts](review-diff:e2e/tests/datachannel/hybridKeyExchange.test.ts)。werift が client の `hybrid-preferred` は x25519 になります。
-- テストは [packages/dtls/tests/handshake/tls13/fragment_reassembly.test.ts](review-file:packages/dtls/tests/handshake/tls13/fragment_reassembly.test.ts)、[packages/dtls/tests/e2e/self13_fragment_duplicates.test.ts](review-file:packages/dtls/tests/e2e/self13_fragment_duplicates.test.ts)、[packages/dtls/tests/e2e/self13_hybrid.test.ts](review-file:packages/dtls/tests/e2e/self13_hybrid.test.ts) などを追加・更新しています。
+- Firefox 159 は既定で hybrid の share を送らないため、E2E の期待値を更新しました: [e2e/tests/datachannel/hybridKeyExchange.test.ts](review-file:e2e/tests/datachannel/hybridKeyExchange.test.ts)。werift が client の `hybrid-preferred` は x25519 になります。
+
+### 3.6 移行ガイドの書き直し（ユーザー依頼）
+
+- [docs/security/post-quantum.ja.md](review-diff:docs/security/post-quantum.ja.md:commit:8f28eddd2) と [docs/security/post-quantum.md](review-diff:docs/security/post-quantum.md:commit:8f28eddd2) を、利用者向けの移行ガイドにしました。確認環境の版、ClientHello の大きさや HRR などのプロトコル内部、テストファイルへの参照、攻撃条件の表と長い分析は削り、要点・設定・チェックリスト・ブラウザの対応状況（利用者に見える結果だけ）を残しました。ClientHello の大きさの説明は `packages/dtls/README.md` と BoringSSL README にだけ残します（チケット 3.7 の指定をこの依頼で変更）。
 
 ## 4. 判断理由
 
 - **再構成の共通化**: 1.2 で実績のある範囲マージ、重なりの一致検査、上限処理を再利用します。1.3 だけ別実装にすると、重複の扱いが再びずれます。
-- **満杯時は新規を拒否**（`refuse-new`）: 認証前の server で、偽装した送信元が正当な CH の部分エントリを追い出せないようにします。`self13_server_preauth_dos.test.ts` の前提を変えません。
-- **上限超過でも alert を出さない**: DTLS 1.2 と同じ方針です。ただし本文の構造矛盾は、認証済みレコードでは従来どおり fatal にします。
-- **Firefox の期待値を x25519 にした理由**: NSS は client が share を送ったグループをそのまま使います（Firefox 157 で実測）。`PeerConfig.dtls` に CH1 の share を選ぶ公開オプションを加えず、`keyShareGroups` は dtls パッケージの低レベルオプションにとどめました。`hybrid-required` を使えば、この方向でも post-quantum にできます。
-- **ticket の 2.2 で決めた方針**: チケットの実施結果（7 節）に沿っています。
+- **満杯時は新規を拒否**（`refuse-new`）: 認証前の server で、偽装した送信元が正当な CH の部分エントリを追い出せないようにします。
+- **上限超過でも alert を出さない**: DTLS 1.2 と同じ方針です。本文の構造矛盾は、認証済みレコードでは従来どおり fatal です。
+- **SPED は「相手の広告」を条件にした理由**: `sped: true` でも、相手が SPED に対応していなければ同じ CH1 をそのまま direct DTLS で送り直します。SPED を有効にしただけで 2 share にすると、断片化 CH1 を拒否する相手への対策が fallback で消えます。SDP で SPED を広告する相手（werift、Chromium、Pion）は SPED の実装を持つ WebRTC スタックです。広告を見落としても X25519 だけになるだけで、接続は失われません。
+- **TURN で修正しなかった理由**: Firefox の事例は 1 datagram が大きすぎたことが疑われていますが、werift は 1200 B 以下に分けて送ります。UDP / TCP / TLS の TURN で接続を確かめ、問題は見つかりませんでした。
+- **Firefox の期待値を x25519 にした理由**: NSS は client が share を送ったグループをそのまま使います（Firefox 157 で実測）。`PeerConfig.dtls` には CH1 の share を選ぶ公開オプションを足さず、`keyShareGroups` は dtls パッケージの低レベルオプションにとどめました。`hybrid-required` ならこの方向でも post-quantum にできます。
 
 ## 5. レビュアーが確認すべき点・リスク
 
-- **挙動の変更**: `hybrid-preferred` の werift client と hybrid を望むサーバの間に、HRR の 1 往復が増えます。werift 同士と Chromium が対象です。Firefox が server のときは X25519 のままです。
-- **公開 API**: `keyShareGroups`（werift-dtls のオプション）が増えました。PeerConfig の JSDoc 変更に合わせて `doc/` を再生成済みです。
-- **ACK の厳格化**: 断片を 1 つでも捨てたレコードは ACK しません。相手が再送を続ける間、再処理されます。再送タイマーとの相互作用を見てください。
-- **changelog**: v0.29.4 は未リリース扱いで節を書き直しました。マージ前に、v0.29.4 が公開済みになっていないか確認が必要です。
-- **keyShareGroups の順序制約**: 既存の呼び出しが逆順の `keyShareGroups` を渡していると、constructor が throw するようになります（このオプションはこのチケットで追加したため未リリースの利用者には影響しませんが、公開前に確認してください）。
-- **未実施**: mediasoup interop の `npm run test:browser` は実行していません（チケット 7.1 の記載どおり）。
+- **挙動の変更**: SPED 以外の `hybrid-preferred` の werift client と、hybrid を望むサーバの間には HRR の 1 往復が増えます（werift 同士、Chromium）。Firefox が server のときは X25519 のままです。
+- **SPED の判定は SDP に依存**: 相手が SPED に対応していても SDP で広告しなければ、HRR の往復が残ります。逆に、広告していても ICE が relay の pair を選ぶと、2 share の CH1 は TURN 経由で direct に送られます（2.4）。
+- **公開 API**: `keyShareGroups`（werift-dtls）が増えました。順序の制約があるので、逆順を渡すと constructor が throw します（このチケットで足したオプションなので既存利用者はいません）。
+- **ACK の厳格化**: 断片を 1 つでも捨てたレコードは ACK しません。相手が再送を続ける間、再処理されます。
+- **changelog**: v0.29.4 は未リリースとして節を書き直しました。マージ前に、v0.29.4 が公開済みになっていないか確認してください。
+- **残余リスク（変更なし）**: 拒否した暗号化レコードが 64 件の replay window の外に出た後の同番号再送、送信元 65 以上の先行受信量が予算に入らないこと、epoch 0 の枠の先取りと 30 秒失効。別件として、DTLS 1.3 の再送がレコード番号を振り直さないため、64 レコードを超えるフライトで前半のレコードを失うと止まる問題があります（別チケット候補、チケット 7.2）。
 
 ## 6. 検証結果
 
-チケットの実施結果（7 節）の記載です。このドキュメントの作成時には再実行していません。
+時期ごとに分けて書きます。このドキュメントの更新時に再実行したものはありません。
+
+**SPED / TURN の変更後**（`9e7f89088`〜`a5fa8fc9b` の作業中に実行）
 
 | 項目 | 結果 |
 | --- | --- |
-| `cd packages/dtls && npm run type && npm test`（`cb62bcbd4`） | type OK、151 files / 1717 passed |
-| `npm run type` / `npm run test:small` | ともに exit 0 |
-| `npm run doc` → `npm run doc:check` | exit 0 |
-| `npm run build` → `npm run test:types --workspace import-test` | exit 0 |
-| `npm run test:boringssl:docker` | 15 passed |
+| `npm run type` | exit 0 |
+| `cd packages/webrtc && npm test` | 159 files / 3689 passed（TURN のテスト追加前） |
+| `npm run sped:ci`（Playwright Chromium 159） | 12 passed（従来 8 + hybrid 4） |
+| `npm run doc` を 2 回 | 同じ差分（`doc:check` は未コミットの `doc/` で必ず失敗するため代替） |
+| `npm run build` → `npm run test:types --workspace import-test` | 0 errors |
+| relay だけのテスト（UDP / TCP / TLS）× 5 回、`--retry=0` | 15/15 passed |
+| SPED テストを変更前の `8f28eddd2` で実行 | `[0, 1]`（HRR あり）で失敗することを一時 worktree で確認 |
+
+**再構成・hybrid CH1 の実装時**（チケット 7 節の記載）
+
+| 項目 | 結果 |
+| --- | --- |
+| `cd packages/dtls && npm run type && npm test` | 1745 passed（2 回目のレビュー対応後） |
+| `npm run test:small` / `npm run doc:check` | exit 0 |
+| `npm run test:boringssl:docker` | 15 passed（レビュー対応前。以降は未再実行） |
 | `npm run e2e`（Chrome / DTLS） | Chrome 81 passed、DTLS 41 passed |
-| `npm run sped:ci` | 8 passed |
 | `npm run firefox:record` | 72 passed / 0 failed / 9 skipped（`e2e/firefox-runs/20261204T043208Z-f03d8f2e1-dirty.json`） |
-| examples / rtp / ice-server / turn-loopback の各ブラウザ系 | 70 / 3 / 4 / 3 passed |
-| `npm run pbt:deep --workspace packages/dtls -- --baseline` | 確定失敗 0。1 シャードが高負荷で flaky、単独再実行と branch・基準の 15 回実行で 15/15 pass |
+| examples / rtp / ice-server / turn-loopback | 70 / 3 / 4 / 3 passed |
+| `npm run pbt:deep --workspace packages/dtls` | 確定失敗 0（1 シャードは高負荷時のみ flaky、branch と基準で 15/15） |
 
-最終コミット `56c726341` は、破棄断片の回収と ACK の扱いに関する修正とテストです。
+**未実施**
 
-### 2 回目のレビュー（reviewIteration 2、headCommit `7b142c36b`）で追加した変更
-
-| 変更 | テスト | 結果（チケット 7.2 の記載） |
-| --- | --- | --- |
-| `keyShareGroups` の順序検査 | [packages/dtls/tests/cipher/tls13/keyExchange.test.ts](review-file:packages/dtls/tests/cipher/tls13/keyExchange.test.ts)（逆順 2 件の拒否、非連続・連続・単独の部分列の受理）、[packages/dtls/tests/e2e/self13_hybrid.test.ts](review-file:packages/dtls/tests/e2e/self13_hybrid.test.ts)（DtlsClient / DtlsServer の constructor が throw） | 追加 5 件は修正前の `54f7df18c` で失敗し、修正後に pass（一時 worktree で確認） |
-| 長さ 0 の部分断片を含むレコードの ACK | [packages/dtls/tests/handshake/tls13/fragment_reassembly.test.ts](review-file:packages/dtls/tests/handshake/tls13/fragment_reassembly.test.ts)「a record with an empty fragment of a partial message is ACKed」 | 同上 |
-
-この 2 回目の変更後のテスト・型検査・doc の実行結果は、このドキュメントの作成時には再実行していません。チケットファイルに記録された結果を転記しています。
-
-残りの残余リスク（拒否した暗号化レコードが 64 件の replay window の外に出た後の同番号再送、送信元 65 以上の先行受信量が予算に入らないこと、epoch 0 の枠の先取りと 30 秒失効）は変えていません。別件として、DTLS 1.3 の再送がレコード番号を振り直さないため、64 レコードを超えるフライトで前半のレコードを失うと止まる問題が残っています（別チケット候補、チケット 7.2）。
+- wolfSSL の実機で、HRR 後の断片化された CH2 を受け付けるか。
+- mediasoup interop の `npm run test:browser`（submodule の Playwright が古いまま）。
+- 実環境の TURN over TCP/TLS（UDP 遮断網、MTU の小さい経路、coturn など）と、Pion の DTLS server が断片化 CH1 を受け付けるか。
+- SPED / TURN の変更後の Chrome E2E 全件・Firefox・BoringSSL の再実行。
