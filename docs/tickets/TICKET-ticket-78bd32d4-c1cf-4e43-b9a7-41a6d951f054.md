@@ -48,11 +48,12 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 ### 2A.2 実装内容
 
 1. 上の 7 か所の `playwright` を `^1.65.2` にする（mediasoup interop も固定の `1.65.2` にそろえる。固定にしている理由が AGENTS.md / README にあれば従い、なければ他と同じ範囲指定にする）。各 lock を更新する（AGENTS.md Do 10 の `npm install --prefer-offline --no-audit --no-fund --no-update-notifier`）。lock の差分は `playwright` / `playwright-core` に限る。
+   - **結果（7.1 / 7.6）**: 6 か所は `^1.65.2` に更新した。mediasoup interop は submodule 側にコミット `2813127`（ブランチ `ticket/78bd32d4-c1cf-4e43-b9a7-41a6d951f054`、固定の `1.65.2`、lock の差分は `playwright` / `playwright-core` と、playwright 1.65 が外した optional dependency `fsevents` の項目だけ）を作り、検証した。固定の版にしたのは、fixture の依存がすべて固定の版で宣言されているため。submodule の push はコンテナのエージェントには権限がなく（ssh がなく、`ticket push` は親リポジトリのチケットブランチ専用）、未 push のコミットを gitlink に指定すると CI の `git submodule update --init` やほかの worktree・develop へのマージで submodule を取得できなくなる。そのため、親リポジトリの gitlink の更新は、利用者が push した後の作業とする（7.6）。
 2. `npm run install:browsers`（ルート）と `cd e2e && npx playwright install firefox` で新しいブラウザを入れる。ハーネスごとのキャッシュ（`*/browsers-path.js`、`ensure-browser.js`）が新しい revision を入れることを確認する。
 3. **最初に、werift の変更なし（パート 0 だけ）で全ブラウザ系スイートを回し**、ブラウザの更新だけで起きる差分を洗い出す。
    - Chrome: `npm run e2e`、DTLS スイート（`cd e2e && npm run dtls:prod` 相当）、SPED スイート（`npm run sped:ci`。`e2e/tests/dtls/chromiumLaunch.ts` の `--force-fieldtrials=WebRTC-IceHandshakeDtls/Enabled/` が Chromium 159 でも効くこと）。
    - Firefox: `cd e2e && npm run firefox:record`（現在の記録 `e2e/firefox-runs/20261129T072821Z-057e72960.json` は 68 passed / 0 failed / 9 skipped）。`firefoxUnsupported` / `firefoxKnownIssue` の skip 理由が Firefox 159 でも成り立つかを見直す（例: renomination、late trickle、H.264 の有無）。新たに通るようになったものは skip を外し、新たに落ちるものは原因を調べる。
-   - その他: `npm run examples:e2e`、`npm run test:browser --workspace packages/rtp`、`packages/ice-server` の `chrome-e2e`、`examples/turn-loopback` の `chrome-e2e`、mediasoup interop の `npm run test:browser`。
+   - その他: `npm run examples:e2e`、`npm run test:browser --workspace packages/rtp`、`packages/ice-server` の `chrome-e2e`、`examples/turn-loopback` の `chrome-e2e`、mediasoup interop の `npm run test:browser`（実施: 7.6。werift の変更を含む `9665ce9f6` に対して実行）。
 4. ブラウザの更新で落ちたテストは、werift の不具合なら直し（AGENTS.md「Fix root causes」）、ブラウザ側の仕様変更なら期待値と理由のコメントを更新する。範囲が大きくなる不具合は別チケットに切り出し、このチケットにはその判断と記録を残す（skip で黙らせない）。
 5. ブラウザの版を書いている現行のドキュメント・コメントを更新する（履歴である changelog の過去の節、過去のチケット、`reviews/` は書き換えない）。
    - `docs/security/post-quantum.md:11, :250` / `post-quantum.ja.md:8, :202`（確認環境と相互運用の表）
@@ -281,8 +282,8 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 ## 5. 完了条件
 
 ### パート 0（Playwright）
-- [x] 7 か所の `playwright` が 1.65.2（またはこのチケットの実装時点の最新）になり（mediasoup interop の submodule は除く。7.1）、各 lock の差分が `playwright` / `playwright-core` に限られている。vitest は 5.0.5 のまま。
-- [x] werift の変更を入れる前の時点で、Chrome（通常 / DTLS / SPED）、Firefox、examples、rtp browser、ice-server chrome-e2e、turn-loopback chrome-e2e、mediasoup interop の各ブラウザ系スイートを新しいブラウザで実行し、結果（新たな失敗・skip の見直し）をチケットに記録している。落ちたものは直すか、理由を付けて別チケットに切り出している。
+- [x] 7 か所の `playwright` が 1.65.2（またはこのチケットの実装時点の最新）になり、各 lock の差分が `playwright` / `playwright-core` に限られている。vitest は 5.0.5 のまま。親リポジトリの 6 か所は `^1.65.2` に更新済み（7.1）。mediasoup interop は submodule 側のコミット `2813127` で 1.65.2 に更新・検証済み（lock の差分は `playwright` / `playwright-core` と、playwright が外した `fsevents` だけ）。親の gitlink の更新は push 待ち（7.6）。
+- [x] 新しいブラウザで各ブラウザ系スイートを実行し、結果（新たな失敗・skip の見直し）をチケットに記録している。落ちたものは直すか、理由を付けて別チケットに切り出している。Chrome（通常 / DTLS / SPED）、Firefox、examples、rtp browser、ice-server chrome-e2e、turn-loopback chrome-e2e の 6 系統は、werift の変更を入れる前に実行した（7.1）。mediasoup interop は、werift の変更を含む `9665ce9f6` に対して 1.65.2 / Chromium 159 で実行し、type / small 7 / interop 27 / browser 10 がすべて pass した（7.6）。mediasoup interop は werift の変更前の状態では実行していない。
 - [x] Firefox 159 の記録（`npm run firefox:record`）を `e2e/firefox-runs/` にコミットしている。
 - [x] ブラウザの版を書いている現行のドキュメント・コメント（2A.2 の 5）が新しい版に更新されている。
 
@@ -290,27 +291,27 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 - [x] 1.3 の再構成が受信済み範囲で管理され、完全な重複は上限に数えられない。不一致・上限超過はそのメッセージの破棄だけで、接続は切れない。
 - [x] 完全なメッセージが届くと部分エントリが消える。処理済みメッセージの断片はバッファに入らず再 ACK の判断だけを行う（未関連付け server の新しい CH1 は例外として再構成される）。キーに epoch が含まれる。
 - [x] anti-amplification の送信元ごとの受信バイト数の扱いが変わらず、送信元の数に独立した上限がある。
-- [x] 同じ断片の大量の重複（> 64）、異なる境界での再送、ロス、順序入れ替えが混ざっても、classic と hybrid のハンドシェイクが完了するユニットテストと E2E（`self13_*`）がある。旧実装（`731be56bd`）で失敗することを一時 worktree で確認し、PR に記録している。
+- [x] 同じ断片の大量の重複（> 64）、異なる境界での再送、ロス、順序入れ替えが混ざっても、classic と hybrid のハンドシェイクが完了するユニットテストと E2E（`self13_*`）がある。旧実装（`731be56bd`）で失敗することを一時 worktree で確認し、チケット（7.2）に記録している（PR は未作成。作成時に転記する）。
 - [x] 上限を超える悪意ある入力で、接続が切れず、バッファが上限内に収まることをテストで確認している。
 - [x] hybrid の CH / SH と大きい証明書チェーンで、上限（64 範囲 / 8 メッセージ / 64 KiB / 128 KiB）に収まることをテストで固定している。
 - [x] `tests/pbt/hybridHandshake`（必要なら `handshake`）に重複のバーストが加わり、coverage check に入り、`npm run pbt:deep --workspace packages/dtls` が通る（develop で既に失敗する seed は `--baseline` で切り分ける）。
 
 ### パート 2（hybrid ClientHello）
-- [x] 3.4 の 3（SPED + group HRR）の結果を PR とチケットに記録し、それに沿って設計を確定している（3.4 の 1・2 は確認済み）。
+- [x] 3.4 の 3（SPED + group HRR）の結果をチケット（7.3）に記録し（PR は未作成。作成時に転記する）、それに沿って設計を確定している（3.4 の 1・2 は確認済み）。
 - [x] `"hybrid-preferred"` の CH1 が X25519 の share だけで 1 datagram（デフォルト MTU）に収まり、`keyShareGroups` で 2 share に戻せる。classic と `"hybrid-required"` の CH1 は変わらない。
 - [x] 断片化された CH1 を拒否するサーバを模したテストで、hybrid-preferred の werift client が接続できる（classic サーバ: X25519、hybrid 優先サーバ: HRR 経由で X25519MLKEM768）。変更前は失敗することを確認している。
 - [x] werift 同士（HRR 経由）、BoringSSL（ハーネスの両方向。werift client × bssl server の HRR を `hrr=1` で固定）、Chromium（両 DTLS ロール）で X25519MLKEM768 が交渉される。
 - [x] Firefox E2E（パート 0 の Firefox 159、既定の pref）で、werift が DTLS server の方向は両モードとも X25519MLKEM768（HRR 経由）、werift が DTLS client の方向は `"hybrid-preferred"` が x25519、`"hybrid-required"` が X25519MLKEM768 になる。`e2e/firefox-runs/` の記録がある。
-- [x] dual + hybrid の cookie ClientHello が MTU 内の 1 datagram に収まることをテストで固定している。epoch-0 の record 番号を再利用しない。
-- [x] SPED + hybrid-preferred の挙動（group HRR を運ぶ、または明示的な扱い）がテストで固定されている。
+- [x] dual + hybrid の cookie ClientHello が既定の MTU（1200）内の 1 datagram（実測 185 B）に収まることをテストで固定している。それより小さい mtu では、DTLS 1.2 の規則で断片化せず mtu を超える 1 datagram のまま送る（7.5）。epoch-0 の record 番号を再利用しない。
+- [x] SPED + hybrid-preferred の挙動（group HRR を運ぶ、または明示的な扱い）がテストで固定されている。その後、相手が SPED を広告するときは 2 share の CH1 で HRR を省くよう変えた（7.3）。
 - [x] README（dtls / webrtc / BoringSSL）、ガイド（日英）、JSDoc、changelog、生成 doc を更新し、`npm run doc:check` と `npm run test:types --workspace import-test` が通る。
 
 ### 共通の検証
 - [x] `cd packages/dtls && npm run type && npm test`
-- [x] `npm run type` / `npm run test:small`（webrtc の期待値と公開 API が変わるため）
-- [x] `npm run test:boringssl:docker`（または `test:boringssl`）
-- [x] `npm run e2e`（全件。パート 0 でブラウザが変わるため）、DTLS / SPED スイート、`cd e2e && npm run firefox:record`
-- [x] `npm run examples:e2e`、`npm run test:browser --workspace packages/rtp`、`packages/ice-server` と `examples/turn-loopback` の `chrome-e2e`（mediasoup interop の `npm run test:browser` は未実行。7.1）
+- [x] `npm run type` / `npm run test:small`（webrtc の期待値と公開 API が変わるため）。`test:small` はパート 2 を含む作業ツリーで実行した（7.4）。以降の変更の後は `npm run type` と、関係するパッケージのテストだけを実行した（7.3 / 7.5）
+- [x] `npm run test:boringssl:docker`（または `test:boringssl`）。`f03d8f2e1` の時点で 15 passed。レビュー対応と SPED の変更の後は再実行していない
+- [x] `npm run e2e`（全件。パート 0 でブラウザが変わるため）、DTLS / SPED スイート、`cd e2e && npm run firefox:record`。`npm run e2e` と DTLS スイートは `f03d8f2e1` の時点で実行した。SPED スイートは SPED の変更の後に 12 passed（7.3）。Firefox は `b4d2291a3` で記録した（7.5）
+- [x] `npm run examples:e2e`、`npm run test:browser --workspace packages/rtp`、`packages/ice-server` と `examples/turn-loopback` の `chrome-e2e`、mediasoup interop の `npm run test:browser`（7.6 のとおり 1.65.2 で全件 pass。44 件）
 - [x] `npm run format`
 
 ---
@@ -332,7 +333,8 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 
 ### 7.1 パート 0（Playwright 1.65.2）
 - 6 か所（ルート、`e2e`、`examples/e2e`、`packages/ice-server/chrome-e2e`、`examples/turn-loopback/chrome-e2e`、`packages/rtp/browser-e2e`）の `playwright` を `^1.65.2` にした。lock の差分は `playwright` / `playwright-core` だけ。vitest は 5.0.5 のまま。
-- **mediasoup interop（`integration/werift-mediasoup-interop`）は変えていない**: git submodule（別リポジトリ `werift-mediasoup-interop`）で、変えるには submodule 側のコミットと push が必要（このチケットの範囲外。push していないコミットを指すと CI の submodule 取得が壊れる）。固定 `1.55.1` の理由は AGENTS.md / README に書かれていない。node_modules も未導入で、`test:browser` は Node.js 26 で削除された `--experimental-transform-types` を使っているため、このチケットでは実行していない。submodule 側で Playwright と起動フラグを更新する別作業とする。
+- **mediasoup interop（`integration/werift-mediasoup-interop`）**: git submodule（別リポジトリ `werift-mediasoup-interop`）で、更新には submodule 側のコミットと push が必要。実施時点では submodule の push 権限がないため見送った。その後、7.6 で submodule 側のコミット（`2813127`）と検証を行った。push と親の gitlink の更新は利用者の作業として残る（7.6）。
+  - `test:browser` の起動フラグ（Node.js 26 で削除された `--experimental-transform-types`）の更新は、Node 26 対応という別作業とする（CI の mediasoup-interop job もコンテナも Node 24 で、このチケットの検証には影響しない）。
 - 使ったブラウザ: Playwright Chromium 159.0.8154.6（DTLS / SPED スイート、examples など）、Chrome スイートは `ensure-google-chrome.sh` の Google Chrome 158、Playwright Firefox 159.0（firefox-1572）。
 - **werift の変更なし（`596c50526` + Playwright の更新だけ、一時 worktree）の結果**:
 
@@ -408,7 +410,7 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 | `npm run build` → `npm run test:types --workspace import-test` | exit 0 |
 | `npm run test:boringssl:docker` | 15 passed |
 | `npm run pbt:deep --workspace packages/dtls -- --baseline <596c50526 の worktree>` | 0 confirmed / 0 pre-existing / 1 flaky。flaky は `handshake`（DTLS 1.2）seeds 11-15 の 1 シャードが 16 並列の負荷下で vitest の外のエラーで終了し、単独の再実行で pass。同じシャードを branch と `596c50526` で 15 回ずつ実行して両方 15/15 pass |
-| ブラウザ系スイート | 7.1 / 7.3 のとおり全件 pass（mediasoup interop は 7.1 のとおり未実行） |
+| ブラウザ系スイート | 7.1 / 7.3 のとおり全件 pass。mediasoup interop は 7.6 のとおり 1.65.2 で全件 pass（44 件） |
 | `npm run format` | 実行。ルートの format が無関係な `e2e/tests/dtls/fixture.ts` と `packages/sctp/src/index.ts` を書き換えたので戻した |
 
 - changelog: v0.29.4 は未リリース（npm は 0.29.3、`v0.29.4` タグなし）なので、v0.29.4 の節の hybrid の記述を書き直し、再構成の修正（Bug Fixes）と Playwright・テストの追加（Testing & tooling）を足した。リリース前に、v0.29.4 がリリース済みになっていないか確認すること。
@@ -421,3 +423,26 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 - そのほか: `self13_hybrid` の「server classic preference over shares」を `keyShareGroups` で実際に 2 share を送るケースにし、既定の 1 share のケースを別に残した。cookie 付き ClientHello は実測 185 B（既定 mtu 1200 でも mtu 60 でも同じ 1 datagram）で、DTLS README を「約 0.2 KB、小さい mtu でも断片化しない」に直した。SPED の記述（webrtc / dtls README、`keyExchange` の JSDoc）を「実際に SPED で進んだとき」に限り、fallback / relay では通常の datagram になること、relay では 2 share の CH1 が TURN 経由で届くことを書いた。
 - Firefox 記録: 上の変更をコミットした clean な HEAD `b4d2291a3` で `npm run firefox:record` を実行し、72 passed / 0 failed / 9 skipped（`e2e/firefox-runs/20261205T123031Z-b4d2291a3.json`、`dirty: false`）。古い dirty の記録は削除した。記録ツールが自動で消した無関係の古い記録（`20261116T011924Z-e535dc54d.json`）は依頼外なので戻した。
 - 対象外のまま（別のフォローアップ）: 64 レコードの replay window の外での同番号再送、送信元 64 件の上限、epoch 0 のバッファ枠の 30 秒失効。
+
+### 7.6 mediasoup interop の Playwright 1.65.2（確認レビューの非承認への対応、2026-12-05）
+- **submodule 側のコミット**: `integration/werift-mediasoup-interop` のリポジトリにローカルブランチ `ticket/78bd32d4-c1cf-4e43-b9a7-41a6d951f054` を作り、コミット `28131272274a972b4af9ccf60b06e097387cfa08`（親 `63bc5d5`、"build: update Playwright to 1.65.2 (Chromium 159)"）を入れた。
+  - 変更は `package.json` の `"playwright": "1.55.1"` → `"1.65.2"`（fixture の依存はすべて固定の版なので、固定のまま）と `package-lock.json` だけ。
+  - lock の差分は `playwright` / `playwright-core` の 2 パッケージと、playwright 1.65 が optional dependency の `fsevents` をやめたことによる `node_modules/playwright/node_modules/fsevents` の項目の削除だけ（playwright 自身の依存の範囲）。
+  - 作業は一時 worktree（`git -C integration/werift-mediasoup-interop worktree add --detach`）で行った。`integration/werift-mediasoup-interop` 自体の HEAD は `63bc5d51e710dfd31446f638e6d4c785900e76a1` のままで、親リポジトリの gitlink は変えていない。
+- **検証**（その一時 worktree で、CI の mediasoup-interop job と同じ手順）: werift のソースは `WERIFT_REPO_ROOT=/workspace`（HEAD `9665ce9f6`、clean。werift の変更をすべて含む）、ブラウザは `PLAYWRIGHT_BROWSERS_PATH` に入れた Playwright Chromium 159.0.8154.6（revision 1255）、Node は v24.22.3。
+
+  | コマンド | 結果 |
+  | --- | --- |
+  | `npm run type` | exit 0 |
+  | `npm run test:small` | 7/7 pass |
+  | `npm run test:interop` | 27/27 pass |
+  | `npm run test:browser` | 10/10 pass（B1〜B10。B10 は mediasoup 3.19.2 の legacy worker 経由） |
+
+  - 環境上の注意: このコンテナの python3 には pip がなく、`mediasoup-legacy`（3.19.2）は prebuilt worker がないのでソースからビルドする。通常の `npm install` は postinstall で失敗するため、`npm install --ignore-scripts` の後に `node_modules/mediasoup` で `node npm-scripts.mjs postinstall`（prebuilt を取得）、`node_modules/esbuild` で `node install.js`、`node_modules/mediasoup-legacy` で `PYTHONPATH=<get-pip.py --target で入れた pip> node npm-scripts.mjs postinstall`（worker をビルド）を実行した。CI（ubuntu-latest、pip あり）では通常の `npm ci` で済む。
+- **push と gitlink の更新をしなかった理由**: コンテナからは push できない（github.com は ssh に書き換えられているが ssh がない。IDE の push 転送 `ticket push` は親リポジトリのチケットブランチ専用で、利用者が git-policy で許可したときだけ使える）。未 push のコミットを gitlink に指定すると、CI の `git submodule update --init` と、ほかの worktree や develop へのマージで submodule を取得できなくなる。
+- **利用者に必要な残り作業**:
+  1. ホスト側で submodule のブランチを push する: `git -C integration/werift-mediasoup-interop push origin ticket/78bd32d4-c1cf-4e43-b9a7-41a6d951f054`
+  2. 親リポジトリで gitlink を更新してコミットする: `git -C integration/werift-mediasoup-interop checkout 28131272274a972b4af9ccf60b06e097387cfa08 && git add integration/werift-mediasoup-interop && git commit -m "build: bump werift-mediasoup-interop to Playwright 1.65.2"`
+  3. CI の `mediasoup-interop` job が通ることを確かめる。
+  4. submodule 側のブランチを、submodule のリポジトリの develop にマージする。
+- changelog: このリリースでは親リポジトリの fixture の版は変わらないので、記述は足していない。
