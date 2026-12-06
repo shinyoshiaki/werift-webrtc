@@ -17,17 +17,23 @@ import { FragmentedHandshake } from "../../src/record/message/fragment";
 import { certPem, keyPem } from "../fixture";
 import {
   CLIENT_HELLO,
+  COOKIE_EXTENSION,
+  clientHelloExtensionsWithin,
   clientHelloGroups,
   createFragmentedClientHello1Filter,
+  createStatelessCookieServerFilter,
   createUdpPair,
   dtls13Options,
+  epoch0FirstFragment,
   epoch0FragmentCount,
   epoch0FragmentCounts,
   epoch0Messages,
   epoch0RecordNumberConflicts,
   groupModes,
+  KEY_SHARE_EXTENSION,
   P256,
   SERVER_HELLO,
+  SUPPORTED_VERSIONS_EXTENSION,
   serverHelloKeyShare,
   X25519,
   X25519MLKEM768,
@@ -836,6 +842,70 @@ describe("e2e/self13 hybrid key exchange: a server that refuses a fragmented fir
         // Assert: CH1 は毎回捨てられ、どちらの側も接続しない（README に書く制約）
         expect(filter.counts.passedClientHello1).toBe(0);
         expect(seen.clientConnected || seen.serverConnected).toBe(false);
+      } finally {
+        await closePair(pair);
+      }
+    },
+  );
+});
+
+describe("e2e/self13 hybrid key exchange: a stateless cookie server that verifies the cookie from the first ClientHello fragment", () => {
+  // wolfSSL with WOLFSSL_DTLS_CH_FRAG (issue #11697) keeps no state before the
+  // cookie: it accepts a fragmented ClientHello after a cookie HRR only when
+  // the first fragment carries supported_versions and the whole cookie. The
+  // hybrid CH2 (1,216 B share) is fragmented at the default mtu, so the
+  // cookie must precede key_share.
+  test.each([
+    ["DTLS 1.3 only", [DtlsVersion.V1_3]],
+    ["dual-stack [1.3, 1.2]", [DtlsVersion.V1_3, DtlsVersion.V1_2]],
+  ] as const)(
+    "hybrid-preferred client (%s) completes the cookie + hybrid HRR at the default mtu",
+    async (_name, protocolVersions) => {
+      // Arrange: 既定の hybrid-preferred client と、cookie + hybrid を HRR で求め、CH2 の先頭断片だけで cookie を検証する server（transport 側の模擬）
+      const pair = createDtlsPair({
+        client: dtls13Options(groupModes.hybridPreferred, {
+          protocolVersions: [...protocolVersions],
+        }),
+        server: dtls13Options(groupModes.hybridPreferred, {
+          addressValidation: "dtls-cookie",
+        }),
+      });
+      const filter = createStatelessCookieServerFilter();
+      pair.clientTransport.impair = filter.impair;
+      try {
+        // Act: 接続する
+        const result = await connectAndEcho(pair);
+
+        // Assert: CH1 も CH2 も捨てられず、HRR 1 回で X25519MLKEM768 になる
+        expect(filter.counts.droppedClientHello1).toBe(0);
+        expect(filter.counts.droppedClientHello2).toBe(0);
+        expect(filter.counts.passedClientHello2FirstFragment).toBeGreaterThan(
+          0,
+        );
+        expect(result.client).toBe(X25519MLKEM768);
+        expect(result.server).toBe(X25519MLKEM768);
+        expect(serverHellos(pair)).toHaveLength(2); // HRR + ServerHello
+        // Assert: CH2 は既定の mtu で断片化され、先頭断片に supported_versions と cookie の全体が入る
+        expect(
+          epoch0FragmentCounts(pair.clientTransport.sent, CLIENT_HELLO)[1],
+        ).toBeGreaterThan(1);
+        const [, ch2] = clientHellos(pair);
+        const firstFragment = epoch0FirstFragment(
+          pair.clientTransport.sent,
+          CLIENT_HELLO,
+          1,
+        );
+        const inFirst = clientHelloExtensionsWithin(
+          firstFragment.fragment,
+          firstFragment.fragment_length,
+        );
+        expect(inFirst).toContain(SUPPORTED_VERSIONS_EXTENSION);
+        expect(inFirst).toContain(COOKIE_EXTENSION);
+        // Assert: 本文全体では cookie が key_share より前にある
+        const order = clientHelloExtensionsWithin(ch2);
+        expect(order.indexOf(COOKIE_EXTENSION)).toBeLessThan(
+          order.indexOf(KEY_SHARE_EXTENSION),
+        );
       } finally {
         await closePair(pair);
       }

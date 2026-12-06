@@ -197,6 +197,13 @@ ide:
 - 公開オプション `keyShareGroups` を足しました（[packages/dtls/src/socket.ts:2367](review-file:packages/dtls/src/socket.ts:2367)）。検証は [packages/dtls/src/cipher/tls13/keyExchange.ts:178](review-diff:packages/dtls/src/cipher/tls13/keyExchange.ts:commit:7b142c36b:178) の `assertDtls13KeyShareGroups` です。空・重複・`namedGroups` 外・未対応ランタイムの hybrid・`namedGroups` と逆の順序（RFC 8446 §4.2.8）は constructor で throw します。server では検証するだけで使いません。
 - dual-stack（`[1.3, 1.2]`）の cookie ClientHello も同じ規則で作り、MTU 内の 1 datagram に収めます（[packages/dtls/src/client.ts:897](review-file:packages/dtls/src/client.ts:897)）。
 
+### 3.3b CH2 の cookie を key_share より前へ（確認レビューの指摘への対応）
+
+- cookie は拡張の最後にあり、既定の mtu で断片化される hybrid の CH2（1,409 B）では先頭断片（1,175 B）が `key_share` の途中で終わり、cookie はオフセット約 1,300 からでした。先頭断片だけで cookie を検証するステートレスな wolfSSL（`WOLFSSL_DTLS_CH_FRAG`、wolfSSL #11697）は、この CH2 を毎回捨てます。
+- cookie を `supported_versions` の直後に移しました（[flight1.ts](review-file:packages/dtls/src/engine/v1_3/flight/client/flight1.ts)）。実測で `supported_versions` は 44〜51、cookie は 51〜161 で、先頭断片に収まります。werift server の CH1 / CH2 比較は順序に依存しません。
+- 模擬 `createStatelessCookieServerFilter`（[tests/hybrid13.ts](review-file:packages/dtls/tests/hybrid13.ts)）と `self13_hybrid.test.ts`「a stateless cookie server that verifies the cookie from the first ClientHello fragment」（1.3 のみ / dual-stack）で固定しました。修正前の `flight1.ts` では 2 件ともタイムアウトで失敗します。
+- `packages/webrtc/README.md` の「hybrid-preferred は両 share を送る」という記述を、既定は X25519 だけ、SPED を広告する相手にだけ両 share、に直しました（`doc/README.md` も再生成）。
+
 ### 3.4 SPED での 2 share（2.3）
 
 - 判定と受け渡しは 2.3 のとおりです。`PeerConfig.dtls.keyExchange` の JSDoc（[packages/webrtc/src/api/peerConfig.ts:318](review-file:packages/webrtc/src/api/peerConfig.ts:318)）、webrtc README、dtls README、changelog に条件を書き、`doc/` を再生成しました。
@@ -234,6 +241,18 @@ ide:
 
 時期ごとに分けて書きます。このドキュメントの更新時に再実行したものはありません。
 
+**CH2 の cookie の位置の修正後**（未コミットの作業ツリーで実行）
+
+| 項目 | 結果 |
+| --- | --- |
+| `cd packages/dtls && npm run type && npm test` | type exit 0 / 152 files, 1759 passed, 13 skipped |
+| `npm run test:boringssl:docker` | 15 passed |
+| `npm run pbt:deep -- --suite hybridHandshake --seeds 50 --jobs 4` | 50 passed, 0 failed |
+| webrtc `dtlsHybridKeyExchange` / `moduleState` / `monkeyPatch` | 35 passed |
+| ルートの `npm run type` | exit 0 |
+| `npm run doc` を 2 回 | 同じ差分 |
+| 新しい模擬テストを修正前の `flight1.ts` で実行 | 2 件ともタイムアウトで失敗（一時 worktree） |
+
 **SPED / TURN の変更後**（`9e7f89088`〜`a5fa8fc9b` の作業中に実行）
 
 | 項目 | 結果 |
@@ -260,7 +279,7 @@ ide:
 
 **未実施**
 
-- wolfSSL の実機で、HRR 後の断片化された CH2 を受け付けるか。
+- wolfSSL の実機で、HRR 後の断片化された CH2 を受け付けるか（`WOLFSSL_DTLS_CH_FRAG` の cookie 検証の規則は模擬テストで固定。実機は未実行）。
 - mediasoup interop を werift の変更前の状態で実行すること（1.65.2 での実行は werift の変更を含む `9665ce9f6` に対してだけ）。gitlink 更新後の CI の `mediasoup-interop` job は実施済み（run `47608614283`、チケット 7.7）。
 - 実環境の TURN over TCP/TLS（UDP 遮断網、MTU の小さい経路、coturn など）と、Pion の DTLS server が断片化 CH1 を受け付けるか。
 - SPED / TURN の変更後の Chrome E2E 全件・Firefox・BoringSSL の再実行。

@@ -202,6 +202,106 @@ export const createFragmentedClientHello1Filter = () => {
   return { impair, counts };
 };
 
+/**
+ * Extension types whose whole extension (header and data) lies inside the
+ * first `available` bytes of a ClientHello body, in wire order. A first
+ * fragment (offset 0) cut inside the extensions yields the leading ones only.
+ */
+export const clientHelloExtensionsWithin = (
+  body: Buffer,
+  available = body.length,
+): number[] => {
+  const end = Math.min(available, body.length);
+  // legacy_version(2) random(32) session_id<1> legacy_cookie<1>
+  let off = 2 + 32;
+  if (off + 1 > end) return [];
+  off += 1 + body[off];
+  if (off + 1 > end) return [];
+  off += 1 + body[off];
+  if (off + 2 > end) return [];
+  off += 2 + body.readUInt16BE(off); // cipher_suites<2>
+  if (off + 1 > end) return [];
+  off += 1 + body[off]; // legacy_compression_methods<1>
+  if (off + 2 > end) return [];
+  off += 2; // extensions<2>
+  const types: number[] = [];
+  while (off + 4 <= end) {
+    const type = body.readUInt16BE(off);
+    const extEnd = off + 4 + body.readUInt16BE(off + 2);
+    if (extEnd > end) break;
+    types.push(type);
+    off = extEnd;
+  }
+  return types;
+};
+
+/** supported_versions / cookie / key_share extension types (RFC 8446 §4.2). */
+export const SUPPORTED_VERSIONS_EXTENSION = 43;
+export const COOKIE_EXTENSION = 44;
+export const KEY_SHARE_EXTENSION = 51;
+
+/** First fragment (fragment_offset 0) of the epoch-0 `msgType` with `messageSeq`. */
+export const epoch0FirstFragment = (
+  datagrams: readonly Buffer[],
+  msgType: number,
+  messageSeq: number,
+): FragmentedHandshake => {
+  const frag = epoch0Handshakes(datagrams).find(
+    (f) =>
+      f.msg_type === msgType &&
+      f.message_seq === messageSeq &&
+      f.fragment_offset === 0,
+  );
+  if (!frag) {
+    throw new Error(`no first fragment of type ${msgType} seq ${messageSeq}`);
+  }
+  return frag;
+};
+
+/**
+ * {@link PairedTransport.impair} for the client → server direction that
+ * models a stateless cookie server accepting a fragmented ClientHello only
+ * after a cookie HelloRetryRequest (wolfSSL with `WOLFSSL_DTLS_CH_FRAG`,
+ * wolfSSL issue #11697): the first fragment (offset 0) of a ClientHello with
+ * message_seq ≥ 1 must hold supported_versions and the whole cookie
+ * extension, since the server keeps no state and verifies the cookie before
+ * buffering the rest. Datagrams carrying such a first fragment without them
+ * are dropped. The first ClientHello (message_seq 0) must not be fragmented,
+ * as in {@link createFragmentedClientHello1Filter}.
+ */
+export const createStatelessCookieServerFilter = () => {
+  const counts = {
+    droppedClientHello1: 0,
+    droppedClientHello2: 0,
+    passedClientHello2FirstFragment: 0,
+  };
+  const impair = (data: Buffer): Buffer[] => {
+    const hellos = epoch0Handshakes([data]).filter(
+      (f) => f.msg_type === CLIENT_HELLO,
+    );
+    for (const f of hellos) {
+      if (f.message_seq === 0 && f.fragment_length < f.length) {
+        counts.droppedClientHello1++;
+        return [];
+      }
+    }
+    for (const f of hellos) {
+      if (f.message_seq === 0 || f.fragment_offset !== 0) continue;
+      const types = clientHelloExtensionsWithin(f.fragment, f.fragment_length);
+      if (
+        !types.includes(SUPPORTED_VERSIONS_EXTENSION) ||
+        !types.includes(COOKIE_EXTENSION)
+      ) {
+        counts.droppedClientHello2++;
+        return [];
+      }
+      counts.passedClientHello2FirstFragment++;
+    }
+    return [data];
+  };
+  return { impair, counts };
+};
+
 /** Group list of the ClientHello key_share and supported_groups. */
 export const clientHelloGroups = (body: Buffer) => {
   const ch = ClientHello.deSerialize(body);

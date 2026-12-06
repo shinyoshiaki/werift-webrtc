@@ -56,7 +56,7 @@ const cookieHrr = new RTCPeerConnection({
 
 `dtls.keyExchange` selects the DTLS 1.3 key exchange. The default `"classic"` (same as omitting it) keeps X25519, then P-256. The hybrid group X25519MLKEM768 (ML-KEM-768 combined with X25519, TLS NamedGroup `0x11EC`) is opt-in:
 
-- `"hybrid-preferred"`: X25519MLKEM768 first, then X25519 and P-256. As the DTLS client werift sends an X25519MLKEM768 and an X25519 key share, so a peer without hybrid support completes with X25519 without an extra round trip.
+- `"hybrid-preferred"`: X25519MLKEM768 first, then X25519 and P-256. As the DTLS client werift sends only an X25519 key share in its first ClientHello by default, so a peer without hybrid support completes with X25519 without an extra round trip, and a server that prefers the hybrid group asks for it with a HelloRetryRequest. Only with `sped: true` and a remote description that advertises SPED does the first ClientHello carry both the X25519MLKEM768 and the X25519 share (details below).
 - `"hybrid-required"`: X25519MLKEM768 only. A peer without hybrid support fails the handshake with `handshake_failure` (the DTLS transport and the connection become `"failed"`); it never falls back to ECDHE silently.
 
 ```ts

@@ -192,11 +192,18 @@ handshake reassembler: Docker `npm run test:boringssl:docker` → 15 passed.
 
 **wolfSSL** (not run): by default (without `WOLFSSL_DTLS_CH_FRAG`) it refuses a
 fragmented first ClientHello, which the hybrid-preferred client no longer
-sends. Whether such a server, when it prefers X25519MLKEM768 and asks for it
-with a HelloRetryRequest, accepts the fragmented ~1.5 KB second ClientHello is
-unverified. The self tests model only the first-ClientHello rule
-(`tests/e2e/self13_hybrid.test.ts`, "a server that refuses a fragmented first
-ClientHello").
+sends. With `WOLFSSL_DTLS_CH_FRAG` it accepts a fragmented ClientHello after
+a cookie HelloRetryRequest, but stays stateless until the cookie is verified,
+so the cookie must be in the first fragment
+([wolfSSL #11697](https://github.com/wolfSSL/wolfssl/issues/11697)). The
+werift client puts the cookie right after supported_versions and before the
+~1.2 KB hybrid key_share, so at the default `mtu` the first fragment of the
+~1.5 KB second ClientHello holds both (it used to end inside key_share, with
+the cookie at offset ~1,300). Whether wolfSSL without `WOLFSSL_DTLS_CH_FRAG`
+accepts the fragmented second ClientHello at all is unverified. The self tests
+model both rules (`tests/e2e/self13_hybrid.test.ts`, "a server that refuses a
+fragmented first ClientHello" and "a stateless cookie server that verifies the
+cookie from the first ClientHello fragment"); no real wolfSSL was run.
 
 ### Specification (checked 2026-12-02)
 

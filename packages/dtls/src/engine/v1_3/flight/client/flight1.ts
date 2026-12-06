@@ -101,6 +101,18 @@ export function buildClientHelloExtensions(this: Dtls13Host): Extension[] {
   }
   exts.push(SupportedVersions.forClient(wireVersions).clientExtension);
 
+  // cookie (CH2 after a cookie HRR) goes right after supported_versions and
+  // before key_share. A hybrid CH2 carries a 1,216-byte share and is
+  // fragmented; stateless servers such as wolfSSL (WOLFSSL_DTLS_CH_FRAG)
+  // verify the cookie from the first fragment only and drop the CH2 when the
+  // cookie starts past it (wolfSSL issue #11697). Extension order is free in
+  // RFC 8446 §4.2 except pre_shared_key (not sent), so this keeps both
+  // supported_versions and the cookie inside the first fragment at the
+  // default mtu.
+  if (this.tlsCookie.length > 0) {
+    exts.push(new CookieExtension(this.tlsCookie).extension);
+  }
+
   const curves = EllipticCurves.createEmpty();
   curves.data = this.groups as any;
   exts.push(curves.extension);
@@ -126,10 +138,6 @@ export function buildClientHelloExtensions(this: Dtls13Host): Extension[] {
     sigSchemes.push(0x0401); // rsa_pkcs1_sha256 for 1.2 peers only
   }
   exts.push(SignatureAlgorithms.create(sigSchemes).extension);
-
-  if (this.tlsCookie.length > 0) {
-    exts.push(new CookieExtension(this.tlsCookie).extension);
-  }
 
   // A dual CH is also the ClientHello a DTLS 1.2-only server answers, so it
   // carries the 1.2 extensions the 1.2 association sends (RFC 8446 §4.1.2
