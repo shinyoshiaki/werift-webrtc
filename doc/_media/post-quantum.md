@@ -69,14 +69,29 @@ What this means in practice:
   would have to break the key within a single handshake (seconds), which no
   known attack comes close to.
 - **Signaling is the other half.** If an attacker can change your signaling,
-  it can replace the `a=fingerprint` without breaking any cryptography.
-  Protect signaling with a hybrid TLS key exchange and authenticate peers
-  there.
+  it can replace the `a=fingerprint` without breaking any cryptography. Two
+  separate protections apply to the signaling connection:
+  - **Key exchange.** A hybrid TLS key exchange (X25519MLKEM768) keeps
+    recorded signaling, including the `a=fingerprint` and ICE credentials,
+    from being decrypted later. It does not authenticate the server.
+  - **Server authentication.** The signaling server proves its identity with
+    its HTTPS certificate, which today is ECDSA or RSA, so this step is not
+    post-quantum. Unlike a per-connection DTLS certificate, an HTTPS
+    certificate is long-lived and public: an attacker can work on its key
+    offline for as long as the certificate stays valid. Once that key is
+    broken (or stolen), the attacker can impersonate the signaling server and
+    replace the `a=fingerprint`, even if every DTLS certificate is generated
+    per connection.
 
 Together, post-quantum protected and authenticated signaling, one certificate
-per connection, and DTLS 1.3 with X25519MLKEM768 are practically safe today.
-The remaining risk, a future fast attack on ECDSA, needs post-quantum
-signatures (see [Roadmap](#roadmap)).
+per connection, and DTLS 1.3 with X25519MLKEM768 are practically safe today,
+**provided that the signaling server's authentication is not broken** as
+described above. Then the remaining risk is a future attack fast enough to
+break an ECDSA key within a single handshake, which needs post-quantum
+signatures (see [Roadmap](#roadmap)). As long as signaling relies on a
+long-lived ECDSA / RSA HTTPS certificate, an attacker who can break that key
+offline bypasses the measures in this guide; post-quantum authentication of
+HTTPS is not generally available on the public web yet.
 
 ## Configure werift
 
@@ -169,14 +184,23 @@ werift cannot enforce these; your application and deployment must.
    ICE credentials and the `a=fingerprint`. Node.js 24 uses X25519MLKEM768 for
    TLS by default, and current Chrome and Firefox offer it for HTTPS /
    WebSocket. Check your reverse proxy and load balancer too.
-3. **Authenticate peers at the signaling layer before starting ICE**, and
+   This protects the signaling's confidentiality only; it does not make the
+   server's authentication post-quantum.
+3. **Know the limit of a long-lived HTTPS certificate on the signaling
+   server.** Its ECDSA / RSA key authenticates every signaling connection, so
+   breaking it once lets an attacker replace `a=fingerprint` values. Where
+   that matters, keep the certificate short-lived and rotate its key, protect
+   the key (e.g. in an HSM), authenticate peers end to end in your
+   application, and plan to move to post-quantum (ML-DSA) certificates when
+   your clients support them.
+4. **Authenticate peers at the signaling layer before starting ICE**, and
    never send ICE credentials to an unauthenticated peer.
-4. **Use DTLS 1.3 with the hybrid group** ([Configure werift](#configure-werift))
+5. **Use DTLS 1.3 with the hybrid group** ([Configure werift](#configure-werift))
    and record `warpTlsGroup`, so you can see how many connections are still
    classical.
-5. **Use the strict policy between servers you control** (werift ↔ werift,
+6. **Use the strict policy between servers you control** (werift ↔ werift,
    SFU cascading, server-to-server media).
-6. **Use TURN over TLS (`turns:`) on Node.js 24** to get the same hybrid key
+7. **Use TURN over TLS (`turns:`) on Node.js 24** to get the same hybrid key
    exchange for TURN. A TURN operator is on the media path, so choose one you
    trust.
 

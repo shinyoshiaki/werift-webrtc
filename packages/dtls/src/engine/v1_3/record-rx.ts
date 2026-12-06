@@ -142,10 +142,15 @@ export async function handleDatagramAsync(
 }
 
 /**
- * Re-ACK once for the already processed handshake messages (and fragments
- * of them) the datagram carried, after its records were noted for ACK, so
- * a datagram of many retransmitted fragments yields one ACK.
+ * Re-ACK the already processed handshake messages (and fragments of them)
+ * the datagram carried, after its records were noted for ACK, so a datagram
+ * of many retransmitted fragments is answered once, not per record. One ACK
+ * lists at most {@link maxAckRecordsForMtu} record numbers, oldest first:
+ * when the queue holds more, further ACKs follow until it is empty, so the
+ * newest record numbers of a large retransmitted datagram are acknowledged
+ * too (RFC 9147 §7.1) instead of being left behind on every retransmission.
  * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram"
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a replayed datagram of more records than one ACK holds is re-ACKed in several ACKs that list every record, on every retransmission"
  */
 function flushDuplicateHandshakeReAck(
   host: Dtls13Host,
@@ -154,10 +159,27 @@ function flushDuplicateHandshakeReAck(
   if (!host.duplicateHandshakeReAckPending) return;
   host.duplicateHandshakeReAckPending = false;
   if (host.closed || isStaleRxGeneration(host, rxGeneration)) return;
-  void host
-    .sendAck()
+  void sendQueuedAcks(host)
     .then(() => completeServerHandshakeIfAcked(host))
     .catch((e) => log("re-ACK on dup handshake failed", e));
+}
+
+/**
+ * Send ACKs until the queue of received record numbers is empty (each ACK
+ * fits the MTU), stopping when an ACK cannot be sent.
+ */
+async function sendQueuedAcks(host: Dtls13Host): Promise<void> {
+  // Bound the loop by the queue size at the start (each ACK lists >= 1)
+  let remaining = host.receivedRecordNumbers.length;
+  do {
+    const sent = await host.sendAck();
+    if (sent === 0) return;
+    remaining -= sent;
+  } while (
+    remaining > 0 &&
+    host.receivedRecordNumbers.length > 0 &&
+    !host.closed
+  );
 }
 
 /** Parse and dispatch all records in one UDP datagram. */

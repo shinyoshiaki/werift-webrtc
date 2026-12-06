@@ -216,6 +216,11 @@ ide:
 - 共通化した再構成のキーが送信元を含まず、cookie 交換前の UDP server では、別の接続試行の同じ形の ClientHello（完全版）が受信途中の断片を消していました。`"datagram-address"` の epoch 0 では送信元をキーに含め（`HandshakeFragmentSource.scope`）、上限は共有のままにしました。ICE（`authenticated-single-peer`）では含めず、pair が変わっても断片をまとめます: [reassembler.ts](review-file:packages/dtls/src/record/message/reassembler.ts)、[record-rx.ts](review-file:packages/dtls/src/engine/v1_3/record-rx.ts)。
 - 断片を保持できなかったレコードの番号を replay window から外す処理をやめ、送信側が再送のたびに新しいレコード番号で保護し直すようにしました（RFC 9147 §5.2）。以前の番号の ACK も有効です: [flight-tx.ts](review-file:packages/dtls/src/engine/v1_3/flight-tx.ts) `renumberPendingFlight`。16 KB 証明書のフライトで前半を落とすテストは、振り直しがないと timeout します。
 
+### 3.3e 大きな再送 datagram の再 ACK と、ガイドのシグナリング認証（確認レビューの指摘への対応）
+
+- datagram 単位の再 ACK が `sendAck()` を 1 回しか呼ばず、33 レコード以上の datagram を同じ番号で再送されると毎回先頭 32 件だけを ACK していました。キューが空になるまで MTU 内の ACK を続けて送ります: [record-rx.ts](review-file:packages/dtls/src/engine/v1_3/record-rx.ts) `sendQueuedAcks`。
+- 移行ガイド（日英）で、シグナリングの鍵交換とサーバ認証の保護範囲を分け、長期間使う ECDSA / RSA の HTTPS 証明書が残る構成の制約をチェックリストに加えました。
+
 ### 3.4 SPED での 2 share（2.3）
 
 - 判定と受け渡しは 2.3 のとおりです。`PeerConfig.dtls.keyExchange` の JSDoc（[packages/webrtc/src/api/peerConfig.ts:318](review-file:packages/webrtc/src/api/peerConfig.ts:318)）、webrtc README、dtls README、changelog に条件を書き、`doc/` を再生成しました。

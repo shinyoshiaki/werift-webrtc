@@ -3,6 +3,7 @@ import { UdpTransport } from "../../../../common/src";
 import { SessionType } from "../../../src/cipher/suites/abstract";
 import { Dtls13Connection } from "../../../src/engine/v1_3/connection";
 import {
+  MAX_ACK_RECORD_NUMBERS,
   MAX_FRAGMENT_BUFFER_BYTES,
   MAX_FRAGMENT_BUFFER_MESSAGES,
   MAX_FRAGMENT_RANGES_PER_MESSAGE,
@@ -355,6 +356,64 @@ describe("DTLS 1.3 fragment reassembly", () => {
       // バッファに入らず、ACK は datagram あたり 1 回だけ送られる
       expect(server.reassembler.size).toBe(0);
       expect(sendAck).toHaveBeenCalledTimes(1);
+      expect(pair.seen.serverErrors).toEqual([]);
+    } finally {
+      pair.client.close();
+      pair.server.close();
+    }
+  });
+
+  test("a replayed datagram of more records than one ACK holds is re-ACKed in several ACKs that list every record, on every retransmission", async () => {
+    // Arrange
+    const pair = await connectDtls13PairedPair();
+    const server = dtls13Engine(pair.server);
+    const fragment = futureFragment(pair.server, {
+      seqAhead: -1,
+      msg_type: HandshakeType.finished_20,
+      length: 8,
+      start: 0,
+      end: 1,
+    });
+    // 処理済みメッセージの断片を載せた暗号化レコード 33 件（1 つの ACK の上限 32 件を超える）を 1 datagram に入れる
+    const count = MAX_ACK_RECORD_NUMBERS + 1;
+    const records = Array.from({ length: count }, () =>
+      encryptedHandshakeRecordWithNumber(pair.client, [fragment]),
+    );
+    const datagram = Buffer.concat(records.map((r) => r.record));
+    expect(datagram.length).toBeLessThanOrEqual(1200);
+    // 1 回目の datagram で 33 件を受理済みにしておく
+    await pair.clientTransport.send(datagram);
+    await settlePairedTransport();
+    // 実際に送られた ACK に載ったレコード番号（sendAck が返した件数ぶん、古い順）を集める
+    const acked: string[][] = [];
+    const originalSendAck = server.sendAck.bind(server);
+    vi.spyOn(server, "sendAck").mockImplementation(async (opts) => {
+      const queued = [...server.receivedRecordNumbers].sort((a, b) =>
+        a.epoch !== b.epoch
+          ? a.epoch - b.epoch
+          : a.sequenceNumber - b.sequenceNumber,
+      );
+      const sent = await originalSendAck(opts);
+      acked[acked.length - 1]!.push(
+        ...queued.slice(0, sent).map((r) => `${r.epoch}:${r.sequenceNumber}`),
+      );
+      return sent;
+    });
+    const all = records.map((r) => `${r.epoch}:${r.sequenceNumber}`);
+    try {
+      // Act
+      // 同じ datagram（同じバイト・同じレコード番号）を 2 回続けて再送する
+      for (let round = 0; round < 2; round++) {
+        acked.push([]);
+        await pair.clientTransport.send(datagram);
+        await settlePairedTransport();
+      }
+
+      // Assert
+      // どちらの再送でも、末尾のレコード番号を含む 33 件すべてが実際に送った ACK に載る
+      for (const round of acked) {
+        expect([...round].sort()).toEqual([...all].sort());
+      }
       expect(pair.seen.serverErrors).toEqual([]);
     } finally {
       pair.client.close();
