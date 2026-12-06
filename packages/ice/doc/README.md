@@ -269,24 +269,22 @@ The slowest detection is a cut right after an answer: the next check waits
 the longest consent interval, 6 s after the answered check was sent, i.e.
 6 s − RTT after the cut. Outside failover's scope a check still unanswered
 after 900 ms makes the pacing weak (as libwebrtc pings a connection whose
-ping is not answered yet), so more checks follow every 900 ms. Each check
-counts as unanswered only at its own response deadline, set when it is sent:
-D (`consentResponseTimeoutMs`: 500 ms for a measured RTT up to 150 ms, 1 s
-while the RTT is unknown, `2 × RTT + 200 ms` above), or, for a check sent
-once one already counted, `max(900 ms, RTT + 200 ms)` (at most D). The check
-that completes the 5 counts as soon as the other 4 did: the one sent then,
-or the newest one in flight. A check whose deadline passes after a check
-sent later was answered is not counted (it says nothing about the path any
-more). With the fake-timer matrix the slowest detection is 9.6 s (RTT under
-150 ms), 9.2 s (RTT 1.2 s), 9.8 s (RTT 1.5 s and 1.7 s), within 10 s; from an
-RTT of about 1.8 s it grows past 10 s (10.7 s at 1.8–2 s, 12.5 s at 3 s),
-because no check is counted before its answer could have come back. That is
-what keeps a slow but healthy path, or one whose RTT just rose above its
-estimate, from being mistaken for a lost one. (Whatever the counting, the
-first check after such a cut is not sent before 6 s − RTT and not counted
-before its deadline 2 × RTT + 200 ms, so no detection is within 10 s above an
-RTT of 3.8 s without checking a silent healthy pair more often than every
-4–6 s.)
+ping is not answered yet), so the fifth check is sent 3.6 s later, 9.6 s −
+RTT after the cut. No check counts as unanswered when it is sent or before
+its answer could have come back: the first at its RTT-based deadline D
+(`consentResponseTimeoutMs`: 500 ms for a measured RTT up to 150 ms, 1 s
+while the RTT is unknown, `2 × RTT + 200 ms` above), a check sent once one
+already counted at libwebrtc's conservative estimate `2 × RTT` (at least
+100 ms, at most D). A check whose deadline passes after a check sent later
+was answered is not counted (it says nothing about the path any more). So
+the slowest detection is 9.6 s + RTT after the cut (fake-timer matrix:
+within 10 s up to an RTT of 400 ms; 10.8 s at 1.2 s, 11.3 s at 1.7 s), and
+four lost checks followed by one answered in time never make the pair
+`disconnected`. That is also what keeps a slow but healthy path, or one
+whose RTT just rose above its estimate, from being mistaken for a lost one.
+(A worst case within 10 s on slower paths would need checking a silent
+healthy pair more often than every 4–6 s, or counting checks before their
+answer could come back.)
 Inside failover's scope silence shortens it to about 7 s. The 5 unanswered checks and 5 s thresholds are `IceOptions.failover`.
 
 - Only consent responses make the pair writable. Media or data silence never

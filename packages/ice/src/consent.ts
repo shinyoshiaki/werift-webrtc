@@ -360,10 +360,10 @@ export class ConsentFreshness {
         // WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL makes the
         // pacing weak already, before its RTT-based deadline, as libwebrtc
         // pings a connection whose ping is not answered yet: the checks that
-        // tell a lost path start right after the first one, so the slowest
-        // detection stays within 10 s up to an RTT of 1.7 s. A healthy
-        // high-RTT path only sends a check every 900 ms until the first
-        // answer, then goes back to the consent interval.
+        // tell a lost path start right after the first one (the fifth is
+        // sent 3.6 s after it). This only paces checks, it counts none. A
+        // healthy high-RTT path only sends a check every 900 ms until the
+        // first answer, then goes back to the consent interval.
         if (
           !hooks!.shortenBySilence() &&
           lastCheckWaits(pair, liveness.lastResponse)
@@ -462,25 +462,25 @@ export class ConsentFreshness {
           // once the RTT rose above it, and the estimate is only updated by
           // a response it took.
           // Once a check of the pair went unanswered (weak), the next ones
-          // are counted by the next check's turn at the latest: the RTT-based
+          // are counted at libwebrtc's conservative RTT estimate (2 × RTT,
+          // at least 100 ms; at most the RTT-based deadline): the RTT-based
           // deadline keeps the pair from being suspected at the first miss,
-          // it does not make each further miss wait for it again.
-          // It is still no sooner than the latest RTT + 200 ms: a check is
-          // not counted before its answer could have come back, so a path
-          // whose RTT is above the weak interval is not counted unwritable
-          // check by check.
-          // Test: tests/ice/link-monitor.test.ts "a healthy high-RTT path"
-          const rttTimeout = hooks?.liveness(nominated)?.unanswered
-            ? Math.min(
-                consentResponseTimeoutMs(nominated.rtt),
-                Math.max(
-                  WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL,
-                  nominated.rtt !== undefined && nominated.rtt > 0
-                    ? Math.round(nominated.rtt * 1000) + 200
-                    : 0,
-                ),
-              )
-            : consentResponseTimeoutMs(nominated.rtt);
+          // it does not make each further miss wait for it again. A check is
+          // still never counted before its answer could have come back, and
+          // never when it is sent: an answer within 2 × RTT keeps it from
+          // counting at all. Checks sent before the first one counted keep
+          // the RTT-based deadline (the RTT may have risen above the
+          // estimate).
+          // Test: tests/ice/link-monitor.test.ts "a healthy high-RTT path",
+          // "four lost checks"
+          const rttTimeout =
+            hooks?.liveness(nominated)?.unanswered &&
+            nominated.rtt !== undefined
+              ? Math.min(
+                  consentResponseTimeoutMs(nominated.rtt),
+                  Math.max(100, Math.round(nominated.rtt * 2000)),
+                )
+              : consentResponseTimeoutMs(nominated.rtt);
           const responseTimeout = CONSENT_TIMEOUT * 1000;
           const requestStartedAt = performance.now();
           let countedUnanswered = false;
@@ -509,51 +509,12 @@ export class ConsentFreshness {
             }
             pendingChecks.delete(pendingCheck);
             hooks.unanswered(nominated);
-            // This count leaves one check missing to tell the pair
-            // unwritable: the newest check still in flight completes it now,
-            // as a check sent at this point would (`sendEarly`), instead of
-            // waiting for the next check's turn. Every other check counted
-            // at its own deadline; an answer to any of them ends the count
-            // (`responded`).
-            // Test: tests/ice/link-monitor.test.ts "worst-case timing"
-            const liveness = hooks.liveness(nominated);
-            if (
-              liveness &&
-              liveness.unanswered === hooks.thresholds().unwritableMinChecks - 1
-            ) {
-              let newest: { sentAt: number; count: () => void } | undefined;
-              for (const check of pendingChecks) {
-                if (
-                  check.pairId === pairId &&
-                  (!newest || check.sentAt > newest.sentAt)
-                ) {
-                  newest = check;
-                }
-              }
-              newest?.count();
-            }
             wake();
           };
           const pendingCheck = {
             pairId,
             sentAt: requestSentAt,
             count: () => countUnanswered(),
-          };
-          // The check that would be the last one needed to tell the pair
-          // unwritable counts when it is sent, not only at its own deadline:
-          // the earlier ones already went unanswered past their RTT-based
-          // deadlines, and libwebrtc counts every ping sent. A response to
-          // it still ends the count (`responded`). Without this the slowest
-          // detection exceeds 10 s by that last deadline.
-          const sendEarly = () => {
-            const liveness = hooks?.liveness(nominated);
-            if (
-              liveness &&
-              liveness.unanswered > 0 &&
-              liveness.unanswered >= hooks!.thresholds().unwritableMinChecks - 1
-            ) {
-              countUnanswered();
-            }
           };
           // The deadline timer and its abort listener live only while the
           // request is in flight (the signal is shared by the session's
@@ -575,7 +536,6 @@ export class ConsentFreshness {
               deadline = undefined;
               countUnanswered();
             }, rttTimeout);
-            sendEarly();
             // The next check's turn follows this one being in flight.
             nextConsentAt = failoverDueAt(nominated);
           }

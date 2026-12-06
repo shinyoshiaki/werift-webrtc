@@ -89,17 +89,18 @@ describe("link monitor: the selected pair's loss in every mode", () => {
    * The slowest detection: the cut comes right after an answer and the next
    * check waits the longest consent interval (1.2 × 5 s after the answered
    * check was sent, 6 s − RTT after the cut). From there the checks come
-   * every 900 ms, the unanswered one before its RTT-based deadline D
-   * (`consentResponseTimeoutMs`) too. Each check counts at its own deadline
-   * (D, or max(900 ms, RTT + 200 ms) for one sent once a check counted), and
-   * the one that completes the 5 counts as soon as the other 4 did: 9.6 s
-   * (RTT under 150 ms), 9.2 s (1.2 s), 9.8 s (1.5 s and 1.7 s) at most. From
-   * an RTT of 1.8 s it grows past 10 s (10.7 s), documented in the README.
+   * every 900 ms, so the fifth one is sent 3.6 s later (9.6 s − RTT after the
+   * cut). No check counts when it is sent or before its answer could have
+   * come back: the first at its RTT-based deadline D
+   * (`consentResponseTimeoutMs`), the ones sent after a count at 2 × RTT (at
+   * least 100 ms, at most D). The fifth counts 9.6 s + RTT after the cut at
+   * the latest, within 10 s up to an RTT of 400 ms (ticket D4). Slower paths:
+   * "slow path" below.
    */
   test.each(
     cases.flatMap((c) =>
       [0.001, 0.999].flatMap((random) =>
-        [0, 1200, 1500, 1700].map((responseDelayMs) => ({
+        [0, 150, 400].map((responseDelayMs) => ({
           name: `${c.name}, random ${random}, response ${responseDelayMs} ms`,
           config: c.config,
           random,
@@ -111,15 +112,9 @@ describe("link monitor: the selected pair's loss in every mode", () => {
     "worst-case timing ($name): disconnected within 10 s of a cut right after an answer",
     async ({ config, random, responseDelayMs }) => {
       vi.spyOn(Math, "random").mockReturnValue(random);
-      // Arrange: ハーネスが接続できる RTT (1.5 s まで) で接続し、それより大きい RTT は接続後に上げて推定を追いつかせる。
-      const h = await createLinkMonitorHarness(config, {
-        responseDelayMs: Math.min(responseDelayMs, 1500),
-      });
+      // Arrange: 指定の応答遅延 (RTT) で接続し、RTT の推定を落ち着かせる。
+      const h = await createLinkMonitorHarness(config, { responseDelayMs });
       await vi.advanceTimersByTimeAsync(10_000);
-      if (responseDelayMs > 1500) {
-        h.protocols[0].responseDelayMs = responseDelayMs;
-        await vi.advanceTimersByTimeAsync(20_000);
-      }
 
       try {
         // Act: 応答の直後に経路を切り、disconnected まで進める。
@@ -129,7 +124,7 @@ describe("link monitor: the selected pair's loss in every mode", () => {
           15_000,
         );
 
-        // Assert: 最後の応答から 5 s 以上たち、乱数の上限・RTT 1.7 s までの高 RTT でも経路断から 10 s 以内に disconnected になる。
+        // Assert: 最後の応答から 5 s 以上たち、乱数の上限でも RTT 400 ms までは経路断から 10 s 以内に disconnected になる。
         if (responseDelayMs > 0) {
           expect(h.selection.rtt).toBe(responseDelayMs / 1000);
         }
@@ -143,17 +138,17 @@ describe("link monitor: the selected pair's loss in every mode", () => {
   );
 
   /**
-   * Above an RTT of 1.7 s the 10 s target does not hold (the ticket's
-   * accepted requirement): no check counts before its deadline
-   * 2 × RTT + 200 ms, and the first check after the cut is sent 6 s − RTT
-   * after it, so the first count is 6.2 s + RTT after the cut at the latest
-   * and the other 4 follow within 4 × 900 ms. The path still becomes
-   * `disconnected` before consent expires.
+   * Above an RTT of 400 ms the 10 s target does not hold (ticket D4): the
+   * fifth check is sent 9.6 s − RTT after the cut and counts no sooner than
+   * its answer could come back (2 × RTT), 9.6 s + RTT after the cut at the
+   * latest (inside failover's scope the first count, at 6.2 s + RTT, and
+   * four more 900 ms apart bound it: 9.8 s + RTT). The path still becomes
+   * `disconnected` long before consent expires.
    */
   test.each(
     cases.flatMap((c) =>
       [0.001, 0.999].flatMap((random) =>
-        [2000, 3000].map((responseDelayMs) => ({
+        [700, 1200, 1700, 2000, 3000].map((responseDelayMs) => ({
           name: `${c.name}, random ${random}, response ${responseDelayMs} ms`,
           config: c.config,
           random,
@@ -162,12 +157,12 @@ describe("link monitor: the selected pair's loss in every mode", () => {
       ),
     ),
   )(
-    "slow path ($name): disconnected within 6.2 s + RTT + 3.6 s of a cut right after an answer, before failed",
+    "slow path ($name): disconnected within 9.8 s + RTT of a cut right after an answer, before failed",
     async ({ config, random, responseDelayMs }) => {
       vi.spyOn(Math, "random").mockReturnValue(random);
-      // Arrange: RTT 1.5 s で接続し、接続後に応答遅延を上げて RTT の推定を追いつかせる。
+      // Arrange: ハーネスが接続できる RTT (1.5 s まで) で接続し、それより大きい RTT は接続後に上げて推定を追いつかせる。
       const h = await createLinkMonitorHarness(config, {
-        responseDelayMs: 1500,
+        responseDelayMs: Math.min(responseDelayMs, 1500),
       });
       await vi.advanceTimersByTimeAsync(10_000);
       h.protocols[0].responseDelayMs = responseDelayMs;
@@ -181,12 +176,12 @@ describe("link monitor: the selected pair's loss in every mode", () => {
           20_000,
         );
 
-        // Assert: RTT の推定が追いつき、failed より先に disconnected になる。最後の応答から 5 s 以上で、経路断から 6.2 s + RTT + 3.6 s (時計の刻み 300 ms を含む) 以内。
+        // Assert: RTT の推定が追いつき、failed より先に disconnected になる。最後の応答から 5 s 以上で、経路断から 9.8 s + RTT (時計の刻み 300 ms を含む) 以内。
         expect(h.selection.rtt).toBe(responseDelayMs / 1000);
         expect(h.states[0]?.state).toBe("disconnected");
         expect(h.states[0].at - lastAnsweredAt(h)).toBeGreaterThanOrEqual(5000);
         expect(h.states[0].at - cutAt).toBeLessThanOrEqual(
-          6200 + responseDelayMs + 3600 + 300,
+          9800 + responseDelayMs + 300,
         );
       } finally {
         await h.connection.close();
@@ -512,6 +507,74 @@ describe("link monitor: out of failover's scope", () => {
         expect(after[0].answered).toBe(false);
         expect(after.slice(1).some((request) => request.answered)).toBe(true);
         // Assert: 後続の check は自身の応答期限より前に未応答と数えられず、disconnected にならない。
+        expect(h.states).toEqual([]);
+        expect(h.connection.state).toBe("connected");
+      } finally {
+        await h.connection.close();
+      }
+    },
+  );
+
+  test.each(
+    cases.flatMap((c) =>
+      [0, 300, 1200].map((responseDelayMs) => ({
+        name: `${c.name}, response ${responseDelayMs} ms`,
+        config: c.config,
+        responseDelayMs,
+      })),
+    ),
+  )(
+    "four lost checks, the fifth answered in time ($name): the fifth is not counted when it is sent or before its answer could come back, no disconnected",
+    async ({ config, responseDelayMs }) => {
+      vi.spyOn(Math, "random").mockReturnValue(0.999);
+      const liveness = (
+        h: Awaited<ReturnType<typeof createLinkMonitorHarness>>,
+      ) =>
+        (
+          h.connection as unknown as {
+            failover: {
+              livenessOf(
+                pair: CandidatePair,
+              ): { unanswered: number } | undefined;
+            };
+          }
+        ).failover.livenessOf(h.selection);
+      // Arrange: 指定の応答遅延で接続し、RTT の推定を落ち着かせる。
+      const h = await createLinkMonitorHarness(config, { responseDelayMs });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(h.states).toEqual([]);
+
+      try {
+        // Act: consent 応答の直後から、次の 4 回の check だけを落とし (5 回目以降は同じ遅延で応答される)、100 ms ごとに未応答数を見ながら 40 s 進める。
+        const answered = () =>
+          h.requestsTo(h.selection).filter((request) => request.answered)
+            .length;
+        const before = answered();
+        while (answered() === before) await vi.advanceTimersByTimeAsync(10);
+        const lastAnswerAt = Date.now();
+        let index = 0;
+        h.protocols[0].dropRequest = () => index++ < 4;
+        let maxUnanswered = 0;
+        for (let t = 0; t < 40_000; t += 100) {
+          await vi.advanceTimersByTimeAsync(100);
+          maxUnanswered = Math.max(maxUnanswered, liveness(h)?.unanswered ?? 0);
+        }
+
+        // Assert: 4 回の check は失われ、5 回目は最後の応答から 5 s 以上たってから送られて応答されている (判定の時間条件は満たしている)。
+        const after = h.requestsTo(h.selection).slice(-index);
+        expect(after.slice(0, 4).map((r) => r.answered)).toEqual([
+          false,
+          false,
+          false,
+          false,
+        ]);
+        expect(after[4].answered).toBe(true);
+        expect(after[4].at - lastAnswerAt).toBeGreaterThanOrEqual(
+          5000 - responseDelayMs,
+        );
+        // Assert: 未応答は数えられるが 5 回には届かず、disconnected → connected のばたつきが起きない。
+        expect(maxUnanswered).toBeGreaterThan(0);
+        expect(maxUnanswered).toBeLessThan(5);
         expect(h.states).toEqual([]);
         expect(h.connection.state).toBe("connected");
       } finally {
