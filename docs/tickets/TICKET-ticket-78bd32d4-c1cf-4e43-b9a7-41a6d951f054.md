@@ -48,7 +48,7 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 ### 2A.2 実装内容
 
 1. 上の 7 か所の `playwright` を `^1.65.2` にする（mediasoup interop も固定の `1.65.2` にそろえる。固定にしている理由が AGENTS.md / README にあれば従い、なければ他と同じ範囲指定にする）。各 lock を更新する（AGENTS.md Do 10 の `npm install --prefer-offline --no-audit --no-fund --no-update-notifier`）。lock の差分は `playwright` / `playwright-core` に限る。
-   - **結果（7.1 / 7.6）**: 6 か所は `^1.65.2` に更新した。mediasoup interop は submodule 側にコミット `2813127`（ブランチ `ticket/78bd32d4-c1cf-4e43-b9a7-41a6d951f054`、固定の `1.65.2`、lock の差分は `playwright` / `playwright-core` と、playwright 1.65 が外した optional dependency `fsevents` の項目だけ）を作り、検証した。固定の版にしたのは、fixture の依存がすべて固定の版で宣言されているため。submodule の push はコンテナのエージェントには権限がなく（ssh がなく、`ticket push` は親リポジトリのチケットブランチ専用）、未 push のコミットを gitlink に指定すると CI の `git submodule update --init` やほかの worktree・develop へのマージで submodule を取得できなくなる。そのため、親リポジトリの gitlink の更新は、利用者が push した後の作業とする（7.6）。
+   - **結果（7.1 / 7.6）**: 6 か所は `^1.65.2` に更新した。mediasoup interop は submodule 側にコミット `2813127`（ブランチ `ticket/78bd32d4-c1cf-4e43-b9a7-41a6d951f054`、固定の `1.65.2`、lock の差分は `playwright` / `playwright-core` と、playwright 1.65 が外した optional dependency `fsevents` の項目だけ）を作り、検証した。固定の版にしたのは、fixture の依存がすべて固定の版で宣言されているため。submodule の push はコンテナのエージェントには権限がなく（ssh がなく、`ticket push` は親リポジトリのチケットブランチ専用）、未 push のコミットを gitlink に指定すると CI の `git submodule update --init` やほかの worktree・develop へのマージで submodule を取得できなくなる。そのため、親リポジトリの gitlink の更新は push の後に回した。その後、利用者が push 権限を与えたので、submodule のブランチを push し、gitlink を `2813127` に更新した（7.6、7.7）。
 2. `npm run install:browsers`（ルート）と `cd e2e && npx playwright install firefox` で新しいブラウザを入れる。ハーネスごとのキャッシュ（`*/browsers-path.js`、`ensure-browser.js`）が新しい revision を入れることを確認する。
 3. **最初に、werift の変更なし（パート 0 だけ）で全ブラウザ系スイートを回し**、ブラウザの更新だけで起きる差分を洗い出す。
    - Chrome: `npm run e2e`、DTLS スイート（`cd e2e && npm run dtls:prod` 相当）、SPED スイート（`npm run sped:ci`。`e2e/tests/dtls/chromiumLaunch.ts` の `--force-fieldtrials=WebRTC-IceHandshakeDtls/Enabled/` が Chromium 159 でも効くこと）。
@@ -282,7 +282,7 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 ## 5. 完了条件
 
 ### パート 0（Playwright）
-- [x] 7 か所の `playwright` が 1.65.2（またはこのチケットの実装時点の最新）になり、各 lock の差分が `playwright` / `playwright-core` に限られている。vitest は 5.0.5 のまま。親リポジトリの 6 か所は `^1.65.2` に更新済み（7.1）。mediasoup interop は submodule 側のコミット `2813127` で 1.65.2 に更新・検証済み（lock の差分は `playwright` / `playwright-core` と、playwright が外した `fsevents` だけ）。親の gitlink の更新は push 待ち（7.6）。
+- [x] 7 か所の `playwright` が 1.65.2（またはこのチケットの実装時点の最新）になり、各 lock の差分が `playwright` / `playwright-core` に限られている。vitest は 5.0.5 のまま。親リポジトリの 6 か所は `^1.65.2` に更新済み（7.1）。mediasoup interop は submodule 側のコミット `2813127` で 1.65.2 に更新・検証済み（lock の差分は `playwright` / `playwright-core` と、playwright が外した `fsevents` だけ）。submodule のブランチは push 済みで、親の gitlink は `2813127` に更新済み（7.7）。
 - [x] 新しいブラウザで各ブラウザ系スイートを実行し、結果（新たな失敗・skip の見直し）をチケットに記録している。落ちたものは直すか、理由を付けて別チケットに切り出している。Chrome（通常 / DTLS / SPED）、Firefox、examples、rtp browser、ice-server chrome-e2e、turn-loopback chrome-e2e の 6 系統は、werift の変更を入れる前に実行した（7.1）。mediasoup interop は、werift の変更を含む `9665ce9f6` に対して 1.65.2 / Chromium 159 で実行し、type / small 7 / interop 27 / browser 10 がすべて pass した（7.6）。mediasoup interop は werift の変更前の状態では実行していない。
 - [x] Firefox 159 の記録（`npm run firefox:record`）を `e2e/firefox-runs/` にコミットしている。
 - [x] ブラウザの版を書いている現行のドキュメント・コメント（2A.2 の 5）が新しい版に更新されている。
@@ -333,7 +333,7 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 
 ### 7.1 パート 0（Playwright 1.65.2）
 - 6 か所（ルート、`e2e`、`examples/e2e`、`packages/ice-server/chrome-e2e`、`examples/turn-loopback/chrome-e2e`、`packages/rtp/browser-e2e`）の `playwright` を `^1.65.2` にした。lock の差分は `playwright` / `playwright-core` だけ。vitest は 5.0.5 のまま。
-- **mediasoup interop（`integration/werift-mediasoup-interop`）**: git submodule（別リポジトリ `werift-mediasoup-interop`）で、更新には submodule 側のコミットと push が必要。実施時点では submodule の push 権限がないため見送った。その後、7.6 で submodule 側のコミット（`2813127`）と検証を行った。push と親の gitlink の更新は利用者の作業として残る（7.6）。
+- **mediasoup interop（`integration/werift-mediasoup-interop`）**: git submodule（別リポジトリ `werift-mediasoup-interop`）で、更新には submodule 側のコミットと push が必要。実施時点では submodule の push 権限がないため見送った。その後、7.6 で submodule 側のコミット（`2813127`）と検証を行った。push と親の gitlink の更新は、利用者が push 権限を与えた後に行った（7.7）。
   - `test:browser` の起動フラグ（Node.js 26 で削除された `--experimental-transform-types`）の更新は、Node 26 対応という別作業とする（CI の mediasoup-interop job もコンテナも Node 24 で、このチケットの検証には影響しない）。
 - 使ったブラウザ: Playwright Chromium 159.0.8154.6（DTLS / SPED スイート、examples など）、Chrome スイートは `ensure-google-chrome.sh` の Google Chrome 158、Playwright Firefox 159.0（firefox-1572）。
 - **werift の変更なし（`596c50526` + Playwright の更新だけ、一時 worktree）の結果**:
@@ -441,8 +441,17 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
   - 環境上の注意: このコンテナの python3 には pip がなく、`mediasoup-legacy`（3.19.2）は prebuilt worker がないのでソースからビルドする。通常の `npm install` は postinstall で失敗するため、`npm install --ignore-scripts` の後に `node_modules/mediasoup` で `node npm-scripts.mjs postinstall`（prebuilt を取得）、`node_modules/esbuild` で `node install.js`、`node_modules/mediasoup-legacy` で `PYTHONPATH=<get-pip.py --target で入れた pip> node npm-scripts.mjs postinstall`（worker をビルド）を実行した。CI（ubuntu-latest、pip あり）では通常の `npm ci` で済む。
 - **push と gitlink の更新をしなかった理由**: コンテナからは push できない（github.com は ssh に書き換えられているが ssh がない。IDE の push 転送 `ticket push` は親リポジトリのチケットブランチ専用で、利用者が git-policy で許可したときだけ使える）。未 push のコミットを gitlink に指定すると、CI の `git submodule update --init` と、ほかの worktree や develop へのマージで submodule を取得できなくなる。
 - **利用者に必要な残り作業**:
+  （この 4 項目はすべて 7.7 で実施した）
   1. ホスト側で submodule のブランチを push する: `git -C integration/werift-mediasoup-interop push origin ticket/78bd32d4-c1cf-4e43-b9a7-41a6d951f054`
   2. 親リポジトリで gitlink を更新してコミットする: `git -C integration/werift-mediasoup-interop checkout 28131272274a972b4af9ccf60b06e097387cfa08 && git add integration/werift-mediasoup-interop && git commit -m "build: bump werift-mediasoup-interop to Playwright 1.65.2"`
   3. CI の `mediasoup-interop` job が通ることを確かめる。
   4. submodule 側のブランチを、submodule のリポジトリの develop にマージする。
-- changelog: このリリースでは親リポジトリの fixture の版は変わらないので、記述は足していない。
+- changelog: fixture（テスト基盤）の更新で、werift の利用者に見える変更ではないので、記述は足していない。
+
+### 7.7 submodule の push と gitlink の更新（2026-12-06）
+利用者が push 権限を与えたので、7.6 の残り作業をホスト側で行った。
+1. submodule のブランチ `ticket/78bd32d4-c1cf-4e43-b9a7-41a6d951f054`（`2813127`）を `werift-mediasoup-interop` の origin に push した。
+2. 親リポジトリの gitlink を `63bc5d5` → `2813127` に更新し、`c04b02d6f`（"build: bump werift-mediasoup-interop to Playwright 1.65.2"）としてコミットした。
+3. 親のチケットブランチを origin に push し、`nodejs.yml` を `workflow_dispatch` で実行した（run `47608614283`、HEAD `c04b02d6f`）。`mediasoup-interop (24.x)` job は success。CI は submodule を `2813127` で取得し（`git submodule update --init`）、Node v24.22.3 で `npm ci` → type → test:small 7/7 → test:interop 27/27 → test:browser 10/10 が pass した。同じ run の `build (24.x)`・`build (26.x)`・`firefox-e2e`・`DTLS 1.3 BoringSSL interop (P0)` もすべて success で、run 全体が success。
+4. CI が通った後、submodule の develop を `63bc5d5` → `2813127` に fast-forward した（merge commit なし）。
+

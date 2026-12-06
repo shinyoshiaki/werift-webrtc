@@ -205,7 +205,7 @@ ide:
 
 ### 3.5 Playwright 1.65.2 と E2E
 
-- 親リポジトリの 6 か所の `playwright` を `^1.65.2` に更新しました（package.json と各 lock）。7 か所目の mediasoup interop（git submodule）は、submodule 側にコミット `2813127`（ブランチ `ticket/78bd32d4-c1cf-4e43-b9a7-41a6d951f054`、固定の `1.65.2`）を作りました。werift の変更を含む `9665ce9f6` に対して、type / test:small 7 / test:interop 27 / test:browser 10 がすべて pass しています。親の gitlink の更新は、利用者による submodule の push の後です（5 節、チケット 7.6）。
+- 親リポジトリの 6 か所の `playwright` を `^1.65.2` に更新しました（package.json と各 lock）。7 か所目の mediasoup interop（git submodule）は、submodule 側にコミット `2813127`（ブランチ `ticket/78bd32d4-c1cf-4e43-b9a7-41a6d951f054`、固定の `1.65.2`）を作りました。werift の変更を含む `9665ce9f6` に対して、type / test:small 7 / test:interop 27 / test:browser 10 がすべて pass しています。その後 submodule のブランチを push し、親の gitlink を `2813127` に更新しました（`c04b02d6f`）。CI の `mediasoup-interop` job もこの gitlink で通っています（チケット 7.7）。
 - Firefox 159 は既定で hybrid の share を送らないため、E2E の期待値を更新しました: [e2e/tests/datachannel/hybridKeyExchange.test.ts](review-file:e2e/tests/datachannel/hybridKeyExchange.test.ts)。werift が client の `hybrid-preferred` は x25519 になります。
 
 ### 3.6 移行ガイドの書き直し（ユーザー依頼）
@@ -227,7 +227,6 @@ ide:
 - **SPED の判定は SDP に依存**: 相手が SPED に対応していても SDP で広告しなければ、HRR の往復が残ります。逆に、広告していても ICE が relay の pair を選ぶと、2 share の CH1 は TURN 経由で direct に送られます（2.4）。
 - **公開 API**: `keyShareGroups`（werift-dtls）が増えました。順序の制約があるので、逆順を渡すと constructor が throw します（このチケットで足したオプションなので既存利用者はいません）。
 - **ACK の厳格化**: 断片を 1 つでも捨てたレコードは ACK しません。相手が再送を続ける間、再処理されます。
-- **mediasoup interop の gitlink が未更新**: submodule 側のコミット `2813127` は push されていません（コンテナから push できないため）。未 push のコミットを gitlink に指定すると CI の submodule 取得が壊れるので、親リポジトリの gitlink は `63bc5d5`（Playwright 1.55.1）のままです。利用者が submodule のブランチを push し、gitlink を `2813127` に更新して、CI の `mediasoup-interop` job を確かめる必要があります（チケット 7.6）。
 - **changelog**: v0.29.4 は未リリースとして節を書き直しました。マージ前に、v0.29.4 が公開済みになっていないか確認してください。
 - **残余リスク（変更なし）**: 拒否した暗号化レコードが 64 件の replay window の外に出た後の同番号再送、送信元 65 以上の先行受信量が予算に入らないこと、epoch 0 の枠の先取りと 30 秒失効。別件として、DTLS 1.3 の再送がレコード番号を振り直さないため、64 レコードを超えるフライトで前半のレコードを失うと止まる問題があります（別チケット候補、チケット 7.2）。
 
@@ -262,6 +261,6 @@ ide:
 **未実施**
 
 - wolfSSL の実機で、HRR 後の断片化された CH2 を受け付けるか。
-- mediasoup interop を werift の変更前の状態で実行すること（1.65.2 での実行は werift の変更を含む `9665ce9f6` に対してだけ）と、gitlink を更新した後の CI の `mediasoup-interop` job（submodule の push 待ち）。
+- mediasoup interop を werift の変更前の状態で実行すること（1.65.2 での実行は werift の変更を含む `9665ce9f6` に対してだけ）。gitlink 更新後の CI の `mediasoup-interop` job は実施済み（run `47608614283`、チケット 7.7）。
 - 実環境の TURN over TCP/TLS（UDP 遮断網、MTU の小さい経路、coturn など）と、Pion の DTLS server が断片化 CH1 を受け付けるか。
 - SPED / TURN の変更後の Chrome E2E 全件・Firefox・BoringSSL の再実行。
