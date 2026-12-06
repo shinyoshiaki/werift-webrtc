@@ -1034,7 +1034,7 @@ export const CYCLE_TEMPLATES: CycleTemplate[] = [
     // A "standard" offer announces the new BUNDLE owner while it gathers
     // (negotiation.trickling) and replays the gathering events it held
     // (negotiation.heldGatheringEvents); the answer commits it.
-    name: "background BUNDLE split and merge",
+    name: "standard-mode BUNDLE split and merge",
     fixedOnly: true,
     ops: (x, y) => [
       [x, "gatheringCompletion", { mode: "standard" }],
@@ -1046,7 +1046,7 @@ export const CYCLE_TEMPLATES: CycleTemplate[] = [
     ],
   },
   {
-    name: "background BUNDLE split offer rolled back on both sides",
+    name: "standard-mode BUNDLE split offer rolled back on both sides",
     fixedOnly: true,
     ops: (x, y) => [
       [x, "gatheringCompletion", { mode: "standard" }],
