@@ -39,7 +39,7 @@
 | `src/client.ts:935-944` `sendDualNegotiationClientHello` | dual-stack（`[1.3, 1.2]`）の ClientHello の 1.2 suite を直書き | `CipherSuiteList` を使う |
 | `src/client.ts:1076-1093` `classifyProbingServerHello` | dual の ServerHello の判定で、既知の 1.2 suite を直書き（ほかは `drop`） | `CipherSuiteList.includes(sh.cipherSuite)` にする |
 | `src/engine/v1_3/flight/client/flight1.ts:47-52` | 1.3 engine が送る dual の CH-A の 1.2 suite を直書き | `CipherSuiteList` を使う |
-| `src/flight/server/commitClientHello.ts:138-150` | 1.2 server の suite 選択。証明書の署名アルゴリズムで AES-GCM の 1 つを決め、client が提示していなければ `dtls cipher suite negotiation failed` | 3.2 の方針で ChaCha へのフォールバックを足す |
+| `src/flight/server/commitClientHello.ts:138-150` | 1.2 server の suite 選択。証明書の署名アルゴリズムで AES-GCM の 1 つを決め、client が提示していなければ `dtls cipher suite negotiation failed` | 3.2（確定）: 鍵種別ごとに AES-GCM → ChaCha の順で、client が提示した最初の suite を選ぶ |
 
 - 1.2 client は ServerHello の `cipherSuite` をそのまま `cipher.cipherSuite` に入れ（`src/flight/client/flight5.ts:536-542`）、Flight5 の前に `createCipher` する（`flight5.ts:429`）。server 側は `flight6.ts:357`。
 - PRF の鍵導出（`prfEncryptionKeys`）は `keyLength` / `ivLength` / `nonceLength` を引数に取るので、ChaCha の値（key 32、fixed IV 12）をそのまま使える（RFC 7905 §2: `SecurityParameters.fixed_iv_length = 12`、`record_iv_length = 0`）。
@@ -81,11 +81,32 @@
 - **client（1.2 専用 / dual / 1.3 engine の CH-A）**: 提示順は `[ECDSA-AES128GCM, RSA-AES128GCM, ECDSA-ChaCha, RSA-ChaCha]`（PR と同じ）。3 か所の直書きを `CipherSuiteList` に統一し、dual の判定（`classifyProbingServerHello`）も同じリストで行う。
   - dual-stack + hybrid の cookie ClientHello が mtu 内の 1 datagram に収まること（親チケット 7.5、実測 185 B）は、suite が 4 B 増えても保たれる。`self13_hybrid.test.ts` の該当テストで確認する。
   - 1.3 server の CH1 / CH2 の一致検査（`engine/v1_3/flight/server/flight2.ts:208-209`、cipherSuites の配列比較）は、CH1 と CH2 が同じリストを使う限り影響しない。
-- **server（`commitClientHello.ts`）**: **推奨: AES-GCM を優先し、client が AES-GCM（証明書の鍵種別に合うもの）を提示していないときだけ、同じ鍵種別の ChaCha を選ぶ。**
-  - 理由: (1) 既定の交渉結果を変えない（werift 同士・ブラウザとは AES-GCM のまま）。(2) ChaCha しか提示しない client（PR の動機と同じ種類の組み込み機器が client になる場合）とも接続できる。(3) werift server で ChaCha を通す経路ができ、OpenSSL `s_client -cipher ...` で両ロールの相互運用を自動テストできる。
-  - どちらもなければ従来どおり `dtls cipher suite negotiation failed`（ICE の認証済み経路では `handshake_failure`）。
-  - server を変えない選択肢（PR の範囲）もある。その場合は README に「server は AES-GCM だけを選ぶ」と書く。実装時にどちらにするかを決めて記録する。
+- **server（`commitClientHello.ts`）→ 確定: server の優先順位で選ぶ。AES-GCM を優先し、client が AES-GCM を提示していないときだけ ChaCha を選ぶ。**（下の「server の方針の検討」を参照）
+  - 選び方（`validateAndNegotiateClientHello`、`commitClientHello.ts:138-150` の置き換え）:
+    1. 証明書の署名アルゴリズム（`cipher.signatureHashAlgorithm.signature`）から、その鍵種別の suite を優先順に並べる。ECDSA → `[0xC02B, 0xCCA9]`、RSA → `[0xC02F, 0xCCA8]`。
+    2. その順で、client の `cipherSuites` にある最初の suite を選ぶ。**client の提示順は見ない**（現在の動作と同じ。server の優先順位で決める）。
+    3. どれもなければ従来どおり `dtls cipher suite negotiation failed`（ICE の認証済み経路では `handshake_failure`、`server.ts:441-465`）。鍵種別の合わない suite（ECDSA 証明書に対する `0xCCA8` など）は選ばない。
+  - 鍵種別ごとの表は `const.ts` か `commitClientHello.ts` に読み取り専用の定数（`Object.freeze` / `as const`）として置き、`signatureAlgorithmForSuite`（client の検証）と同じ対応を使う。可能なら「suite → 鍵種別」の表を 1 つにして、server の選択と client の検証の両方から引く（対応がずれないように）。
+  - 動作の変化: **今まで接続できていた組み合わせの交渉結果は変わらない**。AES-GCM を提示する client には、今までどおり同じ AES-GCM を選ぶ。変わるのは、今まで `negotiation failed` で失敗していた「鍵種別に合う ChaCha は提示し、AES-GCM は提示しない client」だけで、それが接続できるようになる。
+  - 呼び出し経路: DTLS 1.2 の server（1.2 専用、および dual server が 1.2 を選んだ場合）はどちらも `server.ts:441` の `commitClientHelloToAssociation` → `validateAndNegotiateClientHello` を通るので、変更はこの 1 か所で済む。DTLS 1.3 の engine の suite 検査（`engine/v1_3/flight/server/flight4.ts:143`、`0x1301` の有無）は変えない。
+  - server が ChaCha を選んだ後の処理は suite に依存しない: ServerKeyExchange の署名は証明書の鍵で作り、鍵は `flight6.ts:357` の `createCipher(cipher.cipherSuite)` で作る。`createCipher` に ChaCha の case があれば足りる。
 - 公開オプション（suite の順序・制限）は**足さない**。必要が出たら別チケットにする。
+
+#### server の方針の検討（未確定事項 1 の解消）
+
+| 案 | 内容 | 既存の交渉結果 | ChaCha だけを提示する client | テスト | 判断 |
+| --- | --- | --- | --- | --- | --- |
+| A | server は AES-GCM だけを選ぶ（PR の範囲） | 不変 | 接続できない | client 側だけ | 採らない |
+| **B** | **server の優先順位: AES-GCM → ChaCha（鍵種別ごと）** | **不変** | **接続できる** | **両ロールを OpenSSL で自動テスト** | **採用** |
+| C | client の提示順に従う（BoringSSL の既定と同じ） | **変わりうる** | 接続できる | 両ロール | 採らない |
+
+- **B を採る理由**
+  1. 案 A に比べて、今まで成功していた交渉の結果を変えずに、失敗していたケースだけを救う。werift 同士・ブラウザとの接続は AES-GCM のまま。
+  2. werift は client として ChaCha を提示するようになる。server だけ ChaCha を受け付けないと、werift の 2 つのロールで対応する suite が食い違う。README に「client は提示するが server は選ばない」と例外を書くことになる。
+  3. PR の動機（mbedTLS 系の組み込み機器）は werift が client の場合だが、同じ種類の機器が DTLS client になる構成（機器から werift の server へつなぐ）もある。
+  4. `validateAndNegotiateClientHello` は association を書き換えない純粋な関数（`commitClientHello.ts:37-41` の JSDoc）なので、ClientHello を組み立てるだけの表駆動のユニットテストで選択を固定できる。両ロールの実際の ChaCha の経路は OpenSSL `s_client -cipher` で自動テストできる。werift 同士では ChaCha だけの ClientHello を作れない（Finished の transcript が壊れる）ので、案 A では server 側の ChaCha の経路を werift でテストする手段がない。
+- **C を採らない理由**: 現在の werift server は client の提示順を見ずに、証明書の鍵種別で suite を決めている。client の提示順に従うと、ChaCha を先に提示する client との交渉結果が AES-GCM から ChaCha に変わる。例えば BoringSSL の client は、AES のハードウェア支援がない環境（一部の ARM 端末）で ChaCha を先に並べる（BoringSSL の既定の cipher の並べ方からの推論。実機では未確認）。これは「既定の交渉結果を変えない」（6）に反し、動作がハードウェアに依存する。client の提示順に従う動作が必要になれば、公開オプションと合わせて別チケットで扱う。
+- **影響を受ける既存テスト（確認済み）**: `tests/e2e/self12_peer_auth_signature.test.ts`「a cookie-validated ClientHello without a common parameter fails with handshake_failure on an authenticated path」は SRTP プロファイルの不一致を使うので、B の影響を受けない。`self13_cipher_and_legacy.test.ts` の「0x1301 を含まない 1.3 ClientHello」は DTLS 1.3 の engine の検査なので影響を受けない。suite の不一致で失敗することを前提にした DTLS 1.2 の既存テストがあれば、実装時に `tests/` を `negotiation failed` / `_49195` / `_49199` で検索して確かめる。
 
 ### 3.3 署名とレコード
 
@@ -114,10 +135,21 @@
   - 同じ cipher で encrypt と decrypt を交互に呼んでも IV が壊れない（共有バッファを書き換えないこと）。
 - `tests/record/builder.test.ts`「every DTLS 1.2 cipher suite has a record expansion …」が ChaCha を含めて通る（変更不要。表の追加だけ）。
 - `tests/cipher/signature12.test.ts`: ChaCha の 2 suite で署名検証が通る / 鍵種別の不一致で `unsupported_certificate`。
-- server の suite 選択（3.2 を採る場合）: `commitClientHello` の選択を、提示リスト（AES のみ / ChaCha のみ / 両方 / 鍵種別の合わないものだけ）× 証明書（RSA / ECDSA）の表で固定する。
+- server の suite 選択（3.2 の確定方針。新規 `tests/handshake/server_cipher_suite.test.ts` など）: `validateAndNegotiateClientHello` に ClientHello を渡し、選ばれた suite（または `negotiation failed`）を、証明書（RSA / ECDSA）× 提示リストの表で固定する。共通の Arrange（ClientHello の組み立て）は既存の `tests/utils.ts:740` の `createTestDtls12ClientHello` に、提示する suite を渡せる省略可能な引数（既定は今の `[0xc02f]`）を足して使う。証明書の鍵種別は `CipherContext` の `signatureHashAlgorithm` で切り替える。
+
+  | 提示リスト（client の順） | ECDSA 証明書 | RSA 証明書 |
+  | --- | --- | --- |
+  | werift の既定 `[C02B, C02F, CCA9, CCA8]` | `C02B` | `C02F` |
+  | ChaCha が先 `[CCA9, CCA8, C02B, C02F]` | `C02B`（client の順は見ない） | `C02F` |
+  | ChaCha だけ `[CCA9, CCA8]` | `CCA9` | `CCA8` |
+  | 鍵種別の合わない ChaCha だけ（ECDSA に `[CCA8]`、RSA に `[CCA9]`） | 失敗 | 失敗 |
+  | 鍵種別の合わない AES-GCM と合う ChaCha（ECDSA に `[C02F, CCA9]`） | `CCA9` | — |
+  | 未知の suite だけ | 失敗 | 失敗 |
+
+  - 変更前の HEAD では「ChaCha だけ」の行が失敗する（ほかの行は同じ結果）ことを一時 worktree で確かめ、既存の交渉結果が変わらないことの根拠としてチケットに記録する。
 
 ### 4.2 werift 同士の E2E
-- 3.2 を採る場合: ChaCha だけを提示する client を作れないので、werift 同士では AES-GCM のままであることを固定する（`dtlsCipher` 相当の `cipher.cipher.name`）。ChaCha の werift 同士の経路は、テスト用の ClientHello の差し替えでは Finished の transcript が壊れるので作らない。両ロールの ChaCha は OpenSSL で確かめる（4.3）。
+- werift 同士では AES-GCM のままであることを、RSA / ECDSA の両方の証明書で固定する（`cipher.cipher.name`）。werift の client は ChaCha だけの ClientHello を作れず、テスト用に ClientHello を書き換えると Finished の transcript が壊れるので、werift 同士の ChaCha の経路は作らない。server が ChaCha を選ぶ経路は 4.1 の表と 4.3 の OpenSSL `s_client` で確かめる。
 - dual（`self13_dual_fallback_ch_wire.test.ts`）: CH-A と HVR の cookie 付き CH の両方が ChaCha の 2 suite を提示する。`classifyProbingServerHello` が ChaCha の 1.2 ServerHello を `dtls12`、未知の suite を `drop` にする（PR の 2 件）。
 - ChaCha を交渉した接続（4.3 の OpenSSL 経路）で、不正な短いレコード・改ざんしたレコードを送っても接続が切れない（既存の AES-GCM のテストがあれば同じ形で）。
 
@@ -128,7 +160,9 @@
 - 相互認証（PR の動機と同じ条件）: `s_server -Verify 1`（client 証明書を要求）で、werift client の CertificateVerify が通る。
 - dual client（`[1.3, 1.2]`）× ChaCha 限定の `s_server -dtls1_2`: 1.2 にフォールバックして `0xCCA8` で接続する。
 - extended master secret の有無（`-no_ems` 相当が OpenSSL 3.5 で使えるか確認）。
-- 3.2 を採る場合: `openssl s_client -dtls1_2 -cipher ECDHE-RSA-CHACHA20-POLY1305` × werift server（RSA / ECDSA）で接続し、`0xCCA8` / `0xCCA9` を交渉する。`-cipher` に AES-GCM と ChaCha を両方入れた場合は AES-GCM が選ばれる。
+- `openssl s_client -dtls1_2 -cipher ECDHE-RSA-CHACHA20-POLY1305` × werift 1.2 server（RSA 証明書）で接続し `0xCCA8`、`-cipher ECDHE-ECDSA-CHACHA20-POLY1305` × ECDSA 証明書で `0xCCA9` を交渉する（既存の `spawnOpensslDtls12Client(port, extraArgs)` を使う）。werift server の `certificateRequest: true` で `s_client -cert/-key` を渡し、相互認証も確かめる。
+- `s_client -cipher 'ECDHE-RSA-CHACHA20-POLY1305:ECDHE-RSA-AES128-GCM-SHA256'`（ChaCha を先に並べる）× werift server では、server の優先順位で `0xC02F` が選ばれる（client の提示順に従わないことの固定）。
+- dual server（`[V1_3, V1_2]`）× ChaCha 限定の `s_client -dtls1_2`: 1.2 で `0xCCA8` を交渉する（`client_dual_openssl.test.ts` の「openssl -dtls1_2 client connects to werift [1.3,1.2] server」の ChaCha 版）。
 - OpenSSL の `-cipher` 名は実装時に `openssl ciphers -v` で確かめる。
 
 ### 4.4 webrtc / ブラウザ
@@ -143,10 +177,10 @@
 
 ## 5. ドキュメント
 
-- `packages/dtls/README.md`: DTLS 1.2 で交渉する cipher suite の一覧（提示順、server の選び方、ChaCha の RFC 7905）を足す。`:72` の表（`[V1_3]` の suite）の近く、または DTLS 1.2 の節。
+- `packages/dtls/README.md`: DTLS 1.2 で交渉する cipher suite の一覧（client の提示順、ChaCha の RFC 7905）と server の選び方（証明書の鍵種別ごとに AES-128-GCM → ChaCha20-Poly1305 の順で、client が提示した最初の suite。client の提示順は見ない。どれもなければ `handshake_failure` など、既存の `:218` の記述）を足す。`:72` の表（`[V1_3]` の suite）の近く、または DTLS 1.2 の節。
 - `packages/webrtc/README.md:49`（`getStats()` の `dtlsCipher`）: DTLS 1.2 では交渉した suite の IANA 名（ChaCha を含む）が入ることを書く。`:573` のロードマップ「additional cipher suites」を更新する（ChaCha20-Poly1305 は対応済み、ほかは未対応など）。
 - ルート `README.md:313` のロードマップも同様に更新する。
-- `changelog.md`: Features に「DTLS 1.2 で ChaCha20-Poly1305（`0xCCA8` / `0xCCA9`）を交渉できる」を足す。PR 番号 `#617` と作成者のクレジットを書く。`werift` の利用者に見える変化（DTLS 1.2 client の ClientHello に 2 suite が増える。ブラウザ・werift 同士の交渉結果は AES-GCM のまま）も書く。
+- `changelog.md`: Features に「DTLS 1.2 で ChaCha20-Poly1305（`0xCCA8` / `0xCCA9`）を交渉できる」を足す。PR 番号 `#617` と作成者のクレジットを書く。`werift` の利用者に見える変化（DTLS 1.2 client の ClientHello に 2 suite が増える。DTLS 1.2 server は AES-GCM を提示しない client に ChaCha を選ぶ。AES-GCM を提示する相手との交渉結果は変わらず、ブラウザ・werift 同士は AES-GCM のまま）も書く。
   - 版: `packages/webrtc/package.json` は `0.29.4`、`v0.29.4` タグはまだない（npm は 0.29.3）。v0.29.4 が未リリースなら v0.29.4 の節に足し、リリース済みなら新しい節（AGENTS.md Do 13 によりパッチ版 `0.29.5`）にする。
 - JSDoc: `CipherSuite` / `CipherSuiteList`（`const.ts`）。`CipherSuite` は公開されているので `npm run doc` で再生成し、`npm run doc:check` を通す。
 
@@ -175,8 +209,8 @@
 - [ ] `0xCCA8` / `0xCCA9` が `CipherSuite` / `CipherSuiteList` にあり、DTLS 1.2 専用 client、dual client（`client.ts`）、1.3 engine の CH-A が同じ `CipherSuiteList` から提示する。AES-GCM が先頭のまま。
 - [ ] ChaCha の AEAD が RFC 7905 どおり（12 B の fixed IV と epoch‖seq の XOR、明示 nonce なし、16 B の tag、RFC 5246 の AAD）に実装され、共有の IV を書き換えず、多段継承や型のキャストを使っていない。
 - [ ] `signatureAlgorithmForSuite`、`DTLS12_RECORD_EXPANSION`、`classifyProbingServerHello` が ChaCha に対応し、`tests/record/builder.test.ts` が通る。
-- [ ] server の suite 選択の方針（3.2: AES-GCM 優先 + ChaCha へのフォールバック、または AES-GCM のみ）を決めてチケットに記録し、テストで固定している。
-- [ ] OpenSSL（`s_server` / 3.2 を採るなら `s_client`）との自動テストで、RSA / ECDSA、相互認証、dual のフォールバック、SRTP の鍵の一致を含めて ChaCha で接続できる。**PR をそのまま当てた状態（またはこのチケットの変更から `signature12.ts` の対応を除いた状態）では、署名検証で失敗すること**を一時 worktree で確認し、チケットに記録している。
+- [ ] DTLS 1.2 server が、証明書の鍵種別ごとに AES-GCM → ChaCha の順（server の優先順位）で suite を選ぶ。4.1 の表のユニットテストで固定し、変更前は「ChaCha だけ」の行だけが失敗する（ほかの行は結果が同じ）ことを一時 worktree で確かめて記録している。
+- [ ] OpenSSL との自動テストで、werift client × `s_server`、werift server × `s_client` の両ロールで、RSA / ECDSA、相互認証、dual、SRTP の鍵の一致を含めて ChaCha で接続できる。ChaCha を先に並べる `s_client` に対して werift server が AES-GCM を選ぶ。**PR をそのまま当てた状態（またはこのチケットの変更から `signature12.ts` の対応を除いた状態）では、署名検証で失敗すること**を一時 worktree で確認し、チケットに記録している。
 - [ ] werift 同士と、Chrome / Firefox の DTLS 1.2 の E2E が通り、ブラウザが選んだ suite を記録している。
 - [ ] README（dtls / webrtc / ルートのロードマップ）、changelog（`#617` と作成者のクレジット）、JSDoc、生成 doc を更新している。
 - [ ] 検証:
@@ -192,7 +226,7 @@
 
 ## 8. 未確定事項（実装時に決めて記録する）
 
-1. server が ChaCha を選ぶか（3.2）。推奨は「AES-GCM 優先 + ChaCha へのフォールバック」。
+1. ~~server が ChaCha を選ぶか~~ → **解消**（3.2）: 選ぶ。server の優先順位（鍵種別ごとに AES-GCM → ChaCha）で決め、client の提示順は見ない。今まで成功していた交渉の結果は変わらず、ChaCha だけを提示する client が接続できるようになる。案 A（AES-GCM のみ）と案 C（client の提示順に従う）は採らない。
 2. ChaCha を `AEADCipher` の nonce 方式で扱うか、`Cipher` を直接継承する別クラスにするか（3.1）。推奨は前者。
 3. Firefox（NSS）・Chrome（BoringSSL）が DTLS 1.2 server のとき、ChaCha を選ぶ条件があるか（3.4）。E2E の結果で判断する。
 4. ChaCha の PBT バリアントを足すか（4.5）。
