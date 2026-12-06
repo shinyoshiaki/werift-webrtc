@@ -1,6 +1,17 @@
-## Status (implemented 2026-12-02 on HEAD `480a65568` = develop `7556adc12` + merge)
+## Status (2026-12-06)
 
-- **Implemented** (uncommitted on this ticket branch): detection and `disconnected` now apply to regular nomination, an ICE-lite remote and an ICE-TCP selected pair too. Start condition D3 holds: `git merge-base --is-ancestor 1fad7f60e develop` is true. Measurements, tests and validation are in "# 実施結果 (2026-12-02)" at the end.
+- **実装済み・コミット済み**（ticket ブランチ、HEAD `a71b64946` 時点。2026-12-06 の追加テストとこのチケットの書き直しは未コミット）。regular nomination、相手が ICE-lite、ICE-TCP の selected pair でも、経路断から数秒で `disconnected` になる。
+- **完了条件の改訂（2026-12-06、利用者の決定: 選択肢 A）**: 「経路断から 10 秒以内に `disconnected`」は、**RTT 1.7 s までの経路**に適用する。それより遅い経路では延びてよい（応答期限より前に未応答と数えないため。上限の目安は「経路断から 6.2 s + RTT + 3.6 s」）。経緯と根拠は §3 D4。§4.4 / §7 をこれに合わせて書き直した。
+- 元の issue と、このチケットを続ける理由は「## 起点」を参照。
+- 実装の最初の版は 2026-12-02、HEAD `480a65568`（develop `7556adc12` + merge）。着手条件 D3（`1fad7f60e` が develop にある）は満たしていた。計測、テスト、検証、レビュー修正の記録は末尾の「# 実施結果 (2026-12-02)」以降。
+
+## 起点（2026-12-06 調査）
+
+- 元の issue: werift [#860](https://github.com/shinyoshiaki/werift-webrtc/issues/860)「[ICE] Investigate delayed connected-to-disconnected transition after media path loss」（2026-11-18 起票、2026-11-20 に COMPLETED でクローズ）。下の「## Problem」以降はその本文。
+- さらに元は下流の [sidorares/react-x11-components PR #1582](https://github.com/sidorares/react-x11-components/pull/1582)（2026-11-14 マージ）。werift が経路断の後 30 s `connected` のままになるため、7 s 受信がなければ `disconnected` とする独自の判定（`QUIET_MS = 7000`）を足した。
+- #860 は PR [#875](https://github.com/shinyoshiaki/werift-webrtc/pull/875)（ICE failover、2026-11-21 マージ、v0.29.0 以降）で、既定の構成（semi-aggressive / renomination、full ICE、UDP）について解決済み。クローズコメントに「regular nomination、ICE-TCP、ICE-lite はまだ対象外」とある。このチケットの残りの範囲はその対象外の 3 構成。
+- 下流は `iceNomination` / `iceLite` / TCP を指定せず、`werift ^0.29.1` に依存している。そのため下流の困りごとは #875 の範囲で解消している見込み（下流で 7 s 判定を外せるかは未確認）。
+- 続ける理由: 相手が ICE-lite（mediasoup や Janus などの SFU）の構成は実際に使われ、そこで 30 s `connected` のままになるのは #860 と同じ問題。ただし残りの範囲を求める issue や依頼は見つかっていない。そのため、到達不能な「RTT に上限のない 10 秒以内」は求めず、D4 の条件で閉じる。
 
 ### Earlier status (investigated 2026-11-19 against develop `e069c5c84`)
 
@@ -201,6 +212,17 @@ This is a request to verify whether a defect remains, not a confirmed regression
 - 判定は §4.2 の `linkMonitorEnabled()` の範囲（自分が ICE-lite でない構成のすべて）に最初から適用する。後で failover をやり直すときは、この判定の上に乗せる。
 - D2（公開 API にしない）はそのまま。§4.4 のテストはそのまま使う（退避に関するケースは除く）。
 
+### D4. 「10 秒以内」は RTT 1.7 s までの経路に適用する（2026-12-06、利用者の決定。選択肢 A）
+
+- **決定**: 持続的な経路断から `disconnected` までの「10 秒以内」は、RTT 1.7 s までの経路（応答期限 D = `consentResponseTimeoutMs(rtt)` が 3.6 s 以下）に適用する。RTT 1.7 s を超える経路では 10 秒を超えてよい。その場合も、最後の有効応答から 30 s の `failed` より前に `disconnected` になり、経路断から「6.2 s + RTT + 3.6 s」以内を目安にする。
+- **理由**: レビューで確定した次の 3 つの制約のもとでは、RTT に上限のない 10 秒以内は実現できない（どの方式でも RTT 3.8 s を超えると不可能。現実装の上限は RTT 1.7 s）。
+  1. 健全で無音の pair の consent check は 4〜6 s 間隔（RFC 7675。範囲外の構成で間隔を縮めると consent 送信量が約 2 倍になる）。応答直後に切れると、次の check は最大 `6 s − RTT` 後まで送られない。
+  2. check は自身の期限 `D = 2 × RTT + 200 ms` より前に未応答と数えない（RTT が推定より上がった生きている経路の誤検知を防ぐ）。
+  3. 判定は未応答 5 回かつ最後の応答から 5 s（`IceOptions.failover` の既定値。libwebrtc と同じ）。
+- 元の issue #860 が求めたのは「ブラウザ程度の数秒で `disconnected`」と「無音を断と誤検知しないこと」で、RTT の上限のない 10 秒は詳細化で足した条件だった。libwebrtc も高 RTT での 10 秒を保証しない。
+- **採らなかった案**: (B) 範囲外でも無音のときに check 間隔を約 2.5 s に縮める（健全な無音接続の consent 送信量が約 2 倍、それでも上限は残る）。(C) 期限前の計数を認める（RTT が上がった生きている経路の誤検知が戻る）。
+- 利用者向けの説明（`packages/ice/README.md`「The selected pair's liveness」、`changelog.md`）は、すでにこの条件（RTT 1.7 s まで 9.8 s 以内、1.8〜2 s で 10.7 s、3 s で 12.5 s）を書いている。
+
 ---
 
 ## 4. 実装内容（6b2d7627 のマージ後に行う）
@@ -242,9 +264,12 @@ This is a request to verify whether a defect remains, not a confirmed regression
 
 | シナリオ | 期待（範囲内の構成でも範囲外の構成でも同じ。範囲内では退避先がない場合を指す） |
 | --- | --- |
-| 持続的な断 | 最後の応答から 5 秒以上かつ未応答 5 回以上で `disconnected`（経路断から 10 秒以内）。最後の有効応答から 30 秒で `failed`。失効後はデータを送らない |
+| 持続的な断 | 最後の応答から 5 秒以上かつ未応答 5 回以上で `disconnected`（経路断から 10 秒以内。RTT 1.7 s を超える経路では「6.2 s + RTT + 3.6 s」以内。D4）。最後の有効応答から 30 秒で `failed`。失効後はデータを送らない |
 | 一時的な断（`disconnected` に入った後で回復） | 次の有効応答で元の状態（`connected` / `completed`）に戻る。30 秒の期限が張り直される |
 | 短い断（判定に届かない） | `connected` のまま |
+| 最悪時（応答の直後に断、consent 間隔が上限、RTT 0〜1.7 s） | 経路断から 10 秒以内に `disconnected` |
+| 遅い経路の最悪時（RTT 2 s / 3 s） | `failed` より前に `disconnected`。経路断から 6.2 s + RTT + 3.6 s 以内（D4） |
+| 遅いが健全な経路、RTT が推定より上がった経路、高 RTT での散発的な欠落 | `connected` のまま |
 | 無音の健全な接続（データもメディアも流れないが、consent の応答は返る） | `connected` のまま |
 | `disconnected` 中の古い応答（restart 前 / 別 pair / 別 generation / 別 session / 別の送信元アドレス） | 回復しない |
 | `disconnected` 中の restart / `resetNominatedPair` / close | タイマーと liveness が残らない。後から状態が書き換えられない |
@@ -261,6 +286,7 @@ This is a request to verify whether a defect remains, not a confirmed regression
 
 - **RFC 7675 の安全性を下げない**: 30 秒の失効、応答の検証（アドレス、MESSAGE-INTEGRITY、generation、session）、失効後は送信しないこと。いずれも変えない。`disconnected` は通知用の状態で、送信の可否（`canSendApplicationData()` = `consent.fresh`）には影響しない。weak のときに check を短い間隔で送るのは RFC 7675 で禁じられておらず、libwebrtc と同じ。送信は Ta のペーシングに従う。
 - **media silence ≠ connectivity loss**: RTP / RTCP / SCTP の受信は weak の判定（間隔を縮めるきっかけ）にだけ使い、書き込み可否と `disconnected` の判定には使わない。
+- **10 秒の適用範囲（D4）**: 10 秒以内は RTT 1.7 s まで。遅い経路で 10 秒を守るために、無音の健全な接続の check 間隔を縮めたり、期限前に未応答と数えたりしない。
 - **誤検知とばたつき**: 「5 回かつ 5 秒」を条件にしたことで、1〜2 回の取りこぼしでは `disconnected` にならない。応答待ちを最大 5 秒まで延ばして遅い応答も数えるので（6b2d7627）、高 RTT の網でも行き来しにくい。高 RTT チケット（`3328b1204`）の条件（RTT 1 秒以上、ロス数 %）でもテストする。
 - **6b2d7627 との関係**: 6b2d7627 の F7（「範囲外の構成では一切動かさない」）を、判定だけ範囲外にも広げる形で変える。退避の範囲（D1 / D4）は変えない。6b2d7627 の未マージの段階でそのブランチに手を入れない（あちらのレビューを乱さない）。
 - **相手が lite の構成への影響**: SFU（mediasoup など）につなぐ構成では、weak のときに check の間隔が短くなる。`integration/werift-mediasoup-interop` の `AGENTS.md` に従って相互接続を確かめる。
@@ -275,13 +301,16 @@ This is a request to verify whether a defect remains, not a confirmed regression
 - ~~2. failover の判定と共通化するか~~ → **D1 で解消**（共通化する。本チケットは 6b2d7627 のマージ後に着手し、範囲外の構成に判定だけを広げる）
 - ~~前版の未確定事項（既定の閾値、時間か回数か、`disconnected` 中の check 間隔）~~ → D1 により、6b2d7627 の D3（未応答 5 回かつ最後の応答から 5 秒、weak のときは 900 ms 間隔）に従う。
 - ~~3. 6b2d7627 のマージ時期の見込みと、待つか方針を見直すか~~ → **D3 で解消**。見込みは近い（承認済み、CI 成功、残りは PR の作成とマージだけ）。ブロックのまま待つ。確認日は 2026-12-03。取り下げられたら、判定の部分だけを develop へ移す。
-- 残る未確定事項はない。実装時に決めるのは、§4.2 の「liveness の切り出し方」だけ（判定は一つにするという制約付き）。
+- ~~4. 「10 秒以内」の RTT 上限~~ → **D4 で解消**（2026-12-06、利用者の決定。RTT 1.7 s まで）
+- 残る未確定事項はない。
 
 ## 7. 完了条件
 
 - [x] 着手時点で D3 の着手条件（`1fad7f60e` が develop に含まれる、または 6b2d7627 の PR がマージ済み）を確かめ、その revision を記録している。D3 の取り下げ時の方針に切り替えた場合は、その経緯と利用者の了承をこのチケットに書いている。
 - [x] §4.1 の計測結果（修正前 / 6b2d7627 マージ後 / 本チケット適用後の時刻表、可能ならブラウザとの比較）がこのチケットに書かれている。
-- [x] 既定構成と範囲外の 3 構成（regular nomination、相手が ICE-lite、selected pair が ICE-TCP で経路だけ切れる）の両方で、持続的な経路断から 10 秒以内に `RTCIceTransport.state`、`iceConnectionState`、`connectionState` が `disconnected` になり、最後の有効な consent 応答から 30 秒で `failed` になる。
+- [x] 既定構成と範囲外の 3 構成（regular nomination、相手が ICE-lite、selected pair が ICE-TCP で経路だけ切れる）の両方で、持続的な経路断から 10 秒以内（RTT 1.7 s までの経路。応答直後の断と consent 間隔の上限を含む最悪時）に `RTCIceTransport.state`、`iceConnectionState`、`connectionState` が `disconnected` になり、最後の有効な consent 応答から 30 秒で `failed` になる。
+- [x] RTT 1.7 s を超える経路（RTT 2 s / 3 s で確認）でも、`failed` より前に、経路断から 6.2 s + RTT + 3.6 s 以内に `disconnected` になる（D4）。
+- [x] 遅いが健全な経路、RTT が推定より上がった経路、高 RTT で散発的に check が落ちる経路は `connected` のまま。
 - [x] 一時的な断から回復すると、ICE とピア接続の状態が元の状態（`connected` / `completed`）に戻る。
 - [x] 無音の健全な接続（受信専用、メディアなし）は `connected` のまま。
 - [x] 自分が ICE-lite の場合と、ICE-TCP の接続が閉じた場合は、従来どおりの挙動。
@@ -449,15 +478,13 @@ This is a request to verify whether a defect remains, not a confirmed regression
 - 最悪時（偽タイマー、応答直後の切断、乱数 {0.001, 0.999}、18 構成）の実測: RTT 150 ms 未満 9.6 s、1.2 s 9.2 s、1.5 s 9.8 s、**1.7 s 9.8 s**（10 s 以内）。1.8〜2 s は 10.7 s、2.5 s は 11.4 s、3 s は 12.5 s で 10 s を超える。
 - テスト: 最悪時の行列に RTT 1.7 s を追加（ハーネスは 1.5 s までしか接続できないので、接続後に応答遅延を上げて推定を追いつかせる）。18 構成 × 乱数 2 × 応答遅延 {0, 1.2, 1.5, 1.7 s} = 144 件で `disconnectedAt - cutAt <= 10_000`。
 
-## 要判断（未合意）: 10 秒条件の RTT 上限
+## 決定: 10 秒条件の RTT 上限（2026-12-06、D4）
 
-- §4.4 / §7 の「経路断から 10 秒以内」は RTT の上限を定めていない。現状の実装は RTT 1.7 s まで満たし、RTT 1.8 s 以上では満たさない。
-- これは実装の工夫では解消できない。これまでのレビューで確定した次の 3 つの制約のもとでは、RTT 3.8 s を超える経路で 10 秒以内はどの方式でも不可能:
-  1. 健全で無音の pair の consent check は 4〜6 s 間隔（2 回目のレビュー。RFC 7675 の 5 s × 0.8〜1.2）。応答直後に切れると、切断後の最初の check は最大で `6 s − RTT` 後まで送られない。
-  2. check は自身の RTT ベースの期限 `D = 2 × RTT + 200 ms` より前に未応答と数えない（6 回目のレビュー。RTT が推定より上がった生存経路の誤検知を防ぐ）。
-  3. 判定は未応答 5 回かつ最後の応答から 5 s（`IceOptions.failover` の既定値）。
-  - 最初の check が数えられるのは早くても `6 s − RTT + 2 × RTT + 200 ms = 6.2 s + RTT` 後。RTT > 3.8 s では、それだけで 10 s を超える。900 ms 間隔で残りの check を数える分を含めると、実際の上限は RTT 約 1.7 s。
-- 選択肢（要件所有者の判断が必要。実装側では §4.4 / §7 を書き換えていない）:
-  - (A) 完了条件を「RTT 1.7 s まで 10 秒以内。それより遅い経路では延びる」と改訂する（現状の実装のまま）。
-  - (B) 制約 1 を緩め、範囲外の構成でも無音で check 間隔を短くする（範囲内と同じ約 2.5 s。健全な無音の接続の consent 送信量が約 2 倍になる）。上限は延びる見込みだが（未計測）、制約 2 があるので無条件にはならない。
-  - (C) 制約 2 を緩め、期限前の計数を認める（RTT が上がった生存経路で `disconnected` → `connected` が起きる）。
+- 7 回目のレビュー修正までの実装で、RTT 1.7 s まで最悪 9.8 s、RTT 1.8 s 以上では 10 s を超える（1.8〜2 s で 10.7 s、3 s で 12.5 s）。制約と選択肢は §3 D4 に移した。
+- 利用者が (A)「RTT 1.7 s まで 10 秒以内。それより遅い経路では延びる」を選んだ。§4.4 の期待表、§5、§6、§7 をこれに合わせて書き直した。実装（`packages/ice/src`）は変えていない。
+
+## 追加対応 (2026-12-06: D4 の境界のテスト)
+
+- `packages/ice/tests/ice/link-monitor.test.ts` に「slow path」の行列を足した: 18 構成 × 乱数 {0.001, 0.999} × RTT {2 s, 3 s} = 72 件。RTT 1.5 s で接続した後に応答遅延を上げ、推定 RTT が追いついたことを確かめてから、応答直後に経路を切る。`failed` より前に `disconnected` になり、最後の応答から 5 s 以上、経路断から `6200 + RTT + 3600 + 300`（時計の刻み）ms 以内であることを検証する。72 件すべて通過。
+- 既存の最悪時の行列（RTT 0 / 1.2 / 1.5 / 1.7 s で `disconnectedAt - cutAt <= 10_000`、144 件）はそのまま。
+- `packages/ice/README.md` と `changelog.md` はすでに D4 と同じ内容（RTT 1.7 s まで 9.8 s 以内、それより遅い経路では延びる）を書いているので変えていない。

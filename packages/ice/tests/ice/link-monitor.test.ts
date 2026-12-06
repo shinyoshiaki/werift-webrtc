@@ -142,6 +142,58 @@ describe("link monitor: the selected pair's loss in every mode", () => {
     },
   );
 
+  /**
+   * Above an RTT of 1.7 s the 10 s target does not hold (the ticket's
+   * accepted requirement): no check counts before its deadline
+   * 2 × RTT + 200 ms, and the first check after the cut is sent 6 s − RTT
+   * after it, so the first count is 6.2 s + RTT after the cut at the latest
+   * and the other 4 follow within 4 × 900 ms. The path still becomes
+   * `disconnected` before consent expires.
+   */
+  test.each(
+    cases.flatMap((c) =>
+      [0.001, 0.999].flatMap((random) =>
+        [2000, 3000].map((responseDelayMs) => ({
+          name: `${c.name}, random ${random}, response ${responseDelayMs} ms`,
+          config: c.config,
+          random,
+          responseDelayMs,
+        })),
+      ),
+    ),
+  )(
+    "slow path ($name): disconnected within 6.2 s + RTT + 3.6 s of a cut right after an answer, before failed",
+    async ({ config, random, responseDelayMs }) => {
+      vi.spyOn(Math, "random").mockReturnValue(random);
+      // Arrange: RTT 1.5 s で接続し、接続後に応答遅延を上げて RTT の推定を追いつかせる。
+      const h = await createLinkMonitorHarness(config, {
+        responseDelayMs: 1500,
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      h.protocols[0].responseDelayMs = responseDelayMs;
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      try {
+        // Act: 応答の直後に経路を切り、disconnected まで進める。
+        const cutAt = await h.cutRightAfterAnswer(0);
+        await h.advanceUntil(
+          () => h.connection.state === "disconnected",
+          20_000,
+        );
+
+        // Assert: RTT の推定が追いつき、failed より先に disconnected になる。最後の応答から 5 s 以上で、経路断から 6.2 s + RTT + 3.6 s (時計の刻み 300 ms を含む) 以内。
+        expect(h.selection.rtt).toBe(responseDelayMs / 1000);
+        expect(h.states[0]?.state).toBe("disconnected");
+        expect(h.states[0].at - lastAnsweredAt(h)).toBeGreaterThanOrEqual(5000);
+        expect(h.states[0].at - cutAt).toBeLessThanOrEqual(
+          6200 + responseDelayMs + 3600 + 300,
+        );
+      } finally {
+        await h.connection.close();
+      }
+    },
+  );
+
   test.each(cases)(
     "transient loss ($name): disconnected, then back to connected on the next valid response; the consent expiry starts again",
     async ({ config }) => {
