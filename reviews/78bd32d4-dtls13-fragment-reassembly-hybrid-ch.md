@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "DTLS 1.3 断片再構成の堅牢化と hybrid ClientHello"
   dock: right
-  baseCommit: a5fa8fc9bc0f29c0de1151ff08fe1a85184a2a8b
+  baseCommit: "695ffc8b10c90456f7307d955cf6848b28500d1d"
 ---
 # DTLS 1.3: 断片再構成の堅牢化と hybrid ClientHello の相互運用性
 
@@ -257,6 +257,17 @@ ide:
 ## 6. 検証結果
 
 時期ごとに分けて書きます。このドキュメントの更新時に再実行したものはありません。
+
+**大きな再送 datagram の再 ACK の修正後**（`695ffc8b1` の内容。チケット 7.11 の記録）
+
+| 項目 | 結果 |
+| --- | --- |
+| dtls `npm run type` / `npm test` | exit 0 / 152 files, 1768 passed, 13 skipped |
+| `npm run pbt:deep -- --suite handshake,hybridHandshake,tamper --seeds 50 --jobs 6` | 確定失敗 0 |
+| 新テスト（33 レコードの再送 datagram）を修正前の実装で実行 | 32 件しか ACK されず失敗 |
+| 移行ガイドの変更 | ドキュメントのみ。`npm run doc` で `doc/_media` を再生成（テスト対象外） |
+
+この修正後は webrtc `npm test`、boringssl、Chromium、interop を再実行していません（直前の節の結果は修正前のものです）。
 
 **送信元ごとの再構成・再送の番号の修正後**（未コミットの作業ツリーで実行）
 
