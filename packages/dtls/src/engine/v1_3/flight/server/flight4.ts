@@ -274,10 +274,7 @@ export async function onClientHello(
     if (!cookieExt) {
       // Unauthenticated CH: reply HRR to *this* source only. Store attempt
       // under peerKey; never clear other peers' attempts.
-      const peer =
-        this.currentPeerKey && this.currentPeerKey !== "unknown"
-          ? this.currentPeerKey
-          : this.associationPeerKey();
+      const peer = this.cookiePeerKey();
       await this.sendHelloRetryRequest(
         needGroupHrr ? hrrGroupCandidate : undefined,
         true,
@@ -295,10 +292,7 @@ export async function onClientHello(
         AlertDesc.IllegalParameter,
       );
     }
-    const bindPeer =
-      this.currentPeerKey && this.currentPeerKey !== "unknown"
-        ? this.currentPeerKey
-        : this.associationPeerKey();
+    const bindPeer = this.cookiePeerKey();
     const verified = verifyAddressCookie(
       this.cookieSecret,
       cookieBuf,

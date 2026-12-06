@@ -67,7 +67,7 @@ export async function sendHelloRetryRequest(
   const peer =
     peerKeyForAttempt && peerKeyForAttempt !== "unknown"
       ? peerKeyForAttempt
-      : this.associationPeerKey();
+      : this.cookiePeerKey();
 
   // Record HRR deltas for ClientHello2 validation (RFC 8446 §4.1.4)
   this.hrrHadCookie = withCookie;

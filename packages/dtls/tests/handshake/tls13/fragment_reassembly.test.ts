@@ -10,7 +10,9 @@ import {
 } from "../../../src/engine/v1_3/types";
 import { HandshakeType } from "../../../src/handshake/const";
 import { DtlsRandom } from "../../../src/handshake/random";
+import { ContentType } from "../../../src/record/const";
 import { FragmentedHandshake } from "../../../src/record/message/fragment";
+import { serializePlaintextRecord } from "../../../src/record/v1_3/record";
 import { certPem, keyPem } from "../../fixture";
 import {
   connectDtls13PairedPair,
@@ -346,6 +348,71 @@ describe("DTLS 1.3 fragment reassembly", () => {
     } finally {
       pair.client.close();
       pair.server.close();
+    }
+  });
+
+  test("an epoch-0 ClientHello record the full buffer refused is reassembled when it is resent with the same record number", async () => {
+    // Arrange
+    // cookie 交換前の server と、別の送信元の部分 ClientHello で満杯（8 件）の再構成バッファ
+    const transport = await UdpTransport.init("udp4");
+    const server = new Dtls13Connection(
+      {
+        transport,
+        cert: certPem,
+        key: keyPem,
+        addressValidation: "dtls-cookie",
+      },
+      SessionType.SERVER,
+    );
+    for (let i = 0; i < MAX_FRAGMENT_BUFFER_MESSAGES; i++) {
+      const length = 600 + i;
+      const partial = sliceHandshake(
+        new FragmentedHandshake(
+          HandshakeType.client_hello_1,
+          length,
+          0,
+          0,
+          length,
+          Buffer.alloc(length, 0x5a),
+        ),
+        0,
+        200,
+      );
+      await server.handleDatagram(
+        serializePlaintextRecord(
+          ContentType.handshake,
+          0,
+          i,
+          partial.serialize(),
+        ),
+        ["127.0.0.2", 40_000 + i],
+      );
+    }
+    const hello = createLargeClientHelloHandshake({ random: new DtlsRandom() });
+    const [first] = fragmentHandshake(hello, 200);
+    const target = serializePlaintextRecord(
+      ContentType.handshake,
+      0,
+      100,
+      first!.serialize(),
+    );
+    const source: [string, number] = ["127.0.0.1", 50_000];
+    try {
+      // Act
+      // 満杯の状態で ClientHello の先頭断片を運ぶ epoch 0 のレコードを送る
+      await server.handleDatagram(target, source);
+      const sizeWhenFull = server.reassembler.size;
+      // 部分メッセージが失効して枠が空いた後、同じレコード（同じレコード番号・同じバイト列）を再送する
+      server.reassembler.clear();
+      await server.handleDatagram(target, source);
+
+      // Assert
+      // 満杯のときは捨て、再送は replay として捨てられずに再構成に回る（epoch 0 は replay window を使わない）
+      expect(sizeWhenFull).toBe(MAX_FRAGMENT_BUFFER_MESSAGES);
+      expect(server.reassembler.size).toBe(1);
+    } finally {
+      server.close();
+      transport.close();
     }
   });
 

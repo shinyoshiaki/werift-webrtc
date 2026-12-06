@@ -204,6 +204,13 @@ ide:
 - 模擬 `createStatelessCookieServerFilter`（[tests/hybrid13.ts](review-file:packages/dtls/tests/hybrid13.ts)）と `self13_hybrid.test.ts`「a stateless cookie server that verifies the cookie from the first ClientHello fragment」（1.3 のみ / dual-stack）で固定しました。修正前の `flight1.ts` では 2 件ともタイムアウトで失敗します。
 - `packages/webrtc/README.md` の「hybrid-preferred は両 share を送る」という記述を、既定は X25519 だけ、SPED を広告する相手にだけ両 share、に直しました（`doc/README.md` も再生成）。
 
+### 3.3c ICE 上の cookie HRR と SPED テストの timeout（確認レビューの指摘への対応）
+
+- 指摘の 3 件の timeout は develop（`f498247af`）でも同じく失敗する既存の問題で、ネットワーク・インタフェースが複数あるホストで出ます。
+- cookie HRR: ICE では cookie が CH1 の送信元アドレスに結び付いていて、CH2 までに nominated pair が変わると拒否されていました。DTLS 1.2 と同じく、`authenticated-single-peer` では cookie をアドレスに結び付けないようにしました（[connection-base.ts](review-file:packages/dtls/src/engine/v1_3/connection-base.ts) `cookiePeerKey`）。UDP（`datagram-address`）では従来どおりです。
+- SPED の 2 件: pc2 が `setLocalDescription` の中で ClientHello 入りの Binding を送るのに、テストの spy がその後に入っていました。既存の `spyWhenReady` を先に入れるように直しました（テストのみ）。
+- epoch 0 の平文レコードは replay window を使わないので、満杯で捨てた ClientHello レコードは同じ番号の再送で再構成されます（テストで固定）。
+
 ### 3.4 SPED での 2 share（2.3）
 
 - 判定と受け渡しは 2.3 のとおりです。`PeerConfig.dtls.keyExchange` の JSDoc（[packages/webrtc/src/api/peerConfig.ts:318](review-file:packages/webrtc/src/api/peerConfig.ts:318)）、webrtc README、dtls README、changelog に条件を書き、`doc/` を再生成しました。
@@ -240,6 +247,16 @@ ide:
 ## 6. 検証結果
 
 時期ごとに分けて書きます。このドキュメントの更新時に再実行したものはありません。
+
+**ICE 上の cookie HRR の修正後**（未コミットの作業ツリーで実行）
+
+| 項目 | 結果 |
+| --- | --- |
+| dtls `npm run type` / `npm test` | exit 0 / 1762 passed, 13 skipped |
+| webrtc `npm test` | 3698 passed, 194 skipped（失敗 0） |
+| `sped.test.ts` + `dtls13.test.ts`（`--retry=0`）× 3 | 各 68/68 passed |
+| `npm run test:interop-develop` | 161 passed |
+| 指摘の 3 件を develop `f498247af` で実行 | 3 件とも失敗（既存） |
 
 **CH2 の cookie の位置の修正後**（未コミットの作業ツリーで実行）
 

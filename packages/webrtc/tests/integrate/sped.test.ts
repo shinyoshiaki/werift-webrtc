@@ -3130,10 +3130,13 @@ describe("RTCPeerConnection SPED opt-in", () => {
       await pc1.setLocalDescription(await pc1.createOffer());
       spyConnectionWire(pc1, stun, handshakeDtls);
       await pc2.setRemoteDescription(pc1.localDescription!);
-      await pc2.setLocalDescription(await pc2.createAnswer());
-      spyConnectionWire(pc2, stun, handshakeDtls, {
+      // pc2（DTLS client）は setLocalDescription の中で最初の check（ClientHello 入りの
+      // Binding）を送ることがあるので、protocol が追加された時点で spy する
+      const stopSpy2 = spyWhenReady(pc2, stun, handshakeDtls, {
         holdFirstNonEmptyData: hold,
       });
+      await pc2.setLocalDescription(await pc2.createAnswer());
+      stopSpy2();
       await pc1.setRemoteDescription(pc2.localDescription!);
 
       // Act: DTLS client の最初の非空 DATA を止めて handshake 途中であることを同期してから restart
@@ -3332,10 +3335,13 @@ describe("RTCPeerConnection SPED opt-in", () => {
       await pc1.setLocalDescription(await pc1.createOffer());
       spyConnectionWire(pc1, stun, handshakeDtls);
       await pc2.setRemoteDescription(pc1.localDescription!);
-      await pc2.setLocalDescription(await pc2.createAnswer());
-      spyConnectionWire(pc2, stun, handshakeDtls, {
+      // pc2（DTLS client）は setLocalDescription の中で最初の check（ClientHello 入りの
+      // Binding）を送ることがあるので、protocol が追加された時点で spy する
+      const stopSpy2 = spyWhenReady(pc2, stun, handshakeDtls, {
         holdFirstNonEmptyData: hold,
       });
+      await pc2.setLocalDescription(await pc2.createAnswer());
+      stopSpy2();
       await pc1.setRemoteDescription(pc2.localDescription!);
 
       // Act: handshake 途中で DTLS error を起こす

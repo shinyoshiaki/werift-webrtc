@@ -920,6 +920,26 @@ export class Dtls13ConnectionBase {
     );
   }
 
+  /**
+   * Peer binding of the DTLS 1.3 cookie (HelloRetryRequest), same rule as the
+   * DTLS 1.2 HelloVerifyRequest cookie (`DtlsServer.cookiePeerKey`). With an
+   * authenticated single-peer transport (WebRTC over ICE) the transport path
+   * is the peer and its reported address can change between the two
+   * ClientHellos (the nominated pair moves, e.g. on a multi-homed host), so
+   * the cookie is not bound to an address there; otherwise it is bound to the
+   * ClientHello source of the current datagram.
+   * Test: packages/webrtc/tests/integrate/dtls13.test.ts "helloRetryRequest: true では cookie 付き HRR の後に接続できる"
+   * Test: tests/handshake/tls13/pre_cookie_and_validation.test.ts "authenticated-single-peer: the cookie verifies when the second ClientHello arrives from another address"
+   */
+  cookiePeerKey(): string {
+    if (this.peerIdentityMode === "authenticated-single-peer") {
+      return "authenticated-single-peer";
+    }
+    return this.currentPeerKey && this.currentPeerKey !== "unknown"
+      ? this.currentPeerKey
+      : this.associationPeerKey();
+  }
+
   /** Address for all outbound datagrams — never depend on last UDP rinfo alone. */
   getSendAddr(): [string, number] | undefined {
     // Prefer pinned/provisional peerAddr; pending HRR reply-to; current source
