@@ -1214,7 +1214,8 @@ Also accepts the v0.27.0 name `"peerConnection"` (= `"standard"`).
 
 Sets every compatibility option (`certificateScope`, `mLineReuse`,
 `transceiverPairing`, `keyFrameRequestRouting`,
-`dtlsHandshakeValidation`, `dataChannelBinaryType`, see
+`dtlsHandshakeValidation`, `dataChannelBinaryType`,
+`iceGatheringCompletion`, see
 [CompatibilityOptionValues](../variables/CompatibilityOptionValues.md)) to the specification / browser behavior
 at once. Cannot be changed after construction.
 - `undefined` (default): each option keeps its own default.
@@ -1224,15 +1225,15 @@ at once. Cannot be changed after construction.
 An option given explicitly always takes precedence over `compatibility`:
 a value given in the same configuration (an old name included) is kept,
 and `setConfiguration()` treats the options as if `compatibility` were
-not set (`keyFrameRequestRouting` and `dataChannelBinaryType` may
-change, the others cannot). An
+not set (`keyFrameRequestRouting`, `dataChannelBinaryType` and
+`iceGatheringCompletion` may change, the others cannot). An
 option given as `undefined` counts as not given.
 
 ```ts
 new RTCPeerConnection({ compatibility: "standard" });
 // certificateScope, mLineReuse, transceiverPairing,
-// keyFrameRequestRouting, dtlsHandshakeValidation and
-// dataChannelBinaryType are all "standard"
+// keyFrameRequestRouting, dtlsHandshakeValidation,
+// dataChannelBinaryType and iceGatheringCompletion are all "standard"
 new RTCPeerConnection({ compatibility: "standard", certificateScope: "process" });
 // certificateScope is "process", the others are "standard"
 ```
@@ -1423,58 +1424,50 @@ Return `true` if a STUN response should be sent, false if it should be skipped.
 
 ##### iceGatheringCompletion
 
-> **iceGatheringCompletion**: [`IceGatheringCompletion`](../type-aliases/IceGatheringCompletion.md)
+> **iceGatheringCompletion**: `"standard"` \| `"blocking"`
 
-werift extension. How long `setLocalDescription()` waits for ICE
-candidate gathering. Read when each `setLocalDescription()` call starts,
-so `setConfiguration()` changes it from the next call on; another value
-is a `TypeError`. `compatibility: "standard"` does not change it.
+Whether `setLocalDescription()` waits for ICE candidate gathering. A
+compatibility option (see [CompatibilityOptionValues](../variables/CompatibilityOptionValues.md)): read when
+each `setLocalDescription()` call starts, so `setConfiguration()` changes
+it from the next call on; another value is a `TypeError`.
+`compatibility: "standard"` sets it to `"standard"` when it is not given
+(and so does `werift/polyfill`).
 
-- `"blocking"` (default): it resolves once gathering is done: the host
-  candidates, every TURN allocation and the server-reflexive queries of
-  the representative sockets (see `iceInterfaceAddresses` and the
-  timeouts above). The local description then carries those candidates
-  and, unless other interfaces' server-reflexive queries still run,
-  `a=end-of-candidates`.
-- `"background"`: for Trickle ICE. It resolves once the description is
-  applied and the host candidates are gathered, without waiting for any
-  STUN / TURN server to answer. The host stage does wait for the local
-  default-route probe (see `iceInterfaceAddresses` above), which gives a
-  host candidate its priority before it is signaled: a configured server
-  hostname is resolved within 1 s (an IP literal needs no lookup) and a
-  UDP socket is `connect()`ed to it without sending a packet. A resolver
-  that does not answer thus delays the resolve by up to about 1 s, a
-  slow or unreachable server not at all. The ICE credentials, DTLS fingerprint / setup,
-  m-lines, MIDs and BUNDLE group of the local description are final;
-  its candidates are the host ones so far (none under
-  `iceTransportPolicy: "relay"`), without `a=end-of-candidates`, and
-  `iceGatheringState` stays `"gathering"` (unless gathering already
-  completed). Server-reflexive and relay candidates follow through
-  `onicecandidate` / `icecandidate` / `onIceCandidate` and are added to
-  `pendingLocalDescription` / `currentLocalDescription` as they arrive;
-  end-of-candidates (`candidate: null`) and `iceGatheringState`
-  `"complete"` follow the last of them. With several ICE transports
-  (`bundlePolicy: "max-compat"` before BUNDLE is negotiated, an m-line
-  outside BUNDLE) the `null` comes once, after the last candidate of
-  every transport, when `iceGatheringState` already reads `"complete"`
-  (a peer takes a `null` without `sdpMid` as the end of every m-line),
-  after that gathering's 701s and its `icegatheringstatechange` (the
-  W3C order; `"blocking"` keeps its historical order, each transport's
-  `null` before the state change);
-  each m-line gets its `a=end-of-candidates` when its own transport
-  ends. `"blocking"` keeps one `null` per transport, all before
-  `setLocalDescription()` resolves, except while a gathering a
-  `"background"` call started still trickles (the mode was changed in
-  between): then its `null` waits for that gathering too and comes
-  once, after the last candidate. Gathering failures are reported
-  through `icecandidateerror` and `onIceGatheringError`, never as a
-  rejection, also those of a new BUNDLE owner transport from before
-  the description announced it (a 701 of such a transport, which
-  gathers outside the aggregate `iceGatheringState` until the answer,
-  fires when its own gathering ends, before its end-of-candidates, or
-  at the announcement when it ended before; a new BUNDLE owner still
-  gathering also holds back the end-of-candidates `null`). An answer starts connectivity checks at
-  once; relay candidates that arrive later are paired as they come, and
+- `"blocking"` (default, werift's own behavior): it resolves once
+  gathering is done: the host candidates, every TURN allocation and the
+  server-reflexive queries of the representative sockets (see
+  `iceInterfaceAddresses` and the timeouts above). The local description
+  then carries those candidates and, unless other interfaces'
+  server-reflexive queries still run, `a=end-of-candidates`; each
+  transport's end-of-candidates (`candidate: null`) fires before it
+  resolves.
+- `"standard"`: W3C webrtc-pc / Trickle ICE (RFC 8838), as browsers do.
+  It resolves once the description is applied and gathering started,
+  without waiting for any candidate. The ICE credentials, DTLS
+  fingerprint / setup, m-lines, MIDs and BUNDLE group of the local
+  description are final; its candidates are those already gathered
+  (none on a first offer / answer), without `a=end-of-candidates`, and
+  `iceGatheringState` is `"gathering"`. Every candidate (host,
+  server-reflexive, relay) follows through `onicecandidate` /
+  `icecandidate` / `onIceCandidate` and is added to
+  `pendingLocalDescription` / `currentLocalDescription` as it arrives
+  (W3C "surface the candidate"); end-of-candidates (`candidate: null`)
+  comes once, after the last candidate of every ICE transport, when
+  `iceGatheringState` already reads `"complete"`, after that gathering's
+  701s and its `icegatheringstatechange` (the W3C order; a peer takes a
+  `null` without `sdpMid` as the end of every m-line). Each m-line gets
+  its `a=end-of-candidates` when its own transport ends. A `"blocking"`
+  transport that ends while a `"standard"` gathering still trickles (the
+  mode was changed in between) holds its `null` for that gathering too.
+  Gathering failures are reported through `icecandidateerror` and
+  `onIceGatheringError`, never as a rejection, also those of a new
+  BUNDLE owner transport from before the description announced it (a
+  701 of such a transport, which gathers outside the aggregate
+  `iceGatheringState` until the answer, fires when its own gathering
+  ends, before its end-of-candidates, or at the announcement when it
+  ended before; a new BUNDLE owner still gathering also holds back the
+  end-of-candidates `null`). An answer starts connectivity checks at
+  once; candidates that arrive later are paired as they come, and
   `iceConnectionState` becomes `"failed"` once every pair failed and
   neither side can add a candidate.
 
@@ -1482,16 +1475,19 @@ Validation errors still reject `setLocalDescription()` in both modes.
 The timeouts and servers are not changed: a slow TURN server is still
 waited for, only not by `setLocalDescription()`. A peer that cannot
 trickle waits for `iceGatheringState` `"complete"` (or the `null`
-candidate) and sends `localDescription` then. `createAnswer()` still
-gathers a new BUNDLE owner transport a renegotiation needs before it
-returns (it is part of the answer it creates).
+candidate) and sends `localDescription` then; an application that sends
+`localDescription` right after `setLocalDescription()` without
+trickling needs `"blocking"`. `createAnswer()` still gathers a new
+BUNDLE owner transport a renegotiation needs before it returns (it is
+part of the answer it creates).
 
 ###### See
 
- - tests/transport/iceGatheringCompletion.test.ts "resolves at the host candidates while the TURN allocation and STUN query hang"
+ - tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
  - tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
  - tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
- - tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a background gathering"
+ - tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a standard gathering"
+ - tests/transport/iceGatheringCompletion.test.ts "compatibility: standard sets standard unless iceGatheringCompletion is given"
 
 ##### iceIncomingCheckTimeout
 
@@ -1623,7 +1619,7 @@ Seconds to wait for server-reflexive candidates while gathering.
 Defaults to 5 when undefined. With `iceGatheringCompletion: "blocking"`
 (the default), `setLocalDescription()` waits for it only on the wildcard
 and default-route sockets (see `iceInterfaceAddresses`); with
-`"background"` it does not wait for it at all.
+`"standard"` it does not wait for it at all.
 
 ##### iceTcpPassive
 

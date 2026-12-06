@@ -6,6 +6,7 @@
 
 # Type Alias: GatherUntil
 
-> **GatherUntil** = `"host"` \| `"complete"`
+> **GatherUntil** = `"start"` \| `"complete"`
 
-How far [RTCIceGatherer.gather](../classes/RTCIceGatherer.md#gather) waits: the host candidates or the server work too.
+How far [RTCIceGatherer.gather](../classes/RTCIceGatherer.md#gather) waits: only for the gathering to start
+(its candidates trickle) or for the gathering's server work too.

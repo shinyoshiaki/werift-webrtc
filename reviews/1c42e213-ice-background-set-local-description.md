@@ -10,6 +10,8 @@ ide:
 
 > 対象: ticket `1c42e213`（headCommit `0d1e4fcbd`、reviewIteration 1 の再レビュー承認時点）。develop との merge 済みの状態を対象にしています。
 
+> **2026-12-06 追記（この解説は古い）**：追加要件で `"background"` は廃止され、W3C / IETF に従う `"standard"`（candidate を 1 つも待たずに resolve し、host も含めて全 candidate を trickle する）に置き換わりました。`iceGatheringCompletion` は compatibility option になり、`compatibility: "standard"`（`werift/polyfill` の既定）で `"standard"` になります。`Connection.waitForHostCandidates()` と `gather({ until: "host" })` は削除されました。現在の仕様はチケットの 8 章と `peerConfig.ts` の JSDoc を参照してください。
+
 ## 1. 概要
 
 `PeerConfig` に `iceGatheringCompletion: "blocking" | "background"` を追加しました。既定は `"blocking"` で、従来の挙動は変えません。`"background"` では、`setLocalDescription()` が description の適用と host candidate の出揃いだけを待って resolve します。TURN allocation と STUN の問い合わせは resolve の後も続き、srflx / relay candidate は `onicecandidate` で trickle され、最後に end-of-candidates の `null` が 1 回出ます。

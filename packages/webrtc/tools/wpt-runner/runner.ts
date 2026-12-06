@@ -21,13 +21,13 @@ import { withBrowserCompatibleConfig } from "./browserConfig";
 import { resolveTargetConcurrency } from "./concurrencyLogic";
 import { installDocumentWithIframe, installMessageWindow } from "./frameShim";
 import { buildWptJsTestHtml, isWptJsTestFile } from "./jsTestLogic";
+import { StrictLocalOfferCheck } from "./strictLocalOffer";
 import { ensureWptCheckout } from "./submodule";
 import {
   createSubtestSelector,
   skippedSubtestRecords,
   type WptSkippedSubtest,
 } from "./subtestSelection";
-import { StrictLocalOfferCheck } from "./strictLocalOffer";
 import { resolveTimeoutProfile } from "./timeoutLogic";
 
 export interface WptAllowlistFile {
@@ -869,8 +869,13 @@ function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
     }
 
     // ブラウザでは icecandidate は setLocalDescription() の解決後に発火する。
-    // werift は解決前に発火するため、upstream WPT（perfect negotiation の helper）が
-    // 前提にする順序（description → candidate）に合わせて、WPT 実行時だけ解決後まで遅らせる。
+    // werift は解決前に発火する場合がある（"blocking"、告知時に出す新しい BUNDLE owner や
+    // restart の候補）ため、upstream WPT（perfect negotiation の helper）が前提にする順序
+    // （description → candidate）に合わせて、WPT 実行時だけ解決後まで遅らせる。
+    // icegatheringstatechange も同じ列で遅らせ、candidate → "complete" → null の順を保つ
+    // ("standard" では保留中に host だけの gathering が終わりうる。
+    // RTCPeerConnection-addIceCandidate-connectionSetup.html は "complete" の時点で
+    // 集めた candidate を相手に渡す)。
     private heldIceCandidateCalls: (() => void)[] | undefined;
     private holdingIceCandidates = 0;
 
@@ -891,7 +896,10 @@ function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
     }
 
     override emit(type: string, ...args: any[]) {
-      if (type === "icecandidate" && this.holdingIceCandidates > 0) {
+      if (
+        (type === "icecandidate" || type === "icegatheringstatechange") &&
+        this.holdingIceCandidates > 0
+      ) {
         (this.heldIceCandidateCalls ??= []).push(() =>
           super.emit(type, ...args),
         );
@@ -927,11 +935,14 @@ function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
   }
 
   defineHeldEventAttribute(WptRTCPeerConnection.prototype, "onicecandidate");
+  defineHeldEventAttribute(
+    WptRTCPeerConnection.prototype,
+    "onicegatheringstatechange",
+  );
 
   for (const eventName of [
     "ondatachannel",
     "onicecandidateerror",
-    "onicegatheringstatechange",
     "onnegotiationneeded",
     "onsignalingstatechange",
     "ontrack",

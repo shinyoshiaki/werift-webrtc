@@ -34,11 +34,13 @@
 
 ### 2.1 公開 API：新しい設定オプション
 
+> **2026-12-06 の追加要件で変更（8 章）**：値は `"blocking" | "standard"` になった。`"background"`（host candidate を待って resolve）は廃止し、W3C / IETF に従う `"standard"` に置き換えた。`iceGatheringCompletion` は compatibility option になり、`compatibility: "standard"` preset（`werift/polyfill` の既定を含む）は `"standard"` を設定する。2〜6 章の `"background"` の記述は、resolve の時点（8 章）を除いて `"standard"` に読み替える。
+
 - `PeerConfig` に `iceGatheringCompletion: "blocking" | "background"` を足す（名前は TBD、下の「決めること」を参照）。
   - `"blocking"`（既定）：今と同じ。`setLocalDescription()` は gathering 完了（全 TURN allocation と representative srflx の決着）まで resolve しない。
   - `"background"`：description の検証・適用・signaling state の遷移が終わり、**host candidate が出揃ったら**（server への往復は待たない）resolve する。srflx / relay / end-of-candidates は resolve 後に `onicecandidate` / `icecandidate` / `onIceCandidate` で trickle する。
 - `setConfiguration()` で変えられるようにする。値は各 `setLocalDescription()` 呼び出しの開始時に読み、その operation の間は変えない。
-- `compatibility: "standard"` preset には **今回は入れない**。「W3C 風の挙動を既定にするか」は別チケットで決める。
+- ~~`compatibility: "standard"` preset には **今回は入れない**。「W3C 風の挙動を既定にするか」は別チケットで決める。~~ → 8 章の追加要件で preset に入れる。
 
 ### 2.2 `"background"` 時の `setLocalDescription()` の意味
 
@@ -92,7 +94,7 @@
 
 ## 4. 制約・注意点
 
-- **後方互換**：既定は `"blocking"` のまま。既定モードの event 順序（host candidate が SLD の resolve 前に出る）、SDP の内容（resolve 時点で `a=end-of-candidates` 付きの完全な SDP）、タイミングは変えない。
+- **後方互換**：既定は `"blocking"` のまま（8 章：`compatibility: "standard"` を使う接続と `werift/polyfill` の接続では挙動が変わることを許容する）。既定モードの event 順序（host candidate が SLD の resolve 前に出る）、SDP の内容（resolve 時点で `a=end-of-candidates` 付きの完全な SDP）、タイミングは変えない。
 - **generation スコープ**：rollback（`setLocalDescription({type:"rollback"})`）、ICE restart（`createOffer({iceRestart:true})` / `restartIce()`）、`close()` が gathering 中に起きたとき、次を守る。
   - 置き換わった generation の candidate / end-of-candidates / 701 を出さない。
   - 新しい `localDescription` に古い generation の candidate が混ざらない。
@@ -306,6 +308,51 @@
   - 合成したサンプル列で、(a) と (b) がそれぞれ失敗と合格を判定すること。
 - `npm run pbt:deep -- --baseline <develop worktree>` を全 suite で実行し、confirmed 0 を確認する。develop でも同じく失敗する seed は、seed ごとに develop での結果を書く。
 - 6 章の検証コマンドに加え、`npm run e2e` と `cd e2e && npm run firefox:record` を実行する。Firefox の記録はコミット対象に含める。
+
+## 8. 追加要件：`"background"` を W3C / IETF 準拠の `"standard"` に置き換え、compatibility preset に含める（2026-12-06 追加）
+
+### 背景
+
+- `"background"` は host candidate が出揃うまで待ち（既定経路の probe で最大約 1 s）、W3C とも従来の挙動とも違う中間の挙動で、中途半端だった。
+- ユーザーの判断で、値を `"blocking"` と W3C / IETF に従う `"standard"` の 2 つにする。`"standard"` の接続で挙動が変わることは許容する。
+
+### 要件
+
+1. `IceGatheringCompletion` = `"blocking" | "standard"`。`"background"` は受け付けない（`TypeError`）。未リリースなので別名は残さない。
+2. `"standard"`：W3C webrtc-pc "set the session description" と RFC 8838 に従い、description を適用して gathering を始めたら resolve する。candidate は 1 つも待たない。host を含むすべての candidate を resolve 後に `icecandidate` で trickle し、`pendingLocalDescription` / `currentLocalDescription` に追記する。resolve 時点の localDescription には、それまでに集まった candidate だけが入る（初回の offer / answer では 0 個）。`a=end-of-candidates` は入らず、`iceGatheringState` は `"gathering"`。end-of-candidates の順序、混在モード、新しい BUNDLE owner、701 の扱いは `"background"` で決めたとおりにする。
+3. `iceGatheringCompletion` を compatibility option（`CompatibilityOptionValues.iceGatheringCompletion = ["standard", "blocking"]`）にする。既定は `"blocking"`。`compatibility: "standard"` は、値が指定されていなければ `"standard"` を設定する。明示した値は preset より優先する。`setConfiguration()` で変更でき、次の `setLocalDescription()` から効く。
+4. `werift/polyfill`（既定で `compatibility: "standard"`）と WPT runner（`browserConfig.ts`）は `"standard"` になる。WPT は上書きしない。
+5. WPT 以外の既存のサンプルコードとテストコードで、blocking の挙動（resolve 時点で SDP に全 candidate が入っていること、resolve 前の candidate event など）に依存する箇所は、`iceGatheringCompletion: "blocking"` を明示して影響が出ないようにする。
+6. host 段階の待ちがなくなるので、ICE 層の `Connection.waitForHostCandidates()` / `IceConnection.waitForHostCandidates`、`candidatePromises()` の `host` 一覧、`RTCIceTransport.gather({ until: "host" })` は削除する（未リリース）。`gather()` は `until: "start" | "complete"` にする。ICE 層の check list 枯渇の判定（`checkListEpoch` など）は残す。
+7. 文書：`peerConfig.ts` / `compatibilityOptions.ts` の JSDoc、README（Trickle ICE 節と Compatibility options 表）、`docs/polyfill/guide.md`（既定の表と、従来の挙動に戻す方法）、`docs/browser-api-compatibility.md`、`changelog.md`（🔄 Behavior changes に polyfill / preset 利用者への移行方法、🚀 Features を `"standard"` に更新）、`browserConfig.ts`、`packages/webrtc/AGENTS.md` を直し、`npm run doc` で再生成する。
+
+### 完了条件
+
+- `iceGatheringCompletion.test.ts` を `"standard"` に合わせて更新する。resolve 時点で candidate が 0 個であること、host も resolve 後に trickle して localDescription に入ること、preset で `"standard"` になり、明示した値が優先され、preset の接続でも `setConfiguration()` で変更できることを確かめる。
+- blocking に依存する既存テスト / サンプルを洗い出して `"blocking"` を明示し、`packages/webrtc` の `npm test`、`npm run type`、`npm run test:small` が通る。
+- `npm run wpt` を実行し、baseline からの REGRESSION を確認する（WPT は `"standard"` のまま）。
+- `npm run doc` で再生成し、`doc:check` が再生成後の内容と一致する。
+
+### 対応結果（2026-12-06）
+
+- 実装
+  - `compatibilityOptions.ts` に `iceGatheringCompletion: ["standard", "blocking"]` を追加した。`IceGatheringCompletion` 型と `IceGatheringCompletionModes` はそこから導く。`peerConfig.ts` の個別の検証は、compatibility option の共通の検証（`TypeError`、`setConfiguration()` で変更できる一覧）に置き換えた。
+  - `RTCIceGatherer.gather({ until: "start" })`：gathering を始めて、candidate を待たずに resolve する（reject しない）。`"complete"` の呼び出しは、`"start"` で始まった同じ世代の gathering の終わりを待つ。`setLocalDescription()` と `stageLocalOffer()` は `"standard"` のとき `"start"` を使う。trickle / end-of-candidates / 701 / 混在モードの扱いは、`"background"` の判定をそのまま `"standard"` に置き換えた。
+  - ICE 層：`Connection.waitForHostCandidates()`、`IceConnection.waitForHostCandidates`、`candidatePromises()` の `host` を削除した（`candidateGatherer.ts` は develop と同じに戻した）。check list 枯渇の判定は残し、そのテストを `check-list-before-candidates-end.test.ts` に改名した（host 段階の待ちは、host candidate の出現を待つ方法に置き換えた）。
+- blocking に依存していたテスト / サンプル（WPT 以外）の洗い出し
+  - preset / polyfill の接続で、candidate を trickle せずに description を交換するものに `iceGatheringCompletion: "blocking"` を明示した：`tests/negotiation/harness/descriptionBehaviorUtils.ts` の `CONFIGURATIONS`（offer munging / track event order）、`tests/nonstandard/polyfillTestUtils.ts` の `arrangePolyfilledProducer`（acceptance）。
+  - 変更しなかったもの：`installPolyfill` を使う examples（`examples/mediachannel/*`、`save_to_disk/rtp.ts`、`interop/client.ts`、`untested/*`）。これらは polyfill を `navigator.mediaDevices` にしか使わず、接続は core の `RTCPeerConnection`（既定 `"blocking"`）で作るので影響しない。`tests/interop/develop` は trickle しているので変えていない。
+  - `examples/ice/trickle/offer.ts` / `answer.html` は `"standard"` に切り替えた。
+- WPT runner（WPT 専用の wrapper、`tools/wpt-runner/runner.ts`）：`icecandidate` を SLD の解決後まで保留している列に、`icegatheringstatechange`（`onicegatheringstatechange` を含む）も入れて順序を保つようにした。`"standard"` では保留中に host だけの gathering が終わり、`"complete"` が候補より先に届くことがあった。`RTCPeerConnection-addIceCandidate-connectionSetup.html` は `"complete"` の時点で集めた候補だけを相手に渡すので、2 件が TIMEOUT になっていた。修正後、単独実行で 3/3 PASS になった。
+- 検証（HEAD `a15f958ff` に未コミットの変更を当てた状態）
+  - `iceGatheringCompletion.test.ts` 47 件、`compatibilityOptions.test.ts`、`tests/negotiation` / `tests/nonstandard` / `tests/tools` / `binaryType.test.ts` の 42 ファイル 658 件：合格。
+  - `packages/ice` `check-list-before-candidates-end.test.ts` 6 件：合格。
+  - 変更前の `packages/webrtc` `npm test`：3 件が失敗した（compatibility option の一覧、offer munging の preset 版、polyfill acceptance）。いずれも上の対応で合格した。
+  - `npm run wpt`：PASS 641、REGRESSION 0（前回 635）。`protocol/candidate-exchange.https.html` の "Candidates always arrive after setLocalDescription(offer/answer) resolves" が新しく PASS になった。
+  - `npm run type`：成功。`npm run build` の後の `npm run test:small`：全 workspace で合格（`packages/webrtc` 3753 件、import-test の型検査を含む）。
+  - `npm run doc` で再生成した。もう一度再生成しても差分は同じだった（コミットすれば `doc:check` は通る）。
+  - `npm run pbt:deep -- --suite leak`（`packages/webrtc`、`"standard"` の場面を含む）：48 shard、655 件すべて合格、confirmed 0。ほかの suite（fuzz / model / scenario）の deep 実行はしていない。
+- 未実施：全 suite の `pbt:deep`、`integration/werift-mediasoup-interop`（`node_modules` がない）。mediasoup は ICE-lite で、client の candidate を signaling で受け取らないので、影響はないと見ている。ブラウザ E2E、`examples:e2e`。
 
 ## 参考
 

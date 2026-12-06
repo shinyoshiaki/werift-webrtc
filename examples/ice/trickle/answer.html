@@ -33,9 +33,9 @@
             await new Promise((r) => (socket.onopen = r));
             console.log("open websocket");
 
-            // The offerer (iceGatheringCompletion: "background") sends its
-            // offer with the host candidates and trickles its STUN / TURN
-            // candidates right after, maybe while getUserMedia() still waits
+            // The offerer (iceGatheringCompletion: "standard") sends its
+            // offer before any candidate and trickles every candidate right
+            // after, maybe while getUserMedia() still waits
             // for the camera permission: one handler from the start keeps
             // every candidate until the offer is applied.
             let peer;

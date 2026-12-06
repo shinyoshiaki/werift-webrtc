@@ -839,14 +839,14 @@ export class SecureTransportManager {
    *
    * `until: "complete"` waits as `setLocalDescription()` always did (the
    * representative server-reflexive queries and the TURN allocations).
-   * `until: "host"` (`iceGatheringCompletion: "background"`) waits only
-   * for the host candidates; the rest keeps running on each transport's
+   * `until: "start"` (`iceGatheringCompletion: "standard"`) only starts
+   * the gatherings; they keep running on each transport's
    * gatherer (which logs its failure; the gathering events report it) and
    * trickles. A transport that is already gathering for the current
-   * generation (started by a previous background operation) is joined: a
-   * `"complete"` caller waits for it to settle too, a `"host"` caller for
-   * its host candidates.
-   * @see tests/transport/iceGatheringCompletion.test.ts "resolves at the host candidates while the TURN allocation and STUN query hang"
+   * generation (started by a previous `"standard"` operation) is joined: a
+   * `"complete"` caller waits for it to settle too, a `"start"` caller does
+   * not wait.
+   * @see tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
    */
   async gatherCandidates(until: GatherUntil = "complete") {
     // Partial BUNDLE topology can have an established owner and newly added transports.
@@ -857,11 +857,11 @@ export class SecureTransportManager {
         (iceTransport.gatheringState === "new" ||
           iceTransport.gatheringState === "gathering"),
     );
-    if (until === "host") {
-      // gather({ until: "host" }) never rejects.
+    if (until === "start") {
+      // gather({ until: "start" }) never rejects.
       await Promise.all(
         transports.map((iceTransport) =>
-          iceTransport.gather({ until: "host" }),
+          iceTransport.gather({ until: "start" }),
         ),
       );
       return;

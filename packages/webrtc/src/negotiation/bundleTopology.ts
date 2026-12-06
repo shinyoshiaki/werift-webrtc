@@ -147,9 +147,9 @@ export class BundleTopology {
     offer: SessionDescription,
     assigned: ReadonlyMap<string, RTCDtlsTransport> = new Map(),
     /**
-     * How far a new owner transport is gathered first: `"host"` under
-     * `iceGatheringCompletion: "background"` (its other candidates trickle
-     * once the offer is applied).
+     * How far a new owner transport is gathered first: `"start"` under
+     * `iceGatheringCompletion: "standard"` (its candidates trickle once the
+     * offer is applied).
      */
     gatherUntil: GatherUntil = "complete",
   ) {

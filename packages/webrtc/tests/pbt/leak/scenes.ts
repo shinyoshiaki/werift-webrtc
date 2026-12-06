@@ -155,7 +155,7 @@ export const LEAK_CYCLES: { name: string; ref: string; templates: string[] }[] =
     },
     {
       name: "a background BUNDLE split releases what it announced and held",
-      ref: 'property: leak L3; iceGatheringCompletion: "background" (negotiation.trickling, negotiation.heldGatheringEvents)',
+      ref: 'property: leak L3; iceGatheringCompletion: "standard" (negotiation.trickling, negotiation.heldGatheringEvents)',
       templates: [
         "background BUNDLE split and merge",
         "background BUNDLE split offer rolled back on both sides",

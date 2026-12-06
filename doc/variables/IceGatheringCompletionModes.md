@@ -6,4 +6,4 @@
 
 # Variable: IceGatheringCompletionModes
 
-> `const` **IceGatheringCompletionModes**: readonly [`IceGatheringCompletion`](../type-aliases/IceGatheringCompletion.md)[]
+> `const` **IceGatheringCompletionModes**: readonly [`IceGatheringCompletion`](../type-aliases/IceGatheringCompletion.md)[] = `CompatibilityOptionValues.iceGatheringCompletion`

@@ -46,7 +46,7 @@ class ProposalResources {
   readonly emittedCandidates = new Set<string>();
   /**
    * Pending-only transports emitted while they still gathered
-   * (`iceGatheringCompletion: "background"`): their later candidates and
+   * (`iceGatheringCompletion: "standard"`): their later candidates and
    * gathering events are announced as they come.
    */
   readonly trickling = new Set<string>();
@@ -54,7 +54,7 @@ class ProposalResources {
    * Gathering events (`onIceServerReached`, `onGatheringError`,
    * `onIceCandidateError`) of a pending-only transport while they stay
    * unannounced (`holdsGatheringEventsOf`), by ICE transport id: a
-   * "background" description that announces the transport replays them
+   * "standard" description that announces the transport replays them
    * (`takeHeldGatheringEvents`); otherwise they are dropped with it.
    */
   readonly heldGatheringEvents = new Map<string, (() => void)[]>();
@@ -654,7 +654,7 @@ export class NegotiationTransaction {
   /**
    * The ICE transports of the pending-only transports whose gathering
    * events are announced (`markTrickling`): new BUNDLE owners a
-   * "background" description announced. The connection's ICE transports
+   * "standard" description announced. The connection's ICE transports
    * (and its aggregate `iceGatheringState`) do not include them until the
    * answer commits them.
    */

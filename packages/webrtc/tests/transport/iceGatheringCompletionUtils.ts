@@ -72,7 +72,7 @@ export type TrickleRecord = {
 
 /**
  * A peer with one IPv4 UDP host socket, no built-in STUN server and
- * `iceGatheringCompletion: "background"` (unless `config` says otherwise),
+ * `iceGatheringCompletion: "standard"` (unless `config` says otherwise),
  * recording every `icecandidate` (`trickled`), `icecandidateerror`
  * (`errors`) and `onIceGatheringError` (`gatheringErrors`).
  * `markResolved()` flags the following records as fired after
@@ -86,7 +86,7 @@ export function createTricklePeer(
     iceInterfaceAddresses: { udp4: completionTestHost },
     iceUseDefaultStunServer: false,
     iceServers: [],
-    iceGatheringCompletion: "background",
+    iceGatheringCompletion: "standard",
     ...config,
   });
   const trickled: TrickleRecord[] = [];
@@ -214,35 +214,25 @@ export function iceTransportOf(pc: RTCPeerConnection) {
 }
 
 /**
- * Hold the host stage of `transport`'s next gathering: its agent does not
- * start gathering until the returned `release()` (setLocalDescription()
- * waits for the host candidates, so it stays pending meanwhile).
+ * Hold the next gathering of `transport`'s ICE agent before it opens a
+ * socket (so no host candidate is gathered) until the returned `release()`.
+ * setLocalDescription() does not wait for it under `"standard"`.
  */
-export function holdHostStage(transport: RTCIceTransport) {
+export function holdGatheringStart(transport: RTCIceTransport) {
   const connection = transport.connection as unknown as {
     gatherCandidates: () => Promise<void>;
-    waitForHostCandidates: () => Promise<void>;
     state: string;
   };
   const gatherCandidates = connection.gatherCandidates.bind(connection);
-  const waitForHostCandidates =
-    connection.waitForHostCandidates.bind(connection);
   let release!: () => void;
   const released = new Promise<void>((resolve) => {
     release = resolve;
   });
-  // 両方とも release まで待つ。release 後は gatherCandidates が先に走り
-  // (同じ Promise の継続は登録順)、host 段階の待ちはその世代を待つ。
   connection.gatherCandidates = async () => {
     connection.gatherCandidates = gatherCandidates;
     await released;
     if (connection.state === "closed") return;
     return gatherCandidates();
-  };
-  connection.waitForHostCandidates = async () => {
-    connection.waitForHostCandidates = waitForHostCandidates;
-    await released;
-    return waitForHostCandidates();
   };
   return release;
 }

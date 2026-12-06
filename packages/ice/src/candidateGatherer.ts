@@ -115,9 +115,6 @@ export class CandidateGatherer {
    *   gathering returns; end-of-candidates (`localCandidatesEnd`) waits for
    *   them. A network interface whose address cannot reach the STUN server
    *   so no longer delays gathering.
-   * - `host`: the host candidates alone (UDP sockets bound, TCP passive /
-   *   active opened). Part of `primary`; no server round trip is waited for,
-   *   so a caller that trickles may stop waiting here.
    */
   candidatePromises(
     hostAddresses: HostAddress[],
@@ -127,10 +124,8 @@ export class CandidateGatherer {
   ): {
     primary: Promise<unknown>[];
     background: { query: Promise<unknown>; settled: boolean }[];
-    host: Promise<unknown>[];
   } {
     const primary: Promise<unknown>[] = [];
-    const host: Promise<unknown>[] = [];
     // Filled while the primary work runs; complete once it has settled.
     const background: { query: Promise<unknown>; settled: boolean }[] = [];
     // Each continuation below runs after an await: a socket or allocation it
@@ -311,7 +306,6 @@ export class CandidateGatherer {
           localPromise.then((protocol) => protocol?.localCandidate),
         ),
       );
-      host.push(...localStunPromises);
     }
     if (!gatherRelayOnly && this.host.options().useTcp) {
       const tcpCandidatePromises = tcpAddresses.map(async (address) => {
@@ -384,7 +378,6 @@ export class CandidateGatherer {
       });
 
       primary.push(...tcpCandidatePromises);
-      host.push(...tcpCandidatePromises);
     }
 
     // The application's names of the STUN servers this gathering queries;
@@ -789,7 +782,7 @@ export class CandidateGatherer {
       primary.push(...turnCandidatePromises);
     }
 
-    return { primary, background, host };
+    return { primary, background };
   }
 
   /**

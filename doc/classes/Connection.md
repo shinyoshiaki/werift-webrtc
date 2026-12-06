@@ -1041,37 +1041,6 @@ Start checks for the provisional generation; the selected pair is kept.
 
 ***
 
-### waitForHostCandidates()
-
-> **waitForHostCandidates**(): `Promise`\<`void`\>
-
-Resolves once the current generation's host candidates are gathered and
-reported through `onIceCandidate`: the UDP host sockets are bound and the
-TCP ones opened. No STUN / TURN server's answer is waited for; those
-candidates keep trickling and [Connection.gatherCandidates](#gathercandidates) still waits for
-them. Also resolves when the gathering fails, the agent closes, or an
-ICE restart replaced the generation, and at once when the current
-generation has not started gathering. After an ICE restart the kept
-sockets are re-advertised synchronously, so only newly opened host
-sockets are waited for. A host candidate's priority depends on the
-default-route probe toward the configured servers, so this also waits
-for it: a hostname lookup bounded to 1 s and a UDP `connect()` that
-sends nothing.
-
-#### Returns
-
-`Promise`\<`void`\>
-
-#### See
-
-packages/ice/tests/ice/host-candidates-ready.test.ts「waits for a hanging hostname lookup of the default-route probe at most its bound, never for a server」
-
-#### Implementation of
-
-[`IceConnection`](../interfaces/IceConnection.md).[`waitForHostCandidates`](../interfaces/IceConnection.md#waitforhostcandidates)
-
-***
-
 ### waitForLocalCandidatesEnd()
 
 > **waitForLocalCandidatesEnd**(): `Promise`\<`void`\>

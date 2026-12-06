@@ -207,7 +207,13 @@ export async function receivesRtpWithin(
  */
 export async function arrangePolyfilledProducer() {
   const uninstall = installTestPolyfill([]);
-  const config = { iceServers: [], iceUseDefaultStunServer: false };
+  // connectPeerConnections exchanges complete descriptions without trickling,
+  // so the polyfill default "standard" is overridden with "blocking".
+  const config = {
+    iceServers: [],
+    iceUseDefaultStunServer: false,
+    iceGatheringCompletion: "blocking",
+  };
   const sender = new globalThis.RTCPeerConnection(config as any);
   const receiver = new globalThis.RTCPeerConnection(config as any);
   const remoteTrack = new Promise<MediaStreamTrack>((resolve) => {
@@ -288,4 +294,5 @@ export const COMPATIBILITY_OPTIONS = [
   "keyFrameRequestRouting",
   "dtlsHandshakeValidation",
   "dataChannelBinaryType",
+  "iceGatheringCompletion",
 ] as const;

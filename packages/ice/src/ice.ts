@@ -504,14 +504,9 @@ export class Connection implements IceConnection {
 
   private localCandidatesEndPromise?: Promise<void>;
   /**
-   * Settles when the host candidates of `generation` are gathered (see
-   * {@link Connection.waitForHostCandidates}).
-   */
-  private hostCandidatesReady?: { generation: number; ready: Promise<void> };
-  /**
-   * Resolves the waits of the generation an ICE restart replaces (host
-   * candidates, end of gathering), which would otherwise stay bound to a
-   * stalled gathering of the old generation.
+   * Resolves the waits of the generation an ICE restart replaces (end of
+   * gathering), which would otherwise stay bound to a stalled gathering of
+   * the old generation.
    */
   private generationWaitReleases = new Set<() => void>();
   /** ICE restart generation checked beside the selected current pair. */
@@ -1127,15 +1122,8 @@ export class Connection implements IceConnection {
     const generation = this.generation;
     if (!this.localCandidatesStart) {
       this.localCandidatesStart = true;
-      let markHostReady!: () => void;
-      this.hostCandidatesReady = {
-        generation,
-        ready: new Promise<void>((resolve) => {
-          markHostReady = resolve;
-        }),
-      };
       try {
-        await this.gatherGeneration(generation, markHostReady);
+        await this.gatherGeneration(generation);
       } catch (error) {
         // テスト: interface-enumeration.test.ts「an unexpected exception reports gathering-failed, ends the generation and rejects」「a second gatherCandidates() reports nothing more and the generation stays ended」
         log("gatherCandidates failed", error);
@@ -1149,8 +1137,6 @@ export class Connection implements IceConnection {
           this.endLocalCandidates(generation);
         }
         throw error;
-      } finally {
-        markHostReady();
       }
     }
     // Gathering that finishes after connectivity checks began (an ICE restart
@@ -1166,10 +1152,7 @@ export class Connection implements IceConnection {
   }
 
   /** @see packages/ice/tests/ice/interface-enumeration.test.ts「an unexpected exception reports gathering-failed, ends the generation and rejects」 */
-  private async gatherGeneration(
-    generation: number,
-    markHostReady: () => void = () => {},
-  ) {
+  private async gatherGeneration(generation: number) {
     // An ICE restart allocates TURN afresh, which is how a restart recovers
     // from an allocation that died: the previous one leaves the generation.
     const previousTurn = this.protocols.filter(
@@ -1256,9 +1239,7 @@ export class Connection implements IceConnection {
     // route to the configured STUN / TURN servers (none without one: no
     // other address is probed). Its host candidate gets the highest local preference, and its
     // socket is a representative of the family's server-reflexive queries.
-    // Probed while the sockets bind. A host candidate waits for it (its
-    // priority is final once trickled): a hostname lookup is bounded to 1 s
-    // and no packet is sent, so no STUN / TURN server's answer is waited for.
+    // Probed while the sockets bind: no server work waits for it.
     const defaultRoutes = this.untilSettledOrClosed(
       getDefaultRouteAddresses(this.options.useIpv4, this.options.useIpv6, [
         ...this.stunServers.map(([host]) => host),
@@ -1267,16 +1248,11 @@ export class Connection implements IceConnection {
       [] as string[],
     );
 
-    const { primary, background, host } = this.gatherer.candidatePromises(
+    const { primary, background } = this.gatherer.candidatePromises(
       address,
       this.options.stunGatherTimeout,
       generation,
       defaultRoutes,
-    );
-    // The host candidates need no server: a trickling caller may stop
-    // waiting once they are in (waitForHostCandidates).
-    void this.untilSettledOrClosed(Promise.allSettled(host), undefined).then(
-      markHostReady,
     );
     // close() ends the gathering at once: the continuations above close
     // whatever a server query still opens for a closed agent.
@@ -1303,13 +1279,13 @@ export class Connection implements IceConnection {
 
   /**
    * End the local candidates of `generation`. Connectivity checks may have
-   * begun before (a caller that trickles connects after the host stage):
+   * begun before (a caller that trickles connects while it gathers):
    * once neither side can add a candidate, a check list whose pairs all
    * failed fails now, whichever way the gathering ended (its primary work,
    * the other sockets' server-reflexive queries, or an exception).
    *
    * @see packages/ice/tests/ice/interface-enumeration.test.ts「without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates」
-   * @see packages/ice/tests/ice/host-candidates-ready.test.ts「connect() rejects when the gathering ends without a relay after every pair failed during the host stage」
+   * @see packages/ice/tests/ice/check-list-before-candidates-end.test.ts「connect() rejects when the gathering ends without a relay after every pair failed while it ran」
    */
   private endLocalCandidates(generation: number) {
     if (this.localCandidates.length === 0) {
@@ -1385,28 +1361,6 @@ export class Connection implements IceConnection {
   async waitForLocalCandidatesEnd() {
     const end = this.localCandidatesEndPromise;
     if (end) await this.untilReplacedOrSettled(end);
-  }
-
-  /**
-   * Resolves once the current generation's host candidates are gathered and
-   * reported through `onIceCandidate`: the UDP host sockets are bound and the
-   * TCP ones opened. No STUN / TURN server's answer is waited for; those
-   * candidates keep trickling and {@link Connection.gatherCandidates} still waits for
-   * them. Also resolves when the gathering fails, the agent closes, or an
-   * ICE restart replaced the generation, and at once when the current
-   * generation has not started gathering. After an ICE restart the kept
-   * sockets are re-advertised synchronously, so only newly opened host
-   * sockets are waited for. A host candidate's priority depends on the
-   * default-route probe toward the configured servers, so this also waits
-   * for it: a hostname lookup bounded to 1 s and a UDP `connect()` that
-   * sends nothing.
-   *
-   * @see packages/ice/tests/ice/host-candidates-ready.test.ts「waits for a hanging hostname lookup of the default-route probe at most its bound, never for a server」
-   */
-  async waitForHostCandidates() {
-    const ready = this.hostCandidatesReady;
-    if (!ready || ready.generation !== this.generation) return;
-    await this.untilReplacedOrSettled(ready.ready);
   }
 
   /**
@@ -2161,7 +2115,7 @@ export class Connection implements IceConnection {
       log("checkListState", res);
       // A failed pair alone does not fail the check list (a trickled
       // candidate may still pair); an exhausted one does.
-      // テスト: host-candidates-ready.test.ts「connect() rejects when the peer's end-of-candidates comes after every pair failed」
+      // テスト: check-list-before-candidates-end.test.ts「connect() rejects when the peer's end-of-candidates comes after every pair failed」
       if (res === ICE_FAILED && this.checkListFailedForGood()) break;
     }
 
@@ -2511,7 +2465,7 @@ export class Connection implements IceConnection {
       }
       this.remoteCandidatesEnd = true;
       this.nomination.evaluate();
-      // テスト: host-candidates-ready.test.ts「connect() rejects when the peer's end-of-candidates comes after every pair failed」
+      // テスト: check-list-before-candidates-end.test.ts「connect() rejects when the peer's end-of-candidates comes after every pair failed」
       // Every pair may have failed while the peer could still add one.
       if (this.checksBegun) this.concludeCheckListIfExhausted();
       const settled = this.settleSpedUnconfirmed();
@@ -3726,7 +3680,7 @@ export class Connection implements IceConnection {
    * end-of-candidates and the last check timeout is not waited for; an ICE
    * restart recovers. Only a new pair (a peer-reflexive one included) makes
    * the failure stale.
-   * @see packages/ice/tests/ice/host-candidates-ready.test.ts「a peer-reflexive pair formed after the failure still connects」
+   * @see packages/ice/tests/ice/check-list-before-candidates-end.test.ts「a peer-reflexive pair formed after the failure still connects」
    */
   private checkListFailedForGood() {
     return (

@@ -15,7 +15,7 @@ import {
   failBeforeAnnouncing,
   gatheringComplete,
   hasEndOfCandidates,
-  holdHostStage,
+  holdGatheringStart,
   holdNewTransportsGatheringEnd,
   iceTransportOf,
   sdpCandidateLines,
@@ -27,8 +27,8 @@ import {
 } from "./iceGatheringCompletionUtils";
 
 describe("iceGatheringCompletion", () => {
-  describe("background: setLocalDescription() does not wait for slow servers", () => {
-    test("resolves at the host candidates while the TURN allocation and STUN query hang", async () => {
+  describe("standard: setLocalDescription() does not wait for slow servers", () => {
+    test("resolves before any candidate while the TURN allocation and STUN query hang", async () => {
       // Arrange: 応答しない STUN と、datagram を保留する TURN を持つ peer
       const turn = await createHeldTurnServer();
       const stun = await createSilentStunServer();
@@ -40,22 +40,26 @@ describe("iceGatheringCompletion", () => {
         // Act: offer を適用する (TURN / STUN は保留中)
         const elapsed = await applyLocalOffer(peer);
 
-        // Assert: server を待たずに resolve し、host candidate だけを含む SDP で gathering 中
+        // Assert: server も host candidate も待たずに resolve し、candidate の無い SDP で gathering 中
         expect(elapsed).toBeLessThan(2500);
         expect(peer.pc.iceGatheringState).toBe("gathering");
         const sdp = peer.pc.localDescription!.sdp;
-        expect(sdpCandidateTypes(sdp)).toEqual(["host"]);
+        expect(sdpCandidateTypes(sdp)).toEqual([]);
         expect(hasEndOfCandidates(sdp)).toBe(false);
-        expect(peer.trickled.filter(({ type }) => type === null)).toEqual([]);
+        expect(peer.trickled).toEqual([]);
 
         // Act: TURN の保留を解き、gathering の完了を待つ
         turn.release();
         await gatheringComplete(peer.pc);
 
-        // Assert: relay が resolve 後に trickle され、最後に null が 1 回だけ来る
+        // Assert: host と relay が resolve 後に trickle され、最後に null が 1 回だけ来る
         const types = peer.trickled.map(({ type }) => type);
         expect(types.filter((type) => type === null)).toHaveLength(1);
         expect(types.at(-1)).toBeNull();
+        expect([...types].slice(0, -1).sort()).toEqual(["host", "relay"]);
+        expect(peer.trickled.every(({ afterResolve }) => afterResolve)).toBe(
+          true,
+        );
         const relay = peer.trickled.find(({ type }) => type === "relay")!;
         expect(relay.afterResolve).toBe(true);
         expect(relay.sdpMid).toBe("0");
@@ -75,23 +79,29 @@ describe("iceGatheringCompletion", () => {
       const turn = await createHeldTurnServer();
       const peer = createTricklePeer({ iceServers: [turn.iceServer] });
       try {
-        await applyLocalOffer(peer);
-        const before = peer.pc.localDescription!.sdp;
-
-        // relay の icecandidate を受けた時点の localDescription を記録する
+        // host / relay の icecandidate を受けた時点の localDescription を記録する
+        let afterHost = "";
         let afterRelay = "";
         peer.pc.onIceCandidate.subscribe((candidate) => {
+          if (candidate?.candidate.includes(" typ host")) {
+            afterHost = peer.pc.localDescription!.sdp;
+          }
           if (candidate?.candidate.includes(" typ relay")) {
             afterRelay = peer.pc.localDescription!.sdp;
           }
         });
+        await applyLocalOffer(peer);
+        const before = peer.pc.localDescription!.sdp;
+        await waitFor(() => afterHost !== "", "no host candidate trickled");
 
         // Act: relay を届かせ、gathering を完了させる
         turn.release();
         await gatheringComplete(peer.pc);
         const after = peer.pc.localDescription!.sdp;
 
-        // Assert: relay は通知と同時に pending local description へ入り、end-of-candidates は最後に付く
+        // Assert: host / relay は通知と同時に pending local description へ入り、end-of-candidates は最後に付く
+        expect(sdpCandidateTypes(before)).toEqual([]);
+        expect(sdpCandidateTypes(afterHost)).toEqual(["host"]);
         expect(sdpCandidateTypes(afterRelay).sort()).toEqual(["host", "relay"]);
         expect(hasEndOfCandidates(afterRelay)).toBe(false);
         expect(peer.pc.pendingLocalDescription!.sdp).toBe(after);
@@ -122,17 +132,27 @@ describe("iceGatheringCompletion", () => {
       }
     });
 
-    test("without servers the gathering is complete when it resolves", async () => {
-      // Arrange: server の無い background peer
+    test("without servers the host candidate and end-of-candidates follow the resolve", async () => {
+      // Arrange: server の無い standard peer
       const peer = createTricklePeer();
       try {
         // Act: offer を適用する
         await applyLocalOffer(peer);
 
-        // Assert: 待つものが無いので resolve 時点で complete、SDP も完全
-        expect(peer.pc.iceGatheringState).toBe("complete");
-        expect(hasEndOfCandidates(peer.pc.localDescription!.sdp)).toBe(true);
+        // Assert: resolve 時点では gathering 中で、candidate はまだ無い (W3C)
+        expect(peer.pc.iceGatheringState).toBe("gathering");
+        expect(sdpCandidateTypes(peer.pc.localDescription!.sdp)).toEqual([]);
+        expect(peer.trickled).toEqual([]);
+
+        // Act: gathering の完了を待つ
+        await gatheringComplete(peer.pc);
+
+        // Assert: host と null が resolve 後に来て、SDP も完全になる
         expect(peer.trickled.map(({ type }) => type)).toEqual(["host", null]);
+        expect(peer.trickled.every(({ afterResolve }) => afterResolve)).toBe(
+          true,
+        );
+        expect(hasEndOfCandidates(peer.pc.localDescription!.sdp)).toBe(true);
       } finally {
         await peer.pc.close();
       }
@@ -218,14 +238,14 @@ describe("iceGatheringCompletion", () => {
         iceGatheringCompletion: "blocking",
       });
       try {
-        // Act: background に切り替えてから offer を適用する
-        peer.pc.setConfiguration({ iceGatheringCompletion: "background" });
+        // Act: standard に切り替えてから offer を適用する
+        peer.pc.setConfiguration({ iceGatheringCompletion: "standard" });
         await applyLocalOffer(peer);
 
         // Assert: 新しいモードで server を待たずに resolve する
         expect(peer.pc.iceGatheringState).toBe("gathering");
         expect(peer.pc.getConfiguration().iceGatheringCompletion).toBe(
-          "background",
+          "standard",
         );
       } finally {
         await peer.pc.close();
@@ -234,23 +254,20 @@ describe("iceGatheringCompletion", () => {
     });
 
     test("a change during setLocalDescription() does not affect it", async () => {
-      // Arrange: background の peer と保留した TURN (host 段階も保留する)
+      // Arrange: standard の peer と保留した TURN
       const turn = await createHeldTurnServer();
       const peer = createTricklePeer({ iceServers: [turn.iceServer] });
       try {
         peer.pc.addTransceiver("audio");
-        const releaseHost = holdHostStage(iceTransportOf(peer.pc));
         const applying = peer.pc.setLocalDescription(
           await peer.pc.createOffer(),
         );
 
-        // Act: 適用中に blocking へ戻し、host 段階を進める
-        await delay(50);
+        // Act: 呼び出しの後、適用が終わる前に blocking へ戻す
         peer.pc.setConfiguration({ iceGatheringCompletion: "blocking" });
-        releaseHost();
         await applying;
 
-        // Assert: 呼び出し開始時の background のまま TURN を待たずに resolve した
+        // Assert: 呼び出し開始時の standard のまま TURN を待たずに resolve した
         expect(peer.pc.iceGatheringState).toBe("gathering");
       } finally {
         await peer.pc.close();
@@ -259,27 +276,24 @@ describe("iceGatheringCompletion", () => {
     });
 
     test("a change queued behind a pending setLocalDescription() does not affect the queued call", async () => {
-      // Arrange: background の peer、保留した TURN、host 段階を保留した先行 SLD
+      // Arrange: standard の peer、保留した TURN、先行 SLD
       const turn = await createHeldTurnServer();
       const peer = createTricklePeer({ iceServers: [turn.iceServer] });
       try {
         peer.pc.addTransceiver("audio");
-        const releaseHost = holdHostStage(iceTransportOf(peer.pc));
         const first = peer.pc.setLocalDescription(await peer.pc.createOffer());
         let secondSettled = false;
-        // 2 回目は background のまま呼び出し開始 (先行操作の後ろで待つ)
+        // 2 回目は standard のまま呼び出し開始 (先行操作の後ろで待つ)
         const second = peer.pc.setLocalDescription().then(() => {
           secondSettled = true;
         });
 
-        // Act: 2 回目の呼び出し後に blocking へ変更し、host 段階を進める
-        await delay(50);
+        // Act: 2 回目の呼び出し後、その実行前に blocking へ変更する
         peer.pc.setConfiguration({ iceGatheringCompletion: "blocking" });
-        releaseHost();
         await first;
         await second;
 
-        // Assert: 2 回目は呼び出し時の background のまま、TURN (保留中) を待たずに resolve した
+        // Assert: 2 回目は呼び出し時の standard のまま、TURN (保留中) を待たずに resolve した
         expect(secondSettled).toBe(true);
         expect(peer.pc.iceGatheringState).toBe("gathering");
       } finally {
@@ -288,8 +302,8 @@ describe("iceGatheringCompletion", () => {
       }
     });
 
-    test("blocking after a background setLocalDescription() waits for the gathering still running", async () => {
-      // Arrange: background の offer を適用済みで、TURN だけ保留中の peer
+    test("blocking after a standard setLocalDescription() waits for the gathering still running", async () => {
+      // Arrange: standard の offer を適用済みで、TURN だけ保留中の peer
       const turn = await createHeldTurnServer();
       const peer = createTricklePeer({ iceServers: [turn.iceServer] });
       try {
@@ -322,7 +336,7 @@ describe("iceGatheringCompletion", () => {
       }
     });
 
-    test.each([["host"], [""], [1], [null]])(
+    test.each([["background"], ["host"], [""], [1], [null]])(
       "an invalid value %j is a TypeError",
       (value) => {
         // Arrange: 既定の peer
@@ -346,13 +360,60 @@ describe("iceGatheringCompletion", () => {
     );
   });
 
+  describe("compatibility preset", () => {
+    test("compatibility: standard sets standard unless iceGatheringCompletion is given", async () => {
+      // Arrange: preset だけの peer、preset と blocking を明示した peer、何も指定しない peer
+      const preset = createTricklePeer({
+        compatibility: "standard",
+        iceGatheringCompletion: undefined,
+      });
+      const explicit = createTricklePeer({
+        compatibility: "standard",
+        iceGatheringCompletion: "blocking",
+      });
+      const plain = createTricklePeer({ iceGatheringCompletion: undefined });
+      try {
+        // Act: それぞれの設定値を読む
+        const modes = [preset, explicit, plain].map(
+          ({ pc }) => pc.getConfiguration().iceGatheringCompletion,
+        );
+
+        // Assert: preset は standard、明示した値は preset より優先、既定は blocking
+        expect(modes).toEqual(["standard", "blocking", "blocking"]);
+
+        // Act: preset の peer で offer を適用する
+        await applyLocalOffer(preset);
+
+        // Assert: candidate を待たずに resolve している
+        expect(preset.trickled).toEqual([]);
+        expect(sdpCandidateTypes(preset.pc.localDescription!.sdp)).toEqual([]);
+
+        // Act: setConfiguration() で blocking に変える (preset でも変更できる)
+        preset.pc.setConfiguration({ iceGatheringCompletion: "blocking" });
+
+        // Assert: 変更が反映される
+        expect(preset.pc.getConfiguration().iceGatheringCompletion).toBe(
+          "blocking",
+        );
+      } finally {
+        await Promise.all(
+          [preset, explicit, plain].map(({ pc }) => pc.close()),
+        );
+      }
+    });
+  });
+
   describe("operations chain", () => {
-    test("the next operations do not wait for the background gathering", async () => {
+    test("the next operations do not wait for the gathering that trickles", async () => {
       // Arrange: offerer だけが保留した TURN を使う peer の組
       const pair = await createTricklePair();
       try {
         // Act: offer / answer を交換し、続けて addIceCandidate と次の createOffer を行う (TURN は保留のまま)
         await exchangeTrickle(pair);
+        await waitFor(
+          () => pair.answerer.trickled.some(({ type }) => type === "host"),
+          "the answerer trickled no host candidate",
+        );
         await pair.offerer.pc.addIceCandidate(
           pair.answerer.trickled.find(({ type }) => type === "host")!,
         );
@@ -412,12 +473,17 @@ describe("iceGatheringCompletion", () => {
         const atResolve = offerer.trickled.slice(before);
         const sdpAtResolve = offerer.pc.localDescription!.sdp;
 
-        // Assert: 新しい transport の host だけが出て、null はまだ出ない
-        expect(atResolve.map(({ type, sdpMid }) => [type, sdpMid])).toEqual([
-          ["host", "1"],
-        ]);
+        // Assert: 新しい transport の candidate は resolve 前に出ず (gathering 中に出た host は
+        // 告知の時に出る)、null はまだ出ない
+        expect(
+          atResolve.every(
+            ({ type, sdpMid }) => type === "host" && sdpMid === "1",
+          ),
+        ).toBe(true);
         const mid1 = sdpMediaSection(sdpAtResolve, "1");
-        expect(sdpCandidateTypes(mid1)).toEqual(["host"]);
+        expect(sdpCandidateTypes(mid1).every((type) => type === "host")).toBe(
+          true,
+        );
         expect(hasEndOfCandidates(mid1)).toBe(false);
 
         // Act: 保留した allocation を通す
@@ -487,7 +553,7 @@ describe("iceGatheringCompletion", () => {
 
   describe("errors", () => {
     test("a validation error still rejects", async () => {
-      // Arrange: background の peer と、自分で作っていない offer
+      // Arrange: standard の peer と、自分で作っていない offer
       const peer = createTricklePeer();
       const other = createTricklePeer();
       try {
@@ -505,7 +571,7 @@ describe("iceGatheringCompletion", () => {
     });
 
     test("a TURN authentication failure is an icecandidateerror, not a rejection", async () => {
-      // Arrange: 誤った資格情報で TURN を使う background peer
+      // Arrange: 誤った資格情報で TURN を使う standard peer
       const turn = await createHeldTurnServer();
       turn.release();
       const peer = createTricklePeer({
@@ -527,7 +593,7 @@ describe("iceGatheringCompletion", () => {
     });
 
     test("a TURN server whose name does not resolve does not hold the description", async () => {
-      // Arrange: 解決できない名前の TURN を使う background peer
+      // Arrange: 解決できない名前の TURN を使う standard peer
       const peer = createTricklePeer({
         iceServers: [
           {
@@ -554,7 +620,7 @@ describe("iceGatheringCompletion", () => {
     });
 
     test("a failing ICE agent reports gathering-failed and setLocalDescription() resolves", async () => {
-      // Arrange: gatherCandidates が失敗する agent を持つ background peer
+      // Arrange: gatherCandidates が失敗する agent を持つ standard peer
       const peer = createTricklePeer();
       peer.pc.addTransceiver("audio");
       const connection = iceTransportOf(peer.pc).connection;
@@ -576,9 +642,9 @@ describe("iceGatheringCompletion", () => {
   });
 
   /**
-   * {close, rollback, ICE restart} × {before the host stage, waiting for
-   * TURN} × {offerer, answerer}: the side that waits for TURN gathers in
-   * the background when the action happens.
+   * {close, rollback, ICE restart} × {before the host candidates, waiting
+   * for TURN} × {offerer, answerer}: the side that waits for TURN still
+   * gathers ("standard") when the action happens.
    */
   describe("lifecycle matrix", () => {
     type Action = "close" | "rollback" | "restart";
@@ -607,7 +673,7 @@ describe("iceGatheringCompletion", () => {
         }
         const releaseHost =
           phase === "beforeHost"
-            ? holdHostStage(iceTransportOf(held.pc))
+            ? holdGatheringStart(iceTransportOf(held.pc))
             : () => {};
         const local =
           side === "offerer"
@@ -715,8 +781,17 @@ describe("iceGatheringCompletion", () => {
           expect(later).toEqual([]);
           expect(held.pc.localDescription).toBeNull();
         } else if (action === "rollback") {
-          // answer の世代はそのまま続き、relay と null が 1 回ずつ出る
-          expect(later.map(({ type }) => type)).toEqual(["relay", null]);
+          // answer の世代はそのまま続き、host / relay / null が 1 回ずつ出る
+          // (host は resolve 後に trickle するので取り消しの前後どちらにも来うる)
+          expect(held.trickled.map(({ type }) => type)).toEqual([
+            "host",
+            "relay",
+            null,
+          ]);
+          expect(later.map(({ type }) => type).slice(-2)).toEqual([
+            "relay",
+            null,
+          ]);
           expect(
             later.every(({ usernameFragment, type }) =>
               type === null ? true : usernameFragment === firstUfrag,
@@ -773,7 +848,7 @@ describe("iceGatheringCompletion", () => {
       ).secureManager.iceTransports;
 
     test("with two transports end-of-candidates comes once, after the last candidate", async () => {
-      // Arrange: BUNDLE しない (max-compat) 2 つの audio と、保留した TURN を持つ background の peer
+      // Arrange: BUNDLE しない (max-compat) 2 つの audio と、保留した TURN を持つ standard の peer
       const turn = await createHeldTurnServer();
       const peer = createTricklePeer({
         iceServers: [turn.iceServer],
@@ -838,8 +913,8 @@ describe("iceGatheringCompletion", () => {
       }
     });
 
-    test("a blocking transport that ends first does not end the candidates of a background gathering", async () => {
-      // Arrange: max-compat の peer で、background の offer により MID 0 の transport が保留 TURN を収集中。
+    test("a blocking transport that ends first does not end the candidates of a standard gathering", async () => {
+      // Arrange: max-compat の peer で、standard の offer により MID 0 の transport が保留 TURN を収集中。
       // blocking に切り替え、server を使わない (先に収集を終える) MID 1 の transport を追加した offer を作る
       const turn = await createHeldTurnServer();
       const peer = createTricklePeer({
@@ -904,7 +979,7 @@ describe("iceGatheringCompletion", () => {
     });
 
     test("the 701s of the gathering come before its end-of-candidates", async () => {
-      // Arrange: BUNDLE しない (max-compat) 2 つの audio と、応答しない STUN を持つ background の peer
+      // Arrange: BUNDLE しない (max-compat) 2 つの audio と、応答しない STUN を持つ standard の peer
       const stun = await createSilentStunServer();
       const peer = createTricklePeer({
         iceServers: [{ urls: stun.url }],
@@ -950,7 +1025,7 @@ describe("iceGatheringCompletion", () => {
     });
 
     test("a new BUNDLE owner that gathers longer than the others ends the candidates once", async () => {
-      // Arrange: 2 つの audio を BUNDLE で交渉済みの、server を持たない background の組。
+      // Arrange: 2 つの audio を BUNDLE で交渉済みの、server を持たない standard の組。
       // 次の offer で新しくできる transport は、gathering の終了を保留する
       const pair = await createTricklePair({ offerer: { iceServers: [] } });
       const { offerer } = pair;
@@ -1004,7 +1079,7 @@ describe("iceGatheringCompletion", () => {
     });
 
     test("the state change comes before the end-of-candidates on every surface", async () => {
-      // Arrange: BUNDLE しない 2 つの audio と、保留した TURN を持つ background の peer。
+      // Arrange: BUNDLE しない 2 つの audio と、保留した TURN を持つ standard の peer。
       // gathering の完了と end-of-candidates を、3 つの面それぞれで記録する
       const turn = await createHeldTurnServer();
       const peer = createTricklePeer({
@@ -1095,7 +1170,7 @@ describe("iceGatheringCompletion", () => {
 
   describe("gathering events of a new BUNDLE owner transport", () => {
     test.each([
-      ["background", true],
+      ["standard", true],
       ["blocking", false],
     ] as const)(
       "%s: the events it had before its offer was applied are reported: %s",
@@ -1122,7 +1197,7 @@ describe("iceGatheringCompletion", () => {
           await offerer.pc.setLocalDescription(split);
           await gatheringComplete(offerer.pc);
 
-          // Assert: background は保留した icecandidateerror と onIceGatheringError を告知の時に 1 回ずつ出し、
+          // Assert: standard は保留した icecandidateerror と onIceGatheringError を告知の時に 1 回ずつ出し、
           // blocking は従来どおり出さない (告知前の pending-only transport のイベントは捨てる)
           const errors = offerer.errors
             .slice(errorsBefore)
@@ -1143,7 +1218,7 @@ describe("iceGatheringCompletion", () => {
 
   describe("701 of a new BUNDLE owner transport", () => {
     test("a server it does not reach after the offer announced it fires one 701 at the end of the gathering", async () => {
-      // Arrange: 2 つの audio を BUNDLE で交渉済みの、応答しない STUN を使う background の組
+      // Arrange: 2 つの audio を BUNDLE で交渉済みの、応答しない STUN を使う standard の組
       const stun = await createSilentStunServer();
       const pair = await createTricklePair({
         offerer: { iceServers: [{ urls: stun.url }], iceStunGatherTimeout: 1 },
@@ -1192,7 +1267,7 @@ describe("iceGatheringCompletion", () => {
     });
 
     test("a 701 held until the offer announced it fires then, after the gathering ended", async () => {
-      // Arrange: 2 つの audio を BUNDLE で交渉済みの、server を持たない background の組。
+      // Arrange: 2 つの audio を BUNDLE で交渉済みの、server を持たない standard の組。
       // 新しい transport は告知の直前 (イベントを保留している間) に 701 を報告する
       const pair = await createTricklePair({ offerer: { iceServers: [] } });
       const { offerer } = pair;
@@ -1236,29 +1311,30 @@ describe("iceGatheringCompletion", () => {
     });
   });
 
-  test("an agent whose waitForHostCandidates throws still gathers, and so does the next transport", async () => {
-    // Arrange: BUNDLE しない 2 つの transport のうち、最初の ICE agent の host 段階の待ちが同期で throw する
+  test("an agent whose gatherCandidates throws synchronously does not stop the next transport", async () => {
+    // Arrange: BUNDLE しない 2 つの transport のうち、最初の ICE agent の gatherCandidates が同期で throw する
     const peer = createTricklePeer({ bundlePolicy: "max-compat" });
     try {
       peer.pc.addTransceiver("audio");
       peer.pc.addTransceiver("audio");
       const connection = iceTransportOf(peer.pc).connection as unknown as {
-        waitForHostCandidates: () => Promise<void>;
+        gatherCandidates: () => Promise<void>;
       };
-      connection.waitForHostCandidates = () => {
-        throw new Error("waitForHostCandidates failed synchronously");
+      connection.gatherCandidates = () => {
+        throw new Error("gatherCandidates failed synchronously");
       };
 
-      // Act: offer を適用する
+      // Act: offer を適用し、gathering の完了を待つ
       await peer.pc.setLocalDescription(await peer.pc.createOffer());
       await gatheringComplete(peer.pc);
 
-      // Assert: setLocalDescription() は resolve し、両方の m-line が host 候補と end-of-candidates を持つ
+      // Assert: setLocalDescription() は resolve し、最初の transport は gathering-failed、
+      // 次の transport は host 候補と end-of-candidates を持つ
+      expect(peer.gatheringErrors).toContain("gathering-failed");
       const sdp = peer.pc.localDescription!.sdp;
-      for (const mid of ["0", "1"]) {
-        expect(sdpCandidateTypes(sdpMediaSection(sdp, mid))).toEqual(["host"]);
-        expect(hasEndOfCandidates(sdpMediaSection(sdp, mid))).toBe(true);
-      }
+      expect(sdpCandidateTypes(sdpMediaSection(sdp, "1"))).toEqual(["host"]);
+      expect(hasEndOfCandidates(sdpMediaSection(sdp, "1"))).toBe(true);
+      expect(peer.trickled.at(-1)!.type).toBeNull();
     } finally {
       await peer.pc.close();
     }

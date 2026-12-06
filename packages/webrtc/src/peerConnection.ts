@@ -255,7 +255,7 @@ export class RTCPeerConnection extends EventTarget {
   private markDescriptionApplied = () => {};
   /**
    * `iceGatheringCompletion` of the setLocalDescription() that applied the
-   * local description in place: with `"background"` a trickled candidate is
+   * local description in place: with `"standard"` a trickled candidate is
    * also added to it (the "blocking" description is complete when it
    * resolves, so it keeps its historical shape).
    */
@@ -266,14 +266,14 @@ export class RTCPeerConnection extends EventTarget {
    * The mode of the setLocalDescription() that started each ICE
    * transport's current gathering: its later candidates and its
    * end-of-candidates follow that mode, not the one of a later call.
-   * @see tests/transport/iceGatheringCompletion.test.ts "blocking after a background setLocalDescription() waits for the gathering still running"
+   * @see tests/transport/iceGatheringCompletion.test.ts "blocking after a standard setLocalDescription() waits for the gathering still running"
    */
   private gatheringModes = new WeakMap<
     RTCIceTransport,
     IceGatheringCompletion
   >();
   /**
-   * With "background", an ICE transport ended its candidates while another
+   * With "standard", an ICE transport ended its candidates while another
    * still gathers: the connection's end-of-candidates (`candidate: null`)
    * waits until the aggregate `iceGatheringState` is `"complete"`, so it is
    * announced once, after the last candidate of every transport.
@@ -700,7 +700,7 @@ export class RTCPeerConnection extends EventTarget {
 
   /**
    * Replay the gathering events held for a new BUNDLE owner transport that
-   * a "background" description announces. When the gathering already
+   * a "standard" description announces. When the gathering already
    * ended, the outcomes they record (a 701, a server reached) are judged
    * now with the ended gathering's (`judgedServerOutcomes`); while it
    * still runs, its end judges them.
@@ -1292,7 +1292,7 @@ export class RTCPeerConnection extends EventTarget {
       this.needNegotiation();
     });
     // The gathering events of a pending-only transport stay unannounced
-    // until its description announces it; a "background" one replays them
+    // until its description announces it; a "standard" one replays them
     // then (holdGatheringEvent / takeHeldGatheringEvents), unless the
     // connection closed or an ICE restart replaced their generation.
     const announce = (handle: () => void) => {
@@ -1422,12 +1422,12 @@ export class RTCPeerConnection extends EventTarget {
         log("no accepted m-line owns the ice transport", iceTransport.id);
         return;
       }
-      // W3C "surface the candidate": with "background" the description was
+      // W3C "surface the candidate": with "standard" the description was
       // signalled before this candidate, so it is added to the description
       // too (refreshing keeps the applied generation, so a replaced
       // generation's candidate is not added).
       // テスト: tests/transport/iceGatheringCompletion.test.ts "trickled candidates are added to localDescription"
-      if (this.gatheringModeOf(iceTransport) === "background") {
+      if (this.gatheringModeOf(iceTransport) === "standard") {
         this.sdpManager.setLocal(
           this._localDescription,
           this.transceiverManager.getTransceivers(),
@@ -1449,8 +1449,8 @@ export class RTCPeerConnection extends EventTarget {
    * An ICE transport (or the batch of transports a description announced)
    * ended its candidates. "blocking" announces it at once, as before (one
    * `null` per transport, all before setLocalDescription() resolves),
-   * unless a "background" gathering still trickles (`backgroundGatheringRunning`). With
-   * "background" the description was signalled already and a peer takes a
+   * unless a "standard" gathering still trickles (`trickleGatheringRunning`). With
+   * "standard" the description was signalled already and a peer takes a
    * `null` without sdpMid as the end of every m-line, so it waits for the
    * aggregate `iceGatheringState` to be `"complete"` and for the announced
    * new BUNDLE owners, which it does not include (`everyGatheringEnded`,
@@ -1462,13 +1462,13 @@ export class RTCPeerConnection extends EventTarget {
     mode: IceGatheringCompletion,
     ending?: RTCIceTransport,
   ) {
-    // A "blocking" end waits too while a "background" gathering still
+    // A "blocking" end waits too while a "standard" gathering still
     // trickles (the mode was switched between them): its later candidates
     // must not follow an end-of-candidates.
-    // テスト: tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a background gathering"
+    // テスト: tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a standard gathering"
     if (
-      (mode === "background" && !this.everyGatheringEnded(ending)) ||
-      this.backgroundGatheringRunning(ending)
+      (mode === "standard" && !this.everyGatheringEnded(ending)) ||
+      this.trickleGatheringRunning(ending)
     ) {
       this.endOfCandidatesPending = true;
       return;
@@ -1496,11 +1496,11 @@ export class RTCPeerConnection extends EventTarget {
   }
 
   /**
-   * Whether a transport but `except` still gathers in "background" mode
+   * Whether a transport but `except` still gathers in "standard" mode
    * (its candidates trickle after its description was signalled).
-   * @see tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a background gathering"
+   * @see tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a standard gathering"
    */
-  private backgroundGatheringRunning(except?: RTCIceTransport) {
+  private trickleGatheringRunning(except?: RTCIceTransport) {
     return [
       ...this.secureManager.iceTransports,
       ...this.negotiation.announcingPendingOnlyIceTransports(),
@@ -1509,7 +1509,7 @@ export class RTCPeerConnection extends EventTarget {
         transport !== except &&
         transport.gatheringState === "gathering" &&
         !this.negotiation.holdsGatheringEventsOf(transport.id) &&
-        this.gatheringModeOf(transport) === "background",
+        this.gatheringModeOf(transport) === "standard",
     );
   }
 
@@ -1550,7 +1550,7 @@ export class RTCPeerConnection extends EventTarget {
   private resolveLocalCandidateOwner(iceTransport: RTCIceTransport) {
     const description = this._localDescription;
     if (!description) return;
-    // A pending-only transport (a new BUNDLE owner a background offer still
+    // A pending-only transport (a new BUNDLE owner a "standard" offer still
     // gathers for, see markTrickling) is bound to its m-lines only by the
     // proposal until the answer commits it.
     const pendingOnly = this.negotiation.isPendingOnlyTransport(
@@ -1807,7 +1807,7 @@ export class RTCPeerConnection extends EventTarget {
         ? await this.topology.stageLocalOffer(
             description,
             assignedTransports,
-            gatheringCompletion === "background" ? "host" : "complete",
+            gatheringCompletion === "standard" ? "start" : "complete",
           )
         : undefined;
     this.assertOpenAfterYield();
@@ -2130,27 +2130,27 @@ export class RTCPeerConnection extends EventTarget {
           this.secureManager.onIceCandidate.execute(candidate);
         }
       }
-      // A transport still gathering ("background") announces its later
+      // A transport still gathering ("standard") announces its later
       // candidates and its own end-of-candidates as they come.
       // テスト: tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner transport trickles"
       const stillGathering = announced.filter(
         (transport) =>
-          gatheringCompletion === "background" &&
+          gatheringCompletion === "standard" &&
           transport.iceTransport.gatheringState === "gathering",
       );
-      // "background": every transport the description announced has its
+      // "standard": every transport the description announced has its
       // gathering events announced from now on (its later candidates and
       // end-of-candidates while it still gathers; the 701 judgment counts
       // it), and the events it had so far are reported now. "blocking"
       // drops those, as before.
       for (const transport of announced) {
-        if (gatheringCompletion === "background") {
+        if (gatheringCompletion === "standard") {
           this.negotiation.markTrickling(transport);
         }
         const held = this.negotiation.takeHeldGatheringEvents(
           transport.iceTransport.id,
         );
-        if (gatheringCompletion === "background") {
+        if (gatheringCompletion === "standard") {
           this.announceHeldGatheringEvents(held);
         }
       }
@@ -2171,12 +2171,12 @@ export class RTCPeerConnection extends EventTarget {
     this.markDescriptionApplied();
     this.localGatheringCompletion = gatheringCompletion;
     // テスト: iceGatheringError.test.ts「of a mocked agent: setLocalDescription succeeds」
-    // "background" waits for the host candidates only; the server work
-    // goes on after this operation ended (its candidates trickle, its
-    // failures are gathering events) so the next operation need not wait.
-    // テスト: tests/transport/iceGatheringCompletion.test.ts "the next operations do not wait for the background gathering"
+    // "standard" only starts the gathering (W3C): it goes on after this
+    // operation ended (its candidates trickle, its failures are gathering
+    // events) so the next operation need not wait.
+    // テスト: tests/transport/iceGatheringCompletion.test.ts "the next operations do not wait for the gathering that trickles"
     await this.gatherCandidates(
-      gatheringCompletion === "background" ? "host" : "complete",
+      gatheringCompletion === "standard" ? "start" : "complete",
     ).catch((e) => {
       log("gatherCandidates failed", e);
     });

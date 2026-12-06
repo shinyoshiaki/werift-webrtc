@@ -154,16 +154,14 @@ joins the running gathering).
 - `until: "complete"` (default): resolves when the representative
   sockets' server-reflexive queries and the TURN allocations settled
   (the historical `setLocalDescription()` wait), and rejects when the
-  gathering failed. A call while a gathering that a background call
+  gathering failed. A call while a gathering that a `"start"` call
   started still runs joins it (resolves when it settles, never rejects);
   otherwise it resolves at once.
-- `until: "host"`: resolves once the host candidates are reported
-  (`IceConnection.waitForHostCandidates`), without waiting for a
-  server's answer (only for the default-route probe that sets the host
-  candidates' priority, a hostname lookup bounded to 1 s); the rest keeps trickling and ends with end-of-candidates and
-  `"complete"`. It never rejects: a failure is reported through
-  `onGatheringError` / `onIceCandidateError`. A call while the gathering
-  already runs waits for the same host candidates.
+- `until: "start"`: resolves once the gathering started
+  (`gatheringState` is `"gathering"`), without waiting for any
+  candidate (W3C webrtc-pc: they trickle, then end-of-candidates and
+  `"complete"`). It never rejects: a failure is reported through
+  `onGatheringError` / `onIceCandidateError`.
 
 #### Parameters
 

@@ -1029,8 +1029,11 @@ export type RTCIceConnectionState = (typeof IceTransportStates)[number];
 export const IceGathererStates = ["new", "gathering", "complete"] as const;
 export type IceGathererState = (typeof IceGathererStates)[number];
 
-/** How far {@link RTCIceGatherer.gather} waits: the host candidates or the server work too. */
-export type GatherUntil = "host" | "complete";
+/**
+ * How far {@link RTCIceGatherer.gather} waits: only for the gathering to start
+ * (its candidates trickle) or for the gathering's server work too.
+ */
+export type GatherUntil = "start" | "complete";
 
 /**
  * One failing server URL of an `icecandidateerror`: the members of
@@ -1081,13 +1084,10 @@ export class RTCIceGatherer {
   onGatheringError: (details: IceGatheringErrorDetails) => void = () => {};
   gatheringState: IceGathererState = "new";
   readonly connection: IceConnection;
-  /** The gathering `gather()` started and the wait for its host candidates. */
+  /** The gathering a `gather({ until: "start" })` call started. */
   private running?: {
     generation: number;
-    hostReady: Promise<void>;
     settled: Promise<void>;
-    /** Started by a `until: "host"` call. */
-    background: boolean;
   };
   private unreachableUrls = { generation: -1, urls: new Set<string>() };
   /** @see packages/webrtc/tests/transport/iceGatheringError.test.ts「of an agent that reported gathering-failed itself: it is not reported twice」 */
@@ -1176,61 +1176,45 @@ export class RTCIceGatherer {
    * - `until: "complete"` (default): resolves when the representative
    *   sockets' server-reflexive queries and the TURN allocations settled
    *   (the historical `setLocalDescription()` wait), and rejects when the
-   *   gathering failed. A call while a gathering that a background call
+   *   gathering failed. A call while a gathering that a `"start"` call
    *   started still runs joins it (resolves when it settles, never rejects);
    *   otherwise it resolves at once.
-   * - `until: "host"`: resolves once the host candidates are reported
-   *   (`IceConnection.waitForHostCandidates`), without waiting for a
-   *   server's answer (only for the default-route probe that sets the host
-   *   candidates' priority, a hostname lookup bounded to 1 s); the rest keeps trickling and ends with end-of-candidates and
-   *   `"complete"`. It never rejects: a failure is reported through
-   *   `onGatheringError` / `onIceCandidateError`. A call while the gathering
-   *   already runs waits for the same host candidates.
+   * - `until: "start"`: resolves once the gathering started
+   *   (`gatheringState` is `"gathering"`), without waiting for any
+   *   candidate (W3C webrtc-pc: they trickle, then end-of-candidates and
+   *   `"complete"`). It never rejects: a failure is reported through
+   *   `onGatheringError` / `onIceCandidateError`.
    */
   gather({ until = "complete" }: { until?: GatherUntil } = {}): Promise<void> {
     if (this.gatheringState !== "new") {
       const running = this.running;
-      if (running && running.generation === this.connection.generation) {
-        // Join the running gathering of this generation: "host" waits for
-        // its host candidates; "complete" waits for the end of a gathering a
-        // background call started (a blocking call must not return before the
-        // servers settled; a failure is reported through the gathering events).
-        if (until === "host") return running.hostReady;
-        if (running.background) return running.settled;
+      // A "complete" call joins the end of a gathering a "start" call began
+      // (a blocking call must not return before the servers settled; a
+      // failure is reported through the gathering events).
+      if (
+        until === "complete" &&
+        running &&
+        running.generation === this.connection.generation
+      ) {
+        return running.settled;
       }
       return Promise.resolve();
     }
     const generation = this.connection.generation;
     const done = this.gatherGeneration();
-    // A caller that stops at the host candidates leaves the rest running:
-    // its failure is reported through the gathering events, never unhandled.
+    if (until === "complete") return done;
+    // A caller that does not wait leaves the gathering running: its failure
+    // is reported through the gathering events, never unhandled.
     const settled = done.then(
       () => {},
       (error) => log("gathering failed", error),
     );
-    // An agent whose waitForHostCandidates throws (a mock, a custom
-    // IceConnection) waits for the whole gathering instead: gather() never
-    // throws synchronously.
-    // テスト: tests/transport/iceGatheringCompletion.test.ts "an agent whose waitForHostCandidates throws still gathers, and so does the next transport"
-    let hostCandidates: Promise<void> | undefined;
-    try {
-      hostCandidates = this.connection.waitForHostCandidates?.();
-    } catch (error) {
-      log("waitForHostCandidates failed", error);
-    }
-    const hostReady = hostCandidates
-      ? Promise.race([hostCandidates.catch(() => {}), settled])
-      : settled;
-    this.running = {
-      generation,
-      hostReady,
-      settled,
-      background: until === "host",
-    };
+    const running = { generation, settled };
+    this.running = running;
     void settled.then(() => {
-      if (this.running?.hostReady === hostReady) this.running = undefined;
+      if (this.running === running) this.running = undefined;
     });
-    return until === "host" ? hostReady : done;
+    return Promise.resolve();
   }
 
   private async gatherGeneration() {

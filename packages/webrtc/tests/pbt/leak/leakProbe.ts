@@ -528,7 +528,7 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     "negotiation.owners": negotiation.resources.owners.size,
     "negotiation.emittedCandidates":
       negotiation.resources.emittedCandidates.size,
-    // New BUNDLE owners a "background" offer announced while they gather,
+    // New BUNDLE owners a "standard" offer announced while they gather,
     // and the gathering events (closures) held for pending-only transports.
     "negotiation.trickling": negotiation.resources.trickling.size,
     "negotiation.heldGatheringEvents": [
@@ -933,11 +933,11 @@ const LEAK_STEPS: Record<string, CycleStep> = {
       );
     },
   },
-  /** `pc` sets `iceGatheringCompletion` to `mode` ("background" or "blocking"). */
+  /** `pc` sets `iceGatheringCompletion` to `mode` ("standard" or "blocking"). */
   gatheringCompletion: {
     run: async ({ pc }, _w, { mode }) => {
       pc.setConfiguration({
-        iceGatheringCompletion: mode as "background" | "blocking",
+        iceGatheringCompletion: mode as "standard" | "blocking",
       });
     },
   },
@@ -1031,13 +1031,13 @@ export const CYCLE_TEMPLATES: CycleTemplate[] = [
     ],
   },
   {
-    // A "background" offer announces the new BUNDLE owner while it gathers
+    // A "standard" offer announces the new BUNDLE owner while it gathers
     // (negotiation.trickling) and replays the gathering events it held
     // (negotiation.heldGatheringEvents); the answer commits it.
     name: "background BUNDLE split and merge",
     fixedOnly: true,
     ops: (x, y) => [
-      [x, "gatheringCompletion", { mode: "background" }],
+      [x, "gatheringCompletion", { mode: "standard" }],
       [x, "splitOffer", { mid: "2" }],
       [y, "answer"],
       [x, "offer", { iceRestart: false }],
@@ -1049,7 +1049,7 @@ export const CYCLE_TEMPLATES: CycleTemplate[] = [
     name: "background BUNDLE split offer rolled back on both sides",
     fixedOnly: true,
     ops: (x, y) => [
-      [x, "gatheringCompletion", { mode: "background" }],
+      [x, "gatheringCompletion", { mode: "standard" }],
       [x, "splitOffer", { mid: "2" }],
       [y, "rollback"],
       [x, "rollback"],
