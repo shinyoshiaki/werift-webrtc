@@ -21,6 +21,20 @@ ide:
 
 `baseCommit` は develop との merge-base `6c894765e` です（develop を取り込むたびに変わります。`git diff $(git merge-base HEAD develop)` で同じ差分を得られます）。本チケットの変更はすべてこの差分に含まれます。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/datachannel/maxRetransmits.acceptance.test.ts](review-file:packages/webrtc/tests/datachannel/maxRetransmits.acceptance.test.ts:1) は、実際の `RTCPeerConnection` 2 つで DataChannel を開き、チャネルが開いた後の最初の SCTP DATA パケットだけを落とします。続けて 2 件目、3 件目を送り、受信アプリに届いたメッセージを確かめます。
+
+| テスト（モード） | 確認すること |
+| --- | --- |
+| unordered, `maxRetransmits: 0` | 失われた 1 件目は再送されず（DATA は 2 パケットのまま）FORWARD-TSN が出る。受信側には `next`, `after` だけが届く |
+| ordered, `maxRetransmits: 0` | 同上。順序付きでも 1 件目を待って詰まらず、`next`, `after` が届く |
+| reliable（`maxRetransmits` 未指定） | 従来どおり 1 件目が再送され、FORWARD-TSN は出ない。`lost`, `next`, `after` の順で届く |
+
+実行: `cd packages/webrtc && npx vitest run tests/datachannel/maxRetransmits.acceptance.test.ts`（約 4.5 秒、10 回連続で成功）。
+
+実装を 1 か所ずつ壊して確かめた箇所: `maybeAbandon()` の判定を旧来の `!!chunk.maxRetransmits` に戻す、未指定も 0 と扱う、webrtc 層で `0` を `|| undefined` で落とす、PR-SCTP の通知を検出しない、FORWARD-TSN を送らない。いずれも該当するモードのテストが失敗します（結果はチケットの「受け入れテスト」章）。
+
 ## 2. 修正前の問題
 
 `{ ordered: false, maxRetransmits: 0 }` の DataChannel でメッセージが損失すると、T3-rtx や Fast Retransmit のたびに `maybeAbandon()` が呼ばれます。このとき `!!0` が `false` になるため、再送回数による破棄が一度も成立しませんでした。結果として、完全信頼チャネルと同様に再送が続き、後続メッセージが滞留していました。

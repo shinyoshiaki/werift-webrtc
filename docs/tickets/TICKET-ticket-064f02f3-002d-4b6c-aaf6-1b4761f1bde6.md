@@ -357,3 +357,37 @@ iteration 4 の指摘（`remotePartialReliability` の初期値が `true` で、
 - [x] レビュー文書に反映した。
 - [x] 確認レビューで `reviewStatus=approved`（2026-12-04, iteration 1/5 で承認）。
 
+---
+
+# 受け入れテスト（2026-12-06）
+
+## 目的（Before → After）
+
+- `maxRetransmits: 0`（unordered / ordered）: Before は、損失したメッセージが T3-rtx で再送され、古いメッセージが後から届く（ordered では後続がその再送を待って詰まる）。After は、損失したメッセージは再送されず FORWARD-TSN で飛ばされ、後続のメッセージだけが届き続ける。
+- `maxRetransmits` 未指定: 損失したメッセージは従来どおり再送され、すべて順番どおり届く（挙動は変わらない）。
+
+## テスト
+
+`packages/webrtc/tests/datachannel/maxRetransmits.acceptance.test.ts`（3 件、実際の `RTCPeerConnection` 2 つ）。チャネルが開いた後の最初の SCTP DATA パケットだけを、既存の共通ユーティリティ `injectDataLoss`（`dataChannelFlowUtils.ts`）で落とす。`injectDataLoss` には、送信した FORWARD-TSN の数（`forwardTsns`）を数える機能を追加した。
+
+- 10 回連続で実行し、すべて成功（1 回あたり約 4.5 秒）。
+- `tests/datachannel` 全体（11 ファイル 108 件）と webrtc の `npm run type` も成功。
+
+## 検出力（実装を 1 か所ずつ壊した結果。各回の後に `src` を元に戻し、`git status` で差分がないことを確認）
+
+| 壊した箇所 | unordered, 0 | ordered, 0 | 未指定 |
+| --- | --- | --- | --- |
+| `maybeAbandon()` の判定を旧来の `!!chunk.maxRetransmits` に戻す | 失敗 | 失敗 | 成功 |
+| 未指定も 0 と扱う（`(chunk.maxRetransmits ?? 0) < chunk.sentCount`） | 成功 | 成功 | 失敗 |
+| webrtc 層で `0` を落とす（`channel.maxRetransmits \|\| undefined`） | 失敗 | 失敗 | 成功 |
+| PR-SCTP の通知を検出しない（`remotePartialReliability` が常に false） | 失敗 | 失敗 | 成功 |
+| FORWARD-TSN を送らない | 失敗 | 失敗 | 成功 |
+
+修正前のリビジョンを一時 worktree で実行する確認は行っていない。1 行目（旧来の判定に戻す変異）が、修正前の挙動に相当する。
+
+## 範囲外（既存の個別テストで確認）
+
+- PR-SCTP を通知しない相手との通信（werift 同士では常に通知されるため、公開 API の経路では作れない）: `packages/sctp/tests/maxRetransmits.test.ts`。
+- `maxRetransmits: 1` / `2`、Fast Retransmit の経路、断片化したメッセージ、輻輳制御の副作用: `packages/sctp/tests/maxRetransmits.test.ts` と損失プロパティテスト。
+- `createDataChannel({ maxRetransmits: null })` が `0` になる移行注意: `packages/webrtc/tests/integrate/peerConnection.test.ts`。
+
