@@ -672,8 +672,10 @@ test.each(["close_notify", "fatal"] as const)(
 
 test("e2e/self13 ICE restart（RX 世代の切り替え）は受信途中のハンドシェイク断片を保持し、残りの断片で完了する", async () => {
   // Arrange: server の mtu を小さくして暗号化フライト（Certificate など）を複数 datagram に分け、
-  // server → client は先頭 3 datagram（Certificate の途中まで）とその再送だけを届けて、
-  // 残りの datagram は保留する（再送で同じレコードが届くと client が受信済みを再 ACK する）
+  // server → client は各送信回（epoch 0 の ServerHello から始まる）の先頭 3 datagram
+  // （Certificate の途中まで）だけを届けて、残りの datagram は保留する。再送は新しい
+  // レコード番号で送られる（RFC 9147 §5.2）ので、バイト列ではなく送信回の中の位置で選ぶ
+  // （再送で受信済みの内容が届くと client が ACK する）
   const pair = await createGenerationAware13Pair({ mtu: 300 });
   const serverEngine = (
     pair.server as unknown as {
@@ -692,19 +694,20 @@ test("e2e/self13 ICE restart（RX 世代の切り替え）は受信途中のハ�
   const originalServerSend = pair.serverTransport.send.bind(
     pair.serverTransport,
   );
-  const passing = new Set<string>();
   const held: {
     data: Buffer;
     addr: Parameters<typeof originalServerSend>[1];
   }[] = [];
   let holding = true;
+  let indexInRound = 0;
   pair.serverTransport.send = (async (data, addr) => {
-    const key = data.toString("hex");
-    if (holding && passing.size >= 3 && !passing.has(key)) {
+    // epoch 0 の handshake レコード（ServerHello）で送信回が始まる
+    if (data[0] === 22 && data.readUInt16BE(3) === 0) indexInRound = 0;
+    const index = indexInRound++;
+    if (holding && index >= 3) {
       held.push({ data: Buffer.from(data), addr });
       return;
     }
-    passing.add(key);
     return originalServerSend(data, addr);
   }) as typeof pair.serverTransport.send;
   const clientSent: Buffer[] = [];

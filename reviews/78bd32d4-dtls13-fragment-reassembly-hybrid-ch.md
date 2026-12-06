@@ -188,7 +188,7 @@ ide:
 ### 3.2 破棄した断片の回収（1 回目のレビュー指摘への対応）
 
 - 不一致・範囲数超過の断片は、その断片だけを捨てます。受信済みで相手が ACK 済みとみなすバイトは残します（`dropInvalid`、[packages/dtls/src/record/message/reassembler.ts:370](review-diff:packages/dtls/src/record/message/reassembler.ts:commit:56c726341:370)）。
-- 1 レコード内に捨てた断片があれば、そのレコードを ACK しません。anti-replay の受信済み記録も外し、同じレコード番号の再送を再処理します: [packages/dtls/src/engine/v1_3/record-rx.ts:249](review-file:packages/dtls/src/engine/v1_3/record-rx.ts:249)、[packages/dtls/src/record/antiReplayWindow.ts:88](review-diff:packages/dtls/src/record/antiReplayWindow.ts:commit:56c726341:88)。
+- 1 レコード内に捨てた断片があれば、そのレコードを ACK しません。replay window の受信済み記録はそのまま残し（RFC 9147 §4.5.1）、送信側が新しいレコード番号で送る再送（3.3d）を再処理します: [packages/dtls/src/engine/v1_3/record-rx.ts](review-file:packages/dtls/src/engine/v1_3/record-rx.ts)。
 - 長さ 0 の断片（未処理メッセージの一部）は「捨てた断片」に数えません（2 回目の指摘への対応）: [packages/dtls/src/engine/v1_3/record-rx.ts:906](review-diff:packages/dtls/src/engine/v1_3/record-rx.ts:commit:7b142c36b:906)。
 - 断片ヘッダの構造検証は、処理済みメッセージの判定より前に行います（`assertFragmentHeader`、[packages/dtls/src/engine/v1_3/record-rx.ts:932](review-file:packages/dtls/src/engine/v1_3/record-rx.ts:932)）。認証済みレコードの矛盾したヘッダは従来どおり fatal です。
 
@@ -210,6 +210,11 @@ ide:
 - cookie HRR: ICE では cookie が CH1 の送信元アドレスに結び付いていて、CH2 までに nominated pair が変わると拒否されていました。DTLS 1.2 と同じく、`authenticated-single-peer` では cookie をアドレスに結び付けないようにしました（[connection-base.ts](review-file:packages/dtls/src/engine/v1_3/connection-base.ts) `cookiePeerKey`）。UDP（`datagram-address`）では従来どおりです。
 - SPED の 2 件: pc2 が `setLocalDescription` の中で ClientHello 入りの Binding を送るのに、テストの spy がその後に入っていました。既存の `spyWhenReady` を先に入れるように直しました（テストのみ）。
 - epoch 0 の平文レコードは replay window を使わないので、満杯で捨てた ClientHello レコードは同じ番号の再送で再構成されます（テストで固定）。
+
+### 3.3d 送信元ごとの epoch 0 再構成と、再送のレコード番号（確認レビューの指摘への対応）
+
+- 共通化した再構成のキーが送信元を含まず、cookie 交換前の UDP server では、別の接続試行の同じ形の ClientHello（完全版）が受信途中の断片を消していました。`"datagram-address"` の epoch 0 では送信元をキーに含め（`HandshakeFragmentSource.scope`）、上限は共有のままにしました。ICE（`authenticated-single-peer`）では含めず、pair が変わっても断片をまとめます: [reassembler.ts](review-file:packages/dtls/src/record/message/reassembler.ts)、[record-rx.ts](review-file:packages/dtls/src/engine/v1_3/record-rx.ts)。
+- 断片を保持できなかったレコードの番号を replay window から外す処理をやめ、送信側が再送のたびに新しいレコード番号で保護し直すようにしました（RFC 9147 §5.2）。以前の番号の ACK も有効です: [flight-tx.ts](review-file:packages/dtls/src/engine/v1_3/flight-tx.ts) `renumberPendingFlight`。16 KB 証明書のフライトで前半を落とすテストは、振り直しがないと timeout します。
 
 ### 3.4 SPED での 2 share（2.3）
 
@@ -242,11 +247,22 @@ ide:
 - **公開 API**: `keyShareGroups`（werift-dtls）が増えました。順序の制約があるので、逆順を渡すと constructor が throw します（このチケットで足したオプションなので既存利用者はいません）。
 - **ACK の厳格化**: 断片を 1 つでも捨てたレコードは ACK しません。相手が再送を続ける間、再処理されます。
 - **changelog**: v0.29.4 は未リリースとして節を書き直しました。マージ前に、v0.29.4 が公開済みになっていないか確認してください。
-- **残余リスク（変更なし）**: 拒否した暗号化レコードが 64 件の replay window の外に出た後の同番号再送、送信元 65 以上の先行受信量が予算に入らないこと、epoch 0 の枠の先取りと 30 秒失効。別件として、DTLS 1.3 の再送がレコード番号を振り直さないため、64 レコードを超えるフライトで前半のレコードを失うと止まる問題があります（別チケット候補、チケット 7.2）。
+- **残余リスク**: 送信元 65 以上の先行受信量が予算に入らないこと、epoch 0 の枠の先取りと 30 秒失効（変更なし）。64 件の replay window の外に出たレコードの同番号再送と、64 レコードを超えるフライトで前半を失うと止まる問題は、再送のレコード番号の振り直し（3.3d）で解消しました。SPED は作られたフライトをそのまま繰り返すので、SPED の再送は同じ番号のままです。
 
 ## 6. 検証結果
 
 時期ごとに分けて書きます。このドキュメントの更新時に再実行したものはありません。
+
+**送信元ごとの再構成・再送の番号の修正後**（未コミットの作業ツリーで実行）
+
+| 項目 | 結果 |
+| --- | --- |
+| dtls `npm run type` / `npm test` | exit 0 / 1767 passed, 13 skipped |
+| dtls `npm run pbt:deep -- --seeds 100 --jobs 6`（7 スイート） | 各 100 passed、0 confirmed |
+| webrtc `npm test` | 3698 passed（失敗 0） |
+| `npm run test:interop-develop` | 161 passed |
+| `npm run test:boringssl:docker` | 15 passed |
+| Chromium DTLS スイート / `sped:ci` | 41 / 12 passed |
 
 **ICE 上の cookie HRR の修正後**（コミット 3e0c6fc17 の内容で実行）
 

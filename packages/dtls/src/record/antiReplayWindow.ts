@@ -79,22 +79,6 @@ export class AntiReplayWindow {
   }
 
   /**
-   * Forget a received sequence number (it stays acceptable while inside the
-   * window). The DTLS 1.3 engine calls it for a handshake record whose
-   * content it dropped without ACKing, so the peer's retransmission of the
-   * same record is processed again (RFC 9147 §7).
-   * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record whose fragment the full buffer refused is not ACKed, and its retransmission with the same record number is buffered once a slot frees"
-   */
-  public unmarkReceived(seq_num: number): void {
-    const lowerBound = this.ceiling - width + 1;
-    if (seq_num < lowerBound || seq_num > this.ceiling) return;
-    const bitIndex = seq_num - lowerBound;
-    const windowIndex = Math.floor(bitIndex / INT_SIZE);
-    const windowBit = bitIndex % INT_SIZE;
-    this.window[windowIndex] &= ~(1 << windowBit);
-  }
-
-  /**
    * Shift bitmap toward older indices by `amount` bits (discard old, free high end).
    * window[0] is the older half; window[1] is the newer half near ceiling.
    */

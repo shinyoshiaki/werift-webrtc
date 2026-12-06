@@ -169,10 +169,12 @@ export async function sendHandshakeFlight(
 
   const packets: Buffer[] = [];
   const packetRecords: AckRecordNumber[] = [];
+  const packetContents: Buffer[] = [];
   for (const f of fragments) {
     const chunks = f.fragment.length > maxFrag ? f.chunk(maxFrag) : [f];
     for (const chunk of chunks) {
       const hsBytes = chunk.serialize();
+      packetContents.push(hsBytes);
       if (epoch === 0) {
         const seq = this.nextEpoch0RecordSequence();
         packetRecords.push({ epoch: 0, sequenceNumber: seq });
@@ -303,12 +305,18 @@ export async function sendHandshakeFlight(
     );
     this.pendingFlightRecords = [];
     this.pendingFlightRecordBytes = [];
+    this.pendingFlightRecordContent = [];
+    this.pendingFlightRecordAliases = [];
     for (let i = 0; i < packetRecords.length; i++) {
       const r = packetRecords[i];
       if (sentKeys.has(`${r.epoch}:${r.sequenceNumber}`)) {
         this.pendingFlightRecords.push({ ...r });
         // Independent copy so selective retransmit never mutates originals
         this.pendingFlightRecordBytes.push(Buffer.from(packets[i]));
+        this.pendingFlightRecordContent.push(Buffer.from(packetContents[i]));
+        this.pendingFlightRecordAliases.push([
+          `${r.epoch}:${r.sequenceNumber}`,
+        ]);
       }
     }
     // Unpinned retransmit: remember reply-to for timer-driven resend
@@ -392,11 +400,13 @@ function rebuildPendingFlightFromSource(
 
   const packets: Buffer[] = [];
   const packetRecords: AckRecordNumber[] = [];
+  const packetContents: Buffer[] = [];
   for (const fragment of src.fragments) {
     const chunks =
       fragment.fragment.length > maxFrag ? fragment.chunk(maxFrag) : [fragment];
     for (const chunk of chunks) {
       const hsBytes = chunk.serialize();
+      packetContents.push(hsBytes);
       if (epoch === 0) {
         const seq = host.nextEpoch0RecordSequence();
         packetRecords.push({ epoch: 0, sequenceNumber: seq });
@@ -459,7 +469,74 @@ function rebuildPendingFlightFromSource(
   );
   host.pendingFlightRecords = packetRecords.map((record) => ({ ...record }));
   host.pendingFlightRecordBytes = packets.map((packet) => Buffer.from(packet));
+  host.pendingFlightRecordContent = packetContents.map((content) =>
+    Buffer.from(content),
+  );
+  host.pendingFlightRecordAliases = packetRecords.map((record) => [
+    `${record.epoch}:${record.sequenceNumber}`,
+  ]);
   return true;
+}
+
+/**
+ * Re-protect every pending record (and the pending ServerHello) under a new
+ * record number before a retransmission. RFC 9147 §4.5.1 has the receiver
+ * drop a record number it already received, and §5.2 has the sender
+ * retransmit the handshake data in new records: a record whose handshake
+ * content the peer received but could not keep (e.g. its reassembly buffer
+ * was full, so it was not ACKed) is then processed again, and a long flight
+ * whose first records fell out of the peer's 64-record replay window is not
+ * discarded as too old. The earlier numbers stay valid for ACK matching
+ * (pendingFlightRecordAliases).
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a retransmitted flight uses new record numbers, and an ACK of the earlier numbers still acknowledges it"
+ */
+function renumberPendingFlight(host: Dtls13Host): void {
+  const n = host.pendingFlightRecords.length;
+  if (
+    n > 0 &&
+    host.pendingFlightRecordContent.length === n &&
+    host.pendingFlightRecordAliases.length === n &&
+    host.pendingFlightRecordBytes.length === n
+  ) {
+    for (let i = 0; i < n; i++) {
+      const record = host.pendingFlightRecords[i]!;
+      const content = host.pendingFlightRecordContent[i]!;
+      let sequenceNumber: number;
+      let bytes: Buffer;
+      if (record.epoch === 0) {
+        sequenceNumber = host.nextEpoch0RecordSequence();
+        bytes = serializePlaintextRecord(
+          ContentType.handshake,
+          0,
+          sequenceNumber,
+          content,
+        );
+      } else {
+        const epochCtx = host.epochs.get(record.epoch);
+        // Keys gone (e.g. the epoch was retired): resend the old record
+        if (!epochCtx?.writeKeys) continue;
+        sequenceNumber = epochCtx.writeSequence;
+        bytes = encryptRecord(content, ContentType.handshake, epochCtx);
+      }
+      host.pendingFlightRecords[i] = { epoch: record.epoch, sequenceNumber };
+      host.pendingFlightRecordBytes[i] = bytes;
+      host.pendingFlightRecordAliases[i]!.push(
+        `${record.epoch}:${sequenceNumber}`,
+      );
+    }
+    host.rebuildPendingFlightFromRecords();
+  }
+  const serverHello = host.pendingServerHello;
+  const source = host.pendingServerHelloSource;
+  if (serverHello && source) {
+    const datagrams = serverHelloDatagrams(host, source, host.carrier.getMtu());
+    if (datagrams) {
+      host.pendingServerHello = datagrams.map((bytes, i) =>
+        createHandshakeDatagram(bytes, serverHello[0]!.flightId, i, true),
+      );
+      host.pendingServerHelloNotify = undefined;
+    }
+  }
 }
 
 /**
@@ -683,6 +760,7 @@ export async function doRetransmit(this: Dtls13Host): Promise<void> {
     }
   }
 
+  renumberPendingFlight(this);
   // ServerHello is retransmitted with the encrypted flight until fully ACK'd
   const toSend = this.pendingServerHello
     ? [...this.pendingServerHello, ...this.pendingFlight]

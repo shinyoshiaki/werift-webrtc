@@ -241,15 +241,11 @@ export async function processDatagramRecords(
         if (isStaleRxGeneration(this, rxGeneration)) return;
       } else {
         const accepted = await this.onCiphertextRecordAsync(rec, rxGeneration);
-        if (!accepted && rec.contentType === ContentType.handshake) {
-          // Handshake content dropped (not ACKed): forget the record number,
-          // so the peer's retransmission of this same record is processed
-          // again instead of being discarded as a replay.
-          // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record whose fragment the full buffer refused is not ACKed, and its retransmission with the same record number is buffered once a slot frees"
-          this.epochs
-            .get(rec.epoch)
-            ?.readReplay.unmarkReceived(rec.sequenceNumber);
-        }
+        // A record whose handshake content was dropped (not ACKed) keeps its
+        // record number in the replay window (RFC 9147 §4.5.1): the peer
+        // retransmits that content in a new record (§5.2), which is processed
+        // again. ACK and replay protection are independent.
+        // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record whose fragment the full buffer refused is not ACKed, and the content retransmitted in a new record is buffered once a slot frees"
         if (accepted && rec.contentType === ContentType.handshake) {
           // Finished の検証後に世代が変わっても、受理記録を残して ACK
           // を処理する。以降の record は世代チェックで配送しない。
@@ -776,23 +772,43 @@ export function handleAck(
       const acked = new Set(
         applicable.map((r) => `${r.epoch}:${r.sequenceNumber}`),
       );
+      // A retransmission renumbers the record (RFC 9147 §5.2): an ACK of any
+      // number it was sent under acknowledges it.
+      const aligned =
+        this.pendingFlightRecordAliases.length ===
+          this.pendingFlightRecords.length &&
+        this.pendingFlightRecordContent.length ===
+          this.pendingFlightRecords.length;
       const keptRecs: AckRecordNumber[] = [];
       const keptBytes: Buffer[] = [];
+      const keptContent: Buffer[] = [];
+      const keptAliases: string[][] = [];
       for (let i = 0; i < this.pendingFlightRecords.length; i++) {
         const r = this.pendingFlightRecords[i];
-        if (!acked.has(`${r.epoch}:${r.sequenceNumber}`)) {
+        const keys = aligned
+          ? this.pendingFlightRecordAliases[i]
+          : [`${r.epoch}:${r.sequenceNumber}`];
+        if (!keys.some((key) => acked.has(key))) {
           keptRecs.push(r);
           keptBytes.push(this.pendingFlightRecordBytes[i]);
+          if (aligned) {
+            keptContent.push(this.pendingFlightRecordContent[i]);
+            keptAliases.push(this.pendingFlightRecordAliases[i]);
+          }
         }
       }
       this.pendingFlightRecords = keptRecs;
       this.pendingFlightRecordBytes = keptBytes;
+      this.pendingFlightRecordContent = keptContent;
+      this.pendingFlightRecordAliases = keptAliases;
     } else {
       this.pendingFlightRecords = remainingAfterAck(
         this.pendingFlightRecords,
         applicable,
       );
       this.pendingFlightRecordBytes = [];
+      this.pendingFlightRecordContent = [];
+      this.pendingFlightRecordAliases = [];
     }
     // Rebuild datagrams from remaining individual records only (selective TX)
     this.rebuildPendingFlightFromRecords();
@@ -1089,9 +1105,22 @@ export function reassemble(
 
   // DTLSPlaintext header (13) + handshake header (12) + fragment
   const wireBytes = 13 + 12 + hs.fragment_length;
+  const sourceKey = this.currentPeerKey ?? "unknown";
   const result = this.reassembler.addFrom(hs, epoch, {
-    key: this.currentPeerKey ?? "unknown",
+    key: sourceKey,
     wireBytes,
+    // Epoch 0 on an address-identified association: each source reassembles
+    // its own messages, so another connection attempt to an unassociated
+    // server cannot merge into or remove (with an unfragmented copy) a
+    // partial ClientHello. Over ICE (authenticated-single-peer) the transport
+    // is the peer and the address may change with the nominated pair, so the
+    // fragments stay in one partition.
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "an unassociated server reassembles same-shaped ClientHellos of two sources apart"
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "over ICE (authenticated-single-peer) the fragments of one ClientHello from two addresses are reassembled together"
+    scope:
+      epoch === 0 && this.peerIdentityMode === "datagram-address"
+        ? sourceKey
+        : undefined,
   });
   if (!result.buffered) {
     // Unfragmented message (or a dropped fragment): no prior bytes

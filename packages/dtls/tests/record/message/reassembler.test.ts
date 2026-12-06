@@ -304,6 +304,37 @@ describe("record/message/reassembler", () => {
       expect(results).toEqual([undefined, undefined]);
       expect(reassembler.size).toBe(2);
     });
+
+    test("keeps messages of distinct scopes apart", () => {
+      // Arrange
+      // 同じ型・message_seq・全長のメッセージを 2 つの scope（送信元）から受ける
+      const hello = createHello();
+      const [first, second] = fragmentHandshake(hello, hello.length - 10);
+      const reassembler = new HandshakeReassembler();
+      const from = (scope: string, fragment: FragmentedHandshake) =>
+        reassembler.addFrom(fragment, 0, {
+          key: scope,
+          wireBytes: 25 + fragment.fragment_length,
+          scope,
+        });
+
+      // Act
+      // A の前半 → B の前半 → B の完全版（分割なし）→ A の後半
+      from("A", first!);
+      from("B", first!);
+      const sizeWithBoth = reassembler.size;
+      from("B", hello);
+      const sizeAfterCompleteB = reassembler.size;
+      const completedA = from("A", second!);
+
+      // Assert
+      // scope ごとに別のメッセージとして持ち、B の完全版は B の部分メッセージだけを消す
+      expect(sizeWithBoth).toBe(2);
+      expect(sizeAfterCompleteB).toBe(1);
+      // A は自分の受信済み断片と後半で完成する
+      expect(completedA.message?.fragment.equals(hello.fragment)).toBe(true);
+      expect(reassembler.size).toBe(0);
+    });
   });
 
   describe("invalid fragments", () => {

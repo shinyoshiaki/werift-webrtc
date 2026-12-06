@@ -98,9 +98,6 @@ describe("e2e/self13 large certificate full handshake", () => {
     vi.restoreAllMocks();
   });
 
-  // Loss and reordering are left out: a flight of more than 64 records
-  // cannot yet recover a record that falls behind the receiver's 64-record
-  // replay window (a retransmission repeats its record number).
   test("a 16 KB certificate (an ML-DSA-65 chain's size) over mtu 256, every datagram duplicated, fits the reassembly limits", async () => {
     // Arrange
     // 約 16 KB の証明書を両側に持たせ、mtu 256（Certificate が 70 断片以上）で、全 datagram を複製して届ける
@@ -137,6 +134,41 @@ describe("e2e/self13 large certificate full handshake", () => {
       expect(high.bufferedBytes).toBeGreaterThan(15 * 1024);
       expect(high.size).toBeLessThanOrEqual(MAX_FRAGMENT_BUFFER_MESSAGES);
       expect(high.bufferedBytes).toBeLessThanOrEqual(MAX_FRAGMENT_BUFFER_BYTES);
+    } finally {
+      await pair.client.close().catch(() => {});
+      await pair.server.close().catch(() => {});
+    }
+  }, 30_000);
+
+  test("a 16 KB certificate over mtu 256 recovers the first records of the server flight lost behind the 64-record replay window", async () => {
+    // Arrange
+    // 約 16 KB の証明書（Certificate が 70 レコード以上）で、server の最初の送信のうち
+    // ServerHello の直後の 3 datagram を落とし、残りを逆順に届ける。後続の 64 レコード超が
+    // 先に届くので、落ちたレコードの番号は client の replay window の外に出る
+    const certificate = certificateOptionsOfSize(16 * 1024);
+    const pair = createDtlsPair({
+      client: dtls13Options(undefined, { ...certificate, mtu: 256 }),
+      server: dtls13Options(undefined, { ...certificate, mtu: 256 }),
+    });
+    pair.serverTransport.reverseOrder = true;
+    pair.serverTransport.impair = (data, index) =>
+      index >= 1 && index <= 3 ? [] : [data];
+    const seen = observeDtlsPair(pair);
+    try {
+      // Act
+      // 接続して、双方向にデータを 1 件ずつ送る
+      await connectDtlsPair(pair);
+      await pair.client.send(Buffer.from("c"));
+      await pair.server.send(Buffer.from("s"));
+      await waitUntil(
+        () => seen.serverData.length > 0 && seen.clientData.length > 0,
+      );
+
+      // Assert
+      // 再送は新しいレコード番号で届くので replay window の外として捨てられず、接続してデータが往復する
+      expect([...seen.clientErrors, ...seen.serverErrors]).toEqual([]);
+      expect(seen.serverData.map(String)).toEqual(["c"]);
+      expect(seen.clientData.map(String)).toEqual(["s"]);
     } finally {
       await pair.client.close().catch(() => {});
       await pair.server.close().catch(() => {});

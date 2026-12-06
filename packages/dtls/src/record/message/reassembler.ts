@@ -71,6 +71,16 @@ export interface HandshakeFragmentSource {
   key: string;
   /** Wire bytes of the fragment (record + handshake headers + body). */
   wireBytes: number;
+  /**
+   * Reassembly partition. Fragments of different scopes never merge, and an
+   * unfragmented message removes only the partial copy of its own scope. The
+   * DTLS 1.3 engine sets it to the datagram source for epoch 0 on an
+   * address-identified association (`"datagram-address"`), so concurrent
+   * connection attempts to an unassociated server reassemble their
+   * ClientHellos apart; the buffer limits stay shared. Spec: "keeps messages
+   * of distinct scopes apart"
+   */
+  scope?: string;
 }
 
 /** Result of {@link HandshakeReassembler.addFrom}. */
@@ -222,7 +232,11 @@ export class HandshakeReassembler {
 
     const { msg_type, length, message_seq, fragment_offset, fragment_length } =
       fragment;
-    const key = `${epoch}:${msg_type}:${message_seq}:${length}`;
+    const scope = source?.scope;
+    const key =
+      scope === undefined
+        ? `${epoch}:${msg_type}:${message_seq}:${length}`
+        : `${scope}|${epoch}:${msg_type}:${message_seq}:${length}`;
 
     if (fragment.fragment.length !== fragment_length) {
       err("drop a truncated handshake fragment", {

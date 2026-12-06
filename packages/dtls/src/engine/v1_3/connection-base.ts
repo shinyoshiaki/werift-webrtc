@@ -204,6 +204,18 @@ export class Dtls13ConnectionBase {
    */
   pendingFlightRecordBytes: Buffer[] = [];
   /**
+   * Handshake bytes (DTLSHandshake fragment) of each pending record, parallel
+   * to pendingFlightRecords: a retransmission re-protects them under a new
+   * record number (RFC 9147 §4.5.1 / §5.2) instead of resending the old record.
+   */
+  pendingFlightRecordContent: Buffer[] = [];
+  /**
+   * Every record number (`epoch:seq`) each pending record was sent under,
+   * parallel to pendingFlightRecords: an ACK of an earlier transmission still
+   * acknowledges the record after it was renumbered.
+   */
+  pendingFlightRecordAliases: string[][] = [];
+  /**
    * ServerHello (epoch 0) datagrams, retransmitted with the encrypted server
    * flight until the flight is fully ACK'd (SH loss otherwise leaves client
    * without keys). One datagram unless the ServerHello exceeds the MTU (e.g.
@@ -953,6 +965,8 @@ export class Dtls13ConnectionBase {
     this.pendingFlightRecords = [];
     this.pendingFlightRecordGroups = [];
     this.pendingFlightRecordBytes = [];
+    this.pendingFlightRecordContent = [];
+    this.pendingFlightRecordAliases = [];
     this.pendingFlightSource = undefined;
     this.pendingServerHello = undefined;
     this.pendingServerHelloSource = undefined;
