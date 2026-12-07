@@ -48,18 +48,40 @@ export const MAX_FRAGMENT_BUFFER_BYTES = 128 * 1024;
 export const MAX_FRAGMENT_RANGES_PER_MESSAGE = 64;
 /** Sources whose bytes are recorded per message (anti-amplification budget). */
 export const MAX_FRAGMENT_SOURCES_PER_MESSAGE = 64;
-/** Lifetime of a partial message, from its first fragment. */
+/**
+ * Lifetime of an epoch-0 partial message (ClientHello / ServerHello before
+ * any key), from its first fragment: an unauthenticated source cannot keep a
+ * message alive by trickling fragments.
+ */
 export const FRAGMENT_TTL_MS = 30_000;
+/**
+ * Lifetime of a partial message of an authenticated epoch (records that
+ * decrypted, epoch >= 1), from its first fragment. Its received fragments
+ * are ACKed, and a peer never resends an ACKed record, so the message must
+ * live as long as the peer may still retransmit the missing ones: werift's
+ * own retransmission schedule (RTO 1 s doubling up to MAX_RTO_MS 60 s,
+ * `maxRetransmit` 10) spans 1 + 2 + 4 + 8 + 16 + 32 + 5 × 60 = 363 s, so
+ * 400 s covers it with a margin; after that the handshake has failed anyway.
+ * Only the authenticated peer can create these messages, and the buffer
+ * limits (8 messages / 128 KiB) still apply.
+ * Test: tests/handshake/tls13/fragment_ttl.test.ts "an authenticated partial message whose missing fragment arrives after FRAGMENT_TTL_MS still completes"
+ */
+export const AUTHENTICATED_FRAGMENT_TTL_MS = 400_000;
 
 /**
  * `HandshakeReassembler` options of the DTLS 1.3 engine. A new partial
  * message beyond the limits is refused rather than evicting a buffered one
  * (an unvalidated source must not push out another source's ClientHello),
  * the lifetime counts from the first fragment (a source trickling fragments
- * cannot keep a message alive), and an inconsistent or over-limit fragment
- * is dropped alone: the bytes already received were ACKed, so the peer
- * would never resend them. A dropped fragment's record is not ACKed (see
- * `processHandshakeBytes`), so the peer resends it.
+ * cannot keep a message alive): FRAGMENT_TTL_MS at epoch 0, and
+ * AUTHENTICATED_FRAGMENT_TTL_MS in an authenticated epoch, whose received
+ * fragments were ACKed (`reassemble` passes it per message). An inconsistent
+ * or over-limit fragment is dropped alone: the bytes already received were
+ * ACKed, so the peer would never resend them. A dropped fragment's record is
+ * not ACKed (see `processHandshakeBytes`), so the peer resends it. At epoch 0
+ * on an address-identified association, fragments are kept per source, and
+ * a fragment contradicting its source's partial ClientHello starts it over
+ * (a new attempt; epoch-0 fragments are never ACKed).
  */
 export const DTLS13_REASSEMBLER_OPTIONS = Object.freeze({
   maxMessageLength: MAX_HS_MESSAGE_BYTES,

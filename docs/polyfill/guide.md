@@ -286,7 +286,7 @@ in the form `werift-device-N`. Explicit duplicate IDs are rejected.
 | Factory | Source | Notes |
 | --- | --- | --- |
 | `createEmptyRegister()` | Plain empty audio/video tracks | Identical to the empty-array default: no generated RTP and no track codec; PeerConnection defaults drive codec negotiation. Selection placeholders are `audio/opus` for audio and `video/VP8` for video; they are not copied onto the track. |
-| `createMp4WebmRegister()` | MP4/WebM file, bytes, or stream | Creates fixed-codec tracks that constrain PC capabilities. Supports `loop` and per-kind codec hints. |
+| `createMp4WebmRegister()` | MP4/WebM file, bytes, or stream | Creates fixed-codec tracks that constrain PC capabilities. Supports `loop`, per-kind codec hints, and `replaceSource()` to switch files under live tracks (same codec). |
 | `createRtpRtcpRegister()` | RTP/RTCP over UDP or a Node/Web stream | Delivers RTP and muxed RTCP to a fixed-codec track. `mimeType` is required. |
 | `createEncodedBinaryRegister()` | Encoded access units over UDP or a Node/Web stream | Packetizes encoded media; its codec constrains the PC. |
 | `createCallbackRegister()` | Application-defined source | Passes selection inputs to `createTracks()`; its advertised codec constrains returned tracks. |
@@ -351,6 +351,67 @@ When `codecs` is omitted, the container metadata is used. A codec hint can be
 a MIME string, an RTP codec option object, or an `RTCRtpCodecParameters`
 instance. An explicit hint must agree with the inspected kind's codec or the
 request fails with `OverconstrainedError`.
+
+#### Replacing the source
+
+The factory returns an `Mp4WebmRegister`, a `MediaRegister` with
+`replaceSource(source, { signal })`. It switches the file a register plays
+without `replaceTrack` or renegotiation (playlists, switching recordings):
+
+```ts
+import { createMp4WebmRegister, installPolyfill } from "werift/polyfill";
+
+const clip = createMp4WebmRegister({ path: "./media/first.webm" });
+installPolyfill({ mediaRegister: [clip] });
+const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+pc.addTrack(stream.getVideoTracks()[0], stream);
+
+// Later: the same track continues with the next file from its beginning.
+await clip.replaceSource({ path: "./media/second.webm" });
+```
+
+- **No live track** (before the first `getUserMedia`, after `prepare` only, or
+  after every acquired track stopped): the promise resolves at once and
+  nothing is opened. The next `prepare` / `getUserMedia` opens the new source,
+  and `kinds` / `mimeType` follow it. A register whose `prepare` failed is
+  selectable again once a later `prepare` succeeds.
+- **Live tracks**: the new source is opened and checked before anything
+  changes. Then the running playback ends and the new source starts from its
+  beginning under the same tracks: RTP sequence numbers / timestamps and the
+  VP8 PictureID continue, and the first video frame is the new source's first
+  key frame. `loop` applies to the new source, and a source that already ended
+  (`loop: false`) starts playing again.
+- **The codec cannot change.** The new source needs every live kind
+  (`NotFoundError` otherwise) with the same codec as the live track: MIME type,
+  clock rate, Opus channels, H.264 `packetization-mode` / `profile-level-id`,
+  and the `codecs` hint (`OverconstrainedError`, constraint `mimeType`). Kinds
+  only the new file has are ignored. Kinds without a live track at the switch
+  are no longer served: they leave `kinds`, and `getUserMedia` for them
+  rejects with `NotFoundError`, whatever their codec in the new file among the
+  supported ones (H.264, VP8, VP9, AV1, Opus). To change the codec, create
+  another register / track and use `RTCRtpSender.replaceTrack`.
+- Unreadable or unsupported files reject with `NotReadableError`. This includes
+  a file with a track of an unsupported codec (for example AAC) in a kind the
+  register has, even when that kind is not live, as when the register opens
+  the file first. A newer call,
+  `signal` or `register.stop()` cancels a pending call with `AbortError`
+  (whatever the abort reason). On every rejection the current source keeps
+  playing.
+- **`register.stop()` is not terminal.** The polyfill's uninstall calls it: it
+  stops the acquired tracks and cancels pending `getUserMedia` /
+  `replaceSource` calls (`AbortError`). The same register can be installed
+  again; the next `getUserMedia` opens the current source again (a `stream`
+  source only if it had been read to the end), and a `replaceSource` after
+  `stop()` switches lazily because no track is live.
+- **Cancellation ends at the switch.** The new file is opened first; then the
+  checks and the switch run in one synchronous step. An abort before that
+  step rejects and leaves the current source playing; once the switch happened
+  the call resolves, even if `signal` aborts afterwards.
+
+There is no end-of-media event yet; a playlist schedules the next
+`replaceSource()` itself. For a seekable, remotely controlled file source
+per connection, use `createRemoteMediaPlayer` from `werift/nonstandard`
+instead (see `examples/mediachannel/remote_player`).
 
 ### RTP/RTCP input
 

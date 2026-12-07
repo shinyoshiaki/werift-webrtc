@@ -23,6 +23,7 @@ import {
 } from "../../version";
 import { type Dtls13Host, isStaleRxGeneration } from "./host";
 import {
+  AUTHENTICATED_FRAGMENT_TTL_MS,
   log,
   MAX_ACK_RECORD_NUMBERS,
   MAX_HS_MESSAGE_BYTES,
@@ -1128,6 +1129,8 @@ export function reassemble(
   // DTLSPlaintext header (13) + handshake header (12) + fragment
   const wireBytes = 13 + 12 + hs.fragment_length;
   const sourceKey = this.currentPeerKey ?? "unknown";
+  const sourceScoped =
+    epoch === 0 && this.peerIdentityMode === "datagram-address";
   const result = this.reassembler.addFrom(hs, epoch, {
     key: sourceKey,
     wireBytes,
@@ -1139,10 +1142,22 @@ export function reassemble(
     // fragments stay in one partition.
     // Test: tests/handshake/tls13/fragment_reassembly.test.ts "an unassociated server reassembles same-shaped ClientHellos of two sources apart"
     // Test: tests/handshake/tls13/fragment_reassembly.test.ts "over ICE (authenticated-single-peer) the fragments of one ClientHello from two addresses are reassembled together"
-    scope:
-      epoch === 0 && this.peerIdentityMode === "datagram-address"
-        ? sourceKey
-        : undefined,
+    scope: sourceScoped ? sourceKey : undefined,
+    // A partial message of an authenticated epoch keeps its ACKed fragments
+    // as long as the peer may retransmit the rest; epoch 0 keeps the short
+    // lifetime from the first fragment (pre-authentication DoS resistance).
+    // Test: tests/handshake/tls13/fragment_ttl.test.ts "an authenticated partial message whose missing fragment arrives after FRAGMENT_TTL_MS still completes"
+    lifetimeMs: epoch >= 1 ? AUTHENTICATED_FRAGMENT_TTL_MS : undefined,
+    // Epoch 0 of one source: a fragment that contradicts its partial message
+    // is that source's new ClientHello (a new connection attempt from the same
+    // address), so it starts the message over instead of being dropped until
+    // the old one expires. Epoch-0 fragments are never ACKed, so the old
+    // attempt (if still alive) resends all of its fragments. A spoofed
+    // source can already plant a blocking partial message for 30 s with one
+    // datagram; restarting does not make that worse (it must keep sending,
+    // and the victim's complete resend still completes).
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a new ClientHello from the same source replaces its contradicting partial ClientHello without waiting for it to expire"
+    restartOnConflict: sourceScoped,
   });
   if (!result.buffered) {
     // Unfragmented message (or a dropped fragment): no prior bytes
