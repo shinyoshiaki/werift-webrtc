@@ -51,6 +51,6 @@ tests/sdp.test.ts "バイト数の上限を超える SDP を解析前に拒否�
 
 ## See
 
- - tests/security/sdpLimits.test.ts "攻撃 offer の setRemoteDescription は reject し、その後に同じ pc で offer / answer して通信できる"
- - tests/security/sdpLimits.test.ts "規則に反する行を足した local offer の setLocalDescription は reject し、状態は変わらない"
+ - tests/security/acceptance.test.ts "6章: 攻撃 offer を reject した同じ RTCPeerConnection で、そのあと offer / answer して DataChannel で通信できる"
+ - tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "規則に反する行を足した local offer の setLocalDescription は reject し、状態は変わらない"
  - tests/sdp.test.ts "監査の PoC (同じ rtpmap 12,000 行 × rtcp-fb:* 12,000 行) を短時間・小さいヒープで上限内に正規化する"
