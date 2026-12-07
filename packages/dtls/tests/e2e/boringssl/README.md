@@ -110,6 +110,11 @@ dtls13_echo --groups X25519MLKEM768:X25519 --expect-group X25519MLKEM768 server 
 dtls13_echo --groups X25519MLKEM768:X25519 --key-shares X25519 --expect-group any client 127.0.0.1 4433 cert.pem key.pem
 ```
 
+The harness runs its socket non-blocking and drives BoringSSL's DTLS timer
+(`DTLSv1_get_timeout` / `DTLSv1_handle_timeout`) while it waits, so BoringSSL
+retransmits lost flights and sends its pending ACKs the way Chromium's event
+loop does. Without it a lost datagram would stall BoringSSL's side.
+
 After the handshake the harness prints the negotiated values to stderr; the
 tests parse this line (`parseBsslNegotiated` in `helpers.ts`):
 
@@ -123,6 +128,16 @@ bssl-echo: negotiated cipher=TLS_AES_128_GCM_SHA256 group=X25519MLKEM768 group_i
    `TLS_AES_128_GCM_SHA256`, X25519, bidirectional application data.
 2. **BoringSSL client × werift server** — same expectations.
 3. **X25519MLKEM768 (hybrid) interop** — see the next section.
+4. **Hybrid handshake under loss, duplication and a small mtu** — both
+   directions, hybrid preferred on both sides, with a wire impairment on
+   werift's UDP socket (`WireImpairment` in `helpers.ts`): every third werift
+   handshake datagram lost, every third BoringSSL handshake datagram lost,
+   every BoringSSL handshake datagram duplicated, and werift `mtu: 300` with
+   every third werift datagram lost. These exercise werift's renumbered
+   retransmissions and ACKs, its reassembly of BoringSSL's ACK-driven partial
+   retransmissions, and re-ACKs of duplicates against Chromium's DTLS stack.
+   The werift client resends its application data until the echo arrives
+   (DTLS does not retransmit application data).
 
 Every scenario checks the group from both sides: `SSL_get_group_id` (harness
 line) and werift's `negotiatedGroup` getter. Failures must surface alerts /

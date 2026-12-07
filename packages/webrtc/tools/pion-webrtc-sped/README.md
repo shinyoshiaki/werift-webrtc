@@ -6,6 +6,20 @@ driven over JSON lines on stdin / stdout. werift's opt-in interop test
 `sped: true` to Pion SPED in both offer directions. The protocol is described
 at the top of `main.go`.
 
+Environment variables of the harness (read at start):
+
+| Variable | Effect |
+| --- | --- |
+| `PION_SPED=0` | SPED off (Pion's DTLS server then sends a cookie HelloRetryRequest / HelloVerifyRequest) |
+| `PION_DTLS_MAX_VERSION=1.2` | caps DTLS at 1.2 |
+| `PION_CURVES=x25519` | X25519 only (default: pion/dtls v4's list, X25519MLKEM768 first) |
+
+The same test file also runs a key exchange matrix against pion/dtls v4
+(DTLS 1.3 with X25519MLKEM768): werift `keyExchange` (classic /
+`hybrid-preferred` / `hybrid-required`) × SPED on / off × werift DTLS client /
+server, a X25519-only Pion, and a DTLS 1.2-only Pion against a werift
+`[1.3, 1.2]` dual-stack peer.
+
 ## Build
 
 ```sh
