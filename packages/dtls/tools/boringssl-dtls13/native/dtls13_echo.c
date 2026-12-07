@@ -38,6 +38,8 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <poll.h>
 
 typedef struct {
   int fd;
@@ -244,6 +246,50 @@ static void apply_client_key_shares(SSL *ssl, const char *list) {
   }
 }
 
+/*
+ * Runs an SSL operation (handshake / read / write) on the non-blocking
+ * socket and drives BoringSSL's DTLS timer while it waits for data, so lost
+ * flights are retransmitted and pending ACKs are sent the way Chromium's
+ * event loop does (DTLSv1_get_timeout / DTLSv1_handle_timeout).
+ */
+typedef int (*ssl_op)(SSL *ssl, void *buf, int len);
+static int op_handshake(SSL *ssl, void *buf, int len) {
+  (void)buf;
+  (void)len;
+  return SSL_do_handshake(ssl);
+}
+static int op_read(SSL *ssl, void *buf, int len) {
+  return SSL_read(ssl, buf, len);
+}
+static int op_write(SSL *ssl, void *buf, int len) {
+  return SSL_write(ssl, buf, len);
+}
+static int drive(SSL *ssl, int fd, ssl_op op, void *buf, int len) {
+  for (;;) {
+    int ret = op(ssl, buf, len);
+    if (ret > 0) return ret;
+    int err = SSL_get_error(ssl, ret);
+    if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) return ret;
+    struct timeval tv;
+    int timeout_ms = -1;
+    if (DTLSv1_get_timeout(ssl, &tv)) {
+      timeout_ms = (int)(tv.tv_sec * 1000 + tv.tv_usec / 1000);
+    }
+    struct pollfd pfd = {fd, err == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN, 0};
+    int n = poll(&pfd, 1, timeout_ms);
+    if (n < 0 && errno != EINTR) return -1;
+    if (n == 0 && DTLSv1_handle_timeout(ssl) < 0) return -1;
+  }
+}
+
+static void set_nonblocking(int fd) {
+  int flags = fcntl(fd, F_GETFL, 0);
+  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    perror("fcntl");
+    exit(1);
+  }
+}
+
 static BIO *BIO_new_udp(int fd) {
   BIO *bio = BIO_new(udp_method());
   if (!bio) return NULL;
@@ -314,7 +360,8 @@ static int run_server(int port, const char *cert, const char *key,
   SSL_set_bio(ssl, bio, bio);
   SSL_set_accept_state(ssl);
 
-  if (SSL_accept(ssl) != 1) {
+  set_nonblocking(fd);
+  if (drive(ssl, fd, op_handshake, NULL, 0) != 1) {
     die_ssl("SSL_accept");
   }
   check_negotiated(ssl, cfg);
@@ -322,10 +369,10 @@ static int run_server(int port, const char *cert, const char *key,
   fflush(stderr);
 
   char rbuf[4096];
-  int r = SSL_read(ssl, rbuf, sizeof(rbuf));
+  int r = drive(ssl, fd, op_read, rbuf, sizeof(rbuf));
   if (r > 0) {
     fprintf(stderr, "bssl-echo: server got %d bytes\n", r);
-    SSL_write(ssl, rbuf, r);
+    drive(ssl, fd, op_write, rbuf, r);
   }
 
   SSL_shutdown(ssl);
@@ -370,7 +417,8 @@ static int run_client(const char *host, int port, const char *cert,
     apply_client_key_shares(ssl, cfg->key_shares);
   }
 
-  if (SSL_connect(ssl) != 1) {
+  set_nonblocking(fd);
+  if (drive(ssl, fd, op_handshake, NULL, 0) != 1) {
     die_ssl("SSL_connect");
   }
   check_negotiated(ssl, cfg);
@@ -378,11 +426,11 @@ static int run_client(const char *host, int port, const char *cert,
   fflush(stderr);
 
   const char *msg = "hello-from-bssl";
-  if (SSL_write(ssl, msg, (int)strlen(msg)) <= 0) {
+  if (drive(ssl, fd, op_write, (void *)msg, (int)strlen(msg)) <= 0) {
     die_ssl("SSL_write");
   }
   char rbuf[4096];
-  int r = SSL_read(ssl, rbuf, sizeof(rbuf) - 1);
+  int r = drive(ssl, fd, op_read, rbuf, sizeof(rbuf) - 1);
   if (r > 0) {
     rbuf[r] = 0;
     fprintf(stderr, "bssl-echo: client got: %s\n", rbuf);

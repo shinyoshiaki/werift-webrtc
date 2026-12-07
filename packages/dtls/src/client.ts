@@ -870,8 +870,19 @@ export class DtlsClient extends DtlsSocket {
         }
       }
     }
-    // Clear messageSeq so Flight1 re-assigns seq 0 for this transmission
+    // Flight1 assigns message_seq 0, or 1 for a cookie ClientHello answering
+    // the authenticated peer's own HVR (RFC 6347 §4.2.2). Unpinned paths keep
+    // 0: a DTLS 1.3 server still answering CH-A takes it as a CH-A duplicate.
+    // Test: tests/e2e/self12_dual_cookie_message_seq.test.ts "over an authenticated single-peer path a dual-stack client answers a DTLS 1.2 HelloVerifyRequest with a cookie ClientHello of message_seq 1"
+    // Test: tests/e2e/self13_dual_hvr_resume.test.ts "e2e/dual: carrier.inject of 1.3 SH during probing commits via association"
     hello.messageSeq = undefined as any;
+    if (
+      legacyCookie &&
+      legacyCookie.length > 0 &&
+      this.peerIdentityMode === "authenticated-single-peer"
+    ) {
+      this.dtls.sequenceNumber = 1;
+    }
 
     if (!this.isDualCookiePathActive(gen)) return;
     await new Flight1(this.transport, this.dtls, this.cipher).exec(

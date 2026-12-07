@@ -265,6 +265,13 @@ ide:
 - **採らなかった案**: 寿命を「最終更新から」数える案は、RTO が 60 秒まで伸びるので不足し、延命攻撃への対策も弱まります。食い違い時にメッセージを捨てる案は、新しい試行の最初の断片も失うので採りませんでした。
 - テスト: [fragment_ttl.test.ts](review-file:packages/dtls/tests/handshake/tls13/fragment_ttl.test.ts)、[fragment_reassembly.test.ts](review-file:packages/dtls/tests/handshake/tls13/fragment_reassembly.test.ts)、[reassembler.test.ts](review-file:packages/dtls/tests/record/message/reassembler.test.ts)。
 
+### 3.3g Pion / Chromium（BoringSSL）との相互接続試験（ユーザー依頼・チケット 7.14）
+
+- **Pion**: [sped-pion-webrtc.test.ts](review-file:packages/webrtc/tests/integrate/sped-pion-webrtc.test.ts) に、pion/dtls v4（DTLS 1.3、X25519MLKEM768 を優先）との組み合わせ 24 件を足しました（`keyExchange` × SPED あり / なし × DTLS の役割、X25519 のみの Pion、DTLS 1.2 のみの Pion）。ハーネスは環境変数で切り替えます: [main.go](review-file:packages/webrtc/tools/pion-webrtc-sped/main.go)。
+- **見つけて直した不具合**: DTLS 1.2 のみの Pion に `[1.3, 1.2]` の dual-stack client が接続できませんでした（develop でも同じ）。cookie 付き ClientHello が `message_seq` 0 で、pion/dtls は RFC 6347 §4.2.2 どおり 1 を求めるためです。ICE（`authenticated-single-peer`）では 1 で送り、素の UDP では偽の HVR と DTLS 1.3 server の競合に備えて 0 のままにしました: [client.ts:878](review-file:packages/dtls/src/client.ts:878)、[self12_dual_cookie_message_seq.test.ts](review-file:packages/dtls/tests/e2e/self12_dual_cookie_message_seq.test.ts)。
+- **Chromium（BoringSSL）**: ロス・重複・小さい MTU の 8 件を足し、ハーネスが BoringSSL の再送タイマーを動かすようにしました: [interop.test.ts](review-file:packages/dtls/tests/e2e/boringssl/interop.test.ts)、[dtls13_echo.c](review-file:packages/dtls/tools/boringssl-dtls13/native/dtls13_echo.c)。werift 側の不具合は見つかりませんでした。
+- **直していないもの**: SPED で werift が client のときにときどき `fallback` になる件（develop でも起きる）と、Chrome の `ice/nomination` 2 件（develop でも失敗。Chrome が prflx の address を空で返す）。
+
 ### 3.4 SPED での 2 share（2.3）
 
 - 判定と受け渡しは 2.3 のとおりです。`PeerConfig.dtls.keyExchange` の JSDoc（[packages/webrtc/src/api/peerConfig.ts:318](review-file:packages/webrtc/src/api/peerConfig.ts:318)）、webrtc README、dtls README、changelog に条件を書き、`doc/` を再生成しました。
@@ -389,5 +396,5 @@ ide:
 
 - wolfSSL の実機で、HRR 後の断片化された CH2 を受け付けるか（`WOLFSSL_DTLS_CH_FRAG` の cookie 検証の規則は模擬テストで固定。実機は未実行）。
 - mediasoup interop を werift の変更前の状態で実行すること（1.65.2 での実行は werift の変更を含む `9665ce9f6` に対してだけ）。gitlink 更新後の CI の `mediasoup-interop` job は実施済み（run `47608614283`、チケット 7.7）。
-- 実環境の TURN over TCP/TLS（UDP 遮断網、MTU の小さい経路、coturn など）と、Pion の DTLS server が断片化 CH1 を受け付けるか。
+- 実環境の TURN over TCP/TLS（UDP 遮断網、MTU の小さい経路、coturn など）。Pion の SPED server が 2 share の断片化 CH1 を受け付けることは、チケット 7.14 の相互接続試験で確認した。
 - SPED / TURN の変更後の Chrome E2E 全件・Firefox・BoringSSL の再実行。

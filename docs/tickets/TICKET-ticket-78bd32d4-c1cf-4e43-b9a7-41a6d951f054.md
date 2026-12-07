@@ -384,7 +384,7 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
   - relay / TURN の経路（ユーザー質問、2026-12-05）: remote description が SPED を広告していても、ICE が relay の pair を選ぶと DTLS は同じ CH1 で direct に送られる（SPED は relay を運ばない）ので、2 share の断片化 CH1 が TURN 経由で送られる（このチケット以前と同じ挙動）。**問題ないと判断した**。
     - Firefox bug 2047968 の事例は、UDP を遮断した社内網で TURN over TCP/TLS:443 の relay 同士の経路。報告された CH の datagram は 1452 B（+148 B）で、Mozilla の担当者は「TURN server が UDP で送り出すときに IP 断片化される」ことを疑い、ML-KEM の share を送らないことで対処した（根本原因は bug 上で確定していない）。
     - werift は handshake の datagram を 1200 B 以下に断片化して送る。TURN の ChannelData（+4 B）や Send indication（+約 40 B）、IP / UDP ヘッダを足しても 1500 B の MTU に収まるので、「1 datagram が大きすぎて IP 断片化される」という Firefox の原因は当てはまらない。2 share の CH1 は datagram が 1 つから 2 つに増えるだけで、ロス時の再送は通常の断片と同じ。
-    - 断片化 CH1 を拒否する server の懸念も当てはまらない: この経路になるのは相手が SPED を広告しているとき（werift、Chromium、Pion）だけ。werift と Chromium が断片化 CH1 を受け付けることは確認済み。Pion の DTLS server は実機では未確認。
+    - 断片化 CH1 を拒否する server の懸念も当てはまらない: この経路になるのは相手が SPED を広告しているとき（werift、Chromium、Pion）だけ。werift と Chromium が断片化 CH1 を受け付けることは確認済み。Pion（pion/dtls v4 の SPED server）も、2 share の断片化 CH1 を HRR なしで受け付けることを 7.14 の相互接続試験で確認した。
     - テスト: `dtlsHybridKeyExchange.test.ts`「SPED peers on a relay-only path (TURN over %s) send the two-share first ClientHello directly through TURN in datagrams of at most 1200 bytes and negotiate X25519MLKEM768」。ローカルの `NodeTurnServer` に relay 候補だけでつなぎ、client ↔ TURN server を UDP（`turn:`）/ TCP（`turn:…?transport=tcp`）/ TLS（`turns:…?transport=tcp`）の 3 通りで確かめる。TURN へ DTLS を運んだ transport のクラスが指定どおり（`UdpTransport` / `TcpTransport` / `TlsTransport`）で、TURN 経由の CH は message_seq 0 だけ（HRR なし）の複数断片、DTLS datagram は 1200 B 以下、両側とも relay の pair で X25519MLKEM768。
     - **TURN over TCP/TLS の動作確認（ユーザー依頼、2026-12-05）**: 上の 3 件を 5 回ずつ（`--retry=0`）実行し、15/15 通った。問題は見つからず、修正は不要だった。Firefox bug 2047968 と同じ「UDP 遮断網 + TURN over TCP/TLS:443」の構成のうち、client ↔ TURN を TCP / TLS にする部分を再現している。再現していない点: 実際の UDP 遮断（ループバックなので host / srflx を `iceTransportPolicy: "relay"` で外しただけ）、TURN server の relay 側の経路 MTU（ループバックでは IP 断片化が起きない。werift は 1 datagram 1200 B 以下なので、1500 B の経路なら断片化しない）、外部の TURN 実装（coturn など）、ブラウザとの組み合わせ。
 - 未確定事項 5（`keyShareGroups` を server 側で指定）: **client と同じく constructor で検証し、server では使わない**（JSDoc に明記）。DTLS 1.3 を含まない `protocolVersions` との併用は throw。
@@ -537,3 +537,27 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 
 置き換えたテスト名を参照していた `src` のリンクは property のファイルに付け替えた。PBT 化しなかったもの: 実時間・実ソケットのシナリオで、条件の組み合わせが少ないもの（cookie のアドレス結び付け、ICE restart での保持、TTL の engine テスト、再送の番号付け替え、送信元ごとの epoch 0 再構成の engine テスト、hybrid の e2e）。これらの組み合わせは既存の `hybridHandshake` / `handshake` property が実ハンドシェイクで探索している。
 - 検証（`ticket queue-command`）: dtls `npm run type` exit 0、`npm test` 156 files / 2213 passed / 13 skipped（retry なし）。`pbt:deep --suite reassembler,keyShareGroups,reAck,hybridHandshake --seeds 300` 各 300 passed、0 confirmed。webrtc `npm run type` exit 0、`spedKeyShare` / `suites.test.ts` / `dtlsHybridKeyExchange` / `moduleState` / `monkeyPatch` 248 passed、`pbt:deep --suite spedKeyShare --seeds 1000` 1000 passed。ルートの `npm run type` exit 0、`npm run format` と `lint:imports` で指摘なし。`npm run doc` で `doc/interfaces/Options.md` を再生成した。
+
+### 7.14 Pion と Chromium（BoringSSL）との相互接続試験（2026-12-07）
+
+作業開始時: HEAD `4c1d72856`、未コミットの変更なし。
+
+**Pion（pion/webrtc#3362 + pion/dtls v4。DTLS 1.3 と X25519MLKEM768 を既定で持ち、hybrid を優先する）**
+
+- ハーネス（`tools/pion-webrtc-sped`）に環境変数 `PION_SPED` / `PION_DTLS_MAX_VERSION` / `PION_CURVES` を追加し、`sped-pion-webrtc.test.ts` に 24 件の組み合わせを足した: werift `keyExchange`（classic / hybrid-preferred / hybrid-required）× SPED あり / なし × werift が DTLS client / server、X25519 のみの Pion（hybrid-preferred は X25519 に、hybrid-required は接続しない）、DTLS 1.2 のみの Pion × werift `[1.3, 1.2]`。
+- **発見した不具合（修正済み）**: DTLS 1.2 のみの Pion に、werift `[1.3, 1.2]` の dual-stack client が接続できなかった（develop でも同じ）。dual-stack の cookie 経路（`resendDualClientHelloWithCookie`）が cookie 付き ClientHello を `message_seq` 0 で送っていたため。RFC 6347 §4.2.2 では 1 で、pion/dtls は 1 以外を受け付けずに HelloVerifyRequest を返し直す。werift はその HVR を古いものとして無視し続け、止まっていた。
+  - 修正: 経路が認証済み（ICE、`authenticated-single-peer`）のときは `message_seq` 1 で送る。素の UDP（`datagram-address`）では 0 のまま。偽の HelloVerifyRequest の後に、本物の DTLS 1.3 server が CH-A に答えている場合、1 だと server が次のメッセージと取り違えて `unexpected_message` で切断するため（既存の `self13_dual_hvr_resume.test.ts` 2 件が 1 では失敗した）。この使い分けは、ICE では HVR を相手からのものとして CH-A の再送を止める、既存の方針と同じ。
+  - 回帰テスト: `tests/e2e/self12_dual_cookie_message_seq.test.ts`（ICE では 1 で、1 以外を捨てる server とも接続する／素の UDP では 0）。1 件目は修正前の HEAD で失敗する。
+  - 残る制約: 素の UDP の dual-stack client は、RFC 6347 どおり `message_seq` 1 を求める DTLS 1.2 server（pion/dtls を単体で使う場合など）とは今も接続できない。
+- Pion の SPED server が、werift の 2 share の断片化 CH1 を HRR なしで受け付け、X25519MLKEM768 になることを確認した（7.3 の未確認事項を解消）。
+- 既存の不安定さ（修正していない）: SPED で werift が DTLS client のとき、15 回に 1〜2 回 `warpSpedState` が `"fallback"` になる（接続は完了する）。develop でも 12 回中 1 回起き、classic と hybrid で頻度は同程度なので、このチケットの変更によるものではない。fallback を始める関数は呼ばれておらず、SPED の状態判定（`peerSupport` や経路の選択）の問題とみられる。新しい組み合わせの試験は、SPED の case で `active` か `fallback` であることだけを確かめる。既存の 4 件（`active` を求める）は変えていない。
+- 結果: 28 件 × 5 回、全件通過。
+
+**Chromium（BoringSSL）**
+
+- BoringSSL の相互接続試験に、ロス・重複・小さい MTU の 8 件を追加した（werift の送信の 1/3 を落とす、BoringSSL の送信の 1/3 を落とす、BoringSSL の送信をすべて重複させる、werift の mtu 300 で送信の 1/3 を落とす。それぞれ werift が client / server の 2 方向）。
+- ハーネス `dtls13_echo` は BoringSSL の DTLS タイマーを動かしておらず、ロスがあると BoringSSL 側が再送しないため止まっていた（試験の不備）。非ブロッキングのソケットと `DTLSv1_get_timeout` / `DTLSv1_handle_timeout` で、Chromium と同じようにタイマーを動かすようにした。werift の client はアプリデータを echo が返るまで送り直す（DTLS はアプリデータを再送しないため）。
+- 結果: Docker で 23 件 × 3 回、全件通過。werift 側の不具合は見つからなかった。
+- 実際の Chromium 159: DTLS スイート 41 件、SPED スイート 12 件が通過した。通常の Chrome スイートは 81 件中 2 件が失敗した（`ice/nomination` の「relay から host へ移る（werift が offer）」）。develop と、今回の作業前の HEAD でも同じ 2 件が失敗する。Chrome は werift の relay を prflx として記録し、その address を空で返す（port も werift の relay 候補と一致しない）。試験が relay のときだけ成り立つアドレスとポートの一致を確かめているためで、DTLS とは無関係の ICE の E2E の期待値の問題。このチケットでは直していない。
+
+**検証**: ルートの `npm run type`、dtls `npm run type` / `npm test`（2215 passed）、webrtc `npm run type` / `npm test`（4453 passed）、`pbt:deep`（helloVerifyRequest / handshake / hybridHandshake 各 100 seed、失敗 0）、`npm run format`（書き換えなし）。

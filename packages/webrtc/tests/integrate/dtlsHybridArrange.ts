@@ -252,7 +252,40 @@ export function recordSpedL1Flights() {
       ),
     maxDatagramBytes: () =>
       Math.max(0, ...flights.flat().map((packet) => packet.length)),
+    packets: () => flights.flat(),
     stop: () => spy.mockRestore(),
+  };
+}
+
+/**
+ * Arrange: record the message_seq of every epoch-0 ClientHello fragment `pc`
+ * sends, on the direct ICE path and in SPED L1 flights (1 = after a
+ * HelloRetryRequest). Call after the ICE transport exists.
+ */
+export function recordSentClientHelloSequences(pc: RTCPeerConnection) {
+  const datagrams: Buffer[] = [];
+  const connection = pc.dtlsTransports[0].iceTransport.connection;
+  const original = connection.send;
+  const directSpy = vi
+    .spyOn(connection, "send")
+    .mockImplementation(async (data: Buffer) => {
+      datagrams.push(Buffer.from(data));
+      return original.call(connection, data);
+    });
+  const spedFlights = recordSpedL1Flights();
+  return {
+    clientHelloSequences: () =>
+      [
+        ...new Set(
+          [...datagrams, ...spedFlights.packets()].flatMap(
+            epoch0ClientHelloSequences,
+          ),
+        ),
+      ].sort((a, b) => a - b),
+    stop: () => {
+      directSpy.mockRestore();
+      spedFlights.stop();
+    },
   };
 }
 

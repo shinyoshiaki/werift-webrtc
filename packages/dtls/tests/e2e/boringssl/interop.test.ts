@@ -10,6 +10,7 @@ import {
   readBuiltRevision,
   resolveBsslPath,
   resolveEchoPath,
+  type WireImpairment,
   weriftClientToBsslServer,
   weriftClientToBsslServerExpectFailure,
 } from "./helpers";
@@ -265,6 +266,101 @@ describeHybrid("e2e/boringssl DTLS 1.3 X25519MLKEM768 interop", () => {
     expect(result.stderr).toMatch(/NO_SHARED_GROUP/);
   }, 25_000);
 });
+
+/**
+ * Handshake datagrams only: the first 24 werift datagrams of each direction
+ * (the handshake plus its retransmissions), so the echo afterwards is clean.
+ */
+const HANDSHAKE_DATAGRAMS = 24;
+const dropEveryThird = (data: Buffer, index: number) =>
+  index < HANDSHAKE_DATAGRAMS && index % 3 === 1 ? [] : [data];
+const duplicate = (data: Buffer, index: number) =>
+  index < HANDSHAKE_DATAGRAMS ? [data, Buffer.from(data)] : [data];
+
+/**
+ * BoringSSL is Chromium's DTLS stack. Loss, duplication and a small werift
+ * mtu drive the paths this ticket changed against it: retransmissions under
+ * new record numbers and the ACKs that clear them, BoringSSL's ACK-driven
+ * partial retransmissions merged by werift's reassembler, re-ACKs of
+ * duplicates, and the hybrid HelloRetryRequest / ClientHello fragments.
+ */
+const wireCases: {
+  name: string;
+  impairment: WireImpairment;
+  hit: (wire: {
+    outboundDropped: number;
+    inboundDropped: number;
+    inboundDuplicated: number;
+  }) => number;
+}[] = [
+  {
+    name: "every third werift handshake datagram lost",
+    impairment: { outbound: dropEveryThird },
+    hit: (w) => w.outboundDropped,
+  },
+  {
+    name: "every third BoringSSL handshake datagram lost",
+    impairment: { inbound: dropEveryThird },
+    hit: (w) => w.inboundDropped,
+  },
+  {
+    name: "every BoringSSL handshake datagram duplicated",
+    impairment: { inbound: duplicate },
+    hit: (w) => w.inboundDuplicated,
+  },
+  {
+    name: "werift mtu 300 with every third werift datagram lost",
+    impairment: { mtu: 300, outbound: dropEveryThird },
+    hit: (w) => w.outboundDropped,
+  },
+];
+
+describeHybrid(
+  "e2e/boringssl DTLS 1.3 hybrid handshake under loss, duplication and a small mtu",
+  () => {
+    for (const { name, impairment, hit } of wireCases) {
+      test(`werift client (hybrid preferred) × BoringSSL server (hybrid preferred), ${name}: HRR to X25519MLKEM768`, async () => {
+        // Act: 劣化させた経路で、双方 hybrid 優先で接続する
+        const result = await weriftClientToBsslServer({
+          logName: `wire-werift-client-${name.replace(/\W+/g, "-")}`,
+          namedGroups: hybridPreferred,
+          echo: {
+            groups: "X25519MLKEM768:X25519",
+            expectGroup: "X25519MLKEM768",
+          },
+          impairment,
+        });
+
+        // Assert: 劣化が実際に起き、HRR を経て 0x11EC で接続し、echo が返る
+        expect(hit(result.wire)).toBeGreaterThan(0);
+        expect(result.received).toBe("hello-bssl");
+        expect(result.bssl.groupId).toBe(0x11ec);
+        expect(result.bssl.hrr).toBe(true);
+        expect(result.weriftGroup).toBe(X25519MLKEM768);
+      }, 30_000);
+
+      test(`BoringSSL client (hybrid preferred) × werift server (hybrid preferred), ${name}: X25519MLKEM768`, async () => {
+        // Act: 劣化させた経路で、BoringSSL client が hybrid + X25519 の key_share を送る
+        const result = await bsslClientToWeriftServer({
+          logName: `wire-werift-server-${name.replace(/\W+/g, "-")}`,
+          namedGroups: hybridPreferred,
+          echo: {
+            groups: "X25519MLKEM768:X25519",
+            expectGroup: "X25519MLKEM768",
+          },
+          impairment,
+        });
+
+        // Assert: 劣化が実際に起き、0x11EC で接続し、データが往復する
+        expect(hit(result.wire)).toBeGreaterThan(0);
+        expect(result.received).toContain("hello-from-bssl");
+        expect(result.stdout).toContain("hello-from-bssl");
+        expect(result.bssl.groupId).toBe(0x11ec);
+        expect(result.weriftGroup).toBe(X25519MLKEM768);
+      }, 35_000);
+    }
+  },
+);
 
 if (!hasHarness && !requireHarness) {
   test("boringssl harness skipped (build tests/e2e/boringssl/dtls13_echo)", () => {

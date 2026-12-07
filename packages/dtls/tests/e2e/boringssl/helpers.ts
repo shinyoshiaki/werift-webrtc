@@ -8,7 +8,7 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { UdpTransport } from "../../../../common/src";
+import { type Address, UdpTransport } from "../../../../common/src";
 import {
   type Dtls13NamedGroups,
   DtlsClient,
@@ -171,6 +171,66 @@ export function writeCerts() {
   return { dir, certPath, keyPath };
 }
 
+/**
+ * Wire impairment on werift's UDP socket: each function turns the n-th
+ * datagram (0-based, per direction) into the datagrams actually sent /
+ * delivered (none = loss, two = duplication). `mtu` is werift's DTLS mtu.
+ */
+export interface WireImpairment {
+  /** werift → BoringSSL. */
+  outbound?: (data: Buffer, index: number) => Buffer[];
+  /** BoringSSL → werift. */
+  inbound?: (data: Buffer, index: number) => Buffer[];
+  mtu?: number;
+}
+
+/** Datagram counts after {@link impairUdpTransport} (what crossed the wire). */
+export interface WireCounts {
+  outboundDropped: number;
+  inboundDropped: number;
+  inboundDuplicated: number;
+}
+
+/** Arrange: apply a {@link WireImpairment} to werift's UdpTransport (test-only patch). */
+function impairUdpTransport(
+  transport: UdpTransport,
+  impairment: WireImpairment | undefined,
+): WireCounts {
+  const counts = {
+    outboundDropped: 0,
+    inboundDropped: 0,
+    inboundDuplicated: 0,
+  };
+  if (!impairment) return counts;
+  const { outbound, inbound } = impairment;
+  if (outbound) {
+    const send = transport.send;
+    let index = 0;
+    transport.send = async (data, addr, options) => {
+      const out = outbound(data, index++);
+      if (out.length === 0) counts.outboundDropped++;
+      for (const d of out) await send(d, addr, options);
+    };
+  }
+  if (inbound) {
+    let handler = transport.onData;
+    let index = 0;
+    Object.defineProperty(transport, "onData", {
+      configurable: true,
+      get: () => (data: Buffer, addr: Address) => {
+        const delivered = inbound(data, index++);
+        if (delivered.length === 0) counts.inboundDropped++;
+        if (delivered.length > 1) counts.inboundDuplicated++;
+        for (const d of delivered) handler(d, addr);
+      },
+      set: (next: typeof handler) => {
+        handler = next;
+      },
+    });
+  }
+  return counts;
+}
+
 /** What the harness reported from SSL_get_current_cipher / SSL_get_group_id. */
 export interface BsslNegotiated {
   cipher: string;
@@ -229,6 +289,8 @@ export interface InteropResult {
   received: string;
   stderr: string;
   stdout: string;
+  /** Datagrams the wire impairment dropped / duplicated. */
+  wire: WireCounts;
 }
 
 /**
@@ -241,6 +303,7 @@ export async function weriftClientToBsslServer(params: {
   /** werift `keyShareGroups` (groups of the first ClientHello key_share). */
   keyShareGroups?: readonly Dtls13NamedGroups[];
   echo?: EchoOptions;
+  impairment?: WireImpairment;
 }): Promise<InteropResult> {
   const { certPath, keyPath } = writeCerts();
   const port = 45000 + Math.floor(Math.random() * 1000);
@@ -265,6 +328,7 @@ export async function weriftClientToBsslServer(params: {
 
   const transport = await UdpTransport.init("udp4");
   transport.rinfo = { address: "127.0.0.1", port };
+  const wire = impairUdpTransport(transport, params.impairment);
 
   const client = new DtlsClient({
     transport,
@@ -274,6 +338,7 @@ export async function weriftClientToBsslServer(params: {
     addressValidation: "none",
     ...(params.namedGroups ? { namedGroups: params.namedGroups } : {}),
     ...(params.keyShareGroups ? { keyShareGroups: params.keyShareGroups } : {}),
+    ...(params.impairment?.mtu ? { mtu: params.impairment.mtu } : {}),
   });
 
   try {
@@ -306,24 +371,34 @@ export async function weriftClientToBsslServer(params: {
     });
     const weriftGroup = client.negotiatedGroup;
 
+    // DTLS does not retransmit application data: resend until the echo
+    // arrives (as SCTP would), since a lossy wire or a server that has not
+    // yet received the client Finished can drop the first copy.
+    let resend: ReturnType<typeof setInterval> | undefined;
     const received = await new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
+        clearInterval(resend);
         const msg = `data exchange timeout\nstderr=${stderr}`;
         interopLog(`${params.logName}-data`, msg);
         reject(new Error(msg));
-      }, 5_000);
+      }, 10_000);
       client.onData.subscribe((data) => {
         clearTimeout(timer);
+        clearInterval(resend);
         resolve(data.toString());
       });
       void client.send(Buffer.from("hello-bssl"));
+      resend = setInterval(
+        () => void client.send(Buffer.from("hello-bssl")),
+        500,
+      );
     });
     const bssl = await waitForBsslNegotiated(() => stderr, 2_000);
     interopLog(
       `${params.logName}-ok`,
       `handshake+bidirectional data ok weriftGroup=${weriftGroup}\nstderr=${stderr}`,
     );
-    return { weriftGroup, bssl, received, stderr, stdout };
+    return { weriftGroup, bssl, received, stderr, stdout, wire };
   } finally {
     client.close();
     serverProc.kill("SIGTERM");
@@ -338,10 +413,12 @@ export async function bsslClientToWeriftServer(params: {
   logName: string;
   namedGroups?: readonly Dtls13NamedGroups[];
   echo?: EchoOptions;
+  impairment?: WireImpairment;
 }): Promise<InteropResult> {
   const { certPath, keyPath } = writeCerts();
   const serverTransport = await UdpTransport.init("udp4");
   const port = serverTransport.address.port;
+  const wire = impairUdpTransport(serverTransport, params.impairment);
 
   const server = new DtlsServer({
     transport: serverTransport,
@@ -350,6 +427,7 @@ export async function bsslClientToWeriftServer(params: {
     protocolVersions: [DtlsVersion.V1_3],
     addressValidation: "none",
     ...(params.namedGroups ? { namedGroups: params.namedGroups } : {}),
+    ...(params.impairment?.mtu ? { mtu: params.impairment.mtu } : {}),
   });
 
   let received = "";
@@ -448,7 +526,7 @@ export async function bsslClientToWeriftServer(params: {
       `${params.logName}-ok`,
       `handshake+bidirectional data ok gotData=${received} weriftGroup=${weriftGroup}\nstdout=${stdout}\nstderr=${stderr}`,
     );
-    return { weriftGroup, bssl, received, stderr, stdout };
+    return { weriftGroup, bssl, received, stderr, stdout, wire };
   } finally {
     clientProc.kill("SIGTERM");
     server.close();
