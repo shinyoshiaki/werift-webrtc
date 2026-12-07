@@ -606,6 +606,117 @@ describe("DTLS 1.3 fragment reassembly", () => {
     }
   });
 
+  /** Count the datagrams `transport` sends (the server's HRR / ServerHello). */
+  const countSends = (transport: UdpTransport) => {
+    const sent: Buffer[] = [];
+    const send = transport.send.bind(transport);
+    transport.send = (async (data: Buffer, addr?: unknown) => {
+      sent.push(Buffer.from(data));
+      return send(data, addr as never);
+    }) as typeof transport.send;
+    return sent;
+  };
+
+  test("a new ClientHello from the same source replaces its contradicting partial ClientHello without waiting for it to expire", async () => {
+    // Arrange
+    // cookie 交換前の UDP server。送信元 A は断片化した CH1 の先頭だけを送ったまま（残りは失われた）、
+    // 送信元 C の部分 ClientHello もある
+    const { transport, server } = await unassociatedServer("datagram-address");
+    const sent = countSends(transport);
+    const clientHellos: Buffer[] = [];
+    const onClientHello = server.onClientHello.bind(server);
+    vi.spyOn(server, "onClientHello").mockImplementation(
+      async (body, messageSeq) => {
+        clientHellos.push(Buffer.from(body));
+        return onClientHello(body, messageSeq);
+      },
+    );
+    const oldHello = createLargeClientHelloHandshake({
+      random: new DtlsRandom(),
+    });
+    const newHello = createLargeClientHelloHandshake({
+      random: new DtlsRandom(),
+    });
+    const otherHello = createLargeClientHelloHandshake({
+      random: new DtlsRandom(),
+    });
+    expect(newHello.length).toBe(oldHello.length);
+    const sourceA: [string, number] = ["127.0.0.1", 50_001];
+    const sourceC: [string, number] = ["127.0.0.3", 50_003];
+    const [old1] = fragmentHandshake(oldHello, 1000);
+    const [c1] = fragmentHandshake(otherHello, 1000);
+    await server.handleDatagram(epoch0Record(old1!, 0), sourceA);
+    await server.handleDatagram(epoch0Record(c1!, 0), sourceC);
+    try {
+      // Act
+      // A が同じアドレスから、別の中身で同じ長さの新しい CH1 を全断片送る（再接続）
+      for (const [i, fragment] of fragmentHandshake(newHello, 1000).entries()) {
+        await server.handleDatagram(epoch0Record(fragment, 1 + i), sourceA);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      // Assert
+      // 古い部分 ClientHello の失効（30 秒）を待たずに、新しい CH1 だけ（古い断片との混合ではない）が完成し、
+      // server が応答する（HRR）
+      expect(clientHellos).toHaveLength(1);
+      expect(clientHellos[0]!.equals(newHello.fragment)).toBe(true);
+      expect(sent.length).toBeGreaterThan(0);
+      // 別の送信元 C の部分 ClientHello はそのまま残る
+      expect(server.reassembler.size).toBe(1);
+    } finally {
+      server.close();
+      transport.close();
+    }
+  });
+
+  test("a spoofed contradicting fragment does not stop the source's complete ClientHello resend", async () => {
+    // Arrange
+    // 送信元 A が断片化した CH1 を送る途中で、A を偽装した攻撃者が食い違う断片を送る
+    const { transport, server } = await unassociatedServer("datagram-address");
+    const sent = countSends(transport);
+    const clientHellos: Buffer[] = [];
+    const onClientHello = server.onClientHello.bind(server);
+    vi.spyOn(server, "onClientHello").mockImplementation(
+      async (body, messageSeq) => {
+        clientHellos.push(Buffer.from(body));
+        return onClientHello(body, messageSeq);
+      },
+    );
+    const hello = createLargeClientHelloHandshake({ random: new DtlsRandom() });
+    const forged = createLargeClientHelloHandshake({
+      random: new DtlsRandom(),
+    });
+    const fragments = fragmentHandshake(hello, 1000);
+    const [forged1] = fragmentHandshake(forged, 1000);
+    const sourceA: [string, number] = ["127.0.0.1", 50_001];
+    try {
+      // Act
+      // 正当な先頭断片 → 偽装した食い違う断片 → 正当な残りの断片
+      await server.handleDatagram(epoch0Record(fragments[0]!, 0), sourceA);
+      await server.handleDatagram(epoch0Record(forged1!, 100), sourceA);
+      for (const [i, fragment] of fragments.slice(1).entries()) {
+        await server.handleDatagram(epoch0Record(fragment, 1 + i), sourceA);
+      }
+      const sentBeforeResend = sent.length;
+      // A は epoch 0 の断片の ACK を受けないので、CH1 の全断片を再送する
+      for (const [i, fragment] of fragments.entries()) {
+        await server.handleDatagram(epoch0Record(fragment, 10 + i), sourceA);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      // Assert
+      // 妨害された回の中身は問わない（偽装した断片が空いた範囲を埋めるのは以前から可能）が、
+      // 全断片の再送は塞がれずに完成し、server が応答する
+      // （修正前は、食い違う部分メッセージが残ると失効するまで 30 秒塞がれた）
+      expect(sent.length).toBeGreaterThan(sentBeforeResend);
+      expect(clientHellos.at(-1)!.equals(hello.fragment)).toBe(true);
+      expect(server.reassembler.size).toBe(0);
+    } finally {
+      server.close();
+      transport.close();
+    }
+  });
+
   test("over ICE (authenticated-single-peer) the fragments of one ClientHello from two addresses are reassembled together", async () => {
     // Arrange
     // ICE と同じ authenticated-single-peer の server と、2 断片の ClientHello

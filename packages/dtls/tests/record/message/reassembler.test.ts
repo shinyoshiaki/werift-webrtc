@@ -708,6 +708,62 @@ describe("record/message/reassembler", () => {
       expect(reassembler.size).toBe(1);
     });
 
+    test("a per-message lifetime keeps a partial message past entryLifetimeMs", () => {
+      // Arrange
+      const clock = { now: 0 };
+      const reassembler = createDtls13Reassembler(clock);
+      const hello = createHello();
+      const [first, ...rest] = fragmentHandshake(hello, 10);
+      const from = (fragment: FragmentedHandshake) =>
+        reassembler.addFrom(fragment, 2, {
+          key: "peer",
+          wireBytes: 25 + fragment.fragment_length,
+          lifetimeMs: 400_000,
+        });
+
+      // Act
+      // 寿命 400 秒を指定した先頭断片を入れ、既定の寿命（30 秒）を過ぎてから残りを入れる
+      from(first!);
+      clock.now = 30_001;
+      const results = rest.map(from);
+
+      // Assert
+      // 指定した寿命の間は失効せず、メッセージが完成する
+      expect(results.at(-1)?.message?.fragment.equals(hello.fragment)).toBe(
+        true,
+      );
+      expect(reassembler.size).toBe(0);
+    });
+
+    test("restartOnConflict starts a partial message over from a contradicting fragment", () => {
+      // Arrange
+      const reassembler = createDtls13Reassembler();
+      const oldHello = createHello();
+      const newHello = createHello();
+      newHello.fragment[0] = oldHello.fragment[0]! ^ 0xff;
+      const [old1] = fragmentHandshake(oldHello, 10);
+      const newFragments = fragmentHandshake(newHello, 10);
+      const from = (fragment: FragmentedHandshake) =>
+        reassembler.addFrom(fragment, 0, {
+          key: "A",
+          wireBytes: 25 + fragment.fragment_length,
+          scope: "A",
+          restartOnConflict: true,
+        });
+
+      // Act
+      // 古い試行の先頭断片のあとに、食い違う新しい試行の全断片を入れる
+      from(old1!);
+      const results = newFragments.map(from);
+
+      // Assert
+      // 食い違う断片で作り直し、新しい試行のメッセージが完成する
+      expect(results.at(-1)?.message?.fragment.equals(newHello.fragment)).toBe(
+        true,
+      );
+      expect(reassembler.size).toBe(0);
+    });
+
     test("sums the wire bytes of each source, duplicates included", () => {
       // Arrange
       const hello = createHello();

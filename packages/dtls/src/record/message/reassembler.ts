@@ -81,6 +81,24 @@ export interface HandshakeFragmentSource {
    * of distinct scopes apart"
    */
   scope?: string;
+  /**
+   * `entryLifetimeMs` of a partial message this fragment creates (kept for
+   * the message's life). The DTLS 1.3 engine gives the messages of an
+   * authenticated epoch a longer lifetime than epoch 0, since their received
+   * fragments were ACKed and will not be resent. Spec: "a per-message
+   * lifetime keeps a partial message past entryLifetimeMs"
+   */
+  lifetimeMs?: number;
+  /**
+   * A fragment that contradicts the received bytes of its partial message
+   * starts the message over from this fragment instead of applying
+   * `onInvalidFragment`. The DTLS 1.3 engine sets it for epoch 0 within a
+   * source scope: a contradicting fragment there is a new ClientHello of
+   * that source (a new connection attempt), and epoch-0 fragments are never
+   * ACKed, so the old attempt's sender resends all of them anyway. Spec:
+   * "restartOnConflict starts a partial message over from a contradicting fragment"
+   */
+  restartOnConflict?: boolean;
 }
 
 /** Result of {@link HandshakeReassembler.addFrom}. */
@@ -112,6 +130,8 @@ interface Entry {
   ranges: [number, number][];
   createdAt: number;
   updatedAt: number;
+  /** Lifetime override ({@link HandshakeFragmentSource.lifetimeMs}). */
+  lifetimeMs?: number;
   /** Wire bytes per source (only with {@link HandshakeReassembler.addFrom}). */
   sourceWireBytes?: Map<string, number>;
 }
@@ -300,6 +320,7 @@ export class HandshakeReassembler {
         ranges: [],
         createdAt: now,
         updatedAt: now,
+        lifetimeMs: source?.lifetimeMs,
       };
       this.entries.set(key, entry);
       this.buffered += length;
@@ -320,6 +341,22 @@ export class HandshakeReassembler {
         overlapEnd - start,
       );
       if (!received.equals(incoming)) {
+        if (source?.restartOnConflict) {
+          // Spec: "restartOnConflict starts a partial message over from a contradicting fragment"
+          err(
+            "restart a partial handshake message from a contradicting fragment",
+            {
+              key,
+              overlapStart,
+              overlapEnd,
+            },
+          );
+          entry.buffer.fill(0);
+          entry.ranges = [];
+          entry.createdAt = now;
+          entry.sourceWireBytes = undefined;
+          break;
+        }
         err("drop a handshake fragment inconsistent with received bytes", {
           key,
           overlapStart,
@@ -401,7 +438,7 @@ export class HandshakeReassembler {
     for (const [key, entry] of this.entries) {
       const since =
         this.lifetimeFrom === "create" ? entry.createdAt : entry.updatedAt;
-      if (now - since > this.limits.entryLifetimeMs) {
+      if (now - since > (entry.lifetimeMs ?? this.limits.entryLifetimeMs)) {
         err("discard an expired partial handshake message", { key });
         this.delete(key);
       }
