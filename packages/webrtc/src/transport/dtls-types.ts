@@ -53,7 +53,7 @@ const SPED_ICE_OPTIONS = ["sped", "googspedv1", "goog-sped-v1"];
 /**
  * @internal The DTLS client's first ClientHello key_share groups over SPED;
  * undefined keeps the DTLS default.
- * @see tests/transport/dtlsSpedKeyShareGroups.test.ts
+ * @see tests/pbt/spedKeyShare/spedKeyShareProperty.test.ts
  * @see tests/integrate/dtlsHybridKeyExchange.test.ts "SPED with a peer that advertises SPED sends the hybrid and X25519 shares in the first ClientHello and negotiates X25519MLKEM768 without a HelloRetryRequest"
  * @see tests/integrate/dtlsHybridKeyExchange.test.ts "SPED carries the HelloRetryRequest and the fragmented hybrid ClientHello / ServerHello in ICE Binding when the remote description does not advertise SPED"
  */

@@ -38,9 +38,22 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/recordPacking/recordPackingProperty.test.ts",
       prefix: "WERIFT_DTLS_RECORD_PACKING",
     },
+    reAck: {
+      file: "tests/pbt/reAck/reAckProperty.test.ts",
+      prefix: "WERIFT_DTLS_RE_ACK",
+      seeds: 50,
+    },
     recordSequence: {
       file: "tests/pbt/recordSequence/recordSequenceProperty.test.ts",
       prefix: "WERIFT_DTLS_RECORD_SEQUENCE",
+    },
+    reassembler: {
+      file: "tests/pbt/reassembler/reassemblerProperty.test.ts",
+      prefix: "WERIFT_DTLS_REASSEMBLER",
+    },
+    keyShareGroups: {
+      file: "tests/pbt/keyShareGroups/keyShareGroupsProperty.test.ts",
+      prefix: "WERIFT_DTLS_KEY_SHARE_GROUPS",
     },
   },
 };

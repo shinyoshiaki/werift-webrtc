@@ -18,6 +18,18 @@ ide:
 - **TURN 経由の確認**: 2 share の CH1 が TURN（UDP / TCP / TLS）を通る経路を、ローカル TURN で確かめました。werift 側の修正は不要でした。
 - **Playwright とガイド**: Playwright を 1.65.2（Chromium 159 / Firefox 159）に更新しました。`docs/security/post-quantum(.ja).md` は、利用者向けの移行ガイドに書き直しました。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/dtls/tests/handshake/tls13/acceptance.test.ts](review-file:packages/dtls/tests/handshake/tls13/acceptance.test.ts)（6 件、約 0.4 秒。`cd packages/dtls && npx vitest run tests/handshake/tls13/acceptance.test.ts`）
+
+| テスト | 確認すること |
+| --- | --- |
+| (classic / hybrid-preferred) 2章: 断片を 70 回ずつ重複させる経路 | 範囲の上限（64）を超える重複でもハンドシェイクが完了し、データが往復する |
+| 2章: 未完成メッセージの断片の繰り返し | 接続中にバッファの上限（8 件）を超える断片が届いても fatal alert で切れない |
+| (3 種類の server) 3章: hybrid-preferred の client | 断片化された CH1 を拒否する server（classic / hybrid 優先）と、CH2 の先頭断片で cookie を検証する server に接続し、相手の優先グループ（hybrid は HRR 経由）で交渉する |
+
+実装を 1 か所ずつ壊すと必ずどれかが落ち、修正前の `731be56bd` では 6 件すべてが失敗します（チケット 7.13）。
+
 ## 2. 修正前の問題と修正後の仕組み
 
 ### 2.1 重複断片による切断

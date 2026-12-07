@@ -1047,6 +1047,23 @@ export const connectDtls13PairedPair = async (
 };
 
 /**
+ * A partial fragment (`[start, end)` of a `length`-byte message) whose
+ * message_seq is `seqAhead` past the next one `receiver` expects.
+ */
+export const futureHandshakeFragment = (
+  receiver: DtlsClient | DtlsServer,
+  { seqAhead = 3, length = 600, start = 0, end = 200, msg_type = 4 } = {},
+) => {
+  const message_seq = dtls13Engine(receiver).nextReceiveSeq + seqAhead;
+  const body = Buffer.alloc(length, 0x5a);
+  return sliceHandshake(
+    new FragmentedHandshake(msg_type, length, message_seq, 0, length, body),
+    start,
+    end,
+  );
+};
+
+/**
  * One handshake fragment as an epoch ≥ 2 record encrypted with `sender`'s
  * current write keys (a fresh record number each call, as a retransmission).
  */

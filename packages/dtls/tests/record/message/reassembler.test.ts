@@ -118,25 +118,6 @@ describe("record/message/reassembler", () => {
       expect(reassembler.size).toBe(0);
     });
 
-    test("an unfragmented message removes its partial copy", () => {
-      // Arrange
-      const hello = createHello();
-      const reassembler = createDtls13Reassembler();
-      reassembler.add(sliceHandshake(hello, 0, 10));
-      const sizeWhilePartial = reassembler.size;
-
-      // Act
-      // 部分受信中のメッセージの完全版を投入する
-      const result = reassembler.add(hello);
-
-      // Assert
-      // 完全版がそのまま返り、同じメッセージの部分エントリが消える
-      expect(sizeWhilePartial).toBe(1);
-      expect(result).toBe(hello);
-      expect(reassembler.size).toBe(0);
-      expect(reassembler.bufferedBytes).toBe(0);
-    });
-
     test("counts a fragment repeated 1,000 times as one range", () => {
       // Arrange
       const hello = createHello();
@@ -156,25 +137,6 @@ describe("record/message/reassembler", () => {
       expect(repeated.every((r) => r === undefined)).toBe(true);
       expect(results.at(-1)?.serialize()).toEqual(hello.serialize());
       expect(reassembler.size).toBe(0);
-    });
-
-    test("completes a message retransmitted at other boundaries (0-100, 50-150, 100-end)", () => {
-      // Arrange
-      const hello = createHello();
-      const reassembler = createDtls13Reassembler();
-
-      // Act
-      // 境界の異なる再送を重ねて投入する
-      const results = [
-        reassembler.add(sliceHandshake(hello, 0, 100)),
-        reassembler.add(sliceHandshake(hello, 50, 150)),
-        reassembler.add(sliceHandshake(hello, 100, hello.length)),
-      ];
-
-      // Assert
-      // 最後の断片で全バイトがそろい、元と同じメッセージになる
-      expect(results.slice(0, 2)).toEqual([undefined, undefined]);
-      expect(results[2]?.serialize()).toEqual(hello.serialize());
     });
 
     test("accepts duplicate fragments and fragments split at other boundaries when the bytes match", () => {
@@ -303,37 +265,6 @@ describe("record/message/reassembler", () => {
       // epoch が違うので組み立てられない
       expect(results).toEqual([undefined, undefined]);
       expect(reassembler.size).toBe(2);
-    });
-
-    test("keeps messages of distinct scopes apart", () => {
-      // Arrange
-      // 同じ型・message_seq・全長のメッセージを 2 つの scope（送信元）から受ける
-      const hello = createHello();
-      const [first, second] = fragmentHandshake(hello, hello.length - 10);
-      const reassembler = new HandshakeReassembler();
-      const from = (scope: string, fragment: FragmentedHandshake) =>
-        reassembler.addFrom(fragment, 0, {
-          key: scope,
-          wireBytes: 25 + fragment.fragment_length,
-          scope,
-        });
-
-      // Act
-      // A の前半 → B の前半 → B の完全版（分割なし）→ A の後半
-      from("A", first!);
-      from("B", first!);
-      const sizeWithBoth = reassembler.size;
-      from("B", hello);
-      const sizeAfterCompleteB = reassembler.size;
-      const completedA = from("A", second!);
-
-      // Assert
-      // scope ごとに別のメッセージとして持ち、B の完全版は B の部分メッセージだけを消す
-      expect(sizeWithBoth).toBe(2);
-      expect(sizeAfterCompleteB).toBe(1);
-      // A は自分の受信済み断片と後半で完成する
-      expect(completedA.message?.fragment.equals(hello.fragment)).toBe(true);
-      expect(reassembler.size).toBe(0);
     });
   });
 
@@ -685,82 +616,6 @@ describe("record/message/reassembler", () => {
       expect(bytesAfterGaps).toBe(hello.length);
       // 先頭を送り直さなくても、残りの正しい断片で元のメッセージが完成する
       expect(rest.at(-1)?.serialize()).toEqual(hello.serialize());
-      expect(reassembler.size).toBe(0);
-    });
-
-    test("create lifetime expires a partial message that keeps receiving fragments", () => {
-      // Arrange
-      const clock = { now: 0 };
-      const reassembler = createDtls13Reassembler(clock);
-      const hello = createHello();
-      const fragments = fragmentHandshake(hello, 10);
-
-      // Act
-      // 寿命 (30 秒) 未満の間隔で断片を送り続け、作成から 30 秒を超えてから最後の断片を入れる
-      const results = fragments.map((fragment, i) => {
-        clock.now = i === fragments.length - 1 ? 30_001 : i;
-        return reassembler.add(fragment);
-      });
-
-      // Assert
-      // 作成時刻から寿命を数えるので、更新が続いていても期限切れで完成しない
-      expect(results.every((r) => r === undefined)).toBe(true);
-      expect(reassembler.size).toBe(1);
-    });
-
-    test("a per-message lifetime keeps a partial message past entryLifetimeMs", () => {
-      // Arrange
-      const clock = { now: 0 };
-      const reassembler = createDtls13Reassembler(clock);
-      const hello = createHello();
-      const [first, ...rest] = fragmentHandshake(hello, 10);
-      const from = (fragment: FragmentedHandshake) =>
-        reassembler.addFrom(fragment, 2, {
-          key: "peer",
-          wireBytes: 25 + fragment.fragment_length,
-          lifetimeMs: 400_000,
-        });
-
-      // Act
-      // 寿命 400 秒を指定した先頭断片を入れ、既定の寿命（30 秒）を過ぎてから残りを入れる
-      from(first!);
-      clock.now = 30_001;
-      const results = rest.map(from);
-
-      // Assert
-      // 指定した寿命の間は失効せず、メッセージが完成する
-      expect(results.at(-1)?.message?.fragment.equals(hello.fragment)).toBe(
-        true,
-      );
-      expect(reassembler.size).toBe(0);
-    });
-
-    test("restartOnConflict starts a partial message over from a contradicting fragment", () => {
-      // Arrange
-      const reassembler = createDtls13Reassembler();
-      const oldHello = createHello();
-      const newHello = createHello();
-      newHello.fragment[0] = oldHello.fragment[0]! ^ 0xff;
-      const [old1] = fragmentHandshake(oldHello, 10);
-      const newFragments = fragmentHandshake(newHello, 10);
-      const from = (fragment: FragmentedHandshake) =>
-        reassembler.addFrom(fragment, 0, {
-          key: "A",
-          wireBytes: 25 + fragment.fragment_length,
-          scope: "A",
-          restartOnConflict: true,
-        });
-
-      // Act
-      // 古い試行の先頭断片のあとに、食い違う新しい試行の全断片を入れる
-      from(old1!);
-      const results = newFragments.map(from);
-
-      // Assert
-      // 食い違う断片で作り直し、新しい試行のメッセージが完成する
-      expect(results.at(-1)?.message?.fragment.equals(newHello.fragment)).toBe(
-        true,
-      );
       expect(reassembler.size).toBe(0);
     });
 
