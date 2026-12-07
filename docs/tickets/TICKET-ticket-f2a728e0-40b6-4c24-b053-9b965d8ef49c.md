@@ -228,7 +228,7 @@
 
 1. ~~server が ChaCha を選ぶか~~ → **解消**（3.2）: 選ぶ。server の優先順位（鍵種別ごとに AES-GCM → ChaCha）で決め、client の提示順は見ない。今まで成功していた交渉の結果は変わらず、ChaCha だけを提示する client が接続できるようになる。案 A（AES-GCM のみ）と案 C（client の提示順に従う）は採らない。
 2. ~~ChaCha を `AEADCipher` の nonce 方式で扱うか、別クラスにするか~~ → **解消**（9.1）: `AEADCipher` に `nonceScheme`（`AeadNonceScheme`: `explicit` / `xor`）を持たせ、同じクラスで扱う。サブクラスは作らない。
-3. ~~Firefox（NSS）・Chrome（BoringSSL）が DTLS 1.2 server のとき ChaCha を選ぶ条件があるか~~ → **Chromium は解消**（9.5）: Chromium 158 は werift client（AES-GCM を先に提示）に対して AES-128-GCM を選ぶ。`e2e/tests/dtls/fixture.ts` の DTLS 1.2 で両端の `dtlsCipher` が一致し AES-128-GCM であることを固定した（Chromium は client の提示順で選ぶので、ハードウェアに依存しない）。**Firefox は未観測**: Firefox の E2E は通るが、suite を記録するテストがない。werift が DTLS server の方向は server の優先順位で常に AES-GCM。
+3. ~~Firefox（NSS）・Chrome（BoringSSL）が DTLS 1.2 server のとき ChaCha を選ぶ条件があるか~~ → **Chromium は解消**（9.5）: Chromium 158 は werift client（AES-GCM を先に提示）に対して AES-128-GCM を選ぶ。`e2e/tests/dtls/fixture.ts` の DTLS 1.2 で両端の `dtlsCipher` が一致し AES-128-GCM であることを固定した（Chromium は client の提示順で選ぶので、ハードウェアに依存しない）。**Firefox も解消**（9.7）: Firefox 159（NSS、server の優先順位）は werift client（ChaCha も提示）に `0xC02B`（`TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`）を選ぶ。`e2e/tests/datachannel/dtls12Cipher.test.ts` で Chrome / Firefox の両方、werift の両ロールについて AES-128-GCM を固定した。
 4. ~~ChaCha の PBT バリアントを足すか~~ → **解消**（9.4）: 足した。`tests/pbt/recordAead`（`CipherSuiteList` の全 suite のレコード保護の property）を `tests/pbt/suites.ts` に登録。
 5. PR #617 の扱い（このブランチの PR で置き換えてクローズする / 作成者に rebase を依頼する）と、作成者を `Co-authored-by` に入れるか。利用者が決める。
 
@@ -274,3 +274,14 @@
 - 意図（DTLS 1.2 で `0xCCA8` / `0xCCA9` を交渉）は取り込む。ただし PR のベース以降に develop に入った DTLS 1.2 のピア認証（#910: ServerKeyExchange の署名検証が suite から鍵種別を引く）とレコード分割（suite ごとの増分の表）に対応が必要で、PR をそのまま当てると ChaCha を選んだ server との接続が `ServerKeyExchange: unsupported cipher suite`（illegal_parameter）で失敗するため、現在の構造に合わせて作り直した。
 - 作り直した点: ChaCha を `AEADCipher` の nonce 方式として実装（多段継承・`as CipherCCMTypes` のキャストをなくし、短い record を復号前に拒否）、server も ChaCha を選べるようにした（AES-GCM 優先、client の提示順は見ない）、OpenSSL との相互運用を両ロールで自動テスト化。
 - 未決: PR #617 をこのブランチの PR で置き換えてクローズするか、作成者を `Co-authored-by` に入れるか（コミット時に利用者に確認）。changelog には `#617, contributed by seidnerj` と記載済み。
+
+### 9.7 レビュー指摘への対応（1 回目）
+- **Firefox が選ぶ suite**: `e2e/tests/datachannel/dtls12Cipher.test.ts`（新規、Chrome suite と Firefox job の両方で実行）で、werift を DTLS 1.2 だけにした DataChannel を両方向に開き、werift の `getStats()` の `dtlsCipher` を検査する。
+  - werift が DTLS client（ブラウザが server）: Chromium（client の提示順）、Firefox 159（NSS、server の優先順位）とも `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`（`0xC02B`）。ブラウザの証明書は ECDSA。
+  - werift が DTLS server: werift の優先順位で AES-128-GCM。e2e server の証明書は `DtlsKeysContext` が RSA / ECDSA をランダムに選ぶので、`TLS_ECDHE_(ECDSA|RSA)_WITH_AES_128_GCM_SHA256` で検査する（初回の Chrome 実行では RSA の `0xC02F` だった）。
+  - どちらの期待値も AES のハードウェア支援に依存しない（Chromium は werift の提示順、NSS は自身の順で AES-128-GCM が先）。
+  - 共通の Arrange（DataChannel を開いて werift の stats を返す）は `e2e/tests/fixture.ts` の `openWeriftDtlsDataChannel` に置いた。
+  - 実行: Firefox は `firefox:ci -- <file>`（記録はリポジトリ外）で 2 件通過、Chrome は対象ファイルだけ 2 回実行して 2 件通過。
+- **Firefox の記録**: 変更をコミットしたクリーンな HEAD で `cd e2e && npm run firefox:record`（全 suite、引数なし）を実行し、`e2e/firefox-runs/` の記録をコミットする（結果は 9.8）。
+- **共通の Arrange（nit）**: `openssl12_chacha.test.ts` の Arrange ヘルパを `tests/utils.ts` に移した（`TestCleanups` / `runTestCleanups`、`opensslPemFiles`、`arrangeOpensslDtls12Server`、`arrangeDtls12KeyClient`、`arrangeDtls12KeyServer`、`waitForDtlsConnect`、`nextDtlsAppData`、`opensslKeyingMaterial`）。`certificateOptions` を使うので、循環 import を避けて `fixture.ts` ではなく `utils.ts` に置いた。ChaCha の unit test と `recordAead` の PBT は `initializedDtls12Cipher`（`tests/utils.ts`）で cipher を組み立てる。
+- **小さい mtu と ClientHello（既存の問題）**: `packages/dtls/README.md` の mtu の節が、DTLS 1.2 の ClientHello は分割せず、`mtu` が ClientHello より小さいと 1 datagram が `mtu` を超えることをすでに説明している。最小 mtu の検査に ClientHello を含めるかは別チケットで扱う（このチケットでは 4 B 増えるだけで、既定の 1200 では影響なし）。

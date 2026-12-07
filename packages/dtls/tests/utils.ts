@@ -24,6 +24,7 @@ import {
   SignatureAlgorithm,
   signatures,
 } from "../src/cipher/const";
+import { createCipher } from "../src/cipher/create";
 import { SessionType } from "../src/cipher/suites/abstract";
 import {
   type CertificateNameAttribute,
@@ -52,8 +53,16 @@ import {
   encryptRecord,
   serializePlaintextRecord,
 } from "../src/record/v1_3/record";
-import type { Options } from "../src/socket";
-import { certPem, ecdsaP256CertPem, ecdsaP256KeyPem, keyPem } from "./fixture";
+import type { DtlsSocket, Options } from "../src/socket";
+import {
+  certPem,
+  collectOpensslOutput,
+  ecdsaP256CertPem,
+  ecdsaP256KeyPem,
+  keyPem,
+  spawnOpensslDtls12Server,
+  writeOpensslPemFiles,
+} from "./fixture";
 
 /**Transport that records every sent datagram instead of using a real socket */
 export class RecordingTransport implements Transport {
@@ -1213,4 +1222,132 @@ export const trackReassemblerHighWater = () => {
     },
   );
   return high;
+};
+
+/**
+ * Cleanups a test registers while it arranges (sockets, `openssl` processes,
+ * temporary files); `runTestCleanups` runs them in reverse order from
+ * `afterEach`.
+ */
+export type TestCleanups = (() => unknown)[];
+
+export const runTestCleanups = async (cleanups: TestCleanups) => {
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await Promise.resolve()
+      .then(cleanup)
+      .catch(() => {});
+  }
+};
+
+/** Shared Arrange: OpenSSL `-cert` / `-key` files of the fixture RSA or ECDSA P-256 certificate. */
+export const opensslPemFiles = (cleanups: TestCleanups, type: "ec" | "rsa") => {
+  if (type === "rsa") {
+    return { certFile: "./assets/cert.pem", keyFile: "./assets/key.pem" };
+  }
+  const files = writeOpensslPemFiles(ecdsaP256CertPem, ecdsaP256KeyPem);
+  cleanups.push(files.cleanup);
+  return files;
+};
+
+/** Shared Arrange: `openssl s_server -dtls1_2` with a certificate of `type` and its output collected. */
+export const arrangeOpensslDtls12Server = async (
+  cleanups: TestCleanups,
+  type: "ec" | "rsa",
+  extraArgs: string[],
+) => {
+  const server = await spawnOpensslDtls12Server(
+    extraArgs,
+    opensslPemFiles(cleanups, type),
+  );
+  cleanups.push(server.close);
+  return { ...server, output: collectOpensslOutput(server.stdout) };
+};
+
+/** Shared Arrange: a werift client with a certificate of `type`, offering SRTP, pointed at `127.0.0.1:port`. */
+export const arrangeDtls12KeyClient = async (
+  cleanups: TestCleanups,
+  type: "ec" | "rsa",
+  port: number,
+  protocolVersions: DtlsVersion[] = [DtlsVersion.V1_2],
+) => {
+  const transport = await UdpTransport.init("udp4");
+  transport.rinfo = { address: "127.0.0.1", port };
+  const client = new DtlsClient({
+    transport,
+    ...certificateOptions(type),
+    protocolVersions,
+    srtpProfiles: [0x0001],
+  });
+  cleanups.push(() => transport.close());
+  cleanups.push(() => client.close());
+  return { client, transport };
+};
+
+/** Shared Arrange: a werift server with a certificate of `type`, accepting SRTP, on a random UDP port. */
+export const arrangeDtls12KeyServer = async (
+  cleanups: TestCleanups,
+  type: "ec" | "rsa",
+  options: Partial<Options> = {},
+) => {
+  const transport = await UdpTransport.init("udp4");
+  const server = new DtlsServer({
+    transport,
+    ...certificateOptions(type),
+    srtpProfiles: [0x0001],
+    ...options,
+  });
+  cleanups.push(() => transport.close());
+  cleanups.push(() => server.close());
+  return { server, transport };
+};
+
+/** Resolve when `socket` connects, reject on its first error. */
+export const waitForDtlsConnect = (socket: DtlsSocket, timeoutMs = 12_000) =>
+  new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("DTLS connect timeout")),
+      timeoutMs,
+    );
+    socket.onConnect.subscribe(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+    socket.onError.subscribe((e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
+
+/** Resolve with the first application data `socket` receives. */
+export const nextDtlsAppData = (socket: DtlsSocket, timeoutMs = 8_000) =>
+  new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("no application data")),
+      timeoutMs,
+    );
+    socket.onData.once((data) => {
+      clearTimeout(timer);
+      resolve(data.toString());
+    });
+  });
+
+/** The `EXTRACTOR-dtls_srtp` value an `openssl` command printed (`-keymatexport`), as lower-case hex. */
+export const opensslKeyingMaterial = (output: string) =>
+  /Keying material: ([0-9A-F]+)/.exec(output)?.[1]?.toLowerCase();
+
+/**
+ * Shared Arrange: a DTLS 1.2 AEAD cipher of `suite` with its keys derived
+ * (`init`) from the given secrets, as both ends of a connection derive them.
+ */
+export const initializedDtls12Cipher = (
+  suite: number,
+  {
+    masterSecret,
+    serverRandom,
+    clientRandom,
+  }: { masterSecret: Buffer; serverRandom: Buffer; clientRandom: Buffer },
+) => {
+  const cipher = createCipher(suite);
+  cipher.init(masterSecret, serverRandom, clientRandom);
+  return cipher;
 };

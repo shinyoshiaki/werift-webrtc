@@ -6,7 +6,6 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import { CipherSuiteList } from "../../../src/cipher/const";
-import { createCipher } from "../../../src/cipher/create";
 import {
   type CipherHeader,
   SessionType,
@@ -14,6 +13,7 @@ import {
 import { AeadNonceScheme } from "../../../src/cipher/suites/aead";
 import { DTLS12_RECORD_EXPANSION } from "../../../src/record/builder";
 import { ContentType } from "../../../src/record/const";
+import { initializedDtls12Cipher } from "../../utils";
 
 /**
  * DTLS 1.2 record protection property, for every suite of `CipherSuiteList`
@@ -57,10 +57,9 @@ describe(
         const masterSecret = bytes(48);
         const serverRandom = bytes(32);
         const clientRandom = bytes(32);
-        const sender = createCipher(suite);
-        const receiver = createCipher(suite);
-        sender.init(masterSecret, serverRandom, clientRandom);
-        receiver.init(masterSecret, serverRandom, clientRandom);
+        const secrets = { masterSecret, serverRandom, clientRandom };
+        const sender = initializedDtls12Cipher(suite, secrets);
+        const receiver = initializedDtls12Cipher(suite, secrets);
         const xor = sender.nonceScheme === AeadNonceScheme.xor;
         const ivs = [sender.clientNonce!, sender.serverNonce!].map((b) =>
           Buffer.from(b),

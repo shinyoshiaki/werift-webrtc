@@ -10,6 +10,7 @@ import {
 import { AeadNonceScheme } from "../../src/cipher/suites/aead";
 import { DTLS12_RECORD_EXPANSION } from "../../src/record/builder";
 import { ContentType } from "../../src/record/const";
+import { initializedDtls12Cipher } from "../utils";
 
 const RSA_CHACHA =
   CipherSuite.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256_52392;
@@ -21,11 +22,8 @@ const serverRandom = Buffer.alloc(32, 0x22);
 const clientRandom = Buffer.alloc(32, 0x33);
 
 /** 共通の Arrange: 固定の master secret / random で鍵を導出した ChaCha の cipher */
-const initializedChaCha = (suite: number = RSA_CHACHA) => {
-  const cipher = createCipher(suite);
-  cipher.init(masterSecret, serverRandom, clientRandom);
-  return cipher;
-};
+const initializedChaCha = (suite: number = RSA_CHACHA) =>
+  initializedDtls12Cipher(suite, { masterSecret, serverRandom, clientRandom });
 
 /** DTLS 1.2 の application_data の record header（version は DTLS 1.2 = 0xfefd） */
 const header = (epoch: number, sequenceNumber: number): CipherHeader => ({

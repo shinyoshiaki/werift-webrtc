@@ -1349,3 +1349,73 @@ export function waitForEventCondition(
     target.addEventListener(event, check);
   });
 }
+
+/** werift-side DTLS state the `dtls_datachannel_*` handlers report (`type: "stats"`). */
+export type WeriftDtlsStats = {
+  tlsVersion?: string;
+  dtlsCipher?: string;
+  tlsGroup?: string;
+  dtlsRole?: string;
+};
+
+/**
+ * Shared Arrange: a DataChannel between the browser and werift through the
+ * `dtls_datachannel_offer` (browser offers, werift answers and is the DTLS
+ * client) or `dtls_datachannel_answer` (werift offers and is the DTLS server)
+ * handler; `init` goes to the handler's `init` payload (e.g.
+ * `protocolVersions`). Resolves once the channel is open; the caller closes
+ * `pc`.
+ */
+export async function openWeriftDtlsDataChannel(
+  weriftRole: "client" | "server",
+  init: Record<string, unknown>,
+) {
+  await ensurePeerConnected();
+  const method =
+    weriftRole === "client"
+      ? "dtls_datachannel_offer"
+      : "dtls_datachannel_answer";
+  const pc = new RTCPeerConnection({
+    iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+  });
+  pc.onicecandidate = ({ candidate }) => {
+    peer
+      .request(method, { type: "candidate", payload: candidate })
+      .catch(() => {});
+  };
+  let channel: RTCDataChannel;
+  if (weriftRole === "client") {
+    channel = pc.createDataChannel("dc");
+    await pc.setLocalDescription(await pc.createOffer());
+    const answer = await peer.request(method, {
+      type: "init",
+      payload: { ...init, description: pc.localDescription },
+    });
+    await pc.setRemoteDescription(answer.description);
+  } else {
+    const received = new Promise<RTCDataChannel>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("ondatachannel timeout")),
+        20_000,
+      );
+      pc.ondatachannel = ({ channel }) => {
+        clearTimeout(timer);
+        resolve(channel);
+      };
+    });
+    const offer = await peer.request(method, { type: "init", payload: init });
+    await pc.setRemoteDescription(offer.description);
+    await pc.setLocalDescription(await pc.createAnswer());
+    peer
+      .request(method, { type: "answer", payload: pc.localDescription })
+      .catch(() => {});
+    channel = await received;
+  }
+  await waitForDataChannelOpen(channel);
+  return {
+    pc,
+    channel,
+    weriftStats: () =>
+      peer.request(method, { type: "stats" }) as Promise<WeriftDtlsStats>,
+  };
+}
