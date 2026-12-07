@@ -1,11 +1,5 @@
-import { type PeerConfig, RTCPeerConnection } from "../../src";
-import {
-  connectPeerConnections,
-  connectPeerConnectionsOverTcp,
-  cutNetworkPath,
-  firstIceTransport,
-  waitUntil,
-} from "../utils";
+import type { PeerConfig } from "../../src";
+import { createPathLossPeers, firstIceTransport, waitUntil } from "../utils";
 
 /**
  * A network path lost without `close()` (ticket 6bbd76d2): real sockets on
@@ -43,48 +37,6 @@ const CONFIGS: {
   },
 ];
 
-/** Arrange: two connected peers (DataChannel only) that record their states from now on. */
-const createConnectedPeers = async (
-  config: Partial<PeerConfig>,
-  { calleeConfig = config, tcp = false } = {},
-) => {
-  const caller = new RTCPeerConnection({ iceServers: [], ...config });
-  const callee = new RTCPeerConnection({ iceServers: [], ...calleeConfig });
-  if (tcp) await connectPeerConnectionsOverTcp(caller, callee);
-  else await connectPeerConnections(caller, callee);
-  // Arrange の前提: 相手が ICE-lite / selected pair が ICE-TCP であること。
-  const calleeIce = firstIceTransport(callee).connection;
-  expect(calleeIce.iceLite).toBe(calleeConfig.iceLite === true);
-  expect(
-    firstIceTransport(caller).connection.nominated?.remoteCandidate.transport,
-  ).toBe(tcp ? "tcp" : "udp");
-  const events = {
-    ice: [] as { state: string; at: number }[],
-    connection: [] as { state: string; at: number }[],
-    transport: [] as { state: string; at: number }[],
-  };
-  caller.iceConnectionStateChange.subscribe((state) =>
-    events.ice.push({ state, at: Date.now() }),
-  );
-  caller.connectionStateChange.subscribe((state) =>
-    events.connection.push({ state, at: Date.now() }),
-  );
-  firstIceTransport(caller).ice.onStateChange.subscribe((state) =>
-    events.transport.push({ state, at: Date.now() }),
-  );
-  const network = cutNetworkPath(caller, callee);
-  return {
-    caller,
-    callee,
-    events,
-    network,
-    close: async () => {
-      network.restore();
-      await Promise.all([caller.close(), callee.close()]);
-    },
-  };
-};
-
 const statesOf = (events: { state: string }[]) =>
   events.map(({ state }) => state);
 
@@ -92,7 +44,7 @@ describe("a network path lost without close()", () => {
   test.concurrent.each(CONFIGS)(
     "$name: disconnected within 10 s, connected again when the path comes back (each event once)",
     async ({ config, calleeConfig, tcp }) => {
-      const peers = await createConnectedPeers(config, { calleeConfig, tcp });
+      const peers = await createPathLossPeers(config, { calleeConfig, tcp });
       const { caller, events, network } = peers;
 
       try {
@@ -138,7 +90,7 @@ describe("a network path lost without close()", () => {
   test.concurrent.each(CONFIGS)(
     "$name: a sustained loss is disconnected within 10 s and failed about 30 s after the cut",
     async ({ config, calleeConfig, tcp }) => {
-      const peers = await createConnectedPeers(config, { calleeConfig, tcp });
+      const peers = await createPathLossPeers(config, { calleeConfig, tcp });
       const { caller, events, network } = peers;
 
       try {
@@ -166,7 +118,7 @@ describe("a network path lost without close()", () => {
   );
 
   test("a silent but healthy connection (no data for 12 s) stays connected", async () => {
-    const peers = await createConnectedPeers({});
+    const peers = await createPathLossPeers({});
     const { caller, events } = peers;
 
     try {

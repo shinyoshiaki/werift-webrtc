@@ -1,6 +1,6 @@
 ## Status (2026-12-06)
 
-- **実装済み・コミット済み**（ticket ブランチ、HEAD `a71b64946` 時点。2026-12-06 の追加テストとこのチケットの書き直しは未コミット）。regular nomination、相手が ICE-lite、ICE-TCP の selected pair でも、経路断から数秒で `disconnected` になる。
+- **実装済み・コミット済み**（ticket ブランチ。2026-12-07 時点の HEAD は develop をマージした `c9b1c5c3e`。受け入れテストは「## 受け入れテスト (2026-12-07)」）。regular nomination、相手が ICE-lite、ICE-TCP の selected pair でも、経路断から数秒で `disconnected` になる。
 - **完了条件の改訂（2026-12-06、利用者の決定: 選択肢 A）**: 「経路断から 10 秒以内に `disconnected`」には RTT の上限を設け、それより遅い経路では延びてよい。経緯と根拠は §3 D4。§4.4 / §7 をこれに合わせて書き直した。
 - **D4 の上限値の訂正（2026-12-06、8 回目のレビュー修正。利用者の再確認待ち）**: 上限値を **RTT 1.7 s → RTT 400 ms** に、遅い経路の目安を「経路断から 9.6 s + RTT」（failover の範囲内は 9.8 s + RTT）に直した。1.7 s は、5 回目の check を送信時または応答が戻り得る前に数える処理（D4 の制約 2 に反する早期計数）に依っていた。その処理が「4 回落ちて 5 回目がすぐ応答される」経路を誤って `disconnected` にすると指摘されたため削除した。A の方針（制約は保ち、遅い経路では延びる）は変えていない。数値だけが変わる。
 - 元の issue と、このチケットを続ける理由は「## 起点」を参照。
@@ -507,4 +507,37 @@ This is a request to verify whether a defect remains, not a confirmed regression
   - 遅い経路の行列: 応答遅延を {0.7, 1.2, 1.7, 2, 3 s} にし、上限を `9800 + RTT + 300`（時計の刻み）ms にした（180 件）。
   - ice 全体: 3314 passed / 10 skipped。`packages/ice` の `npm run type` はエラーなし。
 - docs: `packages/ice/README.md` の最悪値の説明と `changelog.md` を直した。consent.ts のコメントも直した。
+
+## 受け入れテスト (2026-12-07)
+
+### 目的（Before → After）
+
+- regular nomination / 相手が ICE-lite / selected pair が ICE-TCP の構成で、`close()` なしに経路が切れると、`iceConnectionState` / `connectionState` は 30 s `connected` のままではなく 10 s 以内に `disconnected` になり、経路が戻ると `failed` を経ずに `connected` へ戻ってデータが届く（§7、D4。実ソケットの loopback は RTT 400 ms 以下）。
+- データもメディアも流れない健全な接続は、下流の受信無通信の判定（7 s）より長く何も送らなくても `connected` のまま（§1、§7）。
+
+### ファイルと実行
+
+- `packages/webrtc/tests/transport/disconnected-acceptance.test.ts`（4 件、118 行）。共通の準備 `createPathLossPeers`（実ソケットの 2 台を接続し、caller の状態イベントを記録し、`network.path.cut` で両者の STUN とデータをすべて落とす）を `packages/webrtc/tests/utils.ts` に移し、`iceDisconnected.test.ts` もそれを使うようにした。
+- `cd packages/webrtc && npx vitest run tests/transport/disconnected-acceptance.test.ts`: 約 15 s（4 件を並行実行。検知に実時間で約 6〜7 s、無音の確認に 12 s かかる）。10 回続けて実行し、すべて通過。
+- 持続的な断の 30 s 後の `failed` と最悪時の検知時間（D4）は、時間がかかるので受け入れテストには入れず、`iceDisconnected.test.ts` と `link-monitor.test.ts` に任せる。
+
+### 検出力（1 か所ずつ壊して実行し、元に戻した。`src` に差分が残らないことを `git status` で確認）
+
+| 壊した箇所（`packages/ice/src/ice.ts`） | 結果 |
+| --- | --- |
+| `linkMonitorEnabled()` を `failoverEnabled()` に戻す（監視の範囲を develop に戻す） | 経路断の 3 件が失敗、無音の 1 件は通過 |
+| `updateLinkState()` で `disconnected` から元の状態へ戻す処理を外す | 経路断の 3 件が失敗（回復しない） |
+| アプリケーションデータが 7 s 届かなければ書き込み不可とみなす（受信無通信の判定を足す） | 4 件すべて失敗（無音の 1 件を含む） |
+| 修正前のリビジョン（develop `0af7c057f`、一時 worktree。テストと `tests/utils.ts` だけを持ち込む） | 経路断の 3 件が `expected 'connected' to be 'disconnected'` で失敗、無音の 1 件は通過 |
+
+### 判断
+
+- 受け入れテストは期待どおり通り、実装の問題は見つからなかった。`src` は変えていない。
+- 期待の文は仕様（W3C の `disconnected` の定義、RFC 7675 の 30 s 失効）と矛盾しない。regular nomination でも選択は置き換えず、状態の通知だけを確かめる。
+
+### 検証
+
+- `packages/webrtc/tests/transport/`: 16 ファイル、448 passed / 2 skipped。
+- `npm run type`: エラーなし。`npm run format` が無関係の `packages/sctp/src/index.ts` を書き換えたので元に戻した。
+- レビュー文書 `reviews/6bbd76d2-ice-disconnected-all-modes.md` の概要の直後に、受け入れテストの案内を足した（`review-document validate` で ok）。
 

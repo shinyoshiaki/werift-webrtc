@@ -16,6 +16,19 @@ ide:
 
 今回の最終版は、8 回目のレビュー修正（5 回目の check の早期計数の削除）を含みます。**この修正で D4 の上限値が RTT 1.7 s から 400 ms に変わりました。利用者の再確認待ちです**（レビュアーが確認すべき点は 5 章）。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/transport/disconnected-acceptance.test.ts](review-file:packages/webrtc/tests/transport/disconnected-acceptance.test.ts) が、実ソケットの `RTCPeerConnection` 2 台で、利用者から見える状態遷移を確かめます。共通の準備は [packages/webrtc/tests/utils.ts](review-diff:packages/webrtc/tests/utils.ts) の `createPathLossPeers` です。
+
+| テスト | 確認すること |
+| --- | --- |
+| (regular nomination / ICE-lite peer / ICE-TCP selected pair) 7章・D4 | `close()` なしで経路を切ると 10 s 以内に `iceConnectionState` / `connectionState` が `disconnected` になる。経路を戻すと `failed` を経ずに `connected` へ戻り、新しい DataChannel のメッセージが届く |
+| (regular nomination) 1章・7章 | 何も送らない健全な接続は 12 s（下流の受信無通信の判定 7 s より長い）たっても `connected` のまま |
+
+- 実行: `cd packages/webrtc && npx vitest run tests/transport/disconnected-acceptance.test.ts`（4 件、約 15 s。各件は並行に動く）。10 回続けて実行し、すべて通過しました。
+- 壊して確かめた箇所: 監視の範囲を failover の範囲に戻す / `disconnected` から戻す処理を外す / 受信の無通信を判定に使う。どれも該当する件が落ちます。develop（`0af7c057f`）では経路断の 3 件が `expected 'connected' to be 'disconnected'` で落ちます。
+- 持続的な断の 30 s 後の `failed` と最悪時の検知時間は、時間がかかるので個別テスト（`iceDisconnected.test.ts`、`link-monitor.test.ts`）が確かめます。
+
 ## 2. 修正前と修正後の流れ
 
 同じ入力（regular nomination、応答直後に経路が切れる）を、`ConsentFreshness` の check の数え方で比べます。

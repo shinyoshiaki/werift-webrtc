@@ -1,7 +1,7 @@
 import { readFileSync } from "fs";
 import { setTimeout as delay } from "timers/promises";
 
-import { type Mock, vi } from "vitest";
+import { expect, type Mock, vi } from "vitest";
 
 import type { Connection, IceConnection } from "../../ice/src";
 import {
@@ -1159,6 +1159,58 @@ export function cutNetworkPath(...pcs: RTCPeerConnection[]) {
     path,
     restore: () => {
       for (const spy of spies) spy.mockRestore();
+    },
+  };
+}
+
+/**
+ * Arrange of a network path lost without `close()` (ticket 6bbd76d2): two
+ * peers connected over loopback (DataChannel only; ICE-TCP candidates only
+ * with `tcp`), the caller's `RTCIceTransport.state` / `iceConnectionState` /
+ * `connectionState` events recorded from now on, and `network.path.cut`
+ * dropping every STUN request and datagram of both peers.
+ */
+export async function createPathLossPeers(
+  config: Partial<PeerConfig>,
+  {
+    calleeConfig = config,
+    tcp = false,
+  }: { calleeConfig?: Partial<PeerConfig>; tcp?: boolean } = {},
+) {
+  const caller = new RTCPeerConnection({ iceServers: [], ...config });
+  const callee = new RTCPeerConnection({ iceServers: [], ...calleeConfig });
+  if (tcp) await connectPeerConnectionsOverTcp(caller, callee);
+  else await connectPeerConnections(caller, callee);
+  // Arrange の前提: 相手が ICE-lite / selected pair が ICE-TCP であること。
+  expect(firstIceTransport(callee).connection.iceLite).toBe(
+    calleeConfig.iceLite === true,
+  );
+  expect(
+    firstIceTransport(caller).connection.nominated?.remoteCandidate.transport,
+  ).toBe(tcp ? "tcp" : "udp");
+  const events = {
+    ice: [] as { state: string; at: number }[],
+    connection: [] as { state: string; at: number }[],
+    transport: [] as { state: string; at: number }[],
+  };
+  caller.iceConnectionStateChange.subscribe((state) =>
+    events.ice.push({ state, at: Date.now() }),
+  );
+  caller.connectionStateChange.subscribe((state) =>
+    events.connection.push({ state, at: Date.now() }),
+  );
+  firstIceTransport(caller).ice.onStateChange.subscribe((state) =>
+    events.transport.push({ state, at: Date.now() }),
+  );
+  const network = cutNetworkPath(caller, callee);
+  return {
+    caller,
+    callee,
+    events,
+    network,
+    close: async () => {
+      network.restore();
+      await Promise.all([caller.close(), callee.close()]);
     },
   };
 }
