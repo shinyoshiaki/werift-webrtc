@@ -135,6 +135,8 @@ export class MediaDevices extends EventTarget {
           this.throwIfDisposed();
           await register.prepare?.();
           this.throwIfDisposed();
+          // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "a register whose prepare failed is selectable again after replaceSource fixes it"
+          this.failedRegisters.delete(register);
         } catch (error) {
           if (this.disposed || isAbortError(error)) {
             throw abortedException();
