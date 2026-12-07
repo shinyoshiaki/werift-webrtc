@@ -30,6 +30,7 @@ import {
   createMockSctp,
   disposeMockSctp,
   expectFlightSizeInvariant,
+  fireT3,
   flightSizeOf,
   holdTransport,
   outboundQueueOf,
@@ -575,12 +576,6 @@ describe("sctp flight size accounting", () => {
     return sentQueueOf(sctp)
       .slice(-sizes.length)
       .map((c) => c.tsn);
-  };
-
-  const fireT3 = async (sctp: SCTP) => {
-    (sctp as any).timer3Cancel();
-    (sctp as any).timer3Expired();
-    await settle();
   };
 
   test("T3 after gap ACK retransmits only the missing chunk and send keeps working (#806)", async () => {
