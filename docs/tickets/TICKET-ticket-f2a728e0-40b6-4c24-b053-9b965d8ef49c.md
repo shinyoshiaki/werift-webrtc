@@ -285,3 +285,7 @@
 - **Firefox の記録**: 変更をコミットしたクリーンな HEAD で `cd e2e && npm run firefox:record`（全 suite、引数なし）を実行し、`e2e/firefox-runs/` の記録をコミットする（結果は 9.8）。
 - **共通の Arrange（nit）**: `openssl12_chacha.test.ts` の Arrange ヘルパを `tests/utils.ts` に移した（`TestCleanups` / `runTestCleanups`、`opensslPemFiles`、`arrangeOpensslDtls12Server`、`arrangeDtls12KeyClient`、`arrangeDtls12KeyServer`、`waitForDtlsConnect`、`nextDtlsAppData`、`opensslKeyingMaterial`）。`certificateOptions` を使うので、循環 import を避けて `fixture.ts` ではなく `utils.ts` に置いた。ChaCha の unit test と `recordAead` の PBT は `initializedDtls12Cipher`（`tests/utils.ts`）で cipher を組み立てる。
 - **小さい mtu と ClientHello（既存の問題）**: `packages/dtls/README.md` の mtu の節が、DTLS 1.2 の ClientHello は分割せず、`mtu` が ClientHello より小さいと 1 datagram が `mtu` を超えることをすでに説明している。最小 mtu の検査に ClientHello を含めるかは別チケットで扱う（このチケットでは 4 B 増えるだけで、既定の 1200 では影響なし）。
+
+### 9.8 Firefox の記録（全 suite）
+- クリーンな HEAD `fa646ce91`（9.7 の変更をコミット済み）で `cd e2e && npm run firefox:record`（引数なし）: **74 passed / 0 failed / 9 skipped（29 files）**、Firefox 159.0 / Playwright 1.65.2。記録 `e2e/firefox-runs/20261207T013355Z-fa646ce91.json` をコミットした（`dtls12Cipher.test.ts` の 2 件を含む。古い記録 1 件はランナーの prune で削除）。
+- 同じ変更での Chrome: `npm run e2e` で Chrome suite 83 件（新しい 2 件を含む）、DTLS suite 41 件すべて通過。`packages/dtls` の `npm test` は 2030 件通過。
