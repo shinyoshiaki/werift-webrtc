@@ -26,11 +26,7 @@ export interface HandshakeReassemblerLimits {
    * "evaluates entryLifetimeMs only when the next fragment is added, not on a timer"
    */
   entryLifetimeMs: number;
-  /**
-   * Sources whose wire bytes {@link HandshakeReassembler.addFrom} records per
-   * partial message; later sources are not recorded. Spec: "records at most
-   * maxSourcesPerMessage sources per message"
-   */
+  /** Spec: "records at most maxSourcesPerMessage sources per message" */
   maxSourcesPerMessage: number;
 }
 
@@ -39,83 +35,37 @@ export interface HandshakeReassemblerOptions
   /** Clock (ms) for `entryLifetimeMs`. */
   now?: () => number;
   /**
-   * A new partial message when `maxEntries` / `maxBufferedBytes` is reached:
-   * `"evict-oldest"` (default, DTLS 1.2) drops the least recently updated
-   * partial message; `"refuse-new"` (DTLS 1.3) drops the new fragment, so an
-   * unauthenticated source cannot push out a partial ClientHello of another
-   * source. Spec: "evicts the least recently updated message first",
+   * Spec: "evicts the least recently updated message first" (default),
    * "refuse-new keeps the buffered messages and drops the new one"
    */
   onFull?: "evict-oldest" | "refuse-new";
   /**
-   * Start of `entryLifetimeMs`: `"update"` (default, DTLS 1.2) counts from
-   * the last fragment, `"create"` (DTLS 1.3) from the first, so a source that
-   * trickles fragments cannot keep a partial message alive. Spec: "create
-   * lifetime expires a partial message that keeps receiving fragments"
+   * Spec: "discards a partial message not updated for entryLifetimeMs" (default),
+   * "create lifetime expires a partial message that keeps receiving fragments"
    */
   lifetimeFrom?: "update" | "create";
   /**
-   * A fragment that contradicts received bytes or would split the message
-   * into more than `maxRangesPerMessage` ranges: `"discard-message"`
-   * (default, DTLS 1.2) drops the whole partial message; `"drop-fragment"`
-   * (DTLS 1.3) drops only that fragment and keeps the received bytes, which
-   * the peer may already consider delivered (ACKed) and will not resend.
-   * Spec: "drop-fragment keeps the received bytes of a message when a fragment contradicts them or adds a range over the limit"
+   * Spec: "discards a partial message whose already received bytes would change" (default),
+   * "drop-fragment keeps the received bytes of a message when a fragment contradicts them or adds a range over the limit"
    */
   onInvalidFragment?: "discard-message" | "drop-fragment";
 }
 
-/** Sender of a fragment, for {@link HandshakeReassembler.addFrom}. */
 export interface HandshakeFragmentSource {
-  /** Source address key (e.g. `"host:port"`). */
   key: string;
-  /** Wire bytes of the fragment (record + handshake headers + body). */
   wireBytes: number;
-  /**
-   * Reassembly partition. Fragments of different scopes never merge, and an
-   * unfragmented message removes only the partial copy of its own scope. The
-   * DTLS 1.3 engine sets it to the datagram source for epoch 0 on an
-   * address-identified association (`"datagram-address"`), so concurrent
-   * connection attempts to an unassociated server reassemble their
-   * ClientHellos apart; the buffer limits stay shared. Spec: "keeps messages
-   * of distinct scopes apart"
-   */
+  /** Spec: "keeps messages of distinct scopes apart" */
   scope?: string;
-  /**
-   * `entryLifetimeMs` of a partial message this fragment creates (kept for
-   * the message's life). The DTLS 1.3 engine gives the messages of an
-   * authenticated epoch a longer lifetime than epoch 0, since their received
-   * fragments were ACKed and will not be resent. Spec: "a per-message
-   * lifetime keeps a partial message past entryLifetimeMs"
-   */
+  /** Spec: "a per-message lifetime keeps a partial message past entryLifetimeMs" */
   lifetimeMs?: number;
-  /**
-   * A fragment that contradicts the received bytes of its partial message
-   * starts the message over from this fragment instead of applying
-   * `onInvalidFragment`. The DTLS 1.3 engine sets it for epoch 0 within a
-   * source scope: a contradicting fragment there is a new ClientHello of
-   * that source (a new connection attempt), and epoch-0 fragments are never
-   * ACKed, so the old attempt's sender resends all of them anyway. Spec:
-   * "restartOnConflict starts a partial message over from a contradicting fragment"
-   */
+  /** Spec: "restartOnConflict starts a partial message over from a contradicting fragment" */
   restartOnConflict?: boolean;
 }
 
-/** Result of {@link HandshakeReassembler.addFrom}. */
 export interface HandshakeReassemblyResult {
-  /** The message the fragment completed, if any (one fragment at offset 0). */
   message?: FragmentedHandshake;
-  /**
-   * The fragment was stored in (or completed) a partial message. False for
-   * an unfragmented message and for a dropped fragment.
-   */
   buffered: boolean;
-  /**
-   * Wire bytes the source sent for the completed partial message, this
-   * fragment and repeated fragments included; 0 when `message` is undefined,
-   * unfragmented, or the source was not recorded. Spec: "sums the wire bytes
-   * of each source, duplicates included"
-   */
+  /** Spec: "sums the wire bytes of each source, duplicates included" */
   sourceWireBytes: number;
 }
 
@@ -130,9 +80,7 @@ interface Entry {
   ranges: [number, number][];
   createdAt: number;
   updatedAt: number;
-  /** Lifetime override ({@link HandshakeFragmentSource.lifetimeMs}). */
   lifetimeMs?: number;
-  /** Wire bytes per source (only with {@link HandshakeReassembler.addFrom}). */
   sourceWireBytes?: Map<string, number>;
 }
 
@@ -142,13 +90,8 @@ const notBuffered: HandshakeReassemblyResult = {
 };
 
 /**
- * Reassembles fragmented DTLS handshake messages (RFC 6347 §4.2.3, RFC 9147
- * §5.5) for DTLS 1.2 (`socket.ts`) and the DTLS 1.3 engine
- * (`engine/v1_3/connection-base.ts`, with its own limits, `onFull:
- * "refuse-new"` and `lifetimeFrom: "create"`). Received byte ranges are
- * merged, so a repeated fragment does not count toward a limit. Invalid
- * fragments, inconsistent overlaps and messages over a limit are dropped
- * without an alert (RFC 6347 §4.1.2.1, RFC 9147 §4.5.2).
+ * Reassembles fragmented DTLS 1.2 / 1.3 handshake messages (RFC 6347 §4.2.3,
+ * RFC 9147 §5.5).
  * Spec: `tests/record/message/reassembler.test.ts`, `tests/server.test.ts`
  * › "drops invalid and inconsistent handshake fragments without an alert",
  * `tests/handshake/tls13/fragment_reassembly.test.ts`.
@@ -206,10 +149,7 @@ export class HandshakeReassembler {
     this.buffered = 0;
   }
 
-  /**
-   * Discard the partial messages past `entryLifetimeMs` now (also done on
-   * every add). Spec: "evictExpired() discards expired partial messages"
-   */
+  /** Spec: "evictExpired() discards expired partial messages" */
   evictExpired() {
     this.expire(this.now());
   }
@@ -229,10 +169,8 @@ export class HandshakeReassembler {
   }
 
   /**
-   * {@link add} that also records the wire bytes `source` sent for the
-   * message (the DTLS 1.3 anti-amplification budget of the reply to a
-   * fragmented ClientHello, RFC 9147 §5.2). Spec: "sums the wire bytes of
-   * each source, duplicates included"
+   * {@link add} that also records the wire bytes `source` sent for the message.
+   * Spec: "sums the wire bytes of each source, duplicates included"
    */
   addFrom(
     fragment: FragmentedHandshake,
@@ -417,7 +355,6 @@ export class HandshakeReassembler {
     return { buffered: true, sourceWireBytes: 0 };
   }
 
-  /** Apply `onInvalidFragment`; a just-created empty entry is always removed. */
   private dropInvalid(key: string, entry: Entry) {
     if (
       this.onInvalidFragment === "discard-message" ||

@@ -143,13 +143,6 @@ export async function handleDatagramAsync(
 }
 
 /**
- * Re-ACK the already processed handshake messages (and fragments of them)
- * the datagram carried, after its records were noted for ACK, so a datagram
- * of many retransmitted fragments is answered once, not per record. One ACK
- * lists at most {@link maxAckRecordsForMtu} record numbers, oldest first:
- * when the queue holds more, further ACKs follow until it is empty, so the
- * newest record numbers of a large retransmitted datagram are acknowledged
- * too (RFC 9147 §7.1) instead of being left behind on every retransmission.
  * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram"
  * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a replayed datagram of more records than one ACK holds is re-ACKed in several ACKs that list every record, on every retransmission"
  */
@@ -165,12 +158,7 @@ function flushDuplicateHandshakeReAck(
     .catch((e) => log("re-ACK on dup handshake failed", e));
 }
 
-/**
- * Send ACKs until the queue of received record numbers is empty (each ACK
- * fits the MTU), stopping when an ACK cannot be sent.
- */
 async function sendQueuedAcks(host: Dtls13Host): Promise<void> {
-  // Bound the loop by the queue size at the start (each ACK lists >= 1)
   let remaining = host.receivedRecordNumbers.length;
   do {
     const sent = await host.sendAck();
@@ -215,9 +203,6 @@ export async function processDatagramRecords(
         log("drop replay/too-old record", re.message);
         if (re.consumed > 0) {
           offset += re.consumed;
-          // Re-ACK once per datagram (flushed after all its records were
-          // noted), so a retransmitted flight of several records with the
-          // same record numbers yields one ACK listing them all.
           // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a datagram of replayed handshake records with the same record numbers is re-ACKed once, listing every record"
           if (
             re.contentType === ContentType.handshake &&
@@ -264,10 +249,6 @@ export async function processDatagramRecords(
         if (isStaleRxGeneration(this, rxGeneration)) return;
       } else {
         const accepted = await this.onCiphertextRecordAsync(rec, rxGeneration);
-        // A record whose handshake content was dropped (not ACKed) keeps its
-        // record number in the replay window (RFC 9147 §4.5.1): the peer
-        // retransmits that content in a new record (§5.2), which is processed
-        // again. ACK and replay protection are independent.
         // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record whose fragment the full buffer refused is not ACKed, and the content retransmitted in a new record is buffered once a slot frees"
         if (accepted && rec.contentType === ContentType.handshake) {
           // Finished の検証後に世代が変わっても、受理記録を残して ACK
@@ -795,8 +776,7 @@ export function handleAck(
       const acked = new Set(
         applicable.map((r) => `${r.epoch}:${r.sequenceNumber}`),
       );
-      // A retransmission renumbers the record (RFC 9147 §5.2): an ACK of any
-      // number it was sent under acknowledges it.
+      // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a retransmitted flight uses new record numbers, and an ACK of the earlier numbers still acknowledges it"
       const aligned =
         this.pendingFlightRecordAliases.length ===
           this.pendingFlightRecords.length &&
@@ -888,11 +868,7 @@ export async function processHandshakeBytes(
   epoch: number,
 ): Promise<boolean> {
   let offset = 0;
-  // The record is ACKed only when every fragment in it was buffered,
-  // completed a message or was a retransmission of a processed message: a
-  // record with a dropped fragment stays unacknowledged, so the peer resends
-  // the whole record (RFC 9147 §7).
-  // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record with two fragments, one refused by the full buffer, is not ACKed and its retransmission buffers both"
+  // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record with two fragments, one refused by the full buffer, is not ACKed and its content retransmitted in a new record buffers both"
   let accepted = false;
   let dropped = false;
   while (offset < raw.length) {
@@ -928,29 +904,20 @@ export async function processHandshakeBytes(
       log("drop disallowed epoch-0 handshake", hs.msg_type);
       continue;
     }
-    // Structure first, also for a message already processed: a contradictory
-    // header in an authenticated record stays fatal.
     // Test: tests/handshake/tls13/fragment_reassembly.test.ts "an authenticated fragment of a processed message with a range beyond its length is fatal"
     assertFragmentHeader(hs);
-    // A retransmission (or a fragment of one) of a message already processed:
-    // only re-ACK. Buffering it would keep a partial copy until the TTL and
-    // fill the buffer with flights that are already done.
     // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram"
     if (isProcessedHandshake(this, hs)) {
       this.duplicateHandshakeReAckPending = true;
       accepted = true;
       continue;
     }
-    // An empty fragment of a longer message carries nothing to buffer:
-    // taken as is, so it does not hold back the ACK of its record.
     // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record with an empty fragment of a partial message is ACKed"
     if (hs.fragment_length === 0 && hs.length > 0) {
       accepted = true;
       continue;
     }
     const { complete, buffered } = this.reassemble(hs, epoch);
-    // A dropped fragment is not acknowledged, so the peer retransmits it
-    // (RFC 9147 §7: only processed or buffered handshake data is ACKed).
     if (!complete && !buffered) {
       dropped = true;
       continue;
@@ -965,10 +932,8 @@ export async function processHandshakeBytes(
 }
 
 /**
- * Throws for a handshake fragment header that contradicts itself (message
- * length over {@link MAX_HS_MESSAGE_BYTES}, body length, range beyond the
- * message): a broken peer, fatal in an authenticated record and dropped at
- * epoch 0.
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "an authenticated fragment of a processed message with a range beyond its length is fatal"
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "an epoch-0 fragment whose range goes beyond its message length is dropped without an alert"
  */
 function assertFragmentHeader(hs: FragmentedHandshake): void {
   if (hs.length < 0 || hs.length > MAX_HS_MESSAGE_BYTES) {
@@ -1014,10 +979,6 @@ export function isAllowedHandshake(
 }
 
 /**
- * The handshake message (or fragment) was already processed: its
- * message_seq is below the next expected one. An unassociated server waiting
- * for a ClientHello is the exception: a new ClientHello is a fresh attempt
- * from any source (see {@link enqueueHandshake}), so it is reassembled.
  * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragmented new ClientHello1 of an unassociated server is still reassembled"
  */
 function isProcessedHandshake(
@@ -1067,8 +1028,7 @@ export async function enqueueHandshake(
   }
   const seq = hs.message_seq;
   if (seq < this.nextReceiveSeq) {
-    // Duplicate handshake message (flight retransmit) — re-ACK (once per
-    // datagram, after its records were noted) so the sender advances
+    // Duplicate handshake message (flight retransmit) — re-ACK so sender advances
     this.duplicateHandshakeReAckPending = true;
     return;
   }
@@ -1108,17 +1068,7 @@ export function evictExpiredFragments(this: Dtls13Host): void {
   this.reassembler.evictExpired();
 }
 
-/**
- * Hand one handshake fragment of a record of `epoch` to the reassembler.
- * A fragment header that contradicts itself (length over the limit, body
- * length, range beyond the message) is a broken peer: it throws, which is
- * fatal in an authenticated record and a silent drop at epoch 0. A
- * well-formed fragment never throws: a repeated or overlapping one merges
- * into the received ranges, and an inconsistent one or one over a buffer
- * limit is dropped (`buffered: false`) with a debug log, so a retransmitting
- * peer is never cut off (the 1.2 policy).
- * Test: tests/handshake/tls13/fragment_reassembly.test.ts
- */
+/** Test: tests/handshake/tls13/fragment_reassembly.test.ts */
 export function reassemble(
   this: Dtls13Host,
   hs: FragmentedHandshake,
@@ -1134,33 +1084,16 @@ export function reassemble(
   const result = this.reassembler.addFrom(hs, epoch, {
     key: sourceKey,
     wireBytes,
-    // Epoch 0 on an address-identified association: each source reassembles
-    // its own messages, so another connection attempt to an unassociated
-    // server cannot merge into or remove (with an unfragmented copy) a
-    // partial ClientHello. Over ICE (authenticated-single-peer) the transport
-    // is the peer and the address may change with the nominated pair, so the
-    // fragments stay in one partition.
     // Test: tests/handshake/tls13/fragment_reassembly.test.ts "an unassociated server reassembles same-shaped ClientHellos of two sources apart"
     // Test: tests/handshake/tls13/fragment_reassembly.test.ts "over ICE (authenticated-single-peer) the fragments of one ClientHello from two addresses are reassembled together"
     scope: sourceScoped ? sourceKey : undefined,
-    // A partial message of an authenticated epoch keeps its ACKed fragments
-    // as long as the peer may retransmit the rest; epoch 0 keeps the short
-    // lifetime from the first fragment (pre-authentication DoS resistance).
     // Test: tests/handshake/tls13/fragment_ttl.test.ts "an authenticated partial message whose missing fragment arrives after FRAGMENT_TTL_MS still completes"
     lifetimeMs: epoch >= 1 ? AUTHENTICATED_FRAGMENT_TTL_MS : undefined,
-    // Epoch 0 of one source: a fragment that contradicts its partial message
-    // is that source's new ClientHello (a new connection attempt from the same
-    // address), so it starts the message over instead of being dropped until
-    // the old one expires. Epoch-0 fragments are never ACKed, so the old
-    // attempt (if still alive) resends all of its fragments. A spoofed
-    // source can already plant a blocking partial message for 30 s with one
-    // datagram; restarting does not make that worse (it must keep sending,
-    // and the victim's complete resend still completes).
     // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a new ClientHello from the same source replaces its contradicting partial ClientHello without waiting for it to expire"
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a spoofed contradicting fragment does not stop the source's complete ClientHello resend"
     restartOnConflict: sourceScoped,
   });
   if (!result.buffered) {
-    // Unfragmented message (or a dropped fragment): no prior bytes
     return { complete: result.message ?? null, buffered: false };
   }
   this.currentDatagramFragmentRxBytes += wireBytes;

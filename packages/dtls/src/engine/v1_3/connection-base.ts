@@ -204,16 +204,10 @@ export class Dtls13ConnectionBase {
    */
   pendingFlightRecordBytes: Buffer[] = [];
   /**
-   * Handshake bytes (DTLSHandshake fragment) of each pending record, parallel
-   * to pendingFlightRecords: a retransmission re-protects them under a new
-   * record number (RFC 9147 §4.5.1 / §5.2) instead of resending the old record.
+   * Handshake bytes and every `epoch:seq` sent under, per pending record.
+   * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a retransmitted flight uses new record numbers, and an ACK of the earlier numbers still acknowledges it"
    */
   pendingFlightRecordContent: Buffer[] = [];
-  /**
-   * Every record number (`epoch:seq`) each pending record was sent under,
-   * parallel to pendingFlightRecords: an ACK of an earlier transmission still
-   * acknowledges the record after it was renumbered.
-   */
   pendingFlightRecordAliases: string[][] = [];
   /**
    * ServerHello (epoch 0) datagrams, retransmitted with the encrypted server
@@ -257,10 +251,8 @@ export class Dtls13ConnectionBase {
    */
   readonly groups: Dtls13NamedGroups[];
   /**
-   * Partial handshake messages (RFC 9147 §5.5), with the reassembler of
-   * DTLS 1.2 and the limits of {@link DTLS13_REASSEMBLER_OPTIONS}. Cleared on
-   * teardown and version fallback.
    * Test: tests/handshake/tls13/fragment_reassembly.test.ts
+   * Test: tests/e2e/self13_rx_generation.test.ts "e2e/self13 ICE restart（RX 世代の切り替え）は受信途中のハンドシェイク断片を保持し、残りの断片で完了する"
    */
   readonly reassembler = new HandshakeReassembler(DTLS13_REASSEMBLER_OPTIONS);
   /** Out-of-order complete handshake messages (by message_seq), with record epoch. */
@@ -360,12 +352,7 @@ export class Dtls13ConnectionBase {
    * a fragment that arrives in the completing datagram is counted once.
    */
   currentDatagramFragmentRxBytes = 0;
-  /**
-   * A retransmitted handshake message (or a fragment of one) that was
-   * already processed arrived in the current datagram: re-ACK once after
-   * the datagram, however many such records it carried.
-   * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram"
-   */
+  /** Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram" */
   duplicateHandshakeReAckPending = false;
   /**
    * Where to retransmit the pending flight when peer is not yet pinned
@@ -495,9 +482,6 @@ export class Dtls13ConnectionBase {
     this.offeredProtocolVersions = normalizeProtocolVersions(
       options.offeredProtocolVersions ?? [DtlsVersion.V1_3],
     );
-    // Client key_share: `keyShareGroups`, else the preferred group (the first
-    // classic group when a hybrid group leads); key pairs are made with the
-    // first ClientHello.
     this.initialKeyShareGroups = initialKeyShareGroups(
       this.groups,
       options.keyShareGroups,
@@ -933,15 +917,9 @@ export class Dtls13ConnectionBase {
   }
 
   /**
-   * Peer binding of the DTLS 1.3 cookie (HelloRetryRequest), same rule as the
-   * DTLS 1.2 HelloVerifyRequest cookie (`DtlsServer.cookiePeerKey`). With an
-   * authenticated single-peer transport (WebRTC over ICE) the transport path
-   * is the peer and its reported address can change between the two
-   * ClientHellos (the nominated pair moves, e.g. on a multi-homed host), so
-   * the cookie is not bound to an address there; otherwise it is bound to the
-   * ClientHello source of the current datagram.
-   * Test: packages/webrtc/tests/integrate/dtls13.test.ts "helloRetryRequest: true では cookie 付き HRR の後に接続できる"
+   * Peer binding of the HelloRetryRequest cookie.
    * Test: tests/handshake/tls13/pre_cookie_and_validation.test.ts "authenticated-single-peer: the cookie verifies when the second ClientHello arrives from another address"
+   * Test: tests/handshake/tls13/pre_cookie_and_validation.test.ts "datagram-address: a cookie minted for another address is refused"
    */
   cookiePeerKey(): string {
     if (this.peerIdentityMode === "authenticated-single-peer") {

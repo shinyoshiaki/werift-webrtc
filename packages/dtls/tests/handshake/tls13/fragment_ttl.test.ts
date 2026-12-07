@@ -8,6 +8,7 @@ import {
 } from "../../../src/engine/v1_3/types";
 import { HandshakeType } from "../../../src/handshake/const";
 import { FragmentedHandshake } from "../../../src/record/message/fragment";
+import { computeDtlsRtoMs } from "../../../src/retransmission";
 import { certPem, keyPem } from "../../fixture";
 import { dtls13Options } from "../../hybrid13";
 import {
@@ -78,6 +79,33 @@ describe("security bounds: fragment TTL accounting", () => {
     expect(server.reassembler.bufferedBytes).toBe(total);
 
     server.close();
+  });
+
+  test("AUTHENTICATED_FRAGMENT_TTL_MS covers werift's whole retransmission schedule", async () => {
+    // Arrange: RTT 未知（初期 RTO）の DTLS 1.3 接続
+    const transport = await UdpTransport.init("udp4");
+    const connection = new Dtls13Connection(
+      { transport, cert: certPem, key: keyPem, addressValidation: "none" },
+      SessionType.SERVER,
+    );
+    try {
+      // Act: 初回送信から再送が尽きて失敗するまでの RTO を合計する
+      let span = 0;
+      for (let count = 0; count <= connection.maxRetransmit; count++) {
+        span += computeDtlsRtoMs({
+          rttMs: 0,
+          retransmitCount: count,
+          useSrtpProfile: false,
+        });
+      }
+
+      // Assert: 再送が続く間（363 秒）は ACK 済みの断片を持つ部分メッセージが失効しない
+      expect(span).toBe(363_000);
+      expect(AUTHENTICATED_FRAGMENT_TTL_MS).toBeGreaterThan(span);
+    } finally {
+      connection.close();
+      transport.close();
+    }
   });
 
   test("an authenticated partial message outlives FRAGMENT_TTL_MS and expires after AUTHENTICATED_FRAGMENT_TTL_MS", async () => {
