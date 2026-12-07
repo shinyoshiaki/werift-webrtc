@@ -12,16 +12,16 @@ import {
 } from "../src";
 import { buildAudioSdp, rtcpLines } from "./sdpUtils";
 import {
-  buildAllPayloadTypesSdp,
+  buildAllPayloadTypesSdpWithoutRtcpMux,
   buildFingerprintAmplificationSdp,
   buildManyMediaFeedbackSdp,
   buildManySsrcSdp,
+  buildOneMLineSdp,
   buildRtcpFbStarAttackSdp,
-  buildVideoSdp,
-  chromeOffer,
+  chromeM131Offer,
   codecsOfDescription,
-  expectedCodecsFromSdpText,
-  firefoxOffer,
+  expectedCodecsFromSdpTextOracle,
+  firefox133Offer,
 } from "./security/sdpLimitsUtils";
 
 describe("sdp", () => {
@@ -397,8 +397,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
     // Act: 同じ内容の rtpmap の重複は 1 個の codec を更新するだけ (libwebrtc と同じ)
     const description = SessionDescription.parse(sdp);
 
-    // Assert: codec 1 個に、互いに異なる feedback 12,000 個が 1 回ずつ付く。
-    // 修正前は 1.44 億個を作って abort した
+    // Assert: codec 1 個に、互いに異なる feedback 12,000 個が 1 回ずつ付く
     const elapsed = performance.now() - started;
     const heapGrowth = process.memoryUsage().heapUsed - heapBefore;
     const codecs = description.media[0].rtp.codecs;
@@ -411,14 +410,16 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
   test("同じ PT で encoding name の違う rtpmap の重複 (PoC の変形) は例外になる", () => {
     // Act / Assert: 2 行目の rtpmap で OperationError
     expectOperationError(
-      buildRtcpFbStarAttackSdp(12_000, { conflicting: true }),
+      buildRtcpFbStarAttackSdp(12_000, { conflictingCodecNames: true }),
       /Duplicate a=rtpmap for payload type 96 with a conflicting encoding name/,
     );
   });
 
   test("PT 0〜127 の 128 codec (rtcp-mux なし) に異なる rtcp-fb:* を 100 行書くと、各 codec に 100 個すべて付く", () => {
     // Act
-    const description = SessionDescription.parse(buildAllPayloadTypesSdp(100));
+    const description = SessionDescription.parse(
+      buildAllPayloadTypesSdpWithoutRtcpMux(100),
+    );
 
     // Assert: libwebrtc と同じく、異なる feedback は codec ごとの数で切り捨てない
     const codecs = description.media[0].rtp.codecs;
@@ -432,7 +433,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
 
   test("同じ rtcp-fb:* を 4 MiB 近く繰り返しても、128 codec の m-line を短時間で解析する", () => {
     // Arrange: 2 回目以降の同じ rtcp-fb:* は codec を走査せずに捨てる
-    const base = buildAllPayloadTypesSdp(0);
+    const base = buildAllPayloadTypesSdpWithoutRtcpMux(0);
     const repeats = Math.floor(
       (SDP_PARSE_LIMITS.maxSdpBytes - Buffer.byteLength(base)) /
         "a=rtcp-fb:* nack\r\n".length,
@@ -463,7 +464,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
 
   test("同じ rtcp-fb の重複と、rtcp-fb:* と個別 PT の重複は 1 個になる", () => {
     // Arrange
-    const sdp = buildVideoSdp({
+    const sdp = buildOneMLineSdp({
       fmt: [96, 97],
       attributes: [
         "a=rtpmap:96 VP8/90000",
@@ -496,7 +497,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
   test("大文字小文字だけが違う rtcp-fb は同じ feedback として 1 個になり、後続の異なる feedback はすべて残る", () => {
     // Arrange: nack / NACK、nack pli / Nack PLI を交互に並べ、別 feedback 40 個を後ろに置く
     const others = 40;
-    const sdp = buildVideoSdp({
+    const sdp = buildOneMLineSdp({
       fmt: [96],
       attributes: [
         "a=rtpmap:96 VP8/90000",
@@ -531,7 +532,10 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
     (pt) => {
       // Act / Assert
       expectOperationError(
-        buildVideoSdp({ fmt: [96], attributes: [`a=rtpmap:${pt} VP8/90000`] }),
+        buildOneMLineSdp({
+          fmt: [96],
+          attributes: [`a=rtpmap:${pt} VP8/90000`],
+        }),
         /Invalid a=rtpmap payload type .*0-127/,
       );
     },
@@ -540,7 +544,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
   test("PT 0 と 127 の rtpmap は受け付ける", () => {
     // Act
     const codecs = SessionDescription.parse(
-      buildVideoSdp({
+      buildOneMLineSdp({
         fmt: [0, 127],
         attributes: ["a=rtpmap:0 V0/90000", "a=rtpmap:127 V127/90000"],
       }),
@@ -561,7 +565,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
     (line, message) => {
       // Act / Assert: TypeError ではなく OperationError で拒否する
       expectOperationError(
-        buildVideoSdp({
+        buildOneMLineSdp({
           fmt: [96, 100],
           attributes: ["a=rtpmap:96 VP8/90000", line],
         }),
@@ -572,7 +576,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
 
   test("fmt リストにある静的 audio PT (0〜18) は rtpmap がなくても a=fmtp / a=rtcp-fb を無視して受け付ける", () => {
     // Arrange: libwebrtc は静的 PT の codec を表から作る。werift は codec を作らない
-    const sdp = buildVideoSdp({
+    const sdp = buildOneMLineSdp({
       kind: "audio",
       fmt: [111, 0],
       attributes: [
@@ -593,12 +597,46 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
     ]);
   });
 
+  test("静的 audio PT の例外は audio の 0〜18 だけで、audio の 19 と video の 0 の rtpmap のない a=fmtp は拒否する", () => {
+    // Arrange: 18 (G729) は libwebrtc の静的 codec 表の最後。19 は表にない。video には静的 codec がない
+    const audio18 = buildOneMLineSdp({
+      kind: "audio",
+      fmt: [111, 18],
+      attributes: ["a=rtpmap:111 opus/48000/2", "a=fmtp:18 annexb=no"],
+    });
+    const audio19 = buildOneMLineSdp({
+      kind: "audio",
+      fmt: [111, 19],
+      attributes: ["a=rtpmap:111 opus/48000/2", "a=fmtp:19 x=1"],
+    });
+    const video0 = buildOneMLineSdp({
+      fmt: [96, 0],
+      attributes: ["a=rtpmap:96 VP8/90000", "a=fmtp:0 x=1"],
+    });
+
+    // Act / Assert: 18 は無視して opus だけが残る
+    expect(
+      SessionDescription.parse(audio18).media[0].rtp.codecs.map(
+        (c) => c.payloadType,
+      ),
+    ).toEqual([111]);
+    // Act / Assert: 19 と video の 0 は rtpmap のない PT として拒否する
+    expectOperationError(
+      audio19,
+      /a=fmtp for payload type 19 without a=rtpmap/,
+    );
+    expectOperationError(video0, /a=fmtp for payload type 0 without a=rtpmap/);
+  });
+
   test.each(["128", "-1", "abc"])(
     "RTP の m 行の fmt リストに PT %s があれば拒否する",
     (pt) => {
       // Act / Assert
       expectOperationError(
-        buildVideoSdp({ fmt: [96, pt], attributes: ["a=rtpmap:96 VP8/90000"] }),
+        buildOneMLineSdp({
+          fmt: [96, pt],
+          attributes: ["a=rtpmap:96 VP8/90000"],
+        }),
         /Invalid m=video format .*0-127/,
       );
     },
@@ -606,7 +644,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
 
   test("m 行の fmt リストにない PT の rtpmap は無視する (libwebrtc と同じ)", () => {
     // Arrange
-    const sdp = buildVideoSdp({
+    const sdp = buildOneMLineSdp({
       fmt: [96],
       attributes: ["a=rtpmap:96 VP8/90000", "a=rtpmap:97 VP9/90000"],
     });
@@ -620,7 +658,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
 
   test("同じ PT の rtpmap の重複は、encoding name が大文字小文字だけ違うなら後の行で更新する", () => {
     // Arrange: audio は clock rate / channels が違っても後勝ち (libwebrtc の UpdateCodec)
-    const sdp = buildVideoSdp({
+    const sdp = buildOneMLineSdp({
       kind: "audio",
       fmt: [111],
       attributes: ["a=rtpmap:111 opus/48000/2", "a=rtpmap:111 OPUS/48000"],
@@ -641,7 +679,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
   test("video で同じ PT の rtpmap の clock rate が違えば拒否する", () => {
     // Act / Assert
     expectOperationError(
-      buildVideoSdp({
+      buildOneMLineSdp({
         fmt: [96],
         attributes: ["a=rtpmap:96 VP8/90000", "a=rtpmap:96 vp8/45000"],
       }),
@@ -654,7 +692,10 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
     (pt) => {
       // Act / Assert
       expectOperationError(
-        buildVideoSdp({ fmt: [pt], attributes: [`a=rtpmap:${pt} VP8/90000`] }),
+        buildOneMLineSdp({
+          fmt: [pt],
+          attributes: [`a=rtpmap:${pt} VP8/90000`],
+        }),
         new RegExp(`Invalid payload type ${pt} .*a=rtcp-mux`),
       );
     },
@@ -662,17 +703,17 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
 
   test("PT 64〜95 は a=rtcp-mux のない m-line と port 0 の m-line では受け付け、63 / 96 は rtcp-mux でも受け付ける", () => {
     // Arrange
-    const withoutMux = buildVideoSdp({
+    const withoutMux = buildOneMLineSdp({
       rtcpMux: false,
       fmt: [64],
       attributes: ["a=rtpmap:64 VP8/90000"],
     });
-    const rejectedMLine = buildVideoSdp({
+    const rejectedMLine = buildOneMLineSdp({
       port: 0,
       fmt: [95],
       attributes: ["a=rtpmap:95 VP8/90000"],
     });
-    const edges = buildVideoSdp({
+    const edges = buildOneMLineSdp({
       fmt: [63, 96],
       attributes: ["a=rtpmap:63 VP9/90000", "a=rtpmap:96 VP8/90000"],
     });
@@ -689,7 +730,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
 
   test("rtcp-fb の parameter は type より後ろの全部を保ち、書き戻すと元の行になる", () => {
     // Arrange: RFC 4585 / RFC 5104 の rtcp-fb-param は空白を含みうる
-    const sdp = buildVideoSdp({
+    const sdp = buildOneMLineSdp({
       fmt: [96],
       attributes: [
         "a=rtpmap:96 VP8/90000",
@@ -711,7 +752,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
 
   test("バイト数の上限を超える SDP を解析前に拒否し、上限ちょうどは受け付ける", () => {
     // Arrange: 上限ちょうどになるよう a=x 行で埋める
-    const base = buildVideoSdp({
+    const base = buildOneMLineSdp({
       fmt: [96],
       attributes: ["a=rtpmap:96 VP8/90000"],
     });
@@ -720,18 +761,20 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
       "a=x:" +
       "z".repeat(SDP_PARSE_LIMITS.maxSdpBytes - Buffer.byteLength(base) - 4);
     expect(Buffer.byteLength(atLimit)).toBe(SDP_PARSE_LIMITS.maxSdpBytes);
-    // 文字数は上限以内でも、マルチバイト文字でバイト数が上限を超える
-    const overByBytes = atLimit.slice(0, -1) + "あ";
-    expect(overByBytes.length).toBe(SDP_PARSE_LIMITS.maxSdpBytes);
+    const sameLengthOverByBytes = atLimit.slice(0, -1) + "あ";
+    expect(sameLengthOverByBytes.length).toBe(SDP_PARSE_LIMITS.maxSdpBytes);
 
     // Act / Assert: 上限ちょうどは解析でき、1 バイト超えると上限名を含む例外
     expect(SessionDescription.parse(atLimit).media).toHaveLength(1);
-    expectOperationError(overByBytes, /maxSdpBytes \(4194304 bytes\)/);
+    expectOperationError(
+      sameLengthOverByBytes,
+      /maxSdpBytes \(4194304 bytes\)/,
+    );
   });
 
   test.each([
-    ["Chrome", chromeOffer],
-    ["Firefox", firefoxOffer],
+    ["Chrome", chromeM131Offer],
+    ["Firefox", firefox133Offer],
   ])(
     "%s の offer の codec / feedback / fmtp は SDP の記述どおりに解析される",
     (_, sdp) => {
@@ -739,7 +782,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
       const description = SessionDescription.parse(sdp);
 
       // Assert: SDP 文字列から素朴に作った期待値と一致し、再出力しても同じ結果になる
-      const expected = expectedCodecsFromSdpText(sdp);
+      const expected = expectedCodecsFromSdpTextOracle(sdp);
       expect(codecsOfDescription(description)).toEqual(expected);
       expect(expected.flat().some((c) => c.feedback.length >= 5)).toBe(true);
       expect(
@@ -750,7 +793,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
 
   test("rtcp-fb:* だけの SDP (RFC 4585 §4.2) では全 codec に 1 個ずつ feedback が付く", () => {
     // Arrange
-    const sdp = buildVideoSdp({
+    const sdp = buildOneMLineSdp({
       fmt: [96, 97, 98],
       attributes: [
         "a=rtpmap:96 VP8/90000",
@@ -777,7 +820,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
     // Arrange
     const limit = SDP_PARSE_LIMITS.maxFingerprints;
     const withMediaFingerprints = (count: number) =>
-      buildVideoSdp({
+      buildOneMLineSdp({
         fmt: [96],
         attributes: [
           "a=rtpmap:96 VP8/90000",
@@ -821,7 +864,7 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
 
   test("同じ SSRC の a=ssrc 行は 1 つの SsrcDescription にまとまり、多数の SSRC も線形に読む", () => {
     // Arrange
-    const merged = buildVideoSdp({
+    const merged = buildOneMLineSdp({
       fmt: [96],
       attributes: [
         "a=rtpmap:96 VP8/90000",

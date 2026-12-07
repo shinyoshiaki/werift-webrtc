@@ -1751,6 +1751,8 @@ export function forwardLocalCandidates(from: Connection, to: Connection) {
  * finished gathering (relay-only by default) and both know each other's ICE
  * credentials. `gathering` is `late`'s pending gatherCandidates().
  */
+const multiNicSafeLoopbackHost = "127.0.0.1";
+
 export async function createLateRelaySetup({
   late: lateOptions = {},
   early: earlyOptions,
@@ -1761,10 +1763,7 @@ export async function createLateRelaySetup({
     late: Connection,
   ) => Partial<IceOptions>;
 } = {}) {
-  // These real-socket scenarios test ICE pairing, not interface enumeration.
-  // Loopback keeps the advertised candidate and the socket's source address
-  // identical on multi-NIC hosts.
-  const host = "127.0.0.1";
+  const host = multiNicSafeLoopbackHost;
   const interfaceAddresses = { udp4: host };
   const server = await createLocalTurnServer(host);
   const proxy = await createHeldUdpProxy(server.address!);
@@ -4239,10 +4238,7 @@ export async function createFailoverRealPair({
 }: {
   renomination?: boolean;
 } = {}) {
-  // These real-socket scenarios test ICE failover, not interface enumeration.
-  // Loopback keeps the advertised candidate and the socket's source address
-  // identical on multi-NIC hosts.
-  const host = "127.0.0.1";
+  const host = multiNicSafeLoopbackHost;
   const server = await createLocalTurnServer(host);
   const shared: Partial<IceOptions> = {
     useIpv6: false,
@@ -4483,10 +4479,7 @@ export async function createRttSwitchRealPair({
 }: {
   renomination?: boolean;
 } = {}) {
-  // These real-socket scenarios test path selection, not interface enumeration.
-  // Loopback keeps the advertised candidate and the socket's source address
-  // identical on multi-NIC hosts.
-  const host = "127.0.0.1";
+  const host = multiNicSafeLoopbackHost;
   const interfaceAddresses = { udp4: host };
   const server = await createLocalTurnServer(host);
   const proxies = [

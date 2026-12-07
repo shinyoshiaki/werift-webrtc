@@ -1379,6 +1379,17 @@ describe("codec resolution", () => {
       ]);
     });
 
+    test("a configured payload type in 64-95 or above 127 is offered on a free dynamic one", () => {
+      // Arrange: 設定上の PT が rtcp-mux で使えない 72 と 7 bit を超える 130 (RFC 5761 §4、RFC 3550)。
+      const capability = [codec("video/VP8", 72), codec("video/VP9", 130)];
+
+      // Act: offer 用の codec を解決する。
+      const offered = keepNegotiatedPayloadTypes(capability, [], new Map());
+
+      // Assert: どちらも 96〜127 の空きに移る。
+      expect(summary(offered)).toEqual(["96 VP8", "97 VP9"]);
+    });
+
     test("a payload type another codec uses in the session is reassigned", () => {
       // Arrange: 設定上の VP9 98 / RTX 99 は、別 m-line の H264 98 と交渉済み RTX 99 (apt=96) と衝突する。
       const capability = [

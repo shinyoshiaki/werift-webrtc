@@ -26,9 +26,8 @@ export type PeerIdentityMode =
   | "unpinned";
 
 /**
- * Select the identity bound into a DTLS 1.3 address-validation cookie.
- * ICE authenticates a single peer independently of its current UDP 5-tuple,
- * while a direct datagram association must bind the cookie to its source.
+ * The peer key a DTLS 1.3 address-validation cookie is bound to.
+ * @see tests/peerIdentity.test.ts "address-validation cookie は transport identity に応じた peer key を使う"
  */
 export function resolveAddressCookiePeerKey(
   identityMode: PeerIdentityMode,

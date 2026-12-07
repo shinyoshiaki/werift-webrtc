@@ -177,7 +177,6 @@ describe("ice/nomination (semi-aggressive / renomination with the browser)", () 
               expect(browserPair.remoteCandidateType).toBe("relay");
             } else {
               // werift が controlling のとき、TURN source address の変換を Chrome が prflx と記録することがある。
-              // prflx の address / port は割り当て relay candidate と異なるため、tuple の照合はしない。
               expect(["relay", "prflx"]).toContain(
                 browserPair.remoteCandidateType,
               );

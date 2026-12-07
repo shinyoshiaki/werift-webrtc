@@ -67,17 +67,9 @@ export interface PeerConfig {
      * When specifying a codec with a fixed payloadType such as PCMU,
      * it is necessary to set the correct PayloadType in RTCRtpCodecParameters in advance.
      *
-     * A codec without a payloadType gets one when the configuration is
-     * normalized: the `i`-th codec of `audio` followed by `video` takes
-     * `96 + i` (an audio RED 63), or, when that is above 127 or already
-     * used, the first free one of 96-127, then 35-63. An RTX's `apt` names
-     * the codec before it, an audio RED's redundancy the codec after it.
-     * A `RangeError` is thrown when no payload type is free (61 at most) or
-     * a configured payloadType is not an integer in 0-63 or 96-127, and a
-     * `TypeError` when two different codecs of one kind are configured with
-     * the same payloadType: werift always uses rtcp-mux, under which 64-95
-     * must not be used (RFC 5761 §4), and its SDP parser accepts only 7-bit
-     * payload types with one `a=rtpmap` each (`SDP_PARSE_LIMITS`).
+     * A codec without a payloadType gets a free one in 96-127, then 35-63.
+     * @see tests/security/sdpLimits.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
+     * @see tests/security/sdpLimits.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
      */
     audio: RTCRtpCodecParameters[];
     video: RTCRtpCodecParameters[];
@@ -584,12 +576,7 @@ export const findCodecByMimeType = (
     ? target
     : undefined;
 
-/**
- * Payload types a configured codec without one may take, in the order they
- * are tried after its preferred one: the dynamic range (RFC 3551 §6), then
- * the unassigned static types below 64 (64-95 would collide with RTCP packet
- * types under rtcp-mux, RFC 5761 §4).
- */
+// Test: tests/security/sdpLimits.test.ts "96 + i が 127 を超える codec は 96〜127 の空き、次に 35〜63 の空きを順に使う"
 const DYNAMIC_PAYLOAD_TYPE_RANGES = [
   [96, 127],
   [35, 63],
@@ -605,23 +592,14 @@ function sameRtpmap(a: RTCRtpCodecParameters, b: RTCRtpCodecParameters) {
 }
 
 /**
- * Give every configured codec without a payload type one, so the SDP werift
- * writes passes its own parser (`SDP_PARSE_LIMITS`): a 7-bit payload type
- * (0-127) that no other codec of the same kind uses, and that no other
- * assigned codec uses at all.
- *
- * The `i`-th codec of `audio` followed by `video` takes `96 + i`, an audio RED
- * takes 63, as before. When that value is above 127 or already used it takes
- * the first free one of {@link DYNAMIC_PAYLOAD_TYPE_RANGES}; when none is
- * free the configuration is rejected with a `RangeError`. An RTX's `apt`
- * names the payload type of the codec before it and an audio RED's
- * redundancy the codec after it, as those codecs were assigned.
- *
- * A configured payload type must be an integer in 0-63 or 96-127
- * (`RangeError`; werift always uses rtcp-mux, and RFC 5761 §4 forbids 64-95
- * under it), and
- * two codecs of one kind may share one only if they are the same codec
- * (`TypeError`): the parser keeps one `a=rtpmap` per payload type.
+ * Give every configured codec without a payload type one that werift's own
+ * SDP parser accepts.
+ * @see tests/security/sdpLimits.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
+ * @see tests/security/sdpLimits.test.ts "audio RED が 2 つあっても PT が重複せず、それぞれ直後の codec を冗長化先にする"
+ * @see tests/security/sdpLimits.test.ts "明示した PT と重なる自動割り当ては空いている PT に移る"
+ * @see tests/security/sdpLimits.test.ts "PT を明示しない codec は 61 個まで構成でき、62 個目で RangeError になる"
+ * @see tests/security/sdpLimits.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
+ * @see tests/security/sdpLimits.test.ts "同じ kind で同じ codec に同じ PT を明示しても構成できる"
  */
 function assignDynamicPayloadTypes(config: PeerConfig) {
   const audio = config.codecs.audio || [];
@@ -629,7 +607,6 @@ function assignDynamicPayloadTypes(config: PeerConfig) {
   const all = [...audio, ...video];
   const isAudio = (index: number) => index < audio.length;
 
-  // payload types in use, per kind (configured ones) and by assigned codecs
   const usedByKind = [
     new Map<number, RTCRtpCodecParameters>(),
     new Map<number, RTCRtpCodecParameters>(),
@@ -690,12 +667,10 @@ function assignDynamicPayloadTypes(config: PeerConfig) {
   const isAudioRed = (codec: RTCRtpCodecParameters) =>
     codec.name.toLowerCase() === "red" && codec.contentType === "audio";
 
-  // 1. payload types
   all.forEach((codec, index) => {
     if (configured.has(codec)) return;
     codec.payloadType = take(isAudioRed(codec) ? 63 : 96 + index, index);
   });
-  // 2. references to the neighbouring codecs
   all.forEach((codec, index) => {
     if (configured.has(codec)) return;
     if (codec.name.toLowerCase() === "rtx") {

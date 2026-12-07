@@ -17,15 +17,11 @@ import {
   buildFingerprintAmplificationSdp,
   buildManyMediaFeedbackSdp,
   buildRtcpFbStarAttackSdp,
-  createAudioRed,
-  createAutoPayloadVideoCodecs,
-  negotiateOwnOffer,
+  createAutoPayloadAudioRed,
+  createAutoPayloadVp8RtxCodecs,
+  negotiateBetweenTwoWerifts,
 } from "./sdpLimitsUtils";
 
-/**
- * SEC-05: `a=rtpmap` × `a=rtcp-fb:*` の offer 1 通でプロセスが終了しないこと、
- * 拒否した後も同じ RTCPeerConnection で通信できることを確かめる。
- */
 describe("SEC-05 SDP parse limits through RTCPeerConnection", () => {
   test("攻撃 offer の setRemoteDescription は reject し、その後に同じ pc で offer / answer して通信できる", async () => {
     // Arrange
@@ -38,7 +34,7 @@ describe("SEC-05 SDP parse limits through RTCPeerConnection", () => {
     try {
       // Act: 内容の違う同 PT の rtpmap と rtcp-fb:* の PoC、feedback 総数の上限を超える offer
       const attacks = [
-        buildRtcpFbStarAttackSdp(12_000, { conflicting: true }),
+        buildRtcpFbStarAttackSdp(12_000, { conflictingCodecNames: true }),
         buildManyMediaFeedbackSdp(SDP_PARSE_LIMITS.maxSdpBytes),
       ];
       for (const sdp of attacks) {
@@ -120,18 +116,14 @@ describe("SEC-05 SDP parse limits through RTCPeerConnection", () => {
       "fingerprints",
       "done",
     ]);
-    // 同じ内容の重複だけなら上限内に正規化されて受け付ける。内容の違う重複と feedback 総数の超過は reject
+    // Assert: 内容の違う rtpmap の重複と feedback 総数の超過は reject
     expect(results[1].result).toBe("rejected OperationError");
     expect(results[2].result).toBe("rejected OperationError");
-    // session の fingerprint × m-line の増幅 (約 240 KiB) も上限で reject
+    // Assert: session の fingerprint × m-line の増幅も reject
     expect(results[3].result).toBe("rejected OperationError");
   });
 });
 
-/**
- * werift 自身が作る SDP は SDP_PARSE_LIMITS の範囲に収まり、自分の parser と
- * 相手の werift の parser を通る (PT は 0〜127、m-line 内で重複しない)。
- */
 describe("SEC-05 own descriptions stay within SDP_PARSE_LIMITS", () => {
   const payloadTypesOf = (media: {
     rtp: { codecs: { payloadType: number }[] };
@@ -141,11 +133,11 @@ describe("SEC-05 own descriptions stay within SDP_PARSE_LIMITS", () => {
     // Arrange: audio 1 + video 40 = 41 個 (修正前の割り当ては 96 + i で 128 以上を書いた)
     const codecs = {
       audio: [useOPUS()],
-      video: createAutoPayloadVideoCodecs(40),
+      video: createAutoPayloadVp8RtxCodecs(40),
     };
 
     // Act: 自分の offer を setLocalDescription し、相手の werift と answer まで進める
-    const { offer, answer } = await negotiateOwnOffer(codecs);
+    const { offer, answer } = await negotiateBetweenTwoWerifts(codecs);
 
     // Assert: 全 codec が offer に載り、PT は 7 bit で audio / video を通して重複しない
     const offered = offer.media.flatMap(payloadTypesOf);
@@ -169,15 +161,15 @@ describe("SEC-05 own descriptions stay within SDP_PARSE_LIMITS", () => {
     // Arrange: 修正前はどちらの RED も PT 63 になり、2 つ目は解析で失われた
     const codecs = {
       audio: [
-        createAudioRed(),
+        createAutoPayloadAudioRed(),
         useOPUS(),
-        createAudioRed(),
+        createAutoPayloadAudioRed(),
         useOPUS({ parameters: "stereo=1" }),
       ],
     };
 
     // Act
-    const { offer } = await negotiateOwnOffer(codecs);
+    const { offer } = await negotiateBetweenTwoWerifts(codecs);
 
     // Assert: 4 codec が別々の PT で載り、RED の fmtp は直後の opus を指す
     const audio = offer.media[0].rtp.codecs;
@@ -202,14 +194,14 @@ describe("SEC-05 own descriptions stay within SDP_PARSE_LIMITS", () => {
     expect(
       () =>
         new RTCPeerConnection({
-          codecs: { video: createAutoPayloadVideoCodecs(61) },
+          codecs: { video: createAutoPayloadVp8RtxCodecs(61) },
         }),
     ).not.toThrow();
     // Act / Assert: 空きがなければ SDP を書く前の構成時点で拒否する
     expect(
       () =>
         new RTCPeerConnection({
-          codecs: { video: createAutoPayloadVideoCodecs(62) },
+          codecs: { video: createAutoPayloadVp8RtxCodecs(62) },
         }),
     ).toThrow(RangeError);
   });
@@ -261,7 +253,7 @@ describe("SEC-05 own descriptions stay within SDP_PARSE_LIMITS", () => {
     };
 
     // Act
-    const { offer } = await negotiateOwnOffer(codecs);
+    const { offer } = await negotiateBetweenTwoWerifts(codecs);
 
     // Assert: RTX は 97 を避け、apt は明示した VP8 の 97 を指す
     const [vp8, rtx] = offer.media[0].rtp.codecs;
@@ -289,5 +281,63 @@ describe("SEC-05 own descriptions stay within SDP_PARSE_LIMITS", () => {
     } finally {
       await pc.close();
     }
+  });
+
+  test("規則に反する行を足した local offer の setLocalDescription は reject し、状態は変わらない", async () => {
+    // Arrange: 自分の offer の末尾 (video m-line) に 7 bit を超える PT の rtcp-fb を足す (SDP munging)
+    const pc = new RTCPeerConnection({
+      iceServers: [],
+      iceUseDefaultStunServer: false,
+    });
+    try {
+      pc.addTransceiver("video");
+      const offer = await pc.createOffer();
+      const munged = `${offer.sdp}a=rtcp-fb:200 nack\r\n`;
+
+      // Act / Assert: 解析の段階で OperationError
+      await expect(
+        pc.setLocalDescription({ type: "offer", sdp: munged }),
+      ).rejects.toMatchObject({ name: "OperationError" });
+      // Assert: negotiation の状態は変わらない
+      expect(pc.signalingState).toBe("stable");
+      expect(pc.localDescription).toBeNull();
+    } finally {
+      await pc.close();
+    }
+  });
+
+  test("96 + i が 127 を超える codec は 96〜127 の空き、次に 35〜63 の空きを順に使う", async () => {
+    // Arrange: video 41 個 (96 + i は 40 個目で 136)。96〜127 は先頭 32 個が使う
+    const codecs = { video: createAutoPayloadVp8RtxCodecs(41) };
+
+    // Act
+    const { offer } = await negotiateBetweenTwoWerifts(codecs);
+
+    // Assert: 33 個目以降は 35 から順に割り当てる (64〜95 は使わない)
+    const offered = offer.media[0].rtp.codecs.map((c) => c.payloadType);
+    expect(offered.slice(32)).toEqual([35, 36, 37, 38, 39, 40, 41, 42, 43]);
+
+    // Act: 2 番目の codec の既定値 97 を明示 PT が使い、96〜127 にも 35〜63 にも空きがある
+    const { offer: fallback } = await negotiateBetweenTwoWerifts({
+      video: [
+        useVP8({ payloadType: 97 }),
+        new RTCRtpCodecParameters({ mimeType: "video/rtx", clockRate: 90000 }),
+      ],
+    });
+
+    // Assert: 96〜127 の空き (96) を 35〜63 より先に使う
+    expect(fallback.media[0].rtp.codecs[1].payloadType).toBe(96);
+  });
+
+  test("同じ kind で同じ codec に同じ PT を明示しても構成できる", () => {
+    // Act / Assert: 同じ rtpmap / fmtp なら parser は 1 行として扱えるので受け付ける
+    expect(
+      () =>
+        new RTCPeerConnection({
+          codecs: {
+            video: [useVP8({ payloadType: 100 }), useVP8({ payloadType: 100 })],
+          },
+        }),
+    ).not.toThrow();
   });
 });

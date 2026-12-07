@@ -543,8 +543,7 @@ export function keepNegotiatedPayloadTypes(
   const primaryPayloadType = new Map<number, number>();
   const matched = new Set<RTCRtpCodecParameters>();
   const isFree = (payloadType: number, codec: RTCRtpCodecParameters) => {
-    // 7-bit payload types outside 64-95 only: SDP_PARSE_LIMITS rejects
-    // others under rtcp-mux, which werift always uses (RFC 5761 §4)
+    // Test: tests/media/codecResolution.test.ts "a configured payload type in 64-95 or above 127 is offered on a free dynamic one"
     if (
       !Number.isInteger(payloadType) ||
       payloadType < 0 ||

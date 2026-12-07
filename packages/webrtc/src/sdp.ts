@@ -53,101 +53,42 @@ export function descriptionIceOptions(description: SessionDescription) {
 
 /**
  * Bounds {@link SessionDescription.parse} enforces on every description it
- * reads: remote offers / answers, and local ones passed to
- * `setLocalDescription()` (also a munged SDP). A description outside them
- * makes `parse()` throw an `OperationError` `DOMException` naming the limit, so
- * `setRemoteDescription()` / `setLocalDescription()` reject and the
- * negotiation stays where it was.
- *
- * Without them one offer of a few hundred KiB (N `a=rtpmap` lines with the
- * same payload type and N `a=rtcp-fb:*` lines) made the parser build N²
- * feedback objects synchronously until the process aborted out of heap
- * (security audit 2026-12, SEC-05), and session-level `a=fingerprint` lines
- * copied into every m-line did the same with session fingerprints × m-lines.
- *
- * The rules follow RFC 8866 / RFC 3550 / RFC 5761 and libwebrtc's SDP parser
- * (`api/webrtc_sdp.cc`, `pc/sdp_offer_answer.cc`):
- *
- * - Payload types are 7 bit (RFC 8866 §6.6, RFC 3550 §5.1): on an RTP `m=`
- *   line, every format of the fmt list and the payload type of every
- *   `a=rtpmap`, `a=fmtp` and `a=rtcp-fb` (other than `*`) must be an integer
- *   in 0–127, or the description is rejected (libwebrtc
- *   `GetPayloadTypeFromString`). An m-line therefore has at most 128 codecs.
- * - On an m-line with `a=rtcp-mux` (not rejected with port 0), a codec with a
- *   payload type in 64–95 is rejected: those values collide with RTCP packet
- *   types (RFC 5761 §4 "MUST NOT be used", libwebrtc `ValidatePayloadTypes`).
- * - An `a=rtpmap` whose payload type is not in the fmt list of its `m=` line
- *   is ignored (libwebrtc `ParseRtpmapAttribute`).
- * - RFC 8866 §6.6 allows one `a=rtpmap` per format. A repeated one is handled
- *   as libwebrtc does: an encoding name that differs (ASCII case-insensitive),
- *   or on video a clock rate that differs, is rejected; otherwise the later
- *   line updates the codec (clock rate and channels on audio).
- * - An `a=fmtp` / `a=rtcp-fb` naming a payload type that has no `a=rtpmap`
- *   rejects the description (libwebrtc: "Failed to parse codecs correctly"),
- *   except a static audio payload type (0–18, RFC 3551 §6) listed in the fmt
- *   list: libwebrtc creates that codec from the static table, werift has no
- *   codec for it, so the line is ignored.
- * - `a=rtcp-fb` entries repeating a (type, parameter) the codec already has,
- *   compared ASCII case-insensitively, are dropped and the first spelling is
- *   kept (`a=rtcp-fb:*` and `a=rtcp-fb:<pt>` alike), as libwebrtc's
- *   `FeedbackParams::Add` does. Distinct entries are all kept.
- * - `a=fingerprint` lines past {@link SDP_PARSE_LIMITS.maxFingerprints} at the
- *   session level or in one m-line are rejected.
- *
- * The numeric limits in this object are werift's own: neither RFC 8866 nor
- * libwebrtc bounds the SDP size, the number of `a=rtcp-fb` entries or the
- * number of `a=fingerprint` lines. Each is set well above what browsers and
- * RFC-conformant peers send.
- *
- * Scope: these limits bound what the attributes above make the parser
- * allocate per line of SDP. They do not bound the number of m-lines, nor the
- * time of the BUNDLE lookup an m-line without ICE credentials makes over the
- * earlier m-lines; those (an SDP with many m-lines blocking the event loop)
- * are handled separately (security audit 2026-12, SEC-06).
+ * reads, local or remote; a description outside them makes `parse()` throw an
+ * `OperationError` `DOMException` naming the limit (security audit 2026-12,
+ * SEC-05). Codec rules follow RFC 8866 / RFC 3550 / RFC 5761 and libwebrtc's
+ * SDP parser; the numeric limits below are werift's own (neither bounds them).
+ * The number of m-lines is not bounded here (SEC-06).
+ * @see tests/security/sdpLimits.test.ts "攻撃 offer の setRemoteDescription は reject し、その後に同じ pc で offer / answer して通信できる"
+ * @see tests/security/sdpLimits.test.ts "規則に反する行を足した local offer の setLocalDescription は reject し、状態は変わらない"
+ * @see tests/sdp.test.ts "監査の PoC (同じ rtpmap 12,000 行 × rtcp-fb:* 12,000 行) を短時間・小さいヒープで上限内に正規化する"
  */
 export const SDP_PARSE_LIMITS = {
   /**
-   * UTF-8 bytes of the whole SDP, checked before parsing. Neither RFC 8866
-   * nor libwebrtc sets a limit; a Chrome video m-line with every codec is
-   * about 4 KiB, so this leaves room for offers of several hundred
-   * transceivers (large SFUs) while bounding the input every other limit is
-   * measured against.
+   * UTF-8 bytes of the whole SDP, checked before parsing.
+   * @see tests/sdp.test.ts "バイト数の上限を超える SDP を解析前に拒否し、上限ちょうどは受け付ける"
    */
   maxSdpBytes: 4 * 1024 * 1024,
   /**
-   * Distinct `a=rtcp-fb` entries of the whole description (every codec of
-   * every m-line); a description over it is rejected. RFC 4585 and libwebrtc
-   * set no limit and keep every distinct entry, so werift bounds only the
-   * total: a Chrome video m-line has about 100, so this allows more than
-   * 2000 such m-lines, and caps what `a=rtcp-fb:*` lines (each applied to up
-   * to 128 codecs) repeated over many m-lines can allocate (about 20 MB of
-   * feedback objects).
+   * Distinct `a=rtcp-fb` entries of the whole description.
+   * @see tests/sdp.test.ts "rtcp-fb:* を繰り返した m-line を並べても description 全体の feedback 数の上限で例外になる"
    */
   maxRtcpFeedbackPerDescription: 262144,
   /**
-   * `a=fingerprint` lines at the session level, and in each m-line; a
-   * description over it is rejected. Browsers send one. RFC 8122 §5.1 allows
-   * several (one per hash function for each certificate the endpoint may
-   * use) without an upper bound; libwebrtc keeps only one (a second one at
-   * the session level is a parse error, in an m-line the last wins). werift
-   * keeps all of them up to this bound. Every m-line copies the
-   * session-level fingerprints, so without it session fingerprints × m-lines
-   * (about 240 KiB of SDP for 8000 × 8000) filled the heap.
+   * `a=fingerprint` lines at the session level, and in each m-line. RFC 8122
+   * §5.1 allows several; libwebrtc keeps one.
+   * @see tests/sdp.test.ts "a=fingerprint は session と m-line それぞれ上限まで受け付け、超えると拒否する"
+   * @see tests/sdp.test.ts "session の fingerprint × m-line の増幅形 (8000 × 8000) を小さいヒープで拒否する"
    */
   maxFingerprints: 16,
 } as const;
 
-/**
- * Highest static audio payload type libwebrtc creates a codec for without
- * an `a=rtpmap` (`kStaticPayloadAudioCodecs`, RFC 3551 §6: 0 PCMU … 18 G729).
- */
+// Test: tests/sdp.test.ts "静的 audio PT の例外は audio の 0〜18 だけで、audio の 19 と video の 0 の rtpmap のない a=fmtp は拒否する"
 const MAX_STATIC_AUDIO_PAYLOAD_TYPE = 18;
 
 function sdpLimitError(message: string) {
   return createWebRtcDomException("OperationError", message);
 }
 
-/** Throws when one more `a=fingerprint` would pass the limit of its level. */
 function checkFingerprintCount(count: number) {
   if (count >= SDP_PARSE_LIMITS.maxFingerprints) {
     throw sdpLimitError(
@@ -175,10 +116,7 @@ export class SessionDescription {
   dtlsFingerprints: RTCDtlsFingerprint[] = [];
   private cachedJson?: RTCSessionDescription;
 
-  /**
-   * Parse an SDP. Throws an `OperationError` `DOMException` when the
-   * description is outside {@link SDP_PARSE_LIMITS}.
-   */
+  /** Throws an `OperationError` `DOMException` outside {@link SDP_PARSE_LIMITS}. */
   static parse(sdp: string) {
     if (
       sdp.length > SDP_PARSE_LIMITS.maxSdpBytes ||
@@ -189,8 +127,6 @@ export class SessionDescription {
       );
     }
     const [sessionLines, mediaGroups] = groupLines(sdp);
-    // a=rtcp-fb entries kept in the whole description
-    // (SDP_PARSE_LIMITS.maxRtcpFeedbackPerDescription)
     let feedbackCount = 0;
 
     const session = new SessionDescription();
@@ -257,7 +193,7 @@ export class SessionDescription {
       const kind = m[1] as Kind;
       const fmt = m[4].split(" ");
       const isRtpMedia = ["audio", "video"].includes(kind);
-      // an RTP fmt list holds 7-bit payload types (libwebrtc rejects others)
+      // Test: tests/sdp.test.ts "RTP の m 行の fmt リストに PT %s があれば拒否する"
       if (isRtpMedia && m[3].includes("RTP/")) {
         for (const format of fmt) {
           if (parseRtpPayloadType(format) === undefined) {
@@ -290,11 +226,8 @@ export class SessionDescription {
       currentMedia.iceOptions = session.iceOptions;
       session.media.push(currentMedia);
 
-      // a=fingerprint lines of this m-line (SDP_PARSE_LIMITS.maxFingerprints)
       let mediaFingerprintCount = 0;
-      // a=ssrc id -> its SsrcDescription on this m-line
       const ssrcById = new Map<number, SsrcDescription>();
-      // payload type -> codec of this m-line
       const codecByPayloadType = new Map<number, RTCRtpCodecParameters>();
 
       mediaLines.slice(1).forEach((line) => {
@@ -391,8 +324,7 @@ export class SessionDescription {
                     `Invalid a=rtpmap payload type ${JSON.stringify(formatId?.slice(0, 16))} (must be an integer in 0-127)`,
                   );
                 }
-                // an rtpmap for a format the m= line does not list describes
-                // nothing: ignored, as libwebrtc does
+                // Test: tests/sdp.test.ts "m 行の fmt リストにない PT の rtpmap は無視する (libwebrtc と同じ)"
                 if (fmtInt && !fmtInt.includes(payloadType)) break;
                 const [type, clock, channel] = (formatDesc ?? "").split("/");
                 let channels: number | undefined;
@@ -403,9 +335,8 @@ export class SessionDescription {
                 const mimeType = currentMedia.kind + "/" + type;
                 const previous = codecByPayloadType.get(payloadType);
                 if (previous) {
-                  // RFC 8866 §6.6: one rtpmap per format. As libwebrtc: a
-                  // different encoding name (or video clock rate) is
-                  // rejected, otherwise the later line updates the codec.
+                  // Test: tests/sdp.test.ts "同じ PT の rtpmap の重複は、encoding name が大文字小文字だけ違うなら後の行で更新する"
+                  // Test: tests/sdp.test.ts "video で同じ PT の rtpmap の clock rate が違えば拒否する"
                   if (
                     previous.mimeType.toLowerCase() !==
                       mimeType.toLowerCase() ||
@@ -516,9 +447,8 @@ export class SessionDescription {
         currentMedia.dtlsParams = undefined;
       }
 
-      // RFC 5761 §4: under rtcp-mux, payload types 64-95 "MUST NOT be used"
-      // (they collide with RTCP packet types); libwebrtc's
-      // ValidatePayloadTypes rejects them on an m-line that is not rejected
+      // Test: tests/sdp.test.ts "a=rtcp-mux の m-line で PT %i の codec は RFC 5761 §4 に従い拒否する"
+      // Test: tests/sdp.test.ts "PT 64〜95 は a=rtcp-mux のない m-line と port 0 の m-line では受け付け、63 / 96 は rtcp-mux でも受け付ける"
       if (currentMedia.rtcpMux && currentMedia.port !== 0) {
         for (const codec of currentMedia.rtp.codecs) {
           if (codec.payloadType >= 64 && codec.payloadType <= 95) {
@@ -529,12 +459,8 @@ export class SessionDescription {
         }
       }
 
-      /**
-       * The codec an `a=fmtp` / `a=rtcp-fb` names. A payload type outside
-       * 0-127, or one without `a=rtpmap`, rejects the description as in
-       * libwebrtc; a static audio payload type of the fmt list (libwebrtc's
-       * codec from the static table, which werift does not model) is ignored.
-       */
+      // Test: tests/sdp.test.ts "rtpmap のない PT や 0〜127 外の PT を指す %s は libwebrtc と同じく拒否する"
+      // Test: tests/sdp.test.ts "fmt リストにある静的 audio PT (0〜18) は rtpmap がなくても a=fmtp / a=rtcp-fb を無視して受け付ける"
       const codecForAttribute = (
         attr: string,
         formatId: string | undefined,
@@ -559,18 +485,14 @@ export class SessionDescription {
         );
       };
 
-      // (type, parameter) pairs each codec already has, keyed by
-      // `${payloadType} ${type} ${parameter}` (a=rtcp-fb deduplication)
       const feedbackKeys = new Set<string>();
-      // a=rtcp-fb:* (type, parameter) pairs already applied to every codec
       const wildcardKeys = new Set<string>();
       const addFeedback = (
         codec: RTCRtpCodecParameters,
         type: string,
         parameter: string | undefined,
       ) => {
-        // ASCII case-insensitive, as libwebrtc's FeedbackParam::operator==
-        // (`nack PLI` repeats `nack pli`); the first spelling is kept
+        // Test: tests/sdp.test.ts "大文字小文字だけが違う rtcp-fb は同じ feedback として 1 個になり、後続の異なる feedback はすべて残る"
         const key =
           `${codec.payloadType} ${type} ${parameter ?? ""}`.toLowerCase();
         if (feedbackKeys.has(key)) return;
@@ -593,8 +515,7 @@ export class SessionDescription {
             const codec = codecForAttribute(attr, formatId);
             if (codec) codec.parameters = formatDesc;
           } else if (attr === "rtcp-fb") {
-            // rtcp-fb-pt SP rtcp-fb-val (RFC 4585 §4.2); the parameter is the
-            // rest of the line
+            // Test: tests/sdp.test.ts "rtcp-fb の parameter は type より後ろの全部を保ち、書き戻すと元の行になる"
             const [payloadType, feedbackType, ...rest] = (value ?? "").split(
               " ",
             );
@@ -605,8 +526,7 @@ export class SessionDescription {
             }
             const feedbackParam = rest.length ? rest.join(" ") : undefined;
             if (payloadType === "*") {
-              // a repeated wildcard adds nothing: skip it without touching
-              // every codec (at most 128 per m-line)
+              // Test: tests/sdp.test.ts "同じ rtcp-fb:* を 4 MiB 近く繰り返しても、128 codec の m-line を短時間で解析する"
               const key =
                 `${feedbackType} ${feedbackParam ?? ""}`.toLowerCase();
               if (wildcardKeys.has(key)) return;
@@ -1016,10 +936,8 @@ export function candidateToSdp(c: IceCandidate) {
   return sdp;
 }
 
-/**
- * An RTP payload type written in decimal: 0-127 (RFC 3550 §5.1), or
- * `undefined` for anything else (`-1`, `128`, `abc`, `96x`).
- */
+// Test: tests/sdp.test.ts "PT %s の rtpmap を受け付けない"
+// Test: tests/sdp.test.ts "PT 0 と 127 の rtpmap は受け付ける"
 function parseRtpPayloadType(value: string | undefined): number | undefined {
   if (value === undefined || !/^[0-9]{1,3}$/.test(value)) return undefined;
   const payloadType = Number(value);

@@ -1,7 +1,3 @@
-/**
- * SDP 解析の上限 (SEC-05, `SDP_PARSE_LIMITS`) のテスト
- * (tests/sdp.test.ts, tests/security/sdpLimits.test.ts) で共有する Arrange 用ユーティリティ。
- */
 import {
   type PeerConfig,
   RTCPeerConnection,
@@ -21,12 +17,7 @@ const SESSION_LINES = [
   "a=setup:actpass",
 ];
 
-/**
- * m-line 1 つの SDP (既定は video)。`fmt` は m 行の fmt リスト、`attributes` は
- * m-line の `a=` 行 (先頭の `a=` を含む)。`rtcpMux` が false なら `a=rtcp-mux`
- * を書かない (PT 64〜95 を使う SDP、RFC 5761 §4)。`port` は m 行の port。
- */
-export function buildVideoSdp({
+export function buildOneMLineSdp({
   fmt,
   attributes,
   rtcpMux = true,
@@ -51,32 +42,25 @@ export function buildVideoSdp({
   ].join("\r\n");
 }
 
-/**
- * 監査の PoC と同じ形の offer: 同じ PT の `a=rtpmap` を `n` 行と、
- * 互いに異なる `a=rtcp-fb:*` を `n` 行。修正前は n² 個の feedback を作った。
- * `conflicting` なら rtpmap ごとに codec 名を変える (同じ PT で内容の違う重複)。
- */
 export function buildRtcpFbStarAttackSdp(
   n: number,
-  { conflicting = false }: { conflicting?: boolean } = {},
+  { conflictingCodecNames = false }: { conflictingCodecNames?: boolean } = {},
 ) {
   const attributes: string[] = [];
   for (let i = 0; i < n; i++) {
     attributes.push(
-      conflicting ? `a=rtpmap:96 V${i}/90000` : "a=rtpmap:96 VP8/90000",
+      conflictingCodecNames
+        ? `a=rtpmap:96 V${i}/90000`
+        : "a=rtpmap:96 VP8/90000",
     );
   }
   for (let i = 0; i < n; i++) attributes.push(`a=rtcp-fb:* x${i}`);
-  return buildVideoSdp({ fmt: [96], attributes });
+  return buildOneMLineSdp({ fmt: [96], attributes });
 }
 
-/**
- * PT 0〜127 の全部に rtpmap を書き、互いに異なる `a=rtcp-fb:*` を `feedback`
- * 行付けた SDP (PT 64〜95 を含むので `a=rtcp-mux` は書かない)
- */
-export function buildAllPayloadTypesSdp(feedback: number) {
+export function buildAllPayloadTypesSdpWithoutRtcpMux(feedback: number) {
   const pts = [...Array(128).keys()];
-  return buildVideoSdp({
+  return buildOneMLineSdp({
     rtcpMux: false,
     fmt: pts,
     attributes: [
@@ -86,10 +70,6 @@ export function buildAllPayloadTypesSdp(feedback: number) {
   });
 }
 
-/**
- * `buildAllPayloadTypesSdp(32)` と同じ m-line を、SDP 全体が `maxBytes` を
- * 超えない範囲で並べた SDP (feedback 総数の上限を試す)。
- */
 export function buildManyMediaFeedbackSdp(maxBytes: number) {
   const pts = [...Array(128).keys()];
   const block = (mid: number) =>
@@ -110,12 +90,6 @@ export function buildManyMediaFeedbackSdp(maxBytes: number) {
   return lines.join("\r\n") + "\r\n";
 }
 
-/**
- * session 直下の `a=fingerprint` を `fingerprints` 行と、ICE / DTLS 属性のない
- * `m=` 行を `mLines` 行並べた SDP。修正前は m-line ごとに session の
- * fingerprint 配列を複製し、fingerprints × mLines 個の参照を持ち続けた
- * (`a=setup` があると m-line の DTLS パラメータが残る)。
- */
 export function buildFingerprintAmplificationSdp(
   fingerprints: number,
   mLines: number,
@@ -132,7 +106,6 @@ export function buildFingerprintAmplificationSdp(
   ].join("\r\n");
 }
 
-/** 互いに異なる SSRC の `a=ssrc` を `n` 行持つ audio m-line 1 つの SDP */
 export function buildManySsrcSdp(n: number) {
   return [
     ...SESSION_LINES,
@@ -144,8 +117,7 @@ export function buildManySsrcSdp(n: number) {
   ].join("\r\n");
 }
 
-/** payloadType を明示しない audio RED (冗長化先は直後の codec) */
-export function createAudioRed() {
+export function createAutoPayloadAudioRed() {
   return new RTCRtpCodecParameters({
     mimeType: "audio/red",
     clockRate: 48000,
@@ -153,11 +125,7 @@ export function createAudioRed() {
   });
 }
 
-/**
- * payloadType を明示しない video codec を `count` 個 (VP8 と RTX を交互に)。
- * RTX の `apt` は直前の VP8 を指す。
- */
-export function createAutoPayloadVideoCodecs(count: number) {
+export function createAutoPayloadVp8RtxCodecs(count: number) {
   return [...Array(count).keys()].map((i) =>
     i % 2 === 0
       ? useVP8()
@@ -165,11 +133,7 @@ export function createAutoPayloadVideoCodecs(count: number) {
   );
 }
 
-/**
- * `codecs` を構成した 2 つの werift で offer / answer を最後まで進め、
- * offerer の offer の SessionDescription を返す (各段階で parse が通る)。
- */
-export async function negotiateOwnOffer(codecs: PeerConfig["codecs"]) {
+export async function negotiateBetweenTwoWerifts(codecs: PeerConfig["codecs"]) {
   const offerer = new RTCPeerConnection({
     codecs,
     iceServers: [],
@@ -197,13 +161,7 @@ export async function negotiateOwnOffer(codecs: PeerConfig["codecs"]) {
   }
 }
 
-/**
- * 解析結果と比べる期待値を SDP の文字列から素朴に作る (実装とは独立のオラクル)。
- * m-line ごとに、rtpmap の順に codec を並べ、その PT または `*` の rtcp-fb を
- * 現れた順に (大文字小文字を区別せず同じ (type, parameter) は最初の表記で 1 回だけ。
- * parameter は type より後ろの全部)、fmtp を付ける。
- */
-export function expectedCodecsFromSdpText(sdp: string) {
+export function expectedCodecsFromSdpTextOracle(sdp: string) {
   return sdp
     .split("\r\nm=")
     .slice(1)
@@ -238,7 +196,6 @@ export function expectedCodecsFromSdpText(sdp: string) {
     });
 }
 
-/** 解析結果を `expectedCodecsFromSdpText` と同じ形にする */
 export function codecsOfDescription(description: {
   media: {
     rtp: {
@@ -263,8 +220,7 @@ export function codecsOfDescription(description: {
   );
 }
 
-/** Chrome (M131 前後) の audio + video offer。rtcp-fb は PT ごとに書かれる */
-export const chromeOffer = [
+export const chromeM131Offer = [
   "v=0",
   "o=- 4215775240449105457 2 IN IP4 127.0.0.1",
   "s=-",
@@ -395,8 +351,7 @@ export const chromeOffer = [
   "",
 ].join("\r\n");
 
-/** Firefox (133 前後) の audio + video offer */
-export const firefoxOffer = [
+export const firefox133Offer = [
   "v=0",
   "o=mozilla...THIS_IS_SDPARTA-99.0 4011592410357045000 0 IN IP4 0.0.0.0",
   "s=-",
