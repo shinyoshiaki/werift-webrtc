@@ -65,8 +65,7 @@ otherwise the constructor throws. Default: see `namedGroups`. A
 #### See
 
  - tests/e2e/self13_hybrid.test.ts "keyShareGroups [X25519MLKEM768, X25519] sends both shares and needs no HelloRetryRequest"
- - tests/cipher/tls13/keyExchange.test.ts "assertDtls13KeyShareGroups accepts a subsequence of namedGroups in its order: %s"
- - tests/cipher/tls13/keyExchange.test.ts "assertDtls13KeyShareGroups rejects %s"
+ - tests/pbt/keyShareGroups/keyShareGroupsProperty.test.ts
  - tests/e2e/self13_hybrid.test.ts "keyShareGroups without DTLS 1.3 in protocolVersions throws in the constructor"
 
 ***

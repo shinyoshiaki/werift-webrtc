@@ -144,7 +144,7 @@ export async function handleDatagramAsync(
 
 /**
  * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram"
- * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a replayed datagram of more records than one ACK holds is re-ACKed in several ACKs that list every record, on every retransmission"
+ * Test: tests/pbt/reAck/reAckProperty.test.ts
  */
 function flushDuplicateHandshakeReAck(
   host: Dtls13Host,
@@ -203,7 +203,7 @@ export async function processDatagramRecords(
         log("drop replay/too-old record", re.message);
         if (re.consumed > 0) {
           offset += re.consumed;
-          // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a datagram of replayed handshake records with the same record numbers is re-ACKed once, listing every record"
+          // Test: tests/pbt/reAck/reAckProperty.test.ts
           if (
             re.contentType === ContentType.handshake &&
             this.noteReplayForAck(re.epoch, re.sequenceNumber)

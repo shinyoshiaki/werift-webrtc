@@ -41,7 +41,7 @@ export interface HandshakeReassemblerOptions
   onFull?: "evict-oldest" | "refuse-new";
   /**
    * Spec: "discards a partial message not updated for entryLifetimeMs" (default),
-   * "create lifetime expires a partial message that keeps receiving fragments"
+   * `tests/pbt/reassembler/reassemblerProperty.test.ts` ("create")
    */
   lifetimeFrom?: "update" | "create";
   /**
@@ -54,11 +54,11 @@ export interface HandshakeReassemblerOptions
 export interface HandshakeFragmentSource {
   key: string;
   wireBytes: number;
-  /** Spec: "keeps messages of distinct scopes apart" */
+  /** Spec: `tests/pbt/reassembler/reassemblerProperty.test.ts` */
   scope?: string;
-  /** Spec: "a per-message lifetime keeps a partial message past entryLifetimeMs" */
+  /** Spec: `tests/pbt/reassembler/reassemblerProperty.test.ts` */
   lifetimeMs?: number;
-  /** Spec: "restartOnConflict starts a partial message over from a contradicting fragment" */
+  /** Spec: `tests/pbt/reassembler/reassemblerProperty.test.ts` */
   restartOnConflict?: boolean;
 }
 
@@ -214,7 +214,7 @@ export class HandshakeReassembler {
     }
 
     // Spec: "delivers an unfragmented message, and each retransmission of it, as is",
-    // "an unfragmented message removes its partial copy"
+    // `tests/pbt/reassembler/reassemblerProperty.test.ts`
     if (fragment_offset === 0 && fragment_length === length) {
       this.delete(key);
       return { message: fragment, buffered: false, sourceWireBytes: 0 };
@@ -280,7 +280,6 @@ export class HandshakeReassembler {
       );
       if (!received.equals(incoming)) {
         if (source?.restartOnConflict) {
-          // Spec: "restartOnConflict starts a partial message over from a contradicting fragment"
           err(
             "restart a partial handshake message from a contradicting fragment",
             {

@@ -167,9 +167,7 @@ export function assertDtls13NamedGroups(
 }
 
 /**
- * @see tests/cipher/tls13/keyExchange.test.ts "assertDtls13KeyShareGroups rejects %s"
- * @see tests/cipher/tls13/keyExchange.test.ts "assertDtls13KeyShareGroups rejects key shares out of namedGroups order (%s)"
- * @see tests/cipher/tls13/keyExchange.test.ts "assertDtls13KeyShareGroups accepts a subsequence of namedGroups in its order: %s"
+ * @see tests/pbt/keyShareGroups/keyShareGroupsProperty.test.ts
  */
 export function assertDtls13KeyShareGroups(
   keyShareGroups: readonly number[],
@@ -209,7 +207,7 @@ export function assertDtls13KeyShareGroups(
 /**
  * Groups the client puts in the first ClientHello key_share.
  * @see tests/e2e/self13_hybrid.test.ts "e2e/self13 hybrid key exchange: a server that refuses a fragmented first ClientHello"
- * @see tests/cipher/tls13/keyExchange.test.ts "initialKeyShareGroups: %s"
+ * @see tests/pbt/keyShareGroups/keyShareGroupsProperty.test.ts
  * @see tests/e2e/self13_hybrid.test.ts "client hybrid preferred × classic server: X25519 share from the first ClientHello, no HRR"
  */
 export function initialKeyShareGroups(

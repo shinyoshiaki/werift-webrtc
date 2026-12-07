@@ -505,3 +505,35 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
    - テスト: 上の再現テスト、「a spoofed contradicting fragment does not stop the source's complete ClientHello resend」（偽装した断片の後でも、全断片の再送で正しい ClientHello が完成する）、`reassembler.test.ts`「restartOnConflict starts a partial message over from a contradicting fragment」。既存の「an unassociated server reassembles same-shaped ClientHellos of two sources apart」も通る。
 - ドキュメント: `DTLS13_REASSEMBLER_OPTIONS`・`FRAGMENT_TTL_MS`・`AUTHENTICATED_FRAGMENT_TTL_MS`・`HandshakeFragmentSource` と `reassemble` の JSDoc、changelog の v0.29.4 Bug Fixes。公開 API は変わらない（`npm run doc` で生成物の差分なし）ので、`doc:check` / `test:types` は実行していない。
 - 検証（`ticket queue-command` で順に実行）: dtls `npm run type` exit 0、`npm test` 152 files / 1774 passed / 13 skipped（retry なし）。`pbt:deep --suite handshake,hybridHandshake,tamper --seeds 50` 各 50 passed、0 confirmed。webrtc の `dtlsHybridKeyExchange` / `dtls13` / `sped` / `moduleState` / `monkeyPatch` 103 passed。`npm run test:boringssl:docker` 15 passed。ルートの `npm run type` exit 0。`npm run format` で書き換えなし。ブラウザ E2E、webrtc `npm test` 全件、`test:interop-develop` は実行していない。
+
+### 7.13 受け入れテストとテストの PBT 化（2026-12-07）
+**受け入れテスト**: `packages/dtls/tests/handshake/tls13/acceptance.test.ts`（6 件、約 0.4 秒）。目的を利用者から見える振る舞いの 3 文にした。
+- 2章（重複）: 断片を範囲の上限（64）を超えて 70 回ずつ重複させる経路でも、classic / hybrid-preferred のハンドシェイクが完了し、データが往復する。
+- 2章（切断しない）: 接続中に、未完成メッセージの断片がバッファの上限（8 件）を超えて繰り返し届いても、fatal alert で切れず、データが往復する。
+- 3章: hybrid-preferred の client が、断片化された CH1 を拒否する server（classic → X25519、hybrid 優先 → HRR 経由で X25519MLKEM768）と、CH2 の先頭断片で cookie を検証するステートレスな server（X25519MLKEM768）に接続する。
+
+10 回続けて実行して 10 回とも通過した。実装を 1 か所ずつ壊して実行した結果（スクリプトで書き換え、`finally` で復元。`src` に差分が残らないことを確認）:
+
+| 壊した箇所 | 落ちたテスト |
+| --- | --- |
+| B1: 重複断片も範囲の上限に数える（旧実装の断片数の上限） | 2章（重複）classic / hybrid-preferred |
+| B2: 認証済みレコードで捨てた断片を fatal にする（旧実装の throw） | 2章（切断しない） |
+| B3: hybrid-preferred の CH1 を 2 share に戻す | 3章の 3 件 |
+| B4: CH2 の cookie を key_share の後に戻す | 3章（ステートレスな cookie server） |
+| B5: server が share のない hybrid を HRR で求めない | 3章（hybrid 優先の 2 件）、2章（重複）hybrid-preferred |
+| B1 + B2（旧実装相当） | 2章の 3 件 |
+
+修正前の `731be56bd`（一時 worktree。テストと共通ユーティリティだけを持ち込んだ）では 6 件すべてが失敗した。受け入れテストで実装の問題は見つからず、実装は変えていない。
+
+作業中、`tests/e2e/acceptance.test.ts`（別チケット 7c150f1d の受け入れテスト）を誤って上書きしたが、元の内容に戻し（差分なし）、このチケットの受け入れテストは `tests/handshake/tls13/` に置いた。
+
+**PBT 化**: このチケットで追加したテストのうち、入力の組み合わせで表せるものを property テストにした（`packages/pbt` の規約、各 `tests/pbt/suites.ts` に登録）。各 property は、該当する実装を壊すと落ちることを確かめた。
+| property | 置き換えた例示テスト | 壊して確かめた箇所（失敗した件数。seed とカバレッジ検査の合計） |
+| --- | --- | --- |
+| `dtls/tests/pbt/reassembler`（モデルとの一致: scope ごとの再構成、重複・切り直し、分割なしのメッセージ、作成時刻からの寿命、メッセージごとの寿命、食い違う新しい試行での作り直し、`size` / `bufferedBytes`） | `reassembler.test.ts` の 6 件（分割なしのメッセージが部分コピーを消す、別の境界での再送、scope、create lifetime、メッセージごとの寿命、restartOnConflict） | scope を無視 181/201、lifetimeMs を無視 125/201、作り直しなし 39/201、範囲をマージしない 32/201 |
+| `dtls/tests/pbt/keyShareGroups`（`assertDtls13KeyShareGroups` の受理条件と最初の違反、`initialKeyShareGroups` の規則） | `keyExchange.test.ts` の 4 表（initialKeyShareGroups、rejects、順序違反、部分列の受理） | 順序の検査を外す 174/201、2 share に戻す 199/201 |
+| `dtls/tests/pbt/reAck`（同じ番号で再送された datagram の再 ACK: 全番号を載せ、ACK の数は ⌈件数 / 上限⌉） | `fragment_reassembly.test.ts` の 2 件（3 件・33 件の再 ACK） | 1 回だけ sendAck 26/51、レコードごとに ACK 51/51 |
+| `webrtc/tests/pbt/spedKeyShare`（`dtlsSpedKeyShareGroups`: hybrid-preferred で SPED のトークンがあるときだけ 2 share） | `tests/transport/dtlsSpedKeyShareGroups.test.ts`（削除） | goog-sped-v1 を外す 85/201、モードを問わない 201/201 |
+
+置き換えたテスト名を参照していた `src` のリンクは property のファイルに付け替えた。PBT 化しなかったもの: 実時間・実ソケットのシナリオで、条件の組み合わせが少ないもの（cookie のアドレス結び付け、ICE restart での保持、TTL の engine テスト、再送の番号付け替え、送信元ごとの epoch 0 再構成の engine テスト、hybrid の e2e）。これらの組み合わせは既存の `hybridHandshake` / `handshake` property が実ハンドシェイクで探索している。
+- 検証（`ticket queue-command`）: dtls `npm run type` exit 0、`npm test` 156 files / 2213 passed / 13 skipped（retry なし）。`pbt:deep --suite reassembler,keyShareGroups,reAck,hybridHandshake --seeds 300` 各 300 passed、0 confirmed。webrtc `npm run type` exit 0、`spedKeyShare` / `suites.test.ts` / `dtlsHybridKeyExchange` / `moduleState` / `monkeyPatch` 248 passed、`pbt:deep --suite spedKeyShare --seeds 1000` 1000 passed。ルートの `npm run type` exit 0、`npm run format` と `lint:imports` で指摘なし。`npm run doc` で `doc/interfaces/Options.md` を再生成した。

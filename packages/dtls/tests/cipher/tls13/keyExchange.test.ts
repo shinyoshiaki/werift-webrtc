@@ -1,11 +1,9 @@
 import { prfPreMasterSecret } from "../../../src/cipher/prf";
 import {
-  assertDtls13KeyShareGroups,
   assertDtls13NamedGroups,
   createClientKeyShare,
   createServerKeyShare,
   deriveClientSharedSecret,
-  initialKeyShareGroups,
   isX25519MLKEM768Supported,
   MLKEM768_CIPHERTEXT_LENGTH,
   MLKEM768_ENCAPSULATION_KEY_LENGTH,
@@ -183,151 +181,6 @@ describe("cipher/tls13 key exchange (ECDHE / X25519MLKEM768)", () => {
       clientSecret.subarray(32).equals(server.sharedSecret.subarray(32)),
     ).toBe(true);
   });
-
-  test.each([
-    [
-      "hybrid preferred → X25519 only (the hybrid group via HelloRetryRequest)",
-      groupModes.hybridPreferred,
-      undefined,
-      [X25519],
-    ],
-    [
-      "hybrid required → hybrid only",
-      groupModes.hybridRequired,
-      undefined,
-      [X25519MLKEM768],
-    ],
-    [
-      "hybrid then P-256 → P-256 only",
-      [X25519MLKEM768, P256],
-      undefined,
-      [P256],
-    ],
-    ["classic default → X25519 only", groupModes.classic, undefined, [X25519]],
-    [
-      "X25519 before hybrid → X25519 only",
-      [X25519, X25519MLKEM768],
-      undefined,
-      [X25519],
-    ],
-    [
-      "keyShareGroups [hybrid, X25519] → both shares, in that order",
-      groupModes.hybridPreferred,
-      [X25519MLKEM768, X25519],
-      [X25519MLKEM768, X25519],
-    ],
-    [
-      "keyShareGroups [P-256] → P-256 only",
-      groupModes.hybridPreferred,
-      [P256],
-      [P256],
-    ],
-  ] as const)(
-    "initialKeyShareGroups: %s",
-    (_name, groups, keyShareGroups, expected) => {
-      // Act
-      // 最初の ClientHello に載せるグループを決める
-      const shares = initialKeyShareGroups(groups, keyShareGroups);
-
-      // Assert
-      // hybrid が先頭で従来グループが続くなら従来グループだけ、keyShareGroups があればその値
-      expect(shares).toEqual(expected);
-    },
-  );
-
-  test.each([
-    [
-      "an empty list",
-      [],
-      groupModes.hybridPreferred,
-      true,
-      /keyShareGroups: empty/,
-    ],
-    [
-      "a duplicate group",
-      [X25519, X25519],
-      groupModes.hybridPreferred,
-      true,
-      /keyShareGroups: duplicate named group 0x1d/,
-    ],
-    [
-      "a group missing from namedGroups",
-      [P256],
-      [X25519MLKEM768, X25519],
-      true,
-      /keyShareGroups: 0x17 is not in namedGroups/,
-    ],
-    [
-      "the hybrid group with the default namedGroups",
-      [X25519MLKEM768],
-      undefined,
-      true,
-      /keyShareGroups: 0x11ec is not in namedGroups/,
-    ],
-    [
-      "the hybrid group on a runtime without ML-KEM",
-      [X25519MLKEM768],
-      groupModes.hybridPreferred,
-      false,
-      /X25519MLKEM768 \(0x11ec\) needs ML-KEM-768/,
-    ],
-  ] as const)(
-    "assertDtls13KeyShareGroups rejects %s",
-    (_name, keyShareGroups, namedGroups, supported, error) => {
-      // Act / Assert
-      // 構築時の検証で明示エラーになる
-      expect(() =>
-        assertDtls13KeyShareGroups(
-          keyShareGroups,
-          namedGroups,
-          () => supported,
-        ),
-      ).toThrow(error);
-    },
-  );
-
-  test.each([
-    ["the default namedGroups reversed", [P256, X25519], undefined],
-    [
-      "X25519 before the hybrid group of hybrid-preferred",
-      [X25519, X25519MLKEM768],
-      groupModes.hybridPreferred,
-    ],
-  ] as const)(
-    "assertDtls13KeyShareGroups rejects key shares out of namedGroups order (%s)",
-    (_name, keyShareGroups, namedGroups) => {
-      // Act / Assert
-      // supported_groups (namedGroups) と逆順の key_share は RFC 8446 §4.2.8 違反なので構築時に例外
-      expect(() =>
-        assertDtls13KeyShareGroups(keyShareGroups, namedGroups, () => true),
-      ).toThrow(
-        /keyShareGroups: 0x[0-9a-f]+ comes before 0x[0-9a-f]+ in namedGroups/,
-      );
-    },
-  );
-
-  test.each([
-    [
-      "non-contiguous (hybrid, P-256)",
-      [X25519MLKEM768, P256],
-      groupModes.hybridPreferred,
-    ],
-    [
-      "contiguous (hybrid, X25519)",
-      [X25519MLKEM768, X25519],
-      groupModes.hybridPreferred,
-    ],
-    ["a single later group (P-256)", [P256], undefined],
-  ] as const)(
-    "assertDtls13KeyShareGroups accepts a subsequence of namedGroups in its order: %s",
-    (_name, keyShareGroups, namedGroups) => {
-      // Act / Assert
-      // namedGroups と同じ順序の部分列なら、間が空いていても通る
-      expect(() =>
-        assertDtls13KeyShareGroups(keyShareGroups, namedGroups, () => true),
-      ).not.toThrow();
-    },
-  );
 
   test("assertDtls13NamedGroups rejects X25519MLKEM768 on a runtime without ML-KEM", () => {
     // Arrange: ML-KEM 非対応のランタイムを模擬する検出関数
