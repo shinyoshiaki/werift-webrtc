@@ -27,6 +27,9 @@ export { createEmptyRegister } from "./registers/empty";
 export type {
   CreateMp4WebmRegisterOptions,
   Mp4WebmCodecHint,
+  Mp4WebmRegister,
+  Mp4WebmReplaceSourceOptions,
+  Mp4WebmSource,
 } from "./registers/mp4Webm";
 export { createMp4WebmRegister } from "./registers/mp4Webm";
 export type {

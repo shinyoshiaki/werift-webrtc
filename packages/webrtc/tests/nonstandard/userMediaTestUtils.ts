@@ -38,6 +38,7 @@ import {
   WebmCallback,
 } from "../../src/nonstandard";
 import { createFileMediaPlayer } from "../../src/nonstandard/userMedia";
+import { PlaybackEngine } from "../../src/nonstandard/userMedia/playbackEngine";
 import { createMp4WebmRegister, installPolyfill } from "../../src/polyfill";
 import "../../src/polyfill";
 
@@ -768,6 +769,95 @@ async function createTrackRecorder({
       await finished.promise;
       audioSubscription.unSubscribe();
       videoSubscription.unSubscribe();
+    },
+  };
+}
+
+/** The polyfill installed with one mp4/webm register. */
+export function arrangeMp4WebmRegister(
+  options: Parameters<typeof createMp4WebmRegister>[0],
+) {
+  const register = createMp4WebmRegister(options);
+  const uninstall = installPolyfill({ mediaRegister: [register] });
+  const acquired: MediaStreamTrack[] = [];
+  let uninstalled = false;
+  return {
+    register,
+    acquire: async (constraints: { audio?: boolean; video?: boolean }) => {
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      const tracks = stream.getTracks() as MediaStreamTrack[];
+      acquired.push(...tracks);
+      return {
+        audio: tracks.find(({ kind }) => kind === "audio"),
+        video: tracks.find(({ kind }) => kind === "video"),
+      };
+    },
+    cleanup: () => {
+      for (const track of acquired.splice(0)) {
+        track.stop();
+      }
+      if (!uninstalled) {
+        uninstalled = true;
+        uninstall();
+      }
+    },
+  };
+}
+
+/** Holds the next mediabunny `Input` open until `release()`. */
+export function holdNextInputOpen() {
+  const original = Input.prototype.canRead;
+  let markReached!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    markReached = resolve;
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const spy = vi
+    .spyOn(Input.prototype, "canRead")
+    .mockImplementationOnce(async function (this: Input) {
+      markReached();
+      await released;
+      return original.call(this);
+    });
+  return { reached, release, restore: () => spy.mockRestore() };
+}
+
+/** Runs `interrupt` at the first `halt()` / `launch()` of the next source switch. */
+export function interruptAtNextSwitch(interrupt: () => void) {
+  const originalLaunch = PlaybackEngine.prototype.launch;
+  const originalHalt = PlaybackEngine.prototype.halt;
+  let called = false;
+  const fire = () => {
+    if (!called) {
+      called = true;
+      interrupt();
+    }
+  };
+  const launch = vi
+    .spyOn(PlaybackEngine.prototype, "launch")
+    .mockImplementationOnce(function (
+      this: PlaybackEngine,
+      position: number | undefined,
+    ) {
+      const run = originalLaunch.call(this, position);
+      fire();
+      return run;
+    });
+  const halt = vi
+    .spyOn(PlaybackEngine.prototype, "halt")
+    .mockImplementationOnce(function (this: PlaybackEngine) {
+      const halted = originalHalt.call(this);
+      fire();
+      return halted;
+    });
+  return {
+    called: () => called,
+    restore: () => {
+      launch.mockRestore();
+      halt.mockRestore();
     },
   };
 }
