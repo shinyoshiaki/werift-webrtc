@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "DTLS 1.2 ChaCha20-Poly1305 (PR #617) レビュー解説"
   dock: right
-  baseCommit: "76060b1120eee1edfc09be9d02fad18681258d2c"
+  baseCommit: "4c43514b22423d5e463f0f5b7d75e905c1eb16b5"
 ---
 # PR #617: DTLS 1.2 の ChaCha20-Poly1305 を現在のコードベースに合わせて実装
 
@@ -50,19 +50,19 @@ PR #617 は 2026-11-26 の develop をベースにしています。その後に
 
 *図: 同じ ClientHello 起点で、PR 適用時は 3 と 5 で止まり、このブランチでは表 1 つを client の検証と server の選択の両方が引く。*
 
-suite と鍵種別の対応は [packages/dtls/src/cipher/dtls12Suites.ts:11](review-file:packages/dtls/src/cipher/dtls12Suites.ts:11) の 1 つの表にまとめました。client の検証 [packages/dtls/src/cipher/signature12.ts:165](review-file:packages/dtls/src/cipher/signature12.ts:165) と server の選択 [packages/dtls/src/flight/server/commitClientHello.ts:143](review-file:packages/dtls/src/flight/server/commitClientHello.ts:143) が同じ表を引くので、対応がずれません。
+suite と鍵種別の対応は [packages/dtls/src/cipher/dtls12Suites.ts:14](review-file:packages/dtls/src/cipher/dtls12Suites.ts:14) の 1 つの表にまとめました。client の検証 [packages/dtls/src/cipher/signature12.ts:165](review-file:packages/dtls/src/cipher/signature12.ts:165) と server の選択 [packages/dtls/src/flight/server/commitClientHello.ts:143](review-file:packages/dtls/src/flight/server/commitClientHello.ts:143) が同じ表を引くので、対応がずれません。
 
 ## 4. 主要変更
 
 | 領域 | 変更 | リンク |
 | --- | --- | --- |
 | suite 定数 | `0xCCA8` / `0xCCA9` を追加。`CipherSuiteList` は `[C02B, C02F, CCA9, CCA8]` | [packages/dtls/src/cipher/const.ts:18](review-diff:packages/dtls/src/cipher/const.ts:18) |
-| AEAD | `AeadNonceScheme`（`explicit` / `xor`）を追加。`xor` は毎回新しいバッファを作り、`write_IV` を書き換えない。`nonceExplicitLength + authTagLength` 未満のレコードは復号前に拒否 | [packages/dtls/src/cipher/suites/aead.ts:61](review-diff:packages/dtls/src/cipher/suites/aead.ts:61) |
-| 生成 | `createChaCha20Poly1305Cipher`（key 32 / fixed IV 12 / 明示 nonce 0 / tag 16 / sha256） | [packages/dtls/src/cipher/create.ts:215](review-diff:packages/dtls/src/cipher/create.ts:215) |
-| 署名の対応表 | suite → 鍵種別の表と server の優先順位を新設 | [packages/dtls/src/cipher/dtls12Suites.ts:11](review-diff:packages/dtls/src/cipher/dtls12Suites.ts:11) |
+| AEAD | `AeadNonceScheme`（`explicit` / `xor`）を追加。`xor` は毎回新しいバッファを作り、`write_IV` を書き換えない。`nonceExplicitLength + authTagLength` 未満のレコードは復号前に拒否 | [packages/dtls/src/cipher/suites/aead.ts:55](review-diff:packages/dtls/src/cipher/suites/aead.ts:55) |
+| 生成 | `createChaCha20Poly1305Cipher`（key 32 / fixed IV 12 / 明示 nonce 0 / tag 16 / sha256） | [packages/dtls/src/cipher/create.ts:221](review-diff:packages/dtls/src/cipher/create.ts:221) |
+| 署名の対応表 | suite → 鍵種別の表と server の優先順位を新設 | [packages/dtls/src/cipher/dtls12Suites.ts:14](review-diff:packages/dtls/src/cipher/dtls12Suites.ts:14) |
 | server の選択 | AES-GCM を優先し、client の提示順は見ない | [packages/dtls/src/flight/server/commitClientHello.ts:143](review-diff:packages/dtls/src/flight/server/commitClientHello.ts:143) |
 | レコード増分 | ChaCha を 16 で追加（最大値 24 は不変） | [packages/dtls/src/record/builder.ts:23](review-diff:packages/dtls/src/record/builder.ts:23) |
-| client の提示 | 直書きを `CipherSuiteList` に統一（dual CH、`classifyProbingServerHello`、1.3 engine の CH-A） | [packages/dtls/src/client.ts:942](review-diff:packages/dtls/src/client.ts:942) / [packages/dtls/src/engine/v1_3/flight/client/flight1.ts:52](review-diff:packages/dtls/src/engine/v1_3/flight/client/flight1.ts:52) |
+| client の提示 | 直書きを `CipherSuiteList` に統一（dual CH、`classifyProbingServerHello`、1.3 engine の CH-A） | [packages/dtls/src/client.ts:937](review-diff:packages/dtls/src/client.ts:937) / [packages/dtls/src/engine/v1_3/flight/client/flight1.ts:52](review-diff:packages/dtls/src/engine/v1_3/flight/client/flight1.ts:52) |
 
 ドキュメントは dtls / webrtc / ルートの README、`changelog.md`（`#617`、作成者のクレジットあり）、生成 doc を更新しています。
 
