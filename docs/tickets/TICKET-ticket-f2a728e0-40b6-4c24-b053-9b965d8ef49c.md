@@ -206,21 +206,21 @@
 
 ## 7. 完了条件
 
-- [ ] `0xCCA8` / `0xCCA9` が `CipherSuite` / `CipherSuiteList` にあり、DTLS 1.2 専用 client、dual client（`client.ts`）、1.3 engine の CH-A が同じ `CipherSuiteList` から提示する。AES-GCM が先頭のまま。
-- [ ] ChaCha の AEAD が RFC 7905 どおり（12 B の fixed IV と epoch‖seq の XOR、明示 nonce なし、16 B の tag、RFC 5246 の AAD）に実装され、共有の IV を書き換えず、多段継承や型のキャストを使っていない。
-- [ ] `signatureAlgorithmForSuite`、`DTLS12_RECORD_EXPANSION`、`classifyProbingServerHello` が ChaCha に対応し、`tests/record/builder.test.ts` が通る。
-- [ ] DTLS 1.2 server が、証明書の鍵種別ごとに AES-GCM → ChaCha の順（server の優先順位）で suite を選ぶ。4.1 の表のユニットテストで固定し、変更前は「ChaCha だけ」の行だけが失敗する（ほかの行は結果が同じ）ことを一時 worktree で確かめて記録している。
-- [ ] OpenSSL との自動テストで、werift client × `s_server`、werift server × `s_client` の両ロールで、RSA / ECDSA、相互認証、dual、SRTP の鍵の一致を含めて ChaCha で接続できる。ChaCha を先に並べる `s_client` に対して werift server が AES-GCM を選ぶ。**PR をそのまま当てた状態（またはこのチケットの変更から `signature12.ts` の対応を除いた状態）では、署名検証で失敗すること**を一時 worktree で確認し、チケットに記録している。
-- [ ] werift 同士と、Chrome / Firefox の DTLS 1.2 の E2E が通り、ブラウザが選んだ suite を記録している。
-- [ ] README（dtls / webrtc / ルートのロードマップ）、changelog（`#617` と作成者のクレジット）、JSDoc、生成 doc を更新している。
-- [ ] 検証:
-  - [ ] `cd packages/dtls && npm run type && npm test`
-  - [ ] `npm run pbt:deep --workspace packages/dtls`（必要なら `--baseline`）
-  - [ ] `npm run type` / `npm run test:small`
-  - [ ] `npm run doc:check`、`npm run build` の後に `npm run test:types --workspace import-test`
-  - [ ] `npm run e2e`、`cd e2e && npm run firefox:record`（記録を `e2e/firefox-runs/` にコミット）
-  - [ ] `npm run format`
-- [ ] PR #617 への返答（取り込み方針と、作り直した理由: develop の DTLS 1.2 ピア認証とレコード分割への対応）を利用者が確認できるよう、要点をチケットに残している。PR へのコメントやクローズは利用者の確認後に行う。
+- [x] `0xCCA8` / `0xCCA9` が `CipherSuite` / `CipherSuiteList` にあり、DTLS 1.2 専用 client、dual client（`client.ts`）、1.3 engine の CH-A が同じ `CipherSuiteList` から提示する。AES-GCM が先頭のまま。
+- [x] ChaCha の AEAD が RFC 7905 どおり（12 B の fixed IV と epoch‖seq の XOR、明示 nonce なし、16 B の tag、RFC 5246 の AAD）に実装され、共有の IV を書き換えず、多段継承や型のキャストを使っていない。
+- [x] `signatureAlgorithmForSuite`、`DTLS12_RECORD_EXPANSION`、`classifyProbingServerHello` が ChaCha に対応し、`tests/record/builder.test.ts` が通る。
+- [x] DTLS 1.2 server が、証明書の鍵種別ごとに AES-GCM → ChaCha の順（server の優先順位）で suite を選ぶ。4.1 の表のユニットテストで固定し、変更前は「ChaCha だけ」の行だけが失敗する（ほかの行は結果が同じ）ことを一時 worktree で確かめて記録している。（9.2: 失敗は「ChaCha だけ」2 行と「鍵種別の合わない AES-GCM と合う ChaCha」2 行の計 4 行。どちらも変更前は `negotiation failed` のケース）
+- [x] OpenSSL との自動テストで、werift client × `s_server`、werift server × `s_client` の両ロールで、RSA / ECDSA、相互認証、dual、SRTP の鍵の一致を含めて ChaCha で接続できる。ChaCha を先に並べる `s_client` に対して werift server が AES-GCM を選ぶ。**PR をそのまま当てた状態（またはこのチケットの変更から `signature12.ts` の対応を除いた状態）では、署名検証で失敗すること**を一時 worktree で確認し、チケットに記録している。
+- [x] werift 同士と、Chrome / Firefox の DTLS 1.2 の E2E が通り、ブラウザが選んだ suite を記録している。
+- [x] README（dtls / webrtc / ルートのロードマップ）、changelog（`#617` と作成者のクレジット）、JSDoc、生成 doc を更新している。
+- [x] 検証:
+  - [x] `cd packages/dtls && npm run type && npm test`
+  - [x] `npm run pbt:deep --workspace packages/dtls`（必要なら `--baseline`）
+  - [x] `npm run type` / `npm run test:small`（`test:small` は `packages/webrtc` の `sped.test.ts` 1 件が変更前の HEAD でも 3/3 で失敗する既存の失敗。9.5）
+  - [x] `npm run doc:check`（コミット後の HEAD `b55933808` で exit 0）、`npm run build` の後に `npm run test:types --workspace import-test`
+  - [x] `npm run e2e`、`cd e2e && npm run firefox:record`（記録を `e2e/firefox-runs/` にコミット。9.7 / 9.8）
+  - [x] `npm run format`
+- [x] PR #617 への返答（取り込み方針と、作り直した理由: develop の DTLS 1.2 ピア認証とレコード分割への対応）を利用者が確認できるよう、要点をチケットに残している。PR へのコメントやクローズは利用者の確認後に行う。（9.6。PR への投稿・クローズと `Co-authored-by` は未実施で、利用者の判断待ち）
 
 ---
 
