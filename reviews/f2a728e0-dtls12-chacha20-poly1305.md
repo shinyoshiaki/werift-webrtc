@@ -14,6 +14,18 @@ DTLS 1.2 で `0xCCA8`（ECDHE-RSA）と `0xCCA9`（ECDHE-ECDSA）の ChaCha20-Po
 
 既定の交渉結果は変えていません。client は AES-GCM を先に、ChaCha を後ろに提示します。server は鍵種別ごとに AES-GCM、ChaCha の順で選び、client の提示順は見ません。変わるのは、これまで `negotiation failed` になっていた「ChaCha だけを提示する client」が接続できるようになる点だけです。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/dtls/tests/cipher/acceptance.test.ts:51](review-file:packages/dtls/tests/cipher/acceptance.test.ts:51) は、ChaCha20-Poly1305 だけを受け付ける相手（ローカルの `openssl`）と werift の両ロールで接続できることと、既定の交渉結果が変わらないことを確かめます。
+
+| テスト | 確認すること |
+| --- | --- |
+| `(rsa\|ec) 1章: werift client が ChaCha だけの server（相互認証）と …` | `0xCCA8` / `0xCCA9` で接続、データ往復、SRTP 鍵の一致 |
+| `(rsa\|ec) 1章 / 3.2: ChaCha だけを提示する client が werift server と …` | server も ChaCha を選び、同上 |
+| `1章 / 6章: AES-128-GCM を提示する相手とは今までどおり AES-128-GCM` | werift 同士と ChaCha を先に並べた client は `0xC02F` |
+
+実行: `cd packages/dtls && npx vitest run tests/cipher/acceptance.test.ts`（約 0.3 秒、10 回連続で通過）。`src` を 6 か所（ChaCha の提示、SKE 検証の対応、server の選択 2 通り、nonce 2 通り）壊すと、どれでも 1 件以上が落ちます。変更前のリビジョンでは ChaCha の 4 件が `handshake_failure` で落ちます（詳細はチケット 10 章）。
+
 ## 2. 修正前の問題
 
 PR #617 は 2026-11-26 の develop をベースにしています。その後に入った次の 2 点を満たしていないため、PR を適用すると、ChaCha を選んだ server との接続が失敗します。

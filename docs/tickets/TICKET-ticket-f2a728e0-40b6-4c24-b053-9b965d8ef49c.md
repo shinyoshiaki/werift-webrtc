@@ -289,3 +289,34 @@
 ### 9.8 Firefox の記録（全 suite）
 - クリーンな HEAD `fa646ce91`（9.7 の変更をコミット済み）で `cd e2e && npm run firefox:record`（引数なし）: **74 passed / 0 failed / 9 skipped（29 files）**、Firefox 159.0 / Playwright 1.65.2。記録 `e2e/firefox-runs/20261207T013355Z-fa646ce91.json` をコミットした（`dtls12Cipher.test.ts` の 2 件を含む。古い記録 1 件はランナーの prune で削除）。
 - 同じ変更での Chrome: `npm run e2e` で Chrome suite 83 件（新しい 2 件を含む）、DTLS suite 41 件すべて通過。`packages/dtls` の `npm test` は 2030 件通過。
+
+---
+
+## 10. 受け入れテスト
+
+`packages/dtls/tests/cipher/acceptance.test.ts`（149 行、5 件、1 回あたり約 0.3 秒）。レビュアーはこのファイルと実行結果だけで目的の達成を確認できる。
+
+- **Before → After**: ChaCha20-Poly1305 だけを受け付ける DTLS 1.2 の相手は、werift のどちらのロールとも接続できなかった。今は `0xCCA8`（RSA）/ `0xCCA9`（ECDSA）で接続し、データが両方向に届き、SRTP の鍵（`EXTRACTOR-dtls_srtp`）が一致する。AES-128-GCM を提示する相手は今までどおり AES-128-GCM。
+- **実部品**: ローカルの `openssl s_server` / `s_client`（`-cipher` で ChaCha に限定、相互認証つき）と実 UDP ソケット。外部ネットワークは使わない。共通の準備処理は既存の `tests/utils.ts` / `tests/fixture.ts` のヘルパだけで足り、追加していない。
+
+| テスト | 確認すること |
+| --- | --- |
+| `(rsa\|ec) 1章: werift client が ChaCha だけの server（相互認証）と … で接続しデータが往復する` | werift client × `s_server -cipher <ChaCha> -Verify 1`: suite、両方向のデータ、SRTP 鍵の一致 |
+| `(rsa\|ec) 1章 / 3.2: ChaCha だけを提示する client が werift server と … で接続しデータが往復する` | `s_client -cipher <ChaCha> -cert/-key` × werift server（`certificateRequest: true`）: 同上 |
+| `1章 / 6章: AES-128-GCM を提示する相手とは今までどおり AES-128-GCM` | werift 同士、ChaCha を先に並べた `s_client` × werift server が `0xC02F` |
+
+### 10.1 安定性と検出力
+- 10 回連続で 5/5 通過（`--retry=0`）。
+- 1 か所ずつ `src` を壊して実行（スクリプトで書き換え、`finally` で復元。実行後 `git status` で `src` に差分なし）:
+
+| 壊した箇所 | 落ちた件 |
+| --- | --- |
+| M1 `CipherSuiteList` から ChaCha を外す（client が提示しない） | client 2 件、server 2 件 |
+| M2 `signatureAlgorithmForSuite` が ChaCha を知らない（PR #617 をそのまま当てた状態） | client 2 件 |
+| M3 server が AES-GCM しか選ばない（3.2 の案 A） | server 2 件 |
+| M4 server が client の提示順で選ぶ（3.2 の案 C） | 「今までどおり AES-128-GCM」1 件 |
+| M5 nonce に sequence_number を XOR しない | client 2 件、server 2 件 |
+| M6 ChaCha に RFC 5288 の明示 nonce 方式を使う | client 2 件、server 2 件 |
+
+- 変更前のリビジョン `49ae6a01c`（一時 worktree、テストと `tests/utils.ts` / `tests/fixture.ts` だけをコピー）: ChaCha の 4 件が `handshake_failure` で失敗し、「今までどおり AES-128-GCM」の 1 件は通過する（既定の交渉結果が変わっていないことの裏付け）。
+- 仕様との食い違いはなく、Assert は緩めていない。`cd packages/dtls && npm run type && npm test`: 162 files / 2474 tests 通過。
