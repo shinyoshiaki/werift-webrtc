@@ -29,7 +29,7 @@ Use the browser-compatible `RTCPeerConnection` API when you want to build quickl
 - **Packet-oriented media control** — send and receive RTP directly, making werift a natural fit for SFUs, recorders, relays, gateways, bots, test peers, and custom media pipelines.
 - **Modern server connectivity** — ICE-Lite, ICE restart, ICE-TCP, and TURN over UDP, TCP, and TLS are implemented in the TypeScript stack.
 - **Modular protocol packages** — use the full PeerConnection stack or focused ICE, DTLS, SCTP, RTP, and STUN/TURN server packages.
-- **Interoperability evidence at multiple levels** — Chromium-focused E2E coverage, a Firefox E2E suite run locally with committed run records, community-reported Safari interoperability, and independent `sipsorcery/webrtc-interop` matrices.
+- **Interoperability evidence at multiple levels** — Chromium-focused E2E coverage, a Firefox E2E suite run in CI (with run records), community-reported Safari interoperability, and independent `sipsorcery/webrtc-interop` matrices.
 - **Inspectable and extensible** — instrument RTP/RTCP, experiment with congestion logic, inspect transport state, or modify protocol behavior without crossing a native boundary.
 
 ## Install
@@ -130,7 +130,7 @@ DTLS and SRTP share the ICE transport, but media is **not tunneled through DTLS*
 | **Bandwidth estimation** | Sender-side estimator driven by Transport-Wide CC feedback |
 | **Statistics** | Browser-compatible `getStats()` report model for RTP, transport, ICE, codec, certificate, DataChannel, and related stats |
 | **Recording** | Nonstandard `MediaRecorder` / WebM writer paths for Opus, VP8, VP9, H.264, and AV1 tracks; Ogg Opus (`.ogg` / `.opus`, or `format: "ogg"` for `stream`) for a single Opus audio track |
-| **Nonstandard media** | MP4/WebM file playback via mediabunny plus configurable/dummy media-device sources |
+| **Nonstandard media** | MP4/WebM file playback via mediabunny (seekable, remote-controlled `createRemoteMediaPlayer`), plus configurable/dummy media-device sources |
 | **RTP processing** | Jitter buffer, RED encoder/decoder, DTX, NACK, lip sync, and other packet processors |
 
 > werift's core strength is WebRTC transport, negotiation, and media-packet control. Device capture, rendering, and general-purpose transcoding remain application concerns; optional nonstandard helpers cover selected server-side media sources and sinks.
@@ -145,7 +145,7 @@ A separate SFU project built with werift is available at [node-sfu](https://gith
 
 ### Recording and media ingestion
 
-Record incoming WebRTC media or connect RTP to your existing storage/transcoding pipeline. See [`examples/save_to_disk`](./examples/save_to_disk) and the nonstandard recorder APIs.
+Record incoming WebRTC media or connect RTP to your existing storage/transcoding pipeline. See [`examples/save_to_disk`](./examples/save_to_disk) and the nonstandard recorder APIs. To play a recording back to a peer, `createRemoteMediaPlayer` (`werift/nonstandard`) sends an MP4 / WebM file as `MediaStreamTrack`s and seeks to the key frame at or before a position your control plane asks for; see [`examples/mediachannel/remote_player`](./examples/mediachannel/remote_player).
 
 ### Gateways and protocol bridges
 
@@ -182,7 +182,7 @@ Interoperability is validated at more than one level.
 
 The repository contains browser E2E tooling and Chromium-focused coverage, including scenarios for ICE-Lite, ICE-TCP, and TURN relay over UDP/TCP/TLS. CI runs this suite against Chrome.
 
-The same suite also runs against Firefox (Playwright's Firefox build), locally rather than in CI: `cd e2e && npm run firefox:record` runs it and saves a run record with the tested commit, and the records are committed under [`e2e/firefox-runs/`](e2e/firefox-runs/README.md). Tests that cannot pass in Firefox are skipped there with a stated reason: known werift issues that Firefox exposes (each linked to a ticket), and scenarios Firefox does not support (H.264 in Playwright's Firefox, Chrome-only encoded streams for RED, TURNS to an IP address with a self-signed certificate).
+The same suite also runs against Firefox (Playwright's Firefox build) in the CI job `firefox-e2e`, which uploads a run record with the tested commit as an artifact. Locally, `cd e2e && npm run firefox:record` runs it and saves the record under [`e2e/firefox-runs/`](e2e/firefox-runs/README.md). Tests that cannot pass in Firefox are skipped there only for scenarios Firefox does not support, each with a stated reason: H.264 in Playwright's Firefox, Chrome-only encoded streams for RED, TURNS to an IP address with a self-signed certificate, ICE renomination, and selection changes after Firefox's ICE stream completed (candidates trickled after it, a lower-priority nomination).
 
 **Safari interoperability is community-verified.** Community users have reported using werift extensively with Safari; see [Issue #346](https://github.com/shinyoshiaki/werift-webrtc/issues/346). Safari is not currently part of the repository's automated browser E2E matrix, so this is presented as community validation rather than a CI guarantee.
 
@@ -206,6 +206,7 @@ The [`examples`](./examples) directory contains runnable examples for high-level
 | --- | --- |
 | [`examples/datachannel`](./examples/datachannel) | DataChannel offer/answer and messaging |
 | [`examples/mediachannel`](./examples/mediachannel) | Sending and receiving WebRTC media (`installPolyfill` + `getUserMedia` for RTP ingest) |
+| [`examples/mediachannel/remote_player`](./examples/mediachannel/remote_player) | Playing a recorded file to a browser with `createRemoteMediaPlayer`; seek / play / pause over a DataChannel |
 | [`examples/save_to_disk`](./examples/save_to_disk) | Recording encoded WebRTC media |
 | [`examples/turn-loopback`](./examples/turn-loopback) | HTTPS + TURN/TLS multiplexed loopback and Chromium E2E |
 | [`examples/interop`](./examples/interop) | Local interoperability peers (`installPolyfill` for RTP ingest) |

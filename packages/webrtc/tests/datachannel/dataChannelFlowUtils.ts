@@ -1,4 +1,8 @@
-import { DataChunk, parsePacket } from "../../../sctp/src/chunk";
+import {
+  DataChunk,
+  ForwardTsnChunk,
+  parsePacket,
+} from "../../../sctp/src/chunk";
 import {
   type RTCDataChannel,
   type RTCDataChannelMessageData,
@@ -75,9 +79,10 @@ export function injectDataLoss(
 ) {
   const lower = pc.sctpTransport!.sctp.transport;
   const send = lower.send.bind(lower);
-  const loss = { enabled: true, dataPackets: 0, dropped: 0 };
+  const loss = { enabled: true, dataPackets: 0, dropped: 0, forwardTsns: 0 };
   (lower as { send: (packet: Buffer) => Promise<void> }).send = (packet) => {
     const [, , , chunks] = parsePacket(packet);
+    if (chunks.some((c) => c instanceof ForwardTsnChunk)) loss.forwardTsns++;
     if (chunks.some((c) => c instanceof DataChunk)) {
       const index = loss.dataPackets++;
       if (loss.enabled && drop(index)) {

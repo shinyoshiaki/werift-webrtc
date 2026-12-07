@@ -28,6 +28,22 @@ PeerConfig.dtlsHandshakeValidation (DTLS 1.2 handshake validation).
 
 ***
 
+### maxEarlyAppDataBytes?
+
+> `optional` **maxEarlyAppDataBytes?**: `number`
+
+PeerConfig.dtls.maxEarlyAppDataBytes (pre-authentication app data).
+
+***
+
+### maxEarlyAppDataRecords?
+
+> `optional` **maxEarlyAppDataRecords?**: `number`
+
+PeerConfig.dtls.maxEarlyAppDataRecords (pre-authentication app data).
+
+***
+
 ### protocolVersions?
 
 > `optional` **protocolVersions?**: readonly [`DtlsVersion`](../enumerations/DtlsVersion.md)[]

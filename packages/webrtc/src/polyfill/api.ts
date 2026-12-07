@@ -27,6 +27,9 @@ export { createEmptyRegister } from "./registers/empty";
 export type {
   CreateMp4WebmRegisterOptions,
   Mp4WebmCodecHint,
+  Mp4WebmRegister,
+  Mp4WebmReplaceSourceOptions,
+  Mp4WebmSource,
 } from "./registers/mp4Webm";
 export { createMp4WebmRegister } from "./registers/mp4Webm";
 export type {
@@ -37,4 +40,6 @@ export {
   createEncodedBinaryRegister,
   createRtpRtcpRegister,
 } from "./registers/rtpRtcp";
+export type { PolyfillTarget, PolyfillTargetOptions } from "./targets";
+export { PolyfillTargets } from "./targets";
 export { WeriftOverconstrainedError as OverconstrainedError };

@@ -4,8 +4,11 @@ import {
   randomBytes,
   verify,
 } from "crypto";
+import { readFileSync } from "fs";
+import { join } from "path";
 import type { Address, Transport } from "../../common/src";
-import { type DtlsAlert, DtlsClient, DtlsServer } from "../src";
+import { UdpTransport } from "../../common/src";
+import { type DtlsAlert, DtlsAlertError, DtlsClient, DtlsServer } from "../src";
 import {
   CipherSuite,
   CurveType,
@@ -14,12 +17,20 @@ import {
   SignatureAlgorithm,
   signatures,
 } from "../src/cipher/const";
+import { SessionType } from "../src/cipher/suites/abstract";
+import {
+  type CertificateNameAttribute,
+  createSelfSignedCertificatePem,
+} from "../src/context/certificate";
 import { CipherContext } from "../src/context/cipher";
+import { DtlsContext } from "../src/context/dtls";
+import { TransportContext } from "../src/context/transport";
 import { HandshakeType } from "../src/handshake/const";
 import { EllipticCurves } from "../src/handshake/extensions/ellipticCurves";
 import { Signature } from "../src/handshake/extensions/signature";
 import { Alert } from "../src/handshake/message/alert";
 import { ClientHello } from "../src/handshake/message/client/hello";
+import { ServerHelloVerifyRequest } from "../src/handshake/message/server/helloVerifyRequest";
 import { ServerKeyExchange } from "../src/handshake/message/server/keyExchange";
 import { DtlsRandom } from "../src/handshake/random";
 import { createPlaintext } from "../src/record/builder";
@@ -29,7 +40,7 @@ import { DtlsPlaintext } from "../src/record/message/plaintext";
 import type { HandshakeReassembler } from "../src/record/message/reassembler";
 import { parsePacket } from "../src/record/receive";
 import type { Options } from "../src/socket";
-import { certPem, keyPem } from "./fixture";
+import { certPem, ecdsaP256CertPem, ecdsaP256KeyPem, keyPem } from "./fixture";
 
 /**Transport that records every sent datagram instead of using a real socket */
 export class RecordingTransport implements Transport {
@@ -316,6 +327,8 @@ export class PairedTransport implements Transport {
   impair?: (data: Buffer, index: number) => Buffer[];
   /** With {@link impair}: deliver the datagrams of one tick in reverse order. */
   reverseOrder = false;
+  /** One-way latency: deliver each datagram this many ms after it was sent. */
+  delayMs = 0;
   onData: (data: Buffer, addr: Address) => void = () => {};
   private impairedCount = 0;
   private pending?: Buffer[];
@@ -334,9 +347,11 @@ export class PairedTransport implements Transport {
         this.deliverImpaired(peer, this.impair(data, this.impairedCount++));
         return;
       }
-      setImmediate(() => {
+      const deliver = () => {
         if (!peer.closed) peer.onData(data, this.address);
-      });
+      };
+      if (this.delayMs > 0) setTimeout(deliver, this.delayMs);
+      else setImmediate(deliver);
     }
   };
 
@@ -418,6 +433,42 @@ export const sentRecords = (datagrams: Buffer[]) =>
       fragment: packet.fragment,
     })),
   );
+
+/** Sent records without sequence numbers (a resend repeats them with new numbers). */
+export const recordsWithoutSequence = (datagrams: Buffer[]) =>
+  sentRecords(datagrams).map(({ contentType, epoch, fragment }) => ({
+    contentType,
+    epoch,
+    fragment: fragment.toString("hex"),
+  }));
+
+export const sentRecordNumbers = (datagrams: Buffer[]) =>
+  sentRecords(datagrams).map(
+    ({ epoch, sequenceNumber }) => `${epoch}:${sequenceNumber}`,
+  );
+
+/** Anti-replay window of the receiving peer (RFC 6347 §4.1.2.6, as OpenSSL / BoringSSL); `lose` drops datagrams before it. */
+export const createReplayWindowImpairment = (
+  lose: (data: Buffer, index: number) => boolean = () => false,
+) => {
+  const received = new Set<string>();
+  const discarded: string[] = [];
+  const impair = (data: Buffer, index: number) => {
+    if (lose(data, index)) return [];
+    const kept = parsePacket(data).filter((packet) => {
+      const { epoch, sequenceNumber } = packet.recordLayerHeader;
+      const key = `${epoch}:${sequenceNumber}`;
+      if (received.has(key)) {
+        discarded.push(key);
+        return false;
+      }
+      received.add(key);
+      return true;
+    });
+    return kept.length ? [Buffer.concat(kept.map((p) => p.serialize()))] : [];
+  };
+  return { impair, discarded };
+};
 
 /**
  * One alert record carrying several alerts (RFC 5246 §6.2.1 lets a record
@@ -523,4 +574,397 @@ export const createRefragmentingImpairment = ({
           return duplicate ? [record, record] : [record];
         });
     });
+};
+
+/** On-path MITM: `mutate` rewrites (or drops, `undefined`) each unfragmented epoch-0 handshake message of `msgType`. */
+export const createHandshakeTamper = ({
+  msgType,
+  mutate,
+}: {
+  msgType: number;
+  mutate: (body: Buffer) => Buffer | undefined;
+}) => {
+  return (data: Buffer): Buffer[] =>
+    parsePacket(data).flatMap((packet) => {
+      const { contentType, epoch, sequenceNumber } = packet.recordLayerHeader;
+      if (contentType !== ContentType.handshake || epoch !== 0) {
+        return [packet.serialize()];
+      }
+      const out: Buffer[] = [];
+      for (let start = 0; start < packet.fragment.length; ) {
+        const handshake = FragmentedHandshake.deSerialize(
+          packet.fragment.subarray(start),
+        );
+        start += 12 + handshake.fragment_length;
+        if (
+          handshake.msg_type !== msgType ||
+          handshake.fragment_length !== handshake.length
+        ) {
+          out.push(createHandshakeRecord(handshake, { epoch, sequenceNumber }));
+          continue;
+        }
+        const body = mutate(Buffer.from(handshake.fragment));
+        if (!body) continue;
+        out.push(
+          createHandshakeRecord(
+            new FragmentedHandshake(
+              handshake.msg_type,
+              body.length,
+              handshake.message_seq,
+              0,
+              body.length,
+              body,
+            ),
+            { epoch, sequenceNumber },
+          ),
+        );
+      }
+      return out;
+    });
+};
+
+export const flipByte = (buf: Buffer, index: number) => {
+  const copy = Buffer.from(buf);
+  const i = index < 0 ? copy.length + index : index;
+  copy[i] ^= 0x01;
+  return copy;
+};
+
+export const certificateOptions = (type: "ec" | "rsa") =>
+  type === "rsa"
+    ? {
+        cert: certPem,
+        key: keyPem,
+        signatureHash: {
+          hash: HashAlgorithm.sha256_4,
+          signature: SignatureAlgorithm.rsa_1,
+        },
+      }
+    : {
+        cert: ecdsaP256CertPem,
+        key: ecdsaP256KeyPem,
+        signatureHash: {
+          hash: HashAlgorithm.sha256_4,
+          signature: SignatureAlgorithm.ecdsa_3,
+        },
+      };
+
+export const mismatchedKeyPem = (type: "ec" | "rsa") =>
+  createCertificateKeyPair(type).privateKey.export({
+    type: "pkcs8",
+    format: "pem",
+  }) as string;
+
+export const observeDtlsPair = (pair: ReturnType<typeof createDtlsPair>) => {
+  const seen = {
+    clientConnected: false,
+    serverConnected: false,
+    clientErrors: [] as Error[],
+    serverErrors: [] as Error[],
+    clientData: [] as Buffer[],
+    serverData: [] as Buffer[],
+  };
+  pair.client.onConnect.subscribe(() => {
+    seen.clientConnected = true;
+  });
+  pair.server.onConnect.subscribe(() => {
+    seen.serverConnected = true;
+  });
+  pair.client.onError.subscribe((e) => seen.clientErrors.push(e));
+  pair.server.onError.subscribe((e) => seen.serverErrors.push(e));
+  pair.client.onData.subscribe((d) => seen.clientData.push(d));
+  pair.server.onData.subscribe((d) => seen.serverData.push(d));
+  return seen;
+};
+
+/** The only error, when it is a local DtlsAlertError; otherwise undefined. */
+export const localAlert = (errors: Error[]) => {
+  const alerts = errors.filter(
+    (e): e is DtlsAlertError =>
+      e instanceof DtlsAlertError && e.source === "local",
+  );
+  return alerts.length === 1 && errors.length === 1 ? alerts[0] : undefined;
+};
+
+/** CCS or an epoch>0 handshake record (Finished); not application data / alerts. */
+export const isFlight6Datagram = (data: Buffer) =>
+  parsePacket(data).some(
+    (p) =>
+      p.recordLayerHeader.contentType === ContentType.changeCipherSpec ||
+      (p.recordLayerHeader.contentType === ContentType.handshake &&
+        p.recordLayerHeader.epoch > 0),
+  );
+
+/** Emulates a peer that sends each record alone (werift before flight packing); install after any `send` interception. */
+export const sendEachRecordAlone = (transport: { send: Transport["send"] }) => {
+  const send = transport.send;
+  transport.send = async (data: Buffer, ...rest: unknown[]) => {
+    const records: Buffer[] = [];
+    for (let offset = 0; offset + 13 <= data.length; ) {
+      const end = offset + 13 + data.readUInt16BE(offset + 11);
+      records.push(data.subarray(offset, end));
+      offset = end;
+    }
+    await Promise.all(records.map((record) => (send as any)(record, ...rest)));
+  };
+};
+
+export const isChangeCipherSpecDatagram = (data: Buffer) =>
+  parsePacket(data).some(
+    (p) => p.recordLayerHeader.contentType === ContentType.changeCipherSpec,
+  );
+
+export const createTestDtls12ClientHello = () =>
+  new ClientHello(
+    { major: 254, minor: 253 },
+    new DtlsRandom(),
+    Buffer.alloc(0),
+    Buffer.alloc(0),
+    [0xc02f],
+    [0],
+    [],
+  );
+
+/** Client DtlsContext in flight 1 whose Flight3 loop ends after its first send; `sent` records every datagram. */
+export const arrangeFlight3Client = async ({
+  sentClientHello = false,
+  dualStackCookieClientHello,
+}: {
+  sentClientHello?: boolean;
+  /** State after a dual-stack Flight1 sent its cookie ClientHello (message_seq 0) from `firstRecord`. */
+  dualStackCookieClientHello?: {
+    cookieFill: number;
+    firstClientHelloRecords: number[];
+    firstRecord: number;
+  };
+} = {}) => {
+  const transport = await UdpTransport.init("udp4");
+  transport.rinfo = { address: "127.0.0.1", port: 9 } as any;
+  const sent: Buffer[] = [];
+  transport.send = async (buf: Buffer) => {
+    sent.push(Buffer.from(buf));
+  };
+  const dtls = new DtlsContext({ transport } as any, SessionType.CLIENT);
+  dtls.flight = 1;
+  dtls.flightSleep = async () => {
+    dtls.flight = 5;
+  };
+  const hello = createTestDtls12ClientHello();
+  if (sentClientHello) {
+    hello.messageSeq = 0;
+    dtls.sequenceNumber = 1;
+  }
+  if (dualStackCookieClientHello) {
+    hello.messageSeq = 0;
+    hello.cookie = Buffer.alloc(20, dualStackCookieClientHello.cookieFill);
+    dtls.cookie = hello.cookie;
+    dtls.sequenceNumber = 1;
+    for (const seq of dualStackCookieClientHello.firstClientHelloRecords) {
+      dtls.clientHelloRecordSequences.add(seq);
+    }
+    dtls.clientHelloRecordSequences.add(dualStackCookieClientHello.firstRecord);
+    dtls.cookieClientHelloFirstRecordSequence =
+      dualStackCookieClientHello.firstRecord;
+    dtls.continueRecordSequenceFrom(
+      0,
+      dualStackCookieClientHello.firstRecord + 1,
+    );
+  }
+  dtls.lastFlight = [hello] as any;
+  return {
+    transport,
+    sent,
+    dtls,
+    hello,
+    udp: new TransportContext(transport),
+    hvr: (fill: number) =>
+      new ServerHelloVerifyRequest(
+        { major: 254, minor: 253 },
+        Buffer.alloc(20, fill),
+      ),
+  };
+};
+
+export const waitUntil = async (condition: () => boolean, timeoutMs = 5000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (condition()) return true;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  return condition();
+};
+
+/** Tags every received datagram with `rxGeneration: current()`; call after the socket installed `onData`. */
+export const deliverWithRxGeneration = (
+  transport: PairedTransport,
+  current: () => number,
+) => {
+  const deliver = transport.onData as (
+    data: Buffer,
+    addr: Address,
+    meta?: { rxGeneration?: number },
+  ) => void;
+  transport.onData = ((
+    data: Buffer,
+    addr: Address,
+    meta?: { rxGeneration?: number },
+  ) => deliver(data, addr, meta ?? { rxGeneration: current() })) as any;
+  return {
+    inject: (data: Buffer, rxGeneration: number) =>
+      deliver(data, transport.peer?.address, { rxGeneration }),
+  };
+};
+
+/** RSA certificate (2.5 KB DER) larger than one DTLS 1.2 handshake fragment. */
+export const largeCertificateOptions = () => ({
+  cert: readFileSync(join(__dirname, "../assets/large_cert.pem"), "utf8"),
+  key: readFileSync(join(__dirname, "../assets/large_key.pem"), "utf8"),
+  signatureHash: {
+    hash: HashAlgorithm.sha256_4,
+    signature: SignatureAlgorithm.rsa_1,
+  },
+});
+
+export const rsaCertificateOptionsOfSize = (bits: number) => {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+    modulusLength: bits,
+  });
+  const notBefore = new Date();
+  const cert = createSelfSignedCertificatePem({
+    publicKey,
+    privateKey,
+    signatureAlgorithm: "rsa-sha256",
+    name: [["CN", `werift-rsa-${bits}`]],
+    notBefore,
+    notAfter: new Date(notBefore.getTime() + 24 * 60 * 60 * 1000),
+  });
+  return {
+    cert,
+    key: privateKey.export({ type: "pkcs8", format: "pem" }) as string,
+    signatureHash: {
+      hash: HashAlgorithm.sha256_4,
+      signature: SignatureAlgorithm.rsa_1,
+    },
+  };
+};
+
+/** ECDSA P-256 certificate whose DER exceeds one plaintext record (2^14 bytes). */
+export const hugeCertificateOptions = () => {
+  const { publicKey, privateKey } = createCertificateKeyPair("ec");
+  const notBefore = new Date();
+  const cert = createSelfSignedCertificatePem({
+    publicKey,
+    privateKey,
+    signatureAlgorithm: "ecdsa-sha256",
+    name: Array.from(
+      { length: 300 },
+      (_, i) =>
+        ["O", `werift-huge-certificate-${i}-${"x".repeat(40)}`] as const,
+    ) as [CertificateNameAttribute, string][],
+    notBefore,
+    notAfter: new Date(notBefore.getTime() + 24 * 60 * 60 * 1000),
+  });
+  return {
+    cert,
+    key: privateKey.export({ type: "pkcs8", format: "pem" }) as string,
+    signatureHash: {
+      hash: HashAlgorithm.sha256_4,
+      signature: SignatureAlgorithm.ecdsa_3,
+    },
+  };
+};
+
+/** Deterministic loss pattern: drops about `rate` of the datagrams (seeded LCG). */
+export const seededLoss = (rate: number, seed: number) => {
+  let state = seed >>> 0 || 1;
+  return () => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return state / 2 ** 32 < rate;
+  };
+};
+
+export const carriesClientHelloOnly = (data: Buffer) => {
+  const records = parsePacket(data);
+  return (
+    records.length === 1 &&
+    records[0].recordLayerHeader.contentType === ContentType.handshake &&
+    records[0].recordLayerHeader.epoch === 0 &&
+    records[0].fragment[0] === HandshakeType.client_hello_1
+  );
+};
+
+/** Violations of: datagram ≤ `maxDatagram`, record plaintext ≤ 2^14, unique epoch / sequence number. */
+export const wireInvariantViolations = (
+  datagrams: Buffer[],
+  maxDatagram: number,
+) => {
+  const violations: string[] = [];
+  for (const d of datagrams) {
+    if (d.length > maxDatagram && !carriesClientHelloOnly(d)) {
+      violations.push(`datagram ${d.length} bytes`);
+    }
+  }
+  for (const r of sentRecords(datagrams)) {
+    if (r.epoch === 0 && r.fragment.length > 2 ** 14) {
+      violations.push(`plaintext record ${r.fragment.length} bytes`);
+    }
+  }
+  const numbers = sentRecordNumbers(datagrams);
+  const seen = new Set<string>();
+  for (const n of numbers) {
+    if (seen.has(n)) violations.push(`record number ${n} reused`);
+    seen.add(n);
+  }
+  return violations;
+};
+
+/** Plaintext (epoch 0) handshake type of a single-record datagram, or -1. */
+export const plaintextHandshakeType = (record: Buffer) => {
+  const [p] = parsePacket(record);
+  return p.recordLayerHeader.contentType === ContentType.handshake &&
+    p.recordLayerHeader.epoch === 0
+    ? FragmentedHandshake.deSerialize(p.fragment).msg_type
+    : -1;
+};
+
+/** Captures the server's Flight4 records after its HelloVerifyRequest until `release()`; `deliver(type)` hands one to the client. */
+export const captureServerFlight4 = (
+  pair: ReturnType<typeof createDtlsPair>,
+) => {
+  const captured: Buffer[] = [];
+  let capturing = true;
+  pair.serverTransport.impair = (data) => {
+    const records = parsePacket(data).map((p) => p.serialize());
+    if (
+      !capturing ||
+      records.some(
+        (r) =>
+          plaintextHandshakeType(r) === HandshakeType.hello_verify_request_3,
+      )
+    ) {
+      return [data];
+    }
+    captured.push(...records);
+    return [];
+  };
+  const deliverToClient = pair.clientTransport.onData;
+  return {
+    captured,
+    /** Resolves once the whole Flight4 (up to ServerHelloDone) was captured. */
+    complete: () =>
+      waitUntil(() =>
+        captured.some(
+          (r) =>
+            plaintextHandshakeType(r) === HandshakeType.server_hello_done_14,
+        ),
+      ),
+    deliver: (type: number) => {
+      const record = captured.find((r) => plaintextHandshakeType(r) === type);
+      if (!record) throw new Error(`no captured handshake type ${type}`);
+      deliverToClient(record, pair.serverTransport.address);
+    },
+    release: () => {
+      capturing = false;
+    },
+  };
 };

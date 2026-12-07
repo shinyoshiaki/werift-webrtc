@@ -18,7 +18,7 @@ import { DEFAULT_MAX_MESSAGE_SIZE, RTCSctpTransport } from "./transport/sctp";
 
 const log = debug("werift:packages/webrtc/src/transport/sctpManager.ts");
 
-/** The SCTP binding of a PeerConnection, for a negotiation rollback baseline. */
+/** The SCTP binding of a PeerConnection, for a negotiation rollback baseline. @internal */
 export type SctpNegotiationState = ReturnType<
   SctpTransportManager["snapshotNegotiationState"]
 >;
@@ -212,7 +212,7 @@ export class SctpTransportManager {
     return this.applicationOwned.has(transport);
   }
 
-  /** Internal: the SCTP binding a negotiation may change, for a rollback baseline. */
+  /** The SCTP binding a negotiation may change, for a rollback baseline. @internal */
   snapshotNegotiationState() {
     const transport = this.sctpTransport;
     return {
@@ -225,7 +225,7 @@ export class SctpTransportManager {
     };
   }
 
-  /** Internal: return to a negotiation baseline taken by `snapshotNegotiationState`. */
+  /** Return to a negotiation baseline taken by `snapshotNegotiationState`. @internal */
   async restoreNegotiationState(state: SctpNegotiationState) {
     const current = this.sctpTransport;
     const added = current !== state.transport ? current : undefined;
@@ -290,6 +290,7 @@ export class SctpTransportManager {
    * Internal: an SCTP transport that no description bound yet goes back to
    * the MID / m-line index of `state` (see TransceiverManager's
    * `revertUnappliedAssociations`).
+   * @internal
    */
   revertUnappliedAssociation(state: SctpNegotiationState) {
     const transport = this.sctpTransport;

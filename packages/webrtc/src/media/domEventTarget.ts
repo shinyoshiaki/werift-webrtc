@@ -229,6 +229,7 @@ function suppressPreventDefault(event: Event) {
   }
   const own = Object.getOwnPropertyDescriptor(event, "preventDefault");
   try {
+    // Allowed monkey-patch (root AGENTS.md): DOM passive listener semantics.
     Object.defineProperty(event, "preventDefault", {
       configurable: true,
       value: noop,
@@ -238,8 +239,10 @@ function suppressPreventDefault(event: Event) {
   }
   return () => {
     if (own) {
+      // Allowed monkey-patch (root AGENTS.md): restores the DOM event.
       Object.defineProperty(event, "preventDefault", own);
     } else {
+      // Allowed monkey-patch (root AGENTS.md): restores the DOM event.
       delete (event as { preventDefault?: unknown }).preventDefault;
     }
   };

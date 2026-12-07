@@ -4,13 +4,20 @@ import { createPreAuthEarlyDataBuffer } from "../../../dtls/src/internal";
 export class InboundApplicationGate {
   private authenticated = false;
   private aborted = false;
-  private buffer = createPreAuthEarlyDataBuffer();
+  private buffer: ReturnType<typeof createPreAuthEarlyDataBuffer>;
   private retiredDroppedPackets = 0;
   private retiredDroppedBytes = 0;
   private readonly deliver: (data: Buffer) => void;
+  /** `PeerConfig.dtls.maxEarlyAppDataRecords` / `Bytes` (undefined = default). */
+  private readonly limits: { maxRecords?: number; maxBytes?: number };
 
-  constructor(deliver: (data: Buffer) => void) {
+  constructor(
+    deliver: (data: Buffer) => void,
+    limits: { maxRecords?: number; maxBytes?: number } = {},
+  ) {
     this.deliver = deliver;
+    this.limits = limits;
+    this.buffer = createPreAuthEarlyDataBuffer(limits);
   }
 
   /** Read-only snapshot source for stats; instance may rotate on restart. */
@@ -88,7 +95,7 @@ export class InboundApplicationGate {
     this.authenticated = false;
     this.aborted = false;
     // dispose 済みの buffer は復活できないため新世代用に作り直す。
-    this.buffer = createPreAuthEarlyDataBuffer();
+    this.buffer = createPreAuthEarlyDataBuffer(this.limits);
   }
 
   /**

@@ -1,4 +1,9 @@
+import {
+  CLIENT_SENT_NO_CERTIFICATE,
+  HandshakeVerificationError,
+} from "./cipher/signature12";
 import { SessionType } from "./cipher/suites/abstract";
+import { DTLS12_MAX_RECORD_SEQUENCE } from "./context/dtls";
 import { Dtls13Connection } from "./engine/v1_3/connection";
 import { commitClientHelloToAssociation } from "./flight/server/commitClientHello";
 import { flight2 } from "./flight/server/flight2";
@@ -222,6 +227,11 @@ export class DtlsServer extends DtlsSocket {
 
   private flight6?: Flight6;
 
+  /** @internal */
+  protected resetLegacy12RoleHandshake(): void {
+    this.flight6 = undefined;
+  }
+
   /**
    * Peer binding of a DTLS 1.2 HelloVerifyRequest cookie. With an
    * authenticated single-peer transport (WebRTC over ICE) the transport path
@@ -239,10 +249,14 @@ export class DtlsServer extends DtlsSocket {
     assembled: FragmentedHandshake[],
     peer?: Address,
     meta?: DatagramRxMeta,
+    recordSequence?: number,
   ) => {
     if (this.engine13) return;
     const rxGeneration = meta?.rxGeneration;
+    // Test: tests/e2e/self12_peer_auth_renegotiation.test.ts "Finished waiting for a missing CertificateVerify (the client flight wait is aborted)"
+    const ownsHandshake = this.captureLegacy12Handshake();
     const isActive = () =>
+      ownsHandshake() &&
       !this.associationTornDown &&
       !this.engine13 &&
       this.isCurrentRxGeneration(rxGeneration);
@@ -326,7 +340,11 @@ export class DtlsServer extends DtlsSocket {
               // only when the peer is authenticated (UDP pin after cookie,
               // or ICE / authenticated-single-peer). Pre-auth UDP must not
               // DoS the listening server.
-              await this.sendPlaintextAlert(AlertDesc.ProtocolVersion, replyTo);
+              await this.sendPlaintextAlert(
+                AlertDesc.ProtocolVersion,
+                replyTo,
+                this.dtls.clientHelloCommitted ? undefined : recordSequence,
+              );
               if (!isActive()) return;
               if (this.hasAssociationPeerAuth()) {
                 this.reportLegacy12Fatal(
@@ -359,6 +377,7 @@ export class DtlsServer extends DtlsSocket {
                 replyTo,
                 handshake.message_seq,
                 this.cookiePeerKey(replyTo),
+                recordSequence,
               );
             } else {
               // Cookie must bind source address + ClientHello parameters
@@ -395,6 +414,7 @@ export class DtlsServer extends DtlsSocket {
                   replyTo,
                   handshake.message_seq,
                   peerKey,
+                  recordSequence,
                 );
                 return;
               }
@@ -433,15 +453,28 @@ export class DtlsServer extends DtlsSocket {
                 // UDP without pin: keep listening (do not DoS the server).
                 // Authenticated-single-peer (ICE): handshake failed with the
                 // only peer — association-fatal.
+                // Test: tests/e2e/self12_peer_auth_signature.test.ts "a cookie-validated ClientHello without a common parameter fails with handshake_failure on an authenticated path"
                 if (this.hasAssociationPeerAuth()) {
-                  this.reportLegacy12Fatal(
-                    e instanceof Error ? e : new Error(String(e)),
+                  this.failLegacy12HandshakeVerification(
+                    new HandshakeVerificationError(
+                      AlertDesc.HandshakeFailure,
+                      `ClientHello negotiation failed: ${e instanceof Error ? e.message : String(e)}`,
+                    ),
                   );
                 }
                 return;
               }
               this.dtls.clientHelloCommitted = true;
               this.dtls.cookie = Buffer.from(clientHello.cookie);
+              // Continue above the echoed ClientHello number (as OpenSSL), if
+              // it leaves 48-bit room.
+              // Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie ClientHello with the largest record number does not move the server's counters"
+              if (
+                recordSequence !== undefined &&
+                recordSequence < DTLS12_MAX_RECORD_SEQUENCE - 2 ** 32
+              ) {
+                this.dtls.continueRecordSequenceFrom(0, recordSequence + 1);
+              }
               // Pin even when cookie validation is explicitly disabled: the
               // selected ClientHello source owns this trusted no-cookie path.
               this.pinSendPeer(replyTo, "set-if-empty");
@@ -464,6 +497,19 @@ export class DtlsServer extends DtlsSocket {
           {
             if (this.connected || this.associationTornDown) return;
             if (!isActive()) return;
+            // Test: tests/e2e/self12_peer_auth_signature.test.ts "an unrequested client Certificate fails with unexpected_message before verifyRemoteCertificate"
+            if (
+              !this.options.certificateRequest &&
+              handshake.msg_type !== HandshakeType.client_key_exchange_16
+            ) {
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.UnexpectedMessage,
+                  "client Certificate / CertificateVerify without a CertificateRequest",
+                ),
+              );
+              return;
+            }
             // Do not replace Flight6 on retransmitted Flight5 fragments —
             // ClientKeyExchange handler is idempotent via cache, but replacing
             // the instance mid-waitForReady would race Finished processing.
@@ -474,13 +520,59 @@ export class DtlsServer extends DtlsSocket {
                 this.cipher,
               );
             }
-            this.flight6.handleHandshake(handshake);
+            try {
+              this.flight6.handleHandshake(handshake);
+            } catch (error) {
+              if (!(error instanceof HandshakeVerificationError)) throw error;
+              this.failLegacy12HandshakeVerification(error);
+              return;
+            }
+            // Test: tests/e2e/self12_peer_auth_signature.test.ts "a client without a certificate answers a CertificateRequest with an empty Certificate; the server fails it with handshake_failure (verifier: %s)"
+            if (
+              handshake.msg_type === HandshakeType.certificate_11 &&
+              !this.cipher.remoteCertificate
+            ) {
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.HandshakeFailure,
+                  CLIENT_SENT_NO_CERTIFICATE,
+                ),
+              );
+              return;
+            }
             // Reject the client certificate before our Finished is sent.
             if (
               handshake.msg_type === HandshakeType.certificate_11 &&
               !this.verifyRemoteCertificate()
             ) {
               return;
+            }
+            // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "a client message before the ClientKeyExchange that never arrives fails with handshake_failure (extended master secret)"
+            if (
+              handshake.msg_type === HandshakeType.client_key_exchange_16 &&
+              !this.flight6.keysReady
+            ) {
+              const flight6 = this.flight6;
+              try {
+                await this.waitForReady(
+                  () => flight6.keysReady || this.connected,
+                );
+              } catch {
+                if (
+                  !isActive() ||
+                  this.handshakeStopped ||
+                  this.associationTornDown ||
+                  this.connected ||
+                  this.flight6 !== flight6
+                )
+                  return;
+                this.failLegacy12HandshakeVerification(
+                  new HandshakeVerificationError(
+                    AlertDesc.HandshakeFailure,
+                    "client flight before ClientKeyExchange incomplete",
+                  ),
+                );
+              }
             }
           }
           break;
@@ -492,7 +584,12 @@ export class DtlsServer extends DtlsSocket {
               // + Finished, which has no retransmission timer of its own) was
               // lost. Send it again (RFC 6347 §4.2.4) without re-entering the
               // connect path (onConnect fires once).
-              if (!this.handshakeStopped && this.flight6) {
+              // Test: tests/e2e/self12_peer_auth_generation.test.ts "only a copy from the current RX generation makes the connected server resend Flight6"
+              if (
+                isActive() &&
+                !this.handshakeStopped &&
+                this.flight6?.verifiedClientFinished?.equals(handshake.fragment)
+              ) {
                 log(
                   this.dtls.sessionId,
                   "resend flight6 for retransmitted Finished",
@@ -501,32 +598,78 @@ export class DtlsServer extends DtlsSocket {
               }
               return;
             }
-            await this.waitForReady(() => !!this.flight6);
+            // Normally resolves at once: the Finished decrypts only with the
+            // ClientKeyExchange keys, which create Flight6.
+            try {
+              await this.waitForReady(() => !!this.flight6);
+            } catch (error) {
+              if (
+                !isActive() ||
+                this.handshakeStopped ||
+                this.associationTornDown ||
+                this.connected
+              )
+                return;
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.HandshakeFailure,
+                  `client flight incomplete: ${(error as Error).message}`,
+                ),
+              );
+              return;
+            }
             if (!isActive() || this.connected) return;
             this.flight6?.handleHandshake(handshake);
 
-            const requiredHandshakes = [
-              16,
-              this.options.certificateRequest && 11,
-              this.options.certificateRequest && 15,
-            ].filter((type): type is number => typeof type === "number");
-            await this.waitForReady(() =>
-              this.dtls.checkHandshakesExist(requiredHandshakes),
-            );
-            // close/fatal during waitForReady must not Flight6.exec or onConnect
+            // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "a CertificateVerify gap that retransmissions never fill → server handshake_failure alert"
+            // Test: tests/e2e/self12_peer_auth_compat.test.ts "re-fragmented flights with a lost fragment connect with mutual auth"
+            try {
+              await this.waitForReady(
+                () => !!this.flight6?.clientFlightReceived(),
+              );
+            } catch (error) {
+              if (
+                !isActive() ||
+                this.handshakeStopped ||
+                this.associationTornDown ||
+                this.connected
+              )
+                return;
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.HandshakeFailure,
+                  `client flight incomplete: ${(error as Error).message}`,
+                ),
+              );
+              return;
+            }
+            // Test: tests/e2e/self12_peer_auth_generation.test.ts "a server Finished handler of an old generation that resumes after its wait does not verify, alert or connect"
             if (
+              !isActive() ||
               this.handshakeStopped ||
               this.associationTornDown ||
-              this.connected
+              this.connected ||
+              !this.flight6
             )
               return;
             if (
               this.options.verifyRemoteCertificate &&
+              !this.options.certificateRequest &&
               !this.cipher.remoteCertificate
             ) {
               // A verifier needs the client certificate (certificateRequest).
+              // Test: tests/e2e/self12_peer_auth_signature.test.ts "certificateRequest with a verifier fails a client flight without a Certificate like without one (handshake_failure)"
               this.verifyRemoteCertificate();
               return;
+            }
+            // Test: tests/e2e/self12_peer_auth_signature.test.ts "client key does not match its %s certificate → server decrypt_error, no Flight6"
+            if (!this.flight6.verifiedClientFinished) {
+              try {
+                this.flight6.verifyClientFlight();
+              } catch (error) {
+                this.failLegacy12HandshakeVerification(error);
+                return;
+              }
             }
             await this.flight6?.exec();
             if (
@@ -546,6 +689,7 @@ export class DtlsServer extends DtlsSocket {
             // after flight=6; cancel before onConnect for lifecycle completeness.
             this.cancelLegacy12FlightTimers();
             this.notify(this.onConnect);
+            this.flushLegacy12EarlyAppData();
             if (!this.isCurrentRxGeneration(rxGeneration)) return;
             log(this.dtls.sessionId, "dtls connected");
           }

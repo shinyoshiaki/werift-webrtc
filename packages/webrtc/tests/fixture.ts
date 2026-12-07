@@ -40,7 +40,10 @@ import {
 import { RTCRtpCodingParameters } from "../src/media/parameters";
 import { type KeyFrameRequestRouting, RtpRouter } from "../src/media/router";
 import { RTCRtpReceiver } from "../src/media/rtpReceiver";
-import { RTCRtpSender } from "../src/media/rtpSender";
+import {
+  type RetransmissionHistoryOptions,
+  RTCRtpSender,
+} from "../src/media/rtpSender";
 import { GccBandwidthEstimator } from "../src/media/sender/estimators/gcc/gccBwe";
 import type {
   LightweightBandwidthEstimator,
@@ -113,12 +116,16 @@ export function createConnectedRtpSender(options?: {
   codec?: RTCRtpCodecParameters;
   /** encrypt sendRtp with a real SrtpSession and decrypt it on a peer session */
   srtpLoopback?: boolean;
+  /** `RTCRtpSenderOptions.retransmissionHistory` */
+  retransmissionHistory?: RetransmissionHistoryOptions;
 }) {
   const kind = options?.kind ?? "audio";
   const track = options?.track ?? new MediaStreamTrack({ kind, remote: true });
   const dtls = createDtlsTransport();
   dtls.state = "connected";
-  const sender = new RTCRtpSender(track);
+  const sender = new RTCRtpSender(track, {
+    retransmissionHistory: options?.retransmissionHistory,
+  });
   sender.setDtlsTransport(dtls);
 
   const codecs = [options?.codec ?? createAudioCodec()];

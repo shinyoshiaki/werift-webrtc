@@ -7,20 +7,20 @@ import type { RTCRtpReceiver } from "../media/rtpReceiver";
 import type { RTCRtpTransceiver } from "../media/rtpTransceiver";
 import type { MediaStreamTrack } from "../media/track";
 
-/** A transceiver's negotiation state, for a rollback baseline. */
+/** A transceiver's negotiation state, for a rollback baseline. @internal */
 export type TransceiverNegotiationState = ReturnType<
   RTCRtpTransceiver["snapshotNegotiationState"]
 >;
 
-/** A receiver's negotiation state, for a rollback baseline. */
+/** A receiver's negotiation state, for a rollback baseline. @internal */
 export type ReceiverNegotiationState = ReturnType<
   RTCRtpReceiver["snapshotNegotiationState"]
 >;
 
-/** The routes of a router, for a negotiation rollback baseline. */
+/** The routes of a router, for a negotiation rollback baseline. @internal */
 export type RouterSnapshot = ReturnType<RtpRouter["snapshotRoutes"]>;
 
-/** The transceivers of a PeerConnection and their negotiation state. */
+/** The transceivers of a PeerConnection and their negotiation state. @internal */
 export type TransceiversNegotiationState = {
   order: RTCRtpTransceiver[];
   states: Map<

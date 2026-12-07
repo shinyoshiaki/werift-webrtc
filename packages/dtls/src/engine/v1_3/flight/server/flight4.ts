@@ -642,7 +642,7 @@ export async function sendServerFlight(this: Dtls13Host): Promise<void> {
   const shBytes = serializePlaintextRecord(
     ContentType.handshake,
     0,
-    this.recordSeqEpoch0++,
+    this.nextEpoch0RecordSequence(),
     shFrag.serialize(),
   );
   this.pendingServerHello = createHandshakeDatagram(

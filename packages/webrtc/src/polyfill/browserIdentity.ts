@@ -44,6 +44,7 @@ export function applyUserAgent(
   navigatorObject: object,
   userAgent: string,
 ): void {
+  // Allowed monkey-patch (root AGENTS.md): the polyfill's global navigator.
   Object.defineProperty(navigatorObject, "userAgent", {
     configurable: true,
     enumerable: true,

@@ -36,6 +36,12 @@ const log = debug("werift-ice : packages/ice/src/provisional.ts : log");
 export type ProvisionalGeneration = {
   localUsername: string;
   localPassword: string;
+  /**
+   * Checks received for the staged ufrag (at most `MAX_CARRIED_CHECKS`),
+   * replayed as early checks if an answer commits this generation
+   * (`Connection.commitLocalCredentials`).
+   */
+  receivedChecks: [Message, Address, Protocol][];
   /** The options the staged generation gathers with (stageLocalCredentials). */
   gatherOptions?: Partial<IceOptions>;
   remoteUsername?: string;
@@ -112,6 +118,20 @@ export type ProvisionalHost = {
 export class ProvisionalChecklist {
   /** The staged generation, if any. */
   generation?: ProvisionalGeneration;
+  /**
+   * The checks of staged generations a later stage or a discard replaced
+   * (at most `MAX_SET_ASIDE_GENERATIONS`, the newest first): staging the
+   * same credentials again (the webrtc transport re-selects the applied
+   * offer's generation, `discardUnappliedLocalRestart` / `selectGeneration`)
+   * takes them back, so a check that arrived before the replacement still
+   * reaches the commit. Dropped with the staged generation by `reset()`.
+   * @internal
+   */
+  setAside: {
+    localUsername: string;
+    localPassword: string;
+    receivedChecks: [Message, Address, Protocol][];
+  }[] = [];
   private readonly host: ProvisionalHost;
 
   constructor(host: ProvisionalHost) {
@@ -130,17 +150,55 @@ export class ProvisionalChecklist {
     this.generation = undefined;
   }
 
+  /**
+   * `end()`, keeping the staged generation's checks in case the same
+   * credentials are staged again (a discarded or replaced staged generation,
+   * not one a restart or close ended).
+   */
+  endKeepingChecks() {
+    const generation = this.generation;
+    if (generation && generation.receivedChecks.length > 0) {
+      this.setAside = [
+        {
+          localUsername: generation.localUsername,
+          localPassword: generation.localPassword,
+          receivedChecks: generation.receivedChecks,
+        },
+        ...this.setAside.filter(
+          (kept) => kept.localUsername !== generation.localUsername,
+        ),
+      ].slice(0, MAX_SET_ASIDE_GENERATIONS);
+    }
+    this.end();
+  }
+
+  /** `end()` and forget every set-aside generation (restart, remote restart, close). */
+  reset() {
+    this.end();
+    this.setAside = [];
+  }
+
   /** Stage a provisional generation for the local credentials of an ICE restart offer. */
   stage(
     usernameFragment: string,
     password: string,
     gatherOptions?: Partial<IceOptions>,
   ) {
-    this.end();
+    this.endKeepingChecks();
+    // The same credentials staged again take back the checks they received;
+    // other credentials start with none.
+    const index = this.setAside.findIndex(
+      (kept) =>
+        kept.localUsername === usernameFragment &&
+        kept.localPassword === password,
+    );
+    const receivedChecks =
+      index >= 0 ? this.setAside.splice(index, 1)[0].receivedChecks : [];
     const generation: ProvisionalGeneration = {
       localUsername: usernameFragment,
       localPassword: password,
       gatherOptions,
+      receivedChecks,
       remoteCandidates: [],
       remoteCandidatesEnd: false,
       remoteCandidatesEndRequested: false,
@@ -171,7 +229,16 @@ export class ProvisionalChecklist {
       return;
     }
     // A replacement pranswer starts a new provisional checklist; candidates
-    // still resolving for the replaced one are dropped by `revision`.
+    // still resolving for the replaced one are dropped by `revision`. The
+    // checks kept for the commit stay only if they came from these
+    // credentials: those the replaced pranswer's credentials sent are not
+    // carried (even when only the password changed), and of the checks that
+    // arrived before the first pranswer only this sender's are kept.
+    generation.receivedChecks = generation.remoteUsername
+      ? []
+      : generation.receivedChecks.filter(
+          ([message]) => senderOfCheck(message) === usernameFragment,
+        );
     generation.remoteUsername = usernameFragment;
     generation.remotePassword = password;
     generation.remoteCandidates = [];
@@ -566,6 +633,9 @@ export class ProvisionalChecklist {
     if (generation.remoteUsername && sender !== generation.remoteUsername) {
       return;
     }
+    // Kept for the commit: if this generation becomes live, connect() learns
+    // the sender from it as from an early check.
+    rememberStagedCheck(generation.receivedChecks, message, addr, protocol);
     const [host, port] = addr;
     let remoteCandidate = generation.remoteCandidates.find(
       (c) => c.host === host && c.port === port,
@@ -656,3 +726,75 @@ export class ProvisionalChecklist {
     return true;
   }
 }
+
+/** Upper bound of the checks a staged generation keeps for its commit. */
+export const MAX_CARRIED_CHECKS = 32;
+
+/**
+ * Upper bound of the replaced staged generations whose checks are kept: the
+ * webrtc transport keeps the applied offer's generation and the latest
+ * offer's and answer's, so at most two are not staged at a time.
+ */
+export const MAX_SET_ASIDE_GENERATIONS = 2;
+
+const senderOfCheck = (message: Message) => {
+  const username = message.getAttributeValue("USERNAME");
+  return typeof username === "string"
+    ? decodeTxUsername(username).localUsername
+    : "";
+};
+
+/**
+ * Keep a check for the commit without letting it be crowded out. The sender's
+ * ufrag is not always known yet (no pranswer), so the list cannot filter by
+ * it: a repeat from the same sender / address / socket replaces the earlier
+ * one unless that one nominated with a larger value (the largest USE-CANDIDATE
+ * / NOMINATION of the path is kept), and a
+ * full list drops the oldest check of the sender holding the most, so a flood
+ * from one (wrong) ufrag cannot evict the first check of another.
+ */
+const rememberStagedCheck = (
+  checks: [Message, Address, Protocol][],
+  message: Message,
+  addr: Address,
+  protocol: Protocol,
+) => {
+  const sender = senderOfCheck(message);
+  const same = checks.findIndex(
+    ([m, a, p]) =>
+      p === protocol &&
+      a[0] === addr[0] &&
+      a[1] === addr[1] &&
+      senderOfCheck(m) === sender,
+  );
+  if (same >= 0) {
+    // The path keeps its largest nomination, as the live checklist keeps the
+    // largest `remoteNomination`: a later plain check (or a smaller NOMINATION
+    // value) does not erase it, and a renomination with a larger value
+    // (1 → 3) replaces it, so the commit replays the value the peer selected
+    // last.
+    if (receivedNomination(checks[same][0]) > receivedNomination(message)) {
+      return;
+    }
+    checks.splice(same, 1);
+  } else if (checks.length >= MAX_CARRIED_CHECKS) {
+    const counts = new Map<string, number>();
+    for (const [m] of checks) {
+      const key = senderOfCheck(m);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    let victim = "";
+    let most = 0;
+    for (const [key, count] of counts) {
+      if (count > most) {
+        victim = key;
+        most = count;
+      }
+    }
+    checks.splice(
+      checks.findIndex(([m]) => senderOfCheck(m) === victim),
+      1,
+    );
+  }
+  checks.push([message, addr, protocol]);
+};

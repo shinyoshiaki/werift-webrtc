@@ -353,6 +353,7 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
       key: "target" | "currentTarget",
       value: this | null,
     ) =>
+      // Allowed monkey-patch (root AGENTS.md): DOM Event target / currentTarget.
       Object.defineProperty(event, key, {
         configurable: true,
         enumerable: true,

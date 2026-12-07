@@ -171,6 +171,10 @@ test("unit/flight5: second ServerKeyExchange does not regenerate localKeyPair", 
   skx.messageSeq = 2;
   const frag = skx.toFragment();
 
+  // The ECDHE key is adopted only after the ServerKeyExchange signature was
+  // verified (verifyServerFlight, once): handling the message must not touch it.
+  const adopted = generateKeyPair(NamedCurveAlgorithm.secp256r1_23 as any);
+  cipher.localKeyPair = adopted;
   flight5.handleHandshake(frag);
   const firstPub = Buffer.from(cipher.localKeyPair!.publicKey);
   expect(firstPub.length).toBeGreaterThan(0);
@@ -179,7 +183,8 @@ test("unit/flight5: second ServerKeyExchange does not regenerate localKeyPair", 
   flight5.handleHandshake(frag);
   const secondPub = Buffer.from(cipher.localKeyPair!.publicKey);
 
-  // Assert: localKeyPair は再生成されず、公開鍵が 1 回目と同じ
+  // Assert: localKeyPair は再生成されず（受信処理では鍵を作らない）、公開鍵が採用済みのまま
+  expect(cipher.localKeyPair).toBe(adopted);
   expect(secondPub.equals(firstPub)).toBe(true);
 
   await transport.close().catch(() => {});

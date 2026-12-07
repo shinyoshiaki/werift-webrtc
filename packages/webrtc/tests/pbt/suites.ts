@@ -15,8 +15,15 @@
  *   sender    tests/pbt/sender/senderProperty.test.ts, 300 seeds x 300 steps
  *   receiver  tests/pbt/receiver/receiverProperty.test.ts, 300 seeds x 300 steps
  *   simulcastRtx tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts, 300 seeds x 300 steps
+ *   retransmissionHistory tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts,
+ *             300 seeds x 300 steps (a fifth of them per sender seed)
+ *   writtenTimeline tests/pbt/writtenTimeline/writtenTimelineProperty.test.ts, 300 seeds x 60 steps
+ *   wallclockTimestampStep tests/pbt/wallclockTimestampStep/wallclockTimestampStepProperty.test.ts,
+ *             300 seeds x 40 boundaries
+ *   notifySourceChanged tests/pbt/notifySourceChanged/notifySourceChangedProperty.test.ts, 300 seeds
+ *   remotePlayerSeek tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts, 300 seeds x 12 positions
  *
- *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx
+ *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek
  * The heap slope verdict of P3 is statistical (`DeepShard.statistical`, the
  * `expect` marked with `STATISTICAL_FAILURE_MARKER` whose message matches
  * `HEAP_VERDICT`): its failure counts in the exit code only when the
@@ -221,10 +228,30 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts",
       prefix: "WERIFT_SIMULCAST_RTX",
     },
+    retransmissionHistory: {
+      file: "tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts",
+      prefix: "WERIFT_RETRANSMISSION_HISTORY",
+    },
     bwe: { file: "tests/pbt/bwe/bweProperty.test.ts", prefix: "WERIFT_BWE" },
     twcc: {
       file: "tests/pbt/twcc/twccProperty.test.ts",
       prefix: "WERIFT_TWCC",
+    },
+    writtenTimeline: {
+      file: "tests/pbt/writtenTimeline/writtenTimelineProperty.test.ts",
+      prefix: "WERIFT_WRITTEN_TIMELINE",
+    },
+    wallclockTimestampStep: {
+      file: "tests/pbt/wallclockTimestampStep/wallclockTimestampStepProperty.test.ts",
+      prefix: "WERIFT_WALLCLOCK_STEP",
+    },
+    notifySourceChanged: {
+      file: "tests/pbt/notifySourceChanged/notifySourceChangedProperty.test.ts",
+      prefix: "WERIFT_SOURCE_CHANGE_STEP",
+    },
+    remotePlayerSeek: {
+      file: "tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts",
+      prefix: "WERIFT_REMOTE_PLAYER_SEEK",
     },
   },
 };

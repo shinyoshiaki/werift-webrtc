@@ -135,6 +135,8 @@ export class MediaDevices extends EventTarget {
           this.throwIfDisposed();
           await register.prepare?.();
           this.throwIfDisposed();
+          // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "a register whose prepare failed is selectable again after replaceSource fixes it"
+          this.failedRegisters.delete(register);
         } catch (error) {
           if (this.disposed || isAbortError(error)) {
             throw abortedException();
@@ -235,11 +237,10 @@ export class MediaDevices extends EventTarget {
   }
 
   private watchTrack(track: MediaStreamTrack) {
-    const originalStop = track.stop;
-    track.stop = () => {
+    // Test: tests/nonstandard/polyfillCleanup.test.ts "a track the application stops is no longer held for cleanup"
+    track.onStopping.subscribe(() => {
       this.activeStops.delete(track);
-      originalStop.call(track);
-    };
+    });
     this.activeStops.set(track, () => track.stop());
   }
 

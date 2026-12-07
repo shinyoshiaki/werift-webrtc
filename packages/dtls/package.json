@@ -24,6 +24,7 @@
     "deploy": "npm run build && npm publish",
     "format": "biome check --write src tests",
     "server": "DEBUG=werift* node --watch --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../../tools/node-ts/register.mjs examples/server.ts",
+    "pbt:deep": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../../tools/node-ts/register.mjs ../pbt/src/cli.ts tests/pbt/suites.ts",
     "test": "vitest run ./tests",
     "test:boringssl": "WERIFT_REQUIRE_BORINGSSL=1 vitest run ./tests/e2e/boringssl",
     "test:boringssl:docker": "bash ./tests/e2e/boringssl/run-docker.sh",

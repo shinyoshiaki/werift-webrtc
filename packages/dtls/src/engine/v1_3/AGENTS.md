@@ -16,12 +16,12 @@ Instructions for coding agents working in `packages/dtls/src/engine/v1_3`.
 2. Put flight, record TX/RX, and dispatch logic in **functions** with `this: Dtls13Host`. Assign them on `Dtls13Connection`.
 3. Split handlers by Figure 3 flight under `flight/client/` and `flight/server/`, like DTLS 1.2 `src/flight/{client,server}/`.
 4. After engine edits: `cd packages/dtls && npm run type && npm test`.
+5. Epoch-0 record numbers come from the injected sequence source (`epoch0RecordSequence`, `nextEpoch0RecordSequence` / `useEpoch0RecordSequence`); never keep a counter of your own.
 
 ## Don't
 
 - Do not add `class A extends B extends C` (or abstract mixin classes) to split flights or I/O layers.
 - Do not introduce new `extends` under this directory except the existing Connection → Base pair.
-- Do not share mutable 1.3 epoch/transcript/key state with the DTLS 1.2 engine.
 
 ## Commands
 

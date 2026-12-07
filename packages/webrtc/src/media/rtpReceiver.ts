@@ -323,6 +323,36 @@ export class RTCRtpReceiver {
     return !!codec && !isRtxCodec(codec);
   }
 
+  /**
+   * Internal (router): {@link receivesMediaPayloadType}, and the payload is
+   * one this receiver can use ({@link parseMediaPayload}). A packet that is
+   * not must not teach or move routing state: the router neither learns its
+   * SSRC nor advances a fallback SSRC's mapping with it.
+   *
+   * @internal
+   */
+  receivesMediaPacket(packet: RtpPacket) {
+    const codec = this.codecs[packet.header.payloadType];
+    return (
+      this.receivesMediaPayloadType(packet.header.payloadType) &&
+      !("invalid" in this.parseMediaPayload(packet, codec))
+    );
+  }
+
+  /**
+   * Internal (router): a packet the router chose this receiver for but drops
+   * before handing it over, because {@link receivesMediaPacket} refused its
+   * payload. Only transport-wide CC observes it: its number is of the
+   * transport, so leaving it out would report a received packet as lost. No
+   * stream or route state changes, and nothing is queued for the router.
+   *
+   * @internal
+   */
+  observeDroppedPacket(packet: RtpPacket, extensions: Extensions) {
+    const codec = this.codecs[packet.header.payloadType];
+    this.observeTransportCc(packet, extensions, codec);
+  }
+
   /** Internal (router): the payload type is a negotiated RTX codec of this receiver. */
   receivesRtxPayloadType(payloadType: number) {
     return isRtxCodec(this.codecs[payloadType]);
@@ -335,6 +365,7 @@ export class RTCRtpReceiver {
    * oldest beyond the bound is forgotten and handed to the router through
    * {@link takeForgottenSsrcs}. `from` carries the stream state when a MID
    * moves the SSRC here from another m-line.
+   * @internal
    */
   bindFallbackSsrc(
     ssrc: number,
@@ -441,6 +472,7 @@ export class RTCRtpReceiver {
    * to the m-line a newer MID names): its track entry, NACK holes and
    * per-SSRC receive state go, and {@link takeForgottenSsrcs} hands it to the
    * router to drop its learned route. Returns its stream state.
+   * @internal
    */
   releaseFallbackSsrc(ssrc: number) {
     const stream = this.fallbackStreams.get(ssrc);
@@ -653,6 +685,7 @@ export class RTCRtpReceiver {
    * Internal: everything a negotiation may change on this receiver, for a
    * rollback baseline. Packet-driven runtime (statistics, NACK, RTCP) is not
    * part of it.
+   * @internal
    */
   snapshotNegotiationState() {
     return {
@@ -671,7 +704,10 @@ export class RTCRtpReceiver {
     };
   }
 
-  /** Internal: return to a negotiation baseline taken by `snapshotNegotiationState`. */
+  /**
+   * Internal: return to a negotiation baseline taken by `snapshotNegotiationState`.
+   * @internal
+   */
   restoreNegotiationState(state: ReceiverNegotiationState) {
     // Transport-cc feedback a pending description started for this receiver
     // stops; the current session's feedback (if any) remains.
@@ -1172,14 +1208,16 @@ export class RTCRtpReceiver {
     }
     const codec = this.codecs[packet.header.payloadType];
     if (!codec) {
-      // 未交渉の payload type は媒体として扱わない (handleRTP も破棄する)。
-      // RID の媒体 SSRC の切り替えや経路・track の学習には使わない。
+      // 未交渉の payload type は媒体として扱わない。既定では handleRTP も破棄し、
+      // deliverUnknownPayloadRtp: true のときだけ解決済みの track へ生のまま渡す。
+      // どちらも RID の媒体 SSRC の切り替えや経路・track の学習には使わない。
       log("rid packet with unknown payload type", {
         rid,
         ssrc,
         payloadType: packet.header.payloadType,
       });
       this.rejectedSsrcs.push(ssrc);
+      this.deliverUnknownPayload(packet, extensions, track);
       return;
     }
     if (isRtxCodec(codec)) {
@@ -1191,13 +1229,20 @@ export class RTCRtpReceiver {
       this.dropRetired(packet, extensions);
       return;
     }
+    // 壊れた payload は RID の媒体 SSRC の切り替えや track の学習より前に破棄する
+    // (tests/media/router.test.ts "確立済みの RID に別 SSRC の不正な RED が届いても、媒体 SSRC は切り替わらず後続の正規パケットが届く (%s)")。
+    const payload = this.parseMediaPayload(packet, codec);
+    if ("invalid" in payload) {
+      this.dropInvalidPayload(packet, extensions, codec, payload.invalid);
+      return;
+    }
     if (this.mediaSsrcByRid[rid] !== ssrc) this.switchRidMedia(rid, ssrc);
     if (!this.trackBySSRC[ssrc]) {
       this.trackBySSRC[ssrc] = track;
       this.learnedTrackSsrcs.add(ssrc);
     }
 
-    this.handleRTP(packet, extensions, track);
+    this.handleRTP(packet, extensions, track, undefined, payload);
   };
 
   /**
@@ -1430,9 +1475,9 @@ export class RTCRtpReceiver {
   /**
    * Internal (router): SSRCs of packets this receiver rejected as invalid
    * (an unnegotiated payload type, a non-RTX packet naming a repaired RID, a
-   * RID without a track). Such a packet must not teach a route, but it says
-   * nothing against a route learned before it: the router undoes only a
-   * route the rejected packet itself just added.
+   * RID without a track, a malformed RED payload). Such a packet must not
+   * teach a route, but it says nothing against a route learned before it:
+   * the router undoes only a route the rejected packet itself just added.
    */
   takeRejectedSsrcs() {
     return this.rejectedSsrcs.length === 0 ? [] : this.rejectedSsrcs.splice(0);
@@ -1488,6 +1533,88 @@ export class RTCRtpReceiver {
     return media;
   }
 
+  /**
+   * The payload of a packet of the negotiated `codec`, checked before the
+   * packet changes any state. Only RED (RFC 2198) is parsed here: a RED
+   * payload that does not parse (empty, a truncated header, a block longer
+   * than the packet) or whose primary (last) block names a payload type that
+   * was not negotiated is `invalid`. Padding-only packets (no payload) and RTX
+   * packets are not parsed. Only the parser's verdict on the received bytes
+   * is caught: errors elsewhere still propagate.
+   */
+  private parseMediaPayload(
+    packet: RtpPacket,
+    codec: RTCRtpCodecParameters,
+  ): { red?: Red } | { invalid: string } {
+    if (codec.name.toLowerCase() !== "red" || isPaddingOnlyRtpPacket(packet)) {
+      return {};
+    }
+    let red: Red;
+    try {
+      red = Red.deSerialize(packet.payload);
+    } catch (error) {
+      return { invalid: (error as Error).message };
+    }
+    // RFC 2198: redundant blocks (F=1) come first and the primary block's
+    // header (F=0) ends the header list. An unnegotiated redundant block does
+    // not invalidate the packet; delivery skips it.
+    const primary = red.header.fields[red.header.fields.length - 1];
+    if (!(primary.blockPT in this.codecs)) {
+      return { invalid: `RED primary block payload type ${primary.blockPT}` };
+    }
+    return { red };
+  }
+
+  /**
+   * A packet whose payload {@link parseMediaPayload} rejected, dropped where
+   * it arrived like a packet of an unnegotiated payload type (dropped unless
+   * {@link PeerConfig.deliverUnknownPayloadRtp}): it is not
+   * delivered, counted in the receive statistics, used for NACK or RTCP, and
+   * it teaches no route (`rejectedSsrcs`). Transport-wide CC still observes
+   * it, as a late packet of a retired SSRC ({@link dropRetired}): its number
+   * is of the transport, not of the stream.
+   */
+  private dropInvalidPayload(
+    packet: RtpPacket,
+    extensions: Extensions,
+    codec: RTCRtpCodecParameters,
+    reason: string,
+  ) {
+    log("malformed RED payload dropped", {
+      ssrc: packet.header.ssrc,
+      payloadType: packet.header.payloadType,
+      reason,
+    });
+    this.rejectedSsrcs.push(packet.header.ssrc);
+    this.observeTransportCc(packet, extensions, this.aptOf(codec));
+  }
+
+  /**
+   * A packet of an unnegotiated payload type. Dropped by default. With
+   * {@link PeerConfig.deliverUnknownPayloadRtp} it is handed to the track it
+   * already resolved to (SSRC and RID routes alike) as
+   * {@link RtpReceivePacketType.unknownPayload}, through {@link emitReceiveRtp}.
+   * It is raw: not counted in the receive statistics, not used for NACK or
+   * RTCP, and it neither unmutes the track nor replaces `track.header`.
+   * Padding-only packets carry no media and are not delivered.
+   */
+  private deliverUnknownPayload(
+    packet: RtpPacket,
+    extensions: Extensions,
+    track: MediaStreamTrack | undefined,
+  ) {
+    if (
+      this.config.deliverUnknownPayloadRtp !== true ||
+      !track ||
+      isPaddingOnlyRtpPacket(packet)
+    ) {
+      return;
+    }
+    this.emitReceiveRtp(track, packet, extensions, {
+      type: RtpReceivePacketType.unknownPayload,
+    });
+  }
+
   /** The codec an RTX codec's `apt` names, or `codec` itself. */
   private aptOf(codec: RTCRtpCodecParameters) {
     if (!isRtxCodec(codec)) return codec;
@@ -1520,6 +1647,7 @@ export class RTCRtpReceiver {
     extensions: Extensions,
     track?: MediaStreamTrack,
     repairedRid?: string,
+    parsed?: { red?: Red },
   ) {
     if (this.stopped) {
       return;
@@ -1528,6 +1656,13 @@ export class RTCRtpReceiver {
     const codec = this.codecs[packet.header.payloadType];
     if (!codec) {
       // log("unknown codec " + packet.header.payloadType);
+      this.deliverUnknownPayload(packet, extensions, track);
+      return;
+    }
+    // 統計・TWCC・payloadTypeBySsrc を更新する前に、壊れた payload を破棄する。
+    const payload = parsed ?? this.parseMediaPayload(packet, codec);
+    if ("invalid" in payload) {
+      this.dropInvalidPayload(packet, extensions, codec, payload.invalid);
       return;
     }
 
@@ -1569,17 +1704,7 @@ export class RTCRtpReceiver {
       receiveType = RtpReceivePacketType.retransmission;
     }
 
-    let red: Red | undefined;
-    if (!paddingOnly && codec.name.toLowerCase() === "red") {
-      red = Red.deSerialize(packet.payload);
-      if (
-        !Object.keys(this.codecs).includes(
-          red.header.fields[0].blockPT.toString(),
-        )
-      ) {
-        return;
-      }
-    }
+    const { red } = payload;
 
     this.payloadTypeBySsrc[packet.header.ssrc] = mediaCodec.payloadType;
 
@@ -1591,7 +1716,11 @@ export class RTCRtpReceiver {
       const info: RtpReceiveInfo = { type: receiveType };
       if (red) {
         if (track.kind === "audio") {
-          const payloads = this.audioRedHandler.push(red, packet);
+          const payloads = this.audioRedHandler.push(
+            red,
+            packet,
+            (payloadType) => payloadType in this.codecs,
+          );
           for (const recovered of payloads) {
             this.emitReceiveRtp(track, recovered, extensions, {
               type: RtpReceivePacketType.media,

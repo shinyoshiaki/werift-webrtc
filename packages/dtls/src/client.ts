@@ -5,7 +5,12 @@ import {
   type NamedCurveAlgorithms,
 } from "./cipher/const";
 import { generateKeyPair } from "./cipher/namedCurve";
+import {
+  HandshakeVerificationError,
+  SERVER_SENT_NO_CERTIFICATE,
+} from "./cipher/signature12";
 import { SessionType } from "./cipher/suites/abstract";
+import { COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE } from "./context/dtls";
 import {
   Dtls13Connection,
   type DualResumeClientHello,
@@ -90,12 +95,8 @@ export class DtlsClient extends DtlsSocket {
   override get earlyDataStats(): EarlyDataBufferStats {
     return (
       this.engine13?.earlyDataStats ??
-      this.parkedEngine13?.earlyDataStats ?? {
-        bufferedPackets: 0,
-        bufferedBytes: 0,
-        droppedPackets: 0,
-        droppedBytes: 0,
-      }
+      this.parkedEngine13?.earlyDataStats ??
+      this.legacy12EarlyDataStats()
     );
   }
 
@@ -168,6 +169,28 @@ export class DtlsClient extends DtlsSocket {
     });
   }
 
+  /**
+   * Make the parked 1.3 engine draw epoch-0 record numbers from the 1.2
+   * context's counter (its cached CH-A resends keep CH-A's number).
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "dual-stack client [1.3, 1.2] with mtu=60 falling back to a 1.2 server never reuses an epoch-0 record number"
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "a parked DTLS 1.3 engine draws epoch-0 record numbers from the shared counter and cannot move it back"
+   */
+  private shareEpoch0RecordSequence(engine: Dtls13Connection) {
+    const usedByEngine = engine.epoch0RecordSequence.peekNext();
+    for (let seq = 0; seq < usedByEngine; seq++) {
+      this.dtls.clientHelloRecordSequences.add(seq);
+    }
+    // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects ($path, extendedMasterSecret=$extendedMasterSecret)"
+    this.dtls.continueRecordSequenceFrom(
+      0,
+      Math.max(usedByEngine, COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE),
+    );
+    engine.useEpoch0RecordSequence({
+      next: () => this.dtls.nextRecordSequenceNumber(0),
+      peekNext: () => this.dtls.peekNextRecordSequenceNumber(0),
+    });
+  }
+
   private startEngine13(strict13: boolean, offered: readonly DtlsVersion[]) {
     const engine = new Dtls13Connection(
       {
@@ -196,9 +219,10 @@ export class DtlsClient extends DtlsSocket {
       !strict13 && supportsVersion(this.protocolVersions, DtlsVersion.V1_2);
 
     this.bridgeEngine13(engine, {
+      // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects ($path, extendedMasterSecret=$extendedMasterSecret)"
       filterError: (e) =>
         dualCanContinue12 &&
-        this.dualPhase === "none" &&
+        (this.dualPhase === "none" || this.dualPhase === "probing") &&
         e instanceof DtlsVersionSelected &&
         e.version === DtlsVersion.V1_2,
     });
@@ -242,6 +266,7 @@ export class DtlsClient extends DtlsSocket {
           this.options.signatureHash,
         );
         this.srtp = new (this.srtp.constructor as any)();
+        this.shareEpoch0RecordSequence(engine);
         // Dual extensions: keep advertising full supported_versions preference order
         this.setupExtensionsForDualCookiePath();
         void this.continueDualAfterHvr(e.helloVerifyCookie).catch((err) => {
@@ -354,10 +379,26 @@ export class DtlsClient extends DtlsSocket {
      */
     keepTransportOpen?: boolean;
   }): boolean {
+    // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "close() of a client holding an early Finished and application data releases both before it resolves"
+    this.clearLegacy12EarlyAppData();
     // dualPhase already closed: never re-fire onClose.
     // - Peer/fatal finish path: hardDisposeCandidates + candidates still present
     // - Re-entrant local close() from onClose handlers: pure no-op (outer continues)
     if (this.dualPhase === "closed") {
+      // Test: tests/alert.test.ts "close() after a local fatal alert"
+      if (!this.associationTornDown) {
+        this.abortLegacy12Flight();
+        this.connected = false;
+        this.associationTornDown = true;
+        this.abortAssociationWaits();
+        if (opts?.firePublicOnClose) {
+          this.notify(this.onClose);
+        }
+        if (this.engine13 || this.parkedEngine13) {
+          this.closeAllDtls13Candidates({ hardDispose: true });
+          this.closeAssociationCarrier();
+        }
+      }
       if (
         opts?.hardDisposeCandidates &&
         (this.engine13 || this.parkedEngine13)
@@ -413,6 +454,28 @@ export class DtlsClient extends DtlsSocket {
     }
     // Graceful with live engine: teardownAssociation closes transport after notify.
     return true;
+  }
+
+  /**
+   * @internal Stop the dual-stack candidates and in-flight work after a local
+   * fatal alert; a selected DTLS 1.3 engine stays until close().
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "dual-stack client whose ServerHello never arrives: one local handshake_failure, candidates released, alert delivered"
+   * @see tests/alert.test.ts "close() after a local fatal alert"
+   */
+  protected override endAssociationOnLocalFatalAlert(): void {
+    super.endAssociationOnLocalFatalAlert();
+    if (this.dualPhase === "closed") return;
+    this.dualPhase = "closed";
+    this.associationGen++;
+    this.flight5 = undefined;
+    if (this.engine13) {
+      const parked = this.parkedEngine13;
+      this.parkedEngine13 = undefined;
+      if (parked && parked !== this.engine13) parked.hardDisposeResources();
+      return;
+    }
+    this.closeAllDtls13Candidates({ hardDispose: true });
+    this.closeAssociationCarrier();
   }
 
   /**
@@ -569,8 +632,13 @@ export class DtlsClient extends DtlsSocket {
   /**
    * Reject Public data / re-connect APIs while dual is probing or after hard close.
    * Active committed12 / committed13 / pure 1.2 (none) are allowed.
+   * @see tests/alert.test.ts "close() after a local fatal alert"
    */
   protected assertReadyForApplicationApi(op: string): void {
+    if (this.dualPhase === "closed" && !this.associationTornDown) {
+      super.assertReadyForApplicationApi(op);
+      return;
+    }
     if (this.dualPhase === "closed" || this.associationTornDown) {
       throw new Error(`DTLS association is closed; cannot ${op}`);
     }
@@ -1236,17 +1304,47 @@ export class DtlsClient extends DtlsSocket {
   }
 
   private flight5?: Flight5;
+
+  /** renegotiation(): invalidate in-flight 1.2 work and the old Flight5. @internal */
+  protected resetLegacy12RoleHandshake(): void {
+    this.associationGen++;
+    this.flight5 = undefined;
+  }
+
+  /**
+   * Returns whether the caller may continue.
+   * @see tests/e2e/self12_peer_auth_boundaries.test.ts "a ServerHello lost in every transmission → client handshake_failure alert, one local DtlsAlertError"
+   */
+  private async waitForServerHello(isActive: () => boolean) {
+    try {
+      await this.waitForReady(() => !!this.flight5);
+      return true;
+    } catch (error) {
+      if (!isActive() || this.handshakeStopped || this.connected) return false;
+      this.failLegacy12HandshakeVerification(
+        new HandshakeVerificationError(
+          AlertDesc.HandshakeFailure,
+          `ServerHello missing: ${(error as Error).message}`,
+        ),
+      );
+      return false;
+    }
+  }
   private handleHandshakes = async (
     assembled: FragmentedHandshake[],
     _peer?: Address,
     meta?: DatagramRxMeta,
+    recordSequence?: number,
   ) => {
     if (this.engine13) return;
     if (this.dualPhase === "closed") return;
     // Capture generation so awaits cannot resume after close / commit13.
     const gen = this.associationGen;
     const rxGeneration = meta?.rxGeneration;
-    const isActive = () => this.isLegacy12PathActive(gen, rxGeneration);
+    // Test: tests/e2e/self12_peer_auth_renegotiation.test.ts "e2e/self12 peer auth: client renegotiation() during a pending wait"
+    const ownsHandshake = this.captureLegacy12Handshake();
+    const isActive = () =>
+      ownsHandshake() && this.isLegacy12PathActive(gen, rxGeneration);
 
     log(
       this.dtls.sessionId,
@@ -1259,10 +1357,22 @@ export class DtlsClient extends DtlsSocket {
       switch (handshake.msg_type) {
         case HandshakeType.hello_verify_request_3:
           {
+            // Test: tests/e2e/self12_client_late_hvr.test.ts "a HelloVerifyRequest that arrives after the ServerHello is ignored, even when it echoes the cookie ClientHello"
+            if (this.flight5) {
+              log(
+                this.dtls.sessionId,
+                "ignore HelloVerifyRequest after ServerHello",
+              );
+              break;
+            }
             const verifyReq = ServerHelloVerifyRequest.deSerialize(
               handshake.fragment,
             );
-            await new Flight3(this.transport, this.dtls).exec(verifyReq);
+            await new Flight3(this.transport, this.dtls).exec(
+              verifyReq,
+              handshake.message_seq,
+              recordSequence,
+            );
             if (!isActive()) return;
             // Do not overwrite dualResume with the cookie-bearing CH2 body.
             // dualResume is the original dual CH-A used if a 1.3 SH/HRR for
@@ -1389,8 +1499,27 @@ export class DtlsClient extends DtlsSocket {
           break;
         case HandshakeType.certificate_11:
           {
-            await this.waitForReady(() => !!this.flight5);
-            this.flight5?.handleHandshake(handshake);
+            if (!(await this.waitForServerHello(isActive))) return;
+            // Test: tests/e2e/self12_stale_waiter_after_connect.test.ts "e2e/self12: a Flight4 handler that wakes after connect does not touch the association"
+            // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "a Certificate of an old RX generation that waited for the ServerHello does not enter the current handshake"
+            if (!isActive() || this.handshakeStopped || this.connected) return;
+            try {
+              this.flight5?.handleHandshake(handshake);
+            } catch (error) {
+              if (!(error instanceof HandshakeVerificationError)) throw error;
+              this.failLegacy12HandshakeVerification(error);
+              return;
+            }
+            // Test: tests/e2e/self12_peer_auth_signature.test.ts "an empty server Certificate fails with handshake_failure, with and without a verifier (verifier: %s)"
+            if (!this.cipher.remoteCertificate) {
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.HandshakeFailure,
+                  SERVER_SENT_NO_CERTIFICATE,
+                ),
+              );
+              return;
+            }
             // Reject the server certificate before flight 5 (Finished) is sent.
             if (!this.verifyRemoteCertificate()) return;
           }
@@ -1398,36 +1527,67 @@ export class DtlsClient extends DtlsSocket {
         case HandshakeType.server_key_exchange_12:
         case HandshakeType.certificate_request_13:
           {
-            await this.waitForReady(() => !!this.flight5);
-            // 解放済み candidate に触れないよう await 後に再検証
-            if (!isActive()) return;
+            if (!(await this.waitForServerHello(isActive))) return;
+            // Test: tests/e2e/self12_stale_waiter_after_connect.test.ts "e2e/self12: a Flight4 handler that wakes after connect does not touch the association"
+            if (!isActive() || this.handshakeStopped || this.connected) return;
             this.flight5?.handleHandshake(handshake);
           }
           break;
         case HandshakeType.server_hello_done_14:
           {
-            await this.waitForReady(() => !!this.flight5);
-            if (!isActive()) return;
+            if (!(await this.waitForServerHello(isActive))) return;
+            if (!isActive() || this.handshakeStopped || this.connected) return;
             this.flight5?.handleHandshake(handshake);
 
-            const targets = [
-              11,
-              12,
-              this.options.certificateRequest && 13,
-            ].filter((n): n is number => typeof n === "number");
-            await this.waitForReady(() =>
-              this.dtls.checkHandshakesExist(targets),
-            );
-            // close / commit13 後は Flight5.exec も onConnect も行わない
-            if (!isActive() || this.handshakeStopped) return;
-            await this.flight5?.exec();
+            // Test: tests/e2e/self12_client_server_flight_gap.test.ts "a ServerKeyExchange gap that retransmissions never fill → client handshake_failure alert"
+            try {
+              await this.waitForReady(
+                () => !!this.flight5?.serverFlightReceived(),
+              );
+            } catch (error) {
+              if (!isActive() || this.handshakeStopped || this.connected)
+                return;
+              this.failLegacy12HandshakeVerification(
+                new HandshakeVerificationError(
+                  AlertDesc.HandshakeFailure,
+                  `server flight incomplete: ${(error as Error).message}`,
+                ),
+              );
+              return;
+            }
+            // Test: tests/e2e/self12_stale_waiter_after_connect.test.ts "e2e/self12: a Flight4 handler that wakes after connect does not touch the association"
+            if (
+              !isActive() ||
+              this.handshakeStopped ||
+              this.connected ||
+              !this.flight5
+            )
+              return;
+            // Test: tests/e2e/self12_peer_auth_signature.test.ts "server key does not match its %s certificate → client decrypt_error, no Flight5"
+            if (!this.flight5.serverFlightVerified) {
+              try {
+                this.flight5.verifyServerFlight();
+              } catch (error) {
+                this.failLegacy12HandshakeVerification(error);
+                return;
+              }
+            }
+            await this.flight5.exec();
             if (!isActive()) return;
           }
           break;
         case HandshakeType.finished_20:
           {
             if (!isActive()) return;
-            if (this.connected) return;
+            if (this.connected || this.handshakeStopped) return;
+            if (!this.flight5) return;
+            // Test: tests/e2e/self12_peer_auth_finished.test.ts "server Finished verify_data mismatch → client decrypt_error, not connected (extendedMasterSecret=%s)"
+            try {
+              this.flight5.verifyServerFinished(handshake);
+            } catch (error) {
+              this.failLegacy12HandshakeVerification(error);
+              return;
+            }
             this.dtls.flight = 7;
             this.connected = true;
             // Keep existing connect()-time pin; never replace from last rinfo
@@ -1437,6 +1597,7 @@ export class DtlsClient extends DtlsSocket {
             // onConnect so pending timers/tasks are gone on handshake complete.
             this.cancelLegacy12FlightTimers();
             this.notify(this.onConnect);
+            this.flushLegacy12EarlyAppData();
             log(this.dtls.sessionId, "dtls connected");
           }
           break;

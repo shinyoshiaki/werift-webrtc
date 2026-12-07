@@ -46,6 +46,7 @@ const OpenExistingOrCreate = fsConstants.O_RDWR | fsConstants.O_CREAT;
  * `retryTransientFsError`). After a failure no further output is written.
  *
  * @returns resolves true for the eol output
+ * @internal takes the internal test seam {@link WebmFileWriterOptions}
  */
 export function createWebmFileWriter(
   path: string,

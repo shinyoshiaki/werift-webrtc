@@ -7,7 +7,9 @@ import {
 } from "crypto";
 import { normalizePem } from "../../context/cipher";
 import { buildCertificateVerifyContent } from "../../handshake/message/tls13/certificateVerify";
-import { SignatureScheme } from "../const";
+import { AlertDesc } from "../../record/const";
+import { DtlsProtocolError } from "../../version";
+import { MAX_PEER_RSA_KEY_BITS, SignatureScheme } from "../const";
 import { hashSha256 } from "./hkdf";
 
 /** True if OpenSSL/Node namedCurve is NIST P-256 (secp256r1). */
@@ -147,6 +149,15 @@ export function verifyCertificateVerify(
   );
   const x509 = new X509Certificate(certDer);
   const key = x509.publicKey;
+  if (
+    key.asymmetricKeyType === "rsa" &&
+    (key.asymmetricKeyDetails?.modulusLength ?? 0) > MAX_PEER_RSA_KEY_BITS
+  ) {
+    throw new DtlsProtocolError(
+      `unsupported_certificate: peer RSA key exceeds ${MAX_PEER_RSA_KEY_BITS} bits`,
+      AlertDesc.UnsupportedCertificate,
+    );
+  }
 
   if (
     algorithm === SignatureScheme.rsa_pss_rsae_sha256 ||

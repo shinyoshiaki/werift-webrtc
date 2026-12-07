@@ -9,6 +9,7 @@ import {
 } from "../../record/v1_3/record";
 import { computeDtlsRtoMs } from "../../retransmission";
 import { ProtocolVersionError } from "../../version";
+import type { Epoch0RecordSequenceSource } from "./epoch0-record-sequence";
 import { type Dtls13Host, isStaleRxGeneration } from "./host";
 import {
   ACK_ENCRYPTED_OVERHEAD,
@@ -100,7 +101,7 @@ export function fragmentPendingServerHello(
     source.fragment.length > maxFrag ? source.chunk(maxFrag) : [source];
   const records: Buffer[] = [];
   for (const chunk of chunks) {
-    const seq = host.recordSeqEpoch0++;
+    const seq = host.nextEpoch0RecordSequence();
     records.push(
       serializePlaintextRecord(
         ContentType.handshake,
@@ -155,7 +156,7 @@ export async function sendHandshakeFlight(
     for (const chunk of chunks) {
       const hsBytes = chunk.serialize();
       if (epoch === 0) {
-        const seq = this.recordSeqEpoch0++;
+        const seq = this.nextEpoch0RecordSequence();
         packetRecords.push({ epoch: 0, sequenceNumber: seq });
         packets.push(
           serializePlaintextRecord(ContentType.handshake, 0, seq, hsBytes),
@@ -379,7 +380,7 @@ function rebuildPendingFlightFromSource(
     for (const chunk of chunks) {
       const hsBytes = chunk.serialize();
       if (epoch === 0) {
-        const seq = host.recordSeqEpoch0++;
+        const seq = host.nextEpoch0RecordSequence();
         packetRecords.push({ epoch: 0, sequenceNumber: seq });
         packets.push(
           serializePlaintextRecord(ContentType.handshake, 0, seq, hsBytes),
@@ -754,7 +755,7 @@ export async function sendAck(
     if (canEncrypt) {
       record = encryptRecord(body, ContentType.ack, ep!);
     } else {
-      const seq = this.recordSeqEpoch0++;
+      const seq = this.nextEpoch0RecordSequence();
       record = serializePlaintextRecord(ContentType.ack, 0, seq, body);
     }
     if (record.length > mtu) {
@@ -822,7 +823,7 @@ export async function sendFatalAlert(
         return;
       }
     }
-    const seq = this.recordSeqEpoch0++;
+    const seq = this.nextEpoch0RecordSequence();
     const record = serializePlaintextRecord(ContentType.alert, 0, seq, alert);
     await this.sendWithBudget(record, to);
   } catch (e) {
@@ -879,7 +880,7 @@ export async function sendProtocolVersionAlert(
 ): Promise<void> {
   // alert level fatal(2), description protocol_version(70)
   const alert = Buffer.from([2, AlertDesc.ProtocolVersion]);
-  const seq = this.recordSeqEpoch0++;
+  const seq = this.nextEpoch0RecordSequence();
   const record = serializePlaintextRecord(ContentType.alert, 0, seq, alert);
   const to = dest ?? this.currentPeerAddr ?? this.getSendAddr();
   // Best-effort alert; budget may block pre-cookie
@@ -965,3 +966,20 @@ export function noteReplayForAck(
  * All epochs matching 2-bit wire epoch that have usable keys.
  * decryptRecord trials AEAD newest-first so epoch 3 vs 7 collisions work.
  */
+
+/** Allocate the next epoch-0 record sequence number from the injected source. */
+export function nextEpoch0RecordSequence(this: Dtls13Host): number {
+  return this.epoch0RecordSequence.next();
+}
+
+/**
+ * @internal Draw epoch-0 record numbers from `source` from now on (a
+ * dual-stack client's DTLS 1.2 cookie path shares its counter).
+ * @throws when `source` would reuse a number this engine already sent.
+ */
+export function useEpoch0RecordSequence(
+  this: Dtls13Host,
+  source: Epoch0RecordSequenceSource,
+): void {
+  this.epoch0RecordSequence.use(source);
+}

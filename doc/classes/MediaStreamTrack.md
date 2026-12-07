@@ -118,7 +118,7 @@ Track ID. Defaults to [uuid](#uuid) when not given to the constructor.
 
 ### onSourceChanged
 
-> `readonly` **onSourceChanged**: [`Event`](Event.md)\<\[`Pick`\<[`RtpHeader`](RtpHeader.md), `"sequenceNumber"` \| `"timestamp"`\>\]\>
+> `readonly` **onSourceChanged**: [`Event`](Event.md)\<\[`Pick`\<[`RtpHeader`](RtpHeader.md), `"sequenceNumber"` \| `"timestamp"`\>, [`MediaStreamTrackSourceChangeOptions`](../interfaces/MediaStreamTrackSourceChangeOptions.md)?\]\>
 
 ***
 
@@ -839,15 +839,13 @@ v0.1.26
 
 ### notifySourceChanged()
 
-> **notifySourceChanged**(`header`): `void`
+> **notifySourceChanged**(`header`, `options?`): `void`
 
 Tell the senders of this track that the RTP written with [writeRtp](#writertp)
 now comes from another source (for example a recreated upstream
-connection). Each `RTCRtpSender` continues its output sequence number /
-timestamp from the last sent packet (timestamp step 1; use
-`RTCRtpSender.replaceRTP` to choose the step) and drops queued packets of
-the old source. `header` is kept for compatibility and is not used for the
-offsets. Without an `RTCRtpSender`, use `RtpTimelineRewriter`.
+connection): each `RTCRtpSender` continues its sequence number and
+timestamp (see `options.timestampStep`). `header` is not used. Without an
+`RTCRtpSender`, use `RtpTimelineRewriter`.
 
 #### Parameters
 
@@ -855,9 +853,17 @@ offsets. Without an `RTCRtpSender`, use `RtpTimelineRewriter`.
 
 `Pick`\<[`RtpHeader`](RtpHeader.md), `"sequenceNumber"` \| `"timestamp"`\>
 
+##### options?
+
+[`MediaStreamTrackSourceChangeOptions`](../interfaces/MediaStreamTrackSourceChangeOptions.md)
+
 #### Returns
 
 `void`
+
+#### Throws
+
+RangeError unless `timestampStep` is an integer in `[0, 2^32 - 1]` (tests/pbt/notifySourceChanged/notifySourceChangedProperty.test.ts "rejects %s with RangeError")
 
 ***
 

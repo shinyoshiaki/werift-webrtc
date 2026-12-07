@@ -27,6 +27,7 @@ import {
   skippedSubtestRecords,
   type WptSkippedSubtest,
 } from "./subtestSelection";
+import { StrictLocalOfferCheck } from "./strictLocalOffer";
 import { resolveTimeoutProfile } from "./timeoutLogic";
 
 export interface WptAllowlistFile {
@@ -759,11 +760,29 @@ function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
       const setLocalDescription = this.setLocalDescription.bind(this);
       this.setLocalDescription = ((
         ...sldArgs: Parameters<RTCPeerConnection["setLocalDescription"]>
-      ) =>
-        this.holdIceCandidatesDuring(() =>
+      ) => {
+        // W3C [[LastCreatedOffer]]: werift accepts a modified local offer on
+        // purpose; upstream WPT expects the strict rejection.
+        const rejection = this.strictLocalOffer.rejection(
+          sldArgs[0],
+          this.signalingState,
+        );
+        if (rejection) return Promise.reject(rejection);
+        const implicit = !(sldArgs[0] as { sdp?: string } | undefined)?.sdp;
+        return this.holdIceCandidatesDuring(() =>
           setLocalDescription(...sldArgs),
-        )) as RTCPeerConnection["setLocalDescription"];
+        ).then((result) => {
+          // W3C: the implicit setLocalDescription() sets [[LastCreatedOffer]].
+          const local = this.pendingLocalDescription;
+          if (implicit && local?.type === "offer") {
+            this.strictLocalOffer.recordCreatedOffer(local.sdp);
+          }
+          return result;
+        });
+      }) as RTCPeerConnection["setLocalDescription"];
     }
+
+    private readonly strictLocalOffer = new StrictLocalOfferCheck();
 
     // W3C: an in-band channel's `id` is null until the DTLS role gives it one;
     // werift's API reads `undefined` there. The upstream WPT compares with
@@ -798,6 +817,7 @@ function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
       ...args: Parameters<RTCPeerConnection["createOffer"]>
     ) {
       const description = await super.createOffer(...args);
+      this.strictLocalOffer.recordCreatedOffer(description.sdp);
       return description.toJSON() as unknown as typeof description;
     }
 

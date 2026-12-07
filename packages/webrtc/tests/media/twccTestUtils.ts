@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import {
   type BandwidthEstimator,
   type GccBandwidthEstimator,
+  type RetransmissionHistoryOptions,
   RTCRtpCodecParameters,
   RTCRtpHeaderExtensionParameters,
   RTCRtpSender,
@@ -271,6 +272,8 @@ export interface SenderSetupOptions {
   /** Override the negotiated codecs (default VP8 + optional RTX). */
   codecs?: RTCRtpCodecParameters[];
   muxId?: string;
+  /** `RTCRtpSenderOptions.retransmissionHistory` */
+  retransmissionHistory?: RetransmissionHistoryOptions;
 }
 
 /**
@@ -286,9 +289,10 @@ export function attachSender(
     twcc = true,
     codecs,
     muxId = "0",
+    retransmissionHistory,
   }: SenderSetupOptions = {},
 ) {
-  const sender = new RTCRtpSender(kind);
+  const sender = new RTCRtpSender(kind, { retransmissionHistory });
   sender.setDtlsTransport(dtls);
   if (estimator) {
     sender.setBandwidthEstimator(estimator);

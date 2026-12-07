@@ -119,7 +119,7 @@ peer certificate), and with other errors raised by the handshake.
 
 ### onHandleHandshakes
 
-> **onHandleHandshakes**: (`assembled`, `peer?`, `meta?`) => `Promise`\<`void`\>
+> **onHandleHandshakes**: (`assembled`, `peer?`, `meta?`, `recordSequence?`) => `Promise`\<`void`\>
 
 Assembled handshake handler. `peer` is the source of the datagram that
 produced these messages (explicit UDP/inject addr) — async handlers must
@@ -138,6 +138,12 @@ readonly \[`string`, `number`\]
 ##### meta?
 
 [`DatagramRxMeta`](../interfaces/DatagramRxMeta.md)
+
+##### recordSequence?
+
+`number`
+
+Record sequence number of the record that completed `assembled`.
 
 #### Returns
 
@@ -1094,7 +1100,7 @@ promise resolves after that).
 
 ### sendPlaintextAlert()
 
-> `protected` **sendPlaintextAlert**(`description`, `dest?`): `Promise`\<`void`\>
+> `protected` **sendPlaintextAlert**(`description`, `dest?`, `echoRecordSequence?`): `Promise`\<`void`\>
 
 Send a fatal DTLSPlaintext alert (used for protocol_version mismatch).
 
@@ -1113,6 +1119,16 @@ readonly \[`string`, `number`\]
 Explicit peer for this reply. Required pre-cookie so a concurrent
   spoof cannot redirect via mutable transport.rinfo; post-pin falls back to
   TransportContext.pinnedPeer when omitted.
+
+##### echoRecordSequence?
+
+`number`
+
+Pre-cookie: the record number of the record answered, echoed.
+
+**See**
+
+tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie protocol_version alert echoes the ClientHello record number and keeps the server's counter"
 
 #### Returns
 
@@ -1177,6 +1193,10 @@ with a fatal bad_certificate alert and false is returned.
 #### Returns
 
 `boolean`
+
+#### See
+
+tests/e2e/self12_peer_auth_compat.test.ts "each role asks its verifier once although every flight arrives twice"
 
 ***
 

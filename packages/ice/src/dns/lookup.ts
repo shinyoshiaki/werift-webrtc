@@ -1,5 +1,6 @@
 import * as dgram from "node:dgram";
 import * as worker_thread from "node:worker_threads";
+import type { MulticastDNS, Options, ResponsePacket } from "multicast-dns";
 import mdns from "multicast-dns";
 
 import { debug, normalizeFamilyNodeV18 } from "../imports/common";
@@ -53,7 +54,7 @@ const defaultMulticastInterface = (
  * @see packages/ice/tests/ice/mdns-enumeration.test.ts「an enumeration throwing on the 5 second membership update only warns, and close() leaves no timer」
  * @see packages/ice/tests/ice/mdns-enumeration.test.ts「an interface that appears after creation is joined by the 5 second update」
  */
-export function createMulticastDns(options: mdns.Options = {}) {
+export function createMulticastDns(options: Options = {}) {
   const first = readNetworkInterfaces();
   if (first.error !== undefined) throw first.error;
 
@@ -70,7 +71,7 @@ export function createMulticastDns(options: mdns.Options = {}) {
     ...options,
     socket,
     multicast: false,
-  } as mdns.Options);
+  } as Options);
   if (!multicast) return instance;
 
   const joined = new Set<string>();
@@ -122,7 +123,7 @@ export function createMulticastDns(options: mdns.Options = {}) {
  */
 export class MdnsLookup {
   cache = new Map<string, Promise<string>>();
-  mdnsInstance: mdns.MulticastDNS;
+  mdnsInstance: MulticastDNS;
   private closed = false;
   /** Cancels each pending lookup (rejects it and releases its timer and listener). */
   private readonly pending = new Set<() => void>();
@@ -131,9 +132,7 @@ export class MdnsLookup {
   private failure?: unknown;
 
   /** @param createMdns creates the mDNS socket; tests inject a fake one. */
-  constructor(
-    createMdns: () => mdns.MulticastDNS = () => createMulticastDns(),
-  ) {
+  constructor(createMdns: () => MulticastDNS = () => createMulticastDns()) {
     try {
       this.mdnsInstance = createMdns();
     } catch (error) {
@@ -186,7 +185,7 @@ export class MdnsLookup {
         settle(() => f(new Error("No mDNS response")));
       }, 10000);
 
-      const l = (response: mdns.ResponsePacket) => {
+      const l = (response: ResponsePacket) => {
         const a = response.answers?.[0];
         if (a?.type !== "A") {
           return;

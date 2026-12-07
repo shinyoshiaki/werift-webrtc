@@ -45,4 +45,33 @@ describe("nonstandard/polyfill cleanup", () => {
     expect(second.readyState).toBe("ended");
     expect(stops.sort()).toEqual(["audio", "video"]);
   });
+
+  test("a track the application stops is no longer held for cleanup", async () => {
+    // Arrange: polyfill の getUserMedia で audio track を 1 本得る
+    const audio = createCallbackRegister({
+      mimeType: "audio/opus",
+      kinds: ["audio"],
+      async createTracks() {
+        return [new MediaStreamTrack({ kind: "audio" })];
+      },
+    });
+    const uninstall = installTestPolyfill([audio]);
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const track = stream.getAudioTracks()[0] as MediaStreamTrack;
+    const held = () =>
+      (
+        navigator.mediaDevices as unknown as {
+          activeStops: Map<unknown, unknown>;
+        }
+      ).activeStops;
+    expect(held().has(track)).toBe(true);
+
+    // Act: アプリケーションが track を止める
+    track.stop();
+
+    // Assert: track は ended になり、cleanup で止める対象から外れる
+    expect(track.readyState).toBe("ended");
+    expect(held().has(track)).toBe(false);
+    uninstall();
+  });
 });

@@ -124,6 +124,18 @@
 
 > `optional` **signatureHashAlgorithm?**: [`SignatureHash`](../type-aliases/SignatureHash.md)
 
+## Accessors
+
+### signedSignatureHash
+
+#### Get Signature
+
+> **get** **signedSignatureHash**(): [`SignatureHash`](../type-aliases/SignatureHash.md) \| `undefined`
+
+##### Returns
+
+[`SignatureHash`](../type-aliases/SignatureHash.md) \| `undefined`
+
 ## Methods
 
 ### decryptPacket()
@@ -195,6 +207,24 @@
 #### Returns
 
 `void`
+
+***
+
+### remoteVerifyData()
+
+> **remoteVerifyData**(`buf`): `Buffer`\<`ArrayBuffer`\>
+
+verify_data the peer's Finished must carry (RFC 5246 §7.4.9).
+
+#### Parameters
+
+##### buf
+
+`Buffer`
+
+#### Returns
+
+`Buffer`\<`ArrayBuffer`\>
 
 ***
 

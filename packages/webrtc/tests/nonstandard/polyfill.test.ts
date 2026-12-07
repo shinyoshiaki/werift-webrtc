@@ -22,21 +22,26 @@ import {
   openPacketSource,
 } from "../../src/polyfill/sourceIo";
 import {
+  ALL_POLYFILL_TARGETS,
   arrangePolyfillVideoTrack,
+  COMPATIBILITY_OPTIONS,
   compilePolyfillFixture,
   createH264CallbackRegister,
   createHangingNodeStream,
   createHangingWebStream,
+  createPolyfillSandbox,
   createVideoCallbackRegister,
   expectDomException,
   expectOverconstrainedError,
   installTestPolyfill,
   parseVp8Rtp,
+  readPolyfillTarget,
   receivesRtpWithin,
   TYPESCRIPT_COMPILE_TEST_TIMEOUT_MS,
   waitForRtp,
   waitUntil,
   withUdpSocketCounter,
+  writePolyfillTarget,
 } from "./polyfillTestUtils";
 import {
   createAvMp4Buffer,
@@ -1732,3 +1737,298 @@ function sendUdp(payload: Buffer, port: number) {
     });
   });
 }
+
+describe("werift/polyfill window events", () => {
+  test("installs addEventListener / removeEventListener / dispatchEvent on window and removes them on uninstall", () => {
+    const target = createPolyfillSandbox();
+    const uninstall = installPolyfill({ target, mediaRegister: [] });
+    const received: string[] = [];
+    const listener = (event: Event) => received.push(event.type);
+
+    // Act: window に beforeunload のリスナーを登録して発火し、外してからもう一度発火する
+    target.window.addEventListener("beforeunload", listener);
+    const notCanceled = target.window.dispatchEvent(new Event("beforeunload"));
+    target.window.removeEventListener("beforeunload", listener);
+    target.window.dispatchEvent(new Event("beforeunload"));
+
+    // Assert: window は target 自身で、リスナーは外す前の 1 回だけ呼ばれる
+    expect(target.window).toBe(target);
+    expect(notCanceled).toBe(true);
+    expect(received).toEqual(["beforeunload"]);
+
+    // Act: uninstall する
+    uninstall();
+
+    // Assert: 追加したメソッドと window は消える
+    expect(Object.hasOwn(target, "addEventListener")).toBe(false);
+    expect(Object.hasOwn(target, "removeEventListener")).toBe(false);
+    expect(Object.hasOwn(target, "dispatchEvent")).toBe(false);
+    expect(Object.hasOwn(target, "window")).toBe(false);
+  });
+
+  test("installs on an existing window object of the target", () => {
+    const windowObject: Record<string, any> = {};
+    const target = { ...createPolyfillSandbox(), window: windowObject };
+
+    // Act: window を持つ target にインストールする
+    const uninstall = installPolyfill({ target, mediaRegister: [] });
+
+    // Assert: イベントのメソッドは既存の window に入り、target には入らない
+    expect(typeof windowObject.addEventListener).toBe("function");
+    expect(Object.hasOwn(target, "addEventListener")).toBe(false);
+
+    // Act: uninstall する
+    uninstall();
+
+    // Assert: 既存の window は元の (メソッドのない) 状態に戻る
+    expect(target.window).toBe(windowObject);
+    expect(Object.keys(windowObject)).toEqual([]);
+  });
+
+  test("keeps a window that already has addEventListener", () => {
+    const addEventListener = () => {};
+    const target = { ...createPolyfillSandbox(), addEventListener };
+
+    // Act: addEventListener を持つ window (target) にインストールして外す
+    const uninstall = installPolyfill({ target, mediaRegister: [] });
+    const installed = target.addEventListener;
+    uninstall();
+
+    // Assert: 既存の addEventListener は上書きされず、uninstall 後も残る
+    expect(installed).toBe(addEventListener);
+    expect(target.addEventListener).toBe(addEventListener);
+    expect("dispatchEvent" in target).toBe(false);
+  });
+
+  test("installs on globalThis by default and restores it", () => {
+    const previous = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "addEventListener",
+    );
+    const uninstall = installTestPolyfill([]);
+    let received = 0;
+
+    // Act: グローバルの window で beforeunload を発火する
+    window.addEventListener("beforeunload", () => received++);
+    window.dispatchEvent(new Event("beforeunload"));
+    uninstall();
+
+    // Assert: リスナーが呼ばれ、uninstall で元のディスクリプタに戻る
+    expect(received).toBe(1);
+    expect(
+      Object.getOwnPropertyDescriptor(globalThis, "addEventListener"),
+    ).toEqual(previous);
+  });
+
+  test("many beforeunload listeners do not warn like a browser window", async () => {
+    const target = createPolyfillSandbox();
+    const uninstall = installPolyfill({ target, mediaRegister: [] });
+    const warnings: Error[] = [];
+    const onWarning = (warning: Error) => warnings.push(warning);
+    process.on("warning", onWarning);
+    try {
+      // Act: ブラウザ向けライブラリのように接続ごとに beforeunload のリスナーを足す
+      for (let i = 0; i < 20; i++) {
+        target.window.addEventListener("beforeunload", () => {});
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Assert: MaxListenersExceededWarning は出ない
+      expect(warnings.map((warning) => warning.name)).not.toContain(
+        "MaxListenersExceededWarning",
+      );
+    } finally {
+      process.off("warning", onWarning);
+      uninstall();
+    }
+  });
+});
+
+describe("werift/polyfill polyfills option", () => {
+  test.each(ALL_POLYFILL_TARGETS)(
+    "polyfills.%s: false neither installs nor restores it",
+    (name) => {
+      const target = createPolyfillSandbox();
+      const before = readPolyfillTarget(target, name);
+
+      // Act: 対象を 1 つだけ無効にしてインストールする
+      const uninstall = installPolyfill({
+        target,
+        mediaRegister: [],
+        polyfills: { [name]: false },
+      });
+
+      // Assert: 無効にした対象は入らず、他の対象は入る
+      expect(readPolyfillTarget(target, name)).toBe(before);
+      const others = ALL_POLYFILL_TARGETS.filter(
+        (other) => other !== name && other !== "windowEvents",
+      );
+      for (const other of others) {
+        expect(readPolyfillTarget(target, other), other).not.toBeUndefined();
+      }
+
+      // Act: アプリが後から値を入れ、uninstall する
+      const applicationValue = name === "userAgent" ? "App/1.0" : {};
+      writePolyfillTarget(target, name, applicationValue);
+      uninstall();
+
+      // Assert: 無効にした対象のアプリの値は uninstall で消えない
+      expect(readPolyfillTarget(target, name)).toBe(applicationValue);
+    },
+  );
+
+  test("windowEvents is installed on the target when window is off and missing", () => {
+    const target = createPolyfillSandbox();
+
+    // Act: window を無効にしてインストールする
+    const uninstall = installPolyfill({
+      target,
+      mediaRegister: [],
+      polyfills: { window: false },
+    });
+
+    // Assert: window は作られず、イベントのメソッドは target に入る
+    expect("window" in target).toBe(false);
+    expect(typeof target.addEventListener).toBe("function");
+    uninstall();
+    expect("addEventListener" in target).toBe(false);
+  });
+
+  test("navigator is created only when mediaDevices or userAgent is installed", () => {
+    const target: Record<string, any> = {};
+
+    // Act: mediaDevices と userAgent の両方を無効にしてインストールする
+    const uninstall = installPolyfill({
+      target,
+      mediaRegister: [],
+      polyfills: { mediaDevices: false, userAgent: false },
+    });
+
+    // Assert: navigator は作られない
+    expect("navigator" in target).toBe(false);
+    uninstall();
+  });
+
+  test('mediaDevices: false skips even existingMediaDevices: "throw"', () => {
+    const getUserMedia = async () => "original";
+    const target = { navigator: { mediaDevices: { getUserMedia } } };
+
+    // Act: 既存の mediaDevices があり throw モードでも、無効にすれば入れない
+    const uninstall = installPolyfill({
+      target,
+      mediaRegister: [],
+      existingMediaDevices: "throw",
+      polyfills: { mediaDevices: false },
+    });
+
+    // Assert: 例外にならず、既存の mediaDevices はそのまま
+    expect(target.navigator.mediaDevices.getUserMedia).toBe(getUserMedia);
+    uninstall();
+  });
+
+  test.each([
+    { name: "null", polyfills: null },
+    { name: "an array", polyfills: [] },
+    { name: "a string", polyfills: "window" },
+    { name: "an unknown target", polyfills: { document: false } },
+    { name: "a non-boolean value", polyfills: { window: "no" } },
+  ])("rejects $name with TypeError and changes nothing", ({ polyfills }) => {
+    const target: Record<string, any> = {};
+
+    // Act: 不正な polyfills でインストールする
+    const install = () =>
+      installPolyfill({
+        target,
+        mediaRegister: [],
+        polyfills: polyfills as never,
+      });
+
+    // Assert: TypeError で、target は何も変わらない
+    expect(install).toThrow(TypeError);
+    expect(Object.keys(target)).toEqual([]);
+  });
+
+  test("userAgent: false together with the userAgent option is a TypeError", () => {
+    const target: Record<string, any> = {};
+
+    // Act: userAgent を無効にしつつ userAgent の値も指定する
+    const install = () =>
+      installPolyfill({
+        target,
+        mediaRegister: [],
+        userAgent: "Custom/1.0",
+        polyfills: { userAgent: false },
+      });
+
+    // Assert: 矛盾した指定は TypeError で、target は変わらない
+    expect(install).toThrow(TypeError);
+    expect(Object.keys(target)).toEqual([]);
+  });
+
+  test("true and omitted targets are installed as before", () => {
+    const target = createPolyfillSandbox();
+
+    // Act: 全ての対象に true を指定してインストールする
+    const uninstall = installPolyfill({
+      target,
+      mediaRegister: [],
+      polyfills: Object.fromEntries(
+        ALL_POLYFILL_TARGETS.map((name) => [name, true]),
+      ),
+    });
+
+    // Assert: 全ての対象が入る
+    for (const name of ALL_POLYFILL_TARGETS) {
+      expect(readPolyfillTarget(target, name), name).not.toBeUndefined();
+    }
+    uninstall();
+  });
+});
+
+describe("werift/polyfill RTCPeerConnection defaults", () => {
+  test('defaults to compatibility: "standard"', () => {
+    const target = createPolyfillSandbox();
+    const uninstall = installPolyfill({ target, mediaRegister: [] });
+    const pc = new target.RTCPeerConnection() as RTCPeerConnection;
+    try {
+      // Act: ポリフィルの RTCPeerConnection の設定を読む
+      const configuration = pc.getConfiguration();
+
+      // Assert: compatibility と全ての互換オプションが "standard"
+      expect(configuration.compatibility).toBe("standard");
+      for (const option of COMPATIBILITY_OPTIONS) {
+        expect(configuration[option], option).toBe("standard");
+      }
+      // Assert: data channel は W3C の既定どおり ArrayBuffer を使う
+      expect(pc.createDataChannel("x").binaryType).toBe("arraybuffer");
+    } finally {
+      void pc.close();
+      uninstall();
+    }
+  });
+
+  test("an option of the install or of the constructor wins over the default", () => {
+    const target = createPolyfillSandbox();
+    const uninstall = installPolyfill({
+      target,
+      mediaRegister: [],
+      peerConnectionConfig: { certificateScope: "process" },
+    });
+    const pc = new target.RTCPeerConnection({
+      transceiverPairing: "byKind",
+    }) as RTCPeerConnection;
+    try {
+      // Act: install とコンストラクタで個別に指定した設定を読む
+      const configuration = pc.getConfiguration();
+
+      // Assert: 個別の指定が優先され、他の互換オプションは "standard" のまま
+      expect(configuration.certificateScope).toBe("process");
+      expect(configuration.transceiverPairing).toBe("byKind");
+      expect(configuration.mLineReuse).toBe("standard");
+      expect(configuration.dataChannelBinaryType).toBe("standard");
+    } finally {
+      void pc.close();
+      uninstall();
+    }
+  });
+});
