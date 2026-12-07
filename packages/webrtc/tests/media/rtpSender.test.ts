@@ -451,6 +451,28 @@ describe("media/rtpSender", () => {
     expect(spy).toHaveBeenCalledWith({ sequenceNumber: 10, timestamp: 100 });
   });
 
+  test("notifySourceChanged の timestampStep が境界の timestamp 増分になる", async () => {
+    const { sender, track, sendRtp } = createConnectedRtpSender();
+    try {
+      await sender.sendRtp(createRtpPacket(1, 2));
+      const last = sentRtpHeaders(sendRtp).at(-1)!;
+
+      // 実行: timestampStep を付けて source change を通知し、新ソースを送る。
+      track.notifySourceChanged(
+        { sequenceNumber: 1, timestamp: 2 },
+        { timestampStep: 4_800 },
+      );
+      await sender.sendRtp(createRtpPacket(500, 90_000));
+
+      // 検証: 指定した step だけ timestamp が進み、seq は 1 つ進む。
+      const next = sentRtpHeaders(sendRtp).at(-1)!;
+      expect(next.timestamp).toBe((last.timestamp + 4_800) >>> 0);
+      expect(next.sequenceNumber).toBe((last.sequenceNumber + 1) & 0xffff);
+    } finally {
+      sender.stop();
+    }
+  });
+
   test("abort runRtcp", async () =>
     new Promise<void>(async (done) => {
       const dtls = createDtlsTransport();
@@ -1324,6 +1346,134 @@ describe("media/rtpSender RTP continuity", () => {
     expect(sentRtpHeaders(sendRtp).at(-1)!.sequenceNumber).toBe(
       (afterDefault.sequenceNumber + 1) & 0xffff,
     );
+  });
+
+  test("notifySourceChanged の timestampStep は、境界で捨てた送信キュー待ちのパケットも含めて最後に書き込んだパケットから数える", async () => {
+    const { sender, track, sendRtp } = arrangeSender();
+    // Arrange: 送信キューを使う estimator にし、1 件目の DTLS 送信を保留する。
+    attachPacedFifoEstimator(sender);
+    const { release } = holdFirstDtlsWrite(sendRtp);
+    track.onReceiveRtp.execute(createRtpPacket(1, 1000));
+    await waitForSent(sendRtp, 1);
+    // Arrange: 2〜3 件目 (20 ms = 960 ticks 刻み) を送信キューに残す。
+    track.onReceiveRtp.execute(createRtpPacket(2, 1960));
+    track.onReceiveRtp.execute(createRtpPacket(3, 2920));
+
+    // Act: 最後に書き込んだ 3 件目の 960 ticks 後に新ソースが始まると通知し、保留を解いて新ソースを送る。
+    track.notifySourceChanged(
+      { sequenceNumber: 0, timestamp: 0 },
+      { timestampStep: 960 },
+    );
+    release();
+    track.onReceiveRtp.execute(createRtpPacket(100, 50_000));
+    await waitForSent(sendRtp, 2);
+    await setTimeout(10);
+
+    // Assert: キュー待ちの 2〜3 件目は送られず、seq は送った 1 件目から連続する。
+    const headers = sentRtpHeaders(sendRtp);
+    expect(headers).toHaveLength(2);
+    expect(headers[1].sequenceNumber).toBe(
+      (headers[0].sequenceNumber + 1) & 0xffff,
+    );
+    // Assert: timestamp は捨てた 3 件目の位置 (+1920) から step (+960) 進む (送った 1 件目からではない)。
+    expect(headers[1].timestamp).toBe(
+      (headers[0].timestamp + 1920 + 960) >>> 0,
+    );
+  });
+
+  test("切り替え直後の 1 パケット目が送信前に落ちても、2 件目は書き手の時計どおりの位置で送られ、次の切り替えはそこから step だけ進む", async () => {
+    const { sender, track, sendRtp } = arrangeSender({ twcc: true });
+    vi.spyOn(sender, "maybeInjectProbePadding").mockResolvedValue(0);
+    // Arrange: pacing なしの estimator で旧ソースの 1 件目を送る。
+    const fast = () => {
+      const gcc = new GccBandwidthEstimator(300_000);
+      gcc.getPacingBitrateBps = () => 0;
+      gcc.shouldTagProbePacket = () => false;
+      return gcc;
+    };
+    sender.setBandwidthEstimator(fast());
+    track.onReceiveRtp.execute(createRtpPacket(1, 1000));
+    await waitForSent(sendRtp, 1);
+    const first = sentRtpHeaders(sendRtp)[0];
+
+    // Act: 960 ticks 後に新ソースへ切り替え、新ソースの 1 件目を pacing 待ちにしてから estimator を差し替えて落とす。
+    track.notifySourceChanged(
+      { sequenceNumber: 0, timestamp: 0 },
+      { timestampStep: 960 },
+    );
+    const slow = new GccBandwidthEstimator(300_000);
+    slow.getPacingBitrateBps = () => 80;
+    slow.shouldTagProbePacket = () => false;
+    sender.setBandwidthEstimator(slow);
+    track.onReceiveRtp.execute(createRtpPacket(100, 50_000));
+    await setTimeout(10);
+    sender.setBandwidthEstimator(fast());
+    // Act: 新ソースの 2 件目 (20 ms 後) を送り、さらに 960 ticks 後に次のソースへ切り替えて 1 件送る。
+    track.onReceiveRtp.execute(createRtpPacket(101, 50_960));
+    await waitForSent(sendRtp, 2);
+    track.notifySourceChanged(
+      { sequenceNumber: 0, timestamp: 0 },
+      { timestampStep: 960 },
+    );
+    track.onReceiveRtp.execute(createRtpPacket(500, 90_000));
+    await waitForSent(sendRtp, 3);
+    await setTimeout(10);
+
+    // Assert: 落ちた 1 件目 (切り替え元 + 960) は送られず、2 件目はその 20 ms 後 (切り替え元 + 1920) で送られる。
+    const headers = sentRtpHeaders(sendRtp);
+    expect(headers).toHaveLength(3);
+    expect(headers[1].timestamp).toBe((first.timestamp + 1920) >>> 0);
+    // Assert: 次の切り替えは実際に送った 2 件目 + step から続く。
+    expect(headers[2].timestamp).toBe((headers[1].timestamp + 960) >>> 0);
+    expect(headers[2].sequenceNumber).toBe(
+      (headers[1].sequenceNumber + 1) & 0xffff,
+    );
+  });
+
+  test("送信しない方向の間に捨てた書き込みも、notifySourceChanged の timestampStep の基準に含める", async () => {
+    const { sender, track, sendRtp } = arrangeSender();
+    // Arrange: 旧ソースの 1 件目を送る。
+    track.onReceiveRtp.execute(createRtpPacket(1, 1000));
+    await waitForSent(sendRtp, 1);
+    const first = sentRtpHeaders(sendRtp)[0];
+
+    // Act: 送信しない方向の間に 2〜3 件目 (20 ms 刻み) を書き込み、960 ticks 後に新ソースへ切り替えてから送信を再開する。
+    sender.setSendSuppressed(true);
+    track.onReceiveRtp.execute(createRtpPacket(2, 1960));
+    track.onReceiveRtp.execute(createRtpPacket(3, 2920));
+    track.notifySourceChanged(
+      { sequenceNumber: 0, timestamp: 0 },
+      { timestampStep: 960 },
+    );
+    sender.setSendSuppressed(false);
+    track.onReceiveRtp.execute(createRtpPacket(100, 50_000));
+    await waitForSent(sendRtp, 2);
+
+    // Assert: 抑止中の 2〜3 件目は送られず、新ソースは最後に書き込んだ 3 件目 (+1920) から step (+960) 進む。
+    const headers = sentRtpHeaders(sendRtp);
+    expect(headers).toHaveLength(2);
+    expect(headers[1].timestamp).toBe((first.timestamp + 1920 + 960) >>> 0);
+    expect(headers[1].sequenceNumber).toBe((first.sequenceNumber + 1) & 0xffff);
+  });
+
+  test("replaceRTP の明示 timestampStep は従来どおり最後に送ったパケットから数える", async () => {
+    const { sender, track, sendRtp } = arrangeSender();
+    // Arrange: 1 件目の DTLS 送信を保留し、2 件目を送信キューに残す。
+    attachPacedFifoEstimator(sender);
+    const { release } = holdFirstDtlsWrite(sendRtp);
+    track.onReceiveRtp.execute(createRtpPacket(1, 1000));
+    await waitForSent(sendRtp, 1);
+    track.onReceiveRtp.execute(createRtpPacket(2, 1960));
+
+    // Act: 公開 API の replaceRTP で境界を作り、新ソースを送る。
+    sender.replaceRTP({ sequenceNumber: 0, timestamp: 0 }, false, 960);
+    release();
+    track.onReceiveRtp.execute(createRtpPacket(100, 50_000));
+    await waitForSent(sendRtp, 2);
+
+    // Assert: replaceRTP の意味は変わらず、送った 1 件目から step だけ進む。
+    const headers = sentRtpHeaders(sendRtp);
+    expect(headers[1].timestamp).toBe((headers[0].timestamp + 960) >>> 0);
   });
 
   test("境界 timestamp は 32bit 演算のみで、uint16 では壊れる値でも連続する", async () => {

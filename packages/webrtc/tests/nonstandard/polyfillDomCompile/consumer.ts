@@ -14,9 +14,23 @@ import {
   MediaStream as DomMediaStream,
   MediaStreamTrack as DomMediaStreamTrack,
   installPolyfill,
+  type Mp4WebmRegister,
+  type Mp4WebmSource,
   type PolyfillTarget,
   PolyfillTargets,
 } from "../../../src/polyfill/dom";
+
+// replaceSource (Mp4WebmRegister) は DOM 型と一緒でも型が通る。
+const mp4WebmRegister: Mp4WebmRegister = createMp4WebmRegister({
+  binary: new Uint8Array([0, 0, 0, 0]),
+});
+const nextSource: Mp4WebmSource = { path: "next.webm" };
+void mp4WebmRegister.replaceSource(nextSource, {
+  signal: new AbortController().signal,
+});
+void mp4WebmRegister.replaceSource({
+  stream: new ReadableStream<Uint8Array>(),
+});
 
 const uninstall = installPolyfill({
   peerConnectionConfig: { codecs: { video: [useH264()] } },
@@ -40,6 +54,7 @@ const uninstall = installPolyfill({
     createMp4WebmRegister({
       binary: new Uint8Array([0, 0, 0, 0]),
     }),
+    mp4WebmRegister,
   ],
 });
 uninstall();

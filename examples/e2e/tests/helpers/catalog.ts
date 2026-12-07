@@ -6,7 +6,8 @@ export type ExampleKind =
   | "close-pc"
   | "ice-restart"
   | "process-exit"
-  | "node-gst";
+  | "node-gst"
+  | "remote-player";
 
 export type ClientKind = "babel" | "vite" | "none";
 
@@ -591,6 +592,17 @@ export const catalog: CatalogEntry[] = [
     kind: "media-record",
     outputGlob: "encoded.webm",
     recordWaitMs: 16_000,
+  },
+  {
+    // createRemoteMediaPlayer でフィクスチャ webm を送り、DataChannel でシーク / 再生 / 一時停止する。
+    id: "remote-player",
+    group: "browser",
+    node: ["mediachannel/remote_player/server.ts"],
+    html: "mediachannel/remote_player/index.html",
+    port: 8890,
+    client: "babel",
+    kind: "remote-player",
+    click: "start",
   },
   {
     id: "interop-browser",
