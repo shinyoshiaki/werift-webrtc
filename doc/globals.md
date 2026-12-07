@@ -198,6 +198,7 @@
 - [IceFailoverOptions](interfaces/IceFailoverOptions.md)
 - [IceOptions](interfaces/IceOptions.md)
 - [LossBasedResult](interfaces/LossBasedResult.md)
+- [MediaStreamTrackSourceChangeOptions](interfaces/MediaStreamTrackSourceChangeOptions.md)
 - [MessageEvent](interfaces/MessageEvent.md)
 - [Options](interfaces/Options.md)
 - [Packetizer](interfaces/Packetizer.md)

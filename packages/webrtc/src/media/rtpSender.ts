@@ -88,6 +88,7 @@ import {
 } from "./sender/senderBWE";
 import { SenderStatistics, senderStatsIds } from "./sender/senderStats";
 import { MediaPacer, waitForProbeSendTime } from "./sender/sendPacer";
+import { WrittenRtpTimeline } from "./sender/writtenTimeline";
 import {
   buildStatsReport,
   getStatsTimestamp,
@@ -256,6 +257,8 @@ export class RTCRtpSender {
 
   // rtp
   private readonly continuity = new RtpContinuity();
+  /** Output timestamps of written (not only sent) media. */
+  private readonly writtenTimeline = new WrittenRtpTimeline();
   /** @internal sent media packets for NACK; cleared on source switch and stop. */
   readonly retransmissionHistory: RetransmissionHistory;
   private readonly pendingRtp: PendingRtpQueue;
@@ -628,8 +631,12 @@ export class RTCRtpSender {
       },
     );
     const { unSubscribe: unSubscribeSourceChanged } =
-      track.onSourceChanged.subscribe((header) => {
-        this.replaceRTP(header);
+      track.onSourceChanged.subscribe((header, options) => {
+        if (options?.timestampStep === undefined) {
+          this.replaceRTP(header);
+        } else {
+          this.switchSourceFromWritten(options.timestampStep);
+        }
       });
     this.track = track;
     this.disposeTrack = () => {
@@ -701,6 +708,7 @@ export class RTCRtpSender {
    */
   detachTrack() {
     this.continuity.cancel();
+    this.writtenTimeline.reset();
     this.pendingRtp.discard();
     this.invalidateQueuedSource();
     // 切り離しもソース境界: 旧ソースの seq は再送しない。
@@ -853,7 +861,26 @@ export class RTCRtpSender {
   private scheduleRtpContinuity(timestampStep = 1) {
     this.invalidateQueuedSource();
     this.continuity.schedule(timestampStep);
+    this.writtenTimeline.reset();
     this.retransmissionHistory.clear();
+  }
+
+  /** `notifySourceChanged` with `timestampStep` (tests/media/rtpSender.test.ts "notifySourceChanged の timestampStep は、境界で捨てた送信キュー待ちのパケットも含めて最後に書き込んだパケットから数える"; tests/media/rtpSender.test.ts "replaceRTP の明示 timestampStep は従来どおり最後に送ったパケットから数える"). */
+  private switchSourceFromWritten(timestampStep: number) {
+    const from = this.writtenTimeline.lastOutput();
+    const sequenceNumber = this.continuity.sequenceNumber;
+    if (from === undefined || sequenceNumber === undefined) {
+      this.scheduleRtpContinuity(timestampStep);
+    } else {
+      this.invalidateQueuedSource();
+      this.continuity.schedule(timestampStep, {
+        sequenceNumber,
+        timestamp: from,
+      });
+      this.writtenTimeline.switchFrom(from, timestampStep);
+      this.retransmissionHistory.clear();
+    }
+    log("notifySourceChanged", sequenceNumber, from, timestampStep);
   }
 
   private dispatchMedia(packet: RtpPacket, sourceEpoch: number) {
@@ -889,9 +916,18 @@ export class RTCRtpSender {
    * is enabled. Each call settles only after its own packet is sent or dropped.
    */
   async sendRtp(rtp: Buffer | RtpPacket) {
+    if (this.stopped) {
+      return;
+    }
+    // tests/media/rtpSender.test.ts "送信しない方向の間に捨てた書き込みも、notifySourceChanged の timestampStep の基準に含める"
+    if (!Buffer.isBuffer(rtp)) {
+      this.writtenTimeline.written(rtp.header.timestamp);
+    } else if (rtp.length >= 8) {
+      this.writtenTimeline.written(rtp.readUInt32BE(4));
+    }
     // Drop (do not queue) while the negotiated direction does not send, so
     // nothing is flushed in a burst when sending resumes.
-    if (this.stopped || this.sendSuppressed) {
+    if (this.sendSuppressed) {
       return;
     }
     if (!this.pendingRtpEnabled) {
@@ -1176,10 +1212,18 @@ export class RTCRtpSender {
       this.rtxSequenceNumber = uint16Add(this.rtxSequenceNumber, 1);
       header.timestamp = this.continuity.timestamp ?? header.timestamp;
     } else if (!opts.isRetransmission) {
+      const rewrite = this.writtenTimeline.rewriteFor(inputTimestamp);
+      if (rewrite && this.continuity.sequenceNumber !== undefined) {
+        this.continuity.schedule(rewrite.step, {
+          sequenceNumber: this.continuity.sequenceNumber,
+          timestamp: rewrite.from,
+        });
+      }
       if (this.continuity.assign(header, inputSequenceNumber, inputTimestamp)) {
         // ソース境界を SR の RTP/NTP 基準にも反映する。
         this.stats.resetClockAnchor();
       }
+      this.writtenTimeline.sent(inputTimestamp, header.timestamp);
     }
 
     let rtpPayload = payload;

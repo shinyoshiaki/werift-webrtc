@@ -75,6 +75,16 @@ export type RtpReceiveInfo = {
   type: RtpReceivePacketType;
 };
 
+/** Options of {@link MediaStreamTrack.notifySourceChanged}. */
+export interface MediaStreamTrackSourceChangeOptions {
+  /**
+   * RTP timestamp increment from the last packet written into this track
+   * (also one the sender dropped from its queue) to the new source's first
+   * packet; omitted: 1 from the last sent packet (tests/media/rtpSender.test.ts "notifySourceChanged の timestampStep は、境界で捨てた送信キュー待ちのパケットも含めて最後に書き込んだパケットから数える").
+   */
+  timestampStep?: number;
+}
+
 export function setTrackSourceCodecs(
   track: MediaStreamTrack,
   codecs: readonly RTCRtpCodecParameters[] | undefined,
@@ -141,10 +151,11 @@ class TrackBroadcastSource {
 
   deliverSourceChanged(
     header: Pick<RtpHeader, "sequenceNumber" | "timestamp">,
+    options?: MediaStreamTrackSourceChangeOptions,
   ) {
     for (const track of this.tracks) {
       if (!track.stopped) {
-        track.onSourceChanged.execute(header);
+        track.onSourceChanged.execute(header, options);
       }
     }
   }
@@ -235,7 +246,10 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
   >();
   readonly onReceiveRtcp = new Event<[RtcpPacket]>();
   readonly onSourceChanged = new Event<
-    [Pick<RtpHeader, "sequenceNumber" | "timestamp">]
+    [
+      Pick<RtpHeader, "sequenceNumber" | "timestamp">,
+      MediaStreamTrackSourceChangeOptions?,
+    ]
   >();
 
   stopped = false;
@@ -434,14 +448,25 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
   /**
    * Tell the senders of this track that the RTP written with {@link writeRtp}
    * now comes from another source (for example a recreated upstream
-   * connection). Each `RTCRtpSender` continues its output sequence number /
-   * timestamp from the last sent packet (timestamp step 1; use
-   * `RTCRtpSender.replaceRTP` to choose the step) and drops queued packets of
-   * the old source. `header` is kept for compatibility and is not used for the
-   * offsets. Without an `RTCRtpSender`, use `RtpTimelineRewriter`.
+   * connection): each `RTCRtpSender` continues its sequence number and
+   * timestamp (see `options.timestampStep`). `header` is not used. Without an
+   * `RTCRtpSender`, use `RtpTimelineRewriter`.
+   * @throws RangeError unless `timestampStep` is an integer in `[0, 2^32 - 1]` (tests/pbt/notifySourceChanged/notifySourceChangedProperty.test.ts "rejects %s with RangeError")
    */
-  notifySourceChanged(header: Pick<RtpHeader, "sequenceNumber" | "timestamp">) {
-    this.broadcastSource.deliverSourceChanged(header);
+  notifySourceChanged(
+    header: Pick<RtpHeader, "sequenceNumber" | "timestamp">,
+    options?: MediaStreamTrackSourceChangeOptions,
+  ) {
+    const step = options?.timestampStep;
+    if (
+      step !== undefined &&
+      !(Number.isInteger(step) && step >= 0 && step <= 0xffff_ffff)
+    ) {
+      throw new RangeError(
+        `timestampStep must be an integer in [0, 4294967295]: ${String(step)}`,
+      );
+    }
+    this.broadcastSource.deliverSourceChanged(header, options);
   }
 
   applyIncomingRtp(
