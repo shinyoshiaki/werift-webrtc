@@ -90,9 +90,22 @@ export const createEcdsaDtlsServer = async (options: Partial<Options> = {}) => {
   return { server, transport, certPem };
 };
 
+/**
+ * DtlsServer (no socket) with the fixture RSA or ECDSA P-256 certificate, for
+ * tests that call the ClientHello negotiation directly.
+ */
+export const createDtls12ServerWithKey = (type: "ec" | "rsa") =>
+  new DtlsServer({
+    transport: new RecordingTransport(),
+    ...certificateOptions(type),
+  });
+
 /** DTLS 1.2 ClientHello (ECDSA / P-256) with extra extensions appended. */
 export const createDtls12ClientHello = (
   extraExtensions: { type: number; data: Buffer }[] = [],
+  cipherSuites: number[] = [
+    CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195,
+  ],
 ) => {
   const curves = EllipticCurves.createEmpty();
   curves.data = [NamedCurveAlgorithm.secp256r1_23];
@@ -103,7 +116,7 @@ export const createDtls12ClientHello = (
     { gmt_unix_time: 0, random_bytes: Buffer.alloc(28, 1) },
     Buffer.alloc(0),
     Buffer.alloc(0),
-    [CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195],
+    cipherSuites,
     [0],
     [curves.extension, signature.extension, ...extraExtensions],
   );

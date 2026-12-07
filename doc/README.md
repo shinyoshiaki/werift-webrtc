@@ -50,7 +50,7 @@ const cookieHrr = new RTCPeerConnection({
 });
 ```
 
-`getStats()` transport `tlsVersion` is `"DTLS 1.2"` or `"DTLS 1.3"`. Successful DTLS 1.3 reports `dtlsCipher` `"TLS_AES_128_GCM_SHA256"`.
+`getStats()` transport `tlsVersion` is `"DTLS 1.2"` or `"DTLS 1.3"`. Successful DTLS 1.3 reports `dtlsCipher` `"TLS_AES_128_GCM_SHA256"`; DTLS 1.2 reports the IANA name of the negotiated suite, e.g. `"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"`, or `"TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"` with a peer that offers only ChaCha20-Poly1305 (see "DTLS 1.2 cipher suites" in `packages/dtls/README.md`).
 
 ### Hybrid post-quantum key exchange (DTLS 1.3, opt-in)
 
@@ -574,7 +574,7 @@ Current work is focused on:
 - improving documentation and WPT coverage
 - closing remaining documented browser API edge-case differences
 - simulcast send support
-- additional cipher suites
+- additional cipher suites (beyond DTLS 1.2 AES-128-GCM / ChaCha20-Poly1305 and DTLS 1.3 `TLS_AES_128_GCM_SHA256`)
 - richer WebRTC statistics coverage
 - continued unit, E2E, interoperability, and long-running reliability testing
 

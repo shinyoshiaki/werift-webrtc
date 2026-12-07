@@ -227,7 +227,50 @@
 ## 8. 未確定事項（実装時に決めて記録する）
 
 1. ~~server が ChaCha を選ぶか~~ → **解消**（3.2）: 選ぶ。server の優先順位（鍵種別ごとに AES-GCM → ChaCha）で決め、client の提示順は見ない。今まで成功していた交渉の結果は変わらず、ChaCha だけを提示する client が接続できるようになる。案 A（AES-GCM のみ）と案 C（client の提示順に従う）は採らない。
-2. ChaCha を `AEADCipher` の nonce 方式で扱うか、`Cipher` を直接継承する別クラスにするか（3.1）。推奨は前者。
-3. Firefox（NSS）・Chrome（BoringSSL）が DTLS 1.2 server のとき、ChaCha を選ぶ条件があるか（3.4）。E2E の結果で判断する。
-4. ChaCha の PBT バリアントを足すか（4.5）。
+2. ~~ChaCha を `AEADCipher` の nonce 方式で扱うか、別クラスにするか~~ → **解消**（9.1）: `AEADCipher` に `nonceScheme`（`AeadNonceScheme`: `explicit` / `xor`）を持たせ、同じクラスで扱う。サブクラスは作らない。
+3. ~~Firefox（NSS）・Chrome（BoringSSL）が DTLS 1.2 server のとき ChaCha を選ぶ条件があるか~~ → **Chromium は解消**（9.5）: Chromium 158 は werift client（AES-GCM を先に提示）に対して AES-128-GCM を選ぶ。`e2e/tests/dtls/fixture.ts` の DTLS 1.2 で両端の `dtlsCipher` が一致し AES-128-GCM であることを固定した（Chromium は client の提示順で選ぶので、ハードウェアに依存しない）。**Firefox は未観測**: Firefox の E2E は通るが、suite を記録するテストがない。werift が DTLS server の方向は server の優先順位で常に AES-GCM。
+4. ~~ChaCha の PBT バリアントを足すか~~ → **解消**（9.4）: 足した。`tests/pbt/recordAead`（`CipherSuiteList` の全 suite のレコード保護の property）を `tests/pbt/suites.ts` に登録。
 5. PR #617 の扱い（このブランチの PR で置き換えてクローズする / 作成者に rebase を依頼する）と、作成者を `Co-authored-by` に入れるか。利用者が決める。
+
+---
+
+## 9. 実装記録（2026-12-07、基準 `49ae6a01c`）
+
+### 9.1 変更の要点
+- `src/cipher/const.ts`: `CipherSuite` に `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256_52392`（`0xCCA8`）と `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256_52393`（`0xCCA9`）。`CipherSuiteList` = `[C02B, C02F, CCA9, CCA8]`。
+- `src/cipher/dtls12Suites.ts`（新規、`index.ts` からは公開しない）: suite → 署名アルゴリズムの表 `Dtls12CipherSuiteSignature`（読み取り専用）と、server の優先順位 `dtls12ServerCipherSuitePreference(signature)`（`CipherSuiteList` を鍵種別で絞る = AES-GCM → ChaCha）。client の SKE 検証（`signature12.ts` の `signatureAlgorithmForSuite`）と server の選択（`commitClientHello.ts`）が同じ表を引く。
+- `src/cipher/suites/aead.ts`: `AeadNonceScheme`（`as const` + 同名 union、`@enum`）と `nonceScheme`。`xor` は `xorNonce()` で毎回新しいバッファを作る（`write_IV` を書き換えない）。復号は `nonceExplicitLength + authTagLength` 未満の record を復号前に `AEAD record too short` で拒否（AES-GCM も同じ。従来も例外だったので呼び出し側の扱いは同じ）。`blockAlgorithm` は `CipherGCMTypes | CipherChaCha20Poly1305Types`（`abstract.ts`）、`node:crypto` のオーバーロードは小さな関数で分岐し、キャストしない。
+- `src/cipher/create.ts`: `createChaCha20Poly1305Cipher`（key 32 / fixed IV 12 / 明示 nonce 0 / tag 16 / sha256）と `createCipher` の 2 case。PSK の ChaCha は足さない。
+- `src/record/builder.ts`: `DTLS12_RECORD_EXPANSION` に ChaCha = 16。最大値 24 は不変（断片長・最小 mtu 不変）。
+- `src/client.ts`（dual の CH と `classifyProbingServerHello`）、`src/engine/v1_3/flight/client/flight1.ts`（CH-A）: `CipherSuiteList` に統一。
+
+### 9.2 変更前との比較（一時 worktree）
+- 変更前の HEAD（`49ae6a01c`）に `tests/handshake/server_cipher_suite.test.ts`（suite 値は数値の直書きに置換）と `tests/utils.ts` だけを入れて実行: **14 件中 4 件が失敗、10 件は同じ結果**。失敗したのは「ChaCha だけ」（ECDSA `[CCA9, CCA8]`→CCA9、RSA→CCA8）と「鍵種別の合わない AES-GCM と合う ChaCha」（ECDSA `[C02F, CCA9]`→CCA9、RSA `[C02B, CCA8]`→CCA8）。どちらも「鍵種別に合う AES-GCM を提示しない client」で、変更前は `dtls cipher suite negotiation failed`。既定リスト・ChaCha が先のリスト（→ AES-GCM）と、失敗の 6 行は変更前と同じ。
+- このチケットの変更から `signature12.ts` の対応だけを戻した worktree で `tests/e2e/openssl12_chacha.test.ts` を実行: **werift client 側の 5 件がすべて失敗**（`HandshakeVerificationError: ServerKeyExchange: unsupported cipher suite 52392`、`illegal_parameter`）。werift server 側の 5 件は通る（server は SKE を検証しない）。PR #617 をそのまま当てた状態と同じ失敗で、PR の手動の相互運用確認が #910 以前の結果であることの根拠。
+
+### 9.3 OpenSSL（コンテナ内は OpenSSL 3.0.13）
+- `tests/e2e/openssl12_chacha.test.ts`（10 件、すべて通過）: werift client × `s_server -cipher ECDHE-RSA/ECDSA-CHACHA20-POLY1305`（両方向のアプリデータ、`EXTRACTOR-dtls_srtp` 60 B の一致）、`-Verify 1` の相互認証、dual client の 1.2 fallback、短い record と改ざん record の破棄（`decrypt` が 2 回例外、次の正しい record は届き、`onError` なし）、`s_client` × werift server（RSA→CCA8 / ECDSA→CCA9、SRTP 鍵の一致、`certificateRequest: true` + `-cert/-key`、ChaCha を先に並べた `s_client` には `C02F`、dual server）。
+- EMS なし（`-no_ems`）は OpenSSL 3.0.13 の `s_server` / `s_client` にオプションがないため未確認。
+
+### 9.4 その他のテスト
+- `tests/cipher/chacha.test.ts`: RFC 8439 §2.8.2 の AEAD 既知解、`createCipher` のパラメータ、RFC 7905 の nonce 式（`node:crypto` 直呼びと一致、seq 2^48−1 を含む）、往復、epoch/seq で暗号文が変わる、tag・暗号文・AAD（type/version/epoch/seq）の改ざん、16 B 未満、空の平文、送受信を交互にしても `write_IV` 不変。
+- `tests/handshake/server_cipher_suite.test.ts`: 4.1 の表（14 行）。
+- `tests/cipher/signature12.test.ts`: ChaCha の 2 suite の SKE 検証と鍵種別不一致（`unsupported_certificate`）。
+- `tests/e2e/self13_dual_fallback_ch_wire.test.ts`: CH-A / cookie 付き CH の suite が `[0x1301, ...CipherSuiteList]`、`classifyProbingServerHello` が 4 suite を `dtls12`、`0x009c` / `0xccab` を `drop`。
+- `tests/e2e/self12_cipher_suite.test.ts`: werift 同士（RSA / ECDSA、dual server × 1.2 client）は AES-128-GCM。
+- `tests/pbt/recordAead`: 全 suite のレコード保護（往復・増分・改ざん・切り詰め・ChaCha の `write_IV` 不変）。2000 seeds で通過。
+- `packages/webrtc/tests/transport/dtls.test.ts`: werift 同士の DTLS 1.2 の `dtlsCipher` が両端 `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`。
+
+### 9.5 検証結果
+- `cd packages/dtls && npm run type && npm test`: 157 files / 2024 tests 通過。
+- `npm run pbt:deep --workspace packages/dtls`: 全 8 suite（`recordAead` を含む）0 failed。
+- `npm run type`: エラーなし。`npm run format`: 無関係な差分なし。
+- `npm run test:small`: `packages/webrtc` の `tests/integrate/sped.test.ts`「large certificate の multi-record flight を B→A に並べ替えても handshake が完了する」1 件だけ失敗。**変更前の HEAD（一時 worktree、webrtc は dtls を相対パスで import するので変更前の dtls）でも 3/3 回失敗**するため、このチケットとは無関係の既存の失敗。ほかの workspace（`import-test` の tarball の型検査 `[types:*] 0 errors` を含む）は通過。
+- `npm run e2e`（Chrome、`PLAYWRIGHT_BROWSERS_PATH` を専用ディレクトリに）: Chrome suite 81 件、DTLS suite 41 件すべて通過。DTLS 1.2 の `dtlsCipher` の検査を足した後に DTLS suite（`node run-dtls-ci.js silent`）を再実行し 41 件通過（「DTLS 1.2 baseline」の Chromium offerer / werift offerer の両方向）。
+- Firefox: 作業ツリーが未コミットのため、リポジトリに記録を残さない `npm run firefox:ci`（`FIREFOX_RECORDS_DIR=/tmp/...`）で実行し、72 passed / 9 skipped（既存の tagged skip）。`e2e/firefox-runs/` への記録のコミットは、コミット後のクリーンな HEAD で `npm run firefox:record` を実行して行う（未実施）。
+- `npm run doc`: `doc/variables/CipherSuite.md` / `CipherSuiteList.md`、README 由来の `doc/README.md` / `doc/_media/README.md` を再生成。2 回生成して同じ内容であることを確認（`doc:check` はコミット前の差分で失敗するため）。
+
+### 9.6 PR #617 への返答の要点（利用者の確認後に投稿）
+- 意図（DTLS 1.2 で `0xCCA8` / `0xCCA9` を交渉）は取り込む。ただし PR のベース以降に develop に入った DTLS 1.2 のピア認証（#910: ServerKeyExchange の署名検証が suite から鍵種別を引く）とレコード分割（suite ごとの増分の表）に対応が必要で、PR をそのまま当てると ChaCha を選んだ server との接続が `ServerKeyExchange: unsupported cipher suite`（illegal_parameter）で失敗するため、現在の構造に合わせて作り直した。
+- 作り直した点: ChaCha を `AEADCipher` の nonce 方式として実装（多段継承・`as CipherCCMTypes` のキャストをなくし、短い record を復号前に拒否）、server も ChaCha を選べるようにした（AES-GCM 優先、client の提示順は見ない）、OpenSSL との相互運用を両ロールで自動テスト化。
+- 未決: PR #617 をこのブランチの PR で置き換えてクローズするか、作成者を `Co-authored-by` に入れるか（コミット時に利用者に確認）。changelog には `#617, contributed by seidnerj` と記載済み。

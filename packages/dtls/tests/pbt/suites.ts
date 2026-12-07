@@ -38,6 +38,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/recordPacking/recordPackingProperty.test.ts",
       prefix: "WERIFT_DTLS_RECORD_PACKING",
     },
+    recordAead: {
+      file: "tests/pbt/recordAead/recordAeadProperty.test.ts",
+      prefix: "WERIFT_DTLS_RECORD_AEAD",
+    },
     recordSequence: {
       file: "tests/pbt/recordSequence/recordSequenceProperty.test.ts",
       prefix: "WERIFT_DTLS_RECORD_SEQUENCE",

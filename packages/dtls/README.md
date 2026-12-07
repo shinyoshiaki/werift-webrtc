@@ -204,6 +204,19 @@ server.onError.subscribe((error) => {
 - After close_notify or a fatal alert (sent or received) or `close()`, `send()` resolves without sending anything (it does not reject), no handshake record is sent (no retransmission, no flight resent because the peer repeated its own) and the handshake does not complete.
 - After a received close_notify, a fatal alert (sent or received) or `close()`, received records are no longer processed. After this side sent close_notify with `sendAlert()` alone, records are still received, so the peer's close_notify reply fires `onClose`.
 
+## DTLS 1.2 cipher suites
+
+| Suite | Value | Certificate key | Record protection |
+| --- | --- | --- | --- |
+| `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` | `0xC02B` | ECDSA | AES-128-GCM (RFC 5288): 8-byte explicit nonce + 16-byte tag |
+| `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` | `0xC02F` | RSA | AES-128-GCM (RFC 5288): 8-byte explicit nonce + 16-byte tag |
+| `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256` | `0xCCA9` | ECDSA | ChaCha20-Poly1305 (RFC 7905): nonce = 12-byte `write_IV` XOR `epoch ‖ sequence_number`, nothing sent; 16-byte tag |
+| `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256` | `0xCCA8` | RSA | ChaCha20-Poly1305 (RFC 7905): nonce = 12-byte `write_IV` XOR `epoch ‖ sequence_number`, nothing sent; 16-byte tag |
+
+- Client: every DTLS 1.2 ClientHello (1.2-only, and the DTLS 1.2 part of a `[V1_3, V1_2]` ClientHello) offers `CipherSuiteList` in the table's order, AES-128-GCM first. The server's choice decides the suite, so a peer that accepts only ChaCha20-Poly1305 (some embedded mbedTLS devices) connects too.
+- Server: it takes the suites of its certificate's key type in the order AES-128-GCM, then ChaCha20-Poly1305, and selects the first one the client offered. The client's order is not consulted, so a client that offers AES-128-GCM always gets it, also when it lists ChaCha20-Poly1305 first. ChaCha20-Poly1305 is selected only for a client that offers no AES-128-GCM suite for that key type; no suite in common fails the handshake as below.
+- werift peers and browsers that offer AES-128-GCM therefore keep AES-128-GCM. All four suites use the SHA-256 PRF, so `exportKeyingMaterial` (`EXTRACTOR-dtls_srtp`) is unchanged. There is no option to change the list or the order. DTLS 1.3 uses `TLS_AES_128_GCM_SHA256` only.
+
 ## DTLS 1.2 peer authentication
 
 A DTLS 1.2 handshake completes (`connected`, `onConnect`) only after these checks pass (RFC 5246 §7.4.3, §7.4.8, §7.4.9). There is no option to turn them off.

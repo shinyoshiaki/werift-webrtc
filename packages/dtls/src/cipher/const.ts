@@ -18,15 +18,27 @@ export type SignatureHash = {
 export const CipherSuite = {
   TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195: 0xc02b, //49195,
   TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199: 0xc02f, //49199
+  /** DTLS 1.2 ECDHE-RSA with AEAD_CHACHA20_POLY1305 (RFC 7905). */
+  TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256_52392: 0xcca8, //52392
+  /** DTLS 1.2 ECDHE-ECDSA with AEAD_CHACHA20_POLY1305 (RFC 7905). */
+  TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256_52393: 0xcca9, //52393
   /** TLS 1.3 AES-128-GCM-SHA256 */
   TLS_AES_128_GCM_SHA256_0x1301: 0x1301,
 } as const;
 export type CipherSuites = (typeof CipherSuite)[keyof typeof CipherSuite];
-/** DTLS 1.2 cipher suites only (default negotiation list). */
+/**
+ * DTLS 1.2 cipher suites only (default negotiation list), in the order a
+ * client offers them: AES-128-GCM first, ChaCha20-Poly1305 after it. Every
+ * DTLS 1.2 ClientHello (1.2-only, dual-version and the DTLS 1.3 engine's
+ * dual-version first ClientHello) offers this list.
+ */
 export const CipherSuiteList: CipherSuites[] = [
   CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195,
   CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199,
+  CipherSuite.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256_52393,
+  CipherSuite.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256_52392,
 ];
+
 export const TLS13_CIPHER_SUITES = [
   CipherSuite.TLS_AES_128_GCM_SHA256_0x1301,
 ] as const;
