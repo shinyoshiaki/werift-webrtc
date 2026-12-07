@@ -224,10 +224,6 @@ export async function connectPeerConnections(
   );
 }
 
-/**
- * Like {@link connectPeerConnections}, but only the ICE-TCP candidates are
- * exchanged (both peers need `iceUseTcp`), so the selected pair is ICE-TCP.
- */
 export async function connectPeerConnectionsOverTcp(
   offerer: RTCPeerConnection,
   answerer: RTCPeerConnection,
@@ -1111,13 +1107,6 @@ export async function startActivationWaiting(
   };
 }
 
-/**
- * Shared Arrange: cut the network path of `pcs` without closing anything
- * (ticket 6bbd76d2): while `cut` is set, every STUN request the ICE agents
- * send is lost (it times out as a transaction does, or is cancelled by its
- * signal) and every datagram they send (DTLS, SCTP, RTP) is dropped.
- * Returns the switch; `restore()` ends the spies.
- */
 export function cutNetworkPath(...pcs: RTCPeerConnection[]) {
   const path = { cut: false };
   const spies: Mock[] = [];
@@ -1163,13 +1152,6 @@ export function cutNetworkPath(...pcs: RTCPeerConnection[]) {
   };
 }
 
-/**
- * Arrange of a network path lost without `close()` (ticket 6bbd76d2): two
- * peers connected over loopback (DataChannel only; ICE-TCP candidates only
- * with `tcp`), the caller's `RTCIceTransport.state` / `iceConnectionState` /
- * `connectionState` events recorded from now on, and `network.path.cut`
- * dropping every STUN request and datagram of both peers.
- */
 export async function createPathLossPeers(
   config: Partial<PeerConfig>,
   {

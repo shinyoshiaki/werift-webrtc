@@ -541,3 +541,14 @@ This is a request to verify whether a defect remains, not a confirmed regression
 - `npm run type`: エラーなし。`npm run format` が無関係の `packages/sctp/src/index.ts` を書き換えたので元に戻した。
 - レビュー文書 `reviews/6bbd76d2-ice-disconnected-all-modes.md` の概要の直後に、受け入れテストの案内を足した（`review-document validate` で ok）。
 
+
+## コードコメントのテストへの置き換え (2026-12-07)
+
+- このタスクで足したコメント（`//`、`/** */`、src とテスト補助）を、テスト名へのリンク（`Test: tests/... "<テスト名>"`）と 1 行の要約に置き換えた。src で足したコメント行は 92 → 30 行、テストの Arrange / Act / Assert 以外のコメント行は 107 → 10 行。
+- テストがなかった主張には、テストを足すか、該当コードを消した。
+  - 指名 check などの応答で selected pair の `disconnected` がすぐ戻る（`ice.ts` の `onLinkChanged()`）: `link-monitor.test.ts` に 3 件を追加。呼び出しを外すと 3 件とも失敗する。
+  - `IceOptions.failover` の閾値が範囲外でも `disconnected` を決める（公開 API の docs）: `link-monitor.test.ts` に 3 件を追加。閾値を既定に戻すと 3 件とも失敗する（8.7 s）。`createLinkMonitorHarness` に `failover` を渡せるようにした。
+  - 送信直後の `nextConsentAt` の再計算、consent 失効時の `!failoverEnabled()` の判定、範囲外での `failoverDataReceived`: 外してもどのテストも落ちず、それぞれループ先頭の再計算、範囲外では退避先の記録がないこと（`refresh()` が `halt()` する）、範囲外では受信時刻を使わないことで同じ動作になるため、コードとコメントを削除した（最後の 1 つは develop の条件に戻した）。
+- `IceFailoverOptions` の docs にあった「`receivingTimeout` も `disconnected` を決める」は、2 回目のレビュー修正以降は範囲外で成り立たないので外した。
+- `packages/webrtc/tests/sourceTestLinks.test.ts` の対象に `packages/ice` を加え、ice の src のリンク 49 件も実在するテスト名を指すことを検査するようにした（タイトルを壊すと失敗することを確認）。
+- 検証: ice のテスト 3328 passed / 10 skipped、`packages/webrtc/tests/transport/` と `sourceTestLinks.test.ts` 451 passed、`npm run type` エラーなし、`npm run test:types --workspace import-test` 成功、`npm run doc` で docs を再生成（公開 docs にテストへのリンクが混ざらないことを確認）。

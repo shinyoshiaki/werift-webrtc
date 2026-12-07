@@ -1,21 +1,10 @@
 import type { PeerConfig } from "../../src";
 import { createPathLossPeers, firstIceTransport, waitUntil } from "../utils";
 
-/**
- * A network path lost without `close()` (ticket 6bbd76d2): real sockets on
- * loopback, the path cut by dropping every STUN request and datagram. The
- * agents tell it as `disconnected` within seconds (not only at the 30 s
- * consent expiry), come back to `connected` when the path does, and fail
- * 30 s after the last consent response, in the default configuration and in
- * the ones failover does not apply to (regular nomination).
- */
 const CONFIGS: {
   name: string;
-  /** The caller's (the agent that is watched) configuration. */
   config: Partial<PeerConfig>;
-  /** The callee's configuration (default: the caller's). */
   calleeConfig?: Partial<PeerConfig>;
-  /** Only ICE-TCP candidates are exchanged. */
   tcp?: boolean;
 }[] = [
   { name: "default (semi-aggressive nomination)", config: {} },

@@ -10,16 +10,7 @@ import {
   type LinkMonitorConfig,
 } from "../utils";
 
-/**
- * The selected pair's liveness and `disconnected` in every mode that sends
- * consent checks (ticket 6bbd76d2): semi-aggressive nomination,
- * renomination and regular nomination; a full or an ICE-lite peer; a UDP or
- * an ICE-TCP selected pair; controlling or controlled. Failover (moving to a
- * backup) applies only to some of them; the detection applies to all, with
- * the same thresholds (unwritable: 5 unanswered checks and 5 s since the
- * last response). RFC 7675's 30 s consent expiry stays as it is, and media
- * or data silence is never taken for a lost path.
- */
+/** Ticket 6bbd76d2: the selected pair's loss is `disconnected` in every mode that sends consent checks. */
 const label = (config: LinkMonitorConfig) =>
   `${config.nomination} / ${config.peer} peer / ${config.transport} / ${config.role}`;
 
@@ -28,7 +19,6 @@ const cases = LINK_MONITOR_CONFIGS.map((config) => ({
   config,
 }));
 
-/** The time of the last answered request to the selected pair. */
 const lastAnsweredAt = (
   h: Awaited<ReturnType<typeof createLinkMonitorHarness>>,
 ) =>
@@ -85,18 +75,7 @@ describe("link monitor: the selected pair's loss in every mode", () => {
     },
   );
 
-  /**
-   * The slowest detection: the cut comes right after an answer and the next
-   * check waits the longest consent interval (1.2 × 5 s after the answered
-   * check was sent, 6 s − RTT after the cut). From there the checks come
-   * every 900 ms, so the fifth one is sent 3.6 s later (9.6 s − RTT after the
-   * cut). No check counts when it is sent or before its answer could have
-   * come back: the first at its RTT-based deadline D
-   * (`consentResponseTimeoutMs`), the ones sent after a count at 2 × RTT (at
-   * least 100 ms, at most D). The fifth counts 9.6 s + RTT after the cut at
-   * the latest, within 10 s up to an RTT of 400 ms (ticket D4). Slower paths:
-   * "slow path" below.
-   */
+  // Derivation of the bound: packages/ice/README.md "The selected pair's liveness".
   test.each(
     cases.flatMap((c) =>
       [0.001, 0.999].flatMap((random) =>
@@ -137,14 +116,6 @@ describe("link monitor: the selected pair's loss in every mode", () => {
     },
   );
 
-  /**
-   * Above an RTT of 400 ms the 10 s target does not hold (ticket D4): the
-   * fifth check is sent 9.6 s − RTT after the cut and counts no sooner than
-   * its answer could come back (2 × RTT), 9.6 s + RTT after the cut at the
-   * latest (inside failover's scope the first count, at 6.2 s + RTT, and
-   * four more 900 ms apart bound it: 9.8 s + RTT). The path still becomes
-   * `disconnected` long before consent expires.
-   */
   test.each(
     cases.flatMap((c) =>
       [0.001, 0.999].flatMap((random) =>
@@ -380,6 +351,52 @@ describe("link monitor: out of failover's scope", () => {
         expect(h.requests()).toHaveLength(sent);
         expect(h.states).toHaveLength(states);
         if (operation === "close") expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        await h.connection.close();
+      }
+    },
+  );
+
+  test.each(OUT_OF_SCOPE.map((config) => ({ name: label(config), config })))(
+    "a connectivity check of the selected pair answered while disconnected ($name) restores connected at once, before the next consent check",
+    async ({ config }) => {
+      const h = await createDisconnected(config);
+
+      try {
+        // Act: 経路を戻し、consent check ではない connectivity check を selected pair に送って応答を受ける。
+        h.restore(0);
+        const consentSent = h.selection.consentRequestsSent;
+        void h.connection.checkStart(h.selection);
+        await vi.advanceTimersByTimeAsync(1);
+
+        // Assert: consent check を待たずに、その応答で connected に戻る。
+        expect(h.selection.consentRequestsSent).toBe(consentSent);
+        expect(h.connection.state).toBe("connected");
+      } finally {
+        await h.connection.close();
+      }
+    },
+  );
+
+  test.each(OUT_OF_SCOPE.map((config) => ({ name: label(config), config })))(
+    "IceOptions.failover thresholds decide disconnected out of scope too ($name): 2 unanswered checks and 1 s make it disconnected within 7 s of the cut",
+    async ({ config }) => {
+      const h = await createLinkMonitorHarness(config, {
+        failover: { unwritableMinChecks: 2, unwritableTimeout: 1000 },
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      try {
+        // Act: 応答直後に経路を切り、disconnected まで進める。
+        const cutAt = await h.cutRightAfterAnswer(0);
+        await h.advanceUntil(
+          () => h.connection.state === "disconnected",
+          15_000,
+        );
+
+        // Assert: 既定の閾値 (5 回・5 s、この乱数では約 9 s) より早く、指定した閾値どおり 7 s 以内に disconnected になる。
+        expect(h.states[0]?.state).toBe("disconnected");
+        expect(h.states[0].at - cutAt).toBeLessThanOrEqual(7000);
       } finally {
         await h.connection.close();
       }
@@ -709,14 +726,6 @@ describe("link monitor: a local ICE-lite agent", () => {
   });
 });
 
-/**
- * Stale responses while disconnected (ticket 6bbd76d2, §4.4): with a real
- * StunProtocol and real transactions, responses that were in flight when the
- * agent became disconnected arrive after the session, pair or generation they
- * belong to ended, or from another source address. None of them may bring the
- * agent back to `connected` or renew the consent; a genuine response of the
- * current session still does (the control case).
- */
 describe("link monitor: stale responses while disconnected", () => {
   const UDP_CONFIGS = LINK_MONITOR_CONFIGS.filter(
     ({ transport }) => transport === "udp",
@@ -733,12 +742,7 @@ describe("link monitor: stale responses while disconnected", () => {
     vi.useRealTimers();
   });
 
-  /**
-   * Arrange: an agent in `config` that was healthy for 10 s, then the peer's
-   * responses take 15 s (`from`: and come from another address). It returns
-   * once the agent is `disconnected`, with those responses still in flight.
-   */
-  const createDisconnected = async (
+  const createDisconnectedWithResponsesInFlight = async (
     config: LinkMonitorConfig,
     from?: [string, number],
   ) => {
@@ -754,7 +758,6 @@ describe("link monitor: stale responses while disconnected", () => {
     harnesses.push(h);
     const events: string[] = [];
     h.connection.stateChanged.subscribe((state) => events.push(state));
-    // As the selection does: the selected pair's liveness is kept from now on.
     (h.connection as any).failover.selected(h.nominated);
     await vi.advanceTimersByTimeAsync(10_000);
     h.setScript(() => ({ delay: 15_000, from }));
@@ -771,7 +774,8 @@ describe("link monitor: stale responses while disconnected", () => {
   test.each(UDP_CONFIGS.map((config) => ({ name: label(config), config })))(
     "control ($name): the same delayed response of the current session restores connected",
     async ({ config }) => {
-      const { h, events } = await createDisconnected(config);
+      const { h, events } =
+        await createDisconnectedWithResponsesInFlight(config);
 
       // Act: 15 s の応答が現在の session・pair・generation のまま届く。
       await vi.advanceTimersByTimeAsync(16_000);
@@ -802,7 +806,7 @@ describe("link monitor: stale responses while disconnected", () => {
   )(
     "$name: the response does not restore connected or renew the consent",
     async ({ config, kind }) => {
-      const { h, events } = await createDisconnected(
+      const { h, events } = await createDisconnectedWithResponsesInFlight(
         config,
         kind === STALE[0] ? ["198.51.100.9", 5000] : undefined,
       );

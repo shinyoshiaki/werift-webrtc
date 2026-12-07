@@ -218,11 +218,7 @@ export const backupPingInterval = (liveness: PairLiveness) =>
  *   than the weak interval.
  * Something received later only moves it later: a caller that wakes up at
  * the time computed earlier computes it again.
- *
- * `shortenBySilence` false (the selected pair outside failover's scope: its
- * liveness only tells `disconnected`): silence does not bring the next check
- * forward, so a healthy pair keeps `stableInterval` (the consent interval),
- * and only an unanswered check or a broken path makes it weak.
+ * Test: tests/ice/link-monitor.test.ts "steady cadence of a silent but healthy pair ($name): the consent interval outside failover's scope, shortened by silence only inside it"
  */
 export const nextPingAt = (
   liveness: PairLiveness,
@@ -252,9 +248,8 @@ export interface FailoverHost {
    */
   enabled(): boolean;
   /**
-   * The selected pair's liveness is kept (its consent checks report to the
-   * monitor), also where failover does not apply: regular nomination, an
-   * ICE-lite peer, an ICE-TCP selected pair. Backups need `enabled()`.
+   * The selected pair's liveness is kept; backups need `enabled()`.
+   * Test: tests/ice/failover.test.ts "out of scope ($scope): no backup is checked; the agent is disconnected once the selected pair is unwritable and fails when consent expires"
    */
   monitorsSelection(): boolean;
   selected(): CandidatePair | undefined;
@@ -321,9 +316,7 @@ type BackupRecord = {
  *
  * The selected pair is checked by the consent freshness checks (the agent
  * reports their outcome with `responded` / `unanswered`); the monitor keeps
- * its liveness beside the backups'. That liveness is kept wherever the agent
- * sends consent checks (`FailoverHost.monitorsSelection`), so the agent tells
- * a dead selected pair (`disconnected`) without failover too.
+ * its liveness beside the backups'.
  */
 export class FailoverMonitor {
   private liveness = new WeakMap<CandidatePair, PairLiveness>();
@@ -450,8 +443,7 @@ export class FailoverMonitor {
 
   /**
    * `pair` was selected (first selection, or a replacement): its check was
-   * just answered. The monitor follows the new selection (its backups only
-   * where failover applies, see `FailoverHost.monitorsSelection`).
+   * just answered. The monitor follows the new selection.
    */
   selected(pair: CandidatePair) {
     if (!this.host.monitorsSelection()) return;

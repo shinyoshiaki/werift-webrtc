@@ -362,8 +362,6 @@ export class Connection implements IceConnection {
     onResponse: (response, addr, pair, generation) =>
       this.consumeSpedStun(response, addr, pair.protocol, pair, generation),
     failover: {
-      // The selected pair's liveness (and so `disconnected`) is kept in every
-      // mode that sends consent checks, not only where failover applies.
       enabled: () => this.linkMonitorEnabled(),
       liveness: (pair) => this.failover.livenessOf(pair),
       thresholds: () => this.failoverThresholds,
@@ -383,9 +381,8 @@ export class Connection implements IceConnection {
         // fails unless the selection moves within
         // FAILOVER_CONSENT_EXPIRED_GRACE (or once no writable backup is
         // left, updateLinkState). The expired pair is not checked any more:
-        // it is used again only if selected anew. Outside failover's scope
-        // there is no backup: the agent fails as RFC 7675 asks.
-        if (!this.failoverEnabled() || !this.failover.hasWritableBackup()) {
+        // it is used again only if selected anew.
+        if (!this.failover.hasWritableBackup()) {
           this.failover.reset();
           this.switching.stop();
           return false;
@@ -1476,7 +1473,7 @@ export class Connection implements IceConnection {
           activePair.packetsReceived++;
           activePair.bytesReceived += data.length;
         }
-        if (addr && this.linkMonitorEnabled()) {
+        if (addr && this.failoverEnabled()) {
           this.failoverDataReceived(protocol, addr);
         }
         if (!this.iceControlling && addr) {
@@ -3106,8 +3103,7 @@ export class Connection implements IceConnection {
 
         pair.responsesReceived++;
         this.failover.responded(pair);
-        // A response of the selected pair (an answer to its nomination
-        // check, say) can end `disconnected` at once.
+        // Test: tests/ice/link-monitor.test.ts "a connectivity check of the selected pair answered while disconnected ($name) restores connected at once, before the next consent check"
         if (pair.id === this.nominated?.id) this.onLinkChanged();
 
         // Calculate RTT
@@ -3922,17 +3918,10 @@ export class Connection implements IceConnection {
   }
 
   /**
-   * Whether the agent watches the liveness of its selected pair and reports
-   * `disconnected` when it stops answering (`updateLinkState`): whenever it
-   * sends consent checks, i.e. it is not ICE-lite itself, a pair is selected
-   * and it is open. Unlike {@link failoverEnabled} this does not depend on
-   * the nomination mode, on the peer being ICE-lite or on the selected pair
-   * being ICE-TCP (a TCP path can break without FIN / RST): those modes have
-   * no backup to move to, but a dead selected pair is still told within
-   * seconds instead of only at consent expiry (W3C `disconnected`). Only
-   * consent responses make the pair writable; media or data silence does
-   * not make it unwritable.
-   * @see tests/ice/link-monitor.test.ts
+   * The selected pair's loss is told as `disconnected` (`updateLinkState`)
+   * in every mode that sends consent checks, failover or not.
+   * Test: tests/ice/link-monitor.test.ts "sustained loss ($name): disconnected within 10 s of the cut, failed 30 s after the last consent response, no data afterwards"
+   * Test: tests/ice/link-monitor.test.ts "a silent but healthy pair ($name): no media or data for 60 s, consent answered, stays connected"
    */
   private linkMonitorEnabled() {
     return !this.iceLite && this.state !== "closed" && !!this.nominated;
@@ -4058,7 +4047,7 @@ export class Connection implements IceConnection {
 
   /**
    * The agent's state from the selected pair and the backups (see
-   * `linkMonitorEnabled`: also without failover, where no backup exists).
+   * `linkMonitorEnabled`).
    * `disconnected` while the selected pair is unwritable and no backup is
    * writable; back to the state it replaced only once the selected pair is
    * writable again (it recovered, or the selection moved to a backup); a

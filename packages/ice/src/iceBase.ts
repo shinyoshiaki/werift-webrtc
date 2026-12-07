@@ -546,16 +546,13 @@ export type NormalizedTurnServer = Required<Omit<TurnServerOptions, "urls">> &
  */
 export type StunServerUrl = { address: Address; url: string };
 
+// Test: tests/ice/link-monitor.test.ts "IceOptions.failover thresholds decide disconnected out of scope too ($name): 2 unanswered checks and 1 s make it disconnected within 7 s of the cut"
 /**
  * Thresholds of the failover of the selected pair ({@link IceOptions.failover}),
  * after libwebrtc's `RTCConfiguration` fields of the same meaning. Lower
  * values fail over sooner and also on a shorter loss burst.
- *
- * `unwritableMinChecks`, `unwritableTimeout` and `receivingTimeout` also
- * decide when the agent becomes `disconnected` (its selected pair is
- * unwritable) in every mode that sends consent checks, including those
- * failover does not apply to (regular nomination, an ICE-lite peer, an
- * ICE-TCP selected pair).
+ * `unwritableMinChecks` and `unwritableTimeout` also decide when any
+ * non-ICE-lite agent becomes `disconnected`.
  */
 export interface IceFailoverOptions {
   /**

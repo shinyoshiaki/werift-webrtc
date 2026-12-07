@@ -3713,7 +3713,6 @@ export class FailoverPathProtocol implements Protocol {
   readonly unreachable = new Set<number | "all">();
   /** The peer answers this long (ms) after a request; one slower than the response timeout times out. */
   responseDelayMs = 0;
-  /** A request for which this returns true is lost, as one to an unreachable address (called once per request, in order). */
   dropRequest?: (request: FailoverRequest) => boolean;
   /** Nominations (USE-CANDIDATE / NOMINATION) wait unanswered until `releaseNominations()`. */
   holdNominations = false;
@@ -3865,7 +3864,7 @@ export const FAILOVER_LOW = 100;
  *   renomination and regular nomination: then the nomination check).
  * - controlled: the peer nominates it with USE-CANDIDATE.
  * - `selectDirectly`: the pair is set as the selection without checks (an
- *   ICE-TCP selection); its liveness is tracked as a selection's is.
+ *   ICE-TCP selection).
  */
 export async function createFailoverHarness({
   iceControlling = true,
@@ -3884,7 +3883,6 @@ export async function createFailoverHarness({
   iceLite = false,
 }: {
   iceControlling?: boolean;
-  /** The agent itself is ICE-lite (controlled; it sends no consent checks). */
   iceLite?: boolean;
   nomination?: "regular" | "semi-aggressive";
   renomination?: boolean;
@@ -3970,8 +3968,6 @@ export async function createFailoverHarness({
     selection.nominated = true;
     selection.updateState(CandidatePairState.SUCCEEDED);
     connection.nominated = selection;
-    // As the selecting check's success (checkComplete) does: the selected
-    // pair's liveness is kept from now on.
     internals.failover.selected(selection);
   } else if (iceControlling) {
     selection.handle = connection.checkStart(selection);
@@ -5062,7 +5058,6 @@ export async function createFaultyTurnTcpServer(
   };
 }
 
-/** One configuration of the link-monitor matrix (`createLinkMonitorHarness`). */
 export type LinkMonitorConfig = {
   nomination: "semi-aggressive" | "renomination" | "regular";
   peer: "full" | "lite";
@@ -5070,11 +5065,6 @@ export type LinkMonitorConfig = {
   role: "controlling" | "controlled";
 };
 
-/**
- * Every link-monitor matrix configuration: nomination × peer × the selected
- * pair's transport × role. An ICE-lite peer is always controlled, so the
- * agent is controlling against it.
- */
 export const LINK_MONITOR_CONFIGS: LinkMonitorConfig[] = (
   ["semi-aggressive", "renomination", "regular"] as const
 ).flatMap((nomination) =>
@@ -5087,16 +5077,10 @@ export const LINK_MONITOR_CONFIGS: LinkMonitorConfig[] = (
   ),
 );
 
-/**
- * Shared Arrange for the selected pair's liveness (`disconnected`) in every
- * mode (ticket 6bbd76d2): a failover harness with a single local socket (no
- * backup, so failover has nothing to move to even where it applies) in the
- * configuration `config`. An ICE-TCP selection is set directly, as in the
- * failover harness.
- */
+/** Shared Arrange (ticket 6bbd76d2): one local socket, so no backup. */
 export async function createLinkMonitorHarness(
   config: LinkMonitorConfig,
-  extra: { responseDelayMs?: number } = {},
+  extra: { responseDelayMs?: number; failover?: IceOptions["failover"] } = {},
 ) {
   const tcp = config.transport === "tcp";
   return createFailoverHarness({

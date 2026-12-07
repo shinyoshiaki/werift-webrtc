@@ -63,9 +63,8 @@ export type ConsentHost = {
     generation: number,
   ) => Promise<void> | void;
   /**
-   * The selected pair's liveness (`FailoverMonitor`): when `enabled()` (every
-   * agent that sends consent checks, also outside failover's scope), consent
-   * checks follow its pacing and report their outcome to it.
+   * The selected pair's liveness (`FailoverMonitor`): when `enabled()`,
+   * consent checks follow its pacing and report their outcome to it.
    */
   failover?: ConsentFailoverHooks;
 };
@@ -77,11 +76,7 @@ export type ConsentFailoverHooks = {
   liveness: (pair: CandidatePair) => PairLiveness | undefined;
   /** The thresholds in use (`IceOptions.failover`, for `nextPingAt`). */
   thresholds: () => FailoverThresholds;
-  /**
-   * Failover applies to the selected pair: a silent pair is checked sooner
-   * (`nextPingAt`). Otherwise a healthy pair keeps the consent interval and
-   * only unanswered checks make the pacing weak.
-   */
+  /** Silence brings the next check forward (`nextPingAt`). */
   shortenBySilence: () => boolean;
   /** A consent check of `pair` was answered. */
   responded: (pair: CandidatePair) => void;
@@ -319,21 +314,14 @@ export class ConsentFreshness {
       let wakeup: AbortController | undefined;
       let lastSentAt = Date.now();
       let stableInterval = nextConsentAt - lastSentAt;
-      // Checks sent and not yet answered nor counted as unanswered, with
-      // the pair they were sent to and the way to count them.
-      // Test: tests/ice/link-monitor.test.ts "worst-case timing"
       const pendingChecks = new Set<{
         pairId: string;
         sentAt: number;
         count: () => void;
       }>();
-      // The latest-sent check that was answered (accepted for the selected
-      // pair): a check sent before it says nothing about the path any more.
       let lastAnswered: { pairId: string; sentAt: number } | undefined;
       const answeredLater = (pairId: string, sentAt: number) =>
         lastAnswered?.pairId === pairId && lastAnswered.sentAt > sentAt;
-      // The last check sent to `pair` waits for an answer and nothing was
-      // answered since it was sent.
       const lastCheckWaits = (pair: CandidatePair, lastResponse?: number) => {
         if ((lastResponse ?? Number.NEGATIVE_INFINITY) >= lastSentAt) {
           return false;
@@ -355,15 +343,9 @@ export class ConsentFreshness {
           hooks!.thresholds(),
           hooks!.shortenBySilence(),
         );
-        // Outside failover's scope (the consent interval is not shortened
-        // by silence), a check still unanswered after
-        // WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL makes the
-        // pacing weak already, before its RTT-based deadline, as libwebrtc
-        // pings a connection whose ping is not answered yet: the checks that
-        // tell a lost path start right after the first one (the fifth is
-        // sent 3.6 s after it). This only paces checks, it counts none. A
-        // healthy high-RTT path only sends a check every 900 ms until the
-        // first answer, then goes back to the consent interval.
+        // A check unanswered for 900 ms makes the pacing weak (libwebrtc).
+        // Test: tests/ice/link-monitor.test.ts "worst-case timing ($name): disconnected within 10 s of a cut right after an answer"
+        // Test: tests/ice/link-monitor.test.ts "a healthy high-RTT path ($name) stays connected; outside failover's scope it sends at most one check per 900 ms while one waits"
         if (
           !hooks!.shortenBySilence() &&
           lastCheckWaits(pair, liveness.lastResponse)
@@ -461,18 +443,9 @@ export class ConsentFreshness {
           // consent; ending it at the estimate would drop every response
           // once the RTT rose above it, and the estimate is only updated by
           // a response it took.
-          // Once a check of the pair went unanswered (weak), the next ones
-          // are counted at libwebrtc's conservative RTT estimate (2 × RTT,
-          // at least 100 ms; at most the RTT-based deadline): the RTT-based
-          // deadline keeps the pair from being suspected at the first miss,
-          // it does not make each further miss wait for it again. A check is
-          // still never counted before its answer could have come back, and
-          // never when it is sent: an answer within 2 × RTT keeps it from
-          // counting at all. Checks sent before the first one counted keep
-          // the RTT-based deadline (the RTT may have risen above the
-          // estimate).
-          // Test: tests/ice/link-monitor.test.ts "a healthy high-RTT path",
-          // "four lost checks"
+          // Once one went unanswered: libwebrtc's ConservativeRTTEstimate.
+          // Test: tests/ice/link-monitor.test.ts "worst-case timing ($name): disconnected within 10 s of a cut right after an answer"
+          // Test: tests/ice/link-monitor.test.ts "four lost checks, the fifth answered in time ($name): the fifth is not counted when it is sent or before its answer could come back, no disconnected"
           const rttTimeout =
             hooks?.liveness(nominated)?.unanswered &&
             nominated.rtt !== undefined
@@ -497,12 +470,7 @@ export class ConsentFreshness {
               return;
             }
             countedUnanswered = true;
-            // A check sent after this one was answered: the path carried
-            // checks after it was lost (one lost packet, or an answer slower
-            // than the deadline). It does not add to the unanswered checks
-            // counted since that answer, so a lost check's late deadline
-            // does not make a live high-RTT path unwritable.
-            // Test: tests/ice/link-monitor.test.ts "a few lost checks on a high-RTT path"
+            // Test: tests/ice/link-monitor.test.ts "a lost check whose RTT-based deadline passes after a later check was answered ($name, RTT 6 s) is not counted as unanswered"
             if (answeredLater(pairId, requestSentAt)) {
               pendingChecks.delete(pendingCheck);
               return;
@@ -536,8 +504,6 @@ export class ConsentFreshness {
               deadline = undefined;
               countUnanswered();
             }, rttTimeout);
-            // The next check's turn follows this one being in flight.
-            nextConsentAt = failoverDueAt(nominated);
           }
 
           // Do not await here: response wait must not stretch the 4–6s cadence.

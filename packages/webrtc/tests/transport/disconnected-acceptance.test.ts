@@ -4,14 +4,8 @@ import type { PeerConfig, RTCPeerConnection } from "../../src";
 import { createPathLossPeers, firstIceTransport } from "../utils";
 
 /**
- * Acceptance test of ticket 6bbd76d2: with regular nomination, an ICE-lite
- * peer (an SFU) or an ICE-TCP selected pair, a network path lost without
- * `close()` makes `iceConnectionState` / `connectionState` `disconnected`
- * within seconds and `connected` again when the path comes back (before: they
- * stayed `connected` for about 30 s and went straight to `failed`), while a
- * silent but healthy connection stays `connected` (no receive-inactivity
- * heuristic). Real sockets on loopback; `network.path.cut` drops every STUN
- * request and datagram of both peers.
+ * Acceptance test of ticket 6bbd76d2 (real sockets on loopback). Before, these
+ * modes stayed `connected` for about 30 s after the path was lost.
  */
 const MODES: {
   mode: string;

@@ -187,9 +187,7 @@ export interface PeerConfig {
    * moves to a backup (`receivingTimeout`, `receivingSwitchingDelay`). Maps
    * to `IceOptions.failover`; each unset or invalid value keeps its default
    * (libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms). The unwritable
-   * thresholds also decide when `iceConnectionState` / `connectionState`
-   * become `disconnected` in every nomination mode (regular nomination, an
-   * ICE-lite peer and an ICE-TCP selected pair included).
+   * thresholds also decide when `connectionState` becomes `disconnected`.
    */
   iceFailover: IceFailoverOptions | undefined;
   turnTransport: "udp" | "tcp" | "tls" | undefined;

@@ -345,10 +345,6 @@ describe("failover of the selected pair", () => {
       },
     },
   ])(
-    // Out of failover's scope (F7) the backups stay unchecked, but the
-    // selected pair's liveness is still watched (ticket 6bbd76d2): the agent
-    // tells the loss as `disconnected` within seconds and fails when consent
-    // expires, with no backup and no grace.
     "out of scope ($scope): no backup is checked; the agent is disconnected once the selected pair is unwritable and fails when consent expires",
     async ({ options }) => {
       const h = await createFailoverHarness(options);

@@ -291,8 +291,6 @@ describe("§15 B: a path reported gone fails over at once", () => {
     }
   });
 
-  // Out of failover's scope (F7) nothing moves, but the selected pair is
-  // known to be unwritable until it answers again (ticket 6bbd76d2).
   test("regular nomination (out of scope, F7): a path reported gone moves nothing; the agent is disconnected until the selected pair answers again", async () => {
     const h = await createFailoverHarness({ nomination: "regular" });
     const relay = h.pairOf(1);
