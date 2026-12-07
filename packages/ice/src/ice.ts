@@ -1220,11 +1220,22 @@ export class Connection implements IceConnection {
     // other address is probed). Its host candidate gets the highest local preference, and its
     // socket is a representative of the family's server-reflexive queries.
     // Probed while the sockets bind: no server work waits for it.
+    // relay-only gathers no host / server-reflexive candidate: only the TURN
+    // servers it talks to are probed, so a STUN host (the built-in default
+    // included) is never resolved (#902). `this.stunServers` stays as is, so
+    // a later restart back to "all" probes it again.
+    const routeProbeHosts = [
+      ...(isRelayOnlyGathering(this.options)
+        ? []
+        : this.stunServers.map(([host]) => host)),
+      ...this.turnServers.map(({ address: [host] }) => host),
+    ];
     const defaultRoutes = this.untilSettledOrClosed(
-      getDefaultRouteAddresses(this.options.useIpv4, this.options.useIpv6, [
-        ...this.stunServers.map(([host]) => host),
-        ...this.turnServers.map(({ address: [host] }) => host),
-      ]),
+      getDefaultRouteAddresses(
+        this.options.useIpv4,
+        this.options.useIpv6,
+        routeProbeHosts,
+      ),
       [] as string[],
     );
 

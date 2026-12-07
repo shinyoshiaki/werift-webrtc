@@ -76,8 +76,14 @@ export function createControlledTransport() {
   };
 }
 
-/** Arrange: deliver an INIT_ACK (with state cookie) to an initiator in COOKIE_WAIT. */
-export async function receiveInitAck(sctp: SCTP) {
+/**
+ * Arrange: deliver an INIT_ACK (with state cookie) to an initiator in
+ * COOKIE_WAIT. `params` are added to it (e.g. the PR-SCTP announcement).
+ */
+export async function receiveInitAck(
+  sctp: SCTP,
+  params: [number, Buffer][] = [],
+) {
   const ack = new InitAckChunk();
   ack.initiateTag = 0x5678;
   ack.advertisedRwnd = 131072;
@@ -85,6 +91,7 @@ export async function receiveInitAck(sctp: SCTP) {
   ack.inboundStreams = 65535;
   ack.initialTsn = 1;
   ack.params.push([0x0007, Buffer.from("cookie")]);
+  ack.params.push(...params);
   const packet = serializePacket(
     5001,
     5000,
@@ -130,7 +137,15 @@ export async function receiveInitAndTakeCookie(
 export async function receiveInitTagged(
   sctp: SCTP,
   tag: number,
-  { initiateTag = 0x5678, initialTsn = 1 } = {},
+  {
+    initiateTag = 0x5678,
+    initialTsn = 1,
+    params = [],
+  }: {
+    initiateTag?: number;
+    initialTsn?: number;
+    params?: [number, Buffer][];
+  } = {},
 ) {
   const init = new InitChunk();
   init.initiateTag = initiateTag;
@@ -138,6 +153,7 @@ export async function receiveInitTagged(
   init.outboundStreams = 65535;
   init.inboundStreams = 65535;
   init.initialTsn = initialTsn;
+  init.params.push(...params);
   await (sctp as unknown as SctpInternals).handleData(
     serializePacket(5001, 5000, tag, init),
   );
@@ -495,6 +511,9 @@ export const createMockSctp = ({ established = false } = {}) => {
   sctp.setRemotePort(5001);
   if (established) {
     (sctp as any).associationState = SCTP_STATE.ESTABLISHED;
+    // As after a handshake with a peer that announced PR-SCTP (as werift and
+    // browsers do); a test of a peer without it sets this back to false.
+    sctp.remotePartialReliability = true;
   }
   return { sctp, transport };
 };
@@ -514,6 +533,13 @@ export const settle = async (times = 5) => {
   for (let i = 0; i < times; i++) {
     await waitImmediate();
   }
+};
+
+/** Act: fires the T3-rtx timer of a mock SCTP immediately and lets the transmit settle. */
+export const fireT3 = async (sctp: SCTP) => {
+  (sctp as any).timer3Cancel();
+  (sctp as any).timer3Expired();
+  await settle();
 };
 
 /** Chunks of every packet sent through the mock transport from call index `from`. */
@@ -679,6 +705,71 @@ export const recordedForwardTsns = (recorder: { sentChunks: Chunk[] }) =>
   recorder.sentChunks.filter(
     (c): c is ForwardTsnChunk => c instanceof ForwardTsnChunk,
   );
+
+/** FORWARD-TSN chunks sent through the mock transport from call index `from`. */
+export const sentForwardTsns = (transport: MockSctpTransport, from = 0) =>
+  sentChunks(transport, from).filter(
+    (c): c is ForwardTsnChunk => c instanceof ForwardTsnChunk,
+  );
+
+/**
+ * Sends one message and returns the TSNs of its chunks. Ordered unless
+ * `options.ordered` is `false`, like `SCTP.send()` without options.
+ */
+export const sendMessage = async (
+  sctp: SCTP,
+  size: number,
+  options: Parameters<SCTP["send"]>[3] = {},
+) => {
+  const before = sentQueueOf(sctp).length;
+  await sctp.send(0, 51, Buffer.alloc(size, 1), { ordered: true, ...options });
+  await settle();
+  return sentQueueOf(sctp)
+    .slice(before)
+    .map((c) => c.tsn);
+};
+
+/**
+ * Arrange for Fast Retransmit of a head message: sends one message with
+ * `headOptions` and then three reliable messages behind it, and returns the
+ * head TSN. Pair it with `reportHeadMissing`.
+ */
+export const sendHeadWithThreeFollowers = async (
+  sctp: SCTP,
+  headOptions: Parameters<SCTP["send"]>[3] = {},
+) => {
+  const [head] = await sendMessage(sctp, 100, headOptions);
+  for (let i = 0; i < 3; i++) await sendMessage(sctp, 100);
+  return head;
+};
+
+/**
+ * Act: receives three SACKs that each gap-ack one more follower of `head`
+ * (sent by `sendHeadWithThreeFollowers`) and report `head` missing, so the
+ * third one is the third miss indication (RFC 9260 §7.2.4).
+ */
+export const reportHeadMissing = async (sctp: SCTP, head: number) => {
+  for (const end of [2, 3, 4]) {
+    await receiveSack(sctp, buildSack(tsnBefore(head), [[2, end]]));
+  }
+};
+
+/**
+ * Arrange: `createLossyPrSctpPair` whose client DATA is dropped
+ * (`recorder.dropData = true`) and whose server deliveries are collected in
+ * `received`, each mapped by `label` (the payload as a string by default).
+ */
+export const createDataLossPair = async (
+  label: (data: Buffer) => string = (data) => data.toString(),
+) => {
+  const pair = await createLossyPrSctpPair();
+  pair.recorder.dropData = true;
+  const received: string[] = [];
+  pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
+    received.push(label(data));
+  });
+  return { pair, received };
+};
 
 /** Lets MemoryTransport deliveries (setImmediate) and their handlers run. */
 export const flushImmediates = async (rounds = 10) => {
