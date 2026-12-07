@@ -20,7 +20,10 @@ const err = debug(
 
 const CHACHA20_POLY1305 = "chacha20-poly1305";
 
-// `node:crypto` types each AEAD family through its own overload.
+// Both branches make the same call at runtime. The comparison only narrows
+// the union, so TypeScript picks the ChaCha20-Poly1305 or the GCM overload of
+// `node:crypto` (a union matches neither, and a cast would hide a wrong name).
+// The same applies to createAeadDecipheriv below.
 function createAeadCipheriv(
   algorithm: CipherGCMTypes | CipherChaCha20Poly1305Types,
   key: Buffer,
