@@ -68,8 +68,8 @@ export interface PeerConfig {
      * it is necessary to set the correct PayloadType in RTCRtpCodecParameters in advance.
      *
      * A codec without a payloadType gets a free one in 96-127, then 35-63.
-     * @see tests/security/sdpLimits.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
-     * @see tests/security/sdpLimits.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
+     * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
+     * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
      */
     audio: RTCRtpCodecParameters[];
     video: RTCRtpCodecParameters[];
@@ -576,7 +576,7 @@ export const findCodecByMimeType = (
     ? target
     : undefined;
 
-// Test: tests/security/sdpLimits.test.ts "96 + i が 127 を超える codec は 96〜127 の空き、次に 35〜63 の空きを順に使う"
+// Test: tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "96 + i が 127 を超える codec は 96〜127 の空き、次に 35〜63 の空きを順に使う"
 const DYNAMIC_PAYLOAD_TYPE_RANGES = [
   [96, 127],
   [35, 63],
@@ -594,12 +594,12 @@ function sameRtpmap(a: RTCRtpCodecParameters, b: RTCRtpCodecParameters) {
 /**
  * Give every configured codec without a payload type one that werift's own
  * SDP parser accepts.
- * @see tests/security/sdpLimits.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
- * @see tests/security/sdpLimits.test.ts "audio RED が 2 つあっても PT が重複せず、それぞれ直後の codec を冗長化先にする"
- * @see tests/security/sdpLimits.test.ts "明示した PT と重なる自動割り当ては空いている PT に移る"
- * @see tests/security/sdpLimits.test.ts "PT を明示しない codec は 61 個まで構成でき、62 個目で RangeError になる"
- * @see tests/security/sdpLimits.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
- * @see tests/security/sdpLimits.test.ts "同じ kind で同じ codec に同じ PT を明示しても構成できる"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "audio RED が 2 つあっても PT が重複せず、それぞれ直後の codec を冗長化先にする"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT と重なる自動割り当ては空いている PT に移る"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec は 61 個まで構成でき、62 個目で RangeError になる"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "同じ kind で同じ codec に同じ PT を明示しても構成できる"
  */
 function assignDynamicPayloadTypes(config: PeerConfig) {
   const audio = config.codecs.audio || [];

@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { join } from "node:path";
+
 import {
   type PeerConfig,
   RTCPeerConnection,
@@ -445,3 +448,38 @@ export const firefox133Offer = [
   "a=ssrc-group:FID 3415987723 1428391243",
   "",
 ].join("\r\n");
+
+export type SmallHeapChildResult = {
+  exitCode: number | null;
+  offers: { name: string; result?: string }[];
+};
+
+export function runAttackOffersInSmallHeapChild(
+  n: number,
+): Promise<SmallHeapChildResult> {
+  const register = join(__dirname, "../../../../tools/node-ts/register.mjs");
+  const child = join(__dirname, "sdpLimitsChild.ts");
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [
+        "--max-old-space-size=256",
+        "--no-warnings",
+        "--import",
+        register,
+        child,
+        String(n),
+      ],
+      { timeout: 110_000, maxBuffer: 1024 * 1024 },
+      (error, stdout) =>
+        resolve({
+          exitCode: error ? ((error as { code?: number }).code ?? 1) : 0,
+          offers: stdout
+            .trim()
+            .split("\n")
+            .filter((line) => line.startsWith("{"))
+            .map((line) => JSON.parse(line)),
+        }),
+    );
+  });
+}

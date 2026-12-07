@@ -14,6 +14,20 @@ ide:
 
 再レビューでの指摘は、上限が werift 自身の offer を拒否する退行でした。PT を省略した codec が 33 個以上あると、`96 + i` が 128 以上になり、新しい PT 検査に引っかかります。そこで `assignDynamicPayloadTypes` を直し、割り当てた PT が常に 0–127 に収まるようにしました。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/security/acceptance.test.ts](review-file:packages/webrtc/tests/security/acceptance.test.ts) の 1 ファイルで、チケットの目的（offer 1 通でプロセスが落ちない、拒否した後も同じ接続で通信できる、ブラウザの offer は変わらず通る）を確認できます。
+
+| テスト | 確認すること |
+| --- | --- |
+| 1章: ヒープ 256 MB のプロセスに攻撃 offer (N=12,000) を渡しても… | 子プロセスが正常終了する。同じ rtpmap の重複だけの offer は受け付け、残り 3 通（内容の違う重複、feedback 総数の超過、fingerprint の増幅）は `OperationError` |
+| 6章: 攻撃 offer を reject した同じ RTCPeerConnection で… | 攻撃 offer 3 通が reject され、状態は `stable` のまま。その後の offer / answer で DataChannel のメッセージが届く。捕捉されない例外もない |
+| 6章: Chrome / Firefox の実際の offer は… | ブラウザの offer を受け、audio と video の codec を選んだ answer を返せる |
+
+- 実行: `cd packages/webrtc && npx vitest run tests/security/acceptance.test.ts`（約 1.5 秒）。10 回続けて実行し、すべて通りました。
+- 修正前のソース（develop `d8080cfd3`）では、1 件目は子プロセスが異常終了して落ち、2 件目は vitest の worker 自体が `JavaScript heap out of memory`（SIGABRT）で落ちます。
+- 実装を 1 か所ずつ壊して、どれも落ちることを確かめました（チケット 8 章の表）。対象は、rtpmap の重複を 1 codec にまとめる処理、description 全体の rtcp-fb 上限、fingerprint 上限、encoding name の衝突の拒否です。締めすぎ（rtcp-mux で 35〜63 も拒否する、parameter 付きの rtcp-fb を拒否する）はブラウザの件が落とします。
+
 ## 修正前後の流れ
 
 <div style="display:flex;gap:16px;flex-wrap:wrap">
@@ -85,7 +99,12 @@ codec あたりの `maxRtcpFeedbackPerCodec`（32 個を超えた分を捨てる
 ### 3. 文書・テスト
 
 - [changelog.md](review-diff:changelog.md) に patch release（v0.29.3）として記載し、`doc/` は再生成しました。
-- テストは [packages/webrtc/tests/sdp.test.ts](review-diff:packages/webrtc/tests/sdp.test.ts) と [packages/webrtc/tests/security/sdpLimits.test.ts](review-diff:packages/webrtc/tests/security/sdpLimits.test.ts) です。共通の Arrange は [packages/webrtc/tests/security/sdpLimitsUtils.ts](review-diff:packages/webrtc/tests/security/sdpLimitsUtils.ts) にあります。
+- テストの構成は次のとおりです。共通の Arrange は [packages/webrtc/tests/security/sdpLimitsUtils.ts](review-diff:packages/webrtc/tests/security/sdpLimitsUtils.ts) にあります。
+  - 受け入れテスト: [packages/webrtc/tests/security/acceptance.test.ts](review-file:packages/webrtc/tests/security/acceptance.test.ts)
+  - codec の規則の property テスト: [packages/webrtc/tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts](review-file:packages/webrtc/tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts)。乱択の m-line を、規則のモデル（[generator.ts](review-file:packages/webrtc/tests/pbt/sdpCodecRules/generator.ts)）と比べます。個別の例は固定の行として残しています。
+  - PT 割り当ての property テスト: [packages/webrtc/tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts](review-file:packages/webrtc/tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts)
+  - 性能と上限の例（PoC、4 MiB、fingerprint、ssrc、ブラウザの SDP）: [packages/webrtc/tests/sdp.test.ts](review-diff:packages/webrtc/tests/sdp.test.ts)
+  - DTLS の cookie の key: [packages/dtls/tests/pbt/addressCookiePeerKey/addressCookiePeerKeyProperty.test.ts](review-file:packages/dtls/tests/pbt/addressCookiePeerKey/addressCookiePeerKeyProperty.test.ts)
 
 ### 4. CI 指摘への対応（SEC-05 とは別の修正）
 
@@ -117,11 +136,10 @@ codec あたりの `maxRtcpFeedbackPerCodec`（32 個を超えた分を捨てる
 
 ## 検証結果
 
-RFC / libwebrtc に合わせた変更（2026-12-03）のあとに実行したものです。
+受け入れテストと property テストを追加したあと（2026-12-07）に実行したものです。
 
-- `npm run type`: 成功。
-- `packages/webrtc` の `npm test`: 3604 passed、失敗 0。
-- `tools/negotiation-diff`（develop 7556adc12 と比較、6 構成・計 56 seed）: 出力が一致し、regressions 0。
-- Firefox E2E: 68 passed。Chrome E2E: 77 + 31 passed。
-- 計測: 監査の offer（N = 12,000）は 25 ms・+11 MB です。4 MiB の最悪形でも 170 ms・+70 MB 以内でした。
-- 実行していないもの: `pbt:deep`、WPT。
+- `packages/webrtc` の全テスト: 4898 passed、失敗 0。dtls の対象テスト: 210 passed。
+- `npm run pbt:deep`（1000 seed）: `sdpCodecRules`、`payloadTypeAssignment`、dtls の `addressCookiePeerKey` のすべてで失敗 0。
+- property テストの検出力: 実装を 11 通り壊し、すべて CI の既定 seed で落ちることを確かめました（チケット 8 章）。
+- 前回までの結果: negotiation-diff は develop と出力が一致しました。Firefox E2E 68 passed、Chrome E2E 77 + 31 passed。今回はテストだけの変更なので、再実行していません。
+- 実行していないもの: WPT。

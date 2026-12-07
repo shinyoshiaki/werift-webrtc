@@ -58,8 +58,8 @@ export function descriptionIceOptions(description: SessionDescription) {
  * SEC-05). Codec rules follow RFC 8866 / RFC 3550 / RFC 5761 and libwebrtc's
  * SDP parser; the numeric limits below are werift's own (neither bounds them).
  * The number of m-lines is not bounded here (SEC-06).
- * @see tests/security/sdpLimits.test.ts "攻撃 offer の setRemoteDescription は reject し、その後に同じ pc で offer / answer して通信できる"
- * @see tests/security/sdpLimits.test.ts "規則に反する行を足した local offer の setLocalDescription は reject し、状態は変わらない"
+ * @see tests/security/acceptance.test.ts "6章: 攻撃 offer を reject した同じ RTCPeerConnection で、そのあと offer / answer して DataChannel で通信できる"
+ * @see tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "規則に反する行を足した local offer の setLocalDescription は reject し、状態は変わらない"
  * @see tests/sdp.test.ts "監査の PoC (同じ rtpmap 12,000 行 × rtcp-fb:* 12,000 行) を短時間・小さいヒープで上限内に正規化する"
  */
 export const SDP_PARSE_LIMITS = {
@@ -82,7 +82,7 @@ export const SDP_PARSE_LIMITS = {
   maxFingerprints: 16,
 } as const;
 
-// Test: tests/sdp.test.ts "静的 audio PT の例外は audio の 0〜18 だけで、audio の 19 と video の 0 の rtpmap のない a=fmtp は拒否する"
+// Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "静的 audio PT の例外は audio の 0〜18 だけで、audio の 19 と video の 0 の rtpmap のない a=fmtp は拒否する"
 const MAX_STATIC_AUDIO_PAYLOAD_TYPE = 18;
 
 function sdpLimitError(message: string) {
@@ -193,7 +193,7 @@ export class SessionDescription {
       const kind = m[1] as Kind;
       const fmt = m[4].split(" ");
       const isRtpMedia = ["audio", "video"].includes(kind);
-      // Test: tests/sdp.test.ts "RTP の m 行の fmt リストに PT %s があれば拒否する"
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "RTP の m 行の fmt リストに PT %s があれば拒否する"
       if (isRtpMedia && m[3].includes("RTP/")) {
         for (const format of fmt) {
           if (parseRtpPayloadType(format) === undefined) {
@@ -324,7 +324,7 @@ export class SessionDescription {
                     `Invalid a=rtpmap payload type ${JSON.stringify(formatId?.slice(0, 16))} (must be an integer in 0-127)`,
                   );
                 }
-                // Test: tests/sdp.test.ts "m 行の fmt リストにない PT の rtpmap は無視する (libwebrtc と同じ)"
+                // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "m 行の fmt リストにない PT の rtpmap は無視する (libwebrtc と同じ)"
                 if (fmtInt && !fmtInt.includes(payloadType)) break;
                 const [type, clock, channel] = (formatDesc ?? "").split("/");
                 let channels: number | undefined;
@@ -335,8 +335,8 @@ export class SessionDescription {
                 const mimeType = currentMedia.kind + "/" + type;
                 const previous = codecByPayloadType.get(payloadType);
                 if (previous) {
-                  // Test: tests/sdp.test.ts "同じ PT の rtpmap の重複は、encoding name が大文字小文字だけ違うなら後の行で更新する"
-                  // Test: tests/sdp.test.ts "video で同じ PT の rtpmap の clock rate が違えば拒否する"
+                  // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "同じ PT の rtpmap の重複は、encoding name が大文字小文字だけ違うなら後の行で更新する"
+                  // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "video で同じ PT の rtpmap の clock rate が違えば拒否する"
                   if (
                     previous.mimeType.toLowerCase() !==
                       mimeType.toLowerCase() ||
@@ -447,8 +447,8 @@ export class SessionDescription {
         currentMedia.dtlsParams = undefined;
       }
 
-      // Test: tests/sdp.test.ts "a=rtcp-mux の m-line で PT %i の codec は RFC 5761 §4 に従い拒否する"
-      // Test: tests/sdp.test.ts "PT 64〜95 は a=rtcp-mux のない m-line と port 0 の m-line では受け付け、63 / 96 は rtcp-mux でも受け付ける"
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "a=rtcp-mux の m-line で PT %i の codec は RFC 5761 §4 に従い拒否する"
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "PT 64〜95 は a=rtcp-mux のない m-line と port 0 の m-line では受け付け、63 / 96 は rtcp-mux でも受け付ける"
       if (currentMedia.rtcpMux && currentMedia.port !== 0) {
         for (const codec of currentMedia.rtp.codecs) {
           if (codec.payloadType >= 64 && codec.payloadType <= 95) {
@@ -459,8 +459,8 @@ export class SessionDescription {
         }
       }
 
-      // Test: tests/sdp.test.ts "rtpmap のない PT や 0〜127 外の PT を指す %s は libwebrtc と同じく拒否する"
-      // Test: tests/sdp.test.ts "fmt リストにある静的 audio PT (0〜18) は rtpmap がなくても a=fmtp / a=rtcp-fb を無視して受け付ける"
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "rtpmap のない PT や 0〜127 外の PT を指す %s は libwebrtc と同じく拒否する"
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "fmt リストにある静的 audio PT (0〜18) は rtpmap がなくても a=fmtp / a=rtcp-fb を無視して受け付ける"
       const codecForAttribute = (
         attr: string,
         formatId: string | undefined,
@@ -492,7 +492,7 @@ export class SessionDescription {
         type: string,
         parameter: string | undefined,
       ) => {
-        // Test: tests/sdp.test.ts "大文字小文字だけが違う rtcp-fb は同じ feedback として 1 個になり、後続の異なる feedback はすべて残る"
+        // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "大文字小文字だけが違う rtcp-fb は同じ feedback として 1 個になり、後続の異なる feedback はすべて残る"
         const key =
           `${codec.payloadType} ${type} ${parameter ?? ""}`.toLowerCase();
         if (feedbackKeys.has(key)) return;
@@ -515,7 +515,7 @@ export class SessionDescription {
             const codec = codecForAttribute(attr, formatId);
             if (codec) codec.parameters = formatDesc;
           } else if (attr === "rtcp-fb") {
-            // Test: tests/sdp.test.ts "rtcp-fb の parameter は type より後ろの全部を保ち、書き戻すと元の行になる"
+            // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "rtcp-fb の parameter は type より後ろの全部を保ち、書き戻すと元の行になる"
             const [payloadType, feedbackType, ...rest] = (value ?? "").split(
               " ",
             );
@@ -936,8 +936,8 @@ export function candidateToSdp(c: IceCandidate) {
   return sdp;
 }
 
-// Test: tests/sdp.test.ts "PT %s の rtpmap を受け付けない"
-// Test: tests/sdp.test.ts "PT 0 と 127 の rtpmap は受け付ける"
+// Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "PT %s の rtpmap を受け付けない"
+// Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "PT 0 と 127 の rtpmap は受け付ける"
 function parseRtpPayloadType(value: string | undefined): number | undefined {
   if (value === undefined || !/^[0-9]{1,3}$/.test(value)) return undefined;
   const payloadType = Number(value);

@@ -253,3 +253,70 @@ Chrome / Firefox / RingCentral（`tests/issue/356.fixture.ts`）の offer は、
 - Chrome E2E（`npm run e2e`）: 77 passed と DTLS 31 passed、失敗 0。
 - `npm run doc` で `doc/variables/SDP_PARSE_LIMITS.md` を再生成した。`npm run doc:check` は、この再生成ファイルが未コミットのため差分ありと出る（git status で判定する仕組み）。
 - 未実施: `pbt:deep`、WPT。
+
+## 8. 受け入れテストと property テスト（2026-12-07）
+
+### 受け入れテスト
+
+`packages/webrtc/tests/security/acceptance.test.ts`。目的（Before → After）は次の 1 文。
+
+> 攻撃 offer 1 通（同じ PT の `a=rtpmap` N 行 × `a=rtcp-fb:*` N 行、N = 12,000）は、修正前は `setRemoteDescription()` の中でヒープを使い切り、プロセスを abort させた（exit 134）。修正後は、上限内で受け付けるか `OperationError` で拒否する。プロセスは生き続け、同じ `RTCPeerConnection` でその後も通信できる。ブラウザの実際の offer は変わらず受け付ける。
+
+| テスト | 章 | 確認すること |
+| --- | --- | --- |
+| ヒープ 256 MB のプロセスに攻撃 offer (N=12,000) を渡しても、プロセスは終了せず各 offer の結果が返る | 1 | 子プロセスが exit 0。identical は resolved、conflicting / manyMedia / fingerprints は `OperationError` |
+| 攻撃 offer を reject した同じ RTCPeerConnection で、そのあと offer / answer して DataChannel で通信できる | 6 | 3 通とも reject され、`signalingState` は `stable`、`remoteDescription` は null のまま。その後に DataChannel のメッセージが届き、捕捉されない例外もない |
+| Chrome / Firefox の実際の offer は上限の後も受け付けられ、werift が answer を返せる | 6 | audio と video の両方で codec を選んだ answer を作れる |
+
+- 所要時間は約 1.5 秒。10 回続けて実行し、10 回とも通った。
+- 修正前のソース（develop `d8080cfd3`、一時 worktree）では、1 件目は子プロセスの異常終了で落ちる。2 件目は vitest の worker 自体が `FATAL ERROR: ... JavaScript heap out of memory`（SIGABRT）で落ち、元の問題をそのまま再現する。
+- 旧 `tests/security/sdpLimits.test.ts` の 2 件（攻撃後の通信、256 MB の子プロセス）と fingerprint の reject の件は、この受け入れテストに統合し、ファイルは削除した。子プロセスの起動は共有の Arrange（`sdpLimitsUtils.ts` の `runAttackOffersInSmallHeapChild`）に置いた。
+
+検出力（`src/sdp.ts` を 1 か所ずつ書き換えて受け入れテストだけを実行し、元に戻した）:
+
+| 壊した箇所 | 1章 (256 MB) | 6章 (通信) | 6章 Chrome | 6章 Firefox |
+| --- | --- | --- | --- | --- |
+| A1 同じ PT の rtpmap を 1 codec にまとめない（修正前と同じく毎行 push） | 落ちる | 落ちる | 通る | 通る |
+| A2 description 全体の rtcp-fb 上限を外す | 落ちる | 落ちる | 通る | 通る |
+| A3 fingerprint 数の上限を外す | 落ちる | 通る | 通る | 通る |
+| A4 encoding name の違う rtpmap の重複も受け付ける | 落ちる | 落ちる | 通る | 通る |
+| A5 A1 + A2（修正前の N² の形） | 落ちる | 落ちる | 通る | 通る |
+| A6 rtcp-mux で 35〜63 も拒否する（締めすぎ） | 通る | 通る | 落ちる | 通る |
+| A7 parameter 付きの rtcp-fb を拒否する（締めすぎ） | 通る | 通る | 落ちる | 落ちる |
+
+SDP 全体のバイト数の上限（4 MiB）を外しても、受け入れテストは落ちない。攻撃 offer はどれも 4 MiB 以内で、他の上限で止まるため。この上限の境界は `tests/sdp.test.ts`「バイト数の上限を超える SDP を解析前に拒否し、上限ちょうどは受け付ける」で確かめている。
+
+### property テストへの置き換え
+
+このタスクで追加した例ベースのテストを、次の property テストに置き換えた。各例の入力と期待値は、同じタイトルの固定の行（`test.each`）として残した。
+
+| property | 乱択するもの | 照合先 |
+| --- | --- | --- |
+| `packages/webrtc/tests/pbt/sdpCodecRules`（`WERIFT_SDP_CODEC_RULES`、既定 300 seed × 24 行） | m-line の kind、fmt リスト（範囲外の PT を含む）、rtcp-mux、port 0、rtpmap / fmtp / rtcp-fb の行（PT の範囲外、重複、大文字小文字、`*`、空白を含む parameter、type のない行）。半分の seed は規則に従う行だけにし、その 3 割には違反行を 1 行入れる | 規則のモデル（`generator.ts` の `codecRulesModel`）。拒否する場合は最初に破った規則のメッセージ、受け付ける場合は codec と feedback を照合する。あわせて PT の重複がないこと、feedback の大文字小文字を除いた重複がないこと、書き戻して再解析しても同じになることを確かめる。別の property で、自分の offer に違反行を足すと `setLocalDescription()` が reject し、状態が変わらないことを確かめる |
+| `packages/webrtc/tests/pbt/payloadTypeAssignment`（`WERIFT_PAYLOAD_TYPE_ASSIGNMENT`、既定 150 seed） | audio / video の codec 構成（0〜80 個、明示 PT の範囲内外、同じ codec の重複） | 割り当てのモデル（`assignmentModel`）で例外の型とメッセージ、PT、RTX / RED の参照を照合する。30 codec 以下なら werift 同士で offer / answer を最後まで進める。再 offer（`keepNegotiatedPayloadTypes`）は、前から順に「使える PT が空いていればそのまま、なければ 96〜127、次に 35〜63 の空き」になる |
+| `packages/dtls/tests/pbt/addressCookiePeerKey`（`WERIFT_DTLS_ADDRESS_COOKIE_KEY`、既定 200 seed） | identity mode、送信元（未知を含む）、association の key | ICE では 5-tuple によらず 1 つの key、それ以外は送信元、送信元が不明なら association の key |
+
+- 例のまま残したもの（`tests/sdp.test.ts`）: 監査の PoC と性能（N = 12,000、4 MiB の `*` の繰り返し、128 codec × 100 feedback）、description 全体の上限、バイト数の境界、Chrome / Firefox の解析結果、fingerprint の上限と増幅形、ssrc の集約。どれも時間やヒープの計測、または実際の SDP が対象で、乱択では表しにくいため。
+- 各 suite は `tests/pbt/suites.ts` に登録した（webrtc は既定外の SDP suite、dtls は suite を 1 つ追加）。
+- `npm run pbt:deep --seeds 1000` の結果:
+  - `sdpCodecRules`: 1953 件が通り、失敗 0。
+  - `payloadTypeAssignment`: 2000 件が通り、失敗 0。
+  - `addressCookiePeerKey`: 1000 件が通り、失敗 0。
+  - 途中で見つかった失敗は 2 件で、どちらもテスト側の誤り。ローカルの property で選んだ「違反行」が、実際には自分の offer にある PT を指していた（offer の PT を見て選ぶように直した）。もう 1 件は、再 offer の期待値が「後ろの codec の明示 PT を前の codec が先に使う」順序を考えていなかった。実装の挙動は TSDoc（「この m-line ですでに使われていれば移る」）どおり。
+- property の検出力（実装を 1 か所ずつ壊し、CI の既定 seed で 2 つの property ファイルを実行）:
+
+| 壊した箇所 | 結果 |
+| --- | --- |
+| P1 rtcp-fb の重複判定で大文字小文字を区別する | 96 件落ちる |
+| P2 静的 PT の例外を video にも適用する | 2 件落ちる |
+| P3 静的 PT の上限を 19 にする | 1 件落ちる |
+| P4 fmt リストにない rtpmap も codec にする | 16 件落ちる |
+| P5 rtpmap の重複で後の行を反映しない | 107 件落ちる |
+| P6 port 0 でも 64〜95 を拒否する | 3 件落ちる |
+| P7 rtcp-fb の parameter を 3 列目だけにする | 82 件落ちる |
+| P8 明示 PT の 64〜95 を許す | 14 件落ちる |
+| P9 audio RED の既定 PT を 62 にする | 49 件落ちる |
+| P10 空き PT の範囲の順を入れ替える | 25 件落ちる |
+| P11 再 offer で 64〜95 を避けない | 82 件落ちる |
+
+- 検証: `packages/webrtc` の全テストは 4898 件が通り、失敗 0。`tests/sourceTestLinks.test.ts`（src のテストへのリンク）も通る。dtls の対象テストは 210 件が通った。

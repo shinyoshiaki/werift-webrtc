@@ -1,130 +1,200 @@
-import { execFile } from "node:child_process";
-import { join } from "node:path";
+import { describe, expect, test } from "vitest";
 
+import {
+  propertyOptions,
+  propertySeeds,
+  seededRandom,
+} from "../../../../pbt/src";
 import {
   RTCPeerConnection,
   RTCRtpCodecParameters,
-  SDP_PARSE_LIMITS,
   useOPUS,
   useVP8,
-} from "../../src";
+} from "../../../src";
+import { keepNegotiatedPayloadTypes } from "../../../src/media/codecCompatibility";
 import {
-  awaitMessage,
-  connectPeerConnections,
-  createLocalPeerConnection,
-} from "../utils";
-import {
-  buildFingerprintAmplificationSdp,
-  buildManyMediaFeedbackSdp,
-  buildRtcpFbStarAttackSdp,
   createAutoPayloadAudioRed,
   createAutoPayloadVp8RtxCodecs,
   negotiateBetweenTwoWerifts,
-} from "./sdpLimitsUtils";
+} from "../../security/sdpLimitsUtils";
+import {
+  assignmentModel,
+  drawCodecConfiguration,
+  toCodecParameters,
+} from "./generator";
 
-describe("SEC-05 SDP parse limits through RTCPeerConnection", () => {
-  test("攻撃 offer の setRemoteDescription は reject し、その後に同じ pc で offer / answer して通信できる", async () => {
-    // Arrange
-    const uncaught: unknown[] = [];
-    const onUncaught = (error: unknown) => uncaught.push(error);
-    process.on("uncaughtException", onUncaught);
-    process.on("unhandledRejection", onUncaught);
-    const offerer = createLocalPeerConnection();
-    const answerer = createLocalPeerConnection();
-    try {
-      // Act: 内容の違う同 PT の rtpmap と rtcp-fb:* の PoC、feedback 総数の上限を超える offer
-      const attacks = [
-        buildRtcpFbStarAttackSdp(12_000, { conflictingCodecNames: true }),
-        buildManyMediaFeedbackSdp(SDP_PARSE_LIMITS.maxSdpBytes),
-      ];
-      for (const sdp of attacks) {
-        await expect(
-          answerer.setRemoteDescription({ type: "offer", sdp }),
-        ).rejects.toMatchObject({ name: "OperationError" });
-        // Assert: 拒否した proposal は何も変えない
-        expect(answerer.signalingState).toBe("stable");
-        expect(answerer.remoteDescription).toBeNull();
-        expect(answerer.getTransceivers()).toHaveLength(0);
+/**
+ * Payload types werift gives configured codecs, for any configuration a seed
+ * draws (a few codecs up to more than the 61 free payload types, configured
+ * payload types in and out of 0-63 / 96-127, the same codec configured
+ * twice): the `RTCPeerConnection` constructor throws what `assignmentModel`
+ * expects, or assigns its payload types and RTX / RED references, every one
+ * in 0-63 / 96-127; werift's own offer and answer then pass both werift
+ * parsers. A re-offer (`keepNegotiatedPayloadTypes`) never picks 64-95 or a
+ * value above 127. The fixed rows are the literal configurations.
+ *
+ * CI runs `WERIFT_PAYLOAD_TYPE_ASSIGNMENT_SEEDS` (default 150) seeds from
+ * `WERIFT_PAYLOAD_TYPE_ASSIGNMENT_SEED` (default 1). Deterministic, so no
+ * retry.
+ */
+const { cases, title, seedSelected } = propertySeeds(
+  "WERIFT_PAYLOAD_TYPE_ASSIGNMENT",
+  { seeds: 150 },
+);
+
+const isAllowed = (pt: number) =>
+  Number.isInteger(pt) && ((pt >= 0 && pt <= 63) || (pt >= 96 && pt <= 127));
+
+const exercised = {
+  RangeError: 0,
+  TypeError: 0,
+  assigned: 0,
+  fallback: 0,
+  negotiated: 0,
+};
+
+describe("payload type assignment property", propertyOptions(), () => {
+  test.each(cases)(
+    title(
+      "構成の例外はモデルどおりで、割り当てた PT は 0〜63 / 96〜127 で自分の offer / answer が通る",
+    ),
+    async ({ seed }) => {
+      // Arrange
+      const draw = drawCodecConfiguration(seededRandom(seed));
+      const expected = assignmentModel(draw);
+      const codecs = {
+        audio: toCodecParameters(draw.audio),
+        video: toCodecParameters(draw.video),
+      };
+
+      // Act
+      let error: Error | undefined;
+      try {
+        await new RTCPeerConnection({ codecs }).close();
+      } catch (e) {
+        error = e as Error;
       }
 
-      // Act: 正常な offer / answer で接続し、新しい DataChannel でメッセージを送る
-      await connectPeerConnections(offerer, answerer);
-      const received = new Promise<string>((resolve) => {
-        answerer.ondatachannel = ({ channel }) => {
-          if (channel.label !== "after-attack") return;
-          awaitMessage(channel).then((data) => resolve(data.toString()));
-        };
-      });
-      const channel = offerer.createDataChannel("after-attack");
-      await new Promise<void>((resolve) => {
-        channel.onopen = () => resolve();
-      });
-      channel.send("hello");
+      if ("error" in expected) {
+        // Assert: 構成の段階でモデルどおりの例外
+        exercised[expected.error]++;
+        expect(error?.name).toBe(expected.error);
+        expect(error?.message).toMatch(expected.message);
+        return;
+      }
+      expect(error).toBeUndefined();
+      exercised.assigned++;
+      const all = [...codecs.audio, ...codecs.video];
+      if (
+        all.some(
+          (c, i) =>
+            c.payloadType !== 96 + i &&
+            draw.audio.concat(draw.video)[i].payloadType === undefined,
+        )
+      ) {
+        exercised.fallback++;
+      }
 
-      // Assert: 接続でき、メッセージが届き、捕捉されない例外も起きていない
-      expect(answerer.connectionState).toBe("connected");
-      expect(await received).toBe("hello");
-      expect(uncaught).toEqual([]);
-    } finally {
-      process.off("uncaughtException", onUncaught);
-      process.off("unhandledRejection", onUncaught);
-      await Promise.all([offerer.close(), answerer.close()]);
-    }
-  });
+      // Assert: PT と RTX / RED の参照はモデルどおりで、どれも 0〜63 / 96〜127
+      expect(all.map((c) => c.payloadType)).toEqual(expected.payloadTypes);
+      expect(all.map((c) => c.parameters)).toEqual(expected.parameters);
+      expect(all.every((c) => isAllowed(c.payloadType))).toBe(true);
 
-  test("ヒープ 256 MB の子プロセスで攻撃 offer (N=12,000) を渡してもプロセスは終了しない", {
-    timeout: 120_000,
-  }, async () => {
-    // Arrange
-    const register = join(__dirname, "../../../../tools/node-ts/register.mjs");
-    const child = join(__dirname, "sdpLimitsChild.ts");
+      // Act: 同じ構成の werift 2 つで offer / answer を最後まで進める
+      if (all.length === 0 || all.length > 30) return;
+      const fresh = {
+        audio: toCodecParameters(draw.audio),
+        video: toCodecParameters(draw.video),
+      };
+      const { offer } = await negotiateBetweenTwoWerifts(fresh);
+      exercised.negotiated++;
 
-    // Act: 修正前はこの offer 1 通でヒープを使い切って abort (exit 134) した
-    const { code, stdout } = await new Promise<{
-      code: number | null;
-      stdout: string;
-    }>((resolve) => {
-      execFile(
-        process.execPath,
-        [
-          "--max-old-space-size=256",
-          "--no-warnings",
-          "--import",
-          register,
-          child,
-          "12000",
-        ],
-        { timeout: 110_000, maxBuffer: 1024 * 1024 },
-        (error, stdout) =>
-          resolve({
-            code: error ? ((error as { code?: number }).code ?? 1) : 0,
-            stdout,
+      // Assert: 自分の offer は解析でき、載った PT はどれも 0〜63 / 96〜127
+      expect(
+        offer.media
+          .flatMap((m) => m.rtp.codecs.map((c) => c.payloadType))
+          .every(isAllowed),
+      ).toBe(true);
+    },
+  );
+
+  test.each(cases)(
+    title(
+      "再 offer の PT は前から順に、設定上の PT が 0〜63 / 96〜127 で空いていればそのまま、そうでなければ 96〜127、35〜63 の空き",
+    ),
+    ({ seed }) => {
+      // Arrange: 設定上の PT は 0〜200 の任意の整数 (rtcp-mux で使えない 64〜95 と 7 bit 超を含む)
+      const rng = seededRandom(seed);
+      const capability = [...Array(rng.int(1, 12))].map(
+        (_, i) =>
+          new RTCRtpCodecParameters({
+            mimeType: `video/X${i}`,
+            clockRate: 90000,
+            payloadType: rng.int(0, 201),
           }),
       );
-    });
 
-    // Assert: 正常終了し、各 offer の結果が出ている
-    expect(code).toBe(0);
-    const results = stdout
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as { name: string; result?: string });
-    expect(results.map((r) => r.name)).toEqual([
-      "identical",
-      "conflicting",
-      "manyMedia",
-      "fingerprints",
-      "done",
+      // Act
+      const offered = keepNegotiatedPayloadTypes(capability, [], new Map());
+
+      // Assert: 前から順に、使える PT がまだ空いていればそのまま、そうでなければ 96〜127、35〜63 の空き
+      const used = new Set<number>();
+      const expected = capability.map(({ payloadType }) => {
+        const pt =
+          isAllowed(payloadType) && !used.has(payloadType)
+            ? payloadType
+            : [...Array(32).keys()]
+                .map((k) => 96 + k)
+                .concat([...Array(29).keys()].map((k) => 35 + k))
+                .find((candidate) => !used.has(candidate))!;
+        used.add(pt);
+        return pt;
+      });
+      expect(offered.map((c) => c.payloadType)).toEqual(expected);
+    },
+  );
+
+  test.skipIf(seedSelected)(
+    "seeds hit both configuration errors, fallbacks and own negotiations",
+    () => {
+      // Assert: RangeError / TypeError、既定値以外への割り当て、werift 同士の negotiation を調べた
+      expect(exercised.RangeError).toBeGreaterThan(0);
+      expect(exercised.TypeError).toBeGreaterThan(0);
+      expect(exercised.assigned).toBeGreaterThan(0);
+      expect(exercised.fallback).toBeGreaterThan(0);
+      expect(exercised.negotiated).toBeGreaterThan(0);
+    },
+  );
+});
+
+describe("payload type assignment: fixed re-offer", () => {
+  test("a configured payload type in 64-95 or above 127 is offered on a free dynamic one", () => {
+    // Arrange: 設定上の PT が rtcp-mux で使えない 72 と 7 bit を超える 130 (RFC 5761 §4、RFC 3550)。
+    const capability = [
+      new RTCRtpCodecParameters({
+        mimeType: "video/VP8",
+        clockRate: 90000,
+        payloadType: 72,
+      }),
+      new RTCRtpCodecParameters({
+        mimeType: "video/VP9",
+        clockRate: 90000,
+        payloadType: 130,
+      }),
+    ];
+
+    // Act: offer 用の codec を解決する。
+    const offered = keepNegotiatedPayloadTypes(capability, [], new Map());
+
+    // Assert: どちらも 96〜127 の空きに移る。
+    expect(offered.map((c) => `${c.payloadType} ${c.name}`)).toEqual([
+      "96 VP8",
+      "97 VP9",
     ]);
-    // Assert: 内容の違う rtpmap の重複と feedback 総数の超過は reject
-    expect(results[1].result).toBe("rejected OperationError");
-    expect(results[2].result).toBe("rejected OperationError");
-    // Assert: session の fingerprint × m-line の増幅も reject
-    expect(results[3].result).toBe("rejected OperationError");
   });
 });
 
-describe("SEC-05 own descriptions stay within SDP_PARSE_LIMITS", () => {
+describe("payload type assignment: fixed configurations", () => {
   const payloadTypesOf = (media: {
     rtp: { codecs: { payloadType: number }[] };
   }) => media.rtp.codecs.map((codec) => codec.payloadType);
@@ -260,50 +330,6 @@ describe("SEC-05 own descriptions stay within SDP_PARSE_LIMITS", () => {
     expect(vp8.payloadType).toBe(97);
     expect(rtx.payloadType).not.toBe(97);
     expect(rtx.parameters).toBe("apt=97");
-  });
-
-  test("session の fingerprint を上限より多く持つ offer は setRemoteDescription で reject する", async () => {
-    // Arrange
-    const pc = new RTCPeerConnection({
-      iceServers: [],
-      iceUseDefaultStunServer: false,
-    });
-    try {
-      // Act / Assert: 8000 × 8000 の増幅形は解析の段階で OperationError
-      await expect(
-        pc.setRemoteDescription({
-          type: "offer",
-          sdp: buildFingerprintAmplificationSdp(8000, 8000),
-        }),
-      ).rejects.toMatchObject({ name: "OperationError" });
-      // Assert: negotiation の状態は変わらない
-      expect(pc.signalingState).toBe("stable");
-    } finally {
-      await pc.close();
-    }
-  });
-
-  test("規則に反する行を足した local offer の setLocalDescription は reject し、状態は変わらない", async () => {
-    // Arrange: 自分の offer の末尾 (video m-line) に 7 bit を超える PT の rtcp-fb を足す (SDP munging)
-    const pc = new RTCPeerConnection({
-      iceServers: [],
-      iceUseDefaultStunServer: false,
-    });
-    try {
-      pc.addTransceiver("video");
-      const offer = await pc.createOffer();
-      const munged = `${offer.sdp}a=rtcp-fb:200 nack\r\n`;
-
-      // Act / Assert: 解析の段階で OperationError
-      await expect(
-        pc.setLocalDescription({ type: "offer", sdp: munged }),
-      ).rejects.toMatchObject({ name: "OperationError" });
-      // Assert: negotiation の状態は変わらない
-      expect(pc.signalingState).toBe("stable");
-      expect(pc.localDescription).toBeNull();
-    } finally {
-      await pc.close();
-    }
   });
 
   test("96 + i が 127 を超える codec は 96〜127 の空き、次に 35〜63 の空きを順に使う", async () => {

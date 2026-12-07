@@ -1,4 +1,4 @@
-// Test: tests/security/sdpLimits.test.ts "ヒープ 256 MB の子プロセスで攻撃 offer (N=12,000) を渡してもプロセスは終了しない"
+// Test: tests/security/acceptance.test.ts "1章: ヒープ 256 MB のプロセスに攻撃 offer (N=12,000) を渡しても、プロセスは終了せず各 offer の結果が返る"
 import { RTCPeerConnection } from "../../src";
 import { SDP_PARSE_LIMITS } from "../../src/sdp";
 import {

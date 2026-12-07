@@ -1,9 +1,6 @@
 import { UdpTransport } from "../../common/src";
 import { DtlsClient, DtlsServer, DtlsVersion } from "../src";
-import {
-  resolveAddressCookiePeerKey,
-  resolvePeerIdentityMode,
-} from "../src/peer";
+import { resolvePeerIdentityMode } from "../src/peer";
 import type { Options } from "../src/socket";
 import { certPem, keyPem } from "./fixture";
 
@@ -27,31 +24,6 @@ async function arrangeSocket(
 }
 
 describe("peerIdentityMode の既定値", () => {
-  test("address-validation cookie は transport identity に応じた peer key を使う", () => {
-    // Arrange: ICE の 5-tuple は restart 中にも変わり得るが、peer は同じ
-    // Act: cookie の peer key を選ぶ
-    const icePeerKey = resolveAddressCookiePeerKey(
-      "authenticated-single-peer",
-      "192.0.2.1:4000",
-      "192.0.2.1:4000",
-    );
-    const migratedIcePeerKey = resolveAddressCookiePeerKey(
-      "authenticated-single-peer",
-      "192.0.2.2:5000",
-      "192.0.2.2:5000",
-    );
-    const datagramPeerKey = resolveAddressCookiePeerKey(
-      "datagram-address",
-      "192.0.2.1:4000",
-      "192.0.2.1:4000",
-    );
-
-    // Assert: ICE は安定した peer identity、直接 UDP は送信元 tuple に結び付く
-    expect(icePeerKey).toBe("authenticated-single-peer");
-    expect(migratedIcePeerKey).toBe(icePeerKey);
-    expect(datagramPeerKey).toBe("192.0.2.1:4000");
-  });
-
   test("DTLS 1.2 のみは unpinned、DTLS 1.3 を提示すると datagram-address になる", () => {
     // Act / Assert: 明示が無ければ DTLS 1.3 の提示で pin を opt-in する
     expect(resolvePeerIdentityMode({ offersDtls13: false })).toBe("unpinned");

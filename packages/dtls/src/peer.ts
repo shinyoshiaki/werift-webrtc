@@ -27,7 +27,7 @@ export type PeerIdentityMode =
 
 /**
  * The peer key a DTLS 1.3 address-validation cookie is bound to.
- * @see tests/peerIdentity.test.ts "address-validation cookie は transport identity に応じた peer key を使う"
+ * @see tests/pbt/addressCookiePeerKey/addressCookiePeerKeyProperty.test.ts "address-validation cookie は transport identity に応じた peer key を使う"
  */
 export function resolveAddressCookiePeerKey(
   identityMode: PeerIdentityMode,
