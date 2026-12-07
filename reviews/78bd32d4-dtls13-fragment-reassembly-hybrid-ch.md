@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "DTLS 1.3 断片再構成の堅牢化と hybrid ClientHello"
   dock: right
-  baseCommit: "695ffc8b10c90456f7307d955cf6848b28500d1d"
+  baseCommit: "c04a566f6756f81d5a7cf417de6848d961684634"
 ---
 # DTLS 1.3: 断片再構成の堅牢化と hybrid ClientHello の相互運用性
 
@@ -221,6 +221,38 @@ ide:
 - datagram 単位の再 ACK が `sendAck()` を 1 回しか呼ばず、33 レコード以上の datagram を同じ番号で再送されると毎回先頭 32 件だけを ACK していました。キューが空になるまで MTU 内の ACK を続けて送ります: [record-rx.ts](review-file:packages/dtls/src/engine/v1_3/record-rx.ts) `sendQueuedAcks`。
 - 移行ガイド（日英）で、シグナリングの鍵交換とサーバ認証の保護範囲を分け、長期間使う ECDSA / RSA の HTTPS 証明書が残る構成の制約をチェックリストに加えました。
 
+### 3.3f 部分メッセージの失効と閉塞（再レビュー時の追加対応・チケット 7.12）
+
+部分メッセージの寿命と閉塞について、ハンドシェイクが止まる 2 件を直しました。公開 API は変わりません。
+
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-family:var(--review-font);font-size:13px;color:var(--review-fg)">
+<div style="border:1px solid var(--review-border);border-left:4px solid var(--review-danger);border-radius:8px;padding:10px;background:var(--review-surface)">
+<b style="color:var(--review-danger)">Before</b>
+<ol style="margin:6px 0 0 18px;padding:0">
+<li>epoch 1 以上: 断片 A を受信して ACK（相手は A を再送しない）</li>
+<li><code>FRAGMENT_TTL_MS</code>（30 秒）で部分メッセージを破棄</li>
+<li>欠けた断片 B が 35 秒後に届いても A が無く、完成しない（timeout）</li>
+<li>epoch 0: 古い部分 CH の断片と新しい CH1 の断片が食い違い、<code>drop-fragment</code> で新しい試行が塞がる。古い先頭と新しい残りの混合も作れる</li>
+</ol>
+</div>
+<div style="border:1px solid var(--review-border);border-left:4px solid var(--review-success);border-radius:8px;padding:10px;background:var(--review-surface)">
+<b style="color:var(--review-success)">After</b>
+<ol style="margin:6px 0 0 18px;padding:0">
+<li>epoch 1 以上: 断片 A を受信して ACK</li>
+<li><code>lifetimeMs</code> = <code>AUTHENTICATED_FRAGMENT_TTL_MS</code>（400 秒）で保持</li>
+<li>B が 35 秒後に届いて完成する</li>
+<li>epoch 0（送信元ごと）: 食い違う断片で <code>restartOnConflict</code> が部分メッセージを作り直し、新しい CH1 だけが完成する</li>
+</ol>
+</div>
+</div>
+
+*図: 認証済み epoch の寿命（上の 1〜3）と epoch 0 の閉塞（4）の Before / After。赤が失敗する経路、緑が修正後の経路です。*
+
+- **認証済み epoch の寿命**: ACK 済みの断片は相手が再送しないので、部分メッセージは相手が残りを再送し得る間は生きている必要があります。`HandshakeFragmentSource.lifetimeMs` で部分メッセージごとの寿命を渡せるようにし、DTLS 1.3 engine は epoch 1 以上で 400 秒を渡します（werift の再送は 1+2+4+8+16+32+5×60 = 363 秒続く）。起点は作成時刻のままで、epoch 0 は 30 秒のままです: [reassembler.ts:91](review-diff:packages/dtls/src/record/message/reassembler.ts:91)、[types.ts:69](review-diff:packages/dtls/src/engine/v1_3/types.ts:69)、[record-rx.ts:1150](review-diff:packages/dtls/src/engine/v1_3/record-rx.ts:1150)。
+- **epoch 0 の再開**: `"datagram-address"` の epoch 0 では、食い違う断片はその送信元の新しい ClientHello です。epoch 0 の断片は ACK されず client が全断片を再送するので、部分メッセージを作り直しても失うバイトはありません。`restartOnConflict` が受信済みの範囲・送信元ごとの受信量・作成時刻をリセットします: [reassembler.ts:344](review-diff:packages/dtls/src/record/message/reassembler.ts:344)、[record-rx.ts:1160](review-diff:packages/dtls/src/engine/v1_3/record-rx.ts:1160)。認証済み epoch、ICE（`authenticated-single-peer`）、DTLS 1.2 は従来どおりです。
+- **採らなかった案**: 寿命を「最終更新から」数える案は、RTO が 60 秒まで伸びるので不足し、延命攻撃への対策も弱まります。食い違い時にメッセージを捨てる案は、新しい試行の最初の断片も失うので採りませんでした。
+- テスト: [fragment_ttl.test.ts](review-file:packages/dtls/tests/handshake/tls13/fragment_ttl.test.ts)、[fragment_reassembly.test.ts](review-file:packages/dtls/tests/handshake/tls13/fragment_reassembly.test.ts)、[reassembler.test.ts](review-file:packages/dtls/tests/record/message/reassembler.test.ts)。
+
 ### 3.4 SPED での 2 share（2.3）
 
 - 判定と受け渡しは 2.3 のとおりです。`PeerConfig.dtls.keyExchange` の JSDoc（[packages/webrtc/src/api/peerConfig.ts:318](review-file:packages/webrtc/src/api/peerConfig.ts:318)）、webrtc README、dtls README、changelog に条件を書き、`doc/` を再生成しました。
@@ -252,11 +284,26 @@ ide:
 - **公開 API**: `keyShareGroups`（werift-dtls）が増えました。順序の制約があるので、逆順を渡すと constructor が throw します（このチケットで足したオプションなので既存利用者はいません）。
 - **ACK の厳格化**: 断片を 1 つでも捨てたレコードは ACK しません。相手が再送を続ける間、再処理されます。
 - **changelog**: v0.29.4 は未リリースとして節を書き直しました。マージ前に、v0.29.4 が公開済みになっていないか確認してください。
+- **偽装した送信元の閉塞（7.12）**: 送信元を偽装した攻撃者が 1 datagram で食い違う部分メッセージを植えて 30 秒塞ぐことは以前から可能でした。作り直す方式では、攻撃者は被害者の断片の間に送り続ける必要があり、被害者の全断片の再送は完成します。悪化しないと判断しています（チケット 7.12）。
+- **認証済み epoch のメモリ**: 部分メッセージが最長 400 秒残ります。作れるのは認証済みの相手だけで、上限（8 件 / 128 KiB / 64 範囲）は変えていません。
 - **残余リスク**: 送信元 65 以上の先行受信量が予算に入らないこと、epoch 0 の枠の先取りと 30 秒失効（変更なし）。64 件の replay window の外に出たレコードの同番号再送と、64 レコードを超えるフライトで前半を失うと止まる問題は、再送のレコード番号の振り直し（3.3d）で解消しました。SPED は作られたフライトをそのまま繰り返すので、SPED の再送は同じ番号のままです。
 
 ## 6. 検証結果
 
 時期ごとに分けて書きます。このドキュメントの更新時に再実行したものはありません。
+
+**部分メッセージの失効・閉塞の修正後**（`c04a566f6`。チケット 7.12 の記録。この文書の更新時に再実行したものはありません）
+
+| 項目 | 結果 |
+| --- | --- |
+| dtls `npm run type` / `npm test` | exit 0 / 152 files, 1774 passed, 13 skipped |
+| `npm run pbt:deep -- --suite handshake,hybridHandshake,tamper --seeds 50` | 各 50 passed、確定失敗 0 |
+| webrtc の `dtlsHybridKeyExchange` / `dtls13` / `sped` / `moduleState` / `monkeyPatch` | 103 passed |
+| `npm run test:boringssl:docker` | 15 passed |
+| ルート `npm run type` / `npm run format` | exit 0 / 書き換えなし |
+| 新テスト（35 秒後に残りの断片が届く、同じ送信元の新しい CH1）を `965125990` で実行 | 失敗（修正前に再現） |
+
+ブラウザ E2E、webrtc `npm test` 全件、`test:interop-develop` は実行していません。
 
 **大きな再送 datagram の再 ACK の修正後**（`695ffc8b1` の内容。チケット 7.11 の記録）
 
