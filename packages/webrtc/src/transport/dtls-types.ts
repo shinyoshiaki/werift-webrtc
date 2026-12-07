@@ -47,30 +47,15 @@ export function dtlsKeyExchangeNamedGroups(
   }
 }
 
-/**
- * @internal ICE options (RFC 8839 §5.6 `a=ice-options` tokens) with which a
- * peer advertises SPED: `sped` (werift, Pion, Chromium) and Chromium's
- * `googspedv1` / older `goog-sped-v1`.
- */
+/** @internal `a=ice-options` tokens that advertise SPED. */
 const SPED_ICE_OPTIONS = ["sped", "googspedv1", "goog-sped-v1"];
 
 /**
- * @internal The DTLS client's first ClientHello key_share groups when the
- * handshake rides SPED (`PeerConfig.sped`) and the remote description
- * advertises SPED; undefined keeps the DTLS default.
- *
- * `"hybrid-preferred"` normally sends only the X25519 share and lets a server
- * that prefers X25519MLKEM768 ask for it with a HelloRetryRequest, so the
- * first ClientHello fits one datagram for servers that refuse a fragmented
- * one. Over SPED that HelloRetryRequest costs one more ICE Binding round trip
- * before the handshake (and WARP's early data) can finish, while the SPED
- * peers (werift, Chromium) take a fragmented first ClientHello. So with a
- * peer that advertises SPED the first ClientHello carries both the hybrid and
- * the X25519 share again (the order of namedGroups, RFC 8446 §4.2.8) and a
- * hybrid server needs no HelloRetryRequest. Without the advertisement a SPED
- * attempt falls back to direct DTLS with the same first ClientHello, so the
- * single X25519 share stays.
+ * @internal The DTLS client's first ClientHello key_share groups over SPED;
+ * undefined keeps the DTLS default.
+ * @see tests/transport/dtlsSpedKeyShareGroups.test.ts
  * @see tests/integrate/dtlsHybridKeyExchange.test.ts "SPED with a peer that advertises SPED sends the hybrid and X25519 shares in the first ClientHello and negotiates X25519MLKEM768 without a HelloRetryRequest"
+ * @see tests/integrate/dtlsHybridKeyExchange.test.ts "SPED carries the HelloRetryRequest and the fragmented hybrid ClientHello / ServerHello in ICE Binding when the remote description does not advertise SPED"
  */
 export function dtlsSpedKeyShareGroups(
   keyExchange: DtlsKeyExchange | undefined,

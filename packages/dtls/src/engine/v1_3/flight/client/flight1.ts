@@ -102,14 +102,8 @@ export function buildClientHelloExtensions(this: Dtls13Host): Extension[] {
   }
   exts.push(SupportedVersions.forClient(wireVersions).clientExtension);
 
-  // cookie (CH2 after a cookie HRR) goes right after supported_versions and
-  // before key_share. A hybrid CH2 carries a 1,216-byte share and is
-  // fragmented; stateless servers such as wolfSSL (WOLFSSL_DTLS_CH_FRAG)
-  // verify the cookie from the first fragment only and drop the CH2 when the
-  // cookie starts past it (wolfSSL issue #11697). Extension order is free in
-  // RFC 8446 §4.2 except pre_shared_key (not sent), so this keeps both
-  // supported_versions and the cookie inside the first fragment at the
-  // default mtu.
+  // Before key_share, so the cookie is in the first fragment of a hybrid CH2.
+  // Test: tests/e2e/self13_hybrid.test.ts "hybrid-preferred client (%s) completes the cookie + hybrid HRR at the default mtu"
   if (this.tlsCookie.length > 0) {
     exts.push(new CookieExtension(this.tlsCookie).extension);
   }

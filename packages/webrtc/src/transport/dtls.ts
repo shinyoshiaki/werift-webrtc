@@ -910,8 +910,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
           transport,
           handshakeCarrier: carrier,
         };
-        // hybrid-preferred over SPED: no HelloRetryRequest round trip on the
-        // ICE Binding exchange when the peer advertises SPED.
         const keyShareGroups = dtlsSpedKeyShareGroups(
           this.config.keyExchange,
           this.iceTransport.remoteIceOptions,

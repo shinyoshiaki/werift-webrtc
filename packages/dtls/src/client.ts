@@ -897,11 +897,6 @@ export class DtlsClient extends DtlsSocket {
     const named: Dtls13NamedGroups[] = this.options.namedGroups?.length
       ? [...this.options.namedGroups]
       : [...DEFAULT_DTLS13_NAMED_GROUPS];
-    // Same key_share rule as the 1.3 engine (hybrid first → the classic share
-    // only, unless keyShareGroups says otherwise), so the cookie ClientHello
-    // of the DTLS 1.2 rule (never fragmented) is about 0.2 KB with
-    // hybrid-preferred: within the default mtu (a smaller mtu still gets the
-    // one datagram).
     // A DTLS 1.2 server ignores key_share and the unknown 0x11ec in
     // supported_groups; 1.2 ServerKeyExchange never accepts a hybrid group.
     // Test: tests/e2e/self13_hybrid.test.ts "dual-stack hybrid-preferred client × DTLS 1.2 cookie server: the cookie ClientHello is one unfragmented datagram of about 0.2 KB at %s"

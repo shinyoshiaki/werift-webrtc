@@ -1210,6 +1210,21 @@ describe("e2e/self13 hybrid key exchange: dual-stack and configuration", () => {
     },
   );
 
+  test("keyShareGroups without DTLS 1.3 in protocolVersions throws in the constructor", () => {
+    // Arrange: DTLS 1.2 のみの構成
+    const { clientTransport } = createDtlsPair();
+
+    // Act / Assert: key share は DTLS 1.3 だけのものなので構築時エラー
+    expect(
+      () =>
+        new DtlsClient({
+          transport: clientTransport,
+          protocolVersions: [DtlsVersion.V1_2],
+          keyShareGroups: [X25519],
+        }),
+    ).toThrow(/keyShareGroups: key shares are DTLS 1.3 only/);
+  });
+
   test("X25519MLKEM768 without DTLS 1.3 in protocolVersions throws in the constructor", () => {
     // Arrange: DTLS 1.2 のみの構成
     const { clientTransport } = createDtlsPair();

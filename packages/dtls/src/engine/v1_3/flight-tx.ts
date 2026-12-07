@@ -479,16 +479,12 @@ function rebuildPendingFlightFromSource(
 }
 
 /**
- * Re-protect every pending record (and the pending ServerHello) under a new
- * record number before a retransmission. RFC 9147 §4.5.1 has the receiver
- * drop a record number it already received, and §5.2 has the sender
- * retransmit the handshake data in new records: a record whose handshake
- * content the peer received but could not keep (e.g. its reassembly buffer
- * was full, so it was not ACKed) is then processed again, and a long flight
- * whose first records fell out of the peer's 64-record replay window is not
- * discarded as too old. The earlier numbers stay valid for ACK matching
- * (pendingFlightRecordAliases).
+ * Re-protect the pending records and ServerHello under new record numbers
+ * before a retransmission (RFC 9147 §5.2).
  * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a retransmitted flight uses new record numbers, and an ACK of the earlier numbers still acknowledges it"
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a retransmitted ServerHello uses new epoch-0 record numbers"
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a retransmitted record whose epoch lost its write keys is resent under its old record number"
+ * Test: tests/e2e/self13_large_cert.test.ts "a 16 KB certificate over mtu 256 recovers the first records of the server flight lost behind the 64-record replay window"
  */
 function renumberPendingFlight(host: Dtls13Host): void {
   const n = host.pendingFlightRecords.length;
@@ -513,7 +509,6 @@ function renumberPendingFlight(host: Dtls13Host): void {
         );
       } else {
         const epochCtx = host.epochs.get(record.epoch);
-        // Keys gone (e.g. the epoch was retired): resend the old record
         if (!epochCtx?.writeKeys) continue;
         sequenceNumber = epochCtx.writeSequence;
         bytes = encryptRecord(content, ContentType.handshake, epochCtx);

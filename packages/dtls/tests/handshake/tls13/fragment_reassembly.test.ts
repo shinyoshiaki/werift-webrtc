@@ -16,9 +16,12 @@ import { ContentType } from "../../../src/record/const";
 import { FragmentedHandshake } from "../../../src/record/message/fragment";
 import { serializePlaintextRecord } from "../../../src/record/v1_3/record";
 import { certPem, keyPem } from "../../fixture";
+import { dtls13Options } from "../../hybrid13";
 import {
   connectDtls13PairedPair,
+  connectDtlsPair,
   createDtls13Reassembler,
+  createDtlsPair,
   createLargeClientHelloHandshake,
   dtls13Engine,
   echoBothWays,
@@ -28,6 +31,7 @@ import {
   seededLoss,
   settlePairedTransport,
   sliceHandshake,
+  waitUntil,
 } from "../../utils";
 
 /**
@@ -266,6 +270,136 @@ describe("DTLS 1.3 fragment reassembly", () => {
     } finally {
       pair.client.close();
       pair.server.close();
+    }
+  });
+
+  test("a retransmitted record whose epoch lost its write keys is resent under its old record number", async () => {
+    // Arrange
+    // 接続済みの組で server からの送信（ACK）を落とし、client の KeyUpdate を再送待ちにする
+    const pair = await connectDtls13PairedPair();
+    const client = dtls13Engine(pair.client);
+    pair.serverTransport.impair = () => [];
+    try {
+      await client.keyUpdate(false);
+      await settlePairedTransport();
+      const [first] = client.pendingFlightRecords.map((r) => ({ ...r }));
+      const epoch = client.epochs.get(first!.epoch)!;
+      const writeKeys = epoch.writeKeys;
+      epoch.writeKeys = undefined;
+
+      // Act
+      // その epoch の書き込み鍵がない状態で再送する
+      await client.doRetransmit();
+      epoch.writeKeys = writeKeys;
+
+      // Assert
+      // 新しい番号で保護し直せないので、元のレコードを元の番号のまま送る
+      expect(client.pendingFlightRecords).toEqual([first]);
+    } finally {
+      pair.client.close();
+      pair.server.close();
+    }
+  });
+
+  test("a retransmitted ServerHello uses new epoch-0 record numbers", async () => {
+    // Arrange
+    // server からの送信をすべて落とし、server に ServerHello を再送待ちのまま持たせる
+    const pair = createDtlsPair({
+      client: dtls13Options(undefined),
+      server: dtls13Options(undefined),
+    });
+    const server = dtls13Engine(pair.server);
+    pair.serverTransport.impair = () => [];
+    const connected = connectDtlsPair(pair);
+    const recordNumbers = () =>
+      server.pendingServerHello!.map((d) => d.bytes.readUIntBE(5, 6));
+    try {
+      await waitUntil(() => !!server.pendingServerHello);
+      const before = recordNumbers();
+
+      // Act
+      // タイマーを待たずに再送し、その後は server からの送信を通す
+      await server.doRetransmit();
+      const after = recordNumbers();
+      pair.serverTransport.impair = undefined;
+      await connected;
+
+      // Assert
+      // ServerHello も新しいレコード番号で送り直し（RFC 9147 §5.2）、ハンドシェイクが完了する
+      expect(after.every((n) => !before.includes(n))).toBe(true);
+      expect(Math.min(...after)).toBeGreaterThan(Math.max(...before));
+      expect(pair.client.isDtls13).toBe(true);
+    } finally {
+      await pair.client.close().catch(() => {});
+      await pair.server.close().catch(() => {});
+    }
+  });
+
+  test("an epoch-0 fragment whose range goes beyond its message length is dropped without an alert", async () => {
+    // Arrange
+    // cookie 交換前の server と、範囲が全長を超える壊れた断片ヘッダの ClientHello 断片
+    const transport = await UdpTransport.init("udp4");
+    const sent: Buffer[] = [];
+    const send = transport.send.bind(transport);
+    transport.send = (async (data: Buffer, addr?: unknown) => {
+      sent.push(Buffer.from(data));
+      return send(data, addr as never);
+    }) as typeof transport.send;
+    const server = new Dtls13Connection(
+      {
+        transport,
+        cert: certPem,
+        key: keyPem,
+        addressValidation: "dtls-cookie",
+      },
+      SessionType.SERVER,
+    );
+    const errors: Error[] = [];
+    server.onError.subscribe((e) => errors.push(e));
+    const broken = new FragmentedHandshake(
+      HandshakeType.client_hello_1,
+      10,
+      0,
+      5,
+      10,
+      Buffer.alloc(10, 1),
+    );
+    const hello = createLargeClientHelloHandshake({ random: new DtlsRandom() });
+    const source: [string, number] = ["127.0.0.1", 50_001];
+    try {
+      // Act
+      // 壊れた断片を送り、続けて正しい ClientHello を送る
+      await server.handleDatagram(
+        serializePlaintextRecord(
+          ContentType.handshake,
+          0,
+          0,
+          broken.serialize(),
+        ),
+        source,
+      );
+      const sentAfterBroken = sent.length;
+      for (const [i, fragment] of fragmentHandshake(hello, 1000).entries()) {
+        await server.handleDatagram(
+          serializePlaintextRecord(
+            ContentType.handshake,
+            0,
+            1 + i,
+            fragment.serialize(),
+          ),
+          source,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      // Assert
+      // 壊れた断片には alert を返さず黙って捨て、正しい ClientHello には応答する（HRR）
+      expect(sentAfterBroken).toBe(0);
+      expect(errors).toEqual([]);
+      expect(sent.length).toBeGreaterThan(0);
+    } finally {
+      server.close();
+      transport.close();
     }
   });
 
