@@ -23,7 +23,8 @@ ignored.
 > `optional` **failover?**: [`IceFailoverOptions`](IceFailoverOptions.md)
 
 Thresholds of the failover of the selected pair without an ICE restart
-(semi-aggressive nomination or renomination, full ICE, not ICE-TCP).
+(semi-aggressive nomination or renomination, full ICE, not ICE-TCP), and
+of the `disconnected` state of every non-ICE-lite agent.
 Each unset or invalid value keeps its default, which follows libwebrtc.
 See [IceFailoverOptions](IceFailoverOptions.md).
 

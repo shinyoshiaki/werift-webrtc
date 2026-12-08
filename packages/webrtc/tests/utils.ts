@@ -1,7 +1,7 @@
 import { readFileSync } from "fs";
 import { setTimeout as delay } from "timers/promises";
 
-import { type Mock, vi } from "vitest";
+import { expect, type Mock, vi } from "vitest";
 
 import type { Connection, IceConnection } from "../../ice/src";
 import {
@@ -10,6 +10,10 @@ import {
   CandidatePairState,
   type Protocol,
 } from "../../ice/src";
+import {
+  TransactionCancelled,
+  TransactionTimeout,
+} from "../../ice/src/exceptions";
 import { getHostAddresses } from "../../ice/src/utils";
 import {
   createLocalStunServer,
@@ -222,6 +226,37 @@ export async function connectPeerConnections(
 
 // Arrange: 接続ヘルパーの最大待機 10 秒に、CI の負荷分の余裕を加えたテスト上限。
 export const PEER_CONNECTION_TEST_TIMEOUT_MS = 15_000;
+
+export async function connectPeerConnectionsOverTcp(
+  offerer: RTCPeerConnection,
+  answerer: RTCPeerConnection,
+) {
+  const tcpOnly = (sdp: string) =>
+    sdp
+      .split(/\r?\n/)
+      .filter(
+        (line) =>
+          !line.startsWith("a=candidate:") || /\s(?:TCP|tcp)\s/.test(line),
+      )
+      .join("\r\n");
+  offerer.createDataChannel("connect");
+  await offerer.setLocalDescription(await offerer.createOffer());
+  await answerer.setRemoteDescription({
+    type: "offer",
+    sdp: tcpOnly(offerer.localDescription!.sdp),
+  });
+  await answerer.setLocalDescription(await answerer.createAnswer());
+  await offerer.setRemoteDescription({
+    type: "answer",
+    sdp: tcpOnly(answerer.localDescription!.sdp),
+  });
+  await waitUntil(
+    () =>
+      offerer.connectionState === "connected" &&
+      answerer.connectionState === "connected",
+    "peers did not connect over ICE-TCP",
+  );
+}
 
 /** Complete one offer/answer exchange started by `offerer`. */
 export async function negotiate(
@@ -1072,5 +1107,95 @@ export async function startActivationWaiting(
     running,
     end,
     cleanup,
+  };
+}
+
+export function cutNetworkPath(...pcs: RTCPeerConnection[]) {
+  const path = { cut: false };
+  const spies: Mock[] = [];
+  for (const pc of pcs) {
+    const { connection } = firstIceTransport(pc);
+    const protocols = (connection as unknown as { protocols: Protocol[] })
+      .protocols;
+    for (const protocol of protocols) {
+      const request = protocol.request.bind(protocol);
+      const sendData = protocol.sendData.bind(protocol);
+      spies.push(
+        vi
+          .spyOn(protocol, "request")
+          .mockImplementation(async (message, addr, integrityKey, options) => {
+            if (!path.cut) {
+              return request(message, addr, integrityKey, options);
+            }
+            const opts = typeof options === "object" ? options : {};
+            const retransmissions = opts.retransmissions ?? 0;
+            const timeout = opts.responseTimeout ?? 500;
+            let wait = 0;
+            for (let i = 0; i <= retransmissions; i++) wait += timeout * 2 ** i;
+            try {
+              await delay(wait, undefined, { signal: opts.signal });
+            } catch {
+              throw new TransactionCancelled();
+            }
+            throw new TransactionTimeout();
+          }) as Mock,
+        vi
+          .spyOn(protocol, "sendData")
+          .mockImplementation(async (data, addr) => {
+            if (!path.cut) await sendData(data, addr);
+          }) as Mock,
+      );
+    }
+  }
+  return {
+    path,
+    restore: () => {
+      for (const spy of spies) spy.mockRestore();
+    },
+  };
+}
+
+export async function createPathLossPeers(
+  config: Partial<PeerConfig>,
+  {
+    calleeConfig = config,
+    tcp = false,
+  }: { calleeConfig?: Partial<PeerConfig>; tcp?: boolean } = {},
+) {
+  const caller = new RTCPeerConnection({ iceServers: [], ...config });
+  const callee = new RTCPeerConnection({ iceServers: [], ...calleeConfig });
+  if (tcp) await connectPeerConnectionsOverTcp(caller, callee);
+  else await connectPeerConnections(caller, callee);
+  // Arrange の前提: 相手が ICE-lite / selected pair が ICE-TCP であること。
+  expect(firstIceTransport(callee).connection.iceLite).toBe(
+    calleeConfig.iceLite === true,
+  );
+  expect(
+    firstIceTransport(caller).connection.nominated?.remoteCandidate.transport,
+  ).toBe(tcp ? "tcp" : "udp");
+  const events = {
+    ice: [] as { state: string; at: number }[],
+    connection: [] as { state: string; at: number }[],
+    transport: [] as { state: string; at: number }[],
+  };
+  caller.iceConnectionStateChange.subscribe((state) =>
+    events.ice.push({ state, at: Date.now() }),
+  );
+  caller.connectionStateChange.subscribe((state) =>
+    events.connection.push({ state, at: Date.now() }),
+  );
+  firstIceTransport(caller).ice.onStateChange.subscribe((state) =>
+    events.transport.push({ state, at: Date.now() }),
+  );
+  const network = cutNetworkPath(caller, callee);
+  return {
+    caller,
+    callee,
+    events,
+    network,
+    close: async () => {
+      network.restore();
+      await Promise.all([caller.close(), callee.close()]);
+    },
   };
 }

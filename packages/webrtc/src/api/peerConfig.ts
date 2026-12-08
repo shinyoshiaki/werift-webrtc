@@ -66,6 +66,10 @@ export interface PeerConfig {
     /**
      * When specifying a codec with a fixed payloadType such as PCMU,
      * it is necessary to set the correct PayloadType in RTCRtpCodecParameters in advance.
+     *
+     * A codec without a payloadType gets a free one in 96-127, then 35-63.
+     * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
+     * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
      */
     audio: RTCRtpCodecParameters[];
     video: RTCRtpCodecParameters[];
@@ -278,7 +282,8 @@ export interface PeerConfig {
    * `unwritableTimeout`) and how soon a selected pair that stopped receiving
    * moves to a backup (`receivingTimeout`, `receivingSwitchingDelay`). Maps
    * to `IceOptions.failover`; each unset or invalid value keeps its default
-   * (libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms).
+   * (libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms). The unwritable
+   * thresholds also decide when `connectionState` becomes `disconnected`.
    */
   iceFailover: IceFailoverOptions | undefined;
   turnTransport: "udp" | "tcp" | "tls" | undefined;
@@ -673,33 +678,111 @@ export const findCodecByMimeType = (
     ? target
     : undefined;
 
-function assignDynamicPayloadTypes(config: PeerConfig) {
-  for (const [i, codecParams] of enumerate([
-    ...(config.codecs.audio || []),
-    ...(config.codecs.video || []),
-  ])) {
-    if (codecParams.payloadType != undefined) {
-      continue;
-    }
+// Test: tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "96 + i が 127 を超える codec は 96〜127 の空き、次に 35〜63 の空きを順に使う"
+const DYNAMIC_PAYLOAD_TYPE_RANGES = [
+  [96, 127],
+  [35, 63],
+] as const;
 
-    codecParams.payloadType = 96 + i;
-    switch (codecParams.name.toLowerCase()) {
-      case "rtx":
-        {
-          codecParams.parameters = `apt=${codecParams.payloadType - 1}`;
-        }
-        break;
-      case "red":
-        {
-          if (codecParams.contentType === "audio") {
-            const redundant = codecParams.payloadType + 1;
-            codecParams.parameters = `${redundant}/${redundant}`;
-            codecParams.payloadType = 63;
+function sameRtpmap(a: RTCRtpCodecParameters, b: RTCRtpCodecParameters) {
+  return (
+    normalizeCodecMimeType(a.mimeType) === normalizeCodecMimeType(b.mimeType) &&
+    a.clockRate === b.clockRate &&
+    (a.channels ?? 1) === (b.channels ?? 1) &&
+    (a.parameters ?? "") === (b.parameters ?? "")
+  );
+}
+
+/**
+ * Give every configured codec without a payload type one that werift's own
+ * SDP parser accepts.
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "audio RED が 2 つあっても PT が重複せず、それぞれ直後の codec を冗長化先にする"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT と重なる自動割り当ては空いている PT に移る"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec は 61 個まで構成でき、62 個目で RangeError になる"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "同じ kind で同じ codec に同じ PT を明示しても構成できる"
+ */
+function assignDynamicPayloadTypes(config: PeerConfig) {
+  const audio = config.codecs.audio || [];
+  const video = config.codecs.video || [];
+  const all = [...audio, ...video];
+  const isAudio = (index: number) => index < audio.length;
+
+  const usedByKind = [
+    new Map<number, RTCRtpCodecParameters>(),
+    new Map<number, RTCRtpCodecParameters>(),
+  ];
+  const assigned = new Set<number>();
+  const configured = new Set<RTCRtpCodecParameters>();
+  all.forEach((codec, index) => {
+    if (codec.payloadType == undefined) return;
+    const payloadType = codec.payloadType;
+    if (
+      !Number.isInteger(payloadType) ||
+      payloadType < 0 ||
+      payloadType > 127 ||
+      (payloadType >= 64 && payloadType <= 95)
+    ) {
+      throw new RangeError(
+        `codec ${codec.mimeType} payloadType ${payloadType} must be an integer in 0-63 or 96-127 (64-95 collide with RTCP under rtcp-mux, RFC 5761)`,
+      );
+    }
+    const used = usedByKind[isAudio(index) ? 0 : 1];
+    const owner = used.get(payloadType);
+    if (owner && !sameRtpmap(owner, codec)) {
+      throw createWebRtcTypeError(
+        `payloadType ${payloadType} is configured for both ${owner.mimeType} and ${codec.mimeType}`,
+      );
+    }
+    used.set(payloadType, codec);
+    configured.add(codec);
+  });
+
+  const isFree = (payloadType: number, index: number) =>
+    payloadType >= 0 &&
+    payloadType <= 127 &&
+    !assigned.has(payloadType) &&
+    !usedByKind[isAudio(index) ? 0 : 1].has(payloadType);
+  const take = (preferred: number, index: number) => {
+    let payloadType: number | undefined;
+    if (isFree(preferred, index)) {
+      payloadType = preferred;
+    } else {
+      search: for (const [from, to] of DYNAMIC_PAYLOAD_TYPE_RANGES) {
+        for (let candidate = from; candidate <= to; candidate++) {
+          if (isFree(candidate, index)) {
+            payloadType = candidate;
+            break search;
           }
         }
-        break;
+      }
     }
-  }
+    if (payloadType == undefined) {
+      throw new RangeError(
+        `No free RTP payload type for codec ${all[index].mimeType}: at most ${DYNAMIC_PAYLOAD_TYPE_RANGES.reduce((sum, [from, to]) => sum + to - from + 1, 0)} codecs can be configured without a payloadType`,
+      );
+    }
+    assigned.add(payloadType);
+    return payloadType;
+  };
+  const isAudioRed = (codec: RTCRtpCodecParameters) =>
+    codec.name.toLowerCase() === "red" && codec.contentType === "audio";
+
+  all.forEach((codec, index) => {
+    if (configured.has(codec)) return;
+    codec.payloadType = take(isAudioRed(codec) ? 63 : 96 + index, index);
+  });
+  all.forEach((codec, index) => {
+    if (configured.has(codec)) return;
+    if (codec.name.toLowerCase() === "rtx") {
+      const primary = all[index - 1]?.payloadType ?? 96 + index - 1;
+      codec.parameters = `apt=${primary}`;
+    } else if (isAudioRed(codec)) {
+      const redundant = all[index + 1]?.payloadType ?? 96 + index + 1;
+      codec.parameters = `${redundant}/${redundant}`;
+    }
+  });
 }
 
 export type RTCIceServer = {

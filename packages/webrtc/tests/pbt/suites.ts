@@ -25,8 +25,12 @@
  *             300 seeds x 40 boundaries
  *   notifySourceChanged tests/pbt/notifySourceChanged/notifySourceChangedProperty.test.ts, 300 seeds
  *   remotePlayerSeek tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts, 300 seeds x 12 positions
+ * SDP suites (not in the default list either):
+ *   sdpCodecRules tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts, 300 seeds x 24 lines
+ *   payloadTypeAssignment tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts, 300 seeds
  *
  *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek
+ *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment
  * The heap slope verdicts of P3 are statistical (`DeepShard.statistical`, the
  * `expect`s marked with `STATISTICAL_FAILURE_MARKER` whose message matches
  * `HEAP_VERDICT`): its failure counts in the exit code only when the
@@ -279,6 +283,14 @@ const config: DeepSearchConfig = {
     remotePlayerSeek: {
       file: "tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts",
       prefix: "WERIFT_REMOTE_PLAYER_SEEK",
+    },
+    sdpCodecRules: {
+      file: "tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts",
+      prefix: "WERIFT_SDP_CODEC_RULES",
+    },
+    payloadTypeAssignment: {
+      file: "tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts",
+      prefix: "WERIFT_PAYLOAD_TYPE_ASSIGNMENT",
     },
   },
 };
