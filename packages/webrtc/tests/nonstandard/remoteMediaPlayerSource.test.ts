@@ -199,6 +199,31 @@ describe("nonstandard/remoteMediaPlayer source input", () => {
     20_000,
   );
 
+  test.each(["web", "readable"] as const satisfies RangeReturn[])(
+    "every stream read returns (%s) is closed once its range is read, without waiting for stop() or GC",
+    async (returns) => {
+      // Arrange: read がストリームを返す source で 2 秒のファイルを開く。
+      const media = await createH264Mp4({ seconds: 2, audioSeconds: 2 });
+      const range = createRecordingRangeSource(media, { returns });
+      const player = await createRemoteMediaPlayer({ source: range.source });
+      try {
+        // Act: 最後まで再生する (stop() はまだ呼ばない)。
+        await player.play();
+        await waitUntil(() => player.state === "ended", 5_000);
+        await sleep(20);
+
+        // Assert: 読んだストリームは、範囲を読み終えた時点ですべて閉じている。
+        expect(range.streams.length).toBeGreaterThan(0);
+        expect(
+          range.streams.filter((stream) => !stream.destroyed),
+        ).toHaveLength(0);
+      } finally {
+        player.stop();
+      }
+    },
+    20_000,
+  );
+
   test("stop() aborts the signal of a read in flight; a read that fails rejects the creation, or pauses with onError while playing, without an unhandled rejection", async () => {
     // Arrange: キャッシュ (8 MiB) より大きい 6 秒の MP4 を用意する。
     const media = await createH264Mp4({

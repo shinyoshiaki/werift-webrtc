@@ -10,6 +10,7 @@ import {
   useVP9,
   Vp8RtpPayload,
 } from "../../src";
+import { debug } from "../../src/imports/rtp";
 import { createFileMediaPlayer } from "../../src/nonstandard/userMedia";
 import * as packetizerModule from "../../src/nonstandard/userMedia/packetizer";
 import {
@@ -493,6 +494,56 @@ describe("nonstandard/userMedia file playback", () => {
     // 検証: profile が同じなので start は成功する。
     await expect(startPromise).resolves.toBeUndefined();
     media.stop();
+  });
+
+  test("a source level above the negotiated H264 level is sent and logged", async () => {
+    // Arrange: source は Constrained Baseline level 3.1 (42e01f)。debug ログを有効にして console.error を捕まえる。
+    const namespace =
+      "werift:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts";
+    const previous = debug.disable();
+    debug.enable(namespace);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const levelLogs = () =>
+      errors.mock.calls.filter((args) =>
+        String(args[0]).includes("has a higher level than negotiated"),
+      );
+    const startWith = async (profileLevelId: string) => {
+      const media = await createFileMediaPlayer({
+        buffer: await createAvMp4Buffer(),
+      });
+      media.audio!.codec = useOPUS();
+      media.video!.codec = useH264({
+        parameters: `profile-level-id=${profileLevelId};packetization-mode=1;level-asymmetry-allowed=1`,
+      });
+      try {
+        await media.start();
+      } finally {
+        media.stop();
+      }
+    };
+    try {
+      // 実行: 同じ level (42e01f) と、それより高い level 4.0 (42e028) の negotiated で開始する。
+      await startWith("42e01f");
+      await startWith("42e028");
+
+      // 検証: どちらも開始でき、level 超えはない。
+      expect(levelLogs()).toEqual([]);
+
+      // 実行: それより低い level 1.3 (42c00d) と level 1b (42f00b) の negotiated で開始する。
+      await startWith("42c00d");
+      await startWith("42f00b");
+
+      // 検証: 開始は成功し (送信する)、level 超えを 1 回ずつ debug ログに出す。
+      const logs = levelLogs().map((args) => String(args[0]));
+      expect(logs).toHaveLength(2);
+      expect(logs[0]).toContain(
+        "profile-level-id 42e01f has a higher level than negotiated profile-level-id 42c00d",
+      );
+      expect(logs[1]).toContain("negotiated profile-level-id 42f00b");
+    } finally {
+      errors.mockRestore();
+      debug.enable(previous);
+    }
   });
 
   test("throws when negotiated Opus channels do not match the source", async () => {

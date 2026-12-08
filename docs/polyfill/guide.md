@@ -182,7 +182,9 @@ Fixed encoded sources do not add codecs to the PeerConnection: incompatible
 `packetization-mode` and the profile of `profile-level-id` must match when both
 are specified; the level may differ (RFC 6184, as libwebrtc pairs H264), so a
 Constrained Baseline file at level 1.3 (`42c00d`) negotiates with a browser's
-`42e01f`. Empty/raw tracks have no source constraint.
+`42e01f`. A file played above the answer's level is still sent and logged
+(`DEBUG=werift:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts`).
+Empty/raw tracks have no source constraint.
 
 Install defaults cover libraries such as mediasoup-client, whose capability
 probe and transports construct their own PeerConnections:

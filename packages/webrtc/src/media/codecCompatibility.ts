@@ -86,6 +86,46 @@ export function isSameH264Profile(left: string, right: string) {
   return h264Profile(left.toLowerCase()) === h264Profile(right.toLowerCase());
 }
 
+/**
+ * The level of an H264 `profile-level-id` as a number that orders levels
+ * (`level_idc`, so 3.1 is 31), with level 1b as 10.5: `level_idc` 11 with
+ * `constraint_set3_flag` in Baseline / Main / Extended, or `level_idc` 9
+ * (RFC 6184 §8.1). Undefined for a malformed value.
+ */
+function h264Level(profileLevelId: string) {
+  const value = profileLevelId.toLowerCase();
+  if (!/^[0-9a-f]{6}$/.test(value)) return undefined;
+  const profileIdc = Number.parseInt(value.slice(0, 2), 16);
+  const profileIop = Number.parseInt(value.slice(2, 4), 16);
+  const levelIdc = Number.parseInt(value.slice(4, 6), 16);
+  if (levelIdc === 9) return 10.5;
+  if (
+    levelIdc === 11 &&
+    (profileIop & 0x10) !== 0 &&
+    [0x42, 0x4d, 0x58].includes(profileIdc)
+  ) {
+    return 10.5;
+  }
+  return levelIdc;
+}
+
+/**
+ * Whether `source` (a file's H264 `profile-level-id`) has a higher level than
+ * `negotiated`, the highest level the receiver declared it decodes
+ * (RFC 6184 §8.2.2). Unknown levels never exceed.
+ *
+ * @internal
+ */
+export function exceedsH264Level(source: string, negotiated: string) {
+  const sourceLevel = h264Level(source);
+  const negotiatedLevel = h264Level(negotiated);
+  return (
+    sourceLevel != undefined &&
+    negotiatedLevel != undefined &&
+    sourceLevel > negotiatedLevel
+  );
+}
+
 function formatIdentity(codec: RTCRtpCodecParameters) {
   const parameters = codecParametersFromString(codec.parameters ?? "");
   const h264 = codecName(codec) === "h264";

@@ -31,6 +31,10 @@ export interface RemoteMediaPlayerRangeSource {
    * `Readable`, e.g. an S3 `Body`) keeps less in memory than a whole
    * `Uint8Array`
    * (tests/nonstandard/remoteMediaPlayerSource.test.ts "read may return a Uint8Array, a Buffer, a ReadableStream or a Readable; a wrong length is an error (%s)").
+   * A stream is cancelled (a `Readable` destroyed) as soon as its
+   * `end - start` bytes are read, or when the player stops, so a file handle
+   * or an HTTP connection does not wait for GC; bytes past `end` are not read
+   * (tests/nonstandard/remoteMediaPlayerSource.test.ts "every stream read returns (%s) is closed once its range is read, without waiting for stop() or GC").
    * `signal` aborts when the player stops. The same range may be asked for
    * again (one its 1 MiB cache dropped, or the file opened again).
    */
@@ -492,7 +496,6 @@ function toPlaybackSource(options: RemoteMediaPlayerOptions): PlaybackSource {
       range: {
         size: source.size,
         read: (start, end, readOptions) => source.read(start, end, readOptions),
-        profile: "fileSystem",
       },
     };
   }

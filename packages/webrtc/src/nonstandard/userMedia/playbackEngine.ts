@@ -22,8 +22,10 @@ import { setTimeout as wait } from "timers/promises";
 
 import { createWebRtcDomException } from "../../errors";
 import { Event } from "../../imports/common";
+import { debug } from "../../imports/rtp";
 import { useAV1X, useH264, useOPUS, useVP8, useVP9 } from "../../media/codec";
 import {
+  exceedsH264Level,
   isSameH264Profile,
   normalizeCodecMimeType,
 } from "../../media/codecCompatibility";
@@ -39,6 +41,10 @@ import {
   toSupportedMimeType,
 } from "./packetizer";
 import { toBuffer, toWebStream } from "./spooledFile";
+
+const log = debug(
+  "werift:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts",
+);
 
 export type UserMediaSource =
   | { path: string; buffer?: never; stream?: never }
@@ -67,8 +73,6 @@ export interface RangeMediaSource {
     | Uint8Array
     | ReadableStream<Uint8Array>
     | Readable;
-  /** fileSystem: {@link FILE_CACHE_BYTES}, small aligned prefetch; network: {@link RANGE_CACHE_BYTES}, growing sequential prefetch. */
-  profile: "fileSystem" | "network";
   /** Called for every Input opened on the source; returns that Input's release. */
   acquire?: () => () => void;
 }
@@ -129,15 +133,17 @@ export type PlaybackSource =
  */
 
 /**
- * `path` and a spooled stream (FilePathSource / CustomSource, `fileSystem`
- * prefetch). They read again what they dropped, so a small cache cannot fail:
- * down to 32 KiB nothing was late and no byte was read twice. 1 MiB keeps the
- * 64 KiB-aligned prefetch windows of both read workers and nearby seeks
- * (mediabunny's default is 8 MiB).
+ * `path`, `source` and a spooled stream (FilePathSource / CustomSource, all
+ * with the `fileSystem` prefetch). They read again what they dropped, so a
+ * small cache cannot fail: down to 32 KiB nothing was late and no byte was
+ * read twice. 1 MiB keeps the 64 KiB-aligned prefetch windows of both read
+ * workers and nearby seeks (mediabunny's default is 8 MiB). `source` uses the
+ * `fileSystem` prefetch too, not mediabunny's growing `network` one: on a WebM
+ * with Cues the `network` prefetch read 1.30 MB of 2.48 MB up to a seek to the
+ * middle, against 777 KB (only the bytes were measured, not the round trips
+ * of a remote store).
  */
 export const FILE_CACHE_BYTES = 2 ** 20;
-/** `source` (range reads, `fileSystem` prefetch, see {@link FILE_CACHE_BYTES}): the same measurement. */
-export const RANGE_CACHE_BYTES = 2 ** 20;
 /**
  * How far behind the furthest read a `stream` keeps its bytes: audio / video
  * interleaving, mediabunny's 1 s packet queue per track, an MP4 chunk or
@@ -519,10 +525,17 @@ export class PlaybackEngine {
     let position = from;
     let given = firstPlan?.session === session ? firstPlan : undefined;
     do {
+      // A sequential input never plans for a position (that lookup reads the
+      // end of the video, `audioLeadPacket`): before its first segment started
+      // (pause() → play() during the startup, a restart after an error then)
+      // nothing was sent, so it starts from the beginning; after that it
+      // resumes forward (tests/nonstandard/remoteMediaPlayerStream.test.ts "%s: pause() before the first segment starts, then play(): starts from the beginning and reads no further than about two seconds past the sent position").
       const plan =
         given ??
-        (this.sequential && this.segmentsStarted > 0
-          ? await this.planForward(session)
+        (this.sequential
+          ? this.segmentsStarted > 0
+            ? await this.planForward(session)
+            : await this.planSegment(session, undefined)
           : await this.planSegment(
               session,
               position != undefined && position <= 0 ? undefined : position,
@@ -1238,6 +1251,7 @@ function createInput(source: PlaybackSource): Input {
 function createRangeInput(range: RangeMediaSource) {
   const release = range.acquire?.();
   const controller = new AbortController();
+  const openStreams = new Set<() => void>();
   try {
     return new Input({
       source: new CustomSource({
@@ -1246,15 +1260,24 @@ function createRangeInput(range: RangeMediaSource) {
           const data = await range.read(start, end, {
             signal: controller.signal,
           });
-          return data instanceof Readable ? toWebStream(data) : data;
+          if (data instanceof Readable || data instanceof ReadableStream) {
+            return readRange(
+              data instanceof Readable ? toWebStream(data) : data,
+              end - start,
+              openStreams,
+            );
+          }
+          return data;
         },
         dispose: () => {
           controller.abort();
+          for (const close of [...openStreams]) {
+            close();
+          }
           release?.();
         },
-        maxCacheSize:
-          range.profile === "network" ? RANGE_CACHE_BYTES : FILE_CACHE_BYTES,
-        prefetchProfile: range.profile,
+        maxCacheSize: FILE_CACHE_BYTES,
+        prefetchProfile: "fileSystem",
         handleUnhandledError: ignoreUnhandledError,
       }),
       formats: MEDIA_FORMATS,
@@ -1263,6 +1286,65 @@ function createRangeInput(range: RangeMediaSource) {
     release?.();
     throw error;
   }
+}
+
+/**
+ * `length` bytes of `source`, which is closed as soon as they are read:
+ * mediabunny's CustomSource reads a returned stream only up to the requested
+ * end and then just releases its reader (also when it throws), so a Node
+ * `Readable` (`fs` / GCS `createReadStream`) or a fetch body would stay open
+ * until GC. Streams still open when the Input is disposed are closed through
+ * `openStreams` (tests/nonstandard/remoteMediaPlayerSource.test.ts "every stream read returns (%s) is closed once its range is read, without waiting for stop() or GC").
+ */
+function readRange(
+  source: ReadableStream<Uint8Array>,
+  length: number,
+  openStreams: Set<() => void>,
+) {
+  const reader = source.getReader();
+  let remaining = length;
+  const close = () => {
+    if (!openStreams.delete(close)) {
+      return;
+    }
+    void reader.cancel().catch(ignoreUnhandledError);
+  };
+  openStreams.add(close);
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        let result: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          result = await reader.read();
+        } catch (error) {
+          openStreams.delete(close);
+          controller.error(error);
+          return;
+        }
+        if (result.done) {
+          openStreams.delete(close);
+          controller.close();
+          return;
+        }
+        const chunk =
+          result.value.byteLength > remaining
+            ? result.value.subarray(0, remaining)
+            : result.value;
+        remaining -= chunk.byteLength;
+        controller.enqueue(chunk);
+        if (remaining <= 0) {
+          close();
+          controller.close();
+        }
+      },
+      cancel(reason) {
+        if (openStreams.delete(close)) {
+          return reader.cancel(reason).catch(ignoreUnhandledError);
+        }
+      },
+    },
+    { highWaterMark: 0 },
+  );
 }
 
 export function resolveUserMediaPath(path: string) {
@@ -1348,6 +1430,15 @@ function assertCodecParameters({
   if (!isSameH264Profile(sourceProfileLevelId, negotiatedProfileLevelId)) {
     throw new Error(
       `Input ${trackKind} profile-level-id ${sourceProfileLevelId} does not match negotiated profile-level-id ${negotiatedProfileLevelId}`,
+    );
+  }
+  // A level above the answer's is still sent: a pre-encoded file cannot lower
+  // its level, and browsers answer level 3.1 whatever they decode (a 1080p
+  // file is level 4.0 or more), so it is logged, not rejected
+  // (tests/nonstandard/userMedia.test.ts "a source level above the negotiated H264 level is sent and logged").
+  if (exceedsH264Level(sourceProfileLevelId, negotiatedProfileLevelId)) {
+    log(
+      `Input ${trackKind} profile-level-id ${sourceProfileLevelId} has a higher level than negotiated profile-level-id ${negotiatedProfileLevelId}; a receiver that enforces its level may fail to decode it`,
     );
   }
 }

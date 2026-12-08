@@ -11,7 +11,6 @@ import {
 } from "../../src/nonstandard";
 import {
   FILE_CACHE_BYTES,
-  RANGE_CACHE_BYTES,
   SEQUENTIAL_CACHE_BYTES,
 } from "../../src/nonstandard/userMedia/playbackEngine";
 import {
@@ -41,7 +40,7 @@ type Route =
 /** Cache bound of each route (the buffer routes keep the caller's bytes only). */
 const bound: Record<Route, number> = {
   "remote path": FILE_CACHE_BYTES,
-  "remote source": RANGE_CACHE_BYTES,
+  "remote source": FILE_CACHE_BYTES,
   "remote buffer": 0,
   "remote stream": SEQUENTIAL_CACHE_BYTES,
   "polyfill path": FILE_CACHE_BYTES,

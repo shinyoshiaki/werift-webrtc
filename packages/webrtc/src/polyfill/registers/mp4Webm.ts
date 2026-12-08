@@ -349,8 +349,11 @@ export function createMp4WebmRegister(
     kinds.splice(
       0,
       kinds.length,
-      ...(head
-        ? (inspectKindsFromBuffer(head) ?? ["audio", "video"])
+      ...(head && file
+        ? (inspectKindsFromBuffer(head, isWholeFile(file, head)) ?? [
+            "audio",
+            "video",
+          ])
         : initialKinds(nextSource)),
     );
     mimeType = mimeTypeFromContainer(containerOf(nextSource, file), kinds);
@@ -569,15 +572,91 @@ function mimeTypeFromContainer(
   return hasVideo ? "video/mp4" : "audio/mp4";
 }
 
-function inspectKindsFromBuffer(buffer: Buffer): MediaKind[] | undefined {
+/** Whether `head` holds every byte of `file` (a spooled file keeps only its first 64 KiB). */
+function isWholeFile(file: ResolvedFile, head: Buffer) {
+  return "spooled" in file ? head.length >= file.spooled.size : true;
+}
+
+/**
+ * Kinds of the tracks in `buffer`. When it is only the head of the file, it
+ * answers only if the head holds the whole track list (the MP4 `moov`, the
+ * WebM `Tracks`), so a track described past the head is not left out
+ * (tests/nonstandard/polyfillMp4WebmSpool.test.ts "a lazy replaceSource({ stream }) infers kinds from the head only when it holds the whole moov / Tracks").
+ */
+function inspectKindsFromBuffer(
+  buffer: Buffer,
+  whole = true,
+): MediaKind[] | undefined {
   try {
-    const kinds = isWebmContainer(buffer)
-      ? inspectWebmKinds(buffer)
-      : inspectMp4Kinds(buffer);
+    const webm = isWebmContainer(buffer);
+    const region = whole
+      ? buffer
+      : webm
+        ? completeWebmTracks(buffer)
+        : completeMp4Moov(buffer);
+    if (!region) {
+      return undefined;
+    }
+    const kinds = webm ? inspectWebmKinds(region) : inspectMp4Kinds(region);
     return kinds.length > 0 ? kinds : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** The top-level `moov` box when the head holds all of it. */
+function completeMp4Moov(head: Buffer) {
+  let offset = 0;
+  while (offset + 8 <= head.length) {
+    let size = head.readUInt32BE(offset);
+    const type = head.toString("ascii", offset + 4, offset + 8);
+    if (size === 1) {
+      if (offset + 16 > head.length) {
+        return undefined;
+      }
+      size = Number(head.readBigUInt64BE(offset + 8));
+    } else if (size === 0) {
+      // the box runs to the end of the file, past the head
+      return undefined;
+    }
+    if (size < 8) {
+      return undefined;
+    }
+    if (type === "moov") {
+      return offset + size <= head.length
+        ? head.subarray(offset, offset + size)
+        : undefined;
+    }
+    offset += size;
+  }
+  return undefined;
+}
+
+/** The `Tracks` element when the head holds all of it. */
+function completeWebmTracks(head: Buffer) {
+  const index = head.indexOf(Buffer.from([0x16, 0x54, 0xae, 0x6b]));
+  if (index < 0 || index + 5 > head.length) {
+    return undefined;
+  }
+  const first = head[index + 4];
+  const width = Math.clz32(first) - 23;
+  if (width < 1 || width > 8 || index + 4 + width > head.length) {
+    return undefined;
+  }
+  let size = first & (0xff >> width);
+  let unknown = size === 0xff >> width;
+  for (let i = 1; i < width; i++) {
+    const byte = head[index + 4 + i];
+    size = size * 256 + byte;
+    unknown &&= byte === 0xff;
+  }
+  if (unknown) {
+    return undefined;
+  }
+  const start = index + 4 + width;
+  return start + size <= head.length
+    ? head.subarray(start, start + size)
+    : undefined;
 }
 
 function inspectMp4Kinds(buffer: Buffer): MediaKind[] {

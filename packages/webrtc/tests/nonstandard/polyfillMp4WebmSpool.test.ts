@@ -373,6 +373,82 @@ describe("werift/polyfill mp4/webm stream spooling", () => {
     30_000,
   );
 
+  test("a lazy replaceSource({ stream }) infers kinds from the head only when it holds the whole moov / Tracks", async () => {
+    // Arrange: 先頭 64 KiB を超える 100 KB のファイル。映像トラックの記述は先頭に、音声トラックの記述は 80 KB の位置に置く。
+    const size = 100_000;
+    const mp4 = (moovSize: number) => {
+      const file = Buffer.alloc(size);
+      file.writeUInt32BE(16, 0);
+      file.write("ftypisom", 4, "ascii");
+      file.writeUInt32BE(moovSize, 16);
+      file.write("moov", 20, "ascii");
+      file.write("hdlr", 40, "ascii");
+      file.write("vide", 52, "ascii");
+      if (moovSize > 80_000) {
+        file.write("hdlr", 80_000, "ascii");
+        file.write("soun", 80_012, "ascii");
+      } else {
+        file.writeUInt32BE(size - 16 - moovSize, 16 + moovSize);
+        file.write("mdat", 20 + moovSize, "ascii");
+      }
+      return file;
+    };
+    const webm = (tracksSize: number) => {
+      const file = Buffer.alloc(size);
+      Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x80]).copy(file, 0);
+      Buffer.from([0x16, 0x54, 0xae, 0x6b, 0x10]).copy(file, 8);
+      file.writeUIntBE(tracksSize, 13, 3);
+      Buffer.from([0x83, 0x81, 0x01]).copy(file, 20);
+      if (tracksSize > 80_000) {
+        Buffer.from([0x83, 0x81, 0x02]).copy(file, 80_000);
+      }
+      return file;
+    };
+    const kindsAfterLazySwitch = async (file: Buffer) => {
+      const { register, acquire, cleanup } = arrangeMp4WebmRegister({
+        binary: await createH264Mp4({ seconds: 1, audioSeconds: 1 }),
+      });
+      try {
+        // Arrange: 映像トラックを取り、先頭 1 KiB の後で止まるストリームを用意する。
+        const { video } = await acquire({ video: true });
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let pulled = false;
+        const stream = Readable.from(
+          (async function* () {
+            yield file.subarray(0, 1024);
+            pulled = true;
+            await gate;
+            yield file.subarray(1024);
+          })(),
+        );
+
+        // Act: 差し替えを始め、ストリームを読んでいる間に最後のトラックを止めてから読み終える (遅延切り替え)。
+        const replacing = register.replaceSource({ stream });
+        await waitUntil(() => pulled);
+        video!.stop();
+        release();
+        await replacing;
+        return [...register.kinds].sort();
+      } finally {
+        register.stop();
+        cleanup();
+      }
+    };
+
+    // Assert: moov / Tracks が先頭に収まらないときは推定せず audio と video の両方にする (音声トラックを落とさない)。
+    expect(await kindsAfterLazySwitch(mp4(90_000))).toEqual(["audio", "video"]);
+    expect(await kindsAfterLazySwitch(webm(90_000))).toEqual([
+      "audio",
+      "video",
+    ]);
+    // Assert: 先頭に収まる moov / Tracks からは、そこに書かれた kinds (映像だけ) を推定する。
+    expect(await kindsAfterLazySwitch(mp4(1_000))).toEqual(["video"]);
+    expect(await kindsAfterLazySwitch(webm(1_000))).toEqual(["video"]);
+  });
+
   test("replaceSource and failed / aborted reads close every temporary file, and the old player keeps reading its file until the switch", async () => {
     // Arrange: 録画 A のストリームを登録し、映像を取得して再生中にする。
     const spooled = trackSpooledFiles();

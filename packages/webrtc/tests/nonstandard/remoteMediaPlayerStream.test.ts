@@ -10,6 +10,7 @@ import {
   captureTrackRtp,
   createCountingStream,
   createH264Mp4,
+  h264FrameInfo,
   paddedMp4,
   playToEnd,
   recordWeriftWebm,
@@ -233,6 +234,63 @@ describe("nonstandard/remoteMediaPlayer stream input", () => {
       player.stop();
     }
   }, 20_000);
+
+  test.each(["faststart MP4", "fragmented MP4"] as const)(
+    "%s: pause() before the first segment starts, then play(): starts from the beginning and reads no further than about two seconds past the sent position",
+    async (format) => {
+      // Arrange: フレームごとに 4 KiB を足した 6 秒のファイルを 1 KiB ずつ読むストリームにする。
+      const media = await createH264Mp4({
+        seconds: 6,
+        audioSeconds: 6,
+        fastStart: format === "faststart MP4" ? "in-memory" : "fragmented",
+        fillerBytes: 4096,
+      });
+      const chunk = 1024;
+      const { stream, state } = createCountingStream(media, {
+        kind: "readable",
+        chunkSize: chunk,
+      });
+      const player = await createRemoteMediaPlayer({ stream });
+      const atCreation = state.pulled;
+      const video = captureTrackRtp(player.video!);
+      try {
+        // Act: 最初のセグメントが始まる前に一時停止し、すぐ再開する。
+        const first = player.play();
+        player.pause();
+        await expect(first).rejects.toMatchObject({ name: "AbortError" });
+        await player.play();
+
+        // Act: 1 秒再生しながら、読んだバイト数と送った位置を記録する。
+        const samples: { pulled: number; sent: number }[] = [];
+        const timer = setInterval(() => {
+          samples.push({ pulled: state.pulled, sent: player.currentTime });
+        }, 50);
+        await sleep(1_000);
+        clearInterval(timer);
+
+        // Assert: 再生中は送った位置より約 2 秒を超えて先を読まない (ストリーム全体を読んでから始めない)。
+        const bytesPerSecond = media.length / 6;
+        const lookaheadSeconds = 2;
+        expect(samples.length).toBeGreaterThan(10);
+        for (const { pulled, sent } of samples) {
+          expect(pulled).toBeLessThanOrEqual(
+            atCreation + (sent + lookaheadSeconds) * bytesPerSecond + chunk,
+          );
+        }
+        expect(state.pulled).toBeLessThan(media.length);
+        // Assert: 何も送っていなかったので、先頭のキーフレーム (フレーム 0) から送る。
+        const [firstFrame] = splitFrames(
+          video.packets.map(({ packet }) => packet),
+        ).map(h264FrameInfo);
+        expect(firstFrame).toMatchObject({ key: true, index: 0 });
+        expect(player.state).toBe("playing");
+      } finally {
+        video.dispose();
+        player.stop();
+      }
+    },
+    20_000,
+  );
 
   test("seek() rejects with NotSupportedError, loop: true is a TypeError, and play() after ended is an InvalidStateError", async () => {
     // Arrange: 1 秒の録画を stream 入力で開く。

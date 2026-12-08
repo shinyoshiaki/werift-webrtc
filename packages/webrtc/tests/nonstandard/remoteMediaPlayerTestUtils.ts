@@ -782,6 +782,8 @@ export function createRecordingRangeSource(
 ) {
   const bytes = Buffer.isBuffer(file) ? bufferFile(file) : file;
   const reads: { start: number; end: number; signal: AbortSignal }[] = [];
+  /** Node streams behind every `web` / `readable` return (destroyed once closed). */
+  const streams: Readable[] = [];
   const state = { inFlight: 0, maxInFlight: 0 };
   const source = {
     size: bytes.size,
@@ -809,12 +811,16 @@ export function createRecordingRangeSource(
             return new Uint8Array(data);
           case "buffer":
             return data;
-          case "web":
-            return Readable.toWeb(
-              Readable.from([data]),
-            ) as ReadableStream<Uint8Array>;
-          case "readable":
-            return Readable.from([data]);
+          case "web": {
+            const readable = Readable.from([data]);
+            streams.push(readable);
+            return Readable.toWeb(readable) as ReadableStream<Uint8Array>;
+          }
+          case "readable": {
+            const readable = Readable.from([data]);
+            streams.push(readable);
+            return readable;
+          }
         }
       } finally {
         state.inFlight--;
@@ -824,6 +830,7 @@ export function createRecordingRangeSource(
   return {
     source,
     reads,
+    streams,
     state,
     /** Bytes of every read so far. */
     bytesRead: () =>

@@ -12,6 +12,7 @@ import {
 } from "../../src";
 import {
   applyCodecPreferences,
+  exceedsH264Level,
   isCodecCompatible,
   keepNegotiatedPayloadTypes,
   negotiatesAs,
@@ -1716,6 +1717,22 @@ describe("codec resolution", () => {
       // Act / Assert: どの profile にも当たらない値は書かれたとおりに比べる。
       expect(isCodecCompatible(h264("ff001f"), h264("ff0028"))).toBe(false);
       expect(isCodecCompatible(h264("ff001f"), h264("FF001F"))).toBe(true);
+    });
+
+    test("exceedsH264Level orders levels by level_idc, with level 1b between 1.0 and 1.1", () => {
+      // Act / Assert: source の level が negotiated より高いときだけ true。
+      expect(exceedsH264Level("42e028", "42e01f")).toBe(true);
+      expect(exceedsH264Level("42c00d", "42e01f")).toBe(false);
+      expect(exceedsH264Level("42e01f", "42e01f")).toBe(false);
+      // Act / Assert: level 1b (Baseline 系の level_idc 11 + constraint_set3、または level_idc 9) は 1.0 と 1.1 の間。
+      expect(exceedsH264Level("42f00b", "42e00a")).toBe(true);
+      expect(exceedsH264Level("42f00b", "42e00b")).toBe(false);
+      expect(exceedsH264Level("640009", "64000a")).toBe(true);
+      expect(exceedsH264Level("640009", "64000b")).toBe(false);
+      // Act / Assert: High の level_idc 11 は constraint_set3 があっても 1.1。
+      expect(exceedsH264Level("64100b", "64000a")).toBe(true);
+      // Act / Assert: 読めない値は超えない扱い。
+      expect(exceedsH264Level("zz", "42e01f")).toBe(false);
     });
 
     test("a negotiated RTX for an offered primary is offered as negotiated", () => {

@@ -153,7 +153,6 @@ export class SpooledFile {
     return {
       size: this.size,
       read: (start, end) => this.read(start, end),
-      profile: "fileSystem",
       acquire: () => this.acquire(),
     };
   }
