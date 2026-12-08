@@ -23,7 +23,10 @@ import { setTimeout as wait } from "timers/promises";
 import { createWebRtcDomException } from "../../errors";
 import { Event } from "../../imports/common";
 import { useAV1X, useH264, useOPUS, useVP8, useVP9 } from "../../media/codec";
-import { normalizeCodecMimeType } from "../../media/codecCompatibility";
+import {
+  isSameH264Profile,
+  normalizeCodecMimeType,
+} from "../../media/codecCompatibility";
 import type { RTCRtpCodecParameters } from "../../media/parameters";
 import { MediaStreamTrack } from "../../media/track";
 import { codecParametersFromString } from "../../sdp";
@@ -1339,7 +1342,10 @@ function assertCodecParameters({
     );
   }
 
-  if (sourceProfileLevelId !== negotiatedProfileLevelId) {
+  // The profile decides whether the receiver can decode the file; the level
+  // may differ (a level 1.3 `42c00d` MP4 is sent as the `42e01f` a browser
+  // answers with), as negotiation pairs them (`isSameH264Profile`).
+  if (!isSameH264Profile(sourceProfileLevelId, negotiatedProfileLevelId)) {
     throw new Error(
       `Input ${trackKind} profile-level-id ${sourceProfileLevelId} does not match negotiated profile-level-id ${negotiatedProfileLevelId}`,
     );

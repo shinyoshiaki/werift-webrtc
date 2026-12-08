@@ -179,8 +179,10 @@ Changing preferences invalidates the transceiver's resolved codecs, so the
 next `createOffer()` or `createAnswer()` re-resolves them.
 Fixed encoded sources do not add codecs to the PeerConnection: incompatible
 `addTrack()` or `addTransceiver()` calls throw `NotSupportedError`. H264
-`profile-level-id` and `packetization-mode` must match when both are specified;
-empty/raw tracks have no source constraint.
+`packetization-mode` and the profile of `profile-level-id` must match when both
+are specified; the level may differ (RFC 6184, as libwebrtc pairs H264), so a
+Constrained Baseline file at level 1.3 (`42c00d`) negotiates with a browser's
+`42e01f`. Empty/raw tracks have no source constraint.
 
 Install defaults cover libraries such as mediasoup-client, whose capability
 probe and transports construct their own PeerConnections:
@@ -398,8 +400,8 @@ await clip.replaceSource({ path: "./media/second.webm" });
   (`loop: false`) starts playing again.
 - **The codec cannot change.** The new source needs every live kind
   (`NotFoundError` otherwise) with the same codec as the live track: MIME type,
-  clock rate, Opus channels, H.264 `packetization-mode` / `profile-level-id`,
-  and the `codecs` hint (`OverconstrainedError`, constraint `mimeType`). Kinds
+  clock rate, Opus channels, H.264 `packetization-mode` / the profile of
+  `profile-level-id` (the level may differ), and the `codecs` hint (`OverconstrainedError`, constraint `mimeType`). Kinds
   only the new file has are ignored. Kinds without a live track at the switch
   are no longer served: they leave `kinds`, and `getUserMedia` for them
   rejects with `NotFoundError`, whatever their codec in the new file among the

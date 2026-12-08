@@ -13,8 +13,12 @@ page shows both the requested and the actual position.
   the connection or the WebSocket closes.
 - `index.html`: plain JavaScript page (no build step).
 
-Supported files: MP4 / WebM with H.264, VP8, VP9, AV1 and Opus. The browser
-has to accept the file's codecs (VP8 / Opus files work everywhere).
+Supported files: MP4 / WebM with H.264, VP8, VP9, AV1 and Opus. The server
+offers the file's own codecs (`new RTCPeerConnection({ codecs })`; the default
+video codec list is VP8 only). An H.264 file negotiates with the browser's
+H.264 of the same profile at any level (a level 1.3 `42c00d` MP4 plays with
+Chrome's `42e01f`). The browser has to accept the file's codecs (VP8 / Opus
+files work everywhere).
 
 ## Run
 

@@ -475,6 +475,26 @@ describe("nonstandard/userMedia file playback", () => {
     );
   });
 
+  test("starts when negotiated H264 has the source's profile at another level", async () => {
+    // Arrange: source は Constrained Baseline 42e01f。negotiated は同じ profile の level 1.3 (42c00d)。
+    const mediaBuffer = await createAvMp4Buffer();
+    const media = await createFileMediaPlayer({
+      buffer: mediaBuffer,
+    });
+    media.audio!.codec = useOPUS();
+    media.video!.codec = useH264({
+      parameters:
+        "profile-level-id=42c00d;packetization-mode=1;level-asymmetry-allowed=1",
+    });
+
+    // 実行: level だけが違う H264 codec で MP4 source を開始する。
+    const startPromise = media.start();
+
+    // 検証: profile が同じなので start は成功する。
+    await expect(startPromise).resolves.toBeUndefined();
+    media.stop();
+  });
+
   test("throws when negotiated Opus channels do not match the source", async () => {
     const mediaBuffer = await createAvWebmBuffer();
     const media = await createFileMediaPlayer({
