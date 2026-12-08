@@ -1751,6 +1751,8 @@ export function forwardLocalCandidates(from: Connection, to: Connection) {
  * finished gathering (relay-only by default) and both know each other's ICE
  * credentials. `gathering` is `late`'s pending gatherCandidates().
  */
+const multiNicSafeLoopbackHost = "127.0.0.1";
+
 export async function createLateRelaySetup({
   late: lateOptions = {},
   early: earlyOptions,
@@ -1761,17 +1763,20 @@ export async function createLateRelaySetup({
     late: Connection,
   ) => Partial<IceOptions>;
 } = {}) {
-  const server = await createLocalTurnServer(getHostAddresses(true, false)[0]!);
+  const host = multiNicSafeLoopbackHost;
+  const interfaceAddresses = { udp4: host };
+  const server = await createLocalTurnServer(host);
   const proxy = await createHeldUdpProxy(server.address!);
   const late = createTestConnection(true, {
+    interfaceAddresses,
     ...proxiedTurnOptions(proxy),
     forceTurn: false,
     ...lateOptions,
   });
-  const early = createTestConnection(
-    false,
-    earlyOptions ? earlyOptions(server, late) : localTurnOptions(server),
-  );
+  const early = createTestConnection(false, {
+    interfaceAddresses,
+    ...(earlyOptions ? earlyOptions(server, late) : localTurnOptions(server)),
+  });
   await early.gatherCandidates();
   const gathering = late.gatherCandidates();
   exchangeIceCredentials(late, early);
@@ -3713,6 +3718,7 @@ export class FailoverPathProtocol implements Protocol {
   readonly unreachable = new Set<number | "all">();
   /** The peer answers this long (ms) after a request; one slower than the response timeout times out. */
   responseDelayMs = 0;
+  dropRequest?: (request: FailoverRequest) => boolean;
   /** Nominations (USE-CANDIDATE / NOMINATION) wait unanswered until `releaseNominations()`. */
   holdNominations = false;
   private readonly heldNominations: (() => void)[] = [];
@@ -3791,7 +3797,8 @@ export class FailoverPathProtocol implements Protocol {
             );
           });
         }
-        if (!this.reaches(addr)) {
+        const dropped = this.dropRequest?.(entry) ?? false;
+        if (dropped || !this.reaches(addr)) {
           const retransmissions = opts.retransmissions ?? 0;
           const timeout = opts.responseTimeout ?? 50;
           let wait = 0;
@@ -3878,8 +3885,10 @@ export async function createFailoverHarness({
   selectDirectly = false,
   responseDelayMs = 0,
   failover,
+  iceLite = false,
 }: {
   iceControlling?: boolean;
+  iceLite?: boolean;
   nomination?: "regular" | "semi-aggressive";
   renomination?: boolean;
   /** `IceOptions.failover` (thresholds). */
@@ -3907,6 +3916,7 @@ export async function createFailoverHarness({
     nomination,
     renomination,
     failover,
+    iceLite,
   });
   connection.remoteIsLite = remoteIsLite;
   connection.remoteRenomination = renomination;
@@ -3919,6 +3929,7 @@ export async function createFailoverHarness({
     queryConsent(): void;
     switchRole(controlling: boolean): void;
     selection: { evaluate(): void };
+    failover: { selected(pair: CandidatePair): void };
   };
   internals.protocols.push(...protocols);
   for (const protocol of protocols) internals.ensureProtocol(protocol);
@@ -3962,6 +3973,7 @@ export async function createFailoverHarness({
     selection.nominated = true;
     selection.updateState(CandidatePairState.SUCCEEDED);
     connection.nominated = selection;
+    internals.failover.selected(selection);
   } else if (iceControlling) {
     selection.handle = connection.checkStart(selection);
     // Regular nomination waits for nominationDelayMs before its check.
@@ -4233,9 +4245,13 @@ export async function createFailoverRealPair({
 }: {
   renomination?: boolean;
 } = {}) {
-  const host = getHostAddresses(true, false)[0]!;
+  const host = multiNicSafeLoopbackHost;
   const server = await createLocalTurnServer(host);
-  const shared: Partial<IceOptions> = { useIpv6: false, renomination };
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    renomination,
+    interfaceAddresses: { udp4: host },
+  };
   const a = createTestConnection(true, {
     ...shared,
     ...localTurnOptions(server),
@@ -4470,14 +4486,19 @@ export async function createRttSwitchRealPair({
 }: {
   renomination?: boolean;
 } = {}) {
-  const host = getHostAddresses(true, false)[0]!;
+  const host = multiNicSafeLoopbackHost;
+  const interfaceAddresses = { udp4: host };
   const server = await createLocalTurnServer(host);
   const proxies = [
     await createHeldUdpProxy(server.address!),
     await createHeldUdpProxy(server.address!),
   ];
   for (const proxy of proxies) proxy.release();
-  const shared: Partial<IceOptions> = { useIpv6: false, renomination };
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    renomination,
+    interfaceAddresses,
+  };
   const a = createTestConnection(true, {
     ...shared,
     stunServer: undefined,
@@ -4491,7 +4512,6 @@ export async function createRttSwitchRealPair({
   });
   const b = createTestConnection(false, {
     ...shared,
-    interfaceAddresses: { udp4: host },
   });
   a.remoteRenomination = renomination;
   b.remoteRenomination = renomination;
@@ -5049,4 +5069,49 @@ export async function createFaultyTurnTcpServer(
     sockets,
     close: stop,
   };
+}
+
+export type LinkMonitorConfig = {
+  nomination: "semi-aggressive" | "renomination" | "regular";
+  peer: "full" | "lite";
+  transport: "udp" | "tcp";
+  role: "controlling" | "controlled";
+};
+
+export const LINK_MONITOR_CONFIGS: LinkMonitorConfig[] = (
+  ["semi-aggressive", "renomination", "regular"] as const
+).flatMap((nomination) =>
+  (["full", "lite"] as const).flatMap((peer) =>
+    (["udp", "tcp"] as const).flatMap((transport) =>
+      (["controlling", "controlled"] as const)
+        .filter((role) => peer === "full" || role === "controlling")
+        .map((role) => ({ nomination, peer, transport, role })),
+    ),
+  ),
+);
+
+/** Shared Arrange (ticket 6bbd76d2): one local socket, so no backup. */
+export async function createLinkMonitorHarness(
+  config: LinkMonitorConfig,
+  extra: { responseDelayMs?: number; failover?: IceOptions["failover"] } = {},
+) {
+  const tcp = config.transport === "tcp";
+  return createFailoverHarness({
+    ...extra,
+    iceControlling: config.role === "controlling",
+    nomination: config.nomination === "regular" ? "regular" : "semi-aggressive",
+    renomination: config.nomination === "renomination",
+    remoteIsLite: config.peer === "lite",
+    locals: [
+      {
+        type: tcp ? "tcp" : "stun",
+        candidateType: "host",
+        priority: FAILOVER_HIGH,
+        transport: config.transport,
+      },
+    ],
+    remotes: [FAILOVER_HIGH],
+    remoteTransports: [config.transport],
+    selectDirectly: tcp,
+  });
 }

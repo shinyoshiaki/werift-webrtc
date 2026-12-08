@@ -345,7 +345,7 @@ describe("failover of the selected pair", () => {
       },
     },
   ])(
-    "out of scope ($scope): no backup is checked and the agent fails when consent expires, as before",
+    "out of scope ($scope): no backup is checked; the agent is disconnected once the selected pair is unwritable and fails when consent expires",
     async ({ options }) => {
       const h = await createFailoverHarness(options);
       // ICE-TCP の場合、relay は 2 番目の (UDP の) リモート候補と組む。
@@ -358,10 +358,14 @@ describe("failover of the selected pair", () => {
         const cutAt = Date.now();
         await h.advanceUntil(() => h.connection.state === "failed", 40_000);
 
-        // Assert: 退避先の check は送らず、disconnected を経ずに 30 s で failed になる。
+        // Assert: 退避先の check は送らず選択も変えないが、10 s 以内に disconnected になり、30 s で failed になる。
         expect(h.requestsTo(backup)).toHaveLength(sentToBackup);
         expect(h.connection.nominated).toBe(h.selection);
-        expect(h.states.map(({ state }) => state)).toEqual(["failed"]);
+        expect(h.states.map(({ state }) => state)).toEqual([
+          "disconnected",
+          "failed",
+        ]);
+        expect(h.states[0].at - cutAt).toBeLessThanOrEqual(10_000);
         expect(Date.now() - cutAt).toBeGreaterThanOrEqual(25_000);
         expect(Date.now() - cutAt).toBeLessThanOrEqual(31_000);
       } finally {

@@ -9,6 +9,8 @@
 Thresholds of the failover of the selected pair ([IceOptions.failover](IceOptions.md#failover)),
 after libwebrtc's `RTCConfiguration` fields of the same meaning. Lower
 values fail over sooner and also on a shorter loss burst.
+`unwritableMinChecks` and `unwritableTimeout` also decide when any
+non-ICE-lite agent becomes `disconnected`.
 
 ## Properties
 
