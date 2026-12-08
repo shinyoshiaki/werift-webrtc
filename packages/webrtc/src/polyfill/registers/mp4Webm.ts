@@ -8,6 +8,11 @@ import {
   createFileMediaPlayer,
   type PlaybackTrack,
 } from "../../nonstandard/userMedia";
+import {
+  type SpooledFile,
+  spoolStream,
+  toBuffer,
+} from "../../nonstandard/userMedia/spooledFile";
 import type {
   MediaGetUserMediaRequest,
   MediaKind,
@@ -18,15 +23,14 @@ import {
   type RtpCodecFromMimeTypeOptions,
   rtpCodecFromMimeType,
 } from "../rtpCodec";
-import {
-  type BinaryLike,
-  isWebmContainer,
-  readEntireStream,
-  toBuffer,
-} from "../sourceIo";
+import { type BinaryLike, isWebmContainer, mapStreamError } from "../sourceIo";
 import { bindOwnTrackStop } from "../trackStop";
 
-/** Exactly one of `path`, `binary` or `stream` (read to the end when opened). */
+/**
+ * Exactly one of `path` (the ranges playback needs), `binary` (shared, not
+ * copied: do not change it while playing) or `stream` (written to a temporary
+ * file under `TMPDIR` when opened, kept on disk until `replaceSource()`).
+ */
 export type Mp4WebmSource =
   | { path: string; binary?: never; stream?: never }
   | { path?: never; binary: BinaryLike; stream?: never }
@@ -88,7 +92,11 @@ export interface Mp4WebmRegister extends MediaRegister {
 }
 
 type FilePlayer = Awaited<ReturnType<typeof createFileMediaPlayer>>;
-type ResolvedFile = { path: string } | { buffer: Buffer };
+/** `spooled`: a stream on disk, one reference held by the register (tests/nonstandard/polyfillMp4WebmSpool.test.ts "replaceSource and failed / aborted reads close every temporary file, and the old player keeps reading its file until the switch"). */
+type ResolvedFile =
+  | { path: string }
+  | { buffer: Buffer }
+  | { spooled: SpooledFile };
 
 /**
  * Synchronous factory. Container I/O and player setup run in `prepare` /
@@ -179,13 +187,16 @@ export function createMp4WebmRegister(
       replaceOptions.signal?.addEventListener("abort", onAbort, {
         once: true,
       });
+      let file: ResolvedFile | undefined;
+      /** The register took `file` over (commit / lazy switch). */
+      let adopted = false;
       try {
-        let file: ResolvedFile | undefined;
         // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "the last track stops while the new source is read and another getUserMedia creates a new player: the new track is switched, not silenced"
         for (;;) {
           const current = playerPromise;
           if (liveTracks.size === 0 || !current) {
             switchLazily(nextSource, file);
+            adopted = true;
             return;
           }
 
@@ -198,6 +209,7 @@ export function createMp4WebmRegister(
           controller.signal.throwIfAborted();
           if (liveTracks.size === 0) {
             switchLazily(nextSource, file);
+            adopted = true;
             return;
           }
           if (playerPromise !== current) {
@@ -206,14 +218,16 @@ export function createMp4WebmRegister(
           const resolved = file;
           try {
             // tests/nonstandard/polyfillMp4WebmReplaceSourceRaces.test.ts "%s while %s: settles as expected, live tracks get RTP and the register serves what the engine plays"
-            await player.replaceSource(resolved, {
+            await player.replaceSource(toPlayerSource(resolved), {
               validate: (playbackTracks) =>
                 validateReplacement(player, playbackTracks),
               restart: () => liveTracks.size > 0,
               signal: controller.signal,
               kinds: liveKinds,
-              onCommit: (playbackTracks) =>
-                commitReplacement(nextSource, resolved, playbackTracks),
+              onCommit: (playbackTracks) => {
+                commitReplacement(nextSource, resolved, playbackTracks);
+                adopted = true;
+              },
             });
             return;
           } catch (error) {
@@ -222,6 +236,7 @@ export function createMp4WebmRegister(
             }
             if (liveTracks.size === 0) {
               switchLazily(nextSource, file);
+              adopted = true;
               return;
             }
             if (playerPromise !== current) {
@@ -240,6 +255,9 @@ export function createMp4WebmRegister(
         replaceOptions.signal?.removeEventListener("abort", onAbort);
         if (pendingReplace === controller) {
           pendingReplace = undefined;
+        }
+        if (file && !adopted) {
+          releaseFile(file);
         }
       }
     },
@@ -312,14 +330,11 @@ export function createMp4WebmRegister(
   ) {
     sourceGeneration += 1;
     source = nextSource;
-    resolvedFile = file;
+    adoptFile(file);
     const played = playbackTracks.map(({ track }) => track.kind);
     const remaining = kinds.filter((kind) => played.includes(kind));
     kinds.splice(0, kinds.length, ...remaining);
-    mimeType = mimeTypeFromContainer(
-      containerOf(source, "buffer" in file ? file.buffer : undefined),
-      kinds,
-    );
+    mimeType = mimeTypeFromContainer(containerOf(source, file), kinds);
   }
 
   /** Switch the source without a live player; `file` is already read. */
@@ -328,15 +343,26 @@ export function createMp4WebmRegister(
     ioAbort.abort();
     sourceGeneration += 1;
     source = nextSource;
-    resolvedFile = file;
+    adoptFile(file);
     ioAbort = new AbortController();
-    const buffer = file && "buffer" in file ? file.buffer : undefined;
+    const head = file ? headOf(file) : undefined;
     kinds.splice(
       0,
       kinds.length,
-      ...(buffer ? initialKinds({ binary: buffer }) : initialKinds(nextSource)),
+      ...(head
+        ? (inspectKindsFromBuffer(head) ?? ["audio", "video"])
+        : initialKinds(nextSource)),
     );
-    mimeType = mimeTypeFromContainer(containerOf(nextSource, buffer), kinds);
+    mimeType = mimeTypeFromContainer(containerOf(nextSource, file), kinds);
+  }
+
+  /** `file` becomes the register's; the previous one is released (its open Inputs keep their own references). */
+  function adoptFile(file: ResolvedFile | undefined) {
+    const previous = resolvedFile;
+    resolvedFile = file;
+    if (previous && previous !== file) {
+      releaseFile(previous);
+    }
   }
 
   function releasePlayer() {
@@ -363,14 +389,18 @@ export function createMp4WebmRegister(
     const current = source;
     let created: Promise<FilePlayer> | undefined;
     playerPromise ??= created = (async () => {
+      let fresh: ResolvedFile | undefined;
       try {
-        const file = resolvedFile ?? (await resolveFile(current, abort.signal));
-        if (generation === sourceGeneration) {
-          resolvedFile = file;
+        const file =
+          resolvedFile ?? (fresh = await resolveFile(current, abort.signal));
+        if (fresh && generation === sourceGeneration) {
+          adoptFile(fresh);
+          fresh = undefined;
         }
+        // Opens (and so acquires) a spooled file in this turn.
         const player = await createFileMediaPlayer({
           loop: options.loop,
-          ...file,
+          ...toPlayerSource(file),
         });
         if (generation === sourceGeneration) {
           applyInspectedMetadata(file, player);
@@ -382,6 +412,11 @@ export function createMp4WebmRegister(
           playerPromise = undefined;
         }
         throw mapMediaIoError(error);
+      } finally {
+        // tests/nonstandard/polyfillMp4WebmSpool.test.ts "replaceSource and failed / aborted reads close every temporary file, and the old player keeps reading its file until the switch"
+        if (fresh) {
+          releaseFile(fresh);
+        }
       }
     })();
     const pending = playerPromise;
@@ -413,11 +448,7 @@ export function createMp4WebmRegister(
 
   function applyInspectedMetadata(file: ResolvedFile, player: FilePlayer) {
     kinds.splice(0, kinds.length, ...kindsFromPlayer(player));
-    const container = containerOf(
-      source,
-      "buffer" in file ? file.buffer : undefined,
-    );
-    mimeType = mimeTypeFromContainer(container, kinds);
+    mimeType = mimeTypeFromContainer(containerOf(source, file), kinds);
   }
 }
 
@@ -453,9 +484,14 @@ function initialMimeType(options: Mp4WebmSource): string {
   return mimeTypeFromContainer(containerOf(options), kinds);
 }
 
-function containerOf(options: Mp4WebmSource, buffer?: Buffer): "webm" | "mp4" {
-  if (buffer) {
-    return isWebmContainer(buffer) ? "webm" : "mp4";
+/** Container of an opened file from its leading bytes, else from the source. */
+function containerOf(
+  options: Mp4WebmSource,
+  file?: ResolvedFile,
+): "webm" | "mp4" {
+  const head = file ? headOf(file) : undefined;
+  if (head) {
+    return isWebmContainer(head) ? "webm" : "mp4";
   }
   if ("path" in options && options.path != undefined) {
     return containerFromPath(options.path);
@@ -476,7 +512,31 @@ async function resolveFile(
   if ("binary" in options && options.binary != undefined) {
     return { buffer: toBuffer(options.binary) };
   }
-  return { buffer: await readEntireStream(options.stream, signal) };
+  try {
+    return { spooled: await spoolStream(options.stream!, signal) };
+  } catch (error) {
+    throw mapStreamError(error, signal);
+  }
+}
+
+function headOf(file: ResolvedFile) {
+  if ("buffer" in file) {
+    return file.buffer;
+  }
+  if ("spooled" in file) {
+    return file.spooled.head;
+  }
+  return undefined;
+}
+
+function releaseFile(file: ResolvedFile) {
+  if ("spooled" in file) {
+    file.spooled.release();
+  }
+}
+
+function toPlayerSource(file: ResolvedFile) {
+  return "spooled" in file ? { range: file.spooled.toRangeSource() } : file;
 }
 
 function kindsFromPlayer(player: FilePlayer): MediaKind[] {

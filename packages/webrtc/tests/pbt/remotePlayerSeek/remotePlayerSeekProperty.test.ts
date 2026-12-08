@@ -1,3 +1,4 @@
+import { readFile } from "fs/promises";
 import { describe, expect, test } from "vitest";
 import {
   propertyOptions,
@@ -10,6 +11,7 @@ import {
 } from "../../../src/nonstandard";
 import {
   createH264Mp4,
+  createRecordingRangeSource,
   inspectMedia,
   recordWeriftWebm,
 } from "../../nonstandard/remoteMediaPlayerTestUtils";
@@ -24,7 +26,8 @@ import { randomSeekFixture, type SeekFixture } from "./generator";
  * packet there when there is no video for it while the audio goes on), and
  * seeking to `actual` again reports it again (except a last audio packet that
  * began inside the video's last frame). The oracle reads the file's packets
- * itself (`inspectMedia`).
+ * itself (`inspectMedia`). The same file opened as a `source` (range reads)
+ * reports the same `duration` and `actual` as a `buffer` for every position.
  *
  * CI runs `WERIFT_REMOTE_PLAYER_SEEK_SEEDS` (default 12) seeds from
  * `WERIFT_REMOTE_PLAYER_SEEK_SEED` (default 1),
@@ -144,6 +147,33 @@ describe("remote player seek property", propertyOptions(30_000), () => {
         const audioLed = await checkSeeks(player, positions, fixture.input);
         exercised.audioLed += audioLed;
         exercised.keyFrameLed += positions.length - audioLed;
+
+        // Act: 同じファイルを buffer 入力と source 入力で開き、同じ位置へシークする。
+        const bytes =
+          "path" in fixture.input
+            ? await readFile(fixture.input.path)
+            : fixture.input.buffer;
+        const [bufferPlayer, sourcePlayer] = await Promise.all([
+          createRemoteMediaPlayer({ buffer: bytes }),
+          createRemoteMediaPlayer({
+            source: createRecordingRangeSource(bytes, { returns: "buffer" })
+              .source,
+          }),
+        ]);
+        try {
+          // Assert: source 入力の duration と actual は buffer 入力と一致する。
+          expect(sourcePlayer.duration).toBe(bufferPlayer.duration);
+          for (const position of positions) {
+            const [fromBuffer, fromSource] = await Promise.all([
+              bufferPlayer.seek(position),
+              sourcePlayer.seek(position),
+            ]);
+            expect(fromSource).toEqual(fromBuffer);
+          }
+        } finally {
+          bufferPlayer.stop();
+          sourcePlayer.stop();
+        }
       } finally {
         player.stop();
         await fixture.cleanup();

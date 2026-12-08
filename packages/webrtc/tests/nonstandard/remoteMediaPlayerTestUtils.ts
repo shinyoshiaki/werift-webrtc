@@ -1,4 +1,4 @@
-import { readFile } from "fs/promises";
+import { open, readFile } from "fs/promises";
 import {
   BufferSource,
   BufferTarget,
@@ -11,7 +11,9 @@ import {
   Mp4OutputFormat,
   Output,
   WEBM,
+  WebMOutputFormat,
 } from "mediabunny";
+import { Readable } from "stream";
 
 import {
   dePacketizeRtpPackets,
@@ -37,6 +39,7 @@ import {
   type RemoteMediaPlayerOptions,
   type WebmOutput,
 } from "../../src/nonstandard";
+import { forceGcAndSettle } from "../memleak/heapUtils";
 import {
   createRecordingDir,
   waitForWebmRecorderStarted,
@@ -68,7 +71,10 @@ export async function recordWeriftWebm({
   audio = true,
   video = true,
   tag = 0,
+  fillerBytes = 0,
 }: {
+  /** Bytes added to every VP8 frame (before the tag / index), to give the file a size. */
+  fillerBytes?: number;
   seconds?: number;
   audioSeconds?: number;
   videoSeconds?: number;
@@ -130,7 +136,12 @@ export async function recordWeriftWebm({
   for (let frame = 0; frame < frameSlots; frame++) {
     if (videoTrack && frame < videoFrames) {
       videoTrack.onReceiveRtp.execute(
-        createVp8Rtp(frame, frame % keyframeIntervalFrames === 0, tag),
+        createVp8Rtp(
+          frame,
+          frame % keyframeIntervalFrames === 0,
+          tag,
+          fillerBytes,
+        ),
       );
     }
     const audioUntil = video
@@ -149,7 +160,12 @@ export async function recordWeriftWebm({
   };
 }
 
-function createVp8Rtp(index: number, keyframe: boolean, tag: number) {
+function createVp8Rtp(
+  index: number,
+  keyframe: boolean,
+  tag: number,
+  fillerBytes = 0,
+) {
   const header = new RtpHeader({
     payloadType: 96,
     sequenceNumber: index & 0xffff,
@@ -163,7 +179,11 @@ function createVp8Rtp(index: number, keyframe: boolean, tag: number) {
     : [0x11, 0x02, 0x00];
   return new RtpPacket(
     header,
-    Buffer.from([0x10, ...body, tag, index & 0xff, (index >> 8) & 0xff]),
+    Buffer.concat([
+      Buffer.from([0x10, ...body]),
+      Buffer.alloc(fillerBytes, 0xaa),
+      Buffer.from([tag, index & 0xff, (index >> 8) & 0xff]),
+    ]),
   );
 }
 
@@ -188,7 +208,13 @@ export async function createH264Mp4({
   tag = 0,
   audioSeconds,
   videoStartSeconds = 0,
+  fastStart = false,
+  fillerBytes = 0,
 }: {
+  /** Bytes added to every slice (before the tag / index), to give the file a size. */
+  fillerBytes?: number;
+  /** mediabunny `Mp4OutputFormat` fastStart: false = moov after mdat (the default). */
+  fastStart?: false | "in-memory" | "fragmented";
   seconds?: number;
   keyframeIntervalFrames?: number;
   /** Written into every slice. */
@@ -204,7 +230,7 @@ export async function createH264Mp4({
       ? new EncodedAudioPacketSource("opus")
       : undefined;
   const output = new Output({
-    format: new Mp4OutputFormat(),
+    format: new Mp4OutputFormat({ fastStart }),
     target: new BufferTarget(),
   });
   output.addVideoTrack(source, { frameRate: 30 });
@@ -243,7 +269,10 @@ export async function createH264Mp4({
       continue;
     }
     const key = frame % keyframeIntervalFrames === 0 || frame === firstFrame;
-    const marker = Buffer.from([tag, frame & 0xff, (frame >> 8) & 0xff]);
+    const marker = Buffer.concat([
+      Buffer.alloc(fillerBytes, 0xaa),
+      Buffer.from([tag, frame & 0xff, (frame >> 8) & 0xff]),
+    ]);
     const nal = key
       ? Buffer.concat([h264TestNalUnits.idr, marker])
       : Buffer.concat([Buffer.from("419a22", "hex"), marker]);
@@ -265,6 +294,78 @@ export async function createH264Mp4({
     );
   }
   await addAudio(Number.POSITIVE_INFINITY);
+  await output.finalize();
+  return Buffer.from(output.target.buffer!);
+}
+
+/**
+ * VP8 (30 fps) + Opus (20 ms) WebM written by mediabunny: SeekHead → Cues, so
+ * a reader finds the Cues without scanning. Frames as {@link vp8FrameInfo} reads them.
+ */
+export async function createVp8Webm({
+  seconds = 3,
+  keyframeIntervalFrames = 30,
+  fillerBytes = 0,
+  tag = 0,
+}: {
+  seconds?: number;
+  keyframeIntervalFrames?: number;
+  /** Bytes added to every frame (before the tag / index). */
+  fillerBytes?: number;
+  tag?: number;
+} = {}) {
+  const video = new EncodedVideoPacketSource("vp8");
+  const audio = new EncodedAudioPacketSource("opus");
+  const output = new Output({
+    format: new WebMOutputFormat(),
+    target: new BufferTarget(),
+  });
+  output.addVideoTrack(video, { frameRate: 30 });
+  output.addAudioTrack(audio);
+  await output.start();
+  let audioIndex = 0;
+  for (let frame = 0; frame < seconds * 30; frame++) {
+    for (
+      ;
+      audioIndex * 0.02 < (frame + 1) / 30 && audioIndex < seconds * 50;
+      audioIndex++
+    ) {
+      await audio.add(
+        new EncodedPacket(
+          Buffer.from([0xfc, tag, audioIndex & 0xff, (audioIndex >> 8) & 0xff]),
+          "key",
+          audioIndex * 0.02,
+          0.02,
+        ),
+        {
+          decoderConfig: {
+            codec: "opus",
+            numberOfChannels: 2,
+            sampleRate: 48_000,
+          },
+        },
+      );
+    }
+    const key = frame % keyframeIntervalFrames === 0;
+    const body = key
+      ? [0x10, 0x02, 0x00, 0x9d, 0x01, 0x2a, 0x80, 0x02, 0xe0, 0x01]
+      : [0x11, 0x02, 0x00];
+    await video.add(
+      new EncodedPacket(
+        Buffer.concat([
+          Buffer.from(body),
+          Buffer.alloc(fillerBytes, 0xaa),
+          Buffer.from([tag, frame & 0xff, (frame >> 8) & 0xff]),
+        ]),
+        key ? "key" : "delta",
+        frame / 30,
+        1 / 30,
+      ),
+      {
+        decoderConfig: { codec: "vp8", codedWidth: 640, codedHeight: 480 },
+      },
+    );
+  }
   await output.finalize();
   return Buffer.from(output.target.buffer!);
 }
@@ -520,4 +621,290 @@ export async function connectTracks(
 
 export function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+/** A stream of `bytes` in `chunkSize` chunks that counts what was pulled (`highWaterMark: 0`: nothing ahead of the reader). */
+export function createCountingStream(
+  bytes: Buffer | VirtualFile,
+  {
+    kind = "readable",
+    chunkSize = 64 * 1024,
+  }: { kind?: "readable" | "web"; chunkSize?: number } = {},
+) {
+  const file = Buffer.isBuffer(bytes) ? bufferFile(bytes) : bytes;
+  const state = {
+    /** Bytes handed to the reader. */
+    pulled: 0,
+    closed: false,
+    /** Per pull: bytes pulled so far. */
+    history: [] as number[],
+  };
+  const next = () => {
+    if (state.pulled >= file.size) {
+      return undefined;
+    }
+    const end = Math.min(file.size, state.pulled + chunkSize);
+    const chunk = file.read(state.pulled, end);
+    state.pulled = end;
+    state.history.push(end);
+    return chunk;
+  };
+  if (kind === "readable") {
+    const stream = new Readable({
+      highWaterMark: 0,
+      read() {
+        this.push(next() ?? null);
+      },
+      destroy(error, callback) {
+        state.closed = true;
+        callback(error);
+      },
+    });
+    return { stream, state };
+  }
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        const chunk = next();
+        if (chunk) {
+          controller.enqueue(chunk);
+        } else {
+          controller.close();
+        }
+      },
+      cancel() {
+        state.closed = true;
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return { stream, state };
+}
+
+/** Bytes of a file generated on demand (only the requested range is in memory). */
+export interface VirtualFile {
+  size: number;
+  read(start: number, end: number): Buffer;
+}
+
+function bufferFile(buffer: Buffer): VirtualFile {
+  return {
+    size: buffer.length,
+    read: (start, end) => buffer.subarray(start, end),
+  };
+}
+
+/**
+ * `media` with an MP4 `free` box of `paddingBytes` zeros inserted before the
+ * `occurrence`-th (0-based) top-level `box` (default: at the end): the same
+ * media in a large file, generated on demand.
+ */
+export function paddedMp4(
+  media: Buffer,
+  paddingBytes: number,
+  at?: { box: string; occurrence?: number },
+): VirtualFile & { paddingStart: number } {
+  let insertAt = media.length;
+  if (at) {
+    let seen = 0;
+    for (let offset = 0; offset + 8 <= media.length; ) {
+      const size32 = media.readUInt32BE(offset);
+      const type = media.toString("ascii", offset + 4, offset + 8);
+      const size =
+        size32 === 1 ? Number(media.readBigUInt64BE(offset + 8)) : size32;
+      if (type === at.box && seen++ === (at.occurrence ?? 0)) {
+        insertAt = offset;
+        break;
+      }
+      offset += size;
+    }
+  }
+  const header = Buffer.alloc(16);
+  header.writeUInt32BE(1, 0);
+  header.write("free", 4, "ascii");
+  header.writeBigUInt64BE(BigInt(paddingBytes + 16), 8);
+  const before = Buffer.concat([media.subarray(0, insertAt), header]);
+  const after = media.subarray(insertAt);
+  const afterStart = before.length + paddingBytes;
+  return {
+    size: afterStart + after.length,
+    paddingStart: insertAt,
+    read: (start, end) => {
+      const out = Buffer.alloc(end - start);
+      if (start < before.length) {
+        before.copy(out, 0, start, Math.min(end, before.length));
+      }
+      if (end > afterStart) {
+        const from = Math.max(start, afterStart);
+        after.copy(out, from - start, from - afterStart, end - afterStart);
+      }
+      return out;
+    },
+  };
+}
+
+/** Writes a {@link VirtualFile} as a sparse file (the zeros after its media take no disk). */
+export async function writeVirtualFile(file: VirtualFile, path: string) {
+  const handle = await open(path, "w");
+  try {
+    const step = 1024 * 1024;
+    for (let start = 0; start < file.size; start += step) {
+      const end = Math.min(file.size, start + step);
+      const chunk = file.read(start, end);
+      if (chunk.some((byte) => byte !== 0)) {
+        await handle.write(chunk, 0, chunk.length, start);
+      }
+    }
+    await handle.truncate(file.size);
+  } finally {
+    await handle.close();
+  }
+}
+
+export type RangeReturn = "uint8array" | "buffer" | "web" | "readable";
+
+/** `source` of createRemoteMediaPlayer over `file`, recording every read, the reads in flight and their signals. */
+export function createRecordingRangeSource(
+  file: Buffer | VirtualFile,
+  {
+    returns = "readable",
+    delayMs = 0,
+    fail,
+    length,
+  }: {
+    returns?: RangeReturn;
+    delayMs?: number;
+    /** Throws for the read when it returns true. */
+    fail?: (start: number, end: number) => boolean;
+    /** Wrong length to return (C3). */
+    length?: (start: number, end: number) => number;
+  } = {},
+) {
+  const bytes = Buffer.isBuffer(file) ? bufferFile(file) : file;
+  const reads: { start: number; end: number; signal: AbortSignal }[] = [];
+  const state = { inFlight: 0, maxInFlight: 0 };
+  const source = {
+    size: bytes.size,
+    read: async (
+      start: number,
+      end: number,
+      { signal }: { signal: AbortSignal },
+    ) => {
+      reads.push({ start, end, signal });
+      state.inFlight++;
+      state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
+      try {
+        if (delayMs > 0) {
+          await sleep(delayMs);
+        }
+        if (fail?.(start, end)) {
+          throw new Error(`read ${start}-${end} failed`);
+        }
+        const data = bytes.read(
+          start,
+          start + (length?.(start, end) ?? end - start),
+        );
+        switch (returns) {
+          case "uint8array":
+            return new Uint8Array(data);
+          case "buffer":
+            return data;
+          case "web":
+            return Readable.toWeb(
+              Readable.from([data]),
+            ) as ReadableStream<Uint8Array>;
+          case "readable":
+            return Readable.from([data]);
+        }
+      } finally {
+        state.inFlight--;
+      }
+    },
+  };
+  return {
+    source,
+    reads,
+    state,
+    /** Bytes of every read so far. */
+    bytesRead: () =>
+      reads.reduce((sum, { start, end }) => sum + end - start, 0),
+  };
+}
+
+/** Video frames (depacketized) and audio payloads a player sends, in order. */
+export function captureSentMedia(player: RemoteMediaPlayer) {
+  const video = player.video ? captureTrackRtp(player.video) : undefined;
+  const audio = player.audio ? captureTrackRtp(player.audio) : undefined;
+  const videoCodec = player.video?.codec?.mimeType.toLowerCase().includes("vp8")
+    ? "VP8"
+    : "MPEG4/ISO/AVC";
+  return {
+    video,
+    audio,
+    /** Depacketized video frames and audio payloads (hex) sent so far. */
+    sent: () => ({
+      video: splitFrames(video?.packets.map(({ packet }) => packet) ?? []).map(
+        (frame) =>
+          dePacketizeRtpPackets(videoCodec, frame).data.toString("hex"),
+      ),
+      audio: (audio?.packets ?? []).map(({ packet }) =>
+        packet.payload.toString("hex"),
+      ),
+    }),
+    /** Depacketized video frames since the `change`-th source change (0: from the start). */
+    videoFramesSince: (change: number) =>
+      splitFrames(
+        change === 0
+          ? (video?.packets.map(({ packet }) => packet) ?? [])
+          : (video?.sinceChange(change) ?? []),
+      ).map((frame) =>
+        dePacketizeRtpPackets(videoCodec, frame).data.toString("hex"),
+      ),
+    dispose: () => {
+      video?.dispose();
+      audio?.dispose();
+    },
+  };
+}
+
+/** Plays `player` from the start to `ended` and returns what it sent (Act helper). */
+export async function playToEnd(player: RemoteMediaPlayer, timeoutMs = 10_000) {
+  const capture = captureSentMedia(player);
+  try {
+    const ended = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("playback did not end")),
+        timeoutMs,
+      );
+      player.onEnded.subscribe(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    await player.play();
+    await ended;
+    return capture.sent();
+  } finally {
+    capture.dispose();
+  }
+}
+
+/**
+ * `process.memoryUsage().arrayBuffers` after a GC, relative to the value at
+ * creation (Arrange / Assert helper of the memory tests).
+ */
+export async function trackArrayBuffers() {
+  await forceGcAndSettle();
+  const baseline = process.memoryUsage().arrayBuffers;
+  let peak = 0;
+  return {
+    /** GC, then record the increase over the baseline. */
+    sample: async () => {
+      await forceGcAndSettle();
+      const increase = process.memoryUsage().arrayBuffers - baseline;
+      peak = Math.max(peak, increase);
+      return increase;
+    },
+    peak: () => peak,
+  };
 }

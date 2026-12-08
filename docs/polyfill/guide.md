@@ -347,6 +347,21 @@ uninstall();
 synchronous; file or stream setup is deferred until preparation or the first
 media request.
 
+None of them keeps the whole file in memory:
+
+- `path` is read in the ranges playback needs (a 1 MiB cache per open file),
+  at every start and loop alike.
+- `binary` is played from the given bytes; an `ArrayBuffer` is shared, not
+  copied, so do not change it while it plays.
+- `stream` can be read only once, but the register opens its source again
+  (loop, `getUserMedia` after `stop()`, `replaceSource()`), so it is written
+  chunk by chunk to a temporary file under `os.tmpdir()` (`TMPDIR`) and read
+  from there. The file is unlinked as soon as it is opened and takes disk
+  space until `replaceSource()` replaces the source; playback starts once the
+  stream has ended. If the temporary file cannot be created or written (for
+  example `ENOSPC`), the request rejects with `NotReadableError`: pass `path`
+  or `binary` instead.
+
 When `codecs` is omitted, the container metadata is used. A codec hint can be
 a MIME string, an RTP codec option object, or an `RTCRtpCodecParameters`
 instance. An explicit hint must agree with the inspected kind's codec or the
@@ -401,7 +416,7 @@ await clip.replaceSource({ path: "./media/second.webm" });
   stops the acquired tracks and cancels pending `getUserMedia` /
   `replaceSource` calls (`AbortError`). The same register can be installed
   again; the next `getUserMedia` opens the current source again (a `stream`
-  source only if it had been read to the end), and a `replaceSource` after
+  source from its temporary file, if it had been written to the end), and a `replaceSource` after
   `stop()` switches lazily because no track is live.
 - **Cancellation ends at the switch.** The new file is opened first; then the
   checks and the switch run in one synchronous step. An abort before that

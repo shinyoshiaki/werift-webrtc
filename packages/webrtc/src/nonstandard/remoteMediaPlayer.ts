@@ -6,32 +6,105 @@ import { Event } from "../imports/common";
 import { MediaStream, type MediaStreamTrack } from "../media/track";
 import {
   createAbortError,
-  createReplayableSource,
   openPlaybackSession,
   PlaybackEngine,
+  type PlaybackSource,
   PlaybackTimeline,
   type SegmentPlan,
+  SequentialMediaSource,
+  toReplayableSource,
 } from "./userMedia/playbackEngine";
 
 /**
- * Exactly one of `path` (read on demand), `buffer` or `stream` (read to the
- * end first: seeking needs random access).
+ * Random-access input such as GCS, S3 or HTTP Range reads: the player asks
+ * only for the byte ranges it needs
+ * (tests/nonstandard/remoteMediaPlayerSource.test.ts "%s: play / seek / pause / stop match the buffer input").
+ */
+export interface RemoteMediaPlayerRangeSource {
+  /** Size of the whole file in bytes (non-negative integer). */
+  size: number;
+  /**
+   * Bytes `[start, end)`: `end` is exclusive, so this is GCS
+   * `createReadStream({ start, end: end - 1 })`, S3 `GetObject` / HTTP with
+   * `Range: bytes=${start}-${end - 1}`. Return exactly `end - start` bytes
+   * (another length is an error); a stream (`ReadableStream` or Node
+   * `Readable`, e.g. an S3 `Body`) keeps less in memory than a whole
+   * `Uint8Array`
+   * (tests/nonstandard/remoteMediaPlayerSource.test.ts "read may return a Uint8Array, a Buffer, a ReadableStream or a Readable; a wrong length is an error (%s)").
+   * `signal` aborts when the player stops. The same range may be asked for
+   * again (one its 1 MiB cache dropped, or the file opened again).
+   */
+  read(
+    start: number,
+    end: number,
+    options: { signal: AbortSignal },
+  ):
+    | Promise<Uint8Array | ReadableStream<Uint8Array> | Readable>
+    | Uint8Array
+    | ReadableStream<Uint8Array>
+    | Readable;
+}
+
+/**
+ * Exactly one input (tests/nonstandard/remoteMediaPlayerSource.test.ts "createRemoteMediaPlayer needs exactly one of path, buffer, stream or source, and a valid size / read").
+ * The memory the player keeps does not depend on the file size
+ * (tests/nonstandard/fileInputMemory.test.ts "%s: GC'd arrayBuffers stay under the cache bound while a 256 MiB file plays"):
+ *
+ * | input | reads | memory (cache) | seek / loop |
+ * | --- | --- | --- | --- |
+ * | `path` | the ranges it needs | 1 MiB | yes |
+ * | `source` | the ranges it needs, via `read` | 1 MiB + reads in flight | yes |
+ * | `buffer` | the caller's bytes (shared, not copied: do not change them while playing) | 0 | yes |
+ * | `stream` | from the start, about 2 s ahead of what it sent | 16 MiB + 1 chunk | no |
+ *
+ * `source` reads the header at creation, and Cues / an MP4 index for a seek;
+ * a WebM whose Cues are not reachable from its SeekHead (no Cues, or a
+ * recording of werift's MediaRecorder) is scanned whole for its duration
+ * (tests/nonstandard/remoteMediaPlayerSource.test.ts "WebM with Cues: creation plus a seek to the middle reads less than half of the file (and the bytes without Cues are recorded)").
+ *
+ * `stream` resolves once the header and the first packets are read, reads on
+ * at the playback rate (the connection stays open while it plays: mind signed
+ * URL expiry and idle timeouts), and drops what it has sent
+ * (tests/nonstandard/remoteMediaPlayerStream.test.ts "%s: reads the header (and the first fragment) at creation, and while playing no further than about two seconds past the sent position").
+ * So `seek()` rejects with `NotSupportedError`, `loop: true` is a
+ * `TypeError`, `pause()` → `play()` resumes at the next key frame, `play()`
+ * after `ended` is an `InvalidStateError`, and `duration` is the metadata
+ * value (werift MediaRecorder's live output carries a 24 h placeholder) or
+ * `Infinity`
+ * (tests/nonstandard/remoteMediaPlayerStream.test.ts "seek() rejects with NotSupportedError, loop: true is a TypeError, and play() after ended is an InvalidStateError";
+ * tests/nonstandard/remoteMediaPlayerStream.test.ts "duration is the metadata value or Infinity, and the stream end keeps currentTime where playback ended").
+ * It plays WebM, faststart MP4 and fragmented MP4. A file that needs bytes
+ * more than 16 MiB behind its furthest read fails with an error that suggests
+ * `path`, `buffer` or `source`: at creation for an MP4 whose `moov` follows
+ * more media than that, while playing (`onError`) for a larger fragment or
+ * key frame interval
+ * (tests/nonstandard/remoteMediaPlayerStream.test.ts "an MP4 whose moov follows a large mdat rejects with an error that suggests path, buffer or source";
+ * tests/nonstandard/remoteMediaPlayerStream.test.ts "a fragment larger than the cache fails while playing: onError suggests path, buffer or source, the player pauses, and nothing is unhandled").
+ * Write the stream to a file (`path`) or use `source` to seek.
  */
 export type RemoteMediaPlayerSource =
-  | { path: string; buffer?: never; stream?: never }
+  | { path: string; buffer?: never; stream?: never; source?: never }
   | {
       path?: never;
       buffer: Buffer | ArrayBuffer | ArrayBufferView;
       stream?: never;
+      source?: never;
     }
   | {
       path?: never;
       buffer?: never;
       stream: Readable | ReadableStream<Uint8Array>;
+      source?: never;
+    }
+  | {
+      path?: never;
+      buffer?: never;
+      stream?: never;
+      source: RemoteMediaPlayerRangeSource;
     };
 
 export type RemoteMediaPlayerOptions = RemoteMediaPlayerSource & {
-  /** tests/nonstandard/remoteMediaPlayer.test.ts "loop: true keeps playing across the end and restarts the position from 0" */
+  /** tests/nonstandard/remoteMediaPlayer.test.ts "loop: true keeps playing across the end and restarts the position from 0" (not with `stream`). */
   loop?: boolean;
 };
 
@@ -78,7 +151,7 @@ export interface RemoteMediaPlayer {
    * `removeTrack` clears the track's `streamId`: use `mediaStream.clone()`.
    */
   readonly mediaStream: MediaStream;
-  /** Seconds (tests/nonstandard/remoteMediaPlayer.test.ts "seeks in %s"). */
+  /** Seconds (tests/nonstandard/remoteMediaPlayer.test.ts "seeks in %s"); `Infinity` for a `stream` without a duration in its metadata. */
   readonly duration: number;
   /** Seconds from the start of the media. */
   readonly currentTime: number;
@@ -93,7 +166,7 @@ export interface RemoteMediaPlayer {
    * tests/nonstandard/remoteMediaPlayer.test.ts "a negotiated codec that cannot carry the file: play() resolves, then onError reports it and the player goes back to paused")
    */
   play(): Promise<void>;
-  /** Stop sending and keep the position. */
+  /** Stop sending and keep the position (a `stream` resumes at the next key frame). */
   pause(): void;
   /**
    * Restart from the key frame at or before `position` (seconds)
@@ -103,6 +176,7 @@ export interface RemoteMediaPlayer {
    * tests/nonstandard/remoteMediaPlayer.test.ts "seek → play() → pause() during the lookup: the paused position is kept when the lookup ends, and the next play() resumes from it";
    * tests/nonstandard/remoteMediaPlayer.test.ts "seek while playing → pause() during the lookup: the seek still completes and the player stays paused at its key frame";
    * tests/nonstandard/remoteMediaPlayer.test.ts "seek while playing that reaches the end during the lookup keeps playing from the seek position").
+   * `NotSupportedError` for a `stream` input.
    */
   seek(position: number): Promise<RemoteMediaPlayerSeekResult>;
   /** Terminal: stop sending, close the file and end the tracks. */
@@ -119,12 +193,9 @@ export interface RemoteMediaPlayer {
 export async function createRemoteMediaPlayer(
   options: RemoteMediaPlayerOptions,
 ): Promise<RemoteMediaPlayer> {
-  assertSingleSource(options);
-  const source = await createReplayableSource(options);
+  const source = toPlaybackSource(options);
   const streamId = randomUUID();
-  const session = await openPlaybackSession(source, streamId, {
-    seekable: true,
-  });
+  const session = await openPlaybackSession(source, streamId);
   const engine = new PlaybackEngine({
     source,
     session,
@@ -134,6 +205,9 @@ export async function createRemoteMediaPlayer(
     keepSessionOnEnd: true,
   });
   try {
+    if (engine.sequential) {
+      await engine.readFirstPackets();
+    }
     const duration = await engine.duration();
     return new RemoteMediaPlayerImpl(engine, duration);
   } catch (error) {
@@ -184,7 +258,8 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
       if (this._state !== RemoteMediaPlayerState.playing) {
         return;
       }
-      this.position = this.duration;
+      // A stream's duration is only its metadata (or Infinity): keep where it ended.
+      this.position = this.engine.sequential ? this.currentTime : this.duration;
       this.setState(RemoteMediaPlayerState.ended);
       this.onEnded.execute();
     });
@@ -216,6 +291,15 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
     this.assertNotStopped();
     if (this._state === RemoteMediaPlayerState.playing) {
       return;
+    }
+    if (
+      this.engine.sequential &&
+      this._state === RemoteMediaPlayerState.ended
+    ) {
+      throw createWebRtcDomException(
+        "InvalidStateError",
+        "A stream input has been played to its end; use path, buffer or source to play it again",
+      );
     }
     const from =
       this.pendingSeek?.position ??
@@ -263,6 +347,12 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
       );
     }
     this.assertNotStopped();
+    if (this.engine.sequential) {
+      throw createWebRtcDomException(
+        "NotSupportedError",
+        "A stream input cannot seek; use path, buffer or source to seek",
+      );
+    }
     const requested = clamp(position, 0, this.duration);
     const generation = ++this.seekGeneration;
     const wasPlaying = this._state === RemoteMediaPlayerState.playing;
@@ -364,15 +454,53 @@ class RemoteMediaPlayerImpl implements RemoteMediaPlayer {
   }
 }
 
-function assertSingleSource(options: RemoteMediaPlayerOptions) {
-  const count = [options.path, options.buffer, options.stream].filter(
-    (value) => value != undefined,
-  ).length;
+function toPlaybackSource(options: RemoteMediaPlayerOptions): PlaybackSource {
+  const count = [
+    options.path,
+    options.buffer,
+    options.stream,
+    options.source,
+  ].filter((value) => value != undefined).length;
   if (count !== 1) {
     throw new TypeError(
-      "createRemoteMediaPlayer needs exactly one of path, buffer or stream",
+      "createRemoteMediaPlayer needs exactly one of path, buffer, stream or source",
     );
   }
+  if (options.stream != undefined) {
+    if (options.loop) {
+      throw new TypeError(
+        "loop: true needs an input that can be read again (path, buffer or source), not stream",
+      );
+    }
+    return { sequential: new SequentialMediaSource(options.stream) };
+  }
+  if (options.source != undefined) {
+    const source = options.source;
+    if (
+      typeof source !== "object" ||
+      !Number.isInteger(source.size) ||
+      source.size < 0
+    ) {
+      throw new TypeError(
+        `source.size must be a non-negative integer: ${String(source?.size)}`,
+      );
+    }
+    if (typeof source.read !== "function") {
+      throw new TypeError("source.read must be a function");
+    }
+    return {
+      range: {
+        size: source.size,
+        read: (start, end, readOptions) => source.read(start, end, readOptions),
+        profile: "fileSystem",
+      },
+    };
+  }
+  return toReplayableSource(
+    options as
+      | { path: string }
+      | { buffer: Buffer | ArrayBuffer | ArrayBufferView },
+  );
 }
 
 function clamp(value: number, min: number, max: number) {

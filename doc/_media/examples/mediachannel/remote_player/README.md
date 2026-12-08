@@ -46,6 +46,43 @@ recording stops, so seeking is fast. A recording that was interrupted (or a
 `stream` output) has no Cues; it still plays and seeks, but each seek scans
 the file.
 
+## Play a file from cloud storage (range reads)
+
+`source` plays a file the server does not have locally: the player asks for
+the byte ranges it needs (the header, the index for a seek, the media it
+sends) and keeps at most a 1 MiB cache, so a long recording plays and seeks
+without being downloaded. `end` is exclusive: an HTTP `Range` header is
+`bytes=${start}-${end - 1}` (GCS `createReadStream({ start, end: end - 1 })`,
+S3 `GetObject` with the same `Range`). Returning the response body as a stream
+keeps less in memory than a whole buffer. To try it, replace the `path` input
+in `server.ts` with:
+
+```ts
+const url = "https://storage.example.com/recordings/recorded.webm";
+const head = await fetch(url, { method: "HEAD" });
+const player = await createRemoteMediaPlayer({
+  source: {
+    size: Number(head.headers.get("content-length")),
+    read: async (start, end, { signal }) => {
+      const response = await fetch(url, {
+        headers: { Range: `bytes=${start}-${end - 1}` },
+        signal, // aborted by player.stop()
+      });
+      if (response.status !== 206 || !response.body) {
+        throw new Error(`range ${start}-${end - 1}: HTTP ${response.status}`);
+      }
+      return response.body;
+    },
+  },
+});
+```
+
+A WebM needs Cues reachable from its SeekHead (as written by mediabunny, for
+example) to seek by range reads; otherwise, as for a werift `MediaRecorder`
+recording, the player reads the whole file once to find its duration.
+`stream` input (for example a `fetch` body without `Range`) plays from the
+start only: it cannot seek or loop.
+
 ## Control plane messages (JSON strings on the `"control"` DataChannel)
 
 | Direction      | Message                                                                                                        | When                                            |

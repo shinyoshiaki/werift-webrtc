@@ -1,9 +1,9 @@
 // Internal (its types reference mediabunny): the engine behind
 // createFileMediaPlayer and createRemoteMediaPlayer.
 
-import { readFile } from "fs/promises";
 import {
   BufferSource,
+  CustomSource,
   type EncodedPacket,
   EncodedPacketSink,
   FilePathSource,
@@ -12,6 +12,7 @@ import {
   type InputTrack,
   type InputVideoTrack,
   MP4,
+  ReadableStreamSource,
   WEBM,
 } from "mediabunny";
 import { homedir } from "os";
@@ -19,6 +20,7 @@ import { isAbsolute, resolve } from "path";
 import { Readable } from "stream";
 import { setTimeout as wait } from "timers/promises";
 
+import { createWebRtcDomException } from "../../errors";
 import { Event } from "../../imports/common";
 import { useAV1X, useH264, useOPUS, useVP8, useVP9 } from "../../media/codec";
 import { normalizeCodecMimeType } from "../../media/codecCompatibility";
@@ -33,6 +35,7 @@ import {
   supportedSourceCodecs,
   toSupportedMimeType,
 } from "./packetizer";
+import { toBuffer, toWebStream } from "./spooledFile";
 
 export type UserMediaSource =
   | { path: string; buffer?: never; stream?: never }
@@ -47,9 +50,101 @@ export type UserMediaSource =
       stream: Readable | ReadableStream<Uint8Array>;
     };
 
+/** Bytes of a random-access input (the `source` of createRemoteMediaPlayer, a spooled stream). */
+export interface RangeMediaSource {
+  /** Size of the whole input in bytes. */
+  size: number;
+  /** Bytes `[start, end)`; `signal` aborts when the Input that asked is disposed. */
+  read(
+    start: number,
+    end: number,
+    options: { signal: AbortSignal },
+  ):
+    | Promise<Uint8Array | ReadableStream<Uint8Array> | Readable>
+    | Uint8Array
+    | ReadableStream<Uint8Array>
+    | Readable;
+  /** fileSystem: {@link FILE_CACHE_BYTES}, small aligned prefetch; network: {@link RANGE_CACHE_BYTES}, growing sequential prefetch. */
+  profile: "fileSystem" | "network";
+  /** Called for every Input opened on the source; returns that Input's release. */
+  acquire?: () => () => void;
+}
+
+/**
+ * A stream read once from the start (createRemoteMediaPlayer `stream`): one
+ * Input only, so the engine never reopens it
+ * (tests/nonstandard/remoteMediaPlayerStream.test.ts "seek() rejects with NotSupportedError, loop: true is a TypeError, and play() after ended is an InvalidStateError").
+ */
+export class SequentialMediaSource {
+  private stream?: ReadableStream<Uint8Array>;
+
+  constructor(stream: Readable | ReadableStream<Uint8Array>) {
+    this.stream = stream instanceof Readable ? toWebStream(stream) : stream;
+  }
+
+  /** The stream, once; a second call throws InvalidStateError. */
+  open() {
+    const stream = this.stream;
+    if (!stream) {
+      throw createWebRtcDomException(
+        "InvalidStateError",
+        "A stream input can be read only once from the start; use path, buffer or source to play it again",
+      );
+    }
+    this.stream = undefined;
+    return stream;
+  }
+}
+
+/** Inputs that can be opened again (loop, replay, replaceSource). */
 export type ReplayableUserMediaSource =
-  | { path: string; buffer?: never }
-  | { path?: never; buffer: Buffer };
+  | { path: string; buffer?: never; range?: never; sequential?: never }
+  | { path?: never; buffer: Buffer; range?: never; sequential?: never }
+  | {
+      path?: never;
+      buffer?: never;
+      range: RangeMediaSource;
+      sequential?: never;
+    };
+
+/** Every input of the engine; `sequential` only for createRemoteMediaPlayer. */
+export type PlaybackSource =
+  | ReplayableUserMediaSource
+  | {
+      path?: never;
+      buffer?: never;
+      range?: never;
+      sequential: SequentialMediaSource;
+    };
+
+/*
+ * Cache bounds (bytes kept per open Input), measured with 3 s files of 64 KiB
+ * frames (about 15 Mbps): faststart / moov-at-end / fragmented MP4 (H.264 +
+ * Opus, and video only with a key frame every 10 frames) and WebM (VP8 + Opus,
+ * key frames every 1 s and 3 s), played, sought, paused and resumed while each
+ * bound was halved (tests/nonstandard/fileInputMemory.test.ts "%s: GC'd arrayBuffers stay under the cache bound while a 256 MiB file plays").
+ */
+
+/**
+ * `path` and a spooled stream (FilePathSource / CustomSource, `fileSystem`
+ * prefetch). They read again what they dropped, so a small cache cannot fail:
+ * down to 32 KiB nothing was late and no byte was read twice. 1 MiB keeps the
+ * 64 KiB-aligned prefetch windows of both read workers and nearby seeks
+ * (mediabunny's default is 8 MiB).
+ */
+export const FILE_CACHE_BYTES = 2 ** 20;
+/** `source` (range reads, `fileSystem` prefetch, see {@link FILE_CACHE_BYTES}): the same measurement. */
+export const RANGE_CACHE_BYTES = 2 ** 20;
+/**
+ * How far behind the furthest read a `stream` keeps its bytes: audio / video
+ * interleaving, mediabunny's 1 s packet queue per track, an MP4 chunk or
+ * fragment, and the look for the next key frame on resume must fit. At 15 Mbps
+ * 6 MiB was the smallest that never failed (4 MiB failed a resume before a
+ * 3 s key frame interval); this is about twice that (mediabunny's default is
+ * 32 MiB). Higher bit rates or longer key frame intervals need more: use
+ * `path` / `source` for those.
+ */
+export const SEQUENTIAL_CACHE_BYTES = 16 * 2 ** 20;
 
 export type PlaybackKind = "audio" | "video";
 
@@ -122,7 +217,7 @@ export interface PlaybackRun {
 }
 
 export interface PlaybackEngineOptions {
-  source: ReplayableUserMediaSource;
+  source: PlaybackSource;
   session: PlaybackSession;
   streamId: string;
   loop: boolean;
@@ -146,7 +241,9 @@ export class PlaybackEngine {
   /** @internal */
   running?: Promise<void>;
 
-  private source: ReplayableUserMediaSource;
+  private source: PlaybackSource;
+  /** Read once from the start: resume goes forward, never back (see {@link planForward}). */
+  readonly sequential: boolean;
   private readonly loop: boolean;
   private readonly timeline: PlaybackTimeline;
   private readonly keepSessionOnEnd: boolean;
@@ -157,6 +254,7 @@ export class PlaybackEngine {
 
   constructor(options: PlaybackEngineOptions) {
     this.source = options.source;
+    this.sequential = options.source.sequential != undefined;
     this.loop = options.loop;
     this.streamId = options.streamId;
     this.timeline = options.timeline;
@@ -178,12 +276,39 @@ export class PlaybackEngine {
     return this.running != undefined;
   }
 
-  /** Seconds, from the packets (tests/nonstandard/remoteMediaPlayer.test.ts "seeks in %s"). */
+  /**
+   * Seconds, from the packets (tests/nonstandard/remoteMediaPlayer.test.ts "seeks in %s");
+   * a sequential input does not read its end for it: the metadata value or
+   * Infinity (tests/nonstandard/remoteMediaPlayerStream.test.ts "duration is the metadata value or Infinity, and the stream end keeps currentTime where playback ended").
+   */
   async duration() {
     const session = await this.getOrCreateSession();
     const tracks = session.playbackTracks.map(({ inputTrack }) => inputTrack);
+    if (this.sequential) {
+      const end = await session.input.getDurationFromMetadata(tracks);
+      return end == undefined
+        ? Number.POSITIVE_INFINITY
+        : Math.max(0, end - session.mediaStartTimestamp);
+    }
     const end = await session.input.computeDuration(tracks);
     return Math.max(0, end - session.mediaStartTimestamp);
+  }
+
+  /**
+   * Read the first packet of every track: a sequential input whose media lies
+   * behind what its cache keeps (an MP4 whose moov follows a large mdat)
+   * fails here, at creation, instead of at the first play()
+   * (tests/nonstandard/remoteMediaPlayerStream.test.ts "an MP4 whose moov follows a large mdat rejects with an error that suggests path, buffer or source").
+   */
+  async readFirstPackets() {
+    const session = await this.getOrCreateSession();
+    try {
+      for (const runner of session.runners) {
+        await runner.sink.getFirstPacket();
+      }
+    } catch (error) {
+      throw describeReadError(error);
+    }
   }
 
   /** Start point for `position` (seconds from the media start), see {@link planSegment}. */
@@ -242,7 +367,7 @@ export class PlaybackEngine {
         if (abortController.signal.aborted) {
           return;
         }
-        this.onError.execute(toError(error));
+        this.onError.execute(describeReadError(error));
         if (run.startupPending) {
           throw error;
         }
@@ -288,7 +413,9 @@ export class PlaybackEngine {
     }
     this.stopped = true;
     this.abortController?.abort();
-    if (!this.running && this.session) {
+    // Now, not when the run ends: reads in flight are aborted at once
+    // (tests/nonstandard/remoteMediaPlayerSource.test.ts "stop() aborts the signal of a read in flight; a read that fails rejects the creation, or pauses with onError while playing, without an unhandled rejection").
+    if (this.session) {
       this.disposeSession(this.session);
     }
   }
@@ -326,11 +453,18 @@ export class PlaybackEngine {
     }
     // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "live replace to a source with more kinds: the kind only the new source has is ignored and the live track keeps playing the new source"
     const existing = buildExistingTrackMap(this.audio, this.video);
-    const session = await openPlaybackSession(source, this.streamId, {
-      existingTracks: existing,
-      existingKindsOnly: true,
-      allowEmpty: validate != undefined,
-    });
+    // An abort rejects at once, not when the open (file I/O) ends; a session
+    // opened after it is disposed
+    // (tests/nonstandard/polyfillMp4WebmReplaceSourceRaces.test.ts "%s while %s: settles as expected, live tracks get RTP and the register serves what the engine plays").
+    const session = await rejectOnAbort(
+      openPlaybackSession(source, this.streamId, {
+        existingTracks: existing,
+        existingKindsOnly: true,
+        allowEmpty: validate != undefined,
+      }),
+      signal,
+      (late) => late.input.dispose(),
+    );
 
     try {
       signal?.throwIfAborted();
@@ -384,10 +518,12 @@ export class PlaybackEngine {
     do {
       const plan =
         given ??
-        (await this.planSegment(
-          session,
-          position != undefined && position <= 0 ? undefined : position,
-        ));
+        (this.sequential && this.segmentsStarted > 0
+          ? await this.planForward(session)
+          : await this.planSegment(
+              session,
+              position != undefined && position <= 0 ? undefined : position,
+            ));
       given = undefined;
       if (abortController.signal.aborted) {
         return;
@@ -478,6 +614,9 @@ export class PlaybackEngine {
    * tests/nonstandard/remoteMediaPlayer.test.ts "an audio packet straddling the end of the video: a seek past the video end %s plays from the reported actual, not from a new lookup of it (no old key frame, no ended video)";
    * tests/nonstandard/remoteMediaPlayer.test.ts "the last audio packet straddles the end of the video: a seek inside it after the video end starts from that audio packet and sends no video";
    * tests/nonstandard/remoteMediaPlayer.test.ts "video shorter than audio (MP4, the last audio packet has a duration): a seek inside the last audio packet starts from it, and a seek to the very end follows the key frame rule".
+   * It reads the last video packet, so a sequential input never gets here:
+   * its first segment starts from undefined and the next ones from {@link planForward}
+   * (tests/nonstandard/remoteMediaPlayerStream.test.ts "%s: reads the header (and the first fragment) at creation, and while playing no further than about two seconds past the sent position").
    */
   private async audioLeadPacket(
     session: PlaybackSession,
@@ -511,6 +650,58 @@ export class PlaybackEngine {
         ? covering
         : ((await audioSink.getNextPacket(covering)) ?? covering);
     return audioGoesOn(audioSink, lead, target);
+  }
+
+  /**
+   * Resume of a sequential input: the video from its next key frame after the
+   * last sent one, the audio from its first packet at or after that key frame
+   * (after the last sent one), reading only forward
+   * (tests/nonstandard/remoteMediaPlayerStream.test.ts "pause() → play() resumes at the next key frame with continuous seq / timestamp, and nothing is read while paused").
+   */
+  private async planForward(session: PlaybackSession): Promise<SegmentPlan> {
+    const start = session.mediaStartTimestamp;
+    const startPackets: (EncodedPacket | null | undefined)[] =
+      session.runners.map(() => null);
+    const videoIndex = session.runners.findIndex(
+      (runner) => runner.track.kind === "video",
+    );
+    const audioIndex = session.runners.findIndex(
+      (runner) => runner.track.kind !== "video",
+    );
+    let origin: number | undefined;
+    if (videoIndex >= 0) {
+      const runner = session.runners[videoIndex];
+      const options = { verifyKeyPackets: true };
+      const key = runner.lastPacket
+        ? await runner.sink.getNextKeyPacket(runner.lastPacket, options)
+        : await runner.sink.getFirstKeyPacket(options);
+      startPackets[videoIndex] = key;
+      origin = key?.timestamp;
+    }
+    if (audioIndex >= 0) {
+      const runner = session.runners[audioIndex];
+      let packet = runner.lastPacket
+        ? await runner.sink.getNextPacket(runner.lastPacket)
+        : await runner.sink.getFirstPacket();
+      while (
+        packet &&
+        origin != undefined &&
+        packet.timestamp + SEEK_TOLERANCE_SECONDS < origin
+      ) {
+        packet = await runner.sink.getNextPacket(packet);
+      }
+      startPackets[audioIndex] = packet;
+      if (origin == undefined && packet) {
+        origin = packet.timestamp;
+      }
+    }
+    const mediaOrigin = origin ?? start;
+    return {
+      startPackets,
+      mediaOrigin,
+      position: Math.max(0, mediaOrigin - start),
+      session,
+    };
   }
 
   private async planSegment(
@@ -635,6 +826,8 @@ export class PlaybackEngine {
 
 export class TrackPlaybackRunner {
   readonly sink: EncodedPacketSink;
+  /** The last packet written as RTP (where a sequential input resumes). */
+  lastPacket?: EncodedPacket;
   private readonly props: PlaybackTrack & { mediaStartTimestamp: number };
 
   constructor(props: PlaybackTrack & { mediaStartTimestamp: number }) {
@@ -717,6 +910,7 @@ export class TrackPlaybackRunner {
         for (const rtpPacket of packets) {
           this.props.track.writeRtp(rtpPacket);
         }
+        this.lastPacket = packet;
       }
     } catch (error) {
       if (signal.aborted || isAbortError(error)) {
@@ -800,12 +994,11 @@ export function assertPlaybackCodec(
 
 /** Open `source` and pick its playback tracks; `existingTracks` are re-bound to it. */
 export async function openPlaybackSession(
-  source: ReplayableUserMediaSource,
+  source: PlaybackSource,
   streamId: string,
   {
     existingTracks,
     existingKindsOnly = false,
-    seekable = false,
     allowEmpty = false,
   }: {
     /** tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "a new source without any live kind rejects with NotFoundError and keeps playing" */
@@ -813,11 +1006,10 @@ export async function openPlaybackSession(
     existingTracks?: Partial<Record<PlaybackKind, MediaStreamTrack>>;
     /** tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "live replace to a source with more kinds: the kind only the new source has is ignored and the live track keeps playing the new source" */
     existingKindsOnly?: boolean;
-    /** Read `path` on demand instead of loading the whole file. */
-    seekable?: boolean;
   } = {},
 ): Promise<PlaybackSession> {
-  const input = await createInput(source, seekable);
+  // Synchronous: a range source is acquired in the caller's turn.
+  const input = createInput(source);
   try {
     if (!(await input.canRead())) {
       throw new Error("Only MP4 and WebM file playback is supported");
@@ -853,7 +1045,7 @@ export async function openPlaybackSession(
     };
   } catch (error) {
     input.dispose();
-    throw error;
+    throw describeReadError(error);
   }
 }
 
@@ -988,46 +1180,86 @@ async function requireSupportedCodec(inputTrack: InputTrack) {
   );
 }
 
-export async function createReplayableSource(
-  options: UserMediaSource,
-): Promise<ReplayableUserMediaSource> {
-  if (typeof options.path === "string") {
+/** `path` / `buffer` of the public options (a buffer is shared, not copied). */
+export function toReplayableSource(
+  options:
+    | { path: string }
+    | { buffer: Buffer | ArrayBuffer | ArrayBufferView },
+): ReplayableUserMediaSource {
+  if ("path" in options && typeof options.path === "string") {
     return { path: options.path };
   }
-
-  const buffer =
-    options.buffer != undefined
-      ? toBuffer(options.buffer)
-      : await readStreamToBuffer(options.stream);
-
-  return { buffer };
+  return { buffer: toBuffer((options as { buffer: Buffer }).buffer) };
 }
 
-async function createInput(
-  options: ReplayableUserMediaSource,
-  seekable: boolean,
-) {
-  if (typeof options.path === "string") {
-    const path = resolveUserMediaPath(options.path);
-    if (seekable) {
-      return new Input({
-        source: new FilePathSource(path, {
-          handleUnhandledError: () => undefined,
-        }),
-        formats: [MP4, WEBM],
-      });
-    }
-    const buffer = await readFile(path);
+const MEDIA_FORMATS = [MP4, WEBM];
+const ignoreUnhandledError = () => undefined;
+
+/**
+ * One Input per open, reading only what the demuxer asks for (and the
+ * source's bounded cache): tests/nonstandard/fileInputMemory.test.ts "%s: GC'd arrayBuffers stay under the cache bound while a 256 MiB file plays".
+ */
+function createInput(source: PlaybackSource): Input {
+  if (typeof source.path === "string") {
     return new Input({
-      source: new BufferSource(buffer),
-      formats: [MP4, WEBM],
+      source: new FilePathSource(resolveUserMediaPath(source.path), {
+        maxCacheSize: FILE_CACHE_BYTES,
+        handleUnhandledError: ignoreUnhandledError,
+      }),
+      formats: MEDIA_FORMATS,
     });
   }
-
+  if (source.buffer != undefined) {
+    return new Input({
+      source: new BufferSource(source.buffer),
+      formats: MEDIA_FORMATS,
+    });
+  }
+  if (source.range != undefined) {
+    return createRangeInput(source.range);
+  }
   return new Input({
-    source: new BufferSource(options.buffer),
-    formats: [MP4, WEBM],
+    source: new ReadableStreamSource(source.sequential.open(), {
+      maxCacheSize: SEQUENTIAL_CACHE_BYTES,
+      handleUnhandledError: ignoreUnhandledError,
+    }),
+    formats: MEDIA_FORMATS,
   });
+}
+
+/**
+ * A CustomSource of its own per Input, with its own AbortController: the
+ * dispose of an old Input never stops a newer one
+ * (tests/nonstandard/remoteMediaPlayerSource.test.ts "stop() aborts the signal of a read in flight; a read that fails rejects the creation, or pauses with onError while playing, without an unhandled rejection").
+ */
+function createRangeInput(range: RangeMediaSource) {
+  const release = range.acquire?.();
+  const controller = new AbortController();
+  try {
+    return new Input({
+      source: new CustomSource({
+        getSize: () => range.size,
+        read: async (start, end) => {
+          const data = await range.read(start, end, {
+            signal: controller.signal,
+          });
+          return data instanceof Readable ? toWebStream(data) : data;
+        },
+        dispose: () => {
+          controller.abort();
+          release?.();
+        },
+        maxCacheSize:
+          range.profile === "network" ? RANGE_CACHE_BYTES : FILE_CACHE_BYTES,
+        prefetchProfile: range.profile,
+        handleUnhandledError: ignoreUnhandledError,
+      }),
+      formats: MEDIA_FORMATS,
+    });
+  } catch (error) {
+    release?.();
+    throw error;
+  }
 }
 
 export function resolveUserMediaPath(path: string) {
@@ -1038,51 +1270,6 @@ export function resolveUserMediaPath(path: string) {
     return resolve(homedir(), path.slice(2));
   }
   return isAbsolute(path) ? path : resolve(path);
-}
-
-async function readStreamToBuffer(
-  stream: Readable | ReadableStream<Uint8Array>,
-) {
-  const chunks: Buffer[] = [];
-
-  if (stream instanceof Readable) {
-    for await (const chunk of stream) {
-      chunks.push(toBuffer(chunk));
-    }
-    return Buffer.concat(chunks);
-  }
-
-  const reader = stream.getReader();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      if (value) {
-        chunks.push(
-          Buffer.from(value.buffer, value.byteOffset, value.byteLength),
-        );
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  return Buffer.concat(chunks);
-}
-
-function toBuffer(value: Buffer | ArrayBuffer | ArrayBufferView | string) {
-  if (Buffer.isBuffer(value)) {
-    return value;
-  }
-  if (typeof value === "string") {
-    return Buffer.from(value);
-  }
-  if (ArrayBuffer.isView(value)) {
-    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-  }
-  return Buffer.from(new Uint8Array(value));
 }
 
 export function buildExistingTrackMap(
@@ -1297,6 +1484,24 @@ export function toError(error: unknown) {
   return error instanceof Error ? error : new Error(String(error));
 }
 
+/**
+ * A `stream` read that needs bytes the sequential cache has dropped becomes
+ * an error that names the inputs that can read it
+ * (tests/nonstandard/remoteMediaPlayerStream.test.ts "an MP4 whose moov follows a large mdat rejects with an error that suggests path, buffer or source").
+ */
+export function describeReadError(error: unknown) {
+  const cause = toError(error);
+  if (!cause.message.includes("already-evicted")) {
+    return cause;
+  }
+  return new Error(
+    "A stream input is read once from the start, and this file needs bytes it has already dropped " +
+      "(an MP4 whose moov is at the end, or key frames / tracks farther apart than the stream cache): " +
+      "use path, buffer or source instead",
+    { cause },
+  );
+}
+
 function toDescriptionBuffer(
   decoderDescription: ArrayBufferLike | ArrayBufferView<ArrayBufferLike>,
 ) {
@@ -1309,6 +1514,38 @@ function toDescriptionBuffer(
   }
 
   return Buffer.from(decoderDescription);
+}
+
+/** `promise`, or `signal.reason` as soon as it aborts (`onLate` gets a value that arrives after that). */
+function rejectOnAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onLate: (value: T) => void,
+): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  return new Promise<T>((resolveValue, rejectValue) => {
+    const onAbort = () => {
+      rejectValue(signal.reason);
+      promise.then(onLate, () => undefined);
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolveValue(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        rejectValue(error);
+      },
+    );
+  });
 }
 
 function createDeferred<T>() {
