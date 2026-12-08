@@ -3,7 +3,7 @@ import {
   HandshakeVerificationError,
 } from "./cipher/signature12";
 import { SessionType } from "./cipher/suites/abstract";
-import { DTLS12_MAX_RECORD_SEQUENCE } from "./context/dtls";
+import { DTLS12_MAX_RECORD_SEQUENCE, DtlsContext } from "./context/dtls";
 import { Dtls13Connection } from "./engine/v1_3/connection";
 import { commitClientHelloToAssociation } from "./flight/server/commitClientHello";
 import { flight2 } from "./flight/server/flight2";
@@ -17,10 +17,11 @@ import {
 import { SupportedVersions } from "./handshake/extensions/supportedVersions";
 import { ClientHello } from "./handshake/message/client/hello";
 import { isStandardHandshakeValidation } from "./handshake/validation";
-import type { Address, DatagramRxMeta } from "./imports/common";
-import { debug } from "./imports/common";
+import type { Address, DatagramRxMeta, Transport } from "./imports/common";
+import { debug, EventDisposer } from "./imports/common";
 import { AlertDesc, ContentType } from "./record/const";
-import type { FragmentedHandshake } from "./record/message/fragment";
+import { FragmentedHandshake } from "./record/message/fragment";
+import type { DtlsPlaintext } from "./record/message/plaintext";
 import { serializePlaintextRecord } from "./record/v1_3/record";
 import type { DtlsInternalOptions } from "./socket";
 import { DtlsSocket, type Options } from "./socket";
@@ -33,6 +34,30 @@ import {
 } from "./version";
 
 const log = debug("werift-dtls : packages/dtls/src/server.ts : log");
+
+/** Default {@link Options.peerRestartTimeoutMs}. */
+const DEFAULT_PEER_RESTART_TIMEOUT_MS = 30_000;
+
+/**
+ * A DTLS 1.2 handshake the connected peer started on the same transport
+ * (RFC 6347 §4.2.8), run by a separate server until it completed.
+ */
+type PeerRestart = {
+  socket: DtlsServer;
+  /** ClientHello.random of the handshake: a copy is a retransmission. */
+  clientRandom: Buffer;
+  /** Carrier generation it started in; another generation drops it. */
+  rxGeneration?: number;
+  timer: ReturnType<typeof globalThis.setTimeout>;
+  subscriptions: EventDisposer;
+};
+
+const clientRandomOf = (clientHello: ClientHello) => {
+  const random = Buffer.alloc(4 + clientHello.random.random_bytes.length);
+  random.writeUInt32BE(clientHello.random.gmt_unix_time >>> 0, 0);
+  clientHello.random.random_bytes.copy(random, 4);
+  return random;
+};
 
 /**
  * Capture ClientHello source from UdpTransport.rinfo (set on last datagram)
@@ -245,6 +270,291 @@ export class DtlsServer extends DtlsSocket {
       : peerKeyFromAddr(addr);
   }
 
+  /** Cookie peer key of the ClientHello that started the current association. */
+  private associationPeerKey?: string;
+  /** The pending peer-restart successor handshake (at most one). */
+  private peerRestart?: PeerRestart;
+  /**
+   * Epoch-0 context for the stateless HelloVerifyRequest answering a peer
+   * restart: the connected association's DtlsContext (epoch 1, counters)
+   * stays untouched. Its cookie secret is shared with the successor.
+   */
+  private peerRestartHello?: DtlsContext;
+
+  private acceptsPeerRestart(): boolean {
+    return (
+      this.options.acceptPeerRestart !== false &&
+      this.connected &&
+      !this.associationTornDown &&
+      !this.terminated &&
+      !this.isDtls13
+    );
+  }
+
+  /**
+   * @internal Route the records of a connected peer's new handshake (RFC 6347 §4.2.8):
+   * an epoch-0 ClientHello is answered with a HelloVerifyRequest or, with a
+   * valid cookie, starts / feeds the successor; other epoch-0 records and the
+   * records that authenticate under the successor's keys go to the successor.
+   * Everything else stays with the connected association.
+   * @see tests/e2e/self12_post_hs_epoch0_handshake.test.ts "a ClientHello without a cookie after connect is answered with a HelloVerifyRequest only"
+   */
+  protected routeLegacy12PeerRestartRecord(
+    packet: DtlsPlaintext,
+    peer: Address | undefined,
+    meta: DatagramRxMeta | undefined,
+  ): boolean {
+    if (!this.acceptsPeerRestart()) return false;
+    const restart = this.currentPeerRestart();
+    const { epoch, contentType } = packet.recordLayerHeader;
+    if (epoch === 0) {
+      if (contentType === ContentType.handshake) {
+        const clientHello = this.findClientHello(packet);
+        if (clientHello) {
+          this.handlePeerRestartClientHello(clientHello, packet, peer, meta);
+          return true;
+        }
+      } else if (
+        contentType !== ContentType.changeCipherSpec &&
+        contentType !== ContentType.alert
+      ) {
+        return false;
+      }
+      if (!restart) return false;
+      this.forwardToPeerRestart(restart, packet, peer, meta);
+      return true;
+    }
+    if (!restart || !restart.socket.decryptsLegacy12Record(packet)) {
+      return false;
+    }
+    this.forwardToPeerRestart(restart, packet, peer, meta);
+    return true;
+  }
+
+  /** The epoch-0 ClientHello of `packet`, `null` when it has none. */
+  private findClientHello(packet: DtlsPlaintext): FragmentedHandshake | null {
+    try {
+      for (let start = 0; start < packet.fragment.length; ) {
+        const handshake = FragmentedHandshake.deSerialize(
+          packet.fragment.subarray(start),
+        );
+        start += 12 + handshake.fragment_length;
+        if (handshake.msg_type === HandshakeType.client_hello_1) {
+          return handshake;
+        }
+      }
+    } catch {
+      // A malformed record is dropped by the connected association.
+    }
+    return null;
+  }
+
+  private handlePeerRestartClientHello(
+    handshake: FragmentedHandshake,
+    packet: DtlsPlaintext,
+    peer: Address | undefined,
+    meta: DatagramRxMeta | undefined,
+  ) {
+    // A ClientHello is never fragmented (UNFRAGMENTED_HANDSHAKES).
+    if (
+      handshake.fragment_offset !== 0 ||
+      handshake.fragment_length !== handshake.length
+    ) {
+      log(this.dtls.sessionId, "peer restart: drop a fragmented ClientHello");
+      return;
+    }
+    let clientHello: ClientHello;
+    try {
+      clientHello = ClientHello.deSerialize(handshake.fragment);
+    } catch (error) {
+      log(this.dtls.sessionId, "peer restart: drop a malformed ClientHello");
+      return;
+    }
+    // Only a DTLS 1.2 association restarts (DTLS 1.3 is out of scope).
+    if (this.selectVersionFromClientHello(clientHello) !== DtlsVersion.V1_2) {
+      log(
+        this.dtls.sessionId,
+        "peer restart: ignore a non-DTLS 1.2 ClientHello",
+      );
+      return;
+    }
+    // The restart comes from the association's peer (a pinned address is
+    // already enforced before parsing; this also covers "unpinned").
+    const peerKey = this.cookiePeerKey(peer);
+    if (
+      this.associationPeerKey !== undefined &&
+      peerKey !== this.associationPeerKey
+    ) {
+      log(
+        this.dtls.sessionId,
+        "peer restart: ignore a ClientHello from another peer",
+        peerKey,
+      );
+      return;
+    }
+    const recordSequence = packet.recordLayerHeader.sequenceNumber;
+    const hello = (this.peerRestartHello ??= new DtlsContext(
+      this.options,
+      this.sessionType,
+    ));
+    const chBody = clientHello.serialize();
+    if (
+      clientHello.cookie.length === 0 ||
+      !verifyDtls12HelloVerifyCookie(
+        hello.cookieSecret,
+        clientHello.cookie,
+        peerKey,
+        chBody,
+      )
+    ) {
+      // Stateless: nothing of the connected association changes (no record
+      // number is used either, the ClientHello's is echoed).
+      log(this.dtls.sessionId, "peer restart: send HelloVerifyRequest");
+      const shape = ClientHello.deSerialize(chBody);
+      shape.cookie = Buffer.alloc(0);
+      flight2(this.transport, hello)(
+        shape,
+        peer,
+        handshake.message_seq,
+        peerKey,
+        recordSequence,
+      );
+      return;
+    }
+    const clientRandom = clientRandomOf(clientHello);
+    let restart = this.currentPeerRestart();
+    if (!restart || !restart.clientRandom.equals(clientRandom)) {
+      if (restart) this.discardPeerRestart(restart, "replaced");
+      restart = this.startPeerRestart(clientRandom, hello.cookieSecret);
+    }
+    this.forwardToPeerRestart(restart, packet, peer, meta);
+  }
+
+  /** The pending successor, unless the carrier generation changed since it started. */
+  private currentPeerRestart(): PeerRestart | undefined {
+    const restart = this.peerRestart;
+    if (!restart) return undefined;
+    if (this.legacy12RxGenerationProvider?.() !== restart.rxGeneration) {
+      this.discardPeerRestart(restart, "carrier generation changed");
+      return undefined;
+    }
+    return restart;
+  }
+
+  private startPeerRestart(
+    clientRandom: Buffer,
+    cookieSecret: Buffer,
+  ): PeerRestart {
+    const parentTransport = this.transport;
+    const parentSocket = parentTransport.socket as Transport & {
+      rinfo?: unknown;
+      peerAuthenticated?: boolean;
+    };
+    // The successor sends through this association's transport and receives
+    // only what routeLegacy12PeerRestartRecord forwards; closing it (after a
+    // successor failure) never closes the shared transport.
+    const transport: Transport & { rinfo?: unknown } = {
+      type: parentSocket.type,
+      get address() {
+        return parentSocket.address;
+      },
+      closed: false,
+      onData: () => {},
+      send: (data, addr, options) =>
+        parentSocket.send(data, addr ?? parentTransport.pinnedPeer, options),
+      close: async () => {
+        transport.closed = true;
+      },
+      peerAuthenticated: parentSocket.peerAuthenticated,
+      get rinfo() {
+        return parentSocket.rinfo;
+      },
+    };
+    const options: DtlsInternalOptions = {
+      ...this.options,
+      transport,
+      peerIdentityMode: this.peerIdentityMode,
+      handshakeCarrier: undefined,
+      legacy12CookieSecret: cookieSecret,
+      acceptPeerRestart: false,
+    };
+    const socket = new DtlsServer(options as Options);
+    socket.setExpectedRxGeneration(this.legacy12RxGenerationProvider);
+    const subscriptions = new EventDisposer();
+    const restart: PeerRestart = {
+      socket,
+      clientRandom,
+      rxGeneration: this.legacy12RxGenerationProvider?.(),
+      subscriptions,
+      timer: globalThis.setTimeout(
+        () => this.discardPeerRestart(restart, "timeout"),
+        this.options.peerRestartTimeoutMs ?? DEFAULT_PEER_RESTART_TIMEOUT_MS,
+      ),
+    };
+    restart.timer.unref?.();
+    socket.onConnect
+      .subscribe(() => this.completePeerRestart(restart))
+      .disposer(subscriptions);
+    socket.onError
+      .subscribe((error) => this.discardPeerRestart(restart, error.message))
+      .disposer(subscriptions);
+    socket.onClose
+      .subscribe(() => this.discardPeerRestart(restart, "closed"))
+      .disposer(subscriptions);
+    this.peerRestart = restart;
+    log(this.dtls.sessionId, "peer restart: successor handshake started");
+    return restart;
+  }
+
+  private forwardToPeerRestart(
+    restart: PeerRestart,
+    packet: DtlsPlaintext,
+    peer: Address | undefined,
+    meta: DatagramRxMeta | undefined,
+  ) {
+    restart.socket.udpOnMessage(packet.serialize(), peer, meta);
+  }
+
+  /**
+   * The successor's handshake completed with every check of a first
+   * handshake: switch to its association and drop the old one.
+   * @see tests/e2e/self12_post_hs_epoch0_handshake.test.ts "a peer that restarts its DTLS 1.2 association with the same certificate is switched to the new keys"
+   */
+  private completePeerRestart(restart: PeerRestart) {
+    if (this.peerRestart !== restart) return;
+    if (!this.acceptsPeerRestart()) {
+      this.discardPeerRestart(restart, "association ended");
+      return;
+    }
+    this.peerRestart = undefined;
+    globalThis.clearTimeout(restart.timer);
+    restart.subscriptions.dispose();
+    const successor = restart.socket;
+    this.flight6 = successor.flight6;
+    this.associationPeerKey = successor.associationPeerKey;
+    this.adoptLegacy12Association(successor);
+    log(this.dtls.sessionId, "peer restart: switched to the new association");
+    this.notify(this.onPeerRestart);
+    this.flushLegacy12EarlyAppData();
+  }
+
+  /** Drop a successor; the connected association is not touched. */
+  private discardPeerRestart(restart: PeerRestart, reason: string) {
+    if (this.peerRestart !== restart) return;
+    this.peerRestart = undefined;
+    globalThis.clearTimeout(restart.timer);
+    restart.subscriptions.dispose();
+    restart.socket.retireLegacy12Successor(false);
+    log(this.dtls.sessionId, "peer restart: successor dropped", reason);
+  }
+
+  /** @internal */
+  protected releaseLegacy12PeerRestart(): void {
+    if (this.peerRestart) {
+      this.discardPeerRestart(this.peerRestart, "association ended or reset");
+    }
+  }
+
   private handleHandshakes = async (
     assembled: FragmentedHandshake[],
     peer?: Address,
@@ -291,14 +601,14 @@ export class DtlsServer extends DtlsSocket {
         // flight1,3
         case HandshakeType.client_hello_1:
           {
-            // Wire-initiated renegotiation is not supported after connect.
-            // Unauthenticated epoch-0 ClientHello is already dropped in
-            // handleUdpDatagram; defense in depth if an authenticated path ever
-            // delivers a late CH.
+            // A ClientHello after connect is a peer restart, handled by
+            // routeLegacy12PeerRestartRecord before it reaches this
+            // association (RFC 6347 §4.2.8); this association never resets
+            // for it. Defense in depth if any path still delivers one.
             if (this.connected || this.associationTornDown) {
               log(
                 this.dtls.sessionId,
-                "ignore ClientHello after connected (no wire renegotiation)",
+                "ignore ClientHello after connected (peer restart runs apart)",
               );
               return;
             }
@@ -466,6 +776,7 @@ export class DtlsServer extends DtlsSocket {
               }
               this.dtls.clientHelloCommitted = true;
               this.dtls.cookie = Buffer.from(clientHello.cookie);
+              this.associationPeerKey = peerKey;
               // Continue above the echoed ClientHello number (as OpenSSL), if
               // it leaves 48-bit room.
               // Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie ClientHello with the largest record number does not move the server's counters"

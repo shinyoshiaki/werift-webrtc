@@ -968,3 +968,80 @@ export const captureServerFlight4 = (
     },
   };
 };
+
+/**
+ * Peer restart on the same transport (RFC 6347 §4.2.8): a new DtlsClient that
+ * sends from the pair client's address and receives everything sent to it,
+ * while the old client keeps its association. `options` override the RSA
+ * fixture certificate of {@link createDtlsPair}.
+ */
+export const createRestartingDtlsClient = (
+  pair: ReturnType<typeof createDtlsPair>,
+  options: Partial<Options> = {},
+) => {
+  const transport = new PairedTransport();
+  transport.address = pair.clientTransport.address;
+  transport.peer = pair.serverTransport;
+  const deliverToOldClient = pair.clientTransport.onData;
+  pair.clientTransport.onData = (data, addr) => {
+    deliverToOldClient(data, addr);
+    transport.onData(data, addr);
+  };
+  const client = new DtlsClient({
+    transport,
+    cert: certPem,
+    key: keyPem,
+    signatureHash: {
+      hash: HashAlgorithm.sha256_4,
+      signature: SignatureAlgorithm.rsa_1,
+    },
+    ...options,
+  });
+  const seen = {
+    connected: false,
+    errors: [] as Error[],
+    data: [] as Buffer[],
+  };
+  client.onConnect.subscribe(() => {
+    seen.connected = true;
+  });
+  client.onError.subscribe((e) => seen.errors.push(e));
+  client.onData.subscribe((d) => seen.data.push(d));
+  return { client, transport, seen };
+};
+
+/** Connected pair plus a counter of the server's onPeerRestart / onConnect / onClose events. */
+export const connectObservedDtlsPair = async (
+  options: Parameters<typeof createDtlsPair>[0] = {},
+) => {
+  const pair = createDtlsPair(options);
+  const seen = observeDtlsPair(pair);
+  await connectDtlsPair(pair);
+  const events = { peerRestarts: 0, serverConnects: 0, serverCloses: 0 };
+  pair.server.onPeerRestart.subscribe(() => events.peerRestarts++);
+  pair.server.onConnect.subscribe(() => events.serverConnects++);
+  pair.server.onClose.subscribe(() => events.serverCloses++);
+  return { pair, seen, events };
+};
+
+/** The server's epoch-1 application data still flows to the old client and back. */
+export const expectOldAssociationWorks = async (
+  pair: ReturnType<typeof createDtlsPair>,
+  seen: ReturnType<typeof observeDtlsPair>,
+  label: string,
+) => {
+  const serverBefore = seen.serverData.length;
+  const clientBefore = seen.clientData.length;
+  await pair.client.send(Buffer.from(`${label}-from-client`));
+  await pair.server.send(Buffer.from(`${label}-from-server`));
+  await waitUntil(
+    () =>
+      seen.serverData.length > serverBefore &&
+      seen.clientData.length > clientBefore,
+    2000,
+  );
+  return {
+    server: seen.serverData.slice(serverBefore).map(String),
+    client: seen.clientData.slice(clientBefore).map(String),
+  };
+};
