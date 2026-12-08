@@ -362,9 +362,10 @@ export class Connection implements IceConnection {
     onResponse: (response, addr, pair, generation) =>
       this.consumeSpedStun(response, addr, pair.protocol, pair, generation),
     failover: {
-      enabled: () => this.failoverEnabled(),
+      enabled: () => this.linkMonitorEnabled(),
       liveness: (pair) => this.failover.livenessOf(pair),
       thresholds: () => this.failoverThresholds,
+      shortenBySilence: () => this.failoverEnabled(),
       responded: (pair) => {
         this.failover.responded(pair);
         this.onLinkChanged();
@@ -3102,6 +3103,8 @@ export class Connection implements IceConnection {
 
         pair.responsesReceived++;
         this.failover.responded(pair);
+        // Test: tests/ice/link-monitor.test.ts "a connectivity check of the selected pair answered while disconnected ($name) restores connected at once, before the next consent check"
+        if (pair.id === this.nominated?.id) this.onLinkChanged();
 
         // Calculate RTT
         const endTime = performance.now();
@@ -3914,6 +3917,16 @@ export class Connection implements IceConnection {
     );
   }
 
+  /**
+   * The selected pair's loss is told as `disconnected` (`updateLinkState`)
+   * in every mode that sends consent checks, failover or not.
+   * Test: tests/ice/link-monitor.test.ts "sustained loss ($name): disconnected within 10 s of the cut, failed 30 s after the last consent response, no data afterwards"
+   * Test: tests/ice/link-monitor.test.ts "a silent but healthy pair ($name): no media or data for 60 s, consent answered, stays connected"
+   */
+  private linkMonitorEnabled() {
+    return !this.iceLite && this.state !== "closed" && !!this.nominated;
+  }
+
   /** `IceOptions.failover` with its defaults (resolved again when the options change). */
   private get failoverThresholds(): FailoverThresholds {
     const source = this.options.failover;
@@ -3965,6 +3978,7 @@ export class Connection implements IceConnection {
   private failoverHost(): FailoverHost {
     return {
       enabled: () => this.failoverEnabled(),
+      monitorsSelection: () => this.linkMonitorEnabled(),
       selected: () => this.nominated,
       pairs: () => this.checkList,
       eligible: (pair) => this.replacesWith(pair),
@@ -4032,7 +4046,8 @@ export class Connection implements IceConnection {
   }
 
   /**
-   * Failover: the agent's state from the selected pair and the backups.
+   * The agent's state from the selected pair and the backups (see
+   * `linkMonitorEnabled`).
    * `disconnected` while the selected pair is unwritable and no backup is
    * writable; back to the state it replaced only once the selected pair is
    * writable again (it recovered, or the selection moved to a backup); a
@@ -4041,7 +4056,7 @@ export class Connection implements IceConnection {
    * writable backup left.
    */
   private updateLinkState() {
-    if (!this.failoverEnabled()) return;
+    if (!this.linkMonitorEnabled()) return;
     const state = this.state;
     if (
       state !== "connected" &&
@@ -4130,7 +4145,7 @@ export class Connection implements IceConnection {
     remoteAddr: Address | undefined,
     error: Error,
   ) {
-    if (!this.failoverEnabled()) return;
+    if (!this.linkMonitorEnabled()) return;
     if (this.state === "closed" || this.state === "failed") return;
     if (!this.failover.broken(protocol, remoteAddr)) return;
     log("failover path broken", remoteAddr, error);
