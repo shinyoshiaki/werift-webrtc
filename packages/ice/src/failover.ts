@@ -218,16 +218,19 @@ export const backupPingInterval = (liveness: PairLiveness) =>
  *   than the weak interval.
  * Something received later only moves it later: a caller that wakes up at
  * the time computed earlier computes it again.
+ * Test: tests/ice/link-monitor.test.ts "steady cadence of a silent but healthy pair ($name): the consent interval outside failover's scope, shortened by silence only inside it"
  */
 export const nextPingAt = (
   liveness: PairLiveness,
   lastSentAt: number,
   stableInterval: number,
   thresholds: FailoverThresholds = DEFAULT_FAILOVER_THRESHOLDS,
+  shortenBySilence = true,
 ) => {
   const weakAt =
     lastSentAt + WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL;
   if (liveness.unanswered > 0 || liveness.broken) return weakAt;
+  if (!shortenBySilence) return Math.max(weakAt, lastSentAt + stableInterval);
   return Math.max(
     weakAt,
     Math.min(
@@ -244,6 +247,11 @@ export interface FailoverHost {
    * or renomination, a selected pair that is not ICE-TCP, an open agent.
    */
   enabled(): boolean;
+  /**
+   * The selected pair's liveness is kept; backups need `enabled()`.
+   * Test: tests/ice/failover.test.ts "out of scope ($scope): no backup is checked; the agent is disconnected once the selected pair is unwritable and fails when consent expires"
+   */
+  monitorsSelection(): boolean;
   selected(): CandidatePair | undefined;
   /** The checklist, highest priority first. */
   pairs(): readonly CandidatePair[];
@@ -438,7 +446,7 @@ export class FailoverMonitor {
    * just answered. The monitor follows the new selection.
    */
   selected(pair: CandidatePair) {
-    if (!this.host.enabled()) return;
+    if (!this.host.monitorsSelection()) return;
     this.track(pair);
     this.responded(pair);
     this.refresh();

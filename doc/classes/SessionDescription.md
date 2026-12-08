@@ -174,6 +174,8 @@
 
 > `static` **parse**(`sdp`): `SessionDescription`
 
+Throws an `OperationError` `DOMException` outside [SDP\_PARSE\_LIMITS](../variables/SDP_PARSE_LIMITS.md).
+
 #### Parameters
 
 ##### sdp

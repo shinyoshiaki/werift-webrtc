@@ -291,7 +291,7 @@ describe("§15 B: a path reported gone fails over at once", () => {
     }
   });
 
-  test("regular nomination (out of scope, F7): a path reported gone changes nothing", async () => {
+  test("regular nomination (out of scope, F7): a path reported gone moves nothing; the agent is disconnected until the selected pair answers again", async () => {
     const h = await createFailoverHarness({ nomination: "regular" });
     const relay = h.pairOf(1);
     await vi.advanceTimersByTimeAsync(10_000);
@@ -301,10 +301,14 @@ describe("§15 B: a path reported gone fails over at once", () => {
       h.breakPath(0, undefined, { cut: false });
       await vi.advanceTimersByTimeAsync(3000);
 
-      // Assert: 退避も状態の変化もない。
+      // Assert: 退避はしない。経路の消失で disconnected になり、経路は生きているので次の consent check の応答で connected に戻る。
       expect(h.connection.nominated).toBe(h.selection);
       expect(relay.nominated).toBe(false);
-      expect(h.states).toEqual([]);
+      expect(h.states.map(({ state }) => state)).toEqual([
+        "disconnected",
+        "connected",
+      ]);
+      expect(h.states[1].at - h.states[0].at).toBeLessThanOrEqual(1000);
     } finally {
       await h.connection.close();
     }

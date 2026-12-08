@@ -7,7 +7,7 @@ import {
   FMTP_INT_PARAMETERS,
   SSRC_INFO_ATTRS,
 } from "./const";
-import { createWebRtcTypeError } from "./errors";
+import { createWebRtcDomException, createWebRtcTypeError } from "./errors";
 import { divide } from "./helper";
 import { Candidate } from "./imports/ice";
 import {
@@ -51,6 +51,52 @@ export function descriptionIceOptions(description: SessionDescription) {
   ].flatMap(parseIceOptions);
 }
 
+/**
+ * Bounds {@link SessionDescription.parse} enforces on every description it
+ * reads, local or remote; a description outside them makes `parse()` throw an
+ * `OperationError` `DOMException` naming the limit (security audit 2026-12,
+ * SEC-05). Codec rules follow RFC 8866 / RFC 3550 / RFC 5761 and libwebrtc's
+ * SDP parser; the numeric limits below are werift's own (neither bounds them).
+ * The number of m-lines is not bounded here (SEC-06).
+ * @see tests/security/acceptance.test.ts "6章: 攻撃 offer を reject した同じ RTCPeerConnection で、そのあと offer / answer して DataChannel で通信できる"
+ * @see tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "規則に反する行を足した local offer の setLocalDescription は reject し、状態は変わらない"
+ * @see tests/sdp.test.ts "監査の PoC (同じ rtpmap 12,000 行 × rtcp-fb:* 12,000 行) を短時間・小さいヒープで上限内に正規化する"
+ */
+export const SDP_PARSE_LIMITS = {
+  /**
+   * UTF-8 bytes of the whole SDP, checked before parsing.
+   * @see tests/sdp.test.ts "バイト数の上限を超える SDP を解析前に拒否し、上限ちょうどは受け付ける"
+   */
+  maxSdpBytes: 4 * 1024 * 1024,
+  /**
+   * Distinct `a=rtcp-fb` entries of the whole description.
+   * @see tests/sdp.test.ts "rtcp-fb:* を繰り返した m-line を並べても description 全体の feedback 数の上限で例外になる"
+   */
+  maxRtcpFeedbackPerDescription: 262144,
+  /**
+   * `a=fingerprint` lines at the session level, and in each m-line. RFC 8122
+   * §5.1 allows several; libwebrtc keeps one.
+   * @see tests/sdp.test.ts "a=fingerprint は session と m-line それぞれ上限まで受け付け、超えると拒否する"
+   * @see tests/sdp.test.ts "session の fingerprint × m-line の増幅形 (8000 × 8000) を小さいヒープで拒否する"
+   */
+  maxFingerprints: 16,
+} as const;
+
+// Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "静的 audio PT の例外は audio の 0〜18 だけで、audio の 19 と video の 0 の rtpmap のない a=fmtp は拒否する"
+const MAX_STATIC_AUDIO_PAYLOAD_TYPE = 18;
+
+function sdpLimitError(message: string) {
+  return createWebRtcDomException("OperationError", message);
+}
+
+function checkFingerprintCount(count: number) {
+  if (count >= SDP_PARSE_LIMITS.maxFingerprints) {
+    throw sdpLimitError(
+      `SDP exceeds SDP_PARSE_LIMITS.maxFingerprints (${SDP_PARSE_LIMITS.maxFingerprints} a=fingerprint lines at the session level or in one m-line)`,
+    );
+  }
+}
+
 export class SessionDescription {
   version = 0;
   origin?: string;
@@ -70,8 +116,18 @@ export class SessionDescription {
   dtlsFingerprints: RTCDtlsFingerprint[] = [];
   private cachedJson?: RTCSessionDescription;
 
+  /** Throws an `OperationError` `DOMException` outside {@link SDP_PARSE_LIMITS}. */
   static parse(sdp: string) {
+    if (
+      sdp.length > SDP_PARSE_LIMITS.maxSdpBytes ||
+      Buffer.byteLength(sdp, "utf8") > SDP_PARSE_LIMITS.maxSdpBytes
+    ) {
+      throw sdpLimitError(
+        `SDP exceeds SDP_PARSE_LIMITS.maxSdpBytes (${SDP_PARSE_LIMITS.maxSdpBytes} bytes)`,
+      );
+    }
     const [sessionLines, mediaGroups] = groupLines(sdp);
+    let feedbackCount = 0;
 
     const session = new SessionDescription();
     sessionLines.forEach((line) => {
@@ -91,6 +147,7 @@ export class SessionDescription {
           case "fingerprint":
             {
               const [algorithm, fingerprint] = value?.split(" ") || [];
+              checkFingerprintCount(session.dtlsFingerprints.length);
               session.dtlsFingerprints.push(
                 new RTCDtlsFingerprint(algorithm, fingerprint),
               );
@@ -135,10 +192,19 @@ export class SessionDescription {
 
       const kind = m[1] as Kind;
       const fmt = m[4].split(" ");
+      const isRtpMedia = ["audio", "video"].includes(kind);
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "RTP の m 行の fmt リストに PT %s があれば拒否する"
+      if (isRtpMedia && m[3].includes("RTP/")) {
+        for (const format of fmt) {
+          if (parseRtpPayloadType(format) === undefined) {
+            throw sdpLimitError(
+              `Invalid m=${kind} format ${JSON.stringify(format.slice(0, 16))} (must be an integer in 0-127)`,
+            );
+          }
+        }
+      }
       // todo fix
-      const fmtInt = ["audio", "video"].includes(kind)
-        ? fmt.map((v) => Number(v))
-        : undefined;
+      const fmtInt = isRtpMedia ? fmt.map((v) => Number(v)) : undefined;
 
       const currentMedia = new MediaDescription(
         kind,
@@ -159,6 +225,10 @@ export class SessionDescription {
 
       currentMedia.iceOptions = session.iceOptions;
       session.media.push(currentMedia);
+
+      let mediaFingerprintCount = 0;
+      const ssrcById = new Map<number, SsrcDescription>();
+      const codecByPayloadType = new Map<number, RTCRtpCodecParameters>();
 
       mediaLines.slice(1).forEach((line) => {
         if (line.startsWith("c=")) {
@@ -196,6 +266,7 @@ export class SessionDescription {
               {
                 if (!value) throw new Error();
                 const [algorithm, fingerprint] = value.split(" ");
+                checkFingerprintCount(mediaFingerprintCount++);
                 currentMedia.dtlsParams?.fingerprints.push(
                   new RTCDtlsFingerprint(algorithm, fingerprint),
                 );
@@ -246,18 +317,48 @@ export class SessionDescription {
               break;
             case "rtpmap":
               {
-                const [formatId, formatDesc] = divide(value, " ");
-                const [type, clock, channel] = formatDesc.split("/");
+                const [formatId, formatDesc] = divide(value ?? "", " ");
+                const payloadType = parseRtpPayloadType(formatId);
+                if (payloadType === undefined) {
+                  throw sdpLimitError(
+                    `Invalid a=rtpmap payload type ${JSON.stringify(formatId?.slice(0, 16))} (must be an integer in 0-127)`,
+                  );
+                }
+                // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "m 行の fmt リストにない PT の rtpmap は無視する (libwebrtc と同じ)"
+                if (fmtInt && !fmtInt.includes(payloadType)) break;
+                const [type, clock, channel] = (formatDesc ?? "").split("/");
                 let channels: number | undefined;
                 if (currentMedia.kind === "audio") {
                   channels = channel ? Number.parseInt(channel) : 1;
                 }
+                const clockRate = Number.parseInt(clock);
+                const mimeType = currentMedia.kind + "/" + type;
+                const previous = codecByPayloadType.get(payloadType);
+                if (previous) {
+                  // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "同じ PT の rtpmap の重複は、encoding name が大文字小文字だけ違うなら後の行で更新する"
+                  // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "video で同じ PT の rtpmap の clock rate が違えば拒否する"
+                  if (
+                    previous.mimeType.toLowerCase() !==
+                      mimeType.toLowerCase() ||
+                    (currentMedia.kind === "video" &&
+                      previous.clockRate !== clockRate)
+                  ) {
+                    throw sdpLimitError(
+                      `Duplicate a=rtpmap for payload type ${payloadType} with a conflicting encoding name or clock rate`,
+                    );
+                  }
+                  previous.mimeType = mimeType;
+                  previous.clockRate = clockRate;
+                  previous.channels = channels;
+                  break;
+                }
                 const codec = new RTCRtpCodecParameters({
-                  mimeType: currentMedia.kind + "/" + type,
+                  mimeType,
                   channels,
-                  clockRate: Number.parseInt(clock),
-                  payloadType: Number.parseInt(formatId),
+                  clockRate,
+                  payloadType,
                 });
+                codecByPayloadType.set(payloadType, codec);
                 currentMedia.rtp.codecs.push(codec);
               }
               break;
@@ -278,9 +379,10 @@ export class SessionDescription {
                 const [ssrcStr, ssrcDesc] = divide(value, " ");
                 const ssrc = Number.parseInt(ssrcStr);
                 const [ssrcAttr, ssrcValue] = divide(ssrcDesc, ":");
-                let ssrcInfo = currentMedia.ssrc.find((v) => v.ssrc === ssrc);
+                let ssrcInfo = ssrcById.get(ssrc);
                 if (!ssrcInfo) {
                   ssrcInfo = new SsrcDescription({ ssrc });
+                  ssrcById.set(ssrc, ssrcInfo);
                   currentMedia.ssrc.push(ssrcInfo);
                 }
                 if (SSRC_INFO_ATTRS.includes(ssrcAttr)) {
@@ -345,28 +447,97 @@ export class SessionDescription {
         currentMedia.dtlsParams = undefined;
       }
 
-      const findCodec = (pt: number) =>
-        currentMedia.rtp.codecs.find((v) => v.payloadType === pt);
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "a=rtcp-mux の m-line で PT %i の codec は RFC 5761 §4 に従い拒否する"
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "PT 64〜95 は a=rtcp-mux のない m-line と port 0 の m-line では受け付け、63 / 96 は rtcp-mux でも受け付ける"
+      if (currentMedia.rtcpMux && currentMedia.port !== 0) {
+        for (const codec of currentMedia.rtp.codecs) {
+          if (codec.payloadType >= 64 && codec.payloadType <= 95) {
+            throw sdpLimitError(
+              `Invalid payload type ${codec.payloadType} for ${codec.mimeType} on an m-line with a=rtcp-mux (64-95 collide with RTCP packet types, RFC 5761)`,
+            );
+          }
+        }
+      }
 
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "rtpmap のない PT や 0〜127 外の PT を指す %s は libwebrtc と同じく拒否する"
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "fmt リストにある静的 audio PT (0〜18) は rtpmap がなくても a=fmtp / a=rtcp-fb を無視して受け付ける"
+      const codecForAttribute = (
+        attr: string,
+        formatId: string | undefined,
+      ) => {
+        const payloadType = parseRtpPayloadType(formatId);
+        if (payloadType === undefined) {
+          throw sdpLimitError(
+            `Invalid a=${attr} payload type ${JSON.stringify(formatId?.slice(0, 16))} (must be an integer in 0-127)`,
+          );
+        }
+        const codec = codecByPayloadType.get(payloadType);
+        if (codec) return codec;
+        if (
+          currentMedia.kind === "audio" &&
+          payloadType <= MAX_STATIC_AUDIO_PAYLOAD_TYPE &&
+          fmtInt?.includes(payloadType)
+        ) {
+          return undefined;
+        }
+        throw sdpLimitError(
+          `a=${attr} for payload type ${payloadType} without a=rtpmap`,
+        );
+      };
+
+      const feedbackKeys = new Set<string>();
+      const wildcardKeys = new Set<string>();
+      const addFeedback = (
+        codec: RTCRtpCodecParameters,
+        type: string,
+        parameter: string | undefined,
+      ) => {
+        // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "大文字小文字だけが違う rtcp-fb は同じ feedback として 1 個になり、後続の異なる feedback はすべて残る"
+        const key =
+          `${codec.payloadType} ${type} ${parameter ?? ""}`.toLowerCase();
+        if (feedbackKeys.has(key)) return;
+        if (feedbackCount >= SDP_PARSE_LIMITS.maxRtcpFeedbackPerDescription) {
+          throw sdpLimitError(
+            `SDP exceeds SDP_PARSE_LIMITS.maxRtcpFeedbackPerDescription (${SDP_PARSE_LIMITS.maxRtcpFeedbackPerDescription} a=rtcp-fb entries)`,
+          );
+        }
+        feedbackKeys.add(key);
+        feedbackCount++;
+        codec.rtcpFeedback.push(new RTCRtcpFeedback({ type, parameter }));
+      };
+
+      if (!isRtpMedia) return;
       mediaLines.slice(1).forEach((line) => {
         if (line.startsWith("a=")) {
           const [attr, value] = parseAttr(line);
           if (attr === "fmtp") {
-            const [formatId, formatDesc] = divide(value, " ");
-            const codec = findCodec(Number(formatId))!;
-            codec.parameters = formatDesc;
+            const [formatId, formatDesc] = divide(value ?? "", " ");
+            const codec = codecForAttribute(attr, formatId);
+            if (codec) codec.parameters = formatDesc;
           } else if (attr === "rtcp-fb") {
-            const [payloadType, feedbackType, feedbackParam] = value.split(" ");
-            currentMedia.rtp.codecs.forEach((codec) => {
-              if (["*", codec.payloadType!.toString()].includes(payloadType)) {
-                codec.rtcpFeedback.push(
-                  new RTCRtcpFeedback({
-                    type: feedbackType,
-                    parameter: feedbackParam,
-                  }),
-                );
+            // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "rtcp-fb の parameter は type より後ろの全部を保ち、書き戻すと元の行になる"
+            const [payloadType, feedbackType, ...rest] = (value ?? "").split(
+              " ",
+            );
+            if (!feedbackType) {
+              throw sdpLimitError(
+                `a=rtcp-fb without a feedback type: ${JSON.stringify(line.slice(0, 32))}`,
+              );
+            }
+            const feedbackParam = rest.length ? rest.join(" ") : undefined;
+            if (payloadType === "*") {
+              // Test: tests/sdp.test.ts "同じ rtcp-fb:* を 4 MiB 近く繰り返しても、128 codec の m-line を短時間で解析する"
+              const key =
+                `${feedbackType} ${feedbackParam ?? ""}`.toLowerCase();
+              if (wildcardKeys.has(key)) return;
+              wildcardKeys.add(key);
+              for (const codec of currentMedia.rtp.codecs) {
+                addFeedback(codec, feedbackType, feedbackParam);
               }
-            });
+            } else {
+              const codec = codecForAttribute(attr, payloadType);
+              if (codec) addFeedback(codec, feedbackType, feedbackParam);
+            }
           }
         }
       });
@@ -763,6 +934,14 @@ export function candidateToSdp(c: IceCandidate) {
   }
 
   return sdp;
+}
+
+// Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "PT %s の rtpmap を受け付けない"
+// Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "PT 0 と 127 の rtpmap は受け付ける"
+function parseRtpPayloadType(value: string | undefined): number | undefined {
+  if (value === undefined || !/^[0-9]{1,3}$/.test(value)) return undefined;
+  const payloadType = Number(value);
+  return payloadType <= 127 ? payloadType : undefined;
 }
 
 function groupLines(sdp: string): [string[], string[][]] {

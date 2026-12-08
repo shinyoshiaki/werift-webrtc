@@ -43,6 +43,10 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_DTLS_RE_ACK",
       seeds: 50,
     },
+    addressCookiePeerKey: {
+      file: "tests/pbt/addressCookiePeerKey/addressCookiePeerKeyProperty.test.ts",
+      prefix: "WERIFT_DTLS_ADDRESS_COOKIE_KEY",
+    },
     recordSequence: {
       file: "tests/pbt/recordSequence/recordSequenceProperty.test.ts",
       prefix: "WERIFT_DTLS_RECORD_SEQUENCE",
