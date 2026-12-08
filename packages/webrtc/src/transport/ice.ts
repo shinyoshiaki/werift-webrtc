@@ -244,6 +244,14 @@ export class RTCIceTransport {
     onListenerError: (error) => log("onGatheringError listener threw", error),
   });
   readonly onNegotiationNeeded = new Event<[]>();
+  /**
+   * An ICE restart is about to reset the gatherer to "new" (its gathering is
+   * replaced): fired before the gathering state changes, so the connection
+   * drops the end-of-candidates it held for the replaced gathering before
+   * the aggregate state is updated.
+   * @internal
+   */
+  readonly onGatheringReset = new Event<[]>();
 
   constructor(iceGather: RTCIceGatherer) {
     this.iceGather = iceGather;
@@ -833,6 +841,7 @@ export class RTCIceTransport {
     this.startPromise = undefined;
     this.checksStarted = false;
     this.setState("new");
+    this.onGatheringReset.execute();
     // Use setGatheringState so onGatheringStateChange fires and the
     // SecureTransportManager aggregate iceGatheringState stays in sync.
     this.iceGather.setGatheringState("new");
@@ -920,6 +929,7 @@ export class RTCIceTransport {
     this.onIceServerReached.complete();
     this.onGatheringError.complete();
     this.onNegotiationNeeded.complete();
+    this.onGatheringReset.complete();
   }
 
   async getStats(

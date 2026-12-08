@@ -184,29 +184,48 @@ timeouts are unchanged: a slow TURN server is still waited for, only not by
 transport that a renegotiation needs before it returns.
 
 A peer that cannot trickle is simplest with `"blocking"`. With
-`"standard"` it waits for the end-of-candidates `null` and sends the complete
-description then:
+`"standard"` it waits until every transport of the description ended its
+gathering and sends the complete description then. Each transport's
+m-lines get `a=end-of-candidates` when it ends (with
+`bundleCandidates: "compatible"` only the BUNDLE tag carries candidates),
+so the description itself tells when it is complete:
 
 ```ts
-const endOfCandidates = new Promise<void>((resolve) => {
-  pc.addEventListener("icecandidate", ({ candidate }) => {
-    if (!candidate) resolve();
-  });
-});
+/** Every BUNDLE tag and every m-line outside a BUNDLE group (not rejected) carries a=end-of-candidates. */
+function gatheringEnded(sdp: string) {
+  const groups = [...sdp.matchAll(/^a=group:BUNDLE (.*)$/gm)].map((group) =>
+    group[1].trim().split(/\s+/),
+  );
+  const tags = new Set(groups.map((group) => group[0]));
+  const bundled = new Set(groups.flat());
+  return sdp
+    .split(/^m=/m)
+    .slice(1)
+    .every((section) => {
+      if (/^\S+ 0 /.test(section)) return true; // rejected m-line
+      const mid = /^a=mid:(\S+)/m.exec(section)?.[1];
+      if (mid && bundled.has(mid) && !tags.has(mid)) return true;
+      return /^a=end-of-candidates/m.test(section);
+    });
+}
+
 await pc.setLocalDescription();
-await endOfCandidates;
+while (!gatheringEnded(pc.localDescription!.sdp)) {
+  await pc.onIceCandidate.asPromise(); // the end-of-candidates null comes last
+}
 signaling.send({ description: pc.localDescription }); // with a=end-of-candidates
 ```
 
-Wait for that `null`, not for `iceGatheringState` `"complete"`: a
-renegotiated offer that adds a new BUNDLE owner transport (an m-line moved
-out of the BUNDLE group, or a new group) gathers that transport outside the
+This settles in every case: the first offer / answer and an ICE restart end
+with the end-of-candidates `null`, a renegotiation that starts no gathering
+resolves with a description that is already complete, and a renegotiated
+offer that adds a new BUNDLE owner transport (an m-line moved out of the
+BUNDLE group, or a new group) waits for that transport. Do not wait for the
+`null` alone (a renegotiation that starts no gathering fires none) or for
+`iceGatheringState` `"complete"`: the new BUNDLE owner gathers outside the
 aggregate `iceGatheringState` until the answer, so the state stays
 `"complete"` (without an `icegatheringstatechange`) while its candidates
-still come; the `null` waits for it. A `null` comes after every
-`setLocalDescription()` that starts a gathering (the first offer / answer,
-an ICE restart, a new transport); a renegotiation that starts none fires
-none, and its description already carries every candidate.
+still come.
 
 `examples/ice/trickle/offer.ts` sends its offer at once and trickles every
 candidate.

@@ -118,6 +118,8 @@ function stunTransactionLifetimeMs() {
 
 /** Fallback STUN server when none is configured (constructor / setIceServers). */
 const DEFAULT_STUN_SERVER: Address = ["stun.l.google.com", 19302];
+/** The longest delay a Node timer keeps (a longer one fires after 1 ms). */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 /** @see packages/ice/tests/ice/interface-enumeration.test.ts「without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates」(errorText) */
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -2232,11 +2234,17 @@ export class Connection implements IceConnection {
         }
         graceArmed = false;
         const timer = new AbortController();
-        const graceEnded = timers
-          .setTimeout(Math.max(0, graceEnds - Date.now()), undefined, {
-            signal: timer.signal,
-          })
-          .catch(() => undefined);
+        // A timer longer than MAX_TIMER_MS fires at once (Node clamps it):
+        // wait in chunks until the grace ends.
+        const graceEnded = (async () => {
+          for (;;) {
+            const left = graceEnds - Date.now();
+            if (!(left > 0)) return undefined;
+            await timers.setTimeout(Math.min(left, MAX_TIMER_MS), undefined, {
+              signal: timer.signal,
+            });
+          }
+        })().catch(() => undefined);
         try {
           const res = await Promise.race([
             pending.then((v) => ({ v })),
@@ -2297,9 +2305,11 @@ export class Connection implements IceConnection {
       const wake = new AbortController();
       this.incomingCheckWaits.add(wake);
       try {
-        await timers.setTimeout(remaining, undefined, {
+        // In chunks: a timer longer than MAX_TIMER_MS fires at once.
+        await timers.setTimeout(Math.min(remaining, MAX_TIMER_MS), undefined, {
           signal: AbortSignal.any([wake.signal, ended]),
         });
+        if (deadline - Date.now() > 0) continue;
         return false;
       } catch {
         // Woken: a pair was added, the gathering ended, or the generation ended.

@@ -284,6 +284,9 @@ it from the next call on; another value is a `TypeError`.
   its `a=end-of-candidates` when its own transport ends. A `"blocking"`
   transport that ends while a `"standard"` gathering still trickles (the
   mode was changed in between) holds its `null` for that gathering too.
+  An ICE restart (`restartIce()`, `createOffer({ iceRestart: true })`, a
+  remote restart) replaces the gathering it interrupts without announcing
+  its end; the restart's own gathering ends with its own `null`.
   Gathering failures are reported through `icecandidateerror` and
   `onIceGatheringError`, never as a rejection, also those of a new
   BUNDLE owner transport from before the description announced it.
@@ -304,9 +307,12 @@ it from the next call on; another value is a `TypeError`.
 Validation errors still reject `setLocalDescription()` in both modes.
 The timeouts and servers are not changed: a slow TURN server is still
 waited for, only not by `setLocalDescription()`. A peer that cannot
-trickle waits for the end-of-candidates `null` and sends
-`localDescription` then (not for `iceGatheringState` `"complete"`, which
-a new BUNDLE owner of a renegotiated offer does not hold back); an
+trickle waits until every BUNDLE tag and every m-line outside a BUNDLE
+group of `localDescription` carries `a=end-of-candidates` (re-checked on
+each `icecandidate`; see "Trickle ICE" in the README) and sends it then:
+the `null` alone does not come on a renegotiation that starts no
+gathering, and `iceGatheringState` `"complete"` does not wait for a new
+BUNDLE owner of a renegotiated offer; an
 application that sends `localDescription` right after
 `setLocalDescription()` without trickling needs `"blocking"`. `createAnswer()` still gathers a new
 BUNDLE owner transport a renegotiation needs before it returns (it is
@@ -317,6 +323,8 @@ part of the answer it creates).
  - tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
  - tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
  - tests/transport/iceGatheringCompletion.test.ts "%s while it gathers: end-of-candidates still comes once"
+ - tests/transport/iceGatheringCompletion.test.ts "the README's non-trickle wait settles with bundleCandidates %s: first offer, renegotiation without a gathering, new BUNDLE owner"
+ - tests/transport/iceGatheringCompletion.test.ts "%s with an end-of-candidates held: the replaced gathering announces none"
  - tests/transport/iceGatheringCompletion.test.ts "iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end"
  - tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
  - tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a standard gathering"

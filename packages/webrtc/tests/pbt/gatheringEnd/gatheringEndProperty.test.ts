@@ -13,7 +13,8 @@ import {
  * webrtc-pc "update the ICE gathering state", RFC 8838) for any sequence of
  * operations a seed draws on one offerer: `addTransceiver()` (audio /
  * video), `createDataChannel()`, `addTrack()`, `setLocalDescription()` of an
- * offer, a rollback, and short waits, so transports are added while a
+ * offer, a rollback, an ICE restart (`createOffer({ iceRestart: true })`
+ * and its `setLocalDescription()`), and short waits, so transports are added while a
  * gathering runs (the operations right after a resolve, before any
  * candidate), under `bundlePolicy` `max-compat` / `max-bundle` / `disable`,
  * with or without a STUN server that never answers.
@@ -28,6 +29,9 @@ import {
  * - E3: no candidate follows a `null` before a new gathering starts (a
  *   state change to `"gathering"`), and two `null`s always have a gathering
  *   between them.
+ * - E4: an ICE restart ends no gathering: no `null` comes between
+ *   `createOffer({ iceRestart: true })` and the next gathering (the
+ *   gathering it replaces announces no end; the restart's own does).
  *
  * It stays apart from the model property (`tests/pbt/model`), whose peers
  * exchange complete descriptions in the default `"blocking"` mode.
@@ -47,9 +51,15 @@ type LogEntry =
   | { kind: "null"; gatheringState: string }
   | { kind: "state"; state: string }
   | { kind: "sld" }
-  | { kind: "rollback" };
+  | { kind: "rollback" }
+  | { kind: "restart" };
 
-const exercised = { addedWhileGathering: 0, endedWithNull: 0, rollbacks: 0 };
+const exercised = {
+  addedWhileGathering: 0,
+  endedWithNull: 0,
+  rollbacks: 0,
+  restartsWhileGathering: 0,
+};
 
 /** Shared Arrange: record the gathering events of `pc` in order. */
 function recordGathering(pc: RTCPeerConnection) {
@@ -103,7 +113,14 @@ describe("standard end-of-candidates property", () => {
 
         // Act: seed が選ぶ操作を順に行う (setLocalDescription の resolve 直後の追加を含む)
         for (let step = 0; step < steps; step++) {
-          const op = rng.pick(["add", "sld", "sld", "wait", "rollback"]);
+          const op = rng.pick([
+            "add",
+            "sld",
+            "sld",
+            "wait",
+            "rollback",
+            "restart",
+          ]);
           if (op === "add") {
             if (pc.iceGatheringState === "gathering") {
               exercised.addedWhileGathering++;
@@ -119,6 +136,16 @@ describe("standard end-of-candidates property", () => {
               }
               ADDS[rng.int(0, ADDS.length)](pc, created++);
             }
+          } else if (op === "restart") {
+            // ICE restart の offer を作り、適用する
+            if (pc.iceGatheringState === "gathering") {
+              exercised.restartsWhileGathering++;
+            }
+            log.push({ kind: "restart" });
+            const offer = await pc.createOffer({ iceRestart: true });
+            log.push({ kind: "sld" });
+            await pc.setLocalDescription(offer);
+            lastDescription = "sld";
           } else if (op === "rollback") {
             if (pc.signalingState !== "have-local-offer") continue;
             log.push({ kind: "rollback" });
@@ -154,15 +181,25 @@ describe("standard end-of-candidates property", () => {
           expect(signals().at(-1)!.kind, JSON.stringify(log)).toBe("null");
           exercised.endedWithNull++;
         }
-        // Assert E2 / E3: null は gathering の終了の状態変化の後に出て、
-        // 次の gathering が始まるまで候補も null も続かない
+        // Assert E2 / E3 / E4: null は gathering の終了の状態変化の後に出て、
+        // 次の gathering が始まるまで候補も null も続かない。restart は gathering を終わらせない
         let ended = false;
+        let restarting = false;
         let lastState: string | undefined;
         for (const entry of log) {
-          if (entry.kind === "state") {
+          if (entry.kind === "restart") {
+            restarting = true;
+          } else if (entry.kind === "state") {
             lastState = entry.state;
-            if (entry.state === "gathering") ended = false;
+            if (entry.state === "gathering") {
+              ended = false;
+              restarting = false;
+            }
           } else if (entry.kind === "null") {
+            expect(
+              restarting,
+              `null of a restart: ${JSON.stringify(log)}`,
+            ).toBe(false);
             expect(entry.gatheringState, JSON.stringify(log)).not.toBe(
               "gathering",
             );
@@ -184,10 +221,11 @@ describe("standard end-of-candidates property", () => {
   );
 
   test.skipIf(seedSelected)(
-    "seeds added transports while gathering and rolled back",
+    "seeds added transports while gathering, restarted and rolled back",
     () => {
-      // Assert: gathering 中の追加、null での終了、rollback をそれぞれ調べた
+      // Assert: gathering 中の追加・restart、null での終了、rollback をそれぞれ調べた
       expect(exercised.addedWhileGathering).toBeGreaterThan(0);
+      expect(exercised.restartsWhileGathering).toBeGreaterThan(0);
       expect(exercised.endedWithNull).toBeGreaterThan(0);
       expect(exercised.rollbacks).toBeGreaterThan(0);
     },

@@ -530,7 +530,6 @@ export class RTCPeerConnection extends EventTarget {
       // テスト: tests/transport/iceGatheringCompletion.test.ts "the 701s of the gathering come before its end-of-candidates"
       if (state === "gathering") {
         // A new gathering (a transport added, an ICE restart) has its own end.
-        // ("new": a transport that has not gathered yet; the end waits for it.)
         this.endOfCandidatesPending = false;
         this.gatheringServerOutcomes = new Map();
         this.judgedServerOutcomes = new Map();
@@ -552,11 +551,23 @@ export class RTCPeerConnection extends EventTarget {
       // A closed connection fires no event (also when a handler of those
       // 701s closed it, or a transport closing mid-gathering ends it).
       if (this.isClosed) return;
-      this.iceGatheringStateChange.execute(state);
-      this.onicegatheringstatechange?.(
-        new globalThis.Event("icegatheringstatechange"),
+      // Each handler is isolated (as a browser reports an exception of an
+      // event handler and goes on): one that throws neither skips the others
+      // nor the end-of-candidates cleared above, nor reaches the gatherer.
+      // テスト: tests/transport/iceGatheringCompletion.test.ts "a state-change handler that throws does not lose the end-of-candidates"
+      this.iceGatheringStateChange.executeIsolated(
+        (error) => log("iceGatheringStateChange listener failed", error),
+        state,
       );
-      this.emit("icegatheringstatechange");
+      notifySafely(log, "onicegatheringstatechange", () =>
+        this.onicegatheringstatechange?.(
+          new globalThis.Event("icegatheringstatechange"),
+        ),
+      );
+      this.emitIsolated(
+        (error) => log("icegatheringstatechange listener failed", error),
+        "icegatheringstatechange",
+      );
       // テスト: tests/transport/iceGatheringCompletion.test.ts "the state change comes before the end-of-candidates on every surface"
       // A state-change handler may close the connection.
       if (endsCandidates && !this.isClosed && this.localDescription) {
@@ -1349,6 +1360,15 @@ export class RTCPeerConnection extends EventTarget {
     // does not include) starts a gathering of its own: its 701s are judged
     // apart from those the ended gathering already fired.
     // テスト: tests/transport/iceGatheringCompletion.test.ts "701 of a new BUNDLE owner transport"
+    // An ICE restart replaces this transport's gathering
+    // (`RTCIceTransport.restart()`): the end-of-candidates held for the
+    // gathering it ends is not announced (the aggregate "new" that follows
+    // is no end), and the restart's own gathering ends with its own. It
+    // fires before the gatherer's state (and the aggregate) changes.
+    // テスト: tests/transport/iceGatheringCompletion.test.ts "%s with an end-of-candidates held: the replaced gathering announces none"
+    iceTransport.onGatheringReset.subscribe(() => {
+      this.endOfCandidatesPending = false;
+    });
     iceTransport.addEventListener("gatheringstatechange", () => {
       if (iceTransport.gatheringState === "gathering") {
         this.gatheringModes.set(

@@ -1,70 +1,15 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { Candidate, type Connection } from "../../src";
-import { CandidatePairState } from "../../src/iceBase";
-import type { Protocol } from "../../src/types/model";
 import { getHostAddresses } from "../../src/utils";
 import {
-  createHeldUdpProxy,
-  createLocalTurnServer,
-  createRejectingStunPeer,
-  createSilentUdpServer,
+  arrangeLateCheckingPeer,
+  checkAgainstRejectingPeer,
+  createSlowServerAgent,
   createTestConnection,
   deliverLocalCandidates,
   exchangeIceCredentials,
-  proxiedTurnOptions,
+  waitForHostCandidate,
   waitUntil,
 } from "../utils";
-
-/**
- * Shared Arrange: an agent with one IPv4 UDP host socket whose STUN server
- * never answers and whose TURN server is reached through a held proxy, so
- * gathering waits for the servers as long as the test wants.
- */
-async function createSlowServerAgent({
-  turnPassword,
-  incomingCheckTimeout,
-}: {
-  /** A TURN password other than the server's (its allocation then fails with 401). */
-  turnPassword?: string;
-  /** Seconds a failed check list waits for a late check (`IceOptions`). */
-  incomingCheckTimeout?: number;
-} = {}) {
-  const host = getHostAddresses(true, false)[0]!;
-  const stun = await createSilentUdpServer(host);
-  const turn = await createLocalTurnServer(host);
-  const proxy = await createHeldUdpProxy(turn.address!);
-  const agent = createTestConnection(true, {
-    ...proxiedTurnOptions(proxy),
-    ...(turnPassword ? { turnPassword } : {}),
-    ...(incomingCheckTimeout !== undefined ? { incomingCheckTimeout } : {}),
-    forceTurn: false,
-    stunServer: stun.address,
-    stunGatherTimeout: 3,
-    useIpv6: false,
-    interfaceAddresses: { udp4: host },
-  });
-  return {
-    agent,
-    host,
-    proxy,
-    close: async () => {
-      proxy.release();
-      await agent.close();
-      proxy.close();
-      await turn.close();
-      await stun.close();
-    },
-  };
-}
-
-/** Shared Arrange: wait until `agent` reported its host candidate. */
-async function waitForHostCandidate(
-  agent: ReturnType<typeof createTestConnection>,
-) {
-  await waitUntil(() =>
-    agent.localCandidates.some(({ type }) => type === "host"),
-  );
-}
 
 describe("Connection.waitForLocalCandidatesEnd", () => {
   test("resolves when an ICE restart replaces the generation while its gathering is stalled", async () => {
@@ -155,101 +100,6 @@ describe("Connection.waitForLocalCandidatesEnd", () => {
   });
 });
 
-/**
- * Shared Arrange: `agent` checks only against a peer that rejects every
- * check, so its pairs fail at once; the peer's candidates are complete
- * unless `remoteEnd` is false.
- */
-async function checkAgainstRejectingPeer(
-  agent: ReturnType<typeof createTestConnection>,
-  host: string,
-  { remoteEnd = true }: { remoteEnd?: boolean } = {},
-) {
-  agent.remoteUsername = "peer";
-  agent.remotePassword = "peer-password";
-  const peer = await createRejectingStunPeer(agent.remotePassword, host);
-  await agent.addRemoteCandidate(
-    Candidate.fromSdp(
-      `1 1 udp 2130706431 ${peer.address[0]} ${peer.address[1]} typ host`,
-    ),
-  );
-  if (remoteEnd) await agent.addRemoteCandidate(undefined);
-  let settled = false;
-  const connecting = agent.connect().finally(() => {
-    settled = true;
-  });
-  connecting.catch(() => {});
-  const allPairsFailed = () =>
-    agent.candidatePairs.length > 0 &&
-    agent.candidatePairs.every(
-      ({ state }) => state === CandidatePairState.FAILED,
-    );
-  return { peer, connecting, settled: () => settled, allPairsFailed };
-}
-
-/**
- * Shared Arrange: `connection` drops every check it receives (a peer behind
- * a NAT before it applied the answer) until `release()`.
- */
-function dropIncomingChecks(connection: Connection) {
-  let dropping = true;
-  const protocols = (connection as unknown as { protocols: Protocol[] })
-    .protocols;
-  for (const protocol of protocols) {
-    const execute = protocol.onRequestReceived.execute;
-    protocol.onRequestReceived.execute = (...args) => {
-      if (dropping) return;
-      execute(...args);
-    };
-  }
-  return {
-    release: () => {
-      dropping = false;
-    },
-  };
-}
-
-/**
- * Shared Arrange: a controlled full agent `a` with `incomingCheckTimeout`
- * whose checks the controlling `b` drops, both host-only on one IPv4
- * address with each other's credentials and complete candidates; `a` is
- * connecting.
- */
-async function arrangeLateCheckingPeer(incomingCheckTimeout: number) {
-  const host = getHostAddresses(true, false)[0]!;
-  const options = {
-    useIpv6: false,
-    stunServer: undefined,
-    interfaceAddresses: { udp4: host },
-  };
-  const a = createTestConnection(false, { ...options, incomingCheckTimeout });
-  const b = createTestConnection(true, options);
-  await Promise.all([a.gatherCandidates(), b.gatherCandidates()]);
-  exchangeIceCredentials(a, b);
-  const drop = dropIncomingChecks(b);
-  await deliverLocalCandidates(b, a, { endOfCandidates: true });
-  await deliverLocalCandidates(a, b, { endOfCandidates: true });
-  const startedAt = Date.now();
-  let settled = false;
-  const connecting = a.connect().finally(() => {
-    settled = true;
-  });
-  connecting.catch(() => {});
-  const allPairsFailed = () =>
-    a.candidatePairs.length > 0 &&
-    a.candidatePairs.every(({ state }) => state === CandidatePairState.FAILED);
-  return {
-    a,
-    b,
-    drop,
-    connecting,
-    startedAt,
-    settled: () => settled,
-    allPairsFailed,
-    close: () => Promise.allSettled([a.close(), b.close()]),
-  };
-}
-
 describe("a check list that failed before the peer started checking", () => {
   test("a late check from the peer recovers a check list whose every pair failed", async () => {
     // Arrange: b が a の check を捨てる間に a が connect する
@@ -274,6 +124,29 @@ describe("a check list that failed before the peer started checking", () => {
       await peer.close();
     }
   }, 30_000);
+
+  test.each([
+    ["30 days", 30 * 24 * 60 * 60],
+    ["Infinity", Number.POSITIVE_INFINITY],
+  ])(
+    "a grace of %s longer than a Node timer does not end at once",
+    async (_, seconds) => {
+      // Arrange: 猶予が Node の timer の上限 (2^31-1 ms) を超える a の check を b が捨て続ける
+      const peer = await arrangeLateCheckingPeer(seconds);
+      try {
+        // Act: 全 pair が失敗した後、しばらく待つ
+        await waitUntil(peer.allPairsFailed);
+        await delay(500);
+
+        // Assert: timer が 1 ms に丸められて即失敗することはなく、猶予の中で待っている
+        expect(peer.settled()).toBe(false);
+        expect(peer.a.state).not.toBe("failed");
+      } finally {
+        await peer.close();
+      }
+    },
+    30_000,
+  );
 
   test("connect() rejects once the grace ends when the peer never checks", async () => {
     // Arrange: b が a の check を捨て続ける。猶予は 3 秒

@@ -409,3 +409,35 @@ export function clearIceServersOf(transport: RTCIceTransport) {
   connection.stunServers = [];
   connection.turnServers = [];
 }
+
+/**
+ * The non-trickle wait of the README's "Trickle ICE" section, as written
+ * there: every BUNDLE tag and every m-line outside a BUNDLE group (not
+ * rejected) carries a=end-of-candidates.
+ */
+export function readmeGatheringEnded(sdp: string) {
+  const groups = [...sdp.matchAll(/^a=group:BUNDLE (.*)$/gm)].map((group) =>
+    group[1].trim().split(/\s+/),
+  );
+  const tags = new Set(groups.map((group) => group[0]));
+  const bundled = new Set(groups.flat());
+  return sdp
+    .split(/^m=/m)
+    .slice(1)
+    .every((section) => {
+      if (/^\S+ 0 /.test(section)) return true; // rejected m-line
+      const mid = /^a=mid:(\S+)/m.exec(section)?.[1];
+      if (mid && bundled.has(mid) && !tags.has(mid)) return true;
+      return /^a=end-of-candidates/m.test(section);
+    });
+}
+
+/** Shared Act: the README's wait loop, bounded by `timeout` ms (rejects when it does not settle). */
+export async function waitLikeReadme(pc: RTCPeerConnection, timeout = 5_000) {
+  const deadline = Date.now() + timeout;
+  while (!readmeGatheringEnded(pc.localDescription!.sdp)) {
+    const left = deadline - Date.now();
+    if (left <= 0) throw new Error("the README wait did not settle");
+    await Promise.race([pc.onIceCandidate.asPromise(), delay(left)]);
+  }
+}

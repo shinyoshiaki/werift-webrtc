@@ -908,6 +908,25 @@ function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
       return super.emit(type, ...args);
     }
 
+    // icegatheringstatechange の listener は emitIsolated で呼ばれる (例外を隔離する) ので、
+    // 同じ列で遅らせる。
+    override emitIsolated(
+      onError: (error: unknown) => void,
+      type: string,
+      ...args: any[]
+    ) {
+      if (
+        (type === "icecandidate" || type === "icegatheringstatechange") &&
+        this.holdingIceCandidates > 0
+      ) {
+        (this.heldIceCandidateCalls ??= []).push(() =>
+          super.emitIsolated(onError, type, ...args),
+        );
+        return;
+      }
+      super.emitIsolated(onError, type, ...args);
+    }
+
     #closing?: Promise<void>;
 
     /** The close the runner's cleanup awaits (close() itself returns undefined). */

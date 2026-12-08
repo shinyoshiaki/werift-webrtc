@@ -243,11 +243,14 @@ installPolyfill({
 then polyfill connections waited for ICE gathering too. An application that
 sends `localDescription` right after `setLocalDescription()` without
 trickling the candidates (`icecandidate`) keeps working with
-`peerConnectionConfig: { iceGatheringCompletion: "blocking" }`, or waits for
-the end-of-candidates `null` (`icecandidate` with `candidate: null`) before
-sending it. `iceGatheringState` `"complete"` is not enough: a renegotiated
-offer that adds a new BUNDLE owner transport gathers it outside the
-aggregate state.
+`peerConnectionConfig: { iceGatheringCompletion: "blocking" }`, or waits
+until the description is complete before sending it (every BUNDLE tag and
+every m-line outside a BUNDLE group carries `a=end-of-candidates`; see
+"Trickle ICE" in `packages/webrtc/README.md`). Waiting for the
+end-of-candidates `null` alone does not settle on a renegotiation that starts
+no gathering, and `iceGatheringState` `"complete"` is not enough: a
+renegotiated offer that adds a new BUNDLE owner transport gathers it outside
+the aggregate state.
 
 `iceServers` (werift's default Google STUN server), `iceUseDefaultStunServer`
 and `bundlePolicy` are not compatibility options and keep werift's defaults.

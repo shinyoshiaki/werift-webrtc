@@ -25,6 +25,7 @@ import {
   sdpUfrags,
   trickleTo,
   waitFor,
+  waitLikeReadme,
 } from "./iceGatheringCompletionUtils";
 
 describe("iceGatheringCompletion", () => {
@@ -1158,6 +1159,81 @@ describe("iceGatheringCompletion", () => {
       }
     });
 
+    const restarts = [
+      [
+        "createOffer({ iceRestart: true })",
+        (pc: RTCPeerConnection) => pc.createOffer({ iceRestart: true }),
+      ],
+      [
+        "restartIce() and createOffer()",
+        (pc: RTCPeerConnection) => {
+          pc.restartIce();
+          return pc.createOffer();
+        },
+      ],
+    ] as const;
+    test.each(
+      restarts.flatMap(([name, restart]) =>
+        ([0, 1] as const).map(
+          (held) =>
+            [
+              `${name} (transport ${held} still gathers)`,
+              restart,
+              held,
+            ] as const,
+        ),
+      ),
+    )(
+      "%s with an end-of-candidates held: the replaced gathering announces none",
+      async (_, restart, held) => {
+        // Arrange: BUNDLE しない 2 つの transport を持つ standard の offerer。
+        // held 番目の gathering の開始を保留し、もう一方だけが終わって null が保留される
+        // (restart は transport を順に戻すので、保留側が先でも後でも確かめる)
+        const peer = createTricklePeer({ bundlePolicy: "max-compat" });
+        const { pc } = peer;
+        try {
+          pc.addTransceiver("audio");
+          pc.addTransceiver("audio");
+          const release = holdGatheringStart(pc.iceTransports[held]);
+          await pc.setLocalDescription();
+          await waitFor(
+            () => pc.iceTransports[1 - held].gatheringState === "complete",
+            "the other transport did not end its gathering",
+          );
+          const ufrags = pc.iceTransports.map(
+            (t) => t.localParameters.usernameFragment,
+          );
+
+          // Act: 片方が gathering 中のまま ICE restart の offer を作る
+          const offer = await restart(pc);
+          release();
+          await delay(200);
+
+          // Assert: 両方の世代が置き換わり、置き換わった gathering の null は出ない
+          expect(
+            pc.iceTransports.map((t) => t.localParameters.usernameFragment),
+          ).not.toEqual(ufrags);
+          expect(peer.trickled.filter(({ type }) => type === null)).toEqual([]);
+
+          // Act: restart の offer を適用し、その gathering を終える
+          const before = peer.trickled.length;
+          await pc.setLocalDescription(offer);
+          await waitFor(
+            () => peer.trickled.slice(before).some(({ type }) => type === null),
+            "no end-of-candidates of the restart",
+          );
+          await delay(100);
+
+          // Assert: restart の gathering は自分の null を最後に 1 回だけ出す
+          const types = peer.trickled.slice(before).map(({ type }) => type);
+          expect(types.filter((type) => type === null)).toHaveLength(1);
+          expect(types.at(-1)).toBeNull();
+        } finally {
+          await pc.close();
+        }
+      },
+    );
+
     test("a transport closed while its other sockets still gather ends its gathering", async () => {
       // Arrange: primary の gathering は終わったが、他の socket の srflx が残っている gatherer
       const gatherer = new RTCIceGatherer({});
@@ -1185,6 +1261,79 @@ describe("iceGatheringCompletion", () => {
       expect(gatherer.gatheringState).toBe("complete");
       expect(states).toEqual(["gathering", "complete"]);
     });
+
+    test.each(["legacy", "compatible"] as const)(
+      "the README's non-trickle wait settles with bundleCandidates %s: first offer, renegotiation without a gathering, new BUNDLE owner",
+      async (bundleCandidates) => {
+        // Arrange: server を持たない standard の組 (bundleCandidates は両側同じ)
+        const pair = await createTricklePair({
+          offerer: { iceServers: [], bundleCandidates },
+          answerer: { bundleCandidates },
+        });
+        const { offerer } = pair;
+        try {
+          offerer.pc.addTransceiver("audio");
+          offerer.pc.addTransceiver("audio");
+
+          // Act: 最初の offer を README の方法で待つ
+          await offerer.pc.setLocalDescription();
+          await waitLikeReadme(offerer.pc);
+
+          // Assert: gathering の終わり (null) まで待った
+          expect(offerer.trickled.at(-1)?.type).toBeNull();
+          await pair.answerer.pc.setRemoteDescription(
+            offerer.pc.localDescription!,
+          );
+          await pair.answerer.pc.setLocalDescription();
+          await offerer.pc.setRemoteDescription(
+            pair.answerer.pc.localDescription!,
+          );
+
+          // Act: gathering を始めない再ネゴ (BUNDLE に入る transceiver の追加)
+          offerer.pc.addTransceiver("video");
+          const nulls = offerer.trickled.filter(({ type }) => type === null);
+          await offerer.pc.setLocalDescription();
+          await waitLikeReadme(offerer.pc, 1_000);
+
+          // Assert: null を待たずにすぐ終わる (null は出ない)
+          expect(
+            offerer.trickled.filter(({ type }) => type === null),
+          ).toHaveLength(nulls.length);
+          await offerer.pc.setLocalDescription({ type: "rollback" });
+
+          // Act: MID 1 を BUNDLE から外し、新しい owner の gathering を保留する
+          const hold = holdNewTransportsGatheringEnd(transportsOf(offerer.pc));
+          try {
+            const split = await createRewrittenOffer(offerer.pc, (sdp) =>
+              sdp.replace(/^a=group:BUNDLE 0 1/m, "a=group:BUNDLE 0"),
+            );
+            await offerer.pc.setLocalDescription(split);
+            let settled = false;
+            const waiting = waitLikeReadme(offerer.pc).then(() => {
+              settled = true;
+            });
+            await delay(200);
+
+            // Assert: 新しい owner が集めている間は待ち続ける
+            expect(settled).toBe(false);
+
+            // Act: 新しい owner の gathering を終わらせる
+            hold.release();
+            await waiting;
+
+            // Assert: その m-line に a=end-of-candidates が付いてから終わる
+            const mid1 = offerer.pc
+              .localDescription!.sdp.split(/^m=/m)
+              .find((section) => /^a=mid:1\r?$/m.test(section))!;
+            expect(mid1).toMatch(/^a=end-of-candidates/m);
+          } finally {
+            hold.restore();
+          }
+        } finally {
+          await pair.close();
+        }
+      },
+    );
 
     test("iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end", async () => {
       // Arrange: 2 つの audio を BUNDLE で交渉済みの、server を持たない standard の組。
@@ -1247,6 +1396,36 @@ describe("iceGatheringCompletion", () => {
         }
       } finally {
         await pair.close();
+      }
+    });
+
+    test("a state-change handler that throws does not lose the end-of-candidates", async () => {
+      // Arrange: 状態変化のすべての面で例外を投げる handler を持つ standard の peer
+      const peer = createTricklePeer();
+      const { pc } = peer;
+      const thrower = () => {
+        if (pc.iceGatheringState === "complete") throw new Error("handler bug");
+      };
+      pc.iceGatheringStateChange.subscribe(thrower);
+      pc.onicegatheringstatechange = thrower;
+      pc.addEventListener("icegatheringstatechange", thrower);
+      try {
+        pc.addTransceiver("audio");
+
+        // Act: offer を適用し、gathering の終了を待つ
+        await pc.setLocalDescription();
+        await waitFor(
+          () => pc.iceGatheringState === "complete",
+          "the gathering did not end",
+        );
+        await delay(100);
+
+        // Assert: handler の例外があっても null は最後に 1 回出る
+        const types = peer.trickled.map(({ type }) => type);
+        expect(types.filter((type) => type === null)).toHaveLength(1);
+        expect(types.at(-1)).toBeNull();
+      } finally {
+        await pc.close();
       }
     });
 
