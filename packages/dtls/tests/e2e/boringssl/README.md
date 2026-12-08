@@ -138,6 +138,13 @@ bssl-echo: negotiated cipher=TLS_AES_128_GCM_SHA256 group=X25519MLKEM768 group_i
    retransmissions, and re-ACKs of duplicates against Chromium's DTLS stack.
    The werift client resends its application data until the echo arrives
    (DTLS does not retransmit application data).
+5. **Dual-stack client and a forged HelloVerifyRequest** — a werift
+   `[1.3, 1.2]` client gets a forged HelloVerifyRequest before BoringSSL's
+   ServerHello (`WireImpairment.inboundFirst` / `holdInboundMs`) and answers it
+   on the DTLS 1.2 cookie path while BoringSSL continues DTLS 1.3. On plain UDP
+   the cookie ClientHello keeps `message_seq` 0, which BoringSSL takes as a
+   CH-A duplicate; with `message_seq` 1 BoringSSL aborts with
+   `EXCESS_HANDSHAKE_DATA` (observed while choosing the value).
 
 Every scenario checks the group from both sides: `SSL_get_group_id` (harness
 line) and werift's `negotiatedGroup` getter. Failures must surface alerts /

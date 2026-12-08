@@ -1,9 +1,14 @@
 import { existsSync } from "fs";
 import {
+  DtlsVersion,
   HybridNamedGroup,
   isX25519MLKEM768Supported,
   NamedCurveAlgorithm,
 } from "../../../src";
+import { HandshakeType } from "../../../src/handshake/const";
+import { ServerHelloVerifyRequest } from "../../../src/handshake/message/server/helloVerifyRequest";
+import { ContentType } from "../../../src/record/const";
+import { serializePlaintextRecord } from "../../../src/record/v1_3/record";
 import {
   BORINGSSL_PIN_REVISION,
   bsslClientToWeriftServer,
@@ -359,6 +364,81 @@ describeHybrid(
         expect(result.weriftGroup).toBe(X25519MLKEM768);
       }, 35_000);
     }
+  },
+);
+
+/** A DTLS 1.2 HelloVerifyRequest record (epoch 0, unauthenticated), as an off-path forger would send. */
+const forgedHelloVerifyRequest = () => {
+  const hvr = new ServerHelloVerifyRequest(
+    { major: 254, minor: 253 },
+    Buffer.alloc(16, 0xab),
+  );
+  hvr.messageSeq = 0;
+  const fragment = hvr.toFragment();
+  fragment.message_seq = 0;
+  return serializePlaintextRecord(
+    ContentType.handshake,
+    0,
+    0,
+    fragment.serialize(),
+  );
+};
+
+/** message_seq of the epoch-0 ClientHello records carrying a cookie in one datagram (DTLSPlaintext). */
+const cookieClientHelloSeqs = (datagram: Buffer) => {
+  const seqs: number[] = [];
+  for (let off = 0; off + 13 <= datagram.length; ) {
+    const len = datagram.readUInt16BE(off + 11);
+    const body = datagram.subarray(off + 13, off + 13 + len);
+    // session_id の後の cookie 長: hs header 12 + version 2 + random 32 + session_id
+    if (
+      datagram[off] === ContentType.handshake &&
+      datagram.readUInt16BE(off + 3) === 0 &&
+      body[0] === HandshakeType.client_hello_1 &&
+      body.length > 12 + 35
+    ) {
+      const sidLen = body[12 + 34];
+      const cookieLen = body[12 + 35 + sidLen];
+      if (cookieLen > 0) seqs.push(body.readUInt16BE(4));
+    }
+    off += 13 + len;
+  }
+  return seqs;
+};
+
+describeBssl(
+  "e2e/boringssl dual-stack client and a forged HelloVerifyRequest",
+  () => {
+    test("werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: a forged HelloVerifyRequest that arrives before the ServerHello does not stop DTLS 1.3", async () => {
+      // Arrange: 偽の HelloVerifyRequest を BoringSSL の最初の datagram より先に werift へ
+      // 届け、BoringSSL の datagram は 300 ms 遅らせる。werift は DTLS 1.2 の cookie 経路で
+      // cookie 付き ClientHello を BoringSSL へ送る（BoringSSL は ServerHello を送った後に受ける）
+      const sent: Buffer[] = [];
+
+      // Act: 接続する
+      const result = await weriftClientToBsslServer({
+        logName: "dual-forged-hvr-werift-client-bssl-server",
+        protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+        impairment: {
+          outbound: (data) => {
+            sent.push(Buffer.from(data));
+            return [data];
+          },
+          inboundFirst: [forgedHelloVerifyRequest()],
+          holdInboundMs: 300,
+        },
+      });
+
+      // Assert: 素の UDP では cookie 付き ClientHello は message_seq 0 のまま
+      // （1 だと BoringSSL は EXCESS_HANDSHAKE_DATA で切断する）。BoringSSL は
+      // それを CH-A の再送として扱い、DTLS 1.3（X25519）で接続して echo が返る
+      const cookieHelloSeqs = sent.flatMap(cookieClientHelloSeqs);
+      expect(cookieHelloSeqs.length).toBeGreaterThan(0);
+      expect(new Set(cookieHelloSeqs)).toEqual(new Set([0]));
+      expect(result.received).toBe("hello-bssl");
+      expect(result.bssl.groupId).toBe(X25519);
+      expect(result.weriftGroup).toBe(X25519);
+    }, 30_000);
   },
 );
 

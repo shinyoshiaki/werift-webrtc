@@ -900,7 +900,10 @@ export async function processHandshakeBytes(
     // Epoch ≥ 2: AEAD-authenticated — always pass to the handshake state
     // machine so wrong-order / wrong-role types become unexpected_message
     // (RFC 8446), not silent drop.
-    if (epoch === 0 && !this.isAllowedHandshake(hs.msg_type, epoch)) {
+    if (
+      epoch === 0 &&
+      !this.isAllowedHandshake(hs.msg_type, epoch, hs.message_seq)
+    ) {
       log("drop disallowed epoch-0 handshake", hs.msg_type);
       continue;
     }
@@ -963,9 +966,16 @@ export function isAllowedHandshake(
   this: Dtls13Host,
   msgType: number,
   epoch: number,
+  messageSeq: number,
 ): boolean {
-  // Epoch 0 plaintext: only ClientHello / ServerHello (HRR) / HelloVerifyRequest
+  // Epoch 0 plaintext: only ClientHello / ServerHello (HRR) / HelloVerifyRequest,
+  // and a new one only while the hello is awaited (retransmissions still re-ACK).
+  // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a new epoch-0 ClientHello after the server flight is dropped without an alert and the handshake completes"
   if (epoch === 0) {
+    const helloPhase =
+      this.hsPhase ===
+      (this.role === "server" ? "wait_client_hello" : "wait_server_hello");
+    if (!helloPhase && messageSeq >= this.nextReceiveSeq) return false;
     if (this.role === "server") {
       return msgType === HandshakeType.client_hello_1;
     }

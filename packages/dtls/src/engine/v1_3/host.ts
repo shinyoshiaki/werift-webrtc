@@ -108,7 +108,11 @@ export interface Dtls13HostMethods {
     sequenceNumber?: number,
     acceptedGeneration?: number,
   ): void;
-  isAllowedHandshake(msgType: number, epoch: number): boolean;
+  isAllowedHandshake(
+    msgType: number,
+    epoch: number,
+    messageSeq: number,
+  ): boolean;
   evictExpiredFragments(): void;
   reassemble(
     hs: FragmentedHandshake,

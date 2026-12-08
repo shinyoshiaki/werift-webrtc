@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { UdpTransport } from "../../../../common/src";
+import { DtlsVersion } from "../../../src";
 import { SessionType } from "../../../src/cipher/suites/abstract";
 import { Dtls13Connection } from "../../../src/engine/v1_3/connection";
 import {
@@ -28,6 +29,7 @@ import {
   encryptedHandshakeRecordWithNumber,
   fragmentHandshake,
   futureHandshakeFragment,
+  observeDtlsPair,
   seededLoss,
   settlePairedTransport,
   sliceHandshake,
@@ -317,6 +319,57 @@ describe("DTLS 1.3 fragment reassembly", () => {
       await pair.server.close().catch(() => {});
     }
   });
+
+  test("a new epoch-0 ClientHello after the server flight is dropped without an alert and the handshake completes", async () => {
+    // Arrange
+    // DTLS 1.3 の client / server。server が自分の flight を送った後に、
+    // 平文（epoch 0）の message_seq 1 の ClientHello を server に届ける。
+    // dual-stack client が偽の HelloVerifyRequest に答えた cookie 付き
+    // ClientHello（RFC 6347 §4.2.2 で message_seq 1）がこれに当たる
+    // （cookie の HRR を挟まず、server の最初の flight を ServerHello にする）
+    const pair = createDtlsPair({
+      client: {
+        protocolVersions: [DtlsVersion.V1_3],
+        addressValidation: "none",
+      },
+      server: {
+        protocolVersions: [DtlsVersion.V1_3],
+        addressValidation: "none",
+      },
+    });
+    const seen = observeDtlsPair(pair);
+    let clientHello: Buffer | undefined;
+    pair.clientTransport.impair = (data) => {
+      clientHello ??= Buffer.from(data);
+      return [data];
+    };
+    let injected = false;
+    pair.serverTransport.impair = (data) => {
+      if (!injected && clientHello) {
+        injected = true;
+        // record header 13 B（record 番号は bytes 5..10）、handshake header の message_seq は bytes 17..18
+        const stray = Buffer.from(clientHello);
+        stray.writeUIntBE(100, 5, 6);
+        stray.writeUInt16BE(1, 13 + 4);
+        setImmediate(() =>
+          pair.serverTransport.onData(stray, pair.clientTransport.address),
+        );
+      }
+      return [data];
+    };
+
+    // Act
+    // ハンドシェイクを開始する
+    void pair.client.connect().catch(() => {});
+    await waitUntil(() => seen.clientConnected && seen.serverConnected, 10_000);
+
+    // Assert
+    // 平文の ClientHello は届いたが、server はそれを捨て、alert を出さずに両側が接続する
+    expect(injected).toBe(true);
+    expect(seen.serverErrors).toEqual([]);
+    expect(seen.clientErrors).toEqual([]);
+    expect(seen.clientConnected && seen.serverConnected).toBe(true);
+  }, 20_000);
 
   test("an epoch-0 fragment whose range goes beyond its message length is dropped without an alert", async () => {
     // Arrange
