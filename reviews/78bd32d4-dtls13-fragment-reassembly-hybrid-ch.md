@@ -272,6 +272,12 @@ ide:
 - **Chromium（BoringSSL）**: ロス・重複・小さい MTU の 8 件を足し、ハーネスが BoringSSL の再送タイマーを動かすようにしました: [interop.test.ts](review-file:packages/dtls/tests/e2e/boringssl/interop.test.ts)、[dtls13_echo.c](review-file:packages/dtls/tools/boringssl-dtls13/native/dtls13_echo.c)。werift 側の不具合は見つかりませんでした。
 - **直していないもの**: SPED で werift が client のときにときどき `fallback` になる件（develop でも起きる）と、Chrome の `ice/nomination` 2 件（develop でも失敗。Chrome が prflx の address を空で返す）。
 
+### 3.3h cookie ClientHello の `message_seq` と、平文の hello の破棄（チケット 7.15）
+
+- 常に `message_seq` 1 にする案を BoringSSL で確かめたところ、偽の HelloVerifyRequest との競合で BoringSSL が `EXCESS_HANDSHAKE_DATA` で切断したため、client は 3.3g のまま（ICE では 1、素の UDP では 0）にしました: [interop.test.ts](review-file:packages/dtls/tests/e2e/boringssl/interop.test.ts)。
+- werift の DTLS 1.3 engine は、hello の段階を過ぎた後の新しい平文の hello を alert なしで捨てるようにしました: [record-rx.ts](review-file:packages/dtls/src/engine/v1_3/record-rx.ts)、[fragment_reassembly.test.ts](review-file:packages/dtls/tests/handshake/tls13/fragment_reassembly.test.ts)。
+- 古い werift（0.19.9〜0.29.3 の 5 版）との 42 件と、develop との 161 件が接続しました。
+
 ### 3.4 SPED での 2 share（2.3）
 
 - 判定と受け渡しは 2.3 のとおりです。`PeerConfig.dtls.keyExchange` の JSDoc（[packages/webrtc/src/api/peerConfig.ts:318](review-file:packages/webrtc/src/api/peerConfig.ts:318)）、webrtc README、dtls README、changelog に条件を書き、`doc/` を再生成しました。

@@ -876,9 +876,10 @@ export class DtlsClient extends DtlsSocket {
     }
     // Flight1 assigns message_seq 0, or 1 for a cookie ClientHello answering
     // the authenticated peer's own HVR (RFC 6347 §4.2.2). Unpinned paths keep
-    // 0: a DTLS 1.3 server still answering CH-A takes it as a CH-A duplicate.
+    // 0: a DTLS 1.3 server still answering CH-A after a forged HVR aborts on
+    // an epoch-0 message_seq 1 (BoringSSL: EXCESS_HANDSHAKE_DATA).
     // Test: tests/e2e/self12_dual_cookie_message_seq.test.ts "over an authenticated single-peer path a dual-stack client answers a DTLS 1.2 HelloVerifyRequest with a cookie ClientHello of message_seq 1"
-    // Test: tests/e2e/self13_dual_hvr_resume.test.ts "e2e/dual: carrier.inject of 1.3 SH during probing commits via association"
+    // Test: tests/e2e/boringssl/interop.test.ts "werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: a forged HelloVerifyRequest that arrives before the ServerHello does not stop DTLS 1.3"
     hello.messageSeq = undefined as any;
     if (
       legacyCookie &&

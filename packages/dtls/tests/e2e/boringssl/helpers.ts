@@ -182,6 +182,13 @@ export interface WireImpairment {
   /** BoringSSL → werift. */
   inbound?: (data: Buffer, index: number) => Buffer[];
   mtu?: number;
+  /**
+   * Datagrams delivered to werift (as if from BoringSSL) when BoringSSL's
+   * first datagram arrives; BoringSSL's own datagrams are then held for
+   * `holdInboundMs` (e.g. a forged HelloVerifyRequest that wins the race).
+   */
+  inboundFirst?: Buffer[];
+  holdInboundMs?: number;
 }
 
 /** Datagram counts after {@link impairUdpTransport} (what crossed the wire). */
@@ -202,7 +209,32 @@ function impairUdpTransport(
     inboundDuplicated: 0,
   };
   if (!impairment) return counts;
-  const { outbound, inbound } = impairment;
+  const { outbound, inboundFirst, holdInboundMs = 0 } = impairment;
+  let inbound = impairment.inbound;
+  let setDeliver: ((fn: (data: Buffer) => void) => void) | undefined;
+  if (inboundFirst) {
+    // 最初の受信時に inboundFirst を先に渡し、BoringSSL の datagram は holdInboundMs 遅らせる
+    const base = inbound ?? ((data: Buffer) => [data]);
+    let held: Buffer[] | undefined;
+    let deliver: ((data: Buffer) => void) | undefined;
+    inbound = (data, index) => {
+      if (held) {
+        held.push(...base(data, index));
+        return [];
+      }
+      if (index > 0) return base(data, index);
+      held = [...base(data, index)];
+      setTimeout(() => {
+        const batch = held ?? [];
+        held = undefined;
+        for (const d of batch) deliver?.(d);
+      }, holdInboundMs);
+      return inboundFirst;
+    };
+    setDeliver = (fn) => {
+      deliver = fn;
+    };
+  }
   if (outbound) {
     const send = transport.send;
     let index = 0;
@@ -213,12 +245,18 @@ function impairUdpTransport(
     };
   }
   if (inbound) {
+    const impairIn = inbound;
     let handler = transport.onData;
     let index = 0;
+    let lastAddr: Address | undefined;
+    setDeliver?.((d) => {
+      if (lastAddr) handler(d, lastAddr);
+    });
     Object.defineProperty(transport, "onData", {
       configurable: true,
       get: () => (data: Buffer, addr: Address) => {
-        const delivered = inbound(data, index++);
+        lastAddr = addr;
+        const delivered = impairIn(data, index++);
         if (delivered.length === 0) counts.inboundDropped++;
         if (delivered.length > 1) counts.inboundDuplicated++;
         for (const d of delivered) handler(d, addr);
@@ -304,6 +342,8 @@ export async function weriftClientToBsslServer(params: {
   keyShareGroups?: readonly Dtls13NamedGroups[];
   echo?: EchoOptions;
   impairment?: WireImpairment;
+  /** werift `protocolVersions` (default DTLS 1.3 only). */
+  protocolVersions?: DtlsVersion[];
 }): Promise<InteropResult> {
   const { certPath, keyPath } = writeCerts();
   const port = 45000 + Math.floor(Math.random() * 1000);
@@ -334,7 +374,7 @@ export async function weriftClientToBsslServer(params: {
     transport,
     cert: certPem,
     key: keyPem,
-    protocolVersions: [DtlsVersion.V1_3],
+    protocolVersions: params.protocolVersions ?? [DtlsVersion.V1_3],
     addressValidation: "none",
     ...(params.namedGroups ? { namedGroups: params.namedGroups } : {}),
     ...(params.keyShareGroups ? { keyShareGroups: params.keyShareGroups } : {}),
