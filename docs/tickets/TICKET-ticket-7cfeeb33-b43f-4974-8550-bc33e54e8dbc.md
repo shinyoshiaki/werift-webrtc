@@ -4,8 +4,12 @@
 そのため、ファイルの大きさに比例してメモリを使い、読み終わるまで再生を始められません。
 クラウドストレージにある長い録画を再生する用途では、この 2 点が問題になります。
 
-このチケットでは、`createRemoteMediaPlayer` に **範囲を指定して読める入力**（GCS / S3 / HTTP Range のような入力）を追加し、ファイル全体を読み込まずに開いてシークできるようにします。
-あわせて、`stream` 入力に中断（`signal`）と上限（`maxBytes`）を付け、`Buffer.concat()` による一時的な 2 倍のメモリを避け、`stream` がファイル全体をメモリに載せることを TSDoc とガイドに明記します。
+このチケットでは、ファイル全体をメモリに持たずに再生できる入力を 2 つ追加します。
+
+1. **範囲読み込み入力 `source: { size, read(start, end) }`**（GCS / S3 / HTTP Range）：必要な範囲だけを読み、シーク・ループもできる。リモートのファイルにはこちらを勧める。
+2. **逐次ストリームモード `{ stream, sequential: true }`**：ストリームのインターフェースだけを受け取り、RTP の送信に必要な分だけを先頭から順に読む（読んだ分は一定量を超えると捨てる）。範囲読み込みができない入力（変換中のパイプ、Range 非対応の HTTP など）向けで、先頭からの再生と一時停止だけができ、シーク・ループはできない。
+
+あわせて、従来の `stream` 入力（全体を読む方式）に中断（`signal`）と上限（`maxBytes`）を付け、`Buffer.concat()` による一時的な 2 倍のメモリを避け、`stream` がファイル全体をメモリに載せることを TSDoc とガイドに明記します。
 
 - 確認したコミット: develop `d8080cfd`（このブランチの HEAD は `44004d85`、チケット追加のみ）
 - 依存ライブラリ: `mediabunny` `^1.62.1`（`packages/webrtc/package.json`、`node_modules` も 1.62.1）
@@ -17,6 +21,7 @@
 ### 目的
 
 - クラウドストレージにある長い録画を、ファイル全体をダウンロードせずに `createRemoteMediaPlayer` で再生・シークできるようにする。
+- 範囲読み込みができず、ストリームしか渡せない場合でも、ファイル全体ではなく一定量のメモリで先頭から再生できるようにする。
 - プレイヤーの作成（`createRemoteMediaPlayer()` の resolve）を、ヘッダーと必要な範囲を読んだ時点で終わらせる。
 - `stream` 入力を使い続ける利用者のために、読み込みの中断・上限・メモリのピークを改善し、その挙動を文書に書く。
 
@@ -63,8 +68,26 @@
 | クラス | 特徴 | このチケットでの扱い |
 | --- | --- | --- |
 | `CustomSource({ getSize, read, dispose?, maxCacheSize?, prefetchProfile?, handleUnhandledError? })` | `read(start, end)` は `Uint8Array` か `ReadableStream<Uint8Array>` を返す（`end` は排他）。返した長さが要求と違うとエラー。並列 2、キャッシュ既定 8 MiB。`Input.dispose()` で `dispose` が呼ばれ、読み途中の `ReadableStream` は cancel される | **採用**（範囲読み込み入力の実体） |
-| `ReadableStreamSource(stream, { maxCacheSize })` | サイズ不明の追記型ストリーム。順方向の読み込み専用、キャッシュ既定 32 MiB | 不採用：シーク・`computeDuration()`・開き直しができない |
+| `ReadableStreamSource(stream, { maxCacheSize })` | サイズ不明の追記型ストリーム。読み込み要求のあった位置までだけストリームを読み進め（`_pull()`、ストリームの背圧が効く）、最後に要求された位置から `maxCacheSize`（既定 32 MiB）より後ろのデータは捨てる。捨てた範囲を読むと「already-evicted part of the cache」エラー | **逐次ストリームモードで採用**（4.6）。後ろへのシーク・開き直しはできない |
 | `UrlSource(url, { requestInit, fetchFn, ... })` | HTTP Range を自前で発行 | 対象外：`read` コールバックで利用者が実装できる。将来の `url` 入力は別チケット |
+
+### 2.5 「必要な分だけ順に読む」ことを妨げている箇所
+
+RTP の送信そのもの（`TrackPlaybackRunner`、`playbackEngine.ts` 671 行目〜）は、`sink.packets(startPacket)` でパケットを先頭から順に取り出し、実時間に合わせて待ってから送るだけなので、順に読むストリームと相性がよいです。
+ファイルの末尾や後ろの位置を読むのは、次の周辺処理です。
+
+| 箇所 | 読む位置 | 逐次ストリームモードでの扱い |
+| --- | --- | --- |
+| `PlaybackEngine.duration()`（182 行目）→ `input.computeDuration()` | 各トラックの最後のパケット＝ファイルの末尾まで | 呼ばない。`input.getDurationFromMetadata()`（WebM の Duration、MP4 の mvhd）があればそれ、なければ `Infinity` |
+| `planSegment()` に数値の位置を渡したとき → `audioLeadPacket()`（482 行目〜） | `videoSink.getPacket(Number.MAX_VALUE)` で動画の最後のパケット＝末尾まで | 先頭からの再生は `position: undefined`（`planSegment` の早期 return）を使う。`RemoteMediaPlayerImpl.play()` は今 `0` を渡しているので、逐次モードでは `undefined` にする |
+| `seek()` / `pause()` → `play()`（`planSegment(position)`） | 位置以前のキーフレーム＝今の読み位置より後ろ（捨てた範囲）になり得る | `seek()` は `NotSupportedError`。一時停止からの再開は「止めた位置以降の次のキーフレーム」から（前方だけ読む） |
+| `getOrCreateSession()`（604 行目〜）、ループ、`ended` 後の `play()` | 同じ入力を先頭から開き直す | 一度しか読めないので不可。`loop: true` は `TypeError`、`ended` 後の `play()` は `InvalidStateError` |
+
+さらに、コンテナの並びに次の条件があります（mediabunny の demuxer の動き）。
+
+- **MP4**：`moov` が `mdat` より後ろにある（mediabunny `Mp4OutputFormat` の既定 `fastStart: false` を含む、多くの録画 MP4）と、`moov` を探すために `mdat` を読み飛ばし、その間にサンプルのデータがキャッシュから捨てられるので、再生時に「already-evicted」エラーになります。`moov` が先頭にある（faststart）MP4 か、断片化 MP4 だけが使えます。**テストの `createH264Mp4()`（`remoteMediaPlayerTestUtils.ts` 207 行目、`new Mp4OutputFormat()`）は `moov` が末尾なので、逐次モードのテストには faststart の変種が要ります。**
+- **WebM**：クラスターを順に読むので使えます。サイズ不明のソースでは `Cues` を探しに行かない（`matroska-demuxer.ts` の `fileSize === null` の分岐）ため、werift `MediaRecorder` の `stream` 出力（Cues / Duration なし）も使えます。
+- **音声と動画の並び（インターリーブ）**：音声と動画の `TrackPlaybackRunner` は別々の `EncodedPacketSink` で同じ `Input` を読みます。2 つの読み位置の差が `maxCacheSize` を超えると、遅れている側がエラーになります。普通に多重化されたファイルでは差は小さいが、片方のトラックがまとめて後ろに置かれたファイルは使えません。
 
 ---
 
@@ -141,16 +164,62 @@ export type RemoteMediaPlayerSource =
 
 - `remoteMediaPlayer.ts` の TSDoc：`stream` と `buffer` はファイル全体をメモリに保持し、`stream` は読み終わるまで `createRemoteMediaPlayer()` が resolve しないこと、長いファイル・リモートのファイルには `source`（範囲読み込み）を使うこと。
 - `docs/polyfill/guide.md` 344 行目付近：ポリフィルの `stream` もファイル全体をメモリに読み、レジスタが `replaceSource()` まで保持すること。
-- `changelog.md` Unreleased：`source` 入力、`signal` / `maxBytes`、メモリの改善（新機能はパッチリリース扱い、AGENTS.md Do 13）。
+- `changelog.md` Unreleased：`source` 入力、`{ stream, sequential: true }`、`signal` / `maxBytes`、メモリの改善（新機能はパッチリリース扱い、AGENTS.md Do 13）。
 - `README.md` 133 / 148 行目付近：範囲読み込みに一言触れる。
 - `examples/mediachannel/remote_player/README.md`：`fetch` の Range 要求で `source.read` を書く短い例。例のコード（`server.ts`）は変えない（変える場合は `npm run examples:e2e` が必要）。
 - 公開 API が変わるので `npm run doc` で `doc/` を再生成します。
 
-### 4.6 対象外（別チケットにする）
+### 4.6 【必須】逐次ストリームモード（`{ stream, sequential: true }`）
+
+ストリームのインターフェースだけを受け取り、RTP の送信に必要な分だけを先頭から順に読む方式です。範囲読み込み（4.1）ができない入力のために用意します。
+
+公開 API（`remoteMediaPlayer.ts`）：
+
+```ts
+createRemoteMediaPlayer({
+  stream: Readable | ReadableStream<Uint8Array>,
+  /** Read only as far as playback needs; no seek, no loop, play from the start. */
+  sequential: true,
+});
+```
+
+- `sequential` は `stream` とだけ組み合わせられます（他の入力と組み合わせたら `TypeError`）。`sequential` を付けない `stream` は従来どおり全体を読みます（既定の挙動は変えない）。
+- 内部では `ReplayableUserMediaSource` とは別の「一度だけ開ける」入力として扱い、`createInput()` で `ReadableStreamSource`（Node の `Readable` は `Readable.toWeb()` で変換、`handleUnhandledError: () => undefined`）を作ります。`Input` を開き直す経路（`getOrCreateSession()` の再オープン）に入ったら、黙って空のストリームを読むのではなく `InvalidStateError` にします。
+- メモリ：`ReadableStreamSource` の `maxCacheSize` に収まります。既定 32 MiB のまま始め、テストで音声・動画の読み位置の差と GOP の大きさに対して足りるかを確かめてから、必要なら値を決めて TSDoc に書きます（公開オプションにはしない）。
+- 背圧：`ReadableStreamSource` は要求された位置までしかストリームを読まないので、上流（HTTP のレスポンスなど）は再生の速さに合わせて読まれます。そのため **接続は再生の間ずっと開いたまま** になる（署名付き URL の期限、アイドルタイムアウトに注意）ことを TSDoc に書きます。
+
+各操作の動き：
+
+| 操作 | 逐次ストリームモードでの動き |
+| --- | --- |
+| `createRemoteMediaPlayer()` | ヘッダー（トラック、コーデック設定、最初のタイムスタンプ）を読んだ時点で resolve。`computeDuration()` は呼ばない |
+| `duration` | `input.getDurationFromMetadata()` の値。メタデータがなければ `Infinity`（`HTMLMediaElement.duration` の、長さの分からないストリームと同じ） |
+| `play()`（最初） | 先頭から（`planSegment(undefined)`、末尾を読まない） |
+| `pause()` → `play()` | 止めた位置以降で、動画は次のキーフレーム、音声はその時刻以降のパケットから再開（前方だけ読む）。止めている間はストリームを読み進めない |
+| `seek()` | `NotSupportedError`（`DOMException`）で reject、状態は変えない |
+| `loop: true` | `createRemoteMediaPlayer()` が `TypeError` |
+| 最後まで送った後 | `ended`。`play()` は `InvalidStateError`（巻き戻せない） |
+| `stop()` | `Input.dispose()` でストリームを cancel（`Readable` は destroy） |
+| `signal` / `maxBytes` | `signal` は作成中の中断（4.3 と同じ）。`maxBytes` は全体を読まないので受け付けない（`TypeError`） |
+
+使えるファイルの条件（2.5）：WebM（Cues 不要）、`moov` が先頭の MP4、断片化 MP4。`moov` が末尾の MP4 は、作成時に検出できればその時点で、できなければ再生中の `onError` で、「`moov` が末尾の MP4 は `path` / `buffer` / `source` を使う」という分かるメッセージのエラーにします（mediabunny の「already-evicted」をそのまま出さない）。
+
+**範囲読み込み（4.1）との使い分け**（TSDoc とガイドに書く）：
+
+| 入力 | メモリ | 作成までの待ち | シーク / ループ / 再開 | 向いている用途 |
+| --- | --- | --- | --- | --- |
+| `path` | 一定（mediabunny のキャッシュ） | ヘッダーだけ | すべて可 | ローカルファイル |
+| `source`（範囲読み込み） | 一定（既定 8 MiB） | ヘッダー（+ Cues） | すべて可 | GCS / S3 / Range 対応 HTTP |
+| `stream` + `sequential: true` | 一定（既定 32 MiB） | ヘッダーだけ | 先頭からの再生と前方への再開だけ | 変換中のパイプ、Range 非対応の入力 |
+| `stream` / `buffer` | ファイル全体 | 全体を読み終わるまで（`stream`） | すべて可 | 小さいファイル |
+
+### 4.7 対象外（別チケットにする）
 
 - ポリフィル `createMp4WebmRegister` / `replaceSource()` への範囲読み込み入力の追加。`replaceSource()` の競合処理（`resolveFile`、`commitReplacement`、`switchLazily`、`resolvedFile` のキャッシュ）に手を入れる必要があり、影響範囲が大きいため。ここでは 4.3 / 4.4 の共通化と 4.5 の文書だけ行います。
 - `createFileMediaPlayer` の `path` 入力が、開くたび（ループ・再開のたび）に `readFile()` でファイル全体を読む件（`createInput()` の `seekable: false`）。
 - `url` 入力（mediabunny `UrlSource`）、`maxCacheSize` / `prefetchProfile` の公開、`stream` を一時ファイルに書き出して `FilePathSource` で読む方式。
+- 逐次ストリームモードでのループ・先頭への巻き戻し（`stream: () => ReadableStream` のように、開き直すたびに新しいストリームを返すファクトリーを受け取れば可能）と、前方へのシーク（読み飛ばし）。
+- ポリフィルのレジスタへの逐次ストリームモードの追加（レジスタは `stop()` 後や `replaceSource()` で `Input` を開き直すため、一度しか読めない入力と合わない）。
 
 ---
 
@@ -163,7 +232,14 @@ export type RemoteMediaPlayerSource =
    - `createInput()`：範囲読み込み（とチャンク保持）の変種から `CustomSource` を作る。`Input` ごとの `AbortController` を `dispose` で abort。
 3. 共通の読み込み関数（`nonstandard/userMedia/` 配下の新規ファイル）：`Readable` / `ReadableStream` → チャンク列、`signal` と `maxBytes` に対応、中断・超過時にストリームを閉じる。`polyfill/sourceIo.ts` の `readEntireStream()` はこれを呼ぶ薄い関数にする。
 4. `createRemoteMediaPlayer()`：`signal` を作成の各 await の後で確認し、中断時に `engine.stop()`（または `session.input.dispose()`）で後片付けする。
-5. テストの共通 Arrange（`remoteMediaPlayerTestUtils.ts`）に、`Buffer` から範囲読み込み入力を作るヘルパーを追加：読んだ範囲の記録、遅延、指定オフセットでの失敗、返す型（`Uint8Array` / `ReadableStream` / `Readable`）の切り替え、`signal` の記録。
+5. 逐次ストリームモード：
+   - `remoteMediaPlayer.ts`：`sequential` の検証、`duration` を `getDurationFromMetadata()` ?? `Infinity` に、`play()` の最初は位置 `undefined`、`seek()` は `NotSupportedError`、`ended` 後の `play()` は `InvalidStateError`、再開は前方のキーフレーム。
+   - `playbackEngine.ts`：一度だけ開ける入力の変種と `ReadableStreamSource` の作成、開き直しの禁止、前方のキーフレームを探す `planSegment` の変種（既存の `sink.getNextKeyPacket()` を使う補助関数、1245 行目付近と同じ形）。`createFileMediaPlayer` からは使えないよう、型で `createRemoteMediaPlayer` 専用にする。
+   - `moov` が末尾の MP4 の判定：開いた直後に `moov` の位置（最初の `mdat` より後ろか）を調べられるなら作成時に、無理なら「already-evicted」エラーを捕まえて分かるメッセージに変える。
+6. テストの共通 Arrange（`remoteMediaPlayerTestUtils.ts`）に次を追加：
+   - `Buffer` から範囲読み込み入力を作るヘルパー：読んだ範囲の記録、遅延、指定オフセットでの失敗、返す型（`Uint8Array` / `ReadableStream` / `Readable`）の切り替え、`signal` の記録。
+   - `Buffer` から、読まれたバイト数を記録する `ReadableStream`（`highWaterMark: 0` の pull 型、小さなチャンク）と Node `Readable` を作るヘルパー。
+   - `createH264Mp4()` に `fastStart`（`"in-memory"` と `"fragmented"`）を選べる引数。
 
 ---
 
@@ -175,6 +251,8 @@ export type RemoteMediaPlayerSource =
 - **erasable な TypeScript**：`enum` やパラメータープロパティを使わない。
 - **開き直し**：エンジンは同じ入力から `Input` を何度も開く。範囲読み込みの `read` は何度呼ばれてもよい前提にし、`Input` ごとに独立した `CustomSource` と `AbortController` を使う。古い `Input` の `dispose` が新しい `Input` の読み込みを止めないこと。
 - **Cues / Duration のないファイル**：werift の `MediaRecorder` の `stream` 出力や中断された録画は Cues / Duration がなく、`computeDuration()` やシークがファイルの多くを読み得る。範囲読み込みでは要求回数・転送量が増えるので、Cues ありのファイルとなしのファイルで読んだバイト数をテストで確認し、TSDoc に「Cues のないファイルは作成・シークで多くの範囲を読む」と書く。
+- **逐次ストリームモードは「末尾を読まない」ことが前提**：エンジンの中で末尾や後ろを読む呼び出し（`computeDuration()`、`getPacket(Number.MAX_VALUE)`、`getKeyPacket(位置)`、`getFirstPacket()` の再呼び出し、`Input` の開き直し）が逐次モードの経路に入らないことを、読まれたバイト数の上限で確かめる（2.5 の表）。今後エンジンにそうした呼び出しを足すと逐次モードが壊れるので、該当箇所の TSDoc にテスト名を書いておく。
+- **逐次ストリームモードと `RemoteMediaPlayerState`**：`ended` から `play()` できない、`seek()` できないという違いを状態遷移の TSDoc に書き、既存の状態遷移テストは `sequential` なしで変えない。
 - **エラーの届き方**：プリフィッチの失敗が unhandled rejection にならないこと（`handleUnhandledError`）。再生中の読み込み失敗は `onError` に出て `paused` に戻る既存の経路に乗ること。`stop()` 後の読み込み失敗・中断は `onError` に出さないこと。
 - **既存の挙動を変えない**：`path` / `buffer` / `stream` の既存テスト、ポリフィルの `AbortError` / `NotReadableError` の対応、`replaceSource` の競合テスト（`polyfillMp4WebmReplaceSource*.test.ts`）は変更なしで通ること。
 - **テストの書き方**：Arrange / Act / Assert、共通 Arrange は `remoteMediaPlayerTestUtils.ts` に置き、Act / Assert に日本語コメント。テスト名を TSDoc から参照する既存の書き方（`tests/... "テスト名"`）に合わせる。
@@ -196,9 +274,18 @@ export type RemoteMediaPlayerSource =
 - [ ] **C9** `path` / `buffer` / `stream` / `source` のうち 0 個または 2 個以上を渡すと `TypeError`。`size` や `read` が不正な場合も `TypeError`。
 - [ ] **C10** ポリフィルの `stream` 読み込みが共通関数を使い、既存の `AbortError` / `NotReadableError` の挙動とテストが変わらない。
 
+#### 逐次ストリームモード
+
+- [ ] **C11** `{ stream, sequential: true }` で WebM（werift `MediaRecorder` の `stream` 出力、Cues / Duration なし）と faststart の MP4、断片化 MP4 を、`Readable` と `ReadableStream` の両方で開いて最後まで再生でき、送られる RTP（パケット数、順序、タイムスタンプ）が `buffer` 入力で先頭から再生した場合と同じ。
+- [ ] **C12** `createRemoteMediaPlayer()` の resolve 時点で、ストリームから読んだバイト数がファイルサイズより十分小さい（ヘッダー + キャッシュ程度）。再生中は「その時点までに送ったメディアのバイト位置 + `maxCacheSize` + 1 チャンク」を超えて読まない（`highWaterMark: 0` の計測用ストリームで確認）。
+- [ ] **C13** `duration` はメタデータがあればその値、なければ `Infinity`。`seek()` は `NotSupportedError` で reject し、状態と位置を変えない。`loop: true`、`maxBytes`、`stream` 以外との組み合わせは `TypeError`。
+- [ ] **C14** `pause()` → `play()` で、止めた位置以降の次のキーフレームから再開し、最初の動画フレームがキーフレーム、RTP の seq と timestamp が続く（既存の wallclock の規則どおり）。止めている間はストリームを読み進めない。
+- [ ] **C15** 最後まで送ると `ended`、その後の `play()` は `InvalidStateError`。`stop()` でストリームが cancel / destroy される。
+- [ ] **C16** `moov` が末尾の MP4 を渡すと、mediabunny の「already-evicted」ではなく、`path` / `buffer` / `source` を勧めるメッセージのエラーになる（作成時の reject か、再生中の `onError`）。unhandled rejection は出ない。
+
 ### 文書
 
-- [ ] **D1** `remoteMediaPlayer.ts` の TSDoc（入力ごとのメモリと待ち時間、`end` 排他、GCS / S3 / HTTP の対応、`read` が繰り返し呼ばれること、Cues のないファイルの注意）。
+- [ ] **D1** `remoteMediaPlayer.ts` の TSDoc（入力ごとのメモリと待ち時間、`end` 排他、GCS / S3 / HTTP の対応、`read` が繰り返し呼ばれること、Cues のないファイルの注意、4.6 の使い分けの表、逐次モードでできない操作・使えるファイル・接続が再生中ずっと開くこと）。
 - [ ] **D2** `docs/polyfill/guide.md`、`README.md`、`changelog.md`（Unreleased）、`examples/mediachannel/remote_player/README.md` を更新。
 - [ ] **D3** `npm run doc` で再生成し、`npm run doc:check` が通る。
 
