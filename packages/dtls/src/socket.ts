@@ -2262,6 +2262,21 @@ export interface Options {
    */
   addressValidation?: "dtls-cookie" | "ice-authenticated" | "none";
   /**
+   * DTLS 1.2 server: replaces the built-in check of the HelloVerifyRequest
+   * cookie in the ClientHello the server reassembles. For an application that
+   * sends the HelloVerifyRequest itself, statelessly and in front of the
+   * `DtlsServer`, and only forwards ClientHellos whose cookie it already
+   * verified. `cookie` is the cookie of the ClientHello, `peerKey` the
+   * address the cookie binds to by default and `clientHello` the serialized
+   * ClientHello body. Return `true` to accept; `false` re-challenges with a
+   * HelloVerifyRequest as for an invalid cookie. Default: the built-in
+   * HMAC check with the association's cookie secret.
+   */
+  verifyHelloVerifyCookie?: (
+    cookie: Buffer,
+    context: { peerKey: string; clientHello: Buffer },
+  ) => boolean;
+  /**
    * Peer-identity policy for association TX/RX lifecycle.
    * Default (when omitted): inferred as `"authenticated-single-peer"` when
    * `transport.peerAuthenticated` or `addressValidation: "ice-authenticated"`;
