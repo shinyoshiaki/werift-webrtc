@@ -3,6 +3,8 @@ import { DtlsAlertError, DtlsVersion } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { DtlsRandom } from "../../src/handshake/random";
 import { AlertDesc, ContentType } from "../../src/record/const";
+import { FragmentedHandshake } from "../../src/record/message/fragment";
+import { parsePacket } from "../../src/record/receive";
 import { serializePlaintextRecord } from "../../src/record/v1_3/record";
 import type { Options } from "../../src/socket";
 import {
@@ -26,6 +28,7 @@ import {
   mismatchedKeyPem,
   observeDtlsPair,
   sentHandshakeTypes,
+  splitClientHelloDatagram,
   waitUntil,
 } from "../utils";
 
@@ -478,6 +481,198 @@ describe("e2e/self12: peer restart (epoch-0 ClientHello after connect)", () => {
     expect(errors).toEqual([]);
 
     await closeAll(pair.client, pair.server);
+  }, 20_000);
+
+  test.each([
+    ["in order", [0, 1, 2]],
+    ["reordered", [2, 0, 1]],
+    ["with duplicates", [1, 1, 0, 2, 2, 0]],
+  ])(
+    "a peer that sends its ClientHello fragmented (%s) still restarts",
+    async (_name, order) => {
+      // Arrange: 接続済みペアと、ClientHello を 3 分割して送る張り直しクライアントを用意する
+      const { server: serverOptions } = verifyingServer();
+      const { pair, seen, events } = await connectObservedDtlsPair({
+        client: ice,
+        server: serverOptions,
+      });
+      const restarting = createRestartingDtlsClient(pair, ice);
+      restarting.transport.impair = (data) =>
+        carriesClientHelloOnly(data)
+          ? splitClientHelloDatagram(data, 3, order)
+          : [data];
+
+      // Act: 張り直す
+      void restarting.client.connect();
+      await waitUntil(() => events.peerRestarts > 0, 8000);
+
+      // Assert: 分割された ClientHello でも HelloVerifyRequest・cookie 付き再送を経て乗り換わり、onConnect は再発火しない
+      expect(events).toEqual({
+        peerRestarts: 1,
+        serverConnects: 0,
+        serverCloses: 0,
+      });
+      expect(restarting.seen.connected).toBe(true);
+      expect(seen.serverErrors).toEqual([]);
+
+      await closeAll(restarting.client, pair.client, pair.server);
+    },
+    20_000,
+  );
+
+  test("a fragmented ClientHello without a cookie is answered with one HelloVerifyRequest and changes nothing", async () => {
+    // Arrange: 接続済みペアの状態と送信数を控える
+    const { pair, seen, events } = await connectObservedDtlsPair({
+      client: ice,
+      server: ice,
+    });
+    const before = associationState(pair.server);
+    const sentBefore = pair.serverTransport.sent.length;
+    const fragments = splitClientHelloDatagram(
+      clientHelloRecord(),
+      2,
+      [1, 0, 0],
+    );
+
+    // Act: 逆順・重複で分割した cookie なし ClientHello を注入する（同期処理）
+    for (const fragment of fragments) {
+      (pair.server as any).udpOnMessage(fragment, undefined);
+    }
+
+    // Assert: 揃った時点で HelloVerifyRequest を 1 つだけ返し、状態は変わらず後継もできない
+    expect(
+      sentHandshakeTypes(pair.serverTransport.sent.slice(sentBefore)),
+    ).toEqual([HandshakeType.hello_verify_request_3]);
+    expect(associationState(pair.server)).toEqual(before);
+    expect((pair.server as any).peerRestart).toBeUndefined();
+    expect(events.peerRestarts).toBe(0);
+    expect(await expectOldAssociationWorks(pair, seen, "kept")).toEqual({
+      server: ["kept-from-client"],
+      client: ["kept-from-server"],
+    });
+
+    await closeAll(pair.client, pair.server);
+  }, 20_000);
+
+  test("an incomplete, oversized or contradicting ClientHello fragment is buffered within bounds and answered with nothing", async () => {
+    // Arrange: 接続済みペアと送信数を控える
+    const { pair } = await connectObservedDtlsPair({
+      client: ice,
+      server: ice,
+    });
+    const sentBefore = pair.serverTransport.sent.length;
+    const [first] = splitClientHelloDatagram(clientHelloRecord(), 2, [0]);
+    const oversized = createHandshakeRecord(
+      new FragmentedHandshake(
+        HandshakeType.client_hello_1,
+        1 << 20,
+        0,
+        0,
+        4,
+        Buffer.alloc(4),
+      ),
+    );
+
+    // Act: 片方だけの断片と、巨大な長さを宣言する断片を注入する
+    (pair.server as any).udpOnMessage(first, undefined);
+    (pair.server as any).udpOnMessage(oversized, undefined);
+
+    // Assert: 返信はなく、後継もできない（保持量は 1 メッセージ分に限られる）
+    expect(pair.serverTransport.sent.length).toBe(sentBefore);
+    expect((pair.server as any).peerRestart).toBeUndefined();
+    expect((pair.server as any).peerRestartReassembly.data.length).toBeLessThan(
+      8192,
+    );
+
+    // Act: 期限切れ後に残りの断片だけが届く
+    (pair.server as any).peerRestartReassembly.expiresAt = Date.now() - 1;
+    const [, second] = splitClientHelloDatagram(clientHelloRecord(), 2);
+    (pair.server as any).udpOnMessage(second, undefined);
+
+    // Assert: 期限切れの断片は捨てられ、HelloVerifyRequest は出ない
+    expect(pair.serverTransport.sent.length).toBe(sentBefore);
+
+    await closeAll(pair.client, pair.server);
+  }, 20_000);
+
+  test("a successor whose Finished is corrupted is dropped at the timeout without any event; the old association keeps working", async () => {
+    // Arrange: 張り直すクライアントの暗号化レコード（Finished）の末尾 1 バイトを壊す
+    const { pair, seen, events } = await connectObservedDtlsPair({
+      client: ice,
+      server: { ...ice, peerRestartTimeoutMs: 500 },
+    });
+    const before = associationState(pair.server);
+    const restarting = createRestartingDtlsClient(pair, ice);
+    restarting.transport.impair = (data) => {
+      const records = parsePacket(data);
+      if (!records.some((r) => r.recordLayerHeader.epoch > 0)) return [data];
+      const broken = Buffer.from(data);
+      broken[broken.length - 1] ^= 0xff;
+      return [broken];
+    };
+
+    // Act: 張り直しを始め、後継が捨てられるまで待つ
+    void restarting.client.connect();
+    await waitUntil(() => !!(pair.server as any).peerRestart, 4000);
+    await waitUntil(() => !(pair.server as any).peerRestart, 3000);
+
+    // Assert: 乗り換えもイベントもなく、古い association は双方向に使える
+    expect(events).toEqual({
+      peerRestarts: 0,
+      serverConnects: 0,
+      serverCloses: 0,
+    });
+    expect(seen.serverErrors).toEqual([]);
+    expect(associationState(pair.server)).toEqual(before);
+    expect(await expectOldAssociationWorks(pair, seen, "kept")).toEqual({
+      server: ["kept-from-client"],
+      client: ["kept-from-server"],
+    });
+
+    await closeAll(restarting.client, pair.client, pair.server);
+  }, 20_000);
+
+  test("a fatal alert from the successor's side drops only the successor", async () => {
+    // Arrange: ClientHello だけを通して後継を作らせる
+    const { pair, seen, events } = await connectObservedDtlsPair({
+      client: ice,
+      server: ice,
+    });
+    const restarting = createRestartingDtlsClient(pair, ice);
+    restarting.transport.impair = (data) =>
+      carriesClientHelloOnly(data) ? [data] : [];
+    void restarting.client.connect();
+    await waitUntil(() => !!(pair.server as any).peerRestart, 4000);
+    const successor = (pair.server as any).peerRestart.socket;
+    const before = associationState(pair.server);
+
+    // Act: epoch 0 の fatal alert（handshake_failure）を注入する
+    (pair.server as any).udpOnMessage(
+      serializePlaintextRecord(
+        ContentType.alert,
+        0,
+        9,
+        Buffer.from([2, AlertDesc.HandshakeFailure]),
+      ),
+      undefined,
+    );
+    await waitUntil(() => !(pair.server as any).peerRestart, 2000);
+
+    // Assert: 後継だけが捨てられ、古い association は onError / onClose なしで使える
+    expect(successor.terminated).toBe(true);
+    expect(events).toEqual({
+      peerRestarts: 0,
+      serverConnects: 0,
+      serverCloses: 0,
+    });
+    expect(seen.serverErrors).toEqual([]);
+    expect(associationState(pair.server)).toEqual(before);
+    expect(await expectOldAssociationWorks(pair, seen, "kept")).toEqual({
+      server: ["kept-from-client"],
+      client: ["kept-from-server"],
+    });
+
+    await closeAll(restarting.client, pair.client, pair.server);
   }, 20_000);
 });
 

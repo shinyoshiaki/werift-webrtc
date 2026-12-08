@@ -452,14 +452,21 @@ export class DtlsServer extends DtlsSocket {
     handshake: FragmentedHandshake,
     packet: DtlsPlaintext,
   ): { handshake: FragmentedHandshake; packet: DtlsPlaintext } | undefined {
-    const { length, fragment_offset: offset, fragment_length: size } = handshake;
+    const {
+      length,
+      fragment_offset: offset,
+      fragment_length: size,
+    } = handshake;
     if (
       length === 0 ||
       length > PEER_RESTART_CLIENT_HELLO_MAX_LENGTH ||
       offset + size > length ||
       handshake.fragment.length !== size
     ) {
-      log(this.dtls.sessionId, "peer restart: drop an invalid ClientHello fragment");
+      log(
+        this.dtls.sessionId,
+        "peer restart: drop an invalid ClientHello fragment",
+      );
       return undefined;
     }
     if (offset === 0 && size === length) {

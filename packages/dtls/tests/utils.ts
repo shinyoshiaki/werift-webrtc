@@ -1045,3 +1045,23 @@ export const expectOldAssociationWorks = async (
     client: seen.clientData.slice(clientBefore).map(String),
   };
 };
+
+/**
+ * The records of one ClientHello datagram re-sent as `parts` handshake
+ * fragments (RFC 6347 §4.2.3), each in its own datagram. `order` permutes the
+ * fragment indexes (repeat an index to duplicate a fragment).
+ */
+export const splitClientHelloDatagram = (
+  data: Buffer,
+  parts: number,
+  order: number[] = Array.from({ length: parts }, (_, i) => i),
+) => {
+  const [record] = parsePacket(data);
+  const whole = FragmentedHandshake.deSerialize(record.fragment);
+  const chunks = whole.chunk(Math.ceil(whole.fragment.length / parts));
+  return order.map((index) =>
+    createHandshakeRecord(chunks[index], {
+      sequenceNumber: record.recordLayerHeader.sequenceNumber + index,
+    }),
+  );
+};
