@@ -180,17 +180,30 @@ timeouts are unchanged: a slow TURN server is still waited for, only not by
 `setLocalDescription()`. `createAnswer()` still gathers a new BUNDLE owner
 transport that a renegotiation needs before it returns.
 
-A peer that cannot trickle waits for the end of gathering and sends the
-complete description:
+A peer that cannot trickle is simplest with `"blocking"`. With
+`"standard"` it waits for the end-of-candidates `null` and sends the complete
+description then:
 
 ```ts
+const endOfCandidates = new Promise<void>((resolve) => {
+  pc.addEventListener("icecandidate", ({ candidate }) => {
+    if (!candidate) resolve();
+  });
+});
 await pc.setLocalDescription();
-// also observable as `icegatheringstatechange` / the null `icecandidate`
-while (pc.iceGatheringState !== "complete") {
-  await pc.iceGatheringStateChange.asPromise();
-}
+await endOfCandidates;
 signaling.send({ description: pc.localDescription }); // with a=end-of-candidates
 ```
+
+Wait for that `null`, not for `iceGatheringState` `"complete"`: a
+renegotiated offer that adds a new BUNDLE owner transport (an m-line moved
+out of the BUNDLE group, or a new group) gathers that transport outside the
+aggregate `iceGatheringState` until the answer, so the state stays
+`"complete"` (without an `icegatheringstatechange`) while its candidates
+still come; the `null` waits for it. A `null` comes after every
+`setLocalDescription()` that starts a gathering (the first offer / answer,
+an ICE restart, a new transport); a renegotiation that starts none fires
+none, and its description already carries every candidate.
 
 `examples/ice/trickle/offer.ts` sends its offer at once and trickles every
 candidate.

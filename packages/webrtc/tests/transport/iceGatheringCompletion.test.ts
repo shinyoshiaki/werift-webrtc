@@ -1078,6 +1078,70 @@ describe("iceGatheringCompletion", () => {
       }
     });
 
+    test("iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end", async () => {
+      // Arrange: 2 つの audio を BUNDLE で交渉済みの、server を持たない standard の組。
+      // 次の offer で新しくできる transport は、gathering の終了を保留する
+      const pair = await createTricklePair({ offerer: { iceServers: [] } });
+      const { offerer } = pair;
+      try {
+        offerer.pc.addTransceiver("audio");
+        offerer.pc.addTransceiver("audio");
+        await exchangeTrickle(pair);
+        await gatheringComplete(offerer.pc);
+        const hold = holdNewTransportsGatheringEnd(transportsOf(offerer.pc));
+        // ICE restart なしで MID 1 を BUNDLE から外す (MID 1 に新しい owner ができる)
+        const split = await createRewrittenOffer(offerer.pc, (sdp) =>
+          sdp.replace(/^a=group:BUNDLE 0 1/m, "a=group:BUNDLE 0"),
+        );
+        const stateChanges: string[] = [];
+        offerer.pc.iceGatheringStateChange.subscribe((state) => {
+          stateChanges.push(state);
+        });
+        const before = offerer.trickled.length;
+        try {
+          // Act: 新しい owner が集めている間に offer を適用する
+          await offerer.pc.setLocalDescription(split);
+          await delay(100);
+
+          // Assert: 集約の iceGatheringState は "complete" のままで状態変化も出ない。
+          // 新しい owner の m-line には a=end-of-candidates がなく、null もまだ出ない
+          // (非 trickle の peer は iceGatheringState では終わりを判断できない)
+          expect(offerer.pc.iceGatheringState).toBe("complete");
+          expect(stateChanges).toEqual([]);
+          const mid1 = offerer.pc
+            .localDescription!.sdp.split(/^m=/m)
+            .find((section) => /^a=mid:1\r?$/m.test(section))!;
+          expect(mid1).not.toMatch(/^a=end-of-candidates/m);
+          expect(
+            offerer.trickled.slice(before).filter(({ type }) => type === null),
+          ).toEqual([]);
+
+          // Act: 新しい owner の gathering を終わらせる
+          hold.release();
+          await waitFor(
+            () =>
+              offerer.trickled.slice(before).some(({ type }) => type === null),
+            "no end-of-candidates",
+          );
+
+          // Assert: end-of-candidates の null が新しい owner の候補の後に 1 回出て、
+          // その m-line に a=end-of-candidates が付く
+          const trickled = offerer.trickled.slice(before);
+          expect(trickled.some(({ sdpMid }) => sdpMid === "1")).toBe(true);
+          expect(trickled.filter(({ type }) => type === null)).toHaveLength(1);
+          expect(trickled.at(-1)!.type).toBeNull();
+          const ended = offerer.pc
+            .localDescription!.sdp.split(/^m=/m)
+            .find((section) => /^a=mid:1\r?$/m.test(section))!;
+          expect(ended).toMatch(/^a=end-of-candidates/m);
+        } finally {
+          hold.restore();
+        }
+      } finally {
+        await pair.close();
+      }
+    });
+
     test("the state change comes before the end-of-candidates on every surface", async () => {
       // Arrange: BUNDLE しない 2 つの audio と、保留した TURN を持つ standard の peer。
       // gathering の完了と end-of-candidates を、3 つの面それぞれで記録する

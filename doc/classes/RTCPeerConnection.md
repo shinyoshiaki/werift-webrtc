@@ -1461,12 +1461,16 @@ it from the next call on; another value is a `TypeError`.
   mode was changed in between) holds its `null` for that gathering too.
   Gathering failures are reported through `icecandidateerror` and
   `onIceGatheringError`, never as a rejection, also those of a new
-  BUNDLE owner transport from before the description announced it (a
-  701 of such a transport, which gathers outside the aggregate
-  `iceGatheringState` until the answer, fires when its own gathering
-  ends, before its end-of-candidates, or at the announcement when it
-  ended before; a new BUNDLE owner still gathering also holds back the
-  end-of-candidates `null`). An answer starts connectivity checks at
+  BUNDLE owner transport from before the description announced it.
+  Such a transport gathers outside the aggregate `iceGatheringState`
+  until the answer (the state can read `"complete"` while it still
+  gathers). A 701 it recorded is judged with the aggregate gathering:
+  when the owner's own gathering ends after the aggregate one, then,
+  before the owner's end-of-candidates; when the aggregate gathering had
+  already ended at the announcement, at the announcement (the owner may
+  still be gathering then; it reports the 701 only once its server
+  failed for every socket). A new BUNDLE owner still gathering also
+  holds back the end-of-candidates `null`. An answer starts connectivity checks at
   once; candidates that arrive later are paired as they come, and
   `iceConnectionState` becomes `"failed"` once every pair failed and
   neither side can add a candidate.
@@ -1474,10 +1478,11 @@ it from the next call on; another value is a `TypeError`.
 Validation errors still reject `setLocalDescription()` in both modes.
 The timeouts and servers are not changed: a slow TURN server is still
 waited for, only not by `setLocalDescription()`. A peer that cannot
-trickle waits for `iceGatheringState` `"complete"` (or the `null`
-candidate) and sends `localDescription` then; an application that sends
-`localDescription` right after `setLocalDescription()` without
-trickling needs `"blocking"`. `createAnswer()` still gathers a new
+trickle waits for the end-of-candidates `null` and sends
+`localDescription` then (not for `iceGatheringState` `"complete"`, which
+a new BUNDLE owner of a renegotiated offer does not hold back); an
+application that sends `localDescription` right after
+`setLocalDescription()` without trickling needs `"blocking"`. `createAnswer()` still gathers a new
 BUNDLE owner transport a renegotiation needs before it returns (it is
 part of the answer it creates).
 
@@ -1485,6 +1490,7 @@ part of the answer it creates).
 
  - tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
  - tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+ - tests/transport/iceGatheringCompletion.test.ts "iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end"
  - tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
  - tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a standard gathering"
  - tests/transport/iceGatheringCompletion.test.ts "compatibility: standard sets standard unless iceGatheringCompletion is given"
@@ -1500,8 +1506,12 @@ for ICE-TCP, or none werift can reach). Without a check in that time the
 ICE transport fails. With `iceLite`, which sends no checks, ICE waits the
 same time whenever it has no candidate pair, also while it still
 gathers. The deadline is fixed when the wait begins; once gathering ended
-without a socket that could receive a check, ICE fails at once. Defaults
-to 30 when undefined; 0 fails at once.
+without a socket that could receive a check, ICE fails at once. The
+same time, counted from the start of the checks, bounds how long ICE
+waits for a late check from the peer after every candidate pair failed
+and both sides ended their candidates (RFC 8863 PAC timer): such a check
+still connects until then, and ICE fails once it passed. Defaults to 30
+when undefined; 0 fails at once.
 
 ##### iceInterfaceAddresses
 

@@ -616,6 +616,13 @@ export interface IceOptions {
    * time whenever it has no candidate pair, also while it still gathers. The
    * deadline is fixed when the wait begins; once the local gathering ended
    * without a socket that could receive a check, `connect()` fails at once.
+   *
+   * The same time, counted from the start of `connect()`, bounds how long a
+   * check list whose every pair failed after both sides ended their
+   * candidates waits for a late check from the peer (RFC 8863 PAC timer; a
+   * peer whose answer was still on the way when every check timed out): a
+   * triggered check of a failed pair, or a new peer-reflexive pair, still
+   * connects until then, and `connect()` fails once it passed.
    * Defaults to 30; 0 fails at once.
    */
   incomingCheckTimeout?: number;

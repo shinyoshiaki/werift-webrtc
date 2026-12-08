@@ -63,12 +63,14 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
   - description が告知する（`markTrickling`）までの `icecandidateerror` / `onIceGatheringError` / `onIceServerReached` は保留し、`"standard"` は告知時に再生する。`"blocking"` は従来どおり破棄する。世代が置き換わった event と close 後の event は再生しない。
   - 701 は、その gathering の終了時（集約より後に終わる場合は end-of-candidates の直前）か、集約の終了後に保留を再生したときに判定する。どの handler からも `iceGatheringState` は `"gathering"` に見える。
   - 告知済み、またはこれから告知する pending-only transport が gathering している間、`null` を保留する。
+  - 集約 `iceGatheringState` に入らないため、再ネゴの offer で新しい owner が gathering している間も状態は `"complete"` のままで、状態変化の event も出ない。非 trickle の peer の待ち方は `iceGatheringState` ではなく end-of-candidates の `null` を待つ方法として文書化する（README、changelog の Migration、`docs/polyfill/guide.md`、`PeerConfig.iceGatheringCompletion` の JSDoc）。
 - **lifecycle**：rollback / ICE restart / close が gathering 中に起きても、置き換わった世代の candidate / `null` / 701 を出さない。新しい `localDescription` に古い世代の candidate を入れない。TURN allocation と socket を leak しない。
 
 ### 2.4 ICE 層（`packages/ice`）
 
-- check list の枯渇判定：`connect()` が gathering 中に始まっても、全 pair が失敗し、両側とも candidate を足せなくなった時点で reject する（"ICE negotiation failed"）。判定は local candidate の終了（primary の完了、他の socket の srflx の完了、例外）と、相手の end-of-candidates の受信のどちらでも行う（`concludeCheckListIfExhausted`）。
-- 失敗は pair が加わるたびに進む `checkListEpoch` に結び付ける。失敗の後に新しい pair（相手の check による peer-reflexive を含む）ができたら、その失敗は古いものとして扱い、その pair を check する。FAILED pair への triggered check では epoch を進めない（理由は `checkListFailedForGood` の TSDoc）。
+- check list の枯渇判定：`connect()` が gathering 中に始まっても、全 pair が失敗し、両側とも candidate を足せなくなったら check list は失敗する。判定は local candidate の終了（primary の完了、他の socket の srflx の完了、例外）と、相手の end-of-candidates の受信のどちらでも行う（`concludeCheckListIfExhausted`）。
+- 失敗の猶予（RFC 8863 の PAC timer）：枯渇しても、`connect()` の開始から `incomingCheckTimeout`（既定 30 s、`PeerConfig.iceIncomingCheckTimeout`、0 は即失敗）が過ぎるまでは reject しない（`failureGraceSeconds`）。その間に届く相手の check（既知のアドレスからの FAILED pair への triggered check、新しい peer-reflexive pair）で接続できる。猶予が過ぎた時点でまだ枯渇していれば reject する（"ICE negotiation failed"）。triggered check が進行中なら、その結果を待つ。develop は枯渇しても無期限に待っていたため、answer の到着が check の timeout（約 1.55 s）より遅い相手とも接続できた。この挙動を猶予の間は保つ。
+- 失敗は pair が加わるたびに進む `checkListEpoch` に結び付ける。失敗の後に新しい pair（相手の check による peer-reflexive を含む）ができたら、その失敗は古いものとして扱い、その pair を check する。猶予の終了時には、epoch が同じで、いまも枯渇していることを確かめてから reject する（`checkListFailedForGood` / `checkListExhausted`）。
 - `waitForLocalCandidatesEnd()` は ICE restart / close で settle し、待ちの登録を残さない。
 - host 段階の待ち（`Connection.waitForHostCandidates()`、`candidatePromises()` の `host`）は持たない。
 
@@ -89,10 +91,10 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
 
 ### 2.7 ドキュメント
 
-- `peerConfig.ts`（`iceGatheringCompletion`、`iceStunGatherTimeout`、`iceTurnConnectTimeout`、`compatibility`）と `compatibilityOptions.ts` の JSDoc
-- `packages/webrtc/README.md`：Trickle ICE 節（送信側のサンプル、受信側が早く届いた candidate を溜める必要、非 trickle の peer は `iceGatheringState` の `"complete"` を待つこと）と Compatibility options 表
+- `peerConfig.ts`（`iceGatheringCompletion`、`iceStunGatherTimeout`、`iceTurnConnectTimeout`、`iceIncomingCheckTimeout`、`compatibility`）と `IceOptions.incomingCheckTimeout`と `compatibilityOptions.ts` の JSDoc
+- `packages/webrtc/README.md`：Trickle ICE 節（送信側のサンプル、受信側が早く届いた candidate を溜める必要、非 trickle の peer は `"blocking"` を使うか end-of-candidates の `null` を待つこと。新しい BUNDLE owner があると `iceGatheringState` の `"complete"` では足りないこと）と Compatibility options 表
 - `docs/polyfill/guide.md`（既定の表と、従来の挙動に戻す方法）、`docs/browser-api-compatibility.md`、`packages/webrtc/AGENTS.md`、`browserConfig.ts`
-- `changelog.md`：🚀 Features に `iceGatheringCompletion`、🔄 Behavior changes に polyfill / preset 利用者への影響と移行方法（`iceGatheringCompletion: "blocking"` を指定する、または `"complete"` を待ってから送る）、🐛 Bug Fixes に ICE 層の check list 枯渇、🧪 Testing & tooling に leak P3 の判定
+- `changelog.md`：🚀 Features に `iceGatheringCompletion`、🔄 Behavior changes に polyfill / preset 利用者への影響と移行方法（`iceGatheringCompletion: "blocking"` を指定する、または end-of-candidates の `null` を待ってから送る）、🐛 Bug Fixes に ICE 層の check list 枯渇（`incomingCheckTimeout` の猶予の後に失敗する）、🧪 Testing & tooling に leak P3 の判定
 - `npm run doc` で `doc/` と `packages/*/doc` を再生成する。
 - リリース時のバージョン（patch / minor）は、polyfill 利用者への影響を踏まえてリリース時に決める（AGENTS.md Do 13）。このチケットではバージョンを上げない。
 
@@ -158,14 +160,17 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
    - "the 701s of the gathering come before its end-of-candidates"
    - "a new BUNDLE owner that gathers longer than the others ends the candidates once"
    - "the state change comes before the end-of-candidates on every surface"
+   - "iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end"
 10. **新しい BUNDLE owner**：
     - "a new BUNDLE owner transport trickles"
     - "%s: the events it had before its offer was applied are reported: %s"
     - "a server it does not reach after the offer announced it fires one 701 at the end of the gathering"
     - "a 701 held until the offer announced it fires then, after the gathering ended"
 11. **ICE 層**（`packages/ice/tests/ice/check-list-before-candidates-end.test.ts`）：
-    - gathering 中に全 pair が失敗した後、relay なしで gathering が終わると reject する。
-    - 相手の end-of-candidates が全 pair の失敗の後に届いても reject する。
+    - gathering 中に全 pair が失敗した後、relay なしで gathering が終わると、猶予の後に reject する。
+    - 相手の end-of-candidates が全 pair の失敗の後に届いても、猶予の後に reject する。
+    - "a late check from the peer recovers a check list whose every pair failed"：相手が check を捨てている間に全 pair が失敗しても、猶予の間に相手が check を始めれば（既知の pair と同じアドレス）接続する。猶予 0 では失敗することを確かめた。
+    - "connect() rejects once the grace ends when the peer never checks"：猶予（3 秒）より前には reject せず、過ぎたら reject して `failed` になる。
     - 失敗の後の peer-reflexive pair で接続する（full agent / ICE-lite）。
     - `waitForLocalCandidatesEnd()` が restart で settle し、登録を残さない。
 12. **leak P3**：`heapVerdict.test.ts`。領域名が見つからないときは失敗する。合成したサンプル列で (a)〜(c) が失敗と合格を判定する。検出力は一時的な注入で確かめ、確認後に戻す。
@@ -177,27 +182,33 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
 - `npm run doc` → `npm run doc:check`
 - `npm run wpt`（baseline から後退しないこと。WPT は `"standard"` のまま）
 - `npm run pbt:deep -- --baseline <develop worktree>` を全 suite で実行し、confirmed 0。develop でも同じく失敗する seed は、seed ごとに develop での結果を書く。
-- `npm run e2e` と `cd e2e && npm run firefox:record`（Firefox の記録はコミット対象に含める）
+- `npm run e2e`、`npm run examples:e2e`、Firefox の E2E（今の実装で取った記録をコミット対象に含める。`"background"` 方式のころの `-dirty` の記録は使わない）
 - 変更したファイルの format（`npm run format` は関係のないファイルも書き換えるので、変更したファイルだけに biome を当てる）
 
-## 6. 現在の状態（2026-12-06）
+## 6. 現在の状態（2026-12-08）
 
 ### 実装済み
 
 - 2 章の仕様と 4 章の leak P3 の判定。`"background"`（host candidate を待って resolve）と ICE 層の host 段階の待ちは、未リリースのまま削除した。
 - CI 対応（`bac3652a2`）：offer munging の preset 版と polyfill acceptance のテストに、`PEER_CONNECTION_TEST_TIMEOUT_MS`（15 s）を付けた。接続ヘルパーの最大待機 10 s を CI の負荷で超えないようにするため。
+- 2026-12-08 のレビュー対応：
+  - check list の枯渇後に `incomingCheckTimeout` の猶予を入れた（2.4）。
+  - 新しい BUNDLE owner がある再ネゴで `iceGatheringState` の `"complete"` を待つ方法が成り立たないため、非 trickle の待ち方を end-of-candidates の `null` に改め、その挙動をテストで固定した（2.3）。
+  - `PeerConfig.iceGatheringCompletion` の JSDoc の 701 の記述を実装に合わせた。
+  - Firefox の記録：`"background"` 方式のころの `-dirty` の記録 4 件を消し、develop の記録 4 件（`20261116T*`）を戻して、今の実装の記録を 1 件（`20261208T003730Z-3dbcd5857-dirty.json`）加えた。
 
-### 検証結果（`baaab6e91` 相当の作業ツリー）
+### 検証結果（HEAD `3dbcd5857` に未コミットの変更を当てた作業ツリー、2026-12-08、CI キューで実行）
 
-- `packages/webrtc` の `npm test` で 3753 件が合格。`npm run type` は成功。`npm run build` の後の `npm run test:small` は全 workspace で合格した（import-test の型検査を含む）。
-- `npm run wpt`：PASS 641、REGRESSION 0（変更前は 635）。`protocol/candidate-exchange.https.html` の "Candidates always arrive after setLocalDescription(offer/answer) resolves" が新しく PASS になった。
-- `npm run doc` で再生成し、2 回目の再生成でも差分は同じだった（コミット済みの状態で `doc:check` は通る）。
-- `packages/webrtc` の `npm run pbt:deep -- --suite leak`：655 件すべて合格、confirmed 0。
+- `npm run type` は成功。`npm run build` の後の `npm run test:small` は全 workspace で合格（import-test の型検査を含む）。
+- `npm run wpt`：PASS 641、REGRESSION 0。
+- `npm run e2e`：Chrome 77 件と 31 件がすべて合格。
+- Firefox E2E（`firefox:ci`）：68 件合格、失敗 0、skip 9（Firefox で除外しているテスト）。
+- `npm run examples:e2e`：71 件すべて合格。
+- `npm run pbt:deep`（全 package、全 suite）：失敗 0。webrtc は leak 655、fuzz 306、model 375、scenario 2163 件。dtls / ice / rtp / sctp も失敗 0。failure がないため baseline との比較は不要だった（develop の worktree は submodule の更新が制限されていて準備できなかった）。
+- `npm run doc` で再生成した（コミットすれば `doc:check` は通る）。
 
 ### 未実施
 
-- 全 suite の `pbt:deep -- --baseline`（leak 以外は `"standard"` への置き換え後に未実行）
-- `npm run e2e`、`firefox:record`、`examples:e2e`
 - `integration/werift-mediasoup-interop`：`node_modules` がないため実行していない。mediasoup は ICE-lite で、client の candidate を signaling で受け取らないので、影響はないと見ている。
 
 ## 参考

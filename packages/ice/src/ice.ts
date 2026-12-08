@@ -328,7 +328,8 @@ export class Connection implements IceConnection {
    * The `checkListEpoch` at which the check list failed for good
    * (`concludeCheckListIfExhausted`: every pair failed, none was
    * missing, and neither side can add a candidate). connect() ends with an
-   * ICE_FAILED it reads only while no pair joined since: a failure queued
+   * ICE_FAILED it reads only while no pair joined since (and only once its
+   * failure grace ended, `failureGraceSeconds`): a failure queued
    * before a later pair is stale, and that pair is checked (it fails the
    * list again if it fails too). Reset with the check list.
    */
@@ -1985,6 +1986,13 @@ export class Connection implements IceConnection {
     const ended = this.remoteChecks.signal;
     const queue = this.checkListState;
     const untilEnded = this.untilEnded(ended);
+    const results = this.checkListResults(queue, untilEnded);
+    // RFC 8863 §4: a check list that failed for good (every pair failed and
+    // neither side can add a candidate) does not fail connect() before this
+    // deadline; a late check from the peer (a triggered check of a failed
+    // pair, or a new peer-reflexive pair) can still connect it until then.
+    // テスト: check-list-before-candidates-end.test.ts「a late check from the peer recovers a check list whose every pair failed」
+    const failureGraceEnds = Date.now() + this.failureGraceSeconds() * 1000;
 
     // # 5.7.1. Forming Candidate Pairs
     for (const c of this.remoteCandidates) {
@@ -2065,13 +2073,21 @@ export class Connection implements IceConnection {
       if (!this.nominated) {
         let res: number = ICE_FAILED;
         while (!this.checkListDone) {
-          res = await Promise.race([queue.get(), untilEnded]);
+          const read = await results.next(failureGraceEnds);
           if (ended.aborted) throw this.connectError();
+          if (read === undefined) {
+            if (this.checkListFailedForGood()) break;
+            continue;
+          }
+          res = read;
           log("checkListState", res);
           if (res === ICE_COMPLETED) {
             break;
           }
-          if (res === ICE_FAILED && this.checkListFailedForGood()) break;
+          if (res === ICE_FAILED && this.checkListFailedForGood()) {
+            if (Date.now() >= failureGraceEnds) break;
+            results.awaitGrace();
+          }
         }
 
         if (res !== ICE_COMPLETED && !this.nominated) {
@@ -2119,15 +2135,25 @@ export class Connection implements IceConnection {
       (this.checkList.length > 0 || this.nomination.waiting) &&
       res === ICE_FAILED
     ) {
-      res = await Promise.race([queue.get(), untilEnded]);
+      const read = await results.next(failureGraceEnds);
       // Before cancelling "remaining checks": after a restart `checkList`
       // is the new generation's.
       if (ended.aborted) throw this.connectError();
+      if (read === undefined) {
+        // The grace ended: fail unless a late check is still running.
+        if (this.checkListFailedForGood()) break;
+        continue;
+      }
+      res = read;
       log("checkListState", res);
       // A failed pair alone does not fail the check list (a trickled
-      // candidate may still pair); an exhausted one does.
+      // candidate may still pair); an exhausted one does, once the grace
+      // (`failureGraceEnds`) ended.
       // テスト: check-list-before-candidates-end.test.ts「connect() rejects when the peer's end-of-candidates comes after every pair failed」
-      if (res === ICE_FAILED && this.checkListFailedForGood()) break;
+      if (res === ICE_FAILED && this.checkListFailedForGood()) {
+        if (Date.now() >= failureGraceEnds) break;
+        results.awaitGrace();
+      }
     }
 
     // # cancel remaining checks
@@ -2182,6 +2208,61 @@ export class Connection implements IceConnection {
         once: true,
       });
     });
+  }
+
+  /**
+   * Reads the results connect() waits for (`queue`, stopped by `untilEnded`).
+   * After `awaitGrace()` (the check list failed for good before the grace
+   * ended), the next read also stops when the grace ends and then resolves
+   * `undefined`; the result it was waiting for stays for the read after it.
+   */
+  private checkListResults(queue: PQueue<number>, untilEnded: Promise<number>) {
+    let pending: Promise<number> | undefined;
+    let graceArmed = false;
+    return {
+      awaitGrace: () => {
+        graceArmed = true;
+      },
+      next: async (graceEnds: number): Promise<number | undefined> => {
+        pending ??= queue.get();
+        if (!graceArmed) {
+          const res = await Promise.race([pending, untilEnded]);
+          pending = undefined;
+          return res;
+        }
+        graceArmed = false;
+        const timer = new AbortController();
+        const graceEnded = timers
+          .setTimeout(Math.max(0, graceEnds - Date.now()), undefined, {
+            signal: timer.signal,
+          })
+          .catch(() => undefined);
+        try {
+          const res = await Promise.race([
+            pending.then((v) => ({ v })),
+            untilEnded.then((v) => ({ v })),
+            graceEnded,
+          ]);
+          if (res === undefined) return undefined;
+          pending = undefined;
+          return res.v;
+        } finally {
+          timer.abort();
+        }
+      },
+    };
+  }
+
+  /**
+   * Seconds a check list that failed for good waits for a late check from
+   * the peer, counted from connect(): `incomingCheckTimeout` (default 30),
+   * the bound RFC 8863 §4 (PAC timer) asks for, also used for an empty
+   * check list. 0 fails at once.
+   */
+  private failureGraceSeconds() {
+    const seconds =
+      this.options.incomingCheckTimeout ?? DEFAULT_INCOMING_CHECK_TIMEOUT;
+    return seconds > 0 ? seconds : 0;
   }
 
   /**
@@ -3047,6 +3128,22 @@ export class Connection implements IceConnection {
    * select one. Background gathering and remote trickle both delay this.
    */
   private concludeCheckListIfExhausted() {
+    if (!this.checkListExhausted()) return;
+    log("ICE failed");
+    this.exhaustedEpoch = this.checkListEpoch;
+    this.checkListState.put(
+      new Promise((r) => {
+        r(ICE_FAILED);
+      }),
+    );
+  }
+
+  /**
+   * Whether no pair can succeed now: none is waiting or in progress (a
+   * controlled agent: none succeeded either), no nomination can still select
+   * one, and neither side can add a candidate.
+   */
+  private checkListExhausted() {
     if (
       this.nominated ||
       this.liteNominating ||
@@ -3054,7 +3151,7 @@ export class Connection implements IceConnection {
       this.nomination.inFlight ||
       this.nomination.waiting
     ) {
-      return;
+      return false;
     }
 
     {
@@ -3063,33 +3160,23 @@ export class Connection implements IceConnection {
         CandidatePairState.FAILED,
       ];
       if (this.checkList.find(({ state }) => !list.includes(state))) {
-        return;
+        return false;
       }
     }
 
     if (!this.iceControlling) {
       const target = CandidatePairState.SUCCEEDED;
       if (this.checkList.find(({ state }) => state === target)) {
-        return;
+        return false;
       }
     }
 
     // RFC 8838 §8: with trickle ICE the check list fails only once neither
     // side can add candidates any more; a relay candidate still being gathered
     // (or a remote one before end-of-candidates) may yet pair and succeed.
-    if (
-      !this.checkListDone &&
-      this.localCandidatesEnd &&
-      this.remoteCandidatesEnd
-    ) {
-      log("ICE failed");
-      this.exhaustedEpoch = this.checkListEpoch;
-      this.checkListState.put(
-        new Promise((r) => {
-          r(ICE_FAILED);
-        }),
-      );
-    }
+    return (
+      !this.checkListDone && this.localCandidatesEnd && this.remoteCandidatesEnd
+    );
   }
 
   // 3.  Terminology : Check
@@ -3681,22 +3768,21 @@ export class Connection implements IceConnection {
   }
 
   /**
-   * Whether the check list failed for good and no pair joined since (an
-   * ICE_FAILED read is not stale). A triggered check of a FAILED pair
-   * (RFC 8445 §7.2.1.4) does not make it stale: a check list whose every
-   * pair failed while neither side could add a candidate is Failed, which
-   * RFC 8445 §6.1.2.1 / §8.1.2 treat as final, and connect() reads that
-   * failure as soon as the last pair fails, before a late check from the
-   * peer could arrive. A peer that starts checking only after its own
-   * end-of-candidates and the last check timeout is not waited for; an ICE
-   * restart recovers. Only a new pair (a peer-reflexive one included) makes
-   * the failure stale.
+   * Whether the check list failed for good, no pair joined since (an
+   * ICE_FAILED read is not stale) and it is still exhausted (a triggered
+   * check of a FAILED pair, RFC 8445 §7.2.1.4, may be running). connect()
+   * fails on it only once the grace (`failureGraceSeconds`, RFC 8863 §4)
+   * ended: a peer that starts checking late (its answer was still on the
+   * way when every check of this agent timed out) still connects until then.
+   * A new pair (a peer-reflexive one included) makes the failure stale.
    * @see packages/ice/tests/ice/check-list-before-candidates-end.test.ts「a peer-reflexive pair formed after the failure still connects」
+   * @see packages/ice/tests/ice/check-list-before-candidates-end.test.ts「a late check from the peer recovers a check list whose every pair failed」
    */
   private checkListFailedForGood() {
     return (
       this.exhaustedEpoch !== undefined &&
-      this.exhaustedEpoch === this.checkListEpoch
+      this.exhaustedEpoch === this.checkListEpoch &&
+      this.checkListExhausted()
     );
   }
 
