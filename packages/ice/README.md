@@ -94,8 +94,9 @@ Not covered here:
 ## Consent freshness (RFC 7675)
 
 - The selected pair gets a consent check every 4–6 s (5 s × 0.8–1.2, measured
-  between request starts; never sooner than 4 s without failover). Each check
-  is sent once (no retransmission) with a fresh transaction ID.
+  between request starts; every 900 ms while the pair is weak, see "The
+  selected pair's liveness"). Each check is sent once (no retransmission)
+  with a fresh transaction ID.
 - A check's transaction stays open for 30 s (`CONSENT_TIMEOUT`), whatever the
   RTT estimate: a later check does not cancel it, so a response that arrives
   after the next check (an RTT that rose after the selection, an RTT longer
@@ -156,7 +157,8 @@ a path broken in one direction).
   late response (a busy event loop, a delayed path) still counts. The 900 ms
   pacing of a weak selected pair is shorter than the 4 s minimum of RFC 7675
   §5.1; it follows libwebrtc, which checks a weak selected connection the same
-  way, and applies only with failover and only while the pair is weak. The pair is unwritable once 5
+  way, and applies only while the pair is weak (in every mode that sends
+  consent checks, see "The selected pair's liveness"). The pair is unwritable once 5
   checks in a row went unanswered and 5 s passed since its last response
   (libwebrtc's `CONNECTION_WRITE_CONNECT_FAILURES` /
   `CONNECTION_WRITE_CONNECT_TIMEOUT`), about 5–10 s after the path broke.
@@ -217,10 +219,12 @@ a path broken in one direction).
   (`FAILOVER_CONSENT_EXPIRED_GRACE`) for the selection to move to a backup
   (its own failover nomination, or the peer's when controlled), then fails.
   An ICE restart recovers a `failed` agent.
-- Not covered (unchanged: no backup checks, `failed` when consent expires):
+- Not covered (no backup checks, no grace: `failed` when consent expires):
   regular nomination (`nomination: "regular"`; RFC 8445 §8.1.1 allows no
   other pair without an ICE restart), ICE-TCP selections (a closed selected
-  TCP connection fails the agent at once) and ICE-lite on either side.
+  TCP connection fails the agent at once) and ICE-lite on either side. Except
+  for a local ICE-lite agent, these still tell a dead selected pair as
+  `disconnected` (see "The selected pair's liveness").
 - The constants are exported from `iceBase.ts`
   (`WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL`,
   `STABLE_WRITABLE_CONNECTION_PING_INTERVAL`,
@@ -244,6 +248,58 @@ a path broken in one direction).
   ```
 
   Lower values fail over sooner, and also on a shorter loss burst.
+
+## The selected pair's liveness (`disconnected` in every mode)
+
+The selected pair's liveness (the weak 900 ms consent pacing, the unwritable
+rule and the `disconnected` state of the failover section) applies to every
+agent that sends consent checks, also where failover does not: regular
+nomination, an ICE-lite peer (an SFU such as mediasoup or Janus) and an
+ICE-TCP selected pair whose path breaks without a FIN / RST. With no backup to
+move to, the agent is `disconnected` once the selected pair is unwritable
+(5 unanswered checks and 5 s since its last response: about 5–10 s after the
+path broke, as Chrome; worst case below), back to the state it replaced at the next valid
+consent response, and `failed` 30 s after the last one (RFC 7675, no grace).
+
+The slowest detection is a cut right after an answer: the next check waits
+the longest consent interval, 6 s after the answered check was sent, i.e.
+6 s − RTT after the cut. Outside failover's scope a check still unanswered
+after 900 ms makes the pacing weak (as libwebrtc pings a connection whose
+ping is not answered yet), so the fifth check is sent 3.6 s later, 9.6 s −
+RTT after the cut. No check counts as unanswered when it is sent or before
+its answer could have come back: the first at its RTT-based deadline D
+(`consentResponseTimeoutMs`: 500 ms for a measured RTT up to 150 ms, 1 s
+while the RTT is unknown, `2 × RTT + 200 ms` above), a check sent once one
+already counted at libwebrtc's conservative estimate `2 × RTT` (at least
+100 ms, at most D). A check whose deadline passes after a check sent later
+was answered is not counted (it says nothing about the path any more). So
+the slowest detection is 9.6 s + RTT after the cut (fake-timer matrix:
+within 10 s up to an RTT of 400 ms; 10.8 s at 1.2 s, 11.3 s at 1.7 s), and
+four lost checks followed by one answered in time never make the pair
+`disconnected`. That is also what keeps a slow but healthy path, or one
+whose RTT just rose above its estimate, from being mistaken for a lost one.
+(A worst case within 10 s on slower paths would need checking a silent
+healthy pair more often than every 4–6 s, or counting checks before their
+answer could come back.)
+Inside failover's scope silence shortens it to about 7 s. The 5 unanswered checks and 5 s thresholds are `IceOptions.failover`.
+
+- Only consent responses make the pair writable. Media or data silence never
+  makes it unwritable: a receive-only or muted stream whose consent checks
+  are answered stays `connected`. Inside failover's scope silence also makes
+  the next check come sooner (about every 2.5 s); outside it the checks keep
+  the 4–6 s consent interval while each is answered within 900 ms; a check
+  still waiting after 900 ms (a lost path, or an RTT above 900 ms) brings the
+  next one 900 ms after it, until an answer comes. An
+  application does not need a receive-inactivity heuristic to detect a lost
+  path.
+- `disconnected` changes nothing on the wire: consent is still fresh, so
+  application data is still sent until it expires.
+- Against an ICE-lite peer the controlling agent's consent checks carry
+  `USE-CANDIDATE`, also those at the weak interval.
+- The thresholds are those of `IceOptions.failover` (`unwritableMinChecks`,
+  `unwritableTimeout`, `receivingTimeout`).
+- A local ICE-lite agent sends no consent checks and never becomes
+  `disconnected` (unchanged).
 
 ## Choosing the selected pair (receiving state, priority, RTT)
 
