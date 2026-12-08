@@ -543,6 +543,14 @@ export function keepNegotiatedPayloadTypes(
   const primaryPayloadType = new Map<number, number>();
   const matched = new Set<RTCRtpCodecParameters>();
   const isFree = (payloadType: number, codec: RTCRtpCodecParameters) => {
+    // Test: tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "a configured payload type in 64-95 or above 127 is offered on a free dynamic one"
+    if (
+      !Number.isInteger(payloadType) ||
+      payloadType < 0 ||
+      payloadType > 127 ||
+      (payloadType >= 64 && payloadType <= 95)
+    )
+      return false;
     if (used.has(payloadType)) return false;
     const owner = taken.get(payloadType);
     return owner == undefined || samePayloadMapping(owner, codec);

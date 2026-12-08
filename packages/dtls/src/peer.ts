@@ -26,6 +26,23 @@ export type PeerIdentityMode =
   | "unpinned";
 
 /**
+ * The peer key a DTLS 1.3 address-validation cookie is bound to.
+ * @see tests/pbt/addressCookiePeerKey/addressCookiePeerKeyProperty.test.ts "address-validation cookie は transport identity に応じた peer key を使う"
+ */
+export function resolveAddressCookiePeerKey(
+  identityMode: PeerIdentityMode,
+  sourcePeerKey: string | undefined,
+  associatedPeerKey: string,
+): string {
+  if (identityMode === "authenticated-single-peer") {
+    return "authenticated-single-peer";
+  }
+  return sourcePeerKey && sourcePeerKey !== "unknown"
+    ? sourcePeerKey
+    : associatedPeerKey;
+}
+
+/**
  * Resolve peer-identity policy (1.2 association + 1.3 engine).
  *
  * Unless set explicitly, an ICE-style transport is `"authenticated-single-peer"`;

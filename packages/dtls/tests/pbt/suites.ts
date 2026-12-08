@@ -38,6 +38,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/recordPacking/recordPackingProperty.test.ts",
       prefix: "WERIFT_DTLS_RECORD_PACKING",
     },
+    addressCookiePeerKey: {
+      file: "tests/pbt/addressCookiePeerKey/addressCookiePeerKeyProperty.test.ts",
+      prefix: "WERIFT_DTLS_ADDRESS_COOKIE_KEY",
+    },
     recordSequence: {
       file: "tests/pbt/recordSequence/recordSequenceProperty.test.ts",
       prefix: "WERIFT_DTLS_RECORD_SEQUENCE",

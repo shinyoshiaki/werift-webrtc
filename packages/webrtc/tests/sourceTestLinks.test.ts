@@ -5,10 +5,10 @@ import { join, relative, resolve } from "node:path";
  * src のコメントにある「テストへのリンク」が実在するテストを指していることを確かめる。
  * リンクの書式は `<パッケージからの相対パス>.test.ts "<describe / test のタイトル>"`
  * (例: `tests/issue/815.reset.test.ts "close fires on neither end ..."`)。
- * 対象は werift (packages/webrtc) と werift-sctp (packages/sctp) の src。
+ * 対象は werift (packages/webrtc)、werift-sctp (packages/sctp)、werift-ice (packages/ice) の src。
  */
 const packagesDir = resolve(__dirname, "../..");
-const scannedPackages = ["webrtc", "sctp"];
+const scannedPackages = ["webrtc", "sctp", "ice"];
 const LINK = /(tests\/[\w./-]+\.test\.ts) "([^"]+)"/g;
 
 interface Link {

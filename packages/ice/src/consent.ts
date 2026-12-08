@@ -63,7 +63,7 @@ export type ConsentHost = {
     generation: number,
   ) => Promise<void> | void;
   /**
-   * Failover of the selected pair (`FailoverMonitor`): when `enabled()`,
+   * The selected pair's liveness (`FailoverMonitor`): when `enabled()`,
    * consent checks follow its pacing and report their outcome to it.
    */
   failover?: ConsentFailoverHooks;
@@ -76,6 +76,8 @@ export type ConsentFailoverHooks = {
   liveness: (pair: CandidatePair) => PairLiveness | undefined;
   /** The thresholds in use (`IceOptions.failover`, for `nextPingAt`). */
   thresholds: () => FailoverThresholds;
+  /** Silence brings the next check forward (`nextPingAt`). */
+  shortenBySilence: () => boolean;
   /** A consent check of `pair` was answered. */
   responded: (pair: CandidatePair) => void;
   /** A consent check of `pair` went unanswered (its RTT-based deadline passed). */
@@ -172,7 +174,7 @@ export class ConsentFreshness {
   /**
    * Failover: compute the next request's due time again now (the selected
    * pair's path was reported gone, so it is checked at the weak interval:
-   * `nextPingAt`). Without failover, or with no session, nothing happens.
+   * `nextPingAt`). With no session, nothing happens.
    */
   recheck() {
     this.wakeLoop?.();
@@ -312,16 +314,48 @@ export class ConsentFreshness {
       let wakeup: AbortController | undefined;
       let lastSentAt = Date.now();
       let stableInterval = nextConsentAt - lastSentAt;
+      const pendingChecks = new Set<{
+        pairId: string;
+        sentAt: number;
+        count: () => void;
+      }>();
+      let lastAnswered: { pairId: string; sentAt: number } | undefined;
+      const answeredLater = (pairId: string, sentAt: number) =>
+        lastAnswered?.pairId === pairId && lastAnswered.sentAt > sentAt;
+      const lastCheckWaits = (pair: CandidatePair, lastResponse?: number) => {
+        if ((lastResponse ?? Number.NEGATIVE_INFINITY) >= lastSentAt) {
+          return false;
+        }
+        for (const check of pendingChecks) {
+          if (check.pairId === pair.id && check.sentAt === lastSentAt) {
+            return true;
+          }
+        }
+        return false;
+      };
       const failoverDueAt = (pair: CandidatePair) => {
         const liveness = hooks?.liveness(pair);
-        return liveness
-          ? nextPingAt(
-              liveness,
-              lastSentAt,
-              stableInterval,
-              hooks!.thresholds(),
-            )
-          : lastSentAt + stableInterval;
+        if (!liveness) return lastSentAt + stableInterval;
+        const due = nextPingAt(
+          liveness,
+          lastSentAt,
+          stableInterval,
+          hooks!.thresholds(),
+          hooks!.shortenBySilence(),
+        );
+        // A check unanswered for 900 ms makes the pacing weak (libwebrtc).
+        // Test: tests/ice/link-monitor.test.ts "worst-case timing ($name): disconnected within 10 s of a cut right after an answer"
+        // Test: tests/ice/link-monitor.test.ts "a healthy high-RTT path ($name) stays connected; outside failover's scope it sends at most one check per 900 ms while one waits"
+        if (
+          !hooks!.shortenBySilence() &&
+          lastCheckWaits(pair, liveness.lastResponse)
+        ) {
+          return Math.min(
+            due,
+            lastSentAt + WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL,
+          );
+        }
+        return due;
       };
       const wake = () => wakeup?.abort();
       // When the request that gave the pair's current RTT was sent: a
@@ -409,7 +443,17 @@ export class ConsentFreshness {
           // consent; ending it at the estimate would drop every response
           // once the RTT rose above it, and the estimate is only updated by
           // a response it took.
-          const rttTimeout = consentResponseTimeoutMs(nominated.rtt);
+          // Once one went unanswered: libwebrtc's ConservativeRTTEstimate.
+          // Test: tests/ice/link-monitor.test.ts "worst-case timing ($name): disconnected within 10 s of a cut right after an answer"
+          // Test: tests/ice/link-monitor.test.ts "four lost checks, the fifth answered in time ($name): the fifth is not counted when it is sent or before its answer could come back, no disconnected"
+          const rttTimeout =
+            hooks?.liveness(nominated)?.unanswered &&
+            nominated.rtt !== undefined
+              ? Math.min(
+                  consentResponseTimeoutMs(nominated.rtt),
+                  Math.max(100, Math.round(nominated.rtt * 2000)),
+                )
+              : consentResponseTimeoutMs(nominated.rtt);
           const responseTimeout = CONSENT_TIMEOUT * 1000;
           const requestStartedAt = performance.now();
           let countedUnanswered = false;
@@ -426,8 +470,19 @@ export class ConsentFreshness {
               return;
             }
             countedUnanswered = true;
+            // Test: tests/ice/link-monitor.test.ts "a lost check whose RTT-based deadline passes after a later check was answered ($name, RTT 6 s) is not counted as unanswered"
+            if (answeredLater(pairId, requestSentAt)) {
+              pendingChecks.delete(pendingCheck);
+              return;
+            }
+            pendingChecks.delete(pendingCheck);
             hooks.unanswered(nominated);
             wake();
+          };
+          const pendingCheck = {
+            pairId,
+            sentAt: requestSentAt,
+            count: () => countUnanswered(),
           };
           // The deadline timer and its abort listener live only while the
           // request is in flight (the signal is shared by the session's
@@ -436,6 +491,7 @@ export class ConsentFreshness {
           const settle = () => {
             if (deadline !== undefined) clearTimeout(deadline);
             deadline = undefined;
+            pendingChecks.delete(pendingCheck);
             this.outstanding.delete(requestAbort);
             requestAbort.signal.removeEventListener("abort", settle);
           };
@@ -443,6 +499,7 @@ export class ConsentFreshness {
             once: true,
           });
           if (failover) {
+            pendingChecks.add(pendingCheck);
             deadline = setTimeout(() => {
               deadline = undefined;
               countUnanswered();
@@ -499,6 +556,12 @@ export class ConsentFreshness {
               nominated.recordRoundTrip(rtt, { latest });
 
               nominated.responsesReceived++;
+              if (
+                lastAnswered?.pairId !== pairId ||
+                lastAnswered.sentAt < requestSentAt
+              ) {
+                lastAnswered = { pairId, sentAt: requestSentAt };
+              }
               this.fresh = true;
               refreshConsentExpiry();
               if (failover) {
