@@ -384,12 +384,17 @@ export class DtlsServer extends DtlsSocket {
               // (RFC 6347 HMAC style / RFC 9147 address dependency).
               const peerKey = this.cookiePeerKey(replyTo);
               const chBody = clientHello.serialize();
-              const cookieOk = verifyDtls12HelloVerifyCookie(
-                this.dtls.cookieSecret,
-                clientHello.cookie,
-                peerKey,
-                chBody,
-              );
+              const cookieOk = this.options.verifyHelloVerifyCookie
+                ? this.options.verifyHelloVerifyCookie(clientHello.cookie, {
+                    peerKey,
+                    clientHello: chBody,
+                  })
+                : verifyDtls12HelloVerifyCookie(
+                    this.dtls.cookieSecret,
+                    clientHello.cookie,
+                    peerKey,
+                    chBody,
+                  );
               if (!cookieOk) {
                 // Already committed: do not re-challenge (would confuse client
                 // mid-Flight4). Drop invalid late CH2.
