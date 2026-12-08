@@ -1255,9 +1255,6 @@ export class RTCIceGatherer {
       this.setState("complete");
       return;
     }
-    const replaced = () =>
-      this.connection.generation !== generation ||
-      this.connection.state === "closed";
     if (
       this.connection.localCandidatesEnd ||
       !this.connection.waitForLocalCandidatesEnd
@@ -1268,10 +1265,19 @@ export class RTCIceGatherer {
     // The representative sockets are done, so the description need not
     // wait; the other sockets' server-reflexive candidates trickle and
     // end-of-candidates follows them.
+    // A transport closed meanwhile (stopped, or discarded by a rollback)
+    // ends its gathering as above, so a pending end-of-candidates that
+    // waited for it is decided again.
+    // テスト: tests/transport/iceGatheringCompletion.test.ts "a transport closed while its other sockets still gather ends its gathering"
     void this.connection
       .waitForLocalCandidatesEnd()
       .then(() => {
-        if (!replaced() && this.connection.localCandidatesEnd) complete();
+        if (this.connection.generation !== generation) return;
+        if (this.connection.state === "closed") {
+          this.setState("complete");
+          return;
+        }
+        if (this.connection.localCandidatesEnd) complete();
       })
       .catch((error) => log("gathering failed", error));
   }

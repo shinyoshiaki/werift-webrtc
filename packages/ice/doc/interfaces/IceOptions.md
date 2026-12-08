@@ -99,7 +99,9 @@ without a socket that could receive a check, `connect()` fails at once.
 
 The same time, counted from the start of `connect()`, bounds how long a
 check list whose every pair failed after both sides ended their
-candidates waits for a late check from the peer (RFC 8863 PAC timer; a
+candidates waits for a late check from the peer (the part of the RFC 8863
+PAC timer, which RFC 8863 recommends to be 39.5 s with its default
+transaction values, while this default stays 30; a
 peer whose answer was still on the way when every check timed out): a
 triggered check of a failed pair, or a new peer-reflexive pair, still
 connects until then, and `connect()` fails once it passed.

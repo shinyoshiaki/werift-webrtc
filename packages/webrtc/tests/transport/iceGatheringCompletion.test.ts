@@ -1,7 +1,8 @@
 import { vi } from "vitest";
-import { RTCPeerConnection } from "../../src";
-import type { RTCIceTransport } from "../../src/transport/ice";
+import { MediaStreamTrack, RTCPeerConnection } from "../../src";
+import { RTCIceGatherer, type RTCIceTransport } from "../../src/transport/ice";
 import { createRewrittenOffer } from "../negotiation/harness/negotiationTransactionUtils";
+import { closedTransportOutcomes } from "../pbt/leak/leakProbe";
 import {
   activeResourceCount,
   applyLocalOffer,
@@ -1076,6 +1077,113 @@ describe("iceGatheringCompletion", () => {
       } finally {
         await pair.close();
       }
+    });
+
+    test.each([
+      ["addTransceiver", (pc: RTCPeerConnection) => pc.addTransceiver("video")],
+      [
+        "createDataChannel",
+        (pc: RTCPeerConnection) => pc.createDataChannel("x"),
+      ],
+      [
+        "addTrack",
+        (pc: RTCPeerConnection) =>
+          pc.addTrack(new MediaStreamTrack({ kind: "video" })),
+      ],
+    ] as const)(
+      "%s while it gathers: end-of-candidates still comes once",
+      async (_, add) => {
+        // Arrange: BUNDLE しない (max-compat)、server を持たない standard の offerer
+        const peer = createTricklePeer({ bundlePolicy: "max-compat" });
+        const states: string[] = [];
+        const events: string[] = [];
+        peer.pc.iceGatheringStateChange.subscribe((state) => {
+          states.push(state);
+          events.push(`state:${state}`);
+        });
+        peer.pc.onIceCandidate.subscribe((candidate) => {
+          if (!candidate) events.push("null");
+        });
+        try {
+          peer.pc.addTransceiver("audio");
+
+          // Act: offer を適用した直後 (gathering の終了前) に transport を増やす
+          await peer.pc.setLocalDescription();
+          add(peer.pc);
+          await waitFor(
+            () => peer.trickled.some(({ type }) => type === null),
+            "no end-of-candidates",
+          );
+          await delay(200);
+
+          // Assert: まだ集めていない transport は待たず、host の後に null が 1 回だけ出る。
+          // 状態は W3C どおり "new" (追加した transport が "new") になり、その変化の後に null が来る
+          const types = peer.trickled.map(({ type }) => type);
+          expect(types.filter((type) => type === null)).toHaveLength(1);
+          expect(types.at(-1)).toBeNull();
+          expect(types).toContain("host");
+          expect(peer.pc.iceTransports.map((t) => t.gatheringState)).toEqual([
+            "complete",
+            "new",
+          ]);
+          expect(states).toEqual(["gathering", "new"]);
+          expect(events.slice(-2)).toEqual(["state:new", "null"]);
+        } finally {
+          await peer.pc.close();
+        }
+      },
+    );
+
+    test("the server outcomes the 701 judgment keeps hold no closed transport", async () => {
+      // Arrange: 応答しない STUN を持つ standard の peer が gathering を終え、701 の判定に transport が記録される
+      const stun = await createSilentStunServer();
+      const peer = createTricklePeer({
+        iceServers: [{ urls: stun.url }],
+        iceStunGatherTimeout: 1,
+      });
+      try {
+        peer.pc.addTransceiver("audio");
+        await peer.pc.setLocalDescription();
+        await gatheringComplete(peer.pc);
+        expect(peer.errors.map(({ errorCode }) => errorCode)).toEqual([701]);
+
+        // Act: transport を閉じる
+        await peer.pc.close();
+
+        // Assert: 判定の記録に閉じた transport が残らない
+        expect(closedTransportOutcomes(peer.pc)).toBe(0);
+      } finally {
+        await peer.pc.close();
+        await stun.close();
+      }
+    });
+
+    test("a transport closed while its other sockets still gather ends its gathering", async () => {
+      // Arrange: primary の gathering は終わったが、他の socket の srflx が残っている gatherer
+      const gatherer = new RTCIceGatherer({});
+      const connection = gatherer.connection;
+      let endOthers!: () => void;
+      const othersEnd = new Promise<void>((resolve) => {
+        endOthers = resolve;
+      });
+      vi.spyOn(connection, "gatherCandidates").mockResolvedValue(undefined);
+      vi.spyOn(connection, "waitForLocalCandidatesEnd").mockReturnValue(
+        othersEnd,
+      );
+      const states: string[] = [];
+      gatherer.onGatheringStateChange.subscribe((state) => states.push(state));
+      await gatherer.gather({ until: "start" });
+      await delay(10);
+      expect(gatherer.gatheringState).toBe("gathering");
+
+      // Act: transport を閉じ (stop / rollback での破棄)、残りの待ちが settle する
+      await connection.close();
+      endOthers();
+      await delay(10);
+
+      // Assert: 閉じた transport は "gathering" のまま残らず、"complete" に進む (候補の終了は出さない)
+      expect(gatherer.gatheringState).toBe("complete");
+      expect(states).toEqual(["gathering", "complete"]);
     });
 
     test("iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end", async () => {

@@ -365,6 +365,31 @@ const lines = (sdp: string | undefined, pattern: RegExp) =>
 const mLines = (sdp?: string) => lines(sdp, /^m=/gm);
 const candidateLines = (sdp?: string) => lines(sdp, /^a=candidate:/gm);
 
+/**
+ * Entries of the connection's server outcome records (`gatheringServerOutcomes`,
+ * `judgedServerOutcomes`) that name a closed ICE transport.
+ */
+export function closedTransportOutcomes(pc: RTCPeerConnection) {
+  type Entry = { transport: { state: string } };
+  type Outcomes = Map<string, { reached: Entry[]; unreached: Entry[] }>;
+  const internal = pc as unknown as {
+    gatheringServerOutcomes: Outcomes;
+    judgedServerOutcomes: Outcomes;
+  };
+  let count = 0;
+  for (const outcomes of [
+    internal.gatheringServerOutcomes,
+    internal.judgedServerOutcomes,
+  ]) {
+    for (const { reached, unreached } of outcomes.values()) {
+      for (const entry of [...reached, ...unreached]) {
+        if (entry.transport.state === "closed") count++;
+      }
+    }
+  }
+  return count;
+}
+
 /** The metrics of `leakFootprint` (keys are stable, values are counts). */
 export type Footprint = Record<string, number>;
 
@@ -534,6 +559,9 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     "negotiation.heldGatheringEvents": [
       ...negotiation.resources.heldGatheringEvents.values(),
     ].reduce((sum, events) => sum + events.length, 0),
+    // The STUN / TURN outcomes the 701 judgment keeps per URL hold no
+    // closed ICE transport (a transport drops out when it closes).
+    "gathering.closedTransportOutcomes": closedTransportOutcomes(pc),
     "negotiation.createdTransports": negotiation.createdTransports.size,
     "negotiation.retiredRemoteUfrags": negotiation.retiredRemoteUfrags.size,
     "sdp.seenMid": internal.sdpManager.seenMid.size,
@@ -1247,6 +1275,7 @@ export const STABLE_ZERO_METRICS = [
   "negotiation.owners",
   "negotiation.trickling",
   "negotiation.heldGatheringEvents",
+  "gathering.closedTransportOutcomes",
   "negotiation.createdTransports",
   "remoteCandidates.queued",
   "ice.heldCandidateEvents",

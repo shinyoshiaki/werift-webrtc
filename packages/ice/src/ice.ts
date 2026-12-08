@@ -1987,7 +1987,7 @@ export class Connection implements IceConnection {
     const queue = this.checkListState;
     const untilEnded = this.untilEnded(ended);
     const results = this.checkListResults(queue, untilEnded);
-    // RFC 8863 §4: a check list that failed for good (every pair failed and
+    // A grace like the RFC 8863 PAC timer: a check list that failed for good (every pair failed and
     // neither side can add a candidate) does not fail connect() before this
     // deadline; a late check from the peer (a triggered check of a failed
     // pair, or a new peer-reflexive pair) can still connect it until then.
@@ -2256,8 +2256,10 @@ export class Connection implements IceConnection {
   /**
    * Seconds a check list that failed for good waits for a late check from
    * the peer, counted from connect(): `incomingCheckTimeout` (default 30),
-   * the bound RFC 8863 §4 (PAC timer) asks for, also used for an empty
-   * check list. 0 fails at once.
+   * also used for an empty check list. It plays the part of the RFC 8863
+   * PAC timer, which RFC 8863 recommends to equal the connectivity check
+   * transaction timeout (39.5 s with its default values); werift keeps
+   * its own default. 0 fails at once.
    */
   private failureGraceSeconds() {
     const seconds =
@@ -3771,7 +3773,7 @@ export class Connection implements IceConnection {
    * Whether the check list failed for good, no pair joined since (an
    * ICE_FAILED read is not stale) and it is still exhausted (a triggered
    * check of a FAILED pair, RFC 8445 §7.2.1.4, may be running). connect()
-   * fails on it only once the grace (`failureGraceSeconds`, RFC 8863 §4)
+   * fails on it only once the grace (`failureGraceSeconds`, like the RFC 8863 PAC timer)
    * ended: a peer that starts checking late (its answer was still on the
    * way when every check of this agent timed out) still connects until then.
    * A new pair (a peer-reflexive one included) makes the failure stale.

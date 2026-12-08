@@ -1440,7 +1440,9 @@ it from the next call on; another value is a `TypeError`.
   then carries those candidates and, unless other interfaces'
   server-reflexive queries still run, `a=end-of-candidates`; each
   transport's end-of-candidates (`candidate: null`) fires before it
-  resolves.
+  resolves, unless other interfaces' server-reflexive queries still run:
+  then that transport's late candidates and its `null` follow the
+  resolve (as before this option existed).
 - `"standard"`: W3C webrtc-pc / Trickle ICE (RFC 8838), as browsers do.
   It resolves once the description is applied and gathering started,
   without waiting for any candidate. The ICE credentials, DTLS
@@ -1452,8 +1454,11 @@ it from the next call on; another value is a `TypeError`.
   `icecandidate` / `onIceCandidate` and is added to
   `pendingLocalDescription` / `currentLocalDescription` as it arrives
   (W3C "surface the candidate"); end-of-candidates (`candidate: null`)
-  comes once, after the last candidate of every ICE transport, when
-  `iceGatheringState` already reads `"complete"`, after that gathering's
+  comes once, after the last candidate of every ICE transport that
+  gathers, when `iceGatheringState` no longer reads `"gathering"`
+  (`"complete"`, or `"new"` when a transport added meanwhile, e.g. by
+  `addTransceiver()` without BUNDLE, has not gathered yet: it gathers
+  with the next description), after that gathering's
   701s and its `icegatheringstatechange` (the W3C order; a peer takes a
   `null` without `sdpMid` as the end of every m-line). Each m-line gets
   its `a=end-of-candidates` when its own transport ends. A `"blocking"`
@@ -1472,8 +1477,9 @@ it from the next call on; another value is a `TypeError`.
   failed for every socket). A new BUNDLE owner still gathering also
   holds back the end-of-candidates `null`. An answer starts connectivity checks at
   once; candidates that arrive later are paired as they come, and
-  `iceConnectionState` becomes `"failed"` once every pair failed and
-  neither side can add a candidate.
+  `iceConnectionState` becomes `"failed"` once every pair failed,
+  neither side can add a candidate and the grace for a late check from
+  the peer (`iceIncomingCheckTimeout`) ended.
 
 Validation errors still reject `setLocalDescription()` in both modes.
 The timeouts and servers are not changed: a slow TURN server is still
@@ -1490,6 +1496,7 @@ part of the answer it creates).
 
  - tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
  - tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+ - tests/transport/iceGatheringCompletion.test.ts "%s while it gathers: end-of-candidates still comes once"
  - tests/transport/iceGatheringCompletion.test.ts "iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end"
  - tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
  - tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a standard gathering"
@@ -1509,7 +1516,9 @@ gathers. The deadline is fixed when the wait begins; once gathering ended
 without a socket that could receive a check, ICE fails at once. The
 same time, counted from the start of the checks, bounds how long ICE
 waits for a late check from the peer after every candidate pair failed
-and both sides ended their candidates (RFC 8863 PAC timer): such a check
+and both sides ended their candidates (the part of the RFC 8863 PAC
+timer, which RFC 8863 recommends to be 39.5 s; this default stays 30):
+such a check
 still connects until then, and ICE fails once it passed. Defaults to 30
 when undefined; 0 fails at once.
 

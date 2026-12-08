@@ -56,6 +56,8 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
   3. `null`（`onIceCandidate` / `onicecandidate` / listener。このとき `iceGatheringState` は `"complete"`）
 
   状態変化の handler が接続を閉じた場合は `null` を出さない。各 m-line の `a=end-of-candidates` は、その transport の終了時に SDP に入る。
+- **gathering 中に増えた transport**：`setLocalDescription()` の resolve 後、gathering の終了前に `addTransceiver()` / `addTrack()` / `createDataChannel()` で増えた transport（BUNDLE していない場合）は、次の description まで gathering しない（`"new"` のまま）。end-of-candidates はこの transport を待たない。条件は「集約 `iceGatheringState` が `"gathering"` でない（`"complete"` か、W3C の集約で `"new"`）こと、かつ告知中の pending-only transport が gathering していないこと」（`everyGatheringEnded`）。集約状態が `"gathering"` から `"new"` に移ったときも、状態変化の後に保留中の `null` を出す。
+- **閉じた transport**：他の socket の srflx を待つ段階で閉じた（停止、rollback での破棄）transport の gatherer は `"complete"` に進む（`null` は出さない）。保留中の `null` はそれをきっかけに再評価される。
 - **`"blocking"`**：従来の順序を変えない。transport ごとに `null` を出し、すべて `setLocalDescription()` の resolve 前、状態変化より前に出す。
 - **混在モード**：`setConfiguration()` で切り替えた後の `"blocking"` の transport が先に終わっても、`"standard"` の gathering がまだ trickle している間は `null` を保留し、最後の candidate の後に 1 回だけ出す。各 transport の後着 candidate と end-of-candidates は、その transport の gathering を始めた呼び出しのモードに従う（`gatheringModes`）。
 - **新しい BUNDLE owner（pending-only transport）**
@@ -64,12 +66,14 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
   - 701 は、その gathering の終了時（集約より後に終わる場合は end-of-candidates の直前）か、集約の終了後に保留を再生したときに判定する。どの handler からも `iceGatheringState` は `"gathering"` に見える。
   - 告知済み、またはこれから告知する pending-only transport が gathering している間、`null` を保留する。
   - 集約 `iceGatheringState` に入らないため、再ネゴの offer で新しい owner が gathering している間も状態は `"complete"` のままで、状態変化の event も出ない。非 trickle の peer の待ち方は `iceGatheringState` ではなく end-of-candidates の `null` を待つ方法として文書化する（README、changelog の Migration、`docs/polyfill/guide.md`、`PeerConfig.iceGatheringCompletion` の JSDoc）。
+- **gathering のモード**：SLD の外で始まる gathering（`createAnswer()` の新しい BUNDLE owner、commit された ICE restart の再収集）は、直前の SLD のモードを使う。まだ gathering 中の transport を告知する SLD は、その SLD のモードを与える（残りの候補はその description が伝えるため）。
+- **701 判定の記録**：閉じた transport は `gatheringServerOutcomes` / `judgedServerOutcomes` から閉じた時点で外す（leak metric `gathering.closedTransportOutcomes`、`STABLE_ZERO_METRICS`）。
 - **lifecycle**：rollback / ICE restart / close が gathering 中に起きても、置き換わった世代の candidate / `null` / 701 を出さない。新しい `localDescription` に古い世代の candidate を入れない。TURN allocation と socket を leak しない。
 
 ### 2.4 ICE 層（`packages/ice`）
 
 - check list の枯渇判定：`connect()` が gathering 中に始まっても、全 pair が失敗し、両側とも candidate を足せなくなったら check list は失敗する。判定は local candidate の終了（primary の完了、他の socket の srflx の完了、例外）と、相手の end-of-candidates の受信のどちらでも行う（`concludeCheckListIfExhausted`）。
-- 失敗の猶予（RFC 8863 の PAC timer）：枯渇しても、`connect()` の開始から `incomingCheckTimeout`（既定 30 s、`PeerConfig.iceIncomingCheckTimeout`、0 は即失敗）が過ぎるまでは reject しない（`failureGraceSeconds`）。その間に届く相手の check（既知のアドレスからの FAILED pair への triggered check、新しい peer-reflexive pair）で接続できる。猶予が過ぎた時点でまだ枯渇していれば reject する（"ICE negotiation failed"）。triggered check が進行中なら、その結果を待つ。develop は枯渇しても無期限に待っていたため、answer の到着が check の timeout（約 1.55 s）より遅い相手とも接続できた。この挙動を猶予の間は保つ。
+- 失敗の猶予（RFC 8863 の PAC timer の役割。RFC 8863 は check の transaction timeout と同じ値、既定値で 39.5 s を推奨するが、既定は既存の `incomingCheckTimeout` の 30 s のままにする）：枯渇しても、`connect()` の開始から `incomingCheckTimeout`（既定 30 s、`PeerConfig.iceIncomingCheckTimeout`、0 は即失敗）が過ぎるまでは reject しない（`failureGraceSeconds`）。その間に届く相手の check（既知のアドレスからの FAILED pair への triggered check、新しい peer-reflexive pair）で接続できる。猶予が過ぎた時点でまだ枯渇していれば reject する（"ICE negotiation failed"）。triggered check が進行中なら、その結果を待つ。develop は枯渇しても無期限に待っていたため、answer の到着が check の timeout（約 1.55 s）より遅い相手とも接続できた。この挙動を猶予の間は保つ。
 - 失敗は pair が加わるたびに進む `checkListEpoch` に結び付ける。失敗の後に新しい pair（相手の check による peer-reflexive を含む）ができたら、その失敗は古いものとして扱い、その pair を check する。猶予の終了時には、epoch が同じで、いまも枯渇していることを確かめてから reject する（`checkListFailedForGood` / `checkListExhausted`）。
 - `waitForLocalCandidatesEnd()` は ICE restart / close で settle し、待ちの登録を残さない。
 - host 段階の待ち（`Connection.waitForHostCandidates()`、`candidatePromises()` の `host`）は持たない。
@@ -161,6 +165,10 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
    - "a new BUNDLE owner that gathers longer than the others ends the candidates once"
    - "the state change comes before the end-of-candidates on every surface"
    - "iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end"
+   - "%s while it gathers: end-of-candidates still comes once"（`addTransceiver` / `createDataChannel` / `addTrack`。修正前は `null` が出ずに失敗することを確かめた）
+   - "a transport closed while its other sockets still gather ends its gathering"
+   - "the server outcomes the 701 judgment keeps hold no closed transport"
+   - property `tests/pbt/gatheringEnd/gatheringEndProperty.test.ts`（`pbt:deep` の suite `gatheringEnd`）：gathering 中の追加・SLD・rollback・待ちの列で、E1（最後の候補の後に `null` が 1 回）、E2（`null` は状態変化の後）、E3（`null` の後に次の gathering まで候補も `null` も出ない）。修正前のコードでは 20 seed 中 3 seed が失敗した。
 10. **新しい BUNDLE owner**：
     - "a new BUNDLE owner transport trickles"
     - "%s: the events it had before its offer was applied are reported: %s"
@@ -172,7 +180,7 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
     - "a late check from the peer recovers a check list whose every pair failed"：相手が check を捨てている間に全 pair が失敗しても、猶予の間に相手が check を始めれば（既知の pair と同じアドレス）接続する。猶予 0 では失敗することを確かめた。
     - "connect() rejects once the grace ends when the peer never checks"：猶予（3 秒）より前には reject せず、過ぎたら reject して `failed` になる。
     - 失敗の後の peer-reflexive pair で接続する（full agent / ICE-lite）。
-    - `waitForLocalCandidatesEnd()` が restart で settle し、登録を残さない。
+    - `waitForLocalCandidatesEnd()` が restart で settle し、登録を残さない。"repeated waits in one generation leave no registration behind" は pending の `localCandidatesEndPromise` を差し込んで実際に登録させる（cleanup を外すと失敗することを確かめた）。
 12. **leak P3**：`heapVerdict.test.ts`。領域名が見つからないときは失敗する。合成したサンプル列で (a)〜(c) が失敗と合格を判定する。検出力は一時的な注入で確かめ、確認後に戻す。
 
 ### 検証コマンド
@@ -197,14 +205,25 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
   - `PeerConfig.iceGatheringCompletion` の JSDoc の 701 の記述を実装に合わせた。
   - Firefox の記録：`"background"` 方式のころの `-dirty` の記録 4 件を消し、develop の記録 4 件（`20261116T*`）を戻して、今の実装の記録を 1 件（`20261208T003730Z-3dbcd5857-dirty.json`）加えた。
 
-### 検証結果（HEAD `3dbcd5857` に未コミットの変更を当てた作業ツリー、2026-12-08、CI キューで実行）
+- 2026-12-08（2 回目）のレビュー対応：
+  - gathering 中に増えた transport が end-of-candidates を止める問題を直した（2.3）。
+  - 他の socket の srflx を待つ段階で閉じた transport の gatherer を `"complete"` に進めた。
+  - SLD が告知する gathering 中の transport にその SLD のモードを与えた。
+  - 701 判定の記録から閉じた transport を外し、leak metric を足した。
+  - RFC 8863 の記述（推奨 39.5 s、既定は 30 s のまま）を直した。
+  - 空振りしていた "repeated waits in one generation leave no registration behind" を直した。
+  - blocking の `null` の但し書き、harness のコメントを直した。
+  - property `gatheringEnd` を足した。
+  - Firefox の記録は今回の実装で取り直した（`20261208T021329Z-26a167fbe-dirty.json`）。
 
-- `npm run type` は成功。`npm run build` の後の `npm run test:small` は全 workspace で合格（import-test の型検査を含む）。
+### 検証結果（HEAD `26a167fbe` に未コミットの変更を当てた作業ツリー、2026-12-08、CI キューで実行）
+
+- `npm run type`、`npm run build` は成功。`npm run test:small` は全 workspace で合格（webrtc 4334 件、import-test の型検査を含む）。
 - `npm run wpt`：PASS 641、REGRESSION 0。
 - `npm run e2e`：Chrome 77 件と 31 件がすべて合格。
 - Firefox E2E（`firefox:ci`）：68 件合格、失敗 0、skip 9（Firefox で除外しているテスト）。
 - `npm run examples:e2e`：71 件すべて合格。
-- `npm run pbt:deep`（全 package、全 suite）：失敗 0。webrtc は leak 655、fuzz 306、model 375、scenario 2163 件。dtls / ice / rtp / sctp も失敗 0。failure がないため baseline との比較は不要だった（develop の worktree は submodule の更新が制限されていて準備できなかった）。
+- `npm run pbt:deep`（webrtc の既定 suite：leak 655、fuzz 306、model 375、scenario 2163、gatheringEnd 300。ice の全 suite）：失敗 0。failure がないため baseline との比較は不要だった（develop の worktree は submodule の更新が制限されていて準備できない）。dtls / rtp / sctp は今回の変更の対象外で、前回（同日 1 回目）の実行で失敗 0。
 - `npm run doc` で再生成した（コミットすれば `doc:check` は通る）。
 
 ### 未実施

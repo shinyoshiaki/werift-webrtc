@@ -10,6 +10,8 @@
  *             (P1 and P2 with 6 cycles) and P3 (heap slope over 200 cycles:
  *             retained heap and code spaces judged apart) for
  *             `--heap-seeds` (default 4) seeds
+ *   gatheringEnd tests/pbt/gatheringEnd/gatheringEndProperty.test.ts, 300 seeds x 8 steps
+ *             (end-of-candidates of `iceGatheringCompletion: "standard"`)
  * Media suites (not in the default list; pass them with `--suite`):
  *   twcc      tests/pbt/twcc/twccProperty.test.ts, 300 seeds x 3000 steps
  *   bwe       tests/pbt/bwe/bweProperty.test.ts, 300 seeds x 3 phases
@@ -115,7 +117,7 @@ export function heapVerdictExcess(message: string) {
 }
 
 const config: DeepSearchConfig = {
-  defaultSuites: ["fuzz", "scenario", "model", "leak"],
+  defaultSuites: ["fuzz", "scenario", "model", "leak", "gatheringEnd"],
   env: {
     WERIFT_NEGOTIATION_MODEL_SHRINK: "0",
     WERIFT_NEGOTIATION_LEAK_SHRINK: "0",
@@ -236,6 +238,10 @@ const config: DeepSearchConfig = {
           })),
         ];
       },
+    },
+    gatheringEnd: {
+      file: "tests/pbt/gatheringEnd/gatheringEndProperty.test.ts",
+      prefix: "WERIFT_GATHERING_END",
     },
     sender: {
       file: "tests/pbt/sender/senderProperty.test.ts",

@@ -148,7 +148,8 @@ const pc = new RTCPeerConnection({
 pc.onicecandidate = ({ candidate }) => {
   // host / srflx / relay candidates (with sdpMid, sdpMLineIndex and
   // usernameFragment), then null once, when every transport's gathering
-  // is complete (iceGatheringState already reads "complete"), right after
+  // is complete (iceGatheringState already reads "complete", or "new"
+  // when a transport added meanwhile has not gathered yet), right after
   // icegatheringstatechange, as W3C orders them
   signaling.send({ candidate: candidate ?? null });
 };
@@ -168,7 +169,9 @@ after all of them (also when a `"blocking"` call, after a
 failures arrive as `icecandidateerror` and `onIceGatheringError`, never as a
 rejection. An answer starts the connectivity checks at once and candidates
 that arrive later are paired as they come; `iceConnectionState` becomes
-`"failed"` once every pair failed and neither side can add a candidate. The
+`"failed"` once every pair failed, neither side can add a candidate and the
+grace for a late check from the peer (`iceIncomingCheckTimeout`, 30 s by
+default, from the start of the checks) ended. The
 timeouts are unchanged: a slow TURN server is still waited for, only not by
 `setLocalDescription()`. The next operation (`setRemoteDescription()`,
 `addIceCandidate()`, `createOffer()`) does not wait for it either.

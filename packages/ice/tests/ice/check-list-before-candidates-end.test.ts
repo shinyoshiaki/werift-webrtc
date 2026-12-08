@@ -105,25 +105,45 @@ describe("Connection.waitForLocalCandidatesEnd", () => {
   });
 
   test("repeated waits in one generation leave no registration behind", async () => {
-    // Arrange: host candidate を出した、restart しない agent
+    // Arrange: host candidate を出した、restart しない agent。
+    // 他の socket の srflx がまだ残っている状態 (pending の localCandidatesEndPromise) を差し込む
     const { agent, close } = await createSlowServerAgent();
     try {
       void agent.gatherCandidates().catch(() => {});
       await waitForHostCandidate(agent);
-      const registrations = () =>
-        (agent as unknown as { generationWaitReleases: Set<unknown> })
-          .generationWaitReleases.size;
+      const internals = agent as unknown as {
+        generationWaitReleases: Set<unknown>;
+        localCandidatesEndPromise?: Promise<void>;
+      };
+      const registrations = () => internals.generationWaitReleases.size;
+      const pendingEnd = () => {
+        let end!: () => void;
+        internals.localCandidatesEndPromise = new Promise<void>((resolve) => {
+          end = resolve;
+        });
+        return end;
+      };
 
-      // Act: 同じ世代で完了の待ちを繰り返す
       for (let i = 0; i < 20; i++) {
-        await agent.waitForLocalCandidatesEnd();
+        // Act: 同じ世代で完了を待ち始める
+        const end = pendingEnd();
+        const waiting = agent.waitForLocalCandidatesEnd();
+
+        // Assert: 待っている間は 1 つだけ登録がある
+        expect(registrations()).toBe(1);
+
+        // Act: gathering が終わる
+        end();
+        await waiting;
+
+        // Assert: 自然に settle した待ちの登録は残らない
+        expect(registrations()).toBe(0);
       }
 
-      // Assert: 自然に settle した待ちの登録は残らない
-      expect(registrations()).toBe(0);
-
       // Act: 待機中に閉じる
+      pendingEnd();
       const waiting = agent.waitForLocalCandidatesEnd();
+      expect(registrations()).toBe(1);
       await agent.close();
       await waiting;
 
