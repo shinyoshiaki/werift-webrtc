@@ -35,6 +35,10 @@ import {
 
 const log = debug("werift-dtls : packages/dtls/src/server.ts : log");
 
+/** Largest peer-restart ClientHello (handshake body) that is reassembled. */
+const PEER_RESTART_CLIENT_HELLO_MAX_LENGTH = 8192;
+/** How long the fragments of one peer-restart ClientHello may take. */
+const PEER_RESTART_REASSEMBLY_TTL_MS = 10_000;
 /** Default {@link Options.peerRestartTimeoutMs}. */
 const DEFAULT_PEER_RESTART_TIMEOUT_MS = 30_000;
 
@@ -280,6 +284,13 @@ export class DtlsServer extends DtlsSocket {
    * stays untouched. Its cookie secret is shared with the successor.
    */
   private peerRestartHello?: DtlsContext;
+  /** The fragmented peer-restart ClientHello being collected (at most one). */
+  private peerRestartReassembly?: {
+    messageSeq: number;
+    data: Buffer;
+    received: Buffer;
+    expiresAt: number;
+  };
 
   private acceptsPeerRestart(): boolean {
     return (
@@ -355,14 +366,27 @@ export class DtlsServer extends DtlsSocket {
     peer: Address | undefined,
     meta: DatagramRxMeta | undefined,
   ) {
-    // A ClientHello is never fragmented (UNFRAGMENTED_HANDSHAKES).
+    // The restart comes from the association's peer (a pinned address is
+    // already enforced before parsing; this also covers "unpinned"). Checked
+    // before anything is buffered, so only the peer can occupy the reassembly.
+    const peerKey = this.cookiePeerKey(peer);
     if (
-      handshake.fragment_offset !== 0 ||
-      handshake.fragment_length !== handshake.length
+      this.associationPeerKey !== undefined &&
+      peerKey !== this.associationPeerKey
     ) {
-      log(this.dtls.sessionId, "peer restart: drop a fragmented ClientHello");
+      log(
+        this.dtls.sessionId,
+        "peer restart: ignore a ClientHello from another peer",
+        peerKey,
+      );
       return;
     }
+    // A peer may fragment its ClientHello (RFC 6347 §4.2.3); reassemble it
+    // within a small, expiring bound before the cookie is looked at.
+    const whole = this.reassemblePeerRestartClientHello(handshake, packet);
+    if (!whole) return;
+    handshake = whole.handshake;
+    packet = whole.packet;
     let clientHello: ClientHello;
     try {
       clientHello = ClientHello.deSerialize(handshake.fragment);
@@ -375,20 +399,6 @@ export class DtlsServer extends DtlsSocket {
       log(
         this.dtls.sessionId,
         "peer restart: ignore a non-DTLS 1.2 ClientHello",
-      );
-      return;
-    }
-    // The restart comes from the association's peer (a pinned address is
-    // already enforced before parsing; this also covers "unpinned").
-    const peerKey = this.cookiePeerKey(peer);
-    if (
-      this.associationPeerKey !== undefined &&
-      peerKey !== this.associationPeerKey
-    ) {
-      log(
-        this.dtls.sessionId,
-        "peer restart: ignore a ClientHello from another peer",
-        peerKey,
       );
       return;
     }
@@ -428,6 +438,70 @@ export class DtlsServer extends DtlsSocket {
       restart = this.startPeerRestart(clientRandom, hello.cookieSecret);
     }
     this.forwardToPeerRestart(restart, packet, peer, meta);
+  }
+
+  /**
+   * Collect the fragments of one peer-restart ClientHello. Bounded: one
+   * message at a time, at most {@link PEER_RESTART_CLIENT_HELLO_MAX_LENGTH}
+   * bytes, dropped {@link PEER_RESTART_REASSEMBLY_TTL_MS} after its first
+   * fragment (checked on arrival, no timer). Returns the whole ClientHello as
+   * one record once every byte arrived; reordered and duplicate fragments are
+   * tolerated, a fragment contradicting the message in progress is ignored.
+   */
+  private reassemblePeerRestartClientHello(
+    handshake: FragmentedHandshake,
+    packet: DtlsPlaintext,
+  ): { handshake: FragmentedHandshake; packet: DtlsPlaintext } | undefined {
+    const { length, fragment_offset: offset, fragment_length: size } = handshake;
+    if (
+      length === 0 ||
+      length > PEER_RESTART_CLIENT_HELLO_MAX_LENGTH ||
+      offset + size > length ||
+      handshake.fragment.length !== size
+    ) {
+      log(this.dtls.sessionId, "peer restart: drop an invalid ClientHello fragment");
+      return undefined;
+    }
+    if (offset === 0 && size === length) {
+      this.peerRestartReassembly = undefined;
+      return { handshake, packet };
+    }
+    const now = Date.now();
+    let pending = this.peerRestartReassembly;
+    if (
+      pending &&
+      (now > pending.expiresAt ||
+        pending.messageSeq !== handshake.message_seq ||
+        pending.data.length !== length)
+    ) {
+      pending = undefined;
+    }
+    if (!pending) {
+      pending = this.peerRestartReassembly = {
+        messageSeq: handshake.message_seq,
+        data: Buffer.alloc(length),
+        received: Buffer.alloc(length),
+        expiresAt: now + PEER_RESTART_REASSEMBLY_TTL_MS,
+      };
+    }
+    handshake.fragment.copy(pending.data, offset);
+    pending.received.fill(1, offset, offset + size);
+    if (pending.received.includes(0)) return undefined;
+    this.peerRestartReassembly = undefined;
+    const whole = new FragmentedHandshake(
+      handshake.msg_type,
+      length,
+      handshake.message_seq,
+      0,
+      length,
+      pending.data,
+    );
+    const body = whole.serialize();
+    const header = { ...packet.recordLayerHeader, contentLen: body.length };
+    return {
+      handshake: whole,
+      packet: new (packet.constructor as typeof DtlsPlaintext)(header, body),
+    };
   }
 
   /** The pending successor, unless the carrier generation changed since it started. */
@@ -550,6 +624,7 @@ export class DtlsServer extends DtlsSocket {
 
   /** @internal */
   protected releaseLegacy12PeerRestart(): void {
+    this.peerRestartReassembly = undefined;
     if (this.peerRestart) {
       this.discardPeerRestart(this.peerRestart, "association ended or reset");
     }
