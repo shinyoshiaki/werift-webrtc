@@ -1751,6 +1751,8 @@ export function forwardLocalCandidates(from: Connection, to: Connection) {
  * finished gathering (relay-only by default) and both know each other's ICE
  * credentials. `gathering` is `late`'s pending gatherCandidates().
  */
+const multiNicSafeLoopbackHost = "127.0.0.1";
+
 export async function createLateRelaySetup({
   late: lateOptions = {},
   early: earlyOptions,
@@ -1761,17 +1763,20 @@ export async function createLateRelaySetup({
     late: Connection,
   ) => Partial<IceOptions>;
 } = {}) {
-  const server = await createLocalTurnServer(getHostAddresses(true, false)[0]!);
+  const host = multiNicSafeLoopbackHost;
+  const interfaceAddresses = { udp4: host };
+  const server = await createLocalTurnServer(host);
   const proxy = await createHeldUdpProxy(server.address!);
   const late = createTestConnection(true, {
+    interfaceAddresses,
     ...proxiedTurnOptions(proxy),
     forceTurn: false,
     ...lateOptions,
   });
-  const early = createTestConnection(
-    false,
-    earlyOptions ? earlyOptions(server, late) : localTurnOptions(server),
-  );
+  const early = createTestConnection(false, {
+    interfaceAddresses,
+    ...(earlyOptions ? earlyOptions(server, late) : localTurnOptions(server)),
+  });
   await early.gatherCandidates();
   const gathering = late.gatherCandidates();
   exchangeIceCredentials(late, early);
@@ -4233,9 +4238,13 @@ export async function createFailoverRealPair({
 }: {
   renomination?: boolean;
 } = {}) {
-  const host = getHostAddresses(true, false)[0]!;
+  const host = multiNicSafeLoopbackHost;
   const server = await createLocalTurnServer(host);
-  const shared: Partial<IceOptions> = { useIpv6: false, renomination };
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    renomination,
+    interfaceAddresses: { udp4: host },
+  };
   const a = createTestConnection(true, {
     ...shared,
     ...localTurnOptions(server),
@@ -4470,14 +4479,19 @@ export async function createRttSwitchRealPair({
 }: {
   renomination?: boolean;
 } = {}) {
-  const host = getHostAddresses(true, false)[0]!;
+  const host = multiNicSafeLoopbackHost;
+  const interfaceAddresses = { udp4: host };
   const server = await createLocalTurnServer(host);
   const proxies = [
     await createHeldUdpProxy(server.address!),
     await createHeldUdpProxy(server.address!),
   ];
   for (const proxy of proxies) proxy.release();
-  const shared: Partial<IceOptions> = { useIpv6: false, renomination };
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    renomination,
+    interfaceAddresses,
+  };
   const a = createTestConnection(true, {
     ...shared,
     stunServer: undefined,
@@ -4491,7 +4505,6 @@ export async function createRttSwitchRealPair({
   });
   const b = createTestConnection(false, {
     ...shared,
-    interfaceAddresses: { udp4: host },
   });
   a.remoteRenomination = renomination;
   b.remoteRenomination = renomination;
