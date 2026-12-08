@@ -2,28 +2,28 @@
 ide:
   viewer: review-document
   version: 1
-  title: "iceGatheringCompletion background のレビュー解説"
+  title: "iceGatheringCompletion standard のレビュー解説"
   dock: right
-  baseCommit: 0d1e4fcbd212bdfcdf7af0e37762686a380139aa
+  baseCommit: "d50adcc994c67988516c346a2f99bc19092483c5"
 ---
-# `iceGatheringCompletion: "background"` のレビュー解説
+# `iceGatheringCompletion: "standard"` のレビュー解説
 
-> 対象: ticket `1c42e213`（headCommit `0d1e4fcbd`、reviewIteration 1 の再レビュー承認時点）。develop との merge 済みの状態を対象にしています。
-
-> **2026-12-06 追記（この解説は古い）**：追加要件で `"background"` は廃止され、W3C / IETF に従う `"standard"`（candidate を 1 つも待たずに resolve し、host も含めて全 candidate を trickle する）に置き換わりました。`iceGatheringCompletion` は compatibility option になり、`compatibility: "standard"`（`werift/polyfill` の既定）で `"standard"` になります。`Connection.waitForHostCandidates()` と `gather({ until: "host" })` は削除されました。現在の仕様はチケットの 8 章と `peerConfig.ts` の JSDoc を参照してください。
+> 対象: ticket `1c42e213`（headCommit `d50adcc99`、reviewIteration 3 の最終承認時点）。develop との merge 済みの状態です。以前の版にあった `"background"` の説明は、削除された機能なので全面的に置き換えています。
 
 ## 1. 概要
 
-`PeerConfig` に `iceGatheringCompletion: "blocking" | "background"` を追加しました。既定は `"blocking"` で、従来の挙動は変えません。`"background"` では、`setLocalDescription()` が description の適用と host candidate の出揃いだけを待って resolve します。TURN allocation と STUN の問い合わせは resolve の後も続き、srflx / relay candidate は `onicecandidate` で trickle され、最後に end-of-candidates の `null` が 1 回出ます。
+`PeerConfig` に `iceGatheringCompletion: "blocking" | "standard"` を追加しました。`"standard"` の `setLocalDescription()` は、description を適用して gathering を始めた時点で、candidate を 1 つも待たずに resolve します（W3C webrtc-pc と RFC 8838 に従う、ブラウザと同じ挙動です）。host / srflx / relay の candidate はすべて `icecandidate` で trickle され、最後に end-of-candidates の `null` が 1 回出ます。
 
-背景は、遅い・応答しない STUN / TURN が `setLocalDescription()` を 13〜25 秒止めていた問題です。downstream は timeout を縮め、`await` をやめて回避していました。それでは検証エラーが隠れ、後から届く TURN の candidate を捨ててしまいます。本変更は「適用完了を await でき、失敗も受け取れる」明示的な opt-in を足します。
+背景は、遅い・応答しない STUN / TURN が `setLocalDescription()` を 13〜25 秒止めていた問題です。downstream は timeout を縮めて `await` をやめて回避していましたが、検証エラーが隠れ、後から届く TURN candidate も捨てていました。
 
-同じ ticket に、leak テスト P3 の heap 判定を「保持されるヒープ」と「コード領域」に分ける変更（テスト側のみ）も含まれます。
+このオプションは **compatibility option** です。core の `werift` の既定は `"blocking"` のままで変わりません。一方、`compatibility: "standard"` の preset、`werift/polyfill`、WPT runner の接続では `"standard"` になり、挙動が変わります。これはユーザーが 2026-12-06 に許容と判断した点です。
+
+同じ ticket に、ICE 層の check list 枯渇判定の修正と、leak テスト P3 の heap 判定の分割（テスト側のみ）も含まれます。
 
 ## 2. 修正前と修正後の流れ
 
 <div style="font-family:sans-serif;font-size:13px;line-height:1.5">
-<svg viewBox="0 0 760 300" width="100%" role="img" aria-label="blocking と background の setLocalDescription の流れ">
+<svg viewBox="0 0 780 330" width="100%" role="img" aria-label="blocking と standard の setLocalDescription の流れ">
   <style>
     .t{font:12px sans-serif;fill:#222}
     .h{font:bold 13px sans-serif;fill:#222}
@@ -32,85 +32,99 @@ ide:
     .ok{fill:#d3f9d8;stroke:#2f9e44}
     .a{stroke:#868e96;stroke-width:1.5;fill:none}
   </style>
-  <text class="h" x="10" y="20">Before / "blocking"（既定。変更なし）</text>
-  <rect class="b" x="10" y="30" width="130" height="40" rx="4"/><text class="t" x="20" y="54">適用 markDescriptionApplied</text>
-  <rect class="b" x="170" y="30" width="130" height="40" rx="4"/><text class="t" x="185" y="54">host candidate</text>
-  <rect class="bad" x="330" y="30" width="230" height="40" rx="4"/><text class="t" x="340" y="54">全 TURN + srflx の決着を待つ（13〜25 s）</text>
-  <rect class="b" x="590" y="30" width="150" height="40" rx="4"/><text class="t" x="600" y="54">resolve（完全な SDP）</text>
-  <path class="a" d="M140 50H170M300 50H330M560 50H590"/>
-  <text class="h" x="10" y="130">After / "background"</text>
-  <rect class="b" x="10" y="140" width="130" height="40" rx="4"/><text class="t" x="20" y="164">適用 markDescriptionApplied</text>
-  <rect class="ok" x="170" y="140" width="130" height="40" rx="4"/><text class="t" x="185" y="164">host candidate</text>
-  <rect class="ok" x="330" y="140" width="150" height="40" rx="4"/><text class="t" x="340" y="164">resolve（host のみ）</text>
-  <path class="a" d="M140 160H170M300 160H330"/>
-  <rect class="ok" x="330" y="205" width="410" height="40" rx="4"/><text class="t" x="340" y="229">srflx / relay を trickle → null 1 回 → "complete"</text>
-  <path class="a" d="M405 180V205"/>
-  <text class="t" x="10" y="275">赤: 修正前に resolve を止めていた待ち。緑: 修正後の経路。灰: 変更なし。</text>
+  <text class="h" x="10" y="20">Before / "blocking"（core の既定。変更なし）</text>
+  <rect class="b" x="10" y="30" width="150" height="40" rx="4"/><text class="t" x="20" y="54">description を適用</text>
+  <rect class="b" x="190" y="30" width="150" height="40" rx="4"/><text class="t" x="200" y="54">gatherCandidates()</text>
+  <rect class="bad" x="370" y="30" width="230" height="40" rx="4"/><text class="t" x="380" y="54">全 TURN + srflx の決着を待つ（13〜25 s）</text>
+  <rect class="b" x="630" y="30" width="140" height="40" rx="4"/><text class="t" x="640" y="54">resolve（完全な SDP）</text>
+  <path class="a" d="M160 50H190M340 50H370M600 50H630"/>
+  <text class="h" x="10" y="130">After / "standard"</text>
+  <rect class="b" x="10" y="140" width="150" height="40" rx="4"/><text class="t" x="20" y="164">description を適用</text>
+  <rect class="ok" x="190" y="140" width="150" height="40" rx="4"/><text class="t" x="200" y="164">gather({ until: "start" })</text>
+  <rect class="ok" x="370" y="140" width="230" height="40" rx="4"/><text class="t" x="380" y="164">resolve（candidate 0 個、gathering 中）</text>
+  <path class="a" d="M160 160H190M340 160H370"/>
+  <rect class="ok" x="190" y="205" width="410" height="40" rx="4"/><text class="t" x="200" y="229">host / srflx / relay を icecandidate で trickle（SDP にも追記）</text>
+  <rect class="ok" x="190" y="260" width="410" height="40" rx="4"/><text class="t" x="200" y="284">701 → icegatheringstatechange("complete") → null を 1 回</text>
+  <path class="a" d="M485 180V205M485 245V260"/>
+  <text class="t" x="10" y="320">赤: 修正前に resolve を止めていた待ち。緑: 修正後の経路。灰: 変更なし。</text>
 </svg>
 </div>
 
-`"blocking"` は `gatherCandidates("complete")`、`"background"` は `gatherCandidates("host")` を `setLocalDescription()` の operation 内で await します（[packages/webrtc/src/peerConnection.ts:2099](review-file:packages/webrtc/src/peerConnection.ts:2099)）。残りの gathering は operation の外に出るので、次の `setRemoteDescription()` / `addIceCandidate()` / `createOffer()` は gathering を待ちません。
+`"blocking"` は `gather({ until: "complete" })` を `setLocalDescription()` の operation 内で await します。`"standard"` は `"start"` で始めるだけなので、次の `setRemoteDescription()` / `addIceCandidate()` / `createOffer()` も gathering を待ちません。
 
 ## 3. 主要変更
 
+### 公開 API と設定
+
+- [packages/webrtc/src/api/peerConfig.ts:226](review-file:packages/webrtc/src/api/peerConfig.ts:226) に `iceGatheringCompletion` を追加しました。既定は [packages/webrtc/src/api/peerConfig.ts:788](review-file:packages/webrtc/src/api/peerConfig.ts:788) の `"blocking"` です。不正な値は `TypeError` で、モードは各 `setLocalDescription()` の開始時に読みます。変更の全体は [packages/webrtc/src/api/peerConfig.ts](review-diff:packages/webrtc/src/api/peerConfig.ts) です。
+- [packages/webrtc/src/api/compatibilityOptions.ts:43](review-file:packages/webrtc/src/api/compatibilityOptions.ts:43) で compatibility option 一覧に入れました（[diff](review-diff:packages/webrtc/src/api/compatibilityOptions.ts)）。明示した値は preset より優先します。
+- `RTCIceTransport.gather({ until })`: [packages/webrtc/src/transport/ice.ts:755](review-file:packages/webrtc/src/transport/ice.ts:755)（[diff](review-diff:packages/webrtc/src/transport/ice.ts)）。`"start"` は candidate を待たずに resolve し、reject しません。
+
+### gathering の終わり（end-of-candidates）の制御
+
+中心は [packages/webrtc/src/peerConnection.ts](review-diff:packages/webrtc/src/peerConnection.ts) です。
+
+- `endOfCandidates()`（[packages/webrtc/src/peerConnection.ts:1517](review-file:packages/webrtc/src/peerConnection.ts:1517)）は、`"standard"` の gathering が他に残っていれば `null` を保留（`endOfCandidatesPending`）し、最後の candidate の後に 1 回だけ出します。判定は `everyGatheringEnded()`（[packages/webrtc/src/peerConnection.ts:1548](review-file:packages/webrtc/src/peerConnection.ts:1548)）です。
+- 集約 gathering の完了時の順序は、701 → `icegatheringstatechange` → `null` です（W3C の "update the ICE gathering state" と同じ）。状態変化の handler は個別に隔離し、例外を投げる handler があっても `null` は出ます（[packages/webrtc/src/peerConnection.ts:557](review-file:packages/webrtc/src/peerConnection.ts:557) 付近）。
+- ICE restart が gatherer を `"new"` に戻すときは、保留中の `null` を捨てます。transport の内部 event `onGatheringReset`（[packages/webrtc/src/transport/ice.ts:254](review-file:packages/webrtc/src/transport/ice.ts:254)）を [packages/webrtc/src/peerConnection.ts:1369](review-file:packages/webrtc/src/peerConnection.ts:1369) が購読します。置き換わる世代の終わりは告知しません。
+- 後着 candidate が従うモードは `gatheringModes`（[packages/webrtc/src/peerConnection.ts:279](review-file:packages/webrtc/src/peerConnection.ts:279)）で、その transport の gathering を始めた呼び出しのモードです。`setConfiguration()` で切り替えた混在モードでも `null` は 1 回です。
+
+### 新しい BUNDLE owner（再ネゴ）
+
+- 告知前の gathering event（`icecandidateerror` など）は保留し、告知時に再生します（[packages/webrtc/src/negotiationTransaction.ts:650](review-file:packages/webrtc/src/negotiationTransaction.ts:650) の `markTrickling`、保留は [packages/webrtc/src/negotiationTransaction.ts:60](review-file:packages/webrtc/src/negotiationTransaction.ts:60) の `heldGatheringEvents`、[diff](review-diff:packages/webrtc/src/negotiationTransaction.ts)）。commit / rollback で解放します。
+- この transport は集約 `iceGatheringState` に入らないため、再ネゴ中も状態は `"complete"` のままです。非 trickle の peer は `iceGatheringState` ではなく、`null`（各 m-line の `a=end-of-candidates`）を待つ方式に変わります。README に判定の書き方を載せました。
+- [packages/webrtc/src/negotiation/bundleTopology.ts](review-diff:packages/webrtc/src/negotiation/bundleTopology.ts) と [packages/webrtc/src/secureTransportManager.ts](review-diff:packages/webrtc/src/secureTransportManager.ts) は、`"standard"` で全 gathering を待たないようにしています。`createAnswer()` が返す新しい owner は、answer の一部なので従来どおり gather します。
+
 ### ICE 層（`packages/ice`）
 
-- [packages/ice/src/ice.ts:1406](review-file:packages/ice/src/ice.ts:1406) に `Connection.waitForHostCandidates()` を追加しました。現在の generation の host candidate が出揃った時点で resolve します。既存の `gatherCandidates()` の意味は変えていません。[packages/ice/src/iceBase.ts](review-diff:packages/ice/src/iceBase.ts) の `IceConnection` には optional メソッドとして足しています。
-- host 段階は、設定した STUN / TURN への経路 probe（`getDefaultRouteAddresses`）を待ちます。Trickle で送った candidate の優先度は後から変えられず、multi-NIC の default route に高い優先度を付ける develop の仕様を保つためです。待つのはローカル処理だけで、ホスト名の解決は 1 秒で打ち切ります。
-- check list の失敗判定を整理しました。`concludeCheckListIfExhausted`（[packages/ice/src/ice.ts:3089](review-file:packages/ice/src/ice.ts:3089)）が、local candidate の終了時と相手の end-of-candidates 受信時に check list の失敗を確定します。`checkListEpoch` と `checkListFailedForGood`（[packages/ice/src/ice.ts:3736](review-file:packages/ice/src/ice.ts:3736)）で、pair が増えたら古い失敗として扱います。これは develop からある「全 pair 失敗で `connect()` が終わらない」問題の修正で、background の初回接続で顕在化しやすくなっていたためです。変更の全体は [packages/ice/src/ice.ts](review-diff:packages/ice/src/ice.ts) です。
+- check list の枯渇判定 `concludeCheckListIfExhausted`（[packages/ice/src/ice.ts:1316](review-file:packages/ice/src/ice.ts:1316) から呼ぶ）。`connect()` が gathering 中に始まっても、全 pair が失敗し両側が candidate を足せなくなれば失敗を確定します（[diff](review-diff:packages/ice/src/ice.ts)）。
+- 失敗は `incomingCheckTimeout`（既定 30 s）の猶予の後に reject します（[packages/ice/src/ice.ts:2272](review-file:packages/ice/src/ice.ts:2272) の `failureGraceSeconds`）。猶予中に届く相手の check や、新しい peer-reflexive pair で接続できます。`checkListEpoch`（[packages/ice/src/ice.ts:328](review-file:packages/ice/src/ice.ts:328)）で、失敗の後に pair が増えたら古い失敗として扱います。timer は Node の上限を超える値でも分割して待ちます。
+- これは develop にあった「枯渇しても無期限に待つ」挙動を、猶予つきの確定した失敗にする変更です。`"blocking"` にも効きます。
 
-### webrtc 層
+### WPT runner（WPT 専用）
 
-- 公開オプション: [packages/webrtc/src/api/peerConfig.ts:198](review-file:packages/webrtc/src/api/peerConfig.ts:198)。不正な値は `TypeError` です（[packages/webrtc/src/api/peerConfig.ts:1023](review-file:packages/webrtc/src/api/peerConfig.ts:1023)）。モードは各 `setLocalDescription()` の開始時に読みます（[packages/webrtc/src/peerConnection.ts:1612](review-file:packages/webrtc/src/peerConnection.ts:1612)）。
-- `RTCIceTransport.gather({ until: "host" })`（[packages/webrtc/src/transport/ice.ts:747](review-file:packages/webrtc/src/transport/ice.ts:747)）と `SecureTransportManager.gatherCandidates(until)`（[packages/webrtc/src/secureTransportManager.ts:849](review-file:packages/webrtc/src/secureTransportManager.ts:849)）が、host 段階だけを待つ経路です。
-- 後着 candidate の SDP への追記、end-of-candidates の `null` の 1 回化、701 の判定、後着 candidate が従うモード（`gatheringModes`）は [packages/webrtc/src/peerConnection.ts](review-diff:packages/webrtc/src/peerConnection.ts) にあります。
-- 新しい BUNDLE owner transport が告知される前の gathering event は保留し、告知時に再生します（[packages/webrtc/src/negotiationTransaction.ts:647](review-file:packages/webrtc/src/negotiationTransaction.ts:647)）。保留分は commit / rollback で解放されます。`bundleTopology.stageLocalOffer()` は background で待ちません（[packages/webrtc/src/negotiation/bundleTopology.ts](review-diff:packages/webrtc/src/negotiation/bundleTopology.ts)）。`createAnswer()` 内の `preparePending()` は従来どおり gather します。
+- [packages/webrtc/tools/wpt-runner/runner.ts](review-diff:packages/webrtc/tools/wpt-runner/runner.ts) の wrapper が、resolve 前に出る candidate と状態変化を resolve 後まで遅らせます（[packages/webrtc/tools/wpt-runner/runner.ts:913](review-file:packages/webrtc/tools/wpt-runner/runner.ts:913) の `emitIsolated` も対象）。`browserConfig.ts` は `compatibility: "standard"` を使うだけで、`src` の既定は変えていません（AGENTS.md Do 5）。
 
-### `null` の順序と、混在する収集モードでの end-of-candidates
+### blocking に依存していたテスト・example
 
-background の end-of-candidates は、701 → `icegatheringstatechange` → `null` の順で出ます（W3C の "update the ICE gathering state" と同じ）。状態変化の handler が接続を閉じた場合、`null` は出しません。`"blocking"` は transport ごとの `null` を状態変化より前に出す従来の順序のままです。回帰テストは [packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:1006](review-file:packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:1006) です。
+- [examples/mediachannel/remote_player/server.ts:16](review-file:examples/mediachannel/remote_player/server.ts:16) は、polyfill のグローバル `RTCPeerConnection` で trickle せずに offer を送るため、`"blocking"` を明示しました。`examples/ice/trickle` は `"standard"` を使い、受信側は `setRemoteDescription(offer)` の解決まで candidate を溜めます。
+- 同様に、offer munging の harness と polyfill acceptance の Arrange に `"blocking"` を指定しています（[diff](review-diff:packages/webrtc/tests/negotiation/harness/descriptionBehaviorUtils.ts)、[diff](review-diff:packages/webrtc/tests/nonstandard/polyfillTestUtils.ts)）。
 
-最新コミット `0d1e4fcbd` の指摘対応です。background で開始した transport がまだ gathering 中に `setConfiguration()` で `"blocking"` へ切り替え、別の transport が先に収集を終えると、MID なしの `null`（全 m-line の終了）が後着の relay candidate より前に出ていました。相手が `null` 以降の candidate を無視すると、relay だけが到達可能な経路で接続できません。
+### leak テスト P3 の heap 判定（テスト側のみ）
 
-[packages/webrtc/src/peerConnection.ts:1461](review-file:packages/webrtc/src/peerConnection.ts:1461) の `endOfCandidates()` は、終了した transport が blocking でも、`backgroundGatheringRunning()`（[packages/webrtc/src/peerConnection.ts:1503](review-file:packages/webrtc/src/peerConnection.ts:1503)）が真の間は `null` を保留します（`endOfCandidatesPending`）。変更の核は [packages/webrtc/src/peerConnection.ts](review-diff:packages/webrtc/src/peerConnection.ts) です。回帰テストは [packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:841](review-file:packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:841) です。MID 0 を保留 TURN の background、MID 1 をサーバーなしの blocking にし、MID 1 が先に完了しても `null` が出ないこと、TURN を通した後に relay、最後に `null` が 1 回だけ出ること、両 m-line に `a=end-of-candidates` が付くことを確認します。共有 Arrange の `clearIceServersOf` は [packages/webrtc/tests/transport/iceGatheringCompletionUtils.ts](review-diff:packages/webrtc/tests/transport/iceGatheringCompletionUtils.ts) にあります。
-
-### ドキュメント・example
-
-- [packages/webrtc/README.md](review-diff:packages/webrtc/README.md) に Trickle ICE の節、[changelog.md](review-diff:changelog.md) に Features、`npm run doc` で再生成した `doc/` を更新しました。
-- [examples/ice/trickle/offer.ts](review-diff:examples/ice/trickle/offer.ts) は `"background"` を使い、[examples/ice/trickle/answer.html](review-diff:examples/ice/trickle/answer.html) は `setRemoteDescription(offer)` の解決まで candidate を溜めます（background の srflx / relay は offer の直後に届くため）。
-
-### leak テストの heap 判定（テスト側のみ）
-
-- [packages/webrtc/tests/memleak/heapUtils.ts:229](review-file:packages/webrtc/tests/memleak/heapUtils.ts:229) の `sampleMemory()` が `retainedHeapUsed` と `codeHeapUsed` を返し、`detectLeak`（[packages/webrtc/tests/memleak/heapUtils.ts:344](review-file:packages/webrtc/tests/memleak/heapUtils.ts:344)）は指標を options で選べます。`detectTailGrowth`（[packages/webrtc/tests/memleak/heapUtils.ts:434](review-file:packages/webrtc/tests/memleak/heapUtils.ts:434)）は後半 1/3 の傾きを判定します。
-- P3 は (a) 保持ヒープに従来の `detectLeak`、(b) コード領域の後半 1/3 の傾き、(c) heap 全体の後半 1/3 の傾き、の 3 判定です。閾値 16 KiB/cycle、warmup、marginRatio、`sameFailure` は変えていません。`suites.ts` の `HEAP_VERDICT` は両方の形式を読みます。
-- 根拠は ticket の計測です。seed 4 で HEAD と develop の傾きはほぼ同じ（17.35 と 17.19 KiB/cycle）で、約 13 KiB/cycle は V8 の最適化コード領域でした。JIT を止めると両側とも約 2.6 KiB/cycle になります。
+- [packages/webrtc/tests/memleak/heapUtils.ts:229](review-file:packages/webrtc/tests/memleak/heapUtils.ts:229) の `sampleMemory()` が `retainedHeapUsed` と `codeHeapUsed` を返し、`detectTailGrowth`（[packages/webrtc/tests/memleak/heapUtils.ts:434](review-file:packages/webrtc/tests/memleak/heapUtils.ts:434)）が後半 1/3 の傾きを判定します（[diff](review-diff:packages/webrtc/tests/memleak/heapUtils.ts)）。閾値 16 KiB/cycle、warmup、margin は変えていません。
+- 根拠は計測です。seed 4 で HEAD と develop の傾きはほぼ同じ（17.35 と 17.19 KiB/cycle）で、約 13 KiB/cycle は V8 の最適化コード領域でした。JIT を止めると両側とも約 2.6 KiB/cycle になります。
+- `negotiation.trickling` と `negotiation.heldGatheringEvents` を leak metric に足しました（[diff](review-diff:packages/webrtc/tests/pbt/leak/leakProbe.ts)）。
 
 ## 4. 判断理由
 
 | 論点 | 採用 | 採用しなかった案 |
 | --- | --- | --- |
-| resolve のタイミング | host candidate が出揃った後（resolve 直後の SDP が単体で使える） | W3C 同様の適用直後（candidate 0 個）。将来 `"standard"` として足せる |
-| 既定値 | `"blocking"`、`compatibility: "standard"` にも入れない | W3C 風を既定にする（別 ticket で決める） |
-| `createAnswer()` の gather | 待つ（従来どおり、README に明記） | background 化 |
-| `blocking` の `null` の順序 | 従来どおり（既定モードの event 順序を変えない） | W3C 順に統一 |
-| leak P3 | 指標を分けて判定を足す。閾値は変えない | 既知の失敗リストを作る、heap 全体を判定から外す |
+| resolve のタイミング | candidate を待たずに resolve（W3C / RFC 8838） | host candidate まで待つ `"background"`（中途半端なので削除。未リリース） |
+| 既定値 | core は `"blocking"`、preset / polyfill / WPT は `"standard"` | 全体を `"standard"` にする（core の既存利用者を壊す） |
+| `null` の発火 | 全 transport の最後の candidate の後に 1 回 | transport ごとに出す（相手は MID なしの `null` を全 m-line の終わりと受け取るため不可） |
+| `"blocking"` の順序 | 従来どおり | W3C 順に統一 |
+| check list 枯渇 | 猶予（30 s）つきで失敗を確定 | 無期限に待つ（develop）、即失敗 |
+| leak P3 | 指標を分けて判定を足す。閾値は変えない | 既知の失敗リスト、heap 全体を判定から外す |
 
 ## 5. レビュアーが確認すべき点・リスク
 
-- **互換性**: 既定の `"blocking"` の event 順序と SDP 内容が変わっていないこと。`iceGatheringMultiNic.test.ts` / `iceGatheringError.test.ts` / `iceCandidateError.test.ts` が対象です。
-- **公開 API**: `PeerConfig.iceGatheringCompletion`、`RTCIceTransport.gather({ until })`、`Connection.waitForHostCandidates()`、`IceConnection.waitForHostCandidates`（optional）が増えます。
-- **operation の並行**: `"background"` では次の operation と gathering が並行します。rollback / ICE restart / close が gathering 中に割り込めるのは新しい組み合わせです。古い generation の candidate / `null` / 701 が出ないことを、lifecycle matrix のテストで確認してください。
-- **ICE の check list**: `connect()` が ICE_FAILED を確定として扱う条件（`checkListEpoch`）は、挙動が変わる箇所です。develop からの既存問題の修正ですが、blocking にも効きます。
-- **"blocking" と "background" の `null` 順序の違い**は意図的で、`peerConfig.ts` に書いてあります。
-- **resolver 遅延**: 応答しない DNS で resolve が最大約 1 秒遅れます。
-- **混在モード**: 既定の `"blocking"` のみで使う限り `backgroundGatheringRunning()` は常に偽で、挙動は変わりません。`setConfiguration()` でモードを切り替えたときだけ、`null` が最後の candidate の後に 1 回になります。
-- **未対応として残した点**: 前回レビューで「承認を妨げない」とされた、破棄された新 BUNDLE owner が gathering 中のときに `null` が失われうるケースは、このコミットでは変更していません。
+- **polyfill / preset 利用者の挙動変更**: `werift/polyfill` と `compatibility: "standard"` では、resolve 時点の `localDescription` に candidate が入らなくなります。trickle しない利用者は `iceGatheringCompletion: "blocking"` を指定するか、`null` を待つ必要があります。`changelog.md` の Behavior changes と `docs/polyfill/guide.md` を確認してください（[changelog.md](review-diff:changelog.md)）。リリース version の patch / minor は、リリース時に決めます（このチケットでは上げません）。
+- **非 trickle の待ち方**: 新しい BUNDLE owner がある再ネゴでは `iceGatheringState === "complete"` では足りません。README の判定（BUNDLE tag と BUNDLE 外の m-line が `a=end-of-candidates` を持つまで）が正しいかを確認してください（[packages/webrtc/README.md](review-diff:packages/webrtc/README.md)）。
+- **`"blocking"` の不変性**: 既定の event 順序と resolve 時点の SDP が変わっていないこと。`iceGatheringMultiNic.test.ts` / `iceGatheringError.test.ts` / `iceCandidateError.test.ts` が変更なしで通ります。
+- **operation の並行**: `"standard"` では次の operation と gathering が並行し、rollback / ICE restart / close が gathering 中に割り込めます。古い世代の candidate / `null` / 701 が出ないことは、lifecycle matrix と property `gatheringEnd`（[packages/webrtc/tests/pbt/gatheringEnd/gatheringEndProperty.test.ts](review-diff:packages/webrtc/tests/pbt/gatheringEnd/gatheringEndProperty.test.ts)）で確認します。
+- **ICE の失敗確定**: `connect()` が失敗を確定する条件（`checkListEpoch` と猶予）は `"blocking"` にも効きます。猶予の既定は 30 s で、RFC 8863 の推奨 39.5 s とは異なります。
+- **gathering 中に増えた transport**: 次の description まで gathering せず、end-of-candidates はこの transport を待ちません。意図した仕様です。
+- **未実施**: `integration/werift-mediasoup-interop` は `node_modules` がなく実行していません。mediasoup は ICE-lite で client の candidate を signaling で受け取らないため、影響は小さいと見ています（推定です）。
 
 ## 6. 検証結果
 
-この文書の作成時には、テストやビルドを再実行していません。以下は diff とコミットから読み取った内容です。実行結果は、レビューの報告側に記録されています。
+この文書の作成時には、テストやビルドを再実行していません。以下は ticket の「検証結果」節の記録で、HEAD `d617d0e69` に未コミットの変更を当てた作業ツリー（2026-12-08、CI キュー）の結果です。その後の最新コミット `d50adcc99` では再実行の記録を確認していません。
 
-- 最新コミットで追加した回帰テスト: [packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:841](review-file:packages/webrtc/tests/transport/iceGatheringCompletion.test.ts:841)。
-- そのほかの主なテスト: [packages/ice/tests/ice/host-candidates-ready.test.ts](review-diff:packages/ice/tests/ice/host-candidates-ready.test.ts)、[packages/webrtc/tests/pbt/leak/heapVerdict.test.ts](review-diff:packages/webrtc/tests/pbt/leak/heapVerdict.test.ts)。leak scene の追加は [packages/webrtc/tests/pbt/leak/scenes.ts](review-diff:packages/webrtc/tests/pbt/leak/scenes.ts) です。
-- ticket の「打開策による最終修正」節は、ブラウザ E2E と `examples:e2e` を、wire 上の挙動を変えないローカルのイベント順序の修正であることを理由に再実行しない、としています。
-- `doc/` と `changelog.md`、`peerConfig.ts` の JSDoc は、最新コミットで混在モードの説明に更新されています。
+- `npm run type`、`npm run build` は成功。`npm run test:small` は全 workspace で合格（webrtc 4341 件、import-test の型検査を含む）。
+- `npm run wpt`: PASS 641、REGRESSION 0。
+- `npm run e2e`: Chrome の 77 件と 31 件がすべて合格。Firefox E2E（`firefox:ci`）は 68 件合格、失敗 0、skip 9。
+- `npm run examples:e2e`: 71 件すべて合格。
+- `npm run pbt:deep`（webrtc の既定 suite と ice の全 suite）: 失敗 0。develop の worktree を用意できず、baseline との比較はしていません。
+- `npm run doc` で再生成済み（コミット後に `doc:check` が通る見込み）。
+- 主なテスト: [packages/webrtc/tests/transport/iceGatheringCompletion.test.ts](review-diff:packages/webrtc/tests/transport/iceGatheringCompletion.test.ts)、[packages/ice/tests/ice/check-list-before-candidates-end.test.ts](review-diff:packages/ice/tests/ice/check-list-before-candidates-end.test.ts)、[packages/webrtc/tests/pbt/leak/heapVerdict.test.ts](review-diff:packages/webrtc/tests/pbt/leak/heapVerdict.test.ts)。
