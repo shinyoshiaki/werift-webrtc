@@ -3718,6 +3718,7 @@ export class FailoverPathProtocol implements Protocol {
   readonly unreachable = new Set<number | "all">();
   /** The peer answers this long (ms) after a request; one slower than the response timeout times out. */
   responseDelayMs = 0;
+  dropRequest?: (request: FailoverRequest) => boolean;
   /** Nominations (USE-CANDIDATE / NOMINATION) wait unanswered until `releaseNominations()`. */
   holdNominations = false;
   private readonly heldNominations: (() => void)[] = [];
@@ -3796,7 +3797,8 @@ export class FailoverPathProtocol implements Protocol {
             );
           });
         }
-        if (!this.reaches(addr)) {
+        const dropped = this.dropRequest?.(entry) ?? false;
+        if (dropped || !this.reaches(addr)) {
           const retransmissions = opts.retransmissions ?? 0;
           const timeout = opts.responseTimeout ?? 50;
           let wait = 0;
@@ -3883,8 +3885,10 @@ export async function createFailoverHarness({
   selectDirectly = false,
   responseDelayMs = 0,
   failover,
+  iceLite = false,
 }: {
   iceControlling?: boolean;
+  iceLite?: boolean;
   nomination?: "regular" | "semi-aggressive";
   renomination?: boolean;
   /** `IceOptions.failover` (thresholds). */
@@ -3912,6 +3916,7 @@ export async function createFailoverHarness({
     nomination,
     renomination,
     failover,
+    iceLite,
   });
   connection.remoteIsLite = remoteIsLite;
   connection.remoteRenomination = renomination;
@@ -3924,6 +3929,7 @@ export async function createFailoverHarness({
     queryConsent(): void;
     switchRole(controlling: boolean): void;
     selection: { evaluate(): void };
+    failover: { selected(pair: CandidatePair): void };
   };
   internals.protocols.push(...protocols);
   for (const protocol of protocols) internals.ensureProtocol(protocol);
@@ -3967,6 +3973,7 @@ export async function createFailoverHarness({
     selection.nominated = true;
     selection.updateState(CandidatePairState.SUCCEEDED);
     connection.nominated = selection;
+    internals.failover.selected(selection);
   } else if (iceControlling) {
     selection.handle = connection.checkStart(selection);
     // Regular nomination waits for nominationDelayMs before its check.
@@ -5062,4 +5069,49 @@ export async function createFaultyTurnTcpServer(
     sockets,
     close: stop,
   };
+}
+
+export type LinkMonitorConfig = {
+  nomination: "semi-aggressive" | "renomination" | "regular";
+  peer: "full" | "lite";
+  transport: "udp" | "tcp";
+  role: "controlling" | "controlled";
+};
+
+export const LINK_MONITOR_CONFIGS: LinkMonitorConfig[] = (
+  ["semi-aggressive", "renomination", "regular"] as const
+).flatMap((nomination) =>
+  (["full", "lite"] as const).flatMap((peer) =>
+    (["udp", "tcp"] as const).flatMap((transport) =>
+      (["controlling", "controlled"] as const)
+        .filter((role) => peer === "full" || role === "controlling")
+        .map((role) => ({ nomination, peer, transport, role })),
+    ),
+  ),
+);
+
+/** Shared Arrange (ticket 6bbd76d2): one local socket, so no backup. */
+export async function createLinkMonitorHarness(
+  config: LinkMonitorConfig,
+  extra: { responseDelayMs?: number; failover?: IceOptions["failover"] } = {},
+) {
+  const tcp = config.transport === "tcp";
+  return createFailoverHarness({
+    ...extra,
+    iceControlling: config.role === "controlling",
+    nomination: config.nomination === "regular" ? "regular" : "semi-aggressive",
+    renomination: config.nomination === "renomination",
+    remoteIsLite: config.peer === "lite",
+    locals: [
+      {
+        type: tcp ? "tcp" : "stun",
+        candidateType: "host",
+        priority: FAILOVER_HIGH,
+        transport: config.transport,
+      },
+    ],
+    remotes: [FAILOVER_HIGH],
+    remoteTransports: [config.transport],
+    selectDirectly: tcp,
+  });
 }
