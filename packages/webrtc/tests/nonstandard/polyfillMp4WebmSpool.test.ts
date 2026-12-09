@@ -16,6 +16,7 @@ import {
   captureTrackRtp,
   createCountingStream,
   createH264Mp4,
+  createVp8Webm,
   paddedMp4,
   type RecordedMedia,
   recordWeriftWebm,
@@ -290,7 +291,7 @@ describe("werift/polyfill mp4/webm stream spooling", () => {
       } else {
         process.env.TMPDIR = previous;
       }
-      register.stop();
+      register.dispose();
     }
 
     // Act: 途中でエラーになるストリームでプレイヤーを用意する。
@@ -393,14 +394,33 @@ describe("werift/polyfill mp4/webm stream spooling", () => {
       }
       return file;
     };
-    const webm = (tracksSize: number) => {
+    // WebM: EBML ヘッダー、サイズ不明の Segment、Tracks を指す SeekHead (中に Tracks の ID がある)、
+    // `voidBytes` の Void、そして映像の TrackType を先頭に持つ Tracks。
+    const webm = (tracksSize: number, voidBytes = 0) => {
       const file = Buffer.alloc(size);
-      Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x80]).copy(file, 0);
-      Buffer.from([0x16, 0x54, 0xae, 0x6b, 0x10]).copy(file, 8);
-      file.writeUIntBE(tracksSize, 13, 3);
-      Buffer.from([0x83, 0x81, 0x01]).copy(file, 20);
+      let offset = 0;
+      const put = (bytes: number[]) => {
+        Buffer.from(bytes).copy(file, offset);
+        offset += bytes.length;
+      };
+      put([0x1a, 0x45, 0xdf, 0xa3, 0x80]);
+      put([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff]);
+      put([0xff, 0xff, 0xff, 0xff]);
+      put([0x11, 0x4d, 0x9b, 0x74, 0x8f, 0x4d, 0xbb, 0x8c]);
+      put([0x53, 0xab, 0x84, 0x16, 0x54, 0xae, 0x6b, 0x53, 0xac, 0x82]);
+      put([0x00, 0x00]);
+      if (voidBytes > 0) {
+        put([0xec, 0x10]);
+        file.writeUIntBE(voidBytes, offset, 3);
+        offset += 3 + voidBytes;
+      }
+      put([0x16, 0x54, 0xae, 0x6b, 0x10]);
+      file.writeUIntBE(tracksSize, offset, 3);
+      offset += 3;
+      const tracksStart = offset;
+      put([0x83, 0x81, 0x01]);
       if (tracksSize > 80_000) {
-        Buffer.from([0x83, 0x81, 0x02]).copy(file, 80_000);
+        Buffer.from([0x83, 0x81, 0x02]).copy(file, tracksStart + 80_000 - 100);
       }
       return file;
     };
@@ -447,6 +467,47 @@ describe("werift/polyfill mp4/webm stream spooling", () => {
     // Assert: 先頭に収まる moov / Tracks からは、そこに書かれた kinds (映像だけ) を推定する。
     expect(await kindsAfterLazySwitch(mp4(1_000))).toEqual(["video"]);
     expect(await kindsAfterLazySwitch(webm(1_000))).toEqual(["video"]);
+    // Assert: SeekHead の中の Tracks の ID を Tracks と取り違えず、6000 バイトの Void の後ろにある本物の Tracks から推定する。
+    expect(await kindsAfterLazySwitch(webm(1_000, 6_000))).toEqual(["video"]);
+    // Assert: mediabunny が書いた (SeekHead のある) 64 KiB 超の WebM から、映像と音声を推定する。
+    const written = await createVp8Webm({ seconds: 2, fillerBytes: 2_048 });
+    expect(written.length).toBeGreaterThan(64 * 1024);
+    expect(await kindsAfterLazySwitch(written)).toEqual(["audio", "video"]);
+  });
+
+  test("dispose() closes the temporary file at once and makes the register unusable", async () => {
+    // Arrange: stream 入力の register で映像トラックを取り、一時ファイルに書き出させる。
+    const handles = await trackFileHandles();
+    const { register, acquire, cleanup } = arrangeMp4WebmRegister({
+      stream: Readable.from([a]),
+    });
+    try {
+      const { video } = await acquire({ video: true });
+      await nextVideoFrames(video!, 3);
+      expect(handles.open()).toHaveLength(1);
+
+      // Act: uninstall と同じく stop() してから、dispose() する。
+      register.stop();
+      await sleep(50);
+      const openAfterStop = handles.open().length;
+      register.dispose();
+
+      // Assert: stop() では一時ファイルを残し (再 install で再生できる)、dispose() ですぐ閉じる。
+      expect(openAfterStop).toBe(1);
+      await waitUntil(() => handles.open().length === 0, 1_000);
+      // Assert: dispose() の後は使えない。
+      await expect(register.prepare!()).rejects.toMatchObject({
+        name: "InvalidStateError",
+      });
+      await expect(register.replaceSource({ binary: b })).rejects.toMatchObject(
+        { name: "InvalidStateError" },
+      );
+      // Assert: 2 回目の dispose() は何もしない。
+      expect(() => register.dispose()).not.toThrow();
+    } finally {
+      cleanup();
+      handles.restore();
+    }
   });
 
   test("replaceSource and failed / aborted reads close every temporary file, and the old player keeps reading its file until the switch", async () => {

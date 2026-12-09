@@ -162,6 +162,7 @@ describe("nonstandard/remoteMediaPlayer source input", () => {
     "buffer",
     "web",
     "readable",
+    "foreign readable",
   ] as const satisfies RangeReturn[])(
     "read may return a Uint8Array, a Buffer, a ReadableStream or a Readable; a wrong length is an error (%s)",
     async (returns) => {
@@ -199,7 +200,11 @@ describe("nonstandard/remoteMediaPlayer source input", () => {
     20_000,
   );
 
-  test.each(["web", "readable"] as const satisfies RangeReturn[])(
+  test.each([
+    "web",
+    "readable",
+    "foreign readable",
+  ] as const satisfies RangeReturn[])(
     "every stream read returns (%s) is closed once its range is read, without waiting for stop() or GC",
     async (returns) => {
       // Arrange: read がストリームを返す source で 2 秒のファイルを開く。

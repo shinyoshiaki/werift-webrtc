@@ -17,7 +17,7 @@ import {
 } from "mediabunny";
 import { homedir } from "os";
 import { isAbsolute, resolve } from "path";
-import { Readable } from "stream";
+import type { Readable } from "stream";
 import { setTimeout as wait } from "timers/promises";
 
 import { createWebRtcDomException } from "../../errors";
@@ -40,7 +40,7 @@ import {
   supportedSourceCodecs,
   toSupportedMimeType,
 } from "./packetizer";
-import { toBuffer, toWebStream } from "./spooledFile";
+import { isNodeReadable, toBuffer, toWebStream } from "./spooledFile";
 
 const log = debug(
   "werift:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts",
@@ -86,7 +86,7 @@ export class SequentialMediaSource {
   private stream?: ReadableStream<Uint8Array>;
 
   constructor(stream: Readable | ReadableStream<Uint8Array>) {
-    this.stream = stream instanceof Readable ? toWebStream(stream) : stream;
+    this.stream = isNodeReadable(stream) ? toWebStream(stream) : stream;
   }
 
   /** The stream, once; a second call throws InvalidStateError. */
@@ -372,13 +372,16 @@ export class PlaybackEngine {
         started.reject(createAbortError());
       },
       (error) => {
-        started.reject(error);
+        // play() and onError get the same error (with the stream hint)
+        // (tests/nonstandard/remoteMediaPlayerStream.test.ts "a read of dropped bytes while play() starts: play() rejects with the same error onError gets, which suggests path, buffer or source").
+        const described = describeReadError(error);
+        started.reject(described);
         if (abortController.signal.aborted) {
           return;
         }
-        this.onError.execute(describeReadError(error));
+        this.onError.execute(described);
         if (run.startupPending) {
-          throw error;
+          throw described;
         }
       },
     );
@@ -711,7 +714,11 @@ export class PlaybackEngine {
         origin = packet.timestamp;
       }
     }
-    const mediaOrigin = origin ?? start;
+    // Nothing left to send (paused inside the last GOP of a video-only
+    // stream, or after the audio ended): the segment ends at once, at the end
+    // of what was sent, not at the start of the media
+    // (tests/nonstandard/remoteMediaPlayerStream.test.ts "pause() → play() inside the last GOP of a video-only stream ends where it paused, not at 0").
+    const mediaOrigin = origin ?? (await sentEnd(session)) ?? start;
     return {
       startPackets,
       mediaOrigin,
@@ -1260,9 +1267,9 @@ function createRangeInput(range: RangeMediaSource) {
           const data = await range.read(start, end, {
             signal: controller.signal,
           });
-          if (data instanceof Readable || data instanceof ReadableStream) {
+          if (isNodeReadable(data) || data instanceof ReadableStream) {
             return readRange(
-              data instanceof Readable ? toWebStream(data) : data,
+              isNodeReadable(data) ? toWebStream(data) : data,
               end - start,
               openStreams,
             );
@@ -1496,6 +1503,24 @@ async function coveringPacket(sink: EncodedPacketSink, timestamp: number) {
 }
 
 /** End of `packet` in seconds (also without a known duration). */
+/** The end of the last packet sent on any track, reading only forward (a sequential input). */
+async function sentEnd(session: PlaybackSession) {
+  let end: number | undefined;
+  for (const runner of session.runners) {
+    const last = runner.lastPacket;
+    if (!last) {
+      continue;
+    }
+    const lastEnd =
+      last.duration > 0
+        ? last.timestamp + last.duration
+        : ((await runner.sink.getNextPacket(last))?.timestamp ??
+          last.timestamp);
+    end = Math.max(end ?? lastEnd, lastEnd);
+  }
+  return end;
+}
+
 async function packetEnd(sink: EncodedPacketSink, packet: EncodedPacket) {
   if (packet.duration > 0) {
     return packet.timestamp + packet.duration;

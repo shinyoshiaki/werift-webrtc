@@ -89,6 +89,15 @@ export interface Mp4WebmRegister extends MediaRegister {
    * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "stop() while a request waits for the player: the request rejects with AbortError and no player is started after the stop").
    */
   stop(): void;
+  /**
+   * {@link stop} and close the temporary file a `stream` source was written
+   * to, at once instead of at GC; terminal: `prepare`, `createTracks` and
+   * `replaceSource` then reject with `InvalidStateError`. Call it when the
+   * register is no longer needed (after the polyfill's uninstall, which
+   * only stops it)
+   * (tests/nonstandard/polyfillMp4WebmSpool.test.ts "dispose() closes the temporary file at once and makes the register unusable").
+   */
+  dispose(): void;
 }
 
 type FilePlayer = Awaited<ReturnType<typeof createFileMediaPlayer>>;
@@ -118,6 +127,15 @@ export function createMp4WebmRegister(
   const liveTracks = new Set<MediaStreamTrack>();
   let ioAbort = new AbortController();
   let pendingReplace: AbortController | undefined;
+  let disposed = false;
+  const assertNotDisposed = () => {
+    if (disposed) {
+      throw createWebRtcDomException(
+        "InvalidStateError",
+        "the mp4/webm register has been disposed",
+      );
+    }
+  };
 
   const register: Mp4WebmRegister = {
     get mimeType() {
@@ -130,9 +148,11 @@ export function createMp4WebmRegister(
     groupId: options.groupId,
     label: options.label,
     async prepare() {
+      assertNotDisposed();
       await getPlayer();
     },
     async createTracks(request: MediaGetUserMediaRequest) {
+      assertNotDisposed();
       const stopAt = stopGeneration;
       const player = await getPlayer(request.signal);
       if (stopAt !== stopGeneration) {
@@ -170,6 +190,7 @@ export function createMp4WebmRegister(
       return [track];
     },
     async replaceSource(next, replaceOptions = {}) {
+      assertNotDisposed();
       const nextSource = pickSource(next as CreateMp4WebmRegisterOptions);
       if (replaceOptions.signal?.aborted) {
         throw toAbortError(replaceOptions.signal.reason);
@@ -276,6 +297,16 @@ export function createMp4WebmRegister(
       }
       liveTracks.clear();
       releasePlayer();
+    },
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      register.stop();
+      disposed = true;
+      // a read still in flight does not adopt its file (it releases it)
+      sourceGeneration += 1;
+      adoptFile(undefined);
     },
   };
   return register;
@@ -632,31 +663,80 @@ function completeMp4Moov(head: Buffer) {
   return undefined;
 }
 
-/** The `Tracks` element when the head holds all of it. */
+/**
+ * The `Tracks` element when the head holds all of it: the elements are walked
+ * by ID and size (EBML header, then the children of the Segment), so a
+ * SeekHead entry naming the Tracks ID is not taken for it
+ * (tests/nonstandard/polyfillMp4WebmSpool.test.ts "a lazy replaceSource({ stream }) infers kinds from the head only when it holds the whole moov / Tracks").
+ */
 function completeWebmTracks(head: Buffer) {
-  const index = head.indexOf(Buffer.from([0x16, 0x54, 0xae, 0x6b]));
-  if (index < 0 || index + 5 > head.length) {
+  const ebml = readEbmlElement(head, 0);
+  if (!ebml || ebml.id !== 0x1a45dfa3 || ebml.size == undefined) {
     return undefined;
   }
-  const first = head[index + 4];
+  const segment = readEbmlElement(head, ebml.dataStart + ebml.size);
+  if (!segment || segment.id !== 0x18538067) {
+    return undefined;
+  }
+  const segmentEnd =
+    segment.size == undefined ? head.length : segment.dataStart + segment.size;
+  let offset = segment.dataStart;
+  while (offset < Math.min(segmentEnd, head.length)) {
+    const element = readEbmlElement(head, offset);
+    // an unknown size (a Cluster being written) ends the walk
+    if (!element || element.size == undefined) {
+      return undefined;
+    }
+    const end = element.dataStart + element.size;
+    if (element.id === 0x1654ae6b) {
+      return end <= head.length
+        ? head.subarray(element.dataStart, end)
+        : undefined;
+    }
+    offset = end;
+  }
+  return undefined;
+}
+
+/** ID and size (undefined: unknown) of the EBML element at `offset`. */
+function readEbmlElement(buffer: Buffer, offset: number) {
+  const id = readEbmlVint(buffer, offset, 4, true);
+  if (!id) {
+    return undefined;
+  }
+  const size = readEbmlVint(buffer, offset + id.width, 8, false);
+  if (!size) {
+    return undefined;
+  }
+  return {
+    id: id.value,
+    size: size.unknown ? undefined : size.value,
+    dataStart: offset + id.width + size.width,
+  };
+}
+
+function readEbmlVint(
+  buffer: Buffer,
+  offset: number,
+  maxWidth: number,
+  keepMarker: boolean,
+) {
+  if (offset >= buffer.length) {
+    return undefined;
+  }
+  const first = buffer[offset];
   const width = Math.clz32(first) - 23;
-  if (width < 1 || width > 8 || index + 4 + width > head.length) {
+  if (width < 1 || width > maxWidth || offset + width > buffer.length) {
     return undefined;
   }
-  let size = first & (0xff >> width);
-  let unknown = size === 0xff >> width;
+  let value = keepMarker ? first : first & (0xff >> width);
+  let unknown = (first & (0xff >> width)) === 0xff >> width;
   for (let i = 1; i < width; i++) {
-    const byte = head[index + 4 + i];
-    size = size * 256 + byte;
+    const byte = buffer[offset + i];
+    value = value * 256 + byte;
     unknown &&= byte === 0xff;
   }
-  if (unknown) {
-    return undefined;
-  }
-  const start = index + 4 + width;
-  return start + size <= head.length
-    ? head.subarray(start, start + size)
-    : undefined;
+  return { value, width, unknown };
 }
 
 function inspectMp4Kinds(buffer: Buffer): MediaKind[] {

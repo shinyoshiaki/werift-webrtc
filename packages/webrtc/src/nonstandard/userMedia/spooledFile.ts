@@ -29,6 +29,33 @@ export function toBuffer(
 }
 
 /**
+ * Whether `value` is a Node.js readable stream, also one made by another copy
+ * of the stream module (the `readable-stream` package) that `instanceof
+ * Readable` misses: it can `pipe` and be iterated, and is not a web stream
+ * (tests/nonstandard/remoteMediaPlayerSource.test.ts "read may return a Uint8Array, a Buffer, a ReadableStream or a Readable; a wrong length is an error (%s)").
+ */
+export function isNodeReadable(value: unknown): value is Readable {
+  if (value instanceof Readable) {
+    return true;
+  }
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    value instanceof ReadableStream
+  ) {
+    return false;
+  }
+  const candidate = value as {
+    pipe?: unknown;
+    [Symbol.asyncIterator]?: unknown;
+  };
+  return (
+    typeof candidate.pipe === "function" &&
+    typeof candidate[Symbol.asyncIterator] === "function"
+  );
+}
+
+/**
  * A web stream that pulls one chunk from `readable` per read (no read-ahead
  * of its own) and destroys it on cancel.
  */
@@ -51,7 +78,7 @@ export function toWebStream(readable: Readable): ReadableStream<Uint8Array> {
         }
       },
       cancel() {
-        readable.destroy();
+        readable.destroy?.();
       },
     },
     { highWaterMark: 0 },

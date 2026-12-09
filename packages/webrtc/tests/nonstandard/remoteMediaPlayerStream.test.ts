@@ -4,7 +4,10 @@ import { Input } from "mediabunny";
 import { Readable } from "stream";
 
 import { createRemoteMediaPlayer } from "../../src/nonstandard";
-import { SEQUENTIAL_CACHE_BYTES } from "../../src/nonstandard/userMedia/playbackEngine";
+import {
+  PlaybackEngine,
+  SEQUENTIAL_CACHE_BYTES,
+} from "../../src/nonstandard/userMedia/playbackEngine";
 import {
   captureSentMedia,
   captureTrackRtp,
@@ -292,6 +295,39 @@ describe("nonstandard/remoteMediaPlayer stream input", () => {
     20_000,
   );
 
+  test("pause() → play() inside the last GOP of a video-only stream ends where it paused, not at 0", async () => {
+    // Arrange: キーフレームが先頭の 1 枚だけの、映像だけの 2 秒の録画を stream 入力で開く。
+    const recorded = await recordWeriftWebm({
+      seconds: 2,
+      audio: false,
+      keyframeIntervalFrames: 1_000,
+    });
+    await recorded.cleanup();
+    const { stream } = createCountingStream(recorded.streamBuffer, {
+      chunkSize: 256,
+    });
+    const player = await createRemoteMediaPlayer({ stream });
+    try {
+      // Act: 0.8 秒再生して一時停止する (以降にキーフレームはない)。
+      await player.play();
+      await sleep(800);
+      player.pause();
+      const paused = player.currentTime;
+
+      // Act: 再開する。送るものが残っていないので ended になる。
+      await player.play();
+      const afterPlay = player.currentTime;
+      await waitUntil(() => player.state === "ended", 3_000);
+
+      // Assert: 再生位置は 0 に戻らず、止めた位置以上のまま ended になる。
+      expect(paused).toBeGreaterThan(0.5);
+      expect(afterPlay).toBeGreaterThanOrEqual(paused - 0.05);
+      expect(player.currentTime).toBeGreaterThanOrEqual(paused - 0.05);
+    } finally {
+      player.stop();
+    }
+  }, 20_000);
+
   test("seek() rejects with NotSupportedError, loop: true is a TypeError, and play() after ended is an InvalidStateError", async () => {
     // Arrange: 1 秒の録画を stream 入力で開く。
     const recorded = await recordWeriftWebm({ seconds: 1 });
@@ -411,6 +447,43 @@ describe("nonstandard/remoteMediaPlayer stream input", () => {
       process.off("unhandledRejection", onUnhandled);
     }
   }, 20_000);
+
+  test("a read of dropped bytes while play() starts: play() rejects with the same error onError gets, which suggests path, buffer or source", async () => {
+    // Arrange: stream 入力を開き、最初のセグメントの計画で、キャッシュから捨てた範囲を読むエラーを起こす。
+    const recorded = await recordWeriftWebm({ seconds: 1 });
+    await recorded.cleanup();
+    const { stream } = createCountingStream(recorded.streamBuffer);
+    const player = await createRemoteMediaPlayer({ stream });
+    const errors: Error[] = [];
+    player.onError.subscribe((error) => errors.push(error));
+    const planSegment = vi
+      .spyOn(
+        PlaybackEngine.prototype as unknown as {
+          planSegment: () => Promise<unknown>;
+        },
+        "planSegment",
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          "Attempted to read data from an already-evicted part of the cache.",
+        ),
+      );
+    try {
+      // Act: 再生する。
+      const error = await player.play().then(
+        () => undefined,
+        (reason: Error) => reason,
+      );
+
+      // Assert: play() の reject と onError は、使える入力を勧める同じエラー。
+      expect(error?.message).toMatch(/path, buffer or source/);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toBe(error);
+    } finally {
+      planSegment.mockRestore();
+      player.stop();
+    }
+  });
 
   test("a fragment larger than the cache fails while playing: onError suggests path, buffer or source, the player pauses, and nothing is unhandled", async () => {
     // Arrange: 最初の断片の後ろに SEQUENTIAL_CACHE_BYTES を超える領域がある断片化 MP4 を開く。

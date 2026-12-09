@@ -761,7 +761,32 @@ export async function writeVirtualFile(file: VirtualFile, path: string) {
   }
 }
 
-export type RangeReturn = "uint8array" | "buffer" | "web" | "readable";
+export type RangeReturn =
+  | "uint8array"
+  | "buffer"
+  | "web"
+  | "readable"
+  | "foreign readable";
+
+/**
+ * A Node-style stream that is not `instanceof Readable`, as one of another
+ * copy of the stream module (the `readable-stream` package) is.
+ */
+class ForeignReadable {
+  readonly inner: Readable;
+  constructor(inner: Readable) {
+    this.inner = inner;
+  }
+  pipe<T extends NodeJS.WritableStream>(destination: T) {
+    return this.inner.pipe(destination);
+  }
+  destroy() {
+    this.inner.destroy();
+  }
+  [Symbol.asyncIterator]() {
+    return this.inner[Symbol.asyncIterator]();
+  }
+}
 
 /** `source` of createRemoteMediaPlayer over `file`, recording every read, the reads in flight and their signals. */
 export function createRecordingRangeSource(
@@ -820,6 +845,11 @@ export function createRecordingRangeSource(
             const readable = Readable.from([data]);
             streams.push(readable);
             return readable;
+          }
+          case "foreign readable": {
+            const readable = Readable.from([data]);
+            streams.push(readable);
+            return new ForeignReadable(readable) as unknown as Readable;
           }
         }
       } finally {

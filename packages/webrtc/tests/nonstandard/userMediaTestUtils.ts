@@ -803,6 +803,8 @@ export function arrangeMp4WebmRegister(
         uninstalled = true;
         uninstall();
       }
+      // uninstall only stops the register: close a spooled stream's file now, not at GC
+      register.dispose();
     },
   };
 }

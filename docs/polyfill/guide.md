@@ -361,8 +361,8 @@ None of them keeps the whole file in memory:
   (loop, `getUserMedia` after `stop()`, `replaceSource()`), so it is written
   chunk by chunk to a temporary file under `os.tmpdir()` (`TMPDIR`) and read
   from there. The file is unlinked as soon as it is opened and takes disk
-  space until `replaceSource()` replaces the source; playback starts once the
-  stream has ended. If the temporary file cannot be created or written (for
+  space until `replaceSource()` replaces the source or `register.dispose()`
+  closes it; playback starts once the stream has ended. If the temporary file cannot be created or written (for
   example `ENOSPC`), the request rejects with `NotReadableError`: pass `path`
   or `binary` instead.
 
@@ -422,6 +422,11 @@ await clip.replaceSource({ path: "./media/second.webm" });
   again; the next `getUserMedia` opens the current source again (a `stream`
   source from its temporary file, if it had been written to the end), and a `replaceSource` after
   `stop()` switches lazily because no track is live.
+- **`register.dispose()` ends the register.** It stops it and closes the
+  temporary file of a `stream` source at once (instead of at garbage
+  collection, which Node.js warns about). Call it after uninstall when the
+  register is no longer needed; `prepare`, `getUserMedia` through it and
+  `replaceSource` then reject with `InvalidStateError`.
 - **Cancellation ends at the switch.** The new file is opened first; then the
   checks and the switch run in one synchronous step. An abort before that
   step rejects and leaves the current source playing; once the switch happened
