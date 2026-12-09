@@ -388,6 +388,52 @@ describe("werift/polyfill mp4/webm stream spooling", () => {
     expect(await kindsAfterLazySwitch(written)).toEqual(["audio", "video"]);
   });
 
+  test("a binary's kinds come from its moov / Tracks only: track markers inside the media data are not tracks, and a 256 MiB binary is inspected at once", () => {
+    // Arrange: 映像だけを記述した moov / Tracks の後ろのメディアデータに、音声トラックの印 (hdlr soun / TrackType 2) を含むファイル。
+    const mp4 = Buffer.alloc(2_000);
+    mp4.writeUInt32BE(16, 0);
+    mp4.write("ftypisom", 4, "ascii");
+    mp4.writeUInt32BE(100, 16);
+    mp4.write("moov", 20, "ascii");
+    mp4.write("hdlr", 40, "ascii");
+    mp4.write("vide", 52, "ascii");
+    mp4.writeUInt32BE(2_000 - 116, 116);
+    mp4.write("mdat", 120, "ascii");
+    mp4.write("hdlr", 1_000, "ascii");
+    mp4.write("soun", 1_012, "ascii");
+    const webm = Buffer.from([
+      ...[0x1a, 0x45, 0xdf, 0xa3, 0x80],
+      ...[
+        0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      ],
+      ...[0x16, 0x54, 0xae, 0x6b, 0x83, 0x83, 0x81, 0x01],
+      ...[0x1f, 0x43, 0xb6, 0x75, 0x85, 0x83, 0x81, 0x02, 0x00, 0x00],
+    ]);
+    // 1 秒の MP4 の後ろを 0 で埋めた 256 MiB の binary。
+    const large = Buffer.alloc(256 * 2 ** 20);
+    const media = Buffer.from(mp4.subarray(0, 116));
+    media.copy(large);
+    large.writeUInt32BE(large.length - 116, 116);
+    large.write("mdat", 120, "ascii");
+
+    // Act: それぞれを binary にした register を作る。
+    const startedAt = performance.now();
+    const kinds = [mp4, webm, large].map((binary) => {
+      const register = createMp4WebmRegister({ binary });
+      try {
+        return [...register.kinds];
+      } finally {
+        register.dispose();
+      }
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    // Assert: kinds は moov / Tracks に書かれた映像だけ (メディアデータ中の印を音声トラックと取り違えない)。
+    expect(kinds).toEqual([["video"], ["video"], ["video"]]);
+    // Assert: 256 MiB でもメディアデータを走査しないので、すぐに終わる (修正前は 1 バイトごとに文字列を作り約 20 秒)。
+    expect(elapsedMs).toBeLessThan(1_000);
+  });
+
   test("dispose() closes the temporary file at once and makes the register unusable", async () => {
     // Arrange: stream 入力の register で映像トラックを取り、一時ファイルに書き出させる。
     const handles = await trackFileHandles();

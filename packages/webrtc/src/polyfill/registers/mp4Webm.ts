@@ -620,11 +620,15 @@ function inspectKindsFromBuffer(
 ): MediaKind[] | undefined {
   try {
     const webm = isWebmContainer(buffer);
-    const region = whole
-      ? buffer
-      : webm
-        ? completeWebmTracks(buffer)
-        : completeMp4Moov(buffer);
+    // Only the track list is searched, not the media after it: a 256 MiB
+    // `binary` is inspected in microseconds, and a byte pattern inside the
+    // media data is never taken for a track. A whole file without a
+    // recognizable moov / Tracks (a box or element the walk cannot follow)
+    // is searched whole, as before
+    // (tests/nonstandard/fileInputMemory.test.ts "%s: GC'd arrayBuffers stay under the cache bound while a 256 MiB file plays").
+    const region =
+      (webm ? completeWebmTracks(buffer) : completeMp4Moov(buffer)) ??
+      (whole ? buffer : undefined);
     if (!region) {
       return undefined;
     }
@@ -741,10 +745,12 @@ function readEbmlVint(
 
 function inspectMp4Kinds(buffer: Buffer): MediaKind[] {
   const found = new Set<MediaKind>();
-  for (let index = 4; index < buffer.length - 16; index++) {
-    if (buffer.toString("ascii", index, index + 4) !== "hdlr") {
-      continue;
-    }
+  // indexOf searches natively; a string per byte took seconds on a large file.
+  for (
+    let index = buffer.indexOf("hdlr", 4, "ascii");
+    index >= 0 && index < buffer.length - 16;
+    index = buffer.indexOf("hdlr", index + 1, "ascii")
+  ) {
     const handler = buffer.toString("ascii", index + 12, index + 16);
     if (handler === "soun") {
       found.add("audio");
@@ -757,10 +763,12 @@ function inspectMp4Kinds(buffer: Buffer): MediaKind[] {
 
 function inspectWebmKinds(buffer: Buffer): MediaKind[] {
   const found = new Set<MediaKind>();
-  for (let index = 0; index < buffer.length - 2; index++) {
-    if (buffer[index] !== 0x83 || buffer[index + 1] !== 0x81) {
-      continue;
-    }
+  const trackTypeId = Buffer.from([0x83, 0x81]);
+  for (
+    let index = buffer.indexOf(trackTypeId);
+    index >= 0 && index < buffer.length - 2;
+    index = buffer.indexOf(trackTypeId, index + 1)
+  ) {
     const trackType = buffer[index + 2];
     if (trackType === 0x01) {
       found.add("video");
