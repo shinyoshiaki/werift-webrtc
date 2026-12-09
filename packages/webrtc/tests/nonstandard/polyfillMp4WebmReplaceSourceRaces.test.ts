@@ -1,5 +1,5 @@
 // replaceSource と他の操作が重なる全組み合わせ (割り込み × 割り込み点) で、共通の期待値 (表の結果で settle、
-// live なトラックに RTP、register の状態 = エンジンの再生内容) を確かめる。
+// live なトラックに RTP、register の状態 = エンジンの再生内容、stream を書き出した一時ファイルの参照) を確かめる。
 import { readFile } from "fs/promises";
 import type { MediaStreamTrack } from "../../src";
 import type { Mp4WebmRegister } from "../../src/polyfill";
@@ -16,6 +16,7 @@ import {
   arrangeMp4WebmRegister,
   holdNextInputOpen,
   interruptAtNextSwitch,
+  trackSpooledFiles,
   waitUntil,
 } from "./userMediaTestUtils";
 
@@ -105,7 +106,8 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource races (interrupt
   test.each(cells)(
     "%s while %s: settles as expected, live tracks get RTP and the register serves what the engine plays",
     async (interruption, point, expected) => {
-      // Arrange: 録画 A の映像だけを取得して再生中にする。
+      // Arrange: 録画 A の映像だけを取得して再生中にする。stream を書き出した一時ファイルを記録する。
+      const spooled = trackSpooledFiles();
       const { register, acquire, cleanup } = arrangeMp4WebmRegister({
         path: a.path,
         loop: true,
@@ -225,6 +227,22 @@ describe("werift/polyfill createMp4WebmRegister().replaceSource races (interrupt
         }
         register.stop();
         cleanup();
+        try {
+          // Assert: 手放した一時ファイルは読まれず、最後に参照が残るのは register の現在のファイル 1 つ (参照 1) だけ。
+          await waitUntil(
+            () =>
+              spooled.open().length <= 1 &&
+              spooled.open().every((file) => file.referenceCount === 1),
+            2_000,
+          );
+          expect(spooled.readsAfterRelease).toEqual([]);
+          if (point === "read" && expected.replace === "resolve") {
+            // B を書き出したファイルを再生した (記録が空で素通りしていない)。
+            expect(spooled.files.size).toBeGreaterThan(0);
+          }
+        } finally {
+          spooled.restore();
+        }
       }
     },
   );

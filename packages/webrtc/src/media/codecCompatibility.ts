@@ -24,7 +24,8 @@ function optionalEqual<T>(left: T | undefined, right: T | undefined) {
  * The `a=fmtp` parameters that tell the formats of one MIME type apart (a
  * decoder for one cannot take the other): H264 `packetization-mode` and
  * `profile-level-id` (RFC 6184), VP9 `profile-id` (RFC 9628) and AV1
- * `profile` (AV1 RTP payload format). Values are compared case-insensitively.
+ * `profile` (AV1 RTP payload format). Values are compared case-insensitively,
+ * and an H264 `profile-level-id` by its profile only (`h264Profile`).
  */
 const FORMAT_PARAMETERS: { readonly [name: string]: readonly string[] } = {
   h264: ["packetization-mode", "profile-level-id"],
@@ -33,11 +34,107 @@ const FORMAT_PARAMETERS: { readonly [name: string]: readonly string[] } = {
   av1x: ["profile"],
 };
 
+/**
+ * H264 profiles by `profile_idc` and the `profile-iop` (constraint flags)
+ * mask / value, as libwebrtc's `ParseProfileLevelId` tells them apart: the
+ * same profile can be written several ways (Constrained Baseline is `42c0`,
+ * `42e0`, `4d80`, `58c0`, ...).
+ */
+const H264_PROFILE_PATTERNS: readonly (readonly [
+  profileIdc: number,
+  iopMask: number,
+  iopValue: number,
+  profile: string,
+])[] = [
+  [0x42, 0x4f, 0x40, "constrained-baseline"],
+  [0x4d, 0x8f, 0x80, "constrained-baseline"],
+  [0x58, 0xcf, 0xc0, "constrained-baseline"],
+  [0x42, 0x4f, 0x00, "baseline"],
+  [0x58, 0xcf, 0x80, "baseline"],
+  [0x4d, 0xaf, 0x00, "main"],
+  [0x64, 0xff, 0x00, "high"],
+  [0x64, 0xff, 0x0c, "constrained-high"],
+  [0x6e, 0xff, 0x00, "high-10"],
+  [0x7a, 0xff, 0x00, "high-422"],
+  [0xf4, 0xff, 0x00, "high-444"],
+];
+
+/**
+ * The profile an H264 `profile-level-id` stands for, without the level
+ * (RFC 6184 §8.1): a sender may send any level of the profile the receiver
+ * decodes (libwebrtc `H264IsSameProfile`), so an MP4 at level 1.3
+ * (`42c00d`) is carried as the `42e01f` a browser answers with. A value that
+ * names no known profile is compared as written.
+ */
+function h264Profile(profileLevelId: string) {
+  if (!/^[0-9a-f]{6}$/.test(profileLevelId)) return profileLevelId;
+  const profileIdc = Number.parseInt(profileLevelId.slice(0, 2), 16);
+  const profileIop = Number.parseInt(profileLevelId.slice(2, 4), 16);
+  const match = H264_PROFILE_PATTERNS.find(
+    ([idc, mask, value]) => idc === profileIdc && (profileIop & mask) === value,
+  );
+  return match?.[3] ?? profileLevelId;
+}
+
+/**
+ * Whether two H264 `profile-level-id` values name the same profile, whatever
+ * their levels (`h264Profile`).
+ *
+ * @internal
+ */
+export function isSameH264Profile(left: string, right: string) {
+  return h264Profile(left.toLowerCase()) === h264Profile(right.toLowerCase());
+}
+
+/**
+ * The level of an H264 `profile-level-id` as a number that orders levels
+ * (`level_idc`, so 3.1 is 31), with level 1b as 10.5: `level_idc` 11 with
+ * `constraint_set3_flag` in Baseline / Main / Extended, or `level_idc` 9
+ * (RFC 6184 §8.1). Undefined for a malformed value.
+ */
+function h264Level(profileLevelId: string) {
+  const value = profileLevelId.toLowerCase();
+  if (!/^[0-9a-f]{6}$/.test(value)) return undefined;
+  const profileIdc = Number.parseInt(value.slice(0, 2), 16);
+  const profileIop = Number.parseInt(value.slice(2, 4), 16);
+  const levelIdc = Number.parseInt(value.slice(4, 6), 16);
+  if (levelIdc === 9) return 10.5;
+  if (
+    levelIdc === 11 &&
+    (profileIop & 0x10) !== 0 &&
+    [0x42, 0x4d, 0x58].includes(profileIdc)
+  ) {
+    return 10.5;
+  }
+  return levelIdc;
+}
+
+/**
+ * Whether `source` (a file's H264 `profile-level-id`) has a higher level than
+ * `negotiated`, the highest level the receiver declared it decodes
+ * (RFC 6184 §8.2.2). Unknown levels never exceed.
+ *
+ * @internal
+ */
+export function exceedsH264Level(source: string, negotiated: string) {
+  const sourceLevel = h264Level(source);
+  const negotiatedLevel = h264Level(negotiated);
+  return (
+    sourceLevel != undefined &&
+    negotiatedLevel != undefined &&
+    sourceLevel > negotiatedLevel
+  );
+}
+
 function formatIdentity(codec: RTCRtpCodecParameters) {
   const parameters = codecParametersFromString(codec.parameters ?? "");
-  return (FORMAT_PARAMETERS[codecName(codec)] ?? []).map((name) =>
-    parameters[name]?.toString().toLowerCase(),
-  );
+  const h264 = codecName(codec) === "h264";
+  return (FORMAT_PARAMETERS[codecName(codec)] ?? []).map((name) => {
+    const value = parameters[name]?.toString().toLowerCase();
+    return h264 && name === "profile-level-id" && value != undefined
+      ? h264Profile(value)
+      : value;
+  });
 }
 
 /**
@@ -96,10 +193,10 @@ export function negotiatesAs(
  *    `profile-id`, AV1 `profile`, H264 `packetization-mode` /
  *    `profile-level-id`, Opus parameters, ...);
  * 2. a compatible one (`isCodecCompatible`: the same format-identifying
- *    parameters, H264 mode / profile, VP9 / AV1 profile, where an omitted
- *    one matches any value);
- * 3. one of the same MIME type (`negotiatesAs`, for instance an H264 of
- *    another level or a VP9 of another profile).
+ *    parameters, H264 mode / profile at any level, VP9 / AV1 profile, where
+ *    an omitted one matches any value);
+ * 3. one of the same MIME type (`negotiatesAs`, for instance an H264 or a
+ *    VP9 of another profile).
  *
  * So when the configured codecs hold several formats of one MIME type (H264
  * mode 0 and mode 1, VP9 profile 0 and profile 2), each pairs with its own
