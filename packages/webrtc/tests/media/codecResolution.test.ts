@@ -201,25 +201,39 @@ describe("codec resolution", () => {
     match.close();
   });
 
-  test("fixed H264 source compares specified profile-level-id values", () => {
-    const source = useH264({
-      parameters: "profile-level-id=42c01f;packetization-mode=1",
-    });
-    const pc = new RTCPeerConnection({
-      codecs: {
-        video: [
-          useH264({
-            parameters: "profile-level-id=42e01f;packetization-mode=1",
-          }),
-        ],
-      },
-    });
+  test("fixed H264 source compares the profile of specified profile-level-id values, not the level", () => {
+    // Arrange: 設定は Constrained Baseline level 3.1 (42e01f)。source は同じ profile の別表記・別 level と、別 profile。
+    const pcFor = () =>
+      new RTCPeerConnection({
+        codecs: {
+          video: [
+            useH264({
+              parameters: "profile-level-id=42e01f;packetization-mode=1",
+            }),
+          ],
+        },
+      });
+    const source = (profileLevelId: string) =>
+      videoTrack(
+        useH264({
+          parameters: `profile-level-id=${profileLevelId};packetization-mode=1`,
+        }),
+      );
+    const sameProfile = pcFor();
+    const otherProfile = pcFor();
 
-    // 実行 / 検証: 双方に指定されたsource制約は文字列値が異なれば拒否する。
-    expect(() => pc.addTrack(videoTrack(source))).toThrow(
+    // 実行 / 検証: 同じ Constrained Baseline なら level (1.3 / 3.1) や constraint の表記 (42c0 / 42e0) が違っても受け付ける。
+    expect(() => sameProfile.addTrack(source("42c00d"))).not.toThrow();
+    expect(() => sameProfile.addTrack(source("42C01F"))).not.toThrow();
+    // 実行 / 検証: profile が違えば (Constrained High 640c1f / Main 4d001f) 拒否する。
+    expect(() => otherProfile.addTrack(source("640c1f"))).toThrow(
       expect.objectContaining({ name: "NotSupportedError" }),
     );
-    pc.close();
+    expect(() => otherProfile.addTrack(source("4d001f"))).toThrow(
+      expect.objectContaining({ name: "NotSupportedError" }),
+    );
+    sameProfile.close();
+    otherProfile.close();
   });
 
   test("fixed H264 source accepts capability with an omitted parameter", () => {
@@ -975,7 +989,7 @@ describe("codec resolution", () => {
       type: answer.type,
       sdp: answer.sdp.replace(
         "profile-level-id=42e01f",
-        "profile-level-id=42c00a",
+        "profile-level-id=640c1f",
       ),
     };
     const codecsBefore = [...offerer.getTransceivers()[0].codecs];
@@ -988,6 +1002,46 @@ describe("codec resolution", () => {
     expect(offerer.remoteDescription).toBeNull();
     expect(offerer.signalingState).toBe("have-local-offer");
     expect(offerer.getTransceivers()[0].codecs).toEqual(codecsBefore);
+    await offerer.close();
+    await answerer.close();
+  });
+
+  test("remote answer of the same H264 profile at another level is accepted for a fixed source", async () => {
+    // Arrange: source は MP4 の Constrained Baseline level 1.3 (42c00d)。対向はブラウザと同じく 42e01f で answer する。
+    const sourceCodec = useH264({
+      parameters:
+        "profile-level-id=42c00d;packetization-mode=1;level-asymmetry-allowed=1",
+    });
+    const offerer = new RTCPeerConnection({
+      codecs: { video: [sourceCodec] },
+    });
+    offerer.addTrack(videoTrack(sourceCodec));
+    await offerer.setLocalDescription(await offerer.createOffer());
+    const browserLike = useH264({
+      parameters:
+        "profile-level-id=42e01f;packetization-mode=1;level-asymmetry-allowed=1",
+    });
+    const answerer = new RTCPeerConnection({
+      codecs: { video: [browserLike] },
+    });
+    answerer.addTrack(videoTrack());
+    await answerer.setRemoteDescription(offerer.localDescription!);
+    const answer = await answerer.createAnswer();
+    const chromeAnswer = {
+      type: answer.type,
+      sdp: answer.sdp.replace(
+        "profile-level-id=42c00d",
+        "profile-level-id=42e01f",
+      ),
+    };
+
+    // 実行: level だけが違う answer を適用する。
+    await offerer.setRemoteDescription(chromeAnswer);
+
+    // 検証: 交渉は成功し、送信 codec は answer の 42e01f になる。
+    const [negotiated] = offerer.getTransceivers()[0].codecs;
+    expect(negotiated.mimeType.toLowerCase()).toBe("video/h264");
+    expect(negotiated.parameters).toContain("profile-level-id=42e01f");
     await offerer.close();
     await answerer.close();
   });
@@ -1018,7 +1072,7 @@ describe("codec resolution", () => {
       const answer = await answerer.createAnswer();
       const invalidSdp =
         sourceType === "fixed"
-          ? answer.sdp.replace("42e01f", "42c00a")
+          ? answer.sdp.replace("42e01f", "640c1f")
           : answer.sdp.replace("VP8/90000", "H264/90000");
       const before = remoteApplicationSnapshot(offerer);
       const onTrack = vi.fn();
