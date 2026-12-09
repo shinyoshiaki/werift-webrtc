@@ -3,6 +3,7 @@
 親: X25519MLKEM768 チケット（#572、ticket 3249f87e）。Pion DTLS メンテナの記事「How hard could implementing DTLS 1.3 possibly be?」（https://joturk.net/posts/dtls 、2026-11-06）の論点をもとに werift を監査した結果のうち、記事の 4・5 番に当たる 2 件を扱う。
 
 > **調査基準リビジョン**: `731be56bd`（このチケットブランチの HEAD。コードは監査時の `e4b122fdb` と同じ）。以下の行番号はこのリビジョンの値。
+> **現在の状態（2026-12-09）**: 実装と 3 つのパートは完了。HEAD は `230ee3d01`（develop の取り込みを含む）。`reviewStatus` は approved だが、承認より後の `d077d832a`（7.14）と `672bae822`（7.15）の `src` の変更は確認レビューを受けていない。残作業・残課題とサブタスクは「8. 残作業・残課題」にまとめた。
 > 3 つのパートで構成する。**パート 0（Playwright の最新化）を最初に単独のコミットで入れ**、ブラウザの更新による差分を werift の変更と切り分ける。続けてパート 1（再構成）、パート 2（hybrid ClientHello）の順に入れる。パート 1 を先に入れると、パート 2 で CH2 が断片化される経路（HRR 後の hybrid CH）の土台が安定する。
 
 ---
@@ -309,8 +310,8 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 ### 共通の検証
 - [x] `cd packages/dtls && npm run type && npm test`
 - [x] `npm run type` / `npm run test:small`（webrtc の期待値と公開 API が変わるため）。`test:small` はパート 2 を含む作業ツリーで実行した（7.4）。以降の変更の後は `npm run type` と、関係するパッケージのテストだけを実行した（7.3 / 7.5）
-- [x] `npm run test:boringssl:docker`（または `test:boringssl`）。`f03d8f2e1` の時点で 15 passed。レビュー対応と SPED の変更の後は再実行していない
-- [x] `npm run e2e`（全件。パート 0 でブラウザが変わるため）、DTLS / SPED スイート、`cd e2e && npm run firefox:record`。`npm run e2e` と DTLS スイートは `f03d8f2e1` の時点で実行した。SPED スイートは SPED の変更の後に 12 passed（7.3）。Firefox は `b4d2291a3` で記録した（7.5）
+- [x] `npm run test:boringssl:docker`（または `test:boringssl`）。`f03d8f2e1` の時点で 15 passed。7.14 でロス・重複・小さい MTU の 8 件、7.15 で偽の HelloVerifyRequest との競合の 1 件を追加し、7.15 の変更の後に 24 passed
+- [x] `npm run e2e`（全件。パート 0 でブラウザが変わるため）、DTLS / SPED スイート、`cd e2e && npm run firefox:record`。`npm run e2e` と DTLS スイートは `f03d8f2e1` の時点で実行した。SPED スイートは SPED の変更の後に 12 passed（7.3）。Firefox は `b4d2291a3` で記録した（7.5）。7.14 で Chromium 159 の DTLS 41 / SPED 12 が通過、通常の Chrome は 79/81（`ice/nomination` の 2 件は develop でも失敗。サブタスク `a7ea77e3`）。7.15 の `record-rx.ts` の変更の後は、ブラウザ E2E を再実行していない（8 の残作業）
 - [x] `npm run examples:e2e`、`npm run test:browser --workspace packages/rtp`、`packages/ice-server` と `examples/turn-loopback` の `chrome-e2e`、mediasoup interop の `npm run test:browser`（7.6 のとおり 1.65.2 で全件 pass。44 件）
 - [x] `npm run format`
 
@@ -324,6 +325,8 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 4. ~~断片ヘッダの構造不正の扱い~~ → **解消**: 認証済みレコードでは致命的エラーのまま、epoch 0 では破棄（7.2）。
 5. ~~`keyShareGroups` を server 側で指定されたとき~~ → **解消**: 検証はするが使わない（JSDoc に明記。7.3）。
 6. ~~Playwright 1.65.2 で落ちるテスト~~ → **解消**: Firefox の hybrid 1 件だけ（予想どおり、期待値を変更）。skip 理由はすべて有効（7.1）。
+7. ~~dual-stack client の cookie 付き ClientHello の `message_seq`~~ → **確定**（7.14 / 7.15）: ICE（`authenticated-single-peer`）では RFC 6347 §4.2.2 どおり 1、素の UDP では 0。素の UDP で 1 にすると、偽の HelloVerifyRequest との競合で BoringSSL の DTLS 1.3 server が `EXCESS_HANDSHAKE_DATA` で切断するため。素の UDP で 1 を求める DTLS 1.2 server と接続できない点はサブタスク `c9408170` で扱う。
+8. SPED で werift が DTLS client のとき、ときどき `warpSpedState` が `fallback` になる（接続は完了。develop でも起きる）→ **未解消**、サブタスク `bd3c91ed` で扱う（7.14）。
 
 ---
 
@@ -572,3 +575,37 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 - **残る制約**: 素の UDP の dual-stack client は、`message_seq` 1 を求める DTLS 1.2 server（pion/dtls を単体で使う場合など）とは接続できない。両立させるには、0 で送って同じ server から HelloVerifyRequest が返り直したら 1 で送り直す方式が考えられるが、HelloVerifyRequest の新旧の判定（`flight3.ts` の `isStaleHelloVerifyRequest`）の変更が要るので、今回は行っていない。
 - **古い werift との相互接続**: npm の werift 0.19.9 / 0.22.9 / 0.24.4 / 0.25.2 / 0.29.3 と、このブランチの `RTCPeerConnection` を同じプロセスの実 ICE / UDP でつないだ（一時スクリプト）。このブランチが DTLS client / server × 既定 / `[1.3, 1.2]` / `[1.3, 1.2]` + `helloRetryRequest` の 30 件がすべて接続し、DataChannel でメッセージが届いた。古い werift の server は ICE 上でも HelloVerifyRequest を送るので、このブランチの `[1.3, 1.2]` client は cookie ClientHello を `message_seq` 1 で送り、すべての版が受け付けた。古い側も `[1.3, 1.2]` にした 0.25.2 / 0.29.3 の 12 件も接続した（0.29.3 とは DTLS 1.3、0.25.2 とは DTLS 1.2）。`npm run test:interop-develop`（develop との 161 件）も通過した。
 - **検証**: dtls `npm run type` / `npm test`（2216 passed）、ルートの `npm run type`、`pbt:deep`（helloVerifyRequest / handshake / hybridHandshake / tamper 各 100 seed、失敗 0）、BoringSSL（Docker、24 passed）、Pion（28 passed）、webrtc の hybrid / dtls13 / moduleState / monkeyPatch（48 passed）、`npm run format`（書き換えなし）。
+
+---
+
+## 8. 残作業・残課題（2026-12-09 時点）
+
+### 8.1 このチケットの残作業
+
+1. **確認レビューの再実行**: 承認より後の `src` の変更（`d077d832a`: `client.ts` の cookie ClientHello の `message_seq`、`672bae822`: `record-rx.ts` の平文の hello の破棄）がレビューを受けていない。
+2. **PR の作成**: 未作成。5 の「PR は未作成。作成時に転記する」とした記録（7.2 / 7.3）を転記する。
+3. **最終コードでの再検証**: 7.15 の `record-rx.ts` の変更の後に実行していないもの。
+   - Chromium E2E（通常 / DTLS / SPED）、Firefox E2E（最後の記録は `b4d2291a3`）、examples
+   - webrtc の `npm test` 全件（7.15 の後は関連 4 ファイル 48 件のみ）
+   - `npm run doc:check`、`npm run test:types --workspace import-test`、`npm run pbt:deep`（全スイート。7.15 の後は 4 スイート各 100 seed のみ）
+   - develop 取り込み（`230ee3d01`）の後の検証
+4. **リリース前の changelog の見直し**: v0.29.4 は未リリース（`v0.29.4` タグなし）。このチケットで v0.29.4 の節に何度も追記したので、リリース前に全体を見直す。
+
+### 8.2 サブタスク（作成済み）
+
+| サブタスク | 内容 | 経緯 |
+| --- | --- | --- |
+| `bd3c91ed-f391-4f3b-a98d-3da1718c8276` | SPED で werift が DTLS client のとき、ときどき SPED が使われず `fallback` になる（Pion SPED interop）。既存の Pion の 4 件（`active` を求める）がときどき失敗する | 7.14。develop でも 12 回中 1 回、classic と hybrid で頻度は同程度 |
+| `a7ea77e3-d40c-4d3a-9abe-8897bd0d755f` | Chrome E2E `ice/nomination` の relay→host 試験 2 件（werift が offer）が、Chrome が prflx 候補の address を空で返すために失敗する | 7.14。develop と作業前の HEAD でも失敗。DTLS とは無関係 |
+| `c9408170-2154-4420-aba0-12419c87d900` | 素の UDP の dual-stack client を、cookie 付き ClientHello に `message_seq` 1 を求める DTLS 1.2 server（pion/dtls 単体など）と接続できるようにする | 7.15。案: 0 で送り、HelloVerifyRequest が返り直したら 1 で送り直す。`isStaleHelloVerifyRequest` の変更が必要 |
+
+### 8.3 未確認のまま残る事項
+
+- wolfSSL の実機で、HRR 後の断片化された CH2 を受け付けるか（6 の 3。`WOLFSSL_DTLS_CH_FRAG` の規則は模擬テストで固定）。
+- 外部の TURN 実装（coturn など）、UDP を遮断した網、MTU の小さい経路（ローカルの TURN over UDP / TCP / TLS では確認済み。7.3）。
+
+### 8.4 意図して残した制約（別のフォローアップ候補）
+
+- SPED（DTLS-in-STUN）の再送はレコード番号を振り直さない（通常の DTLS 1.3 の再送は 7.10 で振り直す）。SPED の flight は小さいので影響は小さい。
+- 1 つのメッセージの送信元は 64 件まで（anti-amplification の集計の DoS 上限）。
+- 認証前（epoch 0）の部分メッセージは、バッファの枠を最大 30 秒占める（既存の DoS 耐性の方針）。
