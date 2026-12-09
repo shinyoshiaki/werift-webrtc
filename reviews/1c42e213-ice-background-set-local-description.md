@@ -4,11 +4,11 @@ ide:
   version: 1
   title: "iceGatheringCompletion standard のレビュー解説"
   dock: right
-  baseCommit: "d50adcc994c67988516c346a2f99bc19092483c5"
+  baseCommit: "467c41844230b3fb9ea82e4a32b0f1df77abd6e2"
 ---
 # `iceGatheringCompletion: "standard"` のレビュー解説
 
-> 対象: ticket `1c42e213`（headCommit `d50adcc99`、reviewIteration 3 の最終承認時点）。develop との merge 済みの状態です。以前の版にあった `"background"` の説明は、削除された機能なので全面的に置き換えています。
+> 対象: ticket `1c42e213`（headCommit `467c41844`、最終承認時点）。`d50adcc99` の版から、develop の取り込み（`467c41844` の merge 解消）だけが進んでいます。この merge で入った SDP 上限・disconnected 関連の変更は別チケットの内容で、この文書の対象外です。以前の版にあった `"background"` の説明は、削除された機能なので全面的に置き換えています。
 
 ## 1. 概要
 
@@ -119,7 +119,7 @@ ide:
 
 ## 6. 検証結果
 
-この文書の作成時には、テストやビルドを再実行していません。以下は ticket の「検証結果」節の記録で、HEAD `d617d0e69` に未コミットの変更を当てた作業ツリー（2026-12-08、CI キュー）の結果です。その後の最新コミット `d50adcc99` では再実行の記録を確認していません。
+この文書の作成時には、テストやビルドを再実行していません。以下は ticket の「検証結果」節の記録で、HEAD `d617d0e69` に未コミットの変更を当てた作業ツリー（2026-12-08、CI キュー）の結果です。その後の merge 後のコミット `467c41844` では再実行の記録を確認していません。
 
 - `npm run type`、`npm run build` は成功。`npm run test:small` は全 workspace で合格（webrtc 4341 件、import-test の型検査を含む）。
 - `npm run wpt`: PASS 641、REGRESSION 0。
