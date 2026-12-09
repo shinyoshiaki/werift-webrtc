@@ -35,7 +35,7 @@ source → CustomSource.read(start, end)（範囲読み）／ path → FilePathS
 
 ### 3.1 入力ごとの Input 生成
 
-[packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:135](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:135) の `FILE_CACHE_BYTES`（1 MiB）と、[packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:147](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:147) の `SEQUENTIAL_CACHE_BYTES`（16 MiB）が、メモリ上限の核です。差分は [packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts](review-diff:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts) にあります。
+[packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:146](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:146) の `FILE_CACHE_BYTES`（1 MiB）と、[packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:156](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:156) の `SEQUENTIAL_CACHE_BYTES`（16 MiB）が、メモリ上限の核です。差分は [packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts](review-diff:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts) にあります。
 
 `createInput` / `createRangeInput` は入力ごとに mediabunny の source を選びます。
 
@@ -43,7 +43,7 @@ source → CustomSource.read(start, end)（範囲読み）／ path → FilePathS
 | --- | --- | --- |
 | `path` | `FilePathSource` | `FILE_CACHE_BYTES` |
 | `buffer` | `BufferSource`（コピーなし） | 参照のみ |
-| `source` | `CustomSource`。`profile` が network なら `RANGE_CACHE_BYTES` | 入力ごとに専用の `AbortController` を持つ |
+| `source` | `CustomSource`（`fileSystem` プロファイル） | `FILE_CACHE_BYTES`、要求中のデータを除く |
 | `stream` | `ReadableStreamSource` | `SEQUENTIAL_CACHE_BYTES` |
 
 ### 3.2 リモートプレイヤーの公開 API
@@ -56,9 +56,16 @@ source → CustomSource.read(start, end)（範囲読み）／ path → FilePathS
 
 ### 3.4 ポリフィルの register
 
-[packages/webrtc/src/polyfill/registers/mp4Webm.ts:505](review-file:packages/webrtc/src/polyfill/registers/mp4Webm.ts:505) の `resolveFile` は、`path` を `readFile()` せず `path` のまま渡します。`binary` はコピーせず、`stream` は `spoolStream` を通します。失敗は `mapStreamError` で、中断なら `AbortError`、書き出せなければ `NotReadableError` になります。差分は [packages/webrtc/src/polyfill/registers/mp4Webm.ts](review-diff:packages/webrtc/src/polyfill/registers/mp4Webm.ts) と [packages/webrtc/src/polyfill/sourceIo.ts](review-diff:packages/webrtc/src/polyfill/sourceIo.ts) です。
+[packages/webrtc/src/polyfill/registers/mp4Webm.ts:539](review-file:packages/webrtc/src/polyfill/registers/mp4Webm.ts:539) の `resolveFile` は、`path` を `readFile()` せず `path` のまま渡します。`binary` はコピーせず、`stream` は `spoolStream` を通します。失敗は `mapStreamError` で、中断なら `AbortError`、書き出せなければ `NotReadableError` になります。差分は [packages/webrtc/src/polyfill/registers/mp4Webm.ts](review-diff:packages/webrtc/src/polyfill/registers/mp4Webm.ts) と [packages/webrtc/src/polyfill/sourceIo.ts](review-diff:packages/webrtc/src/polyfill/sourceIo.ts) です。
 
-### 3.5 テストと文書
+### 3.5 レビュー後の修正
+
+- **順次入力の再開**：最初のセグメント開始前に pause しても、微小な再生位置で末尾を探索せず先頭から開始します。開始後は次のキーフレームへ進み、パケットが残っていない場合は送信済みパケットの終端を位置として ended になります。[playbackEngine.ts:539](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:539)、[playbackEngine.ts:680](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:680)、[回帰テスト](review-file:packages/webrtc/tests/nonstandard/remoteMediaPlayerStream.test.ts)
+- **範囲読みの後始末**：要求範囲を読み終えたストリームを cancel し、Input の破棄時にも残りを閉じます。Node 互換ストリームも受け付けます。[playbackEngine.ts:1258](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:1258)、[source のテスト](review-file:packages/webrtc/tests/nonstandard/remoteMediaPlayerSource.test.ts)
+- **一時ファイルの寿命と種類判定**：`stop()` / uninstall 後も再利用のため一時ファイルを保持します。不要になった register は `dispose()` で明示的に閉じます。遅延切り替え時の WebM 種類判定は Segment 直下をたどり、SeekHead 内の ID を Tracks と誤認しません。[mp4Webm.ts:301](review-file:packages/webrtc/src/polyfill/registers/mp4Webm.ts:301)、[mp4Webm.ts:672](review-file:packages/webrtc/src/polyfill/registers/mp4Webm.ts:672)、[spool のテスト](review-file:packages/webrtc/tests/nonstandard/polyfillMp4WebmSpool.test.ts)
+- **H.264 再生**：サンプルはファイルのコーデックを提示し、H.264 の互換性は profile で判定します。ファイルの level が answer より高くても送信を続け、debug ログに出します。受信側がデコードできない可能性があります。[server.ts](review-diff:examples/mediachannel/remote_player/server.ts)、[codecCompatibility.ts:80](review-file:packages/webrtc/src/media/codecCompatibility.ts:80)、[playbackEngine.ts:1436](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:1436)
+
+### 3.6 テストと文書
 
 - 新規テスト：`fileInputMemory.test.ts`（256 MiB の仮想ファイルで GC 後の `arrayBuffers` を確認）、`polyfillMp4WebmSpool.test.ts`、`remoteMediaPlayerSource.test.ts`、`remoteMediaPlayerStream.test.ts`
 - テスト共通部品：[packages/webrtc/tests/nonstandard/remoteMediaPlayerTestUtils.ts](review-diff:packages/webrtc/tests/nonstandard/remoteMediaPlayerTestUtils.ts)
@@ -77,17 +84,19 @@ source → CustomSource.read(start, end)（範囲読み）／ path → FilePathS
 - ポリフィル `stream` の挙動変更：メモリの代わりに `tmpdir()` へ一時ファイルを書きます。ディスクが書けない環境では `NotReadableError` になります（`path` / `binary` を勧めるメッセージ）。
 - リモート `stream`：`moov` が末尾の MP4 や、キャッシュ上限を超えるキーフレーム間隔のファイルは再生できません。その場合は `path` / `buffer` / `source` を勧めるエラーになります。
 - キャッシュ上限の値（1 MiB / 16 MiB）の根拠は、チケット 4.7 の手順と TSDoc にあります。値の妥当性を確認してください。
+- `source` の `fileSystem` 先読みは読み込み量の比較で選択しました。HTTP Range 等の往復遅延を入れた性能は未測定です。werift の MediaRecorder が書く Cues を SeekHead が参照しない WebM は、長さの取得で全体を読む場合があります。別サブタスク `05aa47c2-df26-4e51-8693-a0cf388a6079` で扱います。
+- `dispose()` を呼ばず register を手放すと、一時ファイルは GC まで残り、警告が出る可能性があります。
 - 新しい公開型 `RemoteMediaPlayerRangeSource`、`source` オプションが `doc/` と一致しているかを確認してください。
 - AGENTS.md の規約（モジュールスコープの状態を持たない、monkey-patch をしない）に反していないか。`moduleState.test.ts` と `monkeyPatch.test.ts` で確認します。
 
 ## 6. 検証結果
 
-この文書の作成担当は、テスト・ビルド・型検査を**実行していません**。確認したのは、差分とチケット（`docs/tickets/TICKET-ticket-7cfeeb33-b43f-4974-8550-bc33e54e8dbc.md`）の完了条件、および `review-document validate` の結果だけです。
+チケットの現在の `reviewStatus` は **approved**（2026-12-09 のレビュー）。レビュー担当は対象 19 ファイル・390 テストと `npm run type` の成功を報告しています。そのレビューではテスト一式、E2E、`doc:check`、`test:types` は実行していません。
 
-チケットが要求する検証は次のとおりです。
+実装担当の報告では、最終修正後に webrtc の型検査とテスト（177 ファイル成功、5 スキップ）、`test:types`、`npm run doc` が成功しています。以前の `remotePlayerSeek` の deep PBT は 300 シード成功です。`doc:check` は未実行と報告されています。
 
-- `cd packages/webrtc && npm run type && npm test`
-- `npm run pbt:deep --workspace packages/webrtc`（`remotePlayerSeek` suite）
-- `npm run doc:check`、`npm run test:types --workspace import-test`、`npm run format`
+Chrome での一時的な Big Buck Bunny E2E では、MP4 と werift の書き出し部で再構成した WebM の各 3 地点でシーク後の再生進行を確認したと報告されています。WebM は `path` 入力であり、実際の通信を録画したファイルや `source` 入力、Firefox は未確認です。MP4 の常設 E2E も追加されています。[remotePlayer.test.ts](review-file:examples/e2e/tests/mediachannel/remotePlayer.test.ts)
 
-結果は CI または前段のレビュー結果で確認してください。
+256 MiB のメモリ測定は大半が末尾パディングで、実際の再生範囲は約 130 KB です。全体読みの差は示しますが、キャッシュ上限そのものの測定としては限定的です。キャッシュ選定の測定条件は [playbackEngine.ts:135](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:135) を参照してください。
+
+承認レビューには、`packetEnd` の TSDoc の位置と `source.read` の長すぎるストリームに関する説明のずれが軽微な残事項として記録されています。サイズ不明の Segment を持つ ffmpeg の実データも未確認です。この文書の更新時にはテスト・ビルドを再実行していません。
