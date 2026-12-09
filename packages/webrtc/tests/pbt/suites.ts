@@ -22,11 +22,15 @@
  *             300 seeds x 40 boundaries
  *   notifySourceChanged tests/pbt/notifySourceChanged/notifySourceChangedProperty.test.ts, 300 seeds
  *   remotePlayerSeek tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts, 300 seeds x 12 positions
+ *   remotePlayerStream tests/pbt/remotePlayerStream/remotePlayerStreamProperty.test.ts, 300 seeds
+ *             (one real-time playback each)
+ *   spooledFile tests/pbt/spooledFile/spooledFileProperty.test.ts, 300 seeds x 30 reference operations
+ *   h264ProfileLevel tests/pbt/h264ProfileLevel/h264ProfileLevelProperty.test.ts, 300 seeds x 200 pairs
  * SDP suites (not in the default list either):
  *   sdpCodecRules tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts, 300 seeds x 24 lines
  *   payloadTypeAssignment tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts, 300 seeds
  *
- *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek
+ *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
  *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment
  * The heap slope verdict of P3 is statistical (`DeepShard.statistical`, the
  * `expect` marked with `STATISTICAL_FAILURE_MARKER` whose message matches
@@ -260,6 +264,18 @@ const config: DeepSearchConfig = {
     spedKeyShare: {
       file: "tests/pbt/spedKeyShare/spedKeyShareProperty.test.ts",
       prefix: "WERIFT_SPED_KEY_SHARE",
+    },
+    remotePlayerStream: {
+      file: "tests/pbt/remotePlayerStream/remotePlayerStreamProperty.test.ts",
+      prefix: "WERIFT_REMOTE_PLAYER_STREAM",
+    },
+    spooledFile: {
+      file: "tests/pbt/spooledFile/spooledFileProperty.test.ts",
+      prefix: "WERIFT_SPOOLED_FILE",
+    },
+    h264ProfileLevel: {
+      file: "tests/pbt/h264ProfileLevel/h264ProfileLevelProperty.test.ts",
+      prefix: "WERIFT_H264_PROFILE_LEVEL",
     },
     sdpCodecRules: {
       file: "tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts",

@@ -2,6 +2,7 @@ import { afterAll, expect } from "vitest";
 
 import { catalogById } from "../helpers/catalog.js";
 import { closeSharedBrowser } from "../helpers/openPage.js";
+import { fixtureMp4, fixtureWebm } from "../helpers/paths.js";
 import {
   inspectFixtureMedia,
   readRemotePlayer,
@@ -15,10 +16,13 @@ afterAll(async () => {
   await closeSharedBrowser();
 });
 
-const entry = catalogById("remote-player");
+const cases = [
+  { entry: catalogById("remote-player"), media: fixtureWebm },
+  { entry: catalogById("remote-player-mp4"), media: fixtureMp4 },
+];
 
-test(entry.id, async (ctx) => {
-  const fixture = await inspectFixtureMedia();
+test.for(cases)("$entry.id", async ({ entry, media }, ctx) => {
+  const fixture = await inspectFixtureMedia(media);
   await withExample(
     entry,
     async (session) => {
