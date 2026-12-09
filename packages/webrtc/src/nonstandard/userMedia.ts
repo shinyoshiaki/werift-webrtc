@@ -3,38 +3,65 @@ import { setImmediate as onNextTurn } from "timers/promises";
 
 import type { MediaStreamTrack } from "../media/track";
 import {
-  createReplayableSource,
   openPlaybackSession,
   PlaybackEngine,
   PlaybackTimeline,
   type PlaybackTrack,
   type ReplayableUserMediaSource,
+  toReplayableSource,
   type UserMediaSource,
 } from "./userMedia/playbackEngine";
+import { type SpooledFile, spoolStream } from "./userMedia/spooledFile";
 
 export type { PlaybackTrack } from "./userMedia/playbackEngine";
 export { assertPlaybackCodec } from "./userMedia/playbackEngine";
 
-export type FileMediaTrackSource = UserMediaSource & {
+/** `range`: an input the caller keeps alive (the register's spooled stream). */
+export type FileMediaTrackSource = (
+  | UserMediaSource
+  | Extract<ReplayableUserMediaSource, { range: unknown }>
+) & {
   loop?: boolean;
 };
 
-/** Internal file player of the polyfill mp4/webm register (and e2e); the public one is `createRemoteMediaPlayer`. */
+/**
+ * Internal file player of the polyfill mp4/webm register (and e2e); the
+ * public one is `createRemoteMediaPlayer`. A `stream` is written to a
+ * temporary file first (it is opened again at every start), released by
+ * `stop()`.
+ */
 export const createFileMediaPlayer = async (options: FileMediaTrackSource) => {
   assertSupportedOptions(options);
-  const replayableSource = await createReplayableSource(options);
-  const streamId = randomUUID().toString();
-  const session = await openPlaybackSession(replayableSource, streamId);
-  return new MediaPlayer(
-    new PlaybackEngine({
-      source: replayableSource,
-      session,
-      streamId,
-      loop: options.loop ?? false,
-      timeline: PlaybackTimeline.restart,
-      keepSessionOnEnd: false,
-    }),
-  );
+  let spooled: SpooledFile | undefined;
+  let source: ReplayableUserMediaSource;
+  if ("range" in options && options.range != undefined) {
+    source = { range: options.range };
+  } else if ("stream" in options && options.stream != undefined) {
+    spooled = await spoolStream(options.stream, new AbortController().signal);
+    source = { range: spooled.toRangeSource() };
+  } else {
+    source = toReplayableSource(
+      options as { path: string } | { buffer: Buffer },
+    );
+  }
+  try {
+    const streamId = randomUUID().toString();
+    const session = await openPlaybackSession(source, streamId);
+    return new MediaPlayer(
+      new PlaybackEngine({
+        source,
+        session,
+        streamId,
+        loop: options.loop ?? false,
+        timeline: PlaybackTimeline.restart,
+        keepSessionOnEnd: false,
+      }),
+      spooled,
+    );
+  } catch (error) {
+    spooled?.release();
+    throw error;
+  }
 };
 
 class MediaPlayer {
@@ -43,9 +70,11 @@ class MediaPlayer {
   readonly onError;
 
   private readonly engine: PlaybackEngine;
+  private readonly spooled?: SpooledFile;
 
-  constructor(engine: PlaybackEngine) {
+  constructor(engine: PlaybackEngine, spooled?: SpooledFile) {
     this.engine = engine;
+    this.spooled = spooled;
     this.audio = engine.audio;
     this.video = engine.video;
     this.onError = engine.onError;
@@ -80,7 +109,11 @@ class MediaPlayer {
 
   /** File playback mirrors the previous process-backed behavior: stop() is terminal. */
   stop() {
+    if (this.engine.isStopped) {
+      return;
+    }
     this.engine.stop();
+    this.spooled?.release();
   }
 
   /** @internal See {@link PlaybackEngine.replaceSource}. */

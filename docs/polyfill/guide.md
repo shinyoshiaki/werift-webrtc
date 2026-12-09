@@ -179,8 +179,12 @@ Changing preferences invalidates the transceiver's resolved codecs, so the
 next `createOffer()` or `createAnswer()` re-resolves them.
 Fixed encoded sources do not add codecs to the PeerConnection: incompatible
 `addTrack()` or `addTransceiver()` calls throw `NotSupportedError`. H264
-`profile-level-id` and `packetization-mode` must match when both are specified;
-empty/raw tracks have no source constraint.
+`packetization-mode` and the profile of `profile-level-id` must match when both
+are specified; the level may differ (RFC 6184, as libwebrtc pairs H264), so a
+Constrained Baseline file at level 1.3 (`42c00d`) negotiates with a browser's
+`42e01f`. A file played above the answer's level is still sent and logged
+(`DEBUG=werift:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts`).
+Empty/raw tracks have no source constraint.
 
 Install defaults cover libraries such as mediasoup-client, whose capability
 probe and transports construct their own PeerConnections:
@@ -347,6 +351,21 @@ uninstall();
 synchronous; file or stream setup is deferred until preparation or the first
 media request.
 
+None of them keeps the whole file in memory:
+
+- `path` is read in the ranges playback needs (a 1 MiB cache per open file),
+  at every start and loop alike.
+- `binary` is played from the given bytes; an `ArrayBuffer` is shared, not
+  copied, so do not change it while it plays.
+- `stream` can be read only once, but the register opens its source again
+  (loop, `getUserMedia` after `stop()`, `replaceSource()`), so it is written
+  chunk by chunk to a temporary file under `os.tmpdir()` (`TMPDIR`) and read
+  from there. The file is unlinked as soon as it is opened and takes disk
+  space until `replaceSource()` replaces the source or `register.dispose()`
+  closes it; playback starts once the stream has ended. If the temporary file cannot be created or written (for
+  example `ENOSPC`), the request rejects with `NotReadableError`: pass `path`
+  or `binary` instead.
+
 When `codecs` is omitted, the container metadata is used. A codec hint can be
 a MIME string, an RTP codec option object, or an `RTCRtpCodecParameters`
 instance. An explicit hint must agree with the inspected kind's codec or the
@@ -383,8 +402,8 @@ await clip.replaceSource({ path: "./media/second.webm" });
   (`loop: false`) starts playing again.
 - **The codec cannot change.** The new source needs every live kind
   (`NotFoundError` otherwise) with the same codec as the live track: MIME type,
-  clock rate, Opus channels, H.264 `packetization-mode` / `profile-level-id`,
-  and the `codecs` hint (`OverconstrainedError`, constraint `mimeType`). Kinds
+  clock rate, Opus channels, H.264 `packetization-mode` / the profile of
+  `profile-level-id` (the level may differ), and the `codecs` hint (`OverconstrainedError`, constraint `mimeType`). Kinds
   only the new file has are ignored. Kinds without a live track at the switch
   are no longer served: they leave `kinds`, and `getUserMedia` for them
   rejects with `NotFoundError`, whatever their codec in the new file among the
@@ -401,8 +420,13 @@ await clip.replaceSource({ path: "./media/second.webm" });
   stops the acquired tracks and cancels pending `getUserMedia` /
   `replaceSource` calls (`AbortError`). The same register can be installed
   again; the next `getUserMedia` opens the current source again (a `stream`
-  source only if it had been read to the end), and a `replaceSource` after
+  source from its temporary file, if it had been written to the end), and a `replaceSource` after
   `stop()` switches lazily because no track is live.
+- **`register.dispose()` ends the register.** It stops it and closes the
+  temporary file of a `stream` source at once (instead of at garbage
+  collection, which Node.js warns about). Call it after uninstall when the
+  register is no longer needed; `prepare`, `getUserMedia` through it and
+  `replaceSource` then reject with `InvalidStateError`.
 - **Cancellation ends at the switch.** The new file is opened first; then the
   checks and the switch run in one synchronous step. An abort before that
   step rejects and leaves the current source playing; once the switch happened

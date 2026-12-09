@@ -1,8 +1,12 @@
+import { existsSync } from "fs";
 import {
   appendFile,
+  type FileHandle,
   mkdtemp,
+  open,
   readFile,
   rm,
+  rmdir,
   unlink,
   writeFile,
 } from "fs/promises";
@@ -39,6 +43,10 @@ import {
 } from "../../src/nonstandard";
 import { createFileMediaPlayer } from "../../src/nonstandard/userMedia";
 import { PlaybackEngine } from "../../src/nonstandard/userMedia/playbackEngine";
+import {
+  SpooledFile,
+  type SpoolFileSystem,
+} from "../../src/nonstandard/userMedia/spooledFile";
 import { createMp4WebmRegister, installPolyfill } from "../../src/polyfill";
 import "../../src/polyfill";
 
@@ -800,6 +808,8 @@ export function arrangeMp4WebmRegister(
         uninstalled = true;
         uninstall();
       }
+      // uninstall only stops the register: close a spooled stream's file now, not at GC
+      register.dispose();
     },
   };
 }
@@ -860,4 +870,132 @@ export function interruptAtNextSwitch(interrupt: () => void) {
       halt.mockRestore();
     },
   };
+}
+
+/**
+ * Every {@link SpooledFile} opened by a player, and reads of one already
+ * released (Arrange / Assert helper; restore() in finally).
+ */
+export function trackSpooledFiles() {
+  const files = new Set<SpooledFile>();
+  const readsAfterRelease: number[] = [];
+  const originalToRangeSource = SpooledFile.prototype.toRangeSource;
+  const toRangeSource = vi
+    .spyOn(SpooledFile.prototype, "toRangeSource")
+    .mockImplementation(function (this: SpooledFile) {
+      files.add(this);
+      return originalToRangeSource.call(this);
+    });
+  const originalRead = SpooledFile.prototype.read;
+  const read = vi
+    .spyOn(SpooledFile.prototype, "read")
+    .mockImplementation(function (this: SpooledFile, start, end) {
+      if (this.referenceCount === 0) {
+        readsAfterRelease.push(start);
+      }
+      return originalRead.call(this, start, end);
+    });
+  return {
+    files,
+    readsAfterRelease,
+    /** Files that still hold a reference. */
+    open: () => [...files].filter((file) => file.referenceCount > 0),
+    restore: () => {
+      toRangeSource.mockRestore();
+      read.mockRestore();
+    },
+  };
+}
+
+/** The `FileHandle` class of `fs/promises` (not exported by Node). */
+async function fileHandlePrototype(): Promise<FileHandle> {
+  const dir = await mkdtemp(join(tmpdir(), "werift-handle-"));
+  const handle = await open(join(dir, "probe"), "w");
+  await handle.close();
+  await rm(dir, { recursive: true, force: true });
+  return Object.getPrototypeOf(handle);
+}
+
+/**
+ * Every `FileHandle` written to while installed (the spooled temporary files)
+ * and the bytes read through file handles (Arrange / Assert helper).
+ */
+export async function trackFileHandles() {
+  const prototype = await fileHandlePrototype();
+  const written = new Set<FileHandle>();
+  const state = { bytesRead: 0 };
+  const originalWrite = prototype.write;
+  const write = vi.spyOn(prototype, "write").mockImplementation(function (
+    this: FileHandle,
+    ...args: unknown[]
+  ) {
+    written.add(this);
+    return (originalWrite as (...a: unknown[]) => unknown).apply(this, args);
+  } as typeof prototype.write);
+  const originalRead = prototype.read;
+  const read = vi.spyOn(prototype, "read").mockImplementation(async function (
+    this: FileHandle,
+    ...args: unknown[]
+  ) {
+    const result = await (
+      originalRead as (...a: unknown[]) => Promise<{ bytesRead: number }>
+    ).apply(this, args);
+    state.bytesRead += result.bytesRead;
+    return result;
+  } as typeof prototype.read);
+  return {
+    written,
+    state,
+    /** Written handles that are still open. */
+    open: () => [...written].filter((handle) => handle.fd !== -1),
+    restore: () => {
+      write.mockRestore();
+      read.mockRestore();
+    },
+  };
+}
+
+/** A file system for spoolStream that records the temporary directory and every write (Arrange helper). */
+export function recordingFileSystem(
+  overrides: Partial<SpoolFileSystem> & {
+    onWrite?: (index: number) => void;
+    failWrite?: (index: number) => boolean;
+  } = {},
+) {
+  const record = {
+    directory: undefined as string | undefined,
+    handles: [] as Awaited<ReturnType<typeof open>>[],
+    writes: [] as { directoryExists: boolean }[],
+  };
+  const fileSystem: SpoolFileSystem = {
+    mkdtemp: async (prefix) => {
+      record.directory = await (overrides.mkdtemp ?? mkdtemp)(prefix);
+      return record.directory;
+    },
+    open: async (path, flags) => {
+      const handle = await (overrides.open ?? open)(path, flags);
+      record.handles.push(handle);
+      const write = handle.write.bind(handle) as (
+        ...args: unknown[]
+      ) => Promise<{ bytesWritten: number }>;
+      // テスト用に書き込みを観測・失敗させる (src のシームは fileSystem)。
+      handle.write = (async (...args: unknown[]) => {
+        const index = record.writes.length;
+        record.writes.push({
+          directoryExists: existsSync(record.directory!),
+        });
+        overrides.onWrite?.(index);
+        if (overrides.failWrite?.(index)) {
+          throw Object.assign(new Error("no space left on device"), {
+            code: "ENOSPC",
+          });
+        }
+        return write(...args);
+      }) as typeof handle.write;
+      return handle;
+    },
+    unlink: overrides.unlink ?? unlink,
+    rmdir: overrides.rmdir ?? rmdir,
+  };
+  return { fileSystem, record };
 }

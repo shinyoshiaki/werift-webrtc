@@ -1439,6 +1439,8 @@ async function withRegister(
     await run();
   } finally {
     uninstall();
+    // uninstall only stops it: close a spooled stream's file now, not at GC
+    (register as { dispose?: () => void }).dispose?.();
   }
 }
 
@@ -1558,7 +1560,7 @@ test("mp4/webm hanging stream read is aborted on uninstall", async () => {
   await waitUntil(() => hanging.locked === false);
   const result = await gum;
 
-  // 検証: readEntireStream が中断され、lock が解放される。
+  // 検証: spoolStream の読み込みが中断され、lock が解放される。
   expect(hanging.locked).toBe(false);
   expect(result).toBeInstanceOf(DOMException);
   expect(["AbortError", "NotReadableError"]).toContain(
