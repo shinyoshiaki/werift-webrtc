@@ -291,3 +291,59 @@ export type RemoteMediaPlayerSource =
 - [ ] `cd packages/webrtc && npm run type && npm test`（`remoteMediaPlayer.test.ts`、メモリ測定テスト、`polyfillMp4WebmReplaceSource*.test.ts`、`userMedia.test.ts`、`moduleState.test.ts`、`monkeyPatch.test.ts` を含む）
 - [ ] `tests/pbt/remotePlayerSeek/` に `source` の変種を加え、同じシードで `buffer` 入力と `actual` が一致する（`npm test` と `npm run pbt:deep --workspace packages/webrtc -- --suite <該当 suite>`）。
 - [ ] `npm run doc:check`、`npm run test:types --workspace import-test`、`npm run format`
+
+---
+
+## 8. 受け入れテスト
+
+`packages/webrtc/tests/nonstandard/fileInput.acceptance.test.ts`（4 件、約 4 秒）。実際の werift のプレイヤーと polyfill の register を使い、モックは入力側（読んだバイト数を数えるストリームと範囲読み込みの source）だけにしています。`tests/nonstandard/acceptance.test.ts` は別チケット（36345b67）が使っているため、別の名前にしました。
+
+| テスト | 確認すること |
+| --- | --- |
+| 1章・4.4 (remote stream) | 6 秒の MP4 をストリームで渡すと、作成の時点で読んだのはファイルの 1/10 未満。再生すると先頭のキーフレームから送り、その時点でも読んだのは半分未満 |
+| 1章・4.3 (remote source) | 20 秒の WebM（Cues あり）を範囲読み込みで開いて中ほどへシークすると、長さと `{ requested, actual }` は `buffer` 入力と同じで、読んだのはファイルの半分未満 |
+| 1章・4.5・4.6 (polyfill stream / path) | 128 MiB のファイルを `getUserMedia` で取得し、ループするまで再生する。映像が送られ、GC 後の `arrayBuffers` の増加は `FILE_CACHE_BYTES × 2 + 16 MiB` 未満 |
+
+**検出力**：1 か所ずつ書き換え、このファイルだけを実行し、元に戻しました（スクリプトで実施。終了後に `src` の差分がないことを確認）。
+
+| 壊した箇所 | 落ちた件 |
+| --- | --- |
+| remote stream：作成時にストリームを最後まで読む（develop の挙動） | remote stream の 1 件だけ |
+| remote source：作成時にファイル全体を `read(0, size)` で読む | remote source の 1 件だけ |
+| polyfill stream：`SPOOLED_HEAD_BYTES = Infinity`（全チャンクをメモリに持つ） | polyfill stream の 1 件だけ（メモリの Assert） |
+| polyfill path：`readFile()` で全体を読む（develop の挙動） | polyfill path の 1 件だけ（メモリの Assert） |
+
+10 回続けて実行し、10 回とも 4 件すべて通りました（1 回あたり約 4 秒）。修正前のリビジョンの一時 worktree では実行していません。テスト用ヘルパー（`FILE_CACHE_BYTES`、範囲読み込みの source など）が修正前のソースにないためで、代わりに上の「develop の挙動」に戻す書き換えで確かめています。
+
+## 9. PBT 化
+
+このチケットで追加したテストのうち、入力を広く引けるものを property にしました。消した例示テストのリテラルの期待値は、各 property ファイルの固定ケースに残しています。
+
+| property | 置き換えた例示テスト | 主張 |
+| --- | --- | --- |
+| `tests/pbt/h264ProfileLevel/` | `codecResolution.test.ts` の H.264 profile / level の 2 件（値は固定行として残す） | profile は libwebrtc のビットパターン（`x` を含む文字列。`src` のマスク表とは別に書いた oracle）が同じときだけ一致する。level は RFC 6184 の順序（1b はどちらの書き方でも 1 と 1.1 の間）で比べる |
+| `tests/pbt/spooledFile/` | `polyfillMp4WebmSpool.test.ts` の「1 チャンク以内」の 2 件（固定ケースへ移動） | 中身・チャンク分割・ストリームの種類によらず、1 チャンクずつ書かれ、中身は入力と同じ。acquire / release / read を参照数のモデルと照らし、参照があるときだけハンドルが開いている |
+| `tests/pbt/remotePlayerStream/` | `remoteMediaPlayerStream.test.ts` の pause → play の 4 件（固定ケースへ移動） | どこで止めて再開しても、送った位置 + 約 2 秒より先を読まず、止めている間は読まない。次のキーフレームから seq を続けて送り、`currentTime` は戻らない |
+| `tests/pbt/remotePlayerSeek/`（拡張） | なし | `source.read` が返す型も seed から選び、返したストリームは遅くとも `stop()` で閉じる |
+
+`remotePlayerStream` で最初に出た失敗 2 種は、`src` ではなく oracle の誤りでした。テスト用の録画・MP4 は、指定した間隔どおりにはキーフレームを持たないことがあります。また、録画の stream 出力は指定した秒数より短くなります。そこで、キーフレームと長さはファイルから読む（`inspectMedia`）ように直しました。
+
+**検出力**：property の seed だけを実行して確かめました（固定ケースは除外）。
+
+| 壊した箇所 | 結果 |
+| --- | --- |
+| level_idc 9 を 1b として扱わない | h264ProfileLevel が落ちる |
+| profile-level-id を書かれたとおりに比べる | h264ProfileLevel が落ちる |
+| Main のパターンの mask を 0x0f にする | h264ProfileLevel が落ちる（1 ビット違いの値を引くよう生成器を直した後） |
+| High 10 を High と区別しない | h264ProfileLevel が落ちる |
+| 先頭 64 KiB の `head` を 32 KiB にする | spooledFile が落ちる |
+| release 関数が呼ぶたびに参照を減らす | spooledFile が落ちる |
+| 参照が 1 つ残っていてもハンドルを閉じる | spooledFile が落ちる |
+| 最初のセグメントの前の pause → play で位置から探す（レビュー指摘 1 の修正前） | remotePlayerStream が落ちる（シーンを seed ごとに固定した後） |
+| 再開を常に最初のキーフレームからにする | remotePlayerStream が落ちる |
+| 送るものが残っていないとき位置を 0 にする（レビュー指摘 2 の修正前） | remotePlayerStream が落ちる |
+| `source.read` が返したストリームを cancel しない | remotePlayerSeek が落ちる |
+| 空のチャンクも書く | 落ちない（空の書き込みは `write` を呼ばず、観測できる違いがない） |
+| `read` が返した web stream を包まずに渡す | 落ちない（テストのストリームは 1 チャンクで自分で終わる。範囲を読み終えた時点で閉じることは、例示テスト「every stream read returns (%s) is closed once its range is read」で確かめる） |
+
+**実行**：`npm run pbt:deep -- --suite remotePlayerStream,spooledFile,h264ProfileLevel,remotePlayerSeek` の 4 suite × 300 seed がすべて通りました（失敗 0、62 秒）。`--baseline` は使っていません（新しい suite で develop にないため）。

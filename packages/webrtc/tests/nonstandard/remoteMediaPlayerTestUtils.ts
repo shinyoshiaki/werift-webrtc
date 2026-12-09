@@ -623,13 +623,20 @@ export function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }
 
-/** A stream of `bytes` in `chunkSize` chunks that counts what was pulled (`highWaterMark: 0`: nothing ahead of the reader). */
+/**
+ * A stream of `bytes` in `chunkSize` chunks (or the size `chunkSize(i)` gives
+ * the `i`-th chunk, 0 for an empty one) that counts what was pulled
+ * (`highWaterMark: 0`: nothing ahead of the reader).
+ */
 export function createCountingStream(
   bytes: Buffer | VirtualFile,
   {
     kind = "readable",
     chunkSize = 64 * 1024,
-  }: { kind?: "readable" | "web"; chunkSize?: number } = {},
+  }: {
+    kind?: "readable" | "web";
+    chunkSize?: number | ((index: number) => number);
+  } = {},
 ) {
   const file = Buffer.isBuffer(bytes) ? bufferFile(bytes) : bytes;
   const state = {
@@ -643,7 +650,11 @@ export function createCountingStream(
     if (state.pulled >= file.size) {
       return undefined;
     }
-    const end = Math.min(file.size, state.pulled + chunkSize);
+    const size =
+      typeof chunkSize === "number"
+        ? chunkSize
+        : chunkSize(state.history.length);
+    const end = Math.min(file.size, state.pulled + size);
     const chunk = file.read(state.pulled, end);
     state.pulled = end;
     state.history.push(end);

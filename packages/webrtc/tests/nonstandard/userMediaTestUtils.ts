@@ -1,3 +1,4 @@
+import { existsSync } from "fs";
 import {
   appendFile,
   type FileHandle,
@@ -5,6 +6,7 @@ import {
   open,
   readFile,
   rm,
+  rmdir,
   unlink,
   writeFile,
 } from "fs/promises";
@@ -41,7 +43,10 @@ import {
 } from "../../src/nonstandard";
 import { createFileMediaPlayer } from "../../src/nonstandard/userMedia";
 import { PlaybackEngine } from "../../src/nonstandard/userMedia/playbackEngine";
-import { SpooledFile } from "../../src/nonstandard/userMedia/spooledFile";
+import {
+  SpooledFile,
+  type SpoolFileSystem,
+} from "../../src/nonstandard/userMedia/spooledFile";
 import { createMp4WebmRegister, installPolyfill } from "../../src/polyfill";
 import "../../src/polyfill";
 
@@ -948,4 +953,49 @@ export async function trackFileHandles() {
       read.mockRestore();
     },
   };
+}
+
+/** A file system for spoolStream that records the temporary directory and every write (Arrange helper). */
+export function recordingFileSystem(
+  overrides: Partial<SpoolFileSystem> & {
+    onWrite?: (index: number) => void;
+    failWrite?: (index: number) => boolean;
+  } = {},
+) {
+  const record = {
+    directory: undefined as string | undefined,
+    handles: [] as Awaited<ReturnType<typeof open>>[],
+    writes: [] as { directoryExists: boolean }[],
+  };
+  const fileSystem: SpoolFileSystem = {
+    mkdtemp: async (prefix) => {
+      record.directory = await (overrides.mkdtemp ?? mkdtemp)(prefix);
+      return record.directory;
+    },
+    open: async (path, flags) => {
+      const handle = await (overrides.open ?? open)(path, flags);
+      record.handles.push(handle);
+      const write = handle.write.bind(handle) as (
+        ...args: unknown[]
+      ) => Promise<{ bytesWritten: number }>;
+      // テスト用に書き込みを観測・失敗させる (src のシームは fileSystem)。
+      handle.write = (async (...args: unknown[]) => {
+        const index = record.writes.length;
+        record.writes.push({
+          directoryExists: existsSync(record.directory!),
+        });
+        overrides.onWrite?.(index);
+        if (overrides.failWrite?.(index)) {
+          throw Object.assign(new Error("no space left on device"), {
+            code: "ENOSPC",
+          });
+        }
+        return write(...args);
+      }) as typeof handle.write;
+      return handle;
+    },
+    unlink: overrides.unlink ?? unlink,
+    rmdir: overrides.rmdir ?? rmdir,
+  };
+  return { fileSystem, record };
 }

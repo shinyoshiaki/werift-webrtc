@@ -13,8 +13,10 @@ import {
   createH264Mp4,
   createRecordingRangeSource,
   inspectMedia,
+  type RangeReturn,
   recordWeriftWebm,
 } from "../../nonstandard/remoteMediaPlayerTestUtils";
+import { waitUntil } from "../../nonstandard/userMediaTestUtils";
 import { randomSeekFixture, type SeekFixture } from "./generator";
 
 /**
@@ -26,8 +28,10 @@ import { randomSeekFixture, type SeekFixture } from "./generator";
  * packet there when there is no video for it while the audio goes on), and
  * seeking to `actual` again reports it again (except a last audio packet that
  * began inside the video's last frame). The oracle reads the file's packets
- * itself (`inspectMedia`). The same file opened as a `source` (range reads)
- * reports the same `duration` and `actual` as a `buffer` for every position.
+ * itself (`inspectMedia`). The same file opened as a `source` (range reads,
+ * `read` returning the type the seed draws) reports the same `duration` and
+ * `actual` as a `buffer` for every position, and every stream `read`
+ * returned is closed by `stop()` at the latest.
  *
  * CI runs `WERIFT_REMOTE_PLAYER_SEEK_SEEDS` (default 12) seeds from
  * `WERIFT_REMOTE_PLAYER_SEEK_SEED` (default 1),
@@ -40,6 +44,13 @@ const { cases, steps, title, seedSelected } = propertySeeds(
 );
 
 const TOLERANCE = 1e-6;
+const RANGE_RETURNS: RangeReturn[] = [
+  "uint8array",
+  "buffer",
+  "web",
+  "readable",
+  "foreign readable",
+];
 type Packet = { timestamp: number; duration: number; key: boolean };
 const endOf = (packets: Packet[], i: number) => {
   const { timestamp, duration } = packets[i];
@@ -153,12 +164,13 @@ describe("remote player seek property", propertyOptions(30_000), () => {
           "path" in fixture.input
             ? await readFile(fixture.input.path)
             : fixture.input.buffer;
+        // read が返す型も seed が選ぶ (Uint8Array / Buffer / ReadableStream / Readable / 他の stream モジュールの Readable)。
+        const range = createRecordingRangeSource(bytes, {
+          returns: rng.pick(RANGE_RETURNS),
+        });
         const [bufferPlayer, sourcePlayer] = await Promise.all([
           createRemoteMediaPlayer({ buffer: bytes }),
-          createRemoteMediaPlayer({
-            source: createRecordingRangeSource(bytes, { returns: "buffer" })
-              .source,
-          }),
+          createRemoteMediaPlayer({ source: range.source }),
         ]);
         try {
           // Assert: source 入力の duration と actual は buffer 入力と一致する。
@@ -174,6 +186,10 @@ describe("remote player seek property", propertyOptions(30_000), () => {
           bufferPlayer.stop();
           sourcePlayer.stop();
         }
+        // Assert: read が返したストリームは、遅くとも stop() で閉じる (GC を待たない)。
+        await waitUntil(() =>
+          range.streams.every((stream) => stream.destroyed),
+        );
       } finally {
         player.stop();
         await fixture.cleanup();

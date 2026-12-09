@@ -189,7 +189,7 @@ export class SpooledFile {
  * Write `stream` chunk by chunk to a temporary file under `os.tmpdir()`
  * (unlinked at once, so only the handle keeps it): the next chunk is read
  * after the previous one is written
- * (tests/nonstandard/polyfillMp4WebmSpool.test.ts "a stream is written to an unlinked temporary file at most one chunk ahead of the disk (%s)").
+ * (tests/pbt/spooledFile/spooledFileProperty.test.ts "a stream is written to an unlinked temporary file at most one chunk ahead of the disk (%s)").
  * Rejects with `AbortError` on `signal`, with `NotReadableError` (suggesting
  * `path` / `binary`) when the temporary file cannot be created or written,
  * and with the stream's own error otherwise; the stream and the file are

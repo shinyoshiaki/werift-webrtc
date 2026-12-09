@@ -7,10 +7,7 @@ import { join } from "path";
 import { Readable } from "stream";
 
 import type { MediaStreamTrack } from "../../src";
-import {
-  type SpoolFileSystem,
-  spoolStream,
-} from "../../src/nonstandard/userMedia/spooledFile";
+import { spoolStream } from "../../src/nonstandard/userMedia/spooledFile";
 import { createMp4WebmRegister } from "../../src/polyfill";
 import {
   captureTrackRtp,
@@ -28,6 +25,7 @@ import {
 import {
   arrangeMp4WebmRegister,
   holdNextInputOpen,
+  recordingFileSystem,
   trackFileHandles,
   trackSpooledFiles,
   waitUntil,
@@ -52,51 +50,6 @@ async function nextVideoFrames(track: MediaStreamTrack, count: number) {
   }
 }
 
-/** A file system for spoolStream that records the temporary directory and every write (Arrange helper). */
-function recordingFileSystem(
-  overrides: Partial<SpoolFileSystem> & {
-    onWrite?: (index: number) => void;
-    failWrite?: (index: number) => boolean;
-  } = {},
-) {
-  const record = {
-    directory: undefined as string | undefined,
-    handles: [] as Awaited<ReturnType<typeof open>>[],
-    writes: [] as { directoryExists: boolean }[],
-  };
-  const fileSystem: SpoolFileSystem = {
-    mkdtemp: async (prefix) => {
-      record.directory = await (overrides.mkdtemp ?? mkdtemp)(prefix);
-      return record.directory;
-    },
-    open: async (path, flags) => {
-      const handle = await (overrides.open ?? open)(path, flags);
-      record.handles.push(handle);
-      const write = handle.write.bind(handle) as (
-        ...args: unknown[]
-      ) => Promise<{ bytesWritten: number }>;
-      // テスト用に書き込みを観測・失敗させる (src のシームは fileSystem)。
-      handle.write = (async (...args: unknown[]) => {
-        const index = record.writes.length;
-        record.writes.push({
-          directoryExists: existsSync(record.directory!),
-        });
-        overrides.onWrite?.(index);
-        if (overrides.failWrite?.(index)) {
-          throw Object.assign(new Error("no space left on device"), {
-            code: "ENOSPC",
-          });
-        }
-        return write(...args);
-      }) as typeof handle.write;
-      return handle;
-    },
-    unlink: overrides.unlink ?? unlink,
-    rmdir: overrides.rmdir ?? rmdir,
-  };
-  return { fileSystem, record };
-}
-
 describe("werift/polyfill mp4/webm stream spooling", () => {
   const recordings: RecordedMedia[] = [];
   let a: Buffer;
@@ -111,46 +64,6 @@ describe("werift/polyfill mp4/webm stream spooling", () => {
   afterAll(async () => {
     await Promise.all(recordings.map((media) => media.cleanup()));
   });
-
-  test.each(["readable", "web"] as const)(
-    "a stream is written to an unlinked temporary file at most one chunk ahead of the disk (%s)",
-    async (kind) => {
-      // Arrange: 1 KiB ずつ渡すストリームと、書き込みを記録するファイルシステムを用意する。
-      const media = await createH264Mp4({ seconds: 2, fillerBytes: 2048 });
-      const chunk = 1024;
-      const { stream, state } = createCountingStream(media, {
-        kind,
-        chunkSize: chunk,
-      });
-      const pulledAtWrite: number[] = [];
-      const { fileSystem, record } = recordingFileSystem({
-        onWrite: () => pulledAtWrite.push(state.pulled),
-      });
-
-      // Act: 一時ファイルへ書き出す。
-      const file = await spoolStream(stream, new AbortController().signal, {
-        fileSystem,
-      });
-      try {
-        // Assert: 書き出しを始めた時点で一時ファイルとディレクトリは消えている。
-        expect(record.writes.length).toBeGreaterThan(10);
-        expect(record.writes.every((w) => !w.directoryExists)).toBe(true);
-        // Assert: 各書き込みの時点で、読んだバイト数と書き終えたバイト数の差は 1 チャンク以下。
-        pulledAtWrite.forEach((pulled, index) => {
-          expect(pulled - index * chunk).toBeLessThanOrEqual(chunk);
-        });
-        // Assert: 一時ファイルの中身・大きさ・先頭バイトは入力と同じ。
-        expect(file.size).toBe(media.length);
-        expect(Buffer.from(await file.read(0, file.size))).toEqual(media);
-        expect(file.head).toEqual(media.subarray(0, file.head.length));
-      } finally {
-        file.release();
-      }
-      // Assert: 最後の参照を手放すとファイルハンドルは閉じる。
-      expect(file.referenceCount).toBe(0);
-      await waitUntil(() => record.handles[0].fd === -1);
-    },
-  );
 
   test("abort, a stream error and a temporary file that cannot be created or written close the stream and the file and keep nothing in memory", async () => {
     // Arrange: 失敗の種類ごとに、ストリームとファイルシステムを用意する。

@@ -9,17 +9,13 @@ import {
   SEQUENTIAL_CACHE_BYTES,
 } from "../../src/nonstandard/userMedia/playbackEngine";
 import {
-  captureSentMedia,
   captureTrackRtp,
   createCountingStream,
   createH264Mp4,
-  h264FrameInfo,
   paddedMp4,
   playToEnd,
   recordWeriftWebm,
   sleep,
-  splitFrames,
-  vp8FrameInfo,
 } from "./remoteMediaPlayerTestUtils";
 import { waitUntil } from "./userMediaTestUtils";
 
@@ -164,169 +160,6 @@ describe("nonstandard/remoteMediaPlayer stream input", () => {
     },
     20_000,
   );
-
-  test("pause() → play() resumes at the next key frame with continuous seq / timestamp, and nothing is read while paused", async () => {
-    // Arrange: 1/3 秒ごとにキーフレームのある 3 秒の録画を stream 入力で開く。
-    const recorded = await recordWeriftWebm({
-      seconds: 3,
-      keyframeIntervalFrames: 10,
-    });
-    await recorded.cleanup();
-    const { stream, state } = createCountingStream(recorded.streamBuffer, {
-      chunkSize: 256,
-    });
-    const player = await createRemoteMediaPlayer({ stream });
-    const capture = captureSentMedia(player);
-    try {
-      // Act: 0.5 秒再生して一時停止し、停止中に読んだバイト数を見る。
-      await player.play();
-      await sleep(500);
-      player.pause();
-      await sleep(100);
-      const beforePause = capture.video!.packets.length;
-      const audioBeforePause = capture.audio!.packets.length;
-      const pulledWhilePaused = state.pulled;
-      await sleep(300);
-
-      // Assert: 停止中はストリームを読まない。
-      expect(state.pulled).toBe(pulledWhilePaused);
-
-      // Act: 再開する。
-      await player.play();
-      await waitUntil(
-        () =>
-          splitFrames(capture.video!.sinceChange(1)).length >= 3 &&
-          capture.audio!.sinceChange(1).length >= 3,
-        3_000,
-      );
-
-      // Assert: 再開後の最初の映像フレームは、止めた位置より後のキーフレーム。
-      const before = splitFrames(
-        capture
-          .video!.packets.slice(0, beforePause)
-          .map(({ packet }) => packet),
-      ).map(vp8FrameInfo);
-      const after = splitFrames(capture.video!.sinceChange(1)).map(
-        vp8FrameInfo,
-      );
-      expect(after[0].key).toBe(true);
-      expect(after[0].index).toBeGreaterThan(before.at(-1)!.index);
-      expect(after[0].index % 10).toBe(0);
-      expect(after[1].index).toBe(after[0].index + 1);
-      // Assert: RTP の seq は途切れず、timestamp は進む (映像・音声とも)。
-      for (const [track, count] of [
-        [capture.video!, beforePause],
-        [capture.audio!, audioBeforePause],
-      ] as const) {
-        const last = track.packets[count - 1].packet.header;
-        const first = track.sinceChange(1)[0].header;
-        expect(first.sequenceNumber).toBe((last.sequenceNumber + 1) & 0xffff);
-        expect((first.timestamp - last.timestamp) >>> 0 < 2 ** 31).toBe(true);
-        expect(first.timestamp).not.toBe(last.timestamp);
-      }
-      // Assert: 音声は再開したキーフレームの時刻以降から送る。
-      const firstAudioAfter = capture.audio!.sinceChange(1)[0].payload;
-      const audioIndex = firstAudioAfter.readUInt16LE(2);
-      expect(audioIndex / 50).toBeGreaterThanOrEqual(
-        after[0].index / 30 - 1e-6,
-      );
-      // Assert: 再生位置は再開したキーフレームから進む。
-      expect(player.currentTime).toBeGreaterThanOrEqual(after[0].index / 30);
-    } finally {
-      capture.dispose();
-      player.stop();
-    }
-  }, 20_000);
-
-  test.each(["faststart MP4", "fragmented MP4"] as const)(
-    "%s: pause() before the first segment starts, then play(): starts from the beginning and reads no further than about two seconds past the sent position",
-    async (format) => {
-      // Arrange: フレームごとに 4 KiB を足した 6 秒のファイルを 1 KiB ずつ読むストリームにする。
-      const media = await createH264Mp4({
-        seconds: 6,
-        audioSeconds: 6,
-        fastStart: format === "faststart MP4" ? "in-memory" : "fragmented",
-        fillerBytes: 4096,
-      });
-      const chunk = 1024;
-      const { stream, state } = createCountingStream(media, {
-        kind: "readable",
-        chunkSize: chunk,
-      });
-      const player = await createRemoteMediaPlayer({ stream });
-      const atCreation = state.pulled;
-      const video = captureTrackRtp(player.video!);
-      try {
-        // Act: 最初のセグメントが始まる前に一時停止し、すぐ再開する。
-        const first = player.play();
-        player.pause();
-        await expect(first).rejects.toMatchObject({ name: "AbortError" });
-        await player.play();
-
-        // Act: 1 秒再生しながら、読んだバイト数と送った位置を記録する。
-        const samples: { pulled: number; sent: number }[] = [];
-        const timer = setInterval(() => {
-          samples.push({ pulled: state.pulled, sent: player.currentTime });
-        }, 50);
-        await sleep(1_000);
-        clearInterval(timer);
-
-        // Assert: 再生中は送った位置より約 2 秒を超えて先を読まない (ストリーム全体を読んでから始めない)。
-        const bytesPerSecond = media.length / 6;
-        const lookaheadSeconds = 2;
-        expect(samples.length).toBeGreaterThan(10);
-        for (const { pulled, sent } of samples) {
-          expect(pulled).toBeLessThanOrEqual(
-            atCreation + (sent + lookaheadSeconds) * bytesPerSecond + chunk,
-          );
-        }
-        expect(state.pulled).toBeLessThan(media.length);
-        // Assert: 何も送っていなかったので、先頭のキーフレーム (フレーム 0) から送る。
-        const [firstFrame] = splitFrames(
-          video.packets.map(({ packet }) => packet),
-        ).map(h264FrameInfo);
-        expect(firstFrame).toMatchObject({ key: true, index: 0 });
-        expect(player.state).toBe("playing");
-      } finally {
-        video.dispose();
-        player.stop();
-      }
-    },
-    20_000,
-  );
-
-  test("pause() → play() inside the last GOP of a video-only stream ends where it paused, not at 0", async () => {
-    // Arrange: キーフレームが先頭の 1 枚だけの、映像だけの 2 秒の録画を stream 入力で開く。
-    const recorded = await recordWeriftWebm({
-      seconds: 2,
-      audio: false,
-      keyframeIntervalFrames: 1_000,
-    });
-    await recorded.cleanup();
-    const { stream } = createCountingStream(recorded.streamBuffer, {
-      chunkSize: 256,
-    });
-    const player = await createRemoteMediaPlayer({ stream });
-    try {
-      // Act: 0.8 秒再生して一時停止する (以降にキーフレームはない)。
-      await player.play();
-      await sleep(800);
-      player.pause();
-      const paused = player.currentTime;
-
-      // Act: 再開する。送るものが残っていないので ended になる。
-      await player.play();
-      const afterPlay = player.currentTime;
-      await waitUntil(() => player.state === "ended", 3_000);
-
-      // Assert: 再生位置は 0 に戻らず、止めた位置以上のまま ended になる。
-      expect(paused).toBeGreaterThan(0.5);
-      expect(afterPlay).toBeGreaterThanOrEqual(paused - 0.05);
-      expect(player.currentTime).toBeGreaterThanOrEqual(paused - 0.05);
-    } finally {
-      player.stop();
-    }
-  }, 20_000);
 
   test("seek() rejects with NotSupportedError, loop: true is a TypeError, and play() after ended is an InvalidStateError", async () => {
     // Arrange: 1 秒の録画を stream 入力で開く。

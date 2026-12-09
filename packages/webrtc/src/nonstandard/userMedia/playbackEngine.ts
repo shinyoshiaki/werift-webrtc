@@ -532,7 +532,7 @@ export class PlaybackEngine {
       // end of the video, `audioLeadPacket`): before its first segment started
       // (pause() → play() during the startup, a restart after an error then)
       // nothing was sent, so it starts from the beginning; after that it
-      // resumes forward (tests/nonstandard/remoteMediaPlayerStream.test.ts "%s: pause() before the first segment starts, then play(): starts from the beginning and reads no further than about two seconds past the sent position").
+      // resumes forward (tests/pbt/remotePlayerStream/remotePlayerStreamProperty.test.ts "%s: pause() before the first segment starts, then play(): starts from the beginning and reads no further than about two seconds past the sent position").
       const plan =
         given ??
         (this.sequential
@@ -675,7 +675,7 @@ export class PlaybackEngine {
    * Resume of a sequential input: the video from its next key frame after the
    * last sent one, the audio from its first packet at or after that key frame
    * (after the last sent one), reading only forward
-   * (tests/nonstandard/remoteMediaPlayerStream.test.ts "pause() → play() resumes at the next key frame with continuous seq / timestamp, and nothing is read while paused").
+   * (tests/pbt/remotePlayerStream/remotePlayerStreamProperty.test.ts "pause() → play() resumes at the next key frame with continuous seq / timestamp, and nothing is read while paused").
    */
   private async planForward(session: PlaybackSession): Promise<SegmentPlan> {
     const start = session.mediaStartTimestamp;
@@ -717,7 +717,7 @@ export class PlaybackEngine {
     // Nothing left to send (paused inside the last GOP of a video-only
     // stream, or after the audio ended): the segment ends at once, at the end
     // of what was sent, not at the start of the media
-    // (tests/nonstandard/remoteMediaPlayerStream.test.ts "pause() → play() inside the last GOP of a video-only stream ends where it paused, not at 0").
+    // (tests/pbt/remotePlayerStream/remotePlayerStreamProperty.test.ts "pause() → play() inside the last GOP of a video-only stream ends where it paused, not at 0").
     const mediaOrigin = origin ?? (await sentEnd(session)) ?? start;
     return {
       startPackets,

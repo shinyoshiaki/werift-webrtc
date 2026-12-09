@@ -14,6 +14,18 @@ ide:
 
 `createRemoteMediaPlayer({ stream })` は先頭から必要な分だけ順に読んで捨てるので、ヘッダーを読んだ時点で再生を始められます。この入力ではシークとループはできません。ポリフィルの `createMp4WebmRegister({ stream })` は、ストリームを unlink 済みの一時ファイルへ書き出します。ループと再取得はこれまでどおり使えます。リモート側には、GCS / S3 / HTTP Range 向けに `source: { size, read(start, end) }` を追加しました。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/nonstandard/fileInput.acceptance.test.ts](review-file:packages/webrtc/tests/nonstandard/fileInput.acceptance.test.ts) の 4 件で、実際のプレイヤーと polyfill の register を使い、「ファイルの大きさに比例して読まない・持たない」ことを確かめます。
+
+| テスト | 確認すること |
+| --- | --- |
+| remote stream | 6 秒の MP4 で、作成時に読むのは 1/10 未満。先頭のキーフレームから送り始めた時点でも半分未満 |
+| remote source | 20 秒の WebM を中ほどへシークすると、結果は `buffer` 入力と同じで、読むのは半分未満 |
+| polyfill stream / path | 128 MiB のファイルを再生・ループしても、GC 後の `arrayBuffers` の増加は `FILE_CACHE_BYTES × 2 + 16 MiB` 未満 |
+
+実行は `cd packages/webrtc && npx vitest run tests/nonstandard/fileInput.acceptance.test.ts` で、約 4 秒です。10 回続けて実行し、すべて通りました。develop の挙動に戻す書き換え（stream を最後まで読む、source で全体を読む、全チャンクをメモリに持つ、`readFile()`）を 1 か所ずつ入れると、対応する 1 件だけが落ちます。記録はチケットの 8 章にあります。
+
 ## 2. 修正前の問題と修正後の仕組み
 
 <div style="display:flex;gap:12px;flex-wrap:wrap;font:12px monospace">
@@ -60,7 +72,7 @@ source → CustomSource.read(start, end)（範囲読み）／ path → FilePathS
 
 ### 3.5 レビュー後の修正
 
-- **順次入力の再開**：最初のセグメント開始前に pause しても、微小な再生位置で末尾を探索せず先頭から開始します。開始後は次のキーフレームへ進み、パケットが残っていない場合は送信済みパケットの終端を位置として ended になります。[playbackEngine.ts:539](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:539)、[playbackEngine.ts:680](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:680)、[回帰テスト](review-file:packages/webrtc/tests/nonstandard/remoteMediaPlayerStream.test.ts)
+- **順次入力の再開**：最初のセグメント開始前に pause しても、微小な再生位置で末尾を探索せず先頭から開始します。開始後は次のキーフレームへ進み、パケットが残っていない場合は送信済みパケットの終端を位置として ended になります。[playbackEngine.ts:539](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:539)、[playbackEngine.ts:680](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:680)、[回帰テスト](review-file:packages/webrtc/tests/pbt/remotePlayerStream/remotePlayerStreamProperty.test.ts)
 - **範囲読みの後始末**：要求範囲を読み終えたストリームを cancel し、Input の破棄時にも残りを閉じます。Node 互換ストリームも受け付けます。[playbackEngine.ts:1258](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:1258)、[source のテスト](review-file:packages/webrtc/tests/nonstandard/remoteMediaPlayerSource.test.ts)
 - **一時ファイルの寿命と種類判定**：`stop()` / uninstall 後も再利用のため一時ファイルを保持します。不要になった register は `dispose()` で明示的に閉じます。遅延切り替え時の WebM 種類判定は Segment 直下をたどり、SeekHead 内の ID を Tracks と誤認しません。[mp4Webm.ts:301](review-file:packages/webrtc/src/polyfill/registers/mp4Webm.ts:301)、[mp4Webm.ts:672](review-file:packages/webrtc/src/polyfill/registers/mp4Webm.ts:672)、[spool のテスト](review-file:packages/webrtc/tests/nonstandard/polyfillMp4WebmSpool.test.ts)
 - **H.264 再生**：サンプルはファイルのコーデックを提示し、H.264 の互換性は profile で判定します。ファイルの level が answer より高くても送信を続け、debug ログに出します。受信側がデコードできない可能性があります。[server.ts](review-diff:examples/mediachannel/remote_player/server.ts)、[codecCompatibility.ts:80](review-file:packages/webrtc/src/media/codecCompatibility.ts:80)、[playbackEngine.ts:1436](review-file:packages/webrtc/src/nonstandard/userMedia/playbackEngine.ts:1436)
@@ -69,7 +81,7 @@ source → CustomSource.read(start, end)（範囲読み）／ path → FilePathS
 
 - 新規テスト：`fileInputMemory.test.ts`（256 MiB の仮想ファイルで GC 後の `arrayBuffers` を確認）、`polyfillMp4WebmSpool.test.ts`、`remoteMediaPlayerSource.test.ts`、`remoteMediaPlayerStream.test.ts`
 - テスト共通部品：[packages/webrtc/tests/nonstandard/remoteMediaPlayerTestUtils.ts](review-diff:packages/webrtc/tests/nonstandard/remoteMediaPlayerTestUtils.ts)
-- PBT：[packages/webrtc/tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts](review-diff:packages/webrtc/tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts)
+- PBT：[remotePlayerSeek](review-diff:packages/webrtc/tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts)（`source.read` の戻り値の型も seed から選ぶ）、[remotePlayerStream](review-file:packages/webrtc/tests/pbt/remotePlayerStream/remotePlayerStreamProperty.test.ts)（任意の位置での pause → play）、[spooledFile](review-file:packages/webrtc/tests/pbt/spooledFile/spooledFileProperty.test.ts)（一時ファイルの書き出しと参照数）、[h264ProfileLevel](review-file:packages/webrtc/tests/pbt/h264ProfileLevel/h264ProfileLevelProperty.test.ts)（profile / level の比較）。置き換えた例示テストは、各ファイルの固定ケースに移しました（チケット 9 章）
 - 文書：[changelog.md](review-diff:changelog.md)、[examples/mediachannel/remote_player/README.md](review-file:examples/mediachannel/remote_player/README.md)、[docs/polyfill/guide.md](review-diff:docs/polyfill/guide.md)、`doc/_media/README.md`
 
 ## 4. 判断理由
