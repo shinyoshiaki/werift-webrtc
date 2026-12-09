@@ -19,10 +19,10 @@ still unpaired:
    `profile-id`, AV1 `profile`, H264 `packetization-mode` /
    `profile-level-id`, Opus parameters, ...);
 2. a compatible one (`isCodecCompatible`: the same format-identifying
-   parameters, H264 mode / profile, VP9 / AV1 profile, where an omitted
-   one matches any value);
-3. one of the same MIME type (`negotiatesAs`, for instance an H264 of
-   another level or a VP9 of another profile).
+   parameters, H264 mode / profile at any level, VP9 / AV1 profile, where
+   an omitted one matches any value);
+3. one of the same MIME type (`negotiatesAs`, for instance an H264 or a
+   VP9 of another profile).
 
 So when the configured codecs hold several formats of one MIME type (H264
 mode 0 and mode 1, VP9 profile 0 and profile 2), each pairs with its own
