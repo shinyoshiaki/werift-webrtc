@@ -43,6 +43,8 @@ import {
 } from "../sdpManager";
 import type { DtlsKeys, RTCCertificate } from "../transport/dtls";
 import {
+  type DtlsHybridKeyShares,
+  DtlsHybridKeySharesModes,
   type DtlsKeyExchange,
   DtlsKeyExchangeModes,
   isHybridDtlsKeyExchange,
@@ -315,7 +317,8 @@ export interface PeerConfig {
      * - `"hybrid-preferred"`: the hybrid post-quantum group X25519MLKEM768
      *   (ML-KEM-768 + X25519, TLS NamedGroup 0x11EC) first, then X25519 and
      *   P-256. As DTLS client werift sends only an X25519 key share (both
-     *   shares with {@link PeerConfig.sped} and a peer that advertises SPED);
+     *   shares with {@link PeerConfig.sped} and a peer that advertises SPED, or
+     *   always with `hybridKeyShares: "hybrid-and-x25519"`);
      *   a server that prefers the hybrid group asks for it with a
      *   HelloRetryRequest. Firefox as DTLS server stays on X25519; use
      *   `"hybrid-required"` when that direction must be post-quantum too.
@@ -346,6 +349,32 @@ export interface PeerConfig {
      * @see tests/integrate/dtlsHybridKeyExchange.test.ts "keyExchange cannot be changed after a DTLS transport is created"
      */
     keyExchange?: DtlsKeyExchange;
+    /**
+     * Key shares of the first ClientHello with `keyExchange: "hybrid-preferred"`
+     * when werift is the DTLS client (the DTLS server and the other modes do
+     * not send a first ClientHello of their own choice).
+     * - `"auto"` (default, same as omitting it): only X25519, so the first
+     *   ClientHello fits one datagram and a server that rejects a fragmented
+     *   first ClientHello still connects; a server that prefers the hybrid
+     *   group asks for it with a HelloRetryRequest (one more round trip).
+     *   With {@link PeerConfig.sped} and a peer that advertises SPED, both
+     *   shares.
+     * - `"hybrid-and-x25519"`: always X25519MLKEM768 + X25519, also without
+     *   SPED. A hybrid-preferring server (werift, Chromium, Pion) picks
+     *   X25519MLKEM768 without a HelloRetryRequest, and a classic server picks
+     *   X25519 from the second share; the first ClientHello (~1.5 KB) is
+     *   fragmented over two datagrams, which some servers (wolfSSL by default)
+     *   reject. With DTLS 1.2 in `protocolVersions` the same shares go in the
+     *   dual-stack ClientHello, which a DTLS 1.2 cookie server receives as one
+     *   datagram larger than the MTU.
+     *
+     * Any other `keyExchange` throws (constructor and `setConfiguration()`).
+     * Fixed once a DTLS transport exists.
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares %s without SPED: the DTLS client sends ClientHellos with message_seq %j and negotiates X25519MLKEM768"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares hybrid-and-x25519 × a classic DTLS server connects with X25519 from the second share without a HelloRetryRequest"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares other than auto without keyExchange hybrid-preferred throws from the constructor and setConfiguration (%s)"
+     */
+    hybridKeyShares?: DtlsHybridKeyShares;
     /**
      * @internal Test seam: whether this runtime supports X25519MLKEM768
      * (default `isX25519MLKEM768Supported` of the DTLS package).
@@ -1228,6 +1257,17 @@ export function mergePeerConfiguration(
         `dtls.keyExchange must be one of ${DtlsKeyExchangeModes.join(", ")}`,
       );
     }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "an invalid hybridKeyShares (%s) throws a configuration TypeError"
+    if (
+      requestedDtls.hybridKeyShares !== undefined &&
+      !DtlsHybridKeySharesModes.includes(
+        requestedDtls.hybridKeyShares as DtlsHybridKeyShares,
+      )
+    ) {
+      throw createWebRtcTypeError(
+        `dtls.hybridKeyShares must be one of ${DtlsHybridKeySharesModes.join(", ")}`,
+      );
+    }
   }
   if (normalizedConfig.dtls !== undefined) {
     deepMerge(nextDtls, normalizedConfig.dtls);
@@ -1258,6 +1298,15 @@ export function mergePeerConfiguration(
   }
   if (nextWarp.sendBeforeNomination === true && nextSped !== true) {
     throw new Error("warp.sendBeforeNomination requires PeerConfig.sped");
+  }
+  // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares other than auto without keyExchange hybrid-preferred throws from the constructor and setConfiguration (%s)"
+  if (
+    (nextDtls.hybridKeyShares ?? "auto") !== "auto" &&
+    nextDtls.keyExchange !== "hybrid-preferred"
+  ) {
+    throw new Error(
+      `dtls.hybridKeyShares "${nextDtls.hybridKeyShares}" requires dtls.keyExchange "hybrid-preferred"`,
+    );
   }
   if (isHybridDtlsKeyExchange(nextDtls.keyExchange)) {
     // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "a hybrid keyExchange without DTLS 1.3 throws from the constructor and setConfiguration (%s, protocolVersions %j)"
@@ -1313,6 +1362,15 @@ export function mergePeerConfiguration(
     ) {
       throw new Error(
         "dtls.keyExchange cannot be changed after a DTLS transport is created",
+      );
+    }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares cannot be changed after a DTLS transport is created"
+    if (
+      (nextDtls.hybridKeyShares ?? "auto") !==
+      (config.dtls.hybridKeyShares ?? "auto")
+    ) {
+      throw new Error(
+        "dtls.hybridKeyShares cannot be changed after a DTLS transport is created",
       );
     }
     if ("sped" in normalizedConfig && normalizedConfig.sped !== config.sped) {

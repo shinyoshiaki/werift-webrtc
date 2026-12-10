@@ -57,6 +57,7 @@ import {
   type DtlsState,
   type DtlsTransportConfig,
   type DtlsTransportStats,
+  dtlsDirectKeyShareGroups,
   dtlsKeyExchangeNamedGroups,
   dtlsSpedKeyShareGroups,
   type TransportAttempt,
@@ -71,6 +72,8 @@ export {
   RTCDtlsParameters,
 } from "./dtls-certificate";
 export {
+  type DtlsHybridKeyShares,
+  DtlsHybridKeySharesModes,
   type DtlsKeyExchange,
   DtlsKeyExchangeModes,
   type DtlsRole,
@@ -881,10 +884,16 @@ export class RTCDtlsTransport implements DtlsTransportStats {
         ...this.dtlsSocketOptions(addressValidation),
         transport: createIceTransport(this.iceTransport.connection),
       };
+      const keyShareGroups = dtlsDirectKeyShareGroups(
+        this.config.keyExchange,
+        this.config.hybridKeyShares,
+      );
       this.dtls =
         this.role === "server"
           ? new DtlsServer({ ...options, certificateRequest: true })
-          : new DtlsClient(options);
+          : new DtlsClient(
+              keyShareGroups ? { ...options, keyShareGroups } : options,
+            );
       this.bindDtlsSocketEvents(resolve, reject);
 
       if (this.dtls instanceof DtlsClient) {
@@ -913,6 +922,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
         const keyShareGroups = dtlsSpedKeyShareGroups(
           this.config.keyExchange,
           this.iceTransport.remoteIceOptions,
+          this.config.hybridKeyShares,
         );
         const socket =
           this.role === "server"

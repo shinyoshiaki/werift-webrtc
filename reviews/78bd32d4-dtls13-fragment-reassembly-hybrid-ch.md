@@ -278,6 +278,11 @@ ide:
 - werift の DTLS 1.3 engine は、hello の段階を過ぎた後の新しい平文の hello を alert なしで捨てるようにしました: [record-rx.ts](review-file:packages/dtls/src/engine/v1_3/record-rx.ts)、[fragment_reassembly.test.ts](review-file:packages/dtls/tests/handshake/tls13/fragment_reassembly.test.ts)。
 - 古い werift（0.19.9〜0.29.3 の 5 版）との 42 件と、develop との 161 件が接続しました。
 
+### 3.3i 追加要件: SPED なしで CH1 を 2 share にする `PeerConfig.dtls.hybridKeyShares`（チケット 2B / 7.16）
+
+- `"auto"`（既定）は従来どおり、`"hybrid-and-x25519"` は SPED の有無にかかわらず `"hybrid-preferred"` の CH1 を X25519MLKEM768 + X25519 にします。`hybrid-preferred` 以外との組み合わせと、DTLS transport 作成後の変更は例外です: [peerConfig.ts](review-file:packages/webrtc/src/api/peerConfig.ts)、[dtls-types.ts](review-file:packages/webrtc/src/transport/dtls-types.ts)。
+- テスト: [dtlsHybridKeyExchange.test.ts](review-file:packages/webrtc/tests/integrate/dtlsHybridKeyExchange.test.ts)（CH1 の断片数と HRR の有無、classic server、設定の検証）、[spedKeyShareProperty.test.ts](review-file:packages/webrtc/tests/pbt/spedKeyShare/spedKeyShareProperty.test.ts)、Chromium の DTLS スイートの case（[e2e/tests/dtls/fixture.ts](review-file:e2e/tests/dtls/fixture.ts)）。
+
 ### 3.4 SPED での 2 share（2.3）
 
 - 判定と受け渡しは 2.3 のとおりです。`PeerConfig.dtls.keyExchange` の JSDoc（[packages/webrtc/src/api/peerConfig.ts:318](review-file:packages/webrtc/src/api/peerConfig.ts:318)）、webrtc README、dtls README、changelog に条件を書き、`doc/` を再生成しました。

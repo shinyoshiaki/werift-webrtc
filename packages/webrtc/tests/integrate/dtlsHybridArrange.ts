@@ -128,6 +128,37 @@ export async function connectWithoutRemoteSpedOption(
   return { strippedOfferSdp: withoutSpedIceOption(offer.sdp) };
 }
 
+/**
+ * Arrange + Act: connect `pc1` (offerer, DTLS server) and `pc2` (answerer,
+ * DTLS client) over direct DTLS with a DataChannel, recording the
+ * message_seq of every ClientHello `pc2` sends (1 = after a
+ * HelloRetryRequest) and how many fragments its first ClientHello had.
+ */
+export async function connectRecordingClientHellos(
+  pc1: RTCPeerConnection,
+  pc2: RTCPeerConnection,
+) {
+  pc1.createDataChannel("dc");
+  exchangeIceCandidates(pc1, pc2);
+  await pc1.setLocalDescription(await pc1.createOffer());
+  await pc2.setRemoteDescription(pc1.localDescription!);
+  const hellos = recordSentClientHelloSequences(pc2);
+  try {
+    await pc2.setLocalDescription(await pc2.createAnswer());
+    await pc1.setRemoteDescription(pc2.localDescription!);
+    await Promise.all([
+      waitForConnectionState(pc1, "connected", 10_000),
+      waitForConnectionState(pc2, "connected", 10_000),
+    ]);
+    return {
+      clientHelloSequences: hellos.clientHelloSequences(),
+      firstClientHelloFragments: hellos.firstClientHelloFragments(),
+    };
+  } finally {
+    hellos.stop();
+  }
+}
+
 /** Act helper: write RTP on `track` every 100 ms until `received` settles. */
 export async function sendRtpUntil(
   track: MediaStreamTrack,
@@ -282,11 +313,39 @@ export function recordSentClientHelloSequences(pc: RTCPeerConnection) {
           ),
         ),
       ].sort((a, b) => a - b),
+    /** Distinct fragments (by fragment_offset) of the first ClientHello (message_seq 0). */
+    firstClientHelloFragments: () =>
+      new Set(
+        [...datagrams, ...spedFlights.packets()].flatMap(
+          firstClientHelloFragmentOffsets,
+        ),
+      ).size,
     stop: () => {
       directSpy.mockRestore();
       spedFlights.stop();
     },
   };
+}
+
+/** fragment_offset of the epoch-0 ClientHello fragments with message_seq 0 in one datagram. */
+function firstClientHelloFragmentOffsets(packet: Buffer) {
+  const offsets: number[] = [];
+  let pos = 0;
+  while (pos + 13 <= packet.length && packet[pos] === DTLS_HANDSHAKE) {
+    const epoch = packet.readUInt16BE(pos + 3);
+    const end = pos + 13 + packet.readUInt16BE(pos + 11);
+    if (end > packet.length) break;
+    // handshake header: msg_type (1), length (3), message_seq (2), fragment_offset (3)
+    if (
+      epoch === 0 &&
+      packet[pos + 13] === DTLS_CLIENT_HELLO &&
+      packet.readUInt16BE(pos + 13 + 4) === 0
+    ) {
+      offsets.push(packet.readUIntBE(pos + 13 + 6, 3));
+    }
+    pos = end;
+  }
+  return offsets;
 }
 
 /**

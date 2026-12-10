@@ -3,7 +3,7 @@
 親: X25519MLKEM768 チケット（#572、ticket 3249f87e）。Pion DTLS メンテナの記事「How hard could implementing DTLS 1.3 possibly be?」（https://joturk.net/posts/dtls 、2026-11-06）の論点をもとに werift を監査した結果のうち、記事の 4・5 番に当たる 2 件を扱う。
 
 > **調査基準リビジョン**: `731be56bd`（このチケットブランチの HEAD。コードは監査時の `e4b122fdb` と同じ）。以下の行番号はこのリビジョンの値。
-> **現在の状態（2026-12-09）**: 実装と 3 つのパートは完了。HEAD は `230ee3d01`（develop の取り込みを含む）。`reviewStatus` は approved だが、承認より後の `d077d832a`（7.14）と `672bae822`（7.15）の `src` の変更は確認レビューを受けていない。残作業・残課題とサブタスクは「8. 残作業・残課題」にまとめた。
+> **現在の状態（2026-12-11）**: 実装と 3 つのパートは完了。2026-12-11 に追加要件「SPED なしでも RTCPeerConnection のオプションで CH1 を 2 share にできる」（2B）を受け、`PeerConfig.dtls.hybridKeyShares` を追加した（7.16）。`reviewStatus` は approved だが、承認より後の `d077d832a`（7.14）、`672bae822`（7.15）と 7.16 の `src` の変更は確認レビューを受けていない。残作業・残課題とサブタスクは「8. 残作業・残課題」にまとめた。
 > 3 つのパートで構成する。**パート 0（Playwright の最新化）を最初に単独のコミットで入れ**、ブラウザの更新による差分を werift の変更と切り分ける。続けてパート 1（再構成）、パート 2（hybrid ClientHello）の順に入れる。パート 1 を先に入れると、パート 2 で CH2 が断片化される経路（HRR 後の hybrid CH）の土台が安定する。
 
 ---
@@ -67,6 +67,37 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 - Firefox 159 は、既定で hybrid の share を送らない（Firefox 158 以降の既定 `media.webrtc.send_mlkem_keyshare = false`。実装時に Firefox 159 で `about:config` 相当の値を確かめる）。したがって **3.4 の 1 で計画していた `vitest.firefox.config.mts` への pref の追加は不要**になる。Playwright を上げれば、werift が DTLS server の方向で「Firefox が X25519 の share だけを送り、werift が HRR で hybrid を求める」経路が既定のまま試験される。
 - 3.4 の 1 で決めた Firefox の期待値は、pref の値にかかわらず変わらない。werift client が X25519 の share だけを送ると、NSS は hybrid を優先していても share のある X25519 を使う（Firefox 157 の既定で実測済み）。werift server は自分の優先順位で hybrid を選ぶ（share があればそのまま、なければ HRR）。
 - **パート 0 だけを入れた時点**（werift client はまだ 2 share）で、`e2e/tests/datachannel/hybridKeyExchange.test.ts` の「`hybrid-preferred`、werift が DTLS client」は Firefox 159 で x25519 になり失敗する見込み（3.4 の表の「Firefox 158 の既定を再現 / 現行」と同じ条件）。パート 0 のコミットで、この 1 件の Firefox の期待値を x25519 に変える（理由: Firefox 158 以降はサーバとしても X25519 を優先する）。パート 2 の後も同じ期待値なので、二度手間にはならない。
+
+---
+
+## 2B. 追加要件: SPED なしでも CH1 を 2 share にするオプション（2026-12-11 追加）
+
+### 2B.1 要件
+
+SPED が有効でなくても、`RTCPeerConnection` のオプションで `"hybrid-preferred"` の CH1 を 2 share（X25519MLKEM768 + X25519）にできるようにする。
+
+### 2B.2 背景
+
+パート 2 で、`"hybrid-preferred"` の werift client の CH1 は既定で X25519 の share だけにした（断片化 CH1 を拒否する server 対策）。2 share にするのは `sped: true` で相手が SPED を広告したときだけで、`werift-dtls` には `Options.keyShareGroups` があるが、`werift` の `PeerConfig` からは指定できなかった。hybrid を優先する相手（werift、Chromium、Pion）と SPED なしで接続するアプリは、HelloRetryRequest の 1 往復を省けなかった。
+
+### 2B.3 仕様（確定）
+
+- `PeerConfig.dtls.hybridKeyShares?: "auto" | "hybrid-and-x25519"`（型 `DtlsHybridKeyShares`、値の一覧 `DtlsHybridKeySharesModes` を公開）。
+  - `"auto"`（既定、省略と同じ）: 従来どおり。X25519 の share だけで、`sped: true` かつ相手が SPED を広告したときだけ 2 share。
+  - `"hybrid-and-x25519"`: SPED の有無にかかわらず、werift が DTLS client のときの CH1 を X25519MLKEM768 + X25519 にする（`werift-dtls` の `keyShareGroups: [X25519MLKEM768, x25519_29]`）。
+- `keyExchange: "hybrid-preferred"` のときだけ有効。それ以外の `keyExchange`（`classic`、`hybrid-required`、未指定）と `"hybrid-and-x25519"` の組み合わせは、コンストラクタと `setConfiguration()` が例外を投げる（黙って無視しない）。`"auto"` はどの `keyExchange` でも受け付ける。不正な値は TypeError。
+- DTLS transport の作成後は変更できない（`keyExchange` と同じ）。
+- werift が DTLS server のときは使わない（server は自分の CH1 を送らない）。
+- 代償: CH1 が約 1.5 KB で 2 datagram に断片化されるので、断片化 CH1 を拒否する server（wolfSSL の既定など）とは接続できない。`protocolVersions` に DTLS 1.2 を含めると、DTLS 1.2 の cookie server には dual-stack の CH が MTU を超える 1 datagram で届く。いずれも README と JSDoc に書く。
+
+### 2B.4 完了条件（5 の「追加要件」にもチェックを置く）
+
+- `"hybrid-and-x25519"` で、SPED なしの werift 同士が CH1 だけ（HRR なし、CH1 は 2 断片）で X25519MLKEM768 になる。`"auto"` は従来どおり HRR を経る。
+- classic の server と組み合わせても、CH1 の 2 つ目の share（X25519）で HRR なしに接続する。
+- 設定の検証（不正な値、`hybrid-preferred` 以外との組み合わせ、DTLS transport 作成後の変更）がテストで固定されている。
+- Chromium（DTLS スイート）で werift が DTLS client / server の両方向に X25519MLKEM768 になる。
+- 鍵共有の決定関数（SPED / direct）の property test に `hybridKeyShares` が加わる。
+- README（webrtc）、JSDoc、changelog、生成 doc を更新し、`test:types` と docs の再生成が通る。
 
 ---
 
@@ -314,6 +345,13 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 - [x] `npm run e2e`（全件。パート 0 でブラウザが変わるため）、DTLS / SPED スイート、`cd e2e && npm run firefox:record`。`npm run e2e` と DTLS スイートは `f03d8f2e1` の時点で実行した。SPED スイートは SPED の変更の後に 12 passed（7.3）。Firefox は `b4d2291a3` で記録した（7.5）。7.14 で Chromium 159 の DTLS 41 / SPED 12 が通過、通常の Chrome は 79/81（`ice/nomination` の 2 件は develop でも失敗。サブタスク `a7ea77e3`）。7.15 の `record-rx.ts` の変更の後は、ブラウザ E2E を再実行していない（8 の残作業）
 - [x] `npm run examples:e2e`、`npm run test:browser --workspace packages/rtp`、`packages/ice-server` と `examples/turn-loopback` の `chrome-e2e`、mediasoup interop の `npm run test:browser`（7.6 のとおり 1.65.2 で全件 pass。44 件）
 - [x] `npm run format`
+
+### 追加要件（2B、`PeerConfig.dtls.hybridKeyShares`）
+- [x] `"hybrid-and-x25519"` で SPED なしの CH1 が 2 share（2 断片）になり、hybrid を優先する werift と HRR なしで X25519MLKEM768、classic の server と HRR なしで X25519 になる。`"auto"` は従来どおり（7.16）。
+- [x] 不正な値、`hybrid-preferred` 以外との組み合わせ、DTLS transport 作成後の変更がテストで固定されている（7.16）。
+- [x] Chromium 159 の DTLS スイートに `hybridKeyShares: "hybrid-and-x25519"` の case を追加し、両方向で X25519MLKEM768（43 passed、7.16）。
+- [x] `tests/pbt/spedKeyShare` に `hybridKeyShares` と direct の経路を加え、`pbt:deep --suite spedKeyShare --seeds 500` が通る（7.16）。
+- [x] webrtc README、JSDoc、changelog、生成 doc を更新し、`test:types` が通る。docs の再生成は 2 回で同じ差分（`doc:check` は未コミットの `doc/` があると失敗するため、コミット後に実行する。8 の残作業）。
 
 ---
 
@@ -576,19 +614,35 @@ CI（`.github/workflows/nodejs.yml`）: `build` job が `npm run install:browser
 - **古い werift との相互接続**: npm の werift 0.19.9 / 0.22.9 / 0.24.4 / 0.25.2 / 0.29.3 と、このブランチの `RTCPeerConnection` を同じプロセスの実 ICE / UDP でつないだ（一時スクリプト）。このブランチが DTLS client / server × 既定 / `[1.3, 1.2]` / `[1.3, 1.2]` + `helloRetryRequest` の 30 件がすべて接続し、DataChannel でメッセージが届いた。古い werift の server は ICE 上でも HelloVerifyRequest を送るので、このブランチの `[1.3, 1.2]` client は cookie ClientHello を `message_seq` 1 で送り、すべての版が受け付けた。古い側も `[1.3, 1.2]` にした 0.25.2 / 0.29.3 の 12 件も接続した（0.29.3 とは DTLS 1.3、0.25.2 とは DTLS 1.2）。`npm run test:interop-develop`（develop との 161 件）も通過した。
 - **検証**: dtls `npm run type` / `npm test`（2216 passed）、ルートの `npm run type`、`pbt:deep`（helloVerifyRequest / handshake / hybridHandshake / tamper 各 100 seed、失敗 0）、BoringSSL（Docker、24 passed）、Pion（28 passed）、webrtc の hybrid / dtls13 / moduleState / monkeyPatch（48 passed）、`npm run format`（書き換えなし）。
 
+### 7.16 追加要件: `PeerConfig.dtls.hybridKeyShares`（2026-12-11）
+
+作業開始時: HEAD `3ddda99bf`（develop の取り込みを含む）、未コミットの変更なし。
+
+- **実装**: `PeerConfig.dtls.hybridKeyShares`（`"auto"` / `"hybrid-and-x25519"`、型 `DtlsHybridKeyShares` と `DtlsHybridKeySharesModes` を公開）。`dtls-types.ts` に direct DTLS の判定 `dtlsDirectKeyShareGroups` を追加し、SPED の判定 `dtlsSpedKeyShareGroups` も `hybridKeyShares` を受け取る（`"hybrid-and-x25519"` なら SPED の広告がなくても 2 share）。`RTCDtlsTransport` は direct（`startSerial`）でも SPED でも、DTLS client の `keyShareGroups` にその結果を渡す。検証は `peerConfig.ts`（不正な値は TypeError、`hybrid-preferred` 以外との組み合わせと DTLS transport 作成後の変更は Error）。
+- **テスト**（`tests/integrate/dtlsHybridKeyExchange.test.ts`）:
+  - "hybridKeyShares %s without SPED: …": `"auto"` は CH1（1 datagram）→ HRR → CH2（message_seq `[0, 1]`）、`"hybrid-and-x25519"` は 2 断片の CH1 だけ（`[0]`）で、どちらも X25519MLKEM768。
+  - "hybridKeyShares hybrid-and-x25519 × a classic DTLS server …": 2 断片の CH1 の 2 つ目の share で X25519、HRR なし。
+  - 設定: 不正な値（4 件）、`classic` / `hybrid-required` / 未指定との組み合わせ、作成後の変更。
+  - 変更前の HEAD（一時 worktree）では、11 件中 10 件が失敗し、`"auto"` の 1 件だけが通ることを確認した。
+  - `tests/pbt/spedKeyShare`: 4 モード × `hybridKeyShares` の 3 値 × SPED の広告で、SPED と direct の両方の判定をモデルと照合する。
+  - Chromium E2E（`e2e/tests/dtls/fixture.ts`）: case "hybrid-preferred DTLS 1.3, hybridKeyShares hybrid-and-x25519" を追加（e2e server の `peerConfigWithDtls` に `hybridKeyShares` を通した）。
+- **ドキュメント**: `PeerConfig.dtls.hybridKeyShares` と `keyExchange` の JSDoc、webrtc README（説明と例）、changelog（hybrid の項に追記）、`npm run doc` で `doc/` を再生成。
+- **検証**: ルートの `npm run type`、webrtc の `npm test`（5278 passed / 1 failed。失敗は `sourceTestLinks` で、二重引用符を含むテスト名へのリンクを解釈できなかったため。テスト名から二重引用符を外し、`sourceTestLinks.test.ts` と `dtlsHybridKeyExchange.test.ts` を再実行して 41 passed。全件の再実行はしていない）、`pbt:deep --suite spedKeyShare --seeds 500`（失敗 0）、`npm run build --workspace packages/webrtc` と `test:types`（0 errors）、Chromium 159 の DTLS スイート（43 passed）、`npm run doc` を 2 回（同じ差分）。`npm run format` が develop から来た `examples/AGENTS.md`（と生成コピー）の表を整形したが、今回の変更と関係ないので戻した。
+
 ---
 
-## 8. 残作業・残課題（2026-12-09 時点）
+## 8. 残作業・残課題（2026-12-11 時点）
 
 ### 8.1 このチケットの残作業
 
-1. **確認レビューの再実行**: 承認より後の `src` の変更（`d077d832a`: `client.ts` の cookie ClientHello の `message_seq`、`672bae822`: `record-rx.ts` の平文の hello の破棄）がレビューを受けていない。
+1. **確認レビューの再実行**: 承認より後の `src` の変更（`d077d832a`: `client.ts` の cookie ClientHello の `message_seq`、`672bae822`: `record-rx.ts` の平文の hello の破棄、7.16: `PeerConfig.dtls.hybridKeyShares`）がレビューを受けていない。
 2. **PR の作成**: 未作成。5 の「PR は未作成。作成時に転記する」とした記録（7.2 / 7.3）を転記する。
 3. **最終コードでの再検証**: 7.15 の `record-rx.ts` の変更の後に実行していないもの。
    - Chromium E2E（通常 / DTLS / SPED）、Firefox E2E（最後の記録は `b4d2291a3`）、examples
    - webrtc の `npm test` 全件（7.15 の後は関連 4 ファイル 48 件のみ）
    - `npm run doc:check`、`npm run test:types --workspace import-test`、`npm run pbt:deep`（全スイート。7.15 の後は 4 スイート各 100 seed のみ）
-   - develop 取り込み（`230ee3d01`）の後の検証
+   - develop 取り込み（`230ee3d01`、`3ddda99bf`）の後の検証（7.16 では webrtc の `npm test` と Chromium の DTLS スイートだけを実行）
+   - 7.16 の後: Chromium の通常 / SPED スイート、Firefox、`doc:check`（コミット後）
 4. **リリース前の changelog の見直し**: v0.29.4 は未リリース（`v0.29.4` タグなし）。このチケットで v0.29.4 の節に何度も追記したので、リリース前に全体を見直す。
 
 ### 8.2 サブタスク（作成済み）
