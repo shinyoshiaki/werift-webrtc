@@ -1321,6 +1321,37 @@ such packets are dropped.
 
 > **helloRetryRequest**: `boolean` \| `undefined` = `config.dtls.helloRetryRequest`
 
+###### dtls.hybridKeyShares?
+
+> `optional` **hybridKeyShares?**: [`DtlsHybridKeyShares`](../type-aliases/DtlsHybridKeyShares.md)
+
+Key shares of the first ClientHello with `keyExchange: "hybrid-preferred"`
+when werift is the DTLS client (the DTLS server and the other modes do
+not send a first ClientHello of their own choice).
+- `"auto"` (default, same as omitting it): only X25519, so the first
+  ClientHello fits one datagram and a server that rejects a fragmented
+  first ClientHello still connects; a server that prefers the hybrid
+  group asks for it with a HelloRetryRequest (one more round trip).
+  With [PeerConfig.sped](../interfaces/PeerConfig.md#sped) and a peer that advertises SPED, both
+  shares.
+- `"hybrid-and-x25519"`: always X25519MLKEM768 + X25519, also without
+  SPED. A hybrid-preferring server (werift, Chromium, Pion) picks
+  X25519MLKEM768 without a HelloRetryRequest, and a classic server picks
+  X25519 from the second share; the first ClientHello (~1.5 KB) is
+  fragmented over two datagrams, which some servers (wolfSSL by default)
+  reject. With DTLS 1.2 in `protocolVersions` the same shares go in the
+  dual-stack ClientHello, which a DTLS 1.2 cookie server receives as one
+  datagram larger than the MTU.
+
+Any other `keyExchange` throws (constructor and `setConfiguration()`).
+Fixed once a DTLS transport exists.
+
+###### See
+
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares %s without SPED: the DTLS client sends ClientHellos with message_seq %j and negotiates X25519MLKEM768"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares hybrid-and-x25519 × a classic DTLS server connects with X25519 from the second share without a HelloRetryRequest"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares other than auto without keyExchange hybrid-preferred throws from the constructor and setConfiguration (%s)"
+
 ###### dtls.keyExchange?
 
 > `optional` **keyExchange?**: [`DtlsKeyExchange`](../type-aliases/DtlsKeyExchange.md)
@@ -1331,7 +1362,8 @@ accepts). DTLS 1.2 is not affected.
 - `"hybrid-preferred"`: the hybrid post-quantum group X25519MLKEM768
   (ML-KEM-768 + X25519, TLS NamedGroup 0x11EC) first, then X25519 and
   P-256. As DTLS client werift sends only an X25519 key share (both
-  shares with [PeerConfig.sped](../interfaces/PeerConfig.md#sped) and a peer that advertises SPED);
+  shares with [PeerConfig.sped](../interfaces/PeerConfig.md#sped) and a peer that advertises SPED, or
+  always with `hybridKeyShares: "hybrid-and-x25519"`);
   a server that prefers the hybrid group asks for it with a
   HelloRetryRequest. Firefox as DTLS server stays on X25519; use
   `"hybrid-required"` when that direction must be post-quantum too.

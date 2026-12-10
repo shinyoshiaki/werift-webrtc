@@ -14,6 +14,7 @@ import {
   waitForConnectionState,
 } from "../utils";
 import {
+  connectRecordingClientHellos,
   connectWithMediaAndDataChannel,
   connectWithoutRemoteSpedOption,
   createKeyExchangePeer,
@@ -336,6 +337,63 @@ describe("PeerConfig.dtls.keyExchange (DTLS 1.3 X25519MLKEM768)", () => {
     }
   }, 30_000);
 
+  test.each([
+    ["auto", [0, 1], 1],
+    ["hybrid-and-x25519", [0], 2],
+  ] as const)(
+    "hybridKeyShares %s without SPED: the DTLS client sends ClientHellos with message_seq %j and negotiates X25519MLKEM768",
+    async (hybridKeyShares, expectedSequences, expectedFragments) => {
+      // Arrange: SPED なしの DTLS 1.3 + hybrid-preferred の 2 者。DTLS client (answerer の pc2) だけ hybridKeyShares を指定する
+      const pc1 = createKeyExchangePeer("hybrid-preferred");
+      const pc2 = createKeyExchangePeer("hybrid-preferred", {
+        dtls: { hybridKeyShares },
+      });
+      try {
+        // Act: 接続し、pc2 が送った ClientHello の message_seq を記録する
+        const { clientHelloSequences, firstClientHelloFragments } =
+          await connectRecordingClientHellos(pc1, pc2);
+
+        // Assert: "auto" は X25519 だけの 1 datagram の CH1 → HelloRetryRequest → CH2、
+        // "hybrid-and-x25519" は 2 share で 2 断片の CH1 だけ（HelloRetryRequest なし）。
+        // どちらも SPED は使わず X25519MLKEM768 で接続する
+        expect(clientHelloSequences).toEqual(expectedSequences);
+        expect(firstClientHelloFragments).toBe(expectedFragments);
+        expect((await transportStatsOf(pc2)).dtlsRole).toBe("client");
+        for (const pc of [pc1, pc2]) {
+          const stats = await transportStatsOf(pc);
+          expect(stats.warpSpedState ?? "disabled").toBe("disabled");
+          expect(stats.warpTlsGroup).toBe("X25519MLKEM768");
+        }
+      } finally {
+        await Promise.allSettled([pc1.close(), pc2.close()]);
+      }
+    },
+    30_000,
+  );
+
+  test("hybridKeyShares hybrid-and-x25519 × a classic DTLS server connects with X25519 from the second share without a HelloRetryRequest", async () => {
+    // Arrange: classic の DTLS server (offerer の pc1) と、2 share の CH1 を送る hybrid-preferred の DTLS client (pc2)
+    const pc1 = createKeyExchangePeer("classic");
+    const pc2 = createKeyExchangePeer("hybrid-preferred", {
+      dtls: { hybridKeyShares: "hybrid-and-x25519" },
+    });
+    try {
+      // Act: 接続し、pc2 が送った ClientHello の message_seq を記録する
+      const { clientHelloSequences, firstClientHelloFragments } =
+        await connectRecordingClientHellos(pc1, pc2);
+
+      // Assert: CH1 は 2 share（2 断片）で、server はその 2 つ目の share (X25519) を選び、
+      // HelloRetryRequest なしで接続する
+      expect(firstClientHelloFragments).toBe(2);
+      expect(clientHelloSequences).toEqual([0]);
+      for (const pc of [pc1, pc2]) {
+        expect((await transportStatsOf(pc)).warpTlsGroup).toBe("x25519");
+      }
+    } finally {
+      await Promise.allSettled([pc1.close(), pc2.close()]);
+    }
+  }, 30_000);
+
   describe("configuration", () => {
     test("keyExchange defaults to classic and reaches every DTLS transport", async () => {
       // Arrange: 既定と hybrid-preferred の PeerConnection
@@ -474,6 +532,83 @@ describe("PeerConfig.dtls.keyExchange (DTLS 1.3 X25519MLKEM768)", () => {
         }
       },
     );
+
+    test.each(["both", "", 1, null])(
+      "an invalid hybridKeyShares (%s) throws a configuration TypeError",
+      async (value) => {
+        // Arrange: hybrid-preferred の PeerConnection
+        const pc = createKeyExchangePeer("hybrid-preferred");
+        try {
+          const config = { dtls: { hybridKeyShares: value as any } };
+
+          // Act / Assert: コンストラクタと setConfiguration が TypeError を同期的に投げ、設定は変わらない
+          expect(() =>
+            createKeyExchangePeer("hybrid-preferred", config),
+          ).toThrow(
+            "dtls.hybridKeyShares must be one of auto, hybrid-and-x25519",
+          );
+          expect(() => pc.setConfiguration(config)).toThrow(TypeError);
+          expect(pc.getConfiguration().dtls.hybridKeyShares).toBeUndefined();
+        } finally {
+          await pc.close();
+        }
+      },
+    );
+
+    test.each(["classic", "hybrid-required", undefined] as const)(
+      "hybridKeyShares other than auto without keyExchange hybrid-preferred throws from the constructor and setConfiguration (%s)",
+      async (keyExchange) => {
+        // Arrange: hybrid-preferred 以外の PeerConnection
+        const pc = createKeyExchangePeer(keyExchange);
+        const config = {
+          dtls: { hybridKeyShares: "hybrid-and-x25519" as const },
+        };
+        try {
+          // Act / Assert: どちらも同期的に例外を投げ、"auto" は受け付ける
+          const message =
+            'dtls.hybridKeyShares "hybrid-and-x25519" requires dtls.keyExchange "hybrid-preferred"';
+          expect(() => createKeyExchangePeer(keyExchange, config)).toThrow(
+            message,
+          );
+          expect(() => pc.setConfiguration(config)).toThrow(message);
+          expect(pc.getConfiguration().dtls.hybridKeyShares).toBeUndefined();
+          expect(() =>
+            pc.setConfiguration({ dtls: { hybridKeyShares: "auto" } }),
+          ).not.toThrow();
+        } finally {
+          await pc.close();
+        }
+      },
+    );
+
+    test("hybridKeyShares cannot be changed after a DTLS transport is created", async () => {
+      // Arrange: hybridKeyShares 未指定の hybrid-preferred で offer を適用して DTLS transport を作った PeerConnection
+      const pc = createKeyExchangePeer("hybrid-preferred");
+      try {
+        pc.createDataChannel("dc");
+        await pc.setLocalDescription(await pc.createOffer());
+        expect(pc.dtlsTransports.length).toBeGreaterThan(0);
+
+        // Act: 実効値が同じ "auto" と、異なる "hybrid-and-x25519" で setConfiguration する
+        const same = () =>
+          pc.setConfiguration({ dtls: { hybridKeyShares: "auto" } });
+        const changed = () =>
+          pc.setConfiguration({
+            dtls: { hybridKeyShares: "hybrid-and-x25519" },
+          });
+
+        // Assert: 実効値が同じなら許され、変更は例外になり設定は保たれる
+        expect(same).not.toThrow();
+        expect(changed).toThrow(
+          "dtls.hybridKeyShares cannot be changed after a DTLS transport is created",
+        );
+        expect(pc.getConfiguration().dtls.hybridKeyShares ?? "auto").toBe(
+          "auto",
+        );
+      } finally {
+        await pc.close();
+      }
+    });
 
     test("keyExchange cannot be changed after a DTLS transport is created", async () => {
       // Arrange: keyExchange 未指定のまま offer を適用して DTLS transport を作った PeerConnection

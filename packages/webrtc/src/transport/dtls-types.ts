@@ -47,6 +47,44 @@ export function dtlsKeyExchangeNamedGroups(
   }
 }
 
+/**
+ * The first-ClientHello key shares of `"hybrid-preferred"` as DTLS client
+ * (`PeerConfig.dtls.hybridKeyShares`).
+ * - `"auto"` (default): X25519 only (a server that prefers the hybrid group
+ *   asks for it with a HelloRetryRequest), or X25519MLKEM768 + X25519 over
+ *   SPED with a peer that advertises SPED.
+ * - `"hybrid-and-x25519"`: always X25519MLKEM768 + X25519 (no HelloRetryRequest
+ *   with a hybrid-preferring server; the ClientHello is fragmented).
+ */
+export type DtlsHybridKeyShares = "auto" | "hybrid-and-x25519";
+/** The values of {@link DtlsHybridKeyShares}. */
+export const DtlsHybridKeySharesModes: readonly DtlsHybridKeyShares[] = [
+  "auto",
+  "hybrid-and-x25519",
+];
+
+/** @internal X25519MLKEM768 + X25519, in the namedGroups order of `"hybrid-preferred"`. */
+const HYBRID_AND_X25519_SHARES: readonly Dtls13NamedGroups[] = [
+  HybridNamedGroup.X25519MLKEM768,
+  NamedCurveAlgorithm.x25519_29,
+];
+
+/**
+ * @internal The DTLS client's first ClientHello key_share groups on direct
+ * DTLS (no SPED); undefined keeps the DTLS default.
+ * @see tests/pbt/spedKeyShare/spedKeyShareProperty.test.ts
+ * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares %s without SPED: the DTLS client sends ClientHellos with message_seq %j and negotiates X25519MLKEM768"
+ */
+export function dtlsDirectKeyShareGroups(
+  keyExchange: DtlsKeyExchange | undefined,
+  hybridKeyShares: DtlsHybridKeyShares | undefined,
+): readonly Dtls13NamedGroups[] | undefined {
+  if (keyExchange !== "hybrid-preferred") return undefined;
+  return hybridKeyShares === "hybrid-and-x25519"
+    ? HYBRID_AND_X25519_SHARES
+    : undefined;
+}
+
 /** @internal `a=ice-options` tokens that advertise SPED. */
 const SPED_ICE_OPTIONS = ["sped", "googspedv1", "goog-sped-v1"];
 
@@ -60,12 +98,14 @@ const SPED_ICE_OPTIONS = ["sped", "googspedv1", "goog-sped-v1"];
 export function dtlsSpedKeyShareGroups(
   keyExchange: DtlsKeyExchange | undefined,
   remoteIceOptions: readonly string[],
+  hybridKeyShares?: DtlsHybridKeyShares,
 ): readonly Dtls13NamedGroups[] | undefined {
-  if (keyExchange !== "hybrid-preferred") return undefined;
+  const direct = dtlsDirectKeyShareGroups(keyExchange, hybridKeyShares);
+  if (direct || keyExchange !== "hybrid-preferred") return direct;
   if (!remoteIceOptions.some((option) => SPED_ICE_OPTIONS.includes(option))) {
     return undefined;
   }
-  return [HybridNamedGroup.X25519MLKEM768, NamedCurveAlgorithm.x25519_29];
+  return HYBRID_AND_X25519_SHARES;
 }
 
 /** @internal True for the {@link DtlsKeyExchange} modes that use X25519MLKEM768. */
@@ -89,6 +129,8 @@ export interface DtlsTransportConfig {
   maxEarlyAppDataBytes?: number;
   /** PeerConfig.dtls.keyExchange (DTLS 1.3 key_share groups). Default `"classic"`. */
   keyExchange?: DtlsKeyExchange;
+  /** PeerConfig.dtls.hybridKeyShares (first-ClientHello shares of "hybrid-preferred"). Default `"auto"`. */
+  hybridKeyShares?: DtlsHybridKeyShares;
   /** @internal PeerConfig.dtls.isX25519MLKEM768Supported (test seam of the hybrid runtime check). */
   isX25519MLKEM768Supported?: () => boolean;
   warp?: {
