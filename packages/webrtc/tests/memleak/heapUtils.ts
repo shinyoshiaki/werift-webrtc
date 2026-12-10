@@ -28,27 +28,18 @@ export type MemorySample = {
   totalHeapSize: number;
   usedHeapSize: number;
   activeTimerHandles: number;
-  /**
-   * Used size of the V8 heap spaces outside `CODE_HEAP_SPACES` (what the heap
-   * retains as objects). Undefined when none of `CODE_HEAP_SPACES` is among
-   * the spaces V8 reports, so a verdict on it cannot be made
-   * (`detectLeak` / `detectTailGrowth` throw).
-   */
+  /** @see tests/pbt/leak/heapVerdict.test.ts "the split counts every code space as code and the rest as retained" */
   retainedHeapUsed?: number;
-  /** Used size of `CODE_HEAP_SPACES` (compiled code and its metadata); undefined as `retainedHeapUsed`. */
   codeHeapUsed?: number;
   snapshotPath?: string;
 };
 
-/** A heap metric of `MemorySample` a verdict can judge. */
 export type HeapMetric = "heapUsed" | "retainedHeapUsed" | "codeHeapUsed";
 
 /**
- * The V8 heap spaces that hold compiled code and its metadata (machine code
- * of Sparkplug / Maglev / TurboFan, bytecode and the trusted objects that
- * describe it). Their size grows while V8 tiers up the functions a long run
- * keeps calling, and shrinks only when V8 flushes code, so it is judged apart
- * from the objects the heap retains (`splitHeapSpaces`).
+ * V8 heap spaces of compiled code and its metadata (measurements: JSDoc of
+ * negotiationLeakProperty.test.ts).
+ * @see tests/pbt/leak/heapVerdict.test.ts "this V8 reports a code space, and a sample splits the heap"
  */
 export const CODE_HEAP_SPACES: readonly string[] = [
   "code_space",
@@ -57,12 +48,7 @@ export const CODE_HEAP_SPACES: readonly string[] = [
   "trusted_large_object_space",
 ];
 
-/**
- * Used bytes of `spaces` split into `CODE_HEAP_SPACES` (`codeHeapUsed`) and
- * the rest (`retainedHeapUsed`). Undefined when none of `CODE_HEAP_SPACES` is
- * among `spaces` (another V8 named them differently): the split would count
- * code as retained heap, so it is not made.
- */
+/** @see tests/pbt/leak/heapVerdict.test.ts "without any code space the samples cannot be judged and the verdicts throw" */
 export function splitHeapSpaces(
   spaces: readonly Pick<HeapSpaceInfo, "space_name" | "space_used_size">[],
 ): { retainedHeapUsed: number; codeHeapUsed: number } | undefined {
@@ -80,7 +66,7 @@ export function splitHeapSpaces(
   return found ? { retainedHeapUsed, codeHeapUsed } : undefined;
 }
 
-/** The values of `metric` of `samples`; throws when one has none (the verdict cannot be made). */
+/** @see tests/pbt/leak/heapVerdict.test.ts "a sample missing in the middle also fails the verdict" */
 function metricValues(samples: MemorySample[], metric: HeapMetric) {
   return samples.map((s) => {
     const value = s[metric];
@@ -349,7 +335,6 @@ export function detectLeak(
     marginRatio: number;
     minSamplesForSlope?: number;
     minRSquared?: number;
-    /** 判定する指標 (既定: heapUsed)。値のないサンプルがあれば判定できないので throw する。 */
     metric?: HeapMetric;
   },
 ): LeakVerdict {
@@ -423,13 +408,9 @@ export type TailGrowthVerdict = {
 };
 
 /**
- * `metric` の後半 1/3 のサンプルの傾きが閾値を超えるかを判定する (leak property P3 の
- * (b) codeHeapUsed と (c) heapUsed)。V8 の最適化コンパイルの立ち上がりは周期を重ねるほど
- * 小さくなり後半には落ち着くが、毎周期のリーク (保持するオブジェクトでも、`new Function`・
- * 動的な正規表現のように新しく作るコードでも) は後半も同じ速さで増え続ける。
- * 平滑化は detectLeak と同じ移動中央値 (窓 5)。R² は要求しない (傾きだけで判定する)。
- * 後半のサンプルが `minSamples` (既定 8) 未満のとき、または値のないサンプルがあるときは
- * 判定できないので throw する。
+ * `metric` の後半 1/3 の傾きが閾値を超えるかを判定する (leak property P3 の (b)(c))。
+ * @see tests/pbt/heapVerdict/heapVerdictProperty.test.ts "(b)(c) は後半 1/3 の傾きだけで判定し、(a) はコード領域に左右されない"
+ * @see tests/pbt/heapVerdict/heapVerdictProperty.test.ts "fixed: (b) cannot judge too few cycles"
  */
 export function detectTailGrowth(
   samples: MemorySample[],
@@ -526,10 +507,7 @@ export function hasGcExposed(): boolean {
   );
 }
 
-/**
- * 判定の単体テスト用 (Arrange): `count` 個のサンプル列で、cycle `i` の各指標を
- * `metrics` の関数で与える (与えない指標は持たない。heapUsed の既定は残りの和)。
- */
+/** 判定のテスト用のサンプル列。heapUsed を与えなければ残りの指標の和になる。 */
 export function syntheticSamples(
   count: number,
   metrics: Partial<Record<HeapMetric, (cycle: number) => number>>,

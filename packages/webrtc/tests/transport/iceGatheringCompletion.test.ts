@@ -1081,6 +1081,32 @@ describe("iceGatheringCompletion", () => {
       }
     });
 
+    test("a state-change handler that closes the connection fires no end-of-candidates", async () => {
+      // Arrange: gathering が終わった状態変化の handler で接続を閉じる standard の peer
+      const peer = createTricklePeer();
+      const { pc } = peer;
+      pc.onicegatheringstatechange = () => {
+        if (pc.iceGatheringState === "complete") void pc.close();
+      };
+      try {
+        pc.addTransceiver("audio");
+
+        // Act: offer を適用し、gathering を終わらせる
+        await pc.setLocalDescription();
+        await waitFor(
+          () => pc.connectionState === "closed",
+          "the handler did not close the connection",
+        );
+        await delay(100);
+
+        // Assert: 閉じた接続は end-of-candidates の null を出さない
+        expect(peer.trickled.map(({ type }) => type)).toContain("host");
+        expect(peer.trickled.filter(({ type }) => type === null)).toEqual([]);
+      } finally {
+        await pc.close();
+      }
+    });
+
     test("a transport closed while its other sockets still gather ends its gathering", async () => {
       // Arrange: primary の gathering は終わったが、他の socket の srflx が残っている gatherer
       const gatherer = new RTCIceGatherer({});
@@ -1181,6 +1207,66 @@ describe("iceGatheringCompletion", () => {
         }
       },
     );
+
+    test("a rollback and a commit release what a standard offer announced for a new BUNDLE owner", async () => {
+      // Arrange: 2 つの audio を BUNDLE で交渉済みの standard の組。新しい owner の gathering を保留する
+      const pair = await createTricklePair({ offerer: { iceServers: [] } });
+      const { offerer, answerer } = pair;
+      const resources = () =>
+        (
+          offerer.pc as unknown as {
+            negotiation: {
+              resources: {
+                trickling: Set<string>;
+                heldGatheringEvents: Map<string, unknown[]>;
+              };
+            };
+          }
+        ).negotiation.resources;
+      const sizes = () => [
+        resources().trickling.size,
+        resources().heldGatheringEvents.size,
+      ];
+      try {
+        offerer.pc.addTransceiver("audio");
+        offerer.pc.addTransceiver("audio");
+        await exchangeTrickle(pair);
+        await gatheringComplete(offerer.pc);
+        const hold = holdNewTransportsGatheringEnd(transportsOf(offerer.pc));
+        const split = () =>
+          createRewrittenOffer(offerer.pc, (sdp) =>
+            sdp.replace(/^a=group:BUNDLE 0 1/m, "a=group:BUNDLE 0"),
+          );
+        try {
+          // Act: MID 1 を BUNDLE から外した offer を、新しい owner が集めている間に適用する
+          await offerer.pc.setLocalDescription(await split());
+
+          // Assert: 告知した owner を trickle 中として持つ
+          expect(sizes()).toEqual([1, 0]);
+
+          // Act: rollback する
+          await offerer.pc.setLocalDescription({ type: "rollback" });
+
+          // Assert: 何も残らない
+          expect(sizes()).toEqual([0, 0]);
+
+          // Act: もう一度適用し、新しい owner の gathering を終えてから answer で commit する
+          await offerer.pc.setLocalDescription(await split());
+          hold.release();
+          await answerer.pc.setRemoteDescription(offerer.pc.localDescription!);
+          await answerer.pc.setLocalDescription();
+          await offerer.pc.setRemoteDescription(answerer.pc.localDescription!);
+
+          // Assert: commit でも何も残らない
+          expect(sizes()).toEqual([0, 0]);
+        } finally {
+          hold.release();
+          hold.restore();
+        }
+      } finally {
+        await pair.close();
+      }
+    });
 
     test("iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end", async () => {
       // Arrange: 2 つの audio を BUNDLE で交渉済みの、server を持たない standard の組。
@@ -1536,5 +1622,96 @@ describe("iceGatheringCompletion", () => {
     } finally {
       await peer.pc.close();
     }
+  });
+});
+
+describe("RTCIceGatherer.gather", () => {
+  function gathererWithHeldAgentGathering() {
+    const gatherer = new RTCIceGatherer({});
+    let finish!: () => void;
+    let fail!: (error: Error) => void;
+    const gathering = new Promise<void>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+    vi.spyOn(gatherer.connection, "gatherCandidates").mockReturnValue(
+      gathering,
+    );
+    const errors: string[] = [];
+    gatherer.onGatheringError = ({ reason }) => errors.push(reason);
+    return { gatherer, finish, fail, errors };
+  }
+
+  test("gather() until start resolves once the gathering started and never rejects", async () => {
+    // Arrange: agent の gathering が終わらない gatherer
+    const { gatherer, fail, errors } = gathererWithHeldAgentGathering();
+
+    // Act: start まで待つ
+    await gatherer.gather({ until: "start" });
+
+    // Assert: candidate を待たずに resolve し、gathering 中
+    expect(gatherer.gatheringState).toBe("gathering");
+
+    // Act: gathering が失敗する
+    fail(new Error("socket error"));
+    await delay(10);
+
+    // Assert: reject せず、失敗は gathering-failed として報告され、gathering は終わる
+    expect(errors).toEqual(["gathering-failed"]);
+    expect(gatherer.gatheringState).toBe("complete");
+    await gatherer.connection.close();
+  });
+
+  test("gather() until complete joins a gathering a start call began", async () => {
+    // Arrange: start で始めた、終わらない gathering
+    const { gatherer, finish } = gathererWithHeldAgentGathering();
+    await gatherer.gather({ until: "start" });
+
+    // Act: complete で同じ gathering を待つ
+    let settled = false;
+    const joining = gatherer.gather().then(() => {
+      settled = true;
+    });
+    await delay(50);
+
+    // Assert: gathering が終わるまで resolve しない
+    expect(settled).toBe(false);
+
+    // Act: gathering が終わる
+    finish();
+
+    // Assert: その終わりで resolve する
+    await joining;
+    expect(settled).toBe(true);
+    await gatherer.connection.close();
+  });
+
+  test("gather() until complete rejects when the gathering it starts fails", async () => {
+    // Arrange: agent の gathering が失敗する gatherer
+    const { gatherer, fail } = gathererWithHeldAgentGathering();
+
+    // Act: complete で gathering を始め、失敗させる
+    const gathering = gatherer.gather();
+    fail(new Error("socket error"));
+
+    // Assert: その失敗で reject する
+    await expect(gathering).rejects.toThrow("socket error");
+    await gatherer.connection.close();
+  });
+
+  test("gather() on a gathering that already ended resolves at once", async () => {
+    // Arrange: gathering を終えた gatherer
+    const { gatherer, finish } = gathererWithHeldAgentGathering();
+    finish();
+    await gatherer.gather();
+    const calls = vi.mocked(gatherer.connection.gatherCandidates).mock.calls
+      .length;
+
+    // Act / Assert: もう一度呼ぶとすぐ resolve し、gathering をやり直さない
+    await expect(gatherer.gather()).resolves.toBeUndefined();
+    expect(
+      vi.mocked(gatherer.connection.gatherCandidates).mock.calls,
+    ).toHaveLength(calls);
+    await gatherer.connection.close();
   });
 });

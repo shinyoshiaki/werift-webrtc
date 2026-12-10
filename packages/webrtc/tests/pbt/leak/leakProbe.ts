@@ -365,10 +365,7 @@ const lines = (sdp: string | undefined, pattern: RegExp) =>
 const mLines = (sdp?: string) => lines(sdp, /^m=/gm);
 const candidateLines = (sdp?: string) => lines(sdp, /^a=candidate:/gm);
 
-/**
- * Entries of the connection's server outcome records (`gatheringServerOutcomes`,
- * `judgedServerOutcomes`) that name a closed ICE transport.
- */
+
 export function closedTransportOutcomes(pc: RTCPeerConnection) {
   type Entry = { transport: { state: string } };
   type Outcomes = Map<string, { reached: Entry[]; unreached: Entry[] }>;
@@ -553,14 +550,10 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     "negotiation.owners": negotiation.resources.owners.size,
     "negotiation.emittedCandidates":
       negotiation.resources.emittedCandidates.size,
-    // New BUNDLE owners a "standard" offer announced while they gather,
-    // and the gathering events (closures) held for pending-only transports.
     "negotiation.trickling": negotiation.resources.trickling.size,
     "negotiation.heldGatheringEvents": [
       ...negotiation.resources.heldGatheringEvents.values(),
     ].reduce((sum, events) => sum + events.length, 0),
-    // The STUN / TURN outcomes the 701 judgment keeps per URL hold no
-    // closed ICE transport (a transport drops out when it closes).
     "gathering.closedTransportOutcomes": closedTransportOutcomes(pc),
     "negotiation.createdTransports": negotiation.createdTransports.size,
     "negotiation.retiredRemoteUfrags": negotiation.retiredRemoteUfrags.size,
@@ -961,7 +954,6 @@ const LEAK_STEPS: Record<string, CycleStep> = {
       );
     },
   },
-  /** `pc` sets `iceGatheringCompletion` to `mode` ("standard" or "blocking"). */
   gatheringCompletion: {
     run: async ({ pc }, _w, { mode }) => {
       pc.setConfiguration({
@@ -1059,9 +1051,6 @@ export const CYCLE_TEMPLATES: CycleTemplate[] = [
     ],
   },
   {
-    // A "standard" offer announces the new BUNDLE owner while it gathers
-    // (negotiation.trickling) and replays the gathering events it held
-    // (negotiation.heldGatheringEvents); the answer commits it.
     name: "standard-mode BUNDLE split and merge",
     fixedOnly: true,
     ops: (x, y) => [

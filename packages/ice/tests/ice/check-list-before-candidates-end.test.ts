@@ -7,6 +7,7 @@ import {
   createTestConnection,
   deliverLocalCandidates,
   exchangeIceCredentials,
+  holdNextCheckResponse,
   waitForHostCandidate,
   waitUntil,
 } from "../utils";
@@ -101,6 +102,34 @@ describe("Connection.waitForLocalCandidatesEnd", () => {
 });
 
 describe("a check list that failed before the peer started checking", () => {
+  test("a triggered check still running when the grace ends is waited for", async () => {
+    // Arrange: 猶予 3 秒。a の全 pair が失敗した後、a の次の check の応答を保留する
+    const peer = await arrangeLateCheckingPeer(3);
+    try {
+      await waitUntil(peer.allPairsFailed);
+      await delay(peer.startedAt + 2_600 - Date.now());
+      const held = holdNextCheckResponse(peer.a.candidatePairs[0]!);
+
+      // Act: 猶予の直前に b が check を始め (a は失敗した pair に triggered check を送る)、
+      // 猶予が過ぎるまで待つ
+      peer.drop.release();
+      void peer.b.connect().catch(() => {});
+      await delay(peer.startedAt + 3_500 - Date.now());
+
+      // Assert: 進行中の triggered check があるので、猶予が過ぎても失敗にしない
+      expect(peer.settled()).toBe(false);
+
+      // Act: triggered check の応答を返す
+      held.release();
+
+      // Assert: その結果で接続する
+      await expect(peer.connecting).resolves.toBeUndefined();
+      expect(peer.a.state).toBe("connected");
+    } finally {
+      await peer.close();
+    }
+  }, 30_000);
+
   test.each([
     ["30 days", 30 * 24 * 60 * 60],
     ["Infinity", Number.POSITIVE_INFINITY],

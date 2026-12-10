@@ -5,9 +5,7 @@ const server = new WebSocketServer({ port: 8888 });
 console.log("start");
 
 server.on("connection", async (socket) => {
-  // W3C Trickle ICE: setLocalDescription() resolves once the offer is
-  // applied, the offer goes out at once and every candidate (host, STUN,
-  // TURN) trickles through onIceCandidate.
+  // See "Trickle ICE" in packages/webrtc/README.md.
   const pc = new RTCPeerConnection({ iceGatheringCompletion: "standard" });
   pc.onIceCandidate.subscribe((candidate) => {
     if (candidate) {

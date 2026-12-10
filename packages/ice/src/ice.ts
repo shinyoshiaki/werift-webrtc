@@ -118,7 +118,7 @@ function stunTransactionLifetimeMs() {
 
 /** Fallback STUN server when none is configured (constructor / setIceServers). */
 const DEFAULT_STUN_SERVER: Address = ["stun.l.google.com", 19302];
-/** The longest delay a Node timer keeps (a longer one fires after 1 ms). */
+/** @see tests/ice/check-list-before-candidates-end.test.ts "a grace of %s longer than a Node timer does not end at once" */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 /** @see packages/ice/tests/ice/interface-enumeration.test.ts「without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates」(errorText) */
 const errorMessage = (error: unknown) =>
@@ -320,21 +320,8 @@ export class Connection implements IceConnection {
    * stops on that generation's `remoteChecks` signal instead (connectError).
    */
   private checkListState = new PQueue<number>();
-  /**
-   * Advances whenever a pair joins the check list (`addPair`), also a
-   * peer-reflexive one a check from the peer forms after both sides ended
-   * their candidates.
-   */
+  /** @see tests/ice/check-list-before-candidates-end.test.ts "%s: a peer-reflexive pair formed after the failure still connects" */
   private checkListEpoch = 0;
-  /**
-   * The `checkListEpoch` at which the check list failed for good
-   * (`concludeCheckListIfExhausted`: every pair failed, none was
-   * missing, and neither side can add a candidate). connect() ends with an
-   * ICE_FAILED it reads only while no pair joined since (and only once its
-   * failure grace ended, `failureGraceSeconds`): a failure queued
-   * before a later pair is stale, and that pair is checked (it fails the
-   * list again if it fails too). Reset with the check list.
-   */
   private exhaustedEpoch: number | undefined;
   private earlyChecks: [Message, Address, Protocol][] = [];
   private earlyChecksDone = false;
@@ -508,9 +495,8 @@ export class Connection implements IceConnection {
 
   private localCandidatesEndPromise?: Promise<void>;
   /**
-   * Resolves the waits of the generation an ICE restart replaces (end of
-   * gathering), which would otherwise stay bound to a stalled gathering of
-   * the old generation.
+   * @see tests/ice/check-list-before-candidates-end.test.ts "resolves when an ICE restart replaces the generation while its gathering is stalled"
+   * @see tests/ice/check-list-before-candidates-end.test.ts "repeated waits in one generation leave no registration behind"
    */
   private generationWaitReleases = new Set<() => void>();
   /** ICE restart generation checked beside the selected current pair. */
@@ -566,7 +552,7 @@ export class Connection implements IceConnection {
    * The current generation's gathering reported an error (werift extension,
    * see {@link IceGatheringErrorInfo}). New reasons may be added: handle
    * unknown values.
-   * @see packages/ice/tests/ice/interface-enumeration.test.ts「without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates」
+   * @see tests/ice/interface-enumeration.test.ts "without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates"
    * @see packages/ice/tests/ice/interface-enumeration.test.ts「a STUN server still gives a server-reflexive candidate」
    * @see packages/ice/tests/ice/interface-enumeration.test.ts「an unexpected exception reports gathering-failed, ends the generation and rejects」
    * @see packages/ice/tests/ice/interface-enumeration.test.ts「restarting from the no-candidates listener leaves the new generation ungathered」
@@ -1293,14 +1279,8 @@ export class Connection implements IceConnection {
   }
 
   /**
-   * End the local candidates of `generation`. Connectivity checks may have
-   * begun before (a caller that trickles connects while it gathers):
-   * once neither side can add a candidate, a check list whose pairs all
-   * failed fails now, whichever way the gathering ended (its primary work,
-   * the other sockets' server-reflexive queries, or an exception).
-   *
-   * @see packages/ice/tests/ice/interface-enumeration.test.ts「without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates」
-   * @see packages/ice/tests/ice/check-list-before-candidates-end.test.ts「connect() rejects when the gathering ends without a relay after every pair failed while it ran」
+   * @see tests/ice/interface-enumeration.test.ts "without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates"
+   * @see tests/ice/check-list-before-candidates-end.test.ts "connect() rejects when the gathering ends without a relay after every pair failed while it ran"
    */
   private endLocalCandidates(generation: number) {
     if (this.localCandidates.length === 0) {
@@ -1378,10 +1358,6 @@ export class Connection implements IceConnection {
     if (end) await this.untilReplacedOrSettled(end);
   }
 
-  /**
-   * Resolves when `work` settles, the agent closes, or an ICE restart
-   * replaces the generation the caller started waiting in.
-   */
   private untilReplacedOrSettled(work: Promise<unknown>): Promise<void> {
     let release!: () => void;
     const replaced = new Promise<void>((resolve) => {
@@ -1393,7 +1369,6 @@ export class Connection implements IceConnection {
       .finally(() => this.generationWaitReleases.delete(release));
   }
 
-  /** Resolve every wait of the generation that ends (restart or close). */
   private releaseGenerationWaits() {
     const releases = [...this.generationWaitReleases];
     this.generationWaitReleases.clear();
@@ -1990,11 +1965,7 @@ export class Connection implements IceConnection {
     const queue = this.checkListState;
     const untilEnded = this.untilEnded(ended);
     const results = this.checkListResults(queue, untilEnded);
-    // A grace like the RFC 8863 PAC timer: a check list that failed for good (every pair failed and
-    // neither side can add a candidate) does not fail connect() before this
-    // deadline; a late check from the peer (a triggered check of a failed
-    // pair, or a new peer-reflexive pair) can still connect it until then.
-    // テスト: tests/pbt/checkListGrace/checkListGraceProperty.test.ts「fixed: a late check from the peer recovers a check list whose every pair failed」
+    // テスト: tests/pbt/checkListGrace/checkListGraceProperty.test.ts "猶予の内に相手が check を始めれば接続し、猶予の後か始めなければ猶予の後に失敗する"
     const failureGraceEnds = Date.now() + this.failureGraceSeconds() * 1000;
 
     // # 5.7.1. Forming Candidate Pairs
@@ -2143,16 +2114,13 @@ export class Connection implements IceConnection {
       // is the new generation's.
       if (ended.aborted) throw this.connectError();
       if (read === undefined) {
-        // The grace ended: fail unless a late check is still running.
+        // テスト: tests/ice/check-list-before-candidates-end.test.ts "a triggered check still running when the grace ends is waited for"
         if (this.checkListFailedForGood()) break;
         continue;
       }
       res = read;
       log("checkListState", res);
-      // A failed pair alone does not fail the check list (a trickled
-      // candidate may still pair); an exhausted one does, once the grace
-      // (`failureGraceEnds`) ended.
-      // テスト: check-list-before-candidates-end.test.ts「connect() rejects when the peer's end-of-candidates comes after every pair failed」
+      // テスト: tests/ice/check-list-before-candidates-end.test.ts "connect() rejects when the peer's end-of-candidates comes after every pair failed"
       if (res === ICE_FAILED && this.checkListFailedForGood()) {
         if (Date.now() >= failureGraceEnds) break;
         results.awaitGrace();
@@ -2213,12 +2181,7 @@ export class Connection implements IceConnection {
     });
   }
 
-  /**
-   * Reads the results connect() waits for (`queue`, stopped by `untilEnded`).
-   * After `awaitGrace()` (the check list failed for good before the grace
-   * ended), the next read also stops when the grace ends and then resolves
-   * `undefined`; the result it was waiting for stays for the read after it.
-   */
+  /** @see tests/pbt/checkListGrace/checkListGraceProperty.test.ts "猶予の内に相手が check を始めれば接続し、猶予の後か始めなければ猶予の後に失敗する" */
   private checkListResults(queue: PQueue<number>, untilEnded: Promise<number>) {
     let pending: Promise<number> | undefined;
     let graceArmed = false;
@@ -2235,8 +2198,6 @@ export class Connection implements IceConnection {
         }
         graceArmed = false;
         const timer = new AbortController();
-        // A timer longer than MAX_TIMER_MS fires at once (Node clamps it):
-        // wait in chunks until the grace ends.
         const graceEnded = (async () => {
           for (;;) {
             const left = graceEnds - Date.now();
@@ -2262,14 +2223,7 @@ export class Connection implements IceConnection {
     };
   }
 
-  /**
-   * Seconds a check list that failed for good waits for a late check from
-   * the peer, counted from connect(): `incomingCheckTimeout` (default 30),
-   * also used for an empty check list. It plays the part of the RFC 8863
-   * PAC timer, which RFC 8863 recommends to equal the connectivity check
-   * transaction timeout (39.5 s with its default values); werift keeps
-   * its own default. 0 fails at once.
-   */
+  /** @see tests/pbt/checkListGrace/checkListGraceProperty.test.ts "fixed: connect() rejects once the grace ends when the peer never checks" */
   private failureGraceSeconds() {
     const seconds =
       this.options.incomingCheckTimeout ?? DEFAULT_INCOMING_CHECK_TIMEOUT;
@@ -2306,7 +2260,6 @@ export class Connection implements IceConnection {
       const wake = new AbortController();
       this.incomingCheckWaits.add(wake);
       try {
-        // In chunks: a timer longer than MAX_TIMER_MS fires at once.
         await timers.setTimeout(Math.min(remaining, MAX_TIMER_MS), undefined, {
           signal: AbortSignal.any([wake.signal, ended]),
         });
@@ -2570,8 +2523,7 @@ export class Connection implements IceConnection {
       }
       this.remoteCandidatesEnd = true;
       this.nomination.evaluate();
-      // テスト: check-list-before-candidates-end.test.ts「connect() rejects when the peer's end-of-candidates comes after every pair failed」
-      // Every pair may have failed while the peer could still add one.
+      // テスト: tests/ice/check-list-before-candidates-end.test.ts "connect() rejects when the peer's end-of-candidates comes after every pair failed"
       if (this.checksBegun) this.concludeCheckListIfExhausted();
       const settled = this.settleSpedUnconfirmed();
       await this.flushSpedUnconfirmedFallback(settled);
@@ -3151,11 +3103,6 @@ export class Connection implements IceConnection {
     );
   }
 
-  /**
-   * Whether no pair can succeed now: none is waiting or in progress (a
-   * controlled agent: none succeeded either), no nomination can still select
-   * one, and neither side can add a candidate.
-   */
   private checkListExhausted() {
     if (
       this.nominated ||
@@ -3783,15 +3730,9 @@ export class Connection implements IceConnection {
   }
 
   /**
-   * Whether the check list failed for good, no pair joined since (an
-   * ICE_FAILED read is not stale) and it is still exhausted (a triggered
-   * check of a FAILED pair, RFC 8445 §7.2.1.4, may be running). connect()
-   * fails on it only once the grace (`failureGraceSeconds`, like the RFC 8863 PAC timer)
-   * ended: a peer that starts checking late (its answer was still on the
-   * way when every check of this agent timed out) still connects until then.
-   * A new pair (a peer-reflexive one included) makes the failure stale.
-   * @see packages/ice/tests/ice/check-list-before-candidates-end.test.ts「a peer-reflexive pair formed after the failure still connects」
-   * @see packages/ice/tests/pbt/checkListGrace/checkListGraceProperty.test.ts「fixed: a late check from the peer recovers a check list whose every pair failed」
+   * @see tests/ice/check-list-before-candidates-end.test.ts "%s: a peer-reflexive pair formed after the failure still connects"
+   * @see tests/ice/check-list-before-candidates-end.test.ts "a triggered check still running when the grace ends is waited for"
+   * @see tests/pbt/checkListGrace/checkListGraceProperty.test.ts "fixed: a late check from the peer recovers a check list whose every pair failed"
    */
   private checkListFailedForGood() {
     return (

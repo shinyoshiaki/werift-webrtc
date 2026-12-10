@@ -15,21 +15,12 @@ import {
 } from "../../src";
 import { RTCIceTransport } from "../../src/transport/ice";
 
-/**
- * Shared Arrange for the `iceGatheringCompletion` tests
- * (iceGatheringCompletion.test.ts): local STUN / TURN servers that answer
- * late or never, and peers that record what they trickle.
- */
 
 export const completionTestHost = getHostAddresses(true, false)[0]!;
 
 export { activeResourceCount, delay };
 
-/**
- * A local TURN server reached through a proxy that holds every datagram
- * until `release()` (a TURN allocation that takes as long as the test wants,
- * like the 13–25 s of a slow server). `iceServer` names the proxy.
- */
+/** A local TURN server behind a proxy that holds every datagram until `release()`. */
 export async function createHeldTurnServer() {
   const server = await createLocalTurnServer(completionTestHost);
   const proxy = await createHeldUdpProxy(server.address!);
@@ -50,7 +41,6 @@ export async function createHeldTurnServer() {
   };
 }
 
-/** A STUN server URL whose server never answers (a 701 after `iceStunGatherTimeout`). */
 export async function createSilentStunServer() {
   const silent = await createSilentUdpServer(completionTestHost);
   return {
@@ -59,25 +49,15 @@ export async function createSilentStunServer() {
   };
 }
 
-/** One trickled `icecandidate`: the candidate type, or `null` for end-of-candidates. */
 export type TrickleRecord = {
   type: string | null;
   sdpMid?: string;
   sdpMLineIndex?: number;
   usernameFragment?: string;
   candidate?: string;
-  /** Whether setLocalDescription() had resolved when it fired. */
   afterResolve: boolean;
 };
 
-/**
- * A peer with one IPv4 UDP host socket, no built-in STUN server and
- * `iceGatheringCompletion: "standard"` (unless `config` says otherwise),
- * recording every `icecandidate` (`trickled`), `icecandidateerror`
- * (`errors`) and `onIceGatheringError` (`gatheringErrors`).
- * `markResolved()` flags the following records as fired after
- * setLocalDescription() resolved.
- */
 export function createTricklePeer(
   config: Partial<RTCPeerConnectionConfig> = {},
 ) {
@@ -135,10 +115,7 @@ export function createTricklePeer(
   };
 }
 
-/**
- * Act helper: apply a local offer (one audio transceiver unless the peer
- * already has one) and return how long setLocalDescription() took, in ms.
- */
+/** Returns how long setLocalDescription() took, in ms. */
 export async function applyLocalOffer(
   peer: ReturnType<typeof createTricklePeer>,
 ) {
@@ -150,7 +127,6 @@ export async function applyLocalOffer(
   return Date.now() - started;
 }
 
-/** Candidate types (`host`, `srflx`, `relay`) of the `a=candidate` lines of `sdp`. */
 export function sdpCandidateTypes(sdp: string) {
   return sdp
     .split("\r\n")
@@ -158,12 +134,10 @@ export function sdpCandidateTypes(sdp: string) {
     .map((line) => line.split(" ")[7]);
 }
 
-/** The `a=candidate` lines of `sdp`. */
 export function sdpCandidateLines(sdp: string) {
   return sdp.split("\r\n").filter((line) => line.startsWith("a=candidate:"));
 }
 
-/** The media section of `sdp` whose `a=mid` is `mid`. */
 export function sdpMediaSection(sdp: string, mid: string) {
   return (
     sdp
@@ -173,12 +147,10 @@ export function sdpMediaSection(sdp: string, mid: string) {
   );
 }
 
-/** Whether `sdp` carries `a=end-of-candidates`. */
 export function hasEndOfCandidates(sdp: string) {
   return sdp.split("\r\n").includes("a=end-of-candidates");
 }
 
-/** The `a=ice-ufrag` values of `sdp`. */
 export function sdpUfrags(sdp: string) {
   return sdp
     .split("\r\n")
@@ -186,14 +158,12 @@ export function sdpUfrags(sdp: string) {
     .map((line) => line.slice("a=ice-ufrag:".length));
 }
 
-/** Resolves when `pc.iceGatheringState` is "complete". */
 export async function gatheringComplete(pc: RTCPeerConnection) {
   while (pc.iceGatheringState !== "complete") {
     await pc.iceGatheringStateChange.asPromise();
   }
 }
 
-/** Poll until `condition` holds (rejects after `timeout` ms). */
 export async function waitFor(
   condition: () => boolean,
   message: string,
@@ -206,18 +176,13 @@ export async function waitFor(
   }
 }
 
-/** The first ICE transport of `pc`. */
 export function iceTransportOf(pc: RTCPeerConnection) {
   return (
     pc as unknown as { secureManager: { iceTransports: RTCIceTransport[] } }
   ).secureManager.iceTransports[0]!;
 }
 
-/**
- * Hold the next gathering of `transport`'s ICE agent before it opens a
- * socket (so no host candidate is gathered) until the returned `release()`.
- * setLocalDescription() does not wait for it under `"standard"`.
- */
+/** Holds the next gathering before any socket opens, until the returned `release()`. */
 export function holdGatheringStart(transport: RTCIceTransport) {
   const connection = transport.connection as unknown as {
     gatherCandidates: () => Promise<void>;
@@ -237,10 +202,6 @@ export function holdGatheringStart(transport: RTCIceTransport) {
   return release;
 }
 
-/**
- * Shared Arrange: deliver every candidate `from` trickles to `to`, as a
- * trickle signaling channel would (end-of-candidates is not needed to pair).
- */
 export function trickleTo(from: RTCPeerConnection, to: RTCPeerConnection) {
   from.onIceCandidate.subscribe((candidate) => {
     if (!candidate || to.signalingState === "closed") return;
@@ -250,11 +211,6 @@ export function trickleTo(from: RTCPeerConnection, to: RTCPeerConnection) {
   });
 }
 
-/**
- * Shared Arrange: an offerer and an answerer (both {@link createTricklePeer})
- * that trickle to each other, and a held TURN server only `heldSide` uses.
- * `close()` closes the peers and the server.
- */
 export async function createTricklePair({
   heldSide = "offerer",
   offerer: offererConfig = {},
@@ -288,11 +244,6 @@ export async function createTricklePair({
   };
 }
 
-/**
- * Act helper: one offer/answer exchange of `pair` (a data channel on the
- * offerer), each description sent as soon as setLocalDescription()
- * resolved.
- */
 export async function exchangeTrickle(
   pair: Awaited<ReturnType<typeof createTricklePair>>,
 ) {
@@ -306,15 +257,7 @@ export async function exchangeTrickle(
   await offerer.pc.setRemoteDescription(answerer.pc.localDescription!);
 }
 
-/**
- * Shared Arrange: the new BUNDLE owner transports the next local
- * description of `pc` announces (`takePreparedCandidateTransports`) each
- * report a TURN server's error response (`errorCode`, 401 by default; a 701
- * is "not reached") and, unless `gatheringError` is false, a
- * `gathering-failed` gathering error just before they are announced: while
- * the description still holds their gathering events (pending only, not
- * trickling yet). `statesAtAnnounce` records `pc.iceGatheringState` then.
- */
+/** New BUNDLE owners report a server error (and gathering-failed) just before the next local description announces them. */
 export function failBeforeAnnouncing(
   pc: RTCPeerConnection,
   {
@@ -358,12 +301,6 @@ export function failBeforeAnnouncing(
   return { statesAtAnnounce };
 }
 
-/**
- * Shared Arrange: until `restore()`, the gathering of an ICE transport not
- * in `existing` that starts (a new BUNDLE owner) ends only after
- * `release()`: its host candidates come as usual, then its agent's
- * `gatherCandidates()` waits for the release before it returns.
- */
 export function holdNewTransportsGatheringEnd(existing: RTCIceTransport[]) {
   const gather = RTCIceTransport.prototype.gather;
   let release!: () => void;
@@ -397,10 +334,6 @@ export function holdNewTransportsGatheringEnd(existing: RTCIceTransport[]) {
   };
 }
 
-/**
- * Shared Arrange: `transport` gathers without any STUN / TURN server (its
- * gathering ends at its host candidates), whatever the configuration says.
- */
 export function clearIceServersOf(transport: RTCIceTransport) {
   const connection = transport.connection as unknown as {
     stunServers: unknown[];
@@ -410,11 +343,7 @@ export function clearIceServersOf(transport: RTCIceTransport) {
   connection.turnServers = [];
 }
 
-/**
- * The non-trickle wait of the README's "Trickle ICE" section, as written
- * there: every BUNDLE tag and every m-line outside a BUNDLE group (not
- * rejected) carries a=end-of-candidates.
- */
+/** A copy of `gatheringEnded` in "Trickle ICE" of packages/webrtc/README.md. */
 export function readmeGatheringEnded(sdp: string) {
   const groups = [...sdp.matchAll(/^a=group:BUNDLE (.*)$/gm)].map((group) =>
     group[1].trim().split(/\s+/),
@@ -432,7 +361,6 @@ export function readmeGatheringEnded(sdp: string) {
     });
 }
 
-/** Shared Act: the README's wait loop, bounded by `timeout` ms (rejects when it does not settle). */
 export async function waitLikeReadme(pc: RTCPeerConnection, timeout = 5_000) {
   const deadline = Date.now() + timeout;
   while (!readmeGatheringEnded(pc.localDescription!.sdp)) {

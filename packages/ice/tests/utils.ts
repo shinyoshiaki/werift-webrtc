@@ -1720,11 +1720,7 @@ export async function createSilentUdpServer(host = "127.0.0.1") {
   };
 }
 
-/**
- * Shared Arrange: a UDP peer that answers every Binding request with a 400
- * error response (signed with `password`, the remote password the checking
- * agent was given), so each check to it fails at once instead of timing out.
- */
+/** A UDP peer that answers every Binding request with a 400 error response. */
 export async function createRejectingStunPeer(
   password: string,
   host = "127.0.0.1",
@@ -5109,18 +5105,13 @@ export async function createFaultyTurnTcpServer(
 
 // --- check list failure (check-list-before-candidates-end.test.ts) ---
 
-/**
- * Shared Arrange: an agent with one IPv4 UDP host socket whose STUN server
- * never answers and whose TURN server is reached through a held proxy, so
- * gathering waits for the servers as long as the test wants.
- */
+/** An agent whose STUN server never answers and whose TURN proxy holds its datagrams. */
 export async function createSlowServerAgent({
   turnPassword,
   incomingCheckTimeout,
 }: {
   /** A TURN password other than the server's (its allocation then fails with 401). */
   turnPassword?: string;
-  /** Seconds a failed check list waits for a late check (`IceOptions`). */
   incomingCheckTimeout?: number;
 } = {}) {
   const host = getHostAddresses(true, false)[0]!;
@@ -5151,7 +5142,6 @@ export async function createSlowServerAgent({
   };
 }
 
-/** Shared Arrange: wait until `agent` reported its host candidate. */
 export async function waitForHostCandidate(
   agent: ReturnType<typeof createTestConnection>,
 ) {
@@ -5160,11 +5150,7 @@ export async function waitForHostCandidate(
   );
 }
 
-/**
- * Shared Arrange: `agent` checks only against a peer that rejects every
- * check, so its pairs fail at once; the peer's candidates are complete
- * unless `remoteEnd` is false.
- */
+
 export async function checkAgainstRejectingPeer(
   agent: ReturnType<typeof createTestConnection>,
   host: string,
@@ -5192,10 +5178,7 @@ export async function checkAgainstRejectingPeer(
   return { peer, connecting, settled: () => settled, allPairsFailed };
 }
 
-/**
- * Shared Arrange: `connection` drops every check it receives (a peer behind
- * a NAT before it applied the answer) until `release()`.
- */
+/** Drops every check `connection` receives until `release()` (a peer behind a NAT before it applied the answer). */
 export function dropIncomingChecks(connection: Connection) {
   let dropping = true;
   const protocols = (connection as unknown as { protocols: Protocol[] })
@@ -5214,12 +5197,7 @@ export function dropIncomingChecks(connection: Connection) {
   };
 }
 
-/**
- * Shared Arrange: a controlled full agent `a` with `incomingCheckTimeout`
- * whose checks the controlling `b` drops, both host-only on one IPv4
- * address with each other's credentials and complete candidates; `a` is
- * connecting.
- */
+/** The controlled `a` is connecting while the controlling `b` drops its checks. */
 export async function arrangeLateCheckingPeer(incomingCheckTimeout: number) {
   const host = getHostAddresses(true, false)[0]!;
   const options = {

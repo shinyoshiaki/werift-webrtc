@@ -44,19 +44,9 @@ class ProposalResources {
   readonly owners = new Set<RTCDtlsTransport>();
   /** Pending-only transports whose candidates were already emitted. */
   readonly emittedCandidates = new Set<string>();
-  /**
-   * Pending-only transports emitted while they still gathered
-   * (`iceGatheringCompletion: "standard"`): their later candidates and
-   * gathering events are announced as they come.
-   */
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a rollback and a commit release what a standard offer announced for a new BUNDLE owner" */
   readonly trickling = new Set<string>();
-  /**
-   * Gathering events (`onIceServerReached`, `onGatheringError`,
-   * `onIceCandidateError`) of a pending-only transport while they stay
-   * unannounced (`holdsGatheringEventsOf`), by ICE transport id: a
-   * "standard" description that announces the transport replays them
-   * (`takeHeldGatheringEvents`); otherwise they are dropped with it.
-   */
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a rollback and a commit release what a standard offer announced for a new BUNDLE owner" */
   readonly heldGatheringEvents = new Map<string, (() => void)[]>();
   /** The description the transports were prepared for. */
   preparedFor?: SessionDescription;
@@ -629,12 +619,7 @@ export class NegotiationTransaction {
     );
   }
 
-  /**
-   * Whether the gathering events of `iceTransportId` stay unannounced: a
-   * pending-only transport until its candidates are emitted with the local
-   * description, unless it still trickles after that (see
-   * {@link markTrickling}).
-   */
+  /** @see tests/transport/iceGatheringCompletion.test.ts "gathering events of a new BUNDLE owner transport" */
   holdsGatheringEventsOf(iceTransportId: string) {
     return (
       this.isPendingOnlyTransport(iceTransportId) &&
@@ -642,34 +627,19 @@ export class NegotiationTransaction {
     );
   }
 
-  /**
-   * A pending-only transport whose candidates were emitted while it still
-   * gathers: its later candidates and end-of-candidates are announced live.
-   * @see tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner transport trickles"
-   */
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner transport trickles" */
   markTrickling(transport: RTCDtlsTransport) {
     this.resources.trickling.add(transport.iceTransport.id);
   }
 
-  /**
-   * The ICE transports of the pending-only transports whose gathering
-   * events are announced (`markTrickling`): new BUNDLE owners a
-   * "standard" description announced. The connection's ICE transports
-   * (and its aggregate `iceGatheringState`) do not include them until the
-   * answer commits them.
-   */
+  /** @see tests/transport/iceGatheringCompletion.test.ts "iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end" */
   announcedPendingOnlyIceTransports() {
     return [...this.resources.pendingOnly]
       .map((transport) => transport.iceTransport)
       .filter(({ id }) => this.resources.trickling.has(id));
   }
 
-  /**
-   * The ICE transports of the pending-only transports whose candidates are
-   * or are about to be announced: those announced while they gather
-   * (`markTrickling`) and those the current description has not emitted
-   * yet (`takePreparedCandidateTransports` takes them next). Not closed.
-   */
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner that gathers longer than the others ends the candidates once" */
   announcingPendingOnlyIceTransports() {
     const { pendingOnly, trickling, emittedCandidates } = this.resources;
     return [...pendingOnly]
@@ -682,11 +652,7 @@ export class NegotiationTransaction {
       .filter((iceTransport) => iceTransport.state !== "closed");
   }
 
-  /**
-   * Keep `replay` (a gathering event of `iceTransportId`) while the
-   * transport's gathering events stay unannounced; false when they are
-   * announced now (the caller handles the event itself).
-   */
+  /** @see tests/transport/iceGatheringCompletion.test.ts "gathering events of a new BUNDLE owner transport" */
   holdGatheringEvent(iceTransportId: string, replay: () => void) {
     if (!this.holdsGatheringEventsOf(iceTransportId)) return false;
     const held = this.resources.heldGatheringEvents;
@@ -696,11 +662,7 @@ export class NegotiationTransaction {
     return true;
   }
 
-  /**
-   * The gathering events held for `iceTransportId` so far, in order; they
-   * are no longer held.
-   * @see tests/transport/iceGatheringCompletion.test.ts "gathering events of a new BUNDLE owner transport"
-   */
+  /** @see tests/transport/iceGatheringCompletion.test.ts "gathering events of a new BUNDLE owner transport" */
   takeHeldGatheringEvents(iceTransportId: string) {
     const held = this.resources.heldGatheringEvents;
     const events = held.get(iceTransportId) ?? [];

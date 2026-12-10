@@ -148,20 +148,10 @@ an error response): called with the URLs naming it.
 
 > **gather**(`__namedParameters?`): `Promise`\<`void`\>
 
-Start gathering the current generation's candidates (once; a later call
-joins the running gathering).
-
-- `until: "complete"` (default): resolves when the representative
-  sockets' server-reflexive queries and the TURN allocations settled
-  (the historical `setLocalDescription()` wait), and rejects when the
-  gathering failed. A call while a gathering that a `"start"` call
-  started still runs joins it (resolves when it settles, never rejects);
-  otherwise it resolves at once.
-- `until: "start"`: resolves once the gathering started
-  (`gatheringState` is `"gathering"`), without waiting for any
-  candidate (W3C webrtc-pc: they trickle, then end-of-candidates and
-  `"complete"`). It never rejects: a failure is reported through
-  `onGatheringError` / `onIceCandidateError`.
+Gather the current generation's candidates once. `until: "complete"`
+(default) waits for the TURN allocations and the representative
+server-reflexive queries; `until: "start"` resolves once the gathering
+started and never rejects.
 
 #### Parameters
 
@@ -174,6 +164,13 @@ joins the running gathering).
 #### Returns
 
 `Promise`\<`void`\>
+
+#### See
+
+ - tests/transport/iceGatheringCompletion.test.ts "gather() until start resolves once the gathering started and never rejects"
+ - tests/transport/iceGatheringCompletion.test.ts "gather() until complete joins a gathering a start call began"
+ - tests/transport/iceGatheringCompletion.test.ts "gather() until complete rejects when the gathering it starts fails"
+ - tests/transport/iceGatheringCompletion.test.ts "gather() on a gathering that already ended resolves at once"
 
 ***
 

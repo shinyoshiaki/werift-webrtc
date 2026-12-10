@@ -207,8 +207,7 @@ export async function receivesRtpWithin(
  */
 export async function arrangePolyfilledProducer() {
   const uninstall = installTestPolyfill([]);
-  // connectPeerConnections exchanges complete descriptions without trickling,
-  // so the polyfill default "standard" is overridden with "blocking".
+  // connectPeerConnections は trickle しない
   const config = {
     iceServers: [],
     iceUseDefaultStunServer: false,

@@ -250,6 +250,27 @@ heapVerdict の property は、`detectTailGrowth` が短い系列で線形の傾
 | heapVerdict | (c) が codeHeapUsed を読む | 97 件失敗 |
 | checkListGrace | 猶予を 0 にする | 9 件すべて失敗 |
 
+## 5.7 コードコメントのテストへの置き換え（2026-12-10）
+
+このチケットで足した `src` / `tools` のコメント（JSDoc を含む）は 483 行から 156 行に減った。残りのうち 79 行はテストへのリンク（`tests/... "タイトル"`。`packages/webrtc/tests/sourceTestLinks.test.ts` が実在を確かめる）。それ以外は JSDoc の区切りと、公開 API の短い説明（`PeerConfig.iceGatheringCompletion` などの詳しい挙動は README の Trickle ICE 節に任せた）。test helper、examples、`tests/pbt/suites.ts` のコメントも、名前と README で足りるものを削った。
+
+対応するテストがなかった主張には、テストを足した。いずれも、実装を壊すと失敗することを確かめた。
+
+| 追加したテスト | 主張 | 壊した箇所 |
+| --- | --- | --- |
+| "a state-change handler that closes the connection fires no end-of-candidates" | 状態変化の handler が接続を閉じたら `null` を出さない | `!this.isClosed` を外す |
+| "gather() until start resolves once the gathering started and never rejects" | start は始まった時点で resolve し、失敗は gathering-failed で届く | start も完了を待つ |
+| "gather() until complete joins a gathering a start call began" | complete は start が始めた gathering の終わりを待つ | 合流をやめる |
+| "gather() until complete rejects when the gathering it starts fails" | 自分で始めた complete は失敗で reject する | — |
+| "gather() on a gathering that already ended resolves at once" | 終わった gathering をやり直さない | 状態の確認を外す |
+| `packages/ice` "a triggered check still running when the grace ends is waited for" | 猶予の終わりに進行中の triggered check があれば、その結果を待つ | 猶予の終わりで無条件に失敗する |
+| "a rollback and a commit release what a standard offer announced for a new BUNDLE owner" | rollback と commit で `trickling` / `heldGatheringEvents` が空になる（leak の scene はテンプレートのタイトルのため、リンクできる個別テストを置いた） | snapshot の復元で `trickling` を戻さない |
+| examples e2e `remotePlayer.test.ts` の Assert | `remote_player/server.ts` の offer は candidate を含む（`"blocking"` でも他の interface の srflx が残ると `a=end-of-candidates` は付かないので、それは確かめない） | — |
+
+検証（HEAD `21f19f750` に未コミットの変更を当てた作業ツリー、CI キュー）：`npm run type`、`npm run build` は成功。`packages/webrtc` の `npm test`（5668 件、`sourceTestLinks.test.ts` を含む）、`packages/ice` の `npm test`（3346 件）、`npm run examples:e2e`（72 件）が合格した。`pbt:deep` の `gatheringEnd` / `gatheringConfig`（各 300 seed）と `npm run wpt`（REGRESSION 0）は、この修正の 1 回目の実行で合格している。
+
+使われていなかった処理を 1 つ外した。SLD が gathering 中の transport を告知するときにモードを上書きする処理で、上書きする値はいつも同じだった（新しい owner は同じ SLD の中で集め始め、`createAnswer()` の owner は告知の前に集め終わるため）。
+
 ## 6. 現在の状態（2026-12-08）
 
 ### 実装済み

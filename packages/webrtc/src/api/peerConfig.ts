@@ -133,99 +133,43 @@ export interface PeerConfig {
   iceTcpPassive: boolean;
   /**
    * Seconds to wait for server-reflexive candidates while gathering.
-   * Defaults to 5 when undefined. With `iceGatheringCompletion: "blocking"`
-   * (the default), `setLocalDescription()` waits for it only on the wildcard
-   * and default-route sockets (see `iceInterfaceAddresses`); with
-   * `"standard"` it does not wait for it at all.
+   * Defaults to 5 when undefined. `setLocalDescription()` waits for it only
+   * on the wildcard and default-route sockets (see `iceInterfaceAddresses`),
+   * and only with `iceGatheringCompletion: "blocking"`.
    */
   iceStunGatherTimeout: number | undefined;
   /**
    * Seconds to wait for a TURN TCP/TLS connection to be established.
-   * Defaults to 8 when undefined. With `iceGatheringCompletion: "blocking"`
-   * (the default), `setLocalDescription()` waits for every TURN allocation.
+   * Defaults to 8 when undefined.
    */
   iceTurnConnectTimeout: number | undefined;
   /**
    * Whether `setLocalDescription()` waits for ICE candidate gathering. A
-   * compatibility option (see {@link CompatibilityOptionValues}): read when
-   * each `setLocalDescription()` call starts, so `setConfiguration()` changes
-   * it from the next call on; another value is a `TypeError`.
-   * `compatibility: "standard"` sets it to `"standard"` when it is not given
-   * (and so does `werift/polyfill`).
+   * compatibility option: `compatibility: "standard"` (and so
+   * `werift/polyfill`) sets `"standard"` unless it is given;
+   * `setConfiguration()` changes it from the next `setLocalDescription()`.
    *
-   * - `"blocking"` (default, werift's own behavior): it resolves once
-   *   gathering is done: the host candidates, every TURN allocation and the
-   *   server-reflexive queries of the representative sockets (see
-   *   `iceInterfaceAddresses` and the timeouts above). The local description
-   *   then carries those candidates and, unless other interfaces'
-   *   server-reflexive queries still run, `a=end-of-candidates`; each
-   *   transport's end-of-candidates (`candidate: null`) fires before it
-   *   resolves, unless other interfaces' server-reflexive queries still run:
-   *   then that transport's late candidates and its `null` follow the
-   *   resolve (as before this option existed).
-   * - `"standard"`: W3C webrtc-pc / Trickle ICE (RFC 8838), as browsers do.
-   *   It resolves once the description is applied and gathering started,
-   *   without waiting for any candidate. The ICE credentials, DTLS
-   *   fingerprint / setup, m-lines, MIDs and BUNDLE group of the local
-   *   description are final; its candidates are those already gathered
-   *   (none on a first offer / answer), without `a=end-of-candidates`, and
-   *   `iceGatheringState` is `"gathering"`. Every candidate (host,
-   *   server-reflexive, relay) follows through `onicecandidate` /
-   *   `icecandidate` / `onIceCandidate` and is added to
-   *   `pendingLocalDescription` / `currentLocalDescription` as it arrives
-   *   (W3C "surface the candidate"); end-of-candidates (`candidate: null`)
-   *   comes once, after the last candidate of every ICE transport that
-   *   gathers, when `iceGatheringState` no longer reads `"gathering"`
-   *   (`"complete"`, or `"new"` when a transport added meanwhile, e.g. by
-   *   `addTransceiver()` without BUNDLE, has not gathered yet: it gathers
-   *   with the next description), after that gathering's
-   *   701s and its `icegatheringstatechange` (the W3C order; a peer takes a
-   *   `null` without `sdpMid` as the end of every m-line). Each m-line gets
-   *   its `a=end-of-candidates` when its own transport ends. A `"blocking"`
-   *   transport that ends while a `"standard"` gathering still trickles (the
-   *   mode was changed in between) holds its `null` for that gathering too.
-   *   An ICE restart (`restartIce()`, `createOffer({ iceRestart: true })`, a
-   *   remote restart) replaces the gathering it interrupts without announcing
-   *   its end; the restart's own gathering ends with its own `null`.
-   *   Gathering failures are reported through `icecandidateerror` and
-   *   `onIceGatheringError`, never as a rejection, also those of a new
-   *   BUNDLE owner transport from before the description announced it.
-   *   Such a transport gathers outside the aggregate `iceGatheringState`
-   *   until the answer (the state can read `"complete"` while it still
-   *   gathers). A 701 it recorded is judged with the aggregate gathering:
-   *   when the owner's own gathering ends after the aggregate one, then,
-   *   before the owner's end-of-candidates; when the aggregate gathering had
-   *   already ended at the announcement, at the announcement (the owner may
-   *   still be gathering then; it reports the 701 only once its server
-   *   failed for every socket). A new BUNDLE owner still gathering also
-   *   holds back the end-of-candidates `null`. An answer starts connectivity checks at
-   *   once; candidates that arrive later are paired as they come, and
-   *   `iceConnectionState` becomes `"failed"` once every pair failed,
-   *   neither side can add a candidate and the grace for a late check from
-   *   the peer (`iceIncomingCheckTimeout`) ended.
+   * - `"blocking"` (default): resolves once the host candidates, every TURN
+   *   allocation and the representative server-reflexive queries are done;
+   *   the description carries them.
+   * - `"standard"` (W3C webrtc-pc / RFC 8838, as browsers): resolves once
+   *   the description is applied, before any candidate. Every candidate
+   *   trickles through `icecandidate` and is added to the local
+   *   description; the end-of-candidates `null` comes once, last. Gathering
+   *   failures are events, never a rejection.
    *
-   * Validation errors still reject `setLocalDescription()` in both modes.
-   * The timeouts and servers are not changed: a slow TURN server is still
-   * waited for, only not by `setLocalDescription()`. A peer that cannot
-   * trickle waits until every BUNDLE tag and every m-line outside a BUNDLE
-   * group of `localDescription` carries `a=end-of-candidates` (re-checked on
-   * each `icecandidate`; see "Trickle ICE" in the README) and sends it then:
-   * the `null` alone does not come on a renegotiation that starts no
-   * gathering, and `iceGatheringState` `"complete"` does not wait for a new
-   * BUNDLE owner of a renegotiated offer; an
-   * application that sends `localDescription` right after
-   * `setLocalDescription()` without trickling needs `"blocking"`. `createAnswer()` still gathers a new
-   * BUNDLE owner transport a renegotiation needs before it returns (it is
-   * part of the answer it creates).
+   * A peer that cannot trickle uses `"blocking"` or the wait in "Trickle
+   * ICE" of the README.
+   * @see tests/iceGatheringCompletion/acceptance.test.ts "(blocking, the default) 2.1: setLocalDescription() still waits for the TURN allocation"
    * @see tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
-   * @see tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
-   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s while it gathers: end-of-candidates still comes once"
-   * @see tests/transport/iceGatheringCompletion.test.ts "the README's non-trickle wait settles with bundleCandidates %s: first offer, renegotiation without a gathering, new BUNDLE owner"
-   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s with an end-of-candidates held: the replaced gathering announces none"
-   * @see tests/transport/iceGatheringCompletion.test.ts "iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end"
+   * @see tests/transport/iceGatheringCompletion.test.ts "trickled candidates are added to localDescription"
    * @see tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
-   * @see tests/transport/iceGatheringCompletion.test.ts "a blocking transport that ends first does not end the candidates of a standard gathering"
+   * @see tests/transport/iceGatheringCompletion.test.ts "a TURN authentication failure is an icecandidateerror, not a rejection"
+   * @see tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
    * @see tests/transport/iceGatheringCompletion.test.ts "compatibility: standard sets standard unless iceGatheringCompletion is given"
+   * @see tests/transport/iceGatheringCompletion.test.ts "the README's non-trickle wait settles with bundleCandidates %s: first offer, renegotiation without a gathering, new BUNDLE owner"
+   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s while it gathers: end-of-candidates still comes once"
+   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s with an end-of-candidates held: the replaced gathering announces none"
    */
   iceGatheringCompletion: IceGatheringCompletion;
   /**
@@ -236,14 +180,10 @@ export interface PeerConfig {
    * ICE transport fails. With `iceLite`, which sends no checks, ICE waits the
    * same time whenever it has no candidate pair, also while it still
    * gathers. The deadline is fixed when the wait begins; once gathering ended
-   * without a socket that could receive a check, ICE fails at once. The
-   * same time, counted from the start of the checks, bounds how long ICE
-   * waits for a late check from the peer after every candidate pair failed
-   * and both sides ended their candidates (the part of the RFC 8863 PAC
-   * timer, which RFC 8863 recommends to be 39.5 s; this default stays 30):
-   * such a check
-   * still connects until then, and ICE fails once it passed. Defaults to 30
-   * when undefined; 0 fails at once.
+   * without a socket that could receive a check, ICE fails at once. It also
+   * bounds, from the start of the checks, the wait for a late check after
+   * every candidate pair failed (in the role of the RFC 8863 PAC timer).
+   * Defaults to 30 when undefined; 0 fails at once.
    */
   iceIncomingCheckTimeout: number | undefined;
   /**
@@ -572,7 +512,7 @@ export interface PeerConfig {
   compatibility: CompatibilityPreset | undefined;
 }
 
-/** How long `setLocalDescription()` waits for ICE gathering. See {@link PeerConfig.iceGatheringCompletion}. */
+/** See {@link PeerConfig.iceGatheringCompletion}. */
 export type IceGatheringCompletion =
   CompatibilityOptionValue<"iceGatheringCompletion">;
 export const IceGatheringCompletionModes: readonly IceGatheringCompletion[] =
@@ -621,7 +561,7 @@ const CHANGEABLE_COMPATIBILITY_OPTIONS: readonly CompatibilityOption[] = [
   "keyFrameRequestRouting",
   // channels created afterwards take the new value
   "dataChannelBinaryType",
-  // read when each setLocalDescription() starts
+  // テスト: tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
   "iceGatheringCompletion",
 ];
 

@@ -33,11 +33,7 @@
             await new Promise((r) => (socket.onopen = r));
             console.log("open websocket");
 
-            // The offerer (iceGatheringCompletion: "standard") sends its
-            // offer before any candidate and trickles every candidate right
-            // after, maybe while getUserMedia() still waits
-            // for the camera permission: one handler from the start keeps
-            // every candidate until the offer is applied.
+            // Candidates can arrive before the offer is applied (see "Trickle ICE" in packages/webrtc/README.md).
             let peer;
             let remoteDescriptionSet = false;
             const pendingCandidates = [];
@@ -87,7 +83,6 @@
               .forEach((track) => peer.addTrack(track, localStream));
 
             await peer.setRemoteDescription(offer);
-            // The candidates that came before the offer was applied.
             remoteDescriptionSet = true;
             for (const candidate of pendingCandidates.splice(0)) {
               await peer.addIceCandidate(candidate);

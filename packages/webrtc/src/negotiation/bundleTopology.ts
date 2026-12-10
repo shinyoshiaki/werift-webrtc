@@ -146,11 +146,7 @@ export class BundleTopology {
   async stageLocalOffer(
     offer: SessionDescription,
     assigned: ReadonlyMap<string, RTCDtlsTransport> = new Map(),
-    /**
-     * How far a new owner transport is gathered first: `"start"` under
-     * `iceGatheringCompletion: "standard"` (its candidates trickle once the
-     * offer is applied).
-     */
+    /** @see tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner transport trickles" */
     gatherUntil: GatherUntil = "complete",
   ) {
     const currentByMid = this.liveTransportByMid();

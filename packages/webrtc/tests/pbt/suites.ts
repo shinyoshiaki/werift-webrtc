@@ -62,22 +62,15 @@ import type { DeepSearchConfig } from "../../../pbt/src";
 const bytes = String.raw`-?\d+(?:\.\d+)? (?:B|KiB|MiB)`;
 const slope = String.raw`slope ${bytes}/cycle \(R²=-?\d+\.\d+\) exceeds ${bytes}/cycle`;
 const margin = String.raw`final median ${bytes} exceeds baseline ${bytes} \+ margin ${bytes}`;
-/** The reason of `detectTailGrowth` (tests/memleak). */
 const tailGrowth = String.raw`grew ${bytes}/cycle over the last \d+ cycles, more than ${bytes}/cycle`;
-/** The prefix of verdict (a) before its `detectLeak` reason; a revision from before the split judged heapUsed without one. */
 const RETAINED = "retainedHeapUsed: ";
-/** The prefixes of verdicts (b) and (c) before their `detectTailGrowth` reason. */
 const TAIL = ["codeHeapUsed: ", "heapUsed: "] as const;
 
 /**
- * The whole message of a P3 heap verdict without
- * `STATISTICAL_FAILURE_MARKER` (`DeepShard.statisticalVerdict`): the cycle's
- * templates, then either (a) `retainedHeapUsed: ` and a reason of
- * `detectLeak` (tests/memleak), or (b) `codeHeapUsed: ` / (c) `heapUsed: `
- * and the reason of `detectTailGrowth`, and `toBe(false)`. A marked failure of this revision is
- * statistical only when the rest matches it, and a `--baseline` revision from
- * before the marker fails (a) in this form without the marker; one from
- * before the split judged heapUsed and writes the reason without a prefix.
+ * The message of a P3 heap verdict without `STATISTICAL_FAILURE_MARKER`
+ * (`DeepShard.statisticalVerdict`).
+ * @see tests/pbt/suites.test.ts "the split verdict $name is statistical and its excess grows with the leak"
+ * @see tests/pbt/suites.test.ts "another assertion of the heap test does not match"
  */
 export const HEAP_VERDICT = new RegExp(
   String.raw`^\[.*\]: (?:(?:${RETAINED})?(?:${slope}(?: and ${margin})?|${margin})|(?:${TAIL.join("|")})${tailGrowth}): expected true to be false // Object\.is equality$`,
@@ -89,13 +82,11 @@ const toBytes = (value: string, name: string) =>
 const amount = String.raw`(-?\d+(?:\.\d+)?) (B|KiB|MiB)`;
 
 /**
- * How far a heap verdict (`HEAP_VERDICT`) went past its thresholds, in bytes
- * (`DeepShard.statisticalExcess`): for (a), the slope over its threshold and
- * the final median over baseline + margin, for each check the reason names;
- * for (b) and (c), the slope over the last third over its threshold. A `--baseline` failure
- * of the same verdict hides this one only when none is smaller there.
- * Undefined for a message that is neither (`statisticalExcess` turns it into
- * `NaN`, which is never hidden).
+ * How far a heap verdict went past its thresholds, in bytes
+ * (`DeepShard.statisticalExcess`).
+ * @see tests/pbt/suites.test.ts "the excess is in bytes over each threshold"
+ * @see tests/pbt/suites.test.ts "the excess of the %s tail verdict is its slope over the threshold"
+ * @see tests/pbt/suites.test.ts "an excess that cannot be read is NaN and stays confirmed: %s"
  */
 export function heapVerdictExcess(message: string) {
   const verdict = message.match(/^\[.*?\]: ((?:retainedH|codeH|h)eapUsed: )?/);

@@ -8,11 +8,9 @@ import { createLocalPeerConnection } from "../../utils";
 
 /**
  * Shared Arrange of the offer munging and track event order cases: werift's
- * default configuration and `compatibility: "standard"` (the preset
- * `werift/polyfill` uses), so each case runs under both. The cases exchange
- * complete descriptions without trickling, so the preset runs with
- * `iceGatheringCompletion: "blocking"`: this is not the polyfill default
- * itself (which gathers in `"standard"` mode), only its other options.
+ * default configuration and `compatibility: "standard"` with
+ * `iceGatheringCompletion: "blocking"` (the cases exchange complete
+ * descriptions without trickling).
  */
 export const CONFIGURATIONS = [
   { name: "default", config: {} },

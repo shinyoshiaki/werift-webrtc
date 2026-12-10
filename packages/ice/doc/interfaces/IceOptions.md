@@ -97,16 +97,13 @@ time runs out. An ICE-lite agent, which sends no checks, waits the same
 time whenever it has no candidate pair, also while it still gathers. The
 deadline is fixed when the wait begins; once the local gathering ended
 without a socket that could receive a check, `connect()` fails at once.
-
-The same time, counted from the start of `connect()`, bounds how long a
-check list whose every pair failed after both sides ended their
-candidates waits for a late check from the peer (the part of the RFC 8863
-PAC timer, which RFC 8863 recommends to be 39.5 s with its default
-transaction values, while this default stays 30; a
-peer whose answer was still on the way when every check timed out): a
-triggered check of a failed pair, or a new peer-reflexive pair, still
-connects until then, and `connect()` fails once it passed.
+It also bounds, from the start of `connect()`, the wait for a late check
+after every pair failed (in the role of the RFC 8863 PAC timer).
 Defaults to 30; 0 fails at once.
+
+#### See
+
+tests/pbt/checkListGrace/checkListGraceProperty.test.ts "猶予の内に相手が check を始めれば接続し、猶予の後か始めなければ猶予の後に失敗する"
 
 ***
 

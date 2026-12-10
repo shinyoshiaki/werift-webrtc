@@ -470,7 +470,7 @@ Signal the candidates an ICE restart committed by a local answer gathered.
 
 > **gather**(`options?`): `Promise`\<`void`\>
 
-Gather the current generation's candidates (see [RTCIceGatherer.gather](RTCIceGatherer.md#gather)).
+See [RTCIceGatherer.gather](RTCIceGatherer.md#gather).
 
 #### Parameters
 

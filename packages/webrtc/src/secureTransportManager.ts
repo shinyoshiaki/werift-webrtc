@@ -835,18 +835,8 @@ export class SecureTransportManager {
   }
 
   /**
-   * Gather every live ICE transport that has not started yet.
-   *
-   * `until: "complete"` waits as `setLocalDescription()` always did (the
-   * representative server-reflexive queries and the TURN allocations).
-   * `until: "start"` (`iceGatheringCompletion: "standard"`) only starts
-   * the gatherings; they keep running on each transport's
-   * gatherer (which logs its failure; the gathering events report it) and
-   * trickles. A transport that is already gathering for the current
-   * generation (started by a previous `"standard"` operation) is joined: a
-   * `"complete"` caller waits for it to settle too, a `"start"` caller does
-   * not wait.
    * @see tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
+   * @see tests/transport/iceGatheringCompletion.test.ts "blocking after a standard setLocalDescription() waits for the gathering still running"
    */
   async gatherCandidates(until: GatherUntil = "complete") {
     // Partial BUNDLE topology can have an established owner and newly added transports.
@@ -858,7 +848,6 @@ export class SecureTransportManager {
           iceTransport.gatheringState === "gathering"),
     );
     if (until === "start") {
-      // gather({ until: "start" }) never rejects.
       await Promise.all(
         transports.map((iceTransport) =>
           iceTransport.gather({ until: "start" }),

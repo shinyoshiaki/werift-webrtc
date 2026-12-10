@@ -245,10 +245,8 @@ export class RTCIceTransport {
   });
   readonly onNegotiationNeeded = new Event<[]>();
   /**
-   * An ICE restart is about to reset the gatherer to "new" (its gathering is
-   * replaced): fired before the gathering state changes, so the connection
-   * drops the end-of-candidates it held for the replaced gathering before
-   * the aggregate state is updated.
+   * Fired by an ICE restart before the gatherer goes back to "new".
+   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s with an end-of-candidates held: the replaced gathering announces none"
    * @internal
    */
   readonly onGatheringReset = new Event<[]>();
@@ -751,7 +749,7 @@ export class RTCIceTransport {
     }
   }
 
-  /** Gather the current generation's candidates (see {@link RTCIceGatherer.gather}). */
+  /** See {@link RTCIceGatherer.gather}. */
   gather(options: { until?: GatherUntil } = {}) {
     return this.iceGather.gather(options);
   }
@@ -1039,10 +1037,7 @@ export type RTCIceConnectionState = (typeof IceTransportStates)[number];
 export const IceGathererStates = ["new", "gathering", "complete"] as const;
 export type IceGathererState = (typeof IceGathererStates)[number];
 
-/**
- * How far {@link RTCIceGatherer.gather} waits: only for the gathering to start
- * (its candidates trickle) or for the gathering's server work too.
- */
+/** How far {@link RTCIceGatherer.gather} waits. */
 export type GatherUntil = "start" | "complete";
 
 /**
@@ -1094,7 +1089,6 @@ export class RTCIceGatherer {
   onGatheringError: (details: IceGatheringErrorDetails) => void = () => {};
   gatheringState: IceGathererState = "new";
   readonly connection: IceConnection;
-  /** The gathering a `gather({ until: "start" })` call started. */
   private running?: {
     generation: number;
     settled: Promise<void>;
@@ -1180,27 +1174,18 @@ export class RTCIceGatherer {
   }
 
   /**
-   * Start gathering the current generation's candidates (once; a later call
-   * joins the running gathering).
-   *
-   * - `until: "complete"` (default): resolves when the representative
-   *   sockets' server-reflexive queries and the TURN allocations settled
-   *   (the historical `setLocalDescription()` wait), and rejects when the
-   *   gathering failed. A call while a gathering that a `"start"` call
-   *   started still runs joins it (resolves when it settles, never rejects);
-   *   otherwise it resolves at once.
-   * - `until: "start"`: resolves once the gathering started
-   *   (`gatheringState` is `"gathering"`), without waiting for any
-   *   candidate (W3C webrtc-pc: they trickle, then end-of-candidates and
-   *   `"complete"`). It never rejects: a failure is reported through
-   *   `onGatheringError` / `onIceCandidateError`.
+   * Gather the current generation's candidates once. `until: "complete"`
+   * (default) waits for the TURN allocations and the representative
+   * server-reflexive queries; `until: "start"` resolves once the gathering
+   * started and never rejects.
+   * @see tests/transport/iceGatheringCompletion.test.ts "gather() until start resolves once the gathering started and never rejects"
+   * @see tests/transport/iceGatheringCompletion.test.ts "gather() until complete joins a gathering a start call began"
+   * @see tests/transport/iceGatheringCompletion.test.ts "gather() until complete rejects when the gathering it starts fails"
+   * @see tests/transport/iceGatheringCompletion.test.ts "gather() on a gathering that already ended resolves at once"
    */
   gather({ until = "complete" }: { until?: GatherUntil } = {}): Promise<void> {
     if (this.gatheringState !== "new") {
       const running = this.running;
-      // A "complete" call joins the end of a gathering a "start" call began
-      // (a blocking call must not return before the servers settled; a
-      // failure is reported through the gathering events).
       if (
         until === "complete" &&
         running &&
@@ -1213,8 +1198,6 @@ export class RTCIceGatherer {
     const generation = this.connection.generation;
     const done = this.gatherGeneration();
     if (until === "complete") return done;
-    // A caller that does not wait leaves the gathering running: its failure
-    // is reported through the gathering events, never unhandled.
     const settled = done.then(
       () => {},
       (error) => log("gathering failed", error),
@@ -1272,12 +1255,6 @@ export class RTCIceGatherer {
       complete();
       return;
     }
-    // The representative sockets are done, so the description need not
-    // wait; the other sockets' server-reflexive candidates trickle and
-    // end-of-candidates follows them.
-    // A transport closed meanwhile (stopped, or discarded by a rollback)
-    // ends its gathering as above, so a pending end-of-candidates that
-    // waited for it is decided again.
     // テスト: tests/transport/iceGatheringCompletion.test.ts "a transport closed while its other sockets still gather ends its gathering"
     void this.connection
       .waitForLocalCandidatesEnd()

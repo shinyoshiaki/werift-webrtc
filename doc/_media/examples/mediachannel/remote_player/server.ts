@@ -7,10 +7,7 @@ import {
 } from "../../../packages/webrtc/src/nonstandard";
 import { installPolyfill } from "../../../packages/webrtc/src/polyfill";
 
-// Once per process. The sample sends the complete offer without trickling
-// its candidates, so setLocalDescription() waits for the gathering
-// ("blocking"; the polyfill default "standard" would send an offer without
-// candidates, which a browser behind a NAT could not reach).
+// Once per process. "blocking": the offer is sent complete, without trickling.
 const uninstall = installPolyfill({
   mediaRegister: [],
   peerConnectionConfig: { iceGatheringCompletion: "blocking" },
