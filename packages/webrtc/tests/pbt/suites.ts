@@ -12,6 +12,10 @@
  *             `--heap-seeds` (default 4) seeds
  *   gatheringEnd tests/pbt/gatheringEnd/gatheringEndProperty.test.ts, 300 seeds x 8 steps
  *             (end-of-candidates of `iceGatheringCompletion: "standard"`)
+ *   gatheringConfig tests/pbt/gatheringConfig/gatheringConfigProperty.test.ts,
+ *             300 seeds x 8 steps (`iceGatheringCompletion` values, preset, setConfiguration)
+ *   heapVerdict tests/pbt/heapVerdict/heapVerdictProperty.test.ts, 300 seeds
+ *             (the P3 heap verdicts on synthetic series)
  * Media suites (not in the default list; pass them with `--suite`):
  *   twcc      tests/pbt/twcc/twccProperty.test.ts, 300 seeds x 3000 steps
  *   bwe       tests/pbt/bwe/bweProperty.test.ts, 300 seeds x 3 phases
@@ -125,7 +129,15 @@ export function heapVerdictExcess(message: string) {
 }
 
 const config: DeepSearchConfig = {
-  defaultSuites: ["fuzz", "scenario", "model", "leak", "gatheringEnd"],
+  defaultSuites: [
+    "fuzz",
+    "scenario",
+    "model",
+    "leak",
+    "gatheringEnd",
+    "gatheringConfig",
+    "heapVerdict",
+  ],
   env: {
     WERIFT_NEGOTIATION_MODEL_SHRINK: "0",
     WERIFT_NEGOTIATION_LEAK_SHRINK: "0",
@@ -250,6 +262,14 @@ const config: DeepSearchConfig = {
     gatheringEnd: {
       file: "tests/pbt/gatheringEnd/gatheringEndProperty.test.ts",
       prefix: "WERIFT_GATHERING_END",
+    },
+    gatheringConfig: {
+      file: "tests/pbt/gatheringConfig/gatheringConfigProperty.test.ts",
+      prefix: "WERIFT_GATHERING_CONFIG",
+    },
+    heapVerdict: {
+      file: "tests/pbt/heapVerdict/heapVerdictProperty.test.ts",
+      prefix: "WERIFT_HEAP_VERDICT",
     },
     sender: {
       file: "tests/pbt/sender/senderProperty.test.ts",

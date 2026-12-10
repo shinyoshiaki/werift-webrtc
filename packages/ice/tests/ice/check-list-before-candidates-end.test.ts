@@ -101,30 +101,6 @@ describe("Connection.waitForLocalCandidatesEnd", () => {
 });
 
 describe("a check list that failed before the peer started checking", () => {
-  test("a late check from the peer recovers a check list whose every pair failed", async () => {
-    // Arrange: b が a の check を捨てる間に a が connect する
-    const peer = await arrangeLateCheckingPeer(10);
-    try {
-      // Act: a の全 pair が check timeout で失敗し、両側の candidate も尽きるまで待つ
-      await waitUntil(peer.allPairsFailed);
-      await delay(300);
-
-      // Assert: 猶予の間は connect() を失敗にしない
-      expect(peer.settled()).toBe(false);
-      expect(peer.a.state).not.toBe("failed");
-
-      // Act: b が answer を適用したとして check を始める (既知の pair と同じアドレスから届く)
-      peer.drop.release();
-      await peer.b.connect();
-
-      // Assert: 失敗した pair への triggered check で a も接続する
-      await expect(peer.connecting).resolves.toBeUndefined();
-      expect(peer.a.state).toBe("connected");
-    } finally {
-      await peer.close();
-    }
-  }, 30_000);
-
   test.each([
     ["30 days", 30 * 24 * 60 * 60],
     ["Infinity", Number.POSITIVE_INFINITY],
@@ -147,25 +123,6 @@ describe("a check list that failed before the peer started checking", () => {
     },
     30_000,
   );
-
-  test("connect() rejects once the grace ends when the peer never checks", async () => {
-    // Arrange: b が a の check を捨て続ける。猶予は 3 秒
-    const peer = await arrangeLateCheckingPeer(3);
-    try {
-      // Act: 全 pair が失敗するまで待つ
-      await waitUntil(peer.allPairsFailed);
-
-      // Assert: 全 pair の失敗だけでは connect() はまだ失敗しない
-      expect(peer.settled()).toBe(false);
-
-      // Act / Assert: 猶予 (connect() から 3 秒) が過ぎたところで reject し、failed になる
-      await expect(peer.connecting).rejects.toThrow("ICE negotiation failed");
-      expect(Date.now() - peer.startedAt).toBeGreaterThanOrEqual(2_900);
-      expect(peer.a.state).toBe("failed");
-    } finally {
-      await peer.close();
-    }
-  }, 30_000);
 });
 
 describe("a check list that failed before the candidates ended", () => {

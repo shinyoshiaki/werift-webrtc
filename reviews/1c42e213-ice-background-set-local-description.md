@@ -20,6 +20,18 @@ ide:
 
 同じ ticket に、ICE 層の check list 枯渇判定の修正と、leak テスト P3 の heap 判定の分割（テスト側のみ）も含まれます。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/iceGatheringCompletion/acceptance.test.ts](review-file:packages/webrtc/tests/iceGatheringCompletion/acceptance.test.ts) の 4 件で、実ソケット、ローカル TURN（datagram を保留する proxy の後ろ）と、応答しない STUN を使って確かめます。
+
+| テスト | 確認すること |
+| --- | --- |
+| `(iceGatheringCompletion: standard)` / `(compatibility: standard)` 2.2 | server が応答しないまま SLD が 2 秒未満で resolve する（candidate 0 個、`"gathering"`）。TURN を通すと relay が resolve 後に trickle され、通知の時点で `localDescription` に入り、`null` が最後に 1 回出る |
+| `(blocking, the default)` 2.1 | 既定は従来どおり TURN を待って resolve し、relay と `a=end-of-candidates` を含む。`null` も resolve の前に出る |
+| `(standard)` 2.2 relay-only | candidate のない description を交換した後、遅れて trickle した relay で接続し、DataChannel のデータが届く |
+
+実行は `cd packages/webrtc && npx vitest run tests/iceGatheringCompletion/acceptance.test.ts` で、約 4 秒です（10 回連続で合格）。`src` を 1 か所ずつ壊し、次の 6 か所すべてで落ちることを確かめました：SLD が gathering を待つ、preset が `"standard"` を設定しない、trickle した candidate を `localDescription` に入れない、`null` を出さない、既定を `"standard"` にする、遅れた local candidate を pairing しない。
+
 ## 2. 修正前と修正後の流れ
 
 <div style="font-family:sans-serif;font-size:13px;line-height:1.5">

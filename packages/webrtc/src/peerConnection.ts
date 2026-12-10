@@ -542,7 +542,7 @@ export class RTCPeerConnection extends EventTarget {
       }
       // "new" too: a transport added while it gathered has not gathered
       // yet, and the gathering that ended still ends its candidates.
-      // テスト: tests/transport/iceGatheringCompletion.test.ts "%s while it gathers: end-of-candidates still comes once"
+      // テスト: tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s while it gathers: end-of-candidates still comes once"
       const endsCandidates =
         state !== "gathering" &&
         this.endOfCandidatesPending &&
@@ -1365,7 +1365,7 @@ export class RTCPeerConnection extends EventTarget {
     // gathering it ends is not announced (the aggregate "new" that follows
     // is no end), and the restart's own gathering ends with its own. It
     // fires before the gatherer's state (and the aggregate) changes.
-    // テスト: tests/transport/iceGatheringCompletion.test.ts "%s with an end-of-candidates held: the replaced gathering announces none"
+    // テスト: tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s with an end-of-candidates held: the replaced gathering announces none"
     iceTransport.onGatheringReset.subscribe(() => {
       this.endOfCandidatesPending = false;
     });
@@ -1543,7 +1543,7 @@ export class RTCPeerConnection extends EventTarget {
    * `createDataChannel()` without BUNDLE) has not gathered and only gathers
    * with the next description, so it does not hold back this end.
    * @see tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner that gathers longer than the others ends the candidates once"
-   * @see tests/transport/iceGatheringCompletion.test.ts "%s while it gathers: end-of-candidates still comes once"
+   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s while it gathers: end-of-candidates still comes once"
    */
   private everyGatheringEnded(except?: RTCIceTransport) {
     return (

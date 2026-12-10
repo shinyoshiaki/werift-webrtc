@@ -5,6 +5,8 @@ import {
   createSilentStunServer,
   createTricklePeer,
   delay,
+  holdGatheringStart,
+  readmeGatheringEnded,
   waitFor,
 } from "../../transport/iceGatheringCompletionUtils";
 
@@ -29,9 +31,18 @@ import {
  * - E3: no candidate follows a `null` before a new gathering starts (a
  *   state change to `"gathering"`), and two `null`s always have a gathering
  *   between them.
+ * - E5: when the last description operation is a `setLocalDescription()`
+ *   and no transport gathers any more, the README's non-trickle check
+ *   (every BUNDLE tag and every m-line outside a BUNDLE group carries
+ *   `a=end-of-candidates`) reads the description as complete, so a peer
+ *   that waits for it settles.
  * - E4: an ICE restart ends no gathering: no `null` comes between
  *   `createOffer({ iceRestart: true })` and the next gathering (the
  *   gathering it replaces announces no end; the restart's own does).
+ *
+ * The former example tests of E1 / E3 (a transport added while gathering)
+ * and E4 (a restart with an end-of-candidates held, each transport still
+ * gathering in turn) stay as `fixed:` cases.
  *
  * It stays apart from the model property (`tests/pbt/model`), whose peers
  * exchange complete descriptions in the default `"blocking"` mode.
@@ -181,6 +192,13 @@ describe("standard end-of-candidates property", () => {
           expect(signals().at(-1)!.kind, JSON.stringify(log)).toBe("null");
           exercised.endedWithNull++;
         }
+        // Assert E5: 最後が setLocalDescription なら、README の判定で description は完成している
+        if (lastDescription === "sld") {
+          expect(
+            readmeGatheringEnded(pc.localDescription!.sdp),
+            pc.localDescription!.sdp,
+          ).toBe(true);
+        }
         // Assert E2 / E3 / E4: null は gathering の終了の状態変化の後に出て、
         // 次の gathering が始まるまで候補も null も続かない。restart は gathering を終わらせない
         let ended = false;
@@ -218,6 +236,129 @@ describe("standard end-of-candidates property", () => {
       }
     },
     30_000,
+  );
+
+  test.each([
+    ["addTransceiver", (pc: RTCPeerConnection) => pc.addTransceiver("video")],
+    ["createDataChannel", (pc: RTCPeerConnection) => pc.createDataChannel("x")],
+    [
+      "addTrack",
+      (pc: RTCPeerConnection) =>
+        pc.addTrack(new MediaStreamTrack({ kind: "video" })),
+    ],
+  ] as const)(
+    "fixed: %s while it gathers: end-of-candidates still comes once",
+    async (_, add) => {
+      // Arrange: BUNDLE しない (max-compat)、server を持たない standard の offerer
+      const peer = createTricklePeer({ bundlePolicy: "max-compat" });
+      const states: string[] = [];
+      const events: string[] = [];
+      peer.pc.iceGatheringStateChange.subscribe((state) => {
+        states.push(state);
+        events.push(`state:${state}`);
+      });
+      peer.pc.onIceCandidate.subscribe((candidate) => {
+        if (!candidate) events.push("null");
+      });
+      try {
+        peer.pc.addTransceiver("audio");
+
+        // Act: offer を適用した直後 (gathering の終了前) に transport を増やす
+        await peer.pc.setLocalDescription();
+        add(peer.pc);
+        await waitFor(
+          () => peer.trickled.some(({ type }) => type === null),
+          "no end-of-candidates",
+        );
+        await delay(200);
+
+        // Assert: まだ集めていない transport は待たず、host の後に null が 1 回だけ出る。
+        // 状態は W3C どおり "new" (追加した transport が "new") になり、その変化の後に null が来る
+        const types = peer.trickled.map(({ type }) => type);
+        expect(types.filter((type) => type === null)).toHaveLength(1);
+        expect(types.at(-1)).toBeNull();
+        expect(types).toContain("host");
+        expect(peer.pc.iceTransports.map((t) => t.gatheringState)).toEqual([
+          "complete",
+          "new",
+        ]);
+        expect(states).toEqual(["gathering", "new"]);
+        expect(events.slice(-2)).toEqual(["state:new", "null"]);
+      } finally {
+        await peer.pc.close();
+      }
+    },
+  );
+
+  const restarts = [
+    [
+      "createOffer({ iceRestart: true })",
+      (pc: RTCPeerConnection) => pc.createOffer({ iceRestart: true }),
+    ],
+    [
+      "restartIce() and createOffer()",
+      (pc: RTCPeerConnection) => {
+        pc.restartIce();
+        return pc.createOffer();
+      },
+    ],
+  ] as const;
+  test.each(
+    restarts.flatMap(([name, restart]) =>
+      ([0, 1] as const).map(
+        (held) =>
+          [`${name} (transport ${held} still gathers)`, restart, held] as const,
+      ),
+    ),
+  )(
+    "fixed: %s with an end-of-candidates held: the replaced gathering announces none",
+    async (_, restart, held) => {
+      // Arrange: BUNDLE しない 2 つの transport を持つ standard の offerer。
+      // held 番目の gathering の開始を保留し、もう一方だけが終わって null が保留される
+      // (restart は transport を順に戻すので、保留側が先でも後でも確かめる)
+      const peer = createTricklePeer({ bundlePolicy: "max-compat" });
+      const { pc } = peer;
+      try {
+        pc.addTransceiver("audio");
+        pc.addTransceiver("audio");
+        const release = holdGatheringStart(pc.iceTransports[held]);
+        await pc.setLocalDescription();
+        await waitFor(
+          () => pc.iceTransports[1 - held].gatheringState === "complete",
+          "the other transport did not end its gathering",
+        );
+        const ufrags = pc.iceTransports.map(
+          (t) => t.localParameters.usernameFragment,
+        );
+
+        // Act: 片方が gathering 中のまま ICE restart の offer を作る
+        const offer = await restart(pc);
+        release();
+        await delay(200);
+
+        // Assert: 両方の世代が置き換わり、置き換わった gathering の null は出ない
+        expect(
+          pc.iceTransports.map((t) => t.localParameters.usernameFragment),
+        ).not.toEqual(ufrags);
+        expect(peer.trickled.filter(({ type }) => type === null)).toEqual([]);
+
+        // Act: restart の offer を適用し、その gathering を終える
+        const before = peer.trickled.length;
+        await pc.setLocalDescription(offer);
+        await waitFor(
+          () => peer.trickled.slice(before).some(({ type }) => type === null),
+          "no end-of-candidates of the restart",
+        );
+        await delay(100);
+
+        // Assert: restart の gathering は自分の null を最後に 1 回だけ出す
+        const types = peer.trickled.slice(before).map(({ type }) => type);
+        expect(types.filter((type) => type === null)).toHaveLength(1);
+        expect(types.at(-1)).toBeNull();
+      } finally {
+        await pc.close();
+      }
+    },
   );
 
   test.skipIf(seedSelected)(

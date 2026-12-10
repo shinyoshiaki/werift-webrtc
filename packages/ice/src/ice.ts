@@ -1994,7 +1994,7 @@ export class Connection implements IceConnection {
     // neither side can add a candidate) does not fail connect() before this
     // deadline; a late check from the peer (a triggered check of a failed
     // pair, or a new peer-reflexive pair) can still connect it until then.
-    // テスト: check-list-before-candidates-end.test.ts「a late check from the peer recovers a check list whose every pair failed」
+    // テスト: tests/pbt/checkListGrace/checkListGraceProperty.test.ts「fixed: a late check from the peer recovers a check list whose every pair failed」
     const failureGraceEnds = Date.now() + this.failureGraceSeconds() * 1000;
 
     // # 5.7.1. Forming Candidate Pairs
@@ -3791,7 +3791,7 @@ export class Connection implements IceConnection {
    * way when every check of this agent timed out) still connects until then.
    * A new pair (a peer-reflexive one included) makes the failure stale.
    * @see packages/ice/tests/ice/check-list-before-candidates-end.test.ts「a peer-reflexive pair formed after the failure still connects」
-   * @see packages/ice/tests/ice/check-list-before-candidates-end.test.ts「a late check from the peer recovers a check list whose every pair failed」
+   * @see packages/ice/tests/pbt/checkListGrace/checkListGraceProperty.test.ts「fixed: a late check from the peer recovers a check list whose every pair failed」
    */
   private checkListFailedForGood() {
     return (

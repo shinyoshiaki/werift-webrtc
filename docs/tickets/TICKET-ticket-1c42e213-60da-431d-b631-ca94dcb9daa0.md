@@ -157,7 +157,7 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
    - "a change during setLocalDescription() does not affect it"
    - "a change queued behind a pending setLocalDescription() does not affect the queued call"
    - "blocking after a standard setLocalDescription() waits for the gathering still running"
-   - "an invalid value %j is a TypeError"（`"background"` を含む）
+   - "an invalid value %j is a TypeError"（`"background"` を含む。`tests/pbt/gatheringConfig` の `fixed:` へ移動）
    - "compatibility: standard sets standard unless iceGatheringCompletion is given"
    - `tests/integrate/compatibilityOptions.test.ts` の compatibility option の一覧
 6. **operations chain**："the next operations do not wait for the gathering that trickles"
@@ -170,9 +170,9 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
    - "a new BUNDLE owner that gathers longer than the others ends the candidates once"
    - "the state change comes before the end-of-candidates on every surface"
    - "iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end"
-   - "%s while it gathers: end-of-candidates still comes once"（`addTransceiver` / `createDataChannel` / `addTrack`。修正前は `null` が出ずに失敗することを確かめた）
+   - "%s while it gathers: end-of-candidates still comes once"（`tests/pbt/gatheringEnd` の `fixed:` へ移動。`addTransceiver` / `createDataChannel` / `addTrack`。修正前は `null` が出ずに失敗することを確かめた）
    - "a transport closed while its other sockets still gather ends its gathering"
-   - "%s with an end-of-candidates held: the replaced gathering announces none"（`createOffer({ iceRestart: true })` / `restartIce()`。修正前は restart で `null` が出て失敗する）
+   - "%s with an end-of-candidates held: the replaced gathering announces none"（`tests/pbt/gatheringEnd` の `fixed:` へ移動。`createOffer({ iceRestart: true })` / `restartIce()`。修正前は restart で `null` が出て失敗する）
    - "a state-change handler that throws does not lose the end-of-candidates"
    - "the README's non-trickle wait settles with bundleCandidates %s: first offer, renegotiation without a gathering, new BUNDLE owner"
    - "the server outcomes the 701 judgment keeps hold no closed transport"
@@ -185,12 +185,12 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
 11. **ICE 層**（`packages/ice/tests/ice/check-list-before-candidates-end.test.ts`。共通の Arrange は `packages/ice/tests/utils.ts`）：
     - gathering 中に全 pair が失敗した後、relay なしで gathering が終わると、猶予の後に reject する。
     - 相手の end-of-candidates が全 pair の失敗の後に届いても、猶予の後に reject する。
-    - "a late check from the peer recovers a check list whose every pair failed"：相手が check を捨てている間に全 pair が失敗しても、猶予の間に相手が check を始めれば（既知の pair と同じアドレス）接続する。猶予 0 では失敗することを確かめた。
+    - "a late check from the peer recovers a check list whose every pair failed"（`packages/ice/tests/pbt/checkListGrace` の `fixed:` へ移動）：相手が check を捨てている間に全 pair が失敗しても、猶予の間に相手が check を始めれば（既知の pair と同じアドレス）接続する。猶予 0 では失敗することを確かめた。
     - "a grace of %s longer than a Node timer does not end at once"（30 日 / `Infinity`。分割前のコードでは失敗する）
-    - "connect() rejects once the grace ends when the peer never checks"：猶予（3 秒）より前には reject せず、過ぎたら reject して `failed` になる。
+    - "connect() rejects once the grace ends when the peer never checks"（同じく `fixed:` へ移動）：猶予（3 秒）より前には reject せず、過ぎたら reject して `failed` になる。
     - 失敗の後の peer-reflexive pair で接続する（full agent / ICE-lite）。
     - `waitForLocalCandidatesEnd()` が restart で settle し、登録を残さない。"repeated waits in one generation leave no registration behind" は pending の `localCandidatesEndPromise` を差し込んで実際に登録させる（cleanup を外すと失敗することを確かめた）。
-12. **leak P3**：`heapVerdict.test.ts`。領域名が見つからないときは失敗する。合成したサンプル列で (a)〜(c) が失敗と合格を判定する。検出力は一時的な注入で確かめ、確認後に戻す。
+12. **leak P3**：`heapVerdict.test.ts`。領域名が見つからないときは失敗する。合成したサンプル列で (a)〜(c) が失敗と合格を判定する。検出力は一時的な注入で確かめ、確認後に戻す。合成した系列の判定は property `packages/webrtc/tests/pbt/heapVerdict` でも確かめる（5.6）。
 
 ### 検証コマンド
 
@@ -201,6 +201,54 @@ W3C webrtc-pc "set the session description" と RFC 8838（Trickle ICE）に従�
 - `npm run pbt:deep -- --baseline <develop worktree>` を全 suite で実行し、confirmed 0。develop でも同じく失敗する seed は、seed ごとに develop での結果を書く。
 - `npm run e2e`、`npm run examples:e2e`、Firefox の E2E（今の実装で取った記録をコミット対象に含める。`"background"` 方式のころの `-dirty` の記録は使わない）
 - 変更したファイルの format（`npm run format` は関係のないファイルも書き換えるので、変更したファイルだけに biome を当てる）
+
+## 5.5 受け入れテスト
+
+`packages/webrtc/tests/iceGatheringCompletion/acceptance.test.ts`（148 行、約 4 秒、10 回連続で合格）。目的を次の 1 文にした。
+
+- `"standard"`（明示、または `compatibility: "standard"`）：遅い・応答しない STUN / TURN があっても `setLocalDescription()` はすぐ resolve し、candidate はすべて resolve 後に trickle されて `localDescription` にも入り、`null` が最後に 1 回出る。相手は遅れて trickle された relay で接続し、データが届く。
+- `"blocking"`（既定）：従来どおり gathering を待って resolve し、description は完成している。
+
+検出力（`src` を 1 か所ずつ書き換えて対象ファイルだけを実行し、元に戻した）：
+
+| 壊した箇所 | 落ちた件 |
+| --- | --- |
+| `applyLocalDescription` の gathering を `"standard"` でも `"complete"` まで待つ | standard 2 件、relay-only の 1 件 |
+| `compatibility: "standard"` が `iceGatheringCompletion` を設定しない | `(compatibility: standard)` |
+| trickle した candidate を `localDescription` に入れない（surface the candidate） | standard 2 件（通知の時点の `localDescription` で検出） |
+| end-of-candidates の `null` を出さない | standard 2 件 |
+| 既定を `"standard"` にする | `(blocking, the default)` |
+| 遅れて集まった local candidate を pairing しない（`pairLocalProtocol`） | relay-only の 1 件 |
+
+最初の版は、2 か所を検出できなかった。SLD の待ちを壊した書き換えは、再ネゴの経路（`stageLocalOffer`）に当たっていた。また `localDescription` は end-of-candidates の時点で作り直されるため、最後の SDP だけを見ていた。後者に対しては、通知の時点で candidate が `localDescription` に入っていること（W3C）を確かめる Assert に直した。修正前のリビジョン（develop）での実行は、develop の worktree を用意できない（submodule の更新が制限されている）ため行っていない。develop にはこのオプションがなく、SLD は TURN を待つので、standard の件は失敗する。
+
+## 5.6 property テストへの置き換え
+
+このチケットで足したテストのうち、「任意の入力で成り立つ」主張を property にした。元の具体例は `fixed:` の件として property のファイルに残した。
+
+| property | 主張 | 置き換えた個別テスト |
+| --- | --- | --- |
+| `packages/webrtc/tests/pbt/gatheringConfig`（純粋、200 seed） | 不正な値だけが constructor / `setConfiguration()` で `TypeError`。mode は明示した値、preset、未指定（現在の値を保つ）の規則で決まる | "an invalid value %j is a TypeError" |
+| `packages/webrtc/tests/pbt/heapVerdict`（純粋、300 seed） | (b)(c) は後半 1/3 の傾きで判定し、(c) は保持とコードに分かれたリークを見つける。(a) はコード領域に左右されない。24 cycle 未満は判定できない | `heapVerdict.test.ts` の "(b) on $name"、"(b) cannot judge too few cycles"、"(a), (b) and (c) on $name" |
+| `packages/ice/tests/pbt/checkListGrace`（実時間、6 seed） | 猶予の内に相手が check を始めれば接続し、猶予の後か始めなければ、猶予の後に失敗する | "a late check from the peer recovers a check list whose every pair failed"、"connect() rejects once the grace ends when the peer never checks" |
+| `packages/webrtc/tests/pbt/gatheringEnd`（E5 を追加） | 最後が SLD で gathering が終わっていれば、README の非 trickle 判定で description は完成している | "%s while it gathers: end-of-candidates still comes once"、"%s with an end-of-candidates held: the replaced gathering announces none"（`fixed:` として移動） |
+
+heapVerdict の property は、`detectTailGrowth` が短い系列で線形の傾きを低く読むことを見つけた。5 点の移動中央値が末端を平らにするためで、17 KiB/cycle が 24 cycle では 13.2、200 cycle では 16.93 になる。P3 は 200 cycle に固定しているので判定への影響は 0.5 % 未満で、判定ロジックは変えていない（4 章：閾値・cycle 数は変えない）。property は 150〜300 cycle に限り、閾値から 1 KiB/cycle 以上離れた傾きを使う。
+
+個別テストのまま残したもの：
+- lifecycle matrix、701 の順序、新しい BUNDLE owner、README の待ち方（再ネゴ・新しい owner を含む具体的な手順）。2 つの peer と BUNDLE の分割が必要で、AGENTS.md の「timing、concurrency、special environments と concrete ICE / BUNDLE の値は individual tests」に当たる。
+- ICE 層のうち、gathering 中の枯渇、相手の end-of-candidates の後の枯渇、peer-reflexive による回復、timer の上限（30 日 / `Infinity`）、`waitForLocalCandidatesEnd()` の登録。いずれも特定の境界値か、特定の状態の組み合わせを確かめるテストのため。
+
+検証（2026-12-10、HEAD `94028c704` に未コミットの変更を当てた作業ツリー、CI キュー）：`npm run type`、`npm run build`、`npm run test:small`（webrtc 5662 件、受け入れテストと新しい property を含む）が合格。`pbt:deep` は webrtc の `gatheringEnd` / `gatheringConfig` / `heapVerdict` が各 300 seed、ice の `checkListGrace` が 60 seed で、すべて失敗 0。`src` の変更はテストへのリンクのコメントだけで、`npm run doc` の再生成結果は 2 回とも同じ。
+
+各 property は、実装を壊すと失敗することを確かめた：
+
+| property | 壊した箇所 | 結果 |
+| --- | --- | --- |
+| gatheringConfig | `"background"` を有効な値に加える | 20 件失敗 |
+| heapVerdict | 判定がすべて heapUsed を読む | 131 件失敗 |
+| heapVerdict | (c) が codeHeapUsed を読む | 97 件失敗 |
+| checkListGrace | 猶予を 0 にする | 9 件すべて失敗 |
 
 ## 6. 現在の状態（2026-12-08）
 
