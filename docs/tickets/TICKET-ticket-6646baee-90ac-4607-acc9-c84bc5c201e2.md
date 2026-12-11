@@ -104,6 +104,7 @@
 - **SCTP / DataChannel**
   - 相手が DTLS を張り直した場合、SCTP association も相手側で作り直されている可能性が高い。
   - 新しい INIT（RFC 9260 §5.2.2 の restart）を受けたときの werift SCTP の挙動を確認し、必要なら対応する。別チケットに切り出してもよい。
+  - **確認結果（このチケットでは対応せず、別チケットに切り出す）**: `packages/sctp/src/sctp.ts` の INIT 分岐では、確立後に最初の INIT を送った側（`isServer=false`）は新しい INIT を無視する。受動側（`isServer=true`）は INIT_ACK を返すが、送信側の TSN・ストリームのシーケンス番号・DataChannel を作り直さない。どちらも §5.2.2 の restart になっていない。このチケットの範囲は、両者が既存の SCTP association を維持したまま DTLS だけ張り直すケースまでとし、changelog に明記した。別チケットでは、両 SCTP ロールで新しい INIT を受けたときの association と DataChannel の再確立を実装・検証する。
 - `getStats()` の remote certificate / `tlsVersion`、`RTCDtlsTransport.getRemoteCertificates()` などが、新しい association の値を返すようにする。
 - SDP のレベルでは、接続中の fingerprint や role を変える description を、今まで通り `InvalidModificationError` で拒否する。該当箇所は `packages/webrtc/src/negotiation/descriptionValidation.ts:224`（fingerprint）と `:121` / `:268`（role）。今回の対象は、SDP 上は同じ fingerprint / role のままで、ワイヤだけで張り直されたケースである。
 
