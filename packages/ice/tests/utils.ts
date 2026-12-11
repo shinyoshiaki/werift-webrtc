@@ -1720,6 +1720,38 @@ export async function createSilentUdpServer(host = "127.0.0.1") {
   };
 }
 
+/** A UDP peer that answers every Binding request with a 400 error response. */
+export async function createRejectingStunPeer(
+  password: string,
+  host = "127.0.0.1",
+) {
+  const socket = dgram.createSocket("udp4");
+  socket.on("message", (data, rinfo) => {
+    const request = parseMessage(data);
+    if (
+      !request ||
+      request.messageClass !== classes.REQUEST ||
+      request.messageMethod !== methods.BINDING
+    ) {
+      return;
+    }
+    const response = new Message(
+      methods.BINDING,
+      classes.ERROR,
+      request.transactionId,
+    );
+    response.setAttribute("ERROR-CODE", [400, "Bad Request"]);
+    response.addMessageIntegrity(Buffer.from(password, "utf8"));
+    response.addFingerprint();
+    socket.send(response.bytes, rinfo.port, rinfo.address);
+  });
+  await new Promise<void>((resolve) => socket.bind(0, host, () => resolve()));
+  return {
+    address: [host, socket.address().port] as Address,
+    close: () => new Promise<void>((resolve) => socket.close(() => resolve())),
+  };
+}
+
 // --- late TURN relay candidates ---
 
 /** Poll until `predicate` holds (rejects after `timeoutMs`). */
@@ -5068,6 +5100,136 @@ export async function createFaultyTurnTcpServer(
     requests,
     sockets,
     close: stop,
+  };
+}
+
+// --- check list failure (check-list-before-candidates-end.test.ts) ---
+
+/** An agent whose STUN server never answers and whose TURN proxy holds its datagrams. */
+export async function createSlowServerAgent({
+  turnPassword,
+  incomingCheckTimeout,
+}: {
+  /** A TURN password other than the server's (its allocation then fails with 401). */
+  turnPassword?: string;
+  incomingCheckTimeout?: number;
+} = {}) {
+  const host = getHostAddresses(true, false)[0]!;
+  const stun = await createSilentUdpServer(host);
+  const turn = await createLocalTurnServer(host);
+  const proxy = await createHeldUdpProxy(turn.address!);
+  const agent = createTestConnection(true, {
+    ...proxiedTurnOptions(proxy),
+    ...(turnPassword ? { turnPassword } : {}),
+    ...(incomingCheckTimeout !== undefined ? { incomingCheckTimeout } : {}),
+    forceTurn: false,
+    stunServer: stun.address,
+    stunGatherTimeout: 3,
+    useIpv6: false,
+    interfaceAddresses: { udp4: host },
+  });
+  return {
+    agent,
+    host,
+    proxy,
+    close: async () => {
+      proxy.release();
+      await agent.close();
+      proxy.close();
+      await turn.close();
+      await stun.close();
+    },
+  };
+}
+
+export async function waitForHostCandidate(
+  agent: ReturnType<typeof createTestConnection>,
+) {
+  await waitUntil(() =>
+    agent.localCandidates.some(({ type }) => type === "host"),
+  );
+}
+
+
+export async function checkAgainstRejectingPeer(
+  agent: ReturnType<typeof createTestConnection>,
+  host: string,
+  { remoteEnd = true }: { remoteEnd?: boolean } = {},
+) {
+  agent.remoteUsername = "peer";
+  agent.remotePassword = "peer-password";
+  const peer = await createRejectingStunPeer(agent.remotePassword, host);
+  await agent.addRemoteCandidate(
+    Candidate.fromSdp(
+      `1 1 udp 2130706431 ${peer.address[0]} ${peer.address[1]} typ host`,
+    ),
+  );
+  if (remoteEnd) await agent.addRemoteCandidate(undefined);
+  let settled = false;
+  const connecting = agent.connect().finally(() => {
+    settled = true;
+  });
+  connecting.catch(() => {});
+  const allPairsFailed = () =>
+    agent.candidatePairs.length > 0 &&
+    agent.candidatePairs.every(
+      ({ state }) => state === CandidatePairState.FAILED,
+    );
+  return { peer, connecting, settled: () => settled, allPairsFailed };
+}
+
+/** Drops every check `connection` receives until `release()` (a peer behind a NAT before it applied the answer). */
+export function dropIncomingChecks(connection: Connection) {
+  let dropping = true;
+  const protocols = (connection as unknown as { protocols: Protocol[] })
+    .protocols;
+  for (const protocol of protocols) {
+    const execute = protocol.onRequestReceived.execute;
+    protocol.onRequestReceived.execute = (...args) => {
+      if (dropping) return;
+      execute(...args);
+    };
+  }
+  return {
+    release: () => {
+      dropping = false;
+    },
+  };
+}
+
+/** The controlled `a` is connecting while the controlling `b` drops its checks. */
+export async function arrangeLateCheckingPeer(incomingCheckTimeout: number) {
+  const host = getHostAddresses(true, false)[0]!;
+  const options = {
+    useIpv6: false,
+    stunServer: undefined,
+    interfaceAddresses: { udp4: host },
+  };
+  const a = createTestConnection(false, { ...options, incomingCheckTimeout });
+  const b = createTestConnection(true, options);
+  await Promise.all([a.gatherCandidates(), b.gatherCandidates()]);
+  exchangeIceCredentials(a, b);
+  const drop = dropIncomingChecks(b);
+  await deliverLocalCandidates(b, a, { endOfCandidates: true });
+  await deliverLocalCandidates(a, b, { endOfCandidates: true });
+  const startedAt = Date.now();
+  let settled = false;
+  const connecting = a.connect().finally(() => {
+    settled = true;
+  });
+  connecting.catch(() => {});
+  const allPairsFailed = () =>
+    a.candidatePairs.length > 0 &&
+    a.candidatePairs.every(({ state }) => state === CandidatePairState.FAILED);
+  return {
+    a,
+    b,
+    drop,
+    connecting,
+    startedAt,
+    settled: () => settled,
+    allPairsFailed,
+    close: () => Promise.allSettled([a.close(), b.close()]),
   };
 }
 

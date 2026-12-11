@@ -141,7 +141,8 @@ export interface PeerConfig {
   /**
    * Seconds to wait for server-reflexive candidates while gathering.
    * Defaults to 5 when undefined. `setLocalDescription()` waits for it only
-   * on the wildcard and default-route sockets (see `iceInterfaceAddresses`).
+   * on the wildcard and default-route sockets (see `iceInterfaceAddresses`),
+   * and only with `iceGatheringCompletion: "blocking"`.
    */
   iceStunGatherTimeout: number | undefined;
   /**
@@ -150,6 +151,35 @@ export interface PeerConfig {
    */
   iceTurnConnectTimeout: number | undefined;
   /**
+   * Whether `setLocalDescription()` waits for ICE candidate gathering. A
+   * compatibility option: `compatibility: "standard"` (and so
+   * `werift/polyfill`) sets `"standard"` unless it is given;
+   * `setConfiguration()` changes it from the next `setLocalDescription()`.
+   *
+   * - `"blocking"` (default): resolves once the host candidates, every TURN
+   *   allocation and the representative server-reflexive queries are done;
+   *   the description carries them.
+   * - `"standard"` (W3C webrtc-pc / RFC 8838, as browsers): resolves once
+   *   the description is applied, before any candidate. Every candidate
+   *   trickles through `icecandidate` and is added to the local
+   *   description; the end-of-candidates `null` comes once, last. Gathering
+   *   failures are events, never a rejection.
+   *
+   * A peer that cannot trickle uses `"blocking"` or the wait in "Trickle
+   * ICE" of the README.
+   * @see tests/iceGatheringCompletion/acceptance.test.ts "(blocking, the default) 2.1: setLocalDescription() still waits for the TURN allocation"
+   * @see tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
+   * @see tests/transport/iceGatheringCompletion.test.ts "trickled candidates are added to localDescription"
+   * @see tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
+   * @see tests/transport/iceGatheringCompletion.test.ts "a TURN authentication failure is an icecandidateerror, not a rejection"
+   * @see tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+   * @see tests/transport/iceGatheringCompletion.test.ts "compatibility: standard sets standard unless iceGatheringCompletion is given"
+   * @see tests/transport/iceGatheringCompletion.test.ts "the README's non-trickle wait settles with bundleCandidates %s: first offer, renegotiation without a gathering, new BUNDLE owner"
+   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s while it gathers: end-of-candidates still comes once"
+   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s with an end-of-candidates held: the replaced gathering announces none"
+   */
+  iceGatheringCompletion: IceGatheringCompletion;
+  /**
    * Seconds ICE waits for a connectivity check from the peer when it has no
    * candidate pair of its own to check after both sides ended their
    * candidates (the peer offered only active TCP candidates, as Firefox does
@@ -157,8 +187,10 @@ export interface PeerConfig {
    * ICE transport fails. With `iceLite`, which sends no checks, ICE waits the
    * same time whenever it has no candidate pair, also while it still
    * gathers. The deadline is fixed when the wait begins; once gathering ended
-   * without a socket that could receive a check, ICE fails at once. Defaults
-   * to 30 when undefined; 0 fails at once.
+   * without a socket that could receive a check, ICE fails at once. It also
+   * bounds, from the start of the checks, the wait for a late check after
+   * every candidate pair failed (in the role of the RFC 8863 PAC timer).
+   * Defaults to 30 when undefined; 0 fails at once.
    */
   iceIncomingCheckTimeout: number | undefined;
   /**
@@ -529,7 +561,8 @@ export interface PeerConfig {
   /**
    * Sets every compatibility option (`certificateScope`, `mLineReuse`,
    * `transceiverPairing`, `keyFrameRequestRouting`,
-   * `dtlsHandshakeValidation`, `dataChannelBinaryType`, see
+   * `dtlsHandshakeValidation`, `dataChannelBinaryType`,
+   * `iceGatheringCompletion`, see
    * {@link CompatibilityOptionValues}) to the specification / browser behavior
    * at once. Cannot be changed after construction.
    * - `undefined` (default): each option keeps its own default.
@@ -539,15 +572,15 @@ export interface PeerConfig {
    * An option given explicitly always takes precedence over `compatibility`:
    * a value given in the same configuration (an old name included) is kept,
    * and `setConfiguration()` treats the options as if `compatibility` were
-   * not set (`keyFrameRequestRouting` and `dataChannelBinaryType` may
-   * change, the others cannot). An
+   * not set (`keyFrameRequestRouting`, `dataChannelBinaryType` and
+   * `iceGatheringCompletion` may change, the others cannot). An
    * option given as `undefined` counts as not given.
    *
    * ```ts
    * new RTCPeerConnection({ compatibility: "standard" });
    * // certificateScope, mLineReuse, transceiverPairing,
-   * // keyFrameRequestRouting, dtlsHandshakeValidation and
-   * // dataChannelBinaryType are all "standard"
+   * // keyFrameRequestRouting, dtlsHandshakeValidation,
+   * // dataChannelBinaryType and iceGatheringCompletion are all "standard"
    * new RTCPeerConnection({ compatibility: "standard", certificateScope: "process" });
    * // certificateScope is "process", the others are "standard"
    * ```
@@ -558,6 +591,12 @@ export interface PeerConfig {
    */
   compatibility: CompatibilityPreset | undefined;
 }
+
+/** See {@link PeerConfig.iceGatheringCompletion}. */
+export type IceGatheringCompletion =
+  CompatibilityOptionValue<"iceGatheringCompletion">;
+export const IceGatheringCompletionModes: readonly IceGatheringCompletion[] =
+  CompatibilityOptionValues.iceGatheringCompletion;
 
 /** Which default DTLS certificate is used. See {@link PeerConfig.certificateScope}. */
 export type CertificateScope = CompatibilityOptionValue<"certificateScope">;
@@ -602,6 +641,8 @@ const CHANGEABLE_COMPATIBILITY_OPTIONS: readonly CompatibilityOption[] = [
   "keyFrameRequestRouting",
   // channels created afterwards take the new value
   "dataChannelBinaryType",
+  // テスト: tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+  "iceGatheringCompletion",
 ];
 
 /** The values of {@link PeerConfig.compatibility}. */
@@ -847,6 +888,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     iceTcpPassive: true,
     iceStunGatherTimeout: undefined,
     iceTurnConnectTimeout: undefined,
+    iceGatheringCompletion: "blocking",
     iceIncomingCheckTimeout: undefined,
     iceNominationDelayMs: undefined,
     iceNomination: undefined,

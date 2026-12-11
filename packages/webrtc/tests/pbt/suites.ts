@@ -7,8 +7,15 @@
  *   scenario  tests/pbt/scenario/negotiationScenarioProperty.test.ts, 300 seeds
  *   model     tests/pbt/model/negotiationModelProperty.test.ts, 300 seeds x 10 steps
  *   leak      tests/pbt/leak/negotiationLeakProperty.test.ts, 300 seeds x 10 steps
- *             (P1 and P2 with 6 cycles) and P3 (heap slope over 200 cycles)
- *             for `--heap-seeds` (default 4) seeds
+ *             (P1 and P2 with 6 cycles) and P3 (heap slope over 200 cycles:
+ *             retained heap and code spaces judged apart) for
+ *             `--heap-seeds` (default 4) seeds
+ *   gatheringEnd tests/pbt/gatheringEnd/gatheringEndProperty.test.ts, 300 seeds x 8 steps
+ *             (end-of-candidates of `iceGatheringCompletion: "standard"`)
+ *   gatheringConfig tests/pbt/gatheringConfig/gatheringConfigProperty.test.ts,
+ *             300 seeds x 8 steps (`iceGatheringCompletion` values, preset, setConfiguration)
+ *   heapVerdict tests/pbt/heapVerdict/heapVerdictProperty.test.ts, 300 seeds
+ *             (the P3 heap verdicts on synthetic series)
  * Media suites (not in the default list; pass them with `--suite`):
  *   twcc      tests/pbt/twcc/twccProperty.test.ts, 300 seeds x 3000 steps
  *   bwe       tests/pbt/bwe/bweProperty.test.ts, 300 seeds x 3 phases
@@ -32,8 +39,8 @@
  *
  *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
  *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment
- * The heap slope verdict of P3 is statistical (`DeepShard.statistical`, the
- * `expect` marked with `STATISTICAL_FAILURE_MARKER` whose message matches
+ * The heap slope verdicts of P3 are statistical (`DeepShard.statistical`, the
+ * `expect`s marked with `STATISTICAL_FAILURE_MARKER` whose message matches
  * `HEAP_VERDICT`): its failure counts in the exit code only when the
  * `--baseline` revision does not fail the same verdict at least as far past
  * its thresholds (`heapVerdictExcess`); without `--baseline` it is reported
@@ -55,17 +62,18 @@ import type { DeepSearchConfig } from "../../../pbt/src";
 const bytes = String.raw`-?\d+(?:\.\d+)? (?:B|KiB|MiB)`;
 const slope = String.raw`slope ${bytes}/cycle \(R²=-?\d+\.\d+\) exceeds ${bytes}/cycle`;
 const margin = String.raw`final median ${bytes} exceeds baseline ${bytes} \+ margin ${bytes}`;
+const tailGrowth = String.raw`grew ${bytes}/cycle over the last \d+ cycles, more than ${bytes}/cycle`;
+const RETAINED = "retainedHeapUsed: ";
+const TAIL = ["codeHeapUsed: ", "heapUsed: "] as const;
 
 /**
- * The whole message of the P3 heap verdict without
- * `STATISTICAL_FAILURE_MARKER` (`DeepShard.statisticalVerdict`): the cycle's
- * templates, a reason of `detectLeak` (tests/memleak) and `toBe(false)`. A
- * marked failure of this revision is statistical only when the rest matches
- * it, and a `--baseline` revision from before the marker fails it in this
- * form without the marker.
+ * The message of a P3 heap verdict without `STATISTICAL_FAILURE_MARKER`
+ * (`DeepShard.statisticalVerdict`).
+ * @see tests/pbt/suites.test.ts "the split verdict $name is statistical and its excess grows with the leak"
+ * @see tests/pbt/suites.test.ts "another assertion of the heap test does not match"
  */
 export const HEAP_VERDICT = new RegExp(
-  String.raw`^\[.*\]: (?:${slope}(?: and ${margin})?|${margin}): expected true to be false // Object\.is equality$`,
+  String.raw`^\[.*\]: (?:(?:${RETAINED})?(?:${slope}(?: and ${margin})?|${margin})|(?:${TAIL.join("|")})${tailGrowth}): expected true to be false // Object\.is equality$`,
 );
 
 const unit = { B: 1, KiB: 1024, MiB: 1024 * 1024 } as const;
@@ -74,13 +82,23 @@ const toBytes = (value: string, name: string) =>
 const amount = String.raw`(-?\d+(?:\.\d+)?) (B|KiB|MiB)`;
 
 /**
- * How far a heap verdict (`HEAP_VERDICT`) went past its thresholds, in bytes
- * (`DeepShard.statisticalExcess`): the slope over its threshold and the final
- * median over baseline + margin, for each check the reason names. A
- * `--baseline` failure of the same verdict hides this one only when neither
- * is smaller there.
+ * How far a heap verdict went past its thresholds, in bytes
+ * (`DeepShard.statisticalExcess`).
+ * @see tests/pbt/suites.test.ts "the excess is in bytes over each threshold"
+ * @see tests/pbt/suites.test.ts "the excess of the %s tail verdict is its slope over the threshold"
+ * @see tests/pbt/suites.test.ts "an excess that cannot be read is NaN and stays confirmed: %s"
  */
 export function heapVerdictExcess(message: string) {
+  const verdict = message.match(/^\[.*?\]: ((?:retainedH|codeH|h)eapUsed: )?/);
+  const prefix = verdict?.[1];
+  if (prefix && (TAIL as readonly string[]).includes(prefix)) {
+    const g = message.match(
+      new RegExp(
+        String.raw`^\[.*?\]: ${prefix}grew ${amount}/cycle over the last \d+ cycles, more than ${amount}/cycle: `,
+      ),
+    );
+    return g ? [toBytes(g[1], g[2]) - toBytes(g[3], g[4])] : undefined;
+  }
   const excess: number[] = [];
   const s = message.match(
     new RegExp(
@@ -102,7 +120,15 @@ export function heapVerdictExcess(message: string) {
 }
 
 const config: DeepSearchConfig = {
-  defaultSuites: ["fuzz", "scenario", "model", "leak"],
+  defaultSuites: [
+    "fuzz",
+    "scenario",
+    "model",
+    "leak",
+    "gatheringEnd",
+    "gatheringConfig",
+    "heapVerdict",
+  ],
   env: {
     WERIFT_NEGOTIATION_MODEL_SHRINK: "0",
     WERIFT_NEGOTIATION_LEAK_SHRINK: "0",
@@ -223,6 +249,18 @@ const config: DeepSearchConfig = {
           })),
         ];
       },
+    },
+    gatheringEnd: {
+      file: "tests/pbt/gatheringEnd/gatheringEndProperty.test.ts",
+      prefix: "WERIFT_GATHERING_END",
+    },
+    gatheringConfig: {
+      file: "tests/pbt/gatheringConfig/gatheringConfigProperty.test.ts",
+      prefix: "WERIFT_GATHERING_CONFIG",
+    },
+    heapVerdict: {
+      file: "tests/pbt/heapVerdict/heapVerdictProperty.test.ts",
+      prefix: "WERIFT_HEAP_VERDICT",
     },
     sender: {
       file: "tests/pbt/sender/senderProperty.test.ts",

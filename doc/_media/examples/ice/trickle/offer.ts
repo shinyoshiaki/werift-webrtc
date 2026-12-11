@@ -5,7 +5,8 @@ const server = new WebSocketServer({ port: 8888 });
 console.log("start");
 
 server.on("connection", async (socket) => {
-  const pc = new RTCPeerConnection({});
+  // See "Trickle ICE" in packages/webrtc/README.md.
+  const pc = new RTCPeerConnection({ iceGatheringCompletion: "standard" });
   pc.onIceCandidate.subscribe((candidate) => {
     if (candidate) {
       socket.send(JSON.stringify(candidate));
