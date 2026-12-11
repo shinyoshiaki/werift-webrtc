@@ -459,6 +459,88 @@ function capHandshakeCarrierMtu(maxMtu: number) {
   };
 }
 
+function reorderDirectHandshakeFlight() {
+  const proto = DirectHandshakeCarrier.prototype;
+  const originalSend = proto.send;
+  const originalSetWireSendEnabled = proto.setWireSendEnabled;
+  const wireSendEnabled = new WeakMap<object, boolean>();
+  const flights = new WeakMap<
+    object,
+    Map<number, { packetLengths: Map<number, number>; wireOrder: number[] }>
+  >();
+  type Packet = Parameters<DirectHandshakeCarrier["send"]>[0];
+  type Address = Parameters<DirectHandshakeCarrier["send"]>[1];
+  let held:
+    | {
+        carrier: DirectHandshakeCarrier;
+        packet: Packet;
+        addr: Address;
+      }
+    | undefined;
+  const state: {
+    released: boolean;
+    carrier?: DirectHandshakeCarrier;
+    flightId?: number;
+  } = { released: false };
+
+  proto.setWireSendEnabled = function (enabled) {
+    wireSendEnabled.set(this, enabled);
+    return originalSetWireSendEnabled.call(this, enabled);
+  };
+  proto.send = async function (packet, addr) {
+    if (!(wireSendEnabled.get(this) ?? true)) {
+      return originalSend.call(this, packet, addr);
+    }
+
+    const byFlight = flights.get(this) ?? new Map();
+    flights.set(this, byFlight);
+    const flight = byFlight.get(packet.flightId) ?? {
+      packetLengths: new Map<number, number>(),
+      wireOrder: [],
+    };
+    byFlight.set(packet.flightId, flight);
+    flight.packetLengths.set(packet.packetIndex, packet.bytes.length);
+
+    // Arrange: 大きな direct flight の B を保留し、同じ flight の C の後に送る。
+    if (!held && packet.packetIndex === 1 && packet.bytes.length >= 300) {
+      held = { carrier: this, packet, addr };
+      state.carrier = this;
+      state.flightId = packet.flightId;
+      return;
+    }
+    if (
+      held?.carrier === this &&
+      held.packet.flightId === packet.flightId &&
+      packet.packetIndex === 2
+    ) {
+      await originalSend.call(this, packet, addr);
+      flight.wireOrder.push(packet.packetIndex);
+      await originalSend.call(this, held.packet, held.addr);
+      flight.wireOrder.push(held.packet.packetIndex);
+      state.released = true;
+      held = undefined;
+      return;
+    }
+
+    await originalSend.call(this, packet, addr);
+    flight.wireOrder.push(packet.packetIndex);
+  };
+
+  return {
+    state,
+    flight: () => {
+      if (!state.carrier || state.flightId == null) {
+        return undefined;
+      }
+      return flights.get(state.carrier)?.get(state.flightId);
+    },
+    restore: () => {
+      proto.send = originalSend;
+      proto.setWireSendEnabled = originalSetWireSendEnabled;
+    },
+  };
+}
+
 function stunAttributeTypes(bytes: Buffer): number[] {
   const types: number[] = [];
   if (bytes.length < 20) {
@@ -3260,62 +3342,40 @@ describe("RTCPeerConnection SPED opt-in", () => {
       signature: SignatureAlgorithm.rsa_1,
       hash: HashAlgorithm.sha256_4,
     });
+    // Arrange: carrier MTU を制限し、実送信の multi-datagram flight を並べ替える。
     const stun: Buffer[] = [];
-    const offererStun: Buffer[] = [];
     const handshakeDtls: Buffer[] = [];
-    const afterDirectReadyDtls: Buffer[] = [];
     const restoreMtu = capHandshakeCarrierMtu(400);
-    const record = recordL1Flights();
+    const reorder = reorderDirectHandshakeFlight();
     const extra = {
       certificates: [certificate],
       iceUseIpv6: false,
     };
     const pc1 = new RTCPeerConnection(spedPeerConfig(extra));
     const pc2 = new RTCPeerConnection(spedPeerConfig(extra));
-    const reorder: HoldUntilLaterFlightPacket = {
-      holdIndex: 1,
-      releaseIndex: 2,
-      held: [],
-      heldRaw: [],
-      wireOrder: [],
-      flightOf: () => {
-        const ice = pc1.iceTransports[0]?.connection as Connection | undefined;
-        if (!ice) {
-          return undefined;
-        }
-        const session = getConnectionSpedRuntime(ice)?.session;
-        return session ? longestFlight(record.flightsOf(session)) : undefined;
-      },
-    };
     try {
       const [dc1, dc2] = await openDataChannelWithWireSpy(
         pc1,
         pc2,
         stun,
         handshakeDtls,
-        {
-          offererStun,
-          offerer: { holdUntilLaterFlightPacket: reorder },
-          afterDirectReadyDtls,
-        },
       );
 
-      // Act: large certificate を SPED 上で送り、アプリデータまで到達させる
+      // Act: 大きな証明書の handshake 後に DataChannel でデータを送る。
       dc1.send("large-cert");
       expect(await awaitMessage(dc2)).toBe("large-cert");
 
-      // Assert: offerer の最長 L1 が 3 datagram 以上。B を hold し C を先に送る
-      expect(reorder.released).toBe(true);
-      const offererSession = getConnectionSpedRuntime(iceOf(pc1))!.session;
-      const multiRecordFlight = longestFlight(record.flightsOf(offererSession));
-      expect(multiRecordFlight?.length).toBeGreaterThan(2);
-      const posB = reorder.wireOrder.indexOf(1);
-      const posC = reorder.wireOrder.indexOf(2);
+      // Assert: 実際に wire へ出た flight は 3 datagram 以上で、C が B より先に送られる。
+      const reorderedFlight = reorder.flight();
+      expect(reorder.state.released).toBe(true);
+      expect(reorderedFlight?.packetLengths.size).toBeGreaterThan(2);
+      const posB = reorderedFlight?.wireOrder.indexOf(1) ?? -1;
+      const posC = reorderedFlight?.wireOrder.indexOf(2) ?? -1;
       expect(posC).toBeGreaterThanOrEqual(0);
       expect(posB).toBeGreaterThan(posC);
       expect(handshakeDtls).toHaveLength(0);
     } finally {
-      record.stop();
+      reorder.restore();
       restoreMtu();
       await pc1.close();
       await pc2.close();
