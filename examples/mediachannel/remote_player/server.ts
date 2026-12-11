@@ -7,8 +7,11 @@ import {
 } from "../../../packages/webrtc/src/nonstandard";
 import { installPolyfill } from "../../../packages/webrtc/src/polyfill";
 
-// Once per process.
-const uninstall = installPolyfill({ mediaRegister: [] });
+// Once per process. "blocking": the offer is sent complete, without trickling.
+const uninstall = installPolyfill({
+  mediaRegister: [],
+  peerConnectionConfig: { iceGatheringCompletion: "blocking" },
+});
 
 const mediaPath =
   process.argv[2] ??

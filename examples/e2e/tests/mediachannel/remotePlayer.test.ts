@@ -32,6 +32,14 @@ test.for(cases)("$entry.id", async ({ entry, media }, ctx) => {
 
       // Act: 接続して DataChannel の metadata を待つ
       await waitPeerConnected(page, 25_000, logs);
+
+      // Assert: trickle しない server の offer には candidate が入っている
+      const offerSdp = await page.evaluate(
+        () =>
+          (window as unknown as { rtc: { remoteDescription: { sdp: string } } })
+            .rtc.remoteDescription.sdp,
+      );
+      expect(offerSdp).toMatch(/^a=candidate:/m);
       await waitUntil(
         async () => (await readRemotePlayer(page)).metadata != undefined,
         25_000,

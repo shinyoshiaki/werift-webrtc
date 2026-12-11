@@ -44,6 +44,10 @@ class ProposalResources {
   readonly owners = new Set<RTCDtlsTransport>();
   /** Pending-only transports whose candidates were already emitted. */
   readonly emittedCandidates = new Set<string>();
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a rollback and a commit release what a standard offer announced for a new BUNDLE owner" */
+  readonly trickling = new Set<string>();
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a rollback and a commit release what a standard offer announced for a new BUNDLE owner" */
+  readonly heldGatheringEvents = new Map<string, (() => void)[]>();
   /** The description the transports were prepared for. */
   preparedFor?: SessionDescription;
 
@@ -68,6 +72,11 @@ class ProposalResources {
     replaceSet(this.pendingOnly, source.pendingOnly);
     replaceSet(this.owners, source.owners);
     replaceSet(this.emittedCandidates, source.emittedCandidates);
+    replaceSet(this.trickling, source.trickling);
+    this.heldGatheringEvents.clear();
+    for (const [id, events] of source.heldGatheringEvents) {
+      this.heldGatheringEvents.set(id, [...events]);
+    }
     this.prepared.clear();
     for (const [mid, transport] of source.prepared) {
       this.prepared.set(mid, transport);
@@ -610,6 +619,57 @@ export class NegotiationTransaction {
     );
   }
 
+  /** @see tests/transport/iceGatheringCompletion.test.ts "gathering events of a new BUNDLE owner transport" */
+  holdsGatheringEventsOf(iceTransportId: string) {
+    return (
+      this.isPendingOnlyTransport(iceTransportId) &&
+      !this.resources.trickling.has(iceTransportId)
+    );
+  }
+
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner transport trickles" */
+  markTrickling(transport: RTCDtlsTransport) {
+    this.resources.trickling.add(transport.iceTransport.id);
+  }
+
+  /** @see tests/transport/iceGatheringCompletion.test.ts "iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end" */
+  announcedPendingOnlyIceTransports() {
+    return [...this.resources.pendingOnly]
+      .map((transport) => transport.iceTransport)
+      .filter(({ id }) => this.resources.trickling.has(id));
+  }
+
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner that gathers longer than the others ends the candidates once" */
+  announcingPendingOnlyIceTransports() {
+    const { pendingOnly, trickling, emittedCandidates } = this.resources;
+    return [...pendingOnly]
+      .filter(
+        (transport) =>
+          trickling.has(transport.iceTransport.id) ||
+          !emittedCandidates.has(transport.id),
+      )
+      .map((transport) => transport.iceTransport)
+      .filter((iceTransport) => iceTransport.state !== "closed");
+  }
+
+  /** @see tests/transport/iceGatheringCompletion.test.ts "gathering events of a new BUNDLE owner transport" */
+  holdGatheringEvent(iceTransportId: string, replay: () => void) {
+    if (!this.holdsGatheringEventsOf(iceTransportId)) return false;
+    const held = this.resources.heldGatheringEvents;
+    const events = held.get(iceTransportId) ?? [];
+    events.push(replay);
+    held.set(iceTransportId, events);
+    return true;
+  }
+
+  /** @see tests/transport/iceGatheringCompletion.test.ts "gathering events of a new BUNDLE owner transport" */
+  takeHeldGatheringEvents(iceTransportId: string) {
+    const held = this.resources.heldGatheringEvents;
+    const events = held.get(iceTransportId) ?? [];
+    held.delete(iceTransportId);
+    return events;
+  }
+
   takePreparedCandidateTransports() {
     const { pendingOnly, emittedCandidates } = this.resources;
     const transports = [...pendingOnly].filter(
@@ -638,6 +698,8 @@ export class NegotiationTransaction {
     prepared.clear();
     pendingOnly.clear();
     emittedCandidates.clear();
+    this.resources.trickling.clear();
+    this.resources.heldGatheringEvents.clear();
     this.resources.preparedFor = undefined;
     await Promise.allSettled(stopping.map((transport) => transport.stop()));
   }

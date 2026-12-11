@@ -224,6 +224,9 @@ export async function connectPeerConnections(
   );
 }
 
+// Arrange: 接続ヘルパーの最大待機 10 秒に、CI の負荷分の余裕を加えたテスト上限。
+export const PEER_CONNECTION_TEST_TIMEOUT_MS = 15_000;
+
 export async function connectPeerConnectionsOverTcp(
   offerer: RTCPeerConnection,
   answerer: RTCPeerConnection,

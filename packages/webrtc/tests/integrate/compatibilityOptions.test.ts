@@ -5,6 +5,7 @@ import {
   DataChannelBinaryTypeModes,
   DeprecatedCompatibilityValues,
   DtlsHandshakeValidationModes,
+  IceGatheringCompletionModes,
   KeyFrameRequestRoutingModes,
   MLineReuseModes,
   RTCPeerConnection,
@@ -63,6 +64,13 @@ const options = [
     changeable: true,
     aliases: {},
   },
+  {
+    option: "iceGatheringCompletion",
+    own: "blocking",
+    defaultValue: "blocking",
+    changeable: true,
+    aliases: {},
+  },
 ] as const;
 
 const valuesOf = (entry: (typeof options)[number]): readonly string[] => [
@@ -105,6 +113,7 @@ describe("compatibility options: standard and a named own behavior", () => {
       "arraybuffer",
       "blob",
     ]);
+    expect(IceGatheringCompletionModes).toEqual(["standard", "blocking"]);
     expect(Object.keys(DeprecatedCompatibilityValues).sort()).toEqual(
       options
         .filter(({ aliases }) => Object.keys(aliases).length > 0)
