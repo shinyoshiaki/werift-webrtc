@@ -1189,10 +1189,13 @@ Cannot be changed after construction. See [BundleCandidates](../type-aliases/Bun
 
 Which default DTLS certificate is used when neither `certificates` nor `dtls.keys` is given
 (see [CompatibilityOptionValues](../variables/CompatibilityOptionValues.md)). Cannot be changed after construction.
-- `"process"` (default): one certificate shared by every RTCPeerConnection in the process,
-  so their `a=fingerprint` values are identical.
-- `"standard"`: each RTCPeerConnection generates its own certificate, as browsers do.
-  All DTLS transports of that connection share it.
+- `"standard"` (default): each RTCPeerConnection generates its own certificate, as browsers do.
+  All DTLS transports of that connection share it. A peer that learns one connection's
+  certificate cannot reuse it against another connection (see docs/security/post-quantum.md).
+  Generating one costs about 0.2 ms of CPU per connection.
+- `"process"` (the default up to v0.29.3): one certificate shared by every RTCPeerConnection
+  in the process, so their `a=fingerprint` values are identical. Anyone who connects once
+  gets that certificate, and its key protects every other connection of the process.
 
 Also accepts the v0.27.0 name `"peerConnection"` (= `"standard"`).
 
@@ -1318,6 +1321,81 @@ such packets are dropped.
 ###### dtls.helloRetryRequest
 
 > **helloRetryRequest**: `boolean` \| `undefined` = `config.dtls.helloRetryRequest`
+
+###### dtls.hybridKeyShares?
+
+> `optional` **hybridKeyShares?**: [`DtlsHybridKeyShares`](../type-aliases/DtlsHybridKeyShares.md)
+
+Key shares of the first ClientHello with `keyExchange: "hybrid-preferred"`
+when werift is the DTLS client (the DTLS server and the other modes do
+not send a first ClientHello of their own choice).
+- `"auto"` (default, same as omitting it): only X25519, so the first
+  ClientHello fits one datagram and a server that rejects a fragmented
+  first ClientHello still connects; a server that prefers the hybrid
+  group asks for it with a HelloRetryRequest (one more round trip).
+  With [PeerConfig.sped](../interfaces/PeerConfig.md#sped) and a peer that advertises SPED, both
+  shares.
+- `"hybrid-and-x25519"`: always X25519MLKEM768 + X25519, also without
+  SPED. A hybrid-preferring server (werift, Chromium, Pion) picks
+  X25519MLKEM768 without a HelloRetryRequest, and a classic server picks
+  X25519 from the second share; the first ClientHello (~1.5 KB) is
+  fragmented over two datagrams, which some servers (wolfSSL by default)
+  reject. With DTLS 1.2 in `protocolVersions` the same shares go in the
+  dual-stack ClientHello, which a DTLS 1.2 cookie server receives as one
+  datagram larger than the MTU.
+
+Any other `keyExchange` throws (constructor and `setConfiguration()`).
+Fixed once a DTLS transport exists.
+
+###### See
+
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares %s without SPED: the DTLS client sends ClientHellos with message_seq %j and negotiates X25519MLKEM768"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares hybrid-and-x25519 × a classic DTLS server connects with X25519 from the second share without a HelloRetryRequest"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares other than auto without keyExchange hybrid-preferred throws from the constructor and setConfiguration (%s)"
+
+###### dtls.keyExchange?
+
+> `optional` **keyExchange?**: [`DtlsKeyExchange`](../type-aliases/DtlsKeyExchange.md)
+
+DTLS 1.3 key exchange (the key_share groups the handshake offers and
+accepts). DTLS 1.2 is not affected.
+- `"classic"` (default, same as omitting it): X25519, then P-256.
+- `"hybrid-preferred"`: the hybrid post-quantum group X25519MLKEM768
+  (ML-KEM-768 + X25519, TLS NamedGroup 0x11EC) first, then X25519 and
+  P-256. As DTLS client werift sends only an X25519 key share (both
+  shares with [PeerConfig.sped](../interfaces/PeerConfig.md#sped) and a peer that advertises SPED, or
+  always with `hybridKeyShares: "hybrid-and-x25519"`);
+  a server that prefers the hybrid group asks for it with a
+  HelloRetryRequest. Firefox as DTLS server stays on X25519; use
+  `"hybrid-required"` when that direction must be post-quantum too.
+- `"hybrid-required"`: X25519MLKEM768 only. A peer without hybrid
+  support fails the DTLS handshake (`handshake_failure`, the transport
+  and the connection become `"failed"`); it never falls back to ECDHE
+  silently.
+
+Only the key exchange is post-quantum. Certificates, CertificateVerify
+signatures and the SDP fingerprint stay RSA / ECDSA, so the hybrid group
+protects recorded traffic against later decryption
+(harvest-now-decrypt-later) but authentication is not post-quantum.
+
+The hybrid modes need DTLS 1.3 in `protocolVersions` (`"hybrid-required"` cannot be combined with DTLS 1.2: a DTLS 1.2 peer would connect with ECDHE) and ML-KEM-768 in
+`node:crypto` (Node.js 24.7+ built with OpenSSL 3.5+; not Node.js 22);
+otherwise the constructor and `setConfiguration()` throw. Check the
+runtime with `isX25519MLKEM768Supported()`. The hybrid ClientHello and
+ServerHello are fragmented over several datagrams.
+`getStats()` reports the negotiated group in the transport stats
+(`warpTlsGroup`, e.g. `"X25519MLKEM768"` or `"x25519"`). Fixed once a
+DTLS transport exists.
+
+###### See
+
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-preferred peers negotiate X25519MLKEM768 and carry DataChannel and SRTP media"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "%s (offerer, DTLS server) × %s (answerer, DTLS client) falls back to x25519"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-required fails against a classic peer instead of falling back (%s offerer × %s answerer)"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "SPED with a peer that advertises SPED sends the hybrid and X25519 shares in the first ClientHello and negotiates X25519MLKEM768 without a HelloRetryRequest"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "SPED carries the HelloRetryRequest and the fragmented hybrid ClientHello / ServerHello in ICE Binding when the remote description does not advertise SPED"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "SPED peers on a relay-only path (TURN over %s) send the two-share first ClientHello directly through TURN in datagrams of at most 1200 bytes and negotiate X25519MLKEM768"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "keyExchange cannot be changed after a DTLS transport is created"
 
 ###### dtls.keys?
 

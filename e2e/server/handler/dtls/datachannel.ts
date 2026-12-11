@@ -19,6 +19,8 @@ export class dtls_datachannel_answer {
             await peerConfigWithDtls({
               protocolVersions: payload?.protocolVersions,
               sped: payload?.sped,
+              keyExchange: payload?.keyExchange,
+              hybridKeyShares: payload?.hybridKeyShares,
             }),
           );
           const dc = this.pc.createDataChannel("dc");
@@ -74,6 +76,8 @@ export class dtls_datachannel_offer {
               protocolVersions: payload?.protocolVersions,
               sendBeforeNomination: payload?.sendBeforeNomination,
               sped: payload?.sped,
+              keyExchange: payload?.keyExchange,
+              hybridKeyShares: payload?.hybridKeyShares,
             }),
           );
           this.counters = attachMediaCounters(this.pc);

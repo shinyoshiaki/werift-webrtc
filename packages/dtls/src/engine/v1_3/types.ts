@@ -3,12 +3,13 @@
  * See packages/dtls/src/index.ts Figure 3 for the flight sequence.
  */
 import type { DtlsHandshakeCarrier } from "../../carrier/types";
-import type { NamedCurveAlgorithms } from "../../cipher/const";
+import type { Dtls13NamedGroups } from "../../cipher/const";
 import type { Transport } from "../../imports/common";
 import { debug } from "../../imports/common";
 import type { SrtpProfile } from "../../imports/rtp";
 import type { AddressValidationMode, PeerIdentityMode } from "../../peer";
 import type { FragmentedHandshake } from "../../record/message/fragment";
+import type { HandshakeReassemblerOptions } from "../../record/message/reassembler";
 import type { DtlsVersion } from "../../version";
 
 /** Anti-amplification: server may send at most 3× received before address validated. */
@@ -30,12 +31,42 @@ export {
 export const MAX_PRE_COOKIE_ATTEMPTS = 64;
 export const PRE_COOKIE_ATTEMPT_TTL_MS = 30_000;
 
-/** Fragment reassembly limits (RFC 9147: bound memory against abuse). */
+/**
+ * Fragment reassembly limits ({@link DTLS13_REASSEMBLER_OPTIONS}).
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "abusive input (%s) does not cut the connection and the buffer stays within its limits"
+ * Test: tests/e2e/self13_large_cert.test.ts "a 16 KB certificate (an ML-DSA-65 chain's size) over mtu 256, every datagram duplicated, fits the reassembly limits"
+ */
 export const MAX_HS_MESSAGE_BYTES = 64 * 1024;
 export const MAX_FRAGMENT_BUFFER_MESSAGES = 8;
 export const MAX_FRAGMENT_BUFFER_BYTES = 128 * 1024;
-export const MAX_FRAGMENTS_PER_MESSAGE = 64;
+export const MAX_FRAGMENT_RANGES_PER_MESSAGE = 64;
+export const MAX_FRAGMENT_SOURCES_PER_MESSAGE = 64;
+/** Test: tests/handshake/tls13/fragment_ttl.test.ts "expired incomplete epoch-0 fragments free reserved bytes" */
 export const FRAGMENT_TTL_MS = 30_000;
+/**
+ * Lifetime of an authenticated epoch's partial message: its fragments were
+ * ACKed, so it outlives the peer's retransmissions.
+ * Test: tests/handshake/tls13/fragment_ttl.test.ts "AUTHENTICATED_FRAGMENT_TTL_MS covers werift's whole retransmission schedule"
+ * Test: tests/handshake/tls13/fragment_ttl.test.ts "an authenticated partial message whose missing fragment arrives after FRAGMENT_TTL_MS still completes"
+ */
+export const AUTHENTICATED_FRAGMENT_TTL_MS = 400_000;
+
+/**
+ * `HandshakeReassembler` options of the DTLS 1.3 engine (the meaning of each
+ * option is specified by `tests/record/message/reassembler.test.ts`).
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts
+ */
+export const DTLS13_REASSEMBLER_OPTIONS = Object.freeze({
+  maxMessageLength: MAX_HS_MESSAGE_BYTES,
+  maxEntries: MAX_FRAGMENT_BUFFER_MESSAGES,
+  maxBufferedBytes: MAX_FRAGMENT_BUFFER_BYTES,
+  maxRangesPerMessage: MAX_FRAGMENT_RANGES_PER_MESSAGE,
+  maxSourcesPerMessage: MAX_FRAGMENT_SOURCES_PER_MESSAGE,
+  entryLifetimeMs: FRAGMENT_TTL_MS,
+  onFull: "refuse-new",
+  lifetimeFrom: "create",
+  onInvalidFragment: "drop-fragment",
+} satisfies HandshakeReassemblerOptions);
 
 /** Post-handshake / KeyUpdate epoch retention (time + count). */
 export const MAX_RETAINED_APP_EPOCHS = 4;
@@ -171,8 +202,14 @@ export interface Dtls13Options {
    */
   extendedMasterSecret?: boolean;
   certificateRequest?: boolean;
-  /** Preferred named groups order */
-  groups?: NamedCurveAlgorithms[];
+  /**
+   * Preferred named groups order (default X25519, P-256). May include the
+   * hybrid `HybridNamedGroup.X25519MLKEM768`; the public constructors check
+   * runtime support (`assertDtls13NamedGroups`).
+   */
+  groups?: Dtls13NamedGroups[];
+  /** Client: `Options.keyShareGroups`. */
+  keyShareGroups?: Dtls13NamedGroups[];
   mtu?: number;
   /**
    * Max epoch-3 application-data records buffered before markConnected

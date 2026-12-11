@@ -28,6 +28,22 @@ PeerConfig.dtlsHandshakeValidation (DTLS 1.2 handshake validation).
 
 ***
 
+### hybridKeyShares?
+
+> `optional` **hybridKeyShares?**: [`DtlsHybridKeyShares`](../type-aliases/DtlsHybridKeyShares.md)
+
+PeerConfig.dtls.hybridKeyShares (first-ClientHello shares of "hybrid-preferred"). Default `"auto"`.
+
+***
+
+### keyExchange?
+
+> `optional` **keyExchange?**: [`DtlsKeyExchange`](../type-aliases/DtlsKeyExchange.md)
+
+PeerConfig.dtls.keyExchange (DTLS 1.3 key_share groups). Default `"classic"`.
+
+***
+
 ### maxEarlyAppDataBytes?
 
 > `optional` **maxEarlyAppDataBytes?**: `number`

@@ -1,4 +1,5 @@
 import type { ClientHello } from "../../handshake/message/client/hello";
+import type { TransportSendOptions } from "../../imports/common";
 /**
  * Host object for DTLS 1.3 flight / record functions (`this` parameter).
  *
@@ -36,7 +37,11 @@ export interface Dtls13HostMethods {
   /** SPED: rebuild pending datagrams after path MTU shrinks (no wire send). */
   refragmentPendingFlightIfNeeded(): boolean;
   consumeSendBudget(len: number, dest?: [string, number]): boolean;
-  sendWithBudget(record: Buffer, dest?: [string, number]): Promise<boolean>;
+  sendWithBudget(
+    record: Buffer,
+    dest?: [string, number],
+    sendOptions?: TransportSendOptions,
+  ): Promise<boolean>;
   computeRetransmitRtoMs(): number;
   scheduleRetransmit(): void;
   doRetransmit(): Promise<void>;
@@ -103,9 +108,16 @@ export interface Dtls13HostMethods {
     sequenceNumber?: number,
     acceptedGeneration?: number,
   ): void;
-  isAllowedHandshake(msgType: number, epoch: number): boolean;
+  isAllowedHandshake(
+    msgType: number,
+    epoch: number,
+    messageSeq: number,
+  ): boolean;
   evictExpiredFragments(): void;
-  reassemble(hs: FragmentedHandshake): FragmentedHandshake | null;
+  reassemble(
+    hs: FragmentedHandshake,
+    epoch: number,
+  ): { complete: FragmentedHandshake | null; buffered: boolean };
   buildHelloRetryRequestBody(
     group: number | undefined,
     cookie?: Buffer,

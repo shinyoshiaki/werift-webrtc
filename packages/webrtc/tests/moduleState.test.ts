@@ -15,7 +15,7 @@ const ALLOWED: Record<string, string> = {
   // register / track で hub を共有する必要がある
   "polyfill/sourceIo.ts: const streamHubs":
     "registry keyed by the application's stream",
-  // certificateScope: "process" (既定) の公開されたキャッシュ
+  // certificateScope: "process" (明示指定時) の公開されたキャッシュ
   "transport/dtls.ts: static localCertificate":
     "process-wide default certificate",
   "transport/dtls.ts: static localCertificatePromise":

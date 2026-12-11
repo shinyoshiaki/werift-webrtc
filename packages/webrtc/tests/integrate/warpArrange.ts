@@ -28,6 +28,7 @@ import {
   type RTCDataChannel,
   type RTCDtlsTransport,
   RTCPeerConnection,
+  type RTCPeerConnectionConfig,
   RtpHeader,
   RtpPacket,
   useSdesRTPStreamId,
@@ -1981,9 +1982,13 @@ type PionSpedEvent = {
  * resolves the first event (from now on, or already received) matching
  * `predicate`; `events` keeps every event for the assertions.
  */
-export function spawnPionWebrtcSped(bin: string) {
+export function spawnPionWebrtcSped(
+  bin: string,
+  env: Record<string, string> = {},
+) {
   const child: ChildProcess = spawn(bin, [], {
     stdio: ["pipe", "pipe", "inherit"],
+    env: { ...process.env, ...env },
   });
   const events: PionSpedEvent[] = [];
   const waiters: {
@@ -2067,4 +2072,87 @@ export async function gatheredLocalDescription(pc: RTCPeerConnection) {
     });
   }
   return pc.localDescription!;
+}
+
+/**
+ * Arrange + Act helper: connect a werift PeerConnection to the Pion harness
+ * (`tools/pion-webrtc-sped`). `weriftRole: "client"` makes Pion the offerer
+ * (the werift answerer is the DTLS client); `"server"` makes werift the
+ * offerer (Pion answers as the DTLS client). `beforeHandshake` runs once the
+ * werift ICE transport exists and before werift's local description starts
+ * the handshake. Resolves when werift's DataChannel opens or either side's
+ * connection fails, so a test can assert either outcome.
+ */
+export async function connectWeriftToPion({
+  bin,
+  pionEnv = {},
+  config,
+  weriftRole,
+  beforeHandshake,
+  timeoutMs = 20_000,
+}: {
+  bin: string;
+  pionEnv?: Record<string, string>;
+  config: RTCPeerConnectionConfig;
+  weriftRole: "client" | "server";
+  beforeHandshake?: (werift: RTCPeerConnection) => void;
+  timeoutMs?: number;
+}) {
+  const pion = spawnPionWebrtcSped(bin, pionEnv);
+  const werift = new RTCPeerConnection({ iceServers: [], ...config });
+  const close = async () => {
+    await werift.close();
+    await pion.close();
+  };
+  try {
+    let channel: RTCDataChannel | undefined;
+    let offerSdp: string;
+    let answerSdp: string;
+    if (weriftRole === "client") {
+      werift.ondatachannel = ({ channel: opened }) => {
+        channel = opened;
+      };
+      pion.send({ cmd: "offer" });
+      offerSdp = (await pion.next((e) => e.event === "sdp", "offer")).sdp!;
+      await werift.setRemoteDescription({ type: "offer", sdp: offerSdp });
+      beforeHandshake?.(werift);
+      await werift.setLocalDescription(await werift.createAnswer());
+      answerSdp = (await gatheredLocalDescription(werift)).sdp!;
+      pion.send({ cmd: "answer", sdp: answerSdp });
+    } else {
+      channel = werift.createDataChannel("werift");
+      await werift.setLocalDescription(await werift.createOffer());
+      offerSdp = (await gatheredLocalDescription(werift)).sdp!;
+      beforeHandshake?.(werift);
+      pion.send({ cmd: "remoteOffer", sdp: offerSdp });
+      answerSdp = (await pion.next((e) => e.event === "sdp", "answer")).sdp!;
+      await werift.setRemoteDescription({ type: "answer", sdp: answerSdp });
+    }
+    const deadline = Date.now() + timeoutMs;
+    const pionFailed = () =>
+      pion.events.some((e) => e.event === "state" && e.state === "failed");
+    while (
+      channel?.readyState !== "open" &&
+      werift.connectionState !== "failed" &&
+      !pionFailed()
+    ) {
+      if (Date.now() > deadline) {
+        throw new Error(
+          `werift ↔ Pion: neither open nor failed within ${timeoutMs} ms (connectionState=${werift.connectionState}, pion=${JSON.stringify(pion.events.filter((e) => e.event !== "sdp"))})`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return {
+      pion,
+      werift,
+      channel: channel?.readyState === "open" ? channel : undefined,
+      offerSdp,
+      answerSdp,
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
