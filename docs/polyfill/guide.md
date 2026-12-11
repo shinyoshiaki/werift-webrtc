@@ -219,6 +219,7 @@ specification and browsers do.
 | `keyFrameRequestRouting` | `"standard"` | `"fallback"` |
 | `dtlsHandshakeValidation` | `"standard"`: RFC-strict | `"lenient"` |
 | `dataChannelBinaryType` | `"standard"`: `"arraybuffer"` | `"nodebuffer"` |
+| `iceGatheringCompletion` | `"standard"`: `setLocalDescription()` resolves before any candidate, every candidate trickles (W3C) | `"blocking"`: it resolves with every candidate in the description |
 
 The order of precedence is the core one: the polyfill default <
 `installPolyfill({ peerConnectionConfig })` < the constructor configuration,
@@ -237,9 +238,23 @@ installPolyfill({
     keyFrameRequestRouting: "fallback",
     dtlsHandshakeValidation: "lenient",
     dataChannelBinaryType: "arraybuffer", // "nodebuffer" is the core default
+    iceGatheringCompletion: "blocking", // up to the version after v0.29.3
   },
 });
 ```
+
+`iceGatheringCompletion` became a compatibility option after v0.29.3; until
+then polyfill connections waited for ICE gathering too. An application that
+sends `localDescription` right after `setLocalDescription()` without
+trickling the candidates (`icecandidate`) keeps working with
+`peerConnectionConfig: { iceGatheringCompletion: "blocking" }`, or waits
+until the description is complete before sending it (every BUNDLE tag and
+every m-line outside a BUNDLE group carries `a=end-of-candidates`; see
+"Trickle ICE" in `packages/webrtc/README.md`). Waiting for the
+end-of-candidates `null` alone does not settle on a renegotiation that starts
+no gathering, and `iceGatheringState` `"complete"` is not enough: a
+renegotiated offer that adds a new BUNDLE owner transport gathers it outside
+the aggregate state.
 
 `iceServers` (werift's default Google STUN server), `iceUseDefaultStunServer`
 and `bundlePolicy` are not compatibility options and keep werift's defaults.

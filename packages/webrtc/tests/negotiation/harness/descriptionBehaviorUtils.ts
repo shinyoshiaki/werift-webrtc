@@ -8,12 +8,16 @@ import { createLocalPeerConnection } from "../../utils";
 
 /**
  * Shared Arrange of the offer munging and track event order cases: werift's
- * default configuration and `compatibility: "standard"` (the `werift/polyfill`
- * default), so each case runs under both.
+ * default configuration and `compatibility: "standard"` with
+ * `iceGatheringCompletion: "blocking"` (the cases exchange complete
+ * descriptions without trickling).
  */
 export const CONFIGURATIONS = [
   { name: "default", config: {} },
-  { name: 'compatibility: "standard"', config: { compatibility: "standard" } },
+  {
+    name: 'compatibility: "standard"',
+    config: { compatibility: "standard", iceGatheringCompletion: "blocking" },
+  },
 ] as const;
 
 export type CaseConfiguration = (typeof CONFIGURATIONS)[number];

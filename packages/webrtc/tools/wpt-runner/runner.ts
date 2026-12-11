@@ -21,13 +21,13 @@ import { withBrowserCompatibleConfig } from "./browserConfig";
 import { resolveTargetConcurrency } from "./concurrencyLogic";
 import { installDocumentWithIframe, installMessageWindow } from "./frameShim";
 import { buildWptJsTestHtml, isWptJsTestFile } from "./jsTestLogic";
+import { StrictLocalOfferCheck } from "./strictLocalOffer";
 import { ensureWptCheckout } from "./submodule";
 import {
   createSubtestSelector,
   skippedSubtestRecords,
   type WptSkippedSubtest,
 } from "./subtestSelection";
-import { StrictLocalOfferCheck } from "./strictLocalOffer";
 import { resolveTimeoutProfile } from "./timeoutLogic";
 
 export interface WptAllowlistFile {
@@ -869,8 +869,8 @@ function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
     }
 
     // ブラウザでは icecandidate は setLocalDescription() の解決後に発火する。
-    // werift は解決前に発火するため、upstream WPT（perfect negotiation の helper）が
-    // 前提にする順序（description → candidate）に合わせて、WPT 実行時だけ解決後まで遅らせる。
+    // テスト (WPT): webrtc/protocol/candidate-exchange.https.html、
+    // webrtc/RTCPeerConnection-addIceCandidate-connectionSetup.html
     private heldIceCandidateCalls: (() => void)[] | undefined;
     private holdingIceCandidates = 0;
 
@@ -891,13 +891,33 @@ function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
     }
 
     override emit(type: string, ...args: any[]) {
-      if (type === "icecandidate" && this.holdingIceCandidates > 0) {
+      if (
+        (type === "icecandidate" || type === "icegatheringstatechange") &&
+        this.holdingIceCandidates > 0
+      ) {
         (this.heldIceCandidateCalls ??= []).push(() =>
           super.emit(type, ...args),
         );
         return true;
       }
       return super.emit(type, ...args);
+    }
+
+    override emitIsolated(
+      onError: (error: unknown) => void,
+      type: string,
+      ...args: any[]
+    ) {
+      if (
+        (type === "icecandidate" || type === "icegatheringstatechange") &&
+        this.holdingIceCandidates > 0
+      ) {
+        (this.heldIceCandidateCalls ??= []).push(() =>
+          super.emitIsolated(onError, type, ...args),
+        );
+        return;
+      }
+      super.emitIsolated(onError, type, ...args);
     }
 
     #closing?: Promise<void>;
@@ -927,11 +947,14 @@ function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
   }
 
   defineHeldEventAttribute(WptRTCPeerConnection.prototype, "onicecandidate");
+  defineHeldEventAttribute(
+    WptRTCPeerConnection.prototype,
+    "onicegatheringstatechange",
+  );
 
   for (const eventName of [
     "ondatachannel",
     "onicecandidateerror",
-    "onicegatheringstatechange",
     "onnegotiationneeded",
     "onsignalingstatechange",
     "ontrack",

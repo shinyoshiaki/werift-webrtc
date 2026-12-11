@@ -23,6 +23,10 @@
  *     `binaryType` delivers binary messages as Node.js `Buffer`s
  *     (`"standard"`: the W3C default, `"arraybuffer"`). It also takes
  *     `"arraybuffer"` and `"blob"`, the `binaryType` values they name.
+ *   - `iceGatheringCompletion: "blocking"`: `setLocalDescription()` resolves
+ *     once ICE gathering is done, with every candidate in the description
+ *     (`"standard"`: it resolves once the description is applied and the
+ *     candidates trickle, W3C / RFC 8838).
  *
  * Each option documents its default and whether `setConfiguration()` may
  * change it. Any other value is a `TypeError`; the names used up to v0.27.0
@@ -36,6 +40,7 @@ export const CompatibilityOptionValues = {
   keyFrameRequestRouting: ["standard", "fallback"],
   dtlsHandshakeValidation: ["standard", "lenient"],
   dataChannelBinaryType: ["standard", "nodebuffer", "arraybuffer", "blob"],
+  iceGatheringCompletion: ["standard", "blocking"],
 } as const;
 
 /** An option listed in {@link CompatibilityOptionValues}. */
