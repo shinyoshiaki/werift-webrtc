@@ -284,6 +284,8 @@ type PeerInternals = {
       pendingOnly: Set<unknown>;
       owners: Set<unknown>;
       emittedCandidates: Set<string>;
+      trickling: Set<string>;
+      heldGatheringEvents: Map<string, unknown[]>;
     };
     retiredRemoteUfrags: Set<string>;
     createdTransports: Set<unknown>;
@@ -362,6 +364,28 @@ const lines = (sdp: string | undefined, pattern: RegExp) =>
   sdp?.match(pattern)?.length ?? 0;
 const mLines = (sdp?: string) => lines(sdp, /^m=/gm);
 const candidateLines = (sdp?: string) => lines(sdp, /^a=candidate:/gm);
+
+
+export function closedTransportOutcomes(pc: RTCPeerConnection) {
+  type Entry = { transport: { state: string } };
+  type Outcomes = Map<string, { reached: Entry[]; unreached: Entry[] }>;
+  const internal = pc as unknown as {
+    gatheringServerOutcomes: Outcomes;
+    judgedServerOutcomes: Outcomes;
+  };
+  let count = 0;
+  for (const outcomes of [
+    internal.gatheringServerOutcomes,
+    internal.judgedServerOutcomes,
+  ]) {
+    for (const { reached, unreached } of outcomes.values()) {
+      for (const entry of [...reached, ...unreached]) {
+        if (entry.transport.state === "closed") count++;
+      }
+    }
+  }
+  return count;
+}
 
 /** The metrics of `leakFootprint` (keys are stable, values are counts). */
 export type Footprint = Record<string, number>;
@@ -526,6 +550,11 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     "negotiation.owners": negotiation.resources.owners.size,
     "negotiation.emittedCandidates":
       negotiation.resources.emittedCandidates.size,
+    "negotiation.trickling": negotiation.resources.trickling.size,
+    "negotiation.heldGatheringEvents": [
+      ...negotiation.resources.heldGatheringEvents.values(),
+    ].reduce((sum, events) => sum + events.length, 0),
+    "gathering.closedTransportOutcomes": closedTransportOutcomes(pc),
     "negotiation.createdTransports": negotiation.createdTransports.size,
     "negotiation.retiredRemoteUfrags": negotiation.retiredRemoteUfrags.size,
     "sdp.seenMid": internal.sdpManager.seenMid.size,
@@ -925,6 +954,13 @@ const LEAK_STEPS: Record<string, CycleStep> = {
       );
     },
   },
+  gatheringCompletion: {
+    run: async ({ pc }, _w, { mode }) => {
+      pc.setConfiguration({
+        iceGatheringCompletion: mode as "standard" | "blocking",
+      });
+    },
+  },
   /** `pc` stops the last transceiver a cycle added (index 2 or later). */
   stopAdded: {
     run: async ({ pc }) => {
@@ -1012,6 +1048,29 @@ export const CYCLE_TEMPLATES: CycleTemplate[] = [
       [x, "splitOffer", { mid: "2" }],
       [y, "rollback"],
       [x, "rollback"],
+    ],
+  },
+  {
+    name: "standard-mode BUNDLE split and merge",
+    fixedOnly: true,
+    ops: (x, y) => [
+      [x, "gatheringCompletion", { mode: "standard" }],
+      [x, "splitOffer", { mid: "2" }],
+      [y, "answer"],
+      [x, "offer", { iceRestart: false }],
+      [y, "answer"],
+      [x, "gatheringCompletion", { mode: "blocking" }],
+    ],
+  },
+  {
+    name: "standard-mode BUNDLE split offer rolled back on both sides",
+    fixedOnly: true,
+    ops: (x, y) => [
+      [x, "gatheringCompletion", { mode: "standard" }],
+      [x, "splitOffer", { mid: "2" }],
+      [y, "rollback"],
+      [x, "rollback"],
+      [x, "gatheringCompletion", { mode: "blocking" }],
     ],
   },
   {
@@ -1203,6 +1262,9 @@ export const STABLE_ZERO_METRICS = [
   "negotiation.prepared",
   "negotiation.pendingOnly",
   "negotiation.owners",
+  "negotiation.trickling",
+  "negotiation.heldGatheringEvents",
+  "gathering.closedTransportOutcomes",
   "negotiation.createdTransports",
   "remoteCandidates.queued",
   "ice.heldCandidateEvents",

@@ -7,7 +7,9 @@ import { join } from "node:path";
 import { memoryUsage } from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  getHeapSpaceStatistics,
   getHeapStatistics,
+  type HeapSpaceInfo,
   setFlagsFromString,
   writeHeapSnapshot,
 } from "node:v8";
@@ -26,8 +28,56 @@ export type MemorySample = {
   totalHeapSize: number;
   usedHeapSize: number;
   activeTimerHandles: number;
+  /** @see tests/pbt/leak/heapVerdict.test.ts "the split counts every code space as code and the rest as retained" */
+  retainedHeapUsed?: number;
+  codeHeapUsed?: number;
   snapshotPath?: string;
 };
+
+export type HeapMetric = "heapUsed" | "retainedHeapUsed" | "codeHeapUsed";
+
+/**
+ * V8 heap spaces of compiled code and its metadata (measurements: JSDoc of
+ * negotiationLeakProperty.test.ts).
+ * @see tests/pbt/leak/heapVerdict.test.ts "this V8 reports a code space, and a sample splits the heap"
+ */
+export const CODE_HEAP_SPACES: readonly string[] = [
+  "code_space",
+  "code_large_object_space",
+  "trusted_space",
+  "trusted_large_object_space",
+];
+
+/** @see tests/pbt/leak/heapVerdict.test.ts "without any code space the samples cannot be judged and the verdicts throw" */
+export function splitHeapSpaces(
+  spaces: readonly Pick<HeapSpaceInfo, "space_name" | "space_used_size">[],
+): { retainedHeapUsed: number; codeHeapUsed: number } | undefined {
+  let retainedHeapUsed = 0;
+  let codeHeapUsed = 0;
+  let found = false;
+  for (const { space_name, space_used_size } of spaces) {
+    if (CODE_HEAP_SPACES.includes(space_name)) {
+      found = true;
+      codeHeapUsed += space_used_size;
+    } else {
+      retainedHeapUsed += space_used_size;
+    }
+  }
+  return found ? { retainedHeapUsed, codeHeapUsed } : undefined;
+}
+
+/** @see tests/pbt/leak/heapVerdict.test.ts "a sample missing in the middle also fails the verdict" */
+function metricValues(samples: MemorySample[], metric: HeapMetric) {
+  return samples.map((s) => {
+    const value = s[metric];
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw new Error(
+        `cannot judge ${metric}: the sample of cycle ${s.cycle} has none (none of the V8 heap spaces ${CODE_HEAP_SPACES.join(", ")} was found)`,
+      );
+    }
+    return value;
+  });
+}
 
 export type LeakVerdict = {
   leaked: boolean;
@@ -177,6 +227,7 @@ export function sampleMemory(cycle: number, wallMs: number): MemorySample {
     totalHeapSize: hs.total_heap_size,
     usedHeapSize: hs.used_heap_size,
     activeTimerHandles: countActiveTimerHandles(),
+    ...splitHeapSpaces(getHeapSpaceStatistics()),
   };
 }
 
@@ -269,7 +320,7 @@ export function movingMedian(values: number[], window = 5): number[] {
 }
 
 /**
- * ウォームアップ後の heapUsed トレンドからリークを判定する。
+ * ウォームアップ後の heapUsed (`options.metric` で別の指標を指定できる) のトレンドからリークを判定する。
  * - 線形回帰の傾きが thresholdSlope を超え、かつ R² が十分高い（一貫した増加）
  * - または最終中央値が ベースライン中央値 * (1 + marginRatio) を超える
  *
@@ -284,6 +335,7 @@ export function detectLeak(
     marginRatio: number;
     minSamplesForSlope?: number;
     minRSquared?: number;
+    metric?: HeapMetric;
   },
 ): LeakVerdict {
   const minSamplesForSlope = options.minSamplesForSlope ?? 8;
@@ -305,7 +357,7 @@ export function detectLeak(
   }
 
   const smoothed = movingMedian(
-    afterWarmup.map((s) => s.heapUsed),
+    metricValues(afterWarmup, options.metric ?? "heapUsed"),
     5,
   );
   const xs = afterWarmup.map((s) => s.cycle);
@@ -344,6 +396,51 @@ export function detectLeak(
     marginBytes,
     thresholdSlope: options.slopeThresholdBytes,
     samplesUsed: afterWarmup.length,
+  };
+}
+
+export type TailGrowthVerdict = {
+  grew: boolean;
+  reason?: string;
+  slopeBytesPerCycle: number;
+  thresholdSlope: number;
+  samplesUsed: number;
+};
+
+/**
+ * `metric` の後半 1/3 の傾きが閾値を超えるかを判定する (leak property P3 の (b)(c))。
+ * @see tests/pbt/heapVerdict/heapVerdictProperty.test.ts "(b)(c) は後半 1/3 の傾きだけで判定し、(a) はコード領域に左右されない"
+ * @see tests/pbt/heapVerdict/heapVerdictProperty.test.ts "fixed: (b) cannot judge too few cycles"
+ */
+export function detectTailGrowth(
+  samples: MemorySample[],
+  options: {
+    metric: HeapMetric;
+    slopeThresholdBytes: number;
+    minSamples?: number;
+  },
+): TailGrowthVerdict {
+  const minSamples = options.minSamples ?? 8;
+  const tail = samples.slice(samples.length - Math.floor(samples.length / 3));
+  if (tail.length < minSamples) {
+    throw new Error(
+      `cannot judge ${options.metric}: ${tail.length} samples in the last third of ${samples.length}, at least ${minSamples} needed`,
+    );
+  }
+  const smoothed = movingMedian(metricValues(tail, options.metric), 5);
+  const { slope } = linearRegression(
+    tail.map((s) => s.cycle),
+    smoothed,
+  );
+  const grew = slope > options.slopeThresholdBytes;
+  return {
+    grew,
+    reason: grew
+      ? `grew ${formatBytes(slope)}/cycle over the last ${tail.length} cycles, more than ${formatBytes(options.slopeThresholdBytes)}/cycle`
+      : undefined,
+    slopeBytesPerCycle: slope,
+    thresholdSlope: options.slopeThresholdBytes,
+    samplesUsed: tail.length,
   };
 }
 
@@ -408,4 +505,23 @@ export function hasGcExposed(): boolean {
     typeof (globalThis as typeof globalThis & { gc?: () => void }).gc ===
     "function"
   );
+}
+
+/** 判定のテスト用のサンプル列。heapUsed を与えなければ残りの指標の和になる。 */
+export function syntheticSamples(
+  count: number,
+  metrics: Partial<Record<HeapMetric, (cycle: number) => number>>,
+): MemorySample[] {
+  return [...Array(count).keys()].map((cycle) => {
+    const retainedHeapUsed = metrics.retainedHeapUsed?.(cycle);
+    const codeHeapUsed = metrics.codeHeapUsed?.(cycle);
+    return {
+      cycle,
+      heapUsed:
+        metrics.heapUsed?.(cycle) ??
+        (retainedHeapUsed ?? 0) + (codeHeapUsed ?? 0),
+      ...(retainedHeapUsed === undefined ? {} : { retainedHeapUsed }),
+      ...(codeHeapUsed === undefined ? {} : { codeHeapUsed }),
+    } as MemorySample;
+  });
 }

@@ -5,6 +5,7 @@ import {
   connectPeerConnections,
   createLocalPeerConnection,
   negotiateWithoutCandidates,
+  PEER_CONNECTION_TEST_TIMEOUT_MS,
 } from "../../utils";
 import {
   addAudioAndVideo,
@@ -326,26 +327,30 @@ describe.each(CONFIGURATIONS)(
       expect(a.localDescription!.sdp).toContain(`a=fmtp:${opus} usedtx=1`);
     });
 
-    test("actpass is refused for a connected transport and changes nothing", async () => {
-      const { a, b } = arrange();
-      await connectPeerConnections(a, b);
-      const offer = await a.createOffer();
-      const role = /^a=setup:(\S+)$/m.exec(offer.sdp)![1];
-      expect(role).not.toBe("actpass");
+    test(
+      "actpass is refused for a connected transport and changes nothing",
+      async () => {
+        const { a, b } = arrange();
+        await connectPeerConnections(a, b);
+        const offer = await a.createOffer();
+        const role = /^a=setup:(\S+)$/m.exec(offer.sdp)![1];
+        expect(role).not.toBe("actpass");
 
-      // Act: 接続済みの association の role を actpass に書き換えた offer を適用する
-      const result = a.setLocalDescription({
-        type: "offer",
-        sdp: offer.sdp.replaceAll(`a=setup:${role}`, "a=setup:actpass"),
-      });
+        // Act: 接続済みの association の role を actpass に書き換えた offer を適用する
+        const result = a.setLocalDescription({
+          type: "offer",
+          sdp: offer.sdp.replaceAll(`a=setup:${role}`, "a=setup:actpass"),
+        });
 
-      // Assert: DTLS の role が変わりうるので拒否され、状態は変わらない
-      await expect(result).rejects.toMatchObject({
-        name: "InvalidModificationError",
-      });
-      expect(a.signalingState).toBe("stable");
-      expect(a.connectionState).toBe("connected");
-    });
+        // Assert: DTLS の role が変わりうるので拒否され、状態は変わらない
+        await expect(result).rejects.toMatchObject({
+          name: "InvalidModificationError",
+        });
+        expect(a.signalingState).toBe("stable");
+        expect(a.connectionState).toBe("connected");
+      },
+      PEER_CONNECTION_TEST_TIMEOUT_MS,
+    );
 
     test("a peer that never created an offer still refuses an offer", async () => {
       const { a, b } = arrange();

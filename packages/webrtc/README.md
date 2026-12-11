@@ -126,6 +126,113 @@ npm run wpt:stable-baseline -- /tmp/wpt-*.json
 WPT_UPDATE_COVERAGE_BASELINE=1 npm run wpt:coverage
 ```
 
+## Trickle ICE: send the description before the servers answer
+
+By default `setLocalDescription()` resolves once ICE gathering is done: the
+local description then carries every TURN relay and the server-reflexive
+candidates of the representative sockets (`iceGatheringCompletion:
+"blocking"`, werift's own behavior). A slow or unreachable STUN / TURN
+server therefore delays it by up to `iceStunGatherTimeout` /
+`iceTurnConnectTimeout` (or a UDP TURN transaction timeout). With
+`iceGatheringCompletion: "standard"` it behaves as W3C webrtc-pc and Trickle
+ICE (RFC 8838) define and browsers do: it resolves as soon as the
+description is applied and gathering started, without waiting for any
+candidate, and every candidate trickles. `compatibility: "standard"` (and so
+`werift/polyfill`) sets it unless `iceGatheringCompletion` is given:
+
+```ts
+const pc = new RTCPeerConnection({
+  iceServers: [{ urls: "turn:turn.example.com", username, credential }],
+  iceGatheringCompletion: "standard",
+});
+pc.onicecandidate = ({ candidate }) => {
+  // host / srflx / relay candidates (with sdpMid, sdpMLineIndex and
+  // usernameFragment), then null once, when every transport's gathering
+  // is complete (iceGatheringState already reads "complete", or "new"
+  // when a transport added meanwhile has not gathered yet), right after
+  // icegatheringstatechange, as W3C orders them
+  signaling.send({ candidate: candidate ?? null });
+};
+
+await pc.setLocalDescription(); // rejects on a validation error, as before
+signaling.send({ description: pc.localDescription }); // no candidates yet
+```
+
+The credentials, fingerprint, m-lines and BUNDLE group of that description
+are final; it carries the candidates gathered so far (none on a first offer
+or answer), no `a=end-of-candidates`, and `iceGatheringState` is
+`"gathering"`. Each trickled candidate is also added to
+`pc.localDescription`, and `a=end-of-candidates` follows the last one of its
+m-line's transport; with several transports the `null` still comes once,
+after all of them (also when a `"blocking"` call, after a
+`setConfiguration()` change, adds a transport that ends first). Server
+failures arrive as `icecandidateerror` and `onIceGatheringError`, never as a
+rejection. An answer starts the connectivity checks at once and candidates
+that arrive later are paired as they come; `iceConnectionState` becomes
+`"failed"` once every pair failed, neither side can add a candidate and the
+grace for a late check from the peer (`iceIncomingCheckTimeout`, 30 s by
+default, from the start of the checks) ended. The
+timeouts are unchanged: a slow TURN server is still waited for, only not by
+`setLocalDescription()`. The next operation (`setRemoteDescription()`,
+`addIceCandidate()`, `createOffer()`) does not wait for it either.
+`setConfiguration({ iceGatheringCompletion })` applies from the next
+`setLocalDescription()`. `createAnswer()` still gathers a new BUNDLE owner
+transport that a renegotiation needs before it returns.
+
+A peer that cannot trickle is simplest with `"blocking"`. With
+`"standard"` it waits until every transport of the description ended its
+gathering and sends the complete description then. Each transport's
+m-lines get `a=end-of-candidates` when it ends (with
+`bundleCandidates: "compatible"` only the BUNDLE tag carries candidates),
+so the description itself tells when it is complete:
+
+```ts
+/** Every BUNDLE tag and every m-line outside a BUNDLE group (not rejected) carries a=end-of-candidates. */
+function gatheringEnded(sdp: string) {
+  const groups = [...sdp.matchAll(/^a=group:BUNDLE (.*)$/gm)].map((group) =>
+    group[1].trim().split(/\s+/),
+  );
+  const tags = new Set(groups.map((group) => group[0]));
+  const bundled = new Set(groups.flat());
+  return sdp
+    .split(/^m=/m)
+    .slice(1)
+    .every((section) => {
+      if (/^\S+ 0 /.test(section)) return true; // rejected m-line
+      const mid = /^a=mid:(\S+)/m.exec(section)?.[1];
+      if (mid && bundled.has(mid) && !tags.has(mid)) return true;
+      return /^a=end-of-candidates/m.test(section);
+    });
+}
+
+await pc.setLocalDescription();
+while (!gatheringEnded(pc.localDescription!.sdp)) {
+  await pc.onIceCandidate.asPromise(); // the end-of-candidates null comes last
+}
+signaling.send({ description: pc.localDescription }); // with a=end-of-candidates
+```
+
+This settles in every case: the first offer / answer and an ICE restart end
+with the end-of-candidates `null`, a renegotiation that starts no gathering
+resolves with a description that is already complete, and a renegotiated
+offer that adds a new BUNDLE owner transport (an m-line moved out of the
+BUNDLE group, or a new group) waits for that transport. Do not wait for the
+`null` alone (a renegotiation that starts no gathering fires none) or for
+`iceGatheringState` `"complete"`: the new BUNDLE owner gathers outside the
+aggregate `iceGatheringState` until the answer, so the state stays
+`"complete"` (without an `icegatheringstatechange`) while its candidates
+still come.
+
+`examples/ice/trickle/offer.ts` sends its offer at once and trickles every
+candidate.
+Its candidates can reach the peer before the offer is applied there (the
+offer and the candidates travel as separate messages, and the peer may still
+wait for `getUserMedia()`): the peer keeps every candidate that arrives
+before its `setRemoteDescription(offer)` resolves and adds them then, as
+`examples/ice/trickle/answer.html` does. A candidate it drops instead (one
+`onmessage` for the offer, another for the candidates set up later) may be
+the server-reflexive or relay candidate a NAT needs.
+
 ## Diagnosing STUN / TURN failures
 
 When a configured STUN or TURN server cannot be used while gathering (a wrong
@@ -285,10 +392,11 @@ Where werift's own behavior differs from the specifications and browsers, a cons
 | `transceiverPairing` | `"byKind"` | `"byKind"`: a remote offer takes any unassociated transceiver of its kind | JSEP 5.10: only one `addTrack()` created | fixed | — |
 | `keyFrameRequestRouting` | `"fallback"` | `"fallback"`: a PLI / FIR for an unknown SSRC falls back to the RTX owner or the only video sender of the transport it arrived on | not delivered (RFC 4585 / RFC 5104) | changeable | `"compatible"` (= `"fallback"`), `"strict"` (= `"standard"`) |
 | `dataChannelBinaryType` | `"nodebuffer"` | `"nodebuffer"`: a new data channel delivers binary messages as Node.js `Buffer`s; `"arraybuffer"` / `"blob"` select those `binaryType` values | the W3C `binaryType` default, `"arraybuffer"` | changeable (channels created afterwards) | — |
+| `iceGatheringCompletion` | `"blocking"` | `"blocking"`: `setLocalDescription()` resolves once ICE gathering is done, with every candidate in the description | W3C / Trickle ICE: it resolves once the description is applied and every candidate trickles (see [Trickle ICE](#trickle-ice-send-the-description-before-the-servers-answer)) | changeable (from the next `setLocalDescription()`) | — |
 
 Any other value is a `TypeError`, and changing a fixed option is an `InvalidModificationError`. An old name is read as its current name (`getConfiguration()` returns the current name). `CompatibilityOptionValues` lists the values of every option.
 
-`compatibility: "standard"` sets all of them to `"standard"` at once, and `compatibility` cannot be changed after construction. An option given explicitly always takes precedence over it: a value given in the same configuration (an old name included) is kept, and `setConfiguration()` handles the options as without `compatibility` (only `keyFrameRequestRouting` and `dataChannelBinaryType` may change). An option given as `undefined` is filled with `"standard"`:
+`compatibility: "standard"` sets all of them to `"standard"` at once, and `compatibility` cannot be changed after construction. An option given explicitly always takes precedence over it: a value given in the same configuration (an old name included) is kept, and `setConfiguration()` handles the options as without `compatibility` (only `keyFrameRequestRouting`, `dataChannelBinaryType` and `iceGatheringCompletion` may change). An option given as `undefined` is filled with `"standard"`:
 
 ```ts
 new RTCPeerConnection({ compatibility: "standard" }); // every option above is "standard"
