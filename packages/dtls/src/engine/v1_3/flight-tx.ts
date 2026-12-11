@@ -480,11 +480,14 @@ function rebuildPendingFlightFromSource(
 
 /**
  * Re-protect the pending records and ServerHello under new record numbers
- * before a retransmission (RFC 9147 §5.2).
+ * before a retransmission (RFC 9147 §5.2). Not republished via
+ * onFlightCreated: SPED's L1 keeps the bytes the peer ACKs by CRC32.
  * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a retransmitted flight uses new record numbers, and an ACK of the earlier numbers still acknowledges it"
  * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a retransmitted ServerHello uses new epoch-0 record numbers"
  * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a retransmitted record whose epoch lost its write keys is resent under its old record number"
  * Test: tests/e2e/self13_large_cert.test.ts "a 16 KB certificate over mtu 256 recovers the first records of the server flight lost behind the 64-record replay window"
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a renumbered retransmission is not republished as a new flight (SPED L1 keeps the bytes its CRC ACKs name)"
+ * Test: packages/webrtc/tests/integrate/sped.test.ts "large certificate の multi-record flight を B→A に並べ替えても handshake が完了する"
  */
 function renumberPendingFlight(host: Dtls13Host): void {
   const n = host.pendingFlightRecords.length;
