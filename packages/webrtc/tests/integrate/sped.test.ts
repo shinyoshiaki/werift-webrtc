@@ -195,6 +195,28 @@ function recordL1Flights() {
   };
 }
 
+/**
+ * Record the position (`packetIndex`) of every handshake datagram the DTLS
+ * engine hands to its carrier, keyed by its bytes. A DTLS 1.3 retransmission
+ * re-protects its records under new record numbers, so a retransmitted
+ * datagram never equals the L1 copy byte for byte; its position in the flight
+ * stays the same.
+ */
+function recordCarrierPacketIndexes() {
+  const original = DirectHandshakeCarrier.prototype.send;
+  const indexes = new Map<string, number>();
+  DirectHandshakeCarrier.prototype.send = async function (packet, addr) {
+    indexes.set(packet.bytes.toString("hex"), packet.packetIndex);
+    return original.call(this, packet, addr);
+  };
+  return {
+    stop: () => {
+      DirectHandshakeCarrier.prototype.send = original;
+    },
+    indexOf: (payload: Buffer) => indexes.get(payload.toString("hex")),
+  };
+}
+
 const DTLS_HANDSHAKE = 22;
 const DTLS_SERVER_HELLO = 2;
 const CUSTOM_RAW_ATTR = 0xc001;
@@ -459,88 +481,6 @@ function capHandshakeCarrierMtu(maxMtu: number) {
   };
 }
 
-function reorderDirectHandshakeFlight() {
-  const proto = DirectHandshakeCarrier.prototype;
-  const originalSend = proto.send;
-  const originalSetWireSendEnabled = proto.setWireSendEnabled;
-  const wireSendEnabled = new WeakMap<object, boolean>();
-  const flights = new WeakMap<
-    object,
-    Map<number, { packetLengths: Map<number, number>; wireOrder: number[] }>
-  >();
-  type Packet = Parameters<DirectHandshakeCarrier["send"]>[0];
-  type Address = Parameters<DirectHandshakeCarrier["send"]>[1];
-  let held:
-    | {
-        carrier: DirectHandshakeCarrier;
-        packet: Packet;
-        addr: Address;
-      }
-    | undefined;
-  const state: {
-    released: boolean;
-    carrier?: DirectHandshakeCarrier;
-    flightId?: number;
-  } = { released: false };
-
-  proto.setWireSendEnabled = function (enabled) {
-    wireSendEnabled.set(this, enabled);
-    return originalSetWireSendEnabled.call(this, enabled);
-  };
-  proto.send = async function (packet, addr) {
-    if (!(wireSendEnabled.get(this) ?? true)) {
-      return originalSend.call(this, packet, addr);
-    }
-
-    const byFlight = flights.get(this) ?? new Map();
-    flights.set(this, byFlight);
-    const flight = byFlight.get(packet.flightId) ?? {
-      packetLengths: new Map<number, number>(),
-      wireOrder: [],
-    };
-    byFlight.set(packet.flightId, flight);
-    flight.packetLengths.set(packet.packetIndex, packet.bytes.length);
-
-    // Arrange: 大きな direct flight の B を保留し、同じ flight の C の後に送る。
-    if (!held && packet.packetIndex === 1 && packet.bytes.length >= 300) {
-      held = { carrier: this, packet, addr };
-      state.carrier = this;
-      state.flightId = packet.flightId;
-      return;
-    }
-    if (
-      held?.carrier === this &&
-      held.packet.flightId === packet.flightId &&
-      packet.packetIndex === 2
-    ) {
-      await originalSend.call(this, packet, addr);
-      flight.wireOrder.push(packet.packetIndex);
-      await originalSend.call(this, held.packet, held.addr);
-      flight.wireOrder.push(held.packet.packetIndex);
-      state.released = true;
-      held = undefined;
-      return;
-    }
-
-    await originalSend.call(this, packet, addr);
-    flight.wireOrder.push(packet.packetIndex);
-  };
-
-  return {
-    state,
-    flight: () => {
-      if (!state.carrier || state.flightId == null) {
-        return undefined;
-      }
-      return flights.get(state.carrier)?.get(state.flightId);
-    },
-    restore: () => {
-      proto.send = originalSend;
-      proto.setWireSendEnabled = originalSetWireSendEnabled;
-    },
-  };
-}
-
 function stunAttributeTypes(bytes: Buffer): number[] {
   const types: number[] = [];
   if (bytes.length < 20) {
@@ -637,6 +577,18 @@ async function flushHeldReorder(
   reorder.released = true;
 }
 
+function flightPacketIndex(
+  reorder: HoldUntilLaterFlightPacket,
+  flight: Buffer[],
+  payload: Buffer,
+): number {
+  const index = flight.findIndex((packet) => packet.equals(payload));
+  if (index >= 0) {
+    return index;
+  }
+  return reorder.retransmissionIndexOf?.(payload) ?? -1;
+}
+
 function recordFlightWireOrder(
   reorder: HoldUntilLaterFlightPacket,
   payload: Buffer | undefined,
@@ -648,7 +600,7 @@ function recordFlightWireOrder(
   if (!flight) {
     return;
   }
-  const index = flight.findIndex((packet) => packet.equals(payload));
+  const index = flightPacketIndex(reorder, flight, payload);
   if (index >= 0 && !reorder.wireOrder.includes(index)) {
     reorder.wireOrder.push(index);
   }
@@ -716,6 +668,8 @@ type HoldFirstNonEmptyData = {
 
 type HoldUntilLaterFlightPacket = {
   flightOf: () => Buffer[] | undefined;
+  /** Position of a datagram that is not a byte copy of the flight (a retransmission). */
+  retransmissionIndexOf?: (payload: Buffer) => number | undefined;
   holdIndex: number;
   releaseIndex: number;
   held: {
@@ -912,7 +866,7 @@ function spyConnectionWire(
         dataValue &&
         flight &&
         flight.length > reorder.releaseIndex &&
-        dataValue.equals(flight[reorder.holdIndex]!)
+        flightPacketIndex(reorder, flight, dataValue) === reorder.holdIndex
       ) {
         reorder.held.push({ message, addr, copy });
         return;
@@ -927,7 +881,7 @@ function spyConnectionWire(
         !reorder.released &&
         dataValue &&
         flight &&
-        dataValue.equals(flight[reorder.releaseIndex]!)
+        flightPacketIndex(reorder, flight, dataValue) === reorder.releaseIndex
       ) {
         await flushHeldReorder(reorder, stun, sendStun);
       }
@@ -951,7 +905,7 @@ function spyConnectionWire(
         isDtls(copy) &&
         flight &&
         flight.length > reorder.releaseIndex &&
-        copy.equals(flight[reorder.holdIndex]!)
+        flightPacketIndex(reorder, flight, copy) === reorder.holdIndex
       ) {
         reorder.heldRaw.push({
           copy,
@@ -985,7 +939,7 @@ function spyConnectionWire(
         !reorder.released &&
         isDtls(copy) &&
         flight &&
-        copy.equals(flight[reorder.releaseIndex]!)
+        flightPacketIndex(reorder, flight, copy) === reorder.releaseIndex
       ) {
         await flushHeldReorder(reorder, stun, sendStun);
       }
@@ -3342,40 +3296,65 @@ describe("RTCPeerConnection SPED opt-in", () => {
       signature: SignatureAlgorithm.rsa_1,
       hash: HashAlgorithm.sha256_4,
     });
-    // Arrange: carrier MTU を制限し、実送信の multi-datagram flight を並べ替える。
     const stun: Buffer[] = [];
+    const offererStun: Buffer[] = [];
     const handshakeDtls: Buffer[] = [];
+    const afterDirectReadyDtls: Buffer[] = [];
     const restoreMtu = capHandshakeCarrierMtu(400);
-    const reorder = reorderDirectHandshakeFlight();
+    const record = recordL1Flights();
+    const carrierIndexes = recordCarrierPacketIndexes();
     const extra = {
       certificates: [certificate],
       iceUseIpv6: false,
     };
     const pc1 = new RTCPeerConnection(spedPeerConfig(extra));
     const pc2 = new RTCPeerConnection(spedPeerConfig(extra));
+    const reorder: HoldUntilLaterFlightPacket = {
+      holdIndex: 1,
+      releaseIndex: 2,
+      held: [],
+      heldRaw: [],
+      wireOrder: [],
+      retransmissionIndexOf: carrierIndexes.indexOf,
+      flightOf: () => {
+        const ice = pc1.iceTransports[0]?.connection as Connection | undefined;
+        if (!ice) {
+          return undefined;
+        }
+        const session = getConnectionSpedRuntime(ice)?.session;
+        return session ? longestFlight(record.flightsOf(session)) : undefined;
+      },
+    };
     try {
       const [dc1, dc2] = await openDataChannelWithWireSpy(
         pc1,
         pc2,
         stun,
         handshakeDtls,
+        {
+          offererStun,
+          offerer: { holdUntilLaterFlightPacket: reorder },
+          afterDirectReadyDtls,
+        },
       );
 
-      // Act: 大きな証明書の handshake 後に DataChannel でデータを送る。
+      // Act: large certificate を SPED 上で送り、アプリデータまで到達させる
       dc1.send("large-cert");
       expect(await awaitMessage(dc2)).toBe("large-cert");
 
-      // Assert: 実際に wire へ出た flight は 3 datagram 以上で、C が B より先に送られる。
-      const reorderedFlight = reorder.flight();
-      expect(reorder.state.released).toBe(true);
-      expect(reorderedFlight?.packetLengths.size).toBeGreaterThan(2);
-      const posB = reorderedFlight?.wireOrder.indexOf(1) ?? -1;
-      const posC = reorderedFlight?.wireOrder.indexOf(2) ?? -1;
+      // Assert: offerer の最長 L1 が 3 datagram 以上。B を hold し C を先に送る
+      expect(reorder.released).toBe(true);
+      const offererSession = getConnectionSpedRuntime(iceOf(pc1))!.session;
+      const multiRecordFlight = longestFlight(record.flightsOf(offererSession));
+      expect(multiRecordFlight?.length).toBeGreaterThan(2);
+      const posB = reorder.wireOrder.indexOf(1);
+      const posC = reorder.wireOrder.indexOf(2);
       expect(posC).toBeGreaterThanOrEqual(0);
       expect(posB).toBeGreaterThan(posC);
       expect(handshakeDtls).toHaveLength(0);
     } finally {
-      reorder.restore();
+      carrierIndexes.stop();
+      record.stop();
       restoreMtu();
       await pc1.close();
       await pc2.close();
