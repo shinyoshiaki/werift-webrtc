@@ -43,6 +43,8 @@ import {
 } from "../sdpManager";
 import type { DtlsKeys, RTCCertificate } from "../transport/dtls";
 import {
+  type DtlsHybridKeyShares,
+  DtlsHybridKeySharesModes,
   type DtlsKeyExchange,
   DtlsKeyExchangeModes,
   isHybridDtlsKeyExchange,
@@ -71,6 +73,10 @@ export interface PeerConfig {
     /**
      * When specifying a codec with a fixed payloadType such as PCMU,
      * it is necessary to set the correct PayloadType in RTCRtpCodecParameters in advance.
+     *
+     * A codec without a payloadType gets a free one in 96-127, then 35-63.
+     * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
+     * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
      */
     audio: RTCRtpCodecParameters[];
     video: RTCRtpCodecParameters[];
@@ -135,7 +141,8 @@ export interface PeerConfig {
   /**
    * Seconds to wait for server-reflexive candidates while gathering.
    * Defaults to 5 when undefined. `setLocalDescription()` waits for it only
-   * on the wildcard and default-route sockets (see `iceInterfaceAddresses`).
+   * on the wildcard and default-route sockets (see `iceInterfaceAddresses`),
+   * and only with `iceGatheringCompletion: "blocking"`.
    */
   iceStunGatherTimeout: number | undefined;
   /**
@@ -144,6 +151,35 @@ export interface PeerConfig {
    */
   iceTurnConnectTimeout: number | undefined;
   /**
+   * Whether `setLocalDescription()` waits for ICE candidate gathering. A
+   * compatibility option: `compatibility: "standard"` (and so
+   * `werift/polyfill`) sets `"standard"` unless it is given;
+   * `setConfiguration()` changes it from the next `setLocalDescription()`.
+   *
+   * - `"blocking"` (default): resolves once the host candidates, every TURN
+   *   allocation and the representative server-reflexive queries are done;
+   *   the description carries them.
+   * - `"standard"` (W3C webrtc-pc / RFC 8838, as browsers): resolves once
+   *   the description is applied, before any candidate. Every candidate
+   *   trickles through `icecandidate` and is added to the local
+   *   description; the end-of-candidates `null` comes once, last. Gathering
+   *   failures are events, never a rejection.
+   *
+   * A peer that cannot trickle uses `"blocking"` or the wait in "Trickle
+   * ICE" of the README.
+   * @see tests/iceGatheringCompletion/acceptance.test.ts "(blocking, the default) 2.1: setLocalDescription() still waits for the TURN allocation"
+   * @see tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
+   * @see tests/transport/iceGatheringCompletion.test.ts "trickled candidates are added to localDescription"
+   * @see tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
+   * @see tests/transport/iceGatheringCompletion.test.ts "a TURN authentication failure is an icecandidateerror, not a rejection"
+   * @see tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+   * @see tests/transport/iceGatheringCompletion.test.ts "compatibility: standard sets standard unless iceGatheringCompletion is given"
+   * @see tests/transport/iceGatheringCompletion.test.ts "the README's non-trickle wait settles with bundleCandidates %s: first offer, renegotiation without a gathering, new BUNDLE owner"
+   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s while it gathers: end-of-candidates still comes once"
+   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s with an end-of-candidates held: the replaced gathering announces none"
+   */
+  iceGatheringCompletion: IceGatheringCompletion;
+  /**
    * Seconds ICE waits for a connectivity check from the peer when it has no
    * candidate pair of its own to check after both sides ended their
    * candidates (the peer offered only active TCP candidates, as Firefox does
@@ -151,8 +187,10 @@ export interface PeerConfig {
    * ICE transport fails. With `iceLite`, which sends no checks, ICE waits the
    * same time whenever it has no candidate pair, also while it still
    * gathers. The deadline is fixed when the wait begins; once gathering ended
-   * without a socket that could receive a check, ICE fails at once. Defaults
-   * to 30 when undefined; 0 fails at once.
+   * without a socket that could receive a check, ICE fails at once. It also
+   * bounds, from the start of the checks, the wait for a late check after
+   * every candidate pair failed (in the role of the RFC 8863 PAC timer).
+   * Defaults to 30 when undefined; 0 fails at once.
    */
   iceIncomingCheckTimeout: number | undefined;
   /**
@@ -191,7 +229,8 @@ export interface PeerConfig {
    * `unwritableTimeout`) and how soon a selected pair that stopped receiving
    * moves to a backup (`receivingTimeout`, `receivingSwitchingDelay`). Maps
    * to `IceOptions.failover`; each unset or invalid value keeps its default
-   * (libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms).
+   * (libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms). The unwritable
+   * thresholds also decide when `connectionState` becomes `disconnected`.
    */
   iceFailover: IceFailoverOptions | undefined;
   turnTransport: "udp" | "tcp" | "tls" | undefined;
@@ -310,7 +349,8 @@ export interface PeerConfig {
      * - `"hybrid-preferred"`: the hybrid post-quantum group X25519MLKEM768
      *   (ML-KEM-768 + X25519, TLS NamedGroup 0x11EC) first, then X25519 and
      *   P-256. As DTLS client werift sends only an X25519 key share (both
-     *   shares with {@link PeerConfig.sped} and a peer that advertises SPED);
+     *   shares with {@link PeerConfig.sped} and a peer that advertises SPED, or
+     *   always with `hybridKeyShares: "hybrid-and-x25519"`);
      *   a server that prefers the hybrid group asks for it with a
      *   HelloRetryRequest. Firefox as DTLS server stays on X25519; use
      *   `"hybrid-required"` when that direction must be post-quantum too.
@@ -341,6 +381,32 @@ export interface PeerConfig {
      * @see tests/integrate/dtlsHybridKeyExchange.test.ts "keyExchange cannot be changed after a DTLS transport is created"
      */
     keyExchange?: DtlsKeyExchange;
+    /**
+     * Key shares of the first ClientHello with `keyExchange: "hybrid-preferred"`
+     * when werift is the DTLS client (the DTLS server and the other modes do
+     * not send a first ClientHello of their own choice).
+     * - `"auto"` (default, same as omitting it): only X25519, so the first
+     *   ClientHello fits one datagram and a server that rejects a fragmented
+     *   first ClientHello still connects; a server that prefers the hybrid
+     *   group asks for it with a HelloRetryRequest (one more round trip).
+     *   With {@link PeerConfig.sped} and a peer that advertises SPED, both
+     *   shares.
+     * - `"hybrid-and-x25519"`: always X25519MLKEM768 + X25519, also without
+     *   SPED. A hybrid-preferring server (werift, Chromium, Pion) picks
+     *   X25519MLKEM768 without a HelloRetryRequest, and a classic server picks
+     *   X25519 from the second share; the first ClientHello (~1.5 KB) is
+     *   fragmented over two datagrams, which some servers (wolfSSL by default)
+     *   reject. With DTLS 1.2 in `protocolVersions` the same shares go in the
+     *   dual-stack ClientHello, which a DTLS 1.2 cookie server receives as one
+     *   datagram larger than the MTU.
+     *
+     * Any other `keyExchange` throws (constructor and `setConfiguration()`).
+     * Fixed once a DTLS transport exists.
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares %s without SPED: the DTLS client sends ClientHellos with message_seq %j and negotiates X25519MLKEM768"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares hybrid-and-x25519 × a classic DTLS server connects with X25519 from the second share without a HelloRetryRequest"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares other than auto without keyExchange hybrid-preferred throws from the constructor and setConfiguration (%s)"
+     */
+    hybridKeyShares?: DtlsHybridKeyShares;
     /**
      * @internal Test seam: whether this runtime supports X25519MLKEM768
      * (default `isX25519MLKEM768Supported` of the DTLS package).
@@ -495,7 +561,8 @@ export interface PeerConfig {
   /**
    * Sets every compatibility option (`certificateScope`, `mLineReuse`,
    * `transceiverPairing`, `keyFrameRequestRouting`,
-   * `dtlsHandshakeValidation`, `dataChannelBinaryType`, see
+   * `dtlsHandshakeValidation`, `dataChannelBinaryType`,
+   * `iceGatheringCompletion`, see
    * {@link CompatibilityOptionValues}) to the specification / browser behavior
    * at once. Cannot be changed after construction.
    * - `undefined` (default): each option keeps its own default.
@@ -505,15 +572,15 @@ export interface PeerConfig {
    * An option given explicitly always takes precedence over `compatibility`:
    * a value given in the same configuration (an old name included) is kept,
    * and `setConfiguration()` treats the options as if `compatibility` were
-   * not set (`keyFrameRequestRouting` and `dataChannelBinaryType` may
-   * change, the others cannot). An
+   * not set (`keyFrameRequestRouting`, `dataChannelBinaryType` and
+   * `iceGatheringCompletion` may change, the others cannot). An
    * option given as `undefined` counts as not given.
    *
    * ```ts
    * new RTCPeerConnection({ compatibility: "standard" });
    * // certificateScope, mLineReuse, transceiverPairing,
-   * // keyFrameRequestRouting, dtlsHandshakeValidation and
-   * // dataChannelBinaryType are all "standard"
+   * // keyFrameRequestRouting, dtlsHandshakeValidation,
+   * // dataChannelBinaryType and iceGatheringCompletion are all "standard"
    * new RTCPeerConnection({ compatibility: "standard", certificateScope: "process" });
    * // certificateScope is "process", the others are "standard"
    * ```
@@ -524,6 +591,12 @@ export interface PeerConfig {
    */
   compatibility: CompatibilityPreset | undefined;
 }
+
+/** See {@link PeerConfig.iceGatheringCompletion}. */
+export type IceGatheringCompletion =
+  CompatibilityOptionValue<"iceGatheringCompletion">;
+export const IceGatheringCompletionModes: readonly IceGatheringCompletion[] =
+  CompatibilityOptionValues.iceGatheringCompletion;
 
 /** Which default DTLS certificate is used. See {@link PeerConfig.certificateScope}. */
 export type CertificateScope = CompatibilityOptionValue<"certificateScope">;
@@ -568,6 +641,8 @@ const CHANGEABLE_COMPATIBILITY_OPTIONS: readonly CompatibilityOption[] = [
   "keyFrameRequestRouting",
   // channels created afterwards take the new value
   "dataChannelBinaryType",
+  // テスト: tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+  "iceGatheringCompletion",
 ];
 
 /** The values of {@link PeerConfig.compatibility}. */
@@ -623,33 +698,111 @@ export const findCodecByMimeType = (
     ? target
     : undefined;
 
-function assignDynamicPayloadTypes(config: PeerConfig) {
-  for (const [i, codecParams] of enumerate([
-    ...(config.codecs.audio || []),
-    ...(config.codecs.video || []),
-  ])) {
-    if (codecParams.payloadType != undefined) {
-      continue;
-    }
+// Test: tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "96 + i が 127 を超える codec は 96〜127 の空き、次に 35〜63 の空きを順に使う"
+const DYNAMIC_PAYLOAD_TYPE_RANGES = [
+  [96, 127],
+  [35, 63],
+] as const;
 
-    codecParams.payloadType = 96 + i;
-    switch (codecParams.name.toLowerCase()) {
-      case "rtx":
-        {
-          codecParams.parameters = `apt=${codecParams.payloadType - 1}`;
-        }
-        break;
-      case "red":
-        {
-          if (codecParams.contentType === "audio") {
-            const redundant = codecParams.payloadType + 1;
-            codecParams.parameters = `${redundant}/${redundant}`;
-            codecParams.payloadType = 63;
+function sameRtpmap(a: RTCRtpCodecParameters, b: RTCRtpCodecParameters) {
+  return (
+    normalizeCodecMimeType(a.mimeType) === normalizeCodecMimeType(b.mimeType) &&
+    a.clockRate === b.clockRate &&
+    (a.channels ?? 1) === (b.channels ?? 1) &&
+    (a.parameters ?? "") === (b.parameters ?? "")
+  );
+}
+
+/**
+ * Give every configured codec without a payload type one that werift's own
+ * SDP parser accepts.
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "audio RED が 2 つあっても PT が重複せず、それぞれ直後の codec を冗長化先にする"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT と重なる自動割り当ては空いている PT に移る"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec は 61 個まで構成でき、62 個目で RangeError になる"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "同じ kind で同じ codec に同じ PT を明示しても構成できる"
+ */
+function assignDynamicPayloadTypes(config: PeerConfig) {
+  const audio = config.codecs.audio || [];
+  const video = config.codecs.video || [];
+  const all = [...audio, ...video];
+  const isAudio = (index: number) => index < audio.length;
+
+  const usedByKind = [
+    new Map<number, RTCRtpCodecParameters>(),
+    new Map<number, RTCRtpCodecParameters>(),
+  ];
+  const assigned = new Set<number>();
+  const configured = new Set<RTCRtpCodecParameters>();
+  all.forEach((codec, index) => {
+    if (codec.payloadType == undefined) return;
+    const payloadType = codec.payloadType;
+    if (
+      !Number.isInteger(payloadType) ||
+      payloadType < 0 ||
+      payloadType > 127 ||
+      (payloadType >= 64 && payloadType <= 95)
+    ) {
+      throw new RangeError(
+        `codec ${codec.mimeType} payloadType ${payloadType} must be an integer in 0-63 or 96-127 (64-95 collide with RTCP under rtcp-mux, RFC 5761)`,
+      );
+    }
+    const used = usedByKind[isAudio(index) ? 0 : 1];
+    const owner = used.get(payloadType);
+    if (owner && !sameRtpmap(owner, codec)) {
+      throw createWebRtcTypeError(
+        `payloadType ${payloadType} is configured for both ${owner.mimeType} and ${codec.mimeType}`,
+      );
+    }
+    used.set(payloadType, codec);
+    configured.add(codec);
+  });
+
+  const isFree = (payloadType: number, index: number) =>
+    payloadType >= 0 &&
+    payloadType <= 127 &&
+    !assigned.has(payloadType) &&
+    !usedByKind[isAudio(index) ? 0 : 1].has(payloadType);
+  const take = (preferred: number, index: number) => {
+    let payloadType: number | undefined;
+    if (isFree(preferred, index)) {
+      payloadType = preferred;
+    } else {
+      search: for (const [from, to] of DYNAMIC_PAYLOAD_TYPE_RANGES) {
+        for (let candidate = from; candidate <= to; candidate++) {
+          if (isFree(candidate, index)) {
+            payloadType = candidate;
+            break search;
           }
         }
-        break;
+      }
     }
-  }
+    if (payloadType == undefined) {
+      throw new RangeError(
+        `No free RTP payload type for codec ${all[index].mimeType}: at most ${DYNAMIC_PAYLOAD_TYPE_RANGES.reduce((sum, [from, to]) => sum + to - from + 1, 0)} codecs can be configured without a payloadType`,
+      );
+    }
+    assigned.add(payloadType);
+    return payloadType;
+  };
+  const isAudioRed = (codec: RTCRtpCodecParameters) =>
+    codec.name.toLowerCase() === "red" && codec.contentType === "audio";
+
+  all.forEach((codec, index) => {
+    if (configured.has(codec)) return;
+    codec.payloadType = take(isAudioRed(codec) ? 63 : 96 + index, index);
+  });
+  all.forEach((codec, index) => {
+    if (configured.has(codec)) return;
+    if (codec.name.toLowerCase() === "rtx") {
+      const primary = all[index - 1]?.payloadType ?? 96 + index - 1;
+      codec.parameters = `apt=${primary}`;
+    } else if (isAudioRed(codec)) {
+      const redundant = all[index + 1]?.payloadType ?? 96 + index + 1;
+      codec.parameters = `${redundant}/${redundant}`;
+    }
+  });
 }
 
 export type RTCIceServer = {
@@ -735,6 +888,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     iceTcpPassive: true,
     iceStunGatherTimeout: undefined,
     iceTurnConnectTimeout: undefined,
+    iceGatheringCompletion: "blocking",
     iceIncomingCheckTimeout: undefined,
     iceNominationDelayMs: undefined,
     iceNomination: undefined,
@@ -1145,6 +1299,17 @@ export function mergePeerConfiguration(
         `dtls.keyExchange must be one of ${DtlsKeyExchangeModes.join(", ")}`,
       );
     }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "an invalid hybridKeyShares (%s) throws a configuration TypeError"
+    if (
+      requestedDtls.hybridKeyShares !== undefined &&
+      !DtlsHybridKeySharesModes.includes(
+        requestedDtls.hybridKeyShares as DtlsHybridKeyShares,
+      )
+    ) {
+      throw createWebRtcTypeError(
+        `dtls.hybridKeyShares must be one of ${DtlsHybridKeySharesModes.join(", ")}`,
+      );
+    }
   }
   if (normalizedConfig.dtls !== undefined) {
     deepMerge(nextDtls, normalizedConfig.dtls);
@@ -1175,6 +1340,15 @@ export function mergePeerConfiguration(
   }
   if (nextWarp.sendBeforeNomination === true && nextSped !== true) {
     throw new Error("warp.sendBeforeNomination requires PeerConfig.sped");
+  }
+  // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares other than auto without keyExchange hybrid-preferred throws from the constructor and setConfiguration (%s)"
+  if (
+    (nextDtls.hybridKeyShares ?? "auto") !== "auto" &&
+    nextDtls.keyExchange !== "hybrid-preferred"
+  ) {
+    throw new Error(
+      `dtls.hybridKeyShares "${nextDtls.hybridKeyShares}" requires dtls.keyExchange "hybrid-preferred"`,
+    );
   }
   if (isHybridDtlsKeyExchange(nextDtls.keyExchange)) {
     // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "a hybrid keyExchange without DTLS 1.3 throws from the constructor and setConfiguration (%s, protocolVersions %j)"
@@ -1230,6 +1404,15 @@ export function mergePeerConfiguration(
     ) {
       throw new Error(
         "dtls.keyExchange cannot be changed after a DTLS transport is created",
+      );
+    }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares cannot be changed after a DTLS transport is created"
+    if (
+      (nextDtls.hybridKeyShares ?? "auto") !==
+      (config.dtls.hybridKeyShares ?? "auto")
+    ) {
+      throw new Error(
+        "dtls.hybridKeyShares cannot be changed after a DTLS transport is created",
       );
     }
     if ("sped" in normalizedConfig && normalizedConfig.sped !== config.sped) {

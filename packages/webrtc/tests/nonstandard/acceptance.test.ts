@@ -1,5 +1,6 @@
 import { RtpHeader, RtpPacket } from "../../src/imports/rtp";
 import { MediaStreamTrack } from "../../src/polyfill/dom";
+import { PEER_CONNECTION_TEST_TIMEOUT_MS } from "../utils";
 import {
   arrangePolyfilledProducer,
   compilePolyfillFixture,
@@ -28,41 +29,45 @@ describe("acceptance: a werift track goes to a DOM-typed producer without a cast
     TYPESCRIPT_COMPILE_TEST_TIMEOUT_MS,
   );
 
-  test("1章・2章: キャストせず渡した track が送られ、ライブラリの ended listener に停止が届く", async () => {
-    const { produce, remoteTrack, ended, close } =
-      await arrangePolyfilledProducer();
-    try {
-      // Act: mediasoup-client と同じ使い方で、DOM 型の constructor から作った track を渡す。
-      const track = new MediaStreamTrack({ kind: "audio" });
-      const { closeProducer } = await produce(track);
+  test(
+    "1章・2章: キャストせず渡した track が送られ、ライブラリの ended listener に停止が届く",
+    async () => {
+      const { produce, remoteTrack, ended, close } =
+        await arrangePolyfilledProducer();
+      try {
+        // Act: mediasoup-client と同じ使い方で、DOM 型の constructor から作った track を渡す。
+        const track = new MediaStreamTrack({ kind: "audio" });
+        const { closeProducer } = await produce(track);
 
-      // Assert: ライブラリが見る readyState / enabled は送信中の値になっている。
-      expect([track.readyState, track.enabled]).toEqual(["live", true]);
+        // Assert: ライブラリが見る readyState / enabled は送信中の値になっている。
+        expect([track.readyState, track.enabled]).toEqual(["live", true]);
 
-      // Act: アプリが同じ track に RTP を書く。
-      const received = await remoteTrack;
-      const payload = Buffer.from("acceptance");
-      const arrived = new Promise<Buffer>((resolve) =>
-        received.onReceiveRtp.subscribe((rtp) => resolve(rtp.payload)),
-      );
-      const timer = setInterval(
-        () => track.writeRtp(new RtpPacket(new RtpHeader(), payload)),
-        20,
-      );
-      const delivered = await arrived.finally(() => clearInterval(timer));
+        // Act: アプリが同じ track に RTP を書く。
+        const received = await remoteTrack;
+        const payload = Buffer.from("acceptance");
+        const arrived = new Promise<Buffer>((resolve) =>
+          received.onReceiveRtp.subscribe((rtp) => resolve(rtp.payload)),
+        );
+        const timer = setInterval(
+          () => track.writeRtp(new RtpPacket(new RtpHeader(), payload)),
+          20,
+        );
+        const delivered = await arrived.finally(() => clearInterval(timer));
 
-      // Assert: 受信側にその RTP が届く（polyfill の RTCPeerConnection が werift の track を送っている）。
-      expect(delivered).toEqual(payload);
+        // Assert: 受信側にその RTP が届く（polyfill の RTCPeerConnection が werift の track を送っている）。
+        expect(delivered).toEqual(payload);
 
-      // Act: track を止める（2 回呼んでも通知は 1 回）。
-      track.stop();
-      track.stop();
+        // Act: track を止める（2 回呼んでも通知は 1 回）。
+        track.stop();
+        track.stop();
 
-      // Assert: ライブラリの "ended" listener が ended の状態で 1 回だけ呼ばれる。
-      expect(ended).toEqual(["ended"]);
-      closeProducer();
-    } finally {
-      await close();
-    }
-  });
+        // Assert: ライブラリの "ended" listener が ended の状態で 1 回だけ呼ばれる。
+        expect(ended).toEqual(["ended"]);
+        closeProducer();
+      } finally {
+        await close();
+      }
+    },
+    PEER_CONNECTION_TEST_TIMEOUT_MS,
+  );
 });

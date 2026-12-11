@@ -29,6 +29,7 @@ import { CertificateVerify13 } from "../../../../handshake/message/tls13/certifi
 import { EncryptedExtensions } from "../../../../handshake/message/tls13/encryptedExtensions";
 import { DtlsRandom } from "../../../../handshake/random";
 import type { SrtpProfile } from "../../../../imports/rtp";
+import { resolveAddressCookiePeerKey } from "../../../../peer";
 import { AlertDesc, ContentType } from "../../../../record/const";
 import { FragmentedHandshake } from "../../../../record/message/fragment";
 import {
@@ -292,7 +293,11 @@ export async function onClientHello(
         AlertDesc.IllegalParameter,
       );
     }
-    const bindPeer = this.cookiePeerKey();
+    const bindPeer = resolveAddressCookiePeerKey(
+      this.peerIdentityMode,
+      this.currentPeerKey,
+      this.associationPeerKey(),
+    );
     const verified = verifyAddressCookie(
       this.cookieSecret,
       cookieBuf,

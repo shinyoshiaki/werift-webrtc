@@ -10,6 +10,7 @@ import { SupportedVersions } from "../../../../handshake/extensions/supportedVer
 import { ClientHello } from "../../../../handshake/message/client/hello";
 import { ServerHello } from "../../../../handshake/message/server/hello";
 import { DtlsRandom } from "../../../../handshake/random";
+import { resolveAddressCookiePeerKey } from "../../../../peer";
 import { AlertDesc } from "../../../../record/const";
 import type { Extension } from "../../../../typings/domain";
 import {
@@ -64,10 +65,11 @@ export async function sendHelloRetryRequest(
   clientHelloBody: Buffer,
   peerKeyForAttempt?: string,
 ): Promise<void> {
-  const peer =
-    peerKeyForAttempt && peerKeyForAttempt !== "unknown"
-      ? peerKeyForAttempt
-      : this.cookiePeerKey();
+  const peer = resolveAddressCookiePeerKey(
+    this.peerIdentityMode,
+    peerKeyForAttempt,
+    this.associationPeerKey(),
+  );
 
   // Record HRR deltas for ClientHello2 validation (RFC 8446 §4.1.4)
   this.hrrHadCookie = withCookie;

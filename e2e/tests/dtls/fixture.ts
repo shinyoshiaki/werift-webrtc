@@ -83,6 +83,8 @@ type WeriftKeyExchange = "classic" | "hybrid-preferred" | "hybrid-required";
 export type BrowserHybridDtlsTestCase = BrowserDtlsTestCase & {
   /** werift `PeerConfig.dtls.keyExchange`. */
   weriftKeyExchange: WeriftKeyExchange;
+  /** werift `PeerConfig.dtls.hybridKeyShares` (omitted = "auto"). */
+  weriftHybridKeyShares?: "auto" | "hybrid-and-x25519";
   /** werift `getStats()` transport `warpTlsGroup`. */
   expectedWeriftGroup: "X25519MLKEM768" | "x25519";
 };
@@ -116,6 +118,17 @@ export const BROWSER_HYBRID_DTLS_CASES: BrowserHybridDtlsTestCase[] = [
     name: "hybrid-required DTLS 1.3",
     weriftVersions: ["1.3"],
     weriftKeyExchange: "hybrid-required",
+    expectedWeriftVersion: "DTLS 1.3",
+    expectedChromiumVersion: "FEFC",
+    expectedWeriftGroup: "X25519MLKEM768",
+  },
+  {
+    // werift client は SPED なしでも 2 share の CH1 を送る（Chromium は HRR なしで hybrid を選ぶ）。
+    // werift server の方向では指定は使われない
+    name: "hybrid-preferred DTLS 1.3, hybridKeyShares hybrid-and-x25519",
+    weriftVersions: ["1.3"],
+    weriftKeyExchange: "hybrid-preferred",
+    weriftHybridKeyShares: "hybrid-and-x25519",
     expectedWeriftVersion: "DTLS 1.3",
     expectedChromiumVersion: "FEFC",
     expectedWeriftGroup: "X25519MLKEM768",

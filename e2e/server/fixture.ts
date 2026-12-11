@@ -84,6 +84,8 @@ export async function peerConfigWithDtls(options?: {
   sped?: boolean;
   /** PeerConfig.dtls.keyExchange (X25519MLKEM768 hybrid; omitted = classic). */
   keyExchange?: "classic" | "hybrid-preferred" | "hybrid-required";
+  /** PeerConfig.dtls.hybridKeyShares (first-ClientHello shares of hybrid-preferred). */
+  hybridKeyShares?: "auto" | "hybrid-and-x25519";
 }): Promise<Partial<PeerConfig>> {
   const base = await peerConfig;
   const protocolVersions = options?.protocolVersions?.map((version) =>
@@ -99,6 +101,9 @@ export async function peerConfigWithDtls(options?: {
       protocolVersions,
       helloRetryRequest: options?.helloRetryRequest,
       ...(options?.keyExchange ? { keyExchange: options.keyExchange } : {}),
+      ...(options?.hybridKeyShares
+        ? { hybridKeyShares: options.hybridKeyShares }
+        : {}),
     },
     ...(options?.sendBeforeNomination
       ? { sped: true, warp: { sendBeforeNomination: true } }

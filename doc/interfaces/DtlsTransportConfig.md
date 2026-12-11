@@ -28,6 +28,14 @@ PeerConfig.dtlsHandshakeValidation (DTLS 1.2 handshake validation).
 
 ***
 
+### hybridKeyShares?
+
+> `optional` **hybridKeyShares?**: [`DtlsHybridKeyShares`](../type-aliases/DtlsHybridKeyShares.md)
+
+PeerConfig.dtls.hybridKeyShares (first-ClientHello shares of "hybrid-preferred"). Default `"auto"`.
+
+***
+
 ### keyExchange?
 
 > `optional` **keyExchange?**: [`DtlsKeyExchange`](../type-aliases/DtlsKeyExchange.md)

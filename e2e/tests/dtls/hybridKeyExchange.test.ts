@@ -32,6 +32,7 @@ async function chromiumOffererDataChannel(testCase: BrowserHybridDtlsTestCase) {
       payload: {
         protocolVersions: testCase.weriftVersions,
         keyExchange: testCase.weriftKeyExchange,
+        hybridKeyShares: testCase.weriftHybridKeyShares,
         description: pc.localDescription,
       },
     });
@@ -74,6 +75,7 @@ async function weriftOffererDataChannel(testCase: BrowserHybridDtlsTestCase) {
       payload: {
         protocolVersions: testCase.weriftVersions,
         keyExchange: testCase.weriftKeyExchange,
+        hybridKeyShares: testCase.weriftHybridKeyShares,
       },
     });
     await pc.setRemoteDescription(offer.description);
@@ -148,6 +150,7 @@ async function mediaBothWays(
     const settings = {
       protocolVersions: testCase.weriftVersions,
       keyExchange: testCase.weriftKeyExchange,
+      hybridKeyShares: testCase.weriftHybridKeyShares,
     };
     if (weriftOffers) {
       const offer = await peer.request(method, {

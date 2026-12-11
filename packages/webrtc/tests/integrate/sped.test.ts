@@ -3105,6 +3105,7 @@ describe("RTCPeerConnection SPED opt-in", () => {
     const pc1 = new RTCPeerConnection(spedPeerConfig());
     const pc2 = new RTCPeerConnection(spedPeerConfig());
     const connectionStates: string[] = [];
+    let stopSpy2 = () => {};
     const recordState = (state: string) => {
       connectionStates.push(state);
     };
@@ -3130,13 +3131,10 @@ describe("RTCPeerConnection SPED opt-in", () => {
       await pc1.setLocalDescription(await pc1.createOffer());
       spyConnectionWire(pc1, stun, handshakeDtls);
       await pc2.setRemoteDescription(pc1.localDescription!);
-      // pc2（DTLS client）は setLocalDescription の中で最初の check（ClientHello 入りの
-      // Binding）を送ることがあるので、protocol が追加された時点で spy する
-      const stopSpy2 = spyWhenReady(pc2, stun, handshakeDtls, {
+      stopSpy2 = spyWhenReady(pc2, stun, handshakeDtls, {
         holdFirstNonEmptyData: hold,
       });
       await pc2.setLocalDescription(await pc2.createAnswer());
-      stopSpy2();
       await pc1.setRemoteDescription(pc2.localDescription!);
 
       // Act: DTLS client の最初の非空 DATA を止めて handshake 途中であることを同期してから restart
@@ -3160,6 +3158,7 @@ describe("RTCPeerConnection SPED opt-in", () => {
       // Assert: in-flight DTLS start の再入で偽の failed を出さない
       expect(connectionStates).not.toContain("failed");
     } finally {
+      stopSpy2();
       await pc1.close();
       await pc2.close();
     }
@@ -3329,19 +3328,17 @@ describe("RTCPeerConnection SPED opt-in", () => {
     const hold: HoldFirstNonEmptyData = { discard: true };
     const pc1 = new RTCPeerConnection(spedPeerConfig());
     const pc2 = new RTCPeerConnection(spedPeerConfig());
+    let stopSpy2 = () => {};
     try {
       pc1.createDataChannel("dc");
       exchangeIceCandidates(pc1, pc2);
       await pc1.setLocalDescription(await pc1.createOffer());
       spyConnectionWire(pc1, stun, handshakeDtls);
       await pc2.setRemoteDescription(pc1.localDescription!);
-      // pc2（DTLS client）は setLocalDescription の中で最初の check（ClientHello 入りの
-      // Binding）を送ることがあるので、protocol が追加された時点で spy する
-      const stopSpy2 = spyWhenReady(pc2, stun, handshakeDtls, {
+      stopSpy2 = spyWhenReady(pc2, stun, handshakeDtls, {
         holdFirstNonEmptyData: hold,
       });
       await pc2.setLocalDescription(await pc2.createAnswer());
-      stopSpy2();
       await pc1.setRemoteDescription(pc2.localDescription!);
 
       // Act: handshake 途中で DTLS error を起こす
@@ -3361,6 +3358,7 @@ describe("RTCPeerConnection SPED opt-in", () => {
       expect(runtime?.session.embedding).toBe(false);
       expect(runtime?.session.hasL1).toBe(false);
     } finally {
+      stopSpy2();
       await pc1.close();
       await pc2.close();
     }

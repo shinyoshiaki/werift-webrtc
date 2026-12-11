@@ -134,7 +134,7 @@ unknown values.
 
 #### See
 
- - packages/ice/tests/ice/interface-enumeration.test.ts「without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates」
+ - tests/ice/interface-enumeration.test.ts "without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates"
  - packages/ice/tests/ice/interface-enumeration.test.ts「a STUN server still gives a server-reflexive candidate」
  - packages/ice/tests/ice/interface-enumeration.test.ts「an unexpected exception reports gathering-failed, ends the generation and rejects」
  - packages/ice/tests/ice/interface-enumeration.test.ts「restarting from the no-candidates listener leaves the new generation ungathered」
