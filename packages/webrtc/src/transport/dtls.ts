@@ -52,12 +52,15 @@ import { TransportReadiness } from "./dtls-readiness";
 import { runSpedHandshake } from "./dtls-sped-handshake";
 import { decryptRtcp, decryptRtp, SrtpAccess } from "./dtls-srtp";
 import { buildDtlsTransportStats } from "./dtls-stats";
-import type {
-  DtlsRole,
-  DtlsState,
-  DtlsTransportConfig,
-  DtlsTransportStats,
-  TransportAttempt,
+import {
+  type DtlsRole,
+  type DtlsState,
+  type DtlsTransportConfig,
+  type DtlsTransportStats,
+  dtlsDirectKeyShareGroups,
+  dtlsKeyExchangeNamedGroups,
+  dtlsSpedKeyShareGroups,
+  type TransportAttempt,
 } from "./dtls-types";
 import type { RTCIceTransport } from "./ice";
 import type { IceSpedTransport } from "./sped";
@@ -69,6 +72,10 @@ export {
   RTCDtlsParameters,
 } from "./dtls-certificate";
 export {
+  type DtlsHybridKeyShares,
+  DtlsHybridKeySharesModes,
+  type DtlsKeyExchange,
+  DtlsKeyExchangeModes,
   type DtlsRole,
   type DtlsState,
   DtlsStates,
@@ -273,7 +280,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
    */
   onerror?: ((event: RTCDtlsTransportErrorEvent) => void) | undefined;
 
-  /** Process-wide default certificate cache, see {@link RTCDtlsTransport.SetupCertificate}. */
+  /** Process-wide certificate cache of `certificateScope: "process"`, see {@link RTCDtlsTransport.SetupCertificate}. */
   static localCertificate?: RTCCertificate;
   static localCertificatePromise?: Promise<RTCCertificate>;
   private remoteParameters?: RTCDtlsParameters;
@@ -411,7 +418,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   /**
    * Generates a new self-signed certificate (ECDSA P-256 / SHA-256) on every call.
-   * Used by an RTCPeerConnection created with `certificateScope: "standard"`
+   * Used by an RTCPeerConnection created with `certificateScope: "standard"` (the default)
    * when `RTCConfiguration.certificates` is not given.
    */
   static async generateCertificate() {
@@ -420,7 +427,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   /**
    * Returns the default certificate cached for the whole process
-   * (the default `certificateScope: "process"`).
+   * (`certificateScope: "process"`).
    */
   static async SetupCertificate() {
     if (this.localCertificate) {
@@ -848,6 +855,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       handshakeValidation: this.config.handshakeValidation,
       maxEarlyAppDataRecords: this.config.maxEarlyAppDataRecords,
       maxEarlyAppDataBytes: this.config.maxEarlyAppDataBytes,
+      namedGroups: dtlsKeyExchangeNamedGroups(this.config.keyExchange),
+      isX25519MLKEM768Supported: this.config.isX25519MLKEM768Supported,
       addressValidation,
       verifyRemoteCertificate: (certificate: Buffer) => {
         try {
@@ -875,10 +884,16 @@ export class RTCDtlsTransport implements DtlsTransportStats {
         ...this.dtlsSocketOptions(addressValidation),
         transport: createIceTransport(this.iceTransport.connection),
       };
+      const keyShareGroups = dtlsDirectKeyShareGroups(
+        this.config.keyExchange,
+        this.config.hybridKeyShares,
+      );
       this.dtls =
         this.role === "server"
           ? new DtlsServer({ ...options, certificateRequest: true })
-          : new DtlsClient(options);
+          : new DtlsClient(
+              keyShareGroups ? { ...options, keyShareGroups } : options,
+            );
       this.bindDtlsSocketEvents(resolve, reject);
 
       if (this.dtls instanceof DtlsClient) {
@@ -904,10 +919,17 @@ export class RTCDtlsTransport implements DtlsTransportStats {
           transport,
           handshakeCarrier: carrier,
         };
+        const keyShareGroups = dtlsSpedKeyShareGroups(
+          this.config.keyExchange,
+          this.iceTransport.remoteIceOptions,
+          this.config.hybridKeyShares,
+        );
         const socket =
           this.role === "server"
             ? createDtlsServerInternal({ ...options, certificateRequest: true })
-            : createDtlsClientInternal(options);
+            : createDtlsClientInternal(
+                keyShareGroups ? { ...options, keyShareGroups } : options,
+              );
         this.dtls = socket;
         this.bindDtlsSocketEvents(resolve, reject);
         return socket;

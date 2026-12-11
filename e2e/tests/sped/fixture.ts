@@ -6,6 +6,7 @@
  */
 import {
   type BrowserDtlsTestCase,
+  type BrowserHybridDtlsTestCase,
   getChromiumDtlsStats,
   requestWeriftStats,
 } from "../dtls/fixture";
@@ -14,7 +15,7 @@ export { hasSpedOption } from "../dtls/fixture";
 
 export const iceServers = [{ urls: "stun:stun.l.google.com:19302" }];
 
-export const SPED_CASES: BrowserDtlsTestCase[] = [
+export const SPED_CASES: (BrowserDtlsTestCase | BrowserHybridDtlsTestCase)[] = [
   {
     name: "SPED DTLS 1.3",
     weriftVersions: ["1.3"],
@@ -29,7 +30,30 @@ export const SPED_CASES: BrowserDtlsTestCase[] = [
     expectedWeriftVersion: "DTLS 1.3",
     expectedChromiumVersion: "FEFC",
   },
+  {
+    // werift as DTLS client (Chromium offerer) sends the hybrid and the
+    // X25519 share in its first ClientHello because Chromium advertises SPED,
+    // so Chromium's BoringSSL takes the fragmented first ClientHello inside
+    // ICE Binding and needs no HelloRetryRequest; as DTLS server werift picks
+    // the hybrid group from Chromium's share.
+    name: "SPED DTLS 1.3 hybrid-preferred",
+    weriftVersions: ["1.3"],
+    weriftSped: true,
+    weriftKeyExchange: "hybrid-preferred",
+    expectedWeriftVersion: "DTLS 1.3",
+    expectedChromiumVersion: "FEFC",
+    expectedWeriftGroup: "X25519MLKEM768",
+  },
 ];
+
+/** Arrange helper: werift `PeerConfig.dtls.keyExchange` of a SPED case (omitted = classic). */
+export function weriftKeyExchange(
+  testCase: BrowserDtlsTestCase | BrowserHybridDtlsTestCase,
+) {
+  return "weriftKeyExchange" in testCase
+    ? testCase.weriftKeyExchange
+    : undefined;
+}
 
 /**
  * Assert: werift handshook over SPED (its runtime saw the peer's

@@ -38,6 +38,18 @@ Version-neutral helpers used by both DTLS 1.2 and 1.3:
 
 `Dtls13Connection extends Dtls13ConnectionBase` is the only class inheritance. Flight and record modules export functions with `this: Dtls13Host`.
 
+Key exchange lives outside the engine in `src/cipher/tls13/keyExchange.ts`
+(ECDHE X25519 / P-256 and the hybrid X25519MLKEM768 KEM, RFC 10024) as three
+functions: `createClientKeyShare` (flight 1 / 3), `createServerKeyShare`
+(server flight 4: key pair + DH, or ML-KEM encapsulate + DH) and
+`deriveClientSharedSecret` (client flight 4: DH, or decapsulate + DH). The
+engine keeps the client's key_share secrets in `clientKeyShares` (dropped once
+the handshake secret is derived) and reports the group in `negotiatedGroup`;
+flights never call `generateKeyPair` / `prfPreMasterSecret` directly. A
+ServerHello larger than the MTU (hybrid key_share) is sent as several epoch-0
+records (`serverHelloDatagrams` in `flight-tx.ts`, `pendingServerHello` holds
+the datagrams).
+
 Cryptographic readiness is monotonic and split into `writeReady`,
 `peerHandshakeAuthenticated`, and `handshakeComplete`. The first means local
 application keys and the local Finished flight are on the carrier; the second

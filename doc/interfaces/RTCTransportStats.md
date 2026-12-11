@@ -221,3 +221,20 @@ WARP `sendBeforeNomination`: data or media left on a valid pair before ICE nomin
 ### warpSpedState?
 
 > `optional` **warpSpedState?**: `"disabled"` \| `"probing"` \| `"active"` \| `"fallback"`
+
+***
+
+### warpTlsGroup?
+
+> `optional` **warpTlsGroup?**: `string`
+
+werift-specific (webrtc-stats defines no key exchange group member):
+the IANA TLS Supported Groups name of the negotiated DTLS key exchange
+group, e.g. `"X25519MLKEM768"` (hybrid post-quantum, DTLS 1.3 with
+`PeerConfig.dtls.keyExchange`), `"x25519"` or `"secp256r1"` (DTLS 1.3
+key_share or DTLS 1.2 ECDHE curve). Undefined until the group is fixed.
+
+#### See
+
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-preferred peers negotiate X25519MLKEM768 and carry DataChannel and SRTP media"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "a default DTLS 1.2 connection reports its ECDHE curve in warpTlsGroup"

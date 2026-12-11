@@ -4,12 +4,13 @@ import type {
   DtlsHandshakeCarrier,
   DtlsHandshakeDatagram,
 } from "../../carrier/types";
-import {
-  NamedCurveAlgorithm,
-  type NamedCurveAlgorithms,
-} from "../../cipher/const";
-import { generateKeyPair } from "../../cipher/namedCurve";
+import type { Dtls13NamedGroups } from "../../cipher/const";
 import { SessionType, type SessionTypes } from "../../cipher/suites/abstract";
+import {
+  type ClientKeyShare,
+  DEFAULT_DTLS13_NAMED_GROUPS,
+  initialKeyShareGroups,
+} from "../../cipher/tls13/keyExchange";
 import { defaultKeySchedule } from "../../cipher/tls13/keySchedule";
 import { parseCertAndKey } from "../../cipher/tls13/signature";
 import { peerKeyFromAddr } from "../../handshake/extensions/cookie";
@@ -19,6 +20,7 @@ import { DtlsRandom } from "../../handshake/random";
 import { Event } from "../../imports/common";
 import type { SrtpProfile } from "../../imports/rtp";
 import type { FragmentedHandshake } from "../../record/message/fragment";
+import { HandshakeReassembler } from "../../record/message/reassembler";
 import {
   createEpochProtection,
   type EpochProtection,
@@ -38,6 +40,7 @@ import { HandshakeTranscript } from "./transcript";
 import {
   type AddressValidationMode,
   associationHasPeerAuth,
+  DTLS13_REASSEMBLER_OPTIONS,
   type Dtls13Options,
   type DtlsReadiness,
   EARLY_DATA_LIMITS,
@@ -118,9 +121,26 @@ export class Dtls13ConnectionBase {
   readonly epoch0RecordSequence = new Epoch0RecordSequence();
   transcript = new HandshakeTranscript();
   cookie = Buffer.alloc(0);
-  localKeyPair = generateKeyPair(NamedCurveAlgorithm.x25519_29);
+  /**
+   * Client: key_share entries of the ClientHello on the wire, with their
+   * secrets (ECDHE private key, ML-KEM decapsulation key). Made when the
+   * first ClientHello is built (not in the constructor, so a server or a
+   * dual-resumed engine never generates an unused ML-KEM key pair), replaced
+   * by a fresh share after HelloRetryRequest, dropped once the handshake
+   * secret is derived.
+   */
+  clientKeyShares: ClientKeyShare[] = [];
   remoteKeyShare?: { group: number; keyExchange: Buffer };
-  selectedGroup: NamedCurveAlgorithms = NamedCurveAlgorithm.x25519_29;
+  /**
+   * Client: key_share group of the ClientHello that answered an HRR.
+   * Server: group chosen for ServerHello key_share.
+   */
+  selectedGroup?: Dtls13NamedGroups;
+  /**
+   * Group of the completed key exchange (set when the handshake secret is
+   * derived). `DtlsSocket.negotiatedGroup` reports it.
+   */
+  negotiatedGroup?: Dtls13NamedGroups;
   clientRandom = new DtlsRandom();
   serverRandom = new DtlsRandom();
   sessionId = Buffer.alloc(0);
@@ -184,10 +204,18 @@ export class Dtls13ConnectionBase {
    */
   pendingFlightRecordBytes: Buffer[] = [];
   /**
-   * ServerHello (epoch 0) retransmitted with the encrypted server flight until
-   * the flight is fully ACK'd (SH loss otherwise leaves client without keys).
+   * Handshake bytes and every `epoch:seq` sent under, per pending record.
+   * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a retransmitted flight uses new record numbers, and an ACK of the earlier numbers still acknowledges it"
    */
-  pendingServerHello?: DtlsHandshakeDatagram;
+  pendingFlightRecordContent: Buffer[] = [];
+  pendingFlightRecordAliases: string[][] = [];
+  /**
+   * ServerHello (epoch 0) datagrams, retransmitted with the encrypted server
+   * flight until the flight is fully ACK'd (SH loss otherwise leaves client
+   * without keys). One datagram unless the ServerHello exceeds the MTU (e.g.
+   * the 1120-byte X25519MLKEM768 key_share at a small MTU); never empty.
+   */
+  pendingServerHello?: DtlsHandshakeDatagram[];
   /**
    * Pre-chunk ServerHello handshake (epoch 0). SPED MTU shrink re-fragments
    * this independently of pendingFlightSource (epoch 2 encrypted flight).
@@ -221,17 +249,12 @@ export class Dtls13ConnectionBase {
    * key exchange. Preference order drives ClientHello key_share offers and the
    * server's HRR selected_group when the client's share is unacceptable.
    */
-  readonly groups: NamedCurveAlgorithms[];
-  fragmentBuffer = new Map<
-    string,
-    {
-      parts: FragmentedHandshake[];
-      total: number;
-      createdAt: number;
-      coveredBytes: number;
-    }
-  >();
-  fragmentBufferBytes = 0;
+  readonly groups: Dtls13NamedGroups[];
+  /**
+   * Test: tests/handshake/tls13/fragment_reassembly.test.ts
+   * Test: tests/e2e/self13_rx_generation.test.ts "e2e/self13 ICE restart（RX 世代の切り替え）は受信途中のハンドシェイク断片を保持し、残りの断片で完了する"
+   */
+  readonly reassembler = new HandshakeReassembler(DTLS13_REASSEMBLER_OPTIONS);
   /** Out-of-order complete handshake messages (by message_seq), with record epoch. */
   handshakeInbox = new Map<number, ReceivedHandshake>();
   nextReceiveSeq = 0;
@@ -317,6 +340,20 @@ export class Dtls13ConnectionBase {
   currentPeerAddr?: [string, number];
   currentDatagramBytes = 0;
   currentDatagramCounted = false;
+  /**
+   * Bytes of the earlier fragments, from the current source, of the
+   * handshake message the current datagram completed (0 when unfragmented).
+   * Reset with the datagram.
+   */
+  currentMessagePriorRxBytes = 0;
+  /**
+   * Handshake-fragment bytes (record + handshake headers included) of the
+   * datagram being processed; subtracted from the prior bytes of a message so
+   * a fragment that arrives in the completing datagram is counted once.
+   */
+  currentDatagramFragmentRxBytes = 0;
+  /** Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram" */
+  duplicateHandshakeReAckPending = false;
   /**
    * Where to retransmit the pending flight when peer is not yet pinned
    * (e.g. server HRR with cookie before address validation).
@@ -439,17 +476,16 @@ export class Dtls13ConnectionBase {
       this.keyPem = "";
       this.hasLocalIdentity = false;
     }
-    this.groups = options.groups ?? [
-      NamedCurveAlgorithm.x25519_29,
-      NamedCurveAlgorithm.secp256r1_23,
-    ];
-    this.localKeyPair = generateKeyPair(this.groups[0]);
-    this.selectedGroup = this.groups[0];
+    this.groups = options.groups?.length
+      ? [...options.groups]
+      : [...DEFAULT_DTLS13_NAMED_GROUPS];
     this.offeredProtocolVersions = normalizeProtocolVersions(
       options.offeredProtocolVersions ?? [DtlsVersion.V1_3],
     );
-    // Client key_share initially offers the preferred local group only
-    this.initialKeyShareGroups = [this.selectedGroup];
+    this.initialKeyShareGroups = initialKeyShareGroups(
+      this.groups,
+      options.keyShareGroups,
+    );
     this.addressValidation = options.addressValidation ?? "dtls-cookie";
     // ICE-authenticated / none: address already trusted for amplification purposes
     this.addressValidated =
@@ -715,7 +751,12 @@ export class Dtls13ConnectionBase {
     if (this.currentDatagramCounted) return;
     if (this.currentDatagramBytes <= 0) return;
     if (!this.provisionalPeerKey && !this.pinnedPeerKey) {
-      this.bytesReceived = this.currentDatagramBytes;
+      // A fragmented ClientHello (e.g. the ~1.5 KB X25519MLKEM768 one) is
+      // budgeted against every fragment this source sent for it, not only the
+      // datagram that completed it (which may be a few bytes).
+      // Test: tests/e2e/self13_hybrid.test.ts "dtls-cookie: a fragmented ClientHello whose last datagram is small still gets its HRR (mtu %i)"
+      this.bytesReceived =
+        this.currentDatagramBytes + this.currentMessagePriorRxBytes;
       this.bytesSent = 0;
       this.antiAmpBudgetPeerKey =
         this.currentPeerKey && this.currentPeerKey !== "unknown"
@@ -875,6 +916,20 @@ export class Dtls13ConnectionBase {
     );
   }
 
+  /**
+   * Peer binding of the HelloRetryRequest cookie.
+   * Test: tests/handshake/tls13/pre_cookie_and_validation.test.ts "authenticated-single-peer: the cookie verifies when the second ClientHello arrives from another address"
+   * Test: tests/handshake/tls13/pre_cookie_and_validation.test.ts "datagram-address: a cookie minted for another address is refused"
+   */
+  cookiePeerKey(): string {
+    if (this.peerIdentityMode === "authenticated-single-peer") {
+      return "authenticated-single-peer";
+    }
+    return this.currentPeerKey && this.currentPeerKey !== "unknown"
+      ? this.currentPeerKey
+      : this.associationPeerKey();
+  }
+
   /** Address for all outbound datagrams — never depend on last UDP rinfo alone. */
   getSendAddr(): [string, number] | undefined {
     // Prefer pinned/provisional peerAddr; pending HRR reply-to; current source
@@ -888,6 +943,8 @@ export class Dtls13ConnectionBase {
     this.pendingFlightRecords = [];
     this.pendingFlightRecordGroups = [];
     this.pendingFlightRecordBytes = [];
+    this.pendingFlightRecordContent = [];
+    this.pendingFlightRecordAliases = [];
     this.pendingFlightSource = undefined;
     this.pendingServerHello = undefined;
     this.pendingServerHelloSource = undefined;
@@ -934,10 +991,13 @@ export class Dtls13ConnectionBase {
 
   teardownAssociation(opts?: { closeTransport?: boolean }): void {
     if (this.closed) return;
+    this.reassembler.clear();
     // Ensure onClosing ran even if teardown is called without beginGracefulClose.
     this.beginGracefulClose();
     this.closed = true;
     this.connected = false;
+    // Drop ECDHE / ML-KEM private keys of an unfinished key exchange
+    this.clientKeyShares = [];
     this.clearPendingFlight();
     this.clearEarlyAppData();
     this.cancelEpochPrune?.();
@@ -1149,6 +1209,7 @@ export class Dtls13ConnectionBase {
    * Does not fire onError/onClose (association owns public lifecycle).
    */
   hardDisposeResources(): void {
+    this.reassembler.clear();
     this.clearPendingFlight();
     this.clearEarlyAppData();
     this.cancelEpochPrune?.();
@@ -1171,6 +1232,7 @@ export class Dtls13ConnectionBase {
 
     log("fail", err.message);
     // Always stop timers / pending retransmits and refuse further 1.3 RX
+    this.clientKeyShares = [];
     this.clearPendingFlight();
     this.clearEarlyAppData();
     this.cancelEpochPrune?.();

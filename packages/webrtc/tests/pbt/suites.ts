@@ -299,6 +299,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts",
       prefix: "WERIFT_REMOTE_PLAYER_SEEK",
     },
+    spedKeyShare: {
+      file: "tests/pbt/spedKeyShare/spedKeyShareProperty.test.ts",
+      prefix: "WERIFT_SPED_KEY_SHARE",
+    },
     remotePlayerStream: {
       file: "tests/pbt/remotePlayerStream/remotePlayerStreamProperty.test.ts",
       prefix: "WERIFT_REMOTE_PLAYER_STREAM",

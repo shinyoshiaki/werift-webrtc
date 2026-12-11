@@ -48,6 +48,42 @@ const cookieHrr = new RTCPeerConnection({
 
 `getStats()` transport `tlsVersion` is `"DTLS 1.2"` or `"DTLS 1.3"`. Successful DTLS 1.3 reports `dtlsCipher` `"TLS_AES_128_GCM_SHA256"`.
 
+### Hybrid post-quantum key exchange (DTLS 1.3, opt-in)
+
+`dtls.keyExchange` selects the DTLS 1.3 key exchange. The default `"classic"` (same as omitting it) keeps X25519, then P-256. The hybrid group X25519MLKEM768 (ML-KEM-768 combined with X25519, TLS NamedGroup `0x11EC`) is opt-in:
+
+- `"hybrid-preferred"`: X25519MLKEM768 first, then X25519 and P-256. As the DTLS client werift sends only an X25519 key share in its first ClientHello by default, so a peer without hybrid support completes with X25519 without an extra round trip, and a server that prefers the hybrid group asks for it with a HelloRetryRequest. With `sped: true` and a remote description that advertises SPED, or with `dtls.hybridKeyShares: "hybrid-and-x25519"`, the first ClientHello carries both the X25519MLKEM768 and the X25519 share (details below).
+- `"hybrid-required"`: X25519MLKEM768 only. A peer without hybrid support fails the handshake with `handshake_failure` (the DTLS transport and the connection become `"failed"`); it never falls back to ECDHE silently.
+
+```ts
+import { DtlsVersion, isX25519MLKEM768Supported, RTCPeerConnection } from "werift";
+
+const pc = new RTCPeerConnection({
+  dtls: {
+    protocolVersions: [DtlsVersion.V1_3],
+    keyExchange: isX25519MLKEM768Supported() ? "hybrid-preferred" : "classic",
+  },
+});
+```
+
+- Only the key exchange is post-quantum. It protects recorded traffic against later decryption (harvest-now-decrypt-later). Certificates, CertificateVerify signatures and the SDP `a=fingerprint` stay RSA / ECDSA, so authentication is not post-quantum. The threat model, a strict-policy example and what applications must do: [Post-quantum migration and security guide](../../docs/security/post-quantum.md) ([日本語](../../docs/security/post-quantum.ja.md)).
+- The hybrid modes need DTLS 1.3 in `dtls.protocolVersions` (`[1.3]`, or `[1.3, 1.2]` for `"hybrid-preferred"`: a connection that falls back to DTLS 1.2 uses its usual ECDHE curves). `"hybrid-required"` with DTLS 1.2 in `protocolVersions` throws too, because a DTLS 1.2 peer would connect with ECDHE (depending on the DTLS role). They also need ML-KEM-768 in `node:crypto`: Node.js 24.7+ built with OpenSSL 3.5+ (not Node.js 22). Otherwise the constructor and `setConfiguration()` throw, and the configuration stays unchanged. `isX25519MLKEM768Supported()` checks the runtime. `keyExchange` cannot be changed after a DTLS transport is created.
+- With `"hybrid-preferred"`, werift as DTLS client lists X25519MLKEM768 first but sends only an X25519 key share, so its first ClientHello fits one datagram (some servers refuse a fragmented first ClientHello). A server that prefers the hybrid group, werift or Chromium, asks for it with a HelloRetryRequest (one more round trip). A ClientHello with the hybrid share (about 1.5 KB: `"hybrid-required"`, or after that HelloRetryRequest) and the hybrid ServerHello (about 1.2 KB) do not fit one 1200-byte handshake datagram, so each is sent as several fragments. With `sped: true` and a remote description that advertises SPED (`a=ice-options` `sped`, or Chromium's `googspedv1` / `goog-sped-v1`), the first ClientHello carries both the hybrid and the X25519 share, so a server that prefers the hybrid group needs no HelloRetryRequest round trip (SPED peers take a fragmented ClientHello). Without that advertisement the single X25519 share stays, because a SPED attempt against a peer without SPED falls back to direct DTLS with the same first ClientHello. The fragments (and a HelloRetryRequest) ride the ICE Binding requests and responses only when the handshake actually runs over SPED (`warpSpedState` `"active"` in `getStats()`); after a fallback, or when ICE selects a relay / TURN pair (which SPED does not carry), they are sent as ordinary DTLS datagrams. In that relay case the two-share first ClientHello chosen for the SPED advertisement reaches the peer fragmented through TURN, in datagrams of at most 1200 bytes (checked with TURN over UDP, TCP and TLS in `tests/integrate/dtlsHybridKeyExchange.test.ts` "SPED peers on a relay-only path (TURN over %s) …").
+- The transport stats report the negotiated group in `warpTlsGroup` as an IANA TLS Supported Groups name: `"X25519MLKEM768"`, `"x25519"` or `"secp256r1"` (for DTLS 1.2, the ECDHE curve). This field is werift-specific: webrtc-stats `RTCTransportStats` has no key exchange group member.
+- `dtls.hybridKeyShares` chooses the first ClientHello's key shares of `"hybrid-preferred"` when werift is the DTLS client: `"auto"` (default) is the behavior above; `"hybrid-and-x25519"` always sends both the X25519MLKEM768 and the X25519 share, also without SPED. A server that prefers the hybrid group (werift, Chromium, Pion) then picks it without a HelloRetryRequest, and a classic server picks X25519 from the second share; the price is a first ClientHello of about 1.5 KB in two datagrams, which servers that refuse a fragmented first ClientHello (wolfSSL by default) do not accept. With DTLS 1.2 in `protocolVersions`, a DTLS 1.2 cookie server receives the resent dual-stack ClientHello as one datagram above the MTU. Other `keyExchange` values throw with `"hybrid-and-x25519"`, and it cannot be changed after a DTLS transport is created (`tests/integrate/dtlsHybridKeyExchange.test.ts` "hybridKeyShares %s without SPED …").
+
+```ts
+const pc = new RTCPeerConnection({
+  dtls: {
+    protocolVersions: [DtlsVersion.V1_3],
+    keyExchange: "hybrid-preferred",
+    hybridKeyShares: "hybrid-and-x25519",
+  },
+});
+```
+
+- Browsers: Chrome 149+ offers X25519MLKEM768 by default in WebRTC DTLS 1.3, and Firefox lists it. Browser E2E (`e2e/tests/dtls/hybridKeyExchange.test.ts`, `e2e/tests/datachannel/hybridKeyExchange.test.ts`) checks that `"hybrid-preferred"` and `"hybrid-required"` with `[1.3]` negotiate it against Chromium 159 and Chrome 158 with werift as DTLS client and as DTLS server, and against Firefox 159 with werift as DTLS server. With Firefox as DTLS server (werift answers Firefox's offer), `"hybrid-preferred"` ends with X25519 (Firefox 158+ uses the X25519 share the client sent and ranks X25519 first); `"hybrid-required"` gets X25519MLKEM768 there too.
+
 ## DTLS early application-data limits
 
 Application data that arrives before the peer is authenticated is held, never delivered, until authentication completes: DTLS 1.2 records that overtook the peer's Finished (delivered once it verified), DTLS 1.3 early records, and data waiting for the SDP fingerprint check. `dtls.maxEarlyAppDataRecords` / `dtls.maxEarlyAppDataBytes` set how much each DTLS transport holds (default 256 records / 256 KiB; data over the limit is dropped). Each value must be a positive integer or `EARLY_APP_DATA_UNLIMITED` (`Infinity`, no cap; the 2 s retention still applies). Another value (an explicit `null` included) throws from the constructor and `setConfiguration()`, which leave the configuration unchanged. The limits cannot be changed after a DTLS transport is created; passing the effective values again (an omitted limit is the default) is allowed.
@@ -387,7 +423,7 @@ Where werift's own behavior differs from the specifications and browsers, a cons
 
 | Option | Default | werift's own value | `"standard"` | `setConfiguration()` | Old names still accepted |
 | --- | --- | --- | --- | --- | --- |
-| `certificateScope` | `"process"` | `"process"`: one default DTLS certificate shared by the process | a certificate per `RTCPeerConnection` | fixed | `"peerConnection"` (= `"standard"`) |
+| `certificateScope` | `"standard"` (up to v0.29.3: `"process"`) | `"process"`: one default DTLS certificate shared by the process | a certificate per `RTCPeerConnection` | fixed | `"peerConnection"` (= `"standard"`) |
 | `mLineReuse` | `"standard"` | `"aggressive"`: an accepted `inactive` m-line uses port 0, so its position is reused | an accepted `inactive` m-line keeps its port | fixed | `"compatible"` (= `"standard"`) |
 | `transceiverPairing` | `"byKind"` | `"byKind"`: a remote offer takes any unassociated transceiver of its kind | JSEP 5.10: only one `addTrack()` created | fixed | — |
 | `keyFrameRequestRouting` | `"fallback"` | `"fallback"`: a PLI / FIR for an unknown SSRC falls back to the RTX owner or the only video sender of the transport it arrived on | not delivered (RFC 4585 / RFC 5104) | changeable | `"compatible"` (= `"fallback"`), `"strict"` (= `"standard"`) |
@@ -400,7 +436,7 @@ Any other value is a `TypeError`, and changing a fixed option is an `InvalidModi
 
 ```ts
 new RTCPeerConnection({ compatibility: "standard" }); // every option above is "standard"
-new RTCPeerConnection({ compatibility: "standard", certificateScope: "process" }); // all but certificateScope
+new RTCPeerConnection({ compatibility: "standard", transceiverPairing: "byKind" }); // all but transceiverPairing
 ```
 
 Two more defaults differ from a browser: the default `iceServers` is a public STUN server (`stun:stun.l.google.com:19302`, a browser's default is `[]`), and `iceUseDefaultStunServer: true` (default) also uses that server when `iceServers` has no STUN URL. `bundlePolicy: "balanced"` is read as `"max-compat"` (no browser-equivalent value). `werift/polyfill` creates its connections with `compatibility: "standard"` by default (its `peerConnectionConfig` and the constructor can set the options one by one). For other code written for browsers, create connections with:

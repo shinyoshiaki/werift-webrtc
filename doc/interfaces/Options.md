@@ -53,6 +53,23 @@ validates strictly.
 
 ***
 
+### keyShareGroups?
+
+> `optional` **keyShareGroups?**: readonly [`Dtls13NamedGroups`](../type-aliases/Dtls13NamedGroups.md)[]
+
+DTLS 1.3 client: the groups whose key shares the first ClientHello
+carries, a subsequence of `namedGroups` in its order (RFC 8446 §4.2.8);
+otherwise the constructor throws. Default: see `namedGroups`. A
+`DtlsServer` only validates it.
+
+#### See
+
+ - tests/e2e/self13_hybrid.test.ts "keyShareGroups [X25519MLKEM768, X25519] sends both shares and needs no HelloRetryRequest"
+ - tests/pbt/keyShareGroups/keyShareGroupsProperty.test.ts
+ - tests/e2e/self13_hybrid.test.ts "keyShareGroups without DTLS 1.3 in protocolVersions throws in the constructor"
+
+***
+
 ### maxEarlyAppDataBytes?
 
 > `optional` **maxEarlyAppDataBytes?**: `number`
@@ -102,10 +119,35 @@ each).
 
 ### namedGroups?
 
-> `optional` **namedGroups?**: readonly [`NamedCurveAlgorithms`](../type-aliases/NamedCurveAlgorithms.md)[]
+> `optional` **namedGroups?**: readonly [`Dtls13NamedGroups`](../type-aliases/Dtls13NamedGroups.md)[]
 
-DTLS 1.3 named groups preference order (key_share).
-Default: X25519 then P-256. Use `[NamedCurveAlgorithm.secp256r1_23]` for P-256 only.
+DTLS 1.3 named groups preference order (key_share). DTLS 1.2 ignores it.
+Default: X25519 then P-256 (`[NamedCurveAlgorithm.x25519_29,
+NamedCurveAlgorithm.secp256r1_23]`). Use `[NamedCurveAlgorithm.secp256r1_23]`
+for P-256 only.
+
+Hybrid post-quantum key exchange (opt-in, DTLS 1.3 only):
+- preferred: `[HybridNamedGroup.X25519MLKEM768, NamedCurveAlgorithm.x25519_29,
+  NamedCurveAlgorithm.secp256r1_23]` — the client sends only an X25519
+  share; a server that prefers the hybrid group asks for it with a
+  HelloRetryRequest. `keyShareGroups` changes the shares sent.
+- required: `[HybridNamedGroup.X25519MLKEM768]` — a peer without hybrid
+  support fails with handshake_failure (never a silent ECDHE fallback).
+
+Only the key exchange is post-quantum; certificates, CertificateVerify and
+fingerprints stay RSA / ECDSA. A ClientHello with the hybrid share
+(~1.5 KB) and the hybrid ServerHello (~1.2 KB) span several datagrams.
+X25519MLKEM768 needs ML-KEM-768 in `node:crypto` (Node.js 24.7+ with
+OpenSSL 3.5+); on other runtimes, and without DTLS 1.3 in
+`protocolVersions` (or with a hybrid-only list next to DTLS 1.2), the constructor throws. Check
+`isX25519MLKEM768Supported()` to build the list. `negotiatedGroup` reports
+the group in use.
+
+#### See
+
+ - tests/e2e/self13_hybrid.test.ts "client hybrid required × classic server fails with handshake_failure"
+ - tests/e2e/self13_hybrid.test.ts "both hybrid preferred: X25519MLKEM768 is negotiated and application data round-trips"
+ - tests/e2e/self13_hybrid.test.ts "client hybrid preferred × classic server: X25519 share from the first ClientHello, no HRR"
 
 ***
 

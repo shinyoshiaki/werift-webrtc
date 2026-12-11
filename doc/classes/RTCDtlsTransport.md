@@ -274,7 +274,7 @@ Never wraps in JS Number. [transportSequenceNumber](#transportsequencenumber) is
 
 > `static` `optional` **localCertificate?**: [`RTCCertificate`](RTCCertificate.md)
 
-Process-wide default certificate cache, see [RTCDtlsTransport.SetupCertificate](#setupcertificate).
+Process-wide certificate cache of `certificateScope: "process"`, see [RTCDtlsTransport.SetupCertificate](#setupcertificate).
 
 ***
 
@@ -586,7 +586,7 @@ Resolves once ICE has stopped; concurrent callers share one stop.
 > `static` **generateCertificate**(): `Promise`\<[`RTCCertificate`](RTCCertificate.md)\>
 
 Generates a new self-signed certificate (ECDSA P-256 / SHA-256) on every call.
-Used by an RTCPeerConnection created with `certificateScope: "standard"`
+Used by an RTCPeerConnection created with `certificateScope: "standard"` (the default)
 when `RTCConfiguration.certificates` is not given.
 
 #### Returns
@@ -600,7 +600,7 @@ when `RTCConfiguration.certificates` is not given.
 > `static` **SetupCertificate**(): `Promise`\<[`RTCCertificate`](RTCCertificate.md)\>
 
 Returns the default certificate cached for the whole process
-(the default `certificateScope: "process"`).
+(`certificateScope: "process"`).
 
 #### Returns
 

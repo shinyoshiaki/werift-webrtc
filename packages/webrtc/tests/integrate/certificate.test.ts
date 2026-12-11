@@ -20,7 +20,7 @@ describe("DTLS certificate scope", () => {
     await Promise.all(pcs.splice(0).map((pc) => pc.close()));
   });
 
-  test("既定(certificateScope 未指定)では PC 間で同じ証明書を共有する", async () => {
+  test("既定(certificateScope 未指定)では PC ごとに別の証明書を生成する", async () => {
     // Arrange
     const a = createPc();
     const b = createPc();
@@ -33,7 +33,29 @@ describe("DTLS certificate scope", () => {
       b.createOffer(),
     ]);
 
-    // Assert: 従来どおり fingerprint が一致し、既定値は "process"
+    // Assert: fingerprint は PC ごとに異なり、既定値は "standard"
+    const fingerprintsA = getSdpFingerprints(offerA.sdp);
+    const fingerprintsB = getSdpFingerprints(offerB.sdp);
+    expect(fingerprintsA.length).toBe(1);
+    expect(fingerprintsB.length).toBe(1);
+    expect(fingerprintsB).not.toEqual(fingerprintsA);
+    expect(a.getConfiguration().certificateScope).toBe("standard");
+  });
+
+  test('certificateScope: "process" では PC 間で同じ証明書を共有する', async () => {
+    // Arrange
+    const a = createPc({ certificateScope: "process" });
+    const b = createPc({ certificateScope: "process" });
+    a.createDataChannel("a");
+    b.createDataChannel("b");
+
+    // Act
+    const [offerA, offerB] = await Promise.all([
+      a.createOffer(),
+      b.createOffer(),
+    ]);
+
+    // Assert: v0.29.3 までの既定と同じく fingerprint が一致する
     const fingerprintsA = getSdpFingerprints(offerA.sdp);
     expect(fingerprintsA.length).toBe(1);
     expect(getSdpFingerprints(offerB.sdp)).toEqual(fingerprintsA);

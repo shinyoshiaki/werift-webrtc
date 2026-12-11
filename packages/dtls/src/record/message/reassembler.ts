@@ -26,12 +26,47 @@ export interface HandshakeReassemblerLimits {
    * "evaluates entryLifetimeMs only when the next fragment is added, not on a timer"
    */
   entryLifetimeMs: number;
+  /** Spec: "records at most maxSourcesPerMessage sources per message" */
+  maxSourcesPerMessage: number;
 }
 
 export interface HandshakeReassemblerOptions
   extends Partial<HandshakeReassemblerLimits> {
   /** Clock (ms) for `entryLifetimeMs`. */
   now?: () => number;
+  /**
+   * Spec: "evicts the least recently updated message first" (default),
+   * "refuse-new keeps the buffered messages and drops the new one"
+   */
+  onFull?: "evict-oldest" | "refuse-new";
+  /**
+   * Spec: "discards a partial message not updated for entryLifetimeMs" (default),
+   * `tests/pbt/reassembler/reassemblerProperty.test.ts` ("create")
+   */
+  lifetimeFrom?: "update" | "create";
+  /**
+   * Spec: "discards a partial message whose already received bytes would change" (default),
+   * "drop-fragment keeps the received bytes of a message when a fragment contradicts them or adds a range over the limit"
+   */
+  onInvalidFragment?: "discard-message" | "drop-fragment";
+}
+
+export interface HandshakeFragmentSource {
+  key: string;
+  wireBytes: number;
+  /** Spec: `tests/pbt/reassembler/reassemblerProperty.test.ts` */
+  scope?: string;
+  /** Spec: `tests/pbt/reassembler/reassemblerProperty.test.ts` */
+  lifetimeMs?: number;
+  /** Spec: `tests/pbt/reassembler/reassemblerProperty.test.ts` */
+  restartOnConflict?: boolean;
+}
+
+export interface HandshakeReassemblyResult {
+  message?: FragmentedHandshake;
+  buffered: boolean;
+  /** Spec: "sums the wire bytes of each source, duplicates included" */
+  sourceWireBytes: number;
 }
 
 interface Entry {
@@ -43,14 +78,23 @@ interface Entry {
    * overlapping ranges, so contiguous fragments count as one range"
    */
   ranges: [number, number][];
+  createdAt: number;
   updatedAt: number;
+  lifetimeMs?: number;
+  sourceWireBytes?: Map<string, number>;
 }
 
+const notBuffered: HandshakeReassemblyResult = {
+  buffered: false,
+  sourceWireBytes: 0,
+};
+
 /**
- * Reassembles fragmented DTLS 1.2 handshake messages (RFC 6347 §4.2.3).
- * Spec: `tests/record/message/reassembler.test.ts`; invalid fragments are
- * dropped without an alert (RFC 6347 §4.1.2.1), spec: `tests/server.test.ts`
- * › "drops invalid and inconsistent handshake fragments without an alert".
+ * Reassembles fragmented DTLS 1.2 / 1.3 handshake messages (RFC 6347 §4.2.3,
+ * RFC 9147 §5.5).
+ * Spec: `tests/record/message/reassembler.test.ts`, `tests/server.test.ts`
+ * › "drops invalid and inconsistent handshake fragments without an alert",
+ * `tests/handshake/tls13/fragment_reassembly.test.ts`.
  */
 export class HandshakeReassembler {
   static MaxMessageLength = 0x10000;
@@ -58,9 +102,13 @@ export class HandshakeReassembler {
   static MaxBufferedBytes = 0x40000;
   static MaxRangesPerMessage = 256;
   static EntryLifetimeMs = 60_000;
+  static MaxSourcesPerMessage = 64;
 
   private readonly limits: HandshakeReassemblerLimits;
   private readonly now: () => number;
+  private readonly onFull: "evict-oldest" | "refuse-new";
+  private readonly lifetimeFrom: "update" | "create";
+  private readonly onInvalidFragment: "discard-message" | "drop-fragment";
   private readonly entries = new Map<string, Entry>();
   private buffered = 0;
 
@@ -75,8 +123,14 @@ export class HandshakeReassembler {
         options.maxRangesPerMessage ?? HandshakeReassembler.MaxRangesPerMessage,
       entryLifetimeMs:
         options.entryLifetimeMs ?? HandshakeReassembler.EntryLifetimeMs,
+      maxSourcesPerMessage:
+        options.maxSourcesPerMessage ??
+        HandshakeReassembler.MaxSourcesPerMessage,
     };
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? (() => Date.now());
+    this.onFull = options.onFull ?? "evict-oldest";
+    this.lifetimeFrom = options.lifetimeFrom ?? "update";
+    this.onInvalidFragment = options.onInvalidFragment ?? "discard-message";
   }
 
   /** Partially received messages currently buffered. */
@@ -95,6 +149,11 @@ export class HandshakeReassembler {
     this.buffered = 0;
   }
 
+  /** Spec: "evictExpired() discards expired partial messages" */
+  evictExpired() {
+    this.expire(this.now());
+  }
+
   /**
    * Add one handshake fragment received in a record of `epoch`; returns the
    * message it completes, if any. Spec: "delivers a message only once every
@@ -106,12 +165,36 @@ export class HandshakeReassembler {
     fragment: FragmentedHandshake,
     epoch = 0,
   ): FragmentedHandshake | undefined {
+    return this.addInternal(fragment, epoch).message;
+  }
+
+  /**
+   * {@link add} that also records the wire bytes `source` sent for the message.
+   * Spec: "sums the wire bytes of each source, duplicates included"
+   */
+  addFrom(
+    fragment: FragmentedHandshake,
+    epoch: number,
+    source: HandshakeFragmentSource,
+  ): HandshakeReassemblyResult {
+    return this.addInternal(fragment, epoch, source);
+  }
+
+  private addInternal(
+    fragment: FragmentedHandshake,
+    epoch: number,
+    source?: HandshakeFragmentSource,
+  ): HandshakeReassemblyResult {
     const now = this.now();
     this.expire(now);
 
     const { msg_type, length, message_seq, fragment_offset, fragment_length } =
       fragment;
-    const key = `${epoch}:${msg_type}:${message_seq}:${length}`;
+    const scope = source?.scope;
+    const key =
+      scope === undefined
+        ? `${epoch}:${msg_type}:${message_seq}:${length}`
+        : `${scope}|${epoch}:${msg_type}:${message_seq}:${length}`;
 
     if (fragment.fragment.length !== fragment_length) {
       err("drop a truncated handshake fragment", {
@@ -119,7 +202,7 @@ export class HandshakeReassembler {
         fragment_length,
         actual: fragment.fragment.length,
       });
-      return;
+      return notBuffered;
     }
     if (fragment_offset + fragment_length > length) {
       err("drop a handshake fragment beyond its message length", {
@@ -127,13 +210,14 @@ export class HandshakeReassembler {
         fragment_offset,
         fragment_length,
       });
-      return;
+      return notBuffered;
     }
 
-    // Spec: "delivers an unfragmented message, and each retransmission of it, as is"
+    // Spec: "delivers an unfragmented message, and each retransmission of it, as is",
+    // `tests/pbt/reassembler/reassemblerProperty.test.ts`
     if (fragment_offset === 0 && fragment_length === length) {
       this.delete(key);
-      return fragment;
+      return { message: fragment, buffered: false, sourceWireBytes: 0 };
     }
 
     if (length > this.limits.maxMessageLength) {
@@ -141,22 +225,30 @@ export class HandshakeReassembler {
         key,
         limit: this.limits.maxMessageLength,
       });
-      return;
+      return notBuffered;
     }
     // Spec: "ignores an empty fragment"
-    if (fragment_length === 0) return;
+    if (fragment_length === 0) return notBuffered;
 
     let entry = this.entries.get(key);
     if (!entry) {
       if (length > this.limits.maxBufferedBytes) {
         err("drop a handshake fragment over the buffer limit", { key });
-        return;
+        return notBuffered;
       }
-      while (
+      const full = () =>
         this.entries.size > 0 &&
         (this.entries.size >= this.limits.maxEntries ||
-          this.buffered + length > this.limits.maxBufferedBytes)
-      ) {
+          this.buffered + length > this.limits.maxBufferedBytes);
+      if (this.onFull === "refuse-new" && full()) {
+        err("drop a new partial handshake message: the buffer is full", {
+          key,
+          entries: this.entries.size,
+          bufferedBytes: this.buffered,
+        });
+        return notBuffered;
+      }
+      while (full()) {
         this.evictOldest();
       }
       entry = {
@@ -164,7 +256,9 @@ export class HandshakeReassembler {
         message_seq,
         buffer: Buffer.alloc(length),
         ranges: [],
+        createdAt: now,
         updatedAt: now,
+        lifetimeMs: source?.lifetimeMs,
       };
       this.entries.set(key, entry);
       this.buffered += length;
@@ -185,37 +279,87 @@ export class HandshakeReassembler {
         overlapEnd - start,
       );
       if (!received.equals(incoming)) {
-        err("discard a handshake message with inconsistent fragments", {
+        if (source?.restartOnConflict) {
+          err(
+            "restart a partial handshake message from a contradicting fragment",
+            {
+              key,
+              overlapStart,
+              overlapEnd,
+            },
+          );
+          entry.buffer.fill(0);
+          entry.ranges = [];
+          entry.createdAt = now;
+          entry.sourceWireBytes = undefined;
+          break;
+        }
+        err("drop a handshake fragment inconsistent with received bytes", {
           key,
           overlapStart,
           overlapEnd,
+          policy: this.onInvalidFragment,
         });
-        this.delete(key);
-        return;
+        this.dropInvalid(key, entry);
+        return notBuffered;
       }
     }
 
+    const ranges = mergeRange(entry.ranges, start, end);
+    if (ranges.length > this.limits.maxRangesPerMessage) {
+      err(
+        "drop a handshake fragment that splits its message into too many ranges",
+        {
+          key,
+          policy: this.onInvalidFragment,
+        },
+      );
+      this.dropInvalid(key, entry);
+      return notBuffered;
+    }
     fragment.fragment.copy(entry.buffer, start);
-    entry.ranges = mergeRange(entry.ranges, start, end);
+    entry.ranges = ranges;
     entry.updatedAt = now;
 
-    if (entry.ranges.length > this.limits.maxRangesPerMessage) {
-      err("discard a handshake message split into too many ranges", { key });
-      this.delete(key);
-      return;
+    let sourceWireBytes = 0;
+    if (source) {
+      entry.sourceWireBytes ??= new Map();
+      const prior = entry.sourceWireBytes.get(source.key);
+      // Spec: "records at most maxSourcesPerMessage sources per message"
+      if (
+        prior !== undefined ||
+        entry.sourceWireBytes.size < this.limits.maxSourcesPerMessage
+      ) {
+        sourceWireBytes = (prior ?? 0) + source.wireBytes;
+        entry.sourceWireBytes.set(source.key, sourceWireBytes);
+      }
     }
 
     const [first] = entry.ranges;
     if (entry.ranges.length === 1 && first[0] === 0 && first[1] === length) {
       this.delete(key);
-      return new FragmentedHandshake(
-        entry.msg_type,
-        length,
-        entry.message_seq,
-        0,
-        length,
-        entry.buffer,
-      );
+      return {
+        message: new FragmentedHandshake(
+          entry.msg_type,
+          length,
+          entry.message_seq,
+          0,
+          length,
+          entry.buffer,
+        ),
+        buffered: true,
+        sourceWireBytes,
+      };
+    }
+    return { buffered: true, sourceWireBytes: 0 };
+  }
+
+  private dropInvalid(key: string, entry: Entry) {
+    if (
+      this.onInvalidFragment === "discard-message" ||
+      entry.ranges.length === 0
+    ) {
+      this.delete(key);
     }
   }
 
@@ -228,7 +372,9 @@ export class HandshakeReassembler {
 
   private expire(now: number) {
     for (const [key, entry] of this.entries) {
-      if (now - entry.updatedAt > this.limits.entryLifetimeMs) {
+      const since =
+        this.lifetimeFrom === "create" ? entry.createdAt : entry.updatedAt;
+      if (now - since > (entry.lifetimeMs ?? this.limits.entryLifetimeMs)) {
         err("discard an expired partial handshake message", { key });
         this.delete(key);
       }

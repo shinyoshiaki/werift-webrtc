@@ -213,7 +213,7 @@ specification and browsers do.
 
 | Option | Polyfill default | werift's own default (`werift`) |
 | --- | --- | --- |
-| `certificateScope` | `"standard"`: a DTLS certificate per connection | `"process"`: one shared certificate |
+| `certificateScope` | `"standard"`: a DTLS certificate per connection | `"standard"` (up to v0.29.3: `"process"`, one shared certificate) |
 | `mLineReuse` | `"standard"` | `"standard"` (`"aggressive"` reuses accepted `inactive` m-lines) |
 | `transceiverPairing` | `"standard"`: JSEP 5.10 | `"byKind"` |
 | `keyFrameRequestRouting` | `"standard"` | `"fallback"` |

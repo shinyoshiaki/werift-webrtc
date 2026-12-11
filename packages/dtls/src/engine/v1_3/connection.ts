@@ -7,8 +7,9 @@
  * Flight / record I/O live as functions with `this: Dtls13Host` (see host.ts).
  * Mutable crypto state stays in this stack; isolated from the DTLS 1.2 engine.
  */
-import type { NamedCurveAlgorithms } from "../../cipher/const";
+
 import type { SessionTypes } from "../../cipher/suites/abstract";
+import type { ClientKeyShare } from "../../cipher/tls13/keyExchange";
 import { HandshakeType } from "../../handshake/const";
 import { peerKeyFromAddr } from "../../handshake/extensions/cookie";
 import { ClientHello } from "../../handshake/message/client/hello";
@@ -44,16 +45,25 @@ function normalizeClientDest(addr: [string, number]): [string, number] {
   return normalizePeerTuple(addr);
 }
 
-/** Material for dual-cookie-path resume into a fresh 1.3 engine. */
+/**
+ * Material for dual-cookie-path resume into a fresh 1.3 engine: the
+ * ClientHello on the wire and the secrets of each of its key_share entries
+ * (ECDHE private key, ML-KEM decapsulation key for X25519MLKEM768).
+ */
 export type DualResumeClientHello = {
   clientHelloBody: Buffer;
-  keyPair: {
-    publicKey: Buffer;
-    privateKey: Buffer;
-    curve: NamedCurveAlgorithms;
-  };
-  group: NamedCurveAlgorithms;
+  keyShares: ClientKeyShare[];
 };
+
+function copyClientKeyShare(share: ClientKeyShare): ClientKeyShare {
+  return {
+    group: share.group,
+    keyExchange: Buffer.from(share.keyExchange),
+    ecdhPrivateKey: Buffer.from(share.ecdhPrivateKey),
+    // KeyObject is immutable; sharing the reference is safe
+    mlKemPrivateKey: share.mlKemPrivateKey,
+  };
+}
 
 export class Dtls13Connection
   extends Dtls13ConnectionBase
@@ -352,6 +362,9 @@ export class Dtls13Connection
    * original CH-A retransmit continues (RFC 9147 loss recovery).
    */
   releaseForVersionFallback(): void {
+    // DTLS 1.2 was selected: the DTLS 1.3 key shares (incl. ML-KEM keys) are dead
+    this.clientKeyShares = [];
+    this.reassembler.clear();
     this.clearPendingFlight();
     this.cancelEpochPrune?.();
     this.cancelEpochPrune = undefined;
@@ -410,12 +423,7 @@ export class Dtls13Connection
     if (this.role !== "client" || !this.firstClientHelloBody) return undefined;
     return {
       clientHelloBody: Buffer.from(this.firstClientHelloBody),
-      keyPair: {
-        publicKey: Buffer.from(this.localKeyPair.publicKey),
-        privateKey: Buffer.from(this.localKeyPair.privateKey),
-        curve: this.localKeyPair.curve,
-      },
-      group: this.selectedGroup,
+      keyShares: this.clientKeyShares.map(copyClientKeyShare),
     };
   }
 
@@ -437,13 +445,9 @@ export class Dtls13Connection
     const ch = ClientHello.deSerialize(material.clientHelloBody);
     this.clientRandom = DtlsRandom.from(ch.random as any);
     this.sessionId = Buffer.from(ch.sessionId ?? Buffer.alloc(0));
-    this.localKeyPair = {
-      publicKey: Buffer.from(material.keyPair.publicKey),
-      privateKey: Buffer.from(material.keyPair.privateKey),
-      curve: material.keyPair.curve ?? material.group,
-    };
-    this.selectedGroup = material.group;
-    this.initialKeyShareGroups = [material.group];
+    this.clientKeyShares = material.keyShares.map(copyClientKeyShare);
+    this.selectedGroup = undefined;
+    this.initialKeyShareGroups = material.keyShares.map((s) => s.group);
     this.firstClientHelloBody = Buffer.from(material.clientHelloBody);
     this.transcript = new HandshakeTranscript();
     this.transcript.add(

@@ -24,7 +24,7 @@ const options = [
   {
     option: "certificateScope",
     own: "process",
-    defaultValue: "process",
+    defaultValue: "standard",
     changeable: false,
     aliases: { peerConnection: "standard" },
   },

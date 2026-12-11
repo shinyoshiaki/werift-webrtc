@@ -303,6 +303,9 @@ export class SecureTransportManager {
         handshakeValidation: this.config.dtlsHandshakeValidation,
         maxEarlyAppDataRecords: this.config.dtls.maxEarlyAppDataRecords,
         maxEarlyAppDataBytes: this.config.dtls.maxEarlyAppDataBytes,
+        keyExchange: this.config.dtls.keyExchange,
+        hybridKeyShares: this.config.dtls.hybridKeyShares,
+        isX25519MLKEM768Supported: this.config.dtls.isX25519MLKEM768Supported,
       },
       iceTransport,
       this.certificate,
@@ -920,9 +923,9 @@ export class SecureTransportManager {
 
   /**
    * Without `certificates` / `dtls.keys`, `certificateScope` decides the default:
-   * - `"process"` (default): the certificate shared by the whole process.
-   * - `"standard"`: a certificate generated for this peer connection (like browsers),
+   * - `"standard"` (default): a certificate generated for this peer connection (like browsers),
    *   kept for its lifetime; every DTLS transport of this peer connection uses it.
+   * - `"process"`: the certificate shared by the whole process.
    */
   async ensureCerts() {
     if (!this.certificate) {
