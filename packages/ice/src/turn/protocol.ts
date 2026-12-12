@@ -2,7 +2,12 @@ import { isIP } from "node:net";
 import * as tls from "node:tls";
 import { setTimeout } from "timers/promises";
 
-import { makeTurnIntegrityKey } from "../../../ice-server/src/turn/auth";
+import {
+  encodePasswordAlgorithm,
+  makeLongTermKey,
+  makeTurnIntegrityKey,
+  PasswordAlgorithm,
+} from "../../../ice-server/src/turn/auth";
 import type { Candidate } from "../candidate";
 import {
   TransactionCancelled,
@@ -38,7 +43,10 @@ import {
   Transaction,
 } from "../stun/transaction";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
-import { credentialRetryOf } from "./credential";
+import {
+  credentialRetryDecisionOf,
+  type PasswordAlgorithmNegotiation,
+} from "./credential";
 import {
   decodeChannelData,
   encodeChannelData,
@@ -263,6 +271,11 @@ export class TurnProtocol implements Protocol {
   integrityKey?: Buffer;
   nonce?: Buffer;
   realm?: string;
+  /**
+   * @internal The password algorithm the server's PASSWORD-ALGORITHMS led to;
+   * undefined signs RFC 5389 style.
+   */
+  passwordAlgorithm?: PasswordAlgorithmNegotiation;
   relayedAddress!: Address;
   mappedAddress!: Address;
   localCandidate!: Candidate;
@@ -507,6 +520,7 @@ export class TurnProtocol implements Protocol {
     this.nonce = undefined;
     this.realm = undefined;
     this.integrityKey = undefined;
+    this.passwordAlgorithm = undefined;
   }
 
   private handleChannelData(data: Buffer) {
@@ -704,19 +718,28 @@ export class TurnProtocol implements Protocol {
     _integrityKey?: Buffer,
     retransmissionsOrOptions?: number | TransactionRequestOptions,
     onRequestSent?: (attempt: number) => void,
-    credentials?: { realm: string; nonce: Buffer; integrityKey: Buffer },
+    credentials?: {
+      realm: string;
+      nonce: Buffer;
+      integrityKey: Buffer;
+      /** @internal */
+      passwordAlgorithm?: PasswordAlgorithmNegotiation;
+    },
   ): Promise<[Message, Address]> {
     if (this.transactions[request.transactionIdHex]) {
       throw new Error("exist");
     }
     if (this.lostTransportError) throw this.lostTransportError;
-    // Long-term credentials stay MESSAGE-INTEGRITY (SHA-1): SHA-256 needs the
-    // PASSWORD-ALGORITHM(S) negotiation of RFC 8489 §9.2, which is out of
-    // scope here (options.integrityAlgorithm is not applied).
+    // options.integrityAlgorithm is not applied: the server's
+    // PASSWORD-ALGORITHMS decides between MESSAGE-INTEGRITY and
+    // MESSAGE-INTEGRITY-SHA256 (RFC 8489 §9.2.5).
+    // Test: tests/ice/turn-long-term-credential.test.ts "初回 Allocate の署名なし 401 の後、RFC 5389 形式の認証付き Allocate で成功する"
+    // Test: tests/ice/turn-long-term-credential.test.ts "$name: PASSWORD-ALGORITHMS 付きの 401 の後、PASSWORD-ALGORITHM(S) と MESSAGE-INTEGRITY-SHA256 で Allocate して以降も同じ形で署名する"
     const signing = credentials ?? {
       realm: this.realm,
       nonce: this.nonce,
       integrityKey: this.integrityKey,
+      passwordAlgorithm: this.passwordAlgorithm,
     };
     if (signing.integrityKey) {
       // A retried request still carries the previous signature, which would
@@ -725,11 +748,27 @@ export class TurnProtocol implements Protocol {
         .removeAttribute("MESSAGE-INTEGRITY")
         .removeAttribute("MESSAGE-INTEGRITY-SHA256")
         .removeAttribute("FINGERPRINT")
+        .removeAttribute("PASSWORD-ALGORITHMS")
+        .removeAttribute("PASSWORD-ALGORITHM")
         .setAttribute("USERNAME", this.username)
         .setAttribute("REALM", signing.realm)
-        .setAttribute("NONCE", signing.nonce)
-        .addMessageIntegrity(signing.integrityKey)
-        .addFingerprint();
+        .setAttribute("NONCE", signing.nonce);
+      const negotiation = signing.passwordAlgorithm;
+      if (negotiation) {
+        request
+          .setAttribute("PASSWORD-ALGORITHMS", negotiation.passwordAlgorithms)
+          .setAttribute(
+            "PASSWORD-ALGORITHM",
+            encodePasswordAlgorithm({
+              algorithm: negotiation.algorithm,
+              parameters: Buffer.alloc(0),
+            }),
+          )
+          .addMessageIntegritySha256(signing.integrityKey);
+      } else {
+        request.addMessageIntegrity(signing.integrityKey);
+      }
+      request.addFingerprint();
     }
 
     // TURN server allocation/refresh uses default STUN retry policy unless
@@ -844,23 +883,33 @@ export class TurnProtocol implements Protocol {
 
       // request() signed the request with the credentials of that moment.
       const authenticated =
-        request.attributesKeys.includes("MESSAGE-INTEGRITY");
+        request.attributesKeys.includes("MESSAGE-INTEGRITY") ||
+        request.attributesKeys.includes("MESSAGE-INTEGRITY-SHA256");
       const sentRealm: string | undefined = authenticated
         ? request.getAttributeValue("REALM")
         : undefined;
-      const retry = credentialRetryOf(
+      const decision = credentialRetryDecisionOf(
         error.response,
         { authenticated, realm: sentRealm },
         this.realm,
       );
-      if (!retry) {
+      if (!("retry" in decision)) {
+        log("no credential retry", error.str, decision.reason);
         throw error;
       }
+      const { retry } = decision;
       log("retry with nonce", error.str, {
         signedError: !(error instanceof TransactionChallenge),
       });
 
-      const integrityKey = makeIntegrityKey(
+      // A 438 without PASSWORD-ALGORITHMS keeps the negotiated algorithm.
+      const passwordAlgorithm =
+        retry.passwordAlgorithm ??
+        (error.response.getAttributeValue("ERROR-CODE")?.[0] === 438
+          ? this.passwordAlgorithm
+          : undefined);
+      const integrityKey = makeLongTermKey(
+        passwordAlgorithm?.algorithm ?? PasswordAlgorithm.MD5,
         this.username,
         retry.realm,
         this.password,
@@ -876,6 +925,7 @@ export class TurnProtocol implements Protocol {
           realm: retry.realm,
           nonce: retry.nonce,
           integrityKey,
+          passwordAlgorithm,
         };
         const result = await this.request(
           request,
@@ -888,12 +938,14 @@ export class TurnProtocol implements Protocol {
         this.nonce = credentials.nonce;
         this.realm = credentials.realm;
         this.integrityKey = credentials.integrityKey;
+        this.passwordAlgorithm = credentials.passwordAlgorithm;
         return result;
       }
 
       this.nonce = retry.nonce;
       this.realm = retry.realm;
       this.integrityKey = integrityKey;
+      this.passwordAlgorithm = passwordAlgorithm;
       return await this.request(request, this.server, undefined, { signal });
     }
   }

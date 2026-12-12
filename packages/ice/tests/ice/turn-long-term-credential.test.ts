@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { afterEach, describe, expect, test } from "vitest";
-import type { Address } from "../../../common/src";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { type Address, debug } from "../../../common/src";
 import {
   TransactionChallenge,
   TransactionFailed,
@@ -10,16 +10,22 @@ import { classes, methods } from "../../src/stun/const";
 import { Message, parseMessage } from "../../src/stun/message";
 import { createTurnClient, type TurnProtocol } from "../../src/turn/protocol";
 import {
+  appendRawAttributesToUnsignedWire,
   createLocalTurnServer,
+  createMd5OnlyPasswordAlgorithmsChallenge,
   createSignedTurnSuccessResponse,
   createTurnCredentialHarness,
   createTurnErrorResponse,
+  PASSWORD_ALGORITHMS_MD5_ONLY,
+  PASSWORD_ALGORITHMS_SHA256_AND_MD5,
+  STUN_ATTRIBUTE_TYPES,
   TURN_TEST_PASSWORD,
   TURN_TEST_REALM,
   TURN_TEST_USERNAME,
   timeSettle,
   turnCredentialState,
   turnTestIntegrityKey,
+  turnTestSha256Key,
 } from "../utils";
 
 /** Peer the TURN requests are about. */
@@ -217,6 +223,319 @@ describe.each(["udp", "tcp"] as const)(
   },
 );
 
+const rfc8489OnlyAttributes = [
+  "PASSWORD-ALGORITHM",
+  "PASSWORD-ALGORITHMS",
+  "MESSAGE-INTEGRITY-SHA256",
+] as const;
+
+/** Challenges that offer PASSWORD-ALGORITHMS, and the key they lead to. */
+const passwordAlgorithmChallenges = [
+  {
+    name: "cookie のない NONCE と MD5 のみ",
+    nonce: Buffer.from("plain-nonce"),
+    passwordAlgorithms: PASSWORD_ALGORITHMS_MD5_ONLY,
+    passwordAlgorithm: Buffer.from([0, 1, 0, 0]),
+    key: () => turnTestIntegrityKey(),
+  },
+  {
+    name: "Password algorithms bit 付き cookie と SHA-256, MD5 (werift-ice-server)",
+    nonce: Buffer.from("obMatJos2gAAAnonce"),
+    passwordAlgorithms: PASSWORD_ALGORITHMS_SHA256_AND_MD5,
+    passwordAlgorithm: Buffer.from([0, 2, 0, 0]),
+    key: () => turnTestSha256Key(),
+  },
+];
+
+describe.each(["udp", "tcp"] as const)(
+  "TURN challenge with PASSWORD-ALGORITHMS (RFC 8489 §9.2.5) over %s",
+  (transport) => {
+    test("初回 Allocate の署名なし 401 の後、RFC 5389 形式の認証付き Allocate で成功する", async () => {
+      // Arrange: PASSWORD-ALGORITHMS のない 401 (coturn / pion-turn と同じ形) と署名付き成功を返す
+      const harness = harnessFor({ transport, authenticated: false });
+      harness.answer = (request) =>
+        request.getAttributeValue("MESSAGE-INTEGRITY")
+          ? createSignedTurnSuccessResponse(request, turnTestIntegrityKey())
+          : createTurnErrorResponse(request, 401, {
+              realm: TURN_TEST_REALM,
+              nonce: harness.nonce,
+            });
+
+      // Act: allocation を作る
+      const { error } = await timeSettle(harness.turn.connectionMade());
+
+      // Assert: リトライは USERNAME + MD5 鍵の MESSAGE-INTEGRITY だけで署名され、RFC 8489 の属性を含まない
+      expect(error).toBeUndefined();
+      const allocates = harness.requestsOf(methods.ALLOCATE);
+      expect(allocates).toHaveLength(2);
+      const retry = parseMessage(allocates[1].bytes, turnTestIntegrityKey());
+      expect(retry?.getAttributeValue("USERNAME")).toBe(TURN_TEST_USERNAME);
+      for (const key of rfc8489OnlyAttributes) {
+        expect(retry?.attributesKeys).not.toContain(key);
+      }
+      expect(retry?.attributesKeys.slice(-2)).toEqual([
+        "MESSAGE-INTEGRITY",
+        "FINGERPRINT",
+      ]);
+    });
+
+    test.each(passwordAlgorithmChallenges)(
+      "$name: PASSWORD-ALGORITHMS 付きの 401 の後、PASSWORD-ALGORITHM(S) と MESSAGE-INTEGRITY-SHA256 で Allocate して以降も同じ形で署名する",
+      async ({ nonce, passwordAlgorithms, passwordAlgorithm, key }) => {
+        // Arrange: 未認証 request には challenge、選んだ algorithm の鍵で検証できる request には MESSAGE-INTEGRITY-SHA256 付きの成功を返す
+        const harness = harnessFor({ transport, authenticated: false });
+        harness.answer = (request, index) =>
+          parseMessage(harness.requests[index].bytes, key())
+            ? createSignedTurnSuccessResponse(request, key(), "sha256")
+            : createTurnErrorResponse(request, 401, {
+                realm: TURN_TEST_REALM,
+                nonce,
+                attributes: [["PASSWORD-ALGORITHMS", passwordAlgorithms]],
+              });
+
+        // Act: allocation を作り、続けて Refresh を送る
+        const allocated = await timeSettle(harness.turn.connectionMade());
+        const refreshed = await timeSettle(
+          harness.turn.requestWithRetry(
+            new Message(methods.REFRESH, classes.REQUEST).setAttribute(
+              "LIFETIME",
+              600,
+            ),
+            harness.turn.server,
+          ),
+        );
+
+        // Assert: 1 回のリトライで relay を得て、Refresh は challenge なしで成功する
+        expect(allocated.error).toBeUndefined();
+        expect(refreshed.error).toBeUndefined();
+        expect(harness.requestsOf(methods.ALLOCATE)).toHaveLength(2);
+        expect(harness.requestsOf(methods.REFRESH)).toHaveLength(1);
+        // Assert: リトライと後続 request は PASSWORD-ALGORITHMS をそのまま返し、選んだ algorithm を PASSWORD-ALGORITHM に入れ、その鍵の MESSAGE-INTEGRITY-SHA256 だけで署名する
+        for (const sent of [
+          harness.requestsOf(methods.ALLOCATE)[1],
+          harness.requestsOf(methods.REFRESH)[0],
+        ]) {
+          const verified = parseMessage(sent.bytes, key());
+          expect(verified?.getAttributeValue("PASSWORD-ALGORITHMS")).toEqual(
+            passwordAlgorithms,
+          );
+          expect(verified?.getAttributeValue("PASSWORD-ALGORITHM")).toEqual(
+            passwordAlgorithm,
+          );
+          expect(verified?.getAttributeValue("NONCE")).toEqual(nonce);
+          expect(verified?.attributesKeys).not.toContain("MESSAGE-INTEGRITY");
+          expect(verified?.attributesKeys.slice(-2)).toEqual([
+            "MESSAGE-INTEGRITY-SHA256",
+            "FINGERPRINT",
+          ]);
+        }
+      },
+    );
+
+    test.each(authenticatedRequests)(
+      "$name の署名なし 438 に MD5 のみの PASSWORD-ALGORITHMS があれば MESSAGE-INTEGRITY-SHA256 で 1 回リトライして成功する",
+      async ({ method, act }) => {
+        // Arrange: 古い NONCE には cookie のない NONCE と MD5 のみの PASSWORD-ALGORITHMS を持つ 438、新しい NONCE で署名された request には成功を返す
+        const harness = harnessFor({ transport });
+        harness.answer = (request, index) => {
+          const verified = parseMessage(
+            harness.requests[index].bytes,
+            turnTestIntegrityKey(),
+          );
+          if (!verified) return undefined;
+          return freshNonce.equals(verified.getAttributeValue("NONCE"))
+            ? createSignedTurnSuccessResponse(
+                request,
+                turnTestIntegrityKey(),
+                "sha256",
+              )
+            : createMd5OnlyPasswordAlgorithmsChallenge(
+                request,
+                438,
+                freshNonce,
+              );
+        };
+
+        // Act: request を送る
+        const { error, elapsedMs } = await timeSettle(act(harness.turn));
+
+        // Assert: 1 回のリトライで成功し、NONCE が更新される
+        expect(error).toBeUndefined();
+        expect(elapsedMs).toBeLessThan(PROMPT_MS);
+        const sent = harness.requestsOf(method);
+        expect(sent).toHaveLength(2);
+        expect(harness.turn.nonce).toEqual(freshNonce);
+        // Assert: リトライは MD5 鍵の MESSAGE-INTEGRITY-SHA256 で署名され、PASSWORD-ALGORITHM(S) を含む
+        const retry = parseMessage(sent[1].bytes, turnTestIntegrityKey());
+        expect(retry?.getAttributeValue("USERNAME")).toBe(TURN_TEST_USERNAME);
+        expect(retry?.getAttributeValue("PASSWORD-ALGORITHMS")).toEqual(
+          PASSWORD_ALGORITHMS_MD5_ONLY,
+        );
+        expect(retry?.getAttributeValue("PASSWORD-ALGORITHM")).toEqual(
+          Buffer.from([0, 1, 0, 0]),
+        );
+        expect(retry?.attributesKeys).toContain("MESSAGE-INTEGRITY-SHA256");
+        expect(retry?.attributesKeys).not.toContain("MESSAGE-INTEGRITY");
+      },
+    );
+
+    test("PASSWORD-ALGORITHMS のない 438 では交渉済みの algorithm で署名し続ける", async () => {
+      // Arrange: SHA-256 を選ばせる 401 で allocation を作り、Refresh には一度だけ PASSWORD-ALGORITHMS のない 438 を返す
+      const harness = harnessFor({ transport, authenticated: false });
+      const staleNonce = Buffer.from("plain-nonce-1");
+      harness.answer = (request, index) => {
+        const verified = parseMessage(
+          harness.requests[index].bytes,
+          turnTestSha256Key(),
+        );
+        if (!verified) {
+          return createTurnErrorResponse(request, 401, {
+            realm: TURN_TEST_REALM,
+            nonce: staleNonce,
+            attributes: [
+              ["PASSWORD-ALGORITHMS", PASSWORD_ALGORITHMS_SHA256_AND_MD5],
+            ],
+          });
+        }
+        return request.messageMethod === methods.REFRESH &&
+          staleNonce.equals(verified.getAttributeValue("NONCE"))
+          ? createTurnErrorResponse(request, 438, { nonce: freshNonce })
+          : createSignedTurnSuccessResponse(
+              request,
+              turnTestSha256Key(),
+              "sha256",
+            );
+      };
+      await harness.turn.connectionMade();
+
+      // Act: Refresh を送る
+      const { error } = await timeSettle(
+        harness.turn.requestWithRetry(
+          new Message(methods.REFRESH, classes.REQUEST).setAttribute(
+            "LIFETIME",
+            600,
+          ),
+          harness.turn.server,
+        ),
+      );
+
+      // Assert: 新しい NONCE と SHA-256 の鍵、元の PASSWORD-ALGORITHMS でリトライして成功する
+      expect(error).toBeUndefined();
+      const refreshes = harness.requestsOf(methods.REFRESH);
+      expect(refreshes).toHaveLength(2);
+      const retry = parseMessage(refreshes[1].bytes, turnTestSha256Key());
+      expect(retry?.getAttributeValue("NONCE")).toEqual(freshNonce);
+      expect(retry?.getAttributeValue("PASSWORD-ALGORITHMS")).toEqual(
+        PASSWORD_ALGORITHMS_SHA256_AND_MD5,
+      );
+      expect(retry?.getAttributeValue("PASSWORD-ALGORITHM")).toEqual(
+        Buffer.from([0, 2, 0, 0]),
+      );
+    });
+
+    test.each(authenticatedRequests)(
+      "$name でリトライ後にもう一度 438 を受けたら失敗する",
+      async ({ method, act }) => {
+        // Arrange: 毎回新しい NONCE で、MD5 のみの PASSWORD-ALGORITHMS を持つ 438 を返す
+        const harness = harnessFor({ transport });
+        harness.answer = (request, index) =>
+          createMd5OnlyPasswordAlgorithmsChallenge(
+            request,
+            438,
+            Buffer.from(`nonce-${index + 10}`),
+          );
+
+        // Act: request を送る
+        const { error } = await timeSettle(act(harness.turn));
+
+        // Assert: リトライは 1 回だけで、2 回目の 438 がそのまま投げられる
+        expect(error).toBeInstanceOf(TransactionChallenge);
+        expect(
+          (error as TransactionFailed).response.getAttributeValue(
+            "ERROR-CODE",
+          )[0],
+        ).toBe(438);
+        expect(harness.requestsOf(method)).toHaveLength(2);
+      },
+    );
+
+    test.each([
+      {
+        name: "SHA-256 の後に MD5 の重複した PASSWORD-ALGORITHMS",
+        values: [Buffer.from([0, 2, 0, 0]), PASSWORD_ALGORITHMS_MD5_ONLY],
+      },
+      {
+        name: "MD5 のみの重複した PASSWORD-ALGORITHMS",
+        values: [PASSWORD_ALGORITHMS_MD5_ONLY, PASSWORD_ALGORITHMS_MD5_ONLY],
+      },
+    ])(
+      "$name を含む 438 ではリトライせず、認証状態も変えない",
+      async ({ values }) => {
+        // Arrange: Message では作れない重複属性をワイヤに直接並べた 438 を返す
+        const harness = harnessFor({ transport });
+        const before = turnCredentialState(harness.turn);
+        harness.answer = (request) =>
+          appendRawAttributesToUnsignedWire(
+            createTurnErrorResponse(request, 438, {
+              realm: TURN_TEST_REALM,
+              nonce: freshNonce,
+            }),
+            values.map((value): [number, Buffer] => [
+              STUN_ATTRIBUTE_TYPES["PASSWORD-ALGORITHMS"],
+              value,
+            ]),
+          );
+
+        // Act: channel を bind する
+        const { error, elapsedMs } = await timeSettle(
+          harness.turn.getChannel(peer),
+        );
+
+        // Assert: リトライせず challenge として即座に失敗し、認証状態は変わらない
+        expect(error).toBeInstanceOf(TransactionChallenge);
+        expect(elapsedMs).toBeLessThan(PROMPT_MS);
+        expect(harness.requestsOf(methods.CHANNEL_BIND)).toHaveLength(1);
+        expect(turnCredentialState(harness.turn)).toEqual(before);
+      },
+    );
+  },
+);
+
+describe("TURN credential retry diagnostics", () => {
+  test("リトライしない理由が debug ログに出て、例外は従来どおり TransactionChallenge のまま", async () => {
+    // Arrange: protocol.ts の debug ログを有効にし、対応 algorithm のない PASSWORD-ALGORITHMS 付きの 401 を返す
+    const previous = debug.disable();
+    debug.enable("werift-ice:packages/ice/src/turn/protocol.ts");
+    const written = vi.spyOn(console, "error").mockImplementation(() => {});
+    const harness = harnessFor({ transport: "udp", authenticated: false });
+    harness.answer = (request) =>
+      createTurnErrorResponse(request, 401, {
+        realm: TURN_TEST_REALM,
+        nonce: harness.nonce,
+        attributes: [["PASSWORD-ALGORITHMS", Buffer.from([0x12, 0x34, 0, 0])]],
+      });
+
+    try {
+      // Act: allocation を作る
+      const { error } = await timeSettle(harness.turn.connectionMade());
+
+      // Assert: 公開の例外型は変わらず、リトライもしない
+      expect(error).toBeInstanceOf(TransactionFailed);
+      expect(harness.requestsOf(methods.ALLOCATE)).toHaveLength(1);
+      // Assert: debug ログからリトライしない理由が分かる
+      const lines = written.mock.calls.map((args) => args.join(" "));
+      expect(lines).toContainEqual(
+        expect.stringContaining(
+          "no credential retry STUN transaction failed (401 - error 401) PASSWORD-ALGORITHMS lists no supported algorithm",
+        ),
+      );
+    } finally {
+      written.mockRestore();
+      debug.enable(previous);
+    }
+  });
+});
+
 describe("TURN response authentication over UDP (unreliable)", () => {
   test.each([400, 403, 437, 441, 486, 508])(
     "署名なしの %i は破棄され、再送が続く",
@@ -350,6 +669,15 @@ describe("TURN response authentication over TCP (reliable)", () => {
         }),
     },
     {
+      name: "不正な MESSAGE-INTEGRITY 付きの 438",
+      reply: (request: Message) =>
+        createTurnErrorResponse(request, 438, {
+          realm: TURN_TEST_REALM,
+          nonce: freshNonce,
+          signWith: turnTestIntegrityKey("other.realm"),
+        }),
+    },
+    {
       name: "署名なしの成功",
       reply: (request: Message) =>
         new Message(
@@ -431,11 +759,11 @@ describe("TURN long-term credential retry decisions", () => {
       attributes: [],
     },
     {
-      name: "PASSWORD-ALGORITHMS 付きの nonce cookie",
+      name: "対応する algorithm のない PASSWORD-ALGORITHMS",
       code: 438,
-      nonce: Buffer.from("obMatJos2AAAArest"),
+      nonce: freshNonce,
       attributes: [
-        ["PASSWORD-ALGORITHMS", Buffer.from([0, 2, 0, 0])] as [
+        ["PASSWORD-ALGORITHMS", Buffer.from([0x12, 0x34, 0, 0])] as [
           "PASSWORD-ALGORITHMS",
           Buffer,
         ],
