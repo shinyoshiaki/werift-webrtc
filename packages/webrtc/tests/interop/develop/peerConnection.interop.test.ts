@@ -580,7 +580,7 @@ describe.skipIf(interopDisabled)(
       test.each(pairings.map((p) => [pairingLabel(p), p] as const))(
         "%s: relay-only connection",
         async (_name, pairing) => {
-          const turn = await startTurnServer(serverSide);
+          const turn = await startTurnServer(serverSide, pairing);
           const relay = {
             iceTransportPolicy: "relay",
             iceServers: [
@@ -667,7 +667,7 @@ describe.skipIf(interopDisabled)(
       test.each(["develop", "warp"] as const)(
         "relay only through the %s TURN server",
         async (serverSide) => {
-          const turn = await startTurnServer(serverSide);
+          const turn = await startTurnServer(serverSide, pairing);
           const relay = {
             iceTransportPolicy: "relay",
             iceServers: [
@@ -737,9 +737,11 @@ describe.skipIf(interopDisabled)(
       );
     });
 
-    async function startTurnServer(side: "develop" | "warp") {
+    async function startTurnServer(side: "develop" | "warp", pairing: Pairing) {
       const { NodeTurnServer } = await loadIceServer(side);
       const server = new NodeTurnServer({
+        // werift-ice 0.29.3 以前は Password algorithms bit 付きの nonce cookie を拒否するので、develop 側が加わる組み合わせでは無効にする
+        ...(pairing.includes("develop") ? { passwordAlgorithms: [] } : {}),
         host: "127.0.0.1",
         port: 0,
         relayAddress: "127.0.0.1",
