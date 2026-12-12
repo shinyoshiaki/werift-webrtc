@@ -3,10 +3,18 @@ import type { AttributeKey } from "../../src/stun/attributes";
 import { classes, methods } from "../../src/stun/const";
 import { Message, parseMessage } from "../../src/stun/message";
 import {
+  credentialRetryDecisionOf,
   credentialRetryOf,
   parseNonceSecurityFeatures,
+  parsePasswordAlgorithms,
 } from "../../src/turn/credential";
-import { TURN_TEST_REALM, turnTestIntegrityKey } from "../utils";
+import {
+  appendRawAttributesToUnsignedWire,
+  PASSWORD_ALGORITHMS_MD5_ONLY,
+  STUN_ATTRIBUTE_TYPES,
+  TURN_TEST_REALM,
+  turnTestIntegrityKey,
+} from "../utils";
 
 function errorResponse(
   errorCode: number,
@@ -21,6 +29,8 @@ function errorResponse(
 }
 
 const nonce = Buffer.from("nonce-2");
+const sha256Only = Buffer.from([0, 2, 0, 0]);
+const md5AndSha256 = Buffer.from([0, 1, 0, 0, 0, 2, 0, 0]);
 const unauthenticated = { authenticated: false };
 const authenticated = { authenticated: true, realm: TURN_TEST_REALM };
 
@@ -66,6 +76,59 @@ describe("parseNonceSecurityFeatures", () => {
 
     // Assert: cookie の無い NONCE は undefined、不正な feature set は全機能ありとみなす
     expect(features).toEqual(expected);
+  });
+});
+
+describe("parsePasswordAlgorithms", () => {
+  test.each([
+    { name: "MD5", value: [0, 1, 0, 0], expected: [[1, []]] },
+    {
+      name: "MD5×2",
+      value: [0, 1, 0, 0, 0, 1, 0, 0],
+      expected: [
+        [1, []],
+        [1, []],
+      ],
+    },
+    { name: "SHA-256", value: [0, 2, 0, 0], expected: [[2, []]] },
+    {
+      name: "MD5+SHA-256",
+      value: [0, 1, 0, 0, 0, 2, 0, 0],
+      expected: [
+        [1, []],
+        [2, []],
+      ],
+    },
+    {
+      name: "4 バイト境界まで padding されたパラメータ付き",
+      value: [0, 1, 0, 1, 9, 0, 0, 0, 0, 2, 0, 4, 1, 2, 3, 4],
+      expected: [
+        [1, [9]],
+        [2, [1, 2, 3, 4]],
+      ],
+    },
+    { name: "空", value: [], expected: [] },
+  ])("$name を解析できる", ({ value, expected }) => {
+    // Act: PASSWORD-ALGORITHMS の値を解析する
+    const entries = parsePasswordAlgorithms(Buffer.from(value));
+
+    // Assert: algorithm とパラメータの組が順に得られる
+    expect(
+      entries?.map(({ algorithm, parameters }) => [algorithm, [...parameters]]),
+    ).toEqual(expected);
+  });
+
+  test.each([
+    { name: "長さ 2", value: [0, 1] },
+    { name: "len が残りを超える", value: [0, 1, 0, 8, 1, 2, 3, 4] },
+    { name: "padding 不足", value: [0, 1, 0, 1, 9] },
+    { name: "末尾の余り", value: [0, 1, 0, 0, 0] },
+  ])("$name は不正として undefined を返す", ({ value }) => {
+    // Act: 不正な PASSWORD-ALGORITHMS の値を解析する
+    const entries = parsePasswordAlgorithms(Buffer.from(value));
+
+    // Assert: 途中で切れている/余りがある値は不正とする
+    expect(entries).toBeUndefined();
   });
 });
 
@@ -189,22 +252,12 @@ describe("credentialRetryOf", () => {
       currentRealm: TURN_TEST_REALM,
     },
     {
-      name: "cookie のない NONCE と PASSWORD-ALGORITHMS を含む 401",
+      name: "cookie のない NONCE と MD5 のみの PASSWORD-ALGORITHMS を含む同じ REALM の 401",
       code: 401,
       attributes: [
-        ["REALM", "new.realm"],
+        ["REALM", TURN_TEST_REALM],
         ["NONCE", Buffer.from("plain-nonce")],
-        ["PASSWORD-ALGORITHMS", Buffer.from([0, 2, 0, 0])],
-      ],
-      currentRealm: TURN_TEST_REALM,
-    },
-    {
-      name: "PASSWORD-ALGORITHMS 付き nonce cookie",
-      code: 401,
-      attributes: [
-        ["REALM", "new.realm"],
-        ["NONCE", Buffer.from("obMatJos2AAAAxyz")],
-        ["PASSWORD-ALGORITHMS", Buffer.from([0, 2, 0, 0])],
+        ["PASSWORD-ALGORITHMS", PASSWORD_ALGORITHMS_MD5_ONLY],
       ],
       currentRealm: TURN_TEST_REALM,
     },
@@ -224,6 +277,287 @@ describe("credentialRetryOf", () => {
     // Assert: エラーは最終結果として扱う
     expect(retry).toBeUndefined();
   });
+});
+
+const md5: [AttributeKey, unknown] = [
+  "PASSWORD-ALGORITHMS",
+  PASSWORD_ALGORITHMS_MD5_ONLY,
+];
+const sha256AndMd5 = Buffer.from([0, 2, 0, 0, 0, 1, 0, 0]);
+const unknownAndMd5 = Buffer.from([0x12, 0x34, 0, 0, 0, 1, 0, 0]);
+const md5WithParametersAndSha256 = Buffer.from([
+  0, 1, 0, 1, 9, 0, 0, 0, 0, 2, 0, 0,
+]);
+
+describe("credentialRetryDecisionOf: Security Features (RFC 8489 §9.2.5)", () => {
+  test.each([
+    {
+      name: "cookie のない NONCE と MD5 のみ",
+      nonce: "plain-nonce",
+      value: PASSWORD_ALGORITHMS_MD5_ONLY,
+      algorithm: 1,
+    },
+    {
+      name: "cookie のない NONCE と SHA-256 のみ",
+      nonce: "plain-nonce",
+      value: sha256Only,
+      algorithm: 2,
+    },
+    {
+      name: "Password algorithms bit 付き cookie と SHA-256, MD5 (werift-ice-server)",
+      nonce: "obMatJos2gAAAxyz",
+      value: sha256AndMd5,
+      algorithm: 2,
+    },
+    {
+      name: "Password algorithms bit 付き cookie と MD5, SHA-256",
+      nonce: "obMatJos2gAAAxyz",
+      value: md5AndSha256,
+      algorithm: 1,
+    },
+    {
+      name: "未知の algorithm, MD5",
+      nonce: "plain-nonce",
+      value: unknownAndMd5,
+      algorithm: 1,
+    },
+    {
+      name: "パラメータ付き MD5, SHA-256",
+      nonce: "plain-nonce",
+      value: md5WithParametersAndSha256,
+      algorithm: 2,
+    },
+    {
+      name: "両 feature bit が 0 の cookie と MD5 のみ",
+      nonce: "obMatJos2AAAAxyz",
+      value: PASSWORD_ALGORITHMS_MD5_ONLY,
+      algorithm: 1,
+    },
+  ])(
+    "$name の PASSWORD-ALGORITHMS では最初に対応している algorithm を選ぶ",
+    ({ nonce: challengeNonce, value, algorithm }) => {
+      // Act: 初回 Allocate への 401 を判定する
+      const decision = credentialRetryDecisionOf(
+        errorResponse(401, [
+          ["REALM", TURN_TEST_REALM],
+          ["NONCE", Buffer.from(challengeNonce)],
+          ["PASSWORD-ALGORITHMS", value],
+        ]),
+        unauthenticated,
+        undefined,
+      );
+
+      // Assert: PASSWORD-ALGORITHMS をそのまま返し、一覧で最初の MD5 / SHA-256 を使ってリトライする
+      expect(decision).toEqual({
+        retry: {
+          realm: TURN_TEST_REALM,
+          nonce: Buffer.from(challengeNonce),
+          passwordAlgorithm: { passwordAlgorithms: value, algorithm },
+        },
+      });
+    },
+  );
+
+  test.each([
+    {
+      name: "同じ REALM の 438",
+      code: 438,
+      sent: authenticated,
+      currentRealm: TURN_TEST_REALM,
+    },
+    {
+      name: "認証済み request への別 REALM の 401",
+      code: 401,
+      realm: "new.realm",
+      sent: authenticated,
+      currentRealm: TURN_TEST_REALM,
+    },
+  ] as {
+    name: string;
+    code: number;
+    realm?: string;
+    sent: { authenticated: boolean; realm?: string };
+    currentRealm: string;
+  }[])(
+    "PASSWORD-ALGORITHMS 付きの $name も REALM の規則に従ってリトライする",
+    ({ code, realm = TURN_TEST_REALM, sent, currentRealm }) => {
+      // Act: 認証済み request への challenge を判定する
+      const decision = credentialRetryDecisionOf(
+        errorResponse(code, [["REALM", realm], ["NONCE", nonce], md5]),
+        sent,
+        currentRealm,
+      );
+
+      // Assert: PASSWORD-ALGORITHMS が無い場合と同じ REALM/NONCE に、選んだ algorithm が付く
+      expect(decision).toEqual({
+        retry: {
+          realm,
+          nonce,
+          passwordAlgorithm: {
+            passwordAlgorithms: PASSWORD_ALGORITHMS_MD5_ONLY,
+            algorithm: 1,
+          },
+        },
+      });
+    },
+  );
+
+  test.each([
+    { name: "PASSWORD-ALGORITHM", value: Buffer.from([0, 2, 0, 0]) },
+    { name: "USERHASH", value: Buffer.alloc(32, 1) },
+  ])("challenge の $name は意味を持たないので無視する", ({ name, value }) => {
+    // Act: request 用の属性を含む 401 を判定する
+    const decision = credentialRetryDecisionOf(
+      errorResponse(401, [
+        ["REALM", TURN_TEST_REALM],
+        ["NONCE", nonce],
+        md5,
+        [name as AttributeKey, value],
+      ]),
+      unauthenticated,
+      undefined,
+    );
+
+    // Assert: PASSWORD-ALGORITHMS だけで algorithm を選ぶ
+    expect(decision).toEqual({
+      retry: {
+        realm: TURN_TEST_REALM,
+        nonce,
+        passwordAlgorithm: {
+          passwordAlgorithms: PASSWORD_ALGORITHMS_MD5_ONLY,
+          algorithm: 1,
+        },
+      },
+    });
+  });
+
+  test.each([
+    {
+      name: "Password algorithms bit 付き cookie で PASSWORD-ALGORITHMS なし",
+      attributes: [["NONCE", Buffer.from("obMatJos2gAAAxyz")]],
+      reason:
+        "nonce cookie announces password algorithms without PASSWORD-ALGORITHMS",
+    },
+    {
+      name: "Username anonymity bit 付き cookie",
+      attributes: [["NONCE", Buffer.from("obMatJos2QAAAxyz")], md5],
+      reason: "nonce cookie announces username anonymity",
+    },
+    {
+      name: "不正な feature set の cookie",
+      attributes: [["NONCE", Buffer.from("obMatJos2A*AAxyz")], md5],
+      reason: "nonce cookie announces username anonymity",
+    },
+    {
+      name: "空の PASSWORD-ALGORITHMS",
+      attributes: [
+        ["NONCE", nonce],
+        ["PASSWORD-ALGORITHMS", Buffer.alloc(0)],
+      ],
+      reason: "PASSWORD-ALGORITHMS lists no supported algorithm",
+    },
+    {
+      name: "未知の algorithm だけの PASSWORD-ALGORITHMS",
+      attributes: [
+        ["NONCE", nonce],
+        ["PASSWORD-ALGORITHMS", Buffer.from([0x12, 0x34, 0, 0])],
+      ],
+      reason: "PASSWORD-ALGORITHMS lists no supported algorithm",
+    },
+    {
+      name: "パラメータ付き MD5 だけの PASSWORD-ALGORITHMS",
+      attributes: [
+        ["NONCE", nonce],
+        ["PASSWORD-ALGORITHMS", Buffer.from([0, 1, 0, 1, 9, 0, 0, 0])],
+      ],
+      reason: "PASSWORD-ALGORITHMS lists no supported algorithm",
+    },
+    {
+      name: "長さ不正の PASSWORD-ALGORITHMS",
+      attributes: [
+        ["NONCE", nonce],
+        ["PASSWORD-ALGORITHMS", Buffer.from([0, 1])],
+      ],
+      reason: "malformed PASSWORD-ALGORITHMS",
+    },
+  ] as {
+    name: string;
+    attributes: [AttributeKey, unknown][];
+    reason: string;
+  }[])("$name ではリトライしない理由を返す", ({ attributes, reason }) => {
+    // Act: リトライできない challenge を判定する
+    const decision = credentialRetryDecisionOf(
+      errorResponse(401, [["REALM", TURN_TEST_REALM], ...attributes]),
+      unauthenticated,
+      undefined,
+    );
+
+    // Assert: debug ログに出す理由が得られる
+    expect(decision).toEqual({ reason });
+  });
+
+  test.each([
+    {
+      name: "SHA-256 の後に MD5 の PASSWORD-ALGORITHMS",
+      base: [["NONCE", nonce]],
+      attributes: [
+        [STUN_ATTRIBUTE_TYPES["PASSWORD-ALGORITHMS"], sha256Only],
+        [
+          STUN_ATTRIBUTE_TYPES["PASSWORD-ALGORITHMS"],
+          PASSWORD_ALGORITHMS_MD5_ONLY,
+        ],
+      ],
+      reason: "duplicate PASSWORD-ALGORITHMS",
+    },
+    {
+      name: "MD5 のみの PASSWORD-ALGORITHMS の重複",
+      base: [["NONCE", nonce]],
+      attributes: [
+        [
+          STUN_ATTRIBUTE_TYPES["PASSWORD-ALGORITHMS"],
+          PASSWORD_ALGORITHMS_MD5_ONLY,
+        ],
+        [
+          STUN_ATTRIBUTE_TYPES["PASSWORD-ALGORITHMS"],
+          PASSWORD_ALGORITHMS_MD5_ONLY,
+        ],
+      ],
+      reason: "duplicate PASSWORD-ALGORITHMS",
+    },
+    {
+      name: "cookie 付きの後に cookie のない NONCE",
+      attributes: [
+        [STUN_ATTRIBUTE_TYPES.NONCE, Buffer.from("obMatJos2gAAAxyz")],
+        [STUN_ATTRIBUTE_TYPES.NONCE, nonce],
+      ],
+      reason: "duplicate NONCE",
+    },
+  ] as {
+    name: string;
+    base?: [AttributeKey, unknown][];
+    attributes: [number, Buffer][];
+    reason: string;
+  }[])(
+    "ワイヤ上の $name はリトライしない",
+    ({ base = [], attributes, reason }) => {
+      // Arrange: Message.setAttribute では上書きされる重複属性をワイヤに直接並べる
+      const bytes = appendRawAttributesToUnsignedWire(
+        errorResponse(401, [["REALM", TURN_TEST_REALM], ...base]).bytes,
+        attributes,
+      );
+      const response = parseMessage(bytes);
+
+      // Act: 受信した challenge を判定する
+      const decision = credentialRetryDecisionOf(
+        response!,
+        unauthenticated,
+        undefined,
+      );
+
+      // Assert: 最後の値だけを見ずに重複を拒否し、理由を返す
+      expect(decision).toEqual({ reason });
+    },
+  );
 });
 
 describe("re-signing a signed request", () => {

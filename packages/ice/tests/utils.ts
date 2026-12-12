@@ -10,7 +10,12 @@ import { EventEmitter } from "events";
 import { readFileSync } from "fs";
 import type mdns from "multicast-dns";
 import { type Address, Event, type Transport } from "../../common/src";
-import { NodeStunServer, NodeTurnServer } from "../../ice-server/src";
+import {
+  makeLongTermKey,
+  NodeStunServer,
+  NodeTurnServer,
+  PasswordAlgorithm,
+} from "../../ice-server/src";
 import { seededRandom } from "../../pbt/src";
 import { Candidate } from "../src/candidate";
 import { MdnsLookup } from "../src/dns/lookup";
@@ -42,6 +47,7 @@ import { Message, parseMessage } from "../src/stun/message";
 import { StunProtocol } from "../src/stun/protocol";
 import { splitTurnTcpFrames } from "../src/turn/frame";
 import {
+  createTurnClient,
   makeIntegrityKey,
   type StunOverTurnProtocol,
   TurnProtocol,
@@ -657,6 +663,7 @@ export async function createLocalTurnServer(
     nonceLifetime?: number;
     /** Clock of the server in milliseconds, to expire nonces without waiting. */
     now?: () => number;
+    passwordAlgorithms?: PasswordAlgorithm[];
   } = {},
 ) {
   const credentials = options.credentials ?? {
@@ -678,6 +685,7 @@ export async function createLocalTurnServer(
     tls: options.tls ? getLocalTurnServerTlsOptions() : undefined,
     nonceLifetime: options.nonceLifetime,
     now: options.now,
+    passwordAlgorithms: options.passwordAlgorithms,
   });
   await server.listen();
   return Object.assign(server, { authenticatedUsernames });
@@ -2978,6 +2986,19 @@ export function turnTestIntegrityKey(realm = TURN_TEST_REALM) {
   return makeIntegrityKey(TURN_TEST_USERNAME, realm, TURN_TEST_PASSWORD);
 }
 
+export function turnTestSha256Key(realm = TURN_TEST_REALM) {
+  return makeLongTermKey(
+    PasswordAlgorithm.SHA256,
+    TURN_TEST_USERNAME,
+    realm,
+    TURN_TEST_PASSWORD,
+  );
+}
+
+export const PASSWORD_ALGORITHMS_SHA256_AND_MD5 = Buffer.from([
+  0, 2, 0, 0, 0, 1, 0, 0,
+]);
+
 /** How a long-term credential error response is built. */
 export interface TurnErrorResponseOptions {
   realm?: string;
@@ -3018,10 +3039,49 @@ export function createTurnErrorResponse(
   return response.bytes;
 }
 
+export const PASSWORD_ALGORITHMS_MD5_ONLY = Buffer.from([0, 1, 0, 0]);
+
+export const STUN_ATTRIBUTE_TYPES = {
+  NONCE: 0x0015,
+  "PASSWORD-ALGORITHMS": 0x8002,
+} as const;
+
+export function createMd5OnlyPasswordAlgorithmsChallenge(
+  request: Message,
+  errorCode: 401 | 438,
+  nonce: Buffer,
+) {
+  return createTurnErrorResponse(request, errorCode, {
+    realm: TURN_TEST_REALM,
+    nonce,
+    attributes: [["PASSWORD-ALGORITHMS", PASSWORD_ALGORITHMS_MD5_ONLY]],
+  });
+}
+
+export function appendRawAttributesToUnsignedWire(
+  bytes: Buffer,
+  attributes: [type: number, value: Buffer][],
+) {
+  const appended = attributes.map(([type, value]) => {
+    const header = Buffer.alloc(4);
+    header.writeUInt16BE(type, 0);
+    header.writeUInt16BE(value.length, 2);
+    const padding = Buffer.alloc((4 - (value.length % 4)) % 4);
+    return Buffer.concat([header, value, padding]);
+  });
+  const message = Buffer.concat([bytes, ...appended]);
+  message.writeUInt16BE(message.length - 20, 2);
+  return message;
+}
+
 /** Wire bytes of a success response to `request` signed with `key`. */
-export function createSignedTurnSuccessResponse(request: Message, key: Buffer) {
+export function createSignedTurnSuccessResponse(
+  request: Message,
+  key: Buffer,
+  integrity: "sha1" | "sha256" = "sha1",
+) {
   return createTurnSuccessResponse(request)
-    .addMessageIntegrity(key)
+    .addIntegrity(key, integrity)
     .addFingerprint().bytes;
 }
 
@@ -3111,6 +3171,43 @@ export function turnCredentialState(turn: TurnProtocol) {
     nonce: turn.nonce,
     integrityKey: turn.integrityKey,
   };
+}
+
+/**
+ * Shared Arrange for third-party TURN server interop: two TURN clients
+ * allocated on `server` over `transport`.
+ */
+export async function createTurnClientPair(
+  server: { address: Address; username: string; password: string },
+  transport: "udp" | "tcp",
+) {
+  const receiver = await createTurnClient(server, { transport });
+  const sender = await createTurnClient(server, { transport });
+  return { receiver, sender };
+}
+
+/**
+ * Act shared by the interop tests: Refresh, CreatePermission and ChannelBind
+ * from `sender` to `receiver`, then one ChannelData; resolves with what
+ * `receiver` got.
+ */
+export async function exchangeOverTurnRequests(
+  sender: TurnProtocol,
+  receiver: TurnProtocol,
+  payload: string,
+) {
+  await sender.requestWithRetry(
+    new Message(methods.REFRESH, classes.REQUEST).setAttribute("LIFETIME", 600),
+    sender.server,
+  );
+  await sender.getPermission(receiver.relayedAddress);
+  await sender.getChannel(receiver.relayedAddress);
+  await receiver.getChannel(sender.relayedAddress);
+  const received = new Promise<string>((resolve) => {
+    receiver.onData.subscribe((data) => resolve(data.toString()));
+  });
+  await sender.sendData(Buffer.from(payload), receiver.relayedAddress);
+  return received;
 }
 
 /** Milliseconds `promise` took to settle, with its outcome. */
