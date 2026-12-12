@@ -604,6 +604,7 @@ export class CandidateGatherer {
       // even when the only way out is an interface the host sockets do not
       // cover, and it receives whatever reaches its port (a DNAT to another
       // local address, an address added after gathering).
+      const fixedPortRange = this.host.options().portRange !== undefined;
       const wildcardReady = new Map<4 | 6, Promise<boolean>>();
       for (const family of wildcardFamilies) {
         const kept = this.wildcardProtocols.get(family);
@@ -618,16 +619,31 @@ export class CandidateGatherer {
           void kept.close().catch(() => {});
         }
         const wildcardServers = this.reflexiveServersOf(family);
-        const query = settlingStunServers(
-          (settled) =>
-            this.gatherWildcardReflexive(
-              family,
-              (protocol, server) => queryReflexive(protocol, server, settled),
-              sameMapping,
-              stale,
-            ),
-          wildcardServers,
-        );
+        const query = settlingStunServers(async (settled) => {
+          if (fixedPortRange) {
+            // Host sockets already query STUN. On a shared fixed range, an
+            // extra wildcard socket can starve the next ICE transport.
+            const hosts = [
+              ...reusedStunProtocols,
+              ...(await Promise.all(localStunPromises)),
+            ];
+            const matchesFamily = family === 4 ? isIPv4 : isIPv6;
+            if (
+              stale() ||
+              hosts.some((host) =>
+                matchesFamily(host?.localCandidate?.host ?? ""),
+              )
+            ) {
+              return { bound: false };
+            }
+          }
+          return this.gatherWildcardReflexive(
+            family,
+            (protocol, server) => queryReflexive(protocol, server, settled),
+            sameMapping,
+            stale,
+          );
+        }, wildcardServers);
         wildcardReady.set(
           family,
           query.then(({ bound }) => bound),

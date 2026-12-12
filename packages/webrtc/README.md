@@ -458,6 +458,8 @@ new RTCPeerConnection({ compatibility: "standard" }); // every option above is "
 new RTCPeerConnection({ compatibility: "standard", transceiverPairing: "byKind" }); // all but transceiverPairing
 ```
 
+A fixed `icePortRange` prioritizes the host sockets of each ICE transport. STUN queries reuse those sockets when available. Werift opens a separate wildcard STUN socket for an address family only when no host socket was opened for that family. Without a fixed range or an explicit interface binding, Werift still attempts the additional wildcard socket.
+
 Two more defaults differ from a browser: the default `iceServers` is a public STUN server (`stun:stun.l.google.com:19302`, a browser's default is `[]`), and `iceUseDefaultStunServer: true` (default) also uses that server when `iceServers` has no STUN URL. `bundlePolicy: "balanced"` is read as `"max-compat"` (no browser-equivalent value). `werift/polyfill` creates its connections with `compatibility: "standard"` by default (its `peerConnectionConfig` and the constructor can set the options one by one). For other code written for browsers, create connections with:
 
 ```ts
