@@ -280,6 +280,8 @@ describe("nonstandard/userMedia file playback", () => {
       videoFramesPromise,
       audioFramesPromise,
     ]);
+    // stream 入力の一時ファイルを閉じる (捨てると Node.js 26 では GC 時に例外になる)。
+    media.stop();
 
     // 検証: stream 入力でも VP8/Opus の RTP が生成される。
     expect(
