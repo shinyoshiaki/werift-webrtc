@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "DTLS 1.2 ピア再起動の再導入"
   dock: right
-  baseCommit: "0ef5118300a23ed99a7e992912048f8f2d309148"
+  baseCommit: "1228ba9debd92022a4c28631e08b97ec9c74f3c6"
 ---
 # DTLS 1.2 ピア再起動（同一トランスポート上の epoch-0 ClientHello）の再導入
 
@@ -53,11 +53,11 @@ ide:
 - [packages/dtls/src/server.ts:313](review-file:packages/dtls/src/server.ts:313) の `routeLegacy12PeerRestartRecord` が入口です。ClientHello の cookie 検証、断片化された ClientHello の再構成（1 メッセージずつ、最大 8,192 バイト、10 秒）、後継の生成を担当します。差分の核は [packages/dtls/src/server.ts:274](review-diff:packages/dtls/src/server.ts:274) です。
 - [packages/dtls/src/server.ts:525](review-file:packages/dtls/src/server.ts:525) の `startPeerRestart` は、後継を独立した `DtlsServer` として作り、`acceptPeerRestart: false` で入れ子の再起動を防ぎます。完了は [packages/dtls/src/server.ts:604](review-file:packages/dtls/src/server.ts:604) の `completePeerRestart`、破棄は [packages/dtls/src/server.ts:623](review-file:packages/dtls/src/server.ts:623) の `discardPeerRestart` です。
 - [packages/dtls/src/socket.ts](review-diff:packages/dtls/src/socket.ts) では、接続後の epoch-0 record を後継へ振り分け、乗り換え時に鍵・レコード番号・`remoteCertificate` を差し替えます。
-- [packages/dtls/src/context/dtls.ts:53](review-file:packages/dtls/src/context/dtls.ts:53) では、後継が親の cookie 秘密を共有するようにしました。親が発行した cookie を後継が検証できます。
+- [packages/dtls/src/context/dtls.ts:60](review-file:packages/dtls/src/context/dtls.ts:60) では、後継が親の cookie 秘密を共有するようにしました。親が発行した cookie を後継が検証できます。
 - 新しい `Options` は `acceptPeerRestart`（既定 `true`）と `peerRestartTimeoutMs`（既定 30 秒）です。新しいイベントは `onPeerRestart` です。
-- [packages/webrtc/src/transport/dtls.ts:979](review-file:packages/webrtc/src/transport/dtls.ts:979) では、`onPeerRestart` と、接続済みでの 2 回目の `onConnect`（ローカル `renegotiation()`）の両方で `rekeyAssociation` を呼びます。実体は [packages/webrtc/src/transport/dtls-srtp.ts:70](review-file:packages/webrtc/src/transport/dtls-srtp.ts:70) の `reinstallKeys` で、SRTP / SRTCP を作り直します。差分は [packages/webrtc/src/transport/dtls.ts](review-diff:packages/webrtc/src/transport/dtls.ts) です。
-- 接続済みの transport が後継を拒否しても `lastError` を汚さないようにしました（[packages/webrtc/src/transport/dtls.ts:862](review-file:packages/webrtc/src/transport/dtls.ts:862)）。
-- ドキュメントは [packages/dtls/README.md:88](review-file:packages/dtls/README.md:88) の "Association lifecycle"、[changelog.md](review-diff:changelog.md)、再生成された `doc/` です。
+- [packages/webrtc/src/transport/dtls.ts:1008](review-file:packages/webrtc/src/transport/dtls.ts:1008) では、`onPeerRestart` と、接続済みでの 2 回目の `onConnect`（ローカル `renegotiation()`）の両方で `rekeyAssociation` を呼びます。実体は [packages/webrtc/src/transport/dtls-srtp.ts:70](review-file:packages/webrtc/src/transport/dtls-srtp.ts:70) の `reinstallKeys` で、SRTP / SRTCP を作り直します。差分は [packages/webrtc/src/transport/dtls.ts](review-diff:packages/webrtc/src/transport/dtls.ts) です。
+- 接続済みの transport が後継を拒否しても `lastError` を汚さないようにしました（[packages/webrtc/src/transport/dtls.ts:876](review-file:packages/webrtc/src/transport/dtls.ts:876)）。
+- ドキュメントは [packages/dtls/README.md:131](review-file:packages/dtls/README.md:131) の "Association lifecycle"、[changelog.md](review-diff:changelog.md)、再生成された `doc/` です。
 
 ## 5. 判断理由
 
@@ -71,18 +71,18 @@ ide:
 
 - **公開 API の追加**: `onPeerRestart`、`acceptPeerRestart`、`peerRestartTimeoutMs`。既定が `true` なので、挙動は「無視」から「受け入れる」に変わります。
 - **接続済みサーバーのメモリと CPU**: 後継は同時に 1 つまでです。断片バッファは 8,192 バイトで 10 秒、関係ない送信元の ClientHello は無視します。上限が妥当か確認してください。
-- **SCTP**: 相手が SCTP も新しい INIT で再起動する場合は対象外です。`werift-sctp` が RFC 9260 §5.2.2 の再起動（受け側）を実装していません。changelog に明記しています。
+- **SCTP**: 相手が SCTP も新しい INIT で再起動する場合は対象外で、DataChannel が戻らないことがあります。`werift-sctp` は RFC 9260 §5.2.2 の再起動を実装していません。確立後、最初の INIT を送った側は新しい INIT を無視し、受動側は応答するものの送信 TSN・ストリームのシーケンス番号・DataChannel を引き継ぎます。別変更に回す扱いで、最新コミットの [changelog.md](review-diff:changelog.md) でこの説明を詳しくしました。
 - **SRTP の再導出**: 乗り換え後は rollover counter と replay window が初期化されます。乗り換えの瞬間にパケットが多少失われる可能性があります。
 - 後継の alert は、後継の範囲にとどめる設計です。この点は `a fatal alert from the successor's side drops only the successor` のテストで見られます。
 - `changelog.md` は 1 項目が非常に長いです。分割するかは好みに応じて判断してください。
 
 ## 7. 検証結果
 
-この解説ドキュメントの作成時点では、テストやビルドを新たに実行していません。差分を読んだ内容に基づく解説です。
+この解説ドキュメントの更新時点（HEAD `1228ba9de`）では、テストやビルドを新たに実行していません。差分とソースを読んだ内容に基づく解説です。直近のコミット `1228ba9de` の変更は changelog の 1 項目の文言（SCTP の制限の説明）だけで、コードは変わっていません。コードは前回の解説時点（`0ef511830`）から、develop のマージ（v0.29.4 リリース分）を取り込んだ状態です。
 
 追加されたテストは次のとおりです。
 
-- [packages/dtls/tests/e2e/self12_post_hs_epoch0_handshake.test.ts:109](review-file:packages/dtls/tests/e2e/self12_post_hs_epoch0_handshake.test.ts:109): 同一証明書／別証明書での乗り換え、証明書拒否・CertificateVerify 不一致・Finished 破損・停滞での破棄、cookie なし／偽造 cookie が HelloVerifyRequest のみになること、別アドレスの無視、`acceptPeerRestart: false`、DTLS 1.3 での不採用、断片化 ClientHello など。
+- [packages/dtls/tests/e2e/self12_post_hs_epoch0_handshake.test.ts:110](review-file:packages/dtls/tests/e2e/self12_post_hs_epoch0_handshake.test.ts:110): 同一証明書／別証明書での乗り換え、証明書拒否・CertificateVerify 不一致・Finished 破損・停滞での破棄、cookie なし／偽造 cookie が HelloVerifyRequest のみになること、別アドレスの無視、`acceptPeerRestart: false`、DTLS 1.3 での不採用、断片化 ClientHello など。
 - [packages/webrtc/tests/transport/dtlsPeerRestart.test.ts:83](review-file:packages/webrtc/tests/transport/dtlsPeerRestart.test.ts:83): 同じ ICE ペア上でクライアントが再起動したあと、メディアと DataChannel が回復すること。[packages/webrtc/tests/transport/dtlsPeerRestart.test.ts:128](review-file:packages/webrtc/tests/transport/dtlsPeerRestart.test.ts:128) は、fingerprint 不一致の再起動が拒否され、transport が `connected` のままになること。
 
 実行結果は、チケットの CI とレビュー記録を参照してください。
