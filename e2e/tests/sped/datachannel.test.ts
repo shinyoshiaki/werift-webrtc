@@ -10,6 +10,7 @@ import {
   hasSpedOption,
   iceServers,
   SPED_CASES,
+  weriftKeyExchange,
 } from "./fixture";
 
 /**
@@ -42,6 +43,7 @@ describe("Chromium SPED ↔ werift sped: true (DataChannel)", () => {
           payload: {
             protocolVersions: testCase.weriftVersions,
             sped: true,
+            keyExchange: weriftKeyExchange(testCase),
             description: pc.localDescription,
           },
         });
@@ -53,7 +55,8 @@ describe("Chromium SPED ↔ werift sped: true (DataChannel)", () => {
         await opened;
         await pingPong(channel);
 
-        // Assert: 双方 DTLS 1.3 で、werift は SPED で handshake した
+        // Assert: 双方 DTLS 1.3 で（hybrid の case は werift が X25519MLKEM768 を報告し）、
+        // werift は SPED で handshake した
         await assertNegotiatedVersions(pc, method, testCase);
         await expectWeriftSped(method);
       } finally {
@@ -84,7 +87,11 @@ describe("Chromium SPED ↔ werift sped: true (DataChannel)", () => {
         };
         const offer = await peer.request(method, {
           type: "init",
-          payload: { protocolVersions: testCase.weriftVersions, sped: true },
+          payload: {
+            protocolVersions: testCase.weriftVersions,
+            sped: true,
+            keyExchange: weriftKeyExchange(testCase),
+          },
         });
         // Assert: werift の offer は SPED を広告している
         expect(hasSpedOption(offer.description.sdp)).toBe(true);
@@ -103,7 +110,8 @@ describe("Chromium SPED ↔ werift sped: true (DataChannel)", () => {
         await waitForChannelOpen(channel);
         await pingPong(channel);
 
-        // Assert: 双方 DTLS 1.3 で、werift は SPED で handshake した
+        // Assert: 双方 DTLS 1.3 で（hybrid の case は werift が X25519MLKEM768 を報告し）、
+        // werift は SPED で handshake した
         await assertNegotiatedVersions(pc, method, testCase);
         await expectWeriftSped(method);
       } finally {

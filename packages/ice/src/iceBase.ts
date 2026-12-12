@@ -546,10 +546,13 @@ export type NormalizedTurnServer = Required<Omit<TurnServerOptions, "urls">> &
  */
 export type StunServerUrl = { address: Address; url: string };
 
+// Test: tests/ice/link-monitor.test.ts "IceOptions.failover thresholds decide disconnected out of scope too ($name): 2 unanswered checks and 1 s make it disconnected within 7 s of the cut"
 /**
  * Thresholds of the failover of the selected pair ({@link IceOptions.failover}),
  * after libwebrtc's `RTCConfiguration` fields of the same meaning. Lower
  * values fail over sooner and also on a shorter loss burst.
+ * `unwritableMinChecks` and `unwritableTimeout` also decide when any
+ * non-ICE-lite agent becomes `disconnected`.
  */
 export interface IceFailoverOptions {
   /**
@@ -616,7 +619,10 @@ export interface IceOptions {
    * time whenever it has no candidate pair, also while it still gathers. The
    * deadline is fixed when the wait begins; once the local gathering ended
    * without a socket that could receive a check, `connect()` fails at once.
+   * It also bounds, from the start of `connect()`, the wait for a late check
+   * after every pair failed (in the role of the RFC 8863 PAC timer).
    * Defaults to 30; 0 fails at once.
+   * @see tests/pbt/checkListGrace/checkListGraceProperty.test.ts "猶予の内に相手が check を始めれば接続し、猶予の後か始めなければ猶予の後に失敗する"
    */
   incomingCheckTimeout?: number;
   /**
@@ -670,7 +676,8 @@ export interface IceOptions {
   renomination?: boolean;
   /**
    * Thresholds of the failover of the selected pair without an ICE restart
-   * (semi-aggressive nomination or renomination, full ICE, not ICE-TCP).
+   * (semi-aggressive nomination or renomination, full ICE, not ICE-TCP), and
+   * of the `disconnected` state of every non-ICE-lite agent.
    * Each unset or invalid value keeps its default, which follows libwebrtc.
    * See {@link IceFailoverOptions}.
    */
@@ -797,6 +804,7 @@ export interface IceOptions {
    * ignored.
    */
   additionalHostAddresses?: string[];
+  /** Called for eligible authenticated Binding Requests; return false to skip the response. */
   filterStunResponse?: (
     message: Message,
     addr: Address,

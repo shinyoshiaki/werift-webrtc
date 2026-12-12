@@ -13,8 +13,12 @@ page shows both the requested and the actual position.
   the connection or the WebSocket closes.
 - `index.html`: plain JavaScript page (no build step).
 
-Supported files: MP4 / WebM with H.264, VP8, VP9, AV1 and Opus. The browser
-has to accept the file's codecs (VP8 / Opus files work everywhere).
+Supported files: MP4 / WebM with H.264, VP8, VP9, AV1 and Opus. The server
+offers the file's own codecs (`new RTCPeerConnection({ codecs })`; the default
+video codec list is VP8 only). An H.264 file negotiates with the browser's
+H.264 of the same profile at any level (a level 1.3 `42c00d` MP4 plays with
+Chrome's `42e01f`). The browser has to accept the file's codecs (VP8 / Opus
+files work everywhere).
 
 ## Run
 
@@ -45,6 +49,43 @@ node --import ../../../tools/node-ts/register.mjs server.ts ../../save_to_disk/v
 recording stops, so seeking is fast. A recording that was interrupted (or a
 `stream` output) has no Cues; it still plays and seeks, but each seek scans
 the file.
+
+## Play a file from cloud storage (range reads)
+
+`source` plays a file the server does not have locally: the player asks for
+the byte ranges it needs (the header, the index for a seek, the media it
+sends) and keeps at most a 1 MiB cache, so a long recording plays and seeks
+without being downloaded. `end` is exclusive: an HTTP `Range` header is
+`bytes=${start}-${end - 1}` (GCS `createReadStream({ start, end: end - 1 })`,
+S3 `GetObject` with the same `Range`). Returning the response body as a stream
+keeps less in memory than a whole buffer. To try it, replace the `path` input
+in `server.ts` with:
+
+```ts
+const url = "https://storage.example.com/recordings/recorded.webm";
+const head = await fetch(url, { method: "HEAD" });
+const player = await createRemoteMediaPlayer({
+  source: {
+    size: Number(head.headers.get("content-length")),
+    read: async (start, end, { signal }) => {
+      const response = await fetch(url, {
+        headers: { Range: `bytes=${start}-${end - 1}` },
+        signal, // aborted by player.stop()
+      });
+      if (response.status !== 206 || !response.body) {
+        throw new Error(`range ${start}-${end - 1}: HTTP ${response.status}`);
+      }
+      return response.body;
+    },
+  },
+});
+```
+
+A WebM needs Cues reachable from its SeekHead (as written by mediabunny, for
+example) to seek by range reads; otherwise, as for a werift `MediaRecorder`
+recording, the player reads the whole file once to find its duration.
+`stream` input (for example a `fetch` body without `Range`) plays from the
+start only: it cannot seek or loop.
 
 ## Control plane messages (JSON strings on the `"control"` DataChannel)
 

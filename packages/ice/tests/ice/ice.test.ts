@@ -370,7 +370,7 @@ describe("ice", () => {
     }
   });
 
-  test("SPED 無効時は ':' の無い USERNAME の Binding Request にも従来どおり応答し、SPED 有効時は応答しない", async () => {
+  test("':' の無い USERNAME の Binding Request には SPED の有無にかかわらず応答しない", async () => {
     // Arrange: SPED 無効と有効の connection
     const plain = createTestConnection(false);
     const sped = createTestConnection(false);
@@ -405,8 +405,8 @@ describe("ice", () => {
     );
     await setTimeout(20);
 
-    // Assert: SPED 無効は USERNAME 全体を local ufrag として応答し、SPED 有効は破棄する
-    expect(plainProtocol.sentMessage?.messageClass).toBe(classes.RESPONSE);
+    // Assert: USERNAME が `localUfrag:remoteUfrag` でない check はどちらも破棄する (RFC 8445 §7.3)
+    expect(plainProtocol.sentMessage).toBeUndefined();
     expect(spedProtocol.sentMessage).toBeUndefined();
   });
 

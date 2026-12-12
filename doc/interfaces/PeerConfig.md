@@ -47,10 +47,13 @@ Cannot be changed after construction. See [BundleCandidates](../type-aliases/Bun
 
 Which default DTLS certificate is used when neither `certificates` nor `dtls.keys` is given
 (see [CompatibilityOptionValues](../variables/CompatibilityOptionValues.md)). Cannot be changed after construction.
-- `"process"` (default): one certificate shared by every RTCPeerConnection in the process,
-  so their `a=fingerprint` values are identical.
-- `"standard"`: each RTCPeerConnection generates its own certificate, as browsers do.
-  All DTLS transports of that connection share it.
+- `"standard"` (default): each RTCPeerConnection generates its own certificate, as browsers do.
+  All DTLS transports of that connection share it. A peer that learns one connection's
+  certificate cannot reuse it against another connection (see docs/security/post-quantum.md).
+  Generating one costs about 0.2 ms of CPU per connection.
+- `"process"` (the default up to v0.29.3): one certificate shared by every RTCPeerConnection
+  in the process, so their `a=fingerprint` values are identical. Anyone who connects once
+  gets that certificate, and its key protects every other connection of the process.
 
 Also accepts the v0.27.0 name `"peerConnection"` (= `"standard"`).
 
@@ -68,7 +71,8 @@ Also accepts the v0.27.0 name `"peerConnection"` (= `"standard"`).
 
 Sets every compatibility option (`certificateScope`, `mLineReuse`,
 `transceiverPairing`, `keyFrameRequestRouting`,
-`dtlsHandshakeValidation`, `dataChannelBinaryType`, see
+`dtlsHandshakeValidation`, `dataChannelBinaryType`,
+`iceGatheringCompletion`, see
 [CompatibilityOptionValues](../variables/CompatibilityOptionValues.md)) to the specification / browser behavior
 at once. Cannot be changed after construction.
 - `undefined` (default): each option keeps its own default.
@@ -78,15 +82,15 @@ at once. Cannot be changed after construction.
 An option given explicitly always takes precedence over `compatibility`:
 a value given in the same configuration (an old name included) is kept,
 and `setConfiguration()` treats the options as if `compatibility` were
-not set (`keyFrameRequestRouting` and `dataChannelBinaryType` may
-change, the others cannot). An
+not set (`keyFrameRequestRouting`, `dataChannelBinaryType` and
+`iceGatheringCompletion` may change, the others cannot). An
 option given as `undefined` counts as not given.
 
 ```ts
 new RTCPeerConnection({ compatibility: "standard" });
 // certificateScope, mLineReuse, transceiverPairing,
-// keyFrameRequestRouting, dtlsHandshakeValidation and
-// dataChannelBinaryType are all "standard"
+// keyFrameRequestRouting, dtlsHandshakeValidation,
+// dataChannelBinaryType and iceGatheringCompletion are all "standard"
 new RTCPeerConnection({ compatibility: "standard", certificateScope: "process" });
 // certificateScope is "process", the others are "standard"
 ```
@@ -148,7 +152,7 @@ such packets are dropped.
 
 ### dtls
 
-> **dtls**: `Partial`\<\{ `helloRetryRequest?`: `boolean`; `keys`: [`DtlsKeys`](../type-aliases/DtlsKeys.md); `maxEarlyAppDataBytes?`: `number`; `maxEarlyAppDataRecords?`: `number`; `protocolVersions`: readonly [`DtlsVersion`](../enumerations/DtlsVersion.md)[]; \}\>
+> **dtls**: `Partial`\<\{ `cipherSuites?`: readonly [`CipherSuites`](../type-aliases/CipherSuites.md)[]; `helloRetryRequest?`: `boolean`; `hybridKeyShares?`: [`DtlsHybridKeyShares`](../type-aliases/DtlsHybridKeyShares.md); `keyExchange?`: [`DtlsKeyExchange`](../type-aliases/DtlsKeyExchange.md); `keys`: [`DtlsKeys`](../type-aliases/DtlsKeys.md); `maxEarlyAppDataBytes?`: `number`; `maxEarlyAppDataRecords?`: `number`; `protocolVersions`: readonly [`DtlsVersion`](../enumerations/DtlsVersion.md)[]; \}\>
 
 ***
 
@@ -222,7 +226,8 @@ renomination): how soon a pair is unwritable (`unwritableMinChecks`,
 `unwritableTimeout`) and how soon a selected pair that stopped receiving
 moves to a backup (`receivingTimeout`, `receivingSwitchingDelay`). Maps
 to `IceOptions.failover`; each unset or invalid value keeps its default
-(libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms).
+(libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms). The unwritable
+thresholds also decide when `connectionState` becomes `disconnected`.
 
 ***
 
@@ -236,8 +241,44 @@ to `IceOptions.failover`; each unset or invalid value keeps its default
 
 > **iceFilterStunResponse**: ((`message`, `addr`, `protocol`) => `boolean`) \| `undefined`
 
-If provided, is called on each STUN request.
+If provided, is called on eligible authenticated Binding Requests.
 Return `true` if a STUN response should be sent, false if it should be skipped.
+
+***
+
+### iceGatheringCompletion
+
+> **iceGatheringCompletion**: `"standard"` \| `"blocking"`
+
+Whether `setLocalDescription()` waits for ICE candidate gathering. A
+compatibility option: `compatibility: "standard"` (and so
+`werift/polyfill`) sets `"standard"` unless it is given;
+`setConfiguration()` changes it from the next `setLocalDescription()`.
+
+- `"blocking"` (default): resolves once the host candidates, every TURN
+  allocation and the representative server-reflexive queries are done;
+  the description carries them.
+- `"standard"` (W3C webrtc-pc / RFC 8838, as browsers): resolves once
+  the description is applied, before any candidate. Every candidate
+  trickles through `icecandidate` and is added to the local
+  description; the end-of-candidates `null` comes once, last. Gathering
+  failures are events, never a rejection.
+
+A peer that cannot trickle uses `"blocking"` or the wait in "Trickle
+ICE" of the README.
+
+#### See
+
+ - tests/iceGatheringCompletion/acceptance.test.ts "(blocking, the default) 2.1: setLocalDescription() still waits for the TURN allocation"
+ - tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
+ - tests/transport/iceGatheringCompletion.test.ts "trickled candidates are added to localDescription"
+ - tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
+ - tests/transport/iceGatheringCompletion.test.ts "a TURN authentication failure is an icecandidateerror, not a rejection"
+ - tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+ - tests/transport/iceGatheringCompletion.test.ts "compatibility: standard sets standard unless iceGatheringCompletion is given"
+ - tests/transport/iceGatheringCompletion.test.ts "the README's non-trickle wait settles with bundleCandidates %s: first offer, renegotiation without a gathering, new BUNDLE owner"
+ - tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s while it gathers: end-of-candidates still comes once"
+ - tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s with an end-of-candidates held: the replaced gathering announces none"
 
 ***
 
@@ -252,8 +293,10 @@ for ICE-TCP, or none werift can reach). Without a check in that time the
 ICE transport fails. With `iceLite`, which sends no checks, ICE waits the
 same time whenever it has no candidate pair, also while it still
 gathers. The deadline is fixed when the wait begins; once gathering ended
-without a socket that could receive a check, ICE fails at once. Defaults
-to 30 when undefined; 0 fails at once.
+without a socket that could receive a check, ICE fails at once. It also
+bounds, from the start of the checks, the wait for a late check after
+every candidate pair failed (in the role of the RFC 8863 PAC timer).
+Defaults to 30 when undefined; 0 fails at once.
 
 ***
 
@@ -393,7 +436,8 @@ the attribute regardless. Defaults to false.
 
 Seconds to wait for server-reflexive candidates while gathering.
 Defaults to 5 when undefined. `setLocalDescription()` waits for it only
-on the wildcard and default-route sockets (see `iceInterfaceAddresses`).
+on the wildcard and default-route sockets (see `iceInterfaceAddresses`),
+and only with `iceGatheringCompletion: "blocking"`.
 
 ***
 

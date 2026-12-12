@@ -1,6 +1,10 @@
 import type { Connection } from "../../../ice/src";
 import { getConnectionSpedRuntime } from "../../../ice/src/internal/sped-bind";
-import type { DtlsSocket } from "../imports/dtls";
+import {
+  type DtlsSocket,
+  HybridNamedGroup,
+  NamedCurveAlgorithm,
+} from "../imports/dtls";
 import {
   generateStatsId,
   type RTCCertificateStats,
@@ -36,6 +40,23 @@ function formatDtlsCipher(socket?: DtlsSocket) {
     return "TLS_AES_128_GCM_SHA256";
   }
   return socket.cipher?.cipher?.name;
+}
+
+/**
+ * IANA TLS Supported Groups name of the negotiated key exchange group
+ * (`DtlsSocket.negotiatedGroup`).
+ */
+function formatTlsGroup(socket?: DtlsSocket) {
+  switch (socket?.negotiatedGroup) {
+    case HybridNamedGroup.X25519MLKEM768:
+      return "X25519MLKEM768";
+    case NamedCurveAlgorithm.x25519_29:
+      return "x25519";
+    case NamedCurveAlgorithm.secp256r1_23:
+      return "secp256r1";
+    default:
+      return;
+  }
 }
 
 function formatSrtpCipher(profile?: number) {
@@ -117,6 +138,7 @@ export function buildDtlsTransportStats(
     tlsVersion: formatDtlsVersion(dtls),
     dtlsCipher: formatDtlsCipher(dtls),
     srtpCipher: formatSrtpCipher(dtls?.srtp.srtpProfile),
+    warpTlsGroup: formatTlsGroup(dtls),
     iceRestarts: iceTransport.iceRestarts,
     warpSpedState: spedDiagnostics?.state ?? "disabled",
     warpCarrier: spedDiagnostics?.carrier ?? "direct",

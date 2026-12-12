@@ -118,6 +118,8 @@ function stunTransactionLifetimeMs() {
 
 /** Fallback STUN server when none is configured (constructor / setIceServers). */
 const DEFAULT_STUN_SERVER: Address = ["stun.l.google.com", 19302];
+/** @see tests/ice/check-list-before-candidates-end.test.ts "a grace of %s longer than a Node timer does not end at once" */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 /** @see packages/ice/tests/ice/interface-enumeration.test.ts「without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates」(errorText) */
 const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -318,6 +320,9 @@ export class Connection implements IceConnection {
    * stops on that generation's `remoteChecks` signal instead (connectError).
    */
   private checkListState = new PQueue<number>();
+  /** @see tests/ice/check-list-before-candidates-end.test.ts "%s: a peer-reflexive pair formed after the failure still connects" */
+  private checkListEpoch = 0;
+  private exhaustedEpoch: number | undefined;
   private earlyChecks: [Message, Address, Protocol][] = [];
   private earlyChecksDone = false;
   /**
@@ -362,9 +367,10 @@ export class Connection implements IceConnection {
     onResponse: (response, addr, pair, generation) =>
       this.consumeSpedStun(response, addr, pair.protocol, pair, generation),
     failover: {
-      enabled: () => this.failoverEnabled(),
+      enabled: () => this.linkMonitorEnabled(),
       liveness: (pair) => this.failover.livenessOf(pair),
       thresholds: () => this.failoverThresholds,
+      shortenBySilence: () => this.failoverEnabled(),
       responded: (pair) => {
         this.failover.responded(pair);
         this.onLinkChanged();
@@ -488,6 +494,11 @@ export class Connection implements IceConnection {
    */
 
   private localCandidatesEndPromise?: Promise<void>;
+  /**
+   * @see tests/ice/check-list-before-candidates-end.test.ts "resolves when an ICE restart replaces the generation while its gathering is stalled"
+   * @see tests/ice/check-list-before-candidates-end.test.ts "repeated waits in one generation leave no registration behind"
+   */
+  private generationWaitReleases = new Set<() => void>();
   /** ICE restart generation checked beside the selected current pair. */
   private readonly provisionalChecklist = new ProvisionalChecklist({
     closed: () => this.closed,
@@ -541,7 +552,7 @@ export class Connection implements IceConnection {
    * The current generation's gathering reported an error (werift extension,
    * see {@link IceGatheringErrorInfo}). New reasons may be added: handle
    * unknown values.
-   * @see packages/ice/tests/ice/interface-enumeration.test.ts「without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates」
+   * @see tests/ice/interface-enumeration.test.ts "without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates"
    * @see packages/ice/tests/ice/interface-enumeration.test.ts「a STUN server still gives a server-reflexive candidate」
    * @see packages/ice/tests/ice/interface-enumeration.test.ts「an unexpected exception reports gathering-failed, ends the generation and rejects」
    * @see packages/ice/tests/ice/interface-enumeration.test.ts「restarting from the no-candidates listener leaves the new generation ungathered」
@@ -730,6 +741,7 @@ export class Connection implements IceConnection {
     this.remoteResolutions.clear();
     this.localCandidatesEnd = false;
     this.localCandidatesEndPromise = undefined;
+    this.releaseGenerationWaits();
     this.checksBegun = false;
     this.schedulingStopped = false;
     this.state = "new";
@@ -745,6 +757,7 @@ export class Connection implements IceConnection {
     this.cancelChecks();
     this.checkList = [];
     this.checkListDone = false;
+    this.exhaustedEpoch = undefined;
     this.checkListState = new PQueue<number>();
     this.earlyChecks = [];
     this.earlyChecksDone = false;
@@ -909,6 +922,7 @@ export class Connection implements IceConnection {
     this.cancelChecks();
     this.checkList = [];
     this.checkListDone = false;
+    this.exhaustedEpoch = undefined;
     this.checkListState = new PQueue<number>();
     this.earlyChecks = [];
     this.earlyChecksDone = false;
@@ -1260,12 +1274,14 @@ export class Connection implements IceConnection {
       ).then(() => {
         if (!this.isGathering(generation)) return;
         this.endLocalCandidates(generation);
-        if (this.checksBegun) this.concludeCheckListIfExhausted();
       });
     }
   }
 
-  /** @see packages/ice/tests/ice/interface-enumeration.test.ts「without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates」 */
+  /**
+   * @see tests/ice/interface-enumeration.test.ts "without servers or explicit addresses: ends with interface-enumeration-failed then no-candidates"
+   * @see tests/ice/check-list-before-candidates-end.test.ts "connect() rejects when the gathering ends without a relay after every pair failed while it ran"
+   */
   private endLocalCandidates(generation: number) {
     if (this.localCandidates.length === 0) {
       this.emitGatheringError(
@@ -1278,6 +1294,7 @@ export class Connection implements IceConnection {
     if (!this.isGathering(generation)) return;
     this.localCandidatesEnd = true;
     this.wakeIncomingCheckWaits();
+    if (this.checksBegun) this.concludeCheckListIfExhausted();
   }
 
   /** @see packages/ice/tests/ice/interface-enumeration.test.ts「nothing is reported after close」 */
@@ -1337,7 +1354,25 @@ export class Connection implements IceConnection {
    * agent closes or restarts (the generation ends without its end).
    */
   async waitForLocalCandidatesEnd() {
-    await this.localCandidatesEndPromise;
+    const end = this.localCandidatesEndPromise;
+    if (end) await this.untilReplacedOrSettled(end);
+  }
+
+  private untilReplacedOrSettled(work: Promise<unknown>): Promise<void> {
+    let release!: () => void;
+    const replaced = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.generationWaitReleases.add(release);
+    return this.untilSettledOrClosed(Promise.race([work, replaced]), undefined)
+      .then(() => {})
+      .finally(() => this.generationWaitReleases.delete(release));
+  }
+
+  private releaseGenerationWaits() {
+    const releases = [...this.generationWaitReleases];
+    this.generationWaitReleases.clear();
+    for (const release of releases) release();
   }
 
   /**
@@ -1498,37 +1533,32 @@ export class Connection implements IceConnection {
     addr: Address,
     data: Buffer,
   ) {
+    // Every incoming check is authenticated before it can answer, switch the
+    // role, reach the application filter, add a peer-reflexive candidate or
+    // a pair, or be queued (RFC 8445 §7.3, RFC 8489 §9.1.3). A request that
+    // fails is dropped silently instead of answered with 400 / 401: the
+    // agent's ports are reachable by anyone, and an unsigned error response
+    // to a forged source would turn the agent into a reflector. This is the
+    // handling the SPED path already had.
     if (msg.messageMethod !== methods.BINDING) {
-      this.respondError(msg, addr, protocol, [400, "Bad Request"]);
+      log("drop non-Binding STUN request", msg.messageMethod);
       return;
     }
 
-    // SPED (PeerConfig.sped) carries DTLS on the check exchange, so its
-    // requests are HMAC-verified (RFC 8445 §7.3) and an older generation's
-    // check never reaches the current state. Without SPED the agent keeps its
-    // default handling: the MESSAGE-INTEGRITY of an incoming check is not
-    // verified here (rejecting unverifiable checks with 401, RFC 8489 §9.1.3,
-    // changes established behavior and is tracked separately), and a
-    // USERNAME without ":" is read as the local ufrag as before.
     const spedBoundary = isConnectionSpedEnabled(this);
-    const txUsername = msg.getAttributeValue("USERNAME");
-    if (typeof txUsername !== "string") {
+    const localPassword = this.bindingRequestPassword(msg);
+    if (localPassword === undefined) {
+      log("drop Binding Request with an unknown USERNAME");
       return;
     }
-    if (spedBoundary && !txUsername.includes(":")) {
+    const verified = parseMessage(data, Buffer.from(localPassword, "utf8"));
+    if (!verified) {
+      log("drop unauthenticated Binding Request");
       return;
     }
-    const { remoteUsername: localUsername } = decodeTxUsername(txUsername);
-    const localPassword = this.userHistory[localUsername] ?? this.localPassword;
-
-    let verified: Message | undefined = msg;
-    if (spedBoundary) {
-      verified = parseMessage(data, Buffer.from(localPassword, "utf8"));
-      if (!verified) {
-        log("drop unauthenticated Binding Request");
-        return;
-      }
-    }
+    const { remoteUsername: localUsername } = decodeTxUsername(
+      verified.getAttributeValue("USERNAME"),
+    );
 
     const isCurrentGeneration = localUsername === this.localUsername;
 
@@ -1603,6 +1633,26 @@ export class Connection implements IceConnection {
       iceControlling,
       spedBoundary,
     );
+  }
+
+  /**
+   * The local password of the generation an incoming check addresses: its
+   * USERNAME must be `localUfrag:remoteUfrag` (RFC 8445 §7.2.2) whose local
+   * ufrag is the current generation's, a staged (provisional) one, or the
+   * generation a restart replaced. Anything else, a USERNAME without ":"
+   * included, is undefined and the request is dropped.
+   */
+  private bindingRequestPassword(msg: Message): string | undefined {
+    const txUsername = msg.getAttributeValue("USERNAME");
+    if (typeof txUsername !== "string" || !txUsername.includes(":")) {
+      return undefined;
+    }
+    const { remoteUsername: localUsername } = decodeTxUsername(txUsername);
+    if (!localUsername) return undefined;
+    if (localUsername === this.localUsername) return this.localPassword;
+    return Object.hasOwn(this.userHistory, localUsername)
+      ? this.userHistory[localUsername]
+      : undefined;
   }
 
   /** Queue a check until connect() while the checklist is empty, else handle it. */
@@ -1929,6 +1979,9 @@ export class Connection implements IceConnection {
     const ended = this.remoteChecks.signal;
     const queue = this.checkListState;
     const untilEnded = this.untilEnded(ended);
+    const results = this.checkListResults(queue, untilEnded);
+    // テスト: tests/pbt/checkListGrace/checkListGraceProperty.test.ts "猶予の内に相手が check を始めれば接続し、猶予の後か始めなければ猶予の後に失敗する"
+    const failureGraceEnds = Date.now() + this.failureGraceSeconds() * 1000;
 
     // # 5.7.1. Forming Candidate Pairs
     for (const c of this.remoteCandidates) {
@@ -2009,11 +2062,20 @@ export class Connection implements IceConnection {
       if (!this.nominated) {
         let res: number = ICE_FAILED;
         while (!this.checkListDone) {
-          res = await Promise.race([queue.get(), untilEnded]);
+          const read = await results.next(failureGraceEnds);
           if (ended.aborted) throw this.connectError();
+          if (read === undefined) {
+            if (this.checkListFailedForGood()) break;
+            continue;
+          }
+          res = read;
           log("checkListState", res);
           if (res === ICE_COMPLETED) {
             break;
+          }
+          if (res === ICE_FAILED && this.checkListFailedForGood()) {
+            if (Date.now() >= failureGraceEnds) break;
+            results.awaitGrace();
           }
         }
 
@@ -2062,11 +2124,22 @@ export class Connection implements IceConnection {
       (this.checkList.length > 0 || this.nomination.waiting) &&
       res === ICE_FAILED
     ) {
-      res = await Promise.race([queue.get(), untilEnded]);
+      const read = await results.next(failureGraceEnds);
       // Before cancelling "remaining checks": after a restart `checkList`
       // is the new generation's.
       if (ended.aborted) throw this.connectError();
+      if (read === undefined) {
+        // テスト: tests/ice/check-list-before-candidates-end.test.ts "a triggered check still running when the grace ends is waited for"
+        if (this.checkListFailedForGood()) break;
+        continue;
+      }
+      res = read;
       log("checkListState", res);
+      // テスト: tests/ice/check-list-before-candidates-end.test.ts "connect() rejects when the peer's end-of-candidates comes after every pair failed"
+      if (res === ICE_FAILED && this.checkListFailedForGood()) {
+        if (Date.now() >= failureGraceEnds) break;
+        results.awaitGrace();
+      }
     }
 
     // # cancel remaining checks
@@ -2123,6 +2196,55 @@ export class Connection implements IceConnection {
     });
   }
 
+  /** @see tests/pbt/checkListGrace/checkListGraceProperty.test.ts "猶予の内に相手が check を始めれば接続し、猶予の後か始めなければ猶予の後に失敗する" */
+  private checkListResults(queue: PQueue<number>, untilEnded: Promise<number>) {
+    let pending: Promise<number> | undefined;
+    let graceArmed = false;
+    return {
+      awaitGrace: () => {
+        graceArmed = true;
+      },
+      next: async (graceEnds: number): Promise<number | undefined> => {
+        pending ??= queue.get();
+        if (!graceArmed) {
+          const res = await Promise.race([pending, untilEnded]);
+          pending = undefined;
+          return res;
+        }
+        graceArmed = false;
+        const timer = new AbortController();
+        const graceEnded = (async () => {
+          for (;;) {
+            const left = graceEnds - Date.now();
+            if (!(left > 0)) return undefined;
+            await timers.setTimeout(Math.min(left, MAX_TIMER_MS), undefined, {
+              signal: timer.signal,
+            });
+          }
+        })().catch(() => undefined);
+        try {
+          const res = await Promise.race([
+            pending.then((v) => ({ v })),
+            untilEnded.then((v) => ({ v })),
+            graceEnded,
+          ]);
+          if (res === undefined) return undefined;
+          pending = undefined;
+          return res.v;
+        } finally {
+          timer.abort();
+        }
+      },
+    };
+  }
+
+  /** @see tests/pbt/checkListGrace/checkListGraceProperty.test.ts "fixed: connect() rejects once the grace ends when the peer never checks" */
+  private failureGraceSeconds() {
+    const seconds =
+      this.options.incomingCheckTimeout ?? DEFAULT_INCOMING_CHECK_TIMEOUT;
+    return seconds > 0 ? seconds : 0;
+  }
+
   /**
    * With an empty check list, wait for a pair (a check from the peer taught a
    * peer-reflexive candidate, RFC 8445 section 7.3.1.3, the only way to
@@ -2153,9 +2275,10 @@ export class Connection implements IceConnection {
       const wake = new AbortController();
       this.incomingCheckWaits.add(wake);
       try {
-        await timers.setTimeout(remaining, undefined, {
+        await timers.setTimeout(Math.min(remaining, MAX_TIMER_MS), undefined, {
           signal: AbortSignal.any([wake.signal, ended]),
         });
+        if (deadline - Date.now() > 0) continue;
         return false;
       } catch {
         // Woken: a pair was added, the gathering ended, or the generation ended.
@@ -2322,6 +2445,7 @@ export class Connection implements IceConnection {
     this.onGatheringError.complete();
     this.onIceServerReached.complete();
     this.closing.abort();
+    this.releaseGenerationWaits();
     this.cancelChecks();
     this.provisionalChecklist.reset();
     this.endedStagedChecks = undefined;
@@ -2414,6 +2538,8 @@ export class Connection implements IceConnection {
       }
       this.remoteCandidatesEnd = true;
       this.nomination.evaluate();
+      // テスト: tests/ice/check-list-before-candidates-end.test.ts "connect() rejects when the peer's end-of-candidates comes after every pair failed"
+      if (this.checksBegun) this.concludeCheckListIfExhausted();
       const settled = this.settleSpedUnconfirmed();
       await this.flushSpedUnconfirmedFallback(settled);
       return;
@@ -2982,6 +3108,17 @@ export class Connection implements IceConnection {
    * select one. Background gathering and remote trickle both delay this.
    */
   private concludeCheckListIfExhausted() {
+    if (!this.checkListExhausted()) return;
+    log("ICE failed");
+    this.exhaustedEpoch = this.checkListEpoch;
+    this.checkListState.put(
+      new Promise((r) => {
+        r(ICE_FAILED);
+      }),
+    );
+  }
+
+  private checkListExhausted() {
     if (
       this.nominated ||
       this.liteNominating ||
@@ -2989,7 +3126,7 @@ export class Connection implements IceConnection {
       this.nomination.inFlight ||
       this.nomination.waiting
     ) {
-      return;
+      return false;
     }
 
     {
@@ -2998,32 +3135,23 @@ export class Connection implements IceConnection {
         CandidatePairState.FAILED,
       ];
       if (this.checkList.find(({ state }) => !list.includes(state))) {
-        return;
+        return false;
       }
     }
 
     if (!this.iceControlling) {
       const target = CandidatePairState.SUCCEEDED;
       if (this.checkList.find(({ state }) => state === target)) {
-        return;
+        return false;
       }
     }
 
     // RFC 8838 §8: with trickle ICE the check list fails only once neither
     // side can add candidates any more; a relay candidate still being gathered
     // (or a remote one before end-of-candidates) may yet pair and succeed.
-    if (
-      !this.checkListDone &&
-      this.localCandidatesEnd &&
-      this.remoteCandidatesEnd
-    ) {
-      log("ICE failed");
-      this.checkListState.put(
-        new Promise((r) => {
-          r(ICE_FAILED);
-        }),
-      );
-    }
+    return (
+      !this.checkListDone && this.localCandidatesEnd && this.remoteCandidatesEnd
+    );
   }
 
   // 3.  Terminology : Check
@@ -3102,6 +3230,8 @@ export class Connection implements IceConnection {
 
         pair.responsesReceived++;
         this.failover.responded(pair);
+        // Test: tests/ice/link-monitor.test.ts "a connectivity check of the selected pair answered while disconnected ($name) restores connected at once, before the next consent check"
+        if (pair.id === this.nominated?.id) this.onLinkChanged();
 
         // Calculate RTT
         const endTime = performance.now();
@@ -3614,7 +3744,21 @@ export class Connection implements IceConnection {
     );
   }
 
+  /**
+   * @see tests/ice/check-list-before-candidates-end.test.ts "%s: a peer-reflexive pair formed after the failure still connects"
+   * @see tests/ice/check-list-before-candidates-end.test.ts "a triggered check still running when the grace ends is waited for"
+   * @see tests/pbt/checkListGrace/checkListGraceProperty.test.ts "fixed: a late check from the peer recovers a check list whose every pair failed"
+   */
+  private checkListFailedForGood() {
+    return (
+      this.exhaustedEpoch !== undefined &&
+      this.exhaustedEpoch === this.checkListEpoch &&
+      this.checkListExhausted()
+    );
+  }
+
   private addPair(pair: CandidatePair) {
+    this.checkListEpoch++;
     const best = this.bestValidPair(this.checkList);
     this.checkList.push(pair);
     this.sortCheckList();
@@ -3691,6 +3835,9 @@ export class Connection implements IceConnection {
     // """
     // Handle a successful incoming check.
     // """
+    // `message` was authenticated by handleBindingRequest (USERNAME and
+    // MESSAGE-INTEGRITY, RFC 8445 §7.3): `requestsReceived` makes the pair an
+    // authenticated path for direct DTLS (isAuthenticatedHandshakePair).
 
     const pair = this.ensureIncomingPair(message, addr, protocol);
     pair.noteIncomingRequest(message.transactionIdHex);
@@ -3914,6 +4061,16 @@ export class Connection implements IceConnection {
     );
   }
 
+  /**
+   * The selected pair's loss is told as `disconnected` (`updateLinkState`)
+   * in every mode that sends consent checks, failover or not.
+   * Test: tests/ice/link-monitor.test.ts "sustained loss ($name): disconnected within 10 s of the cut, failed 30 s after the last consent response, no data afterwards"
+   * Test: tests/ice/link-monitor.test.ts "a silent but healthy pair ($name): no media or data for 60 s, consent answered, stays connected"
+   */
+  private linkMonitorEnabled() {
+    return !this.iceLite && this.state !== "closed" && !!this.nominated;
+  }
+
   /** `IceOptions.failover` with its defaults (resolved again when the options change). */
   private get failoverThresholds(): FailoverThresholds {
     const source = this.options.failover;
@@ -3965,6 +4122,7 @@ export class Connection implements IceConnection {
   private failoverHost(): FailoverHost {
     return {
       enabled: () => this.failoverEnabled(),
+      monitorsSelection: () => this.linkMonitorEnabled(),
       selected: () => this.nominated,
       pairs: () => this.checkList,
       eligible: (pair) => this.replacesWith(pair),
@@ -4032,7 +4190,8 @@ export class Connection implements IceConnection {
   }
 
   /**
-   * Failover: the agent's state from the selected pair and the backups.
+   * The agent's state from the selected pair and the backups (see
+   * `linkMonitorEnabled`).
    * `disconnected` while the selected pair is unwritable and no backup is
    * writable; back to the state it replaced only once the selected pair is
    * writable again (it recovered, or the selection moved to a backup); a
@@ -4041,7 +4200,7 @@ export class Connection implements IceConnection {
    * writable backup left.
    */
   private updateLinkState() {
-    if (!this.failoverEnabled()) return;
+    if (!this.linkMonitorEnabled()) return;
     const state = this.state;
     if (
       state !== "connected" &&
@@ -4130,7 +4289,7 @@ export class Connection implements IceConnection {
     remoteAddr: Address | undefined,
     error: Error,
   ) {
-    if (!this.failoverEnabled()) return;
+    if (!this.linkMonitorEnabled()) return;
     if (this.state === "closed" || this.state === "failed") return;
     if (!this.failover.broken(protocol, remoteAddr)) return;
     log("failover path broken", remoteAddr, error);

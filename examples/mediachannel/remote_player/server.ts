@@ -7,8 +7,11 @@ import {
 } from "../../../packages/webrtc/src/nonstandard";
 import { installPolyfill } from "../../../packages/webrtc/src/polyfill";
 
-// Once per process.
-const uninstall = installPolyfill({ mediaRegister: [] });
+// Once per process. "blocking": the offer is sent complete, without trickling.
+const uninstall = installPolyfill({
+  mediaRegister: [],
+  peerConnectionConfig: { iceGatheringCompletion: "blocking" },
+});
 
 const mediaPath =
   process.argv[2] ??
@@ -48,11 +51,26 @@ server.on("connection", async (socket) => {
     audio: player.audio?.codec?.mimeType,
     video: player.video?.codec?.mimeType,
   });
-  const pc = new RTCPeerConnection();
+  // Offer the file's own codecs: the default video list is VP8 only, so an
+  // H.264 / VP9 / AV1 file would otherwise fail in addTransceiver.
+  const pc = new RTCPeerConnection({
+    codecs: {
+      ...(player.audio?.codec ? { audio: [player.audio.codec] } : {}),
+      ...(player.video?.codec ? { video: [player.video.codec] } : {}),
+    },
+  });
 
   const stream = player.mediaStream;
-  for (const track of stream.getTracks()) {
-    pc.addTransceiver(track, { direction: "sendonly", streams: [stream] });
+  try {
+    for (const track of stream.getTracks()) {
+      pc.addTransceiver(track, { direction: "sendonly", streams: [stream] });
+    }
+  } catch (error) {
+    console.error("cannot send media", error);
+    player.stop();
+    pc.close();
+    socket.close();
+    return;
   }
 
   const control = pc.createDataChannel("control");

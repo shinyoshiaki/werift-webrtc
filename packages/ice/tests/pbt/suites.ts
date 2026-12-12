@@ -11,6 +11,10 @@ import type { DeepSearchConfig } from "../../../pbt/src";
 const config: DeepSearchConfig = {
   // 1 seed あたりの時間が長い順 (実時間に近いモデル、fake timer の長い流れ、純粋な規則)。
   suites: {
+    checkListGrace: {
+      file: "tests/pbt/checkListGrace/checkListGraceProperty.test.ts",
+      prefix: "WERIFT_ICE_CHECK_LIST_GRACE",
+    },
     regularNomination: {
       file: "tests/pbt/regularNomination/regularNominationProperty.test.ts",
       prefix: "WERIFT_ICE_REGULAR",

@@ -12,7 +12,7 @@ Build media servers, gateways, recorders, bots, test peers, and custom real-time
 [![node](https://img.shields.io/node/v/werift)](https://www.npmjs.com/package/werift)
 [![GitHub stars](https://img.shields.io/github/stars/shinyoshiaki/werift-webrtc?style=social)](https://github.com/shinyoshiaki/werift-webrtc)
 
-[Documentation](https://shinyoshiaki.github.io/werift-webrtc/website/build/) · [API Reference](https://shinyoshiaki.github.io/werift-webrtc/website/build/docs/api) · [Examples](./examples) · [Interoperability](#interoperability) · [Roadmap](#roadmap)
+[Documentation](https://shinyoshiaki.github.io/werift-webrtc/website/build/) · [API Reference](https://shinyoshiaki.github.io/werift-webrtc/website/build/docs/api) · [Examples](./examples) · [Interoperability](#interoperability) · [Roadmap](#roadmap) · [Post-quantum guide](./docs/security/post-quantum.md)
 
 </div>
 
@@ -21,6 +21,11 @@ Build media servers, gateways, recorders, bots, test peers, and custom real-time
 **werift** (**We**b**R**TC **I**mplementation **f**or **T**ypeScript) is a WebRTC implementation for Node.js written in TypeScript.
 
 Use the browser-compatible `RTCPeerConnection` API when you want to build quickly, then drop down into ICE, DTLS, SCTP, RTP/RTCP, SRTP/SRTCP, or individual packets when your server-side application needs more control than a browser abstraction provides.
+
+> [!IMPORTANT]
+> **Post-quantum migration and security guide** — [English](./docs/security/post-quantum.md) · [日本語](./docs/security/post-quantum.ja.md)
+>
+> Since v0.29.4, DTLS 1.3 in werift supports the hybrid post-quantum key exchange X25519MLKEM768 (opt-in), and each `RTCPeerConnection` gets its own DTLS certificate by default. Authentication (certificates and `a=fingerprint`) is still ECDSA / RSA. The guide explains the threat model, the recommended and strict settings, and what your application and deployment must do.
 
 ## Why werift?
 
@@ -130,7 +135,7 @@ DTLS and SRTP share the ICE transport, but media is **not tunneled through DTLS*
 | **Bandwidth estimation** | Sender-side estimator driven by Transport-Wide CC feedback |
 | **Statistics** | Browser-compatible `getStats()` report model for RTP, transport, ICE, codec, certificate, DataChannel, and related stats |
 | **Recording** | Nonstandard `MediaRecorder` / WebM writer paths for Opus, VP8, VP9, H.264, and AV1 tracks; Ogg Opus (`.ogg` / `.opus`, or `format: "ogg"` for `stream`) for a single Opus audio track |
-| **Nonstandard media** | MP4/WebM file playback via mediabunny (seekable, remote-controlled `createRemoteMediaPlayer`), plus configurable/dummy media-device sources |
+| **Nonstandard media** | MP4/WebM file playback via mediabunny (seekable, remote-controlled `createRemoteMediaPlayer`; from a path, a buffer, a stream or range reads such as GCS / S3 / HTTP `Range`, with memory that does not depend on the file size), plus configurable/dummy media-device sources |
 | **RTP processing** | Jitter buffer, RED encoder/decoder, DTX, NACK, lip sync, and other packet processors |
 
 > werift's core strength is WebRTC transport, negotiation, and media-packet control. Device capture, rendering, and general-purpose transcoding remain application concerns; optional nonstandard helpers cover selected server-side media sources and sinks.
@@ -145,7 +150,7 @@ A separate SFU project built with werift is available at [node-sfu](https://gith
 
 ### Recording and media ingestion
 
-Record incoming WebRTC media or connect RTP to your existing storage/transcoding pipeline. See [`examples/save_to_disk`](./examples/save_to_disk) and the nonstandard recorder APIs. To play a recording back to a peer, `createRemoteMediaPlayer` (`werift/nonstandard`) sends an MP4 / WebM file as `MediaStreamTrack`s and seeks to the key frame at or before a position your control plane asks for; see [`examples/mediachannel/remote_player`](./examples/mediachannel/remote_player).
+Record incoming WebRTC media or connect RTP to your existing storage/transcoding pipeline. See [`examples/save_to_disk`](./examples/save_to_disk) and the nonstandard recorder APIs. To play a recording back to a peer, `createRemoteMediaPlayer` (`werift/nonstandard`) sends an MP4 / WebM file as `MediaStreamTrack`s and seeks to the key frame at or before a position your control plane asks for; a recording in cloud storage plays and seeks through range reads (`source: { size, read(start, end) }`) without downloading it, and every input keeps a bounded cache instead of the whole file; see [`examples/mediachannel/remote_player`](./examples/mediachannel/remote_player).
 
 ### Gateways and protocol bridges
 
@@ -275,6 +280,7 @@ Because the implementation is TypeScript, protocol behavior can be traced direct
 - [Polyfill guide](./docs/polyfill/README.md)
 - [Examples](./examples)
 - [Browser API compatibility differences](./docs/browser-api-compatibility.md)
+- [Post-quantum migration and security guide](./docs/security/post-quantum.md) ([日本語](./docs/security/post-quantum.ja.md))
 
 Documentation coverage is still evolving. The examples and source remain useful references for developers working at protocol level.
 
@@ -305,7 +311,7 @@ The core WebRTC transport, browser-compatible API, and media-packet stack are im
 ### Towards 2.0
 
 - [ ] Simulcast send support
-- [ ] Additional cipher suites
+- [ ] Additional cipher suites (DTLS 1.2 AES-128-GCM and ChaCha20-Poly1305 and DTLS 1.3 `TLS_AES_128_GCM_SHA256` are supported)
 - [ ] Richer WebRTC statistics coverage
 
 ## Protocol coverage at a glance
@@ -332,6 +338,7 @@ The core WebRTC transport, browser-compatible API, and media-packet stack are im
   - [x] ICE-TCP host candidates
 - [x] DTLS
   - [x] DTLS-SRTP keying
+  - [x] DTLS 1.2 AES-128-GCM / ChaCha20-Poly1305 (RFC 7905) cipher suites
 - [x] DataChannel / SCTP
 - [x] MediaChannel
   - [x] sendonly

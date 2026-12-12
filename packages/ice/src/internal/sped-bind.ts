@@ -51,11 +51,10 @@ export function decoratePendingSped(
 
 /**
  * Mark a Connection whose peer connection opted into SPED
- * (`PeerConfig.sped`), before any check arrives. Only such a connection
- * applies the SPED request boundary: incoming Binding requests are
- * HMAC-verified (RFC 8445 §7.3) and an older generation's check never touches
- * the current checklist. Without it the ICE agent keeps its default request
- * handling.
+ * (`PeerConfig.sped`), before any check arrives. All connections authenticate
+ * incoming Binding requests (RFC 8445 §7.3). The SPED request boundary also
+ * keeps an older generation's check from touching the current checklist and
+ * pairs checks received before connect(), holding them until it starts.
  */
 export function markConnectionSpedEnabled(connection: Connection): void {
   connection.internalSped.enabled = true;

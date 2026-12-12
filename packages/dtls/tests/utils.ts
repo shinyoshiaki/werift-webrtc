@@ -6,9 +6,16 @@ import {
 } from "crypto";
 import { readFileSync } from "fs";
 import { join } from "path";
+import { vi } from "vitest";
 import type { Address, Transport } from "../../common/src";
 import { UdpTransport } from "../../common/src";
-import { type DtlsAlert, DtlsAlertError, DtlsClient, DtlsServer } from "../src";
+import {
+  type DtlsAlert,
+  DtlsAlertError,
+  DtlsClient,
+  DtlsServer,
+  DtlsVersion,
+} from "../src";
 import {
   CipherSuite,
   CurveType,
@@ -17,6 +24,7 @@ import {
   SignatureAlgorithm,
   signatures,
 } from "../src/cipher/const";
+import { createCipher } from "../src/cipher/create";
 import { SessionType } from "../src/cipher/suites/abstract";
 import {
   type CertificateNameAttribute,
@@ -25,6 +33,8 @@ import {
 import { CipherContext } from "../src/context/cipher";
 import { DtlsContext } from "../src/context/dtls";
 import { TransportContext } from "../src/context/transport";
+import type { Dtls13Connection } from "../src/engine/v1_3/connection";
+import { DTLS13_REASSEMBLER_OPTIONS } from "../src/engine/v1_3/types";
 import { HandshakeType } from "../src/handshake/const";
 import { EllipticCurves } from "../src/handshake/extensions/ellipticCurves";
 import { Signature } from "../src/handshake/extensions/signature";
@@ -37,10 +47,22 @@ import { createPlaintext } from "../src/record/builder";
 import { ContentType } from "../src/record/const";
 import { FragmentedHandshake } from "../src/record/message/fragment";
 import { DtlsPlaintext } from "../src/record/message/plaintext";
-import type { HandshakeReassembler } from "../src/record/message/reassembler";
+import { HandshakeReassembler } from "../src/record/message/reassembler";
 import { parsePacket } from "../src/record/receive";
-import type { Options } from "../src/socket";
-import { certPem, ecdsaP256CertPem, ecdsaP256KeyPem, keyPem } from "./fixture";
+import {
+  encryptRecord,
+  serializePlaintextRecord,
+} from "../src/record/v1_3/record";
+import type { DtlsSocket, Options } from "../src/socket";
+import {
+  certPem,
+  collectOpensslOutput,
+  ecdsaP256CertPem,
+  ecdsaP256KeyPem,
+  keyPem,
+  spawnOpensslDtls12Server,
+  writeOpensslPemFiles,
+} from "./fixture";
 
 /**Transport that records every sent datagram instead of using a real socket */
 export class RecordingTransport implements Transport {
@@ -77,9 +99,26 @@ export const createEcdsaDtlsServer = async (options: Partial<Options> = {}) => {
   return { server, transport, certPem };
 };
 
+/**
+ * DtlsServer (no socket) with the fixture RSA or ECDSA P-256 certificate, for
+ * tests that call the ClientHello negotiation directly.
+ */
+export const createDtls12ServerWithKey = (
+  type: "ec" | "rsa",
+  options: Partial<Options> = {},
+) =>
+  new DtlsServer({
+    transport: new RecordingTransport(),
+    ...certificateOptions(type),
+    ...options,
+  });
+
 /** DTLS 1.2 ClientHello (ECDSA / P-256) with extra extensions appended. */
 export const createDtls12ClientHello = (
   extraExtensions: { type: number; data: Buffer }[] = [],
+  cipherSuites: number[] = [
+    CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195,
+  ],
 ) => {
   const curves = EllipticCurves.createEmpty();
   curves.data = [NamedCurveAlgorithm.secp256r1_23];
@@ -90,7 +129,7 @@ export const createDtls12ClientHello = (
     { gmt_unix_time: 0, random_bytes: Buffer.alloc(28, 1) },
     Buffer.alloc(0),
     Buffer.alloc(0),
-    [CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195],
+    cipherSuites,
     [0],
     [curves.extension, signature.extension, ...extraExtensions],
   );
@@ -192,6 +231,16 @@ export const createPartialFragment = (
     Buffer.alloc(1),
   );
 };
+
+/**
+ * HandshakeReassembler with the options of the DTLS 1.3 engine
+ * (`DTLS13_REASSEMBLER_OPTIONS`) on a test clock.
+ */
+export const createDtls13Reassembler = (clock = { now: 0 }) =>
+  new HandshakeReassembler({
+    ...DTLS13_REASSEMBLER_OPTIONS,
+    now: () => clock.now,
+  });
 
 /** Add every fragment to `reassembler` and return each add() result. */
 export const addAllFragments = (
@@ -874,6 +923,36 @@ export const hugeCertificateOptions = () => {
   };
 };
 
+/**
+ * Self-signed ECDSA P-256 certificate of about `bytes` DER bytes (padded with
+ * Organization attributes), standing in for a large chain such as three
+ * ML-DSA-65 certificates (~16 KB).
+ */
+export const certificateOptionsOfSize = (bytes: number) => {
+  const { publicKey, privateKey } = createCertificateKeyPair("ec");
+  const notBefore = new Date();
+  const attribute = (i: number) =>
+    ["O", `werift-large-chain-${i}-${"x".repeat(40)}`] as const;
+  const cert = createSelfSignedCertificatePem({
+    publicKey,
+    privateKey,
+    signatureAlgorithm: "ecdsa-sha256",
+    name: Array.from({ length: Math.ceil(bytes / 75) }, (_, i) =>
+      attribute(i),
+    ) as [CertificateNameAttribute, string][],
+    notBefore,
+    notAfter: new Date(notBefore.getTime() + 24 * 60 * 60 * 1000),
+  });
+  return {
+    cert,
+    key: privateKey.export({ type: "pkcs8", format: "pem" }) as string,
+    signatureHash: {
+      hash: HashAlgorithm.sha256_4,
+      signature: SignatureAlgorithm.ecdsa_3,
+    },
+  };
+};
+
 /** Deterministic loss pattern: drops about `rate` of the datagrams (seeded LCG). */
 export const seededLoss = (rate: number, seed: number) => {
   let state = seed >>> 0 || 1;
@@ -967,4 +1046,329 @@ export const captureServerFlight4 = (
       capturing = false;
     },
   };
+};
+
+/** The DTLS 1.3 engine of a DtlsClient / DtlsServer (undefined before / after 1.3). */
+export const dtls13Engine = (side: DtlsClient | DtlsServer) =>
+  (side as unknown as { engine13: Dtls13Connection }).engine13;
+
+/**
+ * DTLS 1.3 DtlsClient / DtlsServer over {@link PairedTransport}, connected,
+ * with {@link observeDtlsPair} watching errors and data from the start.
+ */
+export const connectDtls13PairedPair = async (
+  options: Partial<Options> = {},
+) => {
+  const dtls13 = {
+    protocolVersions: [DtlsVersion.V1_3],
+    addressValidation: "none" as const,
+    ...options,
+  };
+  const pair = createDtlsPair({ client: dtls13, server: dtls13 });
+  const seen = observeDtlsPair(pair);
+  await connectDtlsPair(pair);
+  // onConnect fires before the final Finished is ACKed: let that ACK go out
+  await settlePairedTransport();
+  return { ...pair, seen };
+};
+
+/**
+ * A partial fragment (`[start, end)` of a `length`-byte message) whose
+ * message_seq is `seqAhead` past the next one `receiver` expects.
+ */
+export const futureHandshakeFragment = (
+  receiver: DtlsClient | DtlsServer,
+  { seqAhead = 3, length = 600, start = 0, end = 200, msg_type = 4 } = {},
+) => {
+  const message_seq = dtls13Engine(receiver).nextReceiveSeq + seqAhead;
+  const body = Buffer.alloc(length, 0x5a);
+  return sliceHandshake(
+    new FragmentedHandshake(msg_type, length, message_seq, 0, length, body),
+    start,
+    end,
+  );
+};
+
+/**
+ * One handshake fragment as an epoch ≥ 2 record encrypted with `sender`'s
+ * current write keys (a fresh record number each call, as a retransmission).
+ */
+export const encryptedHandshakeRecord = (
+  sender: DtlsClient | DtlsServer,
+  fragment: FragmentedHandshake,
+) => {
+  const engine = dtls13Engine(sender);
+  const epoch = engine.epochs.get(engine.writeEpoch);
+  if (!epoch?.writeKeys) throw new Error("no DTLS 1.3 write keys");
+  return encryptRecord(fragment.serialize(), ContentType.handshake, epoch);
+};
+
+/**
+ * One epoch ≥ 2 handshake record of `sender` carrying `fragments` (several
+ * handshake fragments in one record), with its record number, so a test can
+ * resend the very same record (same bytes, same record number).
+ */
+export const encryptedHandshakeRecordWithNumber = (
+  sender: DtlsClient | DtlsServer,
+  fragments: readonly FragmentedHandshake[],
+) => {
+  const engine = dtls13Engine(sender);
+  const epoch = engine.epochs.get(engine.writeEpoch);
+  if (!epoch?.writeKeys) throw new Error("no DTLS 1.3 write keys");
+  const sequenceNumber = epoch.writeSequence;
+  const record = encryptRecord(
+    Buffer.concat(fragments.map((f) => f.serialize())),
+    ContentType.handshake,
+    epoch,
+  );
+  return { record, epoch: epoch.epoch, sequenceNumber };
+};
+
+/** Let the PairedTransport deliveries and the handlers they trigger run. */
+export const settlePairedTransport = async (rounds = 20) => {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
+
+/** Send `data` both ways over a connected pair and wait until both sides got it. */
+export const echoBothWays = async (
+  pair: ReturnType<typeof createDtlsPair>,
+  seen: ReturnType<typeof observeDtlsPair>,
+  data = Buffer.from("ping"),
+) => {
+  const clientReceived = seen.clientData.length;
+  const serverReceived = seen.serverData.length;
+  await pair.client.send(data);
+  await pair.server.send(data);
+  await waitUntil(
+    () =>
+      seen.serverData.length > serverReceived &&
+      seen.clientData.length > clientReceived,
+  );
+  return {
+    server: seen.serverData.at(-1),
+    client: seen.clientData.at(-1),
+  };
+};
+
+/**
+ * {@link PairedTransport.impair} for DTLS 1.3 paths: every epoch-0 handshake
+ * record is re-cut into fragments of `sizes[n % sizes.length]` bytes (`n`
+ * counts the datagrams, so each retransmission is cut at other boundaries),
+ * one record per datagram with the original record number (epoch 0 has no
+ * replay window); the first partial fragment of each message arrives
+ * `burst` extra times, ahead of the rest of the message. `lose()` drops
+ * whole datagrams first; ciphertext records pass unchanged.
+ */
+export const createDuplicateBurstImpairment = ({
+  sizes,
+  burst,
+  lose = () => false,
+}: {
+  sizes: readonly number[];
+  burst: number;
+  lose?: () => boolean;
+}) => {
+  const burstMessages = new Set<string>();
+  const counts = { bursts: 0, refragmented: 0 };
+  let n = 0;
+  const impair = (data: Buffer): Buffer[] => {
+    const size = sizes[n++ % sizes.length]!;
+    if (lose()) return [];
+    const out: Buffer[] = [];
+    let offset = 0;
+    // DTLSPlaintext records (13-byte header) precede the unified-header ciphertext
+    while (offset + 13 <= data.length && (data[offset]! & 0xe0) !== 0x20) {
+      const end = offset + 13 + data.readUInt16BE(offset + 11);
+      const type = data[offset];
+      const epoch = data.readUInt16BE(offset + 3);
+      const sequenceNumber = data.readUIntBE(offset + 5, 6);
+      const body = data.subarray(offset + 13, end);
+      if (type !== ContentType.handshake || epoch !== 0) {
+        out.push(Buffer.from(data.subarray(offset, end)));
+        offset = end;
+        continue;
+      }
+      offset = end;
+      for (let at = 0; at + 12 <= body.length; ) {
+        const hs = FragmentedHandshake.deSerialize(body.subarray(at));
+        at += 12 + hs.fragment_length;
+        for (let start = 0; start < hs.fragment_length; start += size) {
+          const length = Math.min(size, hs.fragment_length - start);
+          const piece = new FragmentedHandshake(
+            hs.msg_type,
+            hs.length,
+            hs.message_seq,
+            hs.fragment_offset + start,
+            length,
+            hs.fragment.subarray(start, start + length),
+          );
+          const record = serializePlaintextRecord(
+            ContentType.handshake,
+            0,
+            sequenceNumber,
+            piece.serialize(),
+          );
+          const key = `${hs.msg_type}:${hs.message_seq}`;
+          if (length < hs.length && !burstMessages.has(key)) {
+            burstMessages.add(key);
+            counts.bursts++;
+            for (let i = 0; i < burst; i++) out.push(Buffer.from(record));
+          }
+          out.push(record);
+        }
+        if (hs.fragment_length > size) counts.refragmented++;
+      }
+    }
+    if (offset < data.length) out.push(Buffer.from(data.subarray(offset)));
+    return out;
+  };
+  return { impair, counts };
+};
+
+/**
+ * Track the largest number of partial messages and buffered bytes any
+ * DTLS 1.3 reassembler (`addFrom`) reached while the spy is installed.
+ */
+export const trackReassemblerHighWater = () => {
+  const high = { size: 0, bufferedBytes: 0 };
+  const addFrom = HandshakeReassembler.prototype.addFrom;
+  vi.spyOn(HandshakeReassembler.prototype, "addFrom").mockImplementation(
+    function (this: HandshakeReassembler, ...args) {
+      const result = addFrom.apply(this, args);
+      high.size = Math.max(high.size, this.size);
+      high.bufferedBytes = Math.max(high.bufferedBytes, this.bufferedBytes);
+      return result;
+    },
+  );
+  return high;
+};
+
+/**
+ * Cleanups a test registers while it arranges (sockets, `openssl` processes,
+ * temporary files); `runTestCleanups` runs them in reverse order from
+ * `afterEach`.
+ */
+export type TestCleanups = (() => unknown)[];
+
+export const runTestCleanups = async (cleanups: TestCleanups) => {
+  for (const cleanup of cleanups.splice(0).reverse()) {
+    await Promise.resolve()
+      .then(cleanup)
+      .catch(() => {});
+  }
+};
+
+/** Shared Arrange: OpenSSL `-cert` / `-key` files of the fixture RSA or ECDSA P-256 certificate. */
+export const opensslPemFiles = (cleanups: TestCleanups, type: "ec" | "rsa") => {
+  if (type === "rsa") {
+    return { certFile: "./assets/cert.pem", keyFile: "./assets/key.pem" };
+  }
+  const files = writeOpensslPemFiles(ecdsaP256CertPem, ecdsaP256KeyPem);
+  cleanups.push(files.cleanup);
+  return files;
+};
+
+/** Shared Arrange: `openssl s_server -dtls1_2` with a certificate of `type` and its output collected. */
+export const arrangeOpensslDtls12Server = async (
+  cleanups: TestCleanups,
+  type: "ec" | "rsa",
+  extraArgs: string[],
+) => {
+  const server = await spawnOpensslDtls12Server(
+    extraArgs,
+    opensslPemFiles(cleanups, type),
+  );
+  cleanups.push(server.close);
+  return { ...server, output: collectOpensslOutput(server.stdout) };
+};
+
+/** Shared Arrange: a werift client with a certificate of `type`, offering SRTP, pointed at `127.0.0.1:port`. */
+export const arrangeDtls12KeyClient = async (
+  cleanups: TestCleanups,
+  type: "ec" | "rsa",
+  port: number,
+  protocolVersions: DtlsVersion[] = [DtlsVersion.V1_2],
+) => {
+  const transport = await UdpTransport.init("udp4");
+  transport.rinfo = { address: "127.0.0.1", port };
+  const client = new DtlsClient({
+    transport,
+    ...certificateOptions(type),
+    protocolVersions,
+    srtpProfiles: [0x0001],
+  });
+  cleanups.push(() => transport.close());
+  cleanups.push(() => client.close());
+  return { client, transport };
+};
+
+/** Shared Arrange: a werift server with a certificate of `type`, accepting SRTP, on a random UDP port. */
+export const arrangeDtls12KeyServer = async (
+  cleanups: TestCleanups,
+  type: "ec" | "rsa",
+  options: Partial<Options> = {},
+) => {
+  const transport = await UdpTransport.init("udp4");
+  const server = new DtlsServer({
+    transport,
+    ...certificateOptions(type),
+    srtpProfiles: [0x0001],
+    ...options,
+  });
+  cleanups.push(() => transport.close());
+  cleanups.push(() => server.close());
+  return { server, transport };
+};
+
+/** Resolve when `socket` connects, reject on its first error. */
+export const waitForDtlsConnect = (socket: DtlsSocket, timeoutMs = 12_000) =>
+  new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("DTLS connect timeout")),
+      timeoutMs,
+    );
+    socket.onConnect.subscribe(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+    socket.onError.subscribe((e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
+
+/** Resolve with the first application data `socket` receives. */
+export const nextDtlsAppData = (socket: DtlsSocket, timeoutMs = 8_000) =>
+  new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("no application data")),
+      timeoutMs,
+    );
+    socket.onData.once((data) => {
+      clearTimeout(timer);
+      resolve(data.toString());
+    });
+  });
+
+/** The `EXTRACTOR-dtls_srtp` value an `openssl` command printed (`-keymatexport`), as lower-case hex. */
+export const opensslKeyingMaterial = (output: string) =>
+  /Keying material: ([0-9A-F]+)/.exec(output)?.[1]?.toLowerCase();
+
+/**
+ * Shared Arrange: a DTLS 1.2 AEAD cipher of `suite` with its keys derived
+ * (`init`) from the given secrets, as both ends of a connection derive them.
+ */
+export const initializedDtls12Cipher = (
+  suite: number,
+  {
+    masterSecret,
+    serverRandom,
+    clientRandom,
+  }: { masterSecret: Buffer; serverRandom: Buffer; clientRandom: Buffer },
+) => {
+  const cipher = createCipher(suite);
+  cipher.init(masterSecret, serverRandom, clientRandom);
+  return cipher;
 };

@@ -33,17 +33,31 @@
             await new Promise((r) => (socket.onopen = r));
             console.log("open websocket");
 
-            const offer = await new Promise((r) => {
-              socket.onmessage = (ev) => {
-                const msg = JSON.parse(ev.data);
-                if (msg && msg.sdp) r(msg);
-              };
-            });
+            // Candidates can arrive before the offer is applied (see "Trickle ICE" in packages/webrtc/README.md).
+            let peer;
+            let remoteDescriptionSet = false;
+            const pendingCandidates = [];
+            let resolveOffer;
+            const offerReceived = new Promise((r) => (resolveOffer = r));
+            socket.onmessage = (ev) => {
+              const msg = JSON.parse(ev.data);
+              if (msg && msg.sdp) {
+                resolveOffer(msg);
+              } else if (msg && msg.candidate) {
+                console.warn("candidate", msg);
+                if (remoteDescriptionSet) {
+                  peer.addIceCandidate(msg);
+                } else {
+                  pendingCandidates.push(msg);
+                }
+              }
+            };
+            const offer = await offerReceived;
             console.log("offer", offer.sdp);
 
-            const peer = (rtc = new RTCPeerConnection({
+            peer = rtc = new RTCPeerConnection({
               iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
-            }));
+            });
             peer.onicecandidate = ({ candidate }) => {
               if (candidate) {
                 socket.send(JSON.stringify(candidate));
@@ -68,15 +82,11 @@
               .getVideoTracks()
               .forEach((track) => peer.addTrack(track, localStream));
 
-            socket.onmessage = (ev) => {
-              const msg = JSON.parse(ev.data);
-              console.warn("candidate", msg);
-              if (msg && msg.candidate) {
-                peer.addIceCandidate(msg);
-              }
-            };
-
             await peer.setRemoteDescription(offer);
+            remoteDescriptionSet = true;
+            for (const candidate of pendingCandidates.splice(0)) {
+              await peer.addIceCandidate(candidate);
+            }
             const answer = await peer.createAnswer();
             await peer.setLocalDescription(answer);
             const sdp = JSON.stringify(peer.localDescription);

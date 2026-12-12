@@ -23,13 +23,11 @@ import {
 } from "../../version";
 import { type Dtls13Host, isStaleRxGeneration } from "./host";
 import {
-  FRAGMENT_TTL_MS,
+  AUTHENTICATED_FRAGMENT_TTL_MS,
   log,
   MAX_ACK_RECORD_NUMBERS,
-  MAX_FRAGMENT_BUFFER_BYTES,
-  MAX_FRAGMENT_BUFFER_MESSAGES,
-  MAX_FRAGMENTS_PER_MESSAGE,
   MAX_HS_MESSAGE_BYTES,
+  type ReceivedHandshake,
 } from "./types";
 
 /**
@@ -121,6 +119,7 @@ export async function handleDatagramAsync(
   this.currentPeerKey = peerKey;
   this.currentPeerAddr = peerAddr;
   this.currentDatagramBytes = data.length;
+  this.currentDatagramFragmentRxBytes = 0;
   this.currentDatagramCounted = false;
   // Already-associated peer: count RX for anti-amp immediately
   const expected = this.expectedPeerKey();
@@ -131,12 +130,45 @@ export async function handleDatagramAsync(
 
   try {
     await this.processDatagramRecords(data, rxGeneration);
+    flushDuplicateHandshakeReAck(this, rxGeneration);
   } finally {
+    this.duplicateHandshakeReAckPending = false;
     this.currentPeerKey = undefined;
     this.currentPeerAddr = undefined;
     this.currentDatagramBytes = 0;
     this.currentDatagramCounted = false;
+    this.currentMessagePriorRxBytes = 0;
+    this.currentDatagramFragmentRxBytes = 0;
   }
+}
+
+/**
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram"
+ * Test: tests/pbt/reAck/reAckProperty.test.ts
+ */
+function flushDuplicateHandshakeReAck(
+  host: Dtls13Host,
+  rxGeneration: number | undefined,
+): void {
+  if (!host.duplicateHandshakeReAckPending) return;
+  host.duplicateHandshakeReAckPending = false;
+  if (host.closed || isStaleRxGeneration(host, rxGeneration)) return;
+  void sendQueuedAcks(host)
+    .then(() => completeServerHandshakeIfAcked(host))
+    .catch((e) => log("re-ACK on dup handshake failed", e));
+}
+
+async function sendQueuedAcks(host: Dtls13Host): Promise<void> {
+  let remaining = host.receivedRecordNumbers.length;
+  do {
+    const sent = await host.sendAck();
+    if (sent === 0) return;
+    remaining -= sent;
+  } while (
+    remaining > 0 &&
+    host.receivedRecordNumbers.length > 0 &&
+    !host.closed
+  );
 }
 
 /** Parse and dispatch all records in one UDP datagram. */
@@ -171,13 +203,12 @@ export async function processDatagramRecords(
         log("drop replay/too-old record", re.message);
         if (re.consumed > 0) {
           offset += re.consumed;
+          // Test: tests/pbt/reAck/reAckProperty.test.ts
           if (
             re.contentType === ContentType.handshake &&
             this.noteReplayForAck(re.epoch, re.sequenceNumber)
           ) {
-            void this.sendAck()
-              .then(() => completeServerHandshakeIfAcked(this))
-              .catch((err) => log("re-ACK after replay failed", err));
+            this.duplicateHandshakeReAckPending = true;
           }
           continue;
         }
@@ -218,6 +249,7 @@ export async function processDatagramRecords(
         if (isStaleRxGeneration(this, rxGeneration)) return;
       } else {
         const accepted = await this.onCiphertextRecordAsync(rec, rxGeneration);
+        // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record whose fragment the full buffer refused is not ACKed, and the content retransmitted in a new record is buffered once a slot frees"
         if (accepted && rec.contentType === ContentType.handshake) {
           // Finished の検証後に世代が変わっても、受理記録を残して ACK
           // を処理する。以降の record は世代チェックで配送しない。
@@ -744,23 +776,42 @@ export function handleAck(
       const acked = new Set(
         applicable.map((r) => `${r.epoch}:${r.sequenceNumber}`),
       );
+      // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a retransmitted flight uses new record numbers, and an ACK of the earlier numbers still acknowledges it"
+      const aligned =
+        this.pendingFlightRecordAliases.length ===
+          this.pendingFlightRecords.length &&
+        this.pendingFlightRecordContent.length ===
+          this.pendingFlightRecords.length;
       const keptRecs: AckRecordNumber[] = [];
       const keptBytes: Buffer[] = [];
+      const keptContent: Buffer[] = [];
+      const keptAliases: string[][] = [];
       for (let i = 0; i < this.pendingFlightRecords.length; i++) {
         const r = this.pendingFlightRecords[i];
-        if (!acked.has(`${r.epoch}:${r.sequenceNumber}`)) {
+        const keys = aligned
+          ? this.pendingFlightRecordAliases[i]
+          : [`${r.epoch}:${r.sequenceNumber}`];
+        if (!keys.some((key) => acked.has(key))) {
           keptRecs.push(r);
           keptBytes.push(this.pendingFlightRecordBytes[i]);
+          if (aligned) {
+            keptContent.push(this.pendingFlightRecordContent[i]);
+            keptAliases.push(this.pendingFlightRecordAliases[i]);
+          }
         }
       }
       this.pendingFlightRecords = keptRecs;
       this.pendingFlightRecordBytes = keptBytes;
+      this.pendingFlightRecordContent = keptContent;
+      this.pendingFlightRecordAliases = keptAliases;
     } else {
       this.pendingFlightRecords = remainingAfterAck(
         this.pendingFlightRecords,
         applicable,
       );
       this.pendingFlightRecordBytes = [];
+      this.pendingFlightRecordContent = [];
+      this.pendingFlightRecordAliases = [];
     }
     // Rebuild datagrams from remaining individual records only (selective TX)
     this.rebuildPendingFlightFromRecords();
@@ -817,7 +868,9 @@ export async function processHandshakeBytes(
   epoch: number,
 ): Promise<boolean> {
   let offset = 0;
+  // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record with two fragments, one refused by the full buffer, is not ACKed and its content retransmitted in a new record buffers both"
   let accepted = false;
+  let dropped = false;
   while (offset < raw.length) {
     const remaining = raw.length - offset;
     if (remaining === 0) break;
@@ -847,111 +900,45 @@ export async function processHandshakeBytes(
     // Epoch ≥ 2: AEAD-authenticated — always pass to the handshake state
     // machine so wrong-order / wrong-role types become unexpected_message
     // (RFC 8446), not silent drop.
-    if (epoch === 0 && !this.isAllowedHandshake(hs.msg_type, epoch)) {
+    if (
+      epoch === 0 &&
+      !this.isAllowedHandshake(hs.msg_type, epoch, hs.message_seq)
+    ) {
       log("drop disallowed epoch-0 handshake", hs.msg_type);
       continue;
     }
-    const complete = this.reassemble(hs);
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "an authenticated fragment of a processed message with a range beyond its length is fatal"
+    assertFragmentHeader(hs);
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragment of an already processed message is not buffered and is re-ACKed once per datagram"
+    if (isProcessedHandshake(this, hs)) {
+      this.duplicateHandshakeReAckPending = true;
+      accepted = true;
+      continue;
+    }
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a record with an empty fragment of a partial message is ACKed"
+    if (hs.fragment_length === 0 && hs.length > 0) {
+      accepted = true;
+      continue;
+    }
+    const { complete, buffered } = this.reassemble(hs, epoch);
+    if (!complete && !buffered) {
+      dropped = true;
+      continue;
+    }
     accepted = true;
     if (complete) {
       // Queue by message_seq for reorder safety (RFC 9147 §5.2)
       await this.enqueueHandshake(complete, epoch);
     }
   }
-  return accepted;
+  return accepted && !dropped;
 }
 
 /**
- * Epoch-0 only: restrict which handshake types may be processed without AEAD.
- * Authenticated epochs rely on `isExpectedHandshakeType` in dispatchHandshake.
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "an authenticated fragment of a processed message with a range beyond its length is fatal"
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "an epoch-0 fragment whose range goes beyond its message length is dropped without an alert"
  */
-export function isAllowedHandshake(
-  this: Dtls13Host,
-  msgType: number,
-  epoch: number,
-): boolean {
-  // Epoch 0 plaintext: only ClientHello / ServerHello (HRR) / HelloVerifyRequest
-  if (epoch === 0) {
-    if (this.role === "server") {
-      return msgType === HandshakeType.client_hello_1;
-    }
-    return (
-      msgType === HandshakeType.server_hello_2 ||
-      msgType === HandshakeType.hello_verify_request_3
-    );
-  }
-  // Authenticated epochs: defer to state machine
-  return true;
-}
-
-export async function enqueueHandshake(
-  this: Dtls13Host,
-
-  hs: FragmentedHandshake,
-  epoch: number,
-): Promise<void> {
-  // Unassociated server (no provisional/pin): a new ClientHello is a fresh
-  // cookie attempt from any source — do not treat message_seq 0 as a duplicate
-  // of a prior attacker's abandoned CH (return-routability / DoS resistance).
-  if (
-    this.role === "server" &&
-    !this.expectedPeerKey() &&
-    hs.msg_type === HandshakeType.client_hello_1 &&
-    this.hsPhase === "wait_client_hello"
-  ) {
-    if (hs.message_seq < this.nextReceiveSeq) {
-      this.nextReceiveSeq = hs.message_seq;
-      this.handshakeInbox.clear();
-    }
-  }
-  const seq = hs.message_seq;
-  if (seq < this.nextReceiveSeq) {
-    // Duplicate handshake message (flight retransmit) — re-ACK so sender advances
-    void this.sendAck()
-      .then(() => completeServerHandshakeIfAcked(this))
-      .catch((e) => log("re-ACK on dup handshake failed", e));
-    return;
-  }
-  if (seq > this.nextReceiveSeq) {
-    this.handshakeInbox.set(seq, { handshake: hs, epoch });
-    // Bound inbox size
-    if (this.handshakeInbox.size > 32) {
-      throw new Error(
-        "handshake inbox overflow (too many out-of-order messages)",
-      );
-    }
-    return;
-  }
-  // seq === nextReceiveSeq
-  await this.dispatchHandshake(hs, epoch);
-  this.nextReceiveSeq += 1;
-  // Drain consecutive queued messages using the epoch captured at enqueue
-  while (this.handshakeInbox.has(this.nextReceiveSeq)) {
-    const queued = this.handshakeInbox.get(this.nextReceiveSeq)!;
-    this.handshakeInbox.delete(this.nextReceiveSeq);
-    await this.dispatchHandshake(queued.handshake, queued.epoch);
-    this.nextReceiveSeq += 1;
-  }
-}
-
-export function evictExpiredFragments(this: Dtls13Host): void {
-  const now = Date.now();
-  for (const [key, entry] of this.fragmentBuffer) {
-    if (now - entry.createdAt > FRAGMENT_TTL_MS) {
-      // Accounting charges `total` when the entry is created (see reassemble).
-      // coveredBytes tracks filled range for diagnostics; free with total.
-      this.fragmentBufferBytes -= entry.total;
-      this.fragmentBuffer.delete(key);
-    }
-  }
-  if (this.fragmentBufferBytes < 0) this.fragmentBufferBytes = 0;
-}
-
-export function reassemble(
-  this: Dtls13Host,
-  hs: FragmentedHandshake,
-): FragmentedHandshake | null {
-  // Strict range checks on every fragment
+function assertFragmentHeader(hs: FragmentedHandshake): void {
   if (hs.length < 0 || hs.length > MAX_HS_MESSAGE_BYTES) {
     throw new Error(
       `handshake message length ${hs.length} exceeds limit ${MAX_HS_MESSAGE_BYTES}`,
@@ -969,75 +956,163 @@ export function reassemble(
       `invalid fragment range offset=${hs.fragment_offset} length=${hs.fragment_length} total=${hs.length}`,
     );
   }
+}
 
-  if (hs.fragment_length === hs.length && hs.fragment_offset === 0) {
-    return hs;
-  }
-
-  this.evictExpiredFragments();
-
-  const key = `${hs.msg_type}:${hs.message_seq}:${hs.length}`;
-  let entry = this.fragmentBuffer.get(key);
-  if (!entry) {
-    if (this.fragmentBuffer.size >= MAX_FRAGMENT_BUFFER_MESSAGES) {
-      throw new Error("fragment buffer: too many incomplete messages");
+/**
+ * Epoch-0 only: restrict which handshake types may be processed without AEAD.
+ * Authenticated epochs rely on `isExpectedHandshakeType` in dispatchHandshake.
+ */
+export function isAllowedHandshake(
+  this: Dtls13Host,
+  msgType: number,
+  epoch: number,
+  messageSeq: number,
+): boolean {
+  // Epoch 0 plaintext: only ClientHello / ServerHello (HRR) / HelloVerifyRequest,
+  // and a new one only while the hello is awaited (retransmissions still re-ACK).
+  // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a new epoch-0 ClientHello after the server flight is dropped without an alert and the handshake completes"
+  if (epoch === 0) {
+    const helloPhase =
+      this.hsPhase ===
+      (this.role === "server" ? "wait_client_hello" : "wait_server_hello");
+    if (!helloPhase && messageSeq >= this.nextReceiveSeq) return false;
+    if (this.role === "server") {
+      return msgType === HandshakeType.client_hello_1;
     }
-    if (this.fragmentBufferBytes + hs.length > MAX_FRAGMENT_BUFFER_BYTES) {
-      throw new Error("fragment buffer: total bytes exceeded");
+    return (
+      msgType === HandshakeType.server_hello_2 ||
+      msgType === HandshakeType.hello_verify_request_3
+    );
+  }
+  // Authenticated epochs: defer to state machine
+  return true;
+}
+
+/**
+ * Test: tests/handshake/tls13/fragment_reassembly.test.ts "a fragmented new ClientHello1 of an unassociated server is still reassembled"
+ */
+function isProcessedHandshake(
+  host: Dtls13Host,
+  hs: FragmentedHandshake,
+): boolean {
+  if (hs.message_seq >= host.nextReceiveSeq) return false;
+  return !isFreshClientHelloAttempt(host, hs);
+}
+
+function isFreshClientHelloAttempt(
+  host: Dtls13Host,
+  hs: FragmentedHandshake,
+): boolean {
+  return (
+    host.role === "server" &&
+    !host.expectedPeerKey() &&
+    hs.msg_type === HandshakeType.client_hello_1 &&
+    host.hsPhase === "wait_client_hello"
+  );
+}
+
+export async function enqueueHandshake(
+  this: Dtls13Host,
+
+  hs: FragmentedHandshake,
+  epoch: number,
+): Promise<void> {
+  // Unassociated server (no provisional/pin): a new ClientHello is a fresh
+  // cookie attempt from any source — do not treat message_seq 0 as a duplicate
+  // of a prior attacker's abandoned CH (return-routability / DoS resistance).
+  // The rewind is undone when that ClientHello is refused (throws), so a
+  // refused duplicate CH1 cannot strand a queued CH2 behind message_seq 0.
+  // Test: tests/handshake/tls13/pre_cookie_and_validation.test.ts "a refused duplicate ClientHello1 does not rewind message_seq past a queued ClientHello2"
+  let rewound:
+    | { nextReceiveSeq: number; inbox: [number, ReceivedHandshake][] }
+    | undefined;
+  if (isFreshClientHelloAttempt(this, hs)) {
+    if (hs.message_seq < this.nextReceiveSeq) {
+      rewound = {
+        nextReceiveSeq: this.nextReceiveSeq,
+        inbox: [...this.handshakeInbox],
+      };
+      this.nextReceiveSeq = hs.message_seq;
+      this.handshakeInbox.clear();
     }
-    entry = {
-      parts: [],
-      total: hs.length,
-      createdAt: Date.now(),
-      coveredBytes: 0,
-    };
-    this.fragmentBuffer.set(key, entry);
-    this.fragmentBufferBytes += hs.length;
   }
-
-  if (entry.parts.length >= MAX_FRAGMENTS_PER_MESSAGE) {
-    throw new Error("fragment buffer: too many fragments for one message");
+  const seq = hs.message_seq;
+  if (seq < this.nextReceiveSeq) {
+    // Duplicate handshake message (flight retransmit) — re-ACK so sender advances
+    this.duplicateHandshakeReAckPending = true;
+    return;
   }
-
-  // Reject conflicting overlaps; allow exact retransmission of same bytes
-  for (const prev of entry.parts) {
-    const a0 = prev.fragment_offset;
-    const a1 = prev.fragment_offset + prev.fragment_length;
-    const b0 = hs.fragment_offset;
-    const b1 = hs.fragment_offset + hs.fragment_length;
-    const overlapStart = Math.max(a0, b0);
-    const overlapEnd = Math.min(a1, b1);
-    if (overlapStart < overlapEnd) {
-      for (let i = overlapStart; i < overlapEnd; i++) {
-        const prevByte = prev.fragment[i - a0];
-        const newByte = hs.fragment[i - b0];
-        if (prevByte !== newByte) {
-          throw new Error("overlapping fragment with conflicting data");
-        }
-      }
+  if (seq > this.nextReceiveSeq) {
+    this.handshakeInbox.set(seq, { handshake: hs, epoch });
+    // Bound inbox size
+    if (this.handshakeInbox.size > 32) {
+      throw new Error(
+        "handshake inbox overflow (too many out-of-order messages)",
+      );
     }
+    return;
   }
-
-  entry.parts.push(hs);
-
-  // Coverage check + keep coveredBytes in sync for diagnostics / accounting
-  const covered = new Uint8Array(entry.total);
-  let coveredCount = 0;
-  for (const p of entry.parts) {
-    for (let i = 0; i < p.fragment_length; i++) {
-      const idx = p.fragment_offset + i;
-      if (!covered[idx]) {
-        covered[idx] = 1;
-        coveredCount++;
-      }
+  // seq === nextReceiveSeq
+  try {
+    await this.dispatchHandshake(hs, epoch);
+  } catch (e) {
+    if (rewound) {
+      this.nextReceiveSeq = rewound.nextReceiveSeq;
+      this.handshakeInbox.clear();
+      for (const [s, queued] of rewound.inbox)
+        this.handshakeInbox.set(s, queued);
     }
+    throw e;
   }
-  entry.coveredBytes = coveredCount;
-  if (coveredCount < entry.total) return null;
+  this.nextReceiveSeq += 1;
+  // Drain consecutive queued messages using the epoch captured at enqueue
+  while (this.handshakeInbox.has(this.nextReceiveSeq)) {
+    const queued = this.handshakeInbox.get(this.nextReceiveSeq)!;
+    this.handshakeInbox.delete(this.nextReceiveSeq);
+    await this.dispatchHandshake(queued.handshake, queued.epoch);
+    this.nextReceiveSeq += 1;
+  }
+}
 
-  this.fragmentBuffer.delete(key);
-  // Free the reservation charged at entry creation (full message length)
-  this.fragmentBufferBytes -= entry.total;
-  if (this.fragmentBufferBytes < 0) this.fragmentBufferBytes = 0;
-  return FragmentedHandshake.assemble(entry.parts);
+export function evictExpiredFragments(this: Dtls13Host): void {
+  this.reassembler.evictExpired();
+}
+
+/** Test: tests/handshake/tls13/fragment_reassembly.test.ts */
+export function reassemble(
+  this: Dtls13Host,
+  hs: FragmentedHandshake,
+  epoch: number,
+): { complete: FragmentedHandshake | null; buffered: boolean } {
+  assertFragmentHeader(hs);
+
+  // DTLSPlaintext header (13) + handshake header (12) + fragment
+  const wireBytes = 13 + 12 + hs.fragment_length;
+  const sourceKey = this.currentPeerKey ?? "unknown";
+  const sourceScoped =
+    epoch === 0 && this.peerIdentityMode === "datagram-address";
+  const result = this.reassembler.addFrom(hs, epoch, {
+    key: sourceKey,
+    wireBytes,
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "an unassociated server reassembles same-shaped ClientHellos of two sources apart"
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "over ICE (authenticated-single-peer) the fragments of one ClientHello from two addresses are reassembled together"
+    scope: sourceScoped ? sourceKey : undefined,
+    // Test: tests/handshake/tls13/fragment_ttl.test.ts "an authenticated partial message whose missing fragment arrives after FRAGMENT_TTL_MS still completes"
+    lifetimeMs: epoch >= 1 ? AUTHENTICATED_FRAGMENT_TTL_MS : undefined,
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a new ClientHello from the same source replaces its contradicting partial ClientHello without waiting for it to expire"
+    // Test: tests/handshake/tls13/fragment_reassembly.test.ts "a spoofed contradicting fragment does not stop the source's complete ClientHello resend"
+    restartOnConflict: sourceScoped,
+  });
+  if (!result.buffered) {
+    return { complete: result.message ?? null, buffered: false };
+  }
+  this.currentDatagramFragmentRxBytes += wireBytes;
+  if (!result.message) return { complete: null, buffered: true };
+  // Fragments received in this very datagram are already part of
+  // currentDatagramBytes: count only the ones from earlier datagrams.
+  this.currentMessagePriorRxBytes = Math.max(
+    0,
+    result.sourceWireBytes - this.currentDatagramFragmentRxBytes,
+  );
+  return { complete: result.message, buffered: true };
 }

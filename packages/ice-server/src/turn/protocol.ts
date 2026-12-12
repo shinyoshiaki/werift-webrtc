@@ -17,7 +17,15 @@ import {
   methods,
 } from "../stun/const";
 import { Message, parseMessage } from "../stun/message";
-import { makeTurnIntegrityKey } from "./auth";
+import {
+  encodeNonceCookie,
+  encodePasswordAlgorithms,
+  makeLongTermKey,
+  PasswordAlgorithm,
+  parsePasswordAlgorithm,
+  parsePasswordAlgorithms,
+  supportedPasswordAlgorithmOf,
+} from "./auth";
 import {
   decodeChannelData,
   encodeChannelData,
@@ -120,6 +128,14 @@ export interface TurnServerProtocolOptions
   nonceLifetime?: number;
   maxAllocations?: number;
   getPassword?: (username: string, realm: string) => string | undefined;
+  /**
+   * Password algorithms offered in PASSWORD-ALGORITHMS, most preferred first
+   * (RFC 8489 §9.2.4). Default `[SHA256, MD5]`. An empty list turns the
+   * "Password algorithms" Security Feature off: the nonce cookie announces no
+   * feature and no PASSWORD-ALGORITHMS is sent, for clients that refuse the
+   * feature (werift-ice before 0.29.4).
+   */
+  passwordAlgorithms?: PasswordAlgorithm[];
   now?: () => number;
 }
 
@@ -130,15 +146,21 @@ type ClientEndpoint = {
   localAddress?: Address;
 };
 
+/** Key and attribute the responses to an authenticated request are signed with. */
+type ResponseIntegrity = {
+  key: Buffer;
+  mode: "sha1" | "sha256";
+};
+
 type AuthenticatedRequestContext = TurnServerClientPacket & {
-  integrityKey: Buffer;
+  integrity: ResponseIntegrity;
   message: Message;
   username: string;
 };
 
 type PendingAllocate = {
   client: ClientEndpoint;
-  integrityKey: Buffer;
+  integrity: ResponseIntegrity;
   message: Message;
 };
 
@@ -196,6 +218,9 @@ export class TurnServerProtocol {
     realm: string,
   ) => string | undefined;
   private readonly nowProvider?: () => number;
+  /** PASSWORD-ALGORITHMS value of every 401/438, when the feature is on. */
+  private readonly passwordAlgorithms?: Buffer;
+  private readonly nonceCookie: string;
   private readonly allocations = new Map<string, TurnAllocation>();
   private readonly allocationIdByClientId = new Map<string, string>();
   private readonly allocationIdByRelayId = new Map<string, string>();
@@ -215,6 +240,22 @@ export class TurnServerProtocol {
     this.maxAllocations = options.maxAllocations ?? DEFAULT_MAX_ALLOCATIONS;
     this.getPassword = options.getPassword ?? (() => undefined);
     this.nowProvider = options.now;
+    const passwordAlgorithms = options.passwordAlgorithms ?? [
+      PasswordAlgorithm.SHA256,
+      PasswordAlgorithm.MD5,
+    ];
+    if (passwordAlgorithms.length > 0) {
+      this.passwordAlgorithms = encodePasswordAlgorithms(
+        passwordAlgorithms.map((algorithm) => ({
+          algorithm,
+          parameters: Buffer.alloc(0),
+        })),
+      );
+    }
+    this.nonceCookie = encodeNonceCookie({
+      passwordAlgorithms: this.passwordAlgorithms !== undefined,
+      usernameAnonymity: false,
+    });
     this.bindingProtocol = new StunServerProtocol({
       software: this.software,
       fingerprint: this.fingerprint,
@@ -331,7 +372,7 @@ export class TurnServerProtocol {
         ["XOR-MAPPED-ADDRESS", allocation.mappedAddress],
         ["LIFETIME", allocation.lifetime],
       ],
-      pending.integrityKey,
+      pending.integrity,
     );
     actions.push(this.sendClient(pending.client, response.bytes));
     return this.finalizeActions(actions, now);
@@ -358,7 +399,7 @@ export class TurnServerProtocol {
       input.errorCode ?? 508,
       input.reason ?? "Insufficient Capacity",
       [],
-      pending.integrityKey,
+      pending.integrity,
     );
     actions.push(this.sendClient(pending.client, response.bytes));
     return this.finalizeActions(actions, now);
@@ -537,7 +578,7 @@ export class TurnServerProtocol {
       return [
         this.sendClient(
           auth,
-          this.errorResponse(message, 400, "Bad Request", [], auth.integrityKey)
+          this.errorResponse(message, 400, "Bad Request", [], auth.integrity)
             .bytes,
         ),
       ];
@@ -552,7 +593,7 @@ export class TurnServerProtocol {
             442,
             "Unsupported Transport Protocol",
             [],
-            auth.integrityKey,
+            auth.integrity,
           ).bytes,
         ),
       ];
@@ -573,7 +614,7 @@ export class TurnServerProtocol {
             440,
             "Address Family not Supported",
             [],
-            auth.integrityKey,
+            auth.integrity,
           ).bytes,
         ),
       ];
@@ -591,7 +632,7 @@ export class TurnServerProtocol {
             508,
             "Insufficient Capacity",
             [],
-            auth.integrityKey,
+            auth.integrity,
           ).bytes,
         ),
       ];
@@ -606,7 +647,7 @@ export class TurnServerProtocol {
             437,
             "Allocation Mismatch",
             [],
-            auth.integrityKey,
+            auth.integrity,
           ).bytes,
         ),
       ];
@@ -621,7 +662,7 @@ export class TurnServerProtocol {
             486,
             "Allocation Quota Reached",
             [],
-            auth.integrityKey,
+            auth.integrity,
           ).bytes,
         ),
       ];
@@ -638,7 +679,7 @@ export class TurnServerProtocol {
       lifetime: this.clampLifetime(message.getAttributeValue("LIFETIME")),
       pendingAllocate: {
         client: this.clientEndpoint(auth),
-        integrityKey: auth.integrityKey,
+        integrity: auth.integrity,
         message,
       },
       permissions: new Map(),
@@ -678,7 +719,7 @@ export class TurnServerProtocol {
             437,
             "Allocation Mismatch",
             [],
-            auth.integrityKey,
+            auth.integrity,
           ).bytes,
         ),
       ];
@@ -691,7 +732,7 @@ export class TurnServerProtocol {
         message,
         methods.REFRESH,
         [["LIFETIME", 0]],
-        auth.integrityKey,
+        auth.integrity,
       );
       return [this.sendClient(auth, response.bytes), ...actions];
     }
@@ -709,7 +750,7 @@ export class TurnServerProtocol {
           message,
           methods.REFRESH,
           [["LIFETIME", lifetimeSeconds]],
-          auth.integrityKey,
+          auth.integrity,
         ).bytes,
       ),
     ];
@@ -739,7 +780,7 @@ export class TurnServerProtocol {
             437,
             "Allocation Mismatch",
             [],
-            auth.integrityKey,
+            auth.integrity,
           ).bytes,
         ),
       ];
@@ -750,7 +791,7 @@ export class TurnServerProtocol {
       return [
         this.sendClient(
           auth,
-          this.errorResponse(message, 400, "Bad Request", [], auth.integrityKey)
+          this.errorResponse(message, 400, "Bad Request", [], auth.integrity)
             .bytes,
         ),
       ];
@@ -765,7 +806,7 @@ export class TurnServerProtocol {
             443,
             "Peer Address Family Mismatch",
             [],
-            auth.integrityKey,
+            auth.integrity,
           ).bytes,
         ),
       ];
@@ -779,7 +820,7 @@ export class TurnServerProtocol {
           message,
           methods.CREATE_PERMISSION,
           [],
-          auth.integrityKey,
+          auth.integrity,
         ).bytes,
       ),
     ];
@@ -805,7 +846,7 @@ export class TurnServerProtocol {
             437,
             "Allocation Mismatch",
             [],
-            auth.integrityKey,
+            auth.integrity,
           ).bytes,
         ),
       ];
@@ -817,7 +858,7 @@ export class TurnServerProtocol {
       return [
         this.sendClient(
           auth,
-          this.errorResponse(message, 400, "Bad Request", [], auth.integrityKey)
+          this.errorResponse(message, 400, "Bad Request", [], auth.integrity)
             .bytes,
         ),
       ];
@@ -827,7 +868,7 @@ export class TurnServerProtocol {
       return [
         this.sendClient(
           auth,
-          this.errorResponse(message, 400, "Bad Request", [], auth.integrityKey)
+          this.errorResponse(message, 400, "Bad Request", [], auth.integrity)
             .bytes,
         ),
       ];
@@ -842,7 +883,7 @@ export class TurnServerProtocol {
             443,
             "Peer Address Family Mismatch",
             [],
-            auth.integrityKey,
+            auth.integrity,
           ).bytes,
         ),
       ];
@@ -857,7 +898,7 @@ export class TurnServerProtocol {
       return [
         this.sendClient(
           auth,
-          this.errorResponse(message, 400, "Bad Request", [], auth.integrityKey)
+          this.errorResponse(message, 400, "Bad Request", [], auth.integrity)
             .bytes,
         ),
       ];
@@ -868,7 +909,7 @@ export class TurnServerProtocol {
       return [
         this.sendClient(
           auth,
-          this.errorResponse(message, 400, "Bad Request", [], auth.integrityKey)
+          this.errorResponse(message, 400, "Bad Request", [], auth.integrity)
             .bytes,
         ),
       ];
@@ -886,12 +927,8 @@ export class TurnServerProtocol {
     return [
       this.sendClient(
         auth,
-        this.successResponse(
-          message,
-          methods.CHANNEL_BIND,
-          [],
-          auth.integrityKey,
-        ).bytes,
+        this.successResponse(message, methods.CHANNEL_BIND, [], auth.integrity)
+          .bytes,
       ),
     ];
   }
@@ -941,6 +978,10 @@ export class TurnServerProtocol {
     ];
   }
 
+  /**
+   * The long-term credential checks of RFC 8489 §9.2.4, in its order.
+   * USERHASH (username anonymity) is not supported.
+   */
   private authenticateRequest(
     input: TurnServerClientPacket,
     message: Message,
@@ -950,70 +991,120 @@ export class TurnServerProtocol {
     | {
         response: Message;
       } {
-    const username = message.getAttributeValue("USERNAME");
-    const realm = message.getAttributeValue("REALM");
-    const nonce = message.getAttributeValue("NONCE");
-    const hasIntegrity = message.getAttributeValue("MESSAGE-INTEGRITY");
+    const username: string | undefined = message.getAttributeValue("USERNAME");
+    const realm: string | undefined = message.getAttributeValue("REALM");
+    const nonce: Buffer | undefined = message.getAttributeValue("NONCE");
+    const keys = message.attributesKeys;
 
-    if (!username || realm !== this.realm || !nonce || !hasIntegrity) {
-      return {
-        response: this.unauthorizedResponse(message, 401, "Unauthorized"),
-      };
+    if (
+      !keys.includes("MESSAGE-INTEGRITY") &&
+      !keys.includes("MESSAGE-INTEGRITY-SHA256")
+    ) {
+      return { response: this.challengeResponse(message, 401) };
+    }
+    if (!(username || keys.includes("USERHASH")) || !realm || !nonce) {
+      return { response: this.errorResponse(message, 400, "Bad Request") };
+    }
+
+    const algorithm = this.passwordAlgorithmOf(message, nonce);
+    if (algorithm === undefined) {
+      return { response: this.errorResponse(message, 400, "Bad Request") };
+    }
+
+    const password =
+      username && realm === this.realm
+        ? this.getPassword(username, this.realm)
+        : undefined;
+    if (!username || !password) {
+      return { response: this.challengeResponse(message, 401) };
+    }
+
+    const key = makeLongTermKey(algorithm, username, this.realm, password);
+    const validated = parseMessage(input.data, key);
+    if (!validated || validated.messageMethod !== method) {
+      return { response: this.challengeResponse(message, 401) };
     }
 
     const nonceState = this.nonces.get(nonce.toString("hex"));
     if (!nonceState || nonceState.expiresAt <= this.now()) {
-      return {
-        response: this.unauthorizedResponse(message, 438, "Stale Nonce"),
-      };
+      return { response: this.challengeResponse(message, 438) };
     }
 
-    const password = this.getPassword(username, this.realm);
-    if (!password) {
-      return {
-        response: this.unauthorizedResponse(message, 401, "Unauthorized"),
-      };
-    }
-
-    const integrityKey = makeTurnIntegrityKey(username, this.realm, password);
-    const validated = parseMessage(input.data, integrityKey);
-    if (!validated || validated.messageMethod !== method) {
-      return {
-        response: this.unauthorizedResponse(message, 401, "Unauthorized"),
-      };
-    }
-
+    // Responses use MESSAGE-INTEGRITY only when the request named no password
+    // algorithm, i.e. was processed as MD5 by default.
+    const negotiated =
+      keys.includes("PASSWORD-ALGORITHM") ||
+      keys.includes("PASSWORD-ALGORITHMS");
     return {
       ...input,
-      integrityKey,
+      integrity: { key, mode: negotiated ? "sha256" : "sha1" },
       message: validated,
       username,
     };
   }
 
-  private unauthorizedResponse(
-    request: Message,
-    errorCode: number,
-    reason: string,
-  ) {
-    return this.errorResponse(request, errorCode, reason, [
+  /**
+   * The password algorithm a request is authenticated with, or undefined for
+   * a 400 (RFC 8489 §9.2.4): without PASSWORD-ALGORITHM(S) it is MD5;
+   * otherwise both must be present, PASSWORD-ALGORITHMS must be the value
+   * this server sends and PASSWORD-ALGORITHM one of its entries.
+   */
+  private passwordAlgorithmOf(
+    message: Message,
+    nonce: Buffer,
+  ): PasswordAlgorithm | undefined {
+    const offered = this.passwordAlgorithms;
+    const announced =
+      offered !== undefined &&
+      nonce.toString("latin1").startsWith(this.nonceCookie);
+    const echoed: Buffer | undefined = message.getAttributeValue(
+      "PASSWORD-ALGORITHMS",
+    );
+    const selected: Buffer | undefined =
+      message.getAttributeValue("PASSWORD-ALGORITHM");
+    if (!announced || (echoed === undefined && selected === undefined)) {
+      return PasswordAlgorithm.MD5;
+    }
+    if (echoed === undefined || selected === undefined) return undefined;
+    if (!echoed.equals(offered)) return undefined;
+    const entry = parsePasswordAlgorithm(selected);
+    if (!entry) return undefined;
+    const algorithm = supportedPasswordAlgorithmOf(entry);
+    const listed = parsePasswordAlgorithms(offered)?.some(
+      (candidate) => candidate.algorithm === entry.algorithm,
+    );
+    return listed ? algorithm : undefined;
+  }
+
+  /** 401 / 438 with REALM, a new NONCE and PASSWORD-ALGORITHMS (RFC 8489 §9.2.4). */
+  private challengeResponse(request: Message, errorCode: 401 | 438) {
+    const attributes: AttributePair[] = [
       ["REALM", this.realm],
       ["NONCE", this.issueNonce()],
-    ]);
+    ];
+    if (this.passwordAlgorithms) {
+      attributes.push(["PASSWORD-ALGORITHMS", this.passwordAlgorithms]);
+    }
+    return this.errorResponse(
+      request,
+      errorCode,
+      errorCode === 401 ? "Unauthorized" : "Stale Nonce",
+      attributes,
+    );
   }
 
   private successResponse(
     request: Message,
     method: methods,
     attributes: AttributePair[] = [],
-    integrityKey?: Buffer,
+    integrity?: ResponseIntegrity,
   ) {
     const response = new Message(
       method,
       classes.RESPONSE,
       request.transactionId,
     );
-    this.addResponseAttributes(response, request, attributes, integrityKey);
+    this.addResponseAttributes(response, request, attributes, integrity);
     return response;
   }
 
@@ -1022,7 +1113,7 @@ export class TurnServerProtocol {
     errorCode: number,
     reason: string,
     attributes: AttributePair[] = [],
-    integrityKey?: Buffer,
+    integrity?: ResponseIntegrity,
   ) {
     const response = new Message(
       request.messageMethod,
@@ -1030,7 +1121,7 @@ export class TurnServerProtocol {
       request.transactionId,
     );
     response.setAttribute("ERROR-CODE", [errorCode, reason]);
-    this.addResponseAttributes(response, request, attributes, integrityKey);
+    this.addResponseAttributes(response, request, attributes, integrity);
     return response;
   }
 
@@ -1038,7 +1129,7 @@ export class TurnServerProtocol {
     response: Message,
     request: Message,
     attributes: AttributePair[],
-    integrityKey?: Buffer,
+    integrity?: ResponseIntegrity,
   ) {
     for (const [key, value] of attributes) {
       response.setAttribute(key, value);
@@ -1048,8 +1139,8 @@ export class TurnServerProtocol {
       response.setAttribute("SOFTWARE", this.software);
     }
 
-    if (integrityKey) {
-      response.addMessageIntegrity(integrityKey);
+    if (integrity) {
+      response.addIntegrity(integrity.key, integrity.mode);
     }
 
     if (this.shouldAddFingerprint(request)) {
@@ -1072,7 +1163,9 @@ export class TurnServerProtocol {
     // NONCE is text (RFC 5389 §15.8). Raw random bytes can hold a NUL, and
     // Firefox (nICEr) then drops the whole 401 / 438 response; over TCP / TLS
     // nothing retransmits the request, so the allocation fails.
-    const value = Buffer.from(randomBytes(16).toString("hex"));
+    const value = Buffer.from(
+      this.nonceCookie + randomBytes(16).toString("hex"),
+    );
     this.nonces.set(value.toString("hex"), {
       value,
       expiresAt: this.now() + this.nonceLifetime * 1000,

@@ -146,11 +146,31 @@ an error response): called with the URLs naming it.
 
 ### gather()
 
-> **gather**(): `Promise`\<`void`\>
+> **gather**(`__namedParameters?`): `Promise`\<`void`\>
+
+Gather the current generation's candidates once. `until: "complete"`
+(default) waits for the TURN allocations and the representative
+server-reflexive queries; `until: "start"` resolves once the gathering
+started and never rejects.
+
+#### Parameters
+
+##### \_\_namedParameters?
+
+###### until?
+
+[`GatherUntil`](../type-aliases/GatherUntil.md) = `"complete"`
 
 #### Returns
 
 `Promise`\<`void`\>
+
+#### See
+
+ - tests/transport/iceGatheringCompletion.test.ts "gather() until start resolves once the gathering started and never rejects"
+ - tests/transport/iceGatheringCompletion.test.ts "gather() until complete joins a gathering a start call began"
+ - tests/transport/iceGatheringCompletion.test.ts "gather() until complete rejects when the gathering it starts fails"
+ - tests/transport/iceGatheringCompletion.test.ts "gather() on a gathering that already ended resolves at once"
 
 ***
 

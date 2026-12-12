@@ -42,7 +42,7 @@ export interface InstallPolyfillOptions {
    * JSEP transceiver pairing, …). An option given here wins over it, and a
    * configuration passed to the constructor wins over both; to go back to
    * werift's own behavior give the compatibility options one by one (for
-   * example `certificateScope: "process"`) or `compatibility` with another
+   * example `transceiverPairing: "byKind"`) or `compatibility` with another
    * value.
    */
   peerConnectionConfig?: RTCPeerConnectionConfig;
