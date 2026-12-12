@@ -14,6 +14,7 @@ import {
   SignatureAlgorithm,
   type SignatureHash,
 } from "./const";
+import { Dtls12CipherSuiteSignature } from "./dtls12Suites";
 
 // `error.reason` of an empty peer Certificate, with or without a verifier.
 // Test: tests/e2e/self12_peer_auth_signature.test.ts "a client without a certificate answers a CertificateRequest with an empty Certificate; the server fails it with handshake_failure (verifier: %s)"
@@ -160,14 +161,9 @@ function verifySignature12(args: {
   }
 }
 
+// Test: tests/cipher/signature12.test.ts "verifies a ServerKeyExchange signed for the ChaCha20-Poly1305 suite %s"
 function signatureAlgorithmForSuite(cipherSuite: number): number | undefined {
-  switch (cipherSuite) {
-    case CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195:
-      return SignatureAlgorithm.ecdsa_3;
-    case CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199:
-      return SignatureAlgorithm.rsa_1;
-  }
-  return undefined;
+  return Dtls12CipherSuiteSignature[cipherSuite];
 }
 
 // Test: tests/cipher/signature12.test.ts "serverEcdhParamsBytes returns the received ServerECDHParams bytes and rejects a truncated or non-named-curve body"

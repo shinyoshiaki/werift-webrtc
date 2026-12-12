@@ -311,7 +311,7 @@ The core WebRTC transport, browser-compatible API, and media-packet stack are im
 ### Towards 2.0
 
 - [ ] Simulcast send support
-- [ ] Additional cipher suites
+- [ ] Additional cipher suites (DTLS 1.2 AES-128-GCM and ChaCha20-Poly1305 and DTLS 1.3 `TLS_AES_128_GCM_SHA256` are supported)
 - [ ] Richer WebRTC statistics coverage
 
 ## Protocol coverage at a glance
@@ -338,6 +338,7 @@ The core WebRTC transport, browser-compatible API, and media-packet stack are im
   - [x] ICE-TCP host candidates
 - [x] DTLS
   - [x] DTLS-SRTP keying
+  - [x] DTLS 1.2 AES-128-GCM / ChaCha20-Poly1305 (RFC 7905) cipher suites
 - [x] DataChannel / SCTP
 - [x] MediaChannel
   - [x] sendonly

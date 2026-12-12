@@ -3,7 +3,7 @@
  * See packages/dtls/src/index.ts Figure 3 for the flight sequence.
  */
 import type { DtlsHandshakeCarrier } from "../../carrier/types";
-import type { Dtls13NamedGroups } from "../../cipher/const";
+import type { CipherSuites, Dtls13NamedGroups } from "../../cipher/const";
 import type { Transport } from "../../imports/common";
 import { debug } from "../../imports/common";
 import type { SrtpProfile } from "../../imports/rtp";
@@ -242,6 +242,12 @@ export interface Dtls13Options {
    * Default: `[V1_3]` only. Dual-stack association passes `[V1_3, V1_2]` etc.
    */
   offeredProtocolVersions?: readonly DtlsVersion[];
+  /**
+   * DTLS 1.2 cipher suites a dual-version first ClientHello offers after
+   * `TLS_AES_128_GCM_SHA256` (association `Options.cipherSuites`). Default:
+   * `CipherSuiteList`.
+   */
+  dtls12CipherSuites?: readonly CipherSuites[];
 }
 export type Role = "client" | "server";
 

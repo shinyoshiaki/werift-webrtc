@@ -5,6 +5,8 @@ import { mkdtemp, open, readFile, rmdir, unlink } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { Readable } from "stream";
+import { setFlagsFromString } from "v8";
+import { runInNewContext } from "vm";
 
 import type { MediaStreamTrack } from "../../src";
 import { spoolStream } from "../../src/nonstandard/userMedia/spooledFile";
@@ -467,6 +469,32 @@ describe("werift/polyfill mp4/webm stream spooling", () => {
       cleanup();
       handles.restore();
     }
+  });
+
+  test("a spooled file dropped without release closes its file handle when it is garbage collected", async () => {
+    // Arrange: GC を明示的に呼べるようにし、開いたファイルハンドルを記録するファイルシステムを用意する。
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+    const files = recordingFileSystem();
+
+    // Act: stream を一時ファイルへ書き出し、release() せずに SpooledFile を捨てる (stop() しないプレーヤーと同じ)。
+    await (async () => {
+      await spoolStream(Readable.from([a]), new AbortController().signal, {
+        fileSystem: files.fileSystem,
+      });
+    })();
+    const [handle] = files.record.handles;
+    const openBeforeGc = handle.fd >= 0;
+    // Act: GC を繰り返し、FileHandle が閉じられるまで待つ。
+    await waitUntil(() => {
+      gc();
+      return handle.fd === -1;
+    }, 3_000);
+
+    // Assert: GC 前は開いていて、GC 後は werift が明示的に閉じている
+    // (Node.js 26 は GC に閉じさせた FileHandle を uncaught exception にする)。
+    expect(openBeforeGc).toBe(true);
+    expect(handle.fd).toBe(-1);
   });
 
   test("replaceSource and failed / aborted reads close every temporary file, and the old player keeps reading its file until the switch", async () => {

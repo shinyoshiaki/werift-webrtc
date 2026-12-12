@@ -160,6 +160,29 @@ describe("signature12: verifyServerKeyExchangeSignature", () => {
     expect(alert).toBe(AlertDesc.UnsupportedCertificate);
   });
 
+  test.each([
+    ["ec", CipherSuite.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256_52393],
+    ["rsa", CipherSuite.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256_52392],
+  ] as const)(
+    "verifies a ServerKeyExchange signed for the ChaCha20-Poly1305 suite %s",
+    (type, cipherSuite) => {
+      // Arrange: 正しい鍵で署名した SKE と、鍵種別に合う ChaCha の suite
+      const args = { ...arrangeServerKeyExchange(type), cipherSuite };
+      const other = type === "ec" ? "rsa" : "ec";
+      const mismatched = arrangeServerKeyExchange(other);
+
+      // Act: 合う鍵種別と合わない鍵種別の証明書で検証する
+      const matching = alertOf(() => verifyServerKeyExchangeSignature(args));
+      const notMatching = alertOf(() =>
+        verifyServerKeyExchangeSignature({ ...mismatched, cipherSuite }),
+      );
+
+      // Assert: 合う証明書は通り、合わない証明書は unsupported_certificate になる
+      expect(matching).toBeUndefined();
+      expect(notMatching).toBe(AlertDesc.UnsupportedCertificate);
+    },
+  );
+
   test("rejects a signature algorithm that does not match the key type (illegal_parameter)", () => {
     // Arrange: ECDSA 鍵の SKE を rsa(1) として検証する
     const args = arrangeServerKeyExchange("ec");

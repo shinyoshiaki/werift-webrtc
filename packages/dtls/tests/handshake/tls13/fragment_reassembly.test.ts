@@ -320,6 +320,47 @@ describe("DTLS 1.3 fragment reassembly", () => {
     }
   });
 
+  test("a renumbered retransmission is not republished as a new flight (SPED L1 keeps the bytes its CRC ACKs name)", async () => {
+    // Arrange
+    // server からの送信をすべて落とし、server に暗号化 flight を再送待ちのまま持たせる。
+    // SPED は onFlightCreated で受け取った datagram を L1 にし、相手はその CRC32 で ACK する
+    const pair = createDtlsPair({
+      client: dtls13Options(undefined),
+      server: dtls13Options(undefined),
+    });
+    const server = dtls13Engine(pair.server);
+    pair.serverTransport.impair = () => [];
+    const connected = connectDtlsPair(pair);
+    const published: Buffer[][] = [];
+    try {
+      await waitUntil(() => server.pendingFlightRecords.length > 0);
+      server.carrier.events.onFlightCreated = (_flightId, packets) => {
+        published.push(packets.map((p) => Buffer.from(p.bytes)));
+      };
+      const before = server.pendingFlightRecordBytes.map((b) => Buffer.from(b));
+
+      // Act
+      // タイマーを待たずに 2 回再送し、その後は server からの送信を通す
+      await server.doRetransmit();
+      await server.doRetransmit();
+      const after = server.pendingFlightRecordBytes.map((b) => Buffer.from(b));
+      pair.serverTransport.impair = undefined;
+      await connected;
+
+      // Assert
+      // 再送は新しいレコード番号で保護し直されるが（バイト列が変わる）、
+      // 新しい flight としては通知しない。L1 を差し替えると CRC が毎回変わり、
+      // 相手の SPED ACK がどの L1 にも一致しなくなるため
+      expect(after).toHaveLength(before.length);
+      expect(after.every((b, i) => !b.equals(before[i]!))).toBe(true);
+      expect(published).toEqual([]);
+      expect(pair.client.isDtls13).toBe(true);
+    } finally {
+      await pair.client.close().catch(() => {});
+      await pair.server.close().catch(() => {});
+    }
+  });
+
   test("a new epoch-0 ClientHello after the server flight is dropped without an alert and the handshake completes", async () => {
     // Arrange
     // DTLS 1.3 の client / server。server が自分の flight を送った後に、

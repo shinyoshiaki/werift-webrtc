@@ -1,5 +1,9 @@
 import type { DtlsHandshakeCarrier } from "./carrier/types";
-import { CipherSuite, type Dtls13NamedGroups } from "./cipher/const";
+import {
+  CipherSuite,
+  type Dtls13NamedGroups,
+} from "./cipher/const";
+import { dtls12CipherSuites } from "./cipher/dtls12Suites";
 import {
   HandshakeVerificationError,
   SERVER_SENT_NO_CERTIFICATE,
@@ -214,6 +218,7 @@ export class DtlsClient extends DtlsSocket {
         // handshakeCarrier is DtlsInternalOptions only (not stable Public API)
         carrier: (this.options as DtlsInternalOptions).handshakeCarrier,
         offeredProtocolVersions: offered,
+        dtls12CipherSuites: this.options.cipherSuites,
       },
       SessionType.CLIENT,
     );
@@ -942,10 +947,7 @@ export class DtlsClient extends DtlsSocket {
     // Suite list: when preferring 1.2, list 1.2 suites first (cosmetic / legacy peers)
     const prefer13 = this.protocolVersions[0] === DtlsVersion.V1_3;
     const suite13 = CipherSuite.TLS_AES_128_GCM_SHA256_0x1301;
-    const suites12 = [
-      CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195,
-      CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199,
-    ];
+    const suites12 = dtls12CipherSuites(this.options.cipherSuites);
     const cipherSuites = prefer13
       ? [suite13, ...suites12]
       : [...suites12, suite13];
@@ -1086,12 +1088,11 @@ export class DtlsClient extends DtlsSocket {
         reason: "TLS 1.3 cipher suite without DTLS 1.3 selected version",
       };
     }
-    // Known 1.2 suites we negotiate (reject unknown / garbage suite codes)
-    const suite12ok =
-      sh.cipherSuite ===
-        CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195 ||
-      sh.cipherSuite ===
-        CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199;
+    // 1.2 suites this client offered (reject unknown / garbage / unoffered suite codes)
+    // Test: tests/e2e/self13_dual_fallback_ch_wire.test.ts "e2e/dual: a probing DTLS 1.2 ServerHello selecting suite %i is classified as %s"
+    const suite12ok = dtls12CipherSuites(this.options.cipherSuites).includes(
+      sh.cipherSuite,
+    );
     if (!suite12ok) {
       return {
         kind: "drop",
@@ -1263,6 +1264,7 @@ export class DtlsClient extends DtlsSocket {
         // have permanently closed it (releaseForVersionFallback).
         carrier: (this.options as DtlsInternalOptions).handshakeCarrier,
         offeredProtocolVersions: this.protocolVersions,
+        dtls12CipherSuites: this.options.cipherSuites,
       },
       SessionType.CLIENT,
     );

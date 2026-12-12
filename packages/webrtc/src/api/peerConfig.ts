@@ -3,6 +3,7 @@
 // validation `setConfiguration` applies before merging.
 
 import {
+  assertDtls12CipherSuitesOption,
   resolveMaxEarlyAppDataBytes,
   resolveMaxEarlyAppDataRecords,
 } from "../../../dtls/src/internal";
@@ -15,7 +16,11 @@ import type {
   InterfaceAddresses,
   TlsConnectionOptions,
 } from "../imports/common";
-import { type DtlsVersion, isX25519MLKEM768Supported } from "../imports/dtls";
+import {
+  type CipherSuites,
+  type DtlsVersion,
+  isX25519MLKEM768Supported,
+} from "../imports/dtls";
 import type {
   CandidatePair,
   IceFailoverOptions,
@@ -407,6 +412,27 @@ export interface PeerConfig {
      * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares other than auto without keyExchange hybrid-preferred throws from the constructor and setConfiguration (%s)"
      */
     hybridKeyShares?: DtlsHybridKeyShares;
+    /**
+     * DTLS 1.2 cipher suites in preference order (`CipherSuite` values).
+     * Default (omitted): AES-128-GCM, then ChaCha20-Poly1305
+     * (`0xC02B`, `0xC02F`, `0xCCA9`, `0xCCA8`), which browsers negotiate as
+     * AES-128-GCM. List ChaCha20-Poly1305 only, or first, to use it with a
+     * browser:
+     * - werift as DTLS client offers these suites in this order; Chromium
+     *   follows the client's order, Firefox picks from what is offered.
+     * - werift as DTLS server picks the first of these that matches its
+     *   certificate key type and that the peer offers.
+     *
+     * A peer that offers none of them fails the DTLS handshake. Entries must
+     * be distinct suites of that default list (otherwise the constructor and
+     * `setConfiguration()` throw). DTLS 1.3 is not affected. `getStats()`
+     * reports the suite in use as `dtlsCipher`. Fixed once a DTLS transport
+     * exists.
+     * @see tests/integrate/dtlsCipherSuites.test.ts "cipherSuites %s (offerer) × %s (answerer) negotiates %s and carries DataChannel and SRTP media"
+     * @see tests/integrate/dtlsCipherSuites.test.ts "an invalid cipherSuites (%j) throws a configuration TypeError"
+     * @see tests/integrate/dtlsCipherSuites.test.ts "cipherSuites cannot be changed after a DTLS transport is created"
+     */
+    cipherSuites?: readonly CipherSuites[];
     /**
      * @internal Test seam: whether this runtime supports X25519MLKEM768
      * (default `isX25519MLKEM768Supported` of the DTLS package).
@@ -1070,6 +1096,9 @@ export function clonePeerConfiguration(config: PeerConfig) {
         ? [...config.dtls.protocolVersions]
         : undefined,
       helloRetryRequest: config.dtls.helloRetryRequest,
+      cipherSuites: config.dtls.cipherSuites
+        ? [...config.dtls.cipherSuites]
+        : undefined,
     },
     warp: config.warp ? { ...config.warp } : undefined,
     certificates: [...config.certificates],
@@ -1299,6 +1328,16 @@ export function mergePeerConfiguration(
         `dtls.keyExchange must be one of ${DtlsKeyExchangeModes.join(", ")}`,
       );
     }
+    // Test: tests/integrate/dtlsCipherSuites.test.ts "an invalid cipherSuites (%j) throws a configuration TypeError"
+    if (requestedDtls.cipherSuites !== undefined) {
+      try {
+        assertDtls12CipherSuitesOption(
+          requestedDtls.cipherSuites as readonly number[],
+        );
+      } catch (error) {
+        throw createWebRtcTypeError(`dtls.${(error as Error).message}`);
+      }
+    }
     // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "an invalid hybridKeyShares (%s) throws a configuration TypeError"
     if (
       requestedDtls.hybridKeyShares !== undefined &&
@@ -1413,6 +1452,15 @@ export function mergePeerConfiguration(
     ) {
       throw new Error(
         "dtls.hybridKeyShares cannot be changed after a DTLS transport is created",
+      );
+    }
+    // Test: tests/integrate/dtlsCipherSuites.test.ts "cipherSuites cannot be changed after a DTLS transport is created"
+    if (
+      String(nextDtls.cipherSuites ?? "default") !==
+      String(config.dtls.cipherSuites ?? "default")
+    ) {
+      throw new Error(
+        "dtls.cipherSuites cannot be changed after a DTLS transport is created",
       );
     }
     if ("sped" in normalizedConfig && normalizedConfig.sped !== config.sped) {
