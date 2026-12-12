@@ -7,11 +7,13 @@ import {
 } from "./alert";
 import type { DtlsHandshakeCarrier } from "./carrier/types";
 import {
+  type CipherSuites,
   type Dtls13NamedGroups,
   NamedCurveAlgorithmList,
   type SignatureHash,
   signatures,
 } from "./cipher/const";
+import { assertDtls12CipherSuitesOption } from "./cipher/dtls12Suites";
 import { exportKeyingMaterial } from "./cipher/prf";
 import { HandshakeVerificationError } from "./cipher/signature12";
 import { SessionType, type SessionTypes } from "./cipher/suites/abstract";
@@ -226,6 +228,7 @@ export class DtlsSocket {
       this.protocolVersions,
       (this.options as DtlsInternalOptions).isX25519MLKEM768Supported,
     );
+    assertDtls12CipherSuitesOption(this.options.cipherSuites);
     // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "DTLS 1.2 rejects an invalid %s (%s) in the constructor"
     this.maxLegacy12EarlyRecords = resolveMaxEarlyAppDataRecords(
       this.options.maxEarlyAppDataRecords,
@@ -2354,6 +2357,24 @@ export interface Options {
    * @see tests/e2e/self13_hybrid.test.ts "keyShareGroups without DTLS 1.3 in protocolVersions throws in the constructor"
    */
   keyShareGroups?: readonly Dtls13NamedGroups[];
+  /**
+   * DTLS 1.2 cipher suites in preference order. Default `CipherSuiteList`:
+   * AES-128-GCM, then ChaCha20-Poly1305
+   * (`0xC02B`, `0xC02F`, `0xCCA9`, `0xCCA8`). Entries must be distinct
+   * suites of that list, otherwise the constructor throws.
+   *
+   * - Client: the ClientHello offers these suites in this order (after
+   *   `TLS_AES_128_GCM_SHA256` in a dual-version ClientHello), and a
+   *   ServerHello selecting another suite fails with illegal_parameter.
+   * - Server: picks the first of these that authenticates with its
+   *   certificate's key type and that the client offers; the client's order
+   *   is not consulted. No match fails the handshake.
+   *
+   * DTLS 1.3 ignores it (its only suite is `TLS_AES_128_GCM_SHA256`).
+   * @see tests/e2e/self12_cipher_suites.test.ts "cipherSuites %s × %s negotiates %s"
+   * @see tests/handshake/server_cipher_suite.test.ts "cipherSuites %j is rejected in the constructor"
+   */
+  cipherSuites?: readonly CipherSuites[];
   /**
    * Max UDP payload (bytes) of a handshake datagram (default 1200, capped to
    * 65507). DTLS 1.2: an integer of at least 60, else the constructor throws;

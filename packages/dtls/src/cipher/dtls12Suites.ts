@@ -25,15 +25,51 @@ export const Dtls12CipherSuiteSignature: Readonly<
 });
 
 /**
- * The DTLS 1.2 server's preference for a certificate key type: AES-128-GCM,
- * then ChaCha20-Poly1305. The server picks the first of these the client
- * offers and ignores the client's order.
+ * The DTLS 1.2 cipher suites of an association in preference order:
+ * `Options.cipherSuites`, or {@link CipherSuiteList} (AES-128-GCM, then
+ * ChaCha20-Poly1305) when it is omitted. A client offers them in this order.
+ */
+export const dtls12CipherSuites = (
+  configured: readonly CipherSuites[] | undefined,
+): readonly CipherSuites[] => configured ?? CipherSuiteList;
+
+/**
+ * Constructor check of `Options.cipherSuites`: a non-empty list of distinct
+ * DTLS 1.2 suites of {@link CipherSuiteList}.
+ * @see tests/handshake/server_cipher_suite.test.ts "cipherSuites %j is rejected in the constructor"
+ */
+export function assertDtls12CipherSuitesOption(
+  configured: readonly number[] | undefined,
+): void {
+  if (configured === undefined) return;
+  if (!Array.isArray(configured) || configured.length === 0) {
+    throw new TypeError("cipherSuites must be a non-empty array");
+  }
+  for (const [i, suite] of configured.entries()) {
+    if (!(CipherSuiteList as readonly number[]).includes(suite)) {
+      throw new TypeError(
+        `cipherSuites[${i}] (${suite}) is not a supported DTLS 1.2 cipher suite`,
+      );
+    }
+    if (configured.indexOf(suite) !== i) {
+      throw new TypeError(`cipherSuites[${i}] (${suite}) is a duplicate`);
+    }
+  }
+}
+
+/**
+ * The DTLS 1.2 server's preference for a certificate key type: the suites of
+ * `configured` (default AES-128-GCM, then ChaCha20-Poly1305) that
+ * authenticate with that key type, in that order. The server picks the first
+ * of these the client offers and ignores the client's order.
  */
 // Test: tests/handshake/server_cipher_suite.test.ts "a %s certificate offered %s selects %s"
+// Test: tests/handshake/server_cipher_suite.test.ts "a %s certificate with cipherSuites %s offered %s selects %s"
 export const dtls12ServerCipherSuitePreference = (
   signature: SignatureAlgorithms | undefined,
+  configured?: readonly CipherSuites[],
 ): CipherSuites[] =>
-  CipherSuiteList.filter(
+  dtls12CipherSuites(configured).filter(
     (suite) =>
       signature !== undefined &&
       Dtls12CipherSuiteSignature[suite] === signature,

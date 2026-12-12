@@ -8,6 +8,14 @@
 
 ## Properties
 
+### cipherSuites?
+
+> `optional` **cipherSuites?**: readonly [`CipherSuites`](../type-aliases/CipherSuites.md)[]
+
+PeerConfig.dtls.cipherSuites (DTLS 1.2 cipher suites in preference order).
+
+***
+
 ### debug?
 
 > `optional` **debug?**: `Partial`\<\{ `disableRecvRetransmit`: `boolean`; `disableSendNack`: `boolean`; `inboundPacketLoss`: `number`; `outboundPacketLoss`: `number`; `receiverReportDelay`: `number`; \}\>

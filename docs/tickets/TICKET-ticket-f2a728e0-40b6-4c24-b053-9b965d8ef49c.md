@@ -90,7 +90,7 @@
   - 動作の変化: **今まで接続できていた組み合わせの交渉結果は変わらない**。AES-GCM を提示する client には、今までどおり同じ AES-GCM を選ぶ。変わるのは、今まで `negotiation failed` で失敗していた「鍵種別に合う ChaCha は提示し、AES-GCM は提示しない client」だけで、それが接続できるようになる。
   - 呼び出し経路: DTLS 1.2 の server（1.2 専用、および dual server が 1.2 を選んだ場合）はどちらも `server.ts:441` の `commitClientHelloToAssociation` → `validateAndNegotiateClientHello` を通るので、変更はこの 1 か所で済む。DTLS 1.3 の engine の suite 検査（`engine/v1_3/flight/server/flight4.ts:143`、`0x1301` の有無）は変えない。
   - server が ChaCha を選んだ後の処理は suite に依存しない: ServerKeyExchange の署名は証明書の鍵で作り、鍵は `flight6.ts:357` の `createCipher(cipher.cipherSuite)` で作る。`createCipher` に ChaCha の case があれば足りる。
-- 公開オプション（suite の順序・制限）は**足さない**。必要が出たら別チケットにする。
+- ~~公開オプション（suite の順序・制限）は**足さない**。必要が出たら別チケットにする。~~ → **追加要件（11 章）で足した**: ブラウザと ChaCha20-Poly1305 で通信するには werift 側で suite を絞るしかないため、`Options.cipherSuites`（`werift-dtls`）と `PeerConfig.dtls.cipherSuites`（`werift`）を追加した。省略時の動作（上記の提示順と server の優先順位）は変えていない。
 
 #### server の方針の検討（未確定事項 1 の解消）
 
@@ -169,6 +169,8 @@
 - `packages/webrtc`: 既存の DTLS 1.2 の `getStats()` のテスト（`tests/transport/dtls.test.ts` など）に、werift 同士の DTLS 1.2 で `dtlsCipher` が `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` のままであることを足す（未固定なら）。
 - ブラウザ E2E: `npm run e2e`（Chrome、DTLS 1.2 が既定）と `cd e2e && npm run firefox:record` で、DTLS 1.2 の接続が変わらず通ることを確かめる。werift が DTLS client の方向でブラウザが選んだ suite を記録する（3.4 の要確認）。期待値を `dtlsCipher` で固定するかは、結果を見て決める（ハードウェア依存なら固定しない）。
 
+- **追加要件（11 章）**: Chrome / Firefox で、werift の `dtls.cipherSuites` を ChaCha20-Poly1305 だけにしたとき、werift の両ロールで ChaCha20-Poly1305 になり、DataChannel とメディア（SRTP）が通信できることを確かめる E2E（`e2e/tests/datachannel/dtls12Cipher.test.ts`、`e2e/tests/mediachannel/dtls12ChaCha.test.ts`）。
+
 ### 4.5 property test
 - DTLS 1.2 の `tests/pbt/handshake` / `tests/pbt/recordPacking` / `tests/pbt/tamper` が suite の一覧や増分を引いていないか確認し、引いていれば ChaCha が coverage に入るようにする。werift 同士では AES-GCM しか選ばれないので、レコードの暗号化・改ざんの PBT に ChaCha の cipher を直接使うバリアントを足すかを検討する（足すなら `packages/pbt/README.md` の規約と `tests/pbt/suites.ts` に従う）。
 - `npm run pbt:deep --workspace packages/dtls`（DTLS 1.2 の handshake / record の変更に当たるため、`packages/dtls/AGENTS.md` の Validation）。develop で既に失敗する seed は `--baseline <develop の worktree>` で切り分ける。
@@ -200,7 +202,7 @@
 - DTLS 1.2 の ChaCha のレコード番号の上限: nonce は epoch‖seq の XOR なので、既存の「seq は 2^48 − 1 を超えない」（changelog #910）がそのまま nonce の一意性を保証する。再送でレコード番号を再利用しないこと（DTLS 1.2 は再送ごとに新しい番号）を、既存のテストが ChaCha でも成り立つかで確認する。
 - SRTP（`use_srtp`）の鍵の導出は cipher suite の PRF（SHA-256）を使い、ChaCha の 2 suite も SHA-256 なので変わらない。`EXTRACTOR-dtls_srtp` の値が OpenSSL と一致することを 4.3 で確かめる（`client_dual_openssl.test.ts` の SRTP のテストの ChaCha 版）。
 - ブラウザが ChaCha を選ぶ可能性（3.4）は不具合ではないが、E2E の期待値をハードウェアに依存させないこと。
-- 公開 API は `CipherSuite` の定数が増えるだけ。`npm run test:types --workspace import-test` を通す。
+- 公開 API は `CipherSuite` の定数が増えるだけ。`npm run test:types --workspace import-test` を通す。（追加要件で `Options.cipherSuites` / `PeerConfig.dtls.cipherSuites` が増えた。11 章）
 
 ---
 
@@ -220,6 +222,10 @@
   - [x] `npm run doc:check`（コミット後の HEAD `b55933808` で exit 0）、`npm run build` の後に `npm run test:types --workspace import-test`
   - [x] `npm run e2e`、`cd e2e && npm run firefox:record`（記録を `e2e/firefox-runs/` にコミット。9.7 / 9.8）
   - [x] `npm run format`
+- [x] **追加要件（11 章）**: ブラウザ E2E で、werift と Chrome / Firefox が DTLS 1.2 の ChaCha20-Poly1305 で DataChannel / メディアを通信できることを、werift の両ロールについて確認するテストを実装し、通過を確認している。
+  - [x] ブラウザと ChaCha を交渉させる手段（`Options.cipherSuites` / `PeerConfig.dtls.cipherSuites`）を追加し、dtls / webrtc のテスト、README、changelog、生成 doc を更新している。
+  - [x] `npm run e2e`（Chrome）と Firefox の全 suite（`firefox:ci`、記録はリポジトリ外）が通る。
+  - [ ] Firefox の記録（`npm run firefox:record`）を、この変更をコミットしたクリーンな HEAD で作り直してコミットする（未実施: 変更が未コミットのため。11.5）
 - [x] PR #617 への返答（取り込み方針と、作り直した理由: develop の DTLS 1.2 ピア認証とレコード分割への対応）を利用者が確認できるよう、要点をチケットに残している。PR へのコメントやクローズは利用者の確認後に行う。（9.6。PR への投稿・クローズと `Co-authored-by` は未実施で、利用者の判断待ち）
 
 ---
@@ -320,3 +326,58 @@
 
 - 変更前のリビジョン `49ae6a01c`（一時 worktree、テストと `tests/utils.ts` / `tests/fixture.ts` だけをコピー）: ChaCha の 4 件が `handshake_failure` で失敗し、「今までどおり AES-128-GCM」の 1 件は通過する（既定の交渉結果が変わっていないことの裏付け）。
 - 仕様との食い違いはなく、Assert は緩めていない。`cd packages/dtls && npm run type && npm test`: 162 files / 2474 tests 通過。
+
+---
+
+## 11. 追加要件: ブラウザ E2E で ChaCha20-Poly1305 の DataChannel / メディアを確認する（2026-12-11）
+
+> 要件（利用者）: 「ブラウザ E2E テストで ChaCha20 で datachannel / mediachannel で通信できることを確認するテストを実装して動作確認して問題があれば修正してください」
+> 基準: HEAD `ba053d97c`（親ブランチ `ticket/78bd32d4…` のマージ後）。変更は未コミット。
+
+### 11.1 見つかった問題と原因
+- 既存の実装では、**ブラウザと werift が ChaCha20-Poly1305 を交渉することがなかった**。ブラウザは必ず AES-128-GCM も提示・受理し、9.7 のとおり:
+  - werift が DTLS server: werift は自分の優先順位（AES-GCM が先）で選ぶので AES-128-GCM。
+  - werift が DTLS client: werift の提示順は AES-GCM が先。Chromium は client の提示順に従い、Firefox（NSS）は自分の優先順位（AES-GCM が先）で選ぶので、どちらも AES-128-GCM。
+  - ブラウザ側で AES-GCM を外す設定もない（Chromium にフラグはなく、Firefox の WebRTC の DTLS は自分の suite のリストを明示的に設定する）。
+- そのため、要件のテストを書くには werift 側で DTLS 1.2 の suite を指定できる必要があった。3.2 の「公開オプションは足さない」は、この要件で見直した。
+
+### 11.2 修正（公開 API の追加）
+- **`werift-dtls` `Options.cipherSuites?: readonly CipherSuites[]`**（`src/socket.ts`）: DTLS 1.2 の suite と優先順位。省略時は `CipherSuiteList`（従来どおり）。
+  - 検査（`assertDtls12CipherSuitesOption`、`src/cipher/dtls12Suites.ts`）: 空の配列、`CipherSuiteList` にない値（TLS 1.3 の `0x1301` を含む）、重複は constructor で `TypeError`。
+  - client: 1.2 専用の ClientHello（`flight/client/flight1.ts`）、dual の ClientHello（`client.ts`）、DTLS 1.3 engine の dual の最初の ClientHello（`engine/v1_3/flight/client/flight1.ts`、`Dtls13Options.dtls12CipherSuites` で受け渡す）が、このリストをこの順で提示する。dual の ServerHello 判定もこのリストで行う。
+  - client: **ServerHello が提示していない suite を選んだら `illegal_parameter` で止める**（RFC 5246 §7.4.1.3、`flight5.ts` の `verifyServerFlight`）。既定のリストでは、従来も提示外の suite は後段で失敗していたので、既定の動作は変わらない。リストを絞ったときに、絞った suite 以外で接続しないための検査。
+  - server: このリストのうち証明書の鍵種別に合う suite を、この順で、client が提示した最初のものを選ぶ（`dtls12ServerCipherSuitePreference` に `configured` を追加）。
+  - DTLS 1.3 には影響しない。
+- **`werift` `PeerConfig.dtls.cipherSuites`**（`src/api/peerConfig.ts`）: 上の Options に渡す（`DtlsTransportConfig.cipherSuites` → `dtlsSocketOptions`。SPED 経路も同じ関数を通る）。
+  - 不正な値は constructor と `setConfiguration()` が `TypeError`（`dtls.cipherSuites…` のメッセージ）。DTLS transport の作成後は変更できない（ほかの `dtls.*` と同じ）。`getConfiguration()` はコピーを返す。
+- e2e の werift 側（`e2e/server/fixture.ts` の `peerConfigWithDtls`、`server/handler/dtls/datachannel.ts` / `media.ts`）が `init` の `cipherSuites` を受け取る。
+
+### 11.3 テスト
+| ファイル | 内容 |
+| --- | --- |
+| `e2e/tests/datachannel/dtls12Cipher.test.ts`（2 件追加） | werift を DTLS 1.2・ChaCha だけ（`0xCCA9`, `0xCCA8`）にして、werift の DTLS client / server の両方で DataChannel の ping → pong が届き、werift の `dtlsCipher` が ChaCha20-Poly1305、ブラウザが `dtlsCipher` を報告する場合（Chromium）はそれと一致 |
+| `e2e/tests/mediachannel/dtls12ChaCha.test.ts`（新規 2 件） | 同じ設定で、ブラウザの映像を werift が折り返し、ブラウザで再生される（`waitVideoPlay`）。werift が RTP を受け取り（`rtpPacketsReceived > 0`）、suite が ChaCha20-Poly1305 |
+| `e2e/tests/fixture.ts` | 共通の Arrange `openWeriftDtlsMedia`、`browserDtlsCipher`、`dtls12ChaChaOnly`（suite と、ロールごとの期待値） |
+| `packages/dtls/tests/e2e/self12_cipher_suites.test.ts`（新規 7 件） | werift 同士で client / server / dual client の各設定の交渉結果とデータ往復、提示外の suite を選ぶ ServerHello（改ざん）が `illegal_parameter`、共通の suite がないと失敗 |
+| `packages/dtls/tests/handshake/server_cipher_suite.test.ts`（9 件追加） | `cipherSuites` を設定した server の選択表、共通なしの失敗、constructor の検査（client / server） |
+| `packages/webrtc/tests/integrate/dtlsCipherSuites.test.ts`（新規 8 件） | werift 同士の `RTCPeerConnection` で、offerer / answerer のどちらを ChaCha だけにしても ChaCha になり DataChannel と SRTP が往復、既定は AES-128-GCM、不正値の `TypeError`、作成後の変更不可 |
+
+- 期待値: werift が DTLS client のときブラウザの証明書は ECDSA なので `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256`。werift が server のときは e2e server の証明書（RSA / ECDSA をランダムに選ぶ）に合わせて `ECDSA|RSA` を許す。werift が ChaCha しか提示・選択しないので、ハードウェアや NSS の順位に依存しない。
+- Firefox は `RTCTransportStats` の `dtlsCipher` を報告しないので、ブラウザ側の suite の一致は Chromium だけで検査する（werift 側の `dtlsCipher` は両ブラウザで検査）。
+- 検出力: `flight5.ts` の提示外 suite の検査を無効にすると、`self12_cipher_suites.test.ts` の該当 1 件が落ちることを確かめた（復元済み）。ブラウザ E2E は、同じ実行で既定設定の 2 件が AES-128-GCM であることを示しており、`cipherSuites` が効かなければ ChaCha の期待値に一致しない。
+
+### 11.4 検証結果（すべて `ticket queue-command` で実行）
+- 対象ファイルだけ: Chrome 6/6、Firefox 159.0 6/6（`firefox:ci`、記録は `/tmp`）。
+- `npm run e2e`: Chrome suite **87 件**（新しい 4 件を含む）、DTLS suite 43 件、すべて通過。
+- Firefox の全 suite（`FIREFOX_RECORDS_DIR=/tmp/... npm run firefox:ci`）: **78 passed / 0 failed / 9 skipped**（9 件は既存の skip）。
+- `cd packages/dtls && npm test`: 165 files / 2696 tests 通過。
+- `cd packages/webrtc && npm test`: 190 files / 5918 tests 通過（`moduleState` / `monkeyPatch` / `sourceTestLinks` を含む）。
+- `npm run type`、`npm run build`（webrtc）の後の `npm run test:types --workspace import-test`（全 profile 0 errors）。
+- `npm run doc` で生成 doc を再生成（`doc/interfaces/Options.md`、`PeerConfig.md`、`DtlsTransportConfig.md`、`RTCPeerConnection.md`、`doc/README.md`）。biome: 変更したファイルに指摘なし（既存の `dependencygraph.svg` と `examples/` の指摘は対象外）。
+
+### 11.5 未実施・残る事項
+- `npm run doc:check` は未コミットの doc 差分があると失敗するため未実行。コミット後に実行する。
+- `e2e/firefox-runs/` の記録は、変更をコミットしたクリーンな HEAD で `cd e2e && npm run firefox:record` を実行して作り直す必要がある（今回はリポジトリ外の `firefox:ci` で全 suite を確認した）。
+- `npm run pbt:deep` は再実行していない（レコード保護・handshake の PBT が使う既定のリストは変えていない）。
+- ドキュメント: `packages/dtls/README.md`「DTLS 1.2 cipher suites」に `cipherSuites` と例、`packages/webrtc/README.md` に `dtls.cipherSuites` の節、`changelog.md` v0.29.4 の #617 の項目にオプションとブラウザ E2E を追記した。
+

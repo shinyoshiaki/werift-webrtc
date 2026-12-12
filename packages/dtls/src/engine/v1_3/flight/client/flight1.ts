@@ -1,8 +1,5 @@
-import {
-  CipherSuite,
-  CipherSuiteList,
-  type Dtls13NamedGroups,
-} from "../../../../cipher/const";
+import { CipherSuite, type Dtls13NamedGroups } from "../../../../cipher/const";
+import { dtls12CipherSuites } from "../../../../cipher/dtls12Suites";
 import { createClientKeyShare } from "../../../../cipher/tls13/keyExchange";
 import { HandshakeType } from "../../../../handshake/const";
 import { CookieExtension } from "../../../../handshake/extensions/cookie";
@@ -49,7 +46,7 @@ export async function sendClientHello(
   // cookie + 1.2 selection without rejecting "only 0x1301" ClientHellos.
   const cipherSuites: number[] = [CipherSuite.TLS_AES_128_GCM_SHA256_0x1301];
   if (supportsVersion(this.offeredProtocolVersions, DtlsVersion.V1_2)) {
-    cipherSuites.push(...CipherSuiteList);
+    cipherSuites.push(...dtls12CipherSuites(this.options.dtls12CipherSuites));
   }
   const ch = new ClientHello(
     WireVersion.DTLS_1_2, // legacy_version

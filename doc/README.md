@@ -50,7 +50,24 @@ const cookieHrr = new RTCPeerConnection({
 });
 ```
 
-`getStats()` transport `tlsVersion` is `"DTLS 1.2"` or `"DTLS 1.3"`. Successful DTLS 1.3 reports `dtlsCipher` `"TLS_AES_128_GCM_SHA256"`; DTLS 1.2 reports the IANA name of the negotiated suite, e.g. `"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"`, or `"TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"` with a peer that offers only ChaCha20-Poly1305 (see "DTLS 1.2 cipher suites" in `packages/dtls/README.md`).
+`getStats()` transport `tlsVersion` is `"DTLS 1.2"` or `"DTLS 1.3"`. Successful DTLS 1.3 reports `dtlsCipher` `"TLS_AES_128_GCM_SHA256"`; DTLS 1.2 reports the IANA name of the negotiated suite, e.g. `"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"`, or `"TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"` with a peer that offers only ChaCha20-Poly1305 or with `dtls.cipherSuites` set to ChaCha20-Poly1305 only, which browsers then negotiate in either DTLS role (see "DTLS 1.2 cipher suites" in `packages/dtls/README.md`).
+
+`dtls.cipherSuites` sets the DTLS 1.2 cipher suites and their order (default: AES-128-GCM, then ChaCha20-Poly1305, which browsers negotiate as AES-128-GCM). To use ChaCha20-Poly1305 with a browser, list only it:
+
+```ts
+import { CipherSuite, RTCPeerConnection } from "werift";
+
+const pc = new RTCPeerConnection({
+  dtls: {
+    cipherSuites: [
+      CipherSuite.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256_52393,
+      CipherSuite.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256_52392,
+    ],
+  },
+});
+```
+
+A peer that offers none of them fails the DTLS handshake. Invalid entries (empty, unknown or repeated suites) make the constructor and `setConfiguration()` throw a `TypeError`, and the list cannot be changed after a DTLS transport is created. DTLS 1.3 is not affected.
 
 ### Hybrid post-quantum key exchange (DTLS 1.3, opt-in)
 

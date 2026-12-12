@@ -1419,3 +1419,108 @@ export async function openWeriftDtlsDataChannel(
       peer.request(method, { type: "stats" }) as Promise<WeriftDtlsStats>,
   };
 }
+
+/**
+ * Shared Arrange: a video track from the browser that werift echoes back,
+ * through the `dtls_media_offer` (browser offers, werift answers and is the
+ * DTLS client) or `dtls_media_answer` (werift offers and is the DTLS server)
+ * handler; `init` goes to the handler's `init` payload (e.g.
+ * `protocolVersions`, `cipherSuites`). Resolves once the echoed video plays
+ * in the browser; the caller closes `pc`.
+ */
+export async function openWeriftDtlsMedia(
+  weriftRole: "client" | "server",
+  init: Record<string, unknown>,
+) {
+  await ensurePeerConnected();
+  const method =
+    weriftRole === "client" ? "dtls_media_offer" : "dtls_media_answer";
+  const pc = new RTCPeerConnection({
+    iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+  });
+  const played = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("echoed video timeout")),
+      30_000,
+    );
+    pc.ontrack = ({ track }) => {
+      waitVideoPlay(track).then(
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    };
+  });
+  const [track] = (
+    await navigator.mediaDevices.getUserMedia({ video: true })
+  ).getTracks();
+  pc.addTrack(track);
+  pc.onicecandidate = ({ candidate }) => {
+    peer
+      .request(method, { type: "candidate", payload: candidate })
+      .catch(() => {});
+  };
+  if (weriftRole === "client") {
+    await pc.setLocalDescription(await pc.createOffer());
+    const answer = await peer.request(method, {
+      type: "init",
+      payload: { ...init, description: pc.localDescription },
+    });
+    await pc.setRemoteDescription(answer.description);
+  } else {
+    const offer = await peer.request(method, { type: "init", payload: init });
+    await pc.setRemoteDescription(offer.description);
+    await pc.setLocalDescription(await pc.createAnswer());
+    peer
+      .request(method, { type: "answer", payload: pc.localDescription })
+      .catch(() => {});
+  }
+  try {
+    await played;
+  } catch (error) {
+    pc.close();
+    throw error;
+  }
+  return {
+    pc,
+    weriftStats: () =>
+      peer.request(method, { type: "stats" }) as Promise<
+        WeriftDtlsStats & { rtpPacketsReceived: number }
+      >,
+  };
+}
+
+/**
+ * `dtlsCipher` of the browser's transport stats, or undefined when the
+ * browser does not report it (Firefox has no RTCTransportStats).
+ */
+export async function browserDtlsCipher(pc: RTCPeerConnection) {
+  const stats = await pc.getStats();
+  for (const report of (stats as unknown as Map<string, RTCStats>).values()) {
+    const record = report as RTCStats & { dtlsCipher?: unknown };
+    if (record.type === "transport" && typeof record.dtlsCipher === "string") {
+      return record.dtlsCipher;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * werift `PeerConfig.dtls.cipherSuites` restricted to ChaCha20-Poly1305
+ * (RFC 7905: 0xCCA9 ECDSA, 0xCCA8 RSA), so the browser negotiates it in
+ * either DTLS role, and the suite expected for each werift role: the
+ * browsers' certificates are ECDSA, the e2e server's RSA or ECDSA
+ * (`DtlsKeysContext`, chosen at random).
+ */
+export const dtls12ChaChaOnly = {
+  cipherSuites: [0xcca9, 0xcca8],
+  expected: {
+    client: /^TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256$/,
+    server: /^TLS_ECDHE_(ECDSA|RSA)_WITH_CHACHA20_POLY1305_SHA256$/,
+  },
+} as const;

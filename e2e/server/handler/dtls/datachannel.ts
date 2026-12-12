@@ -21,6 +21,7 @@ export class dtls_datachannel_answer {
               sped: payload?.sped,
               keyExchange: payload?.keyExchange,
               hybridKeyShares: payload?.hybridKeyShares,
+              cipherSuites: payload?.cipherSuites,
             }),
           );
           const dc = this.pc.createDataChannel("dc");
@@ -78,6 +79,7 @@ export class dtls_datachannel_offer {
               sped: payload?.sped,
               keyExchange: payload?.keyExchange,
               hybridKeyShares: payload?.hybridKeyShares,
+              cipherSuites: payload?.cipherSuites,
             }),
           );
           this.counters = attachMediaCounters(this.pc);

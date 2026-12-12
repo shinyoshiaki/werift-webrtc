@@ -1,5 +1,7 @@
 import {
+  browserDtlsCipher,
   browserName,
+  dtls12ChaChaOnly,
   expectMessage,
   openWeriftDtlsDataChannel,
 } from "../fixture";
@@ -40,6 +42,44 @@ describe(`datachannel over DTLS 1.2 cipher suite (${browserName})`, () => {
         expect(werift.dtlsRole).toBe(weriftRole);
         expect(werift.tlsVersion).toBe("DTLS 1.2");
         expect(werift.dtlsCipher).toMatch(expectedCipher[weriftRole]);
+      } finally {
+        pc.close();
+      }
+    }, 30_000);
+  }
+});
+
+/**
+ * werift with `dtls.cipherSuites` restricted to ChaCha20-Poly1305: the
+ * browser negotiates ChaCha20-Poly1305 in either DTLS role and the
+ * DataChannel (SCTP over DTLS application data) carries messages both ways.
+ */
+describe(`datachannel over DTLS 1.2 ChaCha20-Poly1305 (${browserName})`, () => {
+  for (const weriftRole of ["client", "server"] as const) {
+    it(`werift DTLS ${weriftRole}: DataChannel messages go both ways over ChaCha20-Poly1305`, async () => {
+      // Arrange: werift を DTLS 1.2・ChaCha20-Poly1305 だけにして DataChannel を開く
+      const { pc, channel, weriftStats } = await openWeriftDtlsDataChannel(
+        weriftRole,
+        {
+          protocolVersions: ["1.2"],
+          cipherSuites: dtls12ChaChaOnly.cipherSuites,
+        },
+      );
+      try {
+        // Act: ブラウザ → werift ping、werift → ブラウザ pong
+        await expectMessage(channel, "pingpong", () => channel.send("ping"));
+        const werift = await weriftStats();
+        const browserCipher = await browserDtlsCipher(pc);
+
+        // Assert: DTLS 1.2 の ChaCha20-Poly1305 で、ブラウザが報告する suite（報告する場合）も同じ
+        expect(werift.dtlsRole).toBe(weriftRole);
+        expect(werift.tlsVersion).toBe("DTLS 1.2");
+        expect(werift.dtlsCipher).toMatch(
+          dtls12ChaChaOnly.expected[weriftRole],
+        );
+        if (browserCipher !== undefined) {
+          expect(browserCipher).toBe(werift.dtlsCipher);
+        }
       } finally {
         pc.close();
       }

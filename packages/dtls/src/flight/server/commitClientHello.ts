@@ -137,11 +137,12 @@ export function validateAndNegotiateClientHello(
 
   const suites = clientHello.cipherSuites;
   log(dtls.sessionId, "cipher suites", suites);
-  // Server preference for the certificate's key type (AES-128-GCM, then
-  // ChaCha20-Poly1305); the client's order is not consulted.
+  // Server preference for the certificate's key type (`cipherSuites`, default
+  // AES-128-GCM then ChaCha20-Poly1305); the client's order is not consulted.
   // Test: tests/handshake/server_cipher_suite.test.ts "a %s certificate offered %s selects %s"
   const suite = dtls12ServerCipherSuitePreference(
     cipher.signatureHashAlgorithm?.signature,
+    dtls.options.cipherSuites,
   ).find((s) => suites.includes(s));
   if (suite === undefined) {
     throw new Error("dtls cipher suite negotiation failed");

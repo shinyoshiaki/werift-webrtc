@@ -103,10 +103,14 @@ export const createEcdsaDtlsServer = async (options: Partial<Options> = {}) => {
  * DtlsServer (no socket) with the fixture RSA or ECDSA P-256 certificate, for
  * tests that call the ClientHello negotiation directly.
  */
-export const createDtls12ServerWithKey = (type: "ec" | "rsa") =>
+export const createDtls12ServerWithKey = (
+  type: "ec" | "rsa",
+  options: Partial<Options> = {},
+) =>
   new DtlsServer({
     transport: new RecordingTransport(),
     ...certificateOptions(type),
+    ...options,
   });
 
 /** DTLS 1.2 ClientHello (ECDSA / P-256) with extra extensions appended. */
