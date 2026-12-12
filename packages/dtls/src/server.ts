@@ -39,6 +39,8 @@ const log = debug("werift-dtls : packages/dtls/src/server.ts : log");
 const PEER_RESTART_CLIENT_HELLO_MAX_LENGTH = 8192;
 /** How long the fragments of one peer-restart ClientHello may take. */
 const PEER_RESTART_REASSEMBLY_TTL_MS = 10_000;
+/** How many replaced associations' ClientHello.random a server remembers. */
+const RETIRED_CLIENT_RANDOMS_MAX = 4;
 /** Default {@link Options.peerRestartTimeoutMs}. */
 const DEFAULT_PEER_RESTART_TIMEOUT_MS = 30_000;
 
@@ -284,6 +286,12 @@ export class DtlsServer extends DtlsSocket {
    * stays untouched. Its cookie secret is shared with the successor.
    */
   private peerRestartHello?: DtlsContext;
+  /**
+   * ClientHello.random of the associations a peer restart replaced (newest
+   * last, at most {@link RETIRED_CLIENT_RANDOMS_MAX}): a delayed copy of
+   * their ClientHello is not a new handshake either.
+   */
+  private retiredClientRandoms: Buffer[] = [];
   /** The fragmented peer-restart ClientHello being collected (at most one). */
   private peerRestartReassembly?: {
     messageSeq: number;
@@ -402,6 +410,21 @@ export class DtlsServer extends DtlsSocket {
       );
       return;
     }
+    // A delayed copy of the ClientHello that started the connected
+    // association or one it replaced (the first handshake or an adopted
+    // restart) is not a new handshake: its cookie may still verify, but it
+    // must not start a successor that sends a flight to the peer for nothing.
+    const clientRandom = clientRandomOf(clientHello);
+    if (
+      this.cipher.remoteRandom?.serialize().equals(clientRandom) ||
+      this.retiredClientRandoms.some((random) => random.equals(clientRandom))
+    ) {
+      log(
+        this.dtls.sessionId,
+        "peer restart: ignore a copy of the connected association's ClientHello",
+      );
+      return;
+    }
     const recordSequence = packet.recordLayerHeader.sequenceNumber;
     const hello = (this.peerRestartHello ??= new DtlsContext(
       this.options,
@@ -431,7 +454,6 @@ export class DtlsServer extends DtlsSocket {
       );
       return;
     }
-    const clientRandom = clientRandomOf(clientHello);
     let restart = this.currentPeerRestart();
     if (!restart || !restart.clientRandom.equals(clientRandom)) {
       if (restart) this.discardPeerRestart(restart, "replaced");
@@ -470,7 +492,11 @@ export class DtlsServer extends DtlsSocket {
       return undefined;
     }
     if (offset === 0 && size === length) {
-      this.peerRestartReassembly = undefined;
+      // A whole copy of another ClientHello (e.g. a retransmitted first one)
+      // leaves the fragmented one in progress alone.
+      if (this.peerRestartReassembly?.messageSeq === handshake.message_seq) {
+        this.peerRestartReassembly = undefined;
+      }
       return { handshake, packet };
     }
     const now = Date.now();
@@ -531,6 +557,8 @@ export class DtlsServer extends DtlsSocket {
       rinfo?: unknown;
       peerAuthenticated?: boolean;
     };
+    // Every field reads (and rinfo writes) through to the parent socket, so
+    // the successor sees the same carrier state as the connected association.
     // The successor sends through this association's transport and receives
     // only what routeLegacy12PeerRestartRecord forwards; closing it (after a
     // successor failure) never closes the shared transport.
@@ -546,9 +574,14 @@ export class DtlsServer extends DtlsSocket {
       close: async () => {
         transport.closed = true;
       },
-      peerAuthenticated: parentSocket.peerAuthenticated,
+      get peerAuthenticated() {
+        return parentSocket.peerAuthenticated;
+      },
       get rinfo() {
         return parentSocket.rinfo;
+      },
+      set rinfo(rinfo: unknown) {
+        parentSocket.rinfo = rinfo;
       },
     };
     const options: DtlsInternalOptions = {
@@ -611,6 +644,13 @@ export class DtlsServer extends DtlsSocket {
     globalThis.clearTimeout(restart.timer);
     restart.subscriptions.dispose();
     const successor = restart.socket;
+    const replaced = this.cipher.remoteRandom?.serialize();
+    if (replaced) {
+      this.retiredClientRandoms = [
+        ...this.retiredClientRandoms,
+        replaced,
+      ].slice(-RETIRED_CLIENT_RANDOMS_MAX);
+    }
     this.flight6 = successor.flight6;
     this.associationPeerKey = successor.associationPeerKey;
     this.adoptLegacy12Association(successor);

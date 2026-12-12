@@ -1007,6 +1007,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     // already checked against a=fingerprint by verifyRemoteCertificate), or a
     // local renegotiation() connected again.
     this.dtls.onPeerRestart.subscribe(() => this.rekeyAssociation());
+    // A connect while already connected is the local renegotiation()
+    // (DtlsClient restarting its association, tests/transport/dtlsPeerRestart.test.ts).
     this.dtls.onConnect.subscribe(() => {
       if (this.state === "connected") this.rekeyAssociation();
     });
@@ -1139,7 +1141,13 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       this.srtcp = sessions.srtcp;
       this.updateSrtpPermissions();
     } catch (error) {
+      // The new association has no SRTP keys (e.g. the restarted peer did not
+      // offer use_srtp): media cannot flow any more, so fail the transport
+      // instead of staying "connected" with revoked media permissions.
       log("dtls association restarted without SRTP keys", error);
+      this.failAuthenticatedTransport(
+        error instanceof Error ? error : new Error(String(error)),
+      );
     }
   }
 

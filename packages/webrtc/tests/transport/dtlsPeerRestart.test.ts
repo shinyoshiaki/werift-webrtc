@@ -88,6 +88,7 @@ describe("RTCDtlsTransport DTLS peer restart", () => {
       await waitUntil(() => peers.received.length > 0, "no RTP before restart");
       const keysBefore = keyingMaterial(peers.server);
       const srtpBefore = peers.server.srtp;
+      const clientSrtpBefore = peers.client.srtp;
       let peerRestarts = 0;
       peers.server.dtls!.onPeerRestart.subscribe(() => peerRestarts++);
 
@@ -104,6 +105,9 @@ describe("RTCDtlsTransport DTLS peer restart", () => {
       expect(peers.server.srtp).not.toBe(srtpBefore);
       expect(peers.server.state).toBe("connected");
       expect(peers.events).toEqual({ serverErrors: 0, serverStates: [] });
+      // Assert: 張り直した DTLS クライアント側も、接続中の onConnect（ローカルの renegotiation()）で SRTP を入れ直す
+      expect(peers.client.srtp).not.toBe(clientSrtpBefore);
+      expect(peers.client.state).toBe("connected");
 
       // Act: 張り直した後にメディアと DataChannel のメッセージを送る
       const receivedBefore = peers.received.length;
@@ -156,6 +160,28 @@ describe("RTCDtlsTransport DTLS peer restart", () => {
       expect(peers.server.srtp).toBe(srtpBefore);
       expect(peers.server.state).toBe("connected");
       expect(peers.events).toEqual({ serverErrors: 0, serverStates: [] });
+    } finally {
+      await Promise.allSettled([peers.pc1.close(), peers.pc2.close()]);
+    }
+  }, 30_000);
+
+  test("a restart that negotiates no SRTP profile fails the transport instead of silently stopping media", async () => {
+    // Arrange: 張り直すクライアントが use_srtp を提示しないようにする
+    const peers = await connectedMediaAndDataPeers();
+    try {
+      (peers.client.dtls as any).options.srtpProfiles = [];
+      const serverError = new Promise<any>((resolve) =>
+        peers.server.addEventListener("error", resolve),
+      );
+
+      // Act: SRTP なしで張り直す
+      await restartDtlsClient(peers.client);
+      const event = await serverError;
+
+      // Assert: サーバーは乗り換えた後に SRTP 鍵を作れず、failed と error イベントで通知する
+      expect(peers.server.state).toBe("failed");
+      expect(peers.events.serverStates).toEqual(["failed"]);
+      expect(event.error.errorDetail).toBe("dtls-failure");
     } finally {
       await Promise.allSettled([peers.pc1.close(), peers.pc2.close()]);
     }

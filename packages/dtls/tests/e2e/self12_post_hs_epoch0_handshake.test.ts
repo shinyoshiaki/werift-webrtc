@@ -632,6 +632,103 @@ describe("e2e/self12: peer restart (epoch-0 ClientHello after connect)", () => {
     await closeAll(restarting.client, pair.client, pair.server);
   }, 20_000);
 
+  test("a delayed copy of the ClientHello of the connected association (first or adopted) starts no successor", async () => {
+    // Arrange: 最初のハンドシェイクの送信を記録しながら接続し、張り直しを完了させる
+    const pair = createDtlsPair({ client: ice, server: ice });
+    const seen = observeDtlsPair(pair);
+    await connectDtlsPair(pair);
+    let peerRestarts = 0;
+    pair.server.onPeerRestart.subscribe(() => peerRestarts++);
+    const firstHellos = pair.clientTransport.sent.filter(
+      carriesClientHelloOnly,
+    );
+    const restarting = createRestartingDtlsClient(pair, ice);
+    void restarting.client.connect();
+    await waitUntil(() => peerRestarts > 0 && restarting.seen.connected, 8000);
+    const restartHellos = restarting.transport.sent.filter(
+      carriesClientHelloOnly,
+    );
+    const before = associationState(pair.server);
+    const sentBefore = pair.serverTransport.sent.length;
+
+    // Act: 張り直しで採用した ClientHello（cookie 付き）と最初の association の ClientHello の複製を、cookie の有効期限内に遅れて注入する
+    for (const hello of [...restartHellos, ...firstHellos]) {
+      (pair.server as any).udpOnMessage(hello, undefined);
+    }
+
+    // Assert: 後継は起動せず、何も送らず、接続中の association も変わらない
+    expect(restartHellos.length).toBeGreaterThan(1);
+    expect(firstHellos.length).toBeGreaterThan(1);
+    expect((pair.server as any).peerRestart).toBeUndefined();
+    expect(pair.serverTransport.sent.length).toBe(sentBefore);
+    expect(associationState(pair.server)).toEqual(before);
+    expect(peerRestarts).toBe(1);
+    expect(seen.serverErrors).toEqual([]);
+
+    await closeAll(restarting.client, pair.client, pair.server);
+  }, 20_000);
+
+  test("a whole ClientHello of another message_seq leaves the fragmented ClientHello in progress", async () => {
+    // Arrange: message_seq 1 の ClientHello を 2 分割し、message_seq 0 の丸ごとの ClientHello を用意する
+    const { pair, events } = await connectObservedDtlsPair({
+      client: ice,
+      server: ice,
+    });
+    const fragmented = createClientHelloHandshake({ random: new DtlsRandom() });
+    fragmented.message_seq = 1;
+    const [first, second] = fragmented
+      .chunk(Math.ceil(fragmented.fragment.length / 2))
+      .map((fragment, i) =>
+        createHandshakeRecord(fragment, { sequenceNumber: 10 + i }),
+      );
+    const sentBefore = pair.serverTransport.sent.length;
+
+    // Act: 断片 1 → 別の丸ごとの ClientHello → 断片 2 の順に注入する（同期処理）
+    (pair.server as any).udpOnMessage(first, undefined);
+    (pair.server as any).udpOnMessage(clientHelloRecord(), undefined);
+    (pair.server as any).udpOnMessage(second, undefined);
+
+    // Assert: 丸ごとの ClientHello と、揃った分割 ClientHello の両方に HelloVerifyRequest を返す
+    expect(
+      sentHandshakeTypes(pair.serverTransport.sent.slice(sentBefore)),
+    ).toEqual([
+      HandshakeType.hello_verify_request_3,
+      HandshakeType.hello_verify_request_3,
+    ]);
+    expect((pair.server as any).peerRestartReassembly).toBeUndefined();
+    expect(events.peerRestarts).toBe(0);
+
+    await closeAll(pair.client, pair.server);
+  }, 20_000);
+
+  test("the successor's transport reads and writes the carrier state of the connected association's transport", async () => {
+    // Arrange: ClientHello だけを通して後継を作らせる
+    const { pair } = await connectObservedDtlsPair({
+      client: ice,
+      server: ice,
+    });
+    const restarting = createRestartingDtlsClient(pair, ice);
+    restarting.transport.impair = (data) =>
+      carriesClientHelloOnly(data) ? [data] : [];
+    void restarting.client.connect();
+    await waitUntil(() => !!(pair.server as any).peerRestart, 4000);
+    const successorSocket = (pair.server as any).peerRestart.socket.transport
+      .socket;
+    const parentSocket = pair.serverTransport as any;
+
+    // Act: 親の peerAuthenticated を後から変え、後継側から rinfo を書き込む
+    parentSocket.peerAuthenticated = true;
+    const rinfo = { address: "127.0.0.1", port: 4242 };
+    successorSocket.rinfo = rinfo;
+
+    // Assert: 後継は親の現在値を読み、rinfo の書き込みは例外なく親に届く
+    expect(successorSocket.peerAuthenticated).toBe(true);
+    expect(parentSocket.rinfo).toBe(rinfo);
+    expect(successorSocket.rinfo).toBe(rinfo);
+
+    await closeAll(restarting.client, pair.client, pair.server);
+  }, 20_000);
+
   test("a fatal alert from the successor's side drops only the successor", async () => {
     // Arrange: ClientHello だけを通して後継を作らせる
     const { pair, seen, events } = await connectObservedDtlsPair({
