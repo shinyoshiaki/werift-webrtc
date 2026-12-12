@@ -87,10 +87,12 @@ negotiate SHA-256. `Connection.setRemoteIceOptions()` records the remote
 `a=ice-options` tokens and `Connection.remoteIce2` reports `ice2`; werift
 already runs the RFC 8445 procedures, so no token changes its behavior.
 
+Incoming connectivity checks require a known local ufrag in a colon-separated
+USERNAME and a valid MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256. Invalid
+requests are silently dropped rather than answered with 400 or 401.
+
 Not covered here:
 
-- The integrity of incoming connectivity checks is not verified yet (no 401
-  for a check the local password cannot verify); this is a separate change.
 - TURN long-term credentials stay `MESSAGE-INTEGRITY` only. SHA-256 there needs
   the `PASSWORD-ALGORITHM(S)` / `USERHASH` negotiation of RFC 8489 §9.2 in
   both the client and `werift-ice-server`, which is out of scope.

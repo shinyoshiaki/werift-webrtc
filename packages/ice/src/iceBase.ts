@@ -804,6 +804,7 @@ export interface IceOptions {
    * ignored.
    */
   additionalHostAddresses?: string[];
+  /** Called for eligible authenticated Binding Requests; return false to skip the response. */
   filterStunResponse?: (
     message: Message,
     addr: Address,
