@@ -225,7 +225,7 @@
 - [x] **追加要件（11 章）**: ブラウザ E2E で、werift と Chrome / Firefox が DTLS 1.2 の ChaCha20-Poly1305 で DataChannel / メディアを通信できることを、werift の両ロールについて確認するテストを実装し、通過を確認している。
   - [x] ブラウザと ChaCha を交渉させる手段（`Options.cipherSuites` / `PeerConfig.dtls.cipherSuites`）を追加し、dtls / webrtc のテスト、README、changelog、生成 doc を更新している。
   - [x] `npm run e2e`（Chrome）と Firefox の全 suite（`firefox:ci`、記録はリポジトリ外）が通る。
-  - [ ] Firefox の記録（`npm run firefox:record`）を、この変更をコミットしたクリーンな HEAD で作り直してコミットする（未実施: 変更が未コミットのため。11.5）
+  - [x] Firefox の記録（`npm run firefox:record`）を、この変更をコミットしたクリーンな HEAD で作り直してコミットする（11.5: `69d7d2226` で 78 passed / 9 skipped、`e2e/firefox-runs/20261212T010838Z-69d7d2226.json`）
 - [x] PR #617 への返答（取り込み方針と、作り直した理由: develop の DTLS 1.2 ピア認証とレコード分割への対応）を利用者が確認できるよう、要点をチケットに残している。PR へのコメントやクローズは利用者の確認後に行う。（9.6。PR への投稿・クローズと `Co-authored-by` は未実施で、利用者の判断待ち）
 
 ---
@@ -376,8 +376,8 @@
 - `npm run doc` で生成 doc を再生成（`doc/interfaces/Options.md`、`PeerConfig.md`、`DtlsTransportConfig.md`、`RTCPeerConnection.md`、`doc/README.md`）。biome: 変更したファイルに指摘なし（既存の `dependencygraph.svg` と `examples/` の指摘は対象外）。
 
 ### 11.5 未実施・残る事項
-- `npm run doc:check` は未コミットの doc 差分があると失敗するため未実行。コミット後に実行する。
-- `e2e/firefox-runs/` の記録は、変更をコミットしたクリーンな HEAD で `cd e2e && npm run firefox:record` を実行して作り直す必要がある（今回はリポジトリ外の `firefox:ci` で全 suite を確認した）。
+- ~~`npm run doc:check`~~ → コミット後のクリーンな HEAD `69d7d2226` で exit 0（2026-12-12）。
+- ~~Firefox の記録~~ → クリーンな HEAD `69d7d2226` で `cd e2e && npm run firefox:record`（引数なし）: **78 passed / 0 failed / 9 skipped（30 files）**、Firefox 159.0。記録 `e2e/firefox-runs/20261212T010838Z-69d7d2226.json` をコミットした（ランナーの prune で古い記録 6 件を削除、最新 20 件を保持）。
 - `npm run pbt:deep` は再実行していない（レコード保護・handshake の PBT が使う既定のリストは変えていない）。
 - ドキュメント: `packages/dtls/README.md`「DTLS 1.2 cipher suites」に `cipherSuites` と例、`packages/webrtc/README.md` に `dtls.cipherSuites` の節、`changelog.md` v0.29.4 の #617 の項目にオプションとブラウザ E2E を追記した。
 
