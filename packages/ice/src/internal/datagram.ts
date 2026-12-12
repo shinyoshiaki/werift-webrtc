@@ -44,7 +44,9 @@ export interface IceDatagramContext {
 /**
  * Same 5-tuple auth used for handshake send and inbound direct DTLS.
  * Binding Request receipt (`requestsReceived`) counts: the pair may still be
- * WAITING with no Binding Response yet.
+ * WAITING with no Binding Response yet. Only a request whose USERNAME and
+ * MESSAGE-INTEGRITY were verified reaches a pair (`handleBindingRequest`), so
+ * the count never includes an unauthenticated sender.
  */
 export function isAuthenticatedHandshakePair(pair: CandidatePair): boolean {
   return (

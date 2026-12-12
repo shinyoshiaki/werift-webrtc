@@ -1502,7 +1502,7 @@ thresholds also decide when `connectionState` becomes `disconnected`.
 
 > **iceFilterStunResponse**: ((`message`, `addr`, `protocol`) => `boolean`) \| `undefined`
 
-If provided, is called on each STUN request.
+If provided, is called on eligible authenticated Binding Requests.
 Return `true` if a STUN response should be sent, false if it should be skipped.
 
 ##### iceGatheringCompletion

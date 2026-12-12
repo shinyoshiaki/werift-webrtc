@@ -50,6 +50,8 @@ See [IceFailoverOptions](IceFailoverOptions.md).
 
 > `optional` **filterStunResponse?**: (`message`, `addr`, `protocol`) => `boolean`
 
+Called for eligible authenticated Binding Requests; return false to skip the response.
+
 #### Parameters
 
 ##### message

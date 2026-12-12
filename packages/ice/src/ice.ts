@@ -1533,37 +1533,32 @@ export class Connection implements IceConnection {
     addr: Address,
     data: Buffer,
   ) {
+    // Every incoming check is authenticated before it can answer, switch the
+    // role, reach the application filter, add a peer-reflexive candidate or
+    // a pair, or be queued (RFC 8445 §7.3, RFC 8489 §9.1.3). A request that
+    // fails is dropped silently instead of answered with 400 / 401: the
+    // agent's ports are reachable by anyone, and an unsigned error response
+    // to a forged source would turn the agent into a reflector. This is the
+    // handling the SPED path already had.
     if (msg.messageMethod !== methods.BINDING) {
-      this.respondError(msg, addr, protocol, [400, "Bad Request"]);
+      log("drop non-Binding STUN request", msg.messageMethod);
       return;
     }
 
-    // SPED (PeerConfig.sped) carries DTLS on the check exchange, so its
-    // requests are HMAC-verified (RFC 8445 §7.3) and an older generation's
-    // check never reaches the current state. Without SPED the agent keeps its
-    // default handling: the MESSAGE-INTEGRITY of an incoming check is not
-    // verified here (rejecting unverifiable checks with 401, RFC 8489 §9.1.3,
-    // changes established behavior and is tracked separately), and a
-    // USERNAME without ":" is read as the local ufrag as before.
     const spedBoundary = isConnectionSpedEnabled(this);
-    const txUsername = msg.getAttributeValue("USERNAME");
-    if (typeof txUsername !== "string") {
+    const localPassword = this.bindingRequestPassword(msg);
+    if (localPassword === undefined) {
+      log("drop Binding Request with an unknown USERNAME");
       return;
     }
-    if (spedBoundary && !txUsername.includes(":")) {
+    const verified = parseMessage(data, Buffer.from(localPassword, "utf8"));
+    if (!verified) {
+      log("drop unauthenticated Binding Request");
       return;
     }
-    const { remoteUsername: localUsername } = decodeTxUsername(txUsername);
-    const localPassword = this.userHistory[localUsername] ?? this.localPassword;
-
-    let verified: Message | undefined = msg;
-    if (spedBoundary) {
-      verified = parseMessage(data, Buffer.from(localPassword, "utf8"));
-      if (!verified) {
-        log("drop unauthenticated Binding Request");
-        return;
-      }
-    }
+    const { remoteUsername: localUsername } = decodeTxUsername(
+      verified.getAttributeValue("USERNAME"),
+    );
 
     const isCurrentGeneration = localUsername === this.localUsername;
 
@@ -1638,6 +1633,26 @@ export class Connection implements IceConnection {
       iceControlling,
       spedBoundary,
     );
+  }
+
+  /**
+   * The local password of the generation an incoming check addresses: its
+   * USERNAME must be `localUfrag:remoteUfrag` (RFC 8445 §7.2.2) whose local
+   * ufrag is the current generation's, a staged (provisional) one, or the
+   * generation a restart replaced. Anything else, a USERNAME without ":"
+   * included, is undefined and the request is dropped.
+   */
+  private bindingRequestPassword(msg: Message): string | undefined {
+    const txUsername = msg.getAttributeValue("USERNAME");
+    if (typeof txUsername !== "string" || !txUsername.includes(":")) {
+      return undefined;
+    }
+    const { remoteUsername: localUsername } = decodeTxUsername(txUsername);
+    if (!localUsername) return undefined;
+    if (localUsername === this.localUsername) return this.localPassword;
+    return Object.hasOwn(this.userHistory, localUsername)
+      ? this.userHistory[localUsername]
+      : undefined;
   }
 
   /** Queue a check until connect() while the checklist is empty, else handle it. */
@@ -3820,6 +3835,9 @@ export class Connection implements IceConnection {
     // """
     // Handle a successful incoming check.
     // """
+    // `message` was authenticated by handleBindingRequest (USERNAME and
+    // MESSAGE-INTEGRITY, RFC 8445 §7.3): `requestsReceived` makes the pair an
+    // authenticated path for direct DTLS (isAuthenticatedHandshakePair).
 
     const pair = this.ensureIncomingPair(message, addr, protocol);
     pair.noteIncomingRequest(message.transactionIdHex);
