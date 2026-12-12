@@ -206,3 +206,34 @@
 
 ### 下流 issue に返す要約（案、§8 の案を置き換える）
 > werift-ice の次のリリースは、RFC 8489 §9.2.5 の PASSWORD-ALGORITHMS 交渉に対応します。challenge に PASSWORD-ALGORITHMS があれば、一覧で最初の MD5 / SHA-256 を選びます。そして PASSWORD-ALGORITHMS をそのまま返し、PASSWORD-ALGORITHM を付け、MESSAGE-INTEGRITY-SHA256 で署名します。MD5 だけを挙げる challenge では MD5 が選ばれます。そのため `compatibleTurnChallenge()` による書き換えは不要になる見込みです。PASSWORD-ALGORITHMS を付けないサーバーとは、従来の RFC 5389 形式でそのまま動きます。なお RFC 8489 §9.2 / §9.2.4 では、PASSWORD-ALGORITHMS を付けるなら NONCE の先頭に、Password algorithms bit を 1 にした nonce cookie を付ける必要があります。
+
+## 10. 受け入れテスト
+
+`packages/ice/tests/turn/acceptance.test.ts`（121 行、4 件、約 0.2 秒）。実行: `cd packages/ice && npx vitest run tests/turn/acceptance.test.ts`。
+
+### 目的（Before → After）
+- **9章（PASSWORD-ALGORITHMS を提供するサーバー）**: 修正前は、PASSWORD-ALGORITHMS 付きの 401 で Allocate が止まり、relay を得られなかった。修正後は、一覧で最初の algorithm を選んで allocation し、Refresh / CreatePermission / ChannelBind を経て relay 経由でデータが届く。request と応答は、その algorithm に合った MESSAGE-INTEGRITY-SHA256 で署名される。サーバーの NONCE は、Password algorithms bit 付きの nonce cookie で始まる。
+- **9章（PASSWORD-ALGORITHMS のないサーバー。coturn / pion/turn と同じ RFC 5389 形式）**: 従来どおり MESSAGE-INTEGRITY で署名して通る。サーバーの nonce cookie は全 bit 0 になる。
+- **1章（当初の不具合）**: cookie なしで MD5 だけを挙げる challenge でも、Allocate が 1 回の再試行で成功する。再試行は PASSWORD-ALGORITHM=MD5 + MESSAGE-INTEGRITY-SHA256 で行う。
+
+### 使う部品
+- 9章の 3 件: loopback 上の実際の werift-ice-server（`createLocalTurnServer` に `passwordAlgorithms` オプションを追加）と、実ソケットの TURN client 2 つ。
+- 1章: この形の challenge を返すサーバーはリポジトリにないので、既存の scripted harness（`createTurnCredentialHarness`）で返す。
+- coturn / pion/turn の実物は Docker が必要なので、受け入れテストには含めない。opt-in の `npm run test:coturn` / `npm run test:pion-turn` で確認する（§9 の実施記録）。
+
+### 検出力（1 か所ずつ壊して受け入れテストだけを実行、`src` は毎回元に戻した）
+| 壊した箇所 | 落ちた件 |
+| --- | --- |
+| M1 クライアント: PASSWORD-ALGORITHMS があれば再試行しない（修正前の判定） | 1章、SHA-256, MD5、MD5 だけ（3 件） |
+| M2 クライアント: 一覧の最初ではなく最後の algorithm を選ぶ | SHA-256, MD5 |
+| M3 クライアント: 交渉後も MESSAGE-INTEGRITY で署名する | 1章、SHA-256, MD5、MD5 だけ |
+| M4 クライアント: 後続 request で交渉結果を使わない | 1章、SHA-256, MD5、MD5 だけ |
+| M5 サーバー: NONCE に nonce cookie を付けない | SHA-256, MD5、MD5 だけ、なし |
+| M6 サーバー: challenge に PASSWORD-ALGORITHMS を付けない | SHA-256, MD5、MD5 だけ |
+| M7 サーバー: PASSWORD-ALGORITHM の鍵を使わず、常に MD5 鍵で検証する | SHA-256, MD5 |
+| M8 サーバー: 応答を常に MESSAGE-INTEGRITY で署名する | SHA-256, MD5、MD5 だけ |
+
+- M8 は、最初の版のテストでは落ちなかった。クライアントは応答の MESSAGE-INTEGRITY と MESSAGE-INTEGRITY-SHA256 のどちらでも受け付ける（§9.2.5）ので、request 側だけを見ていたためである。`requestWithRetry` が返す応答の integrity 属性も確かめるように Assert を足し、検出できるようにした。
+- 修正前（develop `9d8214913`）の実装に、テストファイルと、テストが import する `ice-server/src/turn/auth.ts`（追加した関数だけで挙動は変えない）を持ち込んで実行すると、4 件すべて落ちた。
+- 10 回続けて実行し、10 回とも 4/4 成功した。
+- 期待と仕様の食い違いはなく、実装も変更していない。

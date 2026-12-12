@@ -16,6 +16,19 @@ ide:
 - **werift-ice-server（サーバー、§9.2.4）**: NONCE に nonce cookie（`obMatJos2gAAA`）を付け、401 / 438 で PASSWORD-ALGORITHMS（SHA-256, MD5）を提供します。検証の順序と 400 / 401 / 438 の使い分けも §9.2.4 に合わせました。
 - coturn 4.19.2 と pion/turn は Docker で起動して接続を確かめました。Chrome / Firefox との接続も確認しています（§6）。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/ice/tests/turn/acceptance.test.ts](review-file:packages/ice/tests/turn/acceptance.test.ts) を `cd packages/ice && npx vitest run tests/turn/acceptance.test.ts` で実行します（4 件、約 0.2 秒）。
+
+| テスト | 確認すること |
+| --- | --- |
+| PASSWORD-ALGORITHMS SHA-256, MD5（9章） | 実際の werift-ice-server（既定）と SHA-256 を交渉する。cookie は `obMatJos2gAAA`。request と応答が MESSAGE-INTEGRITY-SHA256 で署名され、データが relay を通る |
+| PASSWORD-ALGORITHMS MD5 だけ（9章） | 同じ流れで MD5 を交渉する |
+| PASSWORD-ALGORITHMS なし（9章） | coturn / pion/turn と同じ RFC 5389 形式。MESSAGE-INTEGRITY のまま通る |
+| 1章 | cookie なしで MD5 だけを挙げる challenge（scripted）で、Allocate が 1 回の再試行で成功する |
+
+クライアント側 4 か所とサーバー側 4 か所を 1 つずつ壊し、いずれでもこのファイルのどれかの件が落ちることを確認しました。修正前の develop では 4 件すべて落ちます（チケット §10）。
+
 ## 2. 修正前と修正後
 
 <div style="display:flex;gap:16px;flex-wrap:wrap;font-family:sans-serif;font-size:13px">

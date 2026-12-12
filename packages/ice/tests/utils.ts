@@ -663,6 +663,7 @@ export async function createLocalTurnServer(
     nonceLifetime?: number;
     /** Clock of the server in milliseconds, to expire nonces without waiting. */
     now?: () => number;
+    passwordAlgorithms?: PasswordAlgorithm[];
   } = {},
 ) {
   const credentials = options.credentials ?? {
@@ -684,6 +685,7 @@ export async function createLocalTurnServer(
     tls: options.tls ? getLocalTurnServerTlsOptions() : undefined,
     nonceLifetime: options.nonceLifetime,
     now: options.now,
+    passwordAlgorithms: options.passwordAlgorithms,
   });
   await server.listen();
   return Object.assign(server, { authenticatedUsernames });
