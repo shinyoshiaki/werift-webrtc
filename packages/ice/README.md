@@ -89,9 +89,12 @@ requests are silently dropped rather than answered with 400 or 401.
 
 Not covered here:
 
-- TURN long-term credentials stay `MESSAGE-INTEGRITY` only. SHA-256 there needs
-  the `PASSWORD-ALGORITHM(S)` / `USERHASH` negotiation of RFC 8489 §9.2 in
-  both the client and `werift-ice-server`, which is out of scope.
+- TURN long-term credentials follow the server: a challenge with
+  `PASSWORD-ALGORITHMS` (RFC 8489 §9.2.5) is answered with the first of MD5 /
+  SHA-256 it lists, `PASSWORD-ALGORITHM(S)` and `MESSAGE-INTEGRITY-SHA256`; one
+  without it (coturn, pion/turn) with `MESSAGE-INTEGRITY` and the MD5 key.
+  `USERHASH` (username anonymity) is not implemented, so a nonce cookie
+  announcing it is not retried.
 
 ## Consent freshness (RFC 7675)
 

@@ -1,7 +1,13 @@
-import type { Message } from "../stun/message";
+import {
+  NONCE_COOKIE,
+  type PasswordAlgorithm,
+  parsePasswordAlgorithms,
+  supportedPasswordAlgorithmOf,
+} from "../../../ice-server/src/turn/auth";
+import type { AttributeKey } from "../stun/attributes";
+import { Message } from "../stun/message";
 
-/** Prefix of a NONCE that carries STUN Security Features (RFC 8489 §9.2). */
-export const NONCE_COOKIE = "obMatJos2";
+export { NONCE_COOKIE, parsePasswordAlgorithms };
 
 /** STUN Security Features a server announced in its nonce cookie. */
 export interface NonceSecurityFeatures {
@@ -42,69 +48,152 @@ export function parseNonceSecurityFeatures(
 
 /** The long-term credentials a request was sent with. */
 export interface SentCredentials {
-  /** The request carried MESSAGE-INTEGRITY. */
+  /** The request carried MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256. */
   authenticated: boolean;
   /** REALM the request was signed with, when authenticated. */
   realm?: string;
+}
+
+/** The password algorithm a challenge's PASSWORD-ALGORITHMS led to. */
+export interface PasswordAlgorithmNegotiation {
+  /** PASSWORD-ALGORITHMS of the challenge, echoed unchanged. */
+  passwordAlgorithms: Buffer;
+  /** The first algorithm of the list werift implements. */
+  algorithm: PasswordAlgorithm;
 }
 
 /** Realm and nonce to sign the retry of a challenged request with. */
 export interface CredentialRetry {
   realm: string;
   nonce: Buffer;
+  /** Undefined when the challenge has no PASSWORD-ALGORITHMS. */
+  passwordAlgorithm?: PasswordAlgorithmNegotiation;
+}
+
+/**
+ * The credentials to retry with, or why the error is final.
+ * @see tests/ice/turn-long-term-credential.test.ts "TURN credential retry diagnostics"
+ */
+export type CredentialRetryDecision =
+  | { retry: CredentialRetry }
+  | { reason: string };
+
+/** @see tests/turn/credential.test.ts "ワイヤ上の $name はリトライしない" */
+function wireCountOf(message: Message, key: AttributeKey) {
+  return Message.wireStateOf(message).wire.filter(
+    (attribute) => attribute.kind === "known" && attribute.name === key,
+  ).length;
+}
+
+/**
+ * The Security Features of a 401/438 (RFC 8489 §9.2.5): the password
+ * algorithm to retry with, none (RFC 5389 style), or why there is no retry.
+ * USERHASH (username anonymity) is not implemented.
+ * @see tests/turn/credential.test.ts "$name の PASSWORD-ALGORITHMS では最初に対応している algorithm を選ぶ"
+ * @see tests/turn/credential.test.ts "$name ではリトライしない理由を返す"
+ */
+function passwordAlgorithmOf(
+  response: Message,
+  nonce: Buffer,
+): { negotiation?: PasswordAlgorithmNegotiation } | { reason: string } {
+  const features = parseNonceSecurityFeatures(nonce);
+  const passwordAlgorithms: Buffer | undefined = response.getAttributeValue(
+    "PASSWORD-ALGORITHMS",
+  );
+  if (features?.passwordAlgorithms && passwordAlgorithms === undefined) {
+    return {
+      reason:
+        "nonce cookie announces password algorithms without PASSWORD-ALGORITHMS",
+    };
+  }
+  if (features?.usernameAnonymity) {
+    return { reason: "nonce cookie announces username anonymity" };
+  }
+  if (passwordAlgorithms === undefined) {
+    return {};
+  }
+  if (wireCountOf(response, "PASSWORD-ALGORITHMS") !== 1) {
+    return { reason: "duplicate PASSWORD-ALGORITHMS" };
+  }
+  const entries = parsePasswordAlgorithms(passwordAlgorithms);
+  if (!entries) {
+    return { reason: "malformed PASSWORD-ALGORITHMS" };
+  }
+  for (const entry of entries) {
+    const algorithm = supportedPasswordAlgorithmOf(entry);
+    if (algorithm !== undefined) {
+      return { negotiation: { passwordAlgorithms, algorithm } };
+    }
+  }
+  return { reason: "PASSWORD-ALGORITHMS lists no supported algorithm" };
 }
 
 /**
  * Decide whether a 401 (Unauthenticated) or 438 (Stale Nonce) error response
  * allows one retry with new credentials (RFC 8489 §9.2.5), and with which
- * realm and nonce. Undefined means the error is final.
+ * realm, nonce and password algorithm; otherwise say why the error is final.
  *
- * - NONCE is required, and Security Features the client does not implement
- *   (PASSWORD-ALGORITHMS, username anonymity) rule the retry out.
+ * - NONCE is required, once, and the Security Features must allow the retry
+ *   (passwordAlgorithmOf).
  * - 401 to an unauthenticated request (the first Allocate): retry with the
  *   REALM and NONCE of the response.
  * - 401 to an authenticated request: the username and password never change,
- *   so retrying with the same REALM is forbidden; only a new REALM is tried.
+ *   so only a new REALM allows the retry.
  * - 438: retry with the new NONCE and the current realm, which a REALM in
  *   the response must not contradict.
+ */
+export function credentialRetryDecisionOf(
+  response: Message,
+  sent: SentCredentials,
+  currentRealm: string | undefined,
+): CredentialRetryDecision {
+  const [errorCode] = response.getAttributeValue("ERROR-CODE") ?? [];
+  if (errorCode !== 401 && errorCode !== 438) {
+    return { reason: `error code ${errorCode} is not 401 or 438` };
+  }
+
+  const nonce: Buffer | undefined = response.getAttributeValue("NONCE");
+  if (!nonce?.length) {
+    return { reason: "no NONCE" };
+  }
+  if (wireCountOf(response, "NONCE") !== 1) {
+    return { reason: "duplicate NONCE" };
+  }
+  const features = passwordAlgorithmOf(response, nonce);
+  if ("reason" in features) {
+    return features;
+  }
+  const passwordAlgorithm = features.negotiation;
+
+  const realm: string | undefined = response.getAttributeValue("REALM");
+  if (errorCode === 401) {
+    if (!realm) {
+      return { reason: "401 without REALM" };
+    }
+    if (sent.authenticated && realm === sent.realm) {
+      return { reason: "401 with the REALM the request was signed with" };
+    }
+    return { retry: { realm, nonce, passwordAlgorithm } };
+  }
+
+  if (!currentRealm) {
+    return { reason: "438 without a current REALM" };
+  }
+  if (realm !== undefined && realm !== currentRealm) {
+    return { reason: "438 with another REALM" };
+  }
+  return { retry: { realm: currentRealm, nonce, passwordAlgorithm } };
+}
+
+/**
+ * The retry {@link credentialRetryDecisionOf} allows, or undefined when the
+ * error is final.
  */
 export function credentialRetryOf(
   response: Message,
   sent: SentCredentials,
   currentRealm: string | undefined,
 ): CredentialRetry | undefined {
-  const [errorCode] = response.getAttributeValue("ERROR-CODE") ?? [];
-  if (errorCode !== 401 && errorCode !== 438) {
-    return undefined;
-  }
-
-  const nonce: Buffer | undefined = response.getAttributeValue("NONCE");
-  if (!nonce?.length) {
-    return undefined;
-  }
-  const features = parseNonceSecurityFeatures(nonce);
-  if (
-    features?.passwordAlgorithms ||
-    features?.usernameAnonymity ||
-    response.getAttributeValue("PASSWORD-ALGORITHMS") !== undefined
-  ) {
-    // Only MD5 MESSAGE-INTEGRITY with a plain USERNAME is implemented.
-    return undefined;
-  }
-
-  const realm: string | undefined = response.getAttributeValue("REALM");
-  if (errorCode === 401) {
-    if (!realm) {
-      return undefined;
-    }
-    if (sent.authenticated && realm === sent.realm) {
-      return undefined;
-    }
-    return { realm, nonce };
-  }
-
-  if (!currentRealm || (realm !== undefined && realm !== currentRealm)) {
-    return undefined;
-  }
-  return { realm: currentRealm, nonce };
+  const decision = credentialRetryDecisionOf(response, sent, currentRealm);
+  return "retry" in decision ? decision.retry : undefined;
 }
