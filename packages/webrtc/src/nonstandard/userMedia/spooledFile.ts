@@ -100,6 +100,18 @@ const nodeFileSystem: SpoolFileSystem = {
   rmdir: (path) => rmdir(path),
 };
 
+/**
+ * Closes the file handle of a {@link SpooledFile} that is garbage collected
+ * without its last reference released (a player the application drops
+ * without `stop()` / `dispose()`): Node.js 26 throws an uncaught
+ * `ERR_INVALID_STATE` for a `FileHandle` that only GC closes. Process-wide by
+ * contract: a GC hook must outlive the objects it watches
+ * (tests/nonstandard/polyfillMp4WebmSpool.test.ts "a spooled file dropped without release closes its file handle when it is garbage collected").
+ */
+const unreleasedHandles = new FinalizationRegistry<FileHandle>((handle) => {
+  void handle.close().catch(() => undefined);
+});
+
 /** Leading bytes kept for the container / kind sniffing of the register. */
 const SPOOLED_HEAD_BYTES = 64 * 1024;
 
@@ -120,6 +132,7 @@ export class SpooledFile {
     this.handle = handle;
     this.size = size;
     this.head = head;
+    unreleasedHandles.register(this, handle, this);
   }
 
   /** @internal Open references (0 = the file handle is closed). */
@@ -149,6 +162,7 @@ export class SpooledFile {
     }
     this.references -= 1;
     if (this.references === 0) {
+      unreleasedHandles.unregister(this);
       void this.handle.close().catch(() => undefined);
     }
   }

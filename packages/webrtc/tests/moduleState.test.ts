@@ -15,6 +15,10 @@ const ALLOWED: Record<string, string> = {
   // register / track で hub を共有する必要がある
   "polyfill/sourceIo.ts: const streamHubs":
     "registry keyed by the application's stream",
+  // GC フック: release されずに捨てられた一時ファイルの FileHandle を閉じる
+  // (Node.js 26 は GC で閉じられた FileHandle を uncaught exception にする)
+  "nonstandard/userMedia/spooledFile.ts: const unreleasedHandles":
+    "GC hook that closes dropped spooled files",
   // certificateScope: "process" (明示指定時) の公開されたキャッシュ
   "transport/dtls.ts: static localCertificate":
     "process-wide default certificate",
@@ -26,7 +30,7 @@ const PATTERNS = [
   // モジュール最上位の let / var
   /^(?:export )?(let|var) (\w+)/,
   // モジュール最上位で生成するコレクション
-  /^(?:export )?(const) (\w+)(?:\s*:[^=]+)?\s*=\s*new (?:Weak)?(?:Map|Set)\b/,
+  /^(?:export )?(const) (\w+)(?:\s*:[^=]+)?\s*=\s*new (?:(?:Weak)?(?:Map|Set)|FinalizationRegistry)\b/,
   // 書き換え可能な static フィールド (メソッドと readonly を除く)
   /^\s+(?:(?:public|private|protected) )?(static) (?!readonly\b|async\b|get\b|set\b)(\w+)\s*[?!]?\s*[:=](?!\s*(?:async\s*)?\()/,
 ];
@@ -79,6 +83,7 @@ describe("module-level state", () => {
       "export let factory = () => 1;",
       "const byTrack = new WeakMap<object, number>();",
       "const seen: Set<string> = new Set();",
+      "const handles = new FinalizationRegistry<number>(close);",
       "  static cache?: string;",
       "  private static count = 0;",
     ];
