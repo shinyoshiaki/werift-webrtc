@@ -365,6 +365,7 @@ const lines = (sdp: string | undefined, pattern: RegExp) =>
 const mLines = (sdp?: string) => lines(sdp, /^m=/gm);
 const candidateLines = (sdp?: string) => lines(sdp, /^a=candidate:/gm);
 
+
 export function closedTransportOutcomes(pc: RTCPeerConnection) {
   type Entry = { transport: { state: string } };
   type Outcomes = Map<string, { reached: Entry[]; unreached: Entry[] }>;

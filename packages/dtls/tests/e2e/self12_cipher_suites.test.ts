@@ -124,9 +124,7 @@ describe("e2e/self12 cipherSuites option", () => {
       );
 
       // Assert: 共通の suite がなく、どちらも接続しない
-      expect(
-        seen.serverErrors.length + seen.clientErrors.length,
-      ).toBeGreaterThan(0);
+      expect(seen.serverErrors.length + seen.clientErrors.length).toBeGreaterThan(0);
       expect(seen.clientConnected).toBe(false);
       expect(seen.serverConnected).toBe(false);
     } finally {
