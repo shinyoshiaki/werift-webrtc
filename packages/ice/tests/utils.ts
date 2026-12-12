@@ -5103,6 +5103,102 @@ export async function createFaultyTurnTcpServer(
   };
 }
 
+// --- Binding Request authentication (RFC 8445 §7.3) ---
+
+/**
+ * A Binding Request of a third party that knows no ICE credentials: USERNAME
+ * `username` (no ":" by default), the highest PRIORITY and no
+ * MESSAGE-INTEGRITY. `sign` adds MESSAGE-INTEGRITY with that key (a wrong
+ * password), `attributes` adds e.g. ICE-CONTROLLING.
+ */
+export function forgedBindingRequest({
+  username = "x",
+  sign,
+  method = methods.BINDING,
+  attributes = [],
+}: {
+  username?: string;
+  sign?: Buffer;
+  method?: number;
+  attributes?: [AttributeKey, unknown][];
+} = {}) {
+  const request = new Message(method as never, classes.REQUEST)
+    .setAttribute("USERNAME", username)
+    .setAttribute("PRIORITY", 0xffffffff);
+  for (const [key, value] of attributes) request.setAttribute(key, value);
+  if (sign) request.addMessageIntegrity(sign);
+  return request.addFingerprint();
+}
+
+/** Snapshot of the state a forged check must not change on `connection`. */
+export function iceStateSnapshot(connection: Connection) {
+  return {
+    selectedRemote: connection.nominated?.remoteAddr,
+    iceControlling: connection.iceControlling,
+    remoteCandidates: connection.remoteCandidates.length,
+    prflxCandidates: connection.remoteCandidates.filter(
+      (c) => c.type === "prflx",
+    ).length,
+    pairs: connection.checkList.length,
+    earlyChecks: (connection as any).earlyChecks.length as number,
+  };
+}
+
+/**
+ * Shared Arrange: a third-party UDP socket on 127.0.0.1 aimed at the local
+ * socket of `victim`'s selected pair (the attacker knows only that host
+ * candidate's address and port). With `relayTo` the socket relays as the
+ * SEC-01 attacker does: whatever `victim` sends it goes to `relayTo`'s
+ * selected-pair socket and every answer back to `victim`. `fromVictim`
+ * counts the datagrams `victim` sent to the socket (a triggered check, a
+ * response, DTLS).
+ */
+export async function createThirdPartySocket(
+  victim: Connection,
+  { relayTo }: { relayTo?: Connection } = {},
+) {
+  const victimPair = victim.nominated!;
+  const victimAddr: Address = [
+    victimPair.localCandidate.host,
+    victimPair.localCandidate.port,
+  ];
+  const peerAddr = relayTo
+    ? ([
+        relayTo.nominated!.localCandidate.host,
+        relayTo.nominated!.localCandidate.port,
+      ] as Address)
+    : undefined;
+  const socket = dgram.createSocket("udp4");
+  await new Promise<void>((resolve) => socket.bind(0, "127.0.0.1", resolve));
+  const fromVictim: Buffer[] = [];
+  socket.on("message", (data, rinfo) => {
+    if (rinfo.address === victimAddr[0] && rinfo.port === victimAddr[1]) {
+      fromVictim.push(data);
+      if (peerAddr) socket.send(data, peerAddr[1], peerAddr[0]);
+    } else if (
+      peerAddr &&
+      rinfo.address === peerAddr[0] &&
+      rinfo.port === peerAddr[1]
+    ) {
+      socket.send(data, victimAddr[1], victimAddr[0]);
+    }
+  });
+  return {
+    address: ["127.0.0.1", socket.address().port] as Address,
+    fromVictim,
+    send: (message: Message | Buffer) =>
+      new Promise<void>((resolve, reject) =>
+        socket.send(
+          Buffer.isBuffer(message) ? message : message.bytes,
+          victimAddr[1],
+          victimAddr[0],
+          (error) => (error ? reject(error) : resolve()),
+        ),
+      ),
+    close: () => new Promise<void>((resolve) => socket.close(() => resolve())),
+  };
+}
+
 // --- check list failure (check-list-before-candidates-end.test.ts) ---
 
 /** An agent whose STUN server never answers and whose TURN proxy holds its datagrams. */
@@ -5149,7 +5245,6 @@ export async function waitForHostCandidate(
     agent.localCandidates.some(({ type }) => type === "host"),
   );
 }
-
 
 export async function checkAgainstRejectingPeer(
   agent: ReturnType<typeof createTestConnection>,

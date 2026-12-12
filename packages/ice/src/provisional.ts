@@ -672,6 +672,7 @@ export class ProvisionalChecklist {
       this.addPair(generation, pair);
     }
     pair.noteIncomingRequest(message.transactionIdHex);
+    // Only an authenticated check (handleBindingRequest) reaches here.
     pair.requestsReceived++;
     pair.responsesSent++;
 

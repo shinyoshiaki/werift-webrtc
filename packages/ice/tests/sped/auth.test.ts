@@ -154,7 +154,7 @@ describe("ICE Binding Request 認証境界", () => {
     expect(connection.checkList).toHaveLength(0);
   });
 
-  it("SPED 無効時は誤 HMAC の Binding Request も従来どおり応答し、checklist 確定まで保留する", async () => {
+  it("SPED 無効時も誤 HMAC の Binding Request は drop し、early check にも積まない", async () => {
     // Arrange: SPED を有効にしていない connection
     const connection = createTestConnection(true);
     const protocol = new SpedProtocolMock();
@@ -170,10 +170,10 @@ describe("ICE Binding Request 認証境界", () => {
     protocol.onRequestReceived.execute(request, ["1.2.3.4", 1], request.bytes);
     await new Promise((r) => setTimeout(r, 20));
 
-    // Assert: MI は検証せず応答し、空の checklist には pair を作らず early check として保留する
-    expect(protocol.sentMessage?.messageClass).toBe(classes.RESPONSE);
+    // Assert: SPED と同じく MI の検証に失敗した check には応答せず、pair も early check も作らない
+    expect(protocol.sentMessage).toBeUndefined();
     expect(connection.checkList).toHaveLength(0);
-    expect((connection as any).earlyChecks).toHaveLength(1);
+    expect((connection as any).earlyChecks).toHaveLength(0);
   });
 
   it("SPED 無効時の旧 generation の check は従来どおり current の checklist へ渡す", async () => {
