@@ -1,6 +1,10 @@
 import type { Address } from "../../../common/src";
 import { createTurnClient } from "../../src/turn/protocol";
-import { createTestConnection } from "../utils";
+import {
+  createTestConnection,
+  createTurnClientPair,
+  exchangeOverTurnRequests,
+} from "../utils";
 
 /**
  * Opt-in interop against a third-party pion TURN server.
@@ -135,6 +139,45 @@ describePion("pion TURN interop (opt-in via PION_TURN_HOST)", () => {
     }
   }, 60_000);
 });
+
+describePion(
+  "pion TURN long-term credentials (opt-in via PION_TURN_HOST)",
+  () => {
+    test.each(["udp", "tcp"] as const)(
+      "%s: Allocate / Refresh / CreatePermission / ChannelBind が RFC 5389 形式の署名で通り、ChannelData が届く",
+      async (transport) => {
+        // Arrange: pion に TURN client を 2 つ allocation する (TCP は PION_TURN_TCP_PORT のサーバー)
+        if (transport === "tcp" && !pionTcpPort) return;
+        const { sender, receiver } = await createTurnClientPair(
+          {
+            address: [pionHost!, transport === "tcp" ? pionTcpPort : pionPort],
+            username: pionUsername,
+            password: pionPassword,
+          },
+          transport,
+        );
+
+        try {
+          // Act: 認証付き request を一通り送り、ChannelData を送る
+          const received = exchangeOverTurnRequests(
+            sender,
+            receiver,
+            `pion-${transport}`,
+          );
+
+          // Assert: データが届き、PASSWORD-ALGORITHMS のない challenge なので MESSAGE-INTEGRITY のまま署名している
+          await expect(received).resolves.toBe(`pion-${transport}`);
+          expect(sender.passwordAlgorithm).toBeUndefined();
+          expect(receiver.passwordAlgorithm).toBeUndefined();
+        } finally {
+          await sender.close();
+          await receiver.close();
+        }
+      },
+      60_000,
+    );
+  },
+);
 
 describePionTcp(
   "pion TURN interop over TCP (opt-in via PION_TURN_TCP_PORT)",
