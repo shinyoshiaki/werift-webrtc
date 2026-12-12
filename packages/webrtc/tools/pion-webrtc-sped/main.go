@@ -16,6 +16,10 @@
 // {"event":"state","state":"..."}, {"event":"dtls","version":"..."},
 // {"event":"error","message":"..."}. Every received message is echoed back
 // as "echo:" + data on the same channel.
+//
+// Environment: PION_SPED=0 turns SPED off; PION_DTLS_MAX_VERSION=1.2 caps
+// DTLS at 1.2; PION_CURVES=x25519 limits the groups to X25519 (default: pion
+// /dtls v4's list, X25519MLKEM768 first).
 package main
 
 import (
@@ -24,6 +28,8 @@ import (
 	"os"
 	"sync"
 
+	dtlsElliptic "github.com/pion/dtls/v4/pkg/crypto/elliptic"
+	"github.com/pion/dtls/v4/pkg/protocol"
 	"github.com/pion/webrtc/v5"
 )
 
@@ -77,7 +83,13 @@ func sendLocal(pc *webrtc.PeerConnection, desc webrtc.SessionDescription) {
 
 func main() {
 	s := webrtc.SettingEngine{}
-	s.EnableSped(true)
+	s.EnableSped(os.Getenv("PION_SPED") != "0")
+	if os.Getenv("PION_DTLS_MAX_VERSION") == "1.2" {
+		s.SetDTLSMaxVersion(protocol.Version1_2)
+	}
+	if os.Getenv("PION_CURVES") == "x25519" {
+		s.SetDTLSEllipticCurves(dtlsElliptic.X25519)
+	}
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(s))
 	pc, err := api.NewPeerConnection(webrtc.Configuration{
 		BundlePolicy: webrtc.BundlePolicyMaxBundle,

@@ -5,6 +5,7 @@ import {
   DataChannelBinaryTypeModes,
   DeprecatedCompatibilityValues,
   DtlsHandshakeValidationModes,
+  IceGatheringCompletionModes,
   KeyFrameRequestRoutingModes,
   MLineReuseModes,
   RTCPeerConnection,
@@ -23,7 +24,7 @@ const options = [
   {
     option: "certificateScope",
     own: "process",
-    defaultValue: "process",
+    defaultValue: "standard",
     changeable: false,
     aliases: { peerConnection: "standard" },
   },
@@ -60,6 +61,13 @@ const options = [
     own: "nodebuffer",
     others: ["arraybuffer", "blob"],
     defaultValue: "nodebuffer",
+    changeable: true,
+    aliases: {},
+  },
+  {
+    option: "iceGatheringCompletion",
+    own: "blocking",
+    defaultValue: "blocking",
     changeable: true,
     aliases: {},
   },
@@ -105,6 +113,7 @@ describe("compatibility options: standard and a named own behavior", () => {
       "arraybuffer",
       "blob",
     ]);
+    expect(IceGatheringCompletionModes).toEqual(["standard", "blocking"]);
     expect(Object.keys(DeprecatedCompatibilityValues).sort()).toEqual(
       options
         .filter(({ aliases }) => Object.keys(aliases).length > 0)

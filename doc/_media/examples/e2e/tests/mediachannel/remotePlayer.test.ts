@@ -2,6 +2,7 @@ import { afterAll, expect } from "vitest";
 
 import { catalogById } from "../helpers/catalog.js";
 import { closeSharedBrowser } from "../helpers/openPage.js";
+import { fixtureMp4, fixtureWebm } from "../helpers/paths.js";
 import {
   inspectFixtureMedia,
   readRemotePlayer,
@@ -15,10 +16,13 @@ afterAll(async () => {
   await closeSharedBrowser();
 });
 
-const entry = catalogById("remote-player");
+const cases = [
+  { entry: catalogById("remote-player"), media: fixtureWebm },
+  { entry: catalogById("remote-player-mp4"), media: fixtureMp4 },
+];
 
-test(entry.id, async (ctx) => {
-  const fixture = await inspectFixtureMedia();
+test.for(cases)("$entry.id", async ({ entry, media }, ctx) => {
+  const fixture = await inspectFixtureMedia(media);
   await withExample(
     entry,
     async (session) => {
@@ -28,6 +32,14 @@ test(entry.id, async (ctx) => {
 
       // Act: 接続して DataChannel の metadata を待つ
       await waitPeerConnected(page, 25_000, logs);
+
+      // Assert: trickle しない server の offer には candidate が入っている
+      const offerSdp = await page.evaluate(
+        () =>
+          (window as unknown as { rtc: { remoteDescription: { sdp: string } } })
+            .rtc.remoteDescription.sdp,
+      );
+      expect(offerSdp).toMatch(/^a=candidate:/m);
       await waitUntil(
         async () => (await readRemotePlayer(page)).metadata != undefined,
         25_000,

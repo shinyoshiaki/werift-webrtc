@@ -7,7 +7,7 @@ import {
   createRSAKeyExchange,
   type KeyExchange,
 } from "./key-exchange";
-import AEADCipher from "./suites/aead";
+import AEADCipher, { AeadNonceScheme } from "./suites/aead";
 
 const cipherSuites = {
   TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256: 0xc02b,
@@ -47,6 +47,12 @@ const AEAD_AES_256_GCM = {
   // Note: see above.
   A_MAX: 2 ** 53 - 1, // Max length of an additional data.
   C_MAX: 2 ** 36 - 15, // Cipher text length.
+};
+
+// RFC 7539 §2.8 / RFC 7905 §2
+const AEAD_CHACHA20_POLY1305 = {
+  K_LEN: 32, // Length of a key.
+  N_MAX: 12, // Nonce length (= fixed_iv_length).
 };
 
 const RSA_KEY_EXCHANGE = createRSAKeyExchange();
@@ -148,6 +154,19 @@ export function createCipher(cipher: number) {
         AEAD_AES_256_GCM,
         "sha384",
       );
+    // Test: tests/cipher/chacha.test.ts "createCipher(%s) builds an RFC 7905 ChaCha20-Poly1305 cipher"
+    case cipherSuites.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256:
+      return createChaCha20Poly1305Cipher(
+        cipherSuites.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+        "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+        ECDHE_RSA_KEY_EXCHANGE,
+      );
+    case cipherSuites.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:
+      return createChaCha20Poly1305Cipher(
+        cipherSuites.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+        "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+        ECDHE_ECDSA_KEY_EXCHANGE,
+      );
     default:
       break;
   }
@@ -186,6 +205,39 @@ export function createAEADCipher(
   // RFC5288, sec. 3
   cipher.nonceImplicitLength = 4;
   cipher.nonceExplicitLength = 8;
+
+  cipher.ivLength = cipher.nonceImplicitLength;
+
+  cipher.authTagLength = 16;
+
+  return cipher;
+}
+
+/**
+ * AEAD_CHACHA20_POLY1305 for TLS / DTLS 1.2 (RFC 7905 §2): a 12-byte
+ * `fixed_iv` from the key block XORed with `epoch ‖ sequence_number`, no
+ * explicit nonce on the wire, a 16-byte Poly1305 tag and the SHA-256 PRF.
+ */
+export function createChaCha20Poly1305Cipher(
+  id: number,
+  name: string,
+  kx: KeyExchange,
+) {
+  const cipher = new AEADCipher();
+
+  cipher.id = id;
+  cipher.name = name;
+  cipher.blockAlgorithm = "chacha20-poly1305";
+  cipher.kx = kx;
+  cipher.hashAlgorithm = "sha256";
+  cipher.nonceScheme = AeadNonceScheme.xor;
+
+  cipher.keyLength = AEAD_CHACHA20_POLY1305.K_LEN;
+  cipher.nonceLength = AEAD_CHACHA20_POLY1305.N_MAX;
+
+  // RFC 7905 §2: fixed_iv_length = 12, record_iv_length = 0
+  cipher.nonceImplicitLength = AEAD_CHACHA20_POLY1305.N_MAX;
+  cipher.nonceExplicitLength = 0;
 
   cipher.ivLength = cipher.nonceImplicitLength;
 

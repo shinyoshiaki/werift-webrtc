@@ -509,13 +509,18 @@ describe("iceTransport", () => {
     });
 
     test("turnTlsOptions / turnUdpFamily / turnTransport に undefined を明示すると解除され、次の gathering に反映される", async () => {
-      // Arrange: TLS 設定付きの TURN で gather 完了まで進める
+      // Arrange: 外部ネットワークを使わないローカル TLS TURN で gather 完了まで進める
+      const localTurnHost = getHostAddresses(true, false)[0]!;
+      const turnServer = await createLocalTurnServer(localTurnHost, {
+        tls: true,
+      });
+      const [turnHost, turnPort] = turnServer.tlsAddress!;
       const pc = createLocalPeerConnection({
         iceServers: [
           {
-            urls: "turns:turn.example.com:5349",
-            username: "u",
-            credential: "p",
+            urls: `turns:${turnHost}:${turnPort}`,
+            username: TURN_TEST_USERNAME,
+            credential: TURN_TEST_PASSWORD,
           },
         ],
         turnTransport: "tls",
@@ -559,6 +564,7 @@ describe("iceTransport", () => {
         expect(ice.connection.options.turnUdpFamily).toBeUndefined();
       } finally {
         await pc.close();
+        await turnServer.close();
       }
     });
 

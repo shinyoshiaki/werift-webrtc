@@ -1,4 +1,5 @@
 import { NamedCurveAlgorithm } from "../../cipher/const";
+import { expectedKeyExchangeLength } from "../../cipher/tls13/keyExchange";
 import type { Extension } from "../../typings/domain";
 
 /** Extension type key_share = 51 */
@@ -11,24 +12,20 @@ export interface KeyShareEntry {
 
 /**
  * Expected key_exchange lengths for groups we support (RFC 8446 §4.2.8).
- * Unknown groups are not length-checked here (rejected later by negotiation).
+ * X25519MLKEM768 differs per direction (client 1216 = encapsulation key ‖
+ * X25519, server 1120 = ciphertext ‖ X25519). Unknown groups are not
+ * length-checked here (rejected later by negotiation).
+ * @see tests/handshake/extensions/keyShare.test.ts "X25519MLKEM768 key_exchange of the other direction's length is illegal_parameter"
  */
-function expectedKeyExchangeLength(group: number): number | undefined {
-  switch (group) {
-    case NamedCurveAlgorithm.x25519_29:
-      return 32;
-    case NamedCurveAlgorithm.secp256r1_23:
-      return 65; // uncompressed point 0x04 || X || Y
-    default:
-      return undefined;
-  }
-}
-
-function assertKeyExchangeEncoding(group: number, ke: Buffer): void {
-  const expected = expectedKeyExchangeLength(group);
+function assertKeyExchangeEncoding(
+  group: number,
+  ke: Buffer,
+  direction: "client" | "server",
+): void {
+  const expected = expectedKeyExchangeLength(group, direction);
   if (expected !== undefined && ke.length !== expected) {
     throw new Error(
-      `key_share: illegal_parameter key_exchange length ${ke.length} for group 0x${group.toString(16)} (expected ${expected})`,
+      `key_share: illegal_parameter ${direction} key_exchange length ${ke.length} for group 0x${group.toString(16)} (expected ${expected})`,
     );
   }
   // P-256 uncompressed point must start with 0x04
@@ -95,7 +92,7 @@ export class KeyShare {
         throw new Error("key_share client: ke truncated");
       const keyExchange = Buffer.from(data.subarray(offset, offset + keLen));
       offset += keLen;
-      assertKeyExchangeEncoding(group, keyExchange);
+      assertKeyExchangeEncoding(group, keyExchange, "client");
       shares.push({ group, keyExchange });
     }
     return KeyShare.forClient(shares);
@@ -116,7 +113,7 @@ export class KeyShare {
       );
     }
     const keyExchange = Buffer.from(data.subarray(4, 4 + keLen));
-    assertKeyExchangeEncoding(group, keyExchange);
+    assertKeyExchangeEncoding(group, keyExchange, "server");
     return KeyShare.forServer({ group, keyExchange });
   }
 

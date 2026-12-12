@@ -32,6 +32,10 @@ one takes `"standard"` and the values naming other behaviors:
     `binaryType` delivers binary messages as Node.js `Buffer`s
     (`"standard"`: the W3C default, `"arraybuffer"`). It also takes
     `"arraybuffer"` and `"blob"`, the `binaryType` values they name.
+  - `iceGatheringCompletion: "blocking"`: `setLocalDescription()` resolves
+    once ICE gathering is done, with every candidate in the description
+    (`"standard"`: it resolves once the description is applied and the
+    candidates trickle, W3C / RFC 8838).
 
 Each option documents its default and whether `setConfiguration()` may
 change it. Any other value is a `TypeError`; the names used up to v0.27.0
@@ -51,6 +55,10 @@ are still accepted (see `DeprecatedCompatibilityValues` in
 ### dtlsHandshakeValidation
 
 > `readonly` **dtlsHandshakeValidation**: readonly \[`"standard"`, `"lenient"`\]
+
+### iceGatheringCompletion
+
+> `readonly` **iceGatheringCompletion**: readonly \[`"standard"`, `"blocking"`\]
 
 ### keyFrameRequestRouting
 

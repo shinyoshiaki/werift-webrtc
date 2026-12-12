@@ -8,6 +8,11 @@ import {
   createFileMediaPlayer,
   type PlaybackTrack,
 } from "../../nonstandard/userMedia";
+import {
+  type SpooledFile,
+  spoolStream,
+  toBuffer,
+} from "../../nonstandard/userMedia/spooledFile";
 import type {
   MediaGetUserMediaRequest,
   MediaKind,
@@ -18,15 +23,14 @@ import {
   type RtpCodecFromMimeTypeOptions,
   rtpCodecFromMimeType,
 } from "../rtpCodec";
-import {
-  type BinaryLike,
-  isWebmContainer,
-  readEntireStream,
-  toBuffer,
-} from "../sourceIo";
+import { type BinaryLike, isWebmContainer, mapStreamError } from "../sourceIo";
 import { bindOwnTrackStop } from "../trackStop";
 
-/** Exactly one of `path`, `binary` or `stream` (read to the end when opened). */
+/**
+ * Exactly one of `path` (the ranges playback needs), `binary` (shared, not
+ * copied: do not change it while playing) or `stream` (written to a temporary
+ * file under `TMPDIR` when opened, kept on disk until `replaceSource()`).
+ */
 export type Mp4WebmSource =
   | { path: string; binary?: never; stream?: never }
   | { path?: never; binary: BinaryLike; stream?: never }
@@ -85,10 +89,23 @@ export interface Mp4WebmRegister extends MediaRegister {
    * tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "stop() while a request waits for the player: the request rejects with AbortError and no player is started after the stop").
    */
   stop(): void;
+  /**
+   * {@link stop} and close the temporary file a `stream` source was written
+   * to, at once instead of at GC; terminal: `prepare`, `createTracks` and
+   * `replaceSource` then reject with `InvalidStateError`. Call it when the
+   * register is no longer needed (after the polyfill's uninstall, which
+   * only stops it)
+   * (tests/nonstandard/polyfillMp4WebmSpool.test.ts "dispose() closes the temporary file at once and makes the register unusable").
+   */
+  dispose(): void;
 }
 
 type FilePlayer = Awaited<ReturnType<typeof createFileMediaPlayer>>;
-type ResolvedFile = { path: string } | { buffer: Buffer };
+/** `spooled`: a stream on disk, one reference held by the register (tests/nonstandard/polyfillMp4WebmSpool.test.ts "replaceSource and failed / aborted reads close every temporary file, and the old player keeps reading its file until the switch"). */
+type ResolvedFile =
+  | { path: string }
+  | { buffer: Buffer }
+  | { spooled: SpooledFile };
 
 /**
  * Synchronous factory. Container I/O and player setup run in `prepare` /
@@ -110,6 +127,15 @@ export function createMp4WebmRegister(
   const liveTracks = new Set<MediaStreamTrack>();
   let ioAbort = new AbortController();
   let pendingReplace: AbortController | undefined;
+  let disposed = false;
+  const assertNotDisposed = () => {
+    if (disposed) {
+      throw createWebRtcDomException(
+        "InvalidStateError",
+        "the mp4/webm register has been disposed",
+      );
+    }
+  };
 
   const register: Mp4WebmRegister = {
     get mimeType() {
@@ -122,9 +148,11 @@ export function createMp4WebmRegister(
     groupId: options.groupId,
     label: options.label,
     async prepare() {
+      assertNotDisposed();
       await getPlayer();
     },
     async createTracks(request: MediaGetUserMediaRequest) {
+      assertNotDisposed();
       const stopAt = stopGeneration;
       const player = await getPlayer(request.signal);
       if (stopAt !== stopGeneration) {
@@ -162,6 +190,7 @@ export function createMp4WebmRegister(
       return [track];
     },
     async replaceSource(next, replaceOptions = {}) {
+      assertNotDisposed();
       const nextSource = pickSource(next as CreateMp4WebmRegisterOptions);
       if (replaceOptions.signal?.aborted) {
         throw toAbortError(replaceOptions.signal.reason);
@@ -179,13 +208,16 @@ export function createMp4WebmRegister(
       replaceOptions.signal?.addEventListener("abort", onAbort, {
         once: true,
       });
+      let file: ResolvedFile | undefined;
+      /** The register took `file` over (commit / lazy switch). */
+      let adopted = false;
       try {
-        let file: ResolvedFile | undefined;
         // tests/nonstandard/polyfillMp4WebmReplaceSource.test.ts "the last track stops while the new source is read and another getUserMedia creates a new player: the new track is switched, not silenced"
         for (;;) {
           const current = playerPromise;
           if (liveTracks.size === 0 || !current) {
             switchLazily(nextSource, file);
+            adopted = true;
             return;
           }
 
@@ -198,6 +230,7 @@ export function createMp4WebmRegister(
           controller.signal.throwIfAborted();
           if (liveTracks.size === 0) {
             switchLazily(nextSource, file);
+            adopted = true;
             return;
           }
           if (playerPromise !== current) {
@@ -206,14 +239,16 @@ export function createMp4WebmRegister(
           const resolved = file;
           try {
             // tests/nonstandard/polyfillMp4WebmReplaceSourceRaces.test.ts "%s while %s: settles as expected, live tracks get RTP and the register serves what the engine plays"
-            await player.replaceSource(resolved, {
+            await player.replaceSource(toPlayerSource(resolved), {
               validate: (playbackTracks) =>
                 validateReplacement(player, playbackTracks),
               restart: () => liveTracks.size > 0,
               signal: controller.signal,
               kinds: liveKinds,
-              onCommit: (playbackTracks) =>
-                commitReplacement(nextSource, resolved, playbackTracks),
+              onCommit: (playbackTracks) => {
+                commitReplacement(nextSource, resolved, playbackTracks);
+                adopted = true;
+              },
             });
             return;
           } catch (error) {
@@ -222,6 +257,7 @@ export function createMp4WebmRegister(
             }
             if (liveTracks.size === 0) {
               switchLazily(nextSource, file);
+              adopted = true;
               return;
             }
             if (playerPromise !== current) {
@@ -241,6 +277,9 @@ export function createMp4WebmRegister(
         if (pendingReplace === controller) {
           pendingReplace = undefined;
         }
+        if (file && !adopted) {
+          releaseFile(file);
+        }
       }
     },
     stop() {
@@ -258,6 +297,16 @@ export function createMp4WebmRegister(
       }
       liveTracks.clear();
       releasePlayer();
+    },
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      register.stop();
+      disposed = true;
+      // a read still in flight does not adopt its file (it releases it)
+      sourceGeneration += 1;
+      adoptFile(undefined);
     },
   };
   return register;
@@ -312,14 +361,11 @@ export function createMp4WebmRegister(
   ) {
     sourceGeneration += 1;
     source = nextSource;
-    resolvedFile = file;
+    adoptFile(file);
     const played = playbackTracks.map(({ track }) => track.kind);
     const remaining = kinds.filter((kind) => played.includes(kind));
     kinds.splice(0, kinds.length, ...remaining);
-    mimeType = mimeTypeFromContainer(
-      containerOf(source, "buffer" in file ? file.buffer : undefined),
-      kinds,
-    );
+    mimeType = mimeTypeFromContainer(containerOf(source, file), kinds);
   }
 
   /** Switch the source without a live player; `file` is already read. */
@@ -328,15 +374,29 @@ export function createMp4WebmRegister(
     ioAbort.abort();
     sourceGeneration += 1;
     source = nextSource;
-    resolvedFile = file;
+    adoptFile(file);
     ioAbort = new AbortController();
-    const buffer = file && "buffer" in file ? file.buffer : undefined;
+    const head = file ? headOf(file) : undefined;
     kinds.splice(
       0,
       kinds.length,
-      ...(buffer ? initialKinds({ binary: buffer }) : initialKinds(nextSource)),
+      ...(head && file
+        ? (inspectKindsFromBuffer(head, isWholeFile(file, head)) ?? [
+            "audio",
+            "video",
+          ])
+        : initialKinds(nextSource)),
     );
-    mimeType = mimeTypeFromContainer(containerOf(nextSource, buffer), kinds);
+    mimeType = mimeTypeFromContainer(containerOf(nextSource, file), kinds);
+  }
+
+  /** `file` becomes the register's; the previous one is released (its open Inputs keep their own references). */
+  function adoptFile(file: ResolvedFile | undefined) {
+    const previous = resolvedFile;
+    resolvedFile = file;
+    if (previous && previous !== file) {
+      releaseFile(previous);
+    }
   }
 
   function releasePlayer() {
@@ -363,14 +423,18 @@ export function createMp4WebmRegister(
     const current = source;
     let created: Promise<FilePlayer> | undefined;
     playerPromise ??= created = (async () => {
+      let fresh: ResolvedFile | undefined;
       try {
-        const file = resolvedFile ?? (await resolveFile(current, abort.signal));
-        if (generation === sourceGeneration) {
-          resolvedFile = file;
+        const file =
+          resolvedFile ?? (fresh = await resolveFile(current, abort.signal));
+        if (fresh && generation === sourceGeneration) {
+          adoptFile(fresh);
+          fresh = undefined;
         }
+        // Opens (and so acquires) a spooled file in this turn.
         const player = await createFileMediaPlayer({
           loop: options.loop,
-          ...file,
+          ...toPlayerSource(file),
         });
         if (generation === sourceGeneration) {
           applyInspectedMetadata(file, player);
@@ -382,6 +446,11 @@ export function createMp4WebmRegister(
           playerPromise = undefined;
         }
         throw mapMediaIoError(error);
+      } finally {
+        // tests/nonstandard/polyfillMp4WebmSpool.test.ts "replaceSource and failed / aborted reads close every temporary file, and the old player keeps reading its file until the switch"
+        if (fresh) {
+          releaseFile(fresh);
+        }
       }
     })();
     const pending = playerPromise;
@@ -413,11 +482,7 @@ export function createMp4WebmRegister(
 
   function applyInspectedMetadata(file: ResolvedFile, player: FilePlayer) {
     kinds.splice(0, kinds.length, ...kindsFromPlayer(player));
-    const container = containerOf(
-      source,
-      "buffer" in file ? file.buffer : undefined,
-    );
-    mimeType = mimeTypeFromContainer(container, kinds);
+    mimeType = mimeTypeFromContainer(containerOf(source, file), kinds);
   }
 }
 
@@ -453,9 +518,14 @@ function initialMimeType(options: Mp4WebmSource): string {
   return mimeTypeFromContainer(containerOf(options), kinds);
 }
 
-function containerOf(options: Mp4WebmSource, buffer?: Buffer): "webm" | "mp4" {
-  if (buffer) {
-    return isWebmContainer(buffer) ? "webm" : "mp4";
+/** Container of an opened file from its leading bytes, else from the source. */
+function containerOf(
+  options: Mp4WebmSource,
+  file?: ResolvedFile,
+): "webm" | "mp4" {
+  const head = file ? headOf(file) : undefined;
+  if (head) {
+    return isWebmContainer(head) ? "webm" : "mp4";
   }
   if ("path" in options && options.path != undefined) {
     return containerFromPath(options.path);
@@ -476,7 +546,31 @@ async function resolveFile(
   if ("binary" in options && options.binary != undefined) {
     return { buffer: toBuffer(options.binary) };
   }
-  return { buffer: await readEntireStream(options.stream, signal) };
+  try {
+    return { spooled: await spoolStream(options.stream!, signal) };
+  } catch (error) {
+    throw mapStreamError(error, signal);
+  }
+}
+
+function headOf(file: ResolvedFile) {
+  if ("buffer" in file) {
+    return file.buffer;
+  }
+  if ("spooled" in file) {
+    return file.spooled.head;
+  }
+  return undefined;
+}
+
+function releaseFile(file: ResolvedFile) {
+  if ("spooled" in file) {
+    file.spooled.release();
+  }
+}
+
+function toPlayerSource(file: ResolvedFile) {
+  return "spooled" in file ? { range: file.spooled.toRangeSource() } : file;
 }
 
 function kindsFromPlayer(player: FilePlayer): MediaKind[] {
@@ -509,23 +603,154 @@ function mimeTypeFromContainer(
   return hasVideo ? "video/mp4" : "audio/mp4";
 }
 
-function inspectKindsFromBuffer(buffer: Buffer): MediaKind[] | undefined {
+/** Whether `head` holds every byte of `file` (a spooled file keeps only its first 64 KiB). */
+function isWholeFile(file: ResolvedFile, head: Buffer) {
+  return "spooled" in file ? head.length >= file.spooled.size : true;
+}
+
+/**
+ * Kinds of the tracks in `buffer`. When it is only the head of the file, it
+ * answers only if the head holds the whole track list (the MP4 `moov`, the
+ * WebM `Tracks`), so a track described past the head is not left out
+ * (tests/nonstandard/polyfillMp4WebmSpool.test.ts "a lazy replaceSource({ stream }) infers kinds from the head only when it holds the whole moov / Tracks").
+ */
+function inspectKindsFromBuffer(
+  buffer: Buffer,
+  whole = true,
+): MediaKind[] | undefined {
   try {
-    const kinds = isWebmContainer(buffer)
-      ? inspectWebmKinds(buffer)
-      : inspectMp4Kinds(buffer);
+    const webm = isWebmContainer(buffer);
+    // Only the track list is searched, not the media after it: a 256 MiB
+    // `binary` is inspected in microseconds, and a byte pattern inside the
+    // media data is never taken for a track. A whole file without a
+    // recognizable moov / Tracks (a box or element the walk cannot follow)
+    // is searched whole, as before
+    // (tests/nonstandard/fileInputMemory.test.ts "%s: GC'd arrayBuffers stay under the cache bound while a 256 MiB file plays").
+    const region =
+      (webm ? completeWebmTracks(buffer) : completeMp4Moov(buffer)) ??
+      (whole ? buffer : undefined);
+    if (!region) {
+      return undefined;
+    }
+    const kinds = webm ? inspectWebmKinds(region) : inspectMp4Kinds(region);
     return kinds.length > 0 ? kinds : undefined;
   } catch {
     return undefined;
   }
 }
 
+/** The top-level `moov` box when the head holds all of it. */
+function completeMp4Moov(head: Buffer) {
+  let offset = 0;
+  while (offset + 8 <= head.length) {
+    let size = head.readUInt32BE(offset);
+    const type = head.toString("ascii", offset + 4, offset + 8);
+    if (size === 1) {
+      if (offset + 16 > head.length) {
+        return undefined;
+      }
+      size = Number(head.readBigUInt64BE(offset + 8));
+    } else if (size === 0) {
+      // the box runs to the end of the file, past the head
+      return undefined;
+    }
+    if (size < 8) {
+      return undefined;
+    }
+    if (type === "moov") {
+      return offset + size <= head.length
+        ? head.subarray(offset, offset + size)
+        : undefined;
+    }
+    offset += size;
+  }
+  return undefined;
+}
+
+/**
+ * The `Tracks` element when the head holds all of it: the elements are walked
+ * by ID and size (EBML header, then the children of the Segment), so a
+ * SeekHead entry naming the Tracks ID is not taken for it
+ * (tests/nonstandard/polyfillMp4WebmSpool.test.ts "a lazy replaceSource({ stream }) infers kinds from the head only when it holds the whole moov / Tracks").
+ */
+function completeWebmTracks(head: Buffer) {
+  const ebml = readEbmlElement(head, 0);
+  if (!ebml || ebml.id !== 0x1a45dfa3 || ebml.size == undefined) {
+    return undefined;
+  }
+  const segment = readEbmlElement(head, ebml.dataStart + ebml.size);
+  if (!segment || segment.id !== 0x18538067) {
+    return undefined;
+  }
+  const segmentEnd =
+    segment.size == undefined ? head.length : segment.dataStart + segment.size;
+  let offset = segment.dataStart;
+  while (offset < Math.min(segmentEnd, head.length)) {
+    const element = readEbmlElement(head, offset);
+    // an unknown size (a Cluster being written) ends the walk
+    if (!element || element.size == undefined) {
+      return undefined;
+    }
+    const end = element.dataStart + element.size;
+    if (element.id === 0x1654ae6b) {
+      return end <= head.length
+        ? head.subarray(element.dataStart, end)
+        : undefined;
+    }
+    offset = end;
+  }
+  return undefined;
+}
+
+/** ID and size (undefined: unknown) of the EBML element at `offset`. */
+function readEbmlElement(buffer: Buffer, offset: number) {
+  const id = readEbmlVint(buffer, offset, 4, true);
+  if (!id) {
+    return undefined;
+  }
+  const size = readEbmlVint(buffer, offset + id.width, 8, false);
+  if (!size) {
+    return undefined;
+  }
+  return {
+    id: id.value,
+    size: size.unknown ? undefined : size.value,
+    dataStart: offset + id.width + size.width,
+  };
+}
+
+function readEbmlVint(
+  buffer: Buffer,
+  offset: number,
+  maxWidth: number,
+  keepMarker: boolean,
+) {
+  if (offset >= buffer.length) {
+    return undefined;
+  }
+  const first = buffer[offset];
+  const width = Math.clz32(first) - 23;
+  if (width < 1 || width > maxWidth || offset + width > buffer.length) {
+    return undefined;
+  }
+  let value = keepMarker ? first : first & (0xff >> width);
+  let unknown = (first & (0xff >> width)) === 0xff >> width;
+  for (let i = 1; i < width; i++) {
+    const byte = buffer[offset + i];
+    value = value * 256 + byte;
+    unknown &&= byte === 0xff;
+  }
+  return { value, width, unknown };
+}
+
 function inspectMp4Kinds(buffer: Buffer): MediaKind[] {
   const found = new Set<MediaKind>();
-  for (let index = 4; index < buffer.length - 16; index++) {
-    if (buffer.toString("ascii", index, index + 4) !== "hdlr") {
-      continue;
-    }
+  // indexOf searches natively; a string per byte took seconds on a large file.
+  for (
+    let index = buffer.indexOf("hdlr", 4, "ascii");
+    index >= 0 && index < buffer.length - 16;
+    index = buffer.indexOf("hdlr", index + 1, "ascii")
+  ) {
     const handler = buffer.toString("ascii", index + 12, index + 16);
     if (handler === "soun") {
       found.add("audio");
@@ -538,10 +763,12 @@ function inspectMp4Kinds(buffer: Buffer): MediaKind[] {
 
 function inspectWebmKinds(buffer: Buffer): MediaKind[] {
   const found = new Set<MediaKind>();
-  for (let index = 0; index < buffer.length - 2; index++) {
-    if (buffer[index] !== 0x83 || buffer[index + 1] !== 0x81) {
-      continue;
-    }
+  const trackTypeId = Buffer.from([0x83, 0x81]);
+  for (
+    let index = buffer.indexOf(trackTypeId);
+    index >= 0 && index < buffer.length - 2;
+    index = buffer.indexOf(trackTypeId, index + 1)
+  ) {
     const trackType = buffer[index + 2];
     if (trackType === 0x01) {
       found.add("video");

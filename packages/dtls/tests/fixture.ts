@@ -1,4 +1,7 @@
 import { spawn } from "child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import type { Address, Transport } from "../../common/src";
 import { randomPort, UdpTransport } from "../../common/src";
 import type { SrtpProfile } from "../../rtp/src/srtp/const";
@@ -202,16 +205,20 @@ export async function arrangeDtls12Pair() {
  */
 export async function spawnOpensslDtls12Server(
   extraArgs: string[] = [],
-  { attempts = 3 }: { attempts?: number } = {},
+  {
+    attempts = 3,
+    certFile = "./assets/cert.pem",
+    keyFile = "./assets/key.pem",
+  }: { attempts?: number; certFile?: string; keyFile?: string } = {},
 ) {
   for (let attempt = 1; ; attempt++) {
     const port = await randomPort("udp4");
     const proc = spawn("openssl", [
       "s_server",
       "-cert",
-      "./assets/cert.pem",
+      certFile,
       "-key",
-      "./assets/key.pem",
+      keyFile,
       "-dtls1_2",
       "-accept",
       `127.0.0.1:${port}`,
@@ -255,6 +262,8 @@ export async function spawnOpensslDtls12Server(
       return {
         port,
         stdout: proc.stdout,
+        /** Lines written here are sent to the connected client. */
+        stdin: proc.stdin,
         close: () => {
           proc.kill("SIGTERM");
         },
@@ -284,9 +293,65 @@ export function spawnOpensslDtls12Client(
   proc.stdout.setEncoding("ascii");
   return {
     stdout: proc.stdout,
+    /** Lines written here are sent to the server. */
+    stdin: proc.stdin,
     close: () => {
       proc.kill("SIGTERM");
     },
+  };
+}
+
+/**
+ * Write PEM certificate / key files for an `openssl` command line (`-cert`,
+ * `-key`); `cleanup()` removes them.
+ */
+export function writeOpensslPemFiles(cert: string, key: string) {
+  const dir = mkdtempSync(join(tmpdir(), "werift-dtls-pem-"));
+  const certFile = join(dir, "cert.pem");
+  const keyFile = join(dir, "key.pem");
+  writeFileSync(certFile, cert);
+  writeFileSync(keyFile, key);
+  return {
+    certFile,
+    keyFile,
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+/**
+ * Accumulate an `openssl` process's stdout; `waitFor` resolves with the whole
+ * output once it matches `pattern`.
+ */
+export function collectOpensslOutput(stdout: NodeJS.ReadableStream) {
+  let text = "";
+  stdout.on("data", (data: string) => {
+    text += data;
+  });
+  return {
+    text: () => text,
+    waitFor: (pattern: RegExp | string, timeoutMs = 10_000) =>
+      new Promise<string>((resolve, reject) => {
+        const matches = () =>
+          typeof pattern === "string"
+            ? text.includes(pattern)
+            : pattern.test(text);
+        if (matches()) return resolve(text);
+        const timer = setTimeout(() => {
+          stdout.off("data", onData);
+          reject(
+            new Error(
+              `openssl output has no ${pattern} within ${timeoutMs} ms`,
+            ),
+          );
+        }, timeoutMs);
+        const onData = () => {
+          if (!matches()) return;
+          clearTimeout(timer);
+          stdout.off("data", onData);
+          resolve(text);
+        };
+        stdout.on("data", onData);
+      }),
   };
 }
 

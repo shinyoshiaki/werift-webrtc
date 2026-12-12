@@ -1,8 +1,6 @@
-import {
-  CipherSuite,
-  type NamedCurveAlgorithms,
-} from "../../../../cipher/const";
-import { generateKeyPair } from "../../../../cipher/namedCurve";
+import { CipherSuite, type Dtls13NamedGroups } from "../../../../cipher/const";
+import { dtls12CipherSuites } from "../../../../cipher/dtls12Suites";
+import { createClientKeyShare } from "../../../../cipher/tls13/keyExchange";
 import { HandshakeType } from "../../../../handshake/const";
 import { CookieExtension } from "../../../../handshake/extensions/cookie";
 import { EllipticCurves } from "../../../../handshake/extensions/ellipticCurves";
@@ -32,8 +30,15 @@ export async function sendClientHello(
   hrrGroup?: number,
 ): Promise<void> {
   if (hrrGroup) {
-    this.selectedGroup = hrrGroup as NamedCurveAlgorithms;
-    this.localKeyPair = generateKeyPair(this.selectedGroup);
+    // CH2 after HRR: a single fresh share for selected_group (RFC 8446
+    // §4.1.2). Key pairs of CH1 are dropped, never reused.
+    this.selectedGroup = hrrGroup as Dtls13NamedGroups;
+    this.clientKeyShares = [createClientKeyShare(this.selectedGroup)];
+  } else if (this.clientKeyShares.length === 0) {
+    // First ClientHello: one key pair per initial key_share group.
+    this.clientKeyShares = this.initialKeyShareGroups.map((g) =>
+      createClientKeyShare(g as Dtls13NamedGroups),
+    );
   }
 
   const extensions = this.buildClientHelloExtensions();
@@ -41,10 +46,7 @@ export async function sendClientHello(
   // cookie + 1.2 selection without rejecting "only 0x1301" ClientHellos.
   const cipherSuites: number[] = [CipherSuite.TLS_AES_128_GCM_SHA256_0x1301];
   if (supportsVersion(this.offeredProtocolVersions, DtlsVersion.V1_2)) {
-    cipherSuites.push(
-      CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195,
-      CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199,
-    );
+    cipherSuites.push(...dtls12CipherSuites(this.options.dtls12CipherSuites));
   }
   const ch = new ClientHello(
     WireVersion.DTLS_1_2, // legacy_version
@@ -70,7 +72,7 @@ export async function sendClientHello(
   if (!this.firstClientHelloBody) {
     this.firstClientHelloBody = body;
     // Snapshot key_share groups from the first CH for HRR validation
-    this.initialKeyShareGroups = [this.selectedGroup];
+    this.initialKeyShareGroups = this.clientKeyShares.map((s) => s.group);
     this.transcript.add(HandshakeType.client_hello_1, body);
   } else if (this.awaitingHrr) {
     // After HRR, second CH is added after message_hash already set
@@ -97,18 +99,25 @@ export function buildClientHelloExtensions(this: Dtls13Host): Extension[] {
   }
   exts.push(SupportedVersions.forClient(wireVersions).clientExtension);
 
+  // Before key_share, so the cookie is in the first fragment of a hybrid CH2.
+  // Test: tests/e2e/self13_hybrid.test.ts "hybrid-preferred client (%s) completes the cookie + hybrid HRR at the default mtu"
+  if (this.tlsCookie.length > 0) {
+    exts.push(new CookieExtension(this.tlsCookie).extension);
+  }
+
   const curves = EllipticCurves.createEmpty();
   curves.data = this.groups as any;
   exts.push(curves.extension);
 
-  // Only send key share for selected group
+  // key_share: the shares made for this ClientHello (initial groups, or the
+  // HRR selected_group only)
   exts.push(
-    KeyShare.forClient([
-      {
-        group: this.selectedGroup,
-        keyExchange: this.localKeyPair.publicKey,
-      },
-    ]).clientExtension,
+    KeyShare.forClient(
+      this.clientKeyShares.map((s) => ({
+        group: s.group,
+        keyExchange: s.keyExchange,
+      })),
+    ).clientExtension,
   );
 
   // Dual CH also lists rsa_pkcs1_sha256 so DTLS 1.2 peers (flight2) can match
@@ -121,10 +130,6 @@ export function buildClientHelloExtensions(this: Dtls13Host): Extension[] {
     sigSchemes.push(0x0401); // rsa_pkcs1_sha256 for 1.2 peers only
   }
   exts.push(SignatureAlgorithms.create(sigSchemes).extension);
-
-  if (this.tlsCookie.length > 0) {
-    exts.push(new CookieExtension(this.tlsCookie).extension);
-  }
 
   // A dual CH is also the ClientHello a DTLS 1.2-only server answers, so it
   // carries the 1.2 extensions the 1.2 association sends (RFC 8446 §4.1.2

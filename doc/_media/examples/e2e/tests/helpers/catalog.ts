@@ -1,3 +1,5 @@
+import { fixtureMp4 } from "./paths.js";
+
 export type ExampleKind =
   | "datachannel"
   | "media-inbound"
@@ -603,6 +605,19 @@ export const catalog: CatalogEntry[] = [
     client: "babel",
     kind: "remote-player",
     click: "start",
+  },
+  {
+    // 同じサンプルで H.264 (Constrained Baseline, level 1.0 = 42c00a) の MP4 を送る。
+    // Chrome の answer は 42e01f なので、level が違っても同じ profile として交渉・送出できることを確かめる。
+    id: "remote-player-mp4",
+    group: "browser",
+    node: ["mediachannel/remote_player/server.ts"],
+    html: "mediachannel/remote_player/index.html",
+    port: 8890,
+    client: "babel",
+    kind: "remote-player",
+    click: "start",
+    env: { WERIFT_EXAMPLE_MEDIA_PATH: fixtureMp4 },
   },
   {
     id: "interop-browser",

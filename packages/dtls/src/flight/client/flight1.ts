@@ -1,4 +1,4 @@
-import { CipherSuiteList } from "../../cipher/const";
+import { dtls12CipherSuites } from "../../cipher/dtls12Suites";
 import type { CipherContext } from "../../context/cipher";
 import type { DtlsContext } from "../../context/dtls";
 import type { TransportContext } from "../../context/transport";
@@ -31,7 +31,7 @@ export class Flight1 extends Flight {
         new DtlsRandom(),
         Buffer.from([]),
         Buffer.from([]),
-        CipherSuiteList,
+        [...dtls12CipherSuites(this.dtls.options.cipherSuites)],
         [0], // don't compress
         extensions,
       );

@@ -4,6 +4,8 @@ import { ProtectionProfileAeadAes128Gcm } from "../../../rtp/src/srtp/const";
 import { DtlsClient, DtlsServer, DtlsVersion } from "../../src";
 import {
   CipherSuite,
+  CipherSuiteList,
+  type CipherSuites,
   HashAlgorithm,
   SignatureAlgorithm,
 } from "../../src/cipher/const";
@@ -140,12 +142,11 @@ test("e2e/dual: CH-A and HVR-cookie ClientHello extension sets on the wire", asy
   expect(a.has(ExtendedMasterSecret.type)).toBe(true);
   expect(a.has(RenegotiationIndication.type)).toBe(true);
   expect(chA!.cookie.length).toBe(0);
-  expect(chA!.cipherSuites).toContain(
+  // Assert: 1.3 の suite の後ろに DTLS 1.2 の既定リスト（AES-GCM → ChaCha20-Poly1305）を提示する
+  expect(chA!.cipherSuites).toEqual([
     CipherSuite.TLS_AES_128_GCM_SHA256_0x1301,
-  );
-  expect(chA!.cipherSuites).toContain(
-    CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199,
-  );
+    ...CipherSuiteList,
+  ]);
   const svA = SupportedVersions.fromData(
     extData(chA!, SupportedVersions.type),
     false,
@@ -165,12 +166,11 @@ test("e2e/dual: CH-A and HVR-cookie ClientHello extension sets on the wire", asy
   expect(b.has(RenegotiationIndication.type)).toBe(true);
   expect([...b].sort()).toEqual([...a].sort());
   expect(ch2!.cookie.length).toBeGreaterThan(0);
-  expect(ch2!.cipherSuites).toContain(
+  // Assert: 1.3 の suite の後ろに DTLS 1.2 の既定リスト（AES-GCM → ChaCha20-Poly1305）を提示する
+  expect(ch2!.cipherSuites).toEqual([
     CipherSuite.TLS_AES_128_GCM_SHA256_0x1301,
-  );
-  expect(ch2!.cipherSuites).toContain(
-    CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199,
-  );
+    ...CipherSuiteList,
+  ]);
   const sv2 = SupportedVersions.fromData(
     extData(ch2!, SupportedVersions.type),
     false,
@@ -299,3 +299,60 @@ test("e2e/1.3-only: ClientHello does not offer EMS (only a ClientHello that also
   await clientTransport.close();
   await serverTransport.close();
 }, 10_000);
+
+/** DTLS 1.2 ServerHello body (no extensions) selecting `cipherSuite`. */
+function dtls12ServerHelloBody(cipherSuite: number): Buffer {
+  return new ServerHello(
+    WireVersion.DTLS_1_2,
+    new DtlsRandom(),
+    Buffer.alloc(0),
+    // 未知の suite の値も wire にはそのまま載る
+    cipherSuite as CipherSuites,
+    0,
+    [],
+  ).serialize();
+}
+
+type ProbingVerdict = { kind: "dtls13" | "dtls12" | "drop" | "error" };
+
+test.each([
+  [CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195, "dtls12"],
+  [CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199, "dtls12"],
+  [CipherSuite.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256_52393, "dtls12"],
+  [CipherSuite.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256_52392, "dtls12"],
+  // werift が提示しない suite
+  [0x009c, "drop"],
+  [0xccab, "drop"],
+] as const)(
+  "e2e/dual: a probing DTLS 1.2 ServerHello selecting suite %i is classified as %s",
+  async (cipherSuite, expected) => {
+    // Arrange: dual-stack の client
+    const transport = await UdpTransport.init("udp4");
+    const client = new DtlsClient({
+      transport,
+      cert: certPem,
+      key: keyPem,
+      signatureHash: {
+        hash: HashAlgorithm.sha256_4,
+        signature: SignatureAlgorithm.rsa_1,
+      },
+      protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+    });
+    const probing = client as unknown as {
+      classifyProbingServerHello(fragment: Buffer): ProbingVerdict;
+    };
+
+    try {
+      // Act: supported_versions のない 1.2 ServerHello を判定する
+      const verdict = probing.classifyProbingServerHello(
+        dtls12ServerHelloBody(cipherSuite),
+      );
+
+      // Assert: 提示した 1.2 suite（ChaCha を含む）は dtls12、提示していない suite は drop
+      expect(verdict.kind).toBe(expected);
+    } finally {
+      client.close();
+      await transport.close();
+    }
+  },
+);
