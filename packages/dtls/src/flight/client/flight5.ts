@@ -5,6 +5,7 @@ import {
   signatures,
 } from "../../cipher/const";
 import { createCipher } from "../../cipher/create";
+import { dtls12CipherSuites } from "../../cipher/dtls12Suites";
 import { generateKeyPair } from "../../cipher/namedCurve";
 import {
   prfExtendedMasterSecret,
@@ -197,6 +198,18 @@ export class Flight5 extends Flight {
       throw new HandshakeVerificationError(
         AlertDesc.UnexpectedMessage,
         `unexpected server flight [${actual.join(",")}], expected [${expected.join(",")}]`,
+      );
+    }
+    // RFC 5246 §7.4.1.3: the selected suite must be one the client offered.
+    // Test: tests/e2e/self12_cipher_suites.test.ts "a ServerHello selecting a suite outside cipherSuites fails with illegal_parameter"
+    if (
+      !dtls12CipherSuites(this.dtls.options.cipherSuites).includes(
+        this.cipher.cipherSuite,
+      )
+    ) {
+      throw new HandshakeVerificationError(
+        AlertDesc.IllegalParameter,
+        `ServerHello: cipher suite ${this.cipher.cipherSuite} was not offered`,
       );
     }
     if (!this.cipher.remoteCertificate) {

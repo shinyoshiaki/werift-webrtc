@@ -4,6 +4,7 @@ import {
   type NamedCurveAlgorithms,
   SignatureAlgorithm,
 } from "../../cipher/const";
+import { dtls12ServerCipherSuitePreference } from "../../cipher/dtls12Suites";
 import { generateKeyPair } from "../../cipher/namedCurve";
 import type { CipherContext } from "../../context/cipher";
 import type { DtlsContext } from "../../context/dtls";
@@ -136,15 +137,14 @@ export function validateAndNegotiateClientHello(
 
   const suites = clientHello.cipherSuites;
   log(dtls.sessionId, "cipher suites", suites);
-  const suite = (() => {
-    switch (cipher.signatureHashAlgorithm?.signature) {
-      case SignatureAlgorithm.ecdsa_3:
-        return CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195;
-      case SignatureAlgorithm.rsa_1:
-        return CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199;
-    }
-  })();
-  if (suite === undefined || !suites.includes(suite)) {
+  // Server preference for the certificate's key type (`cipherSuites`, default
+  // AES-128-GCM then ChaCha20-Poly1305); the client's order is not consulted.
+  // Test: tests/handshake/server_cipher_suite.test.ts "a %s certificate offered %s selects %s"
+  const suite = dtls12ServerCipherSuitePreference(
+    cipher.signatureHashAlgorithm?.signature,
+    dtls.options.cipherSuites,
+  ).find((s) => suites.includes(s));
+  if (suite === undefined) {
     throw new Error("dtls cipher suite negotiation failed");
   }
   log(dtls.sessionId, "selected cipherSuite", suite);

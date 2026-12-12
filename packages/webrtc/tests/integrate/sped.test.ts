@@ -601,6 +601,9 @@ function recordFlightWireOrder(
     return;
   }
   const index = flightPacketIndex(reorder, flight, payload);
+  if (index >= 0 && !flight.some((packet) => packet.equals(payload))) {
+    reorder.renumberedCopies = (reorder.renumberedCopies ?? 0) + 1;
+  }
   if (index >= 0 && !reorder.wireOrder.includes(index)) {
     reorder.wireOrder.push(index);
   }
@@ -670,6 +673,8 @@ type HoldUntilLaterFlightPacket = {
   flightOf: () => Buffer[] | undefined;
   /** Position of a datagram that is not a byte copy of the flight (a retransmission). */
   retransmissionIndexOf?: (payload: Buffer) => number | undefined;
+  /** Flight datagrams that reached the wire renumbered, not as a byte copy of L1. */
+  renumberedCopies?: number;
   holdIndex: number;
   releaseIndex: number;
   held: {
@@ -3351,6 +3356,8 @@ describe("RTCPeerConnection SPED opt-in", () => {
       const posC = reorder.wireOrder.indexOf(2);
       expect(posC).toBeGreaterThanOrEqual(0);
       expect(posB).toBeGreaterThan(posC);
+      // Assert: L1 の元のバイト列と、新しいレコード番号で再送されたコピーが混ざっても完了する
+      expect(reorder.renumberedCopies).toBeGreaterThan(0);
       expect(handshakeDtls).toHaveLength(0);
     } finally {
       carrierIndexes.stop();

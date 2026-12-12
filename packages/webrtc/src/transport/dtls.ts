@@ -856,6 +856,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       maxEarlyAppDataRecords: this.config.maxEarlyAppDataRecords,
       maxEarlyAppDataBytes: this.config.maxEarlyAppDataBytes,
       namedGroups: dtlsKeyExchangeNamedGroups(this.config.keyExchange),
+      cipherSuites: this.config.cipherSuites,
       isX25519MLKEM768Supported: this.config.isX25519MLKEM768Supported,
       addressValidation,
       verifyRemoteCertificate: (certificate: Buffer) => {

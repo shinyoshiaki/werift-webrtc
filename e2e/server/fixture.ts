@@ -1,6 +1,7 @@
 import { networkInterfaces } from "node:os";
 import {
   type BundlePolicy,
+  type CipherSuites,
   NamedCurveAlgorithm,
 } from "../../packages/webrtc/src";
 import {
@@ -86,6 +87,8 @@ export async function peerConfigWithDtls(options?: {
   keyExchange?: "classic" | "hybrid-preferred" | "hybrid-required";
   /** PeerConfig.dtls.hybridKeyShares (first-ClientHello shares of hybrid-preferred). */
   hybridKeyShares?: "auto" | "hybrid-and-x25519";
+  /** PeerConfig.dtls.cipherSuites (DTLS 1.2 cipher suites; omitted = default). */
+  cipherSuites?: number[];
 }): Promise<Partial<PeerConfig>> {
   const base = await peerConfig;
   const protocolVersions = options?.protocolVersions?.map((version) =>
@@ -103,6 +106,9 @@ export async function peerConfigWithDtls(options?: {
       ...(options?.keyExchange ? { keyExchange: options.keyExchange } : {}),
       ...(options?.hybridKeyShares
         ? { hybridKeyShares: options.hybridKeyShares }
+        : {}),
+      ...(options?.cipherSuites
+        ? { cipherSuites: options.cipherSuites as CipherSuites[] }
         : {}),
     },
     ...(options?.sendBeforeNomination

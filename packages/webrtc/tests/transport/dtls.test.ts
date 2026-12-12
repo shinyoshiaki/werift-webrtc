@@ -195,14 +195,28 @@ describe("RTCDtlsTransportTest", () => {
     }
   });
 
-  test("dtls 1.2 stats report DTLS 1.2", async () => {
+  test("dtls 1.2 stats report DTLS 1.2 and TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", async () => {
     const [session1, session2] = await dtlsTransportPair();
     try {
-      const stats1 = await session1.getStats();
-      const transport = stats1.find((stat) => stat.type === "transport") as
-        | { tlsVersion?: string }
-        | undefined;
-      expect(transport?.tlsVersion).toBe("DTLS 1.2");
+      // Act: werift 同士の DTLS 1.2 の stats を取る
+      const stats = await Promise.all([
+        session1.getStats(),
+        session2.getStats(),
+      ]);
+      const [transport1, transport2] = stats.map(
+        (s) =>
+          s.find((stat) => stat.type === "transport") as
+            | { tlsVersion?: string; dtlsCipher?: string }
+            | undefined,
+      );
+      // Assert: ChaCha20-Poly1305 も提示するが、werift 同士は AES-128-GCM のまま
+      expect(transport1?.tlsVersion).toBe("DTLS 1.2");
+      expect(transport1?.dtlsCipher).toBe(
+        "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+      );
+      expect(transport2?.dtlsCipher).toBe(
+        "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+      );
       expect(session1.dtls?.isDtls13).toBeFalsy();
       expect(session2.dtls?.isDtls13).toBeFalsy();
     } finally {

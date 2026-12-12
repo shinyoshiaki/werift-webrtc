@@ -4,6 +4,7 @@
  * Non-public factories for unit tests and Epic 2 SPED carrier injection.
  * Not re-exported from package root (`src/index.ts`).
  */
+import { assertDtls12CipherSuitesOption } from "./cipher/dtls12Suites";
 import { DtlsClient, type DualAssociationPhase } from "./client";
 import { EarlyDataBuffer } from "./engine/v1_3/early-data-buffer";
 import {
@@ -18,6 +19,7 @@ import type { DtlsInternalOptions, DtlsSocket, Options } from "./socket";
 export type { EarlyDataBufferStats } from "./engine/v1_3/early-data-buffer";
 export type { DtlsReadiness } from "./engine/v1_3/types";
 export {
+  assertDtls12CipherSuitesOption,
   EARLY_DATA_LIMITS,
   EarlyDataBuffer,
   resolveMaxEarlyAppDataBytes,

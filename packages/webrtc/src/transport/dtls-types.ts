@@ -1,4 +1,5 @@
 import {
+  type CipherSuites,
   type Dtls13NamedGroups,
   type DtlsVersion,
   type HandshakeValidation,
@@ -131,6 +132,8 @@ export interface DtlsTransportConfig {
   keyExchange?: DtlsKeyExchange;
   /** PeerConfig.dtls.hybridKeyShares (first-ClientHello shares of "hybrid-preferred"). Default `"auto"`. */
   hybridKeyShares?: DtlsHybridKeyShares;
+  /** PeerConfig.dtls.cipherSuites (DTLS 1.2 cipher suites in preference order). */
+  cipherSuites?: readonly CipherSuites[];
   /** @internal PeerConfig.dtls.isX25519MLKEM768Supported (test seam of the hybrid runtime check). */
   isX25519MLKEM768Supported?: () => boolean;
   warp?: {

@@ -30,6 +30,31 @@ WebRTC ICE-authenticated peers use `"ice-authenticated"` (Epic 2/3).
 
 ***
 
+### cipherSuites?
+
+> `optional` **cipherSuites?**: readonly [`CipherSuites`](../type-aliases/CipherSuites.md)[]
+
+DTLS 1.2 cipher suites in preference order. Default `CipherSuiteList`:
+AES-128-GCM, then ChaCha20-Poly1305
+(`0xC02B`, `0xC02F`, `0xCCA9`, `0xCCA8`). Entries must be distinct
+suites of that list, otherwise the constructor throws.
+
+- Client: the ClientHello offers these suites in this order (after
+  `TLS_AES_128_GCM_SHA256` in a dual-version ClientHello), and a
+  ServerHello selecting another suite fails with illegal_parameter.
+- Server: picks the first of these that authenticates with its
+  certificate's key type and that the client offers; the client's order
+  is not consulted. No match fails the handshake.
+
+DTLS 1.3 ignores it (its only suite is `TLS_AES_128_GCM_SHA256`).
+
+#### See
+
+ - tests/e2e/self12_cipher_suites.test.ts "cipherSuites %s × %s negotiates %s"
+ - tests/handshake/server_cipher_suite.test.ts "cipherSuites %j is rejected in the constructor"
+
+***
+
 ### extendedMasterSecret?
 
 > `optional` **extendedMasterSecret?**: `boolean`

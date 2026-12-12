@@ -280,6 +280,17 @@ export async function assertNegotiatedVersions(
   if (testCase.expectedWeriftVersion === "DTLS 1.3") {
     expect(werift.dtlsCipher).toBe("TLS_AES_128_GCM_SHA256");
   }
+  if (testCase.expectedWeriftVersion === "DTLS 1.2") {
+    // Assert: werift は ChaCha20-Poly1305 も提示するが、Chromium（client の提示順で選ぶ）
+    // との DTLS 1.2 は両端とも AES-128-GCM（werift の提示順・server の優先順位）
+    expect(werift.dtlsCipher, `werift dtlsCipher for ${testCase.name}`).toMatch(
+      /^TLS_ECDHE_(ECDSA|RSA)_WITH_AES_128_GCM_SHA256$/,
+    );
+    expect(
+      chromium.dtlsCipher,
+      `chromium dtlsCipher for ${testCase.name}`,
+    ).toBe(werift.dtlsCipher);
+  }
   if ("expectedWeriftGroup" in testCase) {
     expect(werift.tlsGroup, `werift tlsGroup for ${testCase.name}`).toBe(
       (testCase as BrowserHybridDtlsTestCase).expectedWeriftGroup,

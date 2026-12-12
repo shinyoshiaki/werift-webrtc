@@ -1318,6 +1318,10 @@ such packets are dropped.
 
 > **dtls**: `object`
 
+###### dtls.cipherSuites
+
+> **cipherSuites**: [`CipherSuites`](../type-aliases/CipherSuites.md)[] \| `undefined`
+
 ###### dtls.helloRetryRequest
 
 > **helloRetryRequest**: `boolean` \| `undefined` = `config.dtls.helloRetryRequest`
