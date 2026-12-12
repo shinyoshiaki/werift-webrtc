@@ -250,7 +250,7 @@ export interface PeerConfig {
   forceTurnTCP: boolean;
   /** such as google cloud run */
   iceUseLinkLocalAddress: boolean | undefined;
-  /** If provided, is called on each STUN request.
+  /** If provided, is called on eligible authenticated Binding Requests.
    * Return `true` if a STUN response should be sent, false if it should be skipped. */
   iceFilterStunResponse:
     | ((message: Message, addr: Address, protocol: Protocol) => boolean)

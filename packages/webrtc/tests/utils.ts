@@ -224,6 +224,39 @@ export async function connectPeerConnections(
   );
 }
 
+/**
+ * Shared Arrange: two peers whose ICE uses only 127.0.0.1 host candidates
+ * (a third-party socket on loopback then reaches the offerer's selected
+ * socket), connected over an open DataChannel.
+ */
+export async function connectLoopbackDataChannelPeers() {
+  const loopback: Partial<PeerConfig> = {
+    iceUseIpv6: false,
+    iceInterfaceAddresses: { udp4: "127.0.0.1" },
+    iceAdditionalHostAddresses: ["127.0.0.1"],
+    iceFilterCandidatePair: (pair) => pair.remoteCandidate.host === "127.0.0.1",
+  };
+  const offerer = createLocalPeerConnection(loopback);
+  const answerer = createLocalPeerConnection(loopback);
+  const offererChannel = offerer.createDataChannel("loopback");
+  const opened = (channel: RTCDataChannel) =>
+    new Promise<RTCDataChannel>((resolve) => {
+      if (channel.readyState === "open") return resolve(channel);
+      channel.stateChanged.subscribe((state) => {
+        if (state === "open") resolve(channel);
+      });
+    });
+  const answererChannel = new Promise<RTCDataChannel>((resolve) => {
+    answerer.onDataChannel.subscribe((channel) =>
+      opened(channel).then(resolve),
+    );
+  });
+  const offererOpen = opened(offererChannel);
+  await negotiate(offerer, answerer);
+  const [channel] = await Promise.all([answererChannel, offererOpen]);
+  return { offerer, answerer, offererChannel, answererChannel: channel };
+}
+
 // Arrange: 接続ヘルパーの最大待機 10 秒に、CI の負荷分の余裕を加えたテスト上限。
 export const PEER_CONNECTION_TEST_TIMEOUT_MS = 15_000;
 
