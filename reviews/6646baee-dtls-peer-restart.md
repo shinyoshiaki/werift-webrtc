@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "DTLS 1.2 ピア再起動の再導入"
   dock: right
-  baseCommit: "40fc219bb97dc02c7e43d3531c154e5aee76ada5"
+  baseCommit: "63858c2d7bd473941fcd8c0940677065f3d26b44"
 ---
 ## 1. 概要
 
@@ -17,6 +17,20 @@ ide:
 <div style="padding:10px 12px;border:1px solid var(--review-border);border-top:4px solid var(--review-danger);border-radius:6px;background:var(--review-surface)"><b>v0.28.0〜v0.29.3</b><br>安全だが、<span style="color:var(--review-danger)">正規の張り直しも無視</span>され、相手はタイムアウト</div>
 <div style="padding:10px 12px;border:1px solid var(--review-border);border-top:4px solid var(--review-success);border-radius:6px;background:var(--review-surface)"><b>この変更</b><br><span style="color:var(--review-success)">正規の張り直しは受け入れ</span>、偽装・失敗では接続中の association に触れない</div>
 </div>
+
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/transport/dtlsPeerRestart.acceptance.test.ts:22](review-file:packages/webrtc/tests/transport/dtlsPeerRestart.acceptance.test.ts:22) の 3 件です。実際の `RTCPeerConnection` 2 つを loopback の ICE でつなぎ、張り直しは同じ ICE ペア上の本物の `DtlsClient` のハンドシェイクで行います。準備処理は [packages/webrtc/tests/transport/dtlsPeerRestartUtils.ts](review-file:packages/webrtc/tests/transport/dtlsPeerRestartUtils.ts) です。
+
+| テスト | 確認すること |
+| --- | --- |
+| 5.1章: 同じ fingerprint での張り直し | 新しい鍵に乗り換わり、両端の鍵が一致し、RTP と DataChannel の双方向メッセージが張り直しの前後とも届く |
+| 1.3章・4章: cookie なしの ClientHello | 鍵・SRTP セッション・状態が変わらず、メディアとデータが流れ続ける |
+| 2.2章: fingerprint 不一致の張り直し | 乗り換えず、サーバー側の鍵と状態が変わらない |
+
+- 実行: `cd packages/webrtc && npx vitest run tests/transport/dtlsPeerRestart.acceptance.test.ts`（約 2 秒、10 回連続で成功）。
+- 壊して確かめた箇所: 再起動を受け付けない（v0.29.3 の挙動）、乗り換えをしない、SRTP を入れ直さない、ClientHello で即 `renegotiation()`（v0.27 の挙動）、後継の証明書検証を外す。どれも少なくとも 1 件が落ちます。
+- 修正前（develop v0.29.4）では 5.1章と 2.2章が落ちます。1.3章・4章は v0.27 以前への後退を検出する役割です。
 
 ## 2. 経緯（チケットの調査結果）
 

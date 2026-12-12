@@ -229,3 +229,29 @@
 
 - [ ] `packages/dtls/README.md`（`:90`、`:155`）と `changelog.md`（次のリリースの節）を更新する。
 - [ ] `packages/dtls/AGENTS.md` / `packages/webrtc/AGENTS.md` の検証手順や不変条件の記述が変わる場合は、同じ変更の中で更新する。
+
+---
+
+## 6. 受け入れテスト
+
+`packages/webrtc/tests/transport/dtlsPeerRestart.acceptance.test.ts`（3 件、約 2 秒）。共通の準備は `packages/webrtc/tests/transport/dtlsPeerRestartUtils.ts` にまとめ、`dtlsPeerRestart.test.ts` も同じものを使う。実際の `RTCPeerConnection` 2 つを loopback の ICE でつなぎ、張り直しは同じ ICE ペア上の本物の `DtlsClient` のハンドシェイクで行う。
+
+目的（Before → After）:
+
+- 5.1章: 相手が同じ fingerprint のまま DTLS 1.2 を張り直すと、修正前はサーバーが無視して相手がタイムアウトしていた。修正後は新しい鍵に乗り換わり、RTP と DataChannel の双方向メッセージが届き続ける。
+- 1.3章・4章: 経路上の誰でも送れる cookie なしの ClientHello では、接続中の鍵・SRTP セッション・状態が変わらず、メディアとデータが流れ続ける（v0.27 以前のように鍵が消えない）。
+- 2.2章: `a=fingerprint` と一致しない証明書での張り直しには乗り換えず、サーバー側の鍵と状態は変わらない。
+
+検出力（実装を 1 か所ずつ壊して対象ファイルを実行し、元に戻した。`src` に差分が残らないことを確認済み）:
+
+| 壊した箇所 | 落ちた件 |
+| --- | --- |
+| `acceptsPeerRestart()` を常に false（v0.28.0〜v0.29.3 の挙動） | 5.1章、2.2章（張り直しに応答せずタイムアウト） |
+| `completePeerRestart` で `adoptLegacy12Association` を呼ばない | 5.1章 |
+| `RTCDtlsTransport` の `onPeerRestart` 購読（SRTP の入れ直し）を外す | 5.1章（張り直し後に RTP が届かない） |
+| 接続後の ClientHello で即 `renegotiation()`（v0.27 以前の挙動） | 1.3章・4章、2.2章 |
+| 後継の `verifyRemoteCertificate` を外す | 2.2章 |
+
+修正前のリビジョン（develop `9d8214913`、v0.29.4）を一時 worktree で実行した結果: 5.1章と 2.2章が落ちた（張り直しに応答しないためタイムアウト）。1.3章・4章は通った。v0.28.0 以降は接続後の ClientHello を捨てていたためで、この件は v0.27 以前の挙動への後退を検出する役割を持つ（上の表の 4 行目）。
+
+10 回続けて実行し、すべて通った。期待（各章の文）は実装と食い違わず、Assert は変えていない。

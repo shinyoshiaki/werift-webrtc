@@ -1,15 +1,12 @@
 import { setTimeout } from "timers/promises";
 
-import type { DtlsClient } from "../../../dtls/src";
-import {
-  MediaStreamTrack,
-  type RTCDtlsTransport,
-  RTCPeerConnection,
-  RtpHeader,
-  RtpPacket,
-} from "../../src";
 import { mutateFingerprint } from "../fixture";
-import { awaitMessage, exchangeOfferAnswer, waitUntil } from "../utils";
+import { awaitMessage, waitUntil } from "../utils";
+import {
+  connectedMediaAndDataPeers,
+  keyingMaterial,
+  restartDtlsClient,
+} from "./dtlsPeerRestartUtils";
 
 /**
  * A DTLS 1.2 peer that starts a new association on the same ICE pair (peer
@@ -18,66 +15,6 @@ import { awaitMessage, exchangeOfferAnswer, waitUntil } from "../utils";
  * DataChannel (SCTP over the new DTLS association) flow again. A new
  * certificate that does not match a=fingerprint is never switched to.
  */
-
-/** Arrange: audio (pc1 → pc2) and a DataChannel over one connected BUNDLE transport. */
-const connectedMediaAndDataPeers = async () => {
-  const pc1 = new RTCPeerConnection();
-  const pc2 = new RTCPeerConnection();
-  const track = new MediaStreamTrack({ kind: "audio" });
-  pc1.addTransceiver(track, { direction: "sendonly" });
-  const dc1 = pc1.createDataChannel("dc");
-  const remoteChannel = new Promise<any>((resolve) =>
-    pc2.onDataChannel.subscribe(resolve),
-  );
-  const received: RtpPacket[] = [];
-  pc2.onTrack.subscribe((remote) => {
-    remote.onReceiveRtp.subscribe((rtp) => received.push(rtp));
-  });
-  await exchangeOfferAnswer(pc1, pc2);
-  const dc2 = await remoteChannel;
-  await waitUntil(() => dc1.readyState === "open", "dc1 did not open");
-  await waitUntil(
-    () =>
-      pc1.connectionState === "connected" &&
-      pc2.connectionState === "connected",
-    "peers did not connect",
-  );
-  const [dtls1] = pc1.dtlsTransports;
-  const [dtls2] = pc2.dtlsTransports;
-  const [client, server] =
-    dtls1.role === "client" ? [dtls1, dtls2] : [dtls2, dtls1];
-  let sequenceNumber = 0;
-  const sendRtp = async (count: number) => {
-    for (let i = 0; i < count; i++) {
-      track.writeRtp(
-        new RtpPacket(
-          new RtpHeader({
-            sequenceNumber: sequenceNumber,
-            timestamp: sequenceNumber * 960,
-          }),
-          Buffer.from([sequenceNumber++ & 0xff]),
-        ),
-      );
-      await setTimeout(10);
-    }
-  };
-  const events = { serverErrors: 0, serverStates: [] as string[] };
-  server.onStateChange.subscribe((state) => events.serverStates.push(state));
-  server.addEventListener("error", () => events.serverErrors++);
-  return { pc1, pc2, dc1, dc2, received, sendRtp, client, server, events };
-};
-
-/** Restart the DTLS client's association on the same ICE pair (like a peer that lost its DTLS state). */
-const restartDtlsClient = (transport: RTCDtlsTransport) => {
-  const socket = transport.dtls as DtlsClient;
-  const reconnected = socket.onConnect.asPromise();
-  socket.renegotiation();
-  void socket.connect();
-  return reconnected;
-};
-
-const keyingMaterial = (transport: RTCDtlsTransport) =>
-  transport.dtls!.exportKeyingMaterial("EXTRACTOR-dtls_srtp", 60);
 
 describe("RTCDtlsTransport DTLS peer restart", () => {
   test("media and DataChannel recover after the DTLS client restarts its association on the same ICE pair", async () => {
