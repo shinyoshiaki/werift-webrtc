@@ -106,6 +106,18 @@ export class TransportReadiness {
     this.peerAuthenticatedAt = undefined;
   }
 
+  /**
+   * A new DTLS association replaces the current one (RFC 8842 section 3.1):
+   * every milestone starts over, waiters stay registered for the new one.
+   */
+  resetForNewAssociation(): void {
+    this.reached.writeReady = false;
+    this.reached.peerAuthenticated = false;
+    this.reached.handshakeComplete = false;
+    this.handshakeStartedAt = undefined;
+    this.peerAuthenticatedAt = undefined;
+  }
+
   /** Reach the `handshakeComplete` latch. Returns false when already reached. */
   reachHandshakeComplete(): boolean {
     if (this.reached.handshakeComplete) return false;

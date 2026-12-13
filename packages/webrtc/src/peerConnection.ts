@@ -2387,6 +2387,14 @@ export class RTCPeerConnection extends EventTarget {
         }
         this.negotiation.validate();
         this.negotiation.prepare();
+        // Transports whose DTLS association this offer or answer replaces
+        // (RFC 8842 section 3.1); the final answer's commit switches them.
+        // Decided against the live associations, so the same as validated.
+        if (remoteSdp.type !== "pranswer") {
+          this.negotiation.stageNewDtlsAssociations(
+            this.validator.planDtlsAssociations(remoteSdp),
+          );
+        }
 
         // Pre-validation rejects every known failure before this point. Should
         // applying still throw, undo this operation's own changes so no partial
@@ -2696,6 +2704,8 @@ export class RTCPeerConnection extends EventTarget {
       sctpTransport: this.sctpTransport,
       signalingState: this.signalingState,
       transportByMid: this.negotiation.transportByMid,
+      startsNewDtlsAssociation: (transport) =>
+        this.negotiation.startsNewDtlsAssociation(transport),
     });
     const createdAnswer = description.toJSON();
     this.lastCreatedAnswer = createdAnswer;

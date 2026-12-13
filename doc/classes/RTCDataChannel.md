@@ -1444,6 +1444,10 @@ Internal. Every listener is isolated (DOM event semantics).
 
 `boolean` = `true`
 
+###### queueOpenEvent?
+
+`boolean` = `false`
+
 #### Returns
 
 `void`

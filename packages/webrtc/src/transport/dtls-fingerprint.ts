@@ -103,3 +103,23 @@ export function verifyRemoteCertificateFingerprint(
     throw new Error("remote certificate fingerprint mismatch");
   }
 }
+
+/** Canonical key of one fingerprint: normalized algorithm and hex value. */
+const fingerprintKey = ({ algorithm, value }: RTCDtlsFingerprint) =>
+  `${
+    normalizeFingerprintAlgorithm(algorithm) ?? algorithm.trim().toLowerCase()
+  }:${normalizeFingerprintValue(value)}`;
+
+/**
+ * @internal Whether two `a=fingerprint` lists name the same set of
+ * certificates: algorithm names and hex values are compared case-insensitive
+ * (with or without colons), duplicates and order do not matter.
+ */
+export const sameFingerprintSet = (
+  a: RTCDtlsFingerprint[],
+  b: RTCDtlsFingerprint[],
+) => {
+  const left = new Set(a.map(fingerprintKey));
+  const right = new Set(b.map(fingerprintKey));
+  return left.size === right.size && [...left].every((key) => right.has(key));
+};

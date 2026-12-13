@@ -140,6 +140,12 @@
       "status": "PASS"
     },
     {
+      "file": "webrtc/protocol/handover-datachannel.html",
+      "variant": "",
+      "subtest": "Handover with datachannel reinitiated from new callee completes",
+      "status": "PASS"
+    },
+    {
       "file": "webrtc/protocol/handover.html",
       "variant": "",
       "subtest": "Negotiation of handover initiated at callee works",

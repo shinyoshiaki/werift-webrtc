@@ -303,10 +303,27 @@ function resolve(ctx: ScenarioContext, name: string): Description {
 function argument(ctx: ScenarioContext, op: Op) {
   if (op.desc === "rollback") return { type: "rollback", sdp: "" };
   const description = resolve(ctx, op.desc!);
-  return {
-    type: op.type ?? description.type,
-    sdp: applyEdit(description.sdp, op.edit),
-  };
+  let sdp = applyEdit(description.sdp, op.edit);
+  if (op.op === "setRemote" && op.edit === "fingerprint") {
+    // The edit changes the fingerprints of the connected association, not
+    // the ICE credentials: a description changing both (an ICE restart
+    // offer) asks for a new DTLS association (RFC 8842 section 3.1,
+    // tests/issue/927.test.ts) instead of being invalid.
+    sdp = withIceCredentialsOf(
+      sdp,
+      ctx.pc(op.by!).currentRemoteDescription?.sdp,
+    );
+  }
+  return { type: op.type ?? description.type, sdp };
+}
+/** `sdp` with the ICE ufrag / pwd of `source` (unchanged without them). */
+function withIceCredentialsOf(sdp: string, source?: string) {
+  const ufrag = source?.match(/^a=ice-ufrag:([^\r\n]+)/m)?.[1];
+  const pwd = source?.match(/^a=ice-pwd:([^\r\n]+)/m)?.[1];
+  if (!ufrag || !pwd) return sdp;
+  return sdp
+    .replace(/^a=ice-ufrag:[^\r\n]+/gm, `a=ice-ufrag:${ufrag}`)
+    .replace(/^a=ice-pwd:[^\r\n]+/gm, `a=ice-pwd:${pwd}`);
 }
 /** Candidates an `addCandidate` trickles (of the video m-line). */
 function candidatesOf(ctx: ScenarioContext, op: Op) {

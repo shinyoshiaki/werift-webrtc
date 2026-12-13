@@ -92,6 +92,40 @@ describe("acceptance: DataChannel backpressure and close through the public API 
     }
   });
 
+  test("the open event of a channel the peer announced reaches a handler set after awaiting datachannel", async () => {
+    // Arrange: pc1 が channel を作り、pc2 は datachannel を await してから onopen を設定する
+    // (WPT webrtc/protocol/handover-datachannel.html と同じ書き方)。
+    const { pc1, pc2, connect, close } = peersBeforeConnect();
+    try {
+      const opener = pc1.createDataChannel("announced");
+      const announced = new Promise<RTCDataChannel>(
+        (resolve) => (pc2.ondatachannel = ({ channel }) => resolve(channel)),
+      );
+
+      // Act: 接続し、datachannel の後で open と最初のメッセージを待つ。
+      await connect();
+      const channel = await announced;
+      const events: string[] = [];
+      const opened = new Promise<void>((resolve) => {
+        channel.onopen = () => {
+          events.push("open");
+          resolve();
+        };
+      });
+      channel.onmessage = ({ data }) => events.push(`message ${data}`);
+      await opened;
+      await vi.waitFor(() => expect(opener.readyState).toBe("open"));
+      opener.send("first");
+      await vi.waitFor(() => expect(events).toHaveLength(2));
+
+      // Assert: open はタスクとして後から届き、メッセージはその後に届く。
+      expect(events).toEqual(["open", "message first"]);
+      expect(channel.readyState).toBe("open");
+    } finally {
+      await close();
+    }
+  });
+
   test('4.1章 ③: send("") / send(Buffer.alloc(0)) が空メッセージとして順番どおり届き、bufferedAmount は増えない', async () => {
     const { local, remote, close } = await openChannelPair();
     try {

@@ -417,6 +417,23 @@ export class SctpTransportManager {
     return { promise, dispose };
   }
 
+  /**
+   * @internal The DTLS association under SCTP was replaced
+   * (`RTCDtlsTransport.beginNewAssociation`, RFC 8842 section 3.1): the SCTP
+   * association ends with it. Its announced channels close; the ABORT is not
+   * sent (the old DTLS socket is gone, and the new peer must not receive it).
+   * Channels whose DCEP OPEN was not sent stay and take stream IDs of the
+   * new DTLS role. A new association starts with the new remote port and
+   * maximum message size (`setRemoteSCTP`) once DTLS connects
+   * (`TransportActivation.connect`).
+   * @see tests/issue/927.test.ts
+   */
+  async resetForNewDtlsAssociation(dtlsTransport: RTCDtlsTransport) {
+    const transport = this.sctpTransport;
+    if (!transport || transport.dtlsTransport !== dtlsTransport) return;
+    await transport.resetAssociation(dtlsTransport);
+  }
+
   /** Update negotiated message size while retaining the current association. */
   updateRemoteMaxMessageSize(remoteMedia: MediaDescription) {
     this.sctpTransport?.setRemoteMaxMessageSize(

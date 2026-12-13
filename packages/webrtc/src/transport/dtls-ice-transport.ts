@@ -23,7 +23,10 @@ class IceTransport implements Transport {
    */
   readonly peerAuthenticated = true;
   private ice: IceConnection;
-  constructor(ice: IceConnection) {
+  constructor(
+    ice: IceConnection,
+    { acceptPreviousSelectedPair }: { acceptPreviousSelectedPair: boolean },
+  ) {
     this.ice = ice;
     this.datagramSubscription = connectionDatagramEvent(ice).subscribe(
       (ctx) => {
@@ -34,9 +37,13 @@ class IceTransport implements Transport {
         // (previously authenticated) pair as well; dropping it stalls a
         // handshake that straddles the restart. The SPED carrier does not
         // use this transport and keeps the strict current-generation rule.
+        // A new association (RFC 8842 section 3.1 handover) does not: the
+        // previous pair belongs to the peer of the replaced association,
+        // whose records (its close_notify) must not reach the new one.
         if (
           isDtls(ctx.bytes) &&
-          (ctx.fromPreviousSelectedPair === true ||
+          ((acceptPreviousSelectedPair &&
+            ctx.fromPreviousSelectedPair === true) ||
             allowsAuthenticatedDtlsDelivery(
               ctx,
               (ice as Connection).generation,
@@ -101,4 +108,9 @@ class IceTransport implements Transport {
 }
 
 /** @internal DTLS socket carrier over the nominated ICE pair. */
-export const createIceTransport = (ice: IceConnection) => new IceTransport(ice);
+export const createIceTransport = (
+  ice: IceConnection,
+  options: { acceptPreviousSelectedPair: boolean } = {
+    acceptPreviousSelectedPair: true,
+  },
+) => new IceTransport(ice, options);

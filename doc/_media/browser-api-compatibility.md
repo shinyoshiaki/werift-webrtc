@@ -24,6 +24,40 @@ The implementation tracks the W3C WebRTC API closely and is exercised with an al
 | Legacy callback overloads | Not implemented | Legacy browser forms exist historically | Intentionally out of scope. Promise-based APIs are supported. |
 | `addStream`, `removeStream`, `createDTMFSender` | Not implemented | Obsolete/legacy browser APIs | Intentionally out of scope; use track, transceiver, and sender APIs instead. |
 
+### DTLS association on renegotiation
+
+RFC 8842 section 3.1 requires a new DTLS association when an offer / answer
+changes the DTLS setup role, the fingerprints or `a=tls-id`. werift decides
+it per transport (the BUNDLE tag m-line, or each m-line outside BUNDLE)
+against the association the transport runs now
+(`src/negotiation/dtlsAssociationPlan.ts`):
+
+| Fingerprints | Remote ICE ufrag / pwd | Result |
+| --- | --- | --- |
+| unchanged | unchanged or changed | the association is kept (also across an ICE restart) |
+| changed | changed (a new remote ICE generation, so the packets of the two associations are told apart, sections 5.1 and 6) | a new association on the same `RTCDtlsTransport` at the final answer, e.g. a handover to another peer |
+| changed | unchanged | `InvalidModificationError` (cannot be demultiplexed, indistinguishable from tampering) |
+
+- A new association is established only by an offer or final answer; a
+  pranswer that would need one, and a transport with `PeerConfig.sped`, are
+  rejected with `InvalidModificationError`. A rollback, a replaced offer or a
+  rejected description leaves the current association untouched.
+- The answer to an offer that needs a new association chooses its
+  `a=setup` as for a new association (`active` for `actpass`), and that
+  answer may change the role and the `sctp-port`.
+- At the commit the old DTLS socket, its SRTP keys and its SCTP association
+  are dropped without sending anything (no close_notify or SCTP ABORT reaches
+  the new peer); DataChannels on it close, channels whose DCEP OPEN was not
+  sent move to the new association. The transport goes `connecting` →
+  `connected` (or `failed`, `RTCError` `fingerprint-failure`, without
+  returning to the old association), and so does `connectionState`.
+- werift neither sends nor reads `a=tls-id`. A handover to a peer that uses
+  the same certificate, such as another werift `RTCPeerConnection` in the
+  same process with `certificateScope: "process"`, cannot be told from an
+  ICE restart: the old association is kept and the new peer never connects.
+  Give each connection its own certificate (`certificateScope: "standard"`,
+  the default, or `RTCConfiguration.certificates`).
+
 ### Local offer SDP munging
 
 `setLocalDescription({ type: "offer", sdp })` with an `sdp` that differs from

@@ -283,17 +283,27 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
    */
   setReadyState(
     state: DCState,
-    { notifyClosing = true }: { notifyClosing?: boolean } = {},
+    {
+      notifyClosing = true,
+      queueOpenEvent = false,
+    }: { notifyClosing?: boolean; queueOpenEvent?: boolean } = {},
   ) {
     if (state !== this.readyState) {
       this.readyState = state;
       const onError = (e: unknown) => log("state listener failed", state, e);
+      if (state !== "open") this.cancelQueuedOpenEvent();
       this.stateChange.executeIsolated(onError, state);
       this.stateChanged.executeIsolated(onError, state);
 
       switch (state) {
         case "open":
-          this.fireEvent("open", onError);
+          if (queueOpenEvent) {
+            this.queuedOpenEvent = setImmediate(() =>
+              this.flushQueuedOpenEvent(),
+            );
+          } else {
+            this.fireEvent("open", onError);
+          }
           break;
         case "closed":
           this.fireEvent("close", onError);
@@ -306,6 +316,31 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
       }
       log("change state", state);
     }
+  }
+
+  /**
+   * The DOM `open` event of a channel the peer announced, queued as a task
+   * (W3C webrtc-pc "announce an RTCDataChannel as open"): a handler the
+   * application sets after awaiting the `datachannel` event still gets it.
+   */
+  private queuedOpenEvent?: ReturnType<typeof setImmediate>;
+
+  /**
+   * @internal Fire a queued `open` event now: a message received in the same
+   * turn is delivered after it.
+   * @see tests/datachannel/acceptance.test.ts "the open event of a channel the peer announced reaches a handler set after awaiting datachannel"
+   */
+  flushQueuedOpenEvent() {
+    if (!this.queuedOpenEvent) return;
+    this.cancelQueuedOpenEvent();
+    if (this.readyState !== "open") return;
+    this.fireEvent("open", (e) => log("open listener failed", e));
+  }
+
+  private cancelQueuedOpenEvent() {
+    if (!this.queuedOpenEvent) return;
+    clearImmediate(this.queuedOpenEvent);
+    this.queuedOpenEvent = undefined;
   }
 
   /**

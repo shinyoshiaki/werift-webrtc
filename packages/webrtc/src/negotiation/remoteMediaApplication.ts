@@ -549,7 +549,16 @@ export class RemoteMediaApplication {
           }
         }
         if (remoteMedia.dtlsParams && ownsGeneration && !bundledNonTag) {
-          dtlsTransport.setRemoteParams(remoteMedia.dtlsParams);
+          if (
+            remoteSdp.type === "answer" &&
+            this.negotiation.startsNewDtlsAssociation(dtlsTransport)
+          ) {
+            // RFC 8842 section 3.1: the answer's new fingerprints (with the
+            // new remote ICE generation set above) start a new association.
+            dtlsTransport.beginNewAssociation(remoteMedia.dtlsParams);
+          } else {
+            dtlsTransport.setRemoteParams(remoteMedia.dtlsParams);
+          }
         }
 
         // # add ICE candidates
@@ -589,6 +598,22 @@ export class RemoteMediaApplication {
             remoteMedia.dtlsParams.role === "client" ? "server" : "client";
         }
       });
+    }
+    if (remoteSdp.type === "answer") {
+      // The SCTP association on a transport whose DTLS association the
+      // answer replaces ends with it; a new one starts after the new DTLS
+      // association connects. Runs after the DTLS switch above, so no ABORT
+      // of the old association reaches the new peer.
+      const sctp = this.sctp.sctpTransport;
+      if (
+        sctp &&
+        this.negotiation.startsNewDtlsAssociation(sctp.dtlsTransport)
+      ) {
+        const dtlsTransport = sctp.dtlsTransport;
+        plan.transportUpdates.push(() =>
+          this.sctp.resetForNewDtlsAssociation(dtlsTransport),
+        );
+      }
     }
   }
 }

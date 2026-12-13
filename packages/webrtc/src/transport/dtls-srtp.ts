@@ -86,6 +86,15 @@ export class SrtpAccess {
     this.writable = false;
   }
 
+  /**
+   * A new DTLS association replaces the one that keyed the sessions: drop
+   * them and both permissions; the next {@link installKeys} derives new ones.
+   */
+  reset(): void {
+    this.sessions = undefined;
+    this.revoke();
+  }
+
   /** Stop writing (early output withdrawn) until the next {@link update}. */
   revokeWrite(): void {
     this.writable = false;

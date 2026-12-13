@@ -976,11 +976,17 @@ export class SDPManager {
     sctpTransport,
     signalingState,
     transportByMid,
+    startsNewDtlsAssociation = () => false,
   }: {
     transceivers: RTCRtpTransceiver[];
     sctpTransport: RTCSctpTransport | undefined;
     signalingState: string;
     transportByMid?: Map<string, RTCDtlsTransport>;
+    /**
+     * The offer replaces the transport's DTLS association (RFC 8842 section
+     * 3.1): its role is chosen as for a new association.
+     */
+    startsNewDtlsAssociation?: (transport: RTCDtlsTransport) => boolean;
   }): SessionDescription {
     if (
       !["have-remote-offer", "have-local-pranswer"].includes(signalingState)
@@ -1097,7 +1103,10 @@ export class SDPManager {
 
       // # determine DTLS role, or preserve the currently configured role
       if (media.dtlsParams && dtlsTransport) {
-        if (dtlsTransport.role === "auto") {
+        if (
+          dtlsTransport.role === "auto" ||
+          startsNewDtlsAssociation(dtlsTransport)
+        ) {
           // RFC 8842 section 5.3: answer `passive` to an `active` offer and
           // `active` to `actpass`/`passive`.
           media.dtlsParams.role =

@@ -1,0 +1,414 @@
+import { expect } from "vitest";
+
+import { RTCDtlsTransport, RTCPeerConnection } from "../../src";
+import {
+  describeCases,
+  negotiationCase,
+} from "../negotiation/harness/negotiationCase";
+import {
+  exemptFromContinuation,
+  sendAndExpectRtp,
+  waitForChannelState,
+} from "../negotiation/harness/negotiationTransactionUtils";
+import {
+  createHandoverPeers,
+  dtlsTransportsOf,
+  expectClosed,
+  fingerprintOf,
+  HANDOVER_MATRIX,
+  handover,
+  handoverConfig,
+  openChannelFromNewPeer,
+  recordStates,
+  remoteCertificateOf,
+  trackReceiving,
+  waitForConnected,
+  withFingerprintsOf,
+} from "./927.helpers";
+
+// https://github.com/shinyoshiaki/werift-webrtc/issues/927
+// RFC 8842 section 3.1: an offer / answer that changes the fingerprints
+// establishes a new DTLS association. With new remote ICE credentials (the
+// 5-tuples of the two associations are told apart, sections 5.1 and 6),
+// werift replaces the association on the same RTCDtlsTransport.
+describeCases(
+  "issue 927: a handover to a peer with another certificate",
+  () => {
+    negotiationCase.for(HANDOVER_MATRIX)(
+      "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports",
+      { ref: "origin: issue 927" },
+      async (c, { direction, role, bundlePolicy }) => {
+        // Arrange: a と old を音声と DataChannel で接続し、新しい相手 b を用意する。
+        const peers = await c.given(createHandoverPeers({ bundlePolicy }));
+        const { a, b, aAudio, aTransceiver, aChannel, oldChannel } = peers;
+        const before = recordStates(a);
+        const oldCertificates = await Promise.all(
+          before.transports.map(remoteCertificateOf),
+        );
+        expect(before.transports).toHaveLength(
+          bundlePolicy === "disable" ? 2 : 1,
+        );
+        const aClosed = expectClosed(aChannel);
+
+        // Act: b へ handover する (fingerprint と ICE 資格情報が両方変わる)。
+        const { bAudio, bTransceiver } = await handover(c, peers, {
+          direction,
+          role,
+        });
+        peers.old.close();
+
+        // Assert: 同じ RTCDtlsTransport が connecting を経て新しい association で
+        // connected になり、connectionState も connecting → connected と進む。
+        await waitForConnected(a);
+        expect(dtlsTransportsOf(a)).toEqual(before.transports);
+        for (const transport of before.transports) {
+          expect(before.dtls.get(transport)).toEqual([
+            "connecting",
+            "connected",
+          ]);
+          expect(transport.role).toBe(role);
+        }
+        expect(before.connection).toEqual(["connecting", "connected"]);
+
+        // Assert: stats の remote 証明書は b のもので、旧証明書とは異なる。
+        const bFingerprint = fingerprintOf(b.localDescription!.sdp);
+        for (const [index, transport] of before.transports.entries()) {
+          const certificate = await remoteCertificateOf(transport);
+          expect(
+            `${(certificate as { fingerprint: string }).fingerprint}`,
+          ).toBe(bFingerprint.split(" ")[1]);
+          expect(certificate?.base64Certificate).not.toBe(
+            oldCertificates[index]?.base64Certificate,
+          );
+        }
+
+        // Assert: 旧 association の DataChannel は closed になり、旧相手側も閉じる。
+        await aClosed;
+        expect(oldChannel.readyState).not.toBe("open");
+
+        // Assert: b の DataChannel が a で開き、データが往復する。
+        const channels = await openChannelFromNewPeer(a, b, "after handover");
+        await c.data(channels.bChannel, channels.aChannel);
+        await c.data(channels.aChannel, channels.bChannel);
+
+        // Assert: 新しい SRTP 鍵で RTP が双方向に届く。
+        await sendAndExpectRtp(
+          aAudio,
+          bTransceiver.receiver.track,
+          "927-rtp-a-to-b",
+        );
+        await sendAndExpectRtp(
+          bAudio,
+          await trackReceiving(aTransceiver, bTransceiver),
+          "927-rtp-b-to-a",
+        );
+      },
+    );
+
+    negotiationCase(
+      "an ICE restart with the same peer keeps the DTLS association",
+      { ref: "origin: issue 927" },
+      async (c) => {
+        // Arrange: a と old を接続する (old を b として継続まで確かめる)。
+        const { a, old, aChannel, oldChannel } = await c.given(
+          createHandoverPeers(),
+        );
+        c.peer(old, "b");
+        const states = recordStates(a);
+        const [transport] = states.transports;
+        const certificate = await remoteCertificateOf(transport);
+
+        // Act: 同じ相手と ICE restart する (fingerprint は変わらない)。
+        await c.setLocal(a, await a.createOffer({ iceRestart: true }));
+        await c.setRemote(old, a.localDescription);
+        await c.setLocal(old, await old.createAnswer());
+        await c.setRemote(a, old.localDescription);
+        await c.waitFor(
+          () =>
+            transport.iceTransport.connection.nominated?.localCandidate
+              .ufrag === transport.iceTransport.connection.localUsername,
+        );
+
+        // Assert: association は保たれ、再 handshake も DTLS の状態変化もない。
+        expect(states.dtls.get(transport)).toEqual([]);
+        expect(transport.state).toBe("connected");
+        expect((await remoteCertificateOf(transport))?.base64Certificate).toBe(
+          certificate?.base64Certificate,
+        );
+        expect(aChannel.readyState).toBe("open");
+        await c.data(aChannel, oldChannel);
+        await c.data(oldChannel, aChannel);
+      },
+    );
+
+    negotiationCase(
+      "a peer with the same certificate cannot be told from an ICE restart (no tls-id): the association is kept",
+      {
+        ref: "origin: issue 927",
+        exempt: "the new peer never connects: the documented limitation",
+      },
+      async (c) => {
+        // Arrange: 既定の certificateScope: "process" では old と b が同じ証明書を持つ。
+        const peers = await c.given(
+          createHandoverPeers({ certificateScope: "process" }),
+        );
+        const { a, b, aChannel } = peers;
+        expect(
+          fingerprintOf(
+            b.localDescription?.sdp ?? peers.old.localDescription!.sdp,
+          ),
+        ).toBe(fingerprintOf(peers.old.localDescription!.sdp));
+        const states = recordStates(a);
+        const [transport] = states.transports;
+
+        // Act: b へ handover する (ICE 資格情報だけが変わる)。
+        await handover(c, peers, { direction: "caller", role: "server" });
+        await c.sleep(500);
+
+        // Assert: 通常の ICE restart と同じく旧 association を保ち、新しい
+        // handshake は始めない (旧 association の認証を新しい相手に当てはめない)。
+        expect(states.dtls.get(transport)).toEqual([]);
+        expect(transport.state).toBe("connected");
+        expect(aChannel.readyState).toBe("open");
+      },
+    );
+
+    negotiationCase(
+      "a rollback of the new peer's offer leaves the current association, SCTP and SRTP untouched",
+      { ref: "origin: issue 927" },
+      async (c) => {
+        // Arrange: a と old を接続し、b に a の現在の m-line を取り込ませる。
+        const peers = await c.given(createHandoverPeers());
+        const { a, b, old, aAudio, aTransceiver, aChannel, oldChannel } = peers;
+        const states = recordStates(a);
+        const [transport] = states.transports;
+        await c.setRemote(b, a.currentLocalDescription);
+        await c.setLocal(b, await b.createAnswer());
+        const offer = await b.createOffer();
+        await c.setLocal(b, offer);
+
+        // Act: b の offer (新しい fingerprint と ICE 資格情報) を適用してから戻す。
+        await c.setRemote(a, offer);
+        await c.setRemote(a, "rollback");
+
+        // Assert: 現行の association は何も変わらず、old との通信が続く。
+        expect(states.dtls.get(transport)).toEqual([]);
+        expect(transport.state).toBe("connected");
+        expect(a.connectionState).toBe("connected");
+        expect(aChannel.readyState).toBe("open");
+        await c.data(aChannel, oldChannel);
+        await c.data(oldChannel, aChannel);
+        await sendAndExpectRtp(
+          aAudio,
+          peers.oldTransceiver.receiver.track,
+          "927-rollback-rtp",
+        );
+
+        // Act: 同じ offer をもう一度適用して handover を完了する。
+        await c.setRemote(a, offer);
+        const answer = await a.createAnswer();
+        await c.setRemote(b, answer);
+        await c.setLocal(a, answer);
+        old.close();
+
+        // Assert: 新しい association で b と接続する。
+        await waitForConnected(a);
+        expect(states.dtls.get(transport)).toEqual(["connecting", "connected"]);
+        const channels = await openChannelFromNewPeer(a, b, "after rollback");
+        await c.data(channels.bChannel, channels.aChannel);
+        await sendAndExpectRtp(
+          aAudio,
+          b.getTransceivers()[0].receiver.track,
+          "927-after-rollback-rtp",
+        );
+        expect(aTransceiver.dtlsTransport).toBe(transport);
+      },
+    );
+
+    negotiationCase(
+      "a new association whose certificate does not match the description fails without returning to the old one",
+      {
+        ref: "origin: issue 927",
+        exempt: "the new association failed on purpose",
+      },
+      async (c) => {
+        // Arrange: a と old を接続し、別の証明書を持つ第三の PeerConnection を用意する。
+        const peers = await c.given(createHandoverPeers());
+        const { a, aChannel } = peers;
+        const third = c.peer(new RTCPeerConnection(handoverConfig()), "third");
+        third.addTransceiver("audio");
+        await third.setLocalDescription(await third.createOffer());
+        const states = recordStates(a);
+        const [transport] = states.transports;
+        const errors: { errorDetail: string }[] = [];
+        transport.onerror = ({ error }) => errors.push(error);
+
+        // Act: b の answer の fingerprint を第三者のものに替えて a に適用する
+        // (ICE 資格情報は b のもので変わる)。
+        await handover(c, peers, {
+          direction: "caller",
+          role: "server",
+          rewriteForA: (sdp) =>
+            withFingerprintsOf(sdp, third.localDescription!.sdp),
+        });
+        await c.waitFor(() => transport.state === "failed", 10_000);
+
+        // Assert: 新しい association は fingerprint-failure で失敗し、接続状態も
+        // failed になる。旧 association へは戻らない。
+        expect(errors.map((error) => error.errorDetail)).toEqual([
+          "fingerprint-failure",
+        ]);
+        await c.waitFor(() => a.connectionState === "failed");
+        expect(states.dtls.get(transport)).toEqual(["connecting", "failed"]);
+        expect(aChannel.readyState).toBe("closed");
+      },
+    );
+
+    negotiationCase(
+      "a pranswer from the new peer is rejected; its final answer establishes the new association",
+      { ref: "origin: issue 927" },
+      async (c) => {
+        // Arrange: a と old を接続し、a の再 offer を b に渡す。
+        const peers = await c.given(createHandoverPeers());
+        const { a, b, old } = peers;
+        const states = recordStates(a);
+        const [transport] = states.transports;
+        await c.setLocal(a, await a.createOffer());
+        await c.setRemote(b, a.localDescription);
+        const answer = await b.createAnswer();
+
+        // Act: b の answer を pranswer として a に適用する。
+        await c.setRemote(
+          a,
+          { type: "pranswer", sdp: answer.sdp },
+          { rejects: "InvalidModificationError" },
+        );
+
+        // Assert: 拒否され、現行の association は変わらない。
+        expect(a.signalingState).toBe("have-local-offer");
+        expect(states.dtls.get(transport)).toEqual([]);
+
+        // Act: 同じ answer を最終 answer として適用する。
+        await c.setRemote(a, answer);
+        await c.setLocal(b, answer);
+        old.close();
+
+        // Assert: 新しい association で接続する。
+        await waitForConnected(a);
+        expect(states.dtls.get(transport)).toEqual(["connecting", "connected"]);
+      },
+    );
+
+    negotiationCase.for(
+      (["caller", "callee"] as const).flatMap((direction) =>
+        (["restart", "renegotiate"] as const).map((interrupt) => ({
+          direction,
+          interrupt,
+        })),
+      ),
+    )(
+      "$direction handover interrupted by $interrupt before the new association connected: it connects once",
+      { ref: "origin: issue 927" },
+      async (c, { direction, interrupt }) => {
+        // Arrange: a と old を接続する。
+        const peers = await c.given(createHandoverPeers());
+        const { a, b, old } = peers;
+        const states = recordStates(a);
+        const [transport] = states.transports;
+
+        // Act: b へ handover し、新しい association の接続を待たずに a から再交渉
+        // (ICE restart あり / なし) する。
+        await handover(c, peers, { direction, role: "server" });
+        old.close();
+        expect(transport.state).toBe("connecting");
+        await c.setLocal(
+          a,
+          await a.createOffer({ iceRestart: interrupt === "restart" }),
+        );
+        await c.setRemote(b, a.localDescription);
+        await c.setLocal(b, await b.createAnswer());
+        await c.setRemote(a, b.localDescription);
+
+        // Assert: 新しい association は一度だけ connected になり、データが届く。
+        await waitForConnected(a);
+        expect(states.dtls.get(transport)).toEqual(["connecting", "connected"]);
+        const channels = await openChannelFromNewPeer(
+          a,
+          b,
+          `after ${interrupt}`,
+        );
+        await c.data(channels.aChannel, channels.bChannel);
+      },
+    );
+
+    negotiationCase.for([
+      { direction: "caller" },
+      { direction: "callee" },
+    ] as const)(
+      "$direction handover interrupted by close() before the new association connected: it never connects",
+      {
+        ref: "origin: issue 927",
+        exempt: "the connection is closed on purpose",
+      },
+      async (c, { direction }) => {
+        // Arrange: a と old を接続する。
+        const peers = await c.given(createHandoverPeers());
+        const { a } = peers;
+        const states = recordStates(a);
+        const [transport] = states.transports;
+
+        // Act: b へ handover し、新しい association の接続前に a を閉じる。
+        await handover(c, peers, { direction, role: "server" });
+        await a.close();
+        await c.sleep(500);
+
+        // Assert: 旧 / 新どちらの association の完了でも connected に戻らない。
+        expect(transport.state).toBe("closed");
+        expect(states.dtls.get(transport)).toEqual(["connecting", "closed"]);
+        expect(a.connectionState).toBe("closed");
+        expect(states.connection).not.toContain("connected");
+      },
+    );
+
+    negotiationCase(
+      "a handover while the first handshake is in flight: only the new association connects",
+      { ref: "origin: issue 927" },
+      async (c) => {
+        // Arrange: a と old の初回交渉を適用し、DTLS の接続を待たない。
+        const config = handoverConfig();
+        const a = c.peer(new RTCPeerConnection(config), "a");
+        const old = c.peer(new RTCPeerConnection(config), "old");
+        const b = c.peer(new RTCPeerConnection(config), "b");
+        exemptFromContinuation(old, "the handover replaces this peer");
+        const aChannel = a.createDataChannel("initial");
+        await c.setLocal(a, await a.createOffer());
+        await c.setRemote(old, a.localDescription);
+        await c.setLocal(old, await old.createAnswer());
+        await c.setRemote(a, old.localDescription);
+        const transport = a.sctp!.transport;
+
+        // Act: old との DTLS handshake が始まったら (connected になる前に) b へ
+        // handover する。
+        await c.waitFor(() => transport.state !== "new");
+        await handover(c, { a, b }, { direction: "caller", role: "server" });
+        old.close();
+        const states = recordStates(a);
+
+        // Assert: b との新しい association で一度だけ connected になり (旧
+        // handshake の遅延完了で connected にならない)、b の証明書で認証される。
+        await waitForConnected(a);
+        expect(a.sctp!.transport).toBe(transport);
+        expect(
+          states.dtls.get(transport)!.filter((state) => state === "connected"),
+        ).toEqual(["connected"]);
+        expect(states.dtls.get(transport)).not.toContain("failed");
+        expect((await remoteCertificateOf(transport))?.fingerprint).toBe(
+          fingerprintOf(b.localDescription!.sdp).split(" ")[1],
+        );
+        const channels = await openChannelFromNewPeer(a, b, "after handover");
+        await c.data(channels.aChannel, channels.bChannel);
+        void aChannel;
+      },
+    );
+  },
+);

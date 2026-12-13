@@ -511,12 +511,12 @@ function assertDescriptionBindings(pc: RTCPeerConnection) {
  * | Value | Remote offer | Pranswer | Checked by |
  * | --- | --- | --- | --- |
  * | ICE credentials, candidates, EOC | current | both (a provisional generation beside the selected pair) | `assertIceGenerations` |
- * | DTLS role / fingerprint | current | current; a new association (BUNDLE split owner) is provisional; a role change of a connecting / connected association is rejected (also at the answer) | `assertDtlsBindings` |
+ * | DTLS role / fingerprint | current (an offer changing the fingerprints and the remote ICE credentials stages a new association for the final answer, RFC 8842 section 3.1) | current; a new association (BUNDLE split owner) is provisional; a role change of a connecting / connected association is rejected (also at the answer, unless the answer starts a new association); a fingerprint change of a connected association is rejected, at the answer too unless it also changes the remote ICE credentials | `assertDtlsBindings`; tests/issue/927.test.ts |
  * | Receive codec / RTCP feedback | both | both | `assertRouterAndCodecs` |
  * | Send codec | current (the offer only proposes) | provisional on both sides | `expectedLive("sendCodec")` |
  * | Direction (`currentDirection`, sending) | current | provisional (`inactive` / `recvonly` stops sending) | `expectedLive("direction")` |
  * | BUNDLE owner / transport | current | both (a split owner is provisional) | `assertDescriptionBindings` |
- * | SCTP port | current | reject a change of an existing association (also at the answer) | `assertSctpBinding` |
+ * | SCTP port | current | reject a change of an existing association (also at the answer, unless its DTLS association is replaced) | `assertSctpBinding` |
  * | SCTP max-message-size | current | provisional (W3C updates it at answer and pranswer) | `expectedLive("remoteMaxMessageSize")` |
  * | In-band DataChannel `id` (#815) | current (none while the DTLS role is `auto`) | provisional: the pranswer's DTLS role reserves IDs of its parity (client even, server odd); rollback gives unsent ones back | `streamIds` oracle (tests/pbt/model/oracles.ts) |
  * | Header extension IDs | both; remap of a current ID rejected | both; remap rejected | `assertRouteTables` |

@@ -48,6 +48,12 @@ class ProposalResources {
   readonly trickling = new Set<string>();
   /** @see tests/transport/iceGatheringCompletion.test.ts "a rollback and a commit release what a standard offer announced for a new BUNDLE owner" */
   readonly heldGatheringEvents = new Map<string, (() => void)[]>();
+  /**
+   * Live transports whose DTLS association the proposal replaces (RFC 8842
+   * section 3.1, `planDtlsAssociation`); the final answer's commit starts
+   * the new association.
+   */
+  readonly newDtlsAssociations = new Set<RTCDtlsTransport>();
   /** The description the transports were prepared for. */
   preparedFor?: SessionDescription;
 
@@ -73,6 +79,7 @@ class ProposalResources {
     replaceSet(this.owners, source.owners);
     replaceSet(this.emittedCandidates, source.emittedCandidates);
     replaceSet(this.trickling, source.trickling);
+    replaceSet(this.newDtlsAssociations, source.newDtlsAssociations);
     this.heldGatheringEvents.clear();
     for (const [id, events] of source.heldGatheringEvents) {
       this.heldGatheringEvents.set(id, [...events]);
@@ -135,9 +142,9 @@ const RETIRED_UFRAG_HISTORY = 64;
  * | --- | --- |
  * | begin | Capture the baseline once. `createOffer` in stable only records the snapshot its `setLocalDescription` adopts (`snapshotForOffer`); a remote offer captures its own. |
  * | replace/update | Retire the previous proposal's pending-only resources and candidate buckets; keep the baseline and the delivered-event history. A byte-identical description is idempotent. |
- * | validate | Every check (signaling transition, MIDs, BUNDLE, codecs, ICE credentials, DTLS role, SCTP port) runs before any live mutation (`DescriptionValidation`); a failure leaves the previous pending and current state untouched. |
+ * | validate | Every check (signaling transition, MIDs, BUNDLE, codecs, ICE credentials, DTLS fingerprint and role, SCTP port) runs before any live mutation (`DescriptionValidation`); a failure leaves the previous pending and current state untouched. |
  * | prepare | New transports and media objects are allocated under the proposal; a failure stops only what it allocated. |
- * | commit | Final answer only: switch BUNDLE routing, ICE generation, DTLS parameters, SCTP binding and RTP/router, then publish the current descriptions and `stable`. Nothing fallible runs after the switch; asynchronous connect work starts afterwards. |
+ * | commit | Final answer only: switch BUNDLE routing, ICE generation, DTLS parameters (or the DTLS association a staged handover replaces, with its SCTP association), SCTP binding and RTP/router, then publish the current descriptions and `stable`. Nothing fallible runs after the switch; asynchronous connect work (the new handshake included) starts afterwards. |
  * | rollback | Stop provisional communication, drop pending candidates and resources, restore the baseline and publish `stable`. Rolling back a first negotiation resets the connection states to `new`. |
  * | cleanup | Stop orphan proposal resources; a transport created during the transaction that no binding holds at commit stops. |
  *
@@ -192,10 +199,24 @@ const RETIRED_UFRAG_HISTORY = 64;
  * - ICE: a restart is staged on the live transport, with a provisional
  *   generation during a pranswer (`RTCIceTransport`); K switches, R drops it.
  * - DTLS: the current session and role are kept; only a new association (a
- *   BUNDLE split owner) handshakes during the proposal.
+ *   BUNDLE split owner) handshakes during the proposal. A remote offer or
+ *   answer whose fingerprints and remote ICE credentials both changed on a
+ *   live transport (RFC 8842 section 3.1, a handover to another peer;
+ *   `planDtlsAssociation`) is staged (`stageNewDtlsAssociations`) and
+ *   replaces the association at K on the same `RTCDtlsTransport`
+ *   (`beginNewAssociation`: the old socket, SRTP keys and authentication go,
+ *   the transport is `connecting` and the connect after K runs the new
+ *   handshake); the answer to such an offer takes the role of a new
+ *   association. A pending offer, R and a rejected description change
+ *   nothing of the current association; a fingerprint change without new
+ *   remote ICE credentials, or in a pranswer, is rejected in validate
+ *   (tests/issue/927.test.ts).
  * - SCTP: the current association stays live; a new pending association may
  *   run at a pranswer and closes on R. A port change or move of an
- *   established association is rejected in validate. In-band DataChannel
+ *   established association is rejected in validate, unless its DTLS
+ *   association is replaced: then K ends it (its channels close, no ABORT
+ *   reaches the new peer) and a new one starts with the new port once the
+ *   new DTLS association connects (`resetForNewDtlsAssociation`). In-band DataChannel
  *   stream IDs are reserved from the DTLS role as soon as a pranswer or
  *   answer decides it (before its promise resolves); R gives back the IDs
  *   of channels whose DCEP OPEN was not sent (`SctpTransportManager`;
@@ -585,6 +606,20 @@ export class NegotiationTransaction {
     // Before the offer negotiates anything on it: a rollback that keeps the
     // transceiver (the application uses it) returns it to this state.
     this.createdStates.set(transceiver, transceiver.snapshotNegotiationState());
+  }
+
+  /**
+   * The live transports whose DTLS association the applied remote offer or
+   * answer replaces at its commit (see `planDtlsAssociation`). A replacement
+   * offer, rollback and the commit drop them with the other resources.
+   */
+  stageNewDtlsAssociations(transports: Iterable<RTCDtlsTransport>) {
+    replaceSet(this.resources.newDtlsAssociations, transports);
+  }
+
+  /** `transport` starts a new DTLS association at the commit. */
+  startsNewDtlsAssociation(transport: RTCDtlsTransport) {
+    return this.resources.newDtlsAssociations.has(transport);
   }
 
   rememberOwnerTransport(transport: RTCDtlsTransport) {

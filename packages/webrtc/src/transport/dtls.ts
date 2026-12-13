@@ -141,6 +141,14 @@ const log = debug("werift:packages/webrtc/src/transport/dtls.ts");
 
 type AddressValidation = "dtls-cookie" | "ice-authenticated";
 
+/** The socket start of an association that {@link RTCDtlsTransport.beginNewAssociation} replaced. */
+class AssociationReplacedError extends Error {
+  constructor() {
+    super("DTLS association replaced");
+    this.name = "AssociationReplacedError";
+  }
+}
+
 class FingerprintMismatchError extends Error {
   constructor() {
     super("remote certificate fingerprint mismatch");
@@ -284,6 +292,19 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   static localCertificate?: RTCCertificate;
   static localCertificatePromise?: Promise<RTCCertificate>;
   private remoteParameters?: RTCDtlsParameters;
+  /**
+   * Number of the DTLS association the transport runs: 0 for the first one,
+   * incremented by {@link RTCDtlsTransport.beginNewAssociation}. A
+   * continuation of a replaced association (its handshake, socket events,
+   * a start() awaiting it) compares it and stops.
+   */
+  private associationNumber = 0;
+  /** The direct (non-SPED) ICE carrier of the current DTLS socket. */
+  private directCarrier?: { close(): Promise<void> };
+  /** Rejects the socket start of the current association once it is replaced. */
+  private abandonSocketStart?: () => void;
+  /** A new association waits for start() to run its handshake. */
+  private newAssociationAwaitingStart = false;
 
   constructor(
     config: DtlsTransportConfig,
@@ -479,6 +500,81 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     this.dtls?.close();
   }
 
+  /**
+   * @internal Start a new DTLS association on the same transport (RFC 8842
+   * section 3.1: an offer / answer changed the fingerprints together with
+   * the remote ICE credentials, e.g. a handover to another peer). The
+   * description's commit calls it; the ICE transport keeps running.
+   *
+   * - The current attempt and the socket of the replaced association are
+   *   dropped synchronously: its carrier is detached from ICE first, so
+   *   nothing of it (no close_notify) reaches the new peer, and none of its
+   *   continuations (handshake, socket events, a start() awaiting it) can
+   *   mark this transport authenticated or connected again.
+   * - SRTP keys, peer authentication and every record held before
+   *   authentication are dropped; the next handshake derives new keys.
+   * - `parameters` are the new remote fingerprints / role; the state
+   *   becomes `connecting` (statechange) and {@link start} runs the new
+   *   handshake, verified against them as any first handshake is.
+   *
+   * SPED transports keep one association per ICE session and do not support
+   * it (`DescriptionValidation` rejects the description before).
+   * @see tests/issue/927.test.ts
+   */
+  beginNewAssociation(parameters: RTCDtlsParameters) {
+    if (this.isTerminated()) return;
+    if (this.sped) {
+      throw new Error("a new DTLS association is not supported with SPED");
+    }
+    this.associationNumber++;
+    this.attempts.invalidate();
+    const socket = this.dtls;
+    const carrier = this.directCarrier;
+    const abandon = this.abandonSocketStart;
+    this.dtls = undefined;
+    this.directCarrier = undefined;
+    this.abandonSocketStart = undefined;
+    void carrier?.close().catch((error) => log("carrier close failed", error));
+    void socket
+      ?.close()
+      .catch((error) => log("replaced association close failed", error));
+    // A start() still waiting for the replaced handshake returns; its
+    // caller sees that the association it waited for was replaced.
+    abandon?.();
+    this.startPromise = undefined;
+    this.settleStart?.();
+    this.settleStart = undefined;
+
+    this.srtpAccess.reset();
+    this.readiness.resetForNewAssociation();
+    this.applicationGate.restartForNewAttempt();
+    this.mediaQueue.renew(this.bufferEarlyMedia);
+    this.earlyModeDisabled = false;
+    this.lastError = undefined;
+
+    this.remoteParameters = new RTCDtlsParameters(
+      deduplicateFingerprints(parameters.fingerprints),
+      parameters.role,
+    );
+    this.newAssociationAwaitingStart = true;
+    this.setState("connecting");
+  }
+
+  /** @internal The number of the current association, see {@link beginNewAssociation}. */
+  get association() {
+    return this.associationNumber;
+  }
+
+  /** @internal A new association waits for {@link start} (see {@link beginNewAssociation}). */
+  get awaitsAssociationStart() {
+    return this.newAssociationAwaitingStart;
+  }
+
+  /** @internal The remote DTLS parameters the current association is verified against. */
+  get remoteDtlsParameters(): RTCDtlsParameters | undefined {
+    return this.remoteParameters;
+  }
+
   /** Internal: whether a description gave this transport the peer's DTLS parameters. */
   get hasRemoteParameters() {
     return (this.remoteParameters?.fingerprints.length ?? 0) > 0;
@@ -498,7 +594,10 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       await this.startPromise;
       return;
     }
-    if (this.state !== "new") {
+    // A new association (beginNewAssociation) starts from `connecting`.
+    const newAssociation =
+      this.newAssociationAwaitingStart && this.state === "connecting";
+    if (this.state !== "new" && !newAssociation) {
       throw new Error("state must be new");
     }
     if (
@@ -517,6 +616,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       }
     }
 
+    this.newAssociationAwaitingStart = false;
     this.setState("connecting");
     // A connecting listener may have stopped the transport synchronously.
     if (this.isTerminated()) return;
@@ -699,8 +799,18 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       : this.config.helloRetryRequest
         ? "dtls-cookie"
         : "ice-authenticated";
-    if (sped) await this.startWithSped(addressValidation);
-    else await this.startSerial(addressValidation);
+    // beginNewAssociation() ends this handshake: nothing below may touch
+    // the state the new association owns.
+    const association = this.associationNumber;
+    const replaced = () => association !== this.associationNumber;
+    try {
+      if (sped) await this.startWithSped(addressValidation);
+      else await this.startSerial(addressValidation);
+    } catch (error) {
+      if (replaced()) return;
+      throw error;
+    }
+    if (replaced()) return;
 
     // A fatal alert raced with the end of the handshake.
     // (Narrowed by the checks above, the state may have changed meanwhile.)
@@ -715,6 +825,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     // generation, abandon only the old phase and run the phase again for the
     // new attempt before allowing start() to resolve.
     while (true) {
+      if (replaced()) return;
       // answerer 側の restart では generation drift をここで吸収し、旧 attempt
       // での無限待機を防ぐ (SPED は runtime 側が所有するため対象外)。
       this.syncAttemptToIceGeneration();
@@ -726,6 +837,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
         continue;
       }
       await this.dtls?.waitForPeerHandshakeAuthenticated();
+      if (replaced()) return;
       if (!this.isCurrentAttempt(attempt)) continue;
       if (this.dtls?.readiness.writeReady) this.markWriteReady(attempt);
 
@@ -842,6 +954,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   /** Options every DTLS socket of this transport shares. */
   private dtlsSocketOptions(addressValidation: AddressValidation) {
+    const association = this.associationNumber;
     return {
       cert: this.localCertificate?.certPem,
       key: this.localCertificate?.privateKey,
@@ -860,6 +973,11 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       isX25519MLKEM768Supported: this.config.isX25519MLKEM768Supported,
       addressValidation,
       verifyRemoteCertificate: (certificate: Buffer) => {
+        // A replaced association's socket is never verified against the
+        // fingerprints of the association that replaced it.
+        if (association !== this.associationNumber) {
+          throw new AssociationReplacedError();
+        }
         try {
           verifyRemoteCertificateFingerprint(
             this.remoteParameters?.fingerprints,
@@ -881,9 +999,14 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   private async startSerial(addressValidation: AddressValidation) {
     await new Promise<void>(async (resolve, reject) => {
+      const carrier = createIceTransport(this.iceTransport.connection, {
+        acceptPreviousSelectedPair: this.associationNumber === 0,
+      });
+      this.directCarrier = carrier;
+      this.abandonSocketStart = () => reject(new AssociationReplacedError());
       const options = {
         ...this.dtlsSocketOptions(addressValidation),
-        transport: createIceTransport(this.iceTransport.connection),
+        transport: carrier,
       };
       const keyShareGroups = dtlsDirectKeyShareGroups(
         this.config.keyExchange,
@@ -895,11 +1018,17 @@ export class RTCDtlsTransport implements DtlsTransportStats {
           : new DtlsClient(
               keyShareGroups ? { ...options, keyShareGroups } : options,
             );
+      const socket = this.dtls;
       this.bindDtlsSocketEvents(resolve, reject);
 
-      if (this.dtls instanceof DtlsClient) {
+      if (socket instanceof DtlsClient) {
         await setTimeout(100);
-        this.dtls.connect().catch((error) => this.failStart(error, reject));
+        // A new association replaced this socket meanwhile.
+        if (this.dtls !== socket) return;
+        socket.connect().catch((error) => {
+          if (this.dtls !== socket) return;
+          this.failStart(error, reject);
+        });
       }
     });
   }
@@ -963,16 +1092,20 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     resolve: () => void,
     reject: (error: Error) => void,
   ) {
-    if (!this.dtls) {
+    const socket = this.dtls;
+    if (!socket) {
       return;
     }
+    // Events of a socket a new association replaced change nothing.
+    const replaced = () => this.dtls !== socket;
     // engine RX queue の stale 実行を世代で遮断する (ICE restart race)。
     // 対象は世代ごとに注入される SPED carrier だけ。非 SPED では restart を
     // またいでも同じ DTLS association の datagram なので遮断しない (warp と同じ)。
     if (this.sped) {
-      this.dtls.setExpectedRxGeneration(() => this.liveIceGeneration);
+      socket.setExpectedRxGeneration(() => this.liveIceGeneration);
     }
-    this.dtls.onData.subscribe((buf) => {
+    socket.onData.subscribe((buf) => {
+      if (replaced()) return;
       if (this.dropForDebug("inbound")) return;
       // restart 後に engine queue から遅延配送された旧世代 data は gate に入れない。
       if (!this.isFreshApplicationReceive()) return;
@@ -982,7 +1115,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     // statechange, the peer caused it; W3C RTCDtlsTransportState "closed").
     // close_notify is not a fatal alert, so neither failed nor an error
     // event. closed / failed are final.
-    this.dtls.onClose.subscribe(() => {
+    socket.onClose.subscribe(() => {
+      if (replaced()) return;
       // 全 close 経路で送信許可を解除し、close 後の SRTP/SRTCP 送信を防ぐ。
       this.srtpAccess.revoke();
       if (this.isTerminated()) return;
@@ -999,7 +1133,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       // connected as failed). A failure rejects through onError instead.
       resolve();
     });
-    this.dtls.onConnect.once(resolve);
+    socket.onConnect.once(resolve);
     // Reflect the core's write readiness (DTLS 1.3 server: after its own
     // Finished) as soon as it exists, independent of SCTP. Media-only early
     // server sends depend on it; the permission itself is still decided by
@@ -1008,7 +1142,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       // close / failure is reported by the handshake path above.
       log("core write readiness not reached", error);
     });
-    this.dtls.onError.once((error) => {
+    socket.onError.once((error) => {
+      if (replaced()) return;
       if (!(this.lastError instanceof FingerprintMismatchError)) {
         this.lastError =
           error instanceof DtlsAlertError &&

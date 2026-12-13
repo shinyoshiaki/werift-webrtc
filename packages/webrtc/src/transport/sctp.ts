@@ -711,7 +711,10 @@ export class RTCSctpTransport {
                 channel,
               );
               if (channel.readyState === "connecting") {
-                channel.setReadyState("open");
+                // The DOM open event follows as a task (W3C "announce an
+                // RTCDataChannel as open"), after the datachannel event's
+                // handlers and their continuations.
+                channel.setReadyState("open", { queueOpenEvent: true });
               }
               return;
             } else if (existing.readyState !== "open") {
@@ -783,6 +786,8 @@ export class RTCSctpTransport {
             ? 0
             : data.length;
 
+        // A message never overtakes the open event of its channel.
+        channel.flushQueuedOpenEvent();
         // Test: tests/issue/815.notification.test.ts "message: later listeners and later messages are delivered"
         const onError = (error: unknown) =>
           log("message listener failed", error);
