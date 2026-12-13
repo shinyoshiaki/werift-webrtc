@@ -1,4 +1,4 @@
-import { expect } from "vitest";
+import { expect, vi } from "vitest";
 
 import { RTCDtlsTransport, RTCPeerConnection } from "../../src";
 import {
@@ -389,6 +389,57 @@ describeCases(
         // Assert: 新しい association で接続する。
         await waitForConnected(a);
         expect(states.dtls.get(transport)).toEqual(["connecting", "connected"]);
+      },
+    );
+
+    negotiationCase(
+      "a fingerprint change with the same ICE credentials is rejected while the first handshake is still connecting",
+      {
+        ref: "origin: issue 927",
+        exempt: "the peer never answers: the handshake stays connecting",
+      },
+      async (c) => {
+        // Arrange: b の DTLS を始めないので、a の最初の handshake は connecting のまま続く。
+        const a = c.peer(new RTCPeerConnection(handoverConfig()), "a");
+        const b = c.peer(new RTCPeerConnection(handoverConfig()), "b");
+        const third = c.peer(new RTCPeerConnection(handoverConfig()), "third");
+        a.addTransceiver("audio");
+        a.createDataChannel("first");
+        third.addTransceiver("audio");
+        await third.setLocalDescription(await third.createOffer());
+        await c.setLocal(a, await a.createOffer());
+        await c.setRemote(b, a.localDescription);
+        for (const transport of dtlsTransportsOf(b)) {
+          vi.spyOn(transport, "start").mockImplementation(
+            () => new Promise<void>(() => {}),
+          );
+        }
+        const answer = await b.createAnswer();
+        await c.setLocal(b, answer);
+        await c.setRemote(a, answer);
+        const [transport] = dtlsTransportsOf(a);
+        await c.waitFor(() => transport.state === "connecting");
+        const states = recordStates(a);
+        const authenticatedAgainst = transport.remoteDtlsParameters;
+
+        // Act: ICE 資格情報は同じまま fingerprint だけを第三者のものにした answer を、
+        // a の 2 回目の offer に適用する。
+        await c.setLocal(a, await a.createOffer());
+        await c.setRemote(
+          a,
+          {
+            type: "answer",
+            sdp: withFingerprintsOf(answer.sdp, third.localDescription!.sdp),
+          },
+          { rejects: "InvalidModificationError" },
+        );
+
+        // Assert: 拒否され、a の signalingState と進行中の association の認証対象は変わらない。
+        expect(a.signalingState).toBe("have-local-offer");
+        expect(transport.state).toBe("connecting");
+        expect(transport.remoteDtlsParameters).toBe(authenticatedAgainst);
+        expect(states.dtls.get(transport)).toEqual([]);
+        expect(transport.role).not.toBe("auto");
       },
     );
 

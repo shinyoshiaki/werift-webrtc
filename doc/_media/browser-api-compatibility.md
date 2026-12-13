@@ -36,7 +36,7 @@ against the association the transport runs now
 | --- | --- | --- |
 | unchanged | unchanged or changed | the association is kept (also across an ICE restart) |
 | changed | changed (a new remote ICE generation, so the packets of the two associations are told apart, sections 5.1 and 6) | a new association on the same `RTCDtlsTransport` at the final answer, e.g. a handover to another peer |
-| changed | unchanged | `InvalidModificationError` (cannot be demultiplexed, indistinguishable from tampering) |
+| changed | unchanged | `InvalidModificationError`, also while the handshake is still `connecting` (cannot be demultiplexed, indistinguishable from tampering) |
 
 - A new association is established only by an offer or final answer; a
   pranswer that would need one is rejected with `InvalidModificationError`.

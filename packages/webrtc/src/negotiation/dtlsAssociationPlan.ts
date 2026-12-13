@@ -15,10 +15,11 @@ import { sameFingerprintSet } from "../transport/dtls-fingerprint";
  *   new remote ICE credentials: the packets of the old and the new
  *   association are told apart by the new ICE generation (sections 5.1 and
  *   6), so the peer's credentials must change too;
- * - `reject`: the fingerprints of a connected association change without
- *   new remote ICE credentials (indistinguishable from tampering and not
- *   demultiplexable), or in a pranswer (provisional associations are not
- *   replaced).
+ * - `reject`: the fingerprints of a running (connecting or connected)
+ *   association change without new remote ICE credentials
+ *   (indistinguishable from tampering and not demultiplexable), or a
+ *   connected association is offered new ones in a pranswer (provisional
+ *   associations are not replaced).
  *
  * A SPED transport decides the same way: its new association runs a new SPED
  * handshake, verified against the new fingerprints like any other.
@@ -70,12 +71,22 @@ export function planDtlsAssociation(
   if (iceChanged && (type === "offer" || type === "answer")) {
     return { kind: "newAssociation" };
   }
-  // A handshake still connecting verifies against the new fingerprints.
-  if (transport.state !== "connected") return { kind: "reuse" };
+  // New fingerprints with new remote ICE credentials in a pranswer: a
+  // handshake still connecting verifies against them (a provisional
+  // association is not replaced), a connected one cannot take them.
+  if (iceChanged) {
+    return transport.state === "connected"
+      ? {
+          kind: "reject",
+          message: "A new DTLS association is unsupported in a pranswer",
+        }
+      : { kind: "reuse" };
+  }
+  // The same ICE credentials: nothing tells the two associations apart, and
+  // swapping what a running association (connecting or connected) is
+  // authenticated against would look like tampering.
   return {
     kind: "reject",
-    message: iceChanged
-      ? "A new DTLS association is unsupported in a pranswer"
-      : "Changing the fingerprint of a connected DTLS association is unsupported",
+    message: `Changing the fingerprint of a ${transport.state} DTLS association is unsupported`,
   };
 }
