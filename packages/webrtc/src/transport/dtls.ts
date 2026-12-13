@@ -1043,7 +1043,9 @@ export class RTCDtlsTransport implements DtlsTransportStats {
             error.message === "remote certificate fingerprint mismatch"
               ? new FingerprintMismatchError()
               : error;
-          this.lastError = toError(reason);
+          // A connected transport only rejects a peer-restart handshake,
+          // which never fails this transport.
+          if (this.state !== "connected") this.lastError = toError(reason);
           throw reason;
         }
       },
@@ -1187,6 +1189,20 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       resolve();
     });
     socket.onConnect.once(resolve);
+    // The association switched to new keys on the same transport: the peer
+    // restarted its DTLS 1.2 association (server, RFC 6347 §4.2.8, certificate
+    // already checked against a=fingerprint by verifyRemoteCertificate), or a
+    // local renegotiation() connected again.
+    socket.onPeerRestart.subscribe(() => {
+      if (replaced()) return;
+      this.rekeyAssociation();
+    });
+    // A connect while already connected is the local renegotiation()
+    // (DtlsClient restarting its association, tests/transport/dtlsPeerRestart.test.ts).
+    socket.onConnect.subscribe(() => {
+      if (replaced()) return;
+      if (this.state === "connected") this.rekeyAssociation();
+    });
     // Reflect the core's write readiness (DTLS 1.3 server: after its own
     // Finished) as soon as it exists, independent of SCTP. Media-only early
     // server sends depend on it; the permission itself is still decided by
@@ -1329,6 +1345,30 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   updateSrtpSession() {
     this.installSrtpKeys();
+  }
+
+  /**
+   * Re-key SRTP / SRTCP for the association the DTLS socket switched to.
+   * @see tests/transport/dtlsPeerRestart.test.ts "media and DataChannel recover after the DTLS client restarts its association on the same ICE pair"
+   */
+  private rekeyAssociation() {
+    if (this.isTerminated() || !this.dtls) return;
+    log("dtls association restarted: re-key SRTP");
+    try {
+      const sessions = this.srtpAccess.reinstallKeys(this.dtls);
+      if (!sessions) return;
+      this.srtp = sessions.srtp;
+      this.srtcp = sessions.srtcp;
+      this.updateSrtpPermissions();
+    } catch (error) {
+      // The new association has no SRTP keys (e.g. the restarted peer did not
+      // offer use_srtp): media cannot flow any more, so fail the transport
+      // instead of staying "connected" with revoked media permissions.
+      log("dtls association restarted without SRTP keys", error);
+      this.failAuthenticatedTransport(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
   }
 
   private installSrtpKeys() {

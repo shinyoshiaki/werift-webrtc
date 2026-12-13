@@ -130,7 +130,16 @@ client.negotiatedGroup; // 0x11ec (X25519MLKEM768), or 29 (X25519) with a classi
 
 ## Association lifecycle (1.2 / 1.3 / dual)
 
-Wire-initiated renegotiation is not supported after connect; post-handshake epoch-0 handshake records are dropped.
+Encrypted TLS renegotiation is not supported. A DTLS 1.2 server does accept a **peer restart** (RFC 6347 §4.2.8): the connected peer starting a new association on the same transport with an epoch-0 ClientHello (e.g. a browser or device that lost its DTLS state; `acceptPeerRestart`, default `true`):
+
+- A ClientHello without a valid cookie is answered with a stateless HelloVerifyRequest (epoch 0, echoing the ClientHello's record number) and changes nothing of the connected association. A ClientHello from another source than the association's peer is ignored (a pinned address drops it before parsing).
+- A ClientHello the peer fragments (RFC 6347 §4.2.3) is reassembled first, within bounds: one message at a time, at most 8,192 bytes, dropped 10 s after its first fragment; reordered and duplicate fragments are tolerated, and only the association's peer can occupy the buffer; a whole ClientHello of another `message_seq` (e.g. a retransmitted first one) leaves it in place. Cookie handling then applies to the whole ClientHello.
+- A ClientHello with a valid cookie starts one successor handshake, run apart from the connected association; a new valid ClientHello replaces it, a copy of its ClientHello is a retransmission. A delayed copy of the ClientHello of the connected association, or of the last four associations a restart replaced, is ignored (no HelloVerifyRequest, no successor), even with a cookie that still verifies. Until it completes, the connected association keeps sending and receiving with its keys; the successor gets the epoch-0 records and the records that decrypt with its keys.
+- The association switches only when the successor completed with every check of a first handshake (the client Finished, CertificateVerify with `certificateRequest`, `verifyRemoteCertificate`). Then the old keys are discarded, the keys, record numbers, `remoteCertificate`, `exportKeyingMaterial()` and SRTP profile are the new association's, `onPeerRestart` fires once (`onConnect` does not fire again), and application data the successor held until its peer was authenticated is delivered.
+- A successor that fails (an alert, a bad Finished / CertificateVerify, a rejected certificate), stalls past `peerRestartTimeoutMs` (default 30 s), or whose ICE RX generation changed is dropped: the connected association has no `onError` / `onClose` and keeps working. Its alerts go to the peer's new handshake only.
+- Not accepted: after the association ended, on DTLS 1.3 (also a dual-stack association that selected 1.3), on the client, a ClientHello that selects DTLS 1.3, and with `acceptPeerRestart: false` (the v0.28.0 – v0.29.4 behavior: ignored). Other post-handshake epoch-0 handshake records are dropped.
+
+`werift`'s `RTCDtlsTransport` passes its `a=fingerprint` check as `verifyRemoteCertificate`, so a restart with a certificate that does not match the remote description is never switched to; after a switch it re-keys SRTP / SRTCP, and when the new association negotiated no SRTP profile while media keys were in use, the transport fails (`error` event, `dtls-failure`) instead of staying `connected` without media.
 
 One `DtlsClient` / `DtlsServer` instance is a **single association**. After any terminal transition the socket is not reusable:
 
@@ -195,7 +204,7 @@ server.onError.subscribe((error) => {
 ```
 
 - A received alert is decrypted according to its record epoch; a record that fails to decrypt is discarded.
-- Once the handshake completed, a handshake record of an epoch older than the peer's authenticated one (e.g. a plaintext epoch-0 Certificate or ClientHello injected on the path) is discarded: it changes neither the peer certificate nor the session (no `renegotiation()`).
+- Once the handshake completed, a handshake record of an epoch older than the peer's authenticated one (e.g. a plaintext epoch-0 Certificate injected on the path) is discarded: it changes neither the peer certificate nor the session (no `renegotiation()`). An epoch-0 ClientHello on a DTLS 1.2 server is a peer restart (see "Association lifecycle"): it never resets the session either, and only a successor handshake that passed every check replaces it.
 - Every alert in a received record is handled in order (a record may carry several); processing stops at the first close_notify or fatal alert, and the rest of the record and of the datagram is ignored.
 - A truncated record at the end of a datagram is discarded; the records before it are still processed.
 - Other warning alerts (`user_canceled`, `no_renegotiation`, ...) only fire `onAlert`. An alert whose level is neither warning nor fatal is malformed and handled like a fatal alert.
