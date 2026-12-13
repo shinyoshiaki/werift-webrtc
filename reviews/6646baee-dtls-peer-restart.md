@@ -14,7 +14,7 @@ ide:
 
 <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;font-family:var(--review-font);font-size:12.5px;color:var(--review-fg)">
 <div style="padding:10px 12px;border:1px solid var(--review-border);border-top:4px solid var(--review-danger);border-radius:6px;background:var(--review-surface)"><b>v0.27 以前</b><br>張り直しは通るが、<span style="color:var(--review-danger)">偽装 ClientHello 1 通で鍵が消える</span>（ブラインド DoS）</div>
-<div style="padding:10px 12px;border:1px solid var(--review-border);border-top:4px solid var(--review-danger);border-radius:6px;background:var(--review-surface)"><b>v0.28.0〜v0.29.3</b><br>安全だが、<span style="color:var(--review-danger)">正規の張り直しも無視</span>され、相手はタイムアウト</div>
+<div style="padding:10px 12px;border:1px solid var(--review-border);border-top:4px solid var(--review-danger);border-radius:6px;background:var(--review-surface)"><b>v0.28.0〜v0.29.4</b><br>安全だが、<span style="color:var(--review-danger)">正規の張り直しも無視</span>され、相手はタイムアウト</div>
 <div style="padding:10px 12px;border:1px solid var(--review-border);border-top:4px solid var(--review-success);border-radius:6px;background:var(--review-surface)"><b>この変更</b><br><span style="color:var(--review-success)">正規の張り直しは受け入れ</span>、偽装・失敗では接続中の association に触れない</div>
 </div>
 
@@ -29,7 +29,7 @@ ide:
 | 2.2章: fingerprint 不一致の張り直し | 乗り換えず、サーバー側の鍵と状態が変わらない |
 
 - 実行: `cd packages/webrtc && npx vitest run tests/transport/dtlsPeerRestart.acceptance.test.ts`（約 2 秒、10 回連続で成功）。
-- 壊して確かめた箇所: 再起動を受け付けない（v0.29.3 の挙動）、乗り換えをしない、SRTP を入れ直さない、ClientHello で即 `renegotiation()`（v0.27 の挙動）、後継の証明書検証を外す。どれも少なくとも 1 件が落ちます。
+- 壊して確かめた箇所: 再起動を受け付けない（v0.29.4 の挙動）、乗り換えをしない、SRTP を入れ直さない、ClientHello で即 `renegotiation()`（v0.27 の挙動）、後継の証明書検証を外す。どれも少なくとも 1 件が落ちます。
 - 修正前（develop v0.29.4）では 5.1章と 2.2章が落ちます。1.3章・4章は v0.27 以前への後退を検出する役割です。
 
 ## 2. 経緯（チケットの調査結果）
@@ -43,10 +43,10 @@ ide:
 ## 3. 修正前 → 修正後：接続後の epoch-0 ClientHello の行き先
 
 <div style="font-family:var(--review-font)">
-<svg viewBox="0 0 780 400" width="100%" role="img" aria-label="接続後の epoch-0 ClientHello の処理: v0.27 以前、v0.28〜v0.29.3、修正後">
+<svg viewBox="0 0 780 400" width="100%" role="img" aria-label="接続後の epoch-0 ClientHello の処理: v0.27 以前、v0.28〜v0.29.4、修正後">
 <defs><marker id="pr3-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--review-muted)"/></marker></defs>
 <g font-size="13" font-weight="bold" text-anchor="middle" fill="var(--review-fg)">
-<text x="125" y="20">v0.27 以前</text><text x="390" y="20">v0.28.0〜v0.29.3</text><text x="655" y="20">修正後</text>
+<text x="125" y="20">v0.27 以前</text><text x="390" y="20">v0.28.0〜v0.29.4</text><text x="655" y="20">修正後</text>
 </g>
 <g fill="var(--review-surface)" stroke="var(--review-border)" stroke-width="1.2">
 <rect x="10" y="36" width="230" height="46" rx="7"/><rect x="275" y="36" width="230" height="46" rx="7"/><rect x="540" y="36" width="230" height="46" rx="7"/>
@@ -85,7 +85,7 @@ ide:
 </svg>
 </div>
 
-同じ入力（接続済みサーバーに届いた epoch-0 ClientHello）を 3 つの版で比べています。v0.27 以前は安全でなく、v0.28〜v0.29.3 は正規の張り直しも捨てていました。修正後は入口で cookie の門を通し、新しいハンドシェイクを旧 association と並行して進めます。
+同じ入力（接続済みサーバーに届いた epoch-0 ClientHello）を 3 つの版で比べています。v0.27 以前は安全でなく、v0.28〜v0.29.4 は正規の張り直しも捨てていました。修正後は入口で cookie の門を通し、新しいハンドシェイクを旧 association と並行して進めます。
 
 - 入口は [packages/dtls/src/socket.ts:950](review-file:packages/dtls/src/socket.ts:950) で、record ごとに `routeLegacy12PeerRestartRecord` へ先に渡します。差分は [packages/dtls/src/socket.ts](review-diff:packages/dtls/src/socket.ts:950) です。
 - 判定の本体は [packages/dtls/src/server.ts:321](review-file:packages/dtls/src/server.ts:321) です。
@@ -321,7 +321,7 @@ DTLS の乗り換えを `onPeerRestart` で受けて、SRTP / SRTCP の鍵を作
 - 到達可能性は、cookie の往復と、Finished まで含むハンドシェイクの完了で示させます。WebRTC では `a=fingerprint` との一致も確認します。ICE 経路の cookie はアドレスに結び付かないので、cookie は「状態を増やさない門」として扱い、乗り換えの条件はハンドシェイクの完了と証明書の検証にしています。
 - 乗り換える前に古い association を捨てないので、後継が失敗しても通信は止まりません。
 - 暗号化された本来の TLS renegotiation、DTLS 1.3、クライアント役は対象外にしました。WebRTC スタックはこれらを使いません。
-- `acceptPeerRestart: false` で v0.28.0〜v0.29.3 の挙動に戻せます。
+- `acceptPeerRestart: false` で v0.28.0〜v0.29.4 の挙動に戻せます。
 
 ## 11. レビュアーが確認すべき点・リスク
 

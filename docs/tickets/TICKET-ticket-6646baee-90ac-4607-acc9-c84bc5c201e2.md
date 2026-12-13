@@ -246,7 +246,7 @@
 
 | 壊した箇所 | 落ちた件 |
 | --- | --- |
-| `acceptsPeerRestart()` を常に false（v0.28.0〜v0.29.3 の挙動） | 5.1章、2.2章（張り直しに応答せずタイムアウト） |
+| `acceptsPeerRestart()` を常に false（v0.28.0〜v0.29.4 の挙動） | 5.1章、2.2章（張り直しに応答せずタイムアウト） |
 | `completePeerRestart` で `adoptLegacy12Association` を呼ばない | 5.1章 |
 | `RTCDtlsTransport` の `onPeerRestart` 購読（SRTP の入れ直し）を外す | 5.1章（張り直し後に RTP が届かない） |
 | 接続後の ClientHello で即 `renegotiation()`（v0.27 以前の挙動） | 1.3章・4章、2.2章 |

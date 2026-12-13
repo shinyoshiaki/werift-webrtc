@@ -12,7 +12,7 @@ import {
 /**
  * Acceptance test of ticket 6646baee: a peer that restarts its DTLS 1.2
  * association on the same ICE pair used to be ignored after connect (v0.28.0 –
- * v0.29.3), so media and the DataChannel stopped; now werift switches to the
+ * v0.29.4), so media and the DataChannel stopped; now werift switches to the
  * new association once it passed every check, and media and data flow again.
  * A ClientHello anyone on the path can send, or a restart with a certificate
  * that does not match a=fingerprint, never touches the working connection.

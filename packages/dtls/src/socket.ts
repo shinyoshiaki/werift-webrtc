@@ -2539,7 +2539,7 @@ export interface Options {
    * fires. A successor that fails or times out
    * ({@link peerRestartTimeoutMs}) is dropped without touching the connected
    * association (no onError / onClose). `false` ignores such a ClientHello
-   * (the behavior of v0.28.0 – v0.29.3). DTLS 1.3 and the client role never
+   * (the behavior of v0.28.0 – v0.29.4). DTLS 1.3 and the client role never
    * accept a peer restart.
    * @see tests/e2e/self12_post_hs_epoch0_handshake.test.ts "acceptPeerRestart: false ignores a peer restart"
    */
