@@ -98,16 +98,24 @@ export class SctpTransportManager {
    */
   private readonly dataChannelBinaryType: () => RTCDataChannelBinaryType;
 
+  private readonly rollbackPending: () => boolean;
+
   constructor({
     dataChannelBinaryType = () => "nodebuffer",
-  }: { dataChannelBinaryType?: () => RTCDataChannelBinaryType } = {}) {
+    rollbackPending = () => false,
+  }: {
+    dataChannelBinaryType?: () => RTCDataChannelBinaryType;
+    rollbackPending?: () => boolean;
+  } = {}) {
     this.dataChannelBinaryType = dataChannelBinaryType;
+    this.rollbackPending = rollbackPending;
   }
 
   createSctpTransport(maxMessageSize?: number, sctpOptions?: SCTPOptions) {
     const sctp = new RTCSctpTransport(5000, maxMessageSize, sctpOptions);
     sctp.mid = undefined;
     sctp.defaultBinaryType = this.dataChannelBinaryType;
+    sctp.rollbackPending = this.rollbackPending;
     sctp.onDataChannel.subscribe((channel) => {
       this.track(channel);
       this.onDataChannel.executeIsolated(

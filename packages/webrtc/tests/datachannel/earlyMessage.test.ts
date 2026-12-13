@@ -448,47 +448,56 @@ describe("re-entrance from the open callbacks of an early message", () => {
     15_000,
   );
 
-  test("rollback in the open callback of a pending association's channel completes without error; a message is only ever delivered while open", async () => {
-    // Arrange: 接続済みの video セッションに後付けの unordered channel を作り、pranswer の association で ACK を保留する。
-    const { offerer, answerer } = await createConnectedVideoPeers();
-    const local = offerer.createDataChannel("late", { ordered: false });
-    const events = recordOpenAndMessages(local);
-    let rollback: Promise<void> | undefined;
-    local.addEventListener("open", () => {
-      rollback = offerer.setLocalDescription({ type: "rollback" });
-    });
-    try {
-      await offerer.setLocalDescription(await offerer.createOffer());
-      await answerer.setRemoteDescription(offerer.localDescription!);
-      const acks = holdDcepAcks(answerer);
-      const remote = answerer.onDataChannel.asPromise();
-      const answer = await answerer.createAnswer();
-      await answerer.setLocalDescription({ type: "pranswer", sdp: answer.sdp });
-      await offerer.setRemoteDescription({
-        type: "pranswer",
-        sdp: answerer.localDescription!.sdp,
+  test.each(["setLocalDescription", "setRemoteDescription"] as const)(
+    "rollback in the open callback of a pending association's channel via %s: no message is delivered, no statistics, no error",
+    async (method) => {
+      // Arrange: 接続済みの video セッションに後付けの unordered channel を作り、pranswer の association で ACK を保留する。
+      const { offerer, answerer } = await createConnectedVideoPeers();
+      const local = offerer.createDataChannel("late", { ordered: false });
+      const events = recordOpenAndMessages(local);
+      let rollback: Promise<void> | undefined;
+      local.addEventListener("open", () => {
+        rollback = offerer[method]({ type: "rollback" }).then(
+          () => undefined,
+          () => undefined,
+        );
       });
-      const [channel] = await remote;
-      expect(acks.held).toHaveLength(1);
+      try {
+        await offerer.setLocalDescription(await offerer.createOffer());
+        await answerer.setRemoteDescription(offerer.localDescription!);
+        const acks = holdDcepAcks(answerer);
+        const remote = answerer.onDataChannel.asPromise();
+        const answer = await answerer.createAnswer();
+        await answerer.setLocalDescription({
+          type: "pranswer",
+          sdp: answer.sdp,
+        });
+        await offerer.setRemoteDescription({
+          type: "pranswer",
+          sdp: answerer.localDescription!.sdp,
+        });
+        const [channel] = await remote;
+        expect(acks.held).toHaveLength(1);
 
-      // Act: ACK より先にユーザーデータが届き、open コールバックが rollback する。
-      channel.send("x");
-      await vi.waitFor(() => expect(rollback).toBeDefined());
-      await rollback;
+        // Act: ACK より先にユーザーデータが届き、open コールバックが rollback を開始する。
+        channel.send("x");
+        await vi.waitFor(() => expect(rollback).toBeDefined());
+        await rollback;
+        await settleSctpDeliveries();
 
-      // Assert: rollback は例外なく完了し、pending の association の channel は閉じる。
-      // rollback の association 破棄は非同期なので、その前の message は open のまま届いてよい。
-      await closed(local);
-      expect(events.slice(0, OPEN_NOTIFICATIONS.length)).toEqual([
-        ...OPEN_NOTIFICATIONS,
-      ]);
-      for (const event of events.filter((e) => e.includes("essage"))) {
-        expect(event.endsWith(":open")).toBe(true);
+        // Assert: open は通知されるが、message は一切通知されず統計も増えない。
+        expect(events.slice(0, OPEN_NOTIFICATIONS.length)).toEqual([
+          ...OPEN_NOTIFICATIONS,
+        ]);
+        expect(events.filter((e) => e.includes("essage"))).toEqual([]);
+        expect(local.messagesReceived).toBe(0);
+        expect(local.bytesReceived).toBe(0);
+      } finally {
+        await Promise.all([offerer.close(), answerer.close()]);
       }
-    } finally {
-      await Promise.all([offerer.close(), answerer.close()]);
-    }
-  }, 15_000);
+    },
+    15_000,
+  );
 });
 
 describe("association generations", () => {
@@ -522,6 +531,69 @@ describe("association generations", () => {
       channel.send("x");
       await waitForChannelState(local, "open");
       local.send("after");
+
+      // Assert: データで open になり、以後は unordered。
+      expect(sent.map(({ data, ordered }) => [data, ordered])).toEqual([
+        ["before", true],
+        ["after", false],
+      ]);
+      acks.release();
+    } finally {
+      await Promise.all([offerer.close(), answerer.close()]);
+    }
+  }, 15_000);
+
+  test("a channel whose OPEN went out on a rolled back association closes, and a channel on the next association awaits the ACK and starts ordered", async () => {
+    // Arrange: pranswer の association に OPEN を送った (ACK は保留) unordered channel。
+    const { offerer, answerer } = await createConnectedVideoPeers();
+    const local = offerer.createDataChannel("late", { ordered: false });
+    try {
+      await offerer.setLocalDescription(await offerer.createOffer());
+      await answerer.setRemoteDescription(offerer.localDescription!);
+      const heldOld = holdDcepAcks(answerer);
+      const remoteOld = answerer.onDataChannel.asPromise();
+      const answer = await answerer.createAnswer();
+      await answerer.setLocalDescription({ type: "pranswer", sdp: answer.sdp });
+      await offerer.setRemoteDescription({
+        type: "pranswer",
+        sdp: answerer.localDescription!.sdp,
+      });
+      await remoteOld;
+      expect(heldOld.held).toHaveLength(1);
+      expect((offerer.sctpTransport as any).awaitingDcepAck.size).toBe(1);
+
+      // Act: offerer を rollback し、旧 association を捨てる。
+      await offerer.setLocalDescription({ type: "rollback" });
+      await answerer.setRemoteDescription({ type: "rollback" });
+      heldOld.release();
+
+      // Assert: 旧 association の待ち状態は残らない。
+      expect((offerer.sctpTransport as any).awaitingDcepAck.size).toBe(0);
+      // 旧 association に OPEN を送った channel は rollback で閉じる (再送されない)。
+      expect(local.readyState).toBe("closed");
+
+      // Act: 新しい channel を次の offer / answer の新しい association で開始する (ACK は保留)。
+      const local2 = offerer.createDataChannel("again", { ordered: false });
+      await offerer.setLocalDescription(await offerer.createOffer());
+      await answerer.setRemoteDescription(offerer.localDescription!);
+      const acks = holdDcepAcks(answerer);
+      const remote = answerer.onDataChannel.asPromise();
+      await answerer.setLocalDescription(await answerer.createAnswer());
+      await offerer.setRemoteDescription(answerer.localDescription!);
+      const sent = recordUserDataSends(offerer);
+      const [channel] = await remote;
+      local2.send("before");
+
+      // Assert: 新しい association で再び ACK 待ちになり、最初の送信は ordered。
+      expect((offerer.sctpTransport as any).awaitingDcepAck.size).toBe(1);
+      expect(sent.map(({ data, ordered }) => [data, ordered])).toEqual([
+        ["before", true],
+      ]);
+
+      // Act: 相手のデータが ACK より先に届く。
+      channel.send("x");
+      await waitForChannelState(local2, "open");
+      local2.send("after");
 
       // Assert: データで open になり、以後は unordered。
       expect(sent.map(({ data, ordered }) => [data, ordered])).toEqual([

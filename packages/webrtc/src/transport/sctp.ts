@@ -156,6 +156,13 @@ export class RTCSctpTransport {
    */
   defaultBinaryType: () => RTCDataChannelBinaryType = () => "nodebuffer";
   /**
+   * @internal
+   * Whether the PeerConnection has a rollback called and not finished. The
+   * rollback applies asynchronously, so an `open` listener starting one is
+   * only visible here.
+   */
+  rollbackPending: () => boolean = () => false;
+  /**
    * Streams closed by {@link RTCSctpTransport.reverseResetTimeout}: in use
    * until the peer's reset arrives or the association ends.
    * @see tests/issue/815.reset.test.ts "a peer reset arriving after reverseResetTimeout closes nothing and frees the ID"
@@ -828,7 +835,10 @@ export class RTCSctpTransport {
           this.sctp !== association ||
           this.dataChannels[streamId] !== channel ||
           // Re-read: an open listener may have changed it.
-          (channel.readyState as DCState) !== "open"
+          (channel.readyState as DCState) !== "open" ||
+          // A rollback an open listener started discards this association
+          // (or a pending one) asynchronously; do not deliver in between.
+          this.rollbackPending()
         ) {
           log(
             "message after the open callback closed the channel, discarded",

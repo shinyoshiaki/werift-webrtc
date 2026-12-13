@@ -422,6 +422,7 @@ export class RTCPeerConnection extends EventTarget {
     this.sctpManager = new SctpTransportManager({
       dataChannelBinaryType: () =>
         resolveDataChannelBinaryType(this.config.dataChannelBinaryType),
+      rollbackPending: () => this.rollbacksQueued > 0,
     });
     this.negotiation = new NegotiationTransaction(
       this.sdpManager,
@@ -1610,13 +1611,37 @@ export class RTCPeerConnection extends EventTarget {
   ): Promise<SessionDescription | void> {
     // テスト: tests/transport/iceGatheringCompletion.test.ts "a change queued behind a pending setLocalDescription() does not affect the queued call"
     const gatheringCompletion = this.config.iceGatheringCompletion;
-    return this.enqueueDescriptionOperation(() =>
-      this.withGatheringMode(gatheringCompletion, () =>
-        this.holdTrackEvents(() =>
-          this.applyLocalDescription(sessionDescription, gatheringCompletion),
+    return this.trackQueuedRollback(sessionDescription?.type, () =>
+      this.enqueueDescriptionOperation(() =>
+        this.withGatheringMode(gatheringCompletion, () =>
+          this.holdTrackEvents(() =>
+            this.applyLocalDescription(sessionDescription, gatheringCompletion),
+          ),
         ),
       ),
     );
+  }
+
+  /**
+   * Rollbacks called and not finished yet. The queue applies a rollback
+   * asynchronously, so this is the only synchronous sign that an association
+   * is about to be discarded (an `open` listener calling rollback while the
+   * SCTP layer still holds the message that opened the channel).
+   * @see tests/datachannel/earlyMessage.test.ts "rollback in the open callback of a pending association's channel via %s: no message is delivered, no statistics, no error"
+   */
+  private rollbacksQueued = 0;
+
+  private async trackQueuedRollback<T>(
+    type: string | undefined,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    if (type !== "rollback") return run();
+    this.rollbacksQueued++;
+    try {
+      return await run();
+    } finally {
+      this.rollbacksQueued--;
+    }
   }
 
   private async applyLocalDescription(
@@ -2261,6 +2286,14 @@ export class RTCPeerConnection extends EventTarget {
   }
 
   async setRemoteDescription(sessionDescription: RTCSessionDescriptionInit) {
+    return this.trackQueuedRollback(sessionDescription.type, () =>
+      this.enqueueSetRemoteDescription(sessionDescription),
+    );
+  }
+
+  private enqueueSetRemoteDescription(
+    sessionDescription: RTCSessionDescriptionInit,
+  ) {
     return this.enqueueDescriptionOperation(() =>
       this.holdTrackEvents(async () => {
         if (sessionDescription instanceof SessionDescription) {
