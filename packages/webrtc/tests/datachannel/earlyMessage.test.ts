@@ -606,6 +606,39 @@ describe("association generations", () => {
     }
   }, 15_000);
 
+  test("a peer reset while awaiting the ACK forgets the channel as it becomes closing", async () => {
+    // Arrange: ACK を保留した unordered channel。closing 通知の時点で待ち集合に残っているかを記録する。
+    const pair = await channelAwaitingAck({ ordered: false });
+    const transport = pair.pc1.sctpTransport! as any;
+    expect(transport.awaitingDcepAck.has(pair.local)).toBe(true);
+    const awaitingAtClosing: boolean[] = [];
+    pair.local.addEventListener("closing", () =>
+      awaitingAtClosing.push(transport.awaitingDcepAck.has(pair.local)),
+    );
+    try {
+      // Act: ピア (pc2) が channel を閉じ、stream の reset が ACK より先に pc1 に届く。
+      pair.remote.close();
+      await waitForChannelState(pair.local, "closing");
+
+      // Assert: closing になった時点で ACK 待ちから外れている (closed を待たない)。
+      expect(awaitingAtClosing).toEqual([false]);
+      expect(transport.awaitingDcepAck.size).toBe(0);
+
+      // Act: 保留していた ACK を届け、双方向の reset 完了を待つ。
+      pair.acks.release();
+      await waitForChannelState(pair.local, "closed");
+
+      // Assert: 遅れた ACK で open にならず、message も通知されない。
+      expect(pair.events).toEqual([
+        "stateChange:closing",
+        "stateChange:closed",
+      ]);
+      expect(transport.awaitingDcepAck.size).toBe(0);
+    } finally {
+      await pair.close();
+    }
+  });
+
   test("resetAssociation() forgets the channels awaiting the ACK", async () => {
     // Arrange: ACK を保留した channel。
     const pair = await channelAwaitingAck({ ordered: false });

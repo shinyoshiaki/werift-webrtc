@@ -456,6 +456,10 @@ export class RTCSctpTransport {
         this.closingStreams.set(id, reset);
       }
       reset[direction] = true;
+      // RFC 8832 section 6: a closing channel no longer awaits the ACK; forget
+      // it before the closing listeners run, not when both resets are done.
+      // Test: tests/datachannel/earlyMessage.test.ts "a peer reset while awaiting the ACK forgets the channel as it becomes closing"
+      this.awaitingDcepAck.delete(dc);
       if (dc.readyState !== "closing") {
         dc.setReadyState("closing");
         // Test: tests/issue/815.notification.test.ts "a closing listener closing the PeerConnection ends the channel once"
