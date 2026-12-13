@@ -233,3 +233,132 @@ export const LOW_NOTIFICATIONS = [
   "onbufferedamountlow",
   "event",
 ] as const;
+
+/** `pc` の SCTP transport が今使っている association。 */
+function associationOf(pc: RTCPeerConnection) {
+  const transport = pc.sctpTransport ?? (pc as any).sctpManager.sctpTransport;
+  return transport.sctp as {
+    send: (
+      streamId: number,
+      ppId: number,
+      data: Buffer,
+      options?: SentOptions,
+    ) => Promise<unknown>;
+  };
+}
+
+type SentOptions = {
+  expiry?: number;
+  maxRetransmits?: number;
+  ordered?: boolean;
+};
+
+const WEBRTC_DCEP = 50;
+const DCEP_ACK = 2;
+
+/**
+ * `pc` (OPEN を受ける側) が今の association に渡す DATA_CHANNEL_ACK を保留する
+ * (RFC 8832 section 6: ACK より先に相手のユーザーデータが届く状況の再現)。
+ * `release()` で保留した ACK を順に SCTP に渡す。
+ */
+export function holdDcepAcks(pc: RTCPeerConnection) {
+  const sctp = associationOf(pc);
+  const send = sctp.send.bind(sctp);
+  const held: Parameters<typeof send>[] = [];
+  let holding = true;
+  sctp.send = (streamId, ppId, data, options) => {
+    if (holding && ppId === WEBRTC_DCEP && data[0] === DCEP_ACK) {
+      held.push([streamId, ppId, data, options]);
+      return Promise.resolve();
+    }
+    return send(streamId, ppId, data, options);
+  };
+  return {
+    held,
+    release: () => {
+      holding = false;
+      for (const args of held.splice(0)) void send(...args);
+    },
+  };
+}
+
+/** `pc` が今の association に渡したユーザーデータの本文と送信オプション。 */
+export interface SentUserData {
+  data: string;
+  ordered: boolean | undefined;
+  maxRetransmits: number | undefined;
+  expiry: number | undefined;
+}
+
+/** `pc` が今の association に渡すユーザーデータ (DCEP 以外) を記録する。 */
+export function recordUserDataSends(pc: RTCPeerConnection) {
+  const sctp = associationOf(pc);
+  const send = sctp.send.bind(sctp);
+  const sent: SentUserData[] = [];
+  sctp.send = (streamId, ppId, data, options) => {
+    if (ppId !== WEBRTC_DCEP) {
+      sent.push({
+        data: data.toString(),
+        ordered: options?.ordered,
+        maxRetransmits: options?.maxRetransmits,
+        expiry: options?.expiry,
+      });
+    }
+    return send(streamId, ppId, data, options);
+  };
+  return sent;
+}
+
+/**
+ * `channel` の open / message の通知を順に記録する。message は通知時点の
+ * `readyState` も記録する (`onMessage:open` など)。
+ */
+export function recordOpenAndMessages(channel: RTCDataChannel) {
+  const events: string[] = [];
+  channel.stateChange.subscribe((state) => events.push(`stateChange:${state}`));
+  channel.onopen = () => events.push("onopen");
+  channel.addEventListener("open", () => events.push("open"));
+  channel.onMessage.subscribe(() =>
+    events.push(`onMessage:${channel.readyState}`),
+  );
+  channel.addEventListener("message", () =>
+    events.push(`message:${channel.readyState}`),
+  );
+  channel.onmessage = () => events.push(`onmessage:${channel.readyState}`);
+  return events;
+}
+
+/** ACK を先に受けた channel が open になるときの通知の並び。 */
+export const OPEN_NOTIFICATIONS = [
+  "stateChange:open",
+  "onopen",
+  "open",
+] as const;
+
+/** open の channel に 1 通届いたときの通知の並び。 */
+export const MESSAGE_NOTIFICATIONS = [
+  "onMessage:open",
+  "message:open",
+  "onmessage:open",
+] as const;
+
+/**
+ * 接続済みの 2 peer で、pc1 が in-band channel "early" を作り、pc2 からの
+ * DATA_CHANNEL_ACK だけを保留した状態 (pc1 の channel は OPEN 送信済みで
+ * `connecting`、pc2 の channel は open)。pc1 が SCTP に渡すユーザーデータを
+ * 記録し、pc1 の channel の open / message 通知を記録する。
+ */
+export async function channelAwaitingAck(options: ChannelOptions = {}) {
+  const pair = await openChannelPair();
+  const acks = holdDcepAcks(pair.pc2);
+  const sends = recordUserDataSends(pair.pc1);
+  const announced = new Promise<RTCDataChannel>((resolve) =>
+    pair.pc2.onDataChannel.subscribe((channel) => {
+      if (channel.label === "early") resolve(channel);
+    }),
+  );
+  const local = pair.pc1.createDataChannel("early", options);
+  const events = recordOpenAndMessages(local);
+  const remote = await announced;
+  return { ...pair, local, remote, acks, sends, events };
+}

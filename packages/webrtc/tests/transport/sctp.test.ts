@@ -380,6 +380,8 @@ describe("RTCSctpTransportTest", () => {
         }),
       );
       const [received] = await remote;
+      // ACK 前の送信は RFC 8832 section 6 により ordered になるので、open (ACK 受信) を待つ。
+      await vi.waitFor(() => expect(local.readyState).toBe("open"));
       const reply = local.onMessage.asPromise();
 
       // Act: 送信側チャネルと、OPEN から構築された受信側チャネルの両方で送る。
