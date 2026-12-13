@@ -443,6 +443,58 @@ describeCases(
       },
     );
 
+    negotiationCase(
+      "a pranswer that changes the fingerprint and the ICE credentials is rejected while the first handshake is still connecting",
+      {
+        ref: "origin: issue 927",
+        exempt: "the peer never answers: the handshake stays connecting",
+      },
+      async (c) => {
+        // Arrange: b の DTLS を始めないので、a の最初の handshake は connecting のまま続く。
+        const a = c.peer(new RTCPeerConnection(handoverConfig()), "a");
+        const b = c.peer(new RTCPeerConnection(handoverConfig()), "b");
+        const other = c.peer(new RTCPeerConnection(handoverConfig()), "other");
+        a.addTransceiver("audio");
+        a.createDataChannel("first");
+        await c.setLocal(a, await a.createOffer());
+        await c.setRemote(b, a.localDescription);
+        for (const transport of dtlsTransportsOf(b)) {
+          vi.spyOn(transport, "start").mockImplementation(
+            () => new Promise<void>(() => {}),
+          );
+        }
+        const answer = await b.createAnswer();
+        await c.setLocal(b, answer);
+        await c.setRemote(a, answer);
+        const [transport] = dtlsTransportsOf(a);
+        await c.waitFor(() => transport.state === "connecting");
+        const states = recordStates(a);
+        const authenticatedAgainst = transport.remoteDtlsParameters;
+        const iceParameters = {
+          ...transport.iceTransport.getRemoteParameters(),
+        };
+        await c.setLocal(a, await a.createOffer());
+        await c.setRemote(other, a.localDescription);
+        const otherAnswer = await other.createAnswer();
+
+        // Act: 別の証明書と ICE 資格情報を持つ other の answer を pranswer として適用する。
+        await c.setRemote(
+          a,
+          { type: "pranswer", sdp: otherAnswer.sdp },
+          { rejects: "InvalidModificationError" },
+        );
+
+        // Assert: 拒否され、signalingState・transport の状態・認証対象・ICE 世代は変わらない。
+        expect(a.signalingState).toBe("have-local-offer");
+        expect(transport.state).toBe("connecting");
+        expect(transport.remoteDtlsParameters).toBe(authenticatedAgainst);
+        expect({ ...transport.iceTransport.getRemoteParameters() }).toEqual(
+          iceParameters,
+        );
+        expect(states.dtls.get(transport)).toEqual([]);
+      },
+    );
+
     negotiationCase.for(
       (["caller", "callee"] as const).flatMap((direction) =>
         (["restart", "renegotiate"] as const).map((interrupt) => ({

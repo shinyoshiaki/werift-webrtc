@@ -18,8 +18,7 @@ import { sameFingerprintSet } from "../transport/dtls-fingerprint";
  * - `reject`: the fingerprints of a running (connecting or connected)
  *   association change without new remote ICE credentials
  *   (indistinguishable from tampering and not demultiplexable), or a
- *   connected association is offered new ones in a pranswer (provisional
- *   associations are not replaced).
+ *   pranswer changes them (provisional associations are not replaced).
  *
  * A SPED transport decides the same way: its new association runs a new SPED
  * handshake, verified against the new fingerprints like any other.
@@ -71,16 +70,16 @@ export function planDtlsAssociation(
   if (iceChanged && (type === "offer" || type === "answer")) {
     return { kind: "newAssociation" };
   }
-  // New fingerprints with new remote ICE credentials in a pranswer: a
-  // handshake still connecting verifies against them (a provisional
-  // association is not replaced), a connected one cannot take them.
-  if (iceChanged) {
-    return transport.state === "connected"
-      ? {
-          kind: "reject",
-          message: "A new DTLS association is unsupported in a pranswer",
-        }
-      : { kind: "reuse" };
+  // A pranswer never replaces an association (provisional ones are not
+  // replaced) and never retargets a running one (connecting or connected),
+  // whatever the ICE credentials.
+  if (type === "pranswer") {
+    return {
+      kind: "reject",
+      message: iceChanged
+        ? "A new DTLS association is unsupported in a pranswer"
+        : `Changing the fingerprint of a ${transport.state} DTLS association is unsupported`,
+    };
   }
   // The same ICE credentials: nothing tells the two associations apart, and
   // swapping what a running association (connecting or connected) is
