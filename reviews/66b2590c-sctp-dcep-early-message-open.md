@@ -2,112 +2,315 @@
 ide:
   viewer: review-document
   version: 1
-  title: "DCEP ACK より先に届いたデータで DataChannel を open にする"
+  title: "ACK より先に届いたメッセージは、DataChannel を open にしてから通知する"
   dock: right
-  baseCommit: "a6261df4bbf28495c643ef06feab4ae22b974761"
+  baseCommit: "ae4a7826b977552c10ba08b5ff8a763c0c9e127b"
 ---
-# DCEP ACK より先に届いたデータで DataChannel を open にし、初期送信を ordered にする
+# ACK より先に届いたメッセージは、DataChannel を open にしてから通知する
 
-自分から作った in-band の DataChannel（`createDataChannel`）で、相手のユーザーデータが `DATA_CHANNEL_ACK` を追い越して届いても、チャンネルが `open` になってから message が通知されるようになりました。これまでは `connecting` のまま `onmessage` が呼ばれ、`onopen` は ACK が届くまで遅れていました。あわせて、ACK かユーザーデータを受け取るまでは unordered チャンネルのメッセージも ordered で送ります（RFC 8832 §6）。open 前の message は破棄します（W3C webrtc-pc §6.2.8）。`open` イベントの中で `close()` された場合は配送しません。`open` イベントの中で rollback などの記述操作を呼んだ場合は、その操作の結果が出るまで message を保留し、association と channel が残っていれば届いた順に配送します。
+werift が作った in-band の DataChannel（`createDataChannel` で作り、DCEP の `DATA_CHANNEL_OPEN` を送るチャンネル）で、相手のユーザーデータが `DATA_CHANNEL_ACK` を追い越して届いても、`open` が先に通知され、その後に message が通知されるようになりました。これまでは `connecting` のまま `onmessage` が呼ばれ、`onopen` は ACK が届いてから遅れて呼ばれていました。Firefox は `ondatachannel` の直後に unordered で送るため、この順序の逆転が実際に起きます。
 
-## 1. 何が起きていたか（同じ入力で Before / After）
+あわせて、ACK かユーザーデータを受け取るまでは、unordered のチャンネルでも自分のメッセージを ordered で送ります（RFC 8832 §6）。open でないチャンネルには message を通知しません（W3C webrtc-pc §6.2.8）。`open` のリスナーが rollback などの記述操作を呼んだ場合は、その操作の結果が出るまで message を保留し、association（SCTP の接続）とチャンネルが残っていれば届いた順に配送します。
 
-入力は、Firefox が `ondatachannel` の直後に unordered で送ったメッセージ M です。werift の `DATA_CHANNEL_ACK` は ordered で届くため、M が先に届くことがあります。
+## 1. 受信側: 同じメッセージ M で Before / After
 
-<div style="display:flex;gap:16px;flex-wrap:wrap;font:13px/1.5 sans-serif">
-<svg viewBox="0 0 360 250" width="360" role="img" aria-label="修正前のフロー">
-<text x="10" y="18" font-weight="bold" fill="#c0392b">Before: connecting のまま message を通知</text>
-<rect x="20" y="30" width="320" height="34" rx="6" fill="#eee" stroke="#999"/><text x="30" y="52">datachannelReceive(M)  state=connecting</text>
-<line x1="180" y1="64" x2="180" y2="88" stroke="#999" marker-end="url(#a)"/>
-<rect x="20" y="88" width="320" height="34" rx="6" fill="#fdecea" stroke="#c0392b"/><text x="30" y="110">closing/closed 以外なら onmessage を呼ぶ</text>
-<line x1="180" y1="122" x2="180" y2="146" stroke="#999"/>
-<rect x="20" y="146" width="320" height="34" rx="6" fill="#fdecea" stroke="#c0392b"/><text x="30" y="168">onmessage が open 前に実行される</text>
-<line x1="180" y1="180" x2="180" y2="204" stroke="#999"/>
-<rect x="20" y="204" width="320" height="34" rx="6" fill="#fdecea" stroke="#c0392b"/><text x="30" y="226">ACK 到着で初めて open（message → open の順）</text>
-</svg>
-<svg viewBox="0 0 360 250" width="360" role="img" aria-label="修正後のフロー">
-<text x="10" y="18" font-weight="bold" fill="#1e8449">After: ACK と同等に扱い、open を先に通知</text>
-<rect x="20" y="30" width="320" height="34" rx="6" fill="#eee" stroke="#999"/><text x="30" y="52">datachannelReceive(M)  state=connecting</text>
-<line x1="180" y1="64" x2="180" y2="88" stroke="#999"/>
-<rect x="20" y="88" width="320" height="34" rx="6" fill="#e9f7ef" stroke="#1e8449"/><text x="30" y="110">awaitingDcepAck.delete(channel) が true か</text>
-<line x1="180" y1="122" x2="180" y2="146" stroke="#999"/>
-<rect x="20" y="146" width="320" height="34" rx="6" fill="#e9f7ef" stroke="#1e8449"/><text x="30" y="168">setReadyState("open") → onopen / open</text>
-<line x1="180" y1="180" x2="180" y2="204" stroke="#999"/>
-<rect x="20" y="204" width="320" height="34" rx="6" fill="#e9f7ef" stroke="#1e8449"/><text x="30" y="226">状態を再検証してから message を配送</text>
+入力は、werift が OPEN を送ったあと、まだ ACK を受けていないチャンネルに届いた相手のメッセージ M です。相手の ACK は ordered で送られるので、unordered の M や、ACK のパケットが失われた場合の M が先に届きます。
+
+<div class="dcep-recv">
+<style>
+.dcep-recv { font-family: var(--review-font); color: var(--review-fg); }
+.dcep-recv .cols { display: flex; gap: 16px; flex-wrap: wrap; }
+.dcep-recv .col { flex: 1; min-width: 300px; }
+.dcep-recv h4 { margin: 4px 0; font-size: 13px; }
+.dcep-recv .before h4 { color: var(--review-danger); }
+.dcep-recv .after h4 { color: var(--review-success); }
+.dcep-recv svg rect { fill: var(--review-surface); stroke: var(--review-border); }
+.dcep-recv svg rect.bad { stroke: var(--review-danger); stroke-width: 2; }
+.dcep-recv svg rect.good { stroke: var(--review-success); stroke-width: 2; }
+.dcep-recv svg rect.quiet { stroke-dasharray: 4 3; }
+.dcep-recv svg text { fill: var(--review-fg); font-size: 12px; font-family: var(--review-mono); }
+.dcep-recv svg text.note { fill: var(--review-muted); font-family: var(--review-font); }
+.dcep-recv svg line { stroke: var(--review-muted); }
+.dcep-recv .legend { font-size: 12px; color: var(--review-muted); margin-top: 6px; }
+.dcep-recv .legend span { display: inline-block; width: 12px; height: 12px; border: 2px solid; border-radius: 3px; vertical-align: middle; margin: 0 4px 0 12px; }
+</style>
+<div class="cols">
+<div class="col before">
+<h4>Before: connecting のまま message を通知</h4>
+<svg viewBox="0 0 330 300" width="100%" role="img" aria-label="修正前の受信フロー">
+<rect x="10" y="10" width="310" height="40" rx="6"/>
+<text x="20" y="28">datachannelReceive(M)</text>
+<text class="note" x="20" y="43">readyState = "connecting"</text>
+<line x1="165" y1="50" x2="165" y2="68"/>
+<rect x="10" y="68" width="310" height="40" rx="6"/>
+<text x="20" y="86">closing / closed でなければ通す</text>
+<text class="note" x="20" y="101">OPEN を送ったかは見ない</text>
+<line x1="165" y1="108" x2="165" y2="126"/>
+<rect class="bad" x="10" y="126" width="310" height="40" rx="6"/>
+<text x="20" y="144">messagesReceived++ → onmessage</text>
+<text class="note" x="20" y="159">チャンネルはまだ connecting</text>
+<line x1="165" y1="166" x2="165" y2="184"/>
+<rect class="bad" x="10" y="184" width="310" height="40" rx="6"/>
+<text x="20" y="202">DATA_CHANNEL_ACK 到着</text>
+<text class="note" x="20" y="217">ここで初めて setReadyState("open")</text>
+<line x1="165" y1="224" x2="165" y2="242"/>
+<rect class="bad" x="10" y="242" width="310" height="40" rx="6"/>
+<text x="20" y="260">通知順: message → open</text>
+<text class="note" x="20" y="275">W3C の「open でなければ破棄」に反する</text>
 </svg>
 </div>
+<div class="col after">
+<h4>After: データでハンドシェイクを完了し、open を先に通知</h4>
+<svg viewBox="0 0 330 300" width="100%" role="img" aria-label="修正後の受信フロー">
+<rect x="10" y="10" width="310" height="40" rx="6"/>
+<text x="20" y="28">datachannelReceive(M)</text>
+<text class="note" x="20" y="43">readyState = "connecting"</text>
+<line x1="165" y1="50" x2="165" y2="68"/>
+<rect class="good" x="10" y="68" width="310" height="40" rx="6"/>
+<text x="20" y="86">awaitingDcepAck.delete(channel)</text>
+<text class="note" x="20" y="101">true: OPEN 送信済み / false: 破棄</text>
+<line x1="165" y1="108" x2="165" y2="126"/>
+<rect class="good" x="10" y="126" width="310" height="40" rx="6"/>
+<text x="20" y="144">setReadyState("open")</text>
+<text class="note" x="20" y="159">stateChange → onopen → open</text>
+<line x1="165" y1="166" x2="165" y2="184"/>
+<rect class="good" x="10" y="184" width="310" height="40" rx="6"/>
+<text x="20" y="202">再確認 → deliverMessage(M)</text>
+<text class="note" x="20" y="217">listener が閉じていれば破棄（3 章の保留も）</text>
+<line x1="165" y1="224" x2="165" y2="242"/>
+<rect class="quiet" x="10" y="242" width="310" height="40" rx="6"/>
+<text x="20" y="260">後から届いた ACK: 何もしない</text>
+<text class="note" x="20" y="275">open 済みなので二度通知しない</text>
+</svg>
+</div>
+</div>
+<div class="legend"><span style="border-color:var(--review-danger)"></span>修正前の問題の経路<span style="border-color:var(--review-success)"></span>修正で変わった経路<span style="border-color:var(--review-border);border-style:dashed"></span>変化なし・何もしない</div>
+</div>
 
-赤が修正前の問題の経路、緑が修正後に変わった経路です。分岐点は「`connecting` の channel が OPEN を送り済みか」です。送り済みならデータをハンドシェイク完了の根拠にします。そうでなければ破棄します。
+図の分岐点は 2 段目です。修正前は「OPEN を送ったか」を見ずに通していたため、message が open より先に通知されていました。修正後は、OPEN を送って ACK を待っているチャンネルだけを、データの到着でハンドシェイク完了とみなして open にします。
 
-## 2. 主要変更
+- 「OPEN を送ったが ACK もデータも未受信」のチャンネルの集合は [packages/webrtc/src/transport/sctp.ts:134](review-file:packages/webrtc/src/transport/sctp.ts:134) の `awaitingDcepAck` です。チャンネルのフラグ `unannounced` では判定できません。negotiated のチャンネルや相手が作ったチャンネルも `unannounced` に入らないためです。
+- 2 段目の判定は [packages/webrtc/src/transport/sctp.ts:884](review-file:packages/webrtc/src/transport/sctp.ts:884) です。入っていなければ [packages/webrtc/src/transport/sctp.ts:890](review-file:packages/webrtc/src/transport/sctp.ts:890) で破棄してログだけ残します。最初に入った差分は [packages/webrtc/src/transport/sctp.ts:813](review-diff:packages/webrtc/src/transport/sctp.ts:commit:26ed67ad3:813) で確認できます。
+- open を通知したあと、listener が `close()`・`pc.close()`・association のリセットをしていないかを [packages/webrtc/src/transport/sctp.ts:894](review-file:packages/webrtc/src/transport/sctp.ts:894) 以降で確かめます。配送と統計の加算は [packages/webrtc/src/transport/sctp.ts:932](review-file:packages/webrtc/src/transport/sctp.ts:932) の `deliverMessage` にまとめました。
+- 後から届いた ACK は [packages/webrtc/src/transport/sctp.ts:833](review-file:packages/webrtc/src/transport/sctp.ts:833) で集合から外すだけで、`connecting` でなければ何も通知しません。
+- 未知の stream 宛てのデータは、従来どおり [packages/webrtc/src/transport/sctp.ts:848](review-file:packages/webrtc/src/transport/sctp.ts:848) で破棄してログだけ残します。RFC 8831 / 8832 は stream reset を求めておらず、libwebrtc も破棄します。
 
-### 2.1 ハンドシェイク待ちの集合 `awaitingDcepAck`
+**挙動が変わらない例**: ACK が先に届く通常の順序では、ACK で open になり、その後のデータは従来どおり配送されます。negotiated のチャンネルや相手が作ったチャンネルは `awaitingDcepAck` に入らないので、受信も送信も変わりません。
 
-[packages/webrtc/src/transport/sctp.ts:134](review-file:packages/webrtc/src/transport/sctp.ts:134) に、「OPEN を SCTP に渡したが ACK もデータも未受信」のチャンネルの集合を追加しました。`unannounced` に入っていないことでは判定できません。negotiated やリモート起点のチャンネルも入っていないためです。
+## 2. 送信側: ACK かデータを受けるまで ordered で送る
 
-- 追加: `dataChannelFlush` で OPEN を渡すとき（[sctp.ts:1081](review-diff:packages/webrtc/src/transport/sctp.ts:1081)）。
-- 削除: ACK 受信（[sctp.ts:833](review-file:packages/webrtc/src/transport/sctp.ts:833)）、データ受信（[sctp.ts:884](review-file:packages/webrtc/src/transport/sctp.ts:884)）、peer reset で closing になる時点（[sctp.ts:522](review-file:packages/webrtc/src/transport/sctp.ts:522)）、closed、association の作り直し（[sctp.ts:350](review-file:packages/webrtc/src/transport/sctp.ts:350)）、`stop`、`rejectOpenOnStreamInUse` など。
-- 状態は transport のインスタンスフィールドに置いており、AGENTS.md の module state 禁止に沿っています。
+RFC 8832 §6 は、OPEN を送った側が ACK を受けるまでユーザーデータを ordered で送ることを求めています。unordered のまま送ると、メッセージが OPEN を追い越し、相手はまだ知らない stream のデータとして捨てます。
 
-### 2.2 受信側：データを ACK と同等に扱う
+<div class="dcep-send">
+<style>
+.dcep-send { font-family: var(--review-font); color: var(--review-fg); }
+.dcep-send .cols { display: flex; gap: 16px; flex-wrap: wrap; }
+.dcep-send .col { flex: 1; min-width: 300px; }
+.dcep-send h4 { margin: 4px 0; font-size: 13px; }
+.dcep-send .before h4 { color: var(--review-danger); }
+.dcep-send .after h4 { color: var(--review-success); }
+.dcep-send svg line.lane { stroke: var(--review-border); stroke-dasharray: 3 3; }
+.dcep-send svg line.msg { stroke: var(--review-muted); stroke-width: 1.5; }
+.dcep-send svg line.bad { stroke: var(--review-danger); stroke-width: 2; }
+.dcep-send svg line.good { stroke: var(--review-success); stroke-width: 2; }
+.dcep-send svg text { fill: var(--review-fg); font-size: 12px; font-family: var(--review-mono); }
+.dcep-send svg text.head { font-family: var(--review-font); font-weight: bold; }
+.dcep-send svg text.bad { fill: var(--review-danger); font-family: var(--review-font); }
+.dcep-send svg text.good { fill: var(--review-success); font-family: var(--review-font); }
+.dcep-send .legend { font-size: 12px; color: var(--review-muted); margin-top: 6px; }
+</style>
+<div class="cols">
+<div class="col before">
+<h4>Before: OPEN 直後の unordered 送信</h4>
+<svg viewBox="0 0 330 200" width="100%" role="img" aria-label="修正前の送信順序">
+<text class="head" x="30" y="18">werift</text>
+<text class="head" x="250" y="18">相手</text>
+<line class="lane" x1="50" y1="26" x2="50" y2="190"/>
+<line class="lane" x1="270" y1="26" x2="270" y2="190"/>
+<line class="msg" x1="50" y1="40" x2="270" y2="130"/>
+<text x="120" y="70">OPEN (ordered)</text>
+<line class="bad" x1="50" y1="60" x2="270" y2="95"/>
+<text x="80" y="100">send("m") unordered</text>
+<text class="bad" x="150" y="160">m が OPEN より先に着き、</text>
+<text class="bad" x="150" y="176">未知の stream として捨てられる</text>
+</svg>
+</div>
+<div class="col after">
+<h4>After: ACK かデータを受けるまで ordered</h4>
+<svg viewBox="0 0 330 200" width="100%" role="img" aria-label="修正後の送信順序">
+<text class="head" x="30" y="18">werift</text>
+<text class="head" x="250" y="18">相手</text>
+<line class="lane" x1="50" y1="26" x2="50" y2="190"/>
+<line class="lane" x1="270" y1="26" x2="270" y2="190"/>
+<line class="msg" x1="50" y1="40" x2="270" y2="130"/>
+<text x="120" y="70">OPEN (ordered)</text>
+<line class="good" x1="50" y1="60" x2="270" y2="145"/>
+<text x="80" y="128">send("m") → ordered</text>
+<text class="good" x="150" y="160">m は OPEN の後に着き、</text>
+<text class="good" x="150" y="176">チャンネルに届く</text>
+</svg>
+</div>
+</div>
+<div class="legend">同じ unordered チャンネル・同じタイミングの send("m")。違いは SCTP に渡すときの ordered フラグだけです。</div>
+</div>
 
-[packages/webrtc/src/transport/sctp.ts:884](review-diff:packages/webrtc/src/transport/sctp.ts:884) 付近で、未知 stream、未知 PPID、`closing` / `closed` を先に弾きます。残った `connecting` の channel は、`awaitingDcepAck` に入っていれば open にします。入っていなければ破棄してログを出します。
+- 判定は SCTP にデータを渡す時点の [packages/webrtc/src/transport/sctp.ts:1105](review-file:packages/webrtc/src/transport/sctp.ts:1105) で、`ordered: channel.ordered || this.awaitingDcepAck.has(channel)` です（差分: [packages/webrtc/src/transport/sctp.ts:1009](review-diff:packages/webrtc/src/transport/sctp.ts:commit:26ed67ad3:1009)）。OPEN と同じ flush で渡すメッセージも ordered になります。
+- 集合に入れるのは OPEN を SCTP に渡すとき（[packages/webrtc/src/transport/sctp.ts:1081](review-file:packages/webrtc/src/transport/sctp.ts:1081)）です。ACK かデータを受けた時点で外れ、以降は設定どおり unordered で送ります。
+- `maxRetransmits` と `maxPacketLifeTime` はそのまま渡すので、部分信頼性の設定は変わりません。
 
-open の listener は同期的に `close()` や `pc.close()` を呼べます。そのため、[sctp.ts:893-918](review-file:packages/webrtc/src/transport/sctp.ts:893) で次を再確認します。満たさなければ破棄します。
+## 3. open リスナーが記述操作を呼んだら、結果が出るまで保留する
 
-- `this.stopped` が false。
-- 受信時に捕捉した association と現行の `this.sctp` が同じ。
-- `this.dataChannels[streamId] === channel`。
-- `channel.readyState === "open"`。
+`open` のリスナーは同期的に呼ばれるので、その中で `setLocalDescription({ type: "rollback" })` などを呼べます。記述操作は description キュー（PeerConnection が記述操作を順に適用する仕組み）で非同期に適用されるため、リスナーが戻った時点ではまだ association は捨てられていません。保留しないと、直後に捨てられる association で message を配送してしまいます。
 
-そのうえで、listener が記述操作をキューに積んでいれば、2.3 の保留に回します。
+<div class="dcep-hold">
+<style>
+.dcep-hold { font-family: var(--review-font); color: var(--review-fg); }
+.dcep-hold .cols { display: flex; gap: 16px; flex-wrap: wrap; }
+.dcep-hold .col { flex: 1; min-width: 300px; }
+.dcep-hold h4 { margin: 4px 0; font-size: 13px; }
+.dcep-hold .before h4 { color: var(--review-danger); }
+.dcep-hold .after h4 { color: var(--review-success); }
+.dcep-hold svg rect { fill: var(--review-surface); stroke: var(--review-border); }
+.dcep-hold svg rect.bad { stroke: var(--review-danger); stroke-width: 2; }
+.dcep-hold svg rect.good { stroke: var(--review-success); stroke-width: 2; }
+.dcep-hold svg rect.warn { stroke: var(--review-warning); stroke-width: 2; }
+.dcep-hold svg text { fill: var(--review-fg); font-size: 12px; font-family: var(--review-mono); }
+.dcep-hold svg text.note { fill: var(--review-muted); font-family: var(--review-font); }
+.dcep-hold svg text.lanehead { fill: var(--review-muted); font-family: var(--review-font); font-size: 11px; }
+.dcep-hold svg line { stroke: var(--review-muted); }
+.dcep-hold .legend { font-size: 12px; color: var(--review-muted); margin-top: 6px; }
+.dcep-hold .legend span { display: inline-block; width: 12px; height: 12px; border: 2px solid; border-radius: 3px; vertical-align: middle; margin: 0 4px 0 12px; }
+</style>
+<div class="cols">
+<div class="col before">
+<h4>保留しない場合: 捨てられる association で配送</h4>
+<svg viewBox="0 0 330 290" width="100%" role="img" aria-label="保留しない場合の順序">
+<text class="lanehead" x="10" y="14">時間 ↓</text>
+<rect x="10" y="20" width="310" height="40" rx="6"/>
+<text x="20" y="38">M 到着 → setReadyState("open")</text>
+<text class="note" x="20" y="53">open リスナーが rollback を呼ぶ</text>
+<line x1="165" y1="60" x2="165" y2="78"/>
+<rect x="10" y="78" width="310" height="40" rx="6"/>
+<text x="20" y="96">rollback はキューに積まれるだけ</text>
+<text class="note" x="20" y="111">association はまだ同じ</text>
+<line x1="165" y1="118" x2="165" y2="136"/>
+<rect class="bad" x="10" y="136" width="310" height="40" rx="6"/>
+<text x="20" y="154">deliverMessage(M) → onmessage</text>
+<text class="note" x="20" y="169">統計も加算される</text>
+<line x1="165" y1="176" x2="165" y2="194"/>
+<rect class="bad" x="10" y="194" width="310" height="40" rx="6"/>
+<text x="20" y="212">rollback 適用 → resetAssociation</text>
+<text class="note" x="20" y="227">チャンネルは閉じる</text>
+<line x1="165" y1="234" x2="165" y2="252"/>
+<rect class="bad" x="10" y="252" width="310" height="30" rx="6"/>
+<text x="20" y="272">捨てられた association の M を通知済み</text>
+</svg>
+</div>
+<div class="col after">
+<h4>After: 操作が settle するまで heldDeliveries に保留</h4>
+<svg viewBox="0 0 330 290" width="100%" role="img" aria-label="修正後の順序">
+<text class="lanehead" x="10" y="14">時間 ↓</text>
+<rect x="10" y="20" width="310" height="40" rx="6"/>
+<text x="20" y="38">M 到着 → setReadyState("open")</text>
+<text class="note" x="20" y="53">open リスナーが rollback を呼ぶ</text>
+<line x1="165" y1="60" x2="165" y2="78"/>
+<rect class="good" x="10" y="78" width="310" height="40" rx="6"/>
+<text x="20" y="96">trackDescriptionOperation(op)</text>
+<text class="note" x="20" y="111">open の前後で操作数が増えた</text>
+<line x1="165" y1="118" x2="165" y2="136"/>
+<rect class="good" x="10" y="136" width="310" height="40" rx="6"/>
+<text x="20" y="154">holdDeliveries: M を保留</text>
+<text class="note" x="20" y="169">後続の M2 も同じ列に並ぶ</text>
+<line x1="165" y1="176" x2="165" y2="194"/>
+<rect class="good" x="10" y="194" width="310" height="40" rx="6"/>
+<text x="20" y="212">op が settle → 再確認</text>
+<text class="note" x="20" y="227">association・チャンネル・open か</text>
+<line x1="90" y1="234" x2="90" y2="252"/>
+<line x1="245" y1="234" x2="245" y2="252"/>
+<rect class="good" x="10" y="252" width="150" height="30" rx="6"/>
+<text x="18" y="272">残る → 順に配送</text>
+<rect class="warn" x="170" y="252" width="150" height="30" rx="6"/>
+<text x="178" y="272">捨てられた → 破棄</text>
+</svg>
+</div>
+</div>
+<div class="legend"><span style="border-color:var(--review-danger)"></span>問題の経路<span style="border-color:var(--review-success)"></span>修正で変わった経路<span style="border-color:var(--review-warning)"></span>破棄（W3C どおり）</div>
+</div>
 
-### 2.3 open listener 内の記述操作は結果が出るまで保留する
+分かれ目は 3 段目です。保留しないと、rollback が実際に適用される前に message を配送してしまいます。修正後は、記述操作が settle（適用または reject）するのを待ち、実際の結果で配送するかを決めます。
 
-rollback は description キューで非同期に適用されます。そのため、open listener 内で `setLocalDescription({type:"rollback"})` を呼んでも、状態はすぐには変わりません。状態の再確認だけでは検出できません。また、呼び出し時点では、その操作が association を捨てるかどうかは決まりません（先行する操作が状況を変えたり、操作が reject されたりします）。
+- `setLocalDescription` / `setRemoteDescription` は、キューに積んだ操作の Promise を [packages/webrtc/src/peerConnection.ts:1636](review-file:packages/webrtc/src/peerConnection.ts:1636) の `holdEarlyMessagesUntilSettled` で SCTP transport に渡します（呼び出し元は [packages/webrtc/src/peerConnection.ts:1613](review-file:packages/webrtc/src/peerConnection.ts:1613) と [packages/webrtc/src/peerConnection.ts:2285](review-file:packages/webrtc/src/peerConnection.ts:2285)）。渡す先は [packages/webrtc/src/negotiationTransaction.ts:528](review-file:packages/webrtc/src/negotiationTransaction.ts:528) の `sctpTransports()`（現在の transport と rollback の基準状態の transport）です。差分は [packages/webrtc/src/peerConnection.ts:1636](review-diff:packages/webrtc/src/peerConnection.ts:commit:d60aa1e6c:1636) です。
+- transport 側は [packages/webrtc/src/transport/sctp.ts:242](review-file:packages/webrtc/src/transport/sctp.ts:242) の `trackDescriptionOperation` で操作を数えます。受信側は [packages/webrtc/src/transport/sctp.ts:893](review-file:packages/webrtc/src/transport/sctp.ts:893) で open の前の数を覚え、増えていれば [packages/webrtc/src/transport/sctp.ts:917](review-file:packages/webrtc/src/transport/sctp.ts:917) で保留に回します（差分: [packages/webrtc/src/transport/sctp.ts:893](review-diff:packages/webrtc/src/transport/sctp.ts:commit:d60aa1e6c:893)）。
+- 保留と settle 後の再確認は [packages/webrtc/src/transport/sctp.ts:257](review-file:packages/webrtc/src/transport/sctp.ts:257) の `holdDeliveries` です。association を作り直すと、[packages/webrtc/src/transport/sctp.ts:328](review-file:packages/webrtc/src/transport/sctp.ts:328) で保留も捨てます。
 
-- [peerConnection.ts:1636](review-file:packages/webrtc/src/peerConnection.ts:1636) の `holdEarlyMessagesUntilSettled` が、`setLocalDescription` / `setRemoteDescription` の操作（キューの Promise）を、関係する SCTP transport（[negotiationTransaction.ts:528](review-file:packages/webrtc/src/negotiationTransaction.ts:528) の `sctpTransports()`: 現行と rollback baseline のもの）に `trackDescriptionOperation`（[sctp.ts:242](review-file:packages/webrtc/src/transport/sctp.ts:242)）で渡します。予測はしません。
-- 受信側は open を通知する前後で操作の数を比べます。listener が操作を積んでいれば、その channel の message を `heldDeliveries` に保留します（[sctp.ts:257](review-file:packages/webrtc/src/transport/sctp.ts:257) の `holdDeliveries`）。保留中に届いた後続の message も、同じ列の後ろに並びます。
-- 保留中の操作がすべて settle したら、association・channel・`readyState` を再確認し、残っていれば届いた順に配送します（統計もこのとき数えます）。association を捨てた rollback の場合は破棄します。association を保つ rollback や reject された rollback の場合は配送します。
-- association を作り直すと（`bindAssociation`、[sctp.ts:328](review-file:packages/webrtc/src/transport/sctp.ts:328)）保留も捨てます。
-- listener の外で呼ばれ、message の前から進行中の rollback では保留しません。
+結果ごとの挙動は次のとおりです。
 
-### 2.4 送信側：ACK かデータを受け取るまで ordered
+| open リスナーが呼んだ操作 | 結果 | message |
+| --- | --- | --- |
+| pranswer で始まった association を捨てる rollback（明示、または新しい offer による暗黙の rollback） | association が作り直される | 破棄。統計も増えない |
+| 交渉済みの association を残す rollback（local / remote） | association が残る | settle 後に届いた順に配送 |
+| 先に積まれた final answer で stable になり、reject される rollback | association が残る | settle 後に届いた順に配送 |
+| なし（rollback が message より前から進行中） | — | 保留せず、すぐに配送 |
 
-[packages/webrtc/src/transport/sctp.ts:1105](review-diff:packages/webrtc/src/transport/sctp.ts:1105) で `ordered: channel.ordered || this.awaitingDcepAck.has(channel)` にしました。判定は SCTP に渡す時点で行うので、OPEN と同じ flush で渡すメッセージも ordered になります。`maxRetransmits` と `expiry` は変えません。negotiated とリモート起点の channel は従来どおり設定どおりに送ります。
+保留されるのは、open リスナーが記述操作を呼んだチャンネルだけです。ほかのチャンネルや、リスナーの外で呼ばれた操作では配送は遅れません。
 
-### 2.5 ドキュメントとテスト
+## 4. ACK 待ち集合から外すタイミング
 
-- 変更履歴は [changelog.md](review-diff:changelog.md) の Unreleased に追記しました。
-- 単体テストは [packages/webrtc/tests/datachannel/earlyMessage.test.ts](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts) で、共通の Arrange は [dataChannelFlowUtils.ts](review-file:packages/webrtc/tests/datachannel/dataChannelFlowUtils.ts) にまとめています。
-- E2E は [e2e/tests/datachannel/earlyMessage.test.ts](review-file:e2e/tests/datachannel/earlyMessage.test.ts) と [e2e/server/handler/datachannel/datachannel.ts](review-file:e2e/server/handler/datachannel/datachannel.ts) で追加しています。
+`awaitingDcepAck` に残ったままだと、閉じたチャンネルが ordered で送り続けたり、後から届いたデータで open になったりします。外す箇所は次のとおりです。
 
-## 3. 判断理由
+- ACK の受信: [packages/webrtc/src/transport/sctp.ts:833](review-file:packages/webrtc/src/transport/sctp.ts:833)
+- データの受信: [packages/webrtc/src/transport/sctp.ts:884](review-file:packages/webrtc/src/transport/sctp.ts:884)
+- 相手の stream reset で `closing` になる時点（closing の通知より前）: [packages/webrtc/src/transport/sctp.ts:522](review-file:packages/webrtc/src/transport/sctp.ts:522)
+- association の作り直し: [packages/webrtc/src/transport/sctp.ts:328](review-file:packages/webrtc/src/transport/sctp.ts:328) と [packages/webrtc/src/transport/sctp.ts:350](review-file:packages/webrtc/src/transport/sctp.ts:350)
+- そのほか、全チャンネルを閉じる `closeDataChannels`（`stop` や `pc.close()`）: [packages/webrtc/src/transport/sctp.ts:1162](review-file:packages/webrtc/src/transport/sctp.ts:1162)、未告知チャンネルを閉じる `closeUnannouncedChannels`: [packages/webrtc/src/transport/sctp.ts:1322](review-file:packages/webrtc/src/transport/sctp.ts:1322)、使用中の stream への OPEN を拒否する `rejectOpenOnStreamInUse`: [packages/webrtc/src/transport/sctp.ts:1399](review-file:packages/webrtc/src/transport/sctp.ts:1399)、チャンネルの `close()` を処理する `dataChannelClose`（OPEN と同じ flush の分を ordered で渡した後）: [packages/webrtc/src/transport/sctp.ts:1455](review-file:packages/webrtc/src/transport/sctp.ts:1455)
+
+状態はすべて transport のインスタンスフィールドに置いており、AGENTS.md が禁止する module scope の状態はありません。
+
+## 5. 判断理由
 
 | 論点 | 採用 | 採らなかった案 |
 | --- | --- | --- |
-| 未知 stream のデータ | 破棄してログのみ | stream reset。RFC 8831 / 8832 は要求せず、libwebrtc も破棄します |
+| 未知 stream 宛てのデータ | 破棄してログのみ | stream reset。RFC 8831 / 8832 は求めず、libwebrtc も破棄します |
 | OPEN を送っていない `connecting` へのデータ | 破棄 | 従来どおり配送。W3C §6.2.8 に反します |
-| open の listener 内の記述操作（rollback など） | 操作が settle するまで message を保留し、実際の結果（association と channel の存続）で配送を決める | (1) `readyState` の再確認だけ: rollback が非同期なので漏れます。(2) PC 全体の rollback カウンタ: 無関係な rollback でも破棄してデータを失います。(3) 呼び出し時点で破棄を予測するカウンタ: 先行操作で状況が変わると予測が外れ、reject された rollback でもデータを失います |
+| open リスナー内の記述操作 | 操作が settle するまで保留し、実際の結果で決める | (1) `readyState` の再確認だけ: rollback が非同期なので漏れます。(2) PeerConnection 全体の rollback カウンタ: 無関係な rollback でもデータを失います。(3) 呼び出し時点で破棄を予測するカウンタ: 先行する操作で状況が変わると外れ、reject された rollback でもデータを失います |
 | 状態の置き場所 | transport のフィールド | module scope の `Set`。AGENTS.md が禁止しています |
 
-## 4. レビュアーが確認すべき点・リスク
+(2) と (3) はレビューの途中で実装し、それぞれデータを失うケースを指摘されて置き換えました。
 
-- **挙動変更**: OPEN を送っていない `connecting` channel 宛てのデータが、配送から破棄に変わります。正しいピアからは来ませんが、互換性を気にする場合はここを見てください。
-- **negotiated channel**: COOKIE-ECHO に同梱されたデータが `connected` 通知より先に届くと、`connecting` で破棄されます。チケットは確認を求めていました。これを検証するテストは [earlyMessage.test.ts:805](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:805) の describe です。
-- **公開 API**: 追加は `private` のフィールドと `@internal` のメソッド（`RTCSctpTransport.trackDescriptionOperation`）だけです。`doc:check` と `test:types --workspace import-test` は通過しています（5 章）。
-- **保留による遅延**: open の listener が記述操作を呼んだ channel だけ、その操作が settle するまで message が遅れます。ほかの channel と、listener の外で呼ばれた操作（進行中の rollback など）は遅れません。
-- **ordered 化の影響**: ACK 前の unordered channel は head-of-line blocking を受けますが、RFC が要求する挙動です。
-- 差分には `docs/` 配下のレビュー記録（JSON）が含まれますが、実装には関係しません。
+## 6. テスト
 
-## 5. 検証結果
+- 単体テストは [packages/webrtc/tests/datachannel/earlyMessage.test.ts](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts) です。共通の準備処理は [packages/webrtc/tests/datachannel/dataChannelFlowUtils.ts](review-file:packages/webrtc/tests/datachannel/dataChannelFlowUtils.ts) にまとめています。
+  - 通知順と統計、二重 open なし: [earlyMessage.test.ts:47](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:47)。ACK を保留する仕組みは [dataChannelFlowUtils.ts:267](review-file:packages/webrtc/tests/datachannel/dataChannelFlowUtils.ts:267) の `holdDcepAcks` です。
+  - ACK パケットを実際に落とすケース: [earlyMessage.test.ts:84](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:84)
+  - ordered 送信: [earlyMessage.test.ts:127](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:127) の describe
+  - open にしない・配送しないケース: [earlyMessage.test.ts:277](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:277) の describe
+  - open リスナーでの close / rollback: [earlyMessage.test.ts:388](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:388)、association を残す記述操作: [earlyMessage.test.ts:506](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:506)、reject される rollback: [earlyMessage.test.ts:602](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:602)
+  - association の世代と peer reset: [earlyMessage.test.ts:647](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:647)、negotiated: [earlyMessage.test.ts:805](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:805)
+- E2E は [e2e/tests/datachannel/earlyMessage.test.ts:9](review-file:e2e/tests/datachannel/earlyMessage.test.ts:9) と、サーバー側の [e2e/server/handler/datachannel/datachannel.ts:99](review-file:e2e/server/handler/datachannel/datachannel.ts:99) です。werift が unordered チャンネルを作り、ブラウザが `ondatachannel` の中ですぐに連続送信します。
+- 変更履歴は [changelog.md:13](review-file:changelog.md:13) です。
 
-最終の作業ツリー（HEAD `d80099282` + 未コミット差分）で、共有キューから 1 コマンドずつ実行しました。すべて終了コード 0 です。
+## 7. 検証結果
 
-- `npm run type`（packages/webrtc）: 通過。
-- `npm test`（packages/webrtc）: 192 files / 5958 tests passed（218 skipped）。
-- `WERIFT_LEGACY_RELEASE_AUTO_INSTALL=1 npm run test:legacy-werift`: 22 passed。`npm run test:interop-develop`: 161 passed。
-- `npm run e2e`: Chrome 31 files / 88 tests、DTLS 4 files / 43 tests passed。
-- `cd e2e && npm run firefox:record`: 79 passed / 0 failed / 9 skipped（記録 `e2e/firefox-runs/20261213T055835Z-d80099282-dirty.json`。dirty は未コミット差分のため）。
-- `npm run doc:check`: エラー 0。`npm run build` 後の `npm run test:types --workspace import-test`: 全構成エラー 0。
-- 記述操作の保留を確かめる追加テスト 3 件（listener 内の local / remote rollback が association を保つ場合、先行する final answer のため rollback が reject される場合）は、予測カウンタ方式の旧コードでは失敗し、現行コードで通過することを確認しました。
+最後のコード変更を含む作業ツリー（コミット `d60aa1e6c` の内容）で、共有キューから 1 コマンドずつ実行しました。
+
+| 検証 | 期待 | 結果 |
+| --- | --- | --- |
+| `npm run type`（packages/webrtc） | エラーなし | 通過 |
+| `npm test`（packages/webrtc） | 全件成功 | 5958 passed、218 skipped |
+| `WERIFT_LEGACY_RELEASE_AUTO_INSTALL=1 npm run test:legacy-werift` | 旧リリースと相互接続 | 22 passed |
+| `npm run test:interop-develop` | develop と相互接続 | 161 passed |
+| `npm run e2e`（Chrome） | 全件成功 | 88 passed、DTLS 43 passed |
+| `cd e2e && npm run firefox:record`（Firefox） | 全件成功 | 79 passed、0 failed、9 skipped |
+| `npm run doc:check`、build 後の `npm run test:types --workspace import-test` | エラーなし | どちらもエラー 0 |
+
+- 回帰テストの効き目: 保留に関する追加テスト 3 件（association を残す local / remote rollback、reject される rollback）は、予測カウンタ方式の旧コードでは失敗し、現行コードで通過することを一時 worktree で確認しました。それ以前の版でも、ACK より先のデータに関するテストは修正前のコードで 29 件中 23 件が失敗していました。
+- Firefox の記録は `e2e/firefox-runs/20261213T055835Z-d80099282-dirty.json` です。未コミットの変更があった状態で取ったため dirty です。
+- 未確認: その後 develop をマージしました（`ae4a7826b`、DTLS 関連の変更）。この章で触れたファイルは変わっていませんが、マージ後のコードでは上の検証を再実行していません。
+
+## 8. レビュアーが確認すべき点・リスク
+
+- **挙動の変更**: OPEN を送っていない `connecting` チャンネル宛てのデータは、配送から破棄に変わります。規格に従う相手は送ってきませんが、互換性を気にする場合はここを見てください。
+- **保留による遅延**: open リスナーが記述操作を呼んだチャンネルだけ、その操作が settle するまで message が遅れます。操作がキューの後ろで長く待つと、その分遅れます。
+- **ordered 化の影響**: ACK を受けるまでの unordered チャンネルは head-of-line blocking（前のメッセージの再送待ちで後続が止まること）を受けます。RFC が求める挙動です。
+- **テストのない経路**: `have-local-pranswer` での remote offer による暗黙の rollback と、受動的に確立した association を捨てる local offer の置き換えには専用のテストがありません。どちらも 3 章と同じ「settle を待って結果で決める」経路を通ります。
+- **公開 API**: 追加は `private` のフィールドと `@internal` のメソッド（`RTCSctpTransport.trackDescriptionOperation`）だけです。`doc:check` と `test:types` は通過しています。
