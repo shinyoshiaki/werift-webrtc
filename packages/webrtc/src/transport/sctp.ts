@@ -156,12 +156,11 @@ export class RTCSctpTransport {
    */
   defaultBinaryType: () => RTCDataChannelBinaryType = () => "nodebuffer";
   /**
-   * @internal
-   * Whether the PeerConnection has a rollback called and not finished. The
-   * rollback applies asynchronously, so an `open` listener starting one is
-   * only visible here.
+   * Calls to {@link RTCSctpTransport.announceAssociationDiscard}: a change
+   * within an `open` listener means the listener queued a discard of the
+   * association that delivers the message.
    */
-  rollbackPending: () => boolean = () => false;
+  private announcedAssociationDiscards = 0;
   /**
    * Streams closed by {@link RTCSctpTransport.reverseResetTimeout}: in use
    * until the peer's reset arrives or the association ends.
@@ -222,6 +221,17 @@ export class RTCSctpTransport {
       return;
     }
     this.bindAssociation(dtlsTransport);
+  }
+
+  /**
+   * @internal
+   * The PeerConnection queued an operation (a rollback) that will discard
+   * the current association. A message whose early `open` listener queued
+   * it is not delivered.
+   * @see tests/datachannel/earlyMessage.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
+   */
+  announceAssociationDiscard() {
+    this.announcedAssociationDiscards++;
   }
 
   /**
@@ -830,6 +840,7 @@ export class RTCSctpTransport {
           log("message on a connecting data channel, discarded", streamId);
           return;
         }
+        const discardsBeforeOpen = this.announcedAssociationDiscards;
         channel.setReadyState("open");
         // An open listener may have closed the channel or the
         // PeerConnection, rolled back or reset the association.
@@ -841,8 +852,10 @@ export class RTCSctpTransport {
           // Re-read: an open listener may have changed it.
           (channel.readyState as DCState) !== "open" ||
           // A rollback an open listener started discards this association
-          // (or a pending one) asynchronously; do not deliver in between.
-          this.rollbackPending()
+          // asynchronously; do not deliver in between. A rollback that
+          // keeps it, or one already pending before, changes nothing.
+          // Test: tests/datachannel/earlyMessage.test.ts "a rollback that keeps the association does not hold back the early message ($name)"
+          this.announcedAssociationDiscards !== discardsBeforeOpen
         ) {
           log(
             "message after the open callback closed the channel, discarded",

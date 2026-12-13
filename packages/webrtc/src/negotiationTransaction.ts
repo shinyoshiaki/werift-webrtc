@@ -521,6 +521,15 @@ export class NegotiationTransaction {
   }
 
   /**
+   * The SCTP transports whose association a rollback of the pending
+   * proposal, applied now, would discard. None without a proposal.
+   */
+  sctpAssociationsRollbackDiscards() {
+    if (!this.baseline) return [];
+    return this.sctp.associationsDiscardedByRestore(this.baseline.sctp);
+  }
+
+  /**
    * Record the state before one description operation mutates anything, so a
    * failure inside that operation can undo exactly its own changes.
    */

@@ -422,7 +422,6 @@ export class RTCPeerConnection extends EventTarget {
     this.sctpManager = new SctpTransportManager({
       dataChannelBinaryType: () =>
         resolveDataChannelBinaryType(this.config.dataChannelBinaryType),
-      rollbackPending: () => this.rollbacksQueued > 0,
     });
     this.negotiation = new NegotiationTransaction(
       this.sdpManager,
@@ -1611,36 +1610,37 @@ export class RTCPeerConnection extends EventTarget {
   ): Promise<SessionDescription | void> {
     // テスト: tests/transport/iceGatheringCompletion.test.ts "a change queued behind a pending setLocalDescription() does not affect the queued call"
     const gatheringCompletion = this.config.iceGatheringCompletion;
-    return this.trackQueuedRollback(sessionDescription?.type, () =>
-      this.enqueueDescriptionOperation(() =>
-        this.withGatheringMode(gatheringCompletion, () =>
-          this.holdTrackEvents(() =>
-            this.applyLocalDescription(sessionDescription, gatheringCompletion),
-          ),
+    // A local offer in have-remote-pranswer rolls the pranswer back first.
+    const type = sessionDescription?.type;
+    this.announceRollbackDiscards(
+      type === "rollback" ||
+        (this.signalingState === "have-remote-pranswer" &&
+          (type === undefined || type === "offer")),
+    );
+    return this.enqueueDescriptionOperation(() =>
+      this.withGatheringMode(gatheringCompletion, () =>
+        this.holdTrackEvents(() =>
+          this.applyLocalDescription(sessionDescription, gatheringCompletion),
         ),
       ),
     );
   }
 
   /**
-   * Rollbacks called and not finished yet. The queue applies a rollback
-   * asynchronously, so this is the only synchronous sign that an association
-   * is about to be discarded (an `open` listener calling rollback while the
-   * SCTP layer still holds the message that opened the channel).
-   * @see tests/datachannel/earlyMessage.test.ts "rollback in the open callback of a pending association's channel via %s: no message is delivered, no statistics, no error"
+   * A description call that rolls the pending proposal back (explicitly or
+   * implicitly) is applied asynchronously by the queue. Tell each SCTP
+   * transport whose association it will discard now, so a message whose
+   * early `open` listener made the call is not delivered on that
+   * association. A rollback that keeps the association announces nothing.
+   * The prediction uses the proposal pending at the call.
+   * @see tests/datachannel/earlyMessage.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
+   * @see tests/datachannel/earlyMessage.test.ts "a rollback that keeps the association does not hold back the early message ($name)"
+   * @see tests/datachannel/earlyMessage.test.ts "an implicit rollback (a new local offer over the remote pranswer) in the open callback: no message is delivered"
    */
-  private rollbacksQueued = 0;
-
-  private async trackQueuedRollback<T>(
-    type: string | undefined,
-    run: () => Promise<T>,
-  ): Promise<T> {
-    if (type !== "rollback") return run();
-    this.rollbacksQueued++;
-    try {
-      return await run();
-    } finally {
-      this.rollbacksQueued--;
+  private announceRollbackDiscards(rollsBack: boolean) {
+    if (!rollsBack) return;
+    for (const transport of this.negotiation.sctpAssociationsRollbackDiscards()) {
+      transport.announceAssociationDiscard();
     }
   }
 
@@ -2286,9 +2286,15 @@ export class RTCPeerConnection extends EventTarget {
   }
 
   async setRemoteDescription(sessionDescription: RTCSessionDescriptionInit) {
-    return this.trackQueuedRollback(sessionDescription.type, () =>
-      this.enqueueSetRemoteDescription(sessionDescription),
+    // A remote offer in have-local-offer / have-local-pranswer rolls the
+    // local proposal back first.
+    this.announceRollbackDiscards(
+      sessionDescription.type === "rollback" ||
+        (sessionDescription.type === "offer" &&
+          (this.signalingState === "have-local-offer" ||
+            this.signalingState === "have-local-pranswer")),
     );
+    return this.enqueueSetRemoteDescription(sessionDescription);
   }
 
   private enqueueSetRemoteDescription(

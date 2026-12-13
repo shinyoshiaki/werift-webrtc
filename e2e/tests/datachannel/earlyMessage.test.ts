@@ -2,6 +2,8 @@ import { peer, requestServerDone, sleep } from "../fixture";
 
 const LABEL = "datachannel_early_message";
 const COUNT = 5;
+// testTimeout (20s) より先に、止まった段階を示して失敗させる。
+const REPORT_TIMEOUT_MS = 15_000;
 
 describe("datachannel: messages sent from ondatachannel on a werift unordered channel", () => {
   it("werift opens its channel before it delivers the first message (RFC 8832 section 6)", async () => {
@@ -16,16 +18,26 @@ describe("datachannel: messages sent from ondatachannel on a werift unordered ch
         .request(LABEL, { type: "candidate", payload: candidate })
         .catch(() => {});
     };
+    // 止まった段階をタイムアウトのエラーに出す。
+    let stage = "waiting for werift's channel (ondatachannel)";
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const report = new Promise<{
       events: string[];
       messagesReceived: number;
-    }>((resolve) => {
+    }>((resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`timed out ${stage}`)),
+        REPORT_TIMEOUT_MS,
+      );
       pc.ondatachannel = ({ channel }) => {
+        stage = "waiting for werift's report of the received messages";
         channel.onmessage = ({ data }) => resolve(JSON.parse(data));
         // Act: ondatachannel ですぐに unordered で連続送信する (werift の ACK を追い越しうる)。
         for (let i = 0; i < COUNT; i++) channel.send(`m${i}`);
       };
-    });
+    }).finally(() => clearTimeout(timer));
+    // シグナリングで失敗した場合も未処理の reject にしない。
+    report.catch(() => {});
 
     try {
       const offer = await peer.request(LABEL, {

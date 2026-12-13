@@ -1,3 +1,4 @@
+import { expect, vi } from "vitest";
 import {
   DataChunk,
   ForwardTsnChunk,
@@ -9,6 +10,8 @@ import {
   RTCPeerConnection,
   type RTCPeerConnectionConfig,
 } from "../../src";
+
+import { createConnectedVideoPeers } from "../negotiation/harness/negotiationTransactionUtils";
 import { createDataChannelPair } from "../utils";
 
 export type ChannelOptions = Parameters<typeof createDataChannelPair>[0];
@@ -361,4 +364,101 @@ export async function channelAwaitingAck(options: ChannelOptions = {}) {
   const events = recordOpenAndMessages(local);
   const remote = await announced;
   return { ...pair, local, remote, acks, sends, events };
+}
+
+/**
+ * 接続済みの association を残したまま rollback できる再ネゴシエーションを
+ * `pc` に保留させる ("local": `pc` の offer、"remote": 相手の offer を適用)。
+ * baseline に交渉済みの SCTP があるので、rollback は association を捨てない。
+ */
+export async function pendingRenegotiation(
+  pc: RTCPeerConnection,
+  peer: RTCPeerConnection,
+  side: "local" | "remote",
+) {
+  if (side === "local") {
+    await pc.setLocalDescription(await pc.createOffer());
+  } else {
+    await pc.setRemoteDescription(await peer.createOffer());
+  }
+  return side === "local"
+    ? () => pc.setLocalDescription({ type: "rollback" })
+    : () => pc.setRemoteDescription({ type: "rollback" });
+}
+
+/**
+ * `pc` の rollback (NegotiationTransaction の復元) を `release()` まで止め、
+ * rollback が進行中の区間を作る。
+ */
+export function holdRollbacks(pc: RTCPeerConnection) {
+  const negotiation = (pc as any).negotiation;
+  const rollback = negotiation.rollback.bind(negotiation);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started = false;
+  vi.spyOn(negotiation, "rollback").mockImplementation(async () => {
+    started = true;
+    await gate;
+    return rollback();
+  });
+  return { release, started: () => started };
+}
+
+/**
+ * 接続済みの video セッションに後付けの unordered channel を作り、pranswer で
+ * 始まった (pending-only の) association で OPEN を送って ACK を保留する。
+ * offerer の channel の open コールバックが `onOpen(offerer)` を呼ぶ。
+ */
+export async function pendingAssociationAwaitingAck(
+  onOpen: (pc: RTCPeerConnection) => Promise<unknown>,
+) {
+  const { offerer, answerer } = await createConnectedVideoPeers();
+  const local = offerer.createDataChannel("late", { ordered: false });
+  const events = recordOpenAndMessages(local);
+  let started: Promise<unknown> | undefined;
+  local.addEventListener("open", () => {
+    started = onOpen(offerer).then(
+      () => undefined,
+      () => undefined,
+    );
+  });
+  await offerer.setLocalDescription(await offerer.createOffer());
+  await answerer.setRemoteDescription(offerer.localDescription!);
+  const acks = holdDcepAcks(answerer);
+  const announced = answerer.onDataChannel.asPromise();
+  const answer = await answerer.createAnswer();
+  await answerer.setLocalDescription({ type: "pranswer", sdp: answer.sdp });
+  await offerer.setRemoteDescription({
+    type: "pranswer",
+    sdp: answerer.localDescription!.sdp,
+  });
+  const [remote] = await announced;
+  expect(acks.held).toHaveLength(1);
+  return {
+    offerer,
+    answerer,
+    local,
+    events,
+    /** remote から 1 通送り、open コールバックの操作と SCTP の配送を待つ。 */
+    receiveEarlyMessage: async () => {
+      remote.send("x");
+      await vi.waitFor(() => expect(started).toBeDefined());
+      await started;
+      await settleSctpDeliveries();
+    },
+    /** open は通知され、message は通知されず統計も増えていない。 */
+    expectOpenedWithoutMessage: () => {
+      expect(events.slice(0, OPEN_NOTIFICATIONS.length)).toEqual([
+        ...OPEN_NOTIFICATIONS,
+      ]);
+      expect(events.filter((e) => e.includes("essage"))).toEqual([]);
+      expect(local.messagesReceived).toBe(0);
+      expect(local.bytesReceived).toBe(0);
+    },
+    close: async () => {
+      await Promise.all([offerer.close(), answerer.close()]);
+    },
+  };
 }

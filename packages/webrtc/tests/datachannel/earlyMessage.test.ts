@@ -7,6 +7,8 @@
  */
 import { describe, expect, test, vi } from "vitest";
 
+import type { RTCPeerConnection } from "../../src";
+
 import {
   createConnectedVideoPeers,
   waitForChannelState,
@@ -15,12 +17,15 @@ import {
   channelAwaitingAck,
   closed,
   holdDcepAcks,
+  holdRollbacks,
   injectDataLoss,
   MESSAGE_NOTIFICATIONS,
   negotiatedChannelsBeforeConnect,
   OPEN_NOTIFICATIONS,
   openChannelPair,
   peersBeforeConnect,
+  pendingAssociationAwaitingAck,
+  pendingRenegotiation,
   receiveRawMessage,
   recordOpenAndMessages,
   recordUserDataSends,
@@ -448,52 +453,123 @@ describe("re-entrance from the open callbacks of an early message", () => {
     15_000,
   );
 
-  test.each(["setLocalDescription", "setRemoteDescription"] as const)(
-    "rollback in the open callback of a pending association's channel via %s: no message is delivered, no statistics, no error",
-    async (method) => {
-      // Arrange: 接続済みの video セッションに後付けの unordered channel を作り、pranswer の association で ACK を保留する。
-      const { offerer, answerer } = await createConnectedVideoPeers();
-      const local = offerer.createDataChannel("late", { ordered: false });
-      const events = recordOpenAndMessages(local);
-      let rollback: Promise<void> | undefined;
-      local.addEventListener("open", () => {
-        rollback = offerer[method]({ type: "rollback" }).then(
-          () => undefined,
-          () => undefined,
-        );
-      });
+  test.each([
+    {
+      method: "setLocalDescription",
+      call: (pc: RTCPeerConnection) =>
+        pc.setLocalDescription({ type: "rollback" }),
+    },
+    {
+      method: "setRemoteDescription",
+      call: (pc: RTCPeerConnection) =>
+        pc.setRemoteDescription({ type: "rollback" }),
+    },
+  ])(
+    "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error",
+    async ({ call }) => {
+      // Arrange: pranswer の association で ACK を保留し、open コールバックが rollback を開始する。
+      const pending = await pendingAssociationAwaitingAck(call);
       try {
-        await offerer.setLocalDescription(await offerer.createOffer());
-        await answerer.setRemoteDescription(offerer.localDescription!);
-        const acks = holdDcepAcks(answerer);
-        const remote = answerer.onDataChannel.asPromise();
-        const answer = await answerer.createAnswer();
-        await answerer.setLocalDescription({
-          type: "pranswer",
-          sdp: answer.sdp,
-        });
-        await offerer.setRemoteDescription({
-          type: "pranswer",
-          sdp: answerer.localDescription!.sdp,
-        });
-        const [channel] = await remote;
-        expect(acks.held).toHaveLength(1);
-
         // Act: ACK より先にユーザーデータが届き、open コールバックが rollback を開始する。
-        channel.send("x");
-        await vi.waitFor(() => expect(rollback).toBeDefined());
-        await rollback;
-        await settleSctpDeliveries();
+        await pending.receiveEarlyMessage();
 
         // Assert: open は通知されるが、message は一切通知されず統計も増えない。
-        expect(events.slice(0, OPEN_NOTIFICATIONS.length)).toEqual([
-          ...OPEN_NOTIFICATIONS,
-        ]);
-        expect(events.filter((e) => e.includes("essage"))).toEqual([]);
-        expect(local.messagesReceived).toBe(0);
-        expect(local.bytesReceived).toBe(0);
+        pending.expectOpenedWithoutMessage();
       } finally {
-        await Promise.all([offerer.close(), answerer.close()]);
+        await pending.close();
+      }
+    },
+    15_000,
+  );
+
+  test("an implicit rollback (a new local offer over the remote pranswer) in the open callback: no message is delivered", async () => {
+    // Arrange: open コールバックが、remote pranswer を暗黙に rollback する新しい offer を適用する。
+    const pending = await pendingAssociationAwaitingAck((pc) =>
+      pc.setLocalDescription(),
+    );
+    try {
+      // Act: ACK より先にユーザーデータが届く。
+      await pending.receiveEarlyMessage();
+
+      // Assert: pranswer の association は捨てられるので、message は通知されない。
+      pending.expectOpenedWithoutMessage();
+      expect(pending.offerer.signalingState).toBe("have-local-offer");
+    } finally {
+      await pending.close();
+    }
+  }, 15_000);
+});
+
+describe("a rollback that keeps the association", () => {
+  test.each([
+    {
+      name: "local rollback in the open listener",
+      side: "local",
+      inListener: true,
+    },
+    {
+      name: "remote rollback in the open listener",
+      side: "remote",
+      inListener: true,
+    },
+    {
+      name: "local rollback already in progress",
+      side: "local",
+      inListener: false,
+    },
+    {
+      name: "remote rollback already in progress",
+      side: "remote",
+      inListener: false,
+    },
+  ] as const)(
+    "a rollback that keeps the association does not hold back the early message ($name)",
+    async ({ side, inListener }) => {
+      // Arrange: ACK を保留した unordered channel と、交渉済み association を残す再ネゴシエーション。
+      const pair = await channelAwaitingAck({ ordered: false });
+      const rollback = await pendingRenegotiation(pair.pc1, pair.pc2, side);
+      const held = holdRollbacks(pair.pc1);
+      let rolledBack: Promise<unknown> | undefined;
+      if (inListener) {
+        pair.local.addEventListener("open", () => {
+          rolledBack = rollback();
+        });
+      } else {
+        rolledBack = rollback();
+        await vi.waitFor(() => expect(held.started()).toBe(true));
+      }
+      try {
+        // Act: rollback が進行中のまま、ACK より先にユーザーデータが届く。
+        pair.remote.send("early");
+
+        // Assert: open の後に message が通知され、統計も数えられる。
+        await vi.waitFor(() =>
+          expect(pair.events).toEqual([
+            ...OPEN_NOTIFICATIONS,
+            ...MESSAGE_NOTIFICATIONS,
+          ]),
+        );
+        expect(held.started()).toBe(true);
+        expect(pair.local.messagesReceived).toBe(1);
+        expect(pair.local.bytesReceived).toBe(5);
+
+        // Act: rollback を完了させ、保留していた ACK を届ける。
+        held.release();
+        await rolledBack;
+        pair.acks.release();
+        await settleSctpDeliveries();
+
+        // Assert: association は残り、channel は open のまま双方向に届く。
+        expect(pair.pc1.signalingState).toBe("stable");
+        expect(pair.local.readyState).toBe("open");
+        const back = new Promise((resolve) =>
+          pair.remote.addEventListener("message", (e: any) => resolve(e.data)),
+        );
+        pair.local.send("back");
+        await expect(back).resolves.toBe("back");
+      } finally {
+        held.release();
+        await pair.close();
       }
     },
     15_000,
