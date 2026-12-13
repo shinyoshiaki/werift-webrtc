@@ -178,7 +178,20 @@ export async function createHandoverPeers({
 export type HandoverPeers = Awaited<ReturnType<typeof createHandoverPeers>>;
 
 /** `b`'s side of the audio m-line after it answered or offered. */
-export async function prepareNewPeerMedia(b: RTCPeerConnection) {
+export async function prepareNewPeerMedia(
+  b: RTCPeerConnection,
+  sctpPort?: number,
+) {
+  if (sctpPort && b.sctp) {
+    // b の SCTP が使う port (SDP の sctp-port と association の local port)。
+    const sctp = b.sctp as unknown as {
+      port: number;
+      sctp: { port: number; localPort: number };
+    };
+    sctp.port = sctpPort;
+    sctp.sctp.port = sctpPort;
+    sctp.sctp.localPort = sctpPort;
+  }
   const transceiver = b.getTransceivers()[0];
   const bAudio = new MediaStreamTrack({ kind: "audio" });
   // A session with a DataChannel only has no audio to send.
@@ -211,7 +224,10 @@ export async function handover(
     direction,
     role,
     rewriteForA = (sdp) => sdp,
+    newPeerSctpPort,
   }: {
+    /** The `sctp-port` b uses (a's old peer used 5000). */
+    newPeerSctpPort?: number;
     direction: HandoverDirection;
     role: HandoverRole;
     /** Rewrites the description `a` receives (not the one `b` applies). */
@@ -223,7 +239,7 @@ export async function handover(
     const offer = await a.createOffer();
     await c.setLocal(a, offer);
     await c.setRemote(b, a.localDescription);
-    bMedia = await prepareNewPeerMedia(b);
+    bMedia = await prepareNewPeerMedia(b, newPeerSctpPort);
     const answer = await b.createAnswer();
     // b は actpass に active で答える (a は server)。a を client にするには passive。
     const sdp =
@@ -232,7 +248,7 @@ export async function handover(
     await c.setLocal(b, { type: "answer", sdp });
   } else {
     await c.setRemote(b, a.currentLocalDescription);
-    bMedia = await prepareNewPeerMedia(b);
+    bMedia = await prepareNewPeerMedia(b, newPeerSctpPort);
     await c.setLocal(b, await b.createAnswer());
     const offer = await b.createOffer();
     // b の再 offer は自分の role (client) を書くので a は server で答える。

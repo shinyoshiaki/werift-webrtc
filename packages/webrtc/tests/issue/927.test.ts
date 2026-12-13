@@ -198,6 +198,40 @@ describeCases(
       },
     );
 
+    negotiationCase.for(
+      (["caller", "callee"] as const).map((direction) => ({ direction })),
+    )(
+      "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port",
+      { ref: "origin: issue 927" },
+      async (c, { direction }) => {
+        // Arrange: a と old を接続し (sctp-port 5000)、sctp-port 5001 の b を用意する。
+        const peers = await c.given(createHandoverPeers());
+        const { a, b, aChannel, oldChannel } = peers;
+        const aClosed = expectClosed(aChannel);
+        const oldClosed = expectClosed(oldChannel);
+
+        // Act: b へ handover する。old は閉じない。
+        await handover(c, peers, {
+          direction,
+          role: "server",
+          newPeerSctpPort: 5001,
+        });
+        await waitForConnected(a);
+
+        // Assert: 旧 association の ABORT は旧 port のまま old に届き、両側の channel が closed になる。
+        await aClosed;
+        await oldClosed;
+        expect(
+          (a.sctp!.sctp as unknown as { remotePort: number }).remotePort,
+        ).toBe(5001);
+
+        // Assert: 新しい port で b と DataChannel が往復する。
+        const channels = await openChannelFromNewPeer(a, b, "new port");
+        await c.data(channels.bChannel, channels.aChannel);
+        await c.data(channels.aChannel, channels.bChannel);
+      },
+    );
+
     negotiationCase(
       "an ICE restart with the same peer keeps the DTLS association",
       { ref: "origin: issue 927" },

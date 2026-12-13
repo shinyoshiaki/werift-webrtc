@@ -179,6 +179,7 @@ export class TransportActivation {
       }
       if (media.iceCandidatesComplete) entry.eoc = true;
     }
+    this.sctp.applyDeferredRemoteSctp();
     for (const [transport, entry] of byTransport) {
       // A member's candidate of another ICE generation (its own ufrag) does
       // not belong to the tag's generation.

@@ -100,9 +100,27 @@ export class SctpTransportManager {
 
   constructor({
     dataChannelBinaryType = () => "nodebuffer",
-  }: { dataChannelBinaryType?: () => RTCDataChannelBinaryType } = {}) {
+    startsNewDtlsAssociation = () => false,
+  }: {
+    dataChannelBinaryType?: () => RTCDataChannelBinaryType;
+    /** The commit replaces the DTLS association of this transport. */
+    startsNewDtlsAssociation?: (transport: RTCDtlsTransport) => boolean;
+  } = {}) {
     this.dataChannelBinaryType = dataChannelBinaryType;
+    this.startsNewDtlsAssociation = startsNewDtlsAssociation;
   }
+
+  private readonly startsNewDtlsAssociation: (
+    transport: RTCDtlsTransport,
+  ) => boolean;
+
+  /**
+   * The remote `m=application` of a description that replaces the DTLS
+   * association (new `sctp-port`, `max-message-size`): applied by
+   * {@link applyDeferredRemoteSctp}, after the old SCTP association ended
+   * (its ABORT goes to the old peer's old port).
+   */
+  private deferredRemoteSctp?: { media: MediaDescription; mLineIndex: number };
 
   createSctpTransport(maxMessageSize?: number, sctpOptions?: SCTPOptions) {
     const sctp = new RTCSctpTransport(5000, maxMessageSize, sctpOptions);
@@ -436,6 +454,17 @@ export class SctpTransportManager {
     await transport.resetAssociation(dtlsTransport);
   }
 
+  /**
+   * @internal The commit of a description that replaces the DTLS association
+   * ends: the new SCTP association takes the description's `sctp-port` and
+   * `max-message-size` (the old one ended on its old port before).
+   */
+  applyDeferredRemoteSctp() {
+    const deferred = this.deferredRemoteSctp;
+    this.deferredRemoteSctp = undefined;
+    if (deferred) this.setRemoteSCTPNow(deferred.media, deferred.mLineIndex);
+  }
+
   /** Update negotiated message size while retaining the current association. */
   updateRemoteMaxMessageSize(remoteMedia: MediaDescription) {
     this.sctpTransport?.setRemoteMaxMessageSize(
@@ -447,6 +476,16 @@ export class SctpTransportManager {
     if (!this.sctpTransport) {
       return;
     }
+    if (this.startsNewDtlsAssociation(this.sctpTransport.dtlsTransport)) {
+      this.deferredRemoteSctp = { media: remoteMedia, mLineIndex };
+      return;
+    }
+    this.deferredRemoteSctp = undefined;
+    this.setRemoteSCTPNow(remoteMedia, mLineIndex);
+  }
+
+  private setRemoteSCTPNow(remoteMedia: MediaDescription, mLineIndex: number) {
+    if (!this.sctpTransport) return;
 
     // # configure sctp
     this.sctpTransport.setRemoteMaxMessageSize(

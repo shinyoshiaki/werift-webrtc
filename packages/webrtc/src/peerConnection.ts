@@ -422,6 +422,8 @@ export class RTCPeerConnection extends EventTarget {
     this.sctpManager = new SctpTransportManager({
       dataChannelBinaryType: () =>
         resolveDataChannelBinaryType(this.config.dataChannelBinaryType),
+      startsNewDtlsAssociation: (transport) =>
+        this.negotiation.startsNewDtlsAssociation(transport),
     });
     this.negotiation = new NegotiationTransaction(
       this.sdpManager,
@@ -2431,6 +2433,7 @@ export class RTCPeerConnection extends EventTarget {
             this.assertOpenAfterYield();
           }
           for (const update of transportUpdates) await update();
+          this.sctpManager.applyDeferredRemoteSctp();
           for (const iceTransport of new Set(endOfCandidates)) {
             iceTransport.deliverRemoteCandidate(undefined);
           }
