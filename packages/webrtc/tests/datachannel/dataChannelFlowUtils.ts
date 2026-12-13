@@ -482,17 +482,6 @@ export function blockDescriptionQueue(pc: RTCPeerConnection) {
   return { release, blocked };
 }
 
-/** `channel` に届いた message の本文を順に記録する。 */
-export function recordMessageData(channel: RTCDataChannel) {
-  const received: unknown[] = [];
-  channel.addEventListener("message", (event: { data: unknown }) =>
-    received.push(
-      typeof event.data === "string" ? event.data : String(event.data),
-    ),
-  );
-  return received;
-}
-
 /** open の 2 つの channel で、双方向に 1 通ずつ届くことを確かめる。 */
 export async function expectBothWays(a: RTCDataChannel, b: RTCDataChannel) {
   const toB = new Promise((resolve) =>

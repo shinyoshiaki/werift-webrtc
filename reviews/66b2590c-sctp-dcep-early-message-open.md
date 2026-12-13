@@ -12,6 +12,29 @@ werift が作った in-band の DataChannel（`createDataChannel` で作り、DC
 
 あわせて、ACK かユーザーデータを受け取るまでは、unordered のチャンネルでも自分のメッセージを ordered で送ります（RFC 8832 §6）。open でないチャンネルには message を通知しません（W3C webrtc-pc §6.2.8）。`open` のリスナーが rollback などの記述操作を呼んだ場合は、その操作の結果が出るまで message を保留し、association（SCTP の接続）とチャンネルが残っていれば届いた順に配送します。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/datachannel/earlyMessage.acceptance.test.ts](review-file:packages/webrtc/tests/datachannel/earlyMessage.acceptance.test.ts) にあります。接続済みの werift 2 台（実ソケット）で、止めるのは相手の `DATA_CHANNEL_ACK` だけです（`acks.release()` で届けます）。
+
+| テスト | 確認すること |
+| --- | --- |
+| [6章 1](review-file:packages/webrtc/tests/datachannel/earlyMessage.acceptance.test.ts:20) | ACK より先に届いたメッセージは `open` の後に届き、後から届いた ACK で `open` は再通知されない |
+| [6章 3](review-file:packages/webrtc/tests/datachannel/earlyMessage.acceptance.test.ts:58)（ACK / peer message の 2 件） | unordered チャンネルは ACK かメッセージを受けるまで ordered で送り、その後は unordered で送る |
+| [6章 2](review-file:packages/webrtc/tests/datachannel/earlyMessage.acceptance.test.ts:97) | `open` リスナーがチャンネルを閉じたら、そのメッセージは届かない |
+
+実行: `cd packages/webrtc && npx vitest run tests/datachannel/earlyMessage.acceptance.test.ts`（4 件、約 1.1 秒。10 回連続で通過）
+
+`src/transport/sctp.ts` を 1 か所ずつ壊して実行すると、どの壊し方でも少なくとも 1 件が落ちます。修正前のリビジョン（`26ed67ad3^`）では 4 件すべてが落ちます。
+
+| 壊した箇所 | 落ちるテスト |
+| --- | --- |
+| `connecting` のまま配送する（修正前の受信） | 6章 1、6章 3（peer message）、6章 2 |
+| データで `open` にしない | 6章 1、6章 3（peer message）、6章 2 |
+| ACK 前も設定どおり送る（ordered にしない） | 6章 3（2 件とも） |
+| ACK で ACK 待ち集合から外さない | 6章 3（ACK） |
+| データで ACK 待ち集合から外さない | 6章 3（peer message） |
+| `open` 後の `readyState` 再確認を外す | 6章 2 |
+
 ## 1. 受信側: 同じメッセージ M で Before / After
 
 入力は、werift が OPEN を送ったあと、まだ ACK を受けていないチャンネルに届いた相手のメッセージ M です。相手の ACK は ordered で送られるので、unordered の M や、ACK のパケットが失われた場合の M が先に届きます。
@@ -279,13 +302,17 @@ RFC 8832 §6 は、OPEN を送った側が ACK を受けるまでユーザーデ
 
 ## 6. テスト
 
-- 単体テストは [packages/webrtc/tests/datachannel/earlyMessage.test.ts](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts) です。共通の準備処理は [packages/webrtc/tests/datachannel/dataChannelFlowUtils.ts](review-file:packages/webrtc/tests/datachannel/dataChannelFlowUtils.ts) にまとめています。
-  - 通知順と統計、二重 open なし: [earlyMessage.test.ts:47](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:47)。ACK を保留する仕組みは [dataChannelFlowUtils.ts:267](review-file:packages/webrtc/tests/datachannel/dataChannelFlowUtils.ts:267) の `holdDcepAcks` です。
-  - ACK パケットを実際に落とすケース: [earlyMessage.test.ts:84](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:84)
-  - ordered 送信: [earlyMessage.test.ts:127](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:127) の describe
-  - open にしない・配送しないケース: [earlyMessage.test.ts:277](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:277) の describe
-  - open リスナーでの close / rollback: [earlyMessage.test.ts:388](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:388)、association を残す記述操作: [earlyMessage.test.ts:506](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:506)、reject される rollback: [earlyMessage.test.ts:602](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:602)
-  - association の世代と peer reset: [earlyMessage.test.ts:647](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:647)、negotiated: [earlyMessage.test.ts:805](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:805)
+- 受け入れテストは冒頭の小節のとおりです。
+- 入力に幅のある検証は property テスト [packages/webrtc/tests/pbt/earlyMessage/earlyMessageProperty.test.ts](review-file:packages/webrtc/tests/pbt/earlyMessage/earlyMessageProperty.test.ts) です（`npm run pbt:deep -- --suite earlyMessage`）。CI では各 property 4 seed と、以前の単体テストの入力を同じテスト名で残した fixed の行を実行します。生成器は [generator.ts](review-file:packages/webrtc/tests/pbt/earlyMessage/generator.ts) です。
+  - E1 ハンドシェイク: [earlyMessageProperty.test.ts:407](review-file:packages/webrtc/tests/pbt/earlyMessage/earlyMessageProperty.test.ts:407)。任意の channel 設定（ordered、partially reliable）と、相手のメッセージ・自分の送信・ACK・無効なメッセージの任意の列で、open が 1 回だけ先に通知され、メッセージは open 中に届き、統計が一致し、ハンドシェイク前（または ordered チャンネル）だけ ordered で送ることを確認します。
+  - E2 open リスナーからの再入: [earlyMessageProperty.test.ts:481](review-file:packages/webrtc/tests/pbt/earlyMessage/earlyMessageProperty.test.ts:481)。3 種のリスナーでチャンネル / PC / association を閉じたらメッセージは届かず、閉じなければすべて open の後に届きます。
+  - E3 記述操作: [earlyMessageProperty.test.ts:513](review-file:packages/webrtc/tests/pbt/earlyMessage/earlyMessageProperty.test.ts:513)。open リスナーが始めた（または進行中の）rollback の後、association が残れば届いた順に配送し、捨てられれば配送しません。reject される rollback もここです。
+  - deep search（300 seed × 3 property）は 900 件すべて通過しました。`src/transport/sctp.ts` を 8 か所それぞれ壊すと（受け入れテストの 6 か所に、記述操作の保留をしない・記述操作を数えないを加えたもの）、どれでもこのファイルが落ちます。
+- 入力に幅のない個別のシナリオは [packages/webrtc/tests/datachannel/earlyMessage.test.ts](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts) に残しています。共通の準備処理は [dataChannelFlowUtils.ts](review-file:packages/webrtc/tests/datachannel/dataChannelFlowUtils.ts) にまとめ、ACK を保留する仕組みは [dataChannelFlowUtils.ts:267](review-file:packages/webrtc/tests/datachannel/dataChannelFlowUtils.ts:267) の `holdDcepAcks` です。
+  - ACK パケットを実際に落とすケース: [earlyMessage.test.ts:38](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:38)
+  - 接続時に OPEN と一緒に送るメッセージ、negotiated / リモート起点のチャンネルの送信: [earlyMessage.test.ts:81](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:81) の describe
+  - OPEN を送っていない・closing / closed・停止後のチャンネル: [earlyMessage.test.ts:137](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:137) の describe
+  - association の世代と peer reset: [earlyMessage.test.ts:215](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:215)、negotiated: [earlyMessage.test.ts:373](review-file:packages/webrtc/tests/datachannel/earlyMessage.test.ts:373)
 - E2E は [e2e/tests/datachannel/earlyMessage.test.ts:9](review-file:e2e/tests/datachannel/earlyMessage.test.ts:9) と、サーバー側の [e2e/server/handler/datachannel/datachannel.ts:99](review-file:e2e/server/handler/datachannel/datachannel.ts:99) です。werift が unordered チャンネルを作り、ブラウザが `ondatachannel` の中ですぐに連続送信します。
 - 変更履歴は [changelog.md:13](review-file:changelog.md:13) です。
 

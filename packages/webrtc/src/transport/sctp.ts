@@ -128,8 +128,8 @@ export class RTCSctpTransport {
    * handshake like the ACK does (the channel opens, then the message is
    * delivered). Negotiated and remote channels are never here; "not
    * unannounced" is not the same thing.
-   * @see tests/datachannel/earlyMessage.test.ts "a message arriving before the DATA_CHANNEL_ACK opens the channel first ($name)"
-   * @see tests/datachannel/earlyMessage.test.ts "an unordered channel sends ordered until the ACK arrives"
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a message arriving before the DATA_CHANNEL_ACK opens the channel first ($name)"
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
    */
   private readonly awaitingDcepAck = new Set<RTCDataChannel>();
   private eventDisposer: (() => void)[] = [];
@@ -237,7 +237,7 @@ export class RTCSctpTransport {
    * channel a user message opened holds that channel's messages until it
    * settles; they are delivered only if the association and the channel
    * are still there.
-   * @see tests/datachannel/earlyMessage.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
    */
   trackDescriptionOperation(operation: Promise<unknown>) {
     this.descriptionOperationsQueued++;
@@ -829,7 +829,7 @@ export class RTCSctpTransport {
             }
             // A user message may have completed the handshake already; the
             // ACK (or a retransmitted one) then changes nothing.
-            // Test: tests/datachannel/earlyMessage.test.ts "a message arriving before the DATA_CHANNEL_ACK opens the channel first ($name)"
+            // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a message arriving before the DATA_CHANNEL_ACK opens the channel first ($name)"
             this.awaitingDcepAck.delete(channel);
             if (channel.readyState === "connecting") {
               channel.setReadyState("open");
@@ -843,7 +843,7 @@ export class RTCSctpTransport {
       // RFC 8831 / 8832 ask no stream reset for user data on an unknown
       // stream (only an OPEN on a stream in use or of the wrong parity is
       // reset, above), and libwebrtc drops it too: discard and log.
-      // Test: tests/datachannel/earlyMessage.test.ts "no channel opens and no message is delivered for $name"
+      // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "no channel opens and no message is delivered for $name"
       if (!channel) {
         log("message on an unknown stream ID, discarded", { streamId, ppId });
         return;
@@ -880,13 +880,13 @@ export class RTCSctpTransport {
         // received our OPEN, and it can overtake the ACK (an unordered
         // message, or a lost ACK). Receiving it completes the handshake,
         // so the channel opens before the message is delivered.
-        // Test: tests/datachannel/earlyMessage.test.ts "a message arriving before the DATA_CHANNEL_ACK opens the channel first ($name)"
+        // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a message arriving before the DATA_CHANNEL_ACK opens the channel first ($name)"
         if (!this.awaitingDcepAck.delete(channel)) {
           // W3C webrtc-pc 6.2.8 "Receiving messages on a data channel"
           // step 3: not open discards the message. A channel whose OPEN
           // was not sent (reserved ID), a negotiated channel before the
           // association is up, ...: a conforming peer sends nothing there.
-          // Test: tests/datachannel/earlyMessage.test.ts "no channel opens and no message is delivered for $name"
+          // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "no channel opens and no message is delivered for $name"
           log("message on a connecting data channel, discarded", streamId);
           return;
         }
@@ -894,7 +894,7 @@ export class RTCSctpTransport {
         channel.setReadyState("open");
         // An open listener may have closed the channel or the
         // PeerConnection, or reset the association.
-        // Test: tests/datachannel/earlyMessage.test.ts "$closer in $listener on the early open: the message is not delivered and nothing throws"
+        // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "$closer in $listener on the early open: the message is not delivered and nothing throws"
         if (
           this.stopped ||
           this.sctp !== association ||
@@ -911,8 +911,8 @@ export class RTCSctpTransport {
         // A description operation an open listener queued (a rollback, a
         // new offer) is applied asynchronously and may discard this
         // association: its outcome decides whether the message is delivered.
-        // Test: tests/datachannel/earlyMessage.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
-        // Test: tests/datachannel/earlyMessage.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
+        // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
+        // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
         if (this.descriptionOperationsQueued !== operationsBeforeOpen) {
           this.holdDeliveries(channel, streamId, association);
         }
@@ -1077,7 +1077,7 @@ export class RTCSctpTransport {
       if (protocol === WEBRTC_DCEP) {
         if (userData[0] === DATA_CHANNEL_OPEN) {
           this.unannounced.delete(channel);
-          // Test: tests/datachannel/earlyMessage.test.ts "an unordered channel sends ordered until the ACK arrives"
+          // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
           this.awaitingDcepAck.add(channel);
         }
         this.sctp
@@ -1101,7 +1101,7 @@ export class RTCSctpTransport {
             // RFC 8832 section 6: ordered until the ACK or a user message
             // is received, so nothing overtakes the OPEN; decided when the
             // message is handed to SCTP. The reliability stays as set.
-            // Test: tests/datachannel/earlyMessage.test.ts "an unordered channel sends ordered until the ACK arrives"
+            // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
             ordered: channel.ordered || this.awaitingDcepAck.has(channel),
           })
           .then(

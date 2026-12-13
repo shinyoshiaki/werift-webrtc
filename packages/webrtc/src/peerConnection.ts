@@ -1629,9 +1629,9 @@ export class RTCPeerConnection extends EventTarget {
    * delivers it unless its association or channel is gone: the actual
    * outcome decides, also for an operation that is rejected or rolls nothing
    * back.
-   * @see tests/datachannel/earlyMessage.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
-   * @see tests/datachannel/earlyMessage.test.ts "an implicit rollback (a new local offer over the remote pranswer) in the open callback: no message is delivered"
-   * @see tests/datachannel/earlyMessage.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an implicit rollback (a new local offer over the remote pranswer) in the open callback: no message is delivered"
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
    */
   private holdEarlyMessagesUntilSettled<T>(operation: Promise<T>) {
     for (const transport of this.negotiation.sctpTransports()) {

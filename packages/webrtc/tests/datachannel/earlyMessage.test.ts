@@ -4,32 +4,29 @@
  * message が通知される)。ACK またはユーザーデータを受けるまで、OPEN を送った
  * 側はユーザーデータを ordered で送る。open でない channel には message を
  * 通知しない。
+ *
+ * ここには入力の幅がない個別のシナリオ (ACK パケットの損失と再送、接続時の
+ * flush、OPEN 未送信・closing / closed、association の世代、negotiated) を置く。
+ * 通知順・送信オプション・open リスナーからの再入と記述操作は property テスト
+ * tests/pbt/earlyMessage/earlyMessageProperty.test.ts が担う。
  */
 import { describe, expect, test, vi } from "vitest";
-
-import type { RTCPeerConnection } from "../../src";
 
 import {
   createConnectedVideoPeers,
   waitForChannelState,
 } from "../negotiation/harness/negotiationTransactionUtils";
 import {
-  blockDescriptionQueue,
   channelAwaitingAck,
   closed,
-  expectBothWays,
   holdDcepAcks,
-  holdRollbacks,
   injectDataLoss,
   MESSAGE_NOTIFICATIONS,
   negotiatedChannelsBeforeConnect,
   OPEN_NOTIFICATIONS,
   openChannelPair,
   peersBeforeConnect,
-  pendingAssociationAwaitingAck,
-  pendingRenegotiation,
   receiveRawMessage,
-  recordMessageData,
   recordOpenAndMessages,
   recordUserDataSends,
   settleSctpDeliveries,
@@ -38,49 +35,6 @@ import {
 const WEBRTC_STRING = 51;
 
 describe("RFC 8832 section 6: a user message before the DATA_CHANNEL_ACK", () => {
-  test.each([
-    { name: "text", payload: "hello", bytes: 5 },
-    { name: "binary", payload: Buffer.from([1, 2, 3]), bytes: 3 },
-    { name: "empty string", payload: "", bytes: 0 },
-    { name: "empty Buffer", payload: Buffer.alloc(0), bytes: 0 },
-  ])(
-    "a message arriving before the DATA_CHANNEL_ACK opens the channel first ($name)",
-    async ({ payload, bytes }) => {
-      // Arrange: ACK を保留したまま、OPEN を受けた側 (pc2) の unordered channel が open。
-      const pair = await channelAwaitingAck({ ordered: false });
-      try {
-        expect(pair.local.readyState).toBe("connecting");
-
-        // Act: pc2 から unordered でユーザーデータを送る (ACK より先に pc1 に届く)。
-        pair.remote.send(payload);
-
-        // Assert: open の通知がすべて message より先で、message の時点で open。
-        await vi.waitFor(() =>
-          expect(pair.events).toEqual([
-            ...OPEN_NOTIFICATIONS,
-            ...MESSAGE_NOTIFICATIONS,
-          ]),
-        );
-        expect(pair.acks.held).toHaveLength(1);
-        expect(pair.local.messagesReceived).toBe(1);
-        expect(pair.local.bytesReceived).toBe(bytes);
-
-        // Act: 保留していた ACK を届ける。
-        pair.acks.release();
-        await settleSctpDeliveries();
-
-        // Assert: 後から届いた ACK で open は二度通知されない。
-        expect(pair.events).toEqual([
-          ...OPEN_NOTIFICATIONS,
-          ...MESSAGE_NOTIFICATIONS,
-        ]);
-        expect(pair.local.readyState).toBe("open");
-      } finally {
-        await pair.close();
-      }
-    },
-  );
-
   test("a lost DATA_CHANNEL_ACK packet: the peer's unordered message opens the channel, the retransmitted ACK changes nothing", async () => {
     // Arrange: pc2 が次に送る DATA パケット (= "early" の ACK) を落とす。
     const pair = await openChannelPair();
@@ -125,53 +79,6 @@ describe("RFC 8832 section 6: a user message before the DATA_CHANNEL_ACK", () =>
 });
 
 describe("RFC 8832 section 6: user messages are sent ordered until the ACK or a message is received", () => {
-  test("an unordered channel sends ordered until the ACK arrives", async () => {
-    // Arrange: ACK を保留した unordered channel。
-    const pair = await channelAwaitingAck({ ordered: false });
-    try {
-      // Act: ACK 待ちの間に送る。
-      pair.local.send("before-ack");
-
-      // Assert: ACK 前は ordered で SCTP に渡る。
-      expect(pair.sends).toEqual([
-        expect.objectContaining({ data: "before-ack", ordered: true }),
-      ]);
-
-      // Act: ACK を届け、open の後に送る。
-      pair.acks.release();
-      await waitForChannelState(pair.local, "open");
-      pair.local.send("after-ack");
-
-      // Assert: ACK 後は設定どおり unordered。
-      expect(pair.sends.map(({ data, ordered }) => [data, ordered])).toEqual([
-        ["before-ack", true],
-        ["after-ack", false],
-      ]);
-    } finally {
-      await pair.close();
-    }
-  });
-
-  test("an unordered channel sends unordered after a user message completed the handshake", async () => {
-    // Arrange: ACK を保留した unordered channel。
-    const pair = await channelAwaitingAck({ ordered: false });
-    try {
-      // Act: 相手のデータを先に受けて open にしてから送る。
-      pair.remote.send("from-peer");
-      await waitForChannelState(pair.local, "open");
-      pair.local.send("after-data");
-
-      // Assert: ユーザーデータの受信でハンドシェイクが完了し、ACK 前でも unordered。
-      expect(pair.acks.held).toHaveLength(1);
-      expect(pair.sends).toEqual([
-        expect.objectContaining({ data: "after-data", ordered: false }),
-      ]);
-    } finally {
-      pair.acks.release();
-      await pair.close();
-    }
-  });
-
   test("the messages flushed with the OPEN when the association comes up are ordered", async () => {
     // Arrange: 接続前に unordered channel を作り、メッセージを積む。
     const peers = peersBeforeConnect();
@@ -191,53 +98,6 @@ describe("RFC 8832 section 6: user messages are sent ordered until the ACK or a 
       ]);
     } finally {
       await peers.close();
-    }
-  });
-
-  test.each([
-    {
-      name: "maxRetransmits",
-      options: { ordered: false, maxRetransmits: 2 },
-      expected: { maxRetransmits: 2, expiry: undefined },
-    },
-    {
-      name: "maxPacketLifeTime",
-      options: { ordered: false, maxPacketLifeTime: 1_000 },
-      expected: { maxRetransmits: undefined, expiry: expect.any(Number) },
-    },
-  ])(
-    "a partially reliable channel ($name) keeps its reliability before the ACK",
-    async ({ options, expected }) => {
-      // Arrange: ACK を保留した partially reliable の unordered channel。
-      const pair = await channelAwaitingAck(options);
-      try {
-        // Act: ACK 待ちの間に送る。
-        pair.local.send("pr");
-
-        // Assert: ordered になるだけで、信頼性のパラメータはそのまま渡る。
-        expect(pair.sends).toEqual([
-          { data: "pr", ordered: true, ...expected },
-        ]);
-      } finally {
-        await pair.close();
-      }
-    },
-  );
-
-  test("an ordered channel always sends ordered", async () => {
-    // Arrange: ACK を保留した ordered channel。
-    const pair = await channelAwaitingAck({ ordered: true });
-    try {
-      // Act: ACK の前後で送る。
-      pair.local.send("before-ack");
-      pair.acks.release();
-      await waitForChannelState(pair.local, "open");
-      pair.local.send("after-ack");
-
-      // Assert: どちらも ordered。
-      expect(pair.sends.map(({ ordered }) => ordered)).toEqual([true, true]);
-    } finally {
-      await pair.close();
     }
   });
 
@@ -275,39 +135,6 @@ describe("RFC 8832 section 6: user messages are sent ordered until the ACK or a 
 });
 
 describe("W3C webrtc-pc 6.2.8: no channel opens and no message is delivered where it must not", () => {
-  test.each(["unknown stream", "unknown PPID"] as const)(
-    "no channel opens and no message is delivered for $name",
-    async (name) => {
-      // Arrange: ACK を保留した channel。
-      const pair = await channelAwaitingAck({ ordered: false });
-      try {
-        // Act: 未知の stream、または未知の PPID のユーザーデータを受ける。
-        const receive =
-          name === "unknown stream"
-            ? (pair.local.sctp as any).datachannelReceive(
-                999,
-                WEBRTC_STRING,
-                Buffer.from("x"),
-              )
-            : receiveRawMessage(pair.local, 9999, Buffer.from("x"));
-        await expect(receive).resolves.toBeUndefined();
-
-        // Assert: open にならず、message も通知されない。
-        expect(pair.local.readyState).toBe("connecting");
-        expect(pair.events).toEqual([]);
-
-        // Act: その後に ACK を届ける。
-        pair.acks.release();
-
-        // Assert: ハンドシェイクは ACK で完了する。
-        await waitForChannelState(pair.local, "open");
-        expect(pair.events).toEqual([...OPEN_NOTIFICATIONS]);
-      } finally {
-        await pair.close();
-      }
-    },
-  );
-
   test("a channel whose OPEN was not sent (reserved ID, no ID) or a negotiated channel before the association does not open on a message", async () => {
     // Arrange: 接続前の in-band channel (ID なし)、偶奇を決めた in-band channel (予約 ID)、negotiated channel。
     const peers = negotiatedChannelsBeforeConnect(4);
@@ -383,265 +210,6 @@ describe("W3C webrtc-pc 6.2.8: no channel opens and no message is delivered wher
       }
     }
   });
-});
-
-describe("re-entrance from the open callbacks of an early message", () => {
-  const closers = {
-    "channel.close()": (pair: Awaited<ReturnType<typeof channelAwaitingAck>>) =>
-      pair.local.close(),
-    "pc.close()": (pair: Awaited<ReturnType<typeof channelAwaitingAck>>) =>
-      pair.pc1.close(),
-    "resetAssociation()": (
-      pair: Awaited<ReturnType<typeof channelAwaitingAck>>,
-    ) => pair.pc1.sctpTransport!.resetAssociation(),
-  };
-  const listeners = {
-    onopen: (
-      pair: Awaited<ReturnType<typeof channelAwaitingAck>>,
-      run: () => void,
-    ) => {
-      pair.local.onopen = run;
-    },
-    'addEventListener("open")': (
-      pair: Awaited<ReturnType<typeof channelAwaitingAck>>,
-      run: () => void,
-    ) => pair.local.addEventListener("open", run),
-    stateChange: (
-      pair: Awaited<ReturnType<typeof channelAwaitingAck>>,
-      run: () => void,
-    ) => {
-      pair.local.stateChange.subscribe((state) => {
-        if (state === "open") run();
-      });
-    },
-  };
-  const cases = Object.keys(closers).flatMap((closer) =>
-    Object.keys(listeners).map((listener) => ({
-      closer: closer as keyof typeof closers,
-      listener: listener as keyof typeof listeners,
-    })),
-  );
-
-  test.each(cases)(
-    "$closer in $listener on the early open: the message is not delivered and nothing throws",
-    async ({ closer, listener }) => {
-      // Arrange: ACK を保留した channel の open コールバックで closer を呼ぶ。
-      const pair = await channelAwaitingAck({ ordered: false });
-      let closing: unknown;
-      listeners[listener](pair, () => {
-        closing = closers[closer](pair);
-      });
-      const messages: unknown[] = [];
-      pair.local.onMessage.subscribe((data) => messages.push(data));
-
-      try {
-        // Act: ACK より先にユーザーデータを受ける。
-        await expect(
-          receiveRawMessage(pair.local, WEBRTC_STRING, Buffer.from("x")),
-        ).resolves.toBeUndefined();
-        await closing;
-
-        // Assert: open は通知されたが、message は配送されず統計も増えない。
-        expect(pair.events).toContain("stateChange:open");
-        expect(messages).toEqual([]);
-        expect(pair.local.messagesReceived).toBe(0);
-
-        // Assert: close / reset の手順が完了し、channel は closed になる。
-        await closed(pair.local);
-      } finally {
-        pair.acks.release();
-        await pair.close();
-      }
-    },
-    15_000,
-  );
-
-  test.each([
-    {
-      method: "setLocalDescription",
-      call: (pc: RTCPeerConnection) =>
-        pc.setLocalDescription({ type: "rollback" }),
-    },
-    {
-      method: "setRemoteDescription",
-      call: (pc: RTCPeerConnection) =>
-        pc.setRemoteDescription({ type: "rollback" }),
-    },
-  ])(
-    "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error",
-    async ({ call }) => {
-      // Arrange: pranswer の association で ACK を保留し、open コールバックが rollback を開始する。
-      const pending = await pendingAssociationAwaitingAck(call);
-      try {
-        // Act: ACK より先にユーザーデータが届き、open コールバックが rollback を開始する。
-        await pending.receiveEarlyMessage();
-
-        // Assert: open は通知されるが、message は一切通知されず統計も増えない。
-        pending.expectOpenedWithoutMessage();
-      } finally {
-        await pending.close();
-      }
-    },
-    15_000,
-  );
-
-  test("an implicit rollback (a new local offer over the remote pranswer) in the open callback: no message is delivered", async () => {
-    // Arrange: open コールバックが、remote pranswer を暗黙に rollback する新しい offer を適用する。
-    const pending = await pendingAssociationAwaitingAck((pc) =>
-      pc.setLocalDescription(),
-    );
-    try {
-      // Act: ACK より先にユーザーデータが届く。
-      await pending.receiveEarlyMessage();
-
-      // Assert: pranswer の association は捨てられるので、message は通知されない。
-      pending.expectOpenedWithoutMessage();
-      expect(pending.offerer.signalingState).toBe("have-local-offer");
-    } finally {
-      await pending.close();
-    }
-  }, 15_000);
-});
-
-describe("a description operation that keeps the association", () => {
-  test.each([
-    { name: "local rollback already in progress", side: "local" },
-    { name: "remote rollback already in progress", side: "remote" },
-  ] as const)(
-    "a rollback that keeps the association does not hold back the early message ($name)",
-    async ({ side }) => {
-      // Arrange: ACK を保留した unordered channel と、交渉済み association を残す再ネゴシエーション。rollback は進行中で止めておく。
-      const pair = await channelAwaitingAck({ ordered: false });
-      const rollback = await pendingRenegotiation(pair.pc1, pair.pc2, side);
-      const held = holdRollbacks(pair.pc1);
-      const rolledBack = rollback();
-      await vi.waitFor(() => expect(held.started()).toBe(true));
-      try {
-        // Act: rollback が進行中のまま、ACK より先にユーザーデータが届く。
-        pair.remote.send("early");
-
-        // Assert: rollback の完了を待たずに、open の後に message が通知され統計も数えられる。
-        await vi.waitFor(() =>
-          expect(pair.events).toEqual([
-            ...OPEN_NOTIFICATIONS,
-            ...MESSAGE_NOTIFICATIONS,
-          ]),
-        );
-        expect(pair.local.messagesReceived).toBe(1);
-        expect(pair.local.bytesReceived).toBe(5);
-
-        // Act: rollback を完了させ、保留していた ACK を届ける。
-        held.release();
-        await rolledBack;
-        pair.acks.release();
-        await settleSctpDeliveries();
-
-        // Assert: association は残り、channel は open のまま双方向に届く。
-        expect(pair.pc1.signalingState).toBe("stable");
-        await expectBothWays(pair.local, pair.remote);
-      } finally {
-        held.release();
-        await pair.close();
-      }
-    },
-    15_000,
-  );
-
-  test.each([
-    { name: "local rollback", side: "local" },
-    { name: "remote rollback", side: "remote" },
-  ] as const)(
-    "a $name in the open listener that keeps the association: the early message follows its outcome, in order",
-    async ({ side }) => {
-      // Arrange: 交渉済み association を残す再ネゴシエーション。open リスナーが rollback を始め、その rollback は止めておく。
-      const pair = await channelAwaitingAck({ ordered: false });
-      const rollback = await pendingRenegotiation(pair.pc1, pair.pc2, side);
-      const held = holdRollbacks(pair.pc1);
-      let rolledBack: Promise<unknown> | undefined;
-      pair.local.addEventListener("open", () => {
-        rolledBack = rollback();
-      });
-      try {
-        // Act: ACK より先に 2 通届く (1 通目で open になり、リスナーが rollback を始める)。
-        pair.remote.send("x");
-        pair.remote.send("y");
-        await vi.waitFor(() => expect(held.started()).toBe(true));
-        await settleSctpDeliveries();
-
-        // Assert: rollback の結果が出るまで message は保留され、統計も増えない。
-        expect(pair.events).toEqual([...OPEN_NOTIFICATIONS]);
-        expect(pair.local.messagesReceived).toBe(0);
-
-        // Act: rollback を完了させる (association は残る)。
-        const received = recordMessageData(pair.local);
-        held.release();
-        await rolledBack;
-
-        // Assert: 保留した message が届いた順に通知され、統計も数えられる。
-        await vi.waitFor(() => expect(received).toEqual(["x", "y"]));
-        expect(pair.events).toEqual([
-          ...OPEN_NOTIFICATIONS,
-          ...MESSAGE_NOTIFICATIONS,
-          ...MESSAGE_NOTIFICATIONS,
-        ]);
-        expect(pair.local.messagesReceived).toBe(2);
-        expect(pair.local.bytesReceived).toBe(2);
-
-        // Assert: association は残り、channel は open のまま双方向に届く。
-        pair.acks.release();
-        expect(pair.pc1.signalingState).toBe("stable");
-        await expectBothWays(pair.local, pair.remote);
-      } finally {
-        held.release();
-        await pair.close();
-      }
-    },
-    15_000,
-  );
-
-  test("a rollback in the open listener rejected because a queued final answer commits the association: the early message is delivered", async () => {
-    // Arrange: pranswer の association で ACK を保留する。offerer のキューを止め、その後ろに final answer を積む。open リスナーは rollback を呼ぶ (final answer の後に stable で実行され reject される)。
-    const pending = await pendingAssociationAwaitingAck((pc) =>
-      pc.setLocalDescription({ type: "rollback" }),
-    );
-    const queue = blockDescriptionQueue(pending.offerer);
-    await pending.answerer.setLocalDescription(
-      await pending.answerer.createAnswer(),
-    );
-    const answered = pending.offerer.setRemoteDescription(
-      pending.answerer.localDescription!,
-    );
-    try {
-      // Act: ACK より先に 2 通届き、1 通目の open リスナーが rollback を呼ぶ。
-      pending.remote.send("x");
-      pending.remote.send("y");
-      await vi.waitFor(() => expect(pending.outcome()).toBeDefined());
-      await settleSctpDeliveries();
-
-      // Assert: 記述操作の結果が出るまで message は保留される。
-      expect(pending.events).toEqual([...OPEN_NOTIFICATIONS]);
-      expect(pending.local.messagesReceived).toBe(0);
-
-      // Act: キューを進め、final answer の適用と rollback の reject を待つ。
-      const received = recordMessageData(pending.local);
-      queue.release();
-      await answered;
-
-      // Assert: rollback は reject され association は残るので、2 通とも順に届く。
-      await expect(pending.outcome()).resolves.toBe(
-        "rejected:InvalidStateError",
-      );
-      await vi.waitFor(() => expect(received).toEqual(["x", "y"]));
-      expect(pending.local.messagesReceived).toBe(2);
-      expect(pending.offerer.signalingState).toBe("stable");
-      expect(pending.local.readyState).toBe("open");
-      pending.acks.release();
-      await expectBothWays(pending.local, pending.remote);
-    } finally {
-      queue.release();
-      await pending.close();
-    }
-  }, 15_000);
 });
 
 describe("association generations", () => {
