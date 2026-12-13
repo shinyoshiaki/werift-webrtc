@@ -1,21 +1,242 @@
-## 背景・妥当性
-下流の Ekko Studio [#4003](https://github.com/EKKOLearnAI/ekko-studio/pull/4003) / [#4009](https://github.com/EKKOLearnAI/ekko-studio/pull/4009) は、answer が相手に届く前に開始された UDP connectivity check が約1.55秒で失敗し、NAT hole punching のタイミングが合わないため、end-of-candidates の削除と内部 checkStart の再実行で回避している。
+# [ICE] UDP connectivity check の RTO と再送期限を見直し、遅延・NAT hole punching 時の早期失敗を防ぐ
 
-2026-12-12 JST の develop (8a742f990a7b642fa4218a3eb294331388da2aa8) を静的確認:
-- [ice-server/src/stun/const.ts](https://github.com/shinyoshiaki/werift-webrtc/blob/8a742f990a7b642fa4218a3eb294331388da2aa8/packages/ice-server/src/stun/const.ts#L16-L17): RETRY_RTO=50ms。
-- [ice/src/ice.ts](https://github.com/shinyoshiaki/werift-webrtc/blob/8a742f990a7b642fa4218a3eb294331388da2aa8/packages/ice/src/ice.ts#L3439-L3456): UDP check は retransmissions=4、responseTimeout 指定なし。
-- [transaction.ts](https://github.com/shinyoshiaki/werift-webrtc/blob/8a742f990a7b642fa4218a3eb294331388da2aa8/packages/ice/src/stun/transaction.ts#L144-L147) と [retry](https://github.com/shinyoshiaki/werift-webrtc/blob/8a742f990a7b642fa4218a3eb294331388da2aa8/packages/ice/src/stun/transaction.ts#L317-L335): 初回を含む5回、50+100+200+400+800=1550msでタイムアウトする。
-- 最新 develop は [failureGraceSeconds / checkListFailedForGood](https://github.com/shinyoshiaki/werift-webrtc/blob/8a742f990a7b642fa4218a3eb294331388da2aa8/packages/ice/src/ice.ts#L2227-L2231) による遅延到着チェックの猶予を持つため、接続全体が常に1.55秒で failed になるとは断定しない。
+> 調査基準: worktree HEAD `170854560`（develop `30408803d` + チケット作成コミット）、2026-12-13 静的調査。
+> 元チケットの確認リビジョンは `8a742f990a7b642fa4218a3eb294331388da2aa8`。行番号は調査時点の HEAD のもの。
 
-RFC 8445 §14.3 は connectivity check の RTO を MAX(500ms, Ta * N * (Num-Waiting + Num-In-Progress)) とすることを推奨する。Ta の既定50msとは区別が必要。 https://www.rfc-editor.org/rfc/rfc8445.html#section-14.3
+---
 
-## 対応方針
-- UDP connectivity check の再送タイミングをチェックリストの負荷・遅延を踏まえた RFC 8445 の推奨に近づける。既定と設定可能性、再送数・上限を別々に検討する。
-- connectivity check / gathering / consent / nomination の期限を混同せず、既存の consent (#867) と TCP の再送なしを維持する。
-- end-of-candidates を削除する回避策や内部 checkStart の直接操作を前提にせず、late triggered check、ICE restart / provisional generation、close で旧タイマーが残らないことを確認する。
-- 接続失敗判定の遅延・負荷増大とのトレードオフを検証し、互換性を考慮する。
+## 1. 目的と背景
 
-## 回帰テスト
-遅延した answer、高 RTT、初期パケットロス、双方の候補収集終了、遅れて届く認証済み triggered check を制御し、成功可能な UDP 経路で過早に pair が失敗しないこと、失敗経路が有限時間で終了すること、TCP/relay/consent に退行がないことを確認する。
+### 1.1 発端
 
-関連 #945 (gathering の completed 誤通知)、#878/#946 (非ブロッキング gathering)、#867/#880 (consent) は別件。既存 Issue/PR 検索で同一の UDP connectivity check RTO 問題は見つからなかった。最新 develop の実行再現は未実施。
+下流の Ekko Studio [#4003](https://github.com/EKKOLearnAI/ekko-studio/pull/4003) / [#4009](https://github.com/EKKOLearnAI/ekko-studio/pull/4009) で次の事象が報告された。
+
+- answer が相手に届く前に始まった UDP connectivity check が約 1.55 秒で失敗する。
+- そのため NAT hole punching のタイミングが合わない。
+- 回避策として、end-of-candidates を削除し、内部の `checkStart` を再実行している。
+
+この回避策は内部 API に依存しているので、werift 側で根本的に直す。
+
+### 1.2 現状のコード（静的確認）
+
+| 箇所 | 内容 |
+| --- | --- |
+| `packages/ice-server/src/stun/const.ts:16-17` | `RETRY_MAX = 6`, `RETRY_RTO = 50`（ms）。`packages/ice/src/stun/const.ts` はこれを `export *` で再輸出し、ice / ice-server で共用している |
+| `packages/ice/src/stun/transaction.ts:144-147` | `triesMax = 1 + retransmissions`、`timeoutDelay = responseTimeout ?? RETRY_RTO` |
+| `packages/ice/src/stun/transaction.ts:317-335` (`retry`) | 1 回送るたびに `timeoutDelay` 待ち、待ち時間を `*= 2`。待ち時間の上限（RFC 8489 の Rm 相当）はない |
+| `packages/ice/src/ice.ts:3449-3471` (`checkRequestOptions`) | UDP は `{ retransmissions: 4 }` で `responseTimeout` を指定しない。TCP は `{ retransmissions: 0, responseTimeout: TCP_CHECK_RESPONSE_TIMEOUT_MS (3000) }` |
+| `packages/ice/src/provisional.ts:454`, `:601` | provisional（pranswer ICE restart）の checklist も `tcp ? 0 : 4` を**別に**ハードコードしている。`responseTimeout` は指定していない |
+
+このため UDP の check は、初回を含めて 5 回送信し、50 + 100 + 200 + 400 + 800 = **1550 ms** でタイムアウトする。送信時刻は t = 0 / 50 / 150 / 350 / 750 ms で、**送信はすべて最初の 750 ms に集中**している。
+
+`checkRequestOptions` を使う経路は次の 3 つ。
+
+- `checkStart`（通常 check、triggered check、487 / 401 の retry）: `ice.ts:3215`
+- regular nomination の指名 check: `ice.ts:3346`
+- `sendNomination`（selection 置換 / renomination）: `ice.ts:3673`
+
+### 1.3 RFC との差
+
+- **RFC 8445 §14.3**: connectivity check の RTO は設定可能であるべきで（SHOULD）、既定値は `RTO = MAX(500ms, Ta * N * (Num-Waiting + Num-In-Progress))`。<https://www.rfc-editor.org/rfc/rfc8445.html#section-14.3>
+  - werift の初回 RTO 50 ms は、下限 500 ms の 1/10。
+  - 実装前に §14.3 本文で `N` の定義を確認すること。werift の `Connection` は 1 つの checklist を持つ。
+- **Ta（ペーシング）と RTO は別物**。
+  - RFC 8445 §14.2 の Ta 既定は 50 ms。
+  - werift のペーシングは 20 ms。`ice.ts:2108` の scheduling ループにある `timers.setTimeout(20)` と、`failover.ts:83` の `PACING_MS = 20` がそれ。
+  - 元チケットの「Ta の既定 50ms」は RFC の既定値のことで、werift の実値は 20 ms。
+- RFC 8489 の既定（Rc = 7、Rm = 16、RTO 500 ms）にそのまま従うと、1 つのトランザクションが約 39.5 秒続き、pair の失敗判定としては長すぎる。上限（cap）と総期限を別に決める必要がある。
+
+### 1.4 最新 develop で失敗が残るか（仮説、未再現）
+
+最新 develop は `failureGraceSeconds()`（= `incomingCheckTimeout`、既定 30 秒、`ice.ts:2242`）と `checkListFailedForGood()`（`ice.ts:3752`）を持つ。
+
+- すべての pair が FAILED になっても、`connect()` は開始から 30 秒まで相手からの遅れた check を待つ。
+- 相手の check が届けば、FAILED の pair でも §7.2.1.4 の triggered check（`ice.ts:3876-3886`）で復帰できる。
+
+そのため、**片側だけが早く始めた場合**は develop で復帰できる可能性が高い。先に始めた側の check は相手の NAT に落とされるが、後から始めた側の check は先行側の NAT の穴を通り、triggered check になる。
+
+それでも 1.55 秒の短さが問題になりうる場面は次の 3 つ。
+
+1. **双方の pair が全滅したデッドロック**: 両側とも全 pair が FAILED になると、どちらも新しい check を送らない。triggered check の起点がなくなり、grace（30 秒）の満了で `failed` になる。
+   - 起こりうる条件: 双方の初期損失バースト、双方の NAT 開通タイミングのずれ、trickle の遅れで片側の pair が後から作られる場合など。
+2. **高 RTT・初期パケットロス**: 送信が最初の 750 ms に固まっているので、約 0.8 秒の損失バーストや、RTT が 1.55 秒に近い経路では成功可能な pair でも落ちる。
+3. **`incomingCheckTimeout` を短く（0 など）設定した利用者**: 1.55 秒が、そのまま接続失敗までの時間になる。
+
+Ekko Studio が使っている werift のバージョンは未確認。grace 導入前の版での事象かもしれないので、**最初に develop 上で再現テストを書き、どの条件が実際に失敗するかを確定させる**（§3.1）。
+
+---
+
+## 2. 実装すべき変更
+
+### 2.1 再現テストを先に書く（必須）
+
+NAT のアドレス依存フィルタを模すテストユーティリティを追加する。「自分がまだ送信していない宛先からの受信を落とす」もの。
+
+- 既存の `dropIncomingChecks` / `arrangeLateCheckingPeer`（`tests/utils.ts:5373` 以降）は、片側の受信を `release()` まで落とすだけ。これを拡張するか、`filterUntilSent` のような共有ユーティリティを足す。
+- このユーティリティを使い、§4.1 のシナリオで develop の挙動（成功 / 失敗、所要時間、`retransmissionsSent`）を記録する。
+
+### 2.2 UDP connectivity check の再送ポリシーを 1 か所にまとめる
+
+`checkRequestOptions`（`ice.ts`）と `provisional.ts` の 2 か所にある `tcp ? 0 : 4` を、1 つの純関数ポリシーにまとめる。provisional からは host interface 経由で呼ぶ。
+
+- 例: `connectivityCheckTransactionOptions({ transport, pairRtt, load, config })` が `{ retransmissions, responseTimeout, maxResponseTimeout }` を返す。
+- 入力は次のとおり。
+  - トランスポート（udp / tcp）
+  - pair の RTT（`pair.rtt`。過去に成功した pair への triggered check や nomination では既知）
+  - checklist の負荷（Waiting + In-Progress の数）
+  - 設定値
+- TCP は現状維持: `retransmissions: 0`、`TCP_CHECK_RESPONSE_TIMEOUT_MS = 3000`。
+
+### 2.3 Transaction に RTO 上限を追加する
+
+`TransactionRequestOptions`（`src/types/model.ts`）に、倍々で伸びる待ち時間の上限（RFC 8489 の Rm に相当）を表す任意フィールドを追加する。
+
+- 例: `maxResponseTimeout`。
+- `transaction.ts` の `retry` を `timeoutDelay = min(timeoutDelay * 2, max)` にする。
+- 未指定なら現状と同じ挙動にする（後方互換）。gathering、TURN、consent など既存の呼び出し元には影響させない。
+
+### 2.4 既定値（推奨案。§4.1 の計測で確定する）
+
+| 項目 | 現状 | 推奨案 |
+| --- | --- | --- |
+| 初回 RTO | 50 ms | `max(500 ms, Ta × (Waiting + In-Progress))`。Ta は werift の実ペーシング 20 ms。RTT 既知の pair は RTT ベースにする余地あり（例: 下限付きの `2 × RTT`）。RTT ベースの下限は計測で決める |
+| RTO 上限 | なし（倍々） | 2000 ms 程度 |
+| 再送回数 | 4（計 5 送信） | 4（計 5 送信）を維持 |
+| 1 トランザクションの寿命 | 1550 ms | 約 7.5 s（500 + 1000 + 2000 + 2000 + 2000） |
+| 送信時刻 | 0 / 0.05 / 0.15 / 0.35 / 0.75 s | 0 / 0.5 / 1.5 / 3.5 / 5.5 s |
+
+この案を推す理由:
+
+- 送信を約 5.5 秒に分散させるので、answer の遅延や NAT 開通待ちを吸収できる。
+- 総期限は libwebrtc の接続書き込み失敗判定（約 5 秒・5 回）と同程度に収まる。数値は実装時に libwebrtc のソースで確認する。
+- pair あたりのパケットレートは現状より下がるので、帯域負荷は増えない。
+
+### 2.5 設定できるようにするか
+
+RFC は「RTO は設定可能であるべき」としている。次の方針で決める。
+
+- **既定値を変えることを最優先**とする。Ekko の回避策を不要にするのは既定値の変更。
+- 公開 API に足す場合:
+  - `IceOptions` に任意項目（例: `connectivityCheckRto?: { initialMs?: number; maxMs?: number; retransmissions?: number }`）を追加する。
+  - `packages/webrtc` の `RTCConfiguration` → `secureTransportManager.ts:237-262` の `RTCIceGatherer` への受け渡しも追加する。
+  - JSDoc、README、`changelog.md` を更新し、`npm run doc` / `npm run doc:check` で docs を揃える。
+- 公開しない場合も、テストで短い値を注入する口が必要。`@internal` のオプションとし、AGENTS.md に従い module scope の書き換え可能な状態は使わない。
+
+### 2.6 寿命に依存している値を揃える
+
+- `ice.ts:114` の `stunTransactionLifetimeMs()` は、SPED の Binding Response replay cache の保持期間（`ice.ts:1922`）を決めている。
+  - 現在は `RETRY_RTO * (2 ** (1 + RETRY_MAX) - 1)` = 6350 ms。
+  - 新しい check の寿命（約 7.5 s）がこれを超えると、cache が切れた後に届いた再送がもう一度処理される。
+  - **connectivity check ポリシーから寿命を求める**形に直すこと。
+- `RETRY_RTO` / `RETRY_MAX` そのものは**変えない**。gathering の STUN server 問い合わせ（`iceBase.ts:927`、`utils.ts:22`）、TURN、ice-server が共用しているため。
+
+### 2.7 ライフサイクルと旧タイマー
+
+寿命が約 5 倍に延びるので、次の経路で旧トランザクションが確実に止まることを確認し、テストで固定する。
+
+- **close**: `remoteChecks.signal` の abort → `Transaction.cancel()` / `clearWait()`。
+- **ICE restart**: `remoteChecks` を張り替えたうえで `isStaleConnectivityCheck` と `stopIfStale` が効くこと。
+- **provisional generation の終了 / 置換**: `generation.checks.signal`。
+- **checklist の完了時の cancel**: `check.handle?.resolve?.()` → `checkCancelled`（`ice.ts:3432` 付近）。
+- **487 / 401 の retry**: `retryCheck` は `onCancel` に連動する。
+
+### 2.8 変えないもの
+
+- **consent**（`consent.ts`。`retransmissions: 0`、RTT ベースの期限、`CONSENT_TIMEOUT` 30 s）。#867 / #880。
+- **failover の backup check**（`ice.ts:4334-4345`。`retransmissions: 0`、`BACKUP_UNKNOWN_RTT_RESPONSE_TIMEOUT` / `consentResponseTimeoutMs`）。
+- **gathering**（`stunGatherTimeout`）と **TURN の allocation / refresh**。
+- **`incomingCheckTimeout`**（grace）の意味と既定値（30 s）。
+- **TCP の check**（再送なし、3 s）。
+
+### 2.9 ドキュメントと changelog
+
+- `changelog.md`: 既定の再送スケジュールが変わったこと、到達不能な pair の失敗判定が約 1.55 s から約 7.5 s に延びること、`incomingCheckTimeout: 0` の利用者への影響を書く。
+- 回避策（end-of-candidates の削除、`checkStart` の直接呼び出し）が不要になることを、該当する README か changelog に書く。
+- リリース番号はルートの AGENTS.md の方針に従い、patch を想定する。
+
+---
+
+## 3. 技術的な実装アプローチ（調査結果）
+
+### 3.1 進め方
+
+1. **再現（develop、変更なし）**: §2.1 のユーティリティで、§4.1 の各シナリオを develop 上で実行し、失敗する条件を確定させる。比較は `git worktree add --detach <tmp> develop` で行う（AGENTS.md の Do 7）。
+2. **Transaction**: `maxResponseTimeout` を追加し、単体テストで送信時刻列を検証する。`tests/sped/transaction-bytes.test.ts` と同じ層。
+3. **ポリシー関数**: 純関数として実装し、table テストまたは PBT で次を検証する。
+   - 送信時刻の単調性
+   - 総寿命の上限
+   - TCP は常に 1 送信
+   - 負荷に応じて初回 RTO が単調に増える
+4. **呼び出し元を置き換える**: `checkRequestOptions` と `provisional.ts` の 2 か所を置き換え、`stunTransactionLifetimeMs` もポリシーから求める。
+5. **設定口**: 公開するなら IceOptions → webrtc への受け渡し → docs。公開しないなら `@internal` のテストシームだけ。
+6. **既存テストの調整**: 1.55 s を前提に「全 pair FAILED」を待つテスト（`check-list-before-candidates-end.test.ts`、`checkListGrace` PBT、`arrangeLateCheckingPeer` を使うテストなど）は、短い RTO を注入するか待ち時間を見直す。テストを緩めて失敗を隠さないこと。
+
+### 3.2 負荷の考慮
+
+- `Ta × (Waiting + In-Progress)` は、checkStart の時点で checklist（`this.checkList`）の状態から数える。provisional の checklist は provisional 側の数で数える。
+- pair が多い環境では初回 RTO が 500 ms を超えて伸びる。たとえば multi-NIC × IPv4/IPv6 × TCP で 40 pair なら 800 ms。上限 2000 ms との関係（初回 RTO が上限を超える場合の扱い）を決めておく。
+
+### 3.3 影響範囲の見積もり
+
+- **接続全体の失敗時間**: 全 pair が FAILED になっても grace（既定 30 s、`connect()` 開始から数える）を待つので、既定設定では、ほとんど変わらない。
+  - grace を過ぎてから追加された pair（trickle）や `incomingCheckTimeout` を小さくした構成では、最大で約 6 s 延びる。
+- **regular nomination**: `nominationDelayMs` は「静かになってから」の時間で、`PREFERRED_PAIR_WAIT_MS = 3000` は待ちの上限。高優先度の死んだ pair が In-Progress のまま長く残るので、指名の遅れ方を確認する。
+- **semi-aggressive の selection 置換**: 選択後も高優先度 pair の check が続く。寿命が延びると、置換の判定や failover の backup 判定（`failover.refresh()`）が届くまでの時間が延びる。
+- **stats**: `RTCIceCandidatePairStats.retransmissionsSent`（`pair.retransmissionsSent`）の値の分布が変わる。数え方そのものは変えない。
+- **relay pair**: 相手向けの STUN over TURN は `retransmissions` / `responseTimeout` に従う（`turn/protocol.ts:195`）。そのため relay の UDP pair にも新しいスケジュールが適用される。TURN が TCP/TLS 接続の場合の二重再送が許容範囲かを確認する。
+
+### 3.4 参考実装（実装時に一次ソースで数値を確認すること）
+
+- **libwebrtc**: pair（Connection）ごとに独立した ping を送る。未書き込み状態が約 5 s 続き、約 5 回失敗すると失敗扱いになる（`CONNECTION_WRITE_CONNECT_TIMEOUT` / `CONNECTION_WRITE_CONNECT_FAILURES`）。
+- **pion/ice**: `maxBindingRequests` と `checkInterval` で pair の失敗を判定する。
+
+---
+
+## 4. 制約・注意点
+
+### 4.1 回帰テストのシナリオ
+
+各シナリオで「成功可能な UDP 経路で pair が過早に失敗しない」ことと「失敗する経路は有限時間で終わる」ことを確認する。
+
+| # | シナリオ | 期待 |
+| --- | --- | --- |
+| S1 | answer の遅延 D ∈ {0.5, 1.6, 3, 5} s。answerer が先に check を始め、offerer 側の NAT フィルタは offerer が送るまで閉じている | 寿命の範囲内の D では、triggered check に頼らず元のトランザクションで成功する。超えても grace 内で接続する |
+| S2 | 双方の NAT フィルタと、双方の開始時刻のずれ（両側とも全 pair が FAILED になる develop での再現条件を §2.1 で特定する） | 新しい既定では成功する。develop では失敗することを記録する |
+| S3 | 高 RTT（1.0 / 1.5 / 2.5 s）の UDP 経路 | 寿命内の RTT で成功する |
+| S4 | 初期損失バースト（0.8 / 2 / 4 s）と、seed つきのランダム損失 | 寿命内のバーストで成功する。PBT は `packages/pbt` の `seededRandom` / `propertySeeds` を使う |
+| S5 | 双方が end-of-candidates 済みで、すべての経路が到達不能 | 寿命（約 7.5 s）+ grace の範囲内で、有限時間で `failed` になる |
+| S6 | 全 pair が FAILED になった後に、認証済みの triggered check が遅れて届く | 復帰する（`checkListGrace` の既存 PBT を維持する） |
+| S7 | 再送待ちの途中で close / ICE restart / provisional の置換 / checklist の完了が起きる | 旧トランザクションのタイマーと送信が止まり、新世代へ誤って適用されない |
+| S8 | TCP pair / relay pair / consent / failover backup | 退行がない。TCP は 1 送信 3 s、consent と backup の期限は変わらない |
+
+### 4.2 ルールと互換性
+
+- AGENTS.md に従い、module scope の可変状態は使わない。設定は `Connection` の options とインスタンスに持たせる。
+- monkey-patch はしない。テストシームは options で注入する。
+- テストは Arrange / Act / Assert で書き、各ステップに日本語のコメントを付ける。共有 Arrange は `tests/utils.ts` に置く。
+- 新しいテストは実時間に依存して遅くならないようにする。RTO を短く注入するか fake timers を使う。ただし既定値のスケジュールそのものを検証するテストは、少なくとも 1 本実時間で書く。
+- 公開 API を変える場合は、`npm run doc:check` と `npm run test:types --workspace import-test` を通す。
+- `RETRY_RTO` / `RETRY_MAX` を変えると、ice-server と gathering に波及するので変えない。
+- このホストで HEAD でも落ちる既知のテストがある（tcp の active-only の件数、setConfiguration 系、modern_sdp）。結果を比べるときは develop の worktree をベースラインにする。
+
+### 4.3 対象外（別件）
+
+- #945（gathering の completed 誤通知）
+- #878 / #946（非ブロッキング gathering）
+- #867 / #880（consent）
+
+---
+
+## 5. 完了条件
+
+- [ ] §2.1 の NAT フィルタを模すユーティリティと再現テストがあり、develop で失敗する条件（または失敗しないこと）が記録されている。
+- [ ] UDP connectivity check の初回 RTO が RFC 8445 §14.3 の下限（500 ms）と負荷の項を満たす。RTO 上限と総寿命が決まっていて、`ice.ts` と `provisional.ts` が同じポリシー関数を使っている。
+- [ ] `TransactionRequestOptions` の RTO 上限は任意で、未指定の既存呼び出し元（gathering、TURN、consent、failover）の挙動は変わらない。
+- [ ] SPED の replay cache の保持期間が、新しい check の寿命以上である。
+- [ ] TCP check（再送なし、3 s）、consent、failover backup、`incomingCheckTimeout` の挙動が変わっていない（既存テストが通る）。
+- [ ] §4.1 の S1〜S8 が自動テスト（PBT を含む）で固定され、`packages/ice/tests/pbt/suites.ts` に登録されている。
+- [ ] close / ICE restart / provisional の置換 / checklist の完了の後に、旧トランザクションの送信とタイマーが残らないことをテストで確認している。
+- [ ] end-of-candidates の削除や `checkStart` の直接呼び出しをせずに、Ekko の遅延 answer のシナリオ（S1 / S2）が接続する。
+- [ ] 設定できるようにした場合は、IceOptions → webrtc `RTCConfiguration` への受け渡し、JSDoc / README、`npm run doc` が更新され、`npm run doc:check` と `npm run test:types --workspace import-test` が通る。
+- [ ] `changelog.md` に既定スケジュールの変更と、失敗判定時間のトレードオフが書かれている。
+- [ ] 検証: `cd packages/ice && npm test` と `npm run type`、`npm run pbt:deep --workspace packages/ice`、`npm run test:small`。webrtc 側も変更した場合は `npm run e2e` で Chrome / Firefox の interop に退行がないこと。
