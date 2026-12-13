@@ -4,7 +4,7 @@ import type { SessionTypes } from "../cipher/suites/abstract";
 import { debug } from "../imports/common";
 import type { FlightDatagram } from "../record/builder";
 import type { FragmentedHandshake } from "../record/message/fragment";
-import type { Options } from "../socket";
+import type { DtlsInternalOptions, Options } from "../socket";
 import type { Handshake } from "../typings/domain";
 
 const log = debug("werift-dtls : packages/dtls/src/context/dtls.ts : log");
@@ -53,9 +53,11 @@ export class DtlsContext {
   cookie?: Buffer;
   /**
    * Secret for DTLS 1.2 HelloVerify cookies (RFC 6347 HMAC style).
-   * Not shared across associations; never committed from peer input.
+   * Not shared across associations; never committed from peer input. A
+   * peer-restart successor handshake shares its parent server's restart
+   * secret (`legacy12CookieSecret`) so the cookie the parent minted verifies.
    */
-  readonly cookieSecret = randomBytes(16);
+  readonly cookieSecret: Buffer;
   /**
    * True after a cookie-validated ClientHello has been committed into
    * cipher/srtp association state. Duplicate CH2 must not re-commit
@@ -105,6 +107,8 @@ export class DtlsContext {
   constructor(options: Options, sessionType: SessionTypes) {
     this.options = options;
     this.sessionType = sessionType;
+    this.cookieSecret =
+      (options as DtlsInternalOptions).legacy12CookieSecret ?? randomBytes(16);
   }
 
   /** Last record sequence number sent in the current write {@link epoch}. */
