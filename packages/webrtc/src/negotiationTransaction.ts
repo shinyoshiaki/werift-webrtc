@@ -14,6 +14,7 @@ import type { SctpNegotiationState, SctpTransportManager } from "./sctpManager";
 import type { SessionDescription } from "./sdp";
 import type { SDPManager } from "./sdpManager";
 import type { RTCDtlsTransport } from "./transport/dtls";
+import type { RTCSctpTransport } from "./transport/sctp";
 
 /**
  * The reversible state of a negotiation. Each component captures and restores
@@ -521,12 +522,16 @@ export class NegotiationTransaction {
   }
 
   /**
-   * The SCTP transports whose association a rollback of the pending
-   * proposal, applied now, would discard. None without a proposal.
+   * The SCTP transports a description operation may change: the current one
+   * and the one of the rollback baseline.
    */
-  sctpAssociationsRollbackDiscards() {
-    if (!this.baseline) return [];
-    return this.sctp.associationsDiscardedByRestore(this.baseline.sctp);
+  sctpTransports() {
+    const transports = new Set<RTCSctpTransport>();
+    if (this.sctp.sctpTransport) transports.add(this.sctp.sctpTransport);
+    if (this.baseline?.sctp.transport) {
+      transports.add(this.baseline.sctp.transport);
+    }
+    return [...transports];
   }
 
   /**

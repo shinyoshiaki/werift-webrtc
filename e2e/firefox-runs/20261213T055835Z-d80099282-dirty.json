@@ -1,14 +1,12 @@
 {
   "version": 1,
   "suite": "e2e firefox (vitest.firefox.config.mts)",
-  "commit": "f5bfbcd41af2fe4542b57b180f9beebaefb4a315",
-  "shortCommit": "f5bfbcd41",
+  "commit": "d80099282bc6b55f9c1d8c450698035a803f5fbd",
+  "shortCommit": "d80099282",
   "branch": "ticket/66b2590c-8229-4789-be8f-685a0538a4d4",
   "dirty": true,
   "uncommittedFiles": [
     "changelog.md",
-    "e2e/tests/datachannel/earlyMessage.test.ts",
-    "integration/werift-mediasoup-interop",
     "packages/webrtc/src/negotiationTransaction.ts",
     "packages/webrtc/src/peerConnection.ts",
     "packages/webrtc/src/sctpManager.ts",
@@ -16,10 +14,10 @@
     "packages/webrtc/tests/datachannel/dataChannelFlowUtils.ts",
     "packages/webrtc/tests/datachannel/earlyMessage.test.ts"
   ],
-  "uncommittedDiffSha256": "0aaab7dbec11217c1c4f41fa43373f5297d0ffc153cb6315b0b5a03a4cc935fb",
-  "startedAt": "2026-12-13T03:57:14.148Z",
-  "finishedAt": "2026-12-13T03:59:13.131Z",
-  "durationSec": 119,
+  "uncommittedDiffSha256": "075f8045e48e0902a93af23db2553a4b3ff856d875b2321d367ade0ff4f64974",
+  "startedAt": "2026-12-13T05:58:35.203Z",
+  "finishedAt": "2026-12-13T06:00:33.697Z",
+  "durationSec": 118,
   "exitCode": 0,
   "outcome": "completed",
   "stopReason": null,
@@ -48,7 +46,7 @@
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
       "name": "mediachannel_codec_rtp > scenario A depacketize (Chrome → packages/rtp) > depacketize_vp8",
       "status": "passed",
-      "durationMs": 407
+      "durationMs": 403
     },
     {
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
@@ -60,25 +58,25 @@
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
       "name": "mediachannel_codec_rtp > scenario A depacketize (Chrome → packages/rtp) > depacketize_opus",
       "status": "passed",
-      "durationMs": 381
+      "durationMs": 374
     },
     {
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
       "name": "mediachannel_codec_rtp > scenario A depacketize (Chrome → packages/rtp) > depacketize_vp9",
       "status": "passed",
-      "durationMs": 380
+      "durationMs": 378
     },
     {
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
       "name": "mediachannel_codec_rtp > scenario A depacketize (Chrome → packages/rtp) > depacketize_av1",
       "status": "passed",
-      "durationMs": 380
+      "durationMs": 375
     },
     {
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
       "name": "mediachannel_codec_rtp > scenario B packetize (packages/rtp → Chrome) > packetize_vp8",
       "status": "passed",
-      "durationMs": 1240
+      "durationMs": 1234
     },
     {
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
@@ -96,19 +94,19 @@
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
       "name": "mediachannel_codec_rtp > scenario B packetize (packages/rtp → Chrome) > packetize_vp9",
       "status": "passed",
-      "durationMs": 1476
+      "durationMs": 1451
     },
     {
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
       "name": "mediachannel_codec_rtp > scenario B packetize (packages/rtp → Chrome) > packetize_av1",
       "status": "passed",
-      "durationMs": 3265
+      "durationMs": 3264
     },
     {
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
       "name": "mediachannel_codec_rtp > scenario C repacketize (Chrome → de/packetize → Chrome) > repacketize_vp8",
       "status": "passed",
-      "durationMs": 497
+      "durationMs": 515
     },
     {
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
@@ -120,115 +118,73 @@
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
       "name": "mediachannel_codec_rtp > scenario C repacketize (Chrome → de/packetize → Chrome) > repacketize_opus",
       "status": "passed",
-      "durationMs": 12385
+      "durationMs": 12395
     },
     {
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
       "name": "mediachannel_codec_rtp > scenario C repacketize (Chrome → de/packetize → Chrome) > repacketize_vp9",
       "status": "passed",
-      "durationMs": 727
+      "durationMs": 750
     },
     {
       "file": "e2e/tests/mediachannel/codecRtp.test.ts",
       "name": "mediachannel_codec_rtp > scenario C repacketize (Chrome → de/packetize → Chrome) > repacketize_av1",
       "status": "passed",
-      "durationMs": 477
+      "durationMs": 488
     },
     {
       "file": "e2e/tests/mediachannel/recordPlayback.test.ts",
       "name": "mediachannel_record_playback > video",
       "status": "passed",
-      "durationMs": 9730
+      "durationMs": 9713
     },
     {
       "file": "e2e/tests/mediachannel/recordPlayback.test.ts",
       "name": "mediachannel_record_playback > av",
       "status": "passed",
-      "durationMs": 9862
+      "durationMs": 9726
     },
     {
       "file": "e2e/tests/mediachannel/simulcast.test.ts",
       "name": "mediachannel_simulcast > mediachannel_simulcast_answer",
       "status": "passed",
-      "durationMs": 2317
+      "durationMs": 2267
     },
     {
       "file": "e2e/tests/mediachannel/simulcast.test.ts",
       "name": "mediachannel_simulcast > mediachannel_simulcast_offer",
       "status": "passed",
-      "durationMs": 2305
+      "durationMs": 2235
     },
     {
       "file": "e2e/tests/mediachannel/simulcast.test.ts",
       "name": "mediachannel_simulcast > mediachannel_simulcast_rtx_answer",
       "status": "passed",
-      "durationMs": 6057
+      "durationMs": 7652
     },
     {
       "file": "e2e/tests/mediachannel/vp8Playback.test.ts",
       "name": "mediachannel_vp8_playback > file",
       "status": "passed",
-      "durationMs": 6201
+      "durationMs": 6193
     },
     {
       "file": "e2e/tests/mediachannel/vp8Playback.test.ts",
       "name": "mediachannel_vp8_playback > dummy",
       "status": "passed",
-      "durationMs": 4158
+      "durationMs": 4154
     },
     {
       "file": "e2e/tests/mediachannel/recordPlaybackOgg.test.ts",
       "name": "mediachannel_record_playback_ogg > audio",
       "status": "passed",
-      "durationMs": 10341
-    },
-    {
-      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
-      "name": "mediachannel_removeTrack (standard) > mediachannel_removetrack_addtrack",
-      "status": "passed",
-      "durationMs": 705
-    },
-    {
-      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
-      "name": "mediachannel_removeTrack (standard) > mediachannel_addtrack_removefirst_addtrack",
-      "status": "passed",
-      "durationMs": 829
-    },
-    {
-      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
-      "name": "mediachannel_removeTrack (standard) > mediachannel_offer_replace_second",
-      "status": "passed",
-      "durationMs": 553
-    },
-    {
-      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
-      "name": "mediachannel_removeTrack (standard) > mediachannel_offer_replace_second_browser_stop",
-      "status": "passed",
-      "durationMs": 548
-    },
-    {
-      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
-      "name": "mediachannel_removeTrack (aggressive) > mediachannel_removetrack_addtrack_aggressive",
-      "status": "passed",
-      "durationMs": 689
-    },
-    {
-      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
-      "name": "mediachannel_removeTrack (aggressive) > mediachannel_addtrack_removefirst_addtrack_aggressive",
-      "status": "passed",
-      "durationMs": 822
-    },
-    {
-      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
-      "name": "mediachannel_removeTrack (aggressive) > mediachannel_offer_replace_second_aggressive",
-      "status": "passed",
-      "durationMs": 554
+      "durationMs": 10205
     },
     {
       "file": "e2e/tests/ice/failover.test.ts",
       "name": "ice/failover (werift controlling, the browser controlled) > werift's host sockets are cut: werift fails over to its relay pair without an ICE restart, and the browser follows where it supports that (renomination: false)",
       "status": "passed",
-      "durationMs": 4214
+      "durationMs": 4202
     },
     {
       "file": "e2e/tests/ice/failover.test.ts",
@@ -237,70 +193,112 @@
       "durationMs": 0
     },
     {
+      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
+      "name": "mediachannel_removeTrack (standard) > mediachannel_removetrack_addtrack",
+      "status": "passed",
+      "durationMs": 676
+    },
+    {
+      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
+      "name": "mediachannel_removeTrack (standard) > mediachannel_addtrack_removefirst_addtrack",
+      "status": "passed",
+      "durationMs": 786
+    },
+    {
+      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
+      "name": "mediachannel_removeTrack (standard) > mediachannel_offer_replace_second",
+      "status": "passed",
+      "durationMs": 549
+    },
+    {
+      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
+      "name": "mediachannel_removeTrack (standard) > mediachannel_offer_replace_second_browser_stop",
+      "status": "passed",
+      "durationMs": 542
+    },
+    {
+      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
+      "name": "mediachannel_removeTrack (aggressive) > mediachannel_removetrack_addtrack_aggressive",
+      "status": "passed",
+      "durationMs": 660
+    },
+    {
+      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
+      "name": "mediachannel_removeTrack (aggressive) > mediachannel_addtrack_removefirst_addtrack_aggressive",
+      "status": "passed",
+      "durationMs": 783
+    },
+    {
+      "file": "e2e/tests/mediachannel/removeTrack.test.ts",
+      "name": "mediachannel_removeTrack (aggressive) > mediachannel_offer_replace_second_aggressive",
+      "status": "passed",
+      "durationMs": 549
+    },
+    {
       "file": "e2e/tests/datachannel/close.test.ts",
       "name": "datachannel/close > datachannel_close_server_create_close",
       "status": "passed",
-      "durationMs": 197
+      "durationMs": 188
     },
     {
       "file": "e2e/tests/datachannel/close.test.ts",
       "name": "datachannel/close > datachannel_close_server_create_client_close",
       "status": "passed",
-      "durationMs": 703
+      "durationMs": 692
     },
     {
       "file": "e2e/tests/datachannel/close.test.ts",
       "name": "datachannel/close > datachannel_close_client_create_close",
       "status": "passed",
-      "durationMs": 257
+      "durationMs": 255
     },
     {
       "file": "e2e/tests/datachannel/close.test.ts",
       "name": "datachannel/close > datachannel_close_client_create_server_close",
       "status": "passed",
-      "durationMs": 257
+      "durationMs": 252
     },
     {
       "file": "e2e/tests/mediachannel/reuse.test.ts",
       "name": "mediachannel_reuse > mediachannel_reuse_standard",
       "status": "passed",
-      "durationMs": 481
+      "durationMs": 445
     },
     {
       "file": "e2e/tests/mediachannel/reuse.test.ts",
       "name": "mediachannel_reuse > mediachannel_reuse_aggressive",
       "status": "passed",
-      "durationMs": 482
+      "durationMs": 442
     },
     {
       "file": "e2e/tests/mediachannel/reuse.test.ts",
       "name": "mediachannel_reuse > mediachannel_reject_unsupported_video",
       "status": "passed",
-      "durationMs": 311
-    },
-    {
-      "file": "e2e/tests/mediachannel/addTrack.test.ts",
-      "name": "mediachannel_addTrack > mediachannel_addTrack_answer",
-      "status": "passed",
-      "durationMs": 553
-    },
-    {
-      "file": "e2e/tests/mediachannel/addTrack.test.ts",
-      "name": "mediachannel_addTrack > mediachannel_addTrack_offer",
-      "status": "passed",
-      "durationMs": 564
+      "durationMs": 290
     },
     {
       "file": "e2e/tests/mediachannel/rtx.test.ts",
       "name": "mediachannel_rtx > mediachannel_rtx_client_answer",
       "status": "passed",
-      "durationMs": 556
+      "durationMs": 544
     },
     {
       "file": "e2e/tests/mediachannel/rtx.test.ts",
       "name": "mediachannel_rtx > mediachannel_rtx_client_offer",
       "status": "passed",
-      "durationMs": 568
+      "durationMs": 552
+    },
+    {
+      "file": "e2e/tests/mediachannel/addTrack.test.ts",
+      "name": "mediachannel_addTrack > mediachannel_addTrack_answer",
+      "status": "passed",
+      "durationMs": 542
+    },
+    {
+      "file": "e2e/tests/mediachannel/addTrack.test.ts",
+      "name": "mediachannel_addTrack > mediachannel_addTrack_offer",
+      "status": "passed",
+      "durationMs": 540
     },
     {
       "file": "e2e/tests/datachannel/datachannel.test.ts",
@@ -312,85 +310,61 @@
       "file": "e2e/tests/datachannel/datachannel.test.ts",
       "name": "datachannel > offer",
       "status": "passed",
-      "durationMs": 261
+      "durationMs": 248
     },
     {
       "file": "e2e/tests/datachannel/datachannel.test.ts",
       "name": "datachannel > echoes fragmented binary messages",
       "status": "passed",
-      "durationMs": 455
-    },
-    {
-      "file": "e2e/tests/bundle/disable.test.ts",
-      "name": "bundle_disable > bundle_disable_answer",
-      "status": "passed",
-      "durationMs": 402
-    },
-    {
-      "file": "e2e/tests/bundle/disable.test.ts",
-      "name": "bundle_disable > bundle_disable_offer",
-      "status": "passed",
-      "durationMs": 370
-    },
-    {
-      "file": "e2e/tests/bundle/max-compat.test.ts",
-      "name": "bundle_max_compat > bundle_max_compat_answer",
-      "status": "passed",
-      "durationMs": 397
-    },
-    {
-      "file": "e2e/tests/bundle/max-compat.test.ts",
-      "name": "bundle_max_compat > bundle_max_compat_offer",
-      "status": "passed",
-      "durationMs": 351
+      "durationMs": 398
     },
     {
       "file": "e2e/tests/ice/restart.test.ts",
       "name": "ice/restart > ice_restart_web_trigger",
       "status": "passed",
-      "durationMs": 343
+      "durationMs": 347
     },
     {
       "file": "e2e/tests/ice/restart.test.ts",
       "name": "ice/restart > ice_restart_node_trigger",
       "status": "passed",
-      "durationMs": 344
+      "durationMs": 348
     },
     {
-      "file": "e2e/tests/bundle/max-bundle.test.ts",
-      "name": "bundle_max_bundle > bundle_max_bundle_answer",
+      "file": "e2e/tests/bundle/disable.test.ts",
+      "name": "bundle_disable > bundle_disable_answer",
       "status": "passed",
-      "durationMs": 335
+      "durationMs": 393
     },
     {
-      "file": "e2e/tests/bundle/max-bundle.test.ts",
-      "name": "bundle_max_bundle > bundle_max_bundle_offer",
+      "file": "e2e/tests/bundle/disable.test.ts",
+      "name": "bundle_disable > bundle_disable_offer",
       "status": "passed",
-      "durationMs": 335
+      "durationMs": 367
     },
     {
-      "file": "e2e/tests/combination/allmedia.test.ts",
-      "name": "combination_all_media > combination_all_media_answer",
+      "file": "e2e/tests/bundle/max-compat.test.ts",
+      "name": "bundle_max_compat > bundle_max_compat_answer",
       "status": "passed",
-      "durationMs": 331
+      "durationMs": 363
     },
     {
-      "file": "e2e/tests/combination/allmedia.test.ts",
-      "name": "combination_all_media > combination_all_media_offer",
+      "file": "e2e/tests/bundle/max-compat.test.ts",
+      "name": "bundle_max_compat > bundle_max_compat_offer",
       "status": "passed",
-      "durationMs": 335
+      "durationMs": 343
     },
     {
       "file": "e2e/tests/datachannel/turnRelay.test.ts",
       "name": "datachannel/turn relay > exchanges data over udp TURN relay between Chrome and werift",
       "status": "passed",
-      "durationMs": 294
+      "durationMs": 282
     },
     {
       "file": "e2e/tests/datachannel/turnRelay.test.ts",
       "name": "datachannel/turn relay > exchanges data over tcp TURN relay between Chrome and werift",
       "status": "passed",
-      "durationMs": 369
+      "durationMs": 424
     },
     {
       "file": "e2e/tests/datachannel/turnRelay.test.ts",
@@ -399,52 +373,112 @@
       "durationMs": 0
     },
     {
-      "file": "e2e/tests/mediachannel/oneway.test.ts",
-      "name": "mediachannel_oneway > answer",
+      "file": "e2e/tests/bundle/max-bundle.test.ts",
+      "name": "bundle_max_bundle > bundle_max_bundle_answer",
       "status": "passed",
-      "durationMs": 231
+      "durationMs": 338
     },
     {
-      "file": "e2e/tests/mediachannel/oneway.test.ts",
-      "name": "mediachannel_oneway > offer",
+      "file": "e2e/tests/bundle/max-bundle.test.ts",
+      "name": "bundle_max_bundle > bundle_max_bundle_offer",
       "status": "passed",
-      "durationMs": 337
+      "durationMs": 351
     },
     {
-      "file": "e2e/tests/mediachannel/sendrecv.test.ts",
-      "name": "mediachannel_sendrecv > mediachannel_sendrecv_answer",
+      "file": "e2e/tests/combination/allmedia.test.ts",
+      "name": "combination_all_media > combination_all_media_answer",
       "status": "passed",
-      "durationMs": 230
+      "durationMs": 347
     },
     {
-      "file": "e2e/tests/mediachannel/sendrecv.test.ts",
-      "name": "mediachannel_sendrecv > offer",
+      "file": "e2e/tests/combination/allmedia.test.ts",
+      "name": "combination_all_media > combination_all_media_offer",
       "status": "passed",
-      "durationMs": 331
+      "durationMs": 335
     },
     {
       "file": "e2e/tests/bundle/tagOnlyCandidates.test.ts",
       "name": "bundle_tag_only_candidates > bundle_tag_only_candidates",
       "status": "passed",
-      "durationMs": 680
+      "durationMs": 599
     },
     {
-      "file": "e2e/tests/ice/trickle.test.ts",
-      "name": "ice/trickle > answer",
+      "file": "e2e/tests/mediachannel/oneway.test.ts",
+      "name": "mediachannel_oneway > answer",
       "status": "passed",
-      "durationMs": 182
+      "durationMs": 233
     },
     {
-      "file": "e2e/tests/ice/trickle.test.ts",
-      "name": "ice/trickle > offer",
+      "file": "e2e/tests/mediachannel/oneway.test.ts",
+      "name": "mediachannel_oneway > offer",
       "status": "passed",
-      "durationMs": 247
+      "durationMs": 344
+    },
+    {
+      "file": "e2e/tests/mediachannel/sendrecv.test.ts",
+      "name": "mediachannel_sendrecv > mediachannel_sendrecv_answer",
+      "status": "passed",
+      "durationMs": 234
+    },
+    {
+      "file": "e2e/tests/mediachannel/sendrecv.test.ts",
+      "name": "mediachannel_sendrecv > offer",
+      "status": "passed",
+      "durationMs": 339
+    },
+    {
+      "file": "e2e/tests/datachannel/hybridKeyExchange.test.ts",
+      "name": "datachannel over DTLS 1.3 X25519MLKEM768 (Firefox) > hybrid-preferred: browser offerer → werift answerer (werift DTLS client)",
+      "status": "passed",
+      "durationMs": 168
+    },
+    {
+      "file": "e2e/tests/datachannel/hybridKeyExchange.test.ts",
+      "name": "datachannel over DTLS 1.3 X25519MLKEM768 (Firefox) > hybrid-preferred: werift offerer → browser answerer (werift DTLS server)",
+      "status": "passed",
+      "durationMs": 92
+    },
+    {
+      "file": "e2e/tests/datachannel/hybridKeyExchange.test.ts",
+      "name": "datachannel over DTLS 1.3 X25519MLKEM768 (Firefox) > hybrid-required: browser offerer → werift answerer (werift DTLS client)",
+      "status": "passed",
+      "durationMs": 155
+    },
+    {
+      "file": "e2e/tests/datachannel/hybridKeyExchange.test.ts",
+      "name": "datachannel over DTLS 1.3 X25519MLKEM768 (Firefox) > hybrid-required: werift offerer → browser answerer (werift DTLS server)",
+      "status": "passed",
+      "durationMs": 85
+    },
+    {
+      "file": "e2e/tests/datachannel/dtls12Cipher.test.ts",
+      "name": "datachannel over DTLS 1.2 cipher suite (Firefox) > werift DTLS client: DTLS 1.2 negotiates AES-128-GCM although werift also offers ChaCha20-Poly1305",
+      "status": "passed",
+      "durationMs": 153
+    },
+    {
+      "file": "e2e/tests/datachannel/dtls12Cipher.test.ts",
+      "name": "datachannel over DTLS 1.2 cipher suite (Firefox) > werift DTLS server: DTLS 1.2 negotiates AES-128-GCM although werift also offers ChaCha20-Poly1305",
+      "status": "passed",
+      "durationMs": 92
+    },
+    {
+      "file": "e2e/tests/datachannel/dtls12Cipher.test.ts",
+      "name": "datachannel over DTLS 1.2 ChaCha20-Poly1305 (Firefox) > werift DTLS client: DataChannel messages go both ways over ChaCha20-Poly1305",
+      "status": "passed",
+      "durationMs": 156
+    },
+    {
+      "file": "e2e/tests/datachannel/dtls12Cipher.test.ts",
+      "name": "datachannel over DTLS 1.2 ChaCha20-Poly1305 (Firefox) > werift DTLS server: DataChannel messages go both ways over ChaCha20-Poly1305",
+      "status": "passed",
+      "durationMs": 86
     },
     {
       "file": "e2e/tests/ice/nomination.test.ts",
       "name": "ice/nomination (semi-aggressive / renomination with the browser) > starts on the relay path, and the selection moves to the host path where the browser supports that (browser offers, renomination: false)",
       "status": "passed",
-      "durationMs": 258
+      "durationMs": 274
     },
     {
       "file": "e2e/tests/ice/nomination.test.ts",
@@ -456,7 +490,7 @@
       "file": "e2e/tests/ice/nomination.test.ts",
       "name": "ice/nomination (semi-aggressive / renomination with the browser) > starts on the relay path, and the selection moves to the host path where the browser supports that (werift offers, renomination: false)",
       "status": "passed",
-      "durationMs": 189
+      "durationMs": 200
     },
     {
       "file": "e2e/tests/ice/nomination.test.ts",
@@ -465,52 +499,16 @@
       "durationMs": 0
     },
     {
-      "file": "e2e/tests/datachannel/hybridKeyExchange.test.ts",
-      "name": "datachannel over DTLS 1.3 X25519MLKEM768 (Firefox) > hybrid-preferred: browser offerer → werift answerer (werift DTLS client)",
+      "file": "e2e/tests/ice/trickle.test.ts",
+      "name": "ice/trickle > answer",
       "status": "passed",
-      "durationMs": 161
+      "durationMs": 187
     },
     {
-      "file": "e2e/tests/datachannel/hybridKeyExchange.test.ts",
-      "name": "datachannel over DTLS 1.3 X25519MLKEM768 (Firefox) > hybrid-preferred: werift offerer → browser answerer (werift DTLS server)",
+      "file": "e2e/tests/ice/trickle.test.ts",
+      "name": "ice/trickle > offer",
       "status": "passed",
-      "durationMs": 86
-    },
-    {
-      "file": "e2e/tests/datachannel/hybridKeyExchange.test.ts",
-      "name": "datachannel over DTLS 1.3 X25519MLKEM768 (Firefox) > hybrid-required: browser offerer → werift answerer (werift DTLS client)",
-      "status": "passed",
-      "durationMs": 150
-    },
-    {
-      "file": "e2e/tests/datachannel/hybridKeyExchange.test.ts",
-      "name": "datachannel over DTLS 1.3 X25519MLKEM768 (Firefox) > hybrid-required: werift offerer → browser answerer (werift DTLS server)",
-      "status": "passed",
-      "durationMs": 82
-    },
-    {
-      "file": "e2e/tests/datachannel/dtls12Cipher.test.ts",
-      "name": "datachannel over DTLS 1.2 cipher suite (Firefox) > werift DTLS client: DTLS 1.2 negotiates AES-128-GCM although werift also offers ChaCha20-Poly1305",
-      "status": "passed",
-      "durationMs": 148
-    },
-    {
-      "file": "e2e/tests/datachannel/dtls12Cipher.test.ts",
-      "name": "datachannel over DTLS 1.2 cipher suite (Firefox) > werift DTLS server: DTLS 1.2 negotiates AES-128-GCM although werift also offers ChaCha20-Poly1305",
-      "status": "passed",
-      "durationMs": 78
-    },
-    {
-      "file": "e2e/tests/datachannel/dtls12Cipher.test.ts",
-      "name": "datachannel over DTLS 1.2 ChaCha20-Poly1305 (Firefox) > werift DTLS client: DataChannel messages go both ways over ChaCha20-Poly1305",
-      "status": "passed",
-      "durationMs": 147
-    },
-    {
-      "file": "e2e/tests/datachannel/dtls12Cipher.test.ts",
-      "name": "datachannel over DTLS 1.2 ChaCha20-Poly1305 (Firefox) > werift DTLS server: DataChannel messages go both ways over ChaCha20-Poly1305",
-      "status": "passed",
-      "durationMs": 85
+      "durationMs": 263
     },
     {
       "file": "e2e/tests/mediachannel/dtls12ChaCha.test.ts",
@@ -522,43 +520,43 @@
       "file": "e2e/tests/mediachannel/dtls12ChaCha.test.ts",
       "name": "mediachannel over DTLS 1.2 ChaCha20-Poly1305 (Firefox) > werift DTLS server: echoed video plays over ChaCha20-Poly1305",
       "status": "passed",
-      "durationMs": 131
-    },
-    {
-      "file": "e2e/tests/datachannel/dtlsAlert.test.ts",
-      "name": "datachannel/dtlsAlert > dtls_alert_close_notify_from_werift",
-      "status": "passed",
-      "durationMs": 84
-    },
-    {
-      "file": "e2e/tests/datachannel/dtlsAlert.test.ts",
-      "name": "datachannel/dtlsAlert > dtls_alert_close_notify_from_chrome",
-      "status": "passed",
-      "durationMs": 101
-    },
-    {
-      "file": "e2e/tests/datachannel/dtlsAlert.test.ts",
-      "name": "datachannel/dtlsAlert > dtls_alert_bad_certificate",
-      "status": "passed",
-      "durationMs": 88
+      "durationMs": 134
     },
     {
       "file": "e2e/tests/datachannel/iceTcp.test.ts",
       "name": "datachannel/ice tcp > exchanges data over direct ICE-TCP between Chrome and werift",
       "status": "passed",
-      "durationMs": 282
+      "durationMs": 278
+    },
+    {
+      "file": "e2e/tests/datachannel/dtlsAlert.test.ts",
+      "name": "datachannel/dtlsAlert > dtls_alert_close_notify_from_werift",
+      "status": "passed",
+      "durationMs": 79
+    },
+    {
+      "file": "e2e/tests/datachannel/dtlsAlert.test.ts",
+      "name": "datachannel/dtlsAlert > dtls_alert_close_notify_from_chrome",
+      "status": "passed",
+      "durationMs": 100
+    },
+    {
+      "file": "e2e/tests/datachannel/dtlsAlert.test.ts",
+      "name": "datachannel/dtlsAlert > dtls_alert_bad_certificate",
+      "status": "passed",
+      "durationMs": 86
     },
     {
       "file": "e2e/tests/datachannel/iceLite.test.ts",
       "name": "datachannel/ice lite > exchanges data between Chrome and werift ICE lite",
       "status": "passed",
-      "durationMs": 222
+      "durationMs": 231
     },
     {
       "file": "e2e/tests/datachannel/earlyMessage.test.ts",
       "name": "datachannel: messages sent from ondatachannel on a werift unordered channel > werift opens its channel before it delivers the first message (RFC 8832 section 6)",
       "status": "passed",
-      "durationMs": 182
+      "durationMs": 191
     },
     {
       "file": "e2e/tests/mediachannel/red.test.ts",

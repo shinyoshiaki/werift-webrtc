@@ -417,11 +417,11 @@ export async function pendingAssociationAwaitingAck(
   const { offerer, answerer } = await createConnectedVideoPeers();
   const local = offerer.createDataChannel("late", { ordered: false });
   const events = recordOpenAndMessages(local);
-  let started: Promise<unknown> | undefined;
+  let started: Promise<string> | undefined;
   local.addEventListener("open", () => {
     started = onOpen(offerer).then(
-      () => undefined,
-      () => undefined,
+      () => "resolved",
+      (error) => `rejected:${error?.name}`,
     );
   });
   await offerer.setLocalDescription(await offerer.createOffer());
@@ -440,7 +440,11 @@ export async function pendingAssociationAwaitingAck(
     offerer,
     answerer,
     local,
+    remote,
+    acks,
     events,
+    /** open コールバックで始めた操作の結果 ("resolved" / "rejected:<name>")。 */
+    outcome: () => started,
     /** remote から 1 通送り、open コールバックの操作と SCTP の配送を待つ。 */
     receiveEarlyMessage: async () => {
       remote.send("x");
@@ -461,4 +465,46 @@ export async function pendingAssociationAwaitingAck(
       await Promise.all([offerer.close(), answerer.close()]);
     },
   };
+}
+
+/**
+ * `pc` の記述操作キューの先頭に、`release()` まで終わらない操作を積む。
+ * 後から呼んだ setLocalDescription / setRemoteDescription はその後ろで待つ。
+ */
+export function blockDescriptionQueue(pc: RTCPeerConnection) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const blocked: Promise<void> = (pc as any).enqueueDescriptionOperation(
+    () => gate,
+  );
+  return { release, blocked };
+}
+
+/** `channel` に届いた message の本文を順に記録する。 */
+export function recordMessageData(channel: RTCDataChannel) {
+  const received: unknown[] = [];
+  channel.addEventListener("message", (event: { data: unknown }) =>
+    received.push(
+      typeof event.data === "string" ? event.data : String(event.data),
+    ),
+  );
+  return received;
+}
+
+/** open の 2 つの channel で、双方向に 1 通ずつ届くことを確かめる。 */
+export async function expectBothWays(a: RTCDataChannel, b: RTCDataChannel) {
+  const toB = new Promise((resolve) =>
+    b.addEventListener("message", (e: { data: unknown }) => resolve(e.data)),
+  );
+  const toA = new Promise((resolve) =>
+    a.addEventListener("message", (e: { data: unknown }) => resolve(e.data)),
+  );
+  expect(a.readyState).toBe("open");
+  expect(b.readyState).toBe("open");
+  a.send("a-to-b");
+  b.send("b-to-a");
+  await expect(toB).resolves.toBe("a-to-b");
+  await expect(toA).resolves.toBe("b-to-a");
 }

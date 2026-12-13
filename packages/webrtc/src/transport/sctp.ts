@@ -156,11 +156,18 @@ export class RTCSctpTransport {
    */
   defaultBinaryType: () => RTCDataChannelBinaryType = () => "nodebuffer";
   /**
-   * Calls to {@link RTCSctpTransport.announceAssociationDiscard}: a change
-   * within an `open` listener means the listener queued a discard of the
-   * association that delivers the message.
+   * Calls to {@link RTCSctpTransport.trackDescriptionOperation}: a change
+   * within an early `open` listener means the listener queued an operation
+   * that may discard the association delivering the message.
    */
-  private announcedAssociationDiscards = 0;
+  private descriptionOperationsQueued = 0;
+  /** Description operations tracked and not settled yet. */
+  private readonly pendingDescriptionOperations = new Set<Promise<void>>();
+  /**
+   * Messages of a channel held, in arrival order, until the description
+   * operations its early `open` listener queued settle.
+   */
+  private readonly heldDeliveries = new Map<RTCDataChannel, (() => void)[]>();
   /**
    * Streams closed by {@link RTCSctpTransport.reverseResetTimeout}: in use
    * until the peer's reset arrives or the association ends.
@@ -225,13 +232,54 @@ export class RTCSctpTransport {
 
   /**
    * @internal
-   * The PeerConnection queued an operation (a rollback) that will discard
-   * the current association. A message whose early `open` listener queued
-   * it is not delivered.
-   * @see tests/datachannel/earlyMessage.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
+   * The PeerConnection queued a description operation (`operation` settles
+   * when it is applied or rejected). One queued by the `open` listener of a
+   * channel a user message opened holds that channel's messages until it
+   * settles; they are delivered only if the association and the channel
+   * are still there.
+   * @see tests/datachannel/earlyMessage.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
    */
-  announceAssociationDiscard() {
-    this.announcedAssociationDiscards++;
+  trackDescriptionOperation(operation: Promise<unknown>) {
+    this.descriptionOperationsQueued++;
+    const settled = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.pendingDescriptionOperations.add(settled);
+    void settled.then(() => this.pendingDescriptionOperations.delete(settled));
+  }
+
+  /**
+   * Hold the messages of `channel` until the pending description operations
+   * settle, then deliver them in order while `channel` stays open on
+   * `association`.
+   */
+  private holdDeliveries(
+    channel: RTCDataChannel,
+    streamId: number,
+    association: SCTP,
+  ) {
+    const held: (() => void)[] = [];
+    this.heldDeliveries.set(channel, held);
+    void Promise.all(this.pendingDescriptionOperations).then(() => {
+      if (this.heldDeliveries.get(channel) !== held) return;
+      this.heldDeliveries.delete(channel);
+      for (const deliver of held) {
+        if (
+          this.stopped ||
+          this.sctp !== association ||
+          this.dataChannels[streamId] !== channel ||
+          channel.readyState !== "open"
+        ) {
+          log(
+            "message held for a description operation, association or channel gone, discarded",
+            streamId,
+          );
+          continue;
+        }
+        deliver();
+      }
+    });
   }
 
   /**
@@ -276,6 +324,8 @@ export class RTCSctpTransport {
     this.clearClosingStreams();
     this.closeAfterFlush.clear();
     this.awaitingDcepAck.clear();
+    // Held messages belong to the replaced association.
+    this.heldDeliveries.clear();
 
     this.dtlsTransport = dtlsTransport;
     this.stopping = false;
@@ -840,22 +890,17 @@ export class RTCSctpTransport {
           log("message on a connecting data channel, discarded", streamId);
           return;
         }
-        const discardsBeforeOpen = this.announcedAssociationDiscards;
+        const operationsBeforeOpen = this.descriptionOperationsQueued;
         channel.setReadyState("open");
         // An open listener may have closed the channel or the
-        // PeerConnection, rolled back or reset the association.
+        // PeerConnection, or reset the association.
         // Test: tests/datachannel/earlyMessage.test.ts "$closer in $listener on the early open: the message is not delivered and nothing throws"
         if (
           this.stopped ||
           this.sctp !== association ||
           this.dataChannels[streamId] !== channel ||
           // Re-read: an open listener may have changed it.
-          (channel.readyState as DCState) !== "open" ||
-          // A rollback an open listener started discards this association
-          // asynchronously; do not deliver in between. A rollback that
-          // keeps it, or one already pending before, changes nothing.
-          // Test: tests/datachannel/earlyMessage.test.ts "a rollback that keeps the association does not hold back the early message ($name)"
-          this.announcedAssociationDiscards !== discardsBeforeOpen
+          (channel.readyState as DCState) !== "open"
         ) {
           log(
             "message after the open callback closed the channel, discarded",
@@ -863,29 +908,53 @@ export class RTCSctpTransport {
           );
           return;
         }
+        // A description operation an open listener queued (a rollback, a
+        // new offer) is applied asynchronously and may discard this
+        // association: its outcome decides whether the message is delivered.
+        // Test: tests/datachannel/earlyMessage.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
+        // Test: tests/datachannel/earlyMessage.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
+        if (this.descriptionOperationsQueued !== operationsBeforeOpen) {
+          this.holdDeliveries(channel, streamId, association);
+        }
       }
 
-      // Test: tests/datachannel/bufferedAmount.test.ts "empty string and empty Buffer arrive in order, bufferedAmount stays 0, stats count them"
-      channel.messagesReceived++;
-      channel.bytesReceived +=
-        ppId === WEBRTC_STRING_EMPTY || ppId === WEBRTC_BINARY_EMPTY
-          ? 0
-          : data.length;
-
-      // Test: tests/issue/815.notification.test.ts "message: later listeners and later messages are delivered"
-      const onError = (error: unknown) => log("message listener failed", error);
-      channel.onMessage.executeIsolated(onError, msg);
-      // Test: tests/datachannel/bufferedAmount.test.ts "onmessage receives the same message event object as the message listeners"
-      // binaryType: converted once, the same object for both surfaces.
-      // Test: tests/datachannel/binaryType.test.ts "$binaryType: $name arrives byte for byte"
-      const event: MessageEvent = {
-        type: "message",
-        data: convertDataChannelMessage(msg, channel.binaryType),
-      };
-      channel.emitIsolated(onError, "message", event);
-      notifySafely(log, "onmessage", () => channel.onmessage?.(event));
+      const deliver = () => this.deliverMessage(channel, msg, ppId, data);
+      // Later messages wait behind a held one.
+      const held = this.heldDeliveries.get(channel);
+      if (held) {
+        held.push(deliver);
+        return;
+      }
+      deliver();
     }
   };
+
+  private deliverMessage(
+    channel: RTCDataChannel,
+    msg: string | Buffer,
+    ppId: number,
+    data: Buffer,
+  ) {
+    // Test: tests/datachannel/bufferedAmount.test.ts "empty string and empty Buffer arrive in order, bufferedAmount stays 0, stats count them"
+    channel.messagesReceived++;
+    channel.bytesReceived +=
+      ppId === WEBRTC_STRING_EMPTY || ppId === WEBRTC_BINARY_EMPTY
+        ? 0
+        : data.length;
+
+    // Test: tests/issue/815.notification.test.ts "message: later listeners and later messages are delivered"
+    const onError = (error: unknown) => log("message listener failed", error);
+    channel.onMessage.executeIsolated(onError, msg);
+    // Test: tests/datachannel/bufferedAmount.test.ts "onmessage receives the same message event object as the message listeners"
+    // binaryType: converted once, the same object for both surfaces.
+    // Test: tests/datachannel/binaryType.test.ts "$binaryType: $name arrives byte for byte"
+    const event: MessageEvent = {
+      type: "message",
+      data: convertDataChannelMessage(msg, channel.binaryType),
+    };
+    channel.emitIsolated(onError, "message", event);
+    notifySafely(log, "onmessage", () => channel.onmessage?.(event));
+  }
 
   private sendDataChannelAck(channel: RTCDataChannel) {
     const ack = Buffer.allocUnsafe(1);

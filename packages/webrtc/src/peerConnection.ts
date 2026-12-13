@@ -1610,38 +1610,34 @@ export class RTCPeerConnection extends EventTarget {
   ): Promise<SessionDescription | void> {
     // テスト: tests/transport/iceGatheringCompletion.test.ts "a change queued behind a pending setLocalDescription() does not affect the queued call"
     const gatheringCompletion = this.config.iceGatheringCompletion;
-    // A local offer in have-remote-pranswer rolls the pranswer back first.
-    const type = sessionDescription?.type;
-    this.announceRollbackDiscards(
-      type === "rollback" ||
-        (this.signalingState === "have-remote-pranswer" &&
-          (type === undefined || type === "offer")),
-    );
-    return this.enqueueDescriptionOperation(() =>
-      this.withGatheringMode(gatheringCompletion, () =>
-        this.holdTrackEvents(() =>
-          this.applyLocalDescription(sessionDescription, gatheringCompletion),
+    return this.holdEarlyMessagesUntilSettled(
+      this.enqueueDescriptionOperation(() =>
+        this.withGatheringMode(gatheringCompletion, () =>
+          this.holdTrackEvents(() =>
+            this.applyLocalDescription(sessionDescription, gatheringCompletion),
+          ),
         ),
       ),
     );
   }
 
   /**
-   * A description call that rolls the pending proposal back (explicitly or
-   * implicitly) is applied asynchronously by the queue. Tell each SCTP
-   * transport whose association it will discard now, so a message whose
-   * early `open` listener made the call is not delivered on that
-   * association. A rollback that keeps the association announces nothing.
-   * The prediction uses the proposal pending at the call.
+   * A description operation is applied asynchronously by the queue, and a
+   * rollback (explicit, or implied by a new offer) or a replacement may
+   * discard an SCTP association. Each SCTP transport holds the message whose
+   * early `open` listener queued the operation until it settles, then
+   * delivers it unless its association or channel is gone: the actual
+   * outcome decides, also for an operation that is rejected or rolls nothing
+   * back.
    * @see tests/datachannel/earlyMessage.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
-   * @see tests/datachannel/earlyMessage.test.ts "a rollback that keeps the association does not hold back the early message ($name)"
    * @see tests/datachannel/earlyMessage.test.ts "an implicit rollback (a new local offer over the remote pranswer) in the open callback: no message is delivered"
+   * @see tests/datachannel/earlyMessage.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
    */
-  private announceRollbackDiscards(rollsBack: boolean) {
-    if (!rollsBack) return;
-    for (const transport of this.negotiation.sctpAssociationsRollbackDiscards()) {
-      transport.announceAssociationDiscard();
+  private holdEarlyMessagesUntilSettled<T>(operation: Promise<T>) {
+    for (const transport of this.negotiation.sctpTransports()) {
+      transport.trackDescriptionOperation(operation);
     }
+    return operation;
   }
 
   private async applyLocalDescription(
@@ -2286,15 +2282,9 @@ export class RTCPeerConnection extends EventTarget {
   }
 
   async setRemoteDescription(sessionDescription: RTCSessionDescriptionInit) {
-    // A remote offer in have-local-offer / have-local-pranswer rolls the
-    // local proposal back first.
-    this.announceRollbackDiscards(
-      sessionDescription.type === "rollback" ||
-        (sessionDescription.type === "offer" &&
-          (this.signalingState === "have-local-offer" ||
-            this.signalingState === "have-local-pranswer")),
+    return this.holdEarlyMessagesUntilSettled(
+      this.enqueueSetRemoteDescription(sessionDescription),
     );
-    return this.enqueueSetRemoteDescription(sessionDescription);
   }
 
   private enqueueSetRemoteDescription(

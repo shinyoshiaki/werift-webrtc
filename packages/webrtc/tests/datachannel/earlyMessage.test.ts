@@ -14,8 +14,10 @@ import {
   waitForChannelState,
 } from "../negotiation/harness/negotiationTransactionUtils";
 import {
+  blockDescriptionQueue,
   channelAwaitingAck,
   closed,
+  expectBothWays,
   holdDcepAcks,
   holdRollbacks,
   injectDataLoss,
@@ -27,6 +29,7 @@ import {
   pendingAssociationAwaitingAck,
   pendingRenegotiation,
   receiveRawMessage,
+  recordMessageData,
   recordOpenAndMessages,
   recordUserDataSends,
   settleSctpDeliveries,
@@ -500,56 +503,30 @@ describe("re-entrance from the open callbacks of an early message", () => {
   }, 15_000);
 });
 
-describe("a rollback that keeps the association", () => {
+describe("a description operation that keeps the association", () => {
   test.each([
-    {
-      name: "local rollback in the open listener",
-      side: "local",
-      inListener: true,
-    },
-    {
-      name: "remote rollback in the open listener",
-      side: "remote",
-      inListener: true,
-    },
-    {
-      name: "local rollback already in progress",
-      side: "local",
-      inListener: false,
-    },
-    {
-      name: "remote rollback already in progress",
-      side: "remote",
-      inListener: false,
-    },
+    { name: "local rollback already in progress", side: "local" },
+    { name: "remote rollback already in progress", side: "remote" },
   ] as const)(
     "a rollback that keeps the association does not hold back the early message ($name)",
-    async ({ side, inListener }) => {
-      // Arrange: ACK を保留した unordered channel と、交渉済み association を残す再ネゴシエーション。
+    async ({ side }) => {
+      // Arrange: ACK を保留した unordered channel と、交渉済み association を残す再ネゴシエーション。rollback は進行中で止めておく。
       const pair = await channelAwaitingAck({ ordered: false });
       const rollback = await pendingRenegotiation(pair.pc1, pair.pc2, side);
       const held = holdRollbacks(pair.pc1);
-      let rolledBack: Promise<unknown> | undefined;
-      if (inListener) {
-        pair.local.addEventListener("open", () => {
-          rolledBack = rollback();
-        });
-      } else {
-        rolledBack = rollback();
-        await vi.waitFor(() => expect(held.started()).toBe(true));
-      }
+      const rolledBack = rollback();
+      await vi.waitFor(() => expect(held.started()).toBe(true));
       try {
         // Act: rollback が進行中のまま、ACK より先にユーザーデータが届く。
         pair.remote.send("early");
 
-        // Assert: open の後に message が通知され、統計も数えられる。
+        // Assert: rollback の完了を待たずに、open の後に message が通知され統計も数えられる。
         await vi.waitFor(() =>
           expect(pair.events).toEqual([
             ...OPEN_NOTIFICATIONS,
             ...MESSAGE_NOTIFICATIONS,
           ]),
         );
-        expect(held.started()).toBe(true);
         expect(pair.local.messagesReceived).toBe(1);
         expect(pair.local.bytesReceived).toBe(5);
 
@@ -561,12 +538,7 @@ describe("a rollback that keeps the association", () => {
 
         // Assert: association は残り、channel は open のまま双方向に届く。
         expect(pair.pc1.signalingState).toBe("stable");
-        expect(pair.local.readyState).toBe("open");
-        const back = new Promise((resolve) =>
-          pair.remote.addEventListener("message", (e: any) => resolve(e.data)),
-        );
-        pair.local.send("back");
-        await expect(back).resolves.toBe("back");
+        await expectBothWays(pair.local, pair.remote);
       } finally {
         held.release();
         await pair.close();
@@ -574,6 +546,102 @@ describe("a rollback that keeps the association", () => {
     },
     15_000,
   );
+
+  test.each([
+    { name: "local rollback", side: "local" },
+    { name: "remote rollback", side: "remote" },
+  ] as const)(
+    "a $name in the open listener that keeps the association: the early message follows its outcome, in order",
+    async ({ side }) => {
+      // Arrange: 交渉済み association を残す再ネゴシエーション。open リスナーが rollback を始め、その rollback は止めておく。
+      const pair = await channelAwaitingAck({ ordered: false });
+      const rollback = await pendingRenegotiation(pair.pc1, pair.pc2, side);
+      const held = holdRollbacks(pair.pc1);
+      let rolledBack: Promise<unknown> | undefined;
+      pair.local.addEventListener("open", () => {
+        rolledBack = rollback();
+      });
+      try {
+        // Act: ACK より先に 2 通届く (1 通目で open になり、リスナーが rollback を始める)。
+        pair.remote.send("x");
+        pair.remote.send("y");
+        await vi.waitFor(() => expect(held.started()).toBe(true));
+        await settleSctpDeliveries();
+
+        // Assert: rollback の結果が出るまで message は保留され、統計も増えない。
+        expect(pair.events).toEqual([...OPEN_NOTIFICATIONS]);
+        expect(pair.local.messagesReceived).toBe(0);
+
+        // Act: rollback を完了させる (association は残る)。
+        const received = recordMessageData(pair.local);
+        held.release();
+        await rolledBack;
+
+        // Assert: 保留した message が届いた順に通知され、統計も数えられる。
+        await vi.waitFor(() => expect(received).toEqual(["x", "y"]));
+        expect(pair.events).toEqual([
+          ...OPEN_NOTIFICATIONS,
+          ...MESSAGE_NOTIFICATIONS,
+          ...MESSAGE_NOTIFICATIONS,
+        ]);
+        expect(pair.local.messagesReceived).toBe(2);
+        expect(pair.local.bytesReceived).toBe(2);
+
+        // Assert: association は残り、channel は open のまま双方向に届く。
+        pair.acks.release();
+        expect(pair.pc1.signalingState).toBe("stable");
+        await expectBothWays(pair.local, pair.remote);
+      } finally {
+        held.release();
+        await pair.close();
+      }
+    },
+    15_000,
+  );
+
+  test("a rollback in the open listener rejected because a queued final answer commits the association: the early message is delivered", async () => {
+    // Arrange: pranswer の association で ACK を保留する。offerer のキューを止め、その後ろに final answer を積む。open リスナーは rollback を呼ぶ (final answer の後に stable で実行され reject される)。
+    const pending = await pendingAssociationAwaitingAck((pc) =>
+      pc.setLocalDescription({ type: "rollback" }),
+    );
+    const queue = blockDescriptionQueue(pending.offerer);
+    await pending.answerer.setLocalDescription(
+      await pending.answerer.createAnswer(),
+    );
+    const answered = pending.offerer.setRemoteDescription(
+      pending.answerer.localDescription!,
+    );
+    try {
+      // Act: ACK より先に 2 通届き、1 通目の open リスナーが rollback を呼ぶ。
+      pending.remote.send("x");
+      pending.remote.send("y");
+      await vi.waitFor(() => expect(pending.outcome()).toBeDefined());
+      await settleSctpDeliveries();
+
+      // Assert: 記述操作の結果が出るまで message は保留される。
+      expect(pending.events).toEqual([...OPEN_NOTIFICATIONS]);
+      expect(pending.local.messagesReceived).toBe(0);
+
+      // Act: キューを進め、final answer の適用と rollback の reject を待つ。
+      const received = recordMessageData(pending.local);
+      queue.release();
+      await answered;
+
+      // Assert: rollback は reject され association は残るので、2 通とも順に届く。
+      await expect(pending.outcome()).resolves.toBe(
+        "rejected:InvalidStateError",
+      );
+      await vi.waitFor(() => expect(received).toEqual(["x", "y"]));
+      expect(pending.local.messagesReceived).toBe(2);
+      expect(pending.offerer.signalingState).toBe("stable");
+      expect(pending.local.readyState).toBe("open");
+      pending.acks.release();
+      await expectBothWays(pending.local, pending.remote);
+    } finally {
+      queue.release();
+      await pending.close();
+    }
+  }, 15_000);
 });
 
 describe("association generations", () => {

@@ -227,11 +227,8 @@ export class SctpTransportManager {
     };
   }
 
-  /**
-   * What a restore of `state` does to the SCTP transports, decided once so
-   * `restoreNegotiationState` and `associationsDiscardedByRestore` agree.
-   */
-  private planRestore(state: SctpNegotiationState) {
+  /** Return to a negotiation baseline taken by `snapshotNegotiationState`. @internal */
+  async restoreNegotiationState(state: SctpNegotiationState) {
     const current = this.sctpTransport;
     const added = current !== state.transport ? current : undefined;
     // createDataChannel is an application operation: its SCTP transport
@@ -239,48 +236,17 @@ export class SctpTransportManager {
     // offer carries m=application again. A transport a description created
     // is description state and is torn down.
     const keepAdded = !!added && this.isApplicationOwned(added);
-    const kept = keepAdded ? added : state.transport;
+    if (added && !keepAdded) {
+      await added.stop();
+    }
     // Without a negotiated binding in the baseline, an association that ran
     // under the pending description (started by a pranswer, or established
     // passively from the remote INIT) is pending-only: it is discarded and a
     // new, unstarted one waits for the next negotiation. Attached channels
     // close; unattached ones stay queued.
-    const resetKept =
-      !!kept && state.remotePort === undefined && kept.associationActive;
-    // Moving the baseline transport back to its DTLS transport binds a new
-    // association there.
-    const moveBack =
-      !!state.transport &&
-      !!state.dtlsTransport &&
-      state.transport.dtlsTransport !== state.dtlsTransport;
-    return { added, keepAdded, kept, resetKept, moveBack };
-  }
-
-  /**
-   * @internal
-   * The SCTP transports whose association a restore of `state` applied now
-   * would discard (stopped, reset or moved to another DTLS transport).
-   * @see tests/datachannel/earlyMessage.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
-   */
-  associationsDiscardedByRestore(state: SctpNegotiationState) {
-    const { added, keepAdded, kept, resetKept, moveBack } =
-      this.planRestore(state);
-    const discarded = new Set<RTCSctpTransport>();
-    if (added && !keepAdded) discarded.add(added);
-    if (kept && resetKept) discarded.add(kept);
-    if (state.transport && moveBack) discarded.add(state.transport);
-    return [...discarded];
-  }
-
-  /** Return to a negotiation baseline taken by `snapshotNegotiationState`. @internal */
-  async restoreNegotiationState(state: SctpNegotiationState) {
-    const { added, keepAdded, kept, resetKept, moveBack } =
-      this.planRestore(state);
-    if (added && !keepAdded) {
-      await added.stop();
-    }
+    const kept = keepAdded ? added : state.transport;
     if (kept && state.remotePort === undefined) {
-      if (resetKept) {
+      if (kept.associationActive) {
         await kept.resetAssociation(
           kept === state.transport ? state.dtlsTransport : undefined,
         );
@@ -290,7 +256,11 @@ export class SctpTransportManager {
       }
     }
     this.sctpTransport = kept;
-    if (state.transport && state.dtlsTransport && moveBack) {
+    if (
+      state.transport &&
+      state.dtlsTransport &&
+      state.transport.dtlsTransport !== state.dtlsTransport
+    ) {
       state.transport.setDtlsTransport(state.dtlsTransport);
     }
     if (added && keepAdded) this.detachFromDescription(added);
