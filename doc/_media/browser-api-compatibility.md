@@ -39,16 +39,22 @@ against the association the transport runs now
 | changed | unchanged | `InvalidModificationError` (cannot be demultiplexed, indistinguishable from tampering) |
 
 - A new association is established only by an offer or final answer; a
-  pranswer that would need one, and a transport with `PeerConfig.sped`, are
-  rejected with `InvalidModificationError`. A rollback, a replaced offer or a
-  rejected description leaves the current association untouched.
+  pranswer that would need one is rejected with `InvalidModificationError`.
+  A rollback, a replaced offer or a rejected description leaves the current
+  association untouched. A transport with `PeerConfig.sped` decides the same
+  way: its new association runs a new SPED handshake, verified against the
+  new fingerprints.
 - The answer to an offer that needs a new association chooses its
   `a=setup` as for a new association (`active` for `actpass`), and that
   answer may change the role and the `sctp-port`.
-- At the commit the old DTLS socket, its SRTP keys and its SCTP association
-  are dropped without sending anything (no close_notify or SCTP ABORT reaches
-  the new peer); DataChannels on it close, channels whose DCEP OPEN was not
-  sent move to the new association. The transport goes `connecting` →
+- At the commit the old association says goodbye to the old peer, over the
+  ICE pair it was selected on before the new remote ICE generation cleared
+  the selection: the SCTP ABORT first, then DTLS close_notify. DataChannels
+  on it close on both sides and the old peer's `RTCDtlsTransport` becomes
+  `closed`; nothing of the old association reaches the new peer, and what the
+  new peer sends never reaches the old socket. The old socket and its SRTP
+  keys are then dropped, and channels whose DCEP OPEN was not sent move to
+  the new association. The transport goes `connecting` →
   `connected` (or `failed`, `RTCError` `fingerprint-failure`, without
   returning to the old association), and so does `connectionState`.
 - werift neither sends nor reads `a=tls-id`. A handover to a peer that uses

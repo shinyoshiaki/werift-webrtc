@@ -17,6 +17,7 @@ import {
   type Transport,
 } from "../imports/common";
 import { isDtls } from "../utils";
+import { pinnedPairSender } from "./dtls-ice-transport";
 
 const log = debug("werift:packages/webrtc/src/transport/sped.ts");
 
@@ -234,6 +235,10 @@ export class IceSpedTransport implements Transport {
   }
 
   readonly send = async (data: Buffer, addr?: Address) => {
+    if (this.retired) {
+      if (!this.closed && this.pinned) await this.pinned(data);
+      return;
+    }
     await this.sendInternal(
       data,
       addr,
@@ -245,6 +250,10 @@ export class IceSpedTransport implements Transport {
 
   /** Explicit application marker for encrypted DTLS 1.3 records. */
   readonly sendApplication = async (data: Buffer, addr?: Address) => {
+    if (this.retired) {
+      if (!this.closed && this.pinned) await this.pinned(data);
+      return;
+    }
     await this.sendInternal(data, addr, true, false, false);
   };
 
@@ -355,13 +364,44 @@ export class IceSpedTransport implements Transport {
 
   /** Flush a DTLS control record, including close_notify. */
   readonly sendAndWait = async (data: Buffer, addr?: Address) => {
+    if (this.retired) {
+      if (!this.closed && this.pinned) await this.pinned(data);
+      return;
+    }
     await this.sendInternal(data, addr, false, true, true);
   };
 
   /** Wait for an SRTP/SRTCP datagram to reach the wire. */
   readonly sendMediaAndWait = async (data: Buffer, addr?: Address) => {
+    if (this.retired) return;
     await this.sendInternal(data, addr, true, true, false);
   };
+
+  private pinned?: (data: Buffer) => Promise<void>;
+  private retired = false;
+
+  /**
+   * RFC 8842 section 3.1 handover: remember the selected pair now, before the
+   * remote ICE generation changes (which clears the selection). Changes
+   * nothing else, so a description that does not commit leaves the
+   * association as it was.
+   */
+  pin() {
+    if (!this.retired) this.pinned = pinnedPairSender(this.ice) ?? this.pinned;
+  }
+
+  /**
+   * The association on this transport is being replaced: nothing is received
+   * any more, and the records it still sends (SCTP ABORT, close_notify) go
+   * over the pinned pair, so they reach its own peer and never the new one.
+   */
+  retire() {
+    if (this.closed || this.retired) return;
+    this.pinned ??= pinnedPairSender(this.ice);
+    this.retired = true;
+    this.datagramSubscription.unSubscribe();
+    this.stateSubscription?.unSubscribe();
+  }
 
   /**
    * No more records in either direction: also drops the subscription to the

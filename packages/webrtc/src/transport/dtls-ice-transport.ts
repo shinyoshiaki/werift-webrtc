@@ -88,8 +88,34 @@ class IceTransport implements Transport {
 
   readonly send = (data: Buffer, _addr?: Address) => {
     if (this.closed) return Promise.resolve();
+    if (this.retired) return this.pinned?.(data) ?? Promise.resolve();
     return this.ice.send(data);
   };
+
+  private pinned?: (data: Buffer) => Promise<void>;
+  private retired = false;
+
+  /**
+   * RFC 8842 section 3.1 handover: remember the selected pair now, before the
+   * remote ICE generation changes (which clears the selection). Changes
+   * nothing else, so a description that does not commit leaves the
+   * association as it was.
+   */
+  pin() {
+    if (!this.retired) this.pinned = pinnedPairSender(this.ice) ?? this.pinned;
+  }
+
+  /**
+   * The association on this carrier is being replaced: nothing is received
+   * any more, and the records it still sends (SCTP ABORT, close_notify) go
+   * over the pinned pair, so they reach its own peer and never the new one.
+   */
+  retire() {
+    if (this.closed || this.retired) return;
+    this.pinned ??= pinnedPairSender(this.ice);
+    this.retired = true;
+    this.datagramSubscription.unSubscribe();
+  }
 
   /** Detach DTLS from ICE: no more DTLS records in either direction. */
   async close() {
@@ -105,6 +131,20 @@ class IceTransport implements Transport {
     }
     return ["0.0.0.0", 0];
   }
+}
+
+/**
+ * @internal A sender bound to the pair selected now (none when nothing is selected):
+ * it keeps sending there after an ICE restart cleared the selection.
+ */
+export function pinnedPairSender(
+  ice: IceConnection,
+): ((data: Buffer) => Promise<void>) | undefined {
+  const pair = (ice as Connection).nominated;
+  if (!pair) return undefined;
+  return async (data) => {
+    await pair.protocol.sendData(data, pair.remoteAddr);
+  };
 }
 
 /** @internal DTLS socket carrier over the nominated ICE pair. */

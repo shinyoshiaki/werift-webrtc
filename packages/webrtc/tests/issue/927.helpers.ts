@@ -15,6 +15,7 @@
 import { expect } from "vitest";
 
 import {
+  DtlsVersion,
   MediaStreamTrack,
   type RTCDataChannel,
   type RTCDtlsTransport,
@@ -126,11 +127,18 @@ export async function remoteCertificateOf(transport: RTCDtlsTransport) {
 export async function createHandoverPeers({
   bundlePolicy = "max-bundle",
   certificateScope = "standard",
+  extraConfig = {},
 }: {
   bundlePolicy?: HandoverBundlePolicy;
   certificateScope?: Config["certificateScope"];
+  /** More PeerConfig for all three peers (e.g. SPED). */
+  extraConfig?: Config;
 } = {}) {
-  const config = handoverConfig({ bundlePolicy, certificateScope });
+  const config = handoverConfig({
+    bundlePolicy,
+    certificateScope,
+    ...extraConfig,
+  });
   const a = new RTCPeerConnection(config);
   const old = new RTCPeerConnection(config);
   const b = new RTCPeerConnection(config);
@@ -285,3 +293,9 @@ export async function expectClosed(channel: RTCDataChannel) {
   await waitForChannelState(channel, "closed");
   expect(channel.readyState).toBe("closed");
 }
+
+/** SPED (DTLS 1.3 over the ICE Binding exchange) on every peer. */
+export const SPED_CONFIG: Config = {
+  sped: true,
+  dtls: { protocolVersions: [DtlsVersion.V1_3] },
+};

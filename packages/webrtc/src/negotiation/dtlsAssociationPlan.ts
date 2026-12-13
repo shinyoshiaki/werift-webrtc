@@ -17,8 +17,11 @@ import { sameFingerprintSet } from "../transport/dtls-fingerprint";
  *   6), so the peer's credentials must change too;
  * - `reject`: the fingerprints of a connected association change without
  *   new remote ICE credentials (indistinguishable from tampering and not
- *   demultiplexable), in a pranswer (provisional associations are not
- *   replaced), or on a SPED transport (one association per ICE session).
+ *   demultiplexable), or in a pranswer (provisional associations are not
+ *   replaced).
+ *
+ * A SPED transport decides the same way: its new association runs a new SPED
+ * handshake, verified against the new fingerprints like any other.
  *
  * The comparison is against the parameters the transport's association
  * runs with now (`RTCDtlsTransport.remoteDtlsParameters` and the live remote
@@ -64,11 +67,7 @@ export function planDtlsAssociation(
     !!liveIce &&
     (liveIce.usernameFragment !== media.iceParams.usernameFragment ||
       liveIce.password !== media.iceParams.password);
-  if (
-    iceChanged &&
-    (type === "offer" || type === "answer") &&
-    !transport.sped
-  ) {
+  if (iceChanged && (type === "offer" || type === "answer")) {
     return { kind: "newAssociation" };
   }
   // A handshake still connecting verifies against the new fingerprints.
@@ -76,9 +75,7 @@ export function planDtlsAssociation(
   return {
     kind: "reject",
     message: iceChanged
-      ? `A new DTLS association is unsupported ${
-          transport.sped ? "with SPED" : "in a pranswer"
-        }`
+      ? "A new DTLS association is unsupported in a pranswer"
       : "Changing the fingerprint of a connected DTLS association is unsupported",
   };
 }

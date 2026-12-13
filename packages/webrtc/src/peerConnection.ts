@@ -2205,6 +2205,7 @@ export class RTCPeerConnection extends EventTarget {
 
   /** Always called on answer; see commitIceRestartIfAnyStaged on secureManager for why this is unconditional. */
   private async commitIceRestartIfAnyStaged() {
+    this.negotiation.pinReplacedAssociations();
     this.applyingIceRestart = true;
     try {
       await this.secureManager.commitIceRestartIfAnyStaged();

@@ -524,7 +524,7 @@ export class RemoteMediaApplication {
       const bundledNonTag = !!group && groupParamSources.get(group) !== entry;
       const ownsGeneration = !preserveCurrentTransport || !!pendingTransport;
 
-      plan.transportUpdates.push(() => {
+      plan.transportUpdates.push(async () => {
         if (remoteMedia.iceParams && ownsGeneration && !bundledNonTag) {
           // A rejected (port 0) m-line is not inactive media.
           const renomination = remoteSdp.media.some(
@@ -555,6 +555,11 @@ export class RemoteMediaApplication {
           ) {
             // RFC 8842 section 3.1: the answer's new fingerprints (with the
             // new remote ICE generation set above) start a new association.
+            // The SCTP association ends first: its ABORT still goes over the
+            // old socket and the pair pinned before the ICE change, to the
+            // old peer only.
+            dtlsTransport.retireAssociationPath();
+            await this.sctp.resetForNewDtlsAssociation(dtlsTransport);
             dtlsTransport.beginNewAssociation(remoteMedia.dtlsParams);
           } else {
             dtlsTransport.setRemoteParams(remoteMedia.dtlsParams);
@@ -598,22 +603,6 @@ export class RemoteMediaApplication {
             remoteMedia.dtlsParams.role === "client" ? "server" : "client";
         }
       });
-    }
-    if (remoteSdp.type === "answer") {
-      // The SCTP association on a transport whose DTLS association the
-      // answer replaces ends with it; a new one starts after the new DTLS
-      // association connects. Runs after the DTLS switch above, so no ABORT
-      // of the old association reaches the new peer.
-      const sctp = this.sctp.sctpTransport;
-      if (
-        sctp &&
-        this.negotiation.startsNewDtlsAssociation(sctp.dtlsTransport)
-      ) {
-        const dtlsTransport = sctp.dtlsTransport;
-        plan.transportUpdates.push(() =>
-          this.sctp.resetForNewDtlsAssociation(dtlsTransport),
-        );
-      }
     }
   }
 }

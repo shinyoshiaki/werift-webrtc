@@ -118,7 +118,6 @@ export class TransportActivation {
       members: Media[];
     };
     const byTransport = new Map<RTCIceTransport, TransportEntry>();
-    const replacedAssociations = new Set<RTCDtlsTransport>();
     for (const [index, media] of offer.media.entries()) {
       if (media.port === 0) continue;
       const dtls =
@@ -163,9 +162,12 @@ export class TransportActivation {
           if (media.dtlsParams) {
             if (this.negotiation.startsNewDtlsAssociation(dtls)) {
               // RFC 8842 section 3.1: the offer's new fingerprints, with the
-              // ICE restart committed above, start a new association.
+              // ICE restart committed above, start a new association. The
+              // SCTP association ends first, while the old socket still
+              // carries its ABORT to the old peer.
+              dtls.retireAssociationPath();
+              await this.sctp.resetForNewDtlsAssociation(dtls);
               dtls.beginNewAssociation(media.dtlsParams);
-              replacedAssociations.add(dtls);
             } else {
               dtls.setRemoteParams(media.dtlsParams);
             }
@@ -176,11 +178,6 @@ export class TransportActivation {
         entry.candidates.set(candidate.toJSON().candidate, candidate);
       }
       if (media.iceCandidatesComplete) entry.eoc = true;
-    }
-    // SCTP ends with the DTLS association it ran on, after the switch (no
-    // ABORT reaches the new peer).
-    for (const dtls of replacedAssociations) {
-      await this.sctp.resetForNewDtlsAssociation(dtls);
     }
     for (const [transport, entry] of byTransport) {
       // A member's candidate of another ICE generation (its own ufrag) does

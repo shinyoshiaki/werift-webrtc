@@ -21,6 +21,7 @@ import {
   openChannelFromNewPeer,
   recordStates,
   remoteCertificateOf,
+  SPED_CONFIG,
   trackReceiving,
   waitForConnected,
   withFingerprintsOf,
@@ -49,13 +50,15 @@ describeCases(
           bundlePolicy === "disable" ? 2 : 1,
         );
         const aClosed = expectClosed(aChannel);
+        const oldClosed = expectClosed(oldChannel);
+        const oldTransports = dtlsTransportsOf(peers.old);
 
         // Act: b へ handover する (fingerprint と ICE 資格情報が両方変わる)。
+        // old は閉じない: 旧 association の終了通知だけが old に届く。
         const { bAudio, bTransceiver } = await handover(c, peers, {
           direction,
           role,
         });
-        peers.old.close();
 
         // Assert: 同じ RTCDtlsTransport が connecting を経て新しい association で
         // connected になり、connectionState も connecting → connected と進む。
@@ -82,9 +85,14 @@ describeCases(
           );
         }
 
-        // Assert: 旧 association の DataChannel は closed になり、旧相手側も閉じる。
+        // Assert: 旧 association の DataChannel は a でも old でも close イベントで
+        // closed になり (SCTP ABORT が old に届く)、old の DTLS transport は
+        // close_notify で closed になる。
         await aClosed;
-        expect(oldChannel.readyState).not.toBe("open");
+        await oldClosed;
+        await c.waitFor(() =>
+          oldTransports.every((transport) => transport.state === "closed"),
+        );
 
         // Assert: b の DataChannel が a で開き、データが往復する。
         const channels = await openChannelFromNewPeer(a, b, "after handover");
@@ -102,6 +110,91 @@ describeCases(
           await trackReceiving(aTransceiver, bTransceiver),
           "927-rtp-b-to-a",
         );
+      },
+    );
+
+    negotiationCase.for(
+      (["caller", "callee"] as const).map((direction) => ({ direction })),
+    )(
+      "$direction handover with SPED: a new SPED association connects, both DataChannels close, and the old peer gets close_notify",
+      { ref: "origin: issue 927" },
+      async (c, { direction }) => {
+        // Arrange: SPED (DTLS 1.3) で a と old を接続し、新しい相手 b を用意する。
+        const peers = await c.given(
+          createHandoverPeers({ extraConfig: SPED_CONFIG }),
+        );
+        const { a, b, aChannel, oldChannel } = peers;
+        const states = recordStates(a);
+        const [transport] = states.transports;
+        expect(transport.sped).toBe(true);
+        const oldCertificate = await remoteCertificateOf(transport);
+        const aClosed = expectClosed(aChannel);
+        const oldClosed = expectClosed(oldChannel);
+        const oldTransports = dtlsTransportsOf(peers.old);
+
+        // Act: b へ handover する。old は閉じない。
+        await handover(c, peers, { direction, role: "server" });
+
+        // Assert: 同じ transport が connecting を経て新しい SPED association で
+        // connected になり、b の証明書で認証される。
+        await waitForConnected(a);
+        expect(states.dtls.get(transport)).toEqual(["connecting", "connected"]);
+        const certificate = await remoteCertificateOf(transport);
+        expect(`${(certificate as { fingerprint: string }).fingerprint}`).toBe(
+          fingerprintOf(b.localDescription!.sdp).split(" ")[1],
+        );
+        expect(certificate?.base64Certificate).not.toBe(
+          oldCertificate?.base64Certificate,
+        );
+
+        // Assert: 旧 association の DataChannel は両側で closed、old の DTLS は closed。
+        await aClosed;
+        await oldClosed;
+        await c.waitFor(() => oldTransports.every((t) => t.state === "closed"));
+
+        // Assert: b の DataChannel が a で開き、データが往復する。
+        const channels = await openChannelFromNewPeer(a, b, "sped handover");
+        await c.data(channels.bChannel, channels.aChannel);
+        await c.data(channels.aChannel, channels.bChannel);
+      },
+    );
+
+    negotiationCase(
+      "with SPED a new association whose certificate does not match the description fails with fingerprint-failure",
+      {
+        ref: "origin: issue 927",
+        exempt: "the new association failed on purpose",
+      },
+      async (c) => {
+        // Arrange: SPED で a と old を接続し、別の証明書を持つ第三者を用意する。
+        const peers = await c.given(
+          createHandoverPeers({ extraConfig: SPED_CONFIG }),
+        );
+        const { a, aChannel } = peers;
+        const third = c.peer(new RTCPeerConnection(handoverConfig()), "third");
+        third.addTransceiver("audio");
+        await third.setLocalDescription(await third.createOffer());
+        const states = recordStates(a);
+        const [transport] = states.transports;
+        const errors: { errorDetail: string }[] = [];
+        transport.onerror = ({ error }) => errors.push(error);
+
+        // Act: b の answer の fingerprint を第三者のものに替えて a に適用する。
+        await handover(c, peers, {
+          direction: "caller",
+          role: "server",
+          rewriteForA: (sdp) =>
+            withFingerprintsOf(sdp, third.localDescription!.sdp),
+        });
+        await c.waitFor(() => transport.state === "failed", 10_000);
+
+        // Assert: fingerprint-failure で失敗し、旧 association へは戻らない。
+        expect(errors.map((error) => error.errorDetail)).toEqual([
+          "fingerprint-failure",
+        ]);
+        await c.waitFor(() => a.connectionState === "failed");
+        expect(states.dtls.get(transport)).toEqual(["connecting", "failed"]);
+        expect(aChannel.readyState).toBe("closed");
       },
     );
 

@@ -204,7 +204,8 @@ const RETIRED_UFRAG_HISTORY = 64;
  *   live transport (RFC 8842 section 3.1, a handover to another peer;
  *   `planDtlsAssociation`) is staged (`stageNewDtlsAssociations`) and
  *   replaces the association at K on the same `RTCDtlsTransport`
- *   (`beginNewAssociation`: the old socket, SRTP keys and authentication go,
+ *   (`beginNewAssociation`: the old socket says close_notify to the old peer and
+ *   goes, with the SRTP keys and authentication,
  *   the transport is `connecting` and the connect after K runs the new
  *   handshake); the answer to such an offer takes the role of a new
  *   association. A pending offer, R and a rejected description change
@@ -214,8 +215,9 @@ const RETIRED_UFRAG_HISTORY = 64;
  * - SCTP: the current association stays live; a new pending association may
  *   run at a pranswer and closes on R. A port change or move of an
  *   established association is rejected in validate, unless its DTLS
- *   association is replaced: then K ends it (its channels close, no ABORT
- *   reaches the new peer) and a new one starts with the new port once the
+ *   association is replaced: then K ends it (its channels close; the ABORT
+ *   goes to the old peer over the pair pinned before the ICE change, never to
+ *   the new one) and a new one starts with the new port once the
  *   new DTLS association connects (`resetForNewDtlsAssociation`). In-band DataChannel
  *   stream IDs are reserved from the DTLS role as soon as a pranswer or
  *   answer decides it (before its promise resolves); R gives back the IDs
@@ -615,6 +617,17 @@ export class NegotiationTransaction {
    */
   stageNewDtlsAssociations(transports: Iterable<RTCDtlsTransport>) {
     replaceSet(this.resources.newDtlsAssociations, transports);
+  }
+
+  /**
+   * Before the commit changes the remote ICE generation (which clears the
+   * selected pair): the replaced associations remember it, so their goodbye
+   * (SCTP ABORT, close_notify) still reaches their own peer.
+   */
+  pinReplacedAssociations() {
+    for (const transport of this.resources.newDtlsAssociations) {
+      transport.pinAssociationPath();
+    }
   }
 
   /** `transport` starts a new DTLS association at the commit. */

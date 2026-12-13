@@ -420,8 +420,10 @@ export class SctpTransportManager {
   /**
    * @internal The DTLS association under SCTP was replaced
    * (`RTCDtlsTransport.beginNewAssociation`, RFC 8842 section 3.1): the SCTP
-   * association ends with it. Its announced channels close; the ABORT is not
-   * sent (the old DTLS socket is gone, and the new peer must not receive it).
+   * association ends with it. Its announced channels close, and the ABORT
+   * goes to the old peer: the caller runs this before `beginNewAssociation`
+   * and after `retireAssociationPath`, so the old socket still carries it,
+   * over the pair pinned before the ICE change (the new peer never sees it).
    * Channels whose DCEP OPEN was not sent stay and take stream IDs of the
    * new DTLS role. A new association starts with the new remote port and
    * maximum message size (`setRemoteSCTP`) once DTLS connects

@@ -9,7 +9,11 @@ import {
   connectionDatagramEvent,
   type IceDatagramContext,
 } from "../../../ice/src/internal/datagram";
-import { getConnectionSpedRuntime } from "../../../ice/src/internal/sped-bind";
+import {
+  getConnectionSpedRuntime,
+  prepareConnectionSped,
+  setConnectionSpedRuntime,
+} from "../../../ice/src/internal/sped-bind";
 import { SCTPSendPermissionRevokedError } from "../../../sctp/src";
 import { EventTarget as DomEventTarget, notifySafely } from "../helper";
 import { Event } from "../imports/common";
@@ -300,7 +304,11 @@ export class RTCDtlsTransport implements DtlsTransportStats {
    */
   private associationNumber = 0;
   /** The direct (non-SPED) ICE carrier of the current DTLS socket. */
-  private directCarrier?: { close(): Promise<void> };
+  private directCarrier?: {
+    close(): Promise<void>;
+    pin(): void;
+    retire(): void;
+  };
   /** Rejects the socket start of the current association once it is replaced. */
   private abandonSocketStart?: () => void;
   /** A new association waits for start() to run its handshake. */
@@ -501,43 +509,88 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
+   * @internal The association may be replaced (RFC 8842 section 3.1) and the
+   * remote ICE generation is about to change, which clears the selected
+   * pair: remember the pair now. The records the replaced association still
+   * sends (SCTP ABORT, close_notify, see {@link beginNewAssociation}) reach
+   * its peer over it. Changes nothing else.
+   */
+  pinAssociationPath() {
+    this.directCarrier?.pin();
+    this.spedTransport?.pin();
+  }
+
+  /**
+   * @internal The commit replaces the association: nothing is received on it
+   * any more, and the records it still sends (the SCTP ABORT that
+   * `SctpTransportManager.resetForNewDtlsAssociation` has it carry, then
+   * close_notify) go over the pair {@link pinAssociationPath} pinned.
+   */
+  retireAssociationPath() {
+    this.directCarrier?.retire();
+    this.spedTransport?.retire();
+  }
+
+  /**
    * @internal Start a new DTLS association on the same transport (RFC 8842
    * section 3.1: an offer / answer changed the fingerprints together with
    * the remote ICE credentials, e.g. a handover to another peer). The
    * description's commit calls it; the ICE transport keeps running.
    *
    * - The current attempt and the socket of the replaced association are
-   *   dropped synchronously: its carrier is detached from ICE first, so
-   *   nothing of it (no close_notify) reaches the new peer, and none of its
-   *   continuations (handshake, socket events, a start() awaiting it) can
-   *   mark this transport authenticated or connected again.
+   *   dropped synchronously: none of its continuations (handshake, socket
+   *   events, a start() awaiting it) can mark this transport authenticated
+   *   or connected again. The old socket says goodbye (close_notify) to its
+   *   own peer over the path {@link pinAssociationPath} pinned, then its
+   *   carrier closes: nothing of it reaches the new peer, and nothing of the
+   *   new peer reaches it. The SCTP ABORT is sent before this call
+   *   (`SctpTransportManager.resetForNewDtlsAssociation`), while the socket
+   *   still carries it.
    * - SRTP keys, peer authentication and every record held before
    *   authentication are dropped; the next handshake derives new keys.
    * - `parameters` are the new remote fingerprints / role; the state
    *   becomes `connecting` (statechange) and {@link start} runs the new
    *   handshake, verified against them as any first handshake is.
    *
-   * SPED transports keep one association per ICE session and do not support
-   * it (`DescriptionValidation` rejects the description before).
+   * A SPED transport aborts the session of the old association and runs a
+   * new SPED handshake for the new one (the runtime is attached per
+   * association).
    * @see tests/issue/927.test.ts
    */
   beginNewAssociation(parameters: RTCDtlsParameters) {
     if (this.isTerminated()) return;
-    if (this.sped) {
-      throw new Error("a new DTLS association is not supported with SPED");
-    }
     this.associationNumber++;
     this.attempts.invalidate();
     const socket = this.dtls;
     const carrier = this.directCarrier;
+    const spedTransport = this.spedTransport;
     const abandon = this.abandonSocketStart;
+    this.retireAssociationPath();
     this.dtls = undefined;
     this.directCarrier = undefined;
+    this.spedTransport = undefined;
     this.abandonSocketStart = undefined;
-    void carrier?.close().catch((error) => log("carrier close failed", error));
-    void socket
-      ?.close()
-      .catch((error) => log("replaced association close failed", error));
+    if (this.sped) this.replaceSpedSession();
+    void (async () => {
+      try {
+        // close_notify to the old peer over its pinned pair (RFC 5246
+        // section 7.2.1), as stop() does; nothing when it already ended.
+        if (socket && !socket.terminated) {
+          await socket.sendAlert(AlertLevel.warning, AlertDesc.CloseNotify, {
+            timeoutMs: DTLS_ALERT_SEND_TIMEOUT_MS,
+          });
+        }
+        await socket?.close();
+      } catch (error) {
+        log("replaced association close failed", error);
+      }
+      await carrier
+        ?.close()
+        .catch((error) => log("carrier close failed", error));
+      await spedTransport
+        ?.close()
+        .catch((error) => log("SPED transport close failed", error));
+    })();
     // A start() still waiting for the replaced handshake returns; its
     // caller sees that the association it waited for was replaced.
     abandon?.();
@@ -1176,21 +1229,25 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     const rtcError =
       error instanceof RTCError
         ? error
-        : error instanceof DtlsAlertError &&
-            error.source === "local" &&
-            error.reason instanceof FingerprintMismatchError
-          ? certificateVerificationError(error.reason)
-          : error instanceof DtlsAlertError
-            ? new RTCError(
-                {
-                  errorDetail: "dtls-failure",
-                  ...(error.source === "remote"
-                    ? { receivedAlert: error.description }
-                    : { sentAlert: error.description }),
-                },
-                error.message,
-              )
-            : new RTCError({ errorDetail: "dtls-failure" }, String(error));
+        : // The verifier rejected the peer's certificate (a DTLS 1.3 engine
+          // may report it as a plain error, not as its local alert).
+          this.lastError instanceof FingerprintMismatchError
+          ? certificateVerificationError(this.lastError)
+          : error instanceof DtlsAlertError &&
+              error.source === "local" &&
+              error.reason instanceof FingerprintMismatchError
+            ? certificateVerificationError(error.reason)
+            : error instanceof DtlsAlertError
+              ? new RTCError(
+                  {
+                    errorDetail: "dtls-failure",
+                    ...(error.source === "remote"
+                      ? { receivedAlert: error.description }
+                      : { sentAlert: error.description }),
+                  },
+                  error.message,
+                )
+              : new RTCError({ errorDetail: "dtls-failure" }, String(error));
     const event: RTCDtlsTransportErrorEvent = {
       type: "error",
       error: rtcError,
@@ -1206,6 +1263,18 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private abortSpedSession() {
     const ice = this.iceTransport.connection as Connection;
     getConnectionSpedRuntime(ice)?.abort();
+  }
+
+  /**
+   * A new association replaced the SPED one: end the session of the old
+   * runtime and advertise SPED again until the next handshake attaches a
+   * new runtime.
+   */
+  private replaceSpedSession() {
+    const ice = this.iceTransport.connection as Connection;
+    this.abortSpedSession();
+    setConnectionSpedRuntime(ice, undefined);
+    prepareConnectionSped(ice);
   }
 
   /** Drop every application / media record held for authentication, for good. */
@@ -1239,11 +1308,23 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     return generation === current.iceGeneration;
   }
 
+  /**
+   * The certificate the association authenticated against the fingerprints
+   * of the description; a mismatch is a {@link FingerprintMismatchError}
+   * (`fingerprint-failure`), as in the verifier of the handshake.
+   */
   private verifyRemoteCertificateFingerprint() {
-    verifyRemoteCertificateFingerprint(
-      this.remoteParameters?.fingerprints,
-      this.dtls?.remoteCertificate,
-    );
+    try {
+      verifyRemoteCertificateFingerprint(
+        this.remoteParameters?.fingerprints,
+        this.dtls?.remoteCertificate,
+      );
+    } catch (error) {
+      throw error instanceof Error &&
+        error.message === "remote certificate fingerprint mismatch"
+        ? new FingerprintMismatchError()
+        : error;
+    }
   }
 
   updateSrtpSession() {
