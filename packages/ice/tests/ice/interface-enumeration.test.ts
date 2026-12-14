@@ -162,28 +162,73 @@ describe("Connection.gatherCandidates when os.networkInterfaces() throws", () =>
     expect(reasonsOf(errors)).toEqual([interfaceEnumerationFailed]);
   });
 
-  test("a STUN server still gives a server-reflexive candidate", async () => {
+  test.each([
+    { portRange: undefined },
+    { portRange: [45436, 45436] as [number, number] },
+  ])(
+    "a STUN server still gives a server-reflexive candidate without host sockets (portRange $portRange)",
+    async ({ portRange }) => {
+      const stun = await createFixedMappingStunServer("127.0.0.1", [
+        "203.0.113.5",
+        40000,
+      ]);
+      cleanups.push(stun.close);
+      const { connection, errors } = createAgent({
+        portRange,
+        stunServers: [stun.address],
+      });
+
+      // Act: STUN ありで収集する。
+      await connection.gatherCandidates();
+      await connection.waitForLocalCandidatesEnd();
+
+      // Assert: srflx が得られる部分成功で、no-candidates は出ない。
+      expect(
+        connection.localCandidates
+          .filter(({ type }) => type === "srflx")
+          .map(({ host, port }) => [host, port]),
+      ).toEqual([["203.0.113.5", 40000]]);
+      expect(reasonsOf(errors)).toEqual([interfaceEnumerationFailed]);
+      expect(connection.localCandidatesEnd).toBe(true);
+    },
+  );
+
+  test("host sockets leave room for every transport in a small fixed port range", async () => {
     const stun = await createFixedMappingStunServer("127.0.0.1", [
       "203.0.113.5",
       40000,
     ]);
     cleanups.push(stun.close);
-    const { connection, errors } = createAgent({
-      stunServers: [stun.address],
-    });
+    const agents = Array.from(
+      { length: 3 },
+      () =>
+        createAgent({
+          additionalHostAddresses: ["192.0.2.10", "192.0.2.11"],
+          portRange: [45430, 45435],
+          stunServers: [stun.address],
+        }).connection,
+    );
 
-    // Act: STUN ありで収集する。
-    await connection.gatherCandidates();
-    await connection.waitForLocalCandidatesEnd();
+    // Act: 先に収集したエージェントのソケットを保持したまま、同じ範囲で順に収集する。
+    for (const agent of agents) {
+      await agent.gatherCandidates();
+      await agent.waitForLocalCandidatesEnd();
+    }
 
-    // Assert: srflx が得られる部分成功で、no-candidates は出ない。
+    // Assert: 3 トランスポートすべてにホスト候補と STUN 由来の候補が残る。
     expect(
-      connection.localCandidates
-        .filter(({ type }) => type === "srflx")
-        .map(({ host, port }) => [host, port]),
-    ).toEqual([["203.0.113.5", 40000]]);
-    expect(reasonsOf(errors)).toEqual([interfaceEnumerationFailed]);
-    expect(connection.localCandidatesEnd).toBe(true);
+      agents.map((agent) =>
+        agent.localCandidates
+          .filter(({ type }) => type === "host")
+          .map(({ host }) => host)
+          .sort(),
+      ),
+    ).toEqual(Array.from({ length: 3 }, () => ["192.0.2.10", "192.0.2.11"]));
+    expect(
+      agents.every((agent) =>
+        agent.localCandidates.some(({ type }) => type === "srflx"),
+      ),
+    ).toBe(true);
   });
 
   test("a TURN server still gives a relay candidate", async () => {
