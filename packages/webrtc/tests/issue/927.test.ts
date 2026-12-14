@@ -20,6 +20,8 @@ import {
   handover,
   handoverConfig,
   openChannelFromNewPeer,
+  prepareNewPeerMedia,
+  rawMediaSenderOf,
   recordStates,
   remoteCertificateFingerprints,
   remoteCertificateOf,
@@ -345,6 +347,63 @@ describeCases(
         expect(transport.state).toBe("connected");
         await c.data(channels.bChannel, channels.aChannel);
         await c.data(channels.aChannel, channels.bChannel);
+      },
+    );
+
+    negotiationCase(
+      "after a handover, media the old peer still sends on the previous selected pair does not reach the new association",
+      { ref: "origin: issue 927" },
+      async (c) => {
+        // Arrange: a と old を接続し、old の selected pair から送る手段を用意する。
+        const peers = await c.given(createHandoverPeers());
+        const { a, b, aTransceiver } = peers;
+        const sendFromOld = rawMediaSenderOf(peers.old);
+        const [transport] = dtlsTransportsOf(a);
+        const connection = transport.iceTransport.connection;
+
+        // Act: a から b へ handover する。候補は互いに渡さないので、新しい pair は
+        // まだ検査されず、ICE は旧 selected pair (old の経路) を保持している。
+        await c.setLocal(a, await a.createOffer());
+        await c.setRemote(b, {
+          type: "offer",
+          sdp: withoutAllCandidates(a.localDescription!.sdp),
+        });
+        const { bTransceiver, bAudio } = await prepareNewPeerMedia(b);
+        const answer = await b.createAnswer();
+        await c.setRemote(a, {
+          type: "answer",
+          sdp: withoutAllCandidates(answer.sdp),
+        });
+        await c.setLocal(b, answer);
+        expect(transport.state).toBe("connecting");
+        expect(connection.nominated).toBeUndefined();
+        const bytesBefore = transport.bytesReceived;
+
+        // Act: old が旧 selected pair で media を送り続ける。
+        for (let sequence = 0; sequence < 5; sequence++) {
+          await sendFromOld(sequence);
+        }
+        await c.sleep(200);
+
+        // Assert: old の media は新しい association に受信されない (計上も
+        // 認証前 buffer への保持もない)。
+        expect(transport.bytesReceived).toBe(bytesBefore);
+
+        // Act: 候補を交換して b との新しい association を接続する。
+        for (const candidate of allCandidatesOf(b.localDescription!.sdp)) {
+          await c.addCandidate(a, candidate);
+        }
+        for (const candidate of allCandidatesOf(a.localDescription!.sdp)) {
+          await c.addCandidate(b, candidate);
+        }
+        await waitForConnected(a);
+
+        // Assert: b の RTP は新しい SRTP 鍵で a に届く。
+        await sendAndExpectRtp(
+          bAudio,
+          await trackReceiving(aTransceiver, bTransceiver),
+          "927-rtp-after-old-media",
+        );
       },
     );
 

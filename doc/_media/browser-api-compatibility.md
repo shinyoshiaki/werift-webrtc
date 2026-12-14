@@ -65,7 +65,8 @@ against the association the transport runs now
   ICE restart with the same fingerprints does: until a pair of the new ICE
   generation is checked, the DTLS the new peer still sends on the previously
   selected pair is accepted. The pair the old peer was selected on is not
-  accepted for the new association.
+  accepted for the new association, neither its DTLS nor its media (RTP /
+  RTCP the old peer still sends there is dropped, not counted or buffered).
 - werift neither sends nor reads `a=tls-id`. A handover to a peer that uses
   the same certificate, such as another werift `RTCPeerConnection` in the
   same process with `certificateScope: "process"`, cannot be told from an

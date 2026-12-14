@@ -28,9 +28,9 @@ import { getSdpFingerprints } from "../fixture";
 import type { NegotiationCase } from "../negotiation/harness/negotiationCase";
 import {
   exemptFromContinuation,
+  sdpCandidates,
   waitForChannelState,
   waitUntil,
-  sdpCandidates,
   withoutCandidates,
 } from "../negotiation/harness/negotiationTransactionUtils";
 
@@ -356,3 +356,22 @@ export const withoutAllCandidates = (sdp: string) =>
 /** Every candidate `sdp` advertises, as addIceCandidate input. */
 export const allCandidatesOf = (sdp: string) =>
   midsOf(sdp).flatMap((mid) => sdpCandidates(sdp, mid));
+
+/**
+ * Sends an RTP-shaped datagram (not SRTP-protected) from `pc` over the pair
+ * its ICE selected now, below DTLS / SRTP: what the old peer's media looks
+ * like to the transport that receives it. Returns a sender that keeps
+ * using that pair after `pc`'s own DTLS transport closed.
+ */
+export function rawMediaSenderOf(pc: RTCPeerConnection) {
+  const pair = dtlsTransportsOf(pc)[0].iceTransport.connection.nominated;
+  if (!pair) throw new Error("no selected pair");
+  return async (sequence: number) => {
+    const packet = Buffer.alloc(12 + 20);
+    packet[0] = 0x80;
+    packet[1] = 111;
+    packet.writeUInt16BE(sequence, 2);
+    packet.writeUInt32BE(0x927, 8);
+    await pair.protocol.sendData(packet, pair.remoteAddr);
+  };
+}

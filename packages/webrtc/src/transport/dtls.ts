@@ -313,6 +313,15 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private abandonSocketStart?: () => void;
   /** A new association waits for start() to run its handshake. */
   private newAssociationAwaitingStart = false;
+  /**
+   * The previous selected pair ICE retains (RFC 8445 section 9) is the path
+   * of the association {@link beginNewAssociation} replaced, i.e. of the old
+   * peer: its media must not reach the new association. ICE forgets that
+   * pair once an authenticated pair carries data; a pair a later ICE
+   * restart retains is then the current association's own.
+   * @see tests/issue/927.test.ts
+   */
+  private previousPairOfReplacedAssociation = false;
 
   constructor(
     config: DtlsTransportConfig,
@@ -579,6 +588,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   beginNewAssociation(parameters: RTCDtlsParameters) {
     if (this.isTerminated()) return;
     this.associationNumber++;
+    this.previousPairOfReplacedAssociation = true;
     this.attempts.invalidate();
     const socket = this.dtls;
     const carrier = this.directCarrier;
@@ -1424,10 +1434,16 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.isTerminated()) return;
     this.syncConnectedAttempt();
     const current = this.attempts.current;
+    // 認証済み pair の受信で ICE は保持していた旧 selected pair を忘れる。
+    if (ctx.authenticated) this.previousPairOfReplacedAssociation = false;
     if (ctx.generation !== this.liveIceGeneration) return;
     // ICE restart 後も相手が新 pair へ移るまでは、旧世代の選択 pair の media を
-    // 受け付ける (RFC 8445 §9)。DTLS の認証経路には使わない。
-    if (!ctx.fromPreviousSelectedPair) {
+    // 受け付ける (RFC 8445 §9)。DTLS の認証経路には使わない。ただし新しい
+    // association (RFC 8842 section 3.1) では、それは置き換えた旧 peer の
+    // pair なので受け付けない。
+    if (ctx.fromPreviousSelectedPair) {
+      if (this.previousPairOfReplacedAssociation) return;
+    } else {
       if (!ctx.authenticated || !ctx.pair) return;
       if (ctx.protocol !== ctx.pair.protocol) return;
       const remote = ctx.pair.remoteAddr;
