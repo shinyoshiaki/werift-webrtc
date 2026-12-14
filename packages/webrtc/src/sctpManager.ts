@@ -100,7 +100,9 @@ export class SctpTransportManager {
 
   constructor({
     dataChannelBinaryType = () => "nodebuffer",
-  }: { dataChannelBinaryType?: () => RTCDataChannelBinaryType } = {}) {
+  }: {
+    dataChannelBinaryType?: () => RTCDataChannelBinaryType;
+  } = {}) {
     this.dataChannelBinaryType = dataChannelBinaryType;
   }
 
