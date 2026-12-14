@@ -27,7 +27,9 @@ export const monotonicNow = () => performance.now();
  * OpenSSL) repeats a ClientHello record number and never gives evidence. The
  * evidence decides only when to promote: the promoted ClientHello keeps the
  * cookie in use (from the HelloVerifyRequest that parked the engine, or a
- * re-challenge `Flight3` followed), never the evidence's cookie, and nothing
+ * re-challenge `Flight3` followed), never the evidence's cookie (a forged
+ * HelloVerifyRequest that parked the engine before the strict server's own
+ * one still fixes a wrong cookie, which pion/dtls rejects), and nothing
  * of a HelloVerifyRequest is kept, so the state does not grow with the
  * HelloVerifyRequests a forger sends (only with the client's own CH-A
  * retransmissions). The promotion waits

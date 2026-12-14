@@ -34,6 +34,11 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/dualCookiePromotion/dualCookiePromotionProperty.test.ts",
       prefix: "WERIFT_DTLS_DUAL_COOKIE_PROMOTION",
     },
+    strictServerPromotion: {
+      file: "tests/pbt/strictServerPromotion/strictServerPromotionProperty.test.ts",
+      prefix: "WERIFT_DTLS_STRICT_SERVER_PROMOTION",
+      seeds: 30,
+    },
     keyShare: {
       file: "tests/pbt/keyShare/keyShareProperty.test.ts",
       prefix: "WERIFT_DTLS_KEY_SHARE",

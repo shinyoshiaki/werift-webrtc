@@ -61,7 +61,7 @@ describe(
         // park させた偽 HelloVerifyRequest の時刻が往復の測定値になり、
         // そのとき cookie 付き ClientHello（65536 番）を送る
         now = parkedAt;
-        const promotion = new DualCookieMessageSeqPromotion<number>(
+        const promotion = new DualCookieMessageSeqPromotion(
           parkedAt,
           () => now,
         );
@@ -83,7 +83,7 @@ describe(
           now = event.at;
           if (
             event.record !== undefined &&
-            promotion.noteHelloVerifyRequest(event.record, sent, event.record)
+            promotion.noteHelloVerifyRequest(event.record, sent)
           ) {
             firstEvidenceAt ??= now;
           }

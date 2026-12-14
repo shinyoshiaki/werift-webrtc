@@ -34,7 +34,7 @@ Instructions for coding agents working in `packages/dtls`.
 | BoringSSL interop in Docker | `npm run test:boringssl:docker` |
 | pion/dtls DTLS 1.2 interop (raw UDP dual-stack client; `WERIFT_PION_DTLS_BIN_DIR` with the built servers) | `npm run test:pion` |
 | pion/dtls interop in Docker (builds the pinned Go servers; host needs Docker only) | `npm run test:pion:docker` |
-| deep property search (DTLS 1.2 handshake under impairment, tampering, HelloVerifyRequest, dual-stack cookie ClientHello promotion against forged HelloVerifyRequests, record packing / numbering, AEAD record protection of every DTLS 1.2 suite; DTLS 1.3 hybrid key exchange handshake under impairment, key_share parser; options in `packages/pbt/README.md`) | `npm run pbt:deep` |
+| deep property search (DTLS 1.2 handshake under impairment, tampering, HelloVerifyRequest, dual-stack cookie ClientHello promotion against forged HelloVerifyRequests (also with a pion/dtls-like server on real time), record packing / numbering, AEAD record protection of every DTLS 1.2 suite; DTLS 1.3 hybrid key exchange handshake under impairment, key_share parser; options in `packages/pbt/README.md`) | `npm run pbt:deep` |
 
 ## Validation
 

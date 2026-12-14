@@ -1470,7 +1470,7 @@ export const initializedDtls12Cipher = (
   return cipher;
 };
 
-/** message_seq and cookie length of every epoch-0 ClientHello record in one datagram. */
+/** message_seq and cookie of every epoch-0 ClientHello record in one datagram. */
 export const clientHellosOf = (datagram: Buffer) =>
   parsePacket(datagram)
     .filter(
@@ -1479,11 +1479,14 @@ export const clientHellosOf = (datagram: Buffer) =>
         p.recordLayerHeader.epoch === 0 &&
         p.fragment[0] === HandshakeType.client_hello_1,
     )
-    .map((p) => ({
-      messageSeq: p.fragment.readUInt16BE(4),
-      cookieLength: ClientHello.deSerialize(p.fragment.subarray(12)).cookie
-        .length,
-    }));
+    .map((p) => {
+      const { cookie } = ClientHello.deSerialize(p.fragment.subarray(12));
+      return {
+        messageSeq: p.fragment.readUInt16BE(4),
+        cookieLength: cookie.length,
+        cookie: cookie.toString("hex"),
+      };
+    });
 
 /** Whether a datagram carries a cookie ClientHello with message_seq other than 1. */
 export const isCookieHelloNotSeq1 = (data: Buffer) =>
@@ -1546,7 +1549,12 @@ export const emulateStrictMessageSeqServer = (
     dropFirstHvrs = 0,
   }: { answerCookieHelloWithHvr?: boolean; dropFirstHvrs?: number } = {},
 ) => {
-  const stats = { hvrsSent: 0, cookieHellosIgnored: 0 };
+  const stats = {
+    hvrsSent: 0,
+    cookieHellosIgnored: 0,
+    /** Hex cookies of the server's HelloVerifyRequests. */
+    cookies: new Set<string>(),
+  };
   let nextRecordNumber = 0;
   let lastHvr: Buffer | undefined;
   /** Renumber the epoch-0 records of a server datagram from the server counter. */
@@ -1578,6 +1586,15 @@ export const emulateStrictMessageSeqServer = (
   pair.serverTransport.impair = (data) => {
     const out = renumber(data);
     if (!carriesHelloVerifyRequest(data)) return [out];
+    for (const p of parsePacket(data)) {
+      if (p.fragment[0] === HandshakeType.hello_verify_request_3) {
+        stats.cookies.add(
+          ServerHelloVerifyRequest.deSerialize(
+            p.fragment.subarray(12),
+          ).cookie.toString("hex"),
+        );
+      }
+    }
     lastHvr = data;
     stats.hvrsSent++;
     return stats.hvrsSent <= dropFirstHvrs ? [] : [out];

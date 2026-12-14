@@ -249,15 +249,16 @@ describe(
  * its HelloVerifyRequests itself, or an off-path forger beside a DTLS 1.3
  * server, 1–4 CH-A copies before park, loss and duplicates:
  * (a) a HelloVerifyRequest is evidence exactly when its record number is
- * none of the client's ClientHello records and not a repeat; an echoing
- * server never gives evidence; (b) the promotion is never ready before
+ * none of the client's ClientHello records (a duplicate is the same
+ * evidence); an echoing server never gives evidence; (b) the promotion is never ready before
  * `DUAL_COOKIE_MESSAGE_SEQ_PROMOTION_DELAY_MS` or two round trips (0–1.2 s
  * measured at park), whichever is longer (a DTLS 1.3 server's ServerHello,
  * or a lenient DTLS 1.2 server's answer to the message_seq 0 cookie
  * ClientHello, wins), and is ready from then on exactly when evidence arrived;
  * (c) it happens at most once and stays latched; (d) a pion/dtls-like server
  * that sent more HelloVerifyRequests than CH-A copies went out before park
- * has given evidence.
+ * has given evidence; (e) the promotion keeps only the record numbers of the
+ * client's own CH-A retransmissions, never anything of a HelloVerifyRequest.
  *
  * Same variables as the property above (`WERIFT_DTLS_HVR_SEEDS`,
  * `WERIFT_DTLS_HVR_SEED`, `WERIFT_DTLS_HVR_STEPS` events per seed).
@@ -293,13 +294,12 @@ describe(
         const parked = new Set<number>();
         // 時計は注入する（cookie 付き ClientHello を送った時刻が 0）
         let now = 0;
-        const promotion = new DualCookieMessageSeqPromotion<number>(
+        const promotion = new DualCookieMessageSeqPromotion(
           roundTripMs,
           () => now,
         );
         promotion.noteCookieClientHelloSent(1);
         const delivered: number[] = [];
-        const seen = new Set<number>();
         const independentRecords = new Set<number>();
         // pion 型の server は park させた HelloVerifyRequest に offset 番を使い、続きは
         // その次から（park 前の CH-A の番号と重なりうる）
@@ -339,15 +339,14 @@ describe(
           if (server === "independent") independentRecords.add(hvr);
 
           const ours = sent.has(hvr) || parked.has(hvr);
-          const expectEvidence = promotions === 0 && !seen.has(hvr) && !ours;
-          if (promotions === 0) seen.add(hvr);
+          const expectEvidence = promotions === 0 && !ours;
           const at = `${context} step=${step} now=${now} ${event} record=${hvr}`;
-          const isEvidence = promotion.noteHelloVerifyRequest(hvr, sent, hvr);
+          const isEvidence = promotion.noteHelloVerifyRequest(hvr, sent);
           covered.add(
             `${server}/${event}/${isEvidence ? "evidence" : ours ? "echo" : "ignored"}`,
           );
 
-          // Assert: (a) 自分の ClientHello の番号でも重複でもないときだけ証拠になる
+          // Assert: (a) 自分の ClientHello の番号でないときだけ証拠になる（重複は同じ証拠）
           expect(isEvidence, at).toBe(expectEvidence);
           if (server === "echo") expect(isEvidence, at).toBe(false);
           evidence ||= isEvidence;
@@ -363,6 +362,8 @@ describe(
             promotions++;
             covered.add(`${server}/promoted`);
           }
+          // Assert: (e) 保持する番号は自分の CH-A 再送の分だけで、HelloVerifyRequest では増えない
+          expect(promotion.retainedRecordCount, at).toBe(parked.size);
           // Assert: (c) 昇格は 1 回だけで、戻らない
           expect(promotions, at).toBeLessThanOrEqual(1);
           expect(promotion.promoted, at).toBe(promotions === 1);
@@ -380,7 +381,7 @@ describe(
           independentRecords.size > preParkCopies
         ) {
           expect(
-            promotion.evidence !== undefined || promotions === 1,
+            promotion.evidenceRecordSequence !== undefined || promotions === 1,
             context,
           ).toBe(true);
         }

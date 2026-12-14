@@ -1400,6 +1400,10 @@ export class DtlsClient extends DtlsSocket {
    * sending HelloVerifyRequests makes the client send message_seq 1, which
    * BoringSSL aborts on; before this promotion the CH-A retransmissions
    * recovered there.
+   * The promotion resends the cookie ClientHello in use with its cookie
+   * unchanged (`Flight3.resendWithMessageSeq`): a HelloVerifyRequest only
+   * tells when, and none of it is kept, so forged ones neither replace the
+   * cookie nor grow the state.
    * @see tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path a dual-stack client promotes the cookie ClientHello to message_seq 1 once for a server that answers only CH-A with non-echoing HelloVerifyRequests (a message_seq 0 cookie ClientHello: $name)"
    * @see tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path a server that echoes the ClientHello record numbers never gets a message_seq 1 cookie ClientHello"
    * @see tests/e2e/self13_dual_hvr_resume.test.ts "e2e/dual: forged non-echoing HelloVerifyRequests that keep arriving before the werift DTLS 1.3 server's ServerHello do not promote the cookie ClientHello"

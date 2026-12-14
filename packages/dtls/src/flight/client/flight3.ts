@@ -84,7 +84,7 @@ export class Flight3 extends Flight {
    * HelloVerifyRequest that gave the evidence, so a forged one cannot replace
    * it.
    * @see tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path a dual-stack client promotes the cookie ClientHello to message_seq 1 once for a server that answers only CH-A with non-echoing HelloVerifyRequests (a message_seq 0 cookie ClientHello: $name)"
-   * @see tests/pbt/dualCookiePromotion/strictServerPromotionProperty.test.ts "dual-stack client and a pion/dtls-like server under forged HelloVerifyRequests with any cookie (property)"
+   * @see tests/pbt/strictServerPromotion/strictServerPromotionProperty.test.ts "dual-stack client and a pion/dtls-like server under forged HelloVerifyRequests with any cookie (property)"
    */
   async resendWithMessageSeq(messageSeq: number) {
     if (this.dtls.flight > 3) return;
