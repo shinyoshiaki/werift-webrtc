@@ -67,6 +67,26 @@ export class SrtpAccess {
     return this.sessions;
   }
 
+  /**
+   * Derive the sessions again from the association `dtls` switched to (a
+   * DTLS 1.2 peer restart or a completed local renegotiation): new keys, a
+   * fresh rollover counter and replay window. No-op before the first
+   * {@link installKeys}. The permissions are kept; a failure revokes them.
+   */
+  reinstallKeys(
+    dtls: DtlsSocket,
+  ): { srtp: SrtpSession; srtcp: SrtcpSession } | undefined {
+    if (!this.sessions) return undefined;
+    try {
+      this.sessions = createSrtpSessions(dtls);
+    } catch (error) {
+      log("re-keying SRTP failed", error);
+      this.revoke();
+      throw error;
+    }
+    return this.sessions;
+  }
+
   /** Re-derive both permissions from key availability and the auth state. */
   update({
     peerAuthenticated,
