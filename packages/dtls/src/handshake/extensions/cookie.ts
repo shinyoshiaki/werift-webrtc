@@ -163,6 +163,22 @@ export function clientHelloBodyForDtls12Cookie(
 }
 
 /**
+ * A DTLS 1.2 ClientHello body (handshake header excluded) with its cookie
+ * emptied and its `random` zeroed: the bytes the first ClientHello and the
+ * cookie-bearing one share (RFC 6347 §4.2.1; some clients send a new random
+ * with the cookie). An external HelloVerifyRequest listener can bind its
+ * cookie to them when it mints the cookie and compare them when
+ * `Options.verifyHelloVerifyCookie` checks it. werift's own cookie
+ * binds the same normalization. Throws when `clientHello` does not parse.
+ * @see tests/e2e/self12_external_cookie_verifier.test.ts "normalizeDtls12ClientHelloForCookie maps the first and the cookie-bearing ClientHello to the same bytes"
+ */
+export function normalizeDtls12ClientHelloForCookie(
+  clientHello: Buffer,
+): Buffer {
+  return clientHelloBodyForDtls12Cookie(clientHello);
+}
+
+/**
  * Upper bound of a DTLS 1.2 HelloVerifyRequest cookie werift sends.
  *
  * RFC 6347 §4.2.1 widened `HelloVerifyRequest.cookie` to `<0..2^8-1>`, but

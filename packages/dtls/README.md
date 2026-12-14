@@ -213,6 +213,70 @@ server.onError.subscribe((error) => {
 - After close_notify or a fatal alert (sent or received) or `close()`, `send()` resolves without sending anything (it does not reject), no handshake record is sent (no retransmission, no flight resent because the peer repeated its own) and the handshake does not complete.
 - After a received close_notify, a fatal alert (sent or received) or `close()`, received records are no longer processed. After this side sent close_notify with `sendAlert()` alone, records are still received, so the peer's close_notify reply fires `onClose`.
 
+## External HelloVerifyRequest listener (DTLS 1.2, `verifyHelloVerifyCookie`)
+
+A server that multiplexes many DTLS 1.2 clients on one UDP socket can answer ClientHellos with its own stateless HelloVerifyRequest (RFC 6347 §4.2.1) and create a `DtlsServer` for a source only once its cookie verified. `verifyHelloVerifyCookie` makes that `DtlsServer` accept the listener's cookies: setting it selects the external mode, in which the server never sends a HelloVerifyRequest and neither mints nor verifies a cookie of its own. It is address validation only; certificates (`verifyRemoteCertificate`, `werift`'s fingerprint check) are verified as without it.
+
+```ts
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import {
+  type Dtls12HelloVerifyCookieContext,
+  DtlsServer,
+  normalizeDtls12ClientHelloForCookie,
+} from "werift-dtls";
+
+// issuedAt(4) || HMAC(secret, issuedAt || peerKey || 0x00 || H(normalized ClientHello))[0:28]
+// = 32 bytes (NSS / Firefox rejects a HelloVerifyRequest cookie over 32 bytes).
+const mac = (secret: Buffer, issuedAt: Buffer, peerKey: string, clientHello: Buffer) =>
+  createHmac("sha256", secret)
+    .update(issuedAt)
+    .update(peerKey)
+    .update(Buffer.from([0]))
+    .update(createHash("sha256").update(normalizeDtls12ClientHelloForCookie(clientHello)).digest())
+    .digest()
+    .subarray(0, 28);
+
+// Listener: cookie of the HelloVerifyRequest answering a ClientHello without a cookie
+// (peerKey "ip:port" of its source, clientHello its body after the 12-byte handshake header).
+const mintCookie = (secret: Buffer, peerKey: string, clientHello: Buffer) => {
+  const issuedAt = Buffer.alloc(4);
+  issuedAt.writeUInt32BE(Math.floor(Date.now() / 1000));
+  return Buffer.concat([issuedAt, mac(secret, issuedAt, peerKey, clientHello)]);
+};
+
+// Listener (before creating a DtlsServer) and DtlsServer: the same check.
+const verifyCookie = (secret: Buffer) => (cookie: Buffer, { peerKey, clientHello }: Dtls12HelloVerifyCookieContext) => {
+  if (cookie.length !== 32) return false;
+  const issuedAt = cookie.subarray(0, 4);
+  let expected: Buffer;
+  try {
+    expected = mac(secret, issuedAt, peerKey, clientHello);
+  } catch {
+    return false; // not a ClientHello
+  }
+  const age = Math.floor(Date.now() / 1000) - issuedAt.readUInt32BE(0);
+  return timingSafeEqual(cookie.subarray(4), expected) && age >= -5 && age <= 60;
+};
+
+// For the first ClientHello with a cookie the listener verified from [address, port]:
+const server = new DtlsServer({ transport, cert, key, verifyHelloVerifyCookie: verifyCookie(secret) });
+transport.onData(datagram, [address, port]); // the cookie-bearing ClientHello datagram, then every later one
+```
+
+`transport` is a per-source `Transport` of the listener: `send(data, addr)` sends from the listener socket to that source, and the listener calls its `onData` with every datagram from the source. A complete listener (record / handshake parsing, the HelloVerifyRequest echoing the ClientHello's `message_seq` and record number, routing) is `tests/e2e/externalHvrListener.ts`.
+
+The contract (JSDoc of `Options.verifyHelloVerifyCookie`):
+
+- **Address binding**: bind the cookie to `context.peerKey` (`"ip:port"` of the ClientHello source; the constant `"authenticated-single-peer"` with that `peerIdentityMode`) or `context.remoteAddress`, and reject a cookie issued to another source.
+- **ClientHello binding**: the cookie-bearing ClientHello repeats the first one except the cookie and possibly `random` (RFC 6347 §4.2.1). Mint and verify over the same normalization: `normalizeDtls12ClientHelloForCookie(body)` empties the cookie and zeroes `random`, as werift's own cookie does. `context.clientHello` is the body as received (a copy, reassembled when fragmented).
+- **Expiry and keys**: the verifier checks an issue time of its own, allowing for the delay between the HelloVerifyRequest and the moment the listener hands the ClientHello over; keep accepting the previous key for a while after rotating it.
+- **Return value**: called synchronously; only `true` accepts. `false`, a throw, a Promise (an `async` function; its rejection is caught) or another truthy value rejects.
+- **Once per association**: the verifier is called for the first ClientHello with a cookie, until it returns `true`. A retransmission of the accepted ClientHello (same `peerKey`, cookie and bytes, e.g. after the server's Flight4 was lost) resends the cached Flight4 (same server random and ECDHE key) without calling it again, so a single-use or short-lived cookie does not stop the handshake. Any other ClientHello after that is dropped without calling it.
+- **What the server does not do**: send a HelloVerifyRequest (a ClientHello without a cookie is dropped); commit, pin or answer a rejected ClientHello; close itself because of one (a forged ClientHello cannot end the server waiting for the genuine one). Dropping a server whose client never completes (a timeout) is up to the application.
+- **Record numbers**: the cookie-bearing ClientHello's record number is kept; the server's epoch-0 records continue after it.
+- **Peer restart** (`acceptPeerRestart`): a ClientHello without a cookie from the connected source is dropped, so the listener answers every ClientHello without a cookie itself, also from a source that has a server; one with a cookie is passed to the verifier once per restart.
+- **Versions**: with `protocolVersions: [DtlsVersion.V1_3]` the constructor throws (a `DtlsClient` only validates the option). A dual-stack server (`[V1_3, V1_2]`) uses the verifier only for a ClientHello that selects DTLS 1.2; one that selects DTLS 1.3 is validated by `addressValidation`. The listener must answer only a DTLS 1.2 ClientHello (no DTLS 1.3 in `supported_versions`) with a HelloVerifyRequest and pass a DTLS 1.3 one to the server as it is.
+
 ## DTLS 1.2 cipher suites
 
 | Suite | Value | Certificate key | Record protection |

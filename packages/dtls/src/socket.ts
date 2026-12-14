@@ -242,6 +242,10 @@ export class DtlsSocket {
       (this.options as DtlsInternalOptions).isX25519MLKEM768Supported,
     );
     assertDtls12CipherSuitesOption(this.options.cipherSuites);
+    assertVerifyHelloVerifyCookieOption(
+      this.options.verifyHelloVerifyCookie,
+      this.protocolVersions,
+    );
     // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "DTLS 1.2 rejects an invalid %s (%s) in the constructor"
     this.maxLegacy12EarlyRecords = resolveMaxEarlyAppDataRecords(
       this.options.maxEarlyAppDataRecords,
@@ -2526,6 +2530,61 @@ export interface Options {
    */
   verifyRemoteCertificate?: (certificate: Buffer) => boolean;
   /**
+   * DTLS 1.2 server only (a `DtlsClient` only validates it): an external
+   * listener answers ClientHellos with its own HelloVerifyRequest (RFC 6347
+   * §4.2.1) and hands only the cookie-bearing ClientHello to this server,
+   * which asks this function whether to accept the cookie. Setting it selects
+   * that mode: the server never sends a HelloVerifyRequest and neither mints
+   * nor verifies a cookie of its own. It is address validation only;
+   * certificates and fingerprints are verified as without it.
+   *
+   * - Called synchronously for a ClientHello with a non-empty cookie, until
+   *   it accepted one (then the association is committed and it is not
+   *   called again). Only `true` accepts; `false`, a throw, a Promise (an
+   *   `async` function; its rejection is caught) or another truthy value
+   *   rejects. `cookie` and `context.clientHello` are copies.
+   * - Bind the cookie to `context.peerKey` (or `context.remoteAddress`): reject
+   *   a cookie the listener issued to another source.
+   * - Bind it to the ClientHello parameters: the cookie-bearing ClientHello
+   *   repeats the first one except the cookie and possibly `random`, so mint
+   *   and verify over the same normalization, e.g.
+   *   `normalizeDtls12ClientHelloForCookie`.
+   * - Expiry and key rotation are the verifier's: check an issue time it put
+   *   in the cookie (allowing for the delay until the listener hands the
+   *   ClientHello over), and accept the previous key for a while after a
+   *   rotation.
+   * - A retransmission of the accepted ClientHello (same `peerKey`, cookie and
+   *   bytes) is answered with the cached server flight without calling it
+   *   again, so a single-use or short-lived cookie does not stop it. Any other
+   *   ClientHello after that is dropped without calling it.
+   * - A ClientHello without a cookie or with a rejected cookie is dropped: no
+   *   HelloVerifyRequest, no association state, no address pin, no server
+   *   flight, and the server is not closed (a forged ClientHello cannot end
+   *   the association waiting for the genuine one). Dropping a server that
+   *   never connects (a timeout) is up to the application.
+   * - Hand the cookie-bearing ClientHello datagram to the server's transport
+   *   as `transport.onData(data, [address, port])`. Its record number is
+   *   kept: the server's epoch-0 records continue after it.
+   * - A peer restart ({@link acceptPeerRestart}) is handled the same way: a
+   *   ClientHello without a cookie after connect is dropped (the listener
+   *   answers it), one with a cookie is passed to this function once per
+   *   restart.
+   *
+   * With `protocolVersions: [V1_3]` the constructor throws. A dual-stack
+   * server (`[V1_3, V1_2]`) applies it only to a ClientHello that selects
+   * DTLS 1.2; one that selects DTLS 1.3 is validated by
+   * {@link addressValidation}. The listener must therefore answer only a
+   * DTLS 1.2 ClientHello (no DTLS 1.3 in `supported_versions`) with a
+   * HelloVerifyRequest, and pass a DTLS 1.3 one to the server as it is.
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "a DtlsClient connects through an external HelloVerifyRequest listener and exchanges application data"
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "a ClientHello the verifier does not accept with true changes nothing (%s)"
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "a CH2 retransmission resends the cached Flight4 without calling a single-use verifier again"
+   */
+  verifyHelloVerifyCookie?: (
+    cookie: Buffer,
+    context: Dtls12HelloVerifyCookieContext,
+  ) => boolean;
+  /**
    * DTLS 1.2 server only: accept a connected peer that starts a new
    * association on the same transport with an epoch-0 ClientHello (a peer
    * restart, RFC 6347 §4.2.8). Default `true`.
@@ -2549,6 +2608,26 @@ export interface Options {
    * take before it is dropped (default 30000). See {@link acceptPeerRestart}.
    */
   peerRestartTimeoutMs?: number;
+}
+
+/**
+ * What {@link Options.verifyHelloVerifyCookie} gets with a cookie.
+ */
+export interface Dtls12HelloVerifyCookieContext {
+  /**
+   * Peer the cookie must be bound to: `"ip:port"` of the ClientHello source,
+   * or `"authenticated-single-peer"` with that
+   * {@link Options.peerIdentityMode} (WebRTC over ICE, where the address
+   * may change between the two ClientHellos).
+   */
+  peerKey: string;
+  /**
+   * The ClientHello body as received (handshake header excluded, reassembled
+   * when fragmented), a copy.
+   */
+  clientHello: Buffer;
+  /** Source of the ClientHello, when the transport reported one. */
+  remoteAddress?: readonly [string, number];
 }
 
 /**
@@ -2623,6 +2702,22 @@ function assertKeyShareGroupsOption(
     namedGroups?.length ? namedGroups : undefined,
     hybridSupported,
   );
+}
+
+/** @see tests/e2e/self12_external_cookie_verifier.test.ts "verifyHelloVerifyCookie is rejected in the constructor when it cannot apply (%s)" */
+function assertVerifyHelloVerifyCookieOption(
+  verify: unknown,
+  protocolVersions: readonly DtlsVersion[],
+): void {
+  if (verify === undefined) return;
+  if (typeof verify !== "function") {
+    throw new TypeError("verifyHelloVerifyCookie: must be a function");
+  }
+  if (!protocolVersions.includes(DtlsVersion.V1_2)) {
+    throw new Error(
+      "verifyHelloVerifyCookie: HelloVerifyRequest cookies are DTLS 1.2 only; add DtlsVersion.V1_2 to protocolVersions",
+    );
+  }
 }
 
 export { DtlsVersion };

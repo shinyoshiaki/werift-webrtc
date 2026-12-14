@@ -30,6 +30,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts",
       prefix: "WERIFT_DTLS_HVR",
     },
+    externalCookie: {
+      file: "tests/pbt/externalCookie/externalCookieProperty.test.ts",
+      prefix: "WERIFT_DTLS_EXTERNAL_COOKIE",
+    },
     keyShare: {
       file: "tests/pbt/keyShare/keyShareProperty.test.ts",
       prefix: "WERIFT_DTLS_KEY_SHARE",

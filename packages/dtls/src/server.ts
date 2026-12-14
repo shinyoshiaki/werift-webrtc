@@ -23,7 +23,10 @@ import { AlertDesc, ContentType } from "./record/const";
 import { FragmentedHandshake } from "./record/message/fragment";
 import type { DtlsPlaintext } from "./record/message/plaintext";
 import { serializePlaintextRecord } from "./record/v1_3/record";
-import type { DtlsInternalOptions } from "./socket";
+import type {
+  Dtls12HelloVerifyCookieContext,
+  DtlsInternalOptions,
+} from "./socket";
 import { DtlsSocket, type Options } from "./socket";
 import {
   DtlsVersion,
@@ -34,6 +37,7 @@ import {
 } from "./version";
 
 const log = debug("werift-dtls : packages/dtls/src/server.ts : log");
+const err = debug("werift-dtls : packages/dtls/src/server.ts : err");
 
 /** Largest peer-restart ClientHello (handshake body) that is reassembled. */
 const PEER_RESTART_CLIENT_HELLO_MAX_LENGTH = 8192;
@@ -425,6 +429,20 @@ export class DtlsServer extends DtlsSocket {
       );
       return;
     }
+    const verifyCookie = this.options.verifyHelloVerifyCookie;
+    if (verifyCookie) {
+      this.handleExternallyVerifiedPeerRestart(
+        verifyCookie,
+        handshake,
+        clientHello,
+        clientRandom,
+        peerKey,
+        packet,
+        peer,
+        meta,
+      );
+      return;
+    }
     const recordSequence = packet.recordLayerHeader.sequenceNumber;
     const hello = (this.peerRestartHello ??= new DtlsContext(
       this.options,
@@ -457,8 +475,67 @@ export class DtlsServer extends DtlsSocket {
     let restart = this.currentPeerRestart();
     if (!restart || !restart.clientRandom.equals(clientRandom)) {
       if (restart) this.discardPeerRestart(restart, "replaced");
-      restart = this.startPeerRestart(clientRandom, hello.cookieSecret);
+      restart = this.startPeerRestart(clientRandom, {
+        legacy12CookieSecret: hello.cookieSecret,
+      });
     }
+    this.forwardToPeerRestart(restart, packet, peer, meta);
+  }
+
+  /**
+   * A peer-restart ClientHello in the external cookie mode
+   * (`Options.verifyHelloVerifyCookie`): one without a cookie is dropped (the
+   * listener answers it), a copy for the pending successor goes to it, and
+   * another one starts a successor only when the verifier accepts its cookie.
+   * The successor accepts exactly that ClientHello, so the verifier is asked
+   * once per restart.
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "a peer restart through the listener asks the verifier once and switches to the new association"
+   */
+  private handleExternallyVerifiedPeerRestart(
+    verify: NonNullable<Options["verifyHelloVerifyCookie"]>,
+    handshake: FragmentedHandshake,
+    clientHello: ClientHello,
+    clientRandom: Buffer,
+    peerKey: string,
+    packet: DtlsPlaintext,
+    peer: Address | undefined,
+    meta: DatagramRxMeta | undefined,
+  ) {
+    if (clientHello.cookie.length === 0) {
+      log(
+        this.dtls.sessionId,
+        "peer restart: drop a ClientHello without a cookie (external cookie mode)",
+      );
+      return;
+    }
+    const pending = this.currentPeerRestart();
+    if (pending?.clientRandom.equals(clientRandom)) {
+      this.forwardToPeerRestart(pending, packet, peer, meta);
+      return;
+    }
+    if (
+      !this.acceptsExternalHelloVerifyCookie(
+        verify,
+        clientHello.cookie,
+        handshake.fragment,
+        peerKey,
+        peer,
+      )
+    ) {
+      return;
+    }
+    // The verifier may have closed this server.
+    if (!this.acceptsPeerRestart()) return;
+    const replaced = this.currentPeerRestart();
+    if (replaced) this.discardPeerRestart(replaced, "replaced");
+    const cookie = Buffer.from(clientHello.cookie);
+    const body = Buffer.from(handshake.fragment);
+    const restart = this.startPeerRestart(clientRandom, {
+      verifyHelloVerifyCookie: (received, context) =>
+        context.peerKey === peerKey &&
+        received.equals(cookie) &&
+        context.clientHello.equals(body),
+    });
     this.forwardToPeerRestart(restart, packet, peer, meta);
   }
 
@@ -550,7 +627,14 @@ export class DtlsServer extends DtlsSocket {
 
   private startPeerRestart(
     clientRandom: Buffer,
-    cookieSecret: Buffer,
+    /**
+     * How the successor accepts the cookie: the parent's restart secret, or
+     * (external cookie mode) a verifier of the ClientHello already accepted.
+     */
+    cookie: Pick<
+      DtlsInternalOptions,
+      "legacy12CookieSecret" | "verifyHelloVerifyCookie"
+    >,
   ): PeerRestart {
     const parentTransport = this.transport;
     const parentSocket = parentTransport.socket as Transport & {
@@ -589,7 +673,8 @@ export class DtlsServer extends DtlsSocket {
       transport,
       peerIdentityMode: this.peerIdentityMode,
       handshakeCarrier: undefined,
-      legacy12CookieSecret: cookieSecret,
+      legacy12CookieSecret: cookie.legacy12CookieSecret,
+      verifyHelloVerifyCookie: cookie.verifyHelloVerifyCookie,
       acceptPeerRestart: false,
     };
     const socket = new DtlsServer(options as Options);
@@ -675,6 +760,220 @@ export class DtlsServer extends DtlsSocket {
     if (this.peerRestart) {
       this.discardPeerRestart(this.peerRestart, "association ended or reset");
     }
+  }
+
+  /**
+   * Commit the cookie-validated ClientHello to the association, pin its
+   * source and send Flight4. `externallyVerified` is the ClientHello
+   * `Options.verifyHelloVerifyCookie` accepted. Returns false when the
+   * handshake handler must stop.
+   */
+  private async commitCookieClientHello(
+    handshake: FragmentedHandshake,
+    clientHello: ClientHello,
+    peerKey: string,
+    replyTo: Address | undefined,
+    recordSequence: number | undefined,
+    isActive: () => boolean,
+    externallyVerified?: DtlsContext["externallyVerifiedClientHello"],
+  ): Promise<boolean> {
+    try {
+      commitClientHelloToAssociation(
+        clientHello,
+        this.dtls,
+        this.cipher,
+        this.srtp,
+      );
+    } catch (e) {
+      log(this.dtls.sessionId, "commit ClientHello after cookie failed", e);
+      // UDP without pin: keep listening (do not DoS the server).
+      // Authenticated-single-peer (ICE): handshake failed with the
+      // only peer — association-fatal.
+      // Test: tests/e2e/self12_peer_auth_signature.test.ts "a cookie-validated ClientHello without a common parameter fails with handshake_failure on an authenticated path"
+      if (this.hasAssociationPeerAuth()) {
+        this.failLegacy12HandshakeVerification(
+          new HandshakeVerificationError(
+            AlertDesc.HandshakeFailure,
+            `ClientHello negotiation failed: ${e instanceof Error ? e.message : String(e)}`,
+          ),
+        );
+      }
+      return false;
+    }
+    this.dtls.clientHelloCommitted = true;
+    this.dtls.cookie = Buffer.from(clientHello.cookie);
+    this.dtls.externallyVerifiedClientHello = externallyVerified;
+    this.associationPeerKey = peerKey;
+    // Continue above the echoed ClientHello number (as OpenSSL), if
+    // it leaves 48-bit room.
+    // Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie ClientHello with the largest record number does not move the server's counters"
+    if (
+      recordSequence !== undefined &&
+      recordSequence < DTLS12_MAX_RECORD_SEQUENCE - 2 ** 32
+    ) {
+      this.dtls.continueRecordSequenceFrom(0, recordSequence + 1);
+    }
+    // Pin even when cookie validation is explicitly disabled: the
+    // selected ClientHello source owns this trusted no-cookie path.
+    this.pinSendPeer(replyTo, "set-if-empty");
+    log(this.dtls.sessionId, "send flight4");
+    await new Flight4(this.transport, this.dtls, this.cipher, this.srtp).exec(
+      handshake,
+      clientHello,
+      this.options.certificateRequest,
+    );
+    // close/fatal during Flight4 must not continue HS
+    return isActive();
+  }
+
+  /**
+   * Ask `Options.verifyHelloVerifyCookie` about a cookie, with copies of the
+   * cookie and the received ClientHello body. Only a synchronous `true`
+   * accepts: a throw, a Promise or any other value rejects (and is logged).
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "a ClientHello the verifier does not accept with true changes nothing (%s)"
+   */
+  private acceptsExternalHelloVerifyCookie(
+    verify: NonNullable<Options["verifyHelloVerifyCookie"]>,
+    cookie: Buffer,
+    clientHelloBody: Buffer,
+    peerKey: string,
+    remoteAddress: Address | undefined,
+  ): boolean {
+    const context: Dtls12HelloVerifyCookieContext = {
+      peerKey,
+      clientHello: Buffer.from(clientHelloBody),
+    };
+    if (remoteAddress) {
+      context.remoteAddress = [remoteAddress[0], remoteAddress[1]];
+    }
+    let result: unknown;
+    try {
+      result = verify(Buffer.from(cookie), context);
+    } catch (error) {
+      err(
+        this.dtls.sessionId,
+        "verifyHelloVerifyCookie threw: ClientHello dropped",
+        error,
+      );
+      return false;
+    }
+    if (result === true) return true;
+    if (
+      result != null &&
+      typeof (result as PromiseLike<unknown>).then === "function"
+    ) {
+      // An async verifier: its rejection must not become unhandled.
+      Promise.resolve(result).catch(() => {});
+      err(
+        this.dtls.sessionId,
+        "verifyHelloVerifyCookie must return a boolean synchronously, not a Promise: ClientHello dropped",
+      );
+      return false;
+    }
+    if (result !== false) {
+      err(
+        this.dtls.sessionId,
+        "verifyHelloVerifyCookie returned a non-boolean value: ClientHello dropped",
+        typeof result,
+      );
+      return false;
+    }
+    log(this.dtls.sessionId, "verifyHelloVerifyCookie rejected the cookie", {
+      peerKey,
+    });
+    return false;
+  }
+
+  /**
+   * A DTLS 1.2 ClientHello in the external cookie mode
+   * (`Options.verifyHelloVerifyCookie`): never a HelloVerifyRequest. Before
+   * the commit, the verifier is asked once about a cookie and only its `true`
+   * commits; after it, only a copy of the committed ClientHello (same peer,
+   * cookie and bytes) resends the cached Flight4, without the verifier.
+   * Everything else is dropped without any state change. Returns false when
+   * the handshake handler must stop.
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "a CH2 retransmission resends the cached Flight4 without calling a single-use verifier again"
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "after the commit another cookie, source or ClientHello is dropped without calling the verifier"
+   */
+  private async handleExternallyVerifiedClientHello(
+    verify: NonNullable<Options["verifyHelloVerifyCookie"]>,
+    handshake: FragmentedHandshake,
+    clientHello: ClientHello,
+    replyTo: Address | undefined,
+    recordSequence: number | undefined,
+    isActive: () => boolean,
+  ): Promise<boolean> {
+    const peerKey = this.cookiePeerKey(replyTo);
+    if (clientHello.cookie.length === 0) {
+      log(
+        this.dtls.sessionId,
+        "external cookie mode: drop a ClientHello without a cookie",
+        { peerKey },
+      );
+      return false;
+    }
+    if (this.dtls.clientHelloCommitted || this.dtls.flight >= 4) {
+      const committed = this.dtls.externallyVerifiedClientHello;
+      if (
+        !committed ||
+        committed.peerKey !== peerKey ||
+        !committed.cookie.equals(clientHello.cookie) ||
+        !committed.clientHello.equals(handshake.fragment)
+      ) {
+        log(
+          this.dtls.sessionId,
+          "external cookie mode: drop another ClientHello after the commit",
+          { peerKey },
+        );
+        return false;
+      }
+      log(
+        this.dtls.sessionId,
+        "duplicate cookie CH2 — Flight4 resend without re-commit",
+      );
+      await new Flight4(this.transport, this.dtls, this.cipher, this.srtp).exec(
+        handshake,
+        clientHello,
+        this.options.certificateRequest,
+      );
+      return isActive();
+    }
+    if (
+      !this.acceptsExternalHelloVerifyCookie(
+        verify,
+        clientHello.cookie,
+        handshake.fragment,
+        peerKey,
+        replyTo,
+      )
+    ) {
+      return false;
+    }
+    // The verifier may have closed this server, or (handing a datagram over
+    // synchronously) committed another ClientHello: re-check before the
+    // commit, with no await in between.
+    if (
+      !isActive() ||
+      this.handshakeStopped ||
+      this.connected ||
+      this.dtls.clientHelloCommitted ||
+      this.dtls.flight >= 4
+    ) {
+      return false;
+    }
+    return this.commitCookieClientHello(
+      handshake,
+      clientHello,
+      peerKey,
+      replyTo,
+      recordSequence,
+      isActive,
+      {
+        peerKey,
+        cookie: Buffer.from(clientHello.cookie),
+        clientHello: Buffer.from(handshake.fragment),
+      },
+    );
   }
 
   private handleHandshakes = async (
@@ -793,6 +1092,25 @@ export class DtlsServer extends DtlsSocket {
               preference: this.protocolVersions,
             });
 
+            // An external listener owns the HelloVerifyRequest: this server
+            // only asks the application's verifier (never re-challenges).
+            const verifyCookie = this.options.verifyHelloVerifyCookie;
+            if (verifyCookie) {
+              if (
+                !(await this.handleExternallyVerifiedClientHello(
+                  verifyCookie,
+                  handshake,
+                  clientHello,
+                  replyTo,
+                  recordSequence,
+                  isActive,
+                ))
+              ) {
+                return;
+              }
+              break;
+            }
+
             if (clientHello.cookie.length === 0) {
               // Late cookie-less CH after commit must not re-enter flight2 / HVR.
               if (this.dtls.clientHelloCommitted || this.dtls.flight >= 4) {
@@ -869,57 +1187,18 @@ export class DtlsServer extends DtlsSocket {
               }
 
               // First cookie-validated CH2: commit CH params then pin and amplify.
-              try {
-                commitClientHelloToAssociation(
+              if (
+                !(await this.commitCookieClientHello(
+                  handshake,
                   clientHello,
-                  this.dtls,
-                  this.cipher,
-                  this.srtp,
-                );
-              } catch (e) {
-                log(
-                  this.dtls.sessionId,
-                  "commit ClientHello after cookie failed",
-                  e,
-                );
-                // UDP without pin: keep listening (do not DoS the server).
-                // Authenticated-single-peer (ICE): handshake failed with the
-                // only peer — association-fatal.
-                // Test: tests/e2e/self12_peer_auth_signature.test.ts "a cookie-validated ClientHello without a common parameter fails with handshake_failure on an authenticated path"
-                if (this.hasAssociationPeerAuth()) {
-                  this.failLegacy12HandshakeVerification(
-                    new HandshakeVerificationError(
-                      AlertDesc.HandshakeFailure,
-                      `ClientHello negotiation failed: ${e instanceof Error ? e.message : String(e)}`,
-                    ),
-                  );
-                }
+                  peerKey,
+                  replyTo,
+                  recordSequence,
+                  isActive,
+                ))
+              ) {
                 return;
               }
-              this.dtls.clientHelloCommitted = true;
-              this.dtls.cookie = Buffer.from(clientHello.cookie);
-              this.associationPeerKey = peerKey;
-              // Continue above the echoed ClientHello number (as OpenSSL), if
-              // it leaves 48-bit room.
-              // Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie ClientHello with the largest record number does not move the server's counters"
-              if (
-                recordSequence !== undefined &&
-                recordSequence < DTLS12_MAX_RECORD_SEQUENCE - 2 ** 32
-              ) {
-                this.dtls.continueRecordSequenceFrom(0, recordSequence + 1);
-              }
-              // Pin even when cookie validation is explicitly disabled: the
-              // selected ClientHello source owns this trusted no-cookie path.
-              this.pinSendPeer(replyTo, "set-if-empty");
-              log(this.dtls.sessionId, "send flight4");
-              await new Flight4(
-                this.transport,
-                this.dtls,
-                this.cipher,
-                this.srtp,
-              ).exec(handshake, clientHello, this.options.certificateRequest);
-              // close/fatal during Flight4 must not continue HS
-              if (!isActive()) return;
             }
           }
           break;
