@@ -1,4 +1,5 @@
 const { spawn } = require("node:child_process");
+const { ensureBrowserHomeEnv } = require("./browser-home");
 const { requestServerStop } = require("./stop");
 const { ensurePlaywrightBrowsersPath } = require("./browsers-path");
 const { ensurePlaywrightChromium } = require("./ensure-browser");
@@ -30,6 +31,7 @@ function waitForExit(child) {
 }
 
 function runDtls() {
+  const env = ensureBrowserHomeEnv({ ...process.env });
   return spawn(
     npmCommand(),
     [
@@ -45,7 +47,7 @@ function runDtls() {
     ],
     {
       cwd: __dirname,
-      env: process.env,
+      env,
       stdio: "inherit",
     },
   );

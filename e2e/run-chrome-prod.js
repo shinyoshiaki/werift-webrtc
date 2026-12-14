@@ -1,4 +1,5 @@
 const { spawn } = require("node:child_process");
+const { ensureBrowserHomeEnv } = require("./browser-home");
 const { ensureBrowsersPathEnv } = require("./ensure-browser");
 const { requestServerStop } = require("./stop");
 
@@ -27,23 +28,14 @@ async function main() {
   // Do not pass "./tests" as a path filter: vitest treats it as a substring
   // match and would also pick up simulations/tests. Discovery is limited via
   // vitest.config.mts include/exclude instead.
+  const env = ensureBrowserHomeEnv({ ...process.env });
+  ensureBrowsersPathEnv(env);
   const child = spawn(
     npmCommand(),
-    [
-      "exec",
-      "--",
-      "vitest",
-      "run",
-      "--browser.headless",
-      "--reporter=dot",
-    ],
+    ["exec", "--", "vitest", "run", "--browser.headless", "--reporter=dot"],
     {
       cwd: __dirname,
-      env: (() => {
-        const env = { ...process.env };
-        ensureBrowsersPathEnv(env);
-        return env;
-      })(),
+      env,
       stdio: "inherit",
     },
   );
