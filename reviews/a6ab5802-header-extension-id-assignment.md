@@ -2,89 +2,194 @@
 ide:
   viewer: review-document
   version: 1
-  title: "header extension ID は設定どおりに保たれ、同じ URI は 1 つの ID になる"
+  title: "header extension ID を設定どおりに保ち、同じ URI には 1 つの ID だけを使う"
   dock: right
-  baseCommit: "83e1b67d61c67882cbc83f043dee962dd2d3867f"
+  baseCommit: "42e0e8d4fb9d1c771b670dd385fc3f4509c3e032"
 ---
-# header extension ID は設定どおりに保たれ、同じ URI は 1 つの ID になる
+# header extension ID を設定どおりに保ち、同じ URI には 1 つの ID だけを使う
 
-Google Meet 参加が失敗した原因のうち、werift 本体の責任だったのは **RTP header extension ID の無条件な振り直し**だけでした。これを直し、RTX・answer の ID 引き継ぎ・変更された offer の拒否は、変更せず回帰テストで固定しました。下流 PR #1472 の 4 項目のうち、RTX の設定漏れ（1）、ページが書き換えた description（3）、`enumerateDevices`（4）は下流側の事情で、werift は変えていません。
+## 概要
 
-## 何が起きていたか
+werift 経由の Google Meet 参加が `EndCause = 16` で切れた件のうち、werift 本体の不具合は **RTP header extension ID の振り直し**だけでした。
+以前は、構成のたびに audio と video の extension を 1, 2, 3, … と通し番号で振り直していました。そのため、明示した `id` が捨てられ、同じ URI でも m-line ごとに別の ID になっていました。
+修正後は、明示した ID を保持し、ID のない extension には URI ごとに 1 つの ID を割り当てます（Chrome と同じ規則）。使えない明示 ID は `TypeError` で拒否します。
 
-`mergePeerConfiguration` は、コンストラクタと `setConfiguration` のたびに、audio と video の extension を通し番号 1, 2, 3... で振り直していました。たとえば audio に abs-send-time / transport-cc / mid、video に abs-send-time / transport-cc / mid / toffset を置くと、同じ URI が audio では 2、video では 5 になります。利用者が書いた `id` も上書きされ、渡したオブジェクト自体も書き換わっていました。
+下流 PR #1472 のほかの 3 項目は werift の不具合ではないため、挙動は変えずに回帰テストで固定しました。
 
-Meet は各 m-line の空き ID に自前の extension を足します。video の ID が 5 だと、audio 側の別 URI と ID が衝突し、Google が `INTERNAL` を返しました。
+- RTX の設定漏れ: 下流の設定の問題
+- ページが書き換えた offer: 下流固有
+- `enumerateDevices`: 下流固有
 
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-family:sans-serif;font-size:13px">
-<div style="border:2px solid #c0392b;border-radius:8px;padding:10px">
-<b style="color:#c0392b">修正前: mergePeerConfiguration の末尾</b>
-<pre style="margin:6px 0;white-space:pre-wrap">forEach((v, i) =&gt; v.id = 1 + i)   // 無条件
-
-audio: audio-level=1  abs-send-time=2  transport-cc=3
-video: abs-send-time=<b style="color:#c0392b">4</b>  transport-cc=<b style="color:#c0392b">5</b>  mid=6
-        ↑ 同じ URI が m-line ごとに別 ID
-明示 id → 上書き / 利用者のオブジェクト → 書き換え
-setConfiguration のたびに再採番</pre>
-</div>
-<div style="border:2px solid #27ae60;border-radius:8px;padding:10px">
-<b style="color:#27ae60">修正後: assignHeaderExtensionIds</b>
-<pre style="margin:6px 0;white-space:pre-wrap">① 明示 id を検証して保持（1〜14、URI 衝突は TypeError）
-② 未指定は 同じ URI の明示 id → 前回の id → 最小の空き id
-③ 利用者のオブジェクトは clone して採番
-
-audio: audio-level=1  abs-send-time=2  transport-cc=3
-video: abs-send-time=<b style="color:#27ae60">2</b>  transport-cc=<b style="color:#27ae60">3</b>  mid=4
-        ↑ 1 URI = 1 ID（BUNDLE 内で一意）</pre>
+<div>
+<style>
+.a6ab-tri { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; font-family:var(--review-font); font-size:12px; color:var(--review-fg); }
+.a6ab-tri > div { border:1px solid var(--review-border); border-radius:6px; padding:8px; background:var(--review-surface); }
+.a6ab-tri b { display:block; margin-bottom:4px; }
+.a6ab-tri .fix { border-left:4px solid var(--review-danger); }
+.a6ab-tri .pin { border-left:4px solid var(--review-muted); }
+.a6ab-tri small { color:var(--review-muted); }
+</style>
+<div class="a6ab-tri">
+<div class="pin"><b>1. RTX on video</b>下流の設定の問題<br><small>werift は RTX を設定すれば FID・apt・再送を正しく扱う → テストで固定</small></div>
+<div class="fix"><b>2. extension ID 再採番</b>werift の不具合<br><small>peerConfig.ts を修正 → 修正前に 10 件失敗するテストを追加</small></div>
+<div class="pin"><b>3. 書き換えた offer</b>下流固有<br><small>extension / simulcast を足した offer は拒否（変更なし）→ テストで固定</small></div>
+<div class="pin"><b>4. enumerateDevices</b>下流固有<br><small>交渉・RTP に関与しない → 対象外</small></div>
 </div>
 </div>
 
-図の注記: 修正前の番号は ticket の検証記録（audio: audio-level, abs-send-time, transport-cc / video: abs-send-time, transport-cc, mid）から取った例です。結果が分かれるのは「同じ URI を 2 つの kind に置いたとき」です。片方の kind にしか extension がない構成は出力が変わりません。
+赤枠の項目だけがコード変更の対象です。判定の根拠は、チケットの記録 [docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:159](review-file:docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:159) にまとめてあります。
+
+## 同じ構成で ID がどう変わったか
+
+例として、audio に audio-level / abs-send-time / transport-cc、video に abs-send-time / transport-cc / mid を、どれも `id` なしで設定した場合を追います。
+
+<div>
+<style>
+.a6ab-ba { display:grid; grid-template-columns:1fr 1fr; gap:12px; font-family:var(--review-font); color:var(--review-fg); }
+.a6ab-ba .card { border:1px solid var(--review-border); border-radius:8px; padding:10px; background:var(--review-surface); }
+.a6ab-ba .before { border-top:4px solid var(--review-danger); }
+.a6ab-ba .after { border-top:4px solid var(--review-success); }
+.a6ab-ba h4 { margin:0 0 6px; font-size:13px; }
+.a6ab-ba svg text { font-family:var(--review-mono); fill:var(--review-fg); }
+.a6ab-ba svg .lbl { font-family:var(--review-font); fill:var(--review-muted); }
+.a6ab-legend { font-family:var(--review-font); font-size:12px; color:var(--review-muted); margin-top:6px; }
+.a6ab-legend span { display:inline-block; width:10px; height:10px; border-radius:2px; margin:0 4px 0 10px; vertical-align:middle; }
+</style>
+<div class="a6ab-ba">
+<div class="card before">
+<h4>修正前: mergePeerConfiguration 末尾の forEach((v, i) =&gt; v.id = 1 + i)</h4>
+<svg viewBox="0 0 300 210" width="100%" role="img" aria-label="修正前の採番">
+<text class="lbl" x="4" y="14" font-size="11">input (id なし) → 通し番号</text>
+<g font-size="11">
+<rect x="4" y="22" width="292" height="78" rx="6" fill="none" stroke="var(--review-border)"/>
+<text x="12" y="40">m=audio</text>
+<text x="12" y="58">audio-level   = 1</text>
+<text x="12" y="74">abs-send-time = 2</text>
+<text x="12" y="90">transport-cc  = 3</text>
+<rect x="4" y="108" width="292" height="78" rx="6" fill="none" stroke="var(--review-danger)" stroke-width="2"/>
+<text x="12" y="126">m=video</text>
+<text x="12" y="144" fill="var(--review-danger)">abs-send-time = 4  ← audio と別 ID</text>
+<text x="12" y="160" fill="var(--review-danger)">transport-cc  = 5  ← audio と別 ID</text>
+<text x="12" y="176">mid           = 6</text>
+</g>
+<text class="lbl" x="4" y="204" font-size="11">明示 id も上書き / 渡したオブジェクトも書き換え</text>
+</svg>
+</div>
+<div class="card after">
+<h4>修正後: assignHeaderExtensionIds（deepMerge の前）</h4>
+<svg viewBox="0 0 300 210" width="100%" role="img" aria-label="修正後の採番">
+<text class="lbl" x="4" y="14" font-size="11">input (id なし) → URI ごとに 1 つの ID</text>
+<g font-size="11">
+<rect x="4" y="22" width="292" height="78" rx="6" fill="none" stroke="var(--review-border)"/>
+<text x="12" y="40">m=audio</text>
+<text x="12" y="58">audio-level   = 1</text>
+<text x="12" y="74">abs-send-time = 2</text>
+<text x="12" y="90">transport-cc  = 3</text>
+<rect x="4" y="108" width="292" height="78" rx="6" fill="none" stroke="var(--review-success)" stroke-width="2"/>
+<text x="12" y="126">m=video</text>
+<text x="12" y="144" fill="var(--review-success)">abs-send-time = 2  ← audio と同じ</text>
+<text x="12" y="160" fill="var(--review-success)">transport-cc  = 3  ← audio と同じ</text>
+<text x="12" y="176">mid           = 4  ← 最小の空き ID</text>
+</g>
+<text class="lbl" x="4" y="204" font-size="11">明示 id は保持 / 複製に採番 / 再構成でも不変</text>
+</svg>
+</div>
+</div>
+<div class="a6ab-legend"><span style="background:var(--review-danger)"></span>修正前に BUNDLE 内で同じ URI が 2 つの ID を持った箇所<span style="background:var(--review-success)"></span>修正で変わった箇所</div>
+</div>
+
+同じ入力に対して、audio の 1〜3 は変わりません。結果が分かれるのは video の m-line です。
+
+修正前の番号（audio 1〜3 / video 4〜6）は、修正前の HEAD（c25fac7ef）の一時 worktree で実際に出力して確認した値です。Chrome は BUNDLE 内で 1 つの URI に 1 つの ID を使います。修正前の werift は、video 側に「audio と番号のずれた ID」を出していました。
+
+Meet の問題はこのずれから起きました。下流 PR の報告によると、Meet は各 m-line で空いている ID（たとえば video の 2〜3）に独自の extension を足します。修正前の video では 2〜3 が空いていたので、そこに Meet の extension が入りました。ところが audio では、同じ 2〜3 を abs-send-time と transport-cc が使っています。結果として、BUNDLE 内で 1 つの ID が 2 つの URI を指し、Google が `INTERNAL` を返しました。
+
+werift の受信側も、ID → URI の対応表 `extIdUriMap` をすべての m-line で共有しています（[packages/webrtc/src/media/router.ts:619](review-file:packages/webrtc/src/media/router.ts:619)）。そのため、同じ衝突は werift 自身の受信パースでも問題になります。
 
 ## 主要変更
 
-- [packages/webrtc/src/api/peerConfig.ts:1172](review-file:packages/webrtc/src/api/peerConfig.ts:1172) に `assignHeaderExtensionIds` を追加しました。差分は [packages/webrtc/src/api/peerConfig.ts:1172](review-diff:packages/webrtc/src/api/peerConfig.ts:1172) です。
-  - 明示 `id` は 1〜14 の整数のみ受け付けます。werift は one-byte header 形式でしか送らず、15 は RFC 8285 の予約値だからです。
-  - 異なる URI が同じ `id` を明示すると、kind をまたぐ場合も含めて `TypeError` にします。例外メッセージには両方の kind と URI を入れます。
-  - 同じ URI に kind ごとの別 ID を明示した場合は、利用者の意図として受け入れます。
-  - `id` 未指定の extension は、同じ URI の明示 ID、前回の ID、最小の空き ID の順で決めます。
-- 呼び出し側は [packages/webrtc/src/api/peerConfig.ts:1652](review-file:packages/webrtc/src/api/peerConfig.ts:1652) です。`deepMerge` の前に検証するので、拒否したときに `config` は変わりません。旧来の無条件の再採番ループは削除しました（[差分](review-diff:packages/webrtc/src/api/peerConfig.ts:1701)）。
-- `PeerConfig.headerExtensions` の TSDoc に採番規則を書き、`npm run doc` で [doc/interfaces/PeerConfig.md](review-diff:doc/interfaces/PeerConfig.md) を再生成しました。
-- [changelog.md](review-diff:changelog.md) の Breaking changes に短い項目（offer の extmap ID の変化、新しい `TypeError`、移行方法）、Bug Fixes に詳細を書きました。
-- 回帰テストは [packages/webrtc/tests/issue/googleMeetInterop.test.ts:39](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:39) に置きました。共有 Arrange は [packages/webrtc/tests/issue/googleMeetInterop.helpers.ts](review-file:packages/webrtc/tests/issue/googleMeetInterop.helpers.ts)、Meet / Chrome 形状の合成 SDP は [packages/webrtc/tests/issue/googleMeetInterop.fixture.ts](review-file:packages/webrtc/tests/issue/googleMeetInterop.fixture.ts) です。
-- Chrome 実機の E2E として [e2e/tests/mediachannel/headerExtension.test.ts](review-file:e2e/tests/mediachannel/headerExtension.test.ts) と handler [e2e/server/handler/mediachannel/headerExtension.ts](review-file:e2e/server/handler/mediachannel/headerExtension.ts) を追加しました。
+### 1. 採番を `assignHeaderExtensionIds` に置き換えた（変更の核）
 
-## テストが固定していること
+旧実装の無条件の再採番ループは削除しました。[packages/webrtc/src/api/peerConfig.ts:1702](review-diff:packages/webrtc/src/api/peerConfig.ts:commit:83e1b67d6:1702) の差分で、`assignDynamicPayloadTypes(config)` の直後にあったループが消えたことを確認できます。
 
-| 領域 | 内容 | 位置 |
+代わりに、`deepMerge` の前で新しい関数を呼びます（[packages/webrtc/src/api/peerConfig.ts:1652](review-diff:packages/webrtc/src/api/peerConfig.ts:commit:83e1b67d6:1652)）。`mergePeerConfiguration` はコンストラクタと `setConfiguration` の両方から呼ばれるので、どちらの経路でも同じ規則で採番・検証されます。また、`deepMerge` より前で例外を投げるので、拒否したときに config は変わりません。
+
+[packages/webrtc/src/api/peerConfig.ts:1172](review-diff:packages/webrtc/src/api/peerConfig.ts:commit:83e1b67d6:1172) の `assignHeaderExtensionIds` は、次の順で処理します。
+
+1. 入力を複製します（[packages/webrtc/src/api/peerConfig.ts:1192](review-file:packages/webrtc/src/api/peerConfig.ts:1192)）。利用者が渡したオブジェクトと、transceiver が参照している既存の config オブジェクトはどちらも書き換えません。
+2. 明示 ID を検証します。1〜14 の整数でない ID（[packages/webrtc/src/api/peerConfig.ts:1215](review-file:packages/webrtc/src/api/peerConfig.ts:1215)）と、異なる URI が使う同じ ID（[packages/webrtc/src/api/peerConfig.ts:1221](review-file:packages/webrtc/src/api/peerConfig.ts:1221)）は `TypeError` になります。上限が 14 なのは、werift が one-byte header 形式でしか送らないからです（15 は RFC 8285 の予約値）。
+3. ID のない extension に ID を割り当てます。優先順位は次のとおりです（[packages/webrtc/src/api/peerConfig.ts:1239](review-file:packages/webrtc/src/api/peerConfig.ts:1239)）。
+   1. 同じ URI の明示 ID（同じ kind を先に見る）
+   2. この接続が以前その URI に割り当てた ID（[packages/webrtc/src/api/peerConfig.ts:1229](review-file:packages/webrtc/src/api/peerConfig.ts:1229)）。新しい URI が先にこの ID を取らないよう、先に予約します。
+   3. ほかの URI が使っていない最小の ID（audio → video の順）
+
+| 構成 | 修正前 | 修正後 |
 | --- | --- | --- |
-| header extension ID | 明示 ID の保持、同じ URI の同一 ID、衝突・範囲外の `TypeError` と config 不変、利用者オブジェクト不変、`setConfiguration` 後の ID 不変、旧規則 ID を明示した場合の出力 | [:39](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:39) |
-| Meet 形状 offer | answer が offer の extmap ID と RTX `apt` を引き継ぎ、受信側が extension を URI どおり解釈する | [:322](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:322) |
-| RTX | 明示 PT 97/99・`apt`、`a=ssrc-group:FID`、NACK に応じた RTX 再送と元の SSRC / seq への復元 | [:432](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:432) |
-| 変更された offer の拒否 | extension / simulcast を足した offer の `setLocalDescription` が `InvalidModificationError` になる | [:474](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:474) |
+| audio: abs-send-time `id: 7`、video: abs-send-time（id なし） | audio 1 / video 2 | **audio 7 / video 7** |
+| audio と video の別 URI に同じ `id: 5` | 振り直されて黙って通る | **`TypeError`**（2 つの URI・kind・ID をメッセージに含める） |
+| `id: 0` / `15` / `1.5` | 振り直されて黙って通る | **`TypeError`** |
+| 同じ URI に audio 2 / video 9 を明示 | 振り直される | **audio 2 / video 9**（RFC は禁じていないので受け入れる） |
+| 接続後に `setConfiguration(getConfiguration())` や、ID なしの同じ URI を逆順で渡す | ループが毎回走る | **ID は変わらない** |
+
+採番規則は `PeerConfig.headerExtensions` の TSDoc に書きました（[packages/webrtc/src/api/peerConfig.ts:90](review-diff:packages/webrtc/src/api/peerConfig.ts:commit:83e1b67d6:90)）。生成ドキュメントは [doc/interfaces/PeerConfig.md](review-diff:doc/interfaces/PeerConfig.md:commit:83e1b67d6) で再生成しています。
+
+### 2. changelog
+
+Breaking changes に短い項目と移行方法を置きました（[changelog.md:7](review-diff:changelog.md:commit:83e1b67d6:7)）。詳細は Bug Fixes にあります（[changelog.md:15](review-diff:changelog.md:commit:83e1b67d6:15)）。
+
+### 3. werift 同士・合成 SDP の回帰テスト（`packages/webrtc/tests/issue/`）
+
+- [packages/webrtc/tests/issue/googleMeetInterop.fixture.ts:52](review-file:packages/webrtc/tests/issue/googleMeetInterop.fixture.ts:52) は、Meet / Chrome の形を合成した offer です（実際のキャプチャではありません）。ID の番号は Chrome 実機の offer（audio-level 1、abs-send-time 2、transport-cc 3、mid 4、video-orientation 13、toffset 14）と同じにし、VP8 96 + RTX 97 と VP9 98 + RTX 99、`ssrc-group:FID` を含めています。
+- [packages/webrtc/tests/issue/googleMeetInterop.helpers.ts:119](review-file:packages/webrtc/tests/issue/googleMeetInterop.helpers.ts:119) は共有の Arrange です。合成 offer に answer して RTP を注入する処理、audio + video の接続（[:159](review-file:packages/webrtc/tests/issue/googleMeetInterop.helpers.ts:159)）、経路上の損失を作る RTX 接続（[:228](review-file:packages/webrtc/tests/issue/googleMeetInterop.helpers.ts:228)）をまとめています。
+- [packages/webrtc/tests/issue/googleMeetInterop.test.ts:39](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:39) が本体で、項目ごとに次を固定しています。
+  - ID 採番（[:39](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:39)〜）: 明示 ID の保持、URI ごとの一意性、拒否、オブジェクト不変、接続後の冪等性、旧番号の移行方法
+  - Meet 形状の offer（[:322](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:322)）: answer が offer の ID と RTX の apt を引き継ぐこと。注入した RTP の extension が URI どおりに解釈されること。RTX 97 / 99 が apt で元の SSRC / seq / PT に戻ること
+  - RTX（[:432](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:432)）: 明示した PT 97/99 が残ること。FID group と `a=ssrc` 行が揃うこと。NACK された VP8 が RTX の PT / SSRC で再送されること
+  - 書き換えた offer（[:474](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:474)）: extmap や simulcast を足した offer が `InvalidModificationError` になること
+
+### 4. Chrome との E2E（`e2e/`）
+
+- [e2e/tests/mediachannel/headerExtension.test.ts:87](review-file:e2e/tests/mediachannel/headerExtension.test.ts:87) では、werift offer → Chrome answer を 2 つの構成（同じ URI を共通 ID にする `shared`、kind ごとに別 ID にする `perKind`）で確かめます。Chrome offer → werift answer は [:161](review-file:e2e/tests/mediachannel/headerExtension.test.ts:161) です。どちらも、extmap ID と RTX の apt が相手の値のまま交渉されることと、映像が再生されることを確認します。
+- サーバー側のハンドラは [e2e/server/handler/mediachannel/headerExtension.ts:56](review-file:e2e/server/handler/mediachannel/headerExtension.ts:56) です。ここに werift の構成と、交渉後に werift が採用した extension を返す処理があります。登録箇所は [e2e/server/main.ts:199](review-diff:e2e/server/main.ts:commit:83e1b67d6:199) です。
 
 ## 判断理由
 
-- **衝突・範囲外の明示 ID は警告でなく `TypeError`。** 修正前は明示 ID が必ず上書きされていたので、明示 ID に依存して動く既存構成はありません。警告で受け入れると、衝突した片方を任意の規則で捨てることになり、今回と同種の「指定が黙って無視される」問題が残ります。`peerConfig.ts` には警告の出力先もなく、同じ関数の他の検証も例外で拒否しています。
-- **互換 option は追加しない。** 旧番号を保ちたい利用者は、ID を明示すれば再現できます（テストで確認済み）。
-- **munging の拒否は変更しない。** werift は codec の削除など「狭める」変更を受け入れ、「足す」変更を拒否します（`offerMunging.ts`）。Meet が行う extension / simulcast の追加は拒否されます。ticket 本文の「全拒否」という古い記述は実装と異なるため、実装側を正としました。
-- **既定コーデックへの RTX 追加はしない。** 既存利用者の SDP が変わるためです。
+- **警告ではなく `TypeError` で拒否する理由**: 修正前は明示 ID が例外なく上書きされていたので、明示 ID に頼って動いている構成はありません。拒否で例外になるのは、意味のない ID を書いていた構成だけです。警告で受け入れると、衝突した片方を黙って振り直すことになり、今回と同じ種類の問題が残ります。同じ関数の既存の検証（`maxMessageSize` など）も例外で拒否しています。
+- **同じ URI に kind ごとの別 ID を許す理由**: RFC 8285 / RFC 8843 が禁じているのは、1 つの ID を複数の URI に使うことだけです。Chrome 実機でも、この構成を受け入れて m-line ごとにその ID を返すことを E2E で確認しました。
+- **14 を超える自動採番を拒否しなかった理由**: 拒否すると、ID を書いていない利用者のコンストラクタが新たに例外を投げるようになります。one-byte header で送れない問題は別チケット候補として記録しました。
+- **compatibility option を追加しなかった理由**: 旧番号は明示 ID で再現できます（移行方法のテスト [packages/webrtc/tests/issue/googleMeetInterop.test.ts:289](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:289)）。そのため、新しい設定項目は増やしていません。
+- **項目 3 を変えなかった理由**: werift は Chrome と同じく、狭める書き換え（codec の削除など）は受け入れ、足す書き換えは拒否します（[packages/webrtc/src/negotiation/offerMunging.ts:148](review-file:packages/webrtc/src/negotiation/offerMunging.ts:148)、RID は [:129](review-file:packages/webrtc/src/negotiation/offerMunging.ts:129)）。チケット本文には「W3C どおり全部拒否する」とありますが、これは v0.26.0 より前の記述です。Meet がする追加は、下流が自分の realm で受け入れています。
 
 ## レビュアーが確認すべき点・リスク
 
-1. **Breaking change の範囲。** 影響するのは「ID を明示せず、同じ URI を audio と video の両方に置いた構成の offer」の extmap ID だけです。answer は offer の ID を使うので変わりません。RTP を固定 ID で読むアプリや、SDP 文字列を検証するテストは影響を受けます。
-2. **新しい `TypeError`。** 異なる URI に同じ ID、または 0・15 以上・非整数の ID を書いていた構成は、コンストラクタと `setConfiguration` で例外になります。
-3. **14 を超える自動採番は従来どおり。** 15 以上の ID を振るため one-byte header では送れません。拒否すると ID を明示していない利用者が新たに例外を受けるので変えていません。別チケット候補です。
-4. **範囲外として記録した事項。** `ssltcp` candidate の拒否、通話中のマイク track 終了、既定コーデックへの RTX 追加は、本チケットでは扱いません。ticket に記録済みです。
-5. **extmap direction。** Chrome の SDP には付かず、werift は読み捨てても ID の解釈に影響しません。Meet の実 SDP は取得できず未確認です。
+- **offer の extmap ID が変わる（Breaking）**: 対象は、ID を明示せず、audio と video の両方に同じ URI を置いた構成の offer だけです。answer は相手の ID を使うので変わりません（[packages/webrtc/src/transceiverManager.ts:1327](review-file:packages/webrtc/src/transceiverManager.ts:1327)）。片方の kind にしか extension がない構成も変わりません。次の利用者は影響を受けます。
+  - RTP の extension を固定 ID で読むアプリ
+  - ID を固定している SFU
+  - SDP の文字列を検証するテスト
+
+  影響を受ける場合は、旧 ID を `new RTCRtpHeaderExtensionParameters({ uri, id })` で明示すれば戻せます。
+- **新しく `TypeError` になる構成**: 異なる URI に同じ ID を明示した構成と、0・15 以上・非整数の ID を明示した構成です。どちらもコンストラクタと `setConfiguration` で例外になります。
+- **`setConfiguration` で `headerExtensions` を渡したときの扱い**: `deepMerge` は `headerExtensions` オブジェクトを丸ごと置き換えます。そのため、audio だけを渡すと video の設定は消えます。これは修正前からの挙動で、今回は変えていません。新しく変わったのは、残った URI の ID が以前の値を引き継ぐ点です。
+- **再交渉時の ID 検査は未変更**: `assertStableHeaderExtensionIds` / `negotiatedHeaderExtensions` はコードを変えていません。下の property テストと negotiation-diff でも差分は出ていません。
 
 ## 検証結果
 
-ticket の実施記録（6.5）によるもので、この文書の作成時には再実行していません。
+| 何を確かめたか | 実行したこと | 期待 | 結果 |
+| --- | --- | --- | --- |
+| 修正前に失敗し、修正後に通るか | 修正前の HEAD（c25fac7ef）の一時 worktree に新テストだけを置いて実行 | ID 系のテストが失敗する | 16 件中 10 件が失敗。RTX・Meet 形状・書き換え拒否の 6 件は修正前から通る（回帰の固定） |
+| 移行方法 | 同じ worktree で、ID なしの構成の offer を出力 | audio 1〜3 / video 4〜6 | 一致。修正後に同じ ID を明示した構成と同じ出力になる |
+| 型と単体 | `npm run type`、`npm run test:small`、`cd packages/webrtc && npm test`（197 ファイル） | 成功 | 成功 |
+| 生成ドキュメント | `npm run doc` | 差分が TSDoc 分だけ | `doc/interfaces/PeerConfig.md` だけが変わった |
+| 交渉の property | `cd packages/webrtc && npm run pbt:deep -- --baseline <develop 9e3a91b34>` | 0 confirmed | `0 confirmed, 0 pre-existing, 0 flaky` |
+| develop との交渉差分 | `tools/negotiation-diff`（all 40 seeds、asymmetricPt / asymmetricFeedback 各 15 seeds） | 差分 0 | regressions 0・divergences 0・transceiver state differences 0 |
+| Chrome 実機 | `cd e2e && npm run ci`（Chromium） | 新規 E2E を含めて成功 | 32 ファイル全通過、DTLS suite も通過 |
+| 解説作成時の再確認 | HEAD（42e0e8d4f）で `googleMeetInterop.test.ts` と `sourceTestLinks.test.ts` を実行 | 成功 | 17 件通過 |
 
-- 修正前の HEAD（c25fac7ef）の一時 worktree で新テスト 16 件中 10 件が失敗し、修正後は全件通過しました。RTX・Meet 形状 answer・munging 拒否の 6 件は修正前から通る回帰固定です。
-- `npm run type`、`npm run test:small`、`cd packages/webrtc && npm test`、`npm run doc`: 成功。
-- `npm run pbt:deep`（webrtc のみ、develop 9e3a91b34 との baseline 比較）: 0 confirmed, 0 pre-existing, 0 flaky。
-- `tools/negotiation-diff`（develop と比較。`--configs all` 40 seeds、`asymmetricPt` / `asymmetricFeedback` 各 15 seeds）: regressions 0、divergences 0。この構成は headerExtensions を指定しないため、採番変更の影響がないことと整合します。
-- `cd e2e && npm run ci`（Chromium）: 全通過。Chrome は werift の extmap ID をそのまま返し、Chrome offer への werift answer は Chrome の ID を使います。
-- 未実施: Firefox E2E（CI の `firefox-e2e` ジョブで確認）、Google Meet 実環境での参加。
+上の重いスイート（type 〜 Chrome E2E）は、コミット 83e1b67d6 より前の作業ツリーで実行しました。対象の `peerConfig.ts`・新テスト・E2E ファイルは、実行開始より前に最終形になっていて、その後は変わっていません。
+
+未確認の事項:
+
+- **Firefox E2E**: ローカルでは実行していません。CI の `firefox-e2e` ジョブで確認されます。
+- **`pbt:deep` の範囲**: 実行したのは webrtc だけです。ice / dtls / rtp / sctp は変更していないためです。
+- **Meet の実 SDP**: 認証が必要な外部サービスなので、自動テストでは取得できません。extmap に direction が付くかどうかなど、Meet 固有の形は未確認です。テストは Chrome 実機と同じ番号の合成フィクスチャで代用しています。
+- **範囲外の 4 件**: `ssltcp` candidate の拒否、通話中のマイク track 終了、既定コーデックへの RTX 追加、自動 ID が 14 を超える件です。別チケット候補として判断を記録しただけで、チケットは作っていません。
