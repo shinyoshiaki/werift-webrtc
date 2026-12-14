@@ -559,8 +559,13 @@ export class RemoteMediaApplication {
             // old socket and the pair pinned before the ICE change, to the
             // old peer only.
             dtlsTransport.retireAssociationPath();
-            await this.sctp.resetForNewDtlsAssociation(dtlsTransport);
-            dtlsTransport.beginNewAssociation(remoteMedia.dtlsParams);
+            try {
+              await this.sctp.resetForNewDtlsAssociation(dtlsTransport);
+            } finally {
+              // The retired path receives nothing: the switch happens whatever
+              // the SCTP reset did.
+              dtlsTransport.beginNewAssociation(remoteMedia.dtlsParams);
+            }
           } else {
             dtlsTransport.setRemoteParams(remoteMedia.dtlsParams);
           }

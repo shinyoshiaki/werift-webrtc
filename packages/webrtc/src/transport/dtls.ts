@@ -1700,6 +1700,11 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.isFinalState) return;
     if (state != this.state) {
       this.state = state;
+      // A new association that ended before start() ran its handshake never
+      // starts: connect() treats the transport as any failed / closed one.
+      if (state === "failed" || state === "closed") {
+        this.newAssociationAwaitingStart = false;
+      }
       // Per subscriber: an application subscriber registered before the
       // internal ones (SCTP closing its association, connectionState) must
       // not stop them by throwing.

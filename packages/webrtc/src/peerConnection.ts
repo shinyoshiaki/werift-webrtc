@@ -2522,6 +2522,9 @@ export class RTCPeerConnection extends EventTarget {
             }
           }
         } catch (error) {
+          // A new association's remote sctp-port waits for the end of this
+          // operation's commit: it never comes, so it goes.
+          this.sctpManager.discardDeferredRemoteSctp();
           // close() already released everything: recovery would only create
           // state (or transports) on a closed connection.
           if (this.isClosed) throw error;

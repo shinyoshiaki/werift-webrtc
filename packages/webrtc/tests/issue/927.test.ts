@@ -13,12 +13,14 @@ import {
 import {
   allCandidatesOf,
   createHandoverPeers,
+  deferredRemoteSctpOf,
   dtlsTransportsOf,
   expectClosed,
   fingerprintOf,
   HANDOVER_MATRIX,
   handover,
   handoverConfig,
+  newPeerAnswer,
   openChannelFromNewPeer,
   prepareNewPeerMedia,
   rawMediaSenderOf,
@@ -26,6 +28,7 @@ import {
   remoteCertificateFingerprints,
   remoteCertificateOf,
   SPED_CONFIG,
+  sctpRemotePortOf,
   trackReceiving,
   waitForConnected,
   withFingerprintsOf,
@@ -780,6 +783,122 @@ describeCases(
         const channels = await openChannelFromNewPeer(a, b, "after handover");
         await c.data(channels.aChannel, channels.bChannel);
         void aChannel;
+      },
+    );
+
+    negotiationCase(
+      "a deferred remote sctp-port of a failed handover answer does not reach the next description",
+      {
+        ref: "origin: review of issue 927",
+        exempt: "a stays with old: the session continuing is old's",
+      },
+      async (c) => {
+        // Arrange: a と old を接続し (sctp-port 5000)、sctp-port 5001 の b の answer を用意する。
+        // answer の m-line 適用後 (sctp-port の保留後)、transport 更新の前に想定外の例外を起こす。
+        const peers = await c.given(createHandoverPeers());
+        const { a, old, aChannel, oldChannel } = peers;
+        const answer = await newPeerAnswer(c, peers, 5001);
+        const [transport] = dtlsTransportsOf(a);
+        vi.spyOn(
+          a as unknown as { commitIceRestartIfAnyStaged(): Promise<void> },
+          "commitIceRestartIfAnyStaged",
+        ).mockRejectedValueOnce(new Error("injected commit failure"));
+
+        // Act: b の answer を a に適用する (切替の前に失敗する)。
+        await c.setRemote(a, answer, { rejects: "injected commit failure" });
+
+        // Assert: 保留した b の sctp-port は破棄され、旧 association は旧 port のまま。
+        expect(deferredRemoteSctpOf(a)).toBeUndefined();
+        expect(sctpRemotePortOf(a)).toBe(5000);
+
+        // Act: 同じ offer に old が答える。
+        await c.setRemote(old, a.localDescription);
+        await c.setLocal(old, await old.createAnswer());
+        await c.setRemote(a, old.localDescription);
+
+        // Assert: old との association は旧 port のまま続き、DataChannel が往復する。
+        expect(sctpRemotePortOf(a)).toBe(5000);
+        expect(transport.state).toBe("connected");
+        await c.data(aChannel, oldChannel);
+        await c.data(oldChannel, aChannel);
+      },
+    );
+
+    negotiationCase(
+      "a new association that closed before its handshake started ends connect() without starting it again",
+      {
+        ref: "origin: review of issue 927",
+        exempt: "the new association closes before its handshake",
+      },
+      async (c) => {
+        // Arrange: a と old を接続し、b の answer を用意する。新しい association を
+        // 始めた直後 (start() の前) に transport を閉じる。
+        const peers = await c.given(createHandoverPeers());
+        const { a } = peers;
+        const answer = await newPeerAnswer(c, peers);
+        const [transport] = dtlsTransportsOf(a);
+        const begin = transport.beginNewAssociation.bind(transport);
+        vi.spyOn(transport, "beginNewAssociation").mockImplementationOnce(
+          (parameters) => {
+            begin(parameters);
+            void transport.stop();
+          },
+        );
+        const start = vi.spyOn(transport, "start");
+        const connect = vi.spyOn(
+          a as unknown as { connect(): Promise<void> },
+          "connect",
+        );
+
+        // Act: b の answer を a に適用する。
+        await a.setRemoteDescription(answer);
+        await c.waitFor(() => connect.mock.results.length > 0);
+
+        // Assert: connect() は閉じた transport の start() を呼ばずに終わる。
+        await expect(connect.mock.results[0].value).resolves.toBeUndefined();
+        expect(transport.state).toBe("closed");
+        expect(transport.awaitsAssociationStart).toBe(false);
+        expect(start).not.toHaveBeenCalled();
+      },
+    );
+
+    negotiationCase(
+      "the switch to the new association happens even when ending the old SCTP association throws",
+      {
+        ref: "origin: review of issue 927",
+        exempt: "an injected SCTP failure ends the negotiation",
+      },
+      async (c) => {
+        // Arrange: a と old を接続し、b の answer を用意する。旧 SCTP association の
+        // 終了で想定外の例外を起こす。
+        const peers = await c.given(createHandoverPeers());
+        const { a } = peers;
+        const answer = await newPeerAnswer(c, peers);
+        const [transport] = dtlsTransportsOf(a);
+        const association = transport.association;
+        const sctpManager = (
+          a as unknown as {
+            sctpManager: { resetForNewDtlsAssociation(): Promise<void> };
+          }
+        ).sctpManager;
+        vi.spyOn(
+          sctpManager,
+          "resetForNewDtlsAssociation",
+        ).mockRejectedValueOnce(new Error("injected reset failure"));
+
+        // Act: b の answer を a に適用する。
+        const error = await a.setRemoteDescription(answer).then(
+          () => undefined,
+          (e: Error) => e,
+        );
+
+        // Assert: 例外は伝わるが、旧 path を retire した transport は新しい
+        // association へ切り替わっている (受信できない旧 association に残らない)。
+        expect(error?.message).toContain("injected reset failure");
+        expect(transport.association).toBe(association + 1);
+        expect(transport.remoteDtlsParameters?.fingerprints[0].value).toBe(
+          fingerprintOf(answer.sdp).split(" ")[1],
+        );
       },
     );
   },

@@ -293,6 +293,30 @@ export async function handover(
   return bMedia;
 }
 
+/**
+ * Arrange: the caller handover up to `b`'s answer (`sctpPort` for `b`'s
+ * SCTP), which `a` has not applied yet.
+ */
+export async function newPeerAnswer(
+  c: NegotiationCase,
+  { a, b }: Pick<HandoverPeers, "a" | "b">,
+  sctpPort?: number,
+) {
+  await c.setLocal(a, await a.createOffer());
+  await c.setRemote(b, a.localDescription);
+  await prepareNewPeerMedia(b, sctpPort);
+  return b.createAnswer();
+}
+
+/** The remote `sctp-port` the SCTP association of `pc` sends to. */
+export const sctpRemotePortOf = (pc: RTCPeerConnection) =>
+  (pc.sctp!.sctp as unknown as { remotePort: number }).remotePort;
+
+/** The `m=application` a handover answer deferred (`SctpTransportManager`). */
+export const deferredRemoteSctpOf = (pc: RTCPeerConnection) =>
+  (pc as unknown as { sctpManager: { deferredRemoteSctp?: unknown } })
+    .sctpManager.deferredRemoteSctp;
+
 /** A DataChannel `b` creates after the handover, received and open at `a`. */
 export async function openChannelFromNewPeer(
   a: RTCPeerConnection,

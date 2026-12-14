@@ -118,66 +118,78 @@ export class TransportActivation {
       members: Media[];
     };
     const byTransport = new Map<RTCIceTransport, TransportEntry>();
-    for (const [index, media] of offer.media.entries()) {
-      if (media.port === 0) continue;
-      const dtls =
-        (media.rtp.muxId &&
-          this.negotiation.transportByMid.get(media.rtp.muxId)) ||
-        (media.kind === "application"
-          ? this.sctp.sctpTransport?.dtlsTransport
-          : this.transceivers
-              .getTransceivers()
-              .find((t) => t.mid === media.rtp.muxId)?.dtlsTransport);
-      if (!dtls) continue;
-      const bundledNonTag = this.topology.isBundledNonTag(
-        offer,
-        media.rtp.muxId,
-      );
-      // A restart on a transport that keeps its SCTP association checks the
-      // new generation beside the selected current pair.
-      const provisional =
-        pendingOnly &&
-        !this.negotiation.isPendingOnlyTransport(dtls.iceTransport.id);
-      if (media.kind === "application") {
-        if (provisional) this.sctp.updateRemoteMaxMessageSize(media);
-        else this.sctp.setRemoteSCTP(media, index);
-      }
-      const entry: TransportEntry = byTransport.get(dtls.iceTransport) ?? {
-        provisional,
-        candidates: new Map(),
-        eoc: false,
-        members: [],
-      };
-      byTransport.set(dtls.iceTransport, entry);
-      entry.members.push(media);
-      if (!bundledNonTag) {
-        entry.tag = media;
-        if (!provisional) {
-          if (media.iceParams) {
-            dtls.iceTransport.setRemoteParams(media.iceParams);
-            dtls.iceTransport.setRemoteIceOptions(
-              parseIceOptions(media.iceOptions),
-            );
-          }
-          if (media.dtlsParams) {
-            if (this.negotiation.startsNewDtlsAssociation(dtls)) {
-              // RFC 8842 section 3.1: the offer's new fingerprints, with the
-              // ICE restart committed above, start a new association. The
-              // SCTP association ends first, while the old socket still
-              // carries its ABORT to the old peer.
-              dtls.retireAssociationPath();
-              await this.sctp.resetForNewDtlsAssociation(dtls);
-              dtls.beginNewAssociation(media.dtlsParams);
-            } else {
-              dtls.setRemoteParams(media.dtlsParams);
+    try {
+      for (const [index, media] of offer.media.entries()) {
+        if (media.port === 0) continue;
+        const dtls =
+          (media.rtp.muxId &&
+            this.negotiation.transportByMid.get(media.rtp.muxId)) ||
+          (media.kind === "application"
+            ? this.sctp.sctpTransport?.dtlsTransport
+            : this.transceivers
+                .getTransceivers()
+                .find((t) => t.mid === media.rtp.muxId)?.dtlsTransport);
+        if (!dtls) continue;
+        const bundledNonTag = this.topology.isBundledNonTag(
+          offer,
+          media.rtp.muxId,
+        );
+        // A restart on a transport that keeps its SCTP association checks the
+        // new generation beside the selected current pair.
+        const provisional =
+          pendingOnly &&
+          !this.negotiation.isPendingOnlyTransport(dtls.iceTransport.id);
+        if (media.kind === "application") {
+          if (provisional) this.sctp.updateRemoteMaxMessageSize(media);
+          else this.sctp.setRemoteSCTP(media, index);
+        }
+        const entry: TransportEntry = byTransport.get(dtls.iceTransport) ?? {
+          provisional,
+          candidates: new Map(),
+          eoc: false,
+          members: [],
+        };
+        byTransport.set(dtls.iceTransport, entry);
+        entry.members.push(media);
+        if (!bundledNonTag) {
+          entry.tag = media;
+          if (!provisional) {
+            if (media.iceParams) {
+              dtls.iceTransport.setRemoteParams(media.iceParams);
+              dtls.iceTransport.setRemoteIceOptions(
+                parseIceOptions(media.iceOptions),
+              );
+            }
+            if (media.dtlsParams) {
+              if (this.negotiation.startsNewDtlsAssociation(dtls)) {
+                // RFC 8842 section 3.1: the offer's new fingerprints, with the
+                // ICE restart committed above, start a new association. The
+                // SCTP association ends first, while the old socket still
+                // carries its ABORT to the old peer.
+                dtls.retireAssociationPath();
+                try {
+                  await this.sctp.resetForNewDtlsAssociation(dtls);
+                } finally {
+                  // The retired path receives nothing: the switch happens whatever
+                  // the SCTP reset did.
+                  dtls.beginNewAssociation(media.dtlsParams);
+                }
+              } else {
+                dtls.setRemoteParams(media.dtlsParams);
+              }
             }
           }
         }
+        for (const candidate of media.iceCandidates) {
+          entry.candidates.set(candidate.toJSON().candidate, candidate);
+        }
+        if (media.iceCandidatesComplete) entry.eoc = true;
       }
-      for (const candidate of media.iceCandidates) {
-        entry.candidates.set(candidate.toJSON().candidate, candidate);
-      }
-      if (media.iceCandidatesComplete) entry.eoc = true;
+    } catch (error) {
+      // The deferred remote sctp-port of this offer's new association waits
+      // for the end of this loop: it never comes, so it goes.
+      this.sctp.discardDeferredRemoteSctp();
+      throw error;
     }
     this.sctp.applyDeferredRemoteSctp();
     for (const [transport, entry] of byTransport) {

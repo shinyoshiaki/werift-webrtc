@@ -465,6 +465,17 @@ export class SctpTransportManager {
     if (deferred) this.setRemoteSCTPNow(deferred.media, deferred.mLineIndex);
   }
 
+  /**
+   * @internal The description that deferred its `m=application`
+   * ({@link setRemoteSCTP}) failed to apply or the connection closed: its
+   * `sctp-port` / `max-message-size` must not reach a later description's
+   * {@link applyDeferredRemoteSctp}.
+   * @see tests/issue/927.test.ts "a deferred remote sctp-port of a failed handover answer does not reach the next description"
+   */
+  discardDeferredRemoteSctp() {
+    this.deferredRemoteSctp = undefined;
+  }
+
   /** Update negotiated message size while retaining the current association. */
   updateRemoteMaxMessageSize(remoteMedia: MediaDescription) {
     this.sctpTransport?.setRemoteMaxMessageSize(
@@ -505,6 +516,7 @@ export class SctpTransportManager {
 
   /** @internal The synchronous part of close(): see {@link RTCSctpTransport.markStopped}. */
   markClosed() {
+    this.deferredRemoteSctp = undefined;
     this.sctpTransport?.markStopped();
   }
 
