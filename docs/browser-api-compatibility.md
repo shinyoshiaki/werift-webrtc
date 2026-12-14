@@ -57,6 +57,15 @@ against the association the transport runs now
   the new association. The transport goes `connecting` →
   `connected` (or `failed`, `RTCError` `fingerprint-failure`, without
   returning to the old association), and so does `connectionState`.
+  `RTCDtlsTransport.getRemoteCertificates()` returns the old peer's
+  certificate before the commit, an empty list while the new association is
+  `connecting` (and after it `failed`), and the new peer's certificate once
+  it is `connected`.
+- A later ICE restart with the new peer keeps the new association, as any
+  ICE restart with the same fingerprints does: until a pair of the new ICE
+  generation is checked, the DTLS the new peer still sends on the previously
+  selected pair is accepted. The pair the old peer was selected on is not
+  accepted for the new association.
 - werift neither sends nor reads `a=tls-id`. A handover to a peer that uses
   the same certificate, such as another werift `RTCPeerConnection` in the
   same process with `certificateScope: "process"`, cannot be told from an

@@ -446,6 +446,25 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
+   * The certificate the remote peer of the current DTLS association
+   * authenticated with, DER-encoded (W3C WebRTC `getRemoteCertificates()`;
+   * werift exposes the peer's end-entity certificate, so the list has at
+   * most one entry). Empty until the transport is `connected`, and again
+   * while a new association (RFC 8842 section 3.1, e.g. a handover to
+   * another peer) is `connecting`: it then returns the new peer's
+   * certificate once that association is connected. Each call returns new
+   * `ArrayBuffer` copies.
+   * @see tests/issue/927.test.ts
+   */
+  getRemoteCertificates(): ArrayBuffer[] {
+    const certificate = this.currentRemoteCertificate();
+    if (!certificate) return [];
+    const copy = new ArrayBuffer(certificate.byteLength);
+    new Uint8Array(copy).set(certificate);
+    return [copy];
+  }
+
+  /**
    * Generates a new self-signed certificate (ECDSA P-256 / SHA-256) on every call.
    * Used by an RTCPeerConnection created with `certificateScope: "standard"` (the default)
    * when `RTCConfiguration.certificates` is not given.
@@ -1645,11 +1664,12 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * Stats-only remote certificate. The DTLS socket throws if the association
+   * The remote certificate of the current association, for getStats() and
+   * {@link getRemoteCertificates}. The DTLS socket throws if the association
    * is torn down, so skip the getter unless this transport is connected.
    * Unexpected throws while connected are left to propagate.
    */
-  private remoteCertificateForStats() {
+  private currentRemoteCertificate() {
     if (!this.dtls || this.state !== "connected") {
       return;
     }
@@ -1787,7 +1807,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
         iceTransport: this.iceTransport,
         dtls: this.dtls,
         localCertificate: this.localCertificate,
-        remoteCertificate: this.remoteCertificateForStats(),
+        remoteCertificate: this.currentRemoteCertificate(),
         remoteFingerprints: this.remoteParameters?.fingerprints,
         bytesSent: this.bytesSent,
         bytesReceived: this.bytesReceived,

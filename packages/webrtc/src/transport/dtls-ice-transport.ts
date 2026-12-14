@@ -23,11 +23,23 @@ class IceTransport implements Transport {
    */
   readonly peerAuthenticated = true;
   private ice: IceConnection;
+  /**
+   * Whether DTLS from the retained previous selected pair (RFC 8445 §9) is
+   * this association's. The first association's always is. A new
+   * association (RFC 8842 section 3.1 handover) starts with `false`: the
+   * retained pair is then the replaced association's path. It becomes
+   * `true` once this carrier delivers DTLS on an authenticated
+   * current-generation pair: ICE forgets the retained pairs at that point,
+   * so the pair a later ICE restart retains is this association's own.
+   * @see tests/issue/927.test.ts
+   */
+  private acceptPreviousSelectedPair: boolean;
   constructor(
     ice: IceConnection,
     { acceptPreviousSelectedPair }: { acceptPreviousSelectedPair: boolean },
   ) {
     this.ice = ice;
+    this.acceptPreviousSelectedPair = acceptPreviousSelectedPair;
     this.datagramSubscription = connectionDatagramEvent(ice).subscribe(
       (ctx) => {
         // RFC 8445 §9: after an ICE restart the peer keeps sending on the
@@ -37,17 +49,22 @@ class IceTransport implements Transport {
         // (previously authenticated) pair as well; dropping it stalls a
         // handshake that straddles the restart. The SPED carrier does not
         // use this transport and keeps the strict current-generation rule.
-        // A new association (RFC 8842 section 3.1 handover) does not: the
-        // previous pair belongs to the peer of the replaced association,
-        // whose records (its close_notify) must not reach the new one.
+        // A new association (RFC 8842 section 3.1 handover) does not until
+        // it has used a pair of its own: before that the previous pair
+        // belongs to the peer of the replaced association, whose records
+        // (its close_notify) must not reach the new one. After that a
+        // restart of the new association retains its own pair, which is
+        // accepted as for the first association.
+        if (!isDtls(ctx.bytes)) return;
+        const current = allowsAuthenticatedDtlsDelivery(
+          ctx,
+          (ice as Connection).generation,
+        );
+        if (current) this.acceptPreviousSelectedPair = true;
         if (
-          isDtls(ctx.bytes) &&
-          ((acceptPreviousSelectedPair &&
-            ctx.fromPreviousSelectedPair === true) ||
-            allowsAuthenticatedDtlsDelivery(
-              ctx,
-              (ice as Connection).generation,
-            ))
+          current ||
+          (this.acceptPreviousSelectedPair &&
+            ctx.fromPreviousSelectedPair === true)
         ) {
           if (this.onData) {
             // 世代トークンを engine RX queue まで運び、restart 後の stale 実行を防ぐ。

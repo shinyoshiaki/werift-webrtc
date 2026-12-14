@@ -12,6 +12,8 @@
  * `a=fingerprint` の書き換えは、DTLS role の行と認証失敗の行を作るためだけに
  * 使う。
  */
+import { createHash } from "node:crypto";
+
 import { expect } from "vitest";
 
 import {
@@ -28,6 +30,8 @@ import {
   exemptFromContinuation,
   waitForChannelState,
   waitUntil,
+  sdpCandidates,
+  withoutCandidates,
 } from "../negotiation/harness/negotiationTransactionUtils";
 
 /** Which side starts the handover (RFC 8842 section 5.4). */
@@ -93,20 +97,46 @@ export const dtlsTransportsOf = (pc: RTCPeerConnection) => [
   ),
 ];
 
-/** Records the state changes of each DTLS transport and of the connection. */
+/**
+ * The SDP fingerprints (`sha-256 AB:...`) of the certificates
+ * `getRemoteCertificates()` returns for `transport`.
+ */
+export const remoteCertificateFingerprints = (transport: RTCDtlsTransport) =>
+  transport
+    .getRemoteCertificates()
+    .map(
+      (der) =>
+        `sha-256 ${createHash("sha256")
+          .update(Buffer.from(der))
+          .digest("hex")
+          .toUpperCase()
+          .match(/../g)!
+          .join(":")}`,
+    );
+
+/**
+ * Records the state changes of each DTLS transport and of the connection,
+ * and what `getRemoteCertificates()` returns at each DTLS state change.
+ */
 export function recordStates(pc: RTCPeerConnection) {
   const transports = dtlsTransportsOf(pc);
   const dtls = new Map<RTCDtlsTransport, string[]>(
     transports.map((t) => [t, []]),
   );
+  const certificates = new Map<RTCDtlsTransport, string[][]>(
+    transports.map((t) => [t, []]),
+  );
   for (const transport of transports) {
-    transport.onStateChange.subscribe((state) =>
-      dtls.get(transport)!.push(state),
-    );
+    transport.onStateChange.subscribe((state) => {
+      dtls.get(transport)!.push(state);
+      certificates
+        .get(transport)!
+        .push(remoteCertificateFingerprints(transport));
+    });
   }
   const connection: string[] = [];
   pc.connectionStateChange.subscribe((state) => connection.push(state));
-  return { transports, dtls, connection };
+  return { transports, dtls, certificates, connection };
 }
 
 /** The remote certificate the stats report for `transport` (base64). */
@@ -315,3 +345,14 @@ export const SPED_CONFIG: Config = {
   sped: true,
   dtls: { protocolVersions: [DtlsVersion.V1_3] },
 };
+
+const midsOf = (sdp: string) =>
+  [...sdp.matchAll(/^a=mid:(\S+)/gm)].map(([, mid]) => mid);
+
+/** `sdp` without any ICE candidate: the receiver checks no new pair yet. */
+export const withoutAllCandidates = (sdp: string) =>
+  withoutCandidates(sdp, midsOf(sdp));
+
+/** Every candidate `sdp` advertises, as addIceCandidate input. */
+export const allCandidatesOf = (sdp: string) =>
+  midsOf(sdp).flatMap((mid) => sdpCandidates(sdp, mid));

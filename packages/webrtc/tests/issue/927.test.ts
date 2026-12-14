@@ -11,6 +11,7 @@ import {
   waitForChannelState,
 } from "../negotiation/harness/negotiationTransactionUtils";
 import {
+  allCandidatesOf,
   createHandoverPeers,
   dtlsTransportsOf,
   expectClosed,
@@ -20,11 +21,13 @@ import {
   handoverConfig,
   openChannelFromNewPeer,
   recordStates,
+  remoteCertificateFingerprints,
   remoteCertificateOf,
   SPED_CONFIG,
   trackReceiving,
   waitForConnected,
   withFingerprintsOf,
+  withoutAllCandidates,
 } from "./927.helpers";
 
 // https://github.com/shinyoshiaki/werift-webrtc/issues/927
@@ -49,6 +52,12 @@ describeCases(
         expect(before.transports).toHaveLength(
           bundlePolicy === "disable" ? 2 : 1,
         );
+        const oldFingerprint = fingerprintOf(peers.old.localDescription!.sdp);
+        for (const transport of before.transports) {
+          expect(remoteCertificateFingerprints(transport)).toEqual([
+            oldFingerprint,
+          ]);
+        }
         const aClosed = expectClosed(aChannel);
         const oldClosed = expectClosed(oldChannel);
         const oldTransports = dtlsTransportsOf(peers.old);
@@ -73,8 +82,21 @@ describeCases(
         }
         expect(before.connection).toEqual(["connecting", "connected"]);
 
-        // Assert: stats の remote 証明書は b のもので、旧証明書とは異なる。
+        // Assert: getRemoteCertificates() は切替中 (connecting) は空で、
+        // connected 以降は b の証明書だけを返す。
         const bFingerprint = fingerprintOf(b.localDescription!.sdp);
+        expect(bFingerprint).not.toBe(oldFingerprint);
+        for (const transport of before.transports) {
+          expect(before.certificates.get(transport)).toEqual([
+            [],
+            [bFingerprint],
+          ]);
+          expect(remoteCertificateFingerprints(transport)).toEqual([
+            bFingerprint,
+          ]);
+        }
+
+        // Assert: stats の remote 証明書は b のもので、旧証明書とは異なる。
         for (const [index, transport] of before.transports.entries()) {
           const certificate = await remoteCertificateOf(transport);
           expect(
@@ -194,6 +216,9 @@ describeCases(
         ]);
         await c.waitFor(() => a.connectionState === "failed");
         expect(states.dtls.get(transport)).toEqual(["connecting", "failed"]);
+        // 旧証明書も認証できなかった証明書も返さない。
+        expect(states.certificates.get(transport)).toEqual([[], []]);
+        expect(transport.getRemoteCertificates()).toEqual([]);
         expect(aChannel.readyState).toBe("closed");
       },
     );
@@ -265,6 +290,61 @@ describeCases(
         expect(aChannel.readyState).toBe("open");
         await c.data(aChannel, oldChannel);
         await c.data(oldChannel, aChannel);
+      },
+    );
+
+    negotiationCase(
+      "after a handover, an ICE restart with the new peer keeps receiving its DTLS on the previous selected pair",
+      { ref: "origin: issue 927" },
+      async (c) => {
+        // Arrange: a を b へ handover し、b との DataChannel を開く。
+        const peers = await c.given(createHandoverPeers());
+        const { a, b } = peers;
+        await handover(c, peers, { direction: "caller", role: "server" });
+        await waitForConnected(a);
+        const channels = await openChannelFromNewPeer(a, b, "before restart");
+        const states = recordStates(a);
+        const [transport] = states.transports;
+        const connection = transport.iceTransport.connection;
+        const generation = connection.generation;
+
+        // Act: b が ICE restart を offer し、a だけが先に新しい世代へ移る。b は
+        // answer を適用するまで直前の selected pair で送り続ける
+        // (RFC 8445 section 9)。
+        // b の候補は渡さないので、a の新しい pair は検査されない。
+        await c.setLocal(b, await b.createOffer({ iceRestart: true }));
+        await c.setRemote(a, {
+          type: "offer",
+          sdp: withoutAllCandidates(b.localDescription!.sdp),
+        });
+        await c.setLocal(a, await a.createAnswer());
+
+        // Assert: a の ICE は新しい世代で、新しい pair はまだ選ばれていない。
+        expect(connection.generation).toBeGreaterThan(generation);
+        expect(connection.nominated).toBeUndefined();
+
+        // Assert: b が直前の selected pair で送った DataChannel データが a に届く
+        // (handover 後の association の経路なので、旧 association の経路として
+        // 捨てない)。
+        await c.data(channels.bChannel, channels.aChannel);
+
+        // Act: b が answer を適用し、a に b の候補を渡して restart を完了する。
+        await c.setRemote(b, a.localDescription);
+        for (const candidate of allCandidatesOf(b.localDescription!.sdp)) {
+          await c.addCandidate(a, candidate);
+        }
+        await c.waitFor(
+          () =>
+            connection.nominated?.localCandidate.ufrag ===
+            connection.localUsername,
+        );
+
+        // Assert: association は保たれ (再 handshake も DTLS の状態変化もない)、
+        // 新しい pair でデータが往復する。
+        expect(states.dtls.get(transport)).toEqual([]);
+        expect(transport.state).toBe("connected");
+        await c.data(channels.bChannel, channels.aChannel);
+        await c.data(channels.aChannel, channels.bChannel);
       },
     );
 
@@ -387,6 +467,9 @@ describeCases(
         ]);
         await c.waitFor(() => a.connectionState === "failed");
         expect(states.dtls.get(transport)).toEqual(["connecting", "failed"]);
+        // 旧証明書も認証できなかった証明書も返さない。
+        expect(states.certificates.get(transport)).toEqual([[], []]);
+        expect(transport.getRemoteCertificates()).toEqual([]);
         expect(aChannel.readyState).toBe("closed");
       },
     );
