@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * Unwrap TWCC 24-bit `reference_time` (units of 64 ms) into a continuous
  * millisecond timeline across feedbacks.
