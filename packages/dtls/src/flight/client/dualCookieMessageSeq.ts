@@ -23,9 +23,14 @@ export const monotonicNow = () => performance.now();
  * ClientHello and answers only the parked engine's CH-A retransmissions, with
  * HelloVerifyRequests numbered from its own record counter. A
  * HelloVerifyRequest whose record number is none of the ClientHello records
- * the client sent (and not a duplicate) is evidence of such a server; an
- * echoing server (werift, OpenSSL) repeats a ClientHello record number and
- * never gives evidence. The promotion waits
+ * the client sent is evidence of such a server; an echoing server (werift,
+ * OpenSSL) repeats a ClientHello record number and never gives evidence. The
+ * evidence decides only when to promote: the promoted ClientHello keeps the
+ * cookie in use (from the HelloVerifyRequest that parked the engine, or a
+ * re-challenge `Flight3` followed), never the evidence's cookie, and nothing
+ * of a HelloVerifyRequest is kept, so the state does not grow with the
+ * HelloVerifyRequests a forger sends (only with the client's own CH-A
+ * retransmissions). The promotion waits
  * {@link DUAL_COOKIE_MESSAGE_SEQ_PROMOTION_DELAY_MS} (or two measured round
  * trips, so a server that accepts the message_seq 0 cookie ClientHello answers
  * first) from the first cookie ClientHello, so a real DTLS 1.3 server's
@@ -39,14 +44,14 @@ export const monotonicNow = () => performance.now();
  * @see tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "dual-stack cookie ClientHello message_seq promotion (property)"
  * @see tests/pbt/dualCookiePromotion/dualCookiePromotionProperty.test.ts "dual-stack cookie ClientHello promotion against a DTLS 1.3 server and a forger (property)"
  */
-export class DualCookieMessageSeqPromotion<Evidence> {
+export class DualCookieMessageSeqPromotion {
   /** associationGen of the cookie path, set with the first cookie ClientHello. */
   gen?: number;
   private firstSentAt?: number;
   private readonly roundTripMs: number;
   private readonly parkedClientHelloRecords = new Set<number>();
-  private readonly helloVerifyRequestRecords = new Set<number>();
-  private latestEvidence?: Evidence;
+  /** Record number of the first HelloVerifyRequest that was evidence (logs only). */
+  private evidenceRecord?: number;
   private promotedOnce = false;
   /** Whether the client already waits for {@link dueAt}. */
   wakeUpScheduled = false;
@@ -69,8 +74,17 @@ export class DualCookieMessageSeqPromotion<Evidence> {
     return this.promotedOnce;
   }
 
-  get evidence() {
-    return this.latestEvidence;
+  /** Record number of the first evidence, undefined without evidence. */
+  get evidenceRecordSequence() {
+    return this.evidenceRecord;
+  }
+
+  /**
+   * @internal Record numbers this promotion keeps: the parked engine's own
+   * CH-A retransmissions only, whatever HelloVerifyRequests arrived.
+   */
+  get retainedRecordCount() {
+    return this.parkedClientHelloRecords.size;
   }
 
   /** When the promotion may happen (undefined before the first cookie ClientHello). */
@@ -100,24 +114,21 @@ export class DualCookieMessageSeqPromotion<Evidence> {
    * Record a HelloVerifyRequest received on the cookie path.
    * @param sentClientHelloRecords record numbers of the ClientHello records
    *   the DTLS 1.2 context sent (CH-A before park and every cookie ClientHello).
-   * @returns whether it is (new) evidence of a strict DTLS 1.2 server.
+   * @returns whether it is evidence of a strict DTLS 1.2 server (a duplicate
+   *   of an evidence datagram is evidence again; it changes nothing).
    */
   noteHelloVerifyRequest(
     recordSequence: number,
     sentClientHelloRecords: ReadonlySet<number>,
-    evidence: Evidence,
   ): boolean {
     if (this.promotedOnce || this.firstSentAt === undefined) return false;
-    // A duplicated datagram repeats its record number.
-    if (this.helloVerifyRequestRecords.has(recordSequence)) return false;
-    this.helloVerifyRequestRecords.add(recordSequence);
     if (
       sentClientHelloRecords.has(recordSequence) ||
       this.parkedClientHelloRecords.has(recordSequence)
     ) {
       return false;
     }
-    this.latestEvidence = evidence;
+    this.evidenceRecord ??= recordSequence;
     return true;
   }
 
@@ -127,7 +138,7 @@ export class DualCookieMessageSeqPromotion<Evidence> {
     const dueAt = this.dueAt;
     return (
       !this.promotedOnce &&
-      this.latestEvidence !== undefined &&
+      this.evidenceRecord !== undefined &&
       dueAt !== undefined &&
       now >= dueAt
     );

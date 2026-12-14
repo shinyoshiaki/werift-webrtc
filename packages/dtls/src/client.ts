@@ -84,13 +84,6 @@ export type DualAssociationPhase =
 /** @internal alias used by implementation fields */
 type DualPhase = DualAssociationPhase;
 
-/** The HelloVerifyRequest a dual-stack cookie ClientHello promotion answers. */
-type DualCookiePromotionEvidence = {
-  verifyReq: ServerHelloVerifyRequest;
-  hvrMessageSeq: number;
-  recordSequence: number;
-};
-
 export class DtlsClient extends DtlsSocket {
   /**
    * Dual association phase. Final version is confirmed by ServerHello
@@ -133,7 +126,7 @@ export class DtlsClient extends DtlsSocket {
    * @internal message_seq promotion of the unpinned dual cookie path; see
    * {@link noteDualCookieHelloVerifyRequest}. Cleared with {@link dualResume}.
    */
-  private dualCookieMessageSeq?: DualCookieMessageSeqPromotion<DualCookiePromotionEvidence>;
+  private dualCookieMessageSeq?: DualCookieMessageSeqPromotion;
 
   /** When connect() started the DTLS 1.3 engine (CH-A); the park measures a round trip from it. */
   private engine13ConnectStartedAt?: number;
@@ -1414,11 +1407,7 @@ export class DtlsClient extends DtlsSocket {
    * @see tests/pbt/dualCookiePromotion/dualCookiePromotionProperty.test.ts "dual-stack cookie ClientHello promotion against a DTLS 1.3 server and a forger (property)"
    * @see tests/e2e/self13_dual_hvr_resume.test.ts "e2e/dual: a werift DTLS 1.3 server's ServerHello flight lost once still wins against forged non-echoing HelloVerifyRequests"
    */
-  private noteDualCookieHelloVerifyRequest(
-    verifyReq: ServerHelloVerifyRequest,
-    hvrMessageSeq: number,
-    recordSequence: number | undefined,
-  ) {
+  private noteDualCookieHelloVerifyRequest(recordSequence: number | undefined) {
     const promotion = this.dualCookieMessageSeq;
     if (
       !promotion ||
@@ -1427,7 +1416,6 @@ export class DtlsClient extends DtlsSocket {
       !promotion.noteHelloVerifyRequest(
         recordSequence,
         this.dtls.clientHelloRecordSequences,
-        { verifyReq, hvrMessageSeq, recordSequence },
       )
     ) {
       return;
@@ -1438,7 +1426,7 @@ export class DtlsClient extends DtlsSocket {
   }
 
   private mayPromoteDualCookieMessageSeq(
-    promotion: DualCookieMessageSeqPromotion<DualCookiePromotionEvidence>,
+    promotion: DualCookieMessageSeqPromotion,
     dtls: DtlsContext,
   ) {
     return (
@@ -1456,7 +1444,7 @@ export class DtlsClient extends DtlsSocket {
 
   /** Resend the cookie ClientHello with message_seq 1 once the wait is over. */
   private async promoteDualCookieMessageSeq(
-    promotion: DualCookieMessageSeqPromotion<DualCookiePromotionEvidence>,
+    promotion: DualCookieMessageSeqPromotion,
   ) {
     const dtls = this.dtls;
     const dueAt = promotion.dueAt;
@@ -1480,9 +1468,7 @@ export class DtlsClient extends DtlsSocket {
         promotion.wakeUpScheduled = false;
       }
     }
-    const evidence = promotion.evidence;
     if (
-      !evidence ||
       !promotion.readyToPromote() ||
       !this.mayPromoteDualCookieMessageSeq(promotion, dtls)
     ) {
@@ -1490,14 +1476,10 @@ export class DtlsClient extends DtlsSocket {
     }
     promotion.markPromoted();
     log(dtls.sessionId, "dual cookie ClientHello: promote to message_seq 1", {
-      hvrRecordSequence: evidence.recordSequence,
+      evidenceRecordSequence: promotion.evidenceRecordSequence,
     });
-    await new Flight3(this.transport, dtls).exec(
-      evidence.verifyReq,
-      evidence.hvrMessageSeq,
-      evidence.recordSequence,
-      1,
-    );
+    // Keep the cookie in use: the evidence's cookie may be forged.
+    await new Flight3(this.transport, dtls).resendWithMessageSeq(1);
   }
 
   private handleHandshakes = async (
@@ -1538,11 +1520,7 @@ export class DtlsClient extends DtlsSocket {
             const verifyReq = ServerHelloVerifyRequest.deSerialize(
               handshake.fragment,
             );
-            this.noteDualCookieHelloVerifyRequest(
-              verifyReq,
-              handshake.message_seq,
-              recordSequence,
-            );
+            this.noteDualCookieHelloVerifyRequest(recordSequence);
             await new Flight3(this.transport, this.dtls).exec(
               verifyReq,
               handshake.message_seq,
