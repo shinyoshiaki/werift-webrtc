@@ -1,5 +1,5 @@
 const { spawnSync } = require("node:child_process");
-const { existsSync, mkdirSync } = require("node:fs");
+const { accessSync, constants, existsSync, mkdirSync } = require("node:fs");
 const { basename, dirname, join } = require("node:path");
 const { ensurePlaywrightBrowsersPath } = require("./browsers-path");
 
@@ -18,7 +18,49 @@ function ensureBrowsersPathEnv(env = process.env) {
     env.PLAYWRIGHT_BROWSERS_PATH = join(__dirname, ".playwright-browsers");
   }
   mkdirSync(env.PLAYWRIGHT_BROWSERS_PATH, { recursive: true });
+  ensureBrowserUserDirsEnv(env);
   return env.PLAYWRIGHT_BROWSERS_PATH;
+}
+
+function isWritableDirectory(path) {
+  try {
+    mkdirSync(path, { recursive: true });
+    accessSync(path, constants.W_OK);
+    return true;
+  } catch (error) {
+    if (
+      error &&
+      ["EACCES", "EEXIST", "ENOTDIR", "EPERM", "EROFS"].includes(error.code)
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function ensureXdgDirectory(env, key, directory) {
+  const configuredPath = env[key];
+  if (configuredPath && isWritableDirectory(configuredPath)) {
+    return configuredPath;
+  }
+
+  const fallbackPath = join(__dirname, ".cache", "xdg", directory);
+  if (!isWritableDirectory(fallbackPath)) {
+    throw new Error(`No writable directory available for ${key}`);
+  }
+  if (configuredPath) {
+    console.warn(
+      `[e2e] ${key}=${configuredPath} is not writable; using ${fallbackPath}`,
+    );
+  }
+  env[key] = fallbackPath;
+  return fallbackPath;
+}
+
+function ensureBrowserUserDirsEnv(env = process.env) {
+  ensureXdgDirectory(env, "XDG_DATA_HOME", "data");
+  ensureXdgDirectory(env, "XDG_CONFIG_HOME", "config");
+  ensureXdgDirectory(env, "XDG_CACHE_HOME", "cache");
 }
 
 function resolveSystemChrome() {
@@ -226,6 +268,7 @@ function ensurePlaywrightChromium() {
 
 module.exports = {
   ensureBrowsersPathEnv,
+  ensureBrowserUserDirsEnv,
   ensurePlaywrightChromium,
   hasPlaywrightChromium,
   resolveSystemChrome,
