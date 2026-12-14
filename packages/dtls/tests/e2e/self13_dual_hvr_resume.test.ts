@@ -666,9 +666,12 @@ test("e2e/dual: lost CH-A response after HVR recovers via CH-A retransmit", asyn
       } else if (
         client.dualAssociationPhase === "probing" &&
         firstChaBodies[0] &&
-        buf.equals(firstChaBodies[0])
+        // The retransmission carries the same ClientHello in a record with
+        // a new record number (RFC 9147 §5.2): compare after the 13-byte
+        // DTLSPlaintext header.
+        buf.subarray(13).equals(firstChaBodies[0].subarray(13))
       ) {
-        // Act: original CH-A retransmitted (same wire bytes, empty legacy cookie)
+        // Act: original CH-A retransmitted (same ClientHello bytes, empty legacy cookie)
         chaRetransmitSeen = true;
         dropServerUntilChaRetransmit = false;
       }

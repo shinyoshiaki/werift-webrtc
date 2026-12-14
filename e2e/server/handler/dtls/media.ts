@@ -21,6 +21,9 @@ export class dtls_media_answer {
             await peerConfigWithDtls({
               protocolVersions: payload?.protocolVersions,
               sped: payload?.sped,
+              keyExchange: payload?.keyExchange,
+              hybridKeyShares: payload?.hybridKeyShares,
+              cipherSuites: payload?.cipherSuites,
             }),
           );
           const transceiver = this.pc.addTransceiver("video");
@@ -77,6 +80,9 @@ export class dtls_media_offer {
             await peerConfigWithDtls({
               protocolVersions: payload?.protocolVersions,
               sped: payload?.sped,
+              keyExchange: payload?.keyExchange,
+              hybridKeyShares: payload?.hybridKeyShares,
+              cipherSuites: payload?.cipherSuites,
             }),
           );
           const transceiver = this.pc.addTransceiver("video");

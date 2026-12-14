@@ -6,6 +6,7 @@ import type { SctpTransportManager } from "../sctpManager";
 import type { GroupDescription, SessionDescription } from "../sdp";
 import type { SDPManager } from "../sdpManager";
 import type { RTCDtlsTransport } from "../transport/dtls";
+import type { GatherUntil } from "../transport/ice";
 import type { RTCSignalingState } from "../types/domain";
 
 /**
@@ -145,6 +146,8 @@ export class BundleTopology {
   async stageLocalOffer(
     offer: SessionDescription,
     assigned: ReadonlyMap<string, RTCDtlsTransport> = new Map(),
+    /** @see tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner transport trickles" */
+    gatherUntil: GatherUntil = "complete",
   ) {
     const currentByMid = this.liveTransportByMid();
     for (const [mid, transport] of assigned) {
@@ -190,7 +193,7 @@ export class BundleTopology {
           transport = this.createTransport();
           created.push(transport);
           pendingOnly = true;
-          await transport.iceTransport.gather();
+          await transport.iceTransport.gather({ until: gatherUntil });
           await this.assertOpen(created);
         }
         used.add(transport);

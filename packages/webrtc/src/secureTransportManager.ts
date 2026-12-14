@@ -24,7 +24,12 @@ import type {
   RTCIceCandidateInit,
   RTCIceConnectionState,
 } from "./transport/ice";
-import { IceCandidate, RTCIceGatherer, RTCIceTransport } from "./transport/ice";
+import {
+  type GatherUntil,
+  IceCandidate,
+  RTCIceGatherer,
+  RTCIceTransport,
+} from "./transport/ice";
 import type { RTCSctpTransport } from "./transport/sctp";
 import type { ConnectionState } from "./types/domain";
 import { parseIceServers, resolveTurnTransport } from "./utils";
@@ -298,6 +303,10 @@ export class SecureTransportManager {
         handshakeValidation: this.config.dtlsHandshakeValidation,
         maxEarlyAppDataRecords: this.config.dtls.maxEarlyAppDataRecords,
         maxEarlyAppDataBytes: this.config.dtls.maxEarlyAppDataBytes,
+        keyExchange: this.config.dtls.keyExchange,
+        hybridKeyShares: this.config.dtls.hybridKeyShares,
+        cipherSuites: this.config.dtls.cipherSuites,
+        isX25519MLKEM768Supported: this.config.dtls.isX25519MLKEM768Supported,
       },
       iceTransport,
       this.certificate,
@@ -829,17 +838,29 @@ export class SecureTransportManager {
     }
   }
 
-  async gatherCandidates() {
+  /**
+   * @see tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
+   * @see tests/transport/iceGatheringCompletion.test.ts "blocking after a standard setLocalDescription() waits for the gathering still running"
+   */
+  async gatherCandidates(until: GatherUntil = "complete") {
     // Partial BUNDLE topology can have an established owner and newly added transports.
     // テスト: iceGatheringError.test.ts「of a mocked agent: setLocalDescription succeeds」
+    const transports = this.iceTransports.filter(
+      (iceTransport) =>
+        iceTransport.state !== "closed" &&
+        (iceTransport.gatheringState === "new" ||
+          iceTransport.gatheringState === "gathering"),
+    );
+    if (until === "start") {
+      await Promise.all(
+        transports.map((iceTransport) =>
+          iceTransport.gather({ until: "start" }),
+        ),
+      );
+      return;
+    }
     const results = await Promise.allSettled(
-      this.iceTransports
-        .filter(
-          (iceTransport) =>
-            iceTransport.state !== "closed" &&
-            iceTransport.gatheringState === "new",
-        )
-        .map((iceTransport) => iceTransport.gather()),
+      transports.map((iceTransport) => iceTransport.gather()),
     );
     for (const result of results) {
       if (result.status === "rejected") {
@@ -903,9 +924,9 @@ export class SecureTransportManager {
 
   /**
    * Without `certificates` / `dtls.keys`, `certificateScope` decides the default:
-   * - `"process"` (default): the certificate shared by the whole process.
-   * - `"standard"`: a certificate generated for this peer connection (like browsers),
+   * - `"standard"` (default): a certificate generated for this peer connection (like browsers),
    *   kept for its lifetime; every DTLS transport of this peer connection uses it.
+   * - `"process"`: the certificate shared by the whole process.
    */
   async ensureCerts() {
     if (!this.certificate) {

@@ -8,6 +8,32 @@
 
 ## Properties
 
+### acceptPeerRestart?
+
+> `optional` **acceptPeerRestart?**: `boolean`
+
+DTLS 1.2 server only: accept a connected peer that starts a new
+association on the same transport with an epoch-0 ClientHello (a peer
+restart, RFC 6347 §4.2.8). Default `true`.
+
+The ClientHello is answered with a stateless HelloVerifyRequest; only a
+ClientHello with a valid cookie starts a successor handshake, kept apart
+from the connected association, which goes on sending and receiving
+until the successor completed with every check of a first handshake
+(Finished, CertificateVerify, [verifyRemoteCertificate](#verifyremotecertificate)). Then the
+association switches to the new keys and [DtlsSocket.onPeerRestart](../classes/DtlsSocket.md#onpeerrestart)
+fires. A successor that fails or times out
+([peerRestartTimeoutMs](#peerrestarttimeoutms)) is dropped without touching the connected
+association (no onError / onClose). `false` ignores such a ClientHello
+(the behavior of v0.28.0 – v0.29.4). DTLS 1.3 and the client role never
+accept a peer restart.
+
+#### See
+
+tests/e2e/self12_post_hs_epoch0_handshake.test.ts "acceptPeerRestart: false ignores a peer restart"
+
+***
+
 ### addressValidation?
 
 > `optional` **addressValidation?**: `"dtls-cookie"` \| `"ice-authenticated"` \| `"none"`
@@ -27,6 +53,31 @@ WebRTC ICE-authenticated peers use `"ice-authenticated"` (Epic 2/3).
 ### certificateRequest?
 
 > `optional` **certificateRequest?**: `boolean`
+
+***
+
+### cipherSuites?
+
+> `optional` **cipherSuites?**: readonly [`CipherSuites`](../type-aliases/CipherSuites.md)[]
+
+DTLS 1.2 cipher suites in preference order. Default `CipherSuiteList`:
+AES-128-GCM, then ChaCha20-Poly1305
+(`0xC02B`, `0xC02F`, `0xCCA9`, `0xCCA8`). Entries must be distinct
+suites of that list, otherwise the constructor throws.
+
+- Client: the ClientHello offers these suites in this order (after
+  `TLS_AES_128_GCM_SHA256` in a dual-version ClientHello), and a
+  ServerHello selecting another suite fails with illegal_parameter.
+- Server: picks the first of these that authenticates with its
+  certificate's key type and that the client offers; the client's order
+  is not consulted. No match fails the handshake.
+
+DTLS 1.3 ignores it (its only suite is `TLS_AES_128_GCM_SHA256`).
+
+#### See
+
+ - tests/e2e/self12_cipher_suites.test.ts "cipherSuites %s × %s negotiates %s"
+ - tests/handshake/server_cipher_suite.test.ts "cipherSuites %j is rejected in the constructor"
 
 ***
 
@@ -50,6 +101,23 @@ validates strictly.
 ### key?
 
 > `optional` **key?**: `string`
+
+***
+
+### keyShareGroups?
+
+> `optional` **keyShareGroups?**: readonly [`Dtls13NamedGroups`](../type-aliases/Dtls13NamedGroups.md)[]
+
+DTLS 1.3 client: the groups whose key shares the first ClientHello
+carries, a subsequence of `namedGroups` in its order (RFC 8446 §4.2.8);
+otherwise the constructor throws. Default: see `namedGroups`. A
+`DtlsServer` only validates it.
+
+#### See
+
+ - tests/e2e/self13_hybrid.test.ts "keyShareGroups [X25519MLKEM768, X25519] sends both shares and needs no HelloRetryRequest"
+ - tests/pbt/keyShareGroups/keyShareGroupsProperty.test.ts
+ - tests/e2e/self13_hybrid.test.ts "keyShareGroups without DTLS 1.3 in protocolVersions throws in the constructor"
 
 ***
 
@@ -102,10 +170,35 @@ each).
 
 ### namedGroups?
 
-> `optional` **namedGroups?**: readonly [`NamedCurveAlgorithms`](../type-aliases/NamedCurveAlgorithms.md)[]
+> `optional` **namedGroups?**: readonly [`Dtls13NamedGroups`](../type-aliases/Dtls13NamedGroups.md)[]
 
-DTLS 1.3 named groups preference order (key_share).
-Default: X25519 then P-256. Use `[NamedCurveAlgorithm.secp256r1_23]` for P-256 only.
+DTLS 1.3 named groups preference order (key_share). DTLS 1.2 ignores it.
+Default: X25519 then P-256 (`[NamedCurveAlgorithm.x25519_29,
+NamedCurveAlgorithm.secp256r1_23]`). Use `[NamedCurveAlgorithm.secp256r1_23]`
+for P-256 only.
+
+Hybrid post-quantum key exchange (opt-in, DTLS 1.3 only):
+- preferred: `[HybridNamedGroup.X25519MLKEM768, NamedCurveAlgorithm.x25519_29,
+  NamedCurveAlgorithm.secp256r1_23]` — the client sends only an X25519
+  share; a server that prefers the hybrid group asks for it with a
+  HelloRetryRequest. `keyShareGroups` changes the shares sent.
+- required: `[HybridNamedGroup.X25519MLKEM768]` — a peer without hybrid
+  support fails with handshake_failure (never a silent ECDHE fallback).
+
+Only the key exchange is post-quantum; certificates, CertificateVerify and
+fingerprints stay RSA / ECDSA. A ClientHello with the hybrid share
+(~1.5 KB) and the hybrid ServerHello (~1.2 KB) span several datagrams.
+X25519MLKEM768 needs ML-KEM-768 in `node:crypto` (Node.js 24.7+ with
+OpenSSL 3.5+); on other runtimes, and without DTLS 1.3 in
+`protocolVersions` (or with a hybrid-only list next to DTLS 1.2), the constructor throws. Check
+`isX25519MLKEM768Supported()` to build the list. `negotiatedGroup` reports
+the group in use.
+
+#### See
+
+ - tests/e2e/self13_hybrid.test.ts "client hybrid required × classic server fails with handshake_failure"
+ - tests/e2e/self13_hybrid.test.ts "both hybrid preferred: X25519MLKEM768 is negotiated and application data round-trips"
+ - tests/e2e/self13_hybrid.test.ts "client hybrid preferred × classic server: X25519 share from the first ClientHello, no HRR"
 
 ***
 
@@ -123,6 +216,15 @@ association into the address pin.
 
 Prefer setting this explicitly for custom carriers / ICE so call sites do
 not depend on inference.
+
+***
+
+### peerRestartTimeoutMs?
+
+> `optional` **peerRestartTimeoutMs?**: `number`
+
+DTLS 1.2 server only: how long (ms) a peer-restart successor handshake may
+take before it is dropped (default 30000). See [acceptPeerRestart](#acceptpeerrestart).
 
 ***
 

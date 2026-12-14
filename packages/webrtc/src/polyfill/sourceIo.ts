@@ -2,6 +2,7 @@ import { createSocket, type Socket } from "dgram";
 import { Readable } from "stream";
 
 import { createWebRtcDomException } from "../errors";
+import { toBuffer } from "../nonstandard/userMedia/spooledFile";
 
 export type BinaryLike = Buffer | ArrayBuffer | ArrayBufferView;
 
@@ -24,19 +25,6 @@ export type UdpOrStreamSource =
       udp?: never;
       stream: Readable | ReadableStream<Uint8Array>;
     };
-
-export function toBuffer(value: BinaryLike | string): Buffer {
-  if (Buffer.isBuffer(value)) {
-    return value;
-  }
-  if (typeof value === "string") {
-    return Buffer.from(value);
-  }
-  if (ArrayBuffer.isView(value)) {
-    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-  }
-  return Buffer.from(new Uint8Array(value));
-}
 
 export async function openPacketSource(
   source: UdpOrStreamSource,
@@ -276,7 +264,7 @@ function createStreamHub(
   };
 }
 
-function mapStreamError(error: unknown, signal: AbortSignal) {
+export function mapStreamError(error: unknown, signal: AbortSignal) {
   if (
     signal.aborted ||
     (error instanceof DOMException && error.name === "AbortError") ||
@@ -362,24 +350,6 @@ export function encodeLengthPrefixed(packet: Buffer) {
   const header = Buffer.alloc(4);
   header.writeUInt32BE(packet.length, 0);
   return Buffer.concat([header, packet]);
-}
-
-export async function readEntireStream(
-  stream: Readable | ReadableStream<Uint8Array>,
-  signal: AbortSignal = new AbortController().signal,
-) {
-  const chunks: Buffer[] = [];
-  try {
-    for await (const chunk of iterateBytes(stream, signal)) {
-      chunks.push(chunk);
-    }
-  } catch (error) {
-    throw mapStreamError(error, signal);
-  }
-  if (signal.aborted) {
-    throw createWebRtcDomException("AbortError", "The operation was aborted");
-  }
-  return Buffer.concat(chunks);
 }
 
 export function isWebmContainer(buffer: Buffer) {

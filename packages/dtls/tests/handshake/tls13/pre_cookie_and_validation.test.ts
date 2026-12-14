@@ -4,6 +4,8 @@ import { UdpTransport } from "../../../../common/src";
 import { DtlsClient, DtlsServer, DtlsVersion } from "../../../src";
 import { CipherSuite, NamedCurveAlgorithm } from "../../../src/cipher/const";
 import { generateKeyPair } from "../../../src/cipher/namedCurve";
+import { SessionType } from "../../../src/cipher/suites/abstract";
+import { Dtls13Connection } from "../../../src/engine/v1_3/connection";
 import {
   ADDRESS_COOKIE_LENGTH,
   CookieExtension,
@@ -23,6 +25,7 @@ import { ClientHello } from "../../../src/handshake/message/client/hello";
 import { CertificateVerify13 } from "../../../src/handshake/message/tls13/certificateVerify";
 import { DtlsRandom } from "../../../src/handshake/random";
 import { ContentType } from "../../../src/record/const";
+import { FragmentedHandshake } from "../../../src/record/message/fragment";
 import { serializePlaintextRecord } from "../../../src/record/v1_3/record";
 import { DTLS_1_3_VERSION, WireVersion } from "../../../src/version";
 import {
@@ -32,6 +35,7 @@ import {
   ecdsaP256KeyPem,
   keyPem,
 } from "../../fixture";
+import { connectDtlsPair, createDtlsPair } from "../../utils";
 
 describe("P1: pre-cookie multi-source must not wipe legitimate CH1", () => {
   test("A→valid CH, B→missing signature_algorithms CH, A still completes cookie path", async () => {
@@ -680,5 +684,121 @@ describe("P2/P3: strict cookie and CertificateVerify codecs", () => {
     expect(() => CertificateVerify13.deSerialize(body)).toThrow(
       /length mismatch/i,
     );
+  });
+});
+
+describe("P1: a refused pre-cookie ClientHello keeps the receive state", () => {
+  test("a refused duplicate ClientHello1 does not rewind message_seq past a queued ClientHello2", async () => {
+    // Arrange: 未関連付けの dtls-cookie server engine。CH1 は処理済み（次は seq 1）で、
+    // seq 2 のメッセージが受信箱に待っている
+    const { serverTransport } = createDtlsPair();
+    const engine = new Dtls13Connection(
+      {
+        transport: serverTransport,
+        cert: certPem,
+        key: keyPem,
+        addressValidation: "dtls-cookie",
+      },
+      SessionType.SERVER,
+    );
+    const ch1 = FragmentedHandshake.deSerialize(
+      build13ClientHelloRecord().subarray(13),
+    );
+    const queued = { handshake: ch1, epoch: 0 };
+    engine.nextReceiveSeq = 1;
+    engine.handshakeInbox.set(2, queued);
+    const refusal = new Error("anti-amplification: budget exhausted");
+    engine.dispatchHandshake = async () => {
+      throw refusal;
+    };
+
+    // Act: 重複した CH1（seq 0）が拒否される
+    const result = engine.enqueueHandshake(ch1, 0);
+
+    // Assert: 例外は伝わるが、受信位置（seq 1）と待機中のメッセージは元に戻る
+    await expect(result).rejects.toBe(refusal);
+    expect(engine.nextReceiveSeq).toBe(1);
+    expect([...engine.handshakeInbox.entries()]).toEqual([[2, queued]]);
+    engine.close();
+  });
+});
+
+describe("cookie peer binding when the second ClientHello arrives from another address", () => {
+  // ICE (authenticated-single-peer) の nominated pair が CH1 と CH2 の間で変わる場合を、
+  // CH1 を送った後に client transport の送信元アドレスを変えて再現する
+  const moveSourceAfterFirstDatagram = (
+    pair: ReturnType<typeof createDtlsPair>,
+  ) => {
+    // PairedTransport は送信側の address を受信側の onData に渡すので、client が送るたびに
+    // その datagram の送信元（[address, port]）を client の現在の送信元にする
+    let source = { address: "127.0.0.1", port: 50_001 };
+    const sources: string[] = [];
+    const client = pair.clientTransport as unknown as { address: unknown };
+    pair.clientTransport.impair = (data) => {
+      sources.push(source.address);
+      client.address = [source.address, source.port];
+      return [data];
+    };
+    // server の最初の datagram（cookie 付き HRR）を送った時点で client の送信元を変える
+    pair.serverTransport.impair = (data, index) => {
+      if (index === 0) source = { address: "127.0.0.2", port: 50_002 };
+      return [data];
+    };
+    return sources;
+  };
+
+  test("authenticated-single-peer: the cookie verifies when the second ClientHello arrives from another address", async () => {
+    // Arrange: ICE と同じ authenticated-single-peer の server（dtls-cookie）
+    const pair = createDtlsPair({
+      client: { protocolVersions: [DtlsVersion.V1_3] },
+      server: {
+        protocolVersions: [DtlsVersion.V1_3],
+        addressValidation: "dtls-cookie",
+        peerIdentityMode: "authenticated-single-peer",
+      },
+    });
+    const sources = moveSourceAfterFirstDatagram(pair);
+    try {
+      // Act: 接続する（CH2 は別のアドレスから届く）
+      await connectDtlsPair(pair);
+
+      // Assert: CH1 と CH2 は別のアドレスから送られ、cookie は送信元アドレスに縛られずハンドシェイクが完了する
+      expect(sources[0]).toBe("127.0.0.1");
+      expect(sources.at(-1)).toBe("127.0.0.2");
+      expect(pair.client.isDtls13).toBe(true);
+    } finally {
+      await pair.client.close().catch(() => {});
+      await pair.server.close().catch(() => {});
+    }
+  });
+
+  test("datagram-address: a cookie minted for another address is refused", async () => {
+    // Arrange: 送信元アドレスで相手を識別する server（datagram-address、dtls-cookie）
+    const pair = createDtlsPair({
+      client: { protocolVersions: [DtlsVersion.V1_3] },
+      server: {
+        protocolVersions: [DtlsVersion.V1_3],
+        addressValidation: "dtls-cookie",
+        peerIdentityMode: "datagram-address",
+      },
+    });
+    const sources = moveSourceAfterFirstDatagram(pair);
+    let serverConnected = false;
+    pair.server.onConnect.subscribe(() => {
+      serverConnected = true;
+    });
+    try {
+      // Act: 接続を始め、しばらく待つ
+      void pair.client.connect().catch(() => {});
+      await new Promise((r) => setTimeout(r, 1_500));
+
+      // Assert: 別アドレスからの CH2 の cookie は検証に失敗し、server は接続しない（従来の動作）
+      expect(sources[0]).toBe("127.0.0.1");
+      expect(sources.at(-1)).toBe("127.0.0.2");
+      expect(serverConnected).toBe(false);
+    } finally {
+      await pair.client.close().catch(() => {});
+      await pair.server.close().catch(() => {});
+    }
   });
 });

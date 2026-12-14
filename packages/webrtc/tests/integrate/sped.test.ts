@@ -195,6 +195,28 @@ function recordL1Flights() {
   };
 }
 
+/**
+ * Record the position (`packetIndex`) of every handshake datagram the DTLS
+ * engine hands to its carrier, keyed by its bytes. A DTLS 1.3 retransmission
+ * re-protects its records under new record numbers, so a retransmitted
+ * datagram never equals the L1 copy byte for byte; its position in the flight
+ * stays the same.
+ */
+function recordCarrierPacketIndexes() {
+  const original = DirectHandshakeCarrier.prototype.send;
+  const indexes = new Map<string, number>();
+  DirectHandshakeCarrier.prototype.send = async function (packet, addr) {
+    indexes.set(packet.bytes.toString("hex"), packet.packetIndex);
+    return original.call(this, packet, addr);
+  };
+  return {
+    stop: () => {
+      DirectHandshakeCarrier.prototype.send = original;
+    },
+    indexOf: (payload: Buffer) => indexes.get(payload.toString("hex")),
+  };
+}
+
 const DTLS_HANDSHAKE = 22;
 const DTLS_SERVER_HELLO = 2;
 const CUSTOM_RAW_ATTR = 0xc001;
@@ -555,6 +577,18 @@ async function flushHeldReorder(
   reorder.released = true;
 }
 
+function flightPacketIndex(
+  reorder: HoldUntilLaterFlightPacket,
+  flight: Buffer[],
+  payload: Buffer,
+): number {
+  const index = flight.findIndex((packet) => packet.equals(payload));
+  if (index >= 0) {
+    return index;
+  }
+  return reorder.retransmissionIndexOf?.(payload) ?? -1;
+}
+
 function recordFlightWireOrder(
   reorder: HoldUntilLaterFlightPacket,
   payload: Buffer | undefined,
@@ -566,7 +600,10 @@ function recordFlightWireOrder(
   if (!flight) {
     return;
   }
-  const index = flight.findIndex((packet) => packet.equals(payload));
+  const index = flightPacketIndex(reorder, flight, payload);
+  if (index >= 0 && !flight.some((packet) => packet.equals(payload))) {
+    reorder.renumberedCopies = (reorder.renumberedCopies ?? 0) + 1;
+  }
   if (index >= 0 && !reorder.wireOrder.includes(index)) {
     reorder.wireOrder.push(index);
   }
@@ -634,6 +671,10 @@ type HoldFirstNonEmptyData = {
 
 type HoldUntilLaterFlightPacket = {
   flightOf: () => Buffer[] | undefined;
+  /** Position of a datagram that is not a byte copy of the flight (a retransmission). */
+  retransmissionIndexOf?: (payload: Buffer) => number | undefined;
+  /** Flight datagrams that reached the wire renumbered, not as a byte copy of L1. */
+  renumberedCopies?: number;
   holdIndex: number;
   releaseIndex: number;
   held: {
@@ -830,7 +871,7 @@ function spyConnectionWire(
         dataValue &&
         flight &&
         flight.length > reorder.releaseIndex &&
-        dataValue.equals(flight[reorder.holdIndex]!)
+        flightPacketIndex(reorder, flight, dataValue) === reorder.holdIndex
       ) {
         reorder.held.push({ message, addr, copy });
         return;
@@ -845,7 +886,7 @@ function spyConnectionWire(
         !reorder.released &&
         dataValue &&
         flight &&
-        dataValue.equals(flight[reorder.releaseIndex]!)
+        flightPacketIndex(reorder, flight, dataValue) === reorder.releaseIndex
       ) {
         await flushHeldReorder(reorder, stun, sendStun);
       }
@@ -869,7 +910,7 @@ function spyConnectionWire(
         isDtls(copy) &&
         flight &&
         flight.length > reorder.releaseIndex &&
-        copy.equals(flight[reorder.holdIndex]!)
+        flightPacketIndex(reorder, flight, copy) === reorder.holdIndex
       ) {
         reorder.heldRaw.push({
           copy,
@@ -903,7 +944,7 @@ function spyConnectionWire(
         !reorder.released &&
         isDtls(copy) &&
         flight &&
-        copy.equals(flight[reorder.releaseIndex]!)
+        flightPacketIndex(reorder, flight, copy) === reorder.releaseIndex
       ) {
         await flushHeldReorder(reorder, stun, sendStun);
       }
@@ -3105,6 +3146,7 @@ describe("RTCPeerConnection SPED opt-in", () => {
     const pc1 = new RTCPeerConnection(spedPeerConfig());
     const pc2 = new RTCPeerConnection(spedPeerConfig());
     const connectionStates: string[] = [];
+    let stopSpy2 = () => {};
     const recordState = (state: string) => {
       connectionStates.push(state);
     };
@@ -3130,10 +3172,10 @@ describe("RTCPeerConnection SPED opt-in", () => {
       await pc1.setLocalDescription(await pc1.createOffer());
       spyConnectionWire(pc1, stun, handshakeDtls);
       await pc2.setRemoteDescription(pc1.localDescription!);
-      await pc2.setLocalDescription(await pc2.createAnswer());
-      spyConnectionWire(pc2, stun, handshakeDtls, {
+      stopSpy2 = spyWhenReady(pc2, stun, handshakeDtls, {
         holdFirstNonEmptyData: hold,
       });
+      await pc2.setLocalDescription(await pc2.createAnswer());
       await pc1.setRemoteDescription(pc2.localDescription!);
 
       // Act: DTLS client の最初の非空 DATA を止めて handshake 途中であることを同期してから restart
@@ -3157,6 +3199,7 @@ describe("RTCPeerConnection SPED opt-in", () => {
       // Assert: in-flight DTLS start の再入で偽の failed を出さない
       expect(connectionStates).not.toContain("failed");
     } finally {
+      stopSpy2();
       await pc1.close();
       await pc2.close();
     }
@@ -3264,6 +3307,7 @@ describe("RTCPeerConnection SPED opt-in", () => {
     const afterDirectReadyDtls: Buffer[] = [];
     const restoreMtu = capHandshakeCarrierMtu(400);
     const record = recordL1Flights();
+    const carrierIndexes = recordCarrierPacketIndexes();
     const extra = {
       certificates: [certificate],
       iceUseIpv6: false,
@@ -3276,6 +3320,7 @@ describe("RTCPeerConnection SPED opt-in", () => {
       held: [],
       heldRaw: [],
       wireOrder: [],
+      retransmissionIndexOf: carrierIndexes.indexOf,
       flightOf: () => {
         const ice = pc1.iceTransports[0]?.connection as Connection | undefined;
         if (!ice) {
@@ -3311,8 +3356,11 @@ describe("RTCPeerConnection SPED opt-in", () => {
       const posC = reorder.wireOrder.indexOf(2);
       expect(posC).toBeGreaterThanOrEqual(0);
       expect(posB).toBeGreaterThan(posC);
+      // Assert: L1 の元のバイト列と、新しいレコード番号で再送されたコピーが混ざっても完了する
+      expect(reorder.renumberedCopies).toBeGreaterThan(0);
       expect(handshakeDtls).toHaveLength(0);
     } finally {
+      carrierIndexes.stop();
       record.stop();
       restoreMtu();
       await pc1.close();
@@ -3326,16 +3374,17 @@ describe("RTCPeerConnection SPED opt-in", () => {
     const hold: HoldFirstNonEmptyData = { discard: true };
     const pc1 = new RTCPeerConnection(spedPeerConfig());
     const pc2 = new RTCPeerConnection(spedPeerConfig());
+    let stopSpy2 = () => {};
     try {
       pc1.createDataChannel("dc");
       exchangeIceCandidates(pc1, pc2);
       await pc1.setLocalDescription(await pc1.createOffer());
       spyConnectionWire(pc1, stun, handshakeDtls);
       await pc2.setRemoteDescription(pc1.localDescription!);
-      await pc2.setLocalDescription(await pc2.createAnswer());
-      spyConnectionWire(pc2, stun, handshakeDtls, {
+      stopSpy2 = spyWhenReady(pc2, stun, handshakeDtls, {
         holdFirstNonEmptyData: hold,
       });
+      await pc2.setLocalDescription(await pc2.createAnswer());
       await pc1.setRemoteDescription(pc2.localDescription!);
 
       // Act: handshake 途中で DTLS error を起こす
@@ -3355,6 +3404,7 @@ describe("RTCPeerConnection SPED opt-in", () => {
       expect(runtime?.session.embedding).toBe(false);
       expect(runtime?.session.hasL1).toBe(false);
     } finally {
+      stopSpy2();
       await pc1.close();
       await pc2.close();
     }

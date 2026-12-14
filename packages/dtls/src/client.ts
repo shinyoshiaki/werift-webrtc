@@ -1,15 +1,19 @@
 import type { DtlsHandshakeCarrier } from "./carrier/types";
 import {
   CipherSuite,
-  NamedCurveAlgorithm,
-  type NamedCurveAlgorithms,
+  type Dtls13NamedGroups,
 } from "./cipher/const";
-import { generateKeyPair } from "./cipher/namedCurve";
+import { dtls12CipherSuites } from "./cipher/dtls12Suites";
 import {
   HandshakeVerificationError,
   SERVER_SENT_NO_CERTIFICATE,
 } from "./cipher/signature12";
 import { SessionType } from "./cipher/suites/abstract";
+import {
+  createClientKeyShare,
+  DEFAULT_DTLS13_NAMED_GROUPS,
+  initialKeyShareGroups,
+} from "./cipher/tls13/keyExchange";
 import { COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE } from "./context/dtls";
 import {
   Dtls13Connection,
@@ -205,12 +209,16 @@ export class DtlsClient extends DtlsSocket {
         groups: this.options.namedGroups
           ? [...this.options.namedGroups]
           : undefined,
+        keyShareGroups: this.options.keyShareGroups
+          ? [...this.options.keyShareGroups]
+          : undefined,
         mtu: this.options.mtu,
         maxEarlyAppDataRecords: this.options.maxEarlyAppDataRecords,
         maxEarlyAppDataBytes: this.options.maxEarlyAppDataBytes,
         // handshakeCarrier is DtlsInternalOptions only (not stable Public API)
         carrier: (this.options as DtlsInternalOptions).handshakeCarrier,
         offeredProtocolVersions: offered,
+        dtls12CipherSuites: this.options.cipherSuites,
       },
       SessionType.CLIENT,
     );
@@ -867,8 +875,20 @@ export class DtlsClient extends DtlsSocket {
         }
       }
     }
-    // Clear messageSeq so Flight1 re-assigns seq 0 for this transmission
+    // Flight1 assigns message_seq 0, or 1 for a cookie ClientHello answering
+    // the authenticated peer's own HVR (RFC 6347 §4.2.2). Unpinned paths keep
+    // 0: a DTLS 1.3 server still answering CH-A after a forged HVR aborts on
+    // an epoch-0 message_seq 1 (BoringSSL: EXCESS_HANDSHAKE_DATA).
+    // Test: tests/e2e/self12_dual_cookie_message_seq.test.ts "over an authenticated single-peer path a dual-stack client answers a DTLS 1.2 HelloVerifyRequest with a cookie ClientHello of message_seq 1"
+    // Test: tests/e2e/boringssl/interop.test.ts "werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: a forged HelloVerifyRequest that arrives before the ServerHello does not stop DTLS 1.3"
     hello.messageSeq = undefined as any;
+    if (
+      legacyCookie &&
+      legacyCookie.length > 0 &&
+      this.peerIdentityMode === "authenticated-single-peer"
+    ) {
+      this.dtls.sequenceNumber = 1;
+    }
 
     if (!this.isDualCookiePathActive(gen)) return;
     await new Flight1(this.transport, this.dtls, this.cipher).exec(
@@ -887,15 +907,16 @@ export class DtlsClient extends DtlsSocket {
     gen = this.associationGen,
   ) {
     if (!this.isDualCookiePathActive(gen)) return;
-    const named =
-      this.options.namedGroups?.length && this.options.namedGroups.length > 0
-        ? ([...this.options.namedGroups] as NamedCurveAlgorithms[])
-        : ([
-            NamedCurveAlgorithm.x25519_29,
-            NamedCurveAlgorithm.secp256r1_23,
-          ] as NamedCurveAlgorithms[]);
-    const group = named[0];
-    const keyPair = generateKeyPair(group);
+    const named: Dtls13NamedGroups[] = this.options.namedGroups?.length
+      ? [...this.options.namedGroups]
+      : [...DEFAULT_DTLS13_NAMED_GROUPS];
+    // A DTLS 1.2 server ignores key_share and the unknown 0x11ec in
+    // supported_groups; 1.2 ServerKeyExchange never accepts a hybrid group.
+    // Test: tests/e2e/self13_hybrid.test.ts "dual-stack hybrid-preferred client × DTLS 1.2 cookie server: the cookie ClientHello is one unfragmented datagram of about 0.2 KB at %s"
+    const keyShares = initialKeyShareGroups(
+      named,
+      this.options.keyShareGroups,
+    ).map(createClientKeyShare);
     const curves = EllipticCurves.createEmpty();
     curves.data = named as any;
 
@@ -909,8 +930,9 @@ export class DtlsClient extends DtlsSocket {
     const extensions = [
       SupportedVersions.forClient(wireVersions).clientExtension,
       curves.extension,
-      KeyShare.forClient([{ group, keyExchange: keyPair.publicKey }])
-        .clientExtension,
+      KeyShare.forClient(
+        keyShares.map((s) => ({ group: s.group, keyExchange: s.keyExchange })),
+      ).clientExtension,
       SignatureAlgorithms.create(schemes).extension,
       ...this.extensions.filter(
         (e) =>
@@ -925,10 +947,7 @@ export class DtlsClient extends DtlsSocket {
     // Suite list: when preferring 1.2, list 1.2 suites first (cosmetic / legacy peers)
     const prefer13 = this.protocolVersions[0] === DtlsVersion.V1_3;
     const suite13 = CipherSuite.TLS_AES_128_GCM_SHA256_0x1301;
-    const suites12 = [
-      CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195,
-      CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199,
-    ];
+    const suites12 = dtls12CipherSuites(this.options.cipherSuites);
     const cipherSuites = prefer13
       ? [suite13, ...suites12]
       : [...suites12, suite13];
@@ -947,12 +966,7 @@ export class DtlsClient extends DtlsSocket {
     const body = hello.serialize();
     this.dualResume = {
       clientHelloBody: Buffer.from(body),
-      keyPair: {
-        publicKey: Buffer.from(keyPair.publicKey),
-        privateKey: Buffer.from(keyPair.privateKey),
-        curve: group,
-      },
-      group,
+      keyShares,
     };
 
     // Flight retransmit until HVR (flight 3) or we stop on 1.3 resume
@@ -1074,12 +1088,11 @@ export class DtlsClient extends DtlsSocket {
         reason: "TLS 1.3 cipher suite without DTLS 1.3 selected version",
       };
     }
-    // Known 1.2 suites we negotiate (reject unknown / garbage suite codes)
-    const suite12ok =
-      sh.cipherSuite ===
-        CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195 ||
-      sh.cipherSuite ===
-        CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199;
+    // 1.2 suites this client offered (reject unknown / garbage / unoffered suite codes)
+    // Test: tests/e2e/self13_dual_fallback_ch_wire.test.ts "e2e/dual: a probing DTLS 1.2 ServerHello selecting suite %i is classified as %s"
+    const suite12ok = dtls12CipherSuites(this.options.cipherSuites).includes(
+      sh.cipherSuite,
+    );
     if (!suite12ok) {
       return {
         kind: "drop",
@@ -1241,6 +1254,9 @@ export class DtlsClient extends DtlsSocket {
         groups: this.options.namedGroups
           ? [...this.options.namedGroups]
           : undefined,
+        keyShareGroups: this.options.keyShareGroups
+          ? [...this.options.keyShareGroups]
+          : undefined,
         mtu: this.options.mtu,
         maxEarlyAppDataRecords: this.options.maxEarlyAppDataRecords,
         maxEarlyAppDataBytes: this.options.maxEarlyAppDataBytes,
@@ -1248,6 +1264,7 @@ export class DtlsClient extends DtlsSocket {
         // have permanently closed it (releaseForVersionFallback).
         carrier: (this.options as DtlsInternalOptions).handshakeCarrier,
         offeredProtocolVersions: this.protocolVersions,
+        dtls12CipherSuites: this.options.cipherSuites,
       },
       SessionType.CLIENT,
     );

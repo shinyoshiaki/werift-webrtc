@@ -44,8 +44,10 @@ RUN chmod +x fetch-and-build-boringssl.sh build-bssl-echo.sh \
   && test -x /opt/dtls13_echo \
   && test -f /opt/werift-boringssl-dtls13/.built-revision
 
-# --- Stage 2: Node 18 workspace + required-harness interop tests ---
-FROM node:18-bookworm
+# --- Stage 2: Node 24 workspace + required-harness interop tests ---
+# Node.js 24.7+ (bundled OpenSSL 3.5+) has ML-KEM-768 in node:crypto, which the
+# X25519MLKEM768 interop needs; the required run fails on runtimes without it.
+FROM node:24-bookworm
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1

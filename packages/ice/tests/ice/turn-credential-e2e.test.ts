@@ -38,6 +38,23 @@ async function relayPair(
 describe.each(["udp", "tcp", "tls"] as const)(
   "werift TURN server credential challenges end to end over %s",
   (transport) => {
+    test("werift-ice-server の PASSWORD-ALGORITHMS から SHA-256 を選んで allocation し、relay 経由で送受信できる", async () => {
+      // Arrange: 既定の werift-ice-server (SHA-256, MD5 を提供) 上で relay 同士を接続する
+      const { a, b, turn } = await relayPair(transport);
+      const received = b.onData.asPromise();
+
+      // Act: A から B へデータを送る
+      await a.send(Buffer.from("over-sha256-allocation"));
+
+      // Assert: 一覧の先頭の SHA-256 で交渉した allocation 経由でデータが届く
+      expect(turn.passwordAlgorithm).toEqual({
+        passwordAlgorithms: Buffer.from([0, 2, 0, 0, 0, 1, 0, 0]),
+        algorithm: 2,
+      });
+      const [data] = await received;
+      expect(data.toString()).toBe("over-sha256-allocation");
+    });
+
     test("nonce が失効しても ChannelBind 更新が 438 から回復し、relay 経由の送受信が続く", async () => {
       // Arrange: relay 同士で接続した後、サーバーの nonce を失効させ、A の channel を更新対象にする
       const { a, b, turn, advanceServerClock } = await relayPair(transport, {

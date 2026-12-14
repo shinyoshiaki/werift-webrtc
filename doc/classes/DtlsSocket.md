@@ -151,6 +151,25 @@ Record sequence number of the record that completed `assembled`.
 
 ***
 
+### onPeerRestart
+
+> `readonly` **onPeerRestart**: [`Event`](Event.md)\<\[\]\>
+
+DTLS 1.2 server only: the connected peer started a new association on the
+same transport (an epoch-0 ClientHello after connect, RFC 6347 §4.2.8) and
+its handshake completed — cookie exchange, the client Finished (and
+CertificateVerify with `certificateRequest`) verified and
+`verifyRemoteCertificate` passed. The keys, `remoteCertificate`,
+`exportKeyingMaterial()` and the SRTP profile now belong to the new
+association; derive keying material again. `onConnect` does not fire
+again. See [Options.acceptPeerRestart](../interfaces/Options.md#acceptpeerrestart).
+
+#### See
+
+tests/e2e/self12_post_hs_epoch0_handshake.test.ts "a peer that restarts its DTLS 1.2 association with the same certificate is switched to the new keys"
+
+***
+
 ### options
 
 > **options**: [`Options`](../interfaces/Options.md)
@@ -242,6 +261,27 @@ True when this socket is operating on the DTLS 1.3 engine.
 ##### Returns
 
 `boolean`
+
+***
+
+### negotiatedGroup
+
+#### Get Signature
+
+> **get** **negotiatedGroup**(): `number` \| `undefined`
+
+Named group of the key exchange, or undefined before it is fixed.
+DTLS 1.3: the ServerHello key_share group (e.g. `HybridNamedGroup.X25519MLKEM768`
+= 0x11ec, `NamedCurveAlgorithm.x25519_29` = 29), kept after close.
+DTLS 1.2: the ECDHE curve of ServerKeyExchange.
+
+##### See
+
+tests/e2e/self13_hybrid.test.ts "both hybrid preferred: X25519MLKEM768 is negotiated and application data round-trips"
+
+##### Returns
+
+`number` \| `undefined`
 
 ***
 

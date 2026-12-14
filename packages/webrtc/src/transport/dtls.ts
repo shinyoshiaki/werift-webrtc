@@ -52,12 +52,15 @@ import { TransportReadiness } from "./dtls-readiness";
 import { runSpedHandshake } from "./dtls-sped-handshake";
 import { decryptRtcp, decryptRtp, SrtpAccess } from "./dtls-srtp";
 import { buildDtlsTransportStats } from "./dtls-stats";
-import type {
-  DtlsRole,
-  DtlsState,
-  DtlsTransportConfig,
-  DtlsTransportStats,
-  TransportAttempt,
+import {
+  type DtlsRole,
+  type DtlsState,
+  type DtlsTransportConfig,
+  type DtlsTransportStats,
+  dtlsDirectKeyShareGroups,
+  dtlsKeyExchangeNamedGroups,
+  dtlsSpedKeyShareGroups,
+  type TransportAttempt,
 } from "./dtls-types";
 import type { RTCIceTransport } from "./ice";
 import type { IceSpedTransport } from "./sped";
@@ -69,6 +72,10 @@ export {
   RTCDtlsParameters,
 } from "./dtls-certificate";
 export {
+  type DtlsHybridKeyShares,
+  DtlsHybridKeySharesModes,
+  type DtlsKeyExchange,
+  DtlsKeyExchangeModes,
   type DtlsRole,
   type DtlsState,
   DtlsStates,
@@ -273,7 +280,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
    */
   onerror?: ((event: RTCDtlsTransportErrorEvent) => void) | undefined;
 
-  /** Process-wide default certificate cache, see {@link RTCDtlsTransport.SetupCertificate}. */
+  /** Process-wide certificate cache of `certificateScope: "process"`, see {@link RTCDtlsTransport.SetupCertificate}. */
   static localCertificate?: RTCCertificate;
   static localCertificatePromise?: Promise<RTCCertificate>;
   private remoteParameters?: RTCDtlsParameters;
@@ -411,7 +418,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   /**
    * Generates a new self-signed certificate (ECDSA P-256 / SHA-256) on every call.
-   * Used by an RTCPeerConnection created with `certificateScope: "standard"`
+   * Used by an RTCPeerConnection created with `certificateScope: "standard"` (the default)
    * when `RTCConfiguration.certificates` is not given.
    */
   static async generateCertificate() {
@@ -420,7 +427,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   /**
    * Returns the default certificate cached for the whole process
-   * (the default `certificateScope: "process"`).
+   * (`certificateScope: "process"`).
    */
   static async SetupCertificate() {
     if (this.localCertificate) {
@@ -848,6 +855,9 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       handshakeValidation: this.config.handshakeValidation,
       maxEarlyAppDataRecords: this.config.maxEarlyAppDataRecords,
       maxEarlyAppDataBytes: this.config.maxEarlyAppDataBytes,
+      namedGroups: dtlsKeyExchangeNamedGroups(this.config.keyExchange),
+      cipherSuites: this.config.cipherSuites,
+      isX25519MLKEM768Supported: this.config.isX25519MLKEM768Supported,
       addressValidation,
       verifyRemoteCertificate: (certificate: Buffer) => {
         try {
@@ -862,7 +872,9 @@ export class RTCDtlsTransport implements DtlsTransportStats {
             error.message === "remote certificate fingerprint mismatch"
               ? new FingerprintMismatchError()
               : error;
-          this.lastError = toError(reason);
+          // A connected transport only rejects a peer-restart handshake,
+          // which never fails this transport.
+          if (this.state !== "connected") this.lastError = toError(reason);
           throw reason;
         }
       },
@@ -875,10 +887,16 @@ export class RTCDtlsTransport implements DtlsTransportStats {
         ...this.dtlsSocketOptions(addressValidation),
         transport: createIceTransport(this.iceTransport.connection),
       };
+      const keyShareGroups = dtlsDirectKeyShareGroups(
+        this.config.keyExchange,
+        this.config.hybridKeyShares,
+      );
       this.dtls =
         this.role === "server"
           ? new DtlsServer({ ...options, certificateRequest: true })
-          : new DtlsClient(options);
+          : new DtlsClient(
+              keyShareGroups ? { ...options, keyShareGroups } : options,
+            );
       this.bindDtlsSocketEvents(resolve, reject);
 
       if (this.dtls instanceof DtlsClient) {
@@ -904,10 +922,17 @@ export class RTCDtlsTransport implements DtlsTransportStats {
           transport,
           handshakeCarrier: carrier,
         };
+        const keyShareGroups = dtlsSpedKeyShareGroups(
+          this.config.keyExchange,
+          this.iceTransport.remoteIceOptions,
+          this.config.hybridKeyShares,
+        );
         const socket =
           this.role === "server"
             ? createDtlsServerInternal({ ...options, certificateRequest: true })
-            : createDtlsClientInternal(options);
+            : createDtlsClientInternal(
+                keyShareGroups ? { ...options, keyShareGroups } : options,
+              );
         this.dtls = socket;
         this.bindDtlsSocketEvents(resolve, reject);
         return socket;
@@ -977,6 +1002,16 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       resolve();
     });
     this.dtls.onConnect.once(resolve);
+    // The association switched to new keys on the same transport: the peer
+    // restarted its DTLS 1.2 association (server, RFC 6347 §4.2.8, certificate
+    // already checked against a=fingerprint by verifyRemoteCertificate), or a
+    // local renegotiation() connected again.
+    this.dtls.onPeerRestart.subscribe(() => this.rekeyAssociation());
+    // A connect while already connected is the local renegotiation()
+    // (DtlsClient restarting its association, tests/transport/dtlsPeerRestart.test.ts).
+    this.dtls.onConnect.subscribe(() => {
+      if (this.state === "connected") this.rekeyAssociation();
+    });
     // Reflect the core's write readiness (DTLS 1.3 server: after its own
     // Finished) as soon as it exists, independent of SCTP. Media-only early
     // server sends depend on it; the permission itself is still decided by
@@ -1090,6 +1125,30 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   updateSrtpSession() {
     this.installSrtpKeys();
+  }
+
+  /**
+   * Re-key SRTP / SRTCP for the association the DTLS socket switched to.
+   * @see tests/transport/dtlsPeerRestart.test.ts "media and DataChannel recover after the DTLS client restarts its association on the same ICE pair"
+   */
+  private rekeyAssociation() {
+    if (this.isTerminated() || !this.dtls) return;
+    log("dtls association restarted: re-key SRTP");
+    try {
+      const sessions = this.srtpAccess.reinstallKeys(this.dtls);
+      if (!sessions) return;
+      this.srtp = sessions.srtp;
+      this.srtcp = sessions.srtcp;
+      this.updateSrtpPermissions();
+    } catch (error) {
+      // The new association has no SRTP keys (e.g. the restarted peer did not
+      // offer use_srtp): media cannot flow any more, so fail the transport
+      // instead of staying "connected" with revoked media permissions.
+      log("dtls association restarted without SRTP keys", error);
+      this.failAuthenticatedTransport(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
   }
 
   private installSrtpKeys() {

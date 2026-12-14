@@ -1,6 +1,7 @@
 import { networkInterfaces } from "node:os";
 import {
   type BundlePolicy,
+  type CipherSuites,
   NamedCurveAlgorithm,
 } from "../../packages/webrtc/src";
 import {
@@ -82,6 +83,12 @@ export async function peerConfigWithDtls(options?: {
   sendBeforeNomination?: boolean;
   /** PeerConfig.sped (DTLS 1.3 in ICE Binding; Chromium's SPED stays off). */
   sped?: boolean;
+  /** PeerConfig.dtls.keyExchange (X25519MLKEM768 hybrid; omitted = classic). */
+  keyExchange?: "classic" | "hybrid-preferred" | "hybrid-required";
+  /** PeerConfig.dtls.hybridKeyShares (first-ClientHello shares of hybrid-preferred). */
+  hybridKeyShares?: "auto" | "hybrid-and-x25519";
+  /** PeerConfig.dtls.cipherSuites (DTLS 1.2 cipher suites; omitted = default). */
+  cipherSuites?: number[];
 }): Promise<Partial<PeerConfig>> {
   const base = await peerConfig;
   const protocolVersions = options?.protocolVersions?.map((version) =>
@@ -96,6 +103,13 @@ export async function peerConfigWithDtls(options?: {
       ...base.dtls,
       protocolVersions,
       helloRetryRequest: options?.helloRetryRequest,
+      ...(options?.keyExchange ? { keyExchange: options.keyExchange } : {}),
+      ...(options?.hybridKeyShares
+        ? { hybridKeyShares: options.hybridKeyShares }
+        : {}),
+      ...(options?.cipherSuites
+        ? { cipherSuites: options.cipherSuites as CipherSuites[] }
+        : {}),
     },
     ...(options?.sendBeforeNomination
       ? { sped: true, warp: { sendBeforeNomination: true } }
