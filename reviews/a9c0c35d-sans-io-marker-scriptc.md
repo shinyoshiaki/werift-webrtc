@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "Sans-I/O なファイルにマーカーを付け、I/O の持ち込みを test:small で止める"
   dock: right
-  baseCommit: "1ef3d76005dcc08fcca1786a7ad12b56666656be"
+  baseCommit: "58ea3e3548bdab37f5b3abc0984585b2a3257633"
 ---
 # Sans-I/O なファイルにマーカーを付け、I/O の持ち込みを `test:small` で止める
 
@@ -210,9 +210,10 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
 <div class="leg">赤: 必要のない環境まで起動環境が変わる。緑: 意図どおり。分かれ目は、未設定のときに既定パス（<code>$HOME/.local/share</code> / <code>$HOME/.config</code> / <code>$HOME/.cache</code>）を調べるかどうか。設定済みで書き込めないパスの扱いは両方とも同じ（差し替え）。</div>
 </div>
 
-- 判定は [e2e/ensure-browser.js:44](review-diff:e2e/ensure-browser.js:44) の `ensureXdgDirectory` です。既定パスの確認には、何も作らない [scripts/writable-directory.js:46](review-file:scripts/writable-directory.js:46) の `canUseDirectory` を使います。
-- テストは [e2e/tools/tests/ensureBrowser.test.js](review-diff:e2e/tools/tests/ensureBrowser.test.js) にあります。「未設定で既定パスが使えるなら env を変えず、何も作らない」「未設定で既定パスの親がファイルなら、そのキーだけ差し替える」の 2 件を足しました。
+- 判定は [e2e/ensure-browser.js:44](review-diff:e2e/ensure-browser.js:44) の `ensureXdgDirectory` です。既定パスの確認には、何も作らない [scripts/writable-directory.js:47](review-file:scripts/writable-directory.js:47) の `canUseDirectory` を使います。
+- テストは [e2e/tools/tests/ensureBrowser.test.js](review-diff:e2e/tools/tests/ensureBrowser.test.js) にあります。「未設定で既定パスが使えるなら env を変えず、何も作らない」「未設定で既定パスの親がファイルなら、そのキーだけ差し替える」に加え、書き込み可・検索不可のディレクトリの 2 件を足しました。
 - このコンテナで実際に実行すると、3 つのキーとも `/home/ubuntu/...` が書き込めないと判定され、`e2e/.cache/xdg/*` に切り替わりました。
+- 「使える」とは、書き込みと検索ができること（`W_OK | X_OK`）です。書き込み権限だけでは、Chrome は配下のディレクトリを作ることも開くこともできません。0666 のディレクトリがその例です。設定済みのパスと既定パスのそれぞれで、この状態を差し替えるテストがあります。この 2 件は、`W_OK` だけで判定する以前の helper では失敗します。
 - 書き込めないとみなすエラーコード（EACCES / EEXIST / ENOTDIR / EPERM / EROFS）は、共通の [scripts/writable-directory.js](review-file:scripts/writable-directory.js) にまとめました。e2e と ice-server で同じ扱いになり、ファイルのパスを渡しても ice-server 側が例外で落ちなくなりました。
 - ice-server の [packages/ice-server/chrome-e2e/ensure-browser.js](review-diff:packages/ice-server/chrome-e2e/ensure-browser.js) は `WERIFT_PLAYWRIGHT_PACKAGE_DIR` に自分のディレクトリを渡します。共有の installer は、それを受けて自分のパッケージの Chromium だけを入れます（[scripts/install-playwright-browsers.js](review-diff:scripts/install-playwright-browsers.js)）。以前は `PLAYWRIGHT_BROWSERS_PATH` を全体に設定していたため、ほかのパッケージの分まで ice-server のキャッシュに入っていました。環境変数なしで実行する `npm run install:browsers` の挙動は変わりません。
 - 対象外: `examples/turn-loopback/chrome-e2e` も同じ installer を呼びますが、`test:small` / `ci` では動かないため触っていません。
@@ -260,7 +261,7 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
 3. **`Date()` と分割代入（3 回目）**: 時刻・乱数の表記を禁止リストで追う方式の限界が見えました。ユーザーの指示で条件を `--lib` ビルドに一本化し（決定 5）、時刻・乱数の規則は静的検査から外しました。
 4. **プランの件数**: プランの件数表が 48 件・webrtc 15 件と合っていなかったので直しました。あわせて、後続 A・B の乱数に関する古い記述を決定 5 に合わせました。
 5. **SCTP の時間比テスト**: `test:small` で sctp の `burst.test.ts`（処理時間比 8 未満）が develop でも失敗していました。このチケットで `sctp.ts` の走査を省く修正を入れましたが、develop にも別チケット（16df0c0c）で同じ目的の修正（[packages/sctp/src/sctp.ts:287](review-file:packages/sctp/src/sctp.ts:287) の `renegingCandidateCount` / `retransmitCount`）が入っていました。develop を取り込むときのコンフリクト解消（`8b048d85e`）で develop 側を採ったため、最終差分に SCTP の変更はありません。チケット 4.4 とプランの検証表に、このことを追記しています。
-6. **E2E ハーネスの修正（5.1）**: XDG の差し替えが無条件だった点、`isWritableDirectory` の扱いが e2e と ice-server で違った点、ice-server がほかのパッケージのブラウザまで自分のキャッシュに入れていた点を直しました。チケットとこの文書には、スコープと理由を書いています。あわせて、任意の指摘も直しました。`hasMarker` の BOM と境界、分割代入による `constructor` / `__proto__`、scriptc の npx キャッシュの事前起動です。
+6. **E2E ハーネスの修正（5.1）**: XDG の差し替えが無条件だった点、`isWritableDirectory` の扱いが e2e と ice-server で違った点、ice-server がほかのパッケージのブラウザまで自分のキャッシュに入れていた点を直しました。チケットとこの文書には、スコープと理由を書いています。次の確認レビューで、書き込み権限だけで「使える」と判定していた点が指摘されたので、検索権限も確かめるようにしました。あわせて、任意の指摘も直しました。`hasMarker` の BOM と境界、分割代入による `constructor` / `__proto__`、scriptc の npx キャッシュの事前起動です。
 
 **develop へのリベース**: ブランチには、ticket のコミット 14 件と develop からの merge 20 件がありました。古い develop を土台にしたコミットを 1 件ずつ再適用すると、merge で解消済みの衝突を各段階で解き直すことになります。そこで、ticket の差分を develop `9e3a91b34` の上に 1 コミット（`c1f0450f1`）で適用しました。このコミットのツリーは、develop と旧ブランチ先端の 3-way merge の結果と一致します。旧ブランチは `backup/a9c0c35d-before-rebase-20261214` に残しています。
 

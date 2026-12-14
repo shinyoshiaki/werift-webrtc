@@ -357,8 +357,8 @@ coverage は通るが**付与しない**もの（理由付き）:
   - Chrome が `~/.local/share/applications` を作れず、crashpad が `--database is required` で SIGTRAP になって起動しなかった（`e2e/` の Chromium E2E）。
   - ice-server の Chrome E2E がブラウザを入れるとき、共有の installer が全パッケージ分を既定の `~/.cache/ms-playwright` にインストールしようとして EACCES になった。
   - 対応は 3 点。
-    1. 共通の helper `scripts/writable-directory.js` を追加した。`isWritableDirectory` はディレクトリを作って書き込めるかを調べる。`canUseDirectory` は何も作らず、ディレクトリか最も近い既存の祖先が書き込めるかを調べる。書き込めないとみなすエラーコード（EACCES / EEXIST / ENOTDIR / EPERM / EROFS）は、両方のハーネスで共通にした。
-    2. `e2e/ensure-browser.js` の `ensureBrowserUserDirsEnv`: XDG（`XDG_DATA_HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME`）は、使えないときだけ `e2e/.cache/xdg/*` に差し替える。設定済みのパスは、書き込めるディレクトリでなければ差し替える。未設定なら HOME の下の既定パスを `canUseDirectory` で調べ、使えなければ差し替える。既定パスが使える開発機や GitHub Actions では env を変えない。`e2e/tools/tests/ensureBrowser.test.js` に、未設定で既定パスが使えるときに env を変えず何も作らないこと、未設定で既定パスが使えないときにそのキーだけ差し替えることのテストを足した。
+    1. 共通の helper `scripts/writable-directory.js` を追加した。`isWritableDirectory` はディレクトリを作り、書き込みと検索ができるか（`W_OK | X_OK`）を調べる。`canUseDirectory` は何も作らず、ディレクトリか最も近い既存の祖先について同じことを調べる。検索権限（`X_OK`）がないと、ブラウザは配下を作ることも開くこともできないため（確認レビューの指摘で追加）。書き込めないとみなすエラーコード（EACCES / EEXIST / ENOTDIR / EPERM / EROFS）は、両方のハーネスで共通にした。
+    2. `e2e/ensure-browser.js` の `ensureBrowserUserDirsEnv`: XDG（`XDG_DATA_HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME`）は、使えないときだけ `e2e/.cache/xdg/*` に差し替える。設定済みのパスは、書き込めるディレクトリでなければ差し替える。未設定なら HOME の下の既定パスを `canUseDirectory` で調べ、使えなければ差し替える。既定パスが使える開発機や GitHub Actions では env を変えない。`e2e/tools/tests/ensureBrowser.test.js` に、未設定で既定パスが使えるときに env を変えず何も作らないこと、未設定で既定パスが使えないときにそのキーだけ差し替えることのテストを足した。書き込み可・検索不可（0666）のディレクトリを、設定済みのパスと既定パスのそれぞれで差し替えるテストもある。この 2 件は、`W_OK` だけで判定する以前の helper では失敗する。
     3. ice-server の Chrome E2E: `ensure-browser.js` が `WERIFT_PLAYWRIGHT_PACKAGE_DIR` に自分のディレクトリを渡し、共有の installer（`scripts/install-playwright-browsers.js`）は自分のパッケージの Chromium だけを入れる。入れる先は `run-ci.js` が起動に使うディレクトリと同じにした。書き込めない `PLAYWRIGHT_BROWSERS_PATH` が指定されていた場合は、ハーネスのキャッシュに差し替える（`browsers-path.js`）。環境変数を指定しない `npm run install:browsers` の挙動は変わらない。
 
 ### 4.5 後続プランの Markdown（`docs/design/sans-io-followup-plan.md`）

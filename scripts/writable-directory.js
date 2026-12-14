@@ -24,13 +24,14 @@ function isUnusableDirectoryError(error) {
 }
 
 /**
- * Creates `directory` (recursively) and reports whether it is writable.
- * A path that is a regular file, or under one, is not writable.
+ * Creates `directory` (recursively) and reports whether it is usable: writable
+ * and searchable (`W_OK | X_OK`), because a browser creates and opens entries
+ * below it. A path that is a regular file, or under one, is not usable.
  */
 function isWritableDirectory(directory) {
   try {
     mkdirSync(directory, { recursive: true });
-    accessSync(directory, constants.W_OK);
+    accessSync(directory, constants.W_OK | constants.X_OK);
     return true;
   } catch (error) {
     if (isUnusableDirectoryError(error)) return false;
@@ -39,9 +40,9 @@ function isWritableDirectory(directory) {
 }
 
 /**
- * Reports whether `directory` is writable or could be created, without
- * creating anything: the directory itself, or its nearest existing ancestor,
- * must be a writable directory.
+ * Reports whether `directory` is usable or could be created, without creating
+ * anything: the directory itself, or its nearest existing ancestor, must be a
+ * writable and searchable directory (`W_OK | X_OK`).
  */
 function canUseDirectory(directory) {
   let current = directory;
@@ -61,7 +62,7 @@ function canUseDirectory(directory) {
     }
     if (!stats.isDirectory()) return false;
     try {
-      accessSync(current, constants.W_OK);
+      accessSync(current, constants.W_OK | constants.X_OK);
       return true;
     } catch (error) {
       if (isUnusableDirectoryError(error)) return false;

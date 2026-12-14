@@ -1,5 +1,12 @@
 const assert = require("node:assert/strict");
-const { existsSync, mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { test } = require("node:test");
@@ -76,6 +83,61 @@ test("unset XDG variable falls back only when its default under HOME is unusable
     assert.match(env.XDG_DATA_HOME, /\/e2e\/\.cache\/xdg\/data$/);
     assert.equal("XDG_CONFIG_HOME" in env, false);
     assert.equal("XDG_CACHE_HOME" in env, false);
+  });
+});
+
+// root は権限ビットを無視するので、書き込み可・検索不可の状態を作れない
+const skipAsRoot = process.getuid?.() === 0 && "root ignores permission bits";
+
+test("configured XDG directory that is writable but not searchable falls back", {
+  skip: skipAsRoot,
+}, () => {
+  withTemporaryRoot((temporaryRoot) => {
+    // Arrange: XDG_CONFIG_HOME を書き込み可・検索不可（0666）のディレクトリにする
+    const configPath = join(temporaryRoot, "config");
+    mkdirSync(configPath);
+    chmodSync(configPath, 0o666);
+    const env = {
+      XDG_DATA_HOME: join(temporaryRoot, "data"),
+      XDG_CONFIG_HOME: configPath,
+      XDG_CACHE_HOME: join(temporaryRoot, "cache"),
+    };
+
+    try {
+      // Act: Chrome 起動環境の XDG ディレクトリを解決する
+      ensureBrowserUserDirsEnv(env);
+
+      // Assert: 配下を作れない config だけがローカルへ切り替わる
+      assert.match(env.XDG_CONFIG_HOME, /\/e2e\/\.cache\/xdg\/config$/);
+      assert.equal(env.XDG_DATA_HOME, join(temporaryRoot, "data"));
+      assert.equal(env.XDG_CACHE_HOME, join(temporaryRoot, "cache"));
+    } finally {
+      chmodSync(configPath, 0o755);
+    }
+  });
+});
+
+test("unset XDG variable falls back when its existing default is writable but not searchable", {
+  skip: skipAsRoot,
+}, () => {
+  withTemporaryRoot((home) => {
+    // Arrange: 既定の cache パス（~/.cache）が書き込み可・検索不可（0666）で存在する
+    const cachePath = join(home, ".cache");
+    mkdirSync(cachePath);
+    chmodSync(cachePath, 0o666);
+    const env = { HOME: home };
+
+    try {
+      // Act: Chrome 起動環境の XDG ディレクトリを解決する
+      ensureBrowserUserDirsEnv(env);
+    } finally {
+      chmodSync(cachePath, 0o755);
+    }
+
+    // Assert: cache だけがローカルへ切り替わり、使える data / config は未設定のまま
+    assert.match(env.XDG_CACHE_HOME, /\/e2e\/\.cache\/xdg\/cache$/);
+    assert.equal("XDG_DATA_HOME" in env, false);
+    assert.equal("XDG_CONFIG_HOME" in env, false);
   });
 });
 
