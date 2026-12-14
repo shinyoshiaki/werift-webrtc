@@ -5,6 +5,9 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 
 const { requestServerStop } = require("./stop");
+const { ensurePlaywrightBrowsersPath } = require("./browsers-path");
+
+ensurePlaywrightBrowsersPath();
 
 const exampleDir = path.resolve(__dirname, "..");
 
