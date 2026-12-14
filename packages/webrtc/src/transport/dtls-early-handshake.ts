@@ -7,37 +7,25 @@ import {
 import { isDtls } from "../utils";
 
 /**
- * Bounds of {@link EarlyClientHelloCache}. A ClientHello flight is one
- * datagram in practice (a DTLS 1.3 ClientHello with a hybrid ML-KEM key share
- * is about 1.5 KB and may take two at a small MTU), so these limits hold the
- * first flight with room for a fragmented one and nothing more.
+ * Bounds of {@link EarlyClientHelloCache}.
  * @see tests/issue/926.test.ts "the datagram and byte limits drop the newest datagrams and count them"
  * @see tests/issue/926.test.ts "the retention timer drops what the cache holds"
  */
 export const EARLY_CLIENT_HELLO_LIMITS = {
-  /** Datagrams held at most. */
   maxDatagrams: 4,
-  /** Bytes held at most (sum of the datagram sizes). */
   maxBytes: 16 * 1024,
-  /**
-   * How long the oldest held datagram is kept (ms). The client retransmits
-   * its ClientHello anyway; past this, the cache only spares memory.
-   */
   retentionMs: 5_000,
 } as const;
 
-/** DTLS record header (type, version, epoch, sequence_number, length). */
 const RECORD_HEADER_LENGTH = 13;
-/** DTLS handshake header (msg_type, length, message_seq, fragment_offset, fragment_length). */
 const HANDSHAKE_HEADER_LENGTH = 12;
 const CONTENT_TYPE_HANDSHAKE = 22;
 const HANDSHAKE_TYPE_CLIENT_HELLO = 1;
 
 /**
- * Whether `bytes` starts with a plaintext (epoch 0) DTLS handshake record that
- * carries a ClientHello fragment. DTLS 1.2 and 1.3 share this record form for
- * the first flight (DTLSPlaintext, RFC 6347 §4.1 / RFC 9147 §4), so a
- * fragmented DTLS 1.3 ClientHello passes datagram by datagram.
+ * Whether `bytes` starts with an epoch 0 DTLS handshake record carrying a
+ * ClientHello fragment (DTLS 1.2 and 1.3 alike).
+ * @see tests/issue/926.test.ts "only an epoch-0 ClientHello datagram is recognized"
  */
 export function isClientHelloDatagram(bytes: Buffer): boolean {
   if (!isDtls(bytes)) return false;
@@ -45,16 +33,11 @@ export function isClientHelloDatagram(bytes: Buffer): boolean {
     return false;
   }
   if (bytes[0] !== CONTENT_TYPE_HANDSHAKE) return false;
-  // epoch 0: the first flight is never protected.
   if (bytes.readUInt16BE(3) !== 0) return false;
   return bytes[RECORD_HEADER_LENGTH] === HANDSHAKE_TYPE_CLIENT_HELLO;
 }
 
-/**
- * The part of a ClientHello datagram a retransmission repeats: everything but
- * the record sequence number (RFC 6347 §4.1 / RFC 9147 §4: a retransmitted
- * record gets a new one; the handshake fragment stays the same).
- */
+/** A ClientHello datagram without its record sequence number. */
 function retransmissionKey(bytes: Buffer): string {
   return Buffer.concat([bytes.subarray(0, 5), bytes.subarray(11)]).toString(
     "base64",
@@ -63,52 +46,23 @@ function retransmissionKey(bytes: Buffer): string {
 
 /** Statistics of {@link EarlyClientHelloCache} (counts since creation). */
 export interface EarlyClientHelloSnapshot {
-  /** Datagrams held now. */
   datagrams: number;
-  /** Bytes held now. */
   bytes: number;
-  /** Datagrams that were held. */
   stored: number;
-  /** Retransmissions of a held datagram, not held twice. */
   duplicates: number;
-  /** Datagrams refused by the datagram / byte limit. */
   droppedDatagrams: number;
   droppedBytes: number;
-  /** Held datagrams dropped (generation change, role, close, expiry). */
   discarded: number;
-  /** Held datagrams handed to the DTLS server. */
   injected: number;
-  /** The cache no longer holds anything (closed or used). */
   closed: boolean;
 }
 
 /**
- * @internal ClientHello datagrams that reached a non-SPED transport before
- * its DTLS server socket existed.
- *
- * Each peer creates its DTLS socket when its own ICE transport connects. When
- * the DTLS client side connects first, its first ClientHello reaches the
- * server side before the server socket exists; without this cache it is lost
- * and the handshake waits for the client's retransmission timeout (400 ms
- * with DTLS-SRTP). Like libwebrtc (`cached_client_hello_` of
- * `p2p/dtls/dtls_transport.cc`), the transport keeps that first flight and
- * hands it to the server socket as soon as it is created.
- *
- * What is held is limited to datagrams {@link offer} accepted: a ClientHello
- * datagram ({@link isClientHelloDatagram}) from an authenticated pair of the
- * current ICE generation whose protocol and 5-tuple match
- * (`allowsAuthenticatedDtlsDelivery`, the rule of direct DTLS delivery; the
- * retained previous selected pair never counts). The owner decides whether
- * it can still become the DTLS server.
- *
- * Limits ({@link EARLY_CLIENT_HELLO_LIMITS}): a retransmission of a held
- * datagram is not held again, and past the datagram / byte limit the newest
- * datagram is dropped (and counted). Keeping the oldest keeps the first
- * flight complete: a later datagram is a retransmission of it or a later
- * fragment that the client sends again anyway. The oldest held datagram
- * expires after `retentionMs`, which drops everything held (the timer is
- * unref'd and cancelled by {@link clear} / {@link close}).
+ * @internal ClientHello datagrams that reached a non-SPED transport before its
+ * DTLS server socket existed, handed to the socket once it is created.
  * @see tests/issue/926.test.ts "issue 926: the first ClientHello is not lost when the DTLS server starts late"
+ * @see tests/issue/926.test.ts "a ClientHello from an unauthenticated pair, another 5-tuple, the previous selected pair or another generation is not held"
+ * @see tests/issue/926.test.ts "a retransmission of a held datagram is not held twice"
  */
 export class EarlyClientHelloCache {
   private held: { ctx: IceDatagramContext; key: string }[] = [];
@@ -134,10 +88,9 @@ export class EarlyClientHelloCache {
   }
 
   /**
-   * Hold `ctx` if it is a ClientHello datagram of an authenticated pair of
-   * `liveGeneration`. Held datagrams of another generation are dropped first.
-   * Returns whether `ctx` is held now (a retransmission of a held datagram
-   * counts as held).
+   * Hold `ctx` if it is a ClientHello of an authenticated pair of
+   * `liveGeneration`; returns whether it is held.
+   * @see tests/issue/926.test.ts "a ClientHello of a new generation replaces those of the old one"
    */
   offer(ctx: IceDatagramContext, liveGeneration: number): boolean {
     if (this.closed) return false;
@@ -162,7 +115,7 @@ export class EarlyClientHelloCache {
       this.stats.droppedBytes += size;
       return false;
     }
-    // The ICE layer may reuse its receive buffer: hold a copy.
+    // @see tests/issue/926.test.ts "a held datagram is a copy of the received buffer"
     this.held.push({ ctx: { ...ctx, bytes: Buffer.from(ctx.bytes) }, key });
     this.heldBytes += size;
     this.stats.stored++;
@@ -177,11 +130,11 @@ export class EarlyClientHelloCache {
   }
 
   /**
-   * Hand every held datagram that is still deliverable (`liveGeneration`, its
-   * pair still in the checklist (`isLivePair`; a remote-only ICE restart
-   * replaces the pairs without a new generation) and authenticated, protocol
-   * and 5-tuple matching) to `deliver`, in arrival order, and close the
-   * cache. The rest is discarded.
+   * Hand the held datagrams that are still deliverable to `deliver` in arrival
+   * order, discard the rest and close the cache.
+   * @see tests/issue/926.test.ts "drain injects only datagrams of the live generation whose pair is still in the checklist"
+   * @see tests/issue/926.test.ts "drain injects nothing when the generation changed"
+   * @see tests/issue/926.test.ts "drain does not inject a datagram whose pair is no longer authenticated"
    */
   drain(
     liveGeneration: number,
@@ -193,7 +146,6 @@ export class EarlyClientHelloCache {
     this.heldBytes = 0;
     this.close();
     for (const { ctx: heldCtx } of held) {
-      // Re-read the pair's authentication now instead of trusting arrival.
       const ctx = {
         ...heldCtx,
         authenticated:

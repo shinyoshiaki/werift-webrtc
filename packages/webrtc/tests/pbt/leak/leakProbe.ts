@@ -424,8 +424,6 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     transceivers: transceivers.length,
     dtlsTransports: pc.dtlsTransports.length,
     heldTransports: held.size,
-    // DTLS server の socket 作成前に届いた ClientHello (#926)。socket 作成・role client・
-    // 世代変更・close で空になり、数・バイト・保持時間で上限がある (EARLY_CLIENT_HELLO_LIMITS)。
     "dtls.earlyClientHello": sum(
       held,
       (t) => t.earlyClientHelloSnapshot().datagrams,

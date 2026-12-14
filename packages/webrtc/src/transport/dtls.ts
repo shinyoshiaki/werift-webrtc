@@ -249,10 +249,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private readonly srtpAccess = new SrtpAccess();
   private readonly applicationGate: InboundApplicationGate;
   private readonly mediaQueue: PreAuthMediaQueue;
-  /**
-   * ClientHello datagrams that arrived before the non-SPED DTLS server socket
-   * existed, handed to it when {@link startSerial} creates it.
-   */
   private readonly earlyClientHello = new EarlyClientHelloCache();
   /**
    * WARP early server output was withdrawn for this attempt (SPED abort,
@@ -413,7 +409,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   set role(role: DtlsRole) {
     if (role === this._role) return;
     this._role = role;
-    // The DTLS client never uses a held ClientHello.
     if (role === "client") this.earlyClientHello.clear();
     this.onRoleChange.executeIsolated(
       (error) => log("onRoleChange listener failed", error),
@@ -895,11 +890,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * The direct (non-SPED) handshake. Each peer gets here when its own ICE
-   * transport connects, so the client sends its ClientHello right away, and
-   * a server that starts after the peer's ClientHello arrived handles the
-   * ClientHello {@link EarlyClientHelloCache} held, before anything else can
-   * reach the new socket, instead of waiting for the client's retransmission.
+   * The direct (non-SPED) handshake: the client sends its ClientHello at once,
+   * the server handles the ClientHello held before its socket existed.
    * @see tests/issue/926.test.ts "issue 926: the first ClientHello is not lost when the DTLS server starts late"
    * @see tests/issue/926.test.ts "the DTLS client sends its ClientHello without waiting for a timer"
    */
@@ -928,8 +920,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
         dtls.connect().catch((error) => this.failStart(error, reject));
         return;
       }
-      // Synchronously after the socket took the transport's receive path:
-      // a datagram received from here on follows the held ones.
       const connection = this.iceTransport.connection as Connection;
       this.earlyClientHello.drain(
         this.liveIceGeneration,
@@ -940,7 +930,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   private startWithSped(addressValidation: AddressValidation) {
-    // SPED carries the ClientHello in STUN; nothing is held for it.
     this.earlyClientHello.close();
     return runSpedHandshake({
       connection: this.iceTransport.connection as Connection,
@@ -1251,17 +1240,15 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * Hold a ClientHello that reached this transport before its DTLS socket
-   * exists, while it can still become the non-SPED DTLS server (role
-   * `server` or `auto`); see {@link EarlyClientHelloCache} for what it
-   * accepts. Returns whether `ctx` is held.
+   * @see tests/issue/926.test.ts "a ClientHello is held for role auto and server"
+   * @see tests/issue/926.test.ts "a SPED transport holds no ClientHello"
    */
   private holdEarlyClientHello(ctx: IceDatagramContext): boolean {
     if (this.sped || this.dtls || this.role === "client") return false;
     return this.earlyClientHello.offer(ctx, this.liveIceGeneration);
   }
 
-  /** @internal Statistics of the ClientHello held for a late DTLS server. */
+  /** @internal */
   earlyClientHelloSnapshot(): EarlyClientHelloSnapshot {
     return this.earlyClientHello.snapshot();
   }
@@ -1496,7 +1483,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.isFinalState) return;
     if (state != this.state) {
       this.state = state;
-      // closed / failed: nothing is held for a handshake any more.
       if (this.isFinalState) this.earlyClientHello.close();
       // Per subscriber: an application subscriber registered before the
       // internal ones (SCTP closing its association, connectionState) must

@@ -45,11 +45,8 @@ class IceTransport implements Transport {
   }
 
   /**
-   * @internal Deliver a datagram that reached the ICE connection before this
-   * transport existed (the ClientHello `EarlyClientHelloCache` held for a
-   * DTLS server created later). It passes the same rule as a datagram
-   * received now: DTLS, from an authenticated pair of the current ICE
-   * generation whose protocol and 5-tuple match.
+   * @internal Deliver a datagram held before this transport existed, under the
+   * rule of a datagram received now.
    * @see tests/issue/926.test.ts "a held ClientHello is not injected when the ICE generation changed"
    */
   injectEarlyDatagram(ctx: IceDatagramContext): void {

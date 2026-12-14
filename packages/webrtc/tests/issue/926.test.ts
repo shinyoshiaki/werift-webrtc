@@ -308,6 +308,46 @@ describe("EarlyClientHelloCache", () => {
     expect(cache.offer(live, 0)).toBe(false);
   });
 
+  test("a held datagram is a copy of the received buffer", () => {
+    // Arrange: ICE が受信バッファを再利用する想定で、保持後に元のバッファを書き換える。
+    const cache = new EarlyClientHelloCache();
+    const received = clientHelloRecord();
+    const expected = Buffer.from(received);
+    cache.offer(authenticatedContext(received), 0);
+    const delivered: Buffer[] = [];
+
+    // Act: バッファを上書きしてから注入する。
+    received.fill(0);
+    cache.drain(
+      0,
+      () => true,
+      (ctx) => delivered.push(ctx.bytes),
+    );
+
+    // Assert: 注入されるのは保持した時点の内容。
+    expect(delivered).toEqual([expected]);
+  });
+
+  test("drain does not inject a datagram whose pair is no longer authenticated", () => {
+    // Arrange: 認証済みの pair から届いた ClientHello を保持する。
+    const cache = new EarlyClientHelloCache();
+    const ctx = authenticatedContext(clientHelloRecord());
+    cache.offer(ctx, 0);
+    const delivered: Buffer[] = [];
+
+    // Act: 保持中に pair の認証根拠が失われた状態で注入する。
+    (ctx.pair as unknown as { requestsReceived: number }).requestsReceived = 0;
+    cache.drain(
+      0,
+      () => true,
+      (held) => delivered.push(held.bytes),
+    );
+
+    // Assert: 到着時の認証結果を信用せず、何も注入しない。
+    expect(delivered).toEqual([]);
+    expect(cache.snapshot()).toMatchObject({ injected: 0, discarded: 1 });
+  });
+
   test("drain injects nothing when the generation changed", () => {
     // Arrange: 世代 0 で保持した cache。
     const cache = new EarlyClientHelloCache();
