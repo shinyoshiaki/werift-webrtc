@@ -1,7 +1,6 @@
 const { spawn } = require("node:child_process");
 const { ensureBrowsersPathEnv } = require("./ensure-browser");
 const { requestServerStop } = require("./stop");
-const { isolatePlaywrightHome } = require("../scripts/playwright-home");
 
 function npmCommand() {
   return process.platform === "win32" ? "npm.cmd" : "npm";
@@ -30,13 +29,19 @@ async function main() {
   // vitest.config.mts include/exclude instead.
   const child = spawn(
     npmCommand(),
-    ["exec", "--", "vitest", "run", "--browser.headless", "--reporter=dot"],
+    [
+      "exec",
+      "--",
+      "vitest",
+      "run",
+      "--browser.headless",
+      "--reporter=dot",
+    ],
     {
       cwd: __dirname,
       env: (() => {
         const env = { ...process.env };
         ensureBrowsersPathEnv(env);
-        isolatePlaywrightHome(env);
         return env;
       })(),
       stdio: "inherit",

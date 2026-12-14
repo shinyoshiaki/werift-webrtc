@@ -5,10 +5,6 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 
 const { requestServerStop } = require("./stop");
-const { ensurePlaywrightBrowsersPath } = require("./browsers-path");
-const { isolatePlaywrightHome } = require("../../../scripts/playwright-home");
-
-ensurePlaywrightBrowsersPath();
 
 const exampleDir = path.resolve(__dirname, "..");
 
@@ -151,7 +147,6 @@ async function main() {
     TURN_LOOPBACK_E2E_SERVER_BASE_URL: serverBaseUrl,
     TURN_LOOPBACK_E2E_DEV_BASE_URL: devClientBaseUrl,
   };
-  isolatePlaywrightHome(baseEnv);
   const serverStdio =
     mode === "silent" ? ["ignore", "pipe", "pipe"] : "inherit";
 

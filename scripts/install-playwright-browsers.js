@@ -61,9 +61,6 @@ function harnessBrowsersPath(packageDir) {
   if (process.env.PLAYWRIGHT_BROWSERS_PATH) {
     return undefined;
   }
-  if (packageDir === repoRoot) {
-    return join(repoRoot, "node_modules", ".cache", "ms-playwright");
-  }
   const helper = join(packageDir, "browsers-path.js");
   if (!existsSync(helper)) {
     return undefined;

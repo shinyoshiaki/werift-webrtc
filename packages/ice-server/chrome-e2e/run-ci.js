@@ -2,7 +2,6 @@ const net = require("node:net");
 const { spawn } = require("node:child_process");
 const { requestServerStop } = require("./stop");
 const { ensurePlaywrightBrowsersPath } = require("./browsers-path");
-const { isolatePlaywrightHome } = require("../../../scripts/playwright-home");
 
 ensurePlaywrightBrowsersPath();
 
@@ -79,7 +78,6 @@ async function main() {
     CHROME_E2E_PORT: port,
     VITE_CHROME_E2E_PORT: port,
   };
-  isolatePlaywrightHome(env);
   const stdio = mode === "silent" ? ["ignore", "pipe", "pipe"] : "inherit";
 
   const server = spawn(npmCommand(), ["run", "server"], {

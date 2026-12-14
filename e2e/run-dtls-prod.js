@@ -2,7 +2,6 @@ const { spawn } = require("node:child_process");
 const { requestServerStop } = require("./stop");
 const { ensurePlaywrightBrowsersPath } = require("./browsers-path");
 const { ensurePlaywrightChromium } = require("./ensure-browser");
-const { isolatePlaywrightHome } = require("../scripts/playwright-home");
 
 // Launch Playwright's pinned Chromium from this harness's browsers directory,
 // installing it when missing (also where a system Chrome exists).
@@ -30,7 +29,7 @@ function waitForExit(child) {
   });
 }
 
-function runDtls(env) {
+function runDtls() {
   return spawn(
     npmCommand(),
     [
@@ -46,16 +45,13 @@ function runDtls(env) {
     ],
     {
       cwd: __dirname,
-      env,
+      env: process.env,
       stdio: "inherit",
     },
   );
 }
 
 async function main() {
-  const env = { ...process.env };
-  isolatePlaywrightHome(env);
-
   let requestedExitCode;
   let currentChild;
   let stopPromise;
@@ -86,7 +82,7 @@ async function main() {
     });
   });
 
-  currentChild = runDtls(env);
+  currentChild = runDtls();
   const result = await waitForExit(currentChild);
   const code = result.signal
     ? signalExitCode(result.signal)

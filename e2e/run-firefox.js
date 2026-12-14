@@ -38,7 +38,6 @@ const { dirname, join, relative, resolve } = require("node:path");
 
 const { ensureBrowsersPathEnv } = require("./ensure-browser");
 const { requestServerStop } = require("./stop");
-const { isolatePlaywrightHome } = require("../scripts/playwright-home");
 const { keepFromEnv, pruneRecords } = require("./firefox-runs-prune");
 const {
   buildRecord,
@@ -187,7 +186,6 @@ function collectEnvironment(env) {
 async function main() {
   const env = { ...process.env };
   ensureBrowsersPathEnv(env);
-  isolatePlaywrightHome(env);
   ensureFirefox(env);
 
   const git = collectGitInfo((args) =>
