@@ -20,7 +20,10 @@ import {
   type DualResumeClientHello,
 } from "./engine/v1_3/connection";
 import type { EarlyDataBufferStats } from "./engine/v1_3/early-data-buffer";
-import { DualCookieMessageSeqPromotion } from "./flight/client/dualCookieMessageSeq";
+import {
+  DualCookieMessageSeqPromotion,
+  monotonicNow,
+} from "./flight/client/dualCookieMessageSeq";
 import { Flight1 } from "./flight/client/flight1";
 import { Flight3 } from "./flight/client/flight3";
 import { Flight5 } from "./flight/client/flight5";
@@ -302,7 +305,7 @@ export class DtlsClient extends DtlsSocket {
             : new DualCookieMessageSeqPromotion(
                 this.engine13ConnectStartedAt === undefined
                   ? 0
-                  : Date.now() - this.engine13ConnectStartedAt,
+                  : monotonicNow() - this.engine13ConnectStartedAt,
               );
         this.shareEpoch0RecordSequence(engine);
         // Dual extensions: keep advertising full supported_versions preference order
@@ -926,7 +929,7 @@ export class DtlsClient extends DtlsSocket {
       this.dtls.sequenceNumber = 1;
     }
     if (hasCookie) {
-      this.dualCookieMessageSeq?.noteCookieClientHelloSent(gen, Date.now());
+      this.dualCookieMessageSeq?.noteCookieClientHelloSent(gen);
     }
 
     if (!this.isDualCookiePathActive(gen)) return;
@@ -1337,7 +1340,7 @@ export class DtlsClient extends DtlsSocket {
         : undefined,
     );
     if (this.engine13) {
-      this.engine13ConnectStartedAt ??= Date.now();
+      this.engine13ConnectStartedAt ??= monotonicNow();
       await this.engine13.connect();
       // After 1.3 connect pin, sync association pin for dual fallout.
       const eng = this.engine13;
@@ -1396,14 +1399,20 @@ export class DtlsClient extends DtlsSocket {
    * message_seq 1, once and for good, when a HelloVerifyRequest echoes none of
    * our ClientHello record numbers (an echoing server such as werift or
    * OpenSSL answers CH-A copies with their numbers) and no ServerHello came
-   * within `DUAL_COOKIE_MESSAGE_SEQ_PROMOTION_DELAY_MS` (two round trips on a
-   * slower path) of the first cookie ClientHello (a real DTLS 1.3 server answering CH-A commits to 1.3
-   * before then, so a forged HelloVerifyRequest cannot make the client send
-   * message_seq 1 to it unless its ServerHellos are also dropped).
+   * within `DUAL_COOKIE_MESSAGE_SEQ_PROMOTION_DELAY_MS` (2 s; two measured
+   * round trips on a slower path) of the first cookie ClientHello. A real
+   * DTLS 1.3 server's ServerHello that arrives within 2 s of CH-A (no loss and
+   * a round trip under 2 s, or one lost ServerHello flight and a round trip
+   * under 1 s) commits to 1.3 first. Otherwise an off-path forger that keeps
+   * sending HelloVerifyRequests makes the client send message_seq 1, which
+   * BoringSSL aborts on; before this promotion the CH-A retransmissions
+   * recovered there.
    * @see tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path a dual-stack client promotes the cookie ClientHello to message_seq 1 once for a server that answers only CH-A with non-echoing HelloVerifyRequests (a message_seq 0 cookie ClientHello: $name)"
    * @see tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path a server that echoes the ClientHello record numbers never gets a message_seq 1 cookie ClientHello"
    * @see tests/e2e/self13_dual_hvr_resume.test.ts "e2e/dual: forged non-echoing HelloVerifyRequests that keep arriving before the werift DTLS 1.3 server's ServerHello do not promote the cookie ClientHello"
    * @see tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "dual-stack cookie ClientHello message_seq promotion (property)"
+   * @see tests/pbt/dualCookiePromotion/dualCookiePromotionProperty.test.ts "dual-stack cookie ClientHello promotion against a DTLS 1.3 server and a forger (property)"
+   * @see tests/e2e/self13_dual_hvr_resume.test.ts "e2e/dual: a werift DTLS 1.3 server's ServerHello flight lost once still wins against forged non-echoing HelloVerifyRequests"
    */
   private noteDualCookieHelloVerifyRequest(
     verifyReq: ServerHelloVerifyRequest,
@@ -1451,12 +1460,22 @@ export class DtlsClient extends DtlsSocket {
   ) {
     const dtls = this.dtls;
     const dueAt = promotion.dueAt;
-    if (dueAt !== undefined && Date.now() < dueAt) {
+    if (dueAt !== undefined && promotion.now() < dueAt) {
       // One wake-up at dueAt serves all the evidence that arrives before it.
       if (promotion.wakeUpScheduled) return;
       promotion.wakeUpScheduled = true;
       try {
-        await dtls.flightSleep(dueAt - Date.now(), this.transport.closedSignal);
+        // A timer may fire a little before the monotonic clock reaches dueAt.
+        while (
+          promotion.now() < dueAt &&
+          this.mayPromoteDualCookieMessageSeq(promotion, dtls) &&
+          !this.transport.closedSignal.aborted
+        ) {
+          await dtls.flightSleep(
+            Math.max(1, Math.ceil(dueAt - promotion.now())),
+            this.transport.closedSignal,
+          );
+        }
       } finally {
         promotion.wakeUpScheduled = false;
       }
@@ -1464,7 +1483,7 @@ export class DtlsClient extends DtlsSocket {
     const evidence = promotion.evidence;
     if (
       !evidence ||
-      !promotion.readyToPromote(Date.now()) ||
+      !promotion.readyToPromote() ||
       !this.mayPromoteDualCookieMessageSeq(promotion, dtls)
     ) {
       return;

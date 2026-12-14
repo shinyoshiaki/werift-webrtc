@@ -291,10 +291,13 @@ describe(
         let nextRecord = COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE;
         sent.add(nextRecord++);
         const parked = new Set<number>();
+        // 時計は注入する（cookie 付き ClientHello を送った時刻が 0）
+        let now = 0;
         const promotion = new DualCookieMessageSeqPromotion<number>(
           roundTripMs,
+          () => now,
         );
-        promotion.noteCookieClientHelloSent(1, 0);
+        promotion.noteCookieClientHelloSent(1);
         const delivered: number[] = [];
         const seen = new Set<number>();
         const independentRecords = new Set<number>();
@@ -303,11 +306,10 @@ describe(
         let independentNumber = offset + 1;
         let evidence = false;
         let promotions = 0;
-        let now = 0;
         const context = `${replay(seed)} ${JSON.stringify(scenario)}`;
 
         for (let step = 0; step < steps * 2; step++) {
-          now += random.int(0, 700);
+          now += random.int(0, 900);
           const event = drawPromotionEvent(random, server);
           // Act: 次の出来事を起こし、client に届く HelloVerifyRequest のレコード番号を決める
           let hvr: number | undefined;
@@ -351,7 +353,7 @@ describe(
           evidence ||= isEvidence;
 
           // Assert: (b) 待ち時間の前は昇格しない。その後は証拠があれば昇格する
-          const ready = promotion.readyToPromote(now);
+          const ready = promotion.readyToPromote();
           expect(ready, at).toBe(promotions === 0 && evidence && now >= wait);
           if (evidence && now < wait) {
             covered.add(`${server}/evidence before the wait`);
@@ -365,7 +367,9 @@ describe(
           expect(promotions, at).toBeLessThanOrEqual(1);
           expect(promotion.promoted, at).toBe(promotions === 1);
           if (promotions === 1) {
-            expect(promotion.readyToPromote(now + 60_000), at).toBe(false);
+            now += 60_000;
+            expect(promotion.readyToPromote(), at).toBe(false);
+            now -= 60_000;
           }
         }
 

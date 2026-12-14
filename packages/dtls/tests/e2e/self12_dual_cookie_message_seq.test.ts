@@ -183,9 +183,15 @@ describe("dual-stack client cookie ClientHello message_seq (RFC 6347 §4.2.2)", 
       isCookieHelloNotSeq1(data) ? [] : [data];
     const seen = observeDtlsPair(pair);
 
-    // Act: CH-A が 2 回再送されるまで待つ
+    // Act: CH-A が 2 回再送される（3 s 後、昇格の待ち時間 2 s の後）まで待つ
     void pair.client.connect().catch(() => {});
-    await new Promise((r) => setTimeout(r, 4_000));
+    await waitUntil(
+      () =>
+        sentHelloShapeSequence(pair.clientTransport.sent).filter(
+          (s) => s === "0:false",
+        ).length >= 3,
+      10_000,
+    );
 
     // Assert: エコーされた HelloVerifyRequest は CH-A の再送への応答とみなし、
     // message_seq 1 には上げない（この模擬の server とは接続しない）

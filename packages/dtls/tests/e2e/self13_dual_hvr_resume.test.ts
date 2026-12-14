@@ -3081,7 +3081,8 @@ test("e2e/dual: forged non-echoing HelloVerifyRequests that keep arriving before
   // Act: 接続する
   void pair.client.connect().catch(() => {});
   await waitUntil(() => seen.clientConnected && seen.serverConnected, 10_000);
-  await new Promise((r) => setTimeout(r, 1_200));
+  // 昇格の待ち時間（最初の cookie 付き ClientHello から 2 s）が過ぎるまで観測する
+  await new Promise((r) => setTimeout(r, 2_200));
 
   // Assert: 昇格の待ち時間より先に ServerHello が届くので、cookie 付き
   // ClientHello は message_seq 0 のままで、DTLS 1.3 で接続する
@@ -3092,16 +3093,38 @@ test("e2e/dual: forged non-echoing HelloVerifyRequests that keep arriving before
   await pair.server.close();
 }, 20_000);
 
-test("e2e/dual: when the werift DTLS 1.3 server's answers are lost past the promotion wait, the promoted cookie ClientHello is dropped and DTLS 1.3 still completes", async () => {
-  // Arrange: 偽 HelloVerifyRequest 5 つを先に届け、server の datagram を最初の 1.5 s 落とす
+test("e2e/dual: a werift DTLS 1.3 server's ServerHello flight lost once still wins against forged non-echoing HelloVerifyRequests", async () => {
+  // Arrange: 偽 HelloVerifyRequest 5 つを先に届け、CH-A への server の応答
+  // （最初の 500 ms の datagram）を 1 回落とす。CH-A の再送（約 1 s 後）への応答は届く
   const { pair, seen } = arrangeForgedNonEchoingHvrs();
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   pair.serverTransport.impair = (data) =>
-    Date.now() - startedAt < 1_500 ? [] : [data];
+    performance.now() - startedAt < 500 ? [] : [data];
 
   // Act: 接続する
   void pair.client.connect().catch(() => {});
   await waitUntil(() => seen.clientConnected && seen.serverConnected, 15_000);
+
+  // Assert: 再送への ServerHello が昇格の待ち時間（2 s）より先に届くので、
+  // cookie 付き ClientHello は message_seq 0 のままで、DTLS 1.3 で接続する
+  expect(cookieHelloShapes(pair.clientTransport.sent)).toEqual(["0:true"]);
+  expect(pair.client.isDtls13).toBe(true);
+  expect(seen.clientErrors).toEqual([]);
+  await pair.client.close();
+  await pair.server.close();
+}, 25_000);
+
+test("e2e/dual: when the werift DTLS 1.3 server's answers are lost past the promotion wait, the promoted cookie ClientHello is dropped and DTLS 1.3 still completes", async () => {
+  // Arrange: 偽 HelloVerifyRequest 5 つを先に届け、server の datagram を最初の 2.5 s 落とす
+  // （CH-A とその最初の再送への応答が失われ、3 s 後の再送への応答が届く）
+  const { pair, seen } = arrangeForgedNonEchoingHvrs();
+  const startedAt = performance.now();
+  pair.serverTransport.impair = (data) =>
+    performance.now() - startedAt < 2_500 ? [] : [data];
+
+  // Act: 接続する
+  void pair.client.connect().catch(() => {});
+  await waitUntil(() => seen.clientConnected && seen.serverConnected, 20_000);
 
   // Assert: 待ち時間の間に ServerHello が届かないので message_seq 1 に 1 回だけ
   // 上げるが、server はそれを黙って捨て、CH-A の再送への ServerHello で DTLS 1.3 になる
@@ -3114,4 +3137,4 @@ test("e2e/dual: when the werift DTLS 1.3 server's answers are lost past the prom
   expect(seen.serverErrors).toEqual([]);
   await pair.client.close();
   await pair.server.close();
-}, 25_000);
+}, 30_000);
