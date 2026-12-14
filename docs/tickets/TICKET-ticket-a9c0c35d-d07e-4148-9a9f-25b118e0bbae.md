@@ -351,6 +351,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 - `changelog.md` / README: 公開 API は変わらないので必須ではない。開発者向けの一文を入れるかどうかは任意。
 - `npm run doc`: `//` コメントは生成ドキュメントに影響しないはず。念のため 1 パッケージで差分が出ないことを確認する。
 - （2026-11-13 レビュー指摘への対応）完了条件の `npm run test:small` を満たすため、sctp の `tests/burst.test.ts` の処理時間比テストが develop でも失敗する原因を直した。`packages/sctp/src/sctp.ts` が SACK ごとに `sentQueue` 全体を走査していた（reneging 検出と `transmitOnce` の再送走査）ため、損失のない転送で費用が「SACK 数 × in-flight 数」になっていた。gap-ack / reneged と再送対象のチャンクがあり得るときだけ走査する保守的なフラグを入れた。テストの測定方法と閾値は変えていない。比の中央値は 6.8〜7.6 から 4.7〜5.1 になり、`npm run test:small` は 3 回連続で成功した。
+  - （2026-12-14 追記）この修正は最終差分に含まれない。develop には別チケット（16df0c0c）で同じ目的の修正（`renegingCandidateCount` / `retransmitCount` のカウンタで走査を省く）が先に入っており、develop を取り込んだときのコンフリクト解消（`8b048d85e`）で develop 側の実装を採った。そのため、このチケットは `packages/sctp/src/sctp.ts` を変更しない。develop にリベースした後の `npm run test:small` でも、`tests/burst.test.ts` の処理時間比テストは成功した。
 
 ### 4.5 後続プランの Markdown（`docs/design/sans-io-followup-plan.md`）
 
