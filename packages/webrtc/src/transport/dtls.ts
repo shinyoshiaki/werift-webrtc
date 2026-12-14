@@ -1,5 +1,4 @@
 import { randomUUID } from "crypto";
-import { setTimeout } from "timers/promises";
 import {
   createDtlsClientInternal,
   createDtlsServerInternal,
@@ -42,6 +41,10 @@ import {
   type RTCCertificate,
   RTCDtlsParameters,
 } from "./dtls-certificate";
+import {
+  EarlyClientHelloCache,
+  type EarlyClientHelloSnapshot,
+} from "./dtls-early-handshake";
 import {
   deduplicateFingerprints,
   verifyRemoteCertificateFingerprint,
@@ -177,6 +180,8 @@ export type DtlsSendRtpResult = {
 // - InboundApplicationGate (dtls-application-gate.ts) / PreAuthMediaQueue
 //   (dtls-media-queue.ts): application data and media held until
 //   authentication;
+// - EarlyClientHelloCache (dtls-early-handshake.ts): a ClientHello that
+//   arrived before the (non-SPED) DTLS server socket existed;
 // - runSpedHandshake (dtls-sped-handshake.ts): the SPED carrier and runtime
 //   when PeerConfig.sped is enabled.
 export class RTCDtlsTransport implements DtlsTransportStats {
@@ -244,6 +249,11 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private readonly srtpAccess = new SrtpAccess();
   private readonly applicationGate: InboundApplicationGate;
   private readonly mediaQueue: PreAuthMediaQueue;
+  /**
+   * ClientHello datagrams that arrived before the non-SPED DTLS server socket
+   * existed, handed to it when {@link startSerial} creates it.
+   */
+  private readonly earlyClientHello = new EarlyClientHelloCache();
   /**
    * WARP early server output was withdrawn for this attempt (SPED abort,
    * direct DTLS fallback); a new attempt allows it again.
@@ -403,6 +413,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   set role(role: DtlsRole) {
     if (role === this._role) return;
     this._role = role;
+    // The DTLS client never uses a held ClientHello.
+    if (role === "client") this.earlyClientHello.clear();
     this.onRoleChange.executeIsolated(
       (error) => log("onRoleChange listener failed", error),
       role,
@@ -607,6 +619,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     // retention timer を新世代へ持ち越さない。
     if (!current) {
       this.mediaQueue.renew(this.bufferEarlyMedia);
+      this.earlyClientHello.clear();
       return;
     }
     if (this.sped) return;
@@ -881,32 +894,54 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     };
   }
 
-  private async startSerial(addressValidation: AddressValidation) {
-    await new Promise<void>(async (resolve, reject) => {
+  /**
+   * The direct (non-SPED) handshake. Each peer gets here when its own ICE
+   * transport connects, so the client sends its ClientHello right away, and
+   * a server that starts after the peer's ClientHello arrived handles the
+   * ClientHello {@link EarlyClientHelloCache} held, before anything else can
+   * reach the new socket, instead of waiting for the client's retransmission.
+   * @see tests/issue/926.test.ts "issue 926: the first ClientHello is not lost when the DTLS server starts late"
+   * @see tests/issue/926.test.ts "the DTLS client sends its ClientHello without waiting for a timer"
+   */
+  private startSerial(addressValidation: AddressValidation) {
+    return new Promise<void>((resolve, reject) => {
+      const transport = createIceTransport(this.iceTransport.connection);
       const options = {
         ...this.dtlsSocketOptions(addressValidation),
-        transport: createIceTransport(this.iceTransport.connection),
+        transport,
       };
       const keyShareGroups = dtlsDirectKeyShareGroups(
         this.config.keyExchange,
         this.config.hybridKeyShares,
       );
-      this.dtls =
+      const dtls =
         this.role === "server"
           ? new DtlsServer({ ...options, certificateRequest: true })
           : new DtlsClient(
               keyShareGroups ? { ...options, keyShareGroups } : options,
             );
+      this.dtls = dtls;
       this.bindDtlsSocketEvents(resolve, reject);
 
-      if (this.dtls instanceof DtlsClient) {
-        await setTimeout(100);
-        this.dtls.connect().catch((error) => this.failStart(error, reject));
+      if (dtls instanceof DtlsClient) {
+        this.earlyClientHello.close();
+        dtls.connect().catch((error) => this.failStart(error, reject));
+        return;
       }
+      // Synchronously after the socket took the transport's receive path:
+      // a datagram received from here on follows the held ones.
+      const connection = this.iceTransport.connection as Connection;
+      this.earlyClientHello.drain(
+        this.liveIceGeneration,
+        (pair) => connection.checkList.includes(pair),
+        (ctx) => transport.injectEarlyDatagram(ctx),
+      );
     });
   }
 
   private startWithSped(addressValidation: AddressValidation) {
+    // SPED carries the ClientHello in STUN; nothing is held for it.
+    this.earlyClientHello.close();
     return runSpedHandshake({
       connection: this.iceTransport.connection as Connection,
       allowsEarlyServerData: () => this.allowsEarlyServerData,
@@ -1183,6 +1218,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
     // 旧 generation・close 後・未認証 pair の media は配送も buffer もしない。
     if (this.isTerminated()) return;
+    if (this.holdEarlyClientHello(ctx)) return;
     this.syncConnectedAttempt();
     const current = this.attempts.current;
     if (ctx.generation !== this.liveIceGeneration) return;
@@ -1212,6 +1248,22 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (!current || !this.isCurrentAttempt(current)) return;
     if (ctx.generation !== current.iceGeneration) return;
     this.handleMediaPacket(data, current);
+  }
+
+  /**
+   * Hold a ClientHello that reached this transport before its DTLS socket
+   * exists, while it can still become the non-SPED DTLS server (role
+   * `server` or `auto`); see {@link EarlyClientHelloCache} for what it
+   * accepts. Returns whether `ctx` is held.
+   */
+  private holdEarlyClientHello(ctx: IceDatagramContext): boolean {
+    if (this.sped || this.dtls || this.role === "client") return false;
+    return this.earlyClientHello.offer(ctx, this.liveIceGeneration);
+  }
+
+  /** @internal Statistics of the ClientHello held for a late DTLS server. */
+  earlyClientHelloSnapshot(): EarlyClientHelloSnapshot {
+    return this.earlyClientHello.snapshot();
   }
 
   private handleMediaPacket(data: Buffer, attempt: TransportAttempt) {
@@ -1444,6 +1496,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.isFinalState) return;
     if (state != this.state) {
       this.state = state;
+      // closed / failed: nothing is held for a handshake any more.
+      if (this.isFinalState) this.earlyClientHello.close();
       // Per subscriber: an application subscriber registered before the
       // internal ones (SCTP closing its association, connectionState) must
       // not stop them by throwing.
