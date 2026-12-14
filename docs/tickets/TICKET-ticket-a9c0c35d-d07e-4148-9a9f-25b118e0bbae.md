@@ -259,6 +259,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 | --- | --- |
 | `tools/sans-io/check.mjs` | 静的検査の本体。マーカーの列挙、閉包判定、禁止 API の検査を export し、CLI としてはリポジトリ全体を検査する |
 | `tools/sans-io/check.test.mjs` | 静的検査のテスト（`node:test`） |
+| `tools/sans-io/check.property.test.mjs` | （2026-12-14 追加）静的検査の property test。`packages/pbt` の `seededRandom` / `propertySeeds` で、禁止グローバル × 参照の形 × 位置 × シャドーイングと、`constructor` / `__proto__` の読み取りの形を生成する |
 | `tools/sans-io/testUtil.mjs` | テスト共通の Arrange（一時ディレクトリに fixture のファイルを書き出す helper）。root `AGENTS.md` Do 6 に従い 1 ファイルにまとめる |
 | `tools/sans-io/scriptc.mjs` | scriptc のビルド検査。固定バージョンの定数 `SCRIPTC_VERSION = "0.4.11"` を持つ |
 | `tools/sans-io/scriptc/<pkg>.entry.mts` | パッケージごとの facade エントリ（`bytes` / 数値の関数でマーカー付きモジュールを包む） |
@@ -271,7 +272,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 | script | 内容 | 実行される場面 |
 | --- | --- | --- |
 | `sans-io:check` | `node tools/sans-io/check.mjs` | `test:small` から（ローカル + CI） |
-| `test:sans-io` | `node --test tools/sans-io/check.test.mjs` | `test:small` から（ローカル + CI） |
+| `test:sans-io` | `node --test tools/sans-io/check.test.mjs tools/sans-io/check.property.test.mjs` | `test:small` から（ローカル + CI） |
 | `test:workspaces` | `npm run test --workspaces --if-present`（今の `test:small` の中身） | `test:small` から |
 | `test:small` | `run-s sans-io:check test:sans-io test:workspaces` に変更 | 今と同じ（`test` → `ci` → CI） |
 | `sans-io:scriptc` | `node tools/sans-io/scriptc.mjs` | **手動のみ**（Node 24 以上） |
@@ -304,6 +305,7 @@ coverage は通るが**付与しない**もの（理由付き）:
   - 正常系: マーカー付き同士の import、マーカー付き barrel 経由の import、`import type` による builtin や未マーカーファイルの参照
   - 異常系: マーカーのないファイルの実行時 import、マーカーのない barrel 経由の import、未マーカーファイルを re-export するマーカー付き barrel、自前のコードを持つマーカー付き barrel、`node:crypto` の実行時 import、`setTimeout` / `async` の追加（`Date.now()` は 2026-11-13 に異常系から正常系へ移した）、2 行目以降のマーカー
   - （2026-11-13 追加）`console` / `global` / `eval` / `Function` / `.constructor` / `import.meta`、角括弧の固定キーでの `.constructor` / `__proto__`、アンビエント宣言による上書き（異常系）
+  - （2026-12-14 追加）shorthand プロパティ（`{ setTimeout }`）と export specifier（`export { console }`）による禁止グローバルの参照（異常系）と、同じ形でローカル束縛を参照する場合（正常系）。計算キーの分割代入（`const { ["constructor"]: F } = x`）と分割代入式による `constructor` / `__proto__` の読み取り（異常系）。`.mts` / `.cts` / `.tsx` の走査と `.d.ts` の除外。生成的な検査は `check.property.test.mjs` が行う
   - （2026-11-13 追加要件で変更）時刻・乱数（`Date.now()`、`Date()`、`new Date()`、`Math.random()`、`Math` の分割代入、`performance.now()`、Web `crypto`、`crypto` / `node:crypto` の乱数 export の named import）を違反にしないこと（正常系）。乱数以外の `crypto` export、namespace import、`crypto` の re-export を違反にすること（異常系）。旧規則の `Date` / `Math` の異常系テストは削除した
 
 #### ビルド検査（`sans-io:scriptc`、手動、Node 24 以上）

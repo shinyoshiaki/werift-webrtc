@@ -16,6 +16,7 @@ import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -65,10 +66,36 @@ function runScriptc(args) {
     child.stderr.on("data", (d) => {
       stderr += d;
     });
+    // npx が起動できない（PATH にない）と close の前に error が来るので、どちらか先の 1 回だけ返す
+    let settled = false;
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    child.on("error", (error) =>
+      settle({
+        code: null,
+        signal: null,
+        error,
+        stdout,
+        stderr: `${stderr}failed to start npx: ${error.message}\n`,
+      }),
+    );
     child.on("close", (code, signal) =>
-      resolve({ code, signal, stdout, stderr }),
+      settle({ code, signal, stdout, stderr }),
     );
   });
+}
+
+/** Packages that have a facade file in `scriptc/` (`<pkg>.entry.mts` or `<pkg>.exports.json`). */
+function facadePackagesOnDisk() {
+  const pkgs = new Set();
+  for (const name of readdirSync(facadeDir)) {
+    const match = /^(.+)\.(entry\.mts|exports\.json)$/.exec(name);
+    if (match) pkgs.add(match[1]);
+  }
+  return [...pkgs].sort();
 }
 
 async function mapLimit(items, limit, fn) {
@@ -246,13 +273,20 @@ async function main() {
     fail(rel(entry), checkFacade(pkg, entry, markedFiles));
     facades.push({ pkg, entry, exportsFile });
   }
+  // マーカーのないパッケージに facade が残っていると、検査されずに古くなる
+  for (const pkg of facadePackagesOnDisk()) {
+    if (packages.includes(pkg)) continue;
+    fail(`tools/sans-io/scriptc/${pkg}.*`, [
+      `facade of a package without marked files; remove it or mark a file in packages/${pkg}/src`,
+    ]);
+  }
 
   // npx のキャッシュが空のとき並列起動が同時にインストールして競合しないよう、先に 1 回だけ直列に起動する
   const warmUp = await runScriptc(["--version"]);
   if (warmUp.code !== 0) {
     console.error(warmUp.stderr || warmUp.stdout);
     console.error(
-      `sans-io:scriptc: could not start scriptc@${SCRIPTC_VERSION} (npx exit ${warmUp.code ?? warmUp.signal})`,
+      `sans-io:scriptc: could not start scriptc@${SCRIPTC_VERSION} (${warmUp.error ? warmUp.error.message : `npx exit ${warmUp.code ?? warmUp.signal}`})`,
     );
     process.exit(1);
   }

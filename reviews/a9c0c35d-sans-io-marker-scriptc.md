@@ -157,8 +157,8 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
 
 1. **マーカー（48 ファイル）**: 1 行目の文面は全ファイルで同じです。`/** */` ではなく `//` にしたので、TypeDoc の生成物は変わりません。
 2. **静的検査** [tools/sans-io/check.mjs](review-diff:tools/sans-io/check.mjs:commit:c1f0450f1): ルートの devDependency にある `typescript` の AST を使うので、依存は増えていません。Node 22.18 以上で動き、約 0.12 秒で終わります。
-3. **静的検査のテスト** [tools/sans-io/check.test.mjs](review-file:tools/sans-io/check.test.mjs): 20 件で、Arrange / Act / Assert の形で書き、コメントは日本語です。Arrange の共通処理は [tools/sans-io/testUtil.mjs](review-file:tools/sans-io/testUtil.mjs) にまとめました。最後のテストは、リポジトリ自体が検査を通ることを確かめます。BOM 付きのマーカーと、1 行目にあるマーカーに似た行（`//werift:sans-io` は違反、`// werift:sans-iox` は別の語）の判定は [tools/sans-io/check.mjs:139](review-file:tools/sans-io/check.mjs:139) の `hasMarker` にあります。分割代入による `constructor` / `__proto__` の取り出しも違反にします。
-4. **scriptc 検査** [tools/sans-io/scriptc.mjs](review-diff:tools/sans-io/scriptc.mjs:commit:c1f0450f1): バージョンは [tools/sans-io/scriptc.mjs:35](review-file:tools/sans-io/scriptc.mjs:35) で `0.4.11` に固定し、`npx --yes` で起動します。devDependencies には入れていません。処理は「静的検査 → 全マーカー付きファイルと facade の static-only coverage → facade の網羅確認 → パッケージごとの `build --lib`」の順です。出力は `os.tmpdir()` 配下に置きます。Node 24 未満では理由を表示して exit 1 で終わります。 並列の coverage の前に `scriptc --version` を 1 回だけ直列に実行して、npx のキャッシュを温めます。キャッシュが空のときに並列起動が同時にインストールして競合するのを防ぐためです。
+3. **静的検査のテスト** [tools/sans-io/check.test.mjs](review-file:tools/sans-io/check.test.mjs): 例示のテスト 24 件で、Arrange / Act / Assert の形で書き、コメントは日本語です。Arrange の共通処理は [tools/sans-io/testUtil.mjs](review-file:tools/sans-io/testUtil.mjs) にまとめました。最後のテストは、リポジトリ自体が検査を通ることを確かめます。BOM 付きのマーカーと、1 行目にあるマーカーに似た行（`//werift:sans-io` は違反、`// werift:sans-iox` は別の語）の判定は [tools/sans-io/check.mjs:139](review-file:tools/sans-io/check.mjs:139) の `hasMarker` にあります。分割代入による `constructor` / `__proto__` の取り出しも違反にします。これとは別に、property test [tools/sans-io/check.property.test.mjs](review-file:tools/sans-io/check.property.test.mjs)（既定で 41 件）があります。`packages/pbt` の `seededRandom` / `propertySeeds` を使い、禁止グローバル × 参照の形（shorthand、export specifier、spread、static field など）× 位置 × シャドーイングの有無と、`constructor` / `__proto__` の読み取りの形（計算キー、入れ子・配列・for-of の分割代入など）を生成します。シャドーイングがあれば違反 0、なければ違反ありを確かめます。
+4. **scriptc 検査** [tools/sans-io/scriptc.mjs](review-diff:tools/sans-io/scriptc.mjs:commit:c1f0450f1): バージョンは [tools/sans-io/scriptc.mjs:35](review-file:tools/sans-io/scriptc.mjs:35) で `0.4.11` に固定し、`npx --yes` で起動します。devDependencies には入れていません。処理は「静的検査 → 全マーカー付きファイルと facade の static-only coverage → facade の網羅確認 → パッケージごとの `build --lib`」の順です。出力は `os.tmpdir()` 配下に置きます。Node 24 未満では理由を表示して exit 1 で終わります。 並列の coverage の前に `scriptc --version` を 1 回だけ直列に実行して、npx のキャッシュを温めます。キャッシュが空のときに並列起動が同時にインストールして競合するのを防ぐためです。npx を起動できないときは、待ち続けずに理由を表示して exit 1 で終わります。facade はディスク上の `tools/sans-io/scriptc/*.entry.mts` / `*.exports.json` からも列挙し、マーカー付きファイルのないパッケージの facade が残っていれば問題として報告します。
 5. **facade**: `tools/sans-io/scriptc/<pkg>.entry.mts` / `.exports.json` を 7 パッケージ分用意しました。class のインスタンスは ABI を越えられないので、facade の中で生成し、数値やバイト列で返します。[tools/sans-io/scriptc/tsconfig.json](review-file:tools/sans-io/scriptc/tsconfig.json) では `strictNullChecks` を有効にしています。これがないと scriptc はルートの tsconfig を読み、ビルドを拒否します。
 6. **配線**: [package.json](review-diff:package.json:commit:c1f0450f1) に `sans-io:check` / `test:sans-io` / `sans-io:scriptc` / `test:workspaces` を追加しました。`test:small` は `run-s` でこれらを順につなぐ形に変えています。
 7. **AGENTS.md**: ルートの変更は次のとおりです。
@@ -166,7 +166,7 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
    - Do 3 に `Event` 規約の例外を追記した（[AGENTS.md:20](review-diff:AGENTS.md:commit:c1f0450f1:20)）。
    - Don't に、マーカーを黙って外さないことを追加した（[AGENTS.md:47](review-diff:AGENTS.md:commit:c1f0450f1:47)）。
    - Commands の表と、Validation の手動 scriptc 実行・PR への記録を追加した（[AGENTS.md:90](review-diff:AGENTS.md:commit:c1f0450f1:90)）。
-   - rtp / webrtc / ice-server の `AGENTS.md` には、ルートの規約を指す 1 行を足した（例: [packages/rtp/AGENTS.md:18](review-diff:packages/rtp/AGENTS.md:commit:c1f0450f1:18)）。common / ice / dtls / sctp には新しく作っていない。
+   - rtp / webrtc / ice-server / dtls / ice の `AGENTS.md` には、ルートの規約を指す 1 行を足した（例: [packages/rtp/AGENTS.md:18](review-diff:packages/rtp/AGENTS.md:commit:c1f0450f1:18)、[packages/dtls/AGENTS.md](review-file:packages/dtls/AGENTS.md)）。`AGENTS.md` のない common / sctp には新しく作っていない。
 8. **後続プラン** [docs/design/sans-io-followup-plan.md](review-file:docs/design/sans-io-followup-plan.md): 第 1 段階の結果と、後続 A〜E を記録しています。後続 A〜E は [docs/design/sans-io-followup-plan.md:112](review-file:docs/design/sans-io-followup-plan.md:112) から始まり、実施順は [docs/design/sans-io-followup-plan.md:191](review-file:docs/design/sans-io-followup-plan.md:191) にあります。
    - A: Sans-I/O barrel の追加
    - B: log の注入
@@ -212,9 +212,9 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
 | --- | --- | --- |
 | 候補 55 件の 1 行目にマーカーがあり、除外したものは理由を記録 | 47 件に付与し、8 件の除外理由をプランに記録 | 満たす |
 | `sans-io:check` が通る | 48 ファイル、違反 0 | リベース後に確認 |
-| `test:sans-io` が通り、正常系・異常系を Arrange / Act / Assert で書いている | 20 / 20 成功 | 2026-12-14 のレビュー修正後に確認 |
+| `test:sans-io` が通り、正常系・異常系を Arrange / Act / Assert で書いている | 65 / 65 成功（例示 24 件 + property 41 件）。Node v22.24.0 でも成功 | 2026-12-14 の最新のレビュー修正後に確認 |
 | `test:small` が check → test:sans-io → workspaces の順で動き、通る | 順序は `package.json:43` のとおり。ハーネスを develop に戻した後の `npm run ci`（`test:small` を含む）が exit 0。ice-server の Chrome E2E も成功 | 2026-12-14 にハーネスを戻した後に確認 |
-| `sans-io:scriptc` が Node 24+ で通る | coverage の blocker 0、7 パッケージの `.lib.a` を生成 | 2026-12-14 のレビュー修正後に確認 |
+| `sans-io:scriptc` が Node 24+ で通る | coverage の blocker 0、7 パッケージの `.lib.a` を生成 | 2026-12-14 の最新のレビュー修正後に確認（`test:small` も exit 0） |
 | Node 24 未満では理由を表示して exit 1 | `npx node@22`（v22.23.5）で確認 | 2026-11-13 に確認。リベース後は未確認 |
 | ルート `AGENTS.md` の宣言、`Event` の例外、Commands、Validation、プランへの参照、パッケージ `AGENTS.md` からの参照 | 5 章の 7 のリンク先 | 満たす |
 | `npm run format` 後もマーカーが 1 行目にある | 48 ファイルとも残った | 2026-11-13 に確認 |
@@ -236,6 +236,7 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
 4. **プランの件数**: プランの件数表が 48 件・webrtc 15 件と合っていなかったので直しました。あわせて、後続 A・B の乱数に関する古い記述を決定 5 に合わせました。
 5. **SCTP の時間比テスト**: `test:small` で sctp の `burst.test.ts`（処理時間比 8 未満）が develop でも失敗していました。このチケットで `sctp.ts` の走査を省く修正を入れましたが、develop にも別チケット（16df0c0c）で同じ目的の修正（[packages/sctp/src/sctp.ts:287](review-file:packages/sctp/src/sctp.ts:287) の `renegingCandidateCount` / `retransmitCount`）が入っていました。develop を取り込むときのコンフリクト解消（`8b048d85e`）で develop 側を採ったため、最終差分に SCTP の変更はありません。チケット 4.4 とプランの検証表に、このことを追記しています。
 6. **E2E ハーネスの回避策（5.1）**: コンテナの権限の問題を回避するハーネスの変更について、XDG を無条件に差し替える点、エラーコードの扱いの違い、検索権限などを 2 回にわたって指摘されました。いったん直しましたが、コンテナの環境が修正されたため、ハーネスごと develop の版に戻しています。同じ回に、Sans-I/O 側の任意の指摘も直しました。`hasMarker` の BOM と境界、分割代入による `constructor` / `__proto__`、scriptc の npx キャッシュの事前起動です。
+7. **静的検査の取りこぼし（最新の回）**: shorthand プロパティ（`{ setTimeout, console }`）と export specifier（`export { console }`）による禁止グローバルの参照、計算キーの分割代入（`const { ["constructor"]: F } = x`）、`.mts` / `.cts` / `.tsx` のファイルを見逃していました。shorthand は `getShorthandAssignmentValueSymbol`、export specifier は `getExportSpecifierLocalTargetSymbol` で値の symbol を引くようにしました。キーの判定は `staticMemberName` と共通の処理にまとめ、分割代入式（入れ子・配列・for-of を含む）も対象にしました。拡張子に応じた ScriptKind で `.mts` / `.cts` / `.tsx` を走査し、`.d.*ts` は除きます。dtls / ice の `AGENTS.md` に Do 14 を指す 1 行を足し、未使用の `hasRuntimeReexport` と空の `if` を消しました。scriptc.mjs には、npx の起動失敗の扱いと、マーカーのないパッケージの facade の報告を加えました。提案に沿って property test を追加しました。これを修正前の `check.mjs` に当てると 41 件中 30 件が失敗し、取りこぼしを再現できます。
 
 **develop へのリベース**: ブランチには、ticket のコミット 14 件と develop からの merge 20 件がありました。古い develop を土台にしたコミットを 1 件ずつ再適用すると、merge で解消済みの衝突を各段階で解き直すことになります。そこで、ticket の差分を develop `9e3a91b34` の上に 1 コミット（`c1f0450f1`）で適用しました。このコミットのツリーは、develop と旧ブランチ先端の 3-way merge の結果と一致します。旧ブランチは `backup/a9c0c35d-before-rebase-20261214` に残しています。
 

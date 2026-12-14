@@ -44,7 +44,7 @@
     "test:workspaces": "npm run test --workspaces --if-present",
     "sans-io:check": "node tools/sans-io/check.mjs",
     "sans-io:scriptc": "node tools/sans-io/scriptc.mjs",
-    "test:sans-io": "node --test tools/sans-io/check.test.mjs",
+    "test:sans-io": "node --test tools/sans-io/check.test.mjs tools/sans-io/check.property.test.mjs",
     "pbt:deep": "npm run pbt:deep --workspaces --if-present",
     "type": "npm run type:packages",
     "type:all": "run-s type:packages type:extra",
