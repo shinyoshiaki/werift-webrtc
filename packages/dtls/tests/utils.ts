@@ -1469,3 +1469,118 @@ export const initializedDtls12Cipher = (
   cipher.init(masterSecret, serverRandom, clientRandom);
   return cipher;
 };
+
+/** message_seq and cookie length of every epoch-0 ClientHello record in one datagram. */
+export const clientHellosOf = (datagram: Buffer) =>
+  parsePacket(datagram)
+    .filter(
+      (p) =>
+        p.recordLayerHeader.contentType === ContentType.handshake &&
+        p.recordLayerHeader.epoch === 0 &&
+        p.fragment[0] === HandshakeType.client_hello_1,
+    )
+    .map((p) => ({
+      messageSeq: p.fragment.readUInt16BE(4),
+      cookieLength: ClientHello.deSerialize(p.fragment.subarray(12)).cookie
+        .length,
+    }));
+
+/** Whether a datagram carries a cookie ClientHello with message_seq other than 1. */
+export const isCookieHelloNotSeq1 = (data: Buffer) =>
+  clientHellosOf(data).some((h) => h.cookieLength > 0 && h.messageSeq !== 1);
+
+/** `message_seq:hasCookie` of every ClientHello the client sent, in send order. */
+export const sentHelloShapeSequence = (sent: Buffer[]) =>
+  sent
+    .flatMap(clientHellosOf)
+    .map((h) => `${h.messageSeq}:${h.cookieLength > 0}`);
+
+/** Distinct `message_seq:hasCookie` of the ClientHellos the client sent. */
+export const sentHelloShapes = (sent: Buffer[]) => [
+  ...new Set(sentHelloShapeSequence(sent)),
+];
+
+/**
+ * An unauthenticated DTLS 1.2 HelloVerifyRequest record (message_seq 0) as an
+ * off-path forger or a server that does not echo record numbers sends it.
+ */
+export const helloVerifyRequestRecord = ({
+  cookie = Buffer.alloc(16, 0xab),
+  recordNumber = 0,
+}: {
+  cookie?: Buffer;
+  recordNumber?: number;
+} = {}) => {
+  const hvr = new ServerHelloVerifyRequest({ major: 254, minor: 253 }, cookie);
+  hvr.messageSeq = 0;
+  const fragment = hvr.toFragment();
+  fragment.message_seq = 0;
+  return createPlaintext(new DtlsContext({} as Options, SessionType.SERVER))(
+    [{ type: ContentType.handshake, fragment: fragment.serialize() }],
+    recordNumber,
+  )[0].serialize();
+};
+
+/** Whether a datagram carries a HelloVerifyRequest. */
+export const carriesHelloVerifyRequest = (data: Buffer) =>
+  parsePacket(data).some(
+    (p) =>
+      p.recordLayerHeader.contentType === ContentType.handshake &&
+      p.fragment[0] === HandshakeType.hello_verify_request_3,
+  );
+
+/**
+ * Put a pion/dtls-like DTLS 1.2 server in front of the werift DTLS 1.2 server
+ * of `pair`, on the wire only: a cookie ClientHello whose message_seq is not
+ * 1 is not handshaken (pion/dtls v3 drops it; with `answerCookieHelloWithHvr`
+ * the server answers it with its last HelloVerifyRequest again), and every
+ * epoch-0 server record is numbered from the server's own counter instead of
+ * echoing the ClientHello's record number. `dropFirstHvrs` loses the first
+ * HelloVerifyRequests, so the client sends CH-A more often before its
+ * HelloVerifyRequest arrives.
+ */
+export const emulateStrictMessageSeqServer = (
+  pair: ReturnType<typeof createDtlsPair>,
+  {
+    answerCookieHelloWithHvr = false,
+    dropFirstHvrs = 0,
+  }: { answerCookieHelloWithHvr?: boolean; dropFirstHvrs?: number } = {},
+) => {
+  const stats = { hvrsSent: 0, cookieHellosIgnored: 0 };
+  let nextRecordNumber = 0;
+  let lastHvr: Buffer | undefined;
+  /** Renumber the epoch-0 records of a server datagram from the server counter. */
+  const renumber = (data: Buffer) => {
+    const out = Buffer.from(data);
+    for (let off = 0; off + 13 <= out.length; ) {
+      if (out.readUInt16BE(off + 3) === 0) {
+        out.writeUIntBE(nextRecordNumber++, off + 5, 6);
+      }
+      off += 13 + out.readUInt16BE(off + 11);
+    }
+    return out;
+  };
+  const deliverToClient = (data: Buffer) =>
+    setImmediate(() => {
+      if (!pair.clientTransport.closed) {
+        pair.clientTransport.onData(data, pair.serverTransport.address);
+      }
+    });
+  pair.clientTransport.impair = (data) => {
+    if (!isCookieHelloNotSeq1(data)) return [data];
+    stats.cookieHellosIgnored++;
+    if (answerCookieHelloWithHvr && lastHvr) {
+      stats.hvrsSent++;
+      deliverToClient(renumber(lastHvr));
+    }
+    return [];
+  };
+  pair.serverTransport.impair = (data) => {
+    const out = renumber(data);
+    if (!carriesHelloVerifyRequest(data)) return [out];
+    lastHvr = data;
+    stats.hvrsSent++;
+    return stats.hvrsSent <= dropFirstHvrs ? [] : [out];
+  };
+  return stats;
+};

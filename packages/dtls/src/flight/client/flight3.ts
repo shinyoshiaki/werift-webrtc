@@ -28,11 +28,17 @@ export class Flight3 extends Flight {
    * @see tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "DTLS 1.2 client HelloVerifyRequest judgement (property)"
    * @param hvrMessageSeq message_seq of the HelloVerifyRequest, if known.
    * @param hvrRecordSequence record sequence number that carried it.
+   * @param messageSeq When set, the caller has already decided to answer this
+   *   HelloVerifyRequest: skip the staleness check and send the cookie
+   *   ClientHello with this message_seq (a dual-stack client's promotion to
+   *   message_seq 1, decided by `DtlsClient`).
+   * @see tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path a dual-stack client promotes the cookie ClientHello to message_seq 1 once for a server that answers only CH-A with non-echoing HelloVerifyRequests (a message_seq 0 cookie ClientHello: $name)"
    */
   async exec(
     verifyReq: ServerHelloVerifyRequest,
     hvrMessageSeq?: number,
     hvrRecordSequence?: number,
+    messageSeq?: number,
   ) {
     // After ServerHello path advanced, ignore late HVR.
     if (this.dtls.flight > 3) {
@@ -51,6 +57,7 @@ export class Flight3 extends Flight {
     // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects ($path, extendedMasterSecret=$extendedMasterSecret)"
     const rechallenge = this.dtls.flight === 3 || clientHello.cookie.length > 0;
     if (
+      messageSeq === undefined &&
       rechallenge &&
       this.isStaleHelloVerifyRequest(
         clientHello,
@@ -89,7 +96,8 @@ export class Flight3 extends Flight {
 
     // Same message_seq: OpenSSL's DTLSv1_listen() resumes at message_seq 1.
     // Test: tests/e2e/self12_openssl_record_recovery.test.ts "an OpenSSL DTLSv1_listen re-challenge (message_seq 0, the same deterministic cookie) is followed at once"
-    if (rechallenge) this.dtls.sequenceNumber = clientHello.messageSeq;
+    if (messageSeq !== undefined) this.dtls.sequenceNumber = messageSeq;
+    else if (rechallenge) this.dtls.sequenceNumber = clientHello.messageSeq;
     const datagram = this.createPacket([clientHello]);
     // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects (server numbers from $firstNumber, extendedMasterSecret=$extendedMasterSecret)"
     this.dtls.continueRecordSequenceFrom(
@@ -105,9 +113,10 @@ export class Flight3 extends Flight {
    * Whether a HelloVerifyRequest received while waiting for Flight4 answers
    * an older ClientHello instead of re-challenging the current one. An echoed
    * ClientHello record number (RFC 6347 §4.2.1) decides first; otherwise the
-   * cookie and message_seq do. Known limitation: a non-echoing server's
-   * re-challenge with message_seq 0 is not followed (indistinguishable from
-   * a late answer).
+   * cookie and message_seq do. A non-echoing server's re-challenge with
+   * message_seq 0 is not followed here (indistinguishable from a late
+   * answer); a dual-stack client on an unpinned path handles that server by
+   * promoting its cookie ClientHello to message_seq 1 (`DtlsClient`).
    * @see tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "DTLS 1.2 client HelloVerifyRequest judgement (property)"
    * @see tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello"
    */

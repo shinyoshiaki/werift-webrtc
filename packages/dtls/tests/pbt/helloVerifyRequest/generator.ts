@@ -82,3 +82,55 @@ export const lateAnswersToFirstCopies = ({
       cookieFill: inUse ? firstCookie : newCookie(),
     };
   });
+
+/**
+ * The server on an unpinned dual-stack cookie path: `echo` repeats a
+ * ClientHello record number (werift, OpenSSL), `independent` ignores a
+ * message_seq 0 cookie ClientHello and numbers its HelloVerifyRequests from its
+ * own counter (pion/dtls), `forger` is an off-path forger beside a DTLS 1.3
+ * server that answers CH-A with a ServerHello (never a HelloVerifyRequest).
+ */
+export type PromotionServerKind = "echo" | "independent" | "forger";
+
+/** What happens next on the cookie path (and which HelloVerifyRequest, if any, arrives). */
+export type PromotionEvent =
+  | "CH-A retransmission"
+  | "cookie ClientHello retransmission"
+  | "late answer to a CH-A copy before park"
+  | "duplicate HelloVerifyRequest"
+  | "forged HelloVerifyRequest";
+
+/** A random promotion scenario. */
+export const drawPromotionScenario = (random: SeededRandom) => ({
+  server: random.pick(["echo", "independent", "forger"] as const),
+  /** CH-A copies (record numbers 0, 1, …) sent before the HelloVerifyRequest that parked the engine. */
+  preParkCopies: random.int(1, 5),
+  /** The independent server's record number of its first HelloVerifyRequest. */
+  offset: random.int(0, 3),
+  /** Time from the first CH-A to the HelloVerifyRequest that parked the engine. */
+  roundTripMs: random.pick([0, 100, 600, 1_200]),
+  /** Chance that a datagram toward the client is lost. */
+  loss: random.pick([0, 0.2, 0.5]),
+});
+
+/** The next event of a promotion scenario. */
+export const drawPromotionEvent = (
+  random: SeededRandom,
+  server: PromotionServerKind,
+): PromotionEvent =>
+  random.pick(
+    server === "forger"
+      ? ([
+          "CH-A retransmission",
+          "forged HelloVerifyRequest",
+          "forged HelloVerifyRequest",
+          "duplicate HelloVerifyRequest",
+        ] as const)
+      : ([
+          "CH-A retransmission",
+          "CH-A retransmission",
+          "cookie ClientHello retransmission",
+          "late answer to a CH-A copy before park",
+          "duplicate HelloVerifyRequest",
+        ] as const),
+  );

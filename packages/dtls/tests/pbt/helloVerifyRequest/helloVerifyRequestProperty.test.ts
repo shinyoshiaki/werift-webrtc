@@ -6,9 +6,15 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import { COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE } from "../../../src/context/dtls";
+import {
+  DUAL_COOKIE_MESSAGE_SEQ_PROMOTION_DELAY_MS,
+  DualCookieMessageSeqPromotion,
+} from "../../../src/flight/client/dualCookieMessageSeq";
 import { Flight3 } from "../../../src/flight/client/flight3";
 import { arrangeFlight3Client } from "../../utils";
 import {
+  drawPromotionEvent,
+  drawPromotionScenario,
   drawScenario,
   type HelloVerifyRequestEvent,
   lateAnswersToFirstCopies,
@@ -227,6 +233,174 @@ describe(
           "dtls12/unnumbered/repeat of the cookie in use with the current message_seq",
           "dtls12/unnumbered/independent re-challenge",
           "dualStack/unnumbered/late answer to a first ClientHello copy",
+        ]) {
+          expect(covered.has(key), key).toBe(true);
+        }
+      },
+    );
+  },
+);
+
+/**
+ * Promotion property of an unpinned dual-stack client's cookie ClientHello
+ * (the real `DualCookieMessageSeqPromotion`, on a fake clock that starts when
+ * the first message_seq 0 cookie ClientHello is sent), with an echoing
+ * server, a pion/dtls-like server that ignores that ClientHello and numbers
+ * its HelloVerifyRequests itself, or an off-path forger beside a DTLS 1.3
+ * server, 1–4 CH-A copies before park, loss and duplicates:
+ * (a) a HelloVerifyRequest is evidence exactly when its record number is
+ * none of the client's ClientHello records and not a repeat; an echoing
+ * server never gives evidence; (b) the promotion is never ready before
+ * `DUAL_COOKIE_MESSAGE_SEQ_PROMOTION_DELAY_MS` or two round trips (0–1.2 s
+ * measured at park), whichever is longer (a DTLS 1.3 server's ServerHello,
+ * or a lenient DTLS 1.2 server's answer to the message_seq 0 cookie
+ * ClientHello, wins), and is ready from then on exactly when evidence arrived;
+ * (c) it happens at most once and stays latched; (d) a pion/dtls-like server
+ * that sent more HelloVerifyRequests than CH-A copies went out before park
+ * has given evidence.
+ *
+ * Same variables as the property above (`WERIFT_DTLS_HVR_SEEDS`,
+ * `WERIFT_DTLS_HVR_SEED`, `WERIFT_DTLS_HVR_STEPS` events per seed).
+ */
+describe(
+  "dual-stack cookie ClientHello message_seq promotion (property)",
+  propertyOptions(),
+  () => {
+    const { cases, title, replay, steps, seedSelected } = propertySeeds(
+      "WERIFT_DTLS_HVR",
+      { seeds: 100, steps: 12 },
+    );
+    const covered = new Set<string>();
+
+    test.each(cases)(
+      title(
+        "promotes to message_seq 1 once, only after the wait and only on a HelloVerifyRequest that echoes no ClientHello record",
+      ),
+      ({ seed }) => {
+        // Arrange: server の種類・park 前の CH-A の数・損失率を乱数で選ぶ。
+        // CH-A は 0, 1, … 番、cookie 付き ClientHello は 65536 番から
+        const random = seededRandom(seed);
+        const scenario = drawPromotionScenario(random);
+        const { server, preParkCopies, offset, loss, roundTripMs } = scenario;
+        const wait = Math.max(
+          DUAL_COOKIE_MESSAGE_SEQ_PROMOTION_DELAY_MS,
+          2 * roundTripMs,
+        );
+        const sent = new Set<number>();
+        for (let n = 0; n < preParkCopies; n++) sent.add(n);
+        let nextRecord = COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE;
+        sent.add(nextRecord++);
+        const parked = new Set<number>();
+        const promotion = new DualCookieMessageSeqPromotion<number>(
+          roundTripMs,
+        );
+        promotion.noteCookieClientHelloSent(1, 0);
+        const delivered: number[] = [];
+        const seen = new Set<number>();
+        const independentRecords = new Set<number>();
+        // pion 型の server は park させた HelloVerifyRequest に offset 番を使い、続きは
+        // その次から（park 前の CH-A の番号と重なりうる）
+        let independentNumber = offset + 1;
+        let evidence = false;
+        let promotions = 0;
+        let now = 0;
+        const context = `${replay(seed)} ${JSON.stringify(scenario)}`;
+
+        for (let step = 0; step < steps * 2; step++) {
+          now += random.int(0, 700);
+          const event = drawPromotionEvent(random, server);
+          // Act: 次の出来事を起こし、client に届く HelloVerifyRequest のレコード番号を決める
+          let hvr: number | undefined;
+          if (event === "CH-A retransmission") {
+            const n = nextRecord++;
+            promotion.noteParkedClientHelloRecord(n);
+            parked.add(n);
+            if (server === "echo") hvr = n;
+            if (server === "independent") hvr = independentNumber++;
+          } else if (event === "cookie ClientHello retransmission") {
+            const n = nextRecord++;
+            sent.add(n);
+            // echo する server（OpenSSL）はその番号で再チャレンジしうる。pion は黙って捨てる
+            if (server === "echo") hvr = n;
+          } else if (event === "late answer to a CH-A copy before park") {
+            hvr =
+              server === "echo"
+                ? random.int(0, preParkCopies)
+                : independentNumber++;
+          } else if (event === "duplicate HelloVerifyRequest") {
+            if (delivered.length > 0) hvr = random.pick(delivered);
+          } else {
+            hvr = random.int(0, COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE + 8);
+          }
+          if (hvr === undefined || random.chance(loss)) continue;
+          delivered.push(hvr);
+          if (server === "independent") independentRecords.add(hvr);
+
+          const ours = sent.has(hvr) || parked.has(hvr);
+          const expectEvidence = promotions === 0 && !seen.has(hvr) && !ours;
+          if (promotions === 0) seen.add(hvr);
+          const at = `${context} step=${step} now=${now} ${event} record=${hvr}`;
+          const isEvidence = promotion.noteHelloVerifyRequest(hvr, sent, hvr);
+          covered.add(
+            `${server}/${event}/${isEvidence ? "evidence" : ours ? "echo" : "ignored"}`,
+          );
+
+          // Assert: (a) 自分の ClientHello の番号でも重複でもないときだけ証拠になる
+          expect(isEvidence, at).toBe(expectEvidence);
+          if (server === "echo") expect(isEvidence, at).toBe(false);
+          evidence ||= isEvidence;
+
+          // Assert: (b) 待ち時間の前は昇格しない。その後は証拠があれば昇格する
+          const ready = promotion.readyToPromote(now);
+          expect(ready, at).toBe(promotions === 0 && evidence && now >= wait);
+          if (evidence && now < wait) {
+            covered.add(`${server}/evidence before the wait`);
+          }
+          if (ready) {
+            promotion.markPromoted();
+            promotions++;
+            covered.add(`${server}/promoted`);
+          }
+          // Assert: (c) 昇格は 1 回だけで、戻らない
+          expect(promotions, at).toBeLessThanOrEqual(1);
+          expect(promotion.promoted, at).toBe(promotions === 1);
+          if (promotions === 1) {
+            expect(promotion.readyToPromote(now + 60_000), at).toBe(false);
+          }
+        }
+
+        // Assert: (d) park 前の CH-A より多くの HelloVerifyRequest を返した pion 型の
+        // server は証拠を与えている
+        if (
+          server === "independent" &&
+          independentRecords.size > preParkCopies
+        ) {
+          expect(
+            promotion.evidence !== undefined || promotions === 1,
+            context,
+          ).toBe(true);
+        }
+      },
+    );
+
+    test.skipIf(seedSelected)(
+      "covers every server kind, evidence before the wait, promotion and echoed HelloVerifyRequests",
+      () => {
+        // Assert: 各 server の種類で、証拠・エコー・昇格を試した
+        for (const key of [
+          "echo/CH-A retransmission/echo",
+          "echo/cookie ClientHello retransmission/echo",
+          "echo/late answer to a CH-A copy before park/echo",
+          "echo/duplicate HelloVerifyRequest/echo",
+          "independent/CH-A retransmission/evidence",
+          "independent/late answer to a CH-A copy before park/echo",
+          "independent/duplicate HelloVerifyRequest/ignored",
+          "independent/evidence before the wait",
+          "independent/promoted",
+          "forger/forged HelloVerifyRequest/evidence",
+          "forger/duplicate HelloVerifyRequest/ignored",
+          "forger/evidence before the wait",
+          "forger/promoted",
         ]) {
           expect(covered.has(key), key).toBe(true);
         }

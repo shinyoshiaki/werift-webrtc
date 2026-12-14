@@ -10,6 +10,13 @@ import { createDtlsClientInternal } from "../../src/internal";
 import { AlertDesc, ContentType } from "../../src/record/const";
 import { serializePlaintextRecord } from "../../src/record/v1_3/record";
 import { certPem, keyPem, peerOf } from "../fixture";
+import {
+  createDtlsPair,
+  helloVerifyRequestRecord,
+  observeDtlsPair,
+  sentHelloShapes,
+  waitUntil,
+} from "../utils";
 
 /**
  * Build a DTLS 1.2 HelloVerifyRequest epoch-0 record (unauthenticated).
@@ -3034,3 +3041,77 @@ test("e2e/dual: malformed or unknown ServerHello during probing does not commit1
   await serverTransport.close().catch(() => {});
   await clientTransport.close().catch(() => {});
 }, 15_000);
+
+/** Distinct `message_seq:true` of the cookie ClientHellos (the DTLS 1.2 legacy cookie) sent. */
+const cookieHelloShapes = (sent: Buffer[]) =>
+  sentHelloShapes(sent).filter((shape) => shape.endsWith(":true"));
+
+/**
+ * Arrange for the forged-HelloVerifyRequest promotion tests: an unpinned
+ * dual-stack client, a werift DTLS 1.3 server, and five forged
+ * HelloVerifyRequests (same cookie, record numbers no ClientHello used) that
+ * reach the client as soon as CH-A is sent.
+ */
+const arrangeForgedNonEchoingHvrs = () => {
+  const pair = createDtlsPair({
+    client: { protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2] },
+    server: { protocolVersions: [DtlsVersion.V1_3] },
+  });
+  let forged = false;
+  pair.clientTransport.impair = (data) => {
+    if (!forged) {
+      forged = true;
+      for (let i = 0; i < 5; i++) {
+        const hvr = helloVerifyRequestRecord({ recordNumber: 0x7000 + i });
+        setImmediate(() =>
+          pair.clientTransport.onData(hvr, pair.serverTransport.address),
+        );
+      }
+    }
+    return [data];
+  };
+  return { pair, seen: observeDtlsPair(pair) };
+};
+
+test("e2e/dual: forged non-echoing HelloVerifyRequests that keep arriving before the werift DTLS 1.3 server's ServerHello do not promote the cookie ClientHello", async () => {
+  // Arrange: 偽 HelloVerifyRequest 5 つを先に届け、server の datagram は 300 ms 遅らせる
+  const { pair, seen } = arrangeForgedNonEchoingHvrs();
+  pair.serverTransport.delayMs = 300;
+
+  // Act: 接続する
+  void pair.client.connect().catch(() => {});
+  await waitUntil(() => seen.clientConnected && seen.serverConnected, 10_000);
+  await new Promise((r) => setTimeout(r, 1_200));
+
+  // Assert: 昇格の待ち時間より先に ServerHello が届くので、cookie 付き
+  // ClientHello は message_seq 0 のままで、DTLS 1.3 で接続する
+  expect(cookieHelloShapes(pair.clientTransport.sent)).toEqual(["0:true"]);
+  expect(pair.client.isDtls13).toBe(true);
+  expect(seen.clientErrors).toEqual([]);
+  await pair.client.close();
+  await pair.server.close();
+}, 20_000);
+
+test("e2e/dual: when the werift DTLS 1.3 server's answers are lost past the promotion wait, the promoted cookie ClientHello is dropped and DTLS 1.3 still completes", async () => {
+  // Arrange: 偽 HelloVerifyRequest 5 つを先に届け、server の datagram を最初の 1.5 s 落とす
+  const { pair, seen } = arrangeForgedNonEchoingHvrs();
+  const startedAt = Date.now();
+  pair.serverTransport.impair = (data) =>
+    Date.now() - startedAt < 1_500 ? [] : [data];
+
+  // Act: 接続する
+  void pair.client.connect().catch(() => {});
+  await waitUntil(() => seen.clientConnected && seen.serverConnected, 15_000);
+
+  // Assert: 待ち時間の間に ServerHello が届かないので message_seq 1 に 1 回だけ
+  // 上げるが、server はそれを黙って捨て、CH-A の再送への ServerHello で DTLS 1.3 になる
+  expect(cookieHelloShapes(pair.clientTransport.sent)).toEqual([
+    "0:true",
+    "1:true",
+  ]);
+  expect(pair.client.isDtls13).toBe(true);
+  expect(seen.clientErrors).toEqual([]);
+  expect(seen.serverErrors).toEqual([]);
+  await pair.client.close();
+  await pair.server.close();
+}, 25_000);
