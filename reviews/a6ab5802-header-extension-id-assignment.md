@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "header extension ID を設定どおりに保ち、同じ URI には 1 つの ID だけを使う"
   dock: right
-  baseCommit: "42e0e8d4fb9d1c771b670dd385fc3f4509c3e032"
+  baseCommit: "7281bbcee704689914676f09eba71fe708ea6ceb"
 ---
 # header extension ID を設定どおりに保ち、同じ URI には 1 つの ID だけを使う
 
@@ -38,6 +38,20 @@ werift 経由の Google Meet 参加が `EndCause = 16` で切れた件のうち�
 </div>
 
 赤枠の項目だけがコード変更の対象です。判定の根拠は、チケットの記録 [docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:159](review-file:docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:159) にまとめてあります。
+
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/media/acceptance.test.ts:40](review-file:packages/webrtc/tests/media/acceptance.test.ts:40) の 3 件で、チケットの目的が利用者から見える形で達成されたことを確かめます。
+
+| テスト | 確かめること |
+| --- | --- |
+| 2.2章 仕様 1・2・6 | werift 同士の offer が 1 URI = 1 ID と明示 ID 13 を保つ。`setConfiguration` の後に足した m-line も同じ ID を使い、受信側は mid / transport-cc を URI どおりに読める |
+| 2.2.1章 決定 1 | 別 URI に同じ ID、ID 15 を `TypeError` で拒否し、offer の extmap は変わらない |
+| 1章・2.4章 | Meet 形状 offer への answer が extmap ID と RTX 97→96 / 99→98 を保ち、RTX 97 のパケットが元の SSRC / PT / seq の再送として届く |
+
+- 実行コマンドは `cd packages/webrtc && npx vitest run tests/media/acceptance.test.ts` で、約 1 秒です。10 回連続で通過しました。
+- 実装を 1 か所ずつ壊して、6 か所すべてで受け入れテストが落ちることを確かめました。壊した箇所は、旧規則の通し番号、範囲検査、URI 衝突検査、以前の ID の引き継ぎ、answer の remote ID 採用、RTX SSRC の対応登録です。記録は [docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md](review-file:docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md) の 7 章にあります。
+- 修正前のリビジョン（c25fac7ef）では、ID の 2 件が落ちます。RTX / answer の件は修正前から通ります（回帰の固定）。
 
 ## 同じ構成で ID がどう変わったか
 
@@ -183,6 +197,7 @@ Breaking changes に短い項目と移行方法を置きました（[changelog.m
 | 交渉の property | `cd packages/webrtc && npm run pbt:deep -- --baseline <develop 9e3a91b34>` | 0 confirmed | `0 confirmed, 0 pre-existing, 0 flaky` |
 | develop との交渉差分 | `tools/negotiation-diff`（all 40 seeds、asymmetricPt / asymmetricFeedback 各 15 seeds） | 差分 0 | regressions 0・divergences 0・transceiver state differences 0 |
 | Chrome 実機 | `cd e2e && npm run ci`（Chromium） | 新規 E2E を含めて成功 | 32 ファイル全通過、DTLS suite も通過 |
+| 受け入れテスト | `tests/media/acceptance.test.ts` を 10 回連続で実行、実装を 6 か所壊して実行、修正前リビジョンで実行 | 通過 / 全箇所で失敗 / ID の 2 件が失敗 | 期待どおり |
 | 解説作成時の再確認 | HEAD（42e0e8d4f）で `googleMeetInterop.test.ts` と `sourceTestLinks.test.ts` を実行 | 成功 | 17 件通過 |
 
 上の重いスイート（type 〜 Chrome E2E）は、コミット 83e1b67d6 より前の作業ツリーで実行しました。対象の `peerConfig.ts`・新テスト・E2E ファイルは、実行開始より前に最終形になっていて、その後は変わっていません。
