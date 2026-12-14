@@ -39,6 +39,11 @@
  *
  *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
  *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment
+ * DataChannel suites (not in the default list either):
+ *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
+ *             property (E1 with 6 actions): a message before the DATA_CHANNEL_ACK
+ *
+ *   npm run pbt:deep -- --suite earlyMessage
  * The heap slope verdicts of P3 are statistical (`DeepShard.statistical`, the
  * `expect`s marked with `STATISTICAL_FAILURE_MARKER` whose message matches
  * `HEAP_VERDICT`): its failure counts in the exit code only when the
@@ -322,6 +327,10 @@ const config: DeepSearchConfig = {
     payloadTypeAssignment: {
       file: "tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts",
       prefix: "WERIFT_PAYLOAD_TYPE_ASSIGNMENT",
+    },
+    earlyMessage: {
+      file: "tests/pbt/earlyMessage/earlyMessageProperty.test.ts",
+      prefix: "WERIFT_EARLY_MESSAGE",
     },
   },
 };
