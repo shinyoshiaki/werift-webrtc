@@ -29,6 +29,7 @@ import {
 import {
   datachannel_answer,
   datachannel_binary_echo,
+  datachannel_early_message,
   datachannel_offer,
 } from "./handler/datachannel/datachannel";
 import { dtls_alert } from "./handler/datachannel/dtlsAlert";
@@ -179,6 +180,7 @@ function attachWebSocketServer() {
       dtls_fingerprint_answer: new dtls_fingerprint_answer(),
       dtls_fingerprint_offer: new dtls_fingerprint_offer(),
       datachannel_binary_echo: new datachannel_binary_echo(),
+      datachannel_early_message: new datachannel_early_message(),
       datachannel_ice_lite_answer: new datachannel_ice_lite_answer(),
       datachannel_ice_tcp: new datachannel_ice_tcp(),
       datachannel_offer: new datachannel_offer(),

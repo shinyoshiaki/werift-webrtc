@@ -32,7 +32,7 @@ Instructions for coding agents working in `packages/dtls`.
 | package CI | `npm run ci` |
 | BoringSSL DTLS 1.3 interop | `npm run test:boringssl` |
 | BoringSSL interop in Docker | `npm run test:boringssl:docker` |
-| deep property search (DTLS 1.2 handshake under impairment, tampering, HelloVerifyRequest, record packing / numbering; DTLS 1.3 hybrid key exchange handshake under impairment, key_share parser; options in `packages/pbt/README.md`) | `npm run pbt:deep` |
+| deep property search (DTLS 1.2 handshake under impairment, tampering, HelloVerifyRequest, record packing / numbering, AEAD record protection of every DTLS 1.2 suite; DTLS 1.3 hybrid key exchange handshake under impairment, key_share parser; options in `packages/pbt/README.md`) | `npm run pbt:deep` |
 
 ## Validation
 

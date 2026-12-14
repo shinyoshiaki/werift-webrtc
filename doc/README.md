@@ -50,7 +50,24 @@ const cookieHrr = new RTCPeerConnection({
 });
 ```
 
-`getStats()` transport `tlsVersion` is `"DTLS 1.2"` or `"DTLS 1.3"`. Successful DTLS 1.3 reports `dtlsCipher` `"TLS_AES_128_GCM_SHA256"`.
+`getStats()` transport `tlsVersion` is `"DTLS 1.2"` or `"DTLS 1.3"`. Successful DTLS 1.3 reports `dtlsCipher` `"TLS_AES_128_GCM_SHA256"`; DTLS 1.2 reports the IANA name of the negotiated suite, e.g. `"TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"`, or `"TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"` with a peer that offers only ChaCha20-Poly1305 or with `dtls.cipherSuites` set to ChaCha20-Poly1305 only, which browsers then negotiate in either DTLS role (see "DTLS 1.2 cipher suites" in `packages/dtls/README.md`).
+
+`dtls.cipherSuites` sets the DTLS 1.2 cipher suites and their order (default: AES-128-GCM, then ChaCha20-Poly1305, which browsers negotiate as AES-128-GCM). To use ChaCha20-Poly1305 with a browser, list only it:
+
+```ts
+import { CipherSuite, RTCPeerConnection } from "werift";
+
+const pc = new RTCPeerConnection({
+  dtls: {
+    cipherSuites: [
+      CipherSuite.TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256_52393,
+      CipherSuite.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256_52392,
+    ],
+  },
+});
+```
+
+A peer that offers none of them fails the DTLS handshake. Invalid entries (empty, unknown or repeated suites) make the constructor and `setConfiguration()` throw a `TypeError`, and the list cannot be changed after a DTLS transport is created. DTLS 1.3 is not affected.
 
 ### Hybrid post-quantum key exchange (DTLS 1.3, opt-in)
 
@@ -100,7 +117,9 @@ const pc = new RTCPeerConnection({
 
 ## SPED opt-in
 
-`PeerConfig.sped` defaults to `false`: ICE completes, then DTLS starts. Set `sped: true` together with DTLS 1.3 so this PeerConnection embeds the DTLS 1.3 handshake in authenticated ICE Binding attributes (`0xC070` / `0xC071`). The `RTCPeerConnection` constructor and `setConfiguration()` throw synchronously (and leave the configuration unchanged) if `sped` is true and `dtls.protocolVersions` does not include `"1.3"`. Against a peer without SPED (no `0xC070` in its first authenticated Binding) the first DTLS flight is sent directly with the same bytes, never re-serialized. If `dtls.protocolVersions` also offers `"1.2"`, a dual-stack client's first ClientHello carries the DTLS 1.2 extensions, so a DTLS 1.2-only peer answers it and still connects over DTLS 1.2. SPED is not carried over relay / TURN: when ICE selects such a pair before the peer's SPED support is known, DTLS goes direct on that pair in the same way. `sped: true` cannot be combined with `dtls.helloRetryRequest: true` (SPED uses ICE-authenticated address validation, not a DTLS cookie); this is rejected the same way. Only a `sped: true` PeerConnection applies the SPED request boundary on its ICE agent: incoming Binding requests must carry a valid `MESSAGE-INTEGRITY` (others are dropped), a check carrying an older generation's ufrag is answered without touching the current checklist, and checks arriving before `connect()` are paired at once and held until it. Without `sped` the ICE agent keeps its default request handling.
+`PeerConfig.sped` defaults to `false`: ICE completes, then DTLS starts. Set `sped: true` together with DTLS 1.3 so this PeerConnection embeds the DTLS 1.3 handshake in authenticated ICE Binding attributes (`0xC070` / `0xC071`). The `RTCPeerConnection` constructor and `setConfiguration()` throw synchronously (and leave the configuration unchanged) if `sped` is true and `dtls.protocolVersions` does not include `"1.3"`. Against a peer without SPED (no `0xC070` in its first authenticated Binding) the first DTLS flight is sent directly with the same bytes, never re-serialized. If `dtls.protocolVersions` also offers `"1.2"`, a dual-stack client's first ClientHello carries the DTLS 1.2 extensions, so a DTLS 1.2-only peer answers it and still connects over DTLS 1.2. SPED is not carried over relay / TURN: when ICE selects such a pair before the peer's SPED support is known, DTLS goes direct on that pair in the same way. `sped: true` cannot be combined with `dtls.helloRetryRequest: true` (SPED uses ICE-authenticated address validation, not a DTLS cookie); this is rejected the same way.
+
+All ICE connections authenticate incoming Binding requests using their USERNAME and `MESSAGE-INTEGRITY` (or `MESSAGE-INTEGRITY-SHA256`); invalid requests are dropped without a response. With SPED enabled, an authenticated check carrying an older generation's ufrag is answered without touching the current checklist, and checks arriving before `connect()` are paired at once and held until it.
 
 A `sped: true` PeerConnection advertises `a=ice-options:sped` in its offers and answers. draft-hancke-webrtc-sped-00 negotiates SPED in band, but Chromium (field trial `WebRTC-IceHandshakeDtls/Enabled/`) and Pion (pion/webrtc#3362) use SPED only when the offer advertises `sped`. werift has been checked against both with SPED on, in both offer directions (`e2e`: `npm run sped:ci`; `packages/webrtc`: `npm run test:pion-webrtc-sped`).
 
@@ -694,7 +713,7 @@ Current work is focused on:
 - improving documentation and WPT coverage
 - closing remaining documented browser API edge-case differences
 - simulcast send support
-- additional cipher suites
+- additional cipher suites (beyond DTLS 1.2 AES-128-GCM / ChaCha20-Poly1305 and DTLS 1.3 `TLS_AES_128_GCM_SHA256`)
 - richer WebRTC statistics coverage
 - continued unit, E2E, interoperability, and long-running reliability testing
 

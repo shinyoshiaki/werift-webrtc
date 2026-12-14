@@ -23,6 +23,7 @@ export class dtls_media_answer {
               sped: payload?.sped,
               keyExchange: payload?.keyExchange,
               hybridKeyShares: payload?.hybridKeyShares,
+              cipherSuites: payload?.cipherSuites,
             }),
           );
           const transceiver = this.pc.addTransceiver("video");
@@ -81,6 +82,7 @@ export class dtls_media_offer {
               sped: payload?.sped,
               keyExchange: payload?.keyExchange,
               hybridKeyShares: payload?.hybridKeyShares,
+              cipherSuites: payload?.cipherSuites,
             }),
           );
           const transceiver = this.pc.addTransceiver("video");

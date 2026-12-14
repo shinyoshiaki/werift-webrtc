@@ -238,12 +238,12 @@ installPolyfill({
     keyFrameRequestRouting: "fallback",
     dtlsHandshakeValidation: "lenient",
     dataChannelBinaryType: "arraybuffer", // "nodebuffer" is the core default
-    iceGatheringCompletion: "blocking", // up to the version after v0.29.3
+    iceGatheringCompletion: "blocking", // up to v0.29.3
   },
 });
 ```
 
-`iceGatheringCompletion` became a compatibility option after v0.29.3; until
+`iceGatheringCompletion` became a compatibility option in v0.29.4; until
 then polyfill connections waited for ICE gathering too. An application that
 sends `localDescription` right after `setLocalDescription()` without
 trickling the candidates (`icecandidate`) keeps working with

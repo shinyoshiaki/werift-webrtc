@@ -8,6 +8,32 @@
 
 ## Properties
 
+### acceptPeerRestart?
+
+> `optional` **acceptPeerRestart?**: `boolean`
+
+DTLS 1.2 server only: accept a connected peer that starts a new
+association on the same transport with an epoch-0 ClientHello (a peer
+restart, RFC 6347 §4.2.8). Default `true`.
+
+The ClientHello is answered with a stateless HelloVerifyRequest; only a
+ClientHello with a valid cookie starts a successor handshake, kept apart
+from the connected association, which goes on sending and receiving
+until the successor completed with every check of a first handshake
+(Finished, CertificateVerify, [verifyRemoteCertificate](#verifyremotecertificate)). Then the
+association switches to the new keys and [DtlsSocket.onPeerRestart](../classes/DtlsSocket.md#onpeerrestart)
+fires. A successor that fails or times out
+([peerRestartTimeoutMs](#peerrestarttimeoutms)) is dropped without touching the connected
+association (no onError / onClose). `false` ignores such a ClientHello
+(the behavior of v0.28.0 – v0.29.4). DTLS 1.3 and the client role never
+accept a peer restart.
+
+#### See
+
+tests/e2e/self12_post_hs_epoch0_handshake.test.ts "acceptPeerRestart: false ignores a peer restart"
+
+***
+
 ### addressValidation?
 
 > `optional` **addressValidation?**: `"dtls-cookie"` \| `"ice-authenticated"` \| `"none"`
@@ -27,6 +53,31 @@ WebRTC ICE-authenticated peers use `"ice-authenticated"` (Epic 2/3).
 ### certificateRequest?
 
 > `optional` **certificateRequest?**: `boolean`
+
+***
+
+### cipherSuites?
+
+> `optional` **cipherSuites?**: readonly [`CipherSuites`](../type-aliases/CipherSuites.md)[]
+
+DTLS 1.2 cipher suites in preference order. Default `CipherSuiteList`:
+AES-128-GCM, then ChaCha20-Poly1305
+(`0xC02B`, `0xC02F`, `0xCCA9`, `0xCCA8`). Entries must be distinct
+suites of that list, otherwise the constructor throws.
+
+- Client: the ClientHello offers these suites in this order (after
+  `TLS_AES_128_GCM_SHA256` in a dual-version ClientHello), and a
+  ServerHello selecting another suite fails with illegal_parameter.
+- Server: picks the first of these that authenticates with its
+  certificate's key type and that the client offers; the client's order
+  is not consulted. No match fails the handshake.
+
+DTLS 1.3 ignores it (its only suite is `TLS_AES_128_GCM_SHA256`).
+
+#### See
+
+ - tests/e2e/self12_cipher_suites.test.ts "cipherSuites %s × %s negotiates %s"
+ - tests/handshake/server_cipher_suite.test.ts "cipherSuites %j is rejected in the constructor"
 
 ***
 
@@ -165,6 +216,15 @@ association into the address pin.
 
 Prefer setting this explicitly for custom carriers / ICE so call sites do
 not depend on inference.
+
+***
+
+### peerRestartTimeoutMs?
+
+> `optional` **peerRestartTimeoutMs?**: `number`
+
+DTLS 1.2 server only: how long (ms) a peer-restart successor handshake may
+take before it is dropped (default 30000). See [acceptPeerRestart](#acceptpeerrestart).
 
 ***
 

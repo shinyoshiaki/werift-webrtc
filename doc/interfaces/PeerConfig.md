@@ -152,7 +152,7 @@ such packets are dropped.
 
 ### dtls
 
-> **dtls**: `Partial`\<\{ `helloRetryRequest?`: `boolean`; `hybridKeyShares?`: [`DtlsHybridKeyShares`](../type-aliases/DtlsHybridKeyShares.md); `keyExchange?`: [`DtlsKeyExchange`](../type-aliases/DtlsKeyExchange.md); `keys`: [`DtlsKeys`](../type-aliases/DtlsKeys.md); `maxEarlyAppDataBytes?`: `number`; `maxEarlyAppDataRecords?`: `number`; `protocolVersions`: readonly [`DtlsVersion`](../enumerations/DtlsVersion.md)[]; \}\>
+> **dtls**: `Partial`\<\{ `cipherSuites?`: readonly [`CipherSuites`](../type-aliases/CipherSuites.md)[]; `helloRetryRequest?`: `boolean`; `hybridKeyShares?`: [`DtlsHybridKeyShares`](../type-aliases/DtlsHybridKeyShares.md); `keyExchange?`: [`DtlsKeyExchange`](../type-aliases/DtlsKeyExchange.md); `keys`: [`DtlsKeys`](../type-aliases/DtlsKeys.md); `maxEarlyAppDataBytes?`: `number`; `maxEarlyAppDataRecords?`: `number`; `protocolVersions`: readonly [`DtlsVersion`](../enumerations/DtlsVersion.md)[]; \}\>
 
 ***
 
@@ -241,7 +241,7 @@ thresholds also decide when `connectionState` becomes `disconnected`.
 
 > **iceFilterStunResponse**: ((`message`, `addr`, `protocol`) => `boolean`) \| `undefined`
 
-If provided, is called on each STUN request.
+If provided, is called on eligible authenticated Binding Requests.
 Return `true` if a STUN response should be sent, false if it should be skipped.
 
 ***
