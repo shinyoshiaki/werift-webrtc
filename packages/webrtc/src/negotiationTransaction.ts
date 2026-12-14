@@ -1,9 +1,8 @@
 import type { RTCRtpTransceiver, RtpRouter, TransceiverManager } from "./media";
-import {
-  getApplicationStopRevision,
-  type RouterSnapshot,
-  type TransceiverNegotiationState,
-  type TransceiversNegotiationState,
+import type {
+  RouterSnapshot,
+  TransceiverNegotiationState,
+  TransceiversNegotiationState,
 } from "./negotiation/internalState";
 import {
   livePairingState,
@@ -15,11 +14,13 @@ import type { SctpNegotiationState, SctpTransportManager } from "./sctpManager";
 import type { SessionDescription } from "./sdp";
 import type { SDPManager } from "./sdpManager";
 import type { RTCDtlsTransport } from "./transport/dtls";
+import type { RTCSctpTransport } from "./transport/sctp";
 
 /**
  * The reversible state of a negotiation. Each component captures and restores
  * its own part, so a new piece of state is added where it lives (its
  * `snapshot*` / `restore*` pair), not here.
+ * @internal
  */
 type Baseline = {
   transceivers: TransceiversNegotiationState;
@@ -44,6 +45,10 @@ class ProposalResources {
   readonly owners = new Set<RTCDtlsTransport>();
   /** Pending-only transports whose candidates were already emitted. */
   readonly emittedCandidates = new Set<string>();
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a rollback and a commit release what a standard offer announced for a new BUNDLE owner" */
+  readonly trickling = new Set<string>();
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a rollback and a commit release what a standard offer announced for a new BUNDLE owner" */
+  readonly heldGatheringEvents = new Map<string, (() => void)[]>();
   /** The description the transports were prepared for. */
   preparedFor?: SessionDescription;
 
@@ -68,6 +73,11 @@ class ProposalResources {
     replaceSet(this.pendingOnly, source.pendingOnly);
     replaceSet(this.owners, source.owners);
     replaceSet(this.emittedCandidates, source.emittedCandidates);
+    replaceSet(this.trickling, source.trickling);
+    this.heldGatheringEvents.clear();
+    for (const [id, events] of source.heldGatheringEvents) {
+      this.heldGatheringEvents.set(id, [...events]);
+    }
     this.prepared.clear();
     for (const [mid, transport] of source.prepared) {
       this.prepared.set(mid, transport);
@@ -76,6 +86,7 @@ class ProposalResources {
   }
 }
 
+/** @internal */
 export type NegotiationCheckpoint = {
   state: Baseline;
   resources: ProposalResources;
@@ -148,6 +159,23 @@ const RETIRED_UFRAG_HISTORY = 64;
  * - RTP / router: new routing keys at once, conflicting ones staged until K
  *   (`RtpRouter`); codec and direction of current m-lines follow the
  *   effective-value rules. R restores the baseline tables.
+ * - RID m-line FID table (`RTCRtpReceiver.ridFidMediaByRtx`, the
+ *   `a=ssrc-group:FID` of an m-line the remote sends by RID; no SSRC track or
+ *   media route comes from it). Pending: a new pair applies at once; one that
+ *   changes a current pair or takes an RTX SSRC bound from a repaired RID is
+ *   staged
+ *   (tests/media/firefoxSimulcastSsrc.test.ts "保留中の offer が同じ RTX SSRC に別の FID 媒体 SSRC を割り当てても、現行セッションの RTX は復元され、rollback 後も元の対応に戻る";
+ *   tests/media/firefoxSimulcastSsrc.test.ts "現行通信が repaired RID で RID high に学習した RTX SSRC を、保留中の offer が RID low の FID に記載しても、確定まで high の RTX は復元され、rollback 後も復元される").
+ *   K replaces the table as a whole
+ *   (tests/media/firefoxSimulcastSsrc.test.ts "pranswer を 2 回適用してから answer で確定しても、FID 表は最後の answer の組だけになり、repaired RID のない RTX はその組で復元される";
+ *   tests/media/firefoxSimulcastSsrc.test.ts "再 offer が FID の組を外して確定したら、repaired RID のない RTX はその組で復元されない"),
+ *   drops the repaired-RID binding of each changed pair
+ *   (tests/media/firefoxSimulcastSsrc.test.ts "repaired RID で結合を学習した後に FID が加わり、さらに FID の媒体 SSRC が変わって確定しても、新しい媒体を学習するまでは旧媒体の欠落を復元しない")
+ *   and the router route of each removed pair
+ *   (tests/media/firefoxSimulcastRepairedRidRoute.test.ts "確定で FID の組が外れた RTX SSRC を BUNDLE の別 m-line が MID と repaired RID 付きで使うと、その m-line の RID のトラックへ復元される").
+ *   R restores table and routes
+ *   (tests/media/firefoxSimulcastSsrc.test.ts "保留中の offer だけが記述した FID の RTX SSRC は、rollback で経路ごと元に戻る").
+ *   Orderings: tests/media/firefoxSimulcastFidMatrix.test.ts "simulcast (RID) RTX restore across FID changes (ordering matrix)".
  * - Codecs: every offer lists what each transceiver can use now, whatever
  *   the last answer kept, and the negotiated codecs as negotiated (payload
  *   type, fmtp, rtcp-fb; paired with the configured codecs by the rule
@@ -168,7 +196,11 @@ const RETIRED_UFRAG_HISTORY = 64;
  *   BUNDLE split owner) handshakes during the proposal.
  * - SCTP: the current association stays live; a new pending association may
  *   run at a pranswer and closes on R. A port change or move of an
- *   established association is rejected in validate.
+ *   established association is rejected in validate. In-band DataChannel
+ *   stream IDs are reserved from the DTLS role as soon as a pranswer or
+ *   answer decides it (before its promise resolves); R gives back the IDs
+ *   of channels whose DCEP OPEN was not sent (`SctpTransportManager`;
+ *   test: tests/issue/815.test.ts "a rollback gives back the IDs a pranswer reserved").
  * - Candidates / end-of-candidates: kept per generation (ufrag) and per
  *   proposal; replacement and R drop the pending buckets
  *   (`RemoteCandidates`).
@@ -194,9 +226,10 @@ const RETIRED_UFRAG_HISTORY = 64;
  * | --- | --- | --- |
  * | `RTCRtpTransceiver` (with sender, receiver) | `snapshotNegotiationState` / `restoreNegotiationState` | an application `stop()` made during the transaction |
  * | `RTCRtpReceiver` | `snapshotNegotiationState` / `restoreNegotiationState` | SSRCs learned from RID packets whose track survives; one packets dropped after the baseline (retired by a media SSRC change of its RID, or evicted) is not restored |
- * | `TransceiverManager` | `snapshotNegotiationState` / `restoreNegotiationState` | transceivers the application uses (`heldByApplication`); what created each transceiver (`createdBy`), except that a kept remote one `addTrack()` reused becomes `addTrack` |
+ * | `TransceiverManager` | `snapshotNegotiationState` / `restoreNegotiationState` | transceivers the application uses (`heldByApplication`: one `addTrack()` attached a track to, also after the track was detached, or whose sender has a track); what created each transceiver (`createdBy`), except that a kept remote one `addTrack()` reused becomes `addTrack` |
  * | `RtpRouter` | `snapshotRoutes` / `restoreRoutes` | packet-learned SSRC routes (one packets dropped after the baseline is not restored), every live sender's route |
- * | `SctpTransportManager` | `snapshotNegotiationState` / `restoreNegotiationState` | an application-created SCTP transport (a pending-only association is replaced by an unstarted one) and its channels without a stream ID |
+ * | `SctpTransportManager` | `snapshotNegotiationState` / `restoreNegotiationState` | an application-created SCTP transport (a pending-only association is replaced by an unstarted one) and its channels whose DCEP OPEN was not sent (their reserved stream ID is released) |
+ * @internal
  */
 export class NegotiationTransaction {
   private readonly sdp: SDPManager;
@@ -308,6 +341,8 @@ export class NegotiationTransaction {
     for (const transceiver of this.transceivers.getTransceivers()) {
       transceiver.receiver.commitStagedReceive();
     }
+    // (tests/media/firefoxSimulcastRepairedRidRoute.test.ts "確定で FID の組が外れた RTX SSRC を BUNDLE の別 m-line が MID と repaired RID 付きで使うと、その m-line の RID のトラックへ復元される")
+    this.router.releaseDroppedFidRtx();
     this.transceivers.notifyCommittedRemoteTracks();
     // The recycling offer is final: the displaced transceiver stops for good.
     for (const transceiver of this.resources.displaced) {
@@ -418,8 +453,7 @@ export class NegotiationTransaction {
         mLineIndex: state.mLineIndex,
         stopping:
           state.stopping ||
-          getApplicationStopRevision(transceiver) !==
-            state.applicationStopRevision,
+          transceiver.applicationStopRevision !== state.applicationStopRevision,
         stopped: state.stopped,
         createdBy,
       });
@@ -485,6 +519,19 @@ export class NegotiationTransaction {
       this.resources.speculativeTransports,
     );
     this.cleanup();
+  }
+
+  /**
+   * The SCTP transports a description operation may change: the current one
+   * and the one of the rollback baseline.
+   */
+  sctpTransports() {
+    const transports = new Set<RTCSctpTransport>();
+    if (this.sctp.sctpTransport) transports.add(this.sctp.sctpTransport);
+    if (this.baseline?.sctp.transport) {
+      transports.add(this.baseline.sctp.transport);
+    }
+    return [...transports];
   }
 
   /**
@@ -586,6 +633,57 @@ export class NegotiationTransaction {
     );
   }
 
+  /** @see tests/transport/iceGatheringCompletion.test.ts "gathering events of a new BUNDLE owner transport" */
+  holdsGatheringEventsOf(iceTransportId: string) {
+    return (
+      this.isPendingOnlyTransport(iceTransportId) &&
+      !this.resources.trickling.has(iceTransportId)
+    );
+  }
+
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner transport trickles" */
+  markTrickling(transport: RTCDtlsTransport) {
+    this.resources.trickling.add(transport.iceTransport.id);
+  }
+
+  /** @see tests/transport/iceGatheringCompletion.test.ts "iceGatheringState stays complete while a new BUNDLE owner gathers; its end-of-candidates marks the end" */
+  announcedPendingOnlyIceTransports() {
+    return [...this.resources.pendingOnly]
+      .map((transport) => transport.iceTransport)
+      .filter(({ id }) => this.resources.trickling.has(id));
+  }
+
+  /** @see tests/transport/iceGatheringCompletion.test.ts "a new BUNDLE owner that gathers longer than the others ends the candidates once" */
+  announcingPendingOnlyIceTransports() {
+    const { pendingOnly, trickling, emittedCandidates } = this.resources;
+    return [...pendingOnly]
+      .filter(
+        (transport) =>
+          trickling.has(transport.iceTransport.id) ||
+          !emittedCandidates.has(transport.id),
+      )
+      .map((transport) => transport.iceTransport)
+      .filter((iceTransport) => iceTransport.state !== "closed");
+  }
+
+  /** @see tests/transport/iceGatheringCompletion.test.ts "gathering events of a new BUNDLE owner transport" */
+  holdGatheringEvent(iceTransportId: string, replay: () => void) {
+    if (!this.holdsGatheringEventsOf(iceTransportId)) return false;
+    const held = this.resources.heldGatheringEvents;
+    const events = held.get(iceTransportId) ?? [];
+    events.push(replay);
+    held.set(iceTransportId, events);
+    return true;
+  }
+
+  /** @see tests/transport/iceGatheringCompletion.test.ts "gathering events of a new BUNDLE owner transport" */
+  takeHeldGatheringEvents(iceTransportId: string) {
+    const held = this.resources.heldGatheringEvents;
+    const events = held.get(iceTransportId) ?? [];
+    held.delete(iceTransportId);
+    return events;
+  }
+
   takePreparedCandidateTransports() {
     const { pendingOnly, emittedCandidates } = this.resources;
     const transports = [...pendingOnly].filter(
@@ -614,6 +712,8 @@ export class NegotiationTransaction {
     prepared.clear();
     pendingOnly.clear();
     emittedCandidates.clear();
+    this.resources.trickling.clear();
+    this.resources.heldGatheringEvents.clear();
     this.resources.preparedFor = undefined;
     await Promise.allSettled(stopping.map((transport) => transport.stop()));
   }

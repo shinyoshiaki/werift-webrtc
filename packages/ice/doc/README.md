@@ -87,13 +87,268 @@ negotiate SHA-256. `Connection.setRemoteIceOptions()` records the remote
 `a=ice-options` tokens and `Connection.remoteIce2` reports `ice2`; werift
 already runs the RFC 8445 procedures, so no token changes its behavior.
 
+Incoming connectivity checks require a known local ufrag in a colon-separated
+USERNAME and a valid MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256. Invalid
+requests are silently dropped rather than answered with 400 or 401.
+
 Not covered here:
 
-- The integrity of incoming connectivity checks is not verified yet (no 401
-  for a check the local password cannot verify); this is a separate change.
-- TURN long-term credentials stay `MESSAGE-INTEGRITY` only. SHA-256 there needs
-  the `PASSWORD-ALGORITHM(S)` / `USERHASH` negotiation of RFC 8489 §9.2 in
-  both the client and `werift-ice-server`, which is out of scope.
+- TURN long-term credentials follow the server: a challenge with
+  `PASSWORD-ALGORITHMS` (RFC 8489 §9.2.5) is answered with the first of MD5 /
+  SHA-256 it lists, `PASSWORD-ALGORITHM(S)` and `MESSAGE-INTEGRITY-SHA256`; one
+  without it (coturn, pion/turn) with `MESSAGE-INTEGRITY` and the MD5 key.
+  `USERHASH` (username anonymity) is not implemented, so a nonce cookie
+  announcing it is not retried.
+
+## Consent freshness (RFC 7675)
+
+- The selected pair gets a consent check every 4–6 s (5 s × 0.8–1.2, measured
+  between request starts; every 900 ms while the pair is weak, see "The
+  selected pair's liveness"). Each check is sent once (no retransmission)
+  with a fresh transaction ID.
+- A check's transaction stays open for 30 s (`CONSENT_TIMEOUT`), whatever the
+  RTT estimate: a later check does not cancel it, so a response that arrives
+  after the next check (an RTT that rose after the selection, an RTT longer
+  than the interval, responses out of order) still refreshes the consent, as
+  §5.1 allows ("the response may be for a previous request"). At most
+  `CONSENT_MAX_OUTSTANDING_REQUESTS` (35: 30 s of the 900 ms failover weak
+  interval, plus one) are open at once; beyond that the oldest one ends, so a
+  limit never ends a request that can still be answered within 30 s.
+- The response must come from the pair's remote address, with a valid
+  MESSAGE-INTEGRITY (the remote password), for the current selected pair,
+  remote generation and consent session. The current RTT of the pair is taken
+  from the newest request answered.
+- 30 s without such a response, consent expires: the agent stops sending on
+  the pair (`failed`, or failover's grace), and every open consent transaction
+  is discarded, so a response that arrives later does not bring consent back.
+  `close()`, an ICE restart and a new selection discard them as well.
+
+## Failover of the selected pair (no ICE restart)
+
+With semi-aggressive nomination (the default) or negotiated renomination,
+a full ICE agent keeps checking one backup pair per local socket after the
+selection, as libwebrtc (Chrome) keeps pinging its connections, and moves
+the selection to a working backup when the selected pair stops answering,
+without an ICE restart (TURN server down, NAT rebinding, Wi-Fi ↔ cellular,
+a path broken in one direction).
+
+- Backups: one pair per local socket (a UDP socket, whose host and
+  server-reflexive candidates share one path, or a TURN allocation over UDP /
+  TCP / TLS): its highest-priority pair that did not fail, above or below the
+  selection and whatever the role. On the selected pair's own socket it is a
+  pair to another remote address, so the agent also fails over when only
+  the remote side of the path breaks (the peer's host goes away while its
+  relay still answers); after such a move only the old remote address waits
+  for its 3 responses. One exception: a controlling agent leaves the pairs
+  that outrank the selection on its socket to the checks that move the
+  selection up; those are retried after 1, 2, 4, 8, 16 s and then every
+  16 s, and checked at once when the selection is unwritable with no
+  writable backup. A backup that never answers (5 checks and 5 s) or receives
+  nothing for 30 s fails and the next pair of its socket follows, up to 3
+  pairs; then the socket starts again from its best pair after 1, 2, 4, 8,
+  16 s, and then every 16 s for as long as the selection lasts, so a path
+  that comes back after a long outage is found again. Candidates gathered or trickled after the selection still form
+  backup pairs, and one that outranks a socket's backup replaces it. Backups are checked without a nomination, every 900 ms
+  until they answered 3 times (and while a check goes unanswered), then
+  every 2.5 s (0.8–1.2 times), without waiting for a check still in
+  flight. Until a backup answered, its response timeout is 3 s
+  (`BACKUP_UNKNOWN_RTT_RESPONSE_TIMEOUT`, libwebrtc's `DEFAULT_RTT`).
+- The selected pair is checked by the consent checks (every 4–6 s). While it
+  is weak they are sent every 900 ms: after an unanswered check, and as soon
+  as nothing (response, request or data) was received for 2.5 s, so an idle
+  pair is checked about every 2.5 s, from the first check after a selection
+  on. Checks keep this pacing while earlier
+  ones still wait for a response: a slow response is
+  never cancelled and still counts, and a dead high-RTT path is still told
+  within the bound (about 8.7 s with an RTT of 1.2 s). A check counts as
+  unanswered at its RTT-based deadline, but its transaction stays open for
+  30 s as every consent check's does (see "Consent freshness" below), so a
+  late response (a busy event loop, a delayed path) still counts. The 900 ms
+  pacing of a weak selected pair is shorter than the 4 s minimum of RFC 7675
+  §5.1; it follows libwebrtc, which checks a weak selected connection the same
+  way, and applies only while the pair is weak (in every mode that sends
+  consent checks, see "The selected pair's liveness"). The pair is unwritable once 5
+  checks in a row went unanswered and 5 s passed since its last response
+  (libwebrtc's `CONNECTION_WRITE_CONNECT_FAILURES` /
+  `CONNECTION_WRITE_CONNECT_TIMEOUT`), about 5–10 s after the path broke.
+  A controlling agent with a receiving backup usually moves before that, by
+  the receiving state (see "Choosing the selected pair" below).
+- Controlling agent: it then nominates the best writable backup (one that is
+  not weak first) with `USE-CANDIDATE` (semi-aggressive) or the next
+  `NOMINATION` value (renomination); the selection, consent and application
+  data move to it when the peer answers. The old pair stays a backup of its
+  socket, and the selection moves back to that socket only after it answered
+  3 checks in a row. This also holds when the old pair answers again while
+  the failover nomination is in flight: the nomination is not withdrawn (the
+  peer may already have taken it), and when it succeeds the selection moves
+  and the old socket waits for its 3 responses.
+- Stopped receiving (libwebrtc's `receiving` and `receiving_switching_delay`):
+  the controlling agent does not wait for the unwritable rule once the
+  selected pair has not been receiving for 1 s (from the later of 2.5 s of
+  silence and one of its checks going unanswered); it moves to a backup that
+  is receiving, about 4 s after a path broke both ways. The switch, its hold
+  and the backup it picks (receiving state, priority, RTT) are described in
+  "Choosing the selected pair". An idle pair whose checks are answered, a
+  slow path whose checks are answered before their deadline, a shorter loss
+  burst and a break of one direction only (the peer's data still arrives)
+  keep the unwritable rule.
+- A path reported gone fails over at once (as libwebrtc drops the
+  connections of a port that is gone): the protocol's `onPathBroken` makes
+  the monitored pairs on it unwritable until one of their checks is
+  answered again. A UDP socket reports a routing error of a send
+  (`ENETUNREACH`, `EHOSTUNREACH`, `ENETDOWN`, `EHOSTDOWN`, `EADDRNOTAVAIL`,
+  `EPERM`: `PATH_BROKEN_SEND_ERRORS`) for that remote address; STUN messages
+  are always sent with a completion callback (`TransportSendOptions.confirm`)
+  and application data one datagram per 100 ms per socket
+  (`DATA_SEND_CONFIRM_INTERVAL_MS`), so a route that goes away while data
+  flows is seen within about 100 ms. A TURN allocation reports every path of
+  it (`TurnProtocol.onAllocationLost`) when its TCP / TLS connection to the
+  server closes, a Refresh fails, or the server cannot be reached. The
+  selected pair is then checked at the weak interval, so a path that comes
+  back is seen within about 1 s. A path that is gone without an error (a
+  remote host that went away, a firewall that drops) still takes the
+  receiving / unwritable rules.
+- A role change (role-conflict repair) cancels the checks in flight that
+  carry the old role, backups' and the selected pair's consent requests
+  alike; they are not counted as unanswered, and monitoring goes on under
+  the new role.
+- Controlled agent: it monitors the same way but never nominates; it follows
+  the peer's nomination and the pair the peer sends data on. While its
+  selected pair is down or stopped receiving, a nomination as strong as the
+  selection's
+  (USE-CANDIDATE again) of a valid pair moves the selection at once, without
+  waiting for data, as libwebrtc's controlled agent ranks writability first.
+- State: `disconnected` while the selected pair is unwritable and no backup
+  is writable, back to `connected` only once the selected pair works again:
+  it answers again, or the selection moved to a backup (a backup that merely
+  answers again does not end `disconnected`). When the selected pair's
+  consent expires (30 s, RFC 7675) nothing more is sent on it and it is not
+  checked again: with no writable backup the agent is `failed`; with one it
+  is `disconnected` and waits up to 10 s
+  (`FAILOVER_CONSENT_EXPIRED_GRACE`) for the selection to move to a backup
+  (its own failover nomination, or the peer's when controlled), then fails.
+  An ICE restart recovers a `failed` agent.
+- Not covered (no backup checks, no grace: `failed` when consent expires):
+  regular nomination (`nomination: "regular"`; RFC 8445 §8.1.1 allows no
+  other pair without an ICE restart), ICE-TCP selections (a closed selected
+  TCP connection fails the agent at once) and ICE-lite on either side. Except
+  for a local ICE-lite agent, these still tell a dead selected pair as
+  `disconnected` (see "The selected pair's liveness").
+- The constants are exported from `iceBase.ts`
+  (`WEAK_OR_STABILIZING_WRITABLE_CONNECTION_PING_INTERVAL`,
+  `STABLE_WRITABLE_CONNECTION_PING_INTERVAL`,
+  `CONNECTION_WRITE_CONNECT_FAILURES`, `RECEIVING_SWITCHING_DELAY`, ...),
+  with their libwebrtc names.
+- Thresholds (`IceOptions.failover`, `PeerConfig.iceFailover` in `werift`),
+  after libwebrtc's `RTCConfiguration` fields; each unset or invalid value
+  keeps its default:
+
+  | Option | Default | libwebrtc |
+  | --- | --- | --- |
+  | `unwritableMinChecks` | 5 | `ice_unwritable_min_checks` |
+  | `unwritableTimeout` (ms) | 5000 | `ice_unwritable_timeout` |
+  | `receivingTimeout` (ms) | 2500 | `receiving_timeout` |
+  | `receivingSwitchingDelay` (ms) | 1000 | `receiving_switching_delay` |
+
+  ```ts
+  new Connection(true, {
+    failover: { receivingTimeout: 1000, receivingSwitchingDelay: 0 },
+  });
+  ```
+
+  Lower values fail over sooner, and also on a shorter loss burst.
+
+## The selected pair's liveness (`disconnected` in every mode)
+
+The selected pair's liveness (the weak 900 ms consent pacing, the unwritable
+rule and the `disconnected` state of the failover section) applies to every
+agent that sends consent checks, also where failover does not: regular
+nomination, an ICE-lite peer (an SFU such as mediasoup or Janus) and an
+ICE-TCP selected pair whose path breaks without a FIN / RST. With no backup to
+move to, the agent is `disconnected` once the selected pair is unwritable
+(5 unanswered checks and 5 s since its last response: about 5–10 s after the
+path broke, as Chrome; worst case below), back to the state it replaced at the next valid
+consent response, and `failed` 30 s after the last one (RFC 7675, no grace).
+
+The slowest detection is a cut right after an answer: the next check waits
+the longest consent interval, 6 s after the answered check was sent, i.e.
+6 s − RTT after the cut. Outside failover's scope a check still unanswered
+after 900 ms makes the pacing weak (as libwebrtc pings a connection whose
+ping is not answered yet), so the fifth check is sent 3.6 s later, 9.6 s −
+RTT after the cut. No check counts as unanswered when it is sent or before
+its answer could have come back: the first at its RTT-based deadline D
+(`consentResponseTimeoutMs`: 500 ms for a measured RTT up to 150 ms, 1 s
+while the RTT is unknown, `2 × RTT + 200 ms` above), a check sent once one
+already counted at libwebrtc's conservative estimate `2 × RTT` (at least
+100 ms, at most D). A check whose deadline passes after a check sent later
+was answered is not counted (it says nothing about the path any more). So
+the slowest detection is 9.6 s + RTT after the cut (fake-timer matrix:
+within 10 s up to an RTT of 400 ms; 10.8 s at 1.2 s, 11.3 s at 1.7 s), and
+four lost checks followed by one answered in time never make the pair
+`disconnected`. That is also what keeps a slow but healthy path, or one
+whose RTT just rose above its estimate, from being mistaken for a lost one.
+(A worst case within 10 s on slower paths would need checking a silent
+healthy pair more often than every 4–6 s, or counting checks before their
+answer could come back.)
+Inside failover's scope silence shortens it to about 7 s. The 5 unanswered checks and 5 s thresholds are `IceOptions.failover`.
+
+- Only consent responses make the pair writable. Media or data silence never
+  makes it unwritable: a receive-only or muted stream whose consent checks
+  are answered stays `connected`. Inside failover's scope silence also makes
+  the next check come sooner (about every 2.5 s); outside it the checks keep
+  the 4–6 s consent interval while each is answered within 900 ms; a check
+  still waiting after 900 ms (a lost path, or an RTT above 900 ms) brings the
+  next one 900 ms after it, until an answer comes. An
+  application does not need a receive-inactivity heuristic to detect a lost
+  path.
+- `disconnected` changes nothing on the wire: consent is still fresh, so
+  application data is still sent until it expires.
+- Against an ICE-lite peer the controlling agent's consent checks carry
+  `USE-CANDIDATE`, also those at the weak interval.
+- The thresholds are those of `IceOptions.failover` (`unwritableMinChecks`,
+  `unwritableTimeout`, `receivingTimeout`).
+- A local ICE-lite agent sends no consent checks and never becomes
+  `disconnected` (unchanged).
+
+## Choosing the selected pair (receiving state, priority, RTT)
+
+Within the failover scope above, a controlling agent compares its selection
+with each backup in the order of libwebrtc's ICE controller
+(`BasicIceController::ShouldSwitchConnection`), each time a check, consent
+check or backup check is answered or goes unanswered:
+
+1. A backup that is not writable is never switched to; a writable one wins
+   over a selection that is not (the failover above).
+2. Receiving state: a pair is not receiving once nothing was received on it
+   for 2.5 s (`receivingTimeout`, `WEAK_CONNECTION_RECEIVE_TIMEOUT`) and a
+   check sent to it went unanswered. A receiving backup wins over a selection that is not
+   receiving only once the selection has not been receiving for 1 s
+   (`receivingSwitchingDelay`, `RECEIVING_SWITCHING_DELAY`, libwebrtc's `receiving_switching_delay`):
+   the decision is checked again then, and a selection that answered or
+   received data meanwhile stays. After such a move the old pair waits for
+   its 3 responses, as after a failover. A pair counts as not receiving from
+   the later of the two conditions (2.5 s of silence, the unanswered check),
+   so a selected path that breaks is left about 3.5 s after its last received
+   packet when the check goes unanswered in time (2.5 s, then 1 s), and 1 s
+   after the unanswered check when that is confirmed later (the hold is never
+   shorter than 1 s). A switch made within the hold (for example by RTT) is
+   not a failover: the old pair is not demoted.
+3. Priority: a higher-priority pair wins (the moves up of semi-aggressive
+   nomination and renomination, as before).
+4. RTT: between pairs of equal priority (for example relays on two TURN
+   servers) the selection moves only to a pair whose smoothed RTT is at least
+   10 ms lower (`RTT_SWITCH_MIN_IMPROVEMENT`, libwebrtc's `kMinImprovement`).
+   The smoothed RTT (`CandidatePair.smoothedRtt`) is the median of the last 5
+   samples (`RTT_SMOOTHING_SAMPLES`) and needs 3 of them
+   (`RTT_SMOOTHING_MIN_SAMPLES`), so one outlier never causes a switch.
+   `getStats()`'s `currentRoundTripTime` stays the last sample.
+
+Each move nominates the new pair (`USE-CANDIDATE` with semi-aggressive
+nomination, the next `NOMINATION` value with renomination). A controlled
+agent never switches by itself: it follows the peer's nominations and, between
+equal ones, the pair the peer sends data on. The network cost libwebrtc also
+compares (Wi-Fi / cellular) is not known in Node.js and is not used, and the
+RTT values are constants (not options).
 
 ## pion TURN interop (opt-in)
 

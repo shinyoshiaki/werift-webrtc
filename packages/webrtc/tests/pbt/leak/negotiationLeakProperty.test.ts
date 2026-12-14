@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-
-import { detectLeak } from "../../memleak/heapUtils";
+import {
+  propertyOptions,
+  STATISTICAL_FAILURE_MARKER,
+} from "../../../../pbt/src";
+import {
+  detectLeak,
+  detectTailGrowth,
+  formatBytes,
+} from "../../memleak/heapUtils";
 import { NegotiationCase } from "../../negotiation/harness/negotiationCase";
 import { CLOSE_TIMING_OPERATIONS } from "../../negotiation/harness/negotiationTransactionUtils";
 import {
@@ -36,8 +43,42 @@ import { CLOSED_SCENES, LEAK_CYCLES } from "./scenes";
  *   `leakFootprint` at its value after the second repetition (plus the
  *   growth the cycle declares); bounded metrics stay within their bound.
  * - P3 (heap slope, statistical): `WERIFT_NEGOTIATION_LEAK_HEAP=1` repeats a
- *   P2 cycle `WERIFT_NEGOTIATION_LEAK_HEAP_CYCLES` (default 200) times and
- *   judges heapUsed with `detectLeak` of tests/memleak. Not run in CI.
+ *   P2 cycle `WERIFT_NEGOTIATION_LEAK_HEAP_CYCLES` (default 200) times, GCs
+ *   after each and splits the used heap by V8 heap space
+ *   (`splitHeapSpaces` of tests/memleak, `CODE_HEAP_SPACES`). Three
+ *   verdicts, all at the threshold of 16 KiB/cycle (unchanged, as are the
+ *   warmup, the margin ratio 0.3 and the cycle count):
+ *   (a) `retainedHeapUsed`, every space but code, with `detectLeak` of
+ *   tests/memleak exactly as heapUsed was judged before (slope after the
+ *   warmup and final median over baseline + margin);
+ *   (b) `codeHeapUsed`, compiled code and its metadata, and
+ *   (c) `heapUsed`, the whole heap, each with its slope over the last third
+ *   of the cycles (`detectTailGrowth`): code created anew each cycle
+ *   (`new Function`, dynamic regular expressions) fails (b), and a leak
+ *   split between objects and code that stays under the threshold in each
+ *   fails (c) through their sum.
+ *   Why code is not judged from the warmup on: V8 keeps compiling the hot
+ *   functions of a long run into its optimizing tiers, which grows the code
+ *   spaces fast early and slower each cycle (seed 4: about 36 -> 12 -> 8
+ *   KiB/cycle from first to last third), so the whole-run heapUsed slope
+ *   crossed 16 KiB/cycle on develop as on a branch with nothing retained.
+ *   Measured 2026-11-29 (`f5917590b` develop and `d5987b287`, seeds 1-4,
+ *   3 runs each): whole-run heapUsed 14.7-19.5 KiB/cycle (seeds 2 and 4
+ *   over 16 on both), of which code 11.6-15.4; (a) 3.1-4.1 on both
+ *   revisions with no difference between them; last third (b) 2.4-8.4 and
+ *   (c) 3.5-9.6. With `--no-maglev --no-turbofan --no-sparkplug --max-lazy`
+ *   heapUsed grew about 2.6 KiB/cycle. Leaks injected each cycle into seed 4
+ *   are found: 20 KiB `injectSyntheticLeak` fails (a) (17.8 KiB/cycle
+ *   retained; its strings hold about 0.7 of the requested bytes), 18 KiB
+ *   fails it at 16.4 while 16-17 KiB pass at 15.0-15.8; 12 retained
+ *   `new Function`s fail (b) at 17.8 with (a) at 12.9; 8 KiB plus 5
+ *   functions fails (c) at 22.6 with (a) 13.4 and (b) 12.0.
+ *   A sample without the split (none of `CODE_HEAP_SPACES` found) makes the
+ *   verdicts throw, so the test fails instead of skipping one. Not run in
+ *   CI. The thresholds are not loosened for noise: `npm run pbt:deep` marks
+ *   P3 as statistical and counts a failure of these verdicts only against a
+ *   `--baseline` revision (tests/pbt/suites.ts). Its other failures count
+ *   as usual.
  *
  * Fixed scenes and cycles are in `leak/scenes.ts`. Random scenes: CI runs
  * `WERIFT_NEGOTIATION_LEAK_SEEDS` (default 2) seeds from
@@ -59,12 +100,11 @@ import { CLOSED_SCENES, LEAK_CYCLES } from "./scenes";
  * that runs a scene. A surplus `Timeout` is reported with the creation stack
  * of every live timer (`live timer created at:`).
  *
- * Known flakes of the model property that predate this property (not leak
- * findings): leak seed 57 (10 steps) sometimes ends with "added DataChannel
- * did not reach the peer" (both SCTP associations stay in their handshake
- * over a connected DTLS transport); model seed 275 (10 steps) sometimes ends
- * with "the transport did not settle", also when replayed alone. Both fail
- * the same way before the leak property was added.
+ * Known flake of the model property that predates this property (not a
+ * leak finding): leak seed 57 (10 steps) sometimes ends with "added
+ * DataChannel did not reach the peer" (both SCTP associations stay in their
+ * handshake over a connected DTLS transport); it failed the same way before
+ * the leak property was added.
  *
  * `npm run leak:verify` (`tools/leak-verify/run.sh`) repeats this file and
  * injects artificial leaks to show each is detected.
@@ -80,7 +120,7 @@ const heapCycles = Number(env.WERIFT_NEGOTIATION_LEAK_HEAP_CYCLES ?? 200);
 const seeds = [...Array(seedCount).keys()].map((i) => firstSeed + i);
 const replay = (seed: number) =>
   `WERIFT_NEGOTIATION_LEAK_SEED=${seed} WERIFT_NEGOTIATION_LEAK_SEEDS=1 WERIFT_NEGOTIATION_LEAK_STEPS=${stepCount} WERIFT_NEGOTIATION_LEAK_CYCLES=${cycleCount}`;
-const options = (timeout: number) => ({ retry: 0, timeout });
+const options = (timeout: number) => propertyOptions(timeout);
 const unsupported = leakSupport();
 if (unsupported) {
   console.warn(`negotiation leak property skipped: ${unsupported}`);
@@ -304,7 +344,7 @@ describeLeak("negotiation leak property", () => {
         `heap seed ${seed} (replay: ${replay(seed)} WERIFT_NEGOTIATION_LEAK_HEAP=1)`,
         options(1_800_000),
         async () => {
-          // Arrange / Act: P2 の周期を多数回繰り返し、各回の後に GC してから heapUsed を記録する。
+          // Arrange / Act: P2 の周期を多数回繰り返し、各回の後に GC してから heap の使用量を領域ごとに記録する。
           const cycle = drawCycle(seed);
           const c = new NegotiationCase(`heap seed ${seed}`, {
             ref: "property: leak P3",
@@ -316,15 +356,47 @@ describeLeak("negotiation leak property", () => {
             samples = await heapSamples(c, cycle, heapCycles);
             await c.end();
           });
-          // Assert: ウォームアップ後の heapUsed の傾きとマージンが閾値に収まる (tests/memleak と同じ判定)。
-          const verdict = detectLeak(samples, {
+          const templates = JSON.stringify(cycle.templates);
+          const leakOptions = {
             warmup: Math.min(20, Math.floor(heapCycles / 5)),
             slopeThresholdBytes: 16 * 1024,
             marginRatio: 0.3,
+          };
+          // Act: コード領域を除いた heap (a)、コード領域の後半 (b)、heap 全体の後半 (c) を判定する
+          // (領域分けのないサンプルは判定できないので throw する)。
+          const retained = detectLeak(samples, {
+            ...leakOptions,
+            metric: "retainedHeapUsed",
           });
+          const tail = (metric: "codeHeapUsed" | "heapUsed") =>
+            detectTailGrowth(samples, {
+              metric,
+              slopeThresholdBytes: leakOptions.slopeThresholdBytes,
+            });
+          const code = tail("codeHeapUsed");
+          const whole = tail("heapUsed");
+          const slope = (metric: "codeHeapUsed" | "heapUsed") =>
+            formatBytes(
+              detectLeak(samples, { ...leakOptions, metric })
+                .slopeBytesPerCycle,
+            );
+          console.info(
+            `heap seed ${seed} slopes per cycle after the warmup: heapUsed ${slope("heapUsed")}, retainedHeapUsed ${formatBytes(retained.slopeBytesPerCycle)} (R²=${retained.rSquared.toFixed(2)}), codeHeapUsed ${slope("codeHeapUsed")}; over the last ${code.samplesUsed} cycles: codeHeapUsed ${formatBytes(code.slopeBytesPerCycle)}, heapUsed ${formatBytes(whole.slopeBytesPerCycle)}`,
+          );
+          // Assert: (a) ウォームアップ後のコード領域以外の傾きとマージンが閾値に収まる (tests/memleak と同じ判定)。
           expect(
-            verdict.leaked,
-            `${JSON.stringify(cycle.templates)}: ${verdict.reason}`,
+            retained.leaked,
+            `${STATISTICAL_FAILURE_MARKER} ${templates}: retainedHeapUsed: ${retained.reason}`,
+          ).toBe(false);
+          // Assert: (b) コード領域の後半 1/3 の傾きが閾値に収まる (周期ごとに新しいコードを作り続けていない)。
+          expect(
+            code.grew,
+            `${STATISTICAL_FAILURE_MARKER} ${templates}: codeHeapUsed: ${code.reason}`,
+          ).toBe(false);
+          // Assert: (c) heap 全体の後半 1/3 の傾きも閾値に収まる (保持とコードに分かれたリークの和も見る)。
+          expect(
+            whole.grew,
+            `${STATISTICAL_FAILURE_MARKER} ${templates}: heapUsed: ${whole.reason}`,
           ).toBe(false);
         },
       );

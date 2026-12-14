@@ -13,12 +13,7 @@ export const isFirefox = browserName === "Firefox";
  * When the ticket is fixed, find its skips with
  * `grep -rn "firefox-known:<name>" e2e/tests` and remove them.
  */
-export const firefoxKnownIssue = {
-  iceTcpActiveOnly:
-    "[firefox-known:ice-tcp-active-only] 8b7c8e4a: 相手が active の TCP 候補だけだと werift の ICE が check を待たずに failed になる",
-  simulcastSsrcTrack:
-    "[firefox-known:simulcast-ssrc-track] be690c2e: a=ssrc 付き simulcast answer で SSRC のトラックが別に作られ、そのレイヤーの RTX がそちらへ復元される",
-} as const;
+export const firefoxKnownIssue = {} as const;
 
 /**
  * Why a test is skipped in Firefox: the test relies on something Firefox (or
@@ -30,6 +25,12 @@ export const firefoxUnsupported = {
     "[firefox-unsupported:encoded-streams] Chrome 独自の RTCRtpReceiver.createEncodedStreams() で RED を読む",
   turnsIpLiteral:
     "[firefox-unsupported:turns-ip-literal] Firefox の TURNS は FQDN と信頼済み証明書が必要（e2e の TURN は 127.0.0.1 と自己署名証明書）",
+  renomination:
+    "[firefox-unsupported:renomination] Firefox (nICEr) は ICE renomination を実装していない（自身の SDP に a=ice-options:renomination を出さず、STUN の NOMINATION 属性も扱わない）",
+  lateTrickleAfterCompleted:
+    '[firefox-unsupported:late-trickle-after-completed] Firefox は ICE stream の完了（指名）後に trickle された候補を捨てる（MOZ_LOG: "Trickle candidate is redundant ... because it is completed"、nICEr の R_ALREADY）ため、指名後に host 経路が生まれない',
+  lowerPriorityNomination:
+    "[firefox-unsupported:lower-priority-nomination] Firefox (nICEr, controlled) は指名済みペアより優先度の低いペアの USE-CANDIDATE を無視する（nr_ice_component_nominated_pair）ため、host から relay への切り替えに追従しない",
 } as const;
 
 type FirefoxSkipReason =
@@ -469,7 +470,10 @@ export async function getTurnRelayConfig(): Promise<TurnRelayConfig> {
   return response.json() as Promise<TurnRelayConfig>;
 }
 
-export function waitForIceGatheringComplete(connection: RTCPeerConnection) {
+export function waitForIceGatheringComplete(
+  connection: RTCPeerConnection,
+  timeoutMs = 20_000,
+) {
   if (connection.iceGatheringState === "complete") {
     return Promise.resolve();
   }
@@ -481,7 +485,7 @@ export function waitForIceGatheringComplete(connection: RTCPeerConnection) {
         handleIceGatheringStateChange,
       );
       reject(new Error("ICE gathering did not complete in time"));
-    }, 20_000);
+    }, timeoutMs);
 
     const handleIceGatheringStateChange = () => {
       if (connection.iceGatheringState !== "complete") {
@@ -502,7 +506,10 @@ export function waitForIceGatheringComplete(connection: RTCPeerConnection) {
   });
 }
 
-export function waitForPeerConnection(connection: RTCPeerConnection) {
+export function waitForPeerConnection(
+  connection: RTCPeerConnection,
+  timeoutMs = 20_000,
+) {
   if (connection.connectionState === "connected") {
     return Promise.resolve();
   }
@@ -518,7 +525,7 @@ export function waitForPeerConnection(connection: RTCPeerConnection) {
           `peer connection did not connect: ${connection.connectionState}`,
         ),
       );
-    }, 20_000);
+    }, timeoutMs);
 
     const handleStateChange = () => {
       if (connection.connectionState !== "connected") {
@@ -536,7 +543,10 @@ export function waitForPeerConnection(connection: RTCPeerConnection) {
   });
 }
 
-export function waitForDataChannelOpen(channel: RTCDataChannel) {
+export function waitForDataChannelOpen(
+  channel: RTCDataChannel,
+  timeoutMs = 20_000,
+) {
   if (channel.readyState === "open") {
     return Promise.resolve();
   }
@@ -545,7 +555,7 @@ export function waitForDataChannelOpen(channel: RTCDataChannel) {
     const timer = setTimeout(() => {
       channel.removeEventListener("open", handleOpen);
       reject(new Error("data channel did not open in time"));
-    }, 20_000);
+    }, timeoutMs);
 
     const handleOpen = () => {
       clearTimeout(timer);
@@ -1213,11 +1223,13 @@ export async function decodeAudioFile(
   };
 }
 
-/** The addresses and types of the candidate pair Chrome selected. */
+/** The addresses and types of the candidate pair the browser selected. */
 export type SelectedCandidatePairAddresses = {
   localAddress?: string;
   localPort?: number;
   localCandidateType?: string;
+  remoteAddress?: string;
+  remotePort?: number;
   remoteCandidateType?: string;
 };
 
@@ -1236,12 +1248,16 @@ export async function getSelectedCandidatePairAddresses(
         | undefined)
     : undefined;
   const remote = pair.remoteCandidateId
-    ? statsMap.get(pair.remoteCandidateId)
+    ? (statsMap.get(pair.remoteCandidateId) as
+        | (RTCStats & { address?: string; port?: number })
+        | undefined)
     : undefined;
   return {
     localAddress: local?.address,
     localPort: local?.port,
     localCandidateType: readStatString(local, "candidateType"),
+    remoteAddress: remote?.address,
+    remotePort: remote?.port,
     remoteCandidateType: readStatString(remote, "candidateType"),
   };
 }
@@ -1333,3 +1349,178 @@ export function waitForEventCondition(
     target.addEventListener(event, check);
   });
 }
+
+/** werift-side DTLS state the `dtls_datachannel_*` handlers report (`type: "stats"`). */
+export type WeriftDtlsStats = {
+  tlsVersion?: string;
+  dtlsCipher?: string;
+  tlsGroup?: string;
+  dtlsRole?: string;
+};
+
+/**
+ * Shared Arrange: a DataChannel between the browser and werift through the
+ * `dtls_datachannel_offer` (browser offers, werift answers and is the DTLS
+ * client) or `dtls_datachannel_answer` (werift offers and is the DTLS server)
+ * handler; `init` goes to the handler's `init` payload (e.g.
+ * `protocolVersions`). Resolves once the channel is open; the caller closes
+ * `pc`.
+ */
+export async function openWeriftDtlsDataChannel(
+  weriftRole: "client" | "server",
+  init: Record<string, unknown>,
+) {
+  await ensurePeerConnected();
+  const method =
+    weriftRole === "client"
+      ? "dtls_datachannel_offer"
+      : "dtls_datachannel_answer";
+  const pc = new RTCPeerConnection({
+    iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+  });
+  pc.onicecandidate = ({ candidate }) => {
+    peer
+      .request(method, { type: "candidate", payload: candidate })
+      .catch(() => {});
+  };
+  let channel: RTCDataChannel;
+  if (weriftRole === "client") {
+    channel = pc.createDataChannel("dc");
+    await pc.setLocalDescription(await pc.createOffer());
+    const answer = await peer.request(method, {
+      type: "init",
+      payload: { ...init, description: pc.localDescription },
+    });
+    await pc.setRemoteDescription(answer.description);
+  } else {
+    const received = new Promise<RTCDataChannel>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("ondatachannel timeout")),
+        20_000,
+      );
+      pc.ondatachannel = ({ channel }) => {
+        clearTimeout(timer);
+        resolve(channel);
+      };
+    });
+    const offer = await peer.request(method, { type: "init", payload: init });
+    await pc.setRemoteDescription(offer.description);
+    await pc.setLocalDescription(await pc.createAnswer());
+    peer
+      .request(method, { type: "answer", payload: pc.localDescription })
+      .catch(() => {});
+    channel = await received;
+  }
+  await waitForDataChannelOpen(channel);
+  return {
+    pc,
+    channel,
+    weriftStats: () =>
+      peer.request(method, { type: "stats" }) as Promise<WeriftDtlsStats>,
+  };
+}
+
+/**
+ * Shared Arrange: a video track from the browser that werift echoes back,
+ * through the `dtls_media_offer` (browser offers, werift answers and is the
+ * DTLS client) or `dtls_media_answer` (werift offers and is the DTLS server)
+ * handler; `init` goes to the handler's `init` payload (e.g.
+ * `protocolVersions`, `cipherSuites`). Resolves once the echoed video plays
+ * in the browser; the caller closes `pc`.
+ */
+export async function openWeriftDtlsMedia(
+  weriftRole: "client" | "server",
+  init: Record<string, unknown>,
+) {
+  await ensurePeerConnected();
+  const method =
+    weriftRole === "client" ? "dtls_media_offer" : "dtls_media_answer";
+  const pc = new RTCPeerConnection({
+    iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+  });
+  const played = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error("echoed video timeout")),
+      30_000,
+    );
+    pc.ontrack = ({ track }) => {
+      waitVideoPlay(track).then(
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      );
+    };
+  });
+  const [track] = (
+    await navigator.mediaDevices.getUserMedia({ video: true })
+  ).getTracks();
+  pc.addTrack(track);
+  pc.onicecandidate = ({ candidate }) => {
+    peer
+      .request(method, { type: "candidate", payload: candidate })
+      .catch(() => {});
+  };
+  if (weriftRole === "client") {
+    await pc.setLocalDescription(await pc.createOffer());
+    const answer = await peer.request(method, {
+      type: "init",
+      payload: { ...init, description: pc.localDescription },
+    });
+    await pc.setRemoteDescription(answer.description);
+  } else {
+    const offer = await peer.request(method, { type: "init", payload: init });
+    await pc.setRemoteDescription(offer.description);
+    await pc.setLocalDescription(await pc.createAnswer());
+    peer
+      .request(method, { type: "answer", payload: pc.localDescription })
+      .catch(() => {});
+  }
+  try {
+    await played;
+  } catch (error) {
+    pc.close();
+    throw error;
+  }
+  return {
+    pc,
+    weriftStats: () =>
+      peer.request(method, { type: "stats" }) as Promise<
+        WeriftDtlsStats & { rtpPacketsReceived: number }
+      >,
+  };
+}
+
+/**
+ * `dtlsCipher` of the browser's transport stats, or undefined when the
+ * browser does not report it (Firefox has no RTCTransportStats).
+ */
+export async function browserDtlsCipher(pc: RTCPeerConnection) {
+  const stats = await pc.getStats();
+  for (const report of (stats as unknown as Map<string, RTCStats>).values()) {
+    const record = report as RTCStats & { dtlsCipher?: unknown };
+    if (record.type === "transport" && typeof record.dtlsCipher === "string") {
+      return record.dtlsCipher;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * werift `PeerConfig.dtls.cipherSuites` restricted to ChaCha20-Poly1305
+ * (RFC 7905: 0xCCA9 ECDSA, 0xCCA8 RSA), so the browser negotiates it in
+ * either DTLS role, and the suite expected for each werift role: the
+ * browsers' certificates are ECDSA, the e2e server's RSA or ECDSA
+ * (`DtlsKeysContext`, chosen at random).
+ */
+export const dtls12ChaChaOnly = {
+  cipherSuites: [0xcca9, 0xcca8],
+  expected: {
+    client: /^TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256$/,
+    server: /^TLS_ECDHE_(ECDSA|RSA)_WITH_CHACHA20_POLY1305_SHA256$/,
+  },
+} as const;

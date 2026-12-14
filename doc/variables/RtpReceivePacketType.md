@@ -15,6 +15,9 @@ How an RTP packet is classified at the moment it is delivered on
 - `padding`: RFC 3550 padding-only (e.g. GCC probe). Payload is empty after
   deserialize; do not decode. TWCC/NACK still observed it.
 - `retransmission`: RTX unwrapped onto the original media SSRC
+- `unknownPayload`: raw packet of a payload type that was not negotiated,
+  delivered only with `deliverUnknownPayloadRtp`. Not counted in statistics
+  or NACK, and it neither unmutes the track nor updates `track.header`.
 
 ## Type Declaration
 
@@ -29,3 +32,7 @@ How an RTP packet is classified at the moment it is delivered on
 ### retransmission
 
 > `readonly` **retransmission**: `"retransmission"` = `"retransmission"`
+
+### unknownPayload
+
+> `readonly` **unknownPayload**: `"unknownPayload"` = `"unknownPayload"`

@@ -2,28 +2,29 @@ import { createSocket, type Socket } from "dgram";
 import { Readable } from "stream";
 
 import { createWebRtcDomException } from "../errors";
+import { toBuffer } from "../nonstandard/userMedia/spooledFile";
 
 export type BinaryLike = Buffer | ArrayBuffer | ArrayBufferView;
 
+export type UdpSocketFactory = () => Socket;
+
 export type UdpOrStreamSource =
-  | { udp: { port: number; address?: string }; stream?: never }
+  | {
+      udp: {
+        port: number;
+        address?: string;
+        /**
+         * @internal Creates the UDP socket (default
+         * `dgram.createSocket("udp4")`). Tests use it to observe sockets.
+         */
+        createSocket?: UdpSocketFactory;
+      };
+      stream?: never;
+    }
   | {
       udp?: never;
       stream: Readable | ReadableStream<Uint8Array>;
     };
-
-export function toBuffer(value: BinaryLike | string): Buffer {
-  if (Buffer.isBuffer(value)) {
-    return value;
-  }
-  if (typeof value === "string") {
-    return Buffer.from(value);
-  }
-  if (ArrayBuffer.isView(value)) {
-    return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-  }
-  return Buffer.from(new Uint8Array(value));
-}
 
 export async function openPacketSource(
   source: UdpOrStreamSource,
@@ -51,21 +52,13 @@ export function throwIfAborted(signal?: AbortSignal) {
   }
 }
 
-export type UdpSocketFactory = () => Socket;
-
-let udpSocketFactory: UdpSocketFactory = () => createSocket("udp4");
-
-export function setUdpSocketFactory(factory?: UdpSocketFactory) {
-  udpSocketFactory = factory ?? (() => createSocket("udp4"));
-}
-
 async function bindUdp(
-  udp: { port: number; address?: string },
+  udp: NonNullable<UdpOrStreamSource["udp"]>,
   onPacket: (packet: Buffer) => void,
   onError?: (error: DOMException) => void,
   signal?: AbortSignal,
 ) {
-  const socket: Socket = udpSocketFactory();
+  const socket: Socket = udp.createSocket?.() ?? createSocket("udp4");
   try {
     await new Promise<void>((resolve, reject) => {
       const onBindError = (error: Error) => {
@@ -144,6 +137,11 @@ async function bindUdp(
   return stop;
 }
 
+/**
+ * Process-wide on purpose: the key is the application's stream, which can be
+ * read by one reader only, so every register and track that opens the same
+ * stream must share one hub. The entry goes away when the hub closes.
+ */
 const streamHubs = new WeakMap<
   Readable | ReadableStream<Uint8Array>,
   StreamHub
@@ -266,7 +264,7 @@ function createStreamHub(
   };
 }
 
-function mapStreamError(error: unknown, signal: AbortSignal) {
+export function mapStreamError(error: unknown, signal: AbortSignal) {
   if (
     signal.aborted ||
     (error instanceof DOMException && error.name === "AbortError") ||
@@ -352,24 +350,6 @@ export function encodeLengthPrefixed(packet: Buffer) {
   const header = Buffer.alloc(4);
   header.writeUInt32BE(packet.length, 0);
   return Buffer.concat([header, packet]);
-}
-
-export async function readEntireStream(
-  stream: Readable | ReadableStream<Uint8Array>,
-  signal: AbortSignal = new AbortController().signal,
-) {
-  const chunks: Buffer[] = [];
-  try {
-    for await (const chunk of iterateBytes(stream, signal)) {
-      chunks.push(chunk);
-    }
-  } catch (error) {
-    throw mapStreamError(error, signal);
-  }
-  if (signal.aborted) {
-    throw createWebRtcDomException("AbortError", "The operation was aborted");
-  }
-  return Buffer.concat(chunks);
 }
 
 export function isWebmContainer(buffer: Buffer) {

@@ -1,165 +1,82 @@
-import { randomBytes } from "crypto";
-
-import {
-  CipherSuite,
-  NamedCurveAlgorithmList,
-  type NamedCurveAlgorithms,
-  SignatureAlgorithm,
-} from "../../cipher/const";
-import { generateKeyPair } from "../../cipher/namedCurve";
-import type { CipherContext } from "../../context/cipher";
 import type { DtlsContext } from "../../context/dtls";
-import { SrtpContext } from "../../context/srtp";
 import type { TransportContext } from "../../context/transport";
-import { EllipticCurves } from "../../handshake/extensions/ellipticCurves";
-import { ExtendedMasterSecret } from "../../handshake/extensions/extendedMasterSecret";
-import { RenegotiationIndication } from "../../handshake/extensions/renegotiationIndication";
-import { Signature } from "../../handshake/extensions/signature";
-import { UseSRTP } from "../../handshake/extensions/useSrtp";
+import {
+  assertDtls12HelloVerifyCookieLength,
+  mintDtls12HelloVerifyCookie,
+  peerKeyFromAddr,
+} from "../../handshake/extensions/cookie";
 import type { ClientHello } from "../../handshake/message/client/hello";
 import { ServerHelloVerifyRequest } from "../../handshake/message/server/helloVerifyRequest";
-import { DtlsRandom } from "../../handshake/random";
-import { debug, type SrtpProfile } from "../../imports/rtp";
-import { createFragments, createPlaintext } from "../../record/builder";
+import type { Address } from "../../imports/common";
+import { debug } from "../../imports/rtp";
+import { createPlaintext } from "../../record/builder";
 import { ContentType } from "../../record/const";
 
 const log = debug("werift-dtls : packages/dtls/flight/server/flight2.ts : log");
 
-// HelloVerifyRequest do not retransmit
+// HelloVerifyRequest does not retransmit (RFC 6347: client retransmits CH1)
 
+/**
+ * Flight 2: HelloVerifyRequest only.
+ *
+ * Pre-cookie: must NOT commit association crypto state (random, ECDHE, suite,
+ * SRTP, EMS). Cookie is HMAC-bound to source address + ClientHello parameters
+ * (excluding legacy_cookie) so a different peer cannot reuse it and concurrent
+ * cookie-less CH from B cannot poison A's pending handshake.
+ */
 export const flight2 =
+  (udp: TransportContext, dtls: DtlsContext) =>
   (
-    udp: TransportContext,
-    dtls: DtlsContext,
-    cipher: CipherContext,
-    srtp: SrtpContext,
-  ) =>
-  (clientHello: ClientHello) => {
+    clientHello: ClientHello,
+    dest?: Address,
+    clientHelloMessageSeq = 0,
+    /** Cookie peer binding; defaults to the ClientHello source address. */
+    peerKey = peerKeyFromAddr(dest),
+    /** Record sequence number of the ClientHello record being answered. */
+    clientHelloRecordSequence?: number,
+  ) => {
     log("dtls version", clientHello.clientVersion);
 
     dtls.flight = 2;
 
-    // if flight 2 restarts due to packet loss, sequence numbers are reused from the top:
-    // https://datatracker.ietf.org/doc/html/rfc6347#section-4.2.2
-    // The first message each side transmits in each handshake always has
-    // message_seq = 0.  Whenever each new message is generated, the
-    // message_seq value is incremented by one.  Note that in the case of a
-    // rehandshake, this implies that the HelloRequest will have message_seq = 0
-    // and the ServerHello will have message_seq = 1.  When a message is
-    // retransmitted, the same message_seq value is used.
-    dtls.recordSequenceNumber = 0;
-    dtls.sequenceNumber = 0;
+    // Stateless: echoes the ClientHello's message_seq (errata 5186) and
+    // record number (RFC 6347 §4.2.1).
+    // Test: tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight2: HVR echoes the message_seq and the record sequence number of the ClientHello"
+    // Test: tests/e2e/self12_hvr_rechallenge.test.ts "a pre-cookie ClientHello with the largest record number does not move the server's counters"
 
-    clientHello.extensions.forEach((extension) => {
-      switch (extension.type) {
-        case EllipticCurves.type:
-          {
-            const curves = EllipticCurves.fromData(extension.data).data;
-            log(dtls.sessionId, "curves", curves);
-            const curve = curves.filter((curve) =>
-              NamedCurveAlgorithmList.includes(curve as any),
-            )[0] as NamedCurveAlgorithms;
-            cipher.namedCurve = curve;
-            log(dtls.sessionId, "curve selected", cipher.namedCurve);
-          }
-          break;
-        case Signature.type:
-          {
-            if (!cipher.signatureHashAlgorithm)
-              throw new Error("need to set certificate");
+    const chBody = clientHello.serialize();
+    const cookie = mintDtls12HelloVerifyCookie(
+      dtls.cookieSecret,
+      peerKey,
+      chBody,
+    );
+    // NSS (Firefox) rejects HVR cookies over 32 bytes with decode_error:
+    // never put a longer cookie on the wire.
+    assertDtls12HelloVerifyCookieLength(cookie);
+    // sessionId display only — not used for verification (stateless HMAC cookie)
+    dtls.cookie = cookie;
 
-            const signatureHash = Signature.fromData(extension.data).data;
-            log(dtls.sessionId, "hash,signature", signatureHash);
-            const signature = signatureHash.find(
-              (v) => v.signature === cipher.signatureHashAlgorithm?.signature,
-            )?.signature;
-            const hash = signatureHash.find(
-              (v) => v.hash === cipher.signatureHashAlgorithm?.hash,
-            )?.hash;
-            if (signature == undefined || hash == undefined) {
-              throw new Error("invalid signatureHash");
-            }
-          }
-          break;
-        case UseSRTP.type:
-          {
-            if (!dtls.options?.srtpProfiles) return;
-            if (dtls.options.srtpProfiles.length === 0) return;
-
-            const useSrtp = UseSRTP.fromData(extension.data);
-            log(dtls.sessionId, "srtp profiles", useSrtp.profiles);
-            const profile = SrtpContext.findMatchingSRTPProfile(
-              useSrtp.profiles as SrtpProfile[],
-              dtls.options?.srtpProfiles,
-            );
-            if (!profile) {
-              throw new Error();
-            }
-            srtp.srtpProfile = profile;
-            log(dtls.sessionId, "srtp profile selected", srtp.srtpProfile);
-          }
-          break;
-        case ExtendedMasterSecret.type:
-          {
-            dtls.remoteExtendedMasterSecret = true;
-          }
-          break;
-        case RenegotiationIndication.type:
-          {
-            log(dtls.sessionId, "RenegotiationIndication", extension.data);
-          }
-          break;
-        case 43:
-          {
-            // todo dtls1.3
-            const data = extension.data.subarray(1);
-            const versions = [...data].map((v) => v.toString(10));
-            log("dtls supported version", versions);
-          }
-          break;
-      }
-    });
-
-    cipher.localRandom = new DtlsRandom();
-    cipher.remoteRandom = DtlsRandom.from(clientHello.random);
-
-    const suites = clientHello.cipherSuites;
-    log(dtls.sessionId, "cipher suites", suites);
-    const suite = (() => {
-      switch (cipher.signatureHashAlgorithm?.signature) {
-        case SignatureAlgorithm.ecdsa_3:
-          return CipherSuite.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256_49195;
-        case SignatureAlgorithm.rsa_1:
-          return CipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256_49199;
-      }
-    })();
-    if (suite === undefined || !suites.includes(suite)) {
-      throw new Error("dtls cipher suite negotiation failed");
-    }
-    cipher.cipherSuite = suite;
-    log(dtls.sessionId, "selected cipherSuite", cipher.cipherSuite);
-
-    cipher.localKeyPair = generateKeyPair(cipher.namedCurve);
-
-    dtls.cookie ||= randomBytes(20);
     const helloVerifyReq = new ServerHelloVerifyRequest(
       {
         major: 255 - 1,
         minor: 255 - 2,
       },
-      dtls.cookie,
+      cookie,
     );
-    const fragments = createFragments(dtls)([helloVerifyReq]);
+    // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "with the smallest mtu (60) the cookie exchange is sent whole and the HelloVerifyRequest echoes the ClientHello record number"
+    helloVerifyReq.messageSeq = clientHelloMessageSeq;
+    const fragment = helloVerifyReq.toFragment();
+    const recordSequence =
+      clientHelloRecordSequence ?? dtls.nextRecordSequenceNumber(0);
     const packets = createPlaintext(dtls)(
-      fragments.map((fragment) => ({
-        type: ContentType.handshake,
-        fragment: fragment.serialize(),
-      })),
-      ++dtls.recordSequenceNumber,
+      [{ type: ContentType.handshake, fragment: fragment.serialize() }],
+      recordSequence,
     );
 
     const chunk = packets.map((v) => v.serialize());
+    // Explicit dest freezes the ClientHello source across async handleHandshakes
+    // so concurrent spoof RX cannot redirect HVR via mutable transport.rinfo.
     for (const buf of chunk) {
-      udp.send(buf);
+      udp.send(buf, dest);
     }
   };

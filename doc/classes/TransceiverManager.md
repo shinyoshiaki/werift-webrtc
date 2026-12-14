@@ -24,8 +24,9 @@ m-line stop, rejection and reuse inside a negotiation:
   answer.
 - A transceiver created for a remote offer is not an application operation
   (no `negotiationneeded`). Rollback removes it unless the application
-  attached a track (`heldByApplication`); a kept one returns to its created
-  state. An application `stop()` during the transaction survives rollback.
+  uses it (`heldByApplication`: `addTrack()` attached a track to it, even
+  one `replaceTrack(null)` / `removeTrack()` detached since, or its sender
+  has a track); a kept one returns to its created state. An application `stop()` during the transaction survives rollback.
 - Each transceiver records what created it (`createdBy`: `addTrack`,
   `addTransceiver` or `remote`); reusing one with `addTrack()` or
   `replaceTrack()` keeps it. Under `transceiverPairing: "standard"` a remote
@@ -80,7 +81,7 @@ m-line stop, rejection and reuse inside a negotiation:
 
 ### onTrack
 
-> `readonly` **onTrack**: [`Event`](Event.md)\<\[\{ `streams`: [`MediaStream`](MediaStream.md)[]; `track`: [`MediaStreamTrack`](MediaStreamTrack.md); `transceiver`: [`RTCRtpTransceiver`](RTCRtpTransceiver.md); \}\]\>
+> `readonly` **onTrack**: [`Event`](Event.md)\<\[\{ `previous?`: \{ `streams`: `string`[]; `track`: [`MediaStreamTrack`](MediaStreamTrack.md); \}; `streams`: [`MediaStream`](MediaStream.md)[]; `track`: [`MediaStreamTrack`](MediaStreamTrack.md); `transceiver`: [`RTCRtpTransceiver`](RTCRtpTransceiver.md); \}\]\>
 
 ***
 
@@ -126,7 +127,7 @@ the transport a new transceiver starts on: it is
 
 ##### trackOrKind
 
-[`Kind`](../type-aliases/Kind.md) \| [`MediaStreamTrack`](MediaStreamTrack.md)
+[`Kind`](../type-aliases/Kind.md) \| [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>
 
 ##### dtlsTransport?
 
@@ -140,7 +141,7 @@ the transport a new transceiver starts on: it is
 
 ###### createdBy?
 
-`TransceiverOrigin` = `...`
+[`TransceiverOrigin`](../type-aliases/TransceiverOrigin.md) = `...`
 
 The operation creating it (JSEP 5.10 pairing). Defaults to
 `"remote"` with `remoteMLineIndex`, else `"addTransceiver"`.
@@ -324,7 +325,7 @@ remote SDP 起因の停止なので negotiationneeded は要求しない。
 
 ##### selector
 
-[`MediaStreamTrack`](MediaStreamTrack.md) \| `null` \| `undefined`
+[`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\> \| `null` \| `undefined`
 
 #### Returns
 
@@ -554,67 +555,6 @@ Rules (RFC 8829 §5.2.2, RFC 3264 §8.3.2):
 
 ***
 
-### restoreNegotiationState()
-
-> **restoreNegotiationState**(`snapshot`, `added`, `createdState?`, `carried?`, `notified?`): [`RTCDtlsTransport`](RTCDtlsTransport.md)[]
-
-Internal: return to a negotiation baseline. Transceivers in `added` were
-created by the rolled-back proposal: they are removed unless the
-application uses them, in which case only their m-line association goes.
-Transceivers in `notified` (a replacement offer describes them again)
-keep the track event they delivered.
-
-#### Parameters
-
-##### snapshot
-
-`TransceiversNegotiationState`
-
-##### added
-
-`Iterable`\<[`RTCRtpTransceiver`](RTCRtpTransceiver.md)\>
-
-##### createdState?
-
-(`transceiver`) => \{ `applicationStopRevision`: `number`; `codecChangeRevision`: `number`; `codecPreferencesNeedResolution`: `boolean`; `codecs`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[]; `currentDirection`: [`CurrentDirection`](../type-aliases/CurrentDirection.md) \| `null`; `dtlsTransport`: [`RTCDtlsTransport`](RTCDtlsTransport.md); `firedReceiving`: `boolean`; `headerExtensions`: [`RTCRtpHeaderExtensionParameters`](RTCRtpHeaderExtensionParameters.md)[]; `mid`: `string` \| `null`; `mLineIndex`: `number` \| `undefined`; `negotiatedCodecsStale`: `boolean`; `offerDirection`: `"inactive"` \| `"sendonly"` \| `"recvonly"` \| `"sendrecv"`; `pendingLocalOfferCodecs`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[] \| `undefined`; `pendingRejection`: `boolean`; `receiver`: \{ `deferredRemote`: `DeferredRemoteRtp` \| `undefined`; `learnedTrackSsrcs`: `number`[]; `receiverTWCC`: `ReceiverTWCC` \| `undefined`; `receiveTables`: \{ `codecs`: \{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \}; `ssrcByRtx`: \{\[`rtxSsrc`: `number`\]: `number`; \}; `stagedCodecs`: \{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \}; `stagedSsrcByRtx`: \{\[`rtxSsrc`: `number`\]: `number`; \}; \}; `remoteStreamId`: `string` \| `undefined`; `remoteStreamIds`: `string`[]; `remoteTrackId`: `string` \| `undefined`; `trackByRID`: \{\[`rid`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md); \}; `trackBySSRC`: \{\[`ssrc`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md); \}; `tracks`: [`MediaStreamTrack`](MediaStreamTrack.md)[]; `unboundTracks`: [`MediaStreamTrack`](MediaStreamTrack.md)[]; \}; `rejected`: `boolean`; `sender`: \{ `cname`: `string` \| `undefined`; `codec`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`; `headerExtensions`: [`RTCRtpHeaderExtensionParameters`](RTCRtpHeaderExtensionParameters.md)[]; `mid`: `string` \| `undefined`; `negotiatedCodecs`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[]; `proposedPrimaryCodec`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`; `redRedundantPayloadType`: `number` \| `undefined`; `repairedRtpStreamId`: `string` \| `undefined`; `rtpStreamId`: `string` \| `undefined`; `rtxPayloadType`: `number` \| `undefined`; `sendPrimaryCodec`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`; `track`: [`MediaStreamTrack`](MediaStreamTrack.md) \| `null`; `trackCodec`: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`; \}; `stopped`: `boolean`; `stopping`: `boolean`; \} \| `undefined`
-
-##### carried?
-
-`ReadonlySet`\<[`RTCRtpTransceiver`](RTCRtpTransceiver.md)\> = `...`
-
-##### notified?
-
-`ReadonlySet`\<[`RTCRtpTransceiver`](RTCRtpTransceiver.md)\> = `...`
-
-#### Returns
-
-[`RTCDtlsTransport`](RTCDtlsTransport.md)[]
-
-transports of the removed transceivers (the caller stops unused ones)
-
-***
-
-### revertUnappliedAssociations()
-
-> **revertUnappliedAssociations**(`snapshot`): `void`
-
-Internal: a created offer that was never applied must not leave its MID
-and m-line assignments behind (W3C associates a MID only when a
-description is set). Transceivers the session never negotiated go back to
-`snapshot`.
-
-#### Parameters
-
-##### snapshot
-
-`TransceiversNegotiationState`
-
-#### Returns
-
-`void`
-
-***
-
 ### setRemoteRTP()
 
 > **setRemoteRTP**(`transceiver`, `remoteMedia`, `type`, `mLineIndex`, `codecs`): `boolean`
@@ -674,15 +614,3 @@ answer 確定後に、stopping のまま交渉対象になり得ない transceiv
 `boolean`
 
 次の自分の offer で port 0 を交渉すべき transceiver があるか
-
-***
-
-### snapshotNegotiationState()
-
-> **snapshotNegotiationState**(): `TransceiversNegotiationState`
-
-Internal: the transceivers, their order and negotiation state, for a rollback baseline.
-
-#### Returns
-
-`TransceiversNegotiationState`

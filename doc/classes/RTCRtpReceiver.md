@@ -227,7 +227,7 @@ RTX SSRCs of [ridByRtxSsrc](#ridbyrtxssrc) per RID, oldest bound first.
 
 #### Index Signature
 
-\[`rid`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)
+\[`rid`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>
 
 ***
 
@@ -237,13 +237,13 @@ RTX SSRCs of [ridByRtxSsrc](#ridbyrtxssrc) per RID, oldest bound first.
 
 #### Index Signature
 
-\[`ssrc`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)
+\[`ssrc`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>
 
 ***
 
 ### tracks
 
-> `readonly` **tracks**: [`MediaStreamTrack`](MediaStreamTrack.md)[] = `[]`
+> `readonly` **tracks**: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>[] = `[]`
 
 ***
 
@@ -335,11 +335,11 @@ Internal (router): every learned fallback SSRC, oldest first.
 
 #### Get Signature
 
-> **get** **track**(): [`MediaStreamTrack`](MediaStreamTrack.md)
+> **get** **track**(): [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>
 
 ##### Returns
 
-[`MediaStreamTrack`](MediaStreamTrack.md)
+[`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>
 
 ***
 
@@ -413,7 +413,7 @@ highest sequence number and, with `ownMid`, the last MID update.
 
 ### adoptDefaultTrack()
 
-> **adoptDefaultTrack**(`ssrc`, `codec?`): [`MediaStreamTrack`](MediaStreamTrack.md)
+> **adoptDefaultTrack**(`ssrc`, `codec?`): [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>
 
 Internal (router): the track a description's first SSRC binds when this
 m-line had neither an SSRC nor a RID and `ontrack` already announced the
@@ -432,7 +432,7 @@ and `ontrack` does not fire again for it.
 
 #### Returns
 
-[`MediaStreamTrack`](MediaStreamTrack.md)
+[`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>
 
 ***
 
@@ -457,37 +457,6 @@ it is that RID's media SSRC (learned, so later packets without
 #### Returns
 
 `boolean`
-
-***
-
-### bindFallbackSsrc()
-
-> **bindFallbackSsrc**(`ssrc`, `payloadType`, `from`): `void`
-
-Internal (router): learn `ssrc` for the default track (see
-fallbackStreams). Earlier SSRCs stay mapped to the same track (a
-late packet of a replaced stream is delivered, nothing is reset); the
-oldest beyond the bound is forgotten and handed to the router through
-[takeForgottenSsrcs](#takeforgottenssrcs). `from` carries the stream state when a MID
-moves the SSRC here from another m-line.
-
-#### Parameters
-
-##### ssrc
-
-`number`
-
-##### payloadType
-
-`number`
-
-##### from
-
-`FallbackStream` \| \{ `mid`: `boolean`; `sequenceNumber`: `number`; \}
-
-#### Returns
-
-`void`
 
 ***
 
@@ -574,7 +543,7 @@ Internal: RID → newest fallback SSRC that carried it.
 
 ##### selector?
 
-[`MediaStreamTrack`](MediaStreamTrack.md)
+[`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>
 
 #### Returns
 
@@ -699,7 +668,7 @@ tracks; the SSRCs the replacing offer gives take them over.
 
 ##### tracks
 
-[`MediaStreamTrack`](MediaStreamTrack.md)[]
+[`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>[]
 
 #### Returns
 
@@ -835,6 +804,30 @@ until the transaction commits, and rollback drops the staged value.
 
 ***
 
+### readsRepairedRid()
+
+> **readsRepairedRid**(`ssrc`, `repairedRid`): `boolean`
+
+Internal (router): a packet of `ssrc` routed here is handled by its
+repaired RID `repairedRid`
+(tests/media/firefoxSimulcastRepairedRidRoute.test.ts "simulcast (RID) RTX routed by SSRC with a repaired RID (readsRepairedRid)").
+
+#### Parameters
+
+##### ssrc
+
+`number`
+
+##### repairedRid
+
+`string`
+
+#### Returns
+
+`boolean`
+
+***
+
 ### receivesMediaPayloadType()
 
 > **receivesMediaPayloadType**(`payloadType`): `boolean`
@@ -870,27 +863,6 @@ Internal (router): the payload type is a negotiated RTX codec of this receiver.
 #### Returns
 
 `boolean`
-
-***
-
-### releaseFallbackSsrc()
-
-> **releaseFallbackSsrc**(`ssrc`): `FallbackStream` \| `undefined`
-
-Internal (router): forget one learned fallback SSRC (evicted, or moved
-to the m-line a newer MID names): its track entry, NACK holes and
-per-SSRC receive state go, and [takeForgottenSsrcs](#takeforgottenssrcs) hands it to the
-router to drop its learned route. Returns its stream state.
-
-#### Parameters
-
-##### ssrc
-
-`number`
-
-#### Returns
-
-`FallbackStream` \| `undefined`
 
 ***
 
@@ -947,84 +919,6 @@ Internal: a superseded pending description no longer routes `ssrc`.
 
 ***
 
-### restoreNegotiationState()
-
-> **restoreNegotiationState**(`state`): `void`
-
-Internal: return to a negotiation baseline taken by `snapshotNegotiationState`.
-
-#### Parameters
-
-##### state
-
-###### deferredRemote
-
-`DeferredRemoteRtp` \| `undefined` = `...`
-
-###### learnedTrackSsrcs
-
-`number`[] = `...`
-
-SSRCs of `trackBySSRC` that packets taught (not description state).
-
-###### receiverTWCC
-
-`ReceiverTWCC` \| `undefined` = `...`
-
-###### receiveTables
-
-\{ `codecs`: \{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \}; `ssrcByRtx`: \{\[`rtxSsrc`: `number`\]: `number`; \}; `stagedCodecs`: \{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \}; `stagedSsrcByRtx`: \{\[`rtxSsrc`: `number`\]: `number`; \}; \} = `...`
-
-###### receiveTables.codecs
-
-\{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \} = `...`
-
-###### receiveTables.ssrcByRtx
-
-\{\[`rtxSsrc`: `number`\]: `number`; \} = `...`
-
-###### receiveTables.stagedCodecs
-
-\{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \} = `...`
-
-###### receiveTables.stagedSsrcByRtx
-
-\{\[`rtxSsrc`: `number`\]: `number`; \} = `...`
-
-###### remoteStreamId
-
-`string` \| `undefined` = `...`
-
-###### remoteStreamIds
-
-`string`[] = `...`
-
-###### remoteTrackId
-
-`string` \| `undefined` = `...`
-
-###### trackByRID
-
-\{\[`rid`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md); \} = `...`
-
-###### trackBySSRC
-
-\{\[`ssrc`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md); \} = `...`
-
-###### tracks
-
-[`MediaStreamTrack`](MediaStreamTrack.md)[] = `...`
-
-###### unboundTracks
-
-[`MediaStreamTrack`](MediaStreamTrack.md)[] = `...`
-
-#### Returns
-
-`void`
-
-***
-
 ### restoreReceiveTables()
 
 > **restoreReceiveTables**(`snapshot`): `void`
@@ -1039,6 +933,10 @@ Internal: replace the decode tables with a rollback baseline.
 
 \{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \} = `...`
 
+###### ridFidMediaByRtx
+
+\{\[`rtxSsrc`: `number`\]: `number`; \} = `...`
+
 ###### ssrcByRtx
 
 \{\[`rtxSsrc`: `number`\]: `number`; \} = `...`
@@ -1046,6 +944,10 @@ Internal: replace the decode tables with a rollback baseline.
 ###### stagedCodecs
 
 \{\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md); \} = `...`
+
+###### stagedRidFidTable
+
+\{\[`rtxSsrc`: `number`\]: `number`; \} \| `undefined` = `...`
 
 ###### stagedSsrcByRtx
 
@@ -1147,104 +1049,6 @@ transport-wide sequences are not reported as loss.
 
 ***
 
-### snapshotNegotiationState()
-
-> **snapshotNegotiationState**(): `object`
-
-Internal: everything a negotiation may change on this receiver, for a
-rollback baseline. Packet-driven runtime (statistics, NACK, RTCP) is not
-part of it.
-
-#### Returns
-
-##### deferredRemote
-
-> **deferredRemote**: `DeferredRemoteRtp` \| `undefined`
-
-##### learnedTrackSsrcs
-
-> **learnedTrackSsrcs**: `number`[]
-
-SSRCs of `trackBySSRC` that packets taught (not description state).
-
-##### receiverTWCC
-
-> **receiverTWCC**: `ReceiverTWCC` \| `undefined`
-
-##### receiveTables
-
-> **receiveTables**: `object`
-
-###### receiveTables.codecs
-
-> **codecs**: `object`
-
-###### Index Signature
-
-\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)
-
-###### receiveTables.ssrcByRtx
-
-> **ssrcByRtx**: `object`
-
-###### Index Signature
-
-\[`rtxSsrc`: `number`\]: `number`
-
-###### receiveTables.stagedCodecs
-
-> **stagedCodecs**: `object`
-
-###### Index Signature
-
-\[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)
-
-###### receiveTables.stagedSsrcByRtx
-
-> **stagedSsrcByRtx**: `object`
-
-###### Index Signature
-
-\[`rtxSsrc`: `number`\]: `number`
-
-##### remoteStreamId
-
-> **remoteStreamId**: `string` \| `undefined`
-
-##### remoteStreamIds
-
-> **remoteStreamIds**: `string`[]
-
-##### remoteTrackId
-
-> **remoteTrackId**: `string` \| `undefined`
-
-##### trackByRID
-
-> **trackByRID**: `object`
-
-###### Index Signature
-
-\[`rid`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)
-
-##### trackBySSRC
-
-> **trackBySSRC**: `object`
-
-###### Index Signature
-
-\[`ssrc`: `string`\]: [`MediaStreamTrack`](MediaStreamTrack.md)
-
-##### tracks
-
-> **tracks**: [`MediaStreamTrack`](MediaStreamTrack.md)[]
-
-##### unboundTracks
-
-> **unboundTracks**: [`MediaStreamTrack`](MediaStreamTrack.md)[]
-
-***
-
 ### snapshotReceiveTables()
 
 > **snapshotReceiveTables**(): `object`
@@ -1263,6 +1067,14 @@ Internal: capture the decode tables for a negotiation rollback baseline.
 
 \[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)
 
+##### ridFidMediaByRtx
+
+> **ridFidMediaByRtx**: `object`
+
+###### Index Signature
+
+\[`rtxSsrc`: `number`\]: `number`
+
 ##### ssrcByRtx
 
 > **ssrcByRtx**: `object`
@@ -1278,6 +1090,10 @@ Internal: capture the decode tables for a negotiation rollback baseline.
 ###### Index Signature
 
 \[`pt`: `number`\]: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)
+
+##### stagedRidFidTable
+
+> **stagedRidFidTable**: \{\[`rtxSsrc`: `number`\]: `number`; \} \| `undefined`
 
 ##### stagedSsrcByRtx
 
@@ -1296,6 +1112,21 @@ Internal: capture the decode tables for a negotiation rollback baseline.
 #### Returns
 
 `void`
+
+***
+
+### takeDroppedFidRtxSsrcs()
+
+> **takeDroppedFidRtxSsrcs**(): `number`[]
+
+Internal (router): FID RTX SSRCs a commit removed that the description
+no longer describes otherwise; their description routes go
+(tests/media/firefoxSimulcastRepairedRidRoute.test.ts "確定で FID の組が外れた RTX SSRC を BUNDLE の別 m-line が MID と repaired RID 付きで使うと、その m-line の RID のトラックへ復元される";
+tests/media/firefoxSimulcastRepairedRidRoute.test.ts "RID の m-line が FID の組を外して SSRC で送る記述に変わっても、a=ssrc の RTX として記述された RTX SSRC は経路を失わず復元される").
+
+#### Returns
+
+`number`[]
 
 ***
 
@@ -1319,9 +1150,9 @@ router drops their learned routes after each packet.
 
 Internal (router): SSRCs of packets this receiver rejected as invalid
 (an unnegotiated payload type, a non-RTX packet naming a repaired RID, a
-RID without a track). Such a packet must not teach a route, but it says
-nothing against a route learned before it: the router undoes only a
-route the rejected packet itself just added.
+RID without a track, a malformed RED payload). Such a packet must not
+teach a route, but it says nothing against a route learned before it:
+the router undoes only a route the rejected packet itself just added.
 
 #### Returns
 

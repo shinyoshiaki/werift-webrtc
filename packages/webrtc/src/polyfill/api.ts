@@ -1,6 +1,9 @@
 import { OverconstrainedError as WeriftOverconstrainedError } from "../errors";
 
 export type { RTCPeerConnectionConfig } from "../peerConnection";
+// The core class: `instanceof` holds for descriptions werift creates too.
+export type { RTCSdpType, RTCSessionDescriptionInit } from "../sdp";
+export { RTCSessionDescription } from "../sdp";
 export type { InstallPolyfillOptions } from "./install";
 export { installPolyfill } from "./install";
 export type {
@@ -24,6 +27,9 @@ export { createEmptyRegister } from "./registers/empty";
 export type {
   CreateMp4WebmRegisterOptions,
   Mp4WebmCodecHint,
+  Mp4WebmRegister,
+  Mp4WebmReplaceSourceOptions,
+  Mp4WebmSource,
 } from "./registers/mp4Webm";
 export { createMp4WebmRegister } from "./registers/mp4Webm";
 export type {
@@ -34,5 +40,6 @@ export {
   createEncodedBinaryRegister,
   createRtpRtcpRegister,
 } from "./registers/rtpRtcp";
-export { PolyfillRTCSessionDescription as RTCSessionDescription } from "./rtcSessionDescription";
+export type { PolyfillTarget, PolyfillTargetOptions } from "./targets";
+export { PolyfillTargets } from "./targets";
 export { WeriftOverconstrainedError as OverconstrainedError };

@@ -234,8 +234,31 @@ export interface RTCTransportStats extends RTCStats {
   dtlsCipher?: string;
   dtlsRole?: RTCDtlsRole;
   srtpCipher?: string;
+  /**
+   * werift-specific (webrtc-stats defines no key exchange group member):
+   * the IANA TLS Supported Groups name of the negotiated DTLS key exchange
+   * group, e.g. `"X25519MLKEM768"` (hybrid post-quantum, DTLS 1.3 with
+   * `PeerConfig.dtls.keyExchange`), `"x25519"` or `"secp256r1"` (DTLS 1.3
+   * key_share or DTLS 1.2 ECDHE curve). Undefined until the group is fixed.
+   * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-preferred peers negotiate X25519MLKEM768 and carry DataChannel and SRTP media"
+   * @see tests/integrate/dtlsHybridKeyExchange.test.ts "a default DTLS 1.2 connection reports its ECDHE curve in warpTlsGroup"
+   */
+  warpTlsGroup?: string;
   selectedCandidatePairChanges?: number;
   iceRestarts?: number;
+  warpSpedState?: "disabled" | "probing" | "active" | "fallback";
+  warpCarrier?: "direct" | "sped";
+  warpHandshakeRttMs?: number;
+  warpDtlsRetransmissions?: number;
+  warpSpedRetransmissions?: number;
+  warpEarlyBufferedPackets?: number;
+  warpEarlyBufferedBytes?: number;
+  warpEarlyDroppedPackets?: number;
+  warpEarlyDroppedBytes?: number;
+  warpEarlyServerSendUsed?: boolean;
+  /** WARP `sendBeforeNomination`: data or media left on a valid pair before ICE nomination. */
+  warpPreNominationSendUsed?: boolean;
+  iceGeneration?: number;
 }
 
 export interface RTCIceCandidateStats extends RTCStats {

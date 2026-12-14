@@ -11,8 +11,11 @@ import {
   type InstallPolyfillOptions,
   installPolyfill,
   type MediaRegister,
+  type PolyfillTarget,
+  PolyfillTargets,
 } from "../../src/polyfill";
-import { setUdpSocketFactory } from "../../src/polyfill/sourceIo";
+import type { UdpSocketFactory } from "../../src/polyfill/sourceIo";
+import { connectPeerConnections } from "../utils";
 
 const TYPESCRIPT_COMPILE_TIMEOUT_MS = 120_000;
 export const TYPESCRIPT_COMPILE_TEST_TIMEOUT_MS =
@@ -118,10 +121,14 @@ export function createHangingNodeStream() {
 }
 
 export async function withUdpSocketCounter<T>(
-  run: (sockets: { created: number; open: () => number }) => Promise<T>,
+  run: (sockets: {
+    created: number;
+    open: () => number;
+    createSocket: UdpSocketFactory;
+  }) => Promise<T>,
 ): Promise<T> {
   const sockets: Array<{ closed: boolean }> = [];
-  setUdpSocketFactory(() => {
+  const createCountedSocket: UdpSocketFactory = () => {
     const socket = createSocket("udp4");
     const rec = { closed: false };
     socket.once("close", () => {
@@ -129,19 +136,16 @@ export async function withUdpSocketCounter<T>(
     });
     sockets.push(rec);
     return socket;
+  };
+  return run({
+    get created() {
+      return sockets.length;
+    },
+    open() {
+      return sockets.filter((socket) => !socket.closed).length;
+    },
+    createSocket: createCountedSocket,
   });
-  try {
-    return await run({
-      get created() {
-        return sockets.length;
-      },
-      open() {
-        return sockets.filter((socket) => !socket.closed).length;
-      },
-    });
-  } finally {
-    setUdpSocketFactory();
-  }
 }
 
 /** Decode serialized RTP packets (from {@link waitForRtp}) as VP8 payloads. */
@@ -193,3 +197,101 @@ export async function receivesRtpWithin(
     }, timeoutMs);
   });
 }
+
+/**
+ * Shared Arrange for the acceptance test: install the polyfill and connect two
+ * polyfilled (global) `RTCPeerConnection`s on loopback without public STUN.
+ * `produce` imitates what `mediasoup-client`'s `produce({ track })` does with
+ * the DOM-typed track: it watches `"ended"` and sends the track with
+ * `addTransceiver(track, { direction: "sendonly" })`. Call `close` in `finally`.
+ */
+export async function arrangePolyfilledProducer() {
+  const uninstall = installTestPolyfill([]);
+  // connectPeerConnections は trickle しない
+  const config = {
+    iceServers: [],
+    iceUseDefaultStunServer: false,
+    iceGatheringCompletion: "blocking",
+  };
+  const sender = new globalThis.RTCPeerConnection(config as any);
+  const receiver = new globalThis.RTCPeerConnection(config as any);
+  const remoteTrack = new Promise<MediaStreamTrack>((resolve) => {
+    receiver.ontrack = (event: any) => resolve(event.track);
+  });
+  const ended: string[] = [];
+  const produce = async (track: any) => {
+    const onEnded = () => ended.push(track.readyState);
+    track.addEventListener("ended", onEnded);
+    sender.addTransceiver(track, { direction: "sendonly" });
+    await connectPeerConnections(sender as any, receiver as any);
+    return { closeProducer: () => track.removeEventListener("ended", onEnded) };
+  };
+  const close = async () => {
+    await Promise.all([sender.close(), receiver.close()]);
+    uninstall();
+  };
+  return { produce, remoteTrack, ended, close };
+}
+
+/** Shared Arrange: every target `installPolyfill({ polyfills })` can turn off. */
+export const ALL_POLYFILL_TARGETS = Object.values(PolyfillTargets);
+
+/**
+ * Shared Arrange: a sandbox `target` with an existing `navigator` object, so
+ * a test can see what the install did to each target.
+ */
+export function createPolyfillSandbox(): Record<string, any> {
+  return { navigator: {} };
+}
+
+/** Reads where `name` lives on a sandbox `target` (see PolyfillTargets). */
+export function readPolyfillTarget(
+  target: Record<string, any>,
+  name: PolyfillTarget,
+): unknown {
+  switch (name) {
+    case "mediaDevices":
+    case "userAgent":
+      return Object.getOwnPropertyDescriptor(target.navigator ?? {}, name)
+        ?.value;
+    case "window":
+      return Object.getOwnPropertyDescriptor(target, "window")?.value;
+    case "windowEvents":
+      return Object.getOwnPropertyDescriptor(target, "addEventListener")?.value;
+    default:
+      return Object.getOwnPropertyDescriptor(target, name)?.value;
+  }
+}
+
+/** Writes an application value where `name` lives on a sandbox `target`. */
+export function writePolyfillTarget(
+  target: Record<string, any>,
+  name: PolyfillTarget,
+  value: unknown,
+) {
+  switch (name) {
+    case "mediaDevices":
+    case "userAgent":
+      target.navigator[name] = value;
+      return;
+    case "window":
+      target.window = value;
+      return;
+    case "windowEvents":
+      target.addEventListener = value;
+      return;
+    default:
+      target[name] = value;
+  }
+}
+
+/** The compatibility options `compatibility: "standard"` sets. */
+export const COMPATIBILITY_OPTIONS = [
+  "certificateScope",
+  "mLineReuse",
+  "transceiverPairing",
+  "keyFrameRequestRouting",
+  "dtlsHandshakeValidation",
+  "dataChannelBinaryType",
+  "iceGatheringCompletion",
+] as const;
