@@ -1,23 +1,7 @@
-const { accessSync, constants, mkdirSync } = require("node:fs");
 const { join } = require("node:path");
-
-function isWritableDirectory(directory) {
-  try {
-    mkdirSync(directory, { recursive: true });
-    accessSync(directory, constants.W_OK);
-    return true;
-  } catch (error) {
-    if (
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      ["EACCES", "EPERM", "EROFS"].includes(error.code)
-    ) {
-      return false;
-    }
-    throw error;
-  }
-}
+const {
+  isWritableDirectory,
+} = require("../../../scripts/writable-directory.js");
 
 // Keep the Playwright browsers for this harness out of the shared
 // ~/.cache/ms-playwright directory. Other Playwright installs that share that

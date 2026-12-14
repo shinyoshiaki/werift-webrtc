@@ -242,6 +242,31 @@ test("rejects bracket-notation access to forbidden members", () => {
   ]);
 });
 
+test("rejects destructuring of forbidden members", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/pure.ts": marked(
+      [
+        "export const ctor = (f: () => number) => { const { constructor: F } = f; return F; };",
+        'export const proto = (o: object) => { const { "__proto__": p } = o as any; return p; };',
+        "export const short = (o: { constructor: unknown }) => { const { constructor } = o; return constructor; };",
+        "export const ok = (o: { constructorName: string }) => { const { constructorName } = o; return constructorName; };",
+        "",
+      ].join("\n"),
+    ),
+  });
+
+  // Act: 分割代入で .constructor / __proto__ を取り出すファイルを検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: プロパティアクセスと同じく報告され、無関係な名前は誤検出しない
+  assert.deepEqual(describeViolations(result.violations), [
+    "packages/a/src/pure.ts:3: `.constructor` access (reaches `Function`, dynamic code)",
+    "packages/a/src/pure.ts:4: `.__proto__` access (reaches `Function`, dynamic code)",
+    "packages/a/src/pure.ts:5: `.constructor` access (reaches `Function`, dynamic code)",
+  ]);
+});
+
 test("rejects global objects, I/O globals and dynamic code", () => {
   // Arrange
   const rootDir = arrangeRepository({
@@ -364,6 +389,28 @@ test("rejects a marker that is not on line 1", () => {
   assert.equal(result.markedFiles.length, 0);
   assert.deepEqual(describeViolations(result.violations), [
     "packages/a/src/late.ts:2: Sans-I/O marker must be on line 1",
+  ]);
+});
+
+test("accepts a marker after a BOM and rejects lookalike markers on line 1", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/bom.ts": `\uFEFF${marked(PURE)}`,
+    "packages/a/src/suffix.ts": `// werift:sans-iox\n\n${PURE}`,
+    "packages/a/src/nospace.ts": `//werift:sans-io\n\n${PURE}`,
+  });
+
+  // Act: BOM 付きのマーカーと、マーカーに似た 1 行目を検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: BOM 付きはマーカー付きとして扱い、境界のない接尾辞は別の語とみなし、
+  // 書式の崩れたマーカーは違反にする
+  assert.deepEqual(
+    result.markedFiles.map((f) => path.basename(f)),
+    ["bom.ts"],
+  );
+  assert.deepEqual(describeViolations(result.violations), [
+    "packages/a/src/nospace.ts:1: Sans-I/O marker on line 1 must start with `// werift:sans-io `",
   ]);
 });
 

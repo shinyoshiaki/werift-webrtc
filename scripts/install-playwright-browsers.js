@@ -114,11 +114,21 @@ function installWithPlaywright(packageDir, browsersPath) {
   }
 }
 
+/**
+ * Packages to install for. A harness that sets WERIFT_PLAYWRIGHT_PACKAGE_DIR to
+ * its own directory installs only its Playwright's Chromium (into the browsers
+ * directory it launches from), not every package's into that directory.
+ */
+function selectedPackageDirs() {
+  const onlyPackageDir = process.env.WERIFT_PLAYWRIGHT_PACKAGE_DIR;
+  return onlyPackageDir ? [onlyPackageDir] : playwrightPackageDirs;
+}
+
 function collectPlaywrightInstalls() {
   const installs = [];
   const seenVersions = new Set();
 
-  for (const packageDir of playwrightPackageDirs) {
+  for (const packageDir of selectedPackageDirs()) {
     const manifest = resolveFromPackage(packageDir, "playwright/package.json");
     const playwright = resolveFromPackage(packageDir, "playwright");
     if (!manifest?.version || !playwright) {

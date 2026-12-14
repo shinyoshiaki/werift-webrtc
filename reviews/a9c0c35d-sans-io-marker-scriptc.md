@@ -4,13 +4,13 @@ ide:
   version: 1
   title: "Sans-I/O なファイルにマーカーを付け、I/O の持ち込みを test:small で止める"
   dock: right
-  baseCommit: "7a9d73166ee9151c489c205f19d684e6a5930bdc"
+  baseCommit: "1ef3d76005dcc08fcca1786a7ad12b56666656be"
 ---
 # Sans-I/O なファイルにマーカーを付け、I/O の持ち込みを `test:small` で止める
 
 このチケットでは、`packages/*/src` のうち I/O を持たず、固定版 scriptc 0.4.11 の `--lib` でライブラリとしてビルドできる 48 ファイルの 1 行目に `// werift:sans-io` を付けました。scriptc は、TypeScript をネイティブのライブラリにコンパイルするツールです。マーカー付きのファイルにタイマーや、マーカーのないモジュールの import を足すと、`npm run test:small` の最初の段階で止まります。scriptc でビルドできるかは手動の `npm run sans-io:scriptc` で確かめ、ルートの `AGENTS.md`（Do 14）でその性質を保つよう宣言しました。
 
-この文書はチケット全体を説明します。目的、条件の定義、検査の仕組み、マーカーの対象、決定事項、完了条件の充足状況、レビューでの変遷を順に扱います。対象は develop `9e3a91b34` に載せた 2 コミットです。本体が `c1f0450f1`、文書の更新が `7a9d73166` です。
+この文書はチケット全体を説明します。目的、条件の定義、検査の仕組み、マーカーの対象、決定事項、完了条件の充足状況、レビューでの変遷を順に扱います。対象は develop `9e3a91b34` 以降のコミットです。本体は `c1f0450f1` で、その後に文書の更新と、CI を通すための E2E ハーネスの修正が続きます。ハーネスの修正は Sans-I/O とは独立した変更なので、5.1 で分けて説明します。
 
 ## 1. 目的: 「純粋なファイル」を印で見分け、崩れたら検査で止める
 
@@ -157,8 +157,8 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
 
 1. **マーカー（48 ファイル）**: 1 行目の文面は全ファイルで同じです。`/** */` ではなく `//` にしたので、TypeDoc の生成物は変わりません。
 2. **静的検査** [tools/sans-io/check.mjs](review-diff:tools/sans-io/check.mjs:commit:c1f0450f1): ルートの devDependency にある `typescript` の AST を使うので、依存は増えていません。Node 22.18 以上で動き、約 0.12 秒で終わります。
-3. **静的検査のテスト** [tools/sans-io/check.test.mjs](review-diff:tools/sans-io/check.test.mjs:commit:c1f0450f1): 18 件で、Arrange / Act / Assert の形で書き、コメントは日本語です。Arrange の共通処理は [tools/sans-io/testUtil.mjs](review-file:tools/sans-io/testUtil.mjs) にまとめました。最後のテストは、リポジトリ自体が検査を通ることを確かめます。
-4. **scriptc 検査** [tools/sans-io/scriptc.mjs](review-diff:tools/sans-io/scriptc.mjs:commit:c1f0450f1): バージョンは [tools/sans-io/scriptc.mjs:35](review-file:tools/sans-io/scriptc.mjs:35) で `0.4.11` に固定し、`npx --yes` で起動します。devDependencies には入れていません。処理は「静的検査 → 全マーカー付きファイルと facade の static-only coverage → facade の網羅確認 → パッケージごとの `build --lib`」の順です。出力は `os.tmpdir()` 配下に置きます。Node 24 未満では理由を表示して exit 1 で終わります。
+3. **静的検査のテスト** [tools/sans-io/check.test.mjs](review-file:tools/sans-io/check.test.mjs): 20 件で、Arrange / Act / Assert の形で書き、コメントは日本語です。Arrange の共通処理は [tools/sans-io/testUtil.mjs](review-file:tools/sans-io/testUtil.mjs) にまとめました。最後のテストは、リポジトリ自体が検査を通ることを確かめます。BOM 付きのマーカーと、1 行目にあるマーカーに似た行（`//werift:sans-io` は違反、`// werift:sans-iox` は別の語）の判定は [tools/sans-io/check.mjs:139](review-file:tools/sans-io/check.mjs:139) の `hasMarker` にあります。分割代入による `constructor` / `__proto__` の取り出しも違反にします。
+4. **scriptc 検査** [tools/sans-io/scriptc.mjs](review-diff:tools/sans-io/scriptc.mjs:commit:c1f0450f1): バージョンは [tools/sans-io/scriptc.mjs:35](review-file:tools/sans-io/scriptc.mjs:35) で `0.4.11` に固定し、`npx --yes` で起動します。devDependencies には入れていません。処理は「静的検査 → 全マーカー付きファイルと facade の static-only coverage → facade の網羅確認 → パッケージごとの `build --lib`」の順です。出力は `os.tmpdir()` 配下に置きます。Node 24 未満では理由を表示して exit 1 で終わります。 並列の coverage の前に `scriptc --version` を 1 回だけ直列に実行して、npx のキャッシュを温めます。キャッシュが空のときに並列起動が同時にインストールして競合するのを防ぐためです。
 5. **facade**: `tools/sans-io/scriptc/<pkg>.entry.mts` / `.exports.json` を 7 パッケージ分用意しました。class のインスタンスは ABI を越えられないので、facade の中で生成し、数値やバイト列で返します。[tools/sans-io/scriptc/tsconfig.json](review-file:tools/sans-io/scriptc/tsconfig.json) では `strictNullChecks` を有効にしています。これがないと scriptc はルートの tsconfig を読み、ビルドを拒否します。
 6. **配線**: [package.json](review-diff:package.json:commit:c1f0450f1) に `sans-io:check` / `test:sans-io` / `sans-io:scriptc` / `test:workspaces` を追加しました。`test:small` は `run-s` でこれらを順につなぐ形に変えています。
 7. **AGENTS.md**: ルートの変更は次のとおりです。
@@ -176,13 +176,54 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
 
 公開 API と実行時の挙動は変わりません。`.gitignore` と `knip.json` も変更していません。
 
+### 5.1 CI を通すための E2E ハーネスの修正（Sans-I/O とは独立）
+
+チケット実行用のコンテナでは、HOME の下の `.local/share`、`.config`、`.cache` が root 所有になっています。そのため `npm run ci` が、Sans-I/O と関係のない 2 か所で失敗しました。どちらも開発機と GitHub Actions では起きません。
+
+- **Chrome が起動しない**: `e2e/` の Chromium E2E で、Chrome が `~/.local/share/applications` を作れませんでした。crashpad が `--database is required` で止まり、プロセスは SIGTRAP で終了しました。
+- **ブラウザを入れられない**: ice-server の Chrome E2E では、共有の installer が全パッケージ分のブラウザを既定の `~/.cache/ms-playwright` に入れようとして EACCES になりました。
+
+最初の修正は CI 対応の自動実行で入りました。そこでは XDG の差し替えが無条件で、未設定のときも常に `e2e/.cache/xdg/*` を使っていました。確認レビューの指摘を受けて、使えないときだけ差し替えるように直しています。
+
+<style>
+.sxh{display:grid;grid-template-columns:1fr 1fr;gap:14px;font:13px/1.5 var(--review-font);color:var(--review-fg);margin:6px 0}
+.sxh .col{border:1px solid var(--review-border);border-radius:8px;padding:10px;background:var(--review-surface)}
+.sxh h4{margin:0 0 8px;font-size:13px}
+.sxh table{border-collapse:collapse;width:100%;font-size:12px}
+.sxh th,.sxh td{border:1px solid var(--review-border);padding:4px 6px;text-align:left;vertical-align:top}
+.sxh code{font-family:var(--review-mono);font-size:11px}
+.sxh .bad{background:color-mix(in srgb,var(--review-danger) 18%,transparent)}
+.sxh .ok{background:color-mix(in srgb,var(--review-success) 18%,transparent)}
+.sxh .leg{grid-column:1/3;font-size:12px;color:var(--review-muted)}
+</style>
+<div class="sxh">
+<div class="col"><h4>自動の CI 修正（afe5eade9）: XDG 未設定のとき</h4>
+<table><tr><th>環境</th><th>既定パス</th><th>Chrome が使う XDG</th></tr>
+<tr><td>開発機 / GitHub Actions</td><td>書き込める</td><td class="bad"><code>e2e/.cache/xdg/*</code> に差し替え（不要な変更）</td></tr>
+<tr><td>コンテナ（HOME 下が root 所有）</td><td>書き込めない</td><td class="ok"><code>e2e/.cache/xdg/*</code></td></tr></table>
+</div>
+<div class="col"><h4>レビュー後: <code>canUseDirectory</code> で既定パスを確かめる</h4>
+<table><tr><th>環境</th><th>既定パス</th><th>Chrome が使う XDG</th></tr>
+<tr><td>開発機 / GitHub Actions</td><td>書き込める</td><td class="ok">env を変えない（既定パスのまま）</td></tr>
+<tr><td>コンテナ（HOME 下が root 所有）</td><td>書き込めない</td><td class="ok"><code>e2e/.cache/xdg/*</code> に差し替え、警告を出す</td></tr></table>
+</div>
+<div class="leg">赤: 必要のない環境まで起動環境が変わる。緑: 意図どおり。分かれ目は、未設定のときに既定パス（<code>$HOME/.local/share</code> / <code>$HOME/.config</code> / <code>$HOME/.cache</code>）を調べるかどうか。設定済みで書き込めないパスの扱いは両方とも同じ（差し替え）。</div>
+</div>
+
+- 判定は [e2e/ensure-browser.js:44](review-diff:e2e/ensure-browser.js:44) の `ensureXdgDirectory` です。既定パスの確認には、何も作らない [scripts/writable-directory.js:46](review-file:scripts/writable-directory.js:46) の `canUseDirectory` を使います。
+- テストは [e2e/tools/tests/ensureBrowser.test.js](review-diff:e2e/tools/tests/ensureBrowser.test.js) にあります。「未設定で既定パスが使えるなら env を変えず、何も作らない」「未設定で既定パスの親がファイルなら、そのキーだけ差し替える」の 2 件を足しました。
+- このコンテナで実際に実行すると、3 つのキーとも `/home/ubuntu/...` が書き込めないと判定され、`e2e/.cache/xdg/*` に切り替わりました。
+- 書き込めないとみなすエラーコード（EACCES / EEXIST / ENOTDIR / EPERM / EROFS）は、共通の [scripts/writable-directory.js](review-file:scripts/writable-directory.js) にまとめました。e2e と ice-server で同じ扱いになり、ファイルのパスを渡しても ice-server 側が例外で落ちなくなりました。
+- ice-server の [packages/ice-server/chrome-e2e/ensure-browser.js](review-diff:packages/ice-server/chrome-e2e/ensure-browser.js) は `WERIFT_PLAYWRIGHT_PACKAGE_DIR` に自分のディレクトリを渡します。共有の installer は、それを受けて自分のパッケージの Chromium だけを入れます（[scripts/install-playwright-browsers.js](review-diff:scripts/install-playwright-browsers.js)）。以前は `PLAYWRIGHT_BROWSERS_PATH` を全体に設定していたため、ほかのパッケージの分まで ice-server のキャッシュに入っていました。環境変数なしで実行する `npm run install:browsers` の挙動は変わりません。
+- 対象外: `examples/turn-loopback/chrome-e2e` も同じ installer を呼びますが、`test:small` / `ci` では動かないため触っていません。
+
 ## 6. 決定事項
 
 | 決定 | 内容 | 主な理由 | 採らなかった案 |
 | --- | --- | --- | --- |
 | 1 | `node:crypto` の実行時 import は禁止（`import type` は可） | AES を使う SRTP / DTLS は `--lib` で `createCipheriv` が SC4005 になり、許可しても条件を満たせない。暗号は interface で注入する | hash / HMAC の許可 |
 | 2 | 静的検査は `test:small` に入れ、scriptc は手動 | 静的検査は依存がなく 0.2 秒で終わる。scriptc は約 550MB のダウンロードと Node 24 が必要で、experimental な crash もある | CI や nightly での scriptc 実行 |
-| 3 | 純粋でないファイルの書き換えは後続 A〜E に回す | このチケットはコメント・ツール・文書の追加だけで、`type` / `test:small` で検証できる。書き換えは e2e / WPT まで要る | 同じチケットで書き換える |
+| 3 | 純粋でないファイルの書き換えは後続 A〜E に回す | このチケットの差分はコメント・ツール・文書の追加と、CI を通すための E2E ハーネスの修正（5.1）だけで、パッケージのコードは変えない。書き換えには e2e / WPT までの検証が要る | 同じチケットで書き換える |
 | 4 | 後続 A は 2 barrel 方式。静的検査は今からマーカー付き barrel を許可する | 書き換えは import の specifier だけで済み、公開 API（実行時 export 44 個）も変わらない | import を個々のファイル（leaf）へ書き換える方式 |
 | 5 | 条件を `--lib` ビルドに一本化し、時刻・乱数もそれで判定する | 時刻・乱数は API によって `--lib` の可否が分かれる。禁止リストを保守すると取りこぼしが続く | 時刻・乱数を静的検査で全面禁止する |
 
@@ -196,9 +237,9 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
 | --- | --- | --- |
 | 候補 55 件の 1 行目にマーカーがあり、除外したものは理由を記録 | 47 件に付与し、8 件の除外理由をプランに記録 | 満たす |
 | `sans-io:check` が通る | 48 ファイル、違反 0 | リベース後に確認 |
-| `test:sans-io` が通り、正常系・異常系を Arrange / Act / Assert で書いている | 18 / 18 成功 | リベース後に確認 |
-| `test:small` が check → test:sans-io → workspaces の順で動き、通る | 順序は `package.json:43` のとおり。キュー経由の実行は **exit 1** だった。9 ワークスペースのうち、ice-server 以外は成功 | **一部未達**（下の注を参照） |
-| `sans-io:scriptc` が Node 24+ で通る | coverage の blocker 0、7 パッケージの `.lib.a` を生成 | リベース後に確認 |
+| `test:sans-io` が通り、正常系・異常系を Arrange / Act / Assert で書いている | 20 / 20 成功 | 2026-12-14 のレビュー修正後に確認 |
+| `test:small` が check → test:sans-io → workspaces の順で動き、通る | 順序は `package.json:43` のとおり。キュー経由で exit 0（ice-server の Chrome E2E を含む全ワークスペースが成功） | 2026-12-14 のレビュー修正後に確認 |
+| `sans-io:scriptc` が Node 24+ で通る | coverage の blocker 0、7 パッケージの `.lib.a` を生成 | 2026-12-14 のレビュー修正後に確認 |
 | Node 24 未満では理由を表示して exit 1 | `npx node@22`（v22.23.5）で確認 | 2026-11-13 に確認。リベース後は未確認 |
 | ルート `AGENTS.md` の宣言、`Event` の例外、Commands、Validation、プランへの参照、パッケージ `AGENTS.md` からの参照 | 5 章の 7 のリンク先 | 満たす |
 | `npm run format` 後もマーカーが 1 行目にある | 48 ファイルとも残った | 2026-11-13 に確認 |
@@ -206,9 +247,9 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
 | 追加要件: Do で条件を `--lib` と定義し、時刻・乱数を違反にしない検査とテストがあり、再判定とマーカー付与、facade からの呼び出しを済ませた | Do 14、`check.test.mjs` の時刻・乱数の正常系と `crypto` の異常系、`senderReportHistory.ts` | 満たす |
 | 後続プランが 4.5 の構成を持ち、実測値と A〜E の各項目があり、マーカーの一覧を重複して書いていない | プランの 1〜5 章 | 満たす |
 
-**`test:small` の注**: 失敗したのは ice-server の Chrome E2E で、ブラウザを入れる段階でした。`/home/ubuntu/.cache` が root 所有になっていて `~/.cache/ms-playwright` を作れず、テストに入る前に終了しています。`XDG_CACHE_HOME` を書き込める一時ディレクトリにして `npm run chrome-e2e` だけを再実行すると、4 テストすべて成功しました。develop 側の新しい変更は ice-server に触れていません。ただし、`test:small` 全体が 1 回で exit 0 になったことは、リベース後には確認していません。リベース前の 2026-11-13 には 3 回連続で exit 0 でした。
+**`test:small` の注**: リベース直後の実行では、ice-server の Chrome E2E がブラウザを入れる段階で失敗しました（5.1 の 2 つ目の原因）。5.1 の修正後は、`test:small` 全体が 1 回の実行で exit 0 になりました。同じ実行で `sans-io:scriptc` と e2e の `npm run test:tools`（19 件）も成功しています。`e2e/` の Chromium E2E は `test:small` に含まれないので、`npm run ci` で確認します。自動修正の後の CI（2026-12-14）は成功しましたが、レビュー修正後の `npm run ci` はまだ実行していません。
 
-**表記のずれ**: チケットの追加要件には「ルート `AGENTS.md` Do 12」とあります。develop で Do の項目が増えたため、現在の番号は Do 14 です。内容は変わりません。
+**表記のずれ**: チケットの追加要件にあった「ルート `AGENTS.md` Do 12」は、develop で Do の項目が増えたため、現在の番号（Do 14）に直しました。
 
 ## 8. レビューでの変遷
 
@@ -219,6 +260,7 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
 3. **`Date()` と分割代入（3 回目）**: 時刻・乱数の表記を禁止リストで追う方式の限界が見えました。ユーザーの指示で条件を `--lib` ビルドに一本化し（決定 5）、時刻・乱数の規則は静的検査から外しました。
 4. **プランの件数**: プランの件数表が 48 件・webrtc 15 件と合っていなかったので直しました。あわせて、後続 A・B の乱数に関する古い記述を決定 5 に合わせました。
 5. **SCTP の時間比テスト**: `test:small` で sctp の `burst.test.ts`（処理時間比 8 未満）が develop でも失敗していました。このチケットで `sctp.ts` の走査を省く修正を入れましたが、develop にも別チケット（16df0c0c）で同じ目的の修正（[packages/sctp/src/sctp.ts:287](review-file:packages/sctp/src/sctp.ts:287) の `renegingCandidateCount` / `retransmitCount`）が入っていました。develop を取り込むときのコンフリクト解消（`8b048d85e`）で develop 側を採ったため、最終差分に SCTP の変更はありません。チケット 4.4 とプランの検証表に、このことを追記しています。
+6. **E2E ハーネスの修正（5.1）**: XDG の差し替えが無条件だった点、`isWritableDirectory` の扱いが e2e と ice-server で違った点、ice-server がほかのパッケージのブラウザまで自分のキャッシュに入れていた点を直しました。チケットとこの文書には、スコープと理由を書いています。あわせて、任意の指摘も直しました。`hasMarker` の BOM と境界、分割代入による `constructor` / `__proto__`、scriptc の npx キャッシュの事前起動です。
 
 **develop へのリベース**: ブランチには、ticket のコミット 14 件と develop からの merge 20 件がありました。古い develop を土台にしたコミットを 1 件ずつ再適用すると、merge で解消済みの衝突を各段階で解き直すことになります。そこで、ticket の差分を develop `9e3a91b34` の上に 1 コミット（`c1f0450f1`）で適用しました。このコミットのツリーは、develop と旧ブランチ先端の 3-way merge の結果と一致します。旧ブランチは `backup/a9c0c35d-before-rebase-20261214` に残しています。
 
@@ -227,5 +269,6 @@ After の 2 件の違反は、`check.mjs` を一時 fixture に対して実際�
 - **scriptc は CI で実行しない。** マーカー付きファイルが `--lib` でビルドできなくなっても、CI は検出しません。時刻・乱数は静的検査を通るため、例えば `performance.timeOrigin` を足しても CI は通ります。マーカー付きファイルを変えたら `npm run sans-io:scriptc` を手動で実行し、結果を PR に記録してください（Validation）。見直す条件は、scriptc 1.0 の公開か、マーカー付きファイルの大幅な増加です。そのときに Node 24 の CI job を検討します。
 - **scriptc は experimental（0.4.x）。** バージョンを上げると、診断コードも対応範囲も変わります。`SCRIPTC_VERSION` を変えたら、除外理由と時刻・乱数の判定をやり直します。
 - **静的検査は、実行時に組み立てる名前を追えない。** `o["con" + "structor"]` のような書き方は検出できないので、scriptc の static-only coverage とレビューで補います。
+- **GitHub Actions での XDG の扱いは手元で確かめていない。** 既定パスが書き込める環境では env を変えないことをテストで固定しましたが、GitHub Actions のランナー上では実行していません。PR の CI で確認します。
 - **ほとんどのファイルはまだ対象外。** マーカーが付いているのは定数、parse 補助、GCC 推定器が中心です。RTP / RTCP パケットや DTLS メッセージは、全部入りの barrel を経由しているため対象外で、後続 A が前提になります。
-- **差分の見方。** `main` との比較には develop の変更が混ざります。このチケットの変更は、develop `9e3a91b34` 以降の 2 コミット（`c1f0450f1`、`7a9d73166`）で確認してください。
+- **差分の見方。** `main` との比較には develop の変更が混ざります。このチケットの変更は、develop `9e3a91b34` 以降のコミットで確認してください。Sans-I/O の差分は `tools/sans-io/`、`packages/*/src` のマーカー、`AGENTS.md`、`package.json`、文書です。ハーネスの差分は `e2e/`、`scripts/`、`packages/ice-server/chrome-e2e/` なので、分けて見られます。

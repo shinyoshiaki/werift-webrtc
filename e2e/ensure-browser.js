@@ -1,6 +1,11 @@
 const { spawnSync } = require("node:child_process");
-const { accessSync, constants, existsSync, mkdirSync } = require("node:fs");
+const { existsSync, mkdirSync } = require("node:fs");
+const { homedir } = require("node:os");
 const { basename, dirname, join } = require("node:path");
+const {
+  canUseDirectory,
+  isWritableDirectory,
+} = require("../scripts/writable-directory.js");
 const { ensurePlaywrightBrowsersPath } = require("./browsers-path");
 
 ensurePlaywrightBrowsersPath();
@@ -22,37 +27,41 @@ function ensureBrowsersPathEnv(env = process.env) {
   return env.PLAYWRIGHT_BROWSERS_PATH;
 }
 
-function isWritableDirectory(path) {
-  try {
-    mkdirSync(path, { recursive: true });
-    accessSync(path, constants.W_OK);
-    return true;
-  } catch (error) {
-    if (
-      error &&
-      ["EACCES", "EEXIST", "ENOTDIR", "EPERM", "EROFS"].includes(error.code)
-    ) {
-      return false;
-    }
-    throw error;
-  }
-}
+// Default XDG base directories (relative to HOME) used when the variable is unset.
+const XDG_DEFAULTS = {
+  XDG_DATA_HOME: [".local", "share"],
+  XDG_CONFIG_HOME: [".config"],
+  XDG_CACHE_HOME: [".cache"],
+};
 
+/**
+ * Keeps the browser's XDG base directory as is when it is usable, and points it
+ * at `e2e/.cache/xdg/<directory>` only when it is not: a configured path that is
+ * not a writable directory, or (when unset) a default under HOME that cannot be
+ * created or written (for example a root-owned HOME in a container, where
+ * Chrome's crashpad aborts). Returns the path the browser will use.
+ */
 function ensureXdgDirectory(env, key, directory) {
   const configuredPath = env[key];
-  if (configuredPath && isWritableDirectory(configuredPath)) {
-    return configuredPath;
+  let unusablePath;
+  if (configuredPath) {
+    if (isWritableDirectory(configuredPath)) return configuredPath;
+    unusablePath = configuredPath;
+  } else {
+    const home = env.HOME || homedir();
+    const defaultPath = home ? join(home, ...XDG_DEFAULTS[key]) : undefined;
+    // 既定パスが使えるなら env を変えない（開発機や GitHub Actions の挙動を保つ）
+    if (defaultPath && canUseDirectory(defaultPath)) return defaultPath;
+    unusablePath = defaultPath ?? "(no HOME)";
   }
 
   const fallbackPath = join(__dirname, ".cache", "xdg", directory);
   if (!isWritableDirectory(fallbackPath)) {
     throw new Error(`No writable directory available for ${key}`);
   }
-  if (configuredPath) {
-    console.warn(
-      `[e2e] ${key}=${configuredPath} is not writable; using ${fallbackPath}`,
-    );
-  }
+  console.warn(
+    `[e2e] ${key}${configuredPath ? "" : " (unset, default)"}=${unusablePath} is not writable; using ${fallbackPath}`,
+  );
   env[key] = fallbackPath;
   return fallbackPath;
 }

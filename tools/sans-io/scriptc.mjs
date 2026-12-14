@@ -247,6 +247,16 @@ async function main() {
     facades.push({ pkg, entry, exportsFile });
   }
 
+  // npx のキャッシュが空のとき並列起動が同時にインストールして競合しないよう、先に 1 回だけ直列に起動する
+  const warmUp = await runScriptc(["--version"]);
+  if (warmUp.code !== 0) {
+    console.error(warmUp.stderr || warmUp.stdout);
+    console.error(
+      `sans-io:scriptc: could not start scriptc@${SCRIPTC_VERSION} (npx exit ${warmUp.code ?? warmUp.signal})`,
+    );
+    process.exit(1);
+  }
+
   // 2. coverage（マーカー付きファイルと facade エントリ）
   const targets = [...markedFiles, ...facades.map((f) => f.entry)];
   console.log(

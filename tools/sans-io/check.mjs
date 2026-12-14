@@ -131,9 +131,22 @@ export function listSourceFiles(rootDir) {
   return files.sort();
 }
 
-/** True when line 1 of `text` is a Sans-I/O marker. */
+/**
+ * True when line 1 of `text` (after an optional BOM) is a Sans-I/O marker: the
+ * prefix followed by the end of the line or whitespace, so `// werift:sans-iox`
+ * is not a marker.
+ */
 export function hasMarker(text) {
-  return text.split(/\r?\n/, 1)[0].startsWith(MARKER_PREFIX);
+  const first = text.split(/\r?\n/, 1)[0].replace(/^\uFEFF/, "");
+  if (!first.startsWith(MARKER_PREFIX)) return false;
+  const next = first.charAt(MARKER_PREFIX.length);
+  return next === "" || /\s/.test(next);
+}
+
+/** True when line 1 looks like a marker but is not one (`//werift:sans-io`, ...). */
+export function isMalformedMarkerLine(text) {
+  const first = text.split(/\r?\n/, 1)[0].replace(/^\uFEFF/, "");
+  return MARKER_ANYWHERE.test(first) && !hasMarker(text);
 }
 
 /** 1-based line numbers (other than line 1) that carry a marker comment. */
@@ -426,6 +439,22 @@ export function findForbiddenApis(sf, checker) {
           `\`.${member}\` access (reaches \`Function\`, dynamic code)`,
         );
       }
+    } else if (
+      ts.isBindingElement(node) &&
+      ts.isObjectBindingPattern(node.parent)
+    ) {
+      // `const { constructor: F } = x` も `.constructor` の読み取りと同じ
+      const key = node.propertyName ?? node.name;
+      const member =
+        ts.isIdentifier(key) || ts.isStringLiteralLike(key)
+          ? key.text
+          : undefined;
+      if (member === "constructor" || member === "__proto__") {
+        report(
+          node,
+          `\`.${member}\` access (reaches \`Function\`, dynamic code)`,
+        );
+      }
     } else if (ts.isIdentifier(node)) {
       const name = node.text;
       const reason = FORBIDDEN_GLOBALS.get(name);
@@ -466,6 +495,13 @@ export function checkSansIo({ rootDir = repositoryRoot } = {}) {
     for (const line of misplacedMarkerLines(text)) {
       add(file, line, "Sans-I/O marker must be on line 1");
     }
+    if (!hasMarker(text) && isMalformedMarkerLine(text)) {
+      add(
+        file,
+        1,
+        `Sans-I/O marker on line 1 must start with \`${MARKER_PREFIX} \``,
+      );
+    }
     if (hasMarker(text)) markedFiles.push(file);
   }
   const marked = new Set(markedFiles);
@@ -489,8 +525,6 @@ export function checkSansIo({ rootDir = repositoryRoot } = {}) {
     for (const ref of runtimeModuleReferences(sf)) {
       const target = classifySpecifier(file, ref.specifier);
       if (target.kind === "builtin" && isRandomOnlyCryptoImport(ref)) {
-        // 乱数だけの import は許可し、可否は scriptc --lib に任せる
-        continue;
       } else if (target.kind === "builtin") {
         add(
           file,

@@ -14,6 +14,7 @@
   - 4.1〜4.4 の実装（マーカー、検証スクリプト、`AGENTS.md` の更新）
   - 後続プランの Markdown `docs/design/sans-io-followup-plan.md`（4.5）
 - 対象外: PR の作成と、後続チケットの起票。後続チケットは、後続プランを元に別途起票する。
+- （2026-12-14 追加）E2E ハーネスの修正を含む（4.4）。このチケットの CI（`npm run ci`）を通すために必要になった。チケット実行用コンテナでは `$HOME/.local/share` などが root 所有で、Chrome が起動しなかったため。Sans-I/O のマーカーとは独立した変更なので、レビューと bisect では `e2e/`、`scripts/`、`packages/ice-server/chrome-e2e/` の差分を分けて見る。
 
 ---
 
@@ -352,6 +353,13 @@ coverage は通るが**付与しない**もの（理由付き）:
 - `npm run doc`: `//` コメントは生成ドキュメントに影響しないはず。念のため 1 パッケージで差分が出ないことを確認する。
 - （2026-11-13 レビュー指摘への対応）完了条件の `npm run test:small` を満たすため、sctp の `tests/burst.test.ts` の処理時間比テストが develop でも失敗する原因を直した。`packages/sctp/src/sctp.ts` が SACK ごとに `sentQueue` 全体を走査していた（reneging 検出と `transmitOnce` の再送走査）ため、損失のない転送で費用が「SACK 数 × in-flight 数」になっていた。gap-ack / reneged と再送対象のチャンクがあり得るときだけ走査する保守的なフラグを入れた。テストの測定方法と閾値は変えていない。比の中央値は 6.8〜7.6 から 4.7〜5.1 になり、`npm run test:small` は 3 回連続で成功した。
   - （2026-12-14 追記）この修正は最終差分に含まれない。develop には別チケット（16df0c0c）で同じ目的の修正（`renegingCandidateCount` / `retransmitCount` のカウンタで走査を省く）が先に入っており、develop を取り込んだときのコンフリクト解消（`8b048d85e`）で develop 側の実装を採った。そのため、このチケットは `packages/sctp/src/sctp.ts` を変更しない。develop にリベースした後の `npm run test:small` でも、`tests/burst.test.ts` の処理時間比テストは成功した。
+- （2026-12-14 追加。CI 対応）E2E ハーネスの修正。チケット実行用コンテナでは、HOME の下の `.local/share`、`.config`、`.cache` が root 所有になっている。`npm run ci` では次の 2 か所で失敗した。どちらも開発機と GitHub Actions では起きない。
+  - Chrome が `~/.local/share/applications` を作れず、crashpad が `--database is required` で SIGTRAP になって起動しなかった（`e2e/` の Chromium E2E）。
+  - ice-server の Chrome E2E がブラウザを入れるとき、共有の installer が全パッケージ分を既定の `~/.cache/ms-playwright` にインストールしようとして EACCES になった。
+  - 対応は 3 点。
+    1. 共通の helper `scripts/writable-directory.js` を追加した。`isWritableDirectory` はディレクトリを作って書き込めるかを調べる。`canUseDirectory` は何も作らず、ディレクトリか最も近い既存の祖先が書き込めるかを調べる。書き込めないとみなすエラーコード（EACCES / EEXIST / ENOTDIR / EPERM / EROFS）は、両方のハーネスで共通にした。
+    2. `e2e/ensure-browser.js` の `ensureBrowserUserDirsEnv`: XDG（`XDG_DATA_HOME` / `XDG_CONFIG_HOME` / `XDG_CACHE_HOME`）は、使えないときだけ `e2e/.cache/xdg/*` に差し替える。設定済みのパスは、書き込めるディレクトリでなければ差し替える。未設定なら HOME の下の既定パスを `canUseDirectory` で調べ、使えなければ差し替える。既定パスが使える開発機や GitHub Actions では env を変えない。`e2e/tools/tests/ensureBrowser.test.js` に、未設定で既定パスが使えるときに env を変えず何も作らないこと、未設定で既定パスが使えないときにそのキーだけ差し替えることのテストを足した。
+    3. ice-server の Chrome E2E: `ensure-browser.js` が `WERIFT_PLAYWRIGHT_PACKAGE_DIR` に自分のディレクトリを渡し、共有の installer（`scripts/install-playwright-browsers.js`）は自分のパッケージの Chromium だけを入れる。入れる先は `run-ci.js` が起動に使うディレクトリと同じにした。書き込めない `PLAYWRIGHT_BROWSERS_PATH` が指定されていた場合は、ハーネスのキャッシュに差し替える（`browsers-path.js`）。環境変数を指定しない `npm run install:browsers` の挙動は変わらない。
 
 ### 4.5 後続プランの Markdown（`docs/design/sans-io-followup-plan.md`）
 
@@ -427,6 +435,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 
 - **タイトルの範囲と合う。** このチケットは「ビルドでき、Sans-I/O といえる」ファイルに印を付け、性質の維持を宣言するもの。満たさないファイルを満たすように書き換えるのは、別の性質の変更になる。
 - **規模とリスクが違う。** A だけでも rtp / dtls / webrtc の約 90 ファイルの import を書き換える。B は内部 API の引数を変え、C は sctp の公開 class 階層に触れる。どれも e2e / WPT（`npm run ci`、`npm run e2e`）までの検証が必要になる。一方このチケットはコメント・ツール・ドキュメントの追加だけで、`npm run type` / `npm run test:small` で検証できる。混ぜるとレビューと bisect が難しくなる。
+  - （2026-12-14 追記）CI を通すために E2E ハーネスの修正（4.4）が入った。テストの実行環境だけの変更で、パッケージのコードと公開 API には影響しない。
 - **第 1 段階は第 2 段階に依存しない。** 55 候補の実行時 import は閉じている（3.2.2 / 3.3 で AST により確認済み）。
 - **順序として先に土台が要る。** このチケットで入る静的検査と `sans-io:scriptc` があれば、後続の各チケットは「書き換え → マーカー付与 → 検査が通る」の単位で少しずつ進められる。
 - 後続は、このチケットで後続プラン（4.5）にまとめるところまでを行う。PR の作成と後続チケットの起票は対象外とする（2026-11-11 のユーザー指示）。
@@ -491,7 +500,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 
 ### 追加要件（2026-11-13、決定 5）
 
-- [ ] ルート `AGENTS.md` Do 12 で、マーカーの条件を「固定版 scriptc の `--lib` でビルドできること（`npm run sans-io:scriptc`）」と定義し、時刻・乱数はこのビルドだけで判定すると書いている。
+- [ ] ルート `AGENTS.md` の Sans-I/O の項目（develop で項目が増え、現在は Do 14）で、マーカーの条件を「固定版 scriptc の `--lib` でビルドできること（`npm run sans-io:scriptc`）」と定義し、時刻・乱数はこのビルドだけで判定すると書いている。
 - [ ] `sans-io:check` が時刻・乱数（`Date`、`Math.random`、`performance`、Web `crypto`、`crypto` / `node:crypto` の乱数 export の named import）を違反にしない。timer、乱数以外の `crypto`、ほかの I/O は従来どおり違反にする。`test:sans-io` にその正常系・異常系がある。
 - [ ] 時刻・乱数を使う未マーカーのファイルを再判定し、`--lib` の条件を満たすものにマーカーを付け、facade から呼んでいる。満たさないものは理由を後続プランに書いている。
 - [ ] `npm run sans-io:check`、`npm run test:sans-io`、`npm run sans-io:scriptc`（Node 24 以上）、`npm run type` が通る。

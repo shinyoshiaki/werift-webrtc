@@ -10,20 +10,29 @@ const {
   resolveChromeExecutable,
 } = require("../../browser-paths.js");
 
-test("unwritable XDG data path falls back to the local E2E cache", () => {
-  // Arrange: XDG_DATA_HOME をディレクトリとして使えないファイルにする
+/** 一時ディレクトリを作って `fn` に渡し、終わったら消す（XDG テストの共通 Arrange）。 */
+function withTemporaryRoot(fn) {
   const temporaryRoot = mkdtempSync(join(tmpdir(), "werift-e2e-xdg-"));
-  const invalidDataPath = join(temporaryRoot, "data-file");
-  const configPath = join(temporaryRoot, "config");
-  const cachePath = join(temporaryRoot, "cache");
-  writeFileSync(invalidDataPath, "not a directory");
-  const env = {
-    XDG_DATA_HOME: invalidDataPath,
-    XDG_CONFIG_HOME: configPath,
-    XDG_CACHE_HOME: cachePath,
-  };
-
   try {
+    fn(temporaryRoot);
+  } finally {
+    rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+}
+
+test("unwritable XDG data path falls back to the local E2E cache", () => {
+  withTemporaryRoot((temporaryRoot) => {
+    // Arrange: XDG_DATA_HOME をディレクトリとして使えないファイルにする
+    const invalidDataPath = join(temporaryRoot, "data-file");
+    const configPath = join(temporaryRoot, "config");
+    const cachePath = join(temporaryRoot, "cache");
+    writeFileSync(invalidDataPath, "not a directory");
+    const env = {
+      XDG_DATA_HOME: invalidDataPath,
+      XDG_CONFIG_HOME: configPath,
+      XDG_CACHE_HOME: cachePath,
+    };
+
     // Act: Chrome 起動環境の XDG ディレクトリを解決する
     ensureBrowserUserDirsEnv(env);
 
@@ -35,9 +44,39 @@ test("unwritable XDG data path falls back to the local E2E cache", () => {
     assert.equal(existsSync(env.XDG_DATA_HOME), true);
     assert.equal(existsSync(configPath), true);
     assert.equal(existsSync(cachePath), true);
-  } finally {
-    rmSync(temporaryRoot, { recursive: true, force: true });
-  }
+  });
+});
+
+test("unset XDG variables stay unset when the defaults under HOME are usable", () => {
+  withTemporaryRoot((home) => {
+    // Arrange: XDG は未設定で、HOME は書き込める（開発機や GitHub Actions と同じ）
+    const env = { HOME: home };
+
+    // Act: Chrome 起動環境の XDG ディレクトリを解決する
+    ensureBrowserUserDirsEnv(env);
+
+    // Assert: env は変わらず、既定のディレクトリも作られない
+    assert.deepEqual(env, { HOME: home });
+    assert.equal(existsSync(join(home, ".local")), false);
+    assert.equal(existsSync(join(home, ".config")), false);
+    assert.equal(existsSync(join(home, ".cache")), false);
+  });
+});
+
+test("unset XDG variable falls back only when its default under HOME is unusable", () => {
+  withTemporaryRoot((home) => {
+    // Arrange: XDG は未設定で、既定の data パス（~/.local/share）の親がファイルになっている
+    writeFileSync(join(home, ".local"), "not a directory");
+    const env = { HOME: home };
+
+    // Act: Chrome 起動環境の XDG ディレクトリを解決する
+    ensureBrowserUserDirsEnv(env);
+
+    // Assert: data だけがローカルへ切り替わり、config / cache は未設定のまま
+    assert.match(env.XDG_DATA_HOME, /\/e2e\/\.cache\/xdg\/data$/);
+    assert.equal("XDG_CONFIG_HOME" in env, false);
+    assert.equal("XDG_CACHE_HOME" in env, false);
+  });
 });
 
 test("Chrome auto download is limited to Linux x64", () => {
