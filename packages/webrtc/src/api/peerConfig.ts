@@ -30,8 +30,8 @@ import type {
 } from "../imports/ice";
 import { defaultCodecs } from "../media/codec";
 import { normalizeCodecMimeType } from "../media/codecCompatibility";
-import type {
-  RTCRtpCodecParameters,
+import {
+  type RTCRtpCodecParameters,
   RTCRtpHeaderExtensionParameters,
 } from "../media/parameters";
 import type { KeyFrameRequestRouting } from "../media/router";
@@ -86,6 +86,29 @@ export interface PeerConfig {
     audio: RTCRtpCodecParameters[];
     video: RTCRtpCodecParameters[];
   }>;
+  /**
+   * RTP header extensions offered per kind.
+   *
+   * - An explicit `id` is kept as given. It must be an integer in 1-14
+   *   (werift sends the one-byte header form, RFC 8285; 15 is reserved), and
+   *   two different URIs must not use the same `id`, in one kind or across
+   *   audio and video (one ID means one URI in a BUNDLE group). The
+   *   constructor and `setConfiguration` throw a `TypeError` otherwise and
+   *   leave the configuration unchanged. The same URI may use different
+   *   explicit IDs in audio and video.
+   * - An extension without `id` gets one: the explicit `id` of the same URI
+   *   if there is one, else the ID this connection already gave that URI,
+   *   else the smallest ID no other URI uses (audio first, then video). One
+   *   URI therefore gets one ID in both kinds, as in Chrome, and
+   *   `setConfiguration` does not renumber extensions in use.
+   * - The given objects are copied; their `id` is not modified.
+   *
+   * To keep the IDs of werift 0.x releases before this rule (all extensions
+   * numbered 1, 2, ... in audio then video order), pass those IDs explicitly.
+   * @see tests/issue/googleMeetInterop.test.ts "明示した extension ID は offer の extmap にそのまま出る"
+   * @see tests/issue/googleMeetInterop.test.ts "ID を明示しない同じ URI は audio と video で同じ ID になり、別の URI は別の ID になる"
+   * @see tests/issue/googleMeetInterop.test.ts "異なる URI が同じ ID を明示した構成と 1〜14 の整数でない ID は TypeError になり、config は変わらない ($name)"
+   */
   headerExtensions: Partial<{
     audio: RTCRtpHeaderExtensionParameters[];
     video: RTCRtpHeaderExtensionParameters[];
@@ -1117,6 +1140,145 @@ export function clonePeerConfiguration(config: PeerConfig) {
  * merge it in place. Returns the normalized input; side effects on live
  * transports (SCTP limits, ICE servers) stay with the caller.
  */
+/** Highest ID of the one-byte header form (RFC 8285 §4.2; 15 is reserved). */
+const MAX_ONE_BYTE_HEADER_EXTENSION_ID = 14;
+
+const HEADER_EXTENSION_KINDS = ["audio", "video"] as const;
+
+/**
+ * Give the configured RTP header extensions their IDs. Returns clones: the
+ * caller's `RTCRtpHeaderExtensionParameters` objects and the extensions of
+ * `previous` (which transceivers may already reference) are never modified.
+ *
+ * - An explicit `id` is kept. It must be an integer in 1-14 (werift sends the
+ *   one-byte header form only, RFC 8285 §4.2), and two different URIs must not
+ *   share it, in the same kind or across audio and video (RFC 8285 §6 /
+ *   RFC 8843 §9.1: in a BUNDLE group an ID identifies one URI). Otherwise a
+ *   `TypeError` is thrown and nothing is assigned.
+ * - The same URI with different explicit IDs per kind is accepted as given.
+ * - An extension without `id` takes, in this order: the explicit ID of the
+ *   same URI (same kind first, then the other kind); the ID `previous` gave
+ *   that URI, so `setConfiguration` keeps the IDs a session already uses; the
+ *   smallest ID no other URI uses, assigned audio first, then video. So one
+ *   URI gets one ID in both kinds, as Chrome does. More than 14 URIs without
+ *   `id` keep getting IDs above 14 as before.
+ *
+ * @see tests/issue/googleMeetInterop.test.ts "明示した extension ID は offer の extmap にそのまま出る"
+ * @see tests/issue/googleMeetInterop.test.ts "ID を明示しない同じ URI は audio と video で同じ ID になり、別の URI は別の ID になる"
+ * @see tests/issue/googleMeetInterop.test.ts "異なる URI が同じ ID を明示した構成と 1〜14 の整数でない ID は TypeError になり、config は変わらない ($name)"
+ * @see tests/issue/googleMeetInterop.test.ts "利用者が渡した extension オブジェクトの id は変更されない"
+ * @see tests/issue/googleMeetInterop.test.ts "接続後の setConfiguration は extension ID を変えず、RTP の extension は引き続き解釈される"
+ */
+function assignHeaderExtensionIds(
+  input: Partial<Record<"audio" | "video", RTCRtpHeaderExtensionParameters[]>>,
+  previous: PeerConfig["headerExtensions"],
+): PeerConfig["headerExtensions"] {
+  if (typeof input !== "object") {
+    throw createWebRtcTypeError("headerExtensions must be an object");
+  }
+  const result: PeerConfig["headerExtensions"] = {};
+  for (const kind of HEADER_EXTENSION_KINDS) {
+    const extensions = input[kind];
+    if (extensions == undefined) continue;
+    if (!Array.isArray(extensions)) {
+      throw createWebRtcTypeError(`headerExtensions.${kind} must be an array`);
+    }
+    result[kind] = extensions.map((extension) => {
+      if (typeof extension?.uri !== "string") {
+        throw createWebRtcTypeError(
+          `headerExtensions.${kind} entries must have a uri`,
+        );
+      }
+      return new RTCRtpHeaderExtensionParameters({ ...extension });
+    });
+  }
+
+  const hasId = (extension: RTCRtpHeaderExtensionParameters) =>
+    extension.id != undefined;
+
+  // ID -> the URI that uses it, from explicit IDs first.
+  const owners = new Map<number, { uri: string; kind: string }>();
+  // kind -> URI -> first explicit ID of that URI in the kind.
+  const explicitByKind = new Map<string, Map<string, number>>();
+  for (const kind of HEADER_EXTENSION_KINDS) {
+    const explicit = new Map<string, number>();
+    explicitByKind.set(kind, explicit);
+    for (const extension of result[kind] ?? []) {
+      if (!hasId(extension)) continue;
+      const { id, uri } = extension;
+      if (
+        !Number.isInteger(id) ||
+        id < 1 ||
+        id > MAX_ONE_BYTE_HEADER_EXTENSION_ID
+      ) {
+        throw createWebRtcTypeError(
+          `headerExtensions: id ${id} of "${uri}" (${kind}) must be an integer in 1-${MAX_ONE_BYTE_HEADER_EXTENSION_ID} (one-byte header, RFC 8285)`,
+        );
+      }
+      const owner = owners.get(id);
+      if (owner && owner.uri !== uri) {
+        throw createWebRtcTypeError(
+          `headerExtensions: id ${id} is used by both "${owner.uri}" (${owner.kind}) and "${uri}" (${kind})`,
+        );
+      }
+      owners.set(id, { uri, kind });
+      if (!explicit.has(uri)) explicit.set(uri, id);
+    }
+  }
+
+  const previousIds = new Map<string, number>();
+  for (const kind of HEADER_EXTENSION_KINDS) {
+    for (const extension of previous[kind] ?? []) {
+      if (hasId(extension) && !previousIds.has(extension.uri)) {
+        previousIds.set(extension.uri, extension.id);
+      }
+    }
+  }
+
+  // URI -> ID for the extensions without an explicit ID: the explicit ID of
+  // the same URI, then the previous ID (reserved before any new URI is
+  // numbered, so a new URI cannot take it), then the smallest free ID.
+  const pending: { kind: "audio" | "video"; uri: string }[] = [];
+  for (const kind of HEADER_EXTENSION_KINDS) {
+    for (const extension of result[kind] ?? []) {
+      if (!hasId(extension)) pending.push({ kind, uri: extension.uri });
+    }
+  }
+  const idOf = new Map<string, number>();
+  const explicitIdOf = (kind: "audio" | "video", uri: string) =>
+    explicitByKind.get(kind)!.get(uri) ??
+    explicitByKind.get(kind === "audio" ? "video" : "audio")!.get(uri);
+  const isFreeFor = (id: number, uri: string) => {
+    const owner = owners.get(id);
+    return owner === undefined || owner.uri === uri;
+  };
+  for (const { kind, uri } of pending) {
+    if (idOf.has(uri)) continue;
+    const explicitId = explicitIdOf(kind, uri);
+    if (explicitId !== undefined) continue;
+    const previousId = previousIds.get(uri);
+    if (previousId !== undefined && isFreeFor(previousId, uri)) {
+      idOf.set(uri, previousId);
+      owners.set(previousId, { uri, kind });
+    }
+  }
+  for (const { kind, uri } of pending) {
+    if (idOf.has(uri) || explicitIdOf(kind, uri) !== undefined) continue;
+    let id = 1;
+    while (!isFreeFor(id, uri)) id++;
+    idOf.set(uri, id);
+    owners.set(id, { uri, kind });
+  }
+  for (const kind of HEADER_EXTENSION_KINDS) {
+    for (const extension of result[kind] ?? []) {
+      if (hasId(extension)) continue;
+      extension.id =
+        explicitIdOf(kind, extension.uri) ?? idOf.get(extension.uri)!;
+    }
+  }
+  return result;
+}
+
 const CLEARABLE_TURN_KEYS = [
   "turnTransport",
   "turnTlsOptions",
@@ -1486,6 +1648,13 @@ export function mergePeerConfiguration(
     }
   }
 
+  if (normalizedConfig.headerExtensions != undefined) {
+    normalizedConfig.headerExtensions = assignHeaderExtensionIds(
+      normalizedConfig.headerExtensions,
+      config.headerExtensions,
+    );
+  }
+
   if (normalizedConfig.sctp !== undefined) {
     const requestedSctpMtu = normalizedConfig.sctp.mtu ?? DEFAULT_SCTP_MTU;
     validateSctpMtu(requestedSctpMtu);
@@ -1531,13 +1700,6 @@ export function mergePeerConfiguration(
   }
 
   assignDynamicPayloadTypes(config);
-
-  [
-    ...(config.headerExtensions.audio || []),
-    ...(config.headerExtensions.video || []),
-  ].forEach((v, i) => {
-    v.id = 1 + i;
-  });
 
   return normalizedConfig;
 }

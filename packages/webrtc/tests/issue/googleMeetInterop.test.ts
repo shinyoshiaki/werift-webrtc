@@ -1,0 +1,516 @@
+import { RTCPeerConnection } from "../../src";
+import { waitUntil } from "../utils";
+import {
+  MEET_AUDIO_SSRC,
+  MEET_VIDEO_RTX_SSRC,
+  MEET_VIDEO_SSRC,
+  meetExtmapIds,
+} from "./googleMeetInterop.fixture";
+import {
+  answerMeetShapedOffer,
+  connectAudioVideo,
+  connectRtxVideo,
+  ext,
+  extmapIds,
+  meetAnswererConfig,
+  negotiateMedia,
+  rtx,
+  rtxApts,
+  ssrcLayout,
+  URI,
+  vp8,
+  vp9,
+} from "./googleMeetInterop.helpers";
+
+/**
+ * react-x11-components PR #1472: joining Google Meet over werift failed with
+ * `DisconnectedError, EndCause = 16`. These tests pin werift's side of the
+ * four compatibility fixes of that PR: RTX on video, the header extension
+ * IDs, the description a page modifies, and (out of werift's scope) device
+ * enumeration.
+ */
+
+const offerExtmapIds = async (pc: RTCPeerConnection) => {
+  pc.addTransceiver("audio");
+  pc.addTransceiver("video");
+  return extmapIds((await pc.createOffer()).sdp);
+};
+
+describe("react-x11-components PR #1472: header extension IDs", () => {
+  test("明示した extension ID は offer の extmap にそのまま出る", async () => {
+    // Arrange: Meet が空き ID (2〜4 以外) に独自 extension を足せるよう、ID を Chrome と同じに固定する
+    const pc = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [
+          ext(URI.absSendTime, 2),
+          ext(URI.transportWideCC, 3),
+          ext(URI.sdesMid, 4),
+        ],
+        video: [
+          ext(URI.absSendTime, 2),
+          ext(URI.transportWideCC, 3),
+          ext(URI.sdesMid, 4),
+          ext(URI.toffset, 14),
+        ],
+      },
+    });
+
+    // Act: audio と video の offer を作る
+    const ids = await offerExtmapIds(pc);
+
+    // Assert: 明示した ID がどの m-line でも振り直されない
+    expect(ids).toEqual([
+      { [URI.absSendTime]: 2, [URI.transportWideCC]: 3, [URI.sdesMid]: 4 },
+      {
+        [URI.absSendTime]: 2,
+        [URI.transportWideCC]: 3,
+        [URI.sdesMid]: 4,
+        [URI.toffset]: 14,
+      },
+    ]);
+    await pc.close();
+  });
+
+  test("ID を明示しない同じ URI は audio と video で同じ ID になり、別の URI は別の ID になる", async () => {
+    // Arrange: ID を書かない構成と、片方の kind だけ ID を明示した構成
+    const unnumbered = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [
+          ext(URI.audioLevelIndication),
+          ext(URI.absSendTime),
+          ext(URI.transportWideCC),
+        ],
+        video: [
+          ext(URI.absSendTime),
+          ext(URI.transportWideCC),
+          ext(URI.sdesMid),
+          ext(URI.videoOrientation),
+        ],
+      },
+    });
+    const partlyNumbered = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [ext(URI.absSendTime, 7), ext(URI.audioLevelIndication)],
+        video: [ext(URI.absSendTime), ext(URI.transportWideCC)],
+      },
+    });
+
+    // Act: それぞれの offer を作る
+    const unnumberedIds = await offerExtmapIds(unnumbered);
+    const partlyNumberedIds = await offerExtmapIds(partlyNumbered);
+
+    // Assert: BUNDLE 内で 1 URI = 1 ID (Chrome と同じ)。新しい URI は空いている最小の ID を audio → video の順に使う
+    expect(unnumberedIds).toEqual([
+      {
+        [URI.audioLevelIndication]: 1,
+        [URI.absSendTime]: 2,
+        [URI.transportWideCC]: 3,
+      },
+      {
+        [URI.absSendTime]: 2,
+        [URI.transportWideCC]: 3,
+        [URI.sdesMid]: 4,
+        [URI.videoOrientation]: 5,
+      },
+    ]);
+    // Assert: 未指定の側は同じ URI の明示 ID を使い、他の URI は明示 ID を避ける
+    expect(partlyNumberedIds).toEqual([
+      { [URI.absSendTime]: 7, [URI.audioLevelIndication]: 1 },
+      { [URI.absSendTime]: 7, [URI.transportWideCC]: 2 },
+    ]);
+    await Promise.all([unnumbered.close(), partlyNumbered.close()]);
+  });
+
+  const rejected = [
+    {
+      name: "同じ kind の別 URI に同じ ID",
+      audio: [ext(URI.absSendTime, 2), ext(URI.transportWideCC, 2)],
+      video: [],
+      message: `id 2 is used by both "${URI.absSendTime}" (audio) and "${URI.transportWideCC}" (audio)`,
+    },
+    {
+      name: "audio と video の別 URI に同じ ID",
+      audio: [ext(URI.audioLevelIndication, 5)],
+      video: [ext(URI.videoOrientation, 5)],
+      message: `id 5 is used by both "${URI.audioLevelIndication}" (audio) and "${URI.videoOrientation}" (video)`,
+    },
+    ...[0, 15, 1.5].map((id) => ({
+      name: `ID ${id}`,
+      audio: [],
+      video: [ext(URI.sdesMid, id)],
+      message: `id ${id} of "${URI.sdesMid}" (video) must be an integer in 1-14`,
+    })),
+  ];
+
+  test.each(rejected)(
+    "異なる URI が同じ ID を明示した構成と 1〜14 の整数でない ID は TypeError になり、config は変わらない ($name)",
+    async ({ audio, video, message }) => {
+      // Arrange: 正しい構成で作った接続と、その offer の extmap
+      const pc = new RTCPeerConnection({
+        headerExtensions: { video: [ext(URI.absSendTime)] },
+      });
+      pc.addTransceiver("video");
+      const before = pc.getConfiguration().headerExtensions;
+      const offerBefore = extmapIds((await pc.createOffer()).sdp);
+
+      // Act & Assert: コンストラクタと setConfiguration の両方が TypeError で拒否する
+      expect(
+        () => new RTCPeerConnection({ headerExtensions: { audio, video } }),
+      ).toThrow(TypeError);
+      expect(() =>
+        pc.setConfiguration({ headerExtensions: { audio, video } }),
+      ).toThrow(message);
+
+      // Assert: 拒否した後も config と次の offer の extmap は変わらない
+      expect(pc.getConfiguration().headerExtensions).toEqual(before);
+      expect(extmapIds((await pc.createOffer()).sdp)).toEqual(offerBefore);
+      await pc.close();
+    },
+  );
+
+  test("同じ URI を両方の kind に同じ ID、または kind ごとに別の ID で明示した構成は受け入れる", async () => {
+    // Arrange: Chrome の SDP から写した構成と、kind ごとに ID を変えた構成
+    const copied = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [ext(URI.absSendTime, 2)],
+        video: [ext(URI.absSendTime, 2)],
+      },
+    });
+    const perKind = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [ext(URI.absSendTime, 2)],
+        video: [ext(URI.absSendTime, 9), ext(URI.transportWideCC)],
+      },
+    });
+
+    // Act: offer を作る
+    const copiedIds = await offerExtmapIds(copied);
+    const perKindIds = await offerExtmapIds(perKind);
+
+    // Assert: どちらも例外にならず、指定どおりの ID が出る
+    expect(copiedIds).toEqual([
+      { [URI.absSendTime]: 2 },
+      { [URI.absSendTime]: 2 },
+    ]);
+    expect(perKindIds).toEqual([
+      { [URI.absSendTime]: 2 },
+      { [URI.absSendTime]: 9, [URI.transportWideCC]: 1 },
+    ]);
+    await Promise.all([copied.close(), perKind.close()]);
+  });
+
+  test("利用者が渡した extension オブジェクトの id は変更されない", async () => {
+    // Arrange: ID を書かない extension オブジェクト
+    const audio = [ext(URI.absSendTime), ext(URI.transportWideCC)];
+    const video = [ext(URI.absSendTime, 3)];
+
+    // Act: コンストラクタと setConfiguration に渡す
+    const pc = new RTCPeerConnection({ headerExtensions: { audio, video } });
+    pc.setConfiguration({ headerExtensions: { audio, video } });
+
+    // Assert: 渡したオブジェクトは元のまま、config には採番した複製が入る
+    expect(audio.map((e) => e.id)).toEqual([undefined, undefined]);
+    expect(video.map((e) => e.id)).toEqual([3]);
+    const { headerExtensions } = pc.getConfiguration();
+    expect(headerExtensions.audio!.map((e) => e.id)).toEqual([3, 1]);
+    expect(headerExtensions.audio![0]).not.toBe(audio[0]);
+    await pc.close();
+  });
+
+  test("接続後の setConfiguration は extension ID を変えず、RTP の extension は引き続き解釈される", async () => {
+    // Arrange: ID を明示しない pc1 と、別の順序・別の集合を持つ pc2 (非対称) をつなぐ
+    const pc1Extensions = () => ({
+      audio: [ext(URI.absSendTime), ext(URI.transportWideCC), ext(URI.sdesMid)],
+      video: [ext(URI.absSendTime), ext(URI.transportWideCC), ext(URI.sdesMid)],
+    });
+    const { pc1, pc2, transceivers, exchange } = await connectAudioVideo(
+      { headerExtensions: pc1Extensions() },
+      {
+        headerExtensions: {
+          audio: [ext(URI.sdesMid), ext(URI.transportWideCC)],
+          video: [ext(URI.sdesMid, 12), ext(URI.absSendTime)],
+        },
+      },
+    );
+    const offered = extmapIds(pc1.localDescription!.sdp);
+    const negotiated = () =>
+      Object.values(transceivers).map((t) =>
+        t.headerExtensions.map(({ id, uri }) => ({ id, uri })),
+      );
+    const negotiatedBefore = negotiated();
+
+    // Act: headerExtensions を含まない / 同じ構成を返す / ID のない同じ URI を逆順で渡す setConfiguration の後に再交渉する
+    pc1.setConfiguration({});
+    pc1.setConfiguration(pc1.getConfiguration());
+    const reversed = pc1Extensions();
+    pc1.setConfiguration({
+      headerExtensions: {
+        audio: reversed.audio.reverse(),
+        video: reversed.video.reverse(),
+      },
+    });
+    await negotiateMedia(pc1, pc2);
+    const packets = await exchange();
+
+    // Assert: re-offer の extmap と transceiver の ID は変わらない
+    expect(offered).toEqual([
+      { [URI.absSendTime]: 1, [URI.transportWideCC]: 2, [URI.sdesMid]: 3 },
+      { [URI.absSendTime]: 1, [URI.transportWideCC]: 2, [URI.sdesMid]: 3 },
+    ]);
+    // (re-offer は交渉済みの extension だけを、最初の offer と同じ ID で出す)
+    expect(extmapIds(pc1.localDescription!.sdp)).toEqual(
+      negotiatedBefore.map((extensions) =>
+        Object.fromEntries(extensions.map(({ id, uri }) => [uri, id])),
+      ),
+    );
+    expect(negotiated()).toEqual(negotiatedBefore);
+    expect(negotiatedBefore).toEqual([
+      [
+        { id: 2, uri: URI.transportWideCC },
+        { id: 3, uri: URI.sdesMid },
+      ],
+      [
+        { id: 1, uri: URI.absSendTime },
+        { id: 3, uri: URI.sdesMid },
+      ],
+    ]);
+    // Assert: pc2 は answer で交渉した extension を URI どおりに解釈する
+    const audio = packets.find((p) => p.kind === "audio")!;
+    const video = packets.find((p) => p.kind === "video")!;
+    expect(audio.extensions?.[URI.sdesMid]).toBe(transceivers.audio.mid);
+    expect(typeof audio.extensions?.[URI.transportWideCC]).toBe("number");
+    expect(video.extensions?.[URI.sdesMid]).toBe(transceivers.video.mid);
+    expect(video.extensions?.[URI.absSendTime]).toBeDefined();
+    expect(audio.extensions?.unknown).toBeUndefined();
+    expect(video.extensions?.unknown).toBeUndefined();
+    await Promise.all([pc1.close(), pc2.close()]);
+  });
+
+  test("旧規則 (audio → video の通し番号) の ID を明示すると、以前と同じ extmap ID が出る", async () => {
+    // Arrange: 修正前の werift が ID なしの同じ構成に振った番号 (audio 1〜3, video 4〜6) を明示する
+    const pc = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [
+          ext(URI.audioLevelIndication, 1),
+          ext(URI.absSendTime, 2),
+          ext(URI.transportWideCC, 3),
+        ],
+        video: [
+          ext(URI.absSendTime, 4),
+          ext(URI.transportWideCC, 5),
+          ext(URI.sdesMid, 6),
+        ],
+      },
+    });
+
+    // Act: offer を作る
+    const ids = await offerExtmapIds(pc);
+
+    // Assert: 修正前の出力と同じ ID になる (移行方法)
+    expect(ids).toEqual([
+      {
+        [URI.audioLevelIndication]: 1,
+        [URI.absSendTime]: 2,
+        [URI.transportWideCC]: 3,
+      },
+      { [URI.absSendTime]: 4, [URI.transportWideCC]: 5, [URI.sdesMid]: 6 },
+    ]);
+    await pc.close();
+  });
+});
+
+describe("react-x11-components PR #1472: Meet-shaped offer", () => {
+  test("Meet 形状の offer への answer は offer の extmap ID と RTX の apt を引き継ぐ", async () => {
+    // Arrange: ID も PT も明示しない構成と、offer と衝突する ID を明示した構成 (非対称)
+    const explicit = meetAnswererConfig();
+    explicit.headerExtensions!.video = [
+      ext(URI.absSendTime, 5),
+      ext(URI.transportWideCC, 6),
+      ext(URI.videoOrientation, 7),
+    ];
+
+    // Act: Meet 形状の offer に answer する
+    const plain = await answerMeetShapedOffer();
+    const numbered = await answerMeetShapedOffer(explicit);
+
+    // Assert: answer は URI ごとに offer の ID を使い、構成にない toffset は返さない
+    const { [URI.toffset]: _toffset, ...videoWithoutToffset } =
+      meetExtmapIds.video;
+    expect(extmapIds(plain.answer)).toEqual([
+      meetExtmapIds.audio,
+      videoWithoutToffset,
+    ]);
+    expect(extmapIds(numbered.answer)[1]).toEqual({
+      [URI.absSendTime]: 2,
+      [URI.transportWideCC]: 3,
+      [URI.videoOrientation]: 13,
+    });
+    // Assert: RTX は offer の PT と apt (97→96, 99→98) のまま
+    for (const { answer } of [plain, numbered]) {
+      expect(rtxApts(answer)[1]).toEqual({ 97: 96, 99: 98 });
+    }
+    await Promise.all([plain.pc.close(), numbered.pc.close()]);
+  });
+
+  test("Meet 形状の offer の RTP は extension を URI どおりに解釈し、RTX は apt で元の SSRC / seq に戻る", async () => {
+    // Arrange: Meet 形状の offer に answer した werift
+    const { pc, received, inject } = await answerMeetShapedOffer();
+    const twcc = (seq: number) => Buffer.from([seq >> 8, seq & 0xff]);
+    const rtxPayload = (osn: number) =>
+      Buffer.concat([Buffer.from([osn >> 8, osn & 0xff]), Buffer.from("vp")]);
+
+    // Act: browser が offer の ID で付けた extension つきの audio / video と、RTX (97 と 99) を流す
+    inject({
+      ssrc: MEET_AUDIO_SSRC,
+      payloadType: 111,
+      sequenceNumber: 10,
+      extensions: [
+        { id: 1, payload: Buffer.from([0x80 | 30]) },
+        { id: 3, payload: twcc(500) },
+      ],
+    });
+    inject({
+      ssrc: MEET_VIDEO_SSRC,
+      payloadType: 96,
+      sequenceNumber: 20,
+      extensions: [
+        { id: 2, payload: Buffer.from([0, 0, 1]) },
+        { id: 3, payload: twcc(501) },
+        { id: 4, payload: Buffer.from("1") },
+      ],
+    });
+    inject({
+      ssrc: MEET_VIDEO_RTX_SSRC,
+      payloadType: 97,
+      sequenceNumber: 700,
+      payload: rtxPayload(19),
+    });
+    inject({
+      ssrc: MEET_VIDEO_RTX_SSRC,
+      payloadType: 99,
+      sequenceNumber: 701,
+      payload: rtxPayload(18),
+    });
+
+    // Assert: extension は URI ごとに正しく解釈される (ID の衝突がない)
+    const audio = received.find((r) => r.kind === "audio")!;
+    expect(audio.extensions?.[URI.audioLevelIndication]).toEqual({
+      v: true,
+      level: 30,
+    });
+    expect(audio.extensions?.[URI.transportWideCC]).toBe(500);
+    const [video, ...repaired] = received.filter((r) => r.kind === "video");
+    expect(video.extensions?.[URI.transportWideCC]).toBe(501);
+    expect(video.extensions?.[URI.sdesMid]).toBe("1");
+    expect(video.extensions?.[URI.absSendTime]).toBeDefined();
+    // Assert: RTX は apt の PT、FID group の media SSRC、元の seq に戻る
+    expect(
+      repaired.map(({ header, info }) => ({
+        ssrc: header.ssrc,
+        payloadType: header.payloadType,
+        sequenceNumber: header.sequenceNumber,
+        type: info?.type,
+      })),
+    ).toEqual([
+      {
+        ssrc: MEET_VIDEO_SSRC,
+        payloadType: 96,
+        sequenceNumber: 19,
+        type: "retransmission",
+      },
+      {
+        ssrc: MEET_VIDEO_SSRC,
+        payloadType: 98,
+        sequenceNumber: 18,
+        type: "retransmission",
+      },
+    ]);
+    await pc.close();
+  });
+});
+
+describe("react-x11-components PR #1472: RTX on video", () => {
+  test("明示した RTX の PT と apt が offer / answer に残り、NACK された パケットは FID group の RTX SSRC で再送される", async () => {
+    // Arrange: pc1 は下流と同じく RTX 97 (apt=96) / 99 (apt=98) を明示し、pc2 は PT なしで VP8 + RTX だけ (非対称)
+    const { pc1, pc2, sender, offer, answer, wire, delivered, lose, send } =
+      await connectRtxVideo(
+        { codecs: { video: [vp8(96), rtx(97, 96), vp9(98), rtx(99, 98)] } },
+        { codecs: { video: [vp8(), rtx()] } },
+      );
+
+    // Assert: offer / answer の RTX PT と apt
+    expect(rtxApts(offer)).toEqual([{ 97: 96, 99: 98 }]);
+    expect(rtxApts(answer)).toEqual([{ 97: 96 }]);
+    // Assert: offer に FID group があり、両方の SSRC に a=ssrc 行がある
+    const [layout] = ssrcLayout(offer);
+    expect(layout.fid).toEqual([[sender.ssrc, sender.rtxSsrc]]);
+    expect([...layout.ssrcs].sort()).toEqual(
+      [sender.ssrc, sender.rtxSsrc].sort(),
+    );
+
+    // Act: 3 番目のパケットを経路上で失い、後続を送って pc2 に NACK させる
+    lose(2);
+    await waitUntil(() => {
+      send(1);
+      return delivered.some(
+        (d) => d.index === 2 && d.info?.type === "retransmission",
+      );
+    }, "the lost packet was not retransmitted");
+
+    // Assert: 再送は RTX の PT 97 と RTX SSRC で届き、受信側で元の SSRC / seq に戻る
+    expect(
+      wire.some((h) => h.ssrc === sender.rtxSsrc && h.payloadType === 97),
+    ).toBe(true);
+    const seqOf = (index: number) =>
+      delivered.find((d) => d.index === index)!.header.sequenceNumber;
+    const repaired = delivered.find((d) => d.index === 2)!;
+    expect(repaired.header.ssrc).toBe(sender.ssrc);
+    expect(repaired.header.payloadType).toBe(96);
+    expect(repaired.header.sequenceNumber).toBe((seqOf(1) + 1) & 0xffff);
+    await Promise.all([pc1.close(), pc2.close()]);
+  });
+});
+
+describe("react-x11-components PR #1472: a description the page modified", () => {
+  const munge = (sdp: string, kind: string, lines: string[]) =>
+    sdp.replace(
+      new RegExp(
+        `(m=${kind} [^\\r]*\\r\\n(?:(?!m=)[^\\r]*\\r\\n)*?a=mid:[^\\r]*\\r\\n)`,
+      ),
+      `$1${lines.map((line) => `${line}\r\n`).join("")}`,
+    );
+
+  test.each([
+    {
+      change: "header extension",
+      lines: [`a=extmap:9 ${URI.videoOrientation}`],
+    },
+    {
+      change: "simulcast layer",
+      lines: ["a=rid:h send", "a=rid:l send", "a=simulcast:send h;l"],
+    },
+  ])(
+    "作成した offer に $change を足した setLocalDescription は InvalidModificationError になる",
+    async ({ lines }) => {
+      // Arrange: werift が作った video offer
+      const pc = new RTCPeerConnection({
+        headerExtensions: { video: [ext(URI.absSendTime)] },
+      });
+      pc.addTransceiver("video");
+      const offer = await pc.createOffer();
+      const modified = munge(offer.sdp, "video", lines);
+      expect(modified).not.toBe(offer.sdp);
+
+      // Act & Assert: Meet のように書き換えた offer は拒否される (Chrome とは違い、足す変更は適用できない)
+      await expect(
+        pc.setLocalDescription({ type: "offer", sdp: modified }),
+      ).rejects.toMatchObject({ name: "InvalidModificationError" });
+
+      // Assert: 状態は変わらず、作ったままの offer は適用できる
+      expect(pc.signalingState).toBe("stable");
+      await pc.setLocalDescription(offer);
+      expect(pc.signalingState).toBe("have-local-offer");
+      await pc.close();
+    },
+  );
+});

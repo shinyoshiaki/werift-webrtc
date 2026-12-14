@@ -58,6 +58,10 @@ import {
 } from "./handler/mediachannel/addTrack";
 import { codecRtpHandlers } from "./handler/mediachannel/codecRtp";
 import {
+  mediachannel_header_extension_answer,
+  mediachannel_header_extension_offer,
+} from "./handler/mediachannel/headerExtension";
+import {
   mediachannel_oneway_answer,
   mediachannel_oneway_offer,
 } from "./handler/mediachannel/oneway";
@@ -192,6 +196,10 @@ function attachWebSocketServer() {
       mediachannel_simulcast_rtx_answer:
         new mediachannel_simulcast_rtx_answer(),
       mediachannel_oneway_answer: new mediachannel_oneway_answer(),
+      mediachannel_header_extension_offer:
+        new mediachannel_header_extension_offer(),
+      mediachannel_header_extension_answer:
+        new mediachannel_header_extension_answer(),
       mediachannel_oneway_offer: new mediachannel_oneway_offer(),
       mediachannel_addTrack_answer: new mediachannel_addTrack_answer(),
       mediachannel_addTrack_offer: new mediachannel_addTrack_offer(),
