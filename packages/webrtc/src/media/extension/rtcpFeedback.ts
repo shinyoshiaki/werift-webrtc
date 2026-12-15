@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import type { RTCPFB } from "../parameters";
 
 export const useFIR = (): RTCPFB => ({ type: "ccm", parameter: "fir" });
