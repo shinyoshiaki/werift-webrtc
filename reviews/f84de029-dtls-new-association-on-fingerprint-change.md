@@ -2,132 +2,162 @@
 ide:
   viewer: review-document
   version: 1
-  title: "fingerprint と ICE 資格情報が同時に変わったら新しい DTLS association を張る（#927）"
+  title: "別の相手へ handover すると、同じ RTCDtlsTransport の上で DTLS 接続を張り直す（#927）"
   dock: right
-  baseCommit: "119a21ce9c982f8ea95a1af127eac844e04bfc34"
+  baseCommit: "db8757db3448e125d0b90143be71c50c25e72c07"
 ---
-# fingerprint と ICE 資格情報が同時に変わったら、同じ RTCDtlsTransport で新しい DTLS association を張る
+# 別の相手へ handover すると、同じ RTCDtlsTransport の上で DTLS 接続を張り直す
 
-別ピアへ handover するとき、新ピアの answer（または offer）は証明書の fingerprint と ICE の ufrag/pwd の両方を変えて届きます。これまでの werift は ICE だけを新ピアに切り替え、`InvalidModificationError`（"Changing the fingerprint of a connected DTLS association is unsupported"）で DTLS と SCTP を切り替えられませんでした（#927）。
+接続中の werift に、**別の証明書と別の ICE 資格情報（ufrag / pwd）を持つ相手**の answer（または offer）を渡すと、これまでは `InvalidModificationError` で拒否され、DataChannel も音声も新しい相手につながりませんでした（#927）。
+今回の変更で、fingerprint と remote ICE 資格情報が**両方とも**変わったときだけ、その transport の DTLS 接続（association）を新しく張り直すようになりました。`RTCDtlsTransport` オブジェクトはそのまま残り、古い相手とのデータは新しい相手に渡りません。
 
-この変更では、BUNDLE の transport ごとに「association を保つ / 新しく張る / 拒否する」を判定します。fingerprint と remote ICE 資格情報がともに変わったときだけ、最終 answer の commit で同じ `RTCDtlsTransport` の中身を差し替えます。RFC 8842 §3.1 の「fingerprint が変われば新 association」に沿った動作です。WPT `handover-datachannel.html` の 1 subtest が PASS になり、baseline に追加されました。
+用語:
+- **fingerprint**: SDP の `a=fingerprint`。相手の証明書のハッシュで、DTLS ハンドシェイクで相手を認証するときに照合する値です。
+- **DTLS association**: 1 本の DTLS セッション（鍵・認証済みの相手・SCTP の土台）。RFC 8842 §3.1 は「fingerprint が変わったら新しい association を張る」と定めています。
+- **handover**: 通話を保ったまま、相手を `old` から `b` へ差し替える操作です（WPT `handover-datachannel.html` が扱う手順）。
 
-## 修正前と修正後で、同じ handover がどう変わるか
+## 例: a が old から b へ乗り換える
 
-同じ入力（接続済みの offerPc が、別の証明書と ufrag を持つ PC2 の answer を受ける）で追います。
+`a` は `old` と音声 + DataChannel で接続済みです。`a` が ICE restart 付きの offer を作り、それに**別の PC `b`** が answer を返します。`b` の answer には `b` の証明書の fingerprint と `b` の ufrag が入っています。この answer を `a.setRemoteDescription()` に渡したところから、修正前と修正後を比べます。
 
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;font-family:sans-serif;font-size:13px">
-<div style="border:1px solid #c0392b;border-radius:8px;padding:10px">
-<b style="color:#c0392b">修正前</b>
-<ol style="margin:6px 0 0 18px;padding:0;line-height:1.7">
-<li>setRemoteDescription(answer2)</li>
-<li>descriptionValidation: 接続済み transport で fingerprint 不一致を一律拒否</li>
-<li style="color:#c0392b"><b>InvalidModificationError</b>（signalingState は have-local-offer のまま）</li>
-<li style="color:#c0392b">PC2 の candidate は ufrag 不一致で拒否される</li>
-<li style="color:#c0392b"><b>DataChannel は開かない</b></li>
-</ol>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-family:var(--review-font)">
+<svg viewBox="0 0 340 470" width="100%" role="img" aria-label="修正前: 検証で拒否され old のまま">
+<text x="170" y="18" text-anchor="middle" font-size="15" font-weight="bold" fill="var(--review-danger)">修正前</text>
+<g fill="none" stroke-width="1.5">
+<rect x="20" y="30" width="300" height="44" rx="6" stroke="var(--review-border)"/>
+<rect x="20" y="96" width="300" height="56" rx="6" stroke="var(--review-danger)" stroke-width="2.5"/>
+<rect x="20" y="174" width="300" height="44" rx="6" stroke="var(--review-danger)" stroke-width="2.5"/>
+<rect x="20" y="240" width="300" height="56" rx="6" stroke="var(--review-border)" stroke-dasharray="4 3"/>
+<rect x="20" y="318" width="300" height="56" rx="6" stroke="var(--review-danger)"/>
+<rect x="20" y="396" width="300" height="56" rx="6" stroke="var(--review-danger)"/>
+</g>
+<g stroke="var(--review-muted)"><line x1="170" y1="74" x2="170" y2="96"/><line x1="170" y1="152" x2="170" y2="174"/></g>
+<g font-size="12" text-anchor="middle" fill="var(--review-fg)">
+<text x="170" y="50">a.setRemoteDescription(answer of b)</text><text x="170" y="66" fill="var(--review-muted)">fingerprint も ufrag も b のもの</text>
+<text x="170" y="116">DescriptionValidation</text><text x="170" y="132" fill="var(--review-danger)">接続中の transport で fingerprint が違う</text><text x="170" y="146" fill="var(--review-danger)">→ ICE を見ずに一律で拒否</text>
+<text x="170" y="201" fill="var(--review-danger)" font-weight="bold">throw InvalidModificationError</text>
+<text x="170" y="262" fill="var(--review-muted)">ICE・DTLS・SCTP は何も変わらない</text><text x="170" y="280" fill="var(--review-muted)">signalingState は have-local-offer のまま</text>
+<text x="170" y="340" fill="var(--review-danger)">b の candidate は ufrag が合わず</text><text x="170" y="358" fill="var(--review-danger)">ICE も b につながらない</text>
+<text x="170" y="418" fill="var(--review-danger)">a と b の DataChannel は開かない</text><text x="170" y="436" fill="var(--review-danger)">old の DataChannel も閉じない</text>
+</g>
+</svg>
+<svg viewBox="0 0 340 470" width="100%" role="img" aria-label="修正後: newAssociation と判定し、commit で張り直す">
+<text x="170" y="18" text-anchor="middle" font-size="15" font-weight="bold" fill="var(--review-success)">修正後</text>
+<g fill="none" stroke-width="1.5">
+<rect x="20" y="30" width="300" height="44" rx="6" stroke="var(--review-border)"/>
+<rect x="20" y="96" width="300" height="56" rx="6" stroke="var(--review-success)" stroke-width="2.5"/>
+<rect x="20" y="174" width="300" height="44" rx="6" stroke="var(--review-accent)" stroke-width="2"/>
+<rect x="20" y="240" width="300" height="56" rx="6" stroke="var(--review-accent)" stroke-width="2"/>
+<rect x="20" y="318" width="300" height="56" rx="6" stroke="var(--review-accent)" stroke-width="2"/>
+<rect x="20" y="396" width="300" height="56" rx="6" stroke="var(--review-success)" stroke-width="2.5"/>
+</g>
+<g stroke="var(--review-muted)"><line x1="170" y1="74" x2="170" y2="96"/><line x1="170" y1="152" x2="170" y2="174"/><line x1="170" y1="218" x2="170" y2="240"/><line x1="170" y1="296" x2="170" y2="318"/><line x1="170" y1="374" x2="170" y2="396"/></g>
+<g font-size="12" text-anchor="middle" fill="var(--review-fg)">
+<text x="170" y="50">a.setRemoteDescription(answer of b)</text><text x="170" y="66" fill="var(--review-muted)">fingerprint も ufrag も b のもの</text>
+<text x="170" y="116">DescriptionValidation.planDtlsAssociations</text><text x="170" y="132" fill="var(--review-success)">fingerprint と ICE が両方変わった</text><text x="170" y="146" fill="var(--review-success)">→ newAssociation（transport ごとに 1 回だけ判定）</text>
+<text x="170" y="194">commit: pinAssociationPath()</text><text x="170" y="210" fill="var(--review-muted)">old への経路を固定してから ICE を b の世代へ</text>
+<text x="170" y="260">retireAssociationPath() → SCTP ABORT</text><text x="170" y="276" fill="var(--review-muted)">old の受信を止め、ABORT は旧 sctp-port で old へ</text><text x="170" y="290" fill="var(--review-muted)">old / a の DataChannel は close</text>
+<text x="170" y="338">beginNewAssociation(b の fingerprint)</text><text x="170" y="354" fill="var(--review-muted)">old へ close_notify、鍵と認証を捨てる</text><text x="170" y="368" fill="var(--review-muted)">state: connected → connecting</text>
+<text x="170" y="418" fill="var(--review-success)">applyDeferredRemoteSctp() → b と handshake</text><text x="170" y="436" fill="var(--review-success)">connected、新しい DataChannel が開く</text>
+</g>
+</svg>
 </div>
-<div style="border:1px solid #1e8449;border-radius:8px;padding:10px">
-<b style="color:#1e8449">修正後</b>
-<ol style="margin:6px 0 0 18px;padding:0;line-height:1.7">
-<li>setRemoteDescription(answer2)</li>
-<li>planDtlsAssociation: fingerprint 変更 + ICE 資格情報変更 = <b style="color:#1e8449">newAssociation</b></li>
-<li>commit: SCTP ABORT と close_notify を旧ピアへ → beginNewAssociation()</li>
-<li>state は connecting → start() で新 handshake（新 fingerprint で検証）</li>
-<li style="color:#1e8449"><b>connected → 新 SCTP → DataChannel が open</b></li>
-</ol>
-</div>
+<div style="font-family:var(--review-font);font-size:12px;color:var(--review-muted);margin-top:4px">
+<span style="color:var(--review-danger)">■</span> 問題の箇所　<span style="color:var(--review-success)">■</span> 修正で結果が変わる箇所　<span style="color:var(--review-accent)">■</span> 新しく増えた commit 内の手順　<span style="color:var(--review-border)">■</span> 変わらない部分<br>
+2 段目の検証で分かれます。修正前は ICE 資格情報を見ずに拒否していました。修正後は ICE も変わっていれば別の相手とみなし、commit で順番に張り直します。
 </div>
 
-*図: どちらも「接続済みの PC に別ピアの answer が届く」ところから始まります。分岐点は 2 番目の手順の判定です。*
+修正前に拒否していたのは、検証の「接続中に fingerprint が変わった」という条件です。この条件は ICE 資格情報を見ていませんでした。そのため、同じ相手が改ざんされた fingerprint を送ってきた場合と、別の相手へ乗り換えた場合を区別できませんでした。
+修正後は、transport ごとに 3 つの判定（`reuse` = 今の接続を使う / `newAssociation` = 張り直す / `reject` = 拒否する）のどれかを返す関数で決めます。張り直すのは ICE も同時に変わったときだけです。
 
-要点は次のとおりです。
+- 判定の本体: [packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:53](review-file:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:53)。fingerprint と ICE が両方変わったら `newAssociation` を返すのは [dtlsAssociationPlan.ts:105](review-file:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:105) です。
+- 検証で各 m-line を判定し、張り直す transport の集合を返す処理: [packages/webrtc/src/negotiation/descriptionValidation.ts:186](review-file:packages/webrtc/src/negotiation/descriptionValidation.ts:186)。差分は [descriptionValidation.ts](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:186) で見られます。
+- 検証の結果をそのまま staging に渡す箇所（判定は 1 回だけで、検証と適用で結論が食い違わない）: [packages/webrtc/src/peerConnection.ts:2348](review-file:packages/webrtc/src/peerConnection.ts:2348) と [peerConnection.ts:2430](review-file:packages/webrtc/src/peerConnection.ts:2430)
 
-- 判定は m-line ごとではなく、transport が今使っている remote DTLS パラメータとの比較です。fingerprint は algorithm を小文字、値を大文字に正規化した集合で比べます。
-- 変更を適用するのは最終 answer の commit だけです。rollback や置き換え offer では何も変わりません。
+## 張り直しの順序と理由
 
-## 主要変更
+commit 内の各手順は、**古い相手宛ての後始末を古い経路で送り終えてから、新しい相手に切り替える**ための順番です。
 
-### 判定: `reuse` / `newAssociation` / `reject`
+```mermaid
+sequenceDiagram
+  participant old
+  participant a
+  participant b
+  Note over a: setRemoteDescription(answer of b) の commit
+  a->>a: pinAssociationPath()（ICE の selected pair を記録）
+  a->>a: ICE の remote 資格情報を b のものへ
+  a->>a: retireAssociationPath()（old から受信しない）
+  a->>old: SCTP ABORT（旧 sctp-port）
+  a->>old: DTLS close_notify（beginNewAssociation）
+  a->>a: state = connecting、鍵と認証済み証明書を破棄
+  a->>a: applyDeferredRemoteSctp()（b の sctp-port を適用）
+  a->>b: DTLS handshake（b の fingerprint で検証）
+  b-->>a: connected → SCTP 開始 → DataChannel open
+```
 
-[packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:53](review-file:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:53) が新規のヘルパです（[差分](review-diff:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts)）。
+1. **ICE を切り替える前に経路を固定する**（`pinAssociationPath`）。ICE の世代が変わると selected pair が消えます。そうなると、old 宛ての ABORT や close_notify を送る経路がなくなります。[packages/webrtc/src/transport/dtls.ts:546](review-file:packages/webrtc/src/transport/dtls.ts:546)
+2. **old からの受信を止めてから SCTP を終わらせる**（`retireAssociationPath` → `resetForNewDtlsAssociation`）。ABORT は old が知っている旧 `sctp-port` で送ります。b の新しい `sctp-port` は commit の最後まで保留するので、ABORT が新しい port で送られることはありません。[packages/webrtc/src/negotiation/remoteMediaApplication.ts:561](review-file:packages/webrtc/src/negotiation/remoteMediaApplication.ts:561)、[packages/webrtc/src/sctpManager.ts:453](review-file:packages/webrtc/src/sctpManager.ts:453)、保留の仕組みは [packages/webrtc/src/sctpManager.ts:488](review-file:packages/webrtc/src/sctpManager.ts:488)
+3. **SCTP の停止が失敗しても張り直す**。`try { reset } finally { beginNewAssociation }` という形にしています。古い SCTP の停止に失敗した場合は、古い DataChannel を閉じてから新しい association を結び付けます。[packages/webrtc/src/transport/sctp.ts:297](review-file:packages/webrtc/src/transport/sctp.ts:297)
+4. **古い DTLS を捨てる**（`beginNewAssociation`）。進行中のハンドシェイクを無効にし、old に close_notify を送ってからソケットを閉じます。SRTP 鍵と、認証前に溜めていた受信レコードも破棄します。古いハンドシェイクの続きが新しい接続を connected にすることはありません。[packages/webrtc/src/transport/dtls.ts:588](review-file:packages/webrtc/src/transport/dtls.ts:588)
+5. **最後に b の SCTP パラメータを適用する**（`applyDeferredRemoteSctp`）。適用に失敗した場合は、保留していた値を捨てます（`discardDeferredRemoteSctp`）。次の description に古い保留が混ざることはありません。[packages/webrtc/src/peerConnection.ts:2467](review-file:packages/webrtc/src/peerConnection.ts:2467)、[peerConnection.ts:2529](review-file:packages/webrtc/src/peerConnection.ts:2529)
 
-| fingerprint 集合 | remote ICE 資格情報 | 判定 |
+切り替えた後は、old がまだ古い selected pair に送ってくる RTP / RTCP を、新しい association に渡しません。初回接続のときだけ古い pair からの受信を許すため、条件を `associationNumber === 0` にしています（[packages/webrtc/src/transport/dtls.ts:1087](review-file:packages/webrtc/src/transport/dtls.ts:1087)）。SPED（ICE の binding に DTLS を載せる方式）でも、古いセッションを止めてから新しい SPED ハンドシェイクを始めます（[packages/webrtc/src/transport/dtls.ts:1127](review-file:packages/webrtc/src/transport/dtls.ts:1127)）。
+
+## どんな description を張り直し、どれを拒否するか
+
+| 届いた description | 判定 | 理由 |
 | --- | --- | --- |
-| 同じ | 同じ／変更 | `reuse`（従来の ICE restart。association を保つ） |
-| 変更 | 変更（offer / answer） | `newAssociation` |
-| 変更 | 同じ | `reject`（改ざんと区別できず、5-tuple も分けられない） |
-| 変更 | どちらでも（pranswer） | `reject`（provisional association は置き換えない） |
-| 同じ | 変更 かつ DTLS role も変更（offer / answer） | `newAssociation`（反復 2 以降。後述） |
-| 変更（対応する fingerprint が 1 つもない） | どちらでも | `reject`（反復 2 以降） |
+| offer / answer で fingerprint と ICE 資格情報が両方変わった | **newAssociation** | 別の相手と区別できる（RFC 8842 §3.1） |
+| fingerprint は同じで ICE だけ変わった（同じ相手の ICE restart） | reuse | 接続は保つ（従来どおり） |
+| fingerprint は同じで ICE と DTLS の role（setup）が変わった offer / answer | **newAssociation** | role が変わったら新しい association が必要（RFC 8842 §3.1） |
+| fingerprint だけ変わり、ICE は同じ | reject | 同じ経路で認証先だけ差し替えると改ざんと見分けられない |
+| pranswer で fingerprint が変わった（ICE が変わっていても） | reject | 暫定の answer では張り直さない。最終 answer で張り直す |
+| `a=fingerprint` がない、または未対応のハッシュだけ | reject | 新しい相手を認証できない |
+| BUNDLE の非 tag メンバーの fingerprint が tag と違う | reject | 1 つの transport に 2 つの認証先は持てない |
+| BUNDLE から外れて別の transport に移る m-line | 共有 transport は reuse | その m-line は共有中の接続を記述していない |
 
-[packages/webrtc/src/negotiation/descriptionValidation.ts:183](review-file:packages/webrtc/src/negotiation/descriptionValidation.ts:183) の `planDtlsAssociations` が、従来の「接続済みなら fingerprint 変更は一律拒否」のチェックを置き換えました（[差分](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:183)）。`newAssociation` と判定した transport だけ、answer での DTLS role 変更と `sctp-port` 変更を許します。BUNDLE の tag でない m-line は判定しません。
+判定表の各行は [packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:66](review-file:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:66) から [dtlsAssociationPlan.ts:126](review-file:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:126) までの分岐に対応します。role 変更の判定は [dtlsAssociationPlan.ts:133](review-file:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:133)、BUNDLE メンバーの照合は [packages/webrtc/src/negotiation/descriptionValidation.ts:231](review-file:packages/webrtc/src/negotiation/descriptionValidation.ts:231) です。拒否されたときは、それまでの接続が connected のまま残ります。
 
-### commit での切り替え
+## 挙動が変わらない例
 
-- 判定結果は `NegotiationTransaction` の resources（`newDtlsAssociations`）に保持されます（[packages/webrtc/src/negotiationTransaction.ts:648](review-file:packages/webrtc/src/negotiationTransaction.ts:648)、[差分](review-diff:packages/webrtc/src/negotiationTransaction.ts)）。rollback や置き換えで自動的に破棄されます。
-- answer 側の適用は [packages/webrtc/src/negotiation/remoteMediaApplication.ts:552](review-file:packages/webrtc/src/negotiation/remoteMediaApplication.ts:552)、offer 側（callee 側から handover）は [packages/webrtc/src/negotiation/transportActivation.ts:162](review-file:packages/webrtc/src/negotiation/transportActivation.ts:162) です。どちらも同じ順序で呼びます。
-  1. `retireAssociationPath()`: 旧 association の受信を止めます。
-  2. `sctp.resetForNewDtlsAssociation()`: SCTP ABORT を旧ピアへ送ります。
-  3. `beginNewAssociation()`: DTLS を差し替えます。
-- ICE の remote 世代がリセットされると選択済みペアが消えます。そこで [packages/webrtc/src/peerConnection.ts:2231](review-file:packages/webrtc/src/peerConnection.ts:2231) の `pinReplacedAssociations()` が、先にペアを記憶します（[差分](review-diff:packages/webrtc/src/peerConnection.ts:2231)）。これにより旧 association の ABORT と close_notify が旧ピアに届き、新ピアには何も漏れません。
+- **同じ相手の ICE restart**: fingerprint が同じなので `reuse` になり、DTLS も SCTP も DataChannel もそのまま続きます。
+- **同じ証明書を使い回す相手への handover**（`certificateScope: "process"` などで証明書を共有している場合）: SDP からは同じ相手の ICE restart と区別できません（tls-id がないため）。role が変わらなければ接続を保ちます。
+- **BUNDLE を分けて m-line を別 transport へ移す offer**: 共有している transport の接続は張り直しません。
 
-### DTLS の差し替え
+## 利用者から見える変化
 
-[packages/webrtc/src/transport/dtls.ts:588](review-file:packages/webrtc/src/transport/dtls.ts:588) の `beginNewAssociation()`（`@internal`）が本体です（[差分](review-diff:packages/webrtc/src/transport/dtls.ts:588)）。
+- 張り直し中（`connecting`）の `RTCDtlsTransport.getRemoteCertificates()` は空配列を返します。新しい相手と connected になると、相手の証明書を返します（[packages/webrtc/src/transport/dtls.ts:468](review-file:packages/webrtc/src/transport/dtls.ts:468)）。
+- 相手から announce された DataChannel の `open` イベントは、同期的に発火せず task として発火します（`setReadyStateFromRemote`、[packages/webrtc/src/transport/sctp.ts:819](review-file:packages/webrtc/src/transport/sctp.ts:819)）。
+- 初回ハンドシェイクがまだ `connecting` の間に届いた、fingerprint を変える pranswer は拒否します。
+- `RTCSctpTransport.resetAssociation()` は、古い association の停止に失敗しても reject しなくなりました。古い DataChannel を閉じて新しい association を結び付けます。`changelog.md` に Behavior change として記載しています。
+- 判定表は `docs/browser-api-compatibility.md` にも載せました。
 
-- attempt を無効化し、旧 socket と carrier を同期的に切り離します。旧 handshake の遅延完了で `connected` に戻ることはありません。
-- close_notify は旧ピアへ best-effort で送り、ICE は止めません。
-- SRTP 鍵、peer 認証、認証前バッファを捨てます。新 fingerprint と role を設定して `connecting` にします。
-- 新 handshake の証明書検証は従来と同じ経路です。失敗すると `failed`（`fingerprint-failure`）になり、旧 association へは戻りません。SPED は新しい SPED handshake を走らせます。
-- `RTCDtlsTransport` と `RTCIceTransport` は作り直しません。`stop()` は ICE まで止め、新しい ICE transport では送信済み offer の ufrag と合わなくなるためです。
+## 途中で失敗・中断したとき
 
-[packages/webrtc/src/negotiation/transportActivation.ts:352](review-file:packages/webrtc/src/negotiation/transportActivation.ts:352) では、`connecting` でも `awaitsAssociationStart` のときは新規 transport と同じく handshake を開始します（[差分](review-diff:packages/webrtc/src/negotiation/transportActivation.ts:352)）。
+- **新しい相手の証明書が fingerprint と合わない**: transport は `failed` になります。古い相手に戻ることはありません。
+- **張り直し中に `close()` された**: 新しい association はつながらず、ハンドシェイクも再開しません。
+- **張り直した answer の適用が途中で失敗した**: 保留していた `sctp-port` を捨てます。次の description に持ち越されることはありません。
 
-### SCTP
-
-[packages/webrtc/src/sctpManager.ts:438](review-file:packages/webrtc/src/sctpManager.ts:438) の `resetForNewDtlsAssociation()` が、旧 association の ABORT と attached channel の close を行います（[差分](review-diff:packages/webrtc/src/sctpManager.ts:438)）。新しい `sctp-port` と `max-message-size` は `deferredRemoteSctp` に保留し、旧 association が旧ポートで終わった後に `applyDeferredRemoteSctp()` で適用します。DCEP OPEN 未送信の channel は残り、新 role の stream ID を取り直します。
-
-### 公開 API
-
-[packages/webrtc/src/dataChannel.ts](review-diff:packages/webrtc/src/dataChannel.ts) など、追加は `@internal` のみです。生成ドキュメント（`doc/classes/RTCDtlsTransport.md` など）、`changelog.md`、`docs/browser-api-compatibility.md` は更新済みです。
-
-### 再レビューで追加した堅牢化（反復 2〜4）
-
-初版の後、レビュー指摘に応じて次を足しました。判定の核（上の表）は変わらず、「判定を誤る入力」と「切り替えの途中で失敗した場合」を塞ぐ変更です。
-
-- **BUNDLE member の fingerprint 不一致を拒否する。** tag でない member が tag と違う fingerprint を持つと、旧実装は判定対象外で素通りしました。[packages/webrtc/src/negotiation/descriptionValidation.ts:231](review-file:packages/webrtc/src/negotiation/descriptionValidation.ts:231) の `assertMemberFingerprintsOfTag` が、`connecting` / `connected` の association で不一致なら `InvalidModificationError` にします（[差分](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:231)）。
-- **description が live transport を指しているときだけ判定する。** BUNDLE split などで、m-line が live ではなく準備済みの transport に対応する場合は `reuse` とします（`describesTransport`）。[packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:53](review-file:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:53)。
-- **対応する fingerprint がない description は拒否する。** [packages/webrtc/src/transport/dtls-fingerprint.ts](review-diff:packages/webrtc/src/transport/dtls-fingerprint.ts) の `hasSupportedFingerprint` で、未対応 algorithm や空値だけの集合を `reject` にします。
-- **fingerprint が同じでも、ICE と DTLS role がともに変われば新 association。** [packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:133](review-file:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:133) の `changesSetupRole` が根拠です。同じ証明書の別ピアが role を変えて現れる場合に対応します。role も変わらない同一 fingerprint の別ピアは、従来どおり区別できません。
-- **validate と stage の判定を一本化する。** `validateRemote` が返す `newAssociations` をそのまま stage します（[packages/webrtc/src/peerConnection.ts:2345](review-file:packages/webrtc/src/peerConnection.ts:2345)、[差分](review-diff:packages/webrtc/src/peerConnection.ts:2345)）。二重に判定して結果がずれる余地をなくしました。
-- **切り替えの途中で SCTP の停止が失敗しても DTLS は新 association へ進む。** `resetForNewDtlsAssociation()` を `try/finally` で囲み、失敗時も `beginNewAssociation()` を呼びます（[packages/webrtc/src/negotiation/remoteMediaApplication.ts:559](review-file:packages/webrtc/src/negotiation/remoteMediaApplication.ts:559)、[packages/webrtc/src/negotiation/transportActivation.ts:162](review-file:packages/webrtc/src/negotiation/transportActivation.ts:162)）。[packages/webrtc/src/transport/sctp.ts:289](review-file:packages/webrtc/src/transport/sctp.ts:289) は停止の例外をログに残し、channel を閉じて新しい未開始の association を bind します。
-- **旧 SCTP が新 DTLS に送らない。** `BridgeDtls.detach()` で旧 association の送信を無効化します（[packages/webrtc/src/transport/sctp.ts:367](review-file:packages/webrtc/src/transport/sctp.ts:367)、[差分](review-diff:packages/webrtc/src/transport/sctp.ts:367)）。handover 後の DTLS は別ピアの association なので、停止に失敗した旧 SCTP のパケットが新ピアへ漏れるのを防ぎます。
-- **保留した remote SCTP 情報の後始末。** 失敗、rollback、置き換えで `deferredRemoteSctp` を捨てます（[packages/webrtc/src/sctpManager.ts:477](review-file:packages/webrtc/src/sctpManager.ts:477)）。
-- **SPED の新 association。** 置き換えられた association の SPED connect の失敗では `failStart` を呼ばず、置き換え後の状態を壊しません（[packages/webrtc/src/transport/dtls.ts:1117](review-file:packages/webrtc/src/transport/dtls.ts:1117)）。`failed` / `closed` で `newAssociationAwaitingStart` を戻します。
-
-`changelog.md` には「SCTP の停止エラーで discard が失敗しなくなった」項目が追加されています。
-
-## 判断理由
-
-- **transport を作り直さない。** `stop()` が ICE を巻き込むこと、新 ICE transport では送信済み offer の ufrag・candidate と合わないことが理由です。BUNDLE split 用の `transportByMid` による置き換えも使いません。
-- **fingerprint だけが変わった場合は拒否を維持する。** RFC 8842 §5.1/§6 は、新旧 association のパケットを 5-tuple で区別できる ICE 変更を前提にしています。同じ ICE 資格情報で fingerprint だけ変わるのは改ざんと区別できません。既存の integrate テストと pbt `edit=fingerprint` もこの契約を固定しています。
-- **pranswer では切り替えない。** チケットで範囲外とされ、provisional association を置き換える設計は入れていません。
-- **`tls-id` は扱わない。** werift は `tls-id` を生成も解釈もしないため、判定材料は fingerprint、setup role、ICE 世代です。
-
-## レビュアーが確認すべき点・リスク
-
-1. **同一 fingerprint の別ピアは区別できません。** 既定の `certificateScope: "process"` では、同一プロセスの werift 同士は同じ証明書を持つので `reuse`（従来どおり旧 association 維持）になります。changelog に制約として記載済みです。テストは `compatibility: "standard"` で証明書を分けています。`tls-id` 対応は別チケットです。
-2. **競合の扱い。** 切替中の ICE restart、`close()`、次の再交渉、旧 handshake の遅延完了、旧ピアからの遅延パケットが、新 association を `connected` に戻さないことを `beginNewAssociation()` の同期的な切り離しで担保しています。[packages/webrtc/tests/issue/927.test.ts](review-file:packages/webrtc/tests/issue/927.test.ts) の割り込み（restart / rollback / close）テストで確認する箇所です。
-3. **`connect()` の変更。** [packages/webrtc/src/negotiation/transportActivation.ts:392](review-file:packages/webrtc/src/negotiation/transportActivation.ts:392) の `association !== association` 判定は、handshake 待ちの間に別の description が association を差し替えた場合に、古い start の結果を捨てます。
-4. **挙動が変わる範囲。** 以前は `connecting` 中の fingerprint 変更が新しい fingerprint をそのまま取り込んでいました。今は ICE 資格情報が同じなら拒否します（[packages/webrtc/tests/issue/927.test.ts](review-file:packages/webrtc/tests/issue/927.test.ts)）。
-5. **変更を入れていないもの。** 同一 fingerprint の ICE restart（`rebindConnectedAttempt()`）、live association での role 単独変更の拒否は変わりません。
+これらはすべて [packages/webrtc/tests/issue/927.test.ts](review-file:packages/webrtc/tests/issue/927.test.ts:724) にテストがあります（724 行目以降）。
 
 ## 検証結果
 
-この解説ドキュメントの更新時には、テストやビルドを再実行していません。以下はコード・差分から確認した範囲です。
+実行した結果とコードを読んで確認した内容を分けて書きます。下の実行結果は、`14afce2e3` に当時の未コミット変更を足した状態で `ticket queue-command` を使って測ったものです。そのあと、CI 修正の 2 コミットで内部 API を分割し（`setReadyStateFromRemote`、`buildAnswerSdpForAssociation`。コードを読んで動作が変わらないことを確認済み）、develop をマージしました。この最新 HEAD では、チケットの CI が success になっていることだけを確認しています。
 
-- 回帰テスト: [packages/webrtc/tests/issue/927.test.ts](review-file:packages/webrtc/tests/issue/927.test.ts)（1195 行）と共有 Arrange の [packages/webrtc/tests/issue/927.helpers.ts](review-file:packages/webrtc/tests/issue/927.helpers.ts)。方向（caller/callee）× DTLS role × bundlePolicy のマトリクス、SPED、別 `sctp-port`、同一ピアの ICE restart、rollback、認証失敗、pranswer 拒否、割り込み（restart/rollback/close）を含みます。
-- 判定関数の property test: [packages/webrtc/tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts](review-file:packages/webrtc/tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts)（反復 2 以降に追加。`tests/pbt/suites.ts` に登録）。再交渉シナリオ側は [packages/webrtc/tests/pbt/scenario/scenarios.ts](review-diff:packages/webrtc/tests/pbt/scenario/scenarios.ts) を拡張しています。
-- [packages/webrtc/wpt/baseline.json](review-diff:packages/webrtc/wpt/baseline.json) に `handover-datachannel.html` の PASS を追加済みです。
-- 実行結果（`npm run test:small`、`pbt:deep`、`npm run wpt`、Chrome との E2E、`doc:check`）は、この作業では取得していません。CI とレビュー記録を参照してください。
+| 試した条件 | 期待した結果 | 実際の結果 |
+| --- | --- | --- |
+| `packages/webrtc` の `npm test`（#927 の回帰テストを含む） | 全件成功 | 198 files、6144 passed / 218 skipped |
+| `npm run type`、`npm run test:types --workspace import-test` | 型エラーなし | どちらも exit 0 |
+| `npm run pbt:deep` 9 suites（判定関数の PBT `dtlsAssociationPlan` 300 件、再交渉シナリオ 2165 件、leak 655 件などを develop `9e3a91b34` と比較） | branch だけの失敗 0 | 9 suites すべてで確定失敗 0 |
+| `npm run wpt` 10 回 | 回帰 0、`handover-datachannel.html` が PASS | 10 回とも exit 0、REGRESSION 0、handover-datachannel は毎回 PASS 1 / FAIL 0 |
+| `npm run doc` を 2 回実行 | 生成物が一致 | ハッシュ一致 |
+| `npm run format`、`git diff --check` | 問題なし | exit 0 |
+
+`handover-datachannel.html` の PASS を [packages/webrtc/wpt/baseline.json:143](review-file:packages/webrtc/wpt/baseline.json:143) に追加しました。代表的な回帰テストは [packages/webrtc/tests/issue/927.test.ts:53](review-file:packages/webrtc/tests/issue/927.test.ts:53) の handover マトリクスです（向き × DTLS role × bundlePolicy）。判定関数の性質テストは [packages/webrtc/tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts](review-file:packages/webrtc/tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts) です。
+
+## 残るリスク
+
+- **Chrome / Firefox の実ブラウザとの handover は未実施です。** werift 同士のテストと WPT（werift 側の runner）でしか確かめていません。ブラウザ側が古い相手からの close_notify や ABORT をどう扱うかは確かめていないので、`npm run e2e` に handover のシナリオを足して確認します。
+- **WPT `getRemoteCertificates.html` が 10 回とも FAIL 1 でした。** baseline との比較では回帰ではありません（REGRESSION 0）が、原因はまだ調べていません。develop の worktree で同じ subtest を実行すると、今回の変更と関係があるかを切り分けられます。
+- **`npm run doc:check` は未実施です**（未コミットの doc 変更があると必ず失敗するため）。代わりに `npm run doc` を 2 回実行し、生成物のハッシュが一致することを確認しました。
+- 同じ証明書を使い回す相手へ handover して role も変わらない場合は、仕様上 ICE restart と区別できません。張り直さずに接続を保ちます。これは意図した動作で、`docs/browser-api-compatibility.md` に書いています。
