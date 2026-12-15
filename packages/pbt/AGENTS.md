@@ -6,7 +6,7 @@ Instructions for coding agents working in `packages/pbt`.
 
 ## Scope
 
-* The property-based testing base of every package (`src/random.ts`, `src/seeds.ts`, `src/deep.ts`, `src/failureForm.ts`, `src/deepReporter.mjs`, `src/cli.ts`). Test-only and private: never imported from a package's `src`.
+* The property-based testing base of every package (`src/random.ts`, `src/seeds.ts`, `src/deep.ts`, `src/failureForm.ts`, `src/deepReporter.mjs`, `src/cli.ts`). Test-only and private: never imported from a package's `src`. It also hosts the tests of the repo's `scripts/` (`tests/ciScheduler.test.ts` for `scripts/ci-scheduler.mjs`, `tests/hoistImports.test.ts` for `scripts/hoist-imports.mjs`).
 * The rules every property test follows (location, seeds, titles, retry, deep search) are in `README.md`.
 
 ## Do

@@ -53,7 +53,7 @@ Rules that apply to one package or directory belong in the nearest `AGENTS.md`.
 | E2E only (verbose: `e2e:verbose`) | `npm run e2e` |
 | Firefox E2E locally, with a run record under `e2e/firefox-runs/` (CI runs it in the `firefox-e2e` job: `cd e2e && npm run firefox:ci`) | `cd e2e && npm run firefox:record` |
 | prune / clear Firefox E2E run records (`--keep <n>`, `--dry-run`) | `cd e2e && npm run firefox:record:prune` |
-| broad workspace validation (WPT は含まない。別ワークフロー `wpt.yml`). `scripts/ci.mjs` runs the checks in parallel, then build and import-test, then the workspace tests and E2E in parallel lanes (`CI_LANES=<n>` caps them, `--list` prints the plan), and uses a workspace's `test:ci` script instead of `test` when it has one | `npm run ci` |
+| broad workspace validation (WPT は含まない。別ワークフロー `wpt.yml`). `scripts/ci.mjs` (scheduling in `scripts/ci-scheduler.mjs`, property-tested in `packages/pbt/tests/ciScheduler.test.ts`) runs the checks in parallel, then build and import-test, then the workspace tests and E2E in parallel lanes (`CI_LANES=<n>` caps them, `--list` prints the plan), and uses a workspace's `test:ci` script instead of `test` when it has one | `npm run ci` |
 | examples smoke (Chromium + gst/ffmpeg) | `npm run examples:e2e` |
 | install examples smoke Chromium | `npm run examples:e2e:install` |
 | TypeScript resolve hook tests | `npm run test:node-ts` |

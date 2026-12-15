@@ -16,10 +16,16 @@
  *   `type:all`, import-test's rebuild after `build`).
  *
  * Every step runs even if another one fails, except that the tests do not
- * start after a failed build (they would only test stale output). Steps that run in parallel
- * print their output as one block when they finish, so logs do not
- * interleave. The run ends with a per-step summary and the output tail of
- * each failed step, and exits 1 if any step failed.
+ * start after a failed `build` (they would only test stale output): only the
+ * build step is `required`; a failed import-test does not stop the tests.
+ * Steps that never ran are listed as skipped in the summary. Steps that run
+ * in parallel print their output as one block when they finish (with a
+ * "still running" line every 30 s), so logs do not interleave. SIGINT and
+ * SIGTERM are forwarded to the running steps' process groups. The run ends
+ * with a per-step summary and the output tail of each failed step, and exits
+ * 1 if any step failed or was skipped.
+ * The scheduling lives in scripts/ci-scheduler.mjs (property-tested in
+ * packages/pbt/tests/ciScheduler.test.ts).
  *
  * Usage:
  *   node ./scripts/ci.mjs           # full CI
@@ -29,16 +35,14 @@
  * CPUs, at least 1), so a small runner keeps a lighter load. CI_LANES=1 runs
  * the lanes one after another.
  */
-import { spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
+import { report, runPlan, runStep } from "./ci-scheduler.mjs";
 
-/** Output lines of a failed step repeated in the final report. */
-const FAILURE_TAIL_LINES = 150;
+const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 
 /**
  * Test lanes: workspace directories, or ROOT_E2E for the root `e2e` script.
@@ -62,15 +66,19 @@ const TEST_LANES = [
   ["packages/ice-server", ROOT_E2E, "packages/pbt"],
 ];
 const IMPORT_TEST = "import-test";
+/**
+ * Set for every step: the vitest configs of dtls and webrtc run more test
+ * files in parallel under `npm run ci` than a local `npm test` does.
+ */
+const CI_ENV = { WERIFT_CI_PARALLEL: "1" };
 
-/** @typedef {{ name: string, cwd: string, script: string }} Step */
-/** @typedef {{ step: Step, code: number, ms: number, output: string }} Result */
+/** @typedef {import("./ci-scheduler.mjs").Step} Step */
 
 const readManifest = (dir) =>
   JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8"));
 
 /** @returns {Step} `npm run <script>` at the repo root. */
-const rootStep = (script) => ({ name: script, cwd: root, script });
+const rootStep = (script) => ({ name: script, cwd: root, script, env: CI_ENV });
 
 /** @returns {Step} The workspace's `test:ci` script, or `test` without one. */
 function workspaceTestStep(dir) {
@@ -79,7 +87,7 @@ function workspaceTestStep(dir) {
   if (!scripts[script]) {
     throw new Error(`${dir} has no test script`);
   }
-  return { name: `${dir} ${script}`, cwd: join(root, dir), script };
+  return { name: `${dir} ${script}`, cwd: join(root, dir), script, env: CI_ENV };
 }
 
 /** Workspaces (per the root `workspaces` globs) that have a `test` script. */
@@ -120,16 +128,22 @@ function createPlan() {
     {
       title: "static checks",
       lanes: [
-        [rootStep("lint:imports")],
+        // doc:check regenerates (deletes and rewrites) the doc directories
+        // that lint:imports scans, so they run one after the other.
+        [rootStep("lint:imports"), rootStep("doc:check")],
         [rootStep("type:all")],
-        [rootStep("doc:check")],
       ],
     },
     {
       title: "build",
-      lanes: [[rootStep("build"), workspaceTestStep(IMPORT_TEST)]],
-      // The tests run against the build output: stop here when it fails.
-      required: true,
+      lanes: [
+        [
+          // The tests run against the build output: nothing after a failed
+          // build runs. A failed import-test does not stop the tests.
+          { ...rootStep("build"), required: true },
+          workspaceTestStep(IMPORT_TEST),
+        ],
+      ],
     },
     {
       title: "tests",
@@ -151,97 +165,29 @@ function laneLimit() {
   return Math.max(1, Math.floor(availableParallelism() / 4));
 }
 
-const seconds = (ms) => `${(ms / 1000).toFixed(1)}s`;
+/** Running steps' process groups, to forward SIGINT / SIGTERM to. */
+const children = new Set();
 
-/**
- * Run one step. With `stream` the output goes straight to the console;
- * otherwise it is buffered and printed as one block when the step ends.
- * @returns {Promise<Result>}
- */
-function runStep(step, stream) {
-  const started = Date.now();
-  const label = `${relative(root, step.cwd) || "."}$ npm run ${step.script}`;
-  console.log(`\n▶ start ${step.name} (${label})`);
-  return new Promise((resolve) => {
-    const child = spawn("npm", ["run", step.script], {
-      cwd: step.cwd,
-      env: process.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const chunks = [];
-    const onData = (chunk) => {
-      chunks.push(chunk);
-      if (stream) {
-        process.stdout.write(chunk);
-      }
-    };
-    child.stdout.on("data", onData);
-    child.stderr.on("data", onData);
-    const finish = (code) => {
-      const ms = Date.now() - started;
-      const output = Buffer.concat(chunks).toString("utf8");
-      if (!stream) {
-        console.log(`\n──── output: ${step.name} ────`);
-        process.stdout.write(output.endsWith("\n") ? output : `${output}\n`);
-      }
-      const mark = code === 0 ? "✔" : "✘";
-      console.log(`${mark} ${step.name} exit=${code} ${seconds(ms)}`);
-      resolve({ step, code, ms, output });
-    };
-    child.on("error", (error) => {
-      chunks.push(Buffer.from(`${error.stack ?? error}\n`));
-      finish(1);
-    });
-    child.on("close", (code, signal) => finish(code ?? (signal ? 1 : 0)));
-  });
-}
+const log = (text) => console.log(text);
 
-/**
- * Run the lanes of one phase, at most `limit` at a time; the steps of a lane
- * run in order. A lone running lane streams its output.
- * @returns {Promise<Result[]>}
- */
-async function runPhase(phase) {
-  const limit = Math.min(phase.limit ?? phase.lanes.length, phase.lanes.length);
-  const stream = limit === 1;
-  console.log(
-    `\n=== ${phase.title}: ${phase.lanes.length} lane(s), ${limit} at a time ===`,
-  );
-  const results = [];
-  const queue = [...phase.lanes];
-  const worker = async () => {
-    for (let lane = queue.shift(); lane; lane = queue.shift()) {
-      for (const step of lane) {
-        const result = await runStep(step, stream);
-        results.push(result);
-        if (result.code !== 0 && phase.required) {
-          break;
+function forwardSignals() {
+  for (const [signal, number] of [
+    ["SIGINT", 2],
+    ["SIGTERM", 15],
+  ]) {
+    process.once(signal, () => {
+      for (const child of children) {
+        try {
+          // Negative pid: the whole group (npm, vitest workers, browsers).
+          process.kill(-child.pid, signal);
+        } catch {
+          // already gone
         }
       }
-    }
-  };
-  await Promise.all(Array.from({ length: limit }, worker));
-  // Report in plan order, not completion order.
-  const order = phase.lanes.flat();
-  return results.sort((a, b) => order.indexOf(a.step) - order.indexOf(b.step));
-}
-
-function report(results, totalMs) {
-  const failed = results.filter((result) => result.code !== 0);
-  for (const { step, output } of failed) {
-    const tail = output.trimEnd().split("\n").slice(-FAILURE_TAIL_LINES);
-    console.log(`\n──── failed: ${step.name} (last ${tail.length} lines) ────`);
-    console.log(tail.join("\n"));
+      console.error(`\nci: ${signal}, stopped the running steps`);
+      process.exit(128 + number);
+    });
   }
-  console.log("\n=== CI summary ===");
-  for (const { step, code, ms } of results) {
-    const mark = code === 0 ? "✔" : "✘";
-    console.log(`${mark} ${seconds(ms).padStart(7)}  ${step.name}`);
-  }
-  console.log(
-    `${failed.length === 0 ? "passed" : `${failed.length} step(s) failed`} in ${seconds(totalMs)}`,
-  );
-  return failed.length === 0 ? 0 : 1;
 }
 
 async function main() {
@@ -257,17 +203,13 @@ async function main() {
     }
     return 0;
   }
+  forwardSignals();
   const started = Date.now();
-  const results = [];
-  for (const phase of plan) {
-    const phaseResults = await runPhase(phase);
-    results.push(...phaseResults);
-    if (phase.required && phaseResults.some((result) => result.code !== 0)) {
-      console.log(`\n${phase.title} failed: skipping the remaining phases`);
-      break;
-    }
-  }
-  return report(results, Date.now() - started);
+  const results = await runPlan(plan, {
+    runStep: (step, stream) => runStep(step, stream, { root, log, children }),
+    log,
+  });
+  return report(results, Date.now() - started, log);
 }
 
 try {
