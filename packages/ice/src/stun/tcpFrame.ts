@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 export function encodeTcpFrame(data: Buffer) {
   const header = Buffer.alloc(2);
   header.writeUInt16BE(data.length, 0);

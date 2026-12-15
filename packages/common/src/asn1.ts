@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * Minimal ASN.1 DER encoder.
  * Covers the types needed to build X.509 certificates and PKCS#8 / SPKI key prefixes.

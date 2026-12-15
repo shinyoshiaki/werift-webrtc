@@ -19,6 +19,7 @@ Instructions for coding agents working in `packages/ice-server`.
 5. Update the package README or harness docs when package scripts or browser validation entrypoints change.
 6. Keep `chrome-e2e` browser bootstrap helpers aligned with `vitest.config.mts` so tests can use either a bundled Playwright Chromium or an explicit system Chrome path. Browsers are installed once from the repository root; this package should only reuse that shared install.
 7. Keep the Chrome harness dependency bootstrap cache-friendly and non-auditing so package tests do not spend the CI timeout on repeated registry audits.
+8. Files whose line 1 starts with `// werift:sans-io` follow root `AGENTS.md` Do 14 (Sans-I/O modules); the marker is the list of such files.
 
 ## Don't
 
