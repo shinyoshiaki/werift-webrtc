@@ -971,6 +971,23 @@ export class SDPManager {
   /**
    * アンサーSDPを構築
    */
+  buildAnswerSdp(options: {
+    transceivers: RTCRtpTransceiver[];
+    sctpTransport: RTCSctpTransport | undefined;
+    signalingState: string;
+    transportByMid?: Map<string, RTCDtlsTransport>;
+  }): SessionDescription;
+  /**
+   * @internal Internal negotiation hook for choosing the role of a replacement
+   * DTLS association.
+   */
+  buildAnswerSdp(options: {
+    transceivers: RTCRtpTransceiver[];
+    sctpTransport: RTCSctpTransport | undefined;
+    signalingState: string;
+    transportByMid?: Map<string, RTCDtlsTransport>;
+    startsNewDtlsAssociation?: (transport: RTCDtlsTransport) => boolean;
+  }): SessionDescription;
   buildAnswerSdp({
     transceivers,
     sctpTransport,

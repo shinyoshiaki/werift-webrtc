@@ -281,6 +281,15 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
    * @see tests/issue/815.test.ts "a throwing close listener of a registered channel skips no listener, channel or teardown"
    * @see tests/issue/815.test.ts "pc.close() closes every pending channel even if a close listener throws"
    */
+  setReadyState(state: DCState, options?: { notifyClosing?: boolean }): void;
+  /**
+   * @internal Fire `open` as a task (a channel the peer announced, see
+   * `RTCSctpTransport`), not synchronously.
+   */
+  setReadyState(
+    state: DCState,
+    options: { notifyClosing?: boolean; queueOpenEvent?: boolean },
+  ): void;
   setReadyState(
     state: DCState,
     {
@@ -288,10 +297,6 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
       queueOpenEvent = false,
     }: {
       notifyClosing?: boolean;
-      /**
-       * @internal Fire `open` as a task (a channel the peer announced, see
-       * `RTCSctpTransport`), not synchronously.
-       */
       queueOpenEvent?: boolean;
     } = {},
   ) {
