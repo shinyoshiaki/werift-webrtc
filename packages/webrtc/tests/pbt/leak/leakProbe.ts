@@ -286,6 +286,7 @@ type PeerInternals = {
       emittedCandidates: Set<string>;
       trickling: Set<string>;
       heldGatheringEvents: Map<string, unknown[]>;
+      newDtlsAssociations: Set<unknown>;
     };
     retiredRemoteUfrags: Set<string>;
     createdTransports: Set<unknown>;
@@ -364,7 +365,6 @@ const lines = (sdp: string | undefined, pattern: RegExp) =>
   sdp?.match(pattern)?.length ?? 0;
 const mLines = (sdp?: string) => lines(sdp, /^m=/gm);
 const candidateLines = (sdp?: string) => lines(sdp, /^a=candidate:/gm);
-
 
 export function closedTransportOutcomes(pc: RTCPeerConnection) {
   type Entry = { transport: { state: string } };
@@ -551,6 +551,14 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     "negotiation.emittedCandidates":
       negotiation.resources.emittedCandidates.size,
     "negotiation.trickling": negotiation.resources.trickling.size,
+    // 確定で DTLS association を置き換える transport (issue 927)。提案ごとに置き換わり、
+    // rollback / 置き換え / 確定で空になる。
+    "negotiation.newDtlsAssociations":
+      negotiation.resources.newDtlsAssociations.size,
+    // 新しい association 用に保留した m=application (issue 927)。確定の終わり・失敗・
+    // close で消える (多くても 1)。RTCSctpTransport の bridge は association ごとに
+    // 1 つで、新しい association を bind すると置き換わる。
+    "sctp.deferredRemote": sctpManager.deferredRemoteSctp ? 1 : 0,
     "negotiation.heldGatheringEvents": [
       ...negotiation.resources.heldGatheringEvents.values(),
     ].reduce((sum, events) => sum + events.length, 0),

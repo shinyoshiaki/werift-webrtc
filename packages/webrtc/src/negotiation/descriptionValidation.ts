@@ -175,13 +175,23 @@ export class DescriptionValidation {
    * association or starts a new one (`planDtlsAssociation`), and reject a
    * fingerprint change it cannot apply. Only the m-line that carries a
    * transport's parameters counts (a BUNDLE tag, or an m-line outside
-   * BUNDLE); the comparison is against the live association, so the result
-   * does not depend on the pending proposal and is the same before and
-   * after an implicit rollback or a replacement.
+   * BUNDLE), and only for the live transport it stays the parameter source
+   * of (`describesLiveTransport`): an m-line that moves to another transport
+   * (split out of its group, the tag of a new group) gets a new transport
+   * with its own fingerprints and changes nothing on the live one. The
+   * comparison is against the live association; validateRemote decides once
+   * and the staging reuses the result.
    * Returns the transports that start a new association.
    */
   planDtlsAssociations(remoteSdp: SessionDescription) {
     const newAssociations = new Set<RTCDtlsTransport>();
+    // A remote offer's owners as the topology will prepare them (each keeps
+    // its live transport unless another owner took it first, see
+    // `BundleTopology.planPending`); an answer's are already prepared.
+    const owners =
+      remoteSdp.type === "offer"
+        ? this.topology.planPending(remoteSdp).owners
+        : undefined;
     for (const media of remoteSdp.media) {
       if (media.port === 0) continue;
       if (this.topology.isBundledNonTag(remoteSdp, media.rtp.muxId)) {
@@ -190,14 +200,16 @@ export class DescriptionValidation {
       }
       const transport = this.liveTransportOf(media);
       if (!transport) continue;
-      const prepared = this.negotiation.transportByMid.get(
-        media.rtp.muxId ?? "",
-      );
+      const mid = media.rtp.muxId ?? "";
+      const prepared = this.negotiation.transportByMid.get(mid);
+      const describesLiveTransport = owners
+        ? !owners.has(mid) || owners.get(mid)!.reuse === transport
+        : !prepared || prepared === transport;
       const decision = planDtlsAssociation(
         transport,
         media,
         remoteSdp.type,
-        !prepared || prepared === transport,
+        describesLiveTransport,
       );
       if (decision.kind === "reject") {
         throw createWebRtcDomException(

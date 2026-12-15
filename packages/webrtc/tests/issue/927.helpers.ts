@@ -214,15 +214,23 @@ export type HandoverPeers = Awaited<ReturnType<typeof createHandoverPeers>>;
 export async function createConnectedPair({
   bundlePolicy = "max-bundle",
   dataChannel = true,
+  audioCount = 1,
 }: {
   bundlePolicy?: HandoverBundlePolicy;
   dataChannel?: boolean;
+  /** Audio m-lines before the application one (MIDs 0, 1, ...). */
+  audioCount?: number;
 } = {}) {
   const config = handoverConfig({ bundlePolicy });
   const a = new RTCPeerConnection(config);
   const old = new RTCPeerConnection(config);
   const aAudio = new MediaStreamTrack({ kind: "audio" });
   a.addTransceiver(aAudio, { direction: "sendrecv" });
+  for (let index = 1; index < audioCount; index++) {
+    a.addTransceiver(new MediaStreamTrack({ kind: "audio" }), {
+      direction: "sendrecv",
+    });
+  }
   const aChannel = dataChannel ? a.createDataChannel("initial") : undefined;
   await a.setLocalDescription(await a.createOffer());
   await old.setRemoteDescription(a.localDescription!);
@@ -443,3 +451,34 @@ export function rawMediaSenderOf(pc: RTCPeerConnection) {
     await pair.protocol.sendData(packet, pair.remoteAddr);
   };
 }
+
+/**
+ * `sdp` with the m-line of `mid` split out of its BUNDLE group (RFC 8843
+ * section 7.5) and `rewrite` applied to that m-section only.
+ */
+export function withMidSplitOut(
+  sdp: string,
+  mid: string,
+  rewrite: (section: string) => string,
+) {
+  const sections = sdp.split(/(?=^m=)/m);
+  const index = sections.findIndex((section) =>
+    new RegExp(`^a=mid:${mid}\r?$`, "m").test(section),
+  );
+  if (index < 1) throw new Error(`no m-line ${mid}`);
+  sections[index] = rewrite(sections[index]);
+  return sections.join("").replace(
+    /^a=group:BUNDLE ([^\r\n]+)/m,
+    (_, items: string) =>
+      `a=group:BUNDLE ${items
+        .split(" ")
+        .filter((item) => item !== mid)
+        .join(" ")}`,
+  );
+}
+
+/** `section` with new ICE credentials (a new ICE generation of its own). */
+export const withNewIceCredentials = (section: string, ufrag: string) =>
+  section
+    .replace(/^a=ice-ufrag:[^\r\n]+/m, `a=ice-ufrag:${ufrag}`)
+    .replace(/^a=ice-pwd:[^\r\n]+/m, `a=ice-pwd:${ufrag}password1234567890`);

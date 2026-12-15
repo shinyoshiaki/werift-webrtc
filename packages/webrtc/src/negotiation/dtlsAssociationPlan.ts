@@ -55,12 +55,15 @@ export function planDtlsAssociation(
   media: MediaDescription,
   type: SessionDescription["type"],
   /**
-   * The m-line keeps `transport` (no other transport, such as a BUNDLE split
-   * owner, was prepared for it): only then does its `a=setup` describe the
-   * association `transport` runs.
+   * After this description the m-line still carries the parameters of
+   * `transport` (its BUNDLE tag, or an m-line outside BUNDLE that keeps
+   * it). An m-line that moves to another transport (a BUNDLE split, the tag
+   * of a new group) describes that new transport, never `transport`: the
+   * plan is `reuse` whatever its fingerprints, role or ICE credentials.
    */
-  describesTransportRole = true,
+  describesTransport = true,
 ): DtlsAssociationDecision {
+  if (!describesTransport) return { kind: "reuse" };
   const live = transport.remoteDtlsParameters;
   const proposed = media.dtlsParams;
   if (
@@ -94,7 +97,6 @@ export function planDtlsAssociation(
     // the role is rejected by the role check of `DescriptionValidation`
     // (as before this plan existed).
     return iceChanged &&
-      describesTransportRole &&
       (type === "offer" || type === "answer") &&
       changesSetupRole(transport, proposed.role)
       ? { kind: "newAssociation" }

@@ -443,9 +443,11 @@ export class SctpTransportManager {
    * and after `retireAssociationPath`, so the old socket still carries it,
    * over the pair pinned before the ICE change (the new peer never sees it).
    * Channels whose DCEP OPEN was not sent stay and take stream IDs of the
-   * new DTLS role. A new association starts with the new remote port and
-   * maximum message size (`setRemoteSCTP`) once DTLS connects
-   * (`TransportActivation.connect`).
+   * new DTLS role. The description's new remote port and maximum message
+   * size are applied to the new SCTP association at the end of its commit
+   * ({@link applyDeferredRemoteSctp}); it starts once DTLS connects
+   * (`TransportActivation.connect`). Never rejects for a failure to stop the
+   * old association (`RTCSctpTransport.resetAssociation`).
    * @see tests/issue/927.test.ts
    */
   async resetForNewDtlsAssociation(dtlsTransport: RTCDtlsTransport) {

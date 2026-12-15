@@ -1,12 +1,14 @@
 import { expect, vi } from "vitest";
 
 import { RTCDtlsTransport, RTCPeerConnection } from "../../src";
+import { DtlsClient } from "../../src/imports/dtls";
 import {
   describeCases,
   negotiationCase,
 } from "../negotiation/harness/negotiationCase";
 import {
   exemptFromContinuation,
+  reverseSetupRole,
   sendAndExpectRtp,
   waitForChannelState,
 } from "../negotiation/harness/negotiationTransactionUtils";
@@ -33,6 +35,8 @@ import {
   trackReceiving,
   waitForConnected,
   withFingerprintsOf,
+  withMidSplitOut,
+  withNewIceCredentials,
   withoutAllCandidates,
   withoutFingerprints,
   withSetup,
@@ -565,6 +569,62 @@ describeCases(
       },
     );
 
+    negotiationCase.for([
+      { change: "another fingerprint" as const },
+      { change: "the other setup role" as const },
+    ])(
+      "a remote re-offer splitting an m-line out of BUNDLE with new ICE credentials and $change keeps the shared transport's association",
+      {
+        ref: "origin: review of issue 927",
+        exempt:
+          "old never splits: a and the shared transport are checked explicitly",
+      },
+      async (c, { change }) => {
+        // Arrange: a と old を接続する (audio 2 本と DataChannel を 1 つの BUNDLE で)。
+        // old の再 offer から audio の MID 1 を BUNDLE の外へ出し、その m-line だけ
+        // 新しい ICE 資格情報と、別の証明書の fingerprint (または逆の setup) にする。
+        const { a, old, aChannel, oldChannel } = await c.given(
+          createConnectedPair({ audioCount: 2 }),
+        );
+        const [shared] = dtlsTransportsOf(a);
+        expect(dtlsTransportsOf(a)).toEqual([shared]);
+        const association = shared.association;
+        const other = c.peer(new RTCPeerConnection(handoverConfig()), "other");
+        other.addTransceiver("audio");
+        await other.setLocalDescription(await other.createOffer());
+        await c.setLocal(old, await old.createOffer());
+        const offer = withMidSplitOut(
+          old.localDescription!.sdp,
+          "1",
+          (section) =>
+            change === "another fingerprint"
+              ? withFingerprintsOf(
+                  withNewIceCredentials(section, "split1"),
+                  other.localDescription!.sdp,
+                )
+              : reverseSetupRole(withNewIceCredentials(section, "split1")),
+        );
+        expect(offer).toMatch(/^a=group:BUNDLE 0 2\r?$/m);
+
+        // Act: 分割した offer を a に適用し、answer で確定する。
+        await c.setRemote(a, { type: "offer", sdp: offer });
+        await c.setLocal(a, await a.createAnswer());
+
+        // Assert: 共有 transport の association は置き換わらず connected のまま。
+        // 分割した MID 1 は別の transport に移る。
+        expect(shared.association).toBe(association);
+        expect(shared.state).toBe("connected");
+        expect(a.getTransceivers()[0].dtlsTransport).toBe(shared);
+        expect(a.getTransceivers()[1].dtlsTransport).not.toBe(shared);
+        expect(a.sctp!.transport).toBe(shared);
+
+        // Assert: 共有 transport 上の DataChannel と MID 0 の音声は old と続く。
+        expect(aChannel!.readyState).toBe("open");
+        await c.data(aChannel!, oldChannel!);
+        await c.data(oldChannel!, aChannel!);
+      },
+    );
+
     negotiationCase(
       "a BUNDLE member whose fingerprint differs from its tag's is rejected and the running association stays connected",
       {
@@ -908,6 +968,57 @@ describeCases(
         expect(states.dtls.get(transport)).toEqual(["connecting", "closed"]);
         expect(a.connectionState).toBe("closed");
         expect(states.connection).not.toContain("connected");
+      },
+    );
+
+    negotiationCase(
+      "a SPED handover while the first handshake runs: the replaced client's late connect() failure does not fail the new association",
+      {
+        ref: "origin: review of issue 927",
+        exempt: "old never completes its handshake",
+      },
+      async (c) => {
+        // Arrange: SPED で a を old の client (old の answer が passive) にし、a の
+        // DtlsClient.connect() を止めて最初の handshake を connecting のままにする。
+        const config = handoverConfig(SPED_CONFIG);
+        const a = c.peer(new RTCPeerConnection(config), "a");
+        const old = c.peer(new RTCPeerConnection(config), "old");
+        const b = c.peer(new RTCPeerConnection(config), "b");
+        let failOldConnect!: (error: Error) => void;
+        vi.spyOn(DtlsClient.prototype, "connect").mockImplementationOnce(
+          () =>
+            new Promise<void>((_, reject) => {
+              failOldConnect = reject;
+            }),
+        );
+        a.addTransceiver("audio");
+        a.createDataChannel("first");
+        await c.setLocal(a, await a.createOffer());
+        await c.setRemote(old, a.localDescription);
+        const answer = withSetup((await old.createAnswer()).sdp, "passive");
+        await c.setLocal(old, { type: "answer", sdp: answer });
+        await c.setRemote(a, { type: "answer", sdp: answer });
+        const [transport] = dtlsTransportsOf(a);
+        await c.waitFor(() => !!failOldConnect);
+        expect(transport.state).toBe("connecting");
+        expect(transport.role).toBe("client");
+        const states = recordStates(a);
+
+        // Act: b へ handover し (a は新しい association で server)、その後で置き換わった
+        // client の connect() を失敗させる。
+        await handover(c, { a, b }, { direction: "caller", role: "server" });
+        failOldConnect(new Error("the replaced socket was closed"));
+
+        // Assert: 新しい association は failed にならず、b と接続する。
+        await waitForConnected(a);
+        expect(states.dtls.get(transport)).not.toContain("failed");
+        expect(transport.state).toBe("connected");
+        const channels = await openChannelFromNewPeer(
+          a,
+          b,
+          "after SPED handover",
+        );
+        await c.data(channels.bChannel, channels.aChannel);
       },
     );
 

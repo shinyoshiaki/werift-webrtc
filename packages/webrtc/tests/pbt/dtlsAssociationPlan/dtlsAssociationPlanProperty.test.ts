@@ -22,7 +22,8 @@ import {
  * order, duplicates), another certificate, empty, or only unsupported
  * algorithms), new remote ICE credentials or not, the description type, the
  * remote `a=setup`, the transport's role and state, and whether the m-line
- * keeps the transport (`describesTransportRole`). Claims:
+ * stays the transport's parameter source or moves to another transport (a
+ * BUNDLE split, the tag of a new group: `describesTransport`). Claims:
  * - (a) `newAssociation` only with parameters a new handshake can start
  *   with: an offer or answer, new ICE credentials and a fingerprint of a
  *   supported algorithm (`hasSupportedFingerprint`, what
@@ -33,6 +34,8 @@ import {
  * - (c) a running association whose proposed set has no supported
  *   fingerprint and differs from the live one is rejected, whatever the ICE
  *   credentials; a pranswer never starts a new association;
+ * - (e) an m-line that moves to another transport never replaces nor
+ *   rejects anything on the live one (`reuse`);
  * - (d) `sameFingerprintSet` does not depend on the notation, and the same
  *   set never starts a new association unless the role changes with new
  *   ICE credentials on an m-line that keeps the transport.
@@ -165,7 +168,7 @@ describe(
           const type = random.pick(["offer", "answer", "pranswer"] as const);
           const liveIce = { usernameFragment: "live", password: "livepass" };
           const iceChanged = random.chance(0.5);
-          const describesTransportRole = random.chance(0.8);
+          const describesTransport = random.chance(0.75);
           const media = {
             dtlsParams: { fingerprints, role: remoteRole },
             iceParams: iceChanged
@@ -184,7 +187,7 @@ describe(
             transport,
             media,
             type,
-            describesTransportRole,
+            describesTransport,
           );
 
           // Assert
@@ -197,7 +200,7 @@ describe(
             remoteRole,
             type,
             iceChanged,
-            describesTransportRole,
+            describesTransport,
             decision,
           });
           const running = state === "connecting" || state === "connected";
@@ -215,16 +218,21 @@ describe(
           }
           // (b) develop が拒否した入力 (connected で集合が変わる) を受理するのは、
           // ICE の変更があり、サポートする fingerprint を持つ offer / answer だけ
-          if (state === "connected" && !same && decision.kind !== "reject") {
+          if (
+            state === "connected" &&
+            !same &&
+            describesTransport &&
+            decision.kind !== "reject"
+          ) {
             expect(decision.kind, context).toBe("newAssociation");
             expect(iceChanged && supported, context).toBe(true);
           }
           // (c) 動作中の association に対して、サポートする fingerprint がなく集合が変わる
           // description と、fingerprint を変える pranswer は拒否する
-          if (running && !same && !supported) {
+          if (running && describesTransport && !same && !supported) {
             expect(decision.kind, context).toBe("reject");
           }
-          if (running && !same && type === "pranswer") {
+          if (running && describesTransport && !same && type === "pranswer") {
             expect(decision.kind, context).toBe("reject");
           }
           // (d) 同じ集合 (表記の違いを含む) は、role の変更を伴う ICE 変更の
@@ -239,13 +247,17 @@ describe(
             const expected =
               running &&
               iceChanged &&
-              describesTransportRole &&
+              describesTransport &&
               type !== "pranswer" &&
               roleChanges
                 ? "newAssociation"
                 : "reuse";
             expect(decision.kind, context).toBe(expected);
           }
+          // (e) 別の transport へ移る m-line (BUNDLE 分割、新しい group の tag) は
+          // live transport の association を置き換えも拒否もしない
+          if (!describesTransport) expect(decision.kind, context).toBe("reuse");
+          count(`describes:${describesTransport}:${decision.kind}`);
           // 動作していない transport は判定の対象外 (パラメータを受け取るだけ)
           if (!running) expect(decision.kind, context).toBe("reuse");
         }
@@ -270,6 +282,10 @@ describe(
           coverage.get("renotated:newAssociation"),
           "renotated",
         ).toBeGreaterThan(0);
+        // 移る m-line で、移らなければ置き換え・拒否になる入力 (別の証明書) が出た
+        expect(coverage.get("describes:false:reuse"), "moved").toBeGreaterThan(
+          0,
+        );
         // fingerprint のない description が拒否される入力が出た
         expect(coverage.get("empty:reject"), "empty").toBeGreaterThan(0);
         expect(

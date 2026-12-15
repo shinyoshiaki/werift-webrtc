@@ -1117,7 +1117,26 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     });
   }
 
+  /**
+   * As {@link startSerial}: a new association ({@link beginNewAssociation})
+   * abandons this start, and a late failure of the replaced association's
+   * socket (its connect() rejecting once it was closed) never fails the
+   * association that replaced it.
+   * @see tests/issue/927.test.ts "a SPED handover while the first handshake runs: the replaced client's late connect() failure does not fail the new association"
+   */
   private startWithSped(addressValidation: AddressValidation) {
+    const association = this.associationNumber;
+    const replaced = () => association !== this.associationNumber;
+    return new Promise<void>((resolve, reject) => {
+      this.abandonSocketStart = () => reject(new AssociationReplacedError());
+      this.runSped(addressValidation, replaced).then(resolve, reject);
+    });
+  }
+
+  private runSped(
+    addressValidation: AddressValidation,
+    replaced: () => boolean,
+  ) {
     return runSpedHandshake({
       connection: this.iceTransport.connection as Connection,
       allowsEarlyServerData: () => this.allowsEarlyServerData,
@@ -1148,7 +1167,13 @@ export class RTCDtlsTransport implements DtlsTransportStats {
         this.bindDtlsSocketEvents(resolve, reject);
         return socket;
       },
-      failStart: (error, reject) => this.failStart(error, reject),
+      failStart: (error, reject) => {
+        if (replaced()) {
+          log("replaced association's SPED connect failed", error);
+          return;
+        }
+        this.failStart(error, reject);
+      },
       resetForGeneration: (generation) => this.resetSpedGeneration(generation),
       abandonEarlyApplication: (revoke) => this.abandonEarlyApplication(revoke),
       endEarlyServerMode: () => {

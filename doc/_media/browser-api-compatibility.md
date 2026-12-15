@@ -40,6 +40,11 @@ against the association the transport runs now
 | no `a=fingerprint`, or none of a supported hash algorithm | unchanged or changed | `InvalidModificationError` on a `connecting` / `connected` association (nothing could authenticate a new one), which stays as it was |
 | only the role changed | unchanged | an answer / pranswer: `InvalidModificationError` (`Changing the DTLS role of a connected association is unsupported`); an offer starts no new association, and the role checks of its answer apply as before |
 
+- Only the m-line that stays a transport's parameter source counts: its
+  BUNDLE tag, or an m-line outside BUNDLE that keeps it. An m-line a remote
+  offer moves to another transport (split out of its BUNDLE group, the tag
+  of a new group) gets a new transport with its own fingerprints, ICE
+  credentials and role, and changes nothing on the transport it leaves.
 - A BUNDLE member m-line whose fingerprints differ from its tag's (or that
   has none) is rejected with `InvalidModificationError` while the shared
   transport is `connecting` / `connected`.
