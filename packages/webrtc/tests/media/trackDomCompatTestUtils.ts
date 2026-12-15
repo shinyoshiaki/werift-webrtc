@@ -1,4 +1,4 @@
-import { OverconstrainedError } from "../../src/errors";
+import { OverconstrainedError } from "../../src/overconstrainedError";
 import { useOPUS, useVP8 } from "../../src/media/codec";
 import { MediaStream, MediaStreamTrack } from "../../src/media/track";
 import { createCallbackRegister, installPolyfill } from "../../src/polyfill";
