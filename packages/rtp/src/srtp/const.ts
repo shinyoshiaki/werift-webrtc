@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 export const ProtectionProfileAes128CmHmacSha1_80 = 0x0001 as const;
 export const ProtectionProfileAeadAes128Gcm = 0x0007 as const;
 

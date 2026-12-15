@@ -1,0 +1,20 @@
+[
+  {
+    "export": "tcpFrameRoundTrip",
+    "symbol": "werift_ice_tcp_frame_round_trip",
+    "params": ["bytes"],
+    "returns": "bytes"
+  },
+  {
+    "export": "stunIsMessage",
+    "symbol": "werift_ice_stun_is_message",
+    "params": ["bytes"],
+    "returns": "bool"
+  },
+  {
+    "export": "tcpCheckResponseTimeoutMs",
+    "symbol": "werift_ice_tcp_check_response_timeout_ms",
+    "params": [],
+    "returns": "f64"
+  }
+]

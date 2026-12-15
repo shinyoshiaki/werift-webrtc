@@ -1,0 +1,26 @@
+[
+  {
+    "export": "add16",
+    "symbol": "werift_common_add16",
+    "params": ["f64", "f64"],
+    "returns": "f64"
+  },
+  {
+    "export": "gt32",
+    "symbol": "werift_common_gt32",
+    "params": ["f64", "f64"],
+    "returns": "bool"
+  },
+  {
+    "export": "derOid",
+    "symbol": "werift_common_der_oid",
+    "params": ["string"],
+    "returns": "bytes"
+  },
+  {
+    "export": "uint32RoundTrip",
+    "symbol": "werift_common_uint32_round_trip",
+    "params": ["bytes"],
+    "returns": "bytes"
+  }
+]
