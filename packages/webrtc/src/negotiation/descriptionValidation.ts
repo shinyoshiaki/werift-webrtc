@@ -184,7 +184,10 @@ export class DescriptionValidation {
     const newAssociations = new Set<RTCDtlsTransport>();
     for (const media of remoteSdp.media) {
       if (media.port === 0) continue;
-      if (this.topology.isBundledNonTag(remoteSdp, media.rtp.muxId)) continue;
+      if (this.topology.isBundledNonTag(remoteSdp, media.rtp.muxId)) {
+        this.assertMemberFingerprintsOfTag(remoteSdp, media);
+        continue;
+      }
       const transport = this.liveTransportOf(media);
       if (!transport) continue;
       const prepared = this.negotiation.transportByMid.get(
@@ -207,6 +210,47 @@ export class DescriptionValidation {
     return newAssociations;
   }
 
+  /**
+   * A BUNDLE member m-line does not carry its transport's parameters (the
+   * tag does), but on a running association its fingerprints must still be
+   * the tag's: a member with other or no fingerprints was rejected before
+   * RFC 8842 handovers were supported, and still is.
+   */
+  private assertMemberFingerprintsOfTag(
+    remoteSdp: SessionDescription,
+    media: MediaDescription,
+  ) {
+    const transport = this.liveTransportOf(media);
+    if (
+      !transport ||
+      !media.dtlsParams ||
+      !transport.hasRemoteParameters ||
+      !["connecting", "connected"].includes(transport.state)
+    ) {
+      return;
+    }
+    const tagMid = this.topology.bundleTagOf(remoteSdp, media.rtp.muxId);
+    const tag = remoteSdp.media.find((m) => m.rtp.muxId === tagMid);
+    if (
+      tag?.dtlsParams &&
+      !sameFingerprintSet(
+        tag.dtlsParams.fingerprints,
+        media.dtlsParams.fingerprints,
+      )
+    ) {
+      throw createWebRtcDomException(
+        "InvalidModificationError",
+        `The fingerprints of a BUNDLE member differ from its tag's on a ${transport.state} DTLS association`,
+      );
+    }
+  }
+
+  /**
+   * Validates a remote description before anything changes. Returns the
+   * transports whose DTLS association it replaces at its commit
+   * (`planDtlsAssociations`), decided once here so the staging after an
+   * implicit rollback or a replacement uses the same result.
+   */
   validateRemote(
     remoteSdp: SessionDescription,
     signalingState: RTCSignalingState,
@@ -358,6 +402,7 @@ export class DescriptionValidation {
       // Checked before a replacement retires the previous pending offer.
       this.topology.assertPendingSctpBinding(remoteSdp);
     }
+    return { newAssociations };
   }
 
   /**

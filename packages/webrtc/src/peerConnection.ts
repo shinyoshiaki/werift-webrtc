@@ -2345,7 +2345,10 @@ export class RTCPeerConnection extends EventTarget {
           signalingState: this.signalingState,
           type: sessionDescription.type,
         });
-        this.validator.validateRemote(remoteSdp, this.signalingState);
+        const { newAssociations } = this.validator.validateRemote(
+          remoteSdp,
+          this.signalingState,
+        );
 
         const needsImplicitLocalRollback =
           sessionDescription.type === "offer" &&
@@ -2421,11 +2424,10 @@ export class RTCPeerConnection extends EventTarget {
         this.negotiation.prepare();
         // Transports whose DTLS association this offer or answer replaces
         // (RFC 8842 section 3.1); the final answer's commit switches them.
-        // Decided against the live associations, so the same as validated.
+        // The decision validateRemote made, so the staging never disagrees
+        // with what was validated (the prepared transports may differ now).
         if (remoteSdp.type !== "pranswer") {
-          this.negotiation.stageNewDtlsAssociations(
-            this.validator.planDtlsAssociations(remoteSdp),
-          );
+          this.negotiation.stageNewDtlsAssociations(newAssociations);
         }
 
         // Pre-validation rejects every known failure before this point. Should

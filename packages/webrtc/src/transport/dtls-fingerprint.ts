@@ -123,3 +123,17 @@ export const sameFingerprintSet = (
   const right = new Set(b.map(fingerprintKey));
   return left.size === right.size && [...left].every((key) => right.has(key));
 };
+
+/**
+ * Some fingerprint of `fingerprints` can authenticate a handshake: a
+ * supported hash algorithm with a value (see
+ * {@link verifyRemoteCertificateFingerprint}).
+ */
+export const hasSupportedFingerprint = (
+  fingerprints: readonly RTCDtlsFingerprint[],
+) =>
+  fingerprints.some(
+    ({ algorithm, value }) =>
+      !!normalizeFingerprintAlgorithm(algorithm) &&
+      normalizeFingerprintValue(value).length > 0,
+  );

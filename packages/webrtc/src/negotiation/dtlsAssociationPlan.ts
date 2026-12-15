@@ -1,6 +1,9 @@
 import type { MediaDescription, SessionDescription } from "../sdp";
 import type { RTCDtlsTransport } from "../transport/dtls";
-import { sameFingerprintSet } from "../transport/dtls-fingerprint";
+import {
+  hasSupportedFingerprint,
+  sameFingerprintSet,
+} from "../transport/dtls-fingerprint";
 
 /**
  * What a remote description does to the DTLS association of one transport
@@ -15,8 +18,9 @@ import { sameFingerprintSet } from "../transport/dtls-fingerprint";
  *   new remote ICE credentials: the packets of the old and the new
  *   association are told apart by the new ICE generation (sections 5.1 and
  *   6), so the peer's credentials must change too;
- * - `reject`: the fingerprints of a running (connecting or connected)
- *   association change without new remote ICE credentials
+ * - `reject`: the description has no fingerprint of a supported algorithm
+ *   for a running (connecting or connected) association; or its
+ *   fingerprints change without new remote ICE credentials
  *   (indistinguishable from tampering and not demultiplexable), or a
  *   pranswer changes them (provisional associations are not replaced).
  *
@@ -66,6 +70,16 @@ export function planDtlsAssociation(
     !["connecting", "connected"].includes(transport.state)
   ) {
     return { kind: "reuse" };
+  }
+  // Nothing could authenticate a new association with these parameters (no
+  // a=fingerprint, or none of a supported algorithm), and they are not the
+  // live ones: rejected whatever the ICE credentials, as before RFC 8842
+  // handovers were supported, so the running association stays.
+  if (!hasSupportedFingerprint(proposed.fingerprints)) {
+    return {
+      kind: "reject",
+      message: `A description without a supported DTLS fingerprint cannot change a ${transport.state} DTLS association`,
+    };
   }
   const liveIce = transport.iceTransport.getRemoteParameters();
   const iceChanged =

@@ -37,8 +37,12 @@ against the association the transport runs now
 | both unchanged | unchanged or changed | the association is kept (also across an ICE restart) |
 | fingerprints changed, or the remote `a=setup` names the other role (`active` / `passive`; `actpass` names none) | changed (a new remote ICE generation, so the packets of the two associations are told apart, sections 5.1 and 6) | a new association on the same `RTCDtlsTransport` at the final answer, e.g. a handover to another peer |
 | fingerprints changed | unchanged | `InvalidModificationError`, also while the handshake is still `connecting` (cannot be demultiplexed, indistinguishable from tampering) |
+| no `a=fingerprint`, or none of a supported hash algorithm | unchanged or changed | `InvalidModificationError` on a `connecting` / `connected` association (nothing could authenticate a new one), which stays as it was |
 | only the role changed | unchanged | an answer / pranswer: `InvalidModificationError` (`Changing the DTLS role of a connected association is unsupported`); an offer starts no new association, and the role checks of its answer apply as before |
 
+- A BUNDLE member m-line whose fingerprints differ from its tag's (or that
+  has none) is rejected with `InvalidModificationError` while the shared
+  transport is `connecting` / `connected`.
 - A new association is established only by an offer or final answer; a
   pranswer that would need one is rejected with `InvalidModificationError`.
   A rollback, a replaced offer or a rejected description leaves the current

@@ -207,6 +207,50 @@ export async function createHandoverPeers({
 
 export type HandoverPeers = Awaited<ReturnType<typeof createHandoverPeers>>;
 
+/**
+ * Arrange: `a` connected to `old` (audio both ways and, with `dataChannel`,
+ * an open DataChannel "initial"), without the third peer of a handover.
+ */
+export async function createConnectedPair({
+  bundlePolicy = "max-bundle",
+  dataChannel = true,
+}: {
+  bundlePolicy?: HandoverBundlePolicy;
+  dataChannel?: boolean;
+} = {}) {
+  const config = handoverConfig({ bundlePolicy });
+  const a = new RTCPeerConnection(config);
+  const old = new RTCPeerConnection(config);
+  const aAudio = new MediaStreamTrack({ kind: "audio" });
+  a.addTransceiver(aAudio, { direction: "sendrecv" });
+  const aChannel = dataChannel ? a.createDataChannel("initial") : undefined;
+  await a.setLocalDescription(await a.createOffer());
+  await old.setRemoteDescription(a.localDescription!);
+  const oldChannel = old.onDataChannel.watch(() => true);
+  await old.setLocalDescription(await old.createAnswer());
+  await a.setRemoteDescription(old.localDescription!);
+  const [oldInitial] = dataChannel ? await oldChannel : [undefined];
+  if (aChannel) await waitForChannelState(aChannel, "open");
+  if (oldInitial) await waitForChannelState(oldInitial, "open");
+  await waitUntil(
+    () =>
+      a.connectionState === "connected" && old.connectionState === "connected",
+    "a and old did not connect",
+  );
+  return {
+    a,
+    old,
+    aAudio,
+    aChannel,
+    oldChannel: oldInitial,
+    close: () => Promise.all([a.close(), old.close()]),
+  };
+}
+
+/** `sdp` without any `a=fingerprint` line (session or media level). */
+export const withoutFingerprints = (sdp: string) =>
+  sdp.replace(/^a=fingerprint:[^\r\n]*\r?\n/gm, "");
+
 /** `b`'s side of the audio m-line after it answered or offered. */
 export async function prepareNewPeerMedia(
   b: RTCPeerConnection,

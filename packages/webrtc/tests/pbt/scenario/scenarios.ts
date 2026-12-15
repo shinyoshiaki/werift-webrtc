@@ -51,6 +51,8 @@ const EDITS: Record<string, (sdp: string) => string> = {
       `a=fingerprint:$1 ${Array(32).fill("AB").join(":")}`,
     ),
   sctpPort: (sdp) => sdp.replace("a=sctp-port:5000", "a=sctp-port:5001"),
+  /** no a=fingerprint at all (session or media level) */
+  noFingerprint: (sdp) => sdp.replace(/^a=fingerprint:[^\r\n]*\r?\n/gm, ""),
   flipSetup: reverseSetupRole,
   midSuffix: (sdp) => sdp.replace("a=mid:0", "a=mid:0_extra"),
   bundleSuffix: (sdp) =>
@@ -336,6 +338,33 @@ function withIceCredentialsOf(sdp: string, source?: string) {
     .replace(/^a=ice-ufrag:[^\r\n]+/gm, `a=ice-ufrag:${ufrag}`)
     .replace(/^a=ice-pwd:[^\r\n]+/gm, `a=ice-pwd:${pwd}`);
 }
+/**
+ * After the traffic of `alive` flowed, every DTLS transport a peer uses has
+ * settled (none stays `connecting` after an accepted description, e.g. a
+ * new association without parameters to start, issue 927), and a peer whose
+ * `connectionState` is `connected` has every such transport `connected`.
+ */
+function expectDtlsSettled(ctx: ScenarioContext) {
+  for (const side of ["a", "b"] as const) {
+    const pc = ctx.pc(side);
+    const transports = [
+      ...new Set(
+        [
+          ...pc.getTransceivers().map((t) => t.dtlsTransport),
+          pc.sctp?.transport,
+        ].filter((t) => !!t),
+      ),
+    ];
+    for (const transport of transports) {
+      expect(transport!.state, `${side}: a DTLS transport in use`).not.toBe(
+        "connecting",
+      );
+      if (pc.connectionState === "connected") {
+        expect(transport!.state, `${side}: connected peer`).toBe("connected");
+      }
+    }
+  }
+}
 /** Candidates an `addCandidate` trickles (of the video m-line). */
 function candidatesOf(ctx: ScenarioContext, op: Op) {
   const sdp = resolve(ctx, op.desc!).sdp;
@@ -406,7 +435,8 @@ async function execute(ctx: ScenarioContext, op: Op): Promise<unknown> {
         return await trickle();
       }
       case "alive":
-        return await expectTraffic(ctx, op.silent);
+        await expectTraffic(ctx, op.silent);
+        return expectDtlsSettled(ctx);
       case "nominated":
         await waitForCommittedNomination(ctx.pc("a"));
         return await waitForCommittedNomination(ctx.pc("b"));
@@ -947,7 +977,18 @@ export const episodes =
 
 const pick = <T>(rng: SeededRandom, chance: number, value: T) =>
   rng.chance(chance) ? value : undefined;
-const invalidRemoteOffer = ["ptRemap", "fingerprint", "sctpPort", "midWrong"];
+/**
+ * `noFingerprint` keeps the offer's ICE credentials: in an ICE restart offer
+ * (new credentials) it is rejected too, never taken as a new association
+ * without a fingerprint to verify (issue 927).
+ */
+const invalidRemoteOffer = [
+  "ptRemap",
+  "fingerprint",
+  "sctpPort",
+  "midWrong",
+  "noFingerprint",
+];
 /**
  * Each is rejected whatever the episode did to ICE (an edit of the DTLS
  * parameters keeps the current remote ICE credentials, see `argument`).
@@ -956,6 +997,7 @@ const invalidRemoteAnswer = [
   "flipSetup",
   "fingerprint",
   "flipSetup+fingerprint",
+  "noFingerprint",
   "midSuffix",
   "bundleSuffix",
   "ptRemap",

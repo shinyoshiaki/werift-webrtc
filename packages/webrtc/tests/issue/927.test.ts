@@ -12,6 +12,7 @@ import {
 } from "../negotiation/harness/negotiationTransactionUtils";
 import {
   allCandidatesOf,
+  createConnectedPair,
   createHandoverPeers,
   deferredRemoteSctpOf,
   dtlsTransportsOf,
@@ -33,6 +34,7 @@ import {
   waitForConnected,
   withFingerprintsOf,
   withoutAllCandidates,
+  withoutFingerprints,
   withSetup,
 } from "./927.helpers";
 
@@ -485,6 +487,124 @@ describeCases(
         const channels = await openChannelFromNewPeer(a, b, "new role");
         await c.data(channels.bChannel, channels.aChannel);
         await c.data(channels.aChannel, channels.bChannel);
+      },
+    );
+
+    negotiationCase.for(
+      (["offer", "answer"] as const).flatMap((type) =>
+        (["max-bundle", "disable"] as const).flatMap((bundlePolicy) =>
+          [true, false].flatMap((dataChannel) =>
+            [true, false].map((restart) => ({
+              type,
+              bundlePolicy,
+              dataChannel,
+              restart,
+            })),
+          ),
+        ),
+      ),
+    )(
+      "a remote $type without a=fingerprint (bundlePolicy $bundlePolicy, DataChannel $dataChannel, ICE restart $restart) is rejected and the running association stays connected",
+      {
+        ref: "origin: review of issue 927",
+        exempt: "a and old are checked explicitly after the rejection",
+      },
+      async (c, { type, bundlePolicy, dataChannel, restart }) => {
+        // Arrange: a と old を接続する。old から a への description
+        // (old の offer、または a の offer への old の answer) を用意する。
+        const { a, old, aChannel, oldChannel } = await c.given(
+          createConnectedPair({ bundlePolicy, dataChannel }),
+        );
+        const transports = dtlsTransportsOf(a);
+        let description: string;
+        if (type === "offer") {
+          await c.setLocal(old, await old.createOffer({ iceRestart: restart }));
+          description = old.localDescription!.sdp;
+        } else {
+          await c.setLocal(a, await a.createOffer({ iceRestart: restart }));
+          await c.setRemote(old, a.localDescription);
+          await c.setLocal(old, await old.createAnswer());
+          description = old.localDescription!.sdp;
+        }
+
+        // Act: fingerprint を取り除いた description を a に適用する。
+        await c.setRemote(
+          a,
+          { type, sdp: withoutFingerprints(description) },
+          { rejects: "InvalidModificationError" },
+        );
+
+        // Assert: 拒否され、DTLS・SCTP・connectionState は connected のまま。
+        for (const transport of transports) {
+          expect(transport.state).toBe("connected");
+        }
+        expect(a.connectionState).toBe("connected");
+        if (dataChannel) {
+          expect(a.sctp!.state).toBe("connected");
+          expect(aChannel!.readyState).toBe("open");
+        }
+
+        // Act: 元の description で交渉を終える。
+        if (type === "offer") {
+          await c.setLocal(old, "rollback");
+        } else {
+          await c.setRemote(a, old.localDescription);
+        }
+
+        // Assert: 既存の association で通信が続く。
+        if (restart && type === "answer") {
+          await c.waitFor(() => a.connectionState === "connected");
+        }
+        for (const transport of transports) {
+          expect(transport.state).toBe("connected");
+        }
+        if (dataChannel) {
+          await c.data(aChannel!, oldChannel!);
+          await c.data(oldChannel!, aChannel!);
+        }
+      },
+    );
+
+    negotiationCase(
+      "a BUNDLE member whose fingerprint differs from its tag's is rejected and the running association stays connected",
+      {
+        ref: "origin: review of issue 927",
+        exempt: "a and old are checked explicitly after the rejection",
+      },
+      async (c) => {
+        // Arrange: a と old を接続し (audio と DataChannel を 1 つの BUNDLE で)、
+        // ICE restart の offer への old の answer を用意する。
+        const { a, old, aChannel, oldChannel } = await c.given(
+          createConnectedPair(),
+        );
+        const [transport] = dtlsTransportsOf(a);
+        await c.setLocal(a, await a.createOffer({ iceRestart: true }));
+        await c.setRemote(old, a.localDescription);
+        await c.setLocal(old, await old.createAnswer());
+        const answer = old.localDescription!.sdp;
+        const [, member] = answer.split(/(?=^m=)/m).slice(1);
+        expect(member).toMatch(/^m=application/);
+        const edited = answer.replace(
+          member,
+          member.replace(
+            /^a=fingerprint:(\S+) [0-9A-Fa-f:]+/m,
+            `a=fingerprint:$1 ${Array(32).fill("AB").join(":")}`,
+          ),
+        );
+
+        // Act: BUNDLE member (m=application) の fingerprint だけ変えた answer を適用する。
+        await c.setRemote(
+          a,
+          { type: "answer", sdp: edited },
+          { rejects: "InvalidModificationError" },
+        );
+
+        // Assert: 拒否され、元の answer で ICE restart を終えても association は続く。
+        expect(transport.state).toBe("connected");
+        await c.setRemote(a, old.localDescription);
+        await c.waitFor(() => a.connectionState === "connected");
+        await c.data(aChannel!, oldChannel!);
+        await c.data(oldChannel!, aChannel!);
       },
     );
 
