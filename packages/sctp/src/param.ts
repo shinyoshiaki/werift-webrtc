@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // This parameter is used by the sender to request the reset of some or
 // all outgoing streams.
 //  0                   1                   2                   3

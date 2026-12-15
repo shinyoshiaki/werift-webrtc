@@ -16,6 +16,7 @@ Instructions for coding agents working in `packages/dtls`.
 2. Read `src/engine/v1_3/AGENTS.md` before editing the DTLS 1.3 engine.
 3. Add Japanese comments in Act / Assert phases when operation order or expectations are not obvious.
 4. When adding package scripts, update this guide's Commands table in the same change.
+5. Files whose line 1 starts with `// werift:sans-io` follow root `AGENTS.md` Do 14 (Sans-I/O modules); the marker is the list of such files.
 
 ## Don't
 
