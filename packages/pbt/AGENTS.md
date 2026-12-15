@@ -26,6 +26,7 @@ Instructions for coding agents working in `packages/pbt`.
 | Task | Command |
 | --- | --- |
 | test package (types and unit tests) | `npm test` |
+| unit tests only (`npm run ci` runs `type` earlier, in `type:all`) | `npm run test:ci` |
 | type-check package | `npm run type` |
 | format package | `npm run format` |
 

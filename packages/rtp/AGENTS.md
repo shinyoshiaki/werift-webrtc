@@ -26,6 +26,7 @@ Instructions for coding agents working in `packages/rtp`.
 | Task | Command |
 | --- | --- |
 | package tests and types | `npm test` |
+| `type:public` and unit tests, without `type` (what `npm run ci` runs after `type:all`) | `npm run test:ci` |
 | browser entry smoke test | `npm run test:browser` |
 | type-check | `npm run type` |
 | public declaration check (`skipLibCheck: false`) | `npm run type:public` |
