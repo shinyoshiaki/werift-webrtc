@@ -56,11 +56,29 @@ export function mergePeerConnectionConfig(
   return merged;
 }
 
+/**
+ * The defaults `werift/polyfill` applies under the install configuration:
+ * browser code expects browser behavior, so every compatibility option is the
+ * specification / browser one (`compatibility: "standard"`, which also makes
+ * `dataChannelBinaryType` the W3C `"arraybuffer"`). An option given in the
+ * install or constructor configuration wins (core precedence rules).
+ */
+const POLYFILL_PEER_CONNECTION_DEFAULTS = {
+  compatibility: "standard",
+} as const satisfies RTCPeerConnectionConfig;
+
+/**
+ * The `RTCPeerConnection` class `installPolyfill()` installs: every instance
+ * is created with `installConfig` (over the polyfill defaults,
+ * `compatibility: "standard"`) under the constructor's configuration.
+ */
 export function createPolyfillRTCPeerConnection(
-  installConfig?: RTCPeerConnectionConfig,
+  installConfig: RTCPeerConnectionConfig = {},
 ): typeof RTCPeerConnection {
-  if (installConfig == undefined) return RTCPeerConnection;
-  const defaults = installConfig;
+  const defaults = mergePeerConnectionConfig(
+    POLYFILL_PEER_CONNECTION_DEFAULTS,
+    installConfig,
+  );
   return class PolyfillRTCPeerConnection extends RTCPeerConnection {
     constructor(config: RTCPeerConnectionConfig = {}) {
       super(mergePeerConnectionConfig(defaults, config));

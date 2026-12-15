@@ -22,7 +22,7 @@ import {
 import type { MediaStream, MediaStreamTrack } from "./track";
 
 /**
- * @internal The operation that created a transceiver. Under
+ * The operation that created a transceiver. Under
  * `transceiverPairing: "standard"` only an `"addTrack"` one may be associated
  * with a remote offer m-section whose MID it does not have (RFC 8829 5.10).
  */
@@ -53,7 +53,13 @@ export class RTCRtpTransceiver {
    * (JSEP 4.1.8.2), so a later remote offer can associate it again.
    */
   reusedForAddTrack = false;
-  /**should not be reused because it has been used for sending before. */
+  /**
+   * `currentDirection` has been `sendrecv` / `sendonly` (a pranswer's
+   * included): `addTrack()` does not reuse this transceiver (W3C addTrack).
+   * It never goes back to false, also not by a rollback.
+   * @see tests/negotiation/cases/negotiationTransactionAddTrackReuse.test.ts "addTrack() does not reuse a transceiver negotiated to send whose track $detach took off"
+   * @see tests/negotiation/cases/negotiationTransactionAddTrackReuse.test.ts "addTrack() does not reuse a transceiver a remote pranswer negotiated to send, after the $finish"
+   */
   usedForSender = false;
   private _currentDirection?: CurrentDirection;
   offerDirection!: MediaDirection;
@@ -187,6 +193,7 @@ export class RTCRtpTransceiver {
   /**
    * Internal: the negotiation state the transceiver was created with, so a
    * rollback can return one that no description committed to it.
+   * @internal
    */
   createdNegotiationState?: TransceiverNegotiationState;
 
@@ -205,13 +212,6 @@ export class RTCRtpTransceiver {
 
   setDirection(direction: MediaDirection) {
     this._direction = direction;
-    if (
-      this._currentDirection &&
-      this._currentDirection !== "stopped" &&
-      SenderDirections.includes(this._currentDirection)
-    ) {
-      this.usedForSender = true;
-    }
   }
 
   /**RFC 8829 4.2.5. last negotiated direction */
@@ -231,10 +231,8 @@ export class RTCRtpTransceiver {
     if (
       direction &&
       direction !== "stopped" &&
-      SenderDirections.includes(direction) &&
-      this.sender.track
+      SenderDirections.includes(direction)
     ) {
-      // 実際に送信へ使われた sender は addTrack の自動再使用対象から外す
       this.usedForSender = true;
     }
   }
@@ -248,6 +246,7 @@ export class RTCRtpTransceiver {
    * Internal: everything a negotiation may change on this transceiver, its
    * sender and its receiver, for a rollback baseline. Codec preferences are an
    * application choice and are not part of it.
+   * @internal
    */
   snapshotNegotiationState() {
     return {
@@ -275,7 +274,10 @@ export class RTCRtpTransceiver {
     };
   }
 
-  /** Internal: return to a negotiation baseline taken by `snapshotNegotiationState`. */
+  /**
+   * Internal: return to a negotiation baseline taken by `snapshotNegotiationState`.
+   * @internal
+   */
   restoreNegotiationState(state: TransceiverNegotiationState) {
     this.mid = state.mid;
     this.mLineIndex = state.mLineIndex;

@@ -11,6 +11,7 @@ import {
 import { InitChunk } from "../../../../sctp/src/chunk";
 import type { Kind, RTCIceCandidate, TransceiverPairing } from "../../../src";
 import {
+  MediaStream,
   MediaStreamTrack,
   type RTCDataChannel,
   RTCPeerConnection,
@@ -18,6 +19,7 @@ import {
   RTCRtpReceiver,
   type RTCRtpSender,
   type RTCRtpTransceiver,
+  type RTCTrackEvent,
   RtpHeader,
   RtpPacket,
   useAbsSendTime,
@@ -430,6 +432,7 @@ function assertDescriptionBindings(pc: RTCPeerConnection) {
         !transceiver.stopping &&
         ["sendonly", "sendrecv"].includes(media.direction ?? "inactive") &&
         ["recvonly", "sendrecv"].includes(transceiver.direction) &&
+        !sendsByRid(media) &&
         media.ssrc[0]
       ) {
         expect(internal.router.ssrcTable[media.ssrc[0].ssrc]).toBe(
@@ -620,6 +623,7 @@ function assertEffectiveValues(pc: RTCPeerConnection, snapshot: Snapshot) {
     }
     // remote pranswer の SSRC は、current と衝突しなければ即座に、衝突すれば
     // staged として、その receiver に届く。
+    // RID で送る m-line の a=ssrc は経路にならない ({@link sendsByRid})。
     const pranswerMedia =
       snapshot.pendingRemote?.type === "pranswer"
         ? snapshot.pendingRemote.media.find(
@@ -628,6 +632,7 @@ function assertEffectiveValues(pc: RTCPeerConnection, snapshot: Snapshot) {
         : undefined;
     if (
       pranswerMedia &&
+      !sendsByRid(pranswerMedia) &&
       ["sendonly", "sendrecv"].includes(pranswerMedia.direction ?? "") &&
       ["recvonly", "sendrecv"].includes(transceiver.direction)
     ) {
@@ -926,6 +931,14 @@ function assertRouteTables(pc: RTCPeerConnection, snapshot: Snapshot) {
       !!m?.rtp.codecs.some((codec) => codec.name.toLowerCase() === "rtx");
     const rtxNegotiated = hasRtx(media) && hasRtx(local.media[index]);
     const unusedRtx = new Set<number>();
+    for (const { rid } of media.simulcastParameters) {
+      // RID は MID と組で current の receiver に届く。
+      expect(router.ridTable[ridRouteKey(media.rtp.muxId ?? "", rid)]).toBe(
+        receiver,
+      );
+      expect(receiver.tracks).toContain(receiver.trackByRID[rid]);
+    }
+    if (sendsByRid(media)) continue;
     for (const group of media.ssrcGroup) {
       if (group.semantic !== "FID") continue;
       const [mediaSsrc, rtxSsrc] = group.items.map(Number);
@@ -947,14 +960,18 @@ function assertRouteTables(pc: RTCPeerConnection, snapshot: Snapshot) {
       expect(track).toBeDefined();
       expect(receiver.tracks).toContain(track);
     }
-    for (const { rid } of media.simulcastParameters) {
-      // RID は MID と組で current の receiver に届く。
-      expect(router.ridTable[ridRouteKey(media.rtp.muxId ?? "", rid)]).toBe(
-        receiver,
-      );
-      expect(receiver.tracks).toContain(receiver.trackByRID[rid]);
-    }
   }
+}
+
+/**
+ * The remote sends this m-line by RID (`a=rid:<id> send`): its `a=ssrc` /
+ * `a=ssrc-group:FID` give no route, track or RTX pairing; the RID packets
+ * teach them (tests/media/firefoxSimulcastSsrc.test.ts).
+ */
+function sendsByRid(media: MediaDescription) {
+  return media.simulcastParameters.some(
+    (param) => `${param.direction}`.split(" ", 1)[0] === "send",
+  );
 }
 
 function assertRouterAndCodecs(pc: RTCPeerConnection, snapshot: Snapshot) {
@@ -1634,7 +1651,7 @@ async function continuationNegotiation(
 }
 
 /** RTP from `outgoing` reaches `incoming`, retried until a pair is selected. */
-async function expectRtpEventually(
+export async function expectRtpEventually(
   outgoing: MediaStreamTrack,
   incoming: MediaStreamTrack,
   text: string,
@@ -2015,9 +2032,10 @@ export async function createSplitOffer(pc: RTCPeerConnection, mid: string) {
 
 /**
  * Test-only stand-in for createOffer under another local policy (for example
- * a BUNDLE group that leaves a MID out). Applications cannot munge a local
- * offer: setLocalDescription accepts only the last created offer. This helper
- * records the rewritten SDP as that offer, as createOffer would have.
+ * a BUNDLE group that leaves a MID out). setLocalDescription applies a
+ * modified offer only within what offerMunging.ts accepts (a BUNDLE change is
+ * refused). This helper records the rewritten SDP as the last created offer,
+ * as createOffer would have.
  */
 export async function createRewrittenOffer(
   pc: RTCPeerConnection,
@@ -3192,7 +3210,7 @@ export async function waitUntil(
  */
 export function recordNegotiationEvents(pc: RTCPeerConnection) {
   const events = {
-    tracks: [] as import("../../../src").RTCTrackEvent[],
+    tracks: [] as RTCTrackEvent[],
     remoteTransceivers: [] as RTCRtpTransceiver[],
     dataChannels: [] as RTCDataChannel[],
     candidates: [] as (RTCIceCandidate | undefined)[],
@@ -3201,12 +3219,9 @@ export function recordNegotiationEvents(pc: RTCPeerConnection) {
     iceConnection: [] as string[],
     negotiationNeeded: 0,
   };
-  pc.addEventListener(
-    "track",
-    (event: import("../../../src").RTCTrackEvent) => {
-      events.tracks.push(event);
-    },
-  );
+  pc.addEventListener("track", (event: RTCTrackEvent) => {
+    events.tracks.push(event);
+  });
   pc.onRemoteTransceiverAdded.subscribe((transceiver) => {
     events.remoteTransceivers.push(transceiver);
   });
@@ -3825,12 +3840,70 @@ export function createPairingPeers(
   });
 }
 
-/** Arrange: the transceiver `pc.addTrack()` uses for a new track of `kind`. */
-export function addTrackTransceiver(pc: RTCPeerConnection, kind: Kind) {
+/** Arrange: the transceiver `pc.addTrack()` uses for a new track of `kind` (in `streams`). */
+export function addTrackTransceiver(
+  pc: RTCPeerConnection,
+  kind: Kind,
+  ...streams: MediaStream[]
+) {
   const track = new MediaStreamTrack({ kind });
-  const sender = pc.addTrack(track);
+  const sender = pc.addTrack(track, ...streams);
   const transceiver = pc.getTransceivers().find((t) => t.sender === sender)!;
   return { track, transceiver };
+}
+
+/**
+ * Arrange: `a` reserves a trackless audio slot of `direction` for the stream
+ * `slot` (`reserved`) and negotiates it with `b` (`bReserved` is b's
+ * transceiver of its MID), as an application keeps an m-line for a later
+ * source.
+ */
+export async function createReservedSendSlot(
+  direction: "sendrecv" | "sendonly",
+) {
+  const { a, b } = createPairingPeers("standard");
+  const reserved = a.addTransceiver("audio", {
+    direction,
+    streams: [new MediaStream({ id: "slot" })],
+  });
+  await a.setLocalDescription(await a.createOffer());
+  await b.setRemoteDescription(a.localDescription!);
+  await b.setLocalDescription(await b.createAnswer());
+  await a.setRemoteDescription(b.localDescription!);
+  const bReserved = b.getTransceivers().find((t) => t.mid === reserved.mid)!;
+  return { a, b, reserved, bReserved };
+}
+
+/**
+ * Assert: RTP written on `track` reaches `b` on a transceiver other than
+ * `bReserved`, whose remote MSID is `streamId`; `bReserved` receives none.
+ * Returns b's receiving transceiver.
+ */
+export async function expectRtpOutsideReservedSlot(
+  b: RTCPeerConnection,
+  bReserved: RTCRtpTransceiver,
+  track: MediaStreamTrack,
+  streamId: string,
+  label: string,
+) {
+  const receiving = b
+    .getTransceivers()
+    .find((t) => t.receiver.remoteStreamIds.includes(streamId));
+  expect(receiving, `${label}: no m-line with MSID ${streamId}`).toBeDefined();
+  expect(receiving).not.toBe(bReserved);
+  const leaked: string[] = [];
+  const subscriptions = bReserved.receiver.tracks.map((reservedTrack) =>
+    reservedTrack.onReceiveRtp.subscribe((rtp) =>
+      leaked.push(rtp.payload.toString()),
+    ),
+  );
+  try {
+    await expectRtpEventually(track, receiving!.receiver.track, label);
+  } finally {
+    for (const { unSubscribe } of subscriptions) unSubscribe();
+  }
+  expect(leaked, `${label}: RTP reached the reserved slot`).toEqual([]);
+  return receiving!;
 }
 
 /** Arrange: two peers before any negotiation (`a` with `config`, `b` with `configB`). */

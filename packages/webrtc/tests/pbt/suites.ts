@@ -7,16 +7,56 @@
  *   scenario  tests/pbt/scenario/negotiationScenarioProperty.test.ts, 300 seeds
  *   model     tests/pbt/model/negotiationModelProperty.test.ts, 300 seeds x 10 steps
  *   leak      tests/pbt/leak/negotiationLeakProperty.test.ts, 300 seeds x 10 steps
- *             (P1 and P2 with 6 cycles) and P3 (heap slope over 200 cycles)
- *             for `--heap-seeds` (default 4) seeds
+ *             (P1 and P2 with 6 cycles) and P3 (heap slope over 200 cycles:
+ *             retained heap and code spaces judged apart) for
+ *             `--heap-seeds` (default 4) seeds
+ *   gatheringEnd tests/pbt/gatheringEnd/gatheringEndProperty.test.ts, 300 seeds x 8 steps
+ *             (end-of-candidates of `iceGatheringCompletion: "standard"`)
+ *   gatheringConfig tests/pbt/gatheringConfig/gatheringConfigProperty.test.ts,
+ *             300 seeds x 8 steps (`iceGatheringCompletion` values, preset, setConfiguration)
+ *   heapVerdict tests/pbt/heapVerdict/heapVerdictProperty.test.ts, 300 seeds
+ *             (the P3 heap verdicts on synthetic series)
  * Media suites (not in the default list; pass them with `--suite`):
  *   twcc      tests/pbt/twcc/twccProperty.test.ts, 300 seeds x 3000 steps
  *   bwe       tests/pbt/bwe/bweProperty.test.ts, 300 seeds x 3 phases
  *   sender    tests/pbt/sender/senderProperty.test.ts, 300 seeds x 300 steps
  *   receiver  tests/pbt/receiver/receiverProperty.test.ts, 300 seeds x 300 steps
  *   simulcastRtx tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts, 300 seeds x 300 steps
+ *   retransmissionHistory tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts,
+ *             300 seeds x 300 steps (a fifth of them per sender seed)
+ *   writtenTimeline tests/pbt/writtenTimeline/writtenTimelineProperty.test.ts, 300 seeds x 60 steps
+ *   wallclockTimestampStep tests/pbt/wallclockTimestampStep/wallclockTimestampStepProperty.test.ts,
+ *             300 seeds x 40 boundaries
+ *   notifySourceChanged tests/pbt/notifySourceChanged/notifySourceChangedProperty.test.ts, 300 seeds
+ *   remotePlayerSeek tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts, 300 seeds x 12 positions
+ *   remotePlayerStream tests/pbt/remotePlayerStream/remotePlayerStreamProperty.test.ts, 300 seeds
+ *             (one real-time playback each)
+ *   spooledFile tests/pbt/spooledFile/spooledFileProperty.test.ts, 300 seeds x 30 reference operations
+ *   h264ProfileLevel tests/pbt/h264ProfileLevel/h264ProfileLevelProperty.test.ts, 300 seeds x 200 pairs
+ * SDP suites (not in the default list either):
+ *   sdpCodecRules tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts, 300 seeds x 24 lines
+ *   payloadTypeAssignment tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts, 300 seeds
  *
- *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx
+ *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
+ *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment
+ * DataChannel suites (not in the default list either):
+ *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
+ *             property (E1 with 6 actions): a message before the DATA_CHANNEL_ACK
+ *
+ *   npm run pbt:deep -- --suite earlyMessage
+ * The heap slope verdicts of P3 are statistical (`DeepShard.statistical`, the
+ * `expect`s marked with `STATISTICAL_FAILURE_MARKER` whose message matches
+ * `HEAP_VERDICT`): its failure counts in the exit code only when the
+ * `--baseline` revision does not fail the same verdict at least as far past
+ * its thresholds (`heapVerdictExcess`); without `--baseline` it is reported
+ * as statistical. Other failures of P3 (an operation that threw, a timeout, a
+ * crash) and P1 / P2 always count.
+ *
+ * Before review, compare with develop so failures develop also has are
+ * reported as pre-existing instead of failing the run:
+ *   git worktree add --detach /tmp/werift-develop origin/develop
+ *   # link or install the dependencies of the worktree (root and packages/*)
+ *   npm run pbt:deep -- --baseline /tmp/werift-develop
  * The fixed scenes and regression seeds run once in their own shard. Every
  * shard is its own vitest process running one file, so the leak property's
  * process-wide measurements (active resources, heap) never mix with another
@@ -24,8 +64,76 @@
  */
 import type { DeepSearchConfig } from "../../../pbt/src";
 
+const bytes = String.raw`-?\d+(?:\.\d+)? (?:B|KiB|MiB)`;
+const slope = String.raw`slope ${bytes}/cycle \(R²=-?\d+\.\d+\) exceeds ${bytes}/cycle`;
+const margin = String.raw`final median ${bytes} exceeds baseline ${bytes} \+ margin ${bytes}`;
+const tailGrowth = String.raw`grew ${bytes}/cycle over the last \d+ cycles, more than ${bytes}/cycle`;
+const RETAINED = "retainedHeapUsed: ";
+const TAIL = ["codeHeapUsed: ", "heapUsed: "] as const;
+
+/**
+ * The message of a P3 heap verdict without `STATISTICAL_FAILURE_MARKER`
+ * (`DeepShard.statisticalVerdict`).
+ * @see tests/pbt/suites.test.ts "the split verdict $name is statistical and its excess grows with the leak"
+ * @see tests/pbt/suites.test.ts "another assertion of the heap test does not match"
+ */
+export const HEAP_VERDICT = new RegExp(
+  String.raw`^\[.*\]: (?:(?:${RETAINED})?(?:${slope}(?: and ${margin})?|${margin})|(?:${TAIL.join("|")})${tailGrowth}): expected true to be false // Object\.is equality$`,
+);
+
+const unit = { B: 1, KiB: 1024, MiB: 1024 * 1024 } as const;
+const toBytes = (value: string, name: string) =>
+  Number(value) * unit[name as keyof typeof unit];
+const amount = String.raw`(-?\d+(?:\.\d+)?) (B|KiB|MiB)`;
+
+/**
+ * How far a heap verdict went past its thresholds, in bytes
+ * (`DeepShard.statisticalExcess`).
+ * @see tests/pbt/suites.test.ts "the excess is in bytes over each threshold"
+ * @see tests/pbt/suites.test.ts "the excess of the %s tail verdict is its slope over the threshold"
+ * @see tests/pbt/suites.test.ts "an excess that cannot be read is NaN and stays confirmed: %s"
+ */
+export function heapVerdictExcess(message: string) {
+  const verdict = message.match(/^\[.*?\]: ((?:retainedH|codeH|h)eapUsed: )?/);
+  const prefix = verdict?.[1];
+  if (prefix && (TAIL as readonly string[]).includes(prefix)) {
+    const g = message.match(
+      new RegExp(
+        String.raw`^\[.*?\]: ${prefix}grew ${amount}/cycle over the last \d+ cycles, more than ${amount}/cycle: `,
+      ),
+    );
+    return g ? [toBytes(g[1], g[2]) - toBytes(g[3], g[4])] : undefined;
+  }
+  const excess: number[] = [];
+  const s = message.match(
+    new RegExp(
+      String.raw`slope ${amount}/cycle \(R²=[^)]*\) exceeds ${amount}/cycle`,
+    ),
+  );
+  if (s) excess.push(toBytes(s[1], s[2]) - toBytes(s[3], s[4]));
+  const m = message.match(
+    new RegExp(
+      String.raw`final median ${amount} exceeds baseline ${amount} \+ margin ${amount}`,
+    ),
+  );
+  if (m) {
+    excess.push(
+      toBytes(m[1], m[2]) - toBytes(m[3], m[4]) - toBytes(m[5], m[6]),
+    );
+  }
+  return excess.length > 0 ? excess : undefined;
+}
+
 const config: DeepSearchConfig = {
-  defaultSuites: ["fuzz", "scenario", "model", "leak"],
+  defaultSuites: [
+    "fuzz",
+    "scenario",
+    "model",
+    "leak",
+    "gatheringEnd",
+    "gatheringConfig",
+    "heapVerdict",
+  ],
   env: {
     WERIFT_NEGOTIATION_MODEL_SHRINK: "0",
     WERIFT_NEGOTIATION_LEAK_SHRINK: "0",
@@ -59,6 +167,8 @@ const config: DeepSearchConfig = {
             },
           })),
           // P3 (heap slope) は 1 seed を 1 プロセスで実行する (heap を他の seed と混ぜない)。
+          // 閾値の判定 (STATISTICAL_FAILURE_MARKER の assertion) の失敗だけは
+          // 統計的なものとして、--baseline の比較でだけ判定する。
           ...ranges(heapSeeds, 1).map(({ first }) => ({
             label: `leak heap seed ${first}`,
             file,
@@ -68,6 +178,9 @@ const config: DeepSearchConfig = {
               WERIFT_NEGOTIATION_LEAK_SEEDS: "1",
               WERIFT_NEGOTIATION_LEAK_HEAP: "1",
             },
+            statistical: true,
+            statisticalVerdict: HEAP_VERDICT,
+            statisticalExcess: heapVerdictExcess,
           })),
         ];
       },
@@ -142,6 +255,18 @@ const config: DeepSearchConfig = {
         ];
       },
     },
+    gatheringEnd: {
+      file: "tests/pbt/gatheringEnd/gatheringEndProperty.test.ts",
+      prefix: "WERIFT_GATHERING_END",
+    },
+    gatheringConfig: {
+      file: "tests/pbt/gatheringConfig/gatheringConfigProperty.test.ts",
+      prefix: "WERIFT_GATHERING_CONFIG",
+    },
+    heapVerdict: {
+      file: "tests/pbt/heapVerdict/heapVerdictProperty.test.ts",
+      prefix: "WERIFT_HEAP_VERDICT",
+    },
     sender: {
       file: "tests/pbt/sender/senderProperty.test.ts",
       prefix: "WERIFT_SENDER",
@@ -154,10 +279,58 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts",
       prefix: "WERIFT_SIMULCAST_RTX",
     },
+    retransmissionHistory: {
+      file: "tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts",
+      prefix: "WERIFT_RETRANSMISSION_HISTORY",
+    },
     bwe: { file: "tests/pbt/bwe/bweProperty.test.ts", prefix: "WERIFT_BWE" },
     twcc: {
       file: "tests/pbt/twcc/twccProperty.test.ts",
       prefix: "WERIFT_TWCC",
+    },
+    writtenTimeline: {
+      file: "tests/pbt/writtenTimeline/writtenTimelineProperty.test.ts",
+      prefix: "WERIFT_WRITTEN_TIMELINE",
+    },
+    wallclockTimestampStep: {
+      file: "tests/pbt/wallclockTimestampStep/wallclockTimestampStepProperty.test.ts",
+      prefix: "WERIFT_WALLCLOCK_STEP",
+    },
+    notifySourceChanged: {
+      file: "tests/pbt/notifySourceChanged/notifySourceChangedProperty.test.ts",
+      prefix: "WERIFT_SOURCE_CHANGE_STEP",
+    },
+    remotePlayerSeek: {
+      file: "tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts",
+      prefix: "WERIFT_REMOTE_PLAYER_SEEK",
+    },
+    spedKeyShare: {
+      file: "tests/pbt/spedKeyShare/spedKeyShareProperty.test.ts",
+      prefix: "WERIFT_SPED_KEY_SHARE",
+    },
+    remotePlayerStream: {
+      file: "tests/pbt/remotePlayerStream/remotePlayerStreamProperty.test.ts",
+      prefix: "WERIFT_REMOTE_PLAYER_STREAM",
+    },
+    spooledFile: {
+      file: "tests/pbt/spooledFile/spooledFileProperty.test.ts",
+      prefix: "WERIFT_SPOOLED_FILE",
+    },
+    h264ProfileLevel: {
+      file: "tests/pbt/h264ProfileLevel/h264ProfileLevelProperty.test.ts",
+      prefix: "WERIFT_H264_PROFILE_LEVEL",
+    },
+    sdpCodecRules: {
+      file: "tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts",
+      prefix: "WERIFT_SDP_CODEC_RULES",
+    },
+    payloadTypeAssignment: {
+      file: "tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts",
+      prefix: "WERIFT_PAYLOAD_TYPE_ASSIGNMENT",
+    },
+    earlyMessage: {
+      file: "tests/pbt/earlyMessage/earlyMessageProperty.test.ts",
+      prefix: "WERIFT_EARLY_MESSAGE",
     },
   },
 };

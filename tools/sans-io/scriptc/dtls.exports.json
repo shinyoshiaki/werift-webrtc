@@ -181,5 +181,21 @@
       "f64"
     ],
     "returns": "bytes"
+  },
+  {
+    "export": "downgradeSentinelPresent",
+    "symbol": "werift_dtls_downgrade_sentinel_present",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "dtlsVersionName",
+    "symbol": "werift_dtls_dtls_version_name",
+    "params": [
+      "f64"
+    ],
+    "returns": "string"
   }
 ]

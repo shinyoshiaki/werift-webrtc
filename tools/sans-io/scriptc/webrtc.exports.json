@@ -93,14 +93,6 @@
     "returns": "f64"
   },
   {
-    "export": "sessionDescriptionSdp",
-    "symbol": "werift_webrtc_session_description_sdp",
-    "params": [
-      "string"
-    ],
-    "returns": "string"
-  },
-  {
     "export": "stateIndex",
     "symbol": "werift_webrtc_state_index",
     "params": [

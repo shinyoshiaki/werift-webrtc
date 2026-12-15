@@ -1,11 +1,13 @@
 import { networkInterfaces } from "node:os";
 import {
   type BundlePolicy,
+  type CipherSuites,
   NamedCurveAlgorithm,
 } from "../../packages/webrtc/src";
 import {
   createSelfSignedCertificate,
   type DtlsKeys,
+  DtlsVersion,
   HashAlgorithm,
   type PeerConfig,
   SignatureAlgorithm,
@@ -73,6 +75,47 @@ export const peerConfig: Promise<Partial<PeerConfig>> = (async () => ({
   dtls: { keys: await DtlsKeysContext.get() },
   bundlePolicy: "max-bundle" as BundlePolicy,
 }))();
+
+export async function peerConfigWithDtls(options?: {
+  protocolVersions?: readonly string[];
+  helloRetryRequest?: boolean;
+  /** SPED + WARP `sendBeforeNomination` (application data before ICE nomination). */
+  sendBeforeNomination?: boolean;
+  /** PeerConfig.sped (DTLS 1.3 in ICE Binding; Chromium's SPED stays off). */
+  sped?: boolean;
+  /** PeerConfig.dtls.keyExchange (X25519MLKEM768 hybrid; omitted = classic). */
+  keyExchange?: "classic" | "hybrid-preferred" | "hybrid-required";
+  /** PeerConfig.dtls.hybridKeyShares (first-ClientHello shares of hybrid-preferred). */
+  hybridKeyShares?: "auto" | "hybrid-and-x25519";
+  /** PeerConfig.dtls.cipherSuites (DTLS 1.2 cipher suites; omitted = default). */
+  cipherSuites?: number[];
+}): Promise<Partial<PeerConfig>> {
+  const base = await peerConfig;
+  const protocolVersions = options?.protocolVersions?.map((version) =>
+    version === DtlsVersion.V1_3 || version === "1.3"
+      ? DtlsVersion.V1_3
+      : DtlsVersion.V1_2,
+  );
+  return {
+    ...base,
+    ...(options?.sped ? { sped: true } : {}),
+    dtls: {
+      ...base.dtls,
+      protocolVersions,
+      helloRetryRequest: options?.helloRetryRequest,
+      ...(options?.keyExchange ? { keyExchange: options.keyExchange } : {}),
+      ...(options?.hybridKeyShares
+        ? { hybridKeyShares: options.hybridKeyShares }
+        : {}),
+      ...(options?.cipherSuites
+        ? { cipherSuites: options.cipherSuites as CipherSuites[] }
+        : {}),
+    },
+    ...(options?.sendBeforeNomination
+      ? { sped: true, warp: { sendBeforeNomination: true } }
+      : {}),
+  };
+}
 
 export const iceLitePeerConfig: Promise<Partial<PeerConfig>> = (async () => {
   const iceLiteInterfaceAddress = getIceLiteInterfaceAddress();

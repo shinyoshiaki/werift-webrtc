@@ -20,9 +20,7 @@
 
 ##### config
 
-###### debug?
-
-`Partial`\<\{ `disableRecvRetransmit`: `boolean`; `disableSendNack`: `boolean`; `inboundPacketLoss`: `number`; `outboundPacketLoss`: `number`; `receiverReportDelay`: `number`; \}\>
+[`DtlsTransportConfig`](../interfaces/DtlsTransportConfig.md)
 
 ##### iceTransport
 
@@ -64,11 +62,7 @@
 
 ### config
 
-> `readonly` **config**: `object`
-
-#### debug?
-
-> `optional` **debug?**: `Partial`\<\{ `disableRecvRetransmit`: `boolean`; `disableSendNack`: `boolean`; `inboundPacketLoss`: `number`; `outboundPacketLoss`: `number`; `receiverReportDelay`: `number`; \}\>
+> `readonly` **config**: [`DtlsTransportConfig`](../interfaces/DtlsTransportConfig.md)
 
 ***
 
@@ -119,6 +113,12 @@ tests/issue/815.test.ts "#815 report: reversed ICE / DTLS roles with channels fr
 ### id
 
 > **id**: `string`
+
+***
+
+### lastError?
+
+> `optional` **lastError?**: `Error`
 
 ***
 
@@ -194,7 +194,7 @@ local or remote answer / pranswer, or `start()` resolving `auto`).
 
 ### onStateChange
 
-> `readonly` **onStateChange**: [`Event`](Event.md)\<\[`"closed"` \| `"new"` \| `"connected"` \| `"connecting"` \| `"failed"`\]\>
+> `readonly` **onStateChange**: [`Event`](Event.md)\<\[`"closed"` \| `"connected"` \| `"new"` \| `"failed"` \| `"connecting"`\]\>
 
 ***
 
@@ -248,7 +248,7 @@ not mean ICE has released its resources.
 
 ### state
 
-> **state**: `"closed"` \| `"new"` \| `"connected"` \| `"connecting"` \| `"failed"` = `"new"`
+> **state**: `"closed"` \| `"connected"` \| `"new"` \| `"failed"` \| `"connecting"` = `"new"`
 
 ***
 
@@ -274,7 +274,7 @@ Never wraps in JS Number. [transportSequenceNumber](#transportsequencenumber) is
 
 > `static` `optional` **localCertificate?**: [`RTCCertificate`](RTCCertificate.md)
 
-Process-wide default certificate cache, see [RTCDtlsTransport.SetupCertificate](#setupcertificate).
+Process-wide certificate cache of `certificateScope: "process"`, see [RTCDtlsTransport.SetupCertificate](#setupcertificate).
 
 ***
 
@@ -459,11 +459,7 @@ reserve a TSN then wait in a per-sender pacer.
 
 ### sendRtcp()
 
-> **sendRtcp**(`packets`): `Promise`\<`number` \| `undefined`\>
-
-Encrypt RTCP and enqueue on ICE. Like RTP, nothing is sent once the
-transport is `closed` / `failed` (periodic sender / receiver reports,
-NACK, PLI, TWCC feedback included).
+> **sendRtcp**(`packets`): `Promise`\<`number`\>
 
 #### Parameters
 
@@ -473,7 +469,7 @@ NACK, PLI, TWCC feedback included).
 
 #### Returns
 
-`Promise`\<`number` \| `undefined`\>
+`Promise`\<`number`\>
 
 ***
 
@@ -590,7 +586,7 @@ Resolves once ICE has stopped; concurrent callers share one stop.
 > `static` **generateCertificate**(): `Promise`\<[`RTCCertificate`](RTCCertificate.md)\>
 
 Generates a new self-signed certificate (ECDSA P-256 / SHA-256) on every call.
-Used by an RTCPeerConnection created with `certificateScope: "standard"`
+Used by an RTCPeerConnection created with `certificateScope: "standard"` (the default)
 when `RTCConfiguration.certificates` is not given.
 
 #### Returns
@@ -604,7 +600,7 @@ when `RTCConfiguration.certificates` is not given.
 > `static` **SetupCertificate**(): `Promise`\<[`RTCCertificate`](RTCCertificate.md)\>
 
 Returns the default certificate cached for the whole process
-(the default `certificateScope: "process"`).
+(`certificateScope: "process"`).
 
 #### Returns
 

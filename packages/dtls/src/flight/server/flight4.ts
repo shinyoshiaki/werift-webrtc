@@ -14,8 +14,14 @@ import { ServerHelloDone } from "../../handshake/message/server/helloDone";
 import { ServerKeyExchange } from "../../handshake/message/server/keyExchange";
 import { DtlsRandom } from "../../handshake/random";
 import { debug } from "../../imports/common";
+import type { FlightDatagram } from "../../record/builder";
 import type { FragmentedHandshake } from "../../record/message/fragment";
 import type { Extension } from "../../typings/domain";
+import {
+  DtlsVersion,
+  normalizeProtocolVersions,
+  supportsVersion,
+} from "../../version";
 import { Flight } from "../flight";
 
 const log = debug("werift-dtls : packages/dtls/flight/server/flight4.ts : log");
@@ -40,9 +46,14 @@ export class Flight4 extends Flight {
     clientHello: ClientHello,
     certificateRequest: boolean = false,
   ) {
+    // Test: tests/e2e/self12_server_flight_reentry.test.ts "Flight4.exec on a server that reached Flight6 sends nothing and keeps its random"
+    if (this.dtls.flight > 4) {
+      log(this.dtls.sessionId, "flight4 after flight", this.dtls.flight);
+      return;
+    }
     if (this.dtls.flight === 4) {
       log(this.dtls.sessionId, "flight4 twice");
-      this.send(this.dtls.lastMessage);
+      this.resendLastFlight();
       return;
     }
     // The cookie-authenticated ClientHello is the one the handshake proceeds
@@ -51,7 +62,9 @@ export class Flight4 extends Flight {
     // different random than in the initial cookie-less ClientHello.
     this.cipher.remoteRandom = DtlsRandom.from(clientHello.random);
     this.dtls.flight = 4;
-    this.dtls.sequenceNumber = 1;
+    // ServerHello message_seq corresponds to the final cookie-validated
+    // ClientHello (CH1=0 → HVR=0; CH2=1 → SH=1; re-challenge CH3=2 → SH=2).
+    this.dtls.sequenceNumber = handshake.message_seq;
     this.dtls.bufferHandshakeCache([handshake], false, 4);
 
     const messages = [
@@ -60,7 +73,7 @@ export class Flight4 extends Flight {
       this.sendServerKeyExchange(),
       certificateRequest && this.sendCertificateRequest(),
       this.sendServerHelloDone(),
-    ].filter((v) => v) as Buffer[];
+    ].filter((v) => v) as FlightDatagram[];
 
     this.dtls.lastMessage = messages;
     await this.transmit(messages);
@@ -70,8 +83,10 @@ export class Flight4 extends Flight {
     // todo fix; should use socket.extensions
     const extensions: Extension[] = [];
     if (this.srtp.srtpProfile) {
+      // mki is payload-only (RFC 5764); empty Buffer → wire mki_len=0.
+      // Do not pass Buffer.from([0x00]) — that is a 1-byte MKI, not "empty".
       extensions.push(
-        UseSRTP.create([this.srtp.srtpProfile], Buffer.from([0x00])).extension,
+        UseSRTP.create([this.srtp.srtpProfile], Buffer.alloc(0)).extension,
       );
     }
     if (this.dtls.options.extendedMasterSecret) {
@@ -83,6 +98,16 @@ export class Flight4 extends Flight {
     const renegotiationIndication = RenegotiationIndication.createEmpty();
     extensions.push(renegotiationIndication.extension);
 
+    // RFC 8446 §4.1.3 / RFC 9147: a TLS 1.3-capable server that negotiates
+    // TLS 1.2 (this flight) MUST place DOWNGRD\x01 in ServerHello.Random[24..31].
+    // Dual [V1_3, V1_2] servers always set this when on the 1.2 flight path.
+    const versions = normalizeProtocolVersions(
+      this.dtls.options.protocolVersions,
+    );
+    if (supportsVersion(versions, DtlsVersion.V1_3)) {
+      this.cipher.localRandom.applyTls12DowngradeSentinel();
+    }
+
     const serverHello = new ServerHello(
       this.dtls.version,
       this.cipher.localRandom,
@@ -91,35 +116,33 @@ export class Flight4 extends Flight {
       0, // do not compression
       extensions,
     );
-    const packets = this.createPacket([serverHello]);
-    return Buffer.concat(packets.map((v) => v.serialize()));
+    return this.createPacket([serverHello]);
   }
 
   // 7.4.2 Server Certificate
   private sendCertificate() {
     const certificate = new Certificate([Buffer.from(this.cipher.localCert)]);
 
-    const packets = this.createPacket([certificate]);
-    return Buffer.concat(packets.map((v) => v.serialize()));
+    return this.createPacket([certificate]);
   }
 
   private sendServerKeyExchange() {
     const signature = this.cipher.generateKeySignature("sha256");
-    if (!this.cipher.signatureHashAlgorithm) throw new Error("not exist");
+    const signed = this.cipher.signedSignatureHash;
+    if (!signed) throw new Error("not exist");
 
     const keyExchange = new ServerKeyExchange(
       CurveType.named_curve_3,
       this.cipher.namedCurve,
       this.cipher.localKeyPair.publicKey.length,
       this.cipher.localKeyPair.publicKey,
-      this.cipher.signatureHashAlgorithm.hash,
-      this.cipher.signatureHashAlgorithm.signature,
+      signed.hash,
+      signed.signature,
       signature.length,
       signature,
     );
 
-    const packets = this.createPacket([keyExchange]);
-    return Buffer.concat(packets.map((v) => v.serialize()));
+    return this.createPacket([keyExchange]);
   }
 
   // 7.4.4.  Certificate Request
@@ -130,14 +153,12 @@ export class Flight4 extends Flight {
       [],
     );
     log(this.dtls.sessionId, "sendCertificateRequest", handshake);
-    const packets = this.createPacket([handshake]);
-    return Buffer.concat(packets.map((v) => v.serialize()));
+    return this.createPacket([handshake]);
   }
 
   private sendServerHelloDone() {
     const handshake = new ServerHelloDone();
 
-    const packets = this.createPacket([handshake]);
-    return Buffer.concat(packets.map((v) => v.serialize()));
+    return this.createPacket([handshake]);
   }
 }

@@ -91,6 +91,7 @@ export function normalizeEmptyCandidateMid(
  *   setRemoteDescription and stays queued for a retry.
  * - Duplicates within a generation are idempotent; a callback of a retired
  *   generation cannot reach its replacement.
+ * @internal
  */
 export class RemoteCandidates {
   private readonly sdp: SDPManager;

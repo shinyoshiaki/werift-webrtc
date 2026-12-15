@@ -9,6 +9,7 @@
 - [CandidatePairState](enumerations/CandidatePairState.md)
 - [classes](enumerations/classes.md)
 - [IceCandidateErrorCode](enumerations/IceCandidateErrorCode.md)
+- [IceGatheringErrorReason](enumerations/IceGatheringErrorReason.md)
 - [methods](enumerations/methods.md)
 
 ## Classes
@@ -43,6 +44,7 @@
 
 - [GatherErrorContext](type-aliases/GatherErrorContext.md)
 - [IceCandidateErrorInfo](type-aliases/IceCandidateErrorInfo.md)
+- [IceGatheringErrorInfo](type-aliases/IceGatheringErrorInfo.md)
 - [IceServerFields](type-aliases/IceServerFields.md)
 - [IceServerReachedInfo](type-aliases/IceServerReachedInfo.md)
 - [IceServerRef](type-aliases/IceServerRef.md)
@@ -93,6 +95,9 @@
 - [RECEIVING\_SWITCHING\_DELAY](variables/RECEIVING_SWITCHING_DELAY.md)
 - [RETRY\_MAX](variables/RETRY_MAX.md)
 - [RETRY\_RTO](variables/RETRY_RTO.md)
+- [RTT\_SMOOTHING\_MIN\_SAMPLES](variables/RTT_SMOOTHING_MIN_SAMPLES.md)
+- [RTT\_SMOOTHING\_SAMPLES](variables/RTT_SMOOTHING_SAMPLES.md)
+- [RTT\_SWITCH\_MIN\_IMPROVEMENT](variables/RTT_SWITCH_MIN_IMPROVEMENT.md)
 - [STABLE\_WRITABLE\_CONNECTION\_PING\_INTERVAL](variables/STABLE_WRITABLE_CONNECTION_PING_INTERVAL.md)
 - [TCP\_CHECK\_RESPONSE\_TIMEOUT\_MS](variables/TCP_CHECK_RESPONSE_TIMEOUT_MS.md)
 - [WEAK\_CONNECTION\_RECEIVE\_TIMEOUT](variables/WEAK_CONNECTION_RECEIVE_TIMEOUT.md)

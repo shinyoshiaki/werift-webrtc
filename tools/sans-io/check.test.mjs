@@ -242,6 +242,139 @@ test("rejects bracket-notation access to forbidden members", () => {
   ]);
 });
 
+test("rejects destructuring of forbidden members", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/pure.ts": marked(
+      [
+        "export const ctor = (f: () => number) => { const { constructor: F } = f; return F; };",
+        'export const proto = (o: object) => { const { "__proto__": p } = o as any; return p; };',
+        "export const short = (o: { constructor: unknown }) => { const { constructor } = o; return constructor; };",
+        "export const ok = (o: { constructorName: string }) => { const { constructorName } = o; return constructorName; };",
+        "",
+      ].join("\n"),
+    ),
+  });
+
+  // Act: 分割代入で .constructor / __proto__ を取り出すファイルを検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: プロパティアクセスと同じく報告され、無関係な名前は誤検出しない
+  assert.deepEqual(describeViolations(result.violations), [
+    "packages/a/src/pure.ts:3: `.constructor` access (reaches `Function`, dynamic code)",
+    "packages/a/src/pure.ts:4: `.__proto__` access (reaches `Function`, dynamic code)",
+    "packages/a/src/pure.ts:5: `.constructor` access (reaches `Function`, dynamic code)",
+  ]);
+});
+
+test("rejects forbidden globals referenced through shorthand properties and export specifiers", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/pure.ts": marked(
+      [
+        "export const deps = { setTimeout, console, process };",
+        "export { fetch, queueMicrotask as microtask };",
+        "",
+      ].join("\n"),
+    ),
+  });
+
+  // Act: shorthand プロパティと export 指定子でグローバルを参照するファイルを検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: 参照ごとに報告される（同じファイルで宣言されたプロパティ名として除外しない）
+  assert.deepEqual(
+    describeViolations(result.violations).map((v) => v.replace(/ \(.*\)$/, "")),
+    [
+      "packages/a/src/pure.ts:3: global `setTimeout`",
+      "packages/a/src/pure.ts:3: global `console`",
+      "packages/a/src/pure.ts:3: global `process`",
+      "packages/a/src/pure.ts:4: global `fetch`",
+      "packages/a/src/pure.ts:4: global `queueMicrotask`",
+    ],
+  );
+});
+
+test("accepts shorthand properties and export specifiers of local bindings", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/pure.ts": marked(
+      [
+        "const setTimeout = (f: () => void) => f();",
+        "const console = { log: (_: string) => {} };",
+        "export const deps = { setTimeout, console };",
+        "export { setTimeout as schedule };",
+        "export { add as process };",
+        "const add = (a: number, b: number) => a + b;",
+        "",
+      ].join("\n"),
+    ),
+  });
+
+  // Act: 同名のローカル宣言を shorthand と export 指定子で参照するファイルを検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: ローカルの値と公開名は違反にしない
+  assert.deepEqual(describeViolations(result.violations), []);
+});
+
+test("rejects constructor / __proto__ read through computed keys and destructuring assignment", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/pure.ts": marked(
+      [
+        'export const a = (x: object) => { const { ["constructor"]: F } = x as any; return F; };',
+        "export const b = (x: object) => { const { [`__proto__`]: p } = x as any; return p; };",
+        "export const c = (x: object) => { let F; ({ constructor: F } = x as any); return F; };",
+        "export const d = (x: object) => { let F; ({ a: { constructor: F } } = { a: x } as any); return F; };",
+        'export const e = (x: object) => (x as any)?.["constructor"];',
+        "export const ok = { constructor: 1, __proto__: null };",
+        "",
+      ].join("\n"),
+    ),
+  });
+
+  // Act: 計算キーの分割代入、代入による分割代入、?. を検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: どれも読み取りとして報告され、オブジェクトリテラルのキー（書き込み）は対象外
+  assert.deepEqual(describeViolations(result.violations), [
+    "packages/a/src/pure.ts:3: `.constructor` access (reaches `Function`, dynamic code)",
+    "packages/a/src/pure.ts:4: `.__proto__` access (reaches `Function`, dynamic code)",
+    "packages/a/src/pure.ts:5: `.constructor` access (reaches `Function`, dynamic code)",
+    "packages/a/src/pure.ts:6: `.constructor` access (reaches `Function`, dynamic code)",
+    "packages/a/src/pure.ts:7: `.constructor` access (reaches `Function`, dynamic code)",
+  ]);
+});
+
+test("scans .mts / .cts / .tsx sources and skips declaration files", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/m.mts": marked("export const m = () => setTimeout;\n"),
+    "packages/a/src/c.cts": marked("export const c = () => console;\n"),
+    "packages/a/src/x.tsx": marked("export const x = () => process;\n"),
+    "packages/a/src/types.d.mts": marked("export declare const t: number;\n"),
+  });
+
+  // Act: .ts 以外の TypeScript ファイルを検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: 3 つともマーカー付きとして検査され、.d.mts は対象外
+  assert.deepEqual(result.markedFiles.map((f) => path.basename(f)).sort(), [
+    "c.cts",
+    "m.mts",
+    "x.tsx",
+  ]);
+  assert.deepEqual(
+    describeViolations(result.violations).map((v) => v.replace(/ \(.*\)$/, "")),
+    [
+      "packages/a/src/c.cts:3: global `console`",
+      "packages/a/src/m.mts:3: global `setTimeout`",
+      "packages/a/src/x.tsx:3: global `process`",
+    ],
+  );
+});
+
 test("rejects global objects, I/O globals and dynamic code", () => {
   // Arrange
   const rootDir = arrangeRepository({
@@ -364,6 +497,28 @@ test("rejects a marker that is not on line 1", () => {
   assert.equal(result.markedFiles.length, 0);
   assert.deepEqual(describeViolations(result.violations), [
     "packages/a/src/late.ts:2: Sans-I/O marker must be on line 1",
+  ]);
+});
+
+test("accepts a marker after a BOM and rejects lookalike markers on line 1", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/bom.ts": `\uFEFF${marked(PURE)}`,
+    "packages/a/src/suffix.ts": `// werift:sans-iox\n\n${PURE}`,
+    "packages/a/src/nospace.ts": `//werift:sans-io\n\n${PURE}`,
+  });
+
+  // Act: BOM 付きのマーカーと、マーカーに似た 1 行目を検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: BOM 付きはマーカー付きとして扱い、境界のない接尾辞は別の語とみなし、
+  // 書式の崩れたマーカーは違反にする
+  assert.deepEqual(
+    result.markedFiles.map((f) => path.basename(f)),
+    ["bom.ts"],
+  );
+  assert.deepEqual(describeViolations(result.violations), [
+    "packages/a/src/nospace.ts:1: Sans-I/O marker on line 1 must start with `// werift:sans-io `",
   ]);
 });
 

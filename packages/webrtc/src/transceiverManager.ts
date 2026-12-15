@@ -78,6 +78,14 @@ export function negotiateRemoteCodecs(
   });
 }
 
+/**
+ * The remote sends this m-line's layers by RID
+ * (tests/media/firefoxSimulcastSsrc.test.ts "simulcast (RID) receive with a=ssrc / ssrc-group:FID (Firefox)").
+ */
+function receivesByRid(media: MediaDescription) {
+  return media.simulcastParameters.some((param) => param.direction === "send");
+}
+
 function simulcastFromSendEncodings(
   encodings: RTCRtpEncodingParameters[] | undefined,
 ): TransceiverOptions["simulcast"] | undefined {
@@ -167,7 +175,29 @@ export class TransceiverManager {
       streams: remoteStreamIds.map(
         (id) => new MediaStream({ id, tracks: [track] }),
       ),
+      previous,
     });
+  }
+
+  /**
+   * Internal: the notices a failed description operation held were never
+   * fired. A notice whose track is still recorded as announced (no rollback
+   * restored the baseline, for instance a failure after the commit) gets the
+   * state from before it back, so a later commit announces the track again.
+   * @see tests/negotiation/cases/trackEventOrder.test.ts "a track a failed answer held is announced by the next commit"
+   * @internal
+   */
+  discardTrackNotices(
+    notices: readonly {
+      track: MediaStreamTrack;
+      transceiver: RTCRtpTransceiver;
+      previous?: { track: MediaStreamTrack; streams: string[] };
+    }[],
+  ) {
+    for (const { track, transceiver, previous } of [...notices].reverse()) {
+      if (this.notifiedRemoteTrack.get(transceiver)?.track !== track) continue;
+      this.restoreNotifiedRemoteTrack(transceiver, previous);
+    }
   }
 
   /**
@@ -196,7 +226,10 @@ export class TransceiverManager {
     else this.notifiedRemoteTrack.delete(transceiver);
   }
 
-  /** Internal: the transceivers, their order and negotiation state, for a rollback baseline. */
+  /**
+   * Internal: the transceivers, their order and negotiation state, for a rollback baseline.
+   * @internal
+   */
   snapshotNegotiationState(): TransceiversNegotiationState {
     return {
       order: [...this.transceivers],
@@ -219,6 +252,7 @@ export class TransceiverManager {
    * Transceivers in `notified` (a replacement offer describes them again)
    * keep the track event they delivered.
    * @returns transports of the removed transceivers (the caller stops unused ones)
+   * @internal
    */
   restoreNegotiationState(
     snapshot: TransceiversNegotiationState,
@@ -321,6 +355,7 @@ export class TransceiverManager {
    * and m-line assignments behind (W3C associates a MID only when a
    * description is set). Transceivers the session never negotiated go back to
    * `snapshot`.
+   * @internal
    */
   revertUnappliedAssociations(snapshot: TransceiversNegotiationState) {
     for (const [transceiver, { transceiver: state }] of snapshot.states) {
@@ -338,6 +373,8 @@ export class TransceiverManager {
         track: MediaStreamTrack;
         transceiver: RTCRtpTransceiver;
         streams: MediaStream[];
+        /** What was announced for the transceiver before (see discardTrackNotices). */
+        previous?: { track: MediaStreamTrack; streams: string[] };
       },
     ]
   >();
@@ -543,6 +580,7 @@ export class TransceiverManager {
         this.config.bandwidthEstimator,
       ),
       pendingRtp: this.config.pendingRtp,
+      retransmissionHistory: this.config.retransmissionHistory,
     });
     const receiver = new RTCRtpReceiver(this.config, kind, sender.ssrc);
     const newTransceiver = new RTCRtpTransceiver(
@@ -960,11 +998,28 @@ export class TransceiverManager {
     media: MediaDescription,
     transceiver: RTCRtpTransceiver,
   ): RTCRtpReceiveParameters {
+    // An m-line sent by RID takes no SSRC track or route from `a=ssrc`
+    // (tests/media/firefoxSimulcastSsrc.test.ts "werift の offer に対する Firefox の answer でも、トラックは RID ごとの 1 本だけで、両レイヤーの RTX は RID のトラックへ復元される").
+    const byRid = receivesByRid(media);
+    const ssrcs = byRid ? [] : media.ssrc;
+    // Its FID pairs still pair the RTX SSRCs
+    // (tests/media/firefoxSimulcastSsrc.test.ts "repaired RID がなく、切り替え前に RTX を受信していなくても、切り替え後に初めて届いた FID の RTX SSRC は新しい媒体の欠落を復元する").
+    const ridRtxPairs = byRid
+      ? media.ssrcGroup
+          .filter(
+            (group) => group.semantic === "FID" && group.items.length === 2,
+          )
+          .map((group) => ({
+            ssrc: Number(group.items[0]),
+            rtxSsrc: Number(group.items[1]),
+          }))
+      : undefined;
     const receiveParameters: RTCRtpReceiveParameters = {
       muxId: media.rtp.muxId,
       rtcp: media.rtp.rtcp,
       codecs: transceiver.codecs,
       headerExtensions: transceiver.headerExtensions,
+      ...(ridRtxPairs?.length ? { ridRtxPairs } : {}),
       // RTX pairs with its `apt` codec wherever the description lists it (an
       // answer may put RTX before its primary codec), so primaries come first.
       encodings: Object.values(
@@ -978,13 +1033,13 @@ export class TransceiverManager {
             if (codec.name.toLowerCase() === "rtx") {
               const params = codecParametersFromString(codec.parameters ?? "");
               const apt = acc[params["apt"]];
-              if (apt && media.ssrc.length === 2) {
-                apt.rtx = new RTCRtpRtxParameters({ ssrc: media.ssrc[1].ssrc });
+              if (apt && ssrcs.length === 2) {
+                apt.rtx = new RTCRtpRtxParameters({ ssrc: ssrcs[1].ssrc });
               }
               return acc;
             }
             acc[codec.payloadType] = new RTCRtpCodingParameters({
-              ssrc: media.ssrc[0]?.ssrc,
+              ssrc: ssrcs[0]?.ssrc,
               payloadType: codec.payloadType,
             });
             return acc;

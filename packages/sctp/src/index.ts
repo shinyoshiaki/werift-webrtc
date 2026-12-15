@@ -13,6 +13,8 @@ export {
   dataChunkBookSize,
   maxPayloadSizeForMtu,
   SCTP,
+  SCTPSendPermissionRevokedError,
+  SctpSendResult,
   validateSctpMtu,
 } from "./sctp";
 export type { Transport } from "./transport";

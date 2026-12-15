@@ -32,7 +32,7 @@ describe("failover of the selected pair", () => {
     { mode: "semi-aggressive", renomination: false },
     { mode: "renomination", renomination: true },
   ])("controlling ($mode)", ({ renomination }) => {
-    test("the selected pair stops answering and receiving: once nothing arrived for 2.5 s + 1 s and a check went unanswered, the agent moves to the backup that receives, before the pair is unwritable (§15 A)", async () => {
+    test("the selected pair stops answering and receiving: once it has not been receiving for 1 s (from the later of 2.5 s of silence and an unanswered check), the agent moves to the backup that receives, before the pair is unwritable (§15 A)", async () => {
       const h = await createFailoverHarness({ renomination });
       const host = h.selection;
       const relay = h.pairOf(1);
@@ -56,7 +56,7 @@ describe("failover of the selected pair", () => {
           .requestsTo(host)
           .filter((request) => request.at >= cutAt && !request.answered);
 
-        // Assert: 最後に受信してから 2.5 s + 1 s 以上たち、遮断から 5 s 未満 (書き込み不可の 5 回・5 s を待たない) で relay へ移る。
+        // Assert: 最後に受信してから 2.5 s + 1 s 以上 (無通信と未応答の遅い方から 1 s の保留) たち、遮断から 5 s 未満 (書き込み不可の 5 回・5 s を待たない) で relay へ移る。
         expect(h.connection.nominated).toBe(relay);
         expect(Date.now() - lastAnswered).toBeGreaterThanOrEqual(3500);
         expect(took).toBeLessThan(5000);
@@ -345,7 +345,7 @@ describe("failover of the selected pair", () => {
       },
     },
   ])(
-    "out of scope ($scope): no backup is checked and the agent fails when consent expires, as before",
+    "out of scope ($scope): no backup is checked; the agent is disconnected once the selected pair is unwritable and fails when consent expires",
     async ({ options }) => {
       const h = await createFailoverHarness(options);
       // ICE-TCP の場合、relay は 2 番目の (UDP の) リモート候補と組む。
@@ -358,10 +358,14 @@ describe("failover of the selected pair", () => {
         const cutAt = Date.now();
         await h.advanceUntil(() => h.connection.state === "failed", 40_000);
 
-        // Assert: 退避先の check は送らず、disconnected を経ずに 30 s で failed になる。
+        // Assert: 退避先の check は送らず選択も変えないが、10 s 以内に disconnected になり、30 s で failed になる。
         expect(h.requestsTo(backup)).toHaveLength(sentToBackup);
         expect(h.connection.nominated).toBe(h.selection);
-        expect(h.states.map(({ state }) => state)).toEqual(["failed"]);
+        expect(h.states.map(({ state }) => state)).toEqual([
+          "disconnected",
+          "failed",
+        ]);
+        expect(h.states[0].at - cutAt).toBeLessThanOrEqual(10_000);
         expect(Date.now() - cutAt).toBeGreaterThanOrEqual(25_000);
         expect(Date.now() - cutAt).toBeLessThanOrEqual(31_000);
       } finally {

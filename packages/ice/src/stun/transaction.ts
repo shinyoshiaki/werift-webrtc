@@ -150,6 +150,9 @@ export class Transaction {
     this.failOnSendError = options.failOnSendError ?? false;
     this.expectedAddr = addr;
     this.integrityKey = options.integrityKey;
+    // A retransmission repeats the first send (no new SPED round-robin).
+    // Test: tests/sped/transaction-bytes.test.ts "再送は最初の serialize bytes を使い round-robin をやり直さない"
+    request.fixBytes();
   }
 
   /**
@@ -271,7 +274,11 @@ export class Transaction {
     this.fail(new TransactionTimeout());
   }
 
-  private fail(error: Error) {
+  /**
+   * End the transaction with `error`: a `run()` still waiting for a response
+   * rejects with it (e.g. the connection it was sent on closed).
+   */
+  fail(error: Error) {
     if (this.ended) {
       return;
     }
@@ -329,6 +336,11 @@ export class Transaction {
     }
   };
 
+  /** Fail an in-flight wait so ICE restart does not apply a stale response. */
+  abandon() {
+    this.failWithTimeout();
+  }
+
   /**
    * End the transaction. A `run()` still waiting for a response rejects with
    * `TransactionCancelled`, so whoever awaits it (and its timers) settles
@@ -342,6 +354,9 @@ export class Transaction {
       this.signal.removeEventListener("abort", this.onAbort);
       this.onAbort = undefined;
     }
+    // TURN 401 / 438 retries re-sign the same Message.
+    // Test: tests/ice/turn.test.ts "connects through local turn server over udp"
+    this.request.releaseBytes();
   }
 }
 

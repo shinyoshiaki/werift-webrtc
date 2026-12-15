@@ -4,6 +4,7 @@ import {
   Connection,
   type IceCandidateErrorInfo,
   type IceConnection,
+  IceGatheringErrorReason,
   type IceOptions,
   IceRestartedError,
   isCandidateAllowedByGatherOptions,
@@ -232,7 +233,23 @@ export class RTCIceTransport {
   readonly onIceCandidateError = new Event<[IceCandidateErrorDetails]>();
   /** URLs of a STUN / TURN server that answered while gathering (see RTCIceGatherer.onIceServerReached). */
   readonly onIceServerReached = new Event<[string[]]>();
+  /**
+   * The current generation's gathering reported an error (werift extension,
+   * not W3C; see RTCIceGatherer.onGatheringError).
+   * @see packages/webrtc/tests/transport/iceGatheringError.test.ts「RTCIceTransport.onGatheringError reports the same reasons」
+   * @see packages/webrtc/tests/transport/iceGatheringError.test.ts「nothing is reported after close」
+   * @see packages/webrtc/tests/transport/iceGatheringError.test.ts「a throwing transport onGatheringError listener does not stop the later ones」
+   */
+  readonly onGatheringError = new Event<[IceGatheringErrorDetails]>({
+    onListenerError: (error) => log("onGatheringError listener threw", error),
+  });
   readonly onNegotiationNeeded = new Event<[]>();
+  /**
+   * Fired by an ICE restart before the gatherer goes back to "new".
+   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s with an end-of-candidates held: the replaced gathering announces none"
+   * @internal
+   */
+  readonly onGatheringReset = new Event<[]>();
 
   constructor(iceGather: RTCIceGatherer) {
     this.iceGather = iceGather;
@@ -251,6 +268,10 @@ export class RTCIceTransport {
     this.iceGather.onIceServerReached = (urls) => {
       if (this.state === "closed") return;
       this.onIceServerReached.execute(urls);
+    };
+    this.iceGather.onGatheringError = (details) => {
+      if (this.state === "closed") return;
+      this.onGatheringError.execute(details);
     };
     this.iceGather.onGatheringStateChange.subscribe(() => {
       this.ongatheringstatechange?.();
@@ -728,8 +749,9 @@ export class RTCIceTransport {
     }
   }
 
-  gather() {
-    return this.iceGather.gather();
+  /** See {@link RTCIceGatherer.gather}. */
+  gather(options: { until?: GatherUntil } = {}) {
+    return this.iceGather.gather(options);
   }
 
   setIceServers(options: Partial<IceOptions>) {
@@ -817,6 +839,7 @@ export class RTCIceTransport {
     this.startPromise = undefined;
     this.checksStarted = false;
     this.setState("new");
+    this.onGatheringReset.execute();
     // Use setGatheringState so onGatheringStateChange fires and the
     // SecureTransportManager aggregate iceGatheringState stays in sync.
     this.iceGather.setGatheringState("new");
@@ -864,8 +887,10 @@ export class RTCIceTransport {
       })
       .finally(() => {
         // A failed start releases its waiters too.
-        waitStart.execute();
-        waitStart.complete();
+        if (!waitStart.ended) {
+          waitStart.execute();
+          waitStart.complete();
+        }
         if (this.waitStart === waitStart) this.waitStart = undefined;
         if (this.startPromise === startPromise) this.startPromise = undefined;
       });
@@ -900,7 +925,9 @@ export class RTCIceTransport {
     this.onIceCandidate.complete();
     this.onIceCandidateError.complete();
     this.onIceServerReached.complete();
+    this.onGatheringError.complete();
     this.onNegotiationNeeded.complete();
+    this.onGatheringReset.complete();
   }
 
   async getStats(
@@ -1010,6 +1037,9 @@ export type RTCIceConnectionState = (typeof IceTransportStates)[number];
 export const IceGathererStates = ["new", "gathering", "complete"] as const;
 export type IceGathererState = (typeof IceGathererStates)[number];
 
+/** How far {@link RTCIceGatherer.gather} waits. */
+export type GatherUntil = "start" | "complete";
+
 /**
  * One failing server URL of an `icecandidateerror`: the members of
  * `RTCPeerConnectionIceErrorEvent` (see there for their meaning).
@@ -1020,6 +1050,20 @@ export type IceCandidateErrorDetails = {
   url: string;
   errorCode: number;
   errorText: string;
+};
+
+/**
+ * A gathering error of an ICE transport (werift extension, not W3C): the
+ * `IceGatheringErrorInfo` of the ICE agent without its generation.
+ * @see packages/webrtc/tests/transport/iceGatheringError.test.ts「without STUN / TURN: gathering completes with end-of-candidates and both reasons are reported」
+ */
+export type IceGatheringErrorDetails = {
+  /** Why (new reasons may be added: handle unknown values). */
+  reason: IceGatheringErrorReason;
+  /** Human-readable description, for logs. Not a stable identifier. */
+  errorText: string;
+  /** The original exception, when there is one. */
+  cause?: unknown;
 };
 
 export class RTCIceGatherer {
@@ -1036,9 +1080,22 @@ export class RTCIceGatherer {
    * an error response): called with the URLs naming it.
    */
   onIceServerReached: (urls: string[]) => void = () => {};
+  /**
+   * The current generation's gathering reported an error (see
+   * {@link IceGatheringErrorDetails}).
+   * @see packages/webrtc/tests/transport/iceGatheringError.test.ts「of an ICE agent without onGatheringError: gathering-failed is reported and the gathering completes」
+   * @see packages/webrtc/tests/transport/iceGatheringError.test.ts「of an agent that reported gathering-failed itself: it is not reported twice」
+   */
+  onGatheringError: (details: IceGatheringErrorDetails) => void = () => {};
   gatheringState: IceGathererState = "new";
   readonly connection: IceConnection;
+  private running?: {
+    generation: number;
+    settled: Promise<void>;
+  };
   private unreachableUrls = { generation: -1, urls: new Set<string>() };
+  /** @see packages/webrtc/tests/transport/iceGatheringError.test.ts「of an agent that reported gathering-failed itself: it is not reported twice」 */
+  private failureReportedGeneration = -1;
 
   readonly onGatheringStateChange = new Event<[IceGathererState]>();
 
@@ -1062,6 +1119,22 @@ export class RTCIceGatherer {
       } catch (error) {
         log("onIceServerReached listener threw", error);
       }
+    });
+    this.connection.onGatheringError?.subscribe((info) => {
+      if (
+        info.generation !== this.connection.generation ||
+        this.connection.state === "closed"
+      ) {
+        return;
+      }
+      if (info.reason === IceGatheringErrorReason.gatheringFailed) {
+        this.failureReportedGeneration = info.generation;
+      }
+      this.reportGatheringError({
+        reason: info.reason,
+        errorText: info.errorText,
+        ...(info.cause !== undefined ? { cause: info.cause } : {}),
+      });
     });
     this.connection.onIceCandidateError?.subscribe((info) => {
       // Only the generation gathering now (the ICE agent drops stale ones).
@@ -1100,46 +1173,120 @@ export class RTCIceGatherer {
     });
   }
 
-  async gather() {
-    if (this.gatheringState === "new") {
-      this.setState("gathering");
-      const generation = this.connection.generation;
-      await this.connection.gatherCandidates();
-      // ICE restart で世代が置き換わった場合は新世代自身の完了通知に任せる。
-      if (this.connection.generation !== generation) return;
-      // gathering 中に閉じた transport は候補を終え、集約状態を先へ進める。
-      if (this.connection.state === "closed") {
-        this.setState("complete");
-        return;
-      }
-      const replaced = () =>
-        this.connection.generation !== generation ||
-        this.connection.state === "closed";
-      const complete = () => {
-        this.onIceCandidate(undefined);
-        this.setState("complete");
-      };
+  /**
+   * Gather the current generation's candidates once. `until: "complete"`
+   * (default) waits for the TURN allocations and the representative
+   * server-reflexive queries; `until: "start"` resolves once the gathering
+   * started and never rejects.
+   * @see tests/transport/iceGatheringCompletion.test.ts "gather() until start resolves once the gathering started and never rejects"
+   * @see tests/transport/iceGatheringCompletion.test.ts "gather() until complete joins a gathering a start call began"
+   * @see tests/transport/iceGatheringCompletion.test.ts "gather() until complete rejects when the gathering it starts fails"
+   * @see tests/transport/iceGatheringCompletion.test.ts "gather() on a gathering that already ended resolves at once"
+   */
+  gather({ until = "complete" }: { until?: GatherUntil } = {}): Promise<void> {
+    if (this.gatheringState !== "new") {
+      const running = this.running;
       if (
-        this.connection.localCandidatesEnd ||
-        !this.connection.waitForLocalCandidatesEnd
+        until === "complete" &&
+        running &&
+        running.generation === this.connection.generation
       ) {
-        complete();
-        return;
+        return running.settled;
       }
-      // The representative sockets are done, so the description need not
-      // wait; the other sockets' server-reflexive candidates trickle and
-      // end-of-candidates follows them.
-      void this.connection
-        .waitForLocalCandidatesEnd()
-        .then(() => {
-          if (!replaced() && this.connection.localCandidatesEnd) complete();
-        })
-        .catch((error) => log("gathering failed", error));
+      return Promise.resolve();
     }
+    const generation = this.connection.generation;
+    const done = this.gatherGeneration();
+    if (until === "complete") return done;
+    const settled = done.then(
+      () => {},
+      (error) => log("gathering failed", error),
+    );
+    const running = { generation, settled };
+    this.running = running;
+    void settled.then(() => {
+      if (this.running === running) this.running = undefined;
+    });
+    return Promise.resolve();
+  }
+
+  private async gatherGeneration() {
+    this.setState("gathering");
+    const generation = this.connection.generation;
+    const complete = () => {
+      this.onIceCandidate(undefined);
+      this.setState("complete");
+    };
+    try {
+      await this.connection.gatherCandidates();
+    } catch (error) {
+      // テスト: iceGatheringError.test.ts「of an ICE agent without onGatheringError」
+      if (this.connection.generation === generation) {
+        if (this.connection.state === "closed") {
+          this.setState("complete");
+        } else {
+          if (this.failureReportedGeneration !== generation) {
+            this.failureReportedGeneration = generation;
+            this.reportGatheringError({
+              reason: IceGatheringErrorReason.gatheringFailed,
+              errorText: `gathering failed: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+              cause: error,
+            });
+          }
+          // テスト: iceGatheringError.test.ts「of an agent restarted by the gathering-failed listener」
+          if (!this.gatheringReplaced(generation)) complete();
+        }
+      }
+      throw error;
+    }
+    // ICE restart で世代が置き換わった場合は新世代自身の完了通知に任せる。
+    if (this.connection.generation !== generation) return;
+    // gathering 中に閉じた transport は候補を終え、集約状態を先へ進める。
+    if (this.connection.state === "closed") {
+      this.setState("complete");
+      return;
+    }
+    if (
+      this.connection.localCandidatesEnd ||
+      !this.connection.waitForLocalCandidatesEnd
+    ) {
+      complete();
+      return;
+    }
+    // テスト: tests/transport/iceGatheringCompletion.test.ts "a transport closed while its other sockets still gather ends its gathering"
+    void this.connection
+      .waitForLocalCandidatesEnd()
+      .then(() => {
+        if (this.connection.generation !== generation) return;
+        if (this.connection.state === "closed") {
+          this.setState("complete");
+          return;
+        }
+        if (this.connection.localCandidatesEnd) complete();
+      })
+      .catch((error) => log("gathering failed", error));
   }
 
   setIceServers(options: Partial<IceOptions>) {
     this.connection.setIceServers(options);
+  }
+
+  /** @see packages/webrtc/tests/transport/iceGatheringError.test.ts「of an agent restarted by the gathering-failed listener: the new generation is not completed」 */
+  private gatheringReplaced(generation: number) {
+    return (
+      this.connection.generation !== generation ||
+      this.connection.state === "closed"
+    );
+  }
+
+  private reportGatheringError(details: IceGatheringErrorDetails) {
+    try {
+      this.onGatheringError(details);
+    } catch (error) {
+      log("onGatheringError listener threw", error);
+    }
   }
 
   /**

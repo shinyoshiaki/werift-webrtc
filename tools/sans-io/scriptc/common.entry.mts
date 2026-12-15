@@ -2,6 +2,7 @@
 // Wraps class / Buffer based APIs in number and bytes functions for the C ABI.
 
 import { encodeDerOid } from "../../../packages/common/src/asn1.ts";
+import { getBit } from "../../../packages/common/src/bits.ts";
 import {
   decode,
   encode,
@@ -65,4 +66,13 @@ export function fifoQueueSum(data: Uint8Array, drop: number): number {
   let sum = 0;
   for (const value of queue) sum += value;
   return sum + queue.length * 1000;
+}
+
+/** `length` bits of the byte from the most significant side. */
+export function bitsOfByte(
+  value: number,
+  start: number,
+  length: number,
+): number {
+  return getBit(value, start, length);
 }

@@ -20,25 +20,5 @@
     "symbol": "werift_ice_tcp_check_response_timeout_ms",
     "params": [],
     "returns": "f64"
-  },
-  {
-    "export": "credentialRetryRealm",
-    "symbol": "werift_ice_credential_retry_realm",
-    "params": [
-      "f64",
-      "bytes",
-      "string",
-      "string",
-      "string"
-    ],
-    "returns": "string"
-  },
-  {
-    "export": "nonceSecurityFeatures",
-    "symbol": "werift_ice_nonce_security_features",
-    "params": [
-      "bytes"
-    ],
-    "returns": "f64"
   }
 ]

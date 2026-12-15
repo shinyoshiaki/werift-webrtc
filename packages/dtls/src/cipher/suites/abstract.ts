@@ -1,6 +1,6 @@
 // werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
 
-import type { CipherGCMTypes } from "crypto";
+import type { CipherChaCha20Poly1305Types, CipherGCMTypes } from "crypto";
 import type { KeyExchange } from "../key-exchange";
 
 export type CipherHeader = {
@@ -22,7 +22,7 @@ export default abstract class AbstractCipher {
   hashAlgorithm?: string;
   verifyDataLength = 12;
 
-  blockAlgorithm?: CipherGCMTypes;
+  blockAlgorithm?: CipherGCMTypes | CipherChaCha20Poly1305Types;
   kx?: KeyExchange;
 
   /**

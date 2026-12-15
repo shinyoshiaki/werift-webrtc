@@ -37,7 +37,7 @@ export const MARKER_LINE =
 
 const MARKER_ANYWHERE = /^\s*\/\/\s*werift:sans-io\b/;
 
-const FORBIDDEN_GLOBALS = new Map([
+export const FORBIDDEN_GLOBALS = new Map([
   ["setTimeout", "timer"],
   ["setInterval", "timer"],
   ["setImmediate", "timer"],
@@ -107,7 +107,13 @@ export const repositoryRoot = path.resolve(
 
 const toPosix = (p) => p.split(path.sep).join("/");
 
-/** Lists `packages/<pkg>/src/**\/*.ts` (excluding `.d.ts`) under `rootDir`. */
+/** TypeScript source extensions the check scans (declaration files are skipped). */
+const SOURCE_EXTENSIONS = [".ts", ".mts", ".cts", ".tsx"];
+const isSourceFile = (name) =>
+  SOURCE_EXTENSIONS.some((ext) => name.endsWith(ext)) &&
+  !/\.d\.[mc]?ts$/.test(name);
+
+/** Lists `packages/<pkg>/src/**` TypeScript sources (`.ts` / `.mts` / `.cts` / `.tsx`, not `.d.*ts`) under `rootDir`. */
 export function listSourceFiles(rootDir) {
   const packagesDir = path.join(rootDir, "packages");
   if (!existsSync(packagesDir)) return [];
@@ -118,7 +124,7 @@ export function listSourceFiles(rootDir) {
       if (entry.isDirectory()) {
         if (entry.name === "node_modules") continue;
         walk(full);
-      } else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".d.ts")) {
+      } else if (isSourceFile(entry.name)) {
         files.push(full);
       }
     }
@@ -131,9 +137,22 @@ export function listSourceFiles(rootDir) {
   return files.sort();
 }
 
-/** True when line 1 of `text` is a Sans-I/O marker. */
+/**
+ * True when line 1 of `text` (after an optional BOM) is a Sans-I/O marker: the
+ * prefix followed by the end of the line or whitespace, so `// werift:sans-iox`
+ * is not a marker.
+ */
 export function hasMarker(text) {
-  return text.split(/\r?\n/, 1)[0].startsWith(MARKER_PREFIX);
+  const first = text.split(/\r?\n/, 1)[0].replace(/^\uFEFF/, "");
+  if (!first.startsWith(MARKER_PREFIX)) return false;
+  const next = first.charAt(MARKER_PREFIX.length);
+  return next === "" || /\s/.test(next);
+}
+
+/** True when line 1 looks like a marker but is not one (`//werift:sans-io`, ...). */
+export function isMalformedMarkerLine(text) {
+  const first = text.split(/\r?\n/, 1)[0].replace(/^\uFEFF/, "");
+  return MARKER_ANYWHERE.test(first) && !hasMarker(text);
 }
 
 /** 1-based line numbers (other than line 1) that carry a marker comment. */
@@ -154,13 +173,17 @@ export function isBarrelPath(file) {
   );
 }
 
+/** ScriptKind for a source file, by extension (`.tsx` parses JSX). */
+const scriptKindOf = (file) =>
+  file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+
 function parse(file, text) {
   return ts.createSourceFile(
     file,
     text,
     ts.ScriptTarget.Latest,
     true,
-    ts.ScriptKind.TS,
+    scriptKindOf(file),
   );
 }
 
@@ -233,11 +256,6 @@ export function runtimeModuleReferences(sf) {
   return refs;
 }
 
-/** True if the file has at least one runtime re-export (`export … from`). */
-function hasRuntimeReexport(sf) {
-  return runtimeModuleReferences(sf).some((r) => r.reexport);
-}
-
 const hasModifier = (node, kind) =>
   !!ts.canHaveModifiers(node) &&
   !!ts.getModifiers(node)?.some((m) => m.kind === kind);
@@ -272,7 +290,15 @@ export const isRandomOnlyCryptoImport = (ref) =>
   ref.names.length > 0 &&
   ref.names.every((n) => RANDOM_CRYPTO_EXPORTS.has(n));
 
-const RESOLVE_SUFFIXES = [".ts", ".mts", "/index.ts", "/index.mts"];
+const RESOLVE_SUFFIXES = [
+  ".ts",
+  ".mts",
+  ".cts",
+  ".tsx",
+  "/index.ts",
+  "/index.mts",
+  "/index.tsx",
+];
 
 /**
  * Resolves a relative specifier to a TypeScript source file, or returns
@@ -309,8 +335,25 @@ export function classifySpecifier(fromFile, specifier) {
 const isAmbient = (declaration) =>
   (declaration.flags & ts.NodeFlags.Ambient) !== 0;
 
+/**
+ * The value an identifier refers to. `getSymbolAtLocation` returns the
+ * property for `{ setTimeout }` and the export alias for `export { process }`,
+ * both declared in this file, so those positions resolve to the referenced
+ * value instead (undefined for an undeclared global).
+ */
+function valueSymbolOf(checker, identifier) {
+  const parent = identifier.parent;
+  if (parent && ts.isShorthandPropertyAssignment(parent)) {
+    return checker.getShorthandAssignmentValueSymbol(parent);
+  }
+  if (parent && ts.isExportSpecifier(parent)) {
+    return checker.getExportSpecifierLocalTargetSymbol(parent);
+  }
+  return checker.getSymbolAtLocation(identifier);
+}
+
 const isGlobalOnly = (checker, sf, identifier) => {
-  const symbol = checker.getSymbolAtLocation(identifier);
+  const symbol = valueSymbolOf(checker, identifier);
   if (!symbol || !symbol.declarations || symbol.declarations.length === 0) {
     return true;
   }
@@ -339,13 +382,84 @@ function isInTypePosition(node) {
   return false;
 }
 
-/** `x.name` / `x["name"]` / x[`name`] → "name"; computed keys → undefined. */
+/** Text of a key expression fixed at compile time (`"x"`, `` `x` ``, `("x")`). */
+function staticKeyText(expression) {
+  let e = expression;
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  return ts.isStringLiteralLike(e) || ts.isNumericLiteral(e)
+    ? e.text
+    : undefined;
+}
+
+/** `x.name` / `x["name"]` / x[`name`] → "name"; other computed keys → undefined. */
 const staticMemberName = (node) =>
   ts.isPropertyAccessExpression(node)
     ? node.name.text
-    : ts.isStringLiteralLike(node.argumentExpression)
-      ? node.argumentExpression.text
-      : undefined;
+    : staticKeyText(node.argumentExpression);
+
+/**
+ * Name of a property key: `a`, `"a"`, `["a"]` / `` [`a`] `` → "a"; a computed
+ * key that is not fixed at compile time → undefined.
+ */
+function propertyKeyName(key) {
+  if (ts.isIdentifier(key) || ts.isPrivateIdentifier(key)) return key.text;
+  if (ts.isStringLiteralLike(key) || ts.isNumericLiteral(key)) return key.text;
+  if (ts.isComputedPropertyName(key)) return staticKeyText(key.expression);
+  return undefined;
+}
+
+/**
+ * True for an object / array literal that is the target of a destructuring
+ * assignment (`({ constructor: F } = x)`, `for ({ a } of xs)`), where its
+ * property names are reads of the assigned value.
+ */
+function isDestructuringAssignmentTarget(node) {
+  let child = node;
+  let parent = node.parent;
+  while (parent && ts.isParenthesizedExpression(parent)) {
+    child = parent;
+    parent = parent.parent;
+  }
+  if (!parent) return false;
+  if (
+    ts.isBinaryExpression(parent) &&
+    parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    parent.left === child
+  ) {
+    return true;
+  }
+  if (
+    (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) &&
+    parent.initializer === child
+  ) {
+    return true;
+  }
+  // ネストしたパターン: { a: { constructor: F } } = x / [{ constructor: F }] = x
+  if (ts.isPropertyAssignment(parent) && parent.initializer === child) {
+    return isDestructuringAssignmentTarget(parent.parent);
+  }
+  if (ts.isArrayLiteralExpression(parent)) {
+    return isDestructuringAssignmentTarget(parent);
+  }
+  if (ts.isSpreadElement(parent) || ts.isSpreadAssignment(parent)) {
+    return isDestructuringAssignmentTarget(parent.parent);
+  }
+  return false;
+}
+
+/** Property name a destructuring element reads, if it is fixed at compile time. */
+function destructuredKeyName(node) {
+  if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+    return propertyKeyName(node.propertyName ?? node.name);
+  }
+  if (
+    (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
+    isDestructuringAssignmentTarget(node.parent)
+  ) {
+    return propertyKeyName(node.name);
+  }
+  return undefined;
+}
 
 /** Identifier positions that name something instead of referencing a binding. */
 function isNonReferencePosition(node) {
@@ -368,11 +482,14 @@ function isNonReferencePosition(node) {
     return true;
   }
   if (ts.isBindingElement(parent) && parent.propertyName === node) return true;
-  if (
-    (ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent)) &&
-    parent.propertyName === node
-  ) {
+  if (ts.isImportSpecifier(parent) && parent.propertyName === node) {
     return true;
+  }
+  if (ts.isExportSpecifier(parent)) {
+    // `export { a as b } from "m"` は他のモジュールの名前。`export { a as b }` は
+    // `a` だけがこのファイルの値の参照で、`b` は公開名
+    if (parent.parent.parent.moduleSpecifier) return true;
+    return (parent.propertyName ?? parent.name) !== node;
   }
   if (ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent)) {
     return true;
@@ -416,10 +533,18 @@ export function findForbiddenApis(sf, checker) {
       }
     } else if (
       ts.isPropertyAccessExpression(node) ||
-      ts.isElementAccessExpression(node)
+      ts.isElementAccessExpression(node) ||
+      ts.isBindingElement(node) ||
+      ts.isPropertyAssignment(node) ||
+      ts.isShorthandPropertyAssignment(node)
     ) {
-      // `(() => 0).constructor` は `Function` そのものなので、読むだけで動的コードに届く
-      const member = staticMemberName(node);
+      // `(() => 0).constructor` は `Function` そのものなので、読むだけで動的コードに届く。
+      // 分割代入（`const { constructor: F } = x`、`({ ["constructor"]: F } = x)`）も同じ読み取り
+      const member =
+        ts.isPropertyAccessExpression(node) ||
+        ts.isElementAccessExpression(node)
+          ? staticMemberName(node)
+          : destructuredKeyName(node);
       if (member === "constructor" || member === "__proto__") {
         report(
           node,
@@ -466,6 +591,13 @@ export function checkSansIo({ rootDir = repositoryRoot } = {}) {
     for (const line of misplacedMarkerLines(text)) {
       add(file, line, "Sans-I/O marker must be on line 1");
     }
+    if (!hasMarker(text) && isMalformedMarkerLine(text)) {
+      add(
+        file,
+        1,
+        `Sans-I/O marker on line 1 must start with \`${MARKER_PREFIX} \``,
+      );
+    }
     if (hasMarker(text)) markedFiles.push(file);
   }
   const marked = new Set(markedFiles);
@@ -488,10 +620,9 @@ export function checkSansIo({ rootDir = repositoryRoot } = {}) {
 
     for (const ref of runtimeModuleReferences(sf)) {
       const target = classifySpecifier(file, ref.specifier);
-      if (target.kind === "builtin" && isRandomOnlyCryptoImport(ref)) {
-        // 乱数だけの import は許可し、可否は scriptc --lib に任せる
-        continue;
-      } else if (target.kind === "builtin") {
+      // 乱数だけの crypto import は許可し、可否は scriptc --lib に任せる
+      if (target.kind === "builtin") {
+        if (isRandomOnlyCryptoImport(ref)) continue;
         add(
           file,
           ref.line,

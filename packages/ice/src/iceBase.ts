@@ -6,6 +6,7 @@ import {
   MissingMappedAddressError,
 } from "./candidateError";
 import type { MdnsLookup } from "./dns/lookup";
+import type { IceGatheringErrorInfo } from "./gatheringError";
 import type { Cancelable } from "./helper";
 import {
   type Address,
@@ -88,6 +89,12 @@ export interface IceConnection {
    * (see {@link IceServerReachedInfo}). Optional like onIceCandidateError.
    */
   readonly onIceServerReached?: Event<[IceServerReachedInfo]>;
+  /**
+   * The current generation's gathering reported an error (see
+   * {@link IceGatheringErrorInfo}). Optional like onIceCandidateError.
+   * @see packages/webrtc/tests/transport/iceGatheringError.test.ts「of an ICE agent without onGatheringError: gathering-failed is reported and the gathering completes」
+   */
+  readonly onGatheringError?: Event<[IceGatheringErrorInfo]>;
 
   restart(): void;
   /** Record the remote `a=ice-options` tokens (see remoteIceOptions). */
@@ -150,6 +157,9 @@ export interface IceConnection {
   addRemoteCandidate(remoteCandidate: Candidate | undefined): Promise<void>;
 
   send(data: Buffer): Promise<void>;
+
+  /** @internal Return whether application data has an authenticated ICE path. */
+  canSendApplicationData(): boolean;
 
   getDefaultCandidate(): Candidate | undefined;
   resetNominatedPair(): void;
@@ -217,6 +227,38 @@ export class CandidatePair implements CandidatePairStats {
   retransmissionsSent = 0;
   consentRequestsSent = 0;
   private readonly requestTransactionIds = new Set<string>();
+  /** The most recent RTT samples (seconds), oldest first (see `smoothedRtt`). */
+  private readonly rttSamples: number[] = [];
+
+  /**
+   * Record the RTT (seconds) of an answered check: the totals, the samples of
+   * {@link smoothedRtt} and, unless `latest` is false (a response to an older
+   * check than the one `rtt` came from), `rtt`.
+   * @see tests/ice/selection-controller.test.ts "a response to an older check (latest: false) counts for the totals and the smoothed RTT, not the current RTT"
+   */
+  recordRoundTrip(rtt: number, { latest = true }: { latest?: boolean } = {}) {
+    if (latest) this.rtt = rtt;
+    this.totalRoundTripTime += rtt;
+    this.roundTripTimeMeasurements++;
+    this.rttSamples.push(rtt);
+    if (this.rttSamples.length > RTT_SMOOTHING_SAMPLES) this.rttSamples.shift();
+  }
+
+  /**
+   * The smoothed RTT (seconds) the selection switches by: the median of the
+   * last {@link RTT_SMOOTHING_SAMPLES} samples, undefined with fewer than
+   * {@link RTT_SMOOTHING_MIN_SAMPLES}.
+   * @see tests/ice/selection-controller.test.ts "the median of the last 5 samples: one outlier does not move it"
+   * @see tests/ice/selection-controller.test.ts "equal priority: one outlier RTT of the other pair does not move the selection"
+   */
+  get smoothedRtt(): number | undefined {
+    if (this.rttSamples.length < RTT_SMOOTHING_MIN_SAMPLES) return undefined;
+    const sorted = [...this.rttSamples].sort((a, b) => a - b);
+    const middle = sorted.length >> 1;
+    return sorted.length % 2
+      ? sorted[middle]
+      : (sorted[middle - 1] + sorted[middle]) / 2;
+  }
 
   toJSON() {
     return this.json;
@@ -300,9 +342,11 @@ export const CONSENT_FAILURES = 6;
 export const CONSENT_TIMEOUT = 30;
 
 /**
- * Default single-shot response wait for consent requests (ms) when RTT is unknown.
- * Independent of retransmission count. Downstream ICE-lite peers typically
- * answer in 150–300ms; 1s is a conservative default used by interop patches.
+ * RTT-based response deadline of a consent request (ms) when the RTT is
+ * unknown (see {@link consentResponseTimeoutMs}). Downstream ICE-lite peers
+ * typically answer in 150–300ms. It is no longer how long the request's
+ * transaction stays open: that is {@link CONSENT_TIMEOUT}, so a response
+ * after this deadline still refreshes the consent.
  */
 export const CONSENT_RESPONSE_TIMEOUT = 1000;
 
@@ -403,9 +447,40 @@ export const FAILOVER_BACKUP_ATTEMPTS = 3;
 export const FAILOVER_RECOVERY_RESPONSES = 3;
 
 /**
- * Compute consent response wait from pair RTT (seconds).
- * Uses 2×RTT + 200ms jitter margin, floored at {@link CONSENT_RESPONSE_TIMEOUT_MIN}.
- * Falls back to {@link CONSENT_RESPONSE_TIMEOUT} when RTT is unavailable.
+ * Between pairs of equal state and priority, the selection moves only to a
+ * pair whose smoothed RTT ({@link CandidatePair.smoothedRtt}) is at least this
+ * much (ms) lower. libwebrtc: `kMinImprovement`.
+ * @see tests/ice/selection-controller.test.ts "equal priority: a pair only 9 ms faster does not take the selection"
+ */
+export const RTT_SWITCH_MIN_IMPROVEMENT = 10;
+
+/**
+ * The RTT samples {@link CandidatePair.smoothedRtt} keeps (the most recent
+ * ones). werift's own value: libwebrtc keeps a moving average instead, which
+ * one outlier still moves.
+ * @see tests/ice/selection-controller.test.ts "the median of the last 5 samples: one outlier does not move it"
+ */
+export const RTT_SMOOTHING_SAMPLES = 5;
+
+/**
+ * Samples a pair needs before {@link CandidatePair.smoothedRtt} has a value
+ * (the RTT takes part in a switch). The same as
+ * {@link MIN_PINGS_AT_WEAK_PING_INTERVAL}: a backup is stable from then on.
+ * @see tests/ice/selection-controller.test.ts "the median of the last 5 samples: one outlier does not move it"
+ */
+export const RTT_SMOOTHING_MIN_SAMPLES = 3;
+
+/**
+ * RTT-based response deadline (ms) from a pair RTT (seconds): when a consent
+ * request without a response counts as unanswered (failover's pacing and
+ * writability), and the response timeout of a backup check once the backup's
+ * RTT is known. Uses 2×RTT + 200ms jitter margin, floored at
+ * {@link CONSENT_RESPONSE_TIMEOUT_MIN}. Falls back to
+ * {@link CONSENT_RESPONSE_TIMEOUT} when RTT is unavailable.
+ *
+ * A consent request's transaction is not ended at this deadline: it stays
+ * open for {@link CONSENT_TIMEOUT}, so a response slower than the estimate
+ * (an RTT that rose after the selection) still refreshes the consent.
  */
 export function consentResponseTimeoutMs(rttSeconds?: number): number {
   if (
@@ -471,10 +546,13 @@ export type NormalizedTurnServer = Required<Omit<TurnServerOptions, "urls">> &
  */
 export type StunServerUrl = { address: Address; url: string };
 
+// Test: tests/ice/link-monitor.test.ts "IceOptions.failover thresholds decide disconnected out of scope too ($name): 2 unanswered checks and 1 s make it disconnected within 7 s of the cut"
 /**
  * Thresholds of the failover of the selected pair ({@link IceOptions.failover}),
  * after libwebrtc's `RTCConfiguration` fields of the same meaning. Lower
  * values fail over sooner and also on a shorter loss burst.
+ * `unwritableMinChecks` and `unwritableTimeout` also decide when any
+ * non-ICE-lite agent becomes `disconnected`.
  */
 export interface IceFailoverOptions {
   /**
@@ -541,7 +619,10 @@ export interface IceOptions {
    * time whenever it has no candidate pair, also while it still gathers. The
    * deadline is fixed when the wait begins; once the local gathering ended
    * without a socket that could receive a check, `connect()` fails at once.
+   * It also bounds, from the start of `connect()`, the wait for a late check
+   * after every pair failed (in the role of the RFC 8863 PAC timer).
    * Defaults to 30; 0 fails at once.
+   * @see tests/pbt/checkListGrace/checkListGraceProperty.test.ts "猶予の内に相手が check を始めれば接続し、猶予の後か始めなければ猶予の後に失敗する"
    */
   incomingCheckTimeout?: number;
   /**
@@ -595,7 +676,8 @@ export interface IceOptions {
   renomination?: boolean;
   /**
    * Thresholds of the failover of the selected pair without an ICE restart
-   * (semi-aggressive nomination or renomination, full ICE, not ICE-TCP).
+   * (semi-aggressive nomination or renomination, full ICE, not ICE-TCP), and
+   * of the `disconnected` state of every non-ICE-lite agent.
    * Each unset or invalid value keeps its default, which follows libwebrtc.
    * See {@link IceFailoverOptions}.
    */
@@ -722,6 +804,7 @@ export interface IceOptions {
    * ignored.
    */
   additionalHostAddresses?: string[];
+  /** Called for eligible authenticated Binding Requests; return false to skip the response. */
   filterStunResponse?: (
     message: Message,
     addr: Address,

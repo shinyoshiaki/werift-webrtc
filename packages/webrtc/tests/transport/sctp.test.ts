@@ -1,4 +1,6 @@
-import { RTCDataChannel, RTCSctpTransport } from "../../src";
+import { vi } from "vitest";
+import { SCTP_STATE, SCTPSendPermissionRevokedError } from "../../../sctp/src";
+import { Event, RTCDataChannel, RTCSctpTransport } from "../../src";
 import { WEBRTC_BINARY } from "../../src/const";
 import { RTCDataChannelParameters } from "../../src/dataChannel";
 import { dtlsTransportPair } from "../fixture";
@@ -23,7 +25,7 @@ describe("RTCSctpTransportTest", () => {
     expect(transport.sctp.mtu).toBe(1052);
   });
 
-  test("stop discards unsent messages and releases bufferedAmount", async () => {
+  test("stop discards unsent messages and keeps them in bufferedAmount", async () => {
     // Arrange: association 確立前の transport に未送信メッセージを積む。
     const [first, second] = await dtlsTransportPair();
     const transport = new RTCSctpTransport();
@@ -48,14 +50,14 @@ describe("RTCSctpTransportTest", () => {
     }) as typeof send;
     transport["dataChannelFlush"]();
 
-    // Assert: 古いメッセージは SCTP に渡されず、bufferedAmount は 0 に戻る。
+    // Assert: 古いメッセージは SCTP に渡されない。送られていないので bufferedAmount は減らない (W3C)。
     expect(sent).toHaveLength(0);
     // 存続するチャネルの DATA_CHANNEL_OPEN だけが残る。
     expect(channel.readyState).toBe("connecting");
     expect(transport["dataChannelQueue"].toArray().map((i) => i[1])).toEqual([
       50,
     ]);
-    expect(channel.bufferedAmount).toBe(0);
+    expect(channel.bufferedAmount).toBe(14);
   });
 
   test("reconnect does not announce a channel closed while stopped", async () => {
@@ -167,6 +169,93 @@ describe("RTCSctpTransportTest", () => {
       });
     }));
 
+  test("INIT 送信許可の取消しを reject し、次の start で association を再構築する", async () => {
+    // Arrange: DTLS bridge の最初の送信だけ送信許可の取消しで失敗させる
+    // (単なる送信失敗は損失として T1 が再送する)。
+    const sendData = vi
+      .fn<(...args: [Buffer]) => Promise<void>>()
+      .mockRejectedValueOnce(
+        new SCTPSendPermissionRevokedError("INIT send failed"),
+      )
+      .mockResolvedValue(undefined);
+    const dtls = {
+      id: "fake-dtls",
+      role: "server",
+      onStateChange: new Event<[string]>(),
+      onRoleChange: new Event<[]>(),
+      dataReceiver: () => {},
+      sendData,
+    } as any;
+    const transport = new RTCSctpTransport();
+    transport.setDtlsTransport(dtls);
+
+    // Act: 初回の INIT failure は接続待ちのまま残さず reject する。
+    await expect(transport.start(5001)).rejects.toThrow("INIT send failed");
+    const failedAssociation = transport.sctp;
+
+    // Assert: 失敗 association は CLOSED で、次回 start は新 association を使う。
+    expect(failedAssociation.associationState).toBe(SCTP_STATE.CLOSED);
+    await transport.start(5001);
+    expect(transport.sctp).not.toBe(failedAssociation);
+    expect(transport.sctp.associationState).toBe(SCTP_STATE.COOKIE_WAIT);
+
+    await transport.stop();
+  });
+
+  /** Arrange: DTLS server stand-in exposing the early-attempt lifecycle events. */
+  function createEarlyDtlsStub() {
+    return {
+      id: "fake-dtls-early",
+      role: "server",
+      state: "connecting",
+      onStateChange: new Event<[string]>(),
+      onRoleChange: new Event<[]>(),
+      onEarlyApplicationAttemptCancelled: new Event<[]>(),
+      onEarlyApplicationSendRevoked: new Event<[]>(),
+      dataReceiver: () => {},
+      sendData: vi.fn(async () => {}),
+    };
+  }
+
+  test.each([
+    { authenticatedBeforeCancel: false, cancelled: true },
+    { authenticatedBeforeCancel: true, cancelled: false },
+  ])(
+    "認証前に始めた early start は認証前だけ取り消され、認証後の SPED reset では維持される (authenticated=$authenticatedBeforeCancel)",
+    async ({ authenticatedBeforeCancel, cancelled }) => {
+      // Arrange: DTLS server が認証前 (connecting) に SCTP を開始し COOKIE_WAIT にいる
+      const dtls = createEarlyDtlsStub();
+      const transport = new RTCSctpTransport();
+      transport.setDtlsTransport(dtls as any);
+      await transport.start(5001);
+      const association = transport.sctp;
+      expect(association.associationState).toBe(SCTP_STATE.COOKIE_WAIT);
+
+      try {
+        if (authenticatedBeforeCancel) {
+          // Act: COOKIE_WAIT のまま DTLS が認証済み (connected) になる
+          dtls.state = "connected";
+          dtls.onStateChange.execute("connected");
+        }
+        // Act: SPED reset / ICE restart による early attempt の取消し通知
+        dtls.onEarlyApplicationAttemptCancelled.execute();
+
+        // Assert: 認証前なら early attempt として取り消し、認証後は同じ
+        // association のまま開始を続ける (T1 が INIT を再送する)
+        if (cancelled) {
+          expect(association.associationState).toBe(SCTP_STATE.CLOSED);
+          expect(association.startCancellationError).toBeDefined();
+        } else {
+          expect(transport.sctp).toBe(association);
+          expect(association.associationState).toBe(SCTP_STATE.COOKIE_WAIT);
+          expect(association.startCancellationError).toBeUndefined();
+        }
+      } finally {
+        await transport.stop();
+      }
+    },
+  );
+
   test.each(DCEP_CHANNEL_TYPE_CASES)(
     "DATA_CHANNEL_OPEN encodes $name",
     async ({ options, channelType, reliability }) => {
@@ -275,6 +364,80 @@ describe("RTCSctpTransportTest", () => {
 
     await Promise.all([client.stop(), server.stop()]);
   });
+  test("passes maxRetransmits: 0 to SCTP from both the local and the DCEP-created remote channel", async () => {
+    // Arrange: SCTP association を確立し、両端の SCTP.send 呼び出しを記録する。
+    const { client, server } = await connectedPair();
+    try {
+      const clientCalls = captureSctpSendOptions(client);
+      const serverCalls = captureSctpSendOptions(server);
+      const remote = server.onDataChannel.asPromise();
+      const local = new RTCDataChannel(
+        client,
+        new RTCDataChannelParameters({
+          label: "control",
+          ordered: false,
+          maxRetransmits: 0,
+        }),
+      );
+      const [received] = await remote;
+      // ACK 前の送信は RFC 8832 section 6 により ordered になるので、open (ACK 受信) を待つ。
+      await vi.waitFor(() => expect(local.readyState).toBe("open"));
+      const reply = local.onMessage.asPromise();
+
+      // Act: 送信側チャネルと、OPEN から構築された受信側チャネルの両方で送る。
+      local.send(Buffer.from("ping"));
+      received.send(Buffer.from("pong"));
+      await reply;
+
+      // Assert: どちらも 0 を「未指定」に落とさず SCTP へ maxRetransmits: 0 として渡す。
+      const expected = { ordered: false, maxRetransmits: 0, expiry: undefined };
+      expect(
+        clientCalls.find((c) => c.ppId === WEBRTC_BINARY)?.options,
+      ).toEqual(expected);
+      expect(
+        serverCalls.find((c) => c.ppId === WEBRTC_BINARY)?.options,
+      ).toEqual(expected);
+    } finally {
+      await Promise.all([client.stop(), server.stop()]);
+    }
+  });
+
+  test("a channel built directly from RTCDataChannelParameters with maxRetransmits: null stays reliable", async () => {
+    // Arrange: SCTP association を確立し、送信側の SCTP.send 呼び出しを記録する。
+    const { client, server } = await connectedPair();
+    try {
+      const clientCalls = captureSctpSendOptions(client);
+      const remote = server.onDataChannel.asPromise();
+
+      // Act: createDataChannel() を経ずに、JavaScript から null を渡してチャネルを作り送信する。
+      const local = new RTCDataChannel(
+        client,
+        new RTCDataChannelParameters({
+          label: "direct-null",
+          maxRetransmits: null as unknown as undefined,
+        }),
+      );
+      const [received] = await remote;
+      const echoed = received.onMessage.asPromise();
+      local.send(Buffer.from("ping"));
+      await echoed;
+
+      // Assert: null は 0 に変換されず信頼チャネルのまま (maxRetransmits は null、SCTP へは未指定で渡る)。
+      expect(local.maxRetransmits).toBeNull();
+      expect(
+        clientCalls.find((c) => c.ppId === WEBRTC_BINARY)?.options,
+      ).toEqual({
+        ordered: true,
+        maxRetransmits: undefined,
+        expiry: undefined,
+      });
+      // Assert: DCEP でも信頼チャネルとして通知され、受信側のチャネルも maxRetransmits が null になる。
+      expect(received.maxRetransmits).toBeNull();
+    } finally {
+      await Promise.all([client.stop(), server.stop()]);
+    }
+  });
+
   test.each([
     { name: "ASCII", label: "chat", protocol: "json" },
     {

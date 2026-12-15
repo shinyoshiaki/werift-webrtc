@@ -1,4 +1,6 @@
+import { Blob } from "buffer";
 import { type ChildProcess, spawn } from "child_process";
+import { existsSync } from "fs";
 import { mkdir, readdir, readFile, writeFile } from "fs/promises";
 import * as os from "os";
 import { dirname, resolve } from "path";
@@ -18,6 +20,8 @@ import {
 import { withBrowserCompatibleConfig } from "./browserConfig";
 import { resolveTargetConcurrency } from "./concurrencyLogic";
 import { installDocumentWithIframe, installMessageWindow } from "./frameShim";
+import { buildWptJsTestHtml, isWptJsTestFile } from "./jsTestLogic";
+import { StrictLocalOfferCheck } from "./strictLocalOffer";
 import { ensureWptCheckout } from "./submodule";
 import {
   createSubtestSelector,
@@ -154,6 +158,24 @@ export async function discoverWptTargets() {
       }),
     };
     targets.set(targetKey(target), target);
+  }
+
+  // `.window.js` / `.any.js` tests run only when the allowlist lists them
+  // (see jsTestLogic.ts).
+  for (const configured of allowlist.targets) {
+    if (configured.variant || !isWptJsTestFile(configured.file)) {
+      continue;
+    }
+    if (!existsSync(resolve(wptRoot, configured.file))) {
+      throw new Error(
+        `wpt/allowlist.json lists ${configured.file}, which is not in the WPT checkout`,
+      );
+    }
+    targets.set(targetKey({ file: configured.file, variant: "" }), {
+      ...configured,
+      enabled: true,
+      variant: "",
+    });
   }
 
   for (const configured of allowlist.targets) {
@@ -321,7 +343,10 @@ export async function runTargetInCurrentProcess(
   }
   const timeoutProfile = resolveTimeoutProfile(target, timeoutScale);
   const htmlPath = resolve(wptRoot, target.file);
-  const html = await readFile(htmlPath, "utf8");
+  const source = await readFile(htmlPath, "utf8");
+  const html = isWptJsTestFile(target.file)
+    ? buildWptJsTestHtml(target.file, source)
+    : source;
   const title = extractTitle(html);
   const { context, enableFrames, mediaDevices, closePeerConnections } =
     createContext({
@@ -544,11 +569,12 @@ function createContext(input: {
   frame?: { parent: Record<string, any> };
   withFrames?: boolean;
 }) {
-  const peerConnections = new Set<RTCPeerConnection>();
+  const peerConnections = new Set<WptPeerConnection>();
   const audioSources: Array<{ stop(): void }> = [];
   const location = new URL(`https://wpt.local/${input.file}${input.variant}`);
   const sandbox: Record<string, unknown> = {
     AbortController,
+    Blob,
     Buffer,
     DOMException,
     Error,
@@ -646,11 +672,7 @@ function createContext(input: {
       await Promise.allSettled([...childClosers].map((close) => close()));
       await Promise.allSettled(
         [...peerConnections].map((pc) =>
-          withTimeout(
-            Promise.resolve(pc.close()),
-            input.cleanupTimeoutMs,
-            undefined,
-          ),
+          withTimeout(pc.closeAndWait(), input.cleanupTimeoutMs, undefined),
         ),
       );
     },
@@ -704,7 +726,12 @@ function createAudioContextShim(sources: Array<{ stop(): void }>) {
   };
 }
 
-function createPeerConnectionWrapper(peerConnections: Set<RTCPeerConnection>) {
+/** An RTCPeerConnection of the WPT wrapper (see createPeerConnectionWrapper). */
+interface WptPeerConnection extends RTCPeerConnection {
+  closeAndWait(): Promise<void>;
+}
+
+function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
   class WptRTCPeerConnection extends RTCPeerConnection {
     constructor(...args: ConstructorParameters<typeof RTCPeerConnection>) {
       // WPT はブラウザー同様、暗黙の STUN サーバーなしで実行し、既定映像 codec に VP8 + H264 を使う。
@@ -733,11 +760,29 @@ function createPeerConnectionWrapper(peerConnections: Set<RTCPeerConnection>) {
       const setLocalDescription = this.setLocalDescription.bind(this);
       this.setLocalDescription = ((
         ...sldArgs: Parameters<RTCPeerConnection["setLocalDescription"]>
-      ) =>
-        this.holdIceCandidatesDuring(() =>
+      ) => {
+        // W3C [[LastCreatedOffer]]: werift accepts a modified local offer on
+        // purpose; upstream WPT expects the strict rejection.
+        const rejection = this.strictLocalOffer.rejection(
+          sldArgs[0],
+          this.signalingState,
+        );
+        if (rejection) return Promise.reject(rejection);
+        const implicit = !(sldArgs[0] as { sdp?: string } | undefined)?.sdp;
+        return this.holdIceCandidatesDuring(() =>
           setLocalDescription(...sldArgs),
-        )) as RTCPeerConnection["setLocalDescription"];
+        ).then((result) => {
+          // W3C: the implicit setLocalDescription() sets [[LastCreatedOffer]].
+          const local = this.pendingLocalDescription;
+          if (implicit && local?.type === "offer") {
+            this.strictLocalOffer.recordCreatedOffer(local.sdp);
+          }
+          return result;
+        });
+      }) as RTCPeerConnection["setLocalDescription"];
     }
+
+    private readonly strictLocalOffer = new StrictLocalOfferCheck();
 
     // W3C: an in-band channel's `id` is null until the DTLS role gives it one;
     // werift's API reads `undefined` there. The upstream WPT compares with
@@ -762,6 +807,25 @@ function createPeerConnectionWrapper(peerConnections: Set<RTCPeerConnection>) {
         enumerable: true,
       });
       return channel;
+    }
+
+    // W3C: createOffer() / createAnswer() resolve with an RTCSessionDescriptionInit
+    // dictionary, not an RTCSessionDescription. werift returns its
+    // RTCSessionDescription (the polyfill global since #375), so the WPT
+    // wrapper gives the dictionary (RTCPeerConnection-createOffer.html).
+    override async createOffer(
+      ...args: Parameters<RTCPeerConnection["createOffer"]>
+    ) {
+      const description = await super.createOffer(...args);
+      this.strictLocalOffer.recordCreatedOffer(description.sdp);
+      return description.toJSON() as unknown as typeof description;
+    }
+
+    override async createAnswer(
+      ...args: Parameters<RTCPeerConnection["createAnswer"]>
+    ) {
+      const description = await super.createAnswer(...args);
+      return description.toJSON() as unknown as typeof description;
     }
 
     // ブラウザの operations chain と同じく、処理中の setRemoteDescription() の完了を待ってから
@@ -805,8 +869,8 @@ function createPeerConnectionWrapper(peerConnections: Set<RTCPeerConnection>) {
     }
 
     // ブラウザでは icecandidate は setLocalDescription() の解決後に発火する。
-    // werift は解決前に発火するため、upstream WPT（perfect negotiation の helper）が
-    // 前提にする順序（description → candidate）に合わせて、WPT 実行時だけ解決後まで遅らせる。
+    // テスト (WPT): webrtc/protocol/candidate-exchange.https.html、
+    // webrtc/RTCPeerConnection-addIceCandidate-connectionSetup.html
     private heldIceCandidateCalls: (() => void)[] | undefined;
     private holdingIceCandidates = 0;
 
@@ -827,7 +891,10 @@ function createPeerConnectionWrapper(peerConnections: Set<RTCPeerConnection>) {
     }
 
     override emit(type: string, ...args: any[]) {
-      if (type === "icecandidate" && this.holdingIceCandidates > 0) {
+      if (
+        (type === "icecandidate" || type === "icegatheringstatechange") &&
+        this.holdingIceCandidates > 0
+      ) {
         (this.heldIceCandidateCalls ??= []).push(() =>
           super.emit(type, ...args),
         );
@@ -836,21 +903,58 @@ function createPeerConnectionWrapper(peerConnections: Set<RTCPeerConnection>) {
       return super.emit(type, ...args);
     }
 
-    override async close() {
-      try {
-        await super.close();
-      } finally {
-        peerConnections.delete(this);
+    override emitIsolated(
+      onError: (error: unknown) => void,
+      type: string,
+      ...args: any[]
+    ) {
+      if (
+        (type === "icecandidate" || type === "icegatheringstatechange") &&
+        this.holdingIceCandidates > 0
+      ) {
+        (this.heldIceCandidateCalls ??= []).push(() =>
+          super.emitIsolated(onError, type, ...args),
+        );
+        return;
       }
+      super.emitIsolated(onError, type, ...args);
+    }
+
+    #closing?: Promise<void>;
+
+    /** The close the runner's cleanup awaits (close() itself returns undefined). */
+    closeAndWait(): Promise<void> {
+      this.#closing ??= (async () => {
+        try {
+          await super.close();
+        } finally {
+          peerConnections.delete(this);
+        }
+      })();
+      return this.#closing;
+    }
+
+    // W3C: `undefined close()`. werift's close() returns a Promise, and
+    // testharness fails the whole file when a cleanup of a synchronous
+    // test() returns a value (`t.add_cleanup(() => pc.close())`, e.g.
+    // RTCDataChannel-binaryType.window.js), so this wrapper returns undefined.
+    override close(): Promise<void> {
+      this.closeAndWait().catch((error) =>
+        console.error("[wpt] RTCPeerConnection.close failed", error),
+      );
+      return undefined as unknown as Promise<void>;
     }
   }
 
   defineHeldEventAttribute(WptRTCPeerConnection.prototype, "onicecandidate");
+  defineHeldEventAttribute(
+    WptRTCPeerConnection.prototype,
+    "onicegatheringstatechange",
+  );
 
   for (const eventName of [
     "ondatachannel",
     "onicecandidateerror",
-    "onicegatheringstatechange",
     "onnegotiationneeded",
     "onsignalingstatechange",
     "ontrack",

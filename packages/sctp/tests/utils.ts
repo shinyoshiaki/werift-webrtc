@@ -5,7 +5,7 @@ import { expect, type Mock, vi } from "vitest";
 
 import { runInNewContext } from "vm";
 
-import { SCTP, SCTP_STATE } from "../src";
+import { SCTP, SCTP_STATE, SCTPSendPermissionRevokedError } from "../src";
 import {
   type Chunk,
   CookieEchoChunk,
@@ -28,6 +28,163 @@ import type { Transport } from "../src/transport";
 
 export function load(name: string) {
   return readFileSync("./tests/data/" + name);
+}
+
+/**
+ * Arrange: transport whose sends can be held open or made to fail, so tests
+ * can interleave cancellation with an in-flight chunk.
+ */
+export function createControlledTransport() {
+  const sent: Buffer[] = [];
+  let hold: Promise<void> | undefined;
+  let release = () => {};
+  let failSends: "loss" | "revoked" | undefined;
+  const transport: Transport = {
+    send: async (data: Buffer) => {
+      if (failSends === "revoked") {
+        throw new SCTPSendPermissionRevokedError("transport rejected");
+      }
+      if (failSends === "loss") throw new Error("transport rejected");
+      sent.push(data);
+      if (hold) await hold;
+    },
+    close: () => {},
+  };
+  return {
+    transport,
+    sent,
+    /** Keep subsequent sends pending until `release()`. */
+    holdSends: () => {
+      hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    },
+    release: () => {
+      hold = undefined;
+      release();
+    },
+    /**
+     * Make subsequent sends reject. `loss` is an ordinary send failure;
+     * `revoked` is the transport withdrawing the start's send permission.
+     */
+    failSends: (kind: "loss" | "revoked" = "loss") => {
+      failSends = kind;
+    },
+    restoreSends: () => {
+      failSends = undefined;
+    },
+  };
+}
+
+/**
+ * Arrange: deliver an INIT_ACK (with state cookie) to an initiator in
+ * COOKIE_WAIT. `params` are added to it (e.g. the PR-SCTP announcement).
+ */
+export async function receiveInitAck(
+  sctp: SCTP,
+  params: [number, Buffer][] = [],
+) {
+  const ack = new InitAckChunk();
+  ack.initiateTag = 0x5678;
+  ack.advertisedRwnd = 131072;
+  ack.outboundStreams = 65535;
+  ack.inboundStreams = 65535;
+  ack.initialTsn = 1;
+  ack.params.push([0x0007, Buffer.from("cookie")]);
+  ack.params.push(...params);
+  const packet = serializePacket(
+    5001,
+    5000,
+    (sctp as unknown as { localVerificationTag: number }).localVerificationTag,
+    ack,
+  );
+  await (
+    sctp as unknown as { handleData: (data: Buffer) => Promise<void> }
+  ).handleData(packet);
+}
+
+type SctpInternals = {
+  localVerificationTag: number;
+  handleData: (data: Buffer) => Promise<void>;
+};
+
+/**
+ * Arrange: drive a responder through INIT so it issues a state cookie.
+ * Returns the cookie from the INIT_ACK it sent.
+ */
+export async function receiveInitAndTakeCookie(
+  sctp: SCTP,
+  sent: Buffer[],
+): Promise<Buffer> {
+  const init = new InitChunk();
+  init.initiateTag = 0x5678;
+  init.advertisedRwnd = 131072;
+  init.outboundStreams = 65535;
+  init.inboundStreams = 65535;
+  init.initialTsn = 1;
+  await (sctp as unknown as SctpInternals).handleData(
+    serializePacket(5001, 5000, 0, init),
+  );
+  const initAck = parsePacket(sent[sent.length - 1])[3][0] as InitAckChunk;
+  return initAck.params.find(([type]) => type === 0x0007)![1];
+}
+
+/**
+ * Arrange: deliver an INIT whose common-header verification tag is `tag`.
+ * RFC 9260 requires 0; an older werift (<= 0.26) that answered our INIT
+ * before its own start() sends its INIT with the tag it learned from ours.
+ */
+export async function receiveInitTagged(
+  sctp: SCTP,
+  tag: number,
+  {
+    initiateTag = 0x5678,
+    initialTsn = 1,
+    params = [],
+  }: {
+    initiateTag?: number;
+    initialTsn?: number;
+    params?: [number, Buffer][];
+  } = {},
+) {
+  const init = new InitChunk();
+  init.initiateTag = initiateTag;
+  init.advertisedRwnd = 131072;
+  init.outboundStreams = 65535;
+  init.inboundStreams = 65535;
+  init.initialTsn = initialTsn;
+  init.params.push(...params);
+  await (sctp as unknown as SctpInternals).handleData(
+    serializePacket(5001, 5000, tag, init),
+  );
+}
+
+/** Arrange: the verification tag `sctp` puts in its INIT / INIT_ACK. */
+export function localVerificationTagOf(sctp: SCTP) {
+  return (sctp as unknown as SctpInternals).localVerificationTag;
+}
+
+/** Assert helper: [verification tag, first chunk type] of each sent packet. */
+export function sentTagsAndTypes(sent: Buffer[]) {
+  return sent.map((packet) => {
+    const [, , tag, chunks] = parsePacket(packet);
+    return [tag, chunks[0].type] as const;
+  });
+}
+
+/** Arrange: deliver a COOKIE_ECHO carrying `cookie` to a responder. */
+export async function receiveCookieEcho(sctp: SCTP, cookie: Buffer) {
+  const echo = new CookieEchoChunk();
+  echo.body = cookie;
+  const internals = sctp as unknown as SctpInternals;
+  await internals.handleData(
+    serializePacket(5001, 5000, internals.localVerificationTag, echo),
+  );
+}
+
+/** Arrange: chunk types carried by the packets a transport has sent. */
+export function sentChunkTypes(sent: Buffer[]) {
+  return sent.map((packet) => parsePacket(packet)[3][0].type);
 }
 
 /** Builds the queue type SCTP keeps sent / outbound DATA chunks in. */
@@ -250,131 +407,6 @@ export const measureBurstTransfer = async (count: number, size: number) => {
   }
 };
 
-type SctpInternals = {
-  localVerificationTag: number;
-  handleData: (data: Buffer) => Promise<void>;
-};
-
-/**
- * Arrange: transport whose sends can be held open or made to fail, so tests
- * can interleave incoming chunks or state changes with an in-flight chunk.
- */
-export function createControlledTransport() {
-  const sent: Buffer[] = [];
-  let hold: Promise<void> | undefined;
-  let release = () => {};
-  let failSends = false;
-  const transport: Transport = {
-    send: async (data: Buffer) => {
-      if (failSends) throw new Error("transport rejected");
-      sent.push(data);
-      if (hold) await hold;
-    },
-    close: () => {},
-  };
-  return {
-    transport,
-    sent,
-    /** Keep subsequent sends pending until `release()`. */
-    holdSends: () => {
-      hold = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-    },
-    release: () => {
-      hold = undefined;
-      release();
-    },
-    /** Make subsequent sends reject (an ordinary send failure). */
-    failSends: () => {
-      failSends = true;
-    },
-    restoreSends: () => {
-      failSends = false;
-    },
-  };
-}
-
-/** Arrange: deliver an INIT_ACK (with state cookie) to an initiator in COOKIE_WAIT. */
-export async function receiveInitAck(sctp: SCTP) {
-  const ack = new InitAckChunk();
-  ack.initiateTag = 0x5678;
-  ack.advertisedRwnd = 131072;
-  ack.outboundStreams = 65535;
-  ack.inboundStreams = 65535;
-  ack.initialTsn = 1;
-  ack.params.push([0x0007, Buffer.from("cookie")]);
-  const internals = sctp as unknown as SctpInternals;
-  await internals.handleData(
-    serializePacket(5001, 5000, internals.localVerificationTag, ack),
-  );
-}
-
-/**
- * Arrange: deliver an INIT whose common-header verification tag is `tag`.
- * RFC 9260 requires 0; an older werift (<= 0.26) that answered our INIT
- * before its own start() sends its INIT with the tag it learned from ours.
- */
-export async function receiveInitTagged(
-  sctp: SCTP,
-  tag: number,
-  { initiateTag = 0x5678, initialTsn = 1 } = {},
-) {
-  const init = new InitChunk();
-  init.initiateTag = initiateTag;
-  init.advertisedRwnd = 131072;
-  init.outboundStreams = 65535;
-  init.inboundStreams = 65535;
-  init.initialTsn = initialTsn;
-  await (sctp as unknown as SctpInternals).handleData(
-    serializePacket(5001, 5000, tag, init),
-  );
-}
-
-/**
- * Arrange: drive a responder through INIT so it issues a state cookie.
- * Returns the cookie from the INIT_ACK it sent.
- */
-export async function receiveInitAndTakeCookie(
-  sctp: SCTP,
-  sent: Buffer[],
-): Promise<Buffer> {
-  await receiveInitTagged(sctp, 0);
-  const initAck = parsePacket(sent[sent.length - 1])[3][0] as InitAckChunk;
-  return initAck.params.find(([type]) => type === 0x0007)![1];
-}
-
-/** Arrange: deliver a COOKIE_ECHO carrying `cookie` to a responder. */
-export async function receiveCookieEcho(sctp: SCTP, cookie: Buffer) {
-  const echo = new CookieEchoChunk();
-  echo.body = cookie;
-  const internals = sctp as unknown as SctpInternals;
-  await internals.handleData(
-    serializePacket(5001, 5000, internals.localVerificationTag, echo),
-  );
-}
-
-/** Arrange: the verification tag `sctp` puts in its INIT / INIT_ACK. */
-export function localVerificationTagOf(sctp: SCTP) {
-  return (sctp as unknown as SctpInternals).localVerificationTag;
-}
-
-/** Assert helper: chunk types carried by the packets a transport has sent. */
-export function sentChunkTypes(sent: Buffer[]) {
-  return sent.map((packet) => parsePacket(packet)[3][0].type);
-}
-
-/** Assert helper: [verification tag, first chunk type] of each sent packet. */
-export function sentTagsAndTypes(sent: Buffer[]) {
-  return sent.map((packet) => {
-    const [, , tag, chunks] = parsePacket(packet);
-    return [tag, chunks[0].type] as const;
-  });
-}
-
-/** Chunk types an initiator of werift <= 0.26 ignores. */
-export const LEGACY_INITIATOR_IGNORED = [InitChunk.type, CookieEchoChunk.type];
-
 /** Chunk types carried by one serialized SCTP packet. */
 const packetChunkTypes = (buf: Buffer) =>
   parsePacket(buf)[3].map((chunk) => chunk.type);
@@ -382,7 +414,8 @@ const packetChunkTypes = (buf: Buffer) =>
 /**
  * Arrange: two SCTP endpoints with the given roles over memory transports.
  * `ignoredBySecond` drops the chunk types the first endpoint sends that the
- * second endpoint would ignore, emulating an older werift initiator.
+ * second endpoint would ignore, emulating a peer that picks the initiator by
+ * another rule (an older werift initiator ignores INIT and COOKIE_ECHO).
  */
 export const createSctpEndpointPair = ({
   roles,
@@ -410,6 +443,9 @@ export const createSctpEndpointPair = ({
   };
   return { first, second, connected, stop };
 };
+
+/** Arrange: chunk types an old werift initiator ignores. */
+export const LEGACY_INITIATOR_IGNORED = [InitChunk.type, CookieEchoChunk.type];
 
 /**
  * Arrange: two unstarted endpoints with the given roles whose packets in both
@@ -475,6 +511,9 @@ export const createMockSctp = ({ established = false } = {}) => {
   sctp.setRemotePort(5001);
   if (established) {
     (sctp as any).associationState = SCTP_STATE.ESTABLISHED;
+    // As after a handshake with a peer that announced PR-SCTP (as werift and
+    // browsers do); a test of a peer without it sets this back to false.
+    sctp.remotePartialReliability = true;
   }
   return { sctp, transport };
 };
@@ -494,6 +533,13 @@ export const settle = async (times = 5) => {
   for (let i = 0; i < times; i++) {
     await waitImmediate();
   }
+};
+
+/** Act: fires the T3-rtx timer of a mock SCTP immediately and lets the transmit settle. */
+export const fireT3 = async (sctp: SCTP) => {
+  (sctp as any).timer3Cancel();
+  (sctp as any).timer3Expired();
+  await settle();
 };
 
 /** Chunks of every packet sent through the mock transport from call index `from`. */
@@ -545,6 +591,9 @@ export const receiveSack = (sctp: SCTP, sack: SackChunk): Promise<void> =>
 
 /** TSN preceding `tsn` with uint32 wrap-around. */
 export const tsnBefore = (tsn: number) => (tsn + 0xffffffff) % 0x100000000;
+
+export const outboundQueueOf = (sctp: SCTP): FifoQueue<DataChunk> =>
+  (sctp as any).outboundQueue;
 
 export const sentQueueOf = (sctp: SCTP): DataChunk[] => [
   ...(sctp as any).sentQueue,
@@ -656,6 +705,71 @@ export const recordedForwardTsns = (recorder: { sentChunks: Chunk[] }) =>
   recorder.sentChunks.filter(
     (c): c is ForwardTsnChunk => c instanceof ForwardTsnChunk,
   );
+
+/** FORWARD-TSN chunks sent through the mock transport from call index `from`. */
+export const sentForwardTsns = (transport: MockSctpTransport, from = 0) =>
+  sentChunks(transport, from).filter(
+    (c): c is ForwardTsnChunk => c instanceof ForwardTsnChunk,
+  );
+
+/**
+ * Sends one message and returns the TSNs of its chunks. Ordered unless
+ * `options.ordered` is `false`, like `SCTP.send()` without options.
+ */
+export const sendMessage = async (
+  sctp: SCTP,
+  size: number,
+  options: Parameters<SCTP["send"]>[3] = {},
+) => {
+  const before = sentQueueOf(sctp).length;
+  await sctp.send(0, 51, Buffer.alloc(size, 1), { ordered: true, ...options });
+  await settle();
+  return sentQueueOf(sctp)
+    .slice(before)
+    .map((c) => c.tsn);
+};
+
+/**
+ * Arrange for Fast Retransmit of a head message: sends one message with
+ * `headOptions` and then three reliable messages behind it, and returns the
+ * head TSN. Pair it with `reportHeadMissing`.
+ */
+export const sendHeadWithThreeFollowers = async (
+  sctp: SCTP,
+  headOptions: Parameters<SCTP["send"]>[3] = {},
+) => {
+  const [head] = await sendMessage(sctp, 100, headOptions);
+  for (let i = 0; i < 3; i++) await sendMessage(sctp, 100);
+  return head;
+};
+
+/**
+ * Act: receives three SACKs that each gap-ack one more follower of `head`
+ * (sent by `sendHeadWithThreeFollowers`) and report `head` missing, so the
+ * third one is the third miss indication (RFC 9260 §7.2.4).
+ */
+export const reportHeadMissing = async (sctp: SCTP, head: number) => {
+  for (const end of [2, 3, 4]) {
+    await receiveSack(sctp, buildSack(tsnBefore(head), [[2, end]]));
+  }
+};
+
+/**
+ * Arrange: `createLossyPrSctpPair` whose client DATA is dropped
+ * (`recorder.dropData = true`) and whose server deliveries are collected in
+ * `received`, each mapped by `label` (the payload as a string by default).
+ */
+export const createDataLossPair = async (
+  label: (data: Buffer) => string = (data) => data.toString(),
+) => {
+  const pair = await createLossyPrSctpPair();
+  pair.recorder.dropData = true;
+  const received: string[] = [];
+  pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
+    received.push(label(data));
+  });
+  return { pair, received };
+};
 
 /** Lets MemoryTransport deliveries (setImmediate) and their handlers run. */
 export const flushImmediates = async (rounds = 10) => {

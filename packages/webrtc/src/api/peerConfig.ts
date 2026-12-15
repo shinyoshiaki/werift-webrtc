@@ -1,7 +1,14 @@
 // RTCPeerConnection configuration: the public configuration types, their
 // defaults, input normalization (W3C RTCConfiguration compatibility) and the
 // validation `setConfiguration` applies before merging.
+
+import {
+  assertDtls12CipherSuitesOption,
+  resolveMaxEarlyAppDataBytes,
+  resolveMaxEarlyAppDataRecords,
+} from "../../../dtls/src/internal";
 import { DEFAULT_SCTP_MTU, validateSctpMtu } from "../../../sctp/src";
+import type { RTCDataChannelBinaryType } from "../dataChannel";
 import { createWebRtcDomException, createWebRtcTypeError } from "../errors";
 import { enumerate } from "../helper";
 import type {
@@ -9,6 +16,11 @@ import type {
   InterfaceAddresses,
   TlsConnectionOptions,
 } from "../imports/common";
+import {
+  type CipherSuites,
+  type DtlsVersion,
+  isX25519MLKEM768Supported,
+} from "../imports/dtls";
 import type {
   CandidatePair,
   IceFailoverOptions,
@@ -23,7 +35,10 @@ import type {
   RTCRtpHeaderExtensionParameters,
 } from "../media/parameters";
 import type { KeyFrameRequestRouting } from "../media/router";
-import type { RTCRtpSenderOptions } from "../media/rtpSender";
+import type {
+  RetransmissionHistoryOptions,
+  RTCRtpSenderOptions,
+} from "../media/rtpSender";
 import type { BandwidthEstimatorOption } from "../media/sender/createBandwidthEstimator";
 import type { BundlePolicy } from "../sdp";
 import {
@@ -32,6 +47,13 @@ import {
   type MLineReuse,
 } from "../sdpManager";
 import type { DtlsKeys, RTCCertificate } from "../transport/dtls";
+import {
+  type DtlsHybridKeyShares,
+  DtlsHybridKeySharesModes,
+  type DtlsKeyExchange,
+  DtlsKeyExchangeModes,
+  isHybridDtlsKeyExchange,
+} from "../transport/dtls-types";
 import { DEFAULT_MAX_MESSAGE_SIZE } from "../transport/sctp";
 import { deepMerge } from "../utils";
 import {
@@ -56,6 +78,10 @@ export interface PeerConfig {
     /**
      * When specifying a codec with a fixed payloadType such as PCMU,
      * it is necessary to set the correct PayloadType in RTCRtpCodecParameters in advance.
+     *
+     * A codec without a payloadType gets a free one in 96-127, then 35-63.
+     * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
+     * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
      */
     audio: RTCRtpCodecParameters[];
     video: RTCRtpCodecParameters[];
@@ -120,7 +146,8 @@ export interface PeerConfig {
   /**
    * Seconds to wait for server-reflexive candidates while gathering.
    * Defaults to 5 when undefined. `setLocalDescription()` waits for it only
-   * on the wildcard and default-route sockets (see `iceInterfaceAddresses`).
+   * on the wildcard and default-route sockets (see `iceInterfaceAddresses`),
+   * and only with `iceGatheringCompletion: "blocking"`.
    */
   iceStunGatherTimeout: number | undefined;
   /**
@@ -129,6 +156,35 @@ export interface PeerConfig {
    */
   iceTurnConnectTimeout: number | undefined;
   /**
+   * Whether `setLocalDescription()` waits for ICE candidate gathering. A
+   * compatibility option: `compatibility: "standard"` (and so
+   * `werift/polyfill`) sets `"standard"` unless it is given;
+   * `setConfiguration()` changes it from the next `setLocalDescription()`.
+   *
+   * - `"blocking"` (default): resolves once the host candidates, every TURN
+   *   allocation and the representative server-reflexive queries are done;
+   *   the description carries them.
+   * - `"standard"` (W3C webrtc-pc / RFC 8838, as browsers): resolves once
+   *   the description is applied, before any candidate. Every candidate
+   *   trickles through `icecandidate` and is added to the local
+   *   description; the end-of-candidates `null` comes once, last. Gathering
+   *   failures are events, never a rejection.
+   *
+   * A peer that cannot trickle uses `"blocking"` or the wait in "Trickle
+   * ICE" of the README.
+   * @see tests/iceGatheringCompletion/acceptance.test.ts "(blocking, the default) 2.1: setLocalDescription() still waits for the TURN allocation"
+   * @see tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
+   * @see tests/transport/iceGatheringCompletion.test.ts "trickled candidates are added to localDescription"
+   * @see tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
+   * @see tests/transport/iceGatheringCompletion.test.ts "a TURN authentication failure is an icecandidateerror, not a rejection"
+   * @see tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+   * @see tests/transport/iceGatheringCompletion.test.ts "compatibility: standard sets standard unless iceGatheringCompletion is given"
+   * @see tests/transport/iceGatheringCompletion.test.ts "the README's non-trickle wait settles with bundleCandidates %s: first offer, renegotiation without a gathering, new BUNDLE owner"
+   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s while it gathers: end-of-candidates still comes once"
+   * @see tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s with an end-of-candidates held: the replaced gathering announces none"
+   */
+  iceGatheringCompletion: IceGatheringCompletion;
+  /**
    * Seconds ICE waits for a connectivity check from the peer when it has no
    * candidate pair of its own to check after both sides ended their
    * candidates (the peer offered only active TCP candidates, as Firefox does
@@ -136,8 +192,10 @@ export interface PeerConfig {
    * ICE transport fails. With `iceLite`, which sends no checks, ICE waits the
    * same time whenever it has no candidate pair, also while it still
    * gathers. The deadline is fixed when the wait begins; once gathering ended
-   * without a socket that could receive a check, ICE fails at once. Defaults
-   * to 30 when undefined; 0 fails at once.
+   * without a socket that could receive a check, ICE fails at once. It also
+   * bounds, from the start of the checks, the wait for a late check after
+   * every candidate pair failed (in the role of the RFC 8863 PAC timer).
+   * Defaults to 30 when undefined; 0 fails at once.
    */
   iceIncomingCheckTimeout: number | undefined;
   /**
@@ -176,7 +234,8 @@ export interface PeerConfig {
    * `unwritableTimeout`) and how soon a selected pair that stopped receiving
    * moves to a backup (`receivingTimeout`, `receivingSwitchingDelay`). Maps
    * to `IceOptions.failover`; each unset or invalid value keeps its default
-   * (libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms).
+   * (libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms). The unwritable
+   * thresholds also decide when `connectionState` becomes `disconnected`.
    */
   iceFailover: IceFailoverOptions | undefined;
   turnTransport: "udp" | "tcp" | "tls" | undefined;
@@ -191,12 +250,51 @@ export interface PeerConfig {
   forceTurnTCP: boolean;
   /** such as google cloud run */
   iceUseLinkLocalAddress: boolean | undefined;
-  /** If provided, is called on each STUN request.
+  /** If provided, is called on eligible authenticated Binding Requests.
    * Return `true` if a STUN response should be sent, false if it should be skipped. */
   iceFilterStunResponse:
     | ((message: Message, addr: Address, protocol: Protocol) => boolean)
     | undefined;
   iceFilterCandidatePair: ((pair: CandidatePair) => boolean) | undefined;
+  /**
+   * Opt-in SPED (DTLS handshake embedded in ICE Binding).
+   * Omit or false: ICE completes, then DTLS starts (current serial path).
+   * true: this PeerConnection only overlaps ICE checks with DTLS 1.3 handshake.
+   * Requires explicit DTLS 1.3 in `dtls.protocolVersions`
+   * (`dtls.protocolVersions` defaults to empty / DTLS 1.2 only).
+   * Cannot be combined with `dtls.helloRetryRequest: true`
+   * (SPED uses ICE-authenticated address validation, not a DTLS cookie).
+   * Both are validated by the constructor and `setConfiguration()`, which
+   * throw synchronously and leave the configuration unchanged.
+   */
+  sped?: boolean;
+  /**
+   * WARP early outbound and encrypted-media buffering policy.
+   * - `allowEarlyServerData` (default false): the DTLS server may send
+   *   application data / media before the SDP fingerprint is verified.
+   *   Requires {@link PeerConfig.sped} `true` and DTLS 1.3; the constructor
+   *   and `setConfiguration()` throw synchronously otherwise.
+   * - `earlyMediaPolicy` (default `"drop"`): `"buffer"` retains inbound
+   *   encrypted media received before authentication (bounded) instead of
+   *   dropping it. Inbound data is never delivered before authentication.
+   * - `sendBeforeNomination` (default false): once the DTLS handshake is
+   *   done on this side (the DTLS client right after its Finished) and the
+   *   peer is authenticated, send application data and media on a valid
+   *   candidate pair (its own connectivity check succeeded) instead of
+   *   waiting for ICE nomination and consent (RFC 8445 §12.1, SPED
+   *   draft-00 §3.1.2.2). Applies only until a selected pair exists; never
+   *   during an ICE restart or on relay pairs. A peer that drops data
+   *   arriving before its own nomination only loses it like any packet loss
+   *   (SCTP retransmits). Requires {@link PeerConfig.sped} `true`; the
+   *   constructor and `setConfiguration()` throw synchronously otherwise.
+   * `setConfiguration()` merges these fields and applies them to every open
+   * DTLS transport, including ones a pending description prepared.
+   */
+  warp?: {
+    allowEarlyServerData?: boolean;
+    earlyMediaPolicy?: "drop" | "buffer";
+    sendBeforeNomination?: boolean;
+  };
   /**
    * Integrity attributes of the ICE connectivity checks and consent requests
    * werift sends (RFC 8489 short-term credentials). Applies to ICE transports
@@ -220,6 +318,126 @@ export interface PeerConfig {
   iceOptionIce2: boolean;
   dtls: Partial<{
     keys: DtlsKeys;
+    /**
+     * DTLS protocol versions in preference order.
+     * Unspecified / empty keeps DTLS 1.2 only. DTLS 1.3 requires explicit opt-in.
+     * Independent of {@link PeerConfig.sped} (SPED also requires DTLS 1.3; validated by the constructor / setConfiguration()).
+     */
+    protocolVersions: readonly DtlsVersion[];
+    /**
+     * DTLS 1.3 HelloRetryRequest cookie exchange.
+     * Default false: ICE-authenticated path omits cookie HRR and saves 1 RTT.
+     * true: send a cookie-bearing HRR (mapped internally to addressValidation: "dtls-cookie").
+     * Group-only HRR for key_share correction is independent of this option.
+     * Cannot be combined with {@link PeerConfig.sped} `true`.
+     */
+    helloRetryRequest?: boolean;
+    /**
+     * Max application-data records held before the peer is authenticated
+     * (DTLS 1.2 records that overtook the peer's Finished, DTLS 1.3 early
+     * records, the SDP fingerprint gate). Default 256; a positive integer or
+     * `EARLY_APP_DATA_UNLIMITED`. Fixed once a DTLS transport exists.
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "constructor limits reach the DTLS socket and the fingerprint gate of a connected transport"
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
+     * @see tests/integrate/dtlsEarlyAppDataLimits.test.ts "the limits cannot be changed after a DTLS transport is created"
+     */
+    maxEarlyAppDataRecords?: number;
+    /**
+     * Max bytes of that held data. Default 256 KiB; same rules as
+     * `maxEarlyAppDataRecords`.
+     */
+    maxEarlyAppDataBytes?: number;
+    /**
+     * DTLS 1.3 key exchange (the key_share groups the handshake offers and
+     * accepts). DTLS 1.2 is not affected.
+     * - `"classic"` (default, same as omitting it): X25519, then P-256.
+     * - `"hybrid-preferred"`: the hybrid post-quantum group X25519MLKEM768
+     *   (ML-KEM-768 + X25519, TLS NamedGroup 0x11EC) first, then X25519 and
+     *   P-256. As DTLS client werift sends only an X25519 key share (both
+     *   shares with {@link PeerConfig.sped} and a peer that advertises SPED, or
+     *   always with `hybridKeyShares: "hybrid-and-x25519"`);
+     *   a server that prefers the hybrid group asks for it with a
+     *   HelloRetryRequest. Firefox as DTLS server stays on X25519; use
+     *   `"hybrid-required"` when that direction must be post-quantum too.
+     * - `"hybrid-required"`: X25519MLKEM768 only. A peer without hybrid
+     *   support fails the DTLS handshake (`handshake_failure`, the transport
+     *   and the connection become `"failed"`); it never falls back to ECDHE
+     *   silently.
+     *
+     * Only the key exchange is post-quantum. Certificates, CertificateVerify
+     * signatures and the SDP fingerprint stay RSA / ECDSA, so the hybrid group
+     * protects recorded traffic against later decryption
+     * (harvest-now-decrypt-later) but authentication is not post-quantum.
+     *
+     * The hybrid modes need DTLS 1.3 in `protocolVersions` (`"hybrid-required"` cannot be combined with DTLS 1.2: a DTLS 1.2 peer would connect with ECDHE) and ML-KEM-768 in
+     * `node:crypto` (Node.js 24.7+ built with OpenSSL 3.5+; not Node.js 22);
+     * otherwise the constructor and `setConfiguration()` throw. Check the
+     * runtime with `isX25519MLKEM768Supported()`. The hybrid ClientHello and
+     * ServerHello are fragmented over several datagrams.
+     * `getStats()` reports the negotiated group in the transport stats
+     * (`warpTlsGroup`, e.g. `"X25519MLKEM768"` or `"x25519"`). Fixed once a
+     * DTLS transport exists.
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-preferred peers negotiate X25519MLKEM768 and carry DataChannel and SRTP media"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "%s (offerer, DTLS server) × %s (answerer, DTLS client) falls back to x25519"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-required fails against a classic peer instead of falling back (%s offerer × %s answerer)"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "SPED with a peer that advertises SPED sends the hybrid and X25519 shares in the first ClientHello and negotiates X25519MLKEM768 without a HelloRetryRequest"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "SPED carries the HelloRetryRequest and the fragmented hybrid ClientHello / ServerHello in ICE Binding when the remote description does not advertise SPED"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "SPED peers on a relay-only path (TURN over %s) send the two-share first ClientHello directly through TURN in datagrams of at most 1200 bytes and negotiate X25519MLKEM768"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "keyExchange cannot be changed after a DTLS transport is created"
+     */
+    keyExchange?: DtlsKeyExchange;
+    /**
+     * Key shares of the first ClientHello with `keyExchange: "hybrid-preferred"`
+     * when werift is the DTLS client (the DTLS server and the other modes do
+     * not send a first ClientHello of their own choice).
+     * - `"auto"` (default, same as omitting it): only X25519, so the first
+     *   ClientHello fits one datagram and a server that rejects a fragmented
+     *   first ClientHello still connects; a server that prefers the hybrid
+     *   group asks for it with a HelloRetryRequest (one more round trip).
+     *   With {@link PeerConfig.sped} and a peer that advertises SPED, both
+     *   shares.
+     * - `"hybrid-and-x25519"`: always X25519MLKEM768 + X25519, also without
+     *   SPED. A hybrid-preferring server (werift, Chromium, Pion) picks
+     *   X25519MLKEM768 without a HelloRetryRequest, and a classic server picks
+     *   X25519 from the second share; the first ClientHello (~1.5 KB) is
+     *   fragmented over two datagrams, which some servers (wolfSSL by default)
+     *   reject. With DTLS 1.2 in `protocolVersions` the same shares go in the
+     *   dual-stack ClientHello, which a DTLS 1.2 cookie server receives as one
+     *   datagram larger than the MTU.
+     *
+     * Any other `keyExchange` throws (constructor and `setConfiguration()`).
+     * Fixed once a DTLS transport exists.
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares %s without SPED: the DTLS client sends ClientHellos with message_seq %j and negotiates X25519MLKEM768"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares hybrid-and-x25519 × a classic DTLS server connects with X25519 from the second share without a HelloRetryRequest"
+     * @see tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares other than auto without keyExchange hybrid-preferred throws from the constructor and setConfiguration (%s)"
+     */
+    hybridKeyShares?: DtlsHybridKeyShares;
+    /**
+     * DTLS 1.2 cipher suites in preference order (`CipherSuite` values).
+     * Default (omitted): AES-128-GCM, then ChaCha20-Poly1305
+     * (`0xC02B`, `0xC02F`, `0xCCA9`, `0xCCA8`), which browsers negotiate as
+     * AES-128-GCM. List ChaCha20-Poly1305 only, or first, to use it with a
+     * browser:
+     * - werift as DTLS client offers these suites in this order; Chromium
+     *   follows the client's order, Firefox picks from what is offered.
+     * - werift as DTLS server picks the first of these that matches its
+     *   certificate key type and that the peer offers.
+     *
+     * A peer that offers none of them fails the DTLS handshake. Entries must
+     * be distinct suites of that default list (otherwise the constructor and
+     * `setConfiguration()` throw). DTLS 1.3 is not affected. `getStats()`
+     * reports the suite in use as `dtlsCipher`. Fixed once a DTLS transport
+     * exists.
+     * @see tests/integrate/dtlsCipherSuites.test.ts "cipherSuites %s (offerer) × %s (answerer) negotiates %s and carries DataChannel and SRTP media"
+     * @see tests/integrate/dtlsCipherSuites.test.ts "an invalid cipherSuites (%j) throws a configuration TypeError"
+     * @see tests/integrate/dtlsCipherSuites.test.ts "cipherSuites cannot be changed after a DTLS transport is created"
+     */
+    cipherSuites?: readonly CipherSuites[];
+    /**
+     * @internal Test seam: whether this runtime supports X25519MLKEM768
+     * (default `isX25519MLKEM768Supported` of the DTLS package).
+     */
+    isX25519MLKEM768Supported?: () => boolean;
   }>;
   icePasswordPrefix: string | undefined;
   bundlePolicy: BundlePolicy;
@@ -229,10 +447,13 @@ export interface PeerConfig {
   /**
    * Which default DTLS certificate is used when neither `certificates` nor `dtls.keys` is given
    * (see {@link CompatibilityOptionValues}). Cannot be changed after construction.
-   * - `"process"` (default): one certificate shared by every RTCPeerConnection in the process,
-   *   so their `a=fingerprint` values are identical.
-   * - `"standard"`: each RTCPeerConnection generates its own certificate, as browsers do.
-   *   All DTLS transports of that connection share it.
+   * - `"standard"` (default): each RTCPeerConnection generates its own certificate, as browsers do.
+   *   All DTLS transports of that connection share it. A peer that learns one connection's
+   *   certificate cannot reuse it against another connection (see docs/security/post-quantum.md).
+   *   Generating one costs about 0.2 ms of CPU per connection.
+   * - `"process"` (the default up to v0.29.3): one certificate shared by every RTCPeerConnection
+   *   in the process, so their `a=fingerprint` values are identical. Anyone who connects once
+   *   gets that certificate, and its key protects every other connection of the process.
    *
    * Also accepts the v0.27.0 name `"peerConnection"` (= `"standard"`).
    */
@@ -242,10 +463,39 @@ export interface PeerConfig {
   /** Advertised local SCTP max-message-size in SDP. Use 0 for unlimited. */
   maxMessageSize: number;
   /**
+   * The initial `binaryType` of every data channel this connection creates,
+   * by `createDataChannel()` or announced by the remote peer (a compatibility
+   * option, see {@link CompatibilityOptionValues} and
+   * {@link RTCDataChannelBinaryType}).
+   * - `"nodebuffer"` (default, werift's own value): binary messages arrive as
+   *   a Node.js `Buffer`, as before this option existed.
+   * - `"standard"`: the browser default, `"arraybuffer"` (W3C); the channel's
+   *   `binaryType` reads `"arraybuffer"`.
+   * - `"arraybuffer"` / `"blob"`: binary messages arrive as an `ArrayBuffer`
+   *   / a `Blob` (`werift/polyfill` uses `"arraybuffer"`).
+   *
+   * Another value is a `TypeError`. `compatibility: "standard"` sets it to
+   * `"standard"` when it is not given. `setConfiguration()` may change it; the
+   * new value applies to channels created afterwards, and an existing
+   * channel changes with its own `binaryType` setter.
+   * @see tests/datachannel/binaryType.test.ts "dataChannelBinaryType: standard gives channels the W3C default arraybuffer"
+   */
+  dataChannelBinaryType: DataChannelBinaryTypeOption;
+  /**
    * When true, padding-only RTP is omitted from onReceiveRtp and later media
    * sequence numbers are compacted. Default false preserves wire RTP events.
    */
   filterProbePaddingOnReceiveRtp: boolean;
+  /**
+   * When true, an RTP packet whose payload type was not negotiated (or was
+   * dropped by a renegotiation) is delivered on `onReceiveRtp` of the track it
+   * already resolved to, as `{ type: "unknownPayload" }`, on the SSRC and the
+   * RID route alike. For consumers that forward raw RTP. The packet is raw: not
+   * in the receive statistics or NACK, it does not unmute the track or update
+   * `track.header`, and padding-only packets are not delivered. Default false:
+   * such packets are dropped.
+   */
+  deliverUnknownPayloadRtp: boolean;
   /** Send-side estimator used by each new sender; defaults to `"lightweight"`. */
   bandwidthEstimator: BandwidthEstimatorOption;
   /** SCTP outbound packet MTU used for DATA chunk fragmentation. */
@@ -255,6 +505,18 @@ export interface PeerConfig {
    * Disabled by default. Pass `true` or `{ enabled: true, maxLength }` to buffer.
    */
   pendingRtp: NonNullable<RTCRtpSenderOptions["pendingRtp"]>;
+  /**
+   * Bounds of each new sender's NACK retransmission history (werift
+   * extension, {@link RetransmissionHistoryOptions}). Default `{}`: the last
+   * 128 media packets, no age limit. For SFU / high-bitrate relays, e.g.
+   * `{ durationMs: 2000, maxPackets: 4096, maxBytes: 8 * 1024 * 1024 }`.
+   * `setConfiguration()` may change it; the new value applies to senders
+   * created afterwards.
+   * @see tests/media/retransmissionHistory.test.ts
+   */
+  retransmissionHistory: NonNullable<
+    RTCRtpSenderOptions["retransmissionHistory"]
+  >;
   /**
    * How local SDP marks inactive / stopped m-lines (see {@link CompatibilityOptionValues}).
    * Cannot be changed after construction.
@@ -301,6 +563,19 @@ export interface PeerConfig {
    */
   keyFrameRequestRouting: KeyFrameRequestRouting;
   /**
+   * How strictly the DTLS 1.2 handshake validates the peer's messages (see
+   * {@link CompatibilityOptionValues}). Cannot be changed after construction.
+   * - `"lenient"` (default): a malformed `supported_versions` is ignored and
+   *   DTLS 1.2 negotiated, duplicate extensions are accepted and `use_srtp`
+   *   is read without length checks, as before the strict checks.
+   * - `"standard"`: RFC-strict; these fail the handshake (a malformed
+   *   `supported_versions` with a `protocol_version` alert).
+   *
+   * A `supported_versions` without an overlapping version fails either way,
+   * and DTLS 1.3 always validates strictly.
+   */
+  dtlsHandshakeValidation: DtlsHandshakeValidation;
+  /**
    * Which m-lines of a BUNDLE group carry the local ICE candidates.
    * Cannot be changed after construction. See {@link BundleCandidates}.
    * - `"legacy"` (default): every m-line repeats its transport's candidates and
@@ -311,7 +586,9 @@ export interface PeerConfig {
   bundleCandidates: BundleCandidates;
   /**
    * Sets every compatibility option (`certificateScope`, `mLineReuse`,
-   * `transceiverPairing`, `keyFrameRequestRouting`, see
+   * `transceiverPairing`, `keyFrameRequestRouting`,
+   * `dtlsHandshakeValidation`, `dataChannelBinaryType`,
+   * `iceGatheringCompletion`, see
    * {@link CompatibilityOptionValues}) to the specification / browser behavior
    * at once. Cannot be changed after construction.
    * - `undefined` (default): each option keeps its own default.
@@ -321,22 +598,31 @@ export interface PeerConfig {
    * An option given explicitly always takes precedence over `compatibility`:
    * a value given in the same configuration (an old name included) is kept,
    * and `setConfiguration()` treats the options as if `compatibility` were
-   * not set (`keyFrameRequestRouting` may change, the others cannot). An
+   * not set (`keyFrameRequestRouting`, `dataChannelBinaryType` and
+   * `iceGatheringCompletion` may change, the others cannot). An
    * option given as `undefined` counts as not given.
    *
    * ```ts
    * new RTCPeerConnection({ compatibility: "standard" });
-   * // certificateScope, mLineReuse, transceiverPairing and
-   * // keyFrameRequestRouting are all "standard"
+   * // certificateScope, mLineReuse, transceiverPairing,
+   * // keyFrameRequestRouting, dtlsHandshakeValidation,
+   * // dataChannelBinaryType and iceGatheringCompletion are all "standard"
    * new RTCPeerConnection({ compatibility: "standard", certificateScope: "process" });
-   * // certificateScope is "process", the other three are "standard"
+   * // certificateScope is "process", the others are "standard"
    * ```
    *
    * It does not change `iceServers` / `iceUseDefaultStunServer`, which are not
    * compatibility options.
+   * @see tests/datachannel/binaryType.test.ts "compatibility: standard makes data channels deliver ArrayBuffer unless dataChannelBinaryType is given"
    */
   compatibility: CompatibilityPreset | undefined;
 }
+
+/** See {@link PeerConfig.iceGatheringCompletion}. */
+export type IceGatheringCompletion =
+  CompatibilityOptionValue<"iceGatheringCompletion">;
+export const IceGatheringCompletionModes: readonly IceGatheringCompletion[] =
+  CompatibilityOptionValues.iceGatheringCompletion;
 
 /** Which default DTLS certificate is used. See {@link PeerConfig.certificateScope}. */
 export type CertificateScope = CompatibilityOptionValue<"certificateScope">;
@@ -351,6 +637,39 @@ export const MLineReuseModes: readonly MLineReuse[] =
 export type TransceiverPairing = CompatibilityOptionValue<"transceiverPairing">;
 export const TransceiverPairingModes: readonly TransceiverPairing[] =
   CompatibilityOptionValues.transceiverPairing;
+
+/** How strictly the DTLS 1.2 handshake validates the peer. See {@link PeerConfig.dtlsHandshakeValidation}. */
+export type DtlsHandshakeValidation =
+  CompatibilityOptionValue<"dtlsHandshakeValidation">;
+export const DtlsHandshakeValidationModes: readonly DtlsHandshakeValidation[] =
+  CompatibilityOptionValues.dtlsHandshakeValidation;
+
+/** The initial `binaryType` of new data channels. See {@link PeerConfig.dataChannelBinaryType}. */
+export type DataChannelBinaryTypeOption =
+  CompatibilityOptionValue<"dataChannelBinaryType">;
+export const DataChannelBinaryTypeModes: readonly DataChannelBinaryTypeOption[] =
+  CompatibilityOptionValues.dataChannelBinaryType;
+
+/**
+ * @internal
+ * The `binaryType` a {@link PeerConfig.dataChannelBinaryType} gives a new
+ * channel: `"standard"` is the W3C default `"arraybuffer"`.
+ */
+export function resolveDataChannelBinaryType(
+  option: DataChannelBinaryTypeOption,
+): RTCDataChannelBinaryType {
+  return option === "standard" ? "arraybuffer" : option;
+}
+
+/** The compatibility options `setConfiguration()` may change. */
+const CHANGEABLE_COMPATIBILITY_OPTIONS: readonly CompatibilityOption[] = [
+  // the router uses the new value from the next request
+  "keyFrameRequestRouting",
+  // channels created afterwards take the new value
+  "dataChannelBinaryType",
+  // テスト: tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+  "iceGatheringCompletion",
+];
 
 /** The values of {@link PeerConfig.compatibility}. */
 export type CompatibilityPreset = "standard";
@@ -405,33 +724,111 @@ export const findCodecByMimeType = (
     ? target
     : undefined;
 
-function assignDynamicPayloadTypes(config: PeerConfig) {
-  for (const [i, codecParams] of enumerate([
-    ...(config.codecs.audio || []),
-    ...(config.codecs.video || []),
-  ])) {
-    if (codecParams.payloadType != undefined) {
-      continue;
-    }
+// Test: tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "96 + i が 127 を超える codec は 96〜127 の空き、次に 35〜63 の空きを順に使う"
+const DYNAMIC_PAYLOAD_TYPE_RANGES = [
+  [96, 127],
+  [35, 63],
+] as const;
 
-    codecParams.payloadType = 96 + i;
-    switch (codecParams.name.toLowerCase()) {
-      case "rtx":
-        {
-          codecParams.parameters = `apt=${codecParams.payloadType - 1}`;
-        }
-        break;
-      case "red":
-        {
-          if (codecParams.contentType === "audio") {
-            const redundant = codecParams.payloadType + 1;
-            codecParams.parameters = `${redundant}/${redundant}`;
-            codecParams.payloadType = 63;
+function sameRtpmap(a: RTCRtpCodecParameters, b: RTCRtpCodecParameters) {
+  return (
+    normalizeCodecMimeType(a.mimeType) === normalizeCodecMimeType(b.mimeType) &&
+    a.clockRate === b.clockRate &&
+    (a.channels ?? 1) === (b.channels ?? 1) &&
+    (a.parameters ?? "") === (b.parameters ?? "")
+  );
+}
+
+/**
+ * Give every configured codec without a payload type one that werift's own
+ * SDP parser accepts.
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec が 33 個以上でも offer / answer が通り、PT は 0〜127 で重複しない"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "audio RED が 2 つあっても PT が重複せず、それぞれ直後の codec を冗長化先にする"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT と重なる自動割り当ては空いている PT に移る"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "PT を明示しない codec は 61 個まで構成でき、62 個目で RangeError になる"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "明示した PT が 0〜63 / 96〜127 の整数でなければ RangeError、同じ kind の別 codec と重なれば TypeError"
+ * @see tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts "同じ kind で同じ codec に同じ PT を明示しても構成できる"
+ */
+function assignDynamicPayloadTypes(config: PeerConfig) {
+  const audio = config.codecs.audio || [];
+  const video = config.codecs.video || [];
+  const all = [...audio, ...video];
+  const isAudio = (index: number) => index < audio.length;
+
+  const usedByKind = [
+    new Map<number, RTCRtpCodecParameters>(),
+    new Map<number, RTCRtpCodecParameters>(),
+  ];
+  const assigned = new Set<number>();
+  const configured = new Set<RTCRtpCodecParameters>();
+  all.forEach((codec, index) => {
+    if (codec.payloadType == undefined) return;
+    const payloadType = codec.payloadType;
+    if (
+      !Number.isInteger(payloadType) ||
+      payloadType < 0 ||
+      payloadType > 127 ||
+      (payloadType >= 64 && payloadType <= 95)
+    ) {
+      throw new RangeError(
+        `codec ${codec.mimeType} payloadType ${payloadType} must be an integer in 0-63 or 96-127 (64-95 collide with RTCP under rtcp-mux, RFC 5761)`,
+      );
+    }
+    const used = usedByKind[isAudio(index) ? 0 : 1];
+    const owner = used.get(payloadType);
+    if (owner && !sameRtpmap(owner, codec)) {
+      throw createWebRtcTypeError(
+        `payloadType ${payloadType} is configured for both ${owner.mimeType} and ${codec.mimeType}`,
+      );
+    }
+    used.set(payloadType, codec);
+    configured.add(codec);
+  });
+
+  const isFree = (payloadType: number, index: number) =>
+    payloadType >= 0 &&
+    payloadType <= 127 &&
+    !assigned.has(payloadType) &&
+    !usedByKind[isAudio(index) ? 0 : 1].has(payloadType);
+  const take = (preferred: number, index: number) => {
+    let payloadType: number | undefined;
+    if (isFree(preferred, index)) {
+      payloadType = preferred;
+    } else {
+      search: for (const [from, to] of DYNAMIC_PAYLOAD_TYPE_RANGES) {
+        for (let candidate = from; candidate <= to; candidate++) {
+          if (isFree(candidate, index)) {
+            payloadType = candidate;
+            break search;
           }
         }
-        break;
+      }
     }
-  }
+    if (payloadType == undefined) {
+      throw new RangeError(
+        `No free RTP payload type for codec ${all[index].mimeType}: at most ${DYNAMIC_PAYLOAD_TYPE_RANGES.reduce((sum, [from, to]) => sum + to - from + 1, 0)} codecs can be configured without a payloadType`,
+      );
+    }
+    assigned.add(payloadType);
+    return payloadType;
+  };
+  const isAudioRed = (codec: RTCRtpCodecParameters) =>
+    codec.name.toLowerCase() === "red" && codec.contentType === "audio";
+
+  all.forEach((codec, index) => {
+    if (configured.has(codec)) return;
+    codec.payloadType = take(isAudioRed(codec) ? 63 : 96 + index, index);
+  });
+  all.forEach((codec, index) => {
+    if (configured.has(codec)) return;
+    if (codec.name.toLowerCase() === "rtx") {
+      const primary = all[index - 1]?.payloadType ?? 96 + index - 1;
+      codec.parameters = `apt=${primary}`;
+    } else if (isAudioRed(codec)) {
+      const redundant = all[index + 1]?.payloadType ?? 96 + index + 1;
+      codec.parameters = `${redundant}/${redundant}`;
+    }
+  });
 }
 
 export type RTCIceServer = {
@@ -489,7 +886,15 @@ export type RTCPeerConnectionConfig = Partial<
       | DeprecatedKeyFrameRequestRouting;
   };
 
-export function generateDefaultPeerConfig(): PeerConfig {
+export function peerConfigHasDtls13(config: PeerConfig): boolean {
+  const versions = config.dtls.protocolVersions;
+  if (!versions || versions.length === 0) {
+    return false;
+  }
+  return versions.some((version) => version === "1.3");
+}
+
+export function generateDefaultPeerConfig(): Required<PeerConfig> {
   return {
     codecs: defaultCodecs(),
     headerExtensions: {
@@ -509,6 +914,7 @@ export function generateDefaultPeerConfig(): PeerConfig {
     iceTcpPassive: true,
     iceStunGatherTimeout: undefined,
     iceTurnConnectTimeout: undefined,
+    iceGatheringCompletion: "blocking",
     iceIncomingCheckTimeout: undefined,
     iceNominationDelayMs: undefined,
     iceNomination: undefined,
@@ -524,22 +930,32 @@ export function generateDefaultPeerConfig(): PeerConfig {
     icePasswordPrefix: undefined,
     iceUseLinkLocalAddress: undefined,
     dtls: {},
+    sped: false,
+    warp: {
+      allowEarlyServerData: false,
+      earlyMediaPolicy: "drop",
+      sendBeforeNomination: false,
+    },
     bundlePolicy: "max-compat",
     rtcpMuxPolicy: "require",
     iceCandidatePoolSize: 0,
     certificates: [],
-    certificateScope: "process",
+    certificateScope: "standard",
     debug: {},
     midSuffix: false,
     forceTurnTCP: false,
     maxMessageSize: DEFAULT_MAX_MESSAGE_SIZE,
+    dataChannelBinaryType: "nodebuffer",
     filterProbePaddingOnReceiveRtp: false,
+    deliverUnknownPayloadRtp: false,
     bandwidthEstimator: "lightweight",
     sctp: { mtu: DEFAULT_SCTP_MTU },
     pendingRtp: false,
+    retransmissionHistory: {},
     mLineReuse: "standard",
     transceiverPairing: "byKind",
     keyFrameRequestRouting: "fallback",
+    dtlsHandshakeValidation: "lenient",
     bundleCandidates: "legacy",
     compatibility: undefined,
   };
@@ -556,6 +972,14 @@ function normalizePeerConfiguration(
 
   if (input.sctp !== undefined) {
     normalizedConfig.sctp = { ...input.sctp } as PeerConfig["sctp"];
+  }
+
+  if ("retransmissionHistory" in input) {
+    // Own a copy: later mutation of the caller's object must not reach new senders.
+    normalizedConfig.retransmissionHistory =
+      input.retransmissionHistory == undefined
+        ? {}
+        : { ...input.retransmissionHistory };
   }
 
   if (input.bundlePolicy === "balanced") {
@@ -597,7 +1021,28 @@ function normalizePeerConfiguration(
     );
   }
 
+  if ("sped" in input) {
+    normalizedConfig.sped = input.sped === true;
+  }
+
+  if ("warp" in input) {
+    if (
+      input.warp?.earlyMediaPolicy !== undefined &&
+      input.warp.earlyMediaPolicy !== "drop" &&
+      input.warp.earlyMediaPolicy !== "buffer"
+    ) {
+      throw createWebRtcTypeError(
+        'warp.earlyMediaPolicy must be "drop" or "buffer"',
+      );
+    }
+    normalizedConfig.warp = input.warp ? { ...input.warp } : {};
+  }
+
   return normalizedConfig;
+}
+
+function dtlsProtocolVersionsKey(versions: readonly DtlsVersion[] | undefined) {
+  return (versions ?? []).join(",");
 }
 
 function coerceUnsignedShort(value: unknown, name: string) {
@@ -645,7 +1090,17 @@ export function clonePeerConfiguration(config: PeerConfig) {
     iceAdditionalHostAddresses: config.iceAdditionalHostAddresses
       ? [...config.iceAdditionalHostAddresses]
       : undefined,
-    dtls: { ...config.dtls },
+    dtls: {
+      ...config.dtls,
+      protocolVersions: config.dtls.protocolVersions
+        ? [...config.dtls.protocolVersions]
+        : undefined,
+      helloRetryRequest: config.dtls.helloRetryRequest,
+      cipherSuites: config.dtls.cipherSuites
+        ? [...config.dtls.cipherSuites]
+        : undefined,
+    },
+    warp: config.warp ? { ...config.warp } : undefined,
     certificates: [...config.certificates],
     debug: { ...config.debug },
     sctp: { ...config.sctp },
@@ -653,6 +1108,7 @@ export function clonePeerConfiguration(config: PeerConfig) {
       typeof config.pendingRtp === "object" && config.pendingRtp != undefined
         ? { ...config.pendingRtp }
         : config.pendingRtp,
+    retransmissionHistory: { ...config.retransmissionHistory },
   };
 }
 
@@ -674,13 +1130,18 @@ export function mergePeerConfiguration(
     isReconfiguration,
     hasLocalDescription,
     hasSctpTransport,
+    dtlsTransportCreated,
   }: {
     isReconfiguration: boolean;
     hasLocalDescription: boolean;
     hasSctpTransport: boolean;
+    dtlsTransportCreated: boolean;
   },
 ) {
   const normalizedConfig = normalizePeerConfiguration(input);
+  if (normalizedConfig.warp !== undefined) {
+    normalizedConfig.warp = { ...config.warp, ...normalizedConfig.warp };
+  }
 
   if (
     normalizedConfig.rtcpMuxPolicy &&
@@ -742,10 +1203,9 @@ export function mergePeerConfiguration(
         `${option} must be one of ${values.join(", ")}`,
       );
     }
-    // keyFrameRequestRouting は接続中に切り替えられる (router が次の要求から使う)
     if (
       isReconfiguration &&
-      option !== "keyFrameRequestRouting" &&
+      !CHANGEABLE_COMPATIBILITY_OPTIONS.includes(option) &&
       value !== config[option]
     ) {
       throw createWebRtcDomException(
@@ -824,6 +1284,206 @@ export function mergePeerConfiguration(
 
   if ((normalizedConfig.iceCandidatePoolSize ?? 0) > 0) {
     throw new Error("iceCandidatePoolSize > 0 is not supported");
+  }
+
+  // deepMerge skips undefined source values. Nested dtls must use the same
+  // contract so `{ protocolVersions: undefined }` cannot drop DTLS 1.3.
+  const nextDtls = { ...config.dtls };
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
+  const requestedDtls = normalizedConfig.dtls as
+    | Record<string, unknown>
+    | undefined;
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "a dtls value that is not an object (%s) throws a configuration TypeError"
+  // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "dtls: null counts as omitted"
+  if (
+    requestedDtls !== undefined &&
+    requestedDtls !== null &&
+    (typeof requestedDtls !== "object" || Array.isArray(requestedDtls))
+  ) {
+    throw createWebRtcTypeError("dtls must be an object");
+  }
+  if (requestedDtls) {
+    if (
+      "maxEarlyAppDataRecords" in requestedDtls &&
+      requestedDtls.maxEarlyAppDataRecords !== undefined
+    ) {
+      resolveMaxEarlyAppDataRecords(
+        requestedDtls.maxEarlyAppDataRecords as number,
+      );
+    }
+    if (
+      "maxEarlyAppDataBytes" in requestedDtls &&
+      requestedDtls.maxEarlyAppDataBytes !== undefined
+    ) {
+      resolveMaxEarlyAppDataBytes(requestedDtls.maxEarlyAppDataBytes as number);
+    }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "an invalid keyExchange (%s) throws a configuration TypeError"
+    if (
+      requestedDtls.keyExchange !== undefined &&
+      !DtlsKeyExchangeModes.includes(
+        requestedDtls.keyExchange as DtlsKeyExchange,
+      )
+    ) {
+      throw createWebRtcTypeError(
+        `dtls.keyExchange must be one of ${DtlsKeyExchangeModes.join(", ")}`,
+      );
+    }
+    // Test: tests/integrate/dtlsCipherSuites.test.ts "an invalid cipherSuites (%j) throws a configuration TypeError"
+    if (requestedDtls.cipherSuites !== undefined) {
+      try {
+        assertDtls12CipherSuitesOption(
+          requestedDtls.cipherSuites as readonly number[],
+        );
+      } catch (error) {
+        throw createWebRtcTypeError(`dtls.${(error as Error).message}`);
+      }
+    }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "an invalid hybridKeyShares (%s) throws a configuration TypeError"
+    if (
+      requestedDtls.hybridKeyShares !== undefined &&
+      !DtlsHybridKeySharesModes.includes(
+        requestedDtls.hybridKeyShares as DtlsHybridKeyShares,
+      )
+    ) {
+      throw createWebRtcTypeError(
+        `dtls.hybridKeyShares must be one of ${DtlsHybridKeySharesModes.join(", ")}`,
+      );
+    }
+  }
+  if (normalizedConfig.dtls !== undefined) {
+    deepMerge(nextDtls, normalizedConfig.dtls);
+    normalizedConfig.dtls = nextDtls;
+  }
+  const nextWarp = { ...config.warp, ...normalizedConfig.warp };
+  const nextSped = normalizedConfig.sped ?? config.sped;
+  const nextHasDtls13 = (nextDtls.protocolVersions ?? []).some(
+    (version) => String(version) === "1.3",
+  );
+  if (nextSped === true && !nextHasDtls13) {
+    throw new Error(
+      "PeerConfig.sped requires DTLS 1.3 in dtls.protocolVersions",
+    );
+  }
+  if (nextSped === true && nextDtls.helloRetryRequest) {
+    throw new Error(
+      "PeerConfig.sped cannot be combined with dtls.helloRetryRequest",
+    );
+  }
+  if (
+    nextWarp.allowEarlyServerData === true &&
+    (nextSped !== true || !nextHasDtls13)
+  ) {
+    throw new Error(
+      "warp.allowEarlyServerData requires PeerConfig.sped and DTLS 1.3",
+    );
+  }
+  if (nextWarp.sendBeforeNomination === true && nextSped !== true) {
+    throw new Error("warp.sendBeforeNomination requires PeerConfig.sped");
+  }
+  // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares other than auto without keyExchange hybrid-preferred throws from the constructor and setConfiguration (%s)"
+  if (
+    (nextDtls.hybridKeyShares ?? "auto") !== "auto" &&
+    nextDtls.keyExchange !== "hybrid-preferred"
+  ) {
+    throw new Error(
+      `dtls.hybridKeyShares "${nextDtls.hybridKeyShares}" requires dtls.keyExchange "hybrid-preferred"`,
+    );
+  }
+  if (isHybridDtlsKeyExchange(nextDtls.keyExchange)) {
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "a hybrid keyExchange without DTLS 1.3 throws from the constructor and setConfiguration (%s, protocolVersions %j)"
+    if (!nextHasDtls13) {
+      throw new Error(
+        `dtls.keyExchange "${nextDtls.keyExchange}" requires DTLS 1.3 in dtls.protocolVersions`,
+      );
+    }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-required with DTLS 1.2 in protocolVersions throws from the constructor and setConfiguration (%j)"
+    if (
+      nextDtls.keyExchange === "hybrid-required" &&
+      (nextDtls.protocolVersions ?? []).some(
+        (version) => String(version) === "1.2",
+      )
+    ) {
+      throw new Error(
+        'dtls.keyExchange "hybrid-required" cannot be combined with DTLS 1.2 in dtls.protocolVersions: a DTLS 1.2 peer would connect with ECDHE; use [1.3] or "hybrid-preferred"',
+      );
+    }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "a hybrid keyExchange on a runtime without ML-KEM-768 throws instead of downgrading (%s)"
+    const supported =
+      nextDtls.isX25519MLKEM768Supported ?? isX25519MLKEM768Supported;
+    if (!supported()) {
+      throw new Error(
+        `dtls.keyExchange "${nextDtls.keyExchange}" requires ML-KEM-768 in node:crypto (Node.js 24.7+ with OpenSSL 3.5+)`,
+      );
+    }
+  }
+
+  if (nextDtls.maxEarlyAppDataRecords !== undefined) {
+    resolveMaxEarlyAppDataRecords(nextDtls.maxEarlyAppDataRecords);
+  }
+  if (nextDtls.maxEarlyAppDataBytes !== undefined) {
+    resolveMaxEarlyAppDataBytes(nextDtls.maxEarlyAppDataBytes);
+  }
+
+  if (dtlsTransportCreated) {
+    // Test: tests/integrate/dtlsEarlyAppDataLimits.test.ts "after a DTLS transport is created, passing the default values to a connection that omitted them is not a change"
+    if (
+      resolveMaxEarlyAppDataRecords(nextDtls.maxEarlyAppDataRecords) !==
+        resolveMaxEarlyAppDataRecords(config.dtls.maxEarlyAppDataRecords) ||
+      resolveMaxEarlyAppDataBytes(nextDtls.maxEarlyAppDataBytes) !==
+        resolveMaxEarlyAppDataBytes(config.dtls.maxEarlyAppDataBytes)
+    ) {
+      throw new Error(
+        "dtls.maxEarlyAppDataRecords / maxEarlyAppDataBytes cannot be changed after a DTLS transport is created",
+      );
+    }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "keyExchange cannot be changed after a DTLS transport is created"
+    if (
+      (nextDtls.keyExchange ?? "classic") !==
+      (config.dtls.keyExchange ?? "classic")
+    ) {
+      throw new Error(
+        "dtls.keyExchange cannot be changed after a DTLS transport is created",
+      );
+    }
+    // Test: tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares cannot be changed after a DTLS transport is created"
+    if (
+      (nextDtls.hybridKeyShares ?? "auto") !==
+      (config.dtls.hybridKeyShares ?? "auto")
+    ) {
+      throw new Error(
+        "dtls.hybridKeyShares cannot be changed after a DTLS transport is created",
+      );
+    }
+    // Test: tests/integrate/dtlsCipherSuites.test.ts "cipherSuites cannot be changed after a DTLS transport is created"
+    if (
+      String(nextDtls.cipherSuites ?? "default") !==
+      String(config.dtls.cipherSuites ?? "default")
+    ) {
+      throw new Error(
+        "dtls.cipherSuites cannot be changed after a DTLS transport is created",
+      );
+    }
+    if ("sped" in normalizedConfig && normalizedConfig.sped !== config.sped) {
+      throw new Error(
+        "sped cannot be changed after a DTLS transport is created",
+      );
+    }
+    if (
+      dtlsProtocolVersionsKey(nextDtls.protocolVersions) !==
+      dtlsProtocolVersionsKey(config.dtls.protocolVersions)
+    ) {
+      throw new Error(
+        "dtls.protocolVersions cannot be changed after a DTLS transport is created",
+      );
+    }
+    if (
+      Boolean(nextDtls.helloRetryRequest) !==
+      Boolean(config.dtls.helloRetryRequest)
+    ) {
+      throw new Error(
+        "dtls.helloRetryRequest cannot be changed after a DTLS transport is created",
+      );
+    }
   }
 
   if (normalizedConfig.sctp !== undefined) {

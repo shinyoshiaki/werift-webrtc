@@ -1,0 +1,3 @@
+When an RTP packet arrives with a payload type that is not in the negotiated codec map, handleRTP drops it. The receiver can already be resolved to a track in that case, and for consumers that forward raw RTP the payload type may be absent from the SDP or change mid-stream, so dropping the packet loses media that the track can still use.
+
+Deliver the packet to the resolved track's onReceiveRtp before returning, using a clone so the normal statistics/TWCC path keeps the original packet.

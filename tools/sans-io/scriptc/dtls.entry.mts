@@ -1,6 +1,10 @@
 // scriptc --lib facade for the Sans-I/O modules of packages/dtls.
 // Wraps class / Buffer based APIs in number and bytes functions for the C ABI.
 
+import {
+  hasTlsDowngradeSentinel,
+  wireToDtlsVersion,
+} from "../../../packages/dtls/src/version.ts";
 import { CipherSuite } from "../../../packages/dtls/src/cipher/const.ts";
 import { createECDHEECDSAKeyExchange } from "../../../packages/dtls/src/cipher/key-exchange.ts";
 import { SessionType } from "../../../packages/dtls/src/cipher/suites/abstract.ts";
@@ -165,13 +169,18 @@ export function crc32Of(data: Uint8Array): number {
 }
 
 export function serverHelloDoneRoundTrip(data: Uint8Array): Uint8Array {
-  return ServerHelloDone.deSerialize(Buffer.from(data)).toFragment().serialize();
+  return ServerHelloDone.deSerialize(Buffer.from(data))
+    .toFragment()
+    .serialize();
 }
 
 /** NullCipher encrypts then decrypts (both passthrough). */
 export function nullCipherRoundTrip(data: Uint8Array): Uint8Array {
   const cipher = new NullCipher();
-  return cipher.decrypt(undefined, cipher.encrypt(undefined, Buffer.from(data)));
+  return cipher.decrypt(
+    undefined,
+    cipher.encrypt(undefined, Buffer.from(data)),
+  );
 }
 
 /** deSerialize -> serialize of a hello extension (type + length + data). */
@@ -198,4 +207,14 @@ export function useSrtpExtension(profile: number, mki: Uint8Array): Uint8Array {
 
 export function ellipticCurvesExtension(curve: number): Uint8Array {
   return new EllipticCurves({ data: [curve] }).extension.data;
+}
+
+/** True when a ServerHello.random ends with a TLS 1.3 downgrade sentinel. */
+export function downgradeSentinelPresent(random: Uint8Array): boolean {
+  return hasTlsDowngradeSentinel(Buffer.from(random));
+}
+
+/** DTLS version name of a wire version ("" when unknown). */
+export function dtlsVersionName(wire: number): string {
+  return wireToDtlsVersion(wire) ?? "";
 }

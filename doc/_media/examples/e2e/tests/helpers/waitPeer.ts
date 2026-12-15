@@ -9,7 +9,7 @@ import type { SpawnedProcess } from "./spawnExample.js";
 
 const POLL_MS = 200;
 
-async function waitUntil(
+export async function waitUntil(
   predicate: () => Promise<boolean> | boolean,
   timeoutMs: number,
   message: string | (() => string),

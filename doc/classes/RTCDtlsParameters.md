@@ -20,7 +20,7 @@
 
 ##### role
 
-`"auto"` \| `"server"` \| `"client"`
+`"client"` \| `"server"` \| `"auto"`
 
 #### Returns
 
@@ -36,4 +36,4 @@
 
 ### role
 
-> **role**: `"auto"` \| `"server"` \| `"client"`
+> **role**: `"client"` \| `"server"` \| `"auto"`

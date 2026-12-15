@@ -7,6 +7,7 @@ import {
   FMTP_INT_PARAMETERS,
   SSRC_INFO_ATTRS,
 } from "./const";
+import { createWebRtcDomException, createWebRtcTypeError } from "./errors";
 import { divide } from "./helper";
 import { Candidate } from "./imports/ice";
 import {
@@ -29,6 +30,7 @@ import {
 } from "./transport/ice";
 import { RTCSctpCapabilities } from "./transport/sctp";
 import type { Kind } from "./types/domain";
+import { toDOMString, toEnum } from "./webidl";
 
 /**
  * Tokens of an `a=ice-options` value (RFC 8839 §5.6: space-separated
@@ -47,6 +49,52 @@ export function descriptionIceOptions(description: SessionDescription) {
     description.iceOptions,
     ...description.media.map((media) => media.iceOptions),
   ].flatMap(parseIceOptions);
+}
+
+/**
+ * Bounds {@link SessionDescription.parse} enforces on every description it
+ * reads, local or remote; a description outside them makes `parse()` throw an
+ * `OperationError` `DOMException` naming the limit (security audit 2026-12,
+ * SEC-05). Codec rules follow RFC 8866 / RFC 3550 / RFC 5761 and libwebrtc's
+ * SDP parser; the numeric limits below are werift's own (neither bounds them).
+ * The number of m-lines is not bounded here (SEC-06).
+ * @see tests/security/acceptance.test.ts "6章: 攻撃 offer を reject した同じ RTCPeerConnection で、そのあと offer / answer して DataChannel で通信できる"
+ * @see tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "規則に反する行を足した local offer の setLocalDescription は reject し、状態は変わらない"
+ * @see tests/sdp.test.ts "監査の PoC (同じ rtpmap 12,000 行 × rtcp-fb:* 12,000 行) を短時間・小さいヒープで上限内に正規化する"
+ */
+export const SDP_PARSE_LIMITS = {
+  /**
+   * UTF-8 bytes of the whole SDP, checked before parsing.
+   * @see tests/sdp.test.ts "バイト数の上限を超える SDP を解析前に拒否し、上限ちょうどは受け付ける"
+   */
+  maxSdpBytes: 4 * 1024 * 1024,
+  /**
+   * Distinct `a=rtcp-fb` entries of the whole description.
+   * @see tests/sdp.test.ts "rtcp-fb:* を繰り返した m-line を並べても description 全体の feedback 数の上限で例外になる"
+   */
+  maxRtcpFeedbackPerDescription: 262144,
+  /**
+   * `a=fingerprint` lines at the session level, and in each m-line. RFC 8122
+   * §5.1 allows several; libwebrtc keeps one.
+   * @see tests/sdp.test.ts "a=fingerprint は session と m-line それぞれ上限まで受け付け、超えると拒否する"
+   * @see tests/sdp.test.ts "session の fingerprint × m-line の増幅形 (8000 × 8000) を小さいヒープで拒否する"
+   */
+  maxFingerprints: 16,
+} as const;
+
+// Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "静的 audio PT の例外は audio の 0〜18 だけで、audio の 19 と video の 0 の rtpmap のない a=fmtp は拒否する"
+const MAX_STATIC_AUDIO_PAYLOAD_TYPE = 18;
+
+function sdpLimitError(message: string) {
+  return createWebRtcDomException("OperationError", message);
+}
+
+function checkFingerprintCount(count: number) {
+  if (count >= SDP_PARSE_LIMITS.maxFingerprints) {
+    throw sdpLimitError(
+      `SDP exceeds SDP_PARSE_LIMITS.maxFingerprints (${SDP_PARSE_LIMITS.maxFingerprints} a=fingerprint lines at the session level or in one m-line)`,
+    );
+  }
 }
 
 export class SessionDescription {
@@ -68,8 +116,18 @@ export class SessionDescription {
   dtlsFingerprints: RTCDtlsFingerprint[] = [];
   private cachedJson?: RTCSessionDescription;
 
+  /** Throws an `OperationError` `DOMException` outside {@link SDP_PARSE_LIMITS}. */
   static parse(sdp: string) {
+    if (
+      sdp.length > SDP_PARSE_LIMITS.maxSdpBytes ||
+      Buffer.byteLength(sdp, "utf8") > SDP_PARSE_LIMITS.maxSdpBytes
+    ) {
+      throw sdpLimitError(
+        `SDP exceeds SDP_PARSE_LIMITS.maxSdpBytes (${SDP_PARSE_LIMITS.maxSdpBytes} bytes)`,
+      );
+    }
     const [sessionLines, mediaGroups] = groupLines(sdp);
+    let feedbackCount = 0;
 
     const session = new SessionDescription();
     sessionLines.forEach((line) => {
@@ -89,6 +147,7 @@ export class SessionDescription {
           case "fingerprint":
             {
               const [algorithm, fingerprint] = value?.split(" ") || [];
+              checkFingerprintCount(session.dtlsFingerprints.length);
               session.dtlsFingerprints.push(
                 new RTCDtlsFingerprint(algorithm, fingerprint),
               );
@@ -133,10 +192,19 @@ export class SessionDescription {
 
       const kind = m[1] as Kind;
       const fmt = m[4].split(" ");
+      const isRtpMedia = ["audio", "video"].includes(kind);
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "RTP の m 行の fmt リストに PT %s があれば拒否する"
+      if (isRtpMedia && m[3].includes("RTP/")) {
+        for (const format of fmt) {
+          if (parseRtpPayloadType(format) === undefined) {
+            throw sdpLimitError(
+              `Invalid m=${kind} format ${JSON.stringify(format.slice(0, 16))} (must be an integer in 0-127)`,
+            );
+          }
+        }
+      }
       // todo fix
-      const fmtInt = ["audio", "video"].includes(kind)
-        ? fmt.map((v) => Number(v))
-        : undefined;
+      const fmtInt = isRtpMedia ? fmt.map((v) => Number(v)) : undefined;
 
       const currentMedia = new MediaDescription(
         kind,
@@ -157,6 +225,10 @@ export class SessionDescription {
 
       currentMedia.iceOptions = session.iceOptions;
       session.media.push(currentMedia);
+
+      let mediaFingerprintCount = 0;
+      const ssrcById = new Map<number, SsrcDescription>();
+      const codecByPayloadType = new Map<number, RTCRtpCodecParameters>();
 
       mediaLines.slice(1).forEach((line) => {
         if (line.startsWith("c=")) {
@@ -194,6 +266,7 @@ export class SessionDescription {
               {
                 if (!value) throw new Error();
                 const [algorithm, fingerprint] = value.split(" ");
+                checkFingerprintCount(mediaFingerprintCount++);
                 currentMedia.dtlsParams?.fingerprints.push(
                   new RTCDtlsFingerprint(algorithm, fingerprint),
                 );
@@ -244,18 +317,48 @@ export class SessionDescription {
               break;
             case "rtpmap":
               {
-                const [formatId, formatDesc] = divide(value, " ");
-                const [type, clock, channel] = formatDesc.split("/");
+                const [formatId, formatDesc] = divide(value ?? "", " ");
+                const payloadType = parseRtpPayloadType(formatId);
+                if (payloadType === undefined) {
+                  throw sdpLimitError(
+                    `Invalid a=rtpmap payload type ${JSON.stringify(formatId?.slice(0, 16))} (must be an integer in 0-127)`,
+                  );
+                }
+                // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "m 行の fmt リストにない PT の rtpmap は無視する (libwebrtc と同じ)"
+                if (fmtInt && !fmtInt.includes(payloadType)) break;
+                const [type, clock, channel] = (formatDesc ?? "").split("/");
                 let channels: number | undefined;
                 if (currentMedia.kind === "audio") {
                   channels = channel ? Number.parseInt(channel) : 1;
                 }
+                const clockRate = Number.parseInt(clock);
+                const mimeType = currentMedia.kind + "/" + type;
+                const previous = codecByPayloadType.get(payloadType);
+                if (previous) {
+                  // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "同じ PT の rtpmap の重複は、encoding name が大文字小文字だけ違うなら後の行で更新する"
+                  // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "video で同じ PT の rtpmap の clock rate が違えば拒否する"
+                  if (
+                    previous.mimeType.toLowerCase() !==
+                      mimeType.toLowerCase() ||
+                    (currentMedia.kind === "video" &&
+                      previous.clockRate !== clockRate)
+                  ) {
+                    throw sdpLimitError(
+                      `Duplicate a=rtpmap for payload type ${payloadType} with a conflicting encoding name or clock rate`,
+                    );
+                  }
+                  previous.mimeType = mimeType;
+                  previous.clockRate = clockRate;
+                  previous.channels = channels;
+                  break;
+                }
                 const codec = new RTCRtpCodecParameters({
-                  mimeType: currentMedia.kind + "/" + type,
+                  mimeType,
                   channels,
-                  clockRate: Number.parseInt(clock),
-                  payloadType: Number.parseInt(formatId),
+                  clockRate,
+                  payloadType,
                 });
+                codecByPayloadType.set(payloadType, codec);
                 currentMedia.rtp.codecs.push(codec);
               }
               break;
@@ -276,9 +379,10 @@ export class SessionDescription {
                 const [ssrcStr, ssrcDesc] = divide(value, " ");
                 const ssrc = Number.parseInt(ssrcStr);
                 const [ssrcAttr, ssrcValue] = divide(ssrcDesc, ":");
-                let ssrcInfo = currentMedia.ssrc.find((v) => v.ssrc === ssrc);
+                let ssrcInfo = ssrcById.get(ssrc);
                 if (!ssrcInfo) {
                   ssrcInfo = new SsrcDescription({ ssrc });
+                  ssrcById.set(ssrc, ssrcInfo);
                   currentMedia.ssrc.push(ssrcInfo);
                 }
                 if (SSRC_INFO_ATTRS.includes(ssrcAttr)) {
@@ -291,12 +395,17 @@ export class SessionDescription {
               break;
             case "rid":
               {
-                const [rid, direction] = divide(value, " ");
+                const [rid, rest] = divide(value, " ");
+                // (tests/sdp.test.ts "a=rid の方向と制約を分けて読み、書き戻すと元の行になる")
+                const [direction, ...restrictions] = (rest ?? "").split(" ");
 
                 currentMedia.simulcastParameters.push(
                   new RTCRtpSimulcastParameters({
                     rid,
                     direction: direction as any,
+                    ...(restrictions.length
+                      ? { restrictions: restrictions.join(" ") }
+                      : {}),
                   }),
                 );
               }
@@ -338,28 +447,97 @@ export class SessionDescription {
         currentMedia.dtlsParams = undefined;
       }
 
-      const findCodec = (pt: number) =>
-        currentMedia.rtp.codecs.find((v) => v.payloadType === pt);
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "a=rtcp-mux の m-line で PT %i の codec は RFC 5761 §4 に従い拒否する"
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "PT 64〜95 は a=rtcp-mux のない m-line と port 0 の m-line では受け付け、63 / 96 は rtcp-mux でも受け付ける"
+      if (currentMedia.rtcpMux && currentMedia.port !== 0) {
+        for (const codec of currentMedia.rtp.codecs) {
+          if (codec.payloadType >= 64 && codec.payloadType <= 95) {
+            throw sdpLimitError(
+              `Invalid payload type ${codec.payloadType} for ${codec.mimeType} on an m-line with a=rtcp-mux (64-95 collide with RTCP packet types, RFC 5761)`,
+            );
+          }
+        }
+      }
 
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "rtpmap のない PT や 0〜127 外の PT を指す %s は libwebrtc と同じく拒否する"
+      // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "fmt リストにある静的 audio PT (0〜18) は rtpmap がなくても a=fmtp / a=rtcp-fb を無視して受け付ける"
+      const codecForAttribute = (
+        attr: string,
+        formatId: string | undefined,
+      ) => {
+        const payloadType = parseRtpPayloadType(formatId);
+        if (payloadType === undefined) {
+          throw sdpLimitError(
+            `Invalid a=${attr} payload type ${JSON.stringify(formatId?.slice(0, 16))} (must be an integer in 0-127)`,
+          );
+        }
+        const codec = codecByPayloadType.get(payloadType);
+        if (codec) return codec;
+        if (
+          currentMedia.kind === "audio" &&
+          payloadType <= MAX_STATIC_AUDIO_PAYLOAD_TYPE &&
+          fmtInt?.includes(payloadType)
+        ) {
+          return undefined;
+        }
+        throw sdpLimitError(
+          `a=${attr} for payload type ${payloadType} without a=rtpmap`,
+        );
+      };
+
+      const feedbackKeys = new Set<string>();
+      const wildcardKeys = new Set<string>();
+      const addFeedback = (
+        codec: RTCRtpCodecParameters,
+        type: string,
+        parameter: string | undefined,
+      ) => {
+        // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "大文字小文字だけが違う rtcp-fb は同じ feedback として 1 個になり、後続の異なる feedback はすべて残る"
+        const key =
+          `${codec.payloadType} ${type} ${parameter ?? ""}`.toLowerCase();
+        if (feedbackKeys.has(key)) return;
+        if (feedbackCount >= SDP_PARSE_LIMITS.maxRtcpFeedbackPerDescription) {
+          throw sdpLimitError(
+            `SDP exceeds SDP_PARSE_LIMITS.maxRtcpFeedbackPerDescription (${SDP_PARSE_LIMITS.maxRtcpFeedbackPerDescription} a=rtcp-fb entries)`,
+          );
+        }
+        feedbackKeys.add(key);
+        feedbackCount++;
+        codec.rtcpFeedback.push(new RTCRtcpFeedback({ type, parameter }));
+      };
+
+      if (!isRtpMedia) return;
       mediaLines.slice(1).forEach((line) => {
         if (line.startsWith("a=")) {
           const [attr, value] = parseAttr(line);
           if (attr === "fmtp") {
-            const [formatId, formatDesc] = divide(value, " ");
-            const codec = findCodec(Number(formatId))!;
-            codec.parameters = formatDesc;
+            const [formatId, formatDesc] = divide(value ?? "", " ");
+            const codec = codecForAttribute(attr, formatId);
+            if (codec) codec.parameters = formatDesc;
           } else if (attr === "rtcp-fb") {
-            const [payloadType, feedbackType, feedbackParam] = value.split(" ");
-            currentMedia.rtp.codecs.forEach((codec) => {
-              if (["*", codec.payloadType!.toString()].includes(payloadType)) {
-                codec.rtcpFeedback.push(
-                  new RTCRtcpFeedback({
-                    type: feedbackType,
-                    parameter: feedbackParam,
-                  }),
-                );
+            // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "rtcp-fb の parameter は type より後ろの全部を保ち、書き戻すと元の行になる"
+            const [payloadType, feedbackType, ...rest] = (value ?? "").split(
+              " ",
+            );
+            if (!feedbackType) {
+              throw sdpLimitError(
+                `a=rtcp-fb without a feedback type: ${JSON.stringify(line.slice(0, 32))}`,
+              );
+            }
+            const feedbackParam = rest.length ? rest.join(" ") : undefined;
+            if (payloadType === "*") {
+              // Test: tests/sdp.test.ts "同じ rtcp-fb:* を 4 MiB 近く繰り返しても、128 codec の m-line を短時間で解析する"
+              const key =
+                `${feedbackType} ${feedbackParam ?? ""}`.toLowerCase();
+              if (wildcardKeys.has(key)) return;
+              wildcardKeys.add(key);
+              for (const codec of currentMedia.rtp.codecs) {
+                addFeedback(codec, feedbackType, feedbackParam);
               }
-            });
+            } else {
+              const codec = codecForAttribute(attr, payloadType);
+              if (codec) addFeedback(codec, feedbackType, feedbackParam);
+            }
           }
         }
       });
@@ -619,7 +797,11 @@ export class MediaDescription {
     // simulcast
     if (this.simulcastParameters.length) {
       this.simulcastParameters.forEach((param) => {
-        lines.push(`a=rid:${param.rid} ${param.direction}`);
+        lines.push(
+          `a=rid:${param.rid} ${param.direction}${
+            param.restrictions ? ` ${param.restrictions}` : ""
+          }`,
+        );
       });
       let line = `a=simulcast:`;
       const recv = this.simulcastParameters.filter(
@@ -754,6 +936,14 @@ export function candidateToSdp(c: IceCandidate) {
   return sdp;
 }
 
+// Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "PT %s の rtpmap を受け付けない"
+// Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "PT 0 と 127 の rtpmap は受け付ける"
+function parseRtpPayloadType(value: string | undefined): number | undefined {
+  if (value === undefined || !/^[0-9]{1,3}$/.test(value)) return undefined;
+  const payloadType = Number(value);
+  return payloadType <= 127 ? payloadType : undefined;
+}
+
 function groupLines(sdp: string): [string[], string[][]] {
   const session: string[] = [];
   const media: string[][] = [];
@@ -802,11 +992,103 @@ export function candidateFromSdp(sdp: string) {
   return candidate;
 }
 
+export interface RTCSessionDescriptionInit {
+  sdp?: string;
+  type?: RTCSdpType;
+}
+/** The W3C constructor input: `type` is required (checked at run time too). */
+export interface RTCSessionDescriptionConstructorInit
+  extends RTCSessionDescriptionInit {
+  type: RTCSdpType;
+}
+export type RTCSdpType = "answer" | "offer" | "pranswer" | "rollback";
+
+const RTCSdpTypes: readonly RTCSdpType[] = [
+  "answer",
+  "offer",
+  "pranswer",
+  "rollback",
+];
+
+/**
+ * WebIDL conversion of the `RTCSessionDescriptionInit` constructor argument
+ * (see {@link RTCSessionDescription}).
+ */
+function convertRTCSessionDescriptionInit(value: unknown): {
+  sdp: string;
+  type: RTCSdpType;
+} {
+  if (value !== undefined && value !== null) {
+    if (typeof value !== "object" && typeof value !== "function") {
+      throw createWebRtcTypeError(
+        "RTCSessionDescriptionInit must be a dictionary",
+      );
+    }
+  }
+  const dictionary = (value ?? {}) as Record<string, unknown>;
+  // Dictionary members are read once each in lexicographic order of their
+  // names, not in IDL declaration order (WebIDL "es-dictionary": "for each
+  // dictionary member ... in lexicographical order"), so `sdp` comes before
+  // the required `type`, also when `type` is missing. Pinned WPT
+  // FileAPI/blob/Blob-constructor.any.js checks the same rule ("options
+  // properties should be accessed in lexicographic order": `endings` before
+  // `type`, declared the other way round); Chromium reads
+  // RTCSessionDescriptionInit the same way.
+  // Test: tests/webidlConversion.test.ts "members are read once each in lexicographic order (sdp before type), not in IDL declaration order"
+  const givenSdp = dictionary.sdp;
+  const sdp =
+    givenSdp === undefined
+      ? ""
+      : toDOMString(givenSdp, "RTCSessionDescriptionInit.sdp");
+  const givenType = dictionary.type;
+  if (givenType === undefined) {
+    throw createWebRtcTypeError("RTCSessionDescriptionInit.type is required");
+  }
+  const type = toEnum(givenType, RTCSdpTypes, "RTCSessionDescriptionInit.type");
+  if (type === undefined) {
+    throw createWebRtcTypeError(
+      `RTCSessionDescriptionInit.type must be one of ${RTCSdpTypes.join(", ")}`,
+    );
+  }
+  return { sdp, type };
+}
+
+/**
+ * A session description (W3C `RTCSessionDescription`).
+ *
+ * - `new RTCSessionDescription({ type, sdp })`: the W3C constructor, with
+ *   the WebIDL dictionary conversion: `undefined` / `null` is an empty
+ *   dictionary and any other non-object is a `TypeError`; the members are
+ *   read once each in dictionary order (`sdp`, then `type`); `sdp` defaults
+ *   to `""` only when it is `undefined` and is otherwise converted with
+ *   `ToString` (`null` is `"null"`, a Symbol is a `TypeError`); `type` is
+ *   required and converted with `ToString` before it is matched (a missing
+ *   or unknown value is a `TypeError`). Extra arguments are ignored.
+ * - `new RTCSessionDescription(sdp, type)`: werift's original form, chosen
+ *   only when the first argument is a string; kept for backward
+ *   compatibility (not validated).
+ *
+ * `werift/polyfill` installs this same class as the global
+ * `RTCSessionDescription`, so `instanceof` holds from both sides.
+ */
 export class RTCSessionDescription {
   readonly sdp!: string;
-  readonly type!: "offer" | "answer" | "pranswer";
+  readonly type!: RTCSdpType;
 
-  constructor(sdp: string, type: "offer" | "answer" | "pranswer") {
+  constructor(init: RTCSessionDescriptionConstructorInit);
+  constructor(sdp: string, type: "offer" | "answer" | "pranswer");
+  constructor(
+    initOrSdp: RTCSessionDescriptionInit | string,
+    legacyType?: "offer" | "answer" | "pranswer",
+  ) {
+    let sdp: string;
+    let type: RTCSdpType;
+    if (typeof initOrSdp === "string") {
+      sdp = initOrSdp;
+      type = legacyType as RTCSdpType;
+    } else {
+      ({ sdp, type } = convertRTCSessionDescriptionInit(initOrSdp));
+    }
     Object.defineProperties(this, {
       sdp: {
         configurable: true,
@@ -832,6 +1114,14 @@ export class RTCSessionDescription {
       sdp: this.sdp,
       type: this.type,
     };
+  }
+
+  /**
+   * W3C `toJSON()`: exactly `type` and `sdp`. The key order (`sdp` first)
+   * keeps `JSON.stringify` output as it was before `toJSON` existed.
+   */
+  toJSON(): { sdp: string; type: RTCSdpType } {
+    return { sdp: this.sdp, type: this.type };
   }
 }
 

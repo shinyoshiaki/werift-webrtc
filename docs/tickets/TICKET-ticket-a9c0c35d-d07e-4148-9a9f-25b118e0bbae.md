@@ -14,6 +14,7 @@
   - 4.1〜4.4 の実装（マーカー、検証スクリプト、`AGENTS.md` の更新）
   - 後続プランの Markdown `docs/design/sans-io-followup-plan.md`（4.5）
 - 対象外: PR の作成と、後続チケットの起票。後続チケットは、後続プランを元に別途起票する。
+- （2026-12-14）E2E ハーネスは変更しない（develop と同じ）。チケット実行用コンテナで HOME の下が root 所有だった間、`npm run ci` を通すために一時的な回避策を入れていた。コンテナの修正後、develop の版に戻した（4.4）。
 
 ---
 
@@ -258,6 +259,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 | --- | --- |
 | `tools/sans-io/check.mjs` | 静的検査の本体。マーカーの列挙、閉包判定、禁止 API の検査を export し、CLI としてはリポジトリ全体を検査する |
 | `tools/sans-io/check.test.mjs` | 静的検査のテスト（`node:test`） |
+| `tools/sans-io/check.property.test.mjs` | （2026-12-14 追加）静的検査の property test。`packages/pbt` の `seededRandom` / `propertySeeds` で、禁止グローバル × 参照の形 × 位置 × シャドーイングと、`constructor` / `__proto__` の読み取りの形を生成する |
 | `tools/sans-io/testUtil.mjs` | テスト共通の Arrange（一時ディレクトリに fixture のファイルを書き出す helper）。root `AGENTS.md` Do 6 に従い 1 ファイルにまとめる |
 | `tools/sans-io/scriptc.mjs` | scriptc のビルド検査。固定バージョンの定数 `SCRIPTC_VERSION = "0.4.11"` を持つ |
 | `tools/sans-io/scriptc/<pkg>.entry.mts` | パッケージごとの facade エントリ（`bytes` / 数値の関数でマーカー付きモジュールを包む） |
@@ -270,7 +272,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 | script | 内容 | 実行される場面 |
 | --- | --- | --- |
 | `sans-io:check` | `node tools/sans-io/check.mjs` | `test:small` から（ローカル + CI） |
-| `test:sans-io` | `node --test tools/sans-io/check.test.mjs` | `test:small` から（ローカル + CI） |
+| `test:sans-io` | `node --test tools/sans-io/check.test.mjs tools/sans-io/check.property.test.mjs` | `test:small` から（ローカル + CI） |
 | `test:workspaces` | `npm run test --workspaces --if-present`（今の `test:small` の中身） | `test:small` から |
 | `test:small` | `run-s sans-io:check test:sans-io test:workspaces` に変更 | 今と同じ（`test` → `ci` → CI） |
 | `sans-io:scriptc` | `node tools/sans-io/scriptc.mjs` | **手動のみ**（Node 24 以上） |
@@ -303,6 +305,7 @@ coverage は通るが**付与しない**もの（理由付き）:
   - 正常系: マーカー付き同士の import、マーカー付き barrel 経由の import、`import type` による builtin や未マーカーファイルの参照
   - 異常系: マーカーのないファイルの実行時 import、マーカーのない barrel 経由の import、未マーカーファイルを re-export するマーカー付き barrel、自前のコードを持つマーカー付き barrel、`node:crypto` の実行時 import、`setTimeout` / `async` の追加（`Date.now()` は 2026-11-13 に異常系から正常系へ移した）、2 行目以降のマーカー
   - （2026-11-13 追加）`console` / `global` / `eval` / `Function` / `.constructor` / `import.meta`、角括弧の固定キーでの `.constructor` / `__proto__`、アンビエント宣言による上書き（異常系）
+  - （2026-12-14 追加）shorthand プロパティ（`{ setTimeout }`）と export specifier（`export { console }`）による禁止グローバルの参照（異常系）と、同じ形でローカル束縛を参照する場合（正常系）。計算キーの分割代入（`const { ["constructor"]: F } = x`）と分割代入式による `constructor` / `__proto__` の読み取り（異常系）。`.mts` / `.cts` / `.tsx` の走査と `.d.ts` の除外。生成的な検査は `check.property.test.mjs` が行う
   - （2026-11-13 追加要件で変更）時刻・乱数（`Date.now()`、`Date()`、`new Date()`、`Math.random()`、`Math` の分割代入、`performance.now()`、Web `crypto`、`crypto` / `node:crypto` の乱数 export の named import）を違反にしないこと（正常系）。乱数以外の `crypto` export、namespace import、`crypto` の re-export を違反にすること（異常系）。旧規則の `Date` / `Math` の異常系テストは削除した
 
 #### ビルド検査（`sans-io:scriptc`、手動、Node 24 以上）
@@ -351,6 +354,8 @@ coverage は通るが**付与しない**もの（理由付き）:
 - `changelog.md` / README: 公開 API は変わらないので必須ではない。開発者向けの一文を入れるかどうかは任意。
 - `npm run doc`: `//` コメントは生成ドキュメントに影響しないはず。念のため 1 パッケージで差分が出ないことを確認する。
 - （2026-11-13 レビュー指摘への対応）完了条件の `npm run test:small` を満たすため、sctp の `tests/burst.test.ts` の処理時間比テストが develop でも失敗する原因を直した。`packages/sctp/src/sctp.ts` が SACK ごとに `sentQueue` 全体を走査していた（reneging 検出と `transmitOnce` の再送走査）ため、損失のない転送で費用が「SACK 数 × in-flight 数」になっていた。gap-ack / reneged と再送対象のチャンクがあり得るときだけ走査する保守的なフラグを入れた。テストの測定方法と閾値は変えていない。比の中央値は 6.8〜7.6 から 4.7〜5.1 になり、`npm run test:small` は 3 回連続で成功した。
+  - （2026-12-14 追記）この修正は最終差分に含まれない。develop には別チケット（16df0c0c）で同じ目的の修正（`renegingCandidateCount` / `retransmitCount` のカウンタで走査を省く）が先に入っており、develop を取り込んだときのコンフリクト解消（`8b048d85e`）で develop 側の実装を採った。そのため、このチケットは `packages/sctp/src/sctp.ts` を変更しない。develop にリベースした後の `npm run test:small` でも、`tests/burst.test.ts` の処理時間比テストは成功した。
+- （2026-12-14。CI 対応の経緯）チケット実行用コンテナでは一時期、HOME の下の `.cache`、`.config`、`.local/share` が root 所有だった。そのため `npm run ci` が、Chrome の起動（crashpad の SIGTRAP）と、ice-server の Chrome E2E のブラウザインストール（`~/.cache/ms-playwright` の EACCES）で失敗した。回避策として E2E ハーネス（`e2e/ensure-browser.js`、`scripts/install-playwright-browsers.js`、`scripts/writable-directory.js`、`packages/ice-server/chrome-e2e/*`）を変更していたが、2026-12-14 11:30 にコンテナが修正された（すべて `ubuntu:ubuntu`）後、develop の版に戻した。このチケットの最終差分には、E2E ハーネスの変更は含まれない。
 
 ### 4.5 後続プランの Markdown（`docs/design/sans-io-followup-plan.md`）
 
@@ -426,6 +431,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 
 - **タイトルの範囲と合う。** このチケットは「ビルドでき、Sans-I/O といえる」ファイルに印を付け、性質の維持を宣言するもの。満たさないファイルを満たすように書き換えるのは、別の性質の変更になる。
 - **規模とリスクが違う。** A だけでも rtp / dtls / webrtc の約 90 ファイルの import を書き換える。B は内部 API の引数を変え、C は sctp の公開 class 階層に触れる。どれも e2e / WPT（`npm run ci`、`npm run e2e`）までの検証が必要になる。一方このチケットはコメント・ツール・ドキュメントの追加だけで、`npm run type` / `npm run test:small` で検証できる。混ぜるとレビューと bisect が難しくなる。
+  - （2026-12-14 追記）コンテナ環境の問題で一時的に E2E ハーネスの回避策を入れたが、環境の修正後に develop の版へ戻した（4.4）。最終差分はコメント・ツール・ドキュメントの追加だけになる。
 - **第 1 段階は第 2 段階に依存しない。** 55 候補の実行時 import は閉じている（3.2.2 / 3.3 で AST により確認済み）。
 - **順序として先に土台が要る。** このチケットで入る静的検査と `sans-io:scriptc` があれば、後続の各チケットは「書き換え → マーカー付与 → 検査が通る」の単位で少しずつ進められる。
 - 後続は、このチケットで後続プラン（4.5）にまとめるところまでを行う。PR の作成と後続チケットの起票は対象外とする（2026-11-11 のユーザー指示）。
@@ -490,7 +496,7 @@ coverage は通るが**付与しない**もの（理由付き）:
 
 ### 追加要件（2026-11-13、決定 5）
 
-- [ ] ルート `AGENTS.md` Do 12 で、マーカーの条件を「固定版 scriptc の `--lib` でビルドできること（`npm run sans-io:scriptc`）」と定義し、時刻・乱数はこのビルドだけで判定すると書いている。
+- [ ] ルート `AGENTS.md` の Sans-I/O の項目（develop で項目が増え、現在は Do 14）で、マーカーの条件を「固定版 scriptc の `--lib` でビルドできること（`npm run sans-io:scriptc`）」と定義し、時刻・乱数はこのビルドだけで判定すると書いている。
 - [ ] `sans-io:check` が時刻・乱数（`Date`、`Math.random`、`performance`、Web `crypto`、`crypto` / `node:crypto` の乱数 export の named import）を違反にしない。timer、乱数以外の `crypto`、ほかの I/O は従来どおり違反にする。`test:sans-io` にその正常系・異常系がある。
 - [ ] 時刻・乱数を使う未マーカーのファイルを再判定し、`--lib` の条件を満たすものにマーカーを付け、facade から呼んでいる。満たさないものは理由を後続プランに書いている。
 - [ ] `npm run sans-io:check`、`npm run test:sans-io`、`npm run sans-io:scriptc`（Node 24 以上）、`npm run type` が通る。

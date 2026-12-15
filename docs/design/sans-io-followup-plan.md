@@ -8,7 +8,7 @@
 
 ### 定義（要約）
 
-規約の本文はルート `AGENTS.md` の Do 12（Sans-I/O modules）にある。ここでは要約だけを書く。
+規約の本文はルート `AGENTS.md` の Do 14（Sans-I/O modules）にある。ここでは要約だけを書く。
 
 マーカーの条件は「**固定版 scriptc（`tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION`、現在 0.4.11）の `--lib` でビルドできること**」に一本化した（2026-11-13）。`npm run sans-io:scriptc` が判定の正で、静的検査は CI で速く回すための前段のガードにあたる。
 
@@ -88,6 +88,10 @@ node tools/sans-io/check.mjs --list
 | `npm run sans-io:scriptc` | static-only coverage: 48 ファイル + facade 7 個で error の group 0、crash 0。facade の網羅: 7 パッケージとも、実行時 export を持つマーカー付きファイルをすべて import し、未マーカーのファイルを実行時 import していない。`--lib` smoke: `common.lib.a` `dtls.lib.a` `ice.lib.a` `ice-server.lib.a` `rtp.lib.a` `sctp.lib.a` `webrtc.lib.a` を生成（2026-11-13 の再実行で約 6 秒。scriptc はダウンロード済み） |
 | Node 22 での `sans-io:scriptc` | 理由（Node 24+ が必要）を表示して exit 1（2026-11-13 に `npx node@22`（v22.23.5）で再確認。同じ Node で `sans-io:check` は 48 ファイル違反 0） |
 | `npm run type` / `npm run test:small` | 成功（2026-11-13、3 回連続で exit 0）。以前は sctp の `tests/burst.test.ts` の処理時間比テスト（2000 / 8000 メッセージの CPU 時間比、上限 8）が develop でも 8.08〜8.82 で失敗していた。原因は `sctp.ts` が SACK ごとに `sentQueue` 全体を 2 回走査していたこと（reneging 検出と `transmitOnce` の再送走査）。損失のない転送では cwnd が rwnd 上限まで伸び、`sentQueue` が最大約 1048 チャンクになるため、費用が「SACK 数 × in-flight 数」で増えていた。gap-ack / reneged と再送対象のチャンクがあり得るときだけ走査するフラグを入れ、比の中央値は単独実行で 6.8〜7.6 から 4.7〜5.1 になった |
+| develop へのリベース後（2026-12-14、develop `9e3a91b34`、Node v24.24.0、キュー経由） | `npm run type` 成功。`npm run sans-io:scriptc` は coverage blocker 0、7 パッケージの `.lib.a` を生成。`npm run test:small` は 9 ワークスペースのうち ice-server 以外すべて成功（sctp の `tests/burst.test.ts` を含む）。ice-server は Chrome E2E がブラウザ導入時に `~/.cache/ms-playwright` を作れず（`/home/ubuntu/.cache` が root 所有）テスト前に終了した。`XDG_CACHE_HOME` を書き込める一時ディレクトリにして `npm run chrome-e2e` を再実行し、4 テストすべて成功。上の行の sctp のフラグ修正は最終差分に含まれない。develop に別チケットで同じ目的の修正（`renegingCandidateCount` / `retransmitCount`）が入り、develop 取り込み時のコンフリクト解消で develop 側を採ったため |
+| レビュー修正後（2026-12-14、Node v24.24.0、キュー経由） | `npm run sans-io:scriptc` は coverage blocker 0、7 パッケージの `.lib.a` を生成。`npm run test:sans-io` は 20 テストすべて成功（BOM 付きマーカー、1 行目のマーカーに似た行、分割代入による `constructor` / `__proto__` を追加）。`npm run test:small` は 1 回の実行で exit 0（ice-server の Chrome E2E を含む）。E2E ハーネスの修正は、チケットの 4.4 を参照。その後、書き込み可・検索不可のディレクトリを使えないと判定するよう `scripts/writable-directory.js` を直した（e2e の `npm run test:tools` 21 件成功）。このハーネスの修正は、コンテナ環境（HOME の下が root 所有）への一時的な回避策で、環境の修正後に develop の版へ戻した（次の行） |
+| E2E ハーネスを develop の版に戻した後（2026-12-14、Node v24.24.0、キュー経由） | コンテナの `~/.cache`、`~/.config`、`~/.local`、`~/.local/share` はすべて `ubuntu:ubuntu`（755）で、`~/.cache` と `~/.local/share` の下に mkdir / rmdir できることを確認した。`e2e/`、`scripts/`、`packages/ice-server/chrome-e2e/` は develop と同一（`scripts/writable-directory.js` は削除）。`PLAYWRIGHT_BROWSERS_PATH` / `XDG_*` / `HOME` を設定せずに `npm run ci`（`lint:imports type:all doc:check build test`）が exit 0（1007 秒）。ice-server の Chrome E2E は 2 ファイル 4 テスト、e2e の Chrome は 31 ファイル 88 テスト、e2e の DTLS（Playwright Chromium）は 4 ファイル 43 テストが成功し、EACCES / crashpad / SIGTRAP は出なかった。`npm run sans-io:check` は 48 ファイル違反 0、`npm run test:sans-io` は 20 件、e2e の `npm run test:tools` は 16 件（develop と同じ）成功 |
+| 静的検査の取りこぼし修正後（2026-12-14、Node v24.24.0） | shorthand プロパティ・export specifier・計算キーの分割代入・分割代入式を検出し、`.mts` / `.cts` / `.tsx` も走査するようにした。`npm run sans-io:check` は 48 ファイル違反 0。`npm run test:sans-io` は 65 件（例示 24 件 + property 41 件）成功。property test を修正前の `check.mjs` に当てると 41 件中 30 件が失敗した。`WERIFT_SANS_IO_CHECK_SEEDS=500 WERIFT_SANS_IO_CHECK_STEPS=30` の深い探索は 1001 件成功。Node v22.24.0 でも `sans-io:check` と 65 件が成功。`scriptc.mjs` は npx の起動失敗を exit 1 で報告し、マーカーのないパッケージの facade を問題として報告する。キュー経由の `npm run sans-io:scriptc` は coverage blocker 0、7 パッケージの `.lib.a` を生成。`npm run test:small` は exit 0 |
 | `npm run format` 後のマーカー | 48 ファイルとも 1 行目に残る |
 | `npm run doc`（webrtc の typedoc を一時ディレクトリへ生成して `doc/` と比較） | マーカー由来の差分なし |
 
@@ -126,13 +130,13 @@ node tools/sans-io/check.mjs --list
 
 | パッケージ | 第 1 段階 | 第 2 段階 | 増分 |
 | --- | --- | --- | --- |
-| common | 3 | 8 | +5 |
-| dtls | 8 | 34 | +26 |
-| ice | 2 | 3 | +1 |
+| common | 3 | 9 | +6 |
+| dtls | 8 | 35 | +27 |
+| ice | 2 | 2 | 0 |
 | ice-server | 1 | 1 | 0 |
 | rtp | 17 | 31 | +14 |
 | sctp | 2 | 3 | +1 |
-| webrtc | 15 | 26 | +11 |
+| webrtc | 15 | 25 | +10 |
 | 合計 | 48 | 106 | +58 |
 
 #### 区分ごとの対応
@@ -141,8 +145,9 @@ node tools/sans-io/check.mjs --list
 | --- | --- |
 | E1: 変更なし | マーカーと facade の呼び出しだけを足した。re-export だけの barrel（rtp の ogg / webm ebml）、polyfill の純粋な関数、`types/domain.ts`、`common/src/type.ts`、Sans-I/O barrel の書き換えで閉包が閉じた dtls の handshake / record メッセージ、`transportWideSequence.ts`、`headerExtension.ts` など |
 | E2: 局所修正 | `crc.ts`（`Int32Array`）、`binary.ts`（`padStart`）、`queue.ts`（generator でない iterator、`readonly T[]`）、`null.ts`（override のシグネチャ）、`helloDone.ts`（`spec` の型、`deSerialize`）、`dtx.ts`（`Record<string, string>`）、`internalState.ts`（`object` のキー）、`iceRestartRequest.ts`（構造的な interface）、`useSrtp.ts`（`new Array<number>`）、`Object.assign` のコンストラクタ 15 クラス（`"f" in props` による宣言済みフィールドの明示代入）、`RTCRtpSimulcastParameters` のコンストラクタ引数（`Pick<…>`） |
-| R: 分割・再統合 | `common/src/sansio.ts` と `imports/commonSansIo.ts`（4 パッケージ）の追加と 51 文の specifier の書き換え、`dtls/src/helper.ts` から `getObjectSummary` を `objectSummary.ts` へ、`webrtc/src/errors.ts` から `OverconstrainedError` を `overconstrainedError.ts` へ、`ice/src/turn/credential.ts` から `Message` を読む部分を `credentialMessage.ts` へ分けた（分けた先はマーカーなし） |
+| R: 分割・再統合 | `common/src/sansio.ts` と `imports/commonSansIo.ts`（4 パッケージ）の追加と 51 文の specifier の書き換え、`dtls/src/helper.ts` から `getObjectSummary` を `objectSummary.ts` へ、`webrtc/src/errors.ts` から `OverconstrainedError` を `overconstrainedError.ts` へ（`ice/src/turn/credential.ts` から `Message` を読む部分を分ける案は、develop の `credential.ts` が `Message` と `ice-server` の `auth` を直接使う形に変わったため取り下げた。3 章 C の表を参照）。分けた先はマーカーなし |
 
+- develop の取り込み後の変更: `common/src/bits.ts`（develop が `binary.ts` から分けた `BitWriter` / `getBit`）と `dtls/src/version.ts`（`DtlsRandom` が downgrade sentinel を使うため）にマーカーを付けた。develop が削除した `webrtc/src/polyfill/rtcSessionDescription.ts` は facade からも外した。`ice/src/turn/credential.ts` は develop で `Message` と `ice-server` の `auth` を直接使う形になったため、マーカーを付けず、`credentialMessage.ts` への分割も取り下げた（3 章 C の表）。`RTCRtpSimulcastParameters` のコンストラクタ引数は `restrictions` を含む `Pick<…>` にした。
 - チケットの候補（3.5）はすべて `sans-io:scriptc` を通ったので、候補から外したファイルはない。
 - `codec.ts` / `polyfill/rtpCodec.ts`（webrtc）は `parameters.ts` を経由して落ちていただけで、`parameters.ts` の修正後に通った。
 - 第 2 段階の後に、未マーカーの全ファイルを仮にマーカー付きとして静的検査の不動点を取り直した。残る 32 件は C の表（3 章）のファイルと、`polyfill/{trackStop,selectSettings}.ts`、`api/peerConnectionEvents.ts` だけだった。
@@ -190,7 +195,7 @@ node tools/sans-io/check.mjs --list
   5. named import（`export { … } from` を含む）の名前がすべて Sans-I/O barrel の export に含まれる文を AST で洗い出し、specifier だけを書き換えた（51 文）。書き換えられない文の理由は `debug`（B）、`Event` / `Transport` / `UdpTransport` など（I/O 本体）、`Address` / `InterfaceAddresses` / `TlsConnectionOptions`（型だけの名前を `type` なしで import している）だった。
   6. `sans-io:scriptc` を通ったファイルにマーカーを付け、facade に呼び出しを足した（2.2）。
 - **残っている作業（手順 7）**: rtp の Sans-I/O barrel（`imports/rtp.ts` の対になるもの）は、rtp の RTCP / RTP パケット（`rtp/src/rtp/rtp.ts`、`rtp/src/rtcp/rtcp.ts` など）がマーカー付きになってから（C / B の後に）追加する。`rtp/src/index.ts` は `import "buffer"` の副作用を持つ公開 entry なので、内部ファイル（例: `rtp/src/sansio.ts`）にし、package の `exports` には出さない。`webrtc/src/utils.ts` の純粋な関数（`andDirection`、`compactNtp` など）は、利用側が `imports/rtp` に依存しているので、この barrel の後に再判定する。
-- **新しく書くコード**: werift-common の Sans-I/O の symbol だけを使うファイルは、Sans-I/O barrel（`common/src/sansio.ts`、`imports/commonSansIo.ts`）から import する（ルート `AGENTS.md` Do 12）。
+- **新しく書くコード**: werift-common の Sans-I/O の symbol だけを使うファイルは、Sans-I/O barrel（`common/src/sansio.ts`、`imports/commonSansIo.ts`）から import する（ルート `AGENTS.md` Do 14）。
 - **検証コマンド**: `npm run sans-io:check`、`npm run sans-io:scriptc`、変更したパッケージの `npm test`、`npm run type`、`npm run test:small`。
 
 ### B. log の注入（時刻・乱数は `--lib` で落ちる場合だけ）
@@ -209,7 +214,7 @@ node tools/sans-io/check.mjs --list
 ### C. scriptc 固有の blocker の解消
 
 - **目的**: Sans-I/O ではあるが、scriptc 0.4.11 で lower できない構文を書き換える。
-- **済んだもの（第 2 段階）**: `dtls/src/cipher/suites/null.ts`（override のシグネチャ）、`dtls/src/handshake/message/server/helloDone.ts`（`{}` 型の `spec`）、`dtls/src/helper.ts`（`getObjectSummary` の分離）、`rtp/src/extra/processor/dtx.ts`（`{}` 型の field）、`ice/src/turn/credential.ts`（`Message` を受けない関数への分割）、`webrtc/src/{errors,negotiation/internalState,negotiation/iceRestartRequest}.ts`、`Object.assign` のコンストラクタ（`dtls/src/handshake/extensions/{ellipticCurves,renegotiationIndication,signature,useSrtp}.ts`、`rtp/src/rtcp/{header,rr,sdes,sr}.ts`、`rtp/src/rtcp/psfb/{fullIntraRequest,pictureLossIndication,remb}.ts`、`rtp/src/rtcp/rtpfb/nack.ts`、`webrtc/src/media/parameters.ts`）。
+- **済んだもの（第 2 段階）**: `dtls/src/cipher/suites/null.ts`（override のシグネチャ）、`dtls/src/handshake/message/server/helloDone.ts`（`{}` 型の `spec`）、`dtls/src/helper.ts`（`getObjectSummary` の分離）、`rtp/src/extra/processor/dtx.ts`（`{}` 型の field）、`webrtc/src/{errors,negotiation/internalState,negotiation/iceRestartRequest}.ts`、`Object.assign` のコンストラクタ（`dtls/src/handshake/extensions/{ellipticCurves,renegotiationIndication,signature,useSrtp}.ts`、`rtp/src/rtcp/{header,rr,sdes,sr}.ts`、`rtp/src/rtcp/psfb/{fullIntraRequest,pictureLossIndication,remb}.ts`、`rtp/src/rtcp/rtpfb/nack.ts`、`webrtc/src/media/parameters.ts`）。
 - **対象ファイル**（第 2 段階の後、静的検査は通るが scriptc で落ちるもの）:
 
 | ファイル | blocker（scriptc 0.4.11） | 備考 |
@@ -219,11 +224,12 @@ node tools/sans-io/check.mjs --list
 | `sctp/src/chunk.ts` | class 継承（program 外の class、継承フィールドの再宣言、static member の class 値経由読み出し） | 公開 class 階層 |
 | `dtls/src/record/builder.ts` | 引数 `DtlsContext`（transport の callback を含む） | 必要な値だけを受け取る形にする |
 | `ice/src/exceptions.ts` | `Error` 継承と `Message` field | |
+| `ice/src/turn/credential.ts` | `Message`（`getAttributeValue` / `wireStateOf`）と `ice-server/src/turn/auth` の import | develop で RFC 8489 の password algorithm の判定が入り、`Message` から読む部分と判定が絡んだ。分け直すには `Message` に依存しない入力型（属性値の列）を決める必要がある |
 | `rtp/src/srtp/session.ts`、`rtp/src/srtp/cipher/index.ts` | facade で `Context`（crypto）なしに具体化できない。`cipher/index.ts` は `return [] as any`（SC2003）と `RtpHeader` | D の後 |
 | `rtp/src/extra/processor/{interface,dtxCallback}.ts` | mixin（computed `extends`、関数型の optional field） | |
 | `rtp/src/transport.ts` | `Partial<…>` 型の引数 | |
 | `webrtc/src/media/stats.ts` | `performance.timeOrigin`（lowering なし）、`Map` の継承 | B と合わせて |
-| 第 2 段階で分けた非 Sans-I/O の部分: `dtls/src/objectSummary.ts`（`Object.entries`）、`ice/src/turn/credentialMessage.ts`（`Message`）、`webrtc/src/overconstrainedError.ts`（`extends DOMException`） | 分けた理由そのもの | マーカーは付けない |
+| 第 2 段階で分けた非 Sans-I/O の部分: `dtls/src/objectSummary.ts`（`Object.entries`）、`webrtc/src/overconstrainedError.ts`（`extends DOMException`） | 分けた理由そのもの | マーカーは付けない |
 
 - **対象外**: `webrtc/src/polyfill/{trackStop,selectSettings}.ts`、`webrtc/src/api/peerConnectionEvents.ts` は `MediaStreamTrack` / `OverconstrainedError` を扱うブラウザ API の表面で、facade から意味のある呼び出しができないため、必要になるまでマーカーの対象にしない。
 - **作業手順**:

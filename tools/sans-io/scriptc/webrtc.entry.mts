@@ -25,7 +25,6 @@ import {
   resolveInstalledUserAgent,
 } from "../../../packages/webrtc/src/polyfill/browserIdentity.ts";
 import { shouldInstallMediaDevices } from "../../../packages/webrtc/src/polyfill/existingMediaDevices.ts";
-import { PolyfillRTCSessionDescription } from "../../../packages/webrtc/src/polyfill/rtcSessionDescription.ts";
 import {
   kindFromMimeType,
   rtpCodecFromMimeType,
@@ -172,10 +171,6 @@ export function installsMissingMediaDevices(): number {
   return shouldInstallMediaDevices(undefined, "noop") === "install" ? 1 : 0;
 }
 
-export function sessionDescriptionSdp(sdp: string): string {
-  return new PolyfillRTCSessionDescription({ type: "offer", sdp }).toJSON().sdp;
-}
-
 /** Index of a signaling / connection state name (-1 when unknown). */
 export function stateIndex(name: string): number {
   for (let i = 0; i < SignalingStates.length; i++) {
@@ -215,7 +210,9 @@ export function parametersSummary(ssrc: number, rid: string): string {
 /** Ufrags an ICE restart replaces when the current description has one m-line per ufrag. */
 export function iceRestartReplacing(ufrag: string, settleWith: string): number {
   const request = new IceRestartRequest();
-  request.request({ media: [{ port: 9, iceParams: { usernameFragment: ufrag } }] });
+  request.request({
+    media: [{ port: 9, iceParams: { usernameFragment: ufrag } }],
+  });
   const replacing = request.replacing.size;
   request.settle({
     media: [{ port: 9, iceParams: { usernameFragment: settleWith } }],

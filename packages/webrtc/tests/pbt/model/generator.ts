@@ -243,10 +243,12 @@ export const STEPS: Record<string, Step> = {
       return { kind: free.length ? rng.pick(free).kind : rng.pick(kinds) };
     },
     run: async ({ pc }, w, { kind }) => {
+      const existing = new Set(pc.getTransceivers());
       const sender = pc.addTrack(
         new MediaStreamTrack({ kind: kind as "audio" }),
       );
       const t = pc.getTransceivers().find((each) => each.sender === sender)!;
+      w.oracles.addedTrack(t, existing);
       w.addTracked.add(t);
       w.oracles.application(t);
     },
@@ -258,10 +260,12 @@ export const STEPS: Record<string, Step> = {
     applies: ({ pc }) => pc.getTransceivers().length < 6,
     draw: (rng) => ({ kind: rng.pick(kinds) }),
     run: async ({ pc }, w, { kind }) => {
+      const existing = new Set(pc.getTransceivers());
       const sender = pc.addTrack(
         new MediaStreamTrack({ kind: kind as "audio" }),
       );
       const t = pc.getTransceivers().find((each) => each.sender === sender)!;
+      w.oracles.addedTrack(t, existing);
       w.addTracked.add(t);
       w.oracles.application(t);
     },
@@ -419,6 +423,18 @@ export const STEPS: Record<string, Step> = {
     weight: 1,
     applies: ({ pc, other }) => stable(pc, other),
     run: async ({ pc }) => pc.restartIce(),
+  },
+  warpPolicy: {
+    weight: 1,
+    // どの signaling state でも変えられる (準備中の transport があっても)。
+    // 非 SPED の peer なので変えられるのは early media の扱いだけ。
+    applies: () => true,
+    draw: (rng) => ({ earlyMediaPolicy: rng.pick(["drop", "buffer"]) }),
+    run: async ({ pc }, _w, { earlyMediaPolicy }) => {
+      pc.setConfiguration({
+        warp: { earlyMediaPolicy: earlyMediaPolicy as "drop" | "buffer" },
+      });
+    },
   },
   offer: {
     weight: 4,

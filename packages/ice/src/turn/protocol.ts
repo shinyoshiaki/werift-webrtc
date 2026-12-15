@@ -2,7 +2,12 @@ import { isIP } from "node:net";
 import * as tls from "node:tls";
 import { setTimeout } from "timers/promises";
 
-import { makeTurnIntegrityKey } from "../../../ice-server/src/turn/auth";
+import {
+  encodePasswordAlgorithm,
+  makeLongTermKey,
+  makeTurnIntegrityKey,
+  PasswordAlgorithm,
+} from "../../../ice-server/src/turn/auth";
 import type { Candidate } from "../candidate";
 import {
   TransactionCancelled,
@@ -38,7 +43,10 @@ import {
   Transaction,
 } from "../stun/transaction";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
-import { credentialRetryOf } from "./credentialMessage";
+import {
+  credentialRetryDecisionOf,
+  type PasswordAlgorithmNegotiation,
+} from "./credential";
 import {
   decodeChannelData,
   encodeChannelData,
@@ -188,6 +196,8 @@ export class StunOverTurnProtocol implements Protocol {
     // allocation/refresh policy on TurnProtocol.
     // Peer addresses are already IPs from candidates; resolve for safety.
     const resolvedAddr = await resolveRequestAddress(addr);
+    // The allocation may have gone before or during the lookup.
+    this.turn.assertUsable();
     const transaction = new Transaction(request, resolvedAddr, this, options);
     this.turn.transactions[request.transactionIdHex] = transaction;
 
@@ -253,12 +263,19 @@ export class TurnProtocol implements Protocol {
   readonly onAllocationLost = new Event<[Error]>();
   /** The allocation succeeded and is not lost yet (see `onAllocationLost`). */
   private allocated = false;
+  /** Why the connection to the server closed by itself (see `transportLost`). */
+  private lostTransportError?: Error;
   private readonly dataConfirmation = new DataSendConfirmation();
   onRequestReceived: Event<[Message, Address, Buffer]> = new Event();
   onDataReceived: Event<[Buffer, Address]> = new Event();
   integrityKey?: Buffer;
   nonce?: Buffer;
   realm?: string;
+  /**
+   * @internal The password algorithm the server's PASSWORD-ALGORITHMS led to;
+   * undefined signs RFC 5389 style.
+   */
+  passwordAlgorithm?: PasswordAlgorithmNegotiation;
   relayedAddress!: Address;
   mappedAddress!: Address;
   localCandidate!: Candidate;
@@ -347,6 +364,35 @@ export class TurnProtocol implements Protocol {
     this.refresh(exp);
   }
 
+  /**
+   * The connection to the server closed by itself: nothing sent on it can be
+   * answered any more. The refresh loop stops, requests in flight fail with
+   * `error` instead of retransmitting until their timeout, and later
+   * requests fail at once.
+   */
+  private transportLost(error: Error) {
+    if (this.closed || this.lostTransportError) return;
+    this.lostTransportError = error;
+    this.refreshHandle?.resolve?.();
+    for (const transaction of Object.values(this.transactions)) {
+      transaction.fail(error);
+    }
+    this.allocationLost(error);
+  }
+
+  /**
+   * Throws why no new transaction can start: the connection to the server is
+   * lost, or `close()` ran. Call it right before registering a transaction,
+   * with no `await` in between: `transportLost()` and `close()` only end the
+   * transactions registered by then.
+   *
+   * @internal
+   */
+  assertUsable() {
+    if (this.lostTransportError) throw this.lostTransportError;
+    if (this.closed) throw new TransactionCancelled();
+  }
+
   /** See `onAllocationLost`. */
   private allocationLost(error: Error) {
     if (!this.allocated || this.closed) return;
@@ -366,7 +412,7 @@ export class TurnProtocol implements Protocol {
     transport.onClosed?.subscribe(() => {
       // A transport replaced by a redirect closes locally.
       if (this.transport !== transport) return;
-      this.allocationLost(
+      this.transportLost(
         new Error(`connection to the TURN server closed (${transport.type})`),
       );
     });
@@ -474,6 +520,7 @@ export class TurnProtocol implements Protocol {
     this.nonce = undefined;
     this.realm = undefined;
     this.integrityKey = undefined;
+    this.passwordAlgorithm = undefined;
   }
 
   private handleChannelData(data: Buffer) {
@@ -671,18 +718,28 @@ export class TurnProtocol implements Protocol {
     _integrityKey?: Buffer,
     retransmissionsOrOptions?: number | TransactionRequestOptions,
     onRequestSent?: (attempt: number) => void,
-    credentials?: { realm: string; nonce: Buffer; integrityKey: Buffer },
+    credentials?: {
+      realm: string;
+      nonce: Buffer;
+      integrityKey: Buffer;
+      /** @internal */
+      passwordAlgorithm?: PasswordAlgorithmNegotiation;
+    },
   ): Promise<[Message, Address]> {
     if (this.transactions[request.transactionIdHex]) {
       throw new Error("exist");
     }
-    // Long-term credentials stay MESSAGE-INTEGRITY (SHA-1): SHA-256 needs the
-    // PASSWORD-ALGORITHM(S) negotiation of RFC 8489 §9.2, which is out of
-    // scope here (options.integrityAlgorithm is not applied).
+    if (this.lostTransportError) throw this.lostTransportError;
+    // options.integrityAlgorithm is not applied: the server's
+    // PASSWORD-ALGORITHMS decides between MESSAGE-INTEGRITY and
+    // MESSAGE-INTEGRITY-SHA256 (RFC 8489 §9.2.5).
+    // Test: tests/ice/turn-long-term-credential.test.ts "初回 Allocate の署名なし 401 の後、RFC 5389 形式の認証付き Allocate で成功する"
+    // Test: tests/ice/turn-long-term-credential.test.ts "$name: PASSWORD-ALGORITHMS 付きの 401 の後、PASSWORD-ALGORITHM(S) と MESSAGE-INTEGRITY-SHA256 で Allocate して以降も同じ形で署名する"
     const signing = credentials ?? {
       realm: this.realm,
       nonce: this.nonce,
       integrityKey: this.integrityKey,
+      passwordAlgorithm: this.passwordAlgorithm,
     };
     if (signing.integrityKey) {
       // A retried request still carries the previous signature, which would
@@ -691,19 +748,35 @@ export class TurnProtocol implements Protocol {
         .removeAttribute("MESSAGE-INTEGRITY")
         .removeAttribute("MESSAGE-INTEGRITY-SHA256")
         .removeAttribute("FINGERPRINT")
+        .removeAttribute("PASSWORD-ALGORITHMS")
+        .removeAttribute("PASSWORD-ALGORITHM")
         .setAttribute("USERNAME", this.username)
         .setAttribute("REALM", signing.realm)
-        .setAttribute("NONCE", signing.nonce)
-        .addMessageIntegrity(signing.integrityKey)
-        .addFingerprint();
+        .setAttribute("NONCE", signing.nonce);
+      const negotiation = signing.passwordAlgorithm;
+      if (negotiation) {
+        request
+          .setAttribute("PASSWORD-ALGORITHMS", negotiation.passwordAlgorithms)
+          .setAttribute(
+            "PASSWORD-ALGORITHM",
+            encodePasswordAlgorithm({
+              algorithm: negotiation.algorithm,
+              parameters: Buffer.alloc(0),
+            }),
+          )
+          .addMessageIntegritySha256(signing.integrityKey);
+      } else {
+        request.addMessageIntegrity(signing.integrityKey);
+      }
+      request.addFingerprint();
     }
 
     // TURN server allocation/refresh uses default STUN retry policy unless
     // callers pass explicit options. Peer consent goes through StunOverTurnProtocol.
     // Prefer the TURN session integrity key for response verification.
     const resolvedAddr = await this.resolveRequestTarget(addr);
-    // close() ran during the lookup: no transaction starts on a closed client.
-    if (this.closed) throw new TransactionCancelled();
+    // close() or a connection loss during the lookup: no transaction starts.
+    this.assertUsable();
     const options = buildTransactionOptions(
       signing.integrityKey,
       retransmissionsOrOptions,
@@ -810,23 +883,33 @@ export class TurnProtocol implements Protocol {
 
       // request() signed the request with the credentials of that moment.
       const authenticated =
-        request.attributesKeys.includes("MESSAGE-INTEGRITY");
+        request.attributesKeys.includes("MESSAGE-INTEGRITY") ||
+        request.attributesKeys.includes("MESSAGE-INTEGRITY-SHA256");
       const sentRealm: string | undefined = authenticated
         ? request.getAttributeValue("REALM")
         : undefined;
-      const retry = credentialRetryOf(
+      const decision = credentialRetryDecisionOf(
         error.response,
         { authenticated, realm: sentRealm },
         this.realm,
       );
-      if (!retry) {
+      if (!("retry" in decision)) {
+        log("no credential retry", error.str, decision.reason);
         throw error;
       }
+      const { retry } = decision;
       log("retry with nonce", error.str, {
         signedError: !(error instanceof TransactionChallenge),
       });
 
-      const integrityKey = makeIntegrityKey(
+      // A 438 without PASSWORD-ALGORITHMS keeps the negotiated algorithm.
+      const passwordAlgorithm =
+        retry.passwordAlgorithm ??
+        (error.response.getAttributeValue("ERROR-CODE")?.[0] === 438
+          ? this.passwordAlgorithm
+          : undefined);
+      const integrityKey = makeLongTermKey(
+        passwordAlgorithm?.algorithm ?? PasswordAlgorithm.MD5,
         this.username,
         retry.realm,
         this.password,
@@ -842,6 +925,7 @@ export class TurnProtocol implements Protocol {
           realm: retry.realm,
           nonce: retry.nonce,
           integrityKey,
+          passwordAlgorithm,
         };
         const result = await this.request(
           request,
@@ -854,12 +938,14 @@ export class TurnProtocol implements Protocol {
         this.nonce = credentials.nonce;
         this.realm = credentials.realm;
         this.integrityKey = credentials.integrityKey;
+        this.passwordAlgorithm = credentials.passwordAlgorithm;
         return result;
       }
 
       this.nonce = retry.nonce;
       this.realm = retry.realm;
       this.integrityKey = integrityKey;
+      this.passwordAlgorithm = passwordAlgorithm;
       return await this.request(request, this.server, undefined, { signal });
     }
   }
@@ -1088,8 +1174,10 @@ export interface TurnClientOptions {
    */
   udpFamily?: 4 | 6;
   /**
-   * Aborting it while the allocation runs closes the client (its socket and
-   * transactions) and rejects with `TransactionCancelled`.
+   * Aborting it while the TCP/TLS connection is established or the
+   * allocation runs closes the client (its socket and transactions) and
+   * rejects with `TransactionCancelled`, without waiting for
+   * `connectTimeoutMs`.
    */
   signal?: AbortSignal;
 }
@@ -1134,15 +1222,25 @@ export async function createTurnClient(
 ) {
   lifetime ??= DEFAULT_ALLOCATION_LIFETIME;
   transportType ??= ssl ? "tls" : "udp";
-  const transport =
-    transportType === "udp"
-      ? await UdpTransport.init(selectTurnUdpSocketType(address, udpFamily), {
-          portRange,
-          interfaceAddresses,
-        })
-      : transportType === "tcp"
-        ? await TcpTransport.init(address, { connectTimeoutMs })
-        : await TlsTransport.init(address, tlsOptions, { connectTimeoutMs });
+  // The signal also aborts a TCP/TLS connect still in progress, so a closed
+  // owner does not keep the socket until connectTimeoutMs.
+  const streamOptions = { connectTimeoutMs, signal };
+  let transport: Transport;
+  try {
+    transport =
+      transportType === "udp"
+        ? await UdpTransport.init(selectTurnUdpSocketType(address, udpFamily), {
+            portRange,
+            interfaceAddresses,
+          })
+        : transportType === "tcp"
+          ? await TcpTransport.init(address, streamOptions)
+          : await TlsTransport.init(address, tlsOptions, streamOptions);
+  } catch (error) {
+    // init() already released the socket of an aborted connect.
+    if (signal?.aborted) throw new TransactionCancelled();
+    throw error;
+  }
 
   const turn = new TurnProtocol(
     address,
@@ -1156,11 +1254,11 @@ export async function createTurnClient(
           ? undefined
           : (alternate, alternateDomain) =>
               transportType === "tcp"
-                ? TcpTransport.init(alternate, { connectTimeoutMs })
+                ? TcpTransport.init(alternate, streamOptions)
                 : TlsTransport.init(
                     alternate,
                     alternateTlsOptions(address, alternateDomain, tlsOptions),
-                    { connectTimeoutMs },
+                    streamOptions,
                   ),
     },
   );
@@ -1184,7 +1282,8 @@ export async function createTurnClient(
     } catch (closeError) {
       log("failed to close TURN client after allocation failure", closeError);
     }
-    throw error;
+    // A redirect's reconnect the abort interrupted fails with its own error.
+    throw signal?.aborted ? new TransactionCancelled() : error;
   } finally {
     signal?.removeEventListener("abort", abort);
   }

@@ -15,6 +15,7 @@ import {
   addTcpPair,
   connectTcpOnly,
   createIncomingCheck,
+  createLiteAgentWithUdpPeerAt,
   createRecordingTcpServer,
   createTcpCheckHarness,
   createTcpOnlyConnections,
@@ -331,5 +332,28 @@ describe("TcpProtocol socket handling", () => {
     } finally {
       await protocol.close();
     }
+  });
+});
+
+describe("an incoming check on a TCP socket", () => {
+  test("does not pair with a UDP candidate of the same address", () => {
+    // Arrange: 相手の UDP 候補を知っている agent に、同じアドレスから TCP の check が届く。
+    const { agent, checkOnTcp } = createLiteAgentWithUdpPeerAt([
+      "198.51.100.7",
+      5000,
+    ]);
+
+    // Act: TCP socket で check を受ける。
+    checkOnTcp();
+
+    // Assert: UDP 候補とは組まず、同じアドレスの TCP の prflx 候補 (tcptype は active) と pair になる。
+    const [pair] = agent.checkList;
+    expect(agent.checkList).toHaveLength(1);
+    expect(pair.remoteCandidate.transport.toLowerCase()).toBe("tcp");
+    expect(pair.remoteCandidate.type).toBe("prflx");
+    expect(pair.remoteCandidate.tcptype).toBe("active");
+    expect(
+      agent.remoteCandidates.map((c) => c.transport.toLowerCase()).sort(),
+    ).toEqual(["tcp", "udp"]);
   });
 });

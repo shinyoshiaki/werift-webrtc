@@ -375,17 +375,20 @@ describeCases("negotiation transaction", () => {
   );
 
   negotiationCase(
-    "setLocalDescription accepts only the last created offer",
+    "setLocalDescription applies an offer against the last created offer",
     { ref: "2.9-4 2.9-T10 2.9-T11" },
     async (c) => {
-      // Arrange: offer を 2 回作り、1 回目の offer と書き換えた最新 offer を用意する。
+      // Arrange: offer を 2 回作り、1 回目の offer と最新 offer を用意する。
       const { a } = await c.given(createPeerPair());
       a.addTransceiver("audio");
       const older = await a.createOffer();
       const latest = await a.createOffer();
       expect(older.sdp).not.toEqual(latest.sdp);
 
-      // Act: 最新ではない / 書き換えた local offer を適用する。W3C どおり InvalidModificationError で拒否し、状態は変えない。
+      // Act: 最新ではない offer (o= 行が違う) と、最新 offer に適用できない書き換え
+      // (direction / ICE の資格情報) をした offer を適用する。munging は受け付けるが
+      // (W3C からの意図的な逸脱)、別の createOffer() の offer と適用できない変更は
+      // InvalidModificationError で拒否し、状態は変えない。
       await c.setLocal(a, older, { rejects: "InvalidModificationError" });
       await c.setLocal(a, latest.sdp.replace("a=sendrecv", "a=recvonly"), {
         rejects: "InvalidModificationError",

@@ -71,13 +71,13 @@ reviewable diff does not depend on external PR text.
 
 ### connectionStateChange
 
-> `readonly` **connectionStateChange**: [`Event`](Event.md)\<\[`"closed"` \| `"new"` \| `"connected"` \| `"connecting"` \| `"disconnected"` \| `"failed"`\]\>
+> `readonly` **connectionStateChange**: [`Event`](Event.md)\<\[`"closed"` \| `"connected"` \| `"disconnected"` \| `"new"` \| `"failed"` \| `"connecting"`\]\>
 
 ***
 
 ### iceConnectionStateChange
 
-> `readonly` **iceConnectionStateChange**: [`Event`](Event.md)\<\[`"closed"` \| `"new"` \| `"connected"` \| `"disconnected"` \| `"completed"` \| `"failed"` \| `"checking"`\]\>
+> `readonly` **iceConnectionStateChange**: [`Event`](Event.md)\<\[`"closed"` \| `"connected"` \| `"disconnected"` \| `"completed"` \| `"new"` \| `"failed"` \| `"checking"`\]\>
 
 ***
 
@@ -115,6 +115,24 @@ same event object is passed here, to `onicecandidateerror` and to the
 
 ***
 
+### onIceGatheringError
+
+> `readonly` **onIceGatheringError**: [`Event`](Event.md)\<\[[`RTCIceGatheringErrorEvent`](../type-aliases/RTCIceGatheringErrorEvent.md)\]\>
+
+The gathering of one ICE transport reported an error (werift extension,
+not W3C, so there is no `on<event>` property or `addEventListener` type;
+see [RTCIceGatheringErrorEvent](../type-aliases/RTCIceGatheringErrorEvent.md)). New reasons may be added.
+
+#### See
+
+ - packages/webrtc/tests/transport/iceGatheringError.test.ts「without STUN / TURN: gathering completes with end-of-candidates and both reasons are reported」
+ - packages/webrtc/tests/transport/iceGatheringError.test.ts「an unreachable STUN server still gives only its 701 as icecandidateerror」
+ - packages/webrtc/tests/transport/iceGatheringError.test.ts「without BUNDLE each transport reports its own errors」
+ - packages/webrtc/tests/transport/iceGatheringError.test.ts「nothing is reported after close」
+ - packages/webrtc/tests/transport/iceGatheringError.test.ts「a transport a rollback discards (pending only) reports nothing」
+
+***
+
 ### onNegotiationneeded
 
 > `readonly` **onNegotiationneeded**: [`Event`](Event.md)\<\[\]\>
@@ -129,7 +147,7 @@ same event object is passed here, to `onicecandidateerror` and to the
 
 ### onTrack
 
-> `readonly` **onTrack**: [`Event`](Event.md)\<\[[`MediaStreamTrack`](MediaStreamTrack.md)\]\>
+> `readonly` **onTrack**: [`Event`](Event.md)\<\[[`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>\]\>
 
 ***
 
@@ -272,11 +290,11 @@ v13.6.0, v12.17.0
 
 #### Get Signature
 
-> **get** **connectionState**(): `"closed"` \| `"new"` \| `"connected"` \| `"connecting"` \| `"disconnected"` \| `"failed"`
+> **get** **connectionState**(): `"closed"` \| `"connected"` \| `"disconnected"` \| `"new"` \| `"failed"` \| `"connecting"`
 
 ##### Returns
 
-`"closed"` \| `"new"` \| `"connected"` \| `"connecting"` \| `"disconnected"` \| `"failed"`
+`"closed"` \| `"connected"` \| `"disconnected"` \| `"new"` \| `"failed"` \| `"connecting"`
 
 ***
 
@@ -332,11 +350,11 @@ v13.6.0, v12.17.0
 
 #### Get Signature
 
-> **get** **iceConnectionState**(): `"closed"` \| `"new"` \| `"connected"` \| `"disconnected"` \| `"completed"` \| `"failed"` \| `"checking"`
+> **get** **iceConnectionState**(): `"closed"` \| `"connected"` \| `"disconnected"` \| `"completed"` \| `"new"` \| `"failed"` \| `"checking"`
 
 ##### Returns
 
-`"closed"` \| `"new"` \| `"connected"` \| `"disconnected"` \| `"completed"` \| `"failed"` \| `"checking"`
+`"closed"` \| `"connected"` \| `"disconnected"` \| `"completed"` \| `"new"` \| `"failed"` \| `"checking"`
 
 ***
 
@@ -932,7 +950,7 @@ v0.1.26
 
 ##### trackOrKind
 
-[`Kind`](../type-aliases/Kind.md) \| [`MediaStreamTrack`](MediaStreamTrack.md)
+[`Kind`](../type-aliases/Kind.md) \| [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\>
 
 ##### options?
 
@@ -1167,14 +1185,17 @@ Cannot be changed after construction. See [BundleCandidates](../type-aliases/Bun
 
 ##### certificateScope
 
-> **certificateScope**: `"process"` \| `"standard"`
+> **certificateScope**: `"standard"` \| `"process"`
 
 Which default DTLS certificate is used when neither `certificates` nor `dtls.keys` is given
 (see [CompatibilityOptionValues](../variables/CompatibilityOptionValues.md)). Cannot be changed after construction.
-- `"process"` (default): one certificate shared by every RTCPeerConnection in the process,
-  so their `a=fingerprint` values are identical.
-- `"standard"`: each RTCPeerConnection generates its own certificate, as browsers do.
-  All DTLS transports of that connection share it.
+- `"standard"` (default): each RTCPeerConnection generates its own certificate, as browsers do.
+  All DTLS transports of that connection share it. A peer that learns one connection's
+  certificate cannot reuse it against another connection (see docs/security/post-quantum.md).
+  Generating one costs about 0.2 ms of CPU per connection.
+- `"process"` (the default up to v0.29.3): one certificate shared by every RTCPeerConnection
+  in the process, so their `a=fingerprint` values are identical. Anyone who connects once
+  gets that certificate, and its key protects every other connection of the process.
 
 Also accepts the v0.27.0 name `"peerConnection"` (= `"standard"`).
 
@@ -1195,7 +1216,9 @@ Also accepts the v0.27.0 name `"peerConnection"` (= `"standard"`).
 > **compatibility**: `"standard"` \| `undefined`
 
 Sets every compatibility option (`certificateScope`, `mLineReuse`,
-`transceiverPairing`, `keyFrameRequestRouting`, see
+`transceiverPairing`, `keyFrameRequestRouting`,
+`dtlsHandshakeValidation`, `dataChannelBinaryType`,
+`iceGatheringCompletion`, see
 [CompatibilityOptionValues](../variables/CompatibilityOptionValues.md)) to the specification / browser behavior
 at once. Cannot be changed after construction.
 - `undefined` (default): each option keeps its own default.
@@ -1205,19 +1228,49 @@ at once. Cannot be changed after construction.
 An option given explicitly always takes precedence over `compatibility`:
 a value given in the same configuration (an old name included) is kept,
 and `setConfiguration()` treats the options as if `compatibility` were
-not set (`keyFrameRequestRouting` may change, the others cannot). An
+not set (`keyFrameRequestRouting`, `dataChannelBinaryType` and
+`iceGatheringCompletion` may change, the others cannot). An
 option given as `undefined` counts as not given.
 
 ```ts
 new RTCPeerConnection({ compatibility: "standard" });
-// certificateScope, mLineReuse, transceiverPairing and
-// keyFrameRequestRouting are all "standard"
+// certificateScope, mLineReuse, transceiverPairing,
+// keyFrameRequestRouting, dtlsHandshakeValidation,
+// dataChannelBinaryType and iceGatheringCompletion are all "standard"
 new RTCPeerConnection({ compatibility: "standard", certificateScope: "process" });
-// certificateScope is "process", the other three are "standard"
+// certificateScope is "process", the others are "standard"
 ```
 
 It does not change `iceServers` / `iceUseDefaultStunServer`, which are not
 compatibility options.
+
+###### See
+
+tests/datachannel/binaryType.test.ts "compatibility: standard makes data channels deliver ArrayBuffer unless dataChannelBinaryType is given"
+
+##### dataChannelBinaryType
+
+> **dataChannelBinaryType**: `"standard"` \| `"nodebuffer"` \| `"arraybuffer"` \| `"blob"`
+
+The initial `binaryType` of every data channel this connection creates,
+by `createDataChannel()` or announced by the remote peer (a compatibility
+option, see [CompatibilityOptionValues](../variables/CompatibilityOptionValues.md) and
+[RTCDataChannelBinaryType](../enumerations/RTCDataChannelBinaryType.md)).
+- `"nodebuffer"` (default, werift's own value): binary messages arrive as
+  a Node.js `Buffer`, as before this option existed.
+- `"standard"`: the browser default, `"arraybuffer"` (W3C); the channel's
+  `binaryType` reads `"arraybuffer"`.
+- `"arraybuffer"` / `"blob"`: binary messages arrive as an `ArrayBuffer`
+  / a `Blob` (`werift/polyfill` uses `"arraybuffer"`).
+
+Another value is a `TypeError`. `compatibility: "standard"` sets it to
+`"standard"` when it is not given. `setConfiguration()` may change it; the
+new value applies to channels created afterwards, and an existing
+channel changes with its own `binaryType` setter.
+
+###### See
+
+tests/datachannel/binaryType.test.ts "dataChannelBinaryType: standard gives channels the W3C default arraybuffer"
 
 ##### debug
 
@@ -1249,13 +1302,149 @@ compatibility options.
 
 ms
 
+##### deliverUnknownPayloadRtp
+
+> **deliverUnknownPayloadRtp**: `boolean`
+
+When true, an RTP packet whose payload type was not negotiated (or was
+dropped by a renegotiation) is delivered on `onReceiveRtp` of the track it
+already resolved to, as `{ type: "unknownPayload" }`, on the SSRC and the
+RID route alike. For consumers that forward raw RTP. The packet is raw: not
+in the receive statistics or NACK, it does not unmute the track or update
+`track.header`, and padding-only packets are not delivered. Default false:
+such packets are dropped.
+
 ##### dtls
 
 > **dtls**: `object`
 
+###### dtls.cipherSuites
+
+> **cipherSuites**: [`CipherSuites`](../type-aliases/CipherSuites.md)[] \| `undefined`
+
+###### dtls.helloRetryRequest
+
+> **helloRetryRequest**: `boolean` \| `undefined` = `config.dtls.helloRetryRequest`
+
+###### dtls.hybridKeyShares?
+
+> `optional` **hybridKeyShares?**: [`DtlsHybridKeyShares`](../type-aliases/DtlsHybridKeyShares.md)
+
+Key shares of the first ClientHello with `keyExchange: "hybrid-preferred"`
+when werift is the DTLS client (the DTLS server and the other modes do
+not send a first ClientHello of their own choice).
+- `"auto"` (default, same as omitting it): only X25519, so the first
+  ClientHello fits one datagram and a server that rejects a fragmented
+  first ClientHello still connects; a server that prefers the hybrid
+  group asks for it with a HelloRetryRequest (one more round trip).
+  With [PeerConfig.sped](../interfaces/PeerConfig.md#sped) and a peer that advertises SPED, both
+  shares.
+- `"hybrid-and-x25519"`: always X25519MLKEM768 + X25519, also without
+  SPED. A hybrid-preferring server (werift, Chromium, Pion) picks
+  X25519MLKEM768 without a HelloRetryRequest, and a classic server picks
+  X25519 from the second share; the first ClientHello (~1.5 KB) is
+  fragmented over two datagrams, which some servers (wolfSSL by default)
+  reject. With DTLS 1.2 in `protocolVersions` the same shares go in the
+  dual-stack ClientHello, which a DTLS 1.2 cookie server receives as one
+  datagram larger than the MTU.
+
+Any other `keyExchange` throws (constructor and `setConfiguration()`).
+Fixed once a DTLS transport exists.
+
+###### See
+
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares %s without SPED: the DTLS client sends ClientHellos with message_seq %j and negotiates X25519MLKEM768"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares hybrid-and-x25519 × a classic DTLS server connects with X25519 from the second share without a HelloRetryRequest"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybridKeyShares other than auto without keyExchange hybrid-preferred throws from the constructor and setConfiguration (%s)"
+
+###### dtls.keyExchange?
+
+> `optional` **keyExchange?**: [`DtlsKeyExchange`](../type-aliases/DtlsKeyExchange.md)
+
+DTLS 1.3 key exchange (the key_share groups the handshake offers and
+accepts). DTLS 1.2 is not affected.
+- `"classic"` (default, same as omitting it): X25519, then P-256.
+- `"hybrid-preferred"`: the hybrid post-quantum group X25519MLKEM768
+  (ML-KEM-768 + X25519, TLS NamedGroup 0x11EC) first, then X25519 and
+  P-256. As DTLS client werift sends only an X25519 key share (both
+  shares with [PeerConfig.sped](../interfaces/PeerConfig.md#sped) and a peer that advertises SPED, or
+  always with `hybridKeyShares: "hybrid-and-x25519"`);
+  a server that prefers the hybrid group asks for it with a
+  HelloRetryRequest. Firefox as DTLS server stays on X25519; use
+  `"hybrid-required"` when that direction must be post-quantum too.
+- `"hybrid-required"`: X25519MLKEM768 only. A peer without hybrid
+  support fails the DTLS handshake (`handshake_failure`, the transport
+  and the connection become `"failed"`); it never falls back to ECDHE
+  silently.
+
+Only the key exchange is post-quantum. Certificates, CertificateVerify
+signatures and the SDP fingerprint stay RSA / ECDSA, so the hybrid group
+protects recorded traffic against later decryption
+(harvest-now-decrypt-later) but authentication is not post-quantum.
+
+The hybrid modes need DTLS 1.3 in `protocolVersions` (`"hybrid-required"` cannot be combined with DTLS 1.2: a DTLS 1.2 peer would connect with ECDHE) and ML-KEM-768 in
+`node:crypto` (Node.js 24.7+ built with OpenSSL 3.5+; not Node.js 22);
+otherwise the constructor and `setConfiguration()` throw. Check the
+runtime with `isX25519MLKEM768Supported()`. The hybrid ClientHello and
+ServerHello are fragmented over several datagrams.
+`getStats()` reports the negotiated group in the transport stats
+(`warpTlsGroup`, e.g. `"X25519MLKEM768"` or `"x25519"`). Fixed once a
+DTLS transport exists.
+
+###### See
+
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-preferred peers negotiate X25519MLKEM768 and carry DataChannel and SRTP media"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "%s (offerer, DTLS server) × %s (answerer, DTLS client) falls back to x25519"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "hybrid-required fails against a classic peer instead of falling back (%s offerer × %s answerer)"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "SPED with a peer that advertises SPED sends the hybrid and X25519 shares in the first ClientHello and negotiates X25519MLKEM768 without a HelloRetryRequest"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "SPED carries the HelloRetryRequest and the fragmented hybrid ClientHello / ServerHello in ICE Binding when the remote description does not advertise SPED"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "SPED peers on a relay-only path (TURN over %s) send the two-share first ClientHello directly through TURN in datagrams of at most 1200 bytes and negotiate X25519MLKEM768"
+ - tests/integrate/dtlsHybridKeyExchange.test.ts "keyExchange cannot be changed after a DTLS transport is created"
+
 ###### dtls.keys?
 
 > `optional` **keys?**: [`DtlsKeys`](../type-aliases/DtlsKeys.md)
+
+###### dtls.maxEarlyAppDataBytes?
+
+> `optional` **maxEarlyAppDataBytes?**: `number`
+
+Max bytes of that held data. Default 256 KiB; same rules as
+`maxEarlyAppDataRecords`.
+
+###### dtls.maxEarlyAppDataRecords?
+
+> `optional` **maxEarlyAppDataRecords?**: `number`
+
+Max application-data records held before the peer is authenticated
+(DTLS 1.2 records that overtook the peer's Finished, DTLS 1.3 early
+records, the SDP fingerprint gate). Default 256; a positive integer or
+`EARLY_APP_DATA_UNLIMITED`. Fixed once a DTLS transport exists.
+
+###### See
+
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "constructor limits reach the DTLS socket and the fingerprint gate of a connected transport"
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
+ - tests/integrate/dtlsEarlyAppDataLimits.test.ts "the limits cannot be changed after a DTLS transport is created"
+
+###### dtls.protocolVersions
+
+> **protocolVersions**: [`DtlsVersion`](../enumerations/DtlsVersion.md)[] \| `undefined`
+
+##### dtlsHandshakeValidation
+
+> **dtlsHandshakeValidation**: `"standard"` \| `"lenient"`
+
+How strictly the DTLS 1.2 handshake validates the peer's messages (see
+[CompatibilityOptionValues](../variables/CompatibilityOptionValues.md)). Cannot be changed after construction.
+- `"lenient"` (default): a malformed `supported_versions` is ignored and
+  DTLS 1.2 negotiated, duplicate extensions are accepted and `use_srtp`
+  is read without length checks, as before the strict checks.
+- `"standard"`: RFC-strict; these fail the handshake (a malformed
+  `supported_versions` with a `protocol_version` alert).
+
+A `supported_versions` without an overlapping version fails either way,
+and DTLS 1.3 always validates strictly.
 
 ##### filterProbePaddingOnReceiveRtp
 
@@ -1302,7 +1491,8 @@ renomination): how soon a pair is unwritable (`unwritableMinChecks`,
 `unwritableTimeout`) and how soon a selected pair that stopped receiving
 moves to a backup (`receivingTimeout`, `receivingSwitchingDelay`). Maps
 to `IceOptions.failover`; each unset or invalid value keeps its default
-(libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms).
+(libwebrtc's: 5 checks, 5000 ms, 2500 ms, 1000 ms). The unwritable
+thresholds also decide when `connectionState` becomes `disconnected`.
 
 ##### iceFilterCandidatePair
 
@@ -1312,8 +1502,42 @@ to `IceOptions.failover`; each unset or invalid value keeps its default
 
 > **iceFilterStunResponse**: ((`message`, `addr`, `protocol`) => `boolean`) \| `undefined`
 
-If provided, is called on each STUN request.
+If provided, is called on eligible authenticated Binding Requests.
 Return `true` if a STUN response should be sent, false if it should be skipped.
+
+##### iceGatheringCompletion
+
+> **iceGatheringCompletion**: `"standard"` \| `"blocking"`
+
+Whether `setLocalDescription()` waits for ICE candidate gathering. A
+compatibility option: `compatibility: "standard"` (and so
+`werift/polyfill`) sets `"standard"` unless it is given;
+`setConfiguration()` changes it from the next `setLocalDescription()`.
+
+- `"blocking"` (default): resolves once the host candidates, every TURN
+  allocation and the representative server-reflexive queries are done;
+  the description carries them.
+- `"standard"` (W3C webrtc-pc / RFC 8838, as browsers): resolves once
+  the description is applied, before any candidate. Every candidate
+  trickles through `icecandidate` and is added to the local
+  description; the end-of-candidates `null` comes once, last. Gathering
+  failures are events, never a rejection.
+
+A peer that cannot trickle uses `"blocking"` or the wait in "Trickle
+ICE" of the README.
+
+###### See
+
+ - tests/iceGatheringCompletion/acceptance.test.ts "(blocking, the default) 2.1: setLocalDescription() still waits for the TURN allocation"
+ - tests/transport/iceGatheringCompletion.test.ts "resolves before any candidate while the TURN allocation and STUN query hang"
+ - tests/transport/iceGatheringCompletion.test.ts "trickled candidates are added to localDescription"
+ - tests/transport/iceGatheringCompletion.test.ts "with two transports end-of-candidates comes once, after the last candidate"
+ - tests/transport/iceGatheringCompletion.test.ts "a TURN authentication failure is an icecandidateerror, not a rejection"
+ - tests/transport/iceGatheringCompletion.test.ts "a change applies from the next setLocalDescription()"
+ - tests/transport/iceGatheringCompletion.test.ts "compatibility: standard sets standard unless iceGatheringCompletion is given"
+ - tests/transport/iceGatheringCompletion.test.ts "the README's non-trickle wait settles with bundleCandidates %s: first offer, renegotiation without a gathering, new BUNDLE owner"
+ - tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s while it gathers: end-of-candidates still comes once"
+ - tests/pbt/gatheringEnd/gatheringEndProperty.test.ts "fixed: %s with an end-of-candidates held: the replaced gathering announces none"
 
 ##### iceIncomingCheckTimeout
 
@@ -1326,8 +1550,10 @@ for ICE-TCP, or none werift can reach). Without a check in that time the
 ICE transport fails. With `iceLite`, which sends no checks, ICE waits the
 same time whenever it has no candidate pair, also while it still
 gathers. The deadline is fixed when the wait begins; once gathering ended
-without a socket that could receive a check, ICE fails at once. Defaults
-to 30 when undefined; 0 fails at once.
+without a socket that could receive a check, ICE fails at once. It also
+bounds, from the start of the checks, the wait for a late check after
+every candidate pair failed (in the role of the RFC 8863 PAC timer).
+Defaults to 30 when undefined; 0 fails at once.
 
 ##### iceInterfaceAddresses
 
@@ -1443,7 +1669,8 @@ the attribute regardless. Defaults to false.
 
 Seconds to wait for server-reflexive candidates while gathering.
 Defaults to 5 when undefined. `setLocalDescription()` waits for it only
-on the wildcard and default-route sockets (see `iceInterfaceAddresses`).
+on the wildcard and default-route sockets (see `iceInterfaceAddresses`),
+and only with `iceGatheringCompletion: "blocking"`.
 
 ##### iceTcpPassive
 
@@ -1491,7 +1718,7 @@ such as google cloud run
 
 ##### keyFrameRequestRouting
 
-> **keyFrameRequestRouting**: `"fallback"` \| `"standard"`
+> **keyFrameRequestRouting**: `"standard"` \| `"fallback"`
 
 Where a PLI / FIR goes when no route has its target SSRC (see
 [CompatibilityOptionValues](../variables/CompatibilityOptionValues.md) and [KeyFrameRequestRouting](../type-aliases/KeyFrameRequestRouting.md)).
@@ -1552,6 +1779,41 @@ Queue RTP until DTLS is connected and a codec is set. Default true when this obj
 
 Max queued packets when enabled. Oldest packets are dropped. Default 256.
 
+##### retransmissionHistory
+
+> **retransmissionHistory**: `object`
+
+###### retransmissionHistory.durationMs?
+
+> `optional` **durationMs?**: `number`
+
+A packet sent longer ago than this (ms) is not retransmitted.
+Default: no age limit (only the packet / byte caps apply).
+
+###### retransmissionHistory.maxBytes?
+
+> `optional` **maxBytes?**: `number`
+
+Max logical bytes kept: RTP header + every payload buffer an entry
+holds (with RED, the RED payload and the payload before RED encoding).
+A payload shared with other senders is counted by every sender. Default
+unlimited, or 8 MiB when `durationMs` is set.
+
+###### retransmissionHistory.maxPackets?
+
+> `optional` **maxPackets?**: `number`
+
+Max packets kept. Default 128, or 4096 when `durationMs` is set.
+Clamped to 1..32768 (half the 16-bit sequence space).
+
+###### retransmissionHistory.minRetransmitIntervalMs?
+
+> `optional` **minRetransmitIntervalMs?**: `number`
+
+A packet whose last retransmission was written less than this many ms
+ago, or whose retransmission is still waiting to be written, is not
+retransmitted again for a repeated NACK. Default 0 (always retransmit).
+
 ##### rtcpMuxPolicy
 
 > **rtcpMuxPolicy**: `"require"`
@@ -1563,6 +1825,20 @@ Max queued packets when enabled. Oldest packets are dropped. Default 256.
 ###### sctp.mtu
 
 > **mtu**: `number`
+
+##### sped?
+
+> `optional` **sped?**: `boolean`
+
+Opt-in SPED (DTLS handshake embedded in ICE Binding).
+Omit or false: ICE completes, then DTLS starts (current serial path).
+true: this PeerConnection only overlaps ICE checks with DTLS 1.3 handshake.
+Requires explicit DTLS 1.3 in `dtls.protocolVersions`
+(`dtls.protocolVersions` defaults to empty / DTLS 1.2 only).
+Cannot be combined with `dtls.helloRetryRequest: true`
+(SPED uses ICE-authenticated address validation, not a DTLS cookie).
+Both are validated by the constructor and `setConfiguration()`, which
+throw synchronously and leave the configuration unchanged.
 
 ##### transceiverPairing
 
@@ -1603,6 +1879,10 @@ after construction.
 Preferred IP family of the TURN/UDP socket, applied only when the TURN
 server is a hostname. Ignored for an IP literal server, whose own family
 always selects the socket. Defaults to 4 when undefined.
+
+##### warp
+
+> **warp**: \{ `allowEarlyServerData?`: `boolean`; `earlyMediaPolicy?`: `"buffer"` \| `"drop"`; `sendBeforeNomination?`: `boolean`; \} \| `undefined`
 
 ***
 
@@ -1655,7 +1935,7 @@ v1.0.0
 
 ##### selector?
 
-[`MediaStreamTrack`](MediaStreamTrack.md) \| `null`
+[`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\> \| `null`
 
 #### Returns
 

@@ -14,7 +14,7 @@ import {
   RTCIceTransport,
   RTCPeerConnection,
 } from "../../src";
-import { iceTransportPair } from "../fixture";
+import { iceTransportPair, preparedIceTransportPair } from "../fixture";
 import {
   connectPeerConnections,
   connectWithIceConfigs,
@@ -509,13 +509,18 @@ describe("iceTransport", () => {
     });
 
     test("turnTlsOptions / turnUdpFamily / turnTransport に undefined を明示すると解除され、次の gathering に反映される", async () => {
-      // Arrange: TLS 設定付きの TURN で gather 完了まで進める
+      // Arrange: 外部ネットワークを使わないローカル TLS TURN で gather 完了まで進める
+      const localTurnHost = getHostAddresses(true, false)[0]!;
+      const turnServer = await createLocalTurnServer(localTurnHost, {
+        tls: true,
+      });
+      const [turnHost, turnPort] = turnServer.tlsAddress!;
       const pc = createLocalPeerConnection({
         iceServers: [
           {
-            urls: "turns:turn.example.com:5349",
-            username: "u",
-            credential: "p",
+            urls: `turns:${turnHost}:${turnPort}`,
+            username: TURN_TEST_USERNAME,
+            credential: TURN_TEST_PASSWORD,
           },
         ],
         turnTransport: "tls",
@@ -559,6 +564,7 @@ describe("iceTransport", () => {
         expect(ice.connection.options.turnUdpFamily).toBeUndefined();
       } finally {
         await pc.close();
+        await turnServer.close();
       }
     });
 
@@ -1151,6 +1157,29 @@ describe("iceTransport", () => {
     await Promise.all([transport1.stop(), transport2.stop()]);
     expect(transport1.state).toBe("closed");
     expect(transport2.state).toBe("closed");
+  });
+
+  test("concurrent start() calls all settle once ICE connects", async () => {
+    // Arrange: gather 済みで remote params を設定した未開始の transport ペア
+    const [transport1, transport2] = await preparedIceTransportPair();
+
+    try {
+      // Act: 再交渉ごとの connect() を模して同じ transport の start() を重ねて呼ぶ
+      const starts = [
+        transport1.start(),
+        transport1.start(),
+        transport1.start(),
+        transport2.start(),
+        transport2.start(),
+      ];
+
+      // Assert: 待機中の呼び出しも含めて全て成功し、両側が connected になる
+      await expect(Promise.all(starts)).resolves.toBeDefined();
+      expect(transport1.state).toBe("connected");
+      expect(transport2.state).toBe("connected");
+    } finally {
+      await Promise.all([transport1.stop(), transport2.stop()]);
+    }
   });
 
   test("gather includes TCP host candidates when enabled", async () => {

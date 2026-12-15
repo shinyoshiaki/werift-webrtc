@@ -3,12 +3,20 @@ import * as dns from "node:dns";
 import * as net from "node:net";
 import type * as os from "node:os";
 import * as tls from "node:tls";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { deepStrictEqual } from "assert";
 import { EventEmitter } from "events";
 import { readFileSync } from "fs";
 import type mdns from "multicast-dns";
 import { type Address, Event, type Transport } from "../../common/src";
-import { NodeStunServer, NodeTurnServer } from "../../ice-server/src";
+import {
+  makeLongTermKey,
+  NodeStunServer,
+  NodeTurnServer,
+  PasswordAlgorithm,
+} from "../../ice-server/src";
+import { seededRandom } from "../../pbt/src";
 import { Candidate } from "../src/candidate";
 import { MdnsLookup } from "../src/dns/lookup";
 import {
@@ -23,6 +31,10 @@ import {
   type IceOptions,
   normalizeIceServerOptions,
 } from "../src/iceBase";
+import {
+  connectionDatagramEvent,
+  type IceDatagramContext,
+} from "../src/internal/datagram";
 import type { ProvisionalChecklist } from "../src/provisional";
 import type { AttributeKey } from "../src/stun/attributes";
 import {
@@ -35,6 +47,7 @@ import { Message, parseMessage } from "../src/stun/message";
 import { StunProtocol } from "../src/stun/protocol";
 import { splitTurnTcpFrames } from "../src/turn/frame";
 import {
+  createTurnClient,
   makeIntegrityKey,
   type StunOverTurnProtocol,
   TurnProtocol,
@@ -265,6 +278,7 @@ export function createConsentHarness(
     iceControlling,
   );
   nominated.nominated = true;
+  nominated.updateState(CandidatePairState.SUCCEEDED);
 
   const connection = new Connection(iceControlling, options.iceOptions);
   connection.remoteUsername = "remote";
@@ -284,6 +298,251 @@ export function createConsentHarness(
     requestTimes: protocol.requestTimes,
     sentMessages: protocol.sentMessages,
   };
+}
+
+/** How the scripted peer of {@link createConsentNetworkHarness} answers one consent request. */
+export type ConsentPeerReply = {
+  /** Round trip (ms) from the request's send to the response's arrival. */
+  delay: number;
+  /** The request or its response is lost: nothing arrives. */
+  drop?: boolean;
+  /** Source address of the response (default: the remote candidate). */
+  from?: Address;
+  /** MESSAGE-INTEGRITY key (default: the remote password); null: unsigned. */
+  key?: string | null;
+  /** Answer with another transaction ID than the request's (an unknown txid). */
+  unknownTransactionId?: boolean;
+};
+
+/** A consent request the scripted peer saw. */
+export type ConsentPeerRequest = {
+  /** 0-based index of the request on the wire. */
+  index: number;
+  sentAt: number;
+  transactionIdHex: string;
+};
+
+/** The peer's script: replies to a request (one entry per response it sends). */
+export type ConsentPeerScript = (
+  request: ConsentPeerRequest,
+) => ConsentPeerReply | ConsentPeerReply[] | undefined;
+
+/** Outcome of a response the scripted peer delivered to the agent. */
+export type ConsentDelivery = {
+  transactionIdHex: string;
+  requestIndex: number;
+  at: number;
+  /** Its transaction was still registered in the protocol when it arrived. */
+  registered: boolean;
+  /** `responsesReceived` of the pair grew: consent took the response. */
+  accepted: boolean;
+};
+
+export type ConsentNetworkHarness = {
+  connection: Connection;
+  nominated: CandidatePair;
+  protocol: StunProtocol;
+  remoteAddr: Address;
+  /** Consent requests on the wire, in order. */
+  requests: ConsentPeerRequest[];
+  /** Every response delivered to the agent, in order. */
+  deliveries: ConsentDelivery[];
+  /** Application data that reached the transport. */
+  dataSent: Buffer[];
+  /** Replace the peer's script (an RTT step, a loss burst). */
+  setScript: (script: ConsentPeerScript) => void;
+  /** Transactions the protocol still has open. */
+  openTransactions: () => number;
+  /** Unhandled promise rejections since the harness was built. */
+  unhandledRejections: unknown[];
+  /** Time (ms) since the harness was built (the clock of every recorded time). */
+  elapsed: () => number;
+  /** When the agent moved to `failed` (undefined: it did not). */
+  failedAt: () => number | undefined;
+  dispose: () => Promise<void>;
+};
+
+/**
+ * Arrange: a Connection whose selected pair uses a real `StunProtocol` (and
+ * so real `Transaction`s), its UDP transport replaced by a scripted network.
+ * Every consent request on the wire goes to a peer that answers it as
+ * `script` says (round trip, loss, source address, MESSAGE-INTEGRITY key,
+ * unknown txid), with a BINDING success response signed with the remote
+ * password and fingerprinted, delivered through `datagramReceived`, so a
+ * response that comes after its transaction ended is dropped as on a real
+ * socket. Use with fake timers and a fixed `Math.random`; starts consent
+ * (`consent.start()`) as the selection does.
+ */
+export function createConsentNetworkHarness(
+  script: ConsentPeerScript,
+  options: {
+    /** RTT (s) the pair measured before its selection (undefined: unknown). */
+    initialRtt?: number;
+    remoteIsLite?: boolean;
+    iceControlling?: boolean;
+    iceOptions?: Partial<IceOptions>;
+  } = {},
+): ConsentNetworkHarness {
+  const remoteAddr: Address = ["192.0.2.2", 5000];
+  const remotePassword = "remote-password";
+  const startedAt = Date.now();
+  const elapsed = () => Date.now() - startedAt;
+  const protocol = new StunProtocol();
+  protocol.localCandidate = createConsentCandidate("192.0.2.1", 4000, "local");
+  const requests: ConsentPeerRequest[] = [];
+  const deliveries: ConsentDelivery[] = [];
+  const dataSent: Buffer[] = [];
+  let current = script;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+
+  const nominated = new CandidatePair(
+    protocol,
+    createConsentCandidate(remoteAddr[0], remoteAddr[1], "remote"),
+    options.iceControlling ?? true,
+  );
+  // A nominated pair is a valid pair (RFC 8445 §8.1.1): its check succeeded.
+  nominated.updateState(CandidatePairState.SUCCEEDED);
+  nominated.nominated = true;
+  nominated.rtt = options.initialRtt;
+
+  const deliver = (request: ConsentPeerRequest, reply: ConsentPeerReply) => {
+    const transactionId = reply.unknownTransactionId
+      ? Buffer.alloc(12, 0xab)
+      : Buffer.from(request.transactionIdHex, "hex");
+    const response = new Message(
+      methods.BINDING,
+      classes.RESPONSE,
+      transactionId,
+    );
+    response.setAttribute("XOR-MAPPED-ADDRESS", ["192.0.2.1", 4000]);
+    const key = reply.key === undefined ? remotePassword : reply.key;
+    if (key !== null) {
+      response.addMessageIntegrity(Buffer.from(key, "utf8"));
+    }
+    response.addFingerprint();
+    const registered = response.transactionIdHex in protocol.transactions;
+    const before = nominated.responsesReceived;
+    (protocol as any).datagramReceived(
+      response.bytes,
+      reply.from ?? remoteAddr,
+    );
+    const delivery: ConsentDelivery = {
+      transactionIdHex: response.transactionIdHex,
+      requestIndex: request.index,
+      at: elapsed(),
+      registered,
+      accepted: false,
+    };
+    deliveries.push(delivery);
+    // The consent callback runs after the transaction's promise settles.
+    void Promise.resolve()
+      .then(() => Promise.resolve())
+      .then(() => Promise.resolve())
+      .then(() => {
+        delivery.accepted = nominated.responsesReceived > before;
+      });
+  };
+
+  (protocol as any).transport = {
+    closed: false,
+    socketType: "udp4",
+    type: "udp",
+    addressFamily: 4,
+    address: { address: "192.0.2.1", port: 4000 },
+    close: async () => {},
+    send: async (data: Buffer) => {
+      const message = parseMessage(data);
+      if (!message) {
+        dataSent.push(Buffer.from(data));
+        return;
+      }
+      if (
+        message.messageClass !== classes.REQUEST ||
+        message.messageMethod !== methods.BINDING
+      ) {
+        return;
+      }
+      const request: ConsentPeerRequest = {
+        index: requests.length,
+        sentAt: elapsed(),
+        transactionIdHex: message.transactionIdHex,
+      };
+      requests.push(request);
+      const result = current(request);
+      const replies = result === undefined ? [] : [result].flat();
+      for (const reply of replies) {
+        if (reply.drop) continue;
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          deliver(request, reply);
+        }, reply.delay);
+        timers.add(timer);
+      }
+    },
+  };
+
+  const unhandledRejections: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandledRejections.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+
+  const connection = new Connection(
+    options.iceControlling ?? true,
+    options.iceOptions,
+  );
+  connection.remoteUsername = "remote";
+  connection.remotePassword = remotePassword;
+  connection.remoteIsLite = options.remoteIsLite ?? true;
+  connection.nominated = nominated;
+  connection.state = "connected";
+  let failedAt: number | undefined;
+  connection.stateChanged.subscribe((state) => {
+    if (state === "failed" && failedAt === undefined) failedAt = elapsed();
+  });
+  // Private method is reachable at runtime for consent lifecycle tests.
+  (connection as any).consent.start();
+
+  return {
+    connection,
+    nominated,
+    protocol,
+    remoteAddr,
+    requests,
+    deliveries,
+    dataSent,
+    setScript: (next) => {
+      current = next;
+    },
+    openTransactions: () => Object.keys(protocol.transactions).length,
+    unhandledRejections,
+    elapsed,
+    failedAt: () => failedAt,
+    dispose: async () => {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      await connection.close();
+      await protocol.close();
+      process.off("unhandledRejection", onUnhandled);
+    },
+  };
+}
+
+/**
+ * A {@link ConsentPeerScript} answering every request after `rtt` ms, losing
+ * `loss` of the round trips by a seeded stream (`seededRandom`), so a loss
+ * pattern replays exactly.
+ */
+export function lossyConsentPeer(
+  rtt: number | ((request: ConsentPeerRequest) => number),
+  loss = 0,
+  seed = 1,
+): ConsentPeerScript {
+  const random = seededRandom(seed);
+  return (request) => ({
+    delay: typeof rtt === "number" ? rtt : rtt(request),
+    drop: loss > 0 && random.chance(loss),
+  });
 }
 
 export function readMessage(name: string) {
@@ -404,6 +663,7 @@ export async function createLocalTurnServer(
     nonceLifetime?: number;
     /** Clock of the server in milliseconds, to expire nonces without waiting. */
     now?: () => number;
+    passwordAlgorithms?: PasswordAlgorithm[];
   } = {},
 ) {
   const credentials = options.credentials ?? {
@@ -425,25 +685,67 @@ export async function createLocalTurnServer(
     tls: options.tls ? getLocalTurnServerTlsOptions() : undefined,
     nonceLifetime: options.nonceLifetime,
     now: options.now,
+    passwordAlgorithms: options.passwordAlgorithms,
   });
   await server.listen();
   return Object.assign(server, { authenticatedUsernames });
 }
 
 /**
- * Shared Arrange helper: two host-only connections with a nominated pair.
- * `options` / `optionsB` apply to `a` and `b` (`optionsB` defaults to
- * `options`).
+ * Shared Arrange helper: two loopback Connections with a nominated pair.
+ * Sockets are bound to 127.0.0.1 so the datagram source always matches the
+ * candidate address (wildcard sockets on multi-homed hosts may not).
+ * `options` / `optionsB` apply to `a` and `b`; `optionsB` defaults to `options`.
  */
 export async function createConnectedPair(
   options: Partial<IceOptions> = {},
   optionsB: Partial<IceOptions> = options,
 ) {
-  const a = createTestConnection(true, options);
-  const b = createTestConnection(false, optionsB);
-  await inviteAccept(a, b);
-  await Promise.all([a.connect(), b.connect()]);
+  const { a, b, connecting } = await startConnectingPair(options, optionsB);
+  await connecting;
   return { a, b };
+}
+
+export async function startConnectingPair(
+  options: Partial<IceOptions> = {},
+  optionsB: Partial<IceOptions> = options,
+  { endOfCandidates = true }: { endOfCandidates?: boolean } = {},
+) {
+  const loopbackOptions: Partial<IceOptions> = {
+    useIpv6: false,
+    interfaceAddresses: { udp4: "127.0.0.1" },
+    additionalHostAddresses: ["127.0.0.1"],
+    filterCandidatePair: (pair) => pair.remoteCandidate.host === "127.0.0.1",
+  };
+  const a = createTestConnection(true, { ...loopbackOptions, ...options });
+  const b = createTestConnection(false, { ...loopbackOptions, ...optionsB });
+  if (endOfCandidates) {
+    await inviteAccept(a, b);
+  } else {
+    await Promise.all([a.gatherCandidates(), b.gatherCandidates()]);
+    for (const [from, to] of [
+      [a, b],
+      [b, a],
+    ]) {
+      to.remoteUsername = from.localUsername;
+      to.remotePassword = from.localPassword;
+      for (const candidate of from.localCandidates) {
+        await to.addRemoteCandidate(candidate);
+      }
+    }
+  }
+  const connecting = Promise.all([a.connect(), b.connect()]);
+  connecting.catch(() => undefined);
+  return { a, b, connecting };
+}
+
+/** Arrange: collect internal datagram contexts delivered by a Connection. */
+export function collectDatagrams(connection: Connection) {
+  const received: IceDatagramContext[] = [];
+  connectionDatagramEvent(connection).subscribe((ctx) => {
+    received.push(ctx);
+  });
+  return received;
 }
 
 /**
@@ -1151,6 +1453,20 @@ export async function createHeldUdpProxy(target: Address) {
   const upstream = new Map<string, dgram.Socket>();
   const queued: (() => void)[] = [];
   let held = true;
+  /** Each datagram waits this long (ms) in either direction (`setDelay`). */
+  let delayMs = 0;
+  const timers = new Set<NodeJS.Timeout>();
+  let closed = false;
+  const later = (send: () => void) => {
+    if (closed) return;
+    if (delayMs > 0) {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        send();
+      }, delayMs);
+      timers.add(timer);
+    } else send();
+  };
   front.on("message", (data, rinfo) => {
     const key = `${rinfo.address}:${rinfo.port}`;
     let socket = upstream.get(key);
@@ -1158,11 +1474,11 @@ export async function createHeldUdpProxy(target: Address) {
       socket = dgram.createSocket(family);
       socket.bind(0, host);
       socket.on("message", (reply) => {
-        front.send(reply, rinfo.port, rinfo.address);
+        later(() => front.send(reply, rinfo.port, rinfo.address));
       });
       upstream.set(key, socket);
     }
-    const forward = () => socket!.send(data, target[1], target[0]);
+    const forward = () => later(() => socket!.send(data, target[1], target[0]));
     if (held) queued.push(forward);
     else forward();
   });
@@ -1176,7 +1492,14 @@ export async function createHeldUdpProxy(target: Address) {
     hold() {
       held = true;
     },
+    /** Delay every following datagram by `ms` in each direction (the path's RTT grows by 2 × `ms`). */
+    setDelay(ms: number) {
+      delayMs = ms;
+    },
     close() {
+      closed = true;
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
       for (const socket of upstream.values()) socket.close();
       front.close();
     },
@@ -1405,6 +1728,38 @@ export async function createSilentUdpServer(host = "127.0.0.1") {
   };
 }
 
+/** A UDP peer that answers every Binding request with a 400 error response. */
+export async function createRejectingStunPeer(
+  password: string,
+  host = "127.0.0.1",
+) {
+  const socket = dgram.createSocket("udp4");
+  socket.on("message", (data, rinfo) => {
+    const request = parseMessage(data);
+    if (
+      !request ||
+      request.messageClass !== classes.REQUEST ||
+      request.messageMethod !== methods.BINDING
+    ) {
+      return;
+    }
+    const response = new Message(
+      methods.BINDING,
+      classes.ERROR,
+      request.transactionId,
+    );
+    response.setAttribute("ERROR-CODE", [400, "Bad Request"]);
+    response.addMessageIntegrity(Buffer.from(password, "utf8"));
+    response.addFingerprint();
+    socket.send(response.bytes, rinfo.port, rinfo.address);
+  });
+  await new Promise<void>((resolve) => socket.bind(0, host, () => resolve()));
+  return {
+    address: [host, socket.address().port] as Address,
+    close: () => new Promise<void>((resolve) => socket.close(() => resolve())),
+  };
+}
+
 // --- late TURN relay candidates ---
 
 /** Poll until `predicate` holds (rejects after `timeoutMs`). */
@@ -1436,6 +1791,8 @@ export function forwardLocalCandidates(from: Connection, to: Connection) {
  * finished gathering (relay-only by default) and both know each other's ICE
  * credentials. `gathering` is `late`'s pending gatherCandidates().
  */
+const multiNicSafeLoopbackHost = "127.0.0.1";
+
 export async function createLateRelaySetup({
   late: lateOptions = {},
   early: earlyOptions,
@@ -1446,17 +1803,20 @@ export async function createLateRelaySetup({
     late: Connection,
   ) => Partial<IceOptions>;
 } = {}) {
-  const server = await createLocalTurnServer(getHostAddresses(true, false)[0]!);
+  const host = multiNicSafeLoopbackHost;
+  const interfaceAddresses = { udp4: host };
+  const server = await createLocalTurnServer(host);
   const proxy = await createHeldUdpProxy(server.address!);
   const late = createTestConnection(true, {
+    interfaceAddresses,
     ...proxiedTurnOptions(proxy),
     forceTurn: false,
     ...lateOptions,
   });
-  const early = createTestConnection(
-    false,
-    earlyOptions ? earlyOptions(server, late) : localTurnOptions(server),
-  );
+  const early = createTestConnection(false, {
+    interfaceAddresses,
+    ...(earlyOptions ? earlyOptions(server, late) : localTurnOptions(server)),
+  });
   await early.gatherCandidates();
   const gathering = late.gatherCandidates();
   exchangeIceCredentials(late, early);
@@ -1703,6 +2063,22 @@ export function createScriptedCheckHarness({
     nominating,
     setRemoteCredentials,
   };
+}
+
+/** Arrange/Assert helper: force full GCs, letting settled promises be freed between them. */
+export async function collectGarbage(rounds = 3) {
+  const exposed = (globalThis as { gc?: () => void }).gc;
+  let gc: () => void;
+  if (typeof exposed === "function") {
+    gc = exposed;
+  } else {
+    setFlagsFromString("--expose-gc");
+    gc = runInNewContext("gc") as () => void;
+  }
+  for (let i = 0; i < rounds; i++) {
+    gc();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
 }
 
 // --- regular nomination ---
@@ -2360,8 +2736,10 @@ export async function deliverProvisionalCheck(
       `${local.usernameFragment}:${remote.usernameFragment}`,
     )
     .setAttribute("PRIORITY", 1_000)
-    .setAttribute("ICE-CONTROLLED", 1n);
-  protocol.onRequestReceived.execute(request, addr, Buffer.alloc(0));
+    .setAttribute("ICE-CONTROLLED", 1n)
+    .addMessageIntegrity(Buffer.from(local.password, "utf8"))
+    .addFingerprint();
+  protocol.onRequestReceived.execute(request, addr, request.bytes);
   await new Promise((resolve) => setImmediate(resolve));
   const responded = sendStun.mock.calls.length > 0;
   sendStun.mockRestore();
@@ -2493,6 +2871,8 @@ export function createFakeMdns() {
     get listenerCount() {
       return emitter.listenerCount("response");
     },
+    /** Emit `error` as multicast-dns does for a socket's EACCES / EADDRINUSE. */
+    emitError: (error: Error) => emitter.emit("error", error),
     /** Answer `name` with an A record `address`. */
     respond: (name: string, address = "127.0.0.1") => {
       emitter.emit("response", {
@@ -2606,6 +2986,19 @@ export function turnTestIntegrityKey(realm = TURN_TEST_REALM) {
   return makeIntegrityKey(TURN_TEST_USERNAME, realm, TURN_TEST_PASSWORD);
 }
 
+export function turnTestSha256Key(realm = TURN_TEST_REALM) {
+  return makeLongTermKey(
+    PasswordAlgorithm.SHA256,
+    TURN_TEST_USERNAME,
+    realm,
+    TURN_TEST_PASSWORD,
+  );
+}
+
+export const PASSWORD_ALGORITHMS_SHA256_AND_MD5 = Buffer.from([
+  0, 2, 0, 0, 0, 1, 0, 0,
+]);
+
 /** How a long-term credential error response is built. */
 export interface TurnErrorResponseOptions {
   realm?: string;
@@ -2646,10 +3039,49 @@ export function createTurnErrorResponse(
   return response.bytes;
 }
 
+export const PASSWORD_ALGORITHMS_MD5_ONLY = Buffer.from([0, 1, 0, 0]);
+
+export const STUN_ATTRIBUTE_TYPES = {
+  NONCE: 0x0015,
+  "PASSWORD-ALGORITHMS": 0x8002,
+} as const;
+
+export function createMd5OnlyPasswordAlgorithmsChallenge(
+  request: Message,
+  errorCode: 401 | 438,
+  nonce: Buffer,
+) {
+  return createTurnErrorResponse(request, errorCode, {
+    realm: TURN_TEST_REALM,
+    nonce,
+    attributes: [["PASSWORD-ALGORITHMS", PASSWORD_ALGORITHMS_MD5_ONLY]],
+  });
+}
+
+export function appendRawAttributesToUnsignedWire(
+  bytes: Buffer,
+  attributes: [type: number, value: Buffer][],
+) {
+  const appended = attributes.map(([type, value]) => {
+    const header = Buffer.alloc(4);
+    header.writeUInt16BE(type, 0);
+    header.writeUInt16BE(value.length, 2);
+    const padding = Buffer.alloc((4 - (value.length % 4)) % 4);
+    return Buffer.concat([header, value, padding]);
+  });
+  const message = Buffer.concat([bytes, ...appended]);
+  message.writeUInt16BE(message.length - 20, 2);
+  return message;
+}
+
 /** Wire bytes of a success response to `request` signed with `key`. */
-export function createSignedTurnSuccessResponse(request: Message, key: Buffer) {
+export function createSignedTurnSuccessResponse(
+  request: Message,
+  key: Buffer,
+  integrity: "sha1" | "sha256" = "sha1",
+) {
   return createTurnSuccessResponse(request)
-    .addMessageIntegrity(key)
+    .addIntegrity(key, integrity)
     .addFingerprint().bytes;
 }
 
@@ -2739,6 +3171,43 @@ export function turnCredentialState(turn: TurnProtocol) {
     nonce: turn.nonce,
     integrityKey: turn.integrityKey,
   };
+}
+
+/**
+ * Shared Arrange for third-party TURN server interop: two TURN clients
+ * allocated on `server` over `transport`.
+ */
+export async function createTurnClientPair(
+  server: { address: Address; username: string; password: string },
+  transport: "udp" | "tcp",
+) {
+  const receiver = await createTurnClient(server, { transport });
+  const sender = await createTurnClient(server, { transport });
+  return { receiver, sender };
+}
+
+/**
+ * Act shared by the interop tests: Refresh, CreatePermission and ChannelBind
+ * from `sender` to `receiver`, then one ChannelData; resolves with what
+ * `receiver` got.
+ */
+export async function exchangeOverTurnRequests(
+  sender: TurnProtocol,
+  receiver: TurnProtocol,
+  payload: string,
+) {
+  await sender.requestWithRetry(
+    new Message(methods.REFRESH, classes.REQUEST).setAttribute("LIFETIME", 600),
+    sender.server,
+  );
+  await sender.getPermission(receiver.relayedAddress);
+  await sender.getChannel(receiver.relayedAddress);
+  await receiver.getChannel(sender.relayedAddress);
+  const received = new Promise<string>((resolve) => {
+    receiver.onData.subscribe((data) => resolve(data.toString()));
+  });
+  await sender.sendData(Buffer.from(payload), receiver.relayedAddress);
+  return received;
 }
 
 /** Milliseconds `promise` took to settle, with its outcome. */
@@ -3378,6 +3847,7 @@ export class FailoverPathProtocol implements Protocol {
   readonly unreachable = new Set<number | "all">();
   /** The peer answers this long (ms) after a request; one slower than the response timeout times out. */
   responseDelayMs = 0;
+  dropRequest?: (request: FailoverRequest) => boolean;
   /** Nominations (USE-CANDIDATE / NOMINATION) wait unanswered until `releaseNominations()`. */
   holdNominations = false;
   private readonly heldNominations: (() => void)[] = [];
@@ -3456,7 +3926,8 @@ export class FailoverPathProtocol implements Protocol {
             );
           });
         }
-        if (!this.reaches(addr)) {
+        const dropped = this.dropRequest?.(entry) ?? false;
+        if (dropped || !this.reaches(addr)) {
           const retransmissions = opts.retransmissions ?? 0;
           const timeout = opts.responseTimeout ?? 50;
           let wait = 0;
@@ -3543,8 +4014,10 @@ export async function createFailoverHarness({
   selectDirectly = false,
   responseDelayMs = 0,
   failover,
+  iceLite = false,
 }: {
   iceControlling?: boolean;
+  iceLite?: boolean;
   nomination?: "regular" | "semi-aggressive";
   renomination?: boolean;
   /** `IceOptions.failover` (thresholds). */
@@ -3572,6 +4045,7 @@ export async function createFailoverHarness({
     nomination,
     renomination,
     failover,
+    iceLite,
   });
   connection.remoteIsLite = remoteIsLite;
   connection.remoteRenomination = renomination;
@@ -3584,6 +4058,7 @@ export async function createFailoverHarness({
     queryConsent(): void;
     switchRole(controlling: boolean): void;
     selection: { evaluate(): void };
+    failover: { selected(pair: CandidatePair): void };
   };
   internals.protocols.push(...protocols);
   for (const protocol of protocols) internals.ensureProtocol(protocol);
@@ -3627,6 +4102,7 @@ export async function createFailoverHarness({
     selection.nominated = true;
     selection.updateState(CandidatePairState.SUCCEEDED);
     connection.nominated = selection;
+    internals.failover.selected(selection);
   } else if (iceControlling) {
     selection.handle = connection.checkStart(selection);
     // Regular nomination waits for nominationDelayMs before its check.
@@ -3898,9 +4374,13 @@ export async function createFailoverRealPair({
 }: {
   renomination?: boolean;
 } = {}) {
-  const host = getHostAddresses(true, false)[0]!;
+  const host = multiNicSafeLoopbackHost;
   const server = await createLocalTurnServer(host);
-  const shared: Partial<IceOptions> = { useIpv6: false, renomination };
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    renomination,
+    interfaceAddresses: { udp4: host },
+  };
   const a = createTestConnection(true, {
     ...shared,
     ...localTurnOptions(server),
@@ -4051,17 +4531,941 @@ export function nominationChecklist(
   };
 }
 
+// --- switching the selection by receiving state and RTT (SelectionController) ---
+
+/** Pair priority of the equal-priority sockets of `createRttSwitchHarness`. */
+export const RTT_SWITCH_PRIORITY = 1_000_000;
+
 /**
- * Shared Arrange: run a full garbage collection. Exposes `gc` at runtime
- * (`--expose-gc` through `v8`), so the vitest command needs no extra flag.
+ * Shared Arrange for `SelectionController`: a controlling failover harness
+ * whose sockets are two TURN allocations of equal priority (the pairs to the
+ * one remote candidate tie on priority), the pair of socket 0 selected, and
+ * the RTT of each socket injected as the delay of its peer's answers
+ * (`setRtt`, fake time). `liveness(pair)` is what the failover monitor knows
+ * of a pair; `switchNominations(pair)` the nominating checks sent for it
+ * (USE-CANDIDATE or NOMINATION) since the selection.
  */
-export async function collectGarbage() {
-  const { setFlagsFromString } = await import("node:v8");
-  const { runInNewContext } = await import("node:vm");
-  setFlagsFromString("--expose-gc");
-  const gc = runInNewContext("gc") as () => void;
-  // Promise の反応と FinalizationRegistry の後片付けを挟んで 2 回回す。
-  gc();
-  await new Promise((resolve) => setImmediate(resolve));
-  gc();
+export async function createRttSwitchHarness({
+  renomination = false,
+  locals = [
+    {
+      type: "turn",
+      candidateType: "relay",
+      priority: RTT_SWITCH_PRIORITY,
+    },
+    {
+      type: "turn",
+      candidateType: "relay",
+      priority: RTT_SWITCH_PRIORITY,
+    },
+  ],
+}: {
+  renomination?: boolean;
+  locals?: { type: string; candidateType: string; priority: number }[];
+} = {}) {
+  const h = await createFailoverHarness({
+    renomination,
+    locals,
+    remotes: [FAILOVER_HIGH],
+  });
+  const selectedAt = h.requests().length;
+  const failover = (
+    h.connection as unknown as {
+      failover: {
+        livenessOf(pair: CandidatePair):
+          | {
+              lastReceived: number;
+              missedSince?: number;
+              responses: number;
+            }
+          | undefined;
+      };
+    }
+  ).failover;
+  return {
+    ...h,
+    /** The peer answers checks on socket `local` after `ms` (its RTT, fake time). */
+    setRtt: (local: number, ms: number) => {
+      h.protocols[local].responseDelayMs = ms;
+    },
+    liveness: (pair: CandidatePair) => failover.livenessOf(pair),
+    /** Checks carrying a nomination (USE-CANDIDATE / NOMINATION) sent to `pair` after the first selection; consent checks of the selected pair carry one too. */
+    switchNominations: (pair: CandidatePair) =>
+      h
+        .requestsTo(pair)
+        .filter(
+          (request) =>
+            h.requests().indexOf(request) >= selectedAt &&
+            (request.useCandidate || request.nomination !== undefined),
+        ),
+  };
+}
+
+/**
+ * Shared Arrange: a controlling relay-only agent `a` (forceTurn) with two
+ * TURN allocations of equal priority on one local TURN server, each reached
+ * through its own UDP proxy, and a controlled agent `b` with one IPv4 host
+ * candidate, connected over real sockets. `delay(index, ms)` delays every
+ * datagram between `a` and the TURN server on allocation `index` (its proxy)
+ * by `ms` each way; `relayIndexOf(connection)` is the allocation the
+ * selection of `a` or `b` goes through.
+ */
+export async function createRttSwitchRealPair({
+  renomination = false,
+}: {
+  renomination?: boolean;
+} = {}) {
+  const host = multiNicSafeLoopbackHost;
+  const interfaceAddresses = { udp4: host };
+  const server = await createLocalTurnServer(host);
+  const proxies = [
+    await createHeldUdpProxy(server.address!),
+    await createHeldUdpProxy(server.address!),
+  ];
+  for (const proxy of proxies) proxy.release();
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    renomination,
+    interfaceAddresses,
+  };
+  const a = createTestConnection(true, {
+    ...shared,
+    stunServer: undefined,
+    forceTurn: true,
+    turnServers: proxies.map((proxy) => ({
+      address: proxy.address,
+      username: TURN_TEST_USERNAME,
+      password: TURN_TEST_PASSWORD,
+      transport: "udp" as const,
+    })),
+  });
+  const b = createTestConnection(false, {
+    ...shared,
+  });
+  a.remoteRenomination = renomination;
+  b.remoteRenomination = renomination;
+  await Promise.all([a.gatherCandidates(), b.gatherCandidates()]);
+  exchangeIceCredentials(a, b);
+  await deliverLocalCandidates(a, b, { endOfCandidates: true });
+  await deliverLocalCandidates(b, a, { endOfCandidates: true });
+  await Promise.all([a.connect(), b.connect()]);
+
+  const relays = a.localCandidates.filter(
+    (candidate) => candidate.type === "relay",
+  );
+  /** The relay candidate of `a` the selection of `connection` uses (index in `relays`), or -1. */
+  const relayIndexOf = (connection: Connection) => {
+    const pair = connection.nominated;
+    if (!pair) return -1;
+    const candidate =
+      connection === a ? pair.localCandidate : pair.remoteCandidate;
+    return relays.findIndex(
+      (relay) => relay.host === candidate.host && relay.port === candidate.port,
+    );
+  };
+  /** The proxy of the allocation behind relay candidate `index` of `a`. */
+  const proxyOf = (index: number) => {
+    const relay = relays[index];
+    const protocol = (a as unknown as { protocols: Protocol[] }).protocols.find(
+      (protocol) =>
+        protocol.localCandidate?.host === relay.host &&
+        protocol.localCandidate?.port === relay.port,
+    ) as unknown as { turn?: { server: Address } } | undefined;
+    const server = protocol?.turn?.server;
+    const proxy = proxies.find(
+      (proxy) =>
+        server &&
+        proxy.address[0] === server[0] &&
+        proxy.address[1] === server[1],
+    );
+    if (!proxy) throw new Error(`rtt switch: no proxy for relay ${index}`);
+    return proxy;
+  };
+  /** `a`'s pair on relay candidate `index` (the peer has one host candidate). */
+  const relayPairOf = (index: number) => {
+    const relay = relays[index];
+    const pair = a.checkList.find(
+      (pair) =>
+        pair.localCandidate.host === relay.host &&
+        pair.localCandidate.port === relay.port,
+    );
+    if (!pair) throw new Error(`rtt switch: no pair for relay ${index}`);
+    return pair;
+  };
+  return {
+    a,
+    b,
+    relays,
+    relayIndexOf,
+    relayPairOf,
+    /** Delay every datagram of relay `index` of `a` by `ms` each way. */
+    delay: (index: number, ms: number) => proxyOf(index).setDelay(ms),
+    close: async () => {
+      await Promise.allSettled([a.close(), b.close()]);
+      for (const proxy of proxies) proxy.close();
+      await server.close();
+    },
+  };
+}
+
+// --- checks a staged restart receives before its answer ---
+
+/**
+ * Shared Arrange: `a` (controlling) staged an ICE restart (its offer) and
+ * `b`, which applied that offer, restarted and checked the staged ufrag
+ * before its answer reached `a`. Like Firefox, `b` does not repeat a check
+ * that succeeded: it is controlled and only waits for the nomination
+ * (`bConnected`). Resolves once every check of `b` finished.
+ * `incomingCheckTimeout` is 1 s.
+ */
+export async function createRestartCheckedBeforeAnswer(
+  beforeBChecks?: (a: Connection) => void,
+) {
+  // A generation left without a pair fails after 1 s instead of waiting the
+  // default 30 s for a check that the peer never repeats.
+  const { a, b } = await createConnectedPair({ incomingCheckTimeout: 1 });
+  const staged = {
+    usernameFragment: "rstA",
+    password: "restart-password-a-0000",
+  };
+  a.stageLocalCredentials(staged.usernameFragment, staged.password);
+  beforeBChecks?.(a);
+  await b.restart();
+  await b.gatherCandidates();
+  b.remoteUsername = staged.usernameFragment;
+  b.remotePassword = staged.password;
+  for (const candidate of a.localCandidates) {
+    await b.addRemoteCandidate(
+      remoteHostCandidate(candidate.port, candidate.host),
+    );
+  }
+  await b.addRemoteCandidate(undefined);
+  const bConnected = b.connect();
+  // close() で終わる場合もあるので未処理の reject にしない。
+  bConnected.catch(() => {});
+  await waitUntil(
+    () =>
+      b.checkList.length > 0 &&
+      b.checkList.every((pair) =>
+        (
+          [
+            CandidatePairState.SUCCEEDED,
+            CandidatePairState.FAILED,
+          ] as CandidatePairState[]
+        ).includes(pair.state),
+      ),
+  );
+  return { a, b, staged, bConnected };
+}
+
+/**
+ * Act helper: `a` applies the answer of `b` (ICE restart commit, as
+ * `RTCIceTransport.commitLocalRestartIfStaged` does) with `committed` as the
+ * live local credentials. The answer carries no candidate `a` can use, only
+ * end-of-candidates (as Firefox's restart answer); `remoteUsername` defaults
+ * to `b`'s current ufrag.
+ */
+export async function commitRestartWithoutCandidates(
+  a: Connection,
+  b: Connection,
+  committed: { usernameFragment: string; password: string },
+  remoteUsername = b.localUsername,
+) {
+  await a.restart();
+  a.commitLocalCredentials(committed.usernameFragment, committed.password);
+  await a.gatherCandidates();
+  a.remoteUsername = remoteUsername;
+  a.remotePassword = b.localPassword;
+  await a.addRemoteCandidate(undefined);
+  return a.connect();
+}
+
+/** Test-only observation of the checks `connection` carries into its next connect(). */
+export function carriedCheckCount(connection: Connection) {
+  const internals = connection as unknown as {
+    carriedChecks: unknown[];
+    endedStagedChecks?: { checks: unknown[] };
+    earlyChecks: unknown[];
+  };
+  return (
+    internals.carriedChecks.length +
+    (internals.endedStagedChecks?.checks.length ?? 0) +
+    internals.earlyChecks.length
+  );
+}
+
+/**
+ * Arrange helper: `count` checks for `a`'s staged ufrag from `senderUfrag`
+ * (a remote generation the answer will not carry), each from its own address.
+ */
+export function injectStagedChecksFrom(
+  a: Connection,
+  stagedUfrag: string,
+  senderUfrag: string,
+  count: number,
+  options: { useCandidate?: boolean; port?: (i: number) => number } = {},
+) {
+  const checklist = provisionalChecklistOf(a);
+  const protocol = (a as unknown as { protocols: Protocol[] }).protocols[0];
+  for (let i = 0; i < count; i++) {
+    const message = new Message(methods.BINDING, classes.REQUEST);
+    message
+      .setAttribute("USERNAME", `${stagedUfrag}:${senderUfrag}`)
+      .setAttribute("PRIORITY", 1);
+    if (options.useCandidate) message.setAttribute("USE-CANDIDATE", null);
+    checklist.checkIncoming(
+      checklist.generation!,
+      message,
+      ["203.0.113.1", options.port?.(i) ?? 40000 + i],
+      protocol,
+    );
+  }
+}
+
+/** Test-only observation of the checks the staged generation of `a` keeps for its commit. */
+export function stagedChecks(a: Connection) {
+  return provisionalGeneration(a)?.receivedChecks ?? [];
+}
+
+/**
+ * Shared Arrange: `a` (controlled, renomination) staged an ICE restart; the
+ * controlling peer `b`, which applied that offer and restarted, renominated
+ * on its two host paths before its answer reached `a`: `nominations` lists
+ * the NOMINATION value of each check in arrival order, by path (`0` / `1`,
+ * `b`'s first and second socket). `b` never repeats a check, so only these
+ * checks tell `a` the path `b` selected. `paths` are `b`'s addresses.
+ */
+export async function createRenominatedBeforeAnswer(
+  nominations: { path: 0 | 1; value: number }[],
+) {
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    additionalHostAddresses: ["127.0.0.1"],
+    renomination: true,
+    incomingCheckTimeout: 1,
+  };
+  const a = createTestConnection(false, shared);
+  const b = createTestConnection(true, shared);
+  a.remoteRenomination = true;
+  b.remoteRenomination = true;
+  await inviteAccept(a, b);
+  await Promise.all([a.connect(), b.connect()]);
+  const staged = {
+    usernameFragment: "rstR",
+    password: "restart-password-r-0000",
+  };
+  a.stageLocalCredentials(staged.usernameFragment, staged.password);
+  await b.restart();
+  await b.gatherCandidates();
+  b.remoteUsername = staged.usernameFragment;
+  b.remotePassword = staged.password;
+  const bHosts = b.localCandidates.filter((c) => c.type === "host");
+  const paths = [bHosts[0], bHosts[1]].map((c) => [c.host, c.port] as Address);
+  const checklist = provisionalChecklistOf(a);
+  const aProtocol = (a as unknown as { protocols: Protocol[] }).protocols[0];
+  for (const { path, value } of nominations) {
+    const message = new Message(methods.BINDING, classes.REQUEST);
+    message
+      .setAttribute("USERNAME", `${staged.usernameFragment}:${b.localUsername}`)
+      .setAttribute("PRIORITY", 1)
+      .setAttribute("ICE-CONTROLLING", BigInt(1))
+      .setAttribute("NOMINATION", value);
+    checklist.checkIncoming(
+      checklist.generation!,
+      message,
+      paths[path],
+      aProtocol,
+    );
+  }
+  return { a, b, staged, paths };
+}
+
+/** The NOMINATION value each stored staged check of `a` carries, by sender address. */
+export function stagedNominations(a: Connection) {
+  return stagedChecks(a).map(([message, addr]) => ({
+    addr,
+    nomination: message.getAttributeValue("NOMINATION") as number | undefined,
+  }));
+}
+
+/**
+ * Shared Arrange / Act: `a` committed a restart that carried a staged check
+ * (`createRestartCheckedBeforeAnswer`), started `connect()` and, while that
+ * connect() still replays the carried check, `interrupt` ends the generation
+ * (`restart()` or `restartRemote()`). Resolves with the interrupted connect()
+ * (already settled) and `earlyChecksDone` right after it settled.
+ */
+export async function interruptCarriedReplay(
+  interrupt: "restart" | "restartRemote",
+) {
+  const pair = await createRestartCheckedBeforeAnswer();
+  const { a, b, staged } = pair;
+  await a.restart();
+  a.commitLocalCredentials(staged.usernameFragment, staged.password);
+  await a.gatherCandidates();
+  a.remoteUsername = b.localUsername;
+  a.remotePassword = b.localPassword;
+  await a.addRemoteCandidate(undefined);
+  // connect() は carried check の再生中に await で中断する。その間に世代を終わらせる。
+  const interrupted = a.connect();
+  if (interrupt === "restart") {
+    void a.restart();
+    await a.gatherCandidates();
+  } else {
+    a.restartRemote();
+  }
+  const outcome = await interrupted.then(
+    () => "connected" as const,
+    (error: Error) => error,
+  );
+  const internals = a as unknown as {
+    earlyChecksDone: boolean;
+    earlyChecks: unknown[];
+  };
+  return { ...pair, outcome, earlyChecksDone: internals.earlyChecksDone };
+}
+
+/**
+ * Act helper: `b` restarts toward `a`'s current local credentials and
+ * candidates and checks them (`b` keeps checking until `a` nominates); `a`
+ * has not applied `b`'s new credentials yet. Resolves once `a` queued an early
+ * check of `b`'s new generation, with the count queued.
+ */
+export async function checkNextGenerationBeforeAnswer(
+  a: Connection,
+  b: Connection,
+) {
+  await b.restart();
+  await b.gatherCandidates();
+  b.remoteUsername = a.localUsername;
+  b.remotePassword = a.localPassword;
+  for (const candidate of a.localCandidates) {
+    await b.addRemoteCandidate(
+      remoteHostCandidate(candidate.port, candidate.host),
+    );
+  }
+  await b.addRemoteCandidate(undefined);
+  const bConnected = b.connect();
+  // close() で終わる場合もあるので未処理の reject にしない。
+  bConnected.catch(() => {});
+  const internals = a as unknown as { earlyChecks: unknown[] };
+  await waitUntil(() => internals.earlyChecks.length > 0);
+  return { bConnected, queued: internals.earlyChecks.length };
+}
+
+/**
+ * Arrange helper: a Binding request for `stagedUfrag` from `senderUfrag`, as
+ * a check the staged generation received.
+ */
+export function stagedCheckMessage(
+  stagedUfrag: string,
+  senderUfrag: string,
+  { useCandidate = false } = {},
+) {
+  const message = new Message(methods.BINDING, classes.REQUEST);
+  message
+    .setAttribute("USERNAME", `${stagedUfrag}:${senderUfrag}`)
+    .setAttribute("PRIORITY", 1);
+  if (useCandidate) message.setAttribute("USE-CANDIDATE", null);
+  return message;
+}
+
+/**
+ * Arrange helper: a socket the commit closed (a TURN allocation an ICE
+ * restart replaced): it is not among the agent's protocols any more.
+ */
+export function closedRelayProtocol(transport: "udp" | "tcp" = "udp") {
+  return {
+    localCandidate: { type: "relay", transport, tcptype: undefined },
+  } as unknown as Protocol;
+}
+
+/**
+ * Shared Arrange: an ICE-lite agent (it sends no triggered check) that knows
+ * the peer's UDP candidate at `peer`, and a passive TCP socket of its own,
+ * so a check from that address can arrive on TCP as well. `checkOnTcp`
+ * delivers such a check.
+ */
+export function createLiteAgentWithUdpPeerAt(peer: Address) {
+  const agent = createTestConnection(false, { iceLite: true });
+  agent.remoteUsername = "peer";
+  agent.remotePassword = "peer-password-0000000000";
+  agent.remoteCandidates.push(
+    new Candidate("udp1", 1, "udp", 100, peer[0], peer[1], "host"),
+  );
+  const tcpSocket = {
+    localCandidate: new Candidate(
+      "tcp1",
+      1,
+      "tcp",
+      200,
+      "192.0.2.10",
+      9,
+      "host",
+      undefined,
+      undefined,
+      "passive",
+    ),
+  } as unknown as Protocol;
+  const checkOnTcp = () =>
+    agent.checkIncoming(
+      stagedCheckMessage(agent.localUsername, "peer"),
+      peer,
+      tcpSocket,
+    );
+  return { agent, checkOnTcp };
+}
+
+/**
+ * Shared Arrange: `a` commits `staged` with `checks` as the checks carried
+ * into connect() (instead of those its staged generation received), and
+ * applies `b`'s answer without candidates. The caller starts `a.connect()`.
+ */
+export async function commitWithCarriedChecks(
+  a: Connection,
+  b: Connection,
+  staged: { usernameFragment: string; password: string },
+  checks: [Message, Address, Protocol][],
+) {
+  await a.restart();
+  a.commitLocalCredentials(staged.usernameFragment, staged.password);
+  (a as unknown as { carriedChecks: unknown[] }).carriedChecks = checks;
+  await a.gatherCandidates();
+  a.remoteUsername = b.localUsername;
+  a.remotePassword = b.localPassword;
+  await a.addRemoteCandidate(undefined);
+}
+
+/**
+ * Shared Arrange: `createProvisionalRestartPair` whose pranswer checklist
+ * selected one path (the controlling `a` nominated it and the controlled `b`
+ * accepted it), with each agent holding checks the peer's provisional
+ * checklist sent. Neither agent checks again until its own final answer is
+ * applied, so the agent that commits first learns the peer only from the
+ * checks it received before the commit. `provisional` is the path as `a`
+ * sees it (`a`'s local address, `b`'s address).
+ */
+export async function createPranswerCheckedBeforeFinalAnswer() {
+  const pair = await createProvisionalRestartPair();
+  const { a, b } = pair;
+  await pair.startProvisional();
+  await waitUntil(
+    () =>
+      a.provisionalNominated !== undefined &&
+      b.provisionalNominated !== undefined &&
+      stagedChecks(a).length > 0 &&
+      stagedChecks(b).length > 0,
+  );
+  const nominated = a.provisionalNominated!;
+  const provisional = {
+    local: [nominated.localCandidate.host, nominated.localCandidate.port],
+    remote: nominated.remoteAddr,
+  };
+  return { ...pair, provisional };
+}
+
+/**
+ * Act helper: `connecting` settles within `ms` (a connect() that waits for a
+ * check the peer never repeats would only fail after `incomingCheckTimeout`).
+ */
+export async function settlesWithin(connecting: Promise<unknown>, ms: number) {
+  connecting.catch(() => {});
+  return Promise.race([
+    connecting.then(
+      () => "connected" as const,
+      () => "failed" as const,
+    ),
+    new Promise<"pending">((resolve) =>
+      setTimeout(() => resolve("pending"), ms),
+    ),
+  ]);
+}
+
+/**
+ * Arrange helper: `a` forgets the checks its staged generation received, as
+ * if none of the peer's checks had reached it before the commit.
+ */
+export function forgetStagedChecks(a: Connection) {
+  stagedChecks(a).length = 0;
+}
+
+// --- TURN failure propagation ---
+
+/**
+ * Shared Arrange: collect process-level `uncaughtException` /
+ * `unhandledRejection` while a test runs (`dispose` unsubscribes).
+ */
+export function watchProcessErrors() {
+  const errors: unknown[] = [];
+  const onError = (error: unknown) => errors.push(error);
+  process.on("uncaughtException", onError);
+  process.on("unhandledRejection", onError);
+  return {
+    errors,
+    /** Let rejections that settle late (next ticks, short timers) surface. */
+    flush: async (ms = 20) => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => setTimeout(resolve, ms));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    },
+    dispose: () => {
+      process.off("uncaughtException", onError);
+      process.off("unhandledRejection", onError);
+    },
+  };
+}
+
+/** How `createFaultyTurnTcpServer` misbehaves. */
+export type FaultyTurnTcpMode =
+  /** Nothing listens on the port: connect fails with ECONNREFUSED. */
+  | "refuse"
+  /** Accepts the connection but never answers. */
+  | "blackhole"
+  /** Resets (RST) every connection as soon as it is accepted. */
+  | "rstOnConnect"
+  /** Answers the Allocate with success, then resets the connection. */
+  | "rstAfterAllocate"
+  /** Answers the Allocate with success, then closes the connection (FIN). */
+  | "endAfterAllocate"
+  /** Answers every request with success after `ms`. */
+  | { delayedResponse: number };
+
+/**
+ * Shared Arrange: a TURN TCP server on 127.0.0.1 failing as `mode` says.
+ * A successful Allocate carries `lifetime` (seconds). Stopped by `close()`.
+ */
+export async function createFaultyTurnTcpServer(
+  mode: FaultyTurnTcpMode,
+  { lifetime = 600 }: { lifetime?: number } = {},
+) {
+  const requests: Message[] = [];
+  const sockets = new Set<net.Socket>();
+  const reply = (request: Message) => {
+    const response = createTurnSuccessResponse(request);
+    if (request.messageMethod === methods.ALLOCATE) {
+      response.setAttribute("LIFETIME", lifetime);
+    }
+    return response.bytes;
+  };
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    socket.on("error", () => {});
+    if (mode === "rstOnConnect") {
+      socket.resetAndDestroy();
+      return;
+    }
+    let buffer: Buffer = Buffer.alloc(0);
+    socket.on("data", (data) => {
+      const { frames, rest } = splitTurnTcpFrames(
+        Buffer.concat([buffer, data]),
+      );
+      buffer = rest;
+      for (const frame of frames) {
+        const request = parseMessage(frame);
+        if (!request) continue;
+        requests.push(request);
+        if (mode === "blackhole") continue;
+        if (typeof mode === "object") {
+          setTimeout(() => {
+            if (!socket.destroyed) socket.write(reply(request));
+          }, mode.delayedResponse);
+          continue;
+        }
+        socket.write(reply(request), () => {
+          // The response reaches the client before the connection goes.
+          setTimeout(() => {
+            if (mode === "rstAfterAllocate") socket.resetAndDestroy();
+            else socket.end();
+          }, 20);
+        });
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as net.AddressInfo;
+  const stop = async () => {
+    for (const socket of sockets) socket.destroy();
+    if (server.listening) {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  };
+  if (mode === "refuse") await stop();
+
+  return {
+    address: ["127.0.0.1", port] as Address,
+    requests,
+    sockets,
+    close: stop,
+  };
+}
+
+// --- Binding Request authentication (RFC 8445 §7.3) ---
+
+/**
+ * A Binding Request of a third party that knows no ICE credentials: USERNAME
+ * `username` (no ":" by default), the highest PRIORITY and no
+ * MESSAGE-INTEGRITY. `sign` adds MESSAGE-INTEGRITY with that key (a wrong
+ * password), `attributes` adds e.g. ICE-CONTROLLING.
+ */
+export function forgedBindingRequest({
+  username = "x",
+  sign,
+  method = methods.BINDING,
+  attributes = [],
+}: {
+  username?: string;
+  sign?: Buffer;
+  method?: number;
+  attributes?: [AttributeKey, unknown][];
+} = {}) {
+  const request = new Message(method as never, classes.REQUEST)
+    .setAttribute("USERNAME", username)
+    .setAttribute("PRIORITY", 0xffffffff);
+  for (const [key, value] of attributes) request.setAttribute(key, value);
+  if (sign) request.addMessageIntegrity(sign);
+  return request.addFingerprint();
+}
+
+/** Snapshot of the state a forged check must not change on `connection`. */
+export function iceStateSnapshot(connection: Connection) {
+  return {
+    selectedRemote: connection.nominated?.remoteAddr,
+    iceControlling: connection.iceControlling,
+    remoteCandidates: connection.remoteCandidates.length,
+    prflxCandidates: connection.remoteCandidates.filter(
+      (c) => c.type === "prflx",
+    ).length,
+    pairs: connection.checkList.length,
+    earlyChecks: (connection as any).earlyChecks.length as number,
+  };
+}
+
+/**
+ * Shared Arrange: a third-party UDP socket on 127.0.0.1 aimed at the local
+ * socket of `victim`'s selected pair (the attacker knows only that host
+ * candidate's address and port). With `relayTo` the socket relays as the
+ * SEC-01 attacker does: whatever `victim` sends it goes to `relayTo`'s
+ * selected-pair socket and every answer back to `victim`. `fromVictim`
+ * counts the datagrams `victim` sent to the socket (a triggered check, a
+ * response, DTLS).
+ */
+export async function createThirdPartySocket(
+  victim: Connection,
+  { relayTo }: { relayTo?: Connection } = {},
+) {
+  const victimPair = victim.nominated!;
+  const victimAddr: Address = [
+    victimPair.localCandidate.host,
+    victimPair.localCandidate.port,
+  ];
+  const peerAddr = relayTo
+    ? ([
+        relayTo.nominated!.localCandidate.host,
+        relayTo.nominated!.localCandidate.port,
+      ] as Address)
+    : undefined;
+  const socket = dgram.createSocket("udp4");
+  await new Promise<void>((resolve) => socket.bind(0, "127.0.0.1", resolve));
+  const fromVictim: Buffer[] = [];
+  socket.on("message", (data, rinfo) => {
+    if (rinfo.address === victimAddr[0] && rinfo.port === victimAddr[1]) {
+      fromVictim.push(data);
+      if (peerAddr) socket.send(data, peerAddr[1], peerAddr[0]);
+    } else if (
+      peerAddr &&
+      rinfo.address === peerAddr[0] &&
+      rinfo.port === peerAddr[1]
+    ) {
+      socket.send(data, victimAddr[1], victimAddr[0]);
+    }
+  });
+  return {
+    address: ["127.0.0.1", socket.address().port] as Address,
+    fromVictim,
+    send: (message: Message | Buffer) =>
+      new Promise<void>((resolve, reject) =>
+        socket.send(
+          Buffer.isBuffer(message) ? message : message.bytes,
+          victimAddr[1],
+          victimAddr[0],
+          (error) => (error ? reject(error) : resolve()),
+        ),
+      ),
+    close: () => new Promise<void>((resolve) => socket.close(() => resolve())),
+  };
+}
+
+// --- check list failure (check-list-before-candidates-end.test.ts) ---
+
+/** An agent whose STUN server never answers and whose TURN proxy holds its datagrams. */
+export async function createSlowServerAgent({
+  turnPassword,
+  incomingCheckTimeout,
+}: {
+  /** A TURN password other than the server's (its allocation then fails with 401). */
+  turnPassword?: string;
+  incomingCheckTimeout?: number;
+} = {}) {
+  const host = getHostAddresses(true, false)[0]!;
+  const stun = await createSilentUdpServer(host);
+  const turn = await createLocalTurnServer(host);
+  const proxy = await createHeldUdpProxy(turn.address!);
+  const agent = createTestConnection(true, {
+    ...proxiedTurnOptions(proxy),
+    ...(turnPassword ? { turnPassword } : {}),
+    ...(incomingCheckTimeout !== undefined ? { incomingCheckTimeout } : {}),
+    forceTurn: false,
+    stunServer: stun.address,
+    stunGatherTimeout: 3,
+    useIpv6: false,
+    interfaceAddresses: { udp4: host },
+  });
+  return {
+    agent,
+    host,
+    proxy,
+    close: async () => {
+      proxy.release();
+      await agent.close();
+      proxy.close();
+      await turn.close();
+      await stun.close();
+    },
+  };
+}
+
+export async function waitForHostCandidate(
+  agent: ReturnType<typeof createTestConnection>,
+) {
+  await waitUntil(() =>
+    agent.localCandidates.some(({ type }) => type === "host"),
+  );
+}
+
+export async function checkAgainstRejectingPeer(
+  agent: ReturnType<typeof createTestConnection>,
+  host: string,
+  { remoteEnd = true }: { remoteEnd?: boolean } = {},
+) {
+  agent.remoteUsername = "peer";
+  agent.remotePassword = "peer-password";
+  const peer = await createRejectingStunPeer(agent.remotePassword, host);
+  await agent.addRemoteCandidate(
+    Candidate.fromSdp(
+      `1 1 udp 2130706431 ${peer.address[0]} ${peer.address[1]} typ host`,
+    ),
+  );
+  if (remoteEnd) await agent.addRemoteCandidate(undefined);
+  let settled = false;
+  const connecting = agent.connect().finally(() => {
+    settled = true;
+  });
+  connecting.catch(() => {});
+  const allPairsFailed = () =>
+    agent.candidatePairs.length > 0 &&
+    agent.candidatePairs.every(
+      ({ state }) => state === CandidatePairState.FAILED,
+    );
+  return { peer, connecting, settled: () => settled, allPairsFailed };
+}
+
+/** Drops every check `connection` receives until `release()` (a peer behind a NAT before it applied the answer). */
+export function dropIncomingChecks(connection: Connection) {
+  let dropping = true;
+  const protocols = (connection as unknown as { protocols: Protocol[] })
+    .protocols;
+  for (const protocol of protocols) {
+    const execute = protocol.onRequestReceived.execute;
+    protocol.onRequestReceived.execute = (...args) => {
+      if (dropping) return;
+      execute(...args);
+    };
+  }
+  return {
+    release: () => {
+      dropping = false;
+    },
+  };
+}
+
+/** The controlled `a` is connecting while the controlling `b` drops its checks. */
+export async function arrangeLateCheckingPeer(incomingCheckTimeout: number) {
+  const host = getHostAddresses(true, false)[0]!;
+  const options = {
+    useIpv6: false,
+    stunServer: undefined,
+    interfaceAddresses: { udp4: host },
+  };
+  const a = createTestConnection(false, { ...options, incomingCheckTimeout });
+  const b = createTestConnection(true, options);
+  await Promise.all([a.gatherCandidates(), b.gatherCandidates()]);
+  exchangeIceCredentials(a, b);
+  const drop = dropIncomingChecks(b);
+  await deliverLocalCandidates(b, a, { endOfCandidates: true });
+  await deliverLocalCandidates(a, b, { endOfCandidates: true });
+  const startedAt = Date.now();
+  let settled = false;
+  const connecting = a.connect().finally(() => {
+    settled = true;
+  });
+  connecting.catch(() => {});
+  const allPairsFailed = () =>
+    a.candidatePairs.length > 0 &&
+    a.candidatePairs.every(({ state }) => state === CandidatePairState.FAILED);
+  return {
+    a,
+    b,
+    drop,
+    connecting,
+    startedAt,
+    settled: () => settled,
+    allPairsFailed,
+    close: () => Promise.allSettled([a.close(), b.close()]),
+  };
+}
+
+export type LinkMonitorConfig = {
+  nomination: "semi-aggressive" | "renomination" | "regular";
+  peer: "full" | "lite";
+  transport: "udp" | "tcp";
+  role: "controlling" | "controlled";
+};
+
+export const LINK_MONITOR_CONFIGS: LinkMonitorConfig[] = (
+  ["semi-aggressive", "renomination", "regular"] as const
+).flatMap((nomination) =>
+  (["full", "lite"] as const).flatMap((peer) =>
+    (["udp", "tcp"] as const).flatMap((transport) =>
+      (["controlling", "controlled"] as const)
+        .filter((role) => peer === "full" || role === "controlling")
+        .map((role) => ({ nomination, peer, transport, role })),
+    ),
+  ),
+);
+
+/** Shared Arrange (ticket 6bbd76d2): one local socket, so no backup. */
+export async function createLinkMonitorHarness(
+  config: LinkMonitorConfig,
+  extra: { responseDelayMs?: number; failover?: IceOptions["failover"] } = {},
+) {
+  const tcp = config.transport === "tcp";
+  return createFailoverHarness({
+    ...extra,
+    iceControlling: config.role === "controlling",
+    nomination: config.nomination === "regular" ? "regular" : "semi-aggressive",
+    renomination: config.nomination === "renomination",
+    remoteIsLite: config.peer === "lite",
+    locals: [
+      {
+        type: tcp ? "tcp" : "stun",
+        candidateType: "host",
+        priority: FAILOVER_HIGH,
+        transport: config.transport,
+      },
+    ],
+    remotes: [FAILOVER_HIGH],
+    remoteTransports: [config.transport],
+    selectDirectly: tcp,
+  });
 }
