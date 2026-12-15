@@ -69,11 +69,17 @@ const EDITS: Record<string, (sdp: string) => string> = {
       .replace(/^a=candidate:[^\r\n]+\r?\n/gm, "")
       .replace(/^a=end-of-candidates\r?\n/gm, ""),
 };
-/** An EDITS name, `mms:<n>` (application max-message-size) or `ufrag:<u>` (new ICE credentials). */
+/**
+ * An EDITS name, `mms:<n>` (application max-message-size) or `ufrag:<u>`
+ * (new ICE credentials); several joined by `+` apply in order.
+ */
 type Edit = string;
-function applyEdit(sdp: string, edit?: Edit) {
-  const [name, value] = (edit ?? "").split(":");
+function applyEdit(sdp: string, edit?: Edit): string {
   if (!edit) return sdp;
+  if (edit.includes("+")) {
+    return edit.split("+").reduce((result, one) => applyEdit(result, one), sdp);
+  }
+  const [name, value] = edit.split(":");
   if (name === "mms") return withMaxMessageSize(sdp, APPLICATION, +value);
   if (name === "ufrag") {
     return sdp
@@ -304,11 +310,16 @@ function argument(ctx: ScenarioContext, op: Op) {
   if (op.desc === "rollback") return { type: "rollback", sdp: "" };
   const description = resolve(ctx, op.desc!);
   let sdp = applyEdit(description.sdp, op.edit);
-  if (op.op === "setRemote" && op.edit === "fingerprint") {
-    // The edit changes the fingerprints of the connected association, not
-    // the ICE credentials: a description changing both (an ICE restart
-    // offer) asks for a new DTLS association (RFC 8842 section 3.1,
-    // tests/issue/927.test.ts) instead of being invalid.
+  const edits = op.edit?.split("+") ?? [];
+  if (
+    op.op === "setRemote" &&
+    edits.some((edit) => edit === "fingerprint" || edit === "flipSetup") &&
+    !edits.some((edit) => edit.startsWith("ufrag:"))
+  ) {
+    // The edit changes the fingerprints or the setup role of the connected
+    // association, not the ICE credentials: a description changing both (an
+    // ICE restart offer or its answer) asks for a new DTLS association (RFC
+    // 8842 section 3.1, tests/issue/927.test.ts) instead of being invalid.
     sdp = withIceCredentialsOf(
       sdp,
       ctx.pc(op.by!).currentRemoteDescription?.sdp,
@@ -937,8 +948,14 @@ export const episodes =
 const pick = <T>(rng: SeededRandom, chance: number, value: T) =>
   rng.chance(chance) ? value : undefined;
 const invalidRemoteOffer = ["ptRemap", "fingerprint", "sctpPort", "midWrong"];
+/**
+ * Each is rejected whatever the episode did to ICE (an edit of the DTLS
+ * parameters keeps the current remote ICE credentials, see `argument`).
+ */
 const invalidRemoteAnswer = [
   "flipSetup",
+  "fingerprint",
+  "flipSetup+fingerprint",
   "midSuffix",
   "bundleSuffix",
   "ptRemap",
@@ -1006,11 +1023,24 @@ export function randomEpisode(
       `${to} setRemote local:${by} edit=noBundle reject=InvalidModificationError`,
     );
   }
-  for (let index = rng.pick([0, 0, 1, 2]); index > 0; index--) {
+  const pranswers = rng.pick([0, 0, 1, 2]);
+  for (let index = pranswers; index > 0; index--) {
     const edit = pick(rng, 0.3, rng.pick(["recvonly", "inactive"]));
     const remote = pick(rng, 0.2, `mms:${rng.pick([65536, 81920])}`);
     lines.push(
       `${to} reply pranswer${edit ? ` edit=${edit}` : ""}${remote ? ` remote=${remote}` : ""}`,
+    );
+  }
+  if (pranswers > 0 && invalid()) {
+    // A pranswer never starts a new DTLS association: new fingerprints are
+    // rejected with or without new ICE credentials, also with a new role.
+    const edit = rng.pick([
+      "fingerprint",
+      "fingerprint+ufrag:pr4n",
+      "flipSetup+fingerprint+ufrag:pr4n",
+    ]);
+    lines.push(
+      `${by} setRemote answer type=pranswer edit=${edit} reject=InvalidModificationError`,
     );
   }
   if (rng.chance(options.pendingAlive ?? 0.3)) lines.push("alive");

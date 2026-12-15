@@ -33,6 +33,7 @@ import {
   waitForConnected,
   withFingerprintsOf,
   withoutAllCandidates,
+  withSetup,
 } from "./927.helpers";
 
 // https://github.com/shinyoshiaki/werift-webrtc/issues/927
@@ -439,6 +440,51 @@ describeCases(
         expect(states.dtls.get(transport)).toEqual([]);
         expect(transport.state).toBe("connected");
         expect(aChannel.readyState).toBe("open");
+      },
+    );
+
+    negotiationCase.for([
+      // caller: b の answer が passive (a は client)。
+      { direction: "caller" as const, rewriteForA: (sdp: string) => sdp },
+      // callee: b の offer は actpass、a が受け取る offer は passive と名指しする
+      // (a は active で答え、b は server になる)。
+      {
+        direction: "callee" as const,
+        rewriteForA: (sdp: string) => withSetup(sdp, "passive"),
+      },
+    ])(
+      "$direction handover to a peer with the same certificate that changes the setup role establishes a new association (RFC 8842 section 3.1)",
+      { ref: "origin: review of issue 927" },
+      async (c, { direction, rewriteForA }) => {
+        // Arrange: certificateScope: "process" で old と b が同じ証明書を持つ。
+        // a は old との association で server (old の answer が active)。
+        const peers = await c.given(
+          createHandoverPeers({ certificateScope: "process" }),
+        );
+        const { a, b, aChannel, oldChannel } = peers;
+        const states = recordStates(a);
+        const [transport] = states.transports;
+        expect(transport.role).toBe("server");
+        const aClosed = expectClosed(aChannel);
+        const oldClosed = expectClosed(oldChannel);
+
+        // Act: fingerprint は同じまま、ICE 資格情報と setup role (a が client) が
+        // 変わる b へ handover する。old は閉じない。
+        await handover(c, peers, {
+          direction,
+          role: "client",
+          rewriteForA,
+        });
+
+        // Assert: 新しい association が client として張られ、b と通信できる。
+        await waitForConnected(a);
+        expect(states.dtls.get(transport)).toEqual(["connecting", "connected"]);
+        expect(transport.role).toBe("client");
+        await aClosed;
+        await oldClosed;
+        const channels = await openChannelFromNewPeer(a, b, "new role");
+        await c.data(channels.bChannel, channels.aChannel);
+        await c.data(channels.aChannel, channels.bChannel);
       },
     );
 
@@ -862,43 +908,56 @@ describeCases(
       },
     );
 
-    negotiationCase(
-      "the switch to the new association happens even when ending the old SCTP association throws",
+    negotiationCase.for(
+      (["caller", "callee"] as const).map((direction) => ({ direction })),
+    )(
+      "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer",
       {
         ref: "origin: review of issue 927",
-        exempt: "an injected SCTP failure ends the negotiation",
+        exempt: "old misses the ABORT: its association is left to time out",
       },
-      async (c) => {
-        // Arrange: a と old を接続し、b の answer を用意する。旧 SCTP association の
-        // 終了で想定外の例外を起こす。
+      async (c, { direction }) => {
+        // Arrange: a と old を接続する。旧 SCTP association の停止 (ABORT 送信) を
+        // 失敗させる (停止しないまま例外になる)。
         const peers = await c.given(createHandoverPeers());
-        const { a } = peers;
-        const answer = await newPeerAnswer(c, peers);
+        const { a, b, aChannel } = peers;
         const [transport] = dtlsTransportsOf(a);
-        const association = transport.association;
-        const sctpManager = (
-          a as unknown as {
-            sctpManager: { resetForNewDtlsAssociation(): Promise<void> };
+        const oldAssociation = a.sctp!.sctp;
+        const stopOld = oldAssociation.stop.bind(oldAssociation);
+        vi.spyOn(oldAssociation, "stop").mockRejectedValueOnce(
+          new Error("injected SCTP stop failure"),
+        );
+
+        // Act: b へ handover する (適用は成功する)。
+        await handover(c, peers, { direction, role: "server" });
+        await waitForConnected(a);
+
+        // Assert: a の旧 channel は閉じ、SCTP は新しい association に bind し直されている。
+        expect(aChannel.readyState).toBe("closed");
+        expect(a.sctp!.sctp).not.toBe(oldAssociation);
+        expect(a.sctp!.transport).toBe(transport);
+
+        // Assert: 停止できなかった旧 association の送信は新しい association に届かない。
+        const sendData = vi.spyOn(transport, "sendData");
+        await (
+          oldAssociation as unknown as {
+            transport: { send(data: Buffer): Promise<void> };
           }
-        ).sctpManager;
-        vi.spyOn(
-          sctpManager,
-          "resetForNewDtlsAssociation",
-        ).mockRejectedValueOnce(new Error("injected reset failure"));
+        ).transport.send(Buffer.from([0]));
+        expect(sendData).not.toHaveBeenCalled();
+        sendData.mockRestore();
 
-        // Act: b の answer を a に適用する。
-        const error = await a.setRemoteDescription(answer).then(
-          () => undefined,
-          (e: Error) => e,
-        );
+        // Assert: 新しい association で b と DataChannel が往復し、次の再交渉も成功する。
+        const channels = await openChannelFromNewPeer(a, b, "after failure");
+        await c.data(channels.bChannel, channels.aChannel);
+        await c.setLocal(a, await a.createOffer());
+        await c.setRemote(b, a.localDescription);
+        await c.setLocal(b, await b.createAnswer());
+        await c.setRemote(a, b.localDescription);
+        await c.data(channels.aChannel, channels.bChannel);
 
-        // Assert: 例外は伝わるが、旧 path を retire した transport は新しい
-        // association へ切り替わっている (受信できない旧 association に残らない)。
-        expect(error?.message).toContain("injected reset failure");
-        expect(transport.association).toBe(association + 1);
-        expect(transport.remoteDtlsParameters?.fingerprints[0].value).toBe(
-          fingerprintOf(answer.sdp).split(" ")[1],
-        );
+        // 後片付け: 旧 association のタイマーを止める (送信は捨てられる)。
+        await stopOld();
       },
     );
   },

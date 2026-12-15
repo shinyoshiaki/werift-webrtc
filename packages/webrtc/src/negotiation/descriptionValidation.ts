@@ -187,7 +187,15 @@ export class DescriptionValidation {
       if (this.topology.isBundledNonTag(remoteSdp, media.rtp.muxId)) continue;
       const transport = this.liveTransportOf(media);
       if (!transport) continue;
-      const decision = planDtlsAssociation(transport, media, remoteSdp.type);
+      const prepared = this.negotiation.transportByMid.get(
+        media.rtp.muxId ?? "",
+      );
+      const decision = planDtlsAssociation(
+        transport,
+        media,
+        remoteSdp.type,
+        !prepared || prepared === transport,
+      );
       if (decision.kind === "reject") {
         throw createWebRtcDomException(
           "InvalidModificationError",

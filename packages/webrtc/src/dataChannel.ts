@@ -286,7 +286,14 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
     {
       notifyClosing = true,
       queueOpenEvent = false,
-    }: { notifyClosing?: boolean; queueOpenEvent?: boolean } = {},
+    }: {
+      notifyClosing?: boolean;
+      /**
+       * @internal Fire `open` as a task (a channel the peer announced, see
+       * `RTCSctpTransport`), not synchronously.
+       */
+      queueOpenEvent?: boolean;
+    } = {},
   ) {
     if (state !== this.readyState) {
       this.readyState = state;

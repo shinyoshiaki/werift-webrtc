@@ -983,8 +983,8 @@ export class SDPManager {
     signalingState: string;
     transportByMid?: Map<string, RTCDtlsTransport>;
     /**
-     * The offer replaces the transport's DTLS association (RFC 8842 section
-     * 3.1): its role is chosen as for a new association.
+     * @internal The offer replaces the transport's DTLS association (RFC 8842
+     * section 3.1): its role is chosen as for a new association.
      */
     startsNewDtlsAssociation?: (transport: RTCDtlsTransport) => boolean;
   }): SessionDescription {

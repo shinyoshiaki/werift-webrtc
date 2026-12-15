@@ -285,13 +285,6 @@ tests/integrate/iceOptions.test.ts "sped: true の offer / answer は全 m-line 
 
 `string`
 
-###### startsNewDtlsAssociation?
-
-(`transport`) => `boolean` = `...`
-
-The offer replaces the transport's DTLS association (RFC 8842 section
-3.1): its role is chosen as for a new association.
-
 ###### transceivers
 
 [`RTCRtpTransceiver`](RTCRtpTransceiver.md)[]

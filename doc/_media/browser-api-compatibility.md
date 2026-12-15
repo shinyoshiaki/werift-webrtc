@@ -32,11 +32,12 @@ it per transport (the BUNDLE tag m-line, or each m-line outside BUNDLE)
 against the association the transport runs now
 (`src/negotiation/dtlsAssociationPlan.ts`):
 
-| Fingerprints | Remote ICE ufrag / pwd | Result |
+| Fingerprints / setup role | Remote ICE ufrag / pwd | Result |
 | --- | --- | --- |
-| unchanged | unchanged or changed | the association is kept (also across an ICE restart) |
-| changed | changed (a new remote ICE generation, so the packets of the two associations are told apart, sections 5.1 and 6) | a new association on the same `RTCDtlsTransport` at the final answer, e.g. a handover to another peer |
-| changed | unchanged | `InvalidModificationError`, also while the handshake is still `connecting` (cannot be demultiplexed, indistinguishable from tampering) |
+| both unchanged | unchanged or changed | the association is kept (also across an ICE restart) |
+| fingerprints changed, or the remote `a=setup` names the other role (`active` / `passive`; `actpass` names none) | changed (a new remote ICE generation, so the packets of the two associations are told apart, sections 5.1 and 6) | a new association on the same `RTCDtlsTransport` at the final answer, e.g. a handover to another peer |
+| fingerprints changed | unchanged | `InvalidModificationError`, also while the handshake is still `connecting` (cannot be demultiplexed, indistinguishable from tampering) |
+| only the role changed | unchanged | an answer / pranswer: `InvalidModificationError` (`Changing the DTLS role of a connected association is unsupported`); an offer starts no new association, and the role checks of its answer apply as before |
 
 - A new association is established only by an offer or final answer; a
   pranswer that would need one is rejected with `InvalidModificationError`.
@@ -70,8 +71,8 @@ against the association the transport runs now
 - werift neither sends nor reads `a=tls-id`. A handover to a peer that uses
   the same certificate, such as another werift `RTCPeerConnection` in the
   same process with `certificateScope: "process"`, cannot be told from an
-  ICE restart: the old association is kept and the new peer never connects.
-  Give each connection its own certificate (`certificateScope: "standard"`,
+  ICE restart: unless the description also names the other setup role, the
+  old association is kept and the new peer never connects. Give each connection its own certificate (`certificateScope: "standard"`,
   the default, or `RTCConfiguration.certificates`).
 
 ### Local offer SDP munging
