@@ -281,24 +281,25 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
    * @see tests/issue/815.test.ts "a throwing close listener of a registered channel skips no listener, channel or teardown"
    * @see tests/issue/815.test.ts "pc.close() closes every pending channel even if a close listener throws"
    */
-  setReadyState(state: DCState, options?: { notifyClosing?: boolean }): void;
+  setReadyState(
+    state: DCState,
+    { notifyClosing = true }: { notifyClosing?: boolean } = {},
+  ) {
+    this.transitionReadyState(state, notifyClosing, false);
+  }
+
   /**
-   * @internal Fire `open` as a task (a channel the peer announced, see
-   * `RTCSctpTransport`), not synchronously.
+   * @internal Open a channel announced by the peer and queue its `open` event
+   * as a task.
    */
-  setReadyState(
+  setReadyStateFromRemote() {
+    this.transitionReadyState("open", true, true);
+  }
+
+  private transitionReadyState(
     state: DCState,
-    options: { notifyClosing?: boolean; queueOpenEvent?: boolean },
-  ): void;
-  setReadyState(
-    state: DCState,
-    {
-      notifyClosing = true,
-      queueOpenEvent = false,
-    }: {
-      notifyClosing?: boolean;
-      queueOpenEvent?: boolean;
-    } = {},
+    notifyClosing: boolean,
+    queueOpenEvent: boolean,
   ) {
     if (state !== this.readyState) {
       this.readyState = state;

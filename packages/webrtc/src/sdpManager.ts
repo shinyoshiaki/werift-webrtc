@@ -971,24 +971,31 @@ export class SDPManager {
   /**
    * アンサーSDPを構築
    */
-  buildAnswerSdp(options: {
+  buildAnswerSdp({
+    transceivers,
+    sctpTransport,
+    signalingState,
+    transportByMid,
+  }: {
     transceivers: RTCRtpTransceiver[];
     sctpTransport: RTCSctpTransport | undefined;
     signalingState: string;
     transportByMid?: Map<string, RTCDtlsTransport>;
-  }): SessionDescription;
+  }): SessionDescription {
+    return this.buildAnswerSdpForAssociation({
+      transceivers,
+      sctpTransport,
+      signalingState,
+      transportByMid,
+      startsNewDtlsAssociation: () => false,
+    });
+  }
+
   /**
    * @internal Internal negotiation hook for choosing the role of a replacement
    * DTLS association.
    */
-  buildAnswerSdp(options: {
-    transceivers: RTCRtpTransceiver[];
-    sctpTransport: RTCSctpTransport | undefined;
-    signalingState: string;
-    transportByMid?: Map<string, RTCDtlsTransport>;
-    startsNewDtlsAssociation?: (transport: RTCDtlsTransport) => boolean;
-  }): SessionDescription;
-  buildAnswerSdp({
+  buildAnswerSdpForAssociation({
     transceivers,
     sctpTransport,
     signalingState,
@@ -999,10 +1006,6 @@ export class SDPManager {
     sctpTransport: RTCSctpTransport | undefined;
     signalingState: string;
     transportByMid?: Map<string, RTCDtlsTransport>;
-    /**
-     * @internal The offer replaces the transport's DTLS association (RFC 8842
-     * section 3.1): its role is chosen as for a new association.
-     */
     startsNewDtlsAssociation?: (transport: RTCDtlsTransport) => boolean;
   }): SessionDescription {
     if (

@@ -816,7 +816,7 @@ export class RTCSctpTransport {
                 // The DOM open event follows as a task (W3C "announce an
                 // RTCDataChannel as open"), after the datachannel event's
                 // handlers and their continuations.
-                channel.setReadyState("open", { queueOpenEvent: true });
+                channel.setReadyStateFromRemote();
               }
               return;
             } else if (existing.readyState !== "open") {

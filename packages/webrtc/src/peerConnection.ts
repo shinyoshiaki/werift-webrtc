@@ -2737,7 +2737,7 @@ export class RTCPeerConnection extends EventTarget {
       }
     }
 
-    const description = this.sdpManager.buildAnswerSdp({
+    const description = this.sdpManager.buildAnswerSdpForAssociation({
       transceivers: this.transceiverManager.getTransceivers(),
       sctpTransport: this.sctpTransport,
       signalingState: this.signalingState,
