@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * RFC 3711 requires at least 64. Match libwebrtc (1024) so a NACK
  * retransmission of a lost packet still fits after the stream moved on.

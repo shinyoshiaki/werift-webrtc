@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * Reject truncated RTP codec payloads before `getBit(undefined)` / RangeError.
  */

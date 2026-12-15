@@ -1,0 +1,26 @@
+[
+  {
+    "export": "keyExchangeSignType",
+    "symbol": "werift_dtls_key_exchange_sign_type",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "matchSrtpProfile",
+    "symbol": "werift_dtls_match_srtp_profile",
+    "params": ["f64", "f64"],
+    "returns": "f64"
+  },
+  {
+    "export": "antiReplayAccepted",
+    "symbol": "werift_dtls_anti_replay_accepted",
+    "params": ["bytes"],
+    "returns": "f64"
+  },
+  {
+    "export": "protocolConstantsSum",
+    "symbol": "werift_dtls_protocol_constants_sum",
+    "params": [],
+    "returns": "f64"
+  }
+]

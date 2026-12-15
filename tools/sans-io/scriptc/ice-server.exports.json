@@ -1,0 +1,20 @@
+[
+  {
+    "export": "stunIsMessage",
+    "symbol": "werift_ice_server_stun_is_message",
+    "params": ["bytes"],
+    "returns": "bool"
+  },
+  {
+    "export": "stunComprehensionRequired",
+    "symbol": "werift_ice_server_stun_comprehension_required",
+    "params": ["f64"],
+    "returns": "bool"
+  },
+  {
+    "export": "stunCookie",
+    "symbol": "werift_ice_server_stun_cookie",
+    "params": [],
+    "returns": "f64"
+  }
+]

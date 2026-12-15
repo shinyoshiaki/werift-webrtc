@@ -15,6 +15,7 @@ Instructions for coding agents working in `packages/rtp`.
 2. Keep browser-facing imports free of Node-only APIs unless the supported Vite polyfill provides them.
 3. Write tests in Arrange / Act / Assert phases with Japanese Act / Assert comments.
 4. Put property tests in `tests/pbt/<name>/` on the shared base `packages/pbt` (rules in its `README.md`) and list them in `tests/pbt/suites.ts`.
+5. Files whose line 1 starts with `// werift:sans-io` follow root `AGENTS.md` Do 14 (Sans-I/O modules); the marker is the list of such files.
 
 ## Don't
 

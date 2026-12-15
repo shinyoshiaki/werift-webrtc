@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 export const COOKIE = 0x2112a442;
 export const FINGERPRINT_LENGTH = 8;
 export const FINGERPRINT_XOR = 0x5354554e;

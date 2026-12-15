@@ -1,0 +1,86 @@
+[
+  {
+    "export": "leb128",
+    "symbol": "werift_rtp_leb128",
+    "params": ["f64"],
+    "returns": "bytes"
+  },
+  {
+    "export": "payloadLongEnough",
+    "symbol": "werift_rtp_payload_long_enough",
+    "params": ["bytes", "f64"],
+    "returns": "f64"
+  },
+  {
+    "export": "constantsSum",
+    "symbol": "werift_rtp_constants_sum",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "twccUnwrapLastMs",
+    "symbol": "werift_rtp_twcc_unwrap_last_ms",
+    "params": ["bytes"],
+    "returns": "f64"
+  },
+  {
+    "export": "srtpReplayAccepted",
+    "symbol": "werift_rtp_srtp_replay_accepted",
+    "params": ["bytes"],
+    "returns": "f64"
+  },
+  {
+    "export": "srtpReplayErrorName",
+    "symbol": "werift_rtp_srtp_replay_error_name",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "expGolombUeg",
+    "symbol": "werift_rtp_exp_golomb_ueg",
+    "params": ["bytes"],
+    "returns": "f64"
+  },
+  {
+    "export": "spsProfileIdc",
+    "symbol": "werift_rtp_sps_profile_idc",
+    "params": ["bytes"],
+    "returns": "f64"
+  },
+  {
+    "export": "annexbToAvcc",
+    "symbol": "werift_rtp_annexb_to_avcc",
+    "params": ["bytes"],
+    "returns": "bytes"
+  },
+  {
+    "export": "oggSegmentCount",
+    "symbol": "werift_rtp_ogg_segment_count",
+    "params": ["bytes"],
+    "returns": "f64"
+  },
+  {
+    "export": "oggChecksum",
+    "symbol": "werift_rtp_ogg_checksum",
+    "params": ["bytes"],
+    "returns": "f64"
+  },
+  {
+    "export": "opusPacketSamples",
+    "symbol": "werift_rtp_opus_packet_samples",
+    "params": ["bytes"],
+    "returns": "f64"
+  },
+  {
+    "export": "ebmlVersionElement",
+    "symbol": "werift_rtp_ebml_version_element",
+    "params": ["f64"],
+    "returns": "bytes"
+  },
+  {
+    "export": "numberByteLength",
+    "symbol": "werift_rtp_number_byte_length",
+    "params": ["f64"],
+    "returns": "f64"
+  }
+]
