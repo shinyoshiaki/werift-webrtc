@@ -154,7 +154,7 @@ tests/datachannel/bufferedAmount.test.ts "every event handler receives the same 
 
 ### onerror?
 
-> `optional` **onerror?**: `CallbackWithValue`\<[`RTCErrorEvent`](../interfaces/RTCErrorEvent.md)\>
+> `optional` **onerror?**: `CallbackWithValue`\<[`RTCErrorEvent`](RTCErrorEvent.md)\>
 
 ***
 
@@ -726,8 +726,7 @@ v6.0.0
 
 > **failWithError**(`error`): `void`
 
-Internal: W3C webrtc-pc 4.4.1.6 step 2.2.6, no stream ID could be
-generated: `closed`, then `error` and `close`, each listener isolated.
+Internal: `closed`, then `error` and `close`, each listener isolated.
 
 #### Parameters
 
@@ -741,6 +740,7 @@ generated: `closed`, then `error` and `close`, each listener isolated.
 
 #### See
 
+ - tests/datachannel/peerAbort.test.ts "the peer's pc.close() fires error (sctp-failure) before close on every channel"
  - tests/issue/815.test.ts "a channel waiting for an ID closes with OperationError when none is left"
  - tests/issue/815.test.ts "close still fires when error listeners throw"
  - tests/issue/815.test.ts "every error subscriber is notified even if one throws"

@@ -2,6 +2,7 @@ import type { Connection } from "../../../ice/src";
 import {
   allowsAuthenticatedDtlsDelivery,
   connectionDatagramEvent,
+  type IceDatagramContext,
 } from "../../../ice/src/internal/datagram";
 import type { Address, DatagramRxMeta, Transport } from "../imports/common";
 import type { IceConnection } from "../imports/ice";
@@ -46,27 +47,45 @@ class IceTransport implements Transport {
         // (previously authenticated) pair as well; dropping it stalls a
         // handshake that straddles the restart. The SPED carrier does not
         // use this transport and keeps the strict current-generation rule.
-        if (!isDtls(ctx.bytes)) return;
-        const current = allowsAuthenticatedDtlsDelivery(
-          ctx,
-          (ice as Connection).generation,
-        );
-        if (current) this.acceptPreviousSelectedPair = true;
-        if (
-          current ||
-          (this.acceptPreviousSelectedPair &&
-            ctx.fromPreviousSelectedPair === true)
-        ) {
-          if (this.onData) {
-            // 世代トークンを engine RX queue まで運び、restart 後の stale 実行を防ぐ。
-            this.onData(ctx.bytes, ctx.source, {
-              rxGeneration: ctx.generation,
-            });
-          }
+        if (ctx.fromPreviousSelectedPair === true && isDtls(ctx.bytes)) {
+          if (this.acceptPreviousSelectedPair) this.deliver(ctx);
+          return;
         }
+        this.deliverAuthenticated(ctx);
       },
     );
   }
+
+  /**
+   * @internal Deliver a datagram held before this transport existed, under the
+   * rule of a datagram received now.
+   * @see tests/issue/926.test.ts "a held ClientHello is not injected when the ICE generation changed"
+   */
+  injectEarlyDatagram(ctx: IceDatagramContext): void {
+    if (this.closed) return;
+    this.deliverAuthenticated(ctx);
+  }
+
+  private deliverAuthenticated(ctx: IceDatagramContext): void {
+    if (
+      isDtls(ctx.bytes) &&
+      allowsAuthenticatedDtlsDelivery(ctx, (this.ice as Connection).generation)
+    ) {
+      // Delivered on a current pair: the previous pair is this association's own.
+      this.acceptPreviousSelectedPair = true;
+      this.deliver(ctx);
+    }
+  }
+
+  private deliver(ctx: IceDatagramContext): void {
+    if (this.onData) {
+      // 世代トークンを engine RX queue まで運び、restart 後の stale 実行を防ぐ。
+      this.onData(ctx.bytes, ctx.source, {
+        rxGeneration: ctx.generation,
+      });
+    }
+  }
+
   onData: (buf: Buffer, addr?: Address, meta?: DatagramRxMeta) => void =
     () => {};
 

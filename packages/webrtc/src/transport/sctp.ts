@@ -34,7 +34,7 @@ import {
 import { createWebRtcDomException } from "../errors";
 import { EventTarget as DomEventTarget, notifySafely } from "../helper";
 import { debug, Event, FifoQueue } from "../imports/common";
-import type { RTCDtlsTransport } from "./dtls";
+import { type RTCDtlsTransport, RTCError } from "./dtls";
 
 const log = debug("werift:packages/webrtc/src/transport/sctp.ts");
 export const DEFAULT_MAX_MESSAGE_SIZE = 65536;
@@ -73,6 +73,9 @@ type QueuedMessage = [
   userData: Buffer,
   bufferedBytes?: number,
 ];
+
+const sctpFailure = (sctpCauseCode: number | null) =>
+  new RTCError({ errorDetail: "sctp-failure", sctpCauseCode }, "SCTP failure");
 
 /** W3C webrtc-pc `RTCSctpTransportState`. */
 export type RTCSctpTransportState = "connecting" | "connected" | "closed";
@@ -392,7 +395,9 @@ export class RTCSctpTransport {
           // Keep pre-establishment channels and queued DCEP available for a
           // retry. Once an association was established, closing it closes them.
           if (!association.hadEstablished) return;
-          this.closeDataChannels();
+          this.closeDataChannels({
+            error: sctpFailure(association.peerAbortCauseCode ?? null),
+          });
         }),
         ...(() => {
           // A pre-established early association cannot make progress after
@@ -465,7 +470,7 @@ export class RTCSctpTransport {
             // Close queued pre-establishment channels before SCTP removes its
             // state listeners; otherwise their DCEP entries are lost without
             // a DataChannel close event.
-            this.closeDataChannels();
+            this.closeDataChannels({ error: sctpFailure(null) });
             association.setState(SCTP_STATE.CLOSED);
             this.disposeSctpListeners();
           }
@@ -1146,9 +1151,12 @@ export class RTCSctpTransport {
   private closeDataChannels({
     clearQueue = true,
     includeQueued = true,
+    error,
   }: {
     clearQueue?: boolean;
     includeQueued?: boolean;
+    /** Close with `error` before `close` (the association failed). */
+    error?: RTCError;
   } = {}) {
     const channels = new Set<RTCDataChannel>([
       ...Object.values(this.dataChannels),
@@ -1167,6 +1175,10 @@ export class RTCSctpTransport {
       this.unannounced.delete(channel);
       this.awaitingDcepAck.delete(channel);
       if (channel.readyState === "closed") continue;
+      if (error) {
+        channel.failWithError(error);
+        continue;
+      }
       try {
         channel.setReadyState("closed");
       } catch (error) {

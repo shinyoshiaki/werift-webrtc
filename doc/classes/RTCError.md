@@ -4,10 +4,11 @@
 
 [werift](../globals.md) / RTCError
 
-# Class: RTCError
+# Class: RTCError\<Detail\>
 
 Minimal `RTCError` (W3C webrtc-pc §10.1) for the DTLS failures that
-[RTCDtlsTransport](RTCDtlsTransport.md) reports with its `error` event.
+[RTCDtlsTransport](RTCDtlsTransport.md) reports with its `error` event, and the SCTP
+failures that close an [RTCDataChannel](RTCDataChannel.md) with `error`.
 
 - `"fingerprint-failure"`: the remote certificate matched none of the
   fingerprints of the remote description. `receivedAlert` / `sentAlert` are
@@ -16,16 +17,24 @@ Minimal `RTCError` (W3C webrtc-pc §10.1) for the DTLS failures that
   reports `"dtls-failure"` with `receivedAlert: 42`.
 - `"dtls-failure"`: any other DTLS failure, e.g. a fatal alert received
   (`receivedAlert`) or sent (`sentAlert`).
+- `"sctp-failure"`: the SCTP association ended without the local
+  `close()`; `sctpCauseCode` is the cause of the peer's ABORT, if any.
 
 ## Extends
 
 - `Error`
 
+## Type Parameters
+
+### Detail
+
+`Detail` *extends* [`RTCErrorDetailType`](../type-aliases/RTCErrorDetailType.md) = [`RTCErrorDetailType`](../type-aliases/RTCErrorDetailType.md)
+
 ## Constructors
 
 ### Constructor
 
-> **new RTCError**(`init`, `message?`): `RTCError`
+> **new RTCError**\<`Detail`\>(`init`, `message?`): `RTCError`\<`Detail`\>
 
 #### Parameters
 
@@ -33,9 +42,13 @@ Minimal `RTCError` (W3C webrtc-pc §10.1) for the DTLS failures that
 
 ###### errorDetail
 
-`"dtls-failure"` \| `"fingerprint-failure"`
+`Detail`
 
 ###### receivedAlert?
+
+`number` \| `null`
+
+###### sctpCauseCode?
 
 `number` \| `null`
 
@@ -49,7 +62,7 @@ Minimal `RTCError` (W3C webrtc-pc §10.1) for the DTLS failures that
 
 #### Returns
 
-`RTCError`
+`RTCError`\<`Detail`\>
 
 #### Overrides
 
@@ -69,7 +82,7 @@ Minimal `RTCError` (W3C webrtc-pc §10.1) for the DTLS failures that
 
 ### errorDetail
 
-> `readonly` **errorDetail**: `"dtls-failure"` \| `"fingerprint-failure"`
+> `readonly` **errorDetail**: `Detail`
 
 ***
 
@@ -99,6 +112,14 @@ Minimal `RTCError` (W3C webrtc-pc §10.1) for the DTLS failures that
 
 `"dtls-failure"` only: the fatal alert description received from the
 peer, otherwise null.
+
+***
+
+### sctpCauseCode
+
+> `readonly` **sctpCauseCode**: `number` \| `null`
+
+`"sctp-failure"` only: the SCTP error cause code, otherwise null.
 
 ***
 
