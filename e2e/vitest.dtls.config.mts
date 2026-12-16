@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { playwright } from "@vitest/browser-playwright";
 import { chromium } from "playwright";
@@ -43,6 +44,14 @@ export default defineConfig({
   test: {
     name: "dtls",
     globals: true,
+    ...(process.env.WERIFT_CI_PARALLEL
+      ? {
+          fsModuleCachePath: resolve(
+            process.cwd(),
+            "node_modules/.vitest-cache",
+          ),
+        }
+      : {}),
     include: ["tests/dtls/**/*.test.ts"],
     testTimeout: 40_000,
     fileParallelism: false,

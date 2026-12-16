@@ -113,7 +113,7 @@ installPolyfill({
 
 | Target | What it installs |
 | --- | --- |
-| `RTCPeerConnection`, `RTCSessionDescription`, `RTCIceCandidate`, `RTCDataChannel`, `MediaStream`, `MediaStreamTrack`, `RTCRtpSender`, `RTCRtpReceiver`, `RTCRtpTransceiver`, `RTCIceTransport`, `RTCDtlsTransport`, `RTCTrackEvent`, `RTCPeerConnectionIceErrorEvent`, `OverconstrainedError` | The global constructor of that name |
+| `RTCPeerConnection`, `RTCSessionDescription`, `RTCIceCandidate`, `RTCDataChannel`, `MediaStream`, `MediaStreamTrack`, `RTCRtpSender`, `RTCRtpReceiver`, `RTCRtpTransceiver`, `RTCIceTransport`, `RTCDtlsTransport`, `RTCTrackEvent`, `RTCPeerConnectionIceErrorEvent`, `OverconstrainedError`, `RTCError`, `RTCErrorEvent` | The global constructor of that name |
 | `mediaDevices` | `navigator.mediaDevices` (skipped whatever `existingMediaDevices` says) |
 | `userAgent` | `navigator.userAgent` |
 | `window` | `window = target` when the target has none |

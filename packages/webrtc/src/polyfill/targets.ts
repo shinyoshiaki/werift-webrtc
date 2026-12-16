@@ -2,7 +2,7 @@
  * Everything `installPolyfill()` can install. Each one can be turned off
  * with `installPolyfill({ polyfills: { <target>: false } })`.
  *
- * - the 14 global constructors (`RTCPeerConnection` … `OverconstrainedError`);
+ * - the 16 global constructors (`RTCPeerConnection` … `RTCErrorEvent`);
  * - `mediaDevices`: `navigator.mediaDevices`;
  * - `userAgent`: `navigator.userAgent`;
  * - `window`: `window = globalThis` (or `target`) when there is none;
@@ -24,6 +24,8 @@ export const PolyfillTargets = {
   RTCTrackEvent: "RTCTrackEvent",
   RTCPeerConnectionIceErrorEvent: "RTCPeerConnectionIceErrorEvent",
   OverconstrainedError: "OverconstrainedError",
+  RTCError: "RTCError",
+  RTCErrorEvent: "RTCErrorEvent",
   mediaDevices: "mediaDevices",
   userAgent: "userAgent",
   window: "window",
@@ -56,6 +58,8 @@ export const POLYFILL_GLOBAL_CONSTRUCTORS = [
   PolyfillTargets.RTCTrackEvent,
   PolyfillTargets.RTCPeerConnectionIceErrorEvent,
   PolyfillTargets.OverconstrainedError,
+  PolyfillTargets.RTCError,
+  PolyfillTargets.RTCErrorEvent,
 ] as const;
 
 /**
