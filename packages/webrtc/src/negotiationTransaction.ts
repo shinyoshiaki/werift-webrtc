@@ -49,11 +49,7 @@ class ProposalResources {
   readonly trickling = new Set<string>();
   /** @see tests/transport/iceGatheringCompletion.test.ts "a rollback and a commit release what a standard offer announced for a new BUNDLE owner" */
   readonly heldGatheringEvents = new Map<string, (() => void)[]>();
-  /**
-   * Live transports whose DTLS association the proposal replaces (RFC 8842
-   * section 3.1, `planDtlsAssociation`); the final answer's commit starts
-   * the new association.
-   */
+  /** @see tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports" */
   readonly newDtlsAssociations = new Set<RTCDtlsTransport>();
   /** The description the transports were prepared for. */
   preparedFor?: SessionDescription;
@@ -145,7 +141,7 @@ const RETIRED_UFRAG_HISTORY = 64;
  * | replace/update | Retire the previous proposal's pending-only resources and candidate buckets; keep the baseline and the delivered-event history. A byte-identical description is idempotent. |
  * | validate | Every check (signaling transition, MIDs, BUNDLE, codecs, ICE credentials, DTLS fingerprint and role, SCTP port) runs before any live mutation (`DescriptionValidation`); a failure leaves the previous pending and current state untouched. |
  * | prepare | New transports and media objects are allocated under the proposal; a failure stops only what it allocated. |
- * | commit | Final answer only: switch BUNDLE routing, ICE generation, DTLS parameters (or the DTLS association a staged handover replaces, with its SCTP association), SCTP binding and RTP/router, then publish the current descriptions and `stable`. Every known failure is rejected by validation before any of it; should an unexpected failure still follow a DTLS association switch, the description rejects but the replaced association (whose peer already got its SCTP ABORT and close_notify) is not restored. Asynchronous connect work (the new handshake included) starts afterwards. |
+ * | commit | Final answer only: switch BUNDLE routing, ICE generation, DTLS parameters (or the DTLS association a staged handover replaces), SCTP binding and RTP/router, then publish the current descriptions and `stable`. An unexpected failure after a DTLS association switch rejects the description but does not restore the replaced association. Asynchronous connect work starts afterwards. |
  * | rollback | Stop provisional communication, drop pending candidates and resources, restore the baseline and publish `stable`. Rolling back a first negotiation resets the connection states to `new`. |
  * | cleanup | Stop orphan proposal resources; a transport created during the transaction that no binding holds at commit stops. |
  *
@@ -201,25 +197,17 @@ const RETIRED_UFRAG_HISTORY = 64;
  *   generation during a pranswer (`RTCIceTransport`); K switches, R drops it.
  * - DTLS: the current session and role are kept; only a new association (a
  *   BUNDLE split owner) handshakes during the proposal. A remote offer or
- *   answer whose fingerprints and remote ICE credentials both changed on a
- *   live transport (RFC 8842 section 3.1, a handover to another peer;
- *   `planDtlsAssociation`) is staged (`stageNewDtlsAssociations`) and
- *   replaces the association at K on the same `RTCDtlsTransport`
- *   (`beginNewAssociation`: the old socket says close_notify to the old peer and
- *   goes, with the SRTP keys and authentication,
- *   the transport is `connecting` and the connect after K runs the new
- *   handshake); the answer to such an offer takes the role of a new
- *   association. A pending offer, R and a rejected description change
- *   nothing of the current association; a fingerprint change without new
- *   remote ICE credentials, or in a pranswer, is rejected in validate
- *   (tests/issue/927.test.ts).
+ *   answer that changes fingerprints and remote ICE credentials of a live
+ *   transport replaces its association at K (RFC 8842 section 3.1;
+ *   `planDtlsAssociation`, `beginNewAssociation`).
+ *   test: tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
+ *   test: tests/issue/927.test.ts "a rollback of the new peer's offer leaves the current association, SCTP and SRTP untouched"
+ *   test: tests/issue/927.test.ts "a fingerprint change with the same ICE credentials is rejected while the first handshake is still connecting"
  * - SCTP: the current association stays live; a new pending association may
  *   run at a pranswer and closes on R. A port change or move of an
  *   established association is rejected in validate, unless its DTLS
- *   association is replaced: then K ends it (its channels close; the ABORT
- *   goes to the old peer over the pair pinned before the ICE change, never to
- *   the new one) and a new one starts with the new port once the
- *   new DTLS association connects (`resetForNewDtlsAssociation`). In-band DataChannel
+ *   association is replaced (`resetForNewDtlsAssociation`;
+ *   test: tests/issue/927.test.ts "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port"). In-band DataChannel
  *   stream IDs are reserved from the DTLS role as soon as a pranswer or
  *   answer decides it (before its promise resolves); R gives back the IDs
  *   of channels whose DCEP OPEN was not sent (`SctpTransportManager`;
@@ -624,27 +612,17 @@ export class NegotiationTransaction {
     this.createdStates.set(transceiver, transceiver.snapshotNegotiationState());
   }
 
-  /**
-   * The live transports whose DTLS association the applied remote offer or
-   * answer replaces at its commit (see `planDtlsAssociation`). A replacement
-   * offer, rollback and the commit drop them with the other resources.
-   */
   stageNewDtlsAssociations(transports: Iterable<RTCDtlsTransport>) {
     replaceSet(this.resources.newDtlsAssociations, transports);
   }
 
-  /**
-   * Before the commit changes the remote ICE generation (which clears the
-   * selected pair): the replaced associations remember it, so their goodbye
-   * (SCTP ABORT, close_notify) still reaches their own peer.
-   */
+  /** @see tests/issue/927.test.ts "$direction handover with SPED: a new SPED association connects, both DataChannels close, and the old peer gets close_notify" */
   pinReplacedAssociations() {
     for (const transport of this.resources.newDtlsAssociations) {
       transport.pinAssociationPath();
     }
   }
 
-  /** `transport` starts a new DTLS association at the commit. */
   startsNewDtlsAssociation(transport: RTCDtlsTransport) {
     return this.resources.newDtlsAssociations.has(transport);
   }

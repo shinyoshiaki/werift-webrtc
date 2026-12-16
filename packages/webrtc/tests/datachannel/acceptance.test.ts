@@ -93,8 +93,7 @@ describe("acceptance: DataChannel backpressure and close through the public API 
   });
 
   test("the open event of a channel the peer announced reaches a handler set after awaiting datachannel", async () => {
-    // Arrange: pc1 が channel を作り、pc2 は datachannel を await してから onopen を設定する
-    // (WPT webrtc/protocol/handover-datachannel.html と同じ書き方)。
+    // Arrange: pc2 は datachannel を await してから onopen を設定する (WPT handover-datachannel.html)。
     const { pc1, pc2, connect, close } = peersBeforeConnect();
     try {
       const opener = pc1.createDataChannel("announced");
@@ -102,7 +101,7 @@ describe("acceptance: DataChannel backpressure and close through the public API 
         (resolve) => (pc2.ondatachannel = ({ channel }) => resolve(channel)),
       );
 
-      // Act: 接続し、datachannel の後で open と最初のメッセージを待つ。
+      // Act: 接続し、open と最初のメッセージを待つ。
       await connect();
       const channel = await announced;
       const events: string[] = [];

@@ -25,13 +25,10 @@ class IceTransport implements Transport {
   private ice: IceConnection;
   /**
    * Whether DTLS from the retained previous selected pair (RFC 8445 §9) is
-   * this association's. The first association's always is. A new
-   * association (RFC 8842 section 3.1 handover) starts with `false`: the
-   * retained pair is then the replaced association's path. It becomes
-   * `true` once this carrier delivers DTLS on an authenticated
-   * current-generation pair: ICE forgets the retained pairs at that point,
-   * so the pair a later ICE restart retains is this association's own.
-   * @see tests/issue/927.test.ts
+   * accepted.
+   * @see tests/issue/927.carrier.test.ts "a new association's carrier drops previous selected pair DTLS until it delivers DTLS on a current pair"
+   * @see tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
+   * @see tests/issue/927.test.ts "after a handover, an ICE restart with the new peer keeps receiving its DTLS on the previous selected pair"
    */
   private acceptPreviousSelectedPair: boolean;
   constructor(
@@ -49,12 +46,6 @@ class IceTransport implements Transport {
         // (previously authenticated) pair as well; dropping it stalls a
         // handshake that straddles the restart. The SPED carrier does not
         // use this transport and keeps the strict current-generation rule.
-        // A new association (RFC 8842 section 3.1 handover) does not until
-        // it has used a pair of its own: before that the previous pair
-        // belongs to the peer of the replaced association, whose records
-        // (its close_notify) must not reach the new one. After that a
-        // restart of the new association retains its own pair, which is
-        // accepted as for the first association.
         if (!isDtls(ctx.bytes)) return;
         const current = allowsAuthenticatedDtlsDelivery(
           ctx,
@@ -113,19 +104,16 @@ class IceTransport implements Transport {
   private retired = false;
 
   /**
-   * RFC 8842 section 3.1 handover: remember the selected pair now, before the
-   * remote ICE generation changes (which clears the selection). Changes
-   * nothing else, so a description that does not commit leaves the
-   * association as it was.
+   * RFC 8842 section 3.1 handover: remember the selected pair.
+   * @see tests/issue/927.carrier.test.ts "pin() alone leaves an IceTransport sending over ICE"
    */
   pin() {
     if (!this.retired) this.pinned = pinnedPairSender(this.ice) ?? this.pinned;
   }
 
   /**
-   * The association on this carrier is being replaced: nothing is received
-   * any more, and the records it still sends (SCTP ABORT, close_notify) go
-   * over the pinned pair, so they reach its own peer and never the new one.
+   * The association on this carrier is being replaced.
+   * @see tests/issue/927.carrier.test.ts "a retired IceTransport sends over the pair pinned before the selection was cleared, and receives nothing"
    */
   retire() {
     if (this.closed || this.retired) return;
@@ -150,10 +138,7 @@ class IceTransport implements Transport {
   }
 }
 
-/**
- * @internal A sender bound to the pair selected now (none when nothing is selected):
- * it keeps sending there after an ICE restart cleared the selection.
- */
+/** @internal A sender bound to the pair selected now (none when nothing is selected). */
 export function pinnedPairSender(
   ice: IceConnection,
 ): ((data: Buffer) => Promise<void>) | undefined {

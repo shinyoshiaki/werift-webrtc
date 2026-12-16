@@ -209,7 +209,6 @@ function attachWebSocketServer() {
       dtls_alert_close_notify_from_werift: new dtls_alert(),
       dtls_alert_close_notify_from_chrome: new dtls_alert(),
       dtls_alert_bad_certificate: new dtls_alert(),
-      // Issue #927: handover to a peer with another certificate
       datachannel_handover_from_browser: new datachannel_handover("old"),
       datachannel_handover_to_browser: new datachannel_handover("new"),
       ice_trickle_answer: new ice_trickle_answer(),

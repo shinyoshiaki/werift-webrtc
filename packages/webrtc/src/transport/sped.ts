@@ -381,19 +381,16 @@ export class IceSpedTransport implements Transport {
   private retired = false;
 
   /**
-   * RFC 8842 section 3.1 handover: remember the selected pair now, before the
-   * remote ICE generation changes (which clears the selection). Changes
-   * nothing else, so a description that does not commit leaves the
-   * association as it was.
+   * RFC 8842 section 3.1 handover: remember the selected pair.
+   * @see tests/issue/927.carrier.test.ts "pin() alone leaves an IceSpedTransport sending over ICE"
    */
   pin() {
     if (!this.retired) this.pinned = pinnedPairSender(this.ice) ?? this.pinned;
   }
 
   /**
-   * The association on this transport is being replaced: nothing is received
-   * any more, and the records it still sends (SCTP ABORT, close_notify) go
-   * over the pinned pair, so they reach its own peer and never the new one.
+   * The association on this transport is being replaced.
+   * @see tests/issue/927.carrier.test.ts "a retired IceSpedTransport sends over the pinned pair and receives nothing"
    */
   retire() {
     if (this.closed || this.retired) return;

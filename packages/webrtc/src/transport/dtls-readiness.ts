@@ -107,8 +107,7 @@ export class TransportReadiness {
   }
 
   /**
-   * A new DTLS association replaces the current one (RFC 8842 section 3.1):
-   * every milestone starts over, waiters stay registered for the new one.
+   * @see tests/issue/927.dtls.test.ts "a new DTLS association resets every readiness milestone and keeps the waiters registered"
    */
   resetForNewAssociation(): void {
     this.reached.writeReady = false;

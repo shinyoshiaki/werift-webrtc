@@ -7,9 +7,7 @@ import {
   waitForEventCondition,
 } from "../fixture";
 
-// Issue #927 (RFC 8842 §3.1): fingerprint と ICE 資格情報が同時に変わる
-// handover で、werift が同じ RTCDtlsTransport 上に新しい DTLS association を
-// 張るときのブラウザとの相互運用。
+// Issue #927, RFC 8842 section 3.1
 describe("datachannel/handover", () => {
   it("datachannel_handover_from_browser", async () => {
     // Arrange: werift a とブラウザ (old) を DataChannel で接続する

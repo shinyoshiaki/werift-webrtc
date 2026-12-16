@@ -134,8 +134,6 @@ export class TransportActivation {
           offer,
           media.rtp.muxId,
         );
-        // A restart on a transport that keeps its SCTP association checks the
-        // new generation beside the selected current pair.
         const provisional =
           pendingOnly &&
           !this.negotiation.isPendingOnlyTransport(dtls.iceTransport.id);
@@ -162,16 +160,11 @@ export class TransportActivation {
             }
             if (media.dtlsParams) {
               if (this.negotiation.startsNewDtlsAssociation(dtls)) {
-                // RFC 8842 section 3.1: the offer's new fingerprints, with the
-                // ICE restart committed above, start a new association. The
-                // SCTP association ends first, while the old socket still
-                // carries its ABORT to the old peer.
                 dtls.retireAssociationPath();
                 try {
                   await this.sctp.resetForNewDtlsAssociation(dtls);
                 } finally {
-                  // The retired path receives nothing: the switch happens whatever
-                  // the SCTP reset did.
+                  // Test: tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
                   dtls.beginNewAssociation(media.dtlsParams);
                 }
               } else {
@@ -186,8 +179,7 @@ export class TransportActivation {
         if (media.iceCandidatesComplete) entry.eoc = true;
       }
     } catch (error) {
-      // The deferred remote sctp-port of this offer's new association waits
-      // for the end of this loop: it never comes, so it goes.
+      // Test: tests/issue/927.test.ts "a deferred remote sctp-port of a failed handover answer does not reach the next description"
       this.sctp.discardDeferredRemoteSctp();
       throw error;
     }
@@ -361,8 +353,6 @@ export class TransportActivation {
           }
         }
 
-        // A new association (beginNewAssociation) is `connecting` but its
-        // handshake starts below, like a new transport's.
         const needsStart =
           dtlsTransport.state === "new" || dtlsTransport.awaitsAssociationStart;
         if (dtlsTransport.state === "connecting" && !needsStart) {
@@ -387,8 +377,7 @@ export class TransportActivation {
 
         progressed = true;
         this.secure.setConnectionState("connecting");
-        // A later description may replace the association this start runs
-        // (beginNewAssociation): the connect() of that description reports it.
+        // Test: tests/issue/927.test.ts "a SPED handover while the first handshake runs: the replaced client's late connect() failure does not fail the new association"
         const association = dtlsTransport.association;
         const earlySctpPromise = this.startEarlySctp(dtlsTransport, config);
         // Attach handlers to both starts immediately. A fingerprint failure

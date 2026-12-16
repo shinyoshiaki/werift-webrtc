@@ -51,7 +51,6 @@ const EDITS: Record<string, (sdp: string) => string> = {
       `a=fingerprint:$1 ${Array(32).fill("AB").join(":")}`,
     ),
   sctpPort: (sdp) => sdp.replace("a=sctp-port:5000", "a=sctp-port:5001"),
-  /** no a=fingerprint at all (session or media level) */
   noFingerprint: (sdp) => sdp.replace(/^a=fingerprint:[^\r\n]*\r?\n/gm, ""),
   flipSetup: reverseSetupRole,
   midSuffix: (sdp) => sdp.replace("a=mid:0", "a=mid:0_extra"),
@@ -71,10 +70,7 @@ const EDITS: Record<string, (sdp: string) => string> = {
       .replace(/^a=candidate:[^\r\n]+\r?\n/gm, "")
       .replace(/^a=end-of-candidates\r?\n/gm, ""),
 };
-/**
- * An EDITS name, `mms:<n>` (application max-message-size) or `ufrag:<u>`
- * (new ICE credentials); several joined by `+` apply in order.
- */
+/** An EDITS name, `mms:<n>` or `ufrag:<u>`; several joined by `+`. */
 type Edit = string;
 function applyEdit(sdp: string, edit?: Edit): string {
   if (!edit) return sdp;
@@ -318,10 +314,7 @@ function argument(ctx: ScenarioContext, op: Op) {
     edits.some((edit) => edit === "fingerprint" || edit === "flipSetup") &&
     !edits.some((edit) => edit.startsWith("ufrag:"))
   ) {
-    // The edit changes the fingerprints or the setup role of the connected
-    // association, not the ICE credentials: a description changing both (an
-    // ICE restart offer or its answer) asks for a new DTLS association (RFC
-    // 8842 section 3.1, tests/issue/927.test.ts) instead of being invalid.
+    // Keep the ICE credentials: changing them too asks for a new association (RFC 8842 section 3.1).
     sdp = withIceCredentialsOf(
       sdp,
       ctx.pc(op.by!).currentRemoteDescription?.sdp,
@@ -329,7 +322,6 @@ function argument(ctx: ScenarioContext, op: Op) {
   }
   return { type: op.type ?? description.type, sdp };
 }
-/** `sdp` with the ICE ufrag / pwd of `source` (unchanged without them). */
 function withIceCredentialsOf(sdp: string, source?: string) {
   const ufrag = source?.match(/^a=ice-ufrag:([^\r\n]+)/m)?.[1];
   const pwd = source?.match(/^a=ice-pwd:([^\r\n]+)/m)?.[1];
@@ -338,12 +330,6 @@ function withIceCredentialsOf(sdp: string, source?: string) {
     .replace(/^a=ice-ufrag:[^\r\n]+/gm, `a=ice-ufrag:${ufrag}`)
     .replace(/^a=ice-pwd:[^\r\n]+/gm, `a=ice-pwd:${pwd}`);
 }
-/**
- * After the traffic of `alive` flowed, every DTLS transport a peer uses has
- * settled (none stays `connecting` after an accepted description, e.g. a
- * new association without parameters to start, issue 927), and a peer whose
- * `connectionState` is `connected` has every such transport `connected`.
- */
 function expectDtlsSettled(ctx: ScenarioContext) {
   for (const side of ["a", "b"] as const) {
     const pc = ctx.pc(side);
@@ -977,11 +963,6 @@ export const episodes =
 
 const pick = <T>(rng: SeededRandom, chance: number, value: T) =>
   rng.chance(chance) ? value : undefined;
-/**
- * `noFingerprint` keeps the offer's ICE credentials: in an ICE restart offer
- * (new credentials) it is rejected too, never taken as a new association
- * without a fingerprint to verify (issue 927).
- */
 const invalidRemoteOffer = [
   "ptRemap",
   "fingerprint",
@@ -989,10 +970,6 @@ const invalidRemoteOffer = [
   "midWrong",
   "noFingerprint",
 ];
-/**
- * Each is rejected whatever the episode did to ICE (an edit of the DTLS
- * parameters keeps the current remote ICE credentials, see `argument`).
- */
 const invalidRemoteAnswer = [
   "flipSetup",
   "fingerprint",
@@ -1074,8 +1051,6 @@ export function randomEpisode(
     );
   }
   if (pranswers > 0 && invalid()) {
-    // A pranswer never starts a new DTLS association: new fingerprints are
-    // rejected with or without new ICE credentials, also with a new role.
     const edit = rng.pick([
       "fingerprint",
       "fingerprint+ufrag:pr4n",

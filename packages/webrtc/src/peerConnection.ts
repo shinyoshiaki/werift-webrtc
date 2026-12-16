@@ -2422,10 +2422,6 @@ export class RTCPeerConnection extends EventTarget {
         }
         this.negotiation.validate();
         this.negotiation.prepare();
-        // Transports whose DTLS association this offer or answer replaces
-        // (RFC 8842 section 3.1); the final answer's commit switches them.
-        // The decision validateRemote made, so the staging never disagrees
-        // with what was validated (the prepared transports may differ now).
         if (remoteSdp.type !== "pranswer") {
           this.negotiation.stageNewDtlsAssociations(newAssociations);
         }
@@ -2524,8 +2520,7 @@ export class RTCPeerConnection extends EventTarget {
             }
           }
         } catch (error) {
-          // A new association's remote sctp-port waits for the end of this
-          // operation's commit: it never comes, so it goes.
+          // Test: tests/issue/927.test.ts "a deferred remote sctp-port of a failed handover answer does not reach the next description"
           this.sctpManager.discardDeferredRemoteSctp();
           // close() already released everything: recovery would only create
           // state (or transports) on a closed connection.

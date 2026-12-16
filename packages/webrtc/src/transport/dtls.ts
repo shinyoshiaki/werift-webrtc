@@ -145,7 +145,6 @@ const log = debug("werift:packages/webrtc/src/transport/dtls.ts");
 
 type AddressValidation = "dtls-cookie" | "ice-authenticated";
 
-/** The socket start of an association that {@link RTCDtlsTransport.beginNewAssociation} replaced. */
 class AssociationReplacedError extends Error {
   constructor() {
     super("DTLS association replaced");
@@ -296,30 +295,17 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   static localCertificate?: RTCCertificate;
   static localCertificatePromise?: Promise<RTCCertificate>;
   private remoteParameters?: RTCDtlsParameters;
-  /**
-   * Number of the DTLS association the transport runs: 0 for the first one,
-   * incremented by {@link RTCDtlsTransport.beginNewAssociation}. A
-   * continuation of a replaced association (its handshake, socket events,
-   * a start() awaiting it) compares it and stops.
-   */
   private associationNumber = 0;
-  /** The direct (non-SPED) ICE carrier of the current DTLS socket. */
   private directCarrier?: {
     close(): Promise<void>;
     pin(): void;
     retire(): void;
   };
-  /** Rejects the socket start of the current association once it is replaced. */
   private abandonSocketStart?: () => void;
-  /** A new association waits for start() to run its handshake. */
   private newAssociationAwaitingStart = false;
   /**
-   * The previous selected pair ICE retains (RFC 8445 section 9) is the path
-   * of the association {@link beginNewAssociation} replaced, i.e. of the old
-   * peer: its media must not reach the new association. ICE forgets that
-   * pair once an authenticated pair carries data; a pair a later ICE
-   * restart retains is then the current association's own.
-   * @see tests/issue/927.test.ts
+   * @see tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
+   * @see tests/issue/927.test.ts "after a handover, an ICE restart with the new peer keeps receiving its DTLS on the previous selected pair"
    */
   private previousPairOfReplacedAssociation = false;
 
@@ -455,15 +441,10 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * The certificate the remote peer of the current DTLS association
-   * authenticated with, DER-encoded (W3C WebRTC `getRemoteCertificates()`;
-   * werift exposes the peer's end-entity certificate, so the list has at
-   * most one entry). Empty until the transport is `connected`, and again
-   * while a new association (RFC 8842 section 3.1, e.g. a handover to
-   * another peer) is `connecting`: it then returns the new peer's
-   * certificate once that association is connected. Each call returns new
-   * `ArrayBuffer` copies.
-   * @see tests/issue/927.test.ts
+   * The DER-encoded end-entity certificate of the remote peer of the current DTLS association (at most one entry).
+   * @see tests/issue/927.dtls.test.ts "getRemoteCertificates is empty until the transport is connected"
+   * @see tests/issue/927.dtls.test.ts "getRemoteCertificates returns the peer's end-entity certificate as one new copy per call"
+   * @see tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
    */
   getRemoteCertificates(): ArrayBuffer[] {
     const certificate = this.currentRemoteCertificate();
@@ -537,11 +518,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * @internal The association may be replaced (RFC 8842 section 3.1) and the
-   * remote ICE generation is about to change, which clears the selected
-   * pair: remember the pair now. The records the replaced association still
-   * sends (SCTP ABORT, close_notify, see {@link beginNewAssociation}) reach
-   * its peer over it. Changes nothing else.
+   * @internal
+   * @see tests/issue/927.test.ts "$direction handover with SPED: a new SPED association connects, both DataChannels close, and the old peer gets close_notify"
    */
   pinAssociationPath() {
     this.directCarrier?.pin();
@@ -549,10 +527,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * @internal The commit replaces the association: nothing is received on it
-   * any more, and the records it still sends (the SCTP ABORT that
-   * `SctpTransportManager.resetForNewDtlsAssociation` has it carry, then
-   * close_notify) go over the pair {@link pinAssociationPath} pinned.
+   * @internal
+   * @see tests/issue/927.test.ts "$direction handover with SPED: a new SPED association connects, both DataChannels close, and the old peer gets close_notify"
    */
   retireAssociationPath() {
     this.directCarrier?.retire();
@@ -560,30 +536,10 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * @internal Start a new DTLS association on the same transport (RFC 8842
-   * section 3.1: an offer / answer changed the fingerprints together with
-   * the remote ICE credentials, e.g. a handover to another peer). The
-   * description's commit calls it; the ICE transport keeps running.
-   *
-   * - The current attempt and the socket of the replaced association are
-   *   dropped synchronously: none of its continuations (handshake, socket
-   *   events, a start() awaiting it) can mark this transport authenticated
-   *   or connected again. The old socket says goodbye (close_notify) to its
-   *   own peer over the path {@link pinAssociationPath} pinned, then its
-   *   carrier closes: nothing of it reaches the new peer, and nothing of the
-   *   new peer reaches it. The SCTP ABORT is sent before this call
-   *   (`SctpTransportManager.resetForNewDtlsAssociation`), while the socket
-   *   still carries it.
-   * - SRTP keys, peer authentication and every record held before
-   *   authentication are dropped; the next handshake derives new keys.
-   * - `parameters` are the new remote fingerprints / role; the state
-   *   becomes `connecting` (statechange) and {@link start} runs the new
-   *   handshake, verified against them as any first handshake is.
-   *
-   * A SPED transport aborts the session of the old association and runs a
-   * new SPED handshake for the new one (the runtime is attached per
-   * association).
-   * @see tests/issue/927.test.ts
+   * @internal Start a new DTLS association on the same transport (RFC 8842 section 3.1).
+   * @see tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
+   * @see tests/issue/927.test.ts "a handover while the first handshake is in flight: only the new association connects"
+   * @see tests/issue/927.test.ts "$direction handover interrupted by $interrupt before the new association connected: it connects once"
    */
   beginNewAssociation(parameters: RTCDtlsParameters) {
     if (this.isTerminated()) return;
@@ -602,8 +558,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.sped) this.replaceSpedSession();
     void (async () => {
       try {
-        // close_notify to the old peer over its pinned pair (RFC 5246
-        // section 7.2.1), as stop() does; nothing when it already ended.
+        // close_notify (RFC 5246 section 7.2.1), as stop() does.
         if (socket && !socket.terminated) {
           await socket.sendAlert(AlertLevel.warning, AlertDesc.CloseNotify, {
             timeoutMs: DTLS_ALERT_SEND_TIMEOUT_MS,
@@ -620,8 +575,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
         ?.close()
         .catch((error) => log("SPED transport close failed", error));
     })();
-    // A start() still waiting for the replaced handshake returns; its
-    // caller sees that the association it waited for was replaced.
     abandon?.();
     this.startPromise = undefined;
     this.settleStart?.();
@@ -642,17 +595,17 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     this.setState("connecting");
   }
 
-  /** @internal The number of the current association, see {@link beginNewAssociation}. */
+  /** @internal */
   get association() {
     return this.associationNumber;
   }
 
-  /** @internal A new association waits for {@link start} (see {@link beginNewAssociation}). */
+  /** @internal */
   get awaitsAssociationStart() {
     return this.newAssociationAwaitingStart;
   }
 
-  /** @internal The remote DTLS parameters the current association is verified against. */
+  /** @internal */
   get remoteDtlsParameters(): RTCDtlsParameters | undefined {
     return this.remoteParameters;
   }
@@ -676,7 +629,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       await this.startPromise;
       return;
     }
-    // A new association (beginNewAssociation) starts from `connecting`.
     const newAssociation =
       this.newAssociationAwaitingStart && this.state === "connecting";
     if (this.state !== "new" && !newAssociation) {
@@ -881,8 +833,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       : this.config.helloRetryRequest
         ? "dtls-cookie"
         : "ice-authenticated";
-    // beginNewAssociation() ends this handshake: nothing below may touch
-    // the state the new association owns.
     const association = this.associationNumber;
     const replaced = () => association !== this.associationNumber;
     try {
@@ -1055,8 +1005,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       isX25519MLKEM768Supported: this.config.isX25519MLKEM768Supported,
       addressValidation,
       verifyRemoteCertificate: (certificate: Buffer) => {
-        // A replaced association's socket is never verified against the
-        // fingerprints of the association that replaced it.
         if (association !== this.associationNumber) {
           throw new AssociationReplacedError();
         }
@@ -1107,7 +1055,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
       if (socket instanceof DtlsClient) {
         await setTimeout(100);
-        // A new association replaced this socket meanwhile.
         if (this.dtls !== socket) return;
         socket.connect().catch((error) => {
           if (this.dtls !== socket) return;
@@ -1118,10 +1065,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * As {@link startSerial}: a new association ({@link beginNewAssociation})
-   * abandons this start, and a late failure of the replaced association's
-   * socket (its connect() rejecting once it was closed) never fails the
-   * association that replaced it.
    * @see tests/issue/927.test.ts "a SPED handover while the first handshake runs: the replaced client's late connect() failure does not fail the new association"
    */
   private startWithSped(addressValidation: AddressValidation) {
@@ -1205,7 +1148,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (!socket) {
       return;
     }
-    // Events of a socket a new association replaced change nothing.
     const replaced = () => this.dtls !== socket;
     // engine RX queue の stale 実行を世代で遮断する (ICE restart race)。
     // 対象は世代ごとに注入される SPED carrier だけ。非 SPED では restart を
@@ -1299,8 +1241,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     const rtcError =
       error instanceof RTCError
         ? error
-        : // The verifier rejected the peer's certificate (a DTLS 1.3 engine
-          // may report it as a plain error, not as its local alert).
+        : // Test: tests/issue/927.test.ts "with SPED a new association whose certificate does not match the description fails with fingerprint-failure"
           this.lastError instanceof FingerprintMismatchError
           ? certificateVerificationError(this.lastError)
           : error instanceof DtlsAlertError &&
@@ -1336,9 +1277,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * A new association replaced the SPED one: end the session of the old
-   * runtime and advertise SPED again until the next handshake attaches a
-   * new runtime.
+   * @see tests/issue/927.test.ts "$direction handover with SPED: a new SPED association connects, both DataChannels close, and the old peer gets close_notify"
    */
   private replaceSpedSession() {
     const ice = this.iceTransport.connection as Connection;
@@ -1379,9 +1318,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * The certificate the association authenticated against the fingerprints
-   * of the description; a mismatch is a {@link FingerprintMismatchError}
-   * (`fingerprint-failure`), as in the verifier of the handshake.
+   * @see tests/issue/927.test.ts "a new association whose certificate does not match the description fails without returning to the old one"
    */
   private verifyRemoteCertificateFingerprint() {
     try {
@@ -1459,13 +1396,12 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.isTerminated()) return;
     this.syncConnectedAttempt();
     const current = this.attempts.current;
-    // 認証済み pair の受信で ICE は保持していた旧 selected pair を忘れる。
     if (ctx.authenticated) this.previousPairOfReplacedAssociation = false;
     if (ctx.generation !== this.liveIceGeneration) return;
     // ICE restart 後も相手が新 pair へ移るまでは、旧世代の選択 pair の media を
-    // 受け付ける (RFC 8445 §9)。DTLS の認証経路には使わない。ただし新しい
-    // association (RFC 8842 section 3.1) では、それは置き換えた旧 peer の
-    // pair なので受け付けない。
+    // 受け付ける (RFC 8445 §9)。DTLS の認証経路には使わない。
+    // 置き換えた association の旧 peer の pair は受け付けない:
+    // tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
     if (ctx.fromPreviousSelectedPair) {
       if (this.previousPairOfReplacedAssociation) return;
     } else {
@@ -1705,8 +1641,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * The remote certificate of the current association, for getStats() and
-   * {@link getRemoteCertificates}. The DTLS socket throws if the association
+   * Remote certificate for getStats() and getRemoteCertificates(). The DTLS socket throws if the association
    * is torn down, so skip the getter unless this transport is connected.
    * Unexpected throws while connected are left to propagate.
    */
@@ -1725,8 +1660,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.isFinalState) return;
     if (state != this.state) {
       this.state = state;
-      // A new association that ended before start() ran its handshake never
-      // starts: connect() treats the transport as any failed / closed one.
       if (state === "failed" || state === "closed") {
         this.newAssociationAwaitingStart = false;
       }

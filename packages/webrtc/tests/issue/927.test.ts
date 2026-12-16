@@ -43,10 +43,7 @@ import {
 } from "./927.helpers";
 
 // https://github.com/shinyoshiaki/werift-webrtc/issues/927
-// RFC 8842 section 3.1: an offer / answer that changes the fingerprints
-// establishes a new DTLS association. With new remote ICE credentials (the
-// 5-tuples of the two associations are told apart, sections 5.1 and 6),
-// werift replaces the association on the same RTCDtlsTransport.
+// RFC 8842 section 3.1
 describeCases(
   "issue 927: a handover to a peer with another certificate",
   () => {
@@ -228,7 +225,6 @@ describeCases(
         ]);
         await c.waitFor(() => a.connectionState === "failed");
         expect(states.dtls.get(transport)).toEqual(["connecting", "failed"]);
-        // 旧証明書も認証できなかった証明書も返さない。
         expect(states.certificates.get(transport)).toEqual([[], []]);
         expect(transport.getRemoteCertificates()).toEqual([]);
         expect(aChannel.readyState).toBe("closed");
@@ -450,10 +446,7 @@ describeCases(
     );
 
     negotiationCase.for([
-      // caller: b の answer が passive (a は client)。
       { direction: "caller" as const, rewriteForA: (sdp: string) => sdp },
-      // callee: b の offer は actpass、a が受け取る offer は passive と名指しする
-      // (a は active で答え、b は server になる)。
       {
         direction: "callee" as const,
         rewriteForA: (sdp: string) => withSetup(sdp, "passive"),
@@ -755,7 +748,6 @@ describeCases(
         ]);
         await c.waitFor(() => a.connectionState === "failed");
         expect(states.dtls.get(transport)).toEqual(["connecting", "failed"]);
-        // 旧証明書も認証できなかった証明書も返さない。
         expect(states.certificates.get(transport)).toEqual([[], []]);
         expect(transport.getRemoteCertificates()).toEqual([]);
         expect(aChannel.readyState).toBe("closed");
@@ -1187,7 +1179,6 @@ describeCases(
         await c.setRemote(a, b.localDescription);
         await c.data(channels.aChannel, channels.bChannel);
 
-        // 後片付け: 旧 association のタイマーを止める (送信は捨てられる)。
         await stopOld();
       },
     );

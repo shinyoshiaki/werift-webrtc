@@ -551,13 +551,8 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     "negotiation.emittedCandidates":
       negotiation.resources.emittedCandidates.size,
     "negotiation.trickling": negotiation.resources.trickling.size,
-    // 確定で DTLS association を置き換える transport (issue 927)。提案ごとに置き換わり、
-    // rollback / 置き換え / 確定で空になる。
     "negotiation.newDtlsAssociations":
       negotiation.resources.newDtlsAssociations.size,
-    // 新しい association 用に保留した m=application (issue 927)。確定の終わり・失敗・
-    // close で消える (多くても 1)。RTCSctpTransport の bridge は association ごとに
-    // 1 つで、新しい association を bind すると置き換わる。
     "sctp.deferredRemote": sctpManager.deferredRemoteSctp ? 1 : 0,
     "negotiation.heldGatheringEvents": [
       ...negotiation.resources.heldGatheringEvents.values(),

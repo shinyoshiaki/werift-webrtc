@@ -561,7 +561,6 @@ async function runTargetInWorker(
   });
 }
 
-/** Host-realm binary data constructors installed in every WPT sandbox. */
 const HOST_BINARY_DATA_GLOBALS = {
   ArrayBuffer,
   BigInt64Array,
@@ -590,11 +589,7 @@ function createContext(input: {
   const audioSources: Array<{ stop(): void }> = [];
   const location = new URL(`https://wpt.local/${input.file}${input.variant}`);
   const sandbox: Record<string, unknown> = {
-    // werift runs in the host realm, so the ArrayBuffers it returns
-    // (getRemoteCertificates(), DataChannel binary messages) are host
-    // objects. Binary data constructors come from the host too, so the
-    // test's `x instanceof ArrayBuffer` sees the same realm as in a browser
-    // and the buffers test code creates match werift's.
+    // Test: wpt baseline webrtc/RTCDtlsTransport-getRemoteCertificates.html
     ...HOST_BINARY_DATA_GLOBALS,
     AbortController,
     Blob,

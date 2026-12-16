@@ -553,17 +553,11 @@ export class RemoteMediaApplication {
             remoteSdp.type === "answer" &&
             this.negotiation.startsNewDtlsAssociation(dtlsTransport)
           ) {
-            // RFC 8842 section 3.1: the answer's new fingerprints (with the
-            // new remote ICE generation set above) start a new association.
-            // The SCTP association ends first: its ABORT still goes over the
-            // old socket and the pair pinned before the ICE change, to the
-            // old peer only.
             dtlsTransport.retireAssociationPath();
             try {
               await this.sctp.resetForNewDtlsAssociation(dtlsTransport);
             } finally {
-              // The retired path receives nothing: the switch happens whatever
-              // the SCTP reset did.
+              // Test: tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
               dtlsTransport.beginNewAssociation(remoteMedia.dtlsParams);
             }
           } else {

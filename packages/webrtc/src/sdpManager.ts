@@ -991,10 +991,7 @@ export class SDPManager {
     });
   }
 
-  /**
-   * @internal Internal negotiation hook for choosing the role of a replacement
-   * DTLS association.
-   */
+  /** @internal */
   buildAnswerSdpForAssociation({
     transceivers,
     sctpTransport,

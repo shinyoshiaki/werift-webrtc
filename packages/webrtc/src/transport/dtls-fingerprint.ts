@@ -111,9 +111,8 @@ const fingerprintKey = ({ algorithm, value }: RTCDtlsFingerprint) =>
   }:${normalizeFingerprintValue(value)}`;
 
 /**
- * @internal Whether two `a=fingerprint` lists name the same set of
- * certificates: algorithm names and hex values are compared case-insensitive
- * (with or without colons), duplicates and order do not matter.
+ * @internal Whether two `a=fingerprint` lists name the same set of certificates.
+ * @see tests/issue/927.carrier.test.ts "sameFingerprintSet ignores case, colons, order and duplicates"
  */
 export const sameFingerprintSet = (
   a: RTCDtlsFingerprint[],
@@ -125,9 +124,7 @@ export const sameFingerprintSet = (
 };
 
 /**
- * Some fingerprint of `fingerprints` can authenticate a handshake: a
- * supported hash algorithm with a value (see
- * {@link verifyRemoteCertificateFingerprint}).
+ * @see tests/issue/927.carrier.test.ts "hasSupportedFingerprint needs a supported algorithm with a value"
  */
 export const hasSupportedFingerprint = (
   fingerprints: readonly RTCDtlsFingerprint[],

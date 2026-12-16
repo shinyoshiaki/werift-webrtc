@@ -84,7 +84,6 @@ export class RTCSctpTransport {
 
   dtlsTransport!: RTCDtlsTransport;
   sctp!: SCTP;
-  /** The carrier of {@link sctp}, detached when another association is bound. */
   private bridge?: BridgeDtls;
 
   readonly onDataChannel = new Event<[RTCDataChannel]>();
@@ -289,8 +288,6 @@ export class RTCSctpTransport {
    * Discard the current association (ABORT, attached channels close) and
    * bind a new, unstarted one (on the same DTLS transport by default).
    * Channels whose DATA_CHANNEL_OPEN was not sent stay, without stream ID.
-   * Never rejects for the old association: a failure to stop it still binds
-   * the new one.
    * @see tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
    * @see tests/issue/815.test.ts "a move to a DTLS transport with a decided role assigns its parity; a reset association waits for the next negotiation"
    */
@@ -299,10 +296,6 @@ export class RTCSctpTransport {
     try {
       await this.stop();
     } catch (error) {
-      // The old association is discarded either way (a failed ABORT only
-      // leaves its peer to time out): its channels close here, as its
-      // closed event would have done, and the new one is bound below so a
-      // later negotiation starts it.
       log("stopping the reset association failed", error);
       this.closeDataChannels({ clearQueue: false, includeQueued: false });
     }
@@ -813,9 +806,6 @@ export class RTCSctpTransport {
                 channel,
               );
               if (channel.readyState === "connecting") {
-                // The DOM open event follows as a task (W3C "announce an
-                // RTCDataChannel as open"), after the datachannel event's
-                // handlers and their continuations.
                 channel.setReadyStateFromRemote();
               }
               return;
@@ -957,7 +947,6 @@ export class RTCSctpTransport {
         ? 0
         : data.length;
 
-    // A message never overtakes the open event of its channel.
     channel.flushQueuedOpenEvent();
     // Test: tests/issue/815.notification.test.ts "message: later listeners and later messages are delivered"
     const onError = (error: unknown) => log("message listener failed", error);
@@ -1483,10 +1472,7 @@ export class RTCSctpCapabilities {
 }
 
 /**
- * The carrier of one SCTP association over the DTLS transport. Once a new
- * association is bound ({@link BridgeDtls.detach}), the old one neither
- * sends (its timers would reach the DTLS transport's current association,
- * e.g. a new peer after RFC 8842 section 3.1) nor replaces the receiver.
+ * @see tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
  */
 class BridgeDtls implements Transport {
   private dtls: RTCDtlsTransport;

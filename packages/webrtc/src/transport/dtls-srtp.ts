@@ -107,8 +107,7 @@ export class SrtpAccess {
   }
 
   /**
-   * A new DTLS association replaces the one that keyed the sessions: drop
-   * them and both permissions; the next {@link installKeys} derives new ones.
+   * @see tests/issue/927.dtls.test.ts "a new DTLS association drops the SRTP keys and both permissions"
    */
   reset(): void {
     this.sessions = undefined;

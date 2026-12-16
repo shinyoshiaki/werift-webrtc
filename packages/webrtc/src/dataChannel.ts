@@ -289,8 +289,8 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
   }
 
   /**
-   * @internal Open a channel announced by the peer and queue its `open` event
-   * as a task.
+   * @internal
+   * @see tests/datachannel/acceptance.test.ts "the open event of a channel the peer announced reaches a handler set after awaiting datachannel"
    */
   setReadyStateFromRemote() {
     this.transitionReadyState("open", true, true);
@@ -331,16 +331,10 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
     }
   }
 
-  /**
-   * The DOM `open` event of a channel the peer announced, queued as a task
-   * (W3C webrtc-pc "announce an RTCDataChannel as open"): a handler the
-   * application sets after awaiting the `datachannel` event still gets it.
-   */
   private queuedOpenEvent?: ReturnType<typeof setImmediate>;
 
   /**
-   * @internal Fire a queued `open` event now: a message received in the same
-   * turn is delivered after it.
+   * @internal
    * @see tests/datachannel/acceptance.test.ts "the open event of a channel the peer announced reaches a handler set after awaiting datachannel"
    */
   flushQueuedOpenEvent() {

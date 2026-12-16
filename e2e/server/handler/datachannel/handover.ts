@@ -3,30 +3,9 @@ import type { AcceptFn } from "protoo-server";
 import { type RTCDataChannel, RTCPeerConnection } from "../../";
 import { peerConfig } from "../../fixture";
 
-/**
- * Handover to a peer with another certificate (issue #927, RFC 8842
- * section 3.1): werift `a` replaces the DTLS association on the same
- * transport when an answer changes the fingerprint and the ICE credentials.
- *
- * `datachannel_handover_from_browser` (the browser is the old peer):
- * - `init` / `candidate` / `answer`: `a` offers a DataChannel to the browser.
- * - `handover`: `a` restarts ICE and takes the answer of an in-process werift
- *   `b` with its own certificate; resolves once a new DataChannel carries a
- *   message from `a` to `b`. The browser checks what the old association's
- *   SCTP ABORT and close_notify did on its side.
- *
- * `datachannel_handover_to_browser` (the browser is the new peer):
- * - `init`: `a` connects to an in-process werift `old` with its own
- *   certificate, then returns its ICE restart offer for the browser.
- * - `candidate`: browser candidates, held until the browser's answer is set
- *   (before it `a` still knows only `old`'s ICE credentials).
- * - `answer`: `a` takes the browser's answer, then opens DataChannel
- *   "after" and sends "hello from a" once it is open.
- * - `result`: the old peer's and `a`'s states after the handover.
- */
+/** Handover to a peer with another certificate (issue #927, RFC 8842 section 3.1). */
 export class datachannel_handover {
   private a?: RTCPeerConnection;
-  /** `a`'s DataChannel of the first association (browser = old peer). */
   private aChannel?: RTCDataChannel;
   private others: RTCPeerConnection[] = [];
   private oldChannel?: RTCDataChannel;
@@ -44,7 +23,6 @@ export class datachannel_handover {
   async exec(type: string, payload: any, accept: AcceptFn) {
     switch (type) {
       case "init":
-        // A retried test reuses this handler: start from a clean state.
         await this.close();
         this.answerApplied = false;
         this.pendingCandidates = [];
@@ -92,7 +70,6 @@ export class datachannel_handover {
     }
   }
 
-  /** `a` hands over from the browser to an in-process werift `b`. */
   private async handoverToWeriftPeer() {
     const a = this.a!;
     const oldChannel = this.aChannel;
@@ -125,7 +102,6 @@ export class datachannel_handover {
     };
   }
 
-  /** Arrange of `datachannel_handover_to_browser`: `a` ↔ `old`, then the handover offer. */
   private async connectToOldPeerAndOfferHandover() {
     const a = new RTCPeerConnection(await peerConfig);
     const old = new RTCPeerConnection(await configWithOwnCertificate());
@@ -190,13 +166,11 @@ export class datachannel_handover {
   }
 }
 
-/** The fixture's config with a certificate of this peer only (handover needs another fingerprint). */
 async function configWithOwnCertificate() {
   const { dtls: _shared, ...config } = await peerConfig;
   return config;
 }
 
-/** SHA-256 fingerprint of the certificate `pc`'s DTLS transport authenticated. */
 function fingerprintOfRemoteCertificate(pc: RTCPeerConnection) {
   const [certificate] = pc.sctpTransport!.dtlsTransport.getRemoteCertificates();
   if (!certificate) return undefined;
@@ -208,7 +182,6 @@ function fingerprintOfRemoteCertificate(pc: RTCPeerConnection) {
     .join(":");
 }
 
-/** The SHA-256 `a=fingerprint` of an SDP. */
 function fingerprintOfSdp(sdp: string) {
   return /a=fingerprint:sha-256 ([0-9A-Fa-f:]+)/i.exec(sdp)?.[1].toUpperCase();
 }

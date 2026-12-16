@@ -103,7 +103,6 @@ export class SctpTransportManager {
     startsNewDtlsAssociation = () => false,
   }: {
     dataChannelBinaryType?: () => RTCDataChannelBinaryType;
-    /** The commit replaces the DTLS association of this transport. */
     startsNewDtlsAssociation?: (transport: RTCDtlsTransport) => boolean;
   } = {}) {
     this.dataChannelBinaryType = dataChannelBinaryType;
@@ -114,12 +113,7 @@ export class SctpTransportManager {
     transport: RTCDtlsTransport,
   ) => boolean;
 
-  /**
-   * The remote `m=application` of a description that replaces the DTLS
-   * association (new `sctp-port`, `max-message-size`): applied by
-   * {@link applyDeferredRemoteSctp}, after the old SCTP association ended
-   * (its ABORT goes to the old peer's old port).
-   */
+  /** @see tests/issue/927.test.ts "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port" */
   private deferredRemoteSctp?: { media: MediaDescription; mLineIndex: number };
 
   createSctpTransport(maxMessageSize?: number, sctpOptions?: SCTPOptions) {
@@ -436,19 +430,10 @@ export class SctpTransportManager {
   }
 
   /**
-   * @internal The DTLS association under SCTP was replaced
-   * (`RTCDtlsTransport.beginNewAssociation`, RFC 8842 section 3.1): the SCTP
-   * association ends with it. Its announced channels close, and the ABORT
-   * goes to the old peer: the caller runs this before `beginNewAssociation`
-   * and after `retireAssociationPath`, so the old socket still carries it,
-   * over the pair pinned before the ICE change (the new peer never sees it).
-   * Channels whose DCEP OPEN was not sent stay and take stream IDs of the
-   * new DTLS role. The description's new remote port and maximum message
-   * size are applied to the new SCTP association at the end of its commit
-   * ({@link applyDeferredRemoteSctp}); it starts once DTLS connects
-   * (`TransportActivation.connect`). Never rejects for a failure to stop the
-   * old association (`RTCSctpTransport.resetAssociation`).
-   * @see tests/issue/927.test.ts
+   * @internal End the SCTP association with the replaced DTLS association
+   * (RFC 8842 section 3.1).
+   * @see tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
+   * @see tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
    */
   async resetForNewDtlsAssociation(dtlsTransport: RTCDtlsTransport) {
     const transport = this.sctpTransport;
@@ -457,9 +442,8 @@ export class SctpTransportManager {
   }
 
   /**
-   * @internal The commit of a description that replaces the DTLS association
-   * ends: the new SCTP association takes the description's `sctp-port` and
-   * `max-message-size` (the old one ended on its old port before).
+   * @internal
+   * @see tests/issue/927.test.ts "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port"
    */
   applyDeferredRemoteSctp() {
     const deferred = this.deferredRemoteSctp;
@@ -468,10 +452,7 @@ export class SctpTransportManager {
   }
 
   /**
-   * @internal The description that deferred its `m=application`
-   * ({@link setRemoteSCTP}) failed to apply or the connection closed: its
-   * `sctp-port` / `max-message-size` must not reach a later description's
-   * {@link applyDeferredRemoteSctp}.
+   * @internal
    * @see tests/issue/927.test.ts "a deferred remote sctp-port of a failed handover answer does not reach the next description"
    */
   discardDeferredRemoteSctp() {

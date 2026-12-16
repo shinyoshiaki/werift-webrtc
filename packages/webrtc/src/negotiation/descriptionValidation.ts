@@ -105,8 +105,6 @@ export class DescriptionValidation {
         localRole !== "auto" &&
         live &&
         (!prepared || prepared === live) &&
-        // The answer to an offer that starts a new association (RFC 8842
-        // section 3.1) takes the role of a new one.
         !this.negotiation.startsNewDtlsAssociation(live) &&
         ["connecting", "connected"].includes(live.state) &&
         live.role !== "auto" &&
@@ -157,11 +155,6 @@ export class DescriptionValidation {
     }
   }
 
-  /**
-   * The live transport an m-line of a remote description describes: the
-   * SCTP transport's for `m=application`, else that of the transceiver with
-   * its MID.
-   */
   private liveTransportOf(media: MediaDescription) {
     return media.kind === "application"
       ? this.sctp.sctpTransport?.dtlsTransport
@@ -171,23 +164,13 @@ export class DescriptionValidation {
   }
 
   /**
-   * Decide, per transport, whether the remote description keeps its DTLS
-   * association or starts a new one (`planDtlsAssociation`), and reject a
-   * fingerprint change it cannot apply. Only the m-line that carries a
-   * transport's parameters counts (a BUNDLE tag, or an m-line outside
-   * BUNDLE), and only for the live transport it stays the parameter source
-   * of (`describesLiveTransport`): an m-line that moves to another transport
-   * (split out of its group, the tag of a new group) gets a new transport
-   * with its own fingerprints and changes nothing on the live one. The
-   * comparison is against the live association; validateRemote decides once
-   * and the staging reuses the result.
-   * Returns the transports that start a new association.
+   * Plans the DTLS association of each transport per `planDtlsAssociation`
+   * and throws on a fingerprint change it cannot apply. Returns the
+   * transports that start a new association.
+   * @see tests/issue/927.test.ts "a remote re-offer splitting an m-line out of BUNDLE with new ICE credentials and $change keeps the shared transport's association"
    */
   planDtlsAssociations(remoteSdp: SessionDescription) {
     const newAssociations = new Set<RTCDtlsTransport>();
-    // A remote offer's owners as the topology will prepare them (each keeps
-    // its live transport unless another owner took it first, see
-    // `BundleTopology.planPending`); an answer's are already prepared.
     const owners =
       remoteSdp.type === "offer"
         ? this.topology.planPending(remoteSdp).owners
@@ -223,10 +206,7 @@ export class DescriptionValidation {
   }
 
   /**
-   * A BUNDLE member m-line does not carry its transport's parameters (the
-   * tag does), but on a running association its fingerprints must still be
-   * the tag's: a member with other or no fingerprints was rejected before
-   * RFC 8842 handovers were supported, and still is.
+   * @see tests/issue/927.test.ts "a BUNDLE member whose fingerprint differs from its tag's is rejected and the running association stays connected"
    */
   private assertMemberFingerprintsOfTag(
     remoteSdp: SessionDescription,
@@ -259,9 +239,7 @@ export class DescriptionValidation {
 
   /**
    * Validates a remote description before anything changes. Returns the
-   * transports whose DTLS association it replaces at its commit
-   * (`planDtlsAssociations`), decided once here so the staging after an
-   * implicit rollback or a replacement uses the same result.
+   * transports whose DTLS association it replaces at its commit.
    */
   validateRemote(
     remoteSdp: SessionDescription,
@@ -282,8 +260,7 @@ export class DescriptionValidation {
         if (!media.sctpPort || media.sctpPort < 1 || media.sctpPort > 65535) {
           throw createWebRtcDomException("OperationError", "Invalid SCTP port");
         }
-        // A new DTLS association carries a new SCTP association, which may
-        // use another port.
+        // Test: tests/issue/927.test.ts "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port"
         if (
           this.sctp.sctpRemotePort &&
           this.sctp.sctpRemotePort !== media.sctpPort &&
