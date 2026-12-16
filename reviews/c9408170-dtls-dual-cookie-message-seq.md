@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "素の UDP の dual-stack client は、pion 型の server にだけ 2 秒後に message_seq 1 で送り直して接続する"
   dock: right
-  baseCommit: "7a911a576bbdcffedc132ef008a9dd417aa30264"
+  baseCommit: "13d2f824c7b41bf9012d97d7da456d7588bd96aa"
 ---
 # 素の UDP の dual-stack client は、pion 型の server にだけ 2 秒後に message_seq 1 で送り直して接続する
 
@@ -174,6 +174,91 @@ pion の HVR は client の ClientHello のレコード番号を返さず、serv
 | `message_seq` 0 を受け付けるが、エコーせず同じ cookie を繰り返す 1.2 server（該当実装は未確認） | 接続 | flight 4 が待ち時間内に届かないと失敗する。下の残余リスク (2) |
 | OpenSSL の `DTLSv1_listen` | 接続しない | 変わらない（エコーするので昇格しない。親チケットの既知の制約） |
 | ICE（`authenticated-single-peer`） | 最初から `message_seq` 1 | 変わらない |
+
+## BoringSSL 系と問題が起きる条件（攻撃者の種類ごと）
+
+中間者攻撃だけではありません。攻撃者がいなければ問題は起きません。経路上にいない攻撃者でも、送信元を偽装できて、ネットワークの条件がそろえば起こせます。
+
+- **攻撃者がいない**: 起きません。DTLS 1.3 server は HelloVerifyRequest（HVR）を送りません（1.3 の cookie は HelloRetryRequest で運ぶ）。そのため、BoringSSL の 1.3 server が相手なら client は cookie 経路に入らず、`message_seq` 1 を送る場面がありません。
+- **経路上の攻撃者（on-path、中間者を含む）**: 起こせます。ただしこの攻撃者は、ServerHello を落とし続けるだけで develop でも handshake を止められます。この変更で新しくできるようになることはありません。
+- **経路上にいない攻撃者（off-path）**: 通信は見えませんが、server のアドレスを送信元に偽装した UDP を client に送れます。このブランチでは、次の両方がそろったときだけ起こせます。
+  1. 偽の HVR が、本物の server の最初の応答より先に client へ届く。
+  2. 本物の ServerHello が、最初の CH-A から 2 秒以内に届かない。ServerHello を 2 回以上失う、1 回失って往復が 1 秒を超える、または往復が 2 秒を超える場合です。
+
+<style>
+.c94-thr{display:flex;gap:12px;flex-wrap:wrap;font-family:var(--review-font)}
+.c94-thr>div{flex:1 1 380px;min-width:320px}
+.c94-thr svg text{fill:var(--review-fg);font-size:12px}
+.c94-thr svg .muted{fill:var(--review-muted)}
+.c94-thr svg .bad{fill:var(--review-danger);font-weight:bold}
+.c94-thr svg .good{fill:var(--review-success);font-weight:bold}
+.c94-thr svg .warn{fill:var(--review-warning);font-weight:bold}
+.c94-thr svg .n{fill:var(--review-surface);stroke:var(--review-border)}
+.c94-thr svg .nBad{fill:var(--review-surface);stroke:var(--review-danger);stroke-width:1.8}
+.c94-thr svg .nWarn{fill:var(--review-surface);stroke:var(--review-warning);stroke-width:1.8}
+.c94-thr svg .path{stroke:var(--review-muted);stroke-width:2}
+.c94-thr svg .spoof{stroke:var(--review-warning);stroke-width:1.6;stroke-dasharray:5 4}
+.c94-thr svg .cut{stroke:var(--review-danger);stroke-width:2}
+.c94-thr-legend{font-family:var(--review-font);font-size:12px;color:var(--review-muted);margin-top:6px}
+.c94-thr-legend b.bad{color:var(--review-danger)} .c94-thr-legend b.warn{color:var(--review-warning)}
+</style>
+
+<div class="c94-thr">
+<div>
+<svg viewBox="0 0 400 300" width="100%" role="img" aria-label="攻撃者の位置とできること">
+<defs><marker id="c94t1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0L8,4L0,8z" fill="var(--review-warning)"/></marker></defs>
+<text x="8" y="18" font-weight="bold">攻撃者の位置とできること</text>
+<rect class="n" x="10" y="40" width="110" height="44" rx="6"/><text x="20" y="58">werift client</text><text x="20" y="74" class="muted">[1.3, 1.2]、素の UDP</text>
+<rect class="n" x="280" y="40" width="110" height="44" rx="6"/><text x="290" y="58">BoringSSL 系</text><text x="290" y="74" class="muted">DTLS 1.3 server</text>
+<line class="path" x1="120" y1="62" x2="160" y2="62"/><line class="path" x1="240" y1="62" x2="280" y2="62"/>
+<rect class="nBad" x="160" y="44" width="80" height="36" rx="6"/><text x="168" y="60" class="bad">on-path</text><text x="168" y="74" class="muted">中間者など</text>
+<text x="150" y="102" class="muted">見る・落とす・偽造する</text>
+<text x="150" y="118" class="bad">ServerHello を落とせば常に止まる</text>
+<rect class="nWarn" x="140" y="180" width="120" height="44" rx="6"/><text x="150" y="198" class="warn">off-path</text><text x="150" y="214" class="muted">通信は見えない</text>
+<line class="spoof" x1="140" y1="190" x2="70" y2="88" marker-end="url(#c94t1)"/>
+<text x="10" y="150" class="warn">送信元を server に偽装した HVR</text>
+<text x="140" y="246" class="muted">client の IP / port と送る時期を</text>
+<text x="140" y="262" class="muted">当てる必要がある</text>
+<text x="140" y="284" class="warn">送れるが、落とせない</text>
+</svg>
+</div>
+<div>
+<svg viewBox="0 0 420 300" width="100%" role="img" aria-label="off-path の攻撃者がいるときの時間軸">
+<text x="8" y="18" font-weight="bold">off-path の偽 HVR が先に届いたとき（このブランチ）</text>
+<g class="muted"><text x="56" y="44">0 s</text><text x="156" y="44">1 s</text><text x="256" y="44">2 s</text><text x="356" y="44">3 s</text></g>
+<line x1="60" y1="50" x2="400" y2="50" stroke="var(--review-border)"/>
+<line x1="260" y1="50" x2="260" y2="250" stroke="var(--review-danger)" stroke-dasharray="4 3"/>
+<text x="196" y="268" class="bad">2 s: まだ ServerHello がなければ</text><text x="196" y="284" class="bad">message_seq 1 を送る → 切断</text>
+<g font-size="11">
+<text x="4" y="80">ロスなし</text><text x="4" y="93" class="muted">往復 0.3 s</text>
+<line x1="60" y1="84" x2="90" y2="84" stroke="var(--review-muted)" stroke-width="3"/><circle cx="90" cy="84" r="5" fill="var(--review-success)"/><text x="100" y="88" class="good">0.3 s で 1.3 に確定</text>
+<text x="4" y="130">1 回ロス</text><text x="4" y="143" class="muted">往復 0.8 s</text>
+<line x1="60" y1="134" x2="240" y2="134" stroke="var(--review-muted)" stroke-width="3"/><text x="150" y="128" class="muted">1 s で CH-A 再送</text><circle cx="240" cy="134" r="5" fill="var(--review-success)"/><text x="160" y="152" class="good">1.8 s で確定</text>
+<text x="4" y="180">1 回ロス</text><text x="4" y="193" class="muted">往復 1.2 s</text>
+<line x1="60" y1="184" x2="280" y2="184" stroke="var(--review-muted)" stroke-width="3"/><circle cx="280" cy="184" r="5" fill="var(--review-danger)"/><text x="288" y="188" class="bad">2.2 s（遅い）</text>
+<text x="4" y="225">ロスなし</text><text x="4" y="238" class="muted">往復 2.2 s</text>
+<line x1="60" y1="229" x2="280" y2="229" stroke="var(--review-muted)" stroke-width="3"/><circle cx="280" cy="229" r="5" fill="var(--review-danger)"/><text x="288" y="233" class="bad">2.2 s（遅い）</text>
+</g>
+</svg>
+</div>
+</div>
+<div class="c94-thr-legend">左: 攻撃者の位置。<b class="bad">on-path</b> は通信を落とせるので、この変更がなくても handshake を止められます。<b class="warn">off-path</b> は偽の HVR を送れるだけです。右: 本物の ServerHello が届く時刻。2 秒の線より前に届けば DTLS 1.3 で確定し、後なら切断されます。</div>
+
+右図の 1 回ロスの行は、CH-A の最初の再送（1 秒後）への ServerHello が「1 秒 + 往復」に届くことを表しています。2 秒という値の根拠はこの計算です（[packages/dtls/src/flight/client/dualCookieMessageSeq.ts:13](review-file:packages/dtls/src/flight/client/dualCookieMessageSeq.ts:13)）。
+
+### 方式ごとの比較
+
+| 状況 | develop（素の UDP では常に `message_seq` 0） | このブランチ | 素の UDP でも常に `message_seq` 1（pion に寄せる案） |
+| --- | --- | --- | --- |
+| 攻撃者なし | 1.3 で接続 | 1.3 で接続 | 1.3 で接続 |
+| off-path、ServerHello が 2 秒以内に届く | 1.3 で接続 | 1.3 で接続 | **偽の HVR が先に届けば切断** |
+| off-path、ServerHello が 2 秒以内に届かない | 1.3 で接続（CH-A の再送で回復） | **切断**（残余リスク (1)） | **切断** |
+| on-path | ServerHello を落とせば止まる | 同左。偽の HVR でも止められる | 同左 |
+| pion/dtls との接続 | 接続しない | 約 2 秒後に接続 | すぐ接続 |
+
+develop の振る舞い（偽の HVR が先に届いても 1.3 で接続）は、BoringSSL の実機テスト [packages/dtls/tests/e2e/boringssl/interop.test.ts:394](review-file:packages/dtls/tests/e2e/boringssl/interop.test.ts:394) で固定しています。このブランチで同じ条件のまま昇格しないことは [:425](review-file:packages/dtls/tests/e2e/boringssl/interop.test.ts:425) で、ServerHello を 1 回落としても昇格しないことは [:456](review-file:packages/dtls/tests/e2e/boringssl/interop.test.ts:456) で確かめています。2 秒の境界は property test [packages/dtls/tests/pbt/dualCookiePromotion/dualCookiePromotionProperty.test.ts](review-file:packages/dtls/tests/pbt/dualCookiePromotion/dualCookiePromotionProperty.test.ts) で固定しています。
+
+**確かめていないこと**: off-path の攻撃が実際に成功しやすいかどうかは、評価していません。攻撃者は、client の IP と port、server のアドレスを知っている必要があります。さらに、送信元を偽装した UDP を client まで届けられ（経路上で送信元検証のフィルタがない）、本物の応答より先に偽の HVR を届けなければなりません。上の表の結論は、コードとテストから導いたものです。
 
 ## 残余リスク
 
