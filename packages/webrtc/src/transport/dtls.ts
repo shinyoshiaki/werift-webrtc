@@ -93,9 +93,16 @@ export {
  */
 export const DTLS_ALERT_SEND_TIMEOUT_MS = 100;
 
+/** The `errorDetail` values werift reports (W3C `RTCErrorDetailType`). */
+export type RTCErrorDetailType =
+  | "dtls-failure"
+  | "fingerprint-failure"
+  | "sctp-failure";
+
 /**
  * Minimal `RTCError` (W3C webrtc-pc §10.1) for the DTLS failures that
- * {@link RTCDtlsTransport} reports with its `error` event.
+ * {@link RTCDtlsTransport} reports with its `error` event, and the SCTP
+ * failures that close an {@link RTCDataChannel} with `error`.
  *
  * - `"fingerprint-failure"`: the remote certificate matched none of the
  *   fingerprints of the remote description. `receivedAlert` / `sentAlert` are
@@ -104,9 +111,13 @@ export const DTLS_ALERT_SEND_TIMEOUT_MS = 100;
  *   reports `"dtls-failure"` with `receivedAlert: 42`.
  * - `"dtls-failure"`: any other DTLS failure, e.g. a fatal alert received
  *   (`receivedAlert`) or sent (`sentAlert`).
+ * - `"sctp-failure"`: the SCTP association ended without the local
+ *   `close()`; `sctpCauseCode` is the cause of the peer's ABORT, if any.
  */
-export class RTCError extends Error {
-  readonly errorDetail: "dtls-failure" | "fingerprint-failure";
+export class RTCError<
+  Detail extends RTCErrorDetailType = RTCErrorDetailType,
+> extends Error {
+  readonly errorDetail: Detail;
   /**
    * `"dtls-failure"` only: the fatal alert description received from the
    * peer, otherwise null.
@@ -117,12 +128,15 @@ export class RTCError extends Error {
    * otherwise null.
    */
   readonly sentAlert: number | null;
+  /** `"sctp-failure"` only: the SCTP error cause code, otherwise null. */
+  readonly sctpCauseCode: number | null;
 
   constructor(
     init: {
-      errorDetail: "dtls-failure" | "fingerprint-failure";
+      errorDetail: Detail;
       receivedAlert?: number | null;
       sentAlert?: number | null;
+      sctpCauseCode?: number | null;
     },
     message?: string,
   ) {
@@ -131,13 +145,14 @@ export class RTCError extends Error {
     this.errorDetail = init.errorDetail;
     this.receivedAlert = init.receivedAlert ?? null;
     this.sentAlert = init.sentAlert ?? null;
+    this.sctpCauseCode = init.sctpCauseCode ?? null;
   }
 }
 
 /** The `error` event of {@link RTCDtlsTransport} (`RTCErrorEvent`). */
 export interface RTCDtlsTransportErrorEvent {
   type: "error";
-  error: RTCError;
+  error: RTCError<"dtls-failure" | "fingerprint-failure">;
 }
 
 const log = debug("werift:packages/webrtc/src/transport/dtls.ts");
