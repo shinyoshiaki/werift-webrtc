@@ -14,6 +14,7 @@ import type { SctpNegotiationState, SctpTransportManager } from "./sctpManager";
 import type { SessionDescription } from "./sdp";
 import type { SDPManager } from "./sdpManager";
 import type { RTCDtlsTransport } from "./transport/dtls";
+import type { RTCSctpTransport } from "./transport/sctp";
 
 /**
  * The reversible state of a negotiation. Each component captures and restores
@@ -518,6 +519,19 @@ export class NegotiationTransaction {
       this.resources.speculativeTransports,
     );
     this.cleanup();
+  }
+
+  /**
+   * The SCTP transports a description operation may change: the current one
+   * and the one of the rollback baseline.
+   */
+  sctpTransports() {
+    const transports = new Set<RTCSctpTransport>();
+    if (this.sctp.sctpTransport) transports.add(this.sctp.sctpTransport);
+    if (this.baseline?.sctp.transport) {
+      transports.add(this.baseline.sctp.transport);
+    }
+    return [...transports];
   }
 
   /**

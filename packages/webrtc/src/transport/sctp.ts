@@ -34,7 +34,7 @@ import {
 import { createWebRtcDomException } from "../errors";
 import { EventTarget as DomEventTarget, notifySafely } from "../helper";
 import { debug, Event, FifoQueue } from "../imports/common";
-import type { RTCDtlsTransport } from "./dtls";
+import { type RTCDtlsTransport, RTCError } from "./dtls";
 
 const log = debug("werift:packages/webrtc/src/transport/sctp.ts");
 export const DEFAULT_MAX_MESSAGE_SIZE = 65536;
@@ -73,6 +73,9 @@ type QueuedMessage = [
   userData: Buffer,
   bufferedBytes?: number,
 ];
+
+const sctpFailure = (sctpCauseCode: number | null) =>
+  new RTCError({ errorDetail: "sctp-failure", sctpCauseCode }, "SCTP failure");
 
 /** W3C webrtc-pc `RTCSctpTransportState`. */
 export type RTCSctpTransportState = "connecting" | "connected" | "closed";
@@ -119,6 +122,19 @@ export class RTCSctpTransport {
    * @see tests/issue/815.test.ts "a move to a DTLS transport with a decided role assigns its parity; a reset association waits for the next negotiation"
    */
   private readonly unannounced = new Set<RTCDataChannel>();
+  /**
+   * In-band channels created here whose DATA_CHANNEL_OPEN was handed to the
+   * current association, while neither the DATA_CHANNEL_ACK nor a user
+   * message on their stream has been received yet (RFC 8832 section 6).
+   * Until then their user messages are sent ordered whatever the channel's
+   * `ordered`, and a valid user message arriving first completes the
+   * handshake like the ACK does (the channel opens, then the message is
+   * delivered). Negotiated and remote channels are never here; "not
+   * unannounced" is not the same thing.
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a message arriving before the DATA_CHANNEL_ACK opens the channel first ($name)"
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
+   */
+  private readonly awaitingDcepAck = new Set<RTCDataChannel>();
   private eventDisposer: (() => void)[] = [];
   private stopping = false;
   /** Associations whose start began before DTLS peer authentication. */
@@ -142,6 +158,19 @@ export class RTCSctpTransport {
    * (`PeerConfig.dataChannelBinaryType`, read when the channel is created).
    */
   defaultBinaryType: () => RTCDataChannelBinaryType = () => "nodebuffer";
+  /**
+   * Calls to {@link RTCSctpTransport.trackDescriptionOperation}: a change
+   * within an early `open` listener means the listener queued an operation
+   * that may discard the association delivering the message.
+   */
+  private descriptionOperationsQueued = 0;
+  /** Description operations tracked and not settled yet. */
+  private readonly pendingDescriptionOperations = new Set<Promise<void>>();
+  /**
+   * Messages of a channel held, in arrival order, until the description
+   * operations its early `open` listener queued settle.
+   */
+  private readonly heldDeliveries = new Map<RTCDataChannel, (() => void)[]>();
   /**
    * Streams closed by {@link RTCSctpTransport.reverseResetTimeout}: in use
    * until the peer's reset arrives or the association ends.
@@ -206,6 +235,58 @@ export class RTCSctpTransport {
 
   /**
    * @internal
+   * The PeerConnection queued a description operation (`operation` settles
+   * when it is applied or rejected). One queued by the `open` listener of a
+   * channel a user message opened holds that channel's messages until it
+   * settles; they are delivered only if the association and the channel
+   * are still there.
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
+   */
+  trackDescriptionOperation(operation: Promise<unknown>) {
+    this.descriptionOperationsQueued++;
+    const settled = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.pendingDescriptionOperations.add(settled);
+    void settled.then(() => this.pendingDescriptionOperations.delete(settled));
+  }
+
+  /**
+   * Hold the messages of `channel` until the pending description operations
+   * settle, then deliver them in order while `channel` stays open on
+   * `association`.
+   */
+  private holdDeliveries(
+    channel: RTCDataChannel,
+    streamId: number,
+    association: SCTP,
+  ) {
+    const held: (() => void)[] = [];
+    this.heldDeliveries.set(channel, held);
+    void Promise.all(this.pendingDescriptionOperations).then(() => {
+      if (this.heldDeliveries.get(channel) !== held) return;
+      this.heldDeliveries.delete(channel);
+      for (const deliver of held) {
+        if (
+          this.stopped ||
+          this.sctp !== association ||
+          this.dataChannels[streamId] !== channel ||
+          channel.readyState !== "open"
+        ) {
+          log(
+            "message held for a description operation, association or channel gone, discarded",
+            streamId,
+          );
+          continue;
+        }
+        deliver();
+      }
+    });
+  }
+
+  /**
+   * @internal
    * Discard the current association (ABORT, attached channels close) and
    * bind a new, unstarted one (on the same DTLS transport by default).
    * Channels whose DATA_CHANNEL_OPEN was not sent stay, without stream ID.
@@ -214,6 +295,7 @@ export class RTCSctpTransport {
   async resetAssociation(dtlsTransport = this.dtlsTransport) {
     this.releaseUnannouncedStreamIds();
     await this.stop();
+    this.awaitingDcepAck.clear();
     this.dataChannelQueue = this.dataChannelQueue.filter(([channel]) =>
       this.unannounced.has(channel),
     );
@@ -244,6 +326,9 @@ export class RTCSctpTransport {
     this.disposeSctpListeners();
     this.clearClosingStreams();
     this.closeAfterFlush.clear();
+    this.awaitingDcepAck.clear();
+    // Held messages belong to the replaced association.
+    this.heldDeliveries.clear();
 
     this.dtlsTransport = dtlsTransport;
     this.stopping = false;
@@ -263,6 +348,9 @@ export class RTCSctpTransport {
   private createSctpAssociation() {
     this.disposeSctpListeners();
     this.clearClosingStreams();
+    // An OPEN handed to a previous association is resent (and awaited again)
+    // on this one.
+    this.awaitingDcepAck.clear();
     this.stopped = false;
     this.setState("connecting", false);
     this.sctp = new SCTP(
@@ -302,7 +390,9 @@ export class RTCSctpTransport {
           // Keep pre-establishment channels and queued DCEP available for a
           // retry. Once an association was established, closing it closes them.
           if (!association.hadEstablished) return;
-          this.closeDataChannels();
+          this.closeDataChannels({
+            error: sctpFailure(association.peerAbortCauseCode ?? null),
+          });
         }),
         ...(() => {
           // A pre-established early association cannot make progress after
@@ -375,7 +465,7 @@ export class RTCSctpTransport {
             // Close queued pre-establishment channels before SCTP removes its
             // state listeners; otherwise their DCEP entries are lost without
             // a DataChannel close event.
-            this.closeDataChannels();
+            this.closeDataChannels({ error: sctpFailure(null) });
             association.setState(SCTP_STATE.CLOSED);
             this.disposeSctpListeners();
           }
@@ -431,6 +521,10 @@ export class RTCSctpTransport {
         this.closingStreams.set(id, reset);
       }
       reset[direction] = true;
+      // RFC 8832 section 6: a closing channel no longer awaits the ACK; forget
+      // it before the closing listeners run, not when both resets are done.
+      // Test: tests/datachannel/earlyMessage.test.ts "a peer reset while awaiting the ACK forgets the channel as it becomes closing"
+      this.awaitingDcepAck.delete(dc);
       if (dc.readyState !== "closing") {
         dc.setReadyState("closing");
         // Test: tests/issue/815.notification.test.ts "a closing listener closing the PeerConnection ends the channel once"
@@ -465,6 +559,7 @@ export class RTCSctpTransport {
       this.closingStreams.delete(id);
       delete this.dataChannels[id];
       this.unannounced.delete(dc);
+      this.awaitingDcepAck.delete(dc);
       dc.setReadyState("closed");
     } else if (reset.outgoing && !reset.fallback) {
       reset.fallback = setTimeout(() => {
@@ -737,6 +832,10 @@ export class RTCSctpTransport {
               );
               return;
             }
+            // A user message may have completed the handshake already; the
+            // ACK (or a retransmitted one) then changes nothing.
+            // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a message arriving before the DATA_CHANNEL_ACK opens the channel first ($name)"
+            this.awaitingDcepAck.delete(channel);
             if (channel.readyState === "connecting") {
               channel.setReadyState("open");
             }
@@ -744,61 +843,123 @@ export class RTCSctpTransport {
           break;
       }
     } else {
+      const association = this.sctp;
       const channel = this.dataChannels[streamId];
-      if (channel) {
-        const msg = (() => {
-          switch (ppId) {
-            case WEBRTC_STRING:
-              return data.toString("utf8");
-            case WEBRTC_STRING_EMPTY:
-              return "";
-            case WEBRTC_BINARY:
-              return data;
-            case WEBRTC_BINARY_EMPTY:
-              return Buffer.from([]);
-            default:
-              return undefined;
-          }
-        })();
-        // Test: tests/issue/815.notification.test.ts "the receive callback ignores an ACK of an unknown stream and an unknown PPID"
-        if (msg === undefined) {
-          log("message with an unknown PPID, ignored", { streamId, ppId });
-          return;
-        }
-
-        // W3C webrtc-pc "Receiving messages on a data channel" step 3.
-        // Test: tests/issue/815.reset.test.ts "a message arriving while closing is discarded (W3C: not open discards it)"
-        if (
-          channel.readyState === "closing" ||
-          channel.readyState === "closed"
-        ) {
-          log("message on a closing data channel, discarded", streamId);
-          return;
-        }
-
-        // Test: tests/datachannel/bufferedAmount.test.ts "empty string and empty Buffer arrive in order, bufferedAmount stays 0, stats count them"
-        channel.messagesReceived++;
-        channel.bytesReceived +=
-          ppId === WEBRTC_STRING_EMPTY || ppId === WEBRTC_BINARY_EMPTY
-            ? 0
-            : data.length;
-
-        // Test: tests/issue/815.notification.test.ts "message: later listeners and later messages are delivered"
-        const onError = (error: unknown) =>
-          log("message listener failed", error);
-        channel.onMessage.executeIsolated(onError, msg);
-        // Test: tests/datachannel/bufferedAmount.test.ts "onmessage receives the same message event object as the message listeners"
-        // binaryType: converted once, the same object for both surfaces.
-        // Test: tests/datachannel/binaryType.test.ts "$binaryType: $name arrives byte for byte"
-        const event: MessageEvent = {
-          type: "message",
-          data: convertDataChannelMessage(msg, channel.binaryType),
-        };
-        channel.emitIsolated(onError, "message", event);
-        notifySafely(log, "onmessage", () => channel.onmessage?.(event));
+      // RFC 8831 / 8832 ask no stream reset for user data on an unknown
+      // stream (only an OPEN on a stream in use or of the wrong parity is
+      // reset, above), and libwebrtc drops it too: discard and log.
+      // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "no channel opens and no message is delivered for $name"
+      if (!channel) {
+        log("message on an unknown stream ID, discarded", { streamId, ppId });
+        return;
       }
+      const msg = (() => {
+        switch (ppId) {
+          case WEBRTC_STRING:
+            return data.toString("utf8");
+          case WEBRTC_STRING_EMPTY:
+            return "";
+          case WEBRTC_BINARY:
+            return data;
+          case WEBRTC_BINARY_EMPTY:
+            return Buffer.from([]);
+          default:
+            return undefined;
+        }
+      })();
+      // Test: tests/issue/815.notification.test.ts "the receive callback ignores an ACK of an unknown stream and an unknown PPID"
+      if (msg === undefined) {
+        log("message with an unknown PPID, ignored", { streamId, ppId });
+        return;
+      }
+
+      // W3C webrtc-pc "Receiving messages on a data channel" step 3.
+      // Test: tests/issue/815.reset.test.ts "a message arriving while closing is discarded (W3C: not open discards it)"
+      if (channel.readyState === "closing" || channel.readyState === "closed") {
+        log("message on a closing data channel, discarded", streamId);
+        return;
+      }
+
+      if (channel.readyState === "connecting") {
+        // RFC 8832 section 6: the peer may send user data right after it
+        // received our OPEN, and it can overtake the ACK (an unordered
+        // message, or a lost ACK). Receiving it completes the handshake,
+        // so the channel opens before the message is delivered.
+        // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a message arriving before the DATA_CHANNEL_ACK opens the channel first ($name)"
+        if (!this.awaitingDcepAck.delete(channel)) {
+          // W3C webrtc-pc 6.2.8 "Receiving messages on a data channel"
+          // step 3: not open discards the message. A channel whose OPEN
+          // was not sent (reserved ID), a negotiated channel before the
+          // association is up, ...: a conforming peer sends nothing there.
+          // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "no channel opens and no message is delivered for $name"
+          log("message on a connecting data channel, discarded", streamId);
+          return;
+        }
+        const operationsBeforeOpen = this.descriptionOperationsQueued;
+        channel.setReadyState("open");
+        // An open listener may have closed the channel or the
+        // PeerConnection, or reset the association.
+        // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "$closer in $listener on the early open: the message is not delivered and nothing throws"
+        if (
+          this.stopped ||
+          this.sctp !== association ||
+          this.dataChannels[streamId] !== channel ||
+          // Re-read: an open listener may have changed it.
+          (channel.readyState as DCState) !== "open"
+        ) {
+          log(
+            "message after the open callback closed the channel, discarded",
+            streamId,
+          );
+          return;
+        }
+        // A description operation an open listener queued (a rollback, a
+        // new offer) is applied asynchronously and may discard this
+        // association: its outcome decides whether the message is delivered.
+        // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
+        // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
+        if (this.descriptionOperationsQueued !== operationsBeforeOpen) {
+          this.holdDeliveries(channel, streamId, association);
+        }
+      }
+
+      const deliver = () => this.deliverMessage(channel, msg, ppId, data);
+      // Later messages wait behind a held one.
+      const held = this.heldDeliveries.get(channel);
+      if (held) {
+        held.push(deliver);
+        return;
+      }
+      deliver();
     }
   };
+
+  private deliverMessage(
+    channel: RTCDataChannel,
+    msg: string | Buffer,
+    ppId: number,
+    data: Buffer,
+  ) {
+    // Test: tests/datachannel/bufferedAmount.test.ts "empty string and empty Buffer arrive in order, bufferedAmount stays 0, stats count them"
+    channel.messagesReceived++;
+    channel.bytesReceived +=
+      ppId === WEBRTC_STRING_EMPTY || ppId === WEBRTC_BINARY_EMPTY
+        ? 0
+        : data.length;
+
+    // Test: tests/issue/815.notification.test.ts "message: later listeners and later messages are delivered"
+    const onError = (error: unknown) => log("message listener failed", error);
+    channel.onMessage.executeIsolated(onError, msg);
+    // Test: tests/datachannel/bufferedAmount.test.ts "onmessage receives the same message event object as the message listeners"
+    // binaryType: converted once, the same object for both surfaces.
+    // Test: tests/datachannel/binaryType.test.ts "$binaryType: $name arrives byte for byte"
+    const event: MessageEvent = {
+      type: "message",
+      data: convertDataChannelMessage(msg, channel.binaryType),
+    };
+    channel.emitIsolated(onError, "message", event);
+    notifySafely(log, "onmessage", () => channel.onmessage?.(event));
+  }
 
   private sendDataChannelAck(channel: RTCDataChannel) {
     const ack = Buffer.allocUnsafe(1);
@@ -919,7 +1080,11 @@ export class RTCSctpTransport {
       }
 
       if (protocol === WEBRTC_DCEP) {
-        if (userData[0] === DATA_CHANNEL_OPEN) this.unannounced.delete(channel);
+        if (userData[0] === DATA_CHANNEL_OPEN) {
+          this.unannounced.delete(channel);
+          // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
+          this.awaitingDcepAck.add(channel);
+        }
         this.sctp
           .send(streamId, protocol, userData, {
             ordered: true,
@@ -938,7 +1103,11 @@ export class RTCSctpTransport {
           .send(streamId, protocol, userData, {
             expiry,
             maxRetransmits: channel.maxRetransmits ?? undefined,
-            ordered: channel.ordered,
+            // RFC 8832 section 6: ordered until the ACK or a user message
+            // is received, so nothing overtakes the OPEN; decided when the
+            // message is handed to SCTP. The reliability stays as set.
+            // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
+            ordered: channel.ordered || this.awaitingDcepAck.has(channel),
           })
           .then(
             (result) => {
@@ -976,9 +1145,12 @@ export class RTCSctpTransport {
   private closeDataChannels({
     clearQueue = true,
     includeQueued = true,
+    error,
   }: {
     clearQueue?: boolean;
     includeQueued?: boolean;
+    /** Close with `error` before `close` (the association failed). */
+    error?: RTCError;
   } = {}) {
     const channels = new Set<RTCDataChannel>([
       ...Object.values(this.dataChannels),
@@ -995,7 +1167,12 @@ export class RTCSctpTransport {
 
     for (const channel of channels) {
       this.unannounced.delete(channel);
+      this.awaitingDcepAck.delete(channel);
       if (channel.readyState === "closed") continue;
+      if (error) {
+        channel.failWithError(error);
+        continue;
+      }
       try {
         channel.setReadyState("closed");
       } catch (error) {
@@ -1154,6 +1331,7 @@ export class RTCSctpTransport {
       ([queued]) => !channels.includes(queued),
     );
     for (const channel of channels) {
+      this.awaitingDcepAck.delete(channel);
       if (
         channel.id != undefined &&
         this.dataChannels[channel.id] === channel
@@ -1170,6 +1348,7 @@ export class RTCSctpTransport {
     this.markStopped();
     this.dtlsTransport.dataReceiver = () => {};
     this.discardUnsentMessages();
+    this.awaitingDcepAck.clear();
     try {
       await this.sctp.stop();
     } finally {
@@ -1229,6 +1408,7 @@ export class RTCSctpTransport {
    * @see tests/issue/815.test.ts "is not acknowledged and the stream is reset, so neither channel stays connecting"
    */
   private rejectOpenOnStreamInUse(channel: RTCDataChannel) {
+    this.awaitingDcepAck.delete(channel);
     if (this.unannounced.delete(channel)) {
       this.dataChannelQueue = this.dataChannelQueue.filter(
         ([queued]) => queued !== channel,
@@ -1283,6 +1463,8 @@ export class RTCSctpTransport {
         }
         channel.setReadyState("closed");
       }
+      // After the flush above: what it handed to SCTP still went ordered.
+      this.awaitingDcepAck.delete(channel);
     }
   }
 }

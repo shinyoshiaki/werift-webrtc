@@ -253,8 +253,8 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
   }
 
   /**
-   * Internal: W3C webrtc-pc 4.4.1.6 step 2.2.6, no stream ID could be
-   * generated: `closed`, then `error` and `close`, each listener isolated.
+   * Internal: `closed`, then `error` and `close`, each listener isolated.
+   * @see tests/datachannel/peerAbort.test.ts "the peer's pc.close() fires error (sctp-failure) before close on every channel"
    * @see tests/issue/815.test.ts "a channel waiting for an ID closes with OperationError when none is left"
    * @see tests/issue/815.test.ts "close still fires when error listeners throw"
    * @see tests/issue/815.test.ts "every error subscriber is notified even if one throws"
@@ -266,11 +266,14 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
     this.stateChange.executeIsolated(onError, "closed");
     this.stateChanged.executeIsolated(onError, "closed");
     this.error.executeIsolated((e) => log("error subscriber failed", e), error);
-    notifySafely(log, "onerror", () => this.onerror?.({ error }));
+    const errorEvent = new RTCErrorEvent("error", { error });
+    notifySafely(log, "onerror", () => this.onerror?.(errorEvent));
     // Test: tests/issue/815.test.ts "a channel failing for lack of an ID without any listener throws nothing"
-    this.emitIsolated((e) => log("error listener failed", e), "error", {
-      error,
-    });
+    this.emitIsolated(
+      (e) => log("error listener failed", e),
+      "error",
+      errorEvent,
+    );
     this.fireEvent("close", (e) => log("close listener failed", e));
     log("failed", error.message);
   }
@@ -429,6 +432,18 @@ export interface MessageEvent {
   data: RTCDataChannelMessageData;
 }
 
-export interface RTCErrorEvent {
-  error: any;
+/**
+ * The `error` event of {@link RTCDataChannel} (W3C `RTCErrorEvent`).
+ * @see tests/datachannel/peerAbort.test.ts "the peer's pc.close() fires error (sctp-failure) before close on every channel"
+ */
+export class RTCErrorEvent extends globalThis.Event {
+  readonly error: any;
+
+  constructor(type: string, init: { error: any }) {
+    super(type);
+    if (init?.error == undefined) {
+      throw new TypeError("RTCErrorEvent: error is required");
+    }
+    this.error = init.error;
+  }
 }

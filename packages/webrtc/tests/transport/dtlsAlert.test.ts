@@ -229,8 +229,9 @@ describe("RTCDtlsTransport alerts", () => {
       // Act: 相手が close_notify を送る
       session2.setRemoteParams(session1.localParameters);
       session2.role = "client";
+      // start() は ClientHello を同期的に送るので、直後の stop() の close_notify は
+      // session1 の handshake 中に届く（固定の待機時間に頼らない）
       const peer = session2.start().catch(() => undefined);
-      await setTimeout(50);
       await session2.stop();
       await Promise.race([starting, setTimeout(2000)]);
       void peer;
@@ -409,8 +410,9 @@ describe("RTCDtlsTransport alerts", () => {
       // Act: 相手が handshake を始めてすぐ止める（close_notify が届く）
       session2.setRemoteParams(session1.localParameters);
       session2.role = "client";
+      // start() は ClientHello を同期的に送るので、直後の stop() の close_notify は
+      // session1 の handshake 中に届く（固定の待機時間に頼らない）
       const peer = session2.start().catch(() => undefined);
-      await setTimeout(50);
       await session2.stop();
       await Promise.race([starting, setTimeout(2000)]);
       void peer;
@@ -635,8 +637,10 @@ describe("接続開始中に相手が close_notify で終了した場合", () =>
       const transport1 = pc1.dtlsTransports[0];
       const realStart = transport1.start.bind(transport1);
       transport1.start = async () => {
+        // handshake を始めた直後（相手の Finished より前）に止める。相手の DTLS
+        // client は ICE connected 後すぐに ClientHello を送るので、待機を挟むと
+        // handshake が先に終わり得る
         const starting = realStart();
-        await setTimeout(10);
         await transport1.stop();
         await starting;
       };

@@ -1,5 +1,4 @@
 import { randomUUID } from "crypto";
-import { setTimeout } from "timers/promises";
 import {
   createDtlsClientInternal,
   createDtlsServerInternal,
@@ -42,6 +41,10 @@ import {
   type RTCCertificate,
   RTCDtlsParameters,
 } from "./dtls-certificate";
+import {
+  EarlyClientHelloCache,
+  type EarlyClientHelloSnapshot,
+} from "./dtls-early-handshake";
 import {
   deduplicateFingerprints,
   verifyRemoteCertificateFingerprint,
@@ -90,9 +93,16 @@ export {
  */
 export const DTLS_ALERT_SEND_TIMEOUT_MS = 100;
 
+/** The `errorDetail` values werift reports (W3C `RTCErrorDetailType`). */
+export type RTCErrorDetailType =
+  | "dtls-failure"
+  | "fingerprint-failure"
+  | "sctp-failure";
+
 /**
  * Minimal `RTCError` (W3C webrtc-pc §10.1) for the DTLS failures that
- * {@link RTCDtlsTransport} reports with its `error` event.
+ * {@link RTCDtlsTransport} reports with its `error` event, and the SCTP
+ * failures that close an {@link RTCDataChannel} with `error`.
  *
  * - `"fingerprint-failure"`: the remote certificate matched none of the
  *   fingerprints of the remote description. `receivedAlert` / `sentAlert` are
@@ -101,9 +111,13 @@ export const DTLS_ALERT_SEND_TIMEOUT_MS = 100;
  *   reports `"dtls-failure"` with `receivedAlert: 42`.
  * - `"dtls-failure"`: any other DTLS failure, e.g. a fatal alert received
  *   (`receivedAlert`) or sent (`sentAlert`).
+ * - `"sctp-failure"`: the SCTP association ended without the local
+ *   `close()`; `sctpCauseCode` is the cause of the peer's ABORT, if any.
  */
-export class RTCError extends Error {
-  readonly errorDetail: "dtls-failure" | "fingerprint-failure";
+export class RTCError<
+  Detail extends RTCErrorDetailType = RTCErrorDetailType,
+> extends Error {
+  readonly errorDetail: Detail;
   /**
    * `"dtls-failure"` only: the fatal alert description received from the
    * peer, otherwise null.
@@ -114,12 +128,15 @@ export class RTCError extends Error {
    * otherwise null.
    */
   readonly sentAlert: number | null;
+  /** `"sctp-failure"` only: the SCTP error cause code, otherwise null. */
+  readonly sctpCauseCode: number | null;
 
   constructor(
     init: {
-      errorDetail: "dtls-failure" | "fingerprint-failure";
+      errorDetail: Detail;
       receivedAlert?: number | null;
       sentAlert?: number | null;
+      sctpCauseCode?: number | null;
     },
     message?: string,
   ) {
@@ -128,13 +145,14 @@ export class RTCError extends Error {
     this.errorDetail = init.errorDetail;
     this.receivedAlert = init.receivedAlert ?? null;
     this.sentAlert = init.sentAlert ?? null;
+    this.sctpCauseCode = init.sctpCauseCode ?? null;
   }
 }
 
 /** The `error` event of {@link RTCDtlsTransport} (`RTCErrorEvent`). */
 export interface RTCDtlsTransportErrorEvent {
   type: "error";
-  error: RTCError;
+  error: RTCError<"dtls-failure" | "fingerprint-failure">;
 }
 
 const log = debug("werift:packages/webrtc/src/transport/dtls.ts");
@@ -177,6 +195,8 @@ export type DtlsSendRtpResult = {
 // - InboundApplicationGate (dtls-application-gate.ts) / PreAuthMediaQueue
 //   (dtls-media-queue.ts): application data and media held until
 //   authentication;
+// - EarlyClientHelloCache (dtls-early-handshake.ts): a ClientHello that
+//   arrived before the (non-SPED) DTLS server socket existed;
 // - runSpedHandshake (dtls-sped-handshake.ts): the SPED carrier and runtime
 //   when PeerConfig.sped is enabled.
 export class RTCDtlsTransport implements DtlsTransportStats {
@@ -244,6 +264,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private readonly srtpAccess = new SrtpAccess();
   private readonly applicationGate: InboundApplicationGate;
   private readonly mediaQueue: PreAuthMediaQueue;
+  private readonly earlyClientHello = new EarlyClientHelloCache();
   /**
    * WARP early server output was withdrawn for this attempt (SPED abort,
    * direct DTLS fallback); a new attempt allows it again.
@@ -403,6 +424,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   set role(role: DtlsRole) {
     if (role === this._role) return;
     this._role = role;
+    if (role === "client") this.earlyClientHello.clear();
     this.onRoleChange.executeIsolated(
       (error) => log("onRoleChange listener failed", error),
       role,
@@ -607,6 +629,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     // retention timer を新世代へ持ち越さない。
     if (!current) {
       this.mediaQueue.renew(this.bufferEarlyMedia);
+      this.earlyClientHello.clear();
       return;
     }
     if (this.sped) return;
@@ -872,39 +895,57 @@ export class RTCDtlsTransport implements DtlsTransportStats {
             error.message === "remote certificate fingerprint mismatch"
               ? new FingerprintMismatchError()
               : error;
-          this.lastError = toError(reason);
+          // A connected transport only rejects a peer-restart handshake,
+          // which never fails this transport.
+          if (this.state !== "connected") this.lastError = toError(reason);
           throw reason;
         }
       },
     };
   }
 
-  private async startSerial(addressValidation: AddressValidation) {
-    await new Promise<void>(async (resolve, reject) => {
+  /**
+   * The direct (non-SPED) handshake: the client sends its ClientHello at once,
+   * the server handles the ClientHello held before its socket existed.
+   * @see tests/issue/926.test.ts "issue 926: the first ClientHello is not lost when the DTLS server starts late"
+   * @see tests/issue/926.test.ts "the DTLS client sends its ClientHello without waiting for a timer"
+   */
+  private startSerial(addressValidation: AddressValidation) {
+    return new Promise<void>((resolve, reject) => {
+      const transport = createIceTransport(this.iceTransport.connection);
       const options = {
         ...this.dtlsSocketOptions(addressValidation),
-        transport: createIceTransport(this.iceTransport.connection),
+        transport,
       };
       const keyShareGroups = dtlsDirectKeyShareGroups(
         this.config.keyExchange,
         this.config.hybridKeyShares,
       );
-      this.dtls =
+      const dtls =
         this.role === "server"
           ? new DtlsServer({ ...options, certificateRequest: true })
           : new DtlsClient(
               keyShareGroups ? { ...options, keyShareGroups } : options,
             );
+      this.dtls = dtls;
       this.bindDtlsSocketEvents(resolve, reject);
 
-      if (this.dtls instanceof DtlsClient) {
-        await setTimeout(100);
-        this.dtls.connect().catch((error) => this.failStart(error, reject));
+      if (dtls instanceof DtlsClient) {
+        this.earlyClientHello.close();
+        dtls.connect().catch((error) => this.failStart(error, reject));
+        return;
       }
+      const connection = this.iceTransport.connection as Connection;
+      this.earlyClientHello.drain(
+        this.liveIceGeneration,
+        (pair) => connection.checkList.includes(pair),
+        (ctx) => transport.injectEarlyDatagram(ctx),
+      );
     });
   }
 
   private startWithSped(addressValidation: AddressValidation) {
+    this.earlyClientHello.close();
     return runSpedHandshake({
       connection: this.iceTransport.connection as Connection,
       allowsEarlyServerData: () => this.allowsEarlyServerData,
@@ -1000,6 +1041,16 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       resolve();
     });
     this.dtls.onConnect.once(resolve);
+    // The association switched to new keys on the same transport: the peer
+    // restarted its DTLS 1.2 association (server, RFC 6347 §4.2.8, certificate
+    // already checked against a=fingerprint by verifyRemoteCertificate), or a
+    // local renegotiation() connected again.
+    this.dtls.onPeerRestart.subscribe(() => this.rekeyAssociation());
+    // A connect while already connected is the local renegotiation()
+    // (DtlsClient restarting its association, tests/transport/dtlsPeerRestart.test.ts).
+    this.dtls.onConnect.subscribe(() => {
+      if (this.state === "connected") this.rekeyAssociation();
+    });
     // Reflect the core's write readiness (DTLS 1.3 server: after its own
     // Finished) as soon as it exists, independent of SCTP. Media-only early
     // server sends depend on it; the permission itself is still decided by
@@ -1115,6 +1166,30 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     this.installSrtpKeys();
   }
 
+  /**
+   * Re-key SRTP / SRTCP for the association the DTLS socket switched to.
+   * @see tests/transport/dtlsPeerRestart.test.ts "media and DataChannel recover after the DTLS client restarts its association on the same ICE pair"
+   */
+  private rekeyAssociation() {
+    if (this.isTerminated() || !this.dtls) return;
+    log("dtls association restarted: re-key SRTP");
+    try {
+      const sessions = this.srtpAccess.reinstallKeys(this.dtls);
+      if (!sessions) return;
+      this.srtp = sessions.srtp;
+      this.srtcp = sessions.srtcp;
+      this.updateSrtpPermissions();
+    } catch (error) {
+      // The new association has no SRTP keys (e.g. the restarted peer did not
+      // offer use_srtp): media cannot flow any more, so fail the transport
+      // instead of staying "connected" with revoked media permissions.
+      log("dtls association restarted without SRTP keys", error);
+      this.failAuthenticatedTransport(
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    }
+  }
+
   private installSrtpKeys() {
     if (this.srtpAccess.keysInstalled) return;
     if (!this.dtls) throw new Error();
@@ -1147,6 +1222,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
     // 旧 generation・close 後・未認証 pair の media は配送も buffer もしない。
     if (this.isTerminated()) return;
+    if (this.holdEarlyClientHello(ctx)) return;
     this.syncConnectedAttempt();
     const current = this.attempts.current;
     if (ctx.generation !== this.liveIceGeneration) return;
@@ -1176,6 +1252,20 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (!current || !this.isCurrentAttempt(current)) return;
     if (ctx.generation !== current.iceGeneration) return;
     this.handleMediaPacket(data, current);
+  }
+
+  /**
+   * @see tests/issue/926.test.ts "a ClientHello is held for role auto and server"
+   * @see tests/issue/926.test.ts "a SPED transport holds no ClientHello"
+   */
+  private holdEarlyClientHello(ctx: IceDatagramContext): boolean {
+    if (this.sped || this.dtls || this.role === "client") return false;
+    return this.earlyClientHello.offer(ctx, this.liveIceGeneration);
+  }
+
+  /** @internal */
+  earlyClientHelloSnapshot(): EarlyClientHelloSnapshot {
+    return this.earlyClientHello.snapshot();
   }
 
   private handleMediaPacket(data: Buffer, attempt: TransportAttempt) {
@@ -1408,6 +1498,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.isFinalState) return;
     if (state != this.state) {
       this.state = state;
+      if (this.isFinalState) this.earlyClientHello.close();
       // Per subscriber: an application subscriber registered before the
       // internal ones (SCTP closing its association, connectionState) must
       // not stop them by throwing.
