@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "header extension ID を設定どおりに保ち、同じ URI には 1 つの ID だけを使う"
   dock: right
-  baseCommit: "7281bbcee704689914676f09eba71fe708ea6ceb"
+  baseCommit: "a31ec7b280023a06ecc04ae99e9ecc33b2b7559b"
 ---
 # header extension ID を設定どおりに保ち、同じ URI には 1 つの ID だけを使う
 
