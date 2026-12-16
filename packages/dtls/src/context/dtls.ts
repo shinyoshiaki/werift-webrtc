@@ -74,6 +74,14 @@ export class DtlsContext {
   /** @internal Record numbers of the ClientHello records sent in this handshake. */
   readonly clientHelloRecordSequences = new Set<number>();
   /**
+   * @internal Follow a re-challenge with another cookie only when its record
+   * number echoes a cookie ClientHello record (RFC 6347 §4.2.1). Set on an
+   * unpinned dual-stack client's cookie path, whose cookie ClientHello records
+   * start at a random number, so an off-path forger cannot replace the cookie.
+   * @see tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path forged HelloVerifyRequests with another cookie do not replace the cookie the promoted ClientHello carries ($name)"
+   */
+  followOnlyEchoedCookieRechallenge = false;
+  /**
    * Association-wide flight TX generation. Bumped on hard-close / version
    * commit away from 1.2 / fatal so in-flight `transport.send` completions
    * cannot surface error callbacks or drive further retransmit side effects.

@@ -10,18 +10,25 @@ import {
   observeDtlsPair,
   waitUntil,
 } from "../../utils";
-import { drawForgedHelloVerifyRequests } from "./generator";
+import {
+  drawForgedHelloVerifyRequests,
+  FORGED_MESSAGE_SEQ_KINDS,
+  FORGED_RECORD_KINDS,
+} from "./generator";
 
 /**
  * An unpinned dual-stack client against a pion/dtls-like DTLS 1.2 server
  * (`emulateStrictMessageSeqServer`: drops, or answers with a
  * HelloVerifyRequest, a message_seq 0 cookie ClientHello; numbers its records
- * itself), while 1–`STEPS` forged HelloVerifyRequests (message_seq 0, any
- * cookie of 1–32 bytes, fresh or colliding record numbers) arrive during the
+ * itself), while 4–`STEPS` forged HelloVerifyRequests (message_seq 0, 1, 2 or
+ * large; any cookie of 1–32 bytes; record numbers of CH-A, of a cookie
+ * ClientHello that started at the fixed 0x10000, or any) arrive during the
  * promotion wait, after the server's HelloVerifyRequest parked the engine:
  * (a) the client sends message_seq 1 once and never message_seq 0 after it;
  * (b) every cookie ClientHello carries the server's cookie, never a forged
- * one (the evidence decides only when to promote); (c) both sides connect.
+ * one (evidence must carry the cookie in use, and on this path only an
+ * echoing re-challenge replaces it); (c) both sides connect. A timeout fails
+ * with the cookie ClientHellos sent so far.
  *
  * Real sockets and time (about 2–3 s per seed): `npm test` runs
  * `WERIFT_DTLS_STRICT_SERVER_PROMOTION_SEEDS` (default 3) seeds from
@@ -31,10 +38,11 @@ import { drawForgedHelloVerifyRequests } from "./generator";
  * runs more. A failing title prints the replay environment.
  */
 describe("dual-stack client and a pion/dtls-like server under forged HelloVerifyRequests with any cookie (property)", () => {
-  const { cases, replay, title, steps } = propertySeeds(
+  const { cases, replay, title, steps, seedSelected } = propertySeeds(
     "WERIFT_DTLS_STRICT_SERVER_PROMOTION",
     { seeds: 3, steps: 8 },
   );
+  const covered = new Set<string>();
 
   test.each(cases)(
     title(
@@ -74,10 +82,14 @@ describe("dual-stack client and a pion/dtls-like server under forged HelloVerify
           const record = helloVerifyRequestRecord({
             cookie: f.cookie,
             recordNumber: f.recordNumber,
+            messageSeq: f.messageSeq,
           });
           timers.push(
             setTimeout(() => {
               if (!pair.clientTransport.closed) {
+                covered
+                  .add(f.recordKind)
+                  .add(`message_seq ${f.messageSeqKind}`);
                 pair.clientTransport.onData(
                   record,
                   pair.serverTransport.address,
@@ -86,13 +98,22 @@ describe("dual-stack client and a pion/dtls-like server under forged HelloVerify
             }, f.afterParkMs),
           );
         }
+        const cookieHellosSent = () =>
+          pair.clientTransport.sent
+            .flatMap(clientHellosOf)
+            .filter((h) => h.cookieLength > 0);
         await waitUntil(
           () => seen.clientConnected && seen.serverConnected,
           15_000,
-        ).catch(() => {});
+        ).catch((e: Error) => {
+          throw new Error(
+            `${context} not connected (${e.message}); cookie ClientHellos ${JSON.stringify(
+              cookieHellosSent().map((h) => `${h.messageSeq}:${h.cookie}`),
+            )}; server cookies ${JSON.stringify([...server.cookies])}; errors ${seen.clientErrors.map((x) => x.message).join(", ")}`,
+          );
+        });
 
-        const hellos = pair.clientTransport.sent.flatMap(clientHellosOf);
-        const cookieHellos = hellos.filter((h) => h.cookieLength > 0);
+        const cookieHellos = cookieHellosSent();
         const promotedAt = cookieHellos.findIndex((h) => h.messageSeq === 1);
         // Assert: (a) message_seq 1 に 1 回上げ、その後 0 に戻らない
         expect(promotedAt, context).toBeGreaterThanOrEqual(0);
@@ -116,5 +137,18 @@ describe("dual-stack client and a pion/dtls-like server under forged HelloVerify
       }
     },
     25_000,
+  );
+
+  test.skipIf(seedSelected)(
+    "covers every forged record number kind and message_seq kind",
+    () => {
+      // Assert: 偽 HelloVerifyRequest のレコード番号と message_seq の種類をすべて届けた
+      for (const key of [
+        ...FORGED_RECORD_KINDS,
+        ...FORGED_MESSAGE_SEQ_KINDS.map((k) => `message_seq ${k}`),
+      ]) {
+        expect(covered.has(key), key).toBe(true);
+      }
+    },
   );
 });

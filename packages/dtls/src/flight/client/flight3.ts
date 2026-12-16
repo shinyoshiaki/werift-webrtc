@@ -80,9 +80,8 @@ export class Flight3 extends Flight {
   /**
    * Resend the cookie ClientHello in use, with its cookie unchanged, as
    * `messageSeq` (an unpinned dual-stack client's promotion to message_seq 1,
-   * decided by `DtlsClient`). The cookie never comes from the
-   * HelloVerifyRequest that gave the evidence, so a forged one cannot replace
-   * it.
+   * decided by `DtlsClient`). The cookie is the one in use; on that path only
+   * an echoing re-challenge replaces it (see `isStaleHelloVerifyRequest`).
    * @see tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path a dual-stack client promotes the cookie ClientHello to message_seq 1 once for a server that answers only CH-A with non-echoing HelloVerifyRequests (a message_seq 0 cookie ClientHello: $name)"
    * @see tests/pbt/strictServerPromotion/strictServerPromotionProperty.test.ts "dual-stack client and a pion/dtls-like server under forged HelloVerifyRequests with any cookie (property)"
    */
@@ -144,7 +143,9 @@ export class Flight3 extends Flight {
    * cookie and message_seq do. A non-echoing server's re-challenge with
    * message_seq 0 is not followed here (indistinguishable from a late
    * answer); a dual-stack client on an unpinned path handles that server by
-   * promoting its cookie ClientHello to message_seq 1 (`DtlsClient`).
+   * promoting its cookie ClientHello to message_seq 1 (`DtlsClient`). On that
+   * path ({@link DtlsContext.followOnlyEchoedCookieRechallenge}) only an echo
+   * replaces the cookie: message_seq alone is forgeable.
    * @see tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "DTLS 1.2 client HelloVerifyRequest judgement (property)"
    * @see tests/e2e/self12_hvr_rechallenge.test.ts "unit/flight3: a repeated HVR whose record number collides with a ClientHello record resends the same ClientHello"
    */
@@ -164,6 +165,8 @@ export class Flight3 extends Flight {
     }
     const sameCookie = clientHello.cookie.equals(verifyReq.cookie);
     if (sameCookie) return true;
+    // Test: tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path forged HelloVerifyRequests with another cookie do not replace the cookie the promoted ClientHello carries ($name)"
+    if (this.dtls.followOnlyEchoedCookieRechallenge) return true;
     if (
       hvrMessageSeq !== undefined &&
       hvrMessageSeq > 0 &&

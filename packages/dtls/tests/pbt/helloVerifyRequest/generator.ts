@@ -88,7 +88,9 @@ export const lateAnswersToFirstCopies = ({
  * ClientHello record number (werift, OpenSSL), `independent` ignores a
  * message_seq 0 cookie ClientHello and numbers its HelloVerifyRequests from its
  * own counter (pion/dtls), `forger` is an off-path forger beside a DTLS 1.3
- * server that answers CH-A with a ServerHello (never a HelloVerifyRequest).
+ * server that answers CH-A with a ServerHello (never a HelloVerifyRequest);
+ * the forger knows the cookie in use only when its own HelloVerifyRequest
+ * parked the engine (`forgerKnowsCookie`).
  */
 export type PromotionServerKind = "echo" | "independent" | "forger";
 
@@ -98,7 +100,8 @@ export type PromotionEvent =
   | "cookie ClientHello retransmission"
   | "late answer to a CH-A copy before park"
   | "duplicate HelloVerifyRequest"
-  | "forged HelloVerifyRequest";
+  | "forged HelloVerifyRequest"
+  | "echoed re-challenge with a new cookie";
 
 /** A random promotion scenario. */
 export const drawPromotionScenario = (random: SeededRandom) => ({
@@ -111,6 +114,8 @@ export const drawPromotionScenario = (random: SeededRandom) => ({
   roundTripMs: random.pick([0, 100, 600, 1_200]),
   /** Chance that a datagram toward the client is lost. */
   loss: random.pick([0, 0.2, 0.5]),
+  /** Whether the forger's HelloVerifyRequest parked the engine (its cookie is in use). */
+  forgerKnowsCookie: random.chance(0.5),
 });
 
 /** The next event of a promotion scenario. */
@@ -125,6 +130,7 @@ export const drawPromotionEvent = (
           "forged HelloVerifyRequest",
           "forged HelloVerifyRequest",
           "duplicate HelloVerifyRequest",
+          "echoed re-challenge with a new cookie",
         ] as const)
       : ([
           "CH-A retransmission",
@@ -132,5 +138,6 @@ export const drawPromotionEvent = (
           "cookie ClientHello retransmission",
           "late answer to a CH-A copy before park",
           "duplicate HelloVerifyRequest",
+          "echoed re-challenge with a new cookie",
         ] as const),
   );

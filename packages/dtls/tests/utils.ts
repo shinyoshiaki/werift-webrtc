@@ -1504,20 +1504,23 @@ export const sentHelloShapes = (sent: Buffer[]) => [
 ];
 
 /**
- * An unauthenticated DTLS 1.2 HelloVerifyRequest record (message_seq 0) as an
- * off-path forger or a server that does not echo record numbers sends it.
+ * An unauthenticated DTLS 1.2 HelloVerifyRequest record (message_seq 0 unless
+ * given) as an off-path forger or a server that does not echo record numbers
+ * sends it.
  */
 export const helloVerifyRequestRecord = ({
   cookie = Buffer.alloc(16, 0xab),
   recordNumber = 0,
+  messageSeq = 0,
 }: {
   cookie?: Buffer;
   recordNumber?: number;
+  messageSeq?: number;
 } = {}) => {
   const hvr = new ServerHelloVerifyRequest({ major: 254, minor: 253 }, cookie);
-  hvr.messageSeq = 0;
+  hvr.messageSeq = messageSeq;
   const fragment = hvr.toFragment();
-  fragment.message_seq = 0;
+  fragment.message_seq = messageSeq;
   return createPlaintext(new DtlsContext({} as Options, SessionType.SERVER))(
     [{ type: ContentType.handshake, fragment: fragment.serialize() }],
     recordNumber,
@@ -1538,7 +1541,9 @@ export const carriesHelloVerifyRequest = (data: Buffer) =>
  * 1 is not handshaken (pion/dtls v3 drops it; with `answerCookieHelloWithHvr`
  * the server answers it with its last HelloVerifyRequest again), and every
  * epoch-0 server record is numbered from the server's own counter instead of
- * echoing the ClientHello's record number. `dropFirstHvrs` loses the first
+ * echoing the ClientHello's record number; every HelloVerifyRequest repeats
+ * the first cookie (pion/dtls mints one per association; the werift server
+ * behind still accepts it within its cookie lifetime). `dropFirstHvrs` loses the first
  * HelloVerifyRequests, so the client sends CH-A more often before its
  * HelloVerifyRequest arrives.
  */
@@ -1579,25 +1584,94 @@ export const emulateStrictMessageSeqServer = (
     stats.cookieHellosIgnored++;
     if (answerCookieHelloWithHvr && lastHvr) {
       stats.hvrsSent++;
-      deliverToClient(renumber(lastHvr));
+      deliverToClient(renumber(Buffer.from(lastHvr)));
     }
     return [];
   };
-  pair.serverTransport.impair = (data) => {
-    const out = renumber(data);
-    if (!carriesHelloVerifyRequest(data)) return [out];
-    for (const p of parsePacket(data)) {
-      if (p.fragment[0] === HandshakeType.hello_verify_request_3) {
-        stats.cookies.add(
-          ServerHelloVerifyRequest.deSerialize(
-            p.fragment.subarray(12),
-          ).cookie.toString("hex"),
-        );
+  let firstCookie: Buffer | undefined;
+  /** pion/dtls mints one cookie per association: repeat the first one. */
+  const repeatFirstCookie = (out: Buffer) => {
+    for (let off = 0; off + 13 <= out.length; ) {
+      const body = off + 13;
+      if (
+        out[off] === ContentType.handshake &&
+        out[body] === HandshakeType.hello_verify_request_3
+      ) {
+        const cookieOffset = body + 12 + 3;
+        const length = out[body + 12 + 2];
+        const cookie = out.subarray(cookieOffset, cookieOffset + length);
+        firstCookie ??= Buffer.from(cookie);
+        if (firstCookie.length === length) firstCookie.copy(cookie);
+        stats.cookies.add(cookie.toString("hex"));
       }
+      off += 13 + out.readUInt16BE(off + 11);
     }
-    lastHvr = data;
+    return out;
+  };
+  pair.serverTransport.impair = (data) => {
+    if (!carriesHelloVerifyRequest(data)) return [renumber(data)];
+    const out = repeatFirstCookie(renumber(data));
+    lastHvr = out;
     stats.hvrsSent++;
     return stats.hvrsSent <= dropFirstHvrs ? [] : [out];
+  };
+  return stats;
+};
+
+/**
+ * Deliver `forged` datagrams to the client of `pair` `delayMs` after the
+ * first datagram the client sends that `trigger` matches (wrapping the
+ * client's current {@link PairedTransport.impair}). Returns how many were
+ * delivered.
+ */
+export const forgeAfterClientSends = (
+  pair: ReturnType<typeof createDtlsPair>,
+  trigger: (data: Buffer) => boolean,
+  forged: Buffer[],
+  delayMs = 0,
+) => {
+  const stats = { delivered: 0 };
+  const inner = pair.clientTransport.impair;
+  let fired = false;
+  pair.clientTransport.impair = (data, index) => {
+    if (!fired && trigger(data)) {
+      fired = true;
+      setTimeout(() => {
+        for (const datagram of forged) {
+          if (pair.clientTransport.closed) return;
+          stats.delivered++;
+          pair.clientTransport.onData(datagram, pair.serverTransport.address);
+        }
+      }, delayMs);
+    }
+    return inner ? inner(data, index) : [data];
+  };
+  return stats;
+};
+
+/** Whether a datagram carries a cookie ClientHello. */
+export const carriesCookieHello = (data: Buffer) =>
+  clientHellosOf(data).some((h) => h.cookieLength > 0);
+
+/**
+ * Lose every server datagram of `pair` except HelloVerifyRequests for the
+ * first `ms` after the call (the server's flight 4 and its retransmissions).
+ */
+export const loseServerFlightsExceptHvrFor = (
+  pair: ReturnType<typeof createDtlsPair>,
+  ms: number,
+) => {
+  const startedAt = performance.now();
+  const stats = { lost: 0 };
+  pair.serverTransport.impair = (data) => {
+    if (
+      performance.now() - startedAt < ms &&
+      !carriesHelloVerifyRequest(data)
+    ) {
+      stats.lost++;
+      return [];
+    }
+    return [data];
   };
   return stats;
 };

@@ -19,7 +19,8 @@ import { drawForgerRace } from "./generator";
  * DTLS 1.3 server and an off-path forger: round trip 0–3 s, 0–2 lost
  * ServerHello flights (the server answers each CH-A copy, sent at 0, 1 s,
  * 3 s, …), a forged HelloVerifyRequest that parks the engine before the first
- * ServerHello that gets through (so the measured round trip is the forger's)
+ * ServerHello that gets through (so the measured round trip is the forger's
+ * and the cookie in use is the forger's, the forger's strongest position)
  * and 1–`STEPS` more forged HelloVerifyRequests with fresh record numbers.
  * The first ServerHello that arrives ends the probing phase (the client
  * commits to DTLS 1.3 and drops the promotion state):
@@ -67,6 +68,8 @@ describe(
         );
         promotion.noteCookieClientHelloSent(1);
         const sent = new Set([0, COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE]);
+        // park させた偽 HelloVerifyRequest の cookie が使用中なので、偽造者はそれを知っている
+        const forgedCookie = Buffer.alloc(8, 0xee);
         const dueAt = promotion.dueAt!;
         const context = `${replay(seed)} ${JSON.stringify({ ...race, dueAt })}`;
 
@@ -83,11 +86,16 @@ describe(
           now = event.at;
           if (
             event.record !== undefined &&
-            promotion.noteHelloVerifyRequest(event.record, sent)
+            promotion.noteHelloVerifyRequest(
+              event.record,
+              sent,
+              forgedCookie,
+              forgedCookie,
+            )
           ) {
             firstEvidenceAt ??= now;
           }
-          if (promotion.readyToPromote()) {
+          if (promotion.readyToPromote(forgedCookie)) {
             promotion.markPromoted();
             promotedAt = now;
           }

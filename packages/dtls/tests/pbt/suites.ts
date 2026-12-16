@@ -39,6 +39,15 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_DTLS_STRICT_SERVER_PROMOTION",
       seeds: 30,
     },
+    lenientServerPromotion: {
+      file: "tests/pbt/lenientServerPromotion/lenientServerPromotionProperty.test.ts",
+      prefix: "WERIFT_DTLS_LENIENT_SERVER_PROMOTION",
+    },
+    lenientServerE2e: {
+      file: "tests/pbt/lenientServerPromotion/lenientServerE2eProperty.test.ts",
+      prefix: "WERIFT_DTLS_LENIENT_SERVER_E2E",
+      seeds: 30,
+    },
     keyShare: {
       file: "tests/pbt/keyShare/keyShareProperty.test.ts",
       prefix: "WERIFT_DTLS_KEY_SHARE",

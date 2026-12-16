@@ -249,12 +249,16 @@ describe(
  * its HelloVerifyRequests itself, or an off-path forger beside a DTLS 1.3
  * server, 1–4 CH-A copies before park, loss and duplicates:
  * (a) a HelloVerifyRequest is evidence exactly when its record number is
- * none of the client's ClientHello records (a duplicate is the same
- * evidence); an echoing server never gives evidence; (b) the promotion is never ready before
+ * none of the client's ClientHello records and it carries the cookie in use
+ * (a duplicate is the same evidence; an off-path forger knows that cookie
+ * only when its own HelloVerifyRequest parked the engine, and an echoed
+ * re-challenge may replace it, after which older evidence no longer counts);
+ * an echoing server never gives evidence; (b) the promotion is never ready before
  * `DUAL_COOKIE_MESSAGE_SEQ_PROMOTION_DELAY_MS` or two round trips (0–1.2 s
  * measured at park), whichever is longer (a DTLS 1.3 server's ServerHello,
  * or a lenient DTLS 1.2 server's answer to the message_seq 0 cookie
- * ClientHello, wins), and is ready from then on exactly when evidence arrived;
+ * ClientHello, wins), and is ready from then on exactly when evidence about
+ * the cookie in use arrived;
  * (c) it happens at most once and stays latched; (d) a pion/dtls-like server
  * that sent more HelloVerifyRequests than CH-A copies went out before park
  * has given evidence; (e) the promotion keeps only the record numbers of the
@@ -283,6 +287,12 @@ describe(
         const random = seededRandom(seed);
         const scenario = drawPromotionScenario(random);
         const { server, preParkCopies, offset, loss, roundTripMs } = scenario;
+        // cookie: server（と park させた HelloVerifyRequest）の cookie が使用中。
+        // エコーする再チャレンジで新しい cookie に替わりうる
+        let cookieGeneration = 1;
+        const cookieOf = (generation: number) => Buffer.alloc(8, generation);
+        let inUse: Buffer = cookieOf(cookieGeneration);
+        const otherCookie = cookieOf(0xee);
         const wait = Math.max(
           DUAL_COOKIE_MESSAGE_SEQ_PROMOTION_DELAY_MS,
           2 * roundTripMs,
@@ -299,7 +309,8 @@ describe(
           () => now,
         );
         promotion.noteCookieClientHelloSent(1);
-        const delivered: number[] = [];
+        const delivered: { record: number; cookie: Buffer }[] = [];
+        let evidenceCookie: Buffer | undefined;
         const independentRecords = new Set<number>();
         // pion 型の server は park させた HelloVerifyRequest に offset 番を使い、続きは
         // その次から（park 前の CH-A の番号と重なりうる）
@@ -313,6 +324,17 @@ describe(
           const event = drawPromotionEvent(random, server);
           // Act: 次の出来事を起こし、client に届く HelloVerifyRequest のレコード番号を決める
           let hvr: number | undefined;
+          // echo / pion 型の server は自分の cookie（使用中）を繰り返す
+          let cookie: Buffer = inUse;
+          if (event === "echoed re-challenge with a new cookie") {
+            // client が従う（エコーで確かめた）再チャレンジ: 使用中の cookie が替わる
+            const n = nextRecord++;
+            sent.add(n);
+            inUse = cookieOf(++cookieGeneration);
+            independentRecords.clear();
+            covered.add(`${server}/${event}`);
+            continue;
+          }
           if (event === "CH-A retransmission") {
             const n = nextRecord++;
             promotion.noteParkedClientHelloRecord(n);
@@ -330,29 +352,44 @@ describe(
                 ? random.int(0, preParkCopies)
                 : independentNumber++;
           } else if (event === "duplicate HelloVerifyRequest") {
-            if (delivered.length > 0) hvr = random.pick(delivered);
+            if (delivered.length > 0) {
+              const copy = random.pick(delivered);
+              hvr = copy.record;
+              cookie = copy.cookie;
+            }
           } else {
             hvr = random.int(0, COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE + 8);
+            // off-path の偽造者は、自分の HelloVerifyRequest で park させたときだけ
+            // 使用中の cookie を知る
+            cookie = scenario.forgerKnowsCookie ? inUse : otherCookie;
           }
           if (hvr === undefined || random.chance(loss)) continue;
-          delivered.push(hvr);
+          delivered.push({ record: hvr, cookie });
           if (server === "independent") independentRecords.add(hvr);
 
           const ours = sent.has(hvr) || parked.has(hvr);
-          const expectEvidence = promotions === 0 && !ours;
-          const at = `${context} step=${step} now=${now} ${event} record=${hvr}`;
-          const isEvidence = promotion.noteHelloVerifyRequest(hvr, sent);
+          const cookieMatches = cookie.equals(inUse);
+          const expectEvidence = promotions === 0 && !ours && cookieMatches;
+          const at = `${context} step=${step} now=${now} ${event} record=${hvr} cookie=${cookie.toString("hex")} inUse=${inUse.toString("hex")}`;
+          const isEvidence = promotion.noteHelloVerifyRequest(
+            hvr,
+            sent,
+            cookie,
+            inUse,
+          );
           covered.add(
-            `${server}/${event}/${isEvidence ? "evidence" : ours ? "echo" : "ignored"}`,
+            `${server}/${event}/${isEvidence ? "evidence" : ours ? "echo" : cookieMatches ? "ignored" : "other cookie"}`,
           );
 
-          // Assert: (a) 自分の ClientHello の番号でないときだけ証拠になる（重複は同じ証拠）
+          // Assert: (a) 自分の ClientHello の番号でなく、使用中の cookie を運ぶときだけ
+          // 証拠になる（重複は同じ証拠）
           expect(isEvidence, at).toBe(expectEvidence);
           if (server === "echo") expect(isEvidence, at).toBe(false);
-          evidence ||= isEvidence;
+          if (isEvidence) evidenceCookie = cookie;
+          evidence = evidenceCookie?.equals(inUse) ?? false;
 
-          // Assert: (b) 待ち時間の前は昇格しない。その後は証拠があれば昇格する
-          const ready = promotion.readyToPromote();
+          // Assert: (b) 待ち時間の前は昇格しない。その後は使用中の cookie の証拠があれば昇格する
+          const ready = promotion.readyToPromote(inUse);
           expect(ready, at).toBe(promotions === 0 && evidence && now >= wait);
           if (evidence && now < wait) {
             covered.add(`${server}/evidence before the wait`);
@@ -369,7 +406,7 @@ describe(
           expect(promotion.promoted, at).toBe(promotions === 1);
           if (promotions === 1) {
             now += 60_000;
-            expect(promotion.readyToPromote(), at).toBe(false);
+            expect(promotion.readyToPromote(inUse), at).toBe(false);
             now -= 60_000;
           }
         }
@@ -403,6 +440,9 @@ describe(
           "independent/evidence before the wait",
           "independent/promoted",
           "forger/forged HelloVerifyRequest/evidence",
+          "forger/forged HelloVerifyRequest/other cookie",
+          "echo/echoed re-challenge with a new cookie",
+          "independent/echoed re-challenge with a new cookie",
           "forger/duplicate HelloVerifyRequest/ignored",
           "forger/evidence before the wait",
           "forger/promoted",
