@@ -1,9 +1,17 @@
+import { availableParallelism } from "node:os";
+
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
     globals: true,
-    fileParallelism: false,
+    // Locally the files run one at a time, as before. `npm run ci`
+    // (scripts/ci.mjs, which sets WERIFT_CI_PARALLEL) runs them in parallel:
+    // one worker per 4 CPUs (at least 2), so the timer-driven handshake tests
+    // keep headroom next to the other test lanes.
+    ...(process.env.WERIFT_CI_PARALLEL
+      ? { maxWorkers: Math.max(2, Math.floor(availableParallelism() / 4)) }
+      : { fileParallelism: false }),
     retry: 1,
     testTimeout: 5000,
   },
