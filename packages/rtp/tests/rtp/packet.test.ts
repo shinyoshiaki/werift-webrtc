@@ -1,6 +1,8 @@
 import {
+  type ExtensionProfile,
   ExtensionProfiles,
   isPaddingOnlyRtpPacket,
+  isTwoByteExtensionProfile,
   RtpHeader,
   RtpPacket,
 } from "../../src/rtp/rtp";
@@ -232,6 +234,86 @@ describe("RTP padding-only / malformed padding", () => {
     // Act / Assert
     expect(() => packet.serialize()).toThrow(/one-byte header extension/);
   });
+
+  test("two-byte header の appbits (0x1001) も two-byte として読み書きする", () => {
+    // Arrange: appbits 1 の two-byte profile で ID 200 と長さ 0 の extension を持つパケット
+    const extensions = [
+      { id: 200, payload: Buffer.from([1, 2, 3]) },
+      { id: 3, payload: Buffer.alloc(0) },
+    ];
+    const packet = new RtpPacket(
+      new RtpHeader({
+        extension: true,
+        // 受信した profile はそのまま入る (型は代表値の union なので広げて渡す)
+        extensionProfile: 0x1001 as ExtensionProfile,
+        extensions,
+        payloadType: 96,
+      }),
+      Buffer.from([9]),
+    );
+
+    // Act: 書いてから読み戻す
+    const bytes = packet.serialize();
+    const parsed = RtpPacket.deSerialize(bytes);
+
+    // Assert: profile と extension (ID 200、長さ 0 を含む) がそのまま戻り、長さの計算とも一致する
+    expect(isTwoByteExtensionProfile(0x1001)).toBe(true);
+    expect(isTwoByteExtensionProfile(0x1010)).toBe(false);
+    expect(bytes.length).toBe(packet.serializeSize);
+    expect(parsed.header.extensionProfile).toBe(0x1001);
+    expect(parsed.header.extensions).toEqual(extensions);
+    expect(parsed.payload).toEqual(Buffer.from([9]));
+  });
+
+  test.each([
+    { name: "ID 15", id: 15, length: 1 },
+    { name: "ID 0", id: 0, length: 1 },
+    { name: "17 octet", id: 1, length: 17 },
+  ])(
+    "one-byte header に入らない ID や長さは書かずに例外にする ($name)",
+    ({ id, length }) => {
+      // Arrange: one-byte profile に入らない extension を持つパケット
+      const packet = new RtpPacket(
+        new RtpHeader({
+          extension: true,
+          extensionProfile: ExtensionProfiles.OneByte,
+          extensions: [{ id, payload: Buffer.alloc(length, 1) }],
+          payloadType: 96,
+        }),
+        Buffer.from([1]),
+      );
+
+      // Act / Assert: 別の ID や長さに化けたバイト列を返さず、例外にする
+      expect(() => packet.serialize()).toThrow(
+        `RTP one-byte header extension cannot carry id ${id} with ${length} octets`,
+      );
+    },
+  );
+
+  test.each([
+    { name: "ID 256", id: 256, length: 1 },
+    { name: "ID 0", id: 0, length: 1 },
+    { name: "256 octet", id: 1, length: 256 },
+  ])(
+    "two-byte header に入らない ID や長さは書かずに例外にする ($name)",
+    ({ id, length }) => {
+      // Arrange: two-byte profile に入らない extension を持つパケット
+      const packet = new RtpPacket(
+        new RtpHeader({
+          extension: true,
+          extensionProfile: ExtensionProfiles.TwoByte,
+          extensions: [{ id, payload: Buffer.alloc(length, 1) }],
+          payloadType: 96,
+        }),
+        Buffer.from([1]),
+      );
+
+      // Act / Assert: 例外にする
+      expect(() => packet.serialize()).toThrow(
+        `RTP two-byte header extension cannot carry id ${id} with ${length} octets`,
+      );
+    },
+  );
 
   /** Arrange: RTP 固定ヘッダ（V=2, X=1）+ 1 word の拡張ヘッダ領域。 */
   const withExtension = (profile: number, ext: number[], total = 20) => {

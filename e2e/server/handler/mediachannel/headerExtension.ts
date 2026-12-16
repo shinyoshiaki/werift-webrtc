@@ -9,7 +9,9 @@ import {
   RTCRtpHeaderExtensionParameters,
   type RTCRtpTransceiver,
   RTP_EXTENSION_URI,
+  RtcpTransportLayerFeedback,
   RtpPacket,
+  TransportWideCC,
   useOPUS,
 } from "../../";
 import { DtlsKeysContext } from "../../fixture";
@@ -50,8 +52,10 @@ const rtx = (payloadType?: number, apt?: number) =>
  *   an explicit ID for video-orientation; RTX 97 / 99 with explicit PTs, as
  *   the downstream PR configures.
  * - `perKind`: abs-send-time with a different explicit ID per kind.
+ * - `twoByte`: IDs above 14 (mid 15, transport-cc 100, abs-send-time 200),
+ *   so werift sends the RFC 8285 two-byte header form.
  */
-export type HeaderExtensionVariant = "shared" | "perKind";
+export type HeaderExtensionVariant = "shared" | "perKind" | "twoByte";
 
 const offerConfigs: Record<HeaderExtensionVariant, RTCPeerConnectionConfig> = {
   shared: {
@@ -93,6 +97,27 @@ const offerConfigs: Record<HeaderExtensionVariant, RTCPeerConnectionConfig> = {
         ext(RTP_EXTENSION_URI.absSendTime, 9),
         ext(RTP_EXTENSION_URI.sdesMid, 4),
         ext(RTP_EXTENSION_URI.transportWideCC),
+      ],
+    },
+  },
+  twoByte: {
+    codecs: {
+      audio: [useOPUS()],
+      video: [
+        new RTCRtpCodecParameters({
+          mimeType: "video/VP8",
+          clockRate: 90000,
+          rtcpFeedback: [...feedback, { type: "transport-cc" }],
+        }),
+        rtx(),
+      ],
+    },
+    headerExtensions: {
+      audio: [ext(RTP_EXTENSION_URI.sdesMid, 15)],
+      video: [
+        ext(RTP_EXTENSION_URI.sdesMid, 15),
+        ext(RTP_EXTENSION_URI.transportWideCC, 100),
+        ext(RTP_EXTENSION_URI.absSendTime, 200),
       ],
     },
   },
@@ -149,6 +174,8 @@ export class mediachannel_header_extension_offer {
   pc!: RTCPeerConnection;
   process?: ChildProcess;
   udp?: Socket;
+  /** transport-cc feedback the browser sent: it read the transport-cc extension. */
+  twccFeedback = 0;
 
   async exec(type: string, payload: any, accept: AcceptFn) {
     switch (type) {
@@ -161,9 +188,21 @@ export class mediachannel_header_extension_offer {
             dtls: { keys: await DtlsKeysContext.get() },
             ...offerConfigs[variant],
           });
+          this.twccFeedback = 0;
           this.pc.addTransceiver("audio", { direction: "sendonly" });
           const track = new MediaStreamTrack({ kind: "video" });
           this.pc.addTransceiver(track, { direction: "sendonly" });
+          for (const { sender } of this.pc.getTransceivers()) {
+            sender.onRtcp.subscribe((rtcp) => {
+              if (
+                rtcp.type === RtcpTransportLayerFeedback.type &&
+                (rtcp as RtcpTransportLayerFeedback).feedback.count ===
+                  TransportWideCC.count
+              ) {
+                this.twccFeedback++;
+              }
+            });
+          }
           await this.pc.setLocalDescription(await this.pc.createOffer());
           accept(this.pc.localDescription);
 
@@ -182,6 +221,11 @@ export class mediachannel_header_extension_offer {
         {
           await this.pc.setRemoteDescription(payload);
           accept({ negotiated: negotiated(this.pc) });
+        }
+        break;
+      case "stats":
+        {
+          accept({ twccFeedback: this.twccFeedback });
         }
         break;
       case "done":

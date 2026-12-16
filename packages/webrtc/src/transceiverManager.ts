@@ -1324,8 +1324,14 @@ export class TransceiverManager {
     transceiver.pendingRejection = false;
 
     transceiver.codecs = codecs;
+    // RFC 8285 §7: an ID outside 1-255 (the 4096-4351 range is offer/answer
+    // only) cannot be sent in RTP, so it is not negotiated nor answered.
+    // Test: tests/issue/googleMeetInterop.test.ts "remote の extmap ID が 1〜255 の外 (4096 など) の extension は交渉せず、answer にも出さない"
     transceiver.headerExtensions = remoteMedia.rtp.headerExtensions.filter(
       (extension) =>
+        Number.isInteger(extension.id) &&
+        extension.id >= 1 &&
+        extension.id <= 255 &&
         (
           this.config.headerExtensions[remoteMedia.kind as "audio" | "video"] ||
           []

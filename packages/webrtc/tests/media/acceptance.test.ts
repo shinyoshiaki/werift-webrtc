@@ -22,7 +22,9 @@ import {
  * in audio then video order, so one URI had a different ID per m-line and an
  * explicit `id` was lost; now one URI has one ID (as Chrome), explicit IDs are
  * kept or rejected with TypeError, IDs survive setConfiguration, and a
- * Meet-shaped offer keeps its extmap IDs and RTX payload types. Real werift
+ * Meet-shaped offer keeps its extmap IDs and RTX payload types. Added
+ * requirement (ticket 2.6): IDs 15-255 are accepted and sent in the RFC 8285
+ * two-byte header form. Real werift
  * peers over local ICE / DTLS / SRTP, and a synthetic Meet-shaped offer.
  */
 const TIMEOUT = { timeout: 15_000 };
@@ -94,7 +96,7 @@ describe("acceptance: header extension IDs follow the configuration and Meet-sha
     },
   );
 
-  test("2.2.1章 決定 1: 別 URI に同じ ID、1〜14 外の ID は TypeError で拒否し、config と offer は変わらない", async () => {
+  test("2.2.1章 決定 1・2.6章 仕様 A: 別 URI に同じ ID、1〜255 外の ID は TypeError で拒否し、範囲外のメッセージは使える範囲と header の形を示し、offer は変わらない", async () => {
     // Arrange: 正しい構成の接続と、その offer の extmap
     const pc = new RTCPeerConnection({ headerExtensions: extensions() });
     pc.addTransceiver("video");
@@ -104,7 +106,8 @@ describe("acceptance: header extension IDs follow the configuration and Meet-sha
         audio: [ext(URI.absSendTime, 5)],
         video: [ext(URI.videoOrientation, 5)],
       },
-      { audio: [], video: [ext(URI.sdesMid, 15)] },
+      { audio: [], video: [ext(URI.sdesMid, 256)] },
+      { audio: [], video: [ext(URI.sdesMid, 4096)] },
     ];
 
     try {
@@ -118,12 +121,70 @@ describe("acceptance: header extension IDs follow the configuration and Meet-sha
         );
       }
 
+      // Assert: 範囲外のメッセージは ID・URI・kind と、1〜255 と one-byte / two-byte の範囲を示す
+      expect(() =>
+        pc.setConfiguration({
+          headerExtensions: { audio: [], video: [ext(URI.sdesMid, 256)] },
+        }),
+      ).toThrow(
+        `id 256 of "${URI.sdesMid}" (video) must be an integer in 1-255: RFC 8285 sends 1-14 in the one-byte header form and 15-255 in the two-byte form`,
+      );
       // Assert: 拒否の後も offer の extmap は変わらない
       expect(extmapIds((await pc.createOffer()).sdp)).toEqual(before);
     } finally {
       await pc.close();
     }
   });
+
+  test(
+    "2.6章 仕様 C: ID 15 以上を明示した構成は受け入れられ、その kind は two-byte header で送られて受信側が URI どおりに解釈し、ID 14 以下の kind は one-byte のまま",
+    TIMEOUT,
+    async () => {
+      // Arrange: video だけ ID 15 / 200 を明示した werift 同士を接続する
+      const { pc1, pc2, transceivers, wire, exchange } =
+        await connectAudioVideo(
+          {
+            headerExtensions: {
+              audio: [ext(URI.sdesMid, 3), ext(URI.transportWideCC)],
+              video: [
+                ext(URI.sdesMid, 15),
+                ext(URI.absSendTime, 200),
+                ext(URI.transportWideCC),
+              ],
+            },
+          },
+          { headerExtensions: extensions() },
+        );
+
+      try {
+        // Act: 両方の track で送る
+        const packets = await exchange();
+
+        // Assert: answer は 15 / 200 をそのまま返す
+        expect(extmapIds(pc2.localDescription!.sdp)[1]).toEqual({
+          [URI.sdesMid]: 15,
+          [URI.absSendTime]: 200,
+          [URI.transportWideCC]: 1,
+        });
+        // Assert: video は two-byte (0x1000)、audio は one-byte (0xBEDE) で届く
+        const profileOf = (kind: "audio" | "video") =>
+          new Set(
+            wire
+              .filter((h) => h.ssrc === transceivers[kind].sender.ssrc)
+              .map((h) => h.extensionProfile),
+          );
+        expect(profileOf("video")).toEqual(new Set([0x1000]));
+        expect(profileOf("audio")).toEqual(new Set([0xbede]));
+        // Assert: 受信側は ID 15 / 200 の extension を URI どおりに解釈する
+        const video = packets.find((p) => p.kind === "video")!;
+        expect(video.extensions?.[URI.sdesMid]).toBe(transceivers.video.mid);
+        expect(video.extensions?.[URI.absSendTime]).toBeDefined();
+        expect(video.extensions?.unknown).toBeUndefined();
+      } finally {
+        await Promise.all([pc1.close(), pc2.close()]);
+      }
+    },
+  );
 
   test("1章・2.4章: Meet 形状の offer への answer は extmap ID と RTX の apt を引き継ぎ、RTX は元の SSRC / seq に戻る", async () => {
     // Arrange: ID も PT も明示しない werift が Meet 形状の offer に answer する

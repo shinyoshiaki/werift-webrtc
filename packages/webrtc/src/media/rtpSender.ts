@@ -48,6 +48,8 @@ import {
   RtpPacket,
   SourceDescriptionChunk,
   SourceDescriptionItem,
+  selectSendExtensionProfile,
+  sendStreamNeedsTwoByteForm,
   stampHopByHopExtensions,
   TransportWideCC,
   wrapRtx,
@@ -1143,14 +1145,22 @@ export class RTCRtpSender {
     // The payload type above (and the RED decision below) belong to this epoch.
     const sendFormatEpoch = this.sendFormatEpoch;
 
+    const streamIds = {
+      mid: this.mid,
+      rtpStreamId: this.rtpStreamId,
+      repairedRtpStreamId: this.repairedRtpStreamId,
+    };
     header.extensions = buildSendHeaderExtensions(
       header.extensions,
       this.headerExtensions,
-      {
-        mid: this.mid,
-        rtpStreamId: this.rtpStreamId,
-        repairedRtpStreamId: this.repairedRtpStreamId,
-      },
+      streamIds,
+    );
+    // RFC 8285: IDs above 14 (or long SDES values) need the two-byte form.
+    // Test: tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
+    header.extensionProfile = selectSendExtensionProfile(
+      header.extensionProfile,
+      header.extensions,
+      sendStreamNeedsTwoByteForm(this.headerExtensions, streamIds),
     );
 
     const useRed =

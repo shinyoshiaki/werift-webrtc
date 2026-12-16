@@ -1,0 +1,39 @@
+[**werift-rtp**](../README.md)
+
+***
+
+[werift-rtp](../globals.md) / selectSendExtensionProfile
+
+# Function: selectSendExtensionProfile()
+
+> **selectSendExtensionProfile**(`current`, `extensions`, `streamUsesTwoByte`): [`ExtensionProfile`](../type-aliases/ExtensionProfile.md)
+
+The header extension profile of an outgoing packet (RFC 8285 §4.1.2):
+two-byte when the stream uses that form (see
+[sendStreamNeedsTwoByteForm](sendStreamNeedsTwoByteForm.md)) or an element of this packet does not
+fit the one-byte form (ID above 14, or 0 / more than 16 octets, as a
+forwarded packet's extension may), else one-byte, which every receiver
+supports. A profile that is neither form (RFC 3550 generic extension of a
+forwarded packet) is kept.
+
+## Parameters
+
+### current
+
+`number`
+
+### extensions
+
+[`Extension`](../type-aliases/Extension.md)[]
+
+### streamUsesTwoByte
+
+`boolean`
+
+## Returns
+
+[`ExtensionProfile`](../type-aliases/ExtensionProfile.md)
+
+## See
+
+tests/rtp/sendPath.test.ts "selectSendExtensionProfile: ID 15 以上か 16 octet を超える SDES を交渉したストリームは全パケットを two-byte にし、それ以外は one-byte のまま"

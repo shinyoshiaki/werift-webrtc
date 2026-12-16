@@ -2,6 +2,7 @@ import {
   appendRfc3550Padding,
   buildSendHeaderExtensions,
   createRtxPaddingPacket,
+  ExtensionProfiles,
   hasTwccReceiveTiming,
   isPaddingOnlyRtpPacket,
   PacketResult,
@@ -11,6 +12,8 @@ import {
   RtpContinuity,
   RtpHeader,
   RtpPacket,
+  selectSendExtensionProfile,
+  sendStreamNeedsTwoByteForm,
   serializeTransportWideCC,
   stampHopByHopExtensions,
   TransportWideSeqUnwrapper,
@@ -79,6 +82,64 @@ describe("rtp send path helpers", () => {
     expect(header.extensions.map((e) => e.id)).toEqual([1, 3]);
     expect(header.extensions[1]!.payload.readUInt16BE(0)).toBe(5);
     expect(wideSeq).toBe(65541);
+  });
+
+  test("selectSendExtensionProfile: ID 15 以上か 16 octet を超える SDES を交渉したストリームは全パケットを two-byte にし、それ以外は one-byte のまま", () => {
+    // Arrange: 交渉した extension の組と、そのストリームの MID / RID
+    const { OneByte, TwoByte } = ExtensionProfiles;
+    const mid = (id: number) => ({ id, uri: RTP_EXTENSION_URI.sdesMid });
+    const level = (id: number) => ({
+      id,
+      uri: RTP_EXTENSION_URI.audioLevelIndication,
+    });
+    const rid = { id: 4, uri: RTP_EXTENSION_URI.sdesRTPStreamID };
+    const small = [{ id: 1, payload: Buffer.from("0") }];
+
+    // Act: ストリームが two-byte かを決める
+    const streams = {
+      allWithin14: sendStreamNeedsTwoByteForm([mid(1), level(14)], {
+        mid: "0",
+      }),
+      id15NotOnThisPacket: sendStreamNeedsTwoByteForm([mid(1), level(15)], {
+        mid: "0",
+      }),
+      ridOf17Octets: sendStreamNeedsTwoByteForm([mid(1), rid], {
+        mid: "0",
+        rtpStreamId: "r".repeat(17),
+      }),
+      midOf16Octets: sendStreamNeedsTwoByteForm([mid(1)], {
+        mid: "m".repeat(16),
+      }),
+    };
+
+    // Assert: ID 15 以上 (このパケットに載らなくても) か 17 octet 以上の SDES を交渉したストリームだけが two-byte
+    expect(streams).toEqual({
+      allWithin14: false,
+      id15NotOnThisPacket: true,
+      ridOf17Octets: true,
+      midOf16Octets: false,
+    });
+    // Assert: パケットの profile はストリームの形に揃え、入らない要素があればそのパケットは two-byte
+    expect(selectSendExtensionProfile(OneByte, small, false)).toBe(OneByte);
+    expect(selectSendExtensionProfile(TwoByte, small, false)).toBe(OneByte);
+    expect(selectSendExtensionProfile(OneByte, small, true)).toBe(TwoByte);
+    expect(selectSendExtensionProfile(0x1003, [], false)).toBe(OneByte);
+    expect(
+      selectSendExtensionProfile(
+        OneByte,
+        [{ id: 2, payload: Buffer.alloc(17) }],
+        false,
+      ),
+    ).toBe(TwoByte);
+    expect(
+      selectSendExtensionProfile(
+        OneByte,
+        [{ id: 2, payload: Buffer.alloc(0) }],
+        false,
+      ),
+    ).toBe(TwoByte);
+    // Assert: RFC 8285 以外の profile (RFC 3550 の汎用拡張) は変えない
+    expect(selectSendExtensionProfile(0x0001, small, true)).toBe(0x0001);
   });
 
   test("createRtxPaddingPacket / appendRfc3550Padding: RTX の padding-only パケットになり、末尾に padding 長が入る", () => {

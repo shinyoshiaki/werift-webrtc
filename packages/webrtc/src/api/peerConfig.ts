@@ -89,25 +89,33 @@ export interface PeerConfig {
   /**
    * RTP header extensions offered per kind.
    *
-   * - An explicit `id` is kept as given. It must be an integer in 1-14
-   *   (werift sends the one-byte header form, RFC 8285; 15 is reserved), and
-   *   two different URIs must not use the same `id`, in one kind or across
-   *   audio and video (one ID means one URI in a BUNDLE group). The
-   *   constructor and `setConfiguration` throw a `TypeError` otherwise and
-   *   leave the configuration unchanged. The same URI may use different
-   *   explicit IDs in audio and video.
+   * - An explicit `id` is kept as given. It must be an integer in 1-255,
+   *   the IDs RFC 8285 §5 allows in `a=extmap` (0 is padding; 4096-4351 are
+   *   offer/answer-only and never sent), and two different URIs must not use
+   *   the same `id`, in one kind or across audio and video (one ID means one
+   *   URI in a BUNDLE group). The constructor and `setConfiguration` throw a
+   *   `TypeError` otherwise and leave the configuration unchanged. The same
+   *   URI may use different explicit IDs in audio and video.
+   * - IDs 1-14 are sent in the one-byte header form, which every receiver
+   *   supports. When a sender negotiates an ID of 15-255, all its packets use
+   *   the two-byte form (RFC 8285 §4.3); werift does not mix the forms in one
+   *   stream, so this does not need the peer's `a=extmap-allow-mixed`. Prefer
+   *   1-14 for peers that may not read the two-byte form.
    * - An extension without `id` gets one: the explicit `id` of the same URI
    *   if there is one, else the ID this connection already gave that URI,
    *   else the smallest ID no other URI uses (audio first, then video). One
    *   URI therefore gets one ID in both kinds, as in Chrome, and
-   *   `setConfiguration` does not renumber extensions in use.
+   *   `setConfiguration` does not renumber extensions in use. More than 14
+   *   URIs get IDs above 14 (two-byte form); more than 255 throw a
+   *   `TypeError`.
    * - The given objects are copied; their `id` is not modified.
    *
    * To keep the IDs of werift 0.x releases before this rule (all extensions
    * numbered 1, 2, ... in audio then video order), pass those IDs explicitly.
    * @see tests/issue/googleMeetInterop.test.ts "明示した extension ID は offer の extmap にそのまま出る"
    * @see tests/issue/googleMeetInterop.test.ts "ID を明示しない同じ URI は audio と video で同じ ID になり、別の URI は別の ID になる"
-   * @see tests/issue/googleMeetInterop.test.ts "異なる URI が同じ ID を明示した構成と 1〜14 の整数でない ID は TypeError になり、config は変わらない ($name)"
+   * @see tests/issue/googleMeetInterop.test.ts "異なる URI が同じ ID を明示した構成と 1〜255 の整数でない ID は TypeError になり、config は変わらない ($name)"
+   * @see tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
    */
   headerExtensions: Partial<{
     audio: RTCRtpHeaderExtensionParameters[];
@@ -1140,8 +1148,11 @@ export function clonePeerConfiguration(config: PeerConfig) {
  * merge it in place. Returns the normalized input; side effects on live
  * transports (SCTP limits, ICE servers) stay with the caller.
  */
-/** Highest ID of the one-byte header form (RFC 8285 §4.2; 15 is reserved). */
-const MAX_ONE_BYTE_HEADER_EXTENSION_ID = 14;
+/**
+ * Highest header extension ID: the two-byte form's 8-bit ID (RFC 8285 §4.3,
+ * §5). IDs above 14 are sent in that form (see `selectSendExtensionProfile`).
+ */
+const MAX_HEADER_EXTENSION_ID = 255;
 
 const HEADER_EXTENSION_KINDS = ["audio", "video"] as const;
 
@@ -1150,9 +1161,9 @@ const HEADER_EXTENSION_KINDS = ["audio", "video"] as const;
  * caller's `RTCRtpHeaderExtensionParameters` objects and the extensions of
  * `previous` (which transceivers may already reference) are never modified.
  *
- * - An explicit `id` is kept. It must be an integer in 1-14 (werift sends the
- *   one-byte header form only, RFC 8285 §4.2), and two different URIs must not
- *   share it, in the same kind or across audio and video (RFC 8285 §6 /
+ * - An explicit `id` is kept. It must be an integer in 1-255 (RFC 8285 §5:
+ *   1-14 travel in the one-byte form, 15-255 in the two-byte form; 0 is
+ *   padding), and two different URIs must not share it, in the same kind or across audio and video (RFC 8285 §6 /
  *   RFC 8843 §9.1: in a BUNDLE group an ID identifies one URI). Otherwise a
  *   `TypeError` is thrown and nothing is assigned.
  * - The same URI with different explicit IDs per kind is accepted as given.
@@ -1160,14 +1171,16 @@ const HEADER_EXTENSION_KINDS = ["audio", "video"] as const;
  *   same URI (same kind first, then the other kind); the ID `previous` gave
  *   that URI, so `setConfiguration` keeps the IDs a session already uses; the
  *   smallest ID no other URI uses, assigned audio first, then video. So one
- *   URI gets one ID in both kinds, as Chrome does. More than 14 URIs without
- *   `id` keep getting IDs above 14 as before.
+ *   URI gets one ID in both kinds, as Chrome does. More than 14 URIs get IDs
+ *   above 14 (sent in the two-byte form); a URI that would need an ID above
+ *   255 is a `TypeError`.
  *
  * @see tests/issue/googleMeetInterop.test.ts "明示した extension ID は offer の extmap にそのまま出る"
  * @see tests/issue/googleMeetInterop.test.ts "ID を明示しない同じ URI は audio と video で同じ ID になり、別の URI は別の ID になる"
- * @see tests/issue/googleMeetInterop.test.ts "異なる URI が同じ ID を明示した構成と 1〜14 の整数でない ID は TypeError になり、config は変わらない ($name)"
+ * @see tests/issue/googleMeetInterop.test.ts "異なる URI が同じ ID を明示した構成と 1〜255 の整数でない ID は TypeError になり、config は変わらない ($name)"
  * @see tests/issue/googleMeetInterop.test.ts "利用者が渡した extension オブジェクトの id は変更されない"
  * @see tests/issue/googleMeetInterop.test.ts "接続後の setConfiguration は extension ID を変えず、RTP の extension は引き続き解釈される"
+ * @see tests/issue/googleMeetInterop.test.ts "ID を明示しない URI が 14 個を超えると 15 以上の ID が振られ、255 を超えると TypeError になる"
  */
 function assignHeaderExtensionIds(
   input: Partial<Record<"audio" | "video", RTCRtpHeaderExtensionParameters[]>>,
@@ -1206,13 +1219,9 @@ function assignHeaderExtensionIds(
     for (const extension of result[kind] ?? []) {
       if (!hasId(extension)) continue;
       const { id, uri } = extension;
-      if (
-        !Number.isInteger(id) ||
-        id < 1 ||
-        id > MAX_ONE_BYTE_HEADER_EXTENSION_ID
-      ) {
+      if (!Number.isInteger(id) || id < 1 || id > MAX_HEADER_EXTENSION_ID) {
         throw createWebRtcTypeError(
-          `headerExtensions: id ${id} of "${uri}" (${kind}) must be an integer in 1-${MAX_ONE_BYTE_HEADER_EXTENSION_ID} (one-byte header, RFC 8285)`,
+          `headerExtensions: id ${id} of "${uri}" (${kind}) must be an integer in 1-${MAX_HEADER_EXTENSION_ID}: RFC 8285 sends 1-14 in the one-byte header form and 15-255 in the two-byte form, and reserves 0 for padding`,
         );
       }
       const owner = owners.get(id);
@@ -1266,6 +1275,11 @@ function assignHeaderExtensionIds(
     if (idOf.has(uri) || explicitIdOf(kind, uri) !== undefined) continue;
     let id = 1;
     while (!isFreeFor(id, uri)) id++;
+    if (id > MAX_HEADER_EXTENSION_ID) {
+      throw createWebRtcTypeError(
+        `headerExtensions: no free id in 1-${MAX_HEADER_EXTENSION_ID} for "${uri}" (${kind})`,
+      );
+    }
     idOf.set(uri, id);
     owners.set(id, { uri, kind });
   }

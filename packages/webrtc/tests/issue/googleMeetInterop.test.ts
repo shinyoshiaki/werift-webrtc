@@ -134,16 +134,16 @@ describe("react-x11-components PR #1472: header extension IDs", () => {
       video: [ext(URI.videoOrientation, 5)],
       message: `id 5 is used by both "${URI.audioLevelIndication}" (audio) and "${URI.videoOrientation}" (video)`,
     },
-    ...[0, 15, 1.5].map((id) => ({
+    ...[0, 256, 4096, 1.5].map((id) => ({
       name: `ID ${id}`,
       audio: [],
       video: [ext(URI.sdesMid, id)],
-      message: `id ${id} of "${URI.sdesMid}" (video) must be an integer in 1-14`,
+      message: `id ${id} of "${URI.sdesMid}" (video) must be an integer in 1-255: RFC 8285 sends 1-14 in the one-byte header form and 15-255 in the two-byte form, and reserves 0 for padding`,
     })),
   ];
 
   test.each(rejected)(
-    "異なる URI が同じ ID を明示した構成と 1〜14 の整数でない ID は TypeError になり、config は変わらない ($name)",
+    "異なる URI が同じ ID を明示した構成と 1〜255 の整数でない ID は TypeError になり、config は変わらない ($name)",
     async ({ audio, video, message }) => {
       // Arrange: 正しい構成で作った接続と、その offer の extmap
       const pc = new RTCPeerConnection({
@@ -223,7 +223,7 @@ describe("react-x11-components PR #1472: header extension IDs", () => {
       audio: [ext(URI.absSendTime), ext(URI.transportWideCC), ext(URI.sdesMid)],
       video: [ext(URI.absSendTime), ext(URI.transportWideCC), ext(URI.sdesMid)],
     });
-    const { pc1, pc2, transceivers, exchange } = await connectAudioVideo(
+    const { pc1, pc2, transceivers, wire, exchange } = await connectAudioVideo(
       { headerExtensions: pc1Extensions() },
       {
         headerExtensions: {
@@ -283,6 +283,11 @@ describe("react-x11-components PR #1472: header extension IDs", () => {
     expect(video.extensions?.[URI.absSendTime]).toBeDefined();
     expect(audio.extensions?.unknown).toBeUndefined();
     expect(video.extensions?.unknown).toBeUndefined();
+    // Assert: ID がすべて 14 以下なので、送信は one-byte header のまま
+    expect(wire.length).toBeGreaterThan(0);
+    expect(new Set(wire.map((h) => h.extensionProfile))).toEqual(
+      new Set([0xbede]),
+    );
     await Promise.all([pc1.close(), pc2.close()]);
   });
 
@@ -316,6 +321,149 @@ describe("react-x11-components PR #1472: header extension IDs", () => {
       { [URI.absSendTime]: 4, [URI.transportWideCC]: 5, [URI.sdesMid]: 6 },
     ]);
     await pc.close();
+  });
+});
+
+describe("header extension IDs above 14 (RFC 8285 two-byte header)", () => {
+  const TWO_BYTE = 0x1000;
+
+  test("ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される", async () => {
+    // Arrange: ID 15 以上を明示した pc1 と、ID を書かない pc2 をつなぐ
+    // (audio の audio-level 20 は交渉するが、送信元が書かないのでどのパケットにも載らない)
+    const { pc1, pc2, transceivers, wire, exchange } = await connectAudioVideo(
+      {
+        headerExtensions: {
+          audio: [
+            ext(URI.sdesMid, 3),
+            ext(URI.transportWideCC),
+            ext(URI.audioLevelIndication, 20),
+          ],
+          video: [
+            ext(URI.sdesMid, 15),
+            ext(URI.absSendTime, 200),
+            ext(URI.transportWideCC),
+          ],
+        },
+      },
+      {
+        headerExtensions: {
+          audio: [
+            ext(URI.sdesMid),
+            ext(URI.transportWideCC),
+            ext(URI.audioLevelIndication),
+          ],
+          video: [
+            ext(URI.sdesMid),
+            ext(URI.absSendTime),
+            ext(URI.transportWideCC),
+          ],
+        },
+      },
+    );
+
+    // Act: 両方の track で送る
+    const packets = await exchange();
+
+    // Assert: offer / answer の extmap に 15 / 200 がそのまま出る
+    const expectedIds = [
+      {
+        [URI.sdesMid]: 3,
+        [URI.transportWideCC]: 1,
+        [URI.audioLevelIndication]: 20,
+      },
+      { [URI.sdesMid]: 15, [URI.absSendTime]: 200, [URI.transportWideCC]: 1 },
+    ];
+    expect(extmapIds(pc1.localDescription!.sdp)).toEqual(expectedIds);
+    expect(extmapIds(pc2.localDescription!.sdp)).toEqual(expectedIds);
+    // Assert: ID 15 以上を交渉したストリームは、その extension を載せないパケットも含めて全部 two-byte (one-byte と混ぜない)
+    const profiles = (ssrc: number) =>
+      new Set(
+        wire.filter((h) => h.ssrc === ssrc).map((h) => h.extensionProfile),
+      );
+    expect(profiles(transceivers.video.sender.ssrc)).toEqual(
+      new Set([TWO_BYTE]),
+    );
+    expect(profiles(transceivers.audio.sender.ssrc)).toEqual(
+      new Set([TWO_BYTE]),
+    );
+    expect(
+      wire.some(
+        (h) =>
+          h.ssrc === transceivers.audio.sender.ssrc &&
+          h.extensions.every((e) => e.id <= 14),
+      ),
+    ).toBe(true);
+    // Assert: 受信側は two-byte の extension も URI どおりに解釈する
+    const video = packets.find((p) => p.kind === "video")!;
+    const audio = packets.find((p) => p.kind === "audio")!;
+    expect(video.extensions?.[URI.sdesMid]).toBe(transceivers.video.mid);
+    expect(video.extensions?.[URI.absSendTime]).toBeDefined();
+    expect(typeof video.extensions?.[URI.transportWideCC]).toBe("number");
+    expect(audio.extensions?.[URI.sdesMid]).toBe(transceivers.audio.mid);
+    expect(audio.extensions?.[URI.audioLevelIndication]).toBeUndefined();
+    await Promise.all([pc1.close(), pc2.close()]);
+  });
+
+  test("ID を明示しない URI が 14 個を超えると 15 以上の ID が振られ、255 を超えると TypeError になる", async () => {
+    // Arrange: ID を書かない 15 個と 256 個の URI
+    const uris = (count: number) =>
+      Array.from({ length: count }, (_, i) => ext(`urn:example:ext-${i}`));
+
+    // Act: 15 個の構成で offer を作る
+    const pc = new RTCPeerConnection({
+      headerExtensions: { audio: [], video: uris(15) },
+    });
+    pc.addTransceiver("video");
+    const [ids] = extmapIds((await pc.createOffer()).sdp);
+
+    // Assert: 1〜15 が順に振られ、256 個目は空きがないので TypeError
+    expect(Object.values(ids)).toEqual(
+      Array.from({ length: 15 }, (_, i) => i + 1),
+    );
+    expect(
+      () =>
+        new RTCPeerConnection({
+          headerExtensions: { audio: [], video: uris(256) },
+        }),
+    ).toThrow(
+      new TypeError(
+        'headerExtensions: no free id in 1-255 for "urn:example:ext-255" (video)',
+      ),
+    );
+    await pc.close();
+  });
+
+  test("remote の extmap ID が 1〜255 の外 (4096 など) の extension は交渉せず、answer にも出さない", async () => {
+    // Arrange: abs-send-time を SDP 専用の拡張範囲 4096 に書き換えた offer
+    const offerer = new RTCPeerConnection({
+      headerExtensions: {
+        video: [ext(URI.absSendTime, 2), ext(URI.sdesMid, 3)],
+      },
+    });
+    offerer.addTransceiver("video");
+    const offer = (await offerer.createOffer()).sdp.replace(
+      `a=extmap:2 ${URI.absSendTime}`,
+      `a=extmap:4096 ${URI.absSendTime}`,
+    );
+    expect(offer).toContain("a=extmap:4096 ");
+    const answerer = new RTCPeerConnection({
+      headerExtensions: {
+        video: [ext(URI.absSendTime), ext(URI.sdesMid)],
+      },
+    });
+
+    // Act: その offer に answer する
+    await answerer.setRemoteDescription({ type: "offer", sdp: offer });
+    const answer = await answerer.createAnswer();
+
+    // Assert: 4096 の extension は交渉されず、残りは offer の ID のまま
+    expect(extmapIds(answer.sdp)).toEqual([{ [URI.sdesMid]: 3 }]);
+    expect(
+      answerer
+        .getTransceivers()[0]
+        .headerExtensions.map(({ id, uri }) => ({ id, uri })),
+    ).toEqual([{ id: 3, uri: URI.sdesMid }]);
+    await Promise.all([offerer.close(), answerer.close()]);
   });
 });
 

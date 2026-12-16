@@ -153,8 +153,9 @@ export async function answerMeetShapedOffer(
 
 /**
  * Arrange: pc1 sends one audio and one video track to pc2 over real ICE /
- * DTLS / SRTP. `send(kind)` writes one packet to that track; `received`
- * collects what pc2's tracks deliver (with the parsed extensions).
+ * DTLS / SRTP. `exchange()` sends on both tracks; `received` collects what
+ * pc2's tracks deliver (with the parsed extensions), `wire` the RTP headers
+ * that reach pc2's transport.
  */
 export async function connectAudioVideo(
   pc1Config: RTCPeerConnectionConfig,
@@ -178,6 +179,11 @@ export async function connectAudioVideo(
 
   await negotiateMedia(pc1, pc2);
   await Promise.all(Object.values(transceivers).map(senderReady));
+  /** RTP headers as they reach pc2's transport (extension profile as sent). */
+  const wire: RtpHeader[] = [];
+  pc2
+    .getTransceivers()[0]
+    .receiver.dtlsTransport.onRtp.subscribe((rtp) => wire.push(rtp.header));
 
   let seq = 0;
   const send = (kind: "audio" | "video") =>
@@ -199,7 +205,7 @@ export async function connectAudioVideo(
     }, "pc2 did not receive audio and video");
     return received.slice(from);
   };
-  return { pc1, pc2, transceivers, received, exchange };
+  return { pc1, pc2, transceivers, received, wire, exchange };
 }
 
 export async function negotiateMedia(

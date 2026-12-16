@@ -198,18 +198,25 @@ Prefer turn URL transport parameters or turnTransport.
 
 RTP header extensions offered per kind.
 
-- An explicit `id` is kept as given. It must be an integer in 1-14
-  (werift sends the one-byte header form, RFC 8285; 15 is reserved), and
-  two different URIs must not use the same `id`, in one kind or across
-  audio and video (one ID means one URI in a BUNDLE group). The
-  constructor and `setConfiguration` throw a `TypeError` otherwise and
-  leave the configuration unchanged. The same URI may use different
-  explicit IDs in audio and video.
+- An explicit `id` is kept as given. It must be an integer in 1-255,
+  the IDs RFC 8285 §5 allows in `a=extmap` (0 is padding; 4096-4351 are
+  offer/answer-only and never sent), and two different URIs must not use
+  the same `id`, in one kind or across audio and video (one ID means one
+  URI in a BUNDLE group). The constructor and `setConfiguration` throw a
+  `TypeError` otherwise and leave the configuration unchanged. The same
+  URI may use different explicit IDs in audio and video.
+- IDs 1-14 are sent in the one-byte header form, which every receiver
+  supports. When a sender negotiates an ID of 15-255, all its packets use
+  the two-byte form (RFC 8285 §4.3); werift does not mix the forms in one
+  stream, so this does not need the peer's `a=extmap-allow-mixed`. Prefer
+  1-14 for peers that may not read the two-byte form.
 - An extension without `id` gets one: the explicit `id` of the same URI
   if there is one, else the ID this connection already gave that URI,
   else the smallest ID no other URI uses (audio first, then video). One
   URI therefore gets one ID in both kinds, as in Chrome, and
-  `setConfiguration` does not renumber extensions in use.
+  `setConfiguration` does not renumber extensions in use. More than 14
+  URIs get IDs above 14 (two-byte form); more than 255 throw a
+  `TypeError`.
 - The given objects are copied; their `id` is not modified.
 
 To keep the IDs of werift 0.x releases before this rule (all extensions
@@ -219,7 +226,8 @@ numbered 1, 2, ... in audio then video order), pass those IDs explicitly.
 
  - tests/issue/googleMeetInterop.test.ts "明示した extension ID は offer の extmap にそのまま出る"
  - tests/issue/googleMeetInterop.test.ts "ID を明示しない同じ URI は audio と video で同じ ID になり、別の URI は別の ID になる"
- - tests/issue/googleMeetInterop.test.ts "異なる URI が同じ ID を明示した構成と 1〜14 の整数でない ID は TypeError になり、config は変わらない ($name)"
+ - tests/issue/googleMeetInterop.test.ts "異なる URI が同じ ID を明示した構成と 1〜255 の整数でない ID は TypeError になり、config は変わらない ($name)"
+ - tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
 
 ***
 

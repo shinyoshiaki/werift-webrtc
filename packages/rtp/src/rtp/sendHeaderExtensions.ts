@@ -6,7 +6,14 @@ import {
   serializeSdesRTPStreamID,
   serializeTransportWideCC,
 } from "./headerExtension";
-import type { Extension, RtpHeader } from "./rtp";
+import {
+  type Extension,
+  type ExtensionProfile,
+  ExtensionProfiles,
+  HeaderExtensionLimits,
+  isTwoByteExtensionProfile,
+  type RtpHeader,
+} from "./rtp";
 
 /** A negotiated header extension: its id and URI (`a=extmap`). */
 export type NegotiatedHeaderExtension = { id: number; uri: string };
@@ -115,4 +122,65 @@ export function stampHopByHopExtensions(
     }
   }
   return packetWideSeq;
+}
+
+const fitsOneByteForm = ({ id, payload }: Extension) =>
+  id >= 1 &&
+  id <= HeaderExtensionLimits.oneByteMaxId &&
+  payload.length >= 1 &&
+  payload.length <= HeaderExtensionLimits.oneByteMaxLength;
+
+/**
+ * Whether a sender's RTP stream uses the two-byte header extension form
+ * (RFC 8285 §4.3) for every packet: a negotiated ID is above 14, or the
+ * MID / RID / repaired RID it writes is longer than the 16 octets one-byte
+ * elements carry. werift does not mix the two forms in one stream, so it does
+ * not depend on the peer's `a=extmap-allow-mixed` (RFC 8285 §4.1.2, §6).
+ * @see tests/rtp/sendPath.test.ts "selectSendExtensionProfile: ID 15 以上か 16 octet を超える SDES を交渉したストリームは全パケットを two-byte にし、それ以外は one-byte のまま"
+ */
+export function sendStreamNeedsTwoByteForm(
+  negotiated: NegotiatedHeaderExtension[],
+  ids: SendStreamIds,
+): boolean {
+  return negotiated.some(({ id, uri }) => {
+    if (id > HeaderExtensionLimits.oneByteMaxId) return true;
+    const value =
+      uri === RTP_EXTENSION_URI.sdesMid
+        ? ids.mid
+        : uri === RTP_EXTENSION_URI.sdesRTPStreamID
+          ? ids.rtpStreamId
+          : uri === RTP_EXTENSION_URI.repairedRtpStreamId
+            ? ids.repairedRtpStreamId
+            : undefined;
+    return (
+      value !== undefined &&
+      Buffer.byteLength(value) > HeaderExtensionLimits.oneByteMaxLength
+    );
+  });
+}
+
+/**
+ * The header extension profile of an outgoing packet (RFC 8285 §4.1.2):
+ * two-byte when the stream uses that form (see
+ * {@link sendStreamNeedsTwoByteForm}) or an element of this packet does not
+ * fit the one-byte form (ID above 14, or 0 / more than 16 octets, as a
+ * forwarded packet's extension may), else one-byte, which every receiver
+ * supports. A profile that is neither form (RFC 3550 generic extension of a
+ * forwarded packet) is kept.
+ * @see tests/rtp/sendPath.test.ts "selectSendExtensionProfile: ID 15 以上か 16 octet を超える SDES を交渉したストリームは全パケットを two-byte にし、それ以外は one-byte のまま"
+ */
+export function selectSendExtensionProfile(
+  current: number,
+  extensions: Extension[],
+  streamUsesTwoByte: boolean,
+): ExtensionProfile {
+  if (
+    current !== ExtensionProfiles.OneByte &&
+    !isTwoByteExtensionProfile(current)
+  ) {
+    return current as ExtensionProfile;
+  }
+  return streamUsesTwoByte || !extensions.every(fitsOneByteForm)
+    ? ExtensionProfiles.TwoByte
+    : ExtensionProfiles.OneByte;
 }

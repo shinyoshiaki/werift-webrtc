@@ -85,7 +85,11 @@ const newBrowserPeer = (label: string) => {
 };
 
 describe("mediachannel_header_extension", () => {
-  it.each([{ variant: "shared" }, { variant: "perKind" }] as const)(
+  it.each([
+    { variant: "shared" },
+    { variant: "perKind" },
+    { variant: "twoByte" },
+  ] as const)(
     "werift offer ($variant) → browser answer keeps werift's extmap IDs and RTX PTs",
     async ({ variant }) => {
       const label = "mediachannel_header_extension_offer";
@@ -125,17 +129,25 @@ describe("mediachannel_header_extension", () => {
             },
           ]);
           expect(rtxApts(offer.sdp!)[1]).toEqual({ 97: 96, 99: 98 });
-        } else {
+        } else if (variant === "perKind") {
           // 同じ URI を kind ごとに別の ID で明示した構成
           expect(offered).toEqual([
             { [ABS_SEND_TIME]: 2, [MID]: 4 },
             { [ABS_SEND_TIME]: 9, [MID]: 4, [TRANSPORT_CC]: 1 },
           ]);
+        } else {
+          // ID 15 以上 (two-byte header で送る) を明示した構成
+          expect(offered).toEqual([
+            { [MID]: 15 },
+            { [MID]: 15, [TRANSPORT_CC]: 100, [ABS_SEND_TIME]: 200 },
+          ]);
         }
         // Assert: browser の answer は URI ごとに werift の ID をそのまま返し、mid は必ず返す
         const answered = extmapIds(pc.localDescription!.sdp);
         expect(answered).toEqual(idsOfferedFor(offered, answered));
-        for (const section of answered) expect(section[MID]).toBe(4);
+        for (const section of answered) {
+          expect(section[MID]).toBe(variant === "twoByte" ? 15 : 4);
+        }
         // Assert: werift が交渉した extension は answer と一致する
         expect(negotiatedIds(negotiated, pc.localDescription!.sdp)).toEqual(
           answered,
@@ -150,6 +162,16 @@ describe("mediachannel_header_extension", () => {
 
         // Assert: 交渉した extension つきの VP8 が再生される
         await waitVideoPlay(await video);
+        if (variant === "twoByte") {
+          // Assert: browser は two-byte header の transport-cc (ID 100) を読み、feedback を返す
+          let twccFeedback = 0;
+          for (let i = 0; i < 50 && twccFeedback === 0; i++) {
+            ({ twccFeedback } = await peer.request(label, { type: "stats" }));
+            if (twccFeedback === 0)
+              await new Promise((r) => setTimeout(r, 100));
+          }
+          expect(twccFeedback).toBeGreaterThan(0);
+        }
       } finally {
         pc.close();
         await requestServerDone(label);
