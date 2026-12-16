@@ -2,124 +2,221 @@
 ide:
   viewer: review-document
   version: 1
-  title: "sans-io 対応ファイルの拡大（第 2 段階）レビュー解説"
+  title: "common の Sans-I/O barrel 経由に切り替え、マーカー付きファイルを 48 から 109 に増やした"
   dock: right
-  baseCommit: 714056e114be350264f423c40aaa177bd9ae89db
+  baseCommit: "e73ff1bbe175def38e7590dd8f56dfd8d2b47679"
 ---
-# sans-io 対応ファイルの拡大（第 2 段階）レビュー解説
+# common の Sans-I/O barrel 経由に切り替え、マーカー付きファイルを 48 から 109 に増やした
 
-## 1. 概要
+`// werift:sans-io` マーカー（I/O を持たず、固定版 scriptc の `--lib` でビルドできることの印）を付けたファイルが、48 から 109 に増えました（+61）。多くのファイルが Sans-I/O にできなかったのは、ファイル自体ではなく **import 先の werift-common の全体 barrel** が `event` / `log` / `network` / `transport` を連れてきていたためです。Sans-I/O の symbol だけを re-export する barrel を新しく作り、import 先をそちらに切り替えました。
 
-`// werift:sans-io` マーカー付きファイルを 48 から 109 に増やしました（+61）。手段は、common に Sans-I/O barrel を追加して import 経路を切り離す再統合と、ファイル内の局所修正、ファイル分割の 3 つです。
+利用者に見える変更は 3 点で、`changelog.md` の Unreleased の Breaking changes に書いています（[changelog.md:9](review-file:changelog.md:9)）。
 
-公開 API の構造は変えていません。ただし 3 点の挙動・型の変更があり、`changelog.md` の Unreleased に書いています（[changelog.md:5](review-diff:changelog.md:5)）。
+- `FifoQueue` のコンストラクタは配列（`readonly T[]`）だけを受け取る。以前は `Iterable<T>`
+- `props` を受け取るコンストラクタ（RTCP の 12 クラス、`RTCRtp*Parameters` 系 7 クラス）は、宣言済みのフィールドだけをコピーする
+- `paddingByte` / `paddingBits` は、指定した桁数を超える値を受けても例外を投げずにそのまま返す
 
-- `FifoQueue` のコンストラクタ引数が `Iterable<T>` から `readonly T[]` になった
-- `props` を受けるコンストラクタが、宣言済みフィールドだけをコピーするようになった
-- `paddingByte` / `paddingBits` が桁あふれで例外を投げなくなった
+## 1. import の閉包が閉じて、マーカーを付けられるようになった
 
-最終承認時（reviewIteration 1）の HEAD は `714056e11` です。前回の解説（`6509cdc54`）以降に増えたのは、develop の merge（`76b9d23e0`）、静的検査 `tools/sans-io/check.mjs` の取りこぼし修正（[tools/sans-io/check.mjs](review-diff:tools/sans-io/check.mjs)。shorthand プロパティ・export specifier・計算キーの分割代入の検出、`.mts` / `.cts` / `.tsx` の走査、BOM 付きや `// werift:sans-iox` のような紛らわしいマーカー行の扱い）と、そのテスト（[tools/sans-io/check.property.test.mjs](review-file:tools/sans-io/check.property.test.mjs)）、CI 失敗への対応（`714056e11`。`e2e/vitest.*.config.mts` と `packages/ice-server/chrome-e2e/vitest.config.mts` の設定）です。merge で入った develop 側の変更（`scripts/ci.mjs`、DTLS alert 関連の `doc/`、`packages/common/src/event.ts` の追加 29 行など）はこのチケットの変更ではありません。`event.ts` は非 Sans-I/O のままで、[packages/common/src/index.ts:1](review-file:packages/common/src/index.ts:1) 側の re-export に含まれるため、Sans-I/O barrel には影響しません。
+`packages/rtp/src/rtcp/header.ts` を例に、import をたどった先がどう変わったかを示します。ファイルに書かれている `bufferReader` などの名前は同じで、変えたのは import 文の specifier だけです。
 
-## 2. 変更の全体像
-
-<div style="font-family:sans-serif;font-size:13px;display:flex;gap:16px;flex-wrap:wrap">
-<div style="flex:1;min-width:300px;border:1px solid #c44;border-radius:6px;padding:10px">
-<b style="color:#c44">Before</b><br>
-dtls / rtp / webrtc のファイル<br>
-→ <code>common/src/index.ts</code>（全 barrel）<br>
-→ <code style="color:#c44">event / log / network / transport</code> を巻き込む<br>
-→ <code>sans-io:check</code> 違反、マーカーを付けられない
+<div style="font-family:var(--review-font);font-size:12px;color:var(--review-fg)">
+<div style="display:flex;gap:12px;flex-wrap:wrap">
+<div style="flex:1;min-width:300px;border:1px solid var(--review-border);border-top:4px solid var(--review-danger);border-radius:6px;padding:6px">
+<div style="font-weight:bold;color:var(--review-danger)">Before: 全体 barrel 経由</div>
+<svg viewBox="0 0 320 250" width="100%" role="img" aria-label="before import closure">
+<defs><marker id="sio597a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--review-muted)"/></marker></defs>
+<g fill="none" stroke="var(--review-border)">
+<rect x="80" y="6" width="160" height="30" rx="5"/>
+<rect x="80" y="62" width="160" height="30" rx="5"/>
+<rect x="80" y="118" width="160" height="30" rx="5"/>
+<rect x="6" y="186" width="140" height="56" rx="5"/>
+<rect x="174" y="186" width="140" height="56" rx="5" stroke="var(--review-danger)" stroke-width="2"/>
+</g>
+<g stroke="var(--review-muted)" marker-end="url(#sio597a)">
+<line x1="160" y1="36" x2="160" y2="60"/><line x1="160" y1="92" x2="160" y2="116"/>
+<line x1="130" y1="148" x2="76" y2="184"/><line x1="190" y1="148" x2="244" y2="184" stroke="var(--review-danger)"/>
+</g>
+<g font-size="11" text-anchor="middle" fill="var(--review-fg)">
+<text x="160" y="25">rtp/src/rtcp/header.ts</text>
+<text x="160" y="81">rtp/src/imports/common.ts</text>
+<text x="160" y="137">common/src/index.ts</text>
+<text x="76" y="206">binary / crc / number</text><text x="76" y="222">queue / type</text>
+<text x="244" y="206" fill="var(--review-danger)">event / log</text><text x="244" y="222" fill="var(--review-danger)">network / transport</text>
+</g>
+<text x="244" y="238" font-size="10" text-anchor="middle" fill="var(--review-danger)">I/O・Event・logging</text>
+</svg>
+<div style="color:var(--review-danger)">sans-io:check 違反。マーカーを付けられない</div>
 </div>
-<div style="flex:1;min-width:300px;border:1px solid #2a7;border-radius:6px;padding:10px">
-<b style="color:#2a7">After</b><br>
-dtls / rtp / webrtc のファイル<br>
-→ <code style="color:#2a7">imports/commonSansIo.ts</code> / <code style="color:#2a7">common/src/sansio.ts</code><br>
-→ <code>binary / binaryData / crc / number / queue / type</code> だけ（すべてマーカー付き）<br>
-→ 閉包が閉じ、マーカーを付けられる
+<div style="flex:1;min-width:300px;border:1px solid var(--review-border);border-top:4px solid var(--review-success);border-radius:6px;padding:6px">
+<div style="font-weight:bold;color:var(--review-success)">After: Sans-I/O barrel 経由</div>
+<svg viewBox="0 0 320 250" width="100%" role="img" aria-label="after import closure">
+<defs><marker id="sio597b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--review-muted)"/></marker></defs>
+<g fill="none" stroke="var(--review-border)">
+<rect x="80" y="6" width="160" height="30" rx="5"/>
+<rect x="80" y="62" width="160" height="30" rx="5" stroke="var(--review-success)" stroke-width="2"/>
+<rect x="80" y="118" width="160" height="30" rx="5" stroke="var(--review-success)" stroke-width="2"/>
+<rect x="6" y="186" width="140" height="56" rx="5" stroke="var(--review-success)" stroke-width="2"/>
+<rect x="174" y="186" width="140" height="56" rx="5" stroke-dasharray="4 3"/>
+</g>
+<g stroke="var(--review-muted)" marker-end="url(#sio597b)">
+<line x1="160" y1="36" x2="160" y2="60"/><line x1="160" y1="92" x2="160" y2="116"/>
+<line x1="130" y1="148" x2="76" y2="184"/>
+</g>
+<g font-size="11" text-anchor="middle" fill="var(--review-fg)">
+<text x="160" y="25">rtp/src/rtcp/header.ts</text>
+<text x="160" y="81" fill="var(--review-success)">rtp/src/imports/commonSansIo.ts</text>
+<text x="160" y="137" fill="var(--review-success)">common/src/sansio.ts（新設）</text>
+<text x="76" y="206">binary / crc / number</text><text x="76" y="222">queue / type（全てマーカー付き）</text>
+<text x="244" y="206" fill="var(--review-muted)">event / log</text><text x="244" y="222" fill="var(--review-muted)">network / transport</text>
+</g>
+<text x="244" y="238" font-size="10" text-anchor="middle" fill="var(--review-muted)">到達しない</text>
+</svg>
+<div style="color:var(--review-success)">閉包がマーカー付きファイルだけで閉じる</div>
 </div>
 </div>
+<div style="margin-top:6px;color:var(--review-muted)">凡例: 赤 = Sans-I/O を壊す到達先、緑 = 今回追加・変更した経路、点線 = 到達しなくなったモジュール。分かれ目は 2 段目の barrel の選び方です。</div>
+</div>
 
-図の要点: 構成員 6 モジュールのうち `crc` / `binary` / `queue` は scriptc `--lib` で落ちていたため、barrel を足す前に直しています（直さないと barrel を使う全ファイルが落ちます）。
+要点:
 
-## 3. 主要変更
+- Sans-I/O barrel は [packages/common/src/sansio.ts:7](review-file:packages/common/src/sansio.ts:7) で、マーカー付きの 6 モジュールだけを re-export します。全体 barrel の [packages/common/src/index.ts:5](review-diff:packages/common/src/index.ts:5) は `export * from "./sansio"` に非 Sans-I/O の 5 モジュールを加える形になり、実行時の export は変更前後とも 44 個で一致します。
+- 各パッケージの入口は `imports/commonSansIo.ts` です（例: [packages/ice/src/imports/commonSansIo.ts:4](review-file:packages/ice/src/imports/commonSansIo.ts:4)）。import 先を書き換えたのは、Sans-I/O の symbol だけを named import している 55 文です（develop 取り込み後の 4 文を含む）。例: [packages/rtp/src/rtcp/header.ts:3](review-diff:packages/rtp/src/rtcp/header.ts:3)。
+- barrel を作る前に、構成員のうち scriptc `--lib` で落ちていた 3 つを直しました。1 つでも落ちる構成員があると、barrel を使うファイルがすべて落ちるためです。
+  - `crc`: テーブルを `new Array(256)` から `Int32Array` に変更（[packages/common/src/crc.ts:14](review-diff:packages/common/src/crc.ts:14)）
+  - `binary`: `[...Array(n)].map` を `padStart` に変更（[packages/common/src/binary.ts:100](review-diff:packages/common/src/binary.ts:100)）。範囲内の値の結果は旧実装と一致します。桁あふれのときに `RangeError` を投げなくなった点が、上の 3 点目の変更です。
+  - `queue`: generator をやめ、`next()` を持つ普通の iterator object にしました。汎用の iterable はどの書き方でも走査できなかったため、コンストラクタは配列だけを受け取ります（2 章）。
 
-### 3.1 common の構成員の修正と Sans-I/O barrel（R + E2）
+## 2. `FifoQueue` の iterator は、最初の `next()` で走査位置を決める
 
-- [packages/common/src/sansio.ts:1](review-file:packages/common/src/sansio.ts:1) を新設しました。マーカー付きの 6 モジュールだけを re-export します。
-- [packages/common/src/index.ts:1](review-diff:packages/common/src/index.ts:1) は `export * from "./sansio"` と、非 Sans-I/O の 5 モジュール（`event` / `log` / `network` / `promise` / `transport`）の re-export になりました。実行時 export の一覧は変更前後で一致するはずです（チケット記載の実測は 44 個）。
-- [packages/common/src/crc.ts:14](review-diff:packages/common/src/crc.ts:14) は `new Array(256)` を `new Int32Array(256)` にしました。
-- [packages/common/src/binary.ts:117](review-diff:packages/common/src/binary.ts:117) は `[...Array(n)].map` を `padStart` にしました。
-- [packages/common/src/queue.ts:23](review-diff:packages/common/src/queue.ts:23) は 2 点を変えています。コンストラクタ引数を `readonly T[]` にしたこと、generator をやめて `next()` を持つ iterator object を返すようにしたことです。generator と同じく、最初の `next()` で位置を取り、尽きた後は done のままです。
+generator をやめたとき、最初のレビューで指摘された違いがありました。iterator を取得してから最初の `next()` を呼ぶまでの間にキューを変えると、結果が generator と変わっていたのです。
 
-### 3.2 specifier の書き換え（R）
+| 手順（`q = new FifoQueue([1, 2])`） | 変更前（generator） | 指摘時の実装 | 現在 |
+| --- | --- | --- | --- |
+| `i = q[Symbol.iterator]()` | 位置は未確定 | **この時点で位置を記録** | 位置は未確定 |
+| `q.unshift(0)` | — | — | — |
+| `i.next()` | `0` | **`1`（`0` を飛ばす）** | `0` |
 
-`packages/{dtls,rtp,sctp,webrtc}/src/imports/commonSansIo.ts` を追加しました（例: [packages/dtls/src/imports/commonSansIo.ts:1](review-file:packages/dtls/src/imports/commonSansIo.ts:1)）。Sans-I/O の symbol だけを named import している文の specifier を、全体で 51 文書き換えています（例: [packages/rtp/src/rtcp/header.ts:3](review-diff:packages/rtp/src/rtcp/header.ts:3)）。named import の中身は変えていません。
+現在は、最初の `next()` で位置を決めます（[packages/common/src/queue.ts:120](review-file:packages/common/src/queue.ts:120) の `started`）。走査中の `shift()` に追従することと、尽きた後は done のままであることは generator と同じです。回帰テストは [packages/common/tests/queue.test.ts:101](review-file:packages/common/tests/queue.test.ts:101) です。
 
-### 3.3 `Object.assign(this, props)` の明示代入（E2）
+generator ではないので、`q[Symbol.iterator]()` が返す値はそれ自体を `for...of` に渡せません。`for...of` やスプレッドで `q` を直接走査する使い方は変わりません。この違いは changelog に書いています。
 
-scriptc は `Object.assign` を lower できません（SC2020）。そこで、宣言済みフィールドごとに `if ("f" in props) this.f = props.f!;` へ書き換えました。`in` を使うので、明示的な `undefined` は従来どおり上書きされます。
+## 3. `Object.assign(this, props)` を、宣言済みフィールドへの代入に書き換えた
 
-- 代表例: [packages/rtp/src/rtcp/header.ts:28](review-diff:packages/rtp/src/rtcp/header.ts:28)
-- 対象: RTCP 12 クラス、`werift` の `RTCRtp*Parameters` 系 7 クラス（[packages/webrtc/src/media/parameters.ts](review-diff:packages/webrtc/src/media/parameters.ts)）、DTLS 拡張 4 クラス
+scriptc は `Object.assign` を lower できません（SC2020）。そこで 23 クラス（RTCP 12、`RTCRtp*Parameters` 系 7、DTLS 拡張 4）のコンストラクタを、フィールドごとの `if ("f" in props) this.f = props.f!;` に書き換えました。代表例は [packages/rtp/src/rtcp/header.ts:31](review-diff:packages/rtp/src/rtcp/header.ts:31) です。
 
-### 3.4 ファイル分割（R）
-
-| 元ファイル | 分けたもの | 理由 |
+| `props` の例（`RTCRtpCodecParameters`） | `Object.assign` | 現在 |
 | --- | --- | --- |
-| [packages/dtls/src/helper.ts](review-diff:packages/dtls/src/helper.ts) | [packages/dtls/src/objectSummary.ts:1](review-file:packages/dtls/src/objectSummary.ts:1)（`getObjectSummary`。マーカーなし） | `Object.entries` が `--lib` で落ちる。`FragmentedHandshake.summary` は [packages/dtls/src/record/message/fragment.ts](review-diff:packages/dtls/src/record/message/fragment.ts) で明示的なフィールドにした |
-| [packages/webrtc/src/errors.ts](review-diff:packages/webrtc/src/errors.ts) | [packages/webrtc/src/overconstrainedError.ts:1](review-file:packages/webrtc/src/overconstrainedError.ts:1) | `extends DOMException` が `--lib` で落ちる |
-| [packages/ice/src/turn/credential.ts](review-diff:packages/ice/src/turn/credential.ts) | [packages/ice/src/turn/credentialMessage.ts](review-file:packages/ice/src/turn/credentialMessage.ts)（`Message` から値とワイヤ上の個数を取り出す薄い wrapper。マーカーなし） | `Message` が `--lib` で落ちる。判定（develop の RFC 8489 PASSWORD-ALGORITHMS 交渉を含む）は、属性値と個数（`CredentialChallenge`）を受け取る純粋関数 `credentialRetryDecisionOfChallenge` にした |
-| [packages/ice-server/src/turn/auth.ts](review-diff:packages/ice-server/src/turn/auth.ts) | [packages/ice-server/src/turn/passwordAlgorithm.ts](review-file:packages/ice-server/src/turn/passwordAlgorithm.ts)（PASSWORD-ALGORITHM(S) / nonce cookie の codec。マーカー付き、`auth.ts` が re-export） | `auth.ts` は鍵導出に `node:crypto` の hash を使うため、`credential.ts` から import できない |
+| `{ payloadType: 96 }`（`clockRate` を省略） | 既定値のまま | 既定値のまま（同じ） |
+| `{ clockRate: undefined }` | `undefined` で上書き | `undefined` で上書き（同じ。`in` で判定するため） |
+| `{ sdpFmtpLine: "..." }`（宣言されていない） | インスタンスにコピーされる | **コピーされない** |
 
-### 3.5 その他の局所修正（E2）
+3 行目が利用者に見える変化です。`!== undefined` で判定すると 2 行目の互換が崩れるので、`in` を使いました。テストは [packages/webrtc/tests/media/parameters.test.ts](review-file:packages/webrtc/tests/media/parameters.test.ts) と [packages/rtp/tests/rtcp/constructor.test.ts](review-file:packages/rtp/tests/rtcp/constructor.test.ts) です。
 
-- [packages/dtls/src/cipher/suites/null.ts](review-diff:packages/dtls/src/cipher/suites/null.ts): override のシグネチャを基底に揃えた
+## 4. TURN の credential 判定を、`Message` を読む部分と純粋関数に分けた
+
+`ice/src/turn/credential.ts` は `Message`（scriptc `--lib` で落ちる）を読んでいました。さらに develop で RFC 8489 の PASSWORD-ALGORITHMS 交渉が入り、鍵導出に `node:crypto` の hash を使う `ice-server/src/turn/auth.ts` も import していました。過去のコンフリクト解決で develop 版がそのまま採られ、分割が失われていたので、develop の交渉ロジックに合わせて分け直しています。
+
+<div style="font-family:var(--review-font);font-size:12px;color:var(--review-fg)">
+<div style="display:flex;gap:12px;flex-wrap:wrap">
+<div style="flex:1;min-width:300px;border:1px solid var(--review-border);border-top:4px solid var(--review-danger);border-radius:6px;padding:6px">
+<div style="font-weight:bold;color:var(--review-danger)">Before（develop）</div>
+<svg viewBox="0 0 320 200" width="100%" role="img" aria-label="before credential split">
+<defs><marker id="cr597a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--review-muted)"/></marker></defs>
+<g fill="none" stroke="var(--review-border)">
+<rect x="90" y="6" width="140" height="28" rx="5"/>
+<rect x="60" y="62" width="200" height="40" rx="5" stroke="var(--review-danger)" stroke-width="2"/>
+<rect x="6" y="140" width="140" height="40" rx="5" stroke="var(--review-danger)"/>
+<rect x="174" y="140" width="140" height="40" rx="5" stroke="var(--review-danger)"/>
+</g>
+<g stroke="var(--review-muted)" marker-end="url(#cr597a)"><line x1="160" y1="34" x2="160" y2="60"/><line x1="120" y1="102" x2="76" y2="138"/><line x1="200" y1="102" x2="244" y2="138"/></g>
+<g font-size="11" text-anchor="middle" fill="var(--review-fg)">
+<text x="160" y="24">turn/protocol.ts</text>
+<text x="160" y="80">turn/credential.ts</text><text x="160" y="95" fill="var(--review-danger)">Message を読み、判定もする</text>
+<text x="76" y="158">stun/message.ts</text><text x="76" y="173" fill="var(--review-danger)">Message（--lib 不可）</text>
+<text x="244" y="158">ice-server turn/auth.ts</text><text x="244" y="173" fill="var(--review-danger)">node:crypto の hash</text>
+</g></svg>
+<div style="color:var(--review-danger)">credential.ts にマーカーを付けられない</div>
+</div>
+<div style="flex:1;min-width:300px;border:1px solid var(--review-border);border-top:4px solid var(--review-success);border-radius:6px;padding:6px">
+<div style="font-weight:bold;color:var(--review-success)">After</div>
+<svg viewBox="0 0 320 200" width="100%" role="img" aria-label="after credential split">
+<defs><marker id="cr597b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="var(--review-muted)"/></marker></defs>
+<g fill="none" stroke="var(--review-border)">
+<rect x="90" y="6" width="140" height="28" rx="5"/>
+<rect x="60" y="62" width="200" height="40" rx="5" stroke="var(--review-accent)" stroke-width="2"/>
+<rect x="6" y="140" width="140" height="40" rx="5" stroke="var(--review-success)" stroke-width="2"/>
+<rect x="174" y="140" width="140" height="40" rx="5" stroke="var(--review-success)" stroke-width="2"/>
+</g>
+<g stroke="var(--review-muted)" marker-end="url(#cr597b)"><line x1="160" y1="34" x2="160" y2="60"/><line x1="120" y1="102" x2="76" y2="138"/><line x1="146" y1="160" x2="172" y2="160"/></g>
+<g font-size="11" text-anchor="middle" fill="var(--review-fg)">
+<text x="160" y="24">turn/protocol.ts</text>
+<text x="160" y="80" fill="var(--review-accent)">turn/credentialMessage.ts（新設）</text><text x="160" y="95">Message から値とワイヤ上の個数を取る</text>
+<text x="76" y="158" fill="var(--review-success)">turn/credential.ts ✓</text><text x="76" y="173">純粋関数で判定</text>
+<text x="244" y="158" fill="var(--review-success)">turn/passwordAlgorithm.ts ✓</text><text x="244" y="173">hash を使わない codec</text>
+</g></svg>
+<div style="color:var(--review-success)">✓ = マーカー付き。auth.ts は codec を re-export</div>
+</div>
+</div>
+<div style="margin-top:6px;color:var(--review-muted)">凡例: 赤 = --lib で落ちる依存、青 = マーカーなしの薄い wrapper、緑 = マーカー付き。分かれ目は、判定が Message ではなく抽出済みの値（CredentialChallenge）を受け取るかどうかです。</div>
+</div>
+
+要点:
+
+- 判定は [packages/ice/src/turn/credential.ts:160](review-file:packages/ice/src/turn/credential.ts:160) の `credentialRetryDecisionOfChallenge` です。NONCE と PASSWORD-ALGORITHMS のワイヤ上の個数も引数の `CredentialChallenge` に入れ、develop の「重複していたらリトライしない」判定をそのまま残しました（同じ関数の `duplicate NONCE` の分岐）。
+- `Message` から値を取り出すのは [packages/ice/src/turn/credentialMessage.ts:24](review-file:packages/ice/src/turn/credentialMessage.ts:24) の `credentialChallengeOf` で、このファイルにはマーカーを付けていません。
+- hash を使わない PASSWORD-ALGORITHM(S) と nonce cookie の codec は [packages/ice-server/src/turn/passwordAlgorithm.ts:8](review-file:packages/ice-server/src/turn/passwordAlgorithm.ts:8) に分けました。公開 API を変えないよう、[packages/ice-server/src/turn/auth.ts:5](review-file:packages/ice-server/src/turn/auth.ts:5) で re-export しています。
+- 401 / 438 で何を返すかは変えていません。純粋関数の 401 / 438 / 重複の分岐と、`Message` を読む部分の両方にテストがあります（[packages/ice/tests/turn/credential.test.ts](review-file:packages/ice/tests/turn/credential.test.ts)）。
+
+## 5. 同じ方法で分けたもの、局所修正だけで済んだもの
+
+ファイル分割（`--lib` で落ちる部分だけをマーカーなしのファイルに移す）:
+
+- `getObjectSummary`（`Object.entries` が落ちる）は [packages/dtls/src/objectSummary.ts](review-file:packages/dtls/src/objectSummary.ts) へ移しました。`FragmentedHandshake.summary` は明示的なフィールドで組み立てます（[packages/dtls/src/record/message/fragment.ts](review-diff:packages/dtls/src/record/message/fragment.ts)）。
+- `OverconstrainedError`（`extends DOMException` が落ちる）は [packages/webrtc/src/overconstrainedError.ts](review-file:packages/webrtc/src/overconstrainedError.ts) へ移しました。polyfill から同じクラスが見えることをテストしています。
+
+局所修正（型やシグネチャの修正で済んだもの）:
+
+- [packages/dtls/src/cipher/suites/null.ts](review-diff:packages/dtls/src/cipher/suites/null.ts): override のシグネチャを基底クラスに合わせた
 - [packages/dtls/src/handshake/message/server/helloDone.ts](review-diff:packages/dtls/src/handshake/message/server/helloDone.ts): `spec` に型を付け、`deSerialize` を修正した
-- [packages/rtp/src/extra/processor/dtx.ts](review-diff:packages/rtp/src/extra/processor/dtx.ts): `internalStats` に型を付けた
-- [packages/webrtc/src/negotiation/internalState.ts](review-diff:packages/webrtc/src/negotiation/internalState.ts): `WeakMap` のキーを `object` にした
-- [packages/webrtc/src/negotiation/iceRestartRequest.ts](review-diff:packages/webrtc/src/negotiation/iceRestartRequest.ts): 引数を構造的な interface にした
+- [packages/rtp/src/extra/processor/dtx.ts](review-diff:packages/rtp/src/extra/processor/dtx.ts)、[packages/webrtc/src/negotiation/internalState.ts](review-diff:packages/webrtc/src/negotiation/internalState.ts)、[packages/webrtc/src/negotiation/iceRestartRequest.ts](review-diff:packages/webrtc/src/negotiation/iceRestartRequest.ts): 型を具体化した
 
-### 3.6 facade とドキュメント
+マーカーを付けたファイルは、すべてパッケージの facade から呼び出しています（例: [tools/sans-io/scriptc/dtls.entry.mts](review-diff:tools/sans-io/scriptc/dtls.entry.mts)）。facade は、scriptc が `--lib` で実際にビルドする入口です。パッケージごとの内訳と、まだ残っているファイルの計画は [docs/design/sans-io-followup-plan.md:117](review-file:docs/design/sans-io-followup-plan.md:117) の 2.2 章にあります。
 
-- facade: `tools/sans-io/scriptc/<pkg>.entry.mts` / `.exports.json` にマーカー付きファイルの呼び出しを足しました（例: [tools/sans-io/scriptc/dtls.entry.mts](review-diff:tools/sans-io/scriptc/dtls.entry.mts)）。
-- 後続プラン: [docs/design/sans-io-followup-plan.md](review-diff:docs/design/sans-io-followup-plan.md) に 2.2 章（第 2 段階の結果）を足しました。
-- 生成 doc: `FifoQueue`、`paddingByte` / `paddingBits` の doc を再生成しています（`doc/` と `packages/rtp/doc/`）。
+## 6. 過去のマージで直したこと
 
-## 4. 判断理由
+develop の取り込み（`0017c7a7e`、`76b9d23e0`）を見直して、次の点を直しました。
 
-| 判断 | 採用 | 採らなかった案 |
+- 4 章の TURN の分割が、コンフリクト解決で失われていた。分け直した
+- このチケットの Breaking changes 3 項目が、リリース済みの `## v0.28.0` の節に入っていた。`## Unreleased` に戻し、リリース済みの節は develop と同じにした（[changelog.md:5](review-file:changelog.md:5)）
+- develop で入った方針（AGENTS.md の Do 14。Sans-I/O の symbol だけを使うファイルは Sans-I/O barrel から import する）に、develop 側で追加された 3 ファイルと、以前から漏れていた `webrtc/src/nonstandard/dummyMedia.ts` が従っていなかった。import 先を替え、ice にも `imports/commonSansIo.ts` を足した
+- develop で追加された `common/src/bits.ts` と `dtls/src/version.ts` にマーカーを付けた。develop が削除した `polyfill/rtcSessionDescription.ts` は facade からも外した
+
+## 7. 検証結果
+
+HEAD `e73ff1bbe` で、この文書の作成時に実行したもの:
+
+| 条件 | 期待 | 結果 |
 | --- | --- | --- |
-| barrel の構成 | common の Sans-I/O barrel と `imports/commonSansIo.ts` の 2 本立てにし、既存の全 barrel は温存した | 全 barrel を分割する案。公開 API の import 経路が変わるため避けた |
-| `FifoQueue` のコンストラクタ | `readonly T[]` に狭めた | `Iterable<T>` のまま。`Array.isArray` で分岐しても `--lib` で SC4005 になった（プランに実測を記載） |
-| `Object.assign` | `in` による明示代入 | `!== undefined` による代入。明示 `undefined` の互換が崩れる |
-| `OverconstrainedError` など | 落ちる部分だけを別ファイルへ | ファイル全体を対象外にする案。残りが sans-io になれる |
-| 対象外にしたもの | `rtp/rtp/rtp.ts` と依存する codec 群、`sctp/chunk.ts` など | 公開 class の中心に及ぶ書き換えが必要なため、後続 C へ回した |
+| `npm run sans-io:check` | マーカー付きの全ファイルで違反 0 | 109 ファイル OK |
+| `npm run test:sans-io` | 静的検査のテストがすべて成功 | 65 件成功、失敗 0 |
+| `packages/*/src` で 1 行目がマーカーのファイル数 | 109 | 109（grep） |
 
-## 5. レビュアーが確認すべき点・リスク
+6 章の修正の時点（develop の取り込み `76b9d23e0` と CI 対応 `714056e11` より前）に実行したもの:
 
-1. **公開型・挙動の変更 3 点**（上記の概要）。`changelog.md` の記述と実装が一致しているか見てください。`FifoQueue` は `werift-rtp` / `werift-sctp` の公開型に当たります。`[...iterable]` を渡せば移行できます。
-2. **`props` コピーの互換**。宣言されていないプロパティはコピーされなくなります（例: ブラウザの codec が持つ `sdpFmtpLine`）。`webrtc` の `RTCRtpCodecParameters` はユーザーが直接構築する公開クラスなので、特に確認してください。テストは [packages/webrtc/tests/media/parameters.test.ts](review-file:packages/webrtc/tests/media/parameters.test.ts) と [packages/rtp/tests/rtcp/constructor.test.ts](review-file:packages/rtp/tests/rtcp/constructor.test.ts) にあります。
-3. **`paddingByte` / `paddingBits`**。桁あふれで `RangeError` を期待する呼び出し元がないこと。テストは [packages/common/tests/binary.test.ts](review-file:packages/common/tests/binary.test.ts) です。
-4. **`FifoQueue` の iterator**。generator でなくなったため、`queue[Symbol.iterator]()` の戻り値はそれ自体が iterable ではありません。走査中の `shift()` の挙動は [packages/common/tests/queue.test.ts](review-file:packages/common/tests/queue.test.ts) で固定しています。
-5. **マーカーの維持**。`npm run format` 後も、マーカーが 1 行目に残ることを確認してください。
+| 条件 | 期待 | 結果 |
+| --- | --- | --- |
+| `npm run sans-io:scriptc`（Node 24、scriptc 0.4.11） | coverage の blocker 0、7 パッケージの `.lib.a` を生成 | 109 ファイルで blocker 0、7 パッケージとも生成 |
+| `npm run type` | エラーなし | 成功 |
+| `npm run test:small` | 全ワークスペース成功 | ice の `test_connect_with_stun_server` だけ失敗。公開 STUN サーバーから srflx 候補を取れなかったためで、単独で 3 回再実行するとすべて成功。そのほかは成功 |
+| `npm run doc` | 生成ドキュメントに差分なし | 差分なし |
+| `packages/ice` の `test:pion-turn` / `test:coturn`（Docker） | 実 TURN サーバーで relay 候補を取得できる | どちらも成功 |
 
-## 6. 検証結果
+その前の確認レビュー（`FifoQueue` の修正後）では、レビュー側で `test:small`、`e2e`（23 ファイル 67 テスト）、`wpt`（REGRESSION 0）、`format`、`doc` が成功しています。
 
-上段は `docs/design/sans-io-followup-plan.md` の 2.2 章に実装担当が記録した結果です。この解説の作成中に私が再実行していません。
+### 未確認とリスク
 
-| 検査 | 記録された結果 |
-| --- | --- |
-| `npm run sans-io:scriptc` | coverage の blocker 0、7 パッケージの `.lib.a` を生成 |
-| `npm run type` / `npm run test:small` | 成功 |
-| `npm run ci` | exit 0（1007 秒）。ice-server Chrome E2E 4 テスト、e2e Chrome 88 テスト、DTLS 43 テストが成功 |
-| `npm run wpt` | 成功（REGRESSION 0）。`overconstrainederror.html` は allowlist 外のため、`polyfillSelectSettings.test.ts` と `polyfillOverconstrainedError.test.ts` で代替確認 |
-
-HEAD `714056e11` で、私が実行して確認した結果です。
-
-| 検査 | 結果 |
-| --- | --- |
-| `npm run sans-io:check` | マーカー付き 109 ファイルが OK（違反 0） |
-| `npm run test:sans-io` | 65 テスト成功、失敗 0 |
-| `packages/*/src` の行頭マーカー数 | 109 件（grep） |
-
-上の 2 表のうち、私が実行していないコマンド（scriptc、type、test:small、ci、wpt）は、`714056e11` の CI 対応（e2e の vitest 設定）の後に再実行された結果かどうかを確認していません。前者の記録は、設定変更前の実行を含む可能性があります。
+- **HEAD での scriptc・`test:small`・`e2e`・`wpt` は未実行です。** 6 章の修正の後に、develop の取り込み（`76b9d23e0`、主に `scripts/ci*.mjs` と vitest の設定）と CI 対応（`714056e11`、e2e と ice-server chrome-e2e の vitest 設定 4 ファイル）が入りました。どちらも `packages/*/src` のマーカー付きファイルには触れていません。確認するには、キュー経由で `npm run sans-io:scriptc` と `npm run ci` を実行します。
+- WPT の `overconstrainederror.html` は allowlist に入っていないので、`npm run wpt` では実行されません。同じ構築を再現する単体テストと polyfill のテストで代わりに確認しています。
+- facade の型チェック（`npx tsc -p tools/sans-io/scriptc`）では、default import の扱いで型エラーが出ます（以前からの rtp の 2 件と、dtls の `NullCipher` の 1 件）。scriptc のビルドは通っており、この型チェックは CI では動いていません。
+- `docs/design/sans-io-followup-plan.md` の WPT の件数（PASS / FAIL / TIMEOUT）は、私が実行したときの値です。レビュー時の実行とは件数が少し違いますが、どちらも REGRESSION 0 です。
