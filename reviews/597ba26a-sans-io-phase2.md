@@ -10,7 +10,7 @@ ide:
 
 ## 1. 概要
 
-`// werift:sans-io` マーカー付きファイルを 48 から 106 に増やしました（+58）。手段は、common に Sans-I/O barrel を追加して import 経路を切り離す再統合と、ファイル内の局所修正、ファイル分割の 3 つです。
+`// werift:sans-io` マーカー付きファイルを 48 から 109 に増やしました（+61）。手段は、common に Sans-I/O barrel を追加して import 経路を切り離す再統合と、ファイル内の局所修正、ファイル分割の 3 つです。
 
 公開 API の構造は変えていません。ただし 3 点の挙動・型の変更があり、`changelog.md` の Unreleased に書いています（[changelog.md:5](review-diff:changelog.md:5)）。
 
@@ -68,7 +68,8 @@ scriptc は `Object.assign` を lower できません（SC2020）。そこで、
 | --- | --- | --- |
 | [packages/dtls/src/helper.ts](review-diff:packages/dtls/src/helper.ts) | [packages/dtls/src/objectSummary.ts:1](review-file:packages/dtls/src/objectSummary.ts:1)（`getObjectSummary`。マーカーなし） | `Object.entries` が `--lib` で落ちる。`FragmentedHandshake.summary` は [packages/dtls/src/record/message/fragment.ts](review-diff:packages/dtls/src/record/message/fragment.ts) で明示的なフィールドにした |
 | [packages/webrtc/src/errors.ts](review-diff:packages/webrtc/src/errors.ts) | [packages/webrtc/src/overconstrainedError.ts:1](review-file:packages/webrtc/src/overconstrainedError.ts:1) | `extends DOMException` が `--lib` で落ちる |
-| [packages/ice/src/turn/credential.ts](review-diff:packages/ice/src/turn/credential.ts) | [packages/ice/src/turn/credentialMessage.ts](review-file:packages/ice/src/turn/credentialMessage.ts)（`Message` から値を取り出す薄い wrapper） | `credentialRetryOfChallenge` を、属性値（`CredentialChallenge`）を受け取る純粋関数にした |
+| [packages/ice/src/turn/credential.ts](review-diff:packages/ice/src/turn/credential.ts) | [packages/ice/src/turn/credentialMessage.ts](review-file:packages/ice/src/turn/credentialMessage.ts)（`Message` から値とワイヤ上の個数を取り出す薄い wrapper。マーカーなし） | `Message` が `--lib` で落ちる。判定（develop の RFC 8489 PASSWORD-ALGORITHMS 交渉を含む）は、属性値と個数（`CredentialChallenge`）を受け取る純粋関数 `credentialRetryDecisionOfChallenge` にした |
+| [packages/ice-server/src/turn/auth.ts](review-diff:packages/ice-server/src/turn/auth.ts) | [packages/ice-server/src/turn/passwordAlgorithm.ts](review-file:packages/ice-server/src/turn/passwordAlgorithm.ts)（PASSWORD-ALGORITHM(S) / nonce cookie の codec。マーカー付き、`auth.ts` が re-export） | `auth.ts` は鍵導出に `node:crypto` の hash を使うため、`credential.ts` から import できない |
 
 ### 3.5 その他の局所修正（E2）
 
