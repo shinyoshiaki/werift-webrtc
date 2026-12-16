@@ -2,6 +2,10 @@
  * The deep property searches of `packages/rtp` (`npm run pbt:deep`, run by
  * `packages/pbt`'s `runDeepSearch`; options in its `deep.ts`).
  *
+ *   jitterBuffer        tests/pbt/jitterBuffer/jitterBufferProperty.test.ts
+ *   headerExtensionForm tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts
+ *                       (send header extension form, serialize / deSerialize round trip)
+ *
  *   npm run pbt:deep -- --seeds 2000
  */
 import type { DeepSearchConfig } from "../../../pbt/src";
@@ -11,6 +15,10 @@ const config: DeepSearchConfig = {
     jitterBuffer: {
       file: "tests/pbt/jitterBuffer/jitterBufferProperty.test.ts",
       prefix: "WERIFT_RTP_JITTER",
+    },
+    headerExtensionForm: {
+      file: "tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts",
+      prefix: "WERIFT_RTP_EXTENSION_FORM",
     },
   },
 };

@@ -2,7 +2,6 @@ import { findCodecByMimeType, type PeerConfig } from "./api/peerConfig";
 import { ReceiverDirection, SenderDirections } from "./const";
 import { createWebRtcDomException } from "./errors";
 import { debug, Event } from "./imports/common";
-import { HeaderExtensionLimits } from "./imports/rtp";
 import {
   MediaStream,
   type MediaStreamTrack,
@@ -10,7 +9,6 @@ import {
   type RTCRtpCodecParameters,
   RTCRtpCodingParameters,
   type RTCRtpEncodingParameters,
-  RTCRtpHeaderExtensionParameters,
   type RTCRtpParameters,
   type RTCRtpReceiveParameters,
   RTCRtpReceiver,
@@ -36,6 +34,11 @@ import type { MediaDirection } from "./media/rtpTransceiver";
 import { createBandwidthEstimator } from "./media/sender/createBandwidthEstimator";
 import type { RTCStats } from "./media/stats";
 import { captureTrackSourceCodecs, getTrackSourceCodecs } from "./media/track";
+import {
+  fitHeaderExtensionsToSession,
+  isRtpHeaderExtensionId,
+  type SessionHeaderExtensions,
+} from "./negotiation/headerExtensionIds";
 import type {
   TransceiverNegotiationState,
   TransceiversNegotiationState,
@@ -398,16 +401,9 @@ export class TransceiverManager {
 
   /**
    * Give a transceiver without header extensions (a new m-line) the
-   * configured ones, fitted to the IDs the session already uses (RFC 8285
-   * §6, RFC 8843 §9.1: in a BUNDLE group an ID names one URI, and the
-   * router's ID map is shared by every m-line), taken from the other
-   * transceivers and every m-line of the session's descriptions. For each extension, in this
-   * order: the ID another m-line of the same kind uses for the URI (as
-   * Chrome does); the configured ID unless another URI of the session holds
-   * it (so per-kind IDs stay); the ID an m-line of the other kind uses for
-   * the URI; the smallest ID free in the session. An extension with no free
-   * ID left is not offered on this m-line. With nothing to fit, the
-   * configured list is used as is.
+   * configured ones, fitted to the IDs of the other transceivers and of
+   * every m-line of the session's descriptions
+   * (`fitHeaderExtensionsToSession` has the rules).
    * @see tests/issue/googleMeetInterop.test.ts "setConfiguration で外した URI の ID は、新しく足した URI に振られない"
    * @see tests/issue/googleMeetInterop.test.ts "answer した後に足した m-line は、交渉済みの extension ID を使う"
    * @internal
@@ -415,72 +411,17 @@ export class TransceiverManager {
   assignConfiguredHeaderExtensions(
     transceiver: RTCRtpTransceiver,
     /** the m-lines of the session's descriptions (`SDPManager.sessionHeaderExtensions`) */
-    session: {
-      kind: string;
-      headerExtensions: RTCRtpHeaderExtensionParameters[];
-    }[],
+    session: readonly SessionHeaderExtensions[],
   ) {
     if (transceiver.headerExtensions.length > 0) return;
-    const configured = this.config.headerExtensions[transceiver.kind] ?? [];
-    // ID -> URI of the session: every other transceiver, then every m-line of
-    // the descriptions (the peer may still use an ID a transceiver dropped).
-    const taken = new Map<number, string>();
-    const sameKindIdOf = new Map<string, number>();
-    const otherKindIdOf = new Map<string, number>();
-    const others = [
-      ...this.transceivers.filter((other) => other !== transceiver),
-      ...session,
-    ];
-    for (const other of others) {
-      const idOf =
-        other.kind === transceiver.kind ? sameKindIdOf : otherKindIdOf;
-      for (const { id, uri } of other.headerExtensions) {
-        if (!taken.has(id)) taken.set(id, uri);
-        if (!idOf.has(uri)) idOf.set(uri, id);
-      }
-    }
-    const isFreeFor = (id: number | undefined, uri: string) => {
-      if (id === undefined) return false;
-      const owner = taken.get(id);
-      return owner === undefined || owner === uri;
-    };
-    const ids: (number | undefined)[] = configured.map(({ uri }) =>
-      sameKindIdOf.get(uri),
+    transceiver.headerExtensions = fitHeaderExtensionsToSession(
+      transceiver.kind,
+      this.config.headerExtensions[transceiver.kind] ?? [],
+      [
+        ...this.transceivers.filter((other) => other !== transceiver),
+        ...session,
+      ],
     );
-    const passes: ((
-      extension: RTCRtpHeaderExtensionParameters,
-    ) => number | undefined)[] = [
-      ({ id }) => id,
-      ({ uri }) => otherKindIdOf.get(uri),
-      ({ uri }) => {
-        let id = 1;
-        while (id <= HeaderExtensionLimits.twoByteMaxId && !isFreeFor(id, uri))
-          id++;
-        return id;
-      },
-    ];
-    ids.forEach((id, i) => {
-      if (id !== undefined) taken.set(id, configured[i].uri);
-    });
-    for (const candidateOf of passes) {
-      configured.forEach((extension, i) => {
-        if (ids[i] !== undefined) return;
-        const id = candidateOf(extension);
-        if (!isFreeFor(id, extension.uri)) return;
-        ids[i] = id;
-        taken.set(id!, extension.uri);
-      });
-    }
-    if (configured.every(({ id }, i) => ids[i] === id)) {
-      transceiver.headerExtensions = configured;
-      return;
-    }
-    transceiver.headerExtensions = configured.flatMap((extension, i) => {
-      const id = ids[i];
-      return id === undefined
-        ? []
-        : [new RTCRtpHeaderExtensionParameters({ ...extension, id })];
-    });
   }
 
   getSenders(): RTCRtpSender[] {
@@ -1418,9 +1359,7 @@ export class TransceiverManager {
     // Test: tests/issue/googleMeetInterop.test.ts "remote の extmap ID が 1〜255 の外 (4096 など) の extension は交渉せず、answer にも出さない"
     transceiver.headerExtensions = remoteMedia.rtp.headerExtensions.filter(
       (extension) =>
-        Number.isInteger(extension.id) &&
-        extension.id >= 1 &&
-        extension.id <= HeaderExtensionLimits.twoByteMaxId &&
+        isRtpHeaderExtensionId(extension.id) &&
         (
           this.config.headerExtensions[remoteMedia.kind as "audio" | "video"] ||
           []

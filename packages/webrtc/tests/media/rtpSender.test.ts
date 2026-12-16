@@ -1122,6 +1122,44 @@ describe("media/rtpSender encodings", () => {
   });
 });
 
+describe("media/rtpSender header extension form", () => {
+  test("two-byte form の判定は交渉した extension や RID が変わると計算し直す", async () => {
+    // Arrange: RID (id 4) を交渉した sender。RID は短いので one-byte で送る
+    const { sender, sendRtp } = createConnectedRtpSender({ rid: true });
+    sender.setParameters({ encodings: [{ rid: "high" }] });
+    const negotiate = (...ids: [number, string][]) =>
+      sender.prepareSend({
+        codecs: [createAudioCodec()],
+        headerExtensions: ids.map(
+          ([id, uri]) => new RTCRtpHeaderExtensionParameters({ id, uri }),
+        ),
+      });
+    const rid: [number, string] = [4, RTP_EXTENSION_URI.sdesRTPStreamID];
+    const profiles = () =>
+      sentRtpHeaders(sendRtp).map((header) => header.extensionProfile);
+
+    // Act: 同じ条件で 2 回送る
+    await sender.sendRtp(createRtpPacket(1, 1000));
+    await sender.sendRtp(createRtpPacket(2, 2000));
+    // Act: パケットに載らない ID 20 の extension を交渉し直して送り、外して送る
+    negotiate(rid, [20, "urn:pbt:unused"]);
+    await sender.sendRtp(createRtpPacket(3, 3000));
+    negotiate(rid);
+    await sender.sendRtp(createRtpPacket(4, 4000));
+    // Act: RID を 17 octet にして送り、短い RID に戻して送る
+    sender.setParameters({ encodings: [{ rid: "r".repeat(17) }] });
+    await sender.sendRtp(createRtpPacket(5, 5000));
+    sender.setParameters({ encodings: [{ rid: "low" }] });
+    await sender.sendRtp(createRtpPacket(6, 6000));
+
+    // Assert: 入力が変わるたびに形式が切り替わり、同じ入力の間は同じ形式のまま
+    expect(profiles()).toEqual([
+      0xbede, 0xbede, 0x1000, 0xbede, 0x1000, 0xbede,
+    ]);
+    sender.stop();
+  });
+});
+
 describe("media/rtpSender RTP continuity", () => {
   const started: RTCRtpSender[] = [];
 

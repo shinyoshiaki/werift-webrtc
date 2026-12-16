@@ -245,6 +245,17 @@ export class RTCRtpSender {
   private _redDistance = 2;
   redEncoder = new RedEncoder(this._redDistance);
   private headerExtensions: RTCRtpHeaderExtensionParameters[] = [];
+  /**
+   * `sendStreamNeedsTwoByteForm` of the last inputs: it only changes with the
+   * negotiated extensions or the MID / RID values, not per packet.
+   */
+  private twoByteFormCache?: {
+    headerExtensions: RTCRtpHeaderExtensionParameters[];
+    mid?: string;
+    rtpStreamId?: string;
+    repairedRtpStreamId?: string;
+    value: boolean;
+  };
   private disposeTrack?: () => void;
   private sendEncodings: Array<Record<string, unknown>> = [{}];
 
@@ -1050,6 +1061,34 @@ export class RTCRtpSender {
     });
   }
 
+  /**
+   * Whether this stream sends every packet in the two-byte form
+   * (`sendStreamNeedsTwoByteForm`), recomputed only when its inputs change.
+   * @see tests/media/rtpSender.test.ts "two-byte form の判定は交渉した extension や RID が変わると計算し直す"
+   */
+  private streamUsesTwoByteForm(streamIds: {
+    mid?: string;
+    rtpStreamId?: string;
+    repairedRtpStreamId?: string;
+  }) {
+    const cache = this.twoByteFormCache;
+    if (
+      cache?.headerExtensions === this.headerExtensions &&
+      cache.mid === streamIds.mid &&
+      cache.rtpStreamId === streamIds.rtpStreamId &&
+      cache.repairedRtpStreamId === streamIds.repairedRtpStreamId
+    ) {
+      return cache.value;
+    }
+    const value = sendStreamNeedsTwoByteForm(this.headerExtensions, streamIds);
+    this.twoByteFormCache = {
+      headerExtensions: this.headerExtensions,
+      ...streamIds,
+      value,
+    };
+    return value;
+  }
+
   private async sendRtpInternal(
     rtp: Buffer | RtpPacket,
     opts: {
@@ -1160,7 +1199,7 @@ export class RTCRtpSender {
     header.extensionProfile = selectSendExtensionProfile(
       header.extensionProfile,
       header.extensions,
-      sendStreamNeedsTwoByteForm(this.headerExtensions, streamIds),
+      this.streamUsesTwoByteForm(streamIds),
     );
 
     const useRed =

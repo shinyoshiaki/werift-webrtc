@@ -115,6 +115,12 @@ export interface PeerConfig {
    *   the session holds (also one the peer chose in its offer) moves to a
    *   free ID, so one ID never names two URIs in the BUNDLE group.
    * - The given objects are copied; their `id` is not modified.
+   * - `setConfiguration({ headerExtensions })` replaces both lists: a kind the
+   *   input leaves out is cleared (pass both kinds to keep one). IDs of the
+   *   previous configuration stay reserved for that call only; transceivers
+   *   already created keep their lists, and new m-lines are fitted to the
+   *   session as described above, so a cleared or dropped URI's ID is not
+   *   reused within the session.
    *
    * To keep the IDs of werift 0.x releases before this rule (all extensions
    * numbered 1, 2, ... in audio then video order), pass those IDs explicitly.
@@ -124,6 +130,7 @@ export interface PeerConfig {
    * @see tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
    * @see tests/issue/googleMeetInterop.test.ts "setConfiguration で外した URI の ID は、新しく足した URI に振られない"
    * @see tests/issue/googleMeetInterop.test.ts "answer した後に足した m-line は、交渉済みの extension ID を使う"
+   * @see tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts "構成の extension ID は 1〜255 で明示 ID と使用中の ID を保ち、拒否は仕様どおりで何も変えない"
    */
   headerExtensions: Partial<{
     audio: RTCRtpHeaderExtensionParameters[];
