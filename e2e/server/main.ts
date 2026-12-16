@@ -33,6 +33,7 @@ import {
   datachannel_offer,
 } from "./handler/datachannel/datachannel";
 import { dtls_alert } from "./handler/datachannel/dtlsAlert";
+import { datachannel_handover } from "./handler/datachannel/handover";
 import { datachannel_ice_lite_answer } from "./handler/datachannel/iceLite";
 import { datachannel_ice_tcp } from "./handler/datachannel/iceTcp";
 import { datachannel_turn_relay } from "./handler/datachannel/turnRelay";
@@ -208,6 +209,9 @@ function attachWebSocketServer() {
       dtls_alert_close_notify_from_werift: new dtls_alert(),
       dtls_alert_close_notify_from_chrome: new dtls_alert(),
       dtls_alert_bad_certificate: new dtls_alert(),
+      // Issue #927: handover to a peer with another certificate
+      datachannel_handover_from_browser: new datachannel_handover("old"),
+      datachannel_handover_to_browser: new datachannel_handover("new"),
       ice_trickle_answer: new ice_trickle_answer(),
       ice_trickle_offer: new ice_trickle_offer(),
       mediachannel_rtx_client_answer: new mediachannel_rtx_client_answer(),

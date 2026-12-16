@@ -824,6 +824,12 @@
       "status": "PASS"
     },
     {
+      "file": "webrtc/RTCDtlsTransport-getRemoteCertificates.html",
+      "variant": "",
+      "subtest": "RTCDtlsTransport.prototype.getRemoteCertificates",
+      "status": "PASS"
+    },
+    {
       "file": "webrtc/RTCDtlsTransport-state.html",
       "variant": "",
       "subtest": "close() causes the local transport to close immediately",

@@ -12,7 +12,7 @@
 
 ### 🚀 Features
 
-- **`RTCDtlsTransport.getRemoteCertificates()`** (`werift`, W3C webrtc-pc): returns the DER-encoded certificate the remote peer of the current DTLS association authenticated with, as an `ArrayBuffer` list. werift exposes the peer's end-entity certificate only, so the list has at most one entry; it is empty until the transport is `connected` and while a new association (see the issue #927 fix below) is `connecting`. Each call returns new copies.
+- **`RTCDtlsTransport.getRemoteCertificates()`** (`werift`, W3C webrtc-pc): returns the DER-encoded certificate the remote peer of the current DTLS association authenticated with, as an `ArrayBuffer` list. werift exposes the peer's end-entity certificate only, so the list has at most one entry; it is empty until the transport is `connected` and while a new association (see the issue #927 fix below) is `connecting`. Each call returns new copies. WPT `webrtc/RTCDtlsTransport-getRemoteCertificates.html` passes (the WPT runner now gives its sandbox the host realm's `ArrayBuffer` and typed arrays, so `instanceof ArrayBuffer` checks werift's buffers as a browser would).
 
 ### 🐛 Bug Fixes
 
