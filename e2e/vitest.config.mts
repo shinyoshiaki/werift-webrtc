@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
 
+import { ciVitestFsModuleCachePath } from "../scripts/vitest-cache-path.mjs";
 import {
   sharedOptimizeDeps,
   sharedPlugins,
@@ -18,6 +19,7 @@ const { resolveChromeExecutable } = createRequire(import.meta.url)(
 const chromiumExecutablePath = resolveChromeExecutable();
 
 export default defineConfig({
+  fsModuleCachePath: ciVitestFsModuleCachePath(),
   plugins: sharedPlugins(),
   optimizeDeps: sharedOptimizeDeps,
   test: {

@@ -2,7 +2,10 @@ import { availableParallelism } from "node:os";
 
 import { defineConfig } from "vitest/config";
 
+import { ciVitestFsModuleCachePath } from "../../scripts/vitest-cache-path.mjs";
+
 export default defineConfig({
+  fsModuleCachePath: ciVitestFsModuleCachePath(),
   test: {
     globals: true,
     // Locally the files run one at a time, as before. `npm run ci`
