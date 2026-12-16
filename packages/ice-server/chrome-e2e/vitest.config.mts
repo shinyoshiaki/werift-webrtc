@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
@@ -13,6 +14,14 @@ const chromiumExecutablePath = [
 
 export default defineConfig({
   test: {
+    ...(process.env.WERIFT_CI_PARALLEL
+      ? {
+          fsModuleCachePath: resolve(
+            process.cwd(),
+            "node_modules/.vitest-cache",
+          ),
+        }
+      : {}),
     globals: true,
     include: ["tests/**/*.test.ts"],
     testTimeout: 45_000,
@@ -25,10 +34,7 @@ export default defineConfig({
           ...(chromiumExecutablePath
             ? { executablePath: chromiumExecutablePath }
             : {}),
-          args: [
-            "--ignore-certificate-errors",
-            "--allow-insecure-localhost",
-          ],
+          args: ["--ignore-certificate-errors", "--allow-insecure-localhost"],
         },
       }),
       enabled: true,

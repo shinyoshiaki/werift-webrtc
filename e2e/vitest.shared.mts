@@ -1,6 +1,8 @@
 // Settings shared by the Chrome (vitest.config.mts) and Firefox
 // (vitest.firefox.config.mts) E2E configs. Each config adds its own browser
 // provider and instance.
+import { resolve } from "node:path";
+
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 import type { ViteUserConfig } from "vitest/config";
 
@@ -16,6 +18,11 @@ export const sharedOptimizeDeps: ViteUserConfig["optimizeDeps"] = {
 
 export const sharedTest = {
   globals: true,
+  ...(process.env.WERIFT_CI_PARALLEL
+    ? {
+        fsModuleCachePath: resolve(process.cwd(), "node_modules/.vitest-cache"),
+      }
+    : {}),
   testTimeout: 20_000,
   // Node-only tests live in tools/tests (npm run test:tools).
   // CI / chrome:prod は通常 e2e のみ。simulations は CI 対象外（npm run test:sim）。
