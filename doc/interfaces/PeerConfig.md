@@ -211,12 +211,17 @@ RTP header extensions offered per kind.
   stream, so this does not need the peer's `a=extmap-allow-mixed`. Prefer
   1-14 for peers that may not read the two-byte form.
 - An extension without `id` gets one: the explicit `id` of the same URI
-  if there is one, else the ID this connection already gave that URI,
-  else the smallest ID no other URI uses (audio first, then video). One
-  URI therefore gets one ID in both kinds, as in Chrome, and
-  `setConfiguration` does not renumber extensions in use. More than 14
-  URIs get IDs above 14 (two-byte form); more than 255 throw a
-  `TypeError`.
+  if there is one, else the ID this connection already gave that URI
+  (same kind first), else the smallest ID no other URI uses or reserves
+  (audio first, then video). One URI therefore gets one ID in both kinds,
+  as in Chrome, and `setConfiguration` does not renumber extensions in
+  use. An ID that `setConfiguration` drops stays reserved for its URI.
+  More than 14 URIs get IDs above 14 (two-byte form); more than 255
+  throw a `TypeError`.
+- A new m-line fits these IDs to the session: a URI another m-line of the
+  same kind uses keeps that ID, and a configured ID that another URI of
+  the session holds (also one the peer chose in its offer) moves to a
+  free ID, so one ID never names two URIs in the BUNDLE group.
 - The given objects are copied; their `id` is not modified.
 
 To keep the IDs of werift 0.x releases before this rule (all extensions
@@ -228,6 +233,8 @@ numbered 1, 2, ... in audio then video order), pass those IDs explicitly.
  - tests/issue/googleMeetInterop.test.ts "ID を明示しない同じ URI は audio と video で同じ ID になり、別の URI は別の ID になる"
  - tests/issue/googleMeetInterop.test.ts "異なる URI が同じ ID を明示した構成と 1〜255 の整数でない ID は TypeError になり、config は変わらない ($name)"
  - tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
+ - tests/issue/googleMeetInterop.test.ts "setConfiguration で外した URI の ID は、新しく足した URI に振られない"
+ - tests/issue/googleMeetInterop.test.ts "answer した後に足した m-line は、交渉済みの extension ID を使う"
 
 ***
 

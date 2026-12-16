@@ -997,10 +997,10 @@ export class RTCPeerConnection extends EventTarget {
     // (TransceiverManager.resolveOfferCodecs).
     const offerCodecs = this.transceiverManager.resolveOfferCodecs();
     for (const transceiver of this.transceiverManager.getTransceivers()) {
-      if (transceiver.headerExtensions.length === 0) {
-        transceiver.headerExtensions =
-          this.config.headerExtensions[transceiver.kind] ?? [];
-      }
+      this.transceiverManager.assignConfiguredHeaderExtensions(
+        transceiver,
+        this.sdpManager.sessionHeaderExtensions(),
+      );
     }
 
     // As in develop, an offer created where it can be applied associates its
@@ -2714,10 +2714,10 @@ export class RTCPeerConnection extends EventTarget {
       } else {
         this.transceiverManager.assignTransceiverCodecs(transceiver);
       }
-      if (transceiver.headerExtensions.length === 0) {
-        transceiver.headerExtensions =
-          this.config.headerExtensions[transceiver.kind] ?? [];
-      }
+      this.transceiverManager.assignConfiguredHeaderExtensions(
+        transceiver,
+        this.sdpManager.sessionHeaderExtensions(),
+      );
     }
 
     const description = this.sdpManager.buildAnswerSdp({

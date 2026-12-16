@@ -291,6 +291,139 @@ describe("react-x11-components PR #1472: header extension IDs", () => {
     await Promise.all([pc1.close(), pc2.close()]);
   });
 
+  test("setConfiguration で外した URI の ID は、新しく足した URI に振られない", async () => {
+    // Arrange: ID を書かない audio-level / abs-send-time (1, 2) で交渉済みの werift 同士
+    const pc1 = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [ext(URI.audioLevelIndication), ext(URI.absSendTime)],
+      },
+    });
+    const pc2 = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [
+          ext(URI.audioLevelIndication),
+          ext(URI.absSendTime),
+          ext(URI.sdesMid),
+          ext(URI.transportWideCC),
+        ],
+      },
+    });
+    pc1.addTransceiver("audio");
+    await negotiateMedia(pc1, pc2);
+
+    // Act: audio-level を外して mid を足し、m-line を足して再交渉する
+    pc1.setConfiguration({
+      headerExtensions: { audio: [ext(URI.absSendTime), ext(URI.sdesMid)] },
+    });
+    const configured = pc1.getConfiguration().headerExtensions.audio;
+    pc1.addTransceiver("audio");
+    await negotiateMedia(pc1, pc2);
+    const secondOffer = extmapIds(pc1.localDescription!.sdp);
+
+    // Act: さらに transport-cc を足す (config は audio-level の 1 を覚えていない)
+    pc1.setConfiguration({
+      headerExtensions: {
+        audio: [
+          ext(URI.absSendTime),
+          ext(URI.sdesMid),
+          ext(URI.transportWideCC),
+        ],
+      },
+    });
+    pc1.addTransceiver("audio");
+    await negotiateMedia(pc1, pc2);
+    const thirdOffer = extmapIds(pc1.localDescription!.sdp);
+
+    // Assert: mid は外した audio-level の 1 ではなく 3 になり、残した abs-send-time は 2 のまま
+    expect(configured!.map(({ id, uri }) => ({ id, uri }))).toEqual([
+      { id: 2, uri: URI.absSendTime },
+      { id: 3, uri: URI.sdesMid },
+    ]);
+    expect(secondOffer).toEqual([
+      { [URI.audioLevelIndication]: 1, [URI.absSendTime]: 2 },
+      { [URI.absSendTime]: 2, [URI.sdesMid]: 3 },
+    ]);
+    // Assert: config で 1 になった transport-cc も、新しい m-line では 4 に移る
+    // (m0 は config から外れた audio-level を answer の適用時に落とすが、pc2 は 1 = audio-level を覚えている)
+    expect(pc1.getConfiguration().headerExtensions.audio!.at(-1)!.id).toBe(1);
+    expect(thirdOffer).toEqual([
+      { [URI.absSendTime]: 2 },
+      { [URI.absSendTime]: 2, [URI.sdesMid]: 3 },
+      { [URI.absSendTime]: 2, [URI.sdesMid]: 3, [URI.transportWideCC]: 4 },
+    ]);
+    await Promise.all([pc1.close(), pc2.close()]);
+  });
+
+  test("answer した後に足した m-line は、交渉済みの extension ID を使う", async () => {
+    // Arrange: Chrome と同じ ID (audio-level 1, mid 4) を出す offerer に、ID を書かない構成 (mid 1, audio-level 2) の werift が answer する
+    const offerer = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [ext(URI.audioLevelIndication, 1), ext(URI.sdesMid, 4)],
+      },
+    });
+    const answerer = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [ext(URI.sdesMid), ext(URI.audioLevelIndication)],
+      },
+    });
+    offerer.addTransceiver("audio");
+    await negotiateMedia(offerer, answerer);
+
+    // Act: answer した側が m-line を足して offer し直す
+    answerer.addTransceiver("audio");
+    await negotiateMedia(answerer, offerer);
+
+    // Assert: 新しい m-line も交渉済みの ID を使い、1 は audio-level のまま
+    expect(extmapIds(answerer.localDescription!.sdp)).toEqual([
+      { [URI.audioLevelIndication]: 1, [URI.sdesMid]: 4 },
+      { [URI.audioLevelIndication]: 1, [URI.sdesMid]: 4 },
+    ]);
+    await Promise.all([offerer.close(), answerer.close()]);
+  });
+
+  test("kind ごとに別の ID を明示した URI は、ID を外して setConfiguration しても kind ごとの ID を保つ", async () => {
+    // Arrange: abs-send-time を audio 3 / video 5 と明示した構成
+    const pc = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [ext(URI.absSendTime, 3)],
+        video: [ext(URI.absSendTime, 5)],
+      },
+    });
+
+    // Act: ID を書かない同じ URI で setConfiguration する
+    pc.setConfiguration({
+      headerExtensions: {
+        audio: [ext(URI.absSendTime)],
+        video: [ext(URI.absSendTime)],
+      },
+    });
+
+    // Assert: kind ごとの ID がそのまま残る
+    const { headerExtensions } = pc.getConfiguration();
+    expect(headerExtensions.audio!.map((e) => e.id)).toEqual([3]);
+    expect(headerExtensions.video!.map((e) => e.id)).toEqual([5]);
+    await pc.close();
+  });
+
+  test("headerExtensions に配列を渡すと TypeError になり、config は変わらない", async () => {
+    // Arrange: video に abs-send-time を持つ接続
+    const pc = new RTCPeerConnection({
+      headerExtensions: { video: [ext(URI.absSendTime)] },
+    });
+    const before = pc.getConfiguration().headerExtensions;
+
+    // Act & Assert: kind ごとの配列でない入力は拒否する
+    for (const headerExtensions of [[ext(URI.sdesMid)]]) {
+      expect(() => pc.setConfiguration({ headerExtensions } as never)).toThrow(
+        "headerExtensions must be an object with audio / video arrays",
+      );
+    }
+
+    // Assert: config は変わらない
+    expect(pc.getConfiguration().headerExtensions).toEqual(before);
+    await pc.close();
+  });
+
   test("旧規則 (audio → video の通し番号) の ID を明示すると、以前と同じ extmap ID が出る", async () => {
     // Arrange: 修正前の werift が ID なしの同じ構成に振った番号 (audio 1〜3, video 4〜6) を明示する
     const pc = new RTCPeerConnection({

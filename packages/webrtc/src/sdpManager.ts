@@ -5,6 +5,7 @@ import type { RTCRtpTransceiver } from "./media";
 import { normalizeCodecMimeType } from "./media/codecCompatibility";
 import {
   type RTCRtpCodecParameters,
+  type RTCRtpHeaderExtensionParameters,
   RTCRtpSimulcastParameters,
 } from "./media/parameters";
 import type { MediaDirection } from "./media/rtpTransceiver";
@@ -586,6 +587,32 @@ export class SDPManager {
     if (!media) return [];
     return media.remote.rtp.codecs.filter((codec) =>
       media.local.rtp.codecs.some((c) => c.payloadType === codec.payloadType),
+    );
+  }
+
+  /**
+   * The header extensions of every live m-line (port not 0) of the current
+   * and pending, local and remote descriptions: the ID -> URI mappings the
+   * session uses or proposes. A new m-line must not give one of these IDs to
+   * another URI (`TransceiverManager.assignConfiguredHeaderExtensions`).
+   * @internal
+   */
+  sessionHeaderExtensions(): {
+    kind: string;
+    headerExtensions: RTCRtpHeaderExtensionParameters[];
+  }[] {
+    return [
+      this.currentLocalDescription,
+      this.pendingLocalDescription,
+      this.currentRemoteDescription,
+      this.pendingRemoteDescription,
+    ].flatMap((description) =>
+      (description?.media ?? [])
+        .filter((media) => media.port !== 0)
+        .map((media) => ({
+          kind: media.kind,
+          headerExtensions: media.rtp.headerExtensions,
+        })),
     );
   }
 

@@ -131,18 +131,18 @@ werift の受信側も、ID → URI の対応表 `extIdUriMap` をすべての m
 
 [packages/webrtc/src/api/peerConfig.ts:1172](review-diff:packages/webrtc/src/api/peerConfig.ts:commit:83e1b67d6:1172) の `assignHeaderExtensionIds` は、次の順で処理します。
 
-1. 入力を複製します（[packages/webrtc/src/api/peerConfig.ts:1205](review-file:packages/webrtc/src/api/peerConfig.ts:1205)）。利用者が渡したオブジェクトと、transceiver が参照している既存の config オブジェクトはどちらも書き換えません。
-2. 明示 ID を検証します。1〜255 の整数でない ID（[packages/webrtc/src/api/peerConfig.ts:1222](review-file:packages/webrtc/src/api/peerConfig.ts:1222)）と、異なる URI が使う同じ ID（[packages/webrtc/src/api/peerConfig.ts:1230](review-file:packages/webrtc/src/api/peerConfig.ts:1230)）は `TypeError` になります。当初の上限は 14（one-byte header でしか送れなかったため）でしたが、追加要件で two-byte header の送信を実装し、RFC 8285 の 1〜255 に広げました（下の 5 節）。
-3. ID のない extension に ID を割り当てます。優先順位は次のとおりです（[packages/webrtc/src/api/peerConfig.ts:1247](review-file:packages/webrtc/src/api/peerConfig.ts:1247)）。
+1. 入力を複製します（[packages/webrtc/src/api/peerConfig.ts:1215](review-file:packages/webrtc/src/api/peerConfig.ts:1215)）。利用者が渡したオブジェクトと、transceiver が参照している既存の config オブジェクトはどちらも書き換えません。
+2. 明示 ID を検証します。1〜255 の整数でない ID（[packages/webrtc/src/api/peerConfig.ts:1232](review-file:packages/webrtc/src/api/peerConfig.ts:1232)）と、異なる URI が使う同じ ID（[packages/webrtc/src/api/peerConfig.ts:1240](review-file:packages/webrtc/src/api/peerConfig.ts:1240)）は `TypeError` になります。当初の上限は 14（one-byte header でしか送れなかったため）でしたが、追加要件で two-byte header の送信を実装し、RFC 8285 の 1〜255 に広げました（下の 5 節）。
+3. ID のない extension に ID を割り当てます。優先順位は次のとおりです（[packages/webrtc/src/api/peerConfig.ts:1283](review-file:packages/webrtc/src/api/peerConfig.ts:1283)）。
    1. 同じ URI の明示 ID（同じ kind を先に見る）
-   2. この接続が以前その URI に割り当てた ID（[packages/webrtc/src/api/peerConfig.ts:1238](review-file:packages/webrtc/src/api/peerConfig.ts:1238)）。新しい URI が先にこの ID を取らないよう、先に予約します。
-   3. ほかの URI が使っていない最小の ID（audio → video の順）
+   2. この接続が以前その URI に割り当てた ID（同じ kind を先に見る。[packages/webrtc/src/api/peerConfig.ts:1277](review-file:packages/webrtc/src/api/peerConfig.ts:1277)）。以前の ID は、今回の入力から外れた URI の分も含めて先に予約します（[:1248](review-file:packages/webrtc/src/api/peerConfig.ts:1248)）。
+   3. ほかの URI が使っていない・予約していない最小の ID（audio → video の順）
 
 | 構成 | 修正前 | 修正後 |
 | --- | --- | --- |
 | audio: abs-send-time `id: 7`、video: abs-send-time（id なし） | audio 1 / video 2 | **audio 7 / video 7** |
 | audio と video の別 URI に同じ `id: 5` | 振り直されて黙って通る | **`TypeError`**（2 つの URI・kind・ID をメッセージに含める） |
-| `id: 0` / `15` / `1.5` | 振り直されて黙って通る | **`TypeError`** |
+| `id: 0` / `256` / `4096` / `1.5` | 振り直されて黙って通る | **`TypeError`**（15〜255 は two-byte header で送るため受け入れる。5 節） |
 | 同じ URI に audio 2 / video 9 を明示 | 振り直される | **audio 2 / video 9**（RFC は禁じていないので受け入れる） |
 | 接続後に `setConfiguration(getConfiguration())` や、ID なしの同じ URI を逆順で渡す | ループが毎回走る | **ID は変わらない** |
 
@@ -158,9 +158,9 @@ Breaking changes に短い項目と移行方法を置きました（[changelog.m
 - [packages/webrtc/tests/issue/googleMeetInterop.helpers.ts:119](review-file:packages/webrtc/tests/issue/googleMeetInterop.helpers.ts:119) は共有の Arrange です。合成 offer に answer して RTP を注入する処理、audio + video の接続（[:159](review-file:packages/webrtc/tests/issue/googleMeetInterop.helpers.ts:159)）、経路上の損失を作る RTX 接続（[:228](review-file:packages/webrtc/tests/issue/googleMeetInterop.helpers.ts:228)）をまとめています。
 - [packages/webrtc/tests/issue/googleMeetInterop.test.ts:39](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:39) が本体で、項目ごとに次を固定しています。
   - ID 採番（[:39](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:39)〜）: 明示 ID の保持、URI ごとの一意性、拒否、オブジェクト不変、接続後の冪等性、旧番号の移行方法
-  - Meet 形状の offer（[:322](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:322)）: answer が offer の ID と RTX の apt を引き継ぐこと。注入した RTP の extension が URI どおりに解釈されること。RTX 97 / 99 が apt で元の SSRC / seq / PT に戻ること
-  - RTX（[:432](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:432)）: 明示した PT 97/99 が残ること。FID group と `a=ssrc` 行が揃うこと。NACK された VP8 が RTX の PT / SSRC で再送されること
-  - 書き換えた offer（[:474](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:474)）: extmap や simulcast を足した offer が `InvalidModificationError` になること
+  - Meet 形状の offer（[:603](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:603)）: answer が offer の ID と RTX の apt を引き継ぐこと。注入した RTP の extension が URI どおりに解釈されること。RTX 97 / 99 が apt で元の SSRC / seq / PT に戻ること
+  - RTX（[:713](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:713)）: 明示した PT 97/99 が残ること。FID group と `a=ssrc` 行が揃うこと。NACK された VP8 が RTX の PT / SSRC で再送されること
+  - 書き換えた offer（[:755](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:755)）: extmap や simulcast を足した offer が `InvalidModificationError` になること
 
 ### 4. Chrome との E2E（`e2e/`）
 
@@ -169,11 +169,21 @@ Breaking changes に短い項目と移行方法を置きました（[changelog.m
 
 ### 5. 追加要件: 範囲外 ID のメッセージと two-byte header の送信（チケット 2.6）
 
-- 明示 ID は 1〜255 を受け入れます。範囲外（0・256 以上・4096〜4351・非整数）のメッセージは、ID・URI・kind と「1〜14 は one-byte、15〜255 は two-byte、0 は padding」を示します（[packages/webrtc/src/api/peerConfig.ts:1224](review-file:packages/webrtc/src/api/peerConfig.ts:1224)）。自動採番が 255 を超えると `TypeError` です（[:1280](review-file:packages/webrtc/src/api/peerConfig.ts:1280)）。
+- 明示 ID は 1〜255 を受け入れます。範囲外（0・256 以上・4096〜4351・非整数）のメッセージは、ID・URI・kind と「1〜14 は one-byte、15〜255 は two-byte、0 は padding」を示します（[packages/webrtc/src/api/peerConfig.ts:1234](review-file:packages/webrtc/src/api/peerConfig.ts:1234)）。自動採番が 255 を超えると `TypeError` です（[:1297](review-file:packages/webrtc/src/api/peerConfig.ts:1297)）。
 - 送信の形は sender 単位で決めます。交渉した ID に 15 以上がある、または MID / RID が 16 octet を超える sender は全パケットを two-byte にします（[packages/rtp/src/rtp/sendHeaderExtensions.ts:141](review-file:packages/rtp/src/rtp/sendHeaderExtensions.ts:141)、[:172](review-file:packages/rtp/src/rtp/sendHeaderExtensions.ts:172)）。適用箇所は `sendRtpInternal` で、メディア・RTX 再送・padding が同じ経路を通ります（[packages/webrtc/src/media/rtpSender.ts:1160](review-file:packages/webrtc/src/media/rtpSender.ts:1160)）。
 - 受信は appbits 付きの two-byte（`0x1000`〜`0x100F`）も読みます（[packages/rtp/src/rtp/rtp.ts:30](review-file:packages/rtp/src/rtp/rtp.ts:30)）。`serialize` は形に入らない要素を例外にします（[packages/rtp/src/rtp/rtp.ts:350](review-file:packages/rtp/src/rtp/rtp.ts:350)）。以前は ID 15 を予約値のまま書き、16 以上は `RangeError` になっていました。
-- remote の extmap ID が 1〜255 の外なら交渉しません（[packages/webrtc/src/transceiverManager.ts:1330](review-file:packages/webrtc/src/transceiverManager.ts:1330)）。
-- テストは次のとおりです。[packages/webrtc/tests/issue/googleMeetInterop.test.ts:330](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:330)（two-byte 送信。送信元が書かない ID 20 の extension を交渉した audio も全パケット two-byte）、[:407](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:407)（自動採番の上限）、[:436](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:436)（remote の 4096）、rtp の `packet.test.ts` / `sendPath.test.ts`、Chrome E2E の `twoByte` variant（[e2e/tests/mediachannel/headerExtension.test.ts:165](review-file:e2e/tests/mediachannel/headerExtension.test.ts:165)）です。E2E では、Chrome が ID 15 / 100 / 200 をそのまま answer し、映像が再生され、two-byte の transport-cc（ID 100）を読んで feedback を返すことを確認します。
+- remote の extmap ID が 1〜255 の外なら交渉しません（[packages/webrtc/src/transceiverManager.ts:1418](review-file:packages/webrtc/src/transceiverManager.ts:1418)）。
+- テストは次のとおりです。[packages/webrtc/tests/issue/googleMeetInterop.test.ts:463](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:463)（two-byte 送信。送信元が書かない ID 20 の extension を交渉した audio も全パケット two-byte）、[:540](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:540)（自動採番の上限）、[:569](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:569)（remote の 4096）、rtp の `packet.test.ts` / `sendPath.test.ts`、Chrome E2E の `twoByte` variant（[e2e/tests/mediachannel/headerExtension.test.ts:165](review-file:e2e/tests/mediachannel/headerExtension.test.ts:165)）です。E2E では、Chrome が ID 15 / 100 / 200 をそのまま answer し、映像が再生され、two-byte の transport-cc（ID 100）を読んで feedback を返すことを確認します。
+
+### 6. 再レビュー対応: 新しい m-line がセッション内の ID と衝突しない（チケット 6.7）
+
+- **問題**: `setConfiguration` で URI を外すと、その ID が空きと判定されて新しい URI に振られました。既存の m-line は外した URI を古い ID のまま持つので、`addTransceiver` 後の再 offer で 1 つの ID が 2 つの URI を指し、相手の `setRemoteDescription` が `InvalidModificationError` になりました。Chrome 形状の offer（audio-level 1、mid 4）に ID なしの構成で answer した後に m-line を足しても、同じ衝突が起きました（修正前からある問題）。
+- **config 側**: 以前の ID は、入力から外れた URI の分も予約します（[packages/webrtc/src/api/peerConfig.ts:1248](review-file:packages/webrtc/src/api/peerConfig.ts:1248)）。以前の ID は kind ごとに引くので、kind ごとに別 ID を明示した URI も ID を外した `setConfiguration` で変わりません（[:1277](review-file:packages/webrtc/src/api/peerConfig.ts:1277)）。
+- **m-line 側（根本の対処）**: config の予約は 1 回の `setConfiguration` 分しか覚えていません。そのため、新しい m-line に extension を付けるときに、セッションの ID と突き合わせます（[packages/webrtc/src/transceiverManager.ts:415](review-file:packages/webrtc/src/transceiverManager.ts:415)）。参照するのは、ほかの transceiver と、current / pending の local / remote description の全 m-line です（[packages/webrtc/src/sdpManager.ts:600](review-file:packages/webrtc/src/sdpManager.ts:600)）。description も見るのは、answer の適用時に transceiver が config から外れた URI を落としても、相手はその ID を覚えているからです。
+  - 優先順位: 同じ kind の m-line がその URI に使う ID（Chrome と同じ）→ ほかの URI が持っていなければ config の ID（kind ごとの明示 ID を保つ）→ 他方の kind の m-line がその URI に使う ID → セッションで空いている最小の ID。
+  - 突き合わせで何も変わらなければ config の配列をそのまま使うので、初回 offer など既存の出力は変わりません。
+- **軽微な点**: `headerExtensions` に配列を渡すと `TypeError` になります（以前は両方の kind が消えていました）。`mergePeerConfiguration` の TSDoc を関数の直前に戻し、上限 255 は `HeaderExtensionLimits.twoByteMaxId` から取ります。`RtpHeader.serialize` が新しく例外を投げる条件を changelog の Breaking changes にも書きました。
+- **テスト**: [packages/webrtc/tests/issue/googleMeetInterop.test.ts:294](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:294)（外した URI の ID を新しい URI に振らない。2 回目の `setConfiguration` で config が 1 を振っても、新しい m-line では 4 に移る）、[:357](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:357)（answer 後に足した m-line が交渉済みの ID を使う）、[:384](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:384)（kind ごとの ID を保つ）、[:408](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:408)（配列入力の拒否）。config 側の予約と description の参照を 1 つずつ外すと、[:294](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:294) がそれぞれ失敗することを確認しました。
 
 ## 判断理由
 
@@ -186,13 +196,13 @@ Breaking changes に短い項目と移行方法を置きました（[changelog.m
 
 ## レビュアーが確認すべき点・リスク
 
-- **offer の extmap ID が変わる（Breaking）**: 対象は、ID を明示せず、audio と video の両方に同じ URI を置いた構成の offer だけです。answer は相手の ID を使うので変わりません（[packages/webrtc/src/transceiverManager.ts:1330](review-file:packages/webrtc/src/transceiverManager.ts:1330)）。片方の kind にしか extension がない構成も変わりません。次の利用者は影響を受けます。
+- **offer の extmap ID が変わる（Breaking）**: 対象は、ID を明示せず、audio と video の両方に同じ URI を置いた構成の offer だけです。answer は相手の ID を使うので変わりません（[packages/webrtc/src/transceiverManager.ts:1418](review-file:packages/webrtc/src/transceiverManager.ts:1418)）。片方の kind にしか extension がない構成も変わりません。次の利用者は影響を受けます。
   - RTP の extension を固定 ID で読むアプリ
   - ID を固定している SFU
   - SDP の文字列を検証するテスト
 
   影響を受ける場合は、旧 ID を `new RTCRtpHeaderExtensionParameters({ uri, id })` で明示すれば戻せます。
-- **新しく `TypeError` になる構成**: 異なる URI に同じ ID を明示した構成と、0・15 以上・非整数の ID を明示した構成です。どちらもコンストラクタと `setConfiguration` で例外になります。
+- **新しく `TypeError` になる構成**: 異なる URI に同じ ID を明示した構成と、1〜255 の整数でない ID（0・256 以上・4096〜4351・非整数）を明示した構成、`headerExtensions` に配列を渡した構成です。どちらもコンストラクタと `setConfiguration` で例外になります。
 - **`setConfiguration` で `headerExtensions` を渡したときの扱い**: `deepMerge` は `headerExtensions` オブジェクトを丸ごと置き換えます。そのため、audio だけを渡すと video の設定は消えます。これは修正前からの挙動で、今回は変えていません。新しく変わったのは、残った URI の ID が以前の値を引き継ぐ点です。
 - **再交渉時の ID 検査は未変更**: `assertStableHeaderExtensionIds` / `negotiatedHeaderExtensions` はコードを変えていません。下の property テストと negotiation-diff でも差分は出ていません。
 
@@ -210,6 +220,7 @@ Breaking changes に短い項目と移行方法を置きました（[changelog.m
 | 受け入れテスト | `tests/media/acceptance.test.ts` を 10 回連続で実行、実装を 6 か所壊して実行、修正前リビジョンで実行 | 通過 / 全箇所で失敗 / ID の 2 件が失敗 | 期待どおり |
 | 解説作成時の再確認 | HEAD（42e0e8d4f）で `googleMeetInterop.test.ts` と `sourceTestLinks.test.ts` を実行 | 成功 | 17 件通過 |
 | 追加要件 2.6（two-byte 送信と範囲外 ID） | queue で `npm run doc`、rtp `npm test`、webrtc `type` + `npm test`、`npm run type`、`npm run test:small`、`import-test` の `test:types`、rtp `pbt:deep`。Chrome E2E は `headerExtension` と `rtx` の 2 ファイル | 成功 | すべて exit 0。E2E 6 件通過（`twoByte` variant で Chrome が two-byte の transport-cc を読んで feedback を返す） |
+| 再レビュー対応（6 節） | queue で `npm run format`・`npm run doc`・`npm run type`・webrtc `npm test`、`@internal` 付与後に `npm run doc`・webrtc `type` / `build`・`import-test` の `test:types`・webrtc `pbt:deep`（baseline なし）。修正を 2 か所外す変異 | 成功 / 変異で新テストが失敗 | すべて exit 0（webrtc 198 ファイル・6009 件通過、`summary: 0 confirmed`）。変異は 2 つとも検出。negotiation-diff・E2E は未実行 |
 
 上の重いスイート（type 〜 Chrome E2E）は、コミット 83e1b67d6 より前の作業ツリーで実行しました。対象の `peerConfig.ts`・新テスト・E2E ファイルは、実行開始より前に最終形になっていて、その後は変わっていません。
 
