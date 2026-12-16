@@ -51,11 +51,23 @@ const SCRIPT_KIND = {
 const fix = process.argv.includes("--fix");
 const SCAN_FROM_CLI = process.argv.slice(2).filter((a) => a !== "--fix");
 
+/** Run `read`; a path that vanished meanwhile (a directory being regenerated, e.g. `doc`) yields `fallback`. Any other error propagates. */
+function whenPresent(read, fallback) {
+  try {
+    return read();
+  } catch (error) {
+    if (error?.code === "ENOENT") return fallback;
+    throw error;
+  }
+}
+
 function walk(dir, out = []) {
-  for (const name of readdirSync(dir)) {
+  // Per entry: a vanished entry skips only itself, never the rest of the scan.
+  for (const name of whenPresent(() => readdirSync(dir), [])) {
     if (SKIP_DIR.has(name) || name.startsWith(".")) continue;
     const path = join(dir, name);
-    const st = statSync(path);
+    const st = whenPresent(() => statSync(path), undefined);
+    if (!st) continue;
     if (st.isDirectory()) {
       walk(path, out);
       continue;
@@ -74,8 +86,9 @@ function listFiles() {
       const st = statSync(abs);
       if (st.isDirectory()) walk(abs, files);
       else if (st.isFile() && EXTS.has(extname(abs))) files.push(abs);
-    } catch {
-      // optional tree
+    } catch (error) {
+      // optional tree: only a missing one is skipped
+      if (error?.code !== "ENOENT") throw error;
     }
   }
   return files.filter((f) => !f.includes(`${join("scripts", "hoist-imports")}`));
@@ -509,7 +522,10 @@ function insertHeader(text, sf, lines) {
 }
 
 function processFile(path) {
-  const text = readFileSync(path, "utf8");
+  const text = whenPresent(() => readFileSync(path, "utf8"), undefined);
+  if (text === undefined) {
+    return { path, changed: false, hits: [], unfixable: [] };
+  }
   const sf = ts.createSourceFile(
     path,
     text,
