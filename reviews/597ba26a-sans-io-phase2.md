@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "sans-io 対応ファイルの拡大（第 2 段階）レビュー解説"
   dock: right
-  baseCommit: 6509cdc54c31e950f96c2fcb307119cd3a32641d
+  baseCommit: 714056e114be350264f423c40aaa177bd9ae89db
 ---
 # sans-io 対応ファイルの拡大（第 2 段階）レビュー解説
 
@@ -18,7 +18,7 @@ ide:
 - `props` を受けるコンストラクタが、宣言済みフィールドだけをコピーするようになった
 - `paddingByte` / `paddingBits` が桁あふれで例外を投げなくなった
 
-再レビュー（reviewIteration 1）時点の HEAD は `6509cdc54`（develop との merge 解消）です。merge で入った develop 側の変更（DTLS alert 関連の `doc/`、`packages/common/src/event.ts` の追加 29 行など）はこのチケットの変更ではありません。`event.ts` は非 Sans-I/O のままで、[packages/common/src/index.ts:1](review-file:packages/common/src/index.ts:1) 側の re-export に含まれるため、Sans-I/O barrel には影響しません。
+最終承認時（reviewIteration 1）の HEAD は `714056e11` です。前回の解説（`6509cdc54`）以降に増えたのは、develop の merge（`76b9d23e0`）、静的検査 `tools/sans-io/check.mjs` の取りこぼし修正（[tools/sans-io/check.mjs](review-diff:tools/sans-io/check.mjs)。shorthand プロパティ・export specifier・計算キーの分割代入の検出、`.mts` / `.cts` / `.tsx` の走査、BOM 付きや `// werift:sans-iox` のような紛らわしいマーカー行の扱い）と、そのテスト（[tools/sans-io/check.property.test.mjs](review-file:tools/sans-io/check.property.test.mjs)）、CI 失敗への対応（`714056e11`。`e2e/vitest.*.config.mts` と `packages/ice-server/chrome-e2e/vitest.config.mts` の設定）です。merge で入った develop 側の変更（`scripts/ci.mjs`、DTLS alert 関連の `doc/`、`packages/common/src/event.ts` の追加 29 行など）はこのチケットの変更ではありません。`event.ts` は非 Sans-I/O のままで、[packages/common/src/index.ts:1](review-file:packages/common/src/index.ts:1) 側の re-export に含まれるため、Sans-I/O barrel には影響しません。
 
 ## 2. 変更の全体像
 
@@ -105,23 +105,21 @@ scriptc は `Object.assign` を lower できません（SC2020）。そこで、
 
 ## 6. 検証結果
 
-以下は、`docs/design/sans-io-followup-plan.md` の 2.2 章に実装担当が記録した結果です。この解説ドキュメントの作成中に、私はこれらのコマンドを再実行していません。
+上段は `docs/design/sans-io-followup-plan.md` の 2.2 章に実装担当が記録した結果です。この解説の作成中に私が再実行していません。
 
 | 検査 | 記録された結果 |
 | --- | --- |
-| `npm run sans-io:check` | 106 ファイル、違反 0 |
-| `npm run test:sans-io` | 18 テスト成功 |
-| `npm run sans-io:scriptc` | coverage の error 0、crash 0、facade の網羅 OK、7 パッケージの `.lib.a` を生成 |
-| `npm run type` | 成功 |
-| `npm run test:small` | 成功 |
-| `npm run e2e` | 成功（23 ファイル 67 テスト、Chrome） |
+| `npm run sans-io:scriptc` | coverage の blocker 0、7 パッケージの `.lib.a` を生成 |
+| `npm run type` / `npm run test:small` | 成功 |
+| `npm run ci` | exit 0（1007 秒）。ice-server Chrome E2E 4 テスト、e2e Chrome 88 テスト、DTLS 43 テストが成功 |
 | `npm run wpt` | 成功（REGRESSION 0）。`overconstrainederror.html` は allowlist 外のため、`polyfillSelectSettings.test.ts` と `polyfillOverconstrainedError.test.ts` で代替確認 |
 
-merge 後の HEAD（`6509cdc54`）で、当方は次を確認しました。
+HEAD `714056e11` で、私が実行して確認した結果です。
 
 | 検査 | 結果 |
 | --- | --- |
-| `npm run sans-io:check` | 106 ファイル OK（実行済み） |
-| `packages/*/src` のマーカー付きファイル数 | 106 件（grep で確認） |
+| `npm run sans-io:check` | マーカー付き 109 ファイルが OK（違反 0） |
+| `npm run test:sans-io` | 65 テスト成功、失敗 0 |
+| `packages/*/src` の行頭マーカー数 | 109 件（grep） |
 
-上表の他のコマンドは、merge 後には再実行していません。
+上の 2 表のうち、私が実行していないコマンド（scriptc、type、test:small、ci、wpt）は、`714056e11` の CI 対応（e2e の vitest 設定）の後に再実行された結果かどうかを確認していません。前者の記録は、設定変更前の実行を含む可能性があります。
