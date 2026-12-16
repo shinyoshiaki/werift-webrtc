@@ -557,6 +557,32 @@ export const MODEL_SCENES: (Scene & { name: string; ref: string })[] = [
     ],
   },
   {
+    name: "a remote pranswer that adds a sendable codec in front makes the offerer send it without receiving it, and the answer or a rollback undoes it",
+    ref: "ticket c48b65ca (RFC 9429 §5.3.1 / §5.11, WPT protocol/additional-codecs); oracle answerCodecSets",
+    start: "connected",
+    ops: [
+      ["a", "codecPreferences", { index: 0, codec: "video/VP8" }],
+      ["a", "offer"],
+      ["b", "wireReply", { type: "pranswer", mutation: "codecAdded" }],
+      ["a", "rollback"],
+      ["a", "offer"],
+      ["b", "wireReply", { type: "pranswer", mutation: "codecAdded" }],
+      ["b", "answer"],
+    ],
+  },
+  {
+    name: "an offer that gains a codec on the wire lets the answerer answer with it while the offerer receives only its offer",
+    ref: "ticket c48b65ca (RFC 9429 §5.3.1); oracle answerCodecSets",
+    start: "connected",
+    ops: [
+      ["a", "codecPreferences", { index: 0, codec: "video/VP8" }],
+      ["a", "wireOffer", { mutation: "codecAdded" }],
+      ["b", "answer"],
+      ["a", "offer"],
+      ["b", "answer"],
+    ],
+  },
+  {
     name: "a first pranswer sends with the codec it answered and its rollback returns both peers' codecs to the unnegotiated state",
     ref: "2.8-39; was CovC [2.8-39] rolling back a first pranswer returns both peers' send and receive codecs to the unnegotiated state, Reg a first pranswer sends and receives with the codecs it answered",
     start: "unnegotiated",

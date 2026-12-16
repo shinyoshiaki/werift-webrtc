@@ -318,19 +318,24 @@ The same sender can resume sending after `replaceTrack(track)`.
 
 ### getParameters()
 
-> **getParameters**(): `object`
+> **getParameters**(): [`RTCRtpSenderParameters`](../interfaces/RTCRtpSenderParameters.md)
+
+The sender's current parameters (W3C webrtc-pc `getParameters()`), as a
+new object on every call.
+
+- `encodings`: copies of the send encodings.
+- `codecs`: `[[SendCodecs]]`, the codecs the applied answer / pranswer
+  negotiated for sending, in the remote description's priority order
+  (RTX and RED included), as W3C `RTCRtpCodecParameters` dictionaries
+  (`sdpFmtpLine` is the `a=fmtp` line). Empty before an answer or
+  pranswer is applied (also after `createOffer()`, an applied offer and
+  `createAnswer()`); a rollback restores the earlier value.
+
+`transactionId`, `headerExtensions` and `rtcp` are not returned yet.
 
 #### Returns
 
-`object`
-
-##### encodings
-
-> **encodings**: `object`[]
-
-###### Index Signature
-
-\[`key`: `string`\]: `unknown`
+[`RTCRtpSenderParameters`](../interfaces/RTCRtpSenderParameters.md)
 
 ***
 
@@ -575,6 +580,10 @@ Internal: return to a negotiation baseline's send parameters.
 
 `number` \| `undefined` = `...`
 
+###### sendCodecsParameter
+
+[`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[] = `...`
+
 ###### sendPrimaryCodec
 
 [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined` = `...`
@@ -772,6 +781,10 @@ Internal: the negotiated send parameters, for a negotiation baseline.
 ##### rtxPayloadType
 
 > **rtxPayloadType**: `number` \| `undefined`
+
+##### sendCodecsParameter
+
+> **sendCodecsParameter**: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[]
 
 ##### sendPrimaryCodec
 

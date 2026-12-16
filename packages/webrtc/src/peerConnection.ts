@@ -1873,7 +1873,10 @@ export class RTCPeerConnection extends EventTarget {
         if (!answered || answered.rtp.codecs.length === 0) continue;
         const resolved = transceiver.codecs;
         const stale = transceiver.negotiatedCodecsStale;
+        // An answer werift creates lists only offered codecs, so it sends
+        // and receives with the same codecs (`[[SendCodecs]]` included).
         transceiver.codecs = [...answered.rtp.codecs];
+        transceiver.sender.setNegotiatedSendCodecs(transceiver.sendCodecs);
         if (stale || !sameCodecList(resolved, transceiver.codecs)) {
           resolveAfterAnswer.push(transceiver);
         }
@@ -2342,7 +2345,13 @@ export class RTCPeerConnection extends EventTarget {
           signalingState: this.signalingState,
           type: sessionDescription.type,
         });
-        this.validator.validateRemote(remoteSdp, this.signalingState);
+        // An answer / pranswer has its codecs judged during validation; the
+        // plan validation judged is the plan applied.
+        const answerCodecPlan = this.validator.validateRemote(
+          remoteSdp,
+          this.signalingState,
+          () => this.remoteMedia.planCodecs(remoteSdp),
+        );
 
         const needsImplicitLocalRollback =
           sessionDescription.type === "offer" &&
@@ -2354,19 +2363,21 @@ export class RTCPeerConnection extends EventTarget {
         // The plan pairs m-lines with the transceivers as the application will
         // see them after the implicit rollback / replacement / revert, so both
         // pair every m-line with the same transceiver.
-        const codecPlan = this.remoteMedia.planCodecs(
-          remoteSdp,
-          remoteSdp.type === "offer"
-            ? this.negotiation.pairingViewForRemoteOffer(
-                remoteSdp,
-                needsImplicitLocalRollback
-                  ? "rollback"
-                  : this.signalingState === "have-remote-offer"
-                    ? "replace"
-                    : undefined,
-              )
-            : undefined,
-        );
+        const codecPlan =
+          answerCodecPlan ??
+          this.remoteMedia.planCodecs(
+            remoteSdp,
+            remoteSdp.type === "offer"
+              ? this.negotiation.pairingViewForRemoteOffer(
+                  remoteSdp,
+                  needsImplicitLocalRollback
+                    ? "rollback"
+                    : this.signalingState === "have-remote-offer"
+                      ? "replace"
+                      : undefined,
+                )
+              : undefined,
+          );
 
         // Queued candidates are placed against the parsed proposal before any
         // state changes or application events (track, transceiver) fire.

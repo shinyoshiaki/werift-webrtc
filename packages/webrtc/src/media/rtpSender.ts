@@ -57,6 +57,7 @@ import type { Kind } from "../types/domain";
 import { milliTime, ntpTime } from "../utils";
 import { isCodecCompatible } from "./codecCompatibility";
 import type {
+  RTCRtpCodecDictionary,
   RTCRtpCodecParameters,
   RTCRtpHeaderExtensionParameters,
   RTCRtpSendParameters,
@@ -282,6 +283,14 @@ export class RTCRtpSender {
   private readonly pendingRtpEnabled: boolean;
   codec?: RTCRtpCodecParameters;
   private negotiatedCodecs: RTCRtpCodecParameters[] = [];
+  /**
+   * W3C webrtc-pc `[[SendCodecs]]`: the codecs the applied answer / pranswer
+   * negotiated for sending, in its order, that this endpoint can send
+   * (`RTCRtpTransceiver.sendCodecs`). Empty until a local or remote answer /
+   * pranswer is applied: an offer (local or remote) and `createAnswer()` do
+   * not set it. `getParameters().codecs` returns them.
+   */
+  private sendCodecsParameter: RTCRtpCodecParameters[] = [];
   private sendPrimaryCodec?: RTCRtpCodecParameters;
   /**
    * Primary codec a pending remote offer's answer would switch this sender to.
@@ -461,6 +470,7 @@ export class RTCRtpSender {
       repairedRtpStreamId: this.repairedRtpStreamId,
       codec: this.codec,
       negotiatedCodecs: [...this.negotiatedCodecs],
+      sendCodecsParameter: [...this.sendCodecsParameter],
       sendPrimaryCodec: this.sendPrimaryCodec,
       proposedPrimaryCodec: this.proposedPrimaryCodec,
       track: this.track,
@@ -468,6 +478,16 @@ export class RTCRtpSender {
       rtxPayloadType: this.rtxPayloadType,
       redRedundantPayloadType: this.redRedundantPayloadType,
     };
+  }
+
+  /**
+   * Internal: an applied answer / pranswer (local or remote) negotiated
+   * `codecs` for sending: they become `[[SendCodecs]]`
+   * (`getParameters().codecs`). A rollback restores the baseline's value.
+   * @internal
+   */
+  setNegotiatedSendCodecs(codecs: readonly RTCRtpCodecParameters[]) {
+    this.sendCodecsParameter = [...codecs];
   }
 
   /**
@@ -487,6 +507,7 @@ export class RTCRtpSender {
     this.repairedRtpStreamId = snapshot.repairedRtpStreamId;
     this.codec = snapshot.codec;
     this.negotiatedCodecs = [...snapshot.negotiatedCodecs];
+    this.sendCodecsParameter = [...snapshot.sendCodecsParameter];
     this.sendPrimaryCodec = snapshot.sendPrimaryCodec;
     this.proposedPrimaryCodec = snapshot.proposedPrimaryCodec;
     if (this.track) {
@@ -1534,10 +1555,24 @@ export class RTCRtpSender {
     this.onRtcp.execute(rtcpPacket);
   }
 
-  // todo impl
-  getParameters() {
+  /**
+   * The sender's current parameters (W3C webrtc-pc `getParameters()`), as a
+   * new object on every call.
+   *
+   * - `encodings`: copies of the send encodings.
+   * - `codecs`: `[[SendCodecs]]`, the codecs the applied answer / pranswer
+   *   negotiated for sending, in the remote description's priority order
+   *   (RTX and RED included), as W3C `RTCRtpCodecParameters` dictionaries
+   *   (`sdpFmtpLine` is the `a=fmtp` line). Empty before an answer or
+   *   pranswer is applied (also after `createOffer()`, an applied offer and
+   *   `createAnswer()`); a rollback restores the earlier value.
+   *
+   * `transactionId`, `headerExtensions` and `rtcp` are not returned yet.
+   */
+  getParameters(): RTCRtpSenderParameters {
     return {
       encodings: this.sendEncodings.map((encoding) => ({ ...encoding })),
+      codecs: this.sendCodecsParameter.map(toCodecDictionary),
     };
   }
 
@@ -1580,6 +1615,29 @@ export class RTCRtpSender {
 
     return buildStatsReport(stats, this.getStatsRootIds());
   }
+}
+
+/**
+ * `RTCRtpSender.getParameters()` (W3C webrtc-pc `RTCRtpSendParameters`, the
+ * members werift returns).
+ */
+export interface RTCRtpSenderParameters {
+  /** Copies of the send encodings. */
+  encodings: Array<Record<string, unknown>>;
+  /** `[[SendCodecs]]`, see {@link RTCRtpSender.getParameters}. */
+  codecs: RTCRtpCodecDictionary[];
+}
+
+function toCodecDictionary(
+  codec: RTCRtpCodecParameters,
+): RTCRtpCodecDictionary {
+  return {
+    payloadType: codec.payloadType,
+    mimeType: codec.mimeType,
+    clockRate: codec.clockRate,
+    ...(codec.channels != undefined ? { channels: codec.channels } : {}),
+    ...(codec.parameters != undefined ? { sdpFmtpLine: codec.parameters } : {}),
+  };
 }
 
 /** The codec RTP is sent with: the first non-RTX codec. */

@@ -1,5 +1,5 @@
 import { useNACK, usePLI, useREMB } from "./extension/rtcpFeedback";
-import { RTCRtpCodecParameters } from "./parameters";
+import { type RTCRtpCodec, RTCRtpCodecParameters } from "./parameters";
 
 /**
  * H.264 (RFC 6184). SDP encoding name must be **`H264`** (case-sensitive for
@@ -102,17 +102,30 @@ export function defaultCodecs() {
   };
 }
 
-export function cloneCodecParameters(codec: RTCRtpCodecParameters) {
+/**
+ * A new {@link RTCRtpCodecParameters} with the same values. A W3C
+ * `RTCRtpCodec` dictionary (no `rtcpFeedback`, `sdpFmtpLine` instead of
+ * `parameters`, as a browser application passes to `setCodecPreferences()`)
+ * is converted: no RTCP feedback, `sdpFmtpLine` as `parameters`.
+ */
+export function cloneCodecParameters(
+  codec: RTCRtpCodecParameters | RTCRtpCodec,
+) {
+  const werift = codec as Partial<RTCRtpCodecParameters>;
+  const parameters =
+    werift.parameters ?? (codec as Partial<RTCRtpCodec>).sdpFmtpLine;
   return new RTCRtpCodecParameters({
     mimeType: codec.mimeType,
     clockRate: codec.clockRate,
     ...(codec.channels != undefined ? { channels: codec.channels } : {}),
-    ...(codec.payloadType != undefined
-      ? { payloadType: codec.payloadType }
+    ...(werift.payloadType != undefined
+      ? { payloadType: werift.payloadType }
       : {}),
-    rtcpFeedback: codec.rtcpFeedback.map((feedback) => ({ ...feedback })),
-    ...(codec.parameters != undefined ? { parameters: codec.parameters } : {}),
-    direction: codec.direction,
+    rtcpFeedback: (werift.rtcpFeedback ?? []).map((feedback) => ({
+      ...feedback,
+    })),
+    ...(parameters != undefined ? { parameters } : {}),
+    ...(werift.direction != undefined ? { direction: werift.direction } : {}),
   });
 }
 

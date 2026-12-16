@@ -46,6 +46,32 @@ export class RTCRtpCodecParameters {
   }
 }
 
+/**
+ * W3C webrtc-pc `RTCRtpCodec` dictionary, the form a browser application
+ * passes to `setCodecPreferences()` (for example an entry of
+ * `RTCRtpSender.getCapabilities()` in a browser): no payload type and no
+ * RTCP feedback.
+ */
+export interface RTCRtpCodec {
+  /** `type/subtype`, for example `video/VP8`. */
+  mimeType: string;
+  clockRate: number;
+  /** Audio channels, when the codec has them. */
+  channels?: number;
+  /** The `a=fmtp` parameters, without `a=fmtp:<pt> `. */
+  sdpFmtpLine?: string;
+}
+
+/**
+ * W3C webrtc-pc `RTCRtpCodecParameters` dictionary, an entry of
+ * `RTCRtpSender.getParameters().codecs`. werift's
+ * {@link RTCRtpCodecParameters} class is its internal codec form; this is
+ * the plain dictionary it returns to applications.
+ */
+export interface RTCRtpCodecDictionary extends RTCRtpCodec {
+  payloadType: number;
+}
+
 export class RTCRtpHeaderExtensionParameters {
   id!: number;
   uri!: string;

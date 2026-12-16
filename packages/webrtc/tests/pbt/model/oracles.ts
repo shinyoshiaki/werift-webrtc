@@ -13,6 +13,7 @@ import {
   compareCandidatePairPriority,
   type IceConnection,
 } from "../../../src/imports/ice";
+import { isCodecCompatible } from "../../../src/media/codecCompatibility";
 import { getTrackSourceCodecs } from "../../../src/media/track";
 import type {
   AppliedStep,
@@ -509,6 +510,7 @@ export class ModelOracles implements Observer {
       }
     }
     this.announcedOnce(pc, label);
+    this.answerCodecSets(pc, label);
     this.streamIds(step, label);
     for (const t of pc.getTransceivers()) {
       // m-line のない transceiver は (停止したものを除き) currentDirection を持たない。
@@ -989,6 +991,73 @@ export class ModelOracles implements Observer {
         [role, channel.id % 2],
         `${label}: ID ${channel.id} of ${channel.label}`,
       ).toEqual([role, role === "client" ? 0 : 1]);
+    }
+  }
+
+  /**
+   * Assert (answer codecs, `resolveAnswerCodecs`): on the offerer of the
+   * applied answer / pranswer, every live m-line receives only codecs of its
+   * offer (a MIME type of the local offer's m-line; the payload type is the
+   * answer's) and sends
+   * only codecs of the remote description that it can send (configured, and
+   * compatible with a fixed track source). An answer may add a codec the
+   * offer did not list (wire mutation `codecAdded`); it is sent, never
+   * received. On the answerer both sets are the same.
+   */
+  private answerCodecSets(pc: RTCPeerConnection, label: string) {
+    const local = pc.localDescription;
+    const remote = pc.remoteDescription;
+    if (!local || !remote) return;
+    if (!["stable", "have-remote-pranswer"].includes(pc.signalingState)) {
+      return;
+    }
+    const key = (c: { payloadType: number; mimeType: string }) =>
+      `${c.payloadType} ${c.mimeType.toLowerCase()}`;
+    const keys = (sdp: string, mid: string) => {
+      const media = SessionDescription.parse(sdp).media.find(
+        (m) => m.rtp.muxId === mid,
+      );
+      return media && new Set(media.rtp.codecs.map(key));
+    };
+    for (const t of pc.getTransceivers()) {
+      if (t.mid == undefined || t.stopping || t.stopped) continue;
+      if (local.type !== "offer") {
+        expect(t.sendCodecs, `${label}: answerer send codecs of ${t.mid}`).toBe(
+          t.codecs,
+        );
+        continue;
+      }
+      const offered = keys(local.sdp, t.mid);
+      const answered = keys(remote.sdp, t.mid);
+      if (!offered || !answered) continue;
+      // 受信 codec は answer の codec オブジェクト (PT は answer のもの、配線上で
+      // 付け替えられることもある) なので、offer との比較は MIME で行う。
+      const offeredMimeTypes = new Set(
+        [...offered].map((k) => k.split(" ")[1]),
+      );
+      for (const codec of t.codecs) {
+        expect(
+          offeredMimeTypes.has(codec.mimeType.toLowerCase()),
+          `${label}: ${t.mid} receives ${key(codec)}, which its offer did not list`,
+        ).toBe(true);
+      }
+      const configured = pc.config.codecs[t.kind] ?? [];
+      const source = getTrackSourceCodecs(t.sender.track);
+      for (const codec of t.sendCodecs) {
+        expect(
+          answered.has(key(codec)),
+          `${label}: ${t.mid} sends ${key(codec)}, which the answer did not list`,
+        ).toBe(true);
+        if (/\/(rtx|red)$/i.test(codec.mimeType)) continue;
+        expect(
+          configured.some(
+            (c) => c.mimeType.toLowerCase() === codec.mimeType.toLowerCase(),
+          ) &&
+            (source == undefined ||
+              source.some((s) => isCodecCompatible(s, codec))),
+          `${label}: ${t.mid} sends ${key(codec)}, which it cannot send`,
+        ).toBe(true);
+      }
     }
   }
 

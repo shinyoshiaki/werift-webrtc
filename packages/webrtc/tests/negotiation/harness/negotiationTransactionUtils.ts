@@ -428,8 +428,11 @@ function assertDescriptionBindings(pc: RTCPeerConnection) {
         ).toBe(media.iceParams.usernameFragment);
       }
       // app の stop() は pipeline をその場で解放する (port 0 は次の自分の offer で交渉)。
+      // 受信 codec がない m-line (offer と共通の codec がない remote answer、
+      // `resolveAnswerCodecs`) は受信経路を登録しない。
       if (
         !transceiver.stopping &&
+        transceiver.codecs.length > 0 &&
         ["sendonly", "sendrecv"].includes(media.direction ?? "inactive") &&
         ["recvonly", "sendrecv"].includes(transceiver.direction) &&
         !sendsByRid(media) &&
@@ -514,6 +517,7 @@ function assertDescriptionBindings(pc: RTCPeerConnection) {
  * | DTLS role / fingerprint | current | current; a new association (BUNDLE split owner) is provisional; a role change of a connecting / connected association is rejected (also at the answer) | `assertDtlsBindings` |
  * | Receive codec / RTCP feedback | both | both | `assertRouterAndCodecs` |
  * | Send codec | current (the offer only proposes) | provisional on both sides | `expectedLive("sendCodec")` |
+ * | Send codecs (`transceiver.sendCodecs`, `getParameters().codecs`) | current (`[]` before the first answer / pranswer) | provisional on both sides; a remote answer / pranswer may add a sendable codec the offer did not list (sent, never received: `resolveAnswerCodecs`) | `assertEffectiveValues`, `assertRouterAndCodecs` |
  * | Direction (`currentDirection`, sending) | current | provisional (`inactive` / `recvonly` stops sending) | `expectedLive("direction")` |
  * | BUNDLE owner / transport | current | both (a split owner is provisional) | `assertDescriptionBindings` |
  * | SCTP port | current | reject a change of an existing association (also at the answer) | `assertSctpBinding` |
@@ -612,9 +616,32 @@ function assertEffectiveValues(pc: RTCPeerConnection, snapshot: Snapshot) {
     );
     const sender = transceiver.sender;
     if (codecMedia && sender.codec && !transceiver.stopping) {
-      // その description の先頭 (RTX 以外) の codec で送る。
+      // その description の先頭 (RTX 以外) の codec のうち、送信できるもので送る。
+      // local (この peer が作った) answer は送信できる codec だけを並べる。
+      // remote answer / pranswer は offer にない codec を足してよく、効いている
+      // 送信 codec (`[[SendCodecs]]`、`getParameters().codecs`: answer / pranswer で
+      // 決まり、remote offer の保留中は変わらない) はその description の部分集合になる。
+      const sendCodecs = sender.getParameters().codecs;
+      const sendable = (c: { payloadType: number; mimeType: string }) =>
+        codecSource!.side === "local" ||
+        sendCodecs.some(
+          (s) =>
+            s.payloadType === c.payloadType &&
+            s.mimeType.toLowerCase() === c.mimeType.toLowerCase(),
+        );
+      if (codecSource!.side === "remote") {
+        for (const codec of sendCodecs) {
+          expect(
+            codecMedia.rtp.codecs.some(
+              (c) =>
+                c.payloadType === codec.payloadType &&
+                c.mimeType.toLowerCase() === codec.mimeType.toLowerCase(),
+            ),
+          ).toBe(true);
+        }
+      }
       const first = codecMedia.rtp.codecs.find(
-        (c) => c.name.toLowerCase() !== "rtx",
+        (c) => c.name.toLowerCase() !== "rtx" && sendable(c),
       );
       expect([
         sender.codec.payloadType,
@@ -925,6 +952,15 @@ function assertRouteTables(pc: RTCPeerConnection, snapshot: Snapshot) {
     if (!transceiver || transceiver.stopping) continue;
     const receiver = transceiver.receiver;
     const tables = receiver.snapshotReceiveTables();
+    // 受信 codec がない m-line (offer と共通の codec がない remote answer、
+    // `resolveAnswerCodecs`) は受信経路も復号表も持たない。
+    if (transceiver.codecs.length === 0) {
+      expect(tables.codecs).toEqual({});
+      for (const { ssrc } of media.ssrc) {
+        expect(router.ssrcTable[ssrc]).not.toBe(receiver);
+      }
+      continue;
+    }
     const rtxSsrcs = new Set<number>();
     // RTX の対応は、両側の m-line が rtx codec を交渉したときだけある。
     const hasRtx = (m?: MediaDescription) =>
@@ -1061,6 +1097,8 @@ function assertRouterAndCodecs(pc: RTCPeerConnection, snapshot: Snapshot) {
     }
     // stable の送信側は、確定した SDP (current の local と remote の両方) にある
     // codec で送る (未適用の offer の解決結果は送信 codec にならない)。
+    // offerer は remote answer が追加した送信可能な codec でも送る
+    // (`resolveAnswerCodecs`): その codec は remote answer にあればよい。
     const sender = transceiver.sender;
     if (
       pc.signalingState === "stable" &&
@@ -1070,9 +1108,12 @@ function assertRouterAndCodecs(pc: RTCPeerConnection, snapshot: Snapshot) {
       const localMedia = snapshot.currentLocal?.media.find(
         (m) => m.rtp.muxId === media.rtp.muxId,
       );
-      const negotiated = media.rtp.codecs.filter((codec) =>
-        localMedia?.rtp.codecs.some((c) => sameNegotiatedCodec(c, codec)),
-      );
+      const negotiated =
+        snapshot.currentRemote?.type === "answer"
+          ? media.rtp.codecs
+          : media.rtp.codecs.filter((codec) =>
+              localMedia?.rtp.codecs.some((c) => sameNegotiatedCodec(c, codec)),
+            );
       const sent = negotiated.find(
         (c) => c.payloadType === sender.codec!.payloadType,
       );
