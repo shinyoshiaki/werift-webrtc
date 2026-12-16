@@ -16,6 +16,10 @@ export const sharedOptimizeDeps: ViteUserConfig["optimizeDeps"] = {
 
 export const sharedTest = {
   globals: true,
+  // e2e has its own package-lock.json and can run beside workspace Vitest
+  // processes that use the root lockfile. Give its fs module cache a separate
+  // metadata file so concurrent lockfile checks cannot clear each other's cache.
+  fsModuleCachePath: "node_modules/.vitest-cache",
   testTimeout: 20_000,
   // Node-only tests live in tools/tests (npm run test:tools).
   // CI / chrome:prod は通常 e2e のみ。simulations は CI 対象外（npm run test:sim）。
