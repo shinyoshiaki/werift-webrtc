@@ -4,12 +4,12 @@ ide:
   version: 1
   title: "別の相手へ handover すると、同じ RTCDtlsTransport の上で DTLS 接続を張り直す（#927）"
   dock: right
-  baseCommit: "db8757db3448e125d0b90143be71c50c25e72c07"
+  baseCommit: "31c80934788590877b01449fca59da5cc30309bf"
 ---
 # 別の相手へ handover すると、同じ RTCDtlsTransport の上で DTLS 接続を張り直す
 
 接続中の werift に、**別の証明書と別の ICE 資格情報（ufrag / pwd）を持つ相手**の answer（または offer）を渡すと、これまでは `InvalidModificationError` で拒否され、DataChannel も音声も新しい相手につながりませんでした（#927）。
-今回の変更で、fingerprint と remote ICE 資格情報が**両方とも**変わったときだけ、その transport の DTLS 接続（association）を新しく張り直すようになりました。`RTCDtlsTransport` オブジェクトはそのまま残り、古い相手とのデータは新しい相手に渡りません。
+今回の変更で、fingerprint と remote ICE 資格情報が**両方とも**変わったときだけ、その transport の DTLS 接続（association）を新しく張り直すようになりました。`RTCDtlsTransport` オブジェクトはそのまま残り、古い相手とのデータは新しい相手に渡りません。Chrome 159 と Firefox 159 を相手にした handover（ブラウザが古い相手の場合と、新しい相手の場合）でも動作を確認しました。
 
 用語:
 - **fingerprint**: SDP の `a=fingerprint`。相手の証明書のハッシュで、DTLS ハンドシェイクで相手を認証するときに照合する値です。
@@ -140,9 +140,82 @@ sequenceDiagram
 
 これらはすべて [packages/webrtc/tests/issue/927.test.ts](review-file:packages/webrtc/tests/issue/927.test.ts:724) にテストがあります（724 行目以降）。
 
+## 実ブラウザとの handover
+
+ブラウザ側の扱いを確かめるため、Chrome / Firefox の E2E テストに handover のシナリオを 2 つ追加しました。ブラウザが古い相手になる場合と、新しい相手になる場合です。
+
+```mermaid
+flowchart LR
+  subgraph S1["datachannel_handover_from_browser（ブラウザ = 古い相手）"]
+    direction LR
+    B1["ブラウザ"] -- "① 接続済み" --- A1["werift a"]
+    A1 -- "② handover" --> W1["werift b（別の証明書）"]
+    A1 -. "SCTP ABORT / close_notify" .-> B1
+  end
+  subgraph S2["datachannel_handover_to_browser（ブラウザ = 新しい相手）"]
+    direction LR
+    O2["werift old（別の証明書）"] -- "① 接続済み" --- A2["werift a"]
+    A2 -- "② handover" --> B2["ブラウザ"]
+    A2 -. "SCTP ABORT / close_notify" .-> O2
+  end
+```
+
+- **ブラウザが古い相手**: werift `a` がブラウザと接続した後、別の証明書を持つ werift `b` へ乗り換えます。ブラウザ側の DataChannel と `RTCDtlsTransport` は、5 秒以内に `closed` になります。ICE の consent（相手が応答し続けているかの確認）が切れるまでの約 30 秒を待たずに閉じるので、ブラウザは werift が送る SCTP ABORT と close_notify を受け取って閉じたと言えます。`a` は `b` と新しい DataChannel でメッセージをやり取りでき、`getRemoteCertificates()` は `b` の証明書を返します。
+- **ブラウザが新しい相手**: werift `a` が werift `old` と接続した後、ICE restart の offer をブラウザに渡し、ブラウザの answer で乗り換えます。ブラウザは新しい DataChannel で `a` からのメッセージを受け取ります。`old` の DataChannel と DTLS は閉じます。`a` の `getRemoteCertificates()` は、ブラウザの answer にある fingerprint と一致します。
+
+テストは [e2e/tests/datachannel/handover.test.ts:14](review-file:e2e/tests/datachannel/handover.test.ts:14)（ブラウザ = 古い相手）と [handover.test.ts:55](review-file:e2e/tests/datachannel/handover.test.ts:55)（ブラウザ = 新しい相手）です。werift 側の手順は [e2e/server/handler/datachannel/handover.ts:96](review-file:e2e/server/handler/datachannel/handover.ts:96)（`b` への乗り換え）と [handover.ts:154](review-file:e2e/server/handler/datachannel/handover.ts:154)（ブラウザの answer の適用）にあります。ブラウザの ICE candidate は answer を適用するまで保留します。それまでの `a` は `old` の ICE 資格情報しか知らないためです。
+
+同じテストを修正前の develop（`ecbb58778`）で実行すると、2 件とも元の #927 のエラー（`InvalidModificationError: Changing the fingerprint of a connected DTLS association is unsupported`）で失敗します。このテストは今回の修正がないと通りません。
+
+## WPT `getRemoteCertificates.html` の失敗は、テスト実行環境の realm の違いが原因でした
+
+前回「原因未調査」としていた失敗は、werift の不具合ではありませんでした。WPT のテストコードは Node の `vm` で作った別の realm（グローバルオブジェクトの組。`ArrayBuffer` などのコンストラクタも realm ごとに別物）で動きます。werift が返す `ArrayBuffer` は Node 本体の realm のものなので、テスト側の `cert instanceof ArrayBuffer` が false になっていました。WPT ランナーの sandbox に Node 本体の `ArrayBuffer` と型付き配列を渡すように直しました。
+
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-family:var(--review-font)">
+<svg viewBox="0 0 330 250" width="100%" role="img" aria-label="修正前: realm が違い instanceof が false">
+<text x="165" y="18" text-anchor="middle" font-size="15" font-weight="bold" fill="var(--review-danger)">修正前</text>
+<g fill="none" stroke-width="1.5">
+<rect x="15" y="30" width="300" height="46" rx="6" stroke="var(--review-border)"/>
+<rect x="15" y="98" width="300" height="56" rx="6" stroke="var(--review-danger)" stroke-width="2.5"/>
+<rect x="15" y="176" width="300" height="56" rx="6" stroke="var(--review-danger)" stroke-width="2.5"/>
+</g>
+<g stroke="var(--review-muted)"><line x1="165" y1="76" x2="165" y2="98"/><line x1="165" y1="154" x2="165" y2="176"/></g>
+<g font-size="12" text-anchor="middle" fill="var(--review-fg)">
+<text x="165" y="50">werift: getRemoteCertificates()</text><text x="165" y="66" fill="var(--review-muted)">Node 本体の realm の ArrayBuffer を返す</text>
+<text x="165" y="118">WPT sandbox（vm.createContext）</text><text x="165" y="134" fill="var(--review-danger)">ArrayBuffer を渡していない</text><text x="165" y="148" fill="var(--review-danger)">→ vm 側の別の ArrayBuffer が使われる</text>
+<text x="165" y="198" fill="var(--review-danger)">cert instanceof ArrayBuffer → false</text><text x="165" y="216" fill="var(--review-danger)" font-weight="bold">FAIL</text>
+</g>
+</svg>
+<svg viewBox="0 0 330 250" width="100%" role="img" aria-label="修正後: 同じ realm の ArrayBuffer で instanceof が true">
+<text x="165" y="18" text-anchor="middle" font-size="15" font-weight="bold" fill="var(--review-success)">修正後</text>
+<g fill="none" stroke-width="1.5">
+<rect x="15" y="30" width="300" height="46" rx="6" stroke="var(--review-border)"/>
+<rect x="15" y="98" width="300" height="56" rx="6" stroke="var(--review-accent)" stroke-width="2.5"/>
+<rect x="15" y="176" width="300" height="56" rx="6" stroke="var(--review-success)" stroke-width="2.5"/>
+</g>
+<g stroke="var(--review-muted)"><line x1="165" y1="76" x2="165" y2="98"/><line x1="165" y1="154" x2="165" y2="176"/></g>
+<g font-size="12" text-anchor="middle" fill="var(--review-fg)">
+<text x="165" y="50">werift: getRemoteCertificates()</text><text x="165" y="66" fill="var(--review-muted)">Node 本体の realm の ArrayBuffer を返す</text>
+<text x="165" y="118">WPT sandbox（vm.createContext）</text><text x="165" y="134" fill="var(--review-accent)">HOST_BINARY_DATA_GLOBALS を渡す</text><text x="165" y="148" fill="var(--review-accent)">→ ArrayBuffer・型付き配列が Node 本体と同じ</text>
+<text x="165" y="198" fill="var(--review-success)">cert instanceof ArrayBuffer → true</text><text x="165" y="216" fill="var(--review-success)" font-weight="bold">PASS</text>
+</g>
+</svg>
+</div>
+<div style="font-family:var(--review-font);font-size:12px;color:var(--review-muted);margin-top:4px">
+<span style="color:var(--review-danger)">■</span> 問題の箇所　<span style="color:var(--review-accent)">■</span> 変更箇所　<span style="color:var(--review-success)">■</span> 修正後の結果　<span style="color:var(--review-border)">■</span> 変わらない部分<br>
+werift が返す値は同じです。結果が分かれるのは、テスト側の <code>ArrayBuffer</code> がどの realm のものかという点だけです。
+</div>
+
+- sandbox に渡すコンストラクタの一覧: [packages/webrtc/tools/wpt-runner/runner.ts:565](review-file:packages/webrtc/tools/wpt-runner/runner.ts:565)。sandbox に展開している箇所は [runner.ts:598](review-file:packages/webrtc/tools/wpt-runner/runner.ts:598) です。差分は [runner.ts](review-diff:packages/webrtc/tools/wpt-runner/runner.ts:565) で見られます。
+- develop で同じ subtest を 5 回実行すると、5 回とも `getRemoteCertificates is not a function` で失敗しました。develop にはこのメソッドがまだなかったためで、今回の変更による回帰ではありません。
+- 修正後は 10 回の full run すべてで PASS したので、baseline に追加しました（[packages/webrtc/wpt/baseline.json:827](review-file:packages/webrtc/wpt/baseline.json:827)）。sandbox の修正を戻すと、この subtest が回帰として検出されます。
+- 同じ sandbox は `RTCDataChannel-send.html` など他の WPT ファイルでも使われます。修正前後を 6 回ずつ交互に full run したところ、結果が一貫して変わった subtest は `getRemoteCertificates` だけでした。glare や rollback の subtest は修正の有無にかかわらず結果が揺れていて、baseline にも入っていません。
+
 ## 検証結果
 
-実行した結果とコードを読んで確認した内容を分けて書きます。下の実行結果は、`14afce2e3` に当時の未コミット変更を足した状態で `ticket queue-command` を使って測ったものです。そのあと、CI 修正の 2 コミットで内部 API を分割し（`setReadyStateFromRemote`、`buildAnswerSdpForAssociation`。コードを読んで動作が変わらないことを確認済み）、develop をマージしました。この最新 HEAD では、チケットの CI が success になっていることだけを確認しています。
+実行した結果とコードを読んで確認した内容を分けて書きます。すべて `ticket queue-command` で実行しました。
+
+**前回の検証**（`14afce2e3` に当時の未コミット変更を足した状態）。そのあと CI 修正の 2 コミットで内部 API を分割しました（`setReadyStateFromRemote`、`buildAnswerSdpForAssociation`）。動作が変わらないことはコードを読んで確認しました。
 
 | 試した条件 | 期待した結果 | 実際の結果 |
 | --- | --- | --- |
@@ -151,13 +224,26 @@ sequenceDiagram
 | `npm run pbt:deep` 9 suites（判定関数の PBT `dtlsAssociationPlan` 300 件、再交渉シナリオ 2165 件、leak 655 件などを develop `9e3a91b34` と比較） | branch だけの失敗 0 | 9 suites すべてで確定失敗 0 |
 | `npm run wpt` 10 回 | 回帰 0、`handover-datachannel.html` が PASS | 10 回とも exit 0、REGRESSION 0、handover-datachannel は毎回 PASS 1 / FAIL 0 |
 | `npm run doc` を 2 回実行 | 生成物が一致 | ハッシュ一致 |
-| `npm run format`、`git diff --check` | 問題なし | exit 0 |
 
-`handover-datachannel.html` の PASS を [packages/webrtc/wpt/baseline.json:143](review-file:packages/webrtc/wpt/baseline.json:143) に追加しました。代表的な回帰テストは [packages/webrtc/tests/issue/927.test.ts:53](review-file:packages/webrtc/tests/issue/927.test.ts:53) の handover マトリクスです（向き × DTLS role × bundlePolicy）。判定関数の性質テストは [packages/webrtc/tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts](review-file:packages/webrtc/tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts) です。
+**今回の検証**（`f4d36a70d` に、E2E テスト追加と WPT ランナー修正の未コミット変更を足した状態。この変更はその後 `354bdaab4` としてコミットされています）
+
+| 試した条件 | 期待した結果 | 実際の結果 |
+| --- | --- | --- |
+| 新しい E2E ファイルだけを Chrome 159 で 10 回実行（リトライなし） | 2 件とも成功 | 10 回とも 2 passed |
+| 同じファイルを Firefox 159 で実行（`firefox:ci`、記録はリポジトリ外） | 2 件とも成功 | 2 passed |
+| 同じテストを develop `ecbb58778` で実行 | 2 件とも失敗（修正がないと通らないことの確認） | 2 failed。サーバー側のログに `InvalidModificationError` |
+| `npm run e2e`（Chrome の全 E2E と DTLS suite） | 全件成功 | Chrome 32 files / 90 tests、DTLS 4 files / 43 tests がすべて passed |
+| WPT `getRemoteCertificates.html` だけを branch と develop で 5 回ずつ実行 | 失敗の原因を切り分ける | branch は `instanceof ArrayBuffer` で、develop は `is not a function` で毎回失敗 |
+| WPT の full run を修正前後で 6 回ずつ交互に実行 | 修正で変わるのは `getRemoteCertificates` だけ | `getRemoteCertificates` は修正後 6/6、修正前 0/6 で PASS。12 回とも REGRESSION 0 |
+| 修正後の WPT full run を計 10 回 | 毎回 PASS、回帰 0 | 10 回とも PASS、REGRESSION 0 |
+| ルートの `npm run type`、`e2e` の `npm run type`、変更ファイルの biome、`git diff --check` | 問題なし | すべて exit 0。biome の修正もなし |
+
+`handover-datachannel.html` の PASS は [packages/webrtc/wpt/baseline.json:143](review-file:packages/webrtc/wpt/baseline.json:143) にあります。代表的な回帰テストは [packages/webrtc/tests/issue/927.test.ts:53](review-file:packages/webrtc/tests/issue/927.test.ts:53) の handover マトリクスです（向き × DTLS role × bundlePolicy）。判定関数の性質テストは [packages/webrtc/tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts](review-file:packages/webrtc/tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts) です。
 
 ## 残るリスク
 
-- **Chrome / Firefox の実ブラウザとの handover は未実施です。** werift 同士のテストと WPT（werift 側の runner）でしか確かめていません。ブラウザ側が古い相手からの close_notify や ABORT をどう扱うかは確かめていないので、`npm run e2e` に handover のシナリオを足して確認します。
-- **WPT `getRemoteCertificates.html` が 10 回とも FAIL 1 でした。** baseline との比較では回帰ではありません（REGRESSION 0）が、原因はまだ調べていません。develop の worktree で同じ subtest を実行すると、今回の変更と関係があるかを切り分けられます。
+- **今回の変更のあとに develop をマージした HEAD `31c809347` では、テストを再実行していません。** マージで入った develop の変更（CI の並列実行とテスト設定）は werift の `src` に触れていません。CI の結果で確認できます。
+- **`npm run test:small` と `pbt:deep` は今回再実行していません。** 今回の変更は E2E テストと WPT ランナーだけで、werift の `src` を変えていないためです。
+- **Firefox の E2E は、新しいファイルの 1 回だけです。** 全 Firefox suite は、PR の CI の `firefox-e2e` ジョブで実行されます。
 - **`npm run doc:check` は未実施です**（未コミットの doc 変更があると必ず失敗するため）。代わりに `npm run doc` を 2 回実行し、生成物のハッシュが一致することを確認しました。
 - 同じ証明書を使い回す相手へ handover して role も変わらない場合は、仕様上 ICE restart と区別できません。張り直さずに接続を保ちます。これは意図した動作で、`docs/browser-api-compatibility.md` に書いています。
