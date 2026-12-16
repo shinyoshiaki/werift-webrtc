@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { playwright } from "@vitest/browser-playwright";
 import { chromium } from "playwright";
@@ -40,9 +41,14 @@ export default defineConfig({
   test: {
     name: "dtls",
     globals: true,
-    // Keep the e2e cache separate from workspace Vitest processes that use
-    // the root lockfile; all e2e configs share e2e's package-local cache.
-    fsModuleCachePath: "node_modules/.vitest-cache",
+    ...(process.env.WERIFT_CI_PARALLEL
+      ? {
+          fsModuleCachePath: resolve(
+            process.cwd(),
+            "node_modules/.vitest-cache",
+          ),
+        }
+      : {}),
     include: ["tests/dtls/**/*.test.ts"],
     testTimeout: 40_000,
     fileParallelism: false,

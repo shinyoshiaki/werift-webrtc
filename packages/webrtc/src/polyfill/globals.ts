@@ -1,4 +1,7 @@
-import type { RTCDataChannel as WeriftRTCDataChannel } from "../dataChannel";
+import type {
+  RTCDataChannel as WeriftRTCDataChannel,
+  RTCErrorEvent as WeriftRTCErrorEvent,
+} from "../dataChannel";
 import type {
   MediaStream as WeriftMediaStream,
   MediaStreamTrack as WeriftMediaStreamTrack,
@@ -13,7 +16,10 @@ import type {
   RTCTrackEvent as WeriftRTCTrackEvent,
 } from "../peerConnection";
 import type { RTCSessionDescription as WeriftRTCSessionDescription } from "../sdp";
-import type { RTCDtlsTransport as WeriftRTCDtlsTransport } from "../transport/dtls";
+import type {
+  RTCDtlsTransport as WeriftRTCDtlsTransport,
+  RTCError as WeriftRTCError,
+} from "../transport/dtls";
 import type {
   RTCIceCandidate as WeriftRTCIceCandidate,
   RTCIceTransport as WeriftRTCIceTransport,
@@ -35,6 +41,8 @@ declare global {
   var RTCTrackEvent: typeof WeriftRTCTrackEvent;
   var RTCPeerConnectionIceErrorEvent: typeof WeriftRTCPeerConnectionIceErrorEvent;
   var OverconstrainedError: typeof WeriftOverconstrainedError;
+  var RTCError: typeof WeriftRTCError;
+  var RTCErrorEvent: typeof WeriftRTCErrorEvent;
 
   // Without lib.dom there is no global `MediaStreamTrack` / `MediaStream`
   // type; merging werift's classes keeps the type of a library's `.d.ts`
