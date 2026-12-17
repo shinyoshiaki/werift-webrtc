@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { randomUUID } from "crypto";
 
 import type { CodecFrame, DepacketizerOutput } from "./depacketizer";
@@ -14,7 +16,7 @@ export class DtxBase implements Processor<DtxInput, DtxOutput> {
   readonly id = randomUUID().toString();
   previousTimestamp?: number;
   private fillCount = 0;
-  private internalStats = {};
+  private internalStats: Record<string, string> = {};
   constructor(ptime: number, dummyPacket: Buffer) {
     this.ptime = ptime;
     this.dummyPacket = dummyPacket;

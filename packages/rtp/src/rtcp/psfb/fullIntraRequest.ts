@@ -1,4 +1,6 @@
-import { bufferReader, bufferWriter } from "../../../../common/src";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { bufferReader, bufferWriter } from "../../../../common/src/sansio";
 
 type firEntry = { ssrc: number; sequenceNumber: number };
 
@@ -11,7 +13,12 @@ export class FullIntraRequest {
   fir: firEntry[] = [];
 
   constructor(props: Partial<FullIntraRequest> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("count" in props) this.count = props.count!;
+    if ("senderSsrc" in props) this.senderSsrc = props.senderSsrc!;
+    if ("mediaSsrc" in props) this.mediaSsrc = props.mediaSsrc!;
+    if ("fir" in props) this.fir = props.fir!;
   }
 
   /**

@@ -1,4 +1,4 @@
-import { crc32 } from "../../imports/common";
+import { crc32 } from "../../imports/commonSansIo";
 
 import {
   DTLS_DEMUX_FIRST_BYTE_MAX,

@@ -33,7 +33,11 @@ consumed prefix lazily, so indexed access (`at`) stays O(1).
 
 ##### items?
 
-`Iterable`\<`T`, `any`, `any`\>
+readonly `T`[]
+
+initial elements (copied). An array rather than any
+  `Iterable`: iterating a generic iterable is not buildable with the
+  Sans-I/O scriptc `--lib` build.
 
 #### Returns
 
@@ -55,7 +59,7 @@ consumed prefix lazily, so indexed access (`at`) stays O(1).
 
 ### \[iterator\]()
 
-> **\[iterator\]**(): `Iterator`\<`T`\>
+> **\[iterator\]**(): `object`
 
 Iterates from the front. Safe against `shift()` while iterating (e.g.
 across an `await`): elements removed meanwhile are skipped and iteration
@@ -63,7 +67,23 @@ continues with the current front instead of jumping over live elements.
 
 #### Returns
 
-`Iterator`\<`T`\>
+`object`
+
+##### next
+
+> **next**: () => `object`
+
+###### Returns
+
+`object`
+
+###### done
+
+> **done**: `boolean` = `true`
+
+###### value
+
+> **value**: `T`
 
 #### Implementation of
 
