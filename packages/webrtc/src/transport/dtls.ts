@@ -558,7 +558,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * @internal Start a new DTLS association on the same transport (RFC 8842 section 3.1).
+   * @internal RFC 8842 section 3.1.
    * @see tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
    * @see tests/issue/927.test.ts "a handover while the first handshake is in flight: only the new association connects"
    * @see tests/issue/927.test.ts "$direction handover interrupted by $interrupt before the new association connected: it connects once"
@@ -580,7 +580,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.sped) this.replaceSpedSession();
     void (async () => {
       try {
-        // close_notify (RFC 5246 section 7.2.1), as stop() does.
+        // Test: tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
         if (socket && !socket.terminated) {
           await socket.sendAlert(AlertLevel.warning, AlertDesc.CloseNotify, {
             timeoutMs: DTLS_ALERT_SEND_TIMEOUT_MS,
@@ -1437,8 +1437,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (ctx.generation !== this.liveIceGeneration) return;
     // ICE restart 後も相手が新 pair へ移るまでは、旧世代の選択 pair の media を
     // 受け付ける (RFC 8445 §9)。DTLS の認証経路には使わない。
-    // 置き換えた association の旧 peer の pair は受け付けない:
-    // tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
+    // Test: tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
     if (ctx.fromPreviousSelectedPair) {
       if (this.previousPairOfReplacedAssociation) return;
     } else {
@@ -1692,9 +1691,10 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * Remote certificate for getStats() and getRemoteCertificates(). The DTLS socket throws if the association
-   * is torn down, so skip the getter unless this transport is connected.
-   * Unexpected throws while connected are left to propagate.
+   * The DTLS socket throws if the association is torn down, so skip the
+   * getter unless this transport is connected. Unexpected throws while
+   * connected are left to propagate.
+   * @see tests/issue/927.dtls.test.ts "getRemoteCertificates is empty until the transport is connected"
    */
   private currentRemoteCertificate() {
     if (!this.dtls || this.state !== "connected") {

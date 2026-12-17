@@ -430,8 +430,7 @@ export class SctpTransportManager {
   }
 
   /**
-   * @internal End the SCTP association with the replaced DTLS association
-   * (RFC 8842 section 3.1).
+   * @internal RFC 8842 section 3.1.
    * @see tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
    * @see tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
    */

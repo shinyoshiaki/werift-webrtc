@@ -1,8 +1,3 @@
-/**
- * Issue #927: DTLS を運ぶ carrier (`createIceTransport` / `IceSpedTransport`) と
- * fingerprint 比較の単体テスト。association の置き換え (RFC 8842 section 3.1)
- * を carrier 単位で確かめる。
- */
 import { describe, expect, it } from "vitest";
 
 import type { Connection } from "../../../ice/src";
@@ -20,8 +15,7 @@ import {
 import { createIceTransport } from "../../src/transport/dtls-ice-transport";
 import { IceSpedTransport } from "../../src/transport/sped";
 
-/** 送信を記録する pair。`sentOnPair` はこの pair の protocol へ直接送られた分。 */
-function createPair(host: string, port: number) {
+function createRecordingNominatedPair(host: string, port: number) {
   const sentOnPair: { data: Buffer; addr: [string, number] }[] = [];
   const protocol = {
     type: "udp",
@@ -67,7 +61,10 @@ describe("issue 927 carrier: pin / retire", () => {
   it("a retired IceTransport sends over the pair pinned before the selection was cleared, and receives nothing", async () => {
     // Arrange: nominated pair を pin してから ICE restart で選択が消える
     const ice = createIceStub();
-    const { pair, protocol, sentOnPair } = createPair("9.9.9.9", 9);
+    const { pair, protocol, sentOnPair } = createRecordingNominatedPair(
+      "9.9.9.9",
+      9,
+    );
     ice.nominated = pair;
     const carrier = createIceTransport(ice);
     const received: Buffer[] = [];
@@ -97,7 +94,7 @@ describe("issue 927 carrier: pin / retire", () => {
   it("pin() alone leaves an IceTransport sending over ICE", async () => {
     // Arrange: 選択済みの pair がある carrier
     const ice = createIceStub();
-    const { pair, sentOnPair } = createPair("9.9.9.9", 9);
+    const { pair, sentOnPair } = createRecordingNominatedPair("9.9.9.9", 9);
     ice.nominated = pair;
     const carrier = createIceTransport(ice);
 
@@ -113,7 +110,10 @@ describe("issue 927 carrier: pin / retire", () => {
   it("a retired IceSpedTransport sends over the pinned pair and receives nothing", async () => {
     // Arrange: pin 後に選択が消えた SPED carrier
     const ice = createIceStub();
-    const { pair, protocol, sentOnPair } = createPair("9.9.9.9", 9);
+    const { pair, protocol, sentOnPair } = createRecordingNominatedPair(
+      "9.9.9.9",
+      9,
+    );
     ice.nominated = pair;
     const carrier = new IceSpedTransport(ice);
     const received: Buffer[] = [];
@@ -147,7 +147,7 @@ describe("issue 927 carrier: pin / retire", () => {
   it("pin() alone leaves an IceSpedTransport sending over ICE", async () => {
     // Arrange: 選択済みの pair がある SPED carrier
     const ice = createIceStub();
-    const { pair, sentOnPair } = createPair("9.9.9.9", 9);
+    const { pair, sentOnPair } = createRecordingNominatedPair("9.9.9.9", 9);
     ice.nominated = pair;
     const carrier = new IceSpedTransport(ice);
 
@@ -163,7 +163,7 @@ describe("issue 927 carrier: pin / retire", () => {
 
 describe("issue 927 carrier: previous selected pair", () => {
   const previousPairDatagram = (ice: Connection): IceDatagramContext => {
-    const { pair, protocol } = createPair("8.8.8.8", 8);
+    const { pair, protocol } = createRecordingNominatedPair("8.8.8.8", 8);
     return {
       bytes: dtls,
       source: pair.remoteAddr,
@@ -197,7 +197,7 @@ describe("issue 927 carrier: previous selected pair", () => {
     });
     const received: Buffer[] = [];
     carrier.onData = (buf) => received.push(buf);
-    const { pair, protocol } = createPair("9.9.9.9", 9);
+    const { pair, protocol } = createRecordingNominatedPair("9.9.9.9", 9);
     const datagram = connectionDatagramEvent(ice);
 
     // Act: 旧 pair の DTLS、現世代の認証済み pair の DTLS、再び旧 pair の DTLS

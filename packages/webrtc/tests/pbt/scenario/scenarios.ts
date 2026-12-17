@@ -314,7 +314,7 @@ function argument(ctx: ScenarioContext, op: Op) {
     edits.some((edit) => edit === "fingerprint" || edit === "flipSetup") &&
     !edits.some((edit) => edit.startsWith("ufrag:"))
   ) {
-    // Keep the ICE credentials: changing them too asks for a new association (RFC 8842 section 3.1).
+    // tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts "a new association needs an offer / answer, new ICE credentials and a supported fingerprint; anything else develop rejected stays rejected"
     sdp = withIceCredentialsOf(
       sdp,
       ctx.pc(op.by!).currentRemoteDescription?.sdp,

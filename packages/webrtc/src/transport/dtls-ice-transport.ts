@@ -25,8 +25,6 @@ class IceTransport implements Transport {
   readonly peerAuthenticated = true;
   private ice: IceConnection;
   /**
-   * Whether DTLS from the retained previous selected pair (RFC 8445 §9) is
-   * accepted.
    * @see tests/issue/927.carrier.test.ts "a new association's carrier drops previous selected pair DTLS until it delivers DTLS on a current pair"
    * @see tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
    * @see tests/issue/927.test.ts "after a handover, an ICE restart with the new peer keeps receiving its DTLS on the previous selected pair"
@@ -71,7 +69,6 @@ class IceTransport implements Transport {
       isDtls(ctx.bytes) &&
       allowsAuthenticatedDtlsDelivery(ctx, (this.ice as Connection).generation)
     ) {
-      // Delivered on a current pair: the previous pair is this association's own.
       this.acceptPreviousSelectedPair = true;
       this.deliver(ctx);
     }
@@ -123,15 +120,14 @@ class IceTransport implements Transport {
   private retired = false;
 
   /**
-   * RFC 8842 section 3.1 handover: remember the selected pair.
    * @see tests/issue/927.carrier.test.ts "pin() alone leaves an IceTransport sending over ICE"
+   * @see tests/issue/927.carrier.test.ts "a retired IceTransport sends over the pair pinned before the selection was cleared, and receives nothing"
    */
   pin() {
     if (!this.retired) this.pinned = pinnedPairSender(this.ice) ?? this.pinned;
   }
 
   /**
-   * The association on this carrier is being replaced.
    * @see tests/issue/927.carrier.test.ts "a retired IceTransport sends over the pair pinned before the selection was cleared, and receives nothing"
    */
   retire() {
@@ -157,7 +153,10 @@ class IceTransport implements Transport {
   }
 }
 
-/** @internal A sender bound to the pair selected now (none when nothing is selected). */
+/**
+ * @internal
+ * @see tests/issue/927.carrier.test.ts "a retired IceTransport sends over the pair pinned before the selection was cleared, and receives nothing"
+ */
 export function pinnedPairSender(
   ice: IceConnection,
 ): ((data: Buffer) => Promise<void>) | undefined {

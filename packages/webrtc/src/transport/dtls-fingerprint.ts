@@ -104,14 +104,13 @@ export function verifyRemoteCertificateFingerprint(
   }
 }
 
-/** Canonical key of one fingerprint: normalized algorithm and hex value. */
 const fingerprintKey = ({ algorithm, value }: RTCDtlsFingerprint) =>
   `${
     normalizeFingerprintAlgorithm(algorithm) ?? algorithm.trim().toLowerCase()
   }:${normalizeFingerprintValue(value)}`;
 
 /**
- * @internal Whether two `a=fingerprint` lists name the same set of certificates.
+ * @internal
  * @see tests/issue/927.carrier.test.ts "sameFingerprintSet ignores case, colons, order and duplicates"
  */
 export const sameFingerprintSet = (

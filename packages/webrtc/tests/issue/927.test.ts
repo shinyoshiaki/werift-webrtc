@@ -1094,6 +1094,46 @@ describeCases(
     );
 
     negotiationCase(
+      "an unexpected failure after the switch to the new association rejects the answer and does not restore the replaced association",
+      {
+        ref: "origin: review of issue 927",
+        exempt: "the answer is rejected after a left old",
+      },
+      async (c) => {
+        // Arrange: a と old を接続し、b の answer を用意する。
+        // 切替 (旧 association の終了と新 association の開始) の後に想定外の例外を起こす。
+        const peers = await c.given(createHandoverPeers());
+        const { a } = peers;
+        const answer = await newPeerAnswer(c, peers);
+        const [transport] = dtlsTransportsOf(a);
+        const association = transport.association;
+        vi.spyOn(
+          (a as unknown as { sctpManager: { applyDeferredRemoteSctp(): void } })
+            .sctpManager,
+          "applyDeferredRemoteSctp",
+        ).mockImplementationOnce(() => {
+          throw new Error("injected failure after the switch");
+        });
+
+        // Act: b の answer を a に適用する。
+        const rejection = await a.setRemoteDescription(answer).then(
+          () => undefined,
+          (error: Error) => error,
+        );
+
+        // Assert: answer は拒否されるが、置き換えた old との association には戻らず、
+        // transport は b の fingerprint で新しい association を待つ。
+        expect(rejection?.message).toBe("injected failure after the switch");
+        expect(transport.association).toBe(association + 1);
+        expect(
+          transport.remoteDtlsParameters?.fingerprints.map(
+            ({ value }) => value,
+          ),
+        ).toEqual([fingerprintOf(answer.sdp).split(" ")[1]]);
+      },
+    );
+
+    negotiationCase(
       "a new association that closed before its handshake started ends connect() without starting it again",
       {
         ref: "origin: review of issue 927",

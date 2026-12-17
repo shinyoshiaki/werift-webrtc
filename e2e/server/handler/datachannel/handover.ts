@@ -3,7 +3,7 @@ import type { AcceptFn } from "protoo-server";
 import { type RTCDataChannel, RTCPeerConnection } from "../../";
 import { peerConfig } from "../../fixture";
 
-/** Handover to a peer with another certificate (issue #927, RFC 8842 section 3.1). */
+// Test: e2e/tests/datachannel/handover.test.ts (issue #927)
 export class datachannel_handover {
   private a?: RTCPeerConnection;
   private aChannel?: RTCDataChannel;

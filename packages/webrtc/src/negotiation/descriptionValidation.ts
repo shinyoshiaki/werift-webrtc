@@ -164,9 +164,7 @@ export class DescriptionValidation {
   }
 
   /**
-   * Plans the DTLS association of each transport per `planDtlsAssociation`
-   * and throws on a fingerprint change it cannot apply. Returns the
-   * transports that start a new association.
+   * @see tests/issue/927.test.ts "a remote $type without a=fingerprint (bundlePolicy $bundlePolicy, DataChannel $dataChannel, ICE restart $restart) is rejected and the running association stays connected"
    * @see tests/issue/927.test.ts "a remote re-offer splitting an m-line out of BUNDLE with new ICE credentials and $change keeps the shared transport's association"
    */
   planDtlsAssociations(remoteSdp: SessionDescription) {
@@ -237,10 +235,6 @@ export class DescriptionValidation {
     }
   }
 
-  /**
-   * Validates a remote description before anything changes. Returns the
-   * transports whose DTLS association it replaces at its commit.
-   */
   validateRemote(
     remoteSdp: SessionDescription,
     signalingState: RTCSignalingState,
@@ -295,9 +289,8 @@ export class DescriptionValidation {
       // An answer or pranswer keeps the DTLS role of a live association
       // (RFC 8842 section 5.5), including one a first negotiation connected
       // at its pranswer; only a new association, such as a BUNDLE split owner
-      // prepared for this proposal or one whose fingerprints and ICE
-      // credentials changed (section 3.1), may take another role. A non-tag
-      // BUNDLE member never sets a role, so it is not checked.
+      // prepared for this proposal, may take another role. A non-tag BUNDLE
+      // member never sets a role, so it is not checked.
       if (media.port !== 0 && remoteSdp.type !== "offer") {
         const transport = this.liveTransportOf(media);
         const prepared = this.negotiation.transportByMid.get(
@@ -315,6 +308,7 @@ export class DescriptionValidation {
           remoteRole &&
           remoteRole !== "auto" &&
           transport &&
+          // Test: tests/issue/927.test.ts "$direction handover to a peer with the same certificate that changes the setup role establishes a new association (RFC 8842 section 3.1)"
           !newAssociations.has(transport) &&
           ["connecting", "connected"].includes(transport.state) &&
           transport.role !== "auto" &&

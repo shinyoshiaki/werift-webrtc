@@ -1,7 +1,3 @@
-/**
- * Issue #927 (RFC 8842 section 3.1) 共有 Arrange / Act。a が old から b へ
- * handover する。a=setup / a=fingerprint の書き換えは DTLS role と認証失敗を作る用途のみ。
- */
 import { createHash } from "node:crypto";
 
 import { expect } from "vitest";
@@ -26,7 +22,7 @@ import {
 
 export type HandoverDirection = "caller" | "callee";
 
-export type HandoverRole = "client" | "server";
+export type DtlsRoleOfAInNewAssociation = "client" | "server";
 
 type Config = NonNullable<ConstructorParameters<typeof RTCPeerConnection>[0]>;
 
@@ -34,7 +30,7 @@ export type HandoverBundlePolicy = "max-bundle" | "balanced" | "disable";
 
 export type HandoverRow = {
   direction: HandoverDirection;
-  role: HandoverRole;
+  role: DtlsRoleOfAInNewAssociation;
   bundlePolicy: HandoverBundlePolicy;
 };
 
@@ -238,11 +234,6 @@ export async function prepareNewPeerMedia(
   return { bTransceiver: transceiver, bAudio };
 }
 
-/**
- * Act: the handover up to the commit at `a`. `caller` follows
- * handover-datachannel.html, `callee` follows handover.html "initiated at
- * callee". `role` is the DTLS role `a` takes in the new association.
- */
 export async function handover(
   c: NegotiationCase,
   { a, b }: Pick<HandoverPeers, "a" | "b">,
@@ -254,7 +245,7 @@ export async function handover(
   }: {
     newPeerSctpPort?: number;
     direction: HandoverDirection;
-    role: HandoverRole;
+    role: DtlsRoleOfAInNewAssociation;
     rewriteForA?: (sdp: string) => string;
   },
 ) {

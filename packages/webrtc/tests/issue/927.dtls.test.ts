@@ -14,7 +14,6 @@ import {
 } from "./927.helpers";
 
 // https://github.com/shinyoshiaki/werift-webrtc/issues/927
-// The pieces RTCDtlsTransport.beginNewAssociation resets or exposes.
 describe("issue 927: DTLS association state", () => {
   test("getRemoteCertificates is empty until the transport is connected", async () => {
     // Arrange: まだ相手の description を受け取っていない PeerConnection

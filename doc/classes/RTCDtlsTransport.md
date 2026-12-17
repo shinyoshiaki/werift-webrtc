@@ -409,14 +409,7 @@ reserve a TSN then wait in a per-sender pacer.
 
 > **getRemoteCertificates**(): `ArrayBuffer`[]
 
-The certificate the remote peer of the current DTLS association
-authenticated with, DER-encoded (W3C WebRTC `getRemoteCertificates()`;
-werift exposes the peer's end-entity certificate, so the list has at
-most one entry). Empty until the transport is `connected`, and again
-while a new association (RFC 8842 section 3.1, e.g. a handover to
-another peer) is `connecting`: it then returns the new peer's
-certificate once that association is connected. Each call returns new
-`ArrayBuffer` copies.
+The DER-encoded end-entity certificate of the remote peer of the current DTLS association (at most one entry).
 
 #### Returns
 
@@ -424,7 +417,9 @@ certificate once that association is connected. Each call returns new
 
 #### See
 
-tests/issue/927.test.ts
+ - tests/issue/927.dtls.test.ts "getRemoteCertificates is empty until the transport is connected"
+ - tests/issue/927.dtls.test.ts "getRemoteCertificates returns the peer's end-entity certificate as one new copy per call"
+ - tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
 
 ***
 

@@ -141,7 +141,7 @@ const RETIRED_UFRAG_HISTORY = 64;
  * | replace/update | Retire the previous proposal's pending-only resources and candidate buckets; keep the baseline and the delivered-event history. A byte-identical description is idempotent. |
  * | validate | Every check (signaling transition, MIDs, BUNDLE, codecs, ICE credentials, DTLS fingerprint and role, SCTP port) runs before any live mutation (`DescriptionValidation`); a failure leaves the previous pending and current state untouched. |
  * | prepare | New transports and media objects are allocated under the proposal; a failure stops only what it allocated. |
- * | commit | Final answer only: switch BUNDLE routing, ICE generation, DTLS parameters (or the DTLS association a staged handover replaces), SCTP binding and RTP/router, then publish the current descriptions and `stable`. An unexpected failure after a DTLS association switch rejects the description but does not restore the replaced association. Asynchronous connect work starts afterwards. |
+ * | commit | Final answer only: switch BUNDLE routing, ICE generation, DTLS parameters (or the DTLS association a staged handover replaces), SCTP binding and RTP/router, then publish the current descriptions and `stable` (test: tests/issue/927.test.ts "an unexpected failure after the switch to the new association rejects the answer and does not restore the replaced association"). Asynchronous connect work starts afterwards. |
  * | rollback | Stop provisional communication, drop pending candidates and resources, restore the baseline and publish `stable`. Rolling back a first negotiation resets the connection states to `new`. |
  * | cleanup | Stop orphan proposal resources; a transport created during the transaction that no binding holds at commit stops. |
  *
@@ -196,10 +196,8 @@ const RETIRED_UFRAG_HISTORY = 64;
  * - ICE: a restart is staged on the live transport, with a provisional
  *   generation during a pranswer (`RTCIceTransport`); K switches, R drops it.
  * - DTLS: the current session and role are kept; only a new association (a
- *   BUNDLE split owner) handshakes during the proposal. A remote offer or
- *   answer that changes fingerprints and remote ICE credentials of a live
- *   transport replaces its association at K (RFC 8842 section 3.1;
- *   `planDtlsAssociation`, `beginNewAssociation`).
+ *   BUNDLE split owner) handshakes during the proposal; a handover
+ *   (`planDtlsAssociation`) replaces the association at K.
  *   test: tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
  *   test: tests/issue/927.test.ts "a rollback of the new peer's offer leaves the current association, SCTP and SRTP untouched"
  *   test: tests/issue/927.test.ts "a fingerprint change with the same ICE credentials is rejected while the first handshake is still connecting"

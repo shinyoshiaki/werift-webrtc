@@ -381,15 +381,14 @@ export class IceSpedTransport implements Transport {
   private retired = false;
 
   /**
-   * RFC 8842 section 3.1 handover: remember the selected pair.
    * @see tests/issue/927.carrier.test.ts "pin() alone leaves an IceSpedTransport sending over ICE"
+   * @see tests/issue/927.carrier.test.ts "a retired IceSpedTransport sends over the pinned pair and receives nothing"
    */
   pin() {
     if (!this.retired) this.pinned = pinnedPairSender(this.ice) ?? this.pinned;
   }
 
   /**
-   * The association on this transport is being replaced.
    * @see tests/issue/927.carrier.test.ts "a retired IceSpedTransport sends over the pinned pair and receives nothing"
    */
   retire() {
