@@ -133,3 +133,22 @@ export function createBinaryDataFixture() {
 export function createFilledQueue(count: number) {
   return new FifoQueue<number>([...Array(count).keys()]);
 }
+
+/**
+ * CRC の既知ベクトル。"123456789" は CRC カタログ (reveng) の check 値。
+ * 長い入力は slice-by-16 の経路 (16 バイト以上) を通すための 0..255 の列で、
+ * 期待値は Node.js の zlib.crc32 / 移植前の実装で求めた値。
+ */
+export function createCrcVectors() {
+  const bytes = Buffer.from([...Array(256).keys()]);
+  return {
+    check: "123456789",
+    crc32Check: 0xcbf43926,
+    crc32cCheck: 0xe3069283,
+    bytes,
+    // 移植前の実装 (new Array(256) のテーブル) で求めた値
+    crc32cBytes: 0x9c44184b,
+    // 非 ASCII を含む文字列 (2 / 3 / 4 バイトの UTF-8 経路)
+    unicode: "é€😀",
+  };
+}

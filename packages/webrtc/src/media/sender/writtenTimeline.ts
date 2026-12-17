@@ -1,4 +1,4 @@
-import { uint32Add } from "../../imports/common";
+import { uint32Add } from "../../imports/commonSansIo";
 
 /**
  * Output RTP timestamps of the media a track wrote into the sender (sent or

@@ -8,7 +8,7 @@
 //   I=L=F=V=Z=0, P=0 key / P=1 inter, B=start of frame, E=end of frame.
 // Marker: last RTP packet of the frame.
 
-import { BitWriter, getBit, paddingByte } from "../../../common/src";
+import { BitWriter, getBit, paddingByte } from "../../../common/src/sansio";
 import type { RtpHeader, RtpPacket } from "../rtp/rtp";
 import { assertRtpCodecPayloadLength } from "./assertPayload";
 import type { DePacketizerBase } from "./base";

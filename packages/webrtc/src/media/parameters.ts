@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import type { MediaDirection } from "./rtpTransceiver";
 
 export interface RTCRtpParameters {
@@ -28,7 +30,15 @@ export class RTCRtpCodecParameters {
     props: Pick<RTCRtpCodecParameters, "mimeType" | "clockRate"> &
       Partial<RTCRtpCodecParameters>,
   ) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("payloadType" in props) this.payloadType = props.payloadType!;
+    if ("mimeType" in props) this.mimeType = props.mimeType!;
+    if ("clockRate" in props) this.clockRate = props.clockRate!;
+    if ("channels" in props) this.channels = props.channels!;
+    if ("rtcpFeedback" in props) this.rtcpFeedback = props.rtcpFeedback!;
+    if ("parameters" in props) this.parameters = props.parameters!;
+    if ("direction" in props) this.direction = props.direction!;
   }
 
   get name() {
@@ -54,7 +64,10 @@ export class RTCRtpHeaderExtensionParameters {
     props: Partial<RTCRtpHeaderExtensionParameters> &
       Pick<RTCRtpHeaderExtensionParameters, "uri">,
   ) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("id" in props) this.id = props.id!;
+    if ("uri" in props) this.uri = props.uri!;
   }
 }
 
@@ -64,7 +77,11 @@ export class RTCRtcpParameters {
   ssrc?: number;
 
   constructor(props: Partial<RTCRtcpParameters> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("cname" in props) this.cname = props.cname!;
+    if ("mux" in props) this.mux = props.mux!;
+    if ("ssrc" in props) this.ssrc = props.ssrc!;
   }
 }
 
@@ -73,14 +90,19 @@ export class RTCRtcpFeedback {
   parameter?: string;
 
   constructor(props: Partial<RTCRtcpFeedback> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("type" in props) this.type = props.type!;
+    if ("parameter" in props) this.parameter = props.parameter!;
   }
 }
 export class RTCRtpRtxParameters {
   ssrc!: number;
 
   constructor(props: Partial<RTCRtpRtxParameters> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("ssrc" in props) this.ssrc = props.ssrc!;
   }
 }
 
@@ -93,7 +115,11 @@ export class RTCRtpCodingParameters {
     props: Partial<RTCRtpCodingParameters> &
       Pick<RTCRtpCodingParameters, "ssrc" | "payloadType">,
   ) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("ssrc" in props) this.ssrc = props.ssrc!;
+    if ("payloadType" in props) this.payloadType = props.payloadType!;
+    if ("rtx" in props) this.rtx = props.rtx!;
   }
 }
 
@@ -118,7 +144,16 @@ export class RTCRtpSimulcastParameters {
    * (tests/sdp.test.ts "a=rid の方向と制約を分けて読み、書き戻すと元の行になる").
    */
   restrictions?: string;
-  constructor(props: RTCRtpSimulcastParameters) {
-    Object.assign(this, props);
+  constructor(
+    props: Pick<
+      RTCRtpSimulcastParameters,
+      "rid" | "direction" | "restrictions"
+    >,
+  ) {
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("rid" in props) this.rid = props.rid!;
+    if ("direction" in props) this.direction = props.direction!;
+    if ("restrictions" in props) this.restrictions = props.restrictions;
   }
 }
