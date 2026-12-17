@@ -488,7 +488,7 @@ describe("remote answer codecs: review findings", () => {
   const h264Of = (fmtp: string, payloadType?: number) =>
     h264(fmtp, payloadType);
 
-  test("構成・offer が Constrained Baseline だけで answer が High だけなら、High は送信集合に入らない", async () => {
+  test("構成・offer が Constrained Baseline だけで answer が High だけなら、送受信できる format がないので拒否する", async () => {
     // Arrange: pc1 は Baseline の H264 だけを構成して offer し、pc1 に届く answer の H264 を High にする
     const pc1 = videoPeer([h264Of(baseline)]);
     const pc2 = videoPeer([h264Of(baseline)]);
@@ -496,14 +496,17 @@ describe("remote answer codecs: review findings", () => {
       mungeAnswer: (sdp) => sdp.replace(baseline, high),
     });
 
-    // Act: answer を適用する
-    await apply();
+    const sendCodecsBefore = pc1.transceiver.sendCodecs;
 
-    // Assert: 同じ MIME でも送信できない形式 (High) では送信せず、[[SendCodecs]] にも入れない。
-    // 受信は offer の codec を答えた形式で受ける
-    expect(pc1.transceiver.sendCodecs).toEqual([]);
+    // Act: answer を適用する
+    const act = apply();
+
+    // Assert: 同じ MIME でも送信も受信もできない形式 (High) だけの answer は拒否し、offer の保留状態を変えない
+    await expect(act).rejects.toMatchObject({ name: "InvalidAccessError" });
+    expect(pc1.pc.signalingState).toBe("have-local-offer");
+    expect(pc1.transceiver.sendCodecs).toBe(sendCodecsBefore);
     expect(pc1.transceiver.sender.getParameters().codecs).toEqual([]);
-    expect(mimeTypes(pc1.transceiver.codecs)).toEqual(["video/h264"]);
+    exemptFromContinuation(pc1.pc, "the answer was rejected");
     await closeAll(pc1.pc, pc2.pc);
   });
 

@@ -39,6 +39,13 @@ export function sameNegotiatedCodecs(
 
 const codecName = (codec: RTCRtpCodecParameters) => codec.name.toLowerCase();
 
+/** FEC (ULPFEC, FlexFEC) protects a media codec; it is not one itself. */
+const isFec = (codec: RTCRtpCodecParameters) =>
+  ["ulpfec", "flexfec", "flexfec-03"].includes(codecName(codec));
+
+const isMediaPrimary = (codec: RTCRtpCodecParameters) =>
+  !["rtx", "red"].includes(codecName(codec)) && !isFec(codec);
+
 // The pairing keeps the rule it had before send and receive were split
 // (`"".split("/")` reads as payload type 0), so werift's own answers do not
 // change.
@@ -65,6 +72,12 @@ export function negotiateRemoteCodecSet(
   order: "local" | "remote",
   source?: readonly RTCRtpCodecParameters[],
   /**
+   * Pair only formats the local codec can carry (`isCodecCompatible`), not
+   * any codec of the same MIME type: another H264 profile or packetization
+   * mode is not the format that was offered.
+   */
+  compatibleOnly = false,
+  /**
    * Keep only the RTCP feedback the local codec also lists (the
    * intersection of what this endpoint asks for and the remote lists), so
    * feedback neither side negotiated is not enabled.
@@ -76,9 +89,10 @@ export function negotiateRemoteCodecSet(
   const pairs = pairCodecs(
     localCodecs,
     remoteCodecs,
-    (_localCodec, codec) =>
-      source == undefined ||
-      source.some((sourceCodec) => isCodecCompatible(sourceCodec, codec)),
+    (localCodec, codec) =>
+      (!compatibleOnly || isCodecCompatible(codec, localCodec)) &&
+      (source == undefined ||
+        source.some((sourceCodec) => isCodecCompatible(sourceCodec, codec))),
   );
   for (const [localCodec, remoteCodec] of pairs) {
     remoteByLocal.set(localCodec, remoteCodec);
@@ -175,6 +189,13 @@ function withLocalFeedback(
   return narrowed;
 }
 
+const nonEmptyReferences = (codec: RTCRtpCodecParameters) =>
+  (codec.parameters ?? "")
+    .split("/")
+    .filter((value) => value.trim() !== "")
+    .map(Number)
+    .filter((value) => !Number.isNaN(value));
+
 /**
  * The send set: walks the answer's codecs in its order and takes every
  * primary this endpoint can send (`sendable`, a configured codec the track
@@ -191,12 +212,10 @@ function negotiateSendCodecSet(
   remoteCodecs: readonly RTCRtpCodecParameters[],
   source: readonly RTCRtpCodecParameters[] | undefined,
 ): RTCRtpCodecParameters[] {
-  const localPrimaries = sendable.filter(
-    (codec) => !["rtx", "red"].includes(codecName(codec)),
-  );
+  const localPrimaries = sendable.filter(isMediaPrimary);
   const taken = new Map<RTCRtpCodecParameters, RTCRtpCodecParameters>();
   for (const remote of remoteCodecs) {
-    if (["rtx", "red"].includes(codecName(remote))) continue;
+    if (!isMediaPrimary(remote)) continue;
     if (
       source != undefined &&
       !source.some((sourceCodec) => isCodecCompatible(sourceCodec, remote))
@@ -213,9 +232,6 @@ function negotiateSendCodecSet(
       ) ?? localPrimaries.find((codec) => isCodecCompatible(remote, codec));
     if (local) taken.set(remote, local);
   }
-  const takenPayloadTypes = new Set(
-    [...taken.keys()].map((codec) => codec.payloadType),
-  );
   const negotiated: Negotiated[] = [...taken].map(([remote, local]) => ({
     remote,
     local,
@@ -237,18 +253,28 @@ function negotiateSendCodecSet(
         );
       if (local) negotiated.push({ remote, local });
     } else if (name === "red") {
-      const referenced = (remote.parameters ?? "")
-        .split("/")
-        .filter((value) => value.trim() !== "")
-        .map(Number);
-      const local = sendable.find((codec) => codecName(codec) === "red");
-      if (
-        local &&
-        referenced.length > 0 &&
-        referenced.every((payloadType) => takenPayloadTypes.has(payloadType))
-      ) {
-        negotiated.push({ remote, local });
-      }
+      const referenced = nonEmptyReferences(remote);
+      // The RED of the local configuration that references the local
+      // formats the answer's RED references (one local primary per slot).
+      const local = sendable.find((codec) => {
+        if (codecName(codec) !== "red") return false;
+        const localReferenced = nonEmptyReferences(codec);
+        return (
+          localReferenced.length === referenced.length &&
+          localReferenced.every((payloadType, index) => {
+            const primary = localPrimaries.find(
+              (candidate) => candidate.payloadType === payloadType,
+            );
+            const takenRemote = [...taken].find(
+              ([remoteCodec, localCodec]) =>
+                localCodec === primary &&
+                remoteCodec.payloadType === referenced[index],
+            );
+            return takenRemote != undefined;
+          })
+        );
+      });
+      if (local && referenced.length > 0) negotiated.push({ remote, local });
     }
   }
   const remoteOrder = new Map(
@@ -322,19 +348,27 @@ export function resolveAnswerCodecs(options: {
 }): NegotiatedCodecs {
   const { kind, offered, configured, source, remoteCodecs, direction } =
     options;
-  if (!hasCommonPrimaryMimeType([...configured, ...offered], remoteCodecs)) {
+  if (
+    !hasCommonPrimaryMimeType(
+      [...configured, ...offered].filter((codec) => !isFec(codec)),
+      remoteCodecs.filter((codec) => !isFec(codec)),
+    )
+  ) {
     throw createWebRtcDomException(
       "InvalidAccessError",
       `No supported ${kind} codec in answer`,
     );
   }
-  const receive = negotiateRemoteCodecSet(
+  const paired = negotiateRemoteCodecSet(
     offered,
     remoteCodecs,
     "remote",
     undefined,
     true,
+    true,
   );
+  // A set without a media codec (only FEC / RED / RTX left) receives nothing.
+  const receive = paired.some(isMediaPrimary) ? paired : [];
   const send = negotiateSendCodecSet(
     resolveCodecs([...configured], source, undefined),
     remoteCodecs,

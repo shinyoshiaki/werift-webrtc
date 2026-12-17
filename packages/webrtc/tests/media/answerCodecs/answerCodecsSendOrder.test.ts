@@ -1,5 +1,6 @@
+import { RTCRtpCodecParameters } from "../../../src";
 import { resolveAnswerCodecs } from "../../../src/negotiation/answerCodecs";
-import { h264, rtx } from "./answerCodecsUtils";
+import { h264, rtx, vp8 } from "./answerCodecsUtils";
 
 const base = "profile-level-id=42e01f;packetization-mode=1";
 const extended = `${base};level-asymmetry-allowed=1`;
@@ -56,5 +57,88 @@ describe("resolveAnswerCodecs: the send set follows the answer's order", () => {
         .map((codec) => codec.payloadType);
       expect(send.map((codec) => codec.payloadType)).toEqual(expected);
     }
+  });
+});
+
+describe("resolveAnswerCodecs: receive stays within the offer, auxiliary codecs follow their primaries", () => {
+  const audio = (
+    mimeType: string,
+    payloadType: number,
+    parameters?: string,
+    clockRate = 8000,
+  ) =>
+    new RTCRtpCodecParameters({
+      mimeType,
+      clockRate,
+      payloadType,
+      ...(parameters ? { parameters } : {}),
+    });
+
+  test("offer にない非互換の H264 (High) は、同じ MIME でも受信集合に入らない", () => {
+    // Arrange: offer は H264 Baseline (PT 98) と VP8、構成はさらに High (PT 100) を持つ。answer は High と VP8
+    const offered = [h264(base, 98), vp8()];
+    const configured = [...offered, h264(high, 100)];
+
+    // Act
+    const { receive } = resolveAnswerCodecs({
+      kind: "video",
+      offered,
+      configured,
+      source: undefined,
+      remoteCodecs: [h264(high, 100), vp8()],
+      direction: "sendrecv",
+    });
+
+    // Assert: 受信は VP8 だけ (High は offer した format と互換でない)
+    expect(receive.map((codec) => codec.payloadType)).toEqual([96]);
+  });
+
+  test("answer の RED が、構成した RED と別の primary を参照するなら送信集合に入れない", () => {
+    // Arrange: 構成の RED は PCMU (PT 0) 用 0/0。answer の RED は PCMA (PT 8) 用 8/8 で先頭
+    const configured = [
+      audio("audio/PCMU", 0),
+      audio("audio/PCMA", 8),
+      audio("audio/red", 63, "0/0"),
+    ];
+    const remoteCodecs = [
+      audio("audio/red", 64, "8/8"),
+      audio("audio/PCMA", 8),
+    ];
+
+    // Act
+    const { send } = resolveAnswerCodecs({
+      kind: "audio",
+      offered: configured,
+      configured,
+      source: undefined,
+      remoteCodecs,
+      direction: "sendrecv",
+    });
+
+    // Assert: 送るのは PCMA だけで、構成が許していない RED の組み合わせは選ばない
+    expect(send.map((codec) => codec.payloadType)).toEqual([8]);
+  });
+
+  test("FEC だけの answer は primary がないので InvalidAccessError で拒否する", () => {
+    // Arrange: VP8 と ULPFEC を構成・offer し、answer は ULPFEC だけ
+    const fec = (payloadType: number) =>
+      new RTCRtpCodecParameters({
+        mimeType: "video/ulpfec",
+        clockRate: 90000,
+        payloadType,
+      });
+    const configured = [vp8(), fec(100)];
+
+    // Act / Assert
+    expect(() =>
+      resolveAnswerCodecs({
+        kind: "video",
+        offered: configured,
+        configured,
+        source: undefined,
+        remoteCodecs: [fec(100)],
+        direction: "sendrecv",
+      }),
+    ).toThrow(expect.objectContaining({ name: "InvalidAccessError" }));
   });
 });
