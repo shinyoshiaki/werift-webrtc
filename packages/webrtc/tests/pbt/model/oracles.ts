@@ -1017,7 +1017,12 @@ export class ModelOracles implements Observer {
       const media = SessionDescription.parse(sdp).media.find(
         (m) => m.rtp.muxId === mid,
       );
-      return media && new Set(media.rtp.codecs.map(key));
+      // A rejected m-line (port 0) negotiates nothing: while the rejection is
+      // pending (pranswer) the current session's codecs stay, and an answer
+      // stops the transceiver.
+      return media && media.port !== 0
+        ? new Set(media.rtp.codecs.map(key))
+        : undefined;
     };
     for (const t of pc.getTransceivers()) {
       if (t.mid == undefined || t.stopping || t.stopped) continue;

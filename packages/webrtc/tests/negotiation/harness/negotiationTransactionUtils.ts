@@ -1068,7 +1068,18 @@ function assertRouterAndCodecs(pc: RTCPeerConnection, snapshot: Snapshot) {
       const committed = media.rtp.codecs.find(
         (c) => c.payloadType === codec.payloadType,
       )!;
-      expect(receiveCodecKey(live)).toEqual(receiveCodecKey(committed));
+      // RTCP feedback は local が要求したものと remote が挙げたものの積集合なので、
+      // 受信表の feedback は current の remote description の部分集合になる
+      // (それ以外の項目は一致する)。
+      const liveKey = receiveCodecKey(live);
+      const committedKey = receiveCodecKey(committed);
+      expect({ ...liveKey, rtcpFeedback: [] }).toEqual({
+        ...committedKey,
+        rtcpFeedback: [],
+      });
+      expect(committedKey.rtcpFeedback).toEqual(
+        expect.arrayContaining(liveKey.rtcpFeedback),
+      );
     }
     // stable の受信側は確定した codec (current の local と remote の両方にある
     // payload type) だけを持ち、remote track の codec もその中にある。

@@ -34,8 +34,8 @@ export function vp8() {
   return useVP8({ payloadType: VP8_PT });
 }
 
-export function h264(parameters = H264_FMTP) {
-  return useH264({ payloadType: H264_PT, parameters });
+export function h264(parameters = H264_FMTP, payloadType = H264_PT) {
+  return useH264({ payloadType, parameters });
 }
 
 export function rtx(payloadType: number, apt: number) {
@@ -267,4 +267,22 @@ export async function outboundCodec(pc: RTCPeerConnection) {
 
 export function closeAll(...pcs: RTCPeerConnection[]) {
   return Promise.all(pcs.map((pc) => pc.close()));
+}
+
+/** The sender's send format epoch (private: it counts send format changes). */
+export function sendFormatEpochOf(transceiver: RTCRtpTransceiver) {
+  return (transceiver.sender as unknown as { sendFormatEpoch: number })
+    .sendFormatEpoch;
+}
+
+/** Adds `a=rtcp-fb:<payloadType> <type>` lines after the codec's `a=rtpmap`. */
+export function addFeedback(sdp: string, payloadType: number, types: string[]) {
+  return sdp
+    .split("\r\n")
+    .flatMap((line) =>
+      line.startsWith(`a=rtpmap:${payloadType} `)
+        ? [line, ...types.map((t) => `a=rtcp-fb:${payloadType} ${t}`)]
+        : [line],
+    )
+    .join("\r\n");
 }

@@ -473,6 +473,8 @@ export class RTCRtpSender {
       sendCodecsParameter: [...this.sendCodecsParameter],
       sendPrimaryCodec: this.sendPrimaryCodec,
       proposedPrimaryCodec: this.proposedPrimaryCodec,
+      sendFormatKey: this.sendFormatKey,
+      sendFormatEpoch: this.sendFormatEpoch,
       track: this.track,
       trackCodec: this.track?.codec,
       rtxPayloadType: this.rtxPayloadType,
@@ -518,7 +520,14 @@ export class RTCRtpSender {
     }
     this.rtxPayloadType = snapshot.rtxPayloadType;
     this.redRedundantPayloadType = snapshot.redRedundantPayloadType;
-    this.refreshSendFormat();
+    // A rolled-back description leaves the send format epoch as it was: the
+    // epoch counts the formats the committed session sent with, not a
+    // pending one. Packets kept under another format are dropped.
+    if (this.currentSendFormatKey() !== snapshot.sendFormatKey) {
+      this.retransmissionHistory.clear();
+    }
+    this.sendFormatKey = snapshot.sendFormatKey;
+    this.sendFormatEpoch = snapshot.sendFormatEpoch;
   }
 
   /**
@@ -532,6 +541,14 @@ export class RTCRtpSender {
    * time.
    */
   private refreshSendFormat() {
+    const key = this.currentSendFormatKey();
+    if (key === this.sendFormatKey) return;
+    this.sendFormatKey = key;
+    this.sendFormatEpoch++;
+    this.retransmissionHistory.clear();
+  }
+
+  private currentSendFormatKey() {
     const codecKey = (codec: RTCRtpCodecParameters | undefined) =>
       codec
         ? [
@@ -542,7 +559,7 @@ export class RTCRtpSender {
             codec.parameters ?? "",
           ].join(":")
         : "-";
-    const key = [
+    return [
       codecKey(this.codec),
       codecKey(this.sendPrimaryCodec),
       this.redRedundantPayloadType ?? "-",
@@ -551,10 +568,6 @@ export class RTCRtpSender {
         .sort()
         .join(","),
     ].join("|");
-    if (key === this.sendFormatKey) return;
-    this.sendFormatKey = key;
-    this.sendFormatEpoch++;
-    this.retransmissionHistory.clear();
   }
 
   prepareSend(params: RTCRtpSendParameters) {

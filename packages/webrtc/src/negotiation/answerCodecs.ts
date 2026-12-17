@@ -1,8 +1,8 @@
 import { createWebRtcDomException } from "../errors";
+import { cloneCodecParameters } from "../media/codec";
 import {
   hasCommonPrimaryMimeType,
   isCodecCompatible,
-  normalizeCodecMimeType,
   pairCodecs,
   resolveCodecs,
 } from "../media/codecCompatibility";
@@ -39,23 +39,12 @@ export function sameNegotiatedCodecs(
 
 const codecName = (codec: RTCRtpCodecParameters) => codec.name.toLowerCase();
 
-const isAuxiliary = (codec: RTCRtpCodecParameters) =>
-  ["rtx", "red"].includes(codecName(codec));
-
 // The pairing keeps the rule it had before send and receive were split
 // (`"".split("/")` reads as payload type 0), so werift's own answers do not
 // change.
 const redPayloadTypes = (codec: RTCRtpCodecParameters) =>
   (codec.parameters ?? "")
     .split("/")
-    .map(Number)
-    .filter((payloadType) => !Number.isNaN(payloadType));
-
-/** The primaries a RED of a codec the offer did not list references. */
-const unofferedRedPayloadTypes = (codec: RTCRtpCodecParameters) =>
-  (codec.parameters ?? "")
-    .split("/")
-    .filter((value) => value.trim() !== "")
     .map(Number)
     .filter((payloadType) => !Number.isNaN(payloadType));
 
@@ -81,6 +70,12 @@ export function negotiateRemoteCodecSet(
    * another H264 profile or packetization mode is not taken for sending.
    */
   compatibleOnly = false,
+  /**
+   * Keep only the RTCP feedback the local codec also lists (the
+   * intersection of what this endpoint asks for and the remote lists), so
+   * feedback neither side negotiated is not enabled.
+   */
+  intersectFeedback = false,
 ): RTCRtpCodecParameters[] {
   const remoteByLocal = new Map<RTCRtpCodecParameters, RTCRtpCodecParameters>();
   const usedRemote = new Set<RTCRtpCodecParameters>();
@@ -97,7 +92,7 @@ export function negotiateRemoteCodecSet(
     usedRemote.add(remoteCodec);
   }
 
-  const negotiated = localCodecs.flatMap((localCodec) => {
+  const negotiated = localCodecs.flatMap((localCodec): Negotiated[] => {
     if (codecName(localCodec) === "red") {
       const remotePrimaryPayloadTypes = redPayloadTypes(localCodec).flatMap(
         (payloadType) => {
@@ -123,12 +118,12 @@ export function negotiateRemoteCodecSet(
       });
       if (!remoteRed) return [];
       usedRemote.add(remoteRed);
-      return [remoteRed];
+      return [{ local: localCodec, remote: remoteRed }];
     }
 
     if (codecName(localCodec) !== "rtx") {
       const remoteCodec = remoteByLocal.get(localCodec);
-      return remoteCodec ? [remoteCodec] : [];
+      return remoteCodec ? [{ local: localCodec, remote: remoteCodec }] : [];
     }
 
     const localApt = codecParametersFromString(localCodec.parameters ?? "").apt;
@@ -149,62 +144,42 @@ export function negotiateRemoteCodecSet(
     });
     if (!remoteRtx) return [];
     usedRemote.add(remoteRtx);
-    return [remoteRtx];
+    return [{ local: localCodec, remote: remoteRtx }];
   });
-  if (order === "remote") sortByRemoteOrder(negotiated, remoteCodecs);
-  return negotiated;
-}
-
-function sortByRemoteOrder(
-  codecs: RTCRtpCodecParameters[],
-  remoteCodecs: readonly RTCRtpCodecParameters[],
-) {
-  const remoteOrder = new Map(
-    remoteCodecs.map((codec, index) => [codec, index]),
-  );
-  codecs.sort(
-    (left, right) => remoteOrder.get(left)! - remoteOrder.get(right)!,
-  );
-}
-
-/**
- * Configured codecs this transceiver can send but did not offer: every
- * configured codec the fixed track source can be carried as (no codec
- * preferences: `setCodecPreferences()` orders what this endpoint receives
- * and offers, W3C webrtc-pc 5.4), except a primary whose MIME type the offer
- * lists (the offered one pairs first), with the RTX / RED of the kept
- * primaries.
- */
-function unofferedSendableCodecs(
-  configured: readonly RTCRtpCodecParameters[],
-  offered: readonly RTCRtpCodecParameters[],
-  source: readonly RTCRtpCodecParameters[] | undefined,
-) {
-  const sendable = resolveCodecs([...configured], source, undefined);
-  const offeredMimeTypes = new Set(
-    offered
-      .filter((codec) => !isAuxiliary(codec))
-      .map((codec) => normalizeCodecMimeType(codec.mimeType)),
-  );
-  const primaries = sendable.filter(
-    (codec) =>
-      !isAuxiliary(codec) &&
-      !offeredMimeTypes.has(normalizeCodecMimeType(codec.mimeType)),
-  );
-  const primaryPayloadTypes = new Set(
-    primaries.map((codec) => codec.payloadType),
-  );
-  return sendable.filter((codec) => {
-    if (!isAuxiliary(codec)) return primaries.includes(codec);
-    const referenced =
-      codecName(codec) === "rtx"
-        ? [Number(codecParametersFromString(codec.parameters ?? "").apt)]
-        : unofferedRedPayloadTypes(codec);
-    return (
-      referenced.length > 0 &&
-      referenced.every((payloadType) => primaryPayloadTypes.has(payloadType))
+  if (order === "remote") {
+    const remoteOrder = new Map(
+      remoteCodecs.map((codec, index) => [codec, index]),
     );
-  });
+    negotiated.sort(
+      (left, right) =>
+        remoteOrder.get(left.remote)! - remoteOrder.get(right.remote)!,
+    );
+  }
+  return negotiated.map(({ local, remote }) =>
+    intersectFeedback ? withLocalFeedback(remote, local) : remote,
+  );
+}
+
+type Negotiated = {
+  local: RTCRtpCodecParameters;
+  remote: RTCRtpCodecParameters;
+};
+
+/** `remote` with only the RTCP feedback `local` lists (a new codec when it differs). */
+function withLocalFeedback(
+  remote: RTCRtpCodecParameters,
+  local: RTCRtpCodecParameters,
+) {
+  const kept = remote.rtcpFeedback.filter((feedback) =>
+    local.rtcpFeedback.some(
+      (own) =>
+        own.type === feedback.type && own.parameter === feedback.parameter,
+    ),
+  );
+  if (kept.length === remote.rtcpFeedback.length) return remote;
+  const narrowed = cloneCodecParameters(remote);
+  narrowed.rtcpFeedback = kept;
+  return narrowed;
 }
 
 /**
@@ -217,17 +192,21 @@ function unofferedSendableCodecs(
  * Send and receive are resolved apart (RFC 9429 §5.3.1, §5.11; W3C
  * webrtc-pc `[[SendCodecs]]`):
  * - receive: the offered codecs (`offered`, the m-line of the local offer)
- *   paired with the answer. An answer may list a format the offer did not
- *   (RFC 9429 §5.3.1 MAY), but this endpoint did not say it can receive it,
- *   so the receiver, the router and the depacketizer never register one.
- * - send: the offered codecs and every other configured codec the track
- *   source can be carried as (codec preferences do not narrow it), paired
- *   with the answer, in the answer's order. A codec the offer did not list
- *   pairs only with a format it can carry (`isCodecCompatible`). So a sendable codec the answer
- *   adds in front is sent (RFC 9429 §5.11: the offerer sends the first format
- *   of the answer it supports). An added codec this endpoint cannot send (not
- *   configured, not the track source's codec, another H264 profile or
- *   packetization mode) is skipped. RTX / RED follow their primaries.
+ *   paired with the answer (`pairCodecs`, a format of the same MIME type as a
+ *   last resort). An answer may list a format the offer did not (RFC 9429
+ *   §5.3.1 MAY), but this endpoint did not say it can receive it, so the
+ *   receiver, the router and the depacketizer never register one. The track
+ *   source does not narrow it: a source limits what is sent, not received.
+ * - send: every configured codec the fixed track source can be carried as
+ *   (codec preferences do not narrow it: they order what is received and
+ *   offered), paired with the answer in the answer's order, and only with a
+ *   format it can carry (`isCodecCompatible`: another H264 profile or
+ *   packetization mode of the same MIME type is not sent). So a sendable codec
+ *   the answer adds in front is sent (RFC 9429 §5.11: the offerer sends the
+ *   first format of the answer it supports) and one it cannot send is
+ *   skipped. RTX / RED follow their primaries.
+ * - RTCP feedback of both is the intersection of the local codec's and the
+ *   answer's, so a feedback this endpoint did not ask for is not enabled.
  *
  * Acceptance (checked in this order):
  * 1. No primary codec of the answer has the MIME type of a configured or
@@ -273,17 +252,18 @@ export function resolveAnswerCodecs(options: {
     offered,
     remoteCodecs,
     "remote",
-    source,
+    undefined,
+    false,
+    true,
   );
-  const extra = negotiateRemoteCodecSet(
-    unofferedSendableCodecs(configured, offered, source),
-    remoteCodecs.filter((codec) => !receive.includes(codec)),
+  const send = negotiateRemoteCodecSet(
+    resolveCodecs([...configured], source, undefined),
+    remoteCodecs,
     "remote",
     source,
     true,
+    true,
   );
-  const send = extra.length === 0 ? receive : [...receive, ...extra];
-  if (extra.length > 0) sortByRemoteOrder(send, remoteCodecs);
   if (
     send.length === 0 &&
     source != undefined &&

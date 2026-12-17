@@ -472,6 +472,24 @@ export class RtpRouter {
     }
   }
 
+  /**
+   * Drop the routes a transceiver's receiver holds (an answer left it
+   * nothing to receive); its sender's routes stay.
+   */
+  unregisterReceiverRoutes(transceiver: RTCRtpTransceiver) {
+    const { receiver } = transceiver;
+    receiver.deferredRemote = undefined;
+    this.stagedSsrc.deleteReceiver(receiver);
+    this.provisionalSsrc.deleteReceiver(receiver);
+    for (const [key, staged] of this.stagedRid) {
+      if (staged === receiver) this.stagedRid.delete(key);
+    }
+    this.routes.removeEndpoints([receiver]);
+    for (const [rid, endpoint] of Object.entries(this.ridTable)) {
+      if (endpoint === receiver) delete this.ridTable[rid];
+    }
+  }
+
   private registerRtpReceiver(
     receiver: RTCRtpReceiver,
     ssrc: number,

@@ -1306,6 +1306,20 @@ export class TransceiverManager {
     // The description applied now decides what waits for the commit.
     transceiver.receiver.deferredRemote = undefined;
     if (
+      type === "answer" &&
+      transceiver.codecs.length === 0 &&
+      ["recvonly", "sendrecv"].includes(transceiver.direction)
+    ) {
+      // The answer shares no format with the offer: nothing is received on
+      // this m-line any more, so the earlier session's decode tables and
+      // routes go.
+      transceiver.receiver.resyncCodecs(
+        this.getRemoteRtpParams(remoteMedia, transceiver),
+        undefined,
+      );
+      this.router.unregisterReceiverRoutes(transceiver);
+    }
+    if (
       ["recvonly", "sendrecv"].includes(transceiver.direction) &&
       transceiver.codecs.length > 0
     ) {
