@@ -311,9 +311,11 @@ describe("remote answer codecs: send codecs the answer added, receive codecs of 
       type: "pranswer",
       sdp: addCodecs(answer, 0, addedH264),
     });
-    // Assert: pranswer の送信形式は暫定で、送信 codec は H264 に切り替わる (send format epoch は進む)
-    expect(pc1.transceiver.sender.codec?.mimeType).toBe("video/H264");
-    expect(sendFormatEpochOf(pc1.transceiver)).toBeGreaterThan(before.epoch);
+    // Assert: 確定済みセッションの送信形式は pranswer では変わらない (確定は最終 answer)。
+    // 送信 codec・send format epoch はそのままで、交渉結果 (transceiver.sendCodecs) だけが H264 を先頭にする
+    expect(pc1.transceiver.sender.codec).toBe(before.sendCodec);
+    expect(sendFormatEpochOf(pc1.transceiver)).toBe(before.epoch);
+    expect(mimeTypes(pc1.transceiver.sendCodecs)[0]).toBe("video/h264");
 
     // Act: pranswer を rollback する
     await pc1.pc.setRemoteDescription({ type: "rollback" });

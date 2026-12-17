@@ -142,7 +142,7 @@ describeCases(
     );
 
     negotiationCase(
-      "[2.4-5] transport-cc feedback a pranswer packet started stops on rollback",
+      "[2.4-5] transport-cc feedback a pranswer does not change the committed send codec, so no feedback starts, also after rollback",
       { ref: "2.4-5" },
       async (c) => {
         // Arrange: H264 (transport-cc 付き) と VP8 を設定し、初回は VP8 だけで確定した session。
@@ -162,18 +162,19 @@ describeCases(
         const answer = await b.createAnswer();
         expect(offeredVideoCodecs(answer.sdp)[0]).toEqual("H264");
 
-        // Act: H264 の pranswer を両側に適用し、offerer が暫定の H264 で送る。
+        // Act: H264 の pranswer を両側に適用する。
         await c.setLocal(b, answer, { type: "pranswer" });
         await c.setRemote(a, answer, { type: "pranswer" });
 
-        // Assert: transport-cc を交渉した H264 のパケット受信で TWCC が始まり、feedback を送る。
-        expect(sender.codec?.name.toUpperCase()).toEqual("H264");
-        expect(await twccFeedbackSent(outgoing, receiver)).toBe(true);
-        expect(receiver.receiverTWCC).not.toEqual(undefined);
+        // Assert: 確定済みの session の送信 codec は pranswer では変わらず (VP8)、
+        // transport-cc を交渉していない VP8 のパケットでは TWCC が始まらない。
+        expect(sender.codec?.name.toUpperCase()).toEqual("VP8");
+        expect(await twccFeedbackSent(outgoing, receiver)).toBe(false);
+        expect(receiver.receiverTWCC).toEqual(undefined);
 
         await c.rollback(a);
 
-        // Assert: pending 中に始まった TWCC は止まり、current の VP8 の RTP には feedback を送らない。
+        // Assert: rollback 後も current の VP8 の RTP には feedback を送らない。
         expect(receiver.receiverTWCC).toEqual(undefined);
         expect(sender.codec?.name.toUpperCase()).toEqual("VP8");
         expect(await twccFeedbackSent(outgoing, receiver)).toBe(false);

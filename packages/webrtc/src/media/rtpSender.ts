@@ -280,6 +280,14 @@ export class RTCRtpSender {
    */
   private sendFormatEpoch = 0;
   private sendFormatKey = "";
+  /**
+   * A final answer has committed the send format. Once it has, a pranswer
+   * only proposes a send format (`proposeSend`): the committed session keeps
+   * its codec, send format epoch and retransmission history until the final
+   * answer, and a rollback has nothing to give back. Before that (the first
+   * negotiation) a pranswer sends provisionally.
+   */
+  private sendFormatCommitted = false;
   private readonly pendingRtpEnabled: boolean;
   codec?: RTCRtpCodecParameters;
   private negotiatedCodecs: RTCRtpCodecParameters[] = [];
@@ -460,7 +468,10 @@ export class RTCRtpSender {
     this.redEncoder.distance = n;
   }
 
-  /** Internal: the negotiated send parameters, for a negotiation baseline. */
+  /**
+   * Internal: the negotiated send parameters, for a negotiation baseline.
+   * @internal
+   */
   snapshotSendParams() {
     return {
       cname: this.cname,
@@ -475,6 +486,7 @@ export class RTCRtpSender {
       proposedPrimaryCodec: this.proposedPrimaryCodec,
       sendFormatKey: this.sendFormatKey,
       sendFormatEpoch: this.sendFormatEpoch,
+      sendFormatCommitted: this.sendFormatCommitted,
       track: this.track,
       trackCodec: this.track?.codec,
       rtxPayloadType: this.rtxPayloadType,
@@ -500,7 +512,10 @@ export class RTCRtpSender {
     this.proposedPrimaryCodec = primarySendCodecOf(codecs);
   }
 
-  /** Internal: return to a negotiation baseline's send parameters. */
+  /**
+   * Internal: return to a negotiation baseline's send parameters.
+   * @internal
+   */
   restoreSendParams(snapshot: ReturnType<RTCRtpSender["snapshotSendParams"]>) {
     this.cname = snapshot.cname;
     this.mid = snapshot.mid;
@@ -528,6 +543,7 @@ export class RTCRtpSender {
     }
     this.sendFormatKey = snapshot.sendFormatKey;
     this.sendFormatEpoch = snapshot.sendFormatEpoch;
+    this.sendFormatCommitted = snapshot.sendFormatCommitted;
   }
 
   /**
@@ -570,7 +586,33 @@ export class RTCRtpSender {
     ].join("|");
   }
 
+  /**
+   * Internal: a pranswer's send parameters. A sender whose send format a
+   * final answer committed only proposes them (see `sendFormatCommitted`);
+   * any other sender sends provisionally with them.
+   * @internal
+   */
+  preparePranswerSend(params: RTCRtpSendParameters) {
+    if (this.sendFormatCommitted) this.proposeSend(params.codecs);
+    else this.prepareProvisionalSend(params);
+  }
+
+  /**
+   * Internal: send with the parameters of a description that is not a final
+   * answer (a first negotiation's offer or pranswer): the send format is
+   * not committed.
+   * @internal
+   */
+  prepareProvisionalSend(params: RTCRtpSendParameters) {
+    this.applySend(params, true);
+  }
+
   prepareSend(params: RTCRtpSendParameters) {
+    this.applySend(params, false);
+  }
+
+  private applySend(params: RTCRtpSendParameters, provisional: boolean) {
+    if (!provisional) this.sendFormatCommitted = true;
     this.cname = params.rtcp?.cname;
     this.mid = params.muxId;
     this.headerExtensions = params.headerExtensions;

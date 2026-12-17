@@ -1908,10 +1908,12 @@ export class RTCPeerConnection extends EventTarget {
       await this.activation.activatePendingRemote(true);
       this.assertOpenAfterYield();
       // Like a remote pranswer, a local one sends provisionally with the
-      // codecs it answered; the baseline restores them on rollback.
+      // codecs it answered, unless a final answer already committed the
+      // send format (the committed session keeps it); the baseline restores
+      // them on rollback.
       for (const transceiver of this.transceiverManager.getTransceivers()) {
         if (transceiver.mid && transceiver.codecs.length > 0) {
-          transceiver.sender.prepareSend(
+          transceiver.sender.preparePranswerSend(
             this.transceiverManager.getLocalRtpParams(transceiver),
           );
         }

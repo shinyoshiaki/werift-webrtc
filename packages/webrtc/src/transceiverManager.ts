@@ -1294,8 +1294,12 @@ export class TransceiverManager {
     const localParams = this.getLocalRtpParams(transceiver);
     // During a re-offer the committed sender keeps its codec until the final
     // answer. The proposed codec remains on the transceiver for createAnswer.
-    if (type !== "offer" || !transceiver.currentDirection) {
+    if (type === "pranswer") {
+      transceiver.sender.preparePranswerSend(localParams);
+    } else if (type === "answer") {
       transceiver.sender.prepareSend(localParams);
+    } else if (!transceiver.currentDirection) {
+      transceiver.sender.prepareProvisionalSend(localParams);
     } else {
       transceiver.sender.proposeSend(localParams.codecs);
     }

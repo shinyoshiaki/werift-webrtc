@@ -475,6 +475,7 @@ export class RtpRouter {
   /**
    * Drop the routes a transceiver's receiver holds (an answer left it
    * nothing to receive); its sender's routes stay.
+   * @internal
    */
   unregisterReceiverRoutes(transceiver: RTCRtpTransceiver) {
     const { receiver } = transceiver;

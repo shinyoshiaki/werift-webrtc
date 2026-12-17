@@ -1055,9 +1055,7 @@ export class ModelOracles implements Observer {
         ).toBe(true);
         if (/\/(rtx|red)$/i.test(codec.mimeType)) continue;
         expect(
-          configured.some(
-            (c) => c.mimeType.toLowerCase() === codec.mimeType.toLowerCase(),
-          ) &&
+          configured.some((c) => isCodecCompatible(codec, c)) &&
             (source == undefined ||
               source.some((s) => isCodecCompatible(s, codec))),
           `${label}: ${t.mid} sends ${key(codec)}, which it cannot send`,

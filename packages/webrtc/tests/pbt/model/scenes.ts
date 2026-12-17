@@ -597,7 +597,7 @@ export const MODEL_SCENES: (Scene & { name: string; ref: string })[] = [
     ],
   },
   ...(["answer", "rollback"] as const).map((finish) => ({
-    name: `a pranswer sends with its codec on both sides until ${finish}`,
+    name: `a pranswer on a committed session keeps the send codec until ${finish}`,
     ref: `2.2-9 2.11; was EV a pranswer sends with its codec on both sides until ${finish}`,
     start: "connected" as const,
     ops: [
