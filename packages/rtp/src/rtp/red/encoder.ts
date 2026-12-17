@@ -1,4 +1,4 @@
-import { uint32Add } from "../../../../common/src";
+import { uint32Add } from "../../../../common/src/sansio";
 import { Red } from "./packet";
 
 export class RedEncoder {

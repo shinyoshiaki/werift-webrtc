@@ -2,7 +2,6 @@ import type {
   RTCDataChannel as WeriftRTCDataChannel,
   RTCErrorEvent as WeriftRTCErrorEvent,
 } from "../dataChannel";
-import type { OverconstrainedError as WeriftOverconstrainedError } from "../errors";
 import type {
   MediaStream as WeriftMediaStream,
   MediaStreamTrack as WeriftMediaStreamTrack,
@@ -10,6 +9,7 @@ import type {
   RTCRtpSender as WeriftRTCRtpSender,
   RTCRtpTransceiver as WeriftRTCRtpTransceiver,
 } from "../media";
+import type { OverconstrainedError as WeriftOverconstrainedError } from "../overconstrainedError";
 import type {
   RTCPeerConnection as WeriftRTCPeerConnection,
   RTCPeerConnectionIceErrorEvent as WeriftRTCPeerConnectionIceErrorEvent,

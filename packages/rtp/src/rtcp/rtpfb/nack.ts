@@ -1,4 +1,6 @@
-import { bufferReader, bufferWriter } from "../../../../common/src";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { bufferReader, bufferWriter } from "../../../../common/src/sansio";
 import { RtcpHeader } from "../header";
 import { RtcpTransportLayerFeedbackType } from "./const";
 
@@ -28,7 +30,14 @@ export class GenericNack {
   }
 
   constructor(props: Partial<GenericNack> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("count" in props) this.count = props.count!;
+    if ("header" in props) this.header = props.header!;
+    if ("senderSsrc" in props) this.senderSsrc = props.senderSsrc!;
+    if ("mediaSourceSsrc" in props)
+      this.mediaSourceSsrc = props.mediaSourceSsrc!;
+    if ("lost" in props) this.lost = props.lost!;
     if (!this.header) {
       this.header = new RtcpHeader({
         type: RtcpTransportLayerFeedbackType,

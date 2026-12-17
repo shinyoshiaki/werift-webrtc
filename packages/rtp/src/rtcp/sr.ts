@@ -1,4 +1,6 @@
-import { bufferReader, bufferWriter } from "../../../common/src";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { bufferReader, bufferWriter } from "../../../common/src/sansio";
 import { RtcpHeader } from "./header";
 import { RtcpReceiverInfo } from "./rr";
 
@@ -47,7 +49,12 @@ export class RtcpSrPacket {
   readonly type = RtcpSrPacket.type;
 
   constructor(props: Pick<RtcpSrPacket, "senderInfo"> & Partial<RtcpSrPacket>) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("ssrc" in props) this.ssrc = props.ssrc!;
+    if ("senderInfo" in props) this.senderInfo = props.senderInfo!;
+    if ("reports" in props) this.reports = props.reports!;
+    if ("type" in props) this.type = props.type!;
   }
 
   toJSON() {
@@ -97,7 +104,12 @@ export class RtcpSenderInfo {
   octetCount!: number;
 
   constructor(props: Partial<RtcpSenderInfo> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("ntpTimestamp" in props) this.ntpTimestamp = props.ntpTimestamp!;
+    if ("rtpTimestamp" in props) this.rtpTimestamp = props.rtpTimestamp!;
+    if ("packetCount" in props) this.packetCount = props.packetCount!;
+    if ("octetCount" in props) this.octetCount = props.octetCount!;
   }
 
   toJSON() {

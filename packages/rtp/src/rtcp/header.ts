@@ -1,9 +1,11 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import {
   BitWriter,
   bufferReader,
   bufferWriter,
   getBit,
-} from "../../../common/src";
+} from "../../../common/src/sansio";
 
 export const RTCP_HEADER_SIZE = 4;
 
@@ -24,7 +26,13 @@ export class RtcpHeader {
   length = 0;
 
   constructor(props: Partial<RtcpHeader> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("version" in props) this.version = props.version!;
+    if ("padding" in props) this.padding = props.padding!;
+    if ("count" in props) this.count = props.count!;
+    if ("type" in props) this.type = props.type!;
+    if ("length" in props) this.length = props.length!;
   }
 
   static serialize(

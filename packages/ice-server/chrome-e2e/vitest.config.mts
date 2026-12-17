@@ -23,6 +23,9 @@ export default defineConfig({
         }
       : {}),
     globals: true,
+    // This harness has its own package-lock.json; keep its Vitest metadata in
+    // the same package-local node_modules tree instead of sharing the root cache.
+    fsModuleCachePath: "node_modules/.vitest-cache",
     include: ["tests/**/*.test.ts"],
     testTimeout: 45_000,
     hookTimeout: 45_000,
