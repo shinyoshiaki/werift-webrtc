@@ -1,5 +1,5 @@
 import { afterEach, vi } from "vitest";
-import { MediaStreamTrack, useVP8 } from "../../../src";
+import { MediaStreamTrack, useH264, useVP8 } from "../../../src";
 import { setTrackSourceCodecs } from "../../../src/media/track";
 import {
   exemptFromContinuation,
@@ -13,6 +13,7 @@ import {
   captureSentPayloadTypes,
   closeAll,
   H264_FMTP,
+  H264_PT,
   h264,
   keepWriting,
   mimeTypes,
@@ -26,6 +27,7 @@ import {
   VP8_PT,
   VP8_RTX_PT,
   videoPeer,
+  videoTransceiverPeer,
   vp8,
   waitConnected,
   waitUntil,
@@ -587,6 +589,93 @@ describe("remote answer codecs: review findings", () => {
     expect(router.ssrcTable[ssrc]).not.toBe(pc1.transceiver.receiver);
     exemptFromContinuation(pc1.pc, "the answer left nothing to receive");
     await closeAll(pc1.pc, pc2.pc);
+  });
+
+  describe("受信専用 (direction: recvonly) に構成した codec は送信しない", () => {
+    /** VP8 (`all`) と、受信専用の H264 を構成した peer。 */
+    const recvonlyH264Codecs = () => [
+      vp8(),
+      useH264({
+        payloadType: H264_PT,
+        parameters: H264_FMTP,
+        direction: "recvonly",
+      }),
+    ];
+    const h264First = [
+      { mimeType: "video/H264", clockRate: 90000 },
+      { mimeType: "video/VP8", clockRate: 90000 },
+    ];
+
+    test("sendonly の offer (VP8 だけ) に answer が H264 を先頭に足しても、送信は VP8 のまま", async () => {
+      // Arrange: pc1 は source 制約のない track を sendonly で送る。既存の方向フィルターで offer は VP8 だけになる
+      const { pc: pc1, transceiver } = videoTransceiverPeer(
+        recvonlyH264Codecs(),
+        "sendonly",
+      );
+      const pc2 = videoPeer();
+      const { apply, answer } = await negotiate(pc1, pc2.pc, {
+        // pc1 に届く answer の先頭に、pc1 が受信専用に構成した H264 を足す
+        mungeAnswer: (sdp) =>
+          addCodecs(sdp, 0, [
+            { payloadType: H264_PT, rtpmap: "H264/90000", fmtp: H264_FMTP },
+          ]),
+      });
+      expect(answer).toMatch(new RegExp(`m=video \\d+ \\S+ ${H264_PT} `));
+
+      // Act: answer を適用する
+      await apply();
+
+      // Assert: 送信 codec・[[SendCodecs]] の先頭は VP8 で、受信専用の H264 は送信集合に入らない
+      expect(transceiver.sender.codec?.mimeType).toBe("video/VP8");
+      expect(mimeTypes(transceiver.sendCodecs)).toEqual(["video/vp8"]);
+      expect(mimeTypes(transceiver.sender.getParameters().codecs)).toEqual([
+        "video/vp8",
+      ]);
+      await expectSessionContinues(pc1, pc2.pc);
+      await closeAll(pc1, pc2.pc);
+    });
+
+    test("sendrecv で H264 を先頭にした answer は、H264 を受信し VP8 で送信する", async () => {
+      // Arrange: sendrecv の offer は受信専用の H264 も含む。pc2 は H264 を優先して answer する
+      const pc1 = videoPeer(recvonlyH264Codecs());
+      const pc2 = videoPeer();
+      pc2.transceiver.setCodecPreferences(h264First);
+      const { apply } = await negotiate(pc1.pc, pc2.pc);
+
+      // Act: answer を適用する
+      await apply();
+
+      // Assert: 受信は answer の順で H264 と VP8、送信は送信可能な VP8 だけ
+      expect(mimeTypes(pc1.transceiver.codecs)).toEqual([
+        "video/h264",
+        "video/vp8",
+      ]);
+      expect(mimeTypes(pc1.transceiver.sendCodecs)).toEqual(["video/vp8"]);
+      expect(pc1.transceiver.sender.codec?.mimeType).toBe("video/VP8");
+      await expectSessionContinues(pc1.pc, pc2.pc);
+      await closeAll(pc1.pc, pc2.pc);
+    });
+
+    test("受信専用の H264 だけの answer は受け入れて H264 を受信し、送信 codec は持たない", async () => {
+      // Arrange: sendrecv の offer (VP8 と受信専用の H264) に、H264 だけの answer を返す
+      const pc1 = videoPeer(recvonlyH264Codecs());
+      const pc2 = videoPeer();
+      const { apply } = await negotiate(pc1.pc, pc2.pc, {
+        mungeAnswer: (sdp) => removePayloadTypes(sdp, [VP8_PT]),
+      });
+
+      // Act: answer を適用する
+      await apply();
+
+      // Assert: 受信は H264 だけで、送信集合と [[SendCodecs]] は空、sender は送信 codec を持たない
+      expect(pc1.pc.signalingState).toBe("stable");
+      expect(mimeTypes(pc1.transceiver.codecs)).toEqual(["video/h264"]);
+      expect(pc1.transceiver.sendCodecs).toEqual([]);
+      expect(pc1.transceiver.sender.getParameters().codecs).toEqual([]);
+      expect(pc1.transceiver.sender.codec).toBeUndefined();
+      exemptFromContinuation(pc1.pc, "the answer left nothing to send");
+      await closeAll(pc1.pc, pc2.pc);
+    });
   });
 
   test("RTCP feedback は構成と answer の積集合で、送信集合にも受信集合にも answer だけの feedback は残らない", async () => {

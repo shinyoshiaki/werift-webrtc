@@ -142,3 +142,66 @@ describe("resolveAnswerCodecs: receive stays within the offer, auxiliary codecs 
     ).toThrow(expect.objectContaining({ name: "InvalidAccessError" }));
   });
 });
+
+describe("resolveAnswerCodecs: the send set takes only codecs configured for sending", () => {
+  const recvonly = (codec: RTCRtpCodecParameters) =>
+    new RTCRtpCodecParameters({ ...codec, direction: "recvonly" });
+  const sendonly = (codec: RTCRtpCodecParameters) =>
+    new RTCRtpCodecParameters({ ...codec, direction: "sendonly" });
+  const resolveWith = (
+    configured: RTCRtpCodecParameters[],
+    remoteCodecs: RTCRtpCodecParameters[],
+    source?: RTCRtpCodecParameters[],
+  ) =>
+    resolveAnswerCodecs({
+      kind: "video",
+      offered: configured,
+      configured,
+      source,
+      remoteCodecs,
+      direction: "sendrecv",
+    });
+
+  test("受信専用の H264 (とその RTX) は answer の先頭でも送信集合に入らず、受信集合には入る", () => {
+    // Arrange: VP8 (all) と受信専用の H264 + RTX。answer は H264, RTX, VP8 の順
+    const configured = [vp8(), recvonly(h264(base, 98)), rtx(99, 98)];
+    const remoteCodecs = [h264(base, 98), rtx(99, 98), vp8()];
+
+    // Act
+    const { send, receive } = resolveWith(configured, remoteCodecs);
+
+    // Assert: 送信は VP8 だけ、受信は answer の順で H264・RTX・VP8
+    expect(send.map((codec) => codec.payloadType)).toEqual([96]);
+    expect(receive.map((codec) => codec.payloadType)).toEqual([98, 99, 96]);
+  });
+
+  test("送信専用 (sendonly) と direction 既定 (all) の codec は送信集合に入る", () => {
+    // Arrange: 送信専用の H264 と VP8 (all)。answer は H264, VP8 の順
+    const configured = [vp8(), sendonly(h264(base, 98))];
+
+    // Act
+    const { send } = resolveWith(configured, [h264(base, 98), vp8()]);
+
+    // Assert: answer の順で H264, VP8
+    expect(send.map((codec) => codec.payloadType)).toEqual([98, 96]);
+  });
+
+  test("受信専用の codec だけの answer は、source がなければ受信だけで受け入れ、source があれば NotSupportedError", () => {
+    // Arrange: VP8 (all) と受信専用の H264。answer は H264 だけ
+    const configured = [vp8(), recvonly(h264(base, 98))];
+    const remoteCodecs = [h264(base, 98)];
+
+    // Act
+    const unconstrained = resolveWith(configured, remoteCodecs);
+
+    // Assert: source がなければ送信集合は空で、受信集合は H264
+    expect(unconstrained.send).toEqual([]);
+    expect(unconstrained.receive.map((codec) => codec.payloadType)).toEqual([
+      98,
+    ]);
+    // Act / Assert: H264 を送れる source でも、受信専用の H264 では送れないので NotSupportedError
+    expect(() =>
+      resolveWith(configured, remoteCodecs, [h264(base, 98)]),
+    ).toThrow(expect.objectContaining({ name: "NotSupportedError" }));
+  });
+});

@@ -15,6 +15,7 @@ import {
 } from "../../../src/imports/ice";
 import { isCodecCompatible } from "../../../src/media/codecCompatibility";
 import { getTrackSourceCodecs } from "../../../src/media/track";
+import { canSendCodec } from "../../../src/negotiation/answerCodecs";
 import type {
   AppliedStep,
   NegotiationCase,
@@ -998,8 +999,10 @@ export class ModelOracles implements Observer {
    * Assert (answer codecs, `resolveAnswerCodecs`): on the offerer of the
    * applied answer / pranswer, every live m-line receives only codecs of its
    * offer (a MIME type of the local offer's m-line; the payload type is the
-   * answer's) and sends
-   * only codecs of the remote description that it can send (configured, and
+   * answer's; a media codec must be compatible with an offered format,
+   * `isCodecCompatible`, so another H264 profile of the same MIME type is not
+   * received) and sends only codecs of the remote description that it can
+   * send (configured with a `direction` that sends, `canSendCodec`, and
    * compatible with a fixed track source). An answer may add a codec the
    * offer did not list (wire mutation `codecAdded`); it is sent, never
    * received. On the answerer both sets are the same.
@@ -1013,17 +1016,21 @@ export class ModelOracles implements Observer {
     }
     const key = (c: { payloadType: number; mimeType: string }) =>
       `${c.payloadType} ${c.mimeType.toLowerCase()}`;
-    const keys = (sdp: string, mid: string) => {
+    const liveCodecs = (sdp: string, mid: string) => {
       const media = SessionDescription.parse(sdp).media.find(
         (m) => m.rtp.muxId === mid,
       );
       // A rejected m-line (port 0) negotiates nothing: while the rejection is
       // pending (pranswer) the current session's codecs stay, and an answer
       // stops the transceiver.
-      return media && media.port !== 0
-        ? new Set(media.rtp.codecs.map(key))
-        : undefined;
+      return media && media.port !== 0 ? media.rtp.codecs : undefined;
     };
+    const keys = (sdp: string, mid: string) => {
+      const codecs = liveCodecs(sdp, mid);
+      return codecs ? new Set(codecs.map(key)) : undefined;
+    };
+    const isAuxiliary = (codec: { mimeType: string }) =>
+      /\/(rtx|red|ulpfec|flexfec(-03)?)$/i.test(codec.mimeType);
     for (const t of pc.getTransceivers()) {
       if (t.mid == undefined || t.stopping || t.stopped) continue;
       if (local.type !== "offer") {
@@ -1040,10 +1047,18 @@ export class ModelOracles implements Observer {
       const offeredMimeTypes = new Set(
         [...offered].map((k) => k.split(" ")[1]),
       );
+      const offeredCodecs = liveCodecs(local.sdp, t.mid) ?? [];
       for (const codec of t.codecs) {
         expect(
           offeredMimeTypes.has(codec.mimeType.toLowerCase()),
           `${label}: ${t.mid} receives ${key(codec)}, which its offer did not list`,
+        ).toBe(true);
+        if (isAuxiliary(codec)) continue;
+        expect(
+          offeredCodecs.some((offeredCodec) =>
+            isCodecCompatible(codec, offeredCodec),
+          ),
+          `${label}: ${t.mid} receives ${key(codec)} (${codec.parameters ?? ""}), a format its offer did not list`,
         ).toBe(true);
       }
       const configured = pc.config.codecs[t.kind] ?? [];
@@ -1055,7 +1070,9 @@ export class ModelOracles implements Observer {
         ).toBe(true);
         if (/\/(rtx|red)$/i.test(codec.mimeType)) continue;
         expect(
-          configured.some((c) => isCodecCompatible(codec, c)) &&
+          configured.some(
+            (c) => canSendCodec(c) && isCodecCompatible(codec, c),
+          ) &&
             (source == undefined ||
               source.some((s) => isCodecCompatible(s, codec))),
           `${label}: ${t.mid} sends ${key(codec)}, which it cannot send`,

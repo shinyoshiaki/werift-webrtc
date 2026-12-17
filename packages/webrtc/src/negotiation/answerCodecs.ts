@@ -46,6 +46,18 @@ const isFec = (codec: RTCRtpCodecParameters) =>
 const isMediaPrimary = (codec: RTCRtpCodecParameters) =>
   !["rtx", "red"].includes(codecName(codec)) && !isFec(codec);
 
+/**
+ * A configured codec this endpoint may send with: its `direction` does not
+ * exclude sending (`"all"`, `"sendrecv"`, `"sendonly"`). A `"recvonly"` codec
+ * is only ever received (`TransceiverManager.filterCodecsByDirection` offers
+ * it only on an m-line that receives), so an answer listing it first does not
+ * make this endpoint send it; an `"inactive"` one is never negotiated.
+ * @internal
+ */
+export function canSendCodec(codec: RTCRtpCodecParameters) {
+  return codec.direction !== "recvonly" && codec.direction !== "inactive";
+}
+
 // The pairing keeps the rule it had before send and receive were split
 // (`"".split("/")` reads as payload type 0), so werift's own answers do not
 // change.
@@ -303,9 +315,10 @@ function negotiateSendCodecSet(
  *   §5.3.1 MAY), but this endpoint did not say it can receive it, so the
  *   receiver, the router and the depacketizer never register one. The track
  *   source does not narrow it: a source limits what is sent, not received.
- * - send: every configured codec the fixed track source can be carried as
- *   (codec preferences do not narrow it: they order what is received and
- *   offered), paired with the answer in the answer's order, and only with a
+ * - send: every configured codec whose `direction` includes sending
+ *   (`canSendCodec`: a `"recvonly"` codec is never sent) and the fixed track
+ *   source can be carried as (codec preferences do not narrow it: they order
+ *   what is received and offered), paired with the answer in the answer's order, and only with a
  *   format it can carry (`isCodecCompatible`: another H264 profile or
  *   packetization mode of the same MIME type is not sent). So a sendable codec
  *   the answer adds in front is sent (RFC 9429 §5.11: the offerer sends the
@@ -322,7 +335,9 @@ function negotiateSendCodecSet(
  * 3. Nothing to send and nothing to receive: `InvalidAccessError`.
  * 4. Otherwise the m-line is accepted, also with an empty receive set (the
  *    answer has no format in common with the offer): nothing is received on
- *    it.
+ *    it. An empty send set without a fixed track source (the answer lists
+ *    only codecs this endpoint receives, e.g. a `"recvonly"` one) is
+ *    accepted too: the sender has no send codec and sends nothing.
  *
  * Rejected alternatives: rejecting an answer without a format in common
  * with the offer (the earlier behavior), or accepting it only behind a
@@ -370,7 +385,7 @@ export function resolveAnswerCodecs(options: {
   // A set without a media codec (only FEC / RED / RTX left) receives nothing.
   const receive = paired.some(isMediaPrimary) ? paired : [];
   const send = negotiateSendCodecSet(
-    resolveCodecs([...configured], source, undefined),
+    resolveCodecs(configured.filter(canSendCodec), source, undefined),
     remoteCodecs,
     source,
   );

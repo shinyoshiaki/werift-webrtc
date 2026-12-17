@@ -74,6 +74,21 @@ export function videoPeer(
   return { pc, track, transceiver };
 }
 
+/**
+ * A peer with one video track added by `addTransceiver()` in `direction`
+ * (the codecs the offer lists follow the codecs' `direction`). The track
+ * does not limit the codecs.
+ */
+export function videoTransceiverPeer(
+  codecs: RTCRtpCodecParameters[],
+  direction: "sendonly" | "sendrecv",
+): Peer {
+  const pc = new RTCPeerConnection(videoCodecs(codecs));
+  const track = new MediaStreamTrack({ kind: "video" });
+  const transceiver = pc.addTransceiver(track, { direction });
+  return { pc, track, transceiver };
+}
+
 /** A codec line set to add to an m-section of an SDP. */
 export type AddedCodec = {
   payloadType: number;
