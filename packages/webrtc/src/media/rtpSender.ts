@@ -279,6 +279,14 @@ export class RTCRtpSender {
    * {@link refreshSendFormat}.
    */
   private sendFormatEpoch = 0;
+  /**
+   * Highest send format epoch ever assigned. A rollback restores the
+   * baseline's `sendFormatEpoch` together with its format key (ticket §5);
+   * the next format change takes a fresh epoch from this monotonic mark, so
+   * an epoch number is never reused for another format (a queued
+   * retransmission of the earlier format cannot match it).
+   */
+  private sendFormatEpochHighWater = 0;
   private sendFormatKey = "";
   /**
    * A final answer has committed the send format. Once it has, a pranswer
@@ -517,6 +525,7 @@ export class RTCRtpSender {
    * @internal
    */
   restoreSendParams(snapshot: ReturnType<RTCRtpSender["snapshotSendParams"]>) {
+    const formatChanged = this.sendFormatKey !== snapshot.sendFormatKey;
     this.cname = snapshot.cname;
     this.mid = snapshot.mid;
     this.headerExtensions = [...snapshot.headerExtensions];
@@ -535,15 +544,18 @@ export class RTCRtpSender {
     }
     this.rtxPayloadType = snapshot.rtxPayloadType;
     this.redRedundantPayloadType = snapshot.redRedundantPayloadType;
-    // A rolled-back description leaves the send format epoch as it was: the
-    // epoch counts the formats the committed session sent with, not a
-    // pending one. Packets kept under another format are dropped.
-    if (this.currentSendFormatKey() !== snapshot.sendFormatKey) {
-      this.retransmissionHistory.clear();
-    }
+    // The provisional format's history (and any packet queued under it) has
+    // another payload type / extension meaning: compare the keys before
+    // restoring, since after restoring the fields both keys are the
+    // baseline's. The epoch value goes back to the baseline's with its format
+    // key; new epochs come from the monotonic high-water mark, so no epoch
+    // number is reused for a different format.
     this.sendFormatKey = snapshot.sendFormatKey;
     this.sendFormatEpoch = snapshot.sendFormatEpoch;
     this.sendFormatCommitted = snapshot.sendFormatCommitted;
+    if (formatChanged) {
+      this.retransmissionHistory.clear();
+    }
   }
 
   /**
@@ -560,7 +572,7 @@ export class RTCRtpSender {
     const key = this.currentSendFormatKey();
     if (key === this.sendFormatKey) return;
     this.sendFormatKey = key;
-    this.sendFormatEpoch++;
+    this.sendFormatEpoch = ++this.sendFormatEpochHighWater;
     this.retransmissionHistory.clear();
   }
 
@@ -1616,11 +1628,12 @@ export class RTCRtpSender {
    *
    * - `encodings`: copies of the send encodings.
    * - `codecs`: `[[SendCodecs]]`, the codecs the applied answer / pranswer
-   *   negotiated for sending, in the remote description's priority order
-   *   (RTX and RED included), as W3C `RTCRtpCodecParameters` dictionaries
-   *   (`sdpFmtpLine` is the `a=fmtp` line). Empty before an answer or
-   *   pranswer is applied (also after `createOffer()`, an applied offer and
-   *   `createAnswer()`); a rollback restores the earlier value.
+   *   negotiated for sending, in that description's priority order (the
+   *   remote answer's order on the offerer, the local answer's order on the
+   *   answerer; RTX and RED included), as W3C `RTCRtpCodecParameters`
+   *   dictionaries (`sdpFmtpLine` is the `a=fmtp` line). Empty before an
+   *   answer or pranswer is applied (also after `createOffer()`, an applied
+   *   offer and `createAnswer()`); a rollback restores the earlier value.
    *
    * `transactionId`, `headerExtensions` and `rtcp` are not returned yet.
    */

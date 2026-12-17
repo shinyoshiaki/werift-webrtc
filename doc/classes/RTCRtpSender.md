@@ -325,11 +325,12 @@ new object on every call.
 
 - `encodings`: copies of the send encodings.
 - `codecs`: `[[SendCodecs]]`, the codecs the applied answer / pranswer
-  negotiated for sending, in the remote description's priority order
-  (RTX and RED included), as W3C `RTCRtpCodecParameters` dictionaries
-  (`sdpFmtpLine` is the `a=fmtp` line). Empty before an answer or
-  pranswer is applied (also after `createOffer()`, an applied offer and
-  `createAnswer()`); a rollback restores the earlier value.
+  negotiated for sending, in that description's priority order (the
+  remote answer's order on the offerer, the local answer's order on the
+  answerer; RTX and RED included), as W3C `RTCRtpCodecParameters`
+  dictionaries (`sdpFmtpLine` is the `a=fmtp` line). Empty before an
+  answer or pranswer is applied (also after `createOffer()`, an applied
+  offer and `createAnswer()`); a rollback restores the earlier value.
 
 `transactionId`, `headerExtensions` and `rtcp` are not returned yet.
 

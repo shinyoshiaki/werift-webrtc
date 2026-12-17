@@ -28,6 +28,8 @@ export type WireMutation = {
   same?: boolean;
   renegotiation?: boolean;
   remapOnly?: boolean;
+  /** Only drawn for a reply description (pranswer / answer), not an offer. */
+  replyOnly?: boolean;
 };
 
 const sections = (sdp: string) => sdp.split(/(?=^m=)/m);
@@ -235,6 +237,30 @@ export const WIRE_MUTATIONS: Record<string, WireMutation> = {
         );
       },
     ),
+  },
+  /**
+   * The first video m-line's H264 format is rewritten to another profile and
+   * packetization mode (High, mode 0), incompatible with the offered
+   * Constrained Baseline (`isCodecCompatible`): an answer that has another
+   * compatible codec loses H264 from its send and receive sets, while an
+   * answer whose only primary is H264 is rejected with `InvalidAccessError`
+   * (`resolveAnswerCodecs`, oracle `answerCodecSets`). Reply only: a mutated
+   * offer would misdescribe the offerer's own m-line.
+   */
+  codecFormatChanged: {
+    replyOnly: true,
+    apply: first(isVideo, (section) => {
+      const pt = payloadType(section, "H264");
+      if (!pt) return section;
+      const fmtp = "packetization-mode=0;profile-level-id=640c1f";
+      const existing = new RegExp(`^a=fmtp:${pt} .*$`, "m");
+      return existing.test(section)
+        ? section.replace(existing, `a=fmtp:${pt} ${fmtp}`)
+        : section.replace(
+            new RegExp(`^(a=rtpmap:${pt} .*)$`, "m"),
+            `$1\r\na=fmtp:${pt} ${fmtp}`,
+          );
+    }),
   },
 };
 

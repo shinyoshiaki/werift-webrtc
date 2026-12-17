@@ -172,6 +172,14 @@ function transportsByMid(pc: RTCPeerConnection) {
 }
 
 /** The m-sections of `sdp` by MID. */
+function reverseDirection(direction: string) {
+  return direction === "sendonly"
+    ? "recvonly"
+    : direction === "recvonly"
+      ? "sendonly"
+      : direction;
+}
+
 function sectionsByMid(sdp: string) {
   return new Map(
     sdp
@@ -487,6 +495,7 @@ export class ModelOracles implements Observer {
         `${label}: the other peer changed`,
       ).toEqual(described(before.other));
     }
+    this.answerCodecAdmission(step, label);
     if (step.error) return;
     if (step.kind === "addCandidate") {
       this.trickled(step);
@@ -996,6 +1005,134 @@ export class ModelOracles implements Observer {
   }
 
   /**
+   * Assert (answer codec admission): a remote answer / pranswer for a local
+   * offer is accepted or rejected with the codec error `resolveAnswerCodecs`
+   * defines from the configured codecs, the offered m-line, the fixed track
+   * source and the negotiated direction: no common primary MIME type, nothing
+   * to send with a fixed source in a sending direction, or neither send nor
+   * receive codecs left. A rejected codec answer must not be accepted, and a
+   * valid one must not be rejected with a codec error.
+   */
+  private answerCodecAdmission(step: AppliedStep, label: string) {
+    if (
+      step.kind !== "setRemote" ||
+      (step.type !== "answer" && step.type !== "pranswer") ||
+      !step.sdp
+    ) {
+      return;
+    }
+    const pc = step.pc;
+    const local = pc.localDescription;
+    if (local?.type !== "offer") return;
+    const isAuxiliary = (codec: { mimeType: string }) =>
+      /\/(rtx|red|ulpfec|flexfec(-03)?)$/i.test(codec.mimeType);
+    const primary = (codec: { mimeType: string }) => !isAuxiliary(codec);
+    const mime = (codec: { mimeType: string }) => codec.mimeType.toLowerCase();
+    const offeredMediaByMid = new Map(
+      SessionDescription.parse(local.sdp).media.map((media) => [
+        media.rtp.muxId,
+        media,
+      ]),
+    );
+    const expectedErrors: { kind: string; name: string; message: string }[] =
+      [];
+    for (const media of SessionDescription.parse(step.sdp).media) {
+      if (
+        !["audio", "video"].includes(media.kind) ||
+        media.port === 0 ||
+        media.rtp.muxId == undefined
+      ) {
+        continue;
+      }
+      const t = pc
+        .getTransceivers()
+        .find((candidate) => candidate.mid === media.rtp.muxId);
+      if (!t || t.stopping || t.stopped) continue;
+      const offered = offeredMediaByMid.get(media.rtp.muxId);
+      if (!offered) continue;
+      const offeredCodecs = offered.rtp.codecs;
+      const configured = pc.config.codecs[t.kind] ?? [];
+      const source = getTrackSourceCodecs(t.sender.track);
+      const direction = reverseDirection(media.direction ?? "inactive");
+      const answer = media.rtp.codecs;
+      const answerPrimaries = answer.filter(primary);
+      const localPrimaries = [...configured, ...offeredCodecs].filter(primary);
+      const commonMime = answerPrimaries.some((remote) =>
+        localPrimaries.some(
+          (offeredCodec) => mime(offeredCodec) === mime(remote),
+        ),
+      );
+      if (!commonMime) {
+        expectedErrors.push({
+          kind: media.kind,
+          name: "InvalidAccessError",
+          message: `No supported ${media.kind} codec in answer`,
+        });
+        continue;
+      }
+      const sendable = configured.filter(
+        (codec) =>
+          canSendCodec(codec) &&
+          (source == undefined ||
+            source.some((sourceCodec) =>
+              isCodecCompatible(sourceCodec, codec),
+            )),
+      );
+      const sendPrimaries = answerPrimaries.filter((remote) => {
+        const compatible = sendable.find((configuredCodec) =>
+          isCodecCompatible(remote, configuredCodec),
+        );
+        if (!compatible) return false;
+        return (
+          source == undefined ||
+          source.some((sourceCodec) => isCodecCompatible(sourceCodec, remote))
+        );
+      });
+      const receives = offeredCodecs
+        .filter(primary)
+        .some((offeredCodec) =>
+          answerPrimaries.some((remote) =>
+            isCodecCompatible(remote, offeredCodec),
+          ),
+        );
+      const sends = direction === "sendrecv" || direction === "sendonly";
+      if (sendPrimaries.length === 0 && source != undefined && sends) {
+        expectedErrors.push({
+          kind: media.kind,
+          name: "NotSupportedError",
+          message: `No ${media.kind} codec of the answer can be sent from the track source.`,
+        });
+      } else if (sendPrimaries.length === 0 && !receives) {
+        expectedErrors.push({
+          kind: media.kind,
+          name: "InvalidAccessError",
+          message: "No supported codec in answer",
+        });
+      }
+    }
+    if (expectedErrors.length > 0) {
+      expect(
+        step.error?.name,
+        `${label}: the codec answer should be rejected (${expectedErrors[0].message})`,
+      ).toBe(expectedErrors[0].name);
+      expect(step.error?.message, `${label}: the codec answer rejection`).toBe(
+        expectedErrors[0].message,
+      );
+    } else if (
+      step.error &&
+      (step.error.name === "NotSupportedError" ||
+        (step.error.name === "InvalidAccessError" &&
+          /No supported (?:audio |video )?codec in answer/.test(
+            step.error.message,
+          )))
+    ) {
+      throw new Error(
+        `${label}: a valid codec answer was rejected: ${step.error.name}: ${step.error.message}`,
+      );
+    }
+  }
+
+  /**
    * Assert (answer codecs, `resolveAnswerCodecs`): on the offerer of the
    * applied answer / pranswer, every live m-line receives only codecs of its
    * offer (a MIME type of the local offer's m-line; the payload type is the
@@ -1042,6 +1179,11 @@ export class ModelOracles implements Observer {
       const offered = keys(local.sdp, t.mid);
       const answered = keys(remote.sdp, t.mid);
       if (!offered || !answered) continue;
+      // 受け入れた answer / pranswer は、送信も受信もできる codec を 1 つ以上残す。
+      expect(
+        t.codecs.length > 0 || t.sendCodecs.length > 0,
+        `${label}: ${t.mid} accepted an answer with no send or receive codec`,
+      ).toBe(true);
       // 受信 codec は answer の codec オブジェクト (PT は answer のもの、配線上で
       // 付け替えられることもある) なので、offer との比較は MIME で行う。
       const offeredMimeTypes = new Set(

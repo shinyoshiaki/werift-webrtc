@@ -154,6 +154,42 @@ export function randomSustainedTraffic(rng: SeededRandom) {
   };
 }
 
+/**
+ * A snapshot / provisional-format / restore scenario for a connected sender:
+ * `choices` pick three distinct format configurations, `provisionalKind`
+ * selects `prepareProvisionalSend` or `preparePranswerSend` (the latter only
+ * changes the format while the sender has no committed send format), and the
+ * packet counts pick how many media packets are sent before and after the
+ * restore and which provisional packet is NACKed.
+ */
+export function randomSnapshotRestoreScript(rng: SeededRandom) {
+  const provisionalKind = rng.pick(["provisional", "pranswer"] as const);
+  return {
+    options: {
+      maxPackets: rng.int(8, 50),
+      durationMs: rng.chance(0.4) ? rng.int(500, 5000) : undefined,
+      maxBytes: rng.chance(0.4) ? rng.int(50_000, 500_000) : undefined,
+      minRetransmitIntervalMs: rng.chance(0.3) ? rng.int(1, 5) : undefined,
+    },
+    rtx: rng.chance(0.5),
+    choices: [
+      rng.int(0, 1_000_000),
+      rng.int(0, 1_000_000),
+      rng.int(0, 1_000_000),
+    ],
+    provisionalKind,
+    baselineCommitted: provisionalKind === "pranswer" ? false : rng.chance(0.5),
+    startSeq: rng.chance(0.4)
+      ? rng.int(0xffff - 100, 0x10000)
+      : rng.int(0, 0x10000),
+    baselineCount: rng.int(1, 3),
+    provisionalCount: rng.int(1, 4),
+    nackBack: rng.int(0, 2),
+    afterCount: rng.int(1, 3),
+    payloadBytes: rng.int(20, 200),
+  };
+}
+
 /** One operation on a connected `RTCRtpSender`. */
 export type SenderStep =
   /** Send `count` media packets of `payloadBytes` (consecutive source seqs). */

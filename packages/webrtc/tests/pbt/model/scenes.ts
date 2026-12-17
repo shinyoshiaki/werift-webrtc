@@ -583,6 +583,31 @@ export const MODEL_SCENES: (Scene & { name: string; ref: string })[] = [
     ],
   },
   {
+    name: "a pranswer whose H264 format is changed to an incompatible profile loses H264 from its receive and send sets and keeps VP8",
+    ref: "ticket c48b65ca (RFC 6184 §8.2.2, isCodecCompatible); oracle answerCodecSets",
+    start: "connected",
+    ops: [
+      ["a", "offer"],
+      ["b", "wireReply", { type: "pranswer", mutation: "codecFormatChanged" }],
+      ["a", "rollback"],
+      ["a", "offer"],
+      ["b", "answer"],
+    ],
+  },
+  {
+    name: "a pranswer whose only codec is H264 is rejected when its format is changed to an incompatible profile",
+    ref: "ticket c48b65ca (RFC 6184 §8.2.2, resolveAnswerCodecs rules 1-3); oracle answerCodecSets",
+    start: "connected",
+    ops: [
+      ["b", "codecPreferences", { index: 0, codec: "video/H264" }],
+      ["a", "offer"],
+      ["b", "wireReply", { type: "pranswer", mutation: "codecFormatChanged" }],
+      ["a", "rollback"],
+      ["a", "offer"],
+      ["b", "answer"],
+    ],
+  },
+  {
     name: "a first pranswer sends with the codec it answered and its rollback returns both peers' codecs to the unnegotiated state",
     ref: "2.8-39; was CovC [2.8-39] rolling back a first pranswer returns both peers' send and receive codecs to the unnegotiated state, Reg a first pranswer sends and receives with the codecs it answered",
     start: "unnegotiated",
