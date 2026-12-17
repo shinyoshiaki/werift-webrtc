@@ -58,7 +58,7 @@ describePion(
   "e2e/pion dual-stack client on raw UDP × pion/dtls DTLS 1.2 server",
   () => {
     test.each(servers)(
-      "werift dual-stack client [1.3, 1.2] connects to a $name server, which ignores a message_seq 0 cookie ClientHello, by promoting it to message_seq 1 once",
+      "werift dual-stack client [1.3, 1.2] connects to a $name server, which ignores a message_seq 0 cookie ClientHello, with a message_seq 1 cookie ClientHello",
       async ({ bin }) => {
         // Arrange: pion/dtls の DTLS 1.2 echo server と、素の UDP の dual-stack client
         const server = await startPionServer(bin);
@@ -108,17 +108,9 @@ describePion(
             ),
           ]);
 
-          // Assert: message_seq 0 の cookie 付き ClientHello の後、1 回だけ message_seq 1
-          // に上げて DTLS 1.2 で接続し、echo が返る
-          const shapes = sentHelloShapeSequence(sent);
-          expect(sentHelloShapes(sent)).toEqual([
-            "0:false",
-            "0:true",
-            "1:true",
-          ]);
-          expect(
-            shapes.slice(shapes.indexOf("1:true")).includes("0:true"),
-          ).toBe(false);
+          // Assert: cookie 付き ClientHello は最初から message_seq 1 で、DTLS 1.2 で
+          // 接続し、echo が返る
+          expect(sentHelloShapes(sent)).toEqual(["0:false", "1:true"]);
           expect(client.isDtls13).toBe(false);
           expect(reply).toBe("pion:hello-werift");
           expect(server.events.some((e) => e.event === "connected")).toBe(true);

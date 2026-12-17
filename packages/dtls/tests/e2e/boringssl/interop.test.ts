@@ -6,8 +6,9 @@ import {
   NamedCurveAlgorithm,
 } from "../../../src";
 import { HandshakeType } from "../../../src/handshake/const";
+import { ServerHelloVerifyRequest } from "../../../src/handshake/message/server/helloVerifyRequest";
 import { ContentType } from "../../../src/record/const";
-import { helloVerifyRequestRecord } from "../../utils";
+import { serializePlaintextRecord } from "../../../src/record/v1_3/record";
 import {
   BORINGSSL_PIN_REVISION,
   bsslClientToWeriftServer,
@@ -366,6 +367,23 @@ describeHybrid(
   },
 );
 
+/** A DTLS 1.2 HelloVerifyRequest record (epoch 0, unauthenticated), as an off-path forger would send. */
+const forgedHelloVerifyRequest = () => {
+  const hvr = new ServerHelloVerifyRequest(
+    { major: 254, minor: 253 },
+    Buffer.alloc(16, 0xab),
+  );
+  hvr.messageSeq = 0;
+  const fragment = hvr.toFragment();
+  fragment.message_seq = 0;
+  return serializePlaintextRecord(
+    ContentType.handshake,
+    0,
+    0,
+    fragment.serialize(),
+  );
+};
+
 /** message_seq of the epoch-0 ClientHello records carrying a cookie in one datagram (DTLSPlaintext). */
 const cookieClientHelloSeqs = (datagram: Buffer) => {
   const seqs: number[] = [];
@@ -391,14 +409,14 @@ const cookieClientHelloSeqs = (datagram: Buffer) => {
 describeBssl(
   "e2e/boringssl dual-stack client and a forged HelloVerifyRequest",
   () => {
-    test("werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: a forged HelloVerifyRequest that arrives before the ServerHello does not stop DTLS 1.3", async () => {
+    test("werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: on raw UDP a forged HelloVerifyRequest that arrives before the ServerHello makes BoringSSL abort (documented risk)", async () => {
       // Arrange: 偽の HelloVerifyRequest を BoringSSL の最初の datagram より先に werift へ
       // 届け、BoringSSL の datagram は 300 ms 遅らせる。werift は DTLS 1.2 の cookie 経路で
       // cookie 付き ClientHello を BoringSSL へ送る（BoringSSL は ServerHello を送った後に受ける）
       const sent: Buffer[] = [];
 
       // Act: 接続する
-      const result = await weriftClientToBsslServer({
+      const connecting = weriftClientToBsslServer({
         logName: "dual-forged-hvr-werift-client-bssl-server",
         protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
         impairment: {
@@ -406,87 +424,19 @@ describeBssl(
             sent.push(Buffer.from(data));
             return [data];
           },
-          inboundFirst: [helloVerifyRequestRecord()],
+          inboundFirst: [forgedHelloVerifyRequest()],
           holdInboundMs: 300,
         },
       });
 
-      // Assert: 素の UDP では cookie 付き ClientHello は message_seq 0 のまま
-      // （1 だと BoringSSL は EXCESS_HANDSHAKE_DATA で切断する）。BoringSSL は
-      // それを CH-A の再送として扱い、DTLS 1.3（X25519）で接続して echo が返る
+      // Assert: cookie 付き ClientHello は素の UDP でも message_seq 1（RFC 6347 §4.2.2、
+      // pion/dtls との互換を優先）。BoringSSL は ServerHello の後の epoch 0 の
+      // message_seq 1 を EXCESS_HANDSHAKE_DATA で拒否し、接続しない。素の UDP の
+      // HelloVerifyRequest は認証されないため、README に既知のリスクとして記載している
+      await expect(connecting).rejects.toThrow(/EXCESS_HANDSHAKE_DATA/);
       const cookieHelloSeqs = sent.flatMap(cookieClientHelloSeqs);
       expect(cookieHelloSeqs.length).toBeGreaterThan(0);
-      expect(new Set(cookieHelloSeqs)).toEqual(new Set([0]));
-      expect(result.received).toBe("hello-bssl");
-      expect(result.bssl.groupId).toBe(X25519);
-      expect(result.weriftGroup).toBe(X25519);
-    }, 30_000);
-
-    test("werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: several forged non-echoing HelloVerifyRequests that arrive before the ServerHello do not promote the cookie ClientHello to message_seq 1", async () => {
-      // Arrange: 同じ cookie でレコード番号の異なる偽 HelloVerifyRequest 5 つを BoringSSL の
-      // 最初の datagram より先に werift へ届け、BoringSSL の datagram は 300 ms 遅らせる
-      // （message_seq 1 へ上げる待ち時間 2 s より十分短い）
-      const sent: Buffer[] = [];
-
-      // Act: 接続する
-      const result = await weriftClientToBsslServer({
-        logName: "dual-forged-hvrs-werift-client-bssl-server",
-        protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
-        impairment: {
-          outbound: (data) => {
-            sent.push(Buffer.from(data));
-            return [data];
-          },
-          inboundFirst: [0, 1, 2, 3, 4].map((i) =>
-            helloVerifyRequestRecord({ recordNumber: 0x7000 + i }),
-          ),
-          holdInboundMs: 300,
-        },
-      });
-
-      // Assert: 待ち時間の前に ServerHello が届くので、cookie 付き ClientHello は
-      // message_seq 0 のまま（1 だと BoringSSL は切断する）で、DTLS 1.3 で接続する
-      const cookieHelloSeqs = sent.flatMap(cookieClientHelloSeqs);
-      expect(cookieHelloSeqs.length).toBeGreaterThan(0);
-      expect(new Set(cookieHelloSeqs)).toEqual(new Set([0]));
-      expect(result.received).toBe("hello-bssl");
-      expect(result.bssl.groupId).toBe(X25519);
-    }, 30_000);
-
-    test("werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: with its first ServerHello flight lost, forged non-echoing HelloVerifyRequests still do not promote the cookie ClientHello to message_seq 1", async () => {
-      // Arrange: 偽 HelloVerifyRequest 5 つを先に届け、BoringSSL の最初の 500 ms の datagram
-      // （CH-A への ServerHello フライト）を落とす。CH-A の再送（約 1 s 後）への応答は届き、
-      // 昇格の待ち時間（2 s）より先になる
-      const sent: Buffer[] = [];
-      let startedAt: number | undefined;
-
-      // Act: 接続する
-      const result = await weriftClientToBsslServer({
-        logName: "dual-forged-hvrs-lost-sh-werift-client-bssl-server",
-        protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
-        impairment: {
-          outbound: (data) => {
-            startedAt ??= performance.now();
-            sent.push(Buffer.from(data));
-            return [data];
-          },
-          inbound: (data) =>
-            startedAt !== undefined && performance.now() - startedAt < 500
-              ? []
-              : [data],
-          inboundFirst: [0, 1, 2, 3, 4].map((i) =>
-            helloVerifyRequestRecord({ recordNumber: 0x7000 + i }),
-          ),
-        },
-      });
-
-      // Assert: cookie 付き ClientHello は message_seq 0 のままで、DTLS 1.3 で接続する
-      const cookieHelloSeqs = sent.flatMap(cookieClientHelloSeqs);
-      expect(cookieHelloSeqs.length).toBeGreaterThan(0);
-      expect(new Set(cookieHelloSeqs)).toEqual(new Set([0]));
-      expect(result.wire.inboundDropped).toBeGreaterThan(0);
-      expect(result.received).toBe("hello-bssl");
-      expect(result.bssl.groupId).toBe(X25519);
+      expect(new Set(cookieHelloSeqs)).toEqual(new Set([1]));
     }, 30_000);
   },
 );

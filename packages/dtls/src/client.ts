@@ -1,7 +1,8 @@
-import { randomInt } from "node:crypto";
-
 import type { DtlsHandshakeCarrier } from "./carrier/types";
-import { CipherSuite, type Dtls13NamedGroups } from "./cipher/const";
+import {
+  CipherSuite,
+  type Dtls13NamedGroups,
+} from "./cipher/const";
 import { dtls12CipherSuites } from "./cipher/dtls12Suites";
 import {
   HandshakeVerificationError,
@@ -13,20 +14,12 @@ import {
   DEFAULT_DTLS13_NAMED_GROUPS,
   initialKeyShareGroups,
 } from "./cipher/tls13/keyExchange";
-import {
-  COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE,
-  type DtlsContext,
-} from "./context/dtls";
+import { COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE } from "./context/dtls";
 import {
   Dtls13Connection,
   type DualResumeClientHello,
 } from "./engine/v1_3/connection";
 import type { EarlyDataBufferStats } from "./engine/v1_3/early-data-buffer";
-import {
-  DualCookieMessageSeqPromotion,
-  monotonicNow,
-  UNPINNED_COOKIE_RECORD_OFFSET_RANGE,
-} from "./flight/client/dualCookieMessageSeq";
 import { Flight1 } from "./flight/client/flight1";
 import { Flight3 } from "./flight/client/flight3";
 import { Flight5 } from "./flight/client/flight5";
@@ -126,15 +119,6 @@ export class DtlsClient extends DtlsSocket {
   private dualResume?: DualResumeClientHello;
 
   /**
-   * @internal message_seq promotion of the unpinned dual cookie path; see
-   * {@link noteDualCookieHelloVerifyRequest}. Cleared with {@link dualResume}.
-   */
-  private dualCookieMessageSeq?: DualCookieMessageSeqPromotion;
-
-  /** When connect() started the DTLS 1.3 engine (CH-A); the park measures a round trip from it. */
-  private engine13ConnectStartedAt?: number;
-
-  /**
    * Parked 1.3 engine after HVR: keeps CH-A retransmit (RFC 9147) while the
    * association probes the 1.2 cookie path.
    */
@@ -200,24 +184,13 @@ export class DtlsClient extends DtlsSocket {
     for (let seq = 0; seq < usedByEngine; seq++) {
       this.dtls.clientHelloRecordSequences.add(seq);
     }
-    const promotion = this.dualCookieMessageSeq;
-    // Unpinned: start the cookie ClientHello records at an unpredictable
-    // number, so only an echo from a peer that saw one can replace the cookie
-    // (DtlsContext.followOnlyEchoedCookieRechallenge).
-    // Test: tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path forged HelloVerifyRequests with another cookie do not replace the cookie the promoted ClientHello carries ($name)"
-    if (promotion) this.dtls.followOnlyEchoedCookieRechallenge = true;
     // Test: tests/e2e/self12_high_latency_hvr.test.ts "connects ($path, extendedMasterSecret=$extendedMasterSecret)"
     this.dtls.continueRecordSequenceFrom(
       0,
-      Math.max(usedByEngine, COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE) +
-        (promotion ? randomInt(0, UNPINNED_COOKIE_RECORD_OFFSET_RANGE) : 0),
+      Math.max(usedByEngine, COOKIE_CLIENT_HELLO_FIRST_RECORD_SEQUENCE),
     );
     engine.useEpoch0RecordSequence({
-      next: () => {
-        const seq = this.dtls.nextRecordSequenceNumber(0);
-        promotion?.noteParkedClientHelloRecord(seq);
-        return seq;
-      },
+      next: () => this.dtls.nextRecordSequenceNumber(0),
       peekNext: () => this.dtls.peekNextRecordSequenceNumber(0),
     });
   }
@@ -301,20 +274,30 @@ export class DtlsClient extends DtlsSocket {
           this.options.signatureHash,
         );
         this.srtp = new (this.srtp.constructor as any)();
-        this.dualCookieMessageSeq =
-          this.peerIdentityMode === "authenticated-single-peer"
-            ? undefined
-            : new DualCookieMessageSeqPromotion(
-                this.engine13ConnectStartedAt === undefined
-                  ? 0
-                  : monotonicNow() - this.engine13ConnectStartedAt,
-              );
         this.shareEpoch0RecordSequence(engine);
         // Dual extensions: keep advertising full supported_versions preference order
         this.setupExtensionsForDualCookiePath();
-        void this.continueDualAfterHvr(e.helloVerifyCookie).catch((err) =>
-          this.failDualCookiePath(err),
-        );
+        void this.continueDualAfterHvr(e.helloVerifyCookie).catch((err) => {
+          // Cookie-path failure while still probing with a live parked 1.3:
+          // stop 1.2 retransmit only — do not public-fail the association
+          // (CH-A RTO may still complete 1.3). If no 1.3 candidate remains,
+          // fail the whole association (no onError-only zombie state).
+          if (this.dualPhase === "closed" || this.associationTornDown) return;
+          const e = err instanceof Error ? err : new Error(String(err));
+          if (
+            this.dualPhase === "probing" &&
+            this.parkedEngine13 &&
+            !this.parkedEngine13.isClosed()
+          ) {
+            log(
+              "dual cookie path failed while parked 1.3 live — abort 1.2 flight only",
+              e.message,
+            );
+            this.abortLegacy12Flight(e);
+            return;
+          }
+          this.reportLegacy12Fatal(e);
+        });
       });
     }
 
@@ -322,30 +305,6 @@ export class DtlsClient extends DtlsSocket {
     // Association must own both immediately (pure 1.3 and dual initial) so
     // terminal/peer gates and carrier.inject never bypass udpOnMessage.
     this.bindAssociationInbound(engine);
-  }
-
-  /**
-   * Cookie-path failure while still probing with a live parked 1.3: stop 1.2
-   * retransmit only — do not public-fail the association (CH-A RTO may still
-   * complete 1.3). If no 1.3 candidate remains, fail the whole association
-   * (no onError-only zombie state).
-   */
-  private failDualCookiePath(err: unknown) {
-    if (this.dualPhase === "closed" || this.associationTornDown) return;
-    const e = err instanceof Error ? err : new Error(String(err));
-    if (
-      this.dualPhase === "probing" &&
-      this.parkedEngine13 &&
-      !this.parkedEngine13.isClosed()
-    ) {
-      log(
-        "dual cookie path failed while parked 1.3 live — abort 1.2 flight only",
-        e.message,
-      );
-      this.abortLegacy12Flight(e);
-      return;
-    }
-    this.reportLegacy12Fatal(e);
   }
 
   /**
@@ -369,7 +328,6 @@ export class DtlsClient extends DtlsSocket {
     this.retireSelectedEngine13();
     this.parkedEngine13 = undefined;
     this.dualResume = undefined;
-    this.dualCookieMessageSeq = undefined;
     this.dualAssociationPeerKey = undefined;
     this.dualAssociationPeerAddr = undefined;
     this.transport.pinnedPeer = undefined;
@@ -831,7 +789,6 @@ export class DtlsClient extends DtlsSocket {
     // or commit to DTLS 1.3).
     this.dualPhase = "committed12";
     this.dualResume = undefined;
-    this.dualCookieMessageSeq = undefined;
     // Soft-dispose parked 1.3 (stops RTO via closed + flightId-scoped
     // scheduleRetransmit; equivalent to 1.2 cancelFlightTimers /
     // flightTxGeneration bump). Do not hard-close the shared carrier.
@@ -918,20 +875,18 @@ export class DtlsClient extends DtlsSocket {
         }
       }
     }
-    // Flight1 assigns message_seq 0, or 1 for a cookie ClientHello answering
-    // the authenticated peer's own HVR (RFC 6347 §4.2.2). Unpinned paths start
-    // at 0: a DTLS 1.3 server still answering CH-A after a forged HVR aborts on
-    // an epoch-0 message_seq 1 (BoringSSL: EXCESS_HANDSHAKE_DATA); see
-    // noteDualCookieHelloVerifyRequest for the later promotion to 1.
-    // Test: tests/e2e/self12_dual_cookie_message_seq.test.ts "over an authenticated single-peer path a dual-stack client answers a DTLS 1.2 HelloVerifyRequest with a cookie ClientHello of message_seq 1"
-    // Test: tests/e2e/boringssl/interop.test.ts "werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: a forged HelloVerifyRequest that arrives before the ServerHello does not stop DTLS 1.3"
+    // A cookie ClientHello has message_seq 1 (RFC 6347 §4.2.2) on every path,
+    // as strict DTLS 1.2 servers (pion/dtls) require. On raw UDP the
+    // HelloVerifyRequest is unauthenticated: a forged one that beats a
+    // DTLS 1.3 server's ServerHello lets that server see an epoch-0
+    // message_seq 1 ClientHello, which BoringSSL aborts on
+    // (EXCESS_HANDSHAKE_DATA). Documented in README "Dual-stack cookie
+    // ClientHello `message_seq`".
+    // Test: tests/e2e/self12_dual_cookie_message_seq.test.ts "a dual-stack client answers a DTLS 1.2 HelloVerifyRequest with a cookie ClientHello of message_seq 1 ($peerIdentityMode)"
+    // Test: tests/e2e/boringssl/interop.test.ts "werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: on raw UDP a forged HelloVerifyRequest that arrives before the ServerHello makes BoringSSL abort (documented risk)"
     hello.messageSeq = undefined as any;
-    const hasCookie = !!legacyCookie && legacyCookie.length > 0;
-    if (hasCookie && this.peerIdentityMode === "authenticated-single-peer") {
+    if (legacyCookie && legacyCookie.length > 0) {
       this.dtls.sequenceNumber = 1;
-    }
-    if (hasCookie) {
-      this.dualCookieMessageSeq?.noteCookieClientHelloSent(gen);
     }
 
     if (!this.isDualCookiePathActive(gen)) return;
@@ -1263,7 +1218,6 @@ export class DtlsClient extends DtlsSocket {
     this.flight5 = undefined;
     this.parkedEngine13 = undefined;
     this.dualResume = undefined;
-    this.dualCookieMessageSeq = undefined;
 
     if (parked && !parked.isClosed()) {
       log(
@@ -1342,7 +1296,6 @@ export class DtlsClient extends DtlsSocket {
         : undefined,
     );
     if (this.engine13) {
-      this.engine13ConnectStartedAt = monotonicNow();
       await this.engine13.connect();
       // After 1.3 connect pin, sync association pin for dual fallout.
       const eng = this.engine13;
@@ -1393,131 +1346,6 @@ export class DtlsClient extends DtlsSocket {
       return false;
     }
   }
-  /**
-   * Unpinned dual-stack cookie path: decide whether the server is a strict
-   * DTLS 1.2 server that ignores a message_seq 0 cookie ClientHello (pion/dtls
-   * keeps answering only the CH-A retransmissions, with HelloVerifyRequests
-   * that repeat its cookie and are numbered from its own counter). Promote the
-   * cookie ClientHello to message_seq 1, once and for good, when a
-   * HelloVerifyRequest echoes none of our ClientHello record numbers (an
-   * echoing server such as werift or OpenSSL answers CH-A copies with their
-   * numbers) and carries the cookie in use (an off-path forger knows it only
-   * when its own HelloVerifyRequest parked the engine), and no ServerHello
-   * came within `DUAL_COOKIE_MESSAGE_SEQ_PROMOTION_DELAY_MS` (2 s; two
-   * measured round trips on a slower path) of the first cookie ClientHello.
-   * A real DTLS 1.3 server's ServerHello that arrives within 2 s of CH-A (no
-   * loss and a round trip under 2 s, or one lost ServerHello flight and a
-   * round trip under 1 s) commits to 1.3 first. Otherwise a forger whose
-   * HelloVerifyRequest parked the engine makes the client send message_seq 1,
-   * which BoringSSL aborts on; before this promotion the CH-A retransmissions
-   * recovered there. A DTLS 1.2 server that accepts message_seq 0 but repeats
-   * its cookie in non-echoing HelloVerifyRequests is promoted when its
-   * flight 4 does not arrive within the wait, and the transcripts then differ.
-   * The promotion resends the cookie ClientHello in use with its cookie
-   * unchanged (`Flight3.resendWithMessageSeq`); on this path only an echoing
-   * re-challenge replaces that cookie
-   * (`DtlsContext.followOnlyEchoedCookieRechallenge`).
-   * @see tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path a werift DTLS 1.2 server that accepts the message_seq 0 cookie ClientHello still connects when its flight 4 is lost for 2.6 s ($name)"
-   * @see tests/pbt/lenientServerPromotion/lenientServerPromotionProperty.test.ts "dual-stack cookie ClientHello promotion against DTLS 1.2 servers that accept message_seq 0 (property)"
-   * @see tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path a dual-stack client promotes the cookie ClientHello to message_seq 1 once for a server that answers only CH-A with non-echoing HelloVerifyRequests (a message_seq 0 cookie ClientHello: $name)"
-   * @see tests/e2e/self12_dual_cookie_message_seq.test.ts "on an unpinned UDP path a server that echoes the ClientHello record numbers never gets a message_seq 1 cookie ClientHello"
-   * @see tests/e2e/self13_dual_hvr_resume.test.ts "e2e/dual: forged non-echoing HelloVerifyRequests that keep arriving before the werift DTLS 1.3 server's ServerHello do not promote the cookie ClientHello"
-   * @see tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts "dual-stack cookie ClientHello message_seq promotion (property)"
-   * @see tests/pbt/dualCookiePromotion/dualCookiePromotionProperty.test.ts "dual-stack cookie ClientHello promotion against a DTLS 1.3 server and a forger (property)"
-   * @see tests/e2e/self13_dual_hvr_resume.test.ts "e2e/dual: a werift DTLS 1.3 server's ServerHello flight lost once still wins against forged non-echoing HelloVerifyRequests"
-   */
-  private noteDualCookieHelloVerifyRequest(
-    recordSequence: number | undefined,
-    cookie: Buffer,
-  ) {
-    const promotion = this.dualCookieMessageSeq;
-    const cookieInUse = this.cookieInUse(this.dtls);
-    if (
-      !promotion ||
-      recordSequence === undefined ||
-      !cookieInUse ||
-      !this.mayPromoteDualCookieMessageSeq(promotion, this.dtls) ||
-      !promotion.noteHelloVerifyRequest(
-        recordSequence,
-        this.dtls.clientHelloRecordSequences,
-        cookie,
-        cookieInUse,
-      )
-    ) {
-      return;
-    }
-    void this.promoteDualCookieMessageSeq(promotion).catch((err) =>
-      this.failDualCookiePath(err),
-    );
-  }
-
-  /** Cookie of the cookie ClientHello `dtls` sends, if any. */
-  private cookieInUse(dtls: DtlsContext): Buffer | undefined {
-    const [hello] = dtls.lastFlight as ClientHello[];
-    return hello instanceof ClientHello && hello.cookie.length > 0
-      ? hello.cookie
-      : undefined;
-  }
-
-  private mayPromoteDualCookieMessageSeq(
-    promotion: DualCookieMessageSeqPromotion,
-    dtls: DtlsContext,
-  ) {
-    return (
-      promotion === this.dualCookieMessageSeq &&
-      !promotion.promoted &&
-      promotion.gen !== undefined &&
-      this.isDualCookiePathActive(promotion.gen) &&
-      dtls === this.dtls &&
-      !this.flight5 &&
-      !this.handshakeStopped &&
-      !dtls.fatalError &&
-      dtls.flight <= 3
-    );
-  }
-
-  /** Resend the cookie ClientHello with message_seq 1 once the wait is over. */
-  private async promoteDualCookieMessageSeq(
-    promotion: DualCookieMessageSeqPromotion,
-  ) {
-    const dtls = this.dtls;
-    const dueAt = promotion.dueAt;
-    if (dueAt !== undefined && promotion.now() < dueAt) {
-      // One wake-up at dueAt serves all the evidence that arrives before it.
-      if (promotion.wakeUpScheduled) return;
-      promotion.wakeUpScheduled = true;
-      try {
-        // A timer may fire a little before the monotonic clock reaches dueAt.
-        while (
-          promotion.now() < dueAt &&
-          this.mayPromoteDualCookieMessageSeq(promotion, dtls) &&
-          !this.transport.closedSignal.aborted
-        ) {
-          await dtls.flightSleep(
-            Math.max(1, Math.ceil(dueAt - promotion.now())),
-            this.transport.closedSignal,
-          );
-        }
-      } finally {
-        promotion.wakeUpScheduled = false;
-      }
-    }
-    const cookieInUse = this.cookieInUse(dtls);
-    if (
-      !cookieInUse ||
-      !promotion.readyToPromote(cookieInUse) ||
-      !this.mayPromoteDualCookieMessageSeq(promotion, dtls)
-    ) {
-      return;
-    }
-    promotion.markPromoted();
-    log(dtls.sessionId, "dual cookie ClientHello: promote to message_seq 1", {
-      evidenceRecordSequence: promotion.evidenceRecordSequence,
-    });
-    // Keep the cookie in use: the evidence's cookie may be forged.
-    await new Flight3(this.transport, dtls).resendWithMessageSeq(1);
-  }
-
   private handleHandshakes = async (
     assembled: FragmentedHandshake[],
     _peer?: Address,
@@ -1555,10 +1383,6 @@ export class DtlsClient extends DtlsSocket {
             }
             const verifyReq = ServerHelloVerifyRequest.deSerialize(
               handshake.fragment,
-            );
-            this.noteDualCookieHelloVerifyRequest(
-              recordSequence,
-              verifyReq.cookie,
             );
             await new Flight3(this.transport, this.dtls).exec(
               verifyReq,

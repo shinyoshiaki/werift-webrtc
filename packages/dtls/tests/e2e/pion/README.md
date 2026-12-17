@@ -36,7 +36,6 @@ From the sources of the pinned versions and the test runs:
   cookie, `message_seq` 0, next record number), as is every CH-A copy.
 - Both handshake once a cookie ClientHello with `message_seq` 1 arrives.
 
-werift therefore promotes its cookie ClientHello to `message_seq` 1 on a
-HelloVerifyRequest whose record number is none of its ClientHello records,
-after the promotion wait (see `DualCookieMessageSeqPromotion` in
-`src/flight/client/dualCookieMessageSeq.ts`).
+werift's dual-stack client therefore sends its cookie ClientHello with
+`message_seq` 1 on every path (see "Dual-stack cookie ClientHello
+`message_seq`" in `packages/dtls/README.md`).
