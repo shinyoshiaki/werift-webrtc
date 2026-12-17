@@ -1,4 +1,4 @@
-import { binaryData } from "../../../imports/common";
+import { binaryData } from "../../../imports/commonSansIo";
 import { FragmentedHandshake } from "../../../record/message/fragment";
 import type { Extension, Handshake } from "../../../typings/domain";
 import { ExtensionList } from "../../binary";

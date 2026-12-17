@@ -37,9 +37,11 @@ node tools/sans-io/check.mjs --list
 | `npm run test:sans-io` | 静的検査のテスト（`tools/sans-io/check.test.mjs`） | `test:small`（ローカル + CI） |
 | `npm run sans-io:scriptc` | 静的検査 → facade の網羅 → 全マーカー付きファイルと facade の static-only coverage → パッケージごとの `--lib` smoke（`tools/sans-io/scriptc.mjs`、`SCRIPTC_VERSION` で固定） | 手動のみ（Node 24+。初回は約 550MB のダウンロード） |
 
-## 2. 第 1 段階の実施結果
+## 2. 実施結果
 
-### 検証環境
+### 2.1 第 1 段階
+
+#### 検証環境
 
 | 項目 | 値 |
 | --- | --- |
@@ -47,7 +49,7 @@ node tools/sans-io/check.mjs --list
 | Node.js | v24.22.2（`sans-io:check` / `test:sans-io` は v22.23.5 でも確認） |
 | scriptc | 0.4.11（`npx --yes scriptc@0.4.11`） |
 
-### マーカーを付けたファイル数
+#### マーカーを付けたファイル数
 
 | パッケージ | 件数 |
 | --- | --- |
@@ -60,7 +62,7 @@ node tools/sans-io/check.mjs --list
 | webrtc | 15 |
 | 合計 | 48 |
 
-### 候補から除外したファイルと理由
+#### 候補から除外したファイルと理由
 
 チケットの候補 55 件のうち、次の 8 件は検査で条件 2（scriptc ライブラリビルド可能）を満たさなかったため、マーカーを付けていない。どれも Sans-I/O ではある。候補の調査はファイル単体の coverage の exit code で判定していたが、exit code は unreached の blocker を反映せず、ファイル単体では呼ばれない本体の blocker と、ライブラリモード固有の SC4005 も検出しない。
 
@@ -77,7 +79,7 @@ node tools/sans-io/check.mjs --list
 
 `common/src/crc.ts` は、チケットの段階で候補から外している（`new Array(256)` の `any[]` が SC2009、非配列要素への代入が SC1090）。A の手順 2 で直す。
 
-### 各検査の結果
+#### 各検査の結果
 
 | 検査 | 結果 |
 | --- | --- |
@@ -93,7 +95,7 @@ node tools/sans-io/check.mjs --list
 | `npm run format` 後のマーカー | 48 ファイルとも 1 行目に残る |
 | `npm run doc`（webrtc の typedoc を一時ディレクトリへ生成して `doc/` と比較） | マーカー由来の差分なし |
 
-### 条件の明確化（2026-11-13）と時刻・乱数の再判定
+#### 条件の明確化（2026-11-13）と時刻・乱数の再判定
 
 ユーザー指示により、マーカーの条件を固定版 scriptc の `--lib` ビルドに一本化した。時刻・乱数は静的検査で禁止せず、`--lib` ビルドで判定する。
 
@@ -112,33 +114,95 @@ node tools/sans-io/check.mjs --list
 - 時刻・乱数を使っていても、従来の barrel（`common/src/index.ts`、`imports/common.ts`、`rtp/src/index.ts`）経由で閉包が崩れるファイル（`dtls/src/handshake/random.ts`、`rtp/src/extra/processor/jitterBuffer.ts` など）は、引き続き A の後に判定する。
 - 参考: 再判定の過程で、時刻・乱数と関係なく静的検査と単体の coverage を通る未マーカーのファイルも見つかった（`common/src/type.ts`、`dtls/src/typings/domain.ts`、`rtp/src/extra/processor/interface.ts`、`rtp/src/extra/container/{ogg,webm/ebml}/index.ts`、`webrtc/src/polyfill/{browserIdentity,existingMediaDevices,rtcSessionDescription,trackStop}.ts`、`webrtc/src/types/domain.ts`）。今回の追加要件（時刻・乱数）の範囲外なので、facade での `--lib` 確認とマーカーの付与は行っていない。後続で判定する。
 
+### 2.2 第 2 段階（後続 A の手順 1〜6 と C の一部）
+
+チケット 597ba26a。容易に対応できるモジュール（マーカーと facade の追加、ファイル内の局所修正）と、ファイルの分割・再統合（Sans-I/O barrel の追加）で対応できるモジュールを洗い出して対応した。
+
+#### 検証環境
+
+| 項目 | 値 |
+| --- | --- |
+| revision | `9d2e65424` + 第 2 段階の未コミット差分。develop（`ecbb58778`）の取り込みと `credential.ts` の分け直しの後、`375f20868` + 未コミット差分で再検証した |
+| Node.js | v24.22.2（再検証は v24.24.0） |
+| scriptc | 0.4.11（`npx --yes scriptc@0.4.11`） |
+
+#### マーカーを付けたファイル数
+
+| パッケージ | 第 1 段階 | 第 2 段階 | 増分 |
+| --- | --- | --- | --- |
+| common | 3 | 9 | +6 |
+| dtls | 8 | 35 | +27 |
+| ice | 2 | 4 | +2 |
+| ice-server | 1 | 2 | +1 |
+| rtp | 17 | 31 | +14 |
+| sctp | 2 | 3 | +1 |
+| webrtc | 15 | 25 | +10 |
+| 合計 | 48 | 109 | +61 |
+
+#### 区分ごとの対応
+
+| 区分 | 内容 |
+| --- | --- |
+| E1: 変更なし | マーカーと facade の呼び出しだけを足した。re-export だけの barrel（rtp の ogg / webm ebml）、polyfill の純粋な関数、`types/domain.ts`、`common/src/type.ts`、Sans-I/O barrel の書き換えで閉包が閉じた dtls の handshake / record メッセージ、`transportWideSequence.ts`、`headerExtension.ts` など |
+| E2: 局所修正 | `crc.ts`（`Int32Array`）、`binary.ts`（`padStart`）、`queue.ts`（generator でない iterator、`readonly T[]`）、`null.ts`（override のシグネチャ）、`helloDone.ts`（`spec` の型、`deSerialize`）、`dtx.ts`（`Record<string, string>`）、`internalState.ts`（`object` のキー）、`iceRestartRequest.ts`（構造的な interface）、`useSrtp.ts`（`new Array<number>`）、`Object.assign` のコンストラクタ 15 クラス（`"f" in props` による宣言済みフィールドの明示代入）、`RTCRtpSimulcastParameters` のコンストラクタ引数（`Pick<…>`） |
+| R: 分割・再統合 | `common/src/sansio.ts` と `imports/commonSansIo.ts`（5 パッケージ）の追加と 55 文（develop の取り込み後の 4 文を含む）の specifier の書き換え、`dtls/src/helper.ts` から `getObjectSummary` を `objectSummary.ts` へ、`webrtc/src/errors.ts` から `OverconstrainedError` を `overconstrainedError.ts` へ、`ice/src/turn/credential.ts` から `Message` を読む部分（`credentialChallengeOf` / `credentialRetryDecisionOf` / `credentialRetryOf`）を `credentialMessage.ts` へ（判定は属性値とワイヤ上の個数を受け取る純粋関数 `credentialRetryDecisionOfChallenge`）。分けた先はマーカーなし。`ice-server/src/turn/auth.ts` からは、hash を使わない PASSWORD-ALGORITHM(S) / nonce cookie の codec を `passwordAlgorithm.ts`（マーカー付き、`auth.ts` が re-export）へ分けた |
+
+- develop の取り込み後の変更: `common/src/bits.ts`（develop が `binary.ts` から分けた `BitWriter` / `getBit`）と `dtls/src/version.ts`（`DtlsRandom` が downgrade sentinel を使うため）にマーカーを付けた。develop が削除した `webrtc/src/polyfill/rtcSessionDescription.ts`（`RTCSessionDescription` はコアの `sdp.ts` に統合された）は facade からも外した。`ice/src/turn/credential.ts` は develop で RFC 8489 の PASSWORD-ALGORITHMS 交渉（`ice-server/src/turn/auth.ts` の import とワイヤ上の重複検査）が入ったので、分割をそれに合わせてやり直した: NONCE / PASSWORD-ALGORITHMS のワイヤ上の個数も `CredentialChallenge` に入れ、`auth.ts` の codec を `passwordAlgorithm.ts` に分けた。develop が追加した、werift-common の Sans-I/O の symbol だけを使う 4 ファイル（`dtls/src/handshake/message/tls13/encryptedExtensions.ts`、`ice/src/sped/draft00/codec.ts`、`webrtc/src/media/sender/writtenTimeline.ts`、それと以前から残っていた `webrtc/src/nonstandard/dummyMedia.ts`）の import を Sans-I/O barrel に替え、ice にも `imports/commonSansIo.ts` を足した。`RTCRtpSimulcastParameters` のコンストラクタ引数は `restrictions` を含む `Pick<…>` にした。
+- チケットの候補（3.5）はすべて `sans-io:scriptc` を通ったので、候補から外したファイルはない。
+- `codec.ts` / `polyfill/rtpCodec.ts`（webrtc）は `parameters.ts` を経由して落ちていただけで、`parameters.ts` の修正後に通った。
+- 第 2 段階の後に、未マーカーの全ファイルを仮にマーカー付きとして静的検査の不動点を取り直した。残る 32 件は C の表（3 章）のファイルと、`polyfill/{trackStop,selectSettings}.ts`、`api/peerConnectionEvents.ts` だけだった。
+
+#### scriptc 0.4.11 で分かったこと
+
+| 書き方 | 結果 | 対応 |
+| --- | --- | --- |
+| `Iterable<T>` を `for...of` / `Array.from` / `[Symbol.iterator]()` で走査する | `--lib` で SC4005（配列の iterator が generator として扱われる）。`Array.isArray` で分岐しても、`Iterable` 側の分岐で落ちる | `FifoQueue` のコンストラクタ引数を `readonly T[]` にした（changelog に記載） |
+| generator メソッド（`*[Symbol.iterator]`） | `--lib` で SC4005 | `next()` を持つ iterator object を返す（戻り値の型注釈は付けない）。尽きた後は done のままにして generator と同じ振る舞いにした |
+| `Object.assign(this, props)` | SC2020 | `if ("f" in props) this.f = props.f!;`。`in` は lower できる |
+| `new Array(n)`（要素型なし） | SC2009 | `new Int32Array(n)` / `new Array<number>(n)` |
+| facade で object literal をクラス型の引数に渡す | SC2002 | 引数を `Pick<Class, …>` にする（TypeScript では同じ型） |
+| `Object.entries` | SC2020 | 明示的なフィールドで組み立てる（`FragmentedHandshake.summary`）か、マーカーのないファイルに分ける（`getObjectSummary`） |
+
+#### 公開 API への影響
+
+- `common/src/index.ts` の実行時 export は変更前後で一致した（44 個）。
+- 公開型・振る舞いの変更は `changelog.md` の Unreleased に書いた: `FifoQueue` のコンストラクタ引数（`readonly T[]`）と iterator、`props` を受けるコンストラクタ（RTCP 12 クラスと `RTCRtp*Parameters` 7 クラス）が宣言済みフィールドだけをコピーすること、`paddingByte` / `paddingBits` が桁あふれで例外を投げないこと。`npm run doc` で `doc/` と `packages/rtp/doc/` を再生成した。
+
+#### 各検査の結果
+
+| 検査 | 結果 |
+| --- | --- |
+| `npm run sans-io:check` | 109 ファイル、違反 0（約 0.17 秒） |
+| `npm run test:sans-io` | 18 テストすべて成功 |
+| `npm run sans-io:scriptc` | static-only coverage: 109 ファイル + facade 7 個で error の group 0、crash 0。facade の網羅: 7 パッケージとも、実行時 export を持つマーカー付きファイル（barrel を含む）をすべて import し、未マーカーのファイルを実行時 import していない。`--lib` smoke: 7 パッケージの `.lib.a` を生成（約 26 秒。scriptc はダウンロード済み） |
+| `npm run type` | 成功 |
+| `npm run test:small` | 成功（exit 0。webrtc 82 ファイル 1732 テスト成功など） |
+| `npm run e2e` | 成功（23 ファイル 67 テスト、Chrome） |
+| `npm run wpt` | 成功（PASS 444 / FAIL 532 / TIMEOUT 39、REGRESSION 0）。`overconstrainederror.html` は allowlist にないため、同じ構築を再現する `webrtc/tests/nonstandard/polyfillSelectSettings.test.ts` と、polyfill の公開面が同じ class を指すことを確かめる `polyfillOverconstrainedError.test.ts` で確認した |
+| `npm run format` 後のマーカー | 109 ファイルとも 1 行目に残る（`sans-io:check` で確認） |
+| 再検証（develop 取り込み後） | `npm run type` 成功、`npm run sans-io:scriptc` 成功（109 ファイル、blocker 0、7 パッケージの `.lib.a`）、`npm run test:small` は ice の `test_connect_with_stun_server`（公開 STUN サーバー `stun.l.google.com` から srflx が取れない）だけが失敗し、単独の再実行では 3 回とも成功。ほかの workspace と import-test は成功。`npm run doc` で差分なし。TURN の credential 判定の分け直しは `packages/ice` の `npm run test:pion-turn` / `npm run test:coturn`（Docker）でも成功。`npm run e2e` / `npm run wpt` は再実行していない |
+
 ## 3. 後続 A〜E
 
-### A. Sans-I/O barrel の追加（2 barrel 方式）
+### A. Sans-I/O barrel の追加（2 barrel 方式）— 手順 1〜6 は実施済み
 
+- **状態**: 手順 1〜6 は第 2 段階（2.2）で実施済み。残りは手順 7（rtp の Sans-I/O barrel）だけ。
 - **目的**: 従来の barrel 経由で `event` / `log` / `network` / `transport` を巻き込んでいるファイルを、import の specifier を変えるだけで Sans-I/O にできるようにする。
-- **対象ファイル**: 第 1 段階の実装後に、静的検査の規則で再取得した一覧（38 ファイル）。従来の common barrel の import を Sans-I/O barrel に替えれば、閉包判定と禁止 API 検査を通るもの。31 ファイルは common barrel を直接 import し、残りの 7 ファイルはそれらを経由して巻き込まれている。scriptc 固有の blocker が残るものは C で扱う。
-  - dtls（20）: `handshake/binary.ts`、`handshake/extensions/{ellipticCurves,renegotiationIndication,signature,useSrtp}.ts`、`handshake/message/{alert,certificate,changeCipherSpec,finished}.ts`、`handshake/message/client/{certificateVerify,keyExchange}.ts`、`handshake/message/server/{certificateRequest,helloDone,helloVerifyRequest,keyExchange}.ts`、`record/builder.ts`、`record/message/{fragment,header,plaintext}.ts`、`util/binary.ts`
-  - rtp（17）: `extra/container/webm/util.ts`、`rtcp/{header,rr,sdes,sr}.ts`、`rtcp/psfb/{fullIntraRequest,pictureLossIndication,remb}.ts`、`rtcp/rtpfb/{nack,transportWideSequence}.ts`、`rtp/{continuity,headerExtension,padding,rtp,rtx,sendHeaderExtensions}.ts`、`srtp/packet.ts`
-  - sctp（1）: `chunk.ts`
-  - `debug` を import するファイルは含まない（B の対象）。`random16` / `random32` だけを import するファイルは、2026-11-13 の条件の明確化で A の対象に入る。A の実施時に一覧を取り直す。
-- **作業手順**:
-  1. （2026-11-13 の条件の明確化で不要になった）`random16` / `random32` の `common/src/random.ts` への分離。`randomBytes` は `--lib` でビルドできるため、`binary.ts` に残したまま Sans-I/O barrel の構成員にできる。
-  2. Sans-I/O barrel の構成員を、単体で `--tier static-only` の coverage と `--lib` を通るように直す: `crc.ts:12` の `new Array(256)`（型付き配列にする）、`binary.ts:107,112` の `any[]`、`binaryData.ts:60,208` の型のない `obj`、`queue.ts` の generator（`[Symbol.iterator]` を generator でない iterator object にするか、`queue` を barrel に入れない）。直したファイルにマーカーを付ける。
-  3. マーカー付きの `common/src/sansio.ts` を追加する（`binary` / `binaryData`（`export * as binaryData`）/ `crc` / `number` / `queue` / `type` を re-export）。`common/src/index.ts` は `export * from "./sansio"` と、Sans-I/O でないモジュール（`event` / `log` / `network` / `promise` / `transport`）の re-export だけにする。
-  4. マーカー付きの `packages/<pkg>/src/imports/commonSansIo.ts` を追加する（dtls は `asn1` も re-export する）。
-  5. Sans-I/O の symbol だけを import している文の specifier を、`common/src` → `common/src/sansio`、`imports/common` → `imports/commonSansIo` に書き換える（named import の中身は変えない）。
-  6. 対象ファイルのうち `sans-io:scriptc` を通るものにマーカーを付け、facade（`tools/sans-io/scriptc/<pkg>.entry.mts` / `.exports.json`）に呼び出しを足す。通らないものは C に回す。
-  7. rtp の Sans-I/O barrel（`imports/rtp.ts` の対になるもの）は、rtp の RTCP / RTP パケットがマーカー付きになってから（C の後）に追加する。`rtp/src/index.ts` は `import "buffer"` の副作用を持つ公開 entry なので、内部ファイル（例: `rtp/src/sansio.ts`）にし、package の `exports` には出さない。
-- **前提となる後続**: なし（B〜E の前提）。
-- **公開 API への影響**: なし。`common/src/index.ts` の実行時 export が変更前後で一致することを確認する（チケットの実測では 44 個が一致）。
+- **実施した内容**:
+  1. （不要になった）`random16` / `random32` の分離。`randomBytes` は `--lib` でビルドできるため、`binary.ts` に残した。
+  2. Sans-I/O barrel の構成員を直してマーカーを付けた: `crc.ts`（`Int32Array` のテーブル）、`binary.ts`（`paddingByte` / `paddingBits` を `padStart` に）、`queue.ts`（generator でない iterator、コンストラクタ引数を `readonly T[]` に）、`type.ts`（変更なし）。`binaryData.ts` は第 1 段階でマーカー付きになっていた。
+  3. `common/src/sansio.ts`（マーカー付き、`binary` / `binaryData`（`export * as`）/ `crc` / `number` / `queue` / `type` の re-export）を追加し、`common/src/index.ts` を `export * from "./sansio"` と `event` / `log` / `network` / `promise` / `transport` の re-export だけにした。実行時 export の一覧（44 個）が変更前後で一致することを確認した。
+  4. `packages/{dtls,ice,rtp,sctp,webrtc}/src/imports/commonSansIo.ts`（マーカー付き。dtls は `asn1` も）を追加した。ice は develop の取り込み後に、`sped/draft00/codec.ts`（`crc32`）のために追加した。
+  5. named import（`export { … } from` を含む）の名前がすべて Sans-I/O barrel の export に含まれる文を AST で洗い出し、specifier だけを書き換えた（51 文）。書き換えられない文の理由は `debug`（B）、`Event` / `Transport` / `UdpTransport` など（I/O 本体）、`Address` / `InterfaceAddresses` / `TlsConnectionOptions`（型だけの名前を `type` なしで import している）だった。
+  6. `sans-io:scriptc` を通ったファイルにマーカーを付け、facade に呼び出しを足した（2.2）。
+- **残っている作業（手順 7）**: rtp の Sans-I/O barrel（`imports/rtp.ts` の対になるもの）は、rtp の RTCP / RTP パケット（`rtp/src/rtp/rtp.ts`、`rtp/src/rtcp/rtcp.ts` など）がマーカー付きになってから（C / B の後に）追加する。`rtp/src/index.ts` は `import "buffer"` の副作用を持つ公開 entry なので、内部ファイル（例: `rtp/src/sansio.ts`）にし、package の `exports` には出さない。`webrtc/src/utils.ts` の純粋な関数（`andDirection`、`compactNtp` など）は、利用側が `imports/rtp` に依存しているので、この barrel の後に再判定する。
+- **新しく書くコード**: werift-common の Sans-I/O の symbol だけを使うファイルは、Sans-I/O barrel（`common/src/sansio.ts`、`imports/commonSansIo.ts`）から import する（ルート `AGENTS.md` Do 14）。
 - **検証コマンド**: `npm run sans-io:check`、`npm run sans-io:scriptc`、変更したパッケージの `npm test`、`npm run type`、`npm run test:small`。
-- **完了条件**: Sans-I/O barrel と構成員、通るようになった対象ファイルにマーカーが付き、上の検証が通る。
 
 ### B. log の注入（時刻・乱数は `--lib` で落ちる場合だけ）
 
 - **目的**: `log.ts`（`debug()`）への依存を、引数や戻り値での注入に替える。時刻・乱数は 2026-11-13 の条件の明確化で `--lib` ビルドの判定に任せたため、`--lib` で落ちる API（`performance.timeOrigin` など）を使う場合だけ注入する。
-- **対象ファイル**: `debug` を import するファイル（`dtls/src/record/receive.ts`、`dtls/src/context/dtls.ts`、rtp の codec / RTCP など、A の対象外にしたもの）と、`--lib` で落ちる時刻 API を使う `webrtc/src/media/stats.ts`（`performance.timeOrigin`）。`dtls/src/handshake/random.ts`、`webrtc/src/sdp.ts`（session id）、`rtp/src/extra/processor/jitterBuffer.ts` など、時刻・乱数だけが理由だったファイルは、決定の変更で注入が不要になった。A の後に `--lib` で判定し、通らないものだけ B か C に回す。
+- **対象ファイル**: `debug` を import するファイル（`dtls/src/record/receive.ts`、`dtls/src/context/dtls.ts`、rtp の codec / RTCP など、A の対象外にしたもの）と、`--lib` で落ちる時刻 API を使う `webrtc/src/media/stats.ts`（`performance.timeOrigin`）。時刻・乱数だけが理由だったファイルは、決定の変更で注入が不要になった（`dtls/src/handshake/random.ts` と `rtp/src/extra/processor/dtx.ts` は第 2 段階で `--lib` を通ってマーカー付きになった）。`webrtc/src/sdp.ts`（session id）、`rtp/src/extra/processor/jitterBuffer.ts` などは、ほかの依存（`debug`、`Event`、rtp の従来の barrel）を外した後に `--lib` で判定し、通らないものだけ B か C に回す。
 - **作業手順**:
   1. ログは、関数を注入するか、状態や警告を戻り値で返す形にする。
   2. `--lib` で落ちる時刻・乱数 API だけ、時刻は `nowMs: number`、乱数は生成済みの値か生成関数を引数で受け取る。
@@ -151,18 +215,31 @@ node tools/sans-io/check.mjs --list
 ### C. scriptc 固有の blocker の解消
 
 - **目的**: Sans-I/O ではあるが、scriptc 0.4.11 で lower できない構文を書き換える。
-- **対象ファイル**:
-  - チケットの段階で分かっていたもの: `sctp/src/chunk.ts`（継承フィールドの再宣言、program 外 class の継承、static member の class 値経由読み出し）、`rtp/src/rtcp/psfb/index.ts`、`dtls/src/handshake/extensions/useSrtp.ts`、`dtls/src/helper.ts`（`Object.entries`）、`webrtc/src/media/parameters.ts`（`Object.assign`）。
-  - A の後に static-only で残るもの: `rtp/src/rtcp/{header,rr}.ts` の `Object.assign`、`rtp/src/rtp/rtp.ts` の `Object.assign` / `any[]` / `RtpHeader` の object spread など。
-  - 第 1 段階で除外した 7 件（2 章の表）: `dtls/src/cipher/suites/null.ts`、`rtp/src/srtp/{session,cipher/index}.ts`、`ice/src/turn/credential.ts`、`webrtc/src/{errors,negotiation/internalState,negotiation/iceRestartRequest}.ts`。
+- **済んだもの（第 2 段階）**: `ice/src/turn/credential.ts`（`Message` を読む部分の分離）、`dtls/src/cipher/suites/null.ts`（override のシグネチャ）、`dtls/src/handshake/message/server/helloDone.ts`（`{}` 型の `spec`）、`dtls/src/helper.ts`（`getObjectSummary` の分離）、`rtp/src/extra/processor/dtx.ts`（`{}` 型の field）、`webrtc/src/{errors,negotiation/internalState,negotiation/iceRestartRequest}.ts`、`Object.assign` のコンストラクタ（`dtls/src/handshake/extensions/{ellipticCurves,renegotiationIndication,signature,useSrtp}.ts`、`rtp/src/rtcp/{header,rr,sdes,sr}.ts`、`rtp/src/rtcp/psfb/{fullIntraRequest,pictureLossIndication,remb}.ts`、`rtp/src/rtcp/rtpfb/nack.ts`、`webrtc/src/media/parameters.ts`）。
+- **対象ファイル**（第 2 段階の後、静的検査は通るが scriptc で落ちるもの）:
+
+| ファイル | blocker（scriptc 0.4.11） | 備考 |
+| --- | --- | --- |
+| `rtp/src/rtp/rtp.ts` | `RtpHeader` の object spread、`Object.assign`、`any[]` | 公開クラス `RtpPacket` / `RtpHeader` の中心。直すと次の行の多くが通る見込み |
+| `rtp/src/codec/{base,g711,g722,h264,h265,mp4a,opus,telephoneEvent,vp8,vp9}.ts`、`rtp/src/rtp/{continuity,padding,rtx,sendHeaderExtensions}.ts`、`rtp/src/util.ts`、`rtp/src/srtp/packet.ts`、`webrtc/src/media/receiver/statistics.ts` | `rtp.ts` の blocker を経由する。codec は override のシグネチャと static の `this` も | `rtp.ts` の後に判定する |
+| `sctp/src/chunk.ts` | class 継承（program 外の class、継承フィールドの再宣言、static member の class 値経由読み出し） | 公開 class 階層 |
+| `dtls/src/record/builder.ts` | 引数 `DtlsContext`（transport の callback を含む） | 必要な値だけを受け取る形にする |
+| `ice/src/exceptions.ts` | `Error` 継承と `Message` field | |
+| `rtp/src/srtp/session.ts`、`rtp/src/srtp/cipher/index.ts` | facade で `Context`（crypto）なしに具体化できない。`cipher/index.ts` は `return [] as any`（SC2003）と `RtpHeader` | D の後 |
+| `rtp/src/extra/processor/{interface,dtxCallback}.ts` | mixin（computed `extends`、関数型の optional field） | |
+| `rtp/src/transport.ts` | `Partial<…>` 型の引数 | |
+| `webrtc/src/media/stats.ts` | `performance.timeOrigin`（lowering なし）、`Map` の継承 | B と合わせて |
+| 第 2 段階で分けた非 Sans-I/O の部分: `dtls/src/objectSummary.ts`（`Object.entries`）、`webrtc/src/overconstrainedError.ts`（`extends DOMException`）、`ice/src/turn/credentialMessage.ts`（`Message`） | 分けた理由そのもの | マーカーは付けない |
+
+- **対象外**: `webrtc/src/polyfill/{trackStop,selectSettings}.ts`、`webrtc/src/api/peerConnectionEvents.ts` は `MediaStreamTrack` / `OverconstrainedError` を扱うブラウザ API の表面で、facade から意味のある呼び出しができないため、必要になるまでマーカーの対象にしない。
 - **作業手順**:
   1. `sans-io:scriptc` の出力（code / scope / 位置）で blocker を確認する。
-  2. `Object.entries` / `Object.assign` / object spread / `any[]` / `any` 型の field を、型の付いた明示的なコードに書き換える。class 継承の問題は、override のシグネチャを揃えるか、継承をやめて合成にする。
-  3. lower できない型（`DOMException` の継承、`SessionDescription`、`RTCRtpTransceiver`、`Message`）を引数に持つ関数は、純粋な部分を別ファイルに分けるか、必要な値だけ（ufrag の配列など）を受け取る形にする。
-  4. 直したファイルにマーカーを付け、facade に呼び出しを足す。
-- **前提となる後続**: A（barrel 経由の blocker を先に消さないと、固有の blocker を切り分けられない）。
-- **公開 API への影響**: `sctp/src/chunk.ts` の class 階層、`rtp` の `RtpHeader` / `RtcpHeader`、`webrtc` の `OverconstrainedError` は公開 export に含まれるため、型と振る舞いの互換を確認する（`type:public` を含む `npm test`）。
-- **検証コマンド**: `npm run sans-io:check`、`npm run sans-io:scriptc`、変更したパッケージの `npm test`、`npm run type`、`npm run test:small`、`npm run e2e`。WPT に関わるもの（`errors.ts`、negotiation）は `npm run wpt`。
+  2. `Object.entries` / `Object.assign` / object spread / `any[]` / `any` 型の field を、型の付いた明示的なコードに書き換える。`Object.assign(this, props)` は `if ("f" in props) this.f = props.f!;` の列にすると、明示的な `undefined` の扱いまで同じになる（未宣言のプロパティはコピーされなくなるので changelog に書く）。class 継承の問題は、override のシグネチャを揃えるか、継承をやめて合成にする。
+  3. lower できない型（`Message`、`DtlsContext` など）を引数に持つ関数は、純粋な部分を別ファイルに分けるか、必要な値だけを受け取る形にする（第 2 段階の `credential.ts` / `iceRestartRequest.ts` と同じ）。
+  4. 直したファイルにマーカーを付け、facade に呼び出しを足す。facade で object literal をクラス型の引数に渡すと SC2002 になるので、引数の型は `Pick<…>` などの構造的な型にする（`RTCRtpSimulcastParameters`）。
+- **前提となる後続**: A の手順 1〜6（済み）。
+- **公開 API への影響**: `sctp/src/chunk.ts` の class 階層、`rtp` の `RtpHeader` / `RtpPacket` は公開 export に含まれるため、型と振る舞いの互換を確認する（`type:public` を含む `npm test`）。
+- **検証コマンド**: `npm run sans-io:check`、`npm run sans-io:scriptc`、変更したパッケージの `npm test`、`npm run type`、`npm run test:small`、`npm run e2e`。WPT に関わるものは `npm run wpt`。
 - **完了条件**: 対象ファイルにマーカーが付き、上の検証が通る。
 
 ### D. 暗号 provider の注入
@@ -199,7 +276,7 @@ A ──┬── B ──┐
     └── E ──┘
 ```
 
-- A を最初に行う。手順は「構成員の型付け（`crc` / `binary` / `binaryData` / `queue`）→ Sans-I/O barrel の追加 → specifier の書き換え → マーカーの付与」の順にする。構成員を直す前に barrel を足すと、barrel を使う全員が `--lib` で落ちる。
+- A の手順 1〜6 は済んでいる（「構成員の型付け → Sans-I/O barrel の追加 → specifier の書き換え → マーカーの付与」の順で行った。構成員を直す前に barrel を足すと、barrel を使う全員が `--lib` で落ちる）。
 - B / C / E は A の後なら並行して進められる。
 - rtp の Sans-I/O barrel は、rtp の RTP / RTCP パケットが C でマーカー付きになってから追加する（A の手順 7）。
 - D は A〜C の後に要否を判断する。

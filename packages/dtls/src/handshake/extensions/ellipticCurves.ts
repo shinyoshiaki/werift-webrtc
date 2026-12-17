@@ -1,4 +1,6 @@
-import { binaryData } from "../../imports/common";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { binaryData } from "../../imports/commonSansIo";
 
 import type { Extension } from "../../typings/domain";
 
@@ -16,7 +18,10 @@ export class EllipticCurves {
   public data: number[] = [];
 
   constructor(props: Partial<EllipticCurves> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("type" in props) this.type = props.type!;
+    if ("data" in props) this.data = props.data!;
   }
 
   static createEmpty() {

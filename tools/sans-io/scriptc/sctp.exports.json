@@ -2,19 +2,32 @@
   {
     "export": "outgoingResetRoundTrip",
     "symbol": "werift_sctp_outgoing_reset_round_trip",
-    "params": ["bytes"],
+    "params": [
+      "bytes"
+    ],
     "returns": "bytes"
   },
   {
     "export": "reconfigResponse",
     "symbol": "werift_sctp_reconfig_response",
-    "params": ["f64"],
+    "params": [
+      "f64"
+    ],
     "returns": "bytes"
   },
   {
     "export": "webrtcStringPpid",
     "symbol": "werift_sctp_webrtc_string_ppid",
     "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "fifoQueueAfterDrop",
+    "symbol": "werift_sctp_fifo_queue_after_drop",
+    "params": [
+      "bytes",
+      "f64"
+    ],
     "returns": "f64"
   }
 ]

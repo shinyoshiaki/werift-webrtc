@@ -1,9 +1,11 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import {
   BitWriter,
   bufferReader,
   bufferWriter,
   getBit,
-} from "../../../../common/src";
+} from "../../../../common/src/sansio";
 
 export class ReceiverEstimatedMaxBitrate {
   static count = 15;
@@ -19,7 +21,18 @@ export class ReceiverEstimatedMaxBitrate {
   ssrcFeedbacks: number[] = [];
 
   constructor(props: Partial<ReceiverEstimatedMaxBitrate> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("length" in props) this.length = props.length!;
+    if ("count" in props) this.count = props.count!;
+    if ("senderSsrc" in props) this.senderSsrc = props.senderSsrc!;
+    if ("mediaSsrc" in props) this.mediaSsrc = props.mediaSsrc!;
+    if ("uniqueID" in props) this.uniqueID = props.uniqueID!;
+    if ("ssrcNum" in props) this.ssrcNum = props.ssrcNum!;
+    if ("brExp" in props) this.brExp = props.brExp!;
+    if ("brMantissa" in props) this.brMantissa = props.brMantissa!;
+    if ("bitrate" in props) this.bitrate = props.bitrate!;
+    if ("ssrcFeedbacks" in props) this.ssrcFeedbacks = props.ssrcFeedbacks!;
   }
 
   static deSerialize(data: Buffer) {

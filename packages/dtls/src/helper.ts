@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 export function enumerate<T>(arr: T[]): [number, T][] {
   return arr.map((v, i) => [i, v]);
 }
@@ -15,14 +17,3 @@ export const dumpBuffer = (data: Buffer) =>
     .split(" ")
     .filter((s) => s != undefined && s.length > 0)
     .join(",0x");
-
-export const getObjectSummary = (obj: any) =>
-  Object.entries({ ...obj }).reduce((acc: any, [key, value]) => {
-    if (typeof value === "number" || typeof value === "string") {
-      acc[key] = value;
-    }
-    if (Buffer.isBuffer(value)) {
-      acc[key] = dumpBuffer(value);
-    }
-    return acc;
-  }, {});
