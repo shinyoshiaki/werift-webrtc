@@ -1,4 +1,6 @@
-import { bufferReader, bufferWriter } from "../../../common/src";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { bufferReader, bufferWriter } from "../../../common/src/sansio";
 import { RtcpHeader } from "./header";
 
 export class RtcpRrPacket {
@@ -8,7 +10,11 @@ export class RtcpRrPacket {
   readonly type = RtcpRrPacket.type;
 
   constructor(props: Partial<RtcpRrPacket> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("ssrc" in props) this.ssrc = props.ssrc!;
+    if ("reports" in props) this.reports = props.reports!;
+    if ("type" in props) this.type = props.type!;
   }
 
   serialize() {
@@ -49,7 +55,16 @@ export class RtcpReceiverInfo {
   dlsr!: number;
 
   constructor(props: Partial<RtcpReceiverInfo> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("ssrc" in props) this.ssrc = props.ssrc!;
+    if ("fractionLost" in props) this.fractionLost = props.fractionLost!;
+    if ("packetsLost" in props) this.packetsLost = props.packetsLost!;
+    if ("highestSequence" in props)
+      this.highestSequence = props.highestSequence!;
+    if ("jitter" in props) this.jitter = props.jitter!;
+    if ("lsr" in props) this.lsr = props.lsr!;
+    if ("dlsr" in props) this.dlsr = props.dlsr!;
   }
 
   toJSON() {

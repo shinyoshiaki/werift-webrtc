@@ -15,7 +15,7 @@
 // Output frames are Annex-B (00 00 00 01 prefixed), matching H264RtpPayload.
 // isKeyframe: IRAP NAL types 16–21 (BLA_W_LP … CRA_NUT), including IRAP inside AP.
 
-import { getBit } from "../../../common/src";
+import { getBit } from "../../../common/src/sansio";
 import type { RtpHeader, RtpPacket } from "../rtp/rtp";
 import type { DePacketizerBase } from "./base";
 import {

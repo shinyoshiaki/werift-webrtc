@@ -2,13 +2,17 @@
   {
     "export": "stunIsMessage",
     "symbol": "werift_ice_server_stun_is_message",
-    "params": ["bytes"],
+    "params": [
+      "bytes"
+    ],
     "returns": "bool"
   },
   {
     "export": "stunComprehensionRequired",
     "symbol": "werift_ice_server_stun_comprehension_required",
-    "params": ["f64"],
+    "params": [
+      "f64"
+    ],
     "returns": "bool"
   },
   {
@@ -16,5 +20,29 @@
     "symbol": "werift_ice_server_stun_cookie",
     "params": [],
     "returns": "f64"
+  },
+  {
+    "export": "passwordAlgorithmsRoundTrip",
+    "symbol": "werift_ice_server_password_algorithms_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "supportedPasswordAlgorithm",
+    "symbol": "werift_ice_server_supported_password_algorithm",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "nonceCookie",
+    "symbol": "werift_ice_server_nonce_cookie",
+    "params": [
+      "f64"
+    ],
+    "returns": "string"
   }
 ]

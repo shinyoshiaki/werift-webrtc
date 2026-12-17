@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // Adapted from ts-crc32 (MIT): https://github.com/shahradelahi/ts-crc32
 type Input = string | Buffer | Uint8Array;
 
@@ -9,7 +11,7 @@ function isBufferLike(input: Input): input is Buffer | Uint8Array {
 }
 
 function generateCRCTable(polynomial: number): Int32Array {
-  const table = new Array(256);
+  const table = new Int32Array(256);
   let c = 0;
   for (let n = 0; n < 256; ++n) {
     c = n;
@@ -23,7 +25,7 @@ function generateCRCTable(polynomial: number): Int32Array {
     c = c & 1 ? polynomial ^ (c >>> 1) : c >>> 1;
     table[n] = c;
   }
-  return new Int32Array(table);
+  return table;
 }
 
 function generateSliceBy16Tables(table0: Int32Array): Int32Array[] {

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### ⚠️ Breaking changes
+
+These come from making more protocol modules Sans-I/O (`// werift:sans-io`, buildable with the pinned scriptc `--lib`).
+
+- **`FifoQueue` takes an array** (`werift-rtp`, `werift-sctp`): the constructor argument is `readonly T[]` (it was `Iterable<T>`). Pass `[...iterable]` for a `Set` or another iterable. Iteration (`for...of`, spread) is unchanged, including the behavior when elements are shifted while iterating. `queue[Symbol.iterator]()` now returns a plain iterator object instead of a generator, so it is no longer iterable itself.
+- **Constructors that took a `props` object copy only the declared fields**: the RTCP classes of `werift-rtp` (`RtcpHeader`, `RtcpRrPacket`, `RtcpReceiverInfo`, `RtcpSrPacket`, `RtcpSenderInfo`, `RtcpSourceDescriptionPacket`, `SourceDescriptionChunk`, `SourceDescriptionItem`, `FullIntraRequest`, `PictureLossIndication`, `ReceiverEstimatedMaxBitrate`, `GenericNack`) and `RTCRtpCodecParameters`, `RTCRtpHeaderExtensionParameters`, `RTCRtcpParameters`, `RTCRtcpFeedback`, `RTCRtpRtxParameters`, `RTCRtpCodingParameters`, `RTCRtpSimulcastParameters` of `werift`. They used `Object.assign(this, props)`, which also copied properties the class does not declare (for example a browser codec's `sdpFmtpLine`). Omitted fields keep their defaults, and a field passed as `undefined` is still set to `undefined`, as before.
+- **`paddingByte` / `paddingBits` (`werift-rtp`) return a value wider than the requested width unpadded** instead of throwing a `RangeError`. In-range values give the same strings as before.
+
 ### 🔄 Behavior changes
 
 - **werift-ice-server authenticates TURN requests as RFC 8489 §9.2.4 specifies** (`werift-ice-server`): every NONCE now starts with the nonce cookie `obMatJos2gAAA` (the "Password algorithms" Security Feature bit set), and 401 / 438 carry PASSWORD-ALGORITHMS listing SHA-256 then MD5 (option `passwordAlgorithms`). A request naming neither PASSWORD-ALGORITHM nor PASSWORD-ALGORITHMS is processed with MD5 and answered with MESSAGE-INTEGRITY as before, so RFC 5389 clients such as browsers are unaffected. A request naming them must carry both, with PASSWORD-ALGORITHMS equal to the one the server sent and PASSWORD-ALGORITHM one of its entries; it is verified with that algorithm's key (MESSAGE-INTEGRITY-SHA256 or MESSAGE-INTEGRITY) and answered with MESSAGE-INTEGRITY-SHA256. A signed request without USERNAME, REALM or NONCE, or with inconsistent PASSWORD-ALGORITHM(S), now gets an unsigned 400 instead of a 401; an unknown user or a wrong signature still gets a 401, now with PASSWORD-ALGORITHMS, and a signature is checked before the NONCE's age, as §9.2.4 orders. werift-ice 0.29.3 and earlier refuse a nonce cookie announcing password algorithms, so a server they use must set `passwordAlgorithms: []`, which keeps an all-zero nonce cookie (`obMatJos2AAAA`) and sends no PASSWORD-ALGORITHMS.

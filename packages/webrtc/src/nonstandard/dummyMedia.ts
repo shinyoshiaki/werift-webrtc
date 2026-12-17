@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 
-import { random16, random32 } from "../imports/common";
+import { random16, random32 } from "../imports/commonSansIo";
 import {
   createVp8PayloadDescriptor,
   RtpHeader,

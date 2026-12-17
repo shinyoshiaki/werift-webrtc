@@ -1,4 +1,6 @@
-import { bufferWriter } from "../../../common/src";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { bufferWriter } from "../../../common/src/sansio";
 import { RtcpHeader } from "./header";
 
 export class RtcpSourceDescriptionPacket {
@@ -7,7 +9,10 @@ export class RtcpSourceDescriptionPacket {
   chunks: SourceDescriptionChunk[] = [];
 
   constructor(props: Partial<RtcpSourceDescriptionPacket>) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("type" in props) this.type = props.type!;
+    if ("chunks" in props) this.chunks = props.chunks!;
   }
 
   get length() {
@@ -45,7 +50,10 @@ export class SourceDescriptionChunk {
   items: SourceDescriptionItem[] = [];
 
   constructor(props: Partial<SourceDescriptionChunk> = {}) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("source" in props) this.source = props.source!;
+    if ("items" in props) this.items = props.items!;
   }
 
   get length() {
@@ -87,7 +95,10 @@ export class SourceDescriptionItem {
   text!: string;
 
   constructor(props: Partial<SourceDescriptionItem>) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("type" in props) this.type = props.type!;
+    if ("text" in props) this.text = props.text!;
   }
 
   get length() {

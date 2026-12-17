@@ -6,7 +6,7 @@
 // packet of a talkspurt. Simple MTU splitting would break the TOC and is
 // rejected (caller must keep Opus packets ≤ maxPayloadSize).
 
-import { bufferWriter, bufferWriterLE } from "../../../common/src";
+import { bufferWriter, bufferWriterLE } from "../../../common/src/sansio";
 import type { RtpHeader, RtpPacket } from "../rtp/rtp";
 import type { DePacketizerBase } from "./base";
 import { PacketizerBase, type PacketizerBaseOptions } from "./base";

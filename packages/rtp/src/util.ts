@@ -1,4 +1,4 @@
-import { random16, random32, uint16Add } from "../../common/src";
+import { random16, random32, uint16Add } from "../../common/src/sansio";
 import type { RtpMediaClock, RtpMediaClockTick } from "./rtp/mediaClock";
 import { RtpHeader, RtpPacket } from "./rtp/rtp";
 
