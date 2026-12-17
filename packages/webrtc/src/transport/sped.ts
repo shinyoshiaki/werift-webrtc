@@ -381,15 +381,16 @@ export class IceSpedTransport implements Transport {
   private retired = false;
 
   /**
-   * @see tests/issue/927.carrier.test.ts "pin() alone leaves an IceSpedTransport sending over ICE"
-   * @see tests/issue/927.carrier.test.ts "a retired IceSpedTransport sends over the pinned pair and receives nothing"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "pin() alone leaves an IceSpedTransport sending over ICE"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "C: a retired carrier sends only over the pair pinned before, receives nothing, and a new association's carrier takes the previous pair's DTLS only after a current pair's"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceSpedTransport sends over the pinned pair and receives nothing"
    */
   pin() {
     if (!this.retired) this.pinned = pinnedPairSender(this.ice) ?? this.pinned;
   }
 
   /**
-   * @see tests/issue/927.carrier.test.ts "a retired IceSpedTransport sends over the pinned pair and receives nothing"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceSpedTransport sends over the pinned pair and receives nothing"
    */
   retire() {
     if (this.closed || this.retired) return;

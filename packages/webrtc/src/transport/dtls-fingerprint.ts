@@ -111,7 +111,8 @@ const fingerprintKey = ({ algorithm, value }: RTCDtlsFingerprint) =>
 
 /**
  * @internal
- * @see tests/issue/927.carrier.test.ts "sameFingerprintSet ignores case, colons, order and duplicates"
+ * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "sameFingerprintSet ignores case, colons, order and duplicates"
+ * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "F: sameFingerprintSet is true exactly for the same certificate set in any notation, and hasSupportedFingerprint exactly when a supported algorithm has a value"
  */
 export const sameFingerprintSet = (
   a: RTCDtlsFingerprint[],
@@ -123,7 +124,8 @@ export const sameFingerprintSet = (
 };
 
 /**
- * @see tests/issue/927.carrier.test.ts "hasSupportedFingerprint needs a supported algorithm with a value"
+ * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "hasSupportedFingerprint needs a supported algorithm with a value"
+ * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "F: sameFingerprintSet is true exactly for the same certificate set in any notation, and hasSupportedFingerprint exactly when a supported algorithm has a value"
  */
 export const hasSupportedFingerprint = (
   fingerprints: readonly RTCDtlsFingerprint[],

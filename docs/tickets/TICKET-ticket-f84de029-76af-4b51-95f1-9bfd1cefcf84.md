@@ -171,3 +171,37 @@
 - [ ] `npm run wpt` で `webrtc/protocol/handover-datachannel.html` が PASS し、既存 baseline（`handover.html`、`dtls-fingerprint-validation.html`、`dtls-close.html`、`RTCDtlsTransport-state.html` など）が退行しない。10 回のフル実行のあと `wpt/baseline.json` に追加する。
 - [ ] ドキュメントを更新する: `changelog.md`、`docs/browser-api-compatibility.md`、`NegotiationTransaction` の TSDoc。同一 fingerprint の別ピアを区別できないという制約も記載する。
 - [ ] （推奨）Chrome から werift への handover を E2E で確認する（`npm run e2e` の関連ケース、または手動）。
+
+## 6. 受け入れテスト
+
+`packages/webrtc/tests/handover/acceptance.test.ts`（`cd packages/webrtc && npx vitest run tests/handover/acceptance.test.ts`、約 1 秒）。
+
+- Before → After: 接続中の a に、別の証明書と別の ICE 資格情報を持つ b の description を渡すと、以前は `InvalidModificationError` で拒否されていた。今は同じ `RTCDtlsTransport` が b の証明書で `connected` になり、b と DataChannel・RTP が通り、old の DataChannel は a と old の両方で `closed` になる。
+- caller（a が offer、b が answer）と callee（b が offer、a が answer）の 2 件。3 台の werift をローカルの ICE で接続し、old は閉じない。
+- 10 回連続で実行し、すべて成功した。
+
+壊して確かめた箇所（1 か所ずつ書き換えて対象ファイルだけ実行し、元に戻した。終了後 `src` に差分なし）:
+
+| 壊した箇所 | 結果 |
+| --- | --- |
+| `dtlsAssociationPlan.ts`: 新しい association と判定しない（従来どおり拒否） | 2 件とも失敗（`InvalidModificationError: Changing the fingerprint of a connected DTLS association is unsupported`） |
+| `sctpManager.ts`: 旧 SCTP association を終えず作り直さない | 2 件とも失敗（`DataChannel initial did not become closed`） |
+| `dtls.ts`: 旧 carrier を retire しない（旧経路で ABORT を送らない） | 2 件とも失敗（`DataChannel initial did not become closed`） |
+| `dtls.ts`: SRTP 鍵を作り直さない | 2 件とも失敗（`RTP was not received: rtp a to b`） |
+| `dtls.ts`: 新しい association の `start()` を許さない | 2 件とも失敗（`the new association did not connect`） |
+
+修正前のリビジョンでの実行はしていない。受け入れテストが使う `getRemoteCertificates()` が develop に無く、目的とは別の理由で落ちるため。修正前の挙動は 1 行目の書き換え（判定を従来どおりにする）で代えた。
+
+### PBT への移行
+
+このタスクで追加した単体テスト（`tests/issue/927.carrier.test.ts` と `927.dtls.test.ts` の readiness / SRTP の 2 件）を `tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts`（suite `handoverCarrier`、既定の deep suite に登録）へ移した。元のテストは期待値をリテラルのまま固定シーンとして同じファイルに残している。
+
+| 性質 | 内容 |
+| --- | --- |
+| C | carrier（`createIceTransport` / `IceSpedTransport`）にランダムな選択・pin・retire・close・送信・受信を与え、送信先（ICE / pin した pair / 破棄）と受信をモデルと照合する |
+| F | 同じ証明書の集合は表記によらず `sameFingerprintSet` が true、1 か所違えば false。`hasSupportedFingerprint` は対応 algorithm かつ値ありの要素があるときだけ true |
+| R | readiness と SRTP にランダムな操作と reset を与え、milestone・時刻・鍵・権限・waiter の解放をモデルと照合する |
+
+`src` を 12 か所壊して確かめ、すべて該当する性質が失敗した（retire 後の ICE 送信・受信、pin の上書き、旧 pair の解禁、SPED の受信・メディア送信、fingerprint の重複・algorithm・空値、readiness の handshakeComplete・認証時刻、SRTP 鍵）。
+
+`tests/issue/927.test.ts` の 3 台構成のテストは PBT にしていない。handover と fingerprint 欠落のマトリクスは有限の組み合わせをすべて列挙しており、乱択にすると網羅が弱くなる。残りは特定の割り込み順の回帰シーンで、description の乱択的な変異は既存の scenario PBT（`fingerprint`、`noFingerprint` など）が扱っている。

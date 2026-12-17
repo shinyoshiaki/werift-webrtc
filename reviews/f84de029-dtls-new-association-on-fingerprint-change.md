@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "別の相手へ handover すると、同じ RTCDtlsTransport の上で DTLS 接続を張り直す（#927）"
   dock: right
-  baseCommit: "31c80934788590877b01449fca59da5cc30309bf"
+  baseCommit: "51fd187efe3ffe70a8c00e35611e8adcd56c5575"
 ---
 # 別の相手へ handover すると、同じ RTCDtlsTransport の上で DTLS 接続を張り直す
 
@@ -15,6 +15,17 @@ ide:
 - **fingerprint**: SDP の `a=fingerprint`。相手の証明書のハッシュで、DTLS ハンドシェイクで相手を認証するときに照合する値です。
 - **DTLS association**: 1 本の DTLS セッション（鍵・認証済みの相手・SCTP の土台）。RFC 8842 §3.1 は「fingerprint が変わったら新しい association を張る」と定めています。
 - **handover**: 通話を保ったまま、相手を `old` から `b` へ差し替える操作です（WPT `handover-datachannel.html` が扱う手順）。
+
+## 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/handover/acceptance.test.ts](review-file:packages/webrtc/tests/handover/acceptance.test.ts) の 2 件で、#927 の目的が利用者から見える形で直ったことを確かめます。3 台の werift をローカルの ICE で接続し、old は閉じないまま a を b へ handover します。
+
+| テスト | 確認すること |
+| --- | --- |
+| `(caller) 5章 機能: …` | a が offer、b が answer。同じ `RTCDtlsTransport` が b の証明書で `connected` になり、b と DataChannel・RTP が通り、old の DataChannel は a と old の両方で `closed` になる |
+| `(callee) 5章 機能: …` | b が offer、a が answer。確認内容は caller と同じ |
+
+実行は `cd packages/webrtc && npx vitest run tests/handover/acceptance.test.ts` で約 1 秒です。10 回連続で成功しました。判定を従来どおりにする、旧 SCTP を作り直さない、旧経路を retire しない、SRTP 鍵を作り直さない、新しい association の `start()` を許さない、の 5 か所をそれぞれ壊すと、2 件とも失敗します（詳細はチケットの 6 章）。
 
 ## 例: a が old から b へ乗り換える
 

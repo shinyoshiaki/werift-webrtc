@@ -234,8 +234,24 @@ export async function prepareNewPeerMedia(
   return { bTransceiver: transceiver, bAudio };
 }
 
+export type HandoverNegotiation = Pick<
+  NegotiationCase,
+  "setLocal" | "setRemote"
+>;
+
+export const directNegotiation: HandoverNegotiation = {
+  setLocal: async (pc, description) => {
+    await pc.setLocalDescription(description as never);
+    return undefined;
+  },
+  setRemote: async (pc, description) => {
+    await pc.setRemoteDescription(description as never);
+    return undefined;
+  },
+};
+
 export async function handover(
-  c: NegotiationCase,
+  c: HandoverNegotiation,
   { a, b }: Pick<HandoverPeers, "a" | "b">,
   {
     direction,
