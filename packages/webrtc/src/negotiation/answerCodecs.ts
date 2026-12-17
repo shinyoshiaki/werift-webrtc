@@ -65,12 +65,6 @@ export function negotiateRemoteCodecSet(
   order: "local" | "remote",
   source?: readonly RTCRtpCodecParameters[],
   /**
-   * Pair only formats the local codec can carry (`isCodecCompatible`), not
-   * any codec of the same MIME type: for codecs the offer did not list, so
-   * another H264 profile or packetization mode is not taken for sending.
-   */
-  compatibleOnly = false,
-  /**
    * Keep only the RTCP feedback the local codec also lists (the
    * intersection of what this endpoint asks for and the remote lists), so
    * feedback neither side negotiated is not enabled.
@@ -82,10 +76,9 @@ export function negotiateRemoteCodecSet(
   const pairs = pairCodecs(
     localCodecs,
     remoteCodecs,
-    (localCodec, codec) =>
-      (!compatibleOnly || isCodecCompatible(codec, localCodec)) &&
-      (source == undefined ||
-        source.some((sourceCodec) => isCodecCompatible(sourceCodec, codec))),
+    (_localCodec, codec) =>
+      source == undefined ||
+      source.some((sourceCodec) => isCodecCompatible(sourceCodec, codec)),
   );
   for (const [localCodec, remoteCodec] of pairs) {
     remoteByLocal.set(localCodec, remoteCodec);
@@ -183,6 +176,93 @@ function withLocalFeedback(
 }
 
 /**
+ * The send set: walks the answer's codecs in its order and takes every
+ * primary this endpoint can send (`sendable`, a configured codec the track
+ * `source` can be carried as, and the remote format is compatible with:
+ * `isCodecCompatible`; another H264 profile or packetization mode of the
+ * same MIME type is not). Every compatible format of the answer counts, so
+ * an earlier compatible format is not lost to a later exact match. The RTX of
+ * a taken primary (`apt`) and the RED over taken primaries follow when this
+ * endpoint has an RTX / RED of its own; RTCP feedback is narrowed to what the
+ * local codec lists.
+ */
+function negotiateSendCodecSet(
+  sendable: readonly RTCRtpCodecParameters[],
+  remoteCodecs: readonly RTCRtpCodecParameters[],
+  source: readonly RTCRtpCodecParameters[] | undefined,
+): RTCRtpCodecParameters[] {
+  const localPrimaries = sendable.filter(
+    (codec) => !["rtx", "red"].includes(codecName(codec)),
+  );
+  const taken = new Map<RTCRtpCodecParameters, RTCRtpCodecParameters>();
+  for (const remote of remoteCodecs) {
+    if (["rtx", "red"].includes(codecName(remote))) continue;
+    if (
+      source != undefined &&
+      !source.some((sourceCodec) => isCodecCompatible(sourceCodec, remote))
+    ) {
+      continue;
+    }
+    // The local codec of exactly the remote's format first, else any
+    // compatible one: it only decides the feedback the format may use.
+    const local =
+      localPrimaries.find(
+        (codec) =>
+          isCodecCompatible(remote, codec) &&
+          (codec.parameters ?? "") === (remote.parameters ?? ""),
+      ) ?? localPrimaries.find((codec) => isCodecCompatible(remote, codec));
+    if (local) taken.set(remote, local);
+  }
+  const takenPayloadTypes = new Set(
+    [...taken.keys()].map((codec) => codec.payloadType),
+  );
+  const negotiated: Negotiated[] = [...taken].map(([remote, local]) => ({
+    remote,
+    local,
+  }));
+  for (const remote of remoteCodecs) {
+    const name = codecName(remote);
+    if (name === "rtx") {
+      const apt = codecParametersFromString(remote.parameters ?? "").apt;
+      const primary = [...taken].find(
+        ([codec]) => codec.payloadType === apt,
+      )?.[1];
+      const local =
+        primary &&
+        sendable.find(
+          (codec) =>
+            codecName(codec) === "rtx" &&
+            codecParametersFromString(codec.parameters ?? "").apt ===
+              primary.payloadType,
+        );
+      if (local) negotiated.push({ remote, local });
+    } else if (name === "red") {
+      const referenced = (remote.parameters ?? "")
+        .split("/")
+        .filter((value) => value.trim() !== "")
+        .map(Number);
+      const local = sendable.find((codec) => codecName(codec) === "red");
+      if (
+        local &&
+        referenced.length > 0 &&
+        referenced.every((payloadType) => takenPayloadTypes.has(payloadType))
+      ) {
+        negotiated.push({ remote, local });
+      }
+    }
+  }
+  const remoteOrder = new Map(
+    remoteCodecs.map((codec, index) => [codec, index]),
+  );
+  negotiated.sort(
+    (x, y) => remoteOrder.get(x.remote)! - remoteOrder.get(y.remote)!,
+  );
+  return negotiated.map(({ remote, local }) =>
+    withLocalFeedback(remote, local),
+  );
+}
+
+/**
  * Resolves the codecs a remote answer / pranswer negotiates for one live
  * audio / video m-line of the offer this endpoint applied, without side
  * effects. Both pre-validation and application (`TransceiverManager.
@@ -253,16 +333,12 @@ export function resolveAnswerCodecs(options: {
     remoteCodecs,
     "remote",
     undefined,
-    false,
     true,
   );
-  const send = negotiateRemoteCodecSet(
+  const send = negotiateSendCodecSet(
     resolveCodecs([...configured], source, undefined),
     remoteCodecs,
-    "remote",
     source,
-    true,
-    true,
   );
   if (
     send.length === 0 &&
