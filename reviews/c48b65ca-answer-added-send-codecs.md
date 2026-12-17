@@ -8,6 +8,8 @@ ide:
 ---
 # answer が先頭に足した送信可能な codec で送るようになった
 
+元の issue: [#948 [WebRTC] SDP Answer に追加された送信可能コーデックを正しく交渉する](https://github.com/shinyoshiaki/werift-webrtc/issues/948)
+
 offerer としての werift は、自分の offer に載せた codec だけを交渉候補にしていたため、answer が先頭に足した codec (例: VP8 の前に H264) を捨てて VP8 で送り続けていました。今回の変更で、**送信**は「answer の優先順 × ローカルで送れる codec」から選び、**受信**は従来どおり offer の範囲に留めます。あわせて、offer と共通の codec が 1 つもない answer も、送れる codec があれば受け入れ、`RTCRtpSender.getParameters().codecs` で交渉結果を確認できます。
 
 ## 1. 同じ answer で、修正前と修正後に何が起きるか
