@@ -119,6 +119,25 @@ describe("SctpPacketTest", () => {
     expect(chunk.userData).toEqual(Buffer.from("M"));
   });
 
+  test("serializes a new packet without aliasing the DATA payload", () => {
+    const chunk = parsePacket(load("sctp_data_padding.bin"))[3][0] as DataChunk;
+
+    // 同じチャンクを2つの別パケットに書き込む。
+    const first = serializePacket(1234, 5678, 0x10203040, chunk);
+    const second = serializePacket(1234, 5678, 0x10203040, chunk);
+    chunk.userData[0] = 0x00;
+    second[second.length - 1] = 0x11;
+
+    // チェックサムが有効で、元データや他パケットの変更に影響されないことを確認する。
+    const [sourcePort, destinationPort, verificationTag, chunks] =
+      parsePacket(first);
+    expect([sourcePort, destinationPort, verificationTag]).toEqual([
+      1234, 5678, 0x10203040,
+    ]);
+    expect((chunks[0] as DataChunk).userData).toEqual(Buffer.from("M"));
+    expect(first[first.length - 1]).toBe(0);
+  });
+
   test("test_parse_error", () => {
     const data = load("sctp_error.bin");
     const chunk = roundtripPacket(data) as ErrorChunk;
