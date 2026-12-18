@@ -1,8 +1,10 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { BitStream } from "../../imports/commonSansIo";
+
+type Log = (message: string, detail?: unknown) => void;
+
 // rfc2198
-
-import { BitStream, debug } from "../../imports/common";
-
-const log = debug("packages/rtp/src/rtp/red/packet.ts");
 
 // 0                   1                    2                   3
 // 0 1 2 3 4 5 6 7 8 9 0 1 2 3  4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
@@ -24,11 +26,13 @@ export class Red {
     timestampOffset?: number;
   }[] = [];
 
-  static deSerialize(bufferOrArrayBuffer: Buffer | ArrayBuffer) {
+  static deSerialize(buffer: Buffer): Red;
+  static deSerialize(buffer: ArrayBuffer): Red;
+  static deSerialize(bufferOrArrayBuffer: unknown) {
     const buf =
       bufferOrArrayBuffer instanceof ArrayBuffer
         ? Buffer.from(bufferOrArrayBuffer)
-        : bufferOrArrayBuffer;
+        : (bufferOrArrayBuffer as Buffer);
 
     const red = new Red();
     let offset = 0;
@@ -56,7 +60,7 @@ export class Red {
     return red;
   }
 
-  serialize() {
+  serialize(log?: Log) {
     this.header = new RedHeader();
 
     for (const { timestampOffset, blockPT, block } of this.blocks) {
@@ -73,7 +77,7 @@ export class Red {
       }
     }
 
-    let buf = this.header.serialize();
+    let buf = this.header.serialize(log);
     for (const { block } of this.blocks) {
       buf = Buffer.concat([buf, block]);
     }
@@ -96,24 +100,24 @@ export class RedHeader {
       if (offset >= buf.length) {
         throw new Error("RED header truncated");
       }
-      const field: RedHeaderField = {} as any;
-      header.fields.push(field);
 
       const bitStream = new BitStream(buf.subarray(offset));
-      field.fBit = bitStream.readBits(1);
-      field.blockPT = bitStream.readBits(7);
+      const fBit = bitStream.readBits(1);
+      const blockPT = bitStream.readBits(7);
 
       offset++;
 
-      if (field.fBit === 0) {
+      if (fBit === 0) {
+        header.fields.push({ fBit, blockPT });
         break;
       }
 
       if (offset + 3 > buf.length) {
         throw new Error("RED header truncated");
       }
-      field.timestampOffset = bitStream.readBits(14);
-      field.blockLength = bitStream.readBits(10);
+      const timestampOffset = bitStream.readBits(14);
+      const blockLength = bitStream.readBits(10);
+      header.fields.push({ fBit, blockPT, timestampOffset, blockLength });
 
       offset += 3;
     }
@@ -121,7 +125,7 @@ export class RedHeader {
     return [header, offset] as const;
   }
 
-  serialize() {
+  serialize(log?: Log) {
     let buf = Buffer.alloc(0);
     for (const field of this.fields) {
       try {
@@ -138,8 +142,8 @@ export class RedHeader {
             .writeBits(7, field.blockPT);
           buf = Buffer.concat([buf, bitStream.uint8Array]);
         }
-      } catch (error: any) {
-        log(error?.message);
+      } catch (error) {
+        log?.(error instanceof Error ? error.message : String(error));
       }
     }
     return buf;

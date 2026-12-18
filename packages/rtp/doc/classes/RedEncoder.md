@@ -74,7 +74,7 @@
 
 ### serializedLengthWith()
 
-> **serializedLengthWith**(`payload`): `number`
+> **serializedLengthWith**(`payload`, `log?`): `number`
 
 Serialized RED payload length if `payload` were pushed now, without
 changing this encoder (a pacer needs the size before the packet is
@@ -95,6 +95,10 @@ committed).
 ###### timestamp
 
 `number`
+
+##### log?
+
+`Log`
 
 #### Returns
 

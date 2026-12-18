@@ -1,6 +1,7 @@
-import { isIPv4, isIPv6 } from "node:net";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
 
 import type { InterfaceAddresses } from "../imports/common";
+import { isIPv4, isIPv6 } from "../imports/commonSansIo";
 
 export type ResolveHostAddressesLog = (...args: unknown[]) => void;
 
@@ -45,7 +46,7 @@ export interface EnumeratedHostAddress {
 }
 
 /** Canonical notation of an IP address (IPv6 compression / case, no zone). */
-export const normalizeIp = (address: string) => {
+export const normalizeIp = (address: string): string => {
   const host = address.split("%")[0];
   if (!isIPv6(host)) return host;
   try {

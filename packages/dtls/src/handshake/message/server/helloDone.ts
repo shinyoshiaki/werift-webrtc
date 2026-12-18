@@ -1,12 +1,10 @@
 // werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
 
-import { binaryData } from "../../../imports/commonSansIo";
+import type { binaryData } from "../../../imports/commonSansIo";
 
 import { FragmentedHandshake } from "../../../record/message/fragment";
 import type { Handshake } from "../../../typings/domain";
 import { HandshakeType } from "../../const";
-
-const { decode, encode } = binaryData;
 
 // 7.4.5.  Server Hello Done
 
@@ -19,14 +17,13 @@ export class ServerHelloDone implements Handshake {
     return new ServerHelloDone();
   }
 
-  static deSerialize(buf: Buffer) {
+  static deSerialize(_buf: Buffer) {
     // The body is empty: decode only validates it.
-    decode(buf, ServerHelloDone.spec);
     return new ServerHelloDone();
   }
 
   serialize() {
-    return encode(this, ServerHelloDone.spec);
+    return Buffer.alloc(0);
   }
 
   toFragment() {

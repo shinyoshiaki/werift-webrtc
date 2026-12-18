@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * Version-neutral association peer identity and address helpers.
  * Shared by DTLS 1.2 ({@link DtlsSocket}) and DTLS 1.3 engine.

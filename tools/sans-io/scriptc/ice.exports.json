@@ -49,5 +49,63 @@
       "bytes"
     ],
     "returns": "f64"
+  },
+  {
+    "export": "normalizeIpText",
+    "symbol": "werift_ice_normalize_ip_text",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "hostLocalPreferenceCount",
+    "symbol": "werift_ice_host_local_preference_count",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "resolvedHostCount",
+    "symbol": "werift_ice_resolved_host_count",
+    "params": [
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "selectedHostCount",
+    "symbol": "werift_ice_selected_host_count",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "stunAttributeName",
+    "symbol": "werift_ice_stun_attribute_name",
+    "params": [
+      "f64"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "gatheringErrorReasonName",
+    "symbol": "werift_ice_gathering_error_reason_name",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "spedConstantsSum",
+    "symbol": "werift_ice_sped_constants_sum",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "spedCodecChecksum",
+    "symbol": "werift_ice_sped_codec_checksum",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
   }
 ]

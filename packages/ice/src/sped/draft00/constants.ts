@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * IANA STUN attribute types for SPED draft-00.
  * draft-hancke-webrtc-sped-00 uses TBD names DTLS-IN-STUN-DATA / ACK;

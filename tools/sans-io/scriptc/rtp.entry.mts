@@ -49,6 +49,30 @@ import {
 } from "../../../packages/rtp/src/srtp/const.ts";
 import { SrtpReplayError } from "../../../packages/rtp/src/srtp/error.ts";
 import { SrtpReplayWindow } from "../../../packages/rtp/src/srtp/replay.ts";
+import { MuteCallback } from "../../../packages/rtp/src/extra/processor/muteCallback.ts";
+import {
+  AacHbrRtpPayload,
+  appendRfc3550Padding,
+  AV1RtpPayload,
+  createRtxPaddingPacket,
+  G722RtpPayload,
+  H264RtpPayload,
+  H265RtpPayload,
+  OpusRtpPayload,
+  PcmaRtpPayload,
+  PcmuRtpPayload,
+  Red,
+  RedEncoder,
+  RtcpPacketConverter,
+  RtpBuilder,
+  RtpHeader,
+  RtpPacket,
+  TelephoneEventRtpPayload,
+  unwrapRtx,
+  Vp8RtpPayload,
+  Vp9RtpPayload,
+  wrapRtx,
+} from "../../../packages/rtp/src/sansio.ts";
 
 export function leb128(value: number): Uint8Array {
   return Buffer.from(leb128encode(value));
@@ -217,4 +241,101 @@ export function dtxOutputFrames(times: Uint8Array, ptime: number): number {
     }).length;
   }
   return frames + dtx.processInput({ eol: true }).length;
+}
+
+/** Parse an RTP packet, clone it, and serialize the clone. */
+export function rtpRoundTrip(data: Uint8Array): Uint8Array {
+  return RtpPacket.deSerialize(Buffer.from(data)).clone().serialize();
+}
+
+export function rtxPaddingPacketBytes(paddingSize: number): Uint8Array {
+  return createRtxPaddingPacket({
+    paddingSize,
+    timestamp: 1,
+    payloadType: 96,
+    ssrc: 1,
+  }).serialize();
+}
+
+export function paddedPayload(
+  payload: Uint8Array,
+  paddingSize: number,
+): Uint8Array {
+  return appendRfc3550Padding(Buffer.from(payload), paddingSize);
+}
+
+export function rtxWrapUnwrap(data: Uint8Array, sequenceNumber: number): Uint8Array {
+  const packet = RtpPacket.deSerialize(Buffer.from(data));
+  const rtx = wrapRtx(packet, 99, sequenceNumber, 1);
+  const original = unwrapRtx(rtx, packet.header.payloadType, packet.header.ssrc);
+  return original.serialize();
+}
+
+/** Depacketize one RTP payload with the selected codec and return its payload length. */
+export function codecPayloadLength(codecId: number, data: Uint8Array): number {
+  const buf = Buffer.from(data);
+  switch (codecId) {
+    case 0:
+      return PcmuRtpPayload.deSerialize(buf).payload.length;
+    case 1:
+      return PcmaRtpPayload.deSerialize(buf).payload.length;
+    case 2:
+      return G722RtpPayload.deSerialize(buf).payload.length;
+    case 3:
+      return H265RtpPayload.deSerialize(buf).payload?.length ?? -1;
+    case 4:
+      return AacHbrRtpPayload.deSerialize(buf).payload?.length ?? -1;
+    case 5:
+      return OpusRtpPayload.deSerialize(buf).payload.length;
+    case 6:
+      return Vp8RtpPayload.deSerialize(buf).payload?.length ?? -1;
+    case 7:
+      return H264RtpPayload.deSerialize(buf).payload?.length ?? -1;
+    case 8:
+      return Vp9RtpPayload.deSerialize(buf).payload.length;
+    case 9:
+      return TelephoneEventRtpPayload.deSerialize(buf).payload.length;
+    default:
+      return AV1RtpPayload.deSerialize(buf).obu_or_fragment.length;
+  }
+}
+
+/** deSerialize -> serialize of a compound RTCP packet. */
+export function rtcpCompoundRoundTrip(data: Uint8Array): Uint8Array {
+  const packets = RtcpPacketConverter.deSerialize(Buffer.from(data));
+  return Buffer.concat(packets.map((packet) => packet.serialize()));
+}
+
+/** RED encode -> decode -> serialize. */
+export function redRoundTrip(payload: Uint8Array, timestamp: number): Uint8Array {
+  const encoder = new RedEncoder(1);
+  encoder.push({ block: Buffer.from(payload), timestamp, blockPT: 111 });
+  encoder.push({
+    block: Buffer.from(payload),
+    timestamp: timestamp + 1,
+    blockPT: 111,
+  });
+  const encoded = encoder.build().serialize();
+  return Red.deSerialize(encoded).serialize();
+}
+
+export function rtpBuilderSequence(initialSequenceNumber: number): number {
+  const builder = new RtpBuilder({
+    between: 1,
+    clockRate: 90000,
+    initialSequenceNumber,
+    initialTimestamp: 0,
+  });
+  return builder.create(Buffer.alloc(0)).header.sequenceNumber;
+}
+
+export function muteCallbackAvailable(): number {
+  const callback = new MuteCallback({
+    ptime: 20,
+    dummyPacket: Buffer.alloc(0),
+    interval: 100,
+    bufferLength: 10,
+  });
+  callback.destroy();
+  return 1;
 }

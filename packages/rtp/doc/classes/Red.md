@@ -46,7 +46,13 @@
 
 ### serialize()
 
-> **serialize**(): `Buffer`\<`ArrayBuffer`\>
+> **serialize**(`log?`): `Buffer`\<`ArrayBuffer`\>
+
+#### Parameters
+
+##### log?
+
+`Log`
 
 #### Returns
 
@@ -56,14 +62,30 @@
 
 ### deSerialize()
 
-> `static` **deSerialize**(`bufferOrArrayBuffer`): `Red`
+#### Call Signature
 
-#### Parameters
+> `static` **deSerialize**(`buffer`): `Red`
 
-##### bufferOrArrayBuffer
+##### Parameters
 
-`ArrayBuffer` \| `Buffer`\<`ArrayBufferLike`\>
+###### buffer
 
-#### Returns
+`Buffer`
+
+##### Returns
+
+`Red`
+
+#### Call Signature
+
+> `static` **deSerialize**(`buffer`): `Red`
+
+##### Parameters
+
+###### buffer
+
+`ArrayBuffer`
+
+##### Returns
 
 `Red`

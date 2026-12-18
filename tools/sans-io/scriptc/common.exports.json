@@ -89,5 +89,29 @@
       "f64"
     ],
     "returns": "f64"
+  },
+  {
+    "export": "isIpv4",
+    "symbol": "werift_common_is_ipv4",
+    "params": [
+      "string"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "isIpv6",
+    "symbol": "werift_common_is_ipv6",
+    "params": [
+      "string"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "familyNumber",
+    "symbol": "werift_common_family_number",
+    "params": [
+      "string"
+    ],
+    "returns": "f64"
   }
 ]

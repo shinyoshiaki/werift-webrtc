@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // RFC 4733 — RTP Payload for DTMF Digits, Telephony Tones, and Telephony Signals
 //
 // Named telephone events are a "lower-level RTP primitive" (RFC 4733 §2.1):
@@ -53,7 +55,13 @@ export class TelephoneEventRtpPayload {
   constructor(
     props: Partial<TelephoneEventFields & { reserved: boolean }> = {},
   ) {
-    Object.assign(this, props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `in` keeps Object.assign's handling of an explicit `undefined`.
+    if ("event" in props) this.event = props.event!;
+    if ("end" in props) this.end = props.end!;
+    if ("reserved" in props) this.reserved = props.reserved!;
+    if ("volume" in props) this.volume = props.volume!;
+    if ("duration" in props) this.duration = props.duration!;
   }
 
   /**
@@ -138,11 +146,16 @@ export type TelephoneEventPacketizeInput = {
  * {@link packetizeBuffer} exists only to re-wrap a pre-serialized 4-byte
  * payload (marker defaults to false — not for new event starts).
  */
-export class TelephoneEventPacketizer extends PacketizerBase {
+export class TelephoneEventPacketizer extends PacketizerBase<
+  unknown,
+  Buffer | TelephoneEventPacketizeInput
+> {
   constructor(options: TelephoneEventPacketizerOptions = {}) {
     super({
-      ...options,
+      maxPayloadSize: options.maxPayloadSize,
       payloadType: options.payloadType ?? TELEPHONE_EVENT_DEFAULT_PAYLOAD_TYPE,
+      sequenceNumber: options.sequenceNumber,
+      ssrc: options.ssrc,
     });
   }
 
@@ -154,6 +167,7 @@ export class TelephoneEventPacketizer extends PacketizerBase {
   packetize(
     data: Buffer | TelephoneEventPacketizeInput,
     rtpTimestamp: number,
+    _options?: unknown,
   ): RtpPacket[] {
     if (Buffer.isBuffer(data)) {
       return [this.packetizeBuffer(data, rtpTimestamp, false)];

@@ -4,25 +4,39 @@
 
 [werift](../globals.md) / Packetizer
 
-# Interface: Packetizer
+# Interface: Packetizer\<O, D\>
 
 Codec-agnostic packetizer contract. Extra args live on concrete types.
+
+## Type Parameters
+
+### O
+
+`O` = `undefined`
+
+### D
+
+`D` = `Buffer`
 
 ## Methods
 
 ### packetize()
 
-> **packetize**(`data`, `rtpTimestamp`): [`RtpPacket`](../classes/RtpPacket.md)[]
+> **packetize**(`data`, `rtpTimestamp`, `options?`): [`RtpPacket`](../classes/RtpPacket.md)[]
 
 #### Parameters
 
 ##### data
 
-`Buffer`
+`D`
 
 ##### rtpTimestamp
 
 `number`
+
+##### options?
+
+`O`
 
 #### Returns
 

@@ -7,6 +7,7 @@
 export * from "./binary";
 export * as binaryData from "./binaryData";
 export * from "./crc";
+export * from "./ip";
 export * from "./number";
 export * from "./queue";
 export * from "./type";

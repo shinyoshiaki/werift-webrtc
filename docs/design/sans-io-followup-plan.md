@@ -10,7 +10,7 @@
 
 規約の本文はルート `AGENTS.md` の Do 14（Sans-I/O modules）にある。ここでは要約だけを書く。
 
-マーカーの条件は「**固定版 scriptc（`tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION`、現在 0.4.11。波 0 で 0.6.0 に上げる）の `--lib` でビルドできること**」に一本化している（2026-11-13）。判定の正は `npm run sans-io:scriptc` で、静的検査は CI で速く回すための前段のガード。
+マーカーの条件は「**固定版 scriptc（`tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION`、現在 0.6.0）の `--lib` でビルドできること**」に一本化している（2026-11-13）。判定の正は `npm run sans-io:scriptc` で、静的検査は CI で速く回すための前段のガード。
 
 | 条件 | 内容 | 判定する検査 |
 | --- | --- | --- |
@@ -44,6 +44,7 @@ node tools/sans-io/check.mjs --list
 | --- | --- | --- | --- |
 | 第 1 段階 | — | 48 件 | 静的検査と scriptc 検査の導入、変更なしで通るファイルへのマーカー付与、条件の `--lib` への一本化 |
 | 第 2 段階 | 597ba26a | 109 件（+61） | common の Sans-I/O barrel（`common/src/sansio.ts`）と 5 パッケージの `imports/commonSansIo.ts`、specifier の書き換え 55 文、局所修正（`Object.assign` のコンストラクタ 15 クラスなど）、非 Sans-I/O 部分の分離（`objectSummary.ts`、`overconstrainedError.ts`、`credentialMessage.ts`、`passwordAlgorithm.ts`） |
+| 第 3 段階 | 1e39f8ec | 187 件（+78） | scriptc 0.6.0 更新、波 0〜3（`common/src/ip.ts`、rtp の Sans-I/O barrel、IP 判定の純粋化、ログの callback 注入、`RtpHeader` / RTCP / codec の局所修正）。詳細は 3.5・7 章 |
 
 ### scriptc で分かった書き方（0.4.11。0.6.0 でも同じ診断になることを 3.4 で確認）
 
@@ -67,7 +68,9 @@ node tools/sans-io/check.mjs --list
 
 ## 3. 現状の棚卸し
 
-### 3.1 件数（`4174e358d`、develop `5be0de4bb`）
+### 3.1 件数（着手時 `4174e358d`、develop `5be0de4bb`）
+
+波 0〜3 の実施後の件数と残りは 3.5。以下の表は着手時の棚卸し（基準）。
 
 `packages/*/src` の 456 件のうち、マーカー付きは 109 件（違反 0）、未マーカーは 347 件。テスト専用の `pbt` 6 件を除いた製品コード 341 件を、次のように分類した。
 
@@ -118,18 +121,49 @@ node tools/sans-io/check.mjs --list
   - `rtp/extra/processor/dtxCallback.ts`（2 → 1）: computed `extends` の SC1090 が消え、mixin の値の型（SC2008）だけが残る。
 - **3.2 の probe（L・N）**: L は 0.4.11 と同じ診断。N では `ice-server/stun/attributes.ts` と `ice/stun/attributes.ts` の SC1090（`attributes.ts:167`）が消え、6 件とも error 0 になった。
 
+### 3.5 実施後の状態（2026-12-18、波 0〜3 完了）
+
+`packages/*/src` は 462 件（新規追加した `common/src/ip.ts`、`rtp/src/sansio.ts`、`rtp/src/codec/depacketize.ts`、`rtp/src/rtcp/psfb/feedback.ts`、`rtp/src/rtcp/rtpfb/feedback.ts`、`webrtc/src/imports/rtpSansIo.ts` を含む）。マーカー付きは 187 件（着手時 109 件から +78）、未マーカーは 275 件（テスト専用の `pbt` 6 件を除く製品コード 269 件）。
+
+パッケージ別のマーカー付き件数（着手時 → 実施後）: common 9 → 10、dtls 35 → 54、ice 4 → 12、ice-server 2 → 4、rtp 31 → 67、sctp 3 → 3、webrtc 25 → 37（合計 109 → 187）。
+
+- **必達 36 件**: すべてマーカー付きで facade 経由の `--lib` を通した（波 1 は S1 14 件・S2 4 件、波 2 は L 10 件と `rtp/src/sansio.ts`、波 3 は 7 件）。`rtp/src/sansio.ts` はマーカー付きの rtp モジュールと共通の `imports/commonSansIo.ts` だけを re-export する。完了条件の「`packages/*/src` に `node:net` の `isIPv4` / `isIPv6` の実行時 import を残さない」に合わせ、`ice/src/internal/defaultRoute.ts` の `isIPv6` も `imports/commonSansIo` に差し替えた。
+- **判定の対象 44 件**: 38 件をマーカー付きにし（S0 24 件、codec 5 件、`rtp/src/util.ts`、R 8 件）、残り 6 件を見送りとして記録した。facade の `--lib` で落ちたものの診断は次のとおり（行位置はマーカーなしの現在のファイル行）。
+  - dtls `src/objectSummary.ts:9:3` — `SC2020`（`Object.entries` に scriptc の lowering がない）→ 波 5（明示的な集計に分けるか非 Sans-I/O のまま）
+  - rtp `src/extra/processor/interface.ts:51:5` — `SC1090`（`((o: Output) => void) | undefined` 型の class field）→ 波 5（mixin を合成へ）
+  - rtp `src/extra/processor/jitterBufferCallback.ts:8` — `SC2008`（`SimpleProcessorCallbackBase` の mixin の交差型に runtime shape がない）→ 波 5
+  - rtp `src/extra/processor/ntpTimeCallback.ts:4` — `SC2008`（同上）→ 波 5
+  - rtp `src/srtp/session.ts:16` — `SC1090`（`private ContextCls: any` の class field）→ 波 4（SRTP cipher provider の注入と合わせる）
+  - webrtc `src/transport/dtls-srtp.ts` — `SrtpSession` / `SrtcpSession` が上記 `rtp/src/srtp/session.ts` と暗号に依存し、実行時の閉包が閉じない（`session.ts:16` の `SC1090` を継承）→ 波 4
+  - なお R の `muteCallback` は mixin を使わないためマーカー付きにできた。R の残り 8 件（`jitterBuffer`、`mute`、`muteCallback`、`ntpTime`、`red/handler`、`extension/rtpExtension`、`cumulativeResult`、`twccFeedbackAdapter`）はマーカー付き。dtls-srtp は `imports/rtpSansIo.ts` を取り込める部分だけ差し替えたが、SRTP session の実行時 import が残るため対象外のまま。
+  - 判定対象のうち codec の `h264` / `vp9` / `telephoneEvent` / `av1` と `codec/index`、R の 8 件は、`packetize` の override シグネチャを基底の optional 第 3 引数に合わせ、static の `this` をクラス名にし、ログを callback に注入し、`rtp/src/codec/depacketize.ts` に実装を分けた。
+
+新たに分かった scriptc 0.6.0 の書き方:
+
+- 関数を持つ object（`DataType` / `Schema`）を `Schema` 型の変数で受けて `encode` に渡すと `--lib` で `SC4005` になる。`encode<S extends TypeOrSchema>` の型引数で受けるか、dtls の `encodeBuffer` のように `<S extends Schema>` の generic で受ける。
+- optional の callback を class field に持って `this.clock()` のように直接呼ぶと `--lib` で `SC4005`（coverage は通る）。`this.clock?.() ?? Date.now()` の optional call なら通る（`HandshakeReassembler`）。ログ callback の `this.log?.(...)` も同じ形で通る。
+- generic class の型引数に `undefined` を明示すると concrete instantiation にならず `SC1090` になる。未使用の第 2 引数は `unknown` にする（codec の `PacketizerBase<unknown, Buffer>`）。
+- `for (const x of array.entries())` / `[...Array(n).keys()]` は generator lowering を経由して `SC4005` / `SC2009` になる。index の `for` に置き換える（`dtls12Suites.ts`、`vp9.ts`、`av1.ts`）。`Map` の `delete` を number key の index signature にするのも `SC1090`。`jitterBuffer` は `Map<number, RtpPacket>` にした。
+- `Record<…>` 型の class field、`{}` 型の static field、callback union の class field は `SC1090`。フィールドを名前付き interface にするか、空 body は直接 `Buffer.alloc(0)` にする（`ServerHelloDone`）。
+- 型だけを import した class を parameter / Map value の record に使うと、その class が runtime の依存グラフに入らず `SC2001` / `SC2009` になる。構造的な型にするか、runtime import（`retransmissionHistory` の `rtp.ts` など）を足す。
+- `Object.entries` は `SC2020`。`Number.parseInt(number as any)` は `SC2012` になるため `String(n)` を使う（`common/src/number.ts` の `int`）。
+
+公開 API への影響: `binaryData.encode` の型引数、`Packetizer` / `PacketizerBase.packetize` の optional 第 3 引数、`RtpHeader` / `RtpPacket` と RTCP / `TelephoneEventRtpPayload` のコンストラクタの宣言済みフィールドだけのコピー、`RtpHeader` / `RtpPacket` の型の構造化（`RtpContinuity.assign`、`stampHopByHopExtensions`、`RtpBuilderProps.clock`）、ログの optional callback 化、werift-common の `isIPv4` / `isIPv6` 追加と `normalizeFamilyNodeV18` の `network.ts` re-export 維持。詳細は `changelog.md` の Unreleased に書いた。挙動とパケット形式は既存利用者で変えていない（直接ログを期待する呼び出しだけ callback が必要）。
+
+検証の結果は 7 章。
+
 ## 4. 波
 
 障害の根ごとに波を切り、「1 箇所直すと何件通るか」と「公開 API と挙動へのリスク」で順番を決める。各波のマーカー付与は 1 件ずつ（または同じ根を持つ組ごとに）facade の検査対象に入れ、診断の code・位置・到達区分を記録して判定する。
 
-### 波 0: scriptc の更新 — 実施中（チケット 1e39f8ec）
+### 波 0: scriptc の更新 — 完了（チケット 1e39f8ec、2026-12-18）
 
-- **対象**: `tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION` を 0.4.11 から 0.6.0 にする。0.6.0 の `--lib` で落ちる `common/src/binaryData.ts` の `encode` を直す。
+- **対象**: `tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION` を 0.4.11 から 0.6.0 にした。0.6.0 の `--lib` で落ちる `common/src/binaryData.ts` の `encode` を直す。
 - **方法**: `encode` を `decode` と同じ `<S extends TypeOrSchema>(obj, typeOrSchema: S)` の形にし、内部の `encodeCommon` / `encodeSchema` は、`--lib` で通っている `decodeCommon` / `decodeSchema` と同じ形に揃える。`npm run sans-io:scriptc` で既存の 109 件と facade 7 個がすべて通ることを確かめてから、波 1 以降を 0.6.0 で判定する。ほかの版差（3.4）に合わせて、この文書と、版や診断を書いている箇所を更新する。
 - **前提**: なし。波 1〜3 の判定はすべて 0.6.0 で行う。
 - **公開 API への影響**: `binaryData.encode` の型引数が増えるが、既存の呼び出しは型推論でそのまま通る。挙動は変えない。
 
-### 波 1: scriptc だけが障害で、ファイル内の修正で閉じるもの — 実施中（チケット 1e39f8ec）
+### 波 1: scriptc だけが障害で、ファイル内の修正で閉じるもの — 完了（チケット 1e39f8ec、2026-12-18。S0 は 24 件採用・3 件見送り）
 
 - **対象**: S0 27 件、S1（`rtp.ts` と連鎖 13 件）、S2 4 件。
 - **方法**:
@@ -138,7 +172,7 @@ node tools/sans-io/check.mjs --list
   - S1: `RtpHeader` のコンストラクタを `"f" in props` の明示代入にし、`deSerialize` の配列に要素型を付け（CSRC は 1 回だけ読む）、`RtpPacket.clone()` の spread を明示的な複製にする（ヘッダーだけ別インスタンス、配列と `payload` は参照を共有）。
 - **公開 API への影響**: `RtpHeader` のコンストラクタは宣言済みのフィールドだけをコピーするようになる（changelog に書く）。
 
-### 波 2: RTP の残りと rtp の Sans-I/O barrel — 実施中（チケット 1e39f8ec）
+### 波 2: RTP の残りと rtp の Sans-I/O barrel — 完了（チケット 1e39f8ec、2026-12-18。codec / util / R は 14 件採用・3 件見送り）
 
 - **対象**: L（`record/receive.ts` を除く 12 件）、S3 の codec 3 件と `rtp/util.ts`、R。
 - **方法**:
@@ -149,7 +183,7 @@ node tools/sans-io/check.mjs --list
 - **前提**: 波 1（`rtp.ts` と codec 群）。
 - **公開 API への影響**: ログの出力経路（werift 内部の呼び出しでは同じ出力を保ち、ユーザーが直接呼んだ場合は出ないことがある）、codec の `packetize` の型。changelog に書く。
 
-### 波 3: `node:net` の純粋化 — 実施中（チケット 1e39f8ec）
+### 波 3: `node:net` の純粋化 — 完了（チケット 1e39f8ec、2026-12-18）
 
 - **対象**: N の 5 件（`isIPv4` / `isIPv6` の import をすべて置き換える）と、それで閉包が閉じる `ice-server/stun/attributes.ts`、`ice/stun/attributes.ts`、`ice/internal/hostPreference.ts`。0.6.0 ではこの 6 件とも、置き換えだけで coverage の error が 0 になる（3.4）。
 - **方法**:
@@ -206,3 +240,19 @@ node tools/sans-io/check.mjs --list
 - **HMAC / hash の扱い**: 0.6.0 の `--lib` は `createHmac` を通す。静的検査が禁止している乱数以外の `crypto` のうち、`--lib` で通る HMAC / hash を許すか（時刻・乱数と同じく `--lib` に判定を任せるか）は、波 4 の着手時に決める。
 - **波 4 の方式**: scriptc の `--lib` が `createCipheriv` / `createDecipheriv` を扱えるようになったら（0.6.0 でもまだ扱えない）、host callback ではなく scriptc 内で暗号を使う方式を再検討する（`node:crypto` の乱数以外の実行時 import を禁止する規則を維持するかも含めて判断する）。
 - **scriptc のバージョンを上げるとき**: `tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION` を変えて `sans-io:scriptc` を実行する。時刻・乱数の可否もこのビルドで決まる。診断コードと対応範囲が変わるため、失敗したファイルは個別に原因を確認し、3 章の分類と除外理由も更新する。
+
+
+## 7. 波 0〜3 の実施結果（2026-12-18）
+
+- **マーカー**: 109 → 187 件（+78）。パッケージ別は 3.5 のとおり。除外は 6 件（`objectSummary.ts`、`extra/processor/interface.ts`、`jitterBufferCallback.ts`、`ntpTimeCallback.ts`、`srtp/session.ts`、`webrtc/transport/dtls-srtp.ts`）で、診断と行き先は 3.5 に記録した。追加したマーカー付きファイルは `common/src/ip.ts`、`rtp/src/sansio.ts`、`rtp/src/codec/depacketize.ts`、`rtp/src/rtcp/psfb/feedback.ts`、`rtp/src/rtcp/rtpfb/feedback.ts`、`webrtc/src/imports/rtpSansIo.ts`。
+- **scriptc**: `SCRIPTC_VERSION = "0.6.0"`。`node tools/sans-io/scriptc.mjs` で 187 件のマーカー付きファイルと facade 7 個の static-only coverage が error 0、7 パッケージすべての `--lib` archive を生成できた。0.4.11 → 0.6.0 の差（`binaryData.encode` の generic 化、dtls の `encodeBuffer`、`performance.timeOrigin` の lowering、`createHmac` の `--lib` 通過、`createCipheriv` の SC4005 継続）は 1 章・3.4 のとおり。
+- **新たな scriptc の書き方**: 3.5 に列挙した（callback field の optional call、generic 型引数に `undefined` を使わない、generator を避ける、型だけの class import、`Record` / `{}` field、`Object.entries`、`Schema` 型変数の `encode`）。
+- **公開 API**: `changelog.md` の Unreleased に、`binaryData.encode` の型引数、`Packetizer` の optional 第 3 引数、`RtpHeader` / RTCP / `TelephoneEventRtpPayload` のコンストラクタの宣言フィールドのみのコピー、`RtpHeader` / `RtpPacket` とその構造的な型、ログの callback 化、werift-common の `isIPv4` / `isIPv6` と `normalizeFamilyNodeV18` の移動を記録した。
+- **検証（2026-12-18、Node.js v24.24.0、scriptc 0.6.0）**:
+  - `npm run sans-io:check` 成功（187 件、違反 0）、`npm run test:sans-io` 成功（65 tests）。
+  - `npm run sans-io:scriptc` 成功（187 件のマーカー付きファイルと facade 7 個の static-only coverage error 0、7 パッケージの `.lib.a` 生成成功）。
+  - `npm run type` 成功。変更パッケージの test（common / rtp（`type:public` を含む）/ dtls / ice / ice-server / webrtc）と `npm run test:small`（全 workspace テスト + import-test の build・宣言型検査）成功。最後の内部ログ callback の調整後も webrtc の dtls / receiverTwcc テストと ice の対象テスト・型検査を再実行して成功。
+  - `packages/ice` の `npm run pbt:deep` 成功（新設の `ipAddress` 300 tests を含む全 10 suite が 0 failed / 0 pre-existing / 0 flaky）。`npm run test:coturn` 成功、`npm run test:pion-turn` は初回に既存の `check-list-before-candidates-end` のタイミングテストが 1 件落ちたが、単独再実行と再試行で成功。
+  - `npm run e2e`（`npm run install:browsers` 実行後）、`npm run wpt`、`packages/rtp` の `npm run test:browser` 成功。
+  - `npm run format` 成功、その後の `node tools/sans-io/check.mjs --list` は 187 件（基準 109 件から対象の追加のみで減少なし）。
+  - `npm run doc` で生成 doc（root `doc/` と `packages/*/doc`）を更新。作業ツリーでは生成物が未コミットのため `npm run doc:check` は `git status` の差分を報告する（コミット後は一致）。`import-test` の宣言型検査は `test:small` 内で 5 モードとも 0 errors。

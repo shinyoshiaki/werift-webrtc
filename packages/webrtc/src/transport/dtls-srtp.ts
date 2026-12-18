@@ -1,17 +1,17 @@
+import { debug } from "../imports/common";
 import type { DtlsSocket } from "../imports/dtls";
+import { SrtcpSession, SrtpSession } from "../imports/rtp";
 import {
-  debug,
   keyLength,
   type RtcpPacket,
   RtcpPacketConverter,
   RtpPacket,
-  SrtcpSession,
   SrtpAuthenticationError,
-  SrtpSession,
   saltLength,
-} from "../imports/rtp";
+} from "../imports/rtpSansIo";
 
 const log = debug("werift:packages/webrtc/src/transport/dtls-srtp.ts");
+const rtcpLog = debug("werift-rtp:packages/rtp/src/rtcp/rtcp.ts");
 
 /** @internal Derive SRTP/SRTCP sessions from the negotiated DTLS-SRTP keys. */
 export function createSrtpSessions(dtls: DtlsSocket) {
@@ -131,7 +131,7 @@ export function decryptRtcp(
     throw error;
   }
   try {
-    return RtcpPacketConverter.deSerialize(dec);
+    return RtcpPacketConverter.deSerialize(dec, rtcpLog);
   } catch (error) {
     log("dropping malformed SRTCP packet", error);
     return;
