@@ -106,6 +106,20 @@ answer の受け入れは、[answerCodecs.ts:330](review-file:packages/webrtc/sr
 - **answerer 側**: この変更は offerer が answer を適用する経路のことです。answerer が作る answer の codec の順番や、track source と `codecPreferences` の組み合わせで offer 生成が `NotSupportedError` になる既存挙動は変えていません。
 - **受信専用 codec**: `direction: "recvonly"` の codec は answer の先頭にあっても送信しません。送信できる別の codec があればそれで送ります。
 
+### Chrome ではこの状況は起きるか（SDP munging なし）
+
+「offer には載っていないが、こちらも扱える codec が answer に追加される」状況は、Chrome ではどちらの役割かで答えが変わります。
+
+| 役割 | SDP munging なしの通常交渉で起きるか | 理由 |
+| --- | --- | --- |
+| **Chrome が answerer**（Chrome が answer を作る） | 起きない | `createAnswer()` は remote offer に載っている codec とローカルの対応 codec を突き合わせ、共通するものだけを answer に載せる。`setCodecPreferences()` も codec を絞る・並べ替えるだけで、offer にない codec を追加しない。 |
+| **Chrome が offerer**（Chrome が answer を受け取る） | 相手の実装次第で起きる | RFC 9429 / RFC 8829 は answer に「ローカルでサポートしているが offer にない format」を含めることを許しており（MAY）、Chrome はその answer の優先順に従って送信 codec を選べる。 |
+
+- **Chrome 同士の通常交渉**: 両方が Chrome なら、answerer が offer にない codec を追加しないため起きません。
+- **WPT `additional-codecs.html` の確認対象**: このテストは SDP munging で offer と実際に相手へ渡す offer をずらし、Chrome の **offerer 側**が answer の追加 codec を受け入れて送信 codec に使うことを確認しています。Chrome の answerer が通常交渉で追加 codec を生成する確認ではありません。
+- **munging なしで起きる場合**: ゲートウェイや RFC の MAY に従ってローカル対応 codec を answer に追加する実装など、相手側が追加する場合です。
+- **werift の既定構成**: 既定の video codec は VP8 だけなので、この状況でも H264 は使われず VP8 のままです。H264 を設定していて offer に載せていない場合に限り、answer の先頭の H264 が送信に使われます。
+
 ## 5. 公開 API と WPT 周辺の変更
 
 - **`RTCRtpSender.getParameters().codecs`**: 適用した answer / pranswer が送信用に交渉した codec を W3C の辞書（`payloadType` / `mimeType` / `clockRate` / `channels?` / `sdpFmtpLine?`。`rtcpFeedback` は返さない）で返します（[rtpSender.ts:1640](review-file:packages/webrtc/src/media/rtpSender.ts:1640)）。適用前は `[]`、rollback で元に戻ります。offerer では remote answer の順、answerer では local answer の順です。
