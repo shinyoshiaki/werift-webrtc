@@ -18,11 +18,16 @@ export class ServerHelloDone implements Handshake {
   }
 
   static deSerialize(_buf: Buffer) {
-    // The body is empty: decode only validates it.
+    // The body is empty. The previous `decode(buf, {})` was effectively a
+    // no-op for validation (an empty schema reads no fields and ignores
+    // trailing bytes), so the explicit empty implementation keeps the same
+    // behavior.
     return new ServerHelloDone();
   }
 
   serialize() {
+    // An empty schema encodes no fields to bytes; this is the same empty
+    // body the previous `encode(this, {})` produced.
     return Buffer.alloc(0);
   }
 
