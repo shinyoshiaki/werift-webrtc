@@ -25,6 +25,7 @@ class IceTransport implements Transport {
   readonly peerAuthenticated = true;
   private ice: IceConnection;
   /**
+   * Whether DTLS from the previous selected pair is delivered; a new association's carrier starts without it.
    * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a new association's carrier drops previous selected pair DTLS until it delivers DTLS on a current pair"
    * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "C: a retired carrier sends only over the pair pinned before, receives nothing, and a new association's carrier takes the previous pair's DTLS only after a current pair's"
    * @see tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
@@ -121,6 +122,7 @@ class IceTransport implements Transport {
   private retired = false;
 
   /**
+   * Remembers the selected pair for the sends after retire().
    * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "pin() alone leaves an IceTransport sending over ICE"
    * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "C: a retired carrier sends only over the pair pinned before, receives nothing, and a new association's carrier takes the previous pair's DTLS only after a current pair's"
    * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceTransport sends over the pair pinned before the selection was cleared, and receives nothing"
@@ -130,6 +132,7 @@ class IceTransport implements Transport {
   }
 
   /**
+   * Stops receiving and sends only over the pinned pair, for the replaced association's goodbye.
    * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceTransport sends over the pair pinned before the selection was cleared, and receives nothing"
    */
   retire() {
@@ -156,6 +159,7 @@ class IceTransport implements Transport {
 }
 
 /**
+ * Sends directly over the pair selected now (none when nothing is selected).
  * @internal
  * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceTransport sends over the pair pinned before the selection was cleared, and receives nothing"
  */

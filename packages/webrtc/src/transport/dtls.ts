@@ -325,6 +325,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private abandonSocketStart?: () => void;
   private newAssociationAwaitingStart = false;
   /**
+   * Drops media from the previous selected pair until the new association receives on a current pair.
    * @see tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
    * @see tests/issue/927.test.ts "after a handover, an ICE restart with the new peer keeps receiving its DTLS on the previous selected pair"
    */
@@ -540,6 +541,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
+   * Remembers the selected pair of the current association before the ICE switch.
    * @internal
    * @see tests/issue/927.test.ts "$direction handover with SPED: a new SPED association connects, both DataChannels close, and the old peer gets close_notify"
    */
@@ -549,6 +551,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
+   * Detaches the current association from ICE so its goodbye reaches only the old peer.
    * @internal
    * @see tests/issue/927.test.ts "$direction handover with SPED: a new SPED association connects, both DataChannels close, and the old peer gets close_notify"
    */
@@ -558,7 +561,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
-   * @internal RFC 8842 section 3.1.
+   * @internal Starts a new DTLS association on this transport (RFC 8842 section 3.1).
    * @see tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
    * @see tests/issue/927.test.ts "a handover while the first handshake is in flight: only the new association connects"
    * @see tests/issue/927.test.ts "$direction handover interrupted by $interrupt before the new association connected: it connects once"
@@ -580,6 +583,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.sped) this.replaceSpedSession();
     void (async () => {
       try {
+        // Sends close_notify on the replaced association before closing it.
         // Test: tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
         if (socket && !socket.terminated) {
           await socket.sendAlert(AlertLevel.warning, AlertDesc.CloseNotify, {
@@ -1100,6 +1104,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
+   * A start of a replaced SPED association neither resolves nor fails the new one.
    * @see tests/issue/927.test.ts "a SPED handover while the first handshake runs: the replaced client's late connect() failure does not fail the new association"
    */
   private startWithSped(addressValidation: AddressValidation) {
@@ -1277,7 +1282,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     const rtcError =
       error instanceof RTCError
         ? error
-        : // Test: tests/issue/927.test.ts "with SPED a new association whose certificate does not match the description fails with fingerprint-failure"
+        : // A fingerprint mismatch found after the handshake is fingerprint-failure.
+          // Test: tests/issue/927.test.ts "with SPED a new association whose certificate does not match the description fails with fingerprint-failure"
           this.lastError instanceof FingerprintMismatchError
           ? certificateVerificationError(this.lastError)
           : error instanceof DtlsAlertError &&
@@ -1313,6 +1319,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
+   * Gives the new association a fresh SPED session.
    * @see tests/issue/927.test.ts "$direction handover with SPED: a new SPED association connects, both DataChannels close, and the old peer gets close_notify"
    */
   private replaceSpedSession() {
@@ -1354,6 +1361,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
+   * Reports a certificate that does not match as FingerprintMismatchError (fingerprint-failure).
    * @see tests/issue/927.test.ts "a new association whose certificate does not match the description fails without returning to the old one"
    */
   private verifyRemoteCertificateFingerprint() {
@@ -1437,6 +1445,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (ctx.generation !== this.liveIceGeneration) return;
     // ICE restart 後も相手が新 pair へ移るまでは、旧世代の選択 pair の media を
     // 受け付ける (RFC 8445 §9)。DTLS の認証経路には使わない。
+    // Media from the replaced association's previous pair is dropped.
     // Test: tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
     if (ctx.fromPreviousSelectedPair) {
       if (this.previousPairOfReplacedAssociation) return;

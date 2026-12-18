@@ -292,6 +292,7 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
   }
 
   /**
+   * Opens a channel the peer announced and queues its open event as a task.
    * @internal
    * @see tests/datachannel/acceptance.test.ts "the open event of a channel the peer announced reaches a handler set after awaiting datachannel"
    */
@@ -337,6 +338,7 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
   private queuedOpenEvent?: ReturnType<typeof setImmediate>;
 
   /**
+   * Fires the queued open event now (before a message for the channel).
    * @internal
    * @see tests/datachannel/acceptance.test.ts "the open event of a channel the peer announced reaches a handler set after awaiting datachannel"
    */

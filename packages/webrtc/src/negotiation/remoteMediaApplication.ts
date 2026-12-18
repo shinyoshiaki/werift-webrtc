@@ -557,6 +557,7 @@ export class RemoteMediaApplication {
             try {
               await this.sctp.resetForNewDtlsAssociation(dtlsTransport);
             } finally {
+              // The new association starts even when ending the old SCTP association fails.
               // Test: tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
               dtlsTransport.beginNewAssociation(remoteMedia.dtlsParams);
             }

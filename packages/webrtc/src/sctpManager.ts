@@ -113,7 +113,10 @@ export class SctpTransportManager {
     transport: RTCDtlsTransport,
   ) => boolean;
 
-  /** @see tests/issue/927.test.ts "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port" */
+  /**
+   * SCTP parameters of a description that replaces the DTLS association, applied after the switch.
+   * @see tests/issue/927.test.ts "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port"
+   */
   private deferredRemoteSctp?: { media: MediaDescription; mLineIndex: number };
 
   createSctpTransport(maxMessageSize?: number, sctpOptions?: SCTPOptions) {
@@ -430,7 +433,7 @@ export class SctpTransportManager {
   }
 
   /**
-   * @internal RFC 8842 section 3.1.
+   * @internal Ends the SCTP association of the replaced DTLS association and binds a new one (RFC 8842 section 3.1).
    * @see tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
    * @see tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
    */
@@ -441,6 +444,7 @@ export class SctpTransportManager {
   }
 
   /**
+   * Applies the deferred SCTP parameters to the new association.
    * @internal
    * @see tests/issue/927.test.ts "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port"
    */
@@ -451,6 +455,7 @@ export class SctpTransportManager {
   }
 
   /**
+   * Drops the deferred SCTP parameters of a failed or closed description.
    * @internal
    * @see tests/issue/927.test.ts "a deferred remote sctp-port of a failed handover answer does not reach the next description"
    */

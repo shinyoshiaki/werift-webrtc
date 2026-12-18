@@ -381,6 +381,7 @@ export class IceSpedTransport implements Transport {
   private retired = false;
 
   /**
+   * Remembers the selected pair for the sends after retire().
    * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "pin() alone leaves an IceSpedTransport sending over ICE"
    * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "C: a retired carrier sends only over the pair pinned before, receives nothing, and a new association's carrier takes the previous pair's DTLS only after a current pair's"
    * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceSpedTransport sends over the pinned pair and receives nothing"
@@ -390,6 +391,7 @@ export class IceSpedTransport implements Transport {
   }
 
   /**
+   * Stops receiving and sends DTLS records only over the pinned pair, for the replaced association's goodbye.
    * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceSpedTransport sends over the pinned pair and receives nothing"
    */
   retire() {

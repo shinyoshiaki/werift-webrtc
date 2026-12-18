@@ -2520,6 +2520,7 @@ export class RTCPeerConnection extends EventTarget {
             }
           }
         } catch (error) {
+          // A failed description drops the sctp-port it deferred.
           // Test: tests/issue/927.test.ts "a deferred remote sctp-port of a failed handover answer does not reach the next description"
           this.sctpManager.discardDeferredRemoteSctp();
           // close() already released everything: recovery would only create

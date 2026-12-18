@@ -3,6 +3,7 @@ import type { AcceptFn } from "protoo-server";
 import { type RTCDataChannel, RTCPeerConnection } from "../../";
 import { peerConfig } from "../../fixture";
 
+// Hands a werift peer over between a browser and another werift peer (issue #927).
 // Test: e2e/tests/datachannel/handover.test.ts (issue #927)
 export class datachannel_handover {
   private a?: RTCPeerConnection;

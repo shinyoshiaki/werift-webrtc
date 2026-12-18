@@ -164,6 +164,7 @@ export class TransportActivation {
                 try {
                   await this.sctp.resetForNewDtlsAssociation(dtls);
                 } finally {
+                  // The new association starts even when ending the old SCTP association fails.
                   // Test: tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
                   dtls.beginNewAssociation(media.dtlsParams);
                 }
@@ -179,6 +180,7 @@ export class TransportActivation {
         if (media.iceCandidatesComplete) entry.eoc = true;
       }
     } catch (error) {
+      // A failed description drops the sctp-port it deferred.
       // Test: tests/issue/927.test.ts "a deferred remote sctp-port of a failed handover answer does not reach the next description"
       this.sctp.discardDeferredRemoteSctp();
       throw error;
@@ -377,6 +379,7 @@ export class TransportActivation {
 
         progressed = true;
         this.secure.setConnectionState("connecting");
+        // A start of a replaced association does not settle the new one.
         // Test: tests/issue/927.test.ts "a SPED handover while the first handshake runs: the replaced client's late connect() failure does not fail the new association"
         const association = dtlsTransport.association;
         const earlySctpPromise = this.startEarlySctp(dtlsTransport, config);

@@ -589,6 +589,7 @@ function createContext(input: {
   const audioSources: Array<{ stop(): void }> = [];
   const location = new URL(`https://wpt.local/${input.file}${input.variant}`);
   const sandbox: Record<string, unknown> = {
+    // Node's binary data classes, so werift's ArrayBuffers pass the tests' instanceof checks.
     // Test: wpt baseline webrtc/RTCDtlsTransport-getRemoteCertificates.html
     ...HOST_BINARY_DATA_GLOBALS,
     AbortController,

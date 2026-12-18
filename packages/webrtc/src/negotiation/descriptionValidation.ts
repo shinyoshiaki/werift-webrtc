@@ -164,6 +164,7 @@ export class DescriptionValidation {
   }
 
   /**
+   * Decides per transport whether the remote description keeps, replaces or rejects its DTLS association.
    * @see tests/issue/927.test.ts "a remote $type without a=fingerprint (bundlePolicy $bundlePolicy, DataChannel $dataChannel, ICE restart $restart) is rejected and the running association stays connected"
    * @see tests/issue/927.test.ts "a remote re-offer splitting an m-line out of BUNDLE with new ICE credentials and $change keeps the shared transport's association"
    */
@@ -204,6 +205,7 @@ export class DescriptionValidation {
   }
 
   /**
+   * Rejects a BUNDLE member whose fingerprints differ from its tag's while the association runs.
    * @see tests/issue/927.test.ts "a BUNDLE member whose fingerprint differs from its tag's is rejected and the running association stays connected"
    */
   private assertMemberFingerprintsOfTag(
@@ -254,6 +256,7 @@ export class DescriptionValidation {
         if (!media.sctpPort || media.sctpPort < 1 || media.sctpPort > 65535) {
           throw createWebRtcDomException("OperationError", "Invalid SCTP port");
         }
+        // A description that replaces the DTLS association may change the sctp-port.
         // Test: tests/issue/927.test.ts "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port"
         if (
           this.sctp.sctpRemotePort &&
@@ -308,6 +311,7 @@ export class DescriptionValidation {
           remoteRole &&
           remoteRole !== "auto" &&
           transport &&
+          // A new DTLS association may take the other role.
           // Test: tests/issue/927.test.ts "$direction handover to a peer with the same certificate that changes the setup role establishes a new association (RFC 8842 section 3.1)"
           !newAssociations.has(transport) &&
           ["connecting", "connected"].includes(transport.state) &&

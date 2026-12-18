@@ -5,13 +5,14 @@ import {
   sameFingerprintSet,
 } from "../transport/dtls-fingerprint";
 
-/** @internal RFC 8842 section 3.1. */
+/** @internal What a remote description does to one transport's DTLS association (RFC 8842 section 3.1). */
 export type DtlsAssociationDecision =
   | { kind: "reuse" }
   | { kind: "newAssociation" }
   | { kind: "reject"; message: string };
 
 /**
+ * Decides whether `media` keeps, replaces or rejects the DTLS association of `transport`.
  * @see tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts "a new association needs an offer / answer, new ICE credentials and a supported fingerprint; anything else develop rejected stays rejected"
  * @see tests/issue/927.test.ts "$direction handover with SPED: a new SPED association connects, both DataChannels close, and the old peer gets close_notify"
  * @see tests/issue/927.test.ts "a remote $type without a=fingerprint (bundlePolicy $bundlePolicy, DataChannel $dataChannel, ICE restart $restart) is rejected and the running association stays connected"
@@ -23,6 +24,7 @@ export function planDtlsAssociation(
   transport: RTCDtlsTransport,
   media: MediaDescription,
   type: SessionDescription["type"],
+  // An m-line that moves to another transport leaves this one's association alone.
   // Test: tests/issue/927.test.ts "a remote re-offer splitting an m-line out of BUNDLE with new ICE credentials and $change keeps the shared transport's association"
   describesTransport = true,
 ): DtlsAssociationDecision {
@@ -50,6 +52,7 @@ export function planDtlsAssociation(
     (liveIce.usernameFragment !== media.iceParams.usernameFragment ||
       liveIce.password !== media.iceParams.password);
   if (sameFingerprintSet(live.fingerprints, proposed.fingerprints)) {
+    // The same certificate with the other setup role and new ICE credentials also needs a new association.
     // Test: tests/issue/927.test.ts "$direction handover to a peer with the same certificate that changes the setup role establishes a new association (RFC 8842 section 3.1)"
     // werift has no a=tls-id: tests/issue/927.test.ts "a peer with the same certificate cannot be told from an ICE restart (no tls-id): the association is kept"
     return iceChanged &&

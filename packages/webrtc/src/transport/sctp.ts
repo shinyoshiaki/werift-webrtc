@@ -1484,6 +1484,7 @@ export class RTCSctpCapabilities {
 }
 
 /**
+ * Carries SCTP over DTLS until detach() cuts off a replaced association.
  * @see tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
  */
 class BridgeDtls implements Transport {

@@ -49,7 +49,10 @@ class ProposalResources {
   readonly trickling = new Set<string>();
   /** @see tests/transport/iceGatheringCompletion.test.ts "a rollback and a commit release what a standard offer announced for a new BUNDLE owner" */
   readonly heldGatheringEvents = new Map<string, (() => void)[]>();
-  /** @see tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports" */
+  /**
+   * Transports whose DTLS association this proposal replaces at its commit.
+   * @see tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
+   */
   readonly newDtlsAssociations = new Set<RTCDtlsTransport>();
   /** The description the transports were prepared for. */
   preparedFor?: SessionDescription;
@@ -614,7 +617,10 @@ export class NegotiationTransaction {
     replaceSet(this.resources.newDtlsAssociations, transports);
   }
 
-  /** @see tests/issue/927.test.ts "$direction handover with SPED: a new SPED association connects, both DataChannels close, and the old peer gets close_notify" */
+  /**
+   * Remembers the selected pair of each replaced association before the ICE switch clears it.
+   * @see tests/issue/927.test.ts "$direction handover with SPED: a new SPED association connects, both DataChannels close, and the old peer gets close_notify"
+   */
   pinReplacedAssociations() {
     for (const transport of this.resources.newDtlsAssociations) {
       transport.pinAssociationPath();

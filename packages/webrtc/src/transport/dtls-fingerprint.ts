@@ -110,6 +110,7 @@ const fingerprintKey = ({ algorithm, value }: RTCDtlsFingerprint) =>
   }:${normalizeFingerprintValue(value)}`;
 
 /**
+ * Whether two `a=fingerprint` lists name the same certificates in any notation.
  * @internal
  * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "sameFingerprintSet ignores case, colons, order and duplicates"
  * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "F: sameFingerprintSet is true exactly for the same certificate set in any notation, and hasSupportedFingerprint exactly when a supported algorithm has a value"
@@ -124,6 +125,7 @@ export const sameFingerprintSet = (
 };
 
 /**
+ * Whether a list has a fingerprint werift can verify (supported algorithm with a value).
  * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "hasSupportedFingerprint needs a supported algorithm with a value"
  * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "F: sameFingerprintSet is true exactly for the same certificate set in any notation, and hasSupportedFingerprint exactly when a supported algorithm has a value"
  */
