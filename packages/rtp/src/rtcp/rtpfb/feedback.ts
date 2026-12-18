@@ -28,11 +28,14 @@ export class RtcpTransportLayerFeedback {
   header!: RtcpHeader;
 
   constructor(props: Partial<RtcpTransportLayerFeedback> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("type" in props) this.type = props.type!;
-    this.feedback = props.feedback!;
-    this.header = props.header!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    this.feedback = undefined as unknown as Feedback;
+    this.header = undefined as unknown as RtcpHeader;
+    if (keys.includes("feedback")) this.feedback = props.feedback!;
+    if (keys.includes("header")) this.header = props.header!;
   }
 
   serialize(log?: Log) {

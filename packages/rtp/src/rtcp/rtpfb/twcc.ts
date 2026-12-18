@@ -57,25 +57,27 @@ export class TransportWideCC {
   header!: RtcpHeader;
 
   constructor(props: Partial<TransportWideCC> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("count" in props) this.count = props.count!;
-    if ("length" in props) this.length = props.length!;
-    if ("senderSsrc" in props) this.senderSsrc = props.senderSsrc!;
-    if ("mediaSourceSsrc" in props) {
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("count")) this.count = props.count!;
+    if (keys.includes("length")) this.length = props.length!;
+    if (keys.includes("senderSsrc")) this.senderSsrc = props.senderSsrc!;
+    if (keys.includes("mediaSourceSsrc")) {
       this.mediaSourceSsrc = props.mediaSourceSsrc!;
     }
-    if ("baseSequenceNumber" in props) {
+    if (keys.includes("baseSequenceNumber")) {
       this.baseSequenceNumber = props.baseSequenceNumber!;
     }
-    if ("packetStatusCount" in props) {
+    if (keys.includes("packetStatusCount")) {
       this.packetStatusCount = props.packetStatusCount!;
     }
-    if ("referenceTime" in props) this.referenceTime = props.referenceTime!;
-    if ("fbPktCount" in props) this.fbPktCount = props.fbPktCount!;
-    if ("packetChunks" in props) this.packetChunks = props.packetChunks!;
-    if ("recvDeltas" in props) this.recvDeltas = props.recvDeltas!;
-    if ("header" in props) this.header = props.header!;
+    if (keys.includes("referenceTime"))
+      this.referenceTime = props.referenceTime!;
+    if (keys.includes("fbPktCount")) this.fbPktCount = props.fbPktCount!;
+    if (keys.includes("packetChunks")) this.packetChunks = props.packetChunks!;
+    if (keys.includes("recvDeltas")) this.recvDeltas = props.recvDeltas!;
+    if (keys.includes("header")) this.header = props.header!;
     if (!this.header) {
       this.header = new RtcpHeader({
         type: 205,
@@ -339,11 +341,12 @@ export class RunLengthChunk {
   runLength!: number;
 
   constructor(props: Partial<RunLengthChunk> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("type" in props) this.type = props.type!;
-    if ("packetStatus" in props) this.packetStatus = props.packetStatus!;
-    if ("runLength" in props) this.runLength = props.runLength!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("packetStatus")) this.packetStatus = props.packetStatus!;
+    if (keys.includes("runLength")) this.runLength = props.runLength!;
     this.type = PacketChunk.TypeTCCRunLengthChunk;
   }
 
@@ -399,11 +402,12 @@ export class StatusVectorChunk {
   symbolList: number[] = [];
 
   constructor(props: Partial<StatusVectorChunk> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("type" in props) this.type = props.type!;
-    if ("symbolSize" in props) this.symbolSize = props.symbolSize!;
-    if ("symbolList" in props) this.symbolList = props.symbolList!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("symbolSize")) this.symbolSize = props.symbolSize!;
+    if (keys.includes("symbolList")) this.symbolList = props.symbolList!;
   }
 
   static deSerialize(data: Buffer) {
@@ -456,11 +460,12 @@ export class RecvDelta {
   delta!: number;
 
   constructor(props: Partial<RecvDelta> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("type" in props) this.type = props.type;
-    if ("delta" in props) this.delta = props.delta!;
-    if ("parsed" in props) this.parsed = props.parsed!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type;
+    if (keys.includes("delta")) this.delta = props.delta!;
+    if (keys.includes("parsed")) this.parsed = props.parsed!;
   }
 
   static deSerialize(data: Buffer) {
@@ -544,12 +549,14 @@ export class PacketResult {
   /** TWCC packet status symbol (for delta presence). */
   status: PacketStatus = PacketStatus.TypeTCCPacketNotReceived;
   constructor(props: Partial<PacketResult>) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("sequenceNumber" in props) this.sequenceNumber = props.sequenceNumber!;
-    if ("delta" in props) this.delta = props.delta!;
-    if ("received" in props) this.received = props.received!;
-    if ("receivedAtMs" in props) this.receivedAtMs = props.receivedAtMs!;
-    if ("status" in props) this.status = props.status!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("sequenceNumber"))
+      this.sequenceNumber = props.sequenceNumber!;
+    if (keys.includes("delta")) this.delta = props.delta!;
+    if (keys.includes("received")) this.received = props.received!;
+    if (keys.includes("receivedAtMs")) this.receivedAtMs = props.receivedAtMs!;
+    if (keys.includes("status")) this.status = props.status!;
   }
 }

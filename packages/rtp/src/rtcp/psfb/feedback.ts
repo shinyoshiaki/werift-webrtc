@@ -19,10 +19,12 @@ export class RtcpPayloadSpecificFeedback {
   feedback!: Feedback;
 
   constructor(props: Partial<RtcpPayloadSpecificFeedback> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("type" in props) this.type = props.type!;
-    this.feedback = props.feedback!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    this.feedback = undefined as unknown as Feedback;
+    if (keys.includes("feedback")) this.feedback = props.feedback!;
   }
 
   serialize() {

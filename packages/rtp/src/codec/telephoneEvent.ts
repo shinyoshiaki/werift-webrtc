@@ -55,13 +55,14 @@ export class TelephoneEventRtpPayload {
   constructor(
     props: Partial<TelephoneEventFields & { reserved: boolean }> = {},
   ) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("event" in props) this.event = props.event!;
-    if ("end" in props) this.end = props.end!;
-    if ("reserved" in props) this.reserved = props.reserved!;
-    if ("volume" in props) this.volume = props.volume!;
-    if ("duration" in props) this.duration = props.duration!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("event")) this.event = props.event!;
+    if (keys.includes("end")) this.end = props.end!;
+    if (keys.includes("reserved")) this.reserved = props.reserved!;
+    if (keys.includes("volume")) this.volume = props.volume!;
+    if (keys.includes("duration")) this.duration = props.duration!;
   }
 
   /**

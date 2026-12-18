@@ -11,12 +11,13 @@ export class PictureLossIndication {
   mediaSsrc!: number;
 
   constructor(props: Partial<PictureLossIndication> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("count" in props) this.count = props.count!;
-    if ("length" in props) this.length = props.length!;
-    if ("senderSsrc" in props) this.senderSsrc = props.senderSsrc!;
-    if ("mediaSsrc" in props) this.mediaSsrc = props.mediaSsrc!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("count")) this.count = props.count!;
+    if (keys.includes("length")) this.length = props.length!;
+    if (keys.includes("senderSsrc")) this.senderSsrc = props.senderSsrc!;
+    if (keys.includes("mediaSsrc")) this.mediaSsrc = props.mediaSsrc!;
   }
 
   static deSerialize(data: Buffer) {

@@ -111,29 +111,31 @@ export class RtpHeader {
   extensionLength?: number;
   extensions: Extension[] = [];
   constructor(props: Partial<RtpHeader> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("version" in props) this.version = props.version!;
-    if ("padding" in props) this.padding = props.padding!;
-    if ("paddingSize" in props) this.paddingSize = props.paddingSize!;
-    if ("extension" in props) this.extension = props.extension!;
-    if ("marker" in props) this.marker = props.marker!;
-    if ("payloadOffset" in props) this.payloadOffset = props.payloadOffset!;
-    if ("payloadType" in props) this.payloadType = props.payloadType!;
-    if ("sequenceNumber" in props) {
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("version")) this.version = props.version!;
+    if (keys.includes("padding")) this.padding = props.padding!;
+    if (keys.includes("paddingSize")) this.paddingSize = props.paddingSize!;
+    if (keys.includes("extension")) this.extension = props.extension!;
+    if (keys.includes("marker")) this.marker = props.marker!;
+    if (keys.includes("payloadOffset"))
+      this.payloadOffset = props.payloadOffset!;
+    if (keys.includes("payloadType")) this.payloadType = props.payloadType!;
+    if (keys.includes("sequenceNumber")) {
       this.sequenceNumber = props.sequenceNumber!;
     }
-    if ("timestamp" in props) this.timestamp = props.timestamp!;
-    if ("ssrc" in props) this.ssrc = props.ssrc!;
-    if ("csrcLength" in props) this.csrcLength = props.csrcLength!;
-    if ("csrc" in props) this.csrc = props.csrc!;
-    if ("extensionProfile" in props) {
+    if (keys.includes("timestamp")) this.timestamp = props.timestamp!;
+    if (keys.includes("ssrc")) this.ssrc = props.ssrc!;
+    if (keys.includes("csrcLength")) this.csrcLength = props.csrcLength!;
+    if (keys.includes("csrc")) this.csrc = props.csrc!;
+    if (keys.includes("extensionProfile")) {
       this.extensionProfile = props.extensionProfile!;
     }
-    if ("extensionLength" in props) {
+    if (keys.includes("extensionLength")) {
       this.extensionLength = props.extensionLength;
     }
-    if ("extensions" in props) this.extensions = props.extensions!;
+    if (keys.includes("extensions")) this.extensions = props.extensions!;
   }
 
   static deSerialize(

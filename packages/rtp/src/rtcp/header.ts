@@ -26,13 +26,14 @@ export class RtcpHeader {
   length = 0;
 
   constructor(props: Partial<RtcpHeader> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("version" in props) this.version = props.version!;
-    if ("padding" in props) this.padding = props.padding!;
-    if ("count" in props) this.count = props.count!;
-    if ("type" in props) this.type = props.type!;
-    if ("length" in props) this.length = props.length!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("version")) this.version = props.version!;
+    if (keys.includes("padding")) this.padding = props.padding!;
+    if (keys.includes("count")) this.count = props.count!;
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("length")) this.length = props.length!;
   }
 
   static serialize(

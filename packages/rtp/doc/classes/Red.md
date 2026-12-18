@@ -62,30 +62,14 @@
 
 ### deSerialize()
 
-#### Call Signature
+> `static` **deSerialize**(`bufferOrArrayBuffer`): `Red`
 
-> `static` **deSerialize**(`buffer`): `Red`
+#### Parameters
 
-##### Parameters
+##### bufferOrArrayBuffer
 
-###### buffer
+`ArrayBuffer` \| `Buffer`\<`ArrayBufferLike`\>
 
-`Buffer`
-
-##### Returns
-
-`Red`
-
-#### Call Signature
-
-> `static` **deSerialize**(`buffer`): `Red`
-
-##### Parameters
-
-###### buffer
-
-`ArrayBuffer`
-
-##### Returns
+#### Returns
 
 `Red`

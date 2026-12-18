@@ -244,6 +244,7 @@ node tools/sans-io/check.mjs --list
 
 ## 7. 波 0〜3 の実施結果（2026-12-18）
 
+- **レビュー指摘への対応（2026-12-18）**: `Red.deSerialize` は公開宣言を `Buffer | ArrayBuffer` の union overload のまま（実装だけ `unknown`）にして、union 型の変数を渡す呼び出しを `packages/rtp/tools/publicTypes/consumer.ts` で検査するようにした。props コンストラクタ 18 ファイル（32 クラス）は `Object.keys(props)` で own enumerable なキーだけを判定し、`Object.assign` の「継承・非列挙をコピーしない／明示的な own enumerable の undefined はコピーする」意味を維持した。rtp / dtls / webrtc に `constructorProps` の property test（own / inherited、enumerable / non-enumerable、undefined を生成し、各コンストラクタを旧 `Object.assign` 相当と比較）を追加した。
 - **マーカー**: 109 → 187 件（+78）。パッケージ別は 3.5 のとおり。除外は 6 件（`objectSummary.ts`、`extra/processor/interface.ts`、`jitterBufferCallback.ts`、`ntpTimeCallback.ts`、`srtp/session.ts`、`webrtc/transport/dtls-srtp.ts`）で、診断と行き先は 3.5 に記録した。追加したマーカー付きファイルは `common/src/ip.ts`、`rtp/src/sansio.ts`、`rtp/src/codec/depacketize.ts`、`rtp/src/rtcp/psfb/feedback.ts`、`rtp/src/rtcp/rtpfb/feedback.ts`、`webrtc/src/imports/rtpSansIo.ts`。
 - **scriptc**: `SCRIPTC_VERSION = "0.6.0"`。`node tools/sans-io/scriptc.mjs` で 187 件のマーカー付きファイルと facade 7 個の static-only coverage が error 0、7 パッケージすべての `--lib` archive を生成できた。0.4.11 → 0.6.0 の差（`binaryData.encode` の generic 化、dtls の `encodeBuffer`、`performance.timeOrigin` の lowering、`createHmac` の `--lib` 通過、`createCipheriv` の SC4005 継続）は 1 章・3.4 のとおり。
 - **新たな scriptc の書き方**: 3.5 に列挙した（callback field の optional call、generic 型引数に `undefined` を使わない、generator を避ける、型だけの class import、`Record` / `{}` field、`Object.entries`、`Schema` 型変数の `encode`）。
@@ -256,3 +257,4 @@ node tools/sans-io/check.mjs --list
   - `npm run e2e`（`npm run install:browsers` 実行後）、`npm run wpt`、`packages/rtp` の `npm run test:browser` 成功。
   - `npm run format` 成功、その後の `node tools/sans-io/check.mjs --list` は 187 件（基準 109 件から対象の追加のみで減少なし）。
   - `npm run doc` で生成 doc（root `doc/` と `packages/*/doc`）を更新。作業ツリーでは生成物が未コミットのため `npm run doc:check` は `git status` の差分を報告する（コミット後は一致）。`import-test` の宣言型検査は `test:small` 内で 5 モードとも 0 errors。
+  - レビュー修正後の再検証: `npm run format`、`npm run type`、`npm run sans-io:check`、`npm run test:sans-io`、`npm run sans-io:scriptc`（187 件・0 blockers・7 archives）成功。`npm run test:small` 成功（rtp の `type:public` と新規 `constructorProps` property test、`publicTypes` の `Buffer \| ArrayBuffer` 呼び出しを含む）。`packages/ice npm run pbt:deep` を再実行し、`ipAddress` 300 tests を含む全 10 suite が 0 failed / 0 pre-existing / 0 flaky で完了。

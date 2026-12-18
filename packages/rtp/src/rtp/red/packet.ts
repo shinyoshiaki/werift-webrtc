@@ -26,8 +26,7 @@ export class Red {
     timestampOffset?: number;
   }[] = [];
 
-  static deSerialize(buffer: Buffer): Red;
-  static deSerialize(buffer: ArrayBuffer): Red;
+  static deSerialize(bufferOrArrayBuffer: Buffer | ArrayBuffer): Red;
   static deSerialize(bufferOrArrayBuffer: unknown) {
     const buf =
       bufferOrArrayBuffer instanceof ArrayBuffer
