@@ -573,20 +573,14 @@ export function serializePacket(
   verificationTag: number,
   chunk: Chunk,
 ) {
-  const header = Buffer.alloc(SCTP_COMMON_HEADER_SIZE - 4);
-  header.writeUInt16BE(sourcePort, 0);
-  header.writeUInt16BE(destinationPort, 2);
-  header.writeUInt32BE(verificationTag, 4);
-
   const body = chunk.bytes;
-
-  const checksum: number = crc32c(
-    Buffer.concat([header, Buffer.from("\x00\x00\x00\x00"), body]),
-  );
-  const checkSumBuf = Buffer.alloc(4);
-  checkSumBuf.writeUInt32LE(checksum, 0);
-
-  const packet = Buffer.concat([header, checkSumBuf, body]);
-
+  const packet = Buffer.allocUnsafe(SCTP_COMMON_HEADER_SIZE + body.length);
+  packet.writeUInt16BE(sourcePort, 0);
+  packet.writeUInt16BE(destinationPort, 2);
+  packet.writeUInt32BE(verificationTag, 4);
+  // CRC-32C is computed with the checksum field set to zero.
+  packet.writeUInt32LE(0, 8);
+  body.copy(packet, SCTP_COMMON_HEADER_SIZE);
+  packet.writeUInt32LE(crc32c(packet), 8);
   return packet;
 }
