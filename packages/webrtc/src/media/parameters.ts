@@ -24,6 +24,14 @@ export class RTCRtpCodecParameters {
   channels?: number;
   rtcpFeedback: RTCPFB[] = [];
   parameters?: string;
+  /**
+   * Directions this codec may be used in when configured on a
+   * `PeerConnection` (`PeerConfig.codecs`): `"all"` (default) for both
+   * sending and receiving, `"sendrecv"` the same, `"sendonly"` only on a
+   * transceiver that can send, `"recvonly"` only on a transceiver that can
+   * receive, and `"inactive"` for neither. The transceiver's own direction
+   * still applies.
+   */
   direction: MediaDirection | "all" = "all";
 
   constructor(

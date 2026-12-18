@@ -418,6 +418,7 @@
 - [TurnRedirectFailureReason](type-aliases/TurnRedirectFailureReason.md)
 - [TurnServerOptions](type-aliases/TurnServerOptions.md)
 - [TurnStreamReconnect](type-aliases/TurnStreamReconnect.md)
+- [UseCodecOptions](type-aliases/UseCodecOptions.md)
 - [Vp8PacketizerOptions](type-aliases/Vp8PacketizerOptions.md)
 - [Vp9PacketizeOptions](type-aliases/Vp9PacketizeOptions.md)
 - [Vp9PacketizerOptions](type-aliases/Vp9PacketizerOptions.md)

@@ -4,6 +4,7 @@ import {
   useAV1X,
   useG722,
   useH264,
+  useOPUS,
   usePCMA,
   usePCMU,
   useVP8,
@@ -100,6 +101,27 @@ describe("packages/webrtc/tests/media/codecHelpers.test.ts", () => {
     expect(lower.indexOf("video/av1")).toBeLessThan(
       lower.indexOf("video/av1x"),
     );
+  });
+
+  it("use* codecs default to both directions and accept a direction option", () => {
+    // Arrange
+    const defaults = [
+      useH264(),
+      useVP8(),
+      useVP9(),
+      useAV1(),
+      useAV1X(),
+      useOPUS(),
+      usePCMU(),
+      usePCMA(),
+      useG722(),
+    ];
+
+    // Act / Assert: 既定は送受信両方、オプションで片方向に制限できる
+    expect(defaults.every((codec) => codec.direction === "all")).toBe(true);
+    expect(useH264({ direction: "sendonly" }).direction).toBe("sendonly");
+    expect(useVP8({ direction: "recvonly" }).direction).toBe("recvonly");
+    expect(useOPUS({ direction: "sendrecv" }).direction).toBe("sendrecv");
   });
 
   it("defaultPeerConfig keeps VP8 video default; audio OPUS/PCMU", () => {
