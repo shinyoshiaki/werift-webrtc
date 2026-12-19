@@ -166,7 +166,7 @@ static-only coverage（`--fail-on blockers`）の結果:
 - ルート `AGENTS.md` Do 14・Don't と、ice-server / ice / dtls（`engine/v1_3` を含む）の `AGENTS.md` に従う。
   - 静的検査を緩めるのは 3.1 で決めた範囲（3 つの named export）だけにする。既存のマーカーを消したり、facade の呼び出しを省いたりして回避しない。
   - module 状態とモンキーパッチは使わない（`moduleState.test.ts` / `monkeyPatch.test.ts`）。
-- 規則の変更（3.1）はユーザーの承認済み（2026-12-19）。AGENTS.md の規約を変えるので、PR では変更前後の規則と理由（`--lib` の実測、provider 案を採らない理由）を明記する。
+- 規則の変更（3.1）はユーザーの承認済み（2026-12-19）。AGENTS.md の規約を変えるので、変更前後の規則と理由（`--lib` の実測、provider 案を採らない理由）を後続プランの実施結果の節に明記する。
 - 公開 API:
   - `Message`、`parseMessage`、`StunServerProtocol`、`TurnServerProtocol`、`TurnServerProtocolOptions`、`makeTurnIntegrityKey` / `makeLongTermKey`、DTLS の cookie・鍵導出の関数のシグネチャと挙動は変えない。
   - `getPassword` は private の field の型だけを変える。オプションの型（`getPassword?:`）は変えない。
@@ -201,6 +201,5 @@ static-only coverage（`--fail-on blockers`）の結果:
   - `packages/ice-server` の `npm run chrome-e2e`（`TurnServerProtocol` を変えるため）。
   - Typedoc に差が出た場合は `npm run doc:check` と `npm run test:types --workspace import-test`。
 - [ ] 後続プランを更新している。
-  - 「波 4a の実施結果」の節がある。内容は、マーカーの増減（パッケージ別）、規則の変更、見送ったファイルと診断、新たに分かった scriptc の書き方（`super` の戻り値、`Buffer.equals`、callback の field の直接呼び出し）、検証の結果。
+  - 「波 4a の実施結果」の節がある。内容は、マーカーの増減（パッケージ別、187 → 204 の見込み）、規則の変更の前後と理由、見送ったファイルと診断、新たに分かった scriptc の書き方（`super` の戻り値、`Buffer.equals`、callback の field の直接呼び出し）、検証の結果（Node.js と scriptc 0.6.0 の版を含む）、公開 API に影響がないことの確認結果。
   - 3 章の件数と行き先、4 章の波 4 の状態（4a 完了、4b は SRTP / DTLS cipher で未着手）、6 章の見直し条件が実測と一致している。
-- [ ] PR に次を書く。Node.js と scriptc の版（0.6.0）、規則の変更の前後と理由、各検証の結果、マーカーの増減（187 → 204 の見込み）、見送ったファイルと診断、公開 API に影響がないことの確認結果。
