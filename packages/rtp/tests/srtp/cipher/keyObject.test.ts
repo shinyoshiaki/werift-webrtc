@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import { RtpHeader } from "../../../src/rtp/rtp";
 import { CipherAesCtr } from "../../../src/srtp/cipher/ctr";
 import { CipherAesGcm } from "../../../src/srtp/cipher/gcm";
+import { nodeSrtpAes } from "../../../src/srtp/cipher/nodeAes";
 
 /**
  * The SRTP ciphers turn their session keys into key objects once and reuse
@@ -16,7 +17,7 @@ const authKey = (fill: number) => Buffer.alloc(20, fill);
 
 const ciphers = {
   "AES-GCM": (fill: number) =>
-    new CipherAesGcm(key(fill), salt(1), key(fill + 1), salt(2)),
+    new CipherAesGcm(key(fill), salt(1), key(fill + 1), salt(2), nodeSrtpAes),
   "AES-CTR + HMAC-SHA1": (fill: number) =>
     new CipherAesCtr(
       key(fill),
@@ -25,6 +26,7 @@ const ciphers = {
       salt(2),
       authKey(3),
       authKey(4),
+      nodeSrtpAes,
     ),
 };
 
