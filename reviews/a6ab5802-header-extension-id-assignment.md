@@ -219,6 +219,15 @@ Breaking changes に短い項目と移行方法を置きました（[changelog.m
 - **session の ID 予約を有効な m-line に限定**: `SDPManager.sessionHeaderExtensions` は現在・pending の description のうち、停止しておらず live な transceiver の MID に対応する m-line だけを集めます（[packages/webrtc/src/sdpManager.ts:604](review-file:packages/webrtc/src/sdpManager.ts:604)）。停止・置換済み m-line が古い description に残っていても ID を予約しません。
 - **テスト**: `googleMeetInterop.test.ts` に属性なし offer の answer と one-byte 固定（[packages/webrtc/tests/issue/googleMeetInterop.test.ts:860](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:860)）、交渉済みのパケット単位切替、停止・置換済み m-line の ID 再利用（[:980](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:980)）を追加しました。`rtpSender.test.ts` に汎用 profile の変換（one-byte / two-byte、MID・TWCC 付与）、未交渉時の形式固定と要素省略、交渉済み時のパケット単位切替を追加しました（[packages/webrtc/tests/media/rtpSender.test.ts:1128](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1128)、[:1189](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1189)、[:1243](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1243)）。
 
+### 11. develop マージ競合の解消（チケット 6.12）
+
+- develop の answer codec 追加交渉（`NegotiatedCodecs` / `resolveAnswerCodecs` / `sendCodecs`）と本チケットの header extension 交渉を両方残して競合を解消しました（コードと生成ドキュメントに競合マーカーなし）。
+- `TransceiverManager.setRemoteRTP` は `NegotiatedCodecs` と `extMapAllowMixed` の両方を受け取り、`setNegotiatedCodecs` と header extension のフィルタを両方適用します。`commitAnswerCodecs` は allow-mixed を反映する `prepareTransceiverSend` と develop の `codecs.length > 0` 条件を両立し、pranswer / provisional の送信準備にも allow-mixed を渡します。
+- `peerConnection.ts` は develop の answer codec 再解決と、本チケットの answer extmap 補充防止・`sessionHeaderExtensions` の live m-line 限定を統合しました。`remoteMediaApplication.ts` は `NegotiatedCodecs` と `extMapAllowMixed` を両方渡し、`tests/pbt/suites.ts` は `headerExtensionIds` と develop の新しい PBT suites を両方登録しました。
+- `doc/classes/RTCRtpSender.md` を含む生成ドキュメントは `npm run doc` で再生成しました。develop 側の `RTCRtpCodec` 変換が Sans-I/O scriptc の `Partial<RTCRtpCodec>` 読み取り制限に当たったため、`packages/webrtc/src/media/codec.ts` のキャストを `RTCRtpCodec` に整理して `--lib` ビルドも通しました（実行時の値は同じ）。
+- マージ後の検証は queue で `npm run type && npm run test:small`、webrtc `pbt:deep` 全 suites と `headerExtensionIds` / `answerCodecs` / `codecHelpers` / `wptDummyMedia` / `wptBrowserConfig`、rtp `pbt:deep` 全 suites、`cd e2e && npm run ci`、`npm run sans-io:scriptc`、`npm run type && cd packages/webrtc && npm test` を実行し、すべて成功しました。PBT は各 `summary: 0 confirmed`（`headerExtensionIds` は 900 件）、webrtc 単体は 211 files / 6655 tests 通過（5 files skipped）。競合マーカーは残っていません。
+- offer の有効・無効 extmap と `setCodecPreferences()` の変更を組み合わせ、answer の各 extmap が offer の同じ ID・URI に存在し、全件除外では空のままであることを `headerExtensionIds` PBT で確認しました。
+
 ## 判断理由
 
 - **警告ではなく `TypeError` で拒否する理由**: 修正前は明示 ID が例外なく上書きされていたので、明示 ID に頼って動いている構成はありません。拒否で例外になるのは、意味のない ID を書いていた構成だけです。警告で受け入れると、衝突した片方を黙って振り直すことになり、今回と同じ種類の問題が残ります。同じ関数の既存の検証（`maxMessageSize` など）も例外で拒否しています。

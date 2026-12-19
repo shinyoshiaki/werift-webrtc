@@ -7,6 +7,7 @@ import type { TransceiverNegotiationState } from "../negotiation/internalState";
 import type { Kind } from "../types/domain";
 import { cloneCodecParameters } from "./codec";
 import type {
+  RTCRtpCodec,
   RTCRtpCodecParameters,
   RTCRtpHeaderExtensionParameters,
 } from "./parameters";
@@ -64,12 +65,45 @@ export class RTCRtpTransceiver {
   private _currentDirection?: CurrentDirection;
   offerDirection!: MediaDirection;
   _codecs: RTCRtpCodecParameters[] = [];
+  /**
+   * The negotiated codecs this transceiver receives with (and, unless
+   * `sendCodecs` differs, sends with): the codecs of the applied
+   * description that the receiver, the router, the depacketizer, the next
+   * offer (`TransceiverManager.resolveOfferCodecs`) and `getPayloadType()`
+   * use. Writing it makes the send codecs the same again.
+   */
   set codecs(codecs: RTCRtpCodecParameters[]) {
     this._codecs = codecs;
+    this._sendCodecs = undefined;
     this.negotiatedCodecsStale = false;
   }
   get codecs() {
     return this._codecs;
+  }
+  /** Send codecs when they differ from `codecs` (see `sendCodecs`). */
+  private _sendCodecs?: RTCRtpCodecParameters[];
+  /**
+   * The negotiated codecs the sender sends with (its first non-RTX codec is
+   * the send codec). They differ from {@link codecs} only after a remote
+   * answer / pranswer listed a codec this endpoint can send but did not offer
+   * (`resolveAnswerCodecs`): that codec is sent, but never received. Every
+   * other negotiation sends and receives with the same codecs.
+   * @internal
+   */
+  get sendCodecs(): RTCRtpCodecParameters[] {
+    return this._sendCodecs ?? this._codecs;
+  }
+  /**
+   * Internal: take the codecs a description negotiated, for receiving and
+   * for sending (`resolveAnswerCodecs`).
+   * @internal
+   */
+  setNegotiatedCodecs(codecs: {
+    send: RTCRtpCodecParameters[];
+    receive: RTCRtpCodecParameters[];
+  }) {
+    this.codecs = codecs.receive;
+    if (codecs.send !== codecs.receive) this._sendCodecs = codecs.send;
   }
   headerExtensions: RTCRtpHeaderExtensionParameters[] = [];
   /**
@@ -109,7 +143,14 @@ export class RTCRtpTransceiver {
     return this._codecPreferences;
   }
 
-  setCodecPreferences(codecs: RTCRtpCodecParameters[]): void {
+  /**
+   * The codecs (and their order) this transceiver offers and receives with,
+   * as `RTCRtpCodecParameters` or W3C `RTCRtpCodec` dictionaries
+   * (`{ mimeType, clockRate, channels?, sdpFmtpLine? }`). An empty array
+   * clears the preferences. They do not limit what this endpoint sends: a
+   * remote answer may negotiate another configured codec for sending.
+   */
+  setCodecPreferences(codecs: (RTCRtpCodecParameters | RTCRtpCodec)[]): void {
     if (!Array.isArray(codecs)) {
       throw createWebRtcTypeError("codecs must be an array");
     }
@@ -258,6 +299,7 @@ export class RTCRtpTransceiver {
       mid: this.mid,
       mLineIndex: this.mLineIndex,
       codecs: this.codecs,
+      sendCodecs: this._sendCodecs,
       pendingLocalOfferCodecs: this.pendingLocalOfferCodecs && [
         ...this.pendingLocalOfferCodecs,
       ],
@@ -294,16 +336,17 @@ export class RTCRtpTransceiver {
     // stays: the next offer / answer resolves the codecs again.
     if (this.codecChangeRevision === state.codecChangeRevision) {
       this.codecs = state.codecs;
+      this._sendCodecs = state.sendCodecs;
       this.negotiatedCodecsStale = state.negotiatedCodecsStale;
       this.codecPreferencesNeedResolution =
         state.codecPreferencesNeedResolution;
     } else {
       // A negotiated baseline keeps its codecs live (markCodecsForResolution).
-      this.codecs =
+      const negotiated =
         state.currentDirection != undefined &&
-        state.currentDirection !== "stopped"
-          ? state.codecs
-          : [];
+        state.currentDirection !== "stopped";
+      this.codecs = negotiated ? state.codecs : [];
+      if (negotiated) this._sendCodecs = state.sendCodecs;
       this.codecPreferencesNeedResolution = true;
     }
     this.headerExtensions = state.headerExtensions;
@@ -446,8 +489,19 @@ export class RTCRtpTransceiver {
 
     const transportId = generateStatsId("transport", this.dtlsTransport.id);
 
-    // Add codec stats for each codec
-    for (const codec of this.codecs) {
+    // Add codec stats for each codec: the receive codecs and the send codecs
+    // (an `outbound-rtp` names its send codec by `codecId`). A remote answer
+    // may add a send codec that is not received (`sendCodecs`).
+    const codecs = [
+      ...this.codecs,
+      ...this.sendCodecs.filter(
+        (codec) =>
+          !this.codecs.some(
+            (received) => received.payloadType === codec.payloadType,
+          ),
+      ),
+    ];
+    for (const codec of codecs) {
       const codecStats: RTCCodecStats = {
         type: "codec",
         id: generateCodecStatsId(transportId, codec.payloadType, this.id),

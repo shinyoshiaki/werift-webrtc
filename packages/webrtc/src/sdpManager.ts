@@ -2,7 +2,6 @@ import type { CompatibilityOptionValue } from "./api/compatibilityOptions";
 import { DISCARD_HOST, DISCARD_PORT } from "./const";
 import { createWebRtcDomException } from "./errors";
 import type { RTCRtpTransceiver } from "./media";
-import { normalizeCodecMimeType } from "./media/codecCompatibility";
 import {
   type RTCRtpCodecParameters,
   type RTCRtpHeaderExtensionParameters,
@@ -1282,44 +1281,6 @@ export class SDPManager {
       );
   }
 
-  /**
-   * remote answer / pranswer を適用する前の検証。
-   * 非ゼロ port の RTP m-line が pending local offer と共通 codec を持たなければ拒否する。
-   */
-  private assertRemoteAnswerCodecs(remoteSdp: SessionDescription) {
-    if (!["answer", "pranswer"].includes(remoteSdp.type)) {
-      return;
-    }
-    const offer = this.pendingLocalDescription;
-    if (!offer) {
-      return;
-    }
-    remoteSdp.media.forEach((media, index) => {
-      if (!["audio", "video"].includes(media.kind) || media.port === 0) {
-        return;
-      }
-      const offered = offer.media[index];
-      if (!offered || offered.port === 0 || offered.kind !== media.kind) {
-        return;
-      }
-      const hasCommonCodec = media.rtp.codecs.some(
-        (codec) =>
-          codec.name.toLowerCase() !== "rtx" &&
-          offered.rtp.codecs.some(
-            (offeredCodec) =>
-              normalizeCodecMimeType(offeredCodec.mimeType) ===
-              normalizeCodecMimeType(codec.mimeType),
-          ),
-      );
-      if (!hasCommonCodec) {
-        throw createWebRtcDomException(
-          "InvalidAccessError",
-          `No common codec for m-line ${index} (mid=${media.rtp.muxId}) in remote ${remoteSdp.type}`,
-        );
-      }
-    });
-  }
-
   setLocalDescription(description: SessionDescription) {
     if (description.type === "offer" || description.type === "pranswer") {
       this.pendingLocalDescription = description;
@@ -1371,20 +1332,10 @@ export class SDPManager {
       signalingState,
       type: sessionDescription.type,
     });
-    this.validateRemoteDescription(remoteSdp);
 
     this.applyRemoteDescription(remoteSdp);
 
     return remoteSdp;
-  }
-
-  /**
-   * 状態を変更する前の remote description の検証。失敗時は signaling state /
-   * descriptions を保つ。answer / pranswer は pending local offer と共通 codec を持つ。
-   * (re-offer による BUNDLE の分割・統合は negotiation transaction が staged topology として扱う)
-   */
-  validateRemoteDescription(remoteSdp: SessionDescription) {
-    this.assertRemoteAnswerCodecs(remoteSdp);
   }
 
   applyRemoteDescription(remoteSdp: SessionDescription) {

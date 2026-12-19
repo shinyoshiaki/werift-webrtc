@@ -375,15 +375,21 @@ deferred while it was pending, see `RTCRtpReceiver.deferredRemote`).
 
 ### planRemoteRtpCodecs()
 
-> **planRemoteRtpCodecs**(`remoteSdp`, `findTransceiver`, `isStopping?`): `Map`\<`number`, [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[]\>
+> **planRemoteRtpCodecs**(`remoteSdp`, `findTransceiver`, `isStopping?`): `Map`\<`number`, [`NegotiatedCodecs`](../type-aliases/NegotiatedCodecs.md)\>
 
 remote SDP の全 audio/video m-line の codec を副作用なしで解決する。
 transceiver の対応付けは本適用と同じ resolver を使い、検証と適用の判定をずらさない。
+結果は m-line ごとの送信集合と受信集合 ([NegotiatedCodecs](../type-aliases/NegotiatedCodecs.md))。
 - port 0、停止済み / 停止中の m-line は codec 解決をしない (空)
-- local capability と MIME が 1 つも一致しない m-line は空とし、
-  offer は setRemoteRTP() で拒否 (port 0 answer)、answer/pranswer は
-  SDPManager が InvalidAccessError とする (Issue #705)
-- source constraint / preference / pending offer との不一致は NotSupportedError
+- offer: local capability と MIME が 1 つも一致しない m-line は空とし、
+  setRemoteRTP() で拒否する (port 0 answer)。source constraint /
+  preference との不一致は NotSupportedError。送信集合 = 受信集合。
+- answer / pranswer: `resolveAnswerCodecs()` が判定する。受信集合は
+  local offer の codec の範囲に留め、送信集合には answer が追加した
+  送信可能な codec も answer の優先順で入れる (RFC 9429 §5.3.1, §5.11)。
+  構成済み codec と MIME が 1 つも一致しない m-line は InvalidAccessError
+  (Issue #705)。`DescriptionValidation.validateRemote` が状態の変更前に
+  この関数を呼ぶので、拒否される answer は何も変えない。
 
 #### Parameters
 
@@ -403,7 +409,7 @@ Whether the paired transceiver is stopping or stopped at association.
 
 #### Returns
 
-`Map`\<`number`, [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[]\>
+`Map`\<`number`, [`NegotiatedCodecs`](../type-aliases/NegotiatedCodecs.md)\>
 
 ***
 
@@ -561,8 +567,13 @@ Rules (RFC 8829 §5.2.2, RFC 3264 §8.3.2):
 
 remote m-line を transceiver に適用する。
 codecs は planRemoteRtpCodecs() で検証済みの解決結果を渡す。
-codec が空、または remote port 0 の m-line は拒否として扱い、
+送信集合も受信集合も空、または remote port 0 の m-line は拒否として扱い、
 sender/receiver 準備・router 登録・onTrack・TWCC を行わない。
+sender は送信集合 (`transceiver.sendCodecs`) で、receiver / router は
+受信集合 (`transceiver.codecs`) で準備する。受信集合が空の m-line
+(offer と共通の codec がない answer) は RTP の受信経路を登録しない。
+answer / pranswer は送信集合を `[[SendCodecs]]`
+(`sender.getParameters().codecs`) にする。
 
 #### Parameters
 
@@ -584,7 +595,7 @@ sender/receiver 準備・router 登録・onTrack・TWCC を行わない。
 
 ##### codecs
 
-[`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[]
+[`NegotiatedCodecs`](../type-aliases/NegotiatedCodecs.md)
 
 ##### extMapAllowMixed
 

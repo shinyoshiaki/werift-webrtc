@@ -1,13 +1,14 @@
 import { SCTP_STATE } from "../../../sctp/src";
 import type { PeerConfig } from "../api/peerConfig";
 import { createWebRtcDomException } from "../errors";
-import { negotiateRemoteCodecs, type TransceiverManager } from "../media";
+import type { TransceiverManager } from "../media";
 import type { NegotiationTransaction } from "../negotiationTransaction";
 import type { SctpTransportManager } from "../sctpManager";
 import type { MediaDescription, SessionDescription } from "../sdp";
 import type { SDPManager } from "../sdpManager";
 import type { RTCDtlsTransport } from "../transport/dtls";
 import type { RTCSignalingState } from "../types/domain";
+import type { NegotiatedCodecs } from "./answerCodecs";
 import type { BundleTopology } from "./bundleTopology";
 
 function fingerprintKey(params: NonNullable<MediaDescription["dtlsParams"]>) {
@@ -162,11 +163,25 @@ export class DescriptionValidation {
     }
   }
 
+  /**
+   * Validates a remote description before any state changes. For an answer /
+   * pranswer, the codecs of its audio / video m-lines are judged by
+   * `planAnswerCodecs` (`TransceiverManager.planRemoteRtpCodecs`, whose
+   * `resolveAnswerCodecs()` holds the acceptance rules), at the point the
+   * first such m-line is checked; the plan it returns is the one the caller
+   * applies, so validation and application cannot disagree.
+   * @returns the codec plan of an answer / pranswer, `undefined` for an offer
+   */
   validateRemote(
     remoteSdp: SessionDescription,
     signalingState: RTCSignalingState,
-  ) {
-    this.sdp.validateRemoteDescription(remoteSdp);
+    planAnswerCodecs?: () => Map<number, NegotiatedCodecs>,
+  ): Map<number, NegotiatedCodecs> | undefined {
+    let answerCodecPlan: Map<number, NegotiatedCodecs> | undefined;
+    const planAnswer = () => {
+      if (remoteSdp.type === "offer" || !planAnswerCodecs) return;
+      answerCodecPlan ??= planAnswerCodecs();
+    };
     this.topology.assertAnswerKeepsSharedTransports(remoteSdp, signalingState);
     this.assertRecyclesOnlyStoppedMLines(remoteSdp);
     for (const [mediaIndex, media] of remoteSdp.media.entries()) {
@@ -190,23 +205,7 @@ export class DescriptionValidation {
           );
         }
       }
-      if (
-        remoteSdp.type !== "offer" &&
-        media.port !== 0 &&
-        media.kind !== "application" &&
-        negotiateRemoteCodecs(
-          this.transceivers
-            .getTransceivers()
-            .find((transceiver) => transceiver.mid === media.rtp.muxId)
-            ?.pendingLocalOfferCodecs ?? this.localCodecsFor(media),
-          media,
-        ).length === 0
-      ) {
-        throw createWebRtcDomException(
-          "InvalidAccessError",
-          "No supported codec in answer",
-        );
-      }
+      if (media.port !== 0 && media.kind !== "application") planAnswer();
       if (media.port !== 0 && this.sdp.currentRemoteDescription) {
         const currentMedia =
           this.sdp.currentRemoteDescription.media[mediaIndex];
@@ -332,13 +331,7 @@ export class DescriptionValidation {
       // Checked before a replacement retires the previous pending offer.
       this.topology.assertPendingSctpBinding(remoteSdp);
     }
-  }
-
-  /**
-   * Local codecs an answer m-line without a recorded local offer is checked
-   * against: the configured codecs (a sender track's codec is not adopted).
-   */
-  private localCodecsFor(media: MediaDescription) {
-    return this.config.codecs[media.kind as "audio" | "video"] ?? [];
+    planAnswer();
+    return answerCodecPlan;
   }
 }

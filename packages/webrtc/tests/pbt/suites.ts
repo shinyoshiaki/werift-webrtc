@@ -38,9 +38,17 @@
  *   payloadTypeAssignment tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts, 300 seeds
  *   headerExtensionIds tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts, 150 seeds x 8 steps
  *             (configured, new m-line and answer RTP header extension IDs)
+ *   answerCodecs tests/pbt/answerCodecs/answerCodecsProperty.test.ts, 300 seeds x 30 scenarios
+ *             (`resolveAnswerCodecs`: send / receive sets, auxiliary codecs, acceptance)
+ *   codecHelpers tests/pbt/codecHelpers/codecHelpersProperty.test.ts, 300 seeds x 30 draws
+ *             (`use*` codec helper defaults and options)
+ *   wptDummyMedia tests/pbt/wptDummyMedia/wptDummyMediaProperty.test.ts, 300 seeds x 2 tracks
+ *             (WPT runner dummy video track payloads)
+ *   wptBrowserConfig tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts, 300 seeds x 30 configs
+ *             (WPT browser-compatible PeerConnection config)
  *
  *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
- *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,headerExtensionIds
+ *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,headerExtensionIds,answerCodecs,codecHelpers,wptDummyMedia,wptBrowserConfig
  * DataChannel suites (not in the default list either):
  *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
  *             property (E1 with 6 actions): a message before the DATA_CHANNEL_ACK
@@ -337,6 +345,22 @@ const config: DeepSearchConfig = {
     headerExtensionIds: {
       file: "tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts",
       prefix: "WERIFT_HEADER_EXTENSION_IDS",
+    },
+    answerCodecs: {
+      file: "tests/pbt/answerCodecs/answerCodecsProperty.test.ts",
+      prefix: "WERIFT_ANSWER_CODECS",
+    },
+    codecHelpers: {
+      file: "tests/pbt/codecHelpers/codecHelpersProperty.test.ts",
+      prefix: "WERIFT_CODEC_HELPERS",
+    },
+    wptDummyMedia: {
+      file: "tests/pbt/wptDummyMedia/wptDummyMediaProperty.test.ts",
+      prefix: "WERIFT_WPT_DUMMY_MEDIA",
+    },
+    wptBrowserConfig: {
+      file: "tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts",
+      prefix: "WERIFT_WPT_BROWSER_CONFIG",
     },
     earlyMessage: {
       file: "tests/pbt/earlyMessage/earlyMessageProperty.test.ts",

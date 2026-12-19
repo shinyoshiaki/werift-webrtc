@@ -187,7 +187,15 @@ const RETIRED_UFRAG_HISTORY = 64;
  *   preferences and a fixed source narrow them too. `createOffer` and
  *   applying the local offer leave `transceiver.codecs` (the negotiated
  *   codecs that the sender, receiver and router use) unchanged; the answer
- *   (or pranswer) to it replaces them, and R restores them.
+ *   (or pranswer) to it replaces them, and R restores them. A remote answer
+ *   / pranswer negotiates send and receive codecs apart
+ *   (`resolveAnswerCodecs`, judged in validate): the receive codecs
+ *   (`transceiver.codecs`, receiver / router tables) stay within the offer,
+ *   the send codecs (`transceiver.sendCodecs`, the sender) may add a
+ *   sendable codec the answer added
+ *   (tests/media/answerCodecs/answerCodecs.test.ts). A pranswer's send codecs
+ *   are provisional; K replaces them and R restores them with the sender's
+ *   `[[SendCodecs]]` (`getParameters().codecs`).
  * - BUNDLE: current owners keep their transports; a changed topology gets
  *   transports prepared for the proposal and switches at K (`BundleTopology`).
  * - ICE: a restart is staged on the live transport, with a provisional
