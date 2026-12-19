@@ -2,6 +2,33 @@
 // Wraps class / Buffer based APIs in number and bytes functions for the C ABI.
 
 import {
+  CipherSuite,
+  CurveType,
+  certificateTypes,
+  HashAlgorithm,
+  HybridNamedGroup,
+  MAX_PEER_RSA_KEY_BITS,
+  NamedCurveAlgorithm,
+  NamedCurveAlgorithmList,
+  SignatureAlgorithm,
+  SignatureScheme,
+  signatures,
+  TLS13_CIPHER_SUITES,
+} from "../../../packages/dtls/src/cipher/const.ts";
+import {
+  assertDtls12CipherSuitesOption,
+  Dtls12CipherSuiteSignature,
+  dtls12CipherSuites,
+  dtls12ServerCipherSuitePreference,
+} from "../../../packages/dtls/src/cipher/dtls12Suites.ts";
+import {
+  createECDHEECDSAKeyExchange,
+  createECDHEPSKKeyExchange,
+  createECDHERSAKeyExchange,
+  createPSKKeyExchange,
+  createRSAKeyExchange,
+} from "../../../packages/dtls/src/cipher/key-exchange.ts";
+import {
   exportKeyingMaterial,
   prfEncryptionKeys,
   prfExtendedMasterSecret,
@@ -9,43 +36,72 @@ import {
   prfVerifyDataClient,
   prfVerifyDataServer,
 } from "../../../packages/dtls/src/cipher/prf.ts";
-import { pHash } from "../../../packages/dtls/src/cipher/utils.ts";
+import { SessionType } from "../../../packages/dtls/src/cipher/suites/abstract.ts";
+import NullCipher from "../../../packages/dtls/src/cipher/suites/null.ts";
 import {
   DTLS13_LABEL_PREFIX,
   hkdfExpandLabel,
+  hkdfExpandLabelManual,
+  TLS13_LABEL_PREFIX,
 } from "../../../packages/dtls/src/cipher/tls13/hkdf.ts";
-import { Dtls13KeySchedule } from "../../../packages/dtls/src/cipher/tls13/keySchedule.ts";
+import {
+  Dtls13KeySchedule,
+  defaultKeySchedule,
+} from "../../../packages/dtls/src/cipher/tls13/keySchedule.ts";
+import { pHash } from "../../../packages/dtls/src/cipher/utils.ts";
+import { SrtpContext } from "../../../packages/dtls/src/context/srtp.ts";
+import { Epoch0RecordSequence } from "../../../packages/dtls/src/engine/v1_3/epoch0-record-sequence.ts";
 import { HandshakeTranscript } from "../../../packages/dtls/src/engine/v1_3/transcript.ts";
 import {
+  ACK_ENCRYPTED_OVERHEAD,
+  ACK_PLAINTEXT_OVERHEAD,
+  ACK_RECORD_NUMBER_BYTES,
+  ANTI_AMPLIFICATION_FACTOR,
+  AUTHENTICATED_FRAGMENT_TTL_MS,
+  DTLS13_REASSEMBLER_OPTIONS,
+  EARLY_APP_DATA_RETENTION_MS,
+  EARLY_DATA_LIMITS,
+  EPOCH_KEY_TTL_MS,
+  EPOCH_PRUNE_INTERVAL_MS,
+  FRAGMENT_TTL_MS,
   HRR_RANDOM,
+  MAX_ACCEPTED_HS_RECORDS,
+  MAX_ACK_RECORD_NUMBERS,
+  MAX_FRAGMENT_BUFFER_BYTES,
+  MAX_FRAGMENT_BUFFER_MESSAGES,
+  MAX_FRAGMENT_RANGES_PER_MESSAGE,
+  MAX_FRAGMENT_SOURCES_PER_MESSAGE,
+  MAX_HS_MESSAGE_BYTES,
+  MAX_PRE_COOKIE_ATTEMPTS,
+  MAX_RETAINED_APP_EPOCHS,
+  PRE_COOKIE_ATTEMPT_TTL_MS,
   resolveMaxEarlyAppDataBytes,
   resolveMaxEarlyAppDataRecords,
 } from "../../../packages/dtls/src/engine/v1_3/types.ts";
+import { HandshakeType } from "../../../packages/dtls/src/handshake/const.ts";
 import {
   CookieExtension,
   cookieBinding,
   mintAddressCookie,
   mintCookie,
   mintDtls12HelloVerifyCookie,
+  peerKeyFromAddr,
   verifyAddressCookie,
   verifyCookie,
   verifyDtls12HelloVerifyCookie,
 } from "../../../packages/dtls/src/handshake/extensions/cookie.ts";
+import { EllipticCurves } from "../../../packages/dtls/src/handshake/extensions/ellipticCurves.ts";
+import { ExtendedMasterSecret } from "../../../packages/dtls/src/handshake/extensions/extendedMasterSecret.ts";
 import {
-  hasTlsDowngradeSentinel,
-  wireToDtlsVersion,
-} from "../../../packages/dtls/src/version.ts";
-import { CipherSuite } from "../../../packages/dtls/src/cipher/const.ts";
-import { createECDHEECDSAKeyExchange } from "../../../packages/dtls/src/cipher/key-exchange.ts";
-import { SessionType } from "../../../packages/dtls/src/cipher/suites/abstract.ts";
-import NullCipher from "../../../packages/dtls/src/cipher/suites/null.ts";
-import { SrtpContext } from "../../../packages/dtls/src/context/srtp.ts";
-import { HandshakeType } from "../../../packages/dtls/src/handshake/const.ts";
-import {
-  divide,
-  dumpBuffer,
-  enumerate,
-} from "../../../packages/dtls/src/helper.ts";
+  EXT_EARLY_DATA,
+  EXT_PADDING,
+} from "../../../packages/dtls/src/handshake/extensions/ids.ts";
+import { RenegotiationIndication } from "../../../packages/dtls/src/handshake/extensions/renegotiationIndication.ts";
+import { Signature } from "../../../packages/dtls/src/handshake/extensions/signature.ts";
+import { SignatureAlgorithms } from "../../../packages/dtls/src/handshake/extensions/signatureAlgorithms.ts";
+import { SupportedVersions } from "../../../packages/dtls/src/handshake/extensions/supportedVersions.ts";
+import { assertUniqueExtensions } from "../../../packages/dtls/src/handshake/extensions/unique.ts";
+import { UseSRTP } from "../../../packages/dtls/src/handshake/extensions/useSrtp.ts";
 import { Alert } from "../../../packages/dtls/src/handshake/message/alert.ts";
 import { Certificate } from "../../../packages/dtls/src/handshake/message/certificate.ts";
 import { ChangeCipherSpec } from "../../../packages/dtls/src/handshake/message/changeCipherSpec.ts";
@@ -58,52 +114,68 @@ import { ServerHello } from "../../../packages/dtls/src/handshake/message/server
 import { ServerHelloDone } from "../../../packages/dtls/src/handshake/message/server/helloDone.ts";
 import { ServerHelloVerifyRequest } from "../../../packages/dtls/src/handshake/message/server/helloVerifyRequest.ts";
 import { ServerKeyExchange } from "../../../packages/dtls/src/handshake/message/server/keyExchange.ts";
+import {
+  DtlsAck,
+  recordsFullyAcked,
+  remainingAfterAck,
+} from "../../../packages/dtls/src/handshake/message/tls13/ack.ts";
+import { Certificate13 } from "../../../packages/dtls/src/handshake/message/tls13/certificate.ts";
+import { CertificateRequest13 } from "../../../packages/dtls/src/handshake/message/tls13/certificateRequest.ts";
+import {
+  buildCertificateVerifyContent,
+  CertificateVerify13,
+} from "../../../packages/dtls/src/handshake/message/tls13/certificateVerify.ts";
 import { EncryptedExtensions } from "../../../packages/dtls/src/handshake/message/tls13/encryptedExtensions.ts";
 import { KeyUpdate } from "../../../packages/dtls/src/handshake/message/tls13/keyUpdate.ts";
 import { NewSessionTicket } from "../../../packages/dtls/src/handshake/message/tls13/newSessionTicket.ts";
-import { HandshakeReassembler } from "../../../packages/dtls/src/record/message/reassembler.ts";
-import {
-  assertDtls12CipherSuitesOption,
-  dtls12CipherSuites,
-} from "../../../packages/dtls/src/cipher/dtls12Suites.ts";
-import { Epoch0RecordSequence } from "../../../packages/dtls/src/engine/v1_3/epoch0-record-sequence.ts";
-import {
-  EXT_EARLY_DATA,
-  EXT_PADDING,
-} from "../../../packages/dtls/src/handshake/extensions/ids.ts";
-import { SignatureAlgorithms } from "../../../packages/dtls/src/handshake/extensions/signatureAlgorithms.ts";
-import { SupportedVersions } from "../../../packages/dtls/src/handshake/extensions/supportedVersions.ts";
-import { assertUniqueExtensions } from "../../../packages/dtls/src/handshake/extensions/unique.ts";
-import { DtlsAck } from "../../../packages/dtls/src/handshake/message/tls13/ack.ts";
-import { Certificate13 } from "../../../packages/dtls/src/handshake/message/tls13/certificate.ts";
-import { CertificateRequest13 } from "../../../packages/dtls/src/handshake/message/tls13/certificateRequest.ts";
-import { CertificateVerify13 } from "../../../packages/dtls/src/handshake/message/tls13/certificateVerify.ts";
+import { DtlsRandom } from "../../../packages/dtls/src/handshake/random.ts";
 import { isStandardHandshakeValidation } from "../../../packages/dtls/src/handshake/validation.ts";
 import {
+  divide,
+  dumpBuffer,
+  enumerate,
+} from "../../../packages/dtls/src/helper.ts";
+import { crc32 } from "../../../packages/dtls/src/imports/commonSansIo.ts";
+import {
+  associationHasPeerAuth,
   normalizeLoopbackHost,
+  normalizePeerTuple,
+  resolveAddressCookiePeerKey,
   resolvePeerIdentityMode,
 } from "../../../packages/dtls/src/peer.ts";
+import { AntiReplayWindow } from "../../../packages/dtls/src/record/antiReplayWindow.ts";
+import {
+  AlertDesc,
+  AlertLevel,
+  alertDescName,
+  ContentType,
+} from "../../../packages/dtls/src/record/const.ts";
+import { FragmentedHandshake } from "../../../packages/dtls/src/record/message/fragment.ts";
+import { MACHeader } from "../../../packages/dtls/src/record/message/header.ts";
+import { DtlsPlaintext } from "../../../packages/dtls/src/record/message/plaintext.ts";
+import { HandshakeReassembler } from "../../../packages/dtls/src/record/message/reassembler.ts";
 import {
   parseUnifiedHeader,
   serializeUnifiedHeader,
 } from "../../../packages/dtls/src/record/v1_3/header.ts";
 import { computeDtlsRtoMs } from "../../../packages/dtls/src/retransmission.ts";
-import { DtlsRandom } from "../../../packages/dtls/src/handshake/random.ts";
-import { crc32 } from "../../../packages/dtls/src/imports/commonSansIo.ts";
-import { FragmentedHandshake } from "../../../packages/dtls/src/record/message/fragment.ts";
-import { MACHeader } from "../../../packages/dtls/src/record/message/header.ts";
-import { DtlsPlaintext } from "../../../packages/dtls/src/record/message/plaintext.ts";
 import { encodeBuffer } from "../../../packages/dtls/src/util/binary.ts";
-import { ExtendedMasterSecret } from "../../../packages/dtls/src/handshake/extensions/extendedMasterSecret.ts";
-import { EllipticCurves } from "../../../packages/dtls/src/handshake/extensions/ellipticCurves.ts";
-import { RenegotiationIndication } from "../../../packages/dtls/src/handshake/extensions/renegotiationIndication.ts";
-import { Signature } from "../../../packages/dtls/src/handshake/extensions/signature.ts";
-import { UseSRTP } from "../../../packages/dtls/src/handshake/extensions/useSrtp.ts";
-import { AntiReplayWindow } from "../../../packages/dtls/src/record/antiReplayWindow.ts";
 import {
-  AlertDesc,
-  ContentType,
-} from "../../../packages/dtls/src/record/const.ts";
+  DtlsVersion,
+  DtlsVersionSelected,
+  dtlsVersionToWire,
+  hasTlsDowngradeSentinel,
+  normalizeProtocolVersions,
+  numberToWireVersion,
+  ProtocolVersionError,
+  peerVersionsFromSupportedVersionsWire,
+  protocolVersionsToWire,
+  selectVersion,
+  supportsVersion,
+  WireVersion,
+  wireToDtlsVersion,
+  wireVersionToNumber,
+} from "../../../packages/dtls/src/version.ts";
 
 export function keyExchangeSignType(): number {
   return createECDHEECDSAKeyExchange().signType ?? -1;
@@ -455,12 +527,23 @@ export function dtls12HelloVerifyCookieValid(
   nowSec: number,
 ): boolean {
   const body = Buffer.from(clientHelloBody);
-  const cookie = mintDtls12HelloVerifyCookie(Buffer.from(secret), peerKey, body, {
-    nowSec: mintSec,
-  });
-  return verifyDtls12HelloVerifyCookie(Buffer.from(secret), cookie, peerKey, body, {
-    nowSec,
-  });
+  const cookie = mintDtls12HelloVerifyCookie(
+    Buffer.from(secret),
+    peerKey,
+    body,
+    {
+      nowSec: mintSec,
+    },
+  );
+  return verifyDtls12HelloVerifyCookie(
+    Buffer.from(secret),
+    cookie,
+    peerKey,
+    body,
+    {
+      nowSec,
+    },
+  );
 }
 
 /**
@@ -487,9 +570,14 @@ export function dtls13AddressCookieGroup(
   const extension = CookieExtension.fromData(
     new CookieExtension(cookie).serializeData(),
   );
-  const payload = verifyAddressCookie(Buffer.from(secret), extension.cookie, peerKey, {
-    nowSec,
-  });
+  const payload = verifyAddressCookie(
+    Buffer.from(secret),
+    extension.cookie,
+    peerKey,
+    {
+      nowSec,
+    },
+  );
   if (!payload) return -1;
   return payload.selectedGroup ?? 0;
 }
@@ -534,7 +622,8 @@ export function dtls12Prf(
     case 2:
       return prfVerifyDataServer(master, messages);
     case 3:
-      return prfEncryptionKeys(master, client, server, 16, 4, 12).clientWriteKey;
+      return prfEncryptionKeys(master, client, server, 16, 4, 12)
+        .clientWriteKey;
     case 4:
       return exportKeyingMaterial(
         "EXTRACTOR-dtls_srtp",
@@ -571,4 +660,164 @@ export function dtls13MaxEarlyAppDataBytes(value: number): number {
 /** ServerHello.random that marks a HelloRetryRequest (RFC 8446 §4.1.3). */
 export function dtls13HrrRandom(): Uint8Array {
   return Buffer.from(HRR_RANDOM);
+}
+
+/** References the DTLS cipher suite and signature constants. */
+export function dtlsCipherConstSum(): number {
+  return (
+    SignatureAlgorithm.rsa_1 +
+    HashAlgorithm.sha256_4 +
+    TLS13_CIPHER_SUITES.length +
+    NamedCurveAlgorithm.x25519_29 +
+    NamedCurveAlgorithmList.length +
+    HybridNamedGroup.X25519MLKEM768 +
+    CurveType.named_curve_3 +
+    SignatureScheme.rsa_pkcs1_sha256 +
+    certificateTypes.length +
+    signatures.length +
+    MAX_PEER_RSA_KEY_BITS
+  );
+}
+
+/** Counts the DTLS 1.2 signature map and preference entries. */
+export function dtls12SignatureData(): number {
+  return (
+    Object.keys(Dtls12CipherSuiteSignature).length +
+    dtls12ServerCipherSuitePreference(SignatureAlgorithm.rsa_1).length
+  );
+}
+
+/** Sums the ids of the RSA / ECDHE_RSA / PSK / ECDHE_PSK key exchange factories. */
+export function keyExchangeFactoriesSum(): number {
+  return (
+    createRSAKeyExchange().id +
+    createECDHERSAKeyExchange().id +
+    createPSKKeyExchange().id +
+    createECDHEPSKKeyExchange().id
+  );
+}
+
+/** Exercises the manual HKDF-Expand-Label helper and the TLS 1.3 label prefix. */
+export function dtls13LabelHelpers(): number {
+  return (
+    TLS13_LABEL_PREFIX.length +
+    hkdfExpandLabelManual(Buffer.alloc(32), "test", Buffer.alloc(0), 16).length
+  );
+}
+
+/** Derives an early secret through the default key schedule. */
+export function dtls13DefaultScheduleEarlySecret(): Uint8Array {
+  return defaultKeySchedule.earlySecret();
+}
+
+/** References the DTLS 1.3 engine bounds and retention constants. */
+export function dtls13BoundsSum(): number {
+  return (
+    ANTI_AMPLIFICATION_FACTOR +
+    MAX_PRE_COOKIE_ATTEMPTS +
+    PRE_COOKIE_ATTEMPT_TTL_MS +
+    MAX_HS_MESSAGE_BYTES +
+    MAX_FRAGMENT_BUFFER_MESSAGES +
+    MAX_FRAGMENT_BUFFER_BYTES +
+    MAX_FRAGMENT_RANGES_PER_MESSAGE +
+    MAX_FRAGMENT_SOURCES_PER_MESSAGE +
+    FRAGMENT_TTL_MS +
+    AUTHENTICATED_FRAGMENT_TTL_MS +
+    DTLS13_REASSEMBLER_OPTIONS.maxMessageLength +
+    DTLS13_REASSEMBLER_OPTIONS.maxEntries +
+    DTLS13_REASSEMBLER_OPTIONS.maxBufferedBytes +
+    DTLS13_REASSEMBLER_OPTIONS.maxRangesPerMessage +
+    DTLS13_REASSEMBLER_OPTIONS.maxSourcesPerMessage +
+    DTLS13_REASSEMBLER_OPTIONS.entryLifetimeMs +
+    MAX_RETAINED_APP_EPOCHS +
+    EPOCH_KEY_TTL_MS +
+    EPOCH_PRUNE_INTERVAL_MS +
+    MAX_ACK_RECORD_NUMBERS +
+    MAX_ACCEPTED_HS_RECORDS +
+    ACK_ENCRYPTED_OVERHEAD +
+    ACK_PLAINTEXT_OVERHEAD +
+    ACK_RECORD_NUMBER_BYTES +
+    EARLY_APP_DATA_RETENTION_MS +
+    EARLY_DATA_LIMITS.maxRecords +
+    EARLY_DATA_LIMITS.maxBytes +
+    EARLY_DATA_LIMITS.retentionMs
+  );
+}
+
+/** Normalized peer key string for an address-cookie helper. */
+export function dtlsPeerKey(addr: string): string {
+  return peerKeyFromAddr(addr);
+}
+
+/** Count of pending records left after the ACK and whether all were acknowledged. */
+export function dtlsAckResult(
+  pendingEpoch: number,
+  ackedEpoch: number,
+): number {
+  const pending = [{ epoch: pendingEpoch, sequenceNumber: 1 }];
+  const acked = [{ epoch: ackedEpoch, sequenceNumber: 1 }];
+  return (
+    remainingAfterAck(pending, acked).length +
+    (recordsFullyAcked(pending, acked) ? 1 : 0)
+  );
+}
+
+/** Length of a CertificateVerify signature content block. */
+export function dtlsCertificateVerifyContentLength(
+  isServer: boolean,
+  transcriptHash: Uint8Array,
+): number {
+  return buildCertificateVerifyContent(isServer, Buffer.from(transcriptHash))
+    .length;
+}
+
+/** Sum of a normalized peer tuple length, peer-key length and auth flag. */
+export function dtlsPeerHelpers(
+  identityMode: string,
+  sourcePeerKey: string,
+  associatedPeerKey: string,
+): number {
+  const tuple = normalizePeerTuple([sourcePeerKey, 1]);
+  const key = resolveAddressCookiePeerKey(
+    identityMode === "authenticated-single-peer"
+      ? "authenticated-single-peer"
+      : identityMode === "unpinned"
+        ? "unpinned"
+        : "datagram-address",
+    sourcePeerKey === "" ? undefined : sourcePeerKey,
+    associatedPeerKey,
+  );
+  return (
+    tuple[0].length +
+    key.length +
+    (associationHasPeerAuth({
+      hasPinnedPeer: sourcePeerKey !== "",
+      identityMode: "unpinned",
+    })
+      ? 1
+      : 0)
+  );
+}
+
+/** Alert name length plus the fatal alert level. */
+export function dtlsAlertInfo(value: number): number {
+  return (alertDescName(value)?.length ?? -1) + AlertLevel.fatal;
+}
+
+/** Exercises the DTLS protocol-version helpers and error classes. */
+export function dtlsVersionHelpers(wire: number): number {
+  const parsed = wireToDtlsVersion(wire) ?? DtlsVersion.V1_2;
+  const normalized = normalizeProtocolVersions([parsed, DtlsVersion.V1_3]);
+  return (
+    wireVersionToNumber(numberToWireVersion(wire)) +
+    (supportsVersion(normalized, parsed) ? 1 : 0) +
+    dtlsVersionToWire(parsed) +
+    selectVersion(normalized, [parsed]).length +
+    peerVersionsFromSupportedVersionsWire([wire]).length +
+    protocolVersionsToWire(normalized).length +
+    WireVersion.DTLS_1_2.major +
+    new ProtocolVersionError("x").code.length +
+    new DtlsVersionSelected(parsed).code.length +
+    dtlsVersionToWire(parsed)
+  );
 }

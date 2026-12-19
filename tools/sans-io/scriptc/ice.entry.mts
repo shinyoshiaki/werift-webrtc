@@ -3,11 +3,16 @@
 
 import {
   Candidate,
+  candidateFoundation,
   candidatePriority,
+  remoteTcpTypeForIncoming,
 } from "../../../packages/ice/src/candidate.ts";
+import { IceGatheringErrorReason } from "../../../packages/ice/src/gatheringError.ts";
 import { crc32 } from "../../../packages/ice/src/imports/commonSansIo.ts";
 import {
   buildCheckRequest,
+  decodeTxUsername,
+  isRoleConflict,
   receivedNomination,
   responseIntegrityMode,
 } from "../../../packages/ice/src/internal/checkMessages.ts";
@@ -17,8 +22,6 @@ import {
   resolveHostAddresses,
 } from "../../../packages/ice/src/internal/resolveHostAddresses.ts";
 import { selectAddressesFromInterfaces } from "../../../packages/ice/src/internal/selectAddresses.ts";
-import { ATTRIBUTES_BY_TYPE } from "../../../packages/ice/src/stun/attributes.ts";
-import { IceGatheringErrorReason } from "../../../packages/ice/src/gatheringError.ts";
 import {
   decodeSpedAck,
   decodeSpedData,
@@ -33,15 +36,25 @@ import {
   SPED_OUTER_MTU,
 } from "../../../packages/ice/src/sped/draft00/constants.ts";
 import {
+  defaultSpedDtlsMtu,
+  SpedSession,
+  spedBindingRequestSkeleton,
+  spedDtlsMtuForIceCredentials,
+} from "../../../packages/ice/src/sped/draft00/index.ts";
+import { ATTRIBUTES_BY_TYPE } from "../../../packages/ice/src/stun/attributes.ts";
+import {
   isStunMessage,
   TCP_CHECK_RESPONSE_TIMEOUT_MS,
 } from "../../../packages/ice/src/stun/const.ts";
+import { parseMessage } from "../../../packages/ice/src/stun/message.ts";
+import { getRawAttributeValue } from "../../../packages/ice/src/stun/rawAttributeValue.ts";
 import {
   encodeTcpFrame,
   splitTcpFrames,
 } from "../../../packages/ice/src/stun/tcpFrame.ts";
 import {
   credentialRetryDecisionOfChallenge,
+  credentialRetryOfChallenge,
   parseNonceSecurityFeatures,
 } from "../../../packages/ice/src/turn/credential.ts";
 import {
@@ -53,14 +66,6 @@ import {
   decodeChannelData,
   encodeChannelData,
 } from "../../../packages/ice/src/turn/frame.ts";
-import { parseMessage } from "../../../packages/ice/src/stun/message.ts";
-import { getRawAttributeValue } from "../../../packages/ice/src/stun/rawAttributeValue.ts";
-import {
-  defaultSpedDtlsMtu,
-  SpedSession,
-  spedBindingRequestSkeleton,
-  spedDtlsMtuForIceCredentials,
-} from "../../../packages/ice/src/sped/draft00/index.ts";
 
 /** Frames the payload (RFC 4571) and returns it after splitting it again. */
 export function tcpFrameRoundTrip(data: Uint8Array): Uint8Array {
@@ -314,4 +319,51 @@ export function checkResponseUsesSha256(data: Uint8Array): number {
   const message = parseMessage(Buffer.from(data));
   if (!message) return -1;
   return responseIntegrityMode(message) === "sha256" ? 1 : 0;
+}
+
+/** Foundation string for a UDP host candidate. */
+export function candidateFoundationOf(
+  candidateType: string,
+  transport: string,
+  baseAddress: string,
+): string {
+  return candidateFoundation(candidateType, transport, baseAddress);
+}
+
+/** TCP type the peer can send to us when our local TCP type is `localTcpType`. */
+export function remoteTcpTypeOf(localTcpType: string): string {
+  return remoteTcpTypeForIncoming(
+    localTcpType === "" ? undefined : localTcpType,
+  );
+}
+
+/** Decoded remote / local usernames joined by `|`. */
+export function txUsernameParts(username: string): string {
+  const decoded = decodeTxUsername(username);
+  return `${decoded.remoteUsername}|${decoded.localUsername}`;
+}
+
+/** 1 when the value looks like a STUN role-conflict (487) error. */
+export function roleConflictOf(value: string): number {
+  return isRoleConflict(value) ? 1 : 0;
+}
+
+/** Realm of a credential retry for a 401 challenge, or "" when final. */
+export function credentialRetryOfChallengeRealm(
+  errorCode: number,
+  nonce: Uint8Array,
+  realm: string,
+): string {
+  const retry = credentialRetryOfChallenge(
+    {
+      errorCode,
+      nonce: Buffer.from(nonce),
+      nonceCount: 1,
+      realm,
+      passwordAlgorithmsCount: 0,
+    },
+    { authenticated: true, realm },
+    realm,
+  );
+  return retry ? retry.realm : "";
 }

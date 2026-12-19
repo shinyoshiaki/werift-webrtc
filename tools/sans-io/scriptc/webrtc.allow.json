@@ -1,0 +1,3 @@
+{
+  "packages/webrtc/src/polyfill/trackStop.ts#bindOwnTrackStop": "requires a host-provided MediaStreamTrack (an unmarked runtime type) that the Sans-I/O facade cannot construct"
+}

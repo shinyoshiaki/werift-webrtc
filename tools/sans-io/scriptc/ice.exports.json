@@ -217,5 +217,49 @@
       "bytes"
     ],
     "returns": "f64"
+  },
+  {
+    "export": "candidateFoundationOf",
+    "symbol": "werift_ice_candidate_foundation_of",
+    "params": [
+      "string",
+      "string",
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "remoteTcpTypeOf",
+    "symbol": "werift_ice_remote_tcp_type_of",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "txUsernameParts",
+    "symbol": "werift_ice_tx_username_parts",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "roleConflictOf",
+    "symbol": "werift_ice_role_conflict_of",
+    "params": [
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "credentialRetryOfChallengeRealm",
+    "symbol": "werift_ice_credential_retry_of_challenge_realm",
+    "params": [
+      "f64",
+      "bytes",
+      "string"
+    ],
+    "returns": "string"
   }
 ]

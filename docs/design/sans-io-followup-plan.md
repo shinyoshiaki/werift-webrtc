@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | `npm run sans-io:check` | マーカーの位置、実行時 import の閉包、禁止 API の静的検査（`tools/sans-io/check.mjs`、Node 22.18+） | `test:small`（ローカル + CI） |
 | `npm run test:sans-io` | 静的検査のテスト（例示 + property） | `test:small`（ローカル + CI） |
-| `npm run sans-io:scriptc` | 次の 4 段を順に行う。<br>1. 静的検査<br>2. facade の網羅（実行時 export を持つマーカー付きファイルを facade がすべて import しているか）<br>3. 全マーカー付きファイルと facade の static-only coverage<br>4. パッケージごとの `--lib` ビルド | ローカル（Node 24+。初回は約 550 MB のダウンロード）と、CI の `.github/workflows/sans-io-scriptc.yml`（`packages/*/src/**`・`packages/*/package.json`・`packages/*/tsconfig*.json`・`tools/sans-io/**`・`package-lock.json`・ワークフロー自身が変わった PR と push。必須の check ではない） |
+| `npm run sans-io:scriptc` | 次の 4 段を順に行う。<br>1. 静的検査<br>2. facade の網羅（マーカー付きファイルの実行時 export を facade が参照しているか。呼べないものは `tools/sans-io/scriptc/<pkg>.allow.json` に理由付きで許可）<br>3. 全マーカー付きファイルと facade の static-only coverage<br>4. パッケージごとの `--lib` ビルド<br>`-- --bisect <pkg>` で、落ちる facade export の最小の組と診断を出力する | ローカル（Node 24+。初回は約 550 MB のダウンロード）と、CI の `.github/workflows/sans-io-scriptc.yml`（`packages/*/src/**`・`packages/*/package.json`・`packages/*/tsconfig*.json`・`tools/sans-io/**`・`package-lock.json`・ワークフロー自身が変わった PR と push。必須の check ではない） |
 | `npm run sans-io:inventory` | 未マーカーのファイルの棚卸し（2.3）。区分 A〜D の件数とファイル、根ごとの経由件数を出す。`--coverage` で区分 A・B の static-only coverage の診断を足す（Node 24+）。`--json`、`--top <n>` | 手動（計画の着手時） |
 
 ## 2. 経緯と現状
@@ -48,7 +48,7 @@
 | 第 2 段階 | 597ba26a | 109 件（+61） | ・common の Sans-I/O barrel と各パッケージの `imports/commonSansIo.ts`<br>・`Object.assign` のコンストラクタなどの局所修正<br>・非 Sans-I/O 部分の分離（`objectSummary.ts`、`overconstrainedError.ts`、`credentialMessage.ts`、`passwordAlgorithm.ts`） |
 | 第 3 段階 | 1e39f8ec | 187 件（+78） | 波 0〜3:<br>・scriptc を 0.4.11 から 0.6.0 に更新し、`binaryData.encode` を generic 化<br>・`rtp.ts`・codec・RTCP の局所修正<br>・ログの callback 注入と rtp の Sans-I/O barrel<br>・`node:net` の `isIPv4` / `isIPv6` を純粋な関数（`common/src/ip.ts`）に置き換え |
 | 第 4 段階 | 16ff4d16 | 215 件（+28） | 波 4a: HMAC・hash を `--lib` で判定する規則に変更。STUN / TURN と DTLS 1.3 の鍵導出・cookie（+17）<br>波 4b の一部: SRTP の AES の注入と DTLS 1.2 の PRF（+11） |
-| 第 5 段階 | f0066af1 | 218 件（+3） | T1: `sans-io:scriptc` の CI job（`sans-io-scriptc.yml`）<br>T2: 棚卸しスクリプト（`npm run sans-io:inventory`）<br>計画 1: ice `candidate.ts`・`internal/checkMessages.ts`、dtls `engine/v1_3/types.ts`（`log` をマーカーなしの `engine/v1_3/log.ts` に移した） |
+| 第 5 段階 | f0066af1 | 218 件（+3） | T1: `sans-io:scriptc` の CI job（`sans-io-scriptc.yml`）<br>T2: 棚卸しスクリプト（`npm run sans-io:inventory`）<br>計画 1: ice `candidate.ts`・`internal/checkMessages.ts`、dtls `engine/v1_3/types.ts`（`log` をマーカーなしの `engine/v1_3/log.ts` に移した）<br>T3/T4（追加要件）: `sans-io:scriptc -- --bisect <pkg>` と facade の export 単位の網羅（6.1 検査の基盤） |
 
 公開 API に影響した変更は、すべて `changelog.md` に書いた。挙動とパケット形式は変えていない。変更の中身は次のとおり。
 
@@ -213,7 +213,7 @@ facade は provider に facade 内の鍵付き XOR（AES ではない）を渡�
 
 ### 4.5 位置のない SC4005 の絞り込み方
 
-`library mode requires an async_free module graph, and this graph reaches calls into Node.js` は、facade の 1 行目にしか位置が出ない。また、facade のほかの export との組み合わせで出たり消えたりする。次の順で原因の箇所まで絞る。
+`library mode requires an async_free module graph, and this graph reaches calls into Node.js` は、facade の 1 行目にしか位置が出ない。また、facade のほかの export との組み合わせで出たり消えたりする。`npm run sans-io:scriptc -- --bisect <pkg>` は、facade の export を分割して `scriptc build --lib --profile` を試し、落ちる export の 1-minimal な組と診断を出す。手で絞るときは次の順で原因の箇所まで絞る。
 
 1. facade の profile の `exports` を部分集合にして `scriptc build --lib --profile` を実行し、2 分探索で、落ちる export の最小の組を見つける。
 2. その組で、関係するクラスのメソッドの本体を 1 つずつ `throw` に置き換え、どのメソッドが原因かを特定する。
@@ -262,20 +262,12 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 
 ## 6. ライブラリモードのカバレッジを上げる計画
 
-マーカー付きファイルの数は、`--lib` でビルドできるコードの範囲を表す。ただし、facade が呼んでいないコードは `--lib` で確かめていない。そのため、この計画は次の 3 つを進める。
+マーカー付きファイルの数は、`--lib` でビルドできるコードの範囲を表す。ただし、facade が呼んでいないコードは `--lib` で確かめていない。`sans-io:scriptc` は実行時 export の参照を確認し、`--bisect <pkg>` で落ちる export を絞り込める。そのため、この計画は次の 2 つを進める。
 
-- 検査の基盤を整える（T3・T4）。facade の呼び出し漏れと、`--lib` で落ちる原因の特定を助ける。
 - 2.2 の区分の中で効果の大きいものから、マーカーを増やす（計画 2〜5）。
 - scriptc の版を上げるときに回避策を見直す（7 章）。
 
-### 6.1 検査の基盤
-
-| 項目 | 内容 | 理由 |
-| --- | --- | --- |
-| T3: SC4005 の絞り込みを自動化する | 4.5 の 1（profile の `exports` の 2 分探索）を `sans-io:scriptc` のオプションにする | 位置のない SC4005 の特定に、波 4b では最も時間がかかった |
-| T4: facade の網羅を export 単位にする | 網羅の検査を、「ファイルを import しているか」から「マーカー付きファイルの実行時 export を facade が参照しているか」に広げる。呼べないものは理由付きの許可リストに置く。既存の 218 件の不足分は、パッケージごとに順に足す | SC4005 は、`--lib` で到達するコードでしか出ない。波 4b の 2 件（`RtpHeader` の受け渡し）は、facade に SRTP の呼び出しを足して初めて見つかった |
-
-### 6.2 マーカーを増やす順番
+### 6.1 マーカーを増やす順番
 
 | 計画 | 対象 | 方法 | 見込み | 公開 API への影響 |
 | --- | --- | --- | --- | --- |
@@ -284,33 +276,7 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 | 4: 暗号（波 4b の残り） | 5.3 の 10 件 | 3.2 の provider。計画 2 の `DtlsContext` の後に行う | 約 10 件 | DTLS の公開クラスの引数は変えない |
 | 5: I/O 本体の状態機械化 | 区分 D の `async` / timer を持つもの（ICE の checklist、DTLS の flight・engine、SCTP の association など） | ice-server の `StunServerProtocol` / `TurnServerProtocol` と同じ形にする。入力（datagram・timer の発火・現在時刻）を受け取り、送信や次の timer を戻り値で返す状態機械を作り、I/O の側をその呼び出しに置き換える | 1 モジュールで数十件。全体の根が `async` なので、いちばん大きい | 大きい。需要が出たときに、モジュールごとに設計して起票する |
 
-T3・T4 は、すぐ着手できる。計画 2・3 は原因ごとに 1 チケットとし、計画 4・5 は需要を見て判断する。各計画では、着手時に `npm run sans-io:inventory` で件数を取り直し、facade 経由の `--lib` で判定し、通らないものは診断の code・位置・到達区分を 5 章に記録する。
-
-### 6.3 次のチケットで行うこと
-
-次のチケットは、T3・T4 をまとめて行う。どちらも公開 API を変えず、計画 2 以降で `--lib` の問題を早く見つけて絞り込むための道具になる。
-
-#### 作業
-
-1. **T3: SC4005 の絞り込みの自動化**
-   - 4.5 の 1（facade の profile の `exports` の 2 分探索）を、`sans-io:scriptc` のオプション（例: `--bisect <pkg>`）にする。
-   - `scriptc.mjs` の `runScriptc` / `mapLimit` を使う。`--lib` のビルドは 1 回 5〜50 秒なので、export の数に対して対数回で終わるようにする。
-   - 出力は、落ちる export の最小の組と、そのときの診断。
-2. **T4: facade の網羅を export 単位にする**
-   - `checkFacade` の網羅の判定を、「ファイルを import しているか」から「マーカー付きファイルの実行時 export を、facade が参照しているか」に広げる。
-   - 呼べないもの（型だけで使う定数、host が渡す interface の既定値など）は、理由付きの許可リスト（`tools/sans-io/scriptc/<pkg>.allow.json` など）に置く。
-   - 既存の 218 件の不足分は、パッケージごとに順に facade に足す。足した呼び出しで `--lib` が落ちたら、4 章に記録し、T3 で絞り込む。
-
-#### 完了条件
-
-- T3 のオプションで、落ちる export の最小の組を出せる（一時的に `--lib` で落ちる変更を入れて確かめる）。
-- `sans-io:scriptc` が export 単位の網羅を検査し、許可リストにないものの漏れで落ちる。
-- `npm run sans-io:scriptc` が通り、マーカー付きファイルは 218 件から減らない。
-
-#### 検証
-
-- `npm run sans-io:check`、`npm run test:sans-io`、Node 24 での `npm run sans-io:scriptc`。
-- CI の `sans-io-scriptc.yml` が PR 上で通ること。
+計画 2・3 は原因ごとに 1 チケットとし、計画 4・5 は需要を見て判断する。各計画では、着手時に `npm run sans-io:inventory` で件数を取り直し、facade 経由の `--lib` で判定し、通らないものは診断の code・位置・到達区分を 5 章に記録する。`--lib` で落ちる原因の特定には `npm run sans-io:scriptc -- --bisect <pkg>` を使う。
 
 ## 7. 見直し条件
 

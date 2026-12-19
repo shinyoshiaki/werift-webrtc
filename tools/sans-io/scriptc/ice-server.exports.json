@@ -219,5 +219,11 @@
       "bytes"
     ],
     "returns": "f64"
+  },
+  {
+    "export": "stunConstantSum",
+    "symbol": "werift_ice_server_stun_constant_sum",
+    "params": [],
+    "returns": "f64"
   }
 ]
