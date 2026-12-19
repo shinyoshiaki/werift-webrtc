@@ -245,7 +245,7 @@ facade は provider に facade 内の鍵付き XOR（AES ではない）を渡�
 | ファイル | full barrel から取っているもの | 直し方 |
 | --- | --- | --- |
 | dtls `record/receive.ts` | `debug` | ログを callback で渡す（3.3）。あわせて 5.1 の `DtlsContext` を直す |
-| dtls `engine/v1_3/log.ts` | `debug` | 対象外。DTLS 1.3 の engine の `log` を持つためのマーカーなしのファイル（計画 1 で `types.ts` から移した）。使うのはマーカーなしの engine と flight だけ |
+| dtls `engine/v1_3/log.ts` | `debug` | 対象外。DTLS 1.3 の engine の `log` を持つためのマーカーなしのファイル（第 5 段階で `types.ts` から移した）。使うのはマーカーなしの engine と flight だけ |
 | rtp `extra/processor/rtcpCallback.ts`、`rtp/timelineRewriter.ts`、sctp `helper.ts`、webrtc `media/sender/bandwidthEstimator.ts`、`media/sender/estimators/disabledBwe.ts`、`transport/dtls-attempt.ts` | カスタム `Event` | 計算部分と通知を分ける（計画 3） |
 
 ### 5.3 暗号が根のもの（波 4b の残り、9 件と `cipher/suites/aead.ts`）
@@ -264,16 +264,14 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 
 マーカー付きファイルの数は、`--lib` でビルドできるコードの範囲を表す。ただし、facade が呼んでいないコードは `--lib` で確かめていない。そのため、この計画は次の 3 つを進める。
 
-- 検査の基盤を整える（T1〜T4）。マーカー付きファイルの `--lib` のビルドが誰にも気付かれずに壊れることと、facade の呼び出し漏れを防ぐ。
-- 2.2 の区分の中で効果の大きいものから、マーカーを増やす（計画 1〜5）。
+- 検査の基盤を整える（T3・T4）。facade の呼び出し漏れと、`--lib` で落ちる原因の特定を助ける。
+- 2.2 の区分の中で効果の大きいものから、マーカーを増やす（計画 2〜5）。
 - scriptc の版を上げるときに回避策を見直す（7 章）。
 
-### 6.1 検査の基盤（最初に行う）
+### 6.1 検査の基盤
 
 | 項目 | 内容 | 理由 |
 | --- | --- | --- |
-| T1: `sans-io:scriptc` を CI で実行する（第 5 段階で完了） | `.github/workflows/sans-io-scriptc.yml` に Node 24 の job を置いた。`paths` で `packages/*/src/**`・`packages/*/package.json`・`packages/*/tsconfig*.json`・`tools/sans-io/**`・`package-lock.json`・ワークフロー自身に限り、npx のキャッシュ（`~/.npm/_npx`）を `SCRIPTC_VERSION` を key にして保存する。`.github/workflows/actions.lock` を `gh actions-lock` で更新した。必須の check にはしていない（7 章） | 第 4 段階まで、`sans-io:scriptc` は手動でしか実行していなかった。そのため、develop の `7ec2895bd` で入った `media/codec.ts` の `Partial<…>` の読み取り（SC1090）が、webrtc の `--lib` を落としたまま取り込まれ、次のチケットで初めて見つかった |
-| T2: 棚卸しのスクリプトを置く（第 5 段階で完了） | 2.3 の手順を `tools/sans-io/inventory.mjs`（`npm run sans-io:inventory`）にした。区分 A〜D、根ごとの件数、区分 A・B の coverage の診断を出す | 着手のたびに使い捨てのスクリプトを書き直している。数値を毎回同じ方法で取れるようにする |
 | T3: SC4005 の絞り込みを自動化する | 4.5 の 1（profile の `exports` の 2 分探索）を `sans-io:scriptc` のオプションにする | 位置のない SC4005 の特定に、波 4b では最も時間がかかった |
 | T4: facade の網羅を export 単位にする | 網羅の検査を、「ファイルを import しているか」から「マーカー付きファイルの実行時 export を facade が参照しているか」に広げる。呼べないものは理由付きの許可リストに置く。既存の 218 件の不足分は、パッケージごとに順に足す | SC4005 は、`--lib` で到達するコードでしか出ない。波 4b の 2 件（`RtpHeader` の受け渡し）は、facade に SRTP の呼び出しを足して初めて見つかった |
 
@@ -281,13 +279,12 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 
 | 計画 | 対象 | 方法 | 見込み | 公開 API への影響 |
 | --- | --- | --- | --- | --- |
-| 1: 局所修正（第 5 段階で完了） | ice `candidate.ts` / `internal/checkMessages.ts`、dtls `engine/v1_3/types.ts` | `isIPv4` を Sans-I/O barrel から取り、`candidate.ts` の `fromSdp` の `as any` を型付きのフィールドにし、`types.ts` の `log` をマーカーなしの `engine/v1_3/log.ts` に移した | 3 件（ほかに新たに閉じたファイルはなかった） | なし |
 | 2: 構造の変更（旧称の波 5） | 5.1 の 18 件（対象外の 2 件を除く） | 原因ごとにまとめて直す。<br>・`DtlsContext` の 3 件（`record/receive.ts` を含む）<br>・ice の例外 2 件<br>・processor の mixin 4 件<br>・`stats` の 2 件<br>・webrtc の routing・negotiation の 5 件<br>・rtp `transport.ts`<br>・`objectSummary.ts`<br>`sctp/chunk.ts` は別チケットにする | 最大 18 件 | `sctp/chunk.ts` と processor の公開クラスに影響しうる。チケットごとに判断する |
-| 3: `Event` と hub の分離 | 5.2 の `Event` を使う 6 件と、区分 C の hub（webrtc `utils.ts`、`sdp.ts`、`media/codecCompatibility.ts`） | `Event` を使うクラスは、状態と計算をマーカー付きのクラスに分け、`Event` での通知はマーカーなしの薄いクラスに残す。hub は、I/O を持たない関数をマーカー付きのファイルに移し、元のファイルから re-export して import 先を保つ | 6 件と、hub を経由する区分 C の一部。件数は T2 で hub ごとに測ってから決める | 公開クラスの `Event` の field は残す |
+| 3: `Event` と hub の分離 | 5.2 の `Event` を使う 6 件と、区分 C の hub（webrtc `utils.ts`、`sdp.ts`、`media/codecCompatibility.ts`） | `Event` を使うクラスは、状態と計算をマーカー付きのクラスに分け、`Event` での通知はマーカーなしの薄いクラスに残す。hub は、I/O を持たない関数をマーカー付きのファイルに移し、元のファイルから re-export して import 先を保つ | 6 件と、hub を経由する区分 C の一部。件数は着手時に `npm run sans-io:inventory` で hub ごとに測ってから決める | 公開クラスの `Event` の field は残す |
 | 4: 暗号（波 4b の残り） | 5.3 の 10 件 | 3.2 の provider。計画 2 の `DtlsContext` の後に行う | 約 10 件 | DTLS の公開クラスの引数は変えない |
 | 5: I/O 本体の状態機械化 | 区分 D の `async` / timer を持つもの（ICE の checklist、DTLS の flight・engine、SCTP の association など） | ice-server の `StunServerProtocol` / `TurnServerProtocol` と同じ形にする。入力（datagram・timer の発火・現在時刻）を受け取り、送信や次の timer を戻り値で返す状態機械を作り、I/O の側をその呼び出しに置き換える | 1 モジュールで数十件。全体の根が `async` なので、いちばん大きい | 大きい。需要が出たときに、モジュールごとに設計して起票する |
 
-計画 1・T1・T2 は第 5 段階で終えた。T3・T4 は、すぐ着手できる。計画 2・3 は原因ごとに 1 チケットとし、計画 4・5 は需要を見て判断する。各計画では、着手時に T2 で件数を取り直し、facade 経由の `--lib` で判定し、通らないものは診断の code・位置・到達区分を 5 章に記録する。
+T3・T4 は、すぐ着手できる。計画 2・3 は原因ごとに 1 チケットとし、計画 4・5 は需要を見て判断する。各計画では、着手時に `npm run sans-io:inventory` で件数を取り直し、facade 経由の `--lib` で判定し、通らないものは診断の code・位置・到達区分を 5 章に記録する。
 
 ### 6.3 次のチケットで行うこと
 
@@ -326,5 +323,5 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
   - 位置のない SC4005 の組み合わせ依存と SC9001 は、scriptc の不具合の可能性がある。最小の再現を作り、scriptc への報告を検討する（外部への公開は事前に確認する）。
 - **HMAC / hash**: 新しい版の `--lib` で落ちるようになったら、落ちたファイルのマーカーを外すのではなく、3.2 の provider で直すか、3.1 の規則を戻すかを決め直す。
 - **暗号の方式**: `--lib` が `createCipheriv` / `createDecipheriv` を扱えるようになったら、host が provider を渡す方式をやめて、scriptc の中で暗号を使う方式を再検討する。cipher・署名・鍵の実行時 import を禁止する規則を続けるかも、あわせて決める。
-- **scriptc を CI の必須にするか**: T1 の job（`sans-io-scriptc.yml`）は、必須でない状態で回している。初回の実行時間とキャッシュの再利用を確かめ、安定したら必須にする。必須にするときは、ワークフローの `paths` を外すか、常に起動して中で判定する形に変える（`paths` で起動しなかったワークフローの required check は pending のまま残るため）。
+- **scriptc を CI の必須にするか**: `sans-io-scriptc.yml` の job は、必須でない状態で回している。初回の実行時間とキャッシュの再利用を確かめ、安定したら必須にする。必須にするときは、ワークフローの `paths` を外すか、常に起動して中で判定する形に変える（`paths` で起動しなかったワークフローの required check は pending のまま残るため）。
 - **CI のキャッシュ**: npx のキャッシュの key は `SCRIPTC_VERSION` だけである。`SCRIPTC_VERSION` の書き方（`export const SCRIPTC_VERSION = "…";` の 1 行）を変えるときは、ワークフローの `sed` も直す。
