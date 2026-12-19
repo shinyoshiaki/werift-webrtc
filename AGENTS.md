@@ -55,7 +55,8 @@ Rules that apply to one package or directory belong in the nearest `AGENTS.md`.
 | package / unit tests (starts with the Sans-I/O static check) | `npm run test:small` |
 | Sans-I/O static check (in `test:small`) | `npm run sans-io:check` |
 | Sans-I/O static check tests (in `test:small`) | `npm run test:sans-io` |
-| Sans-I/O scriptc build check (manual, Node 24+, large first download, not in CI) | `npm run sans-io:scriptc` |
+| Sans-I/O scriptc build check (Node 24+, large first download; CI runs it in `sans-io-scriptc.yml` when `packages/*/src`, `tools/sans-io` or `package-lock.json` change, not a required check) | `npm run sans-io:scriptc` |
+| Sans-I/O inventory of the unmarked files (categories A–D, roots; `--coverage` adds scriptc diagnostics of A / B on Node 24+, `--json`, `--top <n>`) | `npm run sans-io:inventory` |
 | deep property search of every package (`--workspace packages/<pkg>` for one; options in `packages/pbt/README.md`) | `npm run pbt:deep` |
 | full suite including E2E | `npm run test` |
 | install Playwright browsers | `npm run install:browsers` |
@@ -87,7 +88,7 @@ Start with the narrowest package command, and widen to workspace commands only w
 * Property tests or `packages/pbt`: the package's `npm test`, then `npm run pbt:deep` in the affected packages (`-- --dry-run` checks the shard plan; `-- --baseline <develop worktree>` leaves failures develop repeats out of the exit code).
 * WPT runner, dummy media, or allowlist changes: `npm run wpt`; also `npm run wpt:coverage` when coverage or baseline wiring changes.
 * Browser interop or signaling changes: run `npm run install:browsers` once from the repo root (covers `e2e`, `packages/ice-server/chrome-e2e`, and `examples/turn-loopback/chrome-e2e`), then the relevant example and/or `npm run e2e`. The CI `firefox-e2e` job runs the Firefox E2E suite on every PR; locally, run it through `npm run firefox:record` (record with the commit hash and per-test results in `e2e/firefox-runs/`), and commit that record when it backs a Firefox result you verified locally. For a failing E2E, reproduce with only the affected test file first, then run the full suite as final validation. Root `examples/` demos in the `examples/e2e` catalog also need `npm run examples:e2e`.
-* Marked Sans-I/O files, adding or removing a marker, or `tools/sans-io/**`: `npm run sans-io:check` and `npm run test:sans-io` (both run in `test:small`), then `npm run sans-io:scriptc` on Node 24+ and record its result in the PR. CI doesn't run scriptc, so don't skip this manual check.
+* Marked Sans-I/O files, adding or removing a marker, or `tools/sans-io/**`: `npm run sans-io:check` and `npm run test:sans-io` (both run in `test:small`), then `npm run sans-io:scriptc` on Node 24+ and record its result in the PR. CI runs it too (`sans-io-scriptc.yml`), but not as a required check and only when those paths change, so run it locally before review.
 * Infrastructure-backed E2E: run the targeted scenario with its opt-in environment flag, so the real dependency path is exercised.
 * `integration/werift-mediasoup-interop`: follow that directory's `AGENTS.md`.
 

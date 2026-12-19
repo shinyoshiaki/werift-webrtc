@@ -21,7 +21,7 @@
 
 | 条件 | 内容 | 判定する検査 |
 | --- | --- | --- |
-| scriptc `--lib` でビルドできる（マーカーの条件） | `scriptc coverage --tier static-only --fail-on blockers` で reached / unreached / deferred のどこにも error がない。かつ、パッケージの facade（`tools/sans-io/scriptc/<pkg>.entry.mts`）経由の `scriptc build --lib` で `.lib.a` を生成できる | `npm run sans-io:scriptc`（手動） |
+| scriptc `--lib` でビルドできる（マーカーの条件） | `scriptc coverage --tier static-only --fail-on blockers` で reached / unreached / deferred のどこにも error がない。かつ、パッケージの facade（`tools/sans-io/scriptc/<pkg>.entry.mts`）経由の `scriptc build --lib` で `.lib.a` を生成できる | `npm run sans-io:scriptc`（ローカル + CI の `sans-io-scriptc.yml`） |
 | 時刻・乱数・HMAC・hash | 次は静的検査では禁止せず、`--lib` でビルドできればよい（3.1）。<br>・`Date`、`Math.random()`、`performance`、Web `crypto`<br>・`crypto` / `node:crypto` の乱数の export（`randomBytes` / `randomInt` / `randomUUID` / `randomFillSync` / `getRandomValues`）の named import<br>・HMAC・hash の export（`createHmac` / `createHash` / `timingSafeEqual`）の named import | `npm run sans-io:scriptc` のみ |
 | それ以外の I/O | ファイル自身と、それが**実行時に** import するすべてのファイルが、次の実行時 import を持たない。`import type` は対象外で、`Buffer` は許可する。<br>・I/O（socket / file / `process` / `fetch`）、timer、`async` / `Promise`<br>・カスタム `Event`、`common/src/log.ts` / `console`<br>・動的コード<br>・上の named import 以外の Node builtin（cipher・署名・鍵の API、`crypto` の namespace / default import と re-export を含む）<br>・npm パッケージ | `npm run sans-io:check`（CI）。`sans-io:scriptc` も最初にこれを実行する |
 
@@ -35,7 +35,8 @@
 | --- | --- | --- |
 | `npm run sans-io:check` | マーカーの位置、実行時 import の閉包、禁止 API の静的検査（`tools/sans-io/check.mjs`、Node 22.18+） | `test:small`（ローカル + CI） |
 | `npm run test:sans-io` | 静的検査のテスト（例示 + property） | `test:small`（ローカル + CI） |
-| `npm run sans-io:scriptc` | 次の 4 段を順に行う。<br>1. 静的検査<br>2. facade の網羅（実行時 export を持つマーカー付きファイルを facade がすべて import しているか）<br>3. 全マーカー付きファイルと facade の static-only coverage<br>4. パッケージごとの `--lib` ビルド | 手動のみ（Node 24+。初回は約 550 MB のダウンロード） |
+| `npm run sans-io:scriptc` | 次の 4 段を順に行う。<br>1. 静的検査<br>2. facade の網羅（実行時 export を持つマーカー付きファイルを facade がすべて import しているか）<br>3. 全マーカー付きファイルと facade の static-only coverage<br>4. パッケージごとの `--lib` ビルド | ローカル（Node 24+。初回は約 550 MB のダウンロード）と、CI の `.github/workflows/sans-io-scriptc.yml`（`packages/*/src/**`・`tools/sans-io/**`・`package-lock.json`・ワークフロー自身が変わった PR と push。必須の check ではない） |
+| `npm run sans-io:inventory` | 未マーカーのファイルの棚卸し（2.3）。区分 A〜D の件数とファイル、根ごとの経由件数を出す。`--coverage` で区分 A・B の static-only coverage の診断を足す（Node 24+）。`--json`、`--top <n>` | 手動（計画の着手時） |
 
 ## 2. 経緯と現状
 
@@ -47,6 +48,7 @@
 | 第 2 段階 | 597ba26a | 109 件（+61） | ・common の Sans-I/O barrel と各パッケージの `imports/commonSansIo.ts`<br>・`Object.assign` のコンストラクタなどの局所修正<br>・非 Sans-I/O 部分の分離（`objectSummary.ts`、`overconstrainedError.ts`、`credentialMessage.ts`、`passwordAlgorithm.ts`） |
 | 第 3 段階 | 1e39f8ec | 187 件（+78） | 波 0〜3:<br>・scriptc を 0.4.11 から 0.6.0 に更新し、`binaryData.encode` を generic 化<br>・`rtp.ts`・codec・RTCP の局所修正<br>・ログの callback 注入と rtp の Sans-I/O barrel<br>・`node:net` の `isIPv4` / `isIPv6` を純粋な関数（`common/src/ip.ts`）に置き換え |
 | 第 4 段階 | 16ff4d16 | 215 件（+28） | 波 4a: HMAC・hash を `--lib` で判定する規則に変更。STUN / TURN と DTLS 1.3 の鍵導出・cookie（+17）<br>波 4b の一部: SRTP の AES の注入と DTLS 1.2 の PRF（+11） |
+| 第 5 段階 | f0066af1 | 218 件（+3） | T1: `sans-io:scriptc` の CI job（`sans-io-scriptc.yml`）<br>T2: 棚卸しスクリプト（`npm run sans-io:inventory`）<br>計画 1: ice `candidate.ts`・`internal/checkMessages.ts`、dtls `engine/v1_3/types.ts`（`log` をマーカーなしの `engine/v1_3/log.ts` に移した） |
 
 公開 API に影響した変更は、すべて `changelog.md` に書いた。挙動とパケット形式は変えていない。変更の中身は次のとおり。
 
@@ -58,16 +60,16 @@
 - `isIPv4` / `isIPv6` を足した。
 - SRTP の context に AES の実装を引数で渡すようにした。
 
-### 2.2 現状の件数（2026-12-19、`920d19fd1`）
+### 2.2 現状の件数（2026-12-19、第 5 段階の後、`npm run sans-io:inventory`）
 
-`packages/*/src` には 467 件のファイルがある。マーカー付きは 215 件で、パッケージ別には common 10、dtls 60、ice 19、ice-server 10、rtp 76、sctp 3、webrtc 37 になる。未マーカーは 252 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 246 件である。
+`packages/*/src` には 468 件のファイルがある。マーカー付きは 218 件で、パッケージ別には common 10、dtls 61、ice 21、ice-server 10、rtp 76、sctp 3、webrtc 37 になる。未マーカーは 250 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 244 件である。
 
-製品コード 246 件を、2.3 の方法で次の 4 区分に分けた。
+製品コード 244 件を、2.3 の方法で次の 4 区分に分けた。第 5 段階の前（`6e8337bf6`）は、製品コード 246 件、A 20、B 10、C 65、D 145 だった。
 
 | 区分 | 件数 | 内容 | 行き先 |
 | --- | --- | --- | --- |
 | A: 静的検査の閉包が閉じている（scriptc だけが障害） | 20 | 5.1 の表 | 計画 2（波 5） |
-| B: 自身に違反がなく、full barrel から `Event` / `debug` / `isIPv4` を取るためだけに閉じない | 10（と full barrel 6 件） | 5.2 の表。full barrel は `common/src/index.ts` と、dtls / ice / rtp / sctp / webrtc の `imports/common.ts` | 計画 1・3 |
+| B: 自身に違反がなく、full barrel から `Event` / `debug` を取るためだけに閉じない | 8（と full barrel 6 件） | 5.2 の表。full barrel は `common/src/index.ts` と、dtls / ice / rtp / sctp / webrtc の `imports/common.ts` | 計画 3 |
 | C: 自身に違反がなく、別の未マーカーのファイルを経由して閉じない | 65 | webrtc の `utils.ts`（直接の依存元 8 件）・`sdp.ts`（6 件）・`media/codecCompatibility.ts`（6 件）などを経由するもの | 計画 3 |
 | D: 自身に違反がある | 145 | 次の表 | 計画 4・5 |
 
@@ -81,33 +83,33 @@
 | 暗号（cipher・署名・鍵） | 13 |
 | socket・file・OS の builtin | `dgram` 9、`net` 7、`fs/promises` 5、`os` 5、`tls` 3 など |
 
-閉じない原因の「根」（それ自身に違反があり、ほかのファイルが実行時に経由するファイル）を、経由する未マーカーのファイル数で数えると、次のとおりになる。
+閉じない原因の「根」（それ自身に違反があり、ほかのファイルが実行時に経由するファイル）を、経由する未マーカーの製品コードのファイル数で数えると、次のとおりになる。件数は根そのものを含む。
 
-| 根 | 経由する件数（246 件中） |
+| 根 | 経由する件数（244 件中、根を含む） |
 | --- | --- |
-| `common/src/{event,log,network,promise,transport}.ts`（full barrel が re-export する） | 176〜177 |
+| `common/src/{event,log,network,promise,transport}.ts`（full barrel が re-export する） | 174〜175 |
 | rtp の `srtp/cipher/nodeAes.ts` | 102 |
 | rtp の `helper.ts` と `rtp/mediaClock.ts`（timer） | 100 |
 | `rtp/src/index.ts`（`import "buffer"`） | 99 |
-| dtls の `cipher/ec.ts` などの暗号 | 70〜83 |
+| dtls の `cipher/ec.ts` などの暗号 | 76〜83 |
 
 dtls の暗号を経由するファイルの多くは、DTLS の flight や engine である。これらは自身も `async` を持つので、暗号を外しても閉じない。
 
 ### 2.3 棚卸しの方法
 
-件数は develop の変更で動くので、計画に着手するときに取り直す。
+件数は develop の変更で動くので、計画に着手するときに `npm run sans-io:inventory` で取り直す（`tools/sans-io/inventory.mjs`。`check.mjs` の export だけを使う）。
 
 1. 準備:
    1. `packages/*/src` を一時ディレクトリに複製する。
-   2. 未マーカーの全ファイルにマーカーを付ける。
+   2. 複製の未マーカーの全ファイルにマーカーを付ける。
    3. `checkSansIo({ rootDir })`（`tools/sans-io/check.mjs`）を実行する。
-2. 区分の判定:
-   - 「非 Sans-I/O のモジュールの import」以外の違反を持つファイルが、区分 D（根の候補）になる。
+2. 区分の判定（`packages/pbt` は製品コードから除く）:
+   - 「`runtime import of non-Sans-I/O module`」で始まらない違反を持つファイルが、区分 D（根の候補）になる。この文言への依存は `inventory.test.mjs` で固定している。
+   - full barrel（`common/src/index.ts`、`*/src/imports/common.ts`）は、A〜C とは別に数える。
    - 各未マーカーのファイルの `runtimeClosure` に D のファイルがなければ、区分 A になる。
-   - D のファイルがあれば、そのファイルの組で B / C と根の件数を数える。
-3. A・B の各ファイルに `npx --yes scriptc@<SCRIPTC_VERSION> coverage --tier static-only --fail-on blockers --print diagnostics <file>` を当て、error の診断を記録する。
-
-この手順のスクリプトは、今はリポジトリに置いていない（計画 T2 で置く）。
+   - 閉包の D のファイルが `common/src/{event,log,network,promise,transport}.ts` だけなら区分 B、それ以外は区分 C になる。
+   - 根ごとの件数は、閉包にその根を含む未マーカーの製品コードのファイル数で、根そのものを含む。
+3. `--coverage`（Node 24+）を付けると、A・B の各ファイル（複製ではなくリポジトリのファイル）に `npx --yes scriptc@<SCRIPTC_VERSION> coverage --tier static-only --fail-on blockers --print diagnostics <file>` を当て、error の診断を `code [scope] file:line: message` で出す。
 
 ## 3. 決めたこと
 
@@ -175,7 +177,7 @@ facade は provider に facade 内の鍵付き XOR（AES ではない）を渡�
 | `Partial<…>` の値（プロパティの読み取り、引数） | SC1090 / SC2009 / SC2001 | 元の型（`RTCRtpCodec` など）や明示した型で受ける |
 | generic class の型引数に `undefined` を明示する | SC1090 | 使わない型引数は `unknown` にする |
 | 関数を持つ object（`binaryData` の `DataType`）を、再帰的な union や `unknown` の変数で受ける | coverage は通るが `--lib` で SC4005 | generic の型引数（`<S extends TypeOrSchema>`）で受ける |
-| `import type` しただけのクラスを、引数・field・Map の値の型に使う | SC2001 / SC2009 | 構造的な型にするか、実行時に import する |
+| `import type` しただけのクラスを、引数・field・Map の値の型に使う | SC2001 / SC2009 | 構造的な型にするか、実行時に import する。値を `as` で cast するだけなら通る（`internal/checkMessages.ts` の `isRoleConflict`） |
 | I/O を持つクラス型（`DtlsContext`、`Message`、`RTCRtpReceiver`、`RTCRtpTransceiver`、`RTCRtpCodecParameters`、SDP の `GroupDescription` など）を、引数や field に持つ | SC2009 / SC2001 | 必要な値だけを受け取る形にするか、構造的な interface / generics で受ける |
 
 ### 4.2 クラス
@@ -238,13 +240,12 @@ facade は provider に facade 内の鍵付き XOR（AES ではない）を渡�
 | webrtc `negotiation/{offerMunging,transceiverPairing}.ts` | SC2009 / SC2001（`RTCRtpTransceiver`、`RTCRtpCodecParameters`、SDP の `GroupDescription`） | 同上。SDP 側の型は構造的な型にする |
 | webrtc `overconstrainedError.ts`、`polyfill/selectSettings.ts` | `DOMException` の継承、ブラウザー API の表面 | 対象外 |
 
-### 5.2 full barrel だけが原因のもの（区分 B、10 件）
+### 5.2 full barrel だけが原因のもの（区分 B、8 件）
 
 | ファイル | full barrel から取っているもの | 直し方 |
 | --- | --- | --- |
-| ice `candidate.ts`、`internal/checkMessages.ts`（`candidate.ts` を経由） | `isIPv4` | `imports/commonSansIo` に替える。`candidate.ts:80` の SC1090（配列でない要素への代入）も直す |
-| dtls `engine/v1_3/types.ts` | `debug` | ログを callback で渡す（3.3） |
-| dtls `record/receive.ts` | `debug` | 同上。あわせて 5.1 の `DtlsContext` を直す |
+| dtls `record/receive.ts` | `debug` | ログを callback で渡す（3.3）。あわせて 5.1 の `DtlsContext` を直す |
+| dtls `engine/v1_3/log.ts` | `debug` | 対象外。DTLS 1.3 の engine の `log` を持つためのマーカーなしのファイル（計画 1 で `types.ts` から移した）。使うのはマーカーなしの engine と flight だけ |
 | rtp `extra/processor/rtcpCallback.ts`、`rtp/timelineRewriter.ts`、sctp `helper.ts`、webrtc `media/sender/bandwidthEstimator.ts`、`media/sender/estimators/disabledBwe.ts`、`transport/dtls-attempt.ts` | カスタム `Event` | 計算部分と通知を分ける（計画 3） |
 
 ### 5.3 暗号が根のもの（波 4b の残り、9 件と `cipher/suites/aead.ts`）
@@ -271,77 +272,52 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 
 | 項目 | 内容 | 理由 |
 | --- | --- | --- |
-| T1: `sans-io:scriptc` を CI で実行する | Node 24 の job を足す。`paths` で `packages/*/src/**` と `tools/sans-io/**` に限り、npx のキャッシュを保存する | `sans-io:scriptc` は手動でしか実行していない。そのため、develop の `7ec2895bd` で入った `media/codec.ts` の `Partial<…>` の読み取り（SC1090）が、webrtc の `--lib` を落としたまま取り込まれ、次のチケットで初めて見つかった |
-| T2: 棚卸しのスクリプトを置く | 2.3 の手順を `tools/sans-io/inventory.mjs`（仮）にする。区分 A〜D、根ごとの件数、区分 A・B の coverage の診断を出す | 着手のたびに使い捨てのスクリプトを書き直している。数値を毎回同じ方法で取れるようにする |
+| T1: `sans-io:scriptc` を CI で実行する（第 5 段階で完了） | `.github/workflows/sans-io-scriptc.yml` に Node 24 の job を置いた。`paths` で `packages/*/src/**`・`tools/sans-io/**`・`package-lock.json`・ワークフロー自身に限り、npx のキャッシュ（`~/.npm/_npx`）を `SCRIPTC_VERSION` を key にして保存する。必須の check にはしていない（7 章） | 第 4 段階まで、`sans-io:scriptc` は手動でしか実行していなかった。そのため、develop の `7ec2895bd` で入った `media/codec.ts` の `Partial<…>` の読み取り（SC1090）が、webrtc の `--lib` を落としたまま取り込まれ、次のチケットで初めて見つかった |
+| T2: 棚卸しのスクリプトを置く（第 5 段階で完了） | 2.3 の手順を `tools/sans-io/inventory.mjs`（`npm run sans-io:inventory`）にした。区分 A〜D、根ごとの件数、区分 A・B の coverage の診断を出す | 着手のたびに使い捨てのスクリプトを書き直している。数値を毎回同じ方法で取れるようにする |
 | T3: SC4005 の絞り込みを自動化する | 4.5 の 1（profile の `exports` の 2 分探索）を `sans-io:scriptc` のオプションにする | 位置のない SC4005 の特定に、波 4b では最も時間がかかった |
-| T4: facade の網羅を export 単位にする | 網羅の検査を、「ファイルを import しているか」から「マーカー付きファイルの実行時 export を facade が参照しているか」に広げる。呼べないものは理由付きの許可リストに置く。既存の 215 件の不足分は、パッケージごとに順に足す | SC4005 は、`--lib` で到達するコードでしか出ない。波 4b の 2 件（`RtpHeader` の受け渡し）は、facade に SRTP の呼び出しを足して初めて見つかった |
+| T4: facade の網羅を export 単位にする | 網羅の検査を、「ファイルを import しているか」から「マーカー付きファイルの実行時 export を facade が参照しているか」に広げる。呼べないものは理由付きの許可リストに置く。既存の 218 件の不足分は、パッケージごとに順に足す | SC4005 は、`--lib` で到達するコードでしか出ない。波 4b の 2 件（`RtpHeader` の受け渡し）は、facade に SRTP の呼び出しを足して初めて見つかった |
 
 ### 6.2 マーカーを増やす順番
 
 | 計画 | 対象 | 方法 | 見込み | 公開 API への影響 |
 | --- | --- | --- | --- | --- |
-| 1: 局所修正 | 5.2 の ice `candidate.ts` / `internal/checkMessages.ts`、dtls `engine/v1_3/types.ts` | specifier を Sans-I/O barrel に替え、ログを callback で渡し、`candidate.ts:80` を直す | 3 件と、`candidate.ts` を経由するファイル | なし |
+| 1: 局所修正（第 5 段階で完了） | ice `candidate.ts` / `internal/checkMessages.ts`、dtls `engine/v1_3/types.ts` | `isIPv4` を Sans-I/O barrel から取り、`candidate.ts` の `fromSdp` の `as any` を型付きのフィールドにし、`types.ts` の `log` をマーカーなしの `engine/v1_3/log.ts` に移した | 3 件（ほかに新たに閉じたファイルはなかった） | なし |
 | 2: 構造の変更（旧称の波 5） | 5.1 の 18 件（対象外の 2 件を除く） | 原因ごとにまとめて直す。<br>・`DtlsContext` の 3 件（`record/receive.ts` を含む）<br>・ice の例外 2 件<br>・processor の mixin 4 件<br>・`stats` の 2 件<br>・webrtc の routing・negotiation の 5 件<br>・rtp `transport.ts`<br>・`objectSummary.ts`<br>`sctp/chunk.ts` は別チケットにする | 最大 18 件 | `sctp/chunk.ts` と processor の公開クラスに影響しうる。チケットごとに判断する |
 | 3: `Event` と hub の分離 | 5.2 の `Event` を使う 6 件と、区分 C の hub（webrtc `utils.ts`、`sdp.ts`、`media/codecCompatibility.ts`） | `Event` を使うクラスは、状態と計算をマーカー付きのクラスに分け、`Event` での通知はマーカーなしの薄いクラスに残す。hub は、I/O を持たない関数をマーカー付きのファイルに移し、元のファイルから re-export して import 先を保つ | 6 件と、hub を経由する区分 C の一部。件数は T2 で hub ごとに測ってから決める | 公開クラスの `Event` の field は残す |
 | 4: 暗号（波 4b の残り） | 5.3 の 10 件 | 3.2 の provider。計画 2 の `DtlsContext` の後に行う | 約 10 件 | DTLS の公開クラスの引数は変えない |
 | 5: I/O 本体の状態機械化 | 区分 D の `async` / timer を持つもの（ICE の checklist、DTLS の flight・engine、SCTP の association など） | ice-server の `StunServerProtocol` / `TurnServerProtocol` と同じ形にする。入力（datagram・timer の発火・現在時刻）を受け取り、送信や次の timer を戻り値で返す状態機械を作り、I/O の側をその呼び出しに置き換える | 1 モジュールで数十件。全体の根が `async` なので、いちばん大きい | 大きい。需要が出たときに、モジュールごとに設計して起票する |
 
-計画 1 と T1〜T4 は、すぐ着手できる。計画 2・3 は原因ごとに 1 チケットとし、計画 4・5 は需要を見て判断する。各計画では、着手時に T2 で件数を取り直し、facade 経由の `--lib` で判定し、通らないものは診断の code・位置・到達区分を 5 章に記録する。
+計画 1・T1・T2 は第 5 段階で終えた。T3・T4 は、すぐ着手できる。計画 2・3 は原因ごとに 1 チケットとし、計画 4・5 は需要を見て判断する。各計画では、着手時に T2 で件数を取り直し、facade 経由の `--lib` で判定し、通らないものは診断の code・位置・到達区分を 5 章に記録する。
 
 ### 6.3 次のチケットで行うこと
 
-次のチケットは、T1・T2 と計画 1 をまとめて行う。どれも公開 API を変えず、後に続く計画の件数を測る道具になる。T3・T4 は、その次のチケットにする。
+次のチケットは、T3・T4 をまとめて行う。どちらも公開 API を変えず、計画 2 以降で `--lib` の問題を早く見つけて絞り込むための道具になる。
 
 #### 作業
 
-1. **T1: CI の job**
-   - `.github/workflows/nodejs.yml` に、Node 24.x で `npm run sans-io:scriptc` を実行する job を足す。
-   - 対象は、`pull_request` と `push` のうち、`packages/*/src/**`・`tools/sans-io/**`・`package-lock.json` が変わったものに限る。
-   - npx のキャッシュ（`~/.npm/_npx`）を、`SCRIPTC_VERSION` を key にして保存する。初回は約 550 MB をダウンロードし、手元ではキャッシュがあれば全体で約 1 分かかった。
-   - 新しい action（`actions/cache` など）を使う場合は、`gh actions-lock` で `.github/workflows/actions.lock` を更新する。
-   - 最初は必須にしない（7 章）。
-   - ルート `AGENTS.md` の Commands と Validation の「CI doesn't run scriptc」を、job に合わせて直す。
-2. **T2: 棚卸しのスクリプト**
-   - `tools/sans-io/inventory.mjs` を足し、2.3 の手順を実装する。手順は次の 3 つ。
-     - `packages/*/src` を一時ディレクトリに複製する。
-     - 全ファイルにマーカーを付けて `checkSansIo({ rootDir })` を実行する。
-     - `runtimeClosure` で区分を判定する。
-   - 出力は次の 3 つ。
-     - 区分 A〜D の件数とファイル
-     - 根ごとの経由件数
-     - `--coverage` を付けたときの、区分 A・B の static-only coverage の診断
-   - `check.mjs` の export だけを使い、`check.mjs` 自体は変えない。
-   - 区分の判定は、`tools/sans-io/testUtil.mjs` の一時ディレクトリで小さな fixture を作ってテストする（区分ごとに 1 例以上）。
-   - `package.json` に `sans-io:inventory` を足す。
-3. **計画 1: 局所修正**
-   - ice `candidate.ts`:
-     - `isIPv4` の import を `./imports/common` から `./imports/commonSansIo` に替える。
-     - `fromSdp` の `(kwargs as any)["related_address"] = …`（80 行目付近）の SC1090 を直す。`kwargs` を、optional のフィールドを持つ型で宣言して代入する。
-     - その後、`internal/checkMessages.ts` と一緒にマーカーを付け、ice の facade から `Candidate.fromSdp` / `toSdp`、`candidatePriority`、`checkMessages.ts` の `buildCheckRequest`・`encodeTxUsername` / `decodeTxUsername` などを呼ぶ。
-   - dtls `engine/v1_3/types.ts`:
-     - 末尾の `export const log = debug(…)` を、マーカーなしの新しいファイル（`engine/v1_3/log.ts` など）に移す。
-     - import 元（`flight/dispatch.ts`、`flight/client/flight5.ts`、`flight/server/flight5.ts` など）を書き換える。
-     - `types.ts` は `debug` を import しなくなるので、マーカーを付けて dtls の facade から呼ぶ。
-     - ログの namespace と出力は変えない。
-   - T2 で取り直して、`candidate.ts` を経由するファイル（`provisional.ts` など）のうち新たに閉じたものがあれば、同じチケットで判定する。
+1. **T3: SC4005 の絞り込みの自動化**
+   - 4.5 の 1（facade の profile の `exports` の 2 分探索）を、`sans-io:scriptc` のオプション（例: `--bisect <pkg>`）にする。
+   - `scriptc.mjs` の `runScriptc` / `mapLimit` を使う。`--lib` のビルドは 1 回 5〜50 秒なので、export の数に対して対数回で終わるようにする。
+   - 出力は、落ちる export の最小の組と、そのときの診断。
+2. **T4: facade の網羅を export 単位にする**
+   - `checkFacade` の網羅の判定を、「ファイルを import しているか」から「マーカー付きファイルの実行時 export を、facade が参照しているか」に広げる。
+   - 呼べないもの（型だけで使う定数、host が渡す interface の既定値など）は、理由付きの許可リスト（`tools/sans-io/scriptc/<pkg>.allow.json` など）に置く。
+   - 既存の 218 件の不足分は、パッケージごとに順に facade に足す。足した呼び出しで `--lib` が落ちたら、4 章に記録し、T3 で絞り込む。
 
 #### 完了条件
 
-- `sans-io:scriptc` の CI job が、PR で動く。
-- `npm run sans-io:inventory` の出力が、2.2 の区分の件数と一致する。食い違う場合は、2.2 と 5 章を新しい値に直す。
-- `candidate.ts`・`internal/checkMessages.ts`・`engine/v1_3/types.ts` がマーカー付きになる。マーカー付きファイルは 215 件から減らない。
-- 2.2・5.2・6.2 が、取り直した件数に合っている。
+- T3 のオプションで、落ちる export の最小の組を出せる（一時的に `--lib` で落ちる変更を入れて確かめる）。
+- `sans-io:scriptc` が export 単位の網羅を検査し、許可リストにないものの漏れで落ちる。
+- `npm run sans-io:scriptc` が通り、マーカー付きファイルは 218 件から減らない。
 
 #### 検証
 
 - `npm run sans-io:check`、`npm run test:sans-io`、Node 24 での `npm run sans-io:scriptc`。
-- ice と dtls の `npm test`。SDP の candidate の parse / serialize の既存テストが、変更なしで通ること。
-- `npm run type`、`npm run test:small`。
-- CI の job は、PR 上で 1 回成功させる。マーカー付きファイルに `--lib` で落ちる変更を一時的に入れて落ちることも確かめ、その変更はマージ前に消す。
+- CI の `sans-io-scriptc.yml` が PR 上で通ること。
 
 ## 7. 見直し条件
 
-- **棚卸しの取り直し**: 計画に着手するとき、または develop に大きな機能が入ったときに、2.3 の方法（T2 の後はそのスクリプト）で取り直し、2.2 と 5 章を更新する。
+- **棚卸しの取り直し**: 計画に着手するとき、または develop に大きな機能が入ったときに、`npm run sans-io:inventory`（2.3）で取り直し、2.2 と 5 章を更新する。
 - **scriptc の版を上げるとき**:
   - `SCRIPTC_VERSION` を変えて `sans-io:scriptc` を実行する。診断コードと対応範囲が変わるので、落ちたファイルは個別に原因を確かめる。
   - 4 章の回避策を元の書き方に戻して試し、通るものは戻す。とくに次の 2 つを試す。
@@ -350,4 +326,5 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
   - 位置のない SC4005 の組み合わせ依存と SC9001 は、scriptc の不具合の可能性がある。最小の再現を作り、scriptc への報告を検討する（外部への公開は事前に確認する）。
 - **HMAC / hash**: 新しい版の `--lib` で落ちるようになったら、落ちたファイルのマーカーを外すのではなく、3.2 の provider で直すか、3.1 の規則を戻すかを決め直す。
 - **暗号の方式**: `--lib` が `createCipheriv` / `createDecipheriv` を扱えるようになったら、host が provider を渡す方式をやめて、scriptc の中で暗号を使う方式を再検討する。cipher・署名・鍵の実行時 import を禁止する規則を続けるかも、あわせて決める。
-- **scriptc を CI の必須にするか**: T1 の job を、まず必須でない状態で回す。安定したら必須にする。
+- **scriptc を CI の必須にするか**: T1 の job（`sans-io-scriptc.yml`）は、必須でない状態で回している。初回の実行時間とキャッシュの再利用を確かめ、安定したら必須にする。必須にするときは、ワークフローの `paths` を外すか、常に起動して中で判定する形に変える（`paths` で起動しなかったワークフローの required check は pending のまま残るため）。
+- **CI のキャッシュ**: npx のキャッシュの key は `SCRIPTC_VERSION` だけである。`SCRIPTC_VERSION` の書き方（`export const SCRIPTC_VERSION = "…";` の 1 行）を変えるときは、ワークフローの `sed` も直す。

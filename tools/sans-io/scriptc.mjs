@@ -1,4 +1,5 @@
-// scriptc build check for `// werift:sans-io` modules (manual, Node.js 24+).
+// scriptc build check for `// werift:sans-io` modules (Node.js 24+; CI runs it in
+// .github/workflows/sans-io-scriptc.yml, which keys the npx cache by SCRIPTC_VERSION).
 //
 //   npm run sans-io:scriptc
 //
@@ -32,10 +33,14 @@ import {
   runtimeClosure,
 } from "./check.mjs";
 
-/** scriptc version used for verification. Bump deliberately; diagnostics change between releases. */
+/**
+ * scriptc version used for verification. Bump deliberately; diagnostics change between releases.
+ * Keep this one-line form: sans-io-scriptc.yml reads it with sed for the npx cache key.
+ */
 export const SCRIPTC_VERSION = "0.6.0";
 
-const MIN_NODE_MAJOR = 24;
+/** Node.js major version scriptc@SCRIPTC_VERSION needs. */
+export const MIN_NODE_MAJOR = 24;
 const facadeDir = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   "scriptc",
@@ -48,7 +53,8 @@ const packageOf = (file) => rel(file).split("/")[1];
 /** C identifier fragment for a package name (`ice-server` -> `ice_server`). */
 const abiName = (pkg) => pkg.replace(/[^A-Za-z0-9]/g, "_");
 
-function runScriptc(args) {
+/** Runs `npx --yes scriptc@SCRIPTC_VERSION <args>` in the repository root. */
+export function runScriptc(args) {
   return new Promise((resolve) => {
     const child = spawn(
       "npx",
@@ -98,7 +104,8 @@ function facadePackagesOnDisk() {
   return [...pkgs].sort();
 }
 
-async function mapLimit(items, limit, fn) {
+/** Maps `items` through async `fn` with at most `limit` calls in flight. */
+export async function mapLimit(items, limit, fn) {
   const results = new Array(items.length);
   let next = 0;
   const worker = async () => {
@@ -119,8 +126,11 @@ const stripNpmNoise = (text) =>
     .filter((l) => !l.startsWith("npm warn") && l.trim() !== "")
     .join("\n");
 
-/** Runs static-only coverage on one file; returns a list of problem strings. */
-async function coverage(file) {
+/**
+ * Runs static-only coverage on one file; returns a list of problem strings
+ * (`<code> [<scope>] <file>:<line>: <message>` per error diagnostic).
+ */
+export async function coverage(file) {
   const result = await runScriptc([
     "coverage",
     "--tier",

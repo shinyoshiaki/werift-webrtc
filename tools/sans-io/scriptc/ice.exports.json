@@ -174,5 +174,48 @@
       "bytes"
     ],
     "returns": "bytes"
+  },
+  {
+    "export": "candidateSdpRoundTrip",
+    "symbol": "werift_ice_candidate_sdp_round_trip",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "candidatePriorityOf",
+    "symbol": "werift_ice_candidate_priority_of",
+    "params": [
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "checkRequestBytes",
+    "symbol": "werift_ice_check_request_bytes",
+    "params": [
+      "string",
+      "string",
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "checkNominationOf",
+    "symbol": "werift_ice_check_nomination_of",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "checkResponseUsesSha256",
+    "symbol": "werift_ice_check_response_uses_sha256",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
   }
 ]

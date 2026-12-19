@@ -1,8 +1,26 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { createHash, randomUUID } from "crypto";
 
-import { isIPv4 } from "./imports/common";
+import { isIPv4 } from "./imports/commonSansIo";
 
 export type TcpCandidateType = "active" | "passive" | "so";
+
+/** Fields of an SDP candidate line, as parsed by `Candidate.fromSdp`. */
+type CandidateSdpFields = {
+  foundation: string;
+  component: number;
+  transport: string;
+  priority: number;
+  host: string;
+  port: number;
+  type: string;
+  relatedAddress?: string;
+  relatedPort?: number;
+  tcptype?: string;
+  generation?: number;
+  ufrag?: string;
+};
 
 export class Candidate {
   public foundation: string;
@@ -65,7 +83,7 @@ export class Candidate {
     }
 
     // 固定ワード
-    const kwargs = {
+    const kwargs: CandidateSdpFields = {
       foundation: bits[0],
       component: Number(bits[1]),
       transport: bits[2],
@@ -77,33 +95,30 @@ export class Candidate {
 
     for (let i = 8, il = bits.length - 1; i < il; i += 2) {
       if (bits[i] === "raddr") {
-        (kwargs as any)["related_address"] = bits[i + 1];
+        kwargs.relatedAddress = bits[i + 1];
       } else if (bits[i] === "rport") {
-        (kwargs as any)["related_port"] = Number(bits[i + 1]);
+        kwargs.relatedPort = Number(bits[i + 1]);
       } else if (bits[i] === "tcptype") {
-        (kwargs as any)["tcptype"] = bits[i + 1];
+        kwargs.tcptype = bits[i + 1];
       } else if (bits[i] === "generation") {
-        (kwargs as any)["generation"] = Number(bits[i + 1]);
+        kwargs.generation = Number(bits[i + 1]);
       } else if (bits[i] === "ufrag") {
-        (kwargs as any)["ufrag"] = bits[i + 1];
+        kwargs.ufrag = bits[i + 1];
       }
     }
-    const { foundation, component, transport, priority, host, port, type } =
-      kwargs;
-
     return new Candidate(
-      foundation,
-      component,
-      transport,
-      priority,
-      host,
-      port,
-      type,
-      (kwargs as any)["related_address"],
-      (kwargs as any)["related_port"],
-      (kwargs as any)["tcptype"],
-      (kwargs as any)["generation"],
-      (kwargs as any)["ufrag"],
+      kwargs.foundation,
+      kwargs.component,
+      kwargs.transport,
+      kwargs.priority,
+      kwargs.host,
+      kwargs.port,
+      kwargs.type,
+      kwargs.relatedAddress,
+      kwargs.relatedPort,
+      kwargs.tcptype,
+      kwargs.generation,
+      kwargs.ufrag,
     );
   }
 

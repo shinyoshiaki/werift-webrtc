@@ -1,7 +1,18 @@
 // scriptc --lib facade for the Sans-I/O modules of packages/ice.
 // Wraps Buffer based APIs in number and bytes functions for the C ABI.
 
+import {
+  Candidate,
+  candidatePriority,
+} from "../../../packages/ice/src/candidate.ts";
 import { crc32 } from "../../../packages/ice/src/imports/commonSansIo.ts";
+import {
+  buildCheckRequest,
+  decodeTxUsername,
+  encodeTxUsername,
+  receivedNomination,
+  responseIntegrityMode,
+} from "../../../packages/ice/src/internal/checkMessages.ts";
 import { hostLocalPreferences } from "../../../packages/ice/src/internal/hostPreference.ts";
 import {
   normalizeIp,
@@ -262,4 +273,51 @@ export function channelDataRoundTrip(
     encodeChannelData(channelNumber, Buffer.from(payload)),
   );
   return decoded ? decoded.data : Buffer.alloc(0);
+}
+
+/** SDP candidate attribute round trip (`Candidate.fromSdp` then `toSdp`). */
+export function candidateSdpRoundTrip(sdp: string): string {
+  return Candidate.fromSdp(sdp).toSdp();
+}
+
+/** RFC 8445 §5.1.2.1 priority of a UDP candidate of `type` (default local preference). */
+export function candidatePriorityOf(type: string): number {
+  return candidatePriority(type);
+}
+
+/**
+ * Bytes of a connectivity check Binding request (USERNAME through
+ * `encodeTxUsername` / `decodeTxUsername`); `controlling` / `nominate` are
+ * non-zero for true.
+ */
+export function checkRequestBytes(
+  remoteUsername: string,
+  localUsername: string,
+  controlling: number,
+  nominate: number,
+): Uint8Array {
+  const decoded = decodeTxUsername(
+    encodeTxUsername({ remoteUsername, localUsername }),
+  );
+  return buildCheckRequest({
+    nominate: nominate !== 0,
+    remoteUsername: decoded.remoteUsername,
+    localUsername: decoded.localUsername,
+    iceControlling: controlling !== 0,
+    tieBreaker: 1n,
+  }).bytes;
+}
+
+/** Nomination a parsed connectivity check carries (-1 when not STUN). */
+export function checkNominationOf(data: Uint8Array): number {
+  const message = parseMessage(Buffer.from(data));
+  if (!message) return -1;
+  return receivedNomination(message);
+}
+
+/** 1 when a response to the parsed request uses MESSAGE-INTEGRITY-SHA256, 0 otherwise, -1 when not STUN. */
+export function checkResponseUsesSha256(data: Uint8Array): number {
+  const message = parseMessage(Buffer.from(data));
+  if (!message) return -1;
+  return responseIntegrityMode(message) === "sha256" ? 1 : 0;
 }

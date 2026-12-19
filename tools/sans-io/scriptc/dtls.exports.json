@@ -410,5 +410,27 @@
       "bytes"
     ],
     "returns": "bytes"
+  },
+  {
+    "export": "dtls13MaxEarlyAppDataRecords",
+    "symbol": "werift_dtls_dtls13_max_early_app_data_records",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtls13MaxEarlyAppDataBytes",
+    "symbol": "werift_dtls_dtls13_max_early_app_data_bytes",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtls13HrrRandom",
+    "symbol": "werift_dtls_dtls13_hrr_random",
+    "params": [],
+    "returns": "bytes"
   }
 ]

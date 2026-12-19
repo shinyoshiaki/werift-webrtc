@@ -17,6 +17,11 @@ import {
 import { Dtls13KeySchedule } from "../../../packages/dtls/src/cipher/tls13/keySchedule.ts";
 import { HandshakeTranscript } from "../../../packages/dtls/src/engine/v1_3/transcript.ts";
 import {
+  HRR_RANDOM,
+  resolveMaxEarlyAppDataBytes,
+  resolveMaxEarlyAppDataRecords,
+} from "../../../packages/dtls/src/engine/v1_3/types.ts";
+import {
   CookieExtension,
   cookieBinding,
   mintAddressCookie,
@@ -551,4 +556,19 @@ export function dtlsPHashSha256(
   seed: Uint8Array,
 ): Uint8Array {
   return pHash(length, "sha256", Buffer.from(secret), Buffer.from(seed));
+}
+
+/** DTLS 1.3 early-app-data record cap (`value` 0 = option unset, the default). */
+export function dtls13MaxEarlyAppDataRecords(value: number): number {
+  return resolveMaxEarlyAppDataRecords(value === 0 ? undefined : value);
+}
+
+/** DTLS 1.3 early-app-data byte cap (`value` 0 = option unset, the default). */
+export function dtls13MaxEarlyAppDataBytes(value: number): number {
+  return resolveMaxEarlyAppDataBytes(value === 0 ? undefined : value);
+}
+
+/** ServerHello.random that marks a HelloRetryRequest (RFC 8446 §4.1.3). */
+export function dtls13HrrRandom(): Uint8Array {
+  return Buffer.from(HRR_RANDOM);
 }

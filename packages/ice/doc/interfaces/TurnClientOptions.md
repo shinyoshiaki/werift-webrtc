@@ -59,7 +59,7 @@ rejects with `TransactionCancelled`, without waiting for
 
 ### transport?
 
-> `optional` **transport?**: `"tcp"` \| `"tls"` \| `"udp"`
+> `optional` **transport?**: `"udp"` \| `"tcp"` \| `"tls"`
 
 ***
 

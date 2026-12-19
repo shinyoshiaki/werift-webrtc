@@ -1,0 +1,62 @@
+name: Sans-I/O scriptc
+
+# `npm run sans-io:scriptc`: every `// werift:sans-io` file passes scriptc's
+# static-only coverage and each package facade builds with `scriptc build --lib`
+# (AGENTS.md "Sans-I/O modules"). Separate from nodejs.yml so `paths` can limit
+# it without narrowing the other jobs. Not a required check yet
+# (docs/design/sans-io-followup-plan.md 7): a required check whose workflow
+# `paths` skipped stays pending, so drop `paths` before making it required.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+      - develop
+      - "feature/*"
+      - "maintain/*"
+      - "shinyoshiaki/*"
+    paths:
+      - "packages/*/src/**"
+      - "tools/sans-io/**"
+      - "package-lock.json"
+      - ".github/workflows/sans-io-scriptc.yml"
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "packages/*/src/**"
+      - "tools/sans-io/**"
+      - "package-lock.json"
+      - ".github/workflows/sans-io-scriptc.yml"
+
+jobs:
+  scriptc:
+    runs-on: ubuntu-latest
+    # The first run without the npx cache downloads about 550 MB.
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Use Node.js 24.x
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24.x
+      - name: install
+        run: npm ci --prefer-offline --no-audit --no-fund --no-update-notifier
+      - name: scriptc version
+        id: scriptc
+        run: |
+          version="$(sed -n 's/^export const SCRIPTC_VERSION = "\(.*\)";$/\1/p' tools/sans-io/scriptc.mjs)"
+          if [ -z "$version" ]; then
+            echo "SCRIPTC_VERSION not found in tools/sans-io/scriptc.mjs" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Keyed by SCRIPTC_VERSION only, so edits to scriptc.mjs reuse the download.
+      - name: restore npx cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.npm/_npx
+          key: npx-scriptc-${{ runner.os }}-${{ steps.scriptc.outputs.version }}
+      - name: sans-io:scriptc
+        run: npm run sans-io:scriptc
