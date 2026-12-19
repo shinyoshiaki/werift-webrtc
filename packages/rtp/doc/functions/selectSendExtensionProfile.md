@@ -15,11 +15,14 @@ fit the one-byte form (ID above 14, or 0 / more than 16 octets, as a
 forwarded packet's extension may), else one-byte, which every receiver
 supports. The second case mixes the forms in a one-byte stream: one-byte
 cannot carry such an element at all, and RFC 8285 §6 allows the mix only
-when the peer offered `a=extmap-allow-mixed`. A profile that is neither
-form (RFC 3550 generic extension of a forwarded packet) is kept. A
-two-byte profile's appbits (0x1001-0x100F) are kept: an input in that form
-stays two-byte with the same profile, also when every element fits the
-one-byte form.
+when the peer offered `a=extmap-allow-mixed`. `RTCRtpSender` calls this
+only with elements that fit the stream's form when mixing was not
+negotiated (it keeps one form for the whole stream in that case). A profile
+that is neither form (RFC 3550 generic extension of a forwarded packet) is
+kept by this function; `RTCRtpSender` converts such a packet to the
+stream's RFC 8285 form before calling it. A two-byte profile's appbits
+(0x1001-0x100F) are kept: an input in that form stays two-byte with the
+same profile, also when every element fits the one-byte form.
 
 ## Parameters
 
@@ -41,4 +44,4 @@ one-byte form.
 
 ## See
 
-tests/rtp/sendPath.test.ts "selectSendExtensionProfile: ID 15 以上か 16 octet を超える SDES を交渉したストリームは全パケットを two-byte にし、それ以外は one-byte のまま"
+tests/rtp/sendPath.test.ts "selectSendExtensionProfile: ストリームが two-byte なら全パケットを two-byte にし、one-byte に収まらない要素は two-byte を選べる (extmap-allow-mixed で混在可)"

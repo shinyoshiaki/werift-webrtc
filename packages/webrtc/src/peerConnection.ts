@@ -999,7 +999,9 @@ export class RTCPeerConnection extends EventTarget {
     for (const transceiver of this.transceiverManager.getTransceivers()) {
       this.transceiverManager.assignConfiguredHeaderExtensions(
         transceiver,
-        this.sdpManager.sessionHeaderExtensions(),
+        this.sdpManager.sessionHeaderExtensions(
+          this.transceiverManager.getTransceivers(),
+        ),
       );
     }
 
@@ -1891,9 +1893,7 @@ export class RTCPeerConnection extends EventTarget {
       this.assertOpenAfterYield();
       for (const transceiver of this.transceiverManager.getTransceivers()) {
         if (transceiver.mid && transceiver.codecs.length > 0) {
-          transceiver.sender.prepareSend(
-            this.transceiverManager.getLocalRtpParams(transceiver),
-          );
+          this.transceiverManager.prepareTransceiverSend(transceiver);
         }
       }
       this.commitAnsweredCodecs();
@@ -1908,9 +1908,7 @@ export class RTCPeerConnection extends EventTarget {
       // codecs it answered; the baseline restores them on rollback.
       for (const transceiver of this.transceiverManager.getTransceivers()) {
         if (transceiver.mid && transceiver.codecs.length > 0) {
-          transceiver.sender.prepareSend(
-            this.transceiverManager.getLocalRtpParams(transceiver),
-          );
+          this.transceiverManager.prepareTransceiverSend(transceiver);
         }
       }
     }
@@ -2719,7 +2717,9 @@ export class RTCPeerConnection extends EventTarget {
         // offer takes the configured extensions.
         this.transceiverManager.assignConfiguredHeaderExtensions(
           transceiver,
-          this.sdpManager.sessionHeaderExtensions(),
+          this.sdpManager.sessionHeaderExtensions(
+            this.transceiverManager.getTransceivers(),
+          ),
         );
       }
     }

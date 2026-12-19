@@ -30,9 +30,11 @@ import {
   buildSendHeaderExtensions,
   createRtxPaddingPacket,
   debug,
+  type Extension,
   ExtensionProfiles,
   FullIntraRequest,
   GenericNack,
+  HeaderExtensionLimits,
   isPaddingOnlyRtpPacket,
   isTwoByteExtensionProfile,
   PictureLossIndication,
@@ -248,6 +250,17 @@ export class RTCRtpSender {
   private _redDistance = 2;
   redEncoder = new RedEncoder(this._redDistance);
   private headerExtensions: RTCRtpHeaderExtensionParameters[] = [];
+  /**
+   * Whether the negotiated session allows both RFC 8285 forms in one stream
+   * (`a=extmap-allow-mixed`, RFC 8285 §6). Without it the stream keeps one
+   * form for every packet, and forwarded elements that do not fit that form
+   * are omitted instead of switching the whole stream.
+   */
+  private headerExtensionAllowMixed = true;
+  /** @internal Set by the negotiation from the transceiver. */
+  setHeaderExtensionAllowMixed(allowMixed: boolean) {
+    this.headerExtensionAllowMixed = allowMixed;
+  }
   /**
    * `sendStreamNeedsTwoByteForm` of the last inputs: it only changes with the
    * negotiated extensions or the MID / RID values, not per packet. The
@@ -475,6 +488,7 @@ export class RTCRtpSender {
       cname: this.cname,
       mid: this.mid,
       headerExtensions: [...this.headerExtensions],
+      headerExtensionAllowMixed: this.headerExtensionAllowMixed,
       rtpStreamId: this.rtpStreamId,
       repairedRtpStreamId: this.repairedRtpStreamId,
       codec: this.codec,
@@ -501,6 +515,7 @@ export class RTCRtpSender {
     this.cname = snapshot.cname;
     this.mid = snapshot.mid;
     this.headerExtensions = [...snapshot.headerExtensions];
+    this.headerExtensionAllowMixed = snapshot.headerExtensionAllowMixed;
     this.rtpStreamId = snapshot.rtpStreamId;
     this.repairedRtpStreamId = snapshot.repairedRtpStreamId;
     this.codec = snapshot.codec;
@@ -1136,9 +1151,6 @@ export class RTCRtpSender {
     rtp = Buffer.isBuffer(rtp) ? RtpPacket.deSerialize(rtp) : rtp;
 
     const { header, payload } = rtp;
-    const hasRfc8285Profile =
-      header.extensionProfile === ExtensionProfiles.OneByte ||
-      isTwoByteExtensionProfile(header.extensionProfile);
 
     // Capture BWE generation at send start. After await sendRtp, only deliver
     // SentInfo when the generation is unchanged — mid-send setBandwidthEstimator
@@ -1200,22 +1212,48 @@ export class RTCRtpSender {
       rtpStreamId: this.rtpStreamId,
       repairedRtpStreamId: this.repairedRtpStreamId,
     };
-    // A packet in a profile that is neither RFC 8285 form (an RFC 3550
-    // generic extension) is sent as it is: adding our elements would be lost
-    // or fail in that form's serialize branch.
-    if (hasRfc8285Profile) {
-      header.extensions = buildSendHeaderExtensions(
-        header.extensions,
-        this.headerExtensions,
-        streamIds,
-      );
-      // RFC 8285: IDs above 14 (or long SDES values) need the two-byte form.
-      // Test: tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
-      header.extensionProfile = selectSendExtensionProfile(
-        header.extensionProfile,
-        header.extensions,
-        this.streamUsesTwoByteForm(streamIds),
-      );
+    const streamUsesTwoByte = this.streamUsesTwoByteForm(streamIds);
+    const inputProfileIsRfc8285 =
+      header.extensionProfile === ExtensionProfiles.OneByte ||
+      isTwoByteExtensionProfile(header.extensionProfile);
+    // A generic RFC 3550 profile block is opaque, so it cannot be carried
+    // next to RFC 8285 elements: rebuild the packet in the stream's RFC 8285
+    // form so MID / TWCC / abs-send-time and other negotiated extensions are
+    // stamped. For RFC 8285 inputs, drop forwarded elements that cannot fit
+    // the chosen stream form, and without extmap-allow-mixed keep every
+    // packet of the stream in the same form.
+    let forwarded = inputProfileIsRfc8285 ? header.extensions : [];
+    if (!inputProfileIsRfc8285) {
+      header.extensionProfile = ExtensionProfiles.OneByte;
+    }
+    const fitsTwoByte = ({ id, payload }: Extension) =>
+      id >= 1 &&
+      id <= HeaderExtensionLimits.twoByteMaxId &&
+      payload.length <= HeaderExtensionLimits.twoByteMaxLength;
+    const fitsOneByte = ({ id, payload }: Extension) =>
+      id >= 1 &&
+      id <= HeaderExtensionLimits.oneByteMaxId &&
+      payload.length >= 1 &&
+      payload.length <= HeaderExtensionLimits.oneByteMaxLength;
+    forwarded = forwarded.filter((extension) =>
+      !this.headerExtensionAllowMixed && !streamUsesTwoByte
+        ? fitsOneByte(extension)
+        : fitsTwoByte(extension),
+    );
+    header.extensions = buildSendHeaderExtensions(
+      forwarded,
+      this.headerExtensions,
+      streamIds,
+    );
+    // RFC 8285: IDs above 14 (or long SDES values) need the two-byte form.
+    // Test: tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
+    header.extensionProfile = selectSendExtensionProfile(
+      header.extensionProfile,
+      header.extensions,
+      streamUsesTwoByte,
+    );
+    if (!this.headerExtensionAllowMixed && !streamUsesTwoByte) {
+      header.extensionProfile = ExtensionProfiles.OneByte;
     }
 
     const useRed =
@@ -1309,14 +1347,16 @@ export class RTCRtpSender {
       rtpPayload = appendRfc3550Padding(rtpPayload, header.paddingSize);
     }
 
-    const packetWideSeq = hasRfc8285Profile
-      ? stampHopByHopExtensions(header, this.headerExtensions, {
-          twccOn,
-          allocateTransportWideSequence: () =>
-            this.dtlsTransport.allocateTransportWideSequence(),
-          ntpTimestamp: ntpTime(),
-        })
-      : undefined;
+    const packetWideSeq = stampHopByHopExtensions(
+      header,
+      this.headerExtensions,
+      {
+        twccOn,
+        allocateTransportWideSequence: () =>
+          this.dtlsTransport.allocateTransportWideSequence(),
+        ntpTimestamp: ntpTime(),
+      },
+    );
 
     if (opts.isProbePadding) {
       // RTX padding: not part of the media SSRC's SR packet / octet counts.

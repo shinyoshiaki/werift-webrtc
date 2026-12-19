@@ -100,10 +100,16 @@ export interface PeerConfig {
    * - IDs 1-14 are sent in the one-byte header form, which every receiver
    *   supports. When a sender negotiates an ID of 15-255, all its packets use
    *   the two-byte form (RFC 8285 §4.3), so the elements werift writes do
-   *   not mix the forms in one stream and this does not need the peer's
-   *   `a=extmap-allow-mixed`. (A forwarded packet whose own element does not
-   *   fit the one-byte form is still sent in the two-byte form alone.) Prefer
-   *   1-14 for peers that may not read the two-byte form.
+   *   not mix the forms in one stream. Without negotiated
+   *   `a=extmap-allow-mixed`, the stream keeps one form: one-byte unless an
+   *   ID above 14 or a long SDES value needs two-byte, and forwarded elements
+   *   that do not fit that form are omitted. With `a=extmap-allow-mixed`, a
+   *   forwarded packet whose element does not fit one-byte alone uses the
+   *   two-byte form. A forwarded packet in an RFC 3550 generic profile is
+   *   rebuilt in the stream's RFC 8285 form so negotiated MID / TWCC /
+   *   abs-send-time elements are stamped; the opaque generic extension block
+   *   is not carried in that form. Prefer 1-14 for peers that may not read
+   *   the two-byte form.
    * - An extension without `id` gets one: the explicit `id` of the same URI
    *   if there is one, else the ID this connection already gave that URI
    *   (same kind first), else the smallest ID no other URI uses or reserves

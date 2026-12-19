@@ -1029,6 +1029,14 @@ export class TransceiverManager {
     return rtp;
   }
 
+  /** Give the sender the negotiated form policy and parameters. @internal */
+  prepareTransceiverSend(transceiver: RTCRtpTransceiver) {
+    transceiver.sender.setHeaderExtensionAllowMixed(
+      transceiver.headerExtensionAllowMixed,
+    );
+    transceiver.sender.prepareSend(this.getLocalRtpParams(transceiver));
+  }
+
   getRemoteRtpParams(
     media: MediaDescription,
     transceiver: RTCRtpTransceiver,
@@ -1229,7 +1237,7 @@ export class TransceiverManager {
     transceiver: RTCRtpTransceiver,
     remoteMedia: MediaDescription,
   ) {
-    transceiver.sender.prepareSend(this.getLocalRtpParams(transceiver));
+    this.prepareTransceiverSend(transceiver);
     if (["recvonly", "sendrecv"].includes(transceiver.direction)) {
       const remoteParams = this.getRemoteRtpParams(remoteMedia, transceiver);
       for (const param of remoteMedia.simulcastParameters) {
@@ -1325,6 +1333,7 @@ export class TransceiverManager {
     type: "offer" | "answer" | "pranswer",
     mLineIndex: number,
     codecs: RTCRtpCodecParameters[],
+    extMapAllowMixed: boolean,
   ): boolean {
     if (!transceiver.mid) {
       transceiver.mid = remoteMedia.rtp.muxId ?? null;
@@ -1379,10 +1388,12 @@ export class TransceiverManager {
     } else {
       transceiver.offerDirection = direction;
     }
+    transceiver.headerExtensionAllowMixed = extMapAllowMixed;
     const localParams = this.getLocalRtpParams(transceiver);
     // During a re-offer the committed sender keeps its codec until the final
     // answer. The proposed codec remains on the transceiver for createAnswer.
     if (type !== "offer" || !transceiver.currentDirection) {
+      transceiver.sender.setHeaderExtensionAllowMixed(extMapAllowMixed);
       transceiver.sender.prepareSend(localParams);
     } else {
       transceiver.sender.proposeSend(localParams.codecs);

@@ -405,6 +405,12 @@ export class RemoteMediaApplication {
     codecPlan: Map<number, RTCRtpCodecParameters[]>,
   ) {
     const accepted = new Set<RemoteMediaEntry>();
+    // Local answers mirror the offer's a=extmap-allow-mixed; answers from the
+    // peer count only when the local offer had it too.
+    const extMapAllowMixed =
+      remoteSdp.extMapAllowMixed &&
+      (remoteSdp.type === "offer" ||
+        (this.sdp.pendingLocalDescription?.extMapAllowMixed ?? false));
     for (const entry of entries) {
       const { remoteMedia, index: i, transceiver } = entry;
       if (transceiver) {
@@ -416,6 +422,7 @@ export class RemoteMediaApplication {
               remoteSdp.type,
               i,
               codecPlan.get(i) ?? [],
+              extMapAllowMixed,
             )
           ) {
             accepted.add(entry);

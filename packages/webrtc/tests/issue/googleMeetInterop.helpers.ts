@@ -160,6 +160,7 @@ export async function answerMeetShapedOffer(
 export async function connectAudioVideo(
   pc1Config: RTCPeerConnectionConfig,
   pc2Config: RTCPeerConnectionConfig,
+  transformOffer?: (sdp: string) => string,
 ) {
   const pc1 = new RTCPeerConnection(pc1Config);
   const pc2 = new RTCPeerConnection(pc2Config);
@@ -177,7 +178,7 @@ export async function connectAudioVideo(
       received.push({ kind: track.kind, header: rtp.header, extensions, info }),
     );
 
-  await negotiateMedia(pc1, pc2);
+  await negotiateMedia(pc1, pc2, transformOffer);
   await Promise.all(Object.values(transceivers).map(senderReady));
   /** RTP headers as they reach pc2's transport (extension profile as sent). */
   const wire: RtpHeader[] = [];
@@ -211,9 +212,14 @@ export async function connectAudioVideo(
 export async function negotiateMedia(
   offerer: RTCPeerConnection,
   answerer: RTCPeerConnection,
+  transformOffer: (sdp: string) => string = (sdp) => sdp,
 ) {
   await offerer.setLocalDescription(await offerer.createOffer());
-  await answerer.setRemoteDescription(offerer.localDescription!);
+  const offered = offerer.localDescription!;
+  await answerer.setRemoteDescription({
+    type: "offer",
+    sdp: transformOffer(offered.sdp),
+  });
   await answerer.setLocalDescription(await answerer.createAnswer());
   await offerer.setRemoteDescription(answerer.localDescription!);
 }

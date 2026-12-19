@@ -1,4 +1,14 @@
-import { RTCPeerConnection } from "../../src";
+import {
+  type Extension,
+  type ExtensionProfile,
+  MediaDescription,
+  RTCPeerConnection,
+  RtpHeader,
+  RtpPacket,
+  SessionDescription,
+} from "../../src";
+import { fitHeaderExtensionsToSession } from "../../src/negotiation/headerExtensionIds";
+import { SDPManager } from "../../src/sdpManager";
 import { waitUntil } from "../utils";
 import {
   MEET_AUDIO_SSRC,
@@ -845,4 +855,186 @@ describe("react-x11-components PR #1472: a description the page modified", () =>
       await pc.close();
     },
   );
+});
+
+describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => {
+  test("offer に a=extmap-allow-mixed がなければ answer にも出さず、転送ストリームは one-byte を保つ", async () => {
+    // Arrange: offer から a=extmap-allow-mixed を除いて answerer に渡し、実接続する
+    let offeredAllowMixed = false;
+    const { pc1, pc2, transceivers, wire } = await connectAudioVideo(
+      { headerExtensions: { video: [ext(URI.sdesMid)] } },
+      { headerExtensions: { video: [ext(URI.sdesMid)] } },
+      (sdp) => {
+        offeredAllowMixed = sdp.includes("a=extmap-allow-mixed\r\n");
+        return sdp.replace("a=extmap-allow-mixed\r\n", "");
+      },
+    );
+    try {
+      const midId = extmapIds(pc1.localDescription!.sdp)[1]![URI.sdesMid]!;
+      const sendForwarded = async (
+        seq: number,
+        profile: ExtensionProfile,
+        extensions: Extension[],
+      ) => {
+        const before = wire.length;
+        await transceivers.video.sender.sendRtp(
+          new RtpPacket(
+            new RtpHeader({
+              sequenceNumber: seq,
+              timestamp: seq * 960,
+              payloadType: 96,
+              extension: true,
+              extensionProfile: profile,
+              extensions,
+            }),
+            Buffer.from("forwarded"),
+          ),
+        );
+        await waitUntil(
+          () => wire.length > before,
+          "the forwarded packet did not reach the peer",
+        );
+        return wire.at(-1)!;
+      };
+
+      // Act: 収まる要素 (ID 12)、収まらない要素 (ID 15)、汎用 profile のパケットを送る
+      const fitted = await sendForwarded(1, 0xbede, [
+        { id: 12, payload: Buffer.from([1, 2, 3, 4]) },
+      ]);
+      const unfitted = await sendForwarded(2, 0xbede, [
+        { id: 15, payload: Buffer.from([1, 2, 3, 4]) },
+      ]);
+      const generic = await sendForwarded(3, 0xabcd as ExtensionProfile, [
+        { id: 0, payload: Buffer.from([1, 2, 3, 4]) },
+      ]);
+
+      // Assert: answer は offer にない属性を出さず、全パケット one-byte のまま
+      expect(offeredAllowMixed).toBe(true);
+      expect(pc2.localDescription!.sdp).not.toContain("a=extmap-allow-mixed");
+      expect(
+        [fitted, unfitted, generic].map((h) => h.extensionProfile),
+      ).toEqual([0xbede, 0xbede, 0xbede]);
+      // Assert: ID 15 は落とし、汎用 profile も one-byte に変換して MID を付ける
+      expect(fitted.extensions.map((e) => e.id)).toEqual(
+        [midId, 12].sort((a, b) => a - b),
+      );
+      expect(unfitted.extensions.map((e) => e.id)).toEqual([midId]);
+      expect(generic.extensions.map((e) => e.id)).toEqual([midId]);
+    } finally {
+      await Promise.all([pc1.close(), pc2.close()]);
+    }
+  });
+
+  test("a=extmap-allow-mixed を交渉した one-byte ストリームは、収まらない転送要素のパケットだけ two-byte にする", async () => {
+    // Arrange: 通常どおり a=extmap-allow-mixed を交渉した実接続
+    const { pc1, pc2, transceivers, wire } = await connectAudioVideo(
+      { headerExtensions: { video: [ext(URI.sdesMid)] } },
+      { headerExtensions: { video: [ext(URI.sdesMid)] } },
+    );
+    try {
+      const sendForwarded = async (seq: number, extensions: Extension[]) => {
+        const before = wire.length;
+        await transceivers.video.sender.sendRtp(
+          new RtpPacket(
+            new RtpHeader({
+              sequenceNumber: seq,
+              timestamp: seq * 960,
+              payloadType: 96,
+              extension: true,
+              extensionProfile: 0xbede,
+              extensions,
+            }),
+            Buffer.from("forwarded"),
+          ),
+        );
+        await waitUntil(
+          () => wire.length > before,
+          "the forwarded packet did not reach the peer",
+        );
+        return wire.at(-1)!;
+      };
+
+      // Act: 収まる要素、収まらない要素、収まる要素の順に送る
+      const first = await sendForwarded(1, [
+        { id: 12, payload: Buffer.from([1, 2, 3, 4]) },
+      ]);
+      const switched = await sendForwarded(2, [
+        { id: 15, payload: Buffer.from([1, 2, 3, 4]) },
+      ]);
+      const last = await sendForwarded(3, [
+        { id: 12, payload: Buffer.from([1, 2, 3, 4]) },
+      ]);
+
+      // Assert: 交渉済みなので、収まらないパケットだけ two-byte に切り替わる
+      expect(pc1.localDescription!.sdp).toContain("a=extmap-allow-mixed");
+      expect(pc2.localDescription!.sdp).toContain("a=extmap-allow-mixed");
+      expect(
+        [first, switched, last].map((header) => header.extensionProfile),
+      ).toEqual([0xbede, 0x1000, 0xbede]);
+    } finally {
+      await Promise.all([pc1.close(), pc2.close()]);
+    }
+  });
+});
+
+describe("react-x11-components PR #1472: session header extension IDs", () => {
+  test("停止・置換済み m-line は session の ID 予約に残らず、古い description の ID を再利用できる", () => {
+    // Arrange: 現在の description に有効・停止済み・置換済みの m-line があり、pending に有効な m-line がある
+    const line = (
+      kind: "audio" | "video",
+      mid: string,
+      id: number,
+      uri: string,
+    ) => {
+      const media = new MediaDescription(kind, 9, "UDP/TLS/RTP/SAVPF", [96]);
+      media.rtp.muxId = mid;
+      media.rtp.headerExtensions = [ext(uri, id)];
+      return media;
+    };
+    const description = (
+      type: "offer" | "answer",
+      media: MediaDescription[],
+    ) => {
+      const sdp = new SessionDescription();
+      sdp.type = type;
+      sdp.media = media;
+      return sdp;
+    };
+    const manager = new SDPManager({ cname: "test" });
+    manager.currentLocalDescription = description("offer", [
+      line("audio", "live", 1, URI.audioLevelIndication),
+      line("audio", "stopped", 2, URI.sdesMid),
+      line("video", "replaced", 3, URI.videoOrientation),
+    ]);
+    manager.pendingRemoteDescription = description("answer", [
+      line("video", "pending", 4, URI.toffset),
+    ]);
+    const liveTransceivers = [
+      { mid: "live", kind: "audio", stopped: false },
+      { mid: "stopped", kind: "audio", stopped: true },
+      { mid: "pending", kind: "video", stopped: false },
+    ];
+
+    // Act: session の ID を集め、新しい URI に停止済み m-line の ID 2 を明示して採番する
+    const session = manager.sessionHeaderExtensions(liveTransceivers);
+    const fitted = fitHeaderExtensionsToSession(
+      "audio",
+      [ext(URI.absSendTime, 2)],
+      session,
+    );
+
+    // Assert: 有効な現在・pending の m-line だけが残り、停止・置換済みの ID 2 と 3 は予約されない
+    expect(
+      session.map(({ kind, headerExtensions }) => ({
+        kind,
+        ids: headerExtensions.map(({ id, uri }) => `${id} ${uri}`),
+      })),
+    ).toEqual([
+      { kind: "audio", ids: [`1 ${URI.audioLevelIndication}`] },
+      { kind: "video", ids: [`4 ${URI.toffset}`] },
+    ]);
+    expect(fitted.map(({ id, uri }) => ({ id, uri }))).toEqual([
+      { id: 2, uri: URI.absSendTime },
+    ]);
+  });
 });

@@ -543,6 +543,10 @@ Internal: return to a negotiation baseline's send parameters.
 
 [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined` = `...`
 
+###### headerExtensionAllowMixed
+
+`boolean` = `...`
+
 ###### headerExtensions
 
 [`RTCRtpHeaderExtensionParameters`](RTCRtpHeaderExtensionParameters.md)[] = `...`
@@ -740,6 +744,10 @@ Internal: the negotiated send parameters, for a negotiation baseline.
 ##### codec
 
 > **codec**: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`
+
+##### headerExtensionAllowMixed
+
+> **headerExtensionAllowMixed**: `boolean`
 
 ##### headerExtensions
 

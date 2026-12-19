@@ -129,6 +129,9 @@ export class SessionDescription {
     let feedbackCount = 0;
 
     const session = new SessionDescription();
+    // A parsed description carries `a=extmap-allow-mixed` only when present;
+    // generated local descriptions still advertise it by default.
+    session.extMapAllowMixed = false;
     sessionLines.forEach((line) => {
       if (line.startsWith("v=")) {
         session.version = Number.parseInt(line.slice(2), 10);

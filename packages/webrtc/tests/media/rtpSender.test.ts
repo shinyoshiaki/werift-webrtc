@@ -2,6 +2,7 @@ import { setTimeout } from "timers/promises";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  type Extension,
   type ExtensionProfile,
   GccBandwidthEstimator,
   GenericNack,
@@ -1124,46 +1125,161 @@ describe("media/rtpSender encodings", () => {
 });
 
 describe("media/rtpSender header extension form", () => {
-  test("RFC 3550 の汎用 profile のパケットは交渉した extension を足さず、その profile と拡張のまま送る", async () => {
-    // Arrange: TWCC を交渉した sender と、汎用 profile 0xabcd の extension (id 0) を持つパケット
+  test("RFC 3550 の汎用 profile のパケットは RFC 8285 のストリーム形式へ変換し、MID と TWCC を付ける", async () => {
+    // Arrange: one-byte (MID 4) と two-byte (MID 15) のストリームを、汎用 profile 0xabcd のパケットで送る
+    for (const { midId, profile } of [
+      { midId: 4, profile: 0xbede },
+      { midId: 15, profile: 0x1000 },
+    ]) {
+      const { sender, sendRtp, srtp } = createConnectedRtpSender({
+        srtpLoopback: true,
+      });
+      sender.prepareSend({
+        codecs: [createAudioCodec()],
+        muxId: "0",
+        headerExtensions: [
+          new RTCRtpHeaderExtensionParameters({
+            id: 3,
+            uri: RTP_EXTENSION_URI.transportWideCC,
+          }),
+          new RTCRtpHeaderExtensionParameters({
+            id: midId,
+            uri: RTP_EXTENSION_URI.sdesMid,
+          }),
+        ],
+      });
+      const generic = [{ id: 0, payload: Buffer.from([1, 2, 3, 4]) }];
+      const packet = new RtpPacket(
+        new RtpHeader({
+          sequenceNumber: 1,
+          timestamp: 1000,
+          payloadType: 96,
+          extension: true,
+          extensionProfile: 0xabcd as ExtensionProfile,
+          extensions: generic.map((e) => ({ ...e, payload: e.payload })),
+        }),
+        Buffer.from("payload"),
+      );
+
+      // Act: そのパケットを送る
+      await sender.sendRtp(packet);
+
+      // Assert: 汎用 profile のままにせず、選んだ RFC 8285 形式で MID と TWCC を付ける
+      const sent = sentRtpHeaders(sendRtp)[0]!;
+      expect(sent.extensionProfile).toBe(profile);
+      expect(sent.extensions.map((e) => e.id)).toEqual(
+        midId === 15 ? [3, 15] : [3, 4],
+      );
+      expect(
+        sent.extensions.find((e) => e.id === midId)?.payload.toString(),
+      ).toBe("0");
+      expect(sent.extensions.some((e) => e.id === 0)).toBe(false);
+      expect(sent.extensions.find((e) => e.id === 3)?.payload.length).toBe(2);
+      // Assert: 受信側でも同じ形式・extension として戻る
+      expect(srtp!.failures).toEqual([]);
+      expect(srtp!.received).toHaveLength(1);
+      expect(srtp!.received[0]!.header.extensionProfile).toBe(profile);
+      expect(srtp!.received[0]!.header.extensions.map((e) => e.id)).toEqual(
+        midId === 15 ? [3, 15] : [3, 4],
+      );
+      sender.stop();
+    }
+  });
+
+  test("extmap-allow-mixed 未交渉のストリームは転送要素で形式を変えず、収まらない転送要素を省く", async () => {
+    // Arrange: MID 4 だけを交渉した one-byte ストリームで allow-mixed を無効にする
     const { sender, sendRtp, srtp } = createConnectedRtpSender({
-      twcc: true,
       srtpLoopback: true,
     });
-    const original = [{ id: 0, payload: Buffer.from([1, 2, 3, 4]) }];
-    const packet = new RtpPacket(
-      new RtpHeader({
-        sequenceNumber: 1,
-        timestamp: 1000,
-        payloadType: 96,
-        extension: true,
-        extensionProfile: 0xabcd as ExtensionProfile,
-        extensions: original.map((e) => ({ ...e, payload: e.payload })),
-      }),
-      Buffer.from("payload"),
-    );
+    sender.prepareSend({
+      codecs: [createAudioCodec()],
+      muxId: "0",
+      headerExtensions: [
+        new RTCRtpHeaderExtensionParameters({
+          id: 4,
+          uri: RTP_EXTENSION_URI.sdesMid,
+        }),
+      ],
+    });
+    sender.setHeaderExtensionAllowMixed(false);
+    const send = (
+      seq: number,
+      profile: ExtensionProfile,
+      extensions: Extension[],
+    ) =>
+      sender.sendRtp(
+        new RtpPacket(
+          new RtpHeader({
+            sequenceNumber: seq,
+            timestamp: seq * 960,
+            payloadType: 96,
+            extension: true,
+            extensionProfile: profile,
+            extensions,
+          }),
+          Buffer.from("payload"),
+        ),
+      );
 
-    // Act: そのパケットを送る
-    await sender.sendRtp(packet);
+    // Act: 収まる転送要素 (ID 12)、収まらない転送要素 (ID 15)、appbits 付き two-byte profile を送る
+    await send(1, 0xbede, [{ id: 12, payload: Buffer.from([1, 2, 3, 4]) }]);
+    await send(2, 0xbede, [{ id: 15, payload: Buffer.from([1, 2, 3, 4]) }]);
+    await send(3, 0x1003 as ExtensionProfile, [
+      { id: 12, payload: Buffer.from([1, 2, 3, 4]) },
+    ]);
 
-    // Assert: wire へ渡す header も受信側も汎用 profile と元の extension だけで、TWCC などは足さない
-    const sent = sentRtpHeaders(sendRtp)[0]!;
-    expect(sent.extensionProfile).toBe(0xabcd);
-    expect(
-      sent.extensions.map(({ id, payload }) => ({
-        id,
-        payload: payload.toString("hex"),
-      })),
-    ).toEqual([{ id: 0, payload: "01020304" }]);
+    // Assert: 全パケット one-byte のまま。ID 15 は落とし、収まる要素は残す
+    const sent = sentRtpHeaders(sendRtp);
+    expect(sent.map((h) => h.extensionProfile)).toEqual([
+      0xbede, 0xbede, 0xbede,
+    ]);
+    expect(sent[0]!.extensions.map((e) => e.id)).toEqual([4, 12]);
+    expect(sent[1]!.extensions.map((e) => e.id)).toEqual([4]);
+    expect(sent[2]!.extensions.map((e) => e.id)).toEqual([4, 12]);
     expect(srtp!.failures).toEqual([]);
-    expect(srtp!.received).toHaveLength(1);
-    expect(srtp!.received[0]!.header.extensionProfile).toBe(0xabcd);
-    expect(
-      srtp!.received[0]!.header.extensions.map(({ id, payload }) => ({
-        id,
-        payload: payload.toString("hex"),
-      })),
-    ).toEqual([{ id: 0, payload: "01020304" }]);
+    sender.stop();
+  });
+
+  test("extmap-allow-mixed 交渉済みの one-byte ストリームは収まらない転送要素のパケットだけ two-byte にする", async () => {
+    // Arrange: MID 4 だけを交渉し、allow-mixed を有効にした one-byte ストリーム
+    const { sender, sendRtp, srtp } = createConnectedRtpSender({
+      srtpLoopback: true,
+    });
+    sender.prepareSend({
+      codecs: [createAudioCodec()],
+      muxId: "0",
+      headerExtensions: [
+        new RTCRtpHeaderExtensionParameters({
+          id: 4,
+          uri: RTP_EXTENSION_URI.sdesMid,
+        }),
+      ],
+    });
+    const send = (seq: number, extensions: Extension[]) =>
+      sender.sendRtp(
+        new RtpPacket(
+          new RtpHeader({
+            sequenceNumber: seq,
+            timestamp: seq * 960,
+            payloadType: 96,
+            extension: true,
+            extensionProfile: 0xbede,
+            extensions,
+          }),
+          Buffer.from("payload"),
+        ),
+      );
+
+    // Act: 収まる要素、収まらない要素、収まる要素の順に送る
+    await send(1, [{ id: 12, payload: Buffer.from([1, 2, 3, 4]) }]);
+    await send(2, [{ id: 15, payload: Buffer.from([1, 2, 3, 4]) }]);
+    await send(3, [{ id: 12, payload: Buffer.from([1, 2, 3, 4]) }]);
+
+    // Assert: ID 15 のパケットだけ two-byte になり、残りは one-byte のまま
+    expect(sentRtpHeaders(sendRtp).map((h) => h.extensionProfile)).toEqual([
+      0xbede, 0x1000, 0xbede,
+    ]);
+    expect(srtp!.failures).toEqual([]);
     sender.stop();
   });
 

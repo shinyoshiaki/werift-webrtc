@@ -591,16 +591,33 @@ export class SDPManager {
   }
 
   /**
-   * The header extensions of every live m-line (port not 0) of the current
+   * The header extensions of every active m-line (port not 0) of the current
    * and pending, local and remote descriptions: the ID -> URI mappings the
    * session uses or proposes. A new m-line must not give one of these IDs to
    * another URI (`TransceiverManager.assignConfiguredHeaderExtensions`).
+   *
+   * Only m-lines whose MID belongs to a live (not stopped) transceiver of
+   * this connection count: an m-line of a stopped or replaced transceiver
+   * left in old descriptions no longer reserves its IDs.
    * @internal
    */
-  sessionHeaderExtensions(): {
+  sessionHeaderExtensions(
+    transceivers: readonly {
+      mid: string | null;
+      kind: string;
+      stopped: boolean;
+    }[],
+  ): {
     kind: string;
     headerExtensions: RTCRtpHeaderExtensionParameters[];
   }[] {
+    const liveMids = new Map(
+      transceivers
+        .filter(
+          (transceiver) => !transceiver.stopped && transceiver.mid != undefined,
+        )
+        .map((transceiver) => [transceiver.mid!, transceiver.kind]),
+    );
     return [
       this.currentLocalDescription,
       this.pendingLocalDescription,
@@ -608,7 +625,12 @@ export class SDPManager {
       this.pendingRemoteDescription,
     ].flatMap((description) =>
       (description?.media ?? [])
-        .filter((media) => media.port !== 0)
+        .filter(
+          (media) =>
+            media.port !== 0 &&
+            media.rtp.muxId != undefined &&
+            liveMids.get(media.rtp.muxId) === media.kind,
+        )
         .map((media) => ({
           kind: media.kind,
           headerExtensions: media.rtp.headerExtensions,
@@ -1022,6 +1044,9 @@ export class SDPManager {
     addSDPHeader("answer", description);
 
     const remoteDescription = this._remoteDescription;
+    // werift's answer can carry `a=extmap-allow-mixed` (it reads both forms),
+    // but RFC 8285 §6 only negotiates mixing when the offer has it too.
+    description.extMapAllowMixed = remoteDescription.extMapAllowMixed;
     const fallbackDtlsTransport = this.findLiveDtlsTransport(
       transceivers,
       sctpTransport,

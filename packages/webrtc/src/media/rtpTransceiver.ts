@@ -72,6 +72,11 @@ export class RTCRtpTransceiver {
     return this._codecs;
   }
   headerExtensions: RTCRtpHeaderExtensionParameters[] = [];
+  /**
+   * @internal Whether the negotiated session allows both RFC 8285 header
+   * extension forms in one stream (`a=extmap-allow-mixed`, RFC 8285 §6).
+   */
+  headerExtensionAllowMixed = true;
   private _codecPreferences?: RTCRtpCodecParameters[];
   readonly onCodecPreferencesChanged = new Event<[]>();
   pendingLocalOfferCodecs?: RTCRtpCodecParameters[];
@@ -260,6 +265,7 @@ export class RTCRtpTransceiver {
       negotiatedCodecsStale: this.negotiatedCodecsStale,
       codecChangeRevision: this.codecChangeRevision,
       headerExtensions: this.headerExtensions,
+      headerExtensionAllowMixed: this.headerExtensionAllowMixed,
       offerDirection: this.offerDirection,
       currentDirection: this.currentDirection,
       stopping: this.stopping,
@@ -301,6 +307,7 @@ export class RTCRtpTransceiver {
       this.codecPreferencesNeedResolution = true;
     }
     this.headerExtensions = state.headerExtensions;
+    this.headerExtensionAllowMixed = state.headerExtensionAllowMixed;
     this.offerDirection = state.offerDirection;
     this.setCurrentDirection(state.currentDirection ?? undefined);
     // stop() is an application operation: one made during the rolled-back

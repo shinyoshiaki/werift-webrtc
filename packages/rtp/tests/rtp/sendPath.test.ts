@@ -84,7 +84,7 @@ describe("rtp send path helpers", () => {
     expect(wideSeq).toBe(65541);
   });
 
-  test("selectSendExtensionProfile: ID 15 以上か 16 octet を超える SDES を交渉したストリームは全パケットを two-byte にし、それ以外は one-byte のまま", () => {
+  test("selectSendExtensionProfile: ストリームが two-byte なら全パケットを two-byte にし、one-byte に収まらない要素は two-byte を選べる (extmap-allow-mixed で混在可)", () => {
     // Arrange: 交渉した extension の組と、そのストリームの MID / RID
     const { OneByte, TwoByte } = ExtensionProfiles;
     const mid = (id: number) => ({ id, uri: RTP_EXTENSION_URI.sdesMid });
@@ -126,6 +126,8 @@ describe("rtp send path helpers", () => {
     // Assert: two-byte の appbits は one-byte に収まる要素でも落とさず、two-byte のまま保つ
     expect(selectSendExtensionProfile(0x1003, [], false)).toBe(0x1003);
     expect(selectSendExtensionProfile(0x1003, small, true)).toBe(0x1003);
+    // Assert: 収まらない要素のパケットは two-byte を選べる。RTCRtpSender は
+    // extmap-allow-mixed 未交渉なら収まらない転送要素を省き、この選択で混在させない
     expect(
       selectSendExtensionProfile(
         OneByte,
