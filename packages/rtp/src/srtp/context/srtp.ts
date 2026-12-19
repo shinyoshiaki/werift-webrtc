@@ -1,6 +1,7 @@
 // werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
 
 import type { RtpHeader } from "../../rtp/rtp";
+import { CipherAesGcm } from "../cipher/gcm";
 import type { SrtpAesProvider } from "../cipher/provider";
 import { ProtectionProfileAeadAes128Gcm, type SrtpProfile } from "../const";
 import { SrtpAuthenticationError, SrtpReplayError } from "../error";
@@ -30,7 +31,14 @@ export class SrtpContext extends Context {
     const s = this.getSrtpSsrcState(header.ssrc);
     const roc = this.estimateRolloverCounter(header.sequenceNumber, s);
 
-    const enc = this.cipher.encryptRtp(header, payload, roc);
+    // Narrowed to one cipher class before the call: an RtpHeader passed to a
+    // method of the CipherAesCtr | CipherAesGcm union makes the Sans-I/O
+    // scriptc --lib build fail (SC4005).
+    const cipher = this.cipher;
+    const enc =
+      cipher instanceof CipherAesGcm
+        ? cipher.encryptRtp(header, payload, roc)
+        : cipher.encryptRtp(header, payload, roc);
     this.commitPacketIndex(header.sequenceNumber, roc, s);
     return enc;
   }
@@ -73,7 +81,12 @@ export class SrtpContext extends Context {
       );
     }
 
-    const dec = this.cipher.decryptRtp(cipherText, roc, header);
+    // Narrowed per cipher class for scriptc --lib (see encryptRtp).
+    const cipher = this.cipher;
+    const dec =
+      cipher instanceof CipherAesGcm
+        ? cipher.decryptRtp(cipherText, roc, header)
+        : cipher.decryptRtp(cipherText, roc, header);
     const replay = existingReplay ?? new SrtpReplayWindow();
     replay.accept(index);
     this.rtpReplayWindows[header.ssrc] = replay;

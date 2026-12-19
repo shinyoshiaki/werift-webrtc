@@ -203,3 +203,95 @@ static-only coverage（`--fail-on blockers`）の結果:
 - [ ] 後続プランを更新している。
   - 「波 4a の実施結果」の節がある。内容は、マーカーの増減（パッケージ別、187 → 204 の見込み）、規則の変更の前後と理由、見送ったファイルと診断、新たに分かった scriptc の書き方（`super` の戻り値、`Buffer.equals`、callback の field の直接呼び出し）、検証の結果（Node.js と scriptc 0.6.0 の版を含む）、公開 API に影響がないことの確認結果。
   - 3 章の件数と行き先、4 章の波 4 の状態（4a 完了、4b は SRTP / DTLS cipher で未着手）、6 章の見直し条件が実測と一致している。
+
+## 6. 追加要件: 波 4b に着手する（2026-12-19 追加）
+
+レビューで「波 4b に着手してください」と追加要件を受けた。波 4a（1〜5 章）は完了済みで、ここでは追加分の範囲・判断・結果を書く。詳細は後続プラン（`docs/design/sans-io-followup-plan.md`）の 3.7 と 9 章。
+
+### 6.1 範囲
+
+- **実施**: SRTP（`rtp/src/srtp/{cipher/**,context/**,session.ts}`）と、DTLS 1.2 の PRF（`dtls/src/cipher/{prf,utils}.ts`）。
+- **残す**: DTLS の署名・鍵交換・証明書・AEAD（`cipher/{ec,namedCurve,signature12}.ts`、`cipher/tls13/{aead,signature}.ts`、`cipher/suites/aead.ts`、`context/{certificate,cipher}.ts`）と rtp の `extra/container/webm/{container,index}.ts`。
+  - これらは `CipherContext`（flight から使う I/O 側）を通して provider を渡す必要があり、波 5 の `DtlsContext` の整理と関わる。
+  - 後続プラン 9 章の「残り」に根と方針を書いた。
+
+### 6.2 判断
+
+- AES は provider で注入する。
+  - scriptc 0.6.0 の `--lib` は `createCipheriv` / `createDecipheriv` を SC4005 で拒否するため。
+  - `SrtpAesProvider` は `import type` で受け取る interface。`node:crypto` の実装 `nodeSrtpAes` は、マーカーなしの `srtp/cipher/nodeAes.ts` に置く。
+  - HMAC-SHA1 は波 4a の規則（`createHmac` を `--lib` で判定）で、マーカー付きのファイルに残す。
+- 公開 API:
+  - `SrtpSession` / `SrtcpSession` のコンストラクタと `start` の引数は変えない。既定の `nodeSrtpAes` は `start` の中で渡す。
+  - `Context` / `SrtpContext` / `SrtcpContext` と cipher のコンストラクタには provider の引数が増える。どれも `werift-rtp` の実行時 export ではない。
+- ECDH を使う `prfPreMasterSecret` は、`cipher/prf.ts` からマーカーなしの `cipher/preMasterSecret.ts` に分ける。
+- develop の `7ec2895bd` で入った webrtc `media/codec.ts` の `Partial<RTCRtpCodec>` の読み取りが、`sans-io:scriptc` の webrtc の `--lib` を落としていた（SC1090）。
+  - マーカー付きのファイルなので、型の書き方だけを直した（挙動は同じ）。
+- `--lib` の SC4005 は位置を持たず、facade のほかの export との組み合わせで出た。
+  - facade の profile の `exports` の 2 分探索と、メソッドの本体の stub 化で絞った。
+  - 絞った結果、2 つを直した。
+    - `CipherAesGcm` の IV の関数に `RtpHeader` を渡していた → 数値で渡す。
+    - union の cipher のメソッドに `RtpHeader` を渡していた → `instanceof` で絞ってから呼ぶ。
+  - マーカーを外して回避したものはない。
+
+### 6.3 完了条件（追加分）
+
+- [x] SRTP の AES を provider で注入し、`srtp/cipher/{provider,base,index,ctr,gcm}.ts`・`srtp/context/{context,srtp,srtcp}.ts`・`srtp/session.ts` をマーカー付きにした。dtls の `cipher/prf.ts`・`cipher/utils.ts` をマーカー付きにした。マーカーは 204 → 215 件で、減ったものはない。
+- [x] rtp（34 → 38 export）と dtls（49 → 51 export）の facade から、追加したマーカー付きファイルを呼んでいる。
+- [x] Node.js v24.24.0 で `npm run sans-io:scriptc` が成功した。
+  - facade の網羅漏れなし。
+  - 215 件と facade 7 個の static-only coverage の error 0。
+  - 7 パッケージの `.lib.a` を生成。
+- [x] SRTP の既存テスト（`packages/rtp/tests/srtp`、74 tests）が、provider（`nodeSrtpAes`）を渡す形への書き換えだけで通った。対象は AES-CM / AES-GCM の RFC ベクタ、ROC、replay、SRTCP。
+- [x] 広い検証: `npm run type`、`npm run test:small`、`npm run test:types --workspace import-test`、`npm run e2e`、生成 doc の再生成。結果は 6.4 に書く。
+- [x] 後続プランを更新した。
+  - 2 章: 第 4 段階を追加。
+  - 3.7: 件数。
+  - 4 章: 波 4b の状態。
+  - 5・6 章。
+  - 9 章: 方式、マーカー、局所修正、scriptc の書き方、残り。
+
+### 6.4 検証の結果
+
+- 環境と基点:
+  - Node.js v24.24.0、scriptc 0.6.0。
+  - 基点は `1f3676dd4`（develop の `7ec2895bd` を取り込み済み）と、未コミットの本件の差分。
+  - 重い検証は `ticket queue-command` で実行した。
+- `npm run sans-io:scriptc` 成功:
+  - 215 件のマーカー付きファイル、coverage の blocker 0。
+  - `common` / `dtls` / `ice` / `ice-server` / `rtp` / `sctp` / `webrtc` の `.lib.a` を生成。
+  - 修正前の最終の実行では、rtp と webrtc の `--lib` が SC4005 / SC1090 で落ちていた（6.2）。
+- `npm run format` の後の検査:
+  - `npm run sans-io:check` 成功（215 件）。
+  - `npm run test:sans-io` 成功（86 tests）。
+- `npm run type`:
+  - 1 回目は dtls の `tests/cipher/prf.test.ts` が `prfPreMasterSecret` を `cipher/prf` から import していて失敗した（分割で直し漏れ）。
+  - import 先を `cipher/preMasterSecret` に直した後は成功。
+- `npm run test:small`:
+  - 1 回目は上の import 漏れで dtls の 8 tests が失敗した。
+  - 修正後の再実行で成功。各パッケージの結果:
+
+    | パッケージ | 結果 |
+    | --- | --- |
+    | common | 97 tests |
+    | dtls | 2749 passed / 22 skipped |
+    | ice | 3451 passed / 15 skipped |
+    | ice-server | 93 tests と chrome-e2e 4 tests |
+    | pbt | 210 tests |
+    | rtp | 817 tests（`type:public` を含む） |
+    | sctp | 685 tests |
+    | werift | 6167 passed / 218 skipped |
+
+- `npm run test:types --workspace import-test` 成功（`packages/webrtc` の build の後）。
+- `npm run e2e` 成功（31 files / 88 tests と 4 files / 43 tests）。
+- `npm run doc`:
+  - 生成 doc の差は 4 ファイル（`doc/classes/{SrtpSession,SrtcpSession}.md`、`packages/rtp/doc/classes/{SrtpSession,SrtcpSession}.md`）。
+    - `start` の「Inherited from `Session.start`」が消えた。
+    - `SrtpSession.encrypt` の戻り値の型が `Buffer<ArrayBuffer>` になった。
+  - 再生成を 2 回行い、差分のハッシュが一致した。
+  - 差分はコミットしていないので、`doc:check` そのものは実行していない（未コミットの doc 差分があると失敗するため）。
+  - `changelog.md` の Unreleased の Breaking changes に書いた。
+- 未実施:
+  - `npm run ci`。
+  - `pbt:deep`（property テストの変更なし）。
+  - `examples:e2e`。

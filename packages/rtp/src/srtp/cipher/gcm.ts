@@ -33,7 +33,11 @@ export class CipherAesGcm extends CipherAesBase {
   encryptRtp(header: RtpHeader, payload: Buffer, rolloverCounter: number) {
     const hdr = header.serialize(header.serializeSize);
 
-    const iv = this.rtpInitializationVector(header, rolloverCounter);
+    const iv = this.rtpInitializationVector(
+      header.ssrc,
+      header.sequenceNumber,
+      rolloverCounter,
+    );
 
     const sealed = this.aes.gcmSeal(this.srtpSessionKey, iv, hdr, payload);
 
@@ -53,7 +57,11 @@ export class CipherAesGcm extends CipherAesBase {
     const dst = Buffer.alloc(cipherText.length - this.aeadAuthTagLen);
     headerBuffer.copy(dst);
 
-    const iv = this.rtpInitializationVector(header, rolloverCounter);
+    const iv = this.rtpInitializationVector(
+      header.ssrc,
+      header.sequenceNumber,
+      rolloverCounter,
+    );
 
     const enc = cipherText.slice(header.payloadOffset, authTagOffset);
 
@@ -149,12 +157,18 @@ export class CipherAesGcm extends CipherAesBase {
   // The IV / AAD bytes are written directly rather than with
   // createBufferWriter: its (number | bigint)[] values make the Sans-I/O
   // scriptc --lib build fail (SC4005) once another caller passes a bigint.
-  private rtpInitializationVector(header: RtpHeader, rolloverCounter: number) {
+  // It takes the SSRC / sequence number rather than the RtpHeader: passing the
+  // header object on to another method also fails that build (SC4005).
+  private rtpInitializationVector(
+    ssrc: number,
+    sequenceNumber: number,
+    rolloverCounter: number,
+  ) {
     // 00 00 || SSRC || ROC || SEQ
     const iv = Buffer.alloc(12);
-    iv.writeUInt32BE(header.ssrc, 2);
+    iv.writeUInt32BE(ssrc, 2);
     iv.writeUInt32BE(rolloverCounter, 6);
-    iv.writeUInt16BE(header.sequenceNumber, 10);
+    iv.writeUInt16BE(sequenceNumber, 10);
     for (let i = 0; i < iv.length; i++) {
       iv[i] ^= this.srtpSessionSalt[i];
     }

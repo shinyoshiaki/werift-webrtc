@@ -20,7 +20,7 @@
 
 - I/O・送信・暗号（cipher・署名・鍵交換）・ログは、引数・戻り値・`import type` した interface で呼び出し側から注入する。時刻・乱数・HMAC・hash は `--lib` で落ちる場合だけ注入する。
 - barrel は 2 種類ある。従来の barrel（`common/src/index.ts`、`imports/common.ts` など。マーカーなし）と、Sans-I/O 専用の barrel（マーカー付き、マーカー付きモジュールの re-export だけ。`common/src/sansio.ts`、`imports/commonSansIo.ts`）。
-- static-only coverage の error 0 は `--lib` ビルドの成功を保証しない（例: `srtp/session.ts` は coverage を通るが、facade 経由の `--lib` で `ContextCls: any` が SC1090 になった）。マーカーの可否は facade 経由の `--lib` で決める。
+- static-only coverage の error 0 は `--lib` ビルドの成功を保証しない（例: `srtp/session.ts` は coverage を通るが、facade 経由の `--lib` で `ContextCls: any` が SC1090 になった。波 4b で直してマーカー付きにした）。マーカーの可否は facade 経由の `--lib` で決める。
 
 ### マーカー付きファイルの一覧
 
@@ -45,6 +45,7 @@ node tools/sans-io/check.mjs --list
 | 第 1 段階 | — | 48 件 | 静的検査と scriptc 検査の導入、変更なしで通るファイルへのマーカー付与、条件の `--lib` への一本化 |
 | 第 2 段階 | 597ba26a | 109 件（+61） | common の Sans-I/O barrel（`common/src/sansio.ts`）と 5 パッケージの `imports/commonSansIo.ts`、specifier の書き換え 55 文、局所修正（`Object.assign` のコンストラクタ 15 クラスなど）、非 Sans-I/O 部分の分離（`objectSummary.ts`、`overconstrainedError.ts`、`credentialMessage.ts`、`passwordAlgorithm.ts`） |
 | 第 3 段階 | 1e39f8ec | 187 件（+78） | scriptc 0.6.0 更新、波 0〜3（`common/src/ip.ts`、rtp の Sans-I/O barrel、IP 判定の純粋化、ログの callback 注入、`RtpHeader` / RTCP / codec の局所修正）。詳細は 3.5・7 章 |
+| 第 4 段階 | 16ff4d16 | 215 件（+28） | 波 4a（HMAC・hash の規則の変更、STUN / TURN と DTLS 1.3 の鍵導出・cookie、+17）と波 4b の着手（SRTP の AES provider、DTLS 1.2 PRF、+11）。詳細は 3.6・3.7・8 章・9 章 |
 
 ### scriptc で分かった書き方（0.4.11。0.6.0 でも同じ診断になることを 3.4 で確認）
 
@@ -164,6 +165,16 @@ node tools/sans-io/check.mjs --list
 | 暗号（cipher・署名・鍵）の import だけが根 | 11 | dtls `cipher/{ec,namedCurve,prf,signature12,utils}.ts`、`cipher/tls13/{aead,signature}.ts`、`context/{certificate,cipher}.ts`、rtp `extra/container/webm/{container,index}.ts` | 波 4b |
 | それ以外 | 220 | `common/src/{event,log,network,promise,transport}.ts` への依存、timer、`async`、socket など（X）。SRTP の `srtp/cipher/**`・`context/**`・`srtp.ts`・`srtcp.ts` もここに入る（cipher の import のほかに、`srtp/cipher/index.ts` が re-export だけの barrel でないことと、`gcm.ts` が実行時に import する `rtp/src/helper.ts` の `setTimeout` が根） | 波 4b・対象外 |
 
+### 3.7 波 4b（着手）の実施後の状態（2026-12-19）
+
+`packages/*/src` は 467 件（3.6 の 462 件に、本件で足した 4 件 `rtp/src/srtp/cipher/{base,provider,nodeAes}.ts`・`dtls/src/cipher/preMasterSecret.ts` と、develop から入った `webrtc/src/negotiation/answerCodecs.ts` の 1 件）。マーカー付きは 215 件（204 件から +11）、未マーカーは 252 件（テスト専用の `pbt` 6 件を除く製品コード 246 件）。パッケージ別は common 10、dtls 60、ice 19、ice-server 10、rtp 76、sctp 3、webrtc 37。
+
+3.6 の表からの移動:
+
+- 「静的検査の閉包が閉じている」21 件から `rtp/src/srtp/session.ts` が抜けた（マーカー付き）。残り 20 件。
+- 「暗号の import だけが根」11 件から dtls `cipher/prf.ts`・`cipher/utils.ts` が抜けた（マーカー付き）。残り 9 件（dtls `cipher/{ec,namedCurve,signature12}.ts`、`cipher/tls13/{aead,signature}.ts`、`context/{certificate,cipher}.ts`、rtp `extra/container/webm/{container,index}.ts`）。行き先は波 4b の残り（9 章）。
+- 「それ以外」から SRTP の `srtp/cipher/{index,ctr,gcm}.ts`・`srtp/context/{context,srtp,srtcp}.ts` が抜けた（マーカー付き）。`srtp/srtp.ts`・`srtp/srtcp.ts` は既定の AES 実装（`nodeAes.ts`、`node:crypto` の cipher）を渡す公開クラスなので、マーカーを付けない。新しく足した `srtp/cipher/nodeAes.ts` と `dtls/src/cipher/preMasterSecret.ts`（ECDH）は、cipher・鍵交換の実装を置くための非 Sans-I/O のファイル。
+
 ## 4. 波
 
 障害の根ごとに波を切り、「1 箇所直すと何件通るか」と「公開 API と挙動へのリスク」で順番を決める。各波のマーカー付与は 1 件ずつ（または同じ根を持つ組ごとに）facade の検査対象に入れ、診断の code・位置・到達区分を記録して判定する。
@@ -213,7 +224,13 @@ node tools/sans-io/check.mjs --list
 - **方法**: provider の注入ではなく、HMAC・hash・`timingSafeEqual` の named import を `--lib` での判定に任せる規則にした（6 章、8 章）。
 - **結果**: ice-server 6 件、ice 7 件、dtls 4 件の 17 件をマーカー付きにした（187 → 204 件）。詳細は 8 章。
 
-#### 波 4b: SRTP と DTLS の cipher — 未着手
+#### 波 4b: SRTP と DTLS の cipher — 着手（SRTP と DTLS 1.2 PRF は完了、チケット 16ff4d16、2026-12-19）
+
+- **結果**: SRTP の AES を `SrtpAesProvider`（`import type` で受け取る interface）で注入し、`srtp/cipher/{provider,base,index,ctr,gcm}.ts`・`srtp/context/{context,srtp,srtcp}.ts`・`srtp/session.ts` の 9 件をマーカー付きにした。dtls は `cipher/prf.ts` から ECDH（`prfPreMasterSecret`）を `cipher/preMasterSecret.ts` に分け、`cipher/prf.ts`・`cipher/utils.ts` の 2 件をマーカー付きにした（204 → 215 件）。詳細は 9 章。
+- **残り**: dtls の署名・鍵交換・証明書・AEAD（`cipher/{ec,namedCurve,signature12}.ts`、`cipher/tls13/{aead,signature}.ts`、`cipher/suites/aead.ts`、`context/{certificate,cipher}.ts`）と rtp の `extra/container/webm/{container,index}.ts`。理由と方針は 9 章の「残り」。
+
+以下は着手前の計画（残りにも同じ方針を使う）。
+
 
 - **対象**: SRTP（`rtp/src/srtp/{cipher/**,context/**,session.ts,srtp.ts,srtcp.ts}`）、dtls の `cipher/**` のうち cipher・ECDH・署名・PRF を使うもの、`context/certificate.ts`、`rtp/src/extra/container/webm/container.ts`。
 - **方法**: 必要な操作（`encrypt(key, iv, data)`、署名、鍵交換など）を interface にまとめ、マーカー付きファイルでは `import type` で受け取る。`node:crypto` を使う実装はマーカーのないファイルに置き、公開クラスのコンストラクタでは既定の provider を使って引数を変えない。scriptc の `--lib` は 0.6.0 でも `createCipheriv` / `createDecipheriv` を SC4005 で拒否するため、ネイティブ化するときは host 側の callback で提供する。署名と鍵交換の `--lib` はまだ測っていない。
@@ -238,26 +255,27 @@ node tools/sans-io/check.mjs --list
 | A（Sans-I/O barrel） | 手順 1〜6 は第 2 段階で完了。手順 7（rtp の Sans-I/O barrel）は波 2 |
 | B（log の注入） | rtp / dtls / ice の log は波 2。`stats.ts` の `performance.timeOrigin` は 0.6.0 で不要になった（`Map` の継承は波 5） |
 | C（scriptc 固有の blocker） | 波 1・2・5 に分けた |
-| D（暗号 provider） | 波 4（4a は規則の変更で完了、4b は未着手） |
+| D（暗号 provider） | 波 4（4a は規則の変更で完了、4b は SRTP と DTLS 1.2 PRF まで完了し、DTLS の署名・鍵交換・AEAD と webm が残り） |
 | E（`node:net` の除去） | 波 3 |
 
 ## 5. 実施順と依存関係
 
 ```text
-波 0 ──> 波 1 ──> 波 2 ──> 波 4a（完了）──> 波 4b
+波 0 ──> 波 1 ──> 波 2 ──> 波 4a（完了）──> 波 4b（SRTP・PRF は完了、DTLS の署名・鍵交換・AEAD が残り）
             波 3 ─┘（ip.ts を波 2 より先に）
 波 5（個別に判断）
 ```
 
 - 波 0〜3 はチケット 1e39f8ec でまとめて実施する。波 0（scriptc 0.6.0 と `binaryData.encode` の修正）を最初に済ませ、波 1〜3 の判定は 0.6.0 で行う。実施結果（マーカーの増減、除外したファイルと診断、新たに分かった scriptc の書き方）はこの文書に節を足して書く。
-- 波 4 は波 2 の rtp barrel の後に着手した。STUN の `message.ts` と DTLS 1.3 の鍵導出・cookie は波 4a（チケット 16ff4d16）で済み、SRTP / DTLS の cipher（波 4b）は需要で判断する。
+- 波 4 は波 2 の rtp barrel の後に着手した。STUN の `message.ts` と DTLS 1.3 の鍵導出・cookie は波 4a、SRTP と DTLS 1.2 の PRF は波 4b の着手分（いずれもチケット 16ff4d16）で済んだ。DTLS の署名・鍵交換・AEAD（波 4b の残り）は需要で判断する。
 
 ## 6. 見直し条件
 
 - **棚卸しの取り直し**: 波に着手するとき、または develop に大きな機能が入ったときに 3.3 の方法で取り直し、3 章の件数と行き先を更新する。
 - **scriptc を CI で実行するか**: scriptc が 1.0 になったとき、またはマーカー付きファイルが大きく増えたとき（波 2 の完了時など）に、Node 24 の CI job（`paths` で `packages/*/src/**` と `tools/sans-io/**` に限定）の追加を検討する。それまでは `sans-io:scriptc` を手動で実行し、結果を PR に書く。
 - **HMAC / hash の扱い（決定済み、2026-12-19）**: `createHmac` / `createHash` / `timingSafeEqual` の named import は、乱数と同じく静的検査では禁止せず `--lib` での判定に任せる（8 章）。scriptc の版を上げて、これらが `--lib` で落ちるようになったときは、落ちたファイルのマーカーを外すのではなく、provider の注入（波 4b と同じ方法）で直すか規則を戻すかを決め直す。
-- **波 4b の方式**: scriptc の `--lib` が `createCipheriv` / `createDecipheriv` を扱えるようになったら（0.6.0 でもまだ扱えない）、host callback ではなく scriptc 内で暗号を使う方式を再検討する（cipher・署名・鍵の実行時 import を禁止する規則を維持するかも含めて判断する）。
+- **波 4b の方式**: scriptc の `--lib` が `createCipheriv` / `createDecipheriv` を扱えるようになったら（0.6.0 でもまだ扱えない）、host callback（SRTP は `SrtpAesProvider`）ではなく scriptc 内で暗号を使う方式を再検討する（cipher・署名・鍵の実行時 import を禁止する規則を維持するかも含めて判断する）。
+- **union の receiver と `RtpHeader` の受け渡し（9 章）**: scriptc の版を上げたら、`SrtpContext` の `instanceof` による絞り込みと `CipherAesGcm` の IV の引数（数値）を元の書き方に戻して `--lib` が通るかを確かめ、通るなら戻す。
 - **scriptc のバージョンを上げるとき**: `tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION` を変えて `sans-io:scriptc` を実行する。時刻・乱数・HMAC・hash の可否もこのビルドで決まる。診断コードと対応範囲が変わるため、失敗したファイルは個別に原因を確認し、3 章の分類と除外理由も更新する。
 
 
@@ -345,3 +363,78 @@ static-only coverage（`--fail-on blockers`、0.6.0）の error。行はマー�
 - `packages/ice` の `npm run test:coturn` 成功。`npm run test:pion-turn` は初回に `check-list-before-candidates-end.test.ts` のタイミングテスト 1 件が落ちた（7 章と同じ既知の不安定なテスト。pion-turn の 5 tests は成功）。そのファイルを単独で 10 回実行して 10 回成功し、`test:pion-turn` 全体の再実行も成功した。
 - `npm run install:browsers` の後の `npm run e2e` 成功（31 files / 88 tests と 4 files / 43 tests）。
 - `npm run doc` で生成 doc に差が出ないことを確かめ、`npm run doc:check` 成功。
+
+## 9. 波 4b（着手分）の実施結果（2026-12-19、チケット 16ff4d16）
+
+### 方式
+
+SRTP の AES は scriptc 0.6.0 の `--lib` で使えない（`createCipheriv` / `createDecipheriv` が SC4005）ため、4 章の方法どおり interface で注入する。HMAC-SHA1 は 8 章の規則（`createHmac` を `--lib` で判定）で、マーカー付きのファイルにそのまま残した。
+
+- `rtp/src/srtp/cipher/provider.ts`（マーカー付き）: `SrtpAesProvider`（`ecbEncryptBlock(key, block)`、`ctr(key, counter, data)`、`gcmSeal(key, iv, aad, plaintext)`、`gcmOpen(key, iv, aad, ciphertext, tag)`。`gcmOpen` は認証に失敗したら `undefined`）と `SrtpAeadSealed`。
+- `rtp/src/srtp/cipher/nodeAes.ts`（マーカーなし）: `node:crypto` で実装した `nodeSrtpAes`（AES-128-ECB・CTR・GCM）と、`context.ts` から移した `aes128EcbEncrypt`。
+- `SrtpSession` / `SrtcpSession`（`srtp/srtp.ts`・`srtcp.ts`、マーカーなし）が `start` で `nodeSrtpAes` を渡す。公開クラスのコンストラクタと `start` の引数は変えていない。
+- `Context` / `SrtpContext` / `SrtcpContext` は第 4 引数、`CipherAesCtr` は第 7 引数、`CipherAesGcm` は第 5 引数で provider を受け取る（必須）。どれも `werift-rtp` の実行時 export ではない（`SrtpSession.localContext` などの型として生成 doc に出る）。
+- `Session`（`srtp/session.ts`）は `ContextCls: any` と `start` をやめ、両方向の context を持つだけのクラスにした。`start` は `SrtpSession` / `SrtcpSession` がそれぞれの context クラスで持つ。
+- `CipherAesBase` を `srtp/cipher/base.ts` に移した（`cipher/index.ts` は re-export だけの barrel にした）。基底からパケットのメソッド（`encryptRtp` など）を外し、`Context.cipher` の型を `CipherAesCtr | CipherAesGcm` にした。
+- dtls: `cipher/prf.ts` から ECDH を使う `prfPreMasterSecret` と x25519 の DER 符号化を `cipher/preMasterSecret.ts`（マーカーなし）に分けた（import 元は `flight/client/flight5.ts`・`flight/server/flight6.ts`・`cipher/tls13/keyExchange.ts` とテスト）。`cipher/utils.ts` は `import * as crypto` を `import { createHmac }` にした。
+
+facade に足した呼び出し（C ABI の数値・bytes・bool で包む）:
+
+- rtp（34 → 38 export）: `srtpRoundTrip`（AES-CM / AES-GCM の `SrtpContext` で 1 パケットを保護して戻す）、`srtcpRoundTrip`、`srtpSessionKey`（KDF の session key と `generateSrtpAuthTag`）、`srtpSessionRoundTrip`（`Session` を継承したクラスで両方向の context を作る）。AES には facade 内の鍵付き XOR（`FacadeXorAes`、**AES ではない**）を渡す。ネイティブの host は本物の AES-128 を同じ interface で渡す。
+- dtls（49 → 51 export）: `dtls12Prf`（master secret・extended master secret・verify_data・`prfEncryptionKeys`・`exportKeyingMaterial`）、`dtlsPHashSha256`（`cipher/utils.ts`）。
+
+### マーカー
+
+204 → 215 件（+11、減少なし）。パッケージ別: rtp 67 → 76、dtls 58 → 60（common 10、ice 19、ice-server 10、sctp 3、webrtc 37 は変わらない）。
+
+- rtp: `srtp/cipher/{provider,base,index,ctr,gcm}.ts`、`srtp/context/{context,srtp,srtcp}.ts`、`srtp/session.ts`
+- dtls: `cipher/prf.ts`、`cipher/utils.ts`
+
+### 局所修正（挙動は変えない）
+
+- `CipherAesGcm`: IV（RFC 7714 8.1 / 9.1）と SRTCP の AAD（17 章）を `createBufferWriter` ではなく `Buffer` に直接書く。IV の関数は `RtpHeader` ではなく SSRC と sequence number を受け取る。認証の失敗は `openOrThrow` で従来どおり `SrtpAuthenticationError` にする。
+- `SrtpContext.decryptRtp`: `Object.assign(existingState, nextState)` とオブジェクトの spread を、フィールドごとのコピーにした。`encryptRtp` / `decryptRtp` は、cipher を `instanceof CipherAesGcm` で絞ってから呼ぶ（どちらの分岐も同じメソッドを同じ引数で呼ぶ）。
+- webrtc `media/codec.ts`（develop の `7ec2895bd` で入った `cloneCodecParameters`）: `(codec as Partial<RTCRtpCodec>).sdpFmtpLine` を `(codec as RTCRtpCodec).sdpFmtpLine` にした。`Partial<…>` の値のプロパティを読むと `--lib` が SC1090 になり、`sans-io:scriptc` の webrtc が落ちていた（CI は scriptc を実行しないので develop では検出されなかった）。
+
+### 新たに分かった scriptc 0.6.0 の書き方
+
+`--lib` の SC4005（「library mode requires an async_free module graph」）は位置を持たず（facade の 1:1）、facade のほかの export との組み合わせで出たり消えたりする。原因は、facade の profile の `exports` を部分集合にして 2 分探索し、残った組み合わせでメソッドの本体を `throw` に置き換えて絞った。
+
+- メソッドの本体が `return [] as any` の stub は SC2003。`import type` したクラス（`RtpHeader`）を引数の型にした基底のメソッドは SC2001 / SC2009。基底からメソッドを外し、型を具象クラスの union にした。
+- 抽象メソッドを基底クラスから呼ぶ（`Session.start` → 派生の `createContext`）と SC9001（内部エラー「no concrete override」）。基底では呼ばず、派生クラスに `start` を置く。
+- `Object.assign` とオブジェクトの spread（`{ ...state }`）は `--lib` で SC4005。フィールドごとにコピーする。
+- 関数を値に持つ class field を直接呼ぶと SC4005（3.5・8 章と同じ）。値が `(number | bigint)[]` の `createBufferWriter` も、別の呼び出し元が bigint を渡すと SC4005 になった。
+- `RtpHeader` のインスタンスを同じクラスの別のメソッドに渡す（`this.rtpInitializationVector(header, roc)`）と、facade が `rtp/headerExtension.ts` の `serializeTransportWideCC` などにも届くときに SC4005。必要な数値（SSRC・sequence number）を渡すと通る。
+- union 型の receiver（`CipherAesCtr | CipherAesGcm`）のメソッドに `RtpHeader` を渡すと、facade が `RtcpPacketConverter` にも届くときに SC4005。`instanceof` で一方のクラスに絞ってから呼ぶと通る。同じ union でも、`RtpHeader` を渡さない SRTCP のメソッド（`encryptRTCP` / `decryptRTCP`）は通った。
+- `Partial<Interface>` の値のプロパティを読むと SC1090。元の interface の型で読む。
+
+### 残り（波 4b、未マーカー）
+
+| ファイル | 根 | 方針 |
+| --- | --- | --- |
+| dtls `cipher/ec.ts` | `createECDH`（P-256 の鍵交換） | 鍵交換の provider を `CipherContext` 経由で注入する |
+| dtls `cipher/namedCurve.ts` | `generateKeyPairSync` | 同上（鍵生成） |
+| dtls `cipher/signature12.ts`、`cipher/tls13/signature.ts` | `createVerify`・`X509Certificate`・`constants`（`signature12.ts`）、`createSign` / `createVerify` / `createPrivateKey` / `X509Certificate`（`tls13/signature.ts`） | 署名・証明書の provider |
+| dtls `cipher/tls13/aead.ts`、`cipher/suites/aead.ts` | `createCipheriv` / `createDecipheriv`（DTLS 1.3 の AES-128-GCM と record number 保護の AES-ECB、DTLS 1.2 の AES-GCM / ChaCha20-Poly1305） | SRTP と同じ形（`ecbEncryptBlock`・`gcmSeal` / `gcmOpen`）の provider。ChaCha20-Poly1305 の操作も要る |
+| dtls `context/certificate.ts`、`context/cipher.ts` | `sign`（`certificate.ts`）、`createSign` / `createPrivateKey` / `generateKeyPair` / `X509Certificate`（`cipher.ts`）と上の各ファイル | 上の provider を受け取る形にする。`CipherContext` は flight（I/O）から使われるため、波 5 の `DtlsContext` の整理と一緒に進める |
+| rtp `extra/container/webm/{container,index}.ts` | `createCipheriv`（WebM の暗号化。同じ import の `randomBytes` / `randomFillSync` は 8 章の規則で許可されるが、許可名と禁止名を混ぜた import として 1 件の違反になる） | AES-CTR を `SrtpAesProvider` と同じ形で注入する |
+
+いずれも公開クラス（`DtlsSocket` などの内部、`WebmContainer`）の既定の実装を `node:crypto` のまま保つ必要があり、provider の受け渡しの経路が SRTP より長い。需要と scriptc の対応を見て判断する（6 章）。
+
+### 検証（2026-12-19、Node.js v24.24.0、scriptc 0.6.0、基点 `1f3676dd4` と未コミットの本件の差分）
+
+- `npm run sans-io:scriptc` 成功:
+  - facade の網羅漏れなし。
+  - 215 件のマーカー付きファイルと facade 7 個の static-only coverage の error 0。
+  - 7 パッケージすべての `.lib.a` を生成。
+- `npm run format` の後の検査:
+  - `npm run sans-io:check` 成功（215 件、違反 0）。
+  - `npm run test:sans-io` 成功（86 tests）。
+- `npm run type` と `npm run test:small` 成功。
+  - SRTP の既存テスト（`packages/rtp/tests/srtp` の 74 tests。AES-CM / AES-GCM の RFC ベクタ、ROC、replay、SRTCP）は、`nodeSrtpAes` を渡す形への書き換えだけで通った。
+  - DTLS の PRF・鍵交換のテストは import 先の変更だけで通った。
+- `npm run test:types --workspace import-test` 成功。
+- `npm run e2e` 成功（31 files / 88 tests と 4 files / 43 tests）。
+- `npm run doc`:
+  - `SrtpSession` / `SrtcpSession` の 4 ファイルに差が出た（`start` の継承元の表記、`SrtpSession.encrypt` の戻り値の型）。
+  - 再生成を 2 回行って同じ差分になることを確かめ、`changelog.md` に書いた。
