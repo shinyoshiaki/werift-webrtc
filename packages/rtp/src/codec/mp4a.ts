@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // RFC 3640 — RTP Payload Format for Transport of MPEG-4 Elementary Streams
 // AAC high bit-rate mode (mode=AAC-hbr), §3.3.6:
 //   AU-header = AU-size (13 bit) + AU-Index/delta (3 bit) = 16 bits per AU
@@ -358,7 +360,7 @@ export type AacHbrPacketizerOptions = PacketizerBaseOptions & {
  * AAC-hbr packetizer (RFC 3640 §3.3.6).
  * AU-size fields store the Access Unit size in octets (not size−1).
  */
-export class AacHbrPacketizer extends PacketizerBase {
+export class AacHbrPacketizer extends PacketizerBase<unknown, Buffer> {
   private readonly auDurationInSamples: number;
 
   constructor(options: AacHbrPacketizerOptions = {}) {
@@ -372,7 +374,11 @@ export class AacHbrPacketizer extends PacketizerBase {
     this.auDurationInSamples = d;
   }
 
-  packetize(data: Buffer, rtpTimestamp: number): RtpPacket[] {
+  packetize(
+    data: Buffer,
+    rtpTimestamp: number,
+    _options?: unknown,
+  ): RtpPacket[] {
     return this.packetizeAccessUnits([data], rtpTimestamp);
   }
 

@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /** @internal Issues epoch-0 record sequence numbers (RFC 6347 §4.1). */
 export interface Epoch0RecordSequenceSource {
   /** Allocates the next number. */

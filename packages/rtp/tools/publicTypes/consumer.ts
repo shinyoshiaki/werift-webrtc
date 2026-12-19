@@ -4,6 +4,7 @@ import {
   type LipSyncOptions,
   SimpleProcessorCallbackBase,
 } from "../../.tmp-decl/rtp/src/extra";
+import { Red } from "../../.tmp-decl/rtp/src/rtp/red/packet";
 
 class StaticBase {
   protected static setting = 7;
@@ -39,3 +40,8 @@ export const legacyLipSyncOptions: LipSyncOptions = {
   fillDummyAudioPacket: Buffer.alloc(0),
   ptime: 20,
 };
+
+// 従来の Red.deSerialize の Buffer | ArrayBuffer な引数が union のまま通ること
+export function redRoundTrip(input: Buffer | ArrayBuffer): Buffer {
+  return Red.deSerialize(input).serialize();
+}

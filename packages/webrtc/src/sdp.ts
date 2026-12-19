@@ -1,6 +1,4 @@
 import { randomBytes } from "crypto";
-import { isIPv4 } from "net";
-
 import {
   DTLS_ROLE_SETUP,
   DTLS_SETUP_ROLE,
@@ -9,6 +7,7 @@ import {
 } from "./const";
 import { createWebRtcDomException, createWebRtcTypeError } from "./errors";
 import { divide } from "./helper";
+import { isIPv4 } from "./imports/common";
 import { Candidate } from "./imports/ice";
 import {
   RTCRtcpFeedback,

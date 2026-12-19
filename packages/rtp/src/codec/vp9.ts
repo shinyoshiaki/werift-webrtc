@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // RFC 9628 — RTP Payload Format for VP9 Video (Standards Track, March 2025)
 // docs/rfc/rfc9628.txt
 // (Supersedes draft-ietf-payload-vp9; implement against the RFC, not the draft.)
@@ -83,7 +85,7 @@ export class Vp9RtpPayload implements DePacketizerBase {
   payload!: Buffer;
 
   static deSerialize(buf: Buffer) {
-    const { p, offset } = this.parseRtpPayload(buf);
+    const { p, offset } = Vp9RtpPayload.parseRtpPayload(buf);
     p.payload = buf.subarray(offset);
     return p;
   }
@@ -136,7 +138,7 @@ export class Vp9RtpPayload implements DePacketizerBase {
     if (p.fBit && p.pBit) {
       for (;;) {
         assertRtpCodecPayloadLength(buf, 1, "VP9", offset);
-        p.pDiff = [...p.pDiff, getBit(buf[offset], 0, 7)];
+        p.pDiff.push(getBit(buf[offset], 0, 7));
         const n = getBit(buf[offset], 7);
         offset++;
         if (n === 0) break;
@@ -171,13 +173,13 @@ export class Vp9RtpPayload implements DePacketizerBase {
       offset++;
 
       if (p.y) {
-        [...Array(p.n_s + 1)].forEach(() => {
+        for (let i = 0; i < (p.n_s ?? 0) + 1; i++) {
           assertRtpCodecPayloadLength(buf, 4, "VP9", offset);
           p.width.push(buf.readUInt16BE(offset));
           offset += 2;
           p.height.push(buf.readUInt16BE(offset));
           offset += 2;
-        });
+        }
       }
 
       if (p.g) {
@@ -187,7 +189,7 @@ export class Vp9RtpPayload implements DePacketizerBase {
       }
 
       if (p.n_g > 0) {
-        [...Array(p.n_g).keys()].forEach((i) => {
+        for (let i = 0; i < p.n_g; i++) {
           assertRtpCodecPayloadLength(buf, 1, "VP9", offset);
           p.pgT.push(getBit(buf[offset], 0, 3));
           p.pgU.push(getBit(buf[offset], 3));
@@ -196,13 +198,13 @@ export class Vp9RtpPayload implements DePacketizerBase {
 
           p.pgP_Diff[i] = [];
           if (r > 0) {
-            [...Array(r)].forEach(() => {
+            for (let j = 0; j < r; j++) {
               assertRtpCodecPayloadLength(buf, 1, "VP9", offset);
               p.pgP_Diff[i].push(buf[offset]);
               offset++;
-            });
+            }
           }
-        });
+        }
       }
     }
     return { offset, p };
@@ -241,7 +243,7 @@ export type Vp9PacketizeOptions = {
  * Packetize one VP9 frame with the minimal 1-byte descriptor (RFC 9628).
  * Picture ID / layer / SS extensions are not sent (legal optional subset).
  */
-export class Vp9Packetizer extends PacketizerBase {
+export class Vp9Packetizer extends PacketizerBase<Vp9PacketizeOptions, Buffer> {
   private readonly defaultIsKeyframe: boolean;
 
   constructor(options: Vp9PacketizerOptions = {}) {

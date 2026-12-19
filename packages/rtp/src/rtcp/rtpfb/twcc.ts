@@ -1,13 +1,14 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import {
   BitWriter2,
   bufferReader,
   bufferWriter,
-  debug,
   getBit,
-} from "../../imports/common";
+} from "../../imports/commonSansIo";
 import { RtcpHeader } from "../header";
 
-const log = debug("werift/rtp/rtcp/rtpfb/twcc");
+type Log = (message: string, detail?: unknown) => void;
 
 /* RTP Extensions for Transport-wide Congestion Control
  * draft-holmer-rmcat-transport-wide-cc-extensions-01
@@ -56,7 +57,27 @@ export class TransportWideCC {
   header!: RtcpHeader;
 
   constructor(props: Partial<TransportWideCC> = {}) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("count")) this.count = props.count!;
+    if (keys.includes("length")) this.length = props.length!;
+    if (keys.includes("senderSsrc")) this.senderSsrc = props.senderSsrc!;
+    if (keys.includes("mediaSourceSsrc")) {
+      this.mediaSourceSsrc = props.mediaSourceSsrc!;
+    }
+    if (keys.includes("baseSequenceNumber")) {
+      this.baseSequenceNumber = props.baseSequenceNumber!;
+    }
+    if (keys.includes("packetStatusCount")) {
+      this.packetStatusCount = props.packetStatusCount!;
+    }
+    if (keys.includes("referenceTime"))
+      this.referenceTime = props.referenceTime!;
+    if (keys.includes("fbPktCount")) this.fbPktCount = props.fbPktCount!;
+    if (keys.includes("packetChunks")) this.packetChunks = props.packetChunks!;
+    if (keys.includes("recvDeltas")) this.recvDeltas = props.recvDeltas!;
+    if (keys.includes("header")) this.header = props.header!;
     if (!this.header) {
       this.header = new RtcpHeader({
         type: 205,
@@ -105,7 +126,13 @@ export class TransportWideCC {
             ) {
               for (let _ = 0; _ < packetNumberToProcess; _++) {
                 recvDeltas.push(
-                  new RecvDelta({ type: packetStatus.packetStatus as any }),
+                  new RecvDelta({
+                    type:
+                      packetStatus.packetStatus ===
+                      PacketStatus.TypeTCCPacketReceivedLargeDelta
+                        ? PacketStatus.TypeTCCPacketReceivedLargeDelta
+                        : PacketStatus.TypeTCCPacketReceivedSmallDelta,
+                  }),
                 );
               }
             }
@@ -177,7 +204,7 @@ export class TransportWideCC {
     });
   }
 
-  serialize() {
+  serialize(log?: Log) {
     const constBuf = bufferWriter(
       [4, 4, 2, 2, 3, 1],
       [
@@ -199,8 +226,8 @@ export class TransportWideCC {
         .map((delta) => {
           try {
             return delta.serialize();
-          } catch (error: any) {
-            log(error?.message);
+          } catch (error) {
+            log?.(error instanceof Error ? error.message : String(error));
             return undefined;
           }
         })
@@ -314,7 +341,12 @@ export class RunLengthChunk {
   runLength!: number;
 
   constructor(props: Partial<RunLengthChunk> = {}) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("packetStatus")) this.packetStatus = props.packetStatus!;
+    if (keys.includes("runLength")) this.runLength = props.runLength!;
     this.type = PacketChunk.TypeTCCRunLengthChunk;
   }
 
@@ -370,7 +402,12 @@ export class StatusVectorChunk {
   symbolList: number[] = [];
 
   constructor(props: Partial<StatusVectorChunk> = {}) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("symbolSize")) this.symbolSize = props.symbolSize!;
+    if (keys.includes("symbolList")) this.symbolList = props.symbolList!;
   }
 
   static deSerialize(data: Buffer) {
@@ -423,7 +460,12 @@ export class RecvDelta {
   delta!: number;
 
   constructor(props: Partial<RecvDelta> = {}) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type;
+    if (keys.includes("delta")) this.delta = props.delta!;
+    if (keys.includes("parsed")) this.parsed = props.parsed!;
   }
 
   static deSerialize(data: Buffer) {
@@ -507,6 +549,14 @@ export class PacketResult {
   /** TWCC packet status symbol (for delta presence). */
   status: PacketStatus = PacketStatus.TypeTCCPacketNotReceived;
   constructor(props: Partial<PacketResult>) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("sequenceNumber"))
+      this.sequenceNumber = props.sequenceNumber!;
+    if (keys.includes("delta")) this.delta = props.delta!;
+    if (keys.includes("received")) this.received = props.received!;
+    if (keys.includes("receivedAtMs")) this.receivedAtMs = props.receivedAtMs!;
+    if (keys.includes("status")) this.status = props.status!;
   }
 }

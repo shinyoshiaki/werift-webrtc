@@ -1,10 +1,12 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import {
   type RtpPacket,
   uint16Add,
   uint16Gte,
   uint32Add,
   uint32Gt,
-} from "../..";
+} from "../../sansio";
 import type { Processor } from "./interface";
 import type { RtpOutput } from "./rtpCallback";
 
@@ -30,6 +32,20 @@ export interface JitterBufferOutput extends RtpOutput {
  * - sequence numbers and timestamps are compared with uint16 / uint32
  *   wraparound
  */
+interface JitterBufferStats {
+  jitterBuffer?: string;
+  duplicate?: { count: number; sequenceNumber: number; timestamp: string };
+  buffer_overflow?: { count: number; timestamp: string };
+  timeout_packet?: {
+    count: number;
+    at: string;
+    sequenceNumber: number;
+    elapsedSec: number;
+    baseTimestamp: number;
+    timestamp: number;
+  };
+}
+
 export class JitterBufferBase
   implements Processor<JitterBufferInput, JitterBufferOutput>
 {
@@ -38,11 +54,11 @@ export class JitterBufferBase
   private options: JitterBufferOptions;
   /**uint16. sequence number of the last output packet */
   private presentSeqNum?: number;
-  private rtpBuffer: { [sequenceNumber: number]: RtpPacket } = {};
+  private rtpBuffer = new Map<number, RtpPacket>();
   private get expectNextSeqNum() {
     return uint16Add(this.presentSeqNum!, 1);
   }
-  private internalStats = {};
+  private internalStats: JitterBufferStats = {};
 
   constructor(clockRate: number, options: Partial<JitterBufferOptions> = {}) {
     this.clockRate = clockRate;
@@ -55,14 +71,14 @@ export class JitterBufferBase
   toJSON() {
     return {
       ...this.internalStats,
-      rtpBufferLength: Object.values(this.rtpBuffer).length,
+      rtpBufferLength: this.rtpBuffer.size,
       presentSeqNum: this.presentSeqNum,
       expectNextSeqNum: this.expectNextSeqNum,
     };
   }
 
   private stop() {
-    this.rtpBuffer = {};
+    this.rtpBuffer.clear();
   }
 
   processInput(input: JitterBufferInput): JitterBufferOutput[] {
@@ -95,7 +111,7 @@ export class JitterBufferBase
     // duplicate, or a packet whose loss was already given up
     if (
       uint16Gte(this.presentSeqNum, sequenceNumber) ||
-      this.rtpBuffer[sequenceNumber]
+      this.rtpBuffer.has(sequenceNumber)
     ) {
       this.internalStats["duplicate"] = {
         count: (this.internalStats["duplicate"]?.count ?? 0) + 1,
@@ -105,7 +121,7 @@ export class JitterBufferBase
       return [];
     }
 
-    this.rtpBuffer[sequenceNumber] = rtp;
+    this.rtpBuffer.set(sequenceNumber, rtp);
     this.releaseContinuous(output);
 
     const timeoutSeqNum = this.findLatestTimeoutSeqNum(timestamp);
@@ -137,7 +153,9 @@ export class JitterBufferBase
   }
 
   private sortedBuffer() {
-    return Object.values(this.rtpBuffer).sort(
+    const values: RtpPacket[] = [];
+    for (const rtp of this.rtpBuffer.values()) values.push(rtp);
+    return values.sort(
       (a, b) =>
         this.distance(a.header.sequenceNumber) -
         this.distance(b.header.sequenceNumber),
@@ -148,11 +166,11 @@ export class JitterBufferBase
   private releaseContinuous(output: JitterBufferOutput[]) {
     for (;;) {
       const next = this.expectNextSeqNum;
-      const rtp = this.rtpBuffer[next];
+      const rtp = this.rtpBuffer.get(next);
       if (!rtp) {
         return;
       }
-      delete this.rtpBuffer[next];
+      this.rtpBuffer.delete(next);
       this.presentSeqNum = next;
       output.push({ rtp });
     }
@@ -175,7 +193,7 @@ export class JitterBufferBase
           isPacketLost: { from: this.expectNextSeqNum, to: uint16Add(seq, -1) },
         });
       }
-      delete this.rtpBuffer[seq];
+      this.rtpBuffer.delete(seq);
       this.presentSeqNum = seq;
       output.push({ rtp });
     }
@@ -186,7 +204,7 @@ export class JitterBufferBase
   private findLatestTimeoutSeqNum(baseTimestamp: number) {
     let latestTimeoutSeqNum: number | undefined;
 
-    for (const rtp of Object.values(this.rtpBuffer)) {
+    for (const rtp of this.rtpBuffer.values()) {
       const { timestamp, sequenceNumber } = rtp.header;
 
       if (uint32Gt(timestamp, baseTimestamp)) {

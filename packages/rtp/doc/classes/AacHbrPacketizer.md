@@ -11,7 +11,7 @@ AU-size fields store the Access Unit size in octets (not size−1).
 
 ## Extends
 
-- [`PacketizerBase`](PacketizerBase.md)
+- [`PacketizerBase`](PacketizerBase.md)\<`unknown`, `Buffer`\>
 
 ## Constructors
 
@@ -105,7 +105,7 @@ AU-size fields store the Access Unit size in octets (not size−1).
 
 ### packetize()
 
-> **packetize**(`data`, `rtpTimestamp`): [`RtpPacket`](RtpPacket.md)[]
+> **packetize**(`data`, `rtpTimestamp`, `_options?`): [`RtpPacket`](RtpPacket.md)[]
 
 #### Parameters
 
@@ -116,6 +116,10 @@ AU-size fields store the Access Unit size in octets (not size−1).
 ##### rtpTimestamp
 
 `number`
+
+##### \_options?
+
+`unknown`
 
 #### Returns
 

@@ -28,6 +28,36 @@ import { ServerHello } from "../../../packages/dtls/src/handshake/message/server
 import { ServerHelloDone } from "../../../packages/dtls/src/handshake/message/server/helloDone.ts";
 import { ServerHelloVerifyRequest } from "../../../packages/dtls/src/handshake/message/server/helloVerifyRequest.ts";
 import { ServerKeyExchange } from "../../../packages/dtls/src/handshake/message/server/keyExchange.ts";
+import { EncryptedExtensions } from "../../../packages/dtls/src/handshake/message/tls13/encryptedExtensions.ts";
+import { KeyUpdate } from "../../../packages/dtls/src/handshake/message/tls13/keyUpdate.ts";
+import { NewSessionTicket } from "../../../packages/dtls/src/handshake/message/tls13/newSessionTicket.ts";
+import { HandshakeReassembler } from "../../../packages/dtls/src/record/message/reassembler.ts";
+import {
+  assertDtls12CipherSuitesOption,
+  dtls12CipherSuites,
+} from "../../../packages/dtls/src/cipher/dtls12Suites.ts";
+import { Epoch0RecordSequence } from "../../../packages/dtls/src/engine/v1_3/epoch0-record-sequence.ts";
+import {
+  EXT_EARLY_DATA,
+  EXT_PADDING,
+} from "../../../packages/dtls/src/handshake/extensions/ids.ts";
+import { SignatureAlgorithms } from "../../../packages/dtls/src/handshake/extensions/signatureAlgorithms.ts";
+import { SupportedVersions } from "../../../packages/dtls/src/handshake/extensions/supportedVersions.ts";
+import { assertUniqueExtensions } from "../../../packages/dtls/src/handshake/extensions/unique.ts";
+import { DtlsAck } from "../../../packages/dtls/src/handshake/message/tls13/ack.ts";
+import { Certificate13 } from "../../../packages/dtls/src/handshake/message/tls13/certificate.ts";
+import { CertificateRequest13 } from "../../../packages/dtls/src/handshake/message/tls13/certificateRequest.ts";
+import { CertificateVerify13 } from "../../../packages/dtls/src/handshake/message/tls13/certificateVerify.ts";
+import { isStandardHandshakeValidation } from "../../../packages/dtls/src/handshake/validation.ts";
+import {
+  normalizeLoopbackHost,
+  resolvePeerIdentityMode,
+} from "../../../packages/dtls/src/peer.ts";
+import {
+  parseUnifiedHeader,
+  serializeUnifiedHeader,
+} from "../../../packages/dtls/src/record/v1_3/header.ts";
+import { computeDtlsRtoMs } from "../../../packages/dtls/src/retransmission.ts";
 import { DtlsRandom } from "../../../packages/dtls/src/handshake/random.ts";
 import { crc32 } from "../../../packages/dtls/src/imports/commonSansIo.ts";
 import { FragmentedHandshake } from "../../../packages/dtls/src/record/message/fragment.ts";
@@ -217,4 +247,107 @@ export function downgradeSentinelPresent(random: Uint8Array): boolean {
 /** DTLS version name of a wire version ("" when unknown). */
 export function dtlsVersionName(wire: number): string {
   return wireToDtlsVersion(wire) ?? "";
+}
+
+export function encryptedExtensionsRoundTrip(data: Uint8Array): Uint8Array {
+  return EncryptedExtensions.deSerialize(Buffer.from(data)).serialize();
+}
+
+export function keyUpdateRoundTrip(data: Uint8Array): Uint8Array {
+  return KeyUpdate.deSerialize(Buffer.from(data)).serialize();
+}
+
+export function newSessionTicketRoundTrip(data: Uint8Array): Uint8Array {
+  return NewSessionTicket.deSerialize(Buffer.from(data)).serialize();
+}
+
+export function reassemblerPartialSize(data: Uint8Array): number {
+  const reassembler = new HandshakeReassembler();
+  const body = Buffer.from(data);
+  if (body.length === 0) return reassembler.size;
+  reassembler.add(
+    new FragmentedHandshake(
+      HandshakeType.client_hello_1,
+      body.length + 1,
+      0,
+      0,
+      body.length,
+      body,
+    ),
+  );
+  return reassembler.size;
+}
+
+export function dtls12SuiteCount(): number {
+  assertDtls12CipherSuitesOption(undefined);
+  return dtls12CipherSuites(undefined).length;
+}
+
+export function epoch0SequencePeek(): number {
+  const sequence = new Epoch0RecordSequence();
+  sequence.next();
+  return sequence.peekNext();
+}
+
+export function extensionIdsSum(): number {
+  return EXT_PADDING + EXT_EARLY_DATA;
+}
+
+export function signatureAlgorithmsLength(): number {
+  return SignatureAlgorithms.create().serializeData().length;
+}
+
+export function supportedVersionsClientLength(): number {
+  return SupportedVersions.forClient([1, 2]).serializeClientData().length;
+}
+
+export function uniqueExtensionsAccepted(): boolean {
+  assertUniqueExtensions([], "facade");
+  return true;
+}
+
+export function dtlsAckRoundTrip(data: Uint8Array): Uint8Array {
+  return DtlsAck.deSerialize(Buffer.from(data)).serialize();
+}
+
+export function certificate13Empty(): Uint8Array {
+  return Certificate13.createEmpty().serialize();
+}
+
+export function certificateRequest13Empty(): Uint8Array {
+  return CertificateRequest13.create().serialize();
+}
+
+export function certificateVerify13Empty(): Uint8Array {
+  return CertificateVerify13.createEmpty().serialize();
+}
+
+export function standardHandshakeValidationSelected(): boolean {
+  return isStandardHandshakeValidation(undefined);
+}
+
+export function peerIdentityModeName(): string {
+  return resolvePeerIdentityMode({});
+}
+
+export function normalizedLoopback(host: string): string {
+  return normalizeLoopbackHost(host);
+}
+
+export function unifiedHeaderRoundTrip(
+  epoch: number,
+  sequenceNumber: number,
+  ciphertextLength: number,
+): Uint8Array {
+  return parseUnifiedHeader(
+    serializeUnifiedHeader(epoch, sequenceNumber, ciphertextLength),
+  ).serialized;
+}
+
+export function dtlsRtoMs(rttMs: number, retransmitCount: number): number {
+  return computeDtlsRtoMs({
+    rttMs,
+    retransmitCount,
+    useSrtpProfile: false,
+  });
 }
