@@ -5,6 +5,7 @@ import {
   checkFacade,
   findMinimalFailingExports,
   parseScriptcArgs,
+  readExportsList,
 } from "./scriptc.mjs";
 import { arrangeRepository, marked } from "./testUtil.mjs";
 
@@ -121,6 +122,44 @@ test("suppresses missing runtime exports only with a reasoned allowlist entry", 
   // Assert: 許可リストにない export だけが漏れとして報告される
   assert.equal(problems.length, 1);
   assert.match(problems[0], /does not reference runtime export `missing`/);
+});
+
+test("rejects an allowlist entry for an export the facade already references", () => {
+  // Arrange: facade が参照している export を許可リストに重複登録する
+  const fixture = arrangeFacade(
+    {
+      "packages/a/src/lib.ts": marked("export const value = 1;\n"),
+      [`${FACADE}/a.entry.mts`]:
+        'import { value } from "../../../packages/a/src/lib";\nexport function run(): number { return value; }\n',
+    },
+    {
+      "packages/a/src/lib.ts#value": "不要になった許可",
+    },
+  );
+  const markedFiles = [fixture.file("packages/a/src/lib.ts")];
+
+  // Act: export 単位の網羅を検査する
+  const problems = checkFixture(fixture, markedFiles);
+
+  // Assert: 参照済みの export は許可リストに残っていてはいけない
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /is referenced by the facade; remove it/);
+});
+
+test("counts a shorthand property as a runtime reference", () => {
+  // Arrange: facade が import した値を shorthand property `{ value }` で参照する
+  const fixture = arrangeFacade({
+    "packages/a/src/lib.ts": marked("export const value = 1;\n"),
+    [`${FACADE}/a.entry.mts`]:
+      'import { value } from "../../../packages/a/src/lib";\nexport function run() { return { value }; }\n',
+  });
+  const markedFiles = [fixture.file("packages/a/src/lib.ts")];
+
+  // Act: export 単位の網羅を検査する
+  const problems = checkFixture(fixture, markedFiles);
+
+  // Assert: shorthand property の値も実行時参照として数えられ、漏れにならない
+  assert.deepEqual(problems, []);
 });
 
 test("rejects allowlist entries with blank reasons or no matching export", () => {
@@ -256,4 +295,43 @@ test("parses --bisect and rejects unknown or missing arguments", () => {
   assert.deepEqual(parseScriptcArgs(["--bisect=rtp"]), { bisect: "rtp" });
   assert.throws(() => parseScriptcArgs(["--bisect"]), /needs a package/);
   assert.throws(() => parseScriptcArgs(["--other"]), /unknown option/);
+});
+
+test("readExportsList reports malformed shapes instead of throwing", () => {
+  // Arrange: 配列でない JSON・要素が object でない JSON・文字列でない symbol の JSON を用意する
+  const root = arrangeRepository({
+    "bad-root.json": "{}\n",
+    "bad-entry.json":
+      '[\n  1,\n  { "export": "x", "symbol": 2 },\n  { "export": "", "symbol": "werift_a_ok" },\n  { "export": "x", "symbol": "bad" }\n]\n',
+    "good.json":
+      '[\n  { "export": "run", "symbol": "werift_a_run", "params": [], "returns": "f64" }\n]\n',
+  });
+
+  // Act: 3 つの exports.json を読み込む
+  const badRoot = readExportsList("a", path.join(root, "bad-root.json"));
+  const badEntry = readExportsList("a", path.join(root, "bad-entry.json"));
+  const good = readExportsList("a", path.join(root, "good.json"));
+
+  // Assert: 不正な構造は問題文になり、正しい定義だけが通る
+  assert.equal(badRoot.exportsList, null);
+  assert.match(badRoot.problems[0], /expected a JSON array/);
+  assert.equal(badEntry.problems.length, 4);
+  assert.ok(
+    badEntry.problems.some((p) => p.includes("export[0] must be an object")),
+  );
+  assert.ok(
+    badEntry.problems.some((p) =>
+      p.includes("must have a non-empty string `symbol`"),
+    ),
+  );
+  assert.ok(
+    badEntry.problems.some((p) =>
+      p.includes("must have a non-empty string `export`"),
+    ),
+  );
+  assert.ok(
+    badEntry.problems.some((p) => p.includes("symbol bad must start with")),
+  );
+  assert.deepEqual(good.problems, []);
+  assert.equal(good.exportsList.length, 1);
 });

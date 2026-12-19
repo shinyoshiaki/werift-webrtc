@@ -14,7 +14,7 @@
 //
 // With `--bisect <pkg>`, binary-splits that package's facade exports through
 // `scriptc build --lib --profile` to print a 1-minimal failing export set and
-// its diagnostics (T3).
+// its diagnostics.
 //
 // scriptc is fetched with `npx --yes scriptc@SCRIPTC_VERSION` (about 550MB on the
 // first run); it is intentionally not a devDependency.
@@ -272,7 +272,13 @@ function collectReferencedSymbols(program, checker, entryFile, markedSet) {
     }
     if (ts.isTypeNode(node)) return;
     if (ts.isIdentifier(node)) {
-      const symbol = checker.getSymbolAtLocation(node);
+      const parent = node.parent;
+      const symbol =
+        parent &&
+        ts.isShorthandPropertyAssignment(parent) &&
+        parent.name === node
+          ? checker.getShorthandAssignmentValueSymbol(parent)
+          : checker.getSymbolAtLocation(node);
       if (symbol) addSymbol(symbol);
       return;
     }
@@ -379,7 +385,15 @@ export function checkFacade({
     for (const exported of ownRuntimeExports(checker, sourceFile)) {
       const key = `${relFile}#${exported.name}`;
       knownKeys.add(key);
-      if (refs.has(exported.symbol) || allowlist.entries.has(key)) continue;
+      const referenced = refs.has(exported.symbol);
+      const allowed = allowlist.entries.has(key);
+      if (referenced && allowed) {
+        problems.push(
+          `${allowlistRel}: allowlist entry ${JSON.stringify(key)} is referenced by the facade; remove it`,
+        );
+        continue;
+      }
+      if (referenced || allowed) continue;
       problems.push(
         `facade does not reference runtime export \`${exported.name}\` of ${relFile} (call it from the facade or add a reason to ${allowlistRel})`,
       );
@@ -396,7 +410,7 @@ export function checkFacade({
 }
 
 /** Reads and validates a package facade's `<pkg>.exports.json`. */
-function readExportsList(pkg, exportsFile) {
+export function readExportsList(pkg, exportsFile) {
   let exportsList;
   try {
     exportsList = JSON.parse(readFileSync(exportsFile, "utf8"));
@@ -406,9 +420,33 @@ function readExportsList(pkg, exportsFile) {
       problems: [`${rel(exportsFile)}: invalid JSON (${error.message})`],
     };
   }
+  if (!Array.isArray(exportsList)) {
+    return {
+      exportsList: null,
+      problems: [`${rel(exportsFile)}: expected a JSON array of exports`],
+    };
+  }
   const prefix = `werift_${abiName(pkg)}_`;
   const problems = [];
-  for (const entry of exportsList) {
+  for (let index = 0; index < exportsList.length; index++) {
+    const entry = exportsList[index];
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      problems.push(
+        `${rel(exportsFile)}: export[${index}] must be an object with string \`export\` and \`symbol\``,
+      );
+      continue;
+    }
+    if (typeof entry.export !== "string" || entry.export.length === 0) {
+      problems.push(
+        `${rel(exportsFile)}: export[${index}] must have a non-empty string \`export\``,
+      );
+    }
+    if (typeof entry.symbol !== "string" || entry.symbol.length === 0) {
+      problems.push(
+        `${rel(exportsFile)}: export[${index}] must have a non-empty string \`symbol\``,
+      );
+      continue;
+    }
     if (!entry.symbol.startsWith(prefix)) {
       problems.push(
         `${rel(exportsFile)}: symbol ${entry.symbol} must start with ${prefix}`,
@@ -691,7 +729,8 @@ async function main() {
       for (const problem of outcome.failure.problems) {
         console.error(problem);
       }
-      process.exit(1);
+      process.exitCode = 1;
+      return;
     } finally {
       rmSync(outDir, { recursive: true, force: true });
     }

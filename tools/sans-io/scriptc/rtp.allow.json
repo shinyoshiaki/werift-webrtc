@@ -1,5 +1,3 @@
 {
-  "packages/rtp/src/codec/base.ts#DePacketizerBase": "abstract base strategy for codec depacketizers; concrete payload classes are exercised by the facade",
-  "packages/rtp/src/codec/base.ts#PacketizerBase": "abstract base class for codec packetizers; concrete packetizers are exercised by the facade",
-  "packages/rtp/src/srtp/cipher/base.ts#CipherAesBase": "abstract base class for SRTP ciphers; constructor requires a host-injected AES provider and concrete ciphers are exercised through SrtpContext"
+  "packages/rtp/src/codec/base.ts#DePacketizerBase": "abstract base strategy for codec depacketizers; concrete payload classes are exercised by the facade"
 }

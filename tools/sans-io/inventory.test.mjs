@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
-import { checkSansIo } from "./check.mjs";
-import { NON_SANS_IO_IMPORT_PREFIX, takeInventory } from "./inventory.mjs";
+import { checkSansIo, repositoryRoot } from "./check.mjs";
+import {
+  FULL_BARREL_ROOTS,
+  NON_SANS_IO_IMPORT_PREFIX,
+  takeInventory,
+} from "./inventory.mjs";
 import { arrangeCategories, arrangeRepository, marked } from "./testUtil.mjs";
 
 test("sorts unmarked product files into A, B, C, D and the full barrels", () => {
@@ -93,4 +99,25 @@ test("depends on the wording of the non-Sans-I/O import violation", () => {
     violations[0].reason.startsWith(NON_SANS_IO_IMPORT_PREFIX),
     violations[0].reason,
   );
+});
+
+test("FULL_BARREL_ROOTS stays in sync with the common full barrel and Sans-I/O barrel", () => {
+  // Arrange: common/src/index.ts と common/src/sansio.ts の直接 re-export を読む
+  const directModules = (file) =>
+    [
+      ...readFileSync(path.join(repositoryRoot, file), "utf8").matchAll(
+        /^export\s+\*\s+from\s+"\.\/([^"]+)";$/gm,
+      ),
+    ].map((match) => match[1]);
+  const indexModules = directModules("packages/common/src/index.ts");
+  const sansioModules = new Set(directModules("packages/common/src/sansio.ts"));
+
+  // Act: full barrel だけが直接 re-export するモジュールの root を求める
+  const expectedRoots = indexModules
+    .filter((name) => name !== "sansio" && !sansioModules.has(name))
+    .map((name) => `packages/common/src/${name}.ts`)
+    .sort();
+
+  // Assert: FULL_BARREL_ROOTS が barrel 構成の変化に追随して同期している
+  assert.deepEqual([...FULL_BARREL_ROOTS].sort(), expectedRoots);
 });

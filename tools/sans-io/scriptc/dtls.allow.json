@@ -1,3 +1,0 @@
-{
-  "packages/dtls/src/cipher/suites/abstract.ts#default": "abstract Cipher base class cannot be instantiated from the C ABI; concrete subclasses are exercised by the facade"
-}
