@@ -288,6 +288,57 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 
 計画 1 と T1〜T4 は、すぐ着手できる。計画 2・3 は原因ごとに 1 チケットとし、計画 4・5 は需要を見て判断する。各計画では、着手時に T2 で件数を取り直し、facade 経由の `--lib` で判定し、通らないものは診断の code・位置・到達区分を 5 章に記録する。
 
+### 6.3 次のチケットで行うこと
+
+次のチケットは、T1・T2 と計画 1 をまとめて行う。どれも公開 API を変えず、後に続く計画の件数を測る道具になる。T3・T4 は、その次のチケットにする。
+
+#### 作業
+
+1. **T1: CI の job**
+   - `.github/workflows/nodejs.yml` に、Node 24.x で `npm run sans-io:scriptc` を実行する job を足す。
+   - 対象は、`pull_request` と `push` のうち、`packages/*/src/**`・`tools/sans-io/**`・`package-lock.json` が変わったものに限る。
+   - npx のキャッシュ（`~/.npm/_npx`）を、`SCRIPTC_VERSION` を key にして保存する。初回は約 550 MB をダウンロードし、手元ではキャッシュがあれば全体で約 1 分かかった。
+   - 新しい action（`actions/cache` など）を使う場合は、`gh actions-lock` で `.github/workflows/actions.lock` を更新する。
+   - 最初は必須にしない（7 章）。
+   - ルート `AGENTS.md` の Commands と Validation の「CI doesn't run scriptc」を、job に合わせて直す。
+2. **T2: 棚卸しのスクリプト**
+   - `tools/sans-io/inventory.mjs` を足し、2.3 の手順を実装する。手順は次の 3 つ。
+     - `packages/*/src` を一時ディレクトリに複製する。
+     - 全ファイルにマーカーを付けて `checkSansIo({ rootDir })` を実行する。
+     - `runtimeClosure` で区分を判定する。
+   - 出力は次の 3 つ。
+     - 区分 A〜D の件数とファイル
+     - 根ごとの経由件数
+     - `--coverage` を付けたときの、区分 A・B の static-only coverage の診断
+   - `check.mjs` の export だけを使い、`check.mjs` 自体は変えない。
+   - 区分の判定は、`tools/sans-io/testUtil.mjs` の一時ディレクトリで小さな fixture を作ってテストする（区分ごとに 1 例以上）。
+   - `package.json` に `sans-io:inventory` を足す。
+3. **計画 1: 局所修正**
+   - ice `candidate.ts`:
+     - `isIPv4` の import を `./imports/common` から `./imports/commonSansIo` に替える。
+     - `fromSdp` の `(kwargs as any)["related_address"] = …`（80 行目付近）の SC1090 を直す。`kwargs` を、optional のフィールドを持つ型で宣言して代入する。
+     - その後、`internal/checkMessages.ts` と一緒にマーカーを付け、ice の facade から `Candidate.fromSdp` / `toSdp`、`candidatePriority`、`checkMessages.ts` の `buildCheckRequest`・`encodeTxUsername` / `decodeTxUsername` などを呼ぶ。
+   - dtls `engine/v1_3/types.ts`:
+     - 末尾の `export const log = debug(…)` を、マーカーなしの新しいファイル（`engine/v1_3/log.ts` など）に移す。
+     - import 元（`flight/dispatch.ts`、`flight/client/flight5.ts`、`flight/server/flight5.ts` など）を書き換える。
+     - `types.ts` は `debug` を import しなくなるので、マーカーを付けて dtls の facade から呼ぶ。
+     - ログの namespace と出力は変えない。
+   - T2 で取り直して、`candidate.ts` を経由するファイル（`provisional.ts` など）のうち新たに閉じたものがあれば、同じチケットで判定する。
+
+#### 完了条件
+
+- `sans-io:scriptc` の CI job が、PR で動く。
+- `npm run sans-io:inventory` の出力が、2.2 の区分の件数と一致する。食い違う場合は、2.2 と 5 章を新しい値に直す。
+- `candidate.ts`・`internal/checkMessages.ts`・`engine/v1_3/types.ts` がマーカー付きになる。マーカー付きファイルは 215 件から減らない。
+- 2.2・5.2・6.2 が、取り直した件数に合っている。
+
+#### 検証
+
+- `npm run sans-io:check`、`npm run test:sans-io`、Node 24 での `npm run sans-io:scriptc`。
+- ice と dtls の `npm test`。SDP の candidate の parse / serialize の既存テストが、変更なしで通ること。
+- `npm run type`、`npm run test:small`。
+- CI の job は、PR 上で 1 回成功させる。マーカー付きファイルに `--lib` で落ちる変更を一時的に入れて落ちることも確かめ、その変更はマージ前に消す。
+
 ## 7. 見直し条件
 
 - **棚卸しの取り直し**: 計画に着手するとき、または develop に大きな機能が入ったときに、2.3 の方法（T2 の後はそのスクリプト）で取り直し、2.2 と 5 章を更新する。
