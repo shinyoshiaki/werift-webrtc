@@ -8,7 +8,7 @@ import type {
 } from "./candidateError";
 import { CandidateGatherer } from "./candidateGatherer";
 import {
-  connectivityCheckMaxLifetimeMs,
+  connectivityCheckReplayCacheTtlMs,
   connectivityCheckTransactionOptions,
 } from "./connectivityCheck";
 import { ConsentFreshness } from "./consent";
@@ -105,14 +105,13 @@ import type { Protocol, TransactionRequestOptions } from "./types/model";
 const log = debug("werift-ice : packages/ice/src/ice.ts : log");
 
 /**
- * Lifetime of one connectivity-check transaction for the SPED Binding
- * Response replay cache: derived from the connectivity check policy (the
- * longest schedule the configured RTO options can produce, at least one TCP
- * check timeout), so a retransmission arriving near the end of a transaction
- * still gets the cached response bytes.
+ * Lifetime of the SPED Binding Response replay cache. Uses the fixed
+ * protocol-wide maximum of a peer's connectivity-check schedule plus a
+ * network margin, independent of this agent's own connectivityCheckRto
+ * (the peer that retransmits the same request has its own configuration).
  */
-function stunTransactionLifetimeMs(options: IceOptions) {
-  return connectivityCheckMaxLifetimeMs(options.connectivityCheckRto);
+function stunTransactionLifetimeMs() {
+  return connectivityCheckReplayCacheTtlMs();
 }
 
 /** Fallback STUN server when none is configured (constructor / setIceServers). */
@@ -1919,11 +1918,7 @@ export class Connection implements IceConnection {
       this.spedBindingCache.clearEntries();
       return;
     }
-    this.spedBindingCache.set(
-      txHex,
-      bytes,
-      stunTransactionLifetimeMs(this.options),
-    );
+    this.spedBindingCache.set(txHex, bytes, stunTransactionLifetimeMs());
   }
 
   /**

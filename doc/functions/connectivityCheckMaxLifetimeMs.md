@@ -8,11 +8,10 @@
 
 > **connectivityCheckMaxLifetimeMs**(`config?`): `number`
 
-Maximum lifetime (ms) a connectivity check transaction can last under
-`config`: the worst case when the initial timeout reaches its cap, and at
-least the single TCP check timeout. The SPED Binding Response replay cache
-keeps entries this long so a retransmission that arrives near the end of a
-transaction is still answered with the same bytes.
+Maximum lifetime (ms) a connectivity check transaction can last under a
+local `config`, including the RFC load floor (which can raise the initial
+timeout to the 10 s practical maximum when no explicit `initialMs` is set)
+and at least the single TCP check timeout.
 
 ## Parameters
 

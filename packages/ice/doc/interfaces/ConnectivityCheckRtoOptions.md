@@ -17,9 +17,10 @@ Every field is optional; an unset or invalid value keeps the default.
 
 Initial response timeout in milliseconds. When set it replaces the
 RFC 8445 §14.3 formula (and the RTT term), then is capped at `maxMs`.
-The default is `max(500, 20 × load, 2 × RTT + 200)` capped at `maxMs`.
-Values below 500 are allowed for tests and unusual environments; RFC
-8445 §14.3 requires at least 500 ms for a normal ICE agent.
+The default is `max(500, 20 × load, 2 × RTT + 200)`; the load term is a
+lower bound that is not reduced by `maxMs`, while the RTT term is
+capped at `maxMs`. Finite values are clamped to 10_000 ms; values below
+500 are allowed for tests and unusual environments.
 
 ***
 
@@ -28,7 +29,10 @@ Values below 500 are allowed for tests and unusual environments; RFC
 > `optional` **maxMs?**: `number`
 
 Upper bound in milliseconds of the doubled response timeout (RFC 8489
-Rm equivalent). Defaults to 2000. Also caps the initial timeout.
+Rm equivalent). Defaults to 2000. Caps the RTT term and an explicit
+`initialMs`; the effective RTO cap is raised to the initial value when
+the RFC load floor requires a larger initial RTO. Finite values are
+clamped to 10_000 ms.
 
 ***
 
@@ -36,4 +40,5 @@ Rm equivalent). Defaults to 2000. Also caps the initial timeout.
 
 > `optional` **retransmissions?**: `number`
 
-Retransmissions after the initial send; defaults to 4.
+Retransmissions after the initial send; integer 0..8, defaults to 4.
+Out-of-range or non-integer values keep the default.

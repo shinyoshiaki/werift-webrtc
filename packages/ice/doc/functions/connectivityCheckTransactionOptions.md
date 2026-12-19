@@ -11,8 +11,10 @@
 Pure policy of the response timeout and retransmissions of a connectivity
 check, shared by the live checklist and the provisional checklist (RFC 8445
 §14.3). TCP sends once with the TCP response timeout; UDP starts at
-`MAX(500ms, Ta × load, 2 × RTT + 200ms)`, capped at `maxMs`, and doubles the
-wait up to `maxMs` for each of the 4 retransmissions.
+`MAX(500ms, Ta × load, min(maxMs, 2 × RTT + 200ms))` (the load floor is not
+reduced by maxMs), and doubles the wait up to the effective max for each
+configured retransmission. All inputs are bounded and every loop over
+retransmissions is at most 8 iterations.
 
 ## Parameters
 

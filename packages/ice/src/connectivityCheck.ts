@@ -10,10 +10,27 @@ import type { TransactionRequestOptions } from "./types/model";
 export const CONNECTIVITY_CHECK_TA_MS = 20;
 /** RFC 8445 §14.3: an ICE connectivity check RTO must not be below 500 ms. */
 export const CONNECTIVITY_CHECK_RTO_MIN_MS = 500;
-/** Upper bound of the doubled RTO of one connectivity check transaction. */
+/** Default upper bound of the doubled RTO of one connectivity check transaction. */
 export const CONNECTIVITY_CHECK_RTO_MAX_MS = 2000;
 /** Retransmissions of a UDP connectivity check (initial send + 4 = 5). */
 export const CONNECTIVITY_CHECK_RETRANSMISSIONS = 4;
+/**
+ * Practical upper bound of the RTO timer values (initial / max RTO) in ms.
+ * Larger finite values are clamped to this; the RFC load floor saturates at
+ * this value too (load >= 500 pairs, since 500 × 20 ms = 10 s).
+ */
+export const CONNECTIVITY_CHECK_MAX_TIMER_MS = 10_000;
+/**
+ * Practical upper bound of configured retransmissions. Values outside the
+ * integer range 0..8 keep the default of 4, so the lifetime loops stay
+ * bounded and constant-time even for Number.MAX_SAFE_INTEGER / 2^53 inputs.
+ */
+export const CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS = 8;
+/**
+ * Extra margin on the SPED Binding Response replay cache TTL for network
+ * delay and independent or different peer retransmission schedules.
+ */
+export const CONNECTIVITY_CHECK_REPLAY_CACHE_MARGIN_MS = 30_000;
 
 /**
  * Tuning of UDP connectivity check RTOs (`IceOptions.connectivityCheckRto`).
@@ -23,17 +40,24 @@ export interface ConnectivityCheckRtoOptions {
   /**
    * Initial response timeout in milliseconds. When set it replaces the
    * RFC 8445 §14.3 formula (and the RTT term), then is capped at `maxMs`.
-   * The default is `max(500, 20 × load, 2 × RTT + 200)` capped at `maxMs`.
-   * Values below 500 are allowed for tests and unusual environments; RFC
-   * 8445 §14.3 requires at least 500 ms for a normal ICE agent.
+   * The default is `max(500, 20 × load, 2 × RTT + 200)`; the load term is a
+   * lower bound that is not reduced by `maxMs`, while the RTT term is
+   * capped at `maxMs`. Finite values are clamped to 10_000 ms; values below
+   * 500 are allowed for tests and unusual environments.
    */
   initialMs?: number;
   /**
    * Upper bound in milliseconds of the doubled response timeout (RFC 8489
-   * Rm equivalent). Defaults to 2000. Also caps the initial timeout.
+   * Rm equivalent). Defaults to 2000. Caps the RTT term and an explicit
+   * `initialMs`; the effective RTO cap is raised to the initial value when
+   * the RFC load floor requires a larger initial RTO. Finite values are
+   * clamped to 10_000 ms.
    */
   maxMs?: number;
-  /** Retransmissions after the initial send; defaults to 4. */
+  /**
+   * Retransmissions after the initial send; integer 0..8, defaults to 4.
+   * Out-of-range or non-integer values keep the default.
+   */
   retransmissions?: number;
 }
 
@@ -56,29 +80,34 @@ export interface ConnectivityCheckPolicyInput {
   config?: ConnectivityCheckRtoOptions;
 }
 
-function positiveFinite(value: number | undefined): number | undefined {
+/** Positive finite timer value clamped to the practical maximum. */
+function boundedTimer(value: number | undefined): number | undefined {
   return value !== undefined && Number.isFinite(value) && value > 0
-    ? value
+    ? Math.min(value, CONNECTIVITY_CHECK_MAX_TIMER_MS)
     : undefined;
 }
 
-function retransmissionsOf(config?: ConnectivityCheckRtoOptions) {
-  const value = config?.retransmissions;
-  return value !== undefined && Number.isInteger(value) && value >= 0
+function boundedRetransmissions(value: number | undefined): number {
+  return value !== undefined &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS
     ? value
     : CONNECTIVITY_CHECK_RETRANSMISSIONS;
 }
 
 function maxTimeoutOf(config?: ConnectivityCheckRtoOptions) {
-  return positiveFinite(config?.maxMs) ?? CONNECTIVITY_CHECK_RTO_MAX_MS;
+  return boundedTimer(config?.maxMs) ?? CONNECTIVITY_CHECK_RTO_MAX_MS;
 }
 
 /**
  * Pure policy of the response timeout and retransmissions of a connectivity
  * check, shared by the live checklist and the provisional checklist (RFC 8445
  * §14.3). TCP sends once with the TCP response timeout; UDP starts at
- * `MAX(500ms, Ta × load, 2 × RTT + 200ms)`, capped at `maxMs`, and doubles the
- * wait up to `maxMs` for each of the 4 retransmissions.
+ * `MAX(500ms, Ta × load, min(maxMs, 2 × RTT + 200ms))` (the load floor is not
+ * reduced by maxMs), and doubles the wait up to the effective max for each
+ * configured retransmission. All inputs are bounded and every loop over
+ * retransmissions is at most 8 iterations.
  */
 export function connectivityCheckTransactionOptions({
   transport,
@@ -94,64 +123,112 @@ export function connectivityCheckTransactionOptions({
     };
   }
 
-  const maxResponseTimeout = maxTimeoutOf(config);
-  const retransmissions = retransmissionsOf(config);
-  const normalizedLoad =
-    Number.isFinite(load) && load > 0 ? Math.floor(load) : 0;
-  const loadBased = CONNECTIVITY_CHECK_TA_MS * normalizedLoad;
-  const rttBased =
-    pairRtt !== undefined && Number.isFinite(pairRtt) && pairRtt > 0
-      ? Math.round(pairRtt * 1000 * 2 + 200)
-      : 0;
-  const computedInitial = Math.max(
-    CONNECTIVITY_CHECK_RTO_MIN_MS,
-    loadBased,
-    rttBased,
+  const maxResponseTimeoutBase = maxTimeoutOf(config);
+  const retransmissions = boundedRetransmissions(config?.retransmissions);
+  const maxLoad = Math.floor(
+    CONNECTIVITY_CHECK_MAX_TIMER_MS / CONNECTIVITY_CHECK_TA_MS,
   );
-  const initial = positiveFinite(config?.initialMs) ?? computedInitial;
+  const normalizedLoad =
+    load === Number.POSITIVE_INFINITY
+      ? maxLoad
+      : Number.isFinite(load) && load > 0
+        ? Math.min(Math.floor(load), maxLoad)
+        : 0;
+  const loadBased = Math.min(
+    CONNECTIVITY_CHECK_MAX_TIMER_MS,
+    Math.max(
+      CONNECTIVITY_CHECK_RTO_MIN_MS,
+      CONNECTIVITY_CHECK_TA_MS * normalizedLoad,
+    ),
+  );
+  const rttRaw =
+    pairRtt !== undefined && Number.isFinite(pairRtt) && pairRtt > 0
+      ? pairRtt * 1000 * 2 + 200
+      : 0;
+  const rttBased = Math.min(
+    CONNECTIVITY_CHECK_MAX_TIMER_MS,
+    maxResponseTimeoutBase,
+    rttRaw,
+  );
+  const computedInitial = Math.max(loadBased, rttBased);
+  const configuredInitial = boundedTimer(config?.initialMs);
+  const responseTimeout =
+    configuredInitial !== undefined
+      ? Math.min(configuredInitial, maxResponseTimeoutBase)
+      : computedInitial;
   return {
     retransmissions,
-    responseTimeout: Math.min(initial, maxResponseTimeout),
-    maxResponseTimeout,
+    responseTimeout,
+    // The cap never drops below the initial wait (RFC load floor may exceed
+    // the configured/default cap).
+    maxResponseTimeout: Math.max(maxResponseTimeoutBase, responseTimeout),
   };
 }
 
-/** Total wait (ms) of a transaction: the sum of the initial wait and every retransmission wait. */
+/**
+ * Total wait (ms) of a transaction: the sum of the initial wait and every
+ * retransmission wait. Inputs are bounded to the practical policy limits, so
+ * the loop runs at most 9 times regardless of the values passed.
+ */
 export function connectivityCheckLifetimeMs(
   options: Pick<
     ConnectivityCheckTransactionOptions,
     "retransmissions" | "responseTimeout" | "maxResponseTimeout"
   >,
 ): number {
-  let delay = options.responseTimeout;
+  const retransmissions = boundedRetransmissions(options.retransmissions);
+  const responseTimeout = boundedTimer(options.responseTimeout) ?? 0;
+  const maxResponseTimeout = Math.max(
+    responseTimeout,
+    boundedTimer(options.maxResponseTimeout) ?? 0,
+  );
+  let delay = responseTimeout;
   let total = 0;
-  for (let attempt = 0; attempt <= options.retransmissions; attempt++) {
+  for (let attempt = 0; attempt <= retransmissions; attempt++) {
     total += delay;
-    delay = Math.min(delay * 2, options.maxResponseTimeout);
+    delay = Math.min(delay * 2, maxResponseTimeout);
   }
   return total;
 }
 
 /**
- * Maximum lifetime (ms) a connectivity check transaction can last under
- * `config`: the worst case when the initial timeout reaches its cap, and at
- * least the single TCP check timeout. The SPED Binding Response replay cache
- * keeps entries this long so a retransmission that arrives near the end of a
- * transaction is still answered with the same bytes.
+ * Maximum lifetime (ms) a connectivity check transaction can last under a
+ * local `config`, including the RFC load floor (which can raise the initial
+ * timeout to the 10 s practical maximum when no explicit `initialMs` is set)
+ * and at least the single TCP check timeout.
  */
 export function connectivityCheckMaxLifetimeMs(
   config?: ConnectivityCheckRtoOptions,
 ): number {
-  const maxResponseTimeout = maxTimeoutOf(config);
-  const configuredInitial = positiveFinite(config?.initialMs);
-  const initial = Math.min(
-    maxResponseTimeout,
-    configuredInitial ?? maxResponseTimeout,
-  );
+  const maxResponseTimeoutBase = maxTimeoutOf(config);
+  const configuredInitial = boundedTimer(config?.initialMs);
+  const initial =
+    configuredInitial !== undefined
+      ? Math.min(configuredInitial, maxResponseTimeoutBase)
+      : CONNECTIVITY_CHECK_MAX_TIMER_MS;
+  const maxResponseTimeout = Math.max(maxResponseTimeoutBase, initial);
   const udp = connectivityCheckLifetimeMs({
-    retransmissions: retransmissionsOf(config),
+    retransmissions: boundedRetransmissions(config?.retransmissions),
     responseTimeout: initial,
     maxResponseTimeout,
   });
   return Math.max(udp, TCP_CHECK_RESPONSE_TIMEOUT_MS);
+}
+
+/**
+ * Fixed TTL (ms) of the SPED Binding Response replay cache, independent of
+ * the receiving agent's own RTO config: the longest schedule any valid peer
+ * configuration can produce (9 sends × 10 s cap = 90 s) plus a margin for
+ * network delay and different peer schedules. It is derived from the policy
+ * bounds only, so a receiver with a short schedule still keeps the exact
+ * response bytes for a peer that retransmits on the default schedule.
+ */
+export function connectivityCheckReplayCacheTtlMs(): number {
+  return (
+    connectivityCheckMaxLifetimeMs({
+      initialMs: CONNECTIVITY_CHECK_MAX_TIMER_MS,
+      maxMs: CONNECTIVITY_CHECK_MAX_TIMER_MS,
+      retransmissions: CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS,
+    }) + CONNECTIVITY_CHECK_REPLAY_CACHE_MARGIN_MS
+  );
 }

@@ -69,13 +69,22 @@ listed RTT/burst length plus a seeded random-loss property in
 is the single policy used by both the live checklist (`Connection`) and the
 provisional checklist (`ProvisionalChecklist` via `ProvisionalHost`):
 
-- UDP initial RTO: `min(maxMs, max(500 ms, 20 ms × load, 2 × RTT + 200 ms))`,
+- UDP initial RTO: `max(500 ms, 20 ms × load, min(maxMs, 2 × RTT + 200 ms))`,
   where `load` is the number of pairs in Waiting or In-Progress on that
-  checklist and `RTT` is `pair.rtt` when known.
-- UDP retransmissions: 4 (5 sends).
+  checklist and `RTT` is `pair.rtt` when known. The RFC load floor is not
+  reduced by `maxMs`: 101 pairs give 2020 ms with the default 2000 ms cap,
+  and the effective cap is raised to the initial wait. The load term
+  saturates at the practical 10 s timer limit (500 pairs).
+- UDP retransmissions: integer 0..8, default 4 (5 sends). Out-of-range or
+  non-integer values keep the default, so every lifetime computation is
+  constant-time (at most 9 iterations) even for 2^53 / MAX_SAFE_INTEGER /
+  Infinity input.
+- Timer values (`initialMs`, `maxMs`) are positive finite and clamp to 10 s.
 - UDP RTO cap (`maxResponseTimeout`): 2000 ms by default.
   Default schedule: 500 / 1000 / 2000 / 2000 / 2000 ms, sends at
-  0 / 0.5 / 1.5 / 3.5 / 5.5 s, lifetime 7.5 s (up to 10 s at maximum load).
+  0 / 0.5 / 1.5 / 3.5 / 5.5 s, lifetime 7.5 s (worst case with the default
+  4 retransmissions and maximum load 50 s; with the maximum 8
+  retransmissions 90 s).
 - TCP: 1 send, 3000 ms timeout, unchanged.
 - Consent, failover backup, gathering and TURN keep their own options;
   `TransactionRequestOptions.maxResponseTimeout` is optional and unset keeps
@@ -86,12 +95,17 @@ provisional checklist (`ProvisionalChecklist` via `ProvisionalHost`):
 
 ## Replay cache lifetime
 
-The SPED Binding Response replay cache TTL is derived from
-`connectivityCheckMaxLifetimeMs(config)` instead of the shared
-`RETRY_RTO/RETRY_MAX` constants. The default maximum is 10 s (5 sends × 2 s
-cap), at least the longest UDP schedule the configured options can produce
-and at least the 3 s TCP check timeout. `RETRY_RTO` and `RETRY_MAX` themselves
-are unchanged, so gathering, TURN and ice-server keep their timing.
+The SPED Binding Response replay cache TTL is a fixed protocol value from
+`connectivityCheckReplayCacheTtlMs()` (120 s = 9 sends × 10 s maximum timer
++ 30 s network margin), not the receiver's own `connectivityCheckRto` config.
+A peer with an independent configuration can therefore retransmit the same
+Binding Request at 3.5 s / 5.5 s (or on another implementation's schedule)
+while a receiver configured with `retransmissions: 0` still replays the exact
+same response bytes instead of reprocessing the request after an early cache
+expiry. Tests cover independent receiver/sender configs and a lost-response
+retransmission in `packages/ice/tests/sped/response-cache-lifetime.test.ts`.
+`RETRY_RTO` and `RETRY_MAX` themselves are unchanged, so gathering, TURN and
+ice-server keep their timing.
 
 ## Lifecycle
 

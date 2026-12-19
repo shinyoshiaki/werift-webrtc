@@ -628,10 +628,13 @@ export interface IceOptions {
   incomingCheckTimeout?: number;
   /**
    * Timing of UDP connectivity checks (RFC 8445 §14.3). The default is
-   * `max(500ms, 20 × (Waiting + In-Progress), 2 × RTT + 200ms)` capped at
-   * 2000ms, 4 retransmissions (5 sends), so one check lasts up to 10s under
-   * maximum load (7.5s at the default 500/1000/2000/2000/2000 schedule).
-   * TCP checks keep one send with a 3s timeout, regardless of this option.
+   * `max(500ms, 20 × (Waiting + In-Progress), min(maxMs, 2 × RTT + 200ms))`:
+   * the load floor is not reduced by the 2000ms default cap (101 pairs give
+   * 2020ms) and saturates at the 10s practical maximum; retransmissions are
+   * 0..8 (default 4) and timer values clamp to 10s. The default schedule is
+   * 500/1000/2000/2000/2000ms (7.5s lifetime; worst case with 4
+   * retransmissions and maximum load 50s). TCP checks keep one send with a 3s
+   * timeout, regardless of this option.
    * @see ConnectivityCheckRtoOptions
    */
   connectivityCheckRto?: ConnectivityCheckRtoOptions;

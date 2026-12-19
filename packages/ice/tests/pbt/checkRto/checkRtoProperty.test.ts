@@ -6,9 +6,16 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import {
+  CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS,
+  CONNECTIVITY_CHECK_MAX_TIMER_MS,
+  CONNECTIVITY_CHECK_RETRANSMISSIONS,
+  CONNECTIVITY_CHECK_RTO_MAX_MS,
+  CONNECTIVITY_CHECK_RTO_MIN_MS,
+  CONNECTIVITY_CHECK_TA_MS,
   type ConnectivityCheckRtoOptions,
   connectivityCheckLifetimeMs,
   connectivityCheckMaxLifetimeMs,
+  connectivityCheckReplayCacheTtlMs,
   connectivityCheckTransactionOptions,
 } from "../../../src/connectivityCheck";
 import { TCP_CHECK_RESPONSE_TIMEOUT_MS } from "../../../src/stun/const";
@@ -19,10 +26,15 @@ import { TCP_CHECK_RESPONSE_TIMEOUT_MS } from "../../../src/stun/const";
  * Draws transport (UDP / TCP), checklist load, pair RTT and optional RTO
  * config from each seed and verifies:
  * - the send times of the policy schedule are strictly increasing and the
- *   total lifetime is within the configured max bound and the reported
+ *   total lifetime is within the configured max bound and the fixed
  *   replay-cache lifetime;
+ * - load around 100 and extreme numeric inputs (2^53 / MAX_SAFE_INTEGER /
+ *   Infinity / timer limits) keep the RFC load floor, bound retransmissions
+ *   and timers, and finish in constant time;
  * - a higher load or higher RTT never lowers the initial RTO, and an
  *   explicit config is capped at its max;
+ * - independently drawn sender and receiver configs: the receiver's cache
+ *   TTL is fixed and covers the sender's retransmission schedule;
  * - TCP always has one send and the 3 s response timeout;
  * - a cancelled transaction sends nothing after cancellation (seeded cancel
  *   time, fake timers).
@@ -65,24 +77,94 @@ describe("connectivity check RTO property", propertyOptions(), () => {
         const transport = random.chance(0.2) ? "tcp" : "udp";
         const rtt = random.chance(0.4)
           ? Math.round(random.between(0.01, 4) * 1000) / 1000
-          : undefined;
-        const load = random.chance(0.15) ? 0 : random.int(0, 200);
+          : random.chance(0.1)
+            ? random.pick([0.001, 2.5, 1000, 1e300])
+            : undefined;
+        const load = random.chance(0.15)
+          ? 0
+          : random.chance(0.25)
+            ? random.pick([
+                100,
+                101,
+                500,
+                501,
+                2 ** 53,
+                Number.MAX_SAFE_INTEGER,
+                Number.MAX_VALUE,
+              ])
+            : random.int(0, 200);
         const config: ConnectivityCheckRtoOptions | undefined = random.chance(
           0.5,
         )
           ? undefined
           : {
               ...(random.chance(0.5)
-                ? { initialMs: random.pick([20, 50, 500, 900, 3000]) }
+                ? {
+                    initialMs: random.pick([
+                      20,
+                      50,
+                      500,
+                      900,
+                      3000,
+                      CONNECTIVITY_CHECK_MAX_TIMER_MS,
+                      CONNECTIVITY_CHECK_MAX_TIMER_MS + 1,
+                      2 ** 31 - 1,
+                      2 ** 53,
+                      Number.MAX_SAFE_INTEGER,
+                      Number.MAX_VALUE,
+                      Number.POSITIVE_INFINITY,
+                      -1,
+                      0,
+                    ]),
+                  }
                 : {}),
               ...(random.chance(0.5)
-                ? { maxMs: random.pick([50, 300, 1000, 2000, 4000]) }
+                ? {
+                    maxMs: random.pick([
+                      50,
+                      300,
+                      1000,
+                      2000,
+                      4000,
+                      CONNECTIVITY_CHECK_MAX_TIMER_MS,
+                      CONNECTIVITY_CHECK_MAX_TIMER_MS + 1,
+                      2 ** 31 - 1,
+                      2 ** 53,
+                      Number.MAX_VALUE,
+                      Number.POSITIVE_INFINITY,
+                    ]),
+                  }
                 : {}),
               ...(random.chance(0.5)
-                ? { retransmissions: random.int(0, 8) }
+                ? {
+                    retransmissions: random.pick([
+                      0,
+                      1,
+                      2,
+                      4,
+                      8,
+                      9,
+                      100,
+                      2 ** 31 - 1,
+                      2 ** 53,
+                      2 ** 53 + 1,
+                      Number.MAX_SAFE_INTEGER,
+                      Number.POSITIVE_INFINITY,
+                      -1,
+                      1.5,
+                    ]),
+                  }
                 : {}),
             };
-        const context = `${replay(seed)} step=${step} transport=${transport} load=${load} rtt=${rtt} config=${JSON.stringify(config)}`;
+        const receiverConfig: ConnectivityCheckRtoOptions | undefined =
+          random.chance(0.5)
+            ? undefined
+            : {
+                initialMs: random.pick([1, 50, 2000]),
+                maxMs: random.pick([1, 50, 500, 2000, 10000]),
+                retransmissions: random.pick([0, 1, 4, 8]),
+              };
+        const context = `${replay(seed)} step=${step} transport=${transport} load=${load} rtt=${rtt} config=${JSON.stringify(config)} receiver=${JSON.stringify(receiverConfig)}`;
 
         // Act: ポリシーで transaction options と送信時刻列を求める。
         const options = connectivityCheckTransactionOptions({
@@ -95,7 +177,7 @@ describe("connectivity check RTO property", propertyOptions(), () => {
         const lifetime = connectivityCheckLifetimeMs(options);
         const maxLifetime = connectivityCheckMaxLifetimeMs(config);
 
-        // Assert: 送信時刻は単調増加で、寿命は上限内かつ cache TTL 以下。
+        // Assert: 送信時刻は単調増加で、寿命は上限内かつ固定 cache TTL 以下。
         expect(times.length, context).toBe(options.retransmissions + 1);
         for (let i = 1; i < times.length; i++) {
           expect(times[i]! - times[i - 1]!, context).toBeGreaterThan(0);
@@ -118,6 +200,22 @@ describe("connectivity check RTO property", propertyOptions(), () => {
         expect(maxLifetime, context).toBeGreaterThanOrEqual(
           TCP_CHECK_RESPONSE_TIMEOUT_MS,
         );
+        const cacheTtl = connectivityCheckReplayCacheTtlMs();
+        expect(cacheTtl, context).toBeGreaterThanOrEqual(lifetime);
+        expect(cacheTtl, context).toBeGreaterThanOrEqual(maxLifetime);
+        // 独立した受信側設定でも TTL は変わらず、相手の寿命を覆う。
+        expect(connectivityCheckReplayCacheTtlMs(), context).toBe(cacheTtl);
+        expect(
+          connectivityCheckLifetimeMs(
+            connectivityCheckTransactionOptions({
+              transport: "udp",
+              load,
+              pairRtt: rtt,
+              config: receiverConfig,
+            }),
+          ),
+          context,
+        ).toBeLessThanOrEqual(cacheTtl);
 
         if (transport === "tcp") {
           // Assert: TCP は必ず 1 送信・3 秒。
@@ -128,24 +226,65 @@ describe("connectivity check RTO property", propertyOptions(), () => {
           });
           expect(times, context).toEqual([0]);
         } else {
-          // Assert: 初回 RTO は設定値、または下限/負荷/RTT の最大を上限で切ったもの。
-          const expectedMax = config?.maxMs ?? 2000;
-          expect(options.maxResponseTimeout, context).toBe(expectedMax);
-          expect(options.responseTimeout, context).toBeLessThanOrEqual(
-            expectedMax,
+          // Assert: 実用的な範囲へ丸めた入力から期待値を計算し、一致する。
+          const timer = (value: number | undefined) =>
+            value !== undefined && Number.isFinite(value) && value > 0
+              ? Math.min(value, CONNECTIVITY_CHECK_MAX_TIMER_MS)
+              : undefined;
+          const expectedRetrans =
+            config?.retransmissions !== undefined &&
+            Number.isInteger(config.retransmissions) &&
+            config.retransmissions >= 0 &&
+            config.retransmissions <= CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS
+              ? config.retransmissions
+              : CONNECTIVITY_CHECK_RETRANSMISSIONS;
+          const expectedMaxBase =
+            timer(config?.maxMs) ?? CONNECTIVITY_CHECK_RTO_MAX_MS;
+          const expectedInitial = timer(config?.initialMs);
+          const maxLoad = Math.floor(
+            CONNECTIVITY_CHECK_MAX_TIMER_MS / CONNECTIVITY_CHECK_TA_MS,
           );
-          if (config?.initialMs !== undefined) {
-            expect(options.responseTimeout, context).toBe(
-              Math.min(config.initialMs, expectedMax),
-            );
-          } else {
-            const computed = Math.max(
-              500,
-              20 * Math.floor(load),
-              rtt === undefined ? 0 : Math.round(rtt * 1000 * 2 + 200),
-            );
-            expect(options.responseTimeout, context).toBe(
-              Math.min(computed, expectedMax),
+          const expectedLoad =
+            load === Number.POSITIVE_INFINITY
+              ? maxLoad
+              : Number.isFinite(load) && load > 0
+                ? Math.min(Math.floor(load), maxLoad)
+                : 0;
+          const expectedLoadFloor = Math.min(
+            CONNECTIVITY_CHECK_MAX_TIMER_MS,
+            Math.max(
+              CONNECTIVITY_CHECK_RTO_MIN_MS,
+              CONNECTIVITY_CHECK_TA_MS * expectedLoad,
+            ),
+          );
+          const rawRtt =
+            rtt !== undefined && Number.isFinite(rtt) && rtt > 0
+              ? rtt * 1000 * 2 + 200
+              : 0;
+          const expectedRtt = Math.min(
+            CONNECTIVITY_CHECK_MAX_TIMER_MS,
+            expectedMaxBase,
+            rawRtt,
+          );
+          const expectedResponse =
+            expectedInitial !== undefined
+              ? Math.min(expectedInitial, expectedMaxBase)
+              : Math.max(expectedLoadFloor, expectedRtt);
+          const expectedMax = Math.max(expectedMaxBase, expectedResponse);
+          expect(options.retransmissions, context).toBe(expectedRetrans);
+          expect(options.responseTimeout, context).toBe(expectedResponse);
+          expect(options.maxResponseTimeout, context).toBe(expectedMax);
+          expect(
+            options.responseTimeout * (options.retransmissions + 1),
+            context,
+          ).toBeLessThanOrEqual(lifetime);
+          if (expectedInitial === undefined) {
+            // 負荷 101 など RFC の負荷下限が既定上限 2000ms を超えても切り詰めない。
+            expect(options.responseTimeout, context).toBeGreaterThanOrEqual(
+              Math.min(
+                CONNECTIVITY_CHECK_MAX_TIMER_MS,
+                20 * Math.min(101, expectedLoad),
+              ),
             );
           }
         }

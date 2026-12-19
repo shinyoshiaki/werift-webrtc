@@ -58,21 +58,29 @@ An Allocate answered with `300 (Try Alternate)` is retried against its
 UDP connectivity checks (live and provisional checklists) share one policy
 in `connectivityCheckTransactionOptions`:
 
-- Initial RTO: `max(500 ms, 20 ms × (Waiting + In-Progress), 2 × RTT + 200 ms)`
-  (20 ms is werift's actual pacing; an unknown RTT contributes 0), capped at
-  `maxMs`.
-- 4 retransmissions; each wait doubles and is capped at `maxMs`.
-- Default `maxMs`: 2000 ms, giving 500 / 1000 / 2000 / 2000 / 2000 ms
-  (5 sends at 0 / 0.5 / 1.5 / 3.5 / 5.5 s, lifetime 7.5 s; up to 10 s at
-  maximum load).
+- Initial RTO: `max(500 ms, 20 ms × load, min(maxMs, 2 × RTT + 200 ms))`
+  (20 ms is werift's actual pacing; an unknown RTT contributes 0). The
+  RFC 8445 §14.3 load floor is not reduced by `maxMs`: for example 101 pairs
+  in Waiting/In-Progress gives 2020 ms even with the default 2000 ms cap,
+  and the effective cap is raised to the initial wait. The load term
+  saturates at 10 s (500 pairs).
+- Retransmissions: integer 0..8, default 4; each wait doubles and is capped
+  at the effective max. Out-of-range or non-integer values keep the default.
+- Timer values (`initialMs`, `maxMs`) are positive finite milliseconds and
+  are clamped to 10 s. Default `maxMs`: 2000 ms, giving 500 / 1000 / 2000 /
+  2000 / 2000 ms (sends at 0 / 0.5 / 1.5 / 3.5 / 5.5 s, lifetime 7.5 s;
+  worst case with the default 4 retransmissions and maximum load 50 s).
 - TCP checks are unchanged: 1 send with a 3000 ms timeout.
 - Override with `IceOptions.connectivityCheckRto` (`initialMs`, `maxMs`,
   `retransmissions`; `PeerConfig.iceConnectivityCheckRto` in `werift`).
   Values below the RFC 500 ms floor are intended for tests and unusual
   environments.
-- The SPED Binding Response replay cache TTL is derived from the maximum
-  lifetime of this policy (`connectivityCheckMaxLifetimeMs`), not from
-  `RETRY_RTO` / `RETRY_MAX` (which stay unchanged for gathering and TURN).
+- The SPED Binding Response replay cache TTL is fixed for the protocol
+  (`connectivityCheckReplayCacheTtlMs`, 120 s = 9 sends × 10 s + 30 s
+  network margin), independent of the receiver's own RTO config, so a peer
+  using a different schedule still gets the identical cached response after
+  response loss. `RETRY_RTO` / `RETRY_MAX` stay unchanged for gathering and
+  TURN.
 
 ## MESSAGE-INTEGRITY-SHA256 (RFC 8489)
 

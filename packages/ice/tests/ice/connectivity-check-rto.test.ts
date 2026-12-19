@@ -3,12 +3,16 @@ import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, test } from "vitest";
 
 import {
+  CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS,
+  CONNECTIVITY_CHECK_MAX_TIMER_MS,
+  CONNECTIVITY_CHECK_REPLAY_CACHE_MARGIN_MS,
   CONNECTIVITY_CHECK_RETRANSMISSIONS,
   CONNECTIVITY_CHECK_RTO_MAX_MS,
   CONNECTIVITY_CHECK_RTO_MIN_MS,
   CONNECTIVITY_CHECK_TA_MS,
   connectivityCheckLifetimeMs,
   connectivityCheckMaxLifetimeMs,
+  connectivityCheckReplayCacheTtlMs,
   connectivityCheckTransactionOptions,
 } from "../../src/connectivityCheck";
 import { TransactionCancelled, TransactionTimeout } from "../../src/exceptions";
@@ -55,11 +59,19 @@ describe("connectivity check RTO policy", () => {
     expect(lifetime).toBe(7500);
   });
 
-  test("initial RTO follows Ta × load and 2 × RTT + 200ms, capped at maxMs", () => {
-    // Arrange: 負荷 40 (20ms × 40 = 800ms) と RTT 0.5s/1.5s の入力。
+  test("initial RTO follows Ta × load and 2 × RTT + 200ms, with the load floor above maxMs", () => {
+    // Arrange: 負荷 40 / 101 / 巨大、RTT 0.5s/1.5s の入力。
     const load = connectivityCheckTransactionOptions({
       transport: "udp",
       load: 40,
+    });
+    const load101 = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: 101,
+    });
+    const hugeLoad = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: 2 ** 53,
     });
     const rtt500 = connectivityCheckTransactionOptions({
       transport: "udp",
@@ -72,11 +84,96 @@ describe("connectivity check RTO policy", () => {
       pairRtt: 1.5,
     });
 
-    // Act / Assert: 負荷と RTT が大きいほど初回 RTO が大きくなり、上限で頭打ちになる。
+    // Act / Assert: 負荷の下限は maxMs で切り詰められず、実用上限で頭打ちになる。
     expect(load.responseTimeout).toBe(CONNECTIVITY_CHECK_TA_MS * 40);
+    expect(load101.responseTimeout).toBe(20 * 101);
+    expect(load101.maxResponseTimeout).toBe(20 * 101);
+    expect(load101.responseTimeout).toBeGreaterThan(
+      CONNECTIVITY_CHECK_RTO_MAX_MS,
+    );
+    expect(hugeLoad.responseTimeout).toBe(CONNECTIVITY_CHECK_MAX_TIMER_MS);
+    expect(hugeLoad.maxResponseTimeout).toBe(CONNECTIVITY_CHECK_MAX_TIMER_MS);
     expect(rtt500.responseTimeout).toBe(1200);
     expect(rtt1500.responseTimeout).toBe(2000);
     expect(rtt1500.responseTimeout).toBe(rtt1500.maxResponseTimeout);
+  });
+
+  test("retransmissions and timer values are bounded; extreme inputs finish in constant time", () => {
+    // Arrange: 整数精度限界や Infinity を公開設定へ渡す。
+    const integerLimit = 2 ** 53;
+    const hugeConfig = {
+      initialMs: Number.MAX_VALUE,
+      maxMs: Number.MAX_VALUE,
+      retransmissions: integerLimit,
+    };
+    const startedAt = Date.now();
+
+    // Act: 1000 回計算しても同期ループは有限・定数回で終わる。
+    let options = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: Number.MAX_VALUE,
+      pairRtt: 1e300,
+      config: hugeConfig,
+    });
+    for (let i = 0; i < 1000; i++) {
+      options = connectivityCheckTransactionOptions({
+        transport: "udp",
+        load: integerLimit,
+        pairRtt: 1e300,
+        config: {
+          initialMs: integerLimit + 1,
+          maxMs: Number.MAX_SAFE_INTEGER,
+          retransmissions: integerLimit + 1,
+        },
+      });
+      connectivityCheckLifetimeMs(options);
+      connectivityCheckMaxLifetimeMs({
+        ...hugeConfig,
+        retransmissions: Number.MAX_SAFE_INTEGER,
+      });
+      connectivityCheckReplayCacheTtlMs();
+    }
+    const elapsed = Date.now() - startedAt;
+
+    // Assert: 再送は実用範囲へフォールバックし、タイマーも 10 秒へクランプされる。
+    expect(elapsed).toBeLessThan(1000);
+    expect(options.retransmissions).toBe(CONNECTIVITY_CHECK_RETRANSMISSIONS);
+    expect(options.responseTimeout).toBe(CONNECTIVITY_CHECK_MAX_TIMER_MS);
+    expect(options.maxResponseTimeout).toBe(CONNECTIVITY_CHECK_MAX_TIMER_MS);
+    for (const invalid of [-1, 1.5, integerLimit, Number.POSITIVE_INFINITY]) {
+      const retrans = connectivityCheckTransactionOptions({
+        transport: "udp",
+        load: 0,
+        config: { retransmissions: invalid },
+      });
+      expect(retrans.retransmissions).toBe(CONNECTIVITY_CHECK_RETRANSMISSIONS);
+    }
+    const maxRetrans = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: 0,
+      config: { retransmissions: CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS },
+    });
+    expect(maxRetrans.retransmissions).toBe(
+      CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS,
+    );
+    const timerOverflow = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: 0,
+      config: { maxMs: integerLimit },
+    });
+    expect(timerOverflow.maxResponseTimeout).toBe(
+      CONNECTIVITY_CHECK_MAX_TIMER_MS,
+    );
+    expect(
+      connectivityCheckLifetimeMs({
+        retransmissions: integerLimit,
+        responseTimeout: Number.MAX_VALUE,
+        maxResponseTimeout: Number.MAX_VALUE,
+      }),
+    ).toBe(
+      (CONNECTIVITY_CHECK_RETRANSMISSIONS + 1) *
+        CONNECTIVITY_CHECK_MAX_TIMER_MS,
+    );
   });
 
   test("TCP keeps one send and the 3 s timeout regardless of load, RTT and config", () => {
@@ -121,32 +218,57 @@ describe("connectivity check RTO policy", () => {
     expect(capped.maxResponseTimeout).toBe(500);
   });
 
-  test("replay cache lifetime covers the longest schedule the config can produce", () => {
-    // Arrange: 既定と短縮・低上限の設定。
-    const configs = [
+  test("replay cache TTL is independent of the receiver config and covers any peer schedule", () => {
+    // Arrange: 受信側の短い設定と、独立な相手側の最長設定。
+    const receiverConfigs = [
       undefined,
+      { initialMs: 1, maxMs: 1, retransmissions: 0 },
       { initialMs: 50, maxMs: 50, retransmissions: 4 },
-      { initialMs: 100, maxMs: 2000, retransmissions: 4 },
       { maxMs: 300, retransmissions: 2 },
     ];
+    const senderLongest = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: Number.MAX_SAFE_INTEGER,
+      pairRtt: 1000,
+      config: {
+        initialMs: CONNECTIVITY_CHECK_MAX_TIMER_MS,
+        maxMs: CONNECTIVITY_CHECK_MAX_TIMER_MS,
+        retransmissions: CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS,
+      },
+    });
+    const senderLifetime = connectivityCheckLifetimeMs(senderLongest);
+    const senderMaxLifetime = connectivityCheckMaxLifetimeMs({
+      initialMs: CONNECTIVITY_CHECK_MAX_TIMER_MS,
+      maxMs: CONNECTIVITY_CHECK_MAX_TIMER_MS,
+      retransmissions: CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS,
+    });
+    const cacheTtl = connectivityCheckReplayCacheTtlMs();
 
-    for (const config of configs) {
-      // Act: ありうる最大負荷・最大 RTT の寿命と cache 寿命を求める。
-      const longest = connectivityCheckTransactionOptions({
+    // Assert: 受信側の設定が変わっても TTL は同じ固定値。
+    for (const config of receiverConfigs) {
+      const receiverPolicy = connectivityCheckTransactionOptions({
         transport: "udp",
         load: Number.MAX_SAFE_INTEGER,
         pairRtt: 1000,
         config,
       });
-      const lifetime = connectivityCheckLifetimeMs(longest);
-      const cache = connectivityCheckMaxLifetimeMs(config);
-
-      // Assert: cache TTL はどの check の寿命以上 (TCP の 3 秒も含む)。
-      expect(cache).toBeGreaterThanOrEqual(lifetime);
-      expect(cache).toBeGreaterThanOrEqual(TCP_CHECK_RESPONSE_TIMEOUT_MS);
+      expect(connectivityCheckLifetimeMs(receiverPolicy)).toBeLessThanOrEqual(
+        connectivityCheckMaxLifetimeMs(config),
+      );
+      expect(connectivityCheckReplayCacheTtlMs()).toBe(cacheTtl);
     }
-    // Assert: 既定の最悪寿命は 5 送信 × 上限 2 秒 = 10 秒。
-    expect(connectivityCheckMaxLifetimeMs()).toBe(10000);
+    // Assert: TTL は相手側の最大寿命 + ネットワーク余裕を覆う。
+    expect(senderLifetime).toBe(senderMaxLifetime);
+    expect(cacheTtl).toBe(
+      senderMaxLifetime + CONNECTIVITY_CHECK_REPLAY_CACHE_MARGIN_MS,
+    );
+    expect(cacheTtl).toBeGreaterThanOrEqual(senderLifetime);
+    expect(cacheTtl).toBeGreaterThanOrEqual(TCP_CHECK_RESPONSE_TIMEOUT_MS);
+    // Assert: 既定設定のローカル最悪寿命 (負荷で初回 10 秒) も TTL 以下。
+    expect(connectivityCheckMaxLifetimeMs()).toBe(
+      (CONNECTIVITY_CHECK_RETRANSMISSIONS + 1) *
+        CONNECTIVITY_CHECK_MAX_TIMER_MS,
+    );
   });
 });
 
