@@ -20,13 +20,17 @@
 
 ### deSerialize()
 
-> `static` **deSerialize**(`data`): [`RtcpPacket`](../type-aliases/RtcpPacket.md)[]
+> `static` **deSerialize**(`data`, `log?`): [`RtcpPacket`](../type-aliases/RtcpPacket.md)[]
 
 #### Parameters
 
 ##### data
 
 `Buffer`
+
+##### log?
+
+`Log`
 
 #### Returns
 

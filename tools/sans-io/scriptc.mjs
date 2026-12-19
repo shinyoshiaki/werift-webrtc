@@ -33,7 +33,7 @@ import {
 } from "./check.mjs";
 
 /** scriptc version used for verification. Bump deliberately; diagnostics change between releases. */
-export const SCRIPTC_VERSION = "0.4.11";
+export const SCRIPTC_VERSION = "0.6.0";
 
 const MIN_NODE_MAJOR = 24;
 const facadeDir = path.join(

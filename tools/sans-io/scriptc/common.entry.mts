@@ -2,6 +2,11 @@
 // Wraps class / Buffer based APIs in number and bytes functions for the C ABI.
 
 import { encodeDerOid } from "../../../packages/common/src/asn1.ts";
+import {
+  isIPv4,
+  isIPv6,
+  normalizeFamilyNodeV18,
+} from "../../../packages/common/src/ip.ts";
 import { getBit } from "../../../packages/common/src/bits.ts";
 import {
   decode,
@@ -75,4 +80,16 @@ export function bitsOfByte(
   length: number,
 ): number {
   return getBit(value, start, length);
+}
+
+export function isIpv4(address: string): boolean {
+  return isIPv4(address);
+}
+
+export function isIpv6(address: string): boolean {
+  return isIPv6(address);
+}
+
+export function familyNumber(family: string): number {
+  return normalizeFamilyNodeV18(family);
 }

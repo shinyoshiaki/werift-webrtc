@@ -21,18 +21,20 @@ export class ReceiverEstimatedMaxBitrate {
   ssrcFeedbacks: number[] = [];
 
   constructor(props: Partial<ReceiverEstimatedMaxBitrate> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("length" in props) this.length = props.length!;
-    if ("count" in props) this.count = props.count!;
-    if ("senderSsrc" in props) this.senderSsrc = props.senderSsrc!;
-    if ("mediaSsrc" in props) this.mediaSsrc = props.mediaSsrc!;
-    if ("uniqueID" in props) this.uniqueID = props.uniqueID!;
-    if ("ssrcNum" in props) this.ssrcNum = props.ssrcNum!;
-    if ("brExp" in props) this.brExp = props.brExp!;
-    if ("brMantissa" in props) this.brMantissa = props.brMantissa!;
-    if ("bitrate" in props) this.bitrate = props.bitrate!;
-    if ("ssrcFeedbacks" in props) this.ssrcFeedbacks = props.ssrcFeedbacks!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("length")) this.length = props.length!;
+    if (keys.includes("count")) this.count = props.count!;
+    if (keys.includes("senderSsrc")) this.senderSsrc = props.senderSsrc!;
+    if (keys.includes("mediaSsrc")) this.mediaSsrc = props.mediaSsrc!;
+    if (keys.includes("uniqueID")) this.uniqueID = props.uniqueID!;
+    if (keys.includes("ssrcNum")) this.ssrcNum = props.ssrcNum!;
+    if (keys.includes("brExp")) this.brExp = props.brExp!;
+    if (keys.includes("brMantissa")) this.brMantissa = props.brMantissa!;
+    if (keys.includes("bitrate")) this.bitrate = props.bitrate!;
+    if (keys.includes("ssrcFeedbacks"))
+      this.ssrcFeedbacks = props.ssrcFeedbacks!;
   }
 
   static deSerialize(data: Buffer) {

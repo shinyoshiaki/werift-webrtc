@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * The constructor options of `PeerConfig` that choose between the behavior the
  * specifications (W3C WebRTC, JSEP, the RTP RFCs) define and browsers
