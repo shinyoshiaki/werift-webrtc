@@ -3,6 +3,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, test } from "vitest";
 
 import {
+  CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS,
+  CONNECTIVITY_CHECK_MAX_LOAD_PAIRS,
   CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS,
   CONNECTIVITY_CHECK_MAX_TIMER_MS,
   CONNECTIVITY_CHECK_REPLAY_CACHE_MARGIN_MS,
@@ -69,9 +71,25 @@ describe("connectivity check RTO policy", () => {
       transport: "udp",
       load: 101,
     });
+    const load500 = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: 500,
+    });
+    const load501 = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: 501,
+    });
+    const loadMax = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: CONNECTIVITY_CHECK_MAX_LOAD_PAIRS,
+    });
     const hugeLoad = connectivityCheckTransactionOptions({
       transport: "udp",
       load: 2 ** 53,
+    });
+    const infiniteLoad = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: Number.POSITIVE_INFINITY,
     });
     const rtt500 = connectivityCheckTransactionOptions({
       transport: "udp",
@@ -84,15 +102,26 @@ describe("connectivity check RTO policy", () => {
       pairRtt: 1.5,
     });
 
-    // Act / Assert: 負荷の下限は maxMs で切り詰められず、実用上限で頭打ちになる。
+    // Act / Assert: 負荷の下限は maxMs で切り詰められず、対応上限まで式どおり。
     expect(load.responseTimeout).toBe(CONNECTIVITY_CHECK_TA_MS * 40);
     expect(load101.responseTimeout).toBe(20 * 101);
     expect(load101.maxResponseTimeout).toBe(20 * 101);
     expect(load101.responseTimeout).toBeGreaterThan(
       CONNECTIVITY_CHECK_RTO_MAX_MS,
     );
-    expect(hugeLoad.responseTimeout).toBe(CONNECTIVITY_CHECK_MAX_TIMER_MS);
-    expect(hugeLoad.maxResponseTimeout).toBe(CONNECTIVITY_CHECK_MAX_TIMER_MS);
+    expect(load500.responseTimeout).toBe(CONNECTIVITY_CHECK_MAX_TIMER_MS);
+    expect(load501.responseTimeout).toBe(20 * 501);
+    expect(load501.responseTimeout).toBeGreaterThan(
+      CONNECTIVITY_CHECK_MAX_TIMER_MS,
+    );
+    expect(loadMax.responseTimeout).toBe(CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS);
+    expect(hugeLoad.responseTimeout).toBe(CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS);
+    expect(hugeLoad.maxResponseTimeout).toBe(
+      CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS,
+    );
+    expect(infiniteLoad.responseTimeout).toBe(
+      CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS,
+    );
     expect(rtt500.responseTimeout).toBe(1200);
     expect(rtt1500.responseTimeout).toBe(2000);
     expect(rtt1500.responseTimeout).toBe(rtt1500.maxResponseTimeout);
@@ -172,7 +201,7 @@ describe("connectivity check RTO policy", () => {
       }),
     ).toBe(
       (CONNECTIVITY_CHECK_RETRANSMISSIONS + 1) *
-        CONNECTIVITY_CHECK_MAX_TIMER_MS,
+        CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS,
     );
   });
 
@@ -228,17 +257,15 @@ describe("connectivity check RTO policy", () => {
     ];
     const senderLongest = connectivityCheckTransactionOptions({
       transport: "udp",
-      load: Number.MAX_SAFE_INTEGER,
+      load: CONNECTIVITY_CHECK_MAX_LOAD_PAIRS,
       pairRtt: 1000,
       config: {
-        initialMs: CONNECTIVITY_CHECK_MAX_TIMER_MS,
         maxMs: CONNECTIVITY_CHECK_MAX_TIMER_MS,
         retransmissions: CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS,
       },
     });
     const senderLifetime = connectivityCheckLifetimeMs(senderLongest);
     const senderMaxLifetime = connectivityCheckMaxLifetimeMs({
-      initialMs: CONNECTIVITY_CHECK_MAX_TIMER_MS,
       maxMs: CONNECTIVITY_CHECK_MAX_TIMER_MS,
       retransmissions: CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS,
     });
@@ -264,10 +291,10 @@ describe("connectivity check RTO policy", () => {
     );
     expect(cacheTtl).toBeGreaterThanOrEqual(senderLifetime);
     expect(cacheTtl).toBeGreaterThanOrEqual(TCP_CHECK_RESPONSE_TIMEOUT_MS);
-    // Assert: 既定設定のローカル最悪寿命 (負荷で初回 10 秒) も TTL 以下。
+    // Assert: 既定設定のローカル最悪寿命 (最大対応負荷で初回 82 秒) も TTL 以下。
     expect(connectivityCheckMaxLifetimeMs()).toBe(
       (CONNECTIVITY_CHECK_RETRANSMISSIONS + 1) *
-        CONNECTIVITY_CHECK_MAX_TIMER_MS,
+        CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS,
     );
   });
 });

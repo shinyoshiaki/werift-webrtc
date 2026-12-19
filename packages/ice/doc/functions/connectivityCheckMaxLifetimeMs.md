@@ -10,8 +10,8 @@
 
 Maximum lifetime (ms) a connectivity check transaction can last under a
 local `config`, including the RFC load floor (which can raise the initial
-timeout to the 10 s practical maximum when no explicit `initialMs` is set)
-and at least the single TCP check timeout.
+timeout up to the 82 s maximum supported load when no explicit `initialMs`
+is set) and at least the single TCP check timeout.
 
 ## Parameters
 

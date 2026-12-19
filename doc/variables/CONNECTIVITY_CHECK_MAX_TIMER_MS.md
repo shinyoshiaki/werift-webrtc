@@ -8,6 +8,7 @@
 
 > `const` **CONNECTIVITY\_CHECK\_MAX\_TIMER\_MS**: `10000` = `10_000`
 
-Practical upper bound of the RTO timer values (initial / max RTO) in ms.
-Larger finite values are clamped to this; the RFC load floor saturates at
-this value too (load >= 500 pairs, since 500 × 20 ms = 10 s).
+Practical upper bound of configured RTO timer values (`initialMs` /
+`maxMs`) and the RTT term in ms. Larger finite values are clamped to this.
+The RFC 8445 §14.3 load floor is handled separately below and is not
+reduced by this configured timer bound.

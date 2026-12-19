@@ -18,9 +18,10 @@ Every field is optional; an unset or invalid value keeps the default.
 Initial response timeout in milliseconds. When set it replaces the
 RFC 8445 §14.3 formula (and the RTT term), then is capped at `maxMs`.
 The default is `max(500, 20 × load, 2 × RTT + 200)`; the load term is a
-lower bound that is not reduced by `maxMs`, while the RTT term is
-capped at `maxMs`. Finite values are clamped to 10_000 ms; values below
-500 are allowed for tests and unusual environments.
+lower bound kept exactly up to the 4096 supported pairs and is not
+reduced by `maxMs`, while the RTT term is capped at `maxMs`. Finite
+values are clamped to 10_000 ms; values below 500 are allowed for tests
+and unusual environments.
 
 ***
 

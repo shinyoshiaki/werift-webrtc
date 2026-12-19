@@ -73,8 +73,10 @@ provisional checklist (`ProvisionalChecklist` via `ProvisionalHost`):
   where `load` is the number of pairs in Waiting or In-Progress on that
   checklist and `RTT` is `pair.rtt` when known. The RFC load floor is not
   reduced by `maxMs`: 101 pairs give 2020 ms with the default 2000 ms cap,
-  and the effective cap is raised to the initial wait. The load term
-  saturates at the practical 10 s timer limit (500 pairs).
+  and the effective cap is raised to the initial wait. The load term is
+  exact up to the explicit supported checklist bound of 4096 pairs (81.92 s);
+  larger or infinite load input is clamped to that bound. This is separate
+  from the 10 s configured timer bound (`initialMs` / `maxMs` / RTT term).
 - UDP retransmissions: integer 0..8, default 4 (5 sends). Out-of-range or
   non-integer values keep the default, so every lifetime computation is
   constant-time (at most 9 iterations) even for 2^53 / MAX_SAFE_INTEGER /
@@ -83,8 +85,8 @@ provisional checklist (`ProvisionalChecklist` via `ProvisionalHost`):
 - UDP RTO cap (`maxResponseTimeout`): 2000 ms by default.
   Default schedule: 500 / 1000 / 2000 / 2000 / 2000 ms, sends at
   0 / 0.5 / 1.5 / 3.5 / 5.5 s, lifetime 7.5 s (worst case with the default
-  4 retransmissions and maximum load 50 s; with the maximum 8
-  retransmissions 90 s).
+  4 retransmissions and maximum supported load 409.6 s; with the maximum 8
+  retransmissions 737.28 s).
 - TCP: 1 send, 3000 ms timeout, unchanged.
 - Consent, failover backup, gathering and TURN keep their own options;
   `TransactionRequestOptions.maxResponseTimeout` is optional and unset keeps
@@ -96,8 +98,9 @@ provisional checklist (`ProvisionalChecklist` via `ProvisionalHost`):
 ## Replay cache lifetime
 
 The SPED Binding Response replay cache TTL is a fixed protocol value from
-`connectivityCheckReplayCacheTtlMs()` (120 s = 9 sends × 10 s maximum timer
-+ 30 s network margin), not the receiver's own `connectivityCheckRto` config.
+`connectivityCheckReplayCacheTtlMs()` (767.28 s = 9 sends × 81.92 s maximum
+load RTO + 30 s network margin), not the receiver's own `connectivityCheckRto`
+config.
 A peer with an independent configuration can therefore retransmit the same
 Binding Request at 3.5 s / 5.5 s (or on another implementation's schedule)
 while a receiver configured with `retransmissions: 0` still replays the exact

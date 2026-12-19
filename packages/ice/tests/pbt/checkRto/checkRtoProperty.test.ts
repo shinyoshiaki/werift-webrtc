@@ -6,6 +6,8 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import {
+  CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS,
+  CONNECTIVITY_CHECK_MAX_LOAD_PAIRS,
   CONNECTIVITY_CHECK_MAX_RETRANSMISSIONS,
   CONNECTIVITY_CHECK_MAX_TIMER_MS,
   CONNECTIVITY_CHECK_RETRANSMISSIONS,
@@ -88,9 +90,14 @@ describe("connectivity check RTO property", propertyOptions(), () => {
                 101,
                 500,
                 501,
+                4096,
+                4097,
+                CONNECTIVITY_CHECK_MAX_LOAD_PAIRS,
+                CONNECTIVITY_CHECK_MAX_LOAD_PAIRS + 1,
                 2 ** 53,
                 Number.MAX_SAFE_INTEGER,
                 Number.MAX_VALUE,
+                Number.POSITIVE_INFINITY,
               ])
             : random.int(0, 200);
         const config: ConnectivityCheckRtoOptions | undefined = random.chance(
@@ -241,21 +248,15 @@ describe("connectivity check RTO property", propertyOptions(), () => {
           const expectedMaxBase =
             timer(config?.maxMs) ?? CONNECTIVITY_CHECK_RTO_MAX_MS;
           const expectedInitial = timer(config?.initialMs);
-          const maxLoad = Math.floor(
-            CONNECTIVITY_CHECK_MAX_TIMER_MS / CONNECTIVITY_CHECK_TA_MS,
-          );
           const expectedLoad =
             load === Number.POSITIVE_INFINITY
-              ? maxLoad
+              ? CONNECTIVITY_CHECK_MAX_LOAD_PAIRS
               : Number.isFinite(load) && load > 0
-                ? Math.min(Math.floor(load), maxLoad)
+                ? Math.min(Math.floor(load), CONNECTIVITY_CHECK_MAX_LOAD_PAIRS)
                 : 0;
-          const expectedLoadFloor = Math.min(
-            CONNECTIVITY_CHECK_MAX_TIMER_MS,
-            Math.max(
-              CONNECTIVITY_CHECK_RTO_MIN_MS,
-              CONNECTIVITY_CHECK_TA_MS * expectedLoad,
-            ),
+          const expectedLoadFloor = Math.max(
+            CONNECTIVITY_CHECK_RTO_MIN_MS,
+            CONNECTIVITY_CHECK_TA_MS * expectedLoad,
           );
           const rawRtt =
             rtt !== undefined && Number.isFinite(rtt) && rtt > 0
@@ -279,13 +280,28 @@ describe("connectivity check RTO property", propertyOptions(), () => {
             context,
           ).toBeLessThanOrEqual(lifetime);
           if (expectedInitial === undefined) {
-            // 負荷 101 など RFC の負荷下限が既定上限 2000ms を超えても切り詰めない。
+            // 負荷 101 / 501 など RFC の負荷下限が timer cap 10s を超えても
+            // 4096 pair の対応上限までは式どおりで、それを超えると上限へ飽和する。
+            const rawLoad =
+              load === Number.POSITIVE_INFINITY
+                ? CONNECTIVITY_CHECK_MAX_LOAD_PAIRS
+                : Number.isFinite(load) && load > 0
+                  ? Math.min(
+                      Math.floor(load),
+                      CONNECTIVITY_CHECK_MAX_LOAD_PAIRS,
+                    )
+                  : 0;
             expect(options.responseTimeout, context).toBeGreaterThanOrEqual(
               Math.min(
-                CONNECTIVITY_CHECK_MAX_TIMER_MS,
-                20 * Math.min(101, expectedLoad),
+                CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS,
+                Math.max(CONNECTIVITY_CHECK_RTO_MIN_MS, 20 * rawLoad),
               ),
             );
+            if (load >= CONNECTIVITY_CHECK_MAX_LOAD_PAIRS) {
+              expect(options.responseTimeout, context).toBe(
+                CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS,
+              );
+            }
           }
         }
 

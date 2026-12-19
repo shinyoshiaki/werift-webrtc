@@ -271,8 +271,9 @@ UDP connectivity checks use RFC 8445 §14.3 RTOs (shared by live and
 provisional checklists, details in `packages/ice/README.md`): the default
 schedule sends at 0 / 0.5 / 1.5 / 3.5 / 5.5 s and fails at 7.5 s, instead of
 1.55 s. The RFC load floor is not cut by the RTO cap (101 pairs give 2020 ms
-initial), timer values are bounded to 10 s and retransmissions to 0..8 with
-a default of 4. Set the werift extension `iceConnectivityCheckRto`
+initial) and stays exact up to the supported 4096 pairs; configured timer
+values are bounded to 10 s and retransmissions to 0..8 with a default of 4.
+Set the werift extension `iceConnectivityCheckRto`
 (`IceOptions.connectivityCheckRto`: `initialMs`, `maxMs`,
 `retransmissions`) to override the RTO floor/cap. TCP checks, consent,
 failover backup, gathering and TURN timing are unchanged.
