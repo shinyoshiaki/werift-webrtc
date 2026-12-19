@@ -6,15 +6,18 @@
 // the root `typescript` devDependency. It checks:
 //   1. marker placement (line 1 only),
 //   2. runtime import closure (marked files may only import marked files at
-//      runtime; the only Node builtin allowed is the randomness subset of
-//      `crypto` / `node:crypto`, see RANDOM_CRYPTO_EXPORTS),
+//      runtime; the only Node builtin allowed is the randomness, HMAC, hash
+//      and `timingSafeEqual` subset of `crypto` / `node:crypto`, see
+//      LIB_JUDGED_CRYPTO_EXPORTS),
 //   3. forbidden global APIs (timers, process, I/O, logging, async, dynamic
 //      code, ...).
 //
 // Time and randomness (`Date`, `Math.random`, `performance`, Web `crypto`,
-// `crypto.randomBytes`) are deliberately not rejected here: whether a file
-// that reads the clock or the random source may carry the marker is decided by
-// the pinned scriptc `--lib` build alone.
+// `crypto.randomBytes`) and the pure HMAC / hash computations of `crypto`
+// (`createHmac`, `createHash`, `timingSafeEqual`) are deliberately not rejected
+// here: whether a file that reads the clock or the random source, or computes
+// an HMAC or a hash, may carry the marker is decided by the pinned scriptc
+// `--lib` build alone.
 // Dynamic code and reflection (`eval`, `Function`, `Reflect`, `.constructor`,
 // `__proto__`) are rejected, because they could reach any global. Building a
 // property name at runtime on an arbitrary object (`o["con" + "structor"]`) is
@@ -82,9 +85,6 @@ const FORBIDDEN_IN_TYPES = new Set(["Promise"]);
 
 /**
  * Runtime exports of `crypto` / `node:crypto` that only produce random values.
- * They are the one builtin a marked file may import at runtime (as named
- * imports); scriptc `--lib` decides whether the file qualifies. Cipher, HMAC
- * and hash APIs stay forbidden (inject a provider instead).
  */
 export const RANDOM_CRYPTO_EXPORTS = new Set([
   "randomBytes",
@@ -92,6 +92,31 @@ export const RANDOM_CRYPTO_EXPORTS = new Set([
   "randomInt",
   "randomUUID",
   "getRandomValues",
+]);
+
+/**
+ * Runtime exports of `crypto` / `node:crypto` that compute an HMAC or a hash,
+ * or compare digests in constant time. They are pure computations without
+ * I/O, time or state, and the pinned scriptc `--lib` lowers them.
+ */
+export const HMAC_HASH_CRYPTO_EXPORTS = new Set([
+  "createHash",
+  "createHmac",
+  "timingSafeEqual",
+]);
+
+/**
+ * The only builtin exports a marked file may import at runtime (as named
+ * imports of `crypto` / `node:crypto`): randomness plus HMAC / hash. Whether
+ * the file qualifies is decided by the scriptc `--lib` build. Cipher
+ * (`createCipheriv` / `createDecipheriv`), signature, key (ECDH, key objects,
+ * key generation), `X509Certificate`, `hkdfSync` and `pbkdf2*` stay forbidden
+ * (inject a provider instead), as do namespace / default imports and
+ * re-exports of `crypto`.
+ */
+export const LIB_JUDGED_CRYPTO_EXPORTS = new Set([
+  ...RANDOM_CRYPTO_EXPORTS,
+  ...HMAC_HASH_CRYPTO_EXPORTS,
 ]);
 
 const CRYPTO_SPECIFIERS = new Set(["crypto", "node:crypto"]);
@@ -282,13 +307,16 @@ export function hasRuntimeExports(sf) {
   return false;
 }
 
-/** `import { randomBytes } from "crypto"` style import of randomness only. */
-export const isRandomOnlyCryptoImport = (ref) =>
+/**
+ * `import { randomBytes, createHmac } from "crypto"` style named import of
+ * {@link LIB_JUDGED_CRYPTO_EXPORTS} only.
+ */
+export const isLibJudgedCryptoImport = (ref) =>
   !ref.reexport &&
   CRYPTO_SPECIFIERS.has(ref.specifier) &&
   Array.isArray(ref.names) &&
   ref.names.length > 0 &&
-  ref.names.every((n) => RANDOM_CRYPTO_EXPORTS.has(n));
+  ref.names.every((n) => LIB_JUDGED_CRYPTO_EXPORTS.has(n));
 
 const RESOLVE_SUFFIXES = [
   ".ts",
@@ -620,13 +648,13 @@ export function checkSansIo({ rootDir = repositoryRoot } = {}) {
 
     for (const ref of runtimeModuleReferences(sf)) {
       const target = classifySpecifier(file, ref.specifier);
-      // 乱数だけの crypto import は許可し、可否は scriptc --lib に任せる
+      // 乱数・HMAC・hash だけの crypto named import は許可し、可否は scriptc --lib に任せる
       if (target.kind === "builtin") {
-        if (isRandomOnlyCryptoImport(ref)) continue;
+        if (isLibJudgedCryptoImport(ref)) continue;
         add(
           file,
           ref.line,
-          `runtime import of Node builtin "${ref.specifier}" (use \`import type\` or inject it; only the randomness exports of "crypto" are allowed)`,
+          `runtime import of Node builtin "${ref.specifier}" (use \`import type\` or inject it; only the randomness, HMAC and hash exports of "crypto" are allowed)`,
         );
       } else if (target.kind === "package") {
         add(

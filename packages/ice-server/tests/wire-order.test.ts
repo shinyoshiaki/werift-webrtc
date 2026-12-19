@@ -304,4 +304,59 @@ describe("STUN wire attribute order", () => {
     ).toBe(true);
     expect(wireAttributeTypes(message.bytes)).toEqual([DTLS_IN_STUN_DATA]);
   });
+
+  it("setAttribute は同じインスタンスを返し、連鎖しても別々に呼んでも wire 順序と bytes は同じ", () => {
+    // Arrange: 同じ transactionId の Message を 2 つ用意する
+    const transactionId = Buffer.alloc(12, 7);
+    const chained = new Message(
+      methods.BINDING,
+      classes.REQUEST,
+      transactionId,
+    );
+    const separate = new Message(
+      methods.BINDING,
+      classes.REQUEST,
+      Buffer.from(transactionId),
+    );
+
+    // Act: 一方は戻り値を連鎖し、もう一方は 1 回ずつ呼ぶ。既存の属性の上書きも含める
+    const returned = chained
+      .setAttribute("USERNAME", "a:b")
+      .setAttribute("PRIORITY", 1)
+      .setAttribute("USERNAME", "c:d");
+    separate.setAttribute("USERNAME", "a:b");
+    separate.setAttribute("PRIORITY", 1);
+    separate.setAttribute("USERNAME", "c:d");
+    chained.addIntegrity(key, "both").addFingerprint();
+    separate.addIntegrity(key, "both").addFingerprint();
+
+    // Assert: 戻り値は呼び出したインスタンスで、上書きした USERNAME は最初の位置に残り、bytes が一致する
+    expect(returned).toBe(chained);
+    expect(wireAttributeTypes(chained.bytes)).toEqual([
+      0x0006, 0x0024, 0x0008, 0x001c, 0x8028,
+    ]);
+    expect(chained.getAttributeValue("USERNAME")).toBe("c:d");
+    expect(chained.bytes.equals(separate.bytes)).toBe(true);
+  });
+
+  it("getRawAttributeValue は Message と rawAttributes だけの構造的な object で同じ値を返す", () => {
+    // Arrange: unknown 属性を 2 つ持つ Message と、その rawAttributes だけを持つ object
+    const message = new Message(methods.BINDING, classes.REQUEST);
+    message.appendRawAttribute(0x8001, Buffer.from("xy"));
+    message.appendRawAttribute(0xc0fe, Buffer.from([1, 2, 3]));
+    const structural = { rawAttributes: message.rawAttributes };
+
+    // Act: 両方から、ある属性・別の属性・ない属性を引く
+    const lookups = [0x8001, 0xc0fe, 0x8002].map((type) => [
+      getRawAttributeValue(message, type),
+      getRawAttributeValue(structural, type),
+    ]);
+
+    // Assert: どの type でも同じ値（ない属性は両方 undefined）を返す
+    expect(lookups).toEqual([
+      [Buffer.from("xy"), Buffer.from("xy")],
+      [Buffer.from([1, 2, 3]), Buffer.from([1, 2, 3])],
+      [undefined, undefined],
+    ]);
+  });
 });

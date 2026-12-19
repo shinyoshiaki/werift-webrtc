@@ -1488,3 +1488,33 @@ export const initializedDtls12Cipher = (
   cipher.init(masterSecret, serverRandom, clientRandom);
   return cipher;
 };
+
+/** message_seq and cookie length of every epoch-0 ClientHello record in one datagram. */
+export const clientHellosOf = (datagram: Buffer) =>
+  parsePacket(datagram)
+    .filter(
+      (p) =>
+        p.recordLayerHeader.contentType === ContentType.handshake &&
+        p.recordLayerHeader.epoch === 0 &&
+        p.fragment[0] === HandshakeType.client_hello_1,
+    )
+    .map((p) => ({
+      messageSeq: p.fragment.readUInt16BE(4),
+      cookieLength: ClientHello.deSerialize(p.fragment.subarray(12)).cookie
+        .length,
+    }));
+
+/** Whether a datagram carries a cookie ClientHello with message_seq other than 1. */
+export const isCookieHelloNotSeq1 = (data: Buffer) =>
+  clientHellosOf(data).some((h) => h.cookieLength > 0 && h.messageSeq !== 1);
+
+/** `message_seq:hasCookie` of every ClientHello the client sent, in send order. */
+export const sentHelloShapeSequence = (sent: Buffer[]) =>
+  sent
+    .flatMap(clientHellosOf)
+    .map((h) => `${h.messageSeq}:${h.cookieLength > 0}`);
+
+/** Distinct `message_seq:hasCookie` of the ClientHellos the client sent. */
+export const sentHelloShapes = (sent: Buffer[]) => [
+  ...new Set(sentHelloShapeSequence(sent)),
+];
