@@ -1,6 +1,5 @@
 import type { TransceiverPairing } from "../api/peerConfig";
 import type {
-  RTCRtpCodecParameters,
   RTCRtpTransceiver,
   RtpRouter,
   TransceiverManager,
@@ -17,6 +16,7 @@ import type { SDPManager } from "../sdpManager";
 import type { RTCDtlsTransport } from "../transport/dtls";
 import type { RTCIceTransport } from "../transport/ice";
 import type { RTCSctpTransport } from "../transport/sctp";
+import { type NegotiatedCodecs, noNegotiatedCodecs } from "./answerCodecs";
 import {
   livePairingView,
   matchRemoteTransceiver,
@@ -138,7 +138,7 @@ export class RemoteMediaApplication {
 
   apply(
     remoteSdp: SessionDescription,
-    codecPlan: Map<number, RTCRtpCodecParameters[]> = new Map(),
+    codecPlan: Map<number, NegotiatedCodecs> = new Map(),
   ): RemoteMediaPlan {
     const bundleGroups =
       this.sdp.bundlePolicy === "disable"
@@ -402,7 +402,7 @@ export class RemoteMediaApplication {
     remoteSdp: SessionDescription,
     entries: RemoteMediaEntry[],
     plan: RemoteMediaPlan,
-    codecPlan: Map<number, RTCRtpCodecParameters[]>,
+    codecPlan: Map<number, NegotiatedCodecs>,
   ) {
     const accepted = new Set<RemoteMediaEntry>();
     for (const entry of entries) {
@@ -415,7 +415,7 @@ export class RemoteMediaApplication {
               remoteMedia,
               remoteSdp.type,
               i,
-              codecPlan.get(i) ?? [],
+              codecPlan.get(i) ?? noNegotiatedCodecs(),
             )
           ) {
             accepted.add(entry);

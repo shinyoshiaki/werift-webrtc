@@ -50,6 +50,12 @@
       "status": "PASS"
     },
     {
+      "file": "webrtc/protocol/additional-codecs.html",
+      "variant": "",
+      "subtest": "Listing an additional codec in the answer causes it to be sent.",
+      "status": "PASS"
+    },
+    {
       "file": "webrtc/protocol/bundle.https.html",
       "variant": "",
       "subtest": "sRD(offer) works with no transport attributes in a bundle-only m-section",
@@ -3125,6 +3131,30 @@
       "file": "webrtc/RTCRtpParameters-codec.html",
       "variant": "",
       "subtest": "Codec should be undefined by default on video encodings",
+      "status": "PASS"
+    },
+    {
+      "file": "webrtc/RTCRtpParameters-codecs.html",
+      "variant": "",
+      "subtest": "RTCRtpSender.getParameters() should have codecs after negotiation (audio)",
+      "status": "PASS"
+    },
+    {
+      "file": "webrtc/RTCRtpParameters-codecs.html",
+      "variant": "",
+      "subtest": "RTCRtpSender.getParameters() should have codecs after negotiation (video)",
+      "status": "PASS"
+    },
+    {
+      "file": "webrtc/RTCRtpParameters-codecs.html",
+      "variant": "",
+      "subtest": "RTCRtpSender.getParameters() should not have codecs before SDP negotiation completes (audio)",
+      "status": "PASS"
+    },
+    {
+      "file": "webrtc/RTCRtpParameters-codecs.html",
+      "variant": "",
+      "subtest": "RTCRtpSender.getParameters() should not have codecs before SDP negotiation completes (video)",
       "status": "PASS"
     },
     {

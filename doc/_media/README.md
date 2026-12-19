@@ -93,6 +93,8 @@ A small number of intentional or known edge-case differences remain for backward
 
 The core media APIs are packet-oriented: `MediaStreamTrack` can receive and emit RTP, so applications can connect WebRTC directly to an RTP router, recorder, transcoder, media pipeline, or test harness.
 
+Codec helpers such as `useH264()` and `useVP8()` declare negotiation and RTP packetization support only (`direction` defaults to both send and receive; pass `"sendonly"` or `"recvonly"` to limit it). The core `PeerConnection` does not encode or decode raw audio/video: sending a declared codec needs an encoder or a built-in Player source (`createRemoteMediaPlayer`), and receiving it needs a decoder or a built-in Recorder sink (`MediaRecorder`). See [`packages/webrtc/README.md`](./packages/webrtc/README.md#codecs-use-and-media-sourcessinks) for details.
+
 werift does not provide operating-system camera/microphone capture as part of the core PeerConnection API. Applications that need browser-style globals and register-backed `navigator.mediaDevices.getUserMedia()` can opt into [`werift/polyfill`](./docs/polyfill/README.md). The guide covers installation, cleanup, media registers, constraints, and TypeScript entrypoints.
 
 ```mermaid
