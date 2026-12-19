@@ -1,7 +1,7 @@
 // werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
 
 import { createHash, randomUUID } from "crypto";
-
+import type { Address } from "./imports/common";
 import { isIPv4 } from "./imports/commonSansIo";
 
 export type TcpCandidateType = "active" | "passive" | "so";
@@ -83,13 +83,14 @@ export class Candidate {
     }
 
     // 固定ワード
+    const address: Address = [bits[4], Number(bits[5])];
     const kwargs: CandidateSdpFields = {
       foundation: bits[0],
       component: Number(bits[1]),
       transport: bits[2],
       priority: Number(bits[3]),
-      host: bits[4],
-      port: Number(bits[5]),
+      host: address[0],
+      port: address[1],
       type: bits[7],
     };
 
@@ -106,14 +107,17 @@ export class Candidate {
         kwargs.ufrag = bits[i + 1];
       }
     }
+    const { foundation, component, transport, priority, host, port, type } =
+      kwargs;
+
     return new Candidate(
-      kwargs.foundation,
-      kwargs.component,
-      kwargs.transport,
-      kwargs.priority,
-      kwargs.host,
-      kwargs.port,
-      kwargs.type,
+      foundation,
+      component,
+      transport,
+      priority,
+      host,
+      port,
+      type,
       kwargs.relatedAddress,
       kwargs.relatedPort,
       kwargs.tcptype,
