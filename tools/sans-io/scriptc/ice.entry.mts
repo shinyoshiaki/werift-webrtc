@@ -35,6 +35,23 @@ import {
   credentialRetryDecisionOfChallenge,
   parseNonceSecurityFeatures,
 } from "../../../packages/ice/src/turn/credential.ts";
+import {
+  credentialChallengeOf,
+  credentialRetryDecisionOf,
+  credentialRetryOf,
+} from "../../../packages/ice/src/turn/credentialMessage.ts";
+import {
+  decodeChannelData,
+  encodeChannelData,
+} from "../../../packages/ice/src/turn/frame.ts";
+import { parseMessage } from "../../../packages/ice/src/stun/message.ts";
+import { getRawAttributeValue } from "../../../packages/ice/src/stun/rawAttributeValue.ts";
+import {
+  defaultSpedDtlsMtu,
+  SpedSession,
+  spedBindingRequestSkeleton,
+  spedDtlsMtuForIceCredentials,
+} from "../../../packages/ice/src/sped/draft00/index.ts";
 
 /** Frames the payload (RFC 4571) and returns it after splitting it again. */
 export function tcpFrameRoundTrip(data: Uint8Array): Uint8Array {
@@ -143,4 +160,106 @@ export function spedCodecChecksum(data: Uint8Array): number {
     (ack.kind === "crcs" ? 1 : 0) +
     spedDataCrc32(buf)
   );
+}
+
+/**
+ * Decorates a Binding request (ICE USERNAME `remote:local`) carrying one DTLS
+ * datagram with SPED ACK / DATA, as a session of `generation` would, and
+ * returns its bytes (empty when it does not fit the path MTU).
+ */
+export function spedDecoratedBinding(
+  generation: number,
+  localUsername: string,
+  remoteUsername: string,
+  dtls: Uint8Array,
+  ackCrc: number,
+): Uint8Array {
+  const session = new SpedSession(generation);
+  session.replaceL1([Buffer.from(dtls)]);
+  session.queueAck(ackCrc);
+  const message = spedBindingRequestSkeleton({ localUsername, remoteUsername });
+  if (!session.decorate(message)) return Buffer.alloc(0);
+  return message.bytes;
+}
+
+/**
+ * Feeds a received Binding (`data`) to a probing session that has `dtls`
+ * in flight; returns the injected DTLS bytes (empty when none). The ACKs it
+ * carries are applied, and an empty DATA only advertises support.
+ */
+export function spedReceiveBinding(
+  data: Uint8Array,
+  dtls: Uint8Array,
+): Uint8Array {
+  const message = parseMessage(Buffer.from(data));
+  if (!message) return Buffer.alloc(0);
+  const session = new SpedSession(1);
+  session.replaceL1([Buffer.from(dtls)]);
+  session.receiveCapabilityAdvertisement(message);
+  const { inject } = session.receiveAuthenticated(message);
+  session.applyAckCrcs(session.l2Crcs);
+  return inject ?? Buffer.alloc(0);
+}
+
+/** SPED DTLS MTU for the actual ICE ufrags (0 = default credentials). */
+export function spedDtlsMtu(
+  localUsername: string,
+  remoteUsername: string,
+  ipv6: boolean,
+): number {
+  if (localUsername === "" && remoteUsername === "") {
+    return defaultSpedDtlsMtu();
+  }
+  return spedDtlsMtuForIceCredentials({
+    localUsername,
+    remoteUsername,
+    useIpv6: ipv6,
+  });
+}
+
+/** Raw attribute `type` of a parsed STUN message, or empty bytes. */
+export function stunRawAttributeOf(data: Uint8Array, type: number): Uint8Array {
+  const message = parseMessage(Buffer.from(data));
+  if (!message) return Buffer.alloc(0);
+  return getRawAttributeValue(message, type) ?? Buffer.alloc(0);
+}
+
+/**
+ * Realm to retry a parsed 401 / 438 error response with ("" when the error
+ * is final or `data` is not STUN), after reading its challenge.
+ */
+export function credentialRetryRealmOf(
+  data: Uint8Array,
+  sentRealm: string,
+  currentRealm: string,
+): string {
+  const response = parseMessage(Buffer.from(data));
+  if (!response) return "";
+  const sent =
+    sentRealm === ""
+      ? { authenticated: false }
+      : { authenticated: true, realm: sentRealm };
+  const current = currentRealm === "" ? undefined : currentRealm;
+  const decision = credentialRetryDecisionOf(response, sent, current);
+  const retry = credentialRetryOf(response, sent, current);
+  if (!("retry" in decision) || !retry) return "";
+  return retry.realm;
+}
+
+/** ERROR-CODE of a parsed STUN error response (-1 when absent or not STUN). */
+export function credentialErrorCodeOf(data: Uint8Array): number {
+  const response = parseMessage(Buffer.from(data));
+  if (!response) return -1;
+  return credentialChallengeOf(response).errorCode ?? -1;
+}
+
+/** ChannelData round trip through the ice re-export of the TURN frame codec. */
+export function channelDataRoundTrip(
+  channelNumber: number,
+  payload: Uint8Array,
+): Uint8Array {
+  const decoded = decodeChannelData(
+    encodeChannelData(channelNumber, Buffer.from(payload)),
+  );
+  return decoded ? decoded.data : Buffer.alloc(0);
 }

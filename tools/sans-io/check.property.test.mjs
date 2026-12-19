@@ -15,6 +15,11 @@
  *   shorthand, computed or nested key, parameter destructuring, destructuring
  *   assignment, `for … of`) is reported at least once; the same forms with a
  *   harmless key (`constructorName`) and object literal keys are not.
+ * - C1: a runtime import of `crypto` / `node:crypto` is reported exactly when
+ *   it is not a named import of `LIB_JUDGED_CRYPTO_EXPORTS` only (randomness,
+ *   HMAC, hash, `timingSafeEqual`; aliases and `type` specifiers allowed):
+ *   one other export (cipher, signature, key, ...) among the names, a
+ *   namespace or default import, or a re-export is always reported.
  *
  * CI defaults (`npm run test:sans-io`): 20 seeds × 12 files. Replay one seed
  * with `WERIFT_SANS_IO_CHECK_SEED=<n> WERIFT_SANS_IO_CHECK_SEEDS=1
@@ -26,7 +31,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { seededRandom } from "../../packages/pbt/src/random.ts";
 import { propertySeeds } from "../../packages/pbt/src/seeds.ts";
-import { checkSansIo, FORBIDDEN_GLOBALS } from "./check.mjs";
+import {
+  checkSansIo,
+  FORBIDDEN_GLOBALS,
+  LIB_JUDGED_CRYPTO_EXPORTS,
+} from "./check.mjs";
 import { arrangeRepository, marked } from "./testUtil.mjs";
 
 const PREFIX = "WERIFT_SANS_IO_CHECK";
@@ -194,6 +203,71 @@ function drawMemberCase(random) {
   };
 }
 
+// --- C1: crypto の import の形 ---------------------------------------------
+
+/** `crypto` exports that stay forbidden in marked files. */
+const FORBIDDEN_CRYPTO_EXPORTS = [
+  "createCipheriv",
+  "createDecipheriv",
+  "createSign",
+  "createVerify",
+  "sign",
+  "createECDH",
+  "createPrivateKey",
+  "generateKeyPairSync",
+  "X509Certificate",
+  "hkdfSync",
+  "pbkdf2Sync",
+];
+
+/** Import forms of `crypto`; `named` / `forbiddenMixed` draw the names. */
+const CRYPTO_FORMS = [
+  "named",
+  "forbiddenMixed",
+  "namespace",
+  "default",
+  "reexport",
+];
+
+function drawCryptoCase(random) {
+  const specifier = random.pick(["crypto", "node:crypto"]);
+  const form = random.pick(CRYPTO_FORMS);
+  const allowed = [...LIB_JUDGED_CRYPTO_EXPORTS];
+  const names = [];
+  const count = random.int(1, 4);
+  for (let i = 0; i < count; i++) {
+    const n = random.pick(allowed);
+    if (!names.includes(n)) names.push(n);
+  }
+  if (form === "forbiddenMixed") {
+    names.splice(
+      random.int(0, names.length + 1),
+      0,
+      random.pick(FORBIDDEN_CRYPTO_EXPORTS),
+    );
+  }
+  // 別名と type 付きの指定子を混ぜる（どちらも可否を変えない）
+  const specifiers = names.map((n, i) =>
+    random.chance(0.3) ? `${n} as alias${i}` : n,
+  );
+  if (random.chance(0.3)) specifiers.push("type Hash");
+  const line =
+    form === "namespace"
+      ? `import * as nodeCrypto from "${specifier}";`
+      : form === "default"
+        ? `import nodeCrypto from "${specifier}";`
+        : form === "reexport"
+          ? `export { ${names[0]} } from "${specifier}";`
+          : `import { ${specifiers.join(", ")} } from "${specifier}";`;
+  return {
+    specifier,
+    form,
+    names,
+    expectViolation: form !== "named",
+    text: marked(`${line}\nexport const keep = 1;\n`),
+  };
+}
+
 // --- 実行と被覆の記録 --------------------------------------------------------
 
 const seen = {
@@ -202,6 +276,8 @@ const seen = {
   shadows: new Set(),
   memberForms: new Set(),
   modes: new Set(),
+  cryptoForms: new Set(),
+  cryptoNames: new Set(),
 };
 
 for (const seed of property.seeds) {
@@ -289,9 +365,51 @@ for (const seed of property.seeds) {
       }
     },
   );
+
+  test(
+    titleOf(
+      "C1 crypto imports are reported unless they only name randomness, HMAC and hash exports",
+      seed,
+    ),
+    () => {
+      // Arrange: crypto の import の形と名前を生成したファイルを STEPS 個置く
+      const random = seededRandom(seed ^ 0x3c3c3c3c);
+      const files = {};
+      const cases = new Map();
+      for (let i = 0; i < property.steps; i++) {
+        const c = drawCryptoCase(random);
+        const file = `packages/p/src/crypto${i}.ts`;
+        files[file] = c.text;
+        cases.set(file, c);
+        seen.cryptoForms.add(c.form);
+        for (const n of c.names) seen.cryptoNames.add(n);
+      }
+      const rootDir = arrangeRepository(files);
+
+      // Act: まとめて静的検査する
+      const { violations } = checkSansIo({ rootDir });
+
+      // Assert: 許可名だけの named import は違反 0 件、それ以外は builtin の違反がちょうど 1 件
+      for (const [file, c] of cases) {
+        const own = violations.filter((v) => v.file === file);
+        const label = `${file} (${c.specifier}, ${c.form}, ${c.names.join(",")})\n${c.text}`;
+        if (c.expectViolation) {
+          assert.equal(own.length, 1, `expected one violation for ${label}`);
+          assert.ok(
+            own[0].reason.startsWith(
+              `runtime import of Node builtin "${c.specifier}"`,
+            ),
+            `unexpected violation for ${label}: ${own[0].reason}`,
+          );
+        } else {
+          assert.deepEqual(own, [], `expected no violation for ${label}`);
+        }
+      }
+    },
+  );
 }
 
-test("the default seeds draw every reference form, position, shadow and read form", {
+test("the default seeds draw every reference form, position, shadow, read form and crypto import form", {
   skip: property.seedSelected && "a seed is selected",
 }, () => {
   // Assert: 生成器がすべての書き方を少なくとも 1 回試している（被覆の確認）
@@ -310,4 +428,13 @@ test("the default seeds draw every reference form, position, shadow and read for
     "literalKey",
     "read",
   ]);
+  assert.deepEqual([...seen.cryptoForms].sort(), [...CRYPTO_FORMS].sort());
+  // 許可名と禁止名の両方が少なくとも 1 回ずつ出ている
+  assert.deepEqual(
+    [...seen.cryptoNames].filter((n) => LIB_JUDGED_CRYPTO_EXPORTS.has(n)).sort(),
+    [...LIB_JUDGED_CRYPTO_EXPORTS].sort(),
+  );
+  assert.ok(
+    [...seen.cryptoNames].some((n) => FORBIDDEN_CRYPTO_EXPORTS.includes(n)),
+  );
 });
