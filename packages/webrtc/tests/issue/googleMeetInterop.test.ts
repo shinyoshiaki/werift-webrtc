@@ -424,6 +424,30 @@ describe("react-x11-components PR #1472: header extension IDs", () => {
     await pc.close();
   });
 
+  test("停止済み transceiver の extension ID は新しい m-line の採番で予約しない", async () => {
+    // Arrange: audio の extension を 1 本交渉して停止し、その URI を外した video の構成で別の URI に同じ ID 1 を明示する
+    const pc1 = new RTCPeerConnection({
+      headerExtensions: { audio: [ext(URI.absSendTime)] },
+    });
+    const pc2 = new RTCPeerConnection();
+    const first = pc1.addTransceiver("audio");
+    await negotiateMedia(pc1, pc2);
+    first.stop();
+    await negotiateMedia(pc1, pc2);
+    expect(first.stopped).toBe(true);
+    pc1.setConfiguration({
+      headerExtensions: { video: [ext(URI.sdesMid, 1)] },
+    });
+
+    // Act: 新しい video m-line を足して offer を作る
+    pc1.addTransceiver("video");
+    const offer = await pc1.createOffer();
+
+    // Assert: 停止済み m-line の旧 ID 1 は予約されず、新しい m-line は構成どおり ID 1 を使う
+    expect(extmapIds(offer.sdp)).toEqual([{}, { [URI.sdesMid]: 1 }]);
+    await Promise.all([pc1.close(), pc2.close()]);
+  });
+
   test("旧規則 (audio → video の通し番号) の ID を明示すると、以前と同じ extmap ID が出る", async () => {
     // Arrange: 修正前の werift が ID なしの同じ構成に振った番号 (audio 1〜3, video 4〜6) を明示する
     const pc = new RTCPeerConnection({
@@ -596,6 +620,33 @@ describe("header extension IDs above 14 (RFC 8285 two-byte header)", () => {
         .getTransceivers()[0]
         .headerExtensions.map(({ id, uri }) => ({ id, uri })),
     ).toEqual([{ id: 3, uri: URI.sdesMid }]);
+    await Promise.all([offerer.close(), answerer.close()]);
+  });
+
+  test("offer の extension がすべて範囲外 ID で交渉されなくても、codec 再解決後の answer に offer にない extension を足さない", async () => {
+    // Arrange: MID だけを SDP 専用の範囲 4096 に書き換えた offer と、MID を構成に持つ answerer
+    const offerer = new RTCPeerConnection({
+      headerExtensions: { video: [ext(URI.sdesMid, 2)] },
+    });
+    offerer.addTransceiver("video");
+    const offer = (await offerer.createOffer()).sdp.replace(
+      `a=extmap:2 ${URI.sdesMid}`,
+      `a=extmap:4096 ${URI.sdesMid}`,
+    );
+    expect(offer).toContain(`a=extmap:4096 ${URI.sdesMid}`);
+    const answerer = new RTCPeerConnection({
+      headerExtensions: { video: [ext(URI.sdesMid)] },
+    });
+    await answerer.setRemoteDescription({ type: "offer", sdp: offer });
+    const transceiver = answerer.getTransceivers()[0];
+
+    // Act: codec を再解決させて answer を作る
+    transceiver.setCodecPreferences([transceiver.codecs[0]]);
+    const answer = await answerer.createAnswer();
+
+    // Assert: 交渉結果は空のまま保たれ、offer にない extmap は answer に出ない
+    expect(transceiver.headerExtensions).toEqual([]);
+    expect(extmapIds(answer.sdp)).toEqual([{}]);
     await Promise.all([offerer.close(), answerer.close()]);
   });
 });

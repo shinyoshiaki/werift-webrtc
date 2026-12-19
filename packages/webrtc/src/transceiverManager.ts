@@ -403,7 +403,10 @@ export class TransceiverManager {
    * Give a transceiver without header extensions (a new m-line) the
    * configured ones, fitted to the IDs of the other transceivers and of
    * every m-line of the session's descriptions
-   * (`fitHeaderExtensionsToSession` has the rules).
+   * (`fitHeaderExtensionsToSession` has the rules). A stopped transceiver no
+   * longer holds its IDs: its m-line is port 0 and it cannot send or
+   * receive, so it neither collides nor reserves them.
+   * @see tests/issue/googleMeetInterop.test.ts "停止済み transceiver の extension ID は新しい m-line の採番で予約しない"
    * @see tests/issue/googleMeetInterop.test.ts "setConfiguration で外した URI の ID は、新しく足した URI に振られない"
    * @see tests/issue/googleMeetInterop.test.ts "answer した後に足した m-line は、交渉済みの extension ID を使う"
    * @internal
@@ -418,7 +421,9 @@ export class TransceiverManager {
       transceiver.kind,
       this.config.headerExtensions[transceiver.kind] ?? [],
       [
-        ...this.transceivers.filter((other) => other !== transceiver),
+        ...this.transceivers.filter(
+          (other) => other !== transceiver && !other.stopped,
+        ),
         ...session,
       ],
     );

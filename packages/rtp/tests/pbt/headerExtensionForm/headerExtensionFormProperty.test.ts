@@ -6,6 +6,7 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import {
+  buildSendHeaderExtensions,
   type Extension,
   ExtensionProfiles,
   HeaderExtensionLimits,
@@ -13,7 +14,6 @@ import {
   RTP_EXTENSION_URI,
   RtpHeader,
   RtpPacket,
-  buildSendHeaderExtensions,
   selectSendExtensionProfile,
   sendStreamNeedsTwoByteForm,
 } from "../../../src";
@@ -25,7 +25,8 @@ import {
  * one-byte / two-byte with appbits / generic current profiles):
  * `selectSendExtensionProfile` keeps a profile that is neither RFC 8285 form,
  * picks two-byte for every packet of a stream `sendStreamNeedsTwoByteForm`
- * marks and one-byte only when every element fits it (and otherwise one-byte);
+ * marks and one-byte only when every element fits it (a two-byte input keeps
+ * its profile and appbits 0x1001-0x100F);
  * `RtpPacket.serialize` then never throws, `serializeSize` is the written
  * length, and `deSerialize` gives back the profile and the extensions.
  * The form is chosen per packet, so a stream mixes the forms only through a
@@ -98,6 +99,7 @@ const exercised = {
   oneByte: 0,
   kept: 0,
   appbits: 0,
+  appbitsKept: 0,
   steadyOneByteStream: 0,
   steadyTwoByteStream: 0,
 };
@@ -152,16 +154,23 @@ describe("RTP header extension form property", propertyOptions(), () => {
           exercised.kept++;
           continue;
         }
-        // Assert: two-byte のストリームは全パケット two-byte、one-byte は全要素が入るときだけ
+        // Assert: two-byte のストリームは全パケット two-byte、one-byte は全要素が入るときだけ。
+        // two-byte の appbits は one-byte に収まるときも落とさず、その profile のまま送る
         const allFit = extensions.every(fitsOneByte);
-        expect(profile).toBe(
-          streamTwoByte || !allFit
-            ? ExtensionProfiles.TwoByte
-            : ExtensionProfiles.OneByte,
-        );
+        const currentTwoByte = isTwoByteExtensionProfile(current);
+        const hasAppbits =
+          currentTwoByte && current !== ExtensionProfiles.TwoByte;
+        const expectedProfile =
+          streamTwoByte || !allFit || hasAppbits
+            ? currentTwoByte
+              ? current
+              : ExtensionProfiles.TwoByte
+            : ExtensionProfiles.OneByte;
+        expect(profile).toBe(expectedProfile);
         if (profile === ExtensionProfiles.OneByte) exercised.oneByte++;
         else if (!streamTwoByte) exercised.packetTwoByte++;
         if (current > ExtensionProfiles.TwoByte) exercised.appbits++;
+        if (hasAppbits && profile === current) exercised.appbitsKept++;
 
         // Act: 選んだ形式で書いて読み戻す
         const packet = new RtpPacket(
@@ -234,7 +243,7 @@ describe("RTP header extension form property", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)("各分岐を seed が通っている", () => {
-    // Assert: ストリーム単位の two-byte、パケット単位の two-byte、one-byte、profile の保持、appbits、形式が混ざらないストリーム (one-byte / two-byte) を通っている
+    // Assert: ストリーム単位の two-byte、パケット単位の two-byte、one-byte、profile の保持、appbits とその保持、形式が混ざらないストリーム (one-byte / two-byte) を通っている
     for (const [name, count] of Object.entries(exercised)) {
       expect({ name, count: count > 0 }).toEqual({ name, count: true });
     }

@@ -36,8 +36,8 @@
  * SDP suites (not in the default list either):
  *   sdpCodecRules tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts, 300 seeds x 24 lines
  *   payloadTypeAssignment tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts, 300 seeds
- *   headerExtensionIds tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts, 300 seeds x 8 steps
- *             (configured and new m-line RTP header extension IDs)
+ *   headerExtensionIds tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts, 150 seeds x 8 steps
+ *             (configured, new m-line and answer RTP header extension IDs)
  *
  *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
  *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,headerExtensionIds

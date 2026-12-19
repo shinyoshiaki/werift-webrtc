@@ -6,16 +6,21 @@ import {
   type SeededRandom,
   seededRandom,
 } from "../../../../pbt/src";
-import { RTCPeerConnection } from "../../../src";
+import {
+  RTCPeerConnection,
+  RTCRtpHeaderExtensionParameters,
+} from "../../../src";
 import { fitHeaderExtensionsToSession } from "../../../src/negotiation/headerExtensionIds";
 import {
   type ConfigDraw,
   drawConfig,
   drawConfigured,
+  drawOfferHeaderExtensions,
   drawSession,
   KINDS,
   type Kind,
   mustReject,
+  replaceExtmapIds,
   toParameters,
 } from "./generator";
 
@@ -38,6 +43,11 @@ import {
  *   two URIs of the session, a URI an m-line of the same kind uses keeps that
  *   ID, an extension is left out only when 1-255 are all taken, and the
  *   configured list is not modified (returned as is when nothing changes).
+ * - Answer extmap: every `a=extmap` of the answer exists in the offer with
+ *   the same ID and URI (an invalid offer ID is not negotiated and never
+ *   filled from the configuration), including when codec preferences are
+ *   changed after applying the offer and when all offer extensions are
+ *   invalid.
  *
  * CI runs `WERIFT_HEADER_EXTENSION_IDS_SEEDS` (default 150) seeds from
  * `WERIFT_HEADER_EXTENSION_IDS_SEED` (default 1), each with
@@ -75,6 +85,10 @@ const exercised = {
   fitMoved: 0,
   fitDropped: 0,
   fitIgnoredOutOfRange: 0,
+  invalidOfferId: 0,
+  allOfferExtensionsInvalid: 0,
+  answerExtension: 0,
+  emptyAnswerExtensions: 0,
 };
 
 /**
@@ -285,8 +299,82 @@ describe("header extension IDs property", propertyOptions(), () => {
     },
   );
 
+  test.each(cases)(
+    title(
+      "answer の extmap は offer に同じ ID と URI で存在し、除外結果が空でも構成済み extension を足さない",
+    ),
+    async ({ seed }) => {
+      // Arrange: 1 本の m-line の offer (一部または全部の ID を 1〜255 の外にした) と answerer の構成
+      const rng = seededRandom(seed);
+      const kind = rng.pick(KINDS);
+      const offerExtensions = drawOfferHeaderExtensions(rng);
+      const offerer = new RTCPeerConnection({
+        headerExtensions: {
+          [kind]: offerExtensions.map(
+            ({ uri }, i) =>
+              new RTCRtpHeaderExtensionParameters({ uri, id: i + 1 }),
+          ),
+        },
+      });
+      let answerer: RTCPeerConnection | undefined;
+      try {
+        offerer.addTransceiver(kind);
+        const created = (await offerer.createOffer()).sdp;
+        const offer = replaceExtmapIds(
+          created,
+          new Map(offerExtensions.map(({ uri, id }) => [uri, id])),
+        );
+        answerer = new RTCPeerConnection({
+          headerExtensions: { [kind]: drawConfigured(rng) },
+        });
+        await answerer.setRemoteDescription({ type: "offer", sdp: offer });
+        const transceiver = answerer.getTransceivers()[0]!;
+
+        // Act: codec preference を変えて answer を作る
+        if (transceiver.codecs.length > 0) {
+          transceiver.setCodecPreferences(
+            rng.chance(0.5)
+              ? [transceiver.codecs[0]]
+              : [...transceiver.codecs].reverse(),
+          );
+        }
+        const answer = await answerer.createAnswer();
+
+        // Assert: answer の extmap は 1〜255 の ID で offer の同じ ID・URI の組にだけ存在する
+        const offered = new Set(
+          offerExtensions.map(({ id, uri }) => `${id} ${uri}`),
+        );
+        const answered = [
+          ...answer.sdp.matchAll(/^a=extmap:(\d+) ([^\r\n]+)$/gm),
+        ].map(([, id, uri]) => ({ id: Number(id), uri: uri.trim() }));
+        for (const { id, uri } of answered) {
+          expect(isRtpId(id)).toBe(true);
+          expect(offered.has(`${id} ${uri}`)).toBe(true);
+        }
+        // Assert: 交渉結果も answer と同じで、空の結果に構成済み extension を足さない
+        expect(
+          transceiver.headerExtensions.map(({ id, uri }) => ({ id, uri })),
+        ).toEqual(answered);
+        // Assert: 分岐の到達を数える
+        if (offerExtensions.some(({ id }) => !isRtpId(id))) {
+          exercised.invalidOfferId++;
+        }
+        if (
+          offerExtensions.length > 0 &&
+          offerExtensions.every(({ id }) => !isRtpId(id))
+        ) {
+          exercised.allOfferExtensionsInvalid++;
+        }
+        if (answered.length > 0) exercised.answerExtension++;
+        else exercised.emptyAnswerExtensions++;
+      } finally {
+        await Promise.all([offerer.close(), answerer?.close()]);
+      }
+    },
+  );
+
   test.skipIf(seedSelected)("各性質の分岐を seed が通っている", () => {
-    // Assert: 拒否・受理・ID の引き継ぎ・新しい URI・省いた kind・往復、m-line の引き継ぎ・移動・除外・範囲外 ID を通っている
+    // Assert: 拒否・受理・ID の引き継ぎ・新しい URI・省いた kind・往復、m-line の引き継ぎ・移動・除外・範囲外 ID、answer の範囲外 offer・全件除外・extension あり・なしを通っている
     for (const [name, count] of Object.entries(exercised)) {
       expect({ name, count: count > 0 }).toEqual({ name, count: true });
     }

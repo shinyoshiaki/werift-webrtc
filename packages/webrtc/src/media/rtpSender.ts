@@ -30,9 +30,11 @@ import {
   buildSendHeaderExtensions,
   createRtxPaddingPacket,
   debug,
+  ExtensionProfiles,
   FullIntraRequest,
   GenericNack,
   isPaddingOnlyRtpPacket,
+  isTwoByteExtensionProfile,
   PictureLossIndication,
   ReceiverEstimatedMaxBitrate,
   RedEncoder,
@@ -1134,6 +1136,9 @@ export class RTCRtpSender {
     rtp = Buffer.isBuffer(rtp) ? RtpPacket.deSerialize(rtp) : rtp;
 
     const { header, payload } = rtp;
+    const hasRfc8285Profile =
+      header.extensionProfile === ExtensionProfiles.OneByte ||
+      isTwoByteExtensionProfile(header.extensionProfile);
 
     // Capture BWE generation at send start. After await sendRtp, only deliver
     // SentInfo when the generation is unchanged — mid-send setBandwidthEstimator
@@ -1195,18 +1200,23 @@ export class RTCRtpSender {
       rtpStreamId: this.rtpStreamId,
       repairedRtpStreamId: this.repairedRtpStreamId,
     };
-    header.extensions = buildSendHeaderExtensions(
-      header.extensions,
-      this.headerExtensions,
-      streamIds,
-    );
-    // RFC 8285: IDs above 14 (or long SDES values) need the two-byte form.
-    // Test: tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
-    header.extensionProfile = selectSendExtensionProfile(
-      header.extensionProfile,
-      header.extensions,
-      this.streamUsesTwoByteForm(streamIds),
-    );
+    // A packet in a profile that is neither RFC 8285 form (an RFC 3550
+    // generic extension) is sent as it is: adding our elements would be lost
+    // or fail in that form's serialize branch.
+    if (hasRfc8285Profile) {
+      header.extensions = buildSendHeaderExtensions(
+        header.extensions,
+        this.headerExtensions,
+        streamIds,
+      );
+      // RFC 8285: IDs above 14 (or long SDES values) need the two-byte form.
+      // Test: tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
+      header.extensionProfile = selectSendExtensionProfile(
+        header.extensionProfile,
+        header.extensions,
+        this.streamUsesTwoByteForm(streamIds),
+      );
+    }
 
     const useRed =
       !!this.redRedundantPayloadType &&
@@ -1299,16 +1309,14 @@ export class RTCRtpSender {
       rtpPayload = appendRfc3550Padding(rtpPayload, header.paddingSize);
     }
 
-    const packetWideSeq = stampHopByHopExtensions(
-      header,
-      this.headerExtensions,
-      {
-        twccOn,
-        allocateTransportWideSequence: () =>
-          this.dtlsTransport.allocateTransportWideSequence(),
-        ntpTimestamp: ntpTime(),
-      },
-    );
+    const packetWideSeq = hasRfc8285Profile
+      ? stampHopByHopExtensions(header, this.headerExtensions, {
+          twccOn,
+          allocateTransportWideSequence: () =>
+            this.dtlsTransport.allocateTransportWideSequence(),
+          ntpTimestamp: ntpTime(),
+        })
+      : undefined;
 
     if (opts.isProbePadding) {
       // RTX padding: not part of the media SSRC's SR packet / octet counts.

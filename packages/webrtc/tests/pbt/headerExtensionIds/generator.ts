@@ -112,6 +112,51 @@ export function drawSession(rng: SeededRandom, full: boolean): SessionDraw[] {
   return lines;
 }
 
+export type OfferExtensionDraw = { uri: string; id: number };
+
+const INVALID_SDP_IDS = [0, 256, 4096, 4351];
+
+/**
+ * The header extensions of an offer m-line: 0-4 distinct URIs, each with a
+ * unique ID in 1-255 or, for some seeds (and sometimes for every extension),
+ * an ID outside 1-255 as a remote description may carry.
+ */
+export function drawOfferHeaderExtensions(
+  rng: SeededRandom,
+): OfferExtensionDraw[] {
+  const pool = [...URIS];
+  const count = rng.int(0, 5);
+  const allInvalid = rng.chance(0.25);
+  const used = new Set<number>();
+  return Array.from({ length: count }, () => {
+    const uri = pool.splice(rng.int(0, pool.length), 1)[0];
+    if (allInvalid || rng.chance(0.35)) {
+      return { uri, id: rng.pick(INVALID_SDP_IDS) };
+    }
+    let id: number;
+    do {
+      id = rng.int(1, 256);
+    } while (used.has(id));
+    used.add(id);
+    return { uri, id };
+  });
+}
+
+/** Replace each `a=extmap:<id> <uri>` ID of `sdp` with the one `ids` gives its URI. */
+export function replaceExtmapIds(
+  sdp: string,
+  ids: ReadonlyMap<string, number>,
+): string {
+  return sdp
+    .split("\r\n")
+    .map((line) => {
+      const match = /^a=extmap:(\d+) (\S+)$/.exec(line);
+      const id = match ? ids.get(match[2]) : undefined;
+      return id === undefined ? line : `a=extmap:${id} ${match![2]}`;
+    })
+    .join("\r\n");
+}
+
 /**
  * A configured list of one kind as `assignHeaderExtensionIds` leaves it:
  * distinct URIs, each with an ID in 1-255, no ID on two URIs.

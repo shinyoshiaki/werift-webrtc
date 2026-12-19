@@ -16,7 +16,10 @@ forwarded packet's extension may), else one-byte, which every receiver
 supports. The second case mixes the forms in a one-byte stream: one-byte
 cannot carry such an element at all, and RFC 8285 §6 allows the mix only
 when the peer offered `a=extmap-allow-mixed`. A profile that is neither
-form (RFC 3550 generic extension of a forwarded packet) is kept.
+form (RFC 3550 generic extension of a forwarded packet) is kept. A
+two-byte profile's appbits (0x1001-0x100F) are kept: an input in that form
+stays two-byte with the same profile, also when every element fits the
+one-byte form.
 
 ## Parameters
 

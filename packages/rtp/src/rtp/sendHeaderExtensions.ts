@@ -177,7 +177,10 @@ export function sendStreamNeedsTwoByteForm(
  * supports. The second case mixes the forms in a one-byte stream: one-byte
  * cannot carry such an element at all, and RFC 8285 §6 allows the mix only
  * when the peer offered `a=extmap-allow-mixed`. A profile that is neither
- * form (RFC 3550 generic extension of a forwarded packet) is kept.
+ * form (RFC 3550 generic extension of a forwarded packet) is kept. A
+ * two-byte profile's appbits (0x1001-0x100F) are kept: an input in that form
+ * stays two-byte with the same profile, also when every element fits the
+ * one-byte form.
  * @see tests/rtp/sendPath.test.ts "selectSendExtensionProfile: ID 15 以上か 16 octet を超える SDES を交渉したストリームは全パケットを two-byte にし、それ以外は one-byte のまま"
  */
 export function selectSendExtensionProfile(
@@ -191,7 +194,17 @@ export function selectSendExtensionProfile(
   ) {
     return current as ExtensionProfile;
   }
-  return streamUsesTwoByte || !extensions.every(fitsOneByteForm)
-    ? ExtensionProfiles.TwoByte
-    : ExtensionProfiles.OneByte;
+  const currentTwoByte = isTwoByteExtensionProfile(current);
+  const hasTwoByteAppbits =
+    currentTwoByte && current !== ExtensionProfiles.TwoByte;
+  if (streamUsesTwoByte || !extensions.every(fitsOneByteForm)) {
+    return (
+      currentTwoByte ? current : ExtensionProfiles.TwoByte
+    ) as ExtensionProfile;
+  }
+  // Keep a two-byte profile's appbits instead of dropping them when the
+  // elements would also fit the one-byte form.
+  return (
+    hasTwoByteAppbits ? current : ExtensionProfiles.OneByte
+  ) as ExtensionProfile;
 }

@@ -2,6 +2,7 @@ import { setTimeout } from "timers/promises";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  type ExtensionProfile,
   GccBandwidthEstimator,
   GenericNack,
   kProbePaddingPacketBytes,
@@ -1123,6 +1124,49 @@ describe("media/rtpSender encodings", () => {
 });
 
 describe("media/rtpSender header extension form", () => {
+  test("RFC 3550 の汎用 profile のパケットは交渉した extension を足さず、その profile と拡張のまま送る", async () => {
+    // Arrange: TWCC を交渉した sender と、汎用 profile 0xabcd の extension (id 0) を持つパケット
+    const { sender, sendRtp, srtp } = createConnectedRtpSender({
+      twcc: true,
+      srtpLoopback: true,
+    });
+    const original = [{ id: 0, payload: Buffer.from([1, 2, 3, 4]) }];
+    const packet = new RtpPacket(
+      new RtpHeader({
+        sequenceNumber: 1,
+        timestamp: 1000,
+        payloadType: 96,
+        extension: true,
+        extensionProfile: 0xabcd as ExtensionProfile,
+        extensions: original.map((e) => ({ ...e, payload: e.payload })),
+      }),
+      Buffer.from("payload"),
+    );
+
+    // Act: そのパケットを送る
+    await sender.sendRtp(packet);
+
+    // Assert: wire へ渡す header も受信側も汎用 profile と元の extension だけで、TWCC などは足さない
+    const sent = sentRtpHeaders(sendRtp)[0]!;
+    expect(sent.extensionProfile).toBe(0xabcd);
+    expect(
+      sent.extensions.map(({ id, payload }) => ({
+        id,
+        payload: payload.toString("hex"),
+      })),
+    ).toEqual([{ id: 0, payload: "01020304" }]);
+    expect(srtp!.failures).toEqual([]);
+    expect(srtp!.received).toHaveLength(1);
+    expect(srtp!.received[0]!.header.extensionProfile).toBe(0xabcd);
+    expect(
+      srtp!.received[0]!.header.extensions.map(({ id, payload }) => ({
+        id,
+        payload: payload.toString("hex"),
+      })),
+    ).toEqual([{ id: 0, payload: "01020304" }]);
+    sender.stop();
+  });
+
   test("two-byte form の判定は交渉した extension や RID が変わると計算し直す", async () => {
     // Arrange: RID (id 4) を交渉した sender。RID は短いので one-byte で送る
     const { sender, sendRtp } = createConnectedRtpSender({ rid: true });

@@ -2713,11 +2713,15 @@ export class RTCPeerConnection extends EventTarget {
         this.transceiverManager.refreshAnswerCodecs(transceiver, remoteMedia);
       } else {
         this.transceiverManager.assignTransceiverCodecs(transceiver);
+        // A negotiated m-line keeps the offer's header extensions, also when
+        // none of them survived the remote range / config check (empty is a
+        // result, not an unassigned transceiver). Only an m-line outside the
+        // offer takes the configured extensions.
+        this.transceiverManager.assignConfiguredHeaderExtensions(
+          transceiver,
+          this.sdpManager.sessionHeaderExtensions(),
+        );
       }
-      this.transceiverManager.assignConfiguredHeaderExtensions(
-        transceiver,
-        this.sdpManager.sessionHeaderExtensions(),
-      );
     }
 
     const description = this.sdpManager.buildAnswerSdp({

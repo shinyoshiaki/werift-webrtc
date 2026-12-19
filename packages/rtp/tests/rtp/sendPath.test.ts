@@ -123,7 +123,9 @@ describe("rtp send path helpers", () => {
     expect(selectSendExtensionProfile(OneByte, small, false)).toBe(OneByte);
     expect(selectSendExtensionProfile(TwoByte, small, false)).toBe(OneByte);
     expect(selectSendExtensionProfile(OneByte, small, true)).toBe(TwoByte);
-    expect(selectSendExtensionProfile(0x1003, [], false)).toBe(OneByte);
+    // Assert: two-byte の appbits は one-byte に収まる要素でも落とさず、two-byte のまま保つ
+    expect(selectSendExtensionProfile(0x1003, [], false)).toBe(0x1003);
+    expect(selectSendExtensionProfile(0x1003, small, true)).toBe(0x1003);
     expect(
       selectSendExtensionProfile(
         OneByte,
@@ -131,6 +133,13 @@ describe("rtp send path helpers", () => {
         false,
       ),
     ).toBe(TwoByte);
+    expect(
+      selectSendExtensionProfile(
+        0x1003,
+        [{ id: 2, payload: Buffer.alloc(17) }],
+        false,
+      ),
+    ).toBe(0x1003);
     expect(
       selectSendExtensionProfile(
         OneByte,
