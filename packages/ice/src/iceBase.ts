@@ -293,8 +293,23 @@ export class CandidatePair implements CandidatePairStats {
     return this.protocol.localCandidate;
   }
 
+  private _remoteAddr?: Address;
+  private _remoteAddrHost?: string;
+  private _remoteAddrPort?: number;
   get remoteAddr(): Address {
-    return [this.remoteCandidate.host, this.remoteCandidate.port];
+    const host = this.remoteCandidate.host;
+    const port = this.remoteCandidate.port;
+    if (
+      this._remoteAddr &&
+      this._remoteAddrHost === host &&
+      this._remoteAddrPort === port
+    ) {
+      return this._remoteAddr;
+    }
+    this._remoteAddrHost = host;
+    this._remoteAddrPort = port;
+    this._remoteAddr = [host, port];
+    return this._remoteAddr;
   }
 
   get component() {

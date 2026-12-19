@@ -91,32 +91,39 @@ function crcBuffer(
   table0: Int32Array,
   tables16: Int32Array[],
 ) {
-  const [t1, t2, t3, t4, t5, t6, t7, t8, t9, ta, tb, tc, td, te, tf] = tables16;
   let crc = seed ^ -1;
   let i = 0;
-  let len = value.length - 15;
+  const length = value.length;
+  const sliceBy16End = length - 15;
 
-  while (i < len) {
-    crc =
-      tf[value[i++] ^ (crc & 255)] ^
-      te[value[i++] ^ ((crc >>> 8) & 255)] ^
-      td[value[i++] ^ ((crc >>> 16) & 255)] ^
-      tc[value[i++] ^ (crc >>> 24)] ^
-      tb[value[i++]] ^
-      ta[value[i++]] ^
-      t9[value[i++]] ^
-      t8[value[i++]] ^
-      t7[value[i++]] ^
-      t6[value[i++]] ^
-      t5[value[i++]] ^
-      t4[value[i++]] ^
-      t3[value[i++]] ^
-      t2[value[i++]] ^
-      t1[value[i++]] ^
-      table0[value[i++]];
+  // Small inputs (including the 8 / 4 byte parts of a split checksum) only
+  // need table0; skipping the slice-by-16 table destructuring matters on
+  // per-packet paths.
+  if (sliceBy16End > 0) {
+    const [t1, t2, t3, t4, t5, t6, t7, t8, t9, ta, tb, tc, td, te, tf] =
+      tables16;
+    while (i < sliceBy16End) {
+      crc =
+        tf[value[i++] ^ (crc & 255)] ^
+        te[value[i++] ^ ((crc >>> 8) & 255)] ^
+        td[value[i++] ^ ((crc >>> 16) & 255)] ^
+        tc[value[i++] ^ (crc >>> 24)] ^
+        tb[value[i++]] ^
+        ta[value[i++]] ^
+        t9[value[i++]] ^
+        t8[value[i++]] ^
+        t7[value[i++]] ^
+        t6[value[i++]] ^
+        t5[value[i++]] ^
+        t4[value[i++]] ^
+        t3[value[i++]] ^
+        t2[value[i++]] ^
+        t1[value[i++]] ^
+        table0[value[i++]];
+    }
   }
 
-  for (len += 15; i < len; ) {
+  for (; i < length; ) {
     crc = (crc >>> 8) ^ table0[(crc ^ value[i++]) & 0xff];
   }
   return ~crc >>> 0;

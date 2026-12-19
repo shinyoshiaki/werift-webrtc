@@ -43,13 +43,21 @@ A が約 `SIZE` バイトの JSON を `RATE` 件/秒で送り、B がエコー�
 | `SIZE` | `100` | メッセージのおおよそのバイト数 |
 | `JSON` | なし | `1` で結果を JSON 1 行だけ出力 |
 
-CPU % は 1 回ではぶれるので、変更前後を交互に 3 回以上測り、中央値で比べてください
-（変更前は `git worktree add --detach <dir> <rev>` で作った別の worktree で同じコマンドを実行します）。
+CPU % は 1 回ではぶれるので、次の手順で比べてください（変更前は
+`git worktree add --detach <dir> <rev>` で作った別の worktree で同じコマンドを実行します）。
+
+- 同一ホスト・同一 Node.js バージョンで測る
+- ウォームアップを 10〜20 秒（`WARMUP_SECS=10`〜`20`）、計測を 60 秒以上（`SECS=60`〜）にする
+- 変更前と変更後を交互に 7〜10 回測り、中央値とばらつき（最小・最大）を記録する
+- `RATE=0` も測って固定コスト（待機中のタイマーなど）を把握する。固定コストを差し引いた値は原因分析に使い、
+  合否はチケットどおりプロセス全体の CPU % で判定する
+- `RATE=200` で変更前後の CPU プロファイルも比較し、新しい最適化は 1 つずつ入れて個別の効果を測る
 
 ```sh
-for i in 1 2 3; do
+for i in 1 2 3 4 5 6 7; do
   for dir in /tmp/werift-base /path/to/werift-webrtc; do
-    (cd $dir/benchmark && RATE=200 SECS=30 JSON=1 node --import ../tools/node-ts/register.mjs datachannel-cpu.ts)
+    (cd $dir/benchmark && RATE=200 SECS=60 WARMUP_SECS=10 JSON=1 \
+      node --import ../tools/node-ts/register.mjs datachannel-cpu.ts)
   done
 done
 ```

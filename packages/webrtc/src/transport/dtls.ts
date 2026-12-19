@@ -1146,13 +1146,16 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private isFreshApplicationReceive(): boolean {
     if (this.isTerminated()) return false;
     const generation = this.liveIceGeneration;
-    if (this.state === "connected") {
-      this.syncConnectedAttempt();
-      const synced = this.attempts.current;
-      if (!synced) return false;
-      return generation === synced.iceGeneration;
-    }
     const current = this.attempts.current;
+    if (this.state === "connected") {
+      if (!current) return false;
+      if (generation !== current.iceGeneration) {
+        this.syncConnectedAttempt();
+        const synced = this.attempts.current;
+        return !!synced && generation === synced.iceGeneration;
+      }
+      return true;
+    }
     if (!current) return true;
     return generation === current.iceGeneration;
   }
@@ -1225,6 +1228,13 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     // 旧 generation・close 後・未認証 pair の media は配送も buffer もしない。
     if (this.isTerminated()) return;
     if (this.holdEarlyClientHello(ctx)) return;
+    const data = ctx.bytes;
+    if (!isMedia(data)) {
+      // DTLS records are delivered by the other subscriber; only keep the
+      // connected-attempt rebind side effect for them.
+      this.syncConnectedAttempt();
+      return;
+    }
     this.syncConnectedAttempt();
     const current = this.attempts.current;
     if (ctx.generation !== this.liveIceGeneration) return;
@@ -1237,8 +1247,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       if (ctx.source[0] !== remote[0] || ctx.source[1] !== remote[1]) return;
     }
 
-    const data = ctx.bytes;
-    if (!isMedia(data)) return;
     this.recordReceived(data.length);
 
     if (!this.srtpAccess.canRead) {
@@ -1357,22 +1365,22 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     this.packetsReceived++;
   }
 
-  readonly sendData = async (data: Buffer) => {
-    if (this.dropForDebug("outbound")) return;
+  readonly sendData = (data: Buffer): Promise<void> => {
+    if (this.dropForDebug("outbound")) return Promise.resolve();
 
     if (!this.dtls) {
-      throw new Error("dtls not established");
+      return Promise.reject(new Error("dtls not established"));
     }
     if (
       !this.readiness.peerAuthenticated &&
       !this.isEarlyServerOutboundReady()
     ) {
-      throw new SCTPSendPermissionRevokedError(
-        "DTLS peer is not authenticated",
+      return Promise.reject(
+        new SCTPSendPermissionRevokedError("DTLS peer is not authenticated"),
       );
     }
     this.noteEarlyServerSend();
-    await this.dtls.send(data);
+    return this.dtls.send(data);
   };
 
   /**

@@ -27,26 +27,28 @@ const CHACHA20_POLY1305 = "chacha20-poly1305";
 // the union, so TypeScript picks the ChaCha20-Poly1305 or the GCM overload of
 // `node:crypto` (a union matches neither, and a cast would hide a wrong name).
 // The same applies to createAeadDecipheriv below.
+type AeadOptions = { authTagLength: number };
+
 function createAeadCipheriv(
   algorithm: CipherGCMTypes | CipherChaCha20Poly1305Types,
   key: KeyObject,
   nonce: Buffer,
-  authTagLength: number,
+  options: AeadOptions,
 ) {
   return algorithm === CHACHA20_POLY1305
-    ? createCipheriv(algorithm, key, nonce, { authTagLength })
-    : createCipheriv(algorithm, key, nonce, { authTagLength });
+    ? createCipheriv(algorithm, key, nonce, options)
+    : createCipheriv(algorithm, key, nonce, options);
 }
 
 function createAeadDecipheriv(
   algorithm: CipherGCMTypes | CipherChaCha20Poly1305Types,
   key: KeyObject,
   nonce: Buffer,
-  authTagLength: number,
+  options: AeadOptions,
 ) {
   return algorithm === CHACHA20_POLY1305
-    ? createDecipheriv(algorithm, key, nonce, { authTagLength })
-    : createDecipheriv(algorithm, key, nonce, { authTagLength });
+    ? createDecipheriv(algorithm, key, nonce, options)
+    : createDecipheriv(algorithm, key, nonce, options);
 }
 
 /**
@@ -96,6 +98,11 @@ export default class AEADCipher extends Cipher {
   private serverKeyObject?: { source: Buffer; key: KeyObject };
   /** Scratch AAD (13 bytes); `setAAD` copies it before the next record. */
   private readonly additionalData = Buffer.alloc(13);
+  /** Reused option objects: node:crypto reads them synchronously. */
+  private readonly cipherOptions: AeadOptions = { authTagLength: 0 };
+  private readonly aadOptions = { plaintextLength: 0 };
+  /** Scratch nonce for the xor scheme (RFC 7905), reused per record. */
+  private xorNonceScratch?: Buffer;
 
   constructor() {
     super();
@@ -123,9 +130,37 @@ export default class AEADCipher extends Cipher {
   }
 
   /**
+   * Protected fragment length produced for `plaintextLength` bytes.
+   * @internal
+   */
+  encryptedLength(plaintextLength: number) {
+    const explicitNonceLength =
+      this.nonceScheme === AeadNonceScheme.xor ? 0 : this.nonceExplicitLength;
+    return explicitNonceLength + plaintextLength + this.authTagLength;
+  }
+
+  /**
    * Encrypt message.
    */
   encrypt(type: SessionTypes, data: Buffer, header: CipherHeader) {
+    const out = Buffer.allocUnsafe(this.encryptedLength(data.length));
+    this.encryptInto(type, data, header, out, 0);
+    return out;
+  }
+
+  /**
+   * Encrypt `data` into `target` at `offset` as
+   * `explicit nonce ‖ ciphertext ‖ tag`, without a temporary output Buffer.
+   * Returns the number of bytes written.
+   * @internal
+   */
+  encryptInto(
+    type: SessionTypes,
+    data: Buffer,
+    header: CipherHeader,
+    target: Buffer,
+    offset = 0,
+  ) {
     const isClient = type === SessionType.CLIENT;
     const iv = isClient ? this.clientNonce : this.serverNonce;
     const writeKey = this.keyObject(isClient);
@@ -134,43 +169,45 @@ export default class AEADCipher extends Cipher {
     let nonce: Buffer;
     let explicitNonceLength = 0;
     if (this.nonceScheme === AeadNonceScheme.xor) {
-      nonce = this.xorNonce(iv, header);
+      nonce = this.writeXorNonce(iv, header);
     } else {
       iv.writeUInt16BE(header.epoch, this.nonceImplicitLength);
       iv.writeUIntBE(header.sequenceNumber, this.nonceImplicitLength + 2, 6);
       nonce = iv;
-      explicitNonceLength = iv.length - this.nonceImplicitLength;
+      explicitNonceLength = this.nonceExplicitLength;
     }
 
+    this.cipherOptions.authTagLength = this.authTagLength;
     const cipher = createAeadCipheriv(
       this.blockAlgorithm!,
       writeKey,
       nonce,
-      this.authTagLength,
+      this.cipherOptions,
     );
 
-    cipher.setAAD(this.writeAdditionalData(header, data.length), {
-      plaintextLength: data.length,
-    });
+    this.aadOptions.plaintextLength = data.length;
+    cipher.setAAD(
+      this.writeAdditionalData(header, data.length),
+      this.aadOptions,
+    );
 
     const headPart = cipher.update(data);
     const finalPart = cipher.final();
     const authTag = cipher.getAuthTag();
 
-    // explicit nonce ‖ ciphertext ‖ tag in one allocation.
-    const out = Buffer.allocUnsafe(
-      explicitNonceLength + headPart.length + finalPart.length + authTag.length,
-    );
-    let offset = iv.copy(
-      out,
-      0,
-      this.nonceImplicitLength,
-      this.nonceImplicitLength + explicitNonceLength,
-    );
-    offset += headPart.copy(out, offset);
-    offset += finalPart.copy(out, offset);
-    authTag.copy(out, offset);
-    return out;
+    let written = offset;
+    if (explicitNonceLength > 0) {
+      written += iv.copy(
+        target,
+        written,
+        this.nonceImplicitLength,
+        this.nonceImplicitLength + explicitNonceLength,
+      );
+    }
+    written += headPart.copy(target, written);
+    written += finalPart.copy(target, written);
+    written += authTag.copy(target, written);
+    return written - offset;
   }
 
   /**
@@ -194,7 +231,21 @@ export default class AEADCipher extends Cipher {
    */
   // Test: tests/cipher/chacha.test.ts "the nonce is write_IV XOR (epoch ‖ sequence_number) as in RFC 7905 (%s)"
   xorNonce(writeIv: Buffer, header: CipherHeader) {
-    const nonce = Buffer.from(writeIv);
+    return this.xorNonceInPlace(Buffer.from(writeIv), header);
+  }
+
+  /** The xor-scheme nonce in the reusable per-cipher scratch buffer. */
+  private writeXorNonce(writeIv: Buffer, header: CipherHeader) {
+    const scratch = this.xorNonceScratch;
+    const nonce =
+      scratch && scratch.length === writeIv.length
+        ? scratch
+        : (this.xorNonceScratch = Buffer.allocUnsafe(writeIv.length));
+    writeIv.copy(nonce, 0);
+    return this.xorNonceInPlace(nonce, header);
+  }
+
+  private xorNonceInPlace(nonce: Buffer, header: CipherHeader) {
     const offset = nonce.length - 8;
     nonce.writeUInt16BE(nonce.readUInt16BE(offset) ^ header.epoch, offset);
     // XOR the 48-bit sequence number in place, high 16 bits then low 32 bits.
@@ -235,11 +286,9 @@ export default class AEADCipher extends Cipher {
 
     let nonce: Buffer;
     if (this.nonceScheme === AeadNonceScheme.xor) {
-      nonce = this.xorNonce(iv, header);
+      nonce = this.writeXorNonce(iv, header);
     } else {
-      data
-        .subarray(0, this.nonceExplicitLength)
-        .copy(iv, this.nonceImplicitLength);
+      data.copy(iv, this.nonceImplicitLength, 0, this.nonceExplicitLength);
       nonce = iv;
     }
 
@@ -251,17 +300,17 @@ export default class AEADCipher extends Cipher {
 
     const additionalBuffer = this.writeAdditionalData(header, encrypted.length);
 
+    this.cipherOptions.authTagLength = this.authTagLength;
     const decipher = createAeadDecipheriv(
       this.blockAlgorithm!,
       writeKey,
       nonce,
-      this.authTagLength,
+      this.cipherOptions,
     );
 
     decipher.setAuthTag(authTag);
-    decipher.setAAD(additionalBuffer, {
-      plaintextLength: encrypted.length,
-    });
+    this.aadOptions.plaintextLength = encrypted.length;
+    decipher.setAAD(additionalBuffer, this.aadOptions);
 
     const headPart = decipher.update(encrypted);
     try {

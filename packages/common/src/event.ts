@@ -44,7 +44,9 @@ export class Event<T extends any[]> {
       return;
     }
 
-    for (const item of this.event.stack) {
+    const stack = this.event.stack;
+    for (let i = 0; i < stack.length; i++) {
+      const item = stack[i];
       if (this.onListenerError) {
         try {
           item.execute(...args);
@@ -104,9 +106,10 @@ export class Event<T extends any[]> {
       return;
     }
 
-    for (const item of this.event.stack) {
+    const stack = this.event.stack;
+    for (let i = 0; i < stack.length; i++) {
       try {
-        item.execute(...args);
+        stack[i].execute(...args);
       } catch (error) {
         onError(error);
       }

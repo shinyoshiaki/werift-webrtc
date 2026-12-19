@@ -169,11 +169,11 @@ export class UdpTransport implements Transport {
     });
   }
 
-  send = async (
+  send = (
     data: Buffer,
     addr?: Address,
     options?: TransportSendOptions,
-  ) => {
+  ): Promise<void> => {
     if ((addr && !net.isIP(addr[0])) || options?.confirm) {
       // if address is not resolved, need to use send callback to handle dns
       // failure; `confirm` asks for the send error too.
@@ -188,12 +188,12 @@ export class UdpTransport implements Transport {
           }
         });
       });
-    } else {
-      addr = addr ?? [this.rinfo?.address!, this.rinfo?.port!];
-      // a preestablished remote address does not need a callback to verify dns.
-      // this is faster because event loop is not used per packet.
-      this.socket.send(data, addr[1], addr[0]);
     }
+    addr = addr ?? [this.rinfo?.address!, this.rinfo?.port!];
+    // a preestablished remote address does not need a callback to verify dns.
+    // this is faster because event loop is not used per packet.
+    this.socket.send(data, addr[1], addr[0]);
+    return Promise.resolve();
   };
 
   get address() {

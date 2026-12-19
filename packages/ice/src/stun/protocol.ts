@@ -166,29 +166,40 @@ export class StunProtocol implements Protocol {
     });
   }
 
-  async sendData(data: Buffer, addr: Address) {
+  sendData(data: Buffer, addr: Address): Promise<void> {
     if (this.transport.closed) {
-      return;
+      return Promise.resolve();
     }
 
     if (!this.dataConfirmation.due()) {
-      await this.transport.send(data, addr);
-      return;
+      try {
+        const sending = this.transport.send(data, addr);
+        return sending ?? Promise.resolve();
+      } catch (error) {
+        return Promise.reject(error);
+      }
     }
+    let confirming: Promise<void>;
     try {
-      await this.transport.send(data, addr, { confirm: true });
+      confirming = this.transport.send(data, addr, { confirm: true });
     } catch (error) {
-      if (isPathBrokenSendError(error)) {
-        this.onPathBroken.execute(addr, error);
-      }
-      // A datagram to an IP address reported no error before `confirm` (the
-      // callers do not expect one); a hostname's lookup error still rejects.
-      if (isIP(addr[0]) !== 0) {
-        log("sendData failed", addr, error);
-        return;
-      }
-      throw error;
+      return Promise.reject(error);
     }
+    return Promise.resolve(confirming).then(
+      () => undefined,
+      (error) => {
+        if (isPathBrokenSendError(error)) {
+          this.onPathBroken.execute(addr, error);
+        }
+        // A datagram to an IP address reported no error before `confirm` (the
+        // callers do not expect one); a hostname's lookup error still rejects.
+        if (isIP(addr[0]) !== 0) {
+          log("sendData failed", addr, error);
+          return;
+        }
+        throw error;
+      },
+    );
   }
 
   async request(

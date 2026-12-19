@@ -35,7 +35,9 @@ export const parsePacket = (data: Buffer) => {
     if (data.length < start + recordHeaderLength + fragmentLength) {
       break;
     }
-    const packet = DtlsPlaintext.deSerialize(data.subarray(start));
+    const packet = DtlsPlaintext.deSerialize(
+      start === 0 ? data : data.subarray(start),
+    );
     packets.push(packet);
 
     start += recordHeaderLength + fragmentLength;
@@ -44,111 +46,116 @@ export const parsePacket = (data: Buffer) => {
   return packets;
 };
 
-export const parsePlainText =
-  (dtls: DtlsContext, cipher: CipherContext) =>
-  (
-    plain: DtlsPlaintext,
-  ): {
-    type: ContentType;
-    data: any;
-  }[] => {
-    const contentType = plain.recordLayerHeader.contentType;
+/** @internal */
+export const parsePlainTextRecord = (
+  dtls: DtlsContext,
+  cipher: CipherContext,
+  plain: DtlsPlaintext,
+): {
+  type: ContentType;
+  data: any;
+}[] => {
+  const contentType = plain.recordLayerHeader.contentType;
 
-    switch (contentType) {
-      case ContentType.changeCipherSpec: {
-        log(dtls.sessionId, "change cipher spec");
-        return [
-          {
-            type: ContentType.changeCipherSpec,
-            data: undefined,
-          },
-        ];
-      }
-      case ContentType.handshake: {
-        let raw = plain.fragment;
-        try {
-          if (plain.recordLayerHeader.epoch > 0) {
-            log(dtls.sessionId, "decrypt handshake");
-            raw = cipher.decryptPacket(plain);
-            dtls.remoteEpoch = Math.max(
-              dtls.remoteEpoch,
-              plain.recordLayerHeader.epoch,
-            );
-          }
-        } catch (error) {
-          err(dtls.sessionId, "decrypt failed", error);
-          throw error;
-        }
-        try {
-          let start = 0;
-          const handshakes: { type: ContentType; data: any }[] = [];
-          while (raw.length > start) {
-            const handshake = FragmentedHandshake.deSerialize(
-              raw.subarray(start),
-            );
-            handshakes.push({ type: ContentType.handshake, data: handshake });
-            start += handshake.fragment_length + 12;
-          }
-
-          return handshakes;
-        } catch (error) {
-          err(dtls.sessionId, "decSerialize failed", error, raw);
-          throw error;
-        }
-      }
-      case ContentType.applicationData: {
-        const data = cipher.decryptPacket(plain);
-        dtls.remoteEpoch = Math.max(
-          dtls.remoteEpoch,
-          plain.recordLayerHeader.epoch,
-        );
-        return [{ type: ContentType.applicationData, data }];
-      }
-      case ContentType.alert: {
-        // Older record epochs cannot carry lifecycle alerts after authenticated
-        // protected traffic has advanced the peer epoch.
-        const epoch = plain.recordLayerHeader.epoch;
-        if (epoch < dtls.remoteEpoch) {
-          throw new Error("alert from a stale epoch");
-        }
-        let raw = plain.fragment;
-        if (epoch > 0) {
-          try {
-            raw = cipher.decryptPacket(plain);
-            dtls.remoteEpoch = Math.max(dtls.remoteEpoch, epoch);
-          } catch (error) {
-            // During dual-version probing (this side offers DTLS 1.3), epoch>0
-            // may be a structurally valid pre-key alert; retain that
-            // compatibility only before local keys. A DTLS 1.2-only
-            // association discards a record that fails to decrypt
-            // (RFC 6347 §4.1.2.1).
-            if (dtls.epoch > 0 || !offersDtls13(dtls)) throw error;
-            raw = plain.fragment;
-          }
-        }
-        if (raw.length < 2) throw new Error("malformed alert record");
-        const alerts: { type: ContentType; data: DtlsAlert }[] = [];
-        for (let start = 0; start + 2 <= raw.length; start += 2) {
-          const alert = Alert.deSerialize(raw.subarray(start, start + 2));
-          err(
-            dtls.sessionId,
-            "ContentType.alert",
-            alert,
-            alertDescName(alert.description),
+  switch (contentType) {
+    case ContentType.changeCipherSpec: {
+      log(dtls.sessionId, "change cipher spec");
+      return [
+        {
+          type: ContentType.changeCipherSpec,
+          data: undefined,
+        },
+      ];
+    }
+    case ContentType.handshake: {
+      let raw = plain.fragment;
+      try {
+        if (plain.recordLayerHeader.epoch > 0) {
+          log(dtls.sessionId, "decrypt handshake");
+          raw = cipher.decryptPacket(plain);
+          dtls.remoteEpoch = Math.max(
+            dtls.remoteEpoch,
+            plain.recordLayerHeader.epoch,
           );
-          alerts.push({
-            type: ContentType.alert,
-            data: { level: alert.level, description: alert.description },
-          });
         }
-        if (raw.length % 2 !== 0) {
-          err(dtls.sessionId, "drop a partial alert at the end of the record");
-        }
-        return alerts;
+      } catch (error) {
+        err(dtls.sessionId, "decrypt failed", error);
+        throw error;
       }
-      default: {
-        // Unknown content type: nothing to deliver (RFC 6347 §4.1.2.1).
-        return [];
+      try {
+        let start = 0;
+        const handshakes: { type: ContentType; data: any }[] = [];
+        while (raw.length > start) {
+          const handshake = FragmentedHandshake.deSerialize(
+            raw.subarray(start),
+          );
+          handshakes.push({ type: ContentType.handshake, data: handshake });
+          start += handshake.fragment_length + 12;
+        }
+
+        return handshakes;
+      } catch (error) {
+        err(dtls.sessionId, "decSerialize failed", error, raw);
+        throw error;
       }
     }
-  };
+    case ContentType.applicationData: {
+      const data = cipher.decryptPacket(plain);
+      dtls.remoteEpoch = Math.max(
+        dtls.remoteEpoch,
+        plain.recordLayerHeader.epoch,
+      );
+      return [{ type: ContentType.applicationData, data }];
+    }
+    case ContentType.alert: {
+      // Older record epochs cannot carry lifecycle alerts after authenticated
+      // protected traffic has advanced the peer epoch.
+      const epoch = plain.recordLayerHeader.epoch;
+      if (epoch < dtls.remoteEpoch) {
+        throw new Error("alert from a stale epoch");
+      }
+      let raw = plain.fragment;
+      if (epoch > 0) {
+        try {
+          raw = cipher.decryptPacket(plain);
+          dtls.remoteEpoch = Math.max(dtls.remoteEpoch, epoch);
+        } catch (error) {
+          // During dual-version probing (this side offers DTLS 1.3), epoch>0
+          // may be a structurally valid pre-key alert; retain that
+          // compatibility only before local keys. A DTLS 1.2-only
+          // association discards a record that fails to decrypt
+          // (RFC 6347 §4.1.2.1).
+          if (dtls.epoch > 0 || !offersDtls13(dtls)) throw error;
+          raw = plain.fragment;
+        }
+      }
+      if (raw.length < 2) throw new Error("malformed alert record");
+      const alerts: { type: ContentType; data: DtlsAlert }[] = [];
+      for (let start = 0; start + 2 <= raw.length; start += 2) {
+        const alert = Alert.deSerialize(raw.subarray(start, start + 2));
+        err(
+          dtls.sessionId,
+          "ContentType.alert",
+          alert,
+          alertDescName(alert.description),
+        );
+        alerts.push({
+          type: ContentType.alert,
+          data: { level: alert.level, description: alert.description },
+        });
+      }
+      if (raw.length % 2 !== 0) {
+        err(dtls.sessionId, "drop a partial alert at the end of the record");
+      }
+      return alerts;
+    }
+    default: {
+      // Unknown content type: nothing to deliver (RFC 6347 §4.1.2.1).
+      return [];
+    }
+  }
+};
+
+export const parsePlainText =
+  (dtls: DtlsContext, cipher: CipherContext) => (plain: DtlsPlaintext) =>
+    parsePlainTextRecord(dtls, cipher, plain);

@@ -25,7 +25,6 @@ import {
 import {
   convertDataChannelMessage,
   type DCState,
-  getDataChannelMessageSize,
   type MessageEvent,
   RTCDataChannel,
   type RTCDataChannelBinaryType,
@@ -76,6 +75,9 @@ type QueuedMessage = [
 
 const sctpFailure = (sctpCauseCode: number | null) =>
   new RTCError({ errorDetail: "sctp-failure", sctpCauseCode }, "SCTP failure");
+
+const messageListenerError = (error: unknown) =>
+  log("message listener failed", error);
 
 /** W3C webrtc-pc `RTCSctpTransportState`. */
 export type RTCSctpTransportState = "connecting" | "connected" | "closed";
@@ -480,8 +482,8 @@ export class RTCSctpTransport {
       () => (association.onSackReceived = async () => {}),
     ];
 
-    association.onSackReceived = async () => {
-      await this.dataChannelFlush();
+    association.onSackReceived = () => {
+      this.dataChannelFlush();
     };
   }
 
@@ -654,6 +656,7 @@ export class RTCSctpTransport {
    * @see tests/issue/815.test.ts "a channel waiting for an ID closes with OperationError when none is left"
    */
   assignPendingStreamIds() {
+    if (this.unannounced.size === 0) return;
     const parity = this.idParity;
     if (parity === undefined) return;
     const limit = this.streamIdLimit;
@@ -948,17 +951,22 @@ export class RTCSctpTransport {
         : data.length;
 
     // Test: tests/issue/815.notification.test.ts "message: later listeners and later messages are delivered"
-    const onError = (error: unknown) => log("message listener failed", error);
-    channel.onMessage.executeIsolated(onError, msg);
-    // Test: tests/datachannel/bufferedAmount.test.ts "onmessage receives the same message event object as the message listeners"
-    // binaryType: converted once, the same object for both surfaces.
-    // Test: tests/datachannel/binaryType.test.ts "$binaryType: $name arrives byte for byte"
-    const event: MessageEvent = {
-      type: "message",
-      data: convertDataChannelMessage(msg, channel.binaryType),
-    };
-    channel.emitIsolated(onError, "message", event);
-    notifySafely(log, "onmessage", () => channel.onmessage?.(event));
+    channel.onMessage.executeIsolated(messageListenerError, msg);
+    // The DOM-style "message" event is only built when something observes it:
+    // onMessage subscribers (the common path) receive `msg` directly.
+    if (channel.listenerCount("message") > 0 || channel.onmessage) {
+      // Test: tests/datachannel/bufferedAmount.test.ts "onmessage receives the same message event object as the message listeners"
+      // binaryType: converted once, the same object for both surfaces.
+      // Test: tests/datachannel/binaryType.test.ts "$binaryType: $name arrives byte for byte"
+      const event: MessageEvent = {
+        type: "message",
+        data: convertDataChannelMessage(msg, channel.binaryType),
+      };
+      if (channel.listenerCount("message") > 0) {
+        channel.emitIsolated(messageListenerError, "message", event);
+      }
+      notifySafely(log, "onmessage", () => channel.onmessage?.(event));
+    }
   }
 
   private sendDataChannelAck(channel: RTCDataChannel) {
@@ -1062,7 +1070,10 @@ export class RTCSctpTransport {
   private dataChannelFlush() {
     if (this.sctp.associationState != SCTP_STATE.ESTABLISHED) return;
     this.assignPendingStreamIds();
-    const waiting = new FifoQueue<QueuedMessage>();
+    if (this.dataChannelQueue.length === 0 && this.closeAfterFlush.size === 0) {
+      return;
+    }
+    let waiting: FifoQueue<QueuedMessage> | undefined;
 
     // Hands every queued message to SCTP synchronously (SCTP.send enqueues
     // before its first await) and tracks completion per message, so repeated
@@ -1075,7 +1086,7 @@ export class RTCSctpTransport {
 
       const streamId = channel.id;
       if (streamId == undefined) {
-        waiting.push(item);
+        (waiting ??= new FifoQueue<QueuedMessage>()).push(item);
         continue;
       }
 
@@ -1093,40 +1104,16 @@ export class RTCSctpTransport {
             log("send DCEP failed", err.message);
           });
       } else {
-        const expiry =
-          channel.maxPacketLifeTime !== null
-            ? Date.now() + channel.maxPacketLifeTime
-            : undefined;
-
-        const bufferedBytes = item[3] ?? userData.length;
-        this.sctp
-          .send(streamId, protocol, userData, {
-            expiry,
-            maxRetransmits: channel.maxRetransmits ?? undefined,
-            // RFC 8832 section 6: ordered until the ACK or a user message
-            // is received, so nothing overtakes the OPEN; decided when the
-            // message is handed to SCTP. The reliability stays as set.
-            // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
-            ordered: channel.ordered || this.awaitingDcepAck.has(channel),
-          })
-          .then(
-            (result) => {
-              // Test: tests/datachannel/bufferedAmount.test.ts "messages abandoned by maxPacketLifeTime before they were sent are subtracted and notified"
-              // Test: tests/datachannel/bufferedAmount.test.ts "pc.close() keeps bufferedAmount and fires no bufferedamountlow"
-              if (result !== SctpSendResult.discarded && bufferedBytes > 0) {
-                channel.changeBufferedAmount(-bufferedBytes);
-              }
-            },
-            (err: Error) => {
-              log("send data failed", err.message);
-            },
-          )
-          .catch((err: Error) => {
-            log("update bufferedAmount failed", err.message);
-          });
+        this.sendUserMessage(
+          channel,
+          streamId,
+          protocol,
+          userData,
+          item[3] ?? userData.length,
+        );
       }
     }
-    if (waiting.length > 0) this.dataChannelQueue = waiting;
+    if (waiting) this.dataChannelQueue = waiting;
 
     for (const channel of this.closeAfterFlush) {
       if (channel.id == undefined) continue;
@@ -1134,6 +1121,46 @@ export class RTCSctpTransport {
       if (channel.readyState !== "closing") continue;
       this.resetStream(channel.id);
     }
+  }
+
+  /** Hand one user message to SCTP and settle bufferedAmount on completion. */
+  private sendUserMessage(
+    channel: RTCDataChannel,
+    streamId: number,
+    protocol: number,
+    userData: Buffer,
+    bufferedBytes: number,
+  ) {
+    const expiry =
+      channel.maxPacketLifeTime !== null
+        ? Date.now() + channel.maxPacketLifeTime
+        : undefined;
+    this.sctp
+      .send(streamId, protocol, userData, {
+        expiry,
+        maxRetransmits: channel.maxRetransmits ?? undefined,
+        // RFC 8832 section 6: ordered until the ACK or a user message
+        // is received, so nothing overtakes the OPEN; decided when the
+        // message is handed to SCTP. The reliability stays as set.
+        // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
+        ordered: channel.ordered || this.awaitingDcepAck.has(channel),
+      })
+      .then(
+        (result) => {
+          try {
+            // Test: tests/datachannel/bufferedAmount.test.ts "messages abandoned by maxPacketLifeTime before they were sent are subtracted and notified"
+            // Test: tests/datachannel/bufferedAmount.test.ts "pc.close() keeps bufferedAmount and fires no bufferedamountlow"
+            if (result !== SctpSendResult.discarded && bufferedBytes > 0) {
+              channel.changeBufferedAmount(-bufferedBytes);
+            }
+          } catch (err) {
+            log("update bufferedAmount failed", (err as Error).message);
+          }
+        },
+        (err: Error) => {
+          log("send data failed", err.message);
+        },
+      );
   }
 
   /**
@@ -1194,12 +1221,14 @@ export class RTCSctpTransport {
    * @see tests/datachannel/bufferedAmount.test.ts "empty string and empty Buffer arrive in order, bufferedAmount stays 0, stats count them"
    */
   datachannelSend = (channel: RTCDataChannel, data: Buffer | string) => {
-    const size = getDataChannelMessageSize(data);
+    const isString = typeof data === "string";
+    // Encode a string once; Buffer.byteLength would encode it a second time.
+    const userData = isString ? Buffer.from(data) : data;
+    const size = userData.length;
 
     this.assertSendableMessageSize(size);
     channel.changeBufferedAmount(size);
 
-    const isString = typeof data === "string";
     if (size === 0) {
       // Test: tests/datachannel/bufferedAmount.test.ts "empty string and empty Buffer arrive in order, bufferedAmount stays 0, stats count them"
       this.dataChannelQueue.push([
@@ -1208,8 +1237,23 @@ export class RTCSctpTransport {
         Buffer.from([0]),
         0,
       ]);
+    } else if (
+      this.sctp.associationState === SCTP_STATE.ESTABLISHED &&
+      channel.id != undefined &&
+      this.dataChannelQueue.length === 0 &&
+      this.unannounced.size === 0 &&
+      this.closeAfterFlush.size === 0
+    ) {
+      // Steady state: skip the single-entry queue and flush bookkeeping.
+      this.sendUserMessage(
+        channel,
+        channel.id,
+        isString ? WEBRTC_STRING : WEBRTC_BINARY,
+        userData,
+        size,
+      );
+      return size;
     } else {
-      const userData = Buffer.isBuffer(data) ? data : Buffer.from(data);
       this.dataChannelQueue.push([
         channel,
         isString ? WEBRTC_STRING : WEBRTC_BINARY,

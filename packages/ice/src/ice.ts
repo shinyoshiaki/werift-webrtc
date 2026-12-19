@@ -60,7 +60,6 @@ import {
   responseIntegrityMode,
 } from "./internal/checkMessages";
 import {
-  connectionDatagramEvent,
   type IceDatagramContext,
   isAuthenticatedHandshakePair,
 } from "./internal/datagram";
@@ -1487,9 +1486,11 @@ export class Connection implements IceConnection {
             isAuthenticatedHandshakePair(pair);
           if (authenticated) {
             this.lastDataPair = pair;
-            this.previousSelectedPairs = [];
+            if (this.previousSelectedPairs.length > 0) {
+              this.previousSelectedPairs.length = 0;
+            }
           }
-          connectionDatagramEvent(this).execute({
+          this.internalDatagramEvent.execute({
             bytes: data,
             // Never copy pair.remoteAddr into source: a missing addr must not
             // look like an authenticated 5-tuple match.
@@ -2625,20 +2626,26 @@ export class Connection implements IceConnection {
     return existing;
   }
 
-  send = async (data: Buffer) => {
+  send = (data: Buffer): Promise<void> => {
     // RFC 7675: after consent expiry, do not send application data on the 5-tuple.
     if (!this.canSendApplicationData()) {
-      return;
+      return Promise.resolve();
     }
     const activePair = this.applicationDataPair();
     if (!activePair) {
-      return;
+      return Promise.resolve();
     }
-    await activePair.protocol.sendData(data, activePair.remoteAddr);
-
-    // Update statistics
-    activePair.packetsSent++;
-    activePair.bytesSent += data.length;
+    let sending: Promise<void>;
+    try {
+      sending = activePair.protocol.sendData(data, activePair.remoteAddr);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return Promise.resolve(sending).then(() => {
+      // Update statistics
+      activePair.packetsSent++;
+      activePair.bytesSent += data.length;
+    });
   };
 
   getDefaultCandidate() {
@@ -4306,16 +4313,26 @@ export class Connection implements IceConnection {
 
   /** Failover: application data arrived on `protocol` from `addr`. */
   private failoverDataReceived(protocol: Protocol, addr: Address) {
-    const sameAddress = (pair: CandidatePair) =>
-      pair.protocol === protocol &&
-      pair.remoteAddr[0] === addr[0] &&
-      pair.remoteAddr[1] === addr[1];
     const selected = this.nominated;
-    const pair =
-      selected && sameAddress(selected)
-        ? selected
-        : this.failover.backupPairs.find(sameAddress);
-    if (pair) this.failover.received(pair);
+    if (
+      selected &&
+      selected.protocol === protocol &&
+      selected.remoteAddr[0] === addr[0] &&
+      selected.remoteAddr[1] === addr[1]
+    ) {
+      this.failover.received(selected);
+      return;
+    }
+    for (const pair of this.failover.backupPairs) {
+      if (
+        pair.protocol === protocol &&
+        pair.remoteAddr[0] === addr[0] &&
+        pair.remoteAddr[1] === addr[1]
+      ) {
+        this.failover.received(pair);
+        return;
+      }
+    }
   }
 
   /**

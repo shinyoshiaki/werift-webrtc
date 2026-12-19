@@ -150,6 +150,26 @@ describe("serializePacket", () => {
   );
 
   test.each(
+    Array.from({ length: 50 }, (_, i) => ({ seed: i + 1 })),
+  )("byteLength と writeTo は bytes と同じバイト列を書き出す: seed $seed", ({
+    seed,
+  }) => {
+    // Arrange: 乱数の種別のチャンク
+    const random = seededRandom(seed);
+    const chunk = randomChunk(random);
+    const expected = chunk.bytes;
+
+    // Act: byteLength で確保したバッファへ writeTo で書き込む
+    const actual = Buffer.alloc(chunk.byteLength);
+    const written = chunk.writeTo(actual, 0);
+
+    // Assert: 長さと内容が bytes と一致する
+    expect(chunk.byteLength).toBe(expected.length);
+    expect(written).toBe(expected.length);
+    expect(actual).toEqual(expected);
+  });
+
+  test.each(
     Array.from({ length: 100 }, (_, i) => ({ seed: i + 1 })),
   )("複数チャンクは parsePacket で同じチャンク列に戻り、CRC32c が正しい: seed $seed", ({
     seed,
@@ -166,6 +186,7 @@ describe("serializePacket", () => {
 
     // Act: 1 パケットに直列化して読み戻す
     const packet = serializePacket(5000, 5001, tag, chunks);
+    const before = Buffer.from(packet);
     const [sourcePort, destinationPort, verificationTag, parsed] =
       parsePacket(packet);
 
@@ -184,5 +205,7 @@ describe("serializePacket", () => {
     expect(packet.length).toBe(
       12 + chunks.reduce((sum, chunk) => sum + chunk.bytes.length, 0),
     );
+    // Assert: 検証は入力バッファを書き換えない
+    expect(packet).toEqual(before);
   });
 });
