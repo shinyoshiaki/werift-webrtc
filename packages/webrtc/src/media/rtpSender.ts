@@ -57,6 +57,7 @@ import type { Kind } from "../types/domain";
 import { milliTime, ntpTime } from "../utils";
 import { isCodecCompatible } from "./codecCompatibility";
 import type {
+  RTCRtpCodecDictionary,
   RTCRtpCodecParameters,
   RTCRtpHeaderExtensionParameters,
   RTCRtpSendParameters,
@@ -279,10 +280,34 @@ export class RTCRtpSender {
    * {@link refreshSendFormat}.
    */
   private sendFormatEpoch = 0;
+  /**
+   * Highest send format epoch ever assigned. A rollback restores the
+   * baseline's `sendFormatEpoch` together with its format key (ticket §5);
+   * the next format change takes a fresh epoch from this monotonic mark, so
+   * an epoch number is never reused for another format (a queued
+   * retransmission of the earlier format cannot match it).
+   */
+  private sendFormatEpochHighWater = 0;
   private sendFormatKey = "";
+  /**
+   * A final answer has committed the send format. Once it has, a pranswer
+   * only proposes a send format (`proposeSend`): the committed session keeps
+   * its codec, send format epoch and retransmission history until the final
+   * answer, and a rollback has nothing to give back. Before that (the first
+   * negotiation) a pranswer sends provisionally.
+   */
+  private sendFormatCommitted = false;
   private readonly pendingRtpEnabled: boolean;
   codec?: RTCRtpCodecParameters;
   private negotiatedCodecs: RTCRtpCodecParameters[] = [];
+  /**
+   * W3C webrtc-pc `[[SendCodecs]]`: the codecs the applied answer / pranswer
+   * negotiated for sending, in its order, that this endpoint can send
+   * (`RTCRtpTransceiver.sendCodecs`). Empty until a local or remote answer /
+   * pranswer is applied: an offer (local or remote) and `createAnswer()` do
+   * not set it. `getParameters().codecs` returns them.
+   */
+  private sendCodecsParameter: RTCRtpCodecParameters[] = [];
   private sendPrimaryCodec?: RTCRtpCodecParameters;
   /**
    * Primary codec a pending remote offer's answer would switch this sender to.
@@ -452,7 +477,10 @@ export class RTCRtpSender {
     this.redEncoder.distance = n;
   }
 
-  /** Internal: the negotiated send parameters, for a negotiation baseline. */
+  /**
+   * Internal: the negotiated send parameters, for a negotiation baseline.
+   * @internal
+   */
   snapshotSendParams() {
     return {
       cname: this.cname,
@@ -462,13 +490,27 @@ export class RTCRtpSender {
       repairedRtpStreamId: this.repairedRtpStreamId,
       codec: this.codec,
       negotiatedCodecs: [...this.negotiatedCodecs],
+      sendCodecsParameter: [...this.sendCodecsParameter],
       sendPrimaryCodec: this.sendPrimaryCodec,
       proposedPrimaryCodec: this.proposedPrimaryCodec,
+      sendFormatKey: this.sendFormatKey,
+      sendFormatEpoch: this.sendFormatEpoch,
+      sendFormatCommitted: this.sendFormatCommitted,
       track: this.track,
       trackCodec: this.track?.codec,
       rtxPayloadType: this.rtxPayloadType,
       redRedundantPayloadType: this.redRedundantPayloadType,
     };
+  }
+
+  /**
+   * Internal: an applied answer / pranswer (local or remote) negotiated
+   * `codecs` for sending: they become `[[SendCodecs]]`
+   * (`getParameters().codecs`). A rollback restores the baseline's value.
+   * @internal
+   */
+  setNegotiatedSendCodecs(codecs: readonly RTCRtpCodecParameters[]) {
+    this.sendCodecsParameter = [...codecs];
   }
 
   /**
@@ -479,8 +521,12 @@ export class RTCRtpSender {
     this.proposedPrimaryCodec = primarySendCodecOf(codecs);
   }
 
-  /** Internal: return to a negotiation baseline's send parameters. */
+  /**
+   * Internal: return to a negotiation baseline's send parameters.
+   * @internal
+   */
   restoreSendParams(snapshot: ReturnType<RTCRtpSender["snapshotSendParams"]>) {
+    const formatChanged = this.sendFormatKey !== snapshot.sendFormatKey;
     this.cname = snapshot.cname;
     this.mid = snapshot.mid;
     this.headerExtensions = [...snapshot.headerExtensions];
@@ -488,6 +534,7 @@ export class RTCRtpSender {
     this.repairedRtpStreamId = snapshot.repairedRtpStreamId;
     this.codec = snapshot.codec;
     this.negotiatedCodecs = [...snapshot.negotiatedCodecs];
+    this.sendCodecsParameter = [...snapshot.sendCodecsParameter];
     this.sendPrimaryCodec = snapshot.sendPrimaryCodec;
     this.proposedPrimaryCodec = snapshot.proposedPrimaryCodec;
     if (this.track) {
@@ -498,7 +545,18 @@ export class RTCRtpSender {
     }
     this.rtxPayloadType = snapshot.rtxPayloadType;
     this.redRedundantPayloadType = snapshot.redRedundantPayloadType;
-    this.refreshSendFormat();
+    // The provisional format's history (and any packet queued under it) has
+    // another payload type / extension meaning: compare the keys before
+    // restoring, since after restoring the fields both keys are the
+    // baseline's. The epoch value goes back to the baseline's with its format
+    // key; new epochs come from the monotonic high-water mark, so no epoch
+    // number is reused for a different format.
+    this.sendFormatKey = snapshot.sendFormatKey;
+    this.sendFormatEpoch = snapshot.sendFormatEpoch;
+    this.sendFormatCommitted = snapshot.sendFormatCommitted;
+    if (formatChanged) {
+      this.retransmissionHistory.clear();
+    }
   }
 
   /**
@@ -512,6 +570,14 @@ export class RTCRtpSender {
    * time.
    */
   private refreshSendFormat() {
+    const key = this.currentSendFormatKey();
+    if (key === this.sendFormatKey) return;
+    this.sendFormatKey = key;
+    this.sendFormatEpoch = ++this.sendFormatEpochHighWater;
+    this.retransmissionHistory.clear();
+  }
+
+  private currentSendFormatKey() {
     const codecKey = (codec: RTCRtpCodecParameters | undefined) =>
       codec
         ? [
@@ -522,7 +588,7 @@ export class RTCRtpSender {
             codec.parameters ?? "",
           ].join(":")
         : "-";
-    const key = [
+    return [
       codecKey(this.codec),
       codecKey(this.sendPrimaryCodec),
       this.redRedundantPayloadType ?? "-",
@@ -531,13 +597,35 @@ export class RTCRtpSender {
         .sort()
         .join(","),
     ].join("|");
-    if (key === this.sendFormatKey) return;
-    this.sendFormatKey = key;
-    this.sendFormatEpoch++;
-    this.retransmissionHistory.clear();
+  }
+
+  /**
+   * Internal: a pranswer's send parameters. A sender whose send format a
+   * final answer committed only proposes them (see `sendFormatCommitted`);
+   * any other sender sends provisionally with them.
+   * @internal
+   */
+  preparePranswerSend(params: RTCRtpSendParameters) {
+    if (this.sendFormatCommitted) this.proposeSend(params.codecs);
+    else this.prepareProvisionalSend(params);
+  }
+
+  /**
+   * Internal: send with the parameters of a description that is not a final
+   * answer (a first negotiation's offer or pranswer): the send format is
+   * not committed.
+   * @internal
+   */
+  prepareProvisionalSend(params: RTCRtpSendParameters) {
+    this.applySend(params, true);
   }
 
   prepareSend(params: RTCRtpSendParameters) {
+    this.applySend(params, false);
+  }
+
+  private applySend(params: RTCRtpSendParameters, provisional: boolean) {
+    if (!provisional) this.sendFormatCommitted = true;
     this.cname = params.rtcp?.cname;
     this.mid = params.muxId;
     this.headerExtensions = params.headerExtensions;
@@ -1538,10 +1626,25 @@ export class RTCRtpSender {
     this.onRtcp.execute(rtcpPacket);
   }
 
-  // todo impl
-  getParameters() {
+  /**
+   * The sender's current parameters (W3C webrtc-pc `getParameters()`), as a
+   * new object on every call.
+   *
+   * - `encodings`: copies of the send encodings.
+   * - `codecs`: `[[SendCodecs]]`, the codecs the applied answer / pranswer
+   *   negotiated for sending, in that description's priority order (the
+   *   remote answer's order on the offerer, the local answer's order on the
+   *   answerer; RTX and RED included), as W3C `RTCRtpCodecParameters`
+   *   dictionaries (`sdpFmtpLine` is the `a=fmtp` line). Empty before an
+   *   answer or pranswer is applied (also after `createOffer()`, an applied
+   *   offer and `createAnswer()`); a rollback restores the earlier value.
+   *
+   * `transactionId`, `headerExtensions` and `rtcp` are not returned yet.
+   */
+  getParameters(): RTCRtpSenderParameters {
     return {
       encodings: this.sendEncodings.map((encoding) => ({ ...encoding })),
+      codecs: this.sendCodecsParameter.map(toCodecDictionary),
     };
   }
 
@@ -1584,6 +1687,29 @@ export class RTCRtpSender {
 
     return buildStatsReport(stats, this.getStatsRootIds());
   }
+}
+
+/**
+ * `RTCRtpSender.getParameters()` (W3C webrtc-pc `RTCRtpSendParameters`, the
+ * members werift returns).
+ */
+export interface RTCRtpSenderParameters {
+  /** Copies of the send encodings. */
+  encodings: Array<Record<string, unknown>>;
+  /** `[[SendCodecs]]`, see {@link RTCRtpSender.getParameters}. */
+  codecs: RTCRtpCodecDictionary[];
+}
+
+function toCodecDictionary(
+  codec: RTCRtpCodecParameters,
+): RTCRtpCodecDictionary {
+  return {
+    payloadType: codec.payloadType,
+    mimeType: codec.mimeType,
+    clockRate: codec.clockRate,
+    ...(codec.channels != undefined ? { channels: codec.channels } : {}),
+    ...(codec.parameters != undefined ? { sdpFmtpLine: codec.parameters } : {}),
+  };
 }
 
 /** The codec RTP is sent with: the first non-RTX codec. */

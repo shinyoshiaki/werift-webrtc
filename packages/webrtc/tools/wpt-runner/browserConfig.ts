@@ -1,4 +1,5 @@
 import type { RTCPeerConnectionConfig } from "../../src";
+import { defaultCodecs, useH264, useVP8 } from "../../src/media/codec";
 
 /**
  * The constructor configuration closest to a browser `RTCPeerConnection`.
@@ -18,6 +19,15 @@ import type { RTCPeerConnectionConfig } from "../../src";
  *   trickles; werift's own default `"blocking"` waits for the gathering).
  * - `iceServers: []` and `iceUseDefaultStunServer: false`: a browser has no
  *   STUN server unless one is configured (W3C: `iceServers` defaults to `[]`).
+ * - `codecs.video` ({@link browserCompatibleVideoCodecs}, added by
+ *   {@link withBrowserCompatibleConfig} when the test configures no video
+ *   codecs; audio keeps the test's or werift's default codecs): VP8 then
+ *   H264, both mandatory to implement (RFC 7742) and offered by every
+ *   browser (upstream tests such as `protocol/codecs-subsequent-offer` and
+ *   `protocol/additional-codecs` expect H264); werift's own default is VP8
+ *   only. VP8 stays first, so a test that does not choose a codec still sends
+ *   VP8. The runner's dummy video track (`tools/wpt-runner/dummyMedia.ts`)
+ *   can be sent as either.
  *
  * Not covered, because werift has no browser-equivalent value:
  * `bundlePolicy` (`"balanced"` is read as `"max-compat"`).
@@ -27,6 +37,15 @@ export const BROWSER_COMPATIBLE_PEER_CONFIG = {
   iceServers: [],
   iceUseDefaultStunServer: false,
 } as const satisfies RTCPeerConnectionConfig;
+
+/**
+ * The video codecs of the WPT configuration (see
+ * {@link BROWSER_COMPATIBLE_PEER_CONFIG}), new codec objects on every call:
+ * a connection assigns payload types to the codec objects it is given.
+ */
+export function browserCompatibleVideoCodecs() {
+  return [useVP8(), useH264()];
+}
 
 /**
  * The configuration a WPT `new RTCPeerConnection(config)` is created with:
@@ -42,6 +61,14 @@ export function withBrowserCompatibleConfig(config: unknown): unknown {
     if (merged[key] === undefined) {
       merged[key] = Array.isArray(value) ? [...value] : value;
     }
+  }
+  const codecs = merged.codecs as RTCPeerConnectionConfig["codecs"];
+  if (!codecs?.video) {
+    merged.codecs = {
+      audio: defaultCodecs().audio,
+      ...codecs,
+      video: browserCompatibleVideoCodecs(),
+    };
   }
   return merged;
 }

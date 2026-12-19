@@ -172,6 +172,29 @@ and does not provide browser media capture.
 
 ### Codec capabilities, fixed-codec sources, and preferences
 
+The `use*` helpers (`useH264()`, `useVP8()`, `useOPUS()`, ...) accept an options
+object. `direction` defaults to `"all"` (both send and receive);
+`"sendonly"` and `"recvonly"` limit the codec to transceivers that can send or
+receive. The transceiver's own direction still applies.
+
+```ts
+import { useH264, useVP8 } from "werift";
+
+const codecs = {
+  video: [useVP8(), useH264({ direction: "recvonly" })],
+};
+```
+
+`use*` only declares negotiation and RTP packetization support. The core
+`PeerConnection` does not encode or decode raw media: sending a declared codec
+requires an encoder or a built-in Player source (`createRemoteMediaPlayer` in
+`werift/nonstandard`, or `createMp4WebmRegister` here), and receiving it
+requires a decoder or a built-in Recorder sink (`MediaRecorder` in
+`werift/nonstandard`). The built-in Player/Recorder cover H264, VP8, VP9,
+AV1/AV1X and Opus (Recorder WebM: VP8, VP9, H264, AV1/AV1X and Opus; Ogg:
+Opus only); other codecs such as PCMU, PCMA and G722 need your own
+encoder/decoder or media pipeline.
+
 Effective sending codecs are the intersection of PeerConnection capabilities,
 the fixed codec of an encoded source, and preferences set with
 `RTCRtpTransceiver.setCodecPreferences()`. Passing `[]` clears preferences.

@@ -20,6 +20,35 @@ werift is designed so application code can use the familiar browser WebRTC model
 
 A small number of intentional or known edge-case differences remain for backward compatibility or unsupported legacy APIs. See [Browser API compatibility](_media/browser-api-compatibility.md) for those differences and the WPT strategy used to track exact browser behavior.
 
+## Codecs (`use...`) and media sources/sinks
+
+The `useH264()`, `useVP8()`, `useVP9()`, `useAV1()`, `useAV1X()`, `useOPUS()`, `usePCMU()`, `usePCMA()` and `useG722()` helpers create codec declarations for `PeerConfig.codecs`. Each accepts an options object (see `UseCodecOptions`).
+
+- `direction` defaults to `"all"`: the codec can be used for both sending and receiving.
+- `"sendonly"` limits the declaration to transceivers that can send; `"recvonly"` limits it to transceivers that can receive. `"sendrecv"` is the same as both directions. The transceiver's own `direction` still applies.
+
+```ts
+import { RTCPeerConnection, useH264, useVP8, useOPUS } from "werift";
+
+const pc = new RTCPeerConnection({
+  codecs: {
+    audio: [useOPUS()],
+    video: [
+      useVP8(), // send and receive (default)
+      useH264({ direction: "recvonly" }), // receive only
+    ],
+  },
+});
+```
+
+`use...()` only declares negotiation and RTP packetization/depacketization capability. The core `RTCPeerConnection` does not capture, encode, decode, or render raw audio/video. To actually send or receive a declared codec, prepare a media source or sink for that direction:
+
+- **Sending**: provide an encoder or other media pipeline that writes RTP packets of that codec into a `MediaStreamTrack` (`writeRtp()`), or use a built-in nonstandard Player source such as `createRemoteMediaPlayer` (`werift/nonstandard`) or the polyfill's `createMp4WebmRegister` for MP4/WebM files (H264, VP8, VP9, AV1, Opus).
+- **Receiving**: consume `MediaStreamTrack.onReceiveRtp` with your decoder, or use the built-in nonstandard `MediaRecorder` (`werift/nonstandard`) as a sink: WebM supports VP8, VP9, H264, and AV1/AV1X video plus Opus audio; Ogg supports Opus audio.
+- Codecs those helpers do not support (for example PCMU, PCMA, and G722) need your own encoder/decoder or media pipeline for the direction you enable.
+
+Without such an encoder/decoder or Player/Recorder, negotiation and SDP can still succeed, but no encoded media flows for that codec.
+
 ## DTLS 1.3 opt-in
 
 Default `new RTCPeerConnection()` still uses DTLS 1.2 only. DTLS 1.3 is an explicit opt-in via `dtls.protocolVersions`. SPED (DTLS handshake in ICE Binding) is a separate opt-in via `sped: true` (default false) and requires DTLS 1.3; the constructor and `setConfiguration()` reject `sped: true` without it.
