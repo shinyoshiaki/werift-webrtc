@@ -1,10 +1,6 @@
-import {
-  createHmac,
-  createSecretKey,
-  type KeyObject,
-  randomBytes,
-  timingSafeEqual,
-} from "crypto";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
 
 import { crc32 } from "../../../common/src/sansio";
 
@@ -126,11 +122,13 @@ export function isValidIntegritySha256Length(length: number) {
 export class StunIntegrityKey {
   /** The key bytes (a copy of the input). */
   readonly bytes: Buffer;
-  private readonly secret: KeyObject;
+  private readonly sha1Pads: HmacKeyPads;
+  private readonly sha256Pads: HmacKeyPads;
 
   constructor(bytes: Buffer) {
     this.bytes = Buffer.from(bytes);
-    this.secret = createSecretKey(this.bytes);
+    this.sha1Pads = hmacKeyPads("sha1", this.bytes);
+    this.sha256Pads = hmacKeyPads("sha256", this.bytes);
   }
 
   /** The ICE short-term credential key: the UTF-8 bytes of `password`. */
@@ -140,8 +138,34 @@ export class StunIntegrityKey {
 
   /** HMAC of `data` with this key. */
   hmac(algorithm: MessageIntegrityAlgorithm, data: Buffer) {
-    return createHmac(algorithm, this.secret).update(data).digest();
+    const pads = algorithm === "sha1" ? this.sha1Pads : this.sha256Pads;
+    const inner = createHash(algorithm).update(pads.ipad).update(data).digest();
+    return createHash(algorithm).update(pads.opad).update(inner).digest();
   }
+}
+
+interface HmacKeyPads {
+  readonly ipad: Buffer;
+  readonly opad: Buffer;
+}
+
+/** Precomputes the inner/outer HMAC pads of a key (RFC 2104, 64-byte block). */
+function hmacKeyPads(
+  algorithm: MessageIntegrityAlgorithm,
+  bytes: Buffer,
+): HmacKeyPads {
+  const blockSize = 64;
+  const key =
+    bytes.length > blockSize
+      ? createHash(algorithm).update(bytes).digest()
+      : bytes;
+  const ipad = Buffer.alloc(blockSize, 0x36);
+  const opad = Buffer.alloc(blockSize, 0x5c);
+  for (let i = 0; i < key.length; i++) {
+    ipad[i] ^= key[i];
+    opad[i] ^= key[i];
+  }
+  return { ipad, opad };
 }
 
 /** A STUN integrity key: raw key bytes or a prepared `StunIntegrityKey`. */
@@ -405,7 +429,11 @@ export class Message extends AttributeRepository {
     } else {
       wire.push({ kind: "known", name: key, value });
     }
-    return super.setAttribute(key, value);
+    // Return `this` rather than the super call's result: scriptc types that
+    // as `AttributeRepository`, which it cannot place where `Message` is
+    // expected (SC1090). Both are the same instance.
+    super.setAttribute(key, value);
+    return this;
   }
 
   /**

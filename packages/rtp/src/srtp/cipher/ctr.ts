@@ -1,9 +1,6 @@
-import {
-  createCipheriv,
-  createDecipheriv,
-  createHmac,
-  timingSafeEqual,
-} from "crypto";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { createHmac, timingSafeEqual } from "crypto";
 import type { RtcpHeader } from "../../rtcp/header";
 import type { RtpHeader } from "../../rtp/rtp";
 import { SrtpAuthenticationError } from "../error";
@@ -12,14 +9,12 @@ import {
   parseSrtcpHeader,
   parseSrtpRtpHeader,
 } from "../packet";
-import { CipherAesBase, SecretKeySlot } from ".";
+import { CipherAesBase } from "./base";
+import type { SrtpAesProvider } from "./provider";
 
 export class CipherAesCtr extends CipherAesBase {
   private srtpSessionAuthTag: Buffer;
   private srtcpSessionAuthTag: Buffer;
-  /** Key objects of the HMAC-SHA1 session auth keys. */
-  private readonly srtpAuthKeySlot = new SecretKeySlot();
-  private readonly srtcpAuthKeySlot = new SecretKeySlot();
 
   readonly authTagLength = 10;
 
@@ -30,8 +25,15 @@ export class CipherAesCtr extends CipherAesBase {
     srtcpSessionSalt: Buffer,
     srtpSessionAuthTag: Buffer,
     srtcpSessionAuthTag: Buffer,
+    aes: SrtpAesProvider,
   ) {
-    super(srtpSessionKey, srtpSessionSalt, srtcpSessionKey, srtcpSessionSalt);
+    super(
+      srtpSessionKey,
+      srtpSessionSalt,
+      srtcpSessionKey,
+      srtcpSessionSalt,
+      aes,
+    );
     this.srtpSessionAuthTag = srtpSessionAuthTag;
     this.srtcpSessionAuthTag = srtcpSessionAuthTag;
   }
@@ -46,8 +48,7 @@ export class CipherAesCtr extends CipherAesBase {
       this.srtpSessionSalt,
     );
 
-    const cipher = createCipheriv("aes-128-ctr", this.srtpKey(), counter);
-    const enc = cipher.update(payload);
+    const enc = this.aes.ctr(this.srtpSessionKey, counter, payload);
 
     const authTag = this.generateSrtpAuthTag(
       rolloverCounter,
@@ -83,9 +84,8 @@ export class CipherAesCtr extends CipherAesBase {
       header.ssrc,
       this.srtpSessionSalt,
     );
-    const cipher = createDecipheriv("aes-128-ctr", this.srtpKey(), counter);
     const payload = encryptedPacket.subarray(header.payloadOffset);
-    const buf = cipher.update(payload);
+    const buf = this.aes.ctr(this.srtpSessionKey, counter, payload);
 
     const dst = Buffer.concat([
       encryptedPacket.subarray(0, header.payloadOffset),
@@ -108,9 +108,8 @@ export class CipherAesCtr extends CipherAesBase {
       ssrc,
       this.srtcpSessionSalt,
     );
-    const cipher = createCipheriv("aes-128-ctr", this.srtcpKey(), counter);
     // Encrypt everything after header
-    const buf = cipher.update(out.slice(8));
+    const buf = this.aes.ctr(this.srtcpSessionKey, counter, out.slice(8));
     buf.copy(out, 8);
     out = Buffer.concat([out, Buffer.alloc(4)]);
     out.writeUInt32BE(srtcpIndex, out.length - 4);
@@ -157,17 +156,13 @@ export class CipherAesCtr extends CipherAesBase {
       ssrc,
       this.srtcpSessionSalt,
     );
-    const cipher = createDecipheriv("aes-128-ctr", this.srtcpKey(), counter);
-    const buf = cipher.update(out.subarray(8));
+    const buf = this.aes.ctr(this.srtcpSessionKey, counter, out.subarray(8));
     buf.copy(out, 8);
     return [out, header];
   }
 
   generateSrtcpAuthTag(buf: Buffer) {
-    const srtcpSessionAuth = createHmac(
-      "sha1",
-      this.srtcpAuthKeySlot.get(this.srtcpSessionAuthTag),
-    );
+    const srtcpSessionAuth = createHmac("sha1", this.srtcpSessionAuthTag);
     return srtcpSessionAuth.update(buf).digest().slice(0, 10);
   }
 
@@ -189,10 +184,7 @@ export class CipherAesCtr extends CipherAesBase {
   }
 
   generateSrtpAuthTag(roc: number, ...buffers: Buffer[]) {
-    const srtpSessionAuth = createHmac(
-      "sha1",
-      this.srtpAuthKeySlot.get(this.srtpSessionAuthTag),
-    );
+    const srtpSessionAuth = createHmac("sha1", this.srtpSessionAuthTag);
     const rocRaw = Buffer.alloc(4);
     rocRaw.writeUInt32BE(roc);
 

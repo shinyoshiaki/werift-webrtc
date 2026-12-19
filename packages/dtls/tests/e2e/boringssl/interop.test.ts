@@ -409,14 +409,14 @@ const cookieClientHelloSeqs = (datagram: Buffer) => {
 describeBssl(
   "e2e/boringssl dual-stack client and a forged HelloVerifyRequest",
   () => {
-    test("werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: a forged HelloVerifyRequest that arrives before the ServerHello does not stop DTLS 1.3", async () => {
+    test("werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: on raw UDP a forged HelloVerifyRequest that arrives before the ServerHello makes BoringSSL abort (documented risk)", async () => {
       // Arrange: 偽の HelloVerifyRequest を BoringSSL の最初の datagram より先に werift へ
       // 届け、BoringSSL の datagram は 300 ms 遅らせる。werift は DTLS 1.2 の cookie 経路で
       // cookie 付き ClientHello を BoringSSL へ送る（BoringSSL は ServerHello を送った後に受ける）
       const sent: Buffer[] = [];
 
       // Act: 接続する
-      const result = await weriftClientToBsslServer({
+      const connecting = weriftClientToBsslServer({
         logName: "dual-forged-hvr-werift-client-bssl-server",
         protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
         impairment: {
@@ -429,15 +429,14 @@ describeBssl(
         },
       });
 
-      // Assert: 素の UDP では cookie 付き ClientHello は message_seq 0 のまま
-      // （1 だと BoringSSL は EXCESS_HANDSHAKE_DATA で切断する）。BoringSSL は
-      // それを CH-A の再送として扱い、DTLS 1.3（X25519）で接続して echo が返る
+      // Assert: cookie 付き ClientHello は素の UDP でも message_seq 1（RFC 6347 §4.2.2、
+      // pion/dtls との互換を優先）。BoringSSL は ServerHello の後の epoch 0 の
+      // message_seq 1 を EXCESS_HANDSHAKE_DATA で拒否し、接続しない。素の UDP の
+      // HelloVerifyRequest は認証されないため、README に既知のリスクとして記載している
+      await expect(connecting).rejects.toThrow(/EXCESS_HANDSHAKE_DATA/);
       const cookieHelloSeqs = sent.flatMap(cookieClientHelloSeqs);
       expect(cookieHelloSeqs.length).toBeGreaterThan(0);
-      expect(new Set(cookieHelloSeqs)).toEqual(new Set([0]));
-      expect(result.received).toBe("hello-bssl");
-      expect(result.bssl.groupId).toBe(X25519);
-      expect(result.weriftGroup).toBe(X25519);
+      expect(new Set(cookieHelloSeqs)).toEqual(new Set([1]));
     }, 30_000);
   },
 );

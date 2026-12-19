@@ -1,20 +1,15 @@
-import { createCipheriv, createHmac } from "crypto";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
 
-import type { CipherAesBase } from "../cipher";
+import { createHmac } from "crypto";
+
 import { CipherAesCtr } from "../cipher/ctr";
 import { CipherAesGcm } from "../cipher/gcm";
+import type { SrtpAesProvider } from "../cipher/provider";
 import {
   ProtectionProfileAeadAes128Gcm,
   ProtectionProfileAes128CmHmacSha1_80,
   type SrtpProfile,
 } from "../const";
-
-/** AES-128-ECB single-block encrypt for SRTP KDF (no padding). */
-export function aes128EcbEncrypt(key: Buffer, plaintext: Buffer): Buffer {
-  const cipher = createCipheriv("aes-128-ecb", key, Buffer.alloc(0));
-  cipher.setAutoPadding(false);
-  return Buffer.concat([cipher.update(plaintext), cipher.final()]);
-}
 
 export class Context {
   public masterKey: Buffer;
@@ -32,9 +27,17 @@ export class Context {
   srtcpSessionAuthTag: Buffer;
   srtcpSessionAuth: ReturnType<typeof createHmac>;
 
-  cipher: CipherAesBase;
+  cipher: CipherAesCtr | CipherAesGcm;
+  /** AES implementation (injected so the context stays Sans-I/O). */
+  protected readonly aes: SrtpAesProvider;
 
-  constructor(masterKey: Buffer, masterSalt: Buffer, profile: SrtpProfile) {
+  constructor(
+    masterKey: Buffer,
+    masterSalt: Buffer,
+    profile: SrtpProfile,
+    aes: SrtpAesProvider,
+  ) {
+    this.aes = aes;
     this.masterKey = masterKey;
     this.masterSalt = masterSalt;
     this.profile = profile;
@@ -66,6 +69,7 @@ export class Context {
           this.srtcpSessionSalt,
           this.srtpSessionAuthTag,
           this.srtcpSessionAuthTag,
+          aes,
         );
         break;
       case ProtectionProfileAeadAes128Gcm:
@@ -74,6 +78,7 @@ export class Context {
           this.srtpSessionSalt,
           this.srtcpSessionKey,
           this.srtcpSessionSalt,
+          aes,
         );
         break;
     }
@@ -100,7 +105,7 @@ export class Context {
     }
 
     sessionKey = Buffer.concat([sessionKey, Buffer.from([0x00, 0x00])]);
-    return aes128EcbEncrypt(this.masterKey, sessionKey);
+    return this.aes.ecbEncryptBlock(this.masterKey, sessionKey);
   }
 
   generateSessionSalt(label: number) {
@@ -122,7 +127,7 @@ export class Context {
       sessionSalt[j] = sessionSalt[j] ^ labelAndIndexOverKdr[i];
     }
     sessionSalt = Buffer.concat([sessionSalt, Buffer.from([0x00, 0x00])]);
-    sessionSalt = aes128EcbEncrypt(this.masterKey, sessionSalt);
+    sessionSalt = this.aes.ecbEncryptBlock(this.masterKey, sessionSalt);
     return sessionSalt.subarray(0, 14);
   }
 
@@ -152,8 +157,8 @@ export class Context {
       sessionAuthTag,
       Buffer.from([0x00, 0x01]),
     ]);
-    firstRun = aes128EcbEncrypt(this.masterKey, firstRun);
-    secondRun = aes128EcbEncrypt(this.masterKey, secondRun);
+    firstRun = this.aes.ecbEncryptBlock(this.masterKey, firstRun);
+    secondRun = this.aes.ecbEncryptBlock(this.masterKey, secondRun);
     return Buffer.concat([firstRun, secondRun.subarray(0, 4)]);
   }
 
