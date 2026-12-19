@@ -2,40 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkSansIo } from "./check.mjs";
 import { NON_SANS_IO_IMPORT_PREFIX, takeInventory } from "./inventory.mjs";
-import { arrangeRepository, marked } from "./testUtil.mjs";
-
-const PURE = "export const add = (a: number, b: number) => a + b;\n";
-
-/**
- * One file per category:
- * - A: `a/src/closed.ts` (unmarked, only imports a marked file)
- * - B: `a/src/viaBarrel.ts` (reaches `common/src/event.ts` only through the full barrels)
- * - C: `a/src/viaTimer.ts` (reaches the D file `a/src/timer.ts`)
- * - D: `common/src/event.ts`, `a/src/timer.ts` (own timer use)
- * - full barrels: `common/src/index.ts`, `a/src/imports/common.ts`
- * - not counted: `a/src/pure.ts` (marked), `pbt/src/helper.ts` (test-only)
- */
-const arrangeCategories = () =>
-  arrangeRepository({
-    "packages/common/src/ip.ts": marked(PURE),
-    "packages/common/src/event.ts":
-      "export const later = (f: () => void) => setTimeout(f, 0);\n",
-    "packages/common/src/index.ts":
-      'export * from "./event";\nexport * from "./ip";\n',
-    "packages/a/src/imports/common.ts":
-      'export * from "../../../common/src/index";\n',
-    "packages/a/src/pure.ts": marked(PURE),
-    "packages/a/src/closed.ts":
-      'import { add } from "./pure";\nexport const two = add(1, 1);\n',
-    "packages/a/src/viaBarrel.ts":
-      'import { add } from "./imports/common";\nexport const three = add(1, 2);\n',
-    "packages/a/src/timer.ts":
-      "export const tick = (f: () => void) => setInterval(f, 10);\n",
-    "packages/a/src/viaTimer.ts":
-      'import { tick } from "./timer";\nexport const start = () => tick(() => {});\n',
-    "packages/pbt/src/helper.ts":
-      "export const wait = (f: () => void) => setTimeout(f, 1);\n",
-  });
+import { arrangeCategories, arrangeRepository, marked } from "./testUtil.mjs";
 
 test("sorts unmarked product files into A, B, C, D and the full barrels", () => {
   // Arrange

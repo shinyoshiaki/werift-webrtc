@@ -55,6 +55,10 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_ICE_FAILOVER_RULES",
       seeds: 5000,
     },
+    candidateSdp: {
+      file: "tests/pbt/candidateSdp/candidateSdpProperty.test.ts",
+      prefix: "WERIFT_ICE_CANDIDATE_SDP",
+    },
   },
 };
 

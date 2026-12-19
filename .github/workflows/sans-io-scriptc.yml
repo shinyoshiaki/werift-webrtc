@@ -18,6 +18,8 @@ on:
       - "shinyoshiaki/*"
     paths:
       - "packages/*/src/**"
+      - "packages/*/package.json"
+      - "packages/*/tsconfig*.json"
       - "tools/sans-io/**"
       - "package-lock.json"
       - ".github/workflows/sans-io-scriptc.yml"
@@ -25,6 +27,8 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - "packages/*/src/**"
+      - "packages/*/package.json"
+      - "packages/*/tsconfig*.json"
       - "tools/sans-io/**"
       - "package-lock.json"
       - ".github/workflows/sans-io-scriptc.yml"

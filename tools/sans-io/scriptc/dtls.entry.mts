@@ -558,14 +558,14 @@ export function dtlsPHashSha256(
   return pHash(length, "sha256", Buffer.from(secret), Buffer.from(seed));
 }
 
-/** DTLS 1.3 early-app-data record cap (`value` 0 = option unset, the default). */
+/** DTLS 1.3 early-app-data record cap (negative or NaN = option unset, the default; 0 is rejected). */
 export function dtls13MaxEarlyAppDataRecords(value: number): number {
-  return resolveMaxEarlyAppDataRecords(value === 0 ? undefined : value);
+  return resolveMaxEarlyAppDataRecords(value >= 0 ? value : undefined);
 }
 
-/** DTLS 1.3 early-app-data byte cap (`value` 0 = option unset, the default). */
+/** DTLS 1.3 early-app-data byte cap (negative or NaN = option unset, the default; 0 is rejected). */
 export function dtls13MaxEarlyAppDataBytes(value: number): number {
-  return resolveMaxEarlyAppDataBytes(value === 0 ? undefined : value);
+  return resolveMaxEarlyAppDataBytes(value >= 0 ? value : undefined);
 }
 
 /** ServerHello.random that marks a HelloRetryRequest (RFC 8446 §4.1.3). */

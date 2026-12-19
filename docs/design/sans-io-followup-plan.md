@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | `npm run sans-io:check` | マーカーの位置、実行時 import の閉包、禁止 API の静的検査（`tools/sans-io/check.mjs`、Node 22.18+） | `test:small`（ローカル + CI） |
 | `npm run test:sans-io` | 静的検査のテスト（例示 + property） | `test:small`（ローカル + CI） |
-| `npm run sans-io:scriptc` | 次の 4 段を順に行う。<br>1. 静的検査<br>2. facade の網羅（実行時 export を持つマーカー付きファイルを facade がすべて import しているか）<br>3. 全マーカー付きファイルと facade の static-only coverage<br>4. パッケージごとの `--lib` ビルド | ローカル（Node 24+。初回は約 550 MB のダウンロード）と、CI の `.github/workflows/sans-io-scriptc.yml`（`packages/*/src/**`・`tools/sans-io/**`・`package-lock.json`・ワークフロー自身が変わった PR と push。必須の check ではない） |
+| `npm run sans-io:scriptc` | 次の 4 段を順に行う。<br>1. 静的検査<br>2. facade の網羅（実行時 export を持つマーカー付きファイルを facade がすべて import しているか）<br>3. 全マーカー付きファイルと facade の static-only coverage<br>4. パッケージごとの `--lib` ビルド | ローカル（Node 24+。初回は約 550 MB のダウンロード）と、CI の `.github/workflows/sans-io-scriptc.yml`（`packages/*/src/**`・`packages/*/package.json`・`packages/*/tsconfig*.json`・`tools/sans-io/**`・`package-lock.json`・ワークフロー自身が変わった PR と push。必須の check ではない） |
 | `npm run sans-io:inventory` | 未マーカーのファイルの棚卸し（2.3）。区分 A〜D の件数とファイル、根ごとの経由件数を出す。`--coverage` で区分 A・B の static-only coverage の診断を足す（Node 24+）。`--json`、`--top <n>` | 手動（計画の着手時） |
 
 ## 2. 経緯と現状
@@ -272,7 +272,7 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 
 | 項目 | 内容 | 理由 |
 | --- | --- | --- |
-| T1: `sans-io:scriptc` を CI で実行する（第 5 段階で完了） | `.github/workflows/sans-io-scriptc.yml` に Node 24 の job を置いた。`paths` で `packages/*/src/**`・`tools/sans-io/**`・`package-lock.json`・ワークフロー自身に限り、npx のキャッシュ（`~/.npm/_npx`）を `SCRIPTC_VERSION` を key にして保存する。必須の check にはしていない（7 章） | 第 4 段階まで、`sans-io:scriptc` は手動でしか実行していなかった。そのため、develop の `7ec2895bd` で入った `media/codec.ts` の `Partial<…>` の読み取り（SC1090）が、webrtc の `--lib` を落としたまま取り込まれ、次のチケットで初めて見つかった |
+| T1: `sans-io:scriptc` を CI で実行する（第 5 段階で完了） | `.github/workflows/sans-io-scriptc.yml` に Node 24 の job を置いた。`paths` で `packages/*/src/**`・`packages/*/package.json`・`packages/*/tsconfig*.json`・`tools/sans-io/**`・`package-lock.json`・ワークフロー自身に限り、npx のキャッシュ（`~/.npm/_npx`）を `SCRIPTC_VERSION` を key にして保存する。`.github/workflows/actions.lock` を `gh actions-lock` で更新した。必須の check にはしていない（7 章） | 第 4 段階まで、`sans-io:scriptc` は手動でしか実行していなかった。そのため、develop の `7ec2895bd` で入った `media/codec.ts` の `Partial<…>` の読み取り（SC1090）が、webrtc の `--lib` を落としたまま取り込まれ、次のチケットで初めて見つかった |
 | T2: 棚卸しのスクリプトを置く（第 5 段階で完了） | 2.3 の手順を `tools/sans-io/inventory.mjs`（`npm run sans-io:inventory`）にした。区分 A〜D、根ごとの件数、区分 A・B の coverage の診断を出す | 着手のたびに使い捨てのスクリプトを書き直している。数値を毎回同じ方法で取れるようにする |
 | T3: SC4005 の絞り込みを自動化する | 4.5 の 1（profile の `exports` の 2 分探索）を `sans-io:scriptc` のオプションにする | 位置のない SC4005 の特定に、波 4b では最も時間がかかった |
 | T4: facade の網羅を export 単位にする | 網羅の検査を、「ファイルを import しているか」から「マーカー付きファイルの実行時 export を facade が参照しているか」に広げる。呼べないものは理由付きの許可リストに置く。既存の 218 件の不足分は、パッケージごとに順に足す | SC4005 は、`--lib` で到達するコードでしか出ない。波 4b の 2 件（`RtpHeader` の受け渡し）は、facade に SRTP の呼び出しを足して初めて見つかった |

@@ -55,7 +55,7 @@ Rules that apply to one package or directory belong in the nearest `AGENTS.md`.
 | package / unit tests (starts with the Sans-I/O static check) | `npm run test:small` |
 | Sans-I/O static check (in `test:small`) | `npm run sans-io:check` |
 | Sans-I/O static check tests (in `test:small`) | `npm run test:sans-io` |
-| Sans-I/O scriptc build check (Node 24+, large first download; CI runs it in `sans-io-scriptc.yml` when `packages/*/src`, `tools/sans-io` or `package-lock.json` change, not a required check) | `npm run sans-io:scriptc` |
+| Sans-I/O scriptc build check (Node 24+, large first download; CI runs it in `sans-io-scriptc.yml` when `packages/*/src`, `packages/*/package.json`, `packages/*/tsconfig*.json`, `tools/sans-io` or `package-lock.json` change, not a required check) | `npm run sans-io:scriptc` |
 | Sans-I/O inventory of the unmarked files (categories A–D, roots; `--coverage` adds scriptc diagnostics of A / B on Node 24+, `--json`, `--top <n>`) | `npm run sans-io:inventory` |
 | deep property search of every package (`--workspace packages/<pkg>` for one; options in `packages/pbt/README.md`) | `npm run pbt:deep` |
 | full suite including E2E | `npm run test` |

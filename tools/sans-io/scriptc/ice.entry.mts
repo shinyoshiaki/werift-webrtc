@@ -8,8 +8,6 @@ import {
 import { crc32 } from "../../../packages/ice/src/imports/commonSansIo.ts";
 import {
   buildCheckRequest,
-  decodeTxUsername,
-  encodeTxUsername,
   receivedNomination,
   responseIntegrityMode,
 } from "../../../packages/ice/src/internal/checkMessages.ts";
@@ -286,9 +284,8 @@ export function candidatePriorityOf(type: string): number {
 }
 
 /**
- * Bytes of a connectivity check Binding request (USERNAME through
- * `encodeTxUsername` / `decodeTxUsername`); `controlling` / `nominate` are
- * non-zero for true.
+ * Bytes of a connectivity check Binding request; `controlling` / `nominate`
+ * are non-zero for true.
  */
 export function checkRequestBytes(
   remoteUsername: string,
@@ -296,13 +293,10 @@ export function checkRequestBytes(
   controlling: number,
   nominate: number,
 ): Uint8Array {
-  const decoded = decodeTxUsername(
-    encodeTxUsername({ remoteUsername, localUsername }),
-  );
   return buildCheckRequest({
     nominate: nominate !== 0,
-    remoteUsername: decoded.remoteUsername,
-    localUsername: decoded.localUsername,
+    remoteUsername,
+    localUsername,
     iceControlling: controlling !== 0,
     tieBreaker: 1n,
   }).bytes;

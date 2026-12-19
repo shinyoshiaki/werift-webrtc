@@ -152,9 +152,13 @@ function parseArgs(argv) {
     if (arg === "--json") options.json = true;
     else if (arg === "--coverage") options.coverage = true;
     else if (arg === "--top") {
-      const n = Number(argv[++i]);
+      const raw = argv[++i];
+      if (raw === undefined) {
+        throw new Error("--top needs a non-negative integer, got no value");
+      }
+      const n = Number(raw);
       if (!Number.isInteger(n) || n < 0) {
-        throw new Error(`--top needs a non-negative integer, got ${argv[i]}`);
+        throw new Error(`--top needs a non-negative integer, got ${raw}`);
       }
       options.top = n;
     } else {
