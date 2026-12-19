@@ -1,4 +1,10 @@
-import { createHmac, randomBytes, timingSafeEqual } from "crypto";
+import {
+  createHmac,
+  createSecretKey,
+  type KeyObject,
+  randomBytes,
+  timingSafeEqual,
+} from "crypto";
 
 import { crc32 } from "../../../common/src/sansio";
 
@@ -109,9 +115,41 @@ export function isValidIntegritySha256Length(length: number) {
   );
 }
 
+/**
+ * A STUN short-term (or long-term) credential key for MESSAGE-INTEGRITY and
+ * MESSAGE-INTEGRITY-SHA256. It prepares the HMAC key once, so signing or
+ * verifying a message does not convert the key bytes again. Anywhere a key
+ * `Buffer` is accepted, a `StunIntegrityKey` can be passed instead; keep one
+ * per credential and make a new one when the credential changes (an ICE
+ * restart changes the passwords).
+ */
+export class StunIntegrityKey {
+  /** The key bytes (a copy of the input). */
+  readonly bytes: Buffer;
+  private readonly secret: KeyObject;
+
+  constructor(bytes: Buffer) {
+    this.bytes = Buffer.from(bytes);
+    this.secret = createSecretKey(this.bytes);
+  }
+
+  /** The ICE short-term credential key: the UTF-8 bytes of `password`. */
+  static fromPassword(password: string) {
+    return new StunIntegrityKey(Buffer.from(password, "utf8"));
+  }
+
+  /** HMAC of `data` with this key. */
+  hmac(algorithm: MessageIntegrityAlgorithm, data: Buffer) {
+    return createHmac(algorithm, this.secret).update(data).digest();
+  }
+}
+
+/** A STUN integrity key: raw key bytes or a prepared `StunIntegrityKey`. */
+export type StunIntegrityKeyInput = Buffer | StunIntegrityKey;
+
 export function parseMessage(
   data: Buffer,
-  integrityKey?: Buffer,
+  integrityKey?: StunIntegrityKeyInput,
 ): Message | undefined {
   if (!isStunMessage(data)) {
     return undefined;
@@ -422,7 +460,7 @@ export class Message extends AttributeRepository {
   }
 
   /** Add MESSAGE-INTEGRITY (HMAC-SHA1) over the current attributes. */
-  addMessageIntegrity(key: Buffer) {
+  addMessageIntegrity(key: StunIntegrityKeyInput) {
     // MESSAGE-INTEGRITY precedes MESSAGE-INTEGRITY-SHA256 (RFC 8489 §14.6).
     if (this.attributesKeys.includes("MESSAGE-INTEGRITY-SHA256")) {
       throw new Error(
@@ -434,7 +472,7 @@ export class Message extends AttributeRepository {
   }
 
   /** HMAC-SHA1 MESSAGE-INTEGRITY value for the current attributes. */
-  messageIntegrity(key: Buffer) {
+  messageIntegrity(key: StunIntegrityKeyInput) {
     return computeIntegrity(
       this.bytes,
       key,
@@ -449,7 +487,7 @@ export class Message extends AttributeRepository {
    * `length` truncates the HMAC: 16 to 32 bytes in steps of 4.
    */
   addMessageIntegritySha256(
-    key: Buffer,
+    key: StunIntegrityKeyInput,
     length: number = INTEGRITY_SHA256_VALUE_LENGTH,
   ) {
     if (!isValidIntegritySha256Length(length)) {
@@ -476,7 +514,10 @@ export class Message extends AttributeRepository {
    * MESSAGE-INTEGRITY-SHA256, `"both"` = both in RFC 8489 order). Chain
    * `addFingerprint()` afterwards.
    */
-  addIntegrity(key: Buffer, mode: MessageIntegrityMode = "sha1") {
+  addIntegrity(
+    key: StunIntegrityKeyInput,
+    mode: MessageIntegrityMode = "sha1",
+  ) {
     if (mode === "sha1" || mode === "both") {
       this.addMessageIntegrity(key);
     }
@@ -596,7 +637,7 @@ function messageFingerprint(data: Buffer) {
  */
 function computeIntegrity(
   data: Buffer,
-  key: Buffer,
+  key: StunIntegrityKeyInput,
   algorithm: MessageIntegrityAlgorithm,
   length: number,
 ) {
@@ -604,10 +645,10 @@ function computeIntegrity(
     data,
     data.length - HEADER_LENGTH + 4 + length + paddingLength(length),
   );
-  return createHmac(algorithm, key)
-    .update(checkData)
-    .digest()
-    .subarray(0, length);
+  const mac = Buffer.isBuffer(key)
+    ? createHmac(algorithm, key).update(checkData).digest()
+    : key.hmac(algorithm, checkData);
+  return mac.subarray(0, length);
 }
 
 /** Constant-time comparison of a received and a computed integrity value. */

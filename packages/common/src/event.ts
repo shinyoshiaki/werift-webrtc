@@ -56,13 +56,7 @@ export class Event<T extends any[]> {
       }
     }
 
-    (async () => {
-      for (const item of this.event.promiseStack) {
-        await item.execute(...args);
-      }
-    })().catch((e) => {
-      this.onerror(e);
-    });
+    this.executePromiseSubscribers(args);
   };
 
   /**
@@ -102,13 +96,7 @@ export class Event<T extends any[]> {
     }
     if (shouldStop()) return;
 
-    (async () => {
-      for (const item of this.event.promiseStack) {
-        await item.execute(...args);
-      }
-    })().catch((e) => {
-      this.onerror(e);
-    });
+    this.executePromiseSubscribers(args);
   }
 
   executeIsolated(onError: (error: unknown) => void, ...args: T) {
@@ -124,6 +112,20 @@ export class Event<T extends any[]> {
       }
     }
 
+    this.executePromiseSubscribers(args);
+  }
+
+  /**
+   * Run the promise subscribers (`asPromise` / `watch`) one after another,
+   * reporting a rejection to `onerror`. Called after the synchronous
+   * subscribers, so one they added is run by the same call. With none, no
+   * async function or promise is created: this runs once per packet on the
+   * receive path, where most events have no promise subscriber.
+   */
+  private executePromiseSubscribers(args: T) {
+    if (this.event.promiseStack.length === 0) {
+      return;
+    }
     (async () => {
       for (const item of this.event.promiseStack) {
         await item.execute(...args);

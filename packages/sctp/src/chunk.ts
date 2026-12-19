@@ -58,16 +58,13 @@ export class Chunk {
   get bytes() {
     if (!this.body) throw new Error();
 
-    const header = Buffer.alloc(SCTP_CHUNK_HEADER_SIZE);
-    header.writeUInt8(this.type, 0);
-    header.writeUInt8(this.flags, 1);
-    header.writeUInt16BE(this.body.length + SCTP_CHUNK_HEADER_SIZE, 2);
-
-    const data = Buffer.concat([
-      header,
-      this.body,
-      ...[...Array(padL(this.body.length))].map(() => Buffer.from("\x00")),
-    ]);
+    // header ‖ body ‖ zero padding in one allocation.
+    const length = SCTP_CHUNK_HEADER_SIZE + this.body.length;
+    const data = Buffer.alloc(length + padL(this.body.length));
+    data.writeUInt8(this.type, 0);
+    data.writeUInt8(this.flags, 1);
+    data.writeUInt16BE(length, 2);
+    this.body.copy(data, SCTP_CHUNK_HEADER_SIZE);
     return data;
   }
 }
@@ -228,22 +225,17 @@ export class DataChunk extends Chunk {
 
   get bytes() {
     const length = SCTP_DATA_CHUNK_HEADER_SIZE + this.userData.length;
-    const header = Buffer.alloc(SCTP_DATA_CHUNK_HEADER_SIZE);
-    header.writeUInt8(this.type, 0);
-    header.writeUInt8(this.flags, 1);
-    header.writeUInt16BE(length, 2);
-    header.writeUInt32BE(this.tsn, 4);
-    header.writeUInt16BE(this.streamId, 8);
-    header.writeUInt16BE(this.streamSeqNum, 10);
-    header.writeUInt32BE(this.protocol, 12);
-
-    let data = Buffer.concat([header, this.userData]);
-    if (length % 4) {
-      data = Buffer.concat([
-        data,
-        ...[...Array(padL(length))].map(() => Buffer.from("\x00")),
-      ]);
-    }
+    // header ‖ user data ‖ zero padding in one allocation.
+    const data = Buffer.allocUnsafe(length + padL(length));
+    data.writeUInt8(this.type, 0);
+    data.writeUInt8(this.flags, 1);
+    data.writeUInt16BE(length, 2);
+    data.writeUInt32BE(this.tsn, 4);
+    data.writeUInt16BE(this.streamId, 8);
+    data.writeUInt16BE(this.streamSeqNum, 10);
+    data.writeUInt32BE(this.protocol, 12);
+    this.userData.copy(data, SCTP_DATA_CHUNK_HEADER_SIZE);
+    data.fill(0, length);
     return data;
   }
 }
@@ -567,26 +559,32 @@ export function parsePacket(data: Buffer): [number, number, number, Chunk[]] {
   return [sourcePort, destinationPort, verificationTag, chunks];
 }
 
+/**
+ * One SCTP packet: the common header and `chunks` (one chunk or several, in
+ * the given order; RFC 9260 §3), with the CRC32c checksum. The packet is
+ * allocated once and the checksum is computed over it with the checksum
+ * field still zero, then written in place.
+ */
 export function serializePacket(
   sourcePort: number,
   destinationPort: number,
   verificationTag: number,
-  chunk: Chunk,
+  chunks: Chunk | readonly Chunk[],
 ) {
-  const header = Buffer.alloc(SCTP_COMMON_HEADER_SIZE - 4);
-  header.writeUInt16BE(sourcePort, 0);
-  header.writeUInt16BE(destinationPort, 2);
-  header.writeUInt32BE(verificationTag, 4);
+  const bodies = Array.isArray(chunks)
+    ? (chunks as readonly Chunk[]).map((chunk) => chunk.bytes)
+    : [(chunks as Chunk).bytes];
+  let length = SCTP_COMMON_HEADER_SIZE;
+  for (const body of bodies) length += body.length;
 
-  const body = chunk.bytes;
+  const packet = Buffer.allocUnsafe(length);
+  packet.writeUInt16BE(sourcePort, 0);
+  packet.writeUInt16BE(destinationPort, 2);
+  packet.writeUInt32BE(verificationTag, 4);
+  packet.writeUInt32LE(0, 8);
+  let offset = SCTP_COMMON_HEADER_SIZE;
+  for (const body of bodies) offset += body.copy(packet, offset);
 
-  const checksum: number = crc32c(
-    Buffer.concat([header, Buffer.from("\x00\x00\x00\x00"), body]),
-  );
-  const checkSumBuf = Buffer.alloc(4);
-  checkSumBuf.writeUInt32LE(checksum, 0);
-
-  const packet = Buffer.concat([header, checkSumBuf, body]);
-
+  packet.writeUInt32LE(crc32c(packet), 8);
   return packet;
 }

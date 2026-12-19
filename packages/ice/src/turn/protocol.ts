@@ -32,7 +32,12 @@ import {
   UdpTransport,
 } from "../imports/common";
 import { classes, methods } from "../stun/const";
-import { Message, paddingLength, parseMessage } from "../stun/message";
+import {
+  Message,
+  paddingLength,
+  parseMessage,
+  type StunIntegrityKeyInput,
+} from "../stun/message";
 import { DataSendConfirmation, isPathBrokenSendError } from "../stun/protocol";
 import {
   addressEquals,
@@ -171,7 +176,7 @@ export class StunOverTurnProtocol implements Protocol {
   async request(
     request: Message,
     addr: Address,
-    integrityKey?: Buffer,
+    integrityKey?: StunIntegrityKeyInput,
     retransmissionsOrOptions?: number | TransactionRequestOptions,
     onRequestSent?: (attempt: number) => void,
   ) {
@@ -713,7 +718,7 @@ export class TurnProtocol implements Protocol {
   async request(
     request: Message,
     addr: Address,
-    _integrityKey?: Buffer,
+    _integrityKey?: StunIntegrityKeyInput,
     retransmissionsOrOptions?: number | TransactionRequestOptions,
     onRequestSent?: (attempt: number) => void,
     credentials?: {

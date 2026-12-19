@@ -31,7 +31,7 @@ export class CipherAesGcm extends CipherAesBase {
 
     const iv = this.rtpInitializationVector(header, rolloverCounter);
 
-    const cipher = createCipheriv("aes-128-gcm", this.srtpSessionKey, iv);
+    const cipher = createCipheriv("aes-128-gcm", this.srtpKey(), iv);
     cipher.setAAD(hdr);
     const enc = cipher.update(payload);
     cipher.final();
@@ -59,7 +59,7 @@ export class CipherAesGcm extends CipherAesBase {
 
     const enc = cipherText.slice(header.payloadOffset, authTagOffset);
 
-    const decipher = createDecipheriv("aes-128-gcm", this.srtpSessionKey, iv);
+    const decipher = createDecipheriv("aes-128-gcm", this.srtpKey(), iv);
     decipher.setAAD(headerBuffer);
     decipher.setAuthTag(authTag);
     const dec = decipher.update(enc);
@@ -84,7 +84,7 @@ export class CipherAesGcm extends CipherAesBase {
     const iv = this.rtcpInitializationVector(ssrc, srtcpIndex);
     const aad = this.rtcpAdditionalAuthenticatedData(rtcpPacket, srtcpIndex);
 
-    const cipher = createCipheriv("aes-128-gcm", this.srtcpSessionKey, iv);
+    const cipher = createCipheriv("aes-128-gcm", this.srtcpKey(), iv);
     cipher.setAAD(aad);
     const enc = cipher.update(rtcpPacket.slice(8));
     cipher.final();
@@ -131,7 +131,7 @@ export class CipherAesGcm extends CipherAesBase {
       encrypted.slice(0, 8).copy(dst);
     }
 
-    const decipher = createDecipheriv("aes-128-gcm", this.srtcpSessionKey, iv);
+    const decipher = createDecipheriv("aes-128-gcm", this.srtcpKey(), iv);
     decipher.setAAD(aad);
     decipher.setAuthTag(encrypted.subarray(authTagOffset, srtcpIndexOffset));
     const dec = decipher.update(cipherText);

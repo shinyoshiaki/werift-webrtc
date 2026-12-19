@@ -6,7 +6,11 @@ import { TransactionCancelled } from "../exceptions";
 import { debug, Event, UdpTransport } from "../imports/common";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
 import { classes } from "./const";
-import { type Message, parseMessage } from "./message";
+import {
+  type Message,
+  parseMessage,
+  type StunIntegrityKeyInput,
+} from "./message";
 import {
   buildTransactionOptions,
   resolveRequestAddress,
@@ -190,7 +194,7 @@ export class StunProtocol implements Protocol {
   async request(
     request: Message,
     addr: Address,
-    integrityKey?: Buffer,
+    integrityKey?: StunIntegrityKeyInput,
     retransmissionsOrOptions?: number | TransactionRequestOptions,
     onRequestSent?: (attempt: number) => void,
   ) {

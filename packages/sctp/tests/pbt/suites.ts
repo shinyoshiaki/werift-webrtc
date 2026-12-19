@@ -27,6 +27,15 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/setup/setupProperty.test.ts",
       prefix: "WERIFT_SCTP_SETUP",
     },
+    bundleOracle: {
+      file: "tests/pbt/bundleOracle/bundleOracleProperty.test.ts",
+      prefix: "WERIFT_SCTP_BUNDLE_ORACLE",
+    },
+    bundle: {
+      file: "tests/pbt/bundle/bundleProperty.test.ts",
+      prefix: "WERIFT_SCTP_BUNDLE",
+      seeds: 5000,
+    },
     bookSize: {
       file: "tests/pbt/bookSize/bookSizeProperty.test.ts",
       prefix: "WERIFT_SCTP_BOOK_SIZE",

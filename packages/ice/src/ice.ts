@@ -79,6 +79,7 @@ import {
   setConnectionSpedRuntime,
 } from "./internal/sped-bind";
 import { SpedBindingResponseCache } from "./internal/sped-binding-cache";
+import { StunKeyCache } from "./internal/stunKeyCache";
 import {
   DEFAULT_NOMINATION_DELAY_MS,
   ICE_NOMINATION_ABANDONED,
@@ -344,6 +345,8 @@ export class Connection implements IceConnection {
   private carriedChecks: [Message, Address, Protocol][] = [];
   private localCandidatesStart = false;
   private protocols: Protocol[] = [];
+  /** Prepared STUN integrity keys of the local and remote passwords. */
+  private readonly stunKeys = new StunKeyCache();
   /** RFC 7675 consent freshness of the selected pair. */
   private readonly consent = new ConsentFreshness({
     selected: () => this.nominated,
@@ -351,6 +354,7 @@ export class Connection implements IceConnection {
     setState: (state) => this.setState(state),
     remoteGeneration: () => this.remoteGeneration,
     remotePassword: () => this.remotePassword,
+    integrityKey: (password) => this.stunKeys.get(password),
     iceLite: () => this.iceLite,
     integrityAlgorithm: () => this.options.messageIntegrity,
     buildRequest: (pair) =>
@@ -502,6 +506,7 @@ export class Connection implements IceConnection {
   /** ICE restart generation checked beside the selected current pair. */
   private readonly provisionalChecklist = new ProvisionalChecklist({
     closed: () => this.closed,
+    integrityKey: (password) => this.stunKeys.get(password),
     iceLite: () => this.iceLite,
     iceControlling: () => this.iceControlling,
     remoteIsLite: () => this.remoteIsLite,
@@ -1551,7 +1556,7 @@ export class Connection implements IceConnection {
       log("drop Binding Request with an unknown USERNAME");
       return;
     }
-    const verified = parseMessage(data, Buffer.from(localPassword, "utf8"));
+    const verified = parseMessage(data, this.stunKeys.get(localPassword));
     if (!verified) {
       log("drop unauthenticated Binding Request");
       return;
@@ -1601,7 +1606,7 @@ export class Connection implements IceConnection {
       response
         .setAttribute("XOR-MAPPED-ADDRESS", addr)
         .addIntegrity(
-          Buffer.from(localPassword, "utf8"),
+          this.stunKeys.get(localPassword),
           this.spedRuntime?.session.embedding
             ? "sha1"
             : responseIntegrityMode(verified),
@@ -1756,7 +1761,7 @@ export class Connection implements IceConnection {
       );
       response
         .setAttribute("XOR-MAPPED-ADDRESS", addr)
-        .addMessageIntegrity(Buffer.from(localPassword, "utf8"))
+        .addMessageIntegrity(this.stunKeys.get(localPassword))
         .addFingerprint();
       protocol.sendStun(response, addr).catch((e) => {
         log("sendStun error", e);
@@ -1872,7 +1877,7 @@ export class Connection implements IceConnection {
       }
       response
         .addIntegrity(
-          Buffer.from(localPassword, "utf8"),
+          this.stunKeys.get(localPassword),
           this.spedRuntime?.session.embedding
             ? "sha1"
             : responseIntegrityMode(verified),
@@ -3215,7 +3220,7 @@ export class Connection implements IceConnection {
         const [response, addr] = await pair.protocol.request(
           request,
           pair.remoteAddr,
-          Buffer.from(remotePassword, "utf8"),
+          this.stunKeys.get(remotePassword),
           { ...this.checkRequestOptions(pair), signal },
         );
         if (stopIfStale()) {
@@ -3346,7 +3351,7 @@ export class Connection implements IceConnection {
           const [nomResponse, nomAddr] = await pair.protocol.request(
             request,
             pair.remoteAddr,
-            Buffer.from(this.remotePassword, "utf8"),
+            this.stunKeys.get(this.remotePassword),
             { ...this.checkRequestOptions(pair), signal },
           );
           if (stopIfStale()) {
@@ -3673,7 +3678,7 @@ export class Connection implements IceConnection {
       const [response, addr] = await pair.protocol.request(
         request,
         pair.remoteAddr,
-        Buffer.from(this.remotePassword, "utf8"),
+        this.stunKeys.get(this.remotePassword),
         {
           ...this.checkRequestOptions(pair),
           signal: AbortSignal.any([this.remoteChecks.signal, signal]),
@@ -4334,7 +4339,7 @@ export class Connection implements IceConnection {
       const [, addr] = await pair.protocol.request(
         request,
         pair.remoteAddr,
-        Buffer.from(this.remotePassword, "utf8"),
+        this.stunKeys.get(this.remotePassword),
         {
           retransmissions: 0,
           responseTimeout:
@@ -4450,7 +4455,7 @@ export class Connection implements IceConnection {
     response
       .setAttribute("ERROR-CODE", errorCode)
       .addIntegrity(
-        Buffer.from(localPassword, "utf8"),
+        this.stunKeys.get(localPassword),
         responseIntegrityMode(request),
       )
       .addFingerprint();

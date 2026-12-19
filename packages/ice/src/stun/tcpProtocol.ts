@@ -5,7 +5,11 @@ import { TransactionCancelled } from "../exceptions";
 import { type Address, debug, Event } from "../imports/common";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
 import { classes } from "./const";
-import { type Message, parseMessage } from "./message";
+import {
+  type Message,
+  parseMessage,
+  type StunIntegrityKeyInput,
+} from "./message";
 import { encodeTcpFrame, splitTcpFrames } from "./tcpFrame";
 import {
   buildTransactionOptions,
@@ -238,7 +242,7 @@ abstract class BaseTcpProtocol implements Protocol {
   async request(
     request: Message,
     addr: Address,
-    integrityKey?: Buffer,
+    integrityKey?: StunIntegrityKeyInput,
     retransmissionsOrOptions?: number | TransactionRequestOptions,
     onRequestSent?: (attempt: number) => void,
   ) {

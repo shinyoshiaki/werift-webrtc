@@ -11,7 +11,7 @@ import {
 import { type Address, debug, Event } from "../imports/common";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
 import { classes, RETRY_MAX, RETRY_RTO } from "./const";
-import type { Message } from "./message";
+import type { Message, StunIntegrityKeyInput } from "./message";
 
 const log = debug("werift-ice:packages/ice/src/stun/transaction.ts");
 
@@ -122,7 +122,7 @@ export class Transaction {
    * exception is a TURN long-term credential challenge (unsigned 401/438),
    * which TurnProtocol passes to challengeReceived instead.
    */
-  readonly integrityKey?: Buffer;
+  readonly integrityKey?: StunIntegrityKeyInput;
   private waitTimer?: ReturnType<typeof setTimeout>;
   private waitResolve?: () => void;
   private onAbort?: () => void;
@@ -365,7 +365,7 @@ export class Transaction {
  * options so response path can re-verify MESSAGE-INTEGRITY.
  */
 export function buildTransactionOptions(
-  integrityKey: Buffer | undefined,
+  integrityKey: StunIntegrityKeyInput | undefined,
   retransmissionsOrOptions?: number | TransactionRequestOptions,
   onRequestSent?: (attempt: number) => void,
 ): TransactionRequestOptions {

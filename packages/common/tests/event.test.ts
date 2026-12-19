@@ -148,3 +148,130 @@ describe("Event.executeUntil", () => {
     expect(listener).not.toHaveBeenCalled();
   });
 });
+
+describe("Event の promise 購読者（queuingSubscribe）", () => {
+  const executors = [
+    [
+      "execute",
+      (event: Event<[number]>, value: number) => event.execute(value),
+    ],
+    [
+      "executeIsolated",
+      (event: Event<[number]>, value: number) =>
+        event.executeIsolated(() => undefined, value),
+    ],
+    [
+      "executeUntil",
+      (event: Event<[number]>, value: number) =>
+        event.executeUntil(
+          () => false,
+          () => undefined,
+          value,
+        ),
+    ],
+  ] as const;
+
+  test.each(executors)(
+    "%s: 同期購読者が通知中に追加した promise 購読者は、同じ通知で呼ばれる",
+    async (_name, notify) => {
+      // Arrange: 最初の通知で promise 購読者を追加する同期購読者
+      const event = new Event<[number]>();
+      const received: number[] = [];
+      const unsubscribe = event.subscribe(() => {
+        unsubscribe.unSubscribe();
+        event.queuingSubscribe(async (value) => {
+          received.push(value);
+        });
+      });
+
+      // Act: 1 回だけ通知する
+      notify(event, 7);
+      await Promise.resolve();
+
+      // Assert: 追加された promise 購読者がその通知の値で呼ばれる
+      expect(received).toEqual([7]);
+    },
+  );
+
+  test.each(executors.slice(0, 2))(
+    "%s: 同期購読者が通知中に始めた watch() は、同じ通知で解決する",
+    async (_name, notify) => {
+      // Arrange: 最初の通知でだけ watch() を始める同期購読者
+      const event = new Event<[number]>();
+      let watched: Promise<[number]> | undefined;
+      event.subscribe(() => {
+        watched ??= event.watch((value) => value === 3);
+      });
+
+      // Act: 条件を満たす値で 1 回だけ通知する
+      notify(event, 3);
+
+      // Assert: watch() はその通知の値で解決する
+      expect(watched).toBeDefined();
+      await expect(watched).resolves.toEqual([3]);
+    },
+  );
+
+  test("executeUntil で停止したときは promise 購読者を呼ばない", async () => {
+    // Arrange: promise 購読者と、呼ばれたら停止させる同期購読者
+    const event = new Event<[number]>();
+    const queued = vi.fn(async () => undefined);
+    let stopped = false;
+    event.subscribe(() => {
+      stopped = true;
+    });
+    event.queuingSubscribe(queued);
+
+    // Act: 停止の述語つきで通知する
+    event.executeUntil(
+      () => stopped,
+      () => undefined,
+      1,
+    );
+    await Promise.resolve();
+
+    // Assert: 停止したので promise 購読者は呼ばれない
+    expect(queued).not.toHaveBeenCalled();
+  });
+
+  test.each(executors)(
+    "%s: promise 購読者の reject は onerror に渡る",
+    async (_name, notify) => {
+      // Arrange: reject する promise 購読者
+      const event = new Event<[number]>();
+      const errors: unknown[] = [];
+      event.onerror = (error) => errors.push(error);
+      event.queuingSubscribe(async () => {
+        throw new Error("queued failed");
+      });
+
+      // Act: 通知して、非同期の購読者が終わるまで待つ
+      notify(event, 1);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Assert: reject は onerror に 1 回だけ渡る
+      expect(errors).toHaveLength(1);
+      expect(String(errors[0])).toContain("queued failed");
+    },
+  );
+
+  test.each(executors)(
+    "%s: promise 購読者がいなくても同期購読者は呼ばれ、onerror は呼ばれない",
+    async (_name, notify) => {
+      // Arrange: 同期購読者だけ
+      const event = new Event<[number]>();
+      const received: number[] = [];
+      const onerror = vi.fn();
+      event.onerror = onerror;
+      event.subscribe((value) => received.push(value));
+
+      // Act: 通知する
+      notify(event, 5);
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Assert: 同期購読者だけが呼ばれ、エラーは報告されない
+      expect(received).toEqual([5]);
+      expect(onerror).not.toHaveBeenCalled();
+    },
+  );
+});

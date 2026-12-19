@@ -15,6 +15,7 @@ import {
 } from "../fixture";
 import {
   awaitMessage,
+  collectChannelMessages,
   createDataChannelPair,
   exchangeIceCandidates,
   exchangeOfferAnswer,
@@ -122,13 +123,13 @@ describe("DTLS 1.3 WebRTC opt-in", () => {
       try {
         const [dc1, dc2] = await createDataChannelPair(undefined, pc1, pc2);
 
-        // Act: DataChannel ping/pong。
+        // Act: DataChannel ping/pong。小さいメッセージは 1 つの SCTP パケットに
+        // まとめて届き、同じタスクで続けて通知されるので、送る前に受信を集め始める。
+        const received = collectChannelMessages(dc2, 3);
         dc1.send("1");
         dc1.send("2");
         dc1.send("3");
-        expect(await awaitMessage(dc2)).toBe("1");
-        expect(await awaitMessage(dc2)).toBe("2");
-        expect(await awaitMessage(dc2)).toBe("3");
+        expect(await received).toEqual(["1", "2", "3"]);
         dc2.send("ack");
         expect(await awaitMessage(dc1)).toBe("ack");
 

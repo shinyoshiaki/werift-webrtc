@@ -29,5 +29,15 @@
       "f64"
     ],
     "returns": "f64"
+  },
+  {
+    "export": "bundlePacketIndexes",
+    "symbol": "werift_sctp_bundle_packet_indexes",
+    "params": [
+      "f64",
+      "f64",
+      "bytes"
+    ],
+    "returns": "bytes"
   }
 ]

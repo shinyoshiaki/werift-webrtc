@@ -641,32 +641,38 @@ describe("sctp flight size accounting", () => {
   test("chunk gap-acked while its T3 retransmission is pending is not resent", async () => {
     const { sctp, transport } = createMockSctp({ established: true });
     try {
-      const [t0, t1, t2] = await sendMessages(sctp, [100, 100, 100]);
+      // 1 チャンクで T3 後の cwnd（1 MTU 分）を使い切る大きさにする
+      const [t0, t1, t2] = await sendMessages(sctp, [1160, 1160, 1160]);
       const hold = holdTransport(transport);
 
-      // T3 で全件を再送予約し、先頭の再送送出で止める
+      // T3 で全件を再送予約する。cwnd が 1 チャンク分なので先頭だけ送られ、
+      // 残りの 2 件は再送待ちのまま
       const beforeT3 = transport.send.mock.calls.length;
       (sctp as any).timer3Cancel();
       (sctp as any).timer3Expired();
       await settle();
+      expect(sentQueueOf(sctp)[1].retransmit).toBe(true);
       // 再送前に 2 件目が Gap ACK される
       await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 2]]));
       // 二重計上せず、2 件目の再送予約が取り消される
       expectFlightSizeInvariant(sctp);
       expect(sentQueueOf(sctp)[1].retransmit).toBe(false);
 
-      // 送信を再開する
+      // 送信を再開し、先頭が累積 ACK されて cwnd が空く
       hold.release();
       await settle();
-      // Gap ACK 済みの 2 件目は再送されない
+      await receiveSack(sctp, buildSack(t0, [[1, 1]]));
+      await settle();
+      // Gap ACK 済みの 2 件目は再送されず、3 件目だけが続く
       expect(sentDataTsns(transport, beforeT3)).toEqual([t0, t2]);
-      expect(flightSizeOf(sctp)).toBe(2 * book(100));
+      expect(flightSizeOf(sctp)).toBe(book(1160));
       expectFlightSizeInvariant(sctp);
       expect(t1).not.toBe(t0);
     } finally {
       await disposeMockSctp(sctp);
     }
   });
+
 
   test("a chunk is fast-retransmitted only once until the T3-rtx timer resends it (RFC 9260 §7.2.4)", async () => {
     const { sctp, transport } = createMockSctp({ established: true });

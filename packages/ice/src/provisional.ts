@@ -22,7 +22,7 @@ import {
   type NominationOutcome,
   RegularNomination,
 } from "./nomination/regularNomination";
-import type { Message } from "./stun/message";
+import type { Message, StunIntegrityKeyInput } from "./stun/message";
 import { StunOverTurnProtocol } from "./turn/protocol";
 import type { Protocol } from "./types/model";
 
@@ -67,6 +67,11 @@ export type ProvisionalGeneration = {
 /** What the agent supplies to its `ProvisionalChecklist`. */
 export type ProvisionalHost = {
   closed: () => boolean;
+  /**
+   * The prepared integrity key of `password` (the agent's `StunKeyCache`).
+   * Without it, the password bytes are used.
+   */
+  integrityKey?: (password: string) => StunIntegrityKeyInput;
   iceLite: () => boolean;
   iceControlling: () => boolean;
   remoteIsLite: () => boolean;
@@ -136,6 +141,11 @@ export class ProvisionalChecklist {
 
   constructor(host: ProvisionalHost) {
     this.host = host;
+  }
+
+  /** The integrity key of the remote `password` of a staged generation. */
+  private integrityKey(password: string): StunIntegrityKeyInput {
+    return this.host.integrityKey?.(password) ?? Buffer.from(password, "utf8");
   }
 
   /**
@@ -449,7 +459,7 @@ export class ProvisionalChecklist {
       const [, addr] = await pair.protocol.request(
         request,
         pair.remoteAddr,
-        Buffer.from(generation.remotePassword, "utf8"),
+        this.integrityKey(generation.remotePassword),
         {
           retransmissions:
             pair.localCandidate.transport.toLowerCase() === "tcp" ? 0 : 4,
@@ -596,7 +606,7 @@ export class ProvisionalChecklist {
       await pair.protocol.request(
         request,
         pair.remoteAddr,
-        Buffer.from(generation.remotePassword!, "utf8"),
+        this.integrityKey(generation.remotePassword!),
         {
           retransmissions:
             pair.localCandidate.transport.toLowerCase() === "tcp" ? 0 : 4,

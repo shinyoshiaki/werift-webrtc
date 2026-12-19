@@ -343,7 +343,7 @@ readonly \[`string`, `number`\]
 
 ##### \_integrityKey?
 
-`Buffer`\<`ArrayBufferLike`\>
+[`StunIntegrityKeyInput`](../type-aliases/StunIntegrityKeyInput.md)
 
 ##### retransmissionsOrOptions?
 

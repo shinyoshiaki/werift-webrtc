@@ -1,7 +1,7 @@
 import type { Candidate } from "../candidate";
 import type { Address, Event } from "../imports/common";
 import type { MessageIntegrityMode } from "../stun/const";
-import type { Message } from "../stun/message";
+import type { Message, StunIntegrityKeyInput } from "../stun/message";
 
 /**
  * Options for a STUN transaction / Protocol.request.
@@ -34,7 +34,7 @@ export interface TransactionRequestOptions {
    * Messages as defense-in-depth). Unsigned or forged responses must not
    * complete the transaction.
    */
-  integrityKey?: Buffer;
+  integrityKey?: StunIntegrityKeyInput;
   /**
    * Integrity attributes a request signed with `integrityKey` carries.
    * Defaults to `"sha1"` (MESSAGE-INTEGRITY only). Responses are accepted
@@ -64,7 +64,7 @@ export interface Protocol {
   request: (
     message: Message,
     addr: Address,
-    integrityKey?: Buffer,
+    integrityKey?: StunIntegrityKeyInput,
     retransmissionsOrOptions?: number | TransactionRequestOptions,
     onRequestSent?: (attempt: number) => void,
   ) => Promise<[Message, Address]>;
