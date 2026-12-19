@@ -4,7 +4,7 @@ ide:
   version: 1
   title: "素の UDP の dual-stack client も cookie 付き ClientHello を message_seq 1 で送る（偽造 HVR のリスクは文書化）"
   dock: right
-  baseCommit: "c1e5b1561babd374c850758cf49fa1b38f9ae171"
+  baseCommit: "5b5a3a8f91ef843bd0900b7762f2f866101c2f89"
 ---
 # 素の UDP の dual-stack client も cookie 付き ClientHello を message_seq 1 で送る（偽造 HVR のリスクは文書化）
 
