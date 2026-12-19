@@ -480,7 +480,9 @@ export const STEPS: Record<string, Step> = {
     applies: ({ pc, other }) => stable(pc, other),
     draw: (rng) => ({
       iceRestart: rng.chance(0.15),
-      mutation: rng.pick(WIRE_MUTATION_NAMES),
+      mutation: rng.pick(
+        WIRE_MUTATION_NAMES.filter((name) => !WIRE_MUTATIONS[name].replyOnly),
+      ),
     }),
     run: async ({ pc, other }, w, { iceRestart, mutation }) => {
       await w.c.setLocal(

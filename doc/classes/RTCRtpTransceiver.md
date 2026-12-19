@@ -223,6 +223,12 @@ readonly [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[] \| `undefined`
 
 > **set** **codecs**(`codecs`): `void`
 
+The negotiated codecs this transceiver receives with (and, unless
+`sendCodecs` differs, sends with): the codecs of the applied
+description that the receiver, the router, the depacketizer, the next
+offer (`TransceiverManager.resolveOfferCodecs`) and `getPayloadType()`
+use. Writing it makes the send codecs the same again.
+
 ##### Parameters
 
 ###### codecs
@@ -441,11 +447,17 @@ resolved again every time anyway, keeping these payload types
 
 > **setCodecPreferences**(`codecs`): `void`
 
+The codecs (and their order) this transceiver offers and receives with,
+as `RTCRtpCodecParameters` or W3C `RTCRtpCodec` dictionaries
+(`{ mimeType, clockRate, channels?, sdpFmtpLine? }`). An empty array
+clears the preferences. They do not limit what this endpoint sends: a
+remote answer may negotiate another configured codec for sending.
+
 #### Parameters
 
 ##### codecs
 
-[`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[]
+([`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| [`RTCRtpCodec`](../interfaces/RTCRtpCodec.md))[]
 
 #### Returns
 
