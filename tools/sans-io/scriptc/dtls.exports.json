@@ -387,5 +387,28 @@
       "bytes"
     ],
     "returns": "bool"
+  },
+  {
+    "export": "dtls12Prf",
+    "symbol": "werift_dtls_dtls12_prf",
+    "params": [
+      "bytes",
+      "bytes",
+      "bytes",
+      "bytes",
+      "bool",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtlsPHashSha256",
+    "symbol": "werift_dtls_dtls_p_hash_sha256",
+    "params": [
+      "f64",
+      "bytes",
+      "bytes"
+    ],
+    "returns": "bytes"
   }
 ]

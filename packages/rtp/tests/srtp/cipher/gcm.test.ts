@@ -1,7 +1,7 @@
 import { createCipheriv } from "crypto";
-
 import { RtpPacket } from "../../../src";
 import { RtpHeader } from "../../../src/rtp/rtp";
+import { nodeSrtpAes } from "../../../src/srtp/cipher/nodeAes";
 import { ProtectionProfileAeadAes128Gcm } from "../../../src/srtp/const";
 import {
   Context,
@@ -54,6 +54,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
 
     const rtp = RtpPacket.deSerialize(decryptedRTPPacket);
@@ -67,6 +68,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
 
     const [dec] = ctx.decryptRtp(encryptedRTPPacket);
@@ -78,6 +80,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
 
     const encrypted = ctx.encryptRTCP(decryptedRtcpPacket);
@@ -89,6 +92,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
 
     const [dec] = ctx.decryptRTCP(encryptedRtcpPacket);
@@ -100,6 +104,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
 
     expect(() =>
@@ -117,6 +122,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
 
     expect(() =>
@@ -129,6 +135,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
 
     expect(() =>
@@ -141,6 +148,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
     const malformed = Buffer.from(encryptedRTPPacket);
     malformed[0] = (malformed[0] & 0xf0) | 0x0f;
@@ -155,6 +163,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
     const malformed = Buffer.from(encryptedRTPPacket);
     malformed[0] |= 0x10;
@@ -173,6 +182,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
     const forged = Buffer.from(encryptedRTPPacket);
     forged.writeUInt32BE(0x11223344, 8);
@@ -186,11 +196,13 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
     const decryptContext = new SrtpContext(
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
     const header = new RtpHeader({
       sequenceNumber: 0x1234,
@@ -223,6 +235,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
     const tamperedEncryptionFlag = Buffer.from(encryptedRtcpPacket);
     tamperedEncryptionFlag[encryptedRtcpPacket.length - 4] &= 0x7f;
@@ -237,6 +250,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
     const tamperedIndex = tamperBuffer(
       encryptedRtcpPacket,
@@ -253,6 +267,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
 
     expect(() => ctx.decryptRTCP(Buffer.from([0x81, 0xc8]))).toThrowError(
@@ -265,6 +280,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
     const packet = createUnencryptedAeadSrtcpPacket(decryptedRtcpPacket, 1);
 
@@ -281,6 +297,7 @@ describe("packages/rtp/tests/srtp/cipher/gcm.test.ts", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAeadAes128Gcm,
+      nodeSrtpAes,
     );
     const ssrc = rtcpPacket.readUInt32BE(4);
     const encodedIndex = Buffer.alloc(4);

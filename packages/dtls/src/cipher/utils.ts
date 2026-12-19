@@ -1,4 +1,6 @@
-import * as crypto from "crypto";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { createHmac } from "crypto";
 
 /**
  * Culculates HMAC using provided hash.
@@ -8,7 +10,7 @@ import * as crypto from "crypto";
  * @returns {Buffer}
  */
 function hmac(algorithm: string, secret: Buffer, data: Buffer) {
-  const hash = crypto.createHmac(algorithm, secret);
+  const hash = createHmac(algorithm, secret);
   hash.update(data);
   return hash.digest();
 }

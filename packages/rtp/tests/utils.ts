@@ -5,7 +5,6 @@ import { open as openFile } from "fs/promises";
 import { BufferSource, Input, MP4, OGG } from "mediabunny";
 import { tmpdir } from "os";
 import { join } from "path";
-
 import { Vp8RtpPayload } from "../src/codec/vp8";
 import {
   type CodecFrame,
@@ -36,6 +35,7 @@ import {
   type RtpMediaPacerTick,
 } from "../src/rtp/mediaClock";
 import { RtpHeader, RtpPacket } from "../src/rtp/rtp";
+import { nodeSrtpAes } from "../src/srtp/cipher/nodeAes";
 import {
   ProtectionProfileAeadAes128Gcm,
   ProtectionProfileAes128CmHmacSha1_80,
@@ -1507,7 +1507,7 @@ export function createSrtpTestContext(
   profile: SrtpProfile = ProtectionProfileAes128CmHmacSha1_80,
 ) {
   const { masterKey, masterSalt } = srtpTestKeys[profile];
-  return new SrtpContext(masterKey, masterSalt, profile);
+  return new SrtpContext(masterKey, masterSalt, profile, nodeSrtpAes);
 }
 
 /** Sender / receiver SRTP contexts sharing the same test master key. */
@@ -1517,8 +1517,18 @@ export function createSrtpContextPair(
   const { masterKey, masterSalt } = srtpTestKeys[profile];
   const sender = createSrtpTestContext(profile);
   const receiver = createSrtpTestContext(profile);
-  const rtcpSender = new SrtcpContext(masterKey, masterSalt, profile);
-  const rtcpReceiver = new SrtcpContext(masterKey, masterSalt, profile);
+  const rtcpSender = new SrtcpContext(
+    masterKey,
+    masterSalt,
+    profile,
+    nodeSrtpAes,
+  );
+  const rtcpReceiver = new SrtcpContext(
+    masterKey,
+    masterSalt,
+    profile,
+    nodeSrtpAes,
+  );
   const ssrc = 0x1234;
   return {
     sender,
@@ -1545,6 +1555,7 @@ export function createRolloverTestContext(state: Partial<SrtpSsrcState> = {}) {
     masterKey,
     masterSalt,
     ProtectionProfileAes128CmHmacSha1_80,
+    nodeSrtpAes,
   );
   const s: SrtpSsrcState = {
     ssrc: 0,

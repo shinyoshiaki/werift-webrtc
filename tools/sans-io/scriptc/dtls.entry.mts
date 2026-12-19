@@ -2,6 +2,15 @@
 // Wraps class / Buffer based APIs in number and bytes functions for the C ABI.
 
 import {
+  exportKeyingMaterial,
+  prfEncryptionKeys,
+  prfExtendedMasterSecret,
+  prfMasterSecret,
+  prfVerifyDataClient,
+  prfVerifyDataServer,
+} from "../../../packages/dtls/src/cipher/prf.ts";
+import { pHash } from "../../../packages/dtls/src/cipher/utils.ts";
+import {
   DTLS13_LABEL_PREFIX,
   hkdfExpandLabel,
 } from "../../../packages/dtls/src/cipher/tls13/hkdf.ts";
@@ -492,4 +501,54 @@ export function dtlsMacCookieValid(
     mintCookie(Buffer.from(secret), binding),
     binding,
   );
+}
+
+/**
+ * DTLS 1.2 key derivation (RFC 5246 §8.1, RFC 7627): master secret (extended
+ * when `extended`), then `which` 1 client / 2 server verify_data, 3 the client
+ * write key of a 16-byte key / 4-byte IV block, 4 SRTP keying material
+ * (RFC 5764, 60 bytes); otherwise the master secret.
+ */
+export function dtls12Prf(
+  preMasterSecret: Uint8Array,
+  clientRandom: Uint8Array,
+  serverRandom: Uint8Array,
+  handshakes: Uint8Array,
+  extended: boolean,
+  which: number,
+): Uint8Array {
+  const client = Buffer.from(clientRandom);
+  const server = Buffer.from(serverRandom);
+  const messages = Buffer.from(handshakes);
+  const master = extended
+    ? prfExtendedMasterSecret(Buffer.from(preMasterSecret), messages)
+    : prfMasterSecret(Buffer.from(preMasterSecret), client, server);
+  switch (which) {
+    case 1:
+      return prfVerifyDataClient(master, messages);
+    case 2:
+      return prfVerifyDataServer(master, messages);
+    case 3:
+      return prfEncryptionKeys(master, client, server, 16, 4, 12).clientWriteKey;
+    case 4:
+      return exportKeyingMaterial(
+        "EXTRACTOR-dtls_srtp",
+        60,
+        master,
+        client,
+        server,
+        true,
+      );
+    default:
+      return master;
+  }
+}
+
+/** P_SHA256 expansion of the legacy cipher helper (`cipher/utils.ts`). */
+export function dtlsPHashSha256(
+  length: number,
+  secret: Uint8Array,
+  seed: Uint8Array,
+): Uint8Array {
+  return pHash(length, "sha256", Buffer.from(secret), Buffer.from(seed));
 }
