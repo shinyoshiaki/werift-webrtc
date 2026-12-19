@@ -18,17 +18,38 @@ import {
 } from "./network";
 
 const log = debug("werift-ice:packages/ice/src/transport.ts");
-const IMMEDIATE_UDP_SEND = Symbol.for("werift.immediateUdpSend");
+
+/**
+ * The already-resolved promise `UdpTransport` returns for a synchronous
+ * fire-and-forget send; callers can update their stats and skip a
+ * continuation without allocating another wrapper.
+ * @internal
+ */
+export interface ImmediateUdpSend extends Promise<void> {
+  readonly immediate: true;
+}
+
+/** One already-resolved send result shared by an UdpTransport. */
+class ImmediateUdpSendPromise
+  extends Promise<void>
+  implements ImmediateUdpSend
+{
+  readonly immediate = true as const;
+  // Promise chaining returns an ordinary Promise, not another immediate result.
+  static get [Symbol.species](): PromiseConstructor {
+    return Promise;
+  }
+}
 
 /**
  * Whether `sending` is the already-resolved promise `UdpTransport` returns for
  * a synchronous fire-and-forget send, so callers can skip a continuation.
  * @internal
  */
-export function isImmediateUdpSend(sending: Promise<void>): boolean {
-  return (
-    (sending as unknown as Record<symbol, boolean>)[IMMEDIATE_UDP_SEND] === true
-  );
+export function isImmediateUdpSend(
+  sending: Promise<void>,
+): sending is ImmediateUdpSend {
+  return (sending as Partial<ImmediateUdpSend>).immediate === true;
 }
 
 /**
@@ -116,13 +137,9 @@ export class UdpTransport implements Transport {
   readonly socket: Socket;
   rinfo?: Partial<Pick<RemoteInfo, "address" | "port">>;
   /** One already-resolved result for the common fire-and-forget send. */
-  private readonly sent = Promise.resolve();
-  private readonly markImmediateSend = () => {
-    // Tag the promise UdpTransport itself created (a synchronous fire-and-
-    // forget send): callers can update their stats without a second promise.
-    (this.sent as unknown as Record<symbol, boolean>)[IMMEDIATE_UDP_SEND] =
-      true;
-  };
+  private readonly sent: ImmediateUdpSend = new ImmediateUdpSendPromise(
+    (resolve) => resolve(),
+  );
   onData: (data: Buffer, addr: Address) => void = () => {};
   /**
    * Runtime socket errors (e.g. an asynchronous ECONNREFUSED from an ICMP
@@ -139,7 +156,6 @@ export class UdpTransport implements Transport {
   ) {
     this.socketType = socketType;
     this.options = options;
-    this.markImmediateSend();
     this.socket = createSocket({
       type: socketType,
       lookup: createUdpLookup(() => this.listening),

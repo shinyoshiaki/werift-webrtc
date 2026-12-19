@@ -12,12 +12,13 @@ import {
   SackChunk,
   serializePacket,
 } from "../src/chunk";
-import { OutgoingSSNResetRequestParam } from "../src/param";
+import { OutgoingSSNResetRequestParam, reconfigResult } from "../src/param";
 import {
   createBundlingSctp,
   createConnectedSctpPair,
   createControlledTransport,
   createDataChunk,
+  createReconfigResponseChunk,
   createResetRequestChunk,
   createSctpEndpointPair,
   fireT3,
@@ -232,6 +233,38 @@ describe("SCTP bundling of control chunks", () => {
       }
     });
 
+    test("送信待ちの間に成功応答が届いても、送信完了後に RE-CONFIG タイマーを再作成しない", async () => {
+      // Arrange: 送信を保留した状態で RE-CONFIG 要求を送り始める
+      const { sctp, internal, control, inject, dispose } = createBundlingSctp();
+      try {
+        control.holdSends();
+        sctp.reconfigQueue.push(1);
+        const transmitting = sctp.transmitReconfigRequest();
+        await settle();
+        const request = sctp.reconfigRequest!;
+        expect(request).toBeDefined();
+        expect(internal.timerReconfigHandle).toBeDefined();
+
+        // Act: 送信が完了する前に相手の成功応答を受ける
+        await inject(
+          createReconfigResponseChunk(
+            request.requestSequence,
+            reconfigResult.ReconfigResultSuccessPerformed,
+          ),
+        );
+
+        // Assert: 要求とタイマーは解除され、保留していた送信を完了しても再作成されない
+        expect(sctp.reconfigRequest).toBeUndefined();
+        expect(internal.timerReconfigHandle).toBeUndefined();
+        control.release();
+        await transmitting;
+        await settle();
+        expect(internal.timerReconfigHandle).toBeUndefined();
+      } finally {
+        await dispose();
+      }
+    });
+
     test("応答とタイマー再送は、待っている DATA があっても単独で送る", async () => {
       // Arrange: 受信窓が 0 で DATA が待っている送信側
       const { sctp, internal, inject, packets, dispose } = createBundlingSctp();
@@ -441,6 +474,32 @@ describe("SCTP bundling of control chunks", () => {
         ]);
         expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
       } finally {
+        await sctp.stop();
+      }
+    });
+
+    test("COOKIE_ECHO の connected 購読者の例外は送信失敗で上書きされない", async () => {
+      // Arrange: connected 購読者が例外を投げ、transmit も失敗する応答側
+      const control = createControlledTransport();
+      const sctp = SCTP.server(control.transport, 5000);
+      sctp.setRemotePort(5001);
+      const cookie = await receiveInitAndTakeCookie(sctp, control.sent);
+      sctp.stateChanged.connected.subscribe(() => {
+        throw new Error("subscriber failed");
+      });
+      const transmit = (sctp as any).transmit;
+      (sctp as any).transmit = async () => {
+        throw new Error("transmit failed");
+      };
+      try {
+        // Act: COOKIE ECHO を受ける
+        // Assert: 購読者の例外がそのまま伝わり、接続状態は ESTABLISHED になる
+        await expect(receiveCookieEcho(sctp, cookie)).rejects.toThrow(
+          "subscriber failed",
+        );
+        expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
+      } finally {
+        (sctp as any).transmit = transmit;
         await sctp.stop();
       }
     });

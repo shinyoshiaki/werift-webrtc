@@ -6,6 +6,7 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import type { RTCDataChannel } from "../../../src";
+import { injectDataLoss } from "../../datachannel/dataChannelFlowUtils";
 import {
   createLocalPeerConnection,
   exchangeIceCandidates,
@@ -23,14 +24,14 @@ import { drawSendMessage, type SendMessage } from "./generator";
  * at 0, `bytesSent` / `messagesSent` match the sent byte lengths and counts,
  * and the receiver's statistics match what was received.
  *
- * CI runs `WERIFT_DATACHANNEL_SEND_SEEDS` (default 4) seeds from
+ * CI runs `WERIFT_DATACHANNEL_SEND_SEEDS` (default 6) seeds from
  * `WERIFT_DATACHANNEL_SEND_SEED` (default 1), `WERIFT_DATACHANNEL_SEND_STEPS`
  * (default 12) sends each. Real sockets and time: the package's retry applies
  * (the deep search runs `--retry=0` and replays a failure alone).
  */
 const { cases, title, steps, replay, seedSelected } = propertySeeds(
   "WERIFT_DATACHANNEL_SEND",
-  { seeds: 4, steps: 12 },
+  { seeds: 6, steps: 12 },
 );
 
 const coverage = {
@@ -40,6 +41,8 @@ const coverage = {
   steady: 0,
   burst: 0,
   queued: 0,
+  retransmitted: 0,
+  large: 0,
 };
 
 const checkBufferedAmount = (channel: RTCDataChannel, at: string) => {
@@ -65,7 +68,8 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
       const remaining = steps - connectingCount;
       const steadyCount =
         remaining > 0 ? Math.min(random.int(1, 2), remaining) : 0;
-      const options = { ordered: random.chance(0.5) };
+      // 再送時も受信順と一致を比べられるよう ordered のチャネルにする
+      const options = { ordered: true };
       const pc1 = createLocalPeerConnection();
       const pc2 = createLocalPeerConnection();
       const local = pc1.createDataChannel("send", options);
@@ -88,11 +92,14 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
       const sent: SendMessage[] = [];
       let totalBytes = 0;
       const send = (message: SendMessage, at: string) => {
+        // Act: 送った直後に呼び出し元の領域を書き換え、送信時点のスナップショットを検査する
         (local as any).send(message.value);
+        message.overwrite((message.expectedBytes[0] ?? 0) ^ 0xff);
         sent.push(message);
         totalBytes += message.byteLength;
         coverage.kinds.add(message.kind);
         if (message.isEmpty) coverage.empty++;
+        if (message.expectedBytes.length > 1100) coverage.large++;
         checkBufferedAmount(local, at);
         expect(local.messagesSent, `${at} messagesSent`).toBe(sent.length);
         expect(local.bytesSent, `${at} bytesSent`).toBe(totalBytes);
@@ -136,6 +143,9 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
           () => received.length === sent.length && local.bufferedAmount === 0,
           `${replay(seed)} drain before burst`,
         );
+        const loss = random.chance(0.5)
+          ? injectDataLoss(pc1, (dataIndex) => dataIndex === 0)
+          : undefined;
 
         // Act: 待たずに連続送信し、キューに溜まる経路を通す
         for (; index < messages.length; index++) {
@@ -143,6 +153,16 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
           if (local.bufferedAmount > 0) coverage.queued++;
           send(messages[index], at);
           coverage.burst++;
+        }
+        if (loss) {
+          expect(loss.dropped, `${replay(seed)} dropped DATA`).toBeGreaterThan(
+            0,
+          );
+          // Act: 落としたパケットを T3 で再送させる
+          const sctp = pc1.sctpTransport!.sctp as any;
+          sctp.timer3Cancel();
+          sctp.timer3Expired();
+          coverage.retransmitted++;
         }
 
         // Act: すべて届いて bufferedAmount が 0 になるまで待つ
@@ -198,6 +218,8 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
       expect(coverage.steady).toBeGreaterThan(0);
       expect(coverage.burst).toBeGreaterThan(0);
       expect(coverage.queued).toBeGreaterThan(0);
+      expect(coverage.retransmitted).toBeGreaterThan(0);
+      expect(coverage.large).toBeGreaterThan(0);
       expect(coverage.connecting + coverage.steady + coverage.burst).toBe(
         cases.length * steps,
       );

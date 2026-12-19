@@ -1241,20 +1241,25 @@ export class RTCSctpTransport {
     // Non-string binary inputs are normalized to a Buffer here (develop
     // accepted ArrayBuffer / ArrayBufferView via Buffer.from), respecting the
     // view's byteOffset / byteLength.
+    // Copy the bytes now (W3C send() snapshots its argument): the queued or
+    // retransmitted chunk must not observe later writes to the caller's
+    // Buffer / typed array / ArrayBuffer.
     let userData: Buffer;
     if (isString) {
       userData = Buffer.from(data);
     } else if (Buffer.isBuffer(data)) {
-      userData = data;
+      userData = Buffer.from(data);
     } else {
       const binary = data as unknown as ArrayBuffer | ArrayBufferView;
       userData = ArrayBuffer.isView(binary)
         ? Buffer.from(
-            binary.buffer as ArrayBuffer,
-            binary.byteOffset,
-            binary.byteLength,
+            new Uint8Array(
+              binary.buffer as ArrayBuffer,
+              binary.byteOffset,
+              binary.byteLength,
+            ),
           )
-        : Buffer.from(binary as ArrayBuffer);
+        : Buffer.from(new Uint8Array(binary as ArrayBuffer));
     }
     const size = userData.length;
 

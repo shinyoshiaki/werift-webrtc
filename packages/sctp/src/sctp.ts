@@ -851,14 +851,28 @@ export class SCTP {
           this.cookieAckPending = true;
           if (this.associationState !== SCTP_STATE.ESTABLISHED) {
             // Hold transmit() over the connected event so its DATA joins the
-            // COOKIE_ACK; release it even when a subscriber throws.
+            // COOKIE_ACK; release it even when a subscriber throws, send the
+            // COOKIE_ACK, and rethrow the subscriber's error (a transmit
+            // failure must not replace it).
             this.transmitHeld = true;
+            let stateError: unknown;
             try {
               this.setState(SCTP_STATE.ESTABLISHED);
+            } catch (error) {
+              stateError = error;
             } finally {
               this.transmitHeld = false;
-              await this.transmit();
             }
+            const sending = this.transmit();
+            if (sending) {
+              await sending.catch((error) => {
+                log(
+                  "transmit after cookie echo failed",
+                  error instanceof Error ? error.message : String(error),
+                );
+              });
+            }
+            if (stateError !== undefined) throw stateError;
           } else {
             await this.transmit();
           }
@@ -1982,6 +1996,12 @@ export class SCTP {
             // send() of a message resolves as its last chunk is handed to the
             // transport, as when every chunk had its own packet.
             settlements.settleThrough(chunks);
+            // Start the RE-CONFIG timer before awaiting the send: a response
+            // can arrive while the send promise is pending, and cancelling it
+            // must not be undone by a later start.
+            if (reconfig && chunks.includes(reconfig)) {
+              this.timerReconfigHandleStart();
+            }
             try {
               const sending = this.sendPacket(chunks);
               if (!isImmediateUdpSend(sending)) {
@@ -1999,9 +2019,6 @@ export class SCTP {
               }
               if (chunk === forwardTsn && !this.timer3Handle) {
                 this.timer3Start();
-              }
-              if (chunk === reconfig) {
-                this.timerReconfigHandleStart();
               }
               if (chunk instanceof DataChunk && chunk.sentCount === 1) {
                 if (!this.timer3Handle) this.timer3Start();
@@ -2577,6 +2594,9 @@ export class SCTP {
   private timerReconfigHandleStart() {
     if (this.isStopped) return;
     if (this.timerReconfigHandle) return;
+    // A completed request has no timer to run; never leave a stale one behind
+    // that would bump the RTO or block the next request's timer.
+    if (!this.reconfigRequest) return;
     log("timerReconfigHandleStart", { rto: this.rto });
     this.timerReconfigFailures = 0;
     this.timerReconfigHandle = setTimeout(
@@ -2586,7 +2606,15 @@ export class SCTP {
   }
 
   private timerReconfigHandleExpired = async () => {
-    if (this.isStopped) return;
+    if (this.isStopped) {
+      this.timerReconfigHandle = undefined;
+      return;
+    }
+    if (!this.reconfigRequest) {
+      // The request completed while the timeout was pending.
+      this.timerReconfigHandle = undefined;
+      return;
+    }
     // RFC 6525 §5.2.7: no error count while the peer reports In progress.
     if (this.reconfigRequestInProgress) this.timerReconfigFailures = 0;
     else this.timerReconfigFailures++;
