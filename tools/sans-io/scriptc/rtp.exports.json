@@ -1,0 +1,278 @@
+[
+  {
+    "export": "leb128",
+    "symbol": "werift_rtp_leb128",
+    "params": [
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "payloadLongEnough",
+    "symbol": "werift_rtp_payload_long_enough",
+    "params": [
+      "bytes",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "constantsSum",
+    "symbol": "werift_rtp_constants_sum",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "twccUnwrapLastMs",
+    "symbol": "werift_rtp_twcc_unwrap_last_ms",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "srtpReplayAccepted",
+    "symbol": "werift_rtp_srtp_replay_accepted",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "srtpReplayErrorName",
+    "symbol": "werift_rtp_srtp_replay_error_name",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "expGolombUeg",
+    "symbol": "werift_rtp_exp_golomb_ueg",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "spsProfileIdc",
+    "symbol": "werift_rtp_sps_profile_idc",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "annexbToAvcc",
+    "symbol": "werift_rtp_annexb_to_avcc",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "oggSegmentCount",
+    "symbol": "werift_rtp_ogg_segment_count",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "oggChecksum",
+    "symbol": "werift_rtp_ogg_checksum",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "opusPacketSamples",
+    "symbol": "werift_rtp_opus_packet_samples",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "ebmlVersionElement",
+    "symbol": "werift_rtp_ebml_version_element",
+    "params": [
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "numberByteLength",
+    "symbol": "werift_rtp_number_byte_length",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "transportWideUnwrapLast",
+    "symbol": "werift_rtp_transport_wide_unwrap_last",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "transportWideCompare",
+    "symbol": "werift_rtp_transport_wide_compare",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "transportWideCcRoundTrip",
+    "symbol": "werift_rtp_transport_wide_cc_round_trip",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "absSendTimeRoundTrip",
+    "symbol": "werift_rtp_abs_send_time_round_trip",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "audioLevelRoundTrip",
+    "symbol": "werift_rtp_audio_level_round_trip",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "rtcpHeaderRoundTrip",
+    "symbol": "werift_rtp_rtcp_header_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "rtcpPacketRoundTrip",
+    "symbol": "werift_rtp_rtcp_packet_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "psfbRoundTrip",
+    "symbol": "werift_rtp_psfb_round_trip",
+    "params": [
+      "f64",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "nackLostCount",
+    "symbol": "werift_rtp_nack_lost_count",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "ntpSeconds",
+    "symbol": "werift_rtp_ntp_seconds",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtxOutputFrames",
+    "symbol": "werift_rtp_dtx_output_frames",
+    "params": [
+      "bytes",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "rtpRoundTrip",
+    "symbol": "werift_rtp_rtp_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "rtxPaddingPacketBytes",
+    "symbol": "werift_rtp_rtx_padding_packet_bytes",
+    "params": [
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "paddedPayload",
+    "symbol": "werift_rtp_padded_payload",
+    "params": [
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "rtxWrapUnwrap",
+    "symbol": "werift_rtp_rtx_wrap_unwrap",
+    "params": [
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "codecPayloadLength",
+    "symbol": "werift_rtp_codec_payload_length",
+    "params": [
+      "f64",
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "rtcpCompoundRoundTrip",
+    "symbol": "werift_rtp_rtcp_compound_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "redRoundTrip",
+    "symbol": "werift_rtp_red_round_trip",
+    "params": [
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "rtpBuilderSequence",
+    "symbol": "werift_rtp_rtp_builder_sequence",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "muteCallbackAvailable",
+    "symbol": "werift_rtp_mute_callback_available",
+    "params": [],
+    "returns": "f64"
+  }
+]

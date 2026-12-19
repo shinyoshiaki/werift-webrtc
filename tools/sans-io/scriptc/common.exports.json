@@ -1,0 +1,117 @@
+[
+  {
+    "export": "add16",
+    "symbol": "werift_common_add16",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "gt32",
+    "symbol": "werift_common_gt32",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "derOid",
+    "symbol": "werift_common_der_oid",
+    "params": [
+      "string"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "uint32RoundTrip",
+    "symbol": "werift_common_uint32_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "crc32Of",
+    "symbol": "werift_common_crc32",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "crc32cOf",
+    "symbol": "werift_common_crc32c",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "crc32OfString",
+    "symbol": "werift_common_crc32_string",
+    "params": [
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "byteBinary",
+    "symbol": "werift_common_byte_binary",
+    "params": [
+      "f64"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "randomUint16",
+    "symbol": "werift_common_random_uint16",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "fifoQueueSum",
+    "symbol": "werift_common_fifo_queue_sum",
+    "params": [
+      "bytes",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "bitsOfByte",
+    "symbol": "werift_common_bits_of_byte",
+    "params": [
+      "f64",
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "isIpv4",
+    "symbol": "werift_common_is_ipv4",
+    "params": [
+      "string"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "isIpv6",
+    "symbol": "werift_common_is_ipv6",
+    "params": [
+      "string"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "familyNumber",
+    "symbol": "werift_common_family_number",
+    "params": [
+      "string"
+    ],
+    "returns": "f64"
+  }
+]

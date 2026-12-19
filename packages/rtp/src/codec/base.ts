@@ -1,8 +1,10 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // Packetizer / Depacketizer base types for werift-rtp.
 // PacketizerBase mirrors the sequence/timestamp/marker semantics of
 // packages/webrtc BasePacketizer without depending on webrtc.
 
-import { random16 } from "../../../common/src";
+import { random16 } from "../../../common/src/sansio";
 import { MTU } from "../const";
 import { RtpHeader, RtpPacket } from "../rtp/rtp";
 
@@ -35,8 +37,8 @@ export abstract class DePacketizerBase {
 }
 
 /** Codec-agnostic packetizer contract. Extra args live on concrete types. */
-export interface Packetizer {
-  packetize(data: Buffer, rtpTimestamp: number): RtpPacket[];
+export interface Packetizer<O = undefined, D = Buffer> {
+  packetize(data: D, rtpTimestamp: number, options?: O): RtpPacket[];
 }
 
 export type PacketizerBaseOptions = {
@@ -56,7 +58,9 @@ export type PacketizerBaseOptions = {
  * Marker semantics are left to each codec (typically last packet of a frame;
  * telephone-event is the RFC 4733 exception: marker on the first event packet).
  */
-export abstract class PacketizerBase implements Packetizer {
+export abstract class PacketizerBase<O = undefined, D = Buffer>
+  implements Packetizer<O, D>
+{
   protected sequenceNumber: number;
   protected readonly maxPayloadSize: number;
   protected readonly payloadType: number;
@@ -75,7 +79,7 @@ export abstract class PacketizerBase implements Packetizer {
     this.ssrc = options.ssrc ?? 0;
   }
 
-  abstract packetize(data: Buffer, rtpTimestamp: number): RtpPacket[];
+  abstract packetize(data: D, rtpTimestamp: number, options?: O): RtpPacket[];
 
   /** Audio only: next packet begins a talkspurt (RFC 3551 §4.1 marker). */
   private talkspurtPending = true;

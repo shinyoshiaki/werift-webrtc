@@ -1,4 +1,6 @@
-import { RTP_EXTENSION_URI } from "../../imports/rtp";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { RTP_EXTENSION_URI } from "../../imports/rtpSansIo";
 import { RTCRtpHeaderExtensionParameters } from "../parameters";
 
 export function useSdesMid() {

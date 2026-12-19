@@ -13,7 +13,7 @@ import {
   encodeDerOctetString,
   encodeDerOid,
   encodeDerSequence,
-} from "../imports/common";
+} from "../imports/commonSansIo";
 import { NamedCurveAlgorithm, type NamedCurveAlgorithms } from "./const";
 import { p256PreMasterSecret } from "./ec";
 

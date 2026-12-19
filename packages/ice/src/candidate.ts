@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "crypto";
-import { isIPv4 } from "net";
+
+import { isIPv4 } from "./imports/common";
 
 export type TcpCandidateType = "active" | "passive" | "so";
 

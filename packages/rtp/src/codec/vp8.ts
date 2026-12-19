@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // RFC 7741 — RTP Payload Format for VP8 Video
 // docs/rfc/rfc7741.txt
 //
@@ -14,7 +16,7 @@
 // VP8 Payload Header P bit (keyframe when P=0) is left untouched in the
 // bitstream; only present when S=1 && PID=0 (RFC 7741 §4.3).
 
-import { getBit, paddingByte, random16 } from "../../../common/src";
+import { getBit, paddingByte, random16 } from "../../../common/src/sansio";
 import type { RtpHeader, RtpPacket } from "../rtp/rtp";
 import { assertRtpCodecPayloadLength } from "./assertPayload";
 import type { DePacketizerBase } from "./base";
@@ -196,7 +198,7 @@ export function createVp8PayloadDescriptor({
  * Each packet carries the 4-octet descriptor from
  * {@link createVp8PayloadDescriptor}; PictureID advances once per frame.
  */
-export class Vp8Packetizer extends PacketizerBase {
+export class Vp8Packetizer extends PacketizerBase<unknown, Buffer> {
   private pictureId: number;
 
   constructor(options: Vp8PacketizerOptions = {}) {
@@ -204,7 +206,11 @@ export class Vp8Packetizer extends PacketizerBase {
     this.pictureId = (options.pictureId ?? random16()) & VP8_PICTURE_ID_MASK;
   }
 
-  packetize(data: Buffer, rtpTimestamp: number): RtpPacket[] {
+  packetize(
+    data: Buffer,
+    rtpTimestamp: number,
+    _options?: unknown,
+  ): RtpPacket[] {
     if (data.length === 0) {
       return [];
     }

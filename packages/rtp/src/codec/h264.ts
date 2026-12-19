@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // RFC 6184 — RTP Payload Format for H.264 Video
 // docs/rfc/rfc6184.txt
 //
@@ -7,7 +9,7 @@
 // fallback is individual Single NAL (same policy as H265Packetizer AP).
 // Depacketizer output is Annex-B (00 00 00 01 prefixed) for each NAL.
 
-import { BitStream, getBit } from "../../../common/src";
+import { BitStream, getBit } from "../../../common/src/sansio";
 import type { RtpHeader, RtpPacket } from "../rtp/rtp";
 import { assertRtpCodecPayloadLength } from "./assertPayload";
 import type { DePacketizerBase } from "./base";
@@ -83,7 +85,7 @@ export class H264RtpPayload implements DePacketizerBase {
 
     // Single NAL Unit Packet — full payload is the NAL (no second header byte)
     if (0 < h264.nalUnitType && h264.nalUnitType < NalUnitType.stap_a) {
-      h264.payload = this.packaging(buf);
+      h264.payload = H264RtpPayload.packaging(buf);
       return h264;
     }
 
@@ -110,7 +112,9 @@ export class H264RtpPayload implements DePacketizerBase {
         }
         result = Buffer.concat([
           result,
-          this.packaging(buf.subarray(stapOffset, stapOffset + naluSize)),
+          H264RtpPayload.packaging(
+            buf.subarray(stapOffset, stapOffset + naluSize),
+          ),
         ]);
         stapOffset += naluSize;
       }
@@ -143,7 +147,7 @@ export class H264RtpPayload implements DePacketizerBase {
             .writeBits(5, h264.nalUnitPayloadType);
           const nalu = Buffer.concat([bitStream.uint8Array, h264.fragment]);
           h264.fragment = undefined;
-          h264.payload = this.packaging(nalu);
+          h264.payload = H264RtpPayload.packaging(nalu);
         }
       }
     }
@@ -419,7 +423,10 @@ export type H264PacketizeOptions = {
  * Packetize H.264 access units (Annex-B or length-prefixed) for mode=1.
  * Single NAL / STAP-A (SPS+PPS) / FU-A fragmentation (RFC 6184).
  */
-export class H264Packetizer extends PacketizerBase {
+export class H264Packetizer extends PacketizerBase<
+  H264PacketizeOptions,
+  Buffer
+> {
   private readonly naluLengthSize: number;
   private readonly inputFormat: NalInputFormat;
   private readonly parameterSets: Buffer[];

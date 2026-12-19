@@ -1,4 +1,6 @@
-import { uint32Add } from "../../imports/common";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { uint32Add } from "../../imports/commonSansIo";
 
 /**
  * Output RTP timestamps of the media a track wrote into the sender (sent or

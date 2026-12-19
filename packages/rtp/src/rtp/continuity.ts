@@ -1,5 +1,8 @@
-import { uint16Add, uint32Add } from "../../../common/src";
-import type { RtpHeader } from "./rtp";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { uint16Add, uint32Add } from "../../../common/src/sansio";
+
+type RtpHeaderTarget = { timestamp: number; sequenceNumber: number };
 
 /**
  * Output sequence number / timestamp of one sender's media stream.
@@ -67,7 +70,7 @@ export class RtpContinuity {
    * @returns true when a rewrite moved the offsets (a new RTP clock origin).
    */
   assign(
-    header: RtpHeader,
+    header: RtpHeaderTarget,
     inputSequenceNumber: number,
     inputTimestamp: number,
   ): boolean {

@@ -1,9 +1,11 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import {
   BitWriter,
   bufferReader,
   bufferWriter,
   getBit,
-} from "../../../../common/src";
+} from "../../../../common/src/sansio";
 
 export class ReceiverEstimatedMaxBitrate {
   static count = 15;
@@ -19,7 +21,20 @@ export class ReceiverEstimatedMaxBitrate {
   ssrcFeedbacks: number[] = [];
 
   constructor(props: Partial<ReceiverEstimatedMaxBitrate> = {}) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("length")) this.length = props.length!;
+    if (keys.includes("count")) this.count = props.count!;
+    if (keys.includes("senderSsrc")) this.senderSsrc = props.senderSsrc!;
+    if (keys.includes("mediaSsrc")) this.mediaSsrc = props.mediaSsrc!;
+    if (keys.includes("uniqueID")) this.uniqueID = props.uniqueID!;
+    if (keys.includes("ssrcNum")) this.ssrcNum = props.ssrcNum!;
+    if (keys.includes("brExp")) this.brExp = props.brExp!;
+    if (keys.includes("brMantissa")) this.brMantissa = props.brMantissa!;
+    if (keys.includes("bitrate")) this.bitrate = props.bitrate!;
+    if (keys.includes("ssrcFeedbacks"))
+      this.ssrcFeedbacks = props.ssrcFeedbacks!;
   }
 
   static deSerialize(data: Buffer) {

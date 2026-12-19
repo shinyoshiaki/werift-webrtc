@@ -1,4 +1,4 @@
-import { OverconstrainedError } from "../../src/errors";
+import { OverconstrainedError } from "../../src/overconstrainedError";
 import { shouldInstallMediaDevices } from "../../src/polyfill/existingMediaDevices";
 import {
   assertRequestedMediaTypes,

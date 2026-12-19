@@ -365,7 +365,6 @@ const lines = (sdp: string | undefined, pattern: RegExp) =>
 const mLines = (sdp?: string) => lines(sdp, /^m=/gm);
 const candidateLines = (sdp?: string) => lines(sdp, /^a=candidate:/gm);
 
-
 export function closedTransportOutcomes(pc: RTCPeerConnection) {
   type Entry = { transport: { state: string } };
   type Outcomes = Map<string, { reached: Entry[]; unreached: Entry[] }>;
@@ -425,6 +424,10 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     transceivers: transceivers.length,
     dtlsTransports: pc.dtlsTransports.length,
     heldTransports: held.size,
+    "dtls.earlyClientHello": sum(
+      held,
+      (t) => t.earlyClientHelloSnapshot().datagrams,
+    ),
     iceTransports: pc.iceTransports.length,
     // SSRC の経路 (sender / SDP / パケット由来。別 transport の同じ SSRC は別の経路)。
     "router.routes": router.routeEntries.length,

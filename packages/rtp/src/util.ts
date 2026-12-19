@@ -1,6 +1,13 @@
-import { random16, random32, uint16Add } from "../../common/src";
-import type { RtpMediaClock, RtpMediaClockTick } from "./rtp/mediaClock";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { random16, random32, uint16Add } from "../../common/src/sansio";
+import type { RtpMediaClockTick } from "./rtp/mediaClock";
 import { RtpHeader, RtpPacket } from "./rtp/rtp";
+
+/** Structural subset of mediaClock's `RtpMediaClock` (keeps this module Sans-I/O). */
+interface RtpMediaClock {
+  readonly timestamp: number;
+}
 
 const UINT32_MODULO = 0x1_0000_0000;
 

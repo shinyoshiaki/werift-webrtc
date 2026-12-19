@@ -1610,13 +1610,34 @@ export class RTCPeerConnection extends EventTarget {
   ): Promise<SessionDescription | void> {
     // テスト: tests/transport/iceGatheringCompletion.test.ts "a change queued behind a pending setLocalDescription() does not affect the queued call"
     const gatheringCompletion = this.config.iceGatheringCompletion;
-    return this.enqueueDescriptionOperation(() =>
-      this.withGatheringMode(gatheringCompletion, () =>
-        this.holdTrackEvents(() =>
-          this.applyLocalDescription(sessionDescription, gatheringCompletion),
+    return this.holdEarlyMessagesUntilSettled(
+      this.enqueueDescriptionOperation(() =>
+        this.withGatheringMode(gatheringCompletion, () =>
+          this.holdTrackEvents(() =>
+            this.applyLocalDescription(sessionDescription, gatheringCompletion),
+          ),
         ),
       ),
     );
+  }
+
+  /**
+   * A description operation is applied asynchronously by the queue, and a
+   * rollback (explicit, or implied by a new offer) or a replacement may
+   * discard an SCTP association. Each SCTP transport holds the message whose
+   * early `open` listener queued the operation until it settles, then
+   * delivers it unless its association or channel is gone: the actual
+   * outcome decides, also for an operation that is rejected or rolls nothing
+   * back.
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an implicit rollback (a new local offer over the remote pranswer) in the open callback: no message is delivered"
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
+   */
+  private holdEarlyMessagesUntilSettled<T>(operation: Promise<T>) {
+    for (const transport of this.negotiation.sctpTransports()) {
+      transport.trackDescriptionOperation(operation);
+    }
+    return operation;
   }
 
   private async applyLocalDescription(
@@ -2261,6 +2282,14 @@ export class RTCPeerConnection extends EventTarget {
   }
 
   async setRemoteDescription(sessionDescription: RTCSessionDescriptionInit) {
+    return this.holdEarlyMessagesUntilSettled(
+      this.enqueueSetRemoteDescription(sessionDescription),
+    );
+  }
+
+  private enqueueSetRemoteDescription(
+    sessionDescription: RTCSessionDescriptionInit,
+  ) {
     return this.enqueueDescriptionOperation(() =>
       this.holdTrackEvents(async () => {
         if (sessionDescription instanceof SessionDescription) {

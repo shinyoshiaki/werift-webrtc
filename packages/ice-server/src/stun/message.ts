@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 
-import { crc32 } from "../../../common/src";
+import { crc32 } from "../../../common/src/sansio";
 
 import {
   ATTRIBUTES_BY_NAME,

@@ -1,17 +1,17 @@
+import { debug } from "../imports/common";
 import type { DtlsSocket } from "../imports/dtls";
+import { SrtcpSession, SrtpSession } from "../imports/rtp";
 import {
-  debug,
   keyLength,
   type RtcpPacket,
   RtcpPacketConverter,
   RtpPacket,
-  SrtcpSession,
   SrtpAuthenticationError,
-  SrtpSession,
   saltLength,
-} from "../imports/rtp";
+} from "../imports/rtpSansIo";
 
 const log = debug("werift:packages/webrtc/src/transport/dtls-srtp.ts");
+const rtcpLog = debug("werift-rtp:packages/rtp/src/rtcp/rtcp.ts");
 
 /** @internal Derive SRTP/SRTCP sessions from the negotiated DTLS-SRTP keys. */
 export function createSrtpSessions(dtls: DtlsSocket) {
@@ -67,6 +67,26 @@ export class SrtpAccess {
     return this.sessions;
   }
 
+  /**
+   * Derive the sessions again from the association `dtls` switched to (a
+   * DTLS 1.2 peer restart or a completed local renegotiation): new keys, a
+   * fresh rollover counter and replay window. No-op before the first
+   * {@link installKeys}. The permissions are kept; a failure revokes them.
+   */
+  reinstallKeys(
+    dtls: DtlsSocket,
+  ): { srtp: SrtpSession; srtcp: SrtcpSession } | undefined {
+    if (!this.sessions) return undefined;
+    try {
+      this.sessions = createSrtpSessions(dtls);
+    } catch (error) {
+      log("re-keying SRTP failed", error);
+      this.revoke();
+      throw error;
+    }
+    return this.sessions;
+  }
+
   /** Re-derive both permissions from key availability and the auth state. */
   update({
     peerAuthenticated,
@@ -111,7 +131,7 @@ export function decryptRtcp(
     throw error;
   }
   try {
-    return RtcpPacketConverter.deSerialize(dec);
+    return RtcpPacketConverter.deSerialize(dec, rtcpLog);
   } catch (error) {
     log("dropping malformed SRTCP packet", error);
     return;

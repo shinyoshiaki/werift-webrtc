@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { RTCP_HEADER_SIZE, RtcpHeader } from "../rtcp/header";
 import { RtpHeader } from "../rtp/rtp";
 import { SrtpAuthenticationError } from "./error";

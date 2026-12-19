@@ -1,12 +1,24 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { randomUUID } from "crypto";
 
-import { int } from "../..";
+import { int } from "../../sansio";
 import type { CodecFrame, DepacketizerOutput } from "./depacketizer";
 import type { Processor } from "./interface";
 
 export type MuteInput = DepacketizerOutput;
 
 export type MuteOutput = MuteInput;
+
+interface MuteStats {
+  mute?: string;
+  invalidFrameTime?: {
+    count: number;
+    at: string;
+    lastCommittedElapsed: number;
+    lastFrameReceivedElapsed: number;
+  };
+}
 
 export class MuteHandlerBase implements Processor<MuteInput, MuteOutput> {
   private output: (o: MuteOutput) => void;
@@ -26,7 +38,7 @@ export class MuteHandlerBase implements Processor<MuteInput, MuteOutput> {
   private ended = false;
   private baseTime?: number;
   private currentTimestamp!: number;
-  private internalStats = {};
+  private internalStats: MuteStats = {};
   /**ms */
   private lastCommittedTime = 0;
   private lastExecutionTime = 0;
@@ -54,7 +66,8 @@ export class MuteHandlerBase implements Processor<MuteInput, MuteOutput> {
     this.interval = props.interval;
     this.bufferDuration = this.interval / 2;
     this.bufferLength = this.props.bufferLength * 2;
-    this.buffer = [...new Array(this.bufferLength)].map(() => []);
+    this.buffer = [];
+    for (let i = 0; i < this.bufferLength; i++) this.buffer.push([]);
   }
 
   toJSON(): Record<string, any> {

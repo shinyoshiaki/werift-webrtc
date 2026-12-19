@@ -82,3 +82,52 @@ export function createSrtpSessionPair() {
   };
   return { sender: new SrtpSession(config), receiver: new SrtpSession(config) };
 }
+
+/** Builds raw RTP bytes (V=2, optional CSRC / header extension / padding). */
+export function buildRawRtp(
+  options: {
+    csrc?: number[];
+    extensionProfile?: number;
+    extensionBody?: Buffer;
+    payload?: Buffer;
+    paddingSize?: number;
+  } = {},
+) {
+  const csrc = options.csrc ?? [];
+  const payload = options.payload ?? Buffer.from([9, 8, 7]);
+  const paddingSize = options.paddingSize ?? 0;
+  const extension = options.extensionBody !== undefined;
+  const extensionWords = extension
+    ? Math.ceil(options.extensionBody!.length / 4)
+    : 0;
+  const header = Buffer.alloc(12 + csrc.length * 4 + (extension ? 4 : 0));
+  header[0] =
+    0x80 | (paddingSize > 0 ? 0x20 : 0) | (extension ? 0x10 : 0) | csrc.length;
+  header[1] = 96;
+  header.writeUInt16BE(0x1234, 2);
+  header.writeUInt32BE(0xdeadbeef, 4);
+  header.writeUInt32BE(0xcafebabe, 8);
+  let offset = 12;
+  for (const value of csrc) {
+    header.writeUInt32BE(value >>> 0, offset);
+    offset += 4;
+  }
+  if (extension) {
+    header.writeUInt16BE(options.extensionProfile ?? 0xbede, offset);
+    header.writeUInt16BE(extensionWords, offset + 2);
+    offset += 4;
+  }
+  const padding = paddingSize > 0 ? Buffer.alloc(paddingSize) : Buffer.alloc(0);
+  if (paddingSize > 0) padding[paddingSize - 1] = paddingSize;
+  return Buffer.concat([
+    header,
+    extension
+      ? Buffer.concat([
+          options.extensionBody!,
+          Buffer.alloc(extensionWords * 4 - options.extensionBody!.length),
+        ])
+      : Buffer.alloc(0),
+    payload,
+    padding,
+  ]);
+}

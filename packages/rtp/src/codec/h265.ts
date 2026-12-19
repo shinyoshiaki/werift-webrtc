@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // RFC 7798 — RTP Payload Format for High Efficiency Video Coding (HEVC)
 //
 // PayloadHdr (2 octets, same layout as HEVC NAL unit header) §4.4:
@@ -15,7 +17,7 @@
 // Output frames are Annex-B (00 00 00 01 prefixed), matching H264RtpPayload.
 // isKeyframe: IRAP NAL types 16–21 (BLA_W_LP … CRA_NUT), including IRAP inside AP.
 
-import { getBit } from "../../../common/src";
+import { getBit } from "../../../common/src/sansio";
 import type { RtpHeader, RtpPacket } from "../rtp/rtp";
 import type { DePacketizerBase } from "./base";
 import {
@@ -465,7 +467,7 @@ export type H265PacketizerOptions = PacketizerBaseOptions & {
   parameterSets?: Buffer[];
 };
 
-export class H265Packetizer extends PacketizerBase {
+export class H265Packetizer extends PacketizerBase<unknown, Buffer> {
   private readonly naluLengthSize: number;
   private readonly inputFormat: NalInputFormat;
   private readonly parameterSets: Buffer[];
@@ -483,7 +485,11 @@ export class H265Packetizer extends PacketizerBase {
     this.parameterSets = options.parameterSets ?? [];
   }
 
-  packetize(data: Buffer, rtpTimestamp: number): RtpPacket[] {
+  packetize(
+    data: Buffer,
+    rtpTimestamp: number,
+    _options?: unknown,
+  ): RtpPacket[] {
     let nalUnits = splitH265NalUnits(
       data,
       this.naluLengthSize,

@@ -1,9 +1,13 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import {
   hasTwccReceiveTiming,
   type TransportWideCC,
   TransportWideSeqUnwrapper,
+  TWCC_REFERENCE_TIME_MOD,
+  TWCC_REFERENCE_TIME_UNIT_MS,
   TwccReferenceTimeUnwrapper,
-} from "../../../imports/rtp";
+} from "../../../imports/rtpSansIo";
 import type { SentInfo } from "../bandwidthEstimator";
 
 /**
@@ -171,12 +175,25 @@ export class TwccFeedbackAdapter {
    */
   onFeedback(feedback: TransportWideCC, nowMs: number): TwccPacketFeedback[] {
     this.advanceClock(nowMs);
-    const results = Number.isFinite(feedback.referenceTime)
-      ? this.refTimeUnwrapper.rebasePacketResults(
-          feedback.packetResults,
-          feedback.referenceTime,
-        )
-      : feedback.packetResults;
+    let results = feedback.packetResults;
+    if (Number.isFinite(feedback.referenceTime)) {
+      const wrappedBase =
+        (feedback.referenceTime & (TWCC_REFERENCE_TIME_MOD - 1)) *
+        TWCC_REFERENCE_TIME_UNIT_MS;
+      const continuousBase = this.refTimeUnwrapper.unwrapBaseMs(
+        feedback.referenceTime,
+      );
+      const shift = continuousBase - wrappedBase;
+      if (shift !== 0) {
+        results = results.map((result) => {
+          if (!result.received || !Number.isFinite(result.receivedAtMs)) {
+            return result;
+          }
+          result.receivedAtMs += shift;
+          return result;
+        });
+      }
+    }
     const out: TwccPacketFeedback[] = [];
     for (const result of results) {
       const extSeq = this.unwrapFeedbackSeq(result.sequenceNumber);

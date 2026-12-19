@@ -1,6 +1,6 @@
-import { OverconstrainedError } from "../../src/errors";
 import { useOPUS, useVP8 } from "../../src/media/codec";
 import { MediaStream, MediaStreamTrack } from "../../src/media/track";
+import { OverconstrainedError } from "../../src/overconstrainedError";
 import { createCallbackRegister, installPolyfill } from "../../src/polyfill";
 
 /** A track created directly, with an Opus codec (`sampleRate` / `channelCount`). */

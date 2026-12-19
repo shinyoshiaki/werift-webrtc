@@ -356,6 +356,25 @@ export const createCertificateKeyPair = (type: "ec" | "rsa") =>
     : generateKeyPairSync("rsa", { modulusLength: 2048 });
 
 /**
+ * Same result as the former `Object.assign(this, props)` constructors: the
+ * field defaults of `create()` overwritten by every own property of `props`
+ * (an explicit `undefined` included). Reference for the explicit constructors.
+ */
+export const assignLikeFormerConstructor = (
+  create: () => object,
+  props: object,
+) => Object.assign(create(), props);
+
+/** FragmentedHandshake (ClientHello) as received in a DTLS 1.2 record */
+export const createClientHelloFragmentRaw = () =>
+  Buffer.from([
+    0x01, 0x00, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x29,
+    0xfe, 0xfd, 0xb6, 0x2f, 0xce, 0x5c, 0x42, 0x54, 0xff, 0x86, 0xe1, 0x24,
+    0x41, 0x91, 0x42, 0x62, 0x15, 0xad, 0x16, 0xc9, 0x15, 0x8d, 0x95, 0x71,
+    0x8a, 0xbb, 0x22, 0xd7, 0x47, 0xec, 0xd8, 0x3d, 0xdc, 0x4b, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00,
+  ]);
+/**
  * In-memory transport connected to a peer transport. Every sent datagram is
  * recorded and delivered to the peer asynchronously (like UDP) unless the
  * peer is closed. `sendBehavior` lets a test make sending hang or fail.
@@ -1048,6 +1067,83 @@ export const captureServerFlight4 = (
   };
 };
 
+/**
+ * Peer restart on the same transport (RFC 6347 §4.2.8): a new DtlsClient that
+ * sends from the pair client's address and receives everything sent to it,
+ * while the old client keeps its association. `options` override the RSA
+ * fixture certificate of {@link createDtlsPair}.
+ */
+export const createRestartingDtlsClient = (
+  pair: ReturnType<typeof createDtlsPair>,
+  options: Partial<Options> = {},
+) => {
+  const transport = new PairedTransport();
+  transport.address = pair.clientTransport.address;
+  transport.peer = pair.serverTransport;
+  const deliverToOldClient = pair.clientTransport.onData;
+  pair.clientTransport.onData = (data, addr) => {
+    deliverToOldClient(data, addr);
+    transport.onData(data, addr);
+  };
+  const client = new DtlsClient({
+    transport,
+    cert: certPem,
+    key: keyPem,
+    signatureHash: {
+      hash: HashAlgorithm.sha256_4,
+      signature: SignatureAlgorithm.rsa_1,
+    },
+    ...options,
+  });
+  const seen = {
+    connected: false,
+    errors: [] as Error[],
+    data: [] as Buffer[],
+  };
+  client.onConnect.subscribe(() => {
+    seen.connected = true;
+  });
+  client.onError.subscribe((e) => seen.errors.push(e));
+  client.onData.subscribe((d) => seen.data.push(d));
+  return { client, transport, seen };
+};
+
+/** Connected pair plus a counter of the server's onPeerRestart / onConnect / onClose events. */
+export const connectObservedDtlsPair = async (
+  options: Parameters<typeof createDtlsPair>[0] = {},
+) => {
+  const pair = createDtlsPair(options);
+  const seen = observeDtlsPair(pair);
+  await connectDtlsPair(pair);
+  const events = { peerRestarts: 0, serverConnects: 0, serverCloses: 0 };
+  pair.server.onPeerRestart.subscribe(() => events.peerRestarts++);
+  pair.server.onConnect.subscribe(() => events.serverConnects++);
+  pair.server.onClose.subscribe(() => events.serverCloses++);
+  return { pair, seen, events };
+};
+
+/** The server's epoch-1 application data still flows to the old client and back. */
+export const expectOldAssociationWorks = async (
+  pair: ReturnType<typeof createDtlsPair>,
+  seen: ReturnType<typeof observeDtlsPair>,
+  label: string,
+) => {
+  const serverBefore = seen.serverData.length;
+  const clientBefore = seen.clientData.length;
+  await pair.client.send(Buffer.from(`${label}-from-client`));
+  await pair.server.send(Buffer.from(`${label}-from-server`));
+  await waitUntil(
+    () =>
+      seen.serverData.length > serverBefore &&
+      seen.clientData.length > clientBefore,
+    2000,
+  );
+  return {
+    server: seen.serverData.slice(serverBefore).map(String),
+    client: seen.clientData.slice(clientBefore).map(String),
+  };
+};
+
 /** The DTLS 1.3 engine of a DtlsClient / DtlsServer (undefined before / after 1.3). */
 export const dtls13Engine = (side: DtlsClient | DtlsServer) =>
   (side as unknown as { engine13: Dtls13Connection }).engine13;
@@ -1150,6 +1246,26 @@ export const echoBothWays = async (
     server: seen.serverData.at(-1),
     client: seen.clientData.at(-1),
   };
+};
+
+/**
+ * The records of one ClientHello datagram re-sent as `parts` handshake
+ * fragments (RFC 6347 §4.2.3), each in its own datagram. `order` permutes the
+ * fragment indexes (repeat an index to duplicate a fragment).
+ */
+export const splitClientHelloDatagram = (
+  data: Buffer,
+  parts: number,
+  order: number[] = Array.from({ length: parts }, (_, i) => i),
+) => {
+  const [record] = parsePacket(data);
+  const whole = FragmentedHandshake.deSerialize(record.fragment);
+  const chunks = whole.chunk(Math.ceil(whole.fragment.length / parts));
+  return order.map((index) =>
+    createHandshakeRecord(chunks[index], {
+      sequenceNumber: record.recordLayerHeader.sequenceNumber + index,
+    }),
+  );
 };
 
 /**

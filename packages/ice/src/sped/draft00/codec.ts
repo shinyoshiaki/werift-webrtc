@@ -1,4 +1,6 @@
-import { crc32 } from "../../imports/common";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { crc32 } from "../../imports/commonSansIo";
 
 import {
   DTLS_DEMUX_FIRST_BYTE_MAX,

@@ -1,0 +1,334 @@
+[
+  {
+    "export": "keyExchangeSignType",
+    "symbol": "werift_dtls_key_exchange_sign_type",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "matchSrtpProfile",
+    "symbol": "werift_dtls_match_srtp_profile",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "antiReplayAccepted",
+    "symbol": "werift_dtls_anti_replay_accepted",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "protocolConstantsSum",
+    "symbol": "werift_dtls_protocol_constants_sum",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "alertRoundTrip",
+    "symbol": "werift_dtls_alert_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "handshakeRoundTrip",
+    "symbol": "werift_dtls_handshake_round_trip",
+    "params": [
+      "f64",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "finishedFragment",
+    "symbol": "werift_dtls_finished_fragment",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "changeCipherSpecRoundTrip",
+    "symbol": "werift_dtls_change_cipher_spec_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "fragmentRoundTrip",
+    "symbol": "werift_dtls_fragment_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "fragmentSummary",
+    "symbol": "werift_dtls_fragment_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "plaintextRoundTrip",
+    "symbol": "werift_dtls_plaintext_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "plaintextMacHeader",
+    "symbol": "werift_dtls_plaintext_mac_header",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "macHeaderRoundTrip",
+    "symbol": "werift_dtls_mac_header_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtlsRandomRoundTrip",
+    "symbol": "werift_dtls_dtls_random_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "newDtlsRandomLength",
+    "symbol": "werift_dtls_new_dtls_random_length",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "hexDump",
+    "symbol": "werift_dtls_hex_dump",
+    "params": [
+      "bytes"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "divideTail",
+    "symbol": "werift_dtls_divide_tail",
+    "params": [
+      "string",
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "crc32Of",
+    "symbol": "werift_dtls_crc32",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "serverHelloDoneRoundTrip",
+    "symbol": "werift_dtls_server_hello_done_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "nullCipherRoundTrip",
+    "symbol": "werift_dtls_null_cipher_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "extensionRoundTrip",
+    "symbol": "werift_dtls_extension_round_trip",
+    "params": [
+      "f64",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "useSrtpExtension",
+    "symbol": "werift_dtls_use_srtp_extension",
+    "params": [
+      "f64",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "ellipticCurvesExtension",
+    "symbol": "werift_dtls_elliptic_curves_extension",
+    "params": [
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "downgradeSentinelPresent",
+    "symbol": "werift_dtls_downgrade_sentinel_present",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "dtlsVersionName",
+    "symbol": "werift_dtls_dtls_version_name",
+    "params": [
+      "f64"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "encryptedExtensionsRoundTrip",
+    "symbol": "werift_dtls_encrypted_extensions_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "keyUpdateRoundTrip",
+    "symbol": "werift_dtls_key_update_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "newSessionTicketRoundTrip",
+    "symbol": "werift_dtls_new_session_ticket_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "reassemblerPartialSize",
+    "symbol": "werift_dtls_reassembler_partial_size",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtls12SuiteCount",
+    "symbol": "werift_dtls_dtls12_suite_count",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "epoch0SequencePeek",
+    "symbol": "werift_dtls_epoch0_sequence_peek",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "extensionIdsSum",
+    "symbol": "werift_dtls_extension_ids_sum",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "signatureAlgorithmsLength",
+    "symbol": "werift_dtls_signature_algorithms_length",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "supportedVersionsClientLength",
+    "symbol": "werift_dtls_supported_versions_client_length",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "uniqueExtensionsAccepted",
+    "symbol": "werift_dtls_unique_extensions_accepted",
+    "params": [],
+    "returns": "bool"
+  },
+  {
+    "export": "dtlsAckRoundTrip",
+    "symbol": "werift_dtls_dtls_ack_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "certificate13Empty",
+    "symbol": "werift_dtls_certificate13_empty",
+    "params": [],
+    "returns": "bytes"
+  },
+  {
+    "export": "certificateRequest13Empty",
+    "symbol": "werift_dtls_certificate_request13_empty",
+    "params": [],
+    "returns": "bytes"
+  },
+  {
+    "export": "certificateVerify13Empty",
+    "symbol": "werift_dtls_certificate_verify13_empty",
+    "params": [],
+    "returns": "bytes"
+  },
+  {
+    "export": "standardHandshakeValidationSelected",
+    "symbol": "werift_dtls_standard_handshake_validation_selected",
+    "params": [],
+    "returns": "bool"
+  },
+  {
+    "export": "peerIdentityModeName",
+    "symbol": "werift_dtls_peer_identity_mode_name",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "normalizedLoopback",
+    "symbol": "werift_dtls_normalized_loopback",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "unifiedHeaderRoundTrip",
+    "symbol": "werift_dtls_unified_header_round_trip",
+    "params": [
+      "f64",
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtlsRtoMs",
+    "symbol": "werift_dtls_dtls_rto_ms",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  }
+]
