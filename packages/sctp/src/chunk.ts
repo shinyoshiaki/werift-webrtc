@@ -25,7 +25,7 @@
 // 192 to 254 - available
 // 255        - reserved for IETF-defined Chunk Extensions
 
-import { crc32c } from "./imports/commonSansIo";
+import { crc32c, crc32cRange } from "./imports/commonSansIo";
 
 export const SCTP_PADDING_MULTIPLE = 4;
 export const SCTP_COMMON_HEADER_SIZE = 12;
@@ -579,44 +579,87 @@ export function decodeParams(body: Buffer): [number, Buffer][] {
 /** RFC 9260 §3.3.1: the CRC32c is computed with the checksum field zeroed. */
 const CRC32C_ZERO_CHECKSUM = Buffer.alloc(4);
 
-export function parsePacket(data: Buffer): [number, number, number, Chunk[]] {
+function decodePacket(data: Buffer, chunks: Chunk[]): number {
   if (data.length < SCTP_COMMON_HEADER_SIZE)
     throw new Error("SCTP packet length is less than 12 bytes");
 
-  const sourcePort = data.readUInt16BE(0);
-  const destinationPort = data.readUInt16BE(2);
   const verificationTag = data.readUInt32BE(4);
 
   const checkSum = data.readUInt32LE(8);
 
   // Continue the CRC over the received packet with the checksum field treated
-  // as four zero bytes, without copying the whole packet into a new Buffer.
-  const expect = crc32c(
-    data.subarray(SCTP_COMMON_HEADER_SIZE),
-    crc32c(
-      CRC32C_ZERO_CHECKSUM,
-      crc32c(data.subarray(0, SCTP_COMMON_HEADER_SIZE - 4)),
-    ),
-  );
+  // as four zero bytes, without copying the whole packet or slicing views.
+  let expect = crc32cRange(data, 0, 0, SCTP_COMMON_HEADER_SIZE - 4);
+  expect = crc32cRange(CRC32C_ZERO_CHECKSUM, expect);
+  expect = crc32cRange(data, expect, SCTP_COMMON_HEADER_SIZE);
 
   if (checkSum !== expect) throw new Error("SCTP packet has invalid checksum");
 
-  const chunks: Chunk[] = [];
+  chunks.length = 0;
   let pos = SCTP_COMMON_HEADER_SIZE;
   while (pos + 4 <= data.length) {
     const chunkType = data[pos];
     const chunkFlags = data[pos + 1];
     const chunkLength = data.readUInt16BE(pos + 2);
-    const chunkBody = data.subarray(pos + 4, pos + chunkLength);
-    const ChunkClass = CHUNK_BY_TYPE_BY_NUMBER[chunkType];
-    if (ChunkClass) {
-      chunks.push(new ChunkClass(chunkFlags, chunkBody));
+    if (
+      chunkType === DataChunk.type &&
+      chunkLength >= SCTP_DATA_CHUNK_HEADER_SIZE
+    ) {
+      // Common DATA chunk: one user-data subarray view, no intermediate body
+      // view or constructor field re-reads.
+      const chunk = new DataChunk(chunkFlags, undefined);
+      chunk.tsn = data.readUInt32BE(pos + 4);
+      chunk.streamId = data.readUInt16BE(pos + 8);
+      chunk.streamSeqNum = data.readUInt16BE(pos + 10);
+      chunk.protocol = data.readUInt32BE(pos + 12);
+      chunk.userData = data.subarray(
+        pos + SCTP_DATA_CHUNK_HEADER_SIZE,
+        pos + chunkLength,
+      );
+      chunks.push(chunk);
+    } else if (chunkType === SackChunk.type && chunkLength >= 16) {
+      const chunk = new SackChunk(chunkFlags, undefined);
+      chunk.cumulativeTsn = data.readUInt32BE(pos + 4);
+      chunk.advertisedRwnd = data.readUInt32BE(pos + 8);
+      const nbGaps = data.readUInt16BE(pos + 12);
+      const nbDuplicates = data.readUInt16BE(pos + 14);
+      let at = pos + 16;
+      for (let i = 0; i < nbGaps; i++) {
+        chunk.gaps.push([data.readUInt16BE(at), data.readUInt16BE(at + 2)]);
+        at += 4;
+      }
+      for (let i = 0; i < nbDuplicates; i++) {
+        chunk.duplicates.push(data.readUInt32BE(at));
+        at += 4;
+      }
+      chunks.push(chunk);
     } else {
-      throw new Error("unknown");
+      const chunkBody = data.subarray(pos + 4, pos + chunkLength);
+      const ChunkClass = CHUNK_BY_TYPE_BY_NUMBER[chunkType];
+      if (ChunkClass) {
+        chunks.push(new ChunkClass(chunkFlags, chunkBody));
+      } else {
+        throw new Error("unknown");
+      }
     }
     pos += chunkLength + padL(chunkLength);
   }
-  return [sourcePort, destinationPort, verificationTag, chunks];
+  return verificationTag;
+}
+
+export function parsePacket(data: Buffer): [number, number, number, Chunk[]] {
+  const chunks: Chunk[] = [];
+  const verificationTag = decodePacket(data, chunks);
+  return [data.readUInt16BE(0), data.readUInt16BE(2), verificationTag, chunks];
+}
+
+/**
+ * Parse a packet into the caller's reusable `chunks` array, returning its
+ * verification tag (the common receive path).
+ * @internal
+ */
+export function parsePacketForReceive(data: Buffer, chunks: Chunk[]): number {
+  return decodePacket(data, chunks);
 }
 
 /**

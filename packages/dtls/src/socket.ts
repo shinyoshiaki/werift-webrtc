@@ -75,6 +75,8 @@ export type { PeerIdentityMode } from "./peer";
 
 const { decode, types } = binaryData;
 
+const DTLS_RECORD_HEADER_LENGTH = 13;
+
 const log = debug("werift-dtls : packages/dtls/src/socket.ts : log");
 const err = debug("werift-dtls : packages/dtls/src/socket.ts : err");
 
@@ -821,6 +823,14 @@ export class DtlsSocket {
   }
 
   /**
+   * @internal Whether {@link routeLegacy12PeerRestartRecord} can consume a
+   * record; false lets the application-data fast path skip the packet object.
+   */
+  protected hasLegacy12PeerRestart(): boolean {
+    return false;
+  }
+
+  /**
    * @internal Drop a pending peer-restart successor (the association ended or
    * was reset). Only the server has one.
    */
@@ -947,6 +957,60 @@ export class DtlsSocket {
       return;
     }
 
+    if (data.length >= DTLS_RECORD_HEADER_LENGTH) {
+      const contentType = data.readUInt8(0);
+      const contentLen = data.readUInt16BE(11);
+      if (
+        contentType === ContentType.applicationData &&
+        data.length === DTLS_RECORD_HEADER_LENGTH + contentLen &&
+        !this.hasLegacy12PeerRestart()
+      ) {
+        // Steady state: a single application-data record in the datagram.
+        // Decrypt and deliver without parsePacket's packets array,
+        // DtlsPlaintext/header objects or message array.
+        try {
+          const recordEpoch = data.readUInt16BE(3);
+          const sequenceNumber = data.readUIntBE(5, 6);
+          const version = (data.readUInt8(1) << 8) | data.readUInt8(2);
+          const decrypted = this.cipher.decryptRecord(
+            contentType,
+            version,
+            recordEpoch,
+            sequenceNumber,
+            data.subarray(DTLS_RECORD_HEADER_LENGTH),
+          );
+          this.dtls.remoteEpoch = Math.max(this.dtls.remoteEpoch, recordEpoch);
+          if (this.associationTornDown) return;
+          if (this.ended || !this.isCurrentRxGeneration(meta?.rxGeneration)) {
+            return;
+          }
+          if (
+            !this.isAuthenticatedLegacy12Record(recordEpoch, "applicationData")
+          ) {
+            log(
+              this.dtls.sessionId,
+              "DTLS 1.2: drop unauthenticated application_data",
+              recordEpoch,
+            );
+            return;
+          }
+          if (!this.connected) {
+            this.holdLegacy12EarlyAppData(
+              decrypted,
+              recordEpoch,
+              meta?.rxGeneration,
+            );
+            return;
+          }
+          this.onData.executeIsolated1(this.notifyListenerError, decrypted);
+        } catch (error) {
+          // An invalid record (e.g. failed to decrypt) is discarded.
+          err(this.dtls.sessionId, "catch udpOnMessage error", error);
+        }
+        return;
+      }
+    }
+
     const packets = parsePacket(data);
 
     for (const packet of packets) {
@@ -991,7 +1055,7 @@ export class DtlsSocket {
             );
             continue;
           }
-          this.notify(this.onData, data);
+          this.onData.executeIsolated1(this.notifyListenerError, data);
           if (!this.isCurrentRxGeneration(meta?.rxGeneration)) return;
           continue;
         }
@@ -1097,7 +1161,10 @@ export class DtlsSocket {
                   );
                   break;
                 }
-                this.notify(this.onData, message.data as Buffer);
+                this.onData.executeIsolated1(
+                  this.notifyListenerError,
+                  message.data as Buffer,
+                );
                 // onData is synchronous and may trigger ICE restart.  Do not
                 // continue processing another record from the old datagram.
                 if (!this.isCurrentRxGeneration(meta?.rxGeneration)) return;

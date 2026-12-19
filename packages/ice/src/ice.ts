@@ -105,6 +105,7 @@ import { StunProtocol } from "./stun/protocol";
 import type { Protocol, TransactionRequestOptions } from "./types/model";
 
 const log = debug("werift-ice : packages/ice/src/ice.ts : log");
+const IMMEDIATE_UDP_SEND = Symbol.for("werift.immediateUdpSend");
 
 /**
  * One STUN connectivity-check transaction: initial send plus RETRY_MAX
@@ -467,6 +468,7 @@ export class Connection implements IceConnection {
   private consentExpiredGrace?: ReturnType<typeof setTimeout>;
   /** The state `disconnected` replaced, restored when the selection works again. */
   private stateBeforeDisconnect?: IceState;
+  private readonly resolvedSend = Promise.resolve();
 
   /** Host, server-reflexive and relay gathering (`CandidateGatherer`). */
   private readonly gatherer = new CandidateGatherer({
@@ -1490,7 +1492,7 @@ export class Connection implements IceConnection {
               this.previousSelectedPairs.length = 0;
             }
           }
-          this.internalDatagramEvent.execute({
+          this.internalDatagramEvent.execute1({
             bytes: data,
             // Never copy pair.remoteAddr into source: a missing addr must not
             // look like an authenticated 5-tuple match.
@@ -1520,7 +1522,7 @@ export class Connection implements IceConnection {
           this.selection.controlledDataReceived(protocol, addr);
         }
 
-        this.onData.execute(data);
+        this.onData.execute1(data);
       } catch (error) {
         log("dataReceived", error);
       }
@@ -2628,18 +2630,32 @@ export class Connection implements IceConnection {
 
   send = (data: Buffer): Promise<void> => {
     // RFC 7675: after consent expiry, do not send application data on the 5-tuple.
-    if (!this.canSendApplicationData()) {
-      return Promise.resolve();
-    }
+    // Same order as canSendApplicationData(), without resolving the pair twice.
     const activePair = this.applicationDataPair();
     if (!activePair) {
-      return Promise.resolve();
+      return this.resolvedSend;
+    }
+    if (this.state === "closed" || this.state === "failed") {
+      return this.resolvedSend;
+    }
+    if (!this.iceLite && !this.consent.fresh) {
+      return this.resolvedSend;
     }
     let sending: Promise<void>;
     try {
       sending = activePair.protocol.sendData(data, activePair.remoteAddr);
     } catch (error) {
       return Promise.reject(error);
+    }
+    if (
+      sending &&
+      (sending as unknown as Record<symbol, boolean>)[IMMEDIATE_UDP_SEND] ===
+        true
+    ) {
+      // UdpTransport's shared resolved result: no continuation promise needed.
+      activePair.packetsSent++;
+      activePair.bytesSent += data.length;
+      return sending;
     }
     return Promise.resolve(sending).then(() => {
       // Update statistics

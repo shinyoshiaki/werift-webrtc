@@ -115,7 +115,7 @@ export class StunProtocol implements Protocol {
       const message = parseMessage(data);
       if (!message) {
         if (this.localCandidate) {
-          this.onDataReceived.execute(data, addr);
+          this.onDataReceived.execute2(data, addr);
         }
         return;
       }

@@ -1,5 +1,4 @@
 import {
-  type CipherChaCha20Poly1305Types,
   type CipherGCMTypes,
   createCipheriv,
   createDecipheriv,
@@ -21,35 +20,10 @@ const err = debug(
   "werift-dtls : packages/dtls/src/cipher/suites/aead.ts : err",
 );
 
-const CHACHA20_POLY1305 = "chacha20-poly1305";
-
-// Both branches make the same call at runtime. The comparison only narrows
-// the union, so TypeScript picks the ChaCha20-Poly1305 or the GCM overload of
-// `node:crypto` (a union matches neither, and a cast would hide a wrong name).
-// The same applies to createAeadDecipheriv below.
+// node:crypto types the GCM and ChaCha20-Poly1305 overloads separately; both
+// take the same (algorithm, key, nonce, options) arguments, so calls narrow to
+// the GCM overload below.
 type AeadOptions = { authTagLength: number };
-
-function createAeadCipheriv(
-  algorithm: CipherGCMTypes | CipherChaCha20Poly1305Types,
-  key: KeyObject,
-  nonce: Buffer,
-  options: AeadOptions,
-) {
-  return algorithm === CHACHA20_POLY1305
-    ? createCipheriv(algorithm, key, nonce, options)
-    : createCipheriv(algorithm, key, nonce, options);
-}
-
-function createAeadDecipheriv(
-  algorithm: CipherGCMTypes | CipherChaCha20Poly1305Types,
-  key: KeyObject,
-  nonce: Buffer,
-  options: AeadOptions,
-) {
-  return algorithm === CHACHA20_POLY1305
-    ? createDecipheriv(algorithm, key, nonce, options)
-    : createDecipheriv(algorithm, key, nonce, options);
-}
 
 /**
  * How a DTLS 1.2 AEAD record builds its per-record nonce.
@@ -178,8 +152,8 @@ export default class AEADCipher extends Cipher {
     }
 
     this.cipherOptions.authTagLength = this.authTagLength;
-    const cipher = createAeadCipheriv(
-      this.blockAlgorithm!,
+    const cipher = createCipheriv(
+      this.blockAlgorithm! as CipherGCMTypes,
       writeKey,
       nonce,
       this.cipherOptions,
@@ -301,8 +275,8 @@ export default class AEADCipher extends Cipher {
     const additionalBuffer = this.writeAdditionalData(header, encrypted.length);
 
     this.cipherOptions.authTagLength = this.authTagLength;
-    const decipher = createAeadDecipheriv(
-      this.blockAlgorithm!,
+    const decipher = createDecipheriv(
+      this.blockAlgorithm! as CipherGCMTypes,
       writeKey,
       nonce,
       this.cipherOptions,

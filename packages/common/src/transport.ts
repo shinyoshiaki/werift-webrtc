@@ -1,3 +1,4 @@
+import { lookup as dnsLookup, type LookupOneOptions } from "node:dns";
 import * as net from "node:net";
 import { type AddressInfo, connect, type Socket as TcpSocket } from "node:net";
 import * as tls from "node:tls";
@@ -14,10 +15,53 @@ import {
   findPort,
   type InterfaceAddresses,
   interfaceAddress,
-  normalizeFamilyNodeV18,
 } from "./network";
 
 const log = debug("werift-ice:packages/ice/src/transport.ts");
+const IMMEDIATE_UDP_SEND = Symbol.for("werift.immediateUdpSend");
+
+/**
+ * dgram's built-in lookup defers IP literals to `process.nextTick` before
+ * every send. Resolve them synchronously here (hostnames still use DNS), so
+ * a datagram to a known ICE address is handed to the OS in the same call.
+ * The last literal is cached: steady sends reuse one peer address.
+ */
+function createUdpLookup(isListening: () => boolean) {
+  let lastAddress: string | undefined;
+  let lastVersion = 0;
+  return (
+    address: string,
+    options: LookupOneOptions | number,
+    callback: (
+      err: NodeJS.ErrnoException | null,
+      address: string,
+      family: number,
+    ) => void,
+  ) => {
+    const family =
+      typeof options === "number" ? options : Number(options.family ?? 0);
+    let version: number;
+    if (address === lastAddress) {
+      version = lastVersion;
+    } else {
+      version = net.isIP(address);
+      lastAddress = address;
+      lastVersion = version;
+    }
+    if (version !== 0 && (family === 0 || version === family)) {
+      // Before bind completes the lookup stays asynchronous like Node's
+      // default, so socket setup keeps its event-loop timing.
+      if (isListening()) callback(null, address, version);
+      else process.nextTick(callback, null, address, version);
+      return;
+    }
+    if (typeof options === "number") {
+      dnsLookup(address, options, callback);
+    } else {
+      dnsLookup(address, options, callback);
+    }
+  };
+}
 
 type StreamTransportType = "tcp" | "tls";
 type StreamSocket = TcpSocket | tls.TLSSocket;
@@ -60,6 +104,14 @@ export class UdpTransport implements Transport {
   readonly type = "udp";
   readonly socket: Socket;
   rinfo?: Partial<Pick<RemoteInfo, "address" | "port">>;
+  /** One already-resolved result for the common fire-and-forget send. */
+  private readonly sent = Promise.resolve();
+  private readonly markImmediateSend = () => {
+    // Tag the promise UdpTransport itself created (a synchronous fire-and-
+    // forget send): callers can update their stats without a second promise.
+    (this.sent as unknown as Record<symbol, boolean>)[IMMEDIATE_UDP_SEND] =
+      true;
+  };
   onData: (data: Buffer, addr: Address) => void = () => {};
   /**
    * Runtime socket errors (e.g. an asynchronous ECONNREFUSED from an ICMP
@@ -76,9 +128,14 @@ export class UdpTransport implements Transport {
   ) {
     this.socketType = socketType;
     this.options = options;
-    this.socket = createSocket(socketType);
+    this.markImmediateSend();
+    this.socket = createSocket({
+      type: socketType,
+      lookup: createUdpLookup(() => this.listening),
+    });
     this.socket.on("message", (data, info) => {
-      if (normalizeFamilyNodeV18(info.family) === 6) {
+      const family = info.family as string | number;
+      if (family === "IPv6" || family === 6) {
         [info.address] = info.address.split("%"); // example fe80::1d3a:8751:4ffd:eb80%wlp82s0
       }
       this.rinfo = info;
@@ -193,7 +250,7 @@ export class UdpTransport implements Transport {
     // a preestablished remote address does not need a callback to verify dns.
     // this is faster because event loop is not used per packet.
     this.socket.send(data, addr[1], addr[0]);
-    return Promise.resolve();
+    return this.sent;
   };
 
   get address() {

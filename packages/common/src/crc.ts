@@ -90,11 +90,12 @@ function crcBuffer(
   seed: number,
   table0: Int32Array,
   tables16: Int32Array[],
+  start = 0,
+  end = value.length,
 ) {
   let crc = seed ^ -1;
-  let i = 0;
-  const length = value.length;
-  const sliceBy16End = length - 15;
+  let i = start;
+  const sliceBy16End = end - 15;
 
   // Small inputs (including the 8 / 4 byte parts of a split checksum) only
   // need table0; skipping the slice-by-16 table destructuring matters on
@@ -123,7 +124,7 @@ function crcBuffer(
     }
   }
 
-  for (; i < length; ) {
+  for (; i < end; ) {
     crc = (crc >>> 8) ^ table0[(crc ^ value[i++]) & 0xff];
   }
   return ~crc >>> 0;
@@ -146,4 +147,17 @@ export function crc32c(input: Input, seed = 0): number {
     return crcBuffer(input, seed, table32c, tables32cBy16);
   }
   return crcGenericString(input, seed, table32c);
+}
+
+/**
+ * CRC32c of `input[start..end)` without creating a slice view.
+ * @internal
+ */
+export function crc32cRange(
+  input: Buffer | Uint8Array,
+  seed = 0,
+  start = 0,
+  end = input.length,
+): number {
+  return crcBuffer(input, seed, table32c, tables32cBy16, start, end);
 }

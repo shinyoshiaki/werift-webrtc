@@ -174,6 +174,15 @@ export class RTCSctpTransport {
    */
   private readonly heldDeliveries = new Map<RTCDataChannel, (() => void)[]>();
   /**
+   * Resolved value returned by the synchronous {@link datachannelReceive}
+   * callback so callers that await it keep a Promise, without allocating one
+   * per received message.
+   */
+  private readonly receiveDone: Promise<void> = Promise.resolve();
+  private readonly logSendDataError = (err: unknown) => {
+    log("send data failed", (err as Error).message);
+  };
+  /**
    * Streams closed by {@link RTCSctpTransport.reverseResetTimeout}: in use
    * until the peer's reset arrives or the association ends.
    * @see tests/issue/815.reset.test.ts "a peer reset arriving after reverseResetTimeout closes nothing and frees the ID"
@@ -483,6 +492,13 @@ export class RTCSctpTransport {
     ];
 
     association.onSackReceived = () => {
+      if (
+        this.dataChannelQueue.length === 0 &&
+        this.unannounced.size === 0 &&
+        this.closeAfterFlush.size === 0
+      ) {
+        return;
+      }
       this.dataChannelFlush();
     };
   }
@@ -715,14 +731,14 @@ export class RTCSctpTransport {
     return Object.values(this.dataChannels).find((d) => d.label === label);
   }
 
-  private datachannelReceive = async (
+  private datachannelReceive = (
     streamId: number,
     ppId: number,
     data: Buffer,
-  ) => {
+  ): Promise<void> => {
     // A stopped transport (rolled back, replaced or closed) delivers no
     // message a callback still queued for it carries.
-    if (this.stopped) return;
+    if (this.stopped) return this.receiveDone;
     if (ppId === WEBRTC_DCEP && data.length > 0) {
       log("DCEP", streamId, ppId, data);
       switch (data[0]) {
@@ -730,7 +746,7 @@ export class RTCSctpTransport {
           {
             if (data.length < 12) {
               log("DATA_CHANNEL_OPEN data.length not enough");
-              return;
+              return this.receiveDone;
             }
 
             const existing = this.dataChannels[streamId];
@@ -741,7 +757,7 @@ export class RTCSctpTransport {
                 label: existing.label,
               });
               this.rejectOpenOnStreamInUse(existing);
-              return;
+              return this.receiveDone;
             }
             if (
               !existing &&
@@ -753,7 +769,7 @@ export class RTCSctpTransport {
                 streamId,
               });
               this.resetStream(streamId);
-              return;
+              return this.receiveDone;
             }
             if (!existing) {
               // !BBHLHH — 12 byte DCEP OPEN header (big-endian)
@@ -811,11 +827,11 @@ export class RTCSctpTransport {
               if (channel.readyState === "connecting") {
                 channel.setReadyState("open");
               }
-              return;
+              return this.receiveDone;
             } else if (existing.readyState !== "open") {
               // Test: tests/issue/815.reset.test.ts "a DATA_CHANNEL_OPEN on the stream of a closing remote channel is not acknowledged"
               log("DATA_CHANNEL_OPEN on a closing stream, ignored", streamId);
-              return;
+              return this.receiveDone;
             } else {
               log("datachannel already opened", "retransmit ack");
             }
@@ -833,7 +849,7 @@ export class RTCSctpTransport {
                 "DATA_CHANNEL_ACK for an unknown stream ID, ignored",
                 streamId,
               );
-              return;
+              return this.receiveDone;
             }
             // A user message may have completed the handshake already; the
             // ACK (or a retransmitted one) then changes nothing.
@@ -854,33 +870,34 @@ export class RTCSctpTransport {
       // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "no channel opens and no message is delivered for $name"
       if (!channel) {
         log("message on an unknown stream ID, discarded", { streamId, ppId });
-        return;
+        return this.receiveDone;
       }
-      const msg = (() => {
-        switch (ppId) {
-          case WEBRTC_STRING:
-            return data.toString("utf8");
-          case WEBRTC_STRING_EMPTY:
-            return "";
-          case WEBRTC_BINARY:
-            return data;
-          case WEBRTC_BINARY_EMPTY:
-            return Buffer.from([]);
-          default:
-            return undefined;
-        }
-      })();
+      let msg: string | Buffer | undefined;
+      switch (ppId) {
+        case WEBRTC_STRING:
+          msg = data.toString("utf8");
+          break;
+        case WEBRTC_STRING_EMPTY:
+          msg = "";
+          break;
+        case WEBRTC_BINARY:
+          msg = data;
+          break;
+        case WEBRTC_BINARY_EMPTY:
+          msg = Buffer.from([]);
+          break;
+      }
       // Test: tests/issue/815.notification.test.ts "the receive callback ignores an ACK of an unknown stream and an unknown PPID"
       if (msg === undefined) {
         log("message with an unknown PPID, ignored", { streamId, ppId });
-        return;
+        return this.receiveDone;
       }
 
       // W3C webrtc-pc "Receiving messages on a data channel" step 3.
       // Test: tests/issue/815.reset.test.ts "a message arriving while closing is discarded (W3C: not open discards it)"
       if (channel.readyState === "closing" || channel.readyState === "closed") {
         log("message on a closing data channel, discarded", streamId);
-        return;
+        return this.receiveDone;
       }
 
       if (channel.readyState === "connecting") {
@@ -896,7 +913,7 @@ export class RTCSctpTransport {
           // association is up, ...: a conforming peer sends nothing there.
           // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "no channel opens and no message is delivered for $name"
           log("message on a connecting data channel, discarded", streamId);
-          return;
+          return this.receiveDone;
         }
         const operationsBeforeOpen = this.descriptionOperationsQueued;
         channel.setReadyState("open");
@@ -914,7 +931,7 @@ export class RTCSctpTransport {
             "message after the open callback closed the channel, discarded",
             streamId,
           );
-          return;
+          return this.receiveDone;
         }
         // A description operation an open listener queued (a rollback, a
         // new offer) is applied asynchronously and may discard this
@@ -926,15 +943,15 @@ export class RTCSctpTransport {
         }
       }
 
-      const deliver = () => this.deliverMessage(channel, msg, ppId, data);
       // Later messages wait behind a held one.
       const held = this.heldDeliveries.get(channel);
       if (held) {
-        held.push(deliver);
-        return;
+        held.push(() => this.deliverMessage(channel, msg, ppId, data));
+        return this.receiveDone;
       }
-      deliver();
+      this.deliverMessage(channel, msg, ppId, data);
     }
+    return this.receiveDone;
   };
 
   private deliverMessage(
@@ -951,7 +968,7 @@ export class RTCSctpTransport {
         : data.length;
 
     // Test: tests/issue/815.notification.test.ts "message: later listeners and later messages are delivered"
-    channel.onMessage.executeIsolated(messageListenerError, msg);
+    channel.onMessage.executeIsolated1(messageListenerError, msg);
     // The DOM-style "message" event is only built when something observes it:
     // onMessage subscribers (the common path) receive `msg` directly.
     if (channel.listenerCount("message") > 0 || channel.onmessage) {
@@ -1135,32 +1152,30 @@ export class RTCSctpTransport {
       channel.maxPacketLifeTime !== null
         ? Date.now() + channel.maxPacketLifeTime
         : undefined;
-    this.sctp
-      .send(streamId, protocol, userData, {
-        expiry,
-        maxRetransmits: channel.maxRetransmits ?? undefined,
-        // RFC 8832 section 6: ordered until the ACK or a user message
-        // is received, so nothing overtakes the OPEN; decided when the
-        // message is handed to SCTP. The reliability stays as set.
-        // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
-        ordered: channel.ordered || this.awaitingDcepAck.has(channel),
-      })
-      .then(
-        (result) => {
-          try {
-            // Test: tests/datachannel/bufferedAmount.test.ts "messages abandoned by maxPacketLifeTime before they were sent are subtracted and notified"
-            // Test: tests/datachannel/bufferedAmount.test.ts "pc.close() keeps bufferedAmount and fires no bufferedamountlow"
-            if (result !== SctpSendResult.discarded && bufferedBytes > 0) {
-              channel.changeBufferedAmount(-bufferedBytes);
-            }
-          } catch (err) {
-            log("update bufferedAmount failed", (err as Error).message);
+    this.sctp.sendWithCallback(
+      streamId,
+      protocol,
+      userData,
+      expiry,
+      channel.maxRetransmits ?? undefined,
+      // RFC 8832 section 6: ordered until the ACK or a user message
+      // is received, so nothing overtakes the OPEN; decided when the
+      // message is handed to SCTP. The reliability stays as set.
+      // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
+      channel.ordered || this.awaitingDcepAck.has(channel),
+      (result) => {
+        try {
+          // Test: tests/datachannel/bufferedAmount.test.ts "messages abandoned by maxPacketLifeTime before they were sent are subtracted and notified"
+          // Test: tests/datachannel/bufferedAmount.test.ts "pc.close() keeps bufferedAmount and fires no bufferedamountlow"
+          if (result !== SctpSendResult.discarded && bufferedBytes > 0) {
+            channel.changeBufferedAmount(-bufferedBytes);
           }
-        },
-        (err: Error) => {
-          log("send data failed", err.message);
-        },
-      );
+        } catch (err) {
+          log("update bufferedAmount failed", (err as Error).message);
+        }
+      },
+      this.logSendDataError,
+    );
   }
 
   /**

@@ -298,7 +298,11 @@ export function recordUserDataSends(pc: RTCPeerConnection) {
   const sctp = associationOf(pc);
   const send = sctp.send.bind(sctp);
   const sent: SentUserData[] = [];
-  sctp.send = (streamId, ppId, data, options) => {
+  const record = (
+    ppId: number,
+    data: Buffer,
+    options: SentOptions | undefined,
+  ) => {
     if (ppId !== WEBRTC_DCEP) {
       sent.push({
         data: data.toString(),
@@ -307,7 +311,33 @@ export function recordUserDataSends(pc: RTCPeerConnection) {
         expiry: options?.expiry,
       });
     }
+  };
+  sctp.send = (streamId, ppId, data, options) => {
+    record(ppId, data, options);
     return send(streamId, ppId, data, options);
+  };
+  const sendWithCallback = (sctp as any).sendWithCallback.bind(sctp);
+  (sctp as any).sendWithCallback = (
+    streamId: number,
+    ppId: number,
+    data: Buffer,
+    expiry: number | undefined,
+    maxRetransmits: number | undefined,
+    ordered: boolean | undefined,
+    onResult: (result: string) => void,
+    onError: (error: unknown) => void,
+  ) => {
+    record(ppId, data, { expiry, maxRetransmits, ordered });
+    sendWithCallback(
+      streamId,
+      ppId,
+      data,
+      expiry,
+      maxRetransmits,
+      ordered,
+      onResult,
+      onError,
+    );
   };
   return sent;
 }

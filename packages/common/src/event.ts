@@ -25,6 +25,7 @@ export class Event<T extends any[]> {
     promiseStack: [],
     eventId: 0,
   };
+  private subscriberCount = 0;
   ended = false;
   onended?: () => void;
   onerror = (e: any) => {};
@@ -60,6 +61,51 @@ export class Event<T extends any[]> {
 
     this.executePromiseSubscribers(args);
   };
+
+  /**
+   * Single-argument fast path for the per-packet events (no rest array).
+   * @internal
+   */
+  execute1(arg0: T[0]) {
+    if (this.ended) return;
+    const stack = this.event.stack;
+    for (let i = 0; i < stack.length; i++) {
+      const item = stack[i];
+      if (this.onListenerError) {
+        try {
+          (item.execute as unknown as (a: T[0]) => void)(arg0);
+        } catch (error) {
+          this.onListenerError(error);
+        }
+      } else {
+        (item.execute as unknown as (a: T[0]) => void)(arg0);
+      }
+    }
+    if (this.event.promiseStack.length !== 0) {
+      this.executePromiseSubscribers([arg0] as T);
+    }
+  }
+
+  /** @internal Two-argument fast path. */
+  execute2(arg0: T[0], arg1: T[1]) {
+    if (this.ended) return;
+    const stack = this.event.stack;
+    for (let i = 0; i < stack.length; i++) {
+      const item = stack[i];
+      if (this.onListenerError) {
+        try {
+          (item.execute as unknown as (a: T[0], b: T[1]) => void)(arg0, arg1);
+        } catch (error) {
+          this.onListenerError(error);
+        }
+      } else {
+        (item.execute as unknown as (a: T[0], b: T[1]) => void)(arg0, arg1);
+      }
+    }
+    if (this.event.promiseStack.length !== 0) {
+      this.executePromiseSubscribers([arg0, arg1] as T);
+    }
+  }
 
   /**
    * Like {@link execute}, but every synchronous subscriber runs even if an
@@ -116,6 +162,22 @@ export class Event<T extends any[]> {
     }
 
     this.executePromiseSubscribers(args);
+  }
+
+  /** @internal Isolated single-argument fast path (per-message events). */
+  executeIsolated1(onError: (error: unknown) => void, arg0: T[0]) {
+    if (this.ended) return;
+    const stack = this.event.stack;
+    for (let i = 0; i < stack.length; i++) {
+      try {
+        (stack[i].execute as unknown as (a: T[0]) => void)(arg0);
+      } catch (error) {
+        onError(error);
+      }
+    }
+    if (this.event.promiseStack.length !== 0) {
+      this.executePromiseSubscribers([arg0] as T);
+    }
   }
 
   /**
@@ -180,6 +242,7 @@ export class Event<T extends any[]> {
       promiseStack: [],
       eventId: 0,
     };
+    this.subscriberCount = 0;
   };
 
   subscribe = (
@@ -190,11 +253,14 @@ export class Event<T extends any[]> {
     const id = this.event.eventId;
     this.event.stack.push({ execute, id, complete, error });
     this.event.eventId++;
+    this.subscriberCount++;
 
     const unSubscribe = () => {
+      const before = this.event.stack.length;
       this.event.stack = this.event.stack.filter(
         (item) => item.id !== id && item,
       );
+      if (this.event.stack.length !== before) this.subscriberCount--;
     };
 
     const disposer = (disposer: EventDisposer) => {
@@ -220,6 +286,7 @@ export class Event<T extends any[]> {
     const id = this.event.eventId;
     this.event.promiseStack.push({ execute, id, complete, error });
     this.event.eventId++;
+    this.subscriberCount++;
 
     const unSubscribe = () => {
       this.event.stack = this.event.stack.filter(
@@ -303,6 +370,14 @@ export class Event<T extends any[]> {
 
   get length() {
     return this.event.stack.length;
+  }
+
+  /**
+   * Whether any synchronous or promise subscriber is registered.
+   * @internal
+   */
+  get hasSubscribers() {
+    return this.subscriberCount > 0;
   }
 }
 

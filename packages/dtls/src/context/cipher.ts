@@ -179,6 +179,25 @@ export class CipherContext {
     return dec;
   }
 
+  /**
+   * Decrypt a record directly from its parsed header fields and fragment.
+   * @internal
+   */
+  decryptRecord(
+    contentType: number,
+    version: number,
+    epoch: number,
+    sequenceNumber: number,
+    fragment: Buffer,
+  ) {
+    return this.cipher.decrypt(this.sessionType, fragment, {
+      type: contentType,
+      version,
+      epoch,
+      sequenceNumber,
+    });
+  }
+
   verifyData(buf: Buffer) {
     if (this.sessionType === SessionType.CLIENT)
       return prfVerifyDataClient(this.masterSecret, buf);

@@ -144,7 +144,8 @@ export function cloneCodecParameters(
 ) {
   const werift = codec as Partial<RTCRtpCodecParameters>;
   const parameters =
-    werift.parameters ?? (codec as Partial<RTCRtpCodec>).sdpFmtpLine;
+    (codec as RTCRtpCodecParameters).parameters ??
+    (codec as RTCRtpCodec).sdpFmtpLine;
   return new RTCRtpCodecParameters({
     mimeType: codec.mimeType,
     clockRate: codec.clockRate,
