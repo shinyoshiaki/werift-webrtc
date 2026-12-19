@@ -206,14 +206,14 @@ static-only coverage（`--fail-on blockers`）の結果:
 
 ## 6. 追加要件: 波 4b に着手する（2026-12-19 追加）
 
-レビューで「波 4b に着手してください」と追加要件を受けた。波 4a（1〜5 章）は完了済みで、ここでは追加分の範囲・判断・結果を書く。詳細は後続プラン（`docs/design/sans-io-followup-plan.md`）の 3.7 と 9 章。
+レビューで「波 4b に着手してください」と追加要件を受けた。波 4a（1〜5 章）は完了済みで、ここでは追加分の範囲・判断・結果を書く。詳細は後続プラン（`docs/design/sans-io-followup-plan.md`）の 2〜5 章。
 
 ### 6.1 範囲
 
 - **実施**: SRTP（`rtp/src/srtp/{cipher/**,context/**,session.ts}`）と、DTLS 1.2 の PRF（`dtls/src/cipher/{prf,utils}.ts`）。
 - **残す**: DTLS の署名・鍵交換・証明書・AEAD（`cipher/{ec,namedCurve,signature12}.ts`、`cipher/tls13/{aead,signature}.ts`、`cipher/suites/aead.ts`、`context/{certificate,cipher}.ts`）と rtp の `extra/container/webm/{container,index}.ts`。
   - これらは `CipherContext`（flight から使う I/O 側）を通して provider を渡す必要があり、波 5 の `DtlsContext` の整理と関わる。
-  - 後続プラン 9 章の「残り」に根と方針を書いた。
+  - 後続プラン 5.3 に根と方針を書いた。
 
 ### 6.2 判断
 
@@ -244,12 +244,7 @@ static-only coverage（`--fail-on blockers`）の結果:
   - 7 パッケージの `.lib.a` を生成。
 - [x] SRTP の既存テスト（`packages/rtp/tests/srtp`、74 tests）が、provider（`nodeSrtpAes`）を渡す形への書き換えだけで通った。対象は AES-CM / AES-GCM の RFC ベクタ、ROC、replay、SRTCP。
 - [x] 広い検証: `npm run type`、`npm run test:small`、`npm run test:types --workspace import-test`、`npm run e2e`、生成 doc の再生成。結果は 6.4 に書く。
-- [x] 後続プランを更新した。
-  - 2 章: 第 4 段階を追加。
-  - 3.7: 件数。
-  - 4 章: 波 4b の状態。
-  - 5・6 章。
-  - 9 章: 方式、マーカー、局所修正、scriptc の書き方、残り。
+- [x] 後続プランを更新した（7 章の整理後は、2.1・2.2 の件数、3.2 の方式、4 章の書き方、5.3 の残り）。
 
 ### 6.4 検証の結果
 
@@ -295,3 +290,60 @@ static-only coverage（`--fail-on blockers`）の結果:
   - `npm run ci`。
   - `pbt:deep`（property テストの変更なし）。
   - `examples:e2e`。
+
+## 7. 追加要件: 後続プランの整理とカバレッジの計画（2026-12-19 追加）
+
+レビューで次の 2 点を受けた。
+
+- 後続プラン（`docs/design/sans-io-followup-plan.md`）から、冗長な記述と検討途中の経過を除き、必要な情報を残したまま簡潔にまとめ直す。
+- scriptc のライブラリモード（`--lib`）のカバレッジを上げるために、今後行うことを計画として書く。
+
+### 7.1 整理の方針
+
+- **残した情報**:
+  - 規約と検査
+  - 段階ごとの結果
+  - 決めたこと（HMAC・hash の規則、暗号の provider 注入、ログの callback）
+  - scriptc 0.6.0 で通る書き方
+  - 残りのファイルとその診断
+  - 見直し条件
+- **書き方の統一**: 段階ごとに分かれていた scriptc の書き方を、型・クラス・呼び出し・Node.js の API の表にまとめ、重複を除いた。位置のない SC4005 の絞り込み方を手順として残した。
+- **除いた情報**:
+  - 波 0〜4a の作業手順
+  - 着手時の見込みと probe の経過
+  - 検証のコマンドとテスト件数
+  - 旧 A〜E との対応表
+  - 検証の記録は、各チケットと git 履歴にある。
+
+### 7.2 計画の根拠（`920d19fd1` での棚卸し）
+
+後続プラン 2.3 の方法で、未マーカーの製品コード 246 件を分けた。
+
+| 区分 | 件数 |
+| --- | --- |
+| A: scriptc だけが障害 | 20 |
+| B: full barrel から `Event` / `debug` / `isIPv4` を取るだけ | 10 と full barrel 6 件 |
+| C: ほかの未マーカーのファイルを経由する | 65 |
+| D: 自身に違反がある（`async` / `Promise` が 96 件） | 145 |
+
+区分 A と B の未記録のファイルには、static-only coverage の診断を取り直して後続プラン 5 章に書いた。
+
+これを元に、後続プラン 6 章に計画を書いた。
+
+- 検査の基盤:
+  - T1: `sans-io:scriptc` を CI で実行する。
+  - T2: 棚卸しのスクリプトを置く。
+  - T3: SC4005 の 2 分探索を自動化する。
+  - T4: facade の網羅を export 単位にする。
+- マーカーを増やす順番:
+  1. 局所修正
+  2. 構造の変更
+  3. `Event` と hub の分離
+  4. 暗号
+  5. I/O 本体の状態機械化
+
+### 7.3 完了条件（追加分）
+
+- [x] 後続プランから作業経過と検証記録を除き、7.1 の情報を残してまとめ直した。
+- [x] 後続プラン 6 章に、カバレッジを上げる計画（根拠、順番、見込み、公開 API への影響）がある。
+- [x] チケットの後続プランへの参照（6 章）を、新しい章番号に合わせた。
