@@ -29,6 +29,7 @@ import {
   isMedia,
   isRtcp,
   type RtcpPacket,
+  RtcpTransportLayerFeedback,
   type RtpHeader,
   type RtpPacket,
   type SrtcpSession,
@@ -160,6 +161,7 @@ export interface RTCDtlsTransportErrorEvent {
 }
 
 const log = debug("werift:packages/webrtc/src/transport/dtls.ts");
+const twccLog = debug("werift/rtp/rtcp/rtpfb/twcc");
 
 type AddressValidation = "dtls-cookie" | "ice-authenticated";
 
@@ -1665,7 +1667,13 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   async sendRtcp(packets: RtcpPacket[]): Promise<number> {
     if (this.isTerminated() || !this.srtpAccess.canWrite) return 0;
     this.noteEarlyServerSend();
-    const payload = Buffer.concat(packets.map((packet) => packet.serialize()));
+    const payload = Buffer.concat(
+      packets.map((packet) =>
+        packet.type === RtcpTransportLayerFeedback.type
+          ? (packet as RtcpTransportLayerFeedback).serialize(twccLog)
+          : packet.serialize(),
+      ),
+    );
     const enc = this.srtcp.encrypt(payload);
 
     if (this.dropForDebug("outbound")) {

@@ -7,6 +7,18 @@ import {
   isStunMessage,
 } from "../../../packages/ice-server/src/stun/const.ts";
 import {
+  packErrorCode,
+  packXorAddress,
+  unpackErrorCode,
+  unpackXorAddress,
+} from "../../../packages/ice-server/src/stun/attributes.ts";
+import {
+  bufferToIpAddress,
+  ipAddressToBuffer,
+  isIpV4Address,
+  isIpV6Address,
+} from "../../../packages/ice-server/src/stun/ip.ts";
+import {
   encodeNonceCookie,
   encodePasswordAlgorithms,
   parsePasswordAlgorithm,
@@ -55,4 +67,42 @@ export function nonceCookie(features: number): string {
     passwordAlgorithms: (features & 1) !== 0,
     usernameAnonymity: (features & 2) !== 0,
   });
+}
+
+export function stunIpv4(address: string): boolean {
+  return isIpV4Address(address);
+}
+
+export function stunIpv6(address: string): boolean {
+  return isIpV6Address(address);
+}
+
+export function stunIpPack(address: string): Uint8Array {
+  return ipAddressToBuffer(address);
+}
+
+export function stunIpUnpack(data: Uint8Array): string {
+  return bufferToIpAddress(Buffer.from(data));
+}
+
+export function stunXorAddressPack(
+  address: string,
+  port: number,
+  transactionId: Uint8Array,
+): Uint8Array {
+  return packXorAddress([address, port], Buffer.from(transactionId));
+}
+
+export function stunXorAddressUnpackHost(
+  data: Uint8Array,
+  transactionId: Uint8Array,
+): string {
+  return unpackXorAddress(Buffer.from(data), Buffer.from(transactionId))[0];
+}
+
+export function stunErrorCodeRoundTrip(code: number, reason: string): string {
+  const [decodedCode, decodedReason] = unpackErrorCode(
+    packErrorCode([code, reason]),
+  );
+  return `${decodedCode}:${decodedReason}`;
 }

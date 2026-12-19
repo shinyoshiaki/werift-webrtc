@@ -49,12 +49,13 @@ export class RtcpSrPacket {
   readonly type = RtcpSrPacket.type;
 
   constructor(props: Pick<RtcpSrPacket, "senderInfo"> & Partial<RtcpSrPacket>) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("ssrc" in props) this.ssrc = props.ssrc!;
-    if ("senderInfo" in props) this.senderInfo = props.senderInfo!;
-    if ("reports" in props) this.reports = props.reports!;
-    if ("type" in props) this.type = props.type!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("ssrc")) this.ssrc = props.ssrc!;
+    if (keys.includes("senderInfo")) this.senderInfo = props.senderInfo!;
+    if (keys.includes("reports")) this.reports = props.reports!;
+    if (keys.includes("type")) this.type = props.type!;
   }
 
   toJSON() {
@@ -104,12 +105,13 @@ export class RtcpSenderInfo {
   octetCount!: number;
 
   constructor(props: Partial<RtcpSenderInfo> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("ntpTimestamp" in props) this.ntpTimestamp = props.ntpTimestamp!;
-    if ("rtpTimestamp" in props) this.rtpTimestamp = props.rtpTimestamp!;
-    if ("packetCount" in props) this.packetCount = props.packetCount!;
-    if ("octetCount" in props) this.octetCount = props.octetCount!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("ntpTimestamp")) this.ntpTimestamp = props.ntpTimestamp!;
+    if (keys.includes("rtpTimestamp")) this.rtpTimestamp = props.rtpTimestamp!;
+    if (keys.includes("packetCount")) this.packetCount = props.packetCount!;
+    if (keys.includes("octetCount")) this.octetCount = props.octetCount!;
   }
 
   toJSON() {

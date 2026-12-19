@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import {
   RTP_EXTENSION_URI,
   serializeAbsSendTime,
@@ -6,7 +8,9 @@ import {
   serializeSdesRTPStreamID,
   serializeTransportWideCC,
 } from "./headerExtension";
-import type { Extension, RtpHeader } from "./rtp";
+import type { Extension } from "./rtp";
+
+type RtpHeaderTarget = { extensions: Extension[] };
 
 /** A negotiated header extension: its id and URI (`a=extmap`). */
 export type NegotiatedHeaderExtension = { id: number; uri: string };
@@ -89,7 +93,7 @@ export function buildSendHeaderExtensions(
  * @returns the extended transport-wide sequence, or undefined without TWCC.
  */
 export function stampHopByHopExtensions(
-  header: RtpHeader,
+  header: RtpHeaderTarget,
   negotiated: NegotiatedHeaderExtension[],
   {
     twccOn,

@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { AlertDesc } from "../../../record/const";
 import { FragmentedHandshake } from "../../../record/message/fragment";
 import type { Handshake } from "../../../typings/domain";
@@ -17,7 +19,7 @@ import { HandshakeType } from "../../const";
  * } NewSessionTicket;
  */
 export class NewSessionTicket implements Handshake {
-  msgType = HandshakeType.new_session_ticket_4 as any;
+  msgType: HandshakeType = HandshakeType.new_session_ticket_4;
   messageSeq?: number;
 
   /** RFC 8446 ticket_lifetime (seconds; 0 = immediately stale). */

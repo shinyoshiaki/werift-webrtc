@@ -109,6 +109,7 @@ export type {
 } from "./sender/retransmissionHistory";
 
 const log = debug("werift:packages/webrtc/src/media/rtpSender.ts");
+const redPacketLog = debug("packages/rtp/src/rtp/red/packet.ts");
 
 export type RTCRtpSenderOptions = {
   /**
@@ -1158,11 +1159,14 @@ export class RTCRtpSender {
       !opts.isProbePadding &&
       !opts.isRetransmission;
     const estimatedPayloadLen = useRed
-      ? this.redEncoder.serializedLengthWith({
-          block: payload,
-          timestamp: header.timestamp,
-          blockPT: this.redRedundantPayloadType!,
-        })
+      ? this.redEncoder.serializedLengthWith(
+          {
+            block: payload,
+            timestamp: header.timestamp,
+            blockPT: this.redRedundantPayloadType!,
+          },
+          redPacketLog,
+        )
       : payload.length;
     const rfcPaddingLen =
       header.padding && header.paddingSize > 0 ? header.paddingSize : 0;
@@ -1233,7 +1237,7 @@ export class RTCRtpSender {
         timestamp: header.timestamp,
         blockPT: this.redRedundantPayloadType!,
       });
-      rtpPayload = this.redEncoder.build().serialize();
+      rtpPayload = this.redEncoder.build().serialize(redPacketLog);
     }
     const redPayload = rtpPayload;
     const payloadOctetsForSr = rtpPayload.length;
