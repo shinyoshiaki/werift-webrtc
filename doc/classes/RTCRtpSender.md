@@ -318,19 +318,25 @@ The same sender can resume sending after `replaceTrack(track)`.
 
 ### getParameters()
 
-> **getParameters**(): `object`
+> **getParameters**(): [`RTCRtpSenderParameters`](../interfaces/RTCRtpSenderParameters.md)
+
+The sender's current parameters (W3C webrtc-pc `getParameters()`), as a
+new object on every call.
+
+- `encodings`: copies of the send encodings.
+- `codecs`: `[[SendCodecs]]`, the codecs the applied answer / pranswer
+  negotiated for sending, in that description's priority order (the
+  remote answer's order on the offerer, the local answer's order on the
+  answerer; RTX and RED included), as W3C `RTCRtpCodecParameters`
+  dictionaries (`sdpFmtpLine` is the `a=fmtp` line). Empty before an
+  answer or pranswer is applied (also after `createOffer()`, an applied
+  offer and `createAnswer()`); a rollback restores the earlier value.
+
+`transactionId`, `headerExtensions` and `rtcp` are not returned yet.
 
 #### Returns
 
-`object`
-
-##### encodings
-
-> **encodings**: `object`[]
-
-###### Index Signature
-
-\[`key`: `string`\]: `unknown`
+[`RTCRtpSenderParameters`](../interfaces/RTCRtpSenderParameters.md)
 
 ***
 
@@ -525,74 +531,6 @@ without `RTCRtpSender` (for example through `SrtpSession`) can use
 
 ***
 
-### restoreSendParams()
-
-> **restoreSendParams**(`snapshot`): `void`
-
-Internal: return to a negotiation baseline's send parameters.
-
-#### Parameters
-
-##### snapshot
-
-###### cname
-
-`string` \| `undefined` = `...`
-
-###### codec
-
-[`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined` = `...`
-
-###### headerExtensions
-
-[`RTCRtpHeaderExtensionParameters`](RTCRtpHeaderExtensionParameters.md)[] = `...`
-
-###### mid
-
-`string` \| `undefined` = `...`
-
-###### negotiatedCodecs
-
-[`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[] = `...`
-
-###### proposedPrimaryCodec
-
-[`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined` = `...`
-
-###### redRedundantPayloadType
-
-`number` \| `undefined` = `...`
-
-###### repairedRtpStreamId
-
-`string` \| `undefined` = `...`
-
-###### rtpStreamId
-
-`string` \| `undefined` = `...`
-
-###### rtxPayloadType
-
-`number` \| `undefined` = `...`
-
-###### sendPrimaryCodec
-
-[`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined` = `...`
-
-###### track
-
-[`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\> \| `null` = `...`
-
-###### trackCodec
-
-[`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined` = `...`
-
-#### Returns
-
-`void`
-
-***
-
 ### runRtcp()
 
 > **runRtcp**(): `Promise`\<`void`\>
@@ -720,70 +658,6 @@ Re-subscribe algorithm-specific events on the new concrete instance.
 #### Returns
 
 `void`
-
-***
-
-### snapshotSendParams()
-
-> **snapshotSendParams**(): `object`
-
-Internal: the negotiated send parameters, for a negotiation baseline.
-
-#### Returns
-
-`object`
-
-##### cname
-
-> **cname**: `string` \| `undefined`
-
-##### codec
-
-> **codec**: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`
-
-##### headerExtensions
-
-> **headerExtensions**: [`RTCRtpHeaderExtensionParameters`](RTCRtpHeaderExtensionParameters.md)[]
-
-##### mid
-
-> **mid**: `string` \| `undefined`
-
-##### negotiatedCodecs
-
-> **negotiatedCodecs**: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md)[]
-
-##### proposedPrimaryCodec
-
-> **proposedPrimaryCodec**: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`
-
-##### redRedundantPayloadType
-
-> **redRedundantPayloadType**: `number` \| `undefined`
-
-##### repairedRtpStreamId
-
-> **repairedRtpStreamId**: `string` \| `undefined`
-
-##### rtpStreamId
-
-> **rtpStreamId**: `string` \| `undefined`
-
-##### rtxPayloadType
-
-> **rtxPayloadType**: `number` \| `undefined`
-
-##### sendPrimaryCodec
-
-> **sendPrimaryCodec**: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`
-
-##### track
-
-> **track**: [`MediaStreamTrack`](MediaStreamTrack.md)\<[`Kind`](../type-aliases/Kind.md)\> \| `null`
-
-##### trackCodec
-
-> **trackCodec**: [`RTCRtpCodecParameters`](RTCRtpCodecParameters.md) \| `undefined`
 
 ***
 

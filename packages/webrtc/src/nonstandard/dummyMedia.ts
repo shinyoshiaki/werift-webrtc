@@ -30,6 +30,23 @@ const VP8_DELTA_FRAME = Buffer.from(
   "hex",
 );
 
+/**
+ * The RTP payload of one dummy VP8 frame (one packet per frame): the payload
+ * descriptor with S=1 and `pictureId`, then a decodable keyframe or delta
+ * frame body. {@link createDummyVideoTrack} sends these; the WPT runner's
+ * dummy source (`tools/wpt-runner/dummyMedia.ts`) sends them too while its
+ * sender negotiated VP8.
+ */
+export function createDummyVp8Payload(options: {
+  keyframe: boolean;
+  pictureId: number;
+}) {
+  return Buffer.concat([
+    createVp8PayloadDescriptor({ start: true, pictureId: options.pictureId }),
+    options.keyframe ? VP8_KEYFRAME : VP8_DELTA_FRAME,
+  ]);
+}
+
 export interface DummyAudioOptions {
   packetIntervalMs: number;
 }
@@ -99,11 +116,8 @@ export function createDummyVideoTrack(
           ssrc,
           marker: true,
         }),
-        Buffer.concat([
-          // One packet per frame: S=1 on every packet.
-          createVp8PayloadDescriptor({ start: true, pictureId }),
-          isKeyframe ? VP8_KEYFRAME : VP8_DELTA_FRAME,
-        ]),
+        // One packet per frame: S=1 on every packet.
+        createDummyVp8Payload({ keyframe: isKeyframe, pictureId }),
       );
     },
     nextTimestamp: (timestamp) => timestamp + VIDEO_TIMESTAMP_STEP,
@@ -112,7 +126,12 @@ export function createDummyVideoTrack(
   return { track, source };
 }
 
-class ScheduledRtpSource implements DummySource {
+/**
+ * Writes `buildPacket`'s packet to `track` every `intervalMs` (drift-free
+ * schedule) until stopped or the track stops.
+ * @internal Shared with the WPT runner's dummy source.
+ */
+export class ScheduledRtpSource implements DummySource {
   private readonly props: {
     track: MediaStreamTrack;
     intervalMs: number;
