@@ -142,9 +142,9 @@ ide:
   <defs>
     <marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
   </defs>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:240" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:247" tabindex="0">
     <rect x="10" y="20" width="220" height="44" rx="6"/>
-    <text x="20" y="38">① validateRemote</text><text x="20" y="54">descriptionValidation.ts:240</text>
+    <text x="20" y="38">① validateRemote</text><text x="20" y="54">descriptionValidation.ts:247</text>
   </g>
   <g class="box" data-review-link="review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:171" tabindex="0">
     <rect x="270" y="20" width="240" height="44" rx="6"/>
@@ -189,7 +189,7 @@ ide:
   </g>
 </svg>
 
-**① validateRemote** — 入力は remote description と signaling state、出力は張り直す transport の集合です。live な状態へ何も書き込まずに検証します。修正前はここで「接続中の transport の fingerprint が違う」ことを見つけると、ICE 資格情報を見ずに一律で `InvalidModificationError` を投げていました（図の赤い点線）。修正後は②の結果をそのまま返します。[packages/webrtc/src/negotiation/descriptionValidation.ts:240](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:240)
+**① validateRemote** — 入力は remote description と signaling state、出力は張り直す transport の集合です。live な状態へ何も書き込まずに検証します。修正前はここで「接続中の transport の fingerprint が違う」ことを見つけると、ICE 資格情報を見ずに一律で `InvalidModificationError` を投げていました（図の赤い点線）。修正後は②の結果をそのまま返します。[packages/webrtc/src/negotiation/descriptionValidation.ts:247](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:247)
 
 **② planDtlsAssociations** — 入力は remote SDP、出力は `newAssociation` になった transport の集合です。m-line ごとにどの live transport を記述しているかを決めてから③を呼びます。BUNDLE の非 tag メンバーは③に渡さず、tag と fingerprint が違えば拒否します（[descriptionValidation.ts:211](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:211)）。BUNDLE から外れて別の transport へ移る m-line は、共有中の transport を記述していないので reuse にします（[descriptionValidation.ts:187](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:187)）。[packages/webrtc/src/negotiation/descriptionValidation.ts:171](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:171)
 
@@ -220,7 +220,7 @@ ide:
 - 拒否の実接続テスト: fingerprint 欠落 16 通り [packages/webrtc/tests/issue/927.test.ts:504](review-file:packages/webrtc/tests/issue/927.test.ts:504)、BUNDLE 分割 [927.test.ts:569](review-file:packages/webrtc/tests/issue/927.test.ts:569)、BUNDLE メンバー不一致 [927.test.ts:622](review-file:packages/webrtc/tests/issue/927.test.ts:622)、connecting 中の拒否 [927.test.ts:793](review-file:packages/webrtc/tests/issue/927.test.ts:793) と [927.test.ts:844](review-file:packages/webrtc/tests/issue/927.test.ts:844)。
 - role 反転: [packages/webrtc/tests/issue/927.test.ts:455](review-file:packages/webrtc/tests/issue/927.test.ts:455)
 
-**差分の読み順**: [descriptionValidation.ts:240](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:240) → [descriptionValidation.ts:171](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:171) → [dtlsAssociationPlan.ts:23](review-diff:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:23) → [dtlsAssociationPlan.ts:64](review-diff:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:64) → [dtlsAssociationPlan.ts:75](review-diff:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:75) → [dtls-fingerprint.ts:132](review-diff:packages/webrtc/src/transport/dtls-fingerprint.ts:132) → [peerConnection.ts:2426](review-diff:packages/webrtc/src/peerConnection.ts:2426)
+**差分の読み順**: [descriptionValidation.ts:247](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:247) → [descriptionValidation.ts:171](review-diff:packages/webrtc/src/negotiation/descriptionValidation.ts:171) → [dtlsAssociationPlan.ts:23](review-diff:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:23) → [dtlsAssociationPlan.ts:64](review-diff:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:64) → [dtlsAssociationPlan.ts:75](review-diff:packages/webrtc/src/negotiation/dtlsAssociationPlan.ts:75) → [dtls-fingerprint.ts:132](review-diff:packages/webrtc/src/transport/dtls-fingerprint.ts:132) → [peerConnection.ts:2426](review-diff:packages/webrtc/src/peerConnection.ts:2426)
 
 ## 2章 commit 手順: 古い相手に別れを告げてから、新しい相手と handshake する
 
@@ -244,7 +244,7 @@ ide:
     <rect x="10" y="20" width="210" height="44" rx="6"/>
     <text x="20" y="38">① pinReplacedAssociations</text><text x="20" y="54">peerConnection.ts:2231</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/peerConnection.ts:2234" tabindex="0">
+  <g class="box">
     <rect x="250" y="20" width="220" height="44" rx="6"/>
     <text x="260" y="38">② commitIceRestartIfAnyStaged</text><text x="260" y="54">peerConnection.ts:2234</text>
   </g>
@@ -252,7 +252,7 @@ ide:
     <rect x="500" y="20" width="240" height="44" rx="6"/>
     <text x="510" y="38">③ startsNewDtlsAssociation</text><text x="510" y="54">remoteMediaApplication.ts:554</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls.ts:510" tabindex="0">
+  <g class="box">
     <rect x="770" y="20" width="200" height="44" rx="6"/>
     <text x="780" y="38">④ setRemoteParams</text><text x="780" y="54">dtls.ts:510</text>
   </g>
@@ -276,9 +276,9 @@ ide:
     <rect x="250" y="280" width="240" height="44" rx="6"/>
     <text x="260" y="298">⑨ old（旧ピア）</text><text x="260" y="314">①の旧 selected pair 経由</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls.ts:646" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls.ts:660" tabindex="0">
     <rect x="770" y="280" width="200" height="44" rx="6"/>
-    <text x="780" y="298">⑩ start()</text><text x="780" y="314">dtls.ts:646</text>
+    <text x="780" y="298">⑩ start()</text><text x="780" y="314">dtls.ts:660</text>
   </g>
   <path class="added" d="M220 42H250" marker-end="url(#m2)"/>
   <path class="same" d="M470 42H500" marker-end="url(#m2)"/>
@@ -307,11 +307,11 @@ ide:
 
 **① pinReplacedAssociations** — 入力は 1章で預けた張り直す transport の集合、出力は各 transport の今の selected pair の記録です。ICE の世代を切り替える前に旧 pair を固定します。世代が変わると selected pair が消え、old 宛ての ABORT や close_notify を送る経路がなくなるためです。[packages/webrtc/src/peerConnection.ts:2231](review-diff:packages/webrtc/src/peerConnection.ts:2231)、本体は [packages/webrtc/src/transport/dtls.ts:550](review-diff:packages/webrtc/src/transport/dtls.ts:550) と [packages/webrtc/src/negotiationTransaction.ts:624](review-diff:packages/webrtc/src/negotiationTransaction.ts:624)
 
-**② commitIceRestartIfAnyStaged** — 入力は stage 済みの ICE restart、出力は切り替えた ICE 世代です。既存の関数で、b の ufrag / pwd で ICE が新しい世代になります。この処理自体は変えていません。[packages/webrtc/src/peerConnection.ts:2234](review-diff:packages/webrtc/src/peerConnection.ts:2234)
+**② commitIceRestartIfAnyStaged** — 入力は stage 済みの ICE restart、出力は切り替えた ICE 世代です。既存の関数で、b の ufrag / pwd で ICE が新しい世代になります。この処理自体は変えていません。[packages/webrtc/src/peerConnection.ts:2234](review-file:packages/webrtc/src/peerConnection.ts:2234)
 
 **③ startsNewDtlsAssociation** — 入力は DTLS transport、出力は 1章で預けた集合に含まれるかどうか（真偽値）です。remote answer はここ、remote offer は `setLocalDescription` の [packages/webrtc/src/negotiation/transportActivation.ts:162](review-diff:packages/webrtc/src/negotiation/transportActivation.ts:162) で同じ分岐をします。[packages/webrtc/src/negotiation/remoteMediaApplication.ts:554](review-diff:packages/webrtc/src/negotiation/remoteMediaApplication.ts:554)
 
-**④ setRemoteParams** — ③が no のとき、つまり同じ association のままのときの従来経路です。入力は remote DTLS parameters で、出力は現在の association の認証条件の更新（または不一致なら `failed`）です。呼び出しは [remoteMediaApplication.ts:565](review-diff:packages/webrtc/src/negotiation/remoteMediaApplication.ts:565) です。[packages/webrtc/src/transport/dtls.ts:510](review-diff:packages/webrtc/src/transport/dtls.ts:510)
+**④ setRemoteParams** — ③が no のとき、つまり同じ association のままのときの従来経路です。入力は remote DTLS parameters で、出力は現在の association の認証条件の更新（または不一致なら `failed`）です。呼び出しは [remoteMediaApplication.ts:565](review-diff:packages/webrtc/src/negotiation/remoteMediaApplication.ts:565) です。[packages/webrtc/src/transport/dtls.ts:510](review-file:packages/webrtc/src/transport/dtls.ts:510)
 
 **⑤ retireAssociationPath** — 入力は旧 association の carrier、出力は ICE から切り離された旧 carrier です。以後は old から受信せず、送信は①で固定した pair だけを使います。[packages/webrtc/src/transport/dtls.ts:560](review-diff:packages/webrtc/src/transport/dtls.ts:560)
 
@@ -323,7 +323,7 @@ ide:
 
 **⑨ old（旧ピア）** — 手順の外側にいる相手です。①で固定した旧 selected pair 経由でだけ ⑥の SCTP ABORT と ⑦の close_notify を受け取り、DataChannel と DTLS transport を閉じます。旧ピアを閉じないまま a を新ピアへ移すのが handover の前提です。
 
-**⑩ start()** — 入力は新しい remote parameters と新しい carrier、出力は b の証明書で検証された新しい handshake です。詳細は `startSerial` の [dtls.ts:1067](review-diff:packages/webrtc/src/transport/dtls.ts:1067) にあります。b の fingerprint で証明書を検証し、合わなければ `failed` になり、old には戻りません。[packages/webrtc/src/transport/dtls.ts:646](review-diff:packages/webrtc/src/transport/dtls.ts:646)
+**⑩ start()** — 入力は新しい remote parameters と新しい carrier、出力は b の証明書で検証された新しい handshake です。詳細は `startSerial` の [dtls.ts:1069](review-diff:packages/webrtc/src/transport/dtls.ts:1069) にあります。b の fingerprint で証明書を検証し、合わなければ `failed` になり、old には戻りません。[packages/webrtc/src/transport/dtls.ts:660](review-diff:packages/webrtc/src/transport/dtls.ts:660)
 
 **確認方法**:
 
@@ -332,7 +332,7 @@ ide:
 - 中断と失敗: 張り直し中の再 handover [927.test.ts:903](review-file:packages/webrtc/tests/issue/927.test.ts:903)、`close()` [927.test.ts:941](review-file:packages/webrtc/tests/issue/927.test.ts:941)、切替後の想定外失敗でも元に戻らない [927.test.ts:1097](review-file:packages/webrtc/tests/issue/927.test.ts:1097)
 - 固定した pair でだけ送る性質（PBT）: [packages/webrtc/tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts:369](review-file:packages/webrtc/tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts:369)
 
-**差分の読み順**: [peerConnection.ts:2231](review-diff:packages/webrtc/src/peerConnection.ts:2231) → [negotiationTransaction.ts:624](review-diff:packages/webrtc/src/negotiationTransaction.ts:624) → [dtls.ts:550](review-diff:packages/webrtc/src/transport/dtls.ts:550) → [remoteMediaApplication.ts:554](review-diff:packages/webrtc/src/negotiation/remoteMediaApplication.ts:554) → [transportActivation.ts:162](review-diff:packages/webrtc/src/negotiation/transportActivation.ts:162) → [dtls.ts:560](review-diff:packages/webrtc/src/transport/dtls.ts:560) → [dtls.ts:571](review-diff:packages/webrtc/src/transport/dtls.ts:571) → [dtls.ts:646](review-diff:packages/webrtc/src/transport/dtls.ts:646) → [peerConnection.ts:2463](review-diff:packages/webrtc/src/peerConnection.ts:2463)
+**差分の読み順**: [peerConnection.ts:2231](review-diff:packages/webrtc/src/peerConnection.ts:2231) → [negotiationTransaction.ts:624](review-diff:packages/webrtc/src/negotiationTransaction.ts:624) → [dtls.ts:550](review-diff:packages/webrtc/src/transport/dtls.ts:550) → [remoteMediaApplication.ts:554](review-diff:packages/webrtc/src/negotiation/remoteMediaApplication.ts:554) → [transportActivation.ts:162](review-diff:packages/webrtc/src/negotiation/transportActivation.ts:162) → [dtls.ts:560](review-diff:packages/webrtc/src/transport/dtls.ts:560) → [dtls.ts:571](review-diff:packages/webrtc/src/transport/dtls.ts:571) → [dtls.ts:660](review-diff:packages/webrtc/src/transport/dtls.ts:660) → [peerConnection.ts:2463](review-diff:packages/webrtc/src/peerConnection.ts:2463)
 
 ## 3章 旧経路の受信遮断: old が送り続けるデータを新しい接続に渡さない
 
@@ -356,17 +356,17 @@ ide:
     <rect x="10" y="20" width="220" height="44" rx="6"/>
     <text x="20" y="38">① createIceTransport</text><text x="20" y="54">dtls.ts:1069</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:50" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:51" tabindex="0">
     <rect x="250" y="20" width="220" height="44" rx="6"/>
-    <text x="260" y="38">② fromPreviousSelectedPair</text><text x="260" y="54">dtls-ice-transport.ts:50</text>
+    <text x="260" y="38">② fromPreviousSelectedPair</text><text x="260" y="54">dtls-ice-transport.ts:51</text>
   </g>
   <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:51" tabindex="0">
     <rect x="490" y="20" width="220" height="44" rx="6"/>
     <text x="500" y="38">③ DTLS を破棄</text><text x="500" y="54">dtls-ice-transport.ts:51</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:69" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:74" tabindex="0">
     <rect x="730" y="20" width="210" height="44" rx="6"/>
-    <text x="740" y="38">④ deliverAuthenticated</text><text x="740" y="54">dtls-ice-transport.ts:69</text>
+    <text x="740" y="38">④ deliverAuthenticated</text><text x="740" y="54">dtls-ice-transport.ts:74</text>
   </g>
   <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls.ts:571" tabindex="0">
     <rect x="10" y="150" width="220" height="44" rx="6"/>
@@ -380,7 +380,7 @@ ide:
     <rect x="490" y="150" width="220" height="44" rx="6"/>
     <text x="500" y="168">⑦ RTP/RTCP を破棄</text><text x="500" y="184">dtls.ts:1453</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls.ts:1510" tabindex="0">
+  <g class="box">
     <rect x="730" y="150" width="210" height="44" rx="6"/>
     <text x="740" y="168">⑧ handleMediaPacket</text><text x="740" y="184">dtls.ts:1510</text>
   </g>
@@ -409,11 +409,11 @@ ide:
 
 **① createIceTransport** — 入力は DTLS transport の association 番号、出力は `acceptPreviousSelectedPair` の初期値です。初回の association（番号 0）だけ true で始めます。張り直した association の carrier は false で始めるので、旧 pair の DTLS は届きません。[packages/webrtc/src/transport/dtls.ts:1069](review-diff:packages/webrtc/src/transport/dtls.ts:1069)
 
-**② fromPreviousSelectedPair** — 入力は ICE datagram と `acceptPreviousSelectedPair`、出力は旧 pair の DTLS を配送するか破棄するかです。旧 selected pair から来た DTLS を、`acceptPreviousSelectedPair` が true のときだけ渡します。修正前は常に渡していたので、old の DTLS レコードが新しい association に届くことがありました。[packages/webrtc/src/transport/dtls-ice-transport.ts:50](review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:50)
+**② fromPreviousSelectedPair** — 入力は ICE datagram と `acceptPreviousSelectedPair`、出力は旧 pair の DTLS を配送するか破棄するかです。旧 selected pair から来た DTLS を、`acceptPreviousSelectedPair` が true のときだけ渡します。修正前は常に渡していたので、old の DTLS レコードが新しい association に届くことがありました。[packages/webrtc/src/transport/dtls-ice-transport.ts:51](review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:51)
 
 **③ DTLS を破棄** — ②が false のときの出力です。旧 pair の DTLS はここで捨て、新しい association にも古い association にも渡しません。[packages/webrtc/src/transport/dtls-ice-transport.ts:51](review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:51)
 
-**④ deliverAuthenticated** — 入力は現世代の認証済み datagram、出力は配送と `acceptPreviousSelectedPair` の更新です。現在の世代の認証済み pair から DTLS を受け取ったら true にします。これで b と再び ICE restart した後は、b の旧 pair からの DTLS を従来どおり受け取れます。[packages/webrtc/src/transport/dtls-ice-transport.ts:69](review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:69)
+**④ deliverAuthenticated** — 入力は現世代の認証済み datagram、出力は配送と `acceptPreviousSelectedPair` の更新です。現在の世代の認証済み pair から DTLS を受け取ったら true にします。これで b と再び ICE restart した後は、b の旧 pair からの DTLS を従来どおり受け取れます。[packages/webrtc/src/transport/dtls-ice-transport.ts:74](review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:74)
 
 **⑤ 新 association（b）** — ⑦⑧を通って b のデータが届く先です。②が true のときは旧 pair 由来の DTLS も届きますが、handover 直後は false なので b の現世代の path だけです。association の番号と carrier の作り直しは `beginNewAssociation` です。[packages/webrtc/src/transport/dtls.ts:571](review-diff:packages/webrtc/src/transport/dtls.ts:571)
 
@@ -421,7 +421,7 @@ ide:
 
 **⑦ RTP / RTCP を破棄** — ⑥で旧 pair と判定されたときの出力です。old が旧 selected pair で送り続ける RTP/RTCP は新しい接続に届きません。[packages/webrtc/src/transport/dtls.ts:1453](review-diff:packages/webrtc/src/transport/dtls.ts:1453)
 
-**⑧ handleMediaPacket** — 入力は現世代の認証済み media datagram、出力は新しい SRTP/SRTCP 鍵での復号とアプリへの配送です。新しい相手から認証済みのデータを受け取った時点で ⑥の制限は外れます（[dtls.ts:1446](review-diff:packages/webrtc/src/transport/dtls.ts:1446)）。[packages/webrtc/src/transport/dtls.ts:1510](review-diff:packages/webrtc/src/transport/dtls.ts:1510)
+**⑧ handleMediaPacket** — 入力は現世代の認証済み media datagram、出力は新しい SRTP/SRTCP 鍵での復号とアプリへの配送です。新しい相手から認証済みのデータを受け取った時点で ⑥の制限は外れます（[dtls.ts:1446](review-diff:packages/webrtc/src/transport/dtls.ts:1446)）。[packages/webrtc/src/transport/dtls.ts:1510](review-file:packages/webrtc/src/transport/dtls.ts:1510)
 
 **確認方法**:
 
@@ -429,7 +429,7 @@ ide:
 - b との ICE restart 後は旧 pair の DTLS を受け取る: [927.test.ts:305](review-file:packages/webrtc/tests/issue/927.test.ts:305)
 - carrier の性質（PBT、性質 C）: [packages/webrtc/tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts:369](review-file:packages/webrtc/tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts:369)
 
-**差分の読み順**: [dtls.ts:1069](review-diff:packages/webrtc/src/transport/dtls.ts:1069) → [dtls-ice-transport.ts:50](review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:50) → [dtls-ice-transport.ts:69](review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:69) → [dtls.ts:1446](review-diff:packages/webrtc/src/transport/dtls.ts:1446) → [dtls.ts:1452](review-diff:packages/webrtc/src/transport/dtls.ts:1452) → [dtls.ts:1510](review-diff:packages/webrtc/src/transport/dtls.ts:1510)
+**差分の読み順**: [dtls.ts:1069](review-diff:packages/webrtc/src/transport/dtls.ts:1069) → [dtls-ice-transport.ts:51](review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:51) → [dtls-ice-transport.ts:74](review-diff:packages/webrtc/src/transport/dtls-ice-transport.ts:74) → [dtls.ts:1446](review-diff:packages/webrtc/src/transport/dtls.ts:1446) → [dtls.ts:1452](review-diff:packages/webrtc/src/transport/dtls.ts:1452) → [dtls.ts:1453](review-diff:packages/webrtc/src/transport/dtls.ts:1453)
 
 ## 4章 SCTP の張り直し: 旧 port で終わらせ、新 port で始める
 
@@ -449,17 +449,17 @@ ide:
   <defs>
     <marker id="m4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
   </defs>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/sctpManager.ts:473" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/sctpManager.ts:477" tabindex="0">
     <rect x="10" y="20" width="290" height="44" rx="6"/>
-    <text x="20" y="38">① setRemoteSCTP</text><text x="20" y="54">sctpManager.ts:473</text>
+    <text x="20" y="38">① setRemoteSCTP</text><text x="20" y="54">sctpManager.ts:477</text>
   </g>
   <g class="box" data-review-link="review-diff:packages/webrtc/src/sctpManager.ts:440" tabindex="0">
     <rect x="345" y="20" width="290" height="44" rx="6"/>
     <text x="355" y="38">② resetForNewDtlsAssociation</text><text x="355" y="54">sctpManager.ts:440</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/sctp.ts:297" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/sctp.ts:299" tabindex="0">
     <rect x="680" y="20" width="290" height="44" rx="6"/>
-    <text x="690" y="38">③ resetAssociation</text><text x="690" y="54">sctp.ts:297</text>
+    <text x="690" y="38">③ resetAssociation</text><text x="690" y="54">sctp.ts:299</text>
   </g>
   <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/sctp.ts:300" tabindex="0">
     <rect x="10" y="140" width="290" height="44" rx="6"/>
@@ -469,9 +469,9 @@ ide:
     <rect x="345" y="140" width="290" height="44" rx="6"/>
     <text x="355" y="158">⑤ closeDataChannels（失敗時）</text><text x="355" y="174">sctp.ts:303</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/sctp.ts:329" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/sctp.ts:363" tabindex="0">
     <rect x="680" y="140" width="290" height="44" rx="6"/>
-    <text x="690" y="158">⑥ bindAssociation</text><text x="690" y="174">sctp.ts:329</text>
+    <text x="690" y="158">⑥ bindAssociation</text><text x="690" y="174">sctp.ts:363</text>
   </g>
   <g class="box" data-review-link="review-diff:packages/webrtc/src/sctpManager.ts:462" tabindex="0">
     <rect x="10" y="260" width="290" height="44" rx="6"/>
@@ -505,17 +505,17 @@ ide:
   </g>
 </svg>
 
-**① setRemoteSCTP** — 入力は remote の application m-line、出力は保留または即時適用です。張り直す transport なら、b の `sctp-port` / `max-message-size` をすぐに適用せず保留します。すぐに適用すると、④の ABORT が b の新しい port 宛てになり、old に届きません（図の赤い点線）。[packages/webrtc/src/sctpManager.ts:473](review-diff:packages/webrtc/src/sctpManager.ts:473)
+**① setRemoteSCTP** — 入力は remote の application m-line、出力は保留または即時適用です。張り直す transport なら、b の `sctp-port` / `max-message-size` をすぐに適用せず保留します。すぐに適用すると、④の ABORT が b の新しい port 宛てになり、old に届きません（図の赤い点線）。[packages/webrtc/src/sctpManager.ts:477](review-diff:packages/webrtc/src/sctpManager.ts:477)
 
 **② resetForNewDtlsAssociation** — 入力は張り直す DTLS transport、出力はその transport に載っている SCTP の reset です。2章の⑥から呼ばれ、張り直す DTLS transport に載っている SCTP だけを③に渡します。[packages/webrtc/src/sctpManager.ts:440](review-diff:packages/webrtc/src/sctpManager.ts:440)
 
-**③ resetAssociation** — 入力は DTLS transport、出力は新しい association が結び付いた状態です。旧 SCTP を④で `stop()` し、成功・失敗のどちらでも旧 DataChannel が閉じた状態で⑥に進みます。[packages/webrtc/src/transport/sctp.ts:297](review-diff:packages/webrtc/src/transport/sctp.ts:297)
+**③ resetAssociation** — 入力は DTLS transport、出力は新しい association が結び付いた状態です。旧 SCTP を④で `stop()` し、成功・失敗のどちらでも旧 DataChannel が閉じた状態で⑥に進みます。[packages/webrtc/src/transport/sctp.ts:299](review-diff:packages/webrtc/src/transport/sctp.ts:299)
 
 **④ this.stop()** — 入力は旧 SCTP association、出力は old への ABORT（旧 sctp-port 宛て）です。修正前は stop の失敗がそのまま reject になり、answer 全体が失敗していました（赤い点線）。[packages/webrtc/src/transport/sctp.ts:300](review-diff:packages/webrtc/src/transport/sctp.ts:300)
 
 **⑤ closeDataChannels（失敗時）** — ④が失敗したときの出力です。例外を外へ出さずに旧 DataChannel を閉じ、⑥へ進めるようにします。成功時は `stop()` 側で旧 channel が閉じます。`changelog.md` に Behavior change として記載しています。[packages/webrtc/src/transport/sctp.ts:303](review-diff:packages/webrtc/src/transport/sctp.ts:303)
 
-**⑥ bindAssociation** — 入力は DTLS transport、出力は新しい SCTP association を bound した状態です。新旧の SCTP を同じ DTLS transport に結び付け直し、旧 association の DTLS bridge は切り離すので、旧 SCTP が新しい DTLS に書き込むことはありません（[sctp.ts:363](review-diff:packages/webrtc/src/transport/sctp.ts:363)）。[packages/webrtc/src/transport/sctp.ts:329](review-diff:packages/webrtc/src/transport/sctp.ts:329)
+**⑥ bindAssociation** — 入力は DTLS transport、出力は新しい SCTP association を bound した状態です。新旧の SCTP を同じ DTLS transport に結び付け直し、旧 association の DTLS bridge は切り離すので、旧 SCTP が新しい DTLS に書き込むことはありません（[sctp.ts:363](review-diff:packages/webrtc/src/transport/sctp.ts:363)）。本体の `bindAssociation` は [sctp.ts:329](review-file:packages/webrtc/src/transport/sctp.ts:329) です。
 
 **⑦ discardDeferredRemoteSctp** — 入力は保留済みの remote SCTP 情報、出力はそれを捨てた状態です。description の適用が失敗したとき（[peerConnection.ts:2525](review-diff:packages/webrtc/src/peerConnection.ts:2525)、[transportActivation.ts:185](review-diff:packages/webrtc/src/negotiation/transportActivation.ts:185)）と `close()` のときに、保留を捨てます。失敗した answer の port が次の description に混ざることはありません。[packages/webrtc/src/sctpManager.ts:462](review-diff:packages/webrtc/src/sctpManager.ts:462)
 
@@ -529,7 +529,7 @@ ide:
 - 旧 SCTP の停止失敗でも b とつながる: [927.test.ts:1177](review-file:packages/webrtc/tests/issue/927.test.ts:1177)
 - 失敗した answer の保留が次に残らない: [927.test.ts:1059](review-file:packages/webrtc/tests/issue/927.test.ts:1059)
 
-**差分の読み順**: [sctpManager.ts:473](review-diff:packages/webrtc/src/sctpManager.ts:473) → [sctpManager.ts:440](review-diff:packages/webrtc/src/sctpManager.ts:440) → [sctp.ts:297](review-diff:packages/webrtc/src/transport/sctp.ts:297) → [sctp.ts:300](review-diff:packages/webrtc/src/transport/sctp.ts:300) → [sctp.ts:303](review-diff:packages/webrtc/src/transport/sctp.ts:303) → [sctp.ts:329](review-diff:packages/webrtc/src/transport/sctp.ts:329) → [sctp.ts:363](review-diff:packages/webrtc/src/transport/sctp.ts:363) → [sctpManager.ts:451](review-diff:packages/webrtc/src/sctpManager.ts:451) → [sctpManager.ts:462](review-diff:packages/webrtc/src/sctpManager.ts:462)
+**差分の読み順**: [sctpManager.ts:477](review-diff:packages/webrtc/src/sctpManager.ts:477) → [sctpManager.ts:440](review-diff:packages/webrtc/src/sctpManager.ts:440) → [sctp.ts:299](review-diff:packages/webrtc/src/transport/sctp.ts:299) → [sctp.ts:300](review-diff:packages/webrtc/src/transport/sctp.ts:300) → [sctp.ts:303](review-diff:packages/webrtc/src/transport/sctp.ts:303) → [sctp.ts:363](review-diff:packages/webrtc/src/transport/sctp.ts:363) → [sctpManager.ts:451](review-diff:packages/webrtc/src/sctpManager.ts:451) → [sctpManager.ts:462](review-diff:packages/webrtc/src/sctpManager.ts:462)
 
 ## 5章 DataChannel の open: 相手が作った channel の `open` を task として発火する
 
@@ -702,9 +702,9 @@ ide:
     <rect x="10" y="40" width="210" height="44" rx="6"/>
     <text x="20" y="58">① getRemoteCertificates</text><text x="20" y="74">dtls.ts:474</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/tools/wpt-runner/runner.ts:580" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/tools/wpt-runner/runner.ts:592" tabindex="0">
     <rect x="250" y="40" width="220" height="44" rx="6"/>
-    <text x="260" y="58">② createContext</text><text x="260" y="74">runner.ts:580</text>
+    <text x="260" y="58">② createContext</text><text x="260" y="74">runner.ts:592</text>
   </g>
   <g class="box" data-review-link="review-diff:packages/webrtc/tools/wpt-runner/runner.ts:564" tabindex="0">
     <rect x="500" y="40" width="220" height="44" rx="6"/>
@@ -740,7 +740,7 @@ ide:
 
 **① getRemoteCertificates** — 入力は呼び出し、出力は werift が持つ Node 本体の realm の `ArrayBuffer` です。この値自体は修正前後で同じです。[packages/webrtc/src/transport/dtls.ts:474](review-diff:packages/webrtc/src/transport/dtls.ts:474)
 
-**② createContext** — 入力は WPT のテストファイルとタイトル、出力は `vm` の sandbox です。修正前は sandbox に `ArrayBuffer` などを渡しておらず、テスト側は vm の realm の `ArrayBuffer` を使っていました。[packages/webrtc/tools/wpt-runner/runner.ts:580](review-diff:packages/webrtc/tools/wpt-runner/runner.ts:580)
+**② createContext** — 入力は WPT のテストファイルとタイトル、出力は `vm` の sandbox です。修正前は sandbox に `ArrayBuffer` などを渡しておらず、テスト側は vm の realm の `ArrayBuffer` を使っていました。[packages/webrtc/tools/wpt-runner/runner.ts:592](review-diff:packages/webrtc/tools/wpt-runner/runner.ts:592)
 
 **③ HOST_BINARY_DATA_GLOBALS** — 入力は何もなく、出力は `ArrayBuffer`・`DataView`・型付き配列をまとめた表です。Node 本体の realm のコンストラクタをここで参照します。[packages/webrtc/tools/wpt-runner/runner.ts:564](review-diff:packages/webrtc/tools/wpt-runner/runner.ts:564)
 
@@ -755,7 +755,7 @@ ide:
 - 修正後の WPT full run 10 回すべてで PASS したので baseline に追加しました（[packages/webrtc/wpt/baseline.json:827](review-file:packages/webrtc/wpt/baseline.json:827)）。sandbox の修正を戻すと、この subtest が回帰として検出されます。
 - 修正前後を 6 回ずつ交互に full run したところ、結果が一貫して変わった subtest は `getRemoteCertificates` だけでした（修正後 6/6 PASS、修正前 0/6 PASS）。
 
-**差分の読み順**: [runner.ts:564](review-diff:packages/webrtc/tools/wpt-runner/runner.ts:564) → [runner.ts:580](review-diff:packages/webrtc/tools/wpt-runner/runner.ts:580) → [runner.ts:594](review-diff:packages/webrtc/tools/wpt-runner/runner.ts:594) → [baseline.json:827](review-diff:packages/webrtc/wpt/baseline.json:827)
+**差分の読み順**: [runner.ts:564](review-diff:packages/webrtc/tools/wpt-runner/runner.ts:564) → [runner.ts:592](review-diff:packages/webrtc/tools/wpt-runner/runner.ts:592) → [runner.ts:594](review-diff:packages/webrtc/tools/wpt-runner/runner.ts:594) → [baseline.json:827](review-diff:packages/webrtc/wpt/baseline.json:827)
 
 ## 具体例の通し追跡: a が old から b へ乗り換える
 
