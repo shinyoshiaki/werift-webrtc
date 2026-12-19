@@ -197,5 +197,138 @@
       "f64"
     ],
     "returns": "string"
+  },
+  {
+    "export": "encryptedExtensionsRoundTrip",
+    "symbol": "werift_dtls_encrypted_extensions_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "keyUpdateRoundTrip",
+    "symbol": "werift_dtls_key_update_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "newSessionTicketRoundTrip",
+    "symbol": "werift_dtls_new_session_ticket_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "reassemblerPartialSize",
+    "symbol": "werift_dtls_reassembler_partial_size",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtls12SuiteCount",
+    "symbol": "werift_dtls_dtls12_suite_count",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "epoch0SequencePeek",
+    "symbol": "werift_dtls_epoch0_sequence_peek",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "extensionIdsSum",
+    "symbol": "werift_dtls_extension_ids_sum",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "signatureAlgorithmsLength",
+    "symbol": "werift_dtls_signature_algorithms_length",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "supportedVersionsClientLength",
+    "symbol": "werift_dtls_supported_versions_client_length",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "uniqueExtensionsAccepted",
+    "symbol": "werift_dtls_unique_extensions_accepted",
+    "params": [],
+    "returns": "bool"
+  },
+  {
+    "export": "dtlsAckRoundTrip",
+    "symbol": "werift_dtls_dtls_ack_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "certificate13Empty",
+    "symbol": "werift_dtls_certificate13_empty",
+    "params": [],
+    "returns": "bytes"
+  },
+  {
+    "export": "certificateRequest13Empty",
+    "symbol": "werift_dtls_certificate_request13_empty",
+    "params": [],
+    "returns": "bytes"
+  },
+  {
+    "export": "certificateVerify13Empty",
+    "symbol": "werift_dtls_certificate_verify13_empty",
+    "params": [],
+    "returns": "bytes"
+  },
+  {
+    "export": "standardHandshakeValidationSelected",
+    "symbol": "werift_dtls_standard_handshake_validation_selected",
+    "params": [],
+    "returns": "bool"
+  },
+  {
+    "export": "peerIdentityModeName",
+    "symbol": "werift_dtls_peer_identity_mode_name",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "normalizedLoopback",
+    "symbol": "werift_dtls_normalized_loopback",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "unifiedHeaderRoundTrip",
+    "symbol": "werift_dtls_unified_header_round_trip",
+    "params": [
+      "f64",
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtlsRtoMs",
+    "symbol": "werift_dtls_dtls_rto_ms",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
   }
 ]

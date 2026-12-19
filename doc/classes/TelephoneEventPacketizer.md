@@ -18,7 +18,7 @@ payload (marker defaults to false — not for new event starts).
 
 ## Extends
 
-- [`PacketizerBase`](PacketizerBase.md)
+- [`PacketizerBase`](PacketizerBase.md)\<`unknown`, `Buffer` \| [`TelephoneEventPacketizeInput`](../type-aliases/TelephoneEventPacketizeInput.md)\>
 
 ## Constructors
 
@@ -112,7 +112,7 @@ payload (marker defaults to false — not for new event starts).
 
 ### packetize()
 
-> **packetize**(`data`, `rtpTimestamp`): [`RtpPacket`](RtpPacket.md)[]
+> **packetize**(`data`, `rtpTimestamp`, `_options?`): [`RtpPacket`](RtpPacket.md)[]
 
 Packetize a telephone-event snapshot.
 Accepts structured fields (recommended) or a pre-built 4-byte Buffer.
@@ -127,6 +127,10 @@ For Buffer input, marker is false unless you use packetizeEvent/Start.
 ##### rtpTimestamp
 
 `number`
+
+##### \_options?
+
+`unknown`
 
 #### Returns
 

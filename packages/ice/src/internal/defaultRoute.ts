@@ -1,6 +1,8 @@
 import { createSocket } from "node:dgram";
 import * as dns from "node:dns/promises";
-import { isIP, isIPv6 } from "node:net";
+import { isIP } from "node:net";
+
+import { isIPv6 } from "../imports/commonSansIo";
 
 // The route probes `connect()` a UDP socket only to the addresses the agent
 // talks to anyway (its STUN / TURN servers, a remote candidate): no packet is

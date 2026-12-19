@@ -70,7 +70,7 @@ about to be written, applying a scheduled rewrite first.
 
 ##### header
 
-[`RtpHeader`](RtpHeader.md)
+`RtpHeaderTarget`
 
 ##### inputSequenceNumber
 

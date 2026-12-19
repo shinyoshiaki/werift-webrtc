@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // RFC 3551 §4.5.2 — G.722
 //
 // "Even though the actual sampling rate for G.722 audio is 16,000 Hz,
@@ -50,7 +52,7 @@ export class G722RtpPayload implements DePacketizerBase {
   }
 }
 
-export class G722Packetizer extends PacketizerBase {
+export class G722Packetizer extends PacketizerBase<unknown, Buffer> {
   /** Nominal octets per packetization frame (8000 octets/s × duration). */
   private readonly frameBytes: number;
 
@@ -67,7 +69,11 @@ export class G722Packetizer extends PacketizerBase {
     );
   }
 
-  packetize(data: Buffer, rtpTimestamp: number): RtpPacket[] {
+  packetize(
+    data: Buffer,
+    rtpTimestamp: number,
+    _options?: unknown,
+  ): RtpPacket[] {
     if (data.length === 0) {
       return [];
     }

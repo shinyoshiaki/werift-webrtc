@@ -159,7 +159,11 @@ export class DtlsSocket {
   ) => Promise<void>;
 
   /** Partially received handshake messages (RFC 6347 §4.2.3). */
-  private readonly reassembler = new HandshakeReassembler();
+  private readonly reassembler = new HandshakeReassembler({
+    log: debug(
+      "werift-dtls : packages/dtls/src/record/message/reassembler.ts : err",
+    ),
+  });
   /**
    * DTLS 1.2 application data received before the peer was authenticated.
    * Test: tests/e2e/self12_peer_auth_finished.test.ts "application data that overtakes the server Finished is delivered after onConnect"

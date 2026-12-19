@@ -110,13 +110,17 @@ MUST be set to 1 if the first OBU element is an OBU fragment that is a continuat
 
 ### getFrame()
 
-> `static` **getFrame**(`payloads`): `Buffer`\<`ArrayBuffer`\>
+> `static` **getFrame**(`payloads`, `log?`): `Buffer`\<`ArrayBuffer`\>
 
 #### Parameters
 
 ##### payloads
 
 `AV1RtpPayload`[]
+
+##### log?
+
+`Log`
 
 #### Returns
 

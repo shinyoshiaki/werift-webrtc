@@ -10,11 +10,12 @@ export class RtcpRrPacket {
   readonly type = RtcpRrPacket.type;
 
   constructor(props: Partial<RtcpRrPacket> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("ssrc" in props) this.ssrc = props.ssrc!;
-    if ("reports" in props) this.reports = props.reports!;
-    if ("type" in props) this.type = props.type!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("ssrc")) this.ssrc = props.ssrc!;
+    if (keys.includes("reports")) this.reports = props.reports!;
+    if (keys.includes("type")) this.type = props.type!;
   }
 
   serialize() {
@@ -55,16 +56,17 @@ export class RtcpReceiverInfo {
   dlsr!: number;
 
   constructor(props: Partial<RtcpReceiverInfo> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("ssrc" in props) this.ssrc = props.ssrc!;
-    if ("fractionLost" in props) this.fractionLost = props.fractionLost!;
-    if ("packetsLost" in props) this.packetsLost = props.packetsLost!;
-    if ("highestSequence" in props)
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("ssrc")) this.ssrc = props.ssrc!;
+    if (keys.includes("fractionLost")) this.fractionLost = props.fractionLost!;
+    if (keys.includes("packetsLost")) this.packetsLost = props.packetsLost!;
+    if (keys.includes("highestSequence"))
       this.highestSequence = props.highestSequence!;
-    if ("jitter" in props) this.jitter = props.jitter!;
-    if ("lsr" in props) this.lsr = props.lsr!;
-    if ("dlsr" in props) this.dlsr = props.dlsr!;
+    if (keys.includes("jitter")) this.jitter = props.jitter!;
+    if (keys.includes("lsr")) this.lsr = props.lsr!;
+    if (keys.includes("dlsr")) this.dlsr = props.dlsr!;
   }
 
   toJSON() {

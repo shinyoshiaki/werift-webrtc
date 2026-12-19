@@ -30,14 +30,15 @@ export class GenericNack {
   }
 
   constructor(props: Partial<GenericNack> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("count" in props) this.count = props.count!;
-    if ("header" in props) this.header = props.header!;
-    if ("senderSsrc" in props) this.senderSsrc = props.senderSsrc!;
-    if ("mediaSourceSsrc" in props)
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("count")) this.count = props.count!;
+    if (keys.includes("header")) this.header = props.header!;
+    if (keys.includes("senderSsrc")) this.senderSsrc = props.senderSsrc!;
+    if (keys.includes("mediaSourceSsrc"))
       this.mediaSourceSsrc = props.mediaSourceSsrc!;
-    if ("lost" in props) this.lost = props.lost!;
+    if (keys.includes("lost")) this.lost = props.lost!;
     if (!this.header) {
       this.header = new RtcpHeader({
         type: RtcpTransportLayerFeedbackType,

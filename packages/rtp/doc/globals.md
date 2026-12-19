@@ -235,6 +235,8 @@
 - [int](functions/int.md)
 - [Int](functions/Int-1.md)
 - [interfaceAddress](functions/interfaceAddress.md)
+- [isIPv4](functions/isIPv4.md)
+- [isIPv6](functions/isIPv6.md)
 - [isMedia](functions/isMedia.md)
 - [isOlderTransportWideSeq](functions/isOlderTransportWideSeq.md)
 - [isPaddingOnlyRtpPacket](functions/isPaddingOnlyRtpPacket.md)

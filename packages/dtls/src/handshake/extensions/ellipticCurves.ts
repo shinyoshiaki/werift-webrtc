@@ -18,10 +18,11 @@ export class EllipticCurves {
   public data: number[] = [];
 
   constructor(props: Partial<EllipticCurves> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("type" in props) this.type = props.type!;
-    if ("data" in props) this.data = props.data!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("data")) this.data = props.data!;
   }
 
   static createEmpty() {

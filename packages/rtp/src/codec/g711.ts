@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // RFC 3551 §4.5.14 — PCMA and PCMU (G.711)
 // Payload is raw 8-bit samples with no codec-specific header.
 // Static PT: PCMU = 0, PCMA = 8; clock rate 8000 Hz (RFC 3551 Table 4 / §6).
@@ -57,7 +59,7 @@ export class PcmaRtpPayload implements DePacketizerBase {
   }
 }
 
-abstract class G711Packetizer extends PacketizerBase {
+abstract class G711Packetizer extends PacketizerBase<unknown, Buffer> {
   protected readonly frameBytes: number;
 
   constructor(options: G711PacketizerOptions = {}) {
@@ -70,7 +72,11 @@ abstract class G711Packetizer extends PacketizerBase {
     );
   }
 
-  packetize(data: Buffer, rtpTimestamp: number): RtpPacket[] {
+  packetize(
+    data: Buffer,
+    rtpTimestamp: number,
+    _options?: unknown,
+  ): RtpPacket[] {
     if (data.length === 0) {
       return [];
     }

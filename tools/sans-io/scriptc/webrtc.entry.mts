@@ -7,6 +7,25 @@ import {
   createWebRtcTypeError,
 } from "../../../packages/webrtc/src/errors.ts";
 import { uint16Add } from "../../../packages/webrtc/src/imports/commonSansIo.ts";
+import {
+  RtpHeader,
+  RtpPacket,
+} from "../../../packages/webrtc/src/imports/rtpSansIo.ts";
+import { useSdesMid } from "../../../packages/webrtc/src/media/extension/rtpExtension.ts";
+import { CumulativeResult } from "../../../packages/webrtc/src/media/sender/cumulativeResult.ts";
+import { TwccFeedbackAdapter } from "../../../packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts";
+import { RetransmissionHistory } from "../../../packages/webrtc/src/media/sender/retransmissionHistory.ts";
+import { stripUnsupportedConstraints } from "../../../packages/webrtc/src/media/trackConstraints.ts";
+import { parseCandidateAttribute } from "../../../packages/webrtc/src/transport/iceCandidateAttribute.ts";
+import { CompatibilityOptionValues } from "../../../packages/webrtc/src/api/compatibilityOptions.ts";
+import { WrittenRtpTimeline } from "../../../packages/webrtc/src/media/sender/writtenTimeline.ts";
+import {
+  POLYFILL_GLOBAL_CONSTRUCTORS,
+  PolyfillTargets,
+  resolvePolyfillTargets,
+} from "../../../packages/webrtc/src/polyfill/targets.ts";
+import { bindTrackStop } from "../../../packages/webrtc/src/polyfill/trackStop.ts";
+import { toDOMString, toEnum } from "../../../packages/webrtc/src/webidl.ts";
 import { useNACK } from "../../../packages/webrtc/src/media/extension/rtcpFeedback.ts";
 import {
   cloneCodecParameters,
@@ -233,4 +252,85 @@ export function invalidStateException(message: string): string {
 
 export function typeErrorMessage(message: string): string {
   return createWebRtcTypeError(message).message;
+}
+
+export function rtpExtensionMidUri(): string {
+  return useSdesMid().uri;
+}
+
+export function cumulativeResultReceiveBitrate(
+  size: number,
+  recvMs: number,
+): number {
+  const result = new CumulativeResult();
+  result.addPacket(size, 0, 0);
+  result.addPacket(size, 20, recvMs);
+  return result.receiveBitrate;
+}
+
+export function twccFeedbackAdapterSends(wideSeq: number, nowMs: number): number {
+  const adapter = new TwccFeedbackAdapter(1000);
+  const extSeq = adapter.onSent({
+    wideSeq,
+    size: 100,
+    sendingAtMs: nowMs,
+    sentAtMs: nowMs,
+  });
+  adapter.prune(nowMs + 1);
+  return extSeq + adapter.size;
+}
+
+export function retransmissionHistoryHit(seq: number, nowMs: number): number {
+  const history = new RetransmissionHistory({ maxPackets: 8 });
+  const packet = new RtpPacket(
+    new RtpHeader({ sequenceNumber: seq }),
+    Buffer.alloc(0),
+  );
+  history.put(packet, nowMs);
+  return history.getForRetransmission(seq, nowMs) === packet
+    ? history.getStats().hits
+    : 0;
+}
+
+export function strippedConstraintsDevice(deviceId: string): string {
+  const value = stripUnsupportedConstraints({
+    deviceId,
+    width: 1,
+    advanced: [{ deviceId: "b", height: 2 }],
+  }).deviceId;
+  return typeof value === "string" ? value : "";
+}
+
+export function parsedCandidateIp(raw: string): string {
+  return parseCandidateAttribute(raw)?.ip ?? "";
+}
+
+export function compatibilityOptionCount(): number {
+  return Object.keys(CompatibilityOptionValues).length;
+}
+
+export function writtenTimelineRewriteStep(
+  from: number,
+  step: number,
+  input: number,
+): number {
+  const timeline = new WrittenRtpTimeline();
+  timeline.switchFrom(from, step);
+  timeline.written(input);
+  const rewritten = timeline.rewriteFor(input);
+  timeline.sent(input, input + step);
+  return rewritten ? rewritten.step : -1;
+}
+
+export function polyfillTargetSummary(): string {
+  const install = resolvePolyfillTargets(undefined);
+  return `${POLYFILL_GLOBAL_CONSTRUCTORS.length}:${install(PolyfillTargets.RTCPeerConnection)}`;
+}
+
+export function trackStopBinderAvailable(): number {
+  return bindTrackStop.length;
+}
+
+export function webidlEnumValue(value: string): string {
+  return toEnum(value, ["a", "b"], "facade") ?? toDOMString(value, "facade");
 }

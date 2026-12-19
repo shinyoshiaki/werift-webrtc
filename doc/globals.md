@@ -675,6 +675,8 @@
 - [isCodecCompatible](functions/isCodecCompatible.md)
 - [isComprehensionRequiredAttribute](functions/isComprehensionRequiredAttribute.md)
 - [isDtls](functions/isDtls.md)
+- [isIPv4](functions/isIPv4.md)
+- [isIPv6](functions/isIPv6.md)
 - [isLightweightBandwidthEstimator](functions/isLightweightBandwidthEstimator.md)
 - [isLinkLocalAddress](functions/isLinkLocalAddress.md)
 - [isMedia](functions/isMedia.md)

@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // RFC 7587 — RTP Payload Format for the Opus Speech and Audio Codec
 // docs/rfc/rfc7587.txt
 //
@@ -46,12 +48,16 @@ export type OpusPacketizerOptions = PacketizerBaseOptions;
  * Packetize one Opus packet into one RTP packet (RFC 7587 §3).
  * Throws if the Opus packet exceeds maxPayloadSize (no TOC-blind split).
  */
-export class OpusPacketizer extends PacketizerBase {
+export class OpusPacketizer extends PacketizerBase<unknown, Buffer> {
   constructor(options: OpusPacketizerOptions = {}) {
     super(options);
   }
 
-  packetize(data: Buffer, rtpTimestamp: number): RtpPacket[] {
+  packetize(
+    data: Buffer,
+    rtpTimestamp: number,
+    _options?: unknown,
+  ): RtpPacket[] {
     if (data.length === 0) {
       return [];
     }

@@ -142,6 +142,10 @@ const config: DeepSearchConfig = {
   },
   // 1 分割あたりの時間が長い順 (leak、20 step の fuzz、…) に並べ、最後に待つ時間を減らす。
   suites: {
+    constructorProps: {
+      file: "tests/pbt/constructorProps/constructorPropsProperty.test.ts",
+      prefix: "WERIFT_WEBRTC_CONSTRUCTOR_PROPS",
+    },
     leak: {
       file: "tests/pbt/leak/negotiationLeakProperty.test.ts",
       steps: 10,
