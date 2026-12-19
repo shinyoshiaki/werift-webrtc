@@ -4,7 +4,7 @@
 
 親チケット 1e39f8ec で `docs/design/sans-io-followup-plan.md`（以下「後続プラン」）の波 0〜3 が完了し、`// werift:sans-io` のマーカー付きファイルは 109 件から 187 件に増えた（PR #967、レビュー中）。本件では、後続プランの次の段階である**波 4（暗号の扱い）の STUN / TURN 部分**（以下「波 4a」）を実施する。
 
-波 4 の判断事項として、後続プラン 6 章に「HMAC / hash を静的検査で許すか、provider で注入するか」が残っている。本件の調査で、scriptc 0.6.0 の `--lib` は HMAC・hash・`timingSafeEqual` を通すことを確かめた（3.2）。これを踏まえて規則を決め、STUN / TURN と DTLS 1.3 の鍵導出・cookie をマーカー付きにする。
+波 4 の判断事項として、後続プラン 6 章に「HMAC / hash を静的検査で許すか、provider で注入するか」が残っている。本件の調査で、scriptc 0.6.0 の `--lib` は HMAC・hash・`timingSafeEqual` を通すことを確かめた（3.2）。これを踏まえ、HMAC・hash・`timingSafeEqual` を乱数と同じく `--lib` での判定に任せる規則に変え（2026-12-19 にユーザーが承認、3.1）、STUN / TURN と DTLS 1.3 の鍵導出・cookie をマーカー付きにする。
 
 ### 1.1 起点（調査時点の事実）
 
@@ -70,15 +70,13 @@ HMAC・hash・`timingSafeEqual` の named import を許すと仮定して同じ�
 
 ### 3.1 規則の変更: HMAC・hash・`timingSafeEqual` を `--lib` での判定に任せる
 
-**推奨する方針**: 乱数と同じ扱いにする。具体的には、`crypto` / `node:crypto` からの named import のうち、`createHash`、`createHmac`、`timingSafeEqual` は静的検査では禁止せず、マーカーを付けてよいかは facade 経由の `--lib` で決める。cipher（`createCipheriv` / `createDecipheriv`）、署名・検証（`sign`、`createSign`、`createVerify`）、鍵（`createPrivateKey`、`createPublicKey`、`generateKeyPair*`、`createECDH`、`diffieHellman`）、`X509Certificate`、`hkdfSync`、`pbkdf2*` などは、引き続き禁止する。namespace import、default import、re-export も禁止のままにする。
+**決定した方針**（2026-12-19 にユーザーが承認）: 乱数と同じ扱いにする。具体的には、`crypto` / `node:crypto` からの named import のうち、`createHash`、`createHmac`、`timingSafeEqual` は静的検査では禁止せず、マーカーを付けてよいかは facade 経由の `--lib` で決める。cipher（`createCipheriv` / `createDecipheriv`）、署名・検証（`sign`、`createSign`、`createVerify`）、鍵（`createPrivateKey`、`createPublicKey`、`generateKeyPair*`、`createECDH`、`diffieHellman`）、`X509Certificate`、`hkdfSync`、`pbkdf2*` などは、引き続き禁止する。namespace import、default import、re-export も禁止のままにする。
 
-採用する理由:
+採用した理由（provider で注入する案は採らない）:
 
 - HMAC と hash は純粋な計算で、I/O・時刻・状態を持たない。0.6.0 の `--lib` で通ることを実測した（3.2）。
 - provider で注入する案では、`Message` の公開メソッド（`addMessageIntegrity(key)`、`addIntegrity(key, mode)`、`parseMessage(data, integrityKey)`）が内部で HMAC を使っている。既定の provider は `node:crypto` を import するのでマーカー付きのファイルに置けない。そのため、`Message` をマーカー付きにするには、公開シグネチャを変えるか、`Message` を分割する必要がある。どちらも公開 API への影響が大きく、`StunServerProtocol` / `TurnServerProtocol` もそのままではマーカー付きにならない。
 - module 状態での provider の差し替えは、ルート `AGENTS.md` の Don't で禁止されている。
-
-**この方針は規則の変更なので、着手時にユーザーの承認を得る。** 承認されない場合は provider で注入する案を取る。その場合は `Message` の分割を設計し直す必要があり、本件の範囲と見積もりを見直す。
 
 変更する箇所:
 
@@ -168,7 +166,7 @@ static-only coverage（`--fail-on blockers`）の結果:
 - ルート `AGENTS.md` Do 14・Don't と、ice-server / ice / dtls（`engine/v1_3` を含む）の `AGENTS.md` に従う。
   - 静的検査を緩めるのは 3.1 で決めた範囲（3 つの named export）だけにする。既存のマーカーを消したり、facade の呼び出しを省いたりして回避しない。
   - module 状態とモンキーパッチは使わない（`moduleState.test.ts` / `monkeyPatch.test.ts`）。
-- 規則の変更（3.1）は AGENTS.md の規約を変えるので、着手時に承認を得る。PR では、変更前後の規則と理由（`--lib` の実測、provider 案を採らない理由）を明記する。
+- 規則の変更（3.1）はユーザーの承認済み（2026-12-19）。AGENTS.md の規約を変えるので、PR では変更前後の規則と理由（`--lib` の実測、provider 案を採らない理由）を明記する。
 - 公開 API:
   - `Message`、`parseMessage`、`StunServerProtocol`、`TurnServerProtocol`、`TurnServerProtocolOptions`、`makeTurnIntegrityKey` / `makeLongTermKey`、DTLS の cookie・鍵導出の関数のシグネチャと挙動は変えない。
   - `getPassword` は private の field の型だけを変える。オプションの型（`getPassword?:`）は変えない。
