@@ -22,13 +22,25 @@ export const CONNECTIVITY_CHECK_RETRANSMISSIONS = 4;
  */
 export const CONNECTIVITY_CHECK_MAX_TIMER_MS = 10_000;
 /**
- * Maximum checklist load (Waiting + In-Progress pairs) supported by the RTO
- * formula. Practical werift checklists stay well below this; inputs above
- * this supported maximum are clamped to it so extreme / Infinity numeric
- * input stays finite. Up to this bound the RFC load floor is kept exactly.
+ * Node.js maximum delay of one setTimeout (2^31 - 1 ms, about 24.8 days).
+ * A larger timer value would overflow and fire after 1 ms, so computed RTO
+ * values are bounded by this numeric safety limit rather than by a checklist
+ * pair-count cap.
  */
-export const CONNECTIVITY_CHECK_MAX_LOAD_PAIRS = 4096;
-/** RFC load-based initial RTO at the supported maximum load (82 s). */
+export const CONNECTIVITY_CHECK_TIMER_SAFETY_MAX_MS = 2 ** 31 - 1;
+/**
+ * Largest checklist load (Waiting + In-Progress pairs) whose `Ta × load`
+ * RFC 8445 §14.3 load floor still fits in one Node timer. Every realistic
+ * checklist is far below this number; up to this bound the load floor is
+ * kept exactly (no arbitrary pair cap).
+ */
+export const CONNECTIVITY_CHECK_MAX_LOAD_PAIRS = Math.floor(
+  CONNECTIVITY_CHECK_TIMER_SAFETY_MAX_MS / CONNECTIVITY_CHECK_TA_MS,
+);
+/**
+ * RFC load-based initial RTO at that timer safety bound
+ * (2,147,483,640 ms, rounded down to a whole Ta step).
+ */
 export const CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS =
   CONNECTIVITY_CHECK_TA_MS * CONNECTIVITY_CHECK_MAX_LOAD_PAIRS;
 /**
@@ -52,8 +64,9 @@ export interface ConnectivityCheckRtoOptions {
    * Initial response timeout in milliseconds. When set it replaces the
    * RFC 8445 §14.3 formula (and the RTT term), then is capped at `maxMs`.
    * The default is `max(500, 20 × load, 2 × RTT + 200)`; the load term is a
-   * lower bound kept exactly up to the 4096 supported pairs and is not
-   * reduced by `maxMs`, while the RTT term is capped at `maxMs`. Finite
+   * lower bound not reduced by `maxMs` and kept exactly for every real
+   * checklist load up to the Node timer safety bound (107,374,182 pairs;
+   * 2,147,483,640 ms), while the RTT term is capped at `maxMs`. Finite
    * values are clamped to 10_000 ms; values below 500 are allowed for tests
    * and unusual environments.
    */
@@ -117,10 +130,12 @@ function maxTimeoutOf(config?: ConnectivityCheckRtoOptions) {
  * check, shared by the live checklist and the provisional checklist (RFC 8445
  * §14.3). TCP sends once with the TCP response timeout; UDP starts at
  * `MAX(500ms, Ta × load, min(maxMs, 2 × RTT + 200ms))` (the load floor is not
- * reduced by maxMs and is kept exactly up to MAX_LOAD_PAIRS), and doubles the
- * wait up to the effective max for each configured retransmission. All
- * inputs are bounded and every loop over retransmissions is at most 8
- * iterations.
+ * reduced by maxMs and is kept exactly up to the Node timer safety bound),
+ * and doubles the wait up to the effective max for each configured
+ * retransmission. All inputs are bounded and every loop over retransmissions
+ * is at most 8 iterations. Above MAX_LOAD_PAIRS (an unreachable pair count
+ * for any real process) or for Infinity, the load term saturates at the
+ * timer safety maximum so extreme numeric input stays finite.
  */
 export function connectivityCheckTransactionOptions({
   transport,
@@ -209,7 +224,7 @@ export function connectivityCheckLifetimeMs(
 /**
  * Maximum lifetime (ms) a connectivity check transaction can last under a
  * local `config`, including the RFC load floor (which can raise the initial
- * timeout up to the 82 s maximum supported load when no explicit `initialMs`
+ * timeout up to the Node timer safety maximum when no explicit `initialMs`
  * is set) and at least the single TCP check timeout.
  */
 export function connectivityCheckMaxLifetimeMs(
@@ -233,11 +248,11 @@ export function connectivityCheckMaxLifetimeMs(
 /**
  * Fixed TTL (ms) of the SPED Binding Response replay cache, independent of
  * the receiving agent's own RTO config: the longest schedule any valid peer
- * configuration can produce (9 sends × the 82 s maximum load RTO) plus a
- * margin for network delay and different peer schedules. It is derived from
- * the policy bounds only, so a receiver with a short schedule still keeps
- * the exact response bytes for a peer that retransmits on the default or a
- * heavily loaded schedule.
+ * configuration can produce (9 sends × the 2,147,483,640 ms timer safety
+ * bound) plus a margin for network delay and different peer schedules. It is
+ * derived from the policy bounds only, so a receiver with a short schedule
+ * still keeps the exact response bytes for a peer that retransmits on the
+ * default or a heavily loaded schedule.
  */
 export function connectivityCheckReplayCacheTtlMs(): number {
   return (

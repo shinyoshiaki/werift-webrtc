@@ -203,10 +203,10 @@ export interface PeerConfig {
    * Timing of UDP ICE connectivity checks (`IceOptions.connectivityCheckRto`,
    * RFC 8445 §14.3). Defaults to `max(500ms, 20 × checklist load,
    * min(maxMs, 2 × RTT + 200ms))`; the load floor is not cut by the 2000ms
-   * default cap (101 pairs give 2020ms) and is exact up to the supported 4096
-   * pairs. Retransmissions are integer 0..8 (default 4), configured timer
-   * values clamp to 10s. TCP checks and consent / failover checks are
-   * unchanged.
+   * default cap (101 pairs give 2020ms) and is exact for every realistic load
+   * up to Node's timer safety bound (no artificial pair-count cap).
+   * Retransmissions are integer 0..8 (default 4), configured timer values
+   * clamp to 10s. TCP checks and consent / failover checks are unchanged.
    */
   iceConnectivityCheckRto: ConnectivityCheckRtoOptions | undefined;
   /**

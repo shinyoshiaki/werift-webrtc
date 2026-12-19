@@ -92,6 +92,7 @@ describe("connectivity check RTO property", propertyOptions(), () => {
                 501,
                 4096,
                 4097,
+                1_000_000,
                 CONNECTIVITY_CHECK_MAX_LOAD_PAIRS,
                 CONNECTIVITY_CHECK_MAX_LOAD_PAIRS + 1,
                 2 ** 53,

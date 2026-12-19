@@ -8,4 +8,5 @@
 
 > `const` **CONNECTIVITY\_CHECK\_LOAD\_RTO\_MAX\_MS**: `number`
 
-RFC load-based initial RTO at the supported maximum load (82 s).
+RFC load-based initial RTO at that timer safety bound
+(2,147,483,640 ms, rounded down to a whole Ta step).

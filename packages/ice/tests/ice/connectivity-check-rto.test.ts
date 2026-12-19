@@ -79,9 +79,21 @@ describe("connectivity check RTO policy", () => {
       transport: "udp",
       load: 501,
     });
+    const load4097 = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: 4097,
+    });
+    const loadMillion = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: 1_000_000,
+    });
     const loadMax = connectivityCheckTransactionOptions({
       transport: "udp",
       load: CONNECTIVITY_CHECK_MAX_LOAD_PAIRS,
+    });
+    const loadBeyond = connectivityCheckTransactionOptions({
+      transport: "udp",
+      load: CONNECTIVITY_CHECK_MAX_LOAD_PAIRS + 1,
     });
     const hugeLoad = connectivityCheckTransactionOptions({
       transport: "udp",
@@ -114,7 +126,10 @@ describe("connectivity check RTO policy", () => {
     expect(load501.responseTimeout).toBeGreaterThan(
       CONNECTIVITY_CHECK_MAX_TIMER_MS,
     );
+    expect(load4097.responseTimeout).toBe(20 * 4097);
+    expect(loadMillion.responseTimeout).toBe(20 * 1_000_000);
     expect(loadMax.responseTimeout).toBe(CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS);
+    expect(loadBeyond.responseTimeout).toBe(CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS);
     expect(hugeLoad.responseTimeout).toBe(CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS);
     expect(hugeLoad.maxResponseTimeout).toBe(
       CONNECTIVITY_CHECK_LOAD_RTO_MAX_MS,

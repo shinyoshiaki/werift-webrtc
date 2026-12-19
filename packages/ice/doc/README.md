@@ -63,26 +63,29 @@ in `connectivityCheckTransactionOptions`:
   RFC 8445 §14.3 load floor is not reduced by `maxMs`: for example 101 pairs
   in Waiting/In-Progress gives 2020 ms even with the default 2000 ms cap,
   and the effective cap is raised to the initial wait. The load term is
-  exact up to the supported 4096 pairs (81.92 s); larger or infinite load
-  input is clamped to that explicit checklist bound.
+  kept exactly for every realistic load up to Node's timer safety bound
+  (`2^31 - 1` ms rounded down to a Ta step: 2,147,483,640 ms at 107,374,182
+  pairs); above that (an unreachable pair count) or for Infinity it
+  saturates at that timer bound so the computed RTO stays a valid Node
+  timeout. There is no artificial checklist pair-count cap.
 - Retransmissions: integer 0..8, default 4; each wait doubles and is capped
   at the effective max. Out-of-range or non-integer values keep the default.
 - Configured timer values (`initialMs`, `maxMs`) and the RTT term are
   positive finite milliseconds clamped to 10 s. Default `maxMs`: 2000 ms,
   giving 500 / 1000 / 2000 / 2000 / 2000 ms (sends at 0 / 0.5 / 1.5 / 3.5 /
-  5.5 s, lifetime 7.5 s; worst case with the default 4 retransmissions and
-  maximum supported load 409.6 s).
+  5.5 s, lifetime 7.5 s).
 - TCP checks are unchanged: 1 send with a 3000 ms timeout.
 - Override with `IceOptions.connectivityCheckRto` (`initialMs`, `maxMs`,
   `retransmissions`; `PeerConfig.iceConnectivityCheckRto` in `werift`).
   Values below the RFC 500 ms floor are intended for tests and unusual
   environments.
 - The SPED Binding Response replay cache TTL is fixed for the protocol
-  (`connectivityCheckReplayCacheTtlMs`, 767.28 s = 9 sends × 81.92 s maximum
-  load RTO + 30 s network margin), independent of the receiver's own RTO
-  config, so a peer using a different schedule still gets the identical
-  cached response after response loss. `RETRY_RTO` / `RETRY_MAX` stay
-  unchanged for gathering and TURN.
+  (`connectivityCheckReplayCacheTtlMs`, 19,327,382,760 ms = 9 sends ×
+  2,147,483,640 ms timer safety bound + 30 s network margin; the LRU holds
+  at most 32 entries), independent of the receiver's own RTO config, so a
+  peer using a different schedule still gets the identical cached response
+  after response loss. `RETRY_RTO` / `RETRY_MAX` stay unchanged for
+  gathering and TURN.
 
 ## MESSAGE-INTEGRITY-SHA256 (RFC 8489)
 

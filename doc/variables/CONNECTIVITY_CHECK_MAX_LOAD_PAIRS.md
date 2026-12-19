@@ -6,9 +6,9 @@
 
 # Variable: CONNECTIVITY\_CHECK\_MAX\_LOAD\_PAIRS
 
-> `const` **CONNECTIVITY\_CHECK\_MAX\_LOAD\_PAIRS**: `4096` = `4096`
+> `const` **CONNECTIVITY\_CHECK\_MAX\_LOAD\_PAIRS**: `number`
 
-Maximum checklist load (Waiting + In-Progress pairs) supported by the RTO
-formula. Practical werift checklists stay well below this; inputs above
-this supported maximum are clamped to it so extreme / Infinity numeric
-input stays finite. Up to this bound the RFC load floor is kept exactly.
+Largest checklist load (Waiting + In-Progress pairs) whose `Ta × load`
+RFC 8445 §14.3 load floor still fits in one Node timer. Every realistic
+checklist is far below this number; up to this bound the load floor is
+kept exactly (no arbitrary pair cap).
