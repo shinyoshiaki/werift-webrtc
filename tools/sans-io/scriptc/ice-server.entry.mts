@@ -1,11 +1,30 @@
 // scriptc --lib facade for the Sans-I/O modules of packages/ice-server.
 // Wraps Buffer based APIs in number and bytes functions for the C ABI.
 
+import { StunServerProtocol } from "../../../packages/ice-server/src/protocol.ts";
 import {
   COOKIE,
+  classes,
   isComprehensionRequiredAttribute,
   isStunMessage,
+  methods,
 } from "../../../packages/ice-server/src/stun/const.ts";
+import { parseMessage, Message } from "../../../packages/ice-server/src/stun/message.ts";
+import { getRawAttributeValue } from "../../../packages/ice-server/src/stun/rawAttributeValue.ts";
+import {
+  makeLongTermKey,
+  makeTurnIntegrityKey,
+} from "../../../packages/ice-server/src/turn/auth.ts";
+import {
+  decodeChannelData,
+  encodeChannelData,
+  padTurnFrame,
+  splitTurnTcpFrames,
+} from "../../../packages/ice-server/src/turn/frame.ts";
+import {
+  type TurnServerAction,
+  TurnServerProtocol,
+} from "../../../packages/ice-server/src/turn/protocol.ts";
 import {
   packErrorCode,
   packXorAddress,
@@ -105,4 +124,191 @@ export function stunErrorCodeRoundTrip(code: number, reason: string): string {
     packErrorCode([code, reason]),
   );
   return `${decodedCode}:${decodedReason}`;
+}
+
+/**
+ * A Binding request with USERNAME, signed with `key` (mode 1: MESSAGE-INTEGRITY,
+ * 2: MESSAGE-INTEGRITY-SHA256, 3: both) and FINGERPRINT.
+ */
+export function stunSignedBindingRequest(
+  transactionId: Uint8Array,
+  username: string,
+  key: Uint8Array,
+  mode: number,
+): Uint8Array {
+  const message = new Message(
+    methods.BINDING,
+    classes.REQUEST,
+    Buffer.from(transactionId),
+  ).setAttribute("USERNAME", username);
+  const integrity = mode === 3 ? "both" : mode === 2 ? "sha256" : "sha1";
+  return message.addIntegrity(Buffer.from(key), integrity).addFingerprint()
+    .bytes;
+}
+
+/** Parses `data` and verifies its MESSAGE-INTEGRITY(-SHA256) with `key`. */
+export function stunVerify(data: Uint8Array, key: Uint8Array): boolean {
+  return parseMessage(Buffer.from(data), Buffer.from(key)) !== undefined;
+}
+
+/**
+ * Parses `data` (empty bytes when malformed) and re-signs it with `key`
+ * (both integrity attributes and FINGERPRINT).
+ */
+export function stunResign(data: Uint8Array, key: Uint8Array): Uint8Array {
+  const message = parseMessage(Buffer.from(data));
+  if (!message) return Buffer.alloc(0);
+  return message.addIntegrity(Buffer.from(key), "both").addFingerprint().bytes;
+}
+
+/** Value of the raw (comprehension-optional) attribute `type` of `data`, or empty bytes. */
+export function stunRawAttribute(data: Uint8Array, type: number): Uint8Array {
+  const message = parseMessage(Buffer.from(data));
+  if (!message) return Buffer.alloc(0);
+  return getRawAttributeValue(message, type) ?? Buffer.alloc(0);
+}
+
+/** RFC 5389 long-term credential key (MD5 of `username:realm:password`). */
+export function turnIntegrityKey(
+  username: string,
+  realm: string,
+  password: string,
+): Uint8Array {
+  return makeTurnIntegrityKey(username, realm, password);
+}
+
+/** Long-term credential key for PASSWORD-ALGORITHM `algorithm` (1: MD5, 2: SHA-256). */
+export function turnLongTermKey(
+  algorithm: number,
+  username: string,
+  realm: string,
+  password: string,
+): Uint8Array {
+  return makeLongTermKey(
+    algorithm === 2 ? 2 : 1,
+    username,
+    realm,
+    password,
+  );
+}
+
+/** First datagram a STUN server sends back for `data`, or empty bytes. */
+export function stunServerResponse(data: Uint8Array, software: string): Uint8Array {
+  const server = new StunServerProtocol({ software, fingerprint: "always" });
+  for (const action of server.handleDatagram({
+    data: Buffer.from(data),
+    remoteAddress: ["192.0.2.1", 3478],
+    transport: "udp",
+  })) {
+    if (action.type === "send") return action.data;
+  }
+  return Buffer.alloc(0);
+}
+
+const TURN_CLIENT = "client";
+const TURN_CLIENT_ADDRESS: [string, number] = ["192.0.2.1", 50000];
+
+function turnServer(
+  username: string,
+  password: string,
+  nowMs: number,
+): TurnServerProtocol {
+  return new TurnServerProtocol({
+    realm: "werift",
+    getPassword: (name) => (name === username ? password : undefined),
+    now: () => nowMs,
+  });
+}
+
+/** First datagram sent to a client, or empty bytes. */
+function firstClientSend(actions: TurnServerAction[]): Uint8Array {
+  for (const action of actions) {
+    if (action.type === "send-client") return action.data;
+  }
+  return Buffer.alloc(0);
+}
+
+/**
+ * First response of a TURN server to a client datagram (`password` empty:
+ * the server has no getPassword), or empty bytes.
+ */
+export function turnServerResponse(
+  data: Uint8Array,
+  username: string,
+  password: string,
+  nowMs: number,
+): Uint8Array {
+  const server =
+    password === ""
+      ? new TurnServerProtocol({ realm: "werift", now: () => nowMs })
+      : turnServer(username, password, nowMs);
+  return firstClientSend(
+    server.handleClientDatagram({
+      clientId: TURN_CLIENT,
+      data: Buffer.from(data),
+      remoteAddress: TURN_CLIENT_ADDRESS,
+      transport: "udp",
+    }),
+  );
+}
+
+/** First response of a TURN server to a TCP chunk (one or more frames), or empty bytes. */
+export function turnServerTcpResponse(
+  chunk: Uint8Array,
+  username: string,
+  password: string,
+  nowMs: number,
+): Uint8Array {
+  return firstClientSend(
+    turnServer(username, password, nowMs).handleTcpChunk({
+      clientId: TURN_CLIENT,
+      data: Buffer.from(chunk),
+      remoteAddress: TURN_CLIENT_ADDRESS,
+      transport: "tcp",
+    }),
+  );
+}
+
+/**
+ * Number of actions of a fresh TURN server for a relay packet, a relay bound,
+ * a relay bind failure, a closed client and a timer at `nowMs` (summed).
+ */
+export function turnServerIdleActions(nowMs: number): number {
+  const server = turnServer("user", "pass", nowMs);
+  return (
+    server.handleRelayPacket({
+      relayId: "relay",
+      data: Buffer.from([1, 2, 3]),
+      remoteAddress: ["198.51.100.1", 40000],
+      localAddress: ["203.0.113.1", 49152],
+    }).length +
+    server.handleRelayBound({
+      allocationId: "allocation",
+      relayId: "relay",
+      relayedAddress: ["203.0.113.1", 49152],
+    }).length +
+    server.handleRelayBindFailure({ allocationId: "allocation" }).length +
+    server.handleClientClosed({ clientId: TURN_CLIENT }).length +
+    server.handleTimer(nowMs).length
+  );
+}
+
+/** ChannelData round trip (padded as on TCP); empty bytes when it does not decode. */
+export function turnChannelDataRoundTrip(
+  channelNumber: number,
+  payload: Uint8Array,
+): Uint8Array {
+  const decoded = decodeChannelData(
+    padTurnFrame(encodeChannelData(channelNumber, Buffer.from(payload))),
+  );
+  if (!decoded || decoded.channelNumber !== channelNumber) {
+    return Buffer.alloc(0);
+  }
+  return decoded.data;
+}
+
+/** Number of complete TURN TCP frames in `data` (-1 when malformed). */
+export function turnTcpFrameCount(data: Uint8Array): number {
+  const { frames, malformed } = splitTurnTcpFrames(Buffer.from(data));
+  return malformed ? -1 : frames.length;
 }

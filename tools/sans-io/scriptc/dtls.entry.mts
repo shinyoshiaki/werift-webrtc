@@ -2,6 +2,22 @@
 // Wraps class / Buffer based APIs in number and bytes functions for the C ABI.
 
 import {
+  DTLS13_LABEL_PREFIX,
+  hkdfExpandLabel,
+} from "../../../packages/dtls/src/cipher/tls13/hkdf.ts";
+import { Dtls13KeySchedule } from "../../../packages/dtls/src/cipher/tls13/keySchedule.ts";
+import { HandshakeTranscript } from "../../../packages/dtls/src/engine/v1_3/transcript.ts";
+import {
+  CookieExtension,
+  cookieBinding,
+  mintAddressCookie,
+  mintCookie,
+  mintDtls12HelloVerifyCookie,
+  verifyAddressCookie,
+  verifyCookie,
+  verifyDtls12HelloVerifyCookie,
+} from "../../../packages/dtls/src/handshake/extensions/cookie.ts";
+import {
   hasTlsDowngradeSentinel,
   wireToDtlsVersion,
 } from "../../../packages/dtls/src/version.ts";
@@ -350,4 +366,130 @@ export function dtlsRtoMs(rttMs: number, retransmitCount: number): number {
     retransmitCount,
     useSrtpProfile: false,
   });
+}
+
+/**
+ * DTLS 1.3 traffic secrets for a ClientHello / ServerHello pair: which 1
+ * client handshake, 2 server handshake, 3 client application, 4 server
+ * application; 5 + n is the AES key of secret n (n = 1..4); otherwise the
+ * transcript hash.
+ */
+export function dtls13Secret(
+  sharedSecret: Uint8Array,
+  clientHello: Uint8Array,
+  serverHello: Uint8Array,
+  which: number,
+): Uint8Array {
+  const transcript = new HandshakeTranscript();
+  transcript.add(1, Buffer.from(clientHello));
+  transcript.add(2, Buffer.from(serverHello));
+  const schedule = new Dtls13KeySchedule();
+  const handshake = schedule.deriveHandshakeSecrets(
+    Buffer.from(sharedSecret),
+    transcript.bytes,
+  );
+  const application = schedule.deriveApplicationSecrets(
+    handshake.handshakeSecret,
+    transcript.clone().bytes,
+  );
+  switch (which) {
+    case 1:
+      return handshake.clientHandshakeTrafficSecret;
+    case 2:
+      return handshake.serverHandshakeTrafficSecret;
+    case 3:
+      return application.clientApplicationTrafficSecret;
+    case 4:
+      return application.serverApplicationTrafficSecret;
+    case 6:
+      return schedule.trafficKeys(handshake.clientHandshakeTrafficSecret).key;
+    case 7:
+      return schedule.trafficKeys(handshake.serverHandshakeTrafficSecret).key;
+    case 8:
+      return schedule.trafficKeys(application.clientApplicationTrafficSecret)
+        .key;
+    case 9:
+      return schedule.trafficKeys(application.serverApplicationTrafficSecret)
+        .key;
+    default:
+      return transcript.hash;
+  }
+}
+
+/** HKDF-Expand-Label with the DTLS 1.3 label prefix. */
+export function dtls13HkdfExpandLabel(
+  secret: Uint8Array,
+  label: string,
+  context: Uint8Array,
+  length: number,
+): Uint8Array {
+  return hkdfExpandLabel(
+    Buffer.from(secret),
+    label,
+    Buffer.from(context),
+    length,
+    DTLS13_LABEL_PREFIX,
+  );
+}
+
+/** Mints a DTLS 1.2 HelloVerifyRequest cookie at `mintSec` and verifies it at `nowSec`. */
+export function dtls12HelloVerifyCookieValid(
+  secret: Uint8Array,
+  peerKey: string,
+  clientHelloBody: Uint8Array,
+  mintSec: number,
+  nowSec: number,
+): boolean {
+  const body = Buffer.from(clientHelloBody);
+  const cookie = mintDtls12HelloVerifyCookie(Buffer.from(secret), peerKey, body, {
+    nowSec: mintSec,
+  });
+  return verifyDtls12HelloVerifyCookie(Buffer.from(secret), cookie, peerKey, body, {
+    nowSec,
+  });
+}
+
+/**
+ * Mints a stateless address cookie (HRR `selectedGroup`, -1 for none) at
+ * `mintSec` and returns the group it carries when it verifies at `nowSec`
+ * (0 without a group, -1 when it does not verify).
+ */
+export function dtls13AddressCookieGroup(
+  secret: Uint8Array,
+  peerKey: string,
+  clientHelloBody: Uint8Array,
+  selectedGroup: number,
+  mintSec: number,
+  nowSec: number,
+): number {
+  const cookie = mintAddressCookie(
+    Buffer.from(secret),
+    peerKey,
+    Buffer.from(clientHelloBody),
+    selectedGroup < 0
+      ? { nowSec: mintSec }
+      : { selectedGroup, nowSec: mintSec },
+  );
+  const extension = CookieExtension.fromData(
+    new CookieExtension(cookie).serializeData(),
+  );
+  const payload = verifyAddressCookie(Buffer.from(secret), extension.cookie, peerKey, {
+    nowSec,
+  });
+  if (!payload) return -1;
+  return payload.selectedGroup ?? 0;
+}
+
+/** The simple MAC cookie bound to peer and ClientHello verifies. */
+export function dtlsMacCookieValid(
+  secret: Uint8Array,
+  peerKey: string,
+  clientHelloBody: Uint8Array,
+): boolean {
+  const binding = cookieBinding(peerKey, Buffer.from(clientHelloBody));
+  return verifyCookie(
+    Buffer.from(secret),
+    mintCookie(Buffer.from(secret), binding),
+    binding,
+  );
 }

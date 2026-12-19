@@ -15,10 +15,10 @@
 | 条件 | 内容 | 判定する検査 |
 | --- | --- | --- |
 | scriptc `--lib` ビルド可能（マーカーの条件） | `scriptc coverage --tier static-only --fail-on blockers` で reached / unreached / deferred のどこにも error の group がなく、パッケージの facade（`tools/sans-io/scriptc/<pkg>.entry.mts`）経由の `scriptc build --lib` で `.lib.a` を生成できる | `npm run sans-io:scriptc`（手動） |
-| 時刻・乱数 | `Date`、`Math.random()`、`performance`、Web `crypto`、`crypto` / `node:crypto` の乱数 export（`randomBytes` / `randomInt` / `randomUUID` / `randomFillSync` / `getRandomValues`）の named import は、静的検査では禁止しない。`--lib` ビルドが通ればマーカーを付けてよい。lowering のない API を使うファイルはビルドで落ちる（0.4.11 では `performance.timeOrigin`。0.6.0 では通る。3.4） | `npm run sans-io:scriptc` のみ |
-| それ以外の I/O | ファイル自身と、それが**実行時に** import するすべてのファイルが、I/O（socket / file / `process` / `fetch`）、timer、`async` / `Promise`、カスタム `Event`、`common/src/log.ts` / `console`、動的コード、乱数以外の Node builtin（`node:crypto` の cipher / HMAC / hash を含む）と npm パッケージの実行時 import を持たない。`import type` は対象外。`Buffer` は許可する | `npm run sans-io:check`（CI）。`sans-io:scriptc` の最初でも実行する |
+| 時刻・乱数・HMAC・hash | `Date`、`Math.random()`、`performance`、Web `crypto`、`crypto` / `node:crypto` の乱数 export（`randomBytes` / `randomInt` / `randomUUID` / `randomFillSync` / `getRandomValues`）と HMAC・hash の export（`createHmac` / `createHash` / `timingSafeEqual`）の named import は、静的検査では禁止しない（HMAC・hash は 2026-12-19 から。8 章）。`--lib` ビルドが通ればマーカーを付けてよい。lowering のない API を使うファイルはビルドで落ちる（0.4.11 では `performance.timeOrigin`。0.6.0 では通る。3.4） | `npm run sans-io:scriptc` のみ |
+| それ以外の I/O | ファイル自身と、それが**実行時に** import するすべてのファイルが、I/O（socket / file / `process` / `fetch`）、timer、`async` / `Promise`、カスタム `Event`、`common/src/log.ts` / `console`、動的コード、上の named import 以外の Node builtin（`node:crypto` の cipher・署名・鍵の API、`crypto` の namespace / default import と re-export を含む）と npm パッケージの実行時 import を持たない。`import type` は対象外。`Buffer` は許可する | `npm run sans-io:check`（CI）。`sans-io:scriptc` の最初でも実行する |
 
-- I/O・送信・暗号・ログは、引数・戻り値・`import type` した interface で呼び出し側から注入する。時刻・乱数は `--lib` で落ちる場合だけ注入する。
+- I/O・送信・暗号（cipher・署名・鍵交換）・ログは、引数・戻り値・`import type` した interface で呼び出し側から注入する。時刻・乱数・HMAC・hash は `--lib` で落ちる場合だけ注入する。
 - barrel は 2 種類ある。従来の barrel（`common/src/index.ts`、`imports/common.ts` など。マーカーなし）と、Sans-I/O 専用の barrel（マーカー付き、マーカー付きモジュールの re-export だけ。`common/src/sansio.ts`、`imports/commonSansIo.ts`）。
 - static-only coverage の error 0 は `--lib` ビルドの成功を保証しない（例: `srtp/session.ts` は coverage を通るが、facade 経由の `--lib` で `ContextCls: any` が SC1090 になった）。マーカーの可否は facade 経由の `--lib` で決める。
 
@@ -34,7 +34,7 @@ node tools/sans-io/check.mjs --list
 
 | コマンド | 内容 | 実行される場面 |
 | --- | --- | --- |
-| `npm run sans-io:check` | マーカー位置、実行時 import の閉包、禁止 API（時刻・乱数を除く）の静的検査（`tools/sans-io/check.mjs`、Node 22.18+、追加依存なし） | `test:small`（ローカル + CI） |
+| `npm run sans-io:check` | マーカー位置、実行時 import の閉包、禁止 API（時刻・乱数・HMAC・hash を除く）の静的検査（`tools/sans-io/check.mjs`、Node 22.18+、追加依存なし） | `test:small`（ローカル + CI） |
 | `npm run test:sans-io` | 静的検査のテスト（例示 + property） | `test:small`（ローカル + CI） |
 | `npm run sans-io:scriptc` | 静的検査 → facade の網羅 → 全マーカー付きファイルと facade の static-only coverage → パッケージごとの `--lib` smoke（`SCRIPTC_VERSION` で固定） | 手動のみ（Node 24+。初回は約 550MB のダウンロード） |
 
@@ -115,7 +115,7 @@ node tools/sans-io/check.mjs --list
   - 原因の切り分け: facade の export を 1 つに絞っても全件落ちる。モジュール単位では、`binaryData` の schema を読み込み時に作る dtls の 20 件（handshake の extension 4 件とメッセージ 12 件、`handshake/random.ts`、record のメッセージ 3 件）が落ち、common の各モジュールは単独では通る。呼び出し単位の probe では `binaryData.encode` だけが落ちる。さらに絞ると、`DataType` の値を `TypeOrSchema` 型の変数に入れるだけで落ちる（`unknown` 型の引数でも同じ）。generic の型引数（`<S extends TypeOrSchema>`）で受ける版は通る。
   - 対応: `encode(obj, typeOrSchema: TypeOrSchema)` を `decode` と同じ generic の形にする。公開型は TypeScript 上は互換。直した後、facade の全 export で `--lib` が通ることを確かめる（波 0）。
 - **時刻・乱数**: `randomBytes` / `randomInt` / `randomUUID`（`crypto`）、Web `crypto.getRandomValues`、`Date.now()`、`new Date().getTime()`、`Math.random()`、`performance.now()` は 0.4.11・0.6.0 とも `--lib` で通る。`performance.timeOrigin` は 0.6.0 では `--lib` で通る（0.4.11 では SC2020）。
-- **暗号**: `createHmac` は 0.6.0 の `--lib` で通る。`createCipheriv` は 0.6.0 でも SC4005（`reaches crypto.createCipheriv and createDecipheriv`）。静的検査は乱数以外の `crypto` の実行時 import を禁止しているので、HMAC を許すかどうかは規則の判断になる（6 章）。
+- **暗号**: `createHmac` は 0.6.0 の `--lib` で通る。`createCipheriv` は 0.6.0 でも SC4005（`reaches crypto.createCipheriv and createDecipheriv`）。HMAC・hash は 2026-12-19 に `--lib` での判定に任せる規則にした（8 章）。
 - **候補 66 件（S）の coverage**: 63 件は 0.4.11 と同じ error 数。差は次の 3 件で、どれも区分は変わらない。
   - `webrtc/media/stats.ts`（3 → 2）と `media/receiver/statistics.ts`（4 → 3）: `performance.timeOrigin` の SC2020 が消え、`Map` の継承とクラス値による生成だけが残る。
   - `rtp/extra/processor/dtxCallback.ts`（2 → 1）: computed `extends` の SC1090 が消え、mixin の値の型（SC2008）だけが残る。
@@ -151,6 +151,18 @@ node tools/sans-io/check.mjs --list
 公開 API への影響: `binaryData.encode` の型引数、`Packetizer` / `PacketizerBase.packetize` の optional 第 3 引数、`RtpHeader` / `RtpPacket` と RTCP / `TelephoneEventRtpPayload` のコンストラクタの宣言済みフィールドだけのコピー、`RtpHeader` / `RtpPacket` の型の構造化（`RtpContinuity.assign`、`stampHopByHopExtensions`、`RtpBuilderProps.clock`）、ログの optional callback 化、werift-common の `isIPv4` / `isIPv6` 追加と `normalizeFamilyNodeV18` の `network.ts` re-export 維持。詳細は `changelog.md` の Unreleased に書いた。挙動とパケット形式は既存利用者で変えていない（直接ログを期待する呼び出しだけ callback が必要）。
 
 検証の結果は 7 章。
+
+### 3.6 波 4a の実施後の状態（2026-12-19）
+
+`packages/*/src` は 462 件（増減なし）。マーカー付きは 204 件（187 件から +17）、未マーカーは 258 件（テスト専用の `pbt` 6 件を除く製品コード 252 件）。パッケージ別は common 10、dtls 58、ice 19、ice-server 10、rtp 67、sctp 3、webrtc 37。
+
+3.3 の方法（全ファイルにマーカーを仮に付けた一時コピーで `check.mjs` を実行し、実行時の閉包に自身の違反を持つファイルがあるかで分ける）で、未マーカーの 252 件を取り直した。
+
+| 区分 | 件数 | 内容 | 行き先 |
+| --- | --- | --- | --- |
+| 静的検査の閉包が閉じている（scriptc だけが障害） | 21 | dtls `alert.ts`・`record/builder.ts`（8 章、`DtlsContext`）・`objectSummary.ts`、ice `exceptions.ts`・`candidateError.ts`（8 章）、rtp `extra/processor/{dtxCallback,interface,jitterBufferCallback,ntpTimeCallback}`・`srtp/session.ts`・`transport.ts`、`sctp/chunk.ts`、webrtc `media/{stats,receiver/statistics}`・`media/routing/{pendingRoutes,routeTable,unknownSsrc}`・`negotiation/{offerMunging,transceiverPairing}`・`overconstrainedError`・`polyfill/selectSettings` | 波 5・対象外（`srtp/session.ts` は波 4b） |
+| 暗号（cipher・署名・鍵）の import だけが根 | 11 | dtls `cipher/{ec,namedCurve,prf,signature12,utils}.ts`、`cipher/tls13/{aead,signature}.ts`、`context/{certificate,cipher}.ts`、rtp `extra/container/webm/{container,index}.ts` | 波 4b |
+| それ以外 | 220 | `common/src/{event,log,network,promise,transport}.ts` への依存、timer、`async`、socket など（X）。SRTP の `srtp/cipher/**`・`context/**`・`srtp.ts`・`srtcp.ts` もここに入る（cipher の import のほかに、`srtp/cipher/index.ts` が re-export だけの barrel でないことと、`gcm.ts` が実行時に import する `rtp/src/helper.ts` の `setTimeout` が根） | 波 4b・対象外 |
 
 ## 4. 波
 
@@ -194,23 +206,30 @@ node tools/sans-io/check.mjs --list
 - **前提**: なし（波 2 の `normalizeFamilyNodeV18` の移動先を兼ねるため、波 2 より先に `ip.ts` を足す）。
 - **公開 API への影響**: werift-common の実行時 export に `isIPv4` / `isIPv6`（と `normalizeFamilyNodeV18` の移動）が加わる。判定結果は `node:net` と一致させるので、挙動は変えない。
 
-### 波 4: 暗号 provider の注入
+### 波 4: 暗号の扱い
 
-- **対象**: C。先に `ice-server/stun/message.ts`（ice / ice-server の 8 件が依存）。SRTP（`srtp/context/**`、`srtp/{session,cipher/index}.ts`）と DTLS の `cipher/**` は、需要と scriptc の対応を見て判断する。
-- **方法**: 必要な操作（`hmac(algorithm, key, data)`、`crc32`、`encrypt(key, iv, data)` など）を interface にまとめ、マーカー付きファイルでは `import type` で受け取る。`node:crypto` を使う実装はマーカーのないファイルに置き、公開クラスのコンストラクタでは既定の provider を使って引数を変えない。scriptc の `--lib` は 0.6.0 でも `createCipheriv` / `createDecipheriv` を SC4005 で拒否するため、ネイティブ化するときは host 側の callback で提供する。HMAC（`createHmac`）は 0.6.0 の `--lib` で通るので、STUN の `message.ts` は、HMAC を静的検査で許すか provider で注入するかを先に決める（6 章）。
-- **前提**: 波 2。
-- **公開 API への影響**: 内部構造の変更が大きい。SRTP / DTLS / STUN の公開クラスのコンストラクタ引数は変えない。
+#### 波 4a: STUN / TURN と DTLS 1.3 の鍵導出・cookie — 完了（チケット 16ff4d16、2026-12-19）
+
+- **方法**: provider の注入ではなく、HMAC・hash・`timingSafeEqual` の named import を `--lib` での判定に任せる規則にした（6 章、8 章）。
+- **結果**: ice-server 6 件、ice 7 件、dtls 4 件の 17 件をマーカー付きにした（187 → 204 件）。詳細は 8 章。
+
+#### 波 4b: SRTP と DTLS の cipher — 未着手
+
+- **対象**: SRTP（`rtp/src/srtp/{cipher/**,context/**,session.ts,srtp.ts,srtcp.ts}`）、dtls の `cipher/**` のうち cipher・ECDH・署名・PRF を使うもの、`context/certificate.ts`、`rtp/src/extra/container/webm/container.ts`。
+- **方法**: 必要な操作（`encrypt(key, iv, data)`、署名、鍵交換など）を interface にまとめ、マーカー付きファイルでは `import type` で受け取る。`node:crypto` を使う実装はマーカーのないファイルに置き、公開クラスのコンストラクタでは既定の provider を使って引数を変えない。scriptc の `--lib` は 0.6.0 でも `createCipheriv` / `createDecipheriv` を SC4005 で拒否するため、ネイティブ化するときは host 側の callback で提供する。署名と鍵交換の `--lib` はまだ測っていない。
+- **前提**: 波 2（完了）。需要と scriptc の対応を見て判断する。
+- **公開 API への影響**: 内部構造の変更が大きい。SRTP / DTLS の公開クラスのコンストラクタ引数は変えない。
 
 ### 波 5: 構造の変更
 
-- **対象**: S3 の残り（webrtc の `routing/{pendingRoutes,routeTable,unknownSsrc}` と `negotiation/{offerMunging,transceiverPairing}`、`sctp/chunk.ts`、`ice/{exceptions,candidateError}.ts`、`stun/rawAttributeValue.ts`、`rtp/transport.ts`、`extra/processor/dtxCallback.ts` などの mixin、`media/{stats,receiver/statistics}.ts`）と dtls の `record/receive.ts`。
+- **対象**: S3 の残り（webrtc の `routing/{pendingRoutes,routeTable,unknownSsrc}` と `negotiation/{offerMunging,transceiverPairing}`、`sctp/chunk.ts`、`ice/{exceptions,candidateError}.ts`、`rtp/transport.ts`、`extra/processor/dtxCallback.ts` などの mixin、`media/{stats,receiver/statistics}.ts`）と dtls の `record/receive.ts`・`alert.ts`・`record/builder.ts`（`DtlsContext` の根、8 章）。`stun/rawAttributeValue.ts`（ice / ice-server）は波 4a で済んだ。
 - **方法**: I/O を持つクラス型を、必要な値だけを受け取る形、構造的な interface、generics で受ける。class 階層は override を揃えるか合成にする。`stats.ts` は `Map` の継承をやめる（`performance.timeOrigin` は 0.6.0 で lowering があるため、注入しなくてよい）。
 - **前提**: ファイルごとに判断する。公開 class 階層（`sctp/chunk.ts`）と公開型の変更は、利用側への影響を見て個別にチケットにする。
 
 ### 対象外
 
 - X（本質的に I/O）。マーカーの対象にするには状態機械への作り替えが必要で、需要が出たときに別途計画する。
-- 非 Sans-I/O の部分を分けた先のファイル（`dtls/src/objectSummary.ts` は `--lib` で判定する、`webrtc/src/overconstrainedError.ts`、`ice/src/turn/credentialMessage.ts`）と、ブラウザー API の表面（`polyfill/selectSettings.ts`、`api/peerConnectionEvents.ts`）。
+- 非 Sans-I/O の部分を分けた先のファイル（`dtls/src/objectSummary.ts` は `--lib` で判定する、`webrtc/src/overconstrainedError.ts`）。`ice/src/turn/credentialMessage.ts` は波 4a でマーカー付きにしたと、ブラウザー API の表面（`polyfill/selectSettings.ts`、`api/peerConnectionEvents.ts`）。
 
 ### 旧 A〜E との対応
 
@@ -219,27 +238,27 @@ node tools/sans-io/check.mjs --list
 | A（Sans-I/O barrel） | 手順 1〜6 は第 2 段階で完了。手順 7（rtp の Sans-I/O barrel）は波 2 |
 | B（log の注入） | rtp / dtls / ice の log は波 2。`stats.ts` の `performance.timeOrigin` は 0.6.0 で不要になった（`Map` の継承は波 5） |
 | C（scriptc 固有の blocker） | 波 1・2・5 に分けた |
-| D（暗号 provider） | 波 4 |
+| D（暗号 provider） | 波 4（4a は規則の変更で完了、4b は未着手） |
 | E（`node:net` の除去） | 波 3 |
 
 ## 5. 実施順と依存関係
 
 ```text
-波 0 ──> 波 1 ──> 波 2 ──> 波 4
+波 0 ──> 波 1 ──> 波 2 ──> 波 4a（完了）──> 波 4b
             波 3 ─┘（ip.ts を波 2 より先に）
 波 5（個別に判断）
 ```
 
 - 波 0〜3 はチケット 1e39f8ec でまとめて実施する。波 0（scriptc 0.6.0 と `binaryData.encode` の修正）を最初に済ませ、波 1〜3 の判定は 0.6.0 で行う。実施結果（マーカーの増減、除外したファイルと診断、新たに分かった scriptc の書き方）はこの文書に節を足して書く。
-- 波 4 は波 2 の rtp barrel の後に着手する。STUN の `message.ts` を先にし、SRTP / DTLS は需要で判断する。
+- 波 4 は波 2 の rtp barrel の後に着手した。STUN の `message.ts` と DTLS 1.3 の鍵導出・cookie は波 4a（チケット 16ff4d16）で済み、SRTP / DTLS の cipher（波 4b）は需要で判断する。
 
 ## 6. 見直し条件
 
 - **棚卸しの取り直し**: 波に着手するとき、または develop に大きな機能が入ったときに 3.3 の方法で取り直し、3 章の件数と行き先を更新する。
 - **scriptc を CI で実行するか**: scriptc が 1.0 になったとき、またはマーカー付きファイルが大きく増えたとき（波 2 の完了時など）に、Node 24 の CI job（`paths` で `packages/*/src/**` と `tools/sans-io/**` に限定）の追加を検討する。それまでは `sans-io:scriptc` を手動で実行し、結果を PR に書く。
-- **HMAC / hash の扱い**: 0.6.0 の `--lib` は `createHmac` を通す。静的検査が禁止している乱数以外の `crypto` のうち、`--lib` で通る HMAC / hash を許すか（時刻・乱数と同じく `--lib` に判定を任せるか）は、波 4 の着手時に決める。
-- **波 4 の方式**: scriptc の `--lib` が `createCipheriv` / `createDecipheriv` を扱えるようになったら（0.6.0 でもまだ扱えない）、host callback ではなく scriptc 内で暗号を使う方式を再検討する（`node:crypto` の乱数以外の実行時 import を禁止する規則を維持するかも含めて判断する）。
-- **scriptc のバージョンを上げるとき**: `tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION` を変えて `sans-io:scriptc` を実行する。時刻・乱数の可否もこのビルドで決まる。診断コードと対応範囲が変わるため、失敗したファイルは個別に原因を確認し、3 章の分類と除外理由も更新する。
+- **HMAC / hash の扱い（決定済み、2026-12-19）**: `createHmac` / `createHash` / `timingSafeEqual` の named import は、乱数と同じく静的検査では禁止せず `--lib` での判定に任せる（8 章）。scriptc の版を上げて、これらが `--lib` で落ちるようになったときは、落ちたファイルのマーカーを外すのではなく、provider の注入（波 4b と同じ方法）で直すか規則を戻すかを決め直す。
+- **波 4b の方式**: scriptc の `--lib` が `createCipheriv` / `createDecipheriv` を扱えるようになったら（0.6.0 でもまだ扱えない）、host callback ではなく scriptc 内で暗号を使う方式を再検討する（cipher・署名・鍵の実行時 import を禁止する規則を維持するかも含めて判断する）。
+- **scriptc のバージョンを上げるとき**: `tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION` を変えて `sans-io:scriptc` を実行する。時刻・乱数・HMAC・hash の可否もこのビルドで決まる。診断コードと対応範囲が変わるため、失敗したファイルは個別に原因を確認し、3 章の分類と除外理由も更新する。
 
 
 ## 7. 波 0〜3 の実施結果（2026-12-18）
@@ -258,3 +277,71 @@ node tools/sans-io/check.mjs --list
   - `npm run format` 成功、その後の `node tools/sans-io/check.mjs --list` は 187 件（基準 109 件から対象の追加のみで減少なし）。
   - `npm run doc` で生成 doc（root `doc/` と `packages/*/doc`）を更新。作業ツリーでは生成物が未コミットのため `npm run doc:check` は `git status` の差分を報告する（コミット後は一致）。`import-test` の宣言型検査は `test:small` 内で 5 モードとも 0 errors。
   - レビュー修正後の再検証: `npm run format`、`npm run type`、`npm run sans-io:check`、`npm run test:sans-io`、`npm run sans-io:scriptc`（187 件・0 blockers・7 archives）成功。`npm run test:small` 成功（rtp の `type:public` と新規 `constructorProps` property test、`publicTypes` の `Buffer \| ArrayBuffer` 呼び出しを含む）。`packages/ice npm run pbt:deep` を再実行し、`ipAddress` 300 tests を含む全 10 suite が 0 failed / 0 pre-existing / 0 flaky で完了。
+
+## 8. 波 4a の実施結果（2026-12-19、チケット 16ff4d16）
+
+### 規則の変更（2026-12-19 にユーザーが承認）
+
+| | 変更前 | 変更後 |
+| --- | --- | --- |
+| マーカー付きファイルが実行時に import できる Node builtin | `crypto` / `node:crypto` の乱数 export（`randomBytes`、`randomFillSync`、`randomInt`、`randomUUID`、`getRandomValues`）の named import だけ。HMAC・hash も禁止 | 乱数 export に加えて、`createHmac`、`createHash`、`timingSafeEqual` の named import。可否は facade 経由の `--lib` で決める |
+| 引き続き禁止するもの | — | cipher（`createCipheriv` / `createDecipheriv`）、署名・検証（`sign`、`createSign`、`createVerify`）、鍵（`createPrivateKey`、`createPublicKey`、`generateKeyPair*`、`createECDH`、`diffieHellman`）、`X509Certificate`、`hkdfSync`、`pbkdf2*` など。許可名と禁止名を混ぜた import、namespace / default import、re-export も禁止 |
+
+- 実装: `tools/sans-io/check.mjs` の `LIB_JUDGED_CRYPTO_EXPORTS`（`RANDOM_CRYPTO_EXPORTS` と `HMAC_HASH_CRYPTO_EXPORTS` の和）と `isLibJudgedCryptoImport`。違反のメッセージは `only the randomness, HMAC and hash exports of "crypto" are allowed`。ルート `AGENTS.md` Do 14 と 1 章の表も合わせた。
+- テスト: `check.test.mjs` に許可する例（HMAC・hash・`timingSafeEqual`・乱数、別名、`type` 付きの指定子）と拒否する例（`createCipheriv`、許可名と `createSign` の混在、namespace / default import、re-export、`createECDH` / `hkdfSync` / `X509Certificate`）を分けて書いた。`check.property.test.mjs` に C1（`crypto` / `node:crypto` の import の形と名前を生成し、許可名だけの named import 以外は違反がちょうど 1 件になること）を足し、被覆の検査に import の形と許可名・禁止名を加えた。
+- 理由:
+  - HMAC と hash は I/O・時刻・状態を持たない純粋な計算で、0.6.0 の `--lib` で通ることを実測した（`createHmac("sha1" / "sha256")`、変数のアルゴリズム、`createHash("md5" / "sha256")`、`timingSafeEqual`）。
+  - provider で注入する案では、`Message` の公開メソッド（`addMessageIntegrity(key)`、`addIntegrity(key, mode)`、`parseMessage(data, integrityKey)`）が内部で HMAC を使うため、既定の provider（`node:crypto` を import する）をマーカー付きのファイルに置けない。`Message` の公開シグネチャを変えるか分割する必要があり、公開 API への影響が大きい。module 状態での provider の差し替えはルート `AGENTS.md` の Don't で禁止されている。
+
+### マーカー
+
+187 → 204 件（+17、減少なし）。パッケージ別: ice-server 4 → 10、ice 12 → 19、dtls 54 → 58（common 10、rtp 67、sctp 3、webrtc 37 は変わらない）。
+
+- ice-server: `stun/message.ts`、`stun/rawAttributeValue.ts`、`turn/auth.ts`、`turn/frame.ts`、`turn/protocol.ts`、`protocol.ts`
+- ice: `stun/message.ts`、`stun/rawAttributeValue.ts`、`turn/frame.ts`（いずれも ice-server の re-export）、`turn/credentialMessage.ts`、`sped/draft00/{index,mtu,session}.ts`
+- dtls: `cipher/tls13/hkdf.ts`、`cipher/tls13/keySchedule.ts`、`engine/v1_3/transcript.ts`、`handshake/extensions/cookie.ts`
+
+facade に足した呼び出し（C ABI の数値・bytes・string・bool で包む）:
+
+- ice-server（13 → 25 export）: 署名付き Binding request（MESSAGE-INTEGRITY / -SHA256 / 両方と FINGERPRINT）、`parseMessage(data, key)` の検証、parse → 再署名、`getRawAttributeValue`、`makeTurnIntegrityKey` / `makeLongTermKey`、`StunServerProtocol.handleDatagram` の最初の送信、`TurnServerProtocol` の `handleClientDatagram`（`getPassword` あり / なし）・`handleTcpChunk`・`handleRelayPacket`・`handleRelayBound`・`handleRelayBindFailure`・`handleClientClosed`・`handleTimer`（`now` は引数で注入）、ChannelData の encode / pad / decode、`splitTurnTcpFrames`。
+- ice（14 → 21 export）: `SpedSession` の `replaceL1` / `queueAck` / `decorate`、`receiveCapabilityAdvertisement` / `receiveAuthenticated` / `applyAckCrcs`、`spedDtlsMtuForIceCredentials` / `defaultSpedDtlsMtu`、`credentialChallengeOf` / `credentialRetryDecisionOf` / `credentialRetryOf`、ice の re-export を経由する `parseMessage`・`getRawAttributeValue`・ChannelData。
+- dtls（44 → 49 export）: `HandshakeTranscript` → `Dtls13KeySchedule`（handshake・application の traffic secret と `trafficKeys`）、`hkdfExpandLabel`、DTLS 1.2 HelloVerifyRequest cookie・アドレス cookie（`CookieExtension` の往復を含む）・MAC cookie の mint / verify（`nowSec` は引数）。
+
+### 局所修正（挙動は変えない）
+
+- `Message.setAttribute`（ice-server `stun/message.ts`）: `return super.setAttribute(key, value);` を `super.setAttribute(key, value); return this;` にした。TypeScript の戻り値の型は `this` のままで、生成 doc にも差は出ない。
+- `TurnServerProtocol`（ice-server `turn/protocol.ts`）: PASSWORD-ALGORITHMS の echo の比較を `echoed.equals(offered)` から `Buffer.compare(echoed, offered) !== 0` にした。`getPassword` は private の optional field にし、`options.getPassword` をそのまま代入して `this.getPassword?.(username, this.realm)` で呼ぶ（未指定のときに `undefined` になるのは従来の既定値 `() => undefined` と同じ）。`TurnServerProtocolOptions.getPassword` の型は変えていない。同じ 17 件に、callback の field を直接呼ぶ箇所はほかになかった（`nowProvider` と `StunServerProtocol.authenticateRequest` は既に optional call）。
+- `getRawAttributeValue`（ice-server `stun/rawAttributeValue.ts`）: 引数を `{ readonly rawAttributes: readonly RawAttribute[] }` の構造的な型にした（package-private のまま）。
+- ice `turn/credentialMessage.ts` の JSDoc を「`Message` が `--lib` でビルドできなかった頃に分けたファイルで、公開の import 先を変えないため分割を残す」に直した。
+
+### 新たに分かった scriptc 0.6.0 の書き方
+
+- `super.method()` の戻り値をそのまま返すと、scriptc は基底クラスの型（`AttributeRepository`）として扱い、派生クラス（`Message`）を期待する位置に置けない（SC1090、`unreached` でも error）。`super.method(); return this;` にする。
+- `Buffer.equals` には lowering がない（SC2020）。`Buffer.compare(a, b) !== 0` は通る。
+- callback の class field を直接呼ぶと `--lib` で SC4005（位置なし）になる（3.5 と同じ）。`TurnServerProtocol.getPassword` も optional の field にして `this.getPassword?.(…)` で呼ぶと通る。
+- facade の export が、配列の添字や分岐で `Buffer` を返すと、戻り値の IR 型が union になり `bytes` に marshalling できない（SC4003）。分岐ごとに直接 `return` する。
+
+### 見送ったファイル（3.6 の 21 件のうち本件で判定した 4 件）
+
+static-only coverage（`--fail-on blockers`、0.6.0）の error。行はマーカーなしの現在のファイル行。
+
+| ファイル | 診断 | 行き先 |
+| --- | --- | --- |
+| dtls `src/alert.ts` | SC2009 reached `alert.ts:71`・`:72`（引数 `dtls: DtlsContext` の `options.transport.onError.onerror` が `(e: any) => void`） | 波 5（`record/receive.ts` と同じ `DtlsContext` の根） |
+| dtls `src/record/builder.ts` | SC2009 reached `record/builder.ts:35`（同上、2 件） | 波 5（同上） |
+| ice `src/exceptions.ts` | SC2009 reached `exceptions.ts:5`（`import type` した `Message` を型にした field `response?: Message`。`appendRawAttribute()` の戻り値 `Message` に runtime の型がない）、SC1090 reached `:9`・unreached `:37`・`:46`（`TransactionError` / `TransactionFailed` を継承するクラス） | 波 5。本件の `Message` の修正では SC2009 は消えなかった。field を構造的な型にするか `Message` を実行時に import し、継承を合成にする必要がある |
+| ice `src/candidateError.ts` | `exceptions.ts` の 4 件に加えて、SC2009 unreached `candidateError.ts:203`（引数 `response?: Message`）、SC2004 unreached `:210`・`:211`、SC1090 unreached `:243`（`instanceof` の対象クラスに lowering がない） | 波 5（`exceptions.ts` と一緒に） |
+
+### 公開 API
+
+`Message`、`parseMessage`、`StunServerProtocol`、`TurnServerProtocol`、`TurnServerProtocolOptions`、`makeTurnIntegrityKey` / `makeLongTermKey`、DTLS の cookie・鍵導出の関数のシグネチャと挙動は変えていない。`npm run doc` で再生成しても生成 doc（root `doc/` と `packages/*/doc`）に差は出なかったので、`changelog.md` は更新していない。
+
+### 検証（2026-12-19、Node.js v24.24.0、scriptc 0.6.0、基点 `26df18922` と未コミットの本件の差分）
+
+- `npm run format` の後の `npm run sans-io:check` 成功（204 件、違反 0）。`node tools/sans-io/check.mjs --list` は 204 件で、基準の 187 件から減ったものはない。`npm run test:sans-io` 成功（86 tests、C1 を含む）。
+- `npm run sans-io:scriptc` 成功: facade の網羅漏れなし、204 件のマーカー付きファイルと facade 7 個の static-only coverage の error 0（reached / unreached / deferred）、7 パッケージすべての `.lib.a` を生成。
+- `npm run type` 成功。ice-server（93 tests）・ice（3450 tests）・dtls（2749 tests）の vitest 成功。追加したテスト: `Message.setAttribute` が同じインスタンスを返し、連鎖と個別の呼び出しで wire 順序と `bytes` が一致すること、`getRawAttributeValue` が `Message` と構造的な object で同じ値を返すこと（ice-server の `wire-order.test.ts` と、ice の re-export を通す `tests/stun/wire-order.test.ts`）、`getPassword` なしのサーバーが正しく署名された Allocate に 401 を返すこと、同じ長さで順序の違う・後ろに項目を足した PASSWORD-ALGORITHMS の echo が 400 になること（`turn-long-term-credential.test.ts`）。`message-integrity.test.ts`、SPED・TURN の資格情報、DTLS の cookie・鍵導出の既存テストは変更なしで通った。
+- `npm run test:small` 成功（ice-server の `chrome-e2e` 2 files / 4 tests と import-test の宣言型検査を含む）。
+- `packages/ice` の `npm run test:coturn` 成功。`npm run test:pion-turn` は初回に `check-list-before-candidates-end.test.ts` のタイミングテスト 1 件が落ちた（7 章と同じ既知の不安定なテスト。pion-turn の 5 tests は成功）。そのファイルを単独で 10 回実行して 10 回成功し、`test:pion-turn` 全体の再実行も成功した。
+- `npm run install:browsers` の後の `npm run e2e` 成功（31 files / 88 tests と 4 files / 43 tests）。
+- `npm run doc` で生成 doc に差が出ないことを確かめ、`npm run doc:check` 成功。

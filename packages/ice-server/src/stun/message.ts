@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 
 import { crc32 } from "../../../common/src/sansio";
@@ -367,7 +369,11 @@ export class Message extends AttributeRepository {
     } else {
       wire.push({ kind: "known", name: key, value });
     }
-    return super.setAttribute(key, value);
+    // Return `this` rather than the super call's result: scriptc types that
+    // as `AttributeRepository`, which it cannot place where `Message` is
+    // expected (SC1090). Both are the same instance.
+    super.setAttribute(key, value);
+    return this;
   }
 
   /**
