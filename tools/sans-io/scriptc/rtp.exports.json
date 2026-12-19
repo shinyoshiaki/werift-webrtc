@@ -200,5 +200,79 @@
       "f64"
     ],
     "returns": "f64"
+  },
+  {
+    "export": "rtpRoundTrip",
+    "symbol": "werift_rtp_rtp_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "rtxPaddingPacketBytes",
+    "symbol": "werift_rtp_rtx_padding_packet_bytes",
+    "params": [
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "paddedPayload",
+    "symbol": "werift_rtp_padded_payload",
+    "params": [
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "rtxWrapUnwrap",
+    "symbol": "werift_rtp_rtx_wrap_unwrap",
+    "params": [
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "codecPayloadLength",
+    "symbol": "werift_rtp_codec_payload_length",
+    "params": [
+      "f64",
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "rtcpCompoundRoundTrip",
+    "symbol": "werift_rtp_rtcp_compound_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "redRoundTrip",
+    "symbol": "werift_rtp_red_round_trip",
+    "params": [
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "rtpBuilderSequence",
+    "symbol": "werift_rtp_rtp_builder_sequence",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "muteCallbackAvailable",
+    "symbol": "werift_rtp_mute_callback_available",
+    "params": [],
+    "returns": "f64"
   }
 ]

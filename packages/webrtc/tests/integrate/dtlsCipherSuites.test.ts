@@ -77,23 +77,26 @@ describe("PeerConfig.dtls.cipherSuites (DTLS 1.2)", () => {
     [[0x009c]],
     [[CHACHA[0], CHACHA[0]]],
     [[CipherSuite.TLS_AES_128_GCM_SHA256_0x1301]],
-  ])("an invalid cipherSuites (%j) throws a configuration TypeError", async (value) => {
-    // Arrange: cipherSuites を指定しない PeerConnection
-    const pc = createCipherSuitesPeer(undefined);
-    try {
-      // Act / Assert: コンストラクタと setConfiguration が TypeError を同期的に投げ、設定は変わらない
-      expect(() => createCipherSuitesPeer(value as never)).toThrow(TypeError);
-      expect(() => createCipherSuitesPeer(value as never)).toThrow(
-        /^dtls\.cipherSuites/,
-      );
-      expect(() =>
-        pc.setConfiguration({ dtls: { cipherSuites: value as never } }),
-      ).toThrow(TypeError);
-      expect(pc.getConfiguration().dtls.cipherSuites).toBeUndefined();
-    } finally {
-      await pc.close();
-    }
-  });
+  ])(
+    "an invalid cipherSuites (%j) throws a configuration TypeError",
+    async (value) => {
+      // Arrange: cipherSuites を指定しない PeerConnection
+      const pc = createCipherSuitesPeer(undefined);
+      try {
+        // Act / Assert: コンストラクタと setConfiguration が TypeError を同期的に投げ、設定は変わらない
+        expect(() => createCipherSuitesPeer(value as never)).toThrow(TypeError);
+        expect(() => createCipherSuitesPeer(value as never)).toThrow(
+          /^dtls\.cipherSuites/,
+        );
+        expect(() =>
+          pc.setConfiguration({ dtls: { cipherSuites: value as never } }),
+        ).toThrow(TypeError);
+        expect(pc.getConfiguration().dtls.cipherSuites).toBeUndefined();
+      } finally {
+        await pc.close();
+      }
+    },
+  );
 
   test("cipherSuites cannot be changed after a DTLS transport is created", async () => {
     // Arrange: ChaCha だけの cipherSuites で offer を適用して DTLS transport を作った PeerConnection

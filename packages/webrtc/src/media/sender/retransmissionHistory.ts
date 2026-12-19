@@ -1,4 +1,7 @@
-import type { RtpPacket } from "../../imports/rtp";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import type { RtpPacket } from "../../imports/rtpSansIo";
+import "../../../../rtp/src/rtp/rtp";
 
 /**
  * Bounds of the sender's NACK retransmission history (werift extension).
@@ -98,11 +101,19 @@ export function resolveRetransmissionHistoryOptions(
   };
 }
 
+interface RtpPacketRef {
+  readonly header: {
+    readonly sequenceNumber: number;
+    readonly serializeSize: number;
+  };
+  readonly payload: Buffer;
+}
+
 type HistoryEntry = {
   seq: number;
-  packet: RtpPacket;
+  packet: RtpPacketRef;
   /** The packet before RED encoding, for an RTX retransmission (RED only). */
-  primary: RtpPacket | undefined;
+  primary: RtpPacketRef | undefined;
   sentAt: number;
   size: number;
   /** When the latest retransmission was actually written. */
@@ -196,7 +207,7 @@ export class RetransmissionHistory {
       entry.retransmitPending = true;
     }
     this.hits++;
-    return entry.packet;
+    return entry.packet as RtpPacket;
   }
 
   /**
@@ -229,12 +240,14 @@ export class RetransmissionHistory {
    */
   rtxSourceOf(packet: RtpPacket): RtpPacket {
     const entry = this.entries.get(packet.header.sequenceNumber);
-    return entry?.packet === packet && entry.primary ? entry.primary : packet;
+    return entry?.packet === packet && entry.primary
+      ? (entry.primary as RtpPacket)
+      : packet;
   }
 
   /** @internal The kept packet with `seq`, without eviction or counters (tests). */
   peek(seq: number): RtpPacket | undefined {
-    return this.entries.get(seq)?.packet;
+    return this.entries.get(seq)?.packet as RtpPacket | undefined;
   }
 
   /** Drop every packet (source switch, stop). Counters are kept. */

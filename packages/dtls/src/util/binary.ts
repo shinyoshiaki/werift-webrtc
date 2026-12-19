@@ -4,6 +4,9 @@ import { binaryData } from "../imports/commonSansIo";
 
 const { encode } = binaryData;
 
-export function encodeBuffer(obj: object, spec: binaryData.Schema) {
+export function encodeBuffer<S extends binaryData.Schema>(
+  obj: object,
+  spec: S,
+) {
   return encode(obj, spec);
 }

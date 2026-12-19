@@ -30,15 +30,16 @@ export class RTCRtpCodecParameters {
     props: Pick<RTCRtpCodecParameters, "mimeType" | "clockRate"> &
       Partial<RTCRtpCodecParameters>,
   ) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("payloadType" in props) this.payloadType = props.payloadType!;
-    if ("mimeType" in props) this.mimeType = props.mimeType!;
-    if ("clockRate" in props) this.clockRate = props.clockRate!;
-    if ("channels" in props) this.channels = props.channels!;
-    if ("rtcpFeedback" in props) this.rtcpFeedback = props.rtcpFeedback!;
-    if ("parameters" in props) this.parameters = props.parameters!;
-    if ("direction" in props) this.direction = props.direction!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("payloadType")) this.payloadType = props.payloadType!;
+    if (keys.includes("mimeType")) this.mimeType = props.mimeType!;
+    if (keys.includes("clockRate")) this.clockRate = props.clockRate!;
+    if (keys.includes("channels")) this.channels = props.channels!;
+    if (keys.includes("rtcpFeedback")) this.rtcpFeedback = props.rtcpFeedback!;
+    if (keys.includes("parameters")) this.parameters = props.parameters!;
+    if (keys.includes("direction")) this.direction = props.direction!;
   }
 
   get name() {
@@ -64,10 +65,11 @@ export class RTCRtpHeaderExtensionParameters {
     props: Partial<RTCRtpHeaderExtensionParameters> &
       Pick<RTCRtpHeaderExtensionParameters, "uri">,
   ) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("id" in props) this.id = props.id!;
-    if ("uri" in props) this.uri = props.uri!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("id")) this.id = props.id!;
+    if (keys.includes("uri")) this.uri = props.uri!;
   }
 }
 
@@ -77,11 +79,12 @@ export class RTCRtcpParameters {
   ssrc?: number;
 
   constructor(props: Partial<RTCRtcpParameters> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("cname" in props) this.cname = props.cname!;
-    if ("mux" in props) this.mux = props.mux!;
-    if ("ssrc" in props) this.ssrc = props.ssrc!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("cname")) this.cname = props.cname!;
+    if (keys.includes("mux")) this.mux = props.mux!;
+    if (keys.includes("ssrc")) this.ssrc = props.ssrc!;
   }
 }
 
@@ -90,19 +93,21 @@ export class RTCRtcpFeedback {
   parameter?: string;
 
   constructor(props: Partial<RTCRtcpFeedback> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("type" in props) this.type = props.type!;
-    if ("parameter" in props) this.parameter = props.parameter!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("parameter")) this.parameter = props.parameter!;
   }
 }
 export class RTCRtpRtxParameters {
   ssrc!: number;
 
   constructor(props: Partial<RTCRtpRtxParameters> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("ssrc" in props) this.ssrc = props.ssrc!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("ssrc")) this.ssrc = props.ssrc!;
   }
 }
 
@@ -115,11 +120,12 @@ export class RTCRtpCodingParameters {
     props: Partial<RTCRtpCodingParameters> &
       Pick<RTCRtpCodingParameters, "ssrc" | "payloadType">,
   ) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("ssrc" in props) this.ssrc = props.ssrc!;
-    if ("payloadType" in props) this.payloadType = props.payloadType!;
-    if ("rtx" in props) this.rtx = props.rtx!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("ssrc")) this.ssrc = props.ssrc!;
+    if (keys.includes("payloadType")) this.payloadType = props.payloadType!;
+    if (keys.includes("rtx")) this.rtx = props.rtx!;
   }
 }
 
@@ -150,10 +156,11 @@ export class RTCRtpSimulcastParameters {
       "rid" | "direction" | "restrictions"
     >,
   ) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("rid" in props) this.rid = props.rid!;
-    if ("direction" in props) this.direction = props.direction!;
-    if ("restrictions" in props) this.restrictions = props.restrictions;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("rid")) this.rid = props.rid!;
+    if (keys.includes("direction")) this.direction = props.direction!;
+    if (keys.includes("restrictions")) this.restrictions = props.restrictions;
   }
 }

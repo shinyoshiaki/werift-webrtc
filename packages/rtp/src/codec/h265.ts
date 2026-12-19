@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // RFC 7798 — RTP Payload Format for High Efficiency Video Coding (HEVC)
 //
 // PayloadHdr (2 octets, same layout as HEVC NAL unit header) §4.4:
@@ -465,7 +467,7 @@ export type H265PacketizerOptions = PacketizerBaseOptions & {
   parameterSets?: Buffer[];
 };
 
-export class H265Packetizer extends PacketizerBase {
+export class H265Packetizer extends PacketizerBase<unknown, Buffer> {
   private readonly naluLengthSize: number;
   private readonly inputFormat: NalInputFormat;
   private readonly parameterSets: Buffer[];
@@ -483,7 +485,11 @@ export class H265Packetizer extends PacketizerBase {
     this.parameterSets = options.parameterSets ?? [];
   }
 
-  packetize(data: Buffer, rtpTimestamp: number): RtpPacket[] {
+  packetize(
+    data: Buffer,
+    rtpTimestamp: number,
+    _options?: unknown,
+  ): RtpPacket[] {
     let nalUnits = splitH265NalUnits(
       data,
       this.naluLengthSize,
