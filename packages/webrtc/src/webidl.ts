@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // WebIDL value conversions for the browser-compatible entry points
 // (`RTCDataChannel.binaryType`, the `RTCSessionDescription` dictionary
 // constructor). Internal: not re-exported from the package index.

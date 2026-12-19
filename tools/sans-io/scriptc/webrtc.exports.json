@@ -156,5 +156,90 @@
       "string"
     ],
     "returns": "string"
+  },
+  {
+    "export": "rtpExtensionMidUri",
+    "symbol": "werift_webrtc_rtp_extension_mid_uri",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "cumulativeResultReceiveBitrate",
+    "symbol": "werift_webrtc_cumulative_result_receive_bitrate",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "twccFeedbackAdapterSends",
+    "symbol": "werift_webrtc_twcc_feedback_adapter_sends",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "retransmissionHistoryHit",
+    "symbol": "werift_webrtc_retransmission_history_hit",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "strippedConstraintsDevice",
+    "symbol": "werift_webrtc_stripped_constraints_device",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "parsedCandidateIp",
+    "symbol": "werift_webrtc_parsed_candidate_ip",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "compatibilityOptionCount",
+    "symbol": "werift_webrtc_compatibility_option_count",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "writtenTimelineRewriteStep",
+    "symbol": "werift_webrtc_written_timeline_rewrite_step",
+    "params": [
+      "f64",
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "polyfillTargetSummary",
+    "symbol": "werift_webrtc_polyfill_target_summary",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "trackStopBinderAvailable",
+    "symbol": "werift_webrtc_track_stop_binder_available",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "webidlEnumValue",
+    "symbol": "werift_webrtc_webidl_enum_value",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
   }
 ]

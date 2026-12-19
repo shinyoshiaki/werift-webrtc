@@ -258,7 +258,10 @@ const decodeSchema = (
 };
 
 /** Encode `obj` using a type or schema. */
-export function encode(obj: any, typeOrSchema: TypeOrSchema): Buffer {
+export function encode<S extends TypeOrSchema>(
+  obj: any,
+  typeOrSchema: S,
+): Buffer {
   const writer = new BinaryWriter();
   encodeCommon(obj, typeOrSchema, writer, createContext());
   return writer.toBuffer();

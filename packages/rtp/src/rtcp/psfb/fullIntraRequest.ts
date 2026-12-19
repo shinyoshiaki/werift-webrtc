@@ -13,12 +13,13 @@ export class FullIntraRequest {
   fir: firEntry[] = [];
 
   constructor(props: Partial<FullIntraRequest> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("count" in props) this.count = props.count!;
-    if ("senderSsrc" in props) this.senderSsrc = props.senderSsrc!;
-    if ("mediaSsrc" in props) this.mediaSsrc = props.mediaSsrc!;
-    if ("fir" in props) this.fir = props.fir!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("count")) this.count = props.count!;
+    if (keys.includes("senderSsrc")) this.senderSsrc = props.senderSsrc!;
+    if (keys.includes("mediaSsrc")) this.mediaSsrc = props.mediaSsrc!;
+    if (keys.includes("fir")) this.fir = props.fir!;
   }
 
   /**

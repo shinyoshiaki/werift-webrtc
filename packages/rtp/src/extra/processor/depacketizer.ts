@@ -13,6 +13,7 @@ import type { Processor } from "./interface";
 
 const path = `werift-rtp : packages/rtp/src/processor/depacketizer.ts`;
 const log = debug(path);
+const av1Log = debug("werift-rtp : packages/rtp/src/codec/av1.ts");
 
 export type DepacketizerInput = {
   rtp?: RtpPacket;
@@ -95,6 +96,7 @@ export class DepacketizeBase
               this.codec,
               this.rtpBuffer.map((b) => b.rtp!),
               this.frameFragmentBuffer,
+              av1Log,
             );
           this.frameFragmentBuffer = frameFragmentBuffer;
 
@@ -141,6 +143,7 @@ export class DepacketizeBase
             this.codec,
             [input.rtp],
             this.frameFragmentBuffer,
+            av1Log,
           );
         this.frameFragmentBuffer = frameFragmentBuffer;
         output.push({

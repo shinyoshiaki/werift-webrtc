@@ -44,5 +44,65 @@
       "f64"
     ],
     "returns": "string"
+  },
+  {
+    "export": "stunIpv4",
+    "symbol": "werift_ice_server_stun_ipv4",
+    "params": [
+      "string"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "stunIpv6",
+    "symbol": "werift_ice_server_stun_ipv6",
+    "params": [
+      "string"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "stunIpPack",
+    "symbol": "werift_ice_server_stun_ip_pack",
+    "params": [
+      "string"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "stunIpUnpack",
+    "symbol": "werift_ice_server_stun_ip_unpack",
+    "params": [
+      "bytes"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "stunXorAddressPack",
+    "symbol": "werift_ice_server_stun_xor_address_pack",
+    "params": [
+      "string",
+      "f64",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "stunXorAddressUnpackHost",
+    "symbol": "werift_ice_server_stun_xor_address_unpack_host",
+    "params": [
+      "bytes",
+      "bytes"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "stunErrorCodeRoundTrip",
+    "symbol": "werift_ice_server_stun_error_code_round_trip",
+    "params": [
+      "f64",
+      "string"
+    ],
+    "returns": "string"
   }
 ]

@@ -9,10 +9,11 @@ export class RtcpSourceDescriptionPacket {
   chunks: SourceDescriptionChunk[] = [];
 
   constructor(props: Partial<RtcpSourceDescriptionPacket>) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("type" in props) this.type = props.type!;
-    if ("chunks" in props) this.chunks = props.chunks!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("chunks")) this.chunks = props.chunks!;
   }
 
   get length() {
@@ -50,10 +51,11 @@ export class SourceDescriptionChunk {
   items: SourceDescriptionItem[] = [];
 
   constructor(props: Partial<SourceDescriptionChunk> = {}) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("source" in props) this.source = props.source!;
-    if ("items" in props) this.items = props.items!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("source")) this.source = props.source!;
+    if (keys.includes("items")) this.items = props.items!;
   }
 
   get length() {
@@ -95,10 +97,11 @@ export class SourceDescriptionItem {
   text!: string;
 
   constructor(props: Partial<SourceDescriptionItem>) {
+    const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
-    // `in` keeps Object.assign's handling of an explicit `undefined`.
-    if ("type" in props) this.type = props.type!;
-    if ("text" in props) this.text = props.text!;
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("text")) this.text = props.text!;
   }
 
   get length() {
