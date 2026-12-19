@@ -427,34 +427,65 @@ test("treats ambient declarations as the real globals", () => {
   ]);
 });
 
-test("rejects runtime imports of node:crypto, other builtins and packages", () => {
+test("leaves HMAC, hash and timingSafeEqual of crypto to the scriptc --lib build", () => {
   // Arrange
   const rootDir = arrangeRepository({
     "packages/a/src/pure.ts": marked(
       [
         'import { createHmac } from "node:crypto";',
-        'import { randomBytes, createHash } from "crypto";',
-        'import * as nodeCrypto from "crypto";',
-        'export { randomBytes as rb } from "crypto";',
-        'import "buffer";',
-        'import { Foo } from "some-package";',
-        "export const h = () => [createHmac, randomBytes, createHash, nodeCrypto, Foo];",
+        'import { randomBytes, createHash as hash } from "crypto";',
+        'import { timingSafeEqual, type Hash } from "node:crypto";',
+        "export const mac = (key: Buffer, data: Buffer) => createHmac(\"sha256\", key).update(data).digest();",
+        "export const md5 = (data: Buffer): Buffer => hash(\"md5\").update(data).digest();",
+        "export const same = (a: Buffer, b: Buffer) => timingSafeEqual(a, b);",
+        "export const nonce = () => randomBytes(4);",
+        "export type H = Hash;",
         "",
       ].join("\n"),
     ),
   });
 
-  // Act: 乱数以外の crypto export・namespace import・re-export、他の builtin、外部パッケージを実行時 import するファイルを検査する
+  // Act: crypto の HMAC・hash・timingSafeEqual（と乱数）だけを named import するファイルを検査する
   const result = checkSansIo({ rootDir });
 
-  // Assert: 乱数だけの named import 以外は、node: の有無を問わず builtin と外部パッケージがすべて報告される
+  // Assert: 静的検査では違反にせず、マーカーの可否は固定版 scriptc の --lib ビルドに任せる
+  assert.deepEqual(describeViolations(result.violations), []);
+});
+
+test("rejects other crypto exports, mixed, namespace and default imports, re-exports, other builtins and packages", () => {
+  // Arrange
+  const rootDir = arrangeRepository({
+    "packages/a/src/pure.ts": marked(
+      [
+        'import { createCipheriv } from "node:crypto";',
+        'import { createHmac, createSign } from "crypto";',
+        'import * as nodeCrypto from "crypto";',
+        'export { randomBytes as rb } from "crypto";',
+        'import "buffer";',
+        'import { Foo } from "some-package";',
+        'import nodeCryptoDefault from "node:crypto";',
+        'export { createHash } from "node:crypto";',
+        'import { createECDH, hkdfSync, X509Certificate } from "node:crypto";',
+        "export const h = () => [createCipheriv, createHmac, createSign, nodeCrypto, Foo, nodeCryptoDefault, createECDH, hkdfSync, X509Certificate];",
+        "",
+      ].join("\n"),
+    ),
+  });
+
+  // Act: cipher・署名・鍵の crypto export、許可名と禁止名を混ぜた import、namespace / default import、re-export、他の builtin、外部パッケージを実行時 import するファイルを検査する
+  const result = checkSansIo({ rootDir });
+
+  // Assert: 乱数・HMAC・hash だけの named import 以外は、node: の有無を問わず builtin と外部パッケージがすべて報告される
   assert.deepEqual(describeViolations(result.violations), [
-    'packages/a/src/pure.ts:3: runtime import of Node builtin "node:crypto" (use `import type` or inject it; only the randomness exports of "crypto" are allowed)',
-    'packages/a/src/pure.ts:4: runtime import of Node builtin "crypto" (use `import type` or inject it; only the randomness exports of "crypto" are allowed)',
-    'packages/a/src/pure.ts:5: runtime import of Node builtin "crypto" (use `import type` or inject it; only the randomness exports of "crypto" are allowed)',
-    'packages/a/src/pure.ts:6: runtime import of Node builtin "crypto" (use `import type` or inject it; only the randomness exports of "crypto" are allowed)',
-    'packages/a/src/pure.ts:7: runtime import of Node builtin "buffer" (use `import type` or inject it; only the randomness exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:3: runtime import of Node builtin "node:crypto" (use `import type` or inject it; only the randomness, HMAC and hash exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:4: runtime import of Node builtin "crypto" (use `import type` or inject it; only the randomness, HMAC and hash exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:5: runtime import of Node builtin "crypto" (use `import type` or inject it; only the randomness, HMAC and hash exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:6: runtime import of Node builtin "crypto" (use `import type` or inject it; only the randomness, HMAC and hash exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:7: runtime import of Node builtin "buffer" (use `import type` or inject it; only the randomness, HMAC and hash exports of "crypto" are allowed)',
     'packages/a/src/pure.ts:8: runtime import of external package "some-package"',
+    'packages/a/src/pure.ts:9: runtime import of Node builtin "node:crypto" (use `import type` or inject it; only the randomness, HMAC and hash exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:10: runtime import of Node builtin "node:crypto" (use `import type` or inject it; only the randomness, HMAC and hash exports of "crypto" are allowed)',
+    'packages/a/src/pure.ts:11: runtime import of Node builtin "node:crypto" (use `import type` or inject it; only the randomness, HMAC and hash exports of "crypto" are allowed)',
   ]);
 });
 

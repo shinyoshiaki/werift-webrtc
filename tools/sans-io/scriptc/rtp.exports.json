@@ -274,5 +274,50 @@
     "symbol": "werift_rtp_mute_callback_available",
     "params": [],
     "returns": "f64"
+  },
+  {
+    "export": "srtpRoundTrip",
+    "symbol": "werift_rtp_srtp_round_trip",
+    "params": [
+      "bool",
+      "bytes",
+      "bytes",
+      "f64",
+      "f64",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "srtcpRoundTrip",
+    "symbol": "werift_rtp_srtcp_round_trip",
+    "params": [
+      "bool",
+      "bytes",
+      "bytes",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "srtpSessionKey",
+    "symbol": "werift_rtp_srtp_session_key",
+    "params": [
+      "bool",
+      "bytes",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "srtpSessionRoundTrip",
+    "symbol": "werift_rtp_srtp_session_round_trip",
+    "params": [
+      "bool",
+      "bytes",
+      "bytes",
+      "bytes"
+    ],
+    "returns": "bytes"
   }
 ]

@@ -104,5 +104,120 @@
       "string"
     ],
     "returns": "string"
+  },
+  {
+    "export": "stunSignedBindingRequest",
+    "symbol": "werift_ice_server_stun_signed_binding_request",
+    "params": [
+      "bytes",
+      "string",
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "stunVerify",
+    "symbol": "werift_ice_server_stun_verify",
+    "params": [
+      "bytes",
+      "bytes"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "stunResign",
+    "symbol": "werift_ice_server_stun_resign",
+    "params": [
+      "bytes",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "stunRawAttribute",
+    "symbol": "werift_ice_server_stun_raw_attribute",
+    "params": [
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "turnIntegrityKey",
+    "symbol": "werift_ice_server_turn_integrity_key",
+    "params": [
+      "string",
+      "string",
+      "string"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "turnLongTermKey",
+    "symbol": "werift_ice_server_turn_long_term_key",
+    "params": [
+      "f64",
+      "string",
+      "string",
+      "string"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "stunServerResponse",
+    "symbol": "werift_ice_server_stun_server_response",
+    "params": [
+      "bytes",
+      "string"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "turnServerResponse",
+    "symbol": "werift_ice_server_turn_server_response",
+    "params": [
+      "bytes",
+      "string",
+      "string",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "turnServerTcpResponse",
+    "symbol": "werift_ice_server_turn_server_tcp_response",
+    "params": [
+      "bytes",
+      "string",
+      "string",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "turnServerIdleActions",
+    "symbol": "werift_ice_server_turn_server_idle_actions",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "turnChannelDataRoundTrip",
+    "symbol": "werift_ice_server_turn_channel_data_round_trip",
+    "params": [
+      "f64",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "turnTcpFrameCount",
+    "symbol": "werift_ice_server_turn_tcp_frame_count",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
   }
 ]

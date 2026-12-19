@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import type { AttributeKey } from "../stun/attributes";
 import { Message } from "../stun/message";
 import {
@@ -17,8 +19,9 @@ function wireCountOf(message: Message, key: AttributeKey) {
 
 /**
  * Reads the attributes the long-term credential mechanism needs from an
- * error response. Kept out of credential.ts: `Message` is not buildable with
- * the Sans-I/O scriptc `--lib` build.
+ * error response. Split from credential.ts while `Message` was not
+ * buildable with the Sans-I/O scriptc `--lib` build; both files are Sans-I/O
+ * now, and the split stays so the public import paths do not change.
  * @see tests/turn/credential.test.ts "credentialChallengeOf"
  */
 export function credentialChallengeOf(response: Message): CredentialChallenge {

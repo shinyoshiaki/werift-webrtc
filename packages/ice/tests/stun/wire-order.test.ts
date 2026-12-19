@@ -1,5 +1,6 @@
 import { classes, methods } from "../../src/stun/const";
 import { Message, paddingLength, parseMessage } from "../../src/stun/message";
+import { getRawAttributeValue } from "../../src/stun/rawAttributeValue";
 
 const DTLS_IN_STUN_DATA = 0xc070;
 const DTLS_IN_STUN_ACK = 0xc071;
@@ -61,5 +62,30 @@ describe("ICE STUN wire order (ice re-export)", () => {
 
     // Assert
     expect(parsed).toBeUndefined();
+  });
+
+  it("getRawAttributeValue は parse した Message と rawAttributes だけの構造的な object で同じ値を返す", () => {
+    // Arrange: DATA / ACK を持つ Binding を wire に出して parse し、その rawAttributes だけの object も作る
+    const request = new Message(methods.BINDING, classes.REQUEST);
+    request.setAttribute("USERNAME", "abcd:efgh");
+    request.appendRawAttribute(DTLS_IN_STUN_ACK, Buffer.from([0, 0, 0, 1]));
+    request.appendRawAttribute(DTLS_IN_STUN_DATA, Buffer.from([0x16, 0xfe]));
+    const parsed = parseMessage(request.addIntegrity(key).bytes, key)!;
+    const structural = { rawAttributes: parsed.rawAttributes };
+
+    // Act: 両方から DATA・ACK・ない属性を引く
+    const lookups = [DTLS_IN_STUN_DATA, DTLS_IN_STUN_ACK, 0xc0fe].map(
+      (type) => [
+        getRawAttributeValue(parsed, type),
+        getRawAttributeValue(structural, type),
+      ],
+    );
+
+    // Assert: どの type でも同じ値（ない属性は両方 undefined）を返す
+    expect(lookups).toEqual([
+      [Buffer.from([0x16, 0xfe]), Buffer.from([0x16, 0xfe])],
+      [Buffer.from([0, 0, 0, 1]), Buffer.from([0, 0, 0, 1])],
+      [undefined, undefined],
+    ]);
   });
 });

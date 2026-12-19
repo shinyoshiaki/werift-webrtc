@@ -1,4 +1,4 @@
-import { prfPreMasterSecret } from "../../../src/cipher/prf";
+import { prfPreMasterSecret } from "../../../src/cipher/preMasterSecret";
 import {
   assertDtls13NamedGroups,
   createClientKeyShare,
