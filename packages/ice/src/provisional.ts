@@ -24,7 +24,7 @@ import {
 } from "./nomination/regularNomination";
 import type { Message } from "./stun/message";
 import { StunOverTurnProtocol } from "./turn/protocol";
-import type { Protocol } from "./types/model";
+import type { Protocol, TransactionRequestOptions } from "./types/model";
 
 const log = debug("werift-ice : packages/ice/src/provisional.ts : log");
 
@@ -97,6 +97,11 @@ export type ProvisionalHost = {
   bestValidPair: (pairs: CandidatePair[]) => CandidatePair | undefined;
   outranks: (pair: CandidatePair, other: CandidatePair) => boolean;
   nominationDelayMs: () => number;
+  /** Shared connectivity-check transaction options (RTO policy and send callback). */
+  checkRequestOptions: (
+    pair: CandidatePair,
+    pairs: readonly CandidatePair[],
+  ) => TransactionRequestOptions;
   buildRequest: (params: {
     nominate: boolean;
     localUsername: string;
@@ -451,10 +456,8 @@ export class ProvisionalChecklist {
         pair.remoteAddr,
         Buffer.from(generation.remotePassword, "utf8"),
         {
-          retransmissions:
-            pair.localCandidate.transport.toLowerCase() === "tcp" ? 0 : 4,
+          ...this.host.checkRequestOptions(pair, generation.pairs),
           signal: generation.checks.signal,
-          integrityAlgorithm: this.host.options().messageIntegrity,
         },
       );
       pair.responsesReceived++;
@@ -598,11 +601,9 @@ export class ProvisionalChecklist {
         pair.remoteAddr,
         Buffer.from(generation.remotePassword!, "utf8"),
         {
-          retransmissions:
-            pair.localCandidate.transport.toLowerCase() === "tcp" ? 0 : 4,
+          ...this.host.checkRequestOptions(pair, generation.pairs),
           // end() / a replacement pranswer stops it with the checks.
           signal: AbortSignal.any([signal, generation.checks.signal]),
-          integrityAlgorithm: this.host.options().messageIntegrity,
         },
       );
       pair.responsesReceived++;

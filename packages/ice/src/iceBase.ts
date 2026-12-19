@@ -5,6 +5,7 @@ import {
   type IceServerReachedInfo,
   MissingMappedAddressError,
 } from "./candidateError";
+import type { ConnectivityCheckRtoOptions } from "./connectivityCheck";
 import type { MdnsLookup } from "./dns/lookup";
 import type { IceGatheringErrorInfo } from "./gatheringError";
 import type { Cancelable } from "./helper";
@@ -625,6 +626,15 @@ export interface IceOptions {
    * @see tests/pbt/checkListGrace/checkListGraceProperty.test.ts "猶予の内に相手が check を始めれば接続し、猶予の後か始めなければ猶予の後に失敗する"
    */
   incomingCheckTimeout?: number;
+  /**
+   * Timing of UDP connectivity checks (RFC 8445 §14.3). The default is
+   * `max(500ms, 20 × (Waiting + In-Progress), 2 × RTT + 200ms)` capped at
+   * 2000ms, 4 retransmissions (5 sends), so one check lasts up to 10s under
+   * maximum load (7.5s at the default 500/1000/2000/2000/2000 schedule).
+   * TCP checks keep one send with a 3s timeout, regardless of this option.
+   * @see ConnectivityCheckRtoOptions
+   */
+  connectivityCheckRto?: ConnectivityCheckRtoOptions;
   /**
    * Seconds to wait for a TURN TCP/TLS connection to be established.
    * Defaults to 8.

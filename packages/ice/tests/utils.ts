@@ -1699,8 +1699,10 @@ export async function createLoopbackStunProtocol() {
  * a check stays in flight; `transactions()` counts the STUN transactions
  * its sockets wait on.
  */
-export async function createUnansweredCheckAgent() {
-  const agent = createTestConnection(true);
+export async function createUnansweredCheckAgent(
+  options: Partial<IceOptions> = {},
+) {
+  const agent = createTestConnection(true, options);
   await agent.gatherCandidates();
   agent.remoteUsername = "remote";
   agent.remotePassword = "remote-password-0000000000";
@@ -1928,6 +1930,8 @@ export class ScriptedCheckProtocol implements Protocol {
   onRequestReceived = new Event<[Message, any, Buffer]>();
   onDataReceived = new Event<[Buffer, Address]>();
   readonly requests: ScriptedRequest[] = [];
+  /** Options passed to each request() call (object form or legacy count). */
+  readonly requestOptions: TransactionRequestOptions[] = [];
   readonly request: Protocol["request"];
 
   constructor(
@@ -1948,6 +1952,11 @@ export class ScriptedCheckProtocol implements Protocol {
       _integrityKey?: Buffer,
       options?: number | TransactionRequestOptions,
     ) => {
+      this.requestOptions.push(
+        typeof options === "object" && options !== null
+          ? { ...options }
+          : { retransmissions: options },
+      );
       const signal = typeof options === "object" ? options.signal : undefined;
       const nominate = message.attributesKeys.includes("USE-CANDIDATE");
       const answer = reply({ nominate, index: this.requests.length });
@@ -3829,6 +3838,24 @@ export type FailoverRequest = {
   answered: boolean;
 };
 
+/** Total wait (ms) of a mock transaction honoring `maxResponseTimeout`. */
+function transactionWaitMs(
+  options: Pick<
+    TransactionRequestOptions,
+    "retransmissions" | "responseTimeout" | "maxResponseTimeout"
+  >,
+) {
+  const retransmissions = options.retransmissions ?? 0;
+  const max = options.maxResponseTimeout ?? Number.POSITIVE_INFINITY;
+  let delayMs = options.responseTimeout ?? 50;
+  let total = 0;
+  for (let i = 0; i <= retransmissions; i++) {
+    total += delayMs;
+    delayMs = Math.min(delayMs * 2, max);
+  }
+  return total;
+}
+
 /**
  * Mock Protocol for failover tests: a request to a reachable remote address
  * is answered at once; one to an unreachable address (`down`) times out as
@@ -3928,10 +3955,7 @@ export class FailoverPathProtocol implements Protocol {
         }
         const dropped = this.dropRequest?.(entry) ?? false;
         if (dropped || !this.reaches(addr)) {
-          const retransmissions = opts.retransmissions ?? 0;
-          const timeout = opts.responseTimeout ?? 50;
-          let wait = 0;
-          for (let i = 0; i <= retransmissions; i++) wait += timeout * 2 ** i;
+          const wait = transactionWaitMs(opts);
           try {
             await delay(wait, opts.signal);
           } catch {
@@ -3941,10 +3965,7 @@ export class FailoverPathProtocol implements Protocol {
           throw new TransactionTimeout();
         }
         if (this.responseDelayMs > 0) {
-          const retransmissions = opts.retransmissions ?? 0;
-          const timeout = opts.responseTimeout ?? 50;
-          let limit = 0;
-          for (let i = 0; i <= retransmissions; i++) limit += timeout * 2 ** i;
+          const limit = transactionWaitMs(opts);
           try {
             await delay(Math.min(this.responseDelayMs, limit), opts.signal);
           } catch {
@@ -4426,10 +4447,7 @@ export async function createFailoverRealPair({
           return request(message, address, integrityKey, options);
         }
         // Lost on the way: the transaction times out (or is cancelled).
-        const retransmissions = options?.retransmissions ?? 0;
-        const timeout = options?.responseTimeout ?? 50;
-        let wait = 0;
-        for (let i = 0; i <= retransmissions; i++) wait += timeout * 2 ** i;
+        const wait = transactionWaitMs(options ?? {});
         try {
           await delay(wait, options?.signal);
         } catch {
@@ -5302,10 +5320,12 @@ export async function createThirdPartySocket(
 export async function createSlowServerAgent({
   turnPassword,
   incomingCheckTimeout,
+  connectivityCheckRto,
 }: {
   /** A TURN password other than the server's (its allocation then fails with 401). */
   turnPassword?: string;
   incomingCheckTimeout?: number;
+  connectivityCheckRto?: IceOptions["connectivityCheckRto"];
 } = {}) {
   const host = getHostAddresses(true, false)[0]!;
   const stun = await createSilentUdpServer(host);
@@ -5315,6 +5335,7 @@ export async function createSlowServerAgent({
     ...proxiedTurnOptions(proxy),
     ...(turnPassword ? { turnPassword } : {}),
     ...(incomingCheckTimeout !== undefined ? { incomingCheckTimeout } : {}),
+    ...(connectivityCheckRto !== undefined ? { connectivityCheckRto } : {}),
     forceTurn: false,
     stunServer: stun.address,
     stunGatherTimeout: 3,
@@ -5370,6 +5391,117 @@ export async function checkAgainstRejectingPeer(
   return { peer, connecting, settled: () => settled, allPairsFailed };
 }
 
+/**
+ * Shared Arrange: two full-ICE loopback agents with gathered host candidates,
+ * exchanged credentials and end-of-candidates. `options` applies to both and
+ * `optionsB` overrides it for `b`.
+ */
+export async function createLoopbackCheckPair(
+  options: Partial<IceOptions> = {},
+  optionsB: Partial<IceOptions> = {},
+) {
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    stunServer: undefined,
+    interfaceAddresses: { udp4: "127.0.0.1" },
+    ...options,
+  };
+  const a = createTestConnection(true, shared);
+  const b = createTestConnection(false, { ...shared, ...optionsB });
+  await Promise.all([a.gatherCandidates(), b.gatherCandidates()]);
+  exchangeIceCredentials(a, b);
+  await deliverLocalCandidates(a, b, { endOfCandidates: true });
+  await deliverLocalCandidates(b, a, { endOfCandidates: true });
+  return {
+    a,
+    b,
+    close: async () => {
+      await Promise.allSettled([a.close(), b.close()]);
+    },
+  };
+}
+
+/**
+ * Shared Arrange: fast connectivity-check RTO for tests that wait for a failed check list.
+ */
+export const FAST_CONNECTIVITY_CHECK_RTO = {
+  initialMs: 50,
+  maxMs: 50,
+  retransmissions: 4,
+} as const;
+
+/**
+ * Arrange: a NAT address-dependent filter on `connection`. An incoming check
+ * from a remote endpoint is dropped until `connection` has sent a STUN
+ * message to that endpoint; any outbound message to the endpoint opens the
+ * mapping (as a real address-dependent NAT filter does).
+ */
+export function filterUntilSent(connection: Connection) {
+  const sentByProtocol = new Map<Protocol, Set<string>>();
+  const keyOf = (addr: Address) => `${addr[0]}:${addr[1]}`;
+  const protocols = (connection as unknown as { protocols: Protocol[] })
+    .protocols;
+  for (const protocol of protocols) {
+    const sent = new Set<string>();
+    sentByProtocol.set(protocol, sent);
+    const originalSendStun = protocol.sendStun.bind(protocol);
+    protocol.sendStun = async (message, addr) => {
+      sent.add(keyOf(addr));
+      return originalSendStun(message, addr);
+    };
+    const execute = protocol.onRequestReceived.execute;
+    protocol.onRequestReceived.execute = (...args) => {
+      const addr = args[1] as Address;
+      if (!sent.has(keyOf(addr))) return;
+      execute(...args);
+    };
+  }
+  return {
+    /** Whether any socket of the connection has sent to `addr`. */
+    sentTo: (addr: Address) =>
+      protocols.some((protocol) =>
+        sentByProtocol.get(protocol)?.has(keyOf(addr)),
+      ),
+    /** Whether any socket of the connection has sent a STUN message. */
+    hasSent: () =>
+      protocols.some(
+        (protocol) => (sentByProtocol.get(protocol)?.size ?? 0) > 0,
+      ),
+  };
+}
+
+/** Arrange: delay every outgoing STUN send of `connection` by `delayMs` (one-way path delay). */
+export function delayOutgoingStun(connection: Connection, delayMs: number) {
+  if (delayMs <= 0) return;
+  for (const protocol of (connection as unknown as { protocols: Protocol[] })
+    .protocols) {
+    const originalSendStun = protocol.sendStun.bind(protocol);
+    protocol.sendStun = async (message, addr) => {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return originalSendStun(message, addr);
+    };
+  }
+}
+
+/**
+ * Arrange: drop every outgoing STUN send of `connection` for `durationMs`
+ * from now (an initial packet-loss burst).
+ */
+export function dropOutgoingStunFor(
+  connection: Connection,
+  durationMs: number,
+) {
+  const deadline = Date.now() + durationMs;
+  for (const protocol of (connection as unknown as { protocols: Protocol[] })
+    .protocols) {
+    const originalSendStun = protocol.sendStun.bind(protocol);
+    protocol.sendStun = async (message, addr) => {
+      if (Date.now() < deadline) return;
+      return originalSendStun(message, addr);
+    };
+  }
+}
+
 /** Drops every check `connection` receives until `release()` (a peer behind a NAT before it applied the answer). */
 export function dropIncomingChecks(connection: Connection) {
   let dropping = true;
@@ -5390,15 +5522,20 @@ export function dropIncomingChecks(connection: Connection) {
 }
 
 /** The controlled `a` is connecting while the controlling `b` drops its checks. */
-export async function arrangeLateCheckingPeer(incomingCheckTimeout: number) {
+export async function arrangeLateCheckingPeer(
+  incomingCheckTimeout: number,
+  options: Partial<IceOptions> = {},
+) {
   const host = getHostAddresses(true, false)[0]!;
-  const options = {
+  const shared = {
     useIpv6: false,
     stunServer: undefined,
     interfaceAddresses: { udp4: host },
+    connectivityCheckRto: FAST_CONNECTIVITY_CHECK_RTO,
+    ...options,
   };
-  const a = createTestConnection(false, { ...options, incomingCheckTimeout });
-  const b = createTestConnection(true, options);
+  const a = createTestConnection(false, { ...shared, incomingCheckTimeout });
+  const b = createTestConnection(true, shared);
   await Promise.all([a.gatherCandidates(), b.gatherCandidates()]);
   exchangeIceCredentials(a, b);
   const drop = dropIncomingChecks(b);

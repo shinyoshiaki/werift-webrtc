@@ -21,8 +21,10 @@ export const FAILOVER_MATRIX_COMBOS = ([true, false] as const).flatMap(
  * `(seed - 1) % 16` (so every 16 consecutive seeds cover each role × mode ×
  * position once) and draws how long the alternative path is down from
  * before the selection (0 a quarter of the time, else 1–90 s), how long the
- * agent runs after it came back before the selected path is cut (20–40 s,
- * at least one 16 s retry) and the jitter of the timers (`random`).
+ * agent runs after it came back before the selected path is cut (25–40 s,
+ * enough for one 16 s retry after a check that started just before the path
+ * came back can fail within its 7.5 s connectivity check lifetime) and the
+ * jitter of the timers (`random`).
  */
 export function drawFailoverMatrixCase(seed: number) {
   const random = seededRandom(seed);
@@ -32,7 +34,7 @@ export function drawFailoverMatrixCase(seed: number) {
   return {
     ...combo,
     altDownMs,
-    settleMs: random.int(20_000, 40_000),
+    settleMs: random.int(25_000, 40_000),
     random,
   };
 }

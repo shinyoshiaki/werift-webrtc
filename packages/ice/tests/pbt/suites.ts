@@ -19,6 +19,18 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/checkListGrace/checkListGraceProperty.test.ts",
       prefix: "WERIFT_ICE_CHECK_LIST_GRACE",
     },
+    checkRto: {
+      file: "tests/pbt/checkRto/checkRtoProperty.test.ts",
+      prefix: "WERIFT_ICE_CHECK_RTO",
+    },
+    checkRtoCancellation: {
+      file: "tests/pbt/checkRto/checkRtoCancelProperty.test.ts",
+      prefix: "WERIFT_ICE_CHECK_RTO_CANCEL",
+    },
+    holePunching: {
+      file: "tests/pbt/holePunching/holePunchingProperty.test.ts",
+      prefix: "WERIFT_ICE_HOLE_PUNCHING",
+    },
     regularNomination: {
       file: "tests/pbt/regularNomination/regularNominationProperty.test.ts",
       prefix: "WERIFT_ICE_REGULAR",

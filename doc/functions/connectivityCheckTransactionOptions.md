@@ -1,0 +1,25 @@
+[**werift**](../README.md)
+
+***
+
+[werift](../globals.md) / connectivityCheckTransactionOptions
+
+# Function: connectivityCheckTransactionOptions()
+
+> **connectivityCheckTransactionOptions**(`__namedParameters`): [`ConnectivityCheckTransactionOptions`](../interfaces/ConnectivityCheckTransactionOptions.md)
+
+Pure policy of the response timeout and retransmissions of a connectivity
+check, shared by the live checklist and the provisional checklist (RFC 8445
+§14.3). TCP sends once with the TCP response timeout; UDP starts at
+`MAX(500ms, Ta × load, 2 × RTT + 200ms)`, capped at `maxMs`, and doubles the
+wait up to `maxMs` for each of the 4 retransmissions.
+
+## Parameters
+
+### \_\_namedParameters
+
+[`ConnectivityCheckPolicyInput`](../interfaces/ConnectivityCheckPolicyInput.md)
+
+## Returns
+
+[`ConnectivityCheckTransactionOptions`](../interfaces/ConnectivityCheckTransactionOptions.md)

@@ -234,6 +234,14 @@ timeouts are unchanged: a slow TURN server is still waited for, only not by
 `setLocalDescription()`. `createAnswer()` still gathers a new BUNDLE owner
 transport that a renegotiation needs before it returns.
 
+UDP connectivity checks use RFC 8445 §14.3 RTOs (shared by live and
+provisional checklists, details in `packages/ice/README.md`): the default
+schedule sends at 0 / 0.5 / 1.5 / 3.5 / 5.5 s and fails at 7.5 s (up to 10 s
+at maximum checklist load), instead of 1.55 s. Set the werift extension
+`iceConnectivityCheckRto` (`IceOptions.connectivityCheckRto`: `initialMs`,
+`maxMs`, `retransmissions`) to override the RTO floor/cap. TCP checks,
+consent, failover backup, gathering and TURN timing are unchanged.
+
 A peer that cannot trickle is simplest with `"blocking"`. With
 `"standard"` it waits until every transport of the description ended its
 gathering and sends the complete description then. Each transport's

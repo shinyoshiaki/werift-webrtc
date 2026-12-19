@@ -7,6 +7,10 @@ import type {
   IceServerRef,
 } from "./candidateError";
 import { CandidateGatherer } from "./candidateGatherer";
+import {
+  connectivityCheckMaxLifetimeMs,
+  connectivityCheckTransactionOptions,
+} from "./connectivityCheck";
 import { ConsentFreshness } from "./consent";
 import { MdnsLookup } from "./dns/lookup";
 import {
@@ -93,13 +97,7 @@ import { SelectionController } from "./nomination/selectionController";
 import { SelectionReplacement } from "./nomination/selectionReplacement";
 import { ProvisionalChecklist } from "./provisional";
 import { type SpedRuntime, sameCandidatePair } from "./sped/runtime";
-import {
-  classes,
-  methods,
-  RETRY_MAX,
-  RETRY_RTO,
-  TCP_CHECK_RESPONSE_TIMEOUT_MS,
-} from "./stun/const";
+import { classes, methods } from "./stun/const";
 import { Message, parseMessage } from "./stun/message";
 import { StunProtocol } from "./stun/protocol";
 import type { Protocol, TransactionRequestOptions } from "./types/model";
@@ -107,13 +105,14 @@ import type { Protocol, TransactionRequestOptions } from "./types/model";
 const log = debug("werift-ice : packages/ice/src/ice.ts : log");
 
 /**
- * One STUN connectivity-check transaction: initial send plus RETRY_MAX
- * retransmissions with doubling RTO. The SPED Binding Response replay cache
- * keeps an entry for this long (STUN retransmissions of the same request).
+ * Lifetime of one connectivity-check transaction for the SPED Binding
+ * Response replay cache: derived from the connectivity check policy (the
+ * longest schedule the configured RTO options can produce, at least one TCP
+ * check timeout), so a retransmission arriving near the end of a transaction
+ * still gets the cached response bytes.
  */
-function stunTransactionLifetimeMs() {
-  const tries = 1 + RETRY_MAX;
-  return RETRY_RTO * (2 ** tries - 1);
+function stunTransactionLifetimeMs(options: IceOptions) {
+  return connectivityCheckMaxLifetimeMs(options.connectivityCheckRto);
 }
 
 /** Fallback STUN server when none is configured (constructor / setIceServers). */
@@ -524,6 +523,7 @@ export class Connection implements IceConnection {
     bestValidPair: (pairs) => this.bestValidPair(pairs),
     outranks: (pair, other) => this.outranks(pair, other),
     nominationDelayMs: () => this.nominationDelayMs,
+    checkRequestOptions: (pair, pairs) => this.checkRequestOptions(pair, pairs),
     buildRequest: (params) => this.buildRequest(params),
     switchRole: (iceControlling) => this.switchRole(iceControlling),
   });
@@ -1919,7 +1919,11 @@ export class Connection implements IceConnection {
       this.spedBindingCache.clearEntries();
       return;
     }
-    this.spedBindingCache.set(txHex, bytes, stunTransactionLifetimeMs());
+    this.spedBindingCache.set(
+      txHex,
+      bytes,
+      stunTransactionLifetimeMs(this.options),
+    );
   }
 
   /**
@@ -3451,23 +3455,30 @@ export class Connection implements IceConnection {
     return pair.localCandidate.transport.toLowerCase() === "tcp";
   }
 
-  private checkRequestOptions(pair: CandidatePair): TransactionRequestOptions {
+  private checkRequestOptions(
+    pair: CandidatePair,
+    pairs: readonly CandidatePair[] = this.checkList,
+  ): TransactionRequestOptions {
     const onRequestSent = (attempt: number) => {
       if (attempt > 0) {
         pair.retransmissionsSent++;
       }
     };
-    const integrityAlgorithm = this.options.messageIntegrity;
-    if (this.isTcpPair(pair)) {
-      // RFC 5389 §7.2.2: no retransmissions over a reliable transport.
-      return {
-        retransmissions: 0,
-        responseTimeout: TCP_CHECK_RESPONSE_TIMEOUT_MS,
-        onRequestSent,
-        integrityAlgorithm,
-      };
-    }
-    return { retransmissions: 4, onRequestSent, integrityAlgorithm };
+    const policy = connectivityCheckTransactionOptions({
+      transport: pair.localCandidate.transport,
+      pairRtt: pair.rtt,
+      load: pairs.filter(
+        ({ state }) =>
+          state === CandidatePairState.WAITING ||
+          state === CandidatePairState.IN_PROGRESS,
+      ).length,
+      config: this.options.connectivityCheckRto,
+    });
+    return {
+      ...policy,
+      onRequestSent,
+      integrityAlgorithm: this.options.messageIntegrity,
+    };
   }
 
   /** The agent is controlling and both agents are full ICE. */

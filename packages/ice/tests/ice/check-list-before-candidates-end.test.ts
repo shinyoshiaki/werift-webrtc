@@ -7,6 +7,7 @@ import {
   createTestConnection,
   deliverLocalCandidates,
   exchangeIceCredentials,
+  FAST_CONNECTIVITY_CHECK_RTO,
   holdNextCheckResponse,
   waitForHostCandidate,
   waitUntil,
@@ -160,6 +161,7 @@ describe("a check list that failed before the candidates ended", () => {
     const { agent, host, proxy, close } = await createSlowServerAgent({
       turnPassword: "wrong-password",
       incomingCheckTimeout: 1,
+      connectivityCheckRto: FAST_CONNECTIVITY_CHECK_RTO,
     });
     try {
       const gathering = agent.gatherCandidates().catch(() => {});
@@ -196,6 +198,7 @@ describe("a check list that failed before the candidates ended", () => {
     const host = getHostAddresses(true, false)[0]!;
     const agent = createTestConnection(true, {
       incomingCheckTimeout: 1,
+      connectivityCheckRto: FAST_CONNECTIVITY_CHECK_RTO,
       useIpv6: false,
       stunServer: undefined,
       interfaceAddresses: { udp4: host },

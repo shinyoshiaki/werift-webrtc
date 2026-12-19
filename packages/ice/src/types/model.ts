@@ -13,10 +13,17 @@ export interface TransactionRequestOptions {
   retransmissions?: number;
   /**
    * Initial response wait deadline in milliseconds.
-   * Doubled after each retransmission when retransmissions > 0.
-   * Defaults to RETRY_RTO when omitted.
+   * Doubled after each retransmission when retransmissions > 0, up to
+   * `maxResponseTimeout` when set. Defaults to RETRY_RTO when omitted.
    */
   responseTimeout?: number;
+  /**
+   * Upper bound in milliseconds of the doubled response wait timeout
+   * (RFC 8489 Rm equivalent). When omitted the wait doubles without a bound,
+   * keeping the behavior of gathering, TURN, consent and failover backup
+   * checks.
+   */
+  maxResponseTimeout?: number;
   /** Called for each wire send (attempt 0 is the initial transmission). */
   onRequestSent?: (attempt: number) => void;
   /** Abort the outstanding transaction (e.g. consent lifecycle teardown). */

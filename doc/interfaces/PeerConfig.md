@@ -216,6 +216,17 @@ An address assigned to a local interface is bound like an enumerated one; any ot
 
 ***
 
+### iceConnectivityCheckRto
+
+> **iceConnectivityCheckRto**: [`ConnectivityCheckRtoOptions`](ConnectivityCheckRtoOptions.md) \| `undefined`
+
+Timing of UDP ICE connectivity checks (`IceOptions.connectivityCheckRto`,
+RFC 8445 §14.3). Defaults to `max(500ms, 20 × checklist load,
+2 × RTT + 200ms)` capped at 2000ms with 4 retransmissions. TCP checks and
+consent / failover checks are unchanged.
+
+***
+
 ### iceFailover
 
 > **iceFailover**: [`IceFailoverOptions`](IceFailoverOptions.md) \| `undefined`

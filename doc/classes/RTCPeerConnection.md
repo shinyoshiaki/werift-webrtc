@@ -1481,6 +1481,43 @@ Prefer turn URL transport parameters or turnTransport.
 
 > **iceCandidatePoolSize**: `number`
 
+##### iceConnectivityCheckRto
+
+> **iceConnectivityCheckRto**: \{ `initialMs?`: `number`; `maxMs?`: `number`; `retransmissions?`: `number`; \} \| `undefined`
+
+###### Union Members
+
+###### Type Literal
+
+\{ `initialMs?`: `number`; `maxMs?`: `number`; `retransmissions?`: `number`; \}
+
+###### initialMs?
+
+> `optional` **initialMs?**: `number`
+
+Initial response timeout in milliseconds. When set it replaces the
+RFC 8445 §14.3 formula (and the RTT term), then is capped at `maxMs`.
+The default is `max(500, 20 × load, 2 × RTT + 200)` capped at `maxMs`.
+Values below 500 are allowed for tests and unusual environments; RFC
+8445 §14.3 requires at least 500 ms for a normal ICE agent.
+
+###### maxMs?
+
+> `optional` **maxMs?**: `number`
+
+Upper bound in milliseconds of the doubled response timeout (RFC 8489
+Rm equivalent). Defaults to 2000. Also caps the initial timeout.
+
+###### retransmissions?
+
+> `optional` **retransmissions?**: `number`
+
+Retransmissions after the initial send; defaults to 4.
+
+***
+
+`undefined`
+
 ##### iceFailover
 
 > **iceFailover**: [`IceFailoverOptions`](../interfaces/IceFailoverOptions.md) \| `undefined`

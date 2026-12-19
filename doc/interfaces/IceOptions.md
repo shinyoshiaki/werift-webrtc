@@ -18,6 +18,22 @@ ignored.
 
 ***
 
+### connectivityCheckRto?
+
+> `optional` **connectivityCheckRto?**: [`ConnectivityCheckRtoOptions`](ConnectivityCheckRtoOptions.md)
+
+Timing of UDP connectivity checks (RFC 8445 §14.3). The default is
+`max(500ms, 20 × (Waiting + In-Progress), 2 × RTT + 200ms)` capped at
+2000ms, 4 retransmissions (5 sends), so one check lasts up to 10s under
+maximum load (7.5s at the default 500/1000/2000/2000/2000 schedule).
+TCP checks keep one send with a 3s timeout, regardless of this option.
+
+#### See
+
+ConnectivityCheckRtoOptions
+
+***
+
 ### failover?
 
 > `optional` **failover?**: [`IceFailoverOptions`](IceFailoverOptions.md)

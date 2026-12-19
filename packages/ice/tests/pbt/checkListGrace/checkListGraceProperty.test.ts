@@ -9,7 +9,8 @@ import { arrangeLateCheckingPeer, waitUntil } from "../../utils";
  * grace and any time a seed draws for the peer to start checking: the
  * controlled agent `a` checks a peer `b` that drops every check (a peer
  * behind a NAT before it applied the answer), so every pair of `a` fails
- * after about 1.55 s while both sides already ended their candidates.
+ * quickly with the test-injected short RTO while both sides already ended
+ * their candidates.
  * - K1: when `b` starts checking (from the address `a` already checked, so
  *   a triggered check of a failed pair, no new pair) before the grace ends,
  *   `connect()` of `a` resolves and `a` is connected.

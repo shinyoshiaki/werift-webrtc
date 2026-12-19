@@ -23,6 +23,7 @@ import {
 } from "../imports/dtls";
 import type {
   CandidatePair,
+  ConnectivityCheckRtoOptions,
   IceFailoverOptions,
   Message,
   MessageIntegrityMode,
@@ -198,6 +199,13 @@ export interface PeerConfig {
    * Defaults to 30 when undefined; 0 fails at once.
    */
   iceIncomingCheckTimeout: number | undefined;
+  /**
+   * Timing of UDP ICE connectivity checks (`IceOptions.connectivityCheckRto`,
+   * RFC 8445 §14.3). Defaults to `max(500ms, 20 × checklist load,
+   * 2 × RTT + 200ms)` capped at 2000ms with 4 retransmissions. TCP checks and
+   * consent / failover checks are unchanged.
+   */
+  iceConnectivityCheckRto: ConnectivityCheckRtoOptions | undefined;
   /**
    * werift extension. With `iceNomination: "regular"`: milliseconds the
    * controlling ICE agent keeps checking before it nominates a candidate pair,
@@ -916,6 +924,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     iceTurnConnectTimeout: undefined,
     iceGatheringCompletion: "blocking",
     iceIncomingCheckTimeout: undefined,
+    iceConnectivityCheckRto: undefined,
     iceNominationDelayMs: undefined,
     iceNomination: undefined,
     iceRenomination: false,
@@ -1021,6 +1030,13 @@ function normalizePeerConfiguration(
     );
   }
 
+  if ("iceConnectivityCheckRto" in input) {
+    normalizedConfig.iceConnectivityCheckRto =
+      input.iceConnectivityCheckRto == undefined
+        ? undefined
+        : { ...input.iceConnectivityCheckRto };
+  }
+
   if ("sped" in input) {
     normalizedConfig.sped = input.sped === true;
   }
@@ -1089,6 +1105,9 @@ export function clonePeerConfiguration(config: PeerConfig) {
       : undefined,
     iceAdditionalHostAddresses: config.iceAdditionalHostAddresses
       ? [...config.iceAdditionalHostAddresses]
+      : undefined,
+    iceConnectivityCheckRto: config.iceConnectivityCheckRto
+      ? { ...config.iceConnectivityCheckRto }
       : undefined,
     dtls: {
       ...config.dtls,

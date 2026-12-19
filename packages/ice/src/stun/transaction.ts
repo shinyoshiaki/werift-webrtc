@@ -107,6 +107,7 @@ export class Transaction {
   private protocol: Protocol;
 
   private timeoutDelay: number;
+  private readonly maxResponseTimeout?: number;
   ended = false;
   private tries = 0;
   private readonly triesMax: number;
@@ -145,6 +146,7 @@ export class Transaction {
     this.triesMax = 1 + (options.retransmissions ?? RETRY_MAX);
     // responseTimeout is independent of retransmission count (RFC 7675 / 8445)
     this.timeoutDelay = options.responseTimeout ?? RETRY_RTO;
+    this.maxResponseTimeout = options.maxResponseTimeout;
     this.onRequestSent = options.onRequestSent;
     this.signal = options.signal;
     this.failOnSendError = options.failOnSendError ?? false;
@@ -327,7 +329,10 @@ export class Transaction {
       if (this.ended) {
         break;
       }
-      this.timeoutDelay *= 2;
+      this.timeoutDelay = Math.min(
+        this.timeoutDelay * 2,
+        this.maxResponseTimeout ?? Number.POSITIVE_INFINITY,
+      );
       this.tries++;
     }
     if (this.tries >= this.triesMax && !this.ended) {

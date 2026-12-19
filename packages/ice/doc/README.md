@@ -53,6 +53,27 @@ An Allocate answered with `300 (Try Alternate)` is retried against its
   Allocate, including the resolved IP of a configured host name, `too-many-redirects` beyond `maxAllocateRedirects` (default 3),
   or `unsupported-transport`).
 
+## Connectivity check RTO (RFC 8445 §14.3)
+
+UDP connectivity checks (live and provisional checklists) share one policy
+in `connectivityCheckTransactionOptions`:
+
+- Initial RTO: `max(500 ms, 20 ms × (Waiting + In-Progress), 2 × RTT + 200 ms)`
+  (20 ms is werift's actual pacing; an unknown RTT contributes 0), capped at
+  `maxMs`.
+- 4 retransmissions; each wait doubles and is capped at `maxMs`.
+- Default `maxMs`: 2000 ms, giving 500 / 1000 / 2000 / 2000 / 2000 ms
+  (5 sends at 0 / 0.5 / 1.5 / 3.5 / 5.5 s, lifetime 7.5 s; up to 10 s at
+  maximum load).
+- TCP checks are unchanged: 1 send with a 3000 ms timeout.
+- Override with `IceOptions.connectivityCheckRto` (`initialMs`, `maxMs`,
+  `retransmissions`; `PeerConfig.iceConnectivityCheckRto` in `werift`).
+  Values below the RFC 500 ms floor are intended for tests and unusual
+  environments.
+- The SPED Binding Response replay cache TTL is derived from the maximum
+  lifetime of this policy (`connectivityCheckMaxLifetimeMs`), not from
+  `RETRY_RTO` / `RETRY_MAX` (which stay unchanged for gathering and TURN).
+
 ## MESSAGE-INTEGRITY-SHA256 (RFC 8489)
 
 Connectivity checks and consent requests use the ICE short-term credential

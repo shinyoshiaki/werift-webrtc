@@ -18,7 +18,8 @@ import { drawFailoverMatrixCase } from "./generator";
  *   alone (USE-CANDIDATE, or NOMINATION + 1; no application data) moves the
  *   selection to it within 2 s, connected again.
  * Each run of 16 seeds covers every role × mode × position; the downtime of
- * the alternative, the time before the cut and the timer jitter are drawn
+ * the alternative, the time before the cut (25–40 s after recovery) and the
+ * timer jitter are drawn
  * (`generator.ts`).
  *
  * CI runs `WERIFT_ICE_FAILOVER_MATRIX_SEEDS` (default 128) seeds from
