@@ -51,6 +51,7 @@ import {
   normalizeLoopbackHost,
   normalizePeerTuple,
   type PeerIdentityMode,
+  resolvePeerIdentityModeValues,
 } from "./peer";
 import { assertDtls12Mtu, createPlaintext } from "./record/builder";
 import {
@@ -695,22 +696,13 @@ export class DtlsSocket {
    * transport.peerAuthenticated / addressValidation for backward compatibility.
    */
   get peerIdentityMode(): PeerIdentityMode {
-    // Same result as resolvePeerIdentityMode() without allocating an options
-    // object: matchesPinnedPeer() reads this on every received datagram.
-    const explicit = this.options.peerIdentityMode;
-    if (explicit) return explicit;
-    if (
+    return resolvePeerIdentityModeValues(
+      this.options.peerIdentityMode,
       (this.options.transport as { peerAuthenticated?: boolean })
-        .peerAuthenticated === true
-    ) {
-      return "authenticated-single-peer";
-    }
-    if (this.options.addressValidation === "ice-authenticated") {
-      return "authenticated-single-peer";
-    }
-    return this.protocolVersions.includes(DtlsVersion.V1_3)
-      ? "datagram-address"
-      : "unpinned";
+        .peerAuthenticated,
+      this.options.addressValidation,
+      this.protocolVersions.includes(DtlsVersion.V1_3),
+    );
   }
 
   /**

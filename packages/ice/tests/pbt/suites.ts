@@ -55,6 +55,10 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_ICE_FAILOVER_RULES",
       seeds: 5000,
     },
+    keyCache: {
+      file: "tests/pbt/keyCache/keyCacheProperty.test.ts",
+      prefix: "WERIFT_ICE_KEY_CACHE",
+    },
   },
 };
 

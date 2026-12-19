@@ -32,6 +32,7 @@ import {
   debug,
   Event,
   FifoQueue,
+  isImmediateUdpSend,
   random32,
   uint16Add,
   uint16Gt,
@@ -164,11 +165,6 @@ type SCTPConnectionState = Unpacked<typeof SCTPConnectionStates>;
 /** Shared empty payload of abandoned DATA chunks. */
 const EMPTY_PAYLOAD = Buffer.alloc(0);
 
-/** Matches UdpTransport's tagged already-resolved promise (common/transport). */
-const IMMEDIATE_SEND = Symbol.for("werift.immediateUdpSend");
-const isImmediateSend = (sending: Promise<void>) =>
-  (sending as unknown as Record<symbol, boolean>)[IMMEDIATE_SEND] === true;
-
 /** takeNewData result bits. */
 const TAKE_ABANDONED = 1;
 const TAKE_BLOCKED = 2;
@@ -251,6 +247,8 @@ export class SCTP {
   private lastReceivedTsn?: number; // Transmission Sequence Number
   /** Reused chunk list of the synchronous per-packet parse. */
   private readonly receiveChunks: Chunk[] = [];
+  /** Depth of synchronous handleData calls sharing this association. */
+  private receiveChunksDepth = 0;
   private sackDuplicates: number[] = [];
   /** Reused SACK for outbound acknowledgements (serialized synchronously). */
   private readonly outboundSack = new SackChunk(0, undefined);
@@ -466,48 +464,56 @@ export class SCTP {
 
   private handleDataSync(data: Buffer): void | Promise<void> {
     if (this.isStopped) return;
-    let expectedTag: number;
+    // Reuse the array for the common non-reentrant call; a nested synchronous
+    // delivery to this association gets its own array instead of overwriting
+    // the chunks the outer call is still processing.
+    const chunks = this.receiveChunksDepth === 0 ? this.receiveChunks : [];
+    this.receiveChunksDepth++;
+    try {
+      let expectedTag: number;
 
-    const chunks = this.receiveChunks;
-    const verificationTag = parsePacketForReceive(data, chunks);
-    let initChunk = 0;
-    for (const chunk of chunks) {
-      if (chunk.type === InitChunk.type) initChunk++;
-    }
-    if (initChunk > 0) {
-      if (chunks.length != 1) {
-        throw new Error();
+      const verificationTag = parsePacketForReceive(data, chunks);
+      let initChunk = 0;
+      for (const chunk of chunks) {
+        if (chunk.type === InitChunk.type) initChunk++;
       }
-      // RFC 9260 §8.5.1 (A): an INIT carries verification tag 0. An older
-      // werift (<= 0.26) that answered our INIT before its own start() then
-      // sends its INIT with the tag it learned from ours; only a peer that
-      // received our INIT knows that tag, so accept it as well.
-      expectedTag =
-        verificationTag === this.localVerificationTag
-          ? this.localVerificationTag
-          : 0;
-    } else {
-      expectedTag = this.localVerificationTag;
-    }
-
-    if (verificationTag !== expectedTag) {
-      return;
-    }
-
-    this.sackHasNewDataInPacket = false;
-    for (let i = 0; i < chunks.length; i++) {
-      const received = this.receiveChunk(chunks[i]);
-      if (received) {
-        // The reusable array is overwritten by the next datagram while an
-        // asynchronous continuation is pending.
-        return this.finishHandleData(chunks.slice(), i + 1, received);
+      if (initChunk > 0) {
+        if (chunks.length != 1) {
+          throw new Error();
+        }
+        // RFC 9260 §8.5.1 (A): an INIT carries verification tag 0. An older
+        // werift (<= 0.26) that answered our INIT before its own start() then
+        // sends its INIT with the tag it learned from ours; only a peer that
+        // received our INIT knows that tag, so accept it as well.
+        expectedTag =
+          verificationTag === this.localVerificationTag
+            ? this.localVerificationTag
+            : 0;
+      } else {
+        expectedTag = this.localVerificationTag;
       }
+
+      if (verificationTag !== expectedTag) {
+        return;
+      }
+
+      this.sackHasNewDataInPacket = false;
+      for (let i = 0; i < chunks.length; i++) {
+        const received = this.receiveChunk(chunks[i]);
+        if (received) {
+          // The reusable array is overwritten by the next datagram while an
+          // asynchronous continuation is pending.
+          return this.finishHandleData(chunks.slice(), i + 1, received);
+        }
+      }
+      // Messages of this packet are delivered by now, so the last message before
+      // the reset boundary reaches onReceive before onReconfigStreams.
+      const reset = this.maybePerformDeferredReset();
+      if (reset) return reset.then(() => this.scheduleSackAfterReceive());
+      return this.scheduleSackAfterReceive();
+    } finally {
+      this.receiveChunksDepth--;
     }
-    // Messages of this packet are delivered by now, so the last message before
-    // the reset boundary reaches onReceive before onReconfigStreams.
-    const reset = this.maybePerformDeferredReset();
-    if (reset) return reset.then(() => this.scheduleSackAfterReceive());
-    return this.scheduleSackAfterReceive();
   }
 
   private async finishHandleData(
@@ -567,7 +573,7 @@ export class SCTP {
     const sack = this.takeSack();
     if (!sack) return;
     const sending = this.sendChunk(sack);
-    if (isImmediateSend(sending)) return;
+    if (isImmediateUdpSend(sending)) return;
     return sending.catch((err: Error) => {
       log("send sack failed", err.message);
     });
@@ -857,7 +863,7 @@ export class SCTP {
           this.setState(SCTP_STATE.ESTABLISHED);
           // DATA held back while COOKIE_ECHOED (only the COOKIE ECHO packet
           // may be outstanding, RFC 9260 §5.1) goes out now.
-          if (this.outboundQueue.length > 0 || this.retransmitCount > 0) {
+          if (this.hasPendingTransmission()) {
             await this.transmit();
           }
         }
@@ -1238,6 +1244,10 @@ export class SCTP {
         doneBytes += sChunk.bookSize;
       }
       this.flightSizeDecrease(sChunk);
+      // Removed from sentQueue by the cumulative ACK: remember it is
+      // acknowledged (a COOKIE ECHO T1 retransmission still refers to the
+      // chunks bundled with the first COOKIE ECHO).
+      sChunk.acked = true;
 
       if (done === 1 && sChunk.sentCount === 1) {
         this.updateRto(receivedTime - sChunk.sentTime!);
@@ -1911,7 +1921,7 @@ export class SCTP {
           settlements.settleChunk(chunk);
           try {
             const sending = this.sendChunk(chunk);
-            if (!isImmediateSend(sending)) {
+            if (!isImmediateUdpSend(sending)) {
               this.transmitSuspended = true;
               await sending;
             }
@@ -1935,7 +1945,7 @@ export class SCTP {
           // Common lone-SACK send: no chunk or packet arrays.
           try {
             const sending = this.sendChunk(sack);
-            if (!isImmediateSend(sending)) {
+            if (!isImmediateUdpSend(sending)) {
               this.transmitSuspended = true;
               await sending;
             }
@@ -1985,7 +1995,7 @@ export class SCTP {
             settlements.settleThrough(chunks);
             try {
               const sending = this.sendPacket(chunks);
-              if (!isImmediateSend(sending)) {
+              if (!isImmediateUdpSend(sending)) {
                 this.transmitSuspended = true;
                 await sending;
               }
@@ -2098,11 +2108,20 @@ export class SCTP {
     this.cookieEchoPending = false;
     if (!(echo instanceof CookieEchoChunk)) return;
 
-    const capacity = this.mtu - SCTP_COMMON_HEADER_SIZE - chunkWireSize(echo);
+    const retransmission = this.cookieEchoData !== undefined;
+    const echoSize = chunkWireSize(echo);
+    const packetCapacity = this.mtu - SCTP_COMMON_HEADER_SIZE;
     const data: DataChunk[] = [];
     let abandoned = false;
     const settlements = new SendSettlements(this.settleSendResult);
-    if (this.cookieEchoData === undefined) {
+    let sack: SackChunk | undefined;
+    if (!retransmission) {
+      // Take the SACK before taking new DATA so the data capacity already
+      // reserves room for it: every chunk taken (sentCount, flightSize) must
+      // be in the one packet that is actually sent.
+      sack = this.takeSack();
+      const capacity =
+        packetCapacity - echoSize - (sack ? chunkWireSize(sack) : 0);
       const cwnd = Math.min(
         this.flightSize + 4 * this.maxPayloadSize,
         this.cwnd,
@@ -2113,30 +2132,52 @@ export class SCTP {
         0;
       this.cookieEchoData = [...data];
     } else {
-      for (const chunk of this.cookieEchoData) {
+      for (const chunk of this.cookieEchoData!) {
         if (chunk.acked || chunk.abandoned) continue;
+        // The lifetime or retransmission limit may have run out meanwhile:
+        // same rule as every other retransmission.
+        if (this.maybeAbandon(chunk)) {
+          abandoned = true;
+          continue;
+        }
+        data.push(chunk);
+      }
+      // A SACK can wait for the COOKIE ACK when bundling it would push some
+      // of the resent DATA out of this one packet.
+      const dataSize = data.reduce(
+        (sum, chunk) => sum + chunkWireSize(chunk),
+        0,
+      );
+      if (echoSize + dataSize + this.pendingSackWireSize() <= packetCapacity) {
+        sack = this.takeSack();
+      }
+    }
+
+    const { packets } = bundleChunks({
+      capacity: packetCapacity,
+      control: bundleControl({ cookie: echo, sack }),
+      data: data.map(bundleItem),
+      firstPacketOnly: true,
+    });
+    const chunks = packets[0].map((item) => item.chunk);
+    if (retransmission) {
+      // Count only the DATA that actually made it into the packet; the
+      // capacity check above ensures all of it does.
+      for (const item of packets[0]) {
+        if (!(item.chunk instanceof DataChunk)) continue;
+        const chunk = item.chunk;
         // A retransmission like any other: T3 may have taken it out of
         // flight and marked it meanwhile.
         this.flightSizeIncrease(chunk);
         chunk.misses = 0;
         this.setRetransmitPending(chunk, false);
         chunk.sentCount++;
-        data.push(chunk);
       }
     }
-    const sack = this.takeSack();
-
-    const { packets } = bundleChunks({
-      capacity: this.mtu - SCTP_COMMON_HEADER_SIZE,
-      control: bundleControl({ cookie: echo, sack }),
-      data: data.map(bundleItem),
-      firstPacketOnly: true,
-    });
-    const chunks = packets[0].map((item) => item.chunk);
     settlements.settleAll();
     try {
       const sending = this.sendPacket(chunks);
-      if (!isImmediateSend(sending)) await sending;
+      if (!isImmediateUdpSend(sending)) await sending;
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       log("send echo failed; T1 retransmits", err.message);
@@ -2157,6 +2198,20 @@ export class SCTP {
     if (abandoned) this.updateAdvancedPeerAckPoint();
     if (this.outboundQueue.length === 0) this.outboundExpiryCancel();
     this.flush.execute();
+  }
+
+  /** Wire size of the SACK `takeSack()` would build from the current receive state. */
+  private pendingSackWireSize(): number {
+    if (!this.sackNeeded || this.lastReceivedTsn === undefined) return 0;
+    let gaps = 0;
+    if (this.sackMisOrdered.size > 0) {
+      let gapNext: number | undefined;
+      sortTsns(this.sackMisOrdered, this.lastReceivedTsn).forEach((tsn) => {
+        if (tsn !== gapNext) gaps++;
+        gapNext = tsnPlusOne(tsn);
+      });
+    }
+    return 16 + 4 * (gaps + this.sackDuplicates.length);
   }
 
   /**
@@ -2278,9 +2333,12 @@ export class SCTP {
         ) {
           // Resent in a packet with the DATA bundled with the first one.
           this.cookieEchoPending = true;
-          this.transmit()?.catch((err: Error) => {
-            log("send timer1 chunk failed", err.message);
-          });
+          const sending = this.transmit();
+          if (sending) {
+            sending.catch((err: Error) => {
+              log("send timer1 chunk failed", err.message);
+            });
+          }
           return;
         }
         this.sendChunk(chunk).catch((error) => {
@@ -2501,9 +2559,12 @@ export class SCTP {
       }
     }
     if (nextExpiry !== undefined) this.armOutboundExpiry(nextExpiry);
-    this.transmit()?.catch((err: Error) => {
-      log("transmit on outbound expiry failed", err.message);
-    });
+    const sending = this.transmit();
+    if (sending) {
+      sending.catch((err: Error) => {
+        log("transmit on outbound expiry failed", err.message);
+      });
+    }
   };
 
   private outboundExpiryCancel() {

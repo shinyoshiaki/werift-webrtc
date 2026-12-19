@@ -319,9 +319,7 @@ describe("SCTP bundling of control chunks", () => {
             .slice(1)
             .map((packet) => sentPacketChunkTypes([packet])[0]);
         expect(echoPackets()).toEqual([[COOKIE_ECHO, DATA]]);
-        const firstData = parsePacket(
-          control.sent[1],
-        )[3][1] as DataChunk;
+        const firstData = parsePacket(control.sent[1])[3][1] as DataChunk;
 
         // Act: COOKIE ECHOED の間にもう 1 つ送る
         void sctp.send(1, 51, Buffer.from("later"));
@@ -339,9 +337,7 @@ describe("SCTP bundling of control chunks", () => {
           [COOKIE_ECHO, DATA],
           [COOKIE_ECHO, DATA],
         ]);
-        const resentData = parsePacket(
-          control.sent[2],
-        )[3][1] as DataChunk;
+        const resentData = parsePacket(control.sent[2])[3][1] as DataChunk;
         expect(resentData.tsn).toBe(firstData.tsn);
         expect(resentData.userData.toString()).toBe("early");
 
@@ -358,11 +354,40 @@ describe("SCTP bundling of control chunks", () => {
 
         // Assert: 確立し、待っていたメッセージを通常どおり送る
         expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
-        const last = parsePacket(
-          control.sent[control.sent.length - 1],
-        )[3];
+        const last = parsePacket(control.sent[control.sent.length - 1])[3];
         expect(last.map((chunk) => chunk.type)).toEqual([DATA]);
         expect((last[0] as DataChunk).userData.toString()).toBe("later");
+      } finally {
+        await sctp.stop();
+      }
+    });
+
+    test("T1 の再送でも maxRetransmits: 0 の DATA は通常の再送と同じく再送しない", async () => {
+      // Arrange: COOKIE_ECHOED で maxRetransmits: 0 の DATA を同梱した開始側
+      const control = createControlledTransport();
+      const sctp = SCTP.client(control.transport, 5000);
+      await sctp.start(5001);
+      try {
+        void sctp.send(1, 51, Buffer.from("once"), {
+          ordered: false,
+          maxRetransmits: 0,
+        });
+        await receiveInitAck(sctp, [[0xc000, Buffer.alloc(0)]]);
+        await settle();
+        expect(sentPacketChunkTypes(control.sent.slice(1))).toEqual([
+          [COOKIE_ECHO, DATA],
+        ]);
+
+        // Act: T1 が満了して COOKIE ECHO を再送する
+        (sctp as any).timer1Expired();
+        await settle();
+
+        // Assert: COOKIE ECHO は再送されるが、上限に達した DATA は再送されない
+        expect(sentPacketChunkTypes(control.sent.slice(1))).toEqual([
+          [COOKIE_ECHO, DATA],
+          [COOKIE_ECHO],
+        ]);
+        expect(sctp.associationState).toBe(SCTP_STATE.COOKIE_ECHOED);
       } finally {
         await sctp.stop();
       }

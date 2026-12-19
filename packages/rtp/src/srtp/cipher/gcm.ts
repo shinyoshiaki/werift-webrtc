@@ -39,7 +39,7 @@ export class CipherAesGcm extends CipherAesBase {
       rolloverCounter,
     );
 
-    const sealed = this.aes.gcmSeal(this.srtpSessionKey, iv, hdr, payload);
+    const sealed = this.aes.gcmSeal(this.srtpKey(), iv, hdr, payload);
 
     const dst = Buffer.concat([hdr, sealed.ciphertext, sealed.tag]);
     return dst;
@@ -66,7 +66,7 @@ export class CipherAesGcm extends CipherAesBase {
     const enc = cipherText.slice(header.payloadOffset, authTagOffset);
 
     const dec = openOrThrow(
-      this.aes.gcmOpen(this.srtpSessionKey, iv, headerBuffer, enc, authTag),
+      this.aes.gcmOpen(this.srtpKey(), iv, headerBuffer, enc, authTag),
       "SRTP",
     );
 
@@ -89,7 +89,7 @@ export class CipherAesGcm extends CipherAesBase {
     const aad = this.rtcpAdditionalAuthenticatedData(rtcpPacket, srtcpIndex);
 
     const sealed = this.aes.gcmSeal(
-      this.srtcpSessionKey,
+      this.srtcpKey(),
       iv,
       aad,
       rtcpPacket.slice(8),
@@ -137,7 +137,7 @@ export class CipherAesGcm extends CipherAesBase {
 
     const dec = openOrThrow(
       this.aes.gcmOpen(
-        this.srtcpSessionKey,
+        this.srtcpKey(),
         iv,
         aad,
         cipherText,

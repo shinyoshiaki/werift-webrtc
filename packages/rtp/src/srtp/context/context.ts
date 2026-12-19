@@ -1,10 +1,8 @@
 // werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
 
-import { createHmac } from "crypto";
-
 import { CipherAesCtr } from "../cipher/ctr";
 import { CipherAesGcm } from "../cipher/gcm";
-import type { SrtpAesProvider } from "../cipher/provider";
+import type { SrtpAesProvider, SrtpKeyHandle } from "../cipher/provider";
 import {
   ProtectionProfileAeadAes128Gcm,
   ProtectionProfileAes128CmHmacSha1_80,
@@ -20,12 +18,12 @@ export class Context {
   srtpSessionKey: Buffer;
   srtpSessionSalt: Buffer;
   srtpSessionAuthTag: Buffer;
-  srtpSessionAuth: ReturnType<typeof createHmac>;
+  private srtpAuthKeySource?: Buffer;
+  private srtpAuthKeyHandle?: SrtpKeyHandle;
   srtcpSSRCStates: { [ssrc: number]: SrtcpSSRCState } = {};
   srtcpSessionKey: Buffer;
   srtcpSessionSalt: Buffer;
   srtcpSessionAuthTag: Buffer;
-  srtcpSessionAuth: ReturnType<typeof createHmac>;
 
   cipher: CipherAesCtr | CipherAesGcm;
   /** AES implementation (injected so the context stays Sans-I/O). */
@@ -53,12 +51,10 @@ export class Context {
     this.srtpSessionKey = this.generateSessionKey(0);
     this.srtpSessionSalt = this.generateSessionSalt(2);
     this.srtpSessionAuthTag = this.generateSessionAuthTag(1);
-    this.srtpSessionAuth = createHmac("sha1", this.srtpSessionAuthTag);
 
     this.srtcpSessionKey = this.generateSessionKey(3);
     this.srtcpSessionSalt = this.generateSessionSalt(5);
     this.srtcpSessionAuthTag = this.generateSessionAuthTag(4);
-    this.srtcpSessionAuth = createHmac("sha1", this.srtcpSessionAuthTag);
 
     switch (profile) {
       case ProtectionProfileAes128CmHmacSha1_80:
@@ -249,15 +245,16 @@ export class Context {
   }
 
   generateSrtpAuthTag(buf: Buffer, roc: number) {
-    this.srtpSessionAuth = createHmac("sha1", this.srtpSessionAuthTag);
+    if (
+      this.srtpAuthKeyHandle === undefined ||
+      this.srtpAuthKeySource !== this.srtpSessionAuthTag
+    ) {
+      this.srtpAuthKeySource = this.srtpSessionAuthTag;
+      this.srtpAuthKeyHandle = this.aes.importKey(this.srtpSessionAuthTag);
+    }
     const rocRaw = Buffer.alloc(4);
     rocRaw.writeUInt32BE(roc);
-
-    return this.srtpSessionAuth
-      .update(buf)
-      .update(rocRaw)
-      .digest()
-      .slice(0, 10);
+    return this.aes.hmacSha1(this.srtpAuthKeyHandle, buf, rocRaw).slice(0, 10);
   }
 
   index(ssrc: number) {

@@ -16,6 +16,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/jitterBuffer/jitterBufferProperty.test.ts",
       prefix: "WERIFT_RTP_JITTER",
     },
+    keyCache: {
+      file: "tests/pbt/keyCache/keyCacheProperty.test.ts",
+      prefix: "WERIFT_RTP_KEY_CACHE",
+    },
   },
 };
 

@@ -50,7 +50,12 @@ import {
   sortCandidatePairs,
   validateRemoteCandidate,
 } from "./iceBase";
-import { type Address, debug, Event } from "./imports/common";
+import {
+  type Address,
+  debug,
+  Event,
+  isImmediateUdpSend,
+} from "./imports/common";
 import {
   buildCheckRequest,
   type CheckRequestParams,
@@ -105,7 +110,6 @@ import { StunProtocol } from "./stun/protocol";
 import type { Protocol, TransactionRequestOptions } from "./types/model";
 
 const log = debug("werift-ice : packages/ice/src/ice.ts : log");
-const IMMEDIATE_UDP_SEND = Symbol.for("werift.immediateUdpSend");
 
 /**
  * One STUN connectivity-check transaction: initial send plus RETRY_MAX
@@ -2503,6 +2507,7 @@ export class Connection implements IceConnection {
     this.spedBindingCache.clear();
     this.spedRuntime?.abort();
     this.spedRuntime = undefined;
+    this.stunKeys.clear();
   }
 
   private setState(state: IceState) {
@@ -2647,11 +2652,7 @@ export class Connection implements IceConnection {
     } catch (error) {
       return Promise.reject(error);
     }
-    if (
-      sending &&
-      (sending as unknown as Record<symbol, boolean>)[IMMEDIATE_UDP_SEND] ===
-        true
-    ) {
+    if (sending && isImmediateUdpSend(sending)) {
       // UdpTransport's shared resolved result: no continuation promise needed.
       activePair.packetsSent++;
       activePair.bytesSent += data.length;

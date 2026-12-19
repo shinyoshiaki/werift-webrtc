@@ -601,10 +601,19 @@ function decodePacket(data: Buffer, chunks: Chunk[]): number {
     const chunkType = data[pos];
     const chunkFlags = data[pos + 1];
     const chunkLength = data.readUInt16BE(pos + 2);
-    if (
-      chunkType === DataChunk.type &&
-      chunkLength >= SCTP_DATA_CHUNK_HEADER_SIZE
-    ) {
+    // A chunk header is 4 bytes and a chunk may not extend past the packet.
+    // Without these checks a zero-length chunk never advances `pos` and a
+    // truncated chunk reads bytes of the following chunks.
+    if (chunkLength < SCTP_CHUNK_HEADER_SIZE) {
+      throw new Error("SCTP chunk length is less than 4 bytes");
+    }
+    if (pos + chunkLength > data.length) {
+      throw new Error("SCTP chunk length exceeds packet length");
+    }
+    if (chunkType === DataChunk.type) {
+      if (chunkLength < SCTP_DATA_CHUNK_HEADER_SIZE) {
+        throw new Error("SCTP DATA chunk length is less than 16 bytes");
+      }
       // Common DATA chunk: one user-data subarray view, no intermediate body
       // view or constructor field re-reads.
       const chunk = new DataChunk(chunkFlags, undefined);
@@ -617,12 +626,18 @@ function decodePacket(data: Buffer, chunks: Chunk[]): number {
         pos + chunkLength,
       );
       chunks.push(chunk);
-    } else if (chunkType === SackChunk.type && chunkLength >= 16) {
+    } else if (chunkType === SackChunk.type) {
+      if (chunkLength < 16) {
+        throw new Error("SCTP SACK chunk length is less than 16 bytes");
+      }
+      const nbGaps = data.readUInt16BE(pos + 12);
+      const nbDuplicates = data.readUInt16BE(pos + 14);
+      if (chunkLength < 16 + 4 * (nbGaps + nbDuplicates)) {
+        throw new Error("SCTP SACK chunk length is shorter than its entries");
+      }
       const chunk = new SackChunk(chunkFlags, undefined);
       chunk.cumulativeTsn = data.readUInt32BE(pos + 4);
       chunk.advertisedRwnd = data.readUInt32BE(pos + 8);
-      const nbGaps = data.readUInt16BE(pos + 12);
-      const nbDuplicates = data.readUInt16BE(pos + 14);
       let at = pos + 16;
       for (let i = 0; i < nbGaps; i++) {
         chunk.gaps.push([data.readUInt16BE(at), data.readUInt16BE(at + 2)]);

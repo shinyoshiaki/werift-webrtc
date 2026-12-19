@@ -31,6 +31,14 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/bundleOracle/bundleOracleProperty.test.ts",
       prefix: "WERIFT_SCTP_BUNDLE_ORACLE",
     },
+    parser: {
+      file: "tests/pbt/parser/parserProperty.test.ts",
+      prefix: "WERIFT_SCTP_PARSER",
+    },
+    sendAccounting: {
+      file: "tests/pbt/sendAccounting/sendAccountingProperty.test.ts",
+      prefix: "WERIFT_SCTP_SEND_ACCOUNTING",
+    },
     bundle: {
       file: "tests/pbt/bundle/bundleProperty.test.ts",
       prefix: "WERIFT_SCTP_BUNDLE",

@@ -21,6 +21,17 @@ const log = debug("werift-ice:packages/ice/src/transport.ts");
 const IMMEDIATE_UDP_SEND = Symbol.for("werift.immediateUdpSend");
 
 /**
+ * Whether `sending` is the already-resolved promise `UdpTransport` returns for
+ * a synchronous fire-and-forget send, so callers can skip a continuation.
+ * @internal
+ */
+export function isImmediateUdpSend(sending: Promise<void>): boolean {
+  return (
+    (sending as unknown as Record<symbol, boolean>)[IMMEDIATE_UDP_SEND] === true
+  );
+}
+
+/**
  * dgram's built-in lookup defers IP literals to `process.nextTick` before
  * every send. Resolve them synchronously here (hostnames still use DNS), so
  * a datagram to a known ICE address is handed to the OS in the same call.
@@ -249,7 +260,11 @@ export class UdpTransport implements Transport {
     addr = addr ?? [this.rinfo?.address!, this.rinfo?.port!];
     // a preestablished remote address does not need a callback to verify dns.
     // this is faster because event loop is not used per packet.
-    this.socket.send(data, addr[1], addr[0]);
+    try {
+      this.socket.send(data, addr[1], addr[0]);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     return this.sent;
   };
 
