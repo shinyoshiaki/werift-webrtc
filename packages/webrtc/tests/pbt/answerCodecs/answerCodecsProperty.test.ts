@@ -5,7 +5,7 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import { isCodecCompatible } from "../../../src/media/codecCompatibility";
-import type { RTCRtpCodecParameters } from "../../../src/media/parameters";
+import { RTCRtpCodecParameters } from "../../../src/media/parameters";
 import { resolveAnswerCodecs } from "../../../src/negotiation/answerCodecs";
 import { drawAnswerCodecsInput } from "./generator";
 
@@ -386,6 +386,270 @@ describe("answer codecs property", propertyOptions(), () => {
       expect(exercised.rejectedEmpty).toBeGreaterThan(0);
     },
   );
+});
+
+describe("resolveAnswerCodecs fixed cases", () => {
+  const baseline = "profile-level-id=42e01f;packetization-mode=1";
+  const extended = `${baseline};level-asymmetry-allowed=1`;
+  const high = "profile-level-id=640c1f;packetization-mode=1";
+  const permutations = <T>(items: T[]): T[][] =>
+    items.length <= 1
+      ? [items]
+      : items.flatMap((item, index) =>
+          permutations([
+            ...items.slice(0, index),
+            ...items.slice(index + 1),
+          ]).map((rest) => [item, ...rest]),
+        );
+  const h264 = (parameters: string, payloadType: number) =>
+    new RTCRtpCodecParameters({
+      mimeType: "video/H264",
+      clockRate: 90000,
+      payloadType,
+      parameters,
+    });
+  const vp8 = (payloadType = 96) =>
+    new RTCRtpCodecParameters({
+      mimeType: "video/VP8",
+      clockRate: 90000,
+      payloadType,
+    });
+  const rtx = (payloadType: number, apt: number) =>
+    new RTCRtpCodecParameters({
+      mimeType: "video/rtx",
+      clockRate: 90000,
+      payloadType,
+      parameters: `apt=${apt}`,
+    });
+  const resolve = (options: {
+    configured: RTCRtpCodecParameters[];
+    offered?: RTCRtpCodecParameters[];
+    remoteCodecs: RTCRtpCodecParameters[];
+    source?: RTCRtpCodecParameters[];
+    direction?: "sendrecv" | "sendonly" | "recvonly" | "inactive";
+    kind?: "video" | "audio";
+  }) =>
+    resolveAnswerCodecs({
+      kind: options.kind ?? "video",
+      offered: options.offered ?? options.configured,
+      configured: options.configured,
+      source: options.source,
+      remoteCodecs: options.remoteCodecs,
+      direction: options.direction ?? "sendrecv",
+    });
+
+  test("送信集合は同じ MIME の互換 format を answer 順に採り、完全一致の後ろの format を落とさない", () => {
+    // Arrange: 構成・offer は PT 98、answer は互換 PT 110 → 完全一致 PT 98。
+    const configured = [h264(baseline, 98), rtx(99, 98)];
+    // Act
+    const { send } = resolve({
+      configured,
+      remoteCodecs: [h264(extended, 110), h264(baseline, 98)],
+    });
+    // Assert
+    expect(send.map((codec) => codec.payloadType)).toEqual([110, 98]);
+  });
+
+  test("互換・非互換 H264 と RTX の全順列で、送信集合は answer 順の送信可能 format と RTX になる", () => {
+    // Arrange
+    const configured = [h264(baseline, 98), rtx(99, 98)];
+    const answer = [
+      h264(baseline, 98),
+      h264(extended, 110),
+      h264(high, 111),
+      rtx(99, 98),
+    ];
+    for (const remoteCodecs of permutations(answer)) {
+      // Act
+      const { send } = resolve({ configured, remoteCodecs });
+      // Assert
+      const expected = remoteCodecs
+        .filter((codec) => codec.payloadType !== 111)
+        .map((codec) => codec.payloadType);
+      expect(send.map((codec) => codec.payloadType)).toEqual(expected);
+    }
+  });
+
+  test("offer にない非互換 H264 (High) は受信集合に入らず、packetization-mode 違いも送受信しない", () => {
+    // Arrange: offer は Baseline + VP8、answer は構成にない High と VP8。
+    const offered = [h264(baseline, 98), vp8()];
+    const configured = [...offered, h264(high, 100)];
+    // Act
+    const { receive } = resolve({
+      offered,
+      configured,
+      remoteCodecs: [h264(high, 100), vp8()],
+    });
+    // Assert
+    expect(receive.map((codec) => codec.payloadType)).toEqual([96]);
+    // Act: packetization-mode が違う H264 だけを足した answer
+    const mode0 = resolve({
+      configured: [h264(baseline, 98), vp8()],
+      remoteCodecs: [
+        h264("profile-level-id=42e01f;packetization-mode=0", 110),
+        vp8(),
+      ],
+    });
+    // Assert: 送信も受信も VP8 だけになる
+    expect(mode0.send.map((codec) => codec.payloadType)).toEqual([96]);
+    expect(mode0.receive.map((codec) => codec.payloadType)).toEqual([96]);
+  });
+
+  test("answer の RED が構成した RED と別の primary を参照するなら送信集合に入れない", () => {
+    // Arrange
+    const audio = (
+      mimeType: string,
+      payloadType: number,
+      parameters?: string,
+    ) =>
+      new RTCRtpCodecParameters({
+        mimeType,
+        clockRate: 8000,
+        payloadType,
+        ...(parameters ? { parameters } : {}),
+      });
+    const configured = [
+      audio("audio/PCMU", 0),
+      audio("audio/PCMA", 8),
+      audio("audio/red", 63, "0/0"),
+    ];
+    // Act
+    const { send } = resolve({
+      kind: "audio",
+      configured,
+      remoteCodecs: [audio("audio/red", 64, "8/8"), audio("audio/PCMA", 8)],
+    });
+    // Assert
+    expect(send.map((codec) => codec.payloadType)).toEqual([8]);
+  });
+
+  test("FEC だけの answer は primary がないので InvalidAccessError で拒否する", () => {
+    // Arrange: VP8 と ULPFEC を構成・offer し、answer は ULPFEC だけ。
+    const fec = new RTCRtpCodecParameters({
+      mimeType: "video/ulpfec",
+      clockRate: 90000,
+      payloadType: 100,
+    });
+    const configured = [vp8(), fec];
+    // Act / Assert
+    expect(() => resolve({ configured, remoteCodecs: [fec] })).toThrow(
+      expect.objectContaining({ name: "InvalidAccessError" }),
+    );
+  });
+
+  test("direction: recvonly の H264 は answer の先頭でも送信集合に入らず、受信集合には入る", () => {
+    // Arrange
+    const configured = [
+      vp8(),
+      new RTCRtpCodecParameters({
+        ...h264(baseline, 98),
+        direction: "recvonly",
+      }),
+      rtx(99, 98),
+    ];
+    // Act
+    const { send, receive } = resolve({
+      configured,
+      remoteCodecs: [h264(baseline, 98), rtx(99, 98), vp8()],
+    });
+    // Assert
+    expect(send.map((codec) => codec.payloadType)).toEqual([96]);
+    expect(receive.map((codec) => codec.payloadType)).toEqual([98, 99, 96]);
+  });
+
+  test("direction: sendonly と既定 (all) は送信集合に入り、recvonly だけの answer は source の有無で受け入れ / NotSupportedError", () => {
+    // Arrange
+    const sendonly = [
+      vp8(),
+      new RTCRtpCodecParameters({
+        ...h264(baseline, 98),
+        direction: "sendonly",
+      }),
+    ];
+    // Act
+    const sends = resolve({
+      configured: sendonly,
+      remoteCodecs: [h264(baseline, 98), vp8()],
+    });
+    // Assert
+    expect(sends.send.map((codec) => codec.payloadType)).toEqual([98, 96]);
+    // Arrange: recvonly H264 だけの answer
+    const recvonly = [
+      vp8(),
+      new RTCRtpCodecParameters({
+        ...h264(baseline, 98),
+        direction: "recvonly",
+      }),
+    ];
+    // Act
+    const unconstrained = resolve({
+      configured: recvonly,
+      remoteCodecs: [h264(baseline, 98)],
+    });
+    // Assert
+    expect(unconstrained.send).toEqual([]);
+    expect(unconstrained.receive.map((codec) => codec.payloadType)).toEqual([
+      98,
+    ]);
+    // Act / Assert: H264 を送れる source でも recvonly H264 は送れない
+    expect(() =>
+      resolve({
+        configured: recvonly,
+        remoteCodecs: [h264(baseline, 98)],
+        source: [h264(baseline, 98)],
+      }),
+    ).toThrow(expect.objectContaining({ name: "NotSupportedError" }));
+  });
+
+  test("Baseline だけの構成に High だけの answer は InvalidAccessError、構成済み High を先頭に足せば High を送る", () => {
+    // Arrange / Act: 非互換 format だけの answer
+    const rejected = () =>
+      resolve({
+        configured: [h264(baseline, 98)],
+        remoteCodecs: [h264(high, 110)],
+      });
+    // Assert
+    expect(rejected).toThrow(
+      expect.objectContaining({ name: "InvalidAccessError" }),
+    );
+    // Arrange: Baseline / High を構成し、offer は Baseline だけ。
+    const configured = [h264(baseline, 98), h264(high, 100)];
+    const offered = [h264(baseline, 98)];
+    // Act: answer が構成済み High を先頭に足す。
+    const accepted = resolve({
+      configured,
+      offered,
+      remoteCodecs: [h264(high, 110), h264(baseline, 98)],
+    });
+    // Assert: 送信は High、受信は offer した Baseline だけ。
+    expect(accepted.send.map((codec) => codec.payloadType)).toEqual([110, 98]);
+    expect(
+      accepted.send.map((codec) => codec.parameters ?? "").slice(0, 1),
+    ).toEqual([high]);
+    expect(accepted.receive.map((codec) => codec.parameters)).toEqual([
+      baseline,
+    ]);
+  });
+
+  test("RTCP feedback は構成と answer の積集合で、answer だけの feedback は残らない", () => {
+    // Arrange: 構成の VP8 は feedback なし、answer は nack と transport-cc。
+    const configured = vp8();
+    configured.rtcpFeedback = [];
+    const remote = vp8();
+    remote.rtcpFeedback = [
+      { type: "nack" },
+      { type: "nack", parameter: "pli" },
+      { type: "transport-cc" },
+    ];
+    // Act
+    const { send, receive } = resolve({
+      configured: [configured],
+      remoteCodecs: [remote],
+    });
+    // Assert
+    expect(send[0].rtcpFeedback).toEqual([]);
+    expect(receive[0].rtcpFeedback).toEqual([]);
+  });
 });
 
 const isCompatibleForCoverage = (

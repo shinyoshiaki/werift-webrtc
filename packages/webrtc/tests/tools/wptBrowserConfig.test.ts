@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { RTCPeerConnection, useVP8 } from "../../src";
+import { RTCPeerConnection } from "../../src";
 import {
   BROWSER_COMPATIBLE_PEER_CONFIG,
   withBrowserCompatibleConfig,
@@ -62,26 +62,4 @@ test("a non-object configuration is passed through for the constructor to reject
   expect(withBrowserCompatibleConfig(null)).toMatchObject({
     compatibility: "standard",
   });
-});
-
-test("WPT の既定 video codec は VP8, H264 の順で、テストが video codec を指定すればそのまま使う", () => {
-  // Act: video codec を指定しない構成と、指定する構成を変換する
-  const defaults = withBrowserCompatibleConfig(undefined) as {
-    codecs: { audio: { mimeType: string }[]; video: { mimeType: string }[] };
-  };
-  const again = withBrowserCompatibleConfig(undefined) as typeof defaults;
-  const video = [useVP8()];
-  const given = withBrowserCompatibleConfig({
-    codecs: { video },
-  }) as typeof defaults;
-
-  // Assert: 既定は VP8 → H264 (audio は werift 既定) で、呼び出しごとに新しい codec オブジェクト
-  expect(defaults.codecs.video.map((codec) => codec.mimeType)).toEqual([
-    "video/VP8",
-    "video/H264",
-  ]);
-  expect(defaults.codecs.audio.length).toBeGreaterThan(0);
-  expect(again.codecs.video[0]).not.toBe(defaults.codecs.video[0]);
-  // Assert: テストが指定した video codec は変えない
-  expect(given.codecs.video).toBe(video);
 });

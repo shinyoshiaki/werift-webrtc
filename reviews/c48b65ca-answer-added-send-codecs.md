@@ -14,6 +14,29 @@ werift が offerer のとき、相手の answer が「offer には載ってい�
 
 たとえば、こちらの設定に H264 があり、offer には VP8 だけを載せた状況で、相手が `H264, VP8` の順で answer を返したとします。以前は H264 を候補から落として VP8 で送っていましたが、いまは H264 で送信し、受信は VP8 だけになります。既定構成のように設定が VP8 だけなら、この answer でも H264 は選ばれず VP8 のままです（[codec.ts:98](review-file:packages/webrtc/src/media/codec.ts:98)）。
 
+## 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[acceptance.test.ts](review-file:packages/webrtc/tests/media/answerCodecs/acceptance.test.ts) が、実 werift PeerConnection 2 つ（loopback の ICE / DTLS / SRTP）と、WPT と同じ SDP 書き換えだけで、チケットの利用者から見える目的を確認します。テストは 4 件（モード展開で 8 実行）です。
+
+| テスト | 確認すること |
+| --- | --- |
+| 3.1・3.4・7章: answer が先頭に追加した H264 で送信し、受信は offer の VP8 に留める | `getParameters().codecs[0]`・実 RTP の PT・`outbound-rtp` が H264、受信は VP8 と RTX だけ |
+| 3.2・7章: offer と共通 codec がない H264 だけの answer を受け入れて送信し、受信経路は登録しない | H264 で送信し、受信集合・受信 table・track 配送が空 |
+| ($mode) 3.1・7章: 送信できない追加 H264 は採用せず、共通の VP8 で送信する | `未構成` / `H264 profile 非互換` / `track source が VP8 固定` の 3 モードで送受信とも VP8 |
+| ($mode) 3.2・7章: 受け入れられない answer は $error で拒否し、状態を変えずに正しい answer で続行できる | `MIME が一致しない` / `H264 format が非互換だけ` / `source 制約で送れない` の 3 モードでエラー種別・状態不変・正しい answer での続行 |
+
+- 実行: `cd packages/webrtc && npx vitest run tests/media/answerCodecs/acceptance.test.ts`（約 4.3 秒、10 回連続実行して全て成功）
+- 壊して確かめた箇所:
+  - 送信候補を offer 済み codec だけに戻す（旧挙動）→ H264 送信と common codec なしの 2 件が失敗
+  - 受信の format 互換チェックを外す → `H264 format が非互換だけ` の拒否が失敗
+  - source 制約の `NotSupportedError` 判定を外す → `source 制約で送れない` の拒否が失敗
+  - 受信集合を answer 全体にする → 6 件が失敗
+  - `setCodecPreferences()` の W3C 辞書変換を壊す → 7 件が失敗
+  - `getParameters().codecs` を常に空にする → 7 件が失敗
+  - すべて一時的な書き換え後に元へ戻し、`src` に差分が残っていないことを確認
+- 修正前の develop `5b5a3a8f9` に同じ受け入れテストを当てると 8/8 が失敗することも確認
+- モードごとの違い: 送信できない H264 の拒否理由（未構成 / 非互換 format / source）と、answer 拒否のエラー（`InvalidAccessError` / `NotSupportedError`）を分けています。
+
 ## 1. 決め方は 2 つのルールだけ
 
 | 対象 | 選び方 |
@@ -129,7 +152,7 @@ answer の受け入れは、[answerCodecs.ts:330](review-file:packages/webrtc/sr
 
 ## 6. テストと検証
 
-- 個別テスト: [answerCodecs.test.ts](review-file:packages/webrtc/tests/media/answerCodecs/answerCodecs.test.ts)（PeerConnection レベル）、[answerCodecsSendOrder.test.ts](review-file:packages/webrtc/tests/media/answerCodecs/answerCodecsSendOrder.test.ts)（送信順・RED・FEC・非互換 format など）
-- property: [answerCodecsProperty.test.ts](review-file:packages/webrtc/tests/pbt/answerCodecs/answerCodecsProperty.test.ts)（`resolveAnswerCodecs()` の送受信集合と受け入れ規則）、model PBT の wire mutation は [wireMutations.ts](review-file:packages/webrtc/tests/pbt/model/wireMutations.ts)
+- 個別テスト: [answerCodecs.test.ts](review-file:packages/webrtc/tests/media/answerCodecs/answerCodecs.test.ts)（PeerConnection レベルの munging・BUNDLE・getParameters・dictionary・再 offer など）、[acceptance.test.ts](review-file:packages/webrtc/tests/media/answerCodecs/acceptance.test.ts)
+- property: [answerCodecsProperty.test.ts](review-file:packages/webrtc/tests/pbt/answerCodecs/answerCodecsProperty.test.ts)（`resolveAnswerCodecs()` の送受信集合・受け入れ規則と固定行。旧 `answerCodecsSendOrder.test.ts` の固定例もここへ移動）、[codecHelpersProperty.test.ts](review-file:packages/webrtc/tests/pbt/codecHelpers/codecHelpersProperty.test.ts)、[wptDummyMediaProperty.test.ts](review-file:packages/webrtc/tests/pbt/wptDummyMedia/wptDummyMediaProperty.test.ts)、[wptBrowserConfigProperty.test.ts](review-file:packages/webrtc/tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts)、model PBT の wire mutation は [wireMutations.ts](review-file:packages/webrtc/tests/pbt/model/wireMutations.ts)
 - 実装コミット `4fcbe63d2` に対して実行済み: `npm run type`、`npm test --workspace packages/webrtc`（6119 passed / 218 skipped）、`npm run pbt:deep --workspace packages/webrtc -- --baseline <develop>`（`0 confirmed`）、`retransmissionHistory` の deep suite（`0 confirmed`）、`npm run wpt --workspace packages/webrtc`（退行 0）、`npm run build --workspace packages/webrtc && npm run test:types --workspace import-test`（0 errors）、`npm run doc:check`
 - この文書の更新ではコードを変更していないため、テストは再実行していません。

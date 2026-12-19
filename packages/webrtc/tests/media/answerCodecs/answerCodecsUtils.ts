@@ -29,6 +29,18 @@ export const ADDED_RTX_PT = 62;
 
 export const H264_FMTP =
   "profile-level-id=42e01f;packetization-mode=1;level-asymmetry-allowed=1";
+export const H264_BASELINE_FMTP =
+  "profile-level-id=42e01f;packetization-mode=1";
+export const H264_HIGH_FMTP = "profile-level-id=640c1f;packetization-mode=1";
+/** The H264 (and its RTX) an answer adds in front, as WPT does. */
+export const ADDED_H264_CODECS = [
+  { payloadType: ADDED_PT, rtpmap: "H264/90000", fmtp: H264_FMTP },
+  { payloadType: ADDED_RTX_PT, rtpmap: "rtx/90000", fmtp: `apt=${ADDED_PT}` },
+];
+/** W3C `RTCRtpCodec` preference selecting only VP8. */
+export const VP8_ONLY_PREFERENCES = [
+  { mimeType: "video/VP8", clockRate: 90000 },
+];
 
 export function vp8() {
   return useVP8({ payloadType: VP8_PT });
@@ -282,12 +294,6 @@ export async function outboundCodec(pc: RTCPeerConnection) {
 
 export function closeAll(...pcs: RTCPeerConnection[]) {
   return Promise.all(pcs.map((pc) => pc.close()));
-}
-
-/** The sender's send format epoch (private: it counts send format changes). */
-export function sendFormatEpochOf(transceiver: RTCRtpTransceiver) {
-  return (transceiver.sender as unknown as { sendFormatEpoch: number })
-    .sendFormatEpoch;
 }
 
 /** Adds `a=rtcp-fb:<payloadType> <type>` lines after the codec's `a=rtpmap`. */
