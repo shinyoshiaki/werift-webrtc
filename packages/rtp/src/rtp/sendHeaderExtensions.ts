@@ -137,8 +137,14 @@ const fitsOneByteForm = ({ id, payload }: Extension) =>
  * Whether a sender's RTP stream uses the two-byte header extension form
  * (RFC 8285 §4.3) for every packet: a negotiated ID is above 14, or the
  * MID / RID / repaired RID it writes is longer than the 16 octets one-byte
- * elements carry. werift does not mix the two forms in one stream, so it does
- * not depend on the peer's `a=extmap-allow-mixed` (RFC 8285 §4.1.2, §6).
+ * elements carry. The elements werift writes itself then never need a
+ * different form, so a stream of such a sender, or of a sender whose
+ * negotiated elements all fit the one-byte form, keeps one form and does not
+ * depend on the peer's `a=extmap-allow-mixed` (RFC 8285 §4.1.2, §6). The
+ * form is still chosen per packet: in a one-byte stream, a packet carrying a
+ * forwarded element the one-byte form cannot hold is sent in the two-byte
+ * form (see {@link selectSendExtensionProfile}), so a forwarding stream can
+ * mix the forms even when the peer did not offer `a=extmap-allow-mixed`.
  * @see tests/rtp/sendPath.test.ts "selectSendExtensionProfile: ID 15 以上か 16 octet を超える SDES を交渉したストリームは全パケットを two-byte にし、それ以外は one-byte のまま"
  */
 export function sendStreamNeedsTwoByteForm(
@@ -168,8 +174,10 @@ export function sendStreamNeedsTwoByteForm(
  * {@link sendStreamNeedsTwoByteForm}) or an element of this packet does not
  * fit the one-byte form (ID above 14, or 0 / more than 16 octets, as a
  * forwarded packet's extension may), else one-byte, which every receiver
- * supports. A profile that is neither form (RFC 3550 generic extension of a
- * forwarded packet) is kept.
+ * supports. The second case mixes the forms in a one-byte stream: one-byte
+ * cannot carry such an element at all, and RFC 8285 §6 allows the mix only
+ * when the peer offered `a=extmap-allow-mixed`. A profile that is neither
+ * form (RFC 3550 generic extension of a forwarded packet) is kept.
  * @see tests/rtp/sendPath.test.ts "selectSendExtensionProfile: ID 15 以上か 16 octet を超える SDES を交渉したストリームは全パケットを two-byte にし、それ以外は one-byte のまま"
  */
 export function selectSendExtensionProfile(

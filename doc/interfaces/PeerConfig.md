@@ -207,8 +207,10 @@ RTP header extensions offered per kind.
   URI may use different explicit IDs in audio and video.
 - IDs 1-14 are sent in the one-byte header form, which every receiver
   supports. When a sender negotiates an ID of 15-255, all its packets use
-  the two-byte form (RFC 8285 §4.3); werift does not mix the forms in one
-  stream, so this does not need the peer's `a=extmap-allow-mixed`. Prefer
+  the two-byte form (RFC 8285 §4.3), so the elements werift writes do
+  not mix the forms in one stream and this does not need the peer's
+  `a=extmap-allow-mixed`. (A forwarded packet whose own element does not
+  fit the one-byte form is still sent in the two-byte form alone.) Prefer
   1-14 for peers that may not read the two-byte form.
 - An extension without `id` gets one: the explicit `id` of the same URI
   if there is one, else the ID this connection already gave that URI

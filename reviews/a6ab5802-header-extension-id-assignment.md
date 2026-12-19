@@ -196,12 +196,19 @@ Breaking changes に短い項目と移行方法を置きました（[changelog.m
   - [packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:98](review-file:packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:98) は送信形式の選択と `serialize` / `deSerialize` の往復です。
   - 今回の 2 つの不具合を戻すと構成側・m-line 側のテストが失敗し、ストリーム単位の判定を外すと rtp 側が失敗することを確認しました。
 
+### 8. 3 回目の再レビュー対応: 混在の説明を挙動どおりにし、判定キャッシュを値で比較する（チケット 6.9）
+
+- changelog と TSDoc（`sendStreamNeedsTwoByteForm`、`selectSendExtensionProfile`、`PeerConfig.headerExtensions`）は「1 つのストリームで形式を混ぜない」と書いていましたが、転送元の要素が one-byte に入らないパケットだけは two-byte になります。この場合を明記しました（[packages/rtp/src/rtp/sendHeaderExtensions.ts:137](review-file:packages/rtp/src/rtp/sendHeaderExtensions.ts:137)）。挙動は変えていません。ストリームを two-byte に固定する案は、切り替わりの 1 回は混ざるので採りませんでした。
+- rtp の PBT に「one-byte に入る要素だけを転送するストリームは、1 つの SSRC で形式が混ざらない」を追加しました（[packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:199](review-file:packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:199)）。
+- 送信形式の判定キャッシュは、配列の同一性ではなく `id=uri` の文字列で比較します（[packages/webrtc/src/media/rtpSender.ts:1077](review-file:packages/webrtc/src/media/rtpSender.ts:1077)）。配列の要素の ID をその場で変えるケースをテストに足し、変更前のコードでは失敗することを確認しました（[packages/webrtc/tests/media/rtpSender.test.ts:1126](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1126)）。
+- 汎用 profile（RFC 3550）の転送パケットに足した要素が失われる件（変更前から）と、停止済み m-line の ID を予約し続ける件は、別チケット候補として記録しました。
+
 ## 判断理由
 
 - **警告ではなく `TypeError` で拒否する理由**: 修正前は明示 ID が例外なく上書きされていたので、明示 ID に頼って動いている構成はありません。拒否で例外になるのは、意味のない ID を書いていた構成だけです。警告で受け入れると、衝突した片方を黙って振り直すことになり、今回と同じ種類の問題が残ります。同じ関数の既存の検証（`maxMessageSize` など）も例外で拒否しています。
 - **同じ URI に kind ごとの別 ID を許す理由**: RFC 8285 / RFC 8843 が禁じているのは、1 つの ID を複数の URI に使うことだけです。Chrome 実機でも、この構成を受け入れて m-line ごとにその ID を返すことを E2E で確認しました。
 - **14 を超える自動採番を拒否しなかった理由**: 拒否すると、ID を書いていない利用者のコンストラクタが新たに例外を投げるようになります。当初は別チケット候補としていた「one-byte header で送れない問題」は、追加要件（5 節）で two-byte header の送信を実装して解決しました。
-- **two-byte をストリーム単位で選ぶ理由**: パケットごとに最小の形を選ぶと、同じストリームで one-byte と two-byte が混ざります。RFC 8285 は、受信者全員が `a=extmap-allow-mixed` で混在を扱えると分かっている場合以外の混在を禁じています。werift は SDP の parse でこの属性の有無を区別できないので、混ぜない設計にしました。ID 14 以下だけの構成は one-byte のままで、既存の送信バイト列は変わりません。
+- **two-byte をストリーム単位で選ぶ理由**: パケットごとに最小の形を選ぶと、同じストリームで one-byte と two-byte が混ざります。RFC 8285 は、受信者全員が `a=extmap-allow-mixed` で混在を扱えると分かっている場合以外の混在を禁じています。werift は SDP の parse でこの属性の有無を区別できないので、werift が自分で書く要素は混ぜない設計にしました。ID 14 以下だけの構成は one-byte のままで、既存の送信バイト列は変わりません。ただし形式の選択はパケット単位で、転送元の要素が one-byte に入らないパケット（ID 15 以上、0 octet、17 octet 以上）だけは two-byte になり、one-byte のストリームに混ざります（8 節）。以前はこのパケットが例外になるか、壊れた ID・長さで書かれていました。
 - **compatibility option を追加しなかった理由**: 旧番号は明示 ID で再現できます（移行方法のテスト [packages/webrtc/tests/issue/googleMeetInterop.test.ts:289](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:289)）。そのため、新しい設定項目は増やしていません。
 - **項目 3 を変えなかった理由**: werift は Chrome と同じく、狭める書き換え（codec の削除など）は受け入れ、足す書き換えは拒否します（[packages/webrtc/src/negotiation/offerMunging.ts:148](review-file:packages/webrtc/src/negotiation/offerMunging.ts:148)、RID は [:129](review-file:packages/webrtc/src/negotiation/offerMunging.ts:129)）。チケット本文には「W3C どおり全部拒否する」とありますが、これは v0.26.0 より前の記述です。Meet がする追加は、下流が自分の realm で受け入れています。
 

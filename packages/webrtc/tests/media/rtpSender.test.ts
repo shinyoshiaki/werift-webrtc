@@ -1151,10 +1151,27 @@ describe("media/rtpSender header extension form", () => {
     await sender.sendRtp(createRtpPacket(5, 5000));
     sender.setParameters({ encodings: [{ rid: "low" }] });
     await sender.sendRtp(createRtpPacket(6, 6000));
+    // Act: パケットに載らない extension (id 5) の ID を、渡した配列の中でその場で 20 に変えて送り、5 に戻して送る
+    const unused = new RTCRtpHeaderExtensionParameters({
+      id: 5,
+      uri: "urn:pbt:unused",
+    });
+    sender.prepareSend({
+      codecs: [createAudioCodec()],
+      headerExtensions: [
+        new RTCRtpHeaderExtensionParameters({ id: rid[0], uri: rid[1] }),
+        unused,
+      ],
+    });
+    await sender.sendRtp(createRtpPacket(7, 7000));
+    unused.id = 20;
+    await sender.sendRtp(createRtpPacket(8, 8000));
+    unused.id = 5;
+    await sender.sendRtp(createRtpPacket(9, 9000));
 
-    // Assert: 入力が変わるたびに形式が切り替わり、同じ入力の間は同じ形式のまま
+    // Assert: 入力が変わるたびに形式が切り替わり、同じ入力の間は同じ形式のまま。配列の同一性ではなく値で判定する
     expect(profiles()).toEqual([
-      0xbede, 0xbede, 0x1000, 0xbede, 0x1000, 0xbede,
+      0xbede, 0xbede, 0x1000, 0xbede, 0x1000, 0xbede, 0xbede, 0x1000, 0xbede,
     ]);
     sender.stop();
   });

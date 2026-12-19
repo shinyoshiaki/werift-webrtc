@@ -13,8 +13,10 @@ two-byte when the stream uses that form (see
 [sendStreamNeedsTwoByteForm](sendStreamNeedsTwoByteForm.md)) or an element of this packet does not
 fit the one-byte form (ID above 14, or 0 / more than 16 octets, as a
 forwarded packet's extension may), else one-byte, which every receiver
-supports. A profile that is neither form (RFC 3550 generic extension of a
-forwarded packet) is kept.
+supports. The second case mixes the forms in a one-byte stream: one-byte
+cannot carry such an element at all, and RFC 8285 §6 allows the mix only
+when the peer offered `a=extmap-allow-mixed`. A profile that is neither
+form (RFC 3550 generic extension of a forwarded packet) is kept.
 
 ## Parameters
 

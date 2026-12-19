@@ -248,10 +248,12 @@ export class RTCRtpSender {
   private headerExtensions: RTCRtpHeaderExtensionParameters[] = [];
   /**
    * `sendStreamNeedsTwoByteForm` of the last inputs: it only changes with the
-   * negotiated extensions or the MID / RID values, not per packet.
+   * negotiated extensions or the MID / RID values, not per packet. The
+   * extensions are keyed by their `id=uri` values (as in `sendFormatKey`), not
+   * by array identity, so an in-place change of the array or an ID is seen.
    */
   private twoByteFormCache?: {
-    headerExtensions: RTCRtpHeaderExtensionParameters[];
+    headerExtensionsKey: string;
     mid?: string;
     rtpStreamId?: string;
     repairedRtpStreamId?: string;
@@ -1072,9 +1074,12 @@ export class RTCRtpSender {
     rtpStreamId?: string;
     repairedRtpStreamId?: string;
   }) {
+    const headerExtensionsKey = this.headerExtensions
+      .map(({ id, uri }) => `${id}=${uri}`)
+      .join(",");
     const cache = this.twoByteFormCache;
     if (
-      cache?.headerExtensions === this.headerExtensions &&
+      cache?.headerExtensionsKey === headerExtensionsKey &&
       cache.mid === streamIds.mid &&
       cache.rtpStreamId === streamIds.rtpStreamId &&
       cache.repairedRtpStreamId === streamIds.repairedRtpStreamId
@@ -1083,7 +1088,7 @@ export class RTCRtpSender {
     }
     const value = sendStreamNeedsTwoByteForm(this.headerExtensions, streamIds);
     this.twoByteFormCache = {
-      headerExtensions: this.headerExtensions,
+      headerExtensionsKey,
       ...streamIds,
       value,
     };

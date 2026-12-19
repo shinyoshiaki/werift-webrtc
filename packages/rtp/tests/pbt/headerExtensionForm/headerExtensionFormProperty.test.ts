@@ -13,6 +13,7 @@ import {
   RTP_EXTENSION_URI,
   RtpHeader,
   RtpPacket,
+  buildSendHeaderExtensions,
   selectSendExtensionProfile,
   sendStreamNeedsTwoByteForm,
 } from "../../../src";
@@ -27,6 +28,11 @@ import {
  * marks and one-byte only when every element fits it (and otherwise one-byte);
  * `RtpPacket.serialize` then never throws, `serializeSize` is the written
  * length, and `deSerialize` gives back the profile and the extensions.
+ * The form is chosen per packet, so a stream mixes the forms only through a
+ * forwarded element the one-byte form cannot hold: with the elements
+ * `buildSendHeaderExtensions` writes plus forwarded elements that fit, every
+ * packet of a stream has one profile (no need for `a=extmap-allow-mixed`,
+ * RFC 8285 §6).
  *
  * CI runs `WERIFT_RTP_EXTENSION_FORM_SEEDS` (default 200) seeds from
  * `WERIFT_RTP_EXTENSION_FORM_SEED` (default 1), each sending
@@ -92,6 +98,8 @@ const exercised = {
   oneByte: 0,
   kept: 0,
   appbits: 0,
+  steadyOneByteStream: 0,
+  steadyTwoByteStream: 0,
 };
 
 describe("RTP header extension form property", propertyOptions(), () => {
@@ -188,8 +196,45 @@ describe("RTP header extension form property", propertyOptions(), () => {
     },
   );
 
+  test.each(cases)(
+    title(
+      "one-byte に入る要素だけを転送するストリームは、extmap-allow-mixed がなくても 1 つの SSRC で形式が混ざらない",
+    ),
+    ({ seed }) => {
+      // Arrange: 交渉した extension と MID / RID
+      const rng = seededRandom(seed);
+      const { negotiated, ids } = drawStream(rng);
+      const streamTwoByte = sendStreamNeedsTwoByteForm(negotiated, ids);
+
+      // Act: one-byte に入る転送要素に、送信側が書く要素を足して各パケットの形式を選ぶ
+      const profiles = new Set<number>();
+      for (let step = 0; step < steps; step++) {
+        const forwarded = drawExtensions(rng).filter(fitsOneByte);
+        const extensions = buildSendHeaderExtensions(
+          forwarded,
+          negotiated,
+          ids,
+        );
+        profiles.add(
+          selectSendExtensionProfile(
+            ExtensionProfiles.OneByte,
+            extensions,
+            streamTwoByte,
+          ),
+        );
+      }
+
+      // Assert: 1 つのストリームの全パケットが同じ形式で、それはストリーム単位の判定どおり
+      expect([...profiles]).toEqual([
+        streamTwoByte ? ExtensionProfiles.TwoByte : ExtensionProfiles.OneByte,
+      ]);
+      if (streamTwoByte) exercised.steadyTwoByteStream++;
+      else exercised.steadyOneByteStream++;
+    },
+  );
+
   test.skipIf(seedSelected)("各分岐を seed が通っている", () => {
-    // Assert: ストリーム単位の two-byte、パケット単位の two-byte、one-byte、profile の保持、appbits を通っている
+    // Assert: ストリーム単位の two-byte、パケット単位の two-byte、one-byte、profile の保持、appbits、形式が混ざらないストリーム (one-byte / two-byte) を通っている
     for (const [name, count] of Object.entries(exercised)) {
       expect({ name, count: count > 0 }).toEqual({ name, count: true });
     }
