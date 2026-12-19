@@ -5,30 +5,40 @@ import {
   propertySeeds,
   seededRandom,
 } from "../../../../pbt/src";
+import type { Connection } from "../../../src/ice";
 import { CandidatePairState, type IceOptions } from "../../../src/iceBase";
+import { classes } from "../../../src/stun/const";
+import type { Protocol } from "../../../src/types/model";
 import {
   createLoopbackCheckPair,
   delayOutgoingStun,
-  dropOutgoingStunFor,
   filterUntilSent,
 } from "../../utils";
 
 /**
- * UDP hole punching and lossy / delayed path property.
+ * UDP hole punching, RTT, seeded random loss and unreachable-path property.
  *
  * Every seed scales the default RTO schedule by 0.1 (500/1000/2000/2000/2000
- * ms becomes 50/100/200/200/200 ms, total lifetime 750 ms) and draws one
- * real-socket loopback scenario:
- * - S1 delayed answer with an address-dependent NAT filter on the offerer:
- *   the answerer starts checking first and the offerer starts later within
- *   its check lifetime, so the connection still succeeds;
- * - S3 high RTT (scaled 1.0 / 1.5 / 2.5 s): both directions are delayed by
- *   half the RTT and the original check succeeds within its lifetime;
- * - S4 initial loss burst (scaled 0.8 / 2 / 4 s): outbound STUN is dropped
- *   for the burst, and a later retransmission after the policy's first send
- *   succeeds.
+ * ms becomes 50/100/200/200/200 ms, total lifetime 750 ms). Seeds cycle
+ * through every mode, so the default CI seeds cover each one:
+ * - S1 delayed answer: an address-dependent NAT filter on the offerer, the
+ *   answerer starts first and the offerer starts later within its check
+ *   lifetime;
+ * - S3 high RTT (1.0 / 1.5 / 2.5 s scaled): both directions delayed by half
+ *   the RTT;
+ * - S4 seeded random loss: each attempt-dropping pattern is drawn from the
+ *   seed (at least one drop before the surviving attempt), applied
+ *   symmetrically to both sides' outgoing Binding Requests, and the
+ *   connection still succeeds through retransmissions;
+ * - S5 unreachable paths: every Binding Request is dropped, both sides'
+ *   pairs fail and `connect()` rejects in finite time after the lifetime and
+ *   the 1 s grace.
  *
- * CI runs `WERIFT_ICE_HOLE_PUNCHING_SEEDS` (default 6) seeds from
+ * The fixed deterministic S1/S3/S4 burst-length tests live in
+ * `tests/ice/connectivity-check-scenarios.test.ts`; this property draws the
+ * random drop pattern and exercises all modes with the default seeds.
+ *
+ * CI runs `WERIFT_ICE_HOLE_PUNCHING_SEEDS` (default 8) seeds from
  * `WERIFT_ICE_HOLE_PUNCHING_SEED` (default 1). A failing title prints the
  * replay environment.
  */
@@ -39,36 +49,71 @@ const SCALED_RTO: IceOptions["connectivityCheckRto"] = {
   retransmissions: 4,
 };
 
+const MODES = ["delay", "rtt", "loss", "unreachable"] as const;
+type Mode = (typeof MODES)[number];
+
+/**
+ * Drop outgoing Binding Requests according to `pattern` at each
+ * transaction's attempt index (0 = initial check, 1.. = retransmissions).
+ * Both agents get the same pattern, so a surviving attempt lets both
+ * original transactions complete.
+ */
+function applyLossPattern(connection: Connection, pattern: boolean[]) {
+  for (const protocol of (connection as unknown as { protocols: Protocol[] })
+    .protocols) {
+    const attempts = new Map<string, number>();
+    const original = protocol.sendStun.bind(protocol);
+    protocol.sendStun = async (...args: Parameters<Protocol["sendStun"]>) => {
+      const [message, addr] = args;
+      if (message.messageClass === classes.REQUEST) {
+        const count = attempts.get(message.transactionIdHex) ?? 0;
+        attempts.set(message.transactionIdHex, count + 1);
+        if (pattern[count % pattern.length]) return;
+      }
+      return original(message, addr);
+    };
+  }
+}
+
 describe("UDP hole punching property", propertyOptions(), () => {
-  const { cases, replay, title } = propertySeeds("WERIFT_ICE_HOLE_PUNCHING", {
-    seeds: 6,
-  });
+  const { cases, replay, title, seedSelected } = propertySeeds(
+    "WERIFT_ICE_HOLE_PUNCHING",
+    { seeds: 8 },
+  );
+  const exercised = {
+    modes: new Set<Mode>(),
+    lossPatterns: new Set<string>(),
+    unreachableFailures: 0,
+  };
 
   test.each(cases)(
     title(
-      "a delayed answer, high RTT or loss burst within the check lifetime still connects over NAT",
+      "delayed answer, high RTT, seeded random loss and unreachable paths behave as the RTO policy allows",
     ),
     async ({ seed }) => {
       const random = seededRandom(seed);
-      const mode = random.pick(["delay", "rtt", "loss"] as const);
+      const mode = MODES[(seed - 1) % MODES.length]!;
+      exercised.modes.add(mode);
+      const extra = mode === "unreachable" ? { incomingCheckTimeout: 1 } : {};
 
       // Arrange: 両側を loopback で集め、credential と候補を交換する。
-      const { a, b, close } = await createLoopbackCheckPair({
-        connectivityCheckRto: SCALED_RTO,
-      });
+      const { a, b, close } = await createLoopbackCheckPair(
+        { connectivityCheckRto: SCALED_RTO, ...extra },
+        {},
+      );
       try {
         if (mode === "delay") {
           // Arrange S1: offerer (a) の NAT フィルタを閉じ、answerer (b) だけ先に開始する。
           const offsetSeconds = random.pick([0.5, 1.6, 3, 5]);
           filterUntilSent(a);
-          const B = b.connect();
-          B.catch(() => {});
+          const bConnecting = b.connect();
+          bConnecting.catch(() => {});
           await new Promise((resolve) =>
             setTimeout(resolve, offsetSeconds * 1000 * SCALE),
           );
 
           // Act: 遅延した answer 相当で a も check を始める。
-          await Promise.all([a.connect(), B]);
+          await Promise.all([a.connect(), bConnecting]);
 
           // Assert: 元の transaction / 遅れて開いた経路で接続する。
           expect(a.state, replay(seed)).toBe("connected");
@@ -92,17 +137,28 @@ describe("UDP hole punching property", propertyOptions(), () => {
               (pair) => pair.state === CandidatePairState.SUCCEEDED,
             ),
           ).toBe(true);
-        } else {
-          // Arrange S4: 0.8 / 2 / 4 s を 0.1 倍した初期損失バーストを両方向に入れる。
-          const burstSeconds = random.pick([0.8, 2, 4]);
-          const burstMs = burstSeconds * 1000 * SCALE;
-          dropOutgoingStunFor(a, burstMs);
-          dropOutgoingStunFor(b, burstMs);
+        } else if (mode === "loss") {
+          // Arrange S4: seed ごとに 5 回の試行の drop パターンを引き、
+          // 最初の試行は落とし、1〜4 回目の中に必ず 1 回は届く試行を残す。
+          const dropProbability = random.pick([0.25, 0.5, 0.75]);
+          const survivor = random.int(1, 4);
+          const pattern = Array.from({ length: 5 }, (_, index) =>
+            index === survivor
+              ? false
+              : index === 0
+                ? true
+                : random.chance(dropProbability),
+          );
+          exercised.lossPatterns.add(
+            pattern.map((d) => (d ? "x" : "o")).join(""),
+          );
+          applyLossPattern(a, pattern);
+          applyLossPattern(b, pattern);
 
-          // Act: バースト中も再送を続ける。
+          // Act: ランダムな drop の中でも再送を続ける。
           await Promise.all([a.connect(), b.connect()]);
 
-          // Assert: バースト後に送られた再送で接続する。
+          // Assert: 生き残った試行と再送で接続する。
           expect(a.state, replay(seed)).toBe("connected");
           expect(b.state, replay(seed)).toBe("connected");
           const retransmissions = [
@@ -110,10 +166,45 @@ describe("UDP hole punching property", propertyOptions(), () => {
             ...b.candidatePairs,
           ].reduce((sum, pair) => sum + pair.retransmissionsSent, 0);
           expect(retransmissions, replay(seed)).toBeGreaterThan(0);
+        } else {
+          // Arrange S5: すべての Binding Request を落とし、到達不能にする。
+          const pattern = [true, true, true, true, true];
+          applyLossPattern(a, pattern);
+          applyLossPattern(b, pattern);
+          const startedAt = Date.now();
+          const pa = a.connect();
+          const pb = b.connect();
+          pa.catch(() => {});
+          pb.catch(() => {});
+
+          // Act: 寿命 + grace の後に両側が失敗するまで待つ。
+          const results = await Promise.allSettled([pa, pb]);
+          const elapsed = Date.now() - startedAt;
+
+          // Assert: 有限時間で両側が failed になる。
+          exercised.unreachableFailures++;
+          expect(
+            results.map((result) => result.status),
+            replay(seed),
+          ).toEqual(["rejected", "rejected"]);
+          expect(a.state, replay(seed)).toBe("failed");
+          expect(b.state, replay(seed)).toBe("failed");
+          expect(elapsed, replay(seed)).toBeGreaterThanOrEqual(600);
+          expect(elapsed, replay(seed)).toBeLessThan(3000);
         }
       } finally {
         await close();
       }
+    },
+  );
+
+  test.skipIf(seedSelected)(
+    "default seeds exercised every mode and random loss",
+    () => {
+      // Assert: 既定 seed で S1/S3/S4/S5 と seed 付きランダム損失を網羅した。
+      expect([...exercised.modes].sort()).toEqual([...MODES].sort());
+      expect(exercised.lossPatterns.size).toBeGreaterThanOrEqual(1);
+      expect(exercised.unreachableFailures).toBeGreaterThan(0);
     },
   );
 });

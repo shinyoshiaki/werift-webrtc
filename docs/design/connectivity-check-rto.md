@@ -5,36 +5,63 @@ reachable pair is not abandoned after the old 1.55 s schedule.
 
 ## Baseline on develop
 
-The baseline (`develop` `5b5a3a8`, source identical to `fb6773cb` before this
-change) used `RETRY_RTO = 50 ms`, `RETRY_MAX = 6` (shared with gathering,
-TURN and ice-server) and `checkRequestOptions` with
-`{ retransmissions: 4 }`:
+The baseline (`develop` `7ec2895b`) used `RETRY_RTO = 50 ms`,
+`RETRY_MAX = 6` (shared with gathering, TURN and ice-server) and
+`checkRequestOptions` with `{ retransmissions: 4 }`:
 
 - Send times: 0 / 0.05 / 0.15 / 0.35 / 0.75 s (5 sends, 4 retransmissions).
 - Failure time: 0.05 + 0.10 + 0.20 + 0.40 + 0.80 = 1.55 s.
 - All sends are concentrated in the first 0.75 s.
+
+### Measured reproduction on a develop worktree (`7ec2895b`)
+
+A temporary worktree of `7ec2895b` was run with the same address-dependent
+NAT filter (`filterUntilSent`), delayed path, loss burst and unreachable
+peers used by the regression tests. `retransmissionsSent` is the sum over
+both sides' pairs; non-zero grace scenarios use `incomingCheckTimeout` shown
+in the row to keep the measurement bounded.
+
+| Scenario (develop defaults) | Outcome | Elapsed | `requestsSent` per side | `retransmissionsSent` | Note |
+| --- | --- | --- | --- | --- | --- |
+| S1 delayed answer 0.5 s, offerer NAT filter | connected | 0.76 s | 1 / 1 | 4 | original transaction succeeds |
+| S1 delayed answer 1.6 s | connected | 1.62 s | 1 / 2 | 4 | answerer's original pair failed at 1.55 s and recovered through a triggered check |
+| S1 delayed answer 3 s | connected | 3.02 s | 1 / 2 | 4 | triggered check recovery |
+| S1 delayed answer 5 s | connected | 5.02 s | 1 / 2 | 4 | triggered check recovery |
+| S2 both NAT filters, 0.3 s start offset | connected | 0.35 s | 1 / 1 | 3 | NAT filters + offset alone do not deadlock on develop: the first side's checks open its mapping and the later side's check triggers recovery |
+| **S2 both NAT filters, 0.2 s start offset + 1.0 s initial loss burst (all 5 sends dropped)** | **failed** | **3.20 s** (grace 3 s) | 1 / 1 | 8 | both pairs FAILED at 1.55/1.75 s; no check left to trigger recovery (the develop deadlock condition) |
+| S3 RTT 1.0 s | connected | 1.00 s | 1 / 1 | 8 | succeeds while the transaction is still open |
+| S3 RTT 1.5 s | connected | 1.51 s | 1 / 1 | 8 | just inside the 1.55 s deadline |
+| **S3 RTT 2.5 s** | **failed** | **3.15 s** (grace 2 s) | 2 / 2 | 16 | responses arrive after the 1.55 s transaction |
+| **S4 burst 0.8 s** | **failed** | **2.00 s** (grace 2 s) | 1 / 1 | 8 | burst covers every send (last at 0.75 s) |
+| **S4 burst 2 s** | **failed** | **2.00 s** (grace 2 s) | 1 / 1 | 8 | same |
+| **S4 burst 4 s** | **failed** | **2.00 s** (grace 2 s) | 1 / 1 | 8 | same |
+| S5 unreachable, grace 2 s | failed | 2.00 s | 1 / 1 | 8 | both pairs FAILED at 1.55 s, reject at grace |
 
 Conditions that fail early on develop:
 
 - **S4 initial loss burst**: a burst longer than 0.75 s drops all 5 sends; the
   pair fails at 1.55 s. Both sides' pairs can fail this way (deadlock) or a
   single pair loses a reachable path.
-- **S3 high RTT**: an RTT approaching or above about 1.55 s cannot complete
-  the last wait (at 1.55 s the transaction ends, and the RTT itself delays
-  the response beyond the remaining wait).
+- **S3 high RTT**: an RTT above the 1.55 s transaction lifetime cannot
+  complete; 1.0 / 1.5 s barely succeed on develop, 2.5 s fails.
 - **S1/S2 delayed answer / NAT filter**: a one-sided delayed answer or an
-  address-dependent filter (`filterUntilSent`) can recover on develop through
-  a triggered check within the 30 s `incomingCheckTimeout` grace when the
-  later side sends a check to a failed pair. If both sides' pairs fail without
-  either side's checks reaching the other (loss burst, both filters plus
-  delayed start, or `incomingCheckTimeout: 0`), no trigger exists and the
+  address-dependent filter (`filterUntilSent`) alone can recover on develop
+  through a triggered check within the 30 s `incomingCheckTimeout` grace when
+  the later side sends a check to a failed pair. Both sides exhausting their
+  pairs requires both filters + a start offset + an initial loss burst
+  covering all sends (2.0 s offset / 1.0 s burst measured above, or symmetric
+  initial loss without a NAT filter); then no trigger exists and the
   connection fails at the grace (or immediately with grace 0).
 - **`incomingCheckTimeout: 0`**: connection failure occurs at 1.55 s.
 
 The regression tests use the shared `filterUntilSent` NAT filter helper
 (`packages/ice/tests/utils.ts`) for S1/S2 and scaled real-time scenarios for
 S1-S5; the default schedule itself is checked in real time in
-`tests/ice/connectivity-check-rto.test.ts`.
+`tests/ice/connectivity-check-rto.test.ts`. The S2 regression reproduces the
+measured develop deadlock condition (both filters + offset + initial burst)
+and succeeds with the new schedule; S3 and S4 have fixed tests for every
+listed RTT/burst length plus a seeded random-loss property in
+`tests/pbt/holePunching/` that also covers finite failure (S5).
 
 ## New policy
 
@@ -72,4 +99,6 @@ Close, local/remote ICE restart, provisional generation end/replacement,
 checklist completion (handle resolve) and 487/401 retries cancel the
 transaction via existing `AbortSignal` paths; the longer schedule adds no new
 timers that outlive those paths. Tests cover close, restart, provisional
-replacement and handle cancellation with the new option-driven schedule.
+replacement and check-handle (checklist completion) cancellation with real
+transactions and option-driven schedules and assert that no send or timer
+remains after the stop point.

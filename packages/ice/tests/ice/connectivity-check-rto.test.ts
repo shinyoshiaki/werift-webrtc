@@ -24,8 +24,11 @@ import type { Protocol } from "../../src/types/model";
 import {
   checkProvisionalPair,
   createScriptedCheckHarness,
+  createSilentUdpServer,
+  createTestConnection,
   createUnansweredCheckAgent,
   provisionalGeneration,
+  remoteHostCandidate,
   waitUntil,
 } from "../utils";
 
@@ -327,7 +330,7 @@ describe("Connection uses the shared policy on live and provisional checklists",
 });
 
 describe("lifecycle stops old transactions with the longer schedule", () => {
-  test("close stops retransmissions and leaves no timer-driven send behind", async () => {
+  test("S7: close stops retransmissions and leaves no timer-driven send behind", async () => {
     // Arrange: 100ms 間隔 (上限 100ms) で再送する未応答 check の agent。
     const { agent, transactions } = await createUnansweredCheckAgent({
       connectivityCheckRto: { initialMs: 100, maxMs: 100, retransmissions: 4 },
@@ -356,7 +359,7 @@ describe("lifecycle stops old transactions with the longer schedule", () => {
     expect(transactions()).toBe(0);
   });
 
-  test("ICE restart cancels the in-flight check before its next retransmission", async () => {
+  test("S7: ICE restart cancels the in-flight check before its next retransmission", async () => {
     // Arrange: 同じく 100ms 間隔の未応答 check。
     const { agent, transactions } = await createUnansweredCheckAgent({
       connectivityCheckRto: { initialMs: 100, maxMs: 100, retransmissions: 4 },
@@ -384,7 +387,100 @@ describe("lifecycle stops old transactions with the longer schedule", () => {
     await agent.close();
   });
 
-  test("cancel settles the transaction and stops the pending retry", async () => {
+  test("S7: a replacement pranswer stops provisional check retransmissions and timers", async () => {
+    // Arrange: 100ms 間隔で再送する provisional check を応答のない相手へ送る。
+    const silent = await createSilentUdpServer("127.0.0.1");
+    const agent = createTestConnection(true, {
+      useIpv6: false,
+      stunServer: undefined,
+      interfaceAddresses: { udp4: "127.0.0.1" },
+      connectivityCheckRto: { initialMs: 100, maxMs: 100, retransmissions: 4 },
+    });
+    let sends = 0;
+    const liveTransactions = () =>
+      (
+        agent as unknown as {
+          protocols: { transactions?: Record<string, unknown> }[];
+        }
+      ).protocols.reduce(
+        (sum, protocol) =>
+          sum + Object.keys(protocol.transactions ?? {}).length,
+        0,
+      );
+    try {
+      await agent.gatherCandidates();
+      for (const protocol of (agent as unknown as { protocols: Protocol[] })
+        .protocols) {
+        const original = protocol.sendStun.bind(protocol);
+        protocol.sendStun = async (
+          ...args: Parameters<Protocol["sendStun"]>
+        ) => {
+          sends++;
+          return original(...args);
+        };
+      }
+      agent.stageLocalCredentials("provA", "provisional-password-a-000");
+      agent.setProvisionalRemoteParams({
+        usernameFragment: "provB",
+        password: "provisional-password-b-000",
+      });
+      await agent.addProvisionalRemoteCandidate(
+        remoteHostCandidate(silent.address[1], "127.0.0.1"),
+      );
+      agent.startProvisionalChecks();
+      await waitUntil(() => sends >= 1 && liveTransactions() > 0);
+
+      // Act: 再送待ちの途中で replacement pranswer に置き換える。
+      agent.setProvisionalRemoteParams({
+        usernameFragment: "provC",
+        password: "provisional-password-c-000",
+      });
+      const afterReplace = sends;
+      await delay(350);
+
+      // Assert: 旧 provisional transaction もタイマーによる追加送信も残らない。
+      expect(liveTransactions()).toBe(0);
+      expect(sends).toBe(afterReplace);
+      expect(provisionalGeneration(agent)!.pairs).toHaveLength(0);
+    } finally {
+      await agent.close();
+      await silent.close();
+    }
+  });
+
+  test("S7: resolving a check handle (checklist completion) stops the pending retransmission", async () => {
+    // Arrange: 100ms 間隔の未応答 check を手動で開始する (scheduler は使わない)。
+    const { agent, transactions } = await createUnansweredCheckAgent({
+      connectivityCheckRto: { initialMs: 100, maxMs: 100, retransmissions: 4 },
+    });
+    let sends = 0;
+    for (const protocol of (agent as unknown as { protocols: Protocol[] })
+      .protocols) {
+      const original = protocol.sendStun.bind(protocol);
+      protocol.sendStun = async (...args: Parameters<Protocol["sendStun"]>) => {
+        sends++;
+        return original(...args);
+      };
+    }
+    try {
+      const pair = agent.checkList[0]!;
+      pair.handle = agent.checkStart(pair);
+      await waitUntil(() => sends >= 1 && transactions() > 0);
+
+      // Act: checklist 完了時と同じく pair の handle を resolve する。
+      pair.handle.resolve();
+      const afterResolve = sends;
+      await delay(350);
+
+      // Assert: handle の cancel で transaction と再送タイマーが止まる。
+      expect(transactions()).toBe(0);
+      expect(sends).toBe(afterResolve);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  test("S7: cancel settles the transaction and stops the pending retry", async () => {
     // Arrange: 100ms 間隔・再送 4 回の transaction。
     const protocol = {
       sendStun: async () => {},
