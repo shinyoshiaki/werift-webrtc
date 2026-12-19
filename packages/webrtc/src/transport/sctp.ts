@@ -1238,7 +1238,24 @@ export class RTCSctpTransport {
   datachannelSend = (channel: RTCDataChannel, data: Buffer | string) => {
     const isString = typeof data === "string";
     // Encode a string once; Buffer.byteLength would encode it a second time.
-    const userData = isString ? Buffer.from(data) : data;
+    // Non-string binary inputs are normalized to a Buffer here (develop
+    // accepted ArrayBuffer / ArrayBufferView via Buffer.from), respecting the
+    // view's byteOffset / byteLength.
+    let userData: Buffer;
+    if (isString) {
+      userData = Buffer.from(data);
+    } else if (Buffer.isBuffer(data)) {
+      userData = data;
+    } else {
+      const binary = data as unknown as ArrayBuffer | ArrayBufferView;
+      userData = ArrayBuffer.isView(binary)
+        ? Buffer.from(
+            binary.buffer as ArrayBuffer,
+            binary.byteOffset,
+            binary.byteLength,
+          )
+        : Buffer.from(binary as ArrayBuffer);
+    }
     const size = userData.length;
 
     this.assertSendableMessageSize(size);

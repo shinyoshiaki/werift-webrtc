@@ -289,9 +289,11 @@ export class Event<T extends any[]> {
     this.subscriberCount++;
 
     const unSubscribe = () => {
-      this.event.stack = this.event.stack.filter(
+      const before = this.event.promiseStack.length;
+      this.event.promiseStack = this.event.promiseStack.filter(
         (item) => item.id !== id && item,
       );
+      if (this.event.promiseStack.length !== before) this.subscriberCount--;
     };
 
     const disposer = (disposer: EventDisposer) => {

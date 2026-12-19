@@ -50,8 +50,10 @@
  * DataChannel suites (not in the default list either):
  *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
  *             property (E1 with 6 actions): a message before the DATA_CHANNEL_ACK
+ *   datachannelSend tests/pbt/datachannelSend/datachannelSendProperty.test.ts, 4 seeds
+ *             x 12 sends: input kinds, connecting / steady / queued timing
  *
- *   npm run pbt:deep -- --suite earlyMessage
+ *   npm run pbt:deep -- --suite earlyMessage,datachannelSend
  * The heap slope verdicts of P3 are statistical (`DeepShard.statistical`, the
  * `expect`s marked with `STATISTICAL_FAILURE_MARKER` whose message matches
  * `HEAP_VERDICT`): its failure counts in the exit code only when the
@@ -359,6 +361,10 @@ const config: DeepSearchConfig = {
     earlyMessage: {
       file: "tests/pbt/earlyMessage/earlyMessageProperty.test.ts",
       prefix: "WERIFT_EARLY_MESSAGE",
+    },
+    datachannelSend: {
+      file: "tests/pbt/datachannelSend/datachannelSendProperty.test.ts",
+      prefix: "WERIFT_DATACHANNEL_SEND",
     },
   },
 };

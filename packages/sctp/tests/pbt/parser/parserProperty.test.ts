@@ -16,6 +16,7 @@ import {
   SCTP_COMMON_HEADER_SIZE,
 } from "../../../src/chunk";
 import { crc32c } from "../../../src/imports/commonSansIo";
+import { createMockSctp, disposeMockSctp } from "../../utils";
 import { buildValidPacket, mutatePacket } from "./generator";
 
 /**
@@ -133,67 +134,96 @@ describe(
       mutations: new Set<string>(),
       acceptedMutations: 0,
       rejectedMutations: 0,
+      invalidFed: 0,
     };
 
     test.each(cases)(
       title(
-        "agrees with the reference parser, terminates and reads within chunks",
+        "agrees with the reference parser, terminates and rejects invalid packets without unhandled rejections",
       ),
-      ({ seed }) => {
-        // Arrange: 有効なパケットを乱数で生成し、境界変異を加える
+      async ({ seed }) => {
+        // Arrange: 有効なパケットを乱数で生成し、境界変異と不正 CRC を SCTP にも入れる
         const random: SeededRandom = seededRandom(seed);
-        for (let step = 0; step < steps; step++) {
-          const valid = buildValidPacket(random);
-          const at = `${replay(seed)} step=${step}`;
+        const { sctp, transport } = createMockSctp();
+        const unhandled: unknown[] = [];
+        const onUnhandled = (error: unknown) => unhandled.push(error);
+        process.on("unhandledRejection", onUnhandled);
+        try {
+          for (let step = 0; step < steps; step++) {
+            const valid = buildValidPacket(random);
+            const at = `${replay(seed)} step=${step}`;
 
-          // Act: 変異前の有効パケットと変異後のパケットを新旧で解析する
-          const pristineOld = outcome(() => referenceParsePacket(valid.packet));
-          const pristineNew = outcome(() => parsePacket(valid.packet));
-          expect(pristineNew.threw, `${at} pristine`).toBe(false);
-          expect(pristineOld.threw, `${at} pristine old`).toBe(false);
-          if (!pristineNew.threw && !pristineOld.threw) {
-            expect(signature(pristineNew.value[3]), `${at} pristine`).toEqual(
-              signature(pristineOld.value[3]),
+            // Act: 変異前の有効パケットと変異後のパケットを新旧で解析する
+            const pristineOld = outcome(() =>
+              referenceParsePacket(valid.packet),
             );
-          }
+            const pristineNew = outcome(() => parsePacket(valid.packet));
+            expect(pristineNew.threw, `${at} pristine`).toBe(false);
+            expect(pristineOld.threw, `${at} pristine old`).toBe(false);
+            if (!pristineNew.threw && !pristineOld.threw) {
+              expect(signature(pristineNew.value[3]), `${at} pristine`).toEqual(
+                signature(pristineOld.value[3]),
+              );
+            }
+            if (step === 0) {
+              // Act: チェックサムを壊したパケットを SCTP の受信経路へ渡す
+              const badChecksum = Buffer.from(valid.packet);
+              badChecksum.writeUInt32LE(
+                (badChecksum.readUInt32LE(8) ^ 1) >>> 0,
+                0 + 8,
+              );
+              transport.onData?.(badChecksum);
+              coverage.invalidFed++;
+            }
 
-          const { packet, mutation } = mutatePacket(random, valid);
-          coverage.mutations.add(mutation);
-          const old = outcome(() => referenceParsePacket(packet));
-          const current = outcome(() => parsePacket(packet));
+            const { packet, mutation } = mutatePacket(random, valid);
+            coverage.mutations.add(mutation);
+            const old = outcome(() => referenceParsePacket(packet));
+            const current = outcome(() => parsePacket(packet));
 
-          // Assert: 新旧で受理/拒否が一致し、受理時は同じチャンク列になる
-          expect(current.threw, `${at} ${mutation}`).toBe(old.threw);
-          if (
-            mutation === "truncate" &&
-            packet.length < SCTP_COMMON_HEADER_SIZE
-          ) {
-            expect(current.threw, `${at} ${mutation}`).toBe(true);
+            // Assert: 新旧で受理/拒否が一致し、受理時は同じチャンク列になる
+            expect(current.threw, `${at} ${mutation}`).toBe(old.threw);
+            if (
+              mutation === "truncate" &&
+              packet.length < SCTP_COMMON_HEADER_SIZE
+            ) {
+              expect(current.threw, `${at} ${mutation}`).toBe(true);
+            }
+            if (!current.threw && !old.threw) {
+              coverage.acceptedMutations++;
+              expect(signature(current.value[3]), `${at} ${mutation}`).toEqual(
+                signature(old.value[3]),
+              );
+              // Assert: 解析結果は宣言長の外を読まず、チャンク数も有界
+              expectInBoundsParsed(packet, current.value[3]);
+              expect(current.value[3].length).toBeLessThanOrEqual(
+                Math.ceil(packet.length / 4),
+              );
+            } else {
+              coverage.rejectedMutations++;
+              // Act: 不正なパケットを SCTP の onData に入れる
+              transport.onData?.(packet);
+              coverage.invalidFed++;
+            }
           }
-          if (!current.threw && !old.threw) {
-            coverage.acceptedMutations++;
-            expect(signature(current.value[3]), `${at} ${mutation}`).toEqual(
-              signature(old.value[3]),
-            );
-            // Assert: 解析結果は宣言長の外を読まず、チャンク数も有界
-            expectInBoundsParsed(packet, current.value[3]);
-            expect(current.value[3].length).toBeLessThanOrEqual(
-              Math.ceil(packet.length / 4),
-            );
-          } else {
-            coverage.rejectedMutations++;
-          }
+          await new Promise((resolve) => setImmediate(resolve));
+          // Assert: 不正パケットの parse rejection は catch され、未処理 rejection にならない
+          expect(unhandled).toEqual([]);
+        } finally {
+          process.off("unhandledRejection", onUnhandled);
+          await disposeMockSctp(sctp);
         }
       },
     );
 
     test.skipIf(seedSelected)(
-      "the seeds exercise every mutation kind and both outcomes",
+      "the seeds exercise every mutation kind, both outcomes and invalid SCTP receives",
       () => {
         // Assert: 既定シードで受理・拒否の両方と全変異種別が起きている
         expect(coverage.mutations.size).toBe(5);
         expect(coverage.acceptedMutations).toBeGreaterThan(0);
         expect(coverage.rejectedMutations).toBeGreaterThan(0);
+        expect(coverage.invalidFed).toBeGreaterThan(0);
       },
     );
   },

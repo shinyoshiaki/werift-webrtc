@@ -21,17 +21,64 @@ describe.each([{}, { negotiated: true, id: 0 }])(
         });
     });
 
-    test(`${mode} should be able to send Uint8Array message and receive as ArrayBuffer`, async () => {
-      return createDataChannelPair(options)
-        .then(([channel1, channel2]) => {
-          channel1.send(helloBuffer);
-          return awaitMessage(channel2);
-        })
-        .then((messageBuffer) => {
-          expect(messageBuffer instanceof Buffer).toBeTruthy();
+    test(`${mode} should be able to send Uint8Array message and receive as Buffer`, async () => {
+      // Arrange: 接続済みの DataChannel ペア
+      const [channel1, channel2] = await createDataChannelPair(options);
 
-          expect(messageBuffer).toEqual(helloBuffer);
-        });
+      // Act: Uint8Array を送る
+      const receiving = awaitMessage(channel2);
+      (channel1 as any).send(new Uint8Array(helloBuffer));
+      const messageBuffer = await receiving;
+
+      // Assert: 同じバイト列が Buffer として届き、bufferedAmount が 0 に戻る
+      expect(Buffer.isBuffer(messageBuffer)).toBeTruthy();
+      expect(messageBuffer).toEqual(helloBuffer);
+      await vi.waitFor(() => expect(channel1.bufferedAmount).toBe(0));
+    });
+
+    test(`${mode} normalizes ArrayBuffer and offset views without dropping bytes`, async () => {
+      // Arrange: ArrayBuffer、オフセット付き Uint8Array、オフセット付き DataView
+      const [channel1, channel2] = await createDataChannelPair(options);
+      const backing = (prefix: number[], payload: number[], suffix: number[]) =>
+        new Uint8Array([...prefix, ...payload, ...suffix]).buffer;
+      const cases = [
+        {
+          name: "ArrayBuffer",
+          data: new Uint8Array([10, 11, 12]).buffer,
+          expected: Buffer.from([10, 11, 12]),
+        },
+        {
+          name: "offset Uint8Array",
+          data: new Uint8Array(backing([1], [20, 21, 22], [2]), 1, 3),
+          expected: Buffer.from([20, 21, 22]),
+        },
+        {
+          name: "offset DataView",
+          data: new DataView(backing([3], [30, 31, 32, 33], [4]), 1, 4),
+          expected: Buffer.from([30, 31, 32, 33]),
+        },
+      ];
+      let expectedBytes = 0;
+
+      for (const { name, data, expected } of cases) {
+        // Act: 各入力を DataChannel で送る
+        const receiving = awaitMessage(channel2);
+        (channel1 as any).send(data);
+        const received = await receiving;
+
+        // Assert: 入力の表示範囲だけが同じバイト列で届く
+        expect(Buffer.isBuffer(received), name).toBe(true);
+        expect(received, name).toEqual(expected);
+        expect(Number.isFinite(channel1.bufferedAmount), name).toBe(true);
+        expect(Number.isInteger(channel1.bufferedAmount), name).toBe(true);
+        expect(channel1.bufferedAmount, name).toBeGreaterThanOrEqual(0);
+        await vi.waitFor(() => expect(channel1.bufferedAmount, name).toBe(0));
+        expectedBytes += expected.length;
+      }
+
+      // Assert: 送信統計は正規化したバイト数と一致する
+      expect(channel1.bytesSent).toBe(expectedBytes);
+      expect(channel1.messagesSent).toBe(cases.length);
     });
 
     test(`${mode} sending multiple messages with different types should succeed and be received`, async () =>

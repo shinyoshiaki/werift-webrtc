@@ -274,4 +274,23 @@ describe("Event の promise 購読者（queuingSubscribe）", () => {
       expect(onerror).not.toHaveBeenCalled();
     },
   );
+
+  test("queuingSubscribe の unSubscribe は購読者を外し、hasSubscribers を戻して通知しない", async () => {
+    // Arrange: promise 購読者を 1 つ登録した Event
+    const event = new Event<[number]>();
+    const queued = vi.fn(async () => undefined);
+    const { unSubscribe } = event.queuingSubscribe(queued);
+    expect(event.hasSubscribers).toBe(true);
+
+    // Act: unSubscribe で解除してから通知する
+    unSubscribe();
+    event.execute(1);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // Assert: 購読者は呼ばれず、削除後に再度解除しても hasSubscribers は false のまま
+    expect(queued).not.toHaveBeenCalled();
+    expect(event.hasSubscribers).toBe(false);
+    unSubscribe();
+    expect(event.hasSubscribers).toBe(false);
+  });
 });

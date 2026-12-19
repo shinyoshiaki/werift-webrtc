@@ -396,7 +396,15 @@ export class SCTP {
     this.cwnd = 3 * this.maxPayloadSize;
     this.localPort = this.port;
     this.transport.onData = (buf) => {
-      this.handleData(buf);
+      const receiving = this.handleData(buf);
+      if (receiving) {
+        receiving.catch((error) => {
+          log(
+            "receive packet failed",
+            error instanceof Error ? error.message : String(error),
+          );
+        });
+      }
     };
   }
 
@@ -1934,25 +1942,6 @@ export class SCTP {
             retransmitEarliestChunk = undefined;
           }
           if (chunk.sentCount === 1 && !this.timer3Handle) this.timer3Start();
-        } else if (
-          firstRound &&
-          data.length === 0 &&
-          sack !== undefined &&
-          cookie === undefined &&
-          forwardTsn === undefined &&
-          reconfig === undefined
-        ) {
-          // Common lone-SACK send: no chunk or packet arrays.
-          try {
-            const sending = this.sendChunk(sack);
-            if (!isImmediateUdpSend(sending)) {
-              this.transmitSuspended = true;
-              await sending;
-            }
-          } catch (err) {
-            log("send packet failed", (err as Error).message);
-          }
-          if (this.isStopped) return;
         } else {
           let packets: Chunk[][] | undefined;
           if (data.length === 1) {
@@ -2937,39 +2926,47 @@ export class SCTP {
   }
 
   sendChunk(chunk: Chunk): Promise<void> {
-    if (this.state === "closed") return Promise.resolve();
-    if (this.remotePort === undefined) {
-      return Promise.reject(new Error("invalid remote port"));
-    }
+    try {
+      if (this.state === "closed") return Promise.resolve();
+      if (this.remotePort === undefined) {
+        return Promise.reject(new Error("invalid remote port"));
+      }
 
-    const packet = serializePacket(
-      this.localPort,
-      this.remotePort,
-      // RFC 9260 §8.5.1: INIT is always sent with verification tag 0, also
-      // when an INIT answered before start() taught us the peer's tag.
-      chunk.type === InitChunk.type ? 0 : this.remoteVerificationTag,
-      chunk,
-    );
-    const sending = this.transport.send(packet);
-    return sending ?? Promise.resolve();
+      const packet = serializePacket(
+        this.localPort,
+        this.remotePort,
+        // RFC 9260 §8.5.1: INIT is always sent with verification tag 0, also
+        // when an INIT answered before start() taught us the peer's tag.
+        chunk.type === InitChunk.type ? 0 : this.remoteVerificationTag,
+        chunk,
+      );
+      const sending = this.transport.send(packet);
+      return sending ?? Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error);
+    }
   }
 
   /** Sends `chunks` (no INIT among them) as one packet. */
   private sendPacket(chunks: readonly Chunk[]): Promise<void> {
-    if (chunks.length === 1) return this.sendChunk(chunks[0]);
-    if (this.state === "closed") return Promise.resolve();
-    if (this.remotePort === undefined) {
-      return Promise.reject(new Error("invalid remote port"));
+    try {
+      if (chunks.length === 1) return this.sendChunk(chunks[0]);
+      if (this.state === "closed") return Promise.resolve();
+      if (this.remotePort === undefined) {
+        return Promise.reject(new Error("invalid remote port"));
+      }
+      const sending = this.transport.send(
+        serializePacket(
+          this.localPort,
+          this.remotePort,
+          this.remoteVerificationTag,
+          chunks,
+        ),
+      );
+      return sending ?? Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error);
     }
-    const sending = this.transport.send(
-      serializePacket(
-        this.localPort,
-        this.remotePort,
-        this.remoteVerificationTag,
-        chunks,
-      ),
-    );
-    return sending ?? Promise.resolve();
   }
 
   setState(state: SCTP_STATE) {

@@ -673,7 +673,6 @@ describe("sctp flight size accounting", () => {
     }
   });
 
-
   test("a chunk is fast-retransmitted only once until the T3-rtx timer resends it (RFC 9260 §7.2.4)", async () => {
     const { sctp, transport } = createMockSctp({ established: true });
     try {
@@ -975,6 +974,31 @@ describe("sctp flight size accounting", () => {
       expect(flightSizeOf(sctp)).toBe(0);
     } finally {
       await disposeMockSctp(sctp);
+    }
+  });
+});
+
+describe("send promise contract", () => {
+  test("transport.send が同期的に例外を投げても sendChunk / sendPacket は reject を返す", async () => {
+    // Arrange: send が同期的に投げる外部トランスポート
+    const transport: Transport = {
+      send: (() => {
+        throw new Error("sync send failure");
+      }) as Transport["send"],
+      close: () => {},
+    };
+    const sctp = SCTP.client(transport, 5000);
+    sctp.setRemotePort(5001);
+    try {
+      // Act / Assert: 1 チャンク送信と複数チャンク送信のどちらも rejected Promise になる
+      await expect(sctp.sendChunk(new CookieAckChunk())).rejects.toThrow(
+        "sync send failure",
+      );
+      await expect(
+        (sctp as any).sendPacket([new CookieAckChunk(), new CookieAckChunk()]),
+      ).rejects.toThrow("sync send failure");
+    } finally {
+      await sctp.stop();
     }
   });
 });
