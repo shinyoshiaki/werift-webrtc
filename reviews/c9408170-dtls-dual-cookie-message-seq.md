@@ -61,10 +61,6 @@ ide:
     <rect x="470" y="210" width="220" height="44" rx="6"/>
     <text x="480" y="228">3章 pion 実機ハーネス</text><text x="480" y="244">tests/e2e/pion（新規）</text>
   </g>
-  <g class="box" data-review-link="review-diff:scripts/vitest-cache-path.mjs:11" tabindex="0">
-    <rect x="10" y="210" width="220" height="44" rx="6"/>
-    <text x="20" y="228">4章 Vitest キャッシュ</text><text x="20" y="244">vitest-cache-path.mjs（冗長）</text>
-  </g>
   <path class="added" d="M230 42H468" marker-end="url(#c94map-arrow)"/>
   <text x="262" y="34">cookie CH seq 1 → 接続</text>
   <path class="added" d="M230 56L468 124" marker-end="url(#c94map-arrow)"/>
@@ -73,8 +69,6 @@ ide:
   <text x="262" y="150">挙動を記述</text>
   <path class="added" d="M580 210V66" marker-end="url(#c94map-arrow)"/>
   <text x="586" y="190">Docker で実機接続</text>
-  <path class="added" d="M230 232H468" marker-end="url(#c94map-arrow)"/>
-  <text x="262" y="226">Dockerfile が import 先をコピー</text>
   <g transform="translate(10 266)">
     <line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text>
     <line class="removed" x1="120" y1="10" x2="144" y2="10"/><text x="150" y="14">消えた経路</text>
@@ -85,7 +79,6 @@ ide:
 - 1 章: 振る舞いの変更そのもの（src の 1 行）。
 - 2 章: その代償として受け入れたリスクを、ドキュメントと BoringSSL 実機テストで固定。
 - 3 章: pion/dtls と実際に接続できることを確かめる Docker ハーネス（このチケットで新規）。
-- 4 章: 途中の CI 失敗への対応。develop の同じ目的の修正とマージで重なり、**現在は効いていません**（後述）。
 
 ## 1章 cookie 付き ClientHello の message_seq を経路によらず 1 にする
 
@@ -351,86 +344,6 @@ on-path の攻撃者は、もともと handshake を止められます。新し�
 4. [packages/dtls/tests/e2e/pion/interop.test.ts:60](review-diff:packages/dtls/tests/e2e/pion/interop.test.ts:60)
 5. [packages/dtls/tests/e2e/pion/interop.test.ts:113](review-diff:packages/dtls/tests/e2e/pion/interop.test.ts:113)
 
-## 4章 CI の Vitest キャッシュ衝突への対応（現在は冗長）
-
-**結論**: 並列 CI で共有の Vitest モジュールキャッシュを複数のランナーが同時に消し合い、`packages/ice` のテストが起動直後に `ENOTEMPTY` で失敗したため、ランナーごとのキャッシュ置き場を返す `ciVitestFsModuleCachePath()` を足しました（`1b4342ded`）。ただし develop が同じ目的の修正（`4c417b44a`、`test.fsModuleCachePath`）を入れ、マージ後の実効値は develop 側の設定です。**このチケットの指定は効いていません。**
-
-<style>
-.c94f4 text{font:12px var(--review-mono);fill:currentColor}
-.c94f4 .box rect{fill:var(--review-surface);stroke:var(--review-border)}
-.c94f4 .same{stroke:var(--review-muted);fill:none}
-.c94f4 .removed{stroke:var(--review-danger);stroke-dasharray:6 4;fill:none}
-.c94f4 .added{stroke:var(--review-success);stroke-width:2;fill:none}
-.c94f4 [data-review-link]{cursor:pointer}
-.c94f4 [data-review-link]:hover rect,.c94f4 [data-review-link]:focus rect{stroke:var(--review-accent)}
-</style>
-<svg class="c94f4" viewBox="0 0 700 300" role="img" aria-label="Vitest キャッシュの置き場所の Before / After">
-  <defs>
-    <marker id="c94f4-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
-  </defs>
-  <g class="box">
-    <rect x="10" y="20" width="200" height="44" rx="6"/>
-    <text x="20" y="38">① scripts/ci.mjs</text><text x="20" y="54">WERIFT_CI_PARALLEL 並列</text>
-  </g>
-  <g class="box" data-review-link="review-diff:packages/ice/vitest.config.mts:8" tabindex="0">
-    <rect x="250" y="20" width="200" height="44" rx="6"/>
-    <text x="260" y="38">② vitest.config.mts ×11</text><text x="260" y="54">ice/vitest.config.mts:8</text>
-  </g>
-  <g class="box">
-    <rect x="490" y="20" width="200" height="44" rx="6"/>
-    <text x="500" y="38">③ ルート共有キャッシュ</text><text x="500" y="54">node_modules/.vitest-cache</text>
-  </g>
-  <g class="box">
-    <rect x="490" y="120" width="200" height="44" rx="6"/>
-    <text x="500" y="138">④ develop 4c417b44a</text><text x="500" y="154">&lt;pkg&gt;/node_modules/…（実効）</text>
-  </g>
-  <g class="box" data-review-link="review-diff:scripts/vitest-cache-path.mjs:11" tabindex="0">
-    <rect x="250" y="120" width="200" height="44" rx="6"/>
-    <text x="260" y="138">⑤ ciVitestFsModuleCachePath</text><text x="260" y="154">トップレベル指定（無効）</text>
-  </g>
-  <g class="box" data-review-link="review-diff:packages/dtls/tests/e2e/boringssl/Dockerfile:68" tabindex="0">
-    <rect x="10" y="210" width="200" height="44" rx="6"/>
-    <text x="20" y="228">⑥ Dockerfile ×2</text><text x="20" y="244">.mjs をイメージへコピー</text>
-  </g>
-  <path class="same" d="M210 42H248" marker-end="url(#c94f4-arrow)"/>
-  <path class="removed" d="M450 42H488" marker-end="url(#c94f4-arrow)"/>
-  <text x="452" y="82">ENOTEMPTY</text>
-  <path class="added" d="M430 64L540 118" marker-end="url(#c94f4-arrow)"/>
-  <text x="470" y="108">test 内の指定</text>
-  <path class="added" d="M350 64V118" marker-end="url(#c94f4-arrow)"/>
-  <text x="356" y="96">import</text>
-  <path class="added" d="M280 164L120 208" marker-end="url(#c94f4-arrow)"/>
-  <text x="90" y="188">import 先が要る</text>
-  <g transform="translate(10 272)">
-    <line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text>
-    <line class="removed" x1="120" y1="10" x2="144" y2="10"/><text x="150" y="14">消えた経路</text>
-    <line class="added" x1="240" y1="10" x2="264" y2="10"/><text x="270" y="14">足した経路</text>
-  </g>
-</svg>
-
-**①** `npm run ci` は `WERIFT_CI_PARALLEL` を付けて複数パッケージのテストを並列に起動します。変更なし。
-
-**②** このチケットで 11 個の `vitest.config.mts` のトップレベルに `fsModuleCachePath: ciVitestFsModuleCachePath()` を足しました（例: [packages/ice/vitest.config.mts:8](review-diff:packages/ice/vitest.config.mts:8)）。
-
-**③** 以前は全ランナーがルートの `node_modules/.vitest-cache` を共有し、lockfile 変更後に同時に消そうとして `ENOTEMPTY: directory not empty, rmdir '/workspace/node_modules/.vitest-cache'` で `packages/ice` が 0.2 s で失敗しました。
-
-**④** develop の `4c417b44a` は `test` の中に `fsModuleCachePath: <cwd>/node_modules/.vitest-cache` を入れて同じ衝突を解消しています。マージ後のワークツリーで `packages/ice` の解決済み設定を `createVitest` で読むと、`WERIFT_CI_PARALLEL=1` のとき `/workspace/packages/ice/node_modules/.vitest-cache`（develop 側の値）、無いとき `undefined` でした。
-
-**⑤** つまり [scripts/vitest-cache-path.mjs:11](review-diff:scripts/vitest-cache-path.mjs:11) の返す `node_modules/.vitest-cache/ci/<project>` は使われていません。
-
-**⑥** 一方、② の import のため、Docker ハーネスのイメージにこのファイルが無いと設定の読み込みで失敗します。それで BoringSSL と pion の Dockerfile にコピーを足しました（[packages/dtls/tests/e2e/boringssl/Dockerfile:68](review-diff:packages/dtls/tests/e2e/boringssl/Dockerfile:68)、[packages/dtls/tests/e2e/pion/Dockerfile:29](review-diff:packages/dtls/tests/e2e/pion/Dockerfile:29)）。チケット 8.10 には「develop の `4c417b44a` でこの import が入り、develop でも Docker テストが失敗していた」とありますが、誤りです。develop の `vitest.config.mts` はこのファイルを import しておらず、import を足したのはこのチケットの `1b4342ded` です。
-
-### 確認方法
-
-- 実効値は上の `createVitest` による確認だけです。CI（`npm run ci`）はこの文書の作成時には再実行していません。
-
-### 差分の読み順
-
-1. [scripts/vitest-cache-path.mjs:11](review-diff:scripts/vitest-cache-path.mjs:11)
-2. [packages/ice/vitest.config.mts:8](review-diff:packages/ice/vitest.config.mts:8)
-3. [packages/dtls/tests/e2e/boringssl/Dockerfile:68](review-diff:packages/dtls/tests/e2e/boringssl/Dockerfile:68)
-4. [packages/dtls/tests/e2e/pion/Dockerfile:29](review-diff:packages/dtls/tests/e2e/pion/Dockerfile:29)
-
 ## 具体例の通し追跡: pion/dtls v3 に素の UDP で接続する
 
 入力: `new DtlsClient({ protocolVersions: [V1_3, V1_2] })`（`peerIdentityMode` は既定の `datagram-address`）を、pion/dtls v3.1.16 の echo server に向けて `connect()` する（3 章 ③ のテストそのもの）。
@@ -457,7 +370,6 @@ on-path の攻撃者は、もともと handshake を止められます。新し�
 ## リスク
 
 - **偽の HVR による切断（2 章）**: 受け入れたリスクです。昇格方式で必要だった「ServerHello が 2 秒以内に届かない」という条件が無くなったので、off-path の攻撃は以前より成立しやすくなっています。実環境での成立しやすさは評価していません。
-- **4 章の冗長な CI 設定**: 11 個の `vitest.config.mts` の `ciVitestFsModuleCachePath()`、`scripts/vitest-cache-path.mjs`、2 つの Dockerfile の COPY は、現在は効果がありません。残すと「キャッシュは `.vitest-cache/ci/<project>` にある」と誤解させ、Docker ハーネスに余計な依存を作ります。develop の版に戻して削除するのが妥当ですが、この文書の作成では変更していません。
 
 ## 検証結果
 
@@ -468,10 +380,11 @@ on-path の攻撃者は、もともと handshake を止められます。新し�
 | OpenSSL `-listen` の新規テストを旧条件（ICE だけ seq 1）に戻して実行 | 失敗する | `no "listen_dual_stack" within 10000 ms` で失敗。戻すと通過 |
 | `packages/dtls` の `npm test` | すべて通過 | 2720 通過（24 skipped、retry なし） |
 | `packages/dtls` とルートの `npm run type` | 通過 | 通過 |
-| `test:boringssl:docker` | 偽の HVR のテストを含めて通過 | 24 通過（Dockerfile の COPY 追加前は設定の読み込みで失敗） |
+| `test:boringssl:docker` | 偽の HVR のテストを含めて通過 | 24 通過 |
 | `test:pion:docker` | v3 / v2 と接続 | 2 通過 |
 | `pbt:deep --suite helloVerifyRequest,handshake` | 失敗 0 | 300 / 200 通過 |
-| `packages/ice` の解決済み `fsModuleCachePath`（`createVitest`、この文書の作成時） | — | `WERIFT_CI_PARALLEL=1` で develop 側の値。トップレベルの指定は使われない |
+
+冗長な CI キャッシュ設定（11 個の `vitest.config.mts` のランナー別キャッシュ指定、`scripts/vitest-cache-path.mjs`、BoringSSL / pion の各 Dockerfile の COPY）を削除した後に、ルートの `npm run type`、`test:boringssl:docker`（24 通過）、`test:pion:docker`（2 通過）を再実行し、すべて通過しました。
 
 **未確認**
 

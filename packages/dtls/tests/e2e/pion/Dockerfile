@@ -25,9 +25,6 @@ RUN npm ci
 
 COPY --from=pion /opt/pion-dtls-echo-v3 /opt/pion-dtls-echo-v2 /workspace/packages/dtls/tests/e2e/pion/bin/
 
-# packages/dtls/vitest.config.mts imports it.
-COPY scripts/vitest-cache-path.mjs ./scripts/vitest-cache-path.mjs
-
 WORKDIR /workspace/packages/dtls
 ENV WERIFT_REQUIRE_PION_DTLS=1
 ENV WERIFT_PION_DTLS_BIN_DIR=/workspace/packages/dtls/tests/e2e/pion/bin

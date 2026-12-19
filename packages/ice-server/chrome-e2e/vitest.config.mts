@@ -4,8 +4,6 @@ import { resolve } from "node:path";
 import { playwright } from "@vitest/browser-playwright";
 import { defineConfig } from "vitest/config";
 
-import { ciVitestFsModuleCachePath } from "../../../scripts/vitest-cache-path.mjs";
-
 const chromiumExecutablePath = [
   process.env.CHROME_BIN,
   process.env.GOOGLE_CHROME_BIN,
@@ -15,7 +13,6 @@ const chromiumExecutablePath = [
 ].find((candidate) => candidate && existsSync(candidate));
 
 export default defineConfig({
-  fsModuleCachePath: ciVitestFsModuleCachePath(),
   test: {
     ...(process.env.WERIFT_CI_PARALLEL
       ? {

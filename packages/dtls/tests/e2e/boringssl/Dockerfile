@@ -64,9 +64,6 @@ COPY --from=bssl /opt/werift-boringssl-dtls13/.built-revision /workspace/package
 RUN chmod +x /workspace/packages/dtls/tests/e2e/boringssl/dtls13_echo \
   && npm ci
 
-# packages/dtls/vitest.config.mts imports it.
-COPY scripts/vitest-cache-path.mjs ./scripts/vitest-cache-path.mjs
-
 WORKDIR /workspace/packages/dtls
 ENV WERIFT_REQUIRE_BORINGSSL=1
 ENV WERIFT_BORINGSSL_ENFORCE_PIN=1

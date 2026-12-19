@@ -5,8 +5,6 @@ import { playwright } from "@vitest/browser-playwright";
 import { chromium } from "playwright";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 import { defineConfig } from "vitest/config";
-
-import { ciVitestFsModuleCachePath } from "../scripts/vitest-cache-path.mjs";
 import { chromiumLaunchArgs } from "./tests/dtls/chromiumLaunch";
 
 let playwrightChromium: string | undefined;
@@ -32,7 +30,6 @@ if (!chromiumExecutablePath || !existsSync(chromiumExecutablePath)) {
 console.info(`[dtls e2e] executable=${chromiumExecutablePath}`);
 
 export default defineConfig({
-  fsModuleCachePath: ciVitestFsModuleCachePath(),
   plugins: [nodePolyfills()],
   optimizeDeps: {
     include: [
