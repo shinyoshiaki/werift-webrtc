@@ -330,5 +330,85 @@
       "f64"
     ],
     "returns": "f64"
+  },
+  {
+    "export": "dtls13Secret",
+    "symbol": "werift_dtls_dtls13_secret",
+    "params": [
+      "bytes",
+      "bytes",
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtls13HkdfExpandLabel",
+    "symbol": "werift_dtls_dtls13_hkdf_expand_label",
+    "params": [
+      "bytes",
+      "string",
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtls12HelloVerifyCookieValid",
+    "symbol": "werift_dtls_dtls12_hello_verify_cookie_valid",
+    "params": [
+      "bytes",
+      "string",
+      "bytes",
+      "f64",
+      "f64"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "dtls13AddressCookieGroup",
+    "symbol": "werift_dtls_dtls13_address_cookie_group",
+    "params": [
+      "bytes",
+      "string",
+      "bytes",
+      "f64",
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtlsMacCookieValid",
+    "symbol": "werift_dtls_dtls_mac_cookie_valid",
+    "params": [
+      "bytes",
+      "string",
+      "bytes"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "dtls12Prf",
+    "symbol": "werift_dtls_dtls12_prf",
+    "params": [
+      "bytes",
+      "bytes",
+      "bytes",
+      "bytes",
+      "bool",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtlsPHashSha256",
+    "symbol": "werift_dtls_dtls_p_hash_sha256",
+    "params": [
+      "f64",
+      "bytes",
+      "bytes"
+    ],
+    "returns": "bytes"
   }
 ]

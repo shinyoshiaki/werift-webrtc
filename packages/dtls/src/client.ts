@@ -872,18 +872,17 @@ export class DtlsClient extends DtlsSocket {
         }
       }
     }
-    // Flight1 assigns message_seq 0, or 1 for a cookie ClientHello answering
-    // the authenticated peer's own HVR (RFC 6347 §4.2.2). Unpinned paths keep
-    // 0: a DTLS 1.3 server still answering CH-A after a forged HVR aborts on
-    // an epoch-0 message_seq 1 (BoringSSL: EXCESS_HANDSHAKE_DATA).
-    // Test: tests/e2e/self12_dual_cookie_message_seq.test.ts "over an authenticated single-peer path a dual-stack client answers a DTLS 1.2 HelloVerifyRequest with a cookie ClientHello of message_seq 1"
-    // Test: tests/e2e/boringssl/interop.test.ts "werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: a forged HelloVerifyRequest that arrives before the ServerHello does not stop DTLS 1.3"
+    // A cookie ClientHello has message_seq 1 (RFC 6347 §4.2.2) on every path,
+    // as strict DTLS 1.2 servers (pion/dtls) require. On raw UDP the
+    // HelloVerifyRequest is unauthenticated: a forged one that beats a
+    // DTLS 1.3 server's ServerHello lets that server see an epoch-0
+    // message_seq 1 ClientHello, which BoringSSL aborts on
+    // (EXCESS_HANDSHAKE_DATA). Documented in README "Dual-stack cookie
+    // ClientHello `message_seq`".
+    // Test: tests/e2e/self12_dual_cookie_message_seq.test.ts "a dual-stack client answers a DTLS 1.2 HelloVerifyRequest with a cookie ClientHello of message_seq 1 ($peerIdentityMode)"
+    // Test: tests/e2e/boringssl/interop.test.ts "werift dual-stack client [1.3, 1.2] × BoringSSL DTLS 1.3 server: on raw UDP a forged HelloVerifyRequest that arrives before the ServerHello makes BoringSSL abort (documented risk)"
     hello.messageSeq = undefined as any;
-    if (
-      legacyCookie &&
-      legacyCookie.length > 0 &&
-      this.peerIdentityMode === "authenticated-single-peer"
-    ) {
+    if (legacyCookie && legacyCookie.length > 0) {
       this.dtls.sequenceNumber = 1;
     }
 
