@@ -4,13 +4,13 @@ ide:
   version: 1
   title: "werift:sans-io 対応（T1/T2/T3/T4/計画1）のレビュー解説"
   dock: right
-  baseCommit: "3e51db324384149f1cc90656e0c9f81b84d5b2f4"
+  baseCommit: "f86a8fb15d196b36bb49bb61eb87f404f64f7ef5"
 ---
 # 更なる werift:sans-io 対応（T1 / T2 / T3 / T4 / 計画 1）のレビュー解説
 
 ## 1. 概要
 
-`// werift:sans-io` マーカー付きファイルを 3 件増やし（ice `candidate.ts`・`internal/checkMessages.ts`、dtls `engine/v1_3/types.ts`）、scriptc の確認を CI に載せ、未マーカーファイルを区分 A〜D に分ける棚卸しスクリプトを追加しました。再レビューの追加要件として、`sans-io:scriptc` に失敗 export の自動絞り込み（`--bisect <pkg>`、T3）と、facade の export 単位の網羅検査（T4）も入っています。公開 API は変えていません。
+`// werift:sans-io` マーカー付きファイルを 3 件増やし（ice `candidate.ts`・`internal/checkMessages.ts`、dtls `engine/v1_3/types.ts`）、scriptc の確認を CI に載せ、未マーカーファイルを区分 A〜D に分ける棚卸しスクリプトを追加しました。再レビューの追加要件として、`sans-io:scriptc` に失敗 export の自動絞り込み（`--bisect <pkg>`、T3）と、facade の export 単位の網羅検査（T4）も入っています。公開 API は変えていません。第 3 回の再レビュー対応では、facade の許可リストの自己整合チェックと nit 4 件を直しました（10 章）。
 
 マーカー付きファイルが壊れても気付かずにマージされる状態、着手のたびに使い捨てスクリプトで棚卸しをする状態、位置のない SC4005 を手作業で絞る状態を、先に解消するための変更です。
 
@@ -233,12 +233,11 @@ scriptc の facade にも 3 件を呼ぶ記述を足しています（`--lib` �
 ③ `checkFacade` は、マーカー付きファイルが自分で宣言する実行時 export（`ownRuntimeExports`。re-export は元ファイル側で数える）が参照集合に入っているかを確認します。facade が非マーカーのモジュールを実行時 import している場合も、ここでエラーにします。
 [tools/sans-io/scriptc.mjs:343](review-diff:tools/sans-io/scriptc.mjs:343)
 
-④ 呼べない export は `<pkg>.allow.json` に `"<file>#<export>": "<理由>"` で置きます。理由が空の項目や、実在しない export のキーはエラーです（`readExportAllowlist`、[tools/sans-io/scriptc.mjs:302](review-diff:tools/sans-io/scriptc.mjs:302)）。現在の許可は 5 件です。
-[tools/sans-io/scriptc/dtls.allow.json:1](review-diff:tools/sans-io/scriptc/dtls.allow.json:1)
+④ 呼べない export は `<pkg>.allow.json` に `"<file>#<export>": "<理由>"` で置きます。理由が空の項目や、実在しない export のキーはエラーです（`readExportAllowlist`、[tools/sans-io/scriptc.mjs:302](review-diff:tools/sans-io/scriptc.mjs:302)）。現在の許可は 2 件です（再レビュー対応で 5 件から減らしました。10 章）。
 [tools/sans-io/scriptc/rtp.allow.json:1](review-diff:tools/sans-io/scriptc/rtp.allow.json:1)
 [tools/sans-io/scriptc/webrtc.allow.json:1](review-diff:tools/sans-io/scriptc/webrtc.allow.json:1)
 
-確認方法: `scriptc.test.mjs` の facade 関連 8 件（直接・推移参照、未参照の報告、型参照の除外、許可リスト、空理由・実在しないキー、re-export barrel、`extends`、非マーカー import）です。
+確認方法: `scriptc.test.mjs` の facade 関連 10 件（直接・推移参照、未参照の報告、型参照の除外、許可リスト、空理由・実在しないキー、参照済み export の不要な許可、shorthand property、re-export barrel、`extends`、非マーカー import）です。
 [tools/sans-io/scriptc.test.mjs:41](review-file:tools/sans-io/scriptc.test.mjs:41)
 `test:sans-io` に追加されています。
 [package.json:48](review-diff:package.json:48)
@@ -261,14 +260,74 @@ scriptc の facade にも 3 件を呼ぶ記述を足しています（`--lib` �
 - `fromSdp` の一時オブジェクトのキー名変更が `Candidate` の引数順に影響していないこと。
 - `log` の import 元変更の漏れがないこと（`--lib` は漏れを SC0001 で検出します）。
 - CI の `paths` が要件のパスを網羅していること。
-- T4 の許可リスト 5 件の理由が妥当か。許可リストを増やす運用が緩まないこと。
+- T4 の許可リスト 2 件（rtp `DePacketizerBase`、webrtc `bindOwnTrackStop`）の理由が妥当か。許可リストを増やす運用が緩まないこと。
 - facade に足した 69 関数が、実際の挙動確認ではなく「参照を作るための呼び出し」になっていないか（`--lib` の build と coverage では検出するが、ランタイム動作は検証しない）。
 - `findMinimalFailingExports` の単調性の前提が崩れると最小性が保証されません。
 - 公開 API・データ形式の変更はありません。
 
-検証結果: この文書の作成では、テストやビルドを実行していません。差分とチケットの記述を読んだ内容に基づいています。チケットの作業記録（Node.js v24.24.0、重い処理は `ticket queue-command`）には、次の結果が記録されています。最終 HEAD での再実行は、この文書では確認していません。
-- `npm run test:sans-io`: 124 件通過（`scriptc.test.mjs` 12 件を含む）
+## 10. 再レビュー対応（第 3 回、HEAD `f86a8fb15`）
+
+結論: 第 3 回の指摘に対し、許可リストが古くならない自己整合チェックを足し、nit 4 件を直しました。公開 API と実行時の挙動（ice / dtls / rtp の `src`）は変わっていません。変更は `tools/sans-io` と許可リスト JSON、後続プランの 1 行だけです。
+
+<style>
+.rv text{font:12px var(--review-mono);fill:currentColor}
+.rv .box rect{fill:var(--review-surface);stroke:var(--review-border)}
+.rv .same{stroke:var(--review-muted);fill:none}
+.rv .removed{stroke:var(--review-danger);stroke-dasharray:6 4;fill:none}
+.rv .added{stroke:var(--review-success);stroke-width:2;fill:none}
+</style>
+<svg class="rv" viewBox="0 0 620 200" role="img" aria-label="checkFacade の許可リスト判定の Before / After">
+  <defs>
+    <marker id="a6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <g class="box"><rect x="10" y="20" width="170" height="44" rx="6"/><text x="20" y="38">① ownRuntimeExports</text><text x="20" y="54">宣言する export</text></g>
+  <g class="box"><rect x="220" y="20" width="170" height="44" rx="6"/><text x="230" y="38">② refs.has(symbol)</text><text x="230" y="54">facade が参照</text></g>
+  <g class="box"><rect x="430" y="20" width="170" height="44" rx="6"/><text x="440" y="38">③ allowlist.entries</text><text x="440" y="54">理由付きの許可</text></g>
+  <g class="box"><rect x="220" y="120" width="170" height="44" rx="6"/><text x="230" y="138">④ problems.push</text><text x="230" y="154">remove it エラー</text></g>
+  <path class="same" d="M180 42H220" marker-end="url(#a6)"/>
+  <path class="same" d="M390 42H430" marker-end="url(#a6)"/>
+  <path class="removed" d="M305 64V90H520V64" marker-end="url(#a6)"/>
+  <path class="added" d="M305 64V120" marker-end="url(#a6)"/>
+  <text x="320" y="106">Before: 参照済みかつ許可でも黙って通る</text>
+  <text x="320" y="116">After: 両方なら④</text>
+  <g transform="translate(10 170)">
+    <line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text>
+    <line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路</text>
+    <line class="added" x1="260" y1="10" x2="284" y2="10"/><text x="290" y="14">足した経路</text>
+  </g>
+</svg>
+
+① `ownRuntimeExports` で列挙した各 export について、② 参照されているか、③ 許可リストにあるかを `checkFacade` が見ます。以前は ② か ③ のどちらかなら通していたので、参照が付いたあとも許可項目が残り続けても検出できませんでした。今は両方に当てはまると ④ のエラー（`is referenced by the facade; remove it`）にします。
+[tools/sans-io/scriptc.mjs:385](review-diff:tools/sans-io/scriptc.mjs:385)
+
+この検査を入れた結果、実際に不要だった許可 3 件が見つかり、削除しました。`dtls.allow.json`（abstract `default`）は空になるためファイルごと削除しています。rtp は `PacketizerBase` と `CipherAesBase` を削除しました。具象クラスの `extends` を通して facade から参照済みだったためです。残る許可は rtp `DePacketizerBase` と webrtc `bindOwnTrackStop` の 2 件です。
+[tools/sans-io/scriptc/rtp.allow.json:1](review-diff:tools/sans-io/scriptc/rtp.allow.json:1)
+
+nit 4 件:
+
+1. `--bisect` の失敗経路は `process.exit(1)` から `process.exitCode = 1; return` に変えました。`finally` の一時ディレクトリ削除が走るようにするためです。
+[tools/sans-io/scriptc.mjs:729](review-diff:tools/sans-io/scriptc.mjs:729)
+2. `collectReferencedSymbols` は shorthand property（`{ value }`）を `getShorthandAssignmentValueSymbol` で値の参照として数えます。以前は property 側の symbol を見ていたので、参照漏れの誤報になり得ました。
+[tools/sans-io/scriptc.mjs:275](review-diff:tools/sans-io/scriptc.mjs:275)
+3. `readExportsList` を公開し、配列でない JSON、object でない要素、文字列でない `export` / `symbol` を、例外ではなく問題文として返すようにしました。
+[tools/sans-io/scriptc.mjs:413](review-diff:tools/sans-io/scriptc.mjs:413)
+4. `FULL_BARREL_ROOTS` が `common/src/index.ts` と `sansio.ts` の直接 re-export と同期していることを確かめるテストを足しました。barrel を変えたときに棚卸しの根が古くなるのを防ぎます。
+[tools/sans-io/inventory.test.mjs:104](review-diff:tools/sans-io/inventory.test.mjs:104)
+
+あわせて、後続プランとコードコメントから「（6.1 検査の基盤）」「(T3)」などの旧節への参照を外しました。
+[docs/design/sans-io-followup-plan.md:51](review-diff:docs/design/sans-io-followup-plan.md:51)
+
+確認方法: `scriptc.test.mjs` に 3 件（参照済み export の許可は拒否、shorthand property は参照扱い、`readExportsList` の不正な形）を足し、15 件になりました。
+[tools/sans-io/scriptc.test.mjs:127](review-file:tools/sans-io/scriptc.test.mjs:127)
+[tools/sans-io/scriptc.test.mjs:300](review-file:tools/sans-io/scriptc.test.mjs:300)
+
+差分の読み順: `checkFacade`（385 行付近）→ `collectReferencedSymbols`（275 行付近）→ `readExportsList` → `main` の失敗経路 → `*.allow.json` → テスト。
+
+## 11. 検証結果
+
+この文書の作成では、テストやビルドを実行していません。差分とチケットの作業記録（6.7）を読んだ内容に基づいています。チケットには、HEAD `f86a8fb15` に対応する次の結果が記録されています（Node.js v24.24.0、重い処理は `ticket queue-command`）。
+- `npm run test:sans-io`: 128 件通過（`scriptc.test.mjs` 15 件、`inventory.test.mjs` 6 件を含む）
 - `npm run sans-io:check`: 218 件 OK
 - `npm run sans-io:scriptc`: OK（coverage blockers 0、`--lib` は common / dtls / ice / ice-server / rtp / sctp / webrtc）
-- `npm run type`、`npm run doc:check`、`npm run lint:imports`: 問題なし
-- 計画 1 まわりでは ice の `npm test` 3492 件通過（`candidateSdpProperty.test.ts` を含む）
+- 一時的に `number.ts` の `uint8Add` に SC1090 を起こして `--bisect common` を実行: 11 build で `numberExtras` だけを最小失敗 export として exit 1。一時ディレクトリが増えないことも確認済み（変更は復元済み）
+- 前回の記録: `npm run type`、`npm run doc:check`、`npm run lint:imports` は問題なし。ice の `npm test` は 3492 件通過。第 3 回の変更後に再実行したかは、チケットに記録がありません。
