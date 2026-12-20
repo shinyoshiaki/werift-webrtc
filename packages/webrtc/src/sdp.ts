@@ -103,6 +103,13 @@ export class SessionDescription {
   time = "0 0";
   host?: string;
   group: GroupDescription[] = [];
+  /**
+   * Session-level `a=extmap-allow-mixed` (RFC 8285 §6). Only the session
+   * level is read: a description that writes it only at the media level (RFC
+   * 8285 also allows that; Chrome and Firefox write it at the session level)
+   * is treated as not allowing mixed forms, so werift keeps one header
+   * extension form per stream for it (the conservative choice).
+   */
   extMapAllowMixed = true;
   msidSemantic: GroupDescription[] = [];
   media: MediaDescription[] = [];

@@ -37,8 +37,8 @@ import {
 } from "../media/parameters";
 import type { KeyFrameRequestRouting } from "../media/router";
 import {
+  assertRtpHeaderExtensionMode,
   type RtpHeaderExtensionMode,
-  RtpHeaderExtensionModes,
 } from "../media/rtpHeaderExtensionMode";
 import type {
   RetransmissionHistoryOptions,
@@ -1452,13 +1452,8 @@ export function mergePeerConfiguration(
     }
   }
 
-  if (
-    normalizedConfig.rtpHeaderExtensionMode !== undefined &&
-    !RtpHeaderExtensionModes.includes(normalizedConfig.rtpHeaderExtensionMode)
-  ) {
-    throw createWebRtcTypeError(
-      `rtpHeaderExtensionMode must be one of ${RtpHeaderExtensionModes.join(", ")}`,
-    );
+  if (normalizedConfig.rtpHeaderExtensionMode !== undefined) {
+    assertRtpHeaderExtensionMode(normalizedConfig.rtpHeaderExtensionMode);
   }
 
   if (

@@ -312,7 +312,8 @@ export class RtpHeader {
           }
           break;
         default:
-          extSize += extensions[0].payload.length;
+          // RFC 3550 §5.3.1: a generic profile may carry an empty block.
+          extSize += extensions[0]?.payload.length ?? 0;
       }
       size += Math.floor((extSize + 3) / 4) * 4;
     }
@@ -399,12 +400,13 @@ export class RtpHeader {
           }
           break;
         default: {
-          const extLen = this.extensions[0].payload.length;
-          if (extLen % 4 != 0) {
+          // Test: tests/rtp/packet.test.ts "汎用 profile で拡張ブロックが空のヘッダーは長さ 0 の拡張として書き、読み戻せる"
+          const block = this.extensions[0]?.payload ?? Buffer.alloc(0);
+          if (block.length % 4 != 0) {
             throw new Error();
           }
-          this.extensions[0].payload.copy(buf, offset);
-          offset += extLen;
+          block.copy(buf, offset);
+          offset += block.length;
         }
       }
 

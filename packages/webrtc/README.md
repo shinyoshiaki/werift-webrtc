@@ -579,6 +579,8 @@ Until TWCC is negotiated and enough samples arrive, `availableBitrate` may stay 
 | `"standard"` (default) | WebRTC peers (browsers, Google Meet) | dropped; the packet is rebuilt in RFC 8285 with werift's extensions | kept only if the stream is two-byte or `a=extmap-allow-mixed` was negotiated, else dropped |
 | `"forward"` | SFU / relay that must keep forwarded extensions | sent unchanged, without werift's extensions (no TWCC for that packet) | kept; that packet alone uses two-byte, also without `a=extmap-allow-mixed` |
 
+Every other packet (no extensions, or RFC 8285 elements that fit the stream's form) is sent the same way in both modes, with the same profile. Any other mode value throws a `TypeError`.
+
 ```ts
 const pc = new RTCPeerConnection({ rtpHeaderExtensionMode: "forward" });
 ```

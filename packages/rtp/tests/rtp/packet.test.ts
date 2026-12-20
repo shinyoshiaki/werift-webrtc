@@ -265,6 +265,34 @@ describe("RTP padding-only / malformed padding", () => {
     expect(parsed.payload).toEqual(Buffer.from([9]));
   });
 
+  test("汎用 profile で拡張ブロックが空のヘッダーは長さ 0 の拡張として書き、読み戻せる", () => {
+    // Arrange: 汎用 profile 0xabcd で extension ビットだけが立ち、ブロックのないパケット
+    const packet = new RtpPacket(
+      new RtpHeader({
+        extension: true,
+        extensionProfile: 0xabcd as ExtensionProfile,
+        extensions: [],
+        payloadType: 96,
+      }),
+      Buffer.from([9]),
+    );
+
+    // Act: 書いてから読み戻す
+    const bytes = packet.serialize();
+    const parsed = RtpPacket.deSerialize(bytes);
+
+    // Assert: 4 octet の拡張ヘッダー (長さ 0) だけを書き、長さの計算とも一致する
+    expect(bytes.length).toBe(packet.serializeSize);
+    expect(bytes.length).toBe(12 + 4 + 1);
+    expect(bytes.readUInt16BE(14)).toBe(0);
+    // Assert: profile と payload が戻り、中身のある要素は増えない
+    expect(parsed.header.extensionProfile).toBe(0xabcd);
+    expect(parsed.header.extensions.every((e) => e.payload.length === 0)).toBe(
+      true,
+    );
+    expect(parsed.payload).toEqual(Buffer.from([9]));
+  });
+
   test.each([
     { name: "ID 15", id: 15, length: 1 },
     { name: "ID 0", id: 0, length: 1 },

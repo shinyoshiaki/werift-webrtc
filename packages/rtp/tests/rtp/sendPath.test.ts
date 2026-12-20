@@ -3,6 +3,8 @@ import {
   buildSendHeaderExtensions,
   createRtxPaddingPacket,
   ExtensionProfiles,
+  fitsOneByteExtensionForm,
+  fitsTwoByteExtensionForm,
   hasTwccReceiveTiming,
   isPaddingOnlyRtpPacket,
   PacketResult,
@@ -151,6 +153,44 @@ describe("rtp send path helpers", () => {
     ).toBe(TwoByte);
     // Assert: RFC 8285 以外の profile (RFC 3550 の汎用拡張) は変えない
     expect(selectSendExtensionProfile(0x0001, small, true)).toBe(0x0001);
+  });
+
+  test("fitsOneByteExtensionForm / fitsTwoByteExtensionForm は RFC 8285 の ID と長さの境界で判定する", () => {
+    // Arrange: ID と長さの境界の要素
+    const element = (id: number, length: number) => ({
+      id,
+      payload: Buffer.alloc(length),
+    });
+    const cases = [
+      element(0, 1),
+      element(1, 0),
+      element(1, 1),
+      element(14, 16),
+      element(14, 17),
+      element(15, 1),
+      element(255, 255),
+      element(255, 256),
+      element(256, 1),
+    ];
+
+    // Act: 各要素が one-byte / two-byte に入るかを判定する
+    const fits = cases.map((e) => [
+      fitsOneByteExtensionForm(e),
+      fitsTwoByteExtensionForm(e),
+    ]);
+
+    // Assert: one-byte は ID 1-14・1-16 octet、two-byte は ID 1-255・0-255 octet
+    expect(fits).toEqual([
+      [false, false],
+      [false, true],
+      [true, true],
+      [true, true],
+      [false, true],
+      [false, true],
+      [false, true],
+      [false, false],
+      [false, false],
+    ]);
   });
 
   test("createRtxPaddingPacket / appendRfc3550Padding: RTX の padding-only パケットになり、末尾に padding 長が入る", () => {

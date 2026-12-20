@@ -657,6 +657,8 @@
 - [findCodecByMimeType](functions/findCodecByMimeType.md)
 - [findPort](functions/findPort.md)
 - [fingerprint](functions/fingerprint.md)
+- [fitsOneByteExtensionForm](functions/fitsOneByteExtensionForm.md)
+- [fitsTwoByteExtensionForm](functions/fitsTwoByteExtensionForm.md)
 - [gatherErrorReasonText](functions/gatherErrorReasonText.md)
 - [generateCodecStatsId](functions/generateCodecStatsId.md)
 - [generateStatsId](functions/generateStatsId.md)

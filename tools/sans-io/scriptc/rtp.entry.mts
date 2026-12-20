@@ -166,6 +166,10 @@ import {
 } from "../../../packages/rtp/src/rtp/rtp.ts";
 import {
   buildSendHeaderExtensions,
+  fitsOneByteExtensionForm,
+  fitsTwoByteExtensionForm,
+  selectSendExtensionProfile,
+  sendStreamNeedsTwoByteForm,
   stampHopByHopExtensions,
 } from "../../../packages/rtp/src/rtp/sendHeaderExtensions.ts";
 import {
@@ -957,7 +961,12 @@ export function sendHeaderExtensionsSummary(): number {
     allocateTransportWideSequence: () => ({ wire: 1, extended: 2 }),
     ntpTimestamp: 0n,
   });
-  return built.length + (seq ?? -1);
+  const fits =
+    (built.every(fitsOneByteExtensionForm) ? 1 : 0) +
+    (built.every(fitsTwoByteExtensionForm) ? 1 : 0);
+  const twoByteStream = sendStreamNeedsTwoByteForm(negotiated, { mid: "m" });
+  const profile = selectSendExtensionProfile(0xbede, built, twoByteStream);
+  return built.length + (seq ?? -1) + fits + profile;
 }
 
 /** SRTP profiles and salt length constants. */

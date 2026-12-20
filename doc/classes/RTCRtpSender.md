@@ -40,19 +40,6 @@
 
 ***
 
-### headerExtensionMode
-
-> **headerExtensionMode**: [`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md) = `"standard"`
-
-How forwarded packets' header extensions are sent (see
-[RtpHeaderExtensionMode](../type-aliases/RtpHeaderExtensionMode.md)). Applies from the next `sendRtp()`.
-
-#### See
-
-tests/media/rtpSender.test.ts "forward モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
-
-***
-
 ### kind
 
 > `readonly` **kind**: [`Kind`](../type-aliases/Kind.md)
@@ -192,6 +179,41 @@ Probe cluster configs (target bps / min packets). Bridged from the active
 > `readonly` **type**: `"sender"` = `"sender"`
 
 ## Accessors
+
+### headerExtensionMode
+
+#### Get Signature
+
+> **get** **headerExtensionMode**(): [`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
+
+How forwarded packets' header extensions are sent (see
+[RtpHeaderExtensionMode](../type-aliases/RtpHeaderExtensionMode.md)). Applies from the next `sendRtp()`. Any
+other value throws a `TypeError` and keeps the current mode.
+
+##### See
+
+ - tests/media/rtpSender.test.ts "forward モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
+ - tests/media/rtpSender.test.ts "headerExtensionMode の不正値は PeerConfig・sender options・setter のどこでも同じ TypeError になり、値は変わらない"
+
+##### Returns
+
+[`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
+
+#### Set Signature
+
+> **set** **headerExtensionMode**(`mode`): `void`
+
+##### Parameters
+
+###### mode
+
+[`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
+
+##### Returns
+
+`void`
+
+***
 
 ### pacingBitrateBps
 

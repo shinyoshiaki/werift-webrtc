@@ -1,3 +1,5 @@
+import { createWebRtcTypeError } from "../errors";
+
 /**
  * How an {@link RTCRtpSender} treats the header extensions of a packet given
  * to `sendRtp()` (a forwarded packet). See {@link PeerConfig.rtpHeaderExtensionMode}.
@@ -16,3 +18,21 @@ export const RtpHeaderExtensionModes: readonly RtpHeaderExtensionMode[] = [
   "standard",
   "forward",
 ];
+
+/**
+ * Check a header extension mode given by the application. The same
+ * `TypeError` is thrown for {@link PeerConfig.rtpHeaderExtensionMode},
+ * `RTCRtpSenderOptions.headerExtensionMode` and the
+ * `RTCRtpSender.headerExtensionMode` setter.
+ * @internal
+ * @see tests/media/rtpSender.test.ts "headerExtensionMode の不正値は PeerConfig・sender options・setter のどこでも同じ TypeError になり、値は変わらない"
+ */
+export function assertRtpHeaderExtensionMode(
+  value: unknown,
+): asserts value is RtpHeaderExtensionMode {
+  if (!RtpHeaderExtensionModes.includes(value as RtpHeaderExtensionMode)) {
+    throw createWebRtcTypeError(
+      `rtpHeaderExtensionMode must be one of ${RtpHeaderExtensionModes.join(", ")}`,
+    );
+  }
+}

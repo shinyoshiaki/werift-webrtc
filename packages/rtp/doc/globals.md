@@ -229,6 +229,8 @@
 - [dumpBuffer](functions/dumpBuffer.md)
 - [enumerate](functions/enumerate.md)
 - [findPort](functions/findPort.md)
+- [fitsOneByteExtensionForm](functions/fitsOneByteExtensionForm.md)
+- [fitsTwoByteExtensionForm](functions/fitsTwoByteExtensionForm.md)
 - [getBit](functions/getBit.md)
 - [growBufferSize](functions/growBufferSize.md)
 - [hasTwccReceiveTiming](functions/hasTwccReceiveTiming.md)

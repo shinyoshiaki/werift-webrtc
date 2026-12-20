@@ -127,11 +127,26 @@ export function stampHopByHopExtensions(
   return packetWideSeq;
 }
 
-const fitsOneByteForm = ({ id, payload }: Extension) =>
+/**
+ * Whether an element can be written in the one-byte form (RFC 8285 §4.2):
+ * ID 1-14 and 1-16 octets.
+ * @see tests/rtp/sendPath.test.ts "fitsOneByteExtensionForm / fitsTwoByteExtensionForm は RFC 8285 の ID と長さの境界で判定する"
+ */
+export const fitsOneByteExtensionForm = ({ id, payload }: Extension) =>
   id >= 1 &&
   id <= HeaderExtensionLimits.oneByteMaxId &&
   payload.length >= 1 &&
   payload.length <= HeaderExtensionLimits.oneByteMaxLength;
+
+/**
+ * Whether an element can be written in the two-byte form (RFC 8285 §4.3):
+ * ID 1-255 and 0-255 octets.
+ * @see tests/rtp/sendPath.test.ts "fitsOneByteExtensionForm / fitsTwoByteExtensionForm は RFC 8285 の ID と長さの境界で判定する"
+ */
+export const fitsTwoByteExtensionForm = ({ id, payload }: Extension) =>
+  id >= 1 &&
+  id <= HeaderExtensionLimits.twoByteMaxId &&
+  payload.length <= HeaderExtensionLimits.twoByteMaxLength;
 
 /**
  * Whether a sender's RTP stream uses the two-byte header extension form
@@ -205,7 +220,7 @@ export function selectSendExtensionProfile(
   const currentTwoByte = isTwoByteExtensionProfile(current);
   const hasTwoByteAppbits =
     currentTwoByte && current !== ExtensionProfiles.TwoByte;
-  if (streamUsesTwoByte || !extensions.every(fitsOneByteForm)) {
+  if (streamUsesTwoByte || !extensions.every(fitsOneByteExtensionForm)) {
     return (
       currentTwoByte ? current : ExtensionProfiles.TwoByte
     ) as ExtensionProfile;
