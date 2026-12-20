@@ -174,7 +174,7 @@ ice の内部の利用箇所（1.2 の最後に列挙）をすべて追従させ
 
 | 対象 | 変更 |
 | --- | --- |
-| `docs/design/sans-io-followup-plan.md` | ・2.1 の表に第 6 段階の行を足す（件数・チケット ID・主な内容）<br>・2.2 の件数を `npm run sans-io:inventory` で取り直す<br>・5.1 / 5.2 から完了したファイルを消す。ice の例外クラスの行は、1.2 と W3 の結果で書き直す<br>・`objectSummary.ts` の診断が現在 0 件であることを反映する（`--lib` の結果を確かめてから）<br>・4 章に、新しくわかった書き方を足す（例: 「`Message` を class field の型に持つと SC2009。関数の引数なら通る」「`DtlsContext` のような I/O を持つクラスは構造的な interface で受ける」の実例） |
+| `docs/design/sans-io-followup-plan.md` | 計画の部分は、詳細化の段階（2026-12-20、実装前）で更新済みである。具体的には、4.1 に `Message` の field と構造的な interface の実測を足し、5.1 に取り直した診断と「段階」の列を足し、6.1 の計画 2 の行を直し、6.2「今のチケットと次のチケット」（第 6 段階の W1〜W3 と、次の候補 7a〜7d・計画 3・4）を新設した。完了時には次を行う。<br>・2.1 の表に第 6 段階の行を足す（件数・チケット ID・主な内容）<br>・2.2 の件数を `npm run sans-io:inventory` で取り直す<br>・5.1 / 5.2 から完了したファイルの行を消し、6.2 の第 6 段階の小節を消す<br>・W3 の結果で、5.1 の ice の行と 4.1 の `Message` の行を書き直す。閉じなかった場合は 7c に残す<br>・`--lib` で新しくわかった書き方を 4 章に足す |
 | `changelog.md`（Unreleased） | ・`DtxCallback` / `JitterBufferCallback` / `NtpTimeCallback` のコンストラクタの型の変化（Breaking changes）<br>・`createAlertRecord` の引数の型の拡大<br>・`parsePlainText` のログを callback にしたこと（公開でなければ書かない）<br>・W3 で ice の公開型が変わる場合はそれ |
 | `packages/dtls/doc`、`packages/rtp/doc` | `npm run doc` で再生成する（手で編集しない） |
 | 各 package の `AGENTS.md` | コマンドや検証の要件が変わらなければ、変更しない |
