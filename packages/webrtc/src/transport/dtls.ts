@@ -26,7 +26,6 @@ import {
 } from "../imports/dtls";
 import {
   debug,
-  isMedia,
   isRtcp,
   type RtcpPacket,
   RtcpTransportLayerFeedback,
@@ -41,6 +40,7 @@ import { getStatsTimestamp, type RTCStats } from "../media/stats";
 import { milliTime } from "../utils";
 import { InboundApplicationGate } from "./dtls-application-gate";
 import { TransportAttempts } from "./dtls-attempt";
+import { admitIceMedia } from "./dtls-media-admission";
 import {
   createSelfSignedCertificate,
   type RTCCertificate,
@@ -1444,29 +1444,23 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     // 旧 generation・close 後・未認証 pair の media は配送も buffer もしない。
     if (this.isTerminated()) return;
     if (this.holdEarlyClientHello(ctx)) return;
-    const data = ctx.bytes;
-    if (!isMedia(data)) {
-      // DTLS records are delivered by the other subscriber; only keep the
-      // connected-attempt rebind side effect for them.
-      this.syncConnectedAttempt();
-      return;
-    }
     this.syncConnectedAttempt();
-    const current = this.attempts.current;
-    if (ctx.authenticated) this.previousPairOfReplacedAssociation = false;
-    if (ctx.generation !== this.liveIceGeneration) return;
+    // DTLS / SCTP datagrams also end the replaced association's hold on the
+    // previous selected pair, so the flag is updated before the media check.
     // ICE restart 後も相手が新 pair へ移るまでは、旧世代の選択 pair の media を
     // 受け付ける (RFC 8445 §9)。DTLS の認証経路には使わない。
     // Media from the replaced association's previous pair is dropped.
     // Test: tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
-    if (ctx.fromPreviousSelectedPair) {
-      if (this.previousPairOfReplacedAssociation) return;
-    } else {
-      if (!ctx.authenticated || !ctx.pair) return;
-      if (ctx.protocol !== ctx.pair.protocol) return;
-      const remote = ctx.pair.remoteAddr;
-      if (ctx.source[0] !== remote[0] || ctx.source[1] !== remote[1]) return;
-    }
+    // Test: tests/issue/927.test.ts "after a handover with a DataChannel-only new peer and an ICE restart, RTP the new peer sends on the previous selected pair reaches a"
+    const admission = admitIceMedia(ctx, {
+      liveIceGeneration: this.liveIceGeneration,
+      previousPairOfReplacedAssociation: this.previousPairOfReplacedAssociation,
+    });
+    this.previousPairOfReplacedAssociation =
+      admission.previousPairOfReplacedAssociation;
+    if (!admission.admitted) return;
+    const data = ctx.bytes;
+    const current = this.attempts.current;
 
     this.recordReceived(data.length);
 

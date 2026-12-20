@@ -496,6 +496,8 @@ export class RTCSctpTransport {
       () => (association.onSackReceived = async () => {}),
     ];
 
+    // Nothing waits for a flush: develop's unconditional flush changed nothing.
+    // Test: tests/pbt/sackFlush/sackFlushProperty.test.ts "a SACK leaves the queue, stream IDs, channels and sent messages as develop's unconditional flush does"
     association.onSackReceived = () => {
       if (
         this.dataChannelQueue.length === 0 &&
