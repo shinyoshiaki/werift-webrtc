@@ -1558,7 +1558,16 @@ export class SCTP {
     } = { expiry: undefined, maxRetransmits: undefined, ordered: true },
   ): Promise<SctpSendResult> => {
     if (this.isStopped) return Promise.resolve(SctpSendResult.discarded);
-    if (userData.length === 0) return Promise.resolve(SctpSendResult.sent);
+    // send() was async: an invalid userData (null, undefined, ...) rejects
+    // the returned promise instead of throwing synchronously.
+    // Test: tests/sendResult.test.ts "send() with invalid userData rejects instead of throwing, as before"
+    let empty: boolean;
+    try {
+      empty = userData.length === 0;
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    if (empty) return Promise.resolve(SctpSendResult.sent);
     return new Promise<SctpSendResult>((resolve, reject) => {
       this.enqueueMessage(
         streamId,

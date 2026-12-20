@@ -6,15 +6,12 @@ import { TransactionCancelled } from "../exceptions";
 import { debug, Event, UdpTransport } from "../imports/common";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
 import { classes } from "./const";
-import {
-  type Message,
-  parseMessage,
-  type StunIntegrityKeyInput,
-} from "./message";
+import { type Message, parseMessage } from "./message";
 import {
   buildTransactionOptions,
   resolveRequestAddress,
   Transaction,
+  transactionIntegrityKey,
 } from "./transaction";
 
 const log = debug("werift-ice : packages/ice/src/stun/protocol.ts");
@@ -128,8 +125,8 @@ export class StunProtocol implements Protocol {
         const transaction = this.transactions[message.transactionIdHex];
         // Re-parse with integrity key so unauthenticated responses are dropped
         // (MESSAGE-INTEGRITY or MESSAGE-INTEGRITY-SHA256, RFC 8489 §9.1.4).
-        const verified = transaction.integrityKey
-          ? parseMessage(data, transaction.integrityKey)
+        const verified = transaction.verifyKey
+          ? parseMessage(data, transaction.verifyKey)
           : message;
         if (!verified) {
           log("STUN response failed MESSAGE-INTEGRITY check");
@@ -183,7 +180,9 @@ export class StunProtocol implements Protocol {
     try {
       confirming = this.transport.send(data, addr, { confirm: true });
     } catch (error) {
-      return Promise.reject(error);
+      // A synchronous throw takes the same path as a rejection (develop
+      // awaited the send inside its try).
+      confirming = Promise.reject(error);
     }
     return Promise.resolve(confirming).then(
       () => undefined,
@@ -205,7 +204,7 @@ export class StunProtocol implements Protocol {
   async request(
     request: Message,
     addr: Address,
-    integrityKey?: StunIntegrityKeyInput,
+    integrityKey?: Buffer,
     retransmissionsOrOptions?: number | TransactionRequestOptions,
     onRequestSent?: (attempt: number) => void,
   ) {
@@ -221,7 +220,13 @@ export class StunProtocol implements Protocol {
       onRequestSent,
     );
     if (integrityKey) {
-      request.addIntegrity(integrityKey, options.integrityAlgorithm);
+      request.addIntegrity(
+        transactionIntegrityKey({
+          integrityKey,
+          preparedIntegrityKey: options.preparedIntegrityKey,
+        })!,
+        options.integrityAlgorithm,
+      );
       request.addFingerprint();
     }
 

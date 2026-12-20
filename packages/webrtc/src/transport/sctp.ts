@@ -1152,30 +1152,36 @@ export class RTCSctpTransport {
       channel.maxPacketLifeTime !== null
         ? Date.now() + channel.maxPacketLifeTime
         : undefined;
-    this.sctp.sendWithCallback(
-      streamId,
-      protocol,
-      userData,
-      expiry,
-      channel.maxRetransmits ?? undefined,
-      // RFC 8832 section 6: ordered until the ACK or a user message
-      // is received, so nothing overtakes the OPEN; decided when the
-      // message is handed to SCTP. The reliability stays as set.
-      // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
-      channel.ordered || this.awaitingDcepAck.has(channel),
-      (result) => {
-        try {
-          // Test: tests/datachannel/bufferedAmount.test.ts "messages abandoned by maxPacketLifeTime before they were sent are subtracted and notified"
-          // Test: tests/datachannel/bufferedAmount.test.ts "pc.close() keeps bufferedAmount and fires no bufferedamountlow"
-          if (result !== SctpSendResult.discarded && bufferedBytes > 0) {
-            channel.changeBufferedAmount(-bufferedBytes);
+    // A synchronous throw is logged like a rejected send (develop awaited
+    // an async sctp.send), so the flush loop goes on with later messages.
+    try {
+      this.sctp.sendWithCallback(
+        streamId,
+        protocol,
+        userData,
+        expiry,
+        channel.maxRetransmits ?? undefined,
+        // RFC 8832 section 6: ordered until the ACK or a user message
+        // is received, so nothing overtakes the OPEN; decided when the
+        // message is handed to SCTP. The reliability stays as set.
+        // Test: tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an unordered channel sends ordered until the ACK arrives"
+        channel.ordered || this.awaitingDcepAck.has(channel),
+        (result) => {
+          try {
+            // Test: tests/datachannel/bufferedAmount.test.ts "messages abandoned by maxPacketLifeTime before they were sent are subtracted and notified"
+            // Test: tests/datachannel/bufferedAmount.test.ts "pc.close() keeps bufferedAmount and fires no bufferedamountlow"
+            if (result !== SctpSendResult.discarded && bufferedBytes > 0) {
+              channel.changeBufferedAmount(-bufferedBytes);
+            }
+          } catch (err) {
+            log("update bufferedAmount failed", (err as Error).message);
           }
-        } catch (err) {
-          log("update bufferedAmount failed", (err as Error).message);
-        }
-      },
-      this.logSendDataError,
-    );
+        },
+        this.logSendDataError,
+      );
+    } catch (err) {
+      this.logSendDataError(err);
+    }
   }
 
   /**
@@ -1237,33 +1243,45 @@ export class RTCSctpTransport {
    */
   datachannelSend = (channel: RTCDataChannel, data: Buffer | string) => {
     const isString = typeof data === "string";
-    // Encode a string once; Buffer.byteLength would encode it a second time.
-    // Non-string binary inputs are normalized to a Buffer here (develop
-    // accepted ArrayBuffer / ArrayBufferView via Buffer.from), respecting the
-    // view's byteOffset / byteLength.
-    // Copy the bytes now (W3C send() snapshots its argument): the queued or
-    // retransmitted chunk must not observe later writes to the caller's
-    // Buffer / typed array / ArrayBuffer.
+    // Order: validate the input type, take its byte length, check
+    // max-message-size, and only then snapshot the bytes, so a rejected send
+    // neither allocates a copy nor touches the queue, bufferedAmount or stats.
     let userData: Buffer;
+    let size: number;
     if (isString) {
+      // Encode a string once in the common case: UTF-8 needs at most 3 bytes
+      // per UTF-16 code unit, so data.length * 3 bounds the encoded size. Only
+      // a string that may exceed the limit is measured before encoding.
+      if (
+        this.remoteMaxMessageSize !== 0 &&
+        data.length * 3 > this.remoteMaxMessageSize
+      ) {
+        // Not reached for a string that fits; the post-encode size is then
+        // already known to be within the limit.
+        this.assertSendableMessageSize(Buffer.byteLength(data));
+      }
       userData = Buffer.from(data);
-    } else if (Buffer.isBuffer(data)) {
-      userData = Buffer.from(data);
+      size = userData.length;
     } else {
-      const binary = data as unknown as ArrayBuffer | ArrayBufferView;
-      userData = ArrayBuffer.isView(binary)
-        ? Buffer.from(
-            new Uint8Array(
-              binary.buffer as ArrayBuffer,
-              binary.byteOffset,
-              binary.byteLength,
-            ),
-          )
-        : Buffer.from(new Uint8Array(binary as ArrayBuffer));
+      // Buffer.byteLength is develop's validator: it accepts Buffer,
+      // ArrayBufferView, ArrayBuffer and SharedArrayBuffer and throws the
+      // same synchronous TypeError for anything else (Blob, null, number,
+      // plain object, array, ...), so no unsupported value is sent as bytes.
+      // Test: tests/datachannel/sendSnapshot.test.ts "unsupported inputs throw the same TypeError as develop and change no queue, bufferedAmount or stats (%s)"
+      size = Buffer.byteLength(data as unknown as ArrayBuffer);
+      this.assertSendableMessageSize(size);
+      // Copy the bytes now (W3C send() snapshots its argument): the queued or
+      // retransmitted chunk must not observe later writes to the caller's
+      // Buffer / typed array / ArrayBuffer. A view's byteOffset / byteLength
+      // select the bytes; element types other than Uint8 are copied as bytes.
+      const binary = data as unknown as ArrayBufferLike | ArrayBufferView;
+      userData = Buffer.from(
+        ArrayBuffer.isView(binary)
+          ? new Uint8Array(binary.buffer, binary.byteOffset, binary.byteLength)
+          : new Uint8Array(binary),
+      );
     }
-    const size = userData.length;
 
-    this.assertSendableMessageSize(size);
     channel.changeBufferedAmount(size);
 
     if (size === 0) {

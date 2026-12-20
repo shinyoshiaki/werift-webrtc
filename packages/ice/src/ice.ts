@@ -351,6 +351,20 @@ export class Connection implements IceConnection {
   private protocols: Protocol[] = [];
   /** Prepared STUN integrity keys of the local and remote passwords. */
   private readonly stunKeys = new StunKeyCache();
+
+  /**
+   * The `integrityKey` / options arguments of `Protocol.request` for
+   * `password`: a fresh `Buffer` of its UTF-8 bytes (what `Protocol`
+   * implementations receive, as before) and the cached prepared key in the
+   * options, which werift's protocols sign and verify with.
+   */
+  private integrityRequestArgs(
+    password: string,
+    options: TransactionRequestOptions,
+  ): [Buffer, TransactionRequestOptions] {
+    const key = this.stunKeys.get(password);
+    return [Buffer.from(key.bytes), { ...options, preparedIntegrityKey: key }];
+  }
   /** RFC 7675 consent freshness of the selected pair. */
   private readonly consent = new ConsentFreshness({
     selected: () => this.nominated,
@@ -3244,8 +3258,10 @@ export class Connection implements IceConnection {
         const [response, addr] = await pair.protocol.request(
           request,
           pair.remoteAddr,
-          this.stunKeys.get(remotePassword),
-          { ...this.checkRequestOptions(pair), signal },
+          ...this.integrityRequestArgs(remotePassword, {
+            ...this.checkRequestOptions(pair),
+            signal,
+          }),
         );
         if (stopIfStale()) {
           return;
@@ -3375,8 +3391,10 @@ export class Connection implements IceConnection {
           const [nomResponse, nomAddr] = await pair.protocol.request(
             request,
             pair.remoteAddr,
-            this.stunKeys.get(this.remotePassword),
-            { ...this.checkRequestOptions(pair), signal },
+            ...this.integrityRequestArgs(this.remotePassword, {
+              ...this.checkRequestOptions(pair),
+              signal,
+            }),
           );
           if (stopIfStale()) {
             return;
@@ -3702,11 +3720,10 @@ export class Connection implements IceConnection {
       const [response, addr] = await pair.protocol.request(
         request,
         pair.remoteAddr,
-        this.stunKeys.get(this.remotePassword),
-        {
+        ...this.integrityRequestArgs(this.remotePassword, {
           ...this.checkRequestOptions(pair),
           signal: AbortSignal.any([this.remoteChecks.signal, signal]),
-        },
+        }),
       );
       pair.responsesReceived++;
       this.spedRuntime?.tryMarkDirectHandshakeReady(pair, generation);
@@ -4373,8 +4390,7 @@ export class Connection implements IceConnection {
       const [, addr] = await pair.protocol.request(
         request,
         pair.remoteAddr,
-        this.stunKeys.get(this.remotePassword),
-        {
+        ...this.integrityRequestArgs(this.remotePassword, {
           retransmissions: 0,
           responseTimeout:
             pair.rtt === undefined
@@ -4382,7 +4398,7 @@ export class Connection implements IceConnection {
               : consentResponseTimeoutMs(pair.rtt),
           signal: AbortSignal.any([this.remoteChecks.signal, signal]),
           integrityAlgorithm: this.options.messageIntegrity,
-        },
+        }),
       );
       if (
         signal.aborted ||

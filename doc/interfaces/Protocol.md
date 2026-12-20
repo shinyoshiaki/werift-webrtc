@@ -97,7 +97,7 @@ readonly \[`string`, `number`\]
 
 ##### integrityKey?
 
-[`StunIntegrityKeyInput`](../type-aliases/StunIntegrityKeyInput.md)
+`Buffer`\<`ArrayBufferLike`\>
 
 ##### retransmissionsOrOptions?
 

@@ -179,4 +179,26 @@ describe("SCTP.send() resolves with SctpSendResult", () => {
     expect(result).toBe(SctpSendResult.discarded);
     expect(outboundQueueOf(sctp).length).toBe(queueBefore);
   });
+
+  test("send() with invalid userData rejects instead of throwing, as before", async () => {
+    // Arrange: 確立済みの association と、送信前の TSN
+    const { sctp } = createMockSctp({ established: true });
+    const tsnBefore = (sctp as any).localTsn;
+    try {
+      for (const userData of [null, undefined]) {
+        // Act: 不正な userData で send() を呼ぶ
+        let returned: Promise<unknown> | undefined;
+        const call = () => {
+          returned = sctp.send(0, WEBRTC_PPID.BINARY, userData as any);
+        };
+
+        // Assert: 同期的には投げず、返り値の Promise が TypeError で reject し、TSN は進まない
+        expect(call).not.toThrow();
+        await expect(returned).rejects.toBeInstanceOf(TypeError);
+        expect((sctp as any).localTsn).toBe(tsnBefore);
+      }
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
 });

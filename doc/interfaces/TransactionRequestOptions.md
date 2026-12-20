@@ -36,7 +36,7 @@ MESSAGE-INTEGRITY only.
 
 ### integrityKey?
 
-> `optional` **integrityKey?**: [`StunIntegrityKeyInput`](../type-aliases/StunIntegrityKeyInput.md)
+> `optional` **integrityKey?**: `Buffer`\<`ArrayBufferLike`\>
 
 When set, responses must include MESSAGE-INTEGRITY or
 MESSAGE-INTEGRITY-SHA256 and pass HMAC verification (protocol re-parses

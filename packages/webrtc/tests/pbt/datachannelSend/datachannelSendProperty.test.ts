@@ -6,14 +6,22 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import type { RTCDataChannel } from "../../../src";
-import { injectDataLoss } from "../../datachannel/dataChannelFlowUtils";
+import {
+  injectDataLoss,
+  sendStateOf,
+} from "../../datachannel/dataChannelFlowUtils";
 import {
   createLocalPeerConnection,
   exchangeIceCandidates,
   exchangeOfferAnswer,
   waitUntil,
 } from "../../utils";
-import { drawSendMessage, type SendMessage } from "./generator";
+import {
+  drawRejectedSend,
+  drawSendMessage,
+  SEND_MESSAGE_KINDS,
+  type SendMessage,
+} from "./generator";
 
 /**
  * DataChannel send property: for random sends (string, Buffer, Uint8Array,
@@ -22,7 +30,12 @@ import { drawSendMessage, type SendMessage } from "./generator";
  * messages), every message arrives in order as the same text or bytes, the
  * sender's `bufferedAmount` is always a finite non-negative integer and ends
  * at 0, `bytesSent` / `messagesSent` match the sent byte lengths and counts,
- * and the receiver's statistics match what was received.
+ * and the receiver's statistics match what was received. Rejected sends
+ * (unsupported values such as Blob / null / number / array, and messages over
+ * the peer's max-message-size, drawn between the accepted ones) throw
+ * synchronously and change no queue, bufferedAmount or statistics, and are
+ * never delivered as an (empty) message; sizes at `limit - 1` / `limit` are
+ * accepted.
  *
  * CI runs `WERIFT_DATACHANNEL_SEND_SEEDS` (default 6) seeds from
  * `WERIFT_DATACHANNEL_SEND_SEED` (default 1), `WERIFT_DATACHANNEL_SEND_STEPS`
@@ -34,8 +47,14 @@ const { cases, title, steps, replay, seedSelected } = propertySeeds(
   { seeds: 6, steps: 12 },
 );
 
+/** The peer's max-message-size set after connecting, small enough to draw. */
+const LIMIT = 2048;
+
 const coverage = {
   kinds: new Set<string>(),
+  rejectedType: 0,
+  rejectedSize: 0,
+  boundary: 0,
   empty: 0,
   connecting: 0,
   steady: 0,
@@ -91,6 +110,32 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
       });
       const sent: SendMessage[] = [];
       let totalBytes = 0;
+      const sendState = () => sendStateOf(pc1, local);
+      const maybeReject = (at: string, limit?: number) => {
+        if (!random.chance(0.3)) return;
+        const rejected = drawRejectedSend(random, { limit });
+        const before = sendState();
+        // Act: 受け付けない入力を送る
+        let thrown: unknown;
+        try {
+          (local as any).send(rejected.value);
+        } catch (error) {
+          thrown = error;
+        }
+        // Assert: 同期的に例外になり、キュー・bufferedAmount・統計・TSN は変わらない
+        const label = `${at} rejected ${rejected.label}`;
+        if (rejected.reason === "type") {
+          expect(thrown, label).toBeInstanceOf(TypeError);
+          coverage.rejectedType++;
+        } else {
+          expect(thrown, label).toBeInstanceOf(Error);
+          expect((thrown as Error).message, label).toMatch(
+            /max-message-size exceeded/,
+          );
+          coverage.rejectedSize++;
+        }
+        expect(sendState(), label).toEqual(before);
+      };
       const send = (message: SendMessage, at: string) => {
         // Act: 送った直後に呼び出し元の領域を書き換え、送信時点のスナップショットを検査する
         (local as any).send(message.value);
@@ -100,6 +145,7 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
         coverage.kinds.add(message.kind);
         if (message.isEmpty) coverage.empty++;
         if (message.expectedBytes.length > 1100) coverage.large++;
+        if (message.byteLength >= LIMIT - 2) coverage.boundary++;
         checkBufferedAmount(local, at);
         expect(local.messagesSent, `${at} messagesSent`).toBe(sent.length);
         expect(local.bytesSent, `${at} bytesSent`).toBe(totalBytes);
@@ -110,6 +156,7 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
         for (let i = 0; i < connectingCount; i++) {
           const at = `${replay(seed)} connecting ${i}`;
           expect(local.readyState, `${at} state`).toBe("connecting");
+          maybeReject(at);
           send(messages[i], at);
           coverage.connecting++;
         }
@@ -127,6 +174,11 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
         await exchangeOfferAnswer(pc1, pc2);
         await localOpen;
         const remote = await remoteChannel;
+        // 接続後は相手の max-message-size を小さくし、上限の前後を引けるようにする
+        pc1.sctpTransport!.setRemoteMaxMessageSize(LIMIT);
+        for (let i = connectingCount; i < messages.length; i++) {
+          messages[i] = drawSendMessage(random, { limit: LIMIT });
+        }
 
         // Act: キューが空の steady state で 1 件ずつ送る
         let index = connectingCount;
@@ -136,6 +188,7 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
             () => received.length === sent.length && local.bufferedAmount === 0,
             `${at} previous drain`,
           );
+          maybeReject(at, LIMIT);
           send(messages[index++], at);
           coverage.steady++;
         }
@@ -151,6 +204,7 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
         for (; index < messages.length; index++) {
           const at = `${replay(seed)} burst ${index}`;
           if (local.bufferedAmount > 0) coverage.queued++;
+          maybeReject(at, LIMIT);
           send(messages[index], at);
           coverage.burst++;
         }
@@ -202,17 +256,15 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
   );
 
   test.skipIf(seedSelected)(
-    "the seeds exercise all input kinds, empty messages and connecting / steady / queued timings",
+    "the seeds exercise all input kinds, empty messages, rejected inputs, limit-sized messages and connecting / steady / queued timings",
     () => {
       // Assert: 既定シードで全入力種別・空メッセージ・全タイミング経路が検査されている
-      expect([...coverage.kinds].sort()).toEqual([
-        "arraybuffer",
-        "buffer",
-        "offset-dataview",
-        "offset-uint8array",
-        "string",
-        "uint8array",
-      ]);
+      expect([...coverage.kinds].sort()).toEqual(
+        [...SEND_MESSAGE_KINDS].sort(),
+      );
+      expect(coverage.rejectedType).toBeGreaterThan(0);
+      expect(coverage.rejectedSize).toBeGreaterThan(0);
+      expect(coverage.boundary).toBeGreaterThan(0);
       expect(coverage.empty).toBeGreaterThan(0);
       expect(coverage.connecting).toBeGreaterThan(0);
       expect(coverage.steady).toBeGreaterThan(0);

@@ -14,7 +14,7 @@ import {
 } from "./iceBase";
 import { type Address, debug } from "./imports/common";
 import type { MessageIntegrityMode } from "./stun/const";
-import type { Message, StunIntegrityKeyInput } from "./stun/message";
+import type { Message, StunIntegrityKey } from "./stun/message";
 
 const log = debug("werift-ice : packages/ice/src/consent.ts : log");
 
@@ -41,10 +41,10 @@ export type ConsentHost = {
   remoteGeneration: () => number;
   remotePassword: () => string;
   /**
-   * The prepared integrity key of `password` (the agent's `StunKeyCache`).
-   * Without it, the password bytes are used.
+   * The prepared integrity key of `password` (the agent's `StunKeyCache`),
+   * passed as `preparedIntegrityKey` next to the password bytes.
    */
-  integrityKey?: (password: string) => StunIntegrityKeyInput;
+  integrityKey?: (password: string) => StunIntegrityKey;
   /** A local ICE-lite agent sends no consent checks. */
   iceLite: () => boolean;
   integrityAlgorithm: () => MessageIntegrityMode | undefined;
@@ -516,9 +516,9 @@ export class ConsentFreshness {
             .request(
               request,
               nominated.remoteAddr,
-              this.host.integrityKey?.(remotePassword) ??
-                Buffer.from(remotePassword, "utf8"),
+              Buffer.from(remotePassword, "utf8"),
               {
+                preparedIntegrityKey: this.host.integrityKey?.(remotePassword),
                 retransmissions: 0,
                 responseTimeout,
                 signal: requestAbort.signal,

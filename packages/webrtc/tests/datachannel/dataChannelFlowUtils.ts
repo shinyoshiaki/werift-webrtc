@@ -527,3 +527,46 @@ export async function expectBothWays(a: RTCDataChannel, b: RTCDataChannel) {
   await expect(toB).resolves.toBe("a-to-b");
   await expect(toA).resolves.toBe("b-to-a");
 }
+
+/**
+ * Everything a rejected `send()` must leave unchanged: the channel's
+ * bufferedAmount and send statistics, the DataChannel queue, and the SCTP
+ * outbound queue and next TSN.
+ */
+export function sendStateOf(pc: RTCPeerConnection, channel: RTCDataChannel) {
+  const transport = pc.sctpTransport as any;
+  return {
+    bufferedAmount: channel.bufferedAmount,
+    messagesSent: channel.messagesSent,
+    bytesSent: channel.bytesSent,
+    queued: transport.dataChannelQueue.length,
+    outbound: transport.sctp.outboundQueue.length,
+    localTsn: transport.sctp.localTsn,
+  };
+}
+
+/**
+ * Inputs develop's `send()` rejected with a synchronous TypeError (from
+ * `Buffer.byteLength`); none of them may be sent as bytes.
+ */
+export const UNSUPPORTED_SEND_INPUTS: {
+  label: string;
+  value: () => unknown;
+}[] = [
+  { label: "Blob", value: () => new Blob(["abc"]) },
+  { label: "null", value: () => null },
+  { label: "undefined", value: () => undefined },
+  { label: "number", value: () => 3 },
+  { label: "object", value: () => ({}) },
+  { label: "array", value: () => [1, 2] },
+];
+
+/** The error develop's send() threw for `value` (Buffer.byteLength's). */
+export function developSendError(value: unknown) {
+  try {
+    Buffer.byteLength(value as string);
+  } catch (error) {
+    return error as Error & { code?: string };
+  }
+  throw new Error("Buffer.byteLength accepted the input");
+}

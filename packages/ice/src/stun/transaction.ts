@@ -11,7 +11,11 @@ import {
 import { type Address, debug, Event } from "../imports/common";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
 import { classes, RETRY_MAX, RETRY_RTO } from "./const";
-import type { Message, StunIntegrityKeyInput } from "./message";
+import type {
+  Message,
+  StunIntegrityKey,
+  StunIntegrityKeyInput,
+} from "./message";
 
 const log = debug("werift-ice:packages/ice/src/stun/transaction.ts");
 
@@ -122,7 +126,13 @@ export class Transaction {
    * exception is a TURN long-term credential challenge (unsigned 401/438),
    * which TurnProtocol passes to challengeReceived instead.
    */
-  readonly integrityKey?: StunIntegrityKeyInput;
+  readonly integrityKey?: Buffer;
+  /**
+   * The key protocol layers sign and verify with: `integrityKey`, or its
+   * prepared form when the options carry a matching one.
+   * @internal
+   */
+  readonly verifyKey?: StunIntegrityKeyInput;
   private waitTimer?: ReturnType<typeof setTimeout>;
   private waitResolve?: () => void;
   private onAbort?: () => void;
@@ -150,6 +160,7 @@ export class Transaction {
     this.failOnSendError = options.failOnSendError ?? false;
     this.expectedAddr = addr;
     this.integrityKey = options.integrityKey;
+    this.verifyKey = transactionIntegrityKey(options);
     // A retransmission repeats the first send (no new SPED round-robin).
     // Test: tests/sped/transaction-bytes.test.ts "再送は最初の serialize bytes を使い round-robin をやり直さない"
     request.fixBytes();
@@ -365,7 +376,7 @@ export class Transaction {
  * options so response path can re-verify MESSAGE-INTEGRITY.
  */
 export function buildTransactionOptions(
-  integrityKey: StunIntegrityKeyInput | undefined,
+  integrityKey: Buffer | undefined,
   retransmissionsOrOptions?: number | TransactionRequestOptions,
   onRequestSent?: (attempt: number) => void,
 ): TransactionRequestOptions {
@@ -377,4 +388,23 @@ export function buildTransactionOptions(
     options.integrityKey = integrityKey;
   }
   return options;
+}
+
+/**
+ * The key to sign a request and verify its responses with: the options'
+ * `integrityKey`, or `preparedIntegrityKey` when it holds the same bytes (so
+ * an external Protocol that forwards the options with another key still gets
+ * its own key).
+ * Test: tests/stun/preparedIntegrityKey.test.ts "the prepared key is used only when its bytes equal integrityKey"
+ * @internal
+ */
+export function transactionIntegrityKey(options: {
+  integrityKey?: Buffer;
+  preparedIntegrityKey?: StunIntegrityKey;
+}): StunIntegrityKeyInput | undefined {
+  const { integrityKey, preparedIntegrityKey } = options;
+  if (!integrityKey) return undefined;
+  return preparedIntegrityKey?.bytes.equals(integrityKey)
+    ? preparedIntegrityKey
+    : integrityKey;
 }

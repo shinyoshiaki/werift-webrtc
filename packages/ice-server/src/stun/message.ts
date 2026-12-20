@@ -673,9 +673,19 @@ function computeIntegrity(
     data,
     data.length - HEADER_LENGTH + 4 + length + paddingLength(length),
   );
-  const mac = Buffer.isBuffer(key)
-    ? createHmac(algorithm, key).update(checkData).digest()
-    : key.hmac(algorithm, checkData);
+  // Anything but a prepared key goes to createHmac as before (a Buffer, and
+  // also a Uint8Array / string / KeyObject from untyped callers).
+  // Test: tests/integrity-key.test.ts "non-Buffer keys createHmac accepts still sign and verify"
+  let mac: Buffer<ArrayBuffer>;
+  if (Buffer.isBuffer(key)) {
+    mac = createHmac(algorithm, key).update(checkData).digest();
+  } else if (key instanceof StunIntegrityKey) {
+    mac = key.hmac(algorithm, checkData);
+  } else {
+    mac = createHmac(algorithm, key as Buffer)
+      .update(checkData)
+      .digest();
+  }
   return mac.subarray(0, length);
 }
 

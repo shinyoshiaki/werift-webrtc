@@ -1,3 +1,4 @@
+import { createSecretKey } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { classes, methods } from "../src/stun/const";
@@ -60,5 +61,36 @@ describe("StunIntegrityKey", () => {
     // Assert: 鍵は作成時点のバイト列のまま
     expect(fromPassword.bytes).toEqual(Buffer.from("pässwörd", "utf8"));
     expect(parseMessage(signed, fromPassword)).toBeDefined();
+  });
+});
+
+/**
+ * `Message` signing / `parseMessage` accept a `StunIntegrityKey` in addition
+ * to the key bytes; anything else still goes to `createHmac` as before the
+ * prepared key existed (untyped callers passing a Uint8Array, a string or a
+ * KeyObject).
+ */
+describe("non-Buffer integrity keys", () => {
+  it("non-Buffer keys createHmac accepts still sign and verify", () => {
+    // Arrange: Buffer の鍵と、同じバイト列の Uint8Array・文字列・KeyObject
+    const keys: [string, unknown][] = [
+      ["Uint8Array", new Uint8Array(integrityKey)],
+      ["string", integrityKey.toString("latin1")],
+      ["KeyObject", createSecretKey(integrityKey)],
+    ];
+    const withBuffer = signedResponse((m) =>
+      m.addIntegrity(integrityKey, "both").addFingerprint(),
+    );
+
+    for (const [label, key] of keys) {
+      // Act: Buffer 以外の鍵で署名する
+      const signed = signedResponse((m) =>
+        m.addIntegrity(key as Buffer, "both").addFingerprint(),
+      );
+
+      // Assert: Buffer の鍵と同じ署名になり、その鍵で検証できる
+      expect(signed, label).toEqual(withBuffer);
+      expect(parseMessage(withBuffer, key as Buffer), label).toBeDefined();
+    }
   });
 });
