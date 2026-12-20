@@ -1,11 +1,12 @@
+import { createHmac } from "crypto";
 import { describe, expect, test } from "vitest";
-
 import {
   propertyOptions,
   propertySeeds,
   type SeededRandom,
   seededRandom,
 } from "../../../../pbt/src";
+
 import { RtpHeader } from "../../../src/rtp/rtp";
 import { CipherAesCtr } from "../../../src/srtp/cipher/ctr";
 import { CipherAesGcm } from "../../../src/srtp/cipher/gcm";
@@ -14,6 +15,8 @@ import type {
   SrtpAesProvider,
   SrtpKeyHandle,
 } from "../../../src/srtp/cipher/provider";
+import { ProtectionProfileAes128CmHmacSha1_80 } from "../../../src/srtp/const";
+import { Context } from "../../../src/srtp/context/context";
 
 /**
  * SRTP key-generation cache property: for random re-key sequences (session
@@ -21,6 +24,11 @@ import type {
  * once (`SrtpAesProvider.importKey`) on its next use, never again for later
  * packets of that generation, and every packet matches a fresh cipher using
  * the current keys (so an old key handle is never reused after a re-key).
+ * An import that throws in the middle of a re-key leaves the cache on the
+ * previous key: the packet fails, and the next use imports the new key (it
+ * is counted once, when it succeeds) and matches a fresh cipher, never the
+ * old handle. The deprecated `Context.generateSrtpAuthTag` path keeps the
+ * same rule.
  *
  * CI runs `WERIFT_RTP_KEY_CACHE_SEEDS` (default 80) seeds from
  * `WERIFT_RTP_KEY_CACHE_SEED` (default 1), `WERIFT_RTP_KEY_CACHE_STEPS`
@@ -31,10 +39,19 @@ import type {
 const bytes = (random: SeededRandom, n: number) =>
   Buffer.from(Array.from({ length: n }, () => random.int(0, 256)));
 
+/**
+ * A provider that counts successful key imports and can be told to make the
+ * next import(s) throw (an import failure in the middle of a re-key).
+ */
 function countingProvider() {
   let imports = 0;
+  let failNext = 0;
   const provider: SrtpAesProvider = {
     importKey(key) {
+      if (failNext > 0) {
+        failNext--;
+        throw new Error("injected importKey failure");
+      }
       imports++;
       return nodeSrtpAes.importKey(key);
     },
@@ -51,6 +68,13 @@ function countingProvider() {
     provider,
     get imports() {
       return imports;
+    },
+    /** Make the next `count` importKey calls throw. */
+    failImports(count: number) {
+      failNext = count;
+    },
+    get pendingFailures() {
+      return failNext;
     },
   };
 }
@@ -82,6 +106,8 @@ describe("SRTP key-generation cache (property)", propertyOptions(), () => {
     ctr: 0,
     keyChanges: 0,
     packets: 0,
+    importFailures: 0,
+    contextImportFailures: 0,
   };
 
   test.each(cases)(
@@ -187,9 +213,32 @@ describe("SRTP key-generation cache (property)", propertyOptions(), () => {
           const [slot] = allSlots.splice(index, 1);
           change(slot);
         }
+        if (random.chance(0.4)) {
+          // Act: 新しい鍵の変換が途中で失敗する（1〜2 回）
+          counted.failImports(random.int(1, 3));
+          let failed = 0;
+          while (counted.pendingFailures > 0) {
+            const before = counted.pendingFailures;
+            try {
+              exercise(`${replay(seed)} step=${step} failing`);
+            } catch (error) {
+              // Assert: 失敗は注入した変換の失敗だけ
+              expect(
+                (error as Error).message,
+                `${replay(seed)} step=${step}`,
+              ).toBe("injected importKey failure");
+              failed++;
+            }
+            // Every changed slot already imported: nothing left to fail.
+            if (counted.pendingFailures === before) break;
+          }
+          counted.failImports(0);
+          if (failed > 0) coverage.importFailures++;
+        }
         exercise(`${replay(seed)} step=${step}`);
 
-        // Assert: 変更したスロットの数だけ変換が増え、その後のパケットでは増えない
+        // Assert: 変更したスロットの数だけ変換が増え（失敗した変換は数えない）、
+        // 失敗後の再試行でも旧鍵のハンドルを使わず、その後のパケットでは増えない
         expect(counted.imports, `${replay(seed)} step=${step}`).toBe(
           expectedImports,
         );
@@ -203,14 +252,64 @@ describe("SRTP key-generation cache (property)", propertyOptions(), () => {
     },
   );
 
+  test.each(cases)(
+    title(
+      "Context.generateSrtpAuthTag never keeps the old HMAC key after a failed re-key import",
+    ),
+    ({ seed }) => {
+      // Arrange: CTR の Context と、変換を失敗させられる provider
+      const random = seededRandom(seed);
+      const counted = countingProvider();
+      const context = new Context(
+        bytes(random, 16),
+        bytes(random, 14),
+        ProtectionProfileAes128CmHmacSha1_80,
+        counted.provider,
+      );
+      const tagWith = (key: Buffer, buf: Buffer, roc: number) => {
+        const rocRaw = Buffer.alloc(4);
+        rocRaw.writeUInt32BE(roc);
+        return createHmac("sha1", key)
+          .update(buf)
+          .update(rocRaw)
+          .digest()
+          .subarray(0, 10);
+      };
+      for (let step = 0; step < steps; step++) {
+        const at = `${replay(seed)} step=${step}`;
+        const buf = bytes(random, random.int(12, 80));
+        const roc = random.int(0, 0x100000000);
+        if (step > 0) {
+          // Act: HMAC 鍵を差し替え、ときどき最初の変換を失敗させる
+          context.srtpSessionAuthTag = bytes(random, 20);
+          if (random.chance(0.5)) {
+            counted.failImports(1);
+            // Assert: 失敗した呼び出しは例外になる
+            expect(() => context.generateSrtpAuthTag(buf, roc), at).toThrow(
+              "injected importKey failure",
+            );
+            coverage.contextImportFailures++;
+          }
+        }
+        // Act: 現在の鍵で認証タグを作る（失敗の後なら再試行）
+        const tag = context.generateSrtpAuthTag(buf, roc);
+
+        // Assert: 現在の鍵で計算したタグと一致する（旧鍵のハンドルを使わない）
+        expect(tag, at).toEqual(tagWith(context.srtpSessionAuthTag, buf, roc));
+      }
+    },
+  );
+
   test.skipIf(seedSelected)(
-    "the seeds exercise both profiles, re-keys and repeated packets",
+    "the seeds exercise both profiles, re-keys, import failures (also on the Context path) and repeated packets",
     () => {
       // Assert: 既定シードで GCM / CTR と re-key・反復パケットが検査されている
       expect(coverage.gcm).toBeGreaterThan(0);
       expect(coverage.ctr).toBeGreaterThan(0);
       expect(coverage.keyChanges).toBeGreaterThan(0);
       expect(coverage.packets).toBeGreaterThan(0);
+      expect(coverage.importFailures).toBeGreaterThan(0);
+      expect(coverage.contextImportFailures).toBeGreaterThan(0);
     },
   );
 });

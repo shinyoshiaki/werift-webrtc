@@ -242,6 +242,11 @@ export class DataChunk extends Chunk {
   /** Absolute time in `Date.now()` epoch milliseconds after which the chunk may be abandoned. */
   expiry?: number;
   maxRetransmits?: number;
+  /**
+   * When the chunk was first sent, in seconds of a monotonic clock
+   * (`performance.now() / 1000`), for RTT measurement only; not wall-clock
+   * time.
+   */
   sentTime?: number;
 
   constructor(flags = 0, body: Buffer | undefined) {

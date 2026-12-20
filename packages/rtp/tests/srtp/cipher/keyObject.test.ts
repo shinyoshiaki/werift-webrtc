@@ -19,8 +19,13 @@ const authKey = (fill: number) => Buffer.alloc(20, fill);
 /** Provider wrapper counting `importKey` calls (one per key generation). */
 function countingProvider() {
   let imports = 0;
+  let failNext = false;
   const provider: SrtpAesProvider = {
     importKey(value) {
+      if (failNext) {
+        failNext = false;
+        throw new Error("importKey failed");
+      }
       imports++;
       return nodeSrtpAes.importKey(value);
     },
@@ -37,6 +42,10 @@ function countingProvider() {
     provider,
     get imports() {
       return imports;
+    },
+    /** Make the next importKey call throw. */
+    failNextImport() {
+      failNext = true;
     },
   };
 }
@@ -125,6 +134,34 @@ describe("SRTP cipher key objects", () => {
       expect(counted.imports).toBe(keySlots + 2);
       // Assert: 新しい鍵の cipher で復号できる
       expect(fresh.decryptRtp(after, 0)[0].subarray(12)).toEqual(payload);
+    },
+  );
+
+  test.each(Object.entries(ciphers))(
+    "%s: 新しい鍵の importKey が失敗しても、同じ新しい鍵で再試行すると旧鍵のハンドルを使わない",
+    (_name, { make }) => {
+      // Arrange: 初回の鍵で 1 パケット暗号化した cipher と、新しい鍵の cipher
+      const counted = countingProvider();
+      const cipher = make(counted.provider, 0x10, 0x11);
+      const fresh = make(nodeSrtpAes, 0x40, 0x41);
+      const before = cipher.encryptRtp(header, payload, 0);
+      const initialImports = counted.imports;
+
+      // Act: SRTP の鍵 Buffer を入れ替え、その変換だけを失敗させる
+      cipher.srtpSessionKey = fresh.srtpSessionKey;
+      counted.failNextImport();
+      // Assert: 失敗したパケットは例外になる
+      expect(() => cipher.encryptRtp(header, payload, 0)).toThrow(
+        "importKey failed",
+      );
+      // Act: 同じ新しい鍵のまま再試行する
+      const retried = cipher.encryptRtp(header, payload, 0);
+
+      // Assert: 再試行は新しい鍵で変換し直し、新しい鍵の cipher と同じ出力になる
+      expect(retried).toEqual(fresh.encryptRtp(header, payload, 0));
+      expect(retried).not.toEqual(before);
+      // Assert: 成功した変換は、入れ替えた鍵の 1 回だけ増える
+      expect(counted.imports).toBe(initialImports + 1);
     },
   );
 

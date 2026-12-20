@@ -533,7 +533,9 @@ export const LEGACY_INITIATOR_IGNORED = [InitChunk.type, CookieEchoChunk.type];
 export const createLossyEndpointPair = (
   roles: ["client" | "server", "client" | "server"],
 ) => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+  });
   const control = {
     dropIf: undefined as (() => boolean) | undefined,
     wire: [] as { tag: number; chunks: Chunk[] }[],
@@ -753,7 +755,9 @@ export const createLossyPrSctpPair = async () => {
     dropClient: recorder.drop,
     dropServer: serverRecorder.drop,
   });
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+  });
 
   const stop = async () => {
     vi.useRealTimers();

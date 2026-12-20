@@ -265,8 +265,11 @@ export class Context {
       this.srtpAuthKeyHandle === undefined ||
       this.srtpAuthKeySource !== this.srtpSessionAuthTag
     ) {
+      // Import first: if importKey throws, the cache still describes the
+      // previous key and the next call retries the new one.
+      const handle = this.aes.importKey(this.srtpSessionAuthTag);
       this.srtpAuthKeySource = this.srtpSessionAuthTag;
-      this.srtpAuthKeyHandle = this.aes.importKey(this.srtpSessionAuthTag);
+      this.srtpAuthKeyHandle = handle;
     }
     const rocRaw = Buffer.alloc(4);
     rocRaw.writeUInt32BE(roc);

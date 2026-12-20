@@ -25,9 +25,11 @@ import {
  * SCTP send lifecycle property: random bursts of send() (small, near-MTU and
  * fragmented messages, with lifetimes, maxRetransmits 0 / 1 and unordered
  * delivery) interleaved with lower-layer sends that are held and released,
- * time passing (lifetime expiry), T3-rtx expiry, SACKs from the peer, SACKs
- * owed to it and RE-CONFIG requests, on the default or a small MTU, ending
- * with a close or a drain, keep these claims:
+ * time passing (lifetime expiry), T3-rtx expiry, SACKs from the peer (some
+ * closing its window), SACKs owed to it, RE-CONFIG requests and wall-clock
+ * jumps, on the default or a small MTU, with the Promise `send()` and the
+ * callback `sendWithCallback()` DataChannel uses, ending with a close or a
+ * drain, keep these claims:
  *
  * - at the moment a packet is handed to the transport, every DATA chunk in
  *   it is a committed, in-flight, not abandoned chunk with its message's
@@ -44,6 +46,10 @@ import {
  * - with a small MTU, control chunks owed together (SACK with gap blocks,
  *   FORWARD-TSN, RE-CONFIG request) never push a packet over it: every
  *   serialized packet is within the MTU unless it is a single chunk;
+ * - every send() settles at most once (a callback is never called twice,
+ *   also when close follows an out-of-order lifetime expiry);
+ * - T3-rtx expires once an RTO of monotonic time has passed with DATA in
+ *   flight, however the wall clock jumped meanwhile;
  * - after a close every send() is settled; after a drain (sends released,
  *   everything acknowledged) every send() is settled, none is waiting and
  *   outboundQueue is empty.
@@ -59,6 +65,8 @@ type Message = {
   fill: number;
   tsns: number[];
   result?: string;
+  /** Every result delivered, in order (more than one is a double settlement). */
+  results: string[];
   settled: number;
 };
 
@@ -99,6 +107,11 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
     drained: 0,
     sackWhileHeld: 0,
     controlDeferred: 0,
+    callbackSends: 0,
+    windowClosed: 0,
+    clockJumpInFlight: 0,
+    rtoExpired: 0,
+    closeAfterOutOfOrder: 0,
   };
 
   test.each(cases)(
@@ -107,7 +120,9 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
     ),
     async ({ seed }) => {
       // Arrange: 乱数で PR-SCTP の有無を決めた確立済みの SCTP と、送信を保留できる transport
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({
+        toFake: ["Date", "performance", "setTimeout", "clearTimeout"],
+      });
       const random = seededRandom(seed);
       const messages: Message[] = [];
       const byTsn = new Map<number, { message: Message; fragment: number }>();
@@ -203,6 +218,13 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
       internal.lastReceivedTsn = 100;
       sctp.remotePartialReliability = random.chance(0.8);
       const maxPayload = internal.maxPayloadSize as number;
+      // Counts T3-rtx expiries, whether the timer or the "t3" step fired it.
+      let t3Expiries = 0;
+      const timer3Expired = internal.timer3Expired;
+      internal.timer3Expired = () => {
+        t3Expiries++;
+        timer3Expired();
+      };
 
       const send = (size: number, options: Parameters<SCTP["send"]>[3]) => {
         const message: Message = {
@@ -210,6 +232,7 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
           fill: (messages.length % 255) + 1,
           tsns: [],
           settled: 0,
+          results: [],
         };
         let tsn = internal.localTsn as number;
         const fragments = Math.ceil(size / maxPayload);
@@ -219,12 +242,30 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
           tsn = (tsn + 1) % 0x100000000;
         }
         messages.push(message);
-        void sctp
-          .send(random.int(0, 2), 53, Buffer.alloc(size, message.fill), options)
-          .then((result) => {
-            message.result = result;
-            message.settled++;
-          });
+        const record = (result: string) => {
+          message.results.push(result);
+          message.result ??= result;
+          message.settled++;
+        };
+        const stream = random.int(0, 2);
+        const data = Buffer.alloc(size, message.fill);
+        if (random.chance(0.5)) {
+          // The callback form DataChannel uses: a second settlement would be
+          // a second call, which a Promise would hide.
+          coverage.callbackSends++;
+          sctp.sendWithCallback(
+            stream,
+            53,
+            data,
+            options?.expiry,
+            options?.maxRetransmits,
+            options?.ordered,
+            record,
+            () => {},
+          );
+        } else {
+          void sctp.send(stream, 53, data, options).then(record);
+        }
       };
 
       const checkState = () => {
@@ -242,8 +283,12 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
             at(`${label} pending <-> queued (TSN ${last})`),
           ).toBe(queued.has(last));
           expect(
+            message.results,
+            at(`${label} settled at most once`),
+          ).toHaveLength(message.settled);
+          expect(
             message.settled,
-            at(`${label} settled once`),
+            at(`${label} settled once (${message.results.join(",")})`),
           ).toBeLessThanOrEqual(1);
           // Assert: sent は全断片を渡したとき、abandoned は最後の断片を渡していないとき
           if (message.result === "sent") {
@@ -299,7 +344,10 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
           !all && next && onWire.has(next.tsn) && random.chance(0.4)
             ? ([[2, 2]] as [number, number][])
             : [];
-        await receiveSack(sctp, buildSack(cumulative, gap));
+        // Sometimes the peer's window closes (the next SACK opens it again).
+        const rwnd = !all && random.chance(0.25) ? 0 : 1024 * 1024;
+        if (rwnd === 0) coverage.windowClosed++;
+        await receiveSack(sctp, buildSack(cumulative, gap, rwnd));
       };
 
       try {
@@ -317,6 +365,8 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
             "sack",
             "peerData",
             "reconfig",
+            "clockJump",
+            "rto",
           ] as const);
           label = `step ${step} ${op}`;
           const heldBefore = wire.heldCount();
@@ -373,6 +423,24 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
             internal.sackNeeded = true;
             internal.sackImmediate = false;
             void internal.transmit();
+          } else if (op === "clockJump") {
+            // Act: 壁時計だけが前後に飛ぶ（時刻同期）。経過時間（単調時計）は進まない
+            if (internal.flightSize > 0) coverage.clockJumpInFlight++;
+            vi.setSystemTime(
+              Date.now() + random.pick([-60_000, -5_000, 5_000, 60_000]),
+            );
+          } else if (op === "rto") {
+            // Act: DATA が飛行中なら、単調時計で RTO を少し超えるまで時間を進める
+            if (internal.flightSize > 0 && internal.timer3Handle) {
+              const before = t3Expiries;
+              await vi.advanceTimersByTimeAsync(internal.rto * 1000 + 1);
+              // Assert: 壁時計がどう動いていても、RTO が過ぎれば T3 は満了している
+              expect(
+                t3Expiries,
+                at(`${label} T3 expired within RTO`),
+              ).toBeGreaterThan(before);
+              coverage.rtoExpired++;
+            }
           } else if (op === "reconfig") {
             // Act: ストリームのリセットを要求する（応答は来ない）
             sctp.reconfigQueue.push(random.int(0, 2));
@@ -393,6 +461,17 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
           label = "close";
           if (messages.some((m) => m.settled === 0))
             coverage.closeWithPending++;
+          // A message abandoned in the queue (settled out of order) while an
+          // earlier one is still pending: close must not settle it again.
+          if (
+            messages.some(
+              (m, i) =>
+                m.result === "abandoned" &&
+                messages.slice(0, i).some((earlier) => earlier.settled === 0),
+            )
+          ) {
+            coverage.closeAfterOutOfOrder++;
+          }
           const stopping = sctp.stop();
           wire.release();
           await stopping;
@@ -449,7 +528,7 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)(
-    "the seeds hold packets across T3, SACK and lifetime expiry, abandon and send fragmented messages, defer control chunks over a small MTU, close with pending sends and drain",
+    "the seeds hold packets across T3, SACK and lifetime expiry, abandon and send fragmented messages, defer control chunks over a small MTU, use callback sends, close the window, jump the wall clock, expire T3 by RTO, close after out-of-order expiry, close with pending sends and drain",
     () => {
       // Assert: 既定シードで各経路が少なくとも 1 回検査されている
       expect(coverage.heldPackets).toBeGreaterThan(0);
@@ -461,6 +540,11 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
       expect(coverage.closeWithPending).toBeGreaterThan(0);
       expect(coverage.drained).toBeGreaterThan(0);
       expect(coverage.controlDeferred).toBeGreaterThan(0);
+      expect(coverage.callbackSends).toBeGreaterThan(0);
+      expect(coverage.windowClosed).toBeGreaterThan(0);
+      expect(coverage.clockJumpInFlight).toBeGreaterThan(0);
+      expect(coverage.rtoExpired).toBeGreaterThan(0);
+      expect(coverage.closeAfterOutOfOrder).toBeGreaterThan(0);
     },
   );
 });

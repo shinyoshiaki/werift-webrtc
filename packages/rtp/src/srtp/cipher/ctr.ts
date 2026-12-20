@@ -201,8 +201,11 @@ export class CipherAesCtr extends CipherAesBase {
       this.srtpAuthKeyHandle === undefined ||
       this.srtpAuthKeySource !== this.srtpSessionAuthTag
     ) {
+      // Import first: if importKey throws, the cache still describes the
+      // previous key and the next call retries the new one.
+      const handle = this.aes.importKey(this.srtpSessionAuthTag);
       this.srtpAuthKeySource = this.srtpSessionAuthTag;
-      this.srtpAuthKeyHandle = this.aes.importKey(this.srtpSessionAuthTag);
+      this.srtpAuthKeyHandle = handle;
     }
     return this.srtpAuthKeyHandle;
   }
@@ -212,8 +215,11 @@ export class CipherAesCtr extends CipherAesBase {
       this.srtcpAuthKeyHandle === undefined ||
       this.srtcpAuthKeySource !== this.srtcpSessionAuthTag
     ) {
+      // Import first: if importKey throws, the cache still describes the
+      // previous key and the next call retries the new one.
+      const handle = this.aes.importKey(this.srtcpSessionAuthTag);
       this.srtcpAuthKeySource = this.srtcpSessionAuthTag;
-      this.srtcpAuthKeyHandle = this.aes.importKey(this.srtcpSessionAuthTag);
+      this.srtcpAuthKeyHandle = handle;
     }
     return this.srtcpAuthKeyHandle;
   }

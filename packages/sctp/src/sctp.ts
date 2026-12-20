@@ -162,6 +162,15 @@ const SCTPConnectionStates = [
 ] as const;
 type SCTPConnectionState = Unpacked<typeof SCTPConnectionStates>;
 
+/**
+ * Monotonic milliseconds for elapsed time (the T3-rtx deadline, RTT
+ * samples). The wall clock (`Date.now()`) may jump backwards or forwards
+ * (time synchronization), which would stall or rush retransmission; it is
+ * only used for the absolute lifetime (`expiry`) of a message.
+ * Test: tests/sctp.test.ts "T3 は壁時計が%s RTO どおりに満了して再送する (%s ms)"
+ */
+const monotonicNow = () => performance.now();
+
 /** Shared empty payload of abandoned DATA chunks. */
 const EMPTY_PAYLOAD = Buffer.alloc(0);
 
@@ -1261,7 +1270,7 @@ export class SCTP {
 
     if (uint32Gt(this.lastSackedTsn, chunk.cumulativeTsn)) return;
 
-    const receivedTime = Date.now() / 1000;
+    const receivedTime = monotonicNow() / 1000;
     this.lastSackedTsn = chunk.cumulativeTsn;
     const cwndFullyUtilized = this.flightSize >= this.cwnd;
     let done = 0,
@@ -1699,13 +1708,23 @@ export class SCTP {
     this.transmit(onTransmitError);
   }
 
+  /**
+   * Settles one send() exactly once: a waiter already settled (out of order,
+   * when its message expired in outboundQueue) is never settled again, so a
+   * callback (sendWithCallback) cannot get a second result such as
+   * `discarded` on close.
+   * Test: tests/sendResult.test.ts "sendWithCallback: a message abandoned in the queue before close gets only abandoned, once"
+   */
   private settleSendWaiter(
     waiter: {
       resolve: (result: SctpSendResult) => void;
+      done?: boolean;
       deferred?: boolean;
     },
     result: SctpSendResult,
   ) {
+    if (waiter.done) return;
+    waiter.done = true;
     if (waiter.deferred) {
       queueMicrotask(() => waiter.resolve(result));
     } else {
@@ -1737,7 +1756,6 @@ export class SCTP {
   ) {
     for (const waiter of this.sendWaiters) {
       if (waiter.chunk === chunk && !waiter.done) {
-        waiter.done = true;
         this.settleSendWaiter(waiter, result);
         return;
       }
@@ -1749,7 +1767,8 @@ export class SCTP {
     const waiters = this.sendWaiters;
     this.sendWaiters = new FifoQueue();
     for (const waiter of waiters) {
-      this.settleSendWaiter(waiter, SctpSendResult.discarded);
+      // A waiter settled out of order (done) keeps its result.
+      if (!waiter.done) this.settleSendWaiter(waiter, SctpSendResult.discarded);
     }
   }
 
@@ -2174,7 +2193,7 @@ export class SCTP {
 
       // # update counters
       chunk.sentCount++;
-      chunk.sentTime = Date.now() / 1000;
+      chunk.sentTime = monotonicNow() / 1000;
 
       fill.chunks.push(chunk);
       fill.used += size;
@@ -2513,7 +2532,7 @@ export class SCTP {
       }
       // The Timeout may have been scheduled for an earlier logical T3 expiry
       // (reused after a cancel); finish waiting for the current deadline.
-      const remaining = this.timer3Deadline - Date.now();
+      const remaining = this.timer3Deadline - monotonicNow();
       if (remaining > 0) {
         this.timer3Handle = this.createTimer3(remaining);
         return;
@@ -2533,7 +2552,7 @@ export class SCTP {
 
   private armTimer3(timeoutMs: number) {
     this.timer3TimeoutMs = timeoutMs;
-    this.timer3Deadline = Date.now() + timeoutMs;
+    this.timer3Deadline = monotonicNow() + timeoutMs;
     const idle = this.timer3Idle;
     if (idle && this.timer3IdleTimeoutMs === timeoutMs) {
       this.timer3Idle = undefined;
@@ -2571,7 +2590,7 @@ export class SCTP {
     if (this.timer3Handle && this.timer3TimeoutMs === timeoutMs) {
       // Re-arm logically without touching the Node Timeout; it fires no
       // later than the old deadline (<= the new one) and reschedules itself.
-      this.timer3Deadline = Date.now() + timeoutMs;
+      this.timer3Deadline = monotonicNow() + timeoutMs;
       return;
     }
     if (this.timer3Handle) {

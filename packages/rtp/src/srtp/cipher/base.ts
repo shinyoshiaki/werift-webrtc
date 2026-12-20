@@ -42,8 +42,11 @@ export abstract class CipherAesBase {
       this.srtpKeyHandle === undefined ||
       this.srtpKeySource !== this.srtpSessionKey
     ) {
+      // Import first: if importKey throws, the cache still describes the
+      // previous key and the next call retries the new one.
+      const handle = this.aes.importKey(this.srtpSessionKey);
       this.srtpKeySource = this.srtpSessionKey;
-      this.srtpKeyHandle = this.aes.importKey(this.srtpSessionKey);
+      this.srtpKeyHandle = handle;
     }
     return this.srtpKeyHandle;
   }
@@ -54,8 +57,11 @@ export abstract class CipherAesBase {
       this.srtcpKeyHandle === undefined ||
       this.srtcpKeySource !== this.srtcpSessionKey
     ) {
+      // Import first: if importKey throws, the cache still describes the
+      // previous key and the next call retries the new one.
+      const handle = this.aes.importKey(this.srtcpSessionKey);
       this.srtcpKeySource = this.srtcpSessionKey;
-      this.srtcpKeyHandle = this.aes.importKey(this.srtcpSessionKey);
+      this.srtcpKeyHandle = handle;
     }
     return this.srtcpKeyHandle;
   }

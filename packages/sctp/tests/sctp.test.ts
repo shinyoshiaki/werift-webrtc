@@ -1029,3 +1029,47 @@ describe("send promise contract", () => {
     }
   });
 });
+
+describe("sctp T3-rtx clock", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test.each([
+    ["巻き戻っても", -60_000],
+    ["進んでも", 60_000],
+  ])(
+    "T3 は壁時計が%s RTO どおりに満了して再送する (%s ms)",
+    async (_label, jump) => {
+      // Arrange: RTO 30ms の確立済み association で、応答のない DATA を 1 件送る
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+      });
+      const { sctp, transport } = createMockSctp({ established: true });
+      const internal = sctp as any;
+      internal.rto = 0.03;
+      try {
+        void sctp.send(0, 51, Buffer.from("a"));
+        await settle();
+        expect(sentDataTsns(transport)).toHaveLength(1);
+        // Act: 送信中に T3 を再始動（Timeout の再利用経路）し、壁時計だけを動かす
+        await vi.advanceTimersByTimeAsync(10);
+        internal.timer3Restart();
+        vi.setSystemTime(Date.now() + jump);
+        await vi.advanceTimersByTimeAsync(45);
+        await settle();
+
+        // Assert: 単調時計で RTO が過ぎたので、同じ DATA を再送している
+        const tsns = sentDataTsns(transport);
+        expect(tsns.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(tsns).size).toBe(1);
+        // Assert: 再設定された T3 も RTO 以内に満了する
+        expect(internal.timer3Deadline - performance.now()).toBeLessThanOrEqual(
+          internal.rto * 1000,
+        );
+      } finally {
+        await disposeMockSctp(sctp);
+      }
+    },
+  );
+});

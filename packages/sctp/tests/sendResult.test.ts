@@ -144,6 +144,35 @@ describe("SCTP.send() resolves with SctpSendResult", () => {
     expect(await sending).toBe(SctpSendResult.discarded);
   });
 
+  test("sendWithCallback: a message abandoned in the queue before close gets only abandoned, once", async () => {
+    // Arrange: 受信ウィンドウ 0 の association に、コールバック版の送信を 2 件積む（後者だけ 10ms で期限切れ）
+    const { sctp } = createZeroWindowMockSctp();
+    const results: string[][] = [[], []];
+    const expiries = [undefined, Date.now() + 10];
+    expiries.forEach((expiry, i) => {
+      sctp.sendWithCallback(
+        0,
+        WEBRTC_PPID.BINARY,
+        Buffer.from(`m${i}`),
+        expiry,
+        undefined,
+        true,
+        (result) => results[i].push(result),
+        () => {},
+      );
+    });
+
+    // Act: 後者の期限を過ぎてから association を閉じる
+    await new Promise((r) => setTimeout(r, 40));
+    await flushImmediates();
+    expect(results).toEqual([[], ["abandoned"]]);
+    await disposeMockSctp(sctp);
+    await flushImmediates();
+
+    // Assert: 各コールバックはちょうど 1 回。期限切れは abandoned のまま、残りは discarded
+    expect(results).toEqual([["discarded"], ["abandoned"]]);
+  });
+
   test("discarded: a send() on a stopped association", async () => {
     // Arrange: 停止済みの association
     const { sctp } = createZeroWindowMockSctp();

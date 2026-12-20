@@ -20,9 +20,9 @@ import {
   receiveInitAck,
   receiveInitTagged,
   receiveSack,
-  reportHeadMissing,
   recordedData,
   recordedForwardTsns,
+  reportHeadMissing,
   sendHeadWithThreeFollowers,
   sendMessage,
   sentDataTsns,
@@ -473,7 +473,9 @@ describe("PR-SCTP is used only with a peer that announced it (RFC 3758 §3.3)", 
 
   test("a message queued with a lifetime before the handshake is abandoned once the peer announces PR-SCTP", async () => {
     // Arrange: ハンドシェイク前 (COOKIE_WAIT) に送信待ちの寿命付きメッセージを作り、PR-SCTP 未通知のまま寿命を過ぎさせる
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+    });
     const { transport } = createControlledTransport();
     const sctp = SCTP.client(transport, 5000);
     try {
@@ -540,7 +542,9 @@ describe("PR-SCTP is used only with a peer that announced it (RFC 3758 §3.3)", 
 
   test("a message waiting for the window past its expiry is kept, without spinning the expiry timer", async () => {
     // Arrange: PR-SCTP を通知しなかった相手が受信ウィンドウ 0 を通知し、寿命付きメッセージが送信待ちに残る
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+    });
     const { sctp } = createZeroWindowMockSctp();
     sctp.remotePartialReliability = false;
     try {
