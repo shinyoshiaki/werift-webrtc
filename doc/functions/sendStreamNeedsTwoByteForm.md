@@ -15,11 +15,13 @@ elements carry. The elements werift writes itself then never need a
 different form, so a stream of such a sender, or of a sender whose
 negotiated elements all fit the one-byte form, keeps one form and does not
 depend on the peer's `a=extmap-allow-mixed` (RFC 8285 §4.1.2, §6).
-`RTCRtpSender` also tracks the negotiated `a=extmap-allow-mixed`: with it,
+`RTCRtpSender` (in its default `"standard"` header extension mode) also
+tracks the negotiated `a=extmap-allow-mixed`: with it,
 a forwarded packet whose element does not fit one-byte may alone use the
 two-byte form (see [selectSendExtensionProfile](selectSendExtensionProfile.md)); without it the
 stream keeps one form, and forwarded elements outside that form are
-omitted instead of mixing the forms.
+omitted instead of mixing the forms. Its `"forward"` mode keeps such
+elements by sending their packet in the two-byte form regardless.
 
 ## Parameters
 

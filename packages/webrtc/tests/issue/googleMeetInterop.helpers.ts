@@ -1,4 +1,6 @@
 import {
+  type Extension,
+  type ExtensionProfile,
   type Extensions,
   MediaStreamTrack,
   RTCPeerConnection,
@@ -206,7 +208,44 @@ export async function connectAudioVideo(
     }, "pc2 did not receive audio and video");
     return received.slice(from);
   };
-  return { pc1, pc2, transceivers, received, wire, exchange };
+  /**
+   * Send one forwarded RTP packet (the given extension profile and elements)
+   * on the video sender and return its header as it reached pc2's transport.
+   */
+  const sendForwardedVideo = async (
+    sequenceNumber: number,
+    extensionProfile: ExtensionProfile,
+    extensions: Extension[],
+  ) => {
+    const before = wire.length;
+    await transceivers.video.sender.sendRtp(
+      new RtpPacket(
+        new RtpHeaderClass({
+          sequenceNumber,
+          timestamp: sequenceNumber * 960,
+          payloadType: 96,
+          extension: true,
+          extensionProfile,
+          extensions,
+        }),
+        Buffer.from("forwarded"),
+      ),
+    );
+    await waitUntil(
+      () => wire.length > before,
+      "the forwarded packet did not reach the peer",
+    );
+    return wire.at(-1)!;
+  };
+  return {
+    pc1,
+    pc2,
+    transceivers,
+    received,
+    wire,
+    exchange,
+    sendForwardedVideo,
+  };
 }
 
 export async function negotiateMedia(

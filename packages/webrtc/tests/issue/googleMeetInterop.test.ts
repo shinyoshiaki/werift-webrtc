@@ -861,7 +861,7 @@ describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => 
   test("offer に a=extmap-allow-mixed がなければ answer にも出さず、転送ストリームは one-byte を保つ", async () => {
     // Arrange: offer から a=extmap-allow-mixed を除いて answerer に渡し、実接続する
     let offeredAllowMixed = false;
-    const { pc1, pc2, transceivers, wire } = await connectAudioVideo(
+    const { pc1, pc2, sendForwardedVideo } = await connectAudioVideo(
       { headerExtensions: { video: [ext(URI.sdesMid)] } },
       { headerExtensions: { video: [ext(URI.sdesMid)] } },
       (sdp) => {
@@ -871,31 +871,7 @@ describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => 
     );
     try {
       const midId = extmapIds(pc1.localDescription!.sdp)[1]![URI.sdesMid]!;
-      const sendForwarded = async (
-        seq: number,
-        profile: ExtensionProfile,
-        extensions: Extension[],
-      ) => {
-        const before = wire.length;
-        await transceivers.video.sender.sendRtp(
-          new RtpPacket(
-            new RtpHeader({
-              sequenceNumber: seq,
-              timestamp: seq * 960,
-              payloadType: 96,
-              extension: true,
-              extensionProfile: profile,
-              extensions,
-            }),
-            Buffer.from("forwarded"),
-          ),
-        );
-        await waitUntil(
-          () => wire.length > before,
-          "the forwarded packet did not reach the peer",
-        );
-        return wire.at(-1)!;
-      };
+      const sendForwarded = sendForwardedVideo;
 
       // Act: 収まる要素 (ID 12)、収まらない要素 (ID 15)、汎用 profile のパケットを送る
       const fitted = await sendForwarded(1, 0xbede, [
@@ -927,32 +903,13 @@ describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => 
 
   test("a=extmap-allow-mixed を交渉した one-byte ストリームは、収まらない転送要素のパケットだけ two-byte にする", async () => {
     // Arrange: 通常どおり a=extmap-allow-mixed を交渉した実接続
-    const { pc1, pc2, transceivers, wire } = await connectAudioVideo(
+    const { pc1, pc2, sendForwardedVideo } = await connectAudioVideo(
       { headerExtensions: { video: [ext(URI.sdesMid)] } },
       { headerExtensions: { video: [ext(URI.sdesMid)] } },
     );
     try {
-      const sendForwarded = async (seq: number, extensions: Extension[]) => {
-        const before = wire.length;
-        await transceivers.video.sender.sendRtp(
-          new RtpPacket(
-            new RtpHeader({
-              sequenceNumber: seq,
-              timestamp: seq * 960,
-              payloadType: 96,
-              extension: true,
-              extensionProfile: 0xbede,
-              extensions,
-            }),
-            Buffer.from("forwarded"),
-          ),
-        );
-        await waitUntil(
-          () => wire.length > before,
-          "the forwarded packet did not reach the peer",
-        );
-        return wire.at(-1)!;
-      };
+      const sendForwarded = (seq: number, extensions: Extension[]) =>
+        sendForwardedVideo(seq, 0xbede, extensions);
 
       // Act: 収まる要素、収まらない要素、収まる要素の順に送る
       const first = await sendForwarded(1, [
@@ -971,6 +928,51 @@ describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => 
       expect(
         [first, switched, last].map((header) => header.extensionProfile),
       ).toEqual([0xbede, 0x1000, 0xbede]);
+    } finally {
+      await Promise.all([pc1.close(), pc2.close()]);
+    }
+  });
+  test("rtpHeaderExtensionMode: forward は a=extmap-allow-mixed 未交渉でも転送要素と汎用 profile のブロックを保って届ける", async () => {
+    // Arrange: 送信側を forward モードにし、offer から a=extmap-allow-mixed を除いて実接続する
+    const { pc1, pc2, transceivers, sendForwardedVideo } =
+      await connectAudioVideo(
+        {
+          headerExtensions: { video: [ext(URI.sdesMid)] },
+          rtpHeaderExtensionMode: "forward",
+        },
+        { headerExtensions: { video: [ext(URI.sdesMid)] } },
+        (sdp) => sdp.replace("a=extmap-allow-mixed\r\n", ""),
+      );
+    try {
+      const midId = extmapIds(pc1.localDescription!.sdp)[1]![URI.sdesMid]!;
+      const block = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+
+      // Act: 収まる要素 (ID 12)、収まらない要素 (ID 15)、汎用 profile のパケットを送る
+      const fitted = await sendForwardedVideo(1, 0xbede, [
+        { id: 12, payload: Buffer.from([1, 2, 3, 4]) },
+      ]);
+      const unfitted = await sendForwardedVideo(2, 0xbede, [
+        { id: 15, payload: Buffer.from([1, 2, 3, 4]) },
+      ]);
+      const generic = await sendForwardedVideo(3, 0xabcd as ExtensionProfile, [
+        { id: 0, payload: Buffer.from(block) },
+      ]);
+
+      // Assert: 未交渉のまま forward で送り、収まる要素は standard と同じ one-byte
+      expect(transceivers.video.sender.headerExtensionMode).toBe("forward");
+      expect(pc2.localDescription!.sdp).not.toContain("a=extmap-allow-mixed");
+      expect(fitted.extensionProfile).toBe(0xbede);
+      expect(fitted.extensions.map((e) => e.id)).toEqual(
+        [midId, 12].sort((a, b) => a - b),
+      );
+      // Assert: ID 15 は落とさず、そのパケットだけ two-byte で MID と一緒に届く
+      expect(unfitted.extensionProfile).toBe(0x1000);
+      expect(unfitted.extensions.map((e) => e.id)).toEqual(
+        [midId, 15].sort((a, b) => a - b),
+      );
+      // Assert: 汎用 profile とブロックはそのまま届き、MID は足されない
+      expect(generic.extensionProfile).toBe(0xabcd);
+      expect(generic.extensions).toEqual([{ id: 0, payload: block }]);
     } finally {
       await Promise.all([pc1.close(), pc2.close()]);
     }

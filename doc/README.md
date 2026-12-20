@@ -574,6 +574,19 @@ Until TWCC is negotiated and enough samples arrive, `availableBitrate` may stay 
 - GCC follows libwebrtc goog_cc as a reference, but does not aim for a 1:1 match. Tests check GCC behavior in a simulated bottleneck: it backs off under congestion and loss, ramps up with probes, and backs off when feedback stops. They do not pin libwebrtc's exact order of operations or boundary values. `GCC_KNOWN_DIFFERENCES` (`GccBandwidthEstimator.knownDifferences`) lists known gaps (no REMB, lightweight pacer, float/clock drift, etc.) for reference.
 - Bottleneck simulations are **CI-excluded**: `cd packages/webrtc && npm run test:sim`, and `cd e2e && npm run test:sim` (Chrome). Run them before merging GCC/TWCC changes.
 
+## Forwarding RTP header extensions
+
+`RTCRtpSender.sendRtp()` writes the negotiated MID / RID / TWCC / abs-send-time into every packet. `rtpHeaderExtensionMode` (werift extension, `PeerConfig`; per sender `RTCRtpSenderOptions.headerExtensionMode` or `sender.headerExtensionMode`) decides what happens to the header extensions of a forwarded packet:
+
+| Mode | Use case | Generic RFC 3550 profile block | RFC 8285 element that does not fit one-byte |
+| --- | --- | --- | --- |
+| `"standard"` (default) | WebRTC peers (browsers, Google Meet) | dropped; the packet is rebuilt in RFC 8285 with werift's extensions | kept only if the stream is two-byte or `a=extmap-allow-mixed` was negotiated, else dropped |
+| `"forward"` | SFU / relay that must keep forwarded extensions | sent unchanged, without werift's extensions (no TWCC for that packet) | kept; that packet alone uses two-byte, also without `a=extmap-allow-mixed` |
+
+```ts
+const pc = new RTCPeerConnection({ rtpHeaderExtensionMode: "forward" });
+```
+
 ## NACK retransmission history
 
 Each `RTCRtpSender` keeps the media packets it sent (as sent on the wire: SSRC, payload type and sequence number rewritten) so it can answer a Generic NACK, through RTX when it is negotiated and through the same pacing / TWCC path as other packets. By default it keeps the last 128 packets, which is under 200 ms of 1080p60 video. Viewers with a longer RTT or burst loss can NACK packets that are already gone, and playback then waits for a key frame.

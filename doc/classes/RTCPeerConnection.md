@@ -1818,6 +1818,30 @@ retransmitted again for a repeated NACK. Default 0 (always retransmit).
 
 > **rtcpMuxPolicy**: `"require"`
 
+##### rtpHeaderExtensionMode
+
+> **rtpHeaderExtensionMode**: [`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
+
+How each new sender sends the header extensions of packets given to
+`sendRtp()` (werift extension, [RtpHeaderExtensionMode](../type-aliases/RtpHeaderExtensionMode.md)).
+`setConfiguration()` may change it; the new value applies to senders
+created afterwards (`RTCRtpSender.headerExtensionMode` changes one sender).
+- `"standard"` (default): for WebRTC peers. Every packet carries the
+  negotiated MID / RID / TWCC / abs-send-time, and a stream keeps one
+  RFC 8285 form unless `a=extmap-allow-mixed` was negotiated, so
+  forwarded elements outside that form and a generic RFC 3550 profile
+  block are dropped.
+- `"forward"`: for SFU / relays that must keep the forwarded header
+  extensions. A generic RFC 3550 profile block is sent unchanged, and
+  that packet carries none of werift's extensions (no TWCC sequence, so
+  the bandwidth estimator does not see it). An RFC 8285 element that does
+  not fit one-byte switches only its packet to two-byte, also when the
+  peer did not offer `a=extmap-allow-mixed` (RFC 8285 §6).
+
+###### See
+
+tests/media/rtpSender.test.ts "rtpHeaderExtensionMode は既定 standard で、指定した値が新しい sender に渡り、setConfiguration 後は以降の sender に使われる"
+
 ##### sctp
 
 > **sctp**: `object`

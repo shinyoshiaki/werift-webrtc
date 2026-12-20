@@ -447,7 +447,7 @@ answer に出す header extension は、offer で交渉して残ったものだ�
 - **offer の extmap ID が変わる（Breaking）**: ID を明示せず、audio と video の両方に同じ URI を置いた構成の offer では、以前は audio → video の通し番号だった ID が URI ごとに同じ ID になります。answer は offer の ID を引き継ぐので変わりません。RTP の extension を固定 ID で読むアプリ、ID を固定している SFU、SDP を文字列で検証するテストは影響を受けます。旧番号を保つには `new RTCRtpHeaderExtensionParameters({ uri, id })` で ID を明示します。
 - **新しく `TypeError` になる構成**: 異なる URI に同じ ID を明示した構成、1〜255 の整数でない ID（0・256 以上・4096〜4351・非整数）を明示した構成、`headerExtensions` に配列を渡した構成です。コンストラクタと `setConfiguration` の両方で拒否され、config は変わりません。
 - **`setConfiguration` の `headerExtensions` の置き換え**: `deepMerge` は `headerExtensions` オブジェクトを丸ごと置き換えるため、audio だけを渡すと video の設定は消えます。これは修正前からの挙動です。新しく変わった点は、残った URI が以前の ID を引き継ぎ、外した URI の ID を予約し続けることです。
-- **汎用 profile の独自拡張は転送されない**: 汎用 RFC 3550 profile のパケットを転送すると、不透明な汎用拡張ブロックは RFC 8285 形式に変換されずに落ちます。MID / TWCC / abs-send-time など交渉済みの要素は付与されます。
+- **汎用 profile の独自拡張は既定（`standard`）では転送されない**: 汎用 RFC 3550 profile のパケットを転送すると、不透明な汎用拡張ブロックは RFC 8285 形式に変換されずに落ちます。MID / TWCC / abs-send-time など交渉済みの要素は付与されます。転送データを保ちたい SFU・中継は `rtpHeaderExtensionMode: "forward"`（PeerConfig、または sender ごとの `headerExtensionMode`）を選べます。このモードは汎用ブロックを変えずに送り（そのパケットには werift の拡張を付けず、TWCC にも入らない）、one-byte に入らない RFC 8285 転送要素も `a=extmap-allow-mixed` 未交渉のままそのパケットだけ two-byte で送ります（[packages/webrtc/src/media/rtpSender.ts](review-file:packages/webrtc/src/media/rtpSender.ts)、チケット 2.7）。
 - **answer は offer の部分集合**: 設定にある extension でも、offer で交渉しなかった URI は answer に出ません。また、停止・置換済み m-line の ID は新しい m-line の予約に残りません。
 - **未検証の環境**: Firefox E2E、`tools/negotiation-diff`、実際の Google Meet は実行していません。Chrome E2E と werift 同士のテストで確認しています。
 

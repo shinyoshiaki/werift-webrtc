@@ -40,6 +40,19 @@
 
 ***
 
+### headerExtensionMode
+
+> **headerExtensionMode**: [`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md) = `"standard"`
+
+How forwarded packets' header extensions are sent (see
+[RtpHeaderExtensionMode](../type-aliases/RtpHeaderExtensionMode.md)). Applies from the next `sendRtp()`.
+
+#### See
+
+tests/media/rtpSender.test.ts "forward モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
+
+***
+
 ### kind
 
 > `readonly` **kind**: [`Kind`](../type-aliases/Kind.md)

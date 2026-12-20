@@ -68,6 +68,7 @@ import type {
   RTCRtpHeaderExtensionParameters,
   RTCRtpSendParameters,
 } from "./parameters";
+import type { RtpHeaderExtensionMode } from "./rtpHeaderExtensionMode";
 import {
   type BandwidthEstimator,
   type CongestionEventsCompatibility,
@@ -118,6 +119,16 @@ export type {
 const log = debug("werift:packages/webrtc/src/media/rtpSender.ts");
 const redPacketLog = debug("packages/rtp/src/rtp/red/packet.ts");
 
+const fitsTwoByteElement = ({ id, payload }: Extension) =>
+  id >= 1 &&
+  id <= HeaderExtensionLimits.twoByteMaxId &&
+  payload.length <= HeaderExtensionLimits.twoByteMaxLength;
+const fitsOneByteElement = ({ id, payload }: Extension) =>
+  id >= 1 &&
+  id <= HeaderExtensionLimits.oneByteMaxId &&
+  payload.length >= 1 &&
+  payload.length <= HeaderExtensionLimits.oneByteMaxLength;
+
 export type RTCRtpSenderOptions = {
   /**
    * Initial send-side bandwidth estimator. When omitted, the default is
@@ -133,6 +144,12 @@ export type RTCRtpSenderOptions = {
    * @see tests/media/retransmissionHistory.test.ts
    */
   retransmissionHistory?: RetransmissionHistoryOptions;
+  /**
+   * How forwarded packets' header extensions are sent. Default
+   * `"standard"`. See {@link RtpHeaderExtensionMode}.
+   * @see tests/media/rtpSender.test.ts "forward モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
+   */
+  headerExtensionMode?: RtpHeaderExtensionMode;
 };
 
 // RTCRtpSender sends one media stream: negotiation parameters, track binding,
@@ -258,6 +275,12 @@ export class RTCRtpSender {
    * are omitted instead of switching the whole stream.
    */
   private headerExtensionAllowMixed = true;
+  /**
+   * How forwarded packets' header extensions are sent (see
+   * {@link RtpHeaderExtensionMode}). Applies from the next `sendRtp()`.
+   * @see tests/media/rtpSender.test.ts "forward モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
+   */
+  headerExtensionMode: RtpHeaderExtensionMode = "standard";
   /** @internal Set by the negotiation from the transceiver. */
   setHeaderExtensionAllowMixed(allowMixed: boolean) {
     this.headerExtensionAllowMixed = allowMixed;
@@ -364,6 +387,9 @@ export class RTCRtpSender {
     this.retransmissionHistory = new RetransmissionHistory(
       options.retransmissionHistory,
     );
+    if (options.headerExtensionMode !== undefined) {
+      this.headerExtensionMode = options.headerExtensionMode;
+    }
     this.kind =
       typeof this.trackOrKind === "string"
         ? this.trackOrKind
@@ -1307,44 +1333,52 @@ export class RTCRtpSender {
     const inputProfileIsRfc8285 =
       header.extensionProfile === ExtensionProfiles.OneByte ||
       isTwoByteExtensionProfile(header.extensionProfile);
-    // A generic RFC 3550 profile block is opaque, so it cannot be carried
-    // next to RFC 8285 elements: rebuild the packet in the stream's RFC 8285
-    // form so MID / TWCC / abs-send-time and other negotiated extensions are
-    // stamped. For RFC 8285 inputs, drop forwarded elements that cannot fit
-    // the chosen stream form, and without extmap-allow-mixed keep every
-    // packet of the stream in the same form.
-    let forwarded = inputProfileIsRfc8285 ? header.extensions : [];
-    if (!inputProfileIsRfc8285) {
-      header.extensionProfile = ExtensionProfiles.OneByte;
-    }
-    const fitsTwoByte = ({ id, payload }: Extension) =>
-      id >= 1 &&
-      id <= HeaderExtensionLimits.twoByteMaxId &&
-      payload.length <= HeaderExtensionLimits.twoByteMaxLength;
-    const fitsOneByte = ({ id, payload }: Extension) =>
-      id >= 1 &&
-      id <= HeaderExtensionLimits.oneByteMaxId &&
-      payload.length >= 1 &&
-      payload.length <= HeaderExtensionLimits.oneByteMaxLength;
-    forwarded = forwarded.filter((extension) =>
-      !this.headerExtensionAllowMixed && !streamUsesTwoByte
-        ? fitsOneByte(extension)
-        : fitsTwoByte(extension),
-    );
-    header.extensions = buildSendHeaderExtensions(
-      forwarded,
-      this.headerExtensions,
-      streamIds,
-    );
-    // RFC 8285: IDs above 14 (or long SDES values) need the two-byte form.
-    // Test: tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
-    header.extensionProfile = selectSendExtensionProfile(
-      header.extensionProfile,
-      header.extensions,
-      streamUsesTwoByte,
-    );
-    if (!this.headerExtensionAllowMixed && !streamUsesTwoByte) {
-      header.extensionProfile = ExtensionProfiles.OneByte;
+    const forwardMode = this.headerExtensionMode === "forward";
+    if (
+      forwardMode &&
+      !inputProfileIsRfc8285 &&
+      (header.extension || header.extensions.length > 0)
+    ) {
+      // "forward": a generic RFC 3550 profile block is sent unchanged. It
+      // cannot share the header with RFC 8285 elements, so the extensions
+      // werift writes (MID / RID / TWCC / abs-send-time) are not added to
+      // this packet.
+      // Test: tests/media/rtpSender.test.ts "forward モードでは汎用 profile の拡張ブロックをそのまま送り、werift の拡張は足さない"
+    } else {
+      // A generic RFC 3550 profile block is opaque, so it cannot be carried
+      // next to RFC 8285 elements: rebuild the packet in the stream's RFC 8285
+      // form so MID / TWCC / abs-send-time and other negotiated extensions are
+      // stamped ("standard"). Forwarded RFC 8285 elements are dropped when
+      // they cannot fit the chosen form: in "standard", without
+      // extmap-allow-mixed every packet of the stream keeps the same form;
+      // in "forward" an element that does not fit one-byte switches only its
+      // packet to two-byte, also without extmap-allow-mixed.
+      let forwarded = inputProfileIsRfc8285 ? header.extensions : [];
+      if (!inputProfileIsRfc8285) {
+        header.extensionProfile = ExtensionProfiles.OneByte;
+      }
+      const keepsOneForm =
+        !forwardMode && !this.headerExtensionAllowMixed && !streamUsesTwoByte;
+      forwarded = forwarded.filter((extension) =>
+        keepsOneForm
+          ? fitsOneByteElement(extension)
+          : fitsTwoByteElement(extension),
+      );
+      header.extensions = buildSendHeaderExtensions(
+        forwarded,
+        this.headerExtensions,
+        streamIds,
+      );
+      // RFC 8285: IDs above 14 (or long SDES values) need the two-byte form.
+      // Test: tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
+      header.extensionProfile = selectSendExtensionProfile(
+        header.extensionProfile,
+        header.extensions,
+        streamUsesTwoByte,
+      );
+      if (keepsOneForm) {
+        header.extensionProfile = ExtensionProfiles.OneByte;
+      }
     }
 
     const useRed =

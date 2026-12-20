@@ -36,6 +36,10 @@ import {
   RTCRtpHeaderExtensionParameters,
 } from "../media/parameters";
 import type { KeyFrameRequestRouting } from "../media/router";
+import {
+  type RtpHeaderExtensionMode,
+  RtpHeaderExtensionModes,
+} from "../media/rtpHeaderExtensionMode";
 import type {
   RetransmissionHistoryOptions,
   RTCRtpSenderOptions,
@@ -572,6 +576,25 @@ export interface PeerConfig {
     RTCRtpSenderOptions["retransmissionHistory"]
   >;
   /**
+   * How each new sender sends the header extensions of packets given to
+   * `sendRtp()` (werift extension, {@link RtpHeaderExtensionMode}).
+   * `setConfiguration()` may change it; the new value applies to senders
+   * created afterwards (`RTCRtpSender.headerExtensionMode` changes one sender).
+   * - `"standard"` (default): for WebRTC peers. Every packet carries the
+   *   negotiated MID / RID / TWCC / abs-send-time, and a stream keeps one
+   *   RFC 8285 form unless `a=extmap-allow-mixed` was negotiated, so
+   *   forwarded elements outside that form and a generic RFC 3550 profile
+   *   block are dropped.
+   * - `"forward"`: for SFU / relays that must keep the forwarded header
+   *   extensions. A generic RFC 3550 profile block is sent unchanged, and
+   *   that packet carries none of werift's extensions (no TWCC sequence, so
+   *   the bandwidth estimator does not see it). An RFC 8285 element that does
+   *   not fit one-byte switches only its packet to two-byte, also when the
+   *   peer did not offer `a=extmap-allow-mixed` (RFC 8285 §6).
+   * @see tests/media/rtpSender.test.ts "rtpHeaderExtensionMode は既定 standard で、指定した値が新しい sender に渡り、setConfiguration 後は以降の sender に使われる"
+   */
+  rtpHeaderExtensionMode: RtpHeaderExtensionMode;
+  /**
    * How local SDP marks inactive / stopped m-lines (see {@link CompatibilityOptionValues}).
    * Cannot be changed after construction.
    * - `"standard"` (default): an accepted `inactive` m-line keeps a non-zero port, as JSEP
@@ -1006,6 +1029,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     sctp: { mtu: DEFAULT_SCTP_MTU },
     pendingRtp: false,
     retransmissionHistory: {},
+    rtpHeaderExtensionMode: "standard",
     mLineReuse: "standard",
     transceiverPairing: "byKind",
     keyFrameRequestRouting: "fallback",
@@ -1426,6 +1450,15 @@ export function mergePeerConfiguration(
         `${option} cannot be changed`,
       );
     }
+  }
+
+  if (
+    normalizedConfig.rtpHeaderExtensionMode !== undefined &&
+    !RtpHeaderExtensionModes.includes(normalizedConfig.rtpHeaderExtensionMode)
+  ) {
+    throw createWebRtcTypeError(
+      `rtpHeaderExtensionMode must be one of ${RtpHeaderExtensionModes.join(", ")}`,
+    );
   }
 
   if (
