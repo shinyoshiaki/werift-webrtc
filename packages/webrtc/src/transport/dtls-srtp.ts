@@ -106,6 +106,16 @@ export class SrtpAccess {
     this.writable = false;
   }
 
+  /**
+   * Drops the SRTP keys and both permissions for a new DTLS association.
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a new DTLS association drops the SRTP keys and both permissions"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "R: a new association's reset drops every readiness milestone, timestamp, SRTP key and permission, and a waiter is released only by a milestone reached again"
+   */
+  reset(): void {
+    this.sessions = undefined;
+    this.revoke();
+  }
+
   /** Stop writing (early output withdrawn) until the next {@link update}. */
   revokeWrite(): void {
     this.writable = false;
