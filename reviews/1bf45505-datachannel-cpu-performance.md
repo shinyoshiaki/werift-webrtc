@@ -6,7 +6,7 @@ ide:
   dock: right
   baseCommit: "fc777f82d987b96f47d1eea18f24159b1e776879"
   lineBase:
-    ".": "659e9b7365e63ad5abd7c5fbbf5b0b570f67a8fb"
+    ".": "009ecb6291170eedc0d950ff5f5b737dce980c76"
 ---
 # DataChannel のパケットあたり CPU コスト削減（#7）レビュー解説
 
@@ -183,15 +183,16 @@ COOKIE-ECHO に同梱した DATA の T3-rtx が止まる不具合が見つかり
 
 確認方法: [packages/webrtc/tests/datachannel/sendSnapshot.test.ts](review-file:packages/webrtc/tests/datachannel/sendSnapshot.test.ts)、[packages/webrtc/tests/pbt/datachannelSend/datachannelSendProperty.test.ts](review-file:packages/webrtc/tests/pbt/datachannelSend/datachannelSendProperty.test.ts)、[packages/sctp/tests/sendResult.test.ts](review-file:packages/sctp/tests/sendResult.test.ts)。
 
-## 7. 章 E: レビュー指摘への対応（再レビュー 3 回分）
+## 7. 章 E: レビュー指摘への対応（再レビュー 4 回分）
 
-**結論**: 最終承認前の再レビューで、バンドリング導入後の送信経路と受信経路の不具合が 3 回に分けて見つかり、すべて修正しました。各修正には、修正前の実装で失敗するテストと PBT を付けています。
+**結論**: 最終承認前の再レビューで、バンドリング導入後の送信経路と受信経路の不具合が 4 回に分けて見つかり、すべて修正しました。各修正には、修正前の実装で失敗するテストと PBT を付けています。
 
 | 回 | コミット | 指摘 | 修正の要点 |
 | --- | --- | --- | --- |
 | 1 | `21c1cb345` | 先行パケットの待機中に、後続 DATA が期限切れでも送られる。分割メッセージの完了が失われる。制御チャンクの合計が MTU を超える。`onopen` などの `this` が失われる | `transmitOnce` を 1 パケットずつ確定する形にした。制御チャンクは `selectControlChunks` で MTU 内に収める。T3 は transport に渡した時点で開始する。`handler?.call(this, event)` で呼ぶ |
 | 2 | `6ff3f7a1f` | SRTP の鍵変換が失敗すると旧鍵のハンドルを使う。壁時計の巻き戻しで T3 が延びる。期限切れ後の close で完了コールバックが二重になる | `importKey` の成功後にキャッシュを更新する（5 か所）。T3 の期限と RTT を `performance.now()` で計る。`settleSendWaiter` が `done` を見て一度だけ確定する |
 | 3 | `659e9b736` | 同じパケットの別メッセージの内容が、先頭メッセージの ArrayBuffer 転送で消える | 単一断片のメッセージを `ownedPayload()` でコピーして渡す |
+| 4 | `009ecb629` | handover 後の ICE restart で、新しい相手が直前の selected pair で送る media が捨てられる（develop からの後退） | 受信判定を純関数 `admitIceMedia` に切り出し、旗の解除を media 判定の前に戻す |
 
 ### 7.1 送信経路の作り直し（1 回目）
 
@@ -262,6 +263,64 @@ RE-CONFIG 要求は `planReconfigRequest`（[packages/sctp/src/sctp.ts:2377](rev
 
 確認方法: [packages/sctp/tests/receiveOwnership.test.ts](review-file:packages/sctp/tests/receiveOwnership.test.ts)（ordered / unordered、`structuredClone` / `MessagePort` の組み合わせ。`6ff3f7a1f` では 3 件とも失敗）、PBT [packages/sctp/tests/pbt/receiveOwnership/receiveOwnershipProperty.test.ts](review-file:packages/sctp/tests/pbt/receiveOwnership/receiveOwnershipProperty.test.ts)（61 シード中 36 が `6ff3f7a1f` で失敗）。
 
+### 7.4 handover 後の ICE restart と media の受信判定（4 回目）
+
+**結論**: `onIceDatagram` に足した「非 media は早く抜ける」処理が、`previousPairOfReplacedAssociation` を下ろす処理より前に来ていたため、develop から後退していました。判定を副作用のない関数に切り出し、develop と同じ順序に戻しました。
+
+<style>
+.adm text{font:12px var(--review-mono);fill:currentColor}
+.adm .box rect{fill:var(--review-surface);stroke:var(--review-border)}
+.adm .removed{stroke:var(--review-danger);stroke-dasharray:6 4;fill:none}
+.adm .added{stroke:var(--review-success);stroke-width:2;fill:none}
+.adm .same{stroke:var(--review-muted);fill:none}
+.adm [data-review-link]{cursor:pointer}
+.adm [data-review-link]:hover rect,.adm [data-review-link]:focus rect{stroke:var(--review-accent)}
+</style>
+<svg class="adm" viewBox="0 0 700 210" role="img" aria-label="onIceDatagram の判定順序の Before / After">
+  <defs>
+    <marker id="arrowadm" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls.ts:1441" tabindex="0">
+    <rect x="10" y="20" width="150" height="44" rx="6"/>
+    <text x="20" y="38">① onIceDatagram</text><text x="20" y="54">dtls.ts:1441</text>
+  </g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls-media-admission.ts:36" tabindex="0">
+    <rect x="200" y="20" width="200" height="44" rx="6"/>
+    <text x="210" y="38">② admitIceMedia</text><text x="210" y="54">旗の解除 → media 判定</text>
+  </g>
+  <g class="box">
+    <rect x="440" y="20" width="170" height="44" rx="6"/>
+    <text x="450" y="38">③ 計上と配送</text><text x="450" y="54">admitted のときだけ</text>
+  </g>
+  <g class="box">
+    <rect x="200" y="110" width="200" height="44" rx="6"/>
+    <text x="210" y="128">④ 早期 return</text><text x="210" y="144">旗を下ろさない（5e901fa51）</text>
+  </g>
+  <line class="same" x1="160" y1="42" x2="200" y2="42" marker-end="url(#arrowadm)"/>
+  <line class="added" x1="400" y1="42" x2="440" y2="42" marker-end="url(#arrowadm)"/>
+  <path class="removed" d="M85 64V132H200" marker-end="url(#arrowadm)"/>
+  <text x="20" y="100">非 media を先に return</text>
+  <g transform="translate(10 175)">
+    <line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text>
+    <line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路</text>
+    <line class="added" x1="270" y1="10" x2="294" y2="10"/><text x="300" y="14">足した経路</text>
+  </g>
+</svg>
+
+① [packages/webrtc/src/transport/dtls.ts:1441](review-diff:packages/webrtc/src/transport/dtls.ts:1441) の `onIceDatagram` は、`syncConnectedAttempt()` を先に呼んだあと、`admitIceMedia` の結果で `previousPairOfReplacedAssociation` を更新し、`admitted` でなければ戻ります。差分の核は [packages/webrtc/src/transport/dtls.ts:1455](review-diff:packages/webrtc/src/transport/dtls.ts:1455) です。
+
+② [packages/webrtc/src/transport/dtls-media-admission.ts:36](review-diff:packages/webrtc/src/transport/dtls-media-admission.ts:36) の `admitIceMedia` は、認証済み pair からの datagram なら種類を問わず旗を下ろします。そのあとで、media か、世代が現在のものか、直前の selected pair なら旗が下りているか、現在の pair の送信元と一致するか、を順に見ます。
+
+③ 受け入れられた datagram だけが、受信量の計上と buffer / 配送に進みます。
+
+④ 前回の版（`5e901fa51`）は、非 media をここで先に返していました。このため、旗が media を受け取ったときにしか下りませんでした。新しい相手が DataChannel だけで始めて ICE restart が起きると、相手が RFC 8445 §9 に従って直前の selected pair で送る RTP / RTCP が、置き換えた association のものとして捨てられました（develop は 185 バイト受信、前回の版は 0 バイト）。
+
+同じ種類の後退がほかにないかも確認しました。ICE の `dataReceived` と `isFreshApplicationReceive` は等価と判断し、変更していません。[packages/webrtc/src/transport/sctp.ts:499](review-file:packages/webrtc/src/transport/sctp.ts:499) の `onSackReceived` の early return には、等価性を確かめる PBT を足しました（コード側の変更はコメントのみ）。
+
+確認方法: [packages/webrtc/tests/issue/927.test.ts:360](review-file:packages/webrtc/tests/issue/927.test.ts:360)（handover → DataChannel だけの新しい相手 → ICE restart → 直前の selected pair の RTP を a が受信する。`5e901fa51` の実装では失敗）、PBT [packages/webrtc/tests/pbt/mediaAdmission/mediaAdmissionProperty.test.ts](review-file:packages/webrtc/tests/pbt/mediaAdmission/mediaAdmissionProperty.test.ts)（develop の順序を写した参照モデルとの一致。旗の解除を media に限る変異では全シードが失敗）、PBT [packages/webrtc/tests/pbt/sackFlush/sackFlushProperty.test.ts](review-file:packages/webrtc/tests/pbt/sackFlush/sackFlushProperty.test.ts)（SACK 通知と develop の無条件 flush が同じ状態になる）。
+
+読む順: [packages/webrtc/src/transport/dtls-media-admission.ts](review-diff:packages/webrtc/src/transport/dtls-media-admission.ts) → [packages/webrtc/src/transport/dtls.ts](review-diff:packages/webrtc/src/transport/dtls.ts) → [packages/webrtc/tests/issue/927.test.ts](review-diff:packages/webrtc/tests/issue/927.test.ts)。
+
 ## 8. 具体例の通し追跡
 
 100 B の JSON を `send()` する場合の流れです。
@@ -283,7 +342,7 @@ RE-CONFIG 要求は `planReconfigRequest`（[packages/sctp/src/sctp.ts:2377](rev
 
 ## 10. 検証結果
 
-このドキュメントの作成にあたり、テストは再実行していません。以下は、チケット 6.10〜6.12 に記録された、各再レビュー対応の実施結果です（いずれも queue-command で実行）。
+このドキュメントの作成にあたり、テストは再実行していません。4 回目（7.4）の対応については、チケット 6.13 に修正内容とテストの内容は記録されていますが、実行コマンドごとの結果は記録されていないため、成功したとは書きません。以下は、チケット 6.10〜6.12 に記録された、1〜3 回目の再レビュー対応の実施結果です（いずれも queue-command で実行）。
 
 - 成功（3 回の対応すべてで）: `npm run sans-io:check`、`npm run test:sans-io`、`npm run ci`（lint:imports、doc:check、type:all、build、import-test、各パッケージ、Chrome の e2e）、pion の interop 28 件、libdatachannel との双方向の疎通、`git diff --check`。
 - `npm run sans-io:scriptc`: 1 回目（`bundle.ts` を変更）と 2 回目（`rtp/.../base.ts` を変更）で実行し成功（scriptc 0.6.0、blocker 0）。3 回目は marked でない `sctp.ts` とテストだけの変更のため、実行していません。
