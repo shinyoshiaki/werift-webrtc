@@ -288,15 +288,39 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
     state: DCState,
     { notifyClosing = true }: { notifyClosing?: boolean } = {},
   ) {
+    this.transitionReadyState(state, notifyClosing, false);
+  }
+
+  /**
+   * Opens a channel the peer announced and queues its open event as a task.
+   * @internal
+   * @see tests/datachannel/acceptance.test.ts "the open event of a channel the peer announced reaches a handler set after awaiting datachannel"
+   */
+  setReadyStateFromRemote() {
+    this.transitionReadyState("open", true, true);
+  }
+
+  private transitionReadyState(
+    state: DCState,
+    notifyClosing: boolean,
+    queueOpenEvent: boolean,
+  ) {
     if (state !== this.readyState) {
       this.readyState = state;
       const onError = (e: unknown) => log("state listener failed", state, e);
+      if (state !== "open") this.cancelQueuedOpenEvent();
       this.stateChange.executeIsolated(onError, state);
       this.stateChanged.executeIsolated(onError, state);
 
       switch (state) {
         case "open":
-          this.fireEvent("open", onError);
+          if (queueOpenEvent) {
+            this.queuedOpenEvent = setImmediate(() =>
+              this.flushQueuedOpenEvent(),
+            );
+          } else {
+            this.fireEvent("open", onError);
+          }
           break;
         case "closed":
           this.fireEvent("close", onError);
@@ -309,6 +333,26 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
       }
       log("change state", state);
     }
+  }
+
+  private queuedOpenEvent?: ReturnType<typeof setImmediate>;
+
+  /**
+   * Fires the queued open event now (before a message for the channel).
+   * @internal
+   * @see tests/datachannel/acceptance.test.ts "the open event of a channel the peer announced reaches a handler set after awaiting datachannel"
+   */
+  flushQueuedOpenEvent() {
+    if (!this.queuedOpenEvent) return;
+    this.cancelQueuedOpenEvent();
+    if (this.readyState !== "open") return;
+    this.fireEvent("open", (e) => log("open listener failed", e));
+  }
+
+  private cancelQueuedOpenEvent() {
+    if (!this.queuedOpenEvent) return;
+    clearImmediate(this.queuedOpenEvent);
+    this.queuedOpenEvent = undefined;
   }
 
   /**

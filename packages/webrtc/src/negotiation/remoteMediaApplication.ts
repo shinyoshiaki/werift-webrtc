@@ -524,7 +524,7 @@ export class RemoteMediaApplication {
       const bundledNonTag = !!group && groupParamSources.get(group) !== entry;
       const ownsGeneration = !preserveCurrentTransport || !!pendingTransport;
 
-      plan.transportUpdates.push(() => {
+      plan.transportUpdates.push(async () => {
         if (remoteMedia.iceParams && ownsGeneration && !bundledNonTag) {
           // A rejected (port 0) m-line is not inactive media.
           const renomination = remoteSdp.media.some(
@@ -549,7 +549,21 @@ export class RemoteMediaApplication {
           }
         }
         if (remoteMedia.dtlsParams && ownsGeneration && !bundledNonTag) {
-          dtlsTransport.setRemoteParams(remoteMedia.dtlsParams);
+          if (
+            remoteSdp.type === "answer" &&
+            this.negotiation.startsNewDtlsAssociation(dtlsTransport)
+          ) {
+            dtlsTransport.retireAssociationPath();
+            try {
+              await this.sctp.resetForNewDtlsAssociation(dtlsTransport);
+            } finally {
+              // The new association starts even when ending the old SCTP association fails.
+              // Test: tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
+              dtlsTransport.beginNewAssociation(remoteMedia.dtlsParams);
+            }
+          } else {
+            dtlsTransport.setRemoteParams(remoteMedia.dtlsParams);
+          }
         }
 
         // # add ICE candidates

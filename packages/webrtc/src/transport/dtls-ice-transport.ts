@@ -24,8 +24,20 @@ class IceTransport implements Transport {
    */
   readonly peerAuthenticated = true;
   private ice: IceConnection;
-  constructor(ice: IceConnection) {
+  /**
+   * Whether DTLS from the previous selected pair is delivered; a new association's carrier starts without it.
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a new association's carrier drops previous selected pair DTLS until it delivers DTLS on a current pair"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "C: a retired carrier sends only over the pair pinned before, receives nothing, and a new association's carrier takes the previous pair's DTLS only after a current pair's"
+   * @see tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
+   * @see tests/issue/927.test.ts "after a handover, an ICE restart with the new peer keeps receiving its DTLS on the previous selected pair"
+   */
+  private acceptPreviousSelectedPair: boolean;
+  constructor(
+    ice: IceConnection,
+    { acceptPreviousSelectedPair }: { acceptPreviousSelectedPair: boolean },
+  ) {
     this.ice = ice;
+    this.acceptPreviousSelectedPair = acceptPreviousSelectedPair;
     this.datagramSubscription = connectionDatagramEvent(ice).subscribe(
       (ctx) => {
         // RFC 8445 §9: after an ICE restart the peer keeps sending on the
@@ -36,7 +48,7 @@ class IceTransport implements Transport {
         // handshake that straddles the restart. The SPED carrier does not
         // use this transport and keeps the strict current-generation rule.
         if (ctx.fromPreviousSelectedPair === true && isDtls(ctx.bytes)) {
-          this.deliver(ctx);
+          if (this.acceptPreviousSelectedPair) this.deliver(ctx);
           return;
         }
         this.deliverAuthenticated(ctx);
@@ -59,6 +71,7 @@ class IceTransport implements Transport {
       isDtls(ctx.bytes) &&
       allowsAuthenticatedDtlsDelivery(ctx, (this.ice as Connection).generation)
     ) {
+      this.acceptPreviousSelectedPair = true;
       this.deliver(ctx);
     }
   }
@@ -101,8 +114,33 @@ class IceTransport implements Transport {
 
   readonly send = (data: Buffer, _addr?: Address) => {
     if (this.closed) return Promise.resolve();
+    if (this.retired) return this.pinned?.(data) ?? Promise.resolve();
     return this.ice.send(data);
   };
+
+  private pinned?: (data: Buffer) => Promise<void>;
+  private retired = false;
+
+  /**
+   * Remembers the selected pair for the sends after retire().
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "pin() alone leaves an IceTransport sending over ICE"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "C: a retired carrier sends only over the pair pinned before, receives nothing, and a new association's carrier takes the previous pair's DTLS only after a current pair's"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceTransport sends over the pair pinned before the selection was cleared, and receives nothing"
+   */
+  pin() {
+    if (!this.retired) this.pinned = pinnedPairSender(this.ice) ?? this.pinned;
+  }
+
+  /**
+   * Stops receiving and sends only over the pinned pair, for the replaced association's goodbye.
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceTransport sends over the pair pinned before the selection was cleared, and receives nothing"
+   */
+  retire() {
+    if (this.closed || this.retired) return;
+    this.pinned ??= pinnedPairSender(this.ice);
+    this.retired = true;
+    this.datagramSubscription.unSubscribe();
+  }
 
   /** Detach DTLS from ICE: no more DTLS records in either direction. */
   async close() {
@@ -120,5 +158,25 @@ class IceTransport implements Transport {
   }
 }
 
+/**
+ * Sends directly over the pair selected now (none when nothing is selected).
+ * @internal
+ * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceTransport sends over the pair pinned before the selection was cleared, and receives nothing"
+ */
+export function pinnedPairSender(
+  ice: IceConnection,
+): ((data: Buffer) => Promise<void>) | undefined {
+  const pair = (ice as Connection).nominated;
+  if (!pair) return undefined;
+  return async (data) => {
+    await pair.protocol.sendData(data, pair.remoteAddr);
+  };
+}
+
 /** @internal DTLS socket carrier over the nominated ICE pair. */
-export const createIceTransport = (ice: IceConnection) => new IceTransport(ice);
+export const createIceTransport = (
+  ice: IceConnection,
+  options: { acceptPreviousSelectedPair: boolean } = {
+    acceptPreviousSelectedPair: true,
+  },
+) => new IceTransport(ice, options);

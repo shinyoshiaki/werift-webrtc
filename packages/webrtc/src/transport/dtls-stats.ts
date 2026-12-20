@@ -85,7 +85,7 @@ export interface DtlsTransportStatsSource extends DtlsTransportStats {
   iceTransport: RTCIceTransport;
   dtls?: DtlsSocket;
   localCertificate?: RTCCertificate;
-  /** Only while connected; see RTCDtlsTransport.remoteCertificateForStats. */
+  /** Only while connected; see RTCDtlsTransport.currentRemoteCertificate. */
   remoteCertificate?: Buffer;
   remoteFingerprints?: readonly RTCDtlsFingerprint[];
   applicationQueue: EarlyQueueStats;

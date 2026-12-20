@@ -89,6 +89,7 @@ export class RTCSctpTransport {
 
   dtlsTransport!: RTCDtlsTransport;
   sctp!: SCTP;
+  private bridge?: BridgeDtls;
 
   readonly onDataChannel = new Event<[RTCDataChannel]>();
   readonly id = randomUUID().toString();
@@ -301,11 +302,17 @@ export class RTCSctpTransport {
    * Discard the current association (ABORT, attached channels close) and
    * bind a new, unstarted one (on the same DTLS transport by default).
    * Channels whose DATA_CHANNEL_OPEN was not sent stay, without stream ID.
+   * @see tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
    * @see tests/issue/815.test.ts "a move to a DTLS transport with a decided role assigns its parity; a reset association waits for the next negotiation"
    */
   async resetAssociation(dtlsTransport = this.dtlsTransport) {
     this.releaseUnannouncedStreamIds();
-    await this.stop();
+    try {
+      await this.stop();
+    } catch (error) {
+      log("stopping the reset association failed", error);
+      this.closeDataChannels({ clearQueue: false, includeQueued: false });
+    }
     this.awaitingDcepAck.clear();
     this.dataChannelQueue = this.dataChannelQueue.filter(([channel]) =>
       this.unannounced.has(channel),
@@ -364,11 +371,9 @@ export class RTCSctpTransport {
     this.awaitingDcepAck.clear();
     this.stopped = false;
     this.setState("connecting", false);
-    this.sctp = new SCTP(
-      new BridgeDtls(this.dtlsTransport),
-      this.port,
-      this.sctpOptions,
-    );
+    this.bridge?.detach();
+    this.bridge = new BridgeDtls(this.dtlsTransport);
+    this.sctp = new SCTP(this.bridge, this.port, this.sctpOptions);
     const association = this.sctp;
 
     this.eventDisposer = [
@@ -825,7 +830,7 @@ export class RTCSctpTransport {
                 channel,
               );
               if (channel.readyState === "connecting") {
-                channel.setReadyState("open");
+                channel.setReadyStateFromRemote();
               }
               return this.receiveDone;
             } else if (existing.readyState !== "open") {
@@ -967,6 +972,7 @@ export class RTCSctpTransport {
         ? 0
         : data.length;
 
+    channel.flushQueuedOpenEvent();
     // Test: tests/issue/815.notification.test.ts "message: later listeners and later messages are delivered"
     channel.onMessage.executeIsolated1(messageListenerError, msg);
     // The DOM-style "message" event is only built when something observes it:
@@ -1576,17 +1582,27 @@ export class RTCSctpCapabilities {
   }
 }
 
+/**
+ * Carries SCTP over DTLS until detach() cuts off a replaced association.
+ * @see tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
+ */
 class BridgeDtls implements Transport {
   private dtls: RTCDtlsTransport;
+  private detached = false;
 
   constructor(dtls: RTCDtlsTransport) {
     this.dtls = dtls;
   }
   set onData(onData: (buf: Buffer) => void) {
+    if (this.detached) return;
     this.dtls.dataReceiver = onData;
   }
-  readonly send = (data: Buffer) => {
+  readonly send = async (data: Buffer) => {
+    if (this.detached) return;
     return this.dtls.sendData(data);
   };
+  detach() {
+    this.detached = true;
+  }
   close() {}
 }
