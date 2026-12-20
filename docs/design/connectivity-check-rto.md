@@ -49,10 +49,54 @@ Conditions that fail early on develop:
   through a triggered check within the 30 s `incomingCheckTimeout` grace when
   the later side sends a check to a failed pair. Both sides exhausting their
   pairs requires both filters + a start offset + an initial loss burst
-  covering all sends (2.0 s offset / 1.0 s burst measured above, or symmetric
+  covering all sends (0.2 s offset / 1.0 s burst measured above, or symmetric
   initial loss without a NAT filter); then no trigger exists and the
   connection fails at the grace (or immediately with grace 0).
 - **`incomingCheckTimeout: 0`**: connection failure occurs at 1.55 s.
+
+### S2 develop vs this change (same condition, real time)
+
+The S2 deadlock condition (both `filterUntilSent` NAT filters, `b` starts
+0.2 s before `a`, both lose every outgoing STUN send for the first 1.0 s,
+`incomingCheckTimeout: 3`) was re-run in real time on a temporary worktree of
+the then-current develop (`93c400b1b`, `git worktree add --detach`) and on
+this branch with default settings (no `connectivityCheckRto`), 3 runs each
+with identical results:
+
+| Revision | Outcome | Elapsed | `requestsSent` (a / b) | `retransmissionsSent` (both sides) | Pair states |
+| --- | --- | --- | --- | --- | --- |
+| develop `93c400b1b` | **failed / failed** | 3.20 s (grace 3 s) | 1 / 1 | 8 | all FAILED |
+| this change (defaults) | **connected / connected** | 3.51 s | 1 / 1 | 5 | all SUCCEEDED |
+| develop `93c400b1b`, no loss burst (control) | connected / connected | 0.35 s | 1 / 1 | 3 | all SUCCEEDED |
+
+On develop every one of the 5 sends per side (0 / 0.05 / 0.15 / 0.35 / 0.75 s)
+falls in the 1.0 s burst, both pairs fail at 1.55 / 1.75 s and no check is
+left to trigger recovery, so both sides fail at the grace. With the new
+schedule the 3.5 s send of `b` passes `a`'s opened filter and both sides
+connect in their original transaction (no triggered check: `requestsSent`
+stays 1 per side).
+
+The same comparison is fixed as an executable A/B pair in
+`packages/ice/tests/ice/connectivity-check-scenarios.test.ts` at 0.1 scale
+(shared Arrange `runBothFilteredLossBurst` in `packages/ice/tests/utils.ts`):
+
+- `S2 baseline: the develop schedule deadlocks ...` injects the develop
+  schedule (`developConnectivityCheckRto`: 50 / 100 / 200 / 400 / 800 ms,
+  never capped, same transaction code path) and asserts both sides reject at
+  the grace with all pairs FAILED, `requestsSent` 1 / 1 and
+  `retransmissionsSent` 8 — the values measured on develop above.
+- `S2: the same condition connects with the new default schedule` runs the
+  identical condition with the scaled default schedule and asserts both
+  sides connect within the first transaction's lifetime with `requestsSent`
+  1 / 1.
+- The `develop schedule baseline` block of the same file fixes the other
+  develop rows of the table above under the identical conditions: S1 with a
+  1.6 s delayed answer only recovers through a triggered check
+  (`requestsSent >= 2`, while the new schedule keeps 1), S3 with a 2.5 s RTT
+  fails on both sides, and S4 with 0.8 / 2 / 4 s bursts fails with all pairs
+  FAILED and `retransmissionsSent` 8. Each scenario therefore has a
+  develop-schedule test that must fail (or need a triggered check) next to
+  the new-schedule test that must succeed.
 
 The regression tests use the shared `filterUntilSent` NAT filter helper
 (`packages/ice/tests/utils.ts`) for S1/S2 and scaled real-time scenarios for

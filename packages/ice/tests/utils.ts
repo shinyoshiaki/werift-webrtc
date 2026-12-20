@@ -5470,6 +5470,67 @@ export function filterUntilSent(connection: Connection) {
   };
 }
 
+/**
+ * Shared Arrange: the develop (pre-change) UDP check schedule expressed with
+ * the new policy options. develop sent with `{ retransmissions: 4 }`,
+ * `RETRY_RTO = 50` ms and unbounded doubling: 50 / 100 / 200 / 400 / 800 ms
+ * (sends at 0 / 0.05 / 0.15 / 0.35 / 0.75 s, failure at 1.55 s). `maxMs` is
+ * set above the last wait so the cap never applies, reproducing that exact
+ * schedule; `scale` shrinks it with the same ratio as the scenario timings.
+ */
+export function developConnectivityCheckRto(scale = 1) {
+  return {
+    initialMs: 50 * scale,
+    maxMs: 10_000,
+    retransmissions: 4,
+  };
+}
+
+/**
+ * Shared Arrange + Act of S2: both peers behind address-dependent NAT
+ * filters, `b` starts `offsetMs` before `a`, and both lose every outgoing
+ * STUN send for `burstMs` from the start (an initial loss burst). Returns
+ * the settled `connect()` results, elapsed time and pair counters so a test
+ * can compare the develop schedule with the new policy under one condition.
+ */
+export async function runBothFilteredLossBurst(
+  options: Partial<IceOptions>,
+  { offsetMs, burstMs }: { offsetMs: number; burstMs: number },
+) {
+  const { a, b, close } = await createLoopbackCheckPair(options);
+  try {
+    filterUntilSent(a);
+    filterUntilSent(b);
+    dropOutgoingStunFor(a, burstMs);
+    dropOutgoingStunFor(b, burstMs);
+    const startedAt = Date.now();
+    const bConnecting = b.connect();
+    bConnecting.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, offsetMs));
+    const results = await Promise.allSettled([a.connect(), bConnecting]);
+    const pairs = [...a.candidatePairs, ...b.candidatePairs];
+    return {
+      statuses: results.map((result) => result.status),
+      states: [a.state, b.state],
+      elapsedMs: Date.now() - startedAt,
+      pairStates: pairs.map((pair) => pair.state),
+      requestsSent: [a, b].map((connection) =>
+        connection.candidatePairs.reduce(
+          (sum, pair) => sum + pair.requestsSent,
+          0,
+        ),
+      ),
+      retransmissionsSent: pairs.reduce(
+        (sum, pair) => sum + pair.retransmissionsSent,
+        0,
+      ),
+      nominated: [a.nominated, b.nominated],
+    };
+  } finally {
+    await close();
+  }
+}
+
 /** Arrange: delay every outgoing STUN send of `connection` by `delayMs` (one-way path delay). */
 export function delayOutgoingStun(connection: Connection, delayMs: number) {
   if (delayMs <= 0) return;
