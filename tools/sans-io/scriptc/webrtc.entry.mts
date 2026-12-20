@@ -2,6 +2,7 @@
 // Wraps class based APIs (mostly the GCC estimators) in number and string
 // functions for the C ABI.
 
+import { CompatibilityOptionValues } from "../../../packages/webrtc/src/api/compatibilityOptions.ts";
 import {
   createWebRtcDomException,
   createWebRtcTypeError,
@@ -11,35 +12,111 @@ import {
   RtpHeader,
   RtpPacket,
 } from "../../../packages/webrtc/src/imports/rtpSansIo.ts";
-import { useSdesMid } from "../../../packages/webrtc/src/media/extension/rtpExtension.ts";
-import { CumulativeResult } from "../../../packages/webrtc/src/media/sender/cumulativeResult.ts";
-import { TwccFeedbackAdapter } from "../../../packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts";
-import { RetransmissionHistory } from "../../../packages/webrtc/src/media/sender/retransmissionHistory.ts";
-import { stripUnsupportedConstraints } from "../../../packages/webrtc/src/media/trackConstraints.ts";
-import { parseCandidateAttribute } from "../../../packages/webrtc/src/transport/iceCandidateAttribute.ts";
-import { CompatibilityOptionValues } from "../../../packages/webrtc/src/api/compatibilityOptions.ts";
-import { WrittenRtpTimeline } from "../../../packages/webrtc/src/media/sender/writtenTimeline.ts";
-import {
-  POLYFILL_GLOBAL_CONSTRUCTORS,
-  PolyfillTargets,
-  resolvePolyfillTargets,
-} from "../../../packages/webrtc/src/polyfill/targets.ts";
-import { bindTrackStop } from "../../../packages/webrtc/src/polyfill/trackStop.ts";
-import { toDOMString, toEnum } from "../../../packages/webrtc/src/webidl.ts";
-import { useNACK } from "../../../packages/webrtc/src/media/extension/rtcpFeedback.ts";
 import {
   cloneCodecParameters,
+  defaultCodecs,
+  supportedAudioCodecs,
+  supportedCodecs,
+  supportedVideoCodecs,
+  useAV1,
+  useG722,
   useOPUS,
+  usePCMA,
   useVP8,
 } from "../../../packages/webrtc/src/media/codec.ts";
 import {
+  useFIR,
+  useNACK,
+  useTWCC,
+} from "../../../packages/webrtc/src/media/extension/rtcpFeedback.ts";
+import {
+  useAbsSendTime,
+  useAudioLevelIndication,
+  useDependencyDescriptor,
+  useRepairedRtpStreamId,
+  useSdesMid,
+  useSdesRTPStreamId,
+  useTransportWideCC,
+  useVideoOrientation,
+} from "../../../packages/webrtc/src/media/extension/rtpExtension.ts";
+import {
+  RTCRtcpFeedback,
   RTCRtcpParameters,
   RTCRtpCodingParameters,
   RTCRtpHeaderExtensionParameters,
   RTCRtpRtxParameters,
   RTCRtpSimulcastParameters,
 } from "../../../packages/webrtc/src/media/parameters.ts";
+import { CumulativeResult } from "../../../packages/webrtc/src/media/sender/cumulativeResult.ts";
 import {
+  type AckedPacketSample,
+  AcknowledgedBitrateEstimator,
+  BitrateEstimator,
+} from "../../../packages/webrtc/src/media/sender/estimators/gcc/acknowledgedBitrateEstimator.ts";
+import { AimdRateControl } from "../../../packages/webrtc/src/media/sender/estimators/gcc/aimdRateControl.ts";
+import { AlrDetector } from "../../../packages/webrtc/src/media/sender/estimators/gcc/alrDetector.ts";
+import {
+  getBandwidthLimitedCause,
+  isRttAboveLimit,
+  maxProbeBitrateBps,
+} from "../../../packages/webrtc/src/media/sender/estimators/gcc/bandwidthLimitedCause.ts";
+import {
+  GCC_KNOWN_DIFFERENCES,
+  kAimdDecreaseOffsetBps,
+  kAimdMinIncreaseRateBpsPerSecond,
+  kAimdMinMultiplicativeIncreaseBps,
+  kAimdThroughputUpperOffsetBps,
+  kBitrateWindowMs,
+  kBurstTimeMs,
+  kDefaultPaceMultiplier,
+  kDefaultPaceMultiplierWithSendSideBwe,
+  kDefaultStartBitrateBps,
+  kGoogCcProcessIntervalMs,
+  kLossBasedBackoffFactor,
+  kLossBasedIncreaseFactor,
+  kLossDecreaseThreshold,
+  kLossIncreaseFactor,
+  kLossIncreaseThreshold,
+  kProbeDropThroughputFraction,
+  kProbeMinIntervalMs,
+  kProbePaddingMaxBurst,
+  kProbePaddingPacketBytes,
+  kProbeRecoveryScale,
+  kRttBasedBackOffBandwidthFloorBps,
+  kRttBasedBackOffDropFraction,
+  kRttBasedBackOffDropIntervalMs,
+  kSentInfoMaxAgeMs,
+  kStartPhaseLossReportMinPackets,
+  kStartPhaseMs,
+  kStreamTimeOutMs,
+} from "../../../packages/webrtc/src/media/sender/estimators/gcc/constants.ts";
+import { InterArrivalDelta } from "../../../packages/webrtc/src/media/sender/estimators/gcc/interArrivalDelta.ts";
+import { IntervalBudget } from "../../../packages/webrtc/src/media/sender/estimators/gcc/intervalBudget.ts";
+import { LinkCapacityEstimator } from "../../../packages/webrtc/src/media/sender/estimators/gcc/linkCapacityEstimator.ts";
+import { LossBasedBwe } from "../../../packages/webrtc/src/media/sender/estimators/gcc/lossBasedBwe.ts";
+import { OveruseDetector } from "../../../packages/webrtc/src/media/sender/estimators/gcc/overuseDetector.ts";
+import { ProbeController } from "../../../packages/webrtc/src/media/sender/estimators/gcc/probeController.ts";
+import {
+  computeFeedbackRttStats,
+  RttBasedBackoff,
+} from "../../../packages/webrtc/src/media/sender/estimators/gcc/rttBasedBackoff.ts";
+import { TrendlineEstimator } from "../../../packages/webrtc/src/media/sender/estimators/gcc/trendlineEstimator.ts";
+import { TwccFeedbackAdapter } from "../../../packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts";
+import { RetransmissionHistory } from "../../../packages/webrtc/src/media/sender/retransmissionHistory.ts";
+import { SenderReportHistory } from "../../../packages/webrtc/src/media/sender/senderReportHistory.ts";
+import { WrittenRtpTimeline } from "../../../packages/webrtc/src/media/sender/writtenTimeline.ts";
+import {
+  constraintFitnessDistance,
+  findFailedRequiredConstraint,
+  findUnsupportedRequiredConstraint,
+  stripUnsupportedConstraints,
+} from "../../../packages/webrtc/src/media/trackConstraints.ts";
+import { IceRestartRequest } from "../../../packages/webrtc/src/negotiation/iceRestartRequest.ts";
+import { ridRouteKey } from "../../../packages/webrtc/src/negotiation/internalState.ts";
+import {
+  applyUserAgent,
+  assertUserAgentOption,
+  installUserAgent,
   parseUserAgentOption,
   resolveInstalledUserAgent,
 } from "../../../packages/webrtc/src/polyfill/browserIdentity.ts";
@@ -49,28 +126,21 @@ import {
   rtpCodecFromMimeType,
 } from "../../../packages/webrtc/src/polyfill/rtpCodec.ts";
 import {
-  type AckedPacketSample,
-  AcknowledgedBitrateEstimator,
-} from "../../../packages/webrtc/src/media/sender/estimators/gcc/acknowledgedBitrateEstimator.ts";
-import { AimdRateControl } from "../../../packages/webrtc/src/media/sender/estimators/gcc/aimdRateControl.ts";
-import { AlrDetector } from "../../../packages/webrtc/src/media/sender/estimators/gcc/alrDetector.ts";
-import { maxProbeBitrateBps } from "../../../packages/webrtc/src/media/sender/estimators/gcc/bandwidthLimitedCause.ts";
-import { kDefaultStartBitrateBps } from "../../../packages/webrtc/src/media/sender/estimators/gcc/constants.ts";
-import { InterArrivalDelta } from "../../../packages/webrtc/src/media/sender/estimators/gcc/interArrivalDelta.ts";
-import { IntervalBudget } from "../../../packages/webrtc/src/media/sender/estimators/gcc/intervalBudget.ts";
-import { LinkCapacityEstimator } from "../../../packages/webrtc/src/media/sender/estimators/gcc/linkCapacityEstimator.ts";
-import { LossBasedBwe } from "../../../packages/webrtc/src/media/sender/estimators/gcc/lossBasedBwe.ts";
-import { OveruseDetector } from "../../../packages/webrtc/src/media/sender/estimators/gcc/overuseDetector.ts";
-import { ProbeController } from "../../../packages/webrtc/src/media/sender/estimators/gcc/probeController.ts";
-import { RttBasedBackoff } from "../../../packages/webrtc/src/media/sender/estimators/gcc/rttBasedBackoff.ts";
-import { TrendlineEstimator } from "../../../packages/webrtc/src/media/sender/estimators/gcc/trendlineEstimator.ts";
-import { SenderReportHistory } from "../../../packages/webrtc/src/media/sender/senderReportHistory.ts";
-import { IceRestartRequest } from "../../../packages/webrtc/src/negotiation/iceRestartRequest.ts";
-import { ridRouteKey } from "../../../packages/webrtc/src/negotiation/internalState.ts";
+  POLYFILL_GLOBAL_CONSTRUCTORS,
+  PolyfillTargets,
+  resolvePolyfillTargets,
+} from "../../../packages/webrtc/src/polyfill/targets.ts";
+import { bindTrackStop } from "../../../packages/webrtc/src/polyfill/trackStop.ts";
+import {
+  candidateFieldsFromValues,
+  emptyCandidateFields,
+  parseCandidateAttribute,
+} from "../../../packages/webrtc/src/transport/iceCandidateAttribute.ts";
 import {
   ConnectionStates,
   SignalingStates,
 } from "../../../packages/webrtc/src/types/domain.ts";
+import { toDOMString, toEnum } from "../../../packages/webrtc/src/webidl.ts";
 
 export function nackFeedbackType(): string {
   return useNACK().type;
@@ -268,7 +338,10 @@ export function cumulativeResultReceiveBitrate(
   return result.receiveBitrate;
 }
 
-export function twccFeedbackAdapterSends(wideSeq: number, nowMs: number): number {
+export function twccFeedbackAdapterSends(
+  wideSeq: number,
+  nowMs: number,
+): number {
   const adapter = new TwccFeedbackAdapter(1000);
   const extSeq = adapter.onSent({
     wideSeq,
@@ -333,4 +406,144 @@ export function trackStopBinderAvailable(): number {
 
 export function webidlEnumValue(value: string): string {
   return toEnum(value, ["a", "b"], "facade") ?? toDOMString(value, "facade");
+}
+
+/** Summary of the extra codec declarations and supported codec lists. */
+export function codecVariantsSummary(): string {
+  const defaults = defaultCodecs();
+  return `${defaults.audio.length}:${defaults.video.length}:${useAV1().mimeType}:${usePCMA().payloadType}:${useG722().payloadType}:${supportedCodecs.length}:${supportedVideoCodecs.length}:${supportedAudioCodecs.length}`;
+}
+
+/** Types of the FIR and TWCC RTCP feedback declarations. */
+export function rtcpFeedbackTypes(): string {
+  return `${useFIR().type}:${useTWCC().type}`;
+}
+
+/** Lengths of the URIs of all RTP header extension helpers. */
+export function rtpExtensionUriLengths(): number {
+  return (
+    useSdesRTPStreamId().uri.length +
+    useRepairedRtpStreamId().uri.length +
+    useTransportWideCC().uri.length +
+    useAbsSendTime().uri.length +
+    useDependencyDescriptor().uri.length +
+    useAudioLevelIndication().uri.length +
+    useVideoOrientation().uri.length
+  );
+}
+
+/** Type and parameter length of a plain RTCRtcpFeedback. */
+export function rtcpFeedbackParameters(): number {
+  const feedback = new RTCRtcpFeedback({ type: "nack", parameter: "pli" });
+  return feedback.type.length + (feedback.parameter?.length ?? 0);
+}
+
+/** Bayesian BitrateEstimator after two samples. */
+export function bayesianBitrateEstimate(bytes: number): number {
+  const estimator = new BitrateEstimator();
+  estimator.update(0, bytes);
+  estimator.update(100, bytes);
+  estimator.expectFastRateChange();
+  return estimator.bitrate();
+}
+
+/** Bandwidth-limited cause and RTT-limit flag from the GCC helpers. */
+export function bandwidthCauseInfo(usage: string, rttMs: number): number {
+  const selected =
+    usage === "overuse"
+      ? "overuse"
+      : usage === "underuse"
+        ? "underuse"
+        : "normal";
+  const cause = getBandwidthLimitedCause(
+    selected,
+    isRttAboveLimit(rttMs),
+    "increasing",
+  );
+  return cause.length + (isRttAboveLimit(rttMs) ? 1 : 0);
+}
+
+/** Sum of the GCC rate-control constants and the documented differences count. */
+export function gccConstantSum(): number {
+  return (
+    kStartPhaseMs +
+    kStartPhaseLossReportMinPackets +
+    kBurstTimeMs +
+    kStreamTimeOutMs +
+    kBitrateWindowMs +
+    kAimdDecreaseOffsetBps +
+    kAimdMinIncreaseRateBpsPerSecond +
+    kAimdMinMultiplicativeIncreaseBps +
+    kAimdThroughputUpperOffsetBps +
+    kLossIncreaseThreshold +
+    kLossDecreaseThreshold +
+    kLossBasedIncreaseFactor +
+    kLossBasedBackoffFactor +
+    kLossIncreaseFactor +
+    kDefaultPaceMultiplier +
+    kDefaultPaceMultiplierWithSendSideBwe +
+    kProbeMinIntervalMs +
+    kProbeRecoveryScale +
+    kRttBasedBackOffDropFraction +
+    kRttBasedBackOffDropIntervalMs +
+    kRttBasedBackOffBandwidthFloorBps +
+    kProbeDropThroughputFraction +
+    kProbePaddingPacketBytes +
+    kProbePaddingMaxBurst +
+    kSentInfoMaxAgeMs +
+    kGoogCcProcessIntervalMs +
+    GCC_KNOWN_DIFFERENCES.length
+  );
+}
+
+/** Computed feedback RTT stats (feedback minus recv, or -1 when unavailable). */
+export function feedbackRttStatsSum(
+  recvMs: number,
+  feedbackTimeMs: number,
+): number {
+  const stats = computeFeedbackRttStats(
+    [{ sendMs: 0, recvMs }],
+    feedbackTimeMs,
+  );
+  return stats ? stats.maxFeedbackRttMs + stats.minPropagationRttMs : -1;
+}
+
+/** Unsupported / failed constraint names and the fitness distance for a deviceId. */
+export function constraintHelpers(actual: string, expected: string): string {
+  const unsupported = findUnsupportedRequiredConstraint({
+    width: { exact: 1 },
+  });
+  const failed = findFailedRequiredConstraint([{ deviceId: actual }], {
+    deviceId: { exact: expected },
+  });
+  const distance = constraintFitnessDistance(
+    { deviceId: actual },
+    { deviceId: expected },
+    "ideal",
+  );
+  return `${unsupported ?? ""}|${failed ?? ""}|${distance}`;
+}
+
+/** Applies and installs the polyfill user agent into a plain object. */
+export function browserIdentityHelpers(explicit: string): string {
+  const target: { userAgent?: unknown } = {};
+  assertUserAgentOption(explicit === "" ? undefined : explicit);
+  installUserAgent(target, explicit === "" ? undefined : explicit);
+  const installed = target.userAgent;
+  applyUserAgent(target, "test");
+  return typeof installed === "string" ? installed : "";
+}
+
+/** Summary of candidate fields constructed from typed values and the empty fields. */
+export function iceCandidateFieldsSummary(): string {
+  const fields = candidateFieldsFromValues({
+    foundation: "f",
+    component: 1,
+    protocol: "udp",
+    priority: 1,
+    ip: "1.2.3.4",
+    port: 9,
+    type: "host",
+  });
+  return `${fields.foundation ?? ""}:${fields.component ?? ""}:${fields.address ?? ""}:${emptyCandidateFields.foundation ?? ""}`;
 }

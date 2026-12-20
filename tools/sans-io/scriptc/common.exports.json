@@ -113,5 +113,131 @@
       "string"
     ],
     "returns": "f64"
+  },
+  {
+    "export": "derAdditionalEncodings",
+    "symbol": "werift_common_der_additional_encodings",
+    "params": [],
+    "returns": "bytes"
+  },
+  {
+    "export": "extraRandom32",
+    "symbol": "werift_common_extra_random32",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "xorBytes",
+    "symbol": "werift_common_xor_bytes",
+    "params": [
+      "bytes",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "xorArrayBytes",
+    "symbol": "werift_common_xor_array_bytes",
+    "params": [
+      "bytes",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "bufferWriterBytes",
+    "symbol": "werift_common_buffer_writer_bytes",
+    "params": [
+      "f64",
+      "f64",
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "bufferWriterReused",
+    "symbol": "werift_common_buffer_writer_reused",
+    "params": [
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "bufferWriterLEBytes",
+    "symbol": "werift_common_buffer_writer_le_bytes",
+    "params": [
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "bufferReaderCount",
+    "symbol": "werift_common_buffer_reader_count",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "arrayBufferRoundTrip",
+    "symbol": "werift_common_array_buffer_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "dumpBufferHex",
+    "symbol": "werift_common_dump_buffer_hex",
+    "params": [
+      "bytes"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "bitWriterBuffer",
+    "symbol": "werift_common_bit_writer_buffer",
+    "params": [
+      "f64",
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "bitWriter2Buffer",
+    "symbol": "werift_common_bit_writer2_buffer",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "bufferChainBytes",
+    "symbol": "werift_common_buffer_chain_bytes",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "bitStreamRoundTrip",
+    "symbol": "werift_common_bit_stream_round_trip",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "numberExtras",
+    "symbol": "werift_common_number_extras",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
   }
 ]

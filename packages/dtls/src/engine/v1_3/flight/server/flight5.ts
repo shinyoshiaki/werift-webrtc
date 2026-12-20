@@ -3,7 +3,7 @@ import { Finished } from "../../../../handshake/message/finished";
 import { AlertDesc } from "../../../../record/const";
 import { DtlsProtocolError } from "../../../../version";
 import type { Dtls13Host } from "../../host";
-import { log } from "../../types";
+import { log } from "../../log";
 
 /**
  * Flight 5 receive (server): client {Certificate* CertificateVerify* Finished}.
