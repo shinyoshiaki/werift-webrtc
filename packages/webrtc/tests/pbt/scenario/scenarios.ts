@@ -51,6 +51,7 @@ const EDITS: Record<string, (sdp: string) => string> = {
       `a=fingerprint:$1 ${Array(32).fill("AB").join(":")}`,
     ),
   sctpPort: (sdp) => sdp.replace("a=sctp-port:5000", "a=sctp-port:5001"),
+  noFingerprint: (sdp) => sdp.replace(/^a=fingerprint:[^\r\n]*\r?\n/gm, ""),
   flipSetup: reverseSetupRole,
   midSuffix: (sdp) => sdp.replace("a=mid:0", "a=mid:0_extra"),
   bundleSuffix: (sdp) =>
@@ -69,11 +70,14 @@ const EDITS: Record<string, (sdp: string) => string> = {
       .replace(/^a=candidate:[^\r\n]+\r?\n/gm, "")
       .replace(/^a=end-of-candidates\r?\n/gm, ""),
 };
-/** An EDITS name, `mms:<n>` (application max-message-size) or `ufrag:<u>` (new ICE credentials). */
+/** An EDITS name, `mms:<n>` or `ufrag:<u>`; several joined by `+`. */
 type Edit = string;
-function applyEdit(sdp: string, edit?: Edit) {
-  const [name, value] = (edit ?? "").split(":");
+function applyEdit(sdp: string, edit?: Edit): string {
   if (!edit) return sdp;
+  if (edit.includes("+")) {
+    return edit.split("+").reduce((result, one) => applyEdit(result, one), sdp);
+  }
+  const [name, value] = edit.split(":");
   if (name === "mms") return withMaxMessageSize(sdp, APPLICATION, +value);
   if (name === "ufrag") {
     return sdp
@@ -303,10 +307,49 @@ function resolve(ctx: ScenarioContext, name: string): Description {
 function argument(ctx: ScenarioContext, op: Op) {
   if (op.desc === "rollback") return { type: "rollback", sdp: "" };
   const description = resolve(ctx, op.desc!);
-  return {
-    type: op.type ?? description.type,
-    sdp: applyEdit(description.sdp, op.edit),
-  };
+  let sdp = applyEdit(description.sdp, op.edit);
+  const edits = op.edit?.split("+") ?? [];
+  if (
+    op.op === "setRemote" &&
+    edits.some((edit) => edit === "fingerprint" || edit === "flipSetup") &&
+    !edits.some((edit) => edit.startsWith("ufrag:"))
+  ) {
+    // tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts "a new association needs an offer / answer, new ICE credentials and a supported fingerprint; anything else develop rejected stays rejected"
+    sdp = withIceCredentialsOf(
+      sdp,
+      ctx.pc(op.by!).currentRemoteDescription?.sdp,
+    );
+  }
+  return { type: op.type ?? description.type, sdp };
+}
+function withIceCredentialsOf(sdp: string, source?: string) {
+  const ufrag = source?.match(/^a=ice-ufrag:([^\r\n]+)/m)?.[1];
+  const pwd = source?.match(/^a=ice-pwd:([^\r\n]+)/m)?.[1];
+  if (!ufrag || !pwd) return sdp;
+  return sdp
+    .replace(/^a=ice-ufrag:[^\r\n]+/gm, `a=ice-ufrag:${ufrag}`)
+    .replace(/^a=ice-pwd:[^\r\n]+/gm, `a=ice-pwd:${pwd}`);
+}
+function expectDtlsSettled(ctx: ScenarioContext) {
+  for (const side of ["a", "b"] as const) {
+    const pc = ctx.pc(side);
+    const transports = [
+      ...new Set(
+        [
+          ...pc.getTransceivers().map((t) => t.dtlsTransport),
+          pc.sctp?.transport,
+        ].filter((t) => !!t),
+      ),
+    ];
+    for (const transport of transports) {
+      expect(transport!.state, `${side}: a DTLS transport in use`).not.toBe(
+        "connecting",
+      );
+      if (pc.connectionState === "connected") {
+        expect(transport!.state, `${side}: connected peer`).toBe("connected");
+      }
+    }
+  }
 }
 /** Candidates an `addCandidate` trickles (of the video m-line). */
 function candidatesOf(ctx: ScenarioContext, op: Op) {
@@ -378,7 +421,8 @@ async function execute(ctx: ScenarioContext, op: Op): Promise<unknown> {
         return await trickle();
       }
       case "alive":
-        return await expectTraffic(ctx, op.silent);
+        await expectTraffic(ctx, op.silent);
+        return expectDtlsSettled(ctx);
       case "nominated":
         await waitForCommittedNomination(ctx.pc("a"));
         return await waitForCommittedNomination(ctx.pc("b"));
@@ -919,9 +963,18 @@ export const episodes =
 
 const pick = <T>(rng: SeededRandom, chance: number, value: T) =>
   rng.chance(chance) ? value : undefined;
-const invalidRemoteOffer = ["ptRemap", "fingerprint", "sctpPort", "midWrong"];
+const invalidRemoteOffer = [
+  "ptRemap",
+  "fingerprint",
+  "sctpPort",
+  "midWrong",
+  "noFingerprint",
+];
 const invalidRemoteAnswer = [
   "flipSetup",
+  "fingerprint",
+  "flipSetup+fingerprint",
+  "noFingerprint",
   "midSuffix",
   "bundleSuffix",
   "ptRemap",
@@ -989,11 +1042,22 @@ export function randomEpisode(
       `${to} setRemote local:${by} edit=noBundle reject=InvalidModificationError`,
     );
   }
-  for (let index = rng.pick([0, 0, 1, 2]); index > 0; index--) {
+  const pranswers = rng.pick([0, 0, 1, 2]);
+  for (let index = pranswers; index > 0; index--) {
     const edit = pick(rng, 0.3, rng.pick(["recvonly", "inactive"]));
     const remote = pick(rng, 0.2, `mms:${rng.pick([65536, 81920])}`);
     lines.push(
       `${to} reply pranswer${edit ? ` edit=${edit}` : ""}${remote ? ` remote=${remote}` : ""}`,
+    );
+  }
+  if (pranswers > 0 && invalid()) {
+    const edit = rng.pick([
+      "fingerprint",
+      "fingerprint+ufrag:pr4n",
+      "flipSetup+fingerprint+ufrag:pr4n",
+    ]);
+    lines.push(
+      `${by} setRemote answer type=pranswer edit=${edit} reject=InvalidModificationError`,
     );
   }
   if (rng.chance(options.pendingAlive ?? 0.3)) lines.push("alive");

@@ -103,3 +103,37 @@ export function verifyRemoteCertificateFingerprint(
     throw new Error("remote certificate fingerprint mismatch");
   }
 }
+
+const fingerprintKey = ({ algorithm, value }: RTCDtlsFingerprint) =>
+  `${
+    normalizeFingerprintAlgorithm(algorithm) ?? algorithm.trim().toLowerCase()
+  }:${normalizeFingerprintValue(value)}`;
+
+/**
+ * Whether two `a=fingerprint` lists name the same certificates in any notation.
+ * @internal
+ * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "sameFingerprintSet ignores case, colons, order and duplicates"
+ * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "F: sameFingerprintSet is true exactly for the same certificate set in any notation, and hasSupportedFingerprint exactly when a supported algorithm has a value"
+ */
+export const sameFingerprintSet = (
+  a: RTCDtlsFingerprint[],
+  b: RTCDtlsFingerprint[],
+) => {
+  const left = new Set(a.map(fingerprintKey));
+  const right = new Set(b.map(fingerprintKey));
+  return left.size === right.size && [...left].every((key) => right.has(key));
+};
+
+/**
+ * Whether a list has a fingerprint werift can verify (supported algorithm with a value).
+ * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "hasSupportedFingerprint needs a supported algorithm with a value"
+ * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "F: sameFingerprintSet is true exactly for the same certificate set in any notation, and hasSupportedFingerprint exactly when a supported algorithm has a value"
+ */
+export const hasSupportedFingerprint = (
+  fingerprints: readonly RTCDtlsFingerprint[],
+) =>
+  fingerprints.some(
+    ({ algorithm, value }) =>
+      !!normalizeFingerprintAlgorithm(algorithm) &&
+      normalizeFingerprintValue(value).length > 0,
+  );
