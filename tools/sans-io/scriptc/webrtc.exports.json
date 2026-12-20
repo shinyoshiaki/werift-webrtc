@@ -241,5 +241,84 @@
       "string"
     ],
     "returns": "string"
+  },
+  {
+    "export": "codecVariantsSummary",
+    "symbol": "werift_webrtc_codec_variants_summary",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "rtcpFeedbackTypes",
+    "symbol": "werift_webrtc_rtcp_feedback_types",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "rtpExtensionUriLengths",
+    "symbol": "werift_webrtc_rtp_extension_uri_lengths",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "rtcpFeedbackParameters",
+    "symbol": "werift_webrtc_rtcp_feedback_parameters",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "bayesianBitrateEstimate",
+    "symbol": "werift_webrtc_bayesian_bitrate_estimate",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "bandwidthCauseInfo",
+    "symbol": "werift_webrtc_bandwidth_cause_info",
+    "params": [
+      "string",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "gccConstantSum",
+    "symbol": "werift_webrtc_gcc_constant_sum",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "feedbackRttStatsSum",
+    "symbol": "werift_webrtc_feedback_rtt_stats_sum",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "constraintHelpers",
+    "symbol": "werift_webrtc_constraint_helpers",
+    "params": [
+      "string",
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "browserIdentityHelpers",
+    "symbol": "werift_webrtc_browser_identity_helpers",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "iceCandidateFieldsSummary",
+    "symbol": "werift_webrtc_ice_candidate_fields_summary",
+    "params": [],
+    "returns": "string"
   }
 ]

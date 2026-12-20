@@ -1,19 +1,56 @@
 // scriptc --lib facade for the Sans-I/O modules of packages/common.
 // Wraps class / Buffer based APIs in number and bytes functions for the C ABI.
 
-import { encodeDerOid } from "../../../packages/common/src/asn1.ts";
 import {
-  isIPv4,
-  isIPv6,
-  normalizeFamilyNodeV18,
-} from "../../../packages/common/src/ip.ts";
-import { getBit } from "../../../packages/common/src/bits.ts";
+  encodeDerBitString,
+  encodeDerExplicit,
+  encodeDerInteger,
+  encodeDerNull,
+  encodeDerOctetString,
+  encodeDerOid,
+  encodeDerPrintableString,
+  encodeDerSequence,
+  encodeDerSet,
+  encodeDerTime,
+  encodeDerUtf8String,
+  encodePem,
+} from "../../../packages/common/src/asn1.ts";
+import {
+  BitStream,
+  BitWriter2,
+  BufferChain,
+  buffer2ArrayBuffer,
+  bufferArrayXor,
+  bufferReader,
+  bufferWriter,
+  bufferWriterLE,
+  bufferXor,
+  createBufferWriter,
+  dumpBuffer,
+  random32,
+} from "../../../packages/common/src/binary.ts";
 import {
   decode,
   encode,
   types,
 } from "../../../packages/common/src/binaryData.ts";
-import { uint16Add, uint32Gt } from "../../../packages/common/src/number.ts";
+import { BitWriter, getBit } from "../../../packages/common/src/bits.ts";
+import {
+  isIPv4,
+  isIPv6,
+  normalizeFamilyNodeV18,
+} from "../../../packages/common/src/ip.ts";
+import {
+  int,
+  uint8Add,
+  uint16Add,
+  uint16Gt,
+  uint16Gte,
+  uint24,
+  uint32Add,
+  uint32Gt,
+  uint32Gte,
+} from "../../../packages/common/src/number.ts";
 import {
   crc32,
   crc32c,
@@ -92,4 +129,108 @@ export function isIpv6(address: string): boolean {
 
 export function familyNumber(family: string): number {
   return normalizeFamilyNodeV18(family);
+}
+
+/** Additional DER encodings (sequence, set, explicit tag, bit string, printable string, time and PEM). */
+export function derAdditionalEncodings(): Uint8Array {
+  const integer = encodeDerInteger(1);
+  const sequence = encodeDerSequence(integer, encodeDerNull());
+  const set = encodeDerSet(encodeDerOctetString(Buffer.from([1])));
+  const explicit = encodeDerExplicit(0, encodeDerUtf8String("a"));
+  const bitString = encodeDerBitString(Buffer.from([0x80]));
+  const printable = encodeDerPrintableString("a");
+  const time = encodeDerTime(new Date(0));
+  const pem = Buffer.from(encodePem("TEST", sequence), "utf8");
+  return Buffer.concat([
+    sequence,
+    set,
+    explicit,
+    bitString,
+    printable,
+    time,
+    pem,
+  ]);
+}
+
+export function extraRandom32(): number {
+  return random32();
+}
+
+export function xorBytes(left: Uint8Array, right: Uint8Array): Uint8Array {
+  return Buffer.from(bufferXor(Buffer.from(left), Buffer.from(right)));
+}
+
+export function xorArrayBytes(
+  first: Uint8Array,
+  second: Uint8Array,
+): Uint8Array {
+  return Buffer.from(bufferArrayXor([Buffer.from(first), Buffer.from(second)]));
+}
+
+export function bufferWriterBytes(
+  firstHeight: number,
+  first: number,
+  secondHeight: number,
+  second: number,
+): Uint8Array {
+  return Buffer.from(
+    bufferWriter([firstHeight, secondHeight], [first, second]),
+  );
+}
+
+export function bufferWriterReused(value: number): Uint8Array {
+  const write = createBufferWriter([4], true);
+  return Buffer.from(write([value]));
+}
+
+export function bufferWriterLEBytes(value: number): Uint8Array {
+  return Buffer.from(bufferWriterLE([4], [value]));
+}
+
+export function bufferReaderCount(value: number): number {
+  return bufferReader(Buffer.alloc(8, value), [4, 4]).length;
+}
+
+export function arrayBufferRoundTrip(data: Uint8Array): Uint8Array {
+  return new Uint8Array(buffer2ArrayBuffer(Buffer.from(data)));
+}
+
+export function dumpBufferHex(data: Uint8Array): string {
+  return dumpBuffer(Buffer.from(data));
+}
+
+export function bitWriterBuffer(
+  size: number,
+  start: number,
+  value: number,
+): Uint8Array {
+  return new BitWriter(8).set(size, start, value).buffer;
+}
+
+export function bitWriter2Buffer(bitLength: number, value: number): Uint8Array {
+  const writer = new BitWriter2(bitLength);
+  writer.set(value, 4);
+  return writer.buffer;
+}
+
+export function bufferChainBytes(size: number, value: number): Uint8Array {
+  return new BufferChain(size).writeInt16BE(value).writeUInt8(1).buffer;
+}
+
+export function bitStreamRoundTrip(value: number): number {
+  const stream = new BitStream(Buffer.alloc(2));
+  stream.writeBits(4, value);
+  return stream.readBits(4);
+}
+
+export function numberExtras(a: number, b: number): number {
+  return (
+    uint8Add(a, b) +
+    uint24(a) +
+    uint32Add(a, b) +
+    (uint16Gt(a, b) ? 1 : 0) +
+    (uint16Gte(a, b) ? 1 : 0) +
+    (uint32Gte(a, b) ? 1 : 0) +
+    int(a)
+  );
 }

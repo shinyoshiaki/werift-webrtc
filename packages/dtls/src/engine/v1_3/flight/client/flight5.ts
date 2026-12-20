@@ -11,7 +11,7 @@ import type { FragmentedHandshake } from "../../../../record/message/fragment";
 import { createEpochProtection } from "../../../../record/v1_3/record";
 import { DtlsProtocolError } from "../../../../version";
 import type { Dtls13Host } from "../../host";
-import { log } from "../../types";
+import { log } from "../../log";
 
 /**
  * Flight 5 (client): verify server Finished, then send {Certificate* CertificateVerify* Finished}.

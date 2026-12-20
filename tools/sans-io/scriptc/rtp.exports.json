@@ -319,5 +319,196 @@
       "bytes"
     ],
     "returns": "bytes"
+  },
+  {
+    "export": "av1Summary",
+    "symbol": "werift_rtp_av1_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "depacketizerSummary",
+    "symbol": "werift_rtp_depacketizer_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "g711Summary",
+    "symbol": "werift_rtp_g711_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "g722Summary",
+    "symbol": "werift_rtp_g722_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "h264Summary",
+    "symbol": "werift_rtp_h264_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "h265Summary",
+    "symbol": "werift_rtp_h265_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "mp4aSummary",
+    "symbol": "werift_rtp_mp4a_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "opusCodecSummary",
+    "symbol": "werift_rtp_opus_codec_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "telephoneEventSummary",
+    "symbol": "werift_rtp_telephone_event_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "vp8CodecSummary",
+    "symbol": "werift_rtp_vp8_codec_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "vp9CodecSummary",
+    "symbol": "werift_rtp_vp9_codec_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "mp4H264Summary",
+    "symbol": "werift_rtp_mp4_h264_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "oggWriterSummary",
+    "symbol": "werift_rtp_ogg_writer_summary",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "ebmlSummary",
+    "symbol": "werift_rtp_ebml_summary",
+    "params": [
+      "f64",
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "typedArraySummary",
+    "symbol": "werift_rtp_typed_array_summary",
+    "params": [
+      "f64",
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "simpleBlockSummary",
+    "symbol": "werift_rtp_simple_block_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "processorBasesSummary",
+    "symbol": "werift_rtp_processor_bases_summary",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "rtcpHelpersSummary",
+    "symbol": "werift_rtp_rtcp_helpers_summary",
+    "params": [
+      "bytes",
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "rtpContinuitySummary",
+    "symbol": "werift_rtp_continuity_summary",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "headerExtensionSummary",
+    "symbol": "werift_rtp_header_extension_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "redHandlerSummary",
+    "symbol": "werift_rtp_red_handler_summary",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "paddingOnlySummary",
+    "symbol": "werift_rtp_padding_only_summary",
+    "params": [
+      "bool",
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "sendHeaderExtensionsSummary",
+    "symbol": "werift_rtp_send_header_extensions_summary",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "srtpProfileSummary",
+    "symbol": "werift_rtp_srtp_profile_summary",
+    "params": [],
+    "returns": "f64"
   }
 ]
