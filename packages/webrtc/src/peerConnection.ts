@@ -422,6 +422,8 @@ export class RTCPeerConnection extends EventTarget {
     this.sctpManager = new SctpTransportManager({
       dataChannelBinaryType: () =>
         resolveDataChannelBinaryType(this.config.dataChannelBinaryType),
+      startsNewDtlsAssociation: (transport) =>
+        this.negotiation.startsNewDtlsAssociation(transport),
     });
     this.negotiation = new NegotiationTransaction(
       this.sdpManager,
@@ -2232,6 +2234,7 @@ export class RTCPeerConnection extends EventTarget {
 
   /** Always called on answer; see commitIceRestartIfAnyStaged on secureManager for why this is unconditional. */
   private async commitIceRestartIfAnyStaged() {
+    this.negotiation.pinReplacedAssociations();
     this.applyingIceRestart = true;
     try {
       await this.secureManager.commitIceRestartIfAnyStaged();
@@ -2350,11 +2353,10 @@ export class RTCPeerConnection extends EventTarget {
         });
         // An answer / pranswer has its codecs judged during validation; the
         // plan validation judged is the plan applied.
-        const answerCodecPlan = this.validator.validateRemote(
-          remoteSdp,
-          this.signalingState,
-          () => this.remoteMedia.planCodecs(remoteSdp),
-        );
+        const { newAssociations, answerCodecPlan } =
+          this.validator.validateRemote(remoteSdp, this.signalingState, () =>
+            this.remoteMedia.planCodecs(remoteSdp),
+          );
 
         const needsImplicitLocalRollback =
           sessionDescription.type === "offer" &&
@@ -2430,6 +2432,9 @@ export class RTCPeerConnection extends EventTarget {
         }
         this.negotiation.validate();
         this.negotiation.prepare();
+        if (remoteSdp.type !== "pranswer") {
+          this.negotiation.stageNewDtlsAssociations(newAssociations);
+        }
 
         // Pre-validation rejects every known failure before this point. Should
         // applying still throw, undo this operation's own changes so no partial
@@ -2465,6 +2470,7 @@ export class RTCPeerConnection extends EventTarget {
             this.assertOpenAfterYield();
           }
           for (const update of transportUpdates) await update();
+          this.sctpManager.applyDeferredRemoteSctp();
           for (const iceTransport of new Set(endOfCandidates)) {
             iceTransport.deliverRemoteCandidate(undefined);
           }
@@ -2524,6 +2530,9 @@ export class RTCPeerConnection extends EventTarget {
             }
           }
         } catch (error) {
+          // A failed description drops the sctp-port it deferred.
+          // Test: tests/issue/927.test.ts "a deferred remote sctp-port of a failed handover answer does not reach the next description"
+          this.sctpManager.discardDeferredRemoteSctp();
           // close() already released everything: recovery would only create
           // state (or transports) on a closed connection.
           if (this.isClosed) throw error;
@@ -2740,11 +2749,13 @@ export class RTCPeerConnection extends EventTarget {
       }
     }
 
-    const description = this.sdpManager.buildAnswerSdp({
+    const description = this.sdpManager.buildAnswerSdpForAssociation({
       transceivers: this.transceiverManager.getTransceivers(),
       sctpTransport: this.sctpTransport,
       signalingState: this.signalingState,
       transportByMid: this.negotiation.transportByMid,
+      startsNewDtlsAssociation: (transport) =>
+        this.negotiation.startsNewDtlsAssociation(transport),
     });
     const createdAnswer = description.toJSON();
     this.lastCreatedAnswer = createdAnswer;

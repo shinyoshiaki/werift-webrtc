@@ -286,6 +286,7 @@ type PeerInternals = {
       emittedCandidates: Set<string>;
       trickling: Set<string>;
       heldGatheringEvents: Map<string, unknown[]>;
+      newDtlsAssociations: Set<unknown>;
     };
     retiredRemoteUfrags: Set<string>;
     createdTransports: Set<unknown>;
@@ -554,6 +555,9 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     "negotiation.emittedCandidates":
       negotiation.resources.emittedCandidates.size,
     "negotiation.trickling": negotiation.resources.trickling.size,
+    "negotiation.newDtlsAssociations":
+      negotiation.resources.newDtlsAssociations.size,
+    "sctp.deferredRemote": sctpManager.deferredRemoteSctp ? 1 : 0,
     "negotiation.heldGatheringEvents": [
       ...negotiation.resources.heldGatheringEvents.values(),
     ].reduce((sum, events) => sum + events.length, 0),

@@ -16,6 +16,12 @@
  *             300 seeds x 8 steps (`iceGatheringCompletion` values, preset, setConfiguration)
  *   heapVerdict tests/pbt/heapVerdict/heapVerdictProperty.test.ts, 300 seeds
  *             (the P3 heap verdicts on synthetic series)
+ *   dtlsAssociationPlan tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts,
+ *             300 seeds x 50 steps (reuse / new association / reject of a
+ *             remote description's DTLS parameters, issue 927)
+ *   handoverCarrier tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts,
+ *             300 seeds x 30 steps (the carriers, fingerprint comparison and
+ *             readiness / SRTP reset of a DTLS association handover, issue 927)
  * Media suites (not in the default list; pass them with `--suite`):
  *   twcc      tests/pbt/twcc/twccProperty.test.ts, 300 seeds x 3000 steps
  *   bwe       tests/pbt/bwe/bweProperty.test.ts, 300 seeds x 3 phases
@@ -143,6 +149,8 @@ const config: DeepSearchConfig = {
     "gatheringEnd",
     "gatheringConfig",
     "heapVerdict",
+    "dtlsAssociationPlan",
+    "handoverCarrier",
   ],
   env: {
     WERIFT_NEGOTIATION_MODEL_SHRINK: "0",
@@ -280,6 +288,14 @@ const config: DeepSearchConfig = {
     heapVerdict: {
       file: "tests/pbt/heapVerdict/heapVerdictProperty.test.ts",
       prefix: "WERIFT_HEAP_VERDICT",
+    },
+    dtlsAssociationPlan: {
+      file: "tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts",
+      prefix: "WERIFT_DTLS_ASSOCIATION_PLAN",
+    },
+    handoverCarrier: {
+      file: "tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts",
+      prefix: "WERIFT_HANDOVER_CARRIER",
     },
     sender: {
       file: "tests/pbt/sender/senderProperty.test.ts",
