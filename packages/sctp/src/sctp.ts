@@ -863,6 +863,9 @@ export class SCTP {
             } finally {
               this.transmitHeld = false;
             }
+            // DATA our own COOKIE_ECHO carried (an INIT collision) is still
+            // in flight and needs T3-rtx, as after a COOKIE_ACK.
+            this.ensureTimer3ForFlight();
             const sending = this.transmit();
             if (sending) {
               await sending.catch((error) => {
@@ -883,6 +886,7 @@ export class SCTP {
           if (this.associationState != SCTP_STATE.COOKIE_ECHOED) return;
           this.timer1Cancel();
           this.setState(SCTP_STATE.ESTABLISHED);
+          this.ensureTimer3ForFlight();
           // DATA held back while COOKIE_ECHOED (only the COOKIE ECHO packet
           // may be outstanding, RFC 9260 §5.1) goes out now.
           if (this.hasPendingTransmission()) {
@@ -1964,7 +1968,10 @@ export class SCTP {
             this.timer3Restart();
             retransmitEarliestChunk = undefined;
           }
-          if (chunk.sentCount === 1 && !this.timer3Handle) this.timer3Start();
+          // RFC 9260 §6.3.2 R1: any DATA sent (a retransmission too) starts
+          // T3-rtx when it is not running.
+          // Test: tests/sctp.test.ts "T3 満了後に先頭以外の DATA だけを再送しても T3 を起動する"
+          if (!this.timer3Handle) this.timer3Start();
         } else {
           let packets: Chunk[][] | undefined;
           if (data.length === 1) {
@@ -2029,8 +2036,9 @@ export class SCTP {
               if (chunk === forwardTsn && !this.timer3Handle) {
                 this.timer3Start();
               }
-              if (chunk instanceof DataChunk && chunk.sentCount === 1) {
-                if (!this.timer3Handle) this.timer3Start();
+              // RFC 9260 §6.3.2 R1: also for a retransmitted DATA chunk.
+              if (chunk instanceof DataChunk && !this.timer3Handle) {
+                this.timer3Start();
               }
             }
           }
@@ -2175,6 +2183,7 @@ export class SCTP {
       firstPacketOnly: true,
     });
     const chunks = packets[0].map((item) => item.chunk);
+    let resentData = false;
     if (retransmission) {
       // Count only the DATA that actually made it into the packet; the
       // capacity check above ensures all of it does.
@@ -2187,6 +2196,7 @@ export class SCTP {
         chunk.misses = 0;
         this.setRetransmitPending(chunk, false);
         chunk.sentCount++;
+        resentData = true;
       }
     }
     settlements.settleAll();
@@ -2201,6 +2211,13 @@ export class SCTP {
       this.cancelStartIfPermissionRevoked(err);
     }
     if (this.isStopped) return;
+    if (resentData) {
+      // Resent DATA restarts T3-rtx like any other retransmission (RFC 9260
+      // §6.3.2 R3): T3 may have expired while COOKIE_ECHOED, and this resend
+      // cleared the retransmit marks that would otherwise restart it.
+      // Test: tests/bundling.test.ts "T3 が COOKIE_ECHOED 中に満了し T1 で DATA を再送しても、COOKIE ACK 後に T3 が動き、SACK がなければ再送する"
+      this.timer3Restart();
+    }
     for (const chunk of chunks) {
       if (
         chunk instanceof DataChunk &&
@@ -2459,6 +2476,17 @@ export class SCTP {
     }
     this.clearTimer3Idle();
     this.timer3Handle = this.createTimer3(timeoutMs);
+  }
+
+  /**
+   * T3-rtx must run while DATA is in flight (RFC 9260 §6.3.2 R1). Called on
+   * entering ESTABLISHED, where nothing else may start it for DATA sent with
+   * the COOKIE ECHO.
+   * Test: tests/bundling.test.ts "T3 が COOKIE_ECHOED 中に満了し T1 で DATA を再送しても、COOKIE ACK 後に T3 が動き、SACK がなければ再送する"
+   */
+  private ensureTimer3ForFlight() {
+    if (this.isStopped || this.timer3Handle) return;
+    if (this.flightSize > 0) this.timer3Start();
   }
 
   /**t3 is wait for data sack */

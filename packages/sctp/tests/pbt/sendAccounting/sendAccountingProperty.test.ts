@@ -21,6 +21,7 @@ import {
   createMockSctp,
   disposeMockSctp,
   type MockSctpTransport,
+  receiveCookieAck,
   receiveSack,
   settle,
 } from "../../utils";
@@ -31,7 +32,9 @@ import {
  * RE-CONFIG requests, never account a DATA chunk as sent (`sentCount` /
  * in-flight flightSize) without putting it into exactly one transmitted
  * packet of that action, and keep flightSize equal to the in-flight bookSize
- * sum. Every packet stays within the MTU and is non-empty.
+ * sum. Every packet stays within the MTU and is non-empty. While DATA is in
+ * flight, T3-rtx is running, also across T3 expiry and T1 retransmission in
+ * COOKIE-ECHOED and the COOKIE ACK that moves the association to ESTABLISHED.
  *
  * CI runs `WERIFT_SCTP_SEND_ACCOUNTING_SEEDS` (default 30) seeds from
  * `WERIFT_SCTP_SEND_ACCOUNTING_SEED` (default 1),
@@ -227,6 +230,9 @@ describe("SCTP send accounting invariant (property)", propertyOptions(), () => {
     forwardTsn: 0,
     reconfig: 0,
     nearMtu: 0,
+    t3CookieEchoed: 0,
+    cookieAck: 0,
+    flightAfterCookieAck: 0,
   };
 
   test.each(cases)(
@@ -240,6 +246,8 @@ describe("SCTP send accounting invariant (property)", propertyOptions(), () => {
       const { sctp, transport, internal } = cookie
         ? createCookieEchoed(random)
         : createEstablished(random);
+      // COOKIE-ECHOED until a COOKIE ACK arrives, then ESTABLISHED operations.
+      let echoed = cookie;
       if (cookie) coverage.cookieEchoed++;
       else coverage.established++;
 
@@ -260,6 +268,13 @@ describe("SCTP send accounting invariant (property)", propertyOptions(), () => {
           sentBefore,
           `${replay(seed)} ${label}`,
         );
+        // Assert: DATA が飛行中なら T3 が論理的に動いている
+        if (internal.flightSize > 0) {
+          expect(
+            internal.timer3Handle,
+            `${replay(seed)} ${label} T3 while ${internal.flightSize} bytes in flight (${internal.associationState})`,
+          ).toBeDefined();
+        }
         if (
           result.chunks.some((chunk) => chunk instanceof SackChunk) &&
           result.sentData.length > 0
@@ -293,8 +308,16 @@ describe("SCTP send accounting invariant (property)", propertyOptions(), () => {
         }
 
         for (let step = 0; step < steps; step++) {
-          const op = cookie
-            ? random.pick(["send", "send", "t1", "t1", "sackT1"] as const)
+          const op = echoed
+            ? random.pick([
+                "send",
+                "send",
+                "t1",
+                "t1",
+                "sackT1",
+                "t3",
+                "cookieAck",
+              ] as const)
             : random.pick([
                 "send",
                 "send",
@@ -311,7 +334,7 @@ describe("SCTP send accounting invariant (property)", propertyOptions(), () => {
               options: optionsFor(random),
               stream: random.int(0, 3),
             }));
-            if (!cookie && random.chance(0.25)) prepareSack(random, internal);
+            if (!echoed && random.chance(0.25)) prepareSack(random, internal);
             await act("send", async () => {
               for (const m of messages) {
                 void sctp.send(
@@ -360,8 +383,21 @@ describe("SCTP send accounting invariant (property)", propertyOptions(), () => {
             } else if (hadEchoData && before.size > 0) {
               coverage.t1Abandon++;
             }
+          } else if (op === "cookieAck") {
+            // Act: COOKIE ACK を受けて ESTABLISHED になる
+            await act("cookie-ack", async () => {
+              await receiveCookieAck(sctp);
+            });
+            expect(
+              internal.associationState,
+              `${replay(seed)} cookie-ack`,
+            ).toBe(SCTP_STATE.ESTABLISHED);
+            coverage.cookieAck++;
+            if (internal.flightSize > 0) coverage.flightAfterCookieAck++;
+            echoed = false;
           } else if (op === "t3") {
             // Act: T3 が満了する
+            if (echoed) coverage.t3CookieEchoed++;
             const beforeCalls = transport.send.mock.calls.length;
             const result = await act("t3", async () => {
               internal.timer3Cancel();
@@ -390,7 +426,7 @@ describe("SCTP send accounting invariant (property)", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)(
-    "the seeds exercise both modes, T1 retransmit/abandon, T3, SACK, FORWARD-TSN, RE-CONFIG and near-MTU DATA",
+    "the seeds exercise both modes, T1 retransmit/abandon, T3 (also in COOKIE-ECHOED), COOKIE ACK with DATA in flight, SACK, FORWARD-TSN, RE-CONFIG and near-MTU DATA",
     () => {
       // Assert: 既定シードで各会計経路が少なくとも 1 回検査されている
       expect(coverage.established).toBeGreaterThan(0);
@@ -403,6 +439,9 @@ describe("SCTP send accounting invariant (property)", propertyOptions(), () => {
       expect(coverage.forwardTsn).toBeGreaterThan(0);
       expect(coverage.reconfig).toBeGreaterThan(0);
       expect(coverage.nearMtu).toBeGreaterThan(0);
+      expect(coverage.t3CookieEchoed).toBeGreaterThan(0);
+      expect(coverage.cookieAck).toBeGreaterThan(0);
+      expect(coverage.flightAfterCookieAck).toBeGreaterThan(0);
     },
   );
 });

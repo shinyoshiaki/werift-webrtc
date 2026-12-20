@@ -21,8 +21,11 @@ import {
   createReconfigResponseChunk,
   createResetRequestChunk,
   createSctpEndpointPair,
+  expectFlightSizeInvariant,
   fireT3,
+  flightSizeOf,
   outboundQueueOf,
+  receiveCookieAck,
   receiveCookieEcho,
   receiveInitAck,
   receiveInitAndTakeCookie,
@@ -421,6 +424,111 @@ describe("SCTP bundling of control chunks", () => {
           [COOKIE_ECHO],
         ]);
         expect(sctp.associationState).toBe(SCTP_STATE.COOKIE_ECHOED);
+      } finally {
+        await sctp.stop();
+      }
+    });
+    test("T3 が COOKIE_ECHOED 中に満了し T1 で DATA を再送しても、COOKIE ACK 後に T3 が動き、SACK がなければ再送する", async () => {
+      // Arrange: 確立前に積んだ DATA を COOKIE ECHO に同梱した開始側
+      const control = createControlledTransport();
+      const sctp = SCTP.client(control.transport, 5000);
+      await sctp.start(5001);
+      try {
+        void sctp.send(1, 51, Buffer.from("early"));
+        await receiveInitAck(sctp);
+        await settle();
+        expect(sentPacketChunkTypes(control.sent.slice(1))).toEqual([
+          [COOKIE_ECHO, DATA],
+        ]);
+        const tsn = (parsePacket(control.sent[1])[3][1] as DataChunk).tsn;
+
+        // Act: COOKIE_ECHOED の間に T3 が満了し、続いて T1 が COOKIE ECHO と DATA を再送する
+        await fireT3(sctp);
+        (sctp as any).timer1Expired();
+        await settle();
+
+        // Assert: 再送した DATA に対して T3 が動いている
+        expect(sentPacketChunkTypes(control.sent.slice(1))).toEqual([
+          [COOKIE_ECHO, DATA],
+          [COOKIE_ECHO, DATA],
+        ]);
+        expect((sctp as any).timer3Handle).toBeDefined();
+
+        // Act: COOKIE ACK を受ける
+        await receiveCookieAck(sctp);
+        await settle();
+
+        // Assert: 確立後も未確認の DATA は飛行中で、T3 が動いている
+        expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
+        expect(flightSizeOf(sctp)).toBeGreaterThan(0);
+        expectFlightSizeInvariant(sctp);
+        expect((sctp as any).timer3Handle).toBeDefined();
+
+        // Act: SACK が来ないまま T3 が満了する
+        const before = control.sent.length;
+        await fireT3(sctp);
+
+        // Assert: 同じ TSN の DATA が通常の再送で出て、T3 が再び動く
+        const resent = control.sent
+          .slice(before)
+          .flatMap((packet) => parsePacket(packet)[3])
+          .filter((chunk): chunk is DataChunk => chunk instanceof DataChunk);
+        expect(resent.map((chunk) => chunk.tsn)).toEqual([tsn]);
+        expect(resent[0].userData.toString()).toBe("early");
+        expect((sctp as any).timer3Handle).toBeDefined();
+        expectFlightSizeInvariant(sctp);
+      } finally {
+        await sctp.stop();
+      }
+    });
+
+    test("INIT の衝突で相手の COOKIE ECHO により確立したときも、自分の COOKIE ECHO に同梱した飛行中の DATA に T3 を起動する", async () => {
+      // Arrange: 相手の INIT に答えて cookie を渡し、自分の COOKIE ECHO に DATA を同梱した開始側
+      const control = createControlledTransport();
+      const sctp = SCTP.client(control.transport, 5000);
+      await sctp.start(5001);
+      try {
+        void sctp.send(1, 51, Buffer.from("early"));
+        const cookie = await receiveInitAndTakeCookie(sctp, control.sent);
+        await receiveInitAck(sctp);
+        await settle();
+        expect(sctp.associationState).toBe(SCTP_STATE.COOKIE_ECHOED);
+        (sctp as any).timer3Cancel();
+        expect(flightSizeOf(sctp)).toBeGreaterThan(0);
+
+        // Act: 相手の COOKIE ECHO を受けて確立する
+        await receiveCookieEcho(sctp, cookie);
+        await settle();
+
+        // Assert: 飛行中の DATA に対して T3 が起動している
+        expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
+        expect((sctp as any).timer3Handle).toBeDefined();
+        expectFlightSizeInvariant(sctp);
+      } finally {
+        await sctp.stop();
+      }
+    });
+
+    test("COOKIE ACK を受けた時点で飛行中の DATA があれば、T3 が止まっていても起動する", async () => {
+      // Arrange: COOKIE ECHO に DATA を同梱し、T3 が論理的に止まった開始側
+      const control = createControlledTransport();
+      const sctp = SCTP.client(control.transport, 5000);
+      await sctp.start(5001);
+      try {
+        void sctp.send(1, 51, Buffer.from("early"));
+        await receiveInitAck(sctp);
+        await settle();
+        (sctp as any).timer3Cancel();
+        expect((sctp as any).timer3Handle).toBeUndefined();
+        expect(flightSizeOf(sctp)).toBeGreaterThan(0);
+
+        // Act: COOKIE ACK を受ける
+        await receiveCookieAck(sctp);
+        await settle();
+
+        // Assert: 飛行中の DATA に対して T3 が起動している
+        expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
+        expect((sctp as any).timer3Handle).toBeDefined();
       } finally {
         await sctp.stop();
       }

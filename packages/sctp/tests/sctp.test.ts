@@ -567,6 +567,33 @@ describe("sctp start commit boundary", () => {
 });
 
 describe("sctp flight size accounting", () => {
+  test("T3 満了後に先頭以外の DATA だけを再送しても T3 を起動する", async () => {
+    // Arrange: 3 件を送り、先頭だけが gap-ack された確立済みの association
+    // （先頭を gap-ack する SACK は準拠した相手なら累積 TSN を進めるが、受けても T3 を失ってはならない）
+    const { sctp, transport } = createMockSctp({ established: true });
+    try {
+      for (const text of ["a", "b", "c"]) {
+        void sctp.send(1, 51, Buffer.from(text));
+      }
+      await settle();
+      const [first, ...rest] = sentDataTsns(transport);
+      await receiveSack(sctp, buildSack(tsnBefore(first), [[1, 1]]));
+      await settle();
+      const before = transport.send.mock.calls.length;
+
+      // Act: SACK が来ないまま T3 が満了する（gap-ack 済みの先頭は再送しない）
+      await fireT3(sctp);
+
+      // Assert: 2 件目以降だけが再送され、飛行中の DATA に対して T3 が動いている
+      expect(sentDataTsns(transport, before)).toEqual(rest);
+      expect(flightSizeOf(sctp)).toBeGreaterThan(0);
+      expect((sctp as any).timer3Handle).toBeDefined();
+      expectFlightSizeInvariant(sctp);
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
   /** Sends one single-chunk message per size and returns their TSNs. */
   const sendMessages = async (sctp: SCTP, sizes: number[]) => {
     for (const size of sizes) {

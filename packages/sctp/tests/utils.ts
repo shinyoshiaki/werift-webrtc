@@ -13,6 +13,7 @@ import {
 } from "../src";
 import {
   type Chunk,
+  CookieAckChunk,
   CookieEchoChunk,
   DataChunk,
   ForwardTsnChunk,
@@ -162,6 +163,18 @@ export async function receiveInitTagged(
   init.params.push(...params);
   await (sctp as unknown as SctpInternals).handleData(
     serializePacket(5001, 5000, tag, init),
+  );
+}
+
+/** Act: the initiator in COOKIE_ECHOED receives the peer's COOKIE ACK. */
+export async function receiveCookieAck(sctp: SCTP) {
+  await (sctp as any).handleData(
+    serializePacket(
+      5001,
+      5000,
+      (sctp as any).localVerificationTag,
+      new CookieAckChunk(),
+    ),
   );
 }
 

@@ -50,8 +50,8 @@
  * DataChannel suites (not in the default list either):
  *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
  *             property (E1 with 6 actions): a message before the DATA_CHANNEL_ACK
- *   datachannelSend tests/pbt/datachannelSend/datachannelSendProperty.test.ts, 4 seeds
- *             x 12 sends: input kinds, connecting / steady / queued timing,
+ *   datachannelSend tests/pbt/datachannelSend/datachannelSendProperty.test.ts, 300 seeds
+ *             x 12 sends (CI runs 6 seeds): input kinds, connecting / steady / queued timing,
  *             rejected inputs (unsupported values, over max-message-size)
  *
  *   npm run pbt:deep -- --suite earlyMessage,datachannelSend
