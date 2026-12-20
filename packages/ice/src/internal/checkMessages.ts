@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { type Candidate, candidatePriority } from "../candidate";
 import type { TransactionError } from "../exceptions";
 import { classes, type MessageIntegrityMode, methods } from "../stun/const";

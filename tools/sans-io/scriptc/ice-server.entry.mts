@@ -3,13 +3,32 @@
 
 import { StunServerProtocol } from "../../../packages/ice-server/src/protocol.ts";
 import {
+  packErrorCode,
+  packXorAddress,
+  unpackErrorCode,
+  unpackXorAddress,
+} from "../../../packages/ice-server/src/stun/attributes.ts";
+import {
+  AttributeKeys,
   COOKIE,
   classes,
+  INTEGRITY_SHA256_LENGTH,
   isComprehensionRequiredAttribute,
   isStunMessage,
   methods,
+  RETRY_MAX,
+  RETRY_RTO,
 } from "../../../packages/ice-server/src/stun/const.ts";
-import { parseMessage, Message } from "../../../packages/ice-server/src/stun/message.ts";
+import {
+  bufferToIpAddress,
+  ipAddressToBuffer,
+  isIpV4Address,
+  isIpV6Address,
+} from "../../../packages/ice-server/src/stun/ip.ts";
+import {
+  Message,
+  parseMessage,
+} from "../../../packages/ice-server/src/stun/message.ts";
 import { getRawAttributeValue } from "../../../packages/ice-server/src/stun/rawAttributeValue.ts";
 import {
   makeLongTermKey,
@@ -22,28 +41,16 @@ import {
   splitTurnTcpFrames,
 } from "../../../packages/ice-server/src/turn/frame.ts";
 import {
-  type TurnServerAction,
-  TurnServerProtocol,
-} from "../../../packages/ice-server/src/turn/protocol.ts";
-import {
-  packErrorCode,
-  packXorAddress,
-  unpackErrorCode,
-  unpackXorAddress,
-} from "../../../packages/ice-server/src/stun/attributes.ts";
-import {
-  bufferToIpAddress,
-  ipAddressToBuffer,
-  isIpV4Address,
-  isIpV6Address,
-} from "../../../packages/ice-server/src/stun/ip.ts";
-import {
   encodeNonceCookie,
   encodePasswordAlgorithms,
   parsePasswordAlgorithm,
   parsePasswordAlgorithms,
   supportedPasswordAlgorithmOf,
 } from "../../../packages/ice-server/src/turn/passwordAlgorithm.ts";
+import {
+  type TurnServerAction,
+  TurnServerProtocol,
+} from "../../../packages/ice-server/src/turn/protocol.ts";
 
 export function stunIsMessage(data: Uint8Array): boolean {
   return isStunMessage(Buffer.from(data));
@@ -184,16 +191,14 @@ export function turnLongTermKey(
   realm: string,
   password: string,
 ): Uint8Array {
-  return makeLongTermKey(
-    algorithm === 2 ? 2 : 1,
-    username,
-    realm,
-    password,
-  );
+  return makeLongTermKey(algorithm === 2 ? 2 : 1, username, realm, password);
 }
 
 /** First datagram a STUN server sends back for `data`, or empty bytes. */
-export function stunServerResponse(data: Uint8Array, software: string): Uint8Array {
+export function stunServerResponse(
+  data: Uint8Array,
+  software: string,
+): Uint8Array {
   const server = new StunServerProtocol({ software, fingerprint: "always" });
   for (const action of server.handleDatagram({
     data: Buffer.from(data),
@@ -311,4 +316,9 @@ export function turnChannelDataRoundTrip(
 export function turnTcpFrameCount(data: Uint8Array): number {
   const { frames, malformed } = splitTurnTcpFrames(Buffer.from(data));
   return malformed ? -1 : frames.length;
+}
+
+/** Sum of the STUN retry / MESSAGE-INTEGRITY-SHA256 length constants and attribute key count. */
+export function stunConstantSum(): number {
+  return INTEGRITY_SHA256_LENGTH + RETRY_MAX + RETRY_RTO + AttributeKeys.length;
 }
