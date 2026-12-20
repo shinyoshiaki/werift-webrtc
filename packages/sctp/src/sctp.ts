@@ -171,6 +171,20 @@ type SCTPConnectionState = Unpacked<typeof SCTPConnectionStates>;
  */
 const monotonicNow = () => performance.now();
 
+/**
+ * The payload of a received single-fragment message as a Buffer of its own:
+ * a copy that shares no memory with the received packet. Several DATA chunks
+ * of one packet are views of the same ArrayBuffer; handing such a view to the
+ * application would let it overwrite or transfer (detach) the payload of the
+ * other messages of the packet, after their TSNs were acknowledged. Small
+ * copies come from Node's Buffer pool, whose ArrayBuffer cannot be
+ * transferred; larger ones get their own.
+ * Test: tests/receiveOwnership.test.ts "受信したメッセージの ArrayBuffer を転送（detach）しても、同じパケットのほかのメッセージは $mode で届く"
+ */
+function ownedPayload(payload: Buffer): Buffer {
+  return Buffer.from(payload);
+}
+
 /** Shared empty payload of abandoned DATA chunks. */
 const EMPTY_PAYLOAD = Buffer.alloc(0);
 
@@ -1256,7 +1270,13 @@ export class SCTP {
         );
       }
       this.advertisedRwnd += chunk.userData.length;
-      this.receive(chunk.streamId, chunk.protocol, chunk.userData);
+      // A copy that does not share the packet's ArrayBuffer (see
+      // ownedPayload), as the reassembly path's Buffer.concat did before.
+      this.receive(
+        chunk.streamId,
+        chunk.protocol,
+        ownedPayload(chunk.userData),
+      );
       return;
     }
     inboundStream.addChunk(chunk);
@@ -3304,8 +3324,12 @@ export class InboundStream {
         const end = pos + 1;
         let userData: Buffer;
         if (end - startPos === 1) {
-          // Single-fragment message: hand over the received slice directly.
-          userData = chunk.userData;
+          // Single-fragment message: a copy, as Buffer.concat made before. The
+          // received slice shares its ArrayBuffer with the whole packet (the
+          // DATA chunks of other messages, still to be delivered or
+          // reassembled), and the application owns what it receives: it may
+          // transfer (detach) its ArrayBuffer, e.g. postMessage(msg, [msg.buffer]).
+          userData = ownedPayload(chunk.userData);
         } else {
           const parts: Buffer[] = [];
           for (let i = startPos; i < end; i++) {

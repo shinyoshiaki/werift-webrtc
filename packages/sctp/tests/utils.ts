@@ -122,6 +122,36 @@ export function createHoldableTransport(onPacket?: (packet: Buffer) => void) {
 }
 
 /**
+ * Arrange: a copy of `data` in an ArrayBuffer of its own (as a DTLS record
+ * decrypted by `decipher.update` is), so it can be transferred; Node's
+ * pooled small Buffers cannot.
+ */
+export function inDedicatedArrayBuffer(data: Buffer): Buffer {
+  const own = Buffer.from(new ArrayBuffer(data.length));
+  data.copy(own);
+  return own;
+}
+
+/**
+ * Act: transfers (detaches) the ArrayBuffer under `data`, with
+ * structuredClone or the given `transfer` (e.g. MessagePort.postMessage).
+ * Returns whether it was transferred; a Buffer from Node's pool is refused.
+ */
+export function detachArrayBuffer(
+  data: Buffer,
+  transfer: (buffer: ArrayBuffer) => void = (buffer) => {
+    structuredClone(buffer, { transfer: [buffer] });
+  },
+): boolean {
+  try {
+    transfer(data.buffer as ArrayBuffer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Arrange: deliver an INIT_ACK (with state cookie) to an initiator in
  * COOKIE_WAIT. `params` are added to it (e.g. the PR-SCTP announcement).
  */
