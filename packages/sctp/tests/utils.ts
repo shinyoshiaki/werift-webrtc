@@ -84,6 +84,44 @@ export function createControlledTransport() {
 }
 
 /**
+ * Arrange: transport that records every packet (and shows it to `onPacket`
+ * at the moment it is handed over) and can hold the sends made while
+ * `hold()` is on until `release()`, so a test can interleave SACK, T3,
+ * lifetime expiry and close with a pending lower-layer send.
+ */
+export function createHoldableTransport(onPacket?: (packet: Buffer) => void) {
+  const sent: Buffer[] = [];
+  let holding = false;
+  let held: (() => void)[] = [];
+  const transport: Transport = {
+    send: (data: Buffer) => {
+      sent.push(data);
+      onPacket?.(data);
+      if (!holding) return Promise.resolve();
+      return new Promise<void>((resolve) => held.push(resolve));
+    },
+    close: () => {},
+  };
+  return {
+    transport,
+    sent,
+    /** Keep the sends made from now on pending until `release()`. */
+    hold: () => {
+      holding = true;
+    },
+    /** Complete every held send and stop holding. */
+    release: () => {
+      holding = false;
+      const pending = held;
+      held = [];
+      for (const resolve of pending) resolve();
+    },
+    /** Number of sends currently held. */
+    heldCount: () => held.length,
+  };
+}
+
+/**
  * Arrange: deliver an INIT_ACK (with state cookie) to an initiator in
  * COOKIE_WAIT. `params` are added to it (e.g. the PR-SCTP announcement).
  */
@@ -1236,9 +1274,9 @@ export const installLegacyTransmit = (sctp: SCTP) => {
  * `inject` delivers chunks from the peer, one packet each, through the
  * regular receive path.
  */
-export const createBundlingSctp = () => {
+export const createBundlingSctp = ({ mtu }: { mtu?: number } = {}) => {
   const control = createControlledTransport();
-  const sctp = SCTP.client(control.transport, 5000);
+  const sctp = SCTP.client(control.transport, 5000, { mtu });
   sctp.setRemotePort(5001);
   const internal = sctp as any;
   internal.associationState = SCTP_STATE.ESTABLISHED;
@@ -1259,5 +1297,37 @@ export const createBundlingSctp = () => {
     internal.heartbeatCancel();
     await sctp.stop();
   };
-  return { sctp, internal, control, inject, packets, dispose };
+  /**
+   * Act: send() several messages in the same tick (as a DataChannel burst),
+   * each `[size, options]`, and record each result as it settles.
+   */
+  const sendMessages = (messages: [number, Parameters<SCTP["send"]>[3]?][]) => {
+    const results: (SctpSendResult | undefined)[] = messages.map(
+      () => undefined,
+    );
+    const done = messages.map(([size, options], index) =>
+      sctp
+        .send(1, 53, Buffer.alloc(size, index + 1), options)
+        .then((result) => {
+          results[index] = result;
+        }),
+    );
+    return { results, done: Promise.all(done) };
+  };
+  /** Payload lengths of every DATA chunk sent, in sending order. */
+  const sentDataLengths = () =>
+    packets()
+      .flat()
+      .filter((chunk): chunk is DataChunk => chunk instanceof DataChunk)
+      .map((chunk) => chunk.userData.length);
+  return {
+    sctp,
+    internal,
+    control,
+    inject,
+    packets,
+    sendMessages,
+    sentDataLengths,
+    dispose,
+  };
 };

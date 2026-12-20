@@ -424,7 +424,10 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
         value: this,
       });
     }
-    notifySafely(log, name, () => handler?.(event));
+    // Called as a method, like `this[name]?.(event)`: a plain-function
+    // handler sees the channel as `this` (DOM event handler semantics).
+    // Test: tests/datachannel/bufferedAmount.test.ts "plain-function onopen / onclosing / onclose / onbufferedamountlow handlers are called with the channel as this"
+    notifySafely(log, name, () => handler?.call(this, event));
     this.emitIsolated(onError, type, event);
     // DOM: currentTarget is null once dispatch has finished.
     if (hasTarget) {

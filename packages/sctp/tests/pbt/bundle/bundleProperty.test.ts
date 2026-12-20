@@ -16,12 +16,15 @@ import { CONTROL_TYPES, drawBundleInput, type Item } from "./generator";
  * SCTP bundling property (`bundleChunks`, RFC 9260 §6.10 / §5.1): for random
  * transmissions (capacity, control chunks, DATA chunks, `firstPacketOnly`)
  *
- * - every packet stays within the capacity, except a first packet whose
- *   control chunks alone exceed it and a packet of one oversized chunk;
+ * - every packet stays within the capacity, except a packet of one oversized
+ *   chunk (control chunks that each fit are never packed over it);
  * - no packet is empty;
- * - every input chunk appears exactly once, in input order (controls in the
- *   order COOKIE ECHO / COOKIE ACK, SACK, FORWARD-TSN, RE-CONFIG, then DATA),
- *   across the packets and then `rest`;
+ * - every input chunk appears exactly once: each control chunk in the first
+ *   packet or in `deferredControl`, both in the order COOKIE ECHO / COOKIE
+ *   ACK, SACK, FORWARD-TSN, RE-CONFIG; the DATA chunks in input order across
+ *   the packets and then `rest`;
+ * - a control chunk is deferred only when it does not fit next to the
+ *   control chunks taken before it, and the first one is always taken;
  * - control chunks are only in the first packet, and a COOKIE chunk is its
  *   first chunk;
  * - with `firstPacketOnly` there is exactly one packet;
@@ -44,6 +47,7 @@ describe("sctp chunk bundling (property)", propertyOptions(), () => {
     rest: 0,
     unbundled: 0,
     oversizedControls: 0,
+    deferredControl: 0,
     single: 0,
   };
 
@@ -57,45 +61,72 @@ describe("sctp chunk bundling (property)", propertyOptions(), () => {
       const message = `${replay(seed)} input=${JSON.stringify(input)}`;
 
       // Act: パケットに分ける
-      const { packets, rest } = bundleChunks(input);
+      const { packets, rest, deferredControl } = bundleChunks(input);
 
-      // Assert: 入力のチャンクが packets → rest の順にちょうど 1 回ずつ現れる
-      const ids = [...packets.flat(), ...rest].map((item) => item.id);
-      expect(ids, message).toEqual(all.map((item) => item.id));
+      // Assert: 制御チャンクは先頭パケットの先頭か deferredControl にちょうど 1 回ずつ、
+      // どちらも決まった順で現れる
+      const controlIds = new Set(controls.map((item) => item.id));
+      const firstControls = (packets[0] ?? []).filter((item) =>
+        controlIds.has(item.id),
+      );
+      expect(
+        [...firstControls, ...deferredControl]
+          .map((item) => item.id)
+          .sort((x, y) => x - y),
+        message,
+      ).toEqual(controls.map((item) => item.id).sort((x, y) => x - y));
+      const order = (item: Item) => controls.indexOf(item);
+      for (const list of [firstControls, deferredControl]) {
+        expect(
+          list.every((item, i) => i === 0 || order(list[i - 1]) < order(item)),
+          message,
+        ).toBe(true);
+      }
+      if (firstControls.length > 0) {
+        expect(
+          packets[0].slice(0, firstControls.length).map((item) => item.id),
+          message,
+        ).toEqual(firstControls.map((item) => item.id));
+      }
+      // Assert: 先頭の制御チャンクは必ず入り、後回しになるのは、それより前に入った
+      // 制御チャンクの隣に収まらなかったものだけ
+      if (controls.length > 0) {
+        expect(firstControls[0], message).toBe(controls[0]);
+      }
+      for (const deferred of deferredControl) {
+        const before = firstControls
+          .filter((item) => order(item) < order(deferred))
+          .reduce((sum, item) => sum + item.size, 0);
+        expect(before + deferred.size, message).toBeGreaterThan(input.capacity);
+      }
+      // Assert: DATA が packets → rest の順にちょうど 1 回ずつ、入力順で現れる
+      const dataIds = [...packets.flat(), ...rest]
+        .filter((item) => !controlIds.has(item.id))
+        .map((item) => item.id);
+      expect(dataIds, message).toEqual(input.data.map((item) => item.id));
       // Assert: 空のパケットはない
       expect(
         packets.every((packet) => packet.length > 0),
         message,
       ).toBe(true);
-      // Assert: 上限を超えるのは、制御チャンクだけで超える先頭パケットか、
-      // 1 チャンクだけのパケットに限る
-      const controlSize = controls.reduce((sum, item) => sum + item.size, 0);
-      packets.forEach((packet, index) => {
+      // Assert: 上限を超えるのは 1 チャンクだけのパケットに限る（個別に収まる複数の
+      // 制御チャンクで上限を超えない）
+      packets.forEach((packet) => {
         const size = packet.reduce((sum, item) => sum + item.size, 0);
         if (size <= input.capacity) return;
-        const onlyControls =
-          index === 0 &&
-          controlSize > input.capacity &&
-          packet.length === controls.length;
-        expect(onlyControls || packet.length === 1, message).toBe(true);
+        expect(packet.length, message).toBe(1);
       });
-      // Assert: 制御チャンクは先頭パケットにだけ、決まった順で入る
-      const controlIds = new Set(controls.map((item) => item.id));
+      // Assert: 制御チャンクは先頭パケットにだけ入る
       packets.slice(1).forEach((packet) => {
         expect(
           packet.some((item) => controlIds.has(item.id)),
           message,
         ).toBe(false);
       });
-      if (controls.length > 0) {
-        expect(
-          packets[0].slice(0, controls.length).map((item) => item.id),
-          message,
-        ).toEqual(controls.map((item) => item.id));
-      }
       // Assert: COOKIE チャンクは入っていれば先頭パケットの先頭
       if (input.control?.cookie) {
         expect(packets[0][0], message).toBe(input.control.cookie);
+        expect(deferredControl, message).not.toContain(input.control.cookie);
         expect(CONTROL_TYPES.cookie as readonly number[]).toContain(
           packets[0][0].type,
         );
@@ -115,6 +146,7 @@ describe("sctp chunk bundling (property)", propertyOptions(), () => {
       // Assert: 1 チャンクなら変更前と同じく 1 チャンク 1 パケット
       if (all.length === 1) {
         expect(packets, message).toEqual([[all[0]]]);
+        expect(deferredControl, message).toEqual([]);
       }
       // Assert: 次のパケットを始めた DATA は、前のパケットに入らなかったもの
       for (let i = 1; i < packets.length; i++) {
@@ -124,7 +156,6 @@ describe("sctp chunk bundling (property)", propertyOptions(), () => {
         const wouldFit =
           !isUnbundledChunkType(head.type) &&
           !previous.some((item) => isUnbundledChunkType(item.type)) &&
-          !(i === 1 && controlSize > input.capacity) &&
           previousSize + head.size <= input.capacity;
         expect(wouldFit, message).toBe(false);
       }
@@ -135,19 +166,22 @@ describe("sctp chunk bundling (property)", propertyOptions(), () => {
       if (all.some((item: Item) => isUnbundledChunkType(item.type))) {
         coverage.unbundled++;
       }
+      const controlSize = controls.reduce((sum, item) => sum + item.size, 0);
       if (controlSize > input.capacity) coverage.oversizedControls++;
+      if (deferredControl.length > 0) coverage.deferredControl++;
       if (all.length === 1) coverage.single++;
     },
   );
 
   test.skipIf(seedSelected)(
-    "the seeds cover several packets, rest, unbundled chunks, oversized controls and single chunks",
+    "the seeds cover several packets, rest, unbundled chunks, oversized and deferred controls and single chunks",
     () => {
       // Assert: 既定のシードで各性質の前提が少なくとも 1 回は成り立つ
       expect(coverage.multiPacket).toBeGreaterThan(0);
       expect(coverage.rest).toBeGreaterThan(0);
       expect(coverage.unbundled).toBeGreaterThan(0);
       expect(coverage.oversizedControls).toBeGreaterThan(0);
+      expect(coverage.deferredControl).toBeGreaterThan(0);
       expect(coverage.single).toBeGreaterThan(0);
     },
   );

@@ -39,6 +39,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/sendAccounting/sendAccountingProperty.test.ts",
       prefix: "WERIFT_SCTP_SEND_ACCOUNTING",
     },
+    sendLifecycle: {
+      file: "tests/pbt/sendLifecycle/sendLifecycleProperty.test.ts",
+      prefix: "WERIFT_SCTP_SEND_LIFECYCLE",
+    },
     bundle: {
       file: "tests/pbt/bundle/bundleProperty.test.ts",
       prefix: "WERIFT_SCTP_BUNDLE",

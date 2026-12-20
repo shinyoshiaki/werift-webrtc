@@ -30,6 +30,7 @@ import {
   receiveInitAck,
   receiveInitAndTakeCookie,
   sentPacketChunkTypes,
+  sentQueueOf,
   settle,
 } from "./utils";
 
@@ -201,7 +202,7 @@ describe("SCTP bundling of control chunks", () => {
   });
 
   describe("RE-CONFIG", () => {
-    test("新規の要求は DATA と同じパケットで DATA より前に入り、Sender's Last Assigned TSN は作成時点の最後の TSN", async () => {
+    test("新規の要求は DATA と同じパケットで DATA より前に入り、Sender's Last Assigned TSN は作成時点の最後の TSN で、後から送る DATA の TSN はそれより大きい", async () => {
       // Arrange: 受信窓が 0 で待っていたメッセージが、窓が開いて送れるようになった
       const { sctp, internal, packets, dispose } = createBundlingSctp();
       try {
@@ -231,6 +232,19 @@ describe("SCTP bundling of control chunks", () => {
         expect(request.lastTsn).toBe(waiting.tsn);
         // Assert: 要求を含むパケットを送った後に Re-configuration タイマーが動く
         expect(internal.timerReconfigHandle).toBeDefined();
+
+        // Act: 要求を送った後で次のメッセージを送る
+        void sctp.send(2, 51, Buffer.from("later"));
+        await settle();
+
+        // Assert: 要求の後に割り当てた TSN は Sender's Last Assigned TSN より大きい
+        // （境界は送信時点ではなく TSN の割り当て時点で決まる）
+        const later = packets()
+          .flat()
+          .filter((chunk): chunk is DataChunk => chunk instanceof DataChunk)
+          .at(-1)!;
+        expect(later.userData.toString()).toBe("later");
+        expect(later.tsn).toBe((request.lastTsn + 1) % 0x100000000);
       } finally {
         await dispose();
       }
@@ -652,5 +666,170 @@ describe("SCTP bundling of control chunks", () => {
         }
       },
     );
+  });
+
+  describe("パケットごとの送信の確定", () => {
+    // A transmission that needs several packets commits the DATA of each
+    // packet (sentQueue, flightSize, send() result) right before that packet
+    // is handed to the transport, as the chunk-per-packet implementation did.
+
+    test("分割メッセージが送信キューで期限切れになっても、前後の send() がすべて一度ずつ正しい結果で完了する", async () => {
+      // Arrange: 非同期に送信を終える transport の確立済み association
+      const { internal, sendMessages, sentDataLengths, dispose } =
+        createBundlingSctp();
+      try {
+        // Act: 1、1、2000（2 断片）、1 バイトを続けて送り、3 件目だけ期限切れにする
+        const { results, done } = sendMessages([
+          [1],
+          [1],
+          [2000, { expiry: Date.now() }],
+          [1],
+        ]);
+        await settle();
+
+        // Assert: 4 件とも完了し、3 件目だけ abandoned、ほかは sent
+        await done;
+        expect(results).toEqual(["sent", "sent", "abandoned", "sent"]);
+        // Assert: 待機も送信キューも残らない
+        expect(internal.sendWaiters.length).toBe(0);
+        expect(internal.outboundQueue.length).toBe(0);
+        // Assert: 期限切れのメッセージの断片は送らない
+        expect(sentDataLengths()).toEqual([1, 1, 1]);
+      } finally {
+        await dispose();
+      }
+    });
+
+    test("前のパケットの送信を待つ間に期限が切れた後続のメッセージは送らず、abandoned で完了する", async () => {
+      // Arrange: 2 件目以降の送信を保留できる transport
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const start = Date.now();
+      const { sctp, control, sendMessages, sentDataLengths, dispose } =
+        createBundlingSctp();
+      try {
+        // Act: 1、1160 バイトと、開始後 20 ms が期限の 10 バイトを同じ tick で続けて送る
+        // （1 件目のパケットは保留しない）
+        const first = sendMessages([[1]]);
+        control.holdSends();
+        const rest = sendMessages([[1160], [10, { expiry: start + 20 }]]);
+        await settle();
+        // Assert: 1160 バイトのパケットだけが transport に渡り、送信を待っている
+        expect(sentDataLengths()).toEqual([1, 1160]);
+
+        // Act: 46 ms 後に、保留していた送信が終わる
+        vi.setSystemTime(start + 46);
+        control.release();
+        await settle();
+        await Promise.all([first.done, rest.done]);
+
+        // Assert: 期限の切れた 10 バイトは送らず abandoned（FORWARD-TSN で飛ばす対象）
+        expect(rest.results).toEqual(["sent", "abandoned"]);
+        expect(sentDataLengths()).toEqual([1, 1160]);
+        expect(sentQueueOf(sctp).map((chunk) => chunk.abandoned)).toEqual([
+          false,
+          false,
+          true,
+        ]);
+      } finally {
+        await dispose();
+      }
+    });
+
+    test("前のパケットの送信を待つ間に T3 が満了しても、まだ渡していない DATA は破棄せず中身ごと送る", async () => {
+      // Arrange: 1 件目のパケットは保留せず、2 件目以降の送信を保留する。どれも再送しない（同じ tick で 3 件送る）
+      const {
+        sctp,
+        internal,
+        control,
+        sendMessages,
+        sentDataLengths,
+        dispose,
+      } = createBundlingSctp();
+      try {
+        const once = { maxRetransmits: 0 };
+        const first = sendMessages([[1, once]]);
+        control.holdSends();
+        const rest = sendMessages([
+          [1160, once],
+          [10, once],
+        ]);
+        await settle();
+        expect(sentDataLengths()).toEqual([1, 1160]);
+
+        // Act: 送信の保留中に T3 が満了し、その後で送信が終わる
+        await fireT3(sctp);
+        // Assert: T3 の対象は transport に渡した DATA だけで、3 件目は送信キューに残る
+        expect(internal.outboundQueue.length).toBe(1);
+        expectFlightSizeInvariant(sctp);
+        control.release();
+        await settle();
+        await Promise.all([first.done, rest.done]);
+
+        // Assert: 3 件目は 10 バイトの中身のまま送られ、sent で完了する
+        expect(sentDataLengths()).toEqual([1, 1160, 10]);
+        expect(rest.results).toEqual(["sent", "sent"]);
+        // Assert: ペイロードが空の DATA は送らない
+        expect(sentDataLengths()).not.toContain(0);
+        expectFlightSizeInvariant(sctp);
+      } finally {
+        await dispose();
+      }
+    });
+  });
+
+  describe("MTU", () => {
+    test("SACK の分の空きがなく DATA が次のパケットに回るときは、SACK を先に送ってから DATA を送る", async () => {
+      // Arrange: 遅延中の SACK があり、MTU いっぱいの DATA を送る送信側
+      const { sctp, internal, packets, sentDataLengths, dispose } =
+        createBundlingSctp();
+      internal.lastReceivedTsn = 101;
+      internal.sackNeeded = true;
+      internal.sackImmediate = false;
+      const size = internal.maxPayloadSize as number;
+      try {
+        // Act: SACK と一緒には 1 パケットに収まらない DATA を送る
+        const result = sctp.send(1, 53, Buffer.alloc(size, 1));
+        await settle();
+
+        // Assert: SACK だけのパケットの後に DATA のパケットが続き、送信は完了する
+        expect(typesOf(packets())).toEqual([[SACK], [DATA]]);
+        expect(sentDataLengths()).toEqual([size]);
+        expect(await result).toBe("sent");
+        expect(internal.outboundQueue.length).toBe(0);
+        expect(internal.sackNeeded).toBe(false);
+      } finally {
+        await dispose();
+      }
+    });
+
+    test("制御チャンクの合計が MTU を超えるときは、収まらない分を次の周回に送り、どのパケットも MTU 以内に収める", async () => {
+      // Arrange: MTU 48 バイト。受け取ったメッセージを処理する間にストリームのリセットを要求する
+      const mtu = 48;
+      const { sctp, internal, control, inject, packets, dispose } =
+        createBundlingSctp({ mtu });
+      sctp.onReceive.subscribe(() => {
+        sctp.reconfigQueue.push(3);
+        void sctp.transmitReconfigRequest();
+      });
+      try {
+        // Act: DATA を受け、SACK の要求と RE-CONFIG 要求が同時にある状態で送る
+        await inject(createDataChunk({ tsn: 101 }));
+        await settle();
+
+        // Assert: どのパケットも MTU 以内（SACK 16 + RE-CONFIG 24 = 40 > 36）
+        for (const packet of control.sent) {
+          expect(packet.length).toBeLessThanOrEqual(mtu);
+        }
+        // Assert: SACK が先、RE-CONFIG 要求は次のパケットで 1 回だけ送る
+        expect(typesOf(packets())).toEqual([[SACK], [RECONFIG]]);
+        expect((packets()[0][0] as SackChunk).cumulativeTsn).toBe(101);
+        // Assert: 要求を送った後に Re-configuration タイマーが動き、要求は 1 つだけ
+        expect(internal.timerReconfigHandle).toBeDefined();
+        expect(internal.reconfigRequestWanted).toBe(false);
+        expect(internal.sackNeeded).toBe(false);
+      } finally {
+        await dispose();
+      }
+    });
   });
 });

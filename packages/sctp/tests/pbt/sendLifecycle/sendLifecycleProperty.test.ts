@@ -1,0 +1,466 @@
+import { afterEach, describe, expect, test, vi } from "vitest";
+
+import {
+  propertyOptions,
+  propertySeeds,
+  type SeededRandom,
+  seededRandom,
+} from "../../../../pbt/src";
+import { SCTP, SCTP_STATE } from "../../../src";
+import {
+  DataChunk,
+  ForwardTsnChunk,
+  parsePacket,
+  ReconfigChunk,
+  SackChunk,
+} from "../../../src/chunk";
+import {
+  buildSack,
+  createHoldableTransport,
+  receiveSack,
+  settle,
+} from "../../utils";
+
+/**
+ * SCTP send lifecycle property: random bursts of send() (small, near-MTU and
+ * fragmented messages, with lifetimes, maxRetransmits 0 / 1 and unordered
+ * delivery) interleaved with lower-layer sends that are held and released,
+ * time passing (lifetime expiry), T3-rtx expiry, SACKs from the peer, SACKs
+ * owed to it and RE-CONFIG requests, on the default or a small MTU, ending
+ * with a close or a drain, keep these claims:
+ *
+ * - at the moment a packet is handed to the transport, every DATA chunk in
+ *   it is a committed, in-flight, not abandoned chunk with its message's
+ *   bytes (never an empty or foreign payload), and the packet is within the
+ *   MTU unless it is a single chunk;
+ * - a send() is pending exactly while its message's last chunk waits in
+ *   outboundQueue (not abandoned): what `RTCDataChannel.bufferedAmount`
+ *   subtracts on settlement;
+ * - `sent` means every fragment of the message was handed over; `abandoned`
+ *   means its last fragment never was;
+ * - flightSize is the bookSize sum of the in-flight chunks, every in-flight
+ *   chunk was handed over, and T3-rtx runs while DATA is in flight (also
+ *   while its send is held);
+ * - with a small MTU, control chunks owed together (SACK with gap blocks,
+ *   FORWARD-TSN, RE-CONFIG request) never push a packet over it: every
+ *   serialized packet is within the MTU unless it is a single chunk;
+ * - after a close every send() is settled; after a drain (sends released,
+ *   everything acknowledged) every send() is settled, none is waiting and
+ *   outboundQueue is empty.
+ *
+ * CI runs `WERIFT_SCTP_SEND_LIFECYCLE_SEEDS` (default 40) seeds from
+ * `WERIFT_SCTP_SEND_LIFECYCLE_SEED` (default 1),
+ * `WERIFT_SCTP_SEND_LIFECYCLE_STEPS` (default 16) operations each. A failing
+ * title prints the replay environment.
+ */
+
+type Message = {
+  size: number;
+  fill: number;
+  tsns: number[];
+  result?: string;
+  settled: number;
+};
+
+const DATA_LAST_FRAG = 0x01;
+const DATA_FIRST_FRAG = 0x02;
+
+/** `a` is after `b` in TSN serial arithmetic (RFC 1982). */
+const tsnAfter = (a: number, b: number) =>
+  a !== b && (a - b) >>> 0 < 0x80000000;
+
+function drawSize(random: SeededRandom, maxPayload: number) {
+  switch (random.int(0, 4)) {
+    case 0:
+      return Math.max(1, maxPayload - random.int(0, 30));
+    case 1:
+      return maxPayload + random.int(1, 2 * maxPayload);
+    default:
+      return random.int(1, 200);
+  }
+}
+
+describe("SCTP send lifecycle (property)", propertyOptions(), () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const { cases, replay, title, steps, seedSelected } = propertySeeds(
+    "WERIFT_SCTP_SEND_LIFECYCLE",
+    { seeds: 40, steps: 16 },
+  );
+  const coverage = {
+    heldPackets: 0,
+    t3WhileHeld: 0,
+    expiredWhileHeld: 0,
+    abandonedFragmented: 0,
+    sentFragmented: 0,
+    closeWithPending: 0,
+    drained: 0,
+    sackWhileHeld: 0,
+    controlDeferred: 0,
+  };
+
+  test.each(cases)(
+    title(
+      "settles every send() once, correctly, and never sends uncommitted DATA",
+    ),
+    async ({ seed }) => {
+      // Arrange: 乱数で PR-SCTP の有無を決めた確立済みの SCTP と、送信を保留できる transport
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const random = seededRandom(seed);
+      const messages: Message[] = [];
+      const byTsn = new Map<number, { message: Message; fragment: number }>();
+      const onWire = new Set<number>();
+      let forwardedTo: number | undefined;
+      let internal: any;
+      const at = (label: string) => `${replay(seed)} ${label}`;
+      let label = "start";
+      let previousTypes: number[] = [];
+      const checkPacket = (packet: Buffer) => {
+        const chunks = parsePacket(packet)[3];
+        // Assert: 実際にシリアライズしたパケットは MTU 以内か、1 チャンクだけ
+        if (packet.length > internal.mtu) {
+          expect(chunks.length, at(`${label} oversize packet`)).toBe(1);
+        }
+        const types = chunks.map((chunk) => chunk.type);
+        if (
+          previousTypes.includes(SackChunk.type) &&
+          (types[0] === ReconfigChunk.type || types[0] === ForwardTsnChunk.type)
+        ) {
+          coverage.controlDeferred++;
+        }
+        previousTypes = types;
+        for (const chunk of chunks) {
+          if (chunk instanceof ForwardTsnChunk) {
+            if (
+              forwardedTo === undefined ||
+              tsnAfter(chunk.cumulativeTsn, forwardedTo)
+            ) {
+              forwardedTo = chunk.cumulativeTsn;
+            }
+          }
+          if (!(chunk instanceof DataChunk)) continue;
+          const owner = byTsn.get(chunk.tsn);
+          expect(owner, at(`${label} unknown TSN ${chunk.tsn}`)).toBeDefined();
+          const { message, fragment } = owner!;
+          const max = internal.maxPayloadSize as number;
+          const expected = Math.min(max, message.size - fragment * max);
+          // Assert: 渡した DATA は、そのメッセージの断片の中身そのもの
+          expect(
+            chunk.userData.length,
+            at(`${label} payload ${chunk.tsn}`),
+          ).toBe(expected);
+          expect(
+            chunk.userData.every((byte) => byte === message.fill),
+            at(`${label} payload bytes ${chunk.tsn}`),
+          ).toBe(true);
+          expect(
+            (chunk.flags & DATA_FIRST_FRAG) !== 0,
+            at(`${label} first flag ${chunk.tsn}`),
+          ).toBe(fragment === 0);
+          expect(
+            (chunk.flags & DATA_LAST_FRAG) !== 0,
+            at(`${label} last flag ${chunk.tsn}`),
+          ).toBe(fragment === message.tsns.length - 1);
+          // Assert: 渡す時点で送信済みとして確定し、飛行中で、破棄されていない
+          const committed = [
+            ...(internal.sentQueue as Iterable<DataChunk>),
+          ].find((c) => c.tsn === chunk.tsn);
+          expect(
+            committed,
+            at(`${label} uncommitted ${chunk.tsn}`),
+          ).toBeDefined();
+          expect(
+            committed!.abandoned,
+            at(`${label} abandoned ${chunk.tsn}`),
+          ).toBe(false);
+          expect(
+            committed!.inFlight,
+            at(`${label} not in flight ${chunk.tsn}`),
+          ).toBe(true);
+          onWire.add(chunk.tsn);
+        }
+      };
+      // SCTP treats an exception of transport.send as a lost packet, so a
+      // failed check is kept and rethrown by checkState().
+      let packetFailure: unknown;
+      const wire = createHoldableTransport((packet) => {
+        try {
+          checkPacket(packet);
+        } catch (error) {
+          packetFailure ??= error;
+        }
+      });
+      // Mostly the default MTU; sometimes one so small that the control
+      // chunks owed together (SACK with gap blocks, FORWARD-TSN, RE-CONFIG)
+      // do not fit in one packet.
+      const mtu = random.chance(0.3) ? random.int(48, 160) : undefined;
+      const sctp = SCTP.client(wire.transport, 5000, { mtu });
+      sctp.setRemotePort(5001);
+      internal = sctp as any;
+      internal.associationState = SCTP_STATE.ESTABLISHED;
+      internal.lastReceivedTsn = 100;
+      sctp.remotePartialReliability = random.chance(0.8);
+      const maxPayload = internal.maxPayloadSize as number;
+
+      const send = (size: number, options: Parameters<SCTP["send"]>[3]) => {
+        const message: Message = {
+          size,
+          fill: (messages.length % 255) + 1,
+          tsns: [],
+          settled: 0,
+        };
+        let tsn = internal.localTsn as number;
+        const fragments = Math.ceil(size / maxPayload);
+        for (let fragment = 0; fragment < fragments; fragment++) {
+          message.tsns.push(tsn);
+          byTsn.set(tsn, { message, fragment });
+          tsn = (tsn + 1) % 0x100000000;
+        }
+        messages.push(message);
+        void sctp
+          .send(random.int(0, 2), 53, Buffer.alloc(size, message.fill), options)
+          .then((result) => {
+            message.result = result;
+            message.settled++;
+          });
+      };
+
+      const checkState = () => {
+        if (packetFailure) throw packetFailure;
+        const queued = new Set(
+          [...(internal.outboundQueue as Iterable<DataChunk>)]
+            .filter((chunk) => !chunk.abandoned)
+            .map((chunk) => chunk.tsn),
+        );
+        for (const message of messages) {
+          const last = message.tsns[message.tsns.length - 1];
+          // Assert: 未完了なのは、最後の断片が送信キューで待っている間だけ
+          expect(
+            message.settled === 0,
+            at(`${label} pending <-> queued (TSN ${last})`),
+          ).toBe(queued.has(last));
+          expect(
+            message.settled,
+            at(`${label} settled once`),
+          ).toBeLessThanOrEqual(1);
+          // Assert: sent は全断片を渡したとき、abandoned は最後の断片を渡していないとき
+          if (message.result === "sent") {
+            expect(
+              message.tsns.every((tsn) => onWire.has(tsn)),
+              at(`${label} sent but not handed over (TSN ${last})`),
+            ).toBe(true);
+          } else if (message.result === "abandoned") {
+            expect(onWire.has(last), at(`${label} abandoned after send`)).toBe(
+              false,
+            );
+          }
+        }
+        // Assert: flightSize は飛行中チャンクの bookSize の合計で、どれも渡し済み
+        const sentQueue = [...(internal.sentQueue as Iterable<DataChunk>)];
+        const inFlight = sentQueue.filter((chunk) => chunk.inFlight);
+        expect(internal.flightSize, at(`${label} flightSize`)).toBe(
+          inFlight.reduce((sum, chunk) => sum + chunk.bookSize, 0),
+        );
+        for (const chunk of inFlight) {
+          expect(onWire.has(chunk.tsn), at(`${label} in flight unsent`)).toBe(
+            true,
+          );
+        }
+        // Assert: DATA が飛行中なら T3 が動いている（送信の保留中も）
+        if (internal.flightSize > 0) {
+          expect(internal.timer3Handle, at(`${label} T3`)).toBeDefined();
+        }
+      };
+
+      const ackable = () => {
+        // The prefix of sentQueue the peer can have: handed-over chunks, and
+        // abandoned ones a FORWARD-TSN has skipped.
+        const prefix: DataChunk[] = [];
+        for (const chunk of internal.sentQueue as Iterable<DataChunk>) {
+          const skipped =
+            chunk.abandoned &&
+            forwardedTo !== undefined &&
+            !tsnAfter(chunk.tsn, forwardedTo);
+          if (!onWire.has(chunk.tsn) && !skipped) break;
+          prefix.push(chunk);
+        }
+        return prefix;
+      };
+      const sack = async (all: boolean) => {
+        const prefix = ackable();
+        const count = all ? prefix.length : random.int(0, prefix.length);
+        const cumulative =
+          count === 0 ? internal.lastSackedTsn : prefix[count - 1].tsn;
+        const queue = [...(internal.sentQueue as Iterable<DataChunk>)];
+        const next = queue[count + 1];
+        const gap =
+          !all && next && onWire.has(next.tsn) && random.chance(0.4)
+            ? ([[2, 2]] as [number, number][])
+            : [];
+        await receiveSack(sctp, buildSack(cumulative, gap));
+      };
+
+      try {
+        for (let step = 0; step < steps; step++) {
+          const op = random.pick([
+            "send",
+            "send",
+            "send",
+            "hold",
+            "release",
+            "time",
+            "time",
+            "t3",
+            "sack",
+            "sack",
+            "peerData",
+            "reconfig",
+          ] as const);
+          label = `step ${step} ${op}`;
+          const heldBefore = wire.heldCount();
+          if (op === "send") {
+            // Act: 同じ tick で 1〜4 件送る
+            for (let i = random.int(1, 4); i > 0; i--) {
+              const now = Date.now();
+              send(drawSize(random, maxPayload), {
+                expiry: random.pick([
+                  undefined,
+                  undefined,
+                  now,
+                  now + random.int(1, 60),
+                ]),
+                maxRetransmits: random.pick([undefined, undefined, 0, 1]),
+                ordered: !random.chance(0.3),
+              });
+            }
+          } else if (op === "hold") {
+            // Act: 以後の transport.send を保留する
+            wire.hold();
+          } else if (op === "release") {
+            // Act: 保留していた送信を完了させる
+            wire.release();
+          } else if (op === "time") {
+            // Act: 時間を進める（寿命の期限切れ）
+            const before = messages.filter(
+              (m) => m.result === "abandoned",
+            ).length;
+            await vi.advanceTimersByTimeAsync(random.int(1, 60));
+            if (
+              heldBefore > 0 &&
+              messages.filter((m) => m.result === "abandoned").length > before
+            ) {
+              coverage.expiredWhileHeld++;
+            }
+          } else if (op === "t3") {
+            // Act: T3 が満了する
+            if (internal.timer3Handle) {
+              if (heldBefore > 0) coverage.t3WhileHeld++;
+              internal.timer3Cancel();
+              internal.timer3Expired();
+            }
+          } else if (op === "peerData") {
+            // Act: 相手の DATA を受けた後のように、ギャップ付きの SACK を送るべき状態にする
+            const base = 100 + step * 20;
+            internal.lastReceivedTsn = base;
+            internal.sackMisOrdered = new Set(
+              Array.from(
+                { length: random.int(0, 6) },
+                (_, i) => base + 2 + 2 * i,
+              ),
+            );
+            internal.sackNeeded = true;
+            internal.sackImmediate = false;
+            void internal.transmit();
+          } else if (op === "reconfig") {
+            // Act: ストリームのリセットを要求する（応答は来ない）
+            sctp.reconfigQueue.push(random.int(0, 2));
+            void sctp.transmitReconfigRequest();
+          } else {
+            // Act: 相手の SACK を受ける
+            // (not awaited: its transmit may wait for a held send)
+            if (heldBefore > 0) coverage.sackWhileHeld++;
+            void sack(false);
+          }
+          await settle();
+          if (wire.heldCount() > 0) coverage.heldPackets++;
+          checkState();
+        }
+
+        if (random.chance(0.3)) {
+          // Act: 送信の保留中かもしれないまま association を閉じる
+          label = "close";
+          if (messages.some((m) => m.settled === 0))
+            coverage.closeWithPending++;
+          const stopping = sctp.stop();
+          wire.release();
+          await stopping;
+          await settle();
+          // Assert: 閉じた後はすべての send() が一度だけ完了している
+          for (const message of messages) {
+            expect(message.settled, at("close settled")).toBe(1);
+          }
+          expect(internal.sendWaiters.length, at("close waiters")).toBe(0);
+        } else {
+          // Act: 保留を解いて、すべて確認されるまで SACK と時間を進める
+          label = "drain";
+          wire.release();
+          for (let round = 0; round < 200; round++) {
+            await settle();
+            if (
+              internal.outboundQueue.length === 0 &&
+              internal.sendWaiters.length === 0 &&
+              internal.flightSize === 0
+            ) {
+              break;
+            }
+            void sack(true);
+            await settle();
+            await vi.advanceTimersByTimeAsync(20);
+            if (internal.flightSize > 0 && internal.timer3Handle) {
+              internal.timer3Cancel();
+              internal.timer3Expired();
+            }
+          }
+          await settle();
+          checkState();
+          // Assert: 送り切った後は待機も送信キューも残らず、すべて一度だけ完了している
+          expect(internal.outboundQueue.length, at("drain queue")).toBe(0);
+          expect(internal.sendWaiters.length, at("drain waiters")).toBe(0);
+          for (const message of messages) {
+            expect(message.settled, at("drain settled")).toBe(1);
+          }
+          coverage.drained++;
+        }
+        for (const message of messages) {
+          if (message.tsns.length > 1 && message.result === "abandoned") {
+            coverage.abandonedFragmented++;
+          }
+          if (message.tsns.length > 1 && message.result === "sent") {
+            coverage.sentFragmented++;
+          }
+        }
+      } finally {
+        wire.release();
+        await sctp.stop();
+      }
+    },
+  );
+
+  test.skipIf(seedSelected)(
+    "the seeds hold packets across T3, SACK and lifetime expiry, abandon and send fragmented messages, defer control chunks over a small MTU, close with pending sends and drain",
+    () => {
+      // Assert: 既定シードで各経路が少なくとも 1 回検査されている
+      expect(coverage.heldPackets).toBeGreaterThan(0);
+      expect(coverage.t3WhileHeld).toBeGreaterThan(0);
+      expect(coverage.expiredWhileHeld).toBeGreaterThan(0);
+      expect(coverage.sackWhileHeld).toBeGreaterThan(0);
+      expect(coverage.abandonedFragmented).toBeGreaterThan(0);
+      expect(coverage.sentFragmented).toBeGreaterThan(0);
+      expect(coverage.closeWithPending).toBeGreaterThan(0);
+      expect(coverage.drained).toBeGreaterThan(0);
+      expect(coverage.controlDeferred).toBeGreaterThan(0);
+    },
+  );
+});

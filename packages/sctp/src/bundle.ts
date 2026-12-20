@@ -54,6 +54,11 @@ export interface BundleResult<T extends BundleChunk> {
   readonly packets: T[][];
   /** With `firstPacketOnly`: the DATA chunks left for later, in order. */
   readonly rest: T[];
+  /**
+   * The control chunks that did not fit next to the earlier ones in the
+   * first packet, in packet order; the caller sends them later.
+   */
+  readonly deferredControl: T[];
 }
 
 /** INIT (1), INIT ACK (2) and SHUTDOWN COMPLETE (14) MUST NOT be bundled (RFC 9260 §6.10). */
@@ -75,11 +80,60 @@ export function orderedControlChunks<T extends BundleChunk>(
 }
 
 /**
+ * Whether a chunk of `size` bytes goes into a packet that already holds
+ * `used` bytes of chunks: when it fits in `capacity`, or when the packet is
+ * still empty (a chunk larger than `capacity` gets a packet of its own).
+ */
+export function fitsInPacket(
+  used: number,
+  size: number,
+  capacity: number,
+): boolean {
+  return used === 0 || used + size <= capacity;
+}
+
+/**
+ * The control chunks of `control` that go into the first packet, in packet
+ * order (`orderedControlChunks`), and those left for a later transmission.
+ * A control chunk is taken while it fits in `capacity` next to the ones
+ * taken before it; the first one is always taken, alone when it is larger
+ * than `capacity`. A chunk that does not fit is deferred and the ones after
+ * it are still tried, so the packet never holds more than `capacity` bytes
+ * unless it is that single first chunk.
+ *
+ * An unbundled chunk type (`isUnbundledChunkType`) among them is a
+ * programming error (throws).
+ */
+export function selectControlChunks<T extends BundleChunk>(
+  control: BundleControl<T> | undefined,
+  capacity: number,
+): { chunks: T[]; deferred: T[]; used: number } {
+  const chunks: T[] = [];
+  const deferred: T[] = [];
+  let used = 0;
+  for (const chunk of orderedControlChunks(control)) {
+    if (isUnbundledChunkType(chunk.type)) {
+      throw new Error(
+        `chunk type ${chunk.type} is not a bundled control chunk`,
+      );
+    }
+    if (fitsInPacket(used, chunk.size, capacity)) {
+      chunks.push(chunk);
+      used += chunk.size;
+    } else {
+      deferred.push(chunk);
+    }
+  }
+  return { chunks, deferred, used };
+}
+
+/**
  * Splits one transmission into packets.
  *
- * - The control chunks all go into the first packet, in the order of
- *   `orderedControlChunks`, and are never split across packets. When they
- *   alone exceed `capacity`, the first packet holds them only.
+ * - The control chunks go into the first packet, in the order of
+ *   `orderedControlChunks`, as far as they fit (`selectControlChunks`); the
+ *   ones that do not fit are returned in `deferredControl` for the next
+ *   transmission instead of pushing the packet over `capacity`.
  * - DATA chunks follow in the given order, filling each packet up to
  *   `capacity`; a chunk that does not fit starts the next packet. A chunk
  *   larger than `capacity` gets a packet of its own.
@@ -88,42 +142,29 @@ export function orderedControlChunks<T extends BundleChunk>(
  * - With `firstPacketOnly`, only the first packet is built and the chunks
  *   after it are returned in `rest`.
  *
- * Every input chunk appears exactly once, in input order, across `packets`
- * and then `rest`; no packet is empty.
+ * Every input chunk appears exactly once, in input order, across `packets`,
+ * `deferredControl` and `rest`; no packet is empty, and a packet holds more
+ * than `capacity` bytes only when it is a single chunk.
  */
 export function bundleChunks<T extends BundleChunk>(
   input: BundleInput<T>,
 ): BundleResult<T> {
   const packets: T[][] = [];
   const rest: T[] = [];
-  const controls = orderedControlChunks(input.control);
-  let current: T[] = [];
-  let used = 0;
-  // Control chunks stay together in the first packet whatever their size.
-  let sealed = false;
+  const selected = selectControlChunks(input.control, input.capacity);
+  let current: T[] = selected.chunks;
+  let used = selected.used;
 
   const close = () => {
     if (current.length > 0) packets.push(current);
     current = [];
     used = 0;
-    sealed = false;
   };
-
-  for (const chunk of controls) {
-    if (isUnbundledChunkType(chunk.type)) {
-      throw new Error(
-        `chunk type ${chunk.type} is not a bundled control chunk`,
-      );
-    }
-    current.push(chunk);
-    used += chunk.size;
-    if (used > input.capacity) sealed = true;
-  }
 
   for (let i = 0; i < input.data.length; i++) {
     const chunk = input.data[i];
     const unbundled = isUnbundledChunkType(chunk.type);
-    const fits = !sealed && !unbundled && used + chunk.size <= input.capacity;
+    const fits = !unbundled && used + chunk.size <= input.capacity;
     if (!fits && current.length > 0) {
       close();
     }
@@ -136,5 +177,5 @@ export function bundleChunks<T extends BundleChunk>(
     if (unbundled) close();
   }
   close();
-  return { packets, rest };
+  return { packets, rest, deferredControl: selected.deferred };
 }
