@@ -6,7 +6,7 @@
 
 # Function: selectSendExtensionProfile()
 
-> **selectSendExtensionProfile**(`current`, `extensions`, `streamUsesTwoByte`): [`ExtensionProfile`](../type-aliases/ExtensionProfile.md)
+> **selectSendExtensionProfile**(`current`, `extensions`, `streamUsesTwoByte`): `number`
 
 The header extension profile of an outgoing packet (RFC 8285 §4.1.2):
 two-byte when the stream uses that form (see
@@ -24,7 +24,9 @@ this function; `RTCRtpSender` converts such a packet to the stream's RFC
 8285 form before calling it in `"standard"` mode and sends it unchanged in
 `"forward"` mode. A two-byte profile's appbits
 (0x1001-0x100F) are kept: an input in that form stays two-byte with the
-same profile, also when every element fits the one-byte form.
+same profile, also when every element fits the one-byte form. The result
+is a `number`, not `ExtensionProfile`: it may be such an appbits or
+generic profile.
 
 ## Parameters
 
@@ -42,7 +44,7 @@ same profile, also when every element fits the one-byte form.
 
 ## Returns
 
-[`ExtensionProfile`](../type-aliases/ExtensionProfile.md)
+`number`
 
 ## See
 

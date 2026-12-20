@@ -1,4 +1,4 @@
-import { RtpHeader, RtpPacket } from "../../src/rtp/rtp";
+import { type ExtensionProfile, RtpHeader, RtpPacket } from "../../src/rtp/rtp";
 import { unwrapRtx, wrapRtx } from "../../src/rtp/rtx";
 
 describe("rtp/rtx", () => {
@@ -26,6 +26,46 @@ describe("rtp/rtx", () => {
     expect(restored.header.ssrc).toBe(0x11223344);
     expect(restored.header.payloadType).toBe(96);
   });
+
+  test.each([
+    {
+      name: "appbits 付き two-byte",
+      profile: 0x1003,
+      extensions: [{ id: 20, payload: Buffer.from([1, 2]) }],
+    },
+    {
+      name: "汎用 profile",
+      profile: 0xabcd,
+      extensions: [{ id: 0, payload: Buffer.from([1, 2, 3, 4]) }],
+    },
+  ])(
+    "wrapRtx は元パケットの extension profile (appbits 付き two-byte・汎用 profile) と拡張ブロックを引き継ぐ ($name)",
+    ({ profile, extensions }) => {
+      // Arrange: 指定の profile と拡張を持つ元パケット
+      const original = new RtpPacket(
+        new RtpHeader({
+          payloadType: 96,
+          sequenceNumber: 7,
+          ssrc: 0x11223344,
+          extension: true,
+          extensionProfile: profile as ExtensionProfile,
+          extensions,
+        }),
+        Buffer.from([9]),
+      );
+
+      // Act: RTX に包み、書いてから読み戻す
+      const rtx = wrapRtx(original, 97, 1, 0x55667788);
+      const parsed = RtpPacket.deSerialize(rtx.serialize());
+
+      // Assert: RTX でも profile と拡張がそのまま残る
+      expect(rtx.header.extensionProfile).toBe(profile);
+      expect(parsed.header.extensionProfile).toBe(profile);
+      expect(parsed.header.extensions).toEqual(extensions);
+      // Assert: RTX の拡張は元パケットと別の要素オブジェクトで、送信時の書き換えが元に及ばない
+      expect(rtx.header.extensions[0]).not.toBe(original.header.extensions[0]);
+    },
+  );
 
   test("unwrap rejects RTX payload shorter than 2 bytes", () => {
     // Arrange: original seq を載せられない短い RTX

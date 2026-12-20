@@ -38,6 +38,7 @@ import {
   createPliPacket,
   createReceiverReport,
   createRtpPacket,
+  createRtxCodec,
   createVideoCodec,
   dlsrUnits,
   holdFirstDtlsWrite,
@@ -1451,6 +1452,92 @@ describe("media/rtpSender header extension form", () => {
     expect(srtp!.failures).toEqual([]);
     sender.stop();
   });
+
+  test.each([{ mode: "forward" as const }, { mode: "standard" as const }])(
+    "NACK の再送 (RTX あり / なし) は初回に送った拡張の profile と要素を保つ。forward の汎用ブロックは再送でも TWCC 連番を使わない ($mode)",
+    async ({ mode }) => {
+      const run = async (rtx: boolean) => {
+        // Arrange: TWCC 3 / MID 4 を交渉し、allow-mixed 交渉済みの sender。RTX の有無を切り替える
+        const { sender, sendRtp, srtp } = createConnectedRtpSender({
+          srtpLoopback: true,
+          headerExtensionMode: mode,
+        });
+        sender.prepareSend({
+          ...midAndTwccNegotiation(4),
+          codecs: rtx
+            ? [createAudioCodec(), createRtxCodec()]
+            : [createAudioCodec()],
+        });
+        await sender.sendRtp(createRtpPacket(1, 960));
+        await sender.sendRtp(
+          forwardedPacket(2, 0xabcd as ExtensionProfile, [
+            { id: 0, payload: Buffer.from([1, 2, 3, 4]) },
+          ]),
+        );
+        await sender.sendRtp(
+          forwardedPacket(3, 0x1003 as ExtensionProfile, [
+            { id: 12, payload: Buffer.from([5]) },
+          ]),
+        );
+        const firsts = sentRtpHeaders(sendRtp).map(extensionPartOf);
+
+        // Act: 汎用 profile と appbits のパケットを NACK し、続けて拡張のないパケットを送る
+        const lost = sentRtpHeaders(sendRtp)
+          .slice(1, 3)
+          .map((h) => h.sequenceNumber);
+        sender.handleRtcpPacket(
+          new RtcpTransportLayerFeedback({
+            feedback: new GenericNack({
+              lost,
+              senderSsrc: 1,
+              mediaSourceSsrc: sender.ssrc,
+            }),
+          }),
+        );
+        await setTimeout(10);
+        await sender.sendRtp(createRtpPacket(4, 4 * 960));
+        const all = sentRtpHeaders(sendRtp);
+        // 同じ SSRC の再送は受信済みの index なので SRTP の replay として拒否される (RFC 3711 §3.3.2)。それ以外の失敗はない
+        expect(
+          srtp!.failures.filter(
+            (f) => rtx || f.error.name !== "SrtpReplayError",
+          ),
+        ).toEqual([]);
+        sender.stop();
+        return { firsts, resent: all.slice(3, 5), last: all[5]!, all };
+      };
+
+      for (const rtx of [true, false]) {
+        const { firsts, resent, last, all } = await run(rtx);
+
+        // Assert: 再送は RTX なら RTX の SSRC、なしなら元の SSRC で 2 件送られる
+        expect(resent).toHaveLength(2);
+        // Assert: 再送の profile と TWCC 以外の要素は初回と同じ (RTX は repaired RID がないので MID / 転送要素のまま)
+        expect(resent.map(extensionPartOf).map(withoutTwcc)).toEqual(
+          firsts.slice(1, 3).map(withoutTwcc),
+        );
+        if (mode === "forward") {
+          // Assert: forward の汎用ブロックは再送でも profile とブロックを変えない
+          expect(resent[0]!.extensionProfile).toBe(0xabcd);
+          expect(resent[0]!.extensions).toEqual([
+            { id: 0, payload: Buffer.from([1, 2, 3, 4]) },
+          ]);
+        }
+        // Assert: TWCC 連番は TWCC を載せたパケットだけで 1 ずつ進む (forward の汎用ブロックは初回も再送も使わない)
+        const twccs = all
+          .map((h) =>
+            (h.extensionProfile as number) === 0xabcd
+              ? undefined
+              : h.extensions.find((e) => e.id === 3)?.payload.readUInt16BE(0),
+          )
+          .filter((v) => v !== undefined);
+        const expectedTwcc = mode === "forward" ? 4 : 6;
+        expect(twccs).toHaveLength(expectedTwcc);
+        expect(twccs).toEqual(twccs.map((_, i) => twccs[0]! + i));
+        expect(last.extensionProfile).toBe(0xbede);
+      }
+    },
+  );
 
   test("headerExtensionMode の不正値は PeerConfig・sender options・setter のどこでも同じ TypeError になり、値は変わらない", async () => {
     // Arrange: 既知でない値と、forward の sender
@@ -3342,6 +3429,19 @@ function midAndTwccNegotiation(midId: number) {
       }),
     ],
   };
+}
+
+/** 送ったヘッダーの拡張部分 (profile と id・バイト列)。 */
+function extensionPartOf(h: RtpHeader) {
+  return {
+    profile: h.extensionProfile,
+    extensions: h.extensions.map((e) => [e.id, [...e.payload]] as const),
+  };
+}
+
+/** hop-by-hop の TWCC (id 3) を除いた拡張部分。 */
+function withoutTwcc(part: ReturnType<typeof extensionPartOf>) {
+  return { ...part, extensions: part.extensions.filter(([id]) => id !== 3) };
 }
 
 /** 転送元から受け取った想定の、拡張つき RTP パケット。 */

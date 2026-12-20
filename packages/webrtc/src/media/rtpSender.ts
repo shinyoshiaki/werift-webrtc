@@ -30,6 +30,7 @@ import {
   buildSendHeaderExtensions,
   createRtxPaddingPacket,
   debug,
+  type ExtensionProfile,
   ExtensionProfiles,
   FullIntraRequest,
   fitsOneByteExtensionForm,
@@ -1384,11 +1385,12 @@ export class RTCRtpSender {
       }
       // RFC 8285: IDs above 14 (or long SDES values) need the two-byte form.
       // Test: tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
+      // `RtpHeader.extensionProfile` holds any received profile (appbits too).
       header.extensionProfile = selectSendExtensionProfile(
         header.extensionProfile,
         header.extensions,
         streamUsesTwoByte,
-      );
+      ) as ExtensionProfile;
       if (keepsOneForm) {
         header.extensionProfile = ExtensionProfiles.OneByte;
       }

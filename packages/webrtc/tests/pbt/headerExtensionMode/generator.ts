@@ -7,7 +7,7 @@ import {
   RtpHeader,
   RtpPacket,
 } from "../../../src";
-import { createAudioCodec } from "../../fixture";
+import { createAudioCodec, createRtxCodec } from "../../fixture";
 
 /** TWCC is always negotiated as id 3 (hop-by-hop: forwarded values are not kept). */
 export const TWCC_ID = 3;
@@ -18,6 +18,10 @@ export type HeaderExtensionModeScript = {
   /** MID id: 1-14 keeps a one-byte stream, 15 or above makes it two-byte. */
   midId: number;
   packets: ForwardedInput[];
+  /** RTX negotiated: retransmissions go out wrapped on the RTX SSRC. */
+  rtx: boolean;
+  /** Indices of `packets` NACKed (once each) after every packet was sent. */
+  nacks: number[];
 };
 
 export type ForwardedInput = {
@@ -89,13 +93,19 @@ export function drawScript(
     allowMixed: rng.chance(0.5),
     midId: rng.pick([4, 14, 15, 20]),
     packets: Array.from({ length: steps }, () => drawPacket(rng)),
+    rtx: rng.chance(0.5),
+    nacks: Array.from({ length: steps }, (_, i) => i).filter(() =>
+      rng.chance(0.4),
+    ),
   };
 }
 
-/** The `prepareSend` parameters of a script: opus, MID "0", TWCC 3, MID `midId`. */
+/** The `prepareSend` parameters of a script: opus (+ RTX), MID "0", TWCC 3, MID `midId`. */
 export function negotiationOf(script: HeaderExtensionModeScript) {
   return {
-    codecs: [createAudioCodec()],
+    codecs: script.rtx
+      ? [createAudioCodec(), createRtxCodec()]
+      : [createAudioCodec()],
     muxId: "0",
     headerExtensions: [
       new RTCRtpHeaderExtensionParameters({

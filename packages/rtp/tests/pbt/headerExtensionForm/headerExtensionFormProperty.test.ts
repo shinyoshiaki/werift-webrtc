@@ -8,6 +8,7 @@ import {
 import {
   buildSendHeaderExtensions,
   type Extension,
+  type ExtensionProfile,
   ExtensionProfiles,
   HeaderExtensionLimits,
   isTwoByteExtensionProfile,
@@ -178,7 +179,7 @@ describe("RTP header extension form property", propertyOptions(), () => {
             sequenceNumber: step,
             timestamp: step * 960,
             extension: true,
-            extensionProfile: profile,
+            extensionProfile: profile as ExtensionProfile,
             extensions,
           }),
           Buffer.from("payload"),

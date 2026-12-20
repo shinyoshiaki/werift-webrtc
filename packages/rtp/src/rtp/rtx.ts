@@ -35,7 +35,16 @@ export function wrapRtx(
       timestamp: packet.header.timestamp,
       ssrc,
       csrc: packet.header.csrc,
-      extensions: packet.header.extensions,
+      // The RTX packet carries the original's header extensions in the
+      // original's form: profile (a two-byte appbits or a generic RFC 3550
+      // profile included) and extension bit, not the default one-byte.
+      // Test: tests/rtp/rtx.test.ts "wrapRtx は元パケットの extension profile (appbits 付き two-byte・汎用 profile) と拡張ブロックを引き継ぐ"
+      extension: packet.header.extension,
+      extensionProfile: packet.header.extensionProfile,
+      extensions: packet.header.extensions.map(({ id, payload }) => ({
+        id,
+        payload,
+      })),
     }),
     Buffer.concat([originalSequence, packet.payload]),
   );

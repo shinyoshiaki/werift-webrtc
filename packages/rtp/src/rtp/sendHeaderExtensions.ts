@@ -10,7 +10,6 @@ import {
 } from "./headerExtension";
 import {
   type Extension,
-  type ExtensionProfile,
   ExtensionProfiles,
   HeaderExtensionLimits,
   isTwoByteExtensionProfile,
@@ -203,31 +202,29 @@ export function sendStreamNeedsTwoByteForm(
  * 8285 form before calling it in `"standard"` mode and sends it unchanged in
  * `"forward"` mode. A two-byte profile's appbits
  * (0x1001-0x100F) are kept: an input in that form stays two-byte with the
- * same profile, also when every element fits the one-byte form.
+ * same profile, also when every element fits the one-byte form. The result
+ * is a `number`, not `ExtensionProfile`: it may be such an appbits or
+ * generic profile.
  * @see tests/rtp/sendPath.test.ts "selectSendExtensionProfile: ストリームが two-byte なら全パケットを two-byte にし、one-byte に収まらない要素は two-byte を選べる (extmap-allow-mixed で混在可)"
  */
 export function selectSendExtensionProfile(
   current: number,
   extensions: Extension[],
   streamUsesTwoByte: boolean,
-): ExtensionProfile {
+): number {
   if (
     current !== ExtensionProfiles.OneByte &&
     !isTwoByteExtensionProfile(current)
   ) {
-    return current as ExtensionProfile;
+    return current;
   }
   const currentTwoByte = isTwoByteExtensionProfile(current);
   const hasTwoByteAppbits =
     currentTwoByte && current !== ExtensionProfiles.TwoByte;
   if (streamUsesTwoByte || !extensions.every(fitsOneByteExtensionForm)) {
-    return (
-      currentTwoByte ? current : ExtensionProfiles.TwoByte
-    ) as ExtensionProfile;
+    return currentTwoByte ? current : ExtensionProfiles.TwoByte;
   }
   // Keep a two-byte profile's appbits instead of dropping them when the
   // elements would also fit the one-byte form.
-  return (
-    hasTwoByteAppbits ? current : ExtensionProfiles.OneByte
-  ) as ExtensionProfile;
+  return hasTwoByteAppbits ? current : ExtensionProfiles.OneByte;
 }

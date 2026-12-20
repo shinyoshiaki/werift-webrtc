@@ -1,3 +1,4 @@
+import { setTimeout } from "node:timers/promises";
 import { describe, expect, test } from "vitest";
 import {
   propertyOptions,
@@ -6,8 +7,10 @@ import {
 } from "../../../../pbt/src";
 import {
   type Extension,
+  GenericNack,
   RTCPeerConnection,
   RTCRtpSender,
+  RtcpTransportLayerFeedback,
   type RtpHeader,
   type RtpHeaderExtensionMode,
 } from "../../../src";
@@ -43,7 +46,12 @@ import {
  * block is rebuilt in RFC 8285 form by `"standard"` and sent unchanged (no
  * TWCC sequence taken) by `"forward"`; a generic header without a block is a
  * packet without extensions in both. The TWCC sequence of the packets that
- * carry it goes up by one each.
+ * carry it goes up by one each. After the packets, a drawn subset is NACKed
+ * (with or without RTX): each is retransmitted once (on the RTX SSRC when
+ * negotiated) with the profile and elements, TWCC aside, of its first send,
+ * so a passed generic block stays unchanged and takes no TWCC sequence on
+ * retransmission either; the TWCC and one-form claims include
+ * retransmissions.
  *
  * CI runs `WERIFT_HEADER_EXTENSION_MODE_SEEDS` (default 20) seeds from
  * `WERIFT_HEADER_EXTENSION_MODE_SEED` (default 1),
@@ -62,6 +70,8 @@ const exercised = {
   genericPassed: 0,
   genericRebuilt: 0,
   twoByteStream: 0,
+  rtxResent: 0,
+  genericResent: 0,
 };
 
 // RFC 8285 §4.2 / §4.3, written apart from src.
@@ -151,8 +161,40 @@ async function run(
     for (const [i, input] of script.packets.entries()) {
       await sender.sendRtp(packetOf(input, i + 1));
     }
-    const headers = sentRtpHeaders(sendRtp);
-    return { headers, srtp: srtp! };
+    const firsts = sentRtpHeaders(sendRtp).length;
+    if (script.nacks.length > 0) {
+      const sentSeqs = sentRtpHeaders(sendRtp).map((h) => h.sequenceNumber);
+      sender.handleRtcpPacket(
+        new RtcpTransportLayerFeedback({
+          feedback: new GenericNack({
+            lost: script.nacks.map((i) => sentSeqs[i]!),
+            senderSsrc: 1,
+            mediaSourceSsrc: sender.ssrc,
+          }),
+        }),
+      );
+      // 再送は送信キューを通るので、全件が書かれるまで待つ
+      for (
+        let wait = 0;
+        wait < 500 &&
+        sentRtpHeaders(sendRtp).length < firsts + script.nacks.length;
+        wait++
+      ) {
+        await setTimeout(1);
+      }
+    }
+    const calls = sendRtp.mock.calls.map(([payload, header]) => ({
+      payload: Buffer.from(payload),
+      header,
+    }));
+    return {
+      headers: calls.slice(0, firsts).map((c) => c.header),
+      resent: calls.slice(firsts),
+      all: calls.map((c) => c.header),
+      rtxSsrc: sender.rtxSsrc,
+      ssrc: sender.ssrc,
+      srtp: srtp!,
+    };
   } finally {
     sender.stop();
   }
@@ -176,20 +218,25 @@ describe("header extension mode property", propertyOptions(), () => {
         ["standard", standard],
         ["forward", forward],
       ] as const) {
-        // Assert: 全パケットが送られ、受信側で同じ拡張に復号できる
+        // Assert: 全パケットが送られ、受信側で同じ拡張に復号できる (RTX なしの再送は
+        // 受信済み index なので SRTP の replay として拒否される。それ以外の失敗はない)
         expect(result.headers).toHaveLength(script.packets.length);
-        expect(result.srtp.failures).toEqual([]);
-        expect(result.srtp.received).toHaveLength(script.packets.length);
-        const sent = result.headers.map(summarize);
+        expect(
+          result.srtp.failures.filter(
+            (f) => script.rtx || f.error.name !== "SrtpReplayError",
+          ),
+        ).toEqual([]);
+        expect(result.srtp.received).toHaveLength(
+          script.packets.length + (script.rtx ? script.nacks.length : 0),
+        );
+        const sent = result.all.map(summarize);
         result.srtp.received.forEach((packet, i) => {
           expect(packet.header.extensionProfile).toBe(sent[i]!.profile);
           if (
             isTwoByteProfile(sent[i]!.profile) ||
             sent[i]!.profile === 0xbede
           ) {
-            expect(packet.header.extensions).toEqual(
-              result.headers[i]!.extensions,
-            );
+            expect(packet.header.extensions).toEqual(result.all[i]!.extensions);
           }
         });
         script.packets.forEach((input, i) => {
@@ -209,7 +256,35 @@ describe("header extension mode property", propertyOptions(), () => {
           }).toEqual(expected);
           if (input.kind === "generic") exercised.genericRebuilt++;
         });
-        // Assert: TWCC を載せたパケットの連番は 1 ずつ進む (汎用ブロックを通したパケットは使わない)
+        // Assert: NACK した各パケットは 1 回ずつ再送され (RTX なら RTX の SSRC で包む)、
+        // profile と TWCC 以外の要素は初回に送ったものと同じ
+        expect(result.resent).toHaveLength(script.nacks.length);
+        const firstsBySeq = new Map(
+          result.headers.map((h, i) => [h.sequenceNumber, i] as const),
+        );
+        const resentOf = result.resent.map(({ payload, header }) => {
+          expect(header.ssrc).toBe(script.rtx ? result.rtxSsrc : result.ssrc);
+          const original = firstsBySeq.get(
+            script.rtx ? payload.readUInt16BE(0) : header.sequenceNumber,
+          )!;
+          const again = summarize(header);
+          const first = summarize(result.headers[original]!);
+          expect({ profile: again.profile, elements: again.elements }).toEqual({
+            profile: first.profile,
+            elements: first.elements,
+          });
+          if (oracle(script, script.packets[original]!, mode) === "unchanged") {
+            // Assert: forward の汎用ブロックは再送でも profile もバイト列も変えない
+            expect(header.extensions).toEqual(
+              script.packets[original]!.extensions,
+            );
+            exercised.genericResent++;
+          }
+          if (script.rtx) exercised.rtxResent++;
+          return original;
+        });
+        expect([...resentOf].sort((a, b) => a - b)).toEqual(script.nacks);
+        // Assert: TWCC を載せたパケット (再送を含む) の連番は 1 ずつ進む (汎用ブロックを通したパケットは初回も再送も使わない)
         const twccs = sent.flatMap((s) =>
           s.twcc === undefined ? [] : [s.twcc],
         );
@@ -314,12 +389,14 @@ describe("header extension mode property", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)("引いた入力が各分岐に届いている", () => {
-    // Assert: forward 固有の two-byte、one-byte に揃えるための削除、appbits の保持、汎用ブロックの両扱い、two-byte ストリームがどれも出る
+    // Assert: forward 固有の two-byte、one-byte に揃えるための削除、appbits の保持、汎用ブロックの両扱い、two-byte ストリーム、RTX の再送、汎用ブロックの再送がどれも出る
     expect(exercised.forwardOnlyTwoByte).toBeGreaterThan(0);
     expect(exercised.droppedForOneForm).toBeGreaterThan(0);
     expect(exercised.appbitsKept).toBeGreaterThan(0);
     expect(exercised.genericPassed).toBeGreaterThan(0);
     expect(exercised.genericRebuilt).toBeGreaterThan(0);
     expect(exercised.twoByteStream).toBeGreaterThan(0);
+    expect(exercised.rtxResent).toBeGreaterThan(0);
+    expect(exercised.genericResent).toBeGreaterThan(0);
   });
 });
