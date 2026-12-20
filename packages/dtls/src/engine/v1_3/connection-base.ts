@@ -36,6 +36,7 @@ import {
   type EarlyDataBufferStats,
 } from "./early-data-buffer";
 import { Epoch0RecordSequence } from "./epoch0-record-sequence";
+import { log } from "./log";
 import { HandshakeTranscript } from "./transcript";
 import {
   type AddressValidationMode,
@@ -46,7 +47,6 @@ import {
   EARLY_DATA_LIMITS,
   EPOCH_KEY_TTL_MS,
   EPOCH_PRUNE_INTERVAL_MS,
-  log,
   MAX_ACCEPTED_HS_RECORDS,
   MAX_PRE_COOKIE_ATTEMPTS,
   MAX_RETAINED_APP_EPOCHS,

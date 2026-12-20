@@ -410,5 +410,115 @@
       "bytes"
     ],
     "returns": "bytes"
+  },
+  {
+    "export": "dtls13MaxEarlyAppDataRecords",
+    "symbol": "werift_dtls_dtls13_max_early_app_data_records",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtls13MaxEarlyAppDataBytes",
+    "symbol": "werift_dtls_dtls13_max_early_app_data_bytes",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtls13HrrRandom",
+    "symbol": "werift_dtls_dtls13_hrr_random",
+    "params": [],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtlsCipherConstSum",
+    "symbol": "werift_dtls_cipher_const_sum",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "dtls12SignatureData",
+    "symbol": "werift_dtls_12_signature_data",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "keyExchangeFactoriesSum",
+    "symbol": "werift_dtls_key_exchange_factories_sum",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "dtls13LabelHelpers",
+    "symbol": "werift_dtls_13_label_helpers",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "dtls13DefaultScheduleEarlySecret",
+    "symbol": "werift_dtls_13_default_schedule_early_secret",
+    "params": [],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtls13BoundsSum",
+    "symbol": "werift_dtls_13_bounds_sum",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "dtlsPeerKey",
+    "symbol": "werift_dtls_peer_key",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "dtlsAckResult",
+    "symbol": "werift_dtls_ack_result",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtlsCertificateVerifyContentLength",
+    "symbol": "werift_dtls_certificate_verify_content_length",
+    "params": [
+      "bool",
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtlsPeerHelpers",
+    "symbol": "werift_dtls_peer_helpers",
+    "params": [
+      "string",
+      "string",
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtlsAlertInfo",
+    "symbol": "werift_dtls_alert_info",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "dtlsVersionHelpers",
+    "symbol": "werift_dtls_version_helpers",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
   }
 ]

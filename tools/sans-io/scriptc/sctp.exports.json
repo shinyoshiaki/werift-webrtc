@@ -39,5 +39,14 @@
       "bytes"
     ],
     "returns": "bytes"
+  },
+  {
+    "export": "streamAddOutgoingBytes",
+    "symbol": "werift_sctp_stream_add_outgoing_bytes",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
   }
 ]

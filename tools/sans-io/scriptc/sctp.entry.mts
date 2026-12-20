@@ -6,8 +6,10 @@ import { SCTP_STATE, WEBRTC_PPID } from "../../../packages/sctp/src/const.ts";
 import { FifoQueue } from "../../../packages/sctp/src/imports/commonSansIo.ts";
 import {
   OutgoingSSNResetRequestParam,
+  RECONFIG_PARAM_BY_TYPES,
   ReconfigResponseParam,
   reconfigResult,
+  StreamAddOutgoingParam,
 } from "../../../packages/sctp/src/param.ts";
 
 /** Parses an Outgoing SSN Reset Request parameter body and serializes it again. */
@@ -56,4 +58,15 @@ export function bundlePacketIndexes(
     for (let c = 0; c < packets[p].length; c++) out.push(p);
   }
   return Uint8Array.from(out);
+}
+
+/** Serializes an Add Outgoing Streams parameter and returns the registered parameter count. */
+export function streamAddOutgoingBytes(
+  requestSequence: number,
+  newStreams: number,
+): Uint8Array {
+  return Buffer.concat([
+    new StreamAddOutgoingParam(requestSequence, newStreams).bytes,
+    Buffer.from([Object.keys(RECONFIG_PARAM_BY_TYPES).length]),
+  ]);
 }
