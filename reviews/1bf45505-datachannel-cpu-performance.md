@@ -6,7 +6,7 @@ ide:
   dock: right
   baseCommit: "fc777f82d987b96f47d1eea18f24159b1e776879"
   lineBase:
-    ".": "fc777f82d987b96f47d1eea18f24159b1e776879"
+    ".": "659e9b7365e63ad5abd7c5fbbf5b0b570f67a8fb"
 ---
 # DataChannel のパケットあたり CPU コスト削減（#7）レビュー解説
 
@@ -37,21 +37,21 @@ ide:
   <defs>
     <marker id="arrowmap" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
   </defs>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/sctp.ts:1244" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/sctp.ts:1250" tabindex="0">
     <rect x="10" y="20" width="190" height="44" rx="6"/>
-    <text x="20" y="38">⑤ datachannelSend</text><text x="20" y="54">transport/sctp.ts:1244</text>
+    <text x="20" y="38">⑤ datachannelSend</text><text x="20" y="54">transport/sctp.ts:1250</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/sctp/src/sctp.ts:1824" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/sctp/src/sctp.ts:1892" tabindex="0">
     <rect x="230" y="20" width="190" height="44" rx="6"/>
-    <text x="240" y="38">④ transmitOnce</text><text x="240" y="54">sctp.ts:1824</text>
+    <text x="240" y="38">④ transmitOnce</text><text x="240" y="54">sctp.ts:1892</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/sctp/src/bundle.ts:94" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/sctp/src/bundle.ts:149" tabindex="0">
     <rect x="450" y="20" width="180" height="44" rx="6"/>
-    <text x="460" y="38">④ bundleChunks</text><text x="460" y="54">bundle.ts:94</text>
+    <text x="460" y="38">④ bundleChunks</text><text x="460" y="54">bundle.ts:149</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/sctp/src/chunk.ts:686" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/sctp/src/chunk.ts:691" tabindex="0">
     <rect x="450" y="90" width="180" height="44" rx="6"/>
-    <text x="460" y="108">③ serializePacket</text><text x="460" y="124">chunk.ts:686</text>
+    <text x="460" y="108">③ serializePacket</text><text x="460" y="124">chunk.ts:691</text>
   </g>
   <g class="box" data-review-link="review-diff:packages/dtls/src/cipher/suites/aead.ts:48" tabindex="0">
     <rect x="230" y="160" width="190" height="44" rx="6"/>
@@ -94,7 +94,7 @@ ide:
 **結論**: 1 パケットごとに作っていた Promise、一時 Buffer、Set / Map を、必要なときだけ作る形にしました。
 
 - [packages/common/src/event.ts:43](review-diff:packages/common/src/event.ts:43): 購読者が Promise を待っていないとき、通知ごとに Promise を作りません。
-- [packages/sctp/src/chunk.ts:686](review-diff:packages/sctp/src/chunk.ts:686) `serializePacket`: パケットを 1 回だけ確保し、チャンクを直接書き込みます。複数チャンクも受け取れます。
+- [packages/sctp/src/chunk.ts:691](review-diff:packages/sctp/src/chunk.ts:691) `serializePacket`: パケットを 1 回だけ確保し、チャンクを直接書き込みます。複数チャンクも受け取れます。
 - 受信側: SCTP の CRC32c を、チェックサム欄を 0 にしたコピーなしで検証します（[packages/common/src/crc.ts](review-diff:packages/common/src/crc.ts)）。DTLS 1.2 は、application data を中間配列なしで処理します。
 - `RTCDataChannel` は `message` リスナがあるときだけ DOM 形式のイベントを作ります。
 
@@ -119,17 +119,17 @@ ide:
   <defs>
     <marker id="arrowbnd" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
   </defs>
-  <g class="box" data-review-link="review-diff:packages/sctp/src/sctp.ts:1824" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/sctp/src/sctp.ts:1892" tabindex="0">
     <rect x="10" y="20" width="170" height="44" rx="6"/>
-    <text x="20" y="38">① transmitOnce</text><text x="20" y="54">sctp.ts:1824</text>
+    <text x="20" y="38">① transmitOnce</text><text x="20" y="54">sctp.ts:1892</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/sctp/src/bundle.ts:94" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/sctp/src/bundle.ts:149" tabindex="0">
     <rect x="230" y="20" width="170" height="44" rx="6"/>
-    <text x="240" y="38">② bundleChunks</text><text x="240" y="54">bundle.ts:94</text>
+    <text x="240" y="38">② bundleChunks</text><text x="240" y="54">bundle.ts:149</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/sctp/src/chunk.ts:686" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/sctp/src/chunk.ts:691" tabindex="0">
     <rect x="450" y="20" width="170" height="44" rx="6"/>
-    <text x="460" y="38">③ serializePacket</text><text x="460" y="54">chunk.ts:686</text>
+    <text x="460" y="38">③ serializePacket</text><text x="460" y="54">chunk.ts:691</text>
   </g>
   <g class="box">
     <rect x="450" y="110" width="170" height="44" rx="6"/>
@@ -147,20 +147,20 @@ ide:
   </g>
 </svg>
 
-① [packages/sctp/src/sctp.ts:1824](review-diff:packages/sctp/src/sctp.ts:1824) の `transmitOnce` は、待機中の制御チャンクと送信可能な DATA を集めます。単一 DATA で制御チャンクが無い一般的な経路は、バンドル用の中間オブジェクトを作らずに直接パケットを作ります（[packages/sctp/src/sctp.ts:1953](review-diff:packages/sctp/src/sctp.ts:1953)）。
+① [packages/sctp/src/sctp.ts:1892](review-diff:packages/sctp/src/sctp.ts:1892) の `transmitOnce` は、パケットを 1 つずつ組み立てて確定します。そのパケットの制御チャンクと DATA を、transport に渡す直前の同じ同期区間で選びます（E 章）。単一 DATA で制御チャンクが無い一般的な経路は、バンドル用の中間オブジェクトを作らずに直接パケットを作ります（[packages/sctp/src/sctp.ts:1946](review-diff:packages/sctp/src/sctp.ts:1946)）。
 
-② [packages/sctp/src/bundle.ts:94](review-diff:packages/sctp/src/bundle.ts:94) の `bundleChunks` は、制御チャンクを COOKIE-ECHO / COOKIE-ACK、SACK、FORWARD-TSN、RE-CONFIG、DATA の順に並べ、MTU に収まる範囲で連結します。INIT、HEARTBEAT、SHUTDOWN 系などは単独のまま送ります。純粋関数で、`isUnbundledChunkType`（[packages/sctp/src/bundle.ts:60](review-diff:packages/sctp/src/bundle.ts:60)）が単独送信の対象を決めます。
+② [packages/sctp/src/bundle.ts:149](review-diff:packages/sctp/src/bundle.ts:149) の `bundleChunks` は、制御チャンクを COOKIE-ECHO / COOKIE-ACK、SACK、FORWARD-TSN、RE-CONFIG、DATA の順に並べ、MTU に収まる範囲で連結します。INIT、HEARTBEAT、SHUTDOWN 系などは単独のまま送ります。純粋関数で、MTU に収まらない制御チャンクは `deferredControl` として次の周回に回します（`selectControlChunks`、[packages/sctp/src/bundle.ts:107](review-diff:packages/sctp/src/bundle.ts:107)）。`isUnbundledChunkType`（[packages/sctp/src/bundle.ts:65](review-diff:packages/sctp/src/bundle.ts:65)）が単独送信の対象を決めます。
 
 ③ `serializePacket` が、複数チャンクを 1 パケットにエンコードします。
 
-COOKIE-ECHOED の間は、最初の DATA を COOKIE-ECHO と同梱し、残りは COOKIE-ACK を待ちます（[packages/sctp/src/sctp.ts:2129](review-diff:packages/sctp/src/sctp.ts:2129)）。輻輳制御、再送、DATA のシーケンスは変えていません。
+COOKIE-ECHOED の間は、最初の DATA を COOKIE-ECHO と同梱し、残りは COOKIE-ACK を待ちます（[packages/sctp/src/sctp.ts:2284](review-diff:packages/sctp/src/sctp.ts:2284)）。輻輳制御、再送、DATA のシーケンスは変えていません。
 
 ### T3 タイマーの修正（レビュー指摘への対応）
 
 COOKIE-ECHO に同梱した DATA の T3-rtx が止まる不具合が見つかりました。T1 の再送で DATA を再送しても T3 を再開せず、COOKIE-ACK 後にも T3 を起動する経路がなかったためです。次の 2 点で直しています。
 
 1. T1 再送で DATA を再送したら `timer3Restart()` を呼ぶ。
-2. ESTABLISHED に移るとき、飛行中の DATA があれば `ensureTimer3ForFlight()`（[packages/sctp/src/sctp.ts:2487](review-diff:packages/sctp/src/sctp.ts:2487)）で T3 を起動する。呼び出しは [packages/sctp/src/sctp.ts:868](review-diff:packages/sctp/src/sctp.ts:868) と [packages/sctp/src/sctp.ts:889](review-diff:packages/sctp/src/sctp.ts:889) です。
+2. ESTABLISHED に移るとき、飛行中の DATA があれば `ensureTimer3ForFlight()`（[packages/sctp/src/sctp.ts:2593](review-diff:packages/sctp/src/sctp.ts:2593)）で T3 を起動する。呼び出しは [packages/sctp/src/sctp.ts:903](review-diff:packages/sctp/src/sctp.ts:903) と [packages/sctp/src/sctp.ts:924](review-diff:packages/sctp/src/sctp.ts:924) です。
 
 追加した性質「DATA が飛行中なら T3 が動いている」は、develop にもある別の不具合も見つけました。T3 満了後の再送で、先頭チャンクが gap-ack 済みだと 2 件目以降の T3 が止まる問題です。RFC 9260 §6.3.2 R1 に合わせて同時に直しました。
 
@@ -168,7 +168,7 @@ COOKIE-ECHO に同梱した DATA の T3-rtx が止まる不具合が見つかり
 
 ## 6. 章 D: 送信入口の検証順と互換性の回復
 
-**結論**: `datachannelSend`（[packages/webrtc/src/transport/sctp.ts:1244](review-diff:packages/webrtc/src/transport/sctp.ts:1244)）は、`Buffer.byteLength` による型検証とバイト長、max-message-size の検査、スナップショットのコピー、状態更新の順に処理します。未対応の入力は develop と同じ `TypeError` を同期的に投げ、上限超過の入力では不要なコピーをしません。呼び出し元のバッファを送信後に書き換えても、届く内容は変わりません。
+**結論**: `datachannelSend`（[packages/webrtc/src/transport/sctp.ts:1250](review-diff:packages/webrtc/src/transport/sctp.ts:1250)）は、`Buffer.byteLength` による型検証とバイト長、max-message-size の検査、スナップショットのコピー、状態更新の順に処理します。未対応の入力は develop と同じ `TypeError` を同期的に投げ、上限超過の入力では不要なコピーをしません。呼び出し元のバッファを送信後に書き換えても、届く内容は変わりません。
 
 横断調査で見つかった develop との差も、同じ変更で戻しています。
 
@@ -183,16 +183,95 @@ COOKIE-ECHO に同梱した DATA の T3-rtx が止まる不具合が見つかり
 
 確認方法: [packages/webrtc/tests/datachannel/sendSnapshot.test.ts](review-file:packages/webrtc/tests/datachannel/sendSnapshot.test.ts)、[packages/webrtc/tests/pbt/datachannelSend/datachannelSendProperty.test.ts](review-file:packages/webrtc/tests/pbt/datachannelSend/datachannelSendProperty.test.ts)、[packages/sctp/tests/sendResult.test.ts](review-file:packages/sctp/tests/sendResult.test.ts)。
 
-## 7. 具体例の通し追跡
+## 7. 章 E: レビュー指摘への対応（再レビュー 3 回分）
+
+**結論**: 最終承認前の再レビューで、バンドリング導入後の送信経路と受信経路の不具合が 3 回に分けて見つかり、すべて修正しました。各修正には、修正前の実装で失敗するテストと PBT を付けています。
+
+| 回 | コミット | 指摘 | 修正の要点 |
+| --- | --- | --- | --- |
+| 1 | `21c1cb345` | 先行パケットの待機中に、後続 DATA が期限切れでも送られる。分割メッセージの完了が失われる。制御チャンクの合計が MTU を超える。`onopen` などの `this` が失われる | `transmitOnce` を 1 パケットずつ確定する形にした。制御チャンクは `selectControlChunks` で MTU 内に収める。T3 は transport に渡した時点で開始する。`handler?.call(this, event)` で呼ぶ |
+| 2 | `6ff3f7a1f` | SRTP の鍵変換が失敗すると旧鍵のハンドルを使う。壁時計の巻き戻しで T3 が延びる。期限切れ後の close で完了コールバックが二重になる | `importKey` の成功後にキャッシュを更新する（5 か所）。T3 の期限と RTT を `performance.now()` で計る。`settleSendWaiter` が `done` を見て一度だけ確定する |
+| 3 | `659e9b736` | 同じパケットの別メッセージの内容が、先頭メッセージの ArrayBuffer 転送で消える | 単一断片のメッセージを `ownedPayload()` でコピーして渡す |
+
+### 7.1 送信経路の作り直し（1 回目）
+
+[packages/sctp/src/sctp.ts:1892](review-diff:packages/sctp/src/sctp.ts:1892) の `transmitOnce` は、以前は 1 回の送信の DATA を最初のパケットの前にまとめて確定していました。そのため、先行パケットの await の間に、期限切れ、T3 満了、close が起きても、まだ渡していない DATA に反映されませんでした。今は次のパケットを、前のパケットの await が終わってから選びます。develop の 1 チャンクずつの送信と同じ考え方です。`SendSettlements` は削除しました。
+
+RE-CONFIG 要求は `planReconfigRequest`（[packages/sctp/src/sctp.ts:2377](review-diff:packages/sctp/src/sctp.ts:2377)）で作るだけにし、パケットに入れるときに初めて記録します。SACK は、ほかに送るものがあるときだけ同梱します。
+
+確認方法: [packages/sctp/tests/bundling.test.ts](review-file:packages/sctp/tests/bundling.test.ts)、新しい PBT [packages/sctp/tests/pbt/sendLifecycle/sendLifecycleProperty.test.ts](review-file:packages/sctp/tests/pbt/sendLifecycle/sendLifecycleProperty.test.ts)（`ff6cf7562` の実装では 100 シード中 30 が失敗）、[packages/webrtc/tests/datachannel/bufferedAmount.test.ts](review-file:packages/webrtc/tests/datachannel/bufferedAmount.test.ts)。
+
+### 7.2 鍵キャッシュ、単調時計、完了の一回性（2 回目）
+
+- SRTP: [packages/rtp/src/srtp/cipher/base.ts:47](review-diff:packages/rtp/src/srtp/cipher/base.ts:47)、[packages/rtp/src/srtp/cipher/ctr.ts:206](review-diff:packages/rtp/src/srtp/cipher/ctr.ts:206)、[packages/rtp/src/srtp/context/context.ts:270](review-diff:packages/rtp/src/srtp/context/context.ts:270) で、`importKey` の結果を一時変数に受けてから鍵参照とハンドルを一緒に更新します。変換が例外になっても、次の呼び出しが新しい鍵で再試行します。
+- 時計: T3 の期限と RTT の標本を `monotonicNow()`（[packages/sctp/src/sctp.ts:172](review-file:packages/sctp/src/sctp.ts:172)）で計ります。RTT の部分は develop にもあった不具合で、壁時計が前に飛ぶと RTO が最大の 60 s になりました。`DataChunk.sentTime` は単調時計の秒になったため、changelog の Bug Fixes に載せています。メッセージの寿命（`expiry`）は絶対時刻のままです。
+- 完了: [packages/sctp/src/sctp.ts:1738](review-diff:packages/sctp/src/sctp.ts:1738) の `settleSendWaiter` が `done` を見て、順序外の確定と close のどちらの経路でも一度しか確定しません。
+
+確認方法: [packages/rtp/tests/srtp/cipher/keyObject.test.ts](review-file:packages/rtp/tests/srtp/cipher/keyObject.test.ts)、[packages/rtp/tests/pbt/keyCache/keyCacheProperty.test.ts](review-file:packages/rtp/tests/pbt/keyCache/keyCacheProperty.test.ts)、[packages/sctp/tests/sctp.test.ts](review-file:packages/sctp/tests/sctp.test.ts)、[packages/sctp/tests/sendResult.test.ts](review-file:packages/sctp/tests/sendResult.test.ts)。
+
+### 7.3 受信メッセージの所有権（3 回目）
+
+<style>
+.own text{font:12px var(--review-mono);fill:currentColor}
+.own .box rect{fill:var(--review-surface);stroke:var(--review-border)}
+.own .removed{stroke:var(--review-danger);stroke-dasharray:6 4;fill:none}
+.own .added{stroke:var(--review-success);stroke-width:2;fill:none}
+.own .same{stroke:var(--review-muted);fill:none}
+.own [data-review-link]{cursor:pointer}
+.own [data-review-link]:hover rect,.own [data-review-link]:focus rect{stroke:var(--review-accent)}
+</style>
+<svg class="own" viewBox="0 0 640 200" role="img" aria-label="受信メッセージの所有権の Before / After">
+  <defs>
+    <marker id="arrowown" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <g class="box">
+    <rect x="10" y="20" width="170" height="44" rx="6"/>
+    <text x="20" y="38">① 受信パケット</text><text x="20" y="54">DATA x 2、同じ ArrayBuffer</text>
+  </g>
+  <g class="box" data-review-link="review-diff:packages/sctp/src/sctp.ts:1270" tabindex="0">
+    <rect x="230" y="20" width="170" height="44" rx="6"/>
+    <text x="240" y="38">② 直接配送</text><text x="240" y="54">sctp.ts:1270</text>
+  </g>
+  <g class="box" data-review-link="review-diff:packages/sctp/src/sctp.ts:184" tabindex="0">
+    <rect x="450" y="20" width="170" height="44" rx="6"/>
+    <text x="460" y="38">③ ownedPayload</text><text x="460" y="54">sctp.ts:184</text>
+  </g>
+  <g class="box">
+    <rect x="450" y="110" width="170" height="44" rx="6"/>
+    <text x="460" y="128">④ アプリケーション</text><text x="460" y="144">独自の ArrayBuffer を受け取る</text>
+  </g>
+  <line class="same" x1="180" y1="42" x2="230" y2="42" marker-end="url(#arrowown)"/>
+  <line class="added" x1="400" y1="42" x2="450" y2="42" marker-end="url(#arrowown)"/>
+  <line class="added" x1="535" y1="64" x2="535" y2="110" marker-end="url(#arrowown)"/>
+  <path class="removed" d="M315 64V132H450" marker-end="url(#arrowown)"/>
+  <text x="60" y="132">変更前: パケットの subarray を直接渡す</text>
+  <g transform="translate(10 165)">
+    <line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text>
+    <line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路</text>
+    <line class="added" x1="270" y1="10" x2="294" y2="10"/><text x="300" y="14">足した経路</text>
+  </g>
+</svg>
+
+① 受信パケットの DATA は、パケットの Buffer の subarray として保持されます（develop も同じ）。develop は単一断片のメッセージも `Buffer.concat` でコピーして渡していましたが、受信を速くする経路でそのコピーを省いていました。
+
+② 直接配送（[packages/sctp/src/sctp.ts:1270](review-diff:packages/sctp/src/sctp.ts:1270)）と、再構築の単一断片（[packages/sctp/src/sctp.ts:3324](review-diff:packages/sctp/src/sctp.ts:3324)）の両方で、アプリケーションに渡す値を `ownedPayload` に通します。
+
+③ [packages/sctp/src/sctp.ts:184](review-diff:packages/sctp/src/sctp.ts:184) の `ownedPayload` は `Buffer.from(payload)` でコピーします。小さいコピーは Node の Buffer プールから、大きいコピーは専用の領域から取ります。Node 24 はどちらの ArrayBuffer の転送も拒否するので、転送を試みても、ほかのメッセージや受信パケットには影響しません。
+
+④ 以前は、アプリケーションが先頭のメッセージの ArrayBuffer を `postMessage(msg, [msg.buffer])` で転送すると、パケット全体の ArrayBuffer が切り離されました。同じパケットのほかのメッセージは長さ 0 になり、その TSN は確認済みなので再送で直りませんでした。追加のコストは 1 メッセージあたり約 30 ns です。
+
+確認方法: [packages/sctp/tests/receiveOwnership.test.ts](review-file:packages/sctp/tests/receiveOwnership.test.ts)（ordered / unordered、`structuredClone` / `MessagePort` の組み合わせ。`6ff3f7a1f` では 3 件とも失敗）、PBT [packages/sctp/tests/pbt/receiveOwnership/receiveOwnershipProperty.test.ts](review-file:packages/sctp/tests/pbt/receiveOwnership/receiveOwnershipProperty.test.ts)（61 シード中 36 が `6ff3f7a1f` で失敗）。
+
+## 8. 具体例の通し追跡
 
 100 B の JSON を `send()` する場合の流れです。
 
 1. `RTCDataChannel.send` が 6 章の検証とコピーを行い、`datachannelSend` が SCTP の送信キューへ渡します。
-2. SCTP `transmitOnce` が、待機中の SACK があれば DATA と同じパケットに同梱します（5 章）。1 パケットの組み立ては `serializePacket` が 1 回の確保で行います（4 章）。
+2. SCTP `transmitOnce` が、待機中の SACK があれば DATA と同じパケットに同梱します（5 章）。受信側では、アプリケーションに渡す前にペイロードをコピーします（7.3）。1 パケットの組み立ては `serializePacket` が 1 回の確保で行います（4 章）。
 3. DTLS が AES-128-GCM で暗号化します。鍵の `KeyObject` は再利用され、パケットごとの鍵変換は走りません（3 章）。
 4. 受信側は CRC を検証して DATA を取り出し、`Event.execute` で購読者に通知します。Promise は作りません（4 章）。
 
-## 8. 判断理由とリスク
+## 9. 判断理由とリスク
 
 - 判断理由: 計測の優先順位は、プロファイルで上位に出た `prepareSecretKey` / `getSlots`（Phase 1）、小さい割り当て（Phase 2）、パケット数（Phase 3）でした。方針は「dcsctp か pion が行う最適化は werift でも行う」で、制御チャンクの同梱も含めて実装しました。
 - 採用しなかった案: `KeyObject` を公開型に出す案（波 4 の差分が増えるため）、`Protocol.request` に `StunIntegrityKey` を渡す案（外部実装を壊すため、内部オプションで渡す形にした）。
@@ -202,9 +281,11 @@ COOKIE-ECHO に同梱した DATA の T3-rtx が止まる不具合が見つかり
   - 不正チャンクを含む SCTP パケットは、全体が破棄されます。
 - ブランチには Sans-I/O の `// werift:sans-io` マーカー付きファイルが多数あります。新しい I/O 依存を足していないことは `sans-io:check` と scriptc で確認しています。
 
-## 9. 検証結果
+## 10. 検証結果
 
-チケットの 6.7 / 6.9 に記録された実施結果のとおりです。このドキュメントの作成にあたり、テストは再実行していません。
+このドキュメントの作成にあたり、テストは再実行していません。以下は、チケット 6.10〜6.12 に記録された、各再レビュー対応の実施結果です（いずれも queue-command で実行）。
 
-- 成功（ブランチの作業内に記録されたもの）: `npm run ci`（キュー経由、全項目）、`npm run sans-io:check`、`npm run test:sans-io`、`npm run sans-io:scriptc`（216 ファイル、blocker 0。6.7 時点）、`npm run pbt:deep`（sctp / ice / rtp / webrtc の `earlyMessage` / `datachannelSend`）、pion の interop 28 件、libdatachannel との双方向の疎通、Chrome E2E。
-- 未確認: Firefox E2E（CI の `firefox-e2e`）、Pi 3A+ の実機計測、webrtc の既定 deep PBT（negotiation 系）の全シード、6.9 の修正後の scriptc と interop の再実行。
+- 成功（3 回の対応すべてで）: `npm run sans-io:check`、`npm run test:sans-io`、`npm run ci`（lint:imports、doc:check、type:all、build、import-test、各パッケージ、Chrome の e2e）、pion の interop 28 件、libdatachannel との双方向の疎通、`git diff --check`。
+- `npm run sans-io:scriptc`: 1 回目（`bundle.ts` を変更）と 2 回目（`rtp/.../base.ts` を変更）で実行し成功（scriptc 0.6.0、blocker 0）。3 回目は marked でない `sctp.ts` とテストだけの変更のため、実行していません。
+- `npm run pbt:deep`: sctp の全スイート（sendLifecycle 300/300、receiveOwnership 300/300 を含む）、rtp の keyCache、webrtc の `datachannelSend` 300/300 で失敗 0。
+- 未確認: Firefox E2E（CI の `firefox-e2e`）、Pi 3A+ の実機計測、送信経路の作り直し後の CPU ベンチマークの測り直し（1 章の数値は作り直し前）、実際の DTLS ハンドシェイクを経た ArrayBuffer 転送の試験。
