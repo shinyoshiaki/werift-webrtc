@@ -6,13 +6,12 @@
 
 最終目標は、scriptc のライブラリモード（`--lib`）でビルドしたモジュールを、Rust・Kotlin・Swift のそれぞれが、最少量の個別実装でネイティブライブラリとして使えるようにすることである（2026-12-20、ユーザーが指示）。
 
-各言語に個別に書くものは、次の 3 つまでに抑える。
+個別実装は次のように抑える（後続プラン 8.5 の決定、2026-12-22）。
 
-1. リンクとパッケージング。
-2. C の関数を呼ぶ層。1 つの定義から生成する。
-3. socket・timer・時計の I/O の loop。
+- **Rust の crate に 1 回だけ書く**: C の関数を呼ぶ層（大半は生成）、暗号、I/O の loop。
+- **Kotlin・Swift**: パッケージングだけ。バインディングは UniFFI で生成する。
 
-プロトコルの処理・状態・エンコードは、すべて scriptc のライブラリの中に置く。方針の全体は `docs/design/sans-io-followup-plan.md`（以下「後続プラン」）の 8 章に、ロードマップは 6.2 にある。
+プロトコルの処理・状態・エンコードは、暗号を除いてすべて scriptc のライブラリの中に置く。方針の全体は `docs/design/sans-io-followup-plan.md`（以下「後続プラン」）の 8 章に、ロードマップは 6.2 にある。
 
 ### 1.2 これまでと本チケットの位置付け
 
@@ -29,7 +28,7 @@
 
 | 項目 | 内容 | 目標への寄与 |
 | --- | --- | --- |
-| N1: ネイティブ ABI の基盤と最初の縦切り | ice-server の `TurnServerProtocol`（マーカー付き、STUN の Binding も扱う状態機械）を、製品 facade として ABI に出す。`exports.json` 形式の profile から C ヘッダを生成し、Linux で C・Rust・JVM（Java 25 の FFM）から呼ぶ smoke を作る | ネイティブで使える縦切り 1 つと、後の縦切りが使い回す ABI の規約・生成器 |
+| N1: ネイティブ ABI の基盤と最初の縦切り | ice-server の `TurnServerProtocol`（マーカー付き、STUN の Binding も扱う状態機械）を、製品 facade として ABI に出す。profile と出力のスキーマから、C ヘッダ・Rust の宣言・encoder / decoder を生成し、Linux で C と Rust から呼ぶ smoke を作る | ネイティブで使える縦切り 1 つと、後の縦切りが使い回す ABI の規約・生成器 |
 | W1: DTLS 1.2 record の `DtlsContext` 依存を外す | dtls `record/builder.ts`、`alert.ts`、`record/receive.ts` にマーカーを付ける | DTLS の状態機械（後続プラン 6.2 の 7-N5）の部品 |
 
 当初の案（2026-12-20 の最初の詳細化）にあった次の 2 つは、ネイティブの目標への寄与が低いので、本チケットから外して後に回す（後続プラン 6.2）。
@@ -41,9 +40,9 @@
 
 範囲外は次のとおりである。
 
-- 言語バインディングの方式の決定と、Kotlin・Swift のバインディング（7-N2）。
-- Android と iOS のパッケージング（7-N2）。
-- 暗号の方針（7-N3）。
+- UniFFI による Kotlin・Swift のバインディングと、I/O の loop（7-N2）。方式は後続プラン 8.5 の D1 で決定済み。
+- Android と iOS のパッケージング（7-N2）。モバイルの CI は、計画全体の範囲外である。
+- 暗号の callback の実装（7-N3）。方式は D2 で決定済み。
 - 計画 2 の残り、計画 3〜5。
 
 ### 1.3 起点（調査で確認した事実）
@@ -68,7 +67,11 @@
   - C（gcc 15、`gcc main.c x.lib.a -lm -lpthread -ldl`）
   - Rust（rustc 1.90、`#[link(kind = "static")]`）
   - Java 25 の FFM（`gcc -shared -Wl,--whole-archive` で作った `.so`）
-- export から例外が外に出ると、プロセスが abort した（exit 134）。
+- export から例外が外に出ると、sink に通知が届き、sink が戻るとプロセスが abort する（exit 134）。sink の型は `void (*)(void *ctx, const uint8_t *msg, size_t msg_len, uint64_t address)` である。sink の中で専用の thread を止めて戻らなければ、プロセスは生き残った。
+- `result_reset_symbol` を宣言すると、出力のメモリは、その関数を呼ぶまで有効である。
+- 1 つの instance に、複数の thread から入ってはいけない。
+- 2 つの archive を同じバイナリにリンクすると、runtime の symbol が衝突した。
+- 別の module の関数を re-export するだけの entry でも、ビルドして呼べた。
 - host への callback（`callbacks`）は、戻り値がスカラーに限られる。`bytes` を返す callback は profile の検証で拒否された。
 - `scriptc build --lib` は C ヘッダを出力しない。
 
@@ -86,8 +89,8 @@
 
 #### ホストの toolchain
 
-- あるもの: Rust 1.90、Java 25（javac 17）、Android NDK 27.1。
-- ないもの: Swift、Kotlin のコンパイラ。
+- あるもの: Rust 1.90、`cargo-ndk`、JDK 17 / 21 / 25、Android NDK 27.1、Gradle に同梱の Kotlin 2.0.21（JDK 17 で動く）。
+- ないもの: Swift のコンパイラ。
 
 #### W1 の試作（一時 worktree での実測、検証後に削除済み）
 
@@ -99,9 +102,10 @@
 
 ### 2.1 N1: ネイティブ ABI の基盤と最初の縦切り（TURN / STUN server）
 
-#### 2.1.1 製品 facade（新規、置き場所は仮に `native/turn-server/`）
+#### 2.1.1 製品 facade（新規、`native/`。構成は後続プラン 8.3）
 
-- `entry.mts` に、`TurnServerProtocol` のセッション表（`Map<number, Session>`）を置く。
+- `native/entry.mts` は、縦切りの module を re-export するだけにする。archive は 1 つ（`werift_native`）にまとめる（D3）。
+- `native/slices/turnServer.mts` に、`TurnServerProtocol` のセッション表（`Map<number, Session>`）を置く。
   - module の状態になるが、ABI に handle がないので避けられない（後続プラン 8.3）。
   - 宣言にその理由のコメントを付ける。
   - `packages/*/src` の外に置く。
@@ -109,10 +113,10 @@
 
   | export | 引数 → 戻り値 | 内容 |
   | --- | --- | --- |
-  | `turn_new` | `config: bytes` → `f64` | realm、認証情報（username / password の組）、各種 lifetime、software を受け取り、セッション ID を返す。0 は失敗 |
-  | `turn_client_datagram` | `id, now_ms: f64, transport: u32, addr: string, port: f64, data: bytes` → `i32` | `handleClientDatagram`。出力は内部の queue に積む |
+  | `turn_new` | `config: bytes` → `f64` | realm、認証情報（username / password の組）、各種 lifetime、software を受け取り、セッション ID を返す。0 は失敗。`config` も `native/schema.json` で定義し、出力と同じ形式にする |
+  | `turn_client_datagram` | `id, now_ms: f64, transport: u32, addr: string, port: f64, data: bytes` → `f64`（結果のコード） | `handleClientDatagram`。出力は内部の queue に積む |
   | `turn_relay_packet` / `turn_relay_bound` / `turn_client_closed` | 同様 | 対応する `handle*` |
-  | `turn_timer` | `id, now_ms` → `i32` | `handleTimer` |
+  | `turn_timer` | `id, now_ms` → `f64`（結果のコード） | `handleTimer` |
   | `turn_poll_output` | `id` → `bytes` | queue から 1 件取り出し、エンコードして返す。空なら出力なし |
   | `turn_poll_timeout` | `id` → `f64` | 次に `turn_timer` を呼ぶ時刻（`schedule-timeout` から求める）。なければ負の値 |
   | `turn_free` | `id` → `void` | セッションを捨てる |
@@ -122,15 +126,18 @@
   - 例外は、負の結果のコードと、`poll_output` で取れる `error` の出力に変える。
   - ABI の外に例外を出さない（abort するため）。
 - `TurnServerAction` の出力のエンコード:
-  - 種類ごとに、1 バイトの tag と、長さ付きのフィールド（文字列・アドレス・データ）を並べる。
-  - 形式は 1 か所（`native/turn-server/schema.*`、形式は実装時に決める）に定義する（後続プラン 8.5 の D3 を仮に決める）。
+  - 形式は後続プラン 8.5 の D3 に従う（種類の番号と、固定順のフィールド）。
+  - 定義は `native/schema.json` の 1 か所に置き、TS の encoder と Rust の decoder を生成する。
+- スキーマの hash を返す export（例: `native_schema_hash`）を足す。Rust の側は、起動時に照合する。
 
-#### 2.1.2 profile と C ヘッダの生成
+#### 2.1.2 profile とスキーマからの生成
 
-- `profile.json`（`exports.json` と同じ形の export の一覧）を置く。
-- 生成スクリプト（例: `tools/native/genHeader.mjs`）で、profile から C ヘッダ `werift_turn_server.h` を生成する。
-  - 対象: `init` / `sink` / `reset` の symbol と、各 export の C の型（8.2 の対応表どおり）。
-  - 生成したヘッダはコミットする。生成し直した結果との差分を、検査で落とせるようにする（`doc:check` と同じ考え方）。
+- `native/profile.json`（`exports.json` と同じ形の export の一覧）と `native/schema.json` を置く。
+- 生成スクリプト（例: `tools/native/generate.mjs`）で、次を生成する。
+  - C ヘッダ `native/include/werift_native.h`（`init` / `sink` / `reset` の symbol と、各 export の C の型）
+  - Rust の `extern "C"` の宣言
+  - TS の encoder と、Rust の decoder
+- 生成したファイルはコミットする。生成し直した結果との差分を、検査で落とせるようにする（`doc:check` と同じ考え方）。
 - archive は `scriptc build --lib --profile` で作る。`tools/sans-io/scriptc.mjs` の `buildFacadeProfile` を使い回せるかを確かめ、使えるなら使う。
 
 #### 2.1.3 smoke（Linux）
@@ -138,8 +145,9 @@
 | 言語 | 内容 |
 | --- | --- |
 | C | 生成したヘッダを include し、archive にリンクする。Binding request → success response と、TURN の Allocate（401 → 認証付きの再送 → success と `bind-relay`）を往復させる |
-| Rust | 生成したヘッダから、`extern "C"` の宣言を作る（bindgen か、生成スクリプトでの直接の出力。どちらかを選ぶ）。同じシナリオを回す |
-| JVM | Java 25 の FFM で、同じシナリオを回す。Kotlin/JVM も同じ API なので代表になる。Kotlin のコンパイラはこのホストにないので、Kotlin での smoke は 7-N2 で行う |
+| Rust | `native/rust` の crate から、同じシナリオを回す。crate には、次だけを入れる（UniFFI・暗号・I/O は 7-N2 以降）。<br>・生成した宣言と decoder<br>・ライブラリを呼ぶ専用の thread<br>・trap を受けたら、その thread を止めてエラーを返す sink |
+
+JVM の FFM の smoke は作らない。Kotlin は Rust の crate から UniFFI で生成する（D1）ので、FFM で直接呼ぶ経路は使わないためである。
 
 - 入力の datagram は、テスト用に TS で組み立てた固定の bytes にする。たとえば ice の `Message` で作り、hex か fixture のファイルにする。
 - 応答は、件数・種類・STUN の message type で確かめる。
@@ -149,12 +157,9 @@
 
 #### 2.1.4 ドキュメント
 
-- `native/turn-server/README.md`（または後続プラン 8 章）に、次を書く。
-  - ABI の規約（ID、結果のコード、出力のエンコード、`reset` を呼ぶ時期、例外）。
+- `native/README.md` に、次を書く。
+  - ABI の規約（ID、結果のコード、出力のエンコード、`reset` を呼ぶ時期、例外、thread、sink）。
   - ビルドと smoke の手順。
-- ABI の未確認点は、smoke で確かめた結果で後続プラン 8.2 を更新する。対象は次の 2 つである。
-  - `result_reset_symbol` を呼ぶまで出力のメモリが有効か。
-  - sink の関数の型。
 
 ### 2.2 W1: DTLS 1.2 record の `DtlsContext` 依存を外す
 
@@ -207,7 +212,7 @@
 
 | 対象 | 変更 |
 | --- | --- |
-| `docs/design/sans-io-followup-plan.md` | 計画の部分は、詳細化の段階（2026-12-20、実装前）で更新済みである。<br>・冒頭の最終目標<br>・6 章（優先順位、6.1 の「ネイティブの目標への寄与」の列、6.2 のロードマップ: 第 6 段階 = N1・W1、次の候補 7-N2〜7-N7 と後回しの項目）<br>・8 章（目標、ABI の実測、アーキテクチャ、バインディングの案 A / B、未決事項 D1〜D4）<br>・7 章（ABI の見直し条件）<br>・4.1 と 5.1 の実測<br><br>完了時には次を行う。<br>・2.1 の表に第 6 段階の行を足す<br>・2.2 の件数を取り直す<br>・5.1 / 5.2 から W1 の行を消す<br>・6.2 の第 6 段階の小節を消す<br>・8.2 の未確認点（arena の寿命、sink の型）を smoke の結果で更新する<br>・8.5 の D3 の仮決めを書く |
+| `docs/design/sans-io-followup-plan.md` | 計画の部分は、詳細化の段階（2026-12-20 と 2026-12-22、実装前）で更新済みである。<br>・冒頭の最終目標<br>・6 章（優先順位、6.1 の「ネイティブの目標への寄与」の列、6.2 のロードマップ: 第 6 段階 = N1・W1、次の候補 7-N2〜7-N7 と後回しの項目）<br>・8 章（目標、ABI の実測、アーキテクチャ、バインディング、決定事項 D1〜D3）<br>・7 章（ABI の見直し条件）<br>・4.1 と 5.1 の実測<br><br>完了時には次を行う。<br>・2.1 の表に第 6 段階の行を足す<br>・2.2 の件数を取り直す<br>・5.1 / 5.2 から W1 の行を消す<br>・6.2 の第 6 段階の小節を消す<br>・smoke の結果が 8.2・8.3・8.5 と食い違えば直す |
 | `changelog.md`（Unreleased） | `createAlertRecord` の引数の型の拡大を書く。`parsePlainText` のログの callback 化は、公開 API でなければ書かない。N1 は、npm の公開物に入れないなら書かない（入れる場合は、追加した機能として書く） |
 | `packages/dtls/doc` | `npm run doc` で再生成する |
 | ルート `AGENTS.md` | `native:smoke` などの script を足した場合は、Commands の表と Validation に足す。`native/` に固有の規約があれば、`native/AGENTS.md` を新しく作る（Maintenance の節の順序に従う） |
@@ -219,7 +224,8 @@
   - host → ライブラリ: export の引数。
   - ライブラリ → host: `poll_output` の戻り値。
 - **例外**: ABI の外に出さない。
-- **生成**: C ヘッダ（と Rust の宣言）は、profile という 1 つの定義から生成する。言語ごとに手で宣言を書かない。これは、7-N2 でバインディングの方式（後続プラン 8.4 の案 A / B）を選ぶときにも、そのまま使う。
+- **生成**: C ヘッダ・Rust の宣言・encoder / decoder は、profile とスキーマから生成する。手で宣言を書かない。
+- **thread**: ライブラリの呼び出しは、Rust の crate が持つ専用の thread 1 つで行う。
 - **W1**: I/O を持つクラス（`DtlsContext` / `CipherContext`）を、マーカー付きのファイルの引数の型に使わない。使うメンバーだけの構造的な interface で受ける。判定の正は、facade 経由の `--lib`（`npm run sans-io:scriptc`）である。位置のない SC4005 は `-- --bisect dtls` で絞る。
 - **マーカー**: 1 行目に置き、空行を挟む。文言は既存のファイルに揃える。
 
@@ -243,16 +249,15 @@
 - **推測・未確認の点**:
   - W1 の `--lib` が通るか。
   - 製品 facade の `TurnServerProtocol` が、`--lib` で通るか。smoke の facade では、`turnServerResponse` などで通っている。セッション表と queue を足しても通るかは、まだ試していない。
-  - `result_reset_symbol` の寿命の契約と、sink の関数の型。
-  - scriptc の archive を Rust の crate に入れて、モバイルの target でリンクできるか（7-N2 で確かめる）。
+  - Android の実機と iOS での動作（7-N2。Android の arm64 向けのリンクは試作で通った）。
 
 ## 5. 完了条件
 
 | # | 条件 | 確認方法 |
 | --- | --- | --- |
-| 1 | N1: 製品 facade の archive が `scriptc build --lib --profile` で作れる。生成した C ヘッダがコミットされ、再生成と一致する | 生成スクリプトの検査モード（例: `npm run native:header:check`）。archive の生成のコマンド |
-| 2 | N1: C・Rust・JVM（Java 25 の FFM）の smoke で、STUN の Binding と、TURN の Allocate（401 → 認証 → success、`bind-relay` の出力）が通る。不正な入力で、プロセスが abort せず、エラーの結果のコードが返る | `npm run native:smoke`（名前は仮）。実行結果を PR に書く |
-| 3 | N1: ABI の規約（ID、結果のコード、出力のエンコード、`reset`、例外）が README か後続プラン 8 章に書かれ、8.2 の未確認点が更新されている | ドキュメントのレビュー |
+| 1 | N1: 製品 facade の archive が `scriptc build --lib --profile` で作れる。生成したファイル（C ヘッダ、Rust の宣言、encoder / decoder）がコミットされ、再生成と一致する | 生成スクリプトの検査モード（例: `npm run native:generate:check`）。archive の生成のコマンド |
+| 2 | N1: C と Rust の smoke で、STUN の Binding と、TURN の Allocate（401 → 認証 → success、`bind-relay` の出力）が通る。不正な入力で、プロセスが abort せず、エラーの結果のコードが返る。Rust の crate は、複数の thread から呼んでも動く | `npm run native:smoke`（名前は仮）。実行結果を PR に書く |
+| 3 | N1: ABI の規約（ID、結果のコード、出力のエンコード、`reset`、例外、thread、sink）が `native/README.md` に書かれ、後続プラン 8 章と食い違わない | ドキュメントのレビュー |
 | 4 | W1: `record/builder.ts`、`alert.ts`、`record/receive.ts` にマーカーが付いている。付けられなかったものは、理由と診断を後続プラン 5 章に記録している | `node tools/sans-io/check.mjs --list`（221 件） |
 | 5 | 静的検査、`--lib`、facade の網羅検査が通る | `npm run sans-io:check`、`npm run test:sans-io`、`npm run sans-io:scriptc`（Node 24+。結果の `OK — N marked file(s) …` を PR に書く） |
 | 6 | 既存の挙動が変わらない | `cd packages/dtls && npm test`、`cd packages/ice-server && npm test`、`npm run test:small` |
