@@ -1,3 +1,4 @@
+import { RTCPeerConnection, type RTCPeerConnectionConfig } from "../../src";
 import { awaitMessage, createDataChannelPair } from "../utils";
 
 const helloString = "hello";
@@ -80,6 +81,112 @@ describe.each([{}, { negotiated: true, id: 0 }])(
       expect(channel1.bytesSent).toBe(expectedBytes);
       expect(channel1.messagesSent).toBe(cases.length);
     });
+
+    test.each<{
+      name: string;
+      config: RTCPeerConnectionConfig;
+      binaryType: string;
+      kind: "Buffer" | "ArrayBuffer" | "Blob";
+    }>([
+      {
+        name: "default",
+        config: {},
+        binaryType: "nodebuffer",
+        kind: "Buffer",
+      },
+      {
+        name: "dataChannelBinaryType: standard",
+        config: { dataChannelBinaryType: "standard" },
+        binaryType: "arraybuffer",
+        kind: "ArrayBuffer",
+      },
+      {
+        name: "compatibility: standard",
+        config: { compatibility: "standard" },
+        binaryType: "arraybuffer",
+        kind: "ArrayBuffer",
+      },
+      {
+        name: "dataChannelBinaryType: blob",
+        config: { dataChannelBinaryType: "blob" },
+        binaryType: "blob",
+        kind: "Blob",
+      },
+    ])(
+      `${mode} $name: Buffer / Uint8Array / ArrayBuffer / offset DataView / string arrive in the binaryType form`,
+      async ({ config, binaryType, kind }) => {
+        // Arrange: binaryType を決める設定の PeerConnection 同士で開いた DataChannel ペア
+        const pc1 = new RTCPeerConnection(config);
+        const pc2 = new RTCPeerConnection(config);
+        try {
+          const [channel1, channel2] = await createDataChannelPair(
+            options,
+            pc1,
+            pc2,
+          );
+          const viewBacking = new Uint8Array([9, 40, 41, 42, 9]).buffer;
+          const cases = [
+            { name: "Buffer", data: helloBuffer, expected: helloBuffer },
+            {
+              name: "Uint8Array",
+              data: new Uint8Array([1, 2, 3]),
+              expected: Buffer.from([1, 2, 3]),
+            },
+            {
+              name: "ArrayBuffer",
+              data: new Uint8Array([4, 5]).buffer,
+              expected: Buffer.from([4, 5]),
+            },
+            {
+              name: "offset DataView",
+              data: new DataView(viewBacking, 1, 3),
+              expected: Buffer.from([40, 41, 42]),
+            },
+          ];
+
+          // Assert: 受信側 channel の binaryType は設定どおり
+          expect(channel2.binaryType).toBe(binaryType);
+
+          for (const { name, data, expected } of cases) {
+            // Act: バイナリを送り、message イベントと onMessage の両方で受ける
+            const viaEvent = awaitMessage(channel2);
+            const viaOnMessage = channel2.onMessage.asPromise();
+            (channel1 as any).send(data);
+            const eventData: unknown = await viaEvent;
+            const [raw] = await viaOnMessage;
+
+            // Assert: message イベントは binaryType の型で、送った表示範囲と同じバイト列
+            if (kind === "Buffer") {
+              expect(Buffer.isBuffer(eventData), name).toBe(true);
+              expect(eventData, name).toEqual(expected);
+            } else if (kind === "ArrayBuffer") {
+              expect(eventData, name).toBeInstanceOf(ArrayBuffer);
+              expect(Buffer.from(eventData as ArrayBuffer), name).toEqual(
+                expected,
+              );
+            } else {
+              expect(eventData, name).toBeInstanceOf(Blob);
+              expect(
+                Buffer.from(await (eventData as Blob).arrayBuffer()),
+                name,
+              ).toEqual(expected);
+            }
+            // Assert: onMessage は binaryType によらず Buffer
+            expect(Buffer.isBuffer(raw), name).toBe(true);
+            expect(raw, name).toEqual(expected);
+          }
+
+          // Act: 文字列を送る
+          const text = awaitMessage(channel2);
+          channel1.send(unicodeString);
+
+          // Assert: 文字列は binaryType によらず文字列のまま届く
+          expect(await text).toBe(unicodeString);
+        } finally {
+          await Promise.all([pc1.close(), pc2.close()]);
+        }
+      },
+    );
 
     test(`${mode} sending multiple messages with different types should succeed and be received`, async () =>
       new Promise<void>(async (done) => {
