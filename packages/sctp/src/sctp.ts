@@ -52,6 +52,19 @@ import type { Transport } from "./transport";
 
 const log = debug("werift/sctp/sctp");
 
+/**
+ * A throwing `onReceive` subscriber must not abort the packet it is delivered
+ * from: the rest of the packet and its SACK are still processed, and the next
+ * subscribers still run. The message counts as delivered (its TSN is acked).
+ * Test: tests/receiveListenerError.test.ts "a throwing onReceive subscriber does not stop the rest of the packet or its SACK"
+ */
+const onReceiveListenerError = (error: unknown) => {
+  log(
+    "onReceive listener failed",
+    error instanceof Error ? error.message : String(error),
+  );
+};
+
 // SSN: Stream Sequence Number
 
 // # local constants
@@ -239,8 +252,13 @@ export class SCTP {
    * @see tests/reconfig.test.ts "the requester sees outgoing, the peer incoming; pending until the peer answers"
    */
   readonly onReconfigStreams = new Event<[number[], "outgoing" | "incoming"]>();
-  /**streamId: number, ppId: number, data: Buffer */
-  readonly onReceive = new Event<[number, number, Buffer]>();
+  /**
+   * streamId: number, ppId: number, data: Buffer. A subscriber that throws is
+   * logged and skipped; it does not stop the packet being processed.
+   */
+  readonly onReceive = new Event<[number, number, Buffer]>({
+    onListenerError: onReceiveListenerError,
+  });
   onSackReceived: () => void | Promise<void> = () => {};
 
   associationState: SCTP_STATE = SCTP_STATE.CLOSED;
@@ -2668,7 +2686,23 @@ export class SCTP {
     );
     this.cwnd = this.maxPayloadSize;
 
-    this.transmit();
+    // Lower-layer send failures are already caught per packet in
+    // transmitOnce(); this catches an unexpected exception so it does not
+    // become an unhandled rejection. The chunks stay in sentQueue marked for
+    // retransmission, so T3 is armed again to retry them.
+    // Test: tests/receiveListenerError.test.ts "a transmit failure after T3 expiry is not an unhandled rejection and T3 is armed again"
+    const sending = this.transmit();
+    if (sending) {
+      sending.catch((err: unknown) => {
+        log(
+          "transmit on T3 expiry failed",
+          err instanceof Error ? err.message : String(err),
+        );
+        if (!this.timer3Handle && this.sentQueue.length > 0) {
+          this.timer3Start();
+        }
+      });
+    }
   };
 
   /** Arms the outbound expiry timer for `expiry` unless an earlier one is armed. */
