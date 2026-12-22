@@ -2,7 +2,7 @@
 
 `// werift:sans-io` マーカー（ファイル 1 行目）の付いたモジュール、つまり scriptc のライブラリモード（`--lib`）でビルドできるモジュールを増やすための計画である。後続チケットはこの文書を元に起票する。
 
-最終目標は、`--lib` でビルドしたモジュールを、Rust・Kotlin・Swift のそれぞれが最少量の個別実装でネイティブライブラリとして使えるようにすることである（8 章）。マーカーを増やすのはそのための手段で、優先順位は 6 章で決める。
+最終目標は、`--lib` でビルドしたモジュールを、Rust・Kotlin・Swift のそれぞれが最少量の個別実装でネイティブライブラリとして使えるようにすることである（8 章）。実装の量と性能がぶつかるときは、性能を優先する（2026-12-22、ユーザーが指示）。マーカーを増やすのはそのための手段で、優先順位は 6 章で決める。
 
 この文書は次の 5 点に絞る。
 
@@ -161,7 +161,7 @@ scriptc 0.6.0 の `--lib` は `createCipheriv` / `createDecipheriv` を SC4005 �
 
 DTLS 1.2 の PRF については、ECDH を使う `prfPreMasterSecret` を `dtls/src/cipher/preMasterSecret.ts`（マーカーなし）に分けた。これで `cipher/prf.ts` と `cipher/utils.ts` にマーカーを付けられた。
 
-facade は provider に facade 内の鍵付き XOR（AES ではない）を渡して、SRTP の往復を `--lib` でビルドする。ネイティブの host は、本物の AES を同じ interface で渡す。
+facade は provider に facade 内の鍵付き XOR（AES ではない）を渡して、SRTP の往復を `--lib` でビルドする。ネイティブの host がこの interface を使うのは鍵導出だけにし、パケットの暗号は「計画」と「実行」に分ける（8.5 の D2）。
 
 ### 3.3 ログは optional の callback で渡す
 
@@ -284,7 +284,7 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 | --- | --- | --- | --- | --- | --- |
 | 2: 構造の変更（旧称の波 5） | 5.1 の 18 件（対象外の 2 件を除く）と 5.2 の `record/receive.ts` | 原因ごとにまとめて直す。チケットへの割り当ては 6.2。<br>・`DtlsContext` の 3 件（`record/receive.ts` を含む）<br>・ice の例外 2 件<br>・processor の mixin 4 件<br>・`stats` の 2 件<br>・webrtc の routing・negotiation の 5 件<br>・rtp `transport.ts`<br>・`objectSummary.ts`<br>`sctp/chunk.ts` は別チケットにする | 最大 19 件 | `sctp/chunk.ts`、processor の公開クラス（コンストラクタの型）、`RTCStatsReport` に影響しうる。チケットごとに判断する | 件による。DTLS record（W1）と sctp `chunk.ts` は、DTLS / SCTP の状態機械（計画 5）の部品なので高い。processor の callback クラス・stats・routing・negotiation は、JS の公開 API（`pipe`、`RTCRtpTransceiver`、`RTCStatsReport`）に結びついているので低い |
 | 3: `Event` と hub の分離 | 5.2 の `Event` を使う 6 件と、区分 C の hub（webrtc `utils.ts`、`sdp.ts`、`media/codecCompatibility.ts`） | `Event` を使うクラスは、状態と計算をマーカー付きのクラスに分け、`Event` での通知はマーカーなしの薄いクラスに残す。hub は、I/O を持たない関数をマーカー付きのファイルに移し、元のファイルから re-export して import 先を保つ | 6 件と、hub を経由する区分 C の一部。件数は着手時に `npm run sans-io:inventory` で hub ごとに測ってから決める | 公開クラスの `Event` の field は残す | 中。SDP の parse / 生成（`sdp.ts`）は、ネイティブで offer / answer を扱うなら必要になる |
-| 4: 暗号（波 4b の残り） | 5.3 の 10 件 | 3.2 の provider。計画 2 の `DtlsContext` の後に行う | 約 10 件 | DTLS の公開クラスの引数は変えない | 高い。ただし ABI の制約（8.2: callback は buffer を返せない）があるので、ネイティブでは provider を 8.5 の D2 の方式（同期の callback）で実装する |
+| 4: 暗号（波 4b の残り） | 5.3 の 10 件 | 3.2 の provider。計画 2 の `DtlsContext` の後に行う | 約 10 件 | DTLS の公開クラスの引数は変えない | 高い。ただし ABI の制約（8.2: callback は buffer を返せない）があるので、ネイティブでは 8.5 の D2 に従い、handshake の暗号は同期の callback、パケットの暗号は「計画」と「実行」の分離で実装する |
 | 5: I/O 本体の状態機械化 | 区分 D の `async` / timer を持つもの（ICE の checklist、DTLS の flight・engine、SCTP の association など） | ice-server の `StunServerProtocol` / `TurnServerProtocol` と同じ形にする。入力（datagram・timer の発火・現在時刻）を受け取り、送信や次の timer を戻り値で返す状態機械を作り、I/O の側をその呼び出しに置き換える | 1 モジュールで数十件。全体の根が `async` なので、いちばん大きい | 大きい。モジュールごとに設計して起票する | **最も高い**。WebRTC の transport（ICE → DTLS → SCTP / SRTP）は、ここを抜けないとネイティブで動かない。以前は「需要が出たとき」としていたが、主線に上げる（6.2） |
 
 各計画では、着手時に `npm run sans-io:inventory` で件数を取り直し、facade 経由の `--lib` で判定し、通らないものは診断の code・位置・到達区分を 5 章に記録する。`--lib` で落ちる原因の特定には `npm run sans-io:scriptc -- --bisect <pkg>` を使う。
@@ -311,11 +311,11 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 
 | 候補 | 内容 | 着手前に決めること |
 | --- | --- | --- |
-| 7-N2: 言語バインディングとモバイルのパッケージング | N1 の Rust の crate に UniFFI の公開 API と I/O の loop を足し、Kotlin・Swift のバインディングを生成する（8.4）。Android（`aarch64-linux-android`、NDK API 26）の AAR と、iOS（`aarch64-apple-ios` / `-simulator`）の XCFramework を作る script を置く。N1 の STUN / TURN の縦切りで、Rust と Kotlin/JVM の smoke を回す | なし（D1 は決定済み）。モバイルの CI はこの計画の範囲外なので、Android / iOS の成果物は手元で script を実行して確かめる。iOS は macOS のホストが要る（8.2） |
-| 7-N3: 暗号の callback と SRTP の縦切り | 8.5 の D2 の方式で、Rust の crate に暗号の実装を置き、`SrtpAesProvider` を callback で実装する。SRTP / SRTCP の protect / unprotect を、ネイティブの縦切りにする | なし（D2 は決定済み。SRTP の protect / unprotect は試作で動いた。8.2） |
+| 7-N2: 言語バインディングとモバイルのパッケージング | N1 の Rust の crate に、次を足す（8.4）。<br>・I/O の loop（ライブラリと同じ thread。複数パケットをまとめて送受信する）と、datagram を外から渡す API<br>・データ用の JNI（Kotlin）と C ABI（Swift）<br>・制御用の UniFFI<br>・Kotlin・Swift の薄い層<br>Android（`aarch64-linux-android`、NDK API 26）の AAR と、iOS（`aarch64-apple-ios` / `-simulator`）の XCFramework を作る script を置く。N1 の STUN / TURN の縦切りで、Rust と Kotlin/JVM の smoke と、1 パケットあたりの時間の計測を回す | 着手前に決めることはない（D1 は決定済み）。着手後に測って決めるのは次の 2 点。<br>・UniFFI 0.33 の JNI 版の生成器（実験的）で、データ用の手書きの JNI を置き換えられるか<br>・iOS の socket を BSD socket と Network framework のどちらにするか<br>モバイルの CI はこの計画の範囲外なので、Android / iOS の成果物は手元で script を実行して確かめる。iOS は macOS のホストが要る（8.2） |
+| 7-N3: SRTP の縦切りと暗号 | 8.5 の D2 の方式で作る。<br>・rtp に、本文を触らずに ROC・IV・再送検査を行う API を足し、JS の `SrtpContext` / `SrtcpContext` も同じ関数を使う形にする<br>・Rust の crate に、本文をその場で暗号化・復号・認証する実装を置く<br>・鍵導出だけは `SrtpAesProvider` を callback で実装する | 着手前に決めることはない（D2 は決定済み。AES-GCM の送信は試作で動いた。8.2）。着手時に、まだ測っていない受信側と AES-CM + HMAC-SHA1 を測る。再送検査の `SrtpReplayWindow` は 1024 bit の BigInt なので、遅ければ固定長の配列に変える |
 | 7-N4: ICE の状態機械（計画 5） | ICE の connectivity check（`checklist` など）を、`TurnServerProtocol` と同じ入力 → actions の形にする。STUN の message・`internal/checkMessages.ts`・`candidate.ts` はマーカー付き。W3（例外）もここで直す | 状態機械の API（入力・出力の型）の設計。JS の `Connection` は、その状態機械の上の薄い I/O 層にする |
-| 7-N5: DTLS の状態機械（計画 4・5） | DTLS 1.2 / 1.3 の handshake を状態機械にする。第 6 段階の W1 と、計画 4（暗号の provider）が前提 | `flight` / `engine` の `async` をどう解くか。暗号は同期の callback（D2）なので、暗号の完了を待つ状態は要らない |
-| 7-N6: SCTP / DataChannel の状態機械（計画 5） | SCTP の association と DCEP を状態機械にする。7d（`chunk.ts`）が前提 | — |
+| 7-N5: DTLS の状態機械（計画 4・5） | DTLS 1.2 / 1.3 の handshake を状態機械にする。第 6 段階の W1 と、計画 4（暗号の provider）が前提 | `flight` / `engine` の `async` をどう解くか。handshake の暗号は同期の callback（D2）なので、暗号の完了を待つ状態は要らない。アプリのデータの record は、本文を TS に読み戻さない形にする（D2） |
+| 7-N6: SCTP / DataChannel の状態機械（計画 5） | SCTP の association と DCEP を状態機械にする。7d（`chunk.ts`）が前提 | SCTP の速度の目標。chunk の処理と CRC32c は TS の中で動き、まだ測っていない。DataChannel ではここが次の上限になりうるので、着手時に 1 パケットあたりの時間を測る |
 | 7-N7: RTP / RTCP のメディアの縦切り | packet・codec の depacketizer・jitter buffer・NACK・TWCC など、すでにマーカー付きのものを、セッション単位の製品 facade にまとめる | セッションの単位（SSRC ごと、transceiver ごと） |
 | 7d: sctp `chunk.ts` | 継承したフィールドの再宣言、`BaseInitChunk` / `BaseParamsChunk` の継承、クラス値経由の static `type` を直す | 公開のクラス階層の変更範囲。7-N6 の前に行う |
 | 後回し（JS の API 側の整理） | W2、7a（webrtc の routing・negotiation）、7b（stats。`RTCStatsReport` は W3C の maplike の公開 API で、合成にすると `instanceof Map` が変わる）、7c（rtp `transport.ts`・dtls `objectSummary.ts`）、計画 3 の `Event` の 6 件 | 縦切りで必要になったときに起票する |
@@ -334,25 +334,30 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 - **scriptc を CI の必須にするか**: `sans-io-scriptc.yml` の job は、必須でない状態で回している。初回の実行時間とキャッシュの再利用を確かめ、安定したら必須にする。必須にするときは、ワークフローの `paths` を外すか、常に起動して中で判定する形に変える（`paths` で起動しなかったワークフローの required check は pending のまま残るため）。
 - **ライブラリモードの ABI**: scriptc の版を上げるときは、8.2 の表を取り直す。とくに次の 5 点を確かめ、変わっていれば 8.3〜8.5 を見直す。
   - オブジェクトの handle の型が増えたか
-  - callback が `bytes` を返せるようになったか、`--ffi` を `--lib` で使えるようになったか（どちらかが通れば、D2 の結果の読み出しを 1 回の呼び出しに減らせる）
+  - callback が `bytes` を返せるようになったか、`--ffi` を `--lib` で使えるようになったか（どちらかが通れば、handshake の暗号の結果の読み出しを 1 回の呼び出しに減らせる。パケットの暗号は、本文を TS に戻さない今の分け方のほうが速いので変えない）
   - C ヘッダを出力するようになったか
   - 例外の扱い（abort するか）
 - **CI のキャッシュ**: npx のキャッシュの key は `SCRIPTC_VERSION` だけである。`SCRIPTC_VERSION` の書き方（`export const SCRIPTC_VERSION = "…";` の 1 行）を変えるときは、ワークフローの `sed` も直す。
 
 ## 8. ネイティブライブラリ（Rust・Kotlin・Swift）
 
-### 8.1 目標と「最少量の個別実装」
+### 8.1 目標と優先順位
 
-`--lib` でビルドしたモジュールを、Rust・Kotlin・Swift のそれぞれから、ネイティブライブラリとして使えるようにする（2026-12-20、ユーザーが指示）。個別実装は次のように抑える（8.5 の D1・D2）。
+`--lib` でビルドしたモジュールを、Rust・Kotlin・Swift のそれぞれから、ネイティブライブラリとして使えるようにする（2026-12-20、ユーザーが指示）。個別実装は少なく保つが、性能とぶつかるときは性能を優先する（2026-12-22、ユーザーが指示）。
+
+性能のための原則は次の 3 つである（根拠は 8.2 の計測）。
+
+1. **パケットの通り道は、すべてネイティブの中に置く**。socket・プロトコル・暗号の間で、Kotlin や Swift に戻らない。
+2. **パケットの本文を、暗号のために TS へ読み戻さない**。TS は、ヘッダと状態だけで決まる計算をする。
+3. **パケットごとに thread をまたがない**。またぐときは、まとめて渡す。
 
 | 置き場所 | 書くもの |
 | --- | --- |
-| Rust の crate（1 回だけ書く） | C の関数を呼ぶ層（大半は生成）、暗号の callback、I/O の loop（socket・timer・時計） |
-| Kotlin・Swift | パッケージング（AAR・XCFramework）だけ。バインディングは生成する |
+| scriptc のライブラリ（TS） | プロトコルの処理・状態・エンコード |
+| Rust の crate（1 回だけ書く） | C の関数を呼ぶ層（大半は生成）、暗号、I/O の loop（socket・timer・時計）、データ用の JNI と C ABI |
+| Kotlin・Swift | 薄い層（8.4）と、パッケージング（AAR・XCFramework） |
 
-I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返った送信と timer を実行するだけのものにする。
-
-プロトコルの処理・状態・エンコードは、すべて scriptc のライブラリの中に置く。言語ごとに同じロジックを書き直さない。例外は暗号で、Rust の crate に置く（8.5 の D2）。
+I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返った送信と timer を実行するだけのものにする。プロトコルのロジックを、Rust や言語ごとの層に書き直さない。例外は暗号の演算だけで、Rust の crate に置く（8.5 の D2）。
 
 ### 8.2 scriptc 0.6.0 のライブラリモードの ABI（2026-12-20 と 2026-12-22 の実測）
 
@@ -366,7 +371,7 @@ I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返
 | `bytes` / `string` の C での形 | 引数は `(const uint8_t* ptr, int64_t len)`。戻り値は `void f(…, uint8_t** out, int64_t* out_len)` の出力引数。出力のメモリはライブラリの arena にある。`abi.result_reset_symbol` を宣言すると、その関数を呼ぶまで有効で、宣言しないと、次の export の呼び出しで無効になる。init と collect でも無効になる |
 | ABI の補助 symbol | `abi.init_symbol`（最初に呼ぶ）、`abi.sink_register_symbol`（`(fn, ctx)` を登録する。`fn` の型は `void (*)(void *ctx, const uint8_t *msg, size_t msg_len, uint64_t address)`）、`abi.result_reset_symbol`、`abi.callback_register_symbol`（`(name, fn, ctx)`。`fn` は第 1 引数に `ctx` を取る）。`abi.collect_symbol`（循環参照の回収）、`abi.instance_per_thread`（thread ごとに独立した instance）、`abi.localize_runtime`（runtime の symbol を archive の中に閉じる）もある |
 | host への callback（`callbacks`） | 引数は `f64` / `bool` / `string` / `cstring` / `bytes` / `u8` / `u32` / `i32`。**戻り値はスカラーだけ**で、`bytes` を返すと「a buffer flowing host → library needs an ownership contract the mode does not define」で拒否される。つまり、host が計算した buffer（AES の結果など）を、callback の戻り値でライブラリに返せない。TS では `declare function` で宣言して同期で呼ぶ。callback の中から、ライブラリの関数を呼んではいけない（SC4026 の trap）。channel は 32 個まで |
-| buffer を返す回避策 | 計算を頼む callback（戻り値は長さ、失敗は -1）と、結果を 6 バイトずつ `f64` で読む callback の 2 つに分けると、同期のまま buffer を受け取れる。werift の `SrtpContext` を、この方式の `SrtpAesProvider` と Rust の AES で `--lib` にして動かし、次を確かめた（payload 1201 バイト、AES-CM と AES-GCM）。<br>・出力が Node.js と同じバイト列になり、往復でき、改ざんを拒否する<br>・protect は 1 パケット約 4.3 µs（同じホストの Node.js では 19〜33 µs） |
+| buffer を返す回避策 | 計算を頼む callback（戻り値は長さ、失敗は -1）と、結果を 6 バイトずつ `f64` で読む callback の 2 つに分けると、同期のまま buffer を受け取れる。werift の `SrtpContext` を、この方式の `SrtpAesProvider` と Rust の AES で `--lib` にして動かし、次を確かめた（payload 1201 バイト、AES-CM と AES-GCM）。<br>・出力が Node.js と同じバイト列になり、往復でき、改ざんを拒否する<br>・protect は 1 パケット約 4.3 µs（同じホストの Node.js では 19〜33 µs）<br>時間の大半は結果の読み戻しである（下の計測）。そのため、この方式は handshake と鍵導出だけに使う（8.5 の D2） |
 | `--ffi`（TS から C の関数を呼ぶ） | `mutable-bytes` で buffer を受け取れるが、実行ファイルのビルド専用で、`--lib` とは併用できない（公式ドキュメントと CLI の検査） |
 | 例外 | export から例外が外に出ると、sink に通知が 1 回届き、sink が戻るとプロセスが abort する（exit 134）。その後、その instance は使えない。sink の中で thread を止めて戻らなければ、プロセスは生き残る（専用の thread で確かめた）。製品 facade は、すべての例外を TS の中で捕まえ、結果のコードとして返す |
 | thread | 1 つの instance に、複数の thread から入ってはいけない（runtime の契約） |
@@ -375,6 +380,27 @@ I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返
 | C ヘッダ | `scriptc build --lib` は C ヘッダを出力しない（`.lib.a` と `.lib.ll` だけ）。ヘッダは profile から自分で生成する |
 | リンク | Linux では `gcc main.c x.lib.a -lm -lpthread -ldl` でリンクできた。`gcc -shared -Wl,--whole-archive` で `.so` にもでき、Java 25 の FFM から呼べた |
 | モバイルの target | ライブラリモードの archive だけを作れる。arm64 だけに対応する。`SCRIPTC_TARGET` と、target ごとの `@scriptc/runtime-<target>` が要る。<br>・Android（`aarch64-linux-android`、API 26）: Linux のホストで、zig 0.15.2 と `@scriptc/runtime-android-arm64` を使ってビルドできた。Rust の cdylib に入れて `cargo ndk` でリンクでき、strip 後は約 1.6 MB（SRTP と暗号）だった。実機では動かしていない<br>・iOS（`aarch64-apple-ios` / `-simulator`、iOS 15.0）: darwin のホストでしか作れない。試していない |
+
+#### パケットごとの時間（2026-12-22 の実測）
+
+SRTP の AES-GCM、ヘッダ 12 バイトと payload 1200 バイトの 1 パケットあたりの時間である。scriptc 0.6.0 の archive を、Rust（`aws-lc-rs` 1.20）と JNI（JDK 17）から呼んだ。ほかの処理で負荷のある x64 Linux で測ったので、比率を目安にする。
+
+| 処理 | 時間 |
+| --- | --- |
+| ABI の往復（1212 バイトの入力だけ / 入力と出力） | 0.04 / 0.05 µs |
+| ネイティブの AES-GCM だけ（下限） | 0.16 µs |
+| 暗号を callback に頼み、結果を 6 バイトずつ TS に読み戻す | 送信 5.0 µs、受信 5.2 µs（再送検査を含む） |
+| **TS は 12 バイトのヘッダから ROC と IV だけを計算し（0.11 µs）、Rust が本文をその場で暗号化する** | **送信 0.27 µs** |
+| 同じ処理を JNI の direct buffer から呼ぶ（1 件ずつ / 32 件まとめて） | 0.28 / 0.26 µs |
+| JNI の呼び出しだけ / ネイティブから JVM への呼び出し | 0.006 / 0.07 µs |
+| JVM の `javax.crypto` による AES-GCM | 0.42 µs |
+| 別の thread への受け渡しの往復（1 件ずつ / 32 件まとめて） | 2.6 / 0.08 µs |
+| UniFFI 0.29.5（JNA）で 1200 バイトを往復（別の回の計測。同期 / 専用 thread への非同期） | 24 / 144 µs |
+
+- 太字の方式の出力は、読み戻す方式とバイト単位で一致した（ROC の繰り上がりを含む 5 パケット）。
+- まだ測っていないもの: 太字の方式の受信側、AES-CM + HMAC-SHA1、DTLS の record、SCTP、Android と iOS の実機。
+
+#### このホストの toolchain
 
 このホストにあるのは、Rust（1.90、Android の target を含む）、`cargo-ndk`、JDK 17 / 21 / 25、Android NDK 27.1 である。Kotlin は、Gradle に同梱の 2.0.21 のコンパイラを JDK 17 で使えた（JDK 25 では落ちた）。Swift のコンパイラはない。
 
@@ -392,53 +418,82 @@ I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返
 - **出力とイベントのエンコード**: 送信先アドレス・イベントの種類などを、8.5 の D3 の形式で `bytes` に詰める。TS の encoder と Rust の decoder は、1 つのスキーマから生成する。
 - **例外**: 製品 facade のすべての export は、本体を `try` / `catch` で包み、結果のコードと、`poll_output` で取れるエラーのイベントに変える。例外を ABI の外に出さない（8.2）。
 - **状態**: セッション表は製品 facade の module に置く。ABI に handle がないので、これは避けられない。`packages/*/src` の module state の禁止（AGENTS.md Don't）の対象外である `native/` の下に置き、宣言にその理由のコメントを付ける。
-- **thread**: Rust の crate が専用の thread を 1 つ持ち、ライブラリの呼び出しをすべてそこで行う（8.2 の契約）。1 回の依頼で、入力・出力の取り出し・timer の取得・arena の reset までをまとめて行う。試作では、protect が 1 パケット約 11 µs（呼び出し元 1 つ）、約 5 µs（4 つ）だった。足りなくなったら `abi.instance_per_thread` で thread を増やす。
-- **致命的な trap**: sink は、専用の thread にエラーを記録して、その thread を止める（戻らない）。以後の呼び出しは、Rust の側でエラーを返す。ホストのプロセスは落とさない。復旧にはプロセスの再起動が要る。
+- **thread**: 1 つの instance には、1 つの thread からしか入れない（8.2 の契約）。socket の送受信・timer・ライブラリの呼び出し・暗号を、同じ thread（以下「駆動 thread」）で行い、パケットごとの受け渡しをなくす。
+  - **既定**: Rust の crate が駆動 thread を作り、I/O の loop を回す。アプリとの間だけ queue でまとめて受け渡す。
+  - **外から駆動**: 利用者が用意した専用の thread で、datagram を渡して呼べるようにする。UI の thread や、coroutine・Swift concurrency の共有の thread pool では呼ばない（trap のときに thread が止まるため）。
+  - **拡張**: 1 本で足りなければ、`abi.instance_per_thread` で駆動 thread を増やし、接続ごとに割り当てる。接続は途中で別の thread に移さない。この設定でのビルドと速度は未確認で、N1 で確かめる。
+- **致命的な trap**: sink は、駆動 thread のエラーを記録して、その thread を止める（戻らない）。以後の呼び出しは、Rust の側でエラーを返す。ホストのプロセスは落とさない。その instance の接続はすべて失われる。同じプロセスでの復旧は、`abi.instance_per_thread` で新しい thread を作れば可能かもしれないが、未確認である。
 - **置き場所**: `native/` にまとめる。
   - `entry.mts`、`slices/<slice>.mts`: 製品 facade
   - `profile.json`、`schema.json`: 1 つの定義
   - `include/werift_native.h`: 生成した C ヘッダ
-  - `rust/`: Rust の crate（生成した `extern "C"` と decoder、専用の thread、暗号、I/O、UniFFI の公開 API）
+  - `rust/`: Rust の crate（生成した `extern "C"` と decoder、駆動 thread、暗号、I/O、データ用の JNI と C ABI、制御用の UniFFI の API）
+  - `kotlin/`、`swift/`: 言語ごとの薄い層とパッケージング（7-N2）
   - `smoke/`: 各言語の smoke
 
 ### 8.4 各言語のバインディング
 
-Rust の crate を核にし、UniFFI で Kotlin と Swift のバインディングを生成する（8.5 の D1）。
+Rust の crate を核にし、呼び出しの頻度で経路を分ける（8.5 の D1）。
 
 ```text
 packages/*/src（マーカー付き） ─ native/entry.mts ─ scriptc --lib ─ werift_native の archive
                                                                       │ C ABI（profile から生成）
-                                      native/rust（専用 thread・暗号・I/O） ─ Rust の利用者
-                                                                      │ UniFFI（生成）
-                                                              Kotlin（AAR / JVM）・Swift（XCFramework）
+                     native/rust（駆動 thread・socket・暗号） ─ Rust の利用者
+                        │ データ: JNI（Kotlin）・C ABI（Swift）   │ 制御: UniFFI（生成）
+                              Kotlin（AAR / JVM）・Swift（XCFramework）の薄い層
 ```
 
-- **生成するもの**: C ヘッダ、Rust の `extern "C"`、出力の encoder / decoder は、`profile.json` と `schema.json` からリポジトリ内のスクリプトで作る。Kotlin と Swift は、Rust の公開 API から UniFFI が作る。
-- **確かめたこと**（2026-12-22、8.2 の SRTP の試作に UniFFI 0.29 を使用）
-  - Kotlin/JVM: 生成したコードを手直しせずに動かし、Node.js と同じバイト列になった。protect は 1 パケット約 44〜57 µs で、大半は JNA の呼び出しと buffer のコピーとみられる。
+| 経路 | 使うもの | 方式 |
+| --- | --- | --- |
+| データ | 外から渡す datagram、メディアのフレーム、DataChannel のメッセージ | Kotlin は JNI と direct `ByteBuffer`、Swift は C ABI を直接呼ぶ。どちらも、複数件を 1 回で渡せる形にする |
+| 制御 | 接続の作成・設定・終了、状態の変化、統計 | UniFFI で生成する |
+
+- **生成するもの**: C ヘッダ、Rust の `extern "C"`、出力の encoder / decoder は、`profile.json` と `schema.json` からリポジトリ内のスクリプトで作る。制御用の Kotlin と Swift は、Rust の公開 API から UniFFI が作る。
+- **Kotlin・Swift の薄い層に書くもの**: 生成したコードだけでは使いやすい API にならないので、次を手で書く。
+  - イベントを Kotlin の `Flow` と Swift の `AsyncStream` にする。
+  - キャンセルを伝える。UniFFI 0.29.5 が生成する Swift のコードは、`Task` のキャンセルを Rust に伝えない（生成コードのテンプレートで確認）。Kotlin は、future の破棄まで伝わる。
+  - 回線の切り替えを監視して Rust に知らせる（Android の `ConnectivityManager`、iOS の `NWPathMonitor`）。
+- **I/O の差し替え口**: Rust の socket を既定にする。datagram を外から渡して送信を受け取る API も正式に提供し、OS の API で socket を用意する場合（Android の `Network.bindSocket`、iOS の Network framework など）に使う。
+  - Apple は、1 対 1 の UDP には Network framework を最善としている（TN3151）。一方、ICE は 1 つの socket から多数の相手に送るので、候補の確認中は合わせにくいとみられる（未検証）。7-N2 で BSD socket と比べて決める。
+- **C ABI を直接使う利用者**: 規約を `native/README.md` に書いて公開する。動作を保証するのは、Rust の crate を通した使い方だけにする。
+- **確かめたこと**（2026-12-22、UniFFI 0.29 を使用）
+  - Kotlin/JVM: 生成したコードを手直しせずに動かし、Node.js と同じバイト列になった。ただし JNA の往復が遅く（8.2）、データの経路には使えない。
   - Swift: コードと modulemap を生成できた。コンパイルはしていない。
-- **性能の方針**: Kotlin から 1 パケットずつ呼ぶと遅いので、I/O の loop も Rust の crate に置き、Kotlin・Swift には、接続・イベント・アプリのデータだけを渡す。socket を OS の API で用意する必要がある場合（Android の `Network.bindSocket` など）に備え、datagram を外から渡す API も残す。
-- **依存**: Kotlin の生成コードは JNA を使う。
+- **依存**: UniFFI が生成する Kotlin のコードは JNA を使う。
 
-### 8.5 決定事項（2026-12-22、ユーザーの指示で検討して決定）
+### 8.5 決定事項（2026-12-22、ユーザーの指示で検討して決定。D1 と D2 は同日、性能を優先する前提で改めた）
 
-#### D1: バインディングの方式は、Rust の crate と UniFFI にする
-
-| 案 | 判断 |
-| --- | --- |
-| A: 1 つの定義から 3 言語分を自前で生成する | 採らない。Rust・Swift・Kotlin/JVM・Android の JNI の 4 種類の生成器を保守することになり、暗号と I/O も言語ごとに要る |
-| **B: Rust の crate を核にし、UniFFI で Kotlin・Swift を生成する** | **採用**。Kotlin と Swift の個別実装がパッケージングだけになる。懸念だった Android 向けのリンクも通った（8.2） |
-
-代わりに、ビルドに Rust の toolchain が要る。
-
-#### D2: 暗号は Rust の crate に 1 つだけ置き、同期の callback で渡す
+#### D1: Rust の crate を核にし、データは JNI と C ABI、制御は UniFFI にする
 
 | 案 | 判断 |
 | --- | --- |
-| **host が callback で渡す（host は Rust の crate だけ）** | **採用**。D1 により host の実装は 1 つで済む。8.2 の回避策で同期のまま渡せるので、`SrtpAesProvider` の interface も、werift の処理の流れも変えない |
-| `poll_output` で要求を出し、結果を export で返す | 採らない。1 パケットの処理が途中で止まる形になり、SRTP / DTLS の全体を非同期の状態機械に変える必要がある |
+| A: Kotlin・Swift から scriptc のライブラリを直接使い、暗号と I/O も言語ごとに書く | 採らない。Rust を通すこと自体の時間は無視できる（8.2: Rust から 0.27 µs、JNI を挟んで 0.28 µs）ので、性能の利点がない。逆に、パケットごとに言語の境界をまたぐことになる。片方の言語だけに提供する場合や、OS の暗号が必須の場合には向くが、今回は当たらない |
+| B: Rust の crate を核にし、すべて UniFFI で生成する | 採らない（当初の決定）。実装は最も少ないが、Kotlin では 1 往復に 24 µs かかる |
+| **C: Rust の crate を核にし、データは JNI と C ABI、制御は UniFFI にする** | **採用**。データの経路の時間は A と同じで、暗号・I/O・thread の扱いは 1 回だけ書けばよい |
+
+代わりに、JNI の層と、言語ごとの薄い層（8.4）を手で書いて保守する。ビルドには Rust の toolchain が要る。
+
+#### D2: 暗号は Rust の crate に 1 つだけ置き、パケットの暗号は「計画」と「実行」に分ける
+
+| 案 | 判断 |
+| --- | --- |
+| **パケットは、TS がヘッダと状態から計画（ROC・IV など）を返し、Rust が本文をその場で処理する** | **採用（パケットの暗号）**。本文を TS に読み戻さないので、callback の約 18 倍速い（8.2） |
+| **host が同期の callback で渡す** | **採用（handshake と鍵導出だけ）**。呼び出しが少なく、`SrtpAesProvider` の interface と処理の流れを変えずに済む。パケットに使うと、結果の読み戻しで約 5 µs かかる |
+| `poll_output` で要求を出し、結果を export で返す | handshake には採らない。処理が途中で止まる形になり、全体を非同期の状態機械に変える必要がある |
+| Kotlin・Swift の側の暗号を使う | 採らない。JVM の `javax.crypto` は 0.42 µs で、ネイティブの 0.16 µs より遅い |
 | TS で暗号を実装する | 採らない。scriptc の生成コードで定数時間を保証できず、監査の責任も負う |
 | scriptc の対応を待つ | 採らない。時期が分からない。対応したら 7 章で見直す |
+
+パケットの暗号の分担は次のとおりである。
+
+| | TS（scriptc のライブラリ） | Rust |
+| --- | --- | --- |
+| 送信 | ヘッダを読み、ROC を求めて状態を進め、IV（AES-CM では counter）と ROC を返す | 本文を暗号化し、認証タグを付けて送る |
+| 受信 | ヘッダを読み、ROC の推定と再送検査をして、IV と packet index を返す。認証に成功したと知らされてから、ROC と再送の window を更新する | 認証と復号をその場で行い、成否を TS に知らせる。失敗したら捨てる |
+
+- 受信の状態の更新は、認証の後に限る（RFC 3711 3.3.2。今の `decryptRtp` と同じ順序）。
+- ROC と再送検査は TS の 1 か所に残し、JS の `SrtpContext` / `SrtcpContext` も同じ関数を使う。Rust に書き直さない。
+- DTLS のアプリのデータも、同じ考え方にする。復号した本文は、読み戻しではなく SCTP の入力の引数として TS に渡す。詳細は 7-N5 で決める。
 
 決めた細部は次のとおりである。
 
@@ -449,7 +504,7 @@ packages/*/src（マーカー付き） ─ native/entry.mts ─ scriptc --lib �
   - 理由: AES-ECB / CTR / GCM、ChaCha20-Poly1305、X25519、P-256 / P-384、ECDSA、RSA、ML-KEM-768 が 1 つの crate で揃い、保守されている。
   - 確認: AES-ECB / CTR、ECDSA、ML-KEM の鍵生成は Linux で実行し、ほかは名前の解決だけを確かめた（1.20.0、feature `unstable` を有効にした）。Android の arm64 でもビルドできた。iOS は未確認で、通らなければ RustCrypto に替える（8.2 の SRTP の試作は RustCrypto で動かした）。
   - X.509 の解析と自己署名証明書の生成は含まれない。別の crate を 7-N5 で選ぶ。
-- **HMAC・hash・乱数**: 3.1 のとおり、ライブラリの中で計算する。
+- **HMAC・hash・乱数**: 3.1 のとおり、ライブラリの中で計算する。例外は AES-CM の SRTP / SRTCP の HMAC-SHA1 で、暗号文の全体を読むので Rust で計算する。
 - **Node.js の側**: 今までどおり `node:crypto` の provider を使い、変えない。
 
 #### D3: ライブラリは 1 つにまとめ、出力は固定順の小さなバイナリ形式にする
