@@ -178,9 +178,10 @@ RFC は「RTO は設定可能であるべき」としている。次の方針で
 
 ### 3.3 影響範囲の見積もり
 
-- **接続全体の失敗時間**: 全 pair が FAILED になっても grace（既定 30 s、`connect()` 開始から数える）を待つので、既定設定では、ほとんど変わらない。
+- **接続全体の失敗時間**: 通常の check で全 pair が FAILED になった場合は、grace（既定 30 s、`connect()` 開始から数える）を待つので、既定設定ではほとんど変わらない。指名の失敗は grace を待たないため、この見積もりの対象外（追加要件 §2 を参照）。
   - grace を過ぎてから追加された pair（trickle）や `incomingCheckTimeout` を小さくした構成では、最大で約 6 s 延びる。
 - **regular nomination**: `nominationDelayMs` は「静かになってから」の時間で、`PREFERRED_PAIR_WAIT_MS = 3000` は待ちの上限。高優先度の死んだ pair が In-Progress のまま長く残るので、指名の遅れ方を確認する。
+  - 確認結果: 応答のない指名は同じ pair に最大 3 トランザクション繰り返すので、失敗判定は約 4.65 s から約 22.5 s に延びる。仕様として受け入れる（追加要件 §2）。
 - **semi-aggressive の selection 置換**: 選択後も高優先度 pair の check が続く。寿命が延びると、置換の判定や failover の backup 判定（`failover.refresh()`）が届くまでの時間が延びる。
 - **stats**: `RTCIceCandidatePairStats.retransmissionsSent`（`pair.retransmissionsSent`）の値の分布が変わる。数え方そのものは変えない。
 - **relay pair**: 相手向けの STUN over TURN は `retransmissions` / `responseTimeout` に従う（`turn/protocol.ts:195`）。そのため relay の UDP pair にも新しいスケジュールが適用される。TURN が TCP/TLS 接続の場合の二重再送が許容範囲かを確認する。
@@ -239,4 +240,87 @@ RFC は「RTO は設定可能であるべき」としている。次の方針で
 - [ ] end-of-candidates の削除や `checkStart` の直接呼び出しをせずに、Ekko の遅延 answer のシナリオ（S1 / S2）が接続する。
 - [ ] 設定できるようにした場合は、IceOptions → webrtc `RTCConfiguration` への受け渡し、JSDoc / README、`npm run doc` が更新され、`npm run doc:check` と `npm run test:types --workspace import-test` が通る。
 - [ ] `changelog.md` に既定スケジュールの変更と、失敗判定時間のトレードオフが書かれている。
+- [ ] 追加要件（2026-12-22、本書末尾）の完了条件を満たす。
 - [ ] 検証: `cd packages/ice && npm test` と `npm run type`、`npm run pbt:deep --workspace packages/ice`、`npm run test:small`。webrtc 側も変更した場合は `npm run e2e` で Chrome / Firefox の interop に退行がないこと。
+
+---
+
+# 追加要件（2026-12-22）: 再送待ちの積み重なりを仕様として明記し、テストで固定する
+
+レビュー（2026-12-20）で、1 トランザクションの寿命を 1.55 s から 7.5 s に延ばした影響が、それを繰り返す上位処理（指名の再試行など）で積み重なり、その時間がどこにも書かれていないと指摘された。
+
+## 1. 方針
+
+- 通常の check と指名は**同じ再送ポリシーを使い続ける**。指名専用の短い期限は設けない。
+  - 過去に成功した pair でも、次の応答が早く届くとは限らない。
+  - 応答が失われても、相手はその経路を選択済みの可能性がある。別の pair に移ると両端の選択が食い違うので、同じ pair に再試行する。
+- 代わりに、延びた待ち時間を仕様として文書に書き、テストで固定する。
+- 再送の既定値、指名の回数（`NOMINATION_ATTEMPTS = 3`）、grace、consent、backup probe の期限は変えない。
+
+## 2. 待ち時間の仕様
+
+低負荷・低 RTT で既定設定のときの値。負荷、RTT、`connectivityCheckRto` によって変わる。
+
+| 処理 | 待ち時間の構成 | develop | 変更後 | grace（既定 30 s）との関係 |
+| --- | --- | ---: | ---: | --- |
+| 通常の check（到達不能な 1 pair） | 1 トランザクション | 1.55 s | 7.5 s | 全 pair が失敗しても、`connect()` 開始から 30 s までは相手の check を待つ。`incomingCheckTimeout: 0` なら待たない |
+| regular nomination の応答が全損 | 3 トランザクション | 4.65 s（実測 4,673 ms） | 22.5 s（実測 22,535 ms） | 待たずに `connect()` が reject する |
+| 最初の指名トランザクションだけ全損 | 1 トランザクション後に再指名 | 1.55 s（実測 1,554 ms） | 7.5 s（実測 7,511 ms） | 再指名で接続する |
+| 受理済み provisional 経路の再 check が失敗 | 1 トランザクション | 1.55 s（実測 1,618 ms） | 7.5 s（実測 7,570 ms） | 待たずに `connect()` が reject する |
+| 役割変更後の選択の確認（`confirmSelection`） | 最大 3 トランザクション | 4.65 s | 22.5 s | バックグラウンド処理で、`connect()` の成否に影響しない |
+| 復旧した代替経路の再発見 | 1 トランザクション + 再試行間隔（最長 16 s） | 17.55 s | 23.5 s | backup probe 自体の期限は変わらない |
+
+- 実測は 2026-12-20 のレビューによる develop（merge-base `5112324e2`）と `1dcae22f7` の比較。実測のない値は計算値。
+- 22.5 s は最初の指名から数える。それ以前の check と `nominationDelayMs` は含まない。
+- 詳細は `docs/design/connectivity-check-rto.md` の「From one UDP transaction to connection failure」。
+
+## 3. テストの要件
+
+- `tests/ice/nomination.test.ts`: 実ソケットと既定設定で、上の表の指名 2 件と provisional 1 件の経過時間を検証する。全損のケースでは、指名が 3 トランザクションちょうどであることも確認する。
+- `tests/pbt/nominationTimeout/`: RTO の設定を seed で変えても、指名の応答が全損したときに 3 トランザクション・有限時間で失敗することを検証する。`suites.ts` に登録する（deep は 32 seed）。
+- 実行環境に左右されていた既存テストは、検証を緩めずに直す。
+  - `checkListGrace`（S6）: 複数 NIC の環境では、通知したアドレスと実際の送信元が異なり、別の pair ができていた。通信をループバックに固定し、**元の pair が復帰したこと**を検証に加える。
+  - S4 の develop 基準: 最後の送信と損失終了の差が 5 ms しかないので、仮想時計で検証する。
+  - S2 の develop 基準と変更後: 両方を同じ比率（0.5 倍）に広げ、条件を揃えたまま比較する。
+  - 既定 STUN のエラー通知: 外部の応答と 1 ms のタイマーを競わせず、名前解決の失敗で再現する。
+
+## 4. ドキュメントの要件
+
+- 設計文書、`changelog.md`、ice と webrtc の README、`IceOptions.nomination` と `PeerConfig.iceNomination` の JSDoc、生成ドキュメントに、指名失敗までの約 22.5 s とその条件を書く。
+- 「failover は変わらない」とは書かず、「backup probe の期限は変わらないが、代替経路の再発見は約 6 s 遅れうる」と区別する。
+
+## 5. 過去の指摘の整理
+
+| 指摘 | 状況 |
+| --- | --- |
+| NAT 環境での再現と develop との比較記録がない | 解消済み（設計文書の実測表、S1〜S5 のテスト） |
+| 負荷項が人工的な上限で切られる | 解消済み（pair 数の上限を廃止し、タイマーの安全上限だけを残した） |
+| 再送回数の極端な値で寿命計算が終わらない | 解消済み（整数 0〜8 に制限） |
+| replay cache の期限が受信側の設定に依存する | 解消済み（設定に依存しない固定値） |
+| 指名と代替経路の再発見に延びが積み重なることが未記載 | この追加要件で対応 |
+| replay cache の TTL が約 224 日と長い | 対象外。保持は LRU 32 件で制限される。短くすると相手側の再送設定との整合を崩しうる |
+| `connectivityCheck.ts` の内部定数まで公開 export されている | 対象外（別件で整理する） |
+| `iceConnectivityCheckRto` にオブジェクト以外を渡しても拒否しない | 対象外（軽微） |
+
+## 6. 完了条件
+
+- [x] §2 の待ち時間が、処理ごとに区別して設計文書、changelog、README、JSDoc に書かれている。
+- [x] 指名の応答が全損したとき、既定設定で約 22.5 s、3 トランザクションで失敗することを、実ソケットのテストで固定している。
+- [x] 設定を変えても 3 トランザクション・有限時間で失敗することを `nominationTimeout` PBT で固定し、`suites.ts` に登録している。
+- [x] S2 の develop との比較と、S6 の元の pair への復帰が、テストで維持されている。
+- [x] 本番の再送設定、指名回数、grace、consent、backup probe の挙動を変えていない。
+- [ ] 確認レビューで承認されている（`reviewStatus=approved`）。
+
+## 7. 検証記録
+
+2026-12-20、一時リビジョン `22723fdb7`。その後のコミット `08b66cb41` との差は、Firefox の実行記録の追加だけ。
+
+| 検証 | 結果 |
+| --- | --- |
+| ice の `npm test` | 3,565 件成功、13 件スキップ |
+| ice の `pbt:deep` | 失敗 0 件（`nominationTimeout` 32 seed、`checkListGrace` 300 seed を含む） |
+| `npm run type`、`npm run test:small`、`npm run doc:check`、`npm run test:types --workspace import-test` | 成功 |
+| Chrome E2E | 90 件 + DTLS 43 件成功 |
+| Firefox E2E | 81 件成功、9 件スキップ（`e2e/firefox-runs/20261220T070329Z-22723fdb7.json`） |
+
+2026-12-22 に `PeerConfig` の JSDoc と生成ドキュメントだけを追加で変更した。変更後に `npm run type` と、ice の関連テスト 7 ファイル（150 件、`--retry=0`）が成功した。

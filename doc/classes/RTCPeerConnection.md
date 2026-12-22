@@ -1660,7 +1660,11 @@ ICE peer (`IceOptions.nomination`). `"semi-aggressive"` (default when
 undefined, as Chrome): the first pair whose check succeeds is selected at
 once and a higher-priority pair that succeeds later replaces it.
 `"regular"`: RFC 8445 regular nomination, one nomination after
-`iceNominationDelayMs`.
+`iceNominationDelayMs`. If its responses are lost it is retried on the
+same pair for up to three transactions, then the ICE transport fails,
+independently of `iceIncomingCheckTimeout`: about 22.5s after the first
+nomination at low load and RTT with the default
+`iceConnectivityCheckRto`.
 
 ##### iceNominationDelayMs
 

@@ -226,7 +226,9 @@ min(maxMs, 2 × RTT + 200ms))`; the load floor is not cut by the 2000ms
 default cap (101 pairs give 2020ms) and is exact for every realistic load
 up to Node's timer safety bound (no artificial pair-count cap).
 Retransmissions are integer 0..8 (default 4), configured timer values
-clamp to 10s. TCP checks and consent / failover checks are unchanged.
+clamp to 10s. TCP checks, consent and failover backup probes keep their
+own deadlines. A lifetime of about 7.5s also applies to nominations; see
+`iceNomination` for how long `"regular"` retries them.
 
 ***
 
@@ -381,7 +383,11 @@ ICE peer (`IceOptions.nomination`). `"semi-aggressive"` (default when
 undefined, as Chrome): the first pair whose check succeeds is selected at
 once and a higher-priority pair that succeeds later replaces it.
 `"regular"`: RFC 8445 regular nomination, one nomination after
-`iceNominationDelayMs`.
+`iceNominationDelayMs`. If its responses are lost it is retried on the
+same pair for up to three transactions, then the ICE transport fails,
+independently of `iceIncomingCheckTimeout`: about 22.5s after the first
+nomination at low load and RTT with the default
+`iceConnectivityCheckRto`.
 
 ***
 
