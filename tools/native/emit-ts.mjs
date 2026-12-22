@@ -9,6 +9,7 @@ const TS = {
   u16: "number",
   u32: "number",
   f64: "number",
+  u8x16: "Buffer",
   string: "string",
   bytes: "Buffer",
 };
@@ -18,21 +19,22 @@ const typeOf = ({ base, kind, list }) => {
   return list ? `${one}[]` : one;
 };
 
-const SIZE = { bool: 1, u8: 1, u16: 2, u32: 4, f64: 8 };
+const SIZE = { bool: 1, u8: 1, u16: 2, u32: 4, f64: 8, u8x16: 16 };
 const WRITE = {
   u16: "writeUInt16BE",
   u32: "writeUInt32BE",
   f64: "writeDoubleBE",
 };
 
-function emitEncoder(model, owner, variant) {
+/** Encoder of a union variant, or of a whole struct (no tag). */
+function emitEncoder(model, name, { tag, doc, fields }) {
   const pre = [];
-  const sizes = ["1"];
+  const sizes = tag === undefined ? [] : ["1"];
   const body = [];
   const visit = (expr, local, type) => {
     if (type.optional || type.list) {
       throw new Error(
-        `emit-ts: ${owner}.${variant.name}: optional and list fields are not supported in TypeScript encoders`,
+        `emit-ts: ${name}: optional and list fields are not supported in TypeScript encoders`,
       );
     }
     if (type.kind === "struct") {
@@ -65,22 +67,23 @@ function emitEncoder(model, owner, variant) {
     sizes.push(String(SIZE[base]));
     if (base === "bool") body.push(`  out[at] = ${expr} ? 1 : 0;`);
     else if (base === "u8") body.push(`  out[at] = ${expr};`);
+    else if (base === "u8x16") body.push(`  ${expr}.copy(out, at, 0, 16);`);
     else body.push(`  out.${WRITE[base]}(${expr}, at);`);
     body.push(`  at += ${SIZE[base]};`);
   };
-  for (const field of variant.fields) visit(field.name, field.name, field.type);
+  for (const field of fields) visit(field.name, field.name, field.type);
   // The last advance has no reader.
   body.pop();
-  const params = variant.fields.map((f) => `  ${f.name}: ${typeOf(f.type)},`);
+  const params = fields.map((f) => `  ${f.name}: ${typeOf(f.type)},`);
   return [
-    `/** ${variant.doc} */`,
-    `export function encode${owner}${pascal(variant.name)}(`,
+    `/** ${doc} */`,
+    `export function encode${name}(`,
     ...params,
     "): Buffer {",
     ...pre,
     `  const out = Buffer.alloc(${sizes.join(" + ")});`,
-    `  out[0] = ${variant.tag};`,
-    ...(body.length > 0 ? ["  let at = 1;"] : []),
+    ...(tag === undefined ? [] : [`  out[0] = ${tag};`]),
+    ...(body.length > 0 ? [`  let at = ${tag === undefined ? 0 : 1};`] : []),
     ...body,
     "  return out;",
     "}",
@@ -208,9 +211,15 @@ export function emitTs(model) {
   }
   for (const name of encode) {
     const union = model.unions.find((u) => u.name === name);
-    if (!union) throw new Error(`emit-ts: cannot encode ${name} (not a union)`);
+    if (!union) {
+      const struct = model.structs.find((s) => s.name === name);
+      lines.push(...emitEncoder(model, name, struct));
+      continue;
+    }
     for (const variant of union.variants) {
-      lines.push(...emitEncoder(model, name, variant));
+      lines.push(
+        ...emitEncoder(model, `${name}${pascal(variant.name)}`, variant),
+      );
     }
   }
   if (decode.length > 0) {

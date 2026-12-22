@@ -3,8 +3,20 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use common::UdpClient;
 use werift::{UdpTurnServer, UdpTurnServerAddresses};
+
+/// Waits for the number of threads: one that was joined stays listed until the
+/// kernel has removed it.
+fn wait_for_threads(expected: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while entries("/proc/self/task") != expected && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(entries("/proc/self/task"), expected);
+}
 
 fn entries(dir: &str) -> usize {
     std::fs::read_dir(dir).unwrap().count()
@@ -18,12 +30,12 @@ fn repeated_start_and_stop_leave_no_thread_or_socket() {
         relay_ip: "127.0.0.1".parse().unwrap(),
         external_relay_ip: None,
     };
-    let count = || (entries("/proc/self/task"), entries("/proc/self/fd"));
-    let before = count();
+    let threads = entries("/proc/self/task");
+    let descriptors = entries("/proc/self/fd");
     for round in 0..100 {
         // Act: relay が開いたまま、または通信の途中で止める
         let server = UdpTurnServer::start(&common::config(), addresses, None).unwrap();
-        assert_eq!(entries("/proc/self/task"), before.0 + 1);
+        wait_for_threads(threads + 1);
         let client = UdpClient::new(server.local_address());
         if round % 2 == 0 {
             client.allocate();
@@ -42,5 +54,6 @@ fn repeated_start_and_stop_leave_no_thread_or_socket() {
         std::net::UdpSocket::bind(address).unwrap();
     }
     // Assert: thread と descriptor の数が元に戻る
-    assert_eq!(count(), before);
+    wait_for_threads(threads);
+    assert_eq!(entries("/proc/self/fd"), descriptors);
 }

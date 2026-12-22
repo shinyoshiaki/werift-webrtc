@@ -4,6 +4,7 @@
 import {
   GENERATED_NOTICE,
   pascal,
+  reachableEnums,
   reachableStructs,
   snake,
 } from "./schema.mjs";
@@ -71,6 +72,7 @@ const RUST = {
   u16: "u16",
   u32: "u32",
   f64: "f64",
+  u8x16: "[u8; 16]",
   string: "&'a str",
   bytes: "&'a [u8]",
 };
@@ -81,6 +83,8 @@ export function emitRustSchema(model) {
   const used = reachableStructs(model, [...encode, ...decode]);
   const decoded = new Set(reachableStructs(model, decode).map((s) => s.name));
   const encoded = new Set(reachableStructs(model, encode).map((s) => s.name));
+  const decodedEnums = reachableEnums(model, decode);
+  const encodedEnums = reachableEnums(model, encode);
   const borrows = ({ base, kind }) =>
     base === "string" ||
     base === "bytes" ||
@@ -165,14 +169,22 @@ export function emitRustSchema(model) {
       "            _ => None,",
       "        }",
       "    }",
-      "",
-      "    fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {",
-      "        Self::from_u8(r.u8()?).ok_or(DecodeError::InvalidValue)",
-      "    }",
-      "",
-      "    fn write(&self, out: &mut Vec<u8>) {",
-      "        wire::put_u8(out, *self as u8);",
-      "    }",
+      ...(decodedEnums.has(name)
+        ? [
+            "",
+            "    fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {",
+            "        Self::from_u8(r.u8()?).ok_or(DecodeError::InvalidValue)",
+            "    }",
+          ]
+        : []),
+      ...(encodedEnums.has(name)
+        ? [
+            "",
+            "    fn write(&self, out: &mut Vec<u8>) {",
+            "        wire::put_u8(out, *self as u8);",
+            "    }",
+          ]
+        : []),
       "}",
       "",
     );

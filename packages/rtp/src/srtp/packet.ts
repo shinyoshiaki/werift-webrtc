@@ -54,6 +54,25 @@ export function parseSrtcpHeader(
   );
 }
 
+/** The E-flag and the 31-bit index in front of / behind the SRTCP auth tag. */
+export interface SrtcpTrailer {
+  encrypted: boolean;
+  index: number;
+}
+
+export function readSrtcpTrailer(packet: Buffer, offset: number): SrtcpTrailer {
+  const word = packet.readUInt32BE(offset);
+  return { encrypted: word >>> 31 === 1, index: word & 0x7fffffff };
+}
+
+/**
+ * RFC 3550 padding of a decrypted payload whose P bit is set, from its last
+ * octet. 0 when the octet is not a valid padding length.
+ */
+export function srtpPaddingSize(payloadLength: number, lastOctet: number) {
+  return lastOctet <= payloadLength ? lastOctet : 0;
+}
+
 function assertAuthenticatedPacketLength(condition: boolean, message: string) {
   if (!condition) {
     throw new SrtpAuthenticationError(message);
@@ -78,16 +97,11 @@ export function finalizeSrtpRtpHeader(
     return header;
   }
 
-  assertAuthenticatedPacketLength(
-    packet.length > header.payloadOffset,
-    message,
+  const paddingSize = srtpPaddingSize(
+    packet.length - header.payloadOffset,
+    packet[packet.length - 1],
   );
-
-  const paddingSize = packet[packet.length - 1];
-  assertAuthenticatedPacketLength(
-    paddingSize > 0 && paddingSize <= packet.length - header.payloadOffset,
-    message,
-  );
+  assertAuthenticatedPacketLength(paddingSize > 0, message);
 
   header.paddingSize = paddingSize;
   return header;

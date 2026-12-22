@@ -2,6 +2,50 @@
 
 use crate::wire::{self, DecodeError, Reader};
 
+/// Operation the library asks the host for (hostCrypto).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum HostCryptoOperation {
+    Aes128Ecb = 1,
+}
+
+impl HostCryptoOperation {
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Aes128Ecb),
+            _ => None,
+        }
+    }
+}
+
+/// Result of planning or committing an SRTP / SRTCP packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum SrtpStatus {
+    Ok = 0,
+    Failed = 1,
+    Replayed = 2,
+    KeyExhausted = 3,
+    UnknownSession = 4,
+}
+
+impl SrtpStatus {
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Ok),
+            1 => Some(Self::Failed),
+            2 => Some(Self::Replayed),
+            3 => Some(Self::KeyExhausted),
+            4 => Some(Self::UnknownSession),
+            _ => None,
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::from_u8(r.u8()?).ok_or(DecodeError::InvalidValue)
+    }
+}
+
 /// Client transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -67,6 +111,65 @@ impl TurnIgnoreReason {
 
     fn write(&self, out: &mut Vec<u8>) {
         wire::put_u8(out, *self as u8);
+    }
+}
+
+/// How the host has to run the cipher on one SRTP / SRTCP packet. The other fields are 0 unless status is ok.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SrtpPlan {
+    pub status: SrtpStatus,
+    pub flag: bool,
+    pub header_length: u16,
+    pub ssrc: u32,
+    pub rollover_counter: u32,
+    pub index: f64,
+    pub iv: [u8; 16],
+}
+
+impl SrtpPlan {
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            status: SrtpStatus::read(r)?,
+            flag: r.bool()?,
+            header_length: r.u16()?,
+            ssrc: r.u32()?,
+            rollover_counter: r.u32()?,
+            index: r.f64()?,
+            iv: r.u8x16()?,
+        })
+    }
+
+}
+
+/// Session keys of one direction. The authentication keys are for AES-CM only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SrtpSessionKeys<'a> {
+    pub rtp_key: &'a [u8],
+    pub rtp_auth_key: &'a [u8],
+    pub rtcp_key: &'a [u8],
+    pub rtcp_auth_key: &'a [u8],
+}
+
+impl<'a> SrtpSessionKeys<'a> {
+    pub(crate) fn read(r: &mut Reader<'a>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            rtp_key: r.bytes()?,
+            rtp_auth_key: r.bytes()?,
+            rtcp_key: r.bytes()?,
+            rtcp_auth_key: r.bytes()?,
+        })
+    }
+
+}
+
+impl std::fmt::Debug for SrtpSessionKeys<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SrtpSessionKeys")
+            .field("rtp_key", &"<redacted>")
+            .field("rtp_auth_key", &"<redacted>")
+            .field("rtcp_key", &"<redacted>")
+            .field("rtcp_auth_key", &"<redacted>")
+            .finish()
     }
 }
 

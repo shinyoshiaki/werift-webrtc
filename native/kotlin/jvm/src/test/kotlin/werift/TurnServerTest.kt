@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import werift.ffi.TurnServerEvent
 import werift.ffi.WeriftException
@@ -83,11 +84,16 @@ class TurnServerTest {
         fun nativeThreads() = File("/proc/self/task").listFiles()!!.count { task ->
             runCatching { File(task, "comm").readText().startsWith("werift") }.getOrDefault(false)
         }
+        // A joined thread stays listed until the kernel has removed it.
+        suspend fun waitForNoNativeThreads() {
+            withTimeoutOrNull(5_000) { while (nativeThreads() != 0) delay(1) }
+            assertEquals(0, nativeThreads())
+        }
         fun sockets() = File("/proc/self/fd").listFiles()!!.count { fd ->
             runCatching { fd.toPath().let(java.nio.file.Files::readSymbolicLink).toString() }
                 .getOrDefault("").let { it.startsWith("socket:") || it.contains("eventpoll") }
         }
-        assertEquals(0, nativeThreads())
+        waitForNoNativeThreads()
         val before = sockets()
         repeat(100) { round ->
             when (round % 4) {
@@ -119,7 +125,7 @@ class TurnServerTest {
             }
         }
         // Assert
-        assertEquals(0, nativeThreads())
+        waitForNoNativeThreads()
         assertTrue(sockets() <= before, "${sockets()} sockets, $before before")
     }
 }

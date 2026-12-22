@@ -42,6 +42,9 @@ export function emitKotlin(model) {
   const decodedEnums = enumsOf(decoded);
 
   const typeOf = ({ base, kind, list, optional }) => {
+    if (kind === "scalar" && !KOTLIN[base]) {
+      throw new Error(`emit-kotlin: ${base} is not supported`);
+    }
     const one = kind === "scalar" ? KOTLIN[base] : base;
     return `${list ? `List<${one}>` : one}${optional ? "?" : ""}`;
   };

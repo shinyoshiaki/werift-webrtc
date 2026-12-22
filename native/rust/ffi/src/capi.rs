@@ -3,9 +3,9 @@
 
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::{ptr, slice};
+use std::{ptr, slice, thread};
 
-use crate::session::{SessionError, TurnSession};
+use crate::session::{SessionError, SrtpSession, ThreadBound, TurnSession};
 
 const FAILED: i64 = -1;
 const WRONG_THREAD: i64 = -2;
@@ -48,8 +48,9 @@ unsafe fn input<'a>(data: *const u8, len: usize) -> &'a [u8] {
 }
 
 /// # Safety
-/// `data` must be valid for writes of `len` bytes, or `len` must be 0.
-unsafe fn output<'a>(data: *mut u8, len: usize) -> &'a mut [u8] {
+/// `data` must be aligned and valid for writes of `len` items, or `len` must
+/// be 0.
+unsafe fn output<'a, T>(data: *mut T, len: usize) -> &'a mut [T] {
     if len == 0 {
         &mut []
     } else {
@@ -61,10 +62,12 @@ unsafe fn output<'a>(data: *mut u8, len: usize) -> &'a mut [u8] {
 /// Checks the thread before any exclusive borrow of the session exists.
 ///
 /// # Safety
-/// `session` must come from [`weriftrs_turn_new`] and not be freed.
-unsafe fn turn<'a>(session: *mut TurnSession) -> Result<&'a mut TurnSession, SessionError> {
-    // SAFETY: the field read by `check_thread` never changes.
-    unsafe { &*session }.check_thread()?;
+/// `session` must come from the function that makes a `T` and not be freed.
+unsafe fn exclusive<'a, T: ThreadBound>(session: *mut T) -> Result<&'a mut T, SessionError> {
+    // SAFETY: the thread of a session never changes.
+    if unsafe { &*session }.thread() != thread::current().id() {
+        return Err(SessionError::WrongThread);
+    }
     // SAFETY: only this thread gets here, and it runs one call at a time.
     Ok(unsafe { &mut *session })
 }
@@ -113,7 +116,7 @@ pub unsafe extern "C" fn weriftrs_turn_step(
             // SAFETY: the caller's contract; the buffers do not overlap.
             let (session, inputs, out) = unsafe {
                 (
-                    turn(session)?,
+                    exclusive(session)?,
                     input(inputs, inputs_len),
                     output(out, out_capacity),
                 )
@@ -131,7 +134,7 @@ pub unsafe extern "C" fn weriftrs_turn_take(session: *mut TurnSession, out: *mut
         |code| code,
         || {
             // SAFETY: the caller's contract.
-            let (session, out) = unsafe { (turn(session)?, output(out, capacity)) };
+            let (session, out) = unsafe { (exclusive(session)?, output(out, capacity)) };
             Ok(session.take(out) as i64)
         },
     )
@@ -145,7 +148,9 @@ pub unsafe extern "C" fn weriftrs_turn_next_timeout(session: *mut TurnSession) -
         |code| code as f64,
         || {
             // SAFETY: the caller's contract.
-            Ok(unsafe { turn(session)? }.next_timeout().unwrap_or(f64::INFINITY))
+            Ok(unsafe { exclusive(session)? }
+                .next_timeout()
+                .unwrap_or(f64::INFINITY))
         },
     )
 }
@@ -154,6 +159,13 @@ pub unsafe extern "C" fn weriftrs_turn_next_timeout(session: *mut TurnSession) -
 /// See `weriftrs.h`.
 #[no_mangle]
 pub unsafe extern "C" fn weriftrs_turn_free(session: *mut TurnSession) -> i64 {
+    // SAFETY: the caller's contract.
+    unsafe { free(session) }
+}
+
+/// # Safety
+/// See [`exclusive`]; NULL is fine.
+unsafe fn free<T: ThreadBound>(session: *mut T) -> i64 {
     if session.is_null() {
         return 0;
     }
@@ -161,10 +173,64 @@ pub unsafe extern "C" fn weriftrs_turn_free(session: *mut TurnSession) -> i64 {
         |code| code,
         || {
             // SAFETY: the caller's contract; the pointer came from `Box::into_raw`.
-            drop(unsafe { Box::from_raw(turn(session)?) });
+            drop(unsafe { Box::from_raw(exclusive(session)?) });
             Ok(0)
         },
     )
+}
+
+/// # Safety
+/// See `weriftrs.h`.
+#[no_mangle]
+pub unsafe extern "C" fn weriftrs_srtp_new(
+    profile: u32,
+    keys: *const u8,
+    keys_len: usize,
+) -> *mut SrtpSession {
+    guard(
+        |_| ptr::null_mut(),
+        || {
+            // SAFETY: the caller's contract.
+            let keys = unsafe { input(keys, keys_len) };
+            Ok(Box::into_raw(Box::new(SrtpSession::new(profile, keys)?)))
+        },
+    )
+}
+
+/// # Safety
+/// See `weriftrs.h`.
+#[no_mangle]
+pub unsafe extern "C" fn weriftrs_srtp_process(
+    session: *mut SrtpSession,
+    operation: u32,
+    packets: *mut u8,
+    packets_len: usize,
+    stride: usize,
+    lengths: *mut i32,
+    count: usize,
+) -> i64 {
+    guard(
+        |code| code,
+        || {
+            // SAFETY: the caller's contract; the buffers do not overlap.
+            let (session, packets, lengths) = unsafe {
+                (
+                    exclusive(session)?,
+                    output(packets, packets_len),
+                    output(lengths, count),
+                )
+            };
+            Ok(session.process(operation, packets, stride, lengths)? as i64)
+        },
+    )
+}
+
+/// # Safety
+/// See `weriftrs.h`.
+#[no_mangle]
+pub unsafe extern "C" fn weriftrs_srtp_free(session: *mut SrtpSession) -> i64 {
+    // SAFETY: the caller's contract.
+    unsafe { free(session) }
 }
 
 #[cfg(test)]
@@ -267,6 +333,49 @@ mod tests {
             // Act / Assert: 壊れた設定
             assert!(weriftrs_turn_new([0u8; 3].as_ptr(), 3).is_null());
             assert_eq!(last_error(), "truncated encoding");
+        }
+    }
+
+    #[test]
+    fn srtp_packets_are_replaced_in_place() {
+        // Arrange: 送信と受信に同じ鍵を使う session と、2 件分の buffer
+        const STRIDE: usize = 64;
+        let keys = [5; 56];
+        let mut packets = [0; 2 * STRIDE];
+        let plain = [0x80, 96, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9, 1, 2, 3];
+        packets[..plain.len()].copy_from_slice(&plain);
+        let mut lengths = [plain.len() as i32, 3];
+        // SAFETY: live buffers and a live session throughout.
+        unsafe {
+            let session = weriftrs_srtp_new(7, keys.as_ptr(), keys.len());
+            assert!(!session.is_null(), "{}", last_error());
+            let mut process = |operation, stride, lengths: &mut [i32]| {
+                weriftrs_srtp_process(
+                    session,
+                    operation,
+                    packets.as_mut_ptr(),
+                    packets.len(),
+                    stride,
+                    lengths.as_mut_ptr(),
+                    lengths.len(),
+                )
+            };
+            // Act / Assert: 1 件目は tag の分だけ伸び、短すぎる 2 件目だけが失敗する
+            assert_eq!(process(0, STRIDE, &mut lengths), 1);
+            assert_eq!(lengths, [plain.len() as i32 + 16, -1]);
+            assert_eq!(process(1, STRIDE, &mut lengths), 1);
+            assert_eq!(lengths, [plain.len() as i32, -1]);
+            // Act / Assert: 知らない操作、入らない件数、別の profile の鍵
+            assert_eq!(process(4, STRIDE, &mut lengths), FAILED);
+            assert_eq!(last_error(), "invalid argument");
+            assert_eq!(process(0, STRIDE + 1, &mut lengths), FAILED);
+            assert_eq!(weriftrs_srtp_free(session), 0);
+            assert_eq!(packets[..plain.len()], plain);
+            assert!(weriftrs_srtp_new(1, keys.as_ptr(), keys.len()).is_null());
+            assert_eq!(
+                last_error(),
+                "invalid configuration: invalid SRTP master key or salt length"
+            );
         }
     }
 

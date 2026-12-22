@@ -53,7 +53,7 @@ class TurnSession(config: TurnServerConfig, outputCapacity: Int = 256 * 1024) : 
 
     override fun close() {
         if (session == 0L) return
-        check(NativeData.turnFree(session))
+        NativeData.check(NativeData.turnFree(session))
         session = 0
     }
 
@@ -63,21 +63,16 @@ class TurnSession(config: TurnServerConfig, outputCapacity: Int = 256 * 1024) : 
     }
 
     private fun outputs(result: Long): ByteBuffer {
-        var size = check(result)
+        var size = NativeData.check(result)
         if (size > out.capacity()) {
             // Nothing was copied; the outputs wait in the session.
             out = ByteBuffer.allocateDirect(Math.toIntExact(size))
-            size = check(NativeData.turnTake(open(), out))
+            size = NativeData.check(NativeData.turnTake(open(), out))
         }
         return out.duplicate().apply {
             clear()
             limit(size.toInt())
         }
-    }
-
-    private fun check(result: Long): Long {
-        if (result < 0) throw NativeException(NativeData.lastErrorMessage())
-        return result
     }
 }
 

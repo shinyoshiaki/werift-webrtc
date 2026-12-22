@@ -4,6 +4,17 @@
 
 export { nativeLastError, nativeSchemaHash } from "./slices/library.mts";
 export {
+  srtpCommitUnprotectRtcp,
+  srtpCommitUnprotectRtp,
+  srtpFree,
+  srtpNew,
+  srtpPlanProtectRtcp,
+  srtpPlanProtectRtp,
+  srtpPlanUnprotectRtcp,
+  srtpPlanUnprotectRtp,
+  srtpSessionKeys,
+} from "./slices/srtp.mts";
+export {
   turnClientClosed,
   turnClientData,
   turnFree,

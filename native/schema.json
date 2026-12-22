@@ -1,6 +1,20 @@
 {
   "format": 1,
   "enums": {
+    "HostCryptoOperation": {
+      "doc": "Operation the library asks the host for (hostCrypto).",
+      "values": { "aes128Ecb": 1 }
+    },
+    "SrtpStatus": {
+      "doc": "Result of planning or committing an SRTP / SRTCP packet.",
+      "values": {
+        "ok": 0,
+        "failed": 1,
+        "replayed": 2,
+        "keyExhausted": 3,
+        "unknownSession": 4
+      }
+    },
     "Transport": {
       "doc": "Client transport.",
       "values": { "udp": 1, "tcp": 2, "tls": 3 }
@@ -21,20 +35,36 @@
     }
   },
   "structs": {
+    "SrtpPlan": {
+      "doc": "How the host has to run the cipher on one SRTP / SRTCP packet. The other fields are 0 unless status is ok.",
+      "fields": [
+        ["status", "SrtpStatus"],
+        ["flag", "bool"],
+        ["headerLength", "u16"],
+        ["ssrc", "u32"],
+        ["rolloverCounter", "u32"],
+        ["index", "f64"],
+        ["iv", "u8x16"]
+      ]
+    },
+    "SrtpSessionKeys": {
+      "doc": "Session keys of one direction. The authentication keys are for AES-CM only.",
+      "redact": ["rtpKey", "rtpAuthKey", "rtcpKey", "rtcpAuthKey"],
+      "fields": [
+        ["rtpKey", "bytes"],
+        ["rtpAuthKey", "bytes"],
+        ["rtcpKey", "bytes"],
+        ["rtcpAuthKey", "bytes"]
+      ]
+    },
     "Address": {
       "doc": "IP address (text form) and port.",
-      "fields": [
-        ["ip", "string"],
-        ["port", "u16"]
-      ]
+      "fields": [["ip", "string"], ["port", "u16"]]
     },
     "TurnCredential": {
       "doc": "Long-term credential of one user.",
       "redact": ["password"],
-      "fields": [
-        ["username", "string"],
-        ["password", "string"]
-      ]
+      "fields": [["username", "string"], ["password", "string"]]
     },
     "TurnConfig": {
       "doc": "Configuration of a TURN / STUN server session. Lifetimes are in seconds; an absent field uses the protocol default.",
@@ -67,10 +97,7 @@
         "clientClosed": {
           "tag": 2,
           "doc": "The connection of a TCP / TLS client ended.",
-          "fields": [
-            ["transport", "Transport"],
-            ["address", "Address"]
-          ]
+          "fields": [["transport", "Transport"], ["address", "Address"]]
         },
         "relayPacket": {
           "tag": 3,
@@ -126,10 +153,7 @@
         "bindRelay": {
           "tag": 4,
           "doc": "Open a relay socket and report the result with relayBound or relayBindFailed.",
-          "fields": [
-            ["allocationId", "string"],
-            ["relayId", "string"]
-          ]
+          "fields": [["allocationId", "string"], ["relayId", "string"]]
         },
         "closeRelay": {
           "tag": 5,
@@ -139,10 +163,7 @@
         "closeClient": {
           "tag": 6,
           "doc": "Close the connection of a TCP / TLS client.",
-          "fields": [
-            ["transport", "Transport"],
-            ["address", "Address"]
-          ]
+          "fields": [["transport", "Transport"], ["address", "Address"]]
         },
         "ignored": {
           "tag": 7,
@@ -153,10 +174,19 @@
     }
   },
   "emit": {
-    "ts": { "encode": ["TurnOutput"], "decode": ["TurnConfig"] },
+    "ts": {
+      "encode": ["SrtpPlan", "SrtpSessionKeys", "TurnOutput"],
+      "decode": ["TurnConfig"]
+    },
     "rust": {
       "encode": ["TurnConfig", "TurnInput", "TurnOutput"],
-      "decode": ["TurnConfig", "TurnInput", "TurnOutput"]
+      "decode": [
+        "SrtpPlan",
+        "SrtpSessionKeys",
+        "TurnConfig",
+        "TurnInput",
+        "TurnOutput"
+      ]
     },
     "kotlin": { "encode": ["TurnInput"], "decode": ["TurnOutput"] },
     "swift": { "encode": ["TurnInput"], "decode": ["TurnOutput"] }

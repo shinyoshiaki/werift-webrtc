@@ -12,12 +12,20 @@ extern "C" {
 #endif
 
 /* Compare with werift_schema_hash() before any other call. */
-#define WERIFT_SCHEMA_HASH "391d064df0d96347"
+#define WERIFT_SCHEMA_HASH "1519efaf0f26626b"
 
 /* Result codes of the calls that return a double (>= 0: number of queued outputs). */
 #define WERIFT_RESULT_FAILED (-1)
 #define WERIFT_RESULT_UNKNOWN_SESSION (-2)
 #define WERIFT_RESULT_INVALID_ARGUMENT (-3)
+
+#define WERIFT_HOST_CRYPTO_OPERATION_AES128ECB 1
+
+#define WERIFT_SRTP_STATUS_OK 0
+#define WERIFT_SRTP_STATUS_FAILED 1
+#define WERIFT_SRTP_STATUS_REPLAYED 2
+#define WERIFT_SRTP_STATUS_KEY_EXHAUSTED 3
+#define WERIFT_SRTP_STATUS_UNKNOWN_SESSION 4
 
 #define WERIFT_TRANSPORT_UDP 1
 #define WERIFT_TRANSPORT_TCP 2
@@ -56,6 +64,13 @@ void werift_sink(werift_sink_fn fn, void *ctx);
 /* Releases the memory of every string / bytes result returned so far. */
 void werift_reset(void);
 
+/* Registers a host callback by name. fn takes ctx first; it must not call the library. */
+/* hostCrypto: Runs a HostCryptoOperation and keeps its result for hostCryptoRead. Returns the length of the result, or -1 on failure.
+ *   double fn(void *ctx, uint32_t operation, const uint8_t *key, int64_t key_len, const uint8_t *input, int64_t input_len) */
+/* hostCryptoRead: Up to 6 bytes of the last hostCrypto result from offset, as a big-endian integer.
+ *   double fn(void *ctx, uint32_t offset) */
+void werift_callback(const char *name, void (*fn)(void), void *ctx);
+
 /* Hash of profile.json and schema.json this archive was built from. Compare it with WERIFT_SCHEMA_HASH before any other call. */
 void werift_schema_hash(const uint8_t **out, int64_t *out_len);
 
@@ -91,6 +106,33 @@ double werift_turn_poll_timeout(double id);
 
 /* Drops the session. An unknown ID is ignored. */
 void werift_turn_free(double id);
+
+/* Creates an SRTP / SRTCP session from its protection profile (1: AES128_CM_HMAC_SHA1_80, 7: AEAD_AES_128_GCM) and the master keys of both directions. Calls hostCrypto for the key derivation. Returns its ID, or 0 on failure (see werift_last_error). */
+double werift_srtp_new(uint32_t profile, const uint8_t *local_key, int64_t local_key_len, const uint8_t *local_salt, int64_t local_salt_len, const uint8_t *remote_key, int64_t remote_key_len, const uint8_t *remote_salt, int64_t remote_salt_len);
+
+/* Drops an SRTP session. */
+void werift_srtp_free(double id);
+
+/* Encoded SrtpSessionKeys of the local (sending) or remote (receiving) direction; empty for an unknown session. */
+void werift_srtp_session_keys(double id, bool remote, const uint8_t **out, int64_t *out_len);
+
+/* Plans the protection of an RTP packet and advances the rollover counter. Returns an encoded SrtpPlan. flag: the P bit. */
+void werift_srtp_plan_protect_rtp(double id, const uint8_t *packet, int64_t packet_len, const uint8_t **out, int64_t *out_len);
+
+/* Plans the unprotection of an SRTP packet; changes no state. Returns an encoded SrtpPlan. flag: the P bit. */
+void werift_srtp_plan_unprotect_rtp(double id, const uint8_t *packet, int64_t packet_len, const uint8_t **out, int64_t *out_len);
+
+/* Accepts an SRTP packet that was authenticated and decrypted by its plan. last_octet: the last byte of the payload, 0 when it is empty. Returns an SrtpStatus; unless it is ok, the payload must not be used. */
+double werift_srtp_commit_unprotect_rtp(double id, uint32_t ssrc, double index, bool padded, uint32_t payload_length, uint32_t last_octet);
+
+/* Plans the protection of an RTCP packet and takes the next SRTCP index. Returns an encoded SrtpPlan. flag: the E bit. */
+void werift_srtp_plan_protect_rtcp(double id, const uint8_t *packet, int64_t packet_len, const uint8_t **out, int64_t *out_len);
+
+/* Plans the unprotection of an SRTCP packet; changes no state. Returns an encoded SrtpPlan. flag: the E bit; when it is clear the packet is only authenticated. */
+void werift_srtp_plan_unprotect_rtcp(double id, const uint8_t *packet, int64_t packet_len, const uint8_t **out, int64_t *out_len);
+
+/* Accepts an SRTCP packet that was authenticated and decrypted by its plan. Returns an SrtpStatus. */
+double werift_srtp_commit_unprotect_rtcp(double id, uint32_t ssrc, double index);
 
 #ifdef __cplusplus
 }

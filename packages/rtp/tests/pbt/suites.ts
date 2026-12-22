@@ -16,6 +16,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/jitterBuffer/jitterBufferProperty.test.ts",
       prefix: "WERIFT_RTP_JITTER",
     },
+    srtp: {
+      file: "tests/pbt/srtp/srtpProperty.test.ts",
+      prefix: "WERIFT_RTP_SRTP",
+    },
   },
 };
 

@@ -63,7 +63,7 @@ const SMOKES = {
 const SWIFT_IMAGE = "swift:6.2-noble";
 const DEFAULT_SMOKES = ["c", "rust", "kotlin"];
 
-const RUST_BENCHES = ["bench_turn", "bench_udp"];
+const RUST_BENCHES = ["bench_turn", "bench_udp", "bench_srtp"];
 
 try {
   const args = process.argv.slice(2);

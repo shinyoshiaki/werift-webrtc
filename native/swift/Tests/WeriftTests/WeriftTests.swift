@@ -113,7 +113,12 @@ final class TurnServerTests: XCTestCase {
             }
         }
         // Assert
-        let after = leftovers()
+        var after = leftovers()
+        // A joined thread stays listed until the kernel has removed it.
+        for _ in 0..<5000 where after.threads != 0 {
+            try await Task.sleep(nanoseconds: 1_000_000)
+            after = leftovers()
+        }
         XCTAssertEqual(after.threads, 0)
         XCTAssertLessThanOrEqual(after.sockets, before.sockets)
     }
@@ -147,5 +152,41 @@ final class TurnSessionTests: XCTestCase {
         XCTAssertEqual((failure as? NativeError)?.description, "the session belongs to another thread")
         try session.close()
         XCTAssertThrowsError(try session.step(now: 0))
+    }
+}
+
+final class SrtpSessionTests: XCTestCase {
+    func testBatchesSinglePacketsAndReplays() throws {
+        for profile in SrtpProfile.allCases {
+            // Arrange: 送信と受信に同じ鍵（テスト専用）を使う session と、2 件の packet
+            let key = [UInt8](repeating: 1, count: 16)
+            let salt = [UInt8](repeating: 2, count: profile == .aeadAes128Gcm ? 12 : 14)
+            let session = try SrtpSession(
+                profile: profile, localKey: key, localSalt: salt, remoteKey: key, remoteSalt: salt)
+            let plain = (0..<2).map { [0x80, 96, 0, UInt8($0), 0, 0, 0, 1, 0, 0, 0, 9, 1, 2, 3] as [UInt8] }
+            let stride = 64
+            var packets = plain.flatMap { $0 + [UInt8](repeating: 0, count: stride - $0.count) }
+            var lengths = plain.map { Int32($0.count) }
+            // Act: 保護し、2 件目を壊してから戻す
+            let succeeded = try packets.withUnsafeMutableBufferPointer {
+                XCTAssertEqual(try session.process(.protectRtp, packets: $0, stride: stride, lengths: &lengths), 2)
+                $0[stride + 13] ^= 1
+                return try session.process(.unprotectRtp, packets: $0, stride: stride, lengths: &lengths)
+            }
+            // Assert
+            XCTAssertEqual(succeeded, 1)
+            XCTAssertEqual(lengths, [15, SrtpError.failed.rawValue])
+            XCTAssertEqual(Array(packets[..<15]), plain[0])
+            // Act / Assert: 1 件ずつの呼び出しと、再送の拒否
+            let report: [UInt8] = [0x80, 201, 0, 1, 0, 0, 0, 9]
+            let protected = try session.process(.protectRtcp, packet: report)
+            XCTAssertEqual(try session.process(.unprotectRtcp, packet: protected), report)
+            XCTAssertThrowsError(try session.process(.unprotectRtcp, packet: protected)) {
+                XCTAssertEqual($0 as? SrtpError, .replayed)
+            }
+            // Act / Assert: 閉じた後は使えない
+            try session.close()
+            XCTAssertThrowsError(try session.process(.protectRtp, packet: report))
+        }
     }
 }

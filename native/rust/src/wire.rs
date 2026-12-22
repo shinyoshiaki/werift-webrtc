@@ -76,6 +76,10 @@ impl<'a> Reader<'a> {
         self.array().map(f64::from_be_bytes)
     }
 
+    pub(crate) fn u8x16(&mut self) -> Result<[u8; 16], DecodeError> {
+        self.array()
+    }
+
     pub(crate) fn bytes(&mut self) -> Result<&'a [u8], DecodeError> {
         let len = self.u32()? as usize;
         self.take(len)

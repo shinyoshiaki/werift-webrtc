@@ -26,7 +26,7 @@
 | コマンド | 内容 | 要るもの |
 | --- | --- | --- |
 | `npm run native:generate` | `profile.json` / `schema.json` から生成物を作る | Node.js |
-| `npm run native:check` | 生成物と fixture の差分、型、生成器のテスト（`test:small` と CI に入る） | Node.js |
+| `npm run native:check` | 生成物と fixture・test vector の差分、型、生成器のテスト（`test:small` と CI に入る） | Node.js |
 | `npm run native:build` | `build/host/libwerift_native.a` を作る | Node.js 24+、scriptc（`npx` が取得する） |
 | `npm run native:smoke` | archive を作り、C・Rust・Kotlin/JVM の smoke を回す。`-- c rust` で選べる | 上に加えて `cc`、Rust 1.90、JDK 17、Gradle 8.14 |
 | `npm run native:smoke -- swift` | Swift の層を Linux でコンパイルしてテストする | Docker（`swift:6.2-noble`、約 5 GB） |
@@ -34,6 +34,7 @@
 | `npm run native:package -- android` | `build/kotlin/android/outputs/aar/` に arm64 の AAR を作る | Android SDK 36、NDK 27、`cargo-ndk`、zig 0.15.2 |
 | `npm run native:package -- ios` | `build/swift` に、XCFramework を含む Swift package を作る | macOS、Xcode |
 | `npm run native:bench` | 1 パケットあたりの時間を測る | 同上 |
+| `npm run native:vectors` | SRTP の test vector を、Node.js の `packages/rtp` から記録し直す | Node.js |
 | `npm run native:fixtures` | C の smoke の期待値を、Node.js で動かした製品 facade から記録し直す | Node.js |
 
 `native:smoke` 以降は toolchain が要るので、CI には入れていない。
@@ -95,13 +96,31 @@
 ## 性能の規約
 
 - パケットごとに thread をまたがない。またぐときは、まとめて渡す（`TurnServerDriver::handle_batch`）。
+- パケットの本文を、暗号のために TS へ渡して読み戻さない（下の「SRTP」）。
 - 計測値は後続プランの 8.2 に記録する。比べるときは、同じホストで前後を交互に測る。
+
+## SRTP
+
+1 パケットを「計画 → 暗号 → 確定」の順に処理する。ROC・SRTCP index・再送の window と IV の計算は TS にあり、本文の暗号化・復号・認証は Rust（`aws-lc-rs`）がその場で行う。
+
+| 手順 | export | 内容 |
+| --- | --- | --- |
+| 計画 | `werift_srtp_plan_*` | `SrtpPlan`（結果、ヘッダの長さ、ROC、packet index、IV）を返す。送信では状態を進める。受信では再送と長さを調べるだけで、状態を変えない |
+| 暗号 | host | 認証に失敗したら、確定を呼ばずに捨てる |
+| 確定（受信だけ） | `werift_srtp_commit_*` | padding と再送をもう一度調べ、ROC と window を進める。`SrtpStatus.ok` 以外なら、復号した本文を捨てる |
+
+- 受信は 1 パケットずつ確定まで終える。計画だけを先にまとめると、同じまとまりの中の重複を見逃す。
+- 鍵導出の AES だけは、`werift_callback` で登録した `hostCrypto` と `hostCryptoRead` が計算する。登録は thread（instance）ごとで、`werift_init` をまたいで残る。callback の中からライブラリを呼ぶと致命的な trap になる。
+- session key は `werift_srtp_session_keys` で渡す。暗号の鍵を作ったら `werift_reset` を呼ぶ。鍵と復号した本文は、ログにもエラーにも出さない。TS の側の鍵は、セッションを解放しても、メモリが使い回されるまで消えない。
+- Rust・Kotlin・Swift の `SrtpSession` は、この手順をまとめたものである。等間隔に並べた複数のパケットを 1 回で処理し、結果はパケットごとに、新しい長さか、負の理由で返す。1 件が失敗しても続ける。
+- 正しさは、Node.js で記録した `smoke/srtp_vectors.txt`（`npm run native:vectors`、テスト専用の鍵）と、Rust の出力をバイト単位で比べて確かめる。
 
 ## Rust の crate
 
 - `Library::load()` で、その thread の instance を得る。`Send` でないので、別の thread には移せない。同じ thread で 2 つ目を作ると `Error::AlreadyLoaded` になる。
 - `TurnServer`: 呼び出し側の thread でそのまま動く核。時刻と入力を渡し、出力を受け取る。
 - `TurnServerDriver`: 核を専用の thread で動かし、どの thread からも使えるようにしたもの。
+- `SrtpSession`: SRTP / SRTCP の protect / unprotect。`Library` と同じ thread で使う。
 - `UdpTurnServer`: UDP の socket と timer まで含めた server。1 本の thread が、受信・処理・送信・timer をすべて行う。`stop`（または破棄）が戻った時点で、thread は終わり、socket はすべて閉じている。
   - Linux と Android では `recvmmsg` / `sendmmsg` でまとめて送受信する。ほかの環境では 1 件ずつになる。
   - イベントは relay の開閉や停止などで、パケットごとには出さない。server の thread で呼ぶので、すぐに戻ること。
@@ -114,10 +133,11 @@
 | --- | --- | --- | --- |
 | server を動かす（制御） | `TurnServer`、`withTurnServer` | 同じ名前 | UniFFI。パケットは言語の側に出てこない |
 | 自分の socket で動かす（データ） | `TurnSession` | `TurnSession` | Kotlin は JNI と direct `ByteBuffer`、Swift は `weriftrs.h` |
+| SRTP / SRTCP（データ） | `SrtpSession` | `SrtpSession` | 同上 |
 
 - `withTurnServer` は、block が終わるか、失敗するか、キャンセルされると server を止める。`start` の途中でキャンセルしても何も残らない。
 - `events` は Kotlin では `Flow`、Swift では `AsyncStream` で、読むのは 1 か所だけにする。`Stopped` の後に終わる。読まないと、古いものから捨てる（1024 件）。
-- `TurnSession` は、作った thread からしか使えない。別の thread からの呼び出しは、解放も含めてエラーになる。coroutine の dispatcher や Swift の task ではなく、専用の thread で使う（ライブラリの内部エラーで、その thread が止まるため）。
+- `TurnSession` と `SrtpSession` は、作った thread からしか使えない。別の thread からの呼び出しは、解放も含めてエラーになる。coroutine の dispatcher や Swift の task ではなく、専用の thread で使う（ライブラリの内部エラーで、その thread が止まるため）。
 - データの詰め方は `schema.json` の `TurnInput` / `TurnOutput` で、読み書きのコードも生成する。Kotlin で出力の `ByteBuffer` は次の呼び出しまで有効である。
 - `networkChanged` は回線の変化を知らせる入口で、`followNetworkChanges` が `ConnectivityManager`（Android）と `NWPathMonitor`（Apple）につなぐ。TURN server では件数を数えるだけである。
 - `TurnCredential` はパスワードを持つ。Kotlin の `toString` と Swift の文字列化に現れるので、ログに出さない。
@@ -126,7 +146,7 @@
 
 | 対象 | 状況 |
 | --- | --- |
-| Kotlin/JVM（Linux x64） | smoke が通る（loopback の Binding・Allocate・中継、開始・停止・キャンセルの反復、JNI） |
-| Swift（Linux） | `swift:6.2-noble` でコンパイルし、テストが通る（loopback の Binding、認証なしの Allocate への 401、反復、C ABI） |
+| Kotlin/JVM（Linux x64） | smoke が通る（loopback の Binding・Allocate・中継、開始・停止・キャンセルの反復、JNI、SRTP） |
+| Swift（Linux） | `swift:6.2-noble` でコンパイルし、テストが通る（loopback の Binding、認証なしの Allocate への 401、反復、C ABI、SRTP） |
 | Android（arm64） | AAR のビルドまで。**実機・エミュレーターでは未確認** |
 | iOS | **未確認**。`native:package -- ios` は実行したことがない。`NetworkChanges.swift` はコンパイルもしていない |

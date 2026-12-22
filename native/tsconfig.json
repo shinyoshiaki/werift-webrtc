@@ -3,9 +3,7 @@
     "target": "ESNext",
     "module": "nodenext",
     "moduleResolution": "nodenext",
-    "lib": [
-      "esnext"
-    ],
+    "lib": ["esnext"],
     "strict": true,
     "strictNullChecks": true,
     "noImplicitAny": false,
@@ -14,17 +12,8 @@
     "noEmit": true,
     "skipLibCheck": true,
     "useDefineForClassFields": true,
-    "types": [
-      "node"
-    ]
+    "types": ["node"]
   },
-  "include": [
-    "**/*.mts"
-  ],
-  "exclude": [
-    "build",
-    "rust",
-    "kotlin",
-    "swift"
-  ]
+  "include": ["**/*.mts"],
+  "exclude": ["build", "rust", "kotlin", "swift"]
 }

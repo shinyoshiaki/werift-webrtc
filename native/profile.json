@@ -81,21 +81,14 @@
     {
       "export": "turnRelayBindFailed",
       "symbol": "werift_turn_relay_bind_failed",
-      "params": [
-        ["id", "f64"],
-        ["now_ms", "f64"],
-        ["allocation_id", "string"]
-      ],
+      "params": [["id", "f64"], ["now_ms", "f64"], ["allocation_id", "string"]],
       "returns": "f64",
       "doc": "The relay socket of a bindRelay output could not be opened."
     },
     {
       "export": "turnTimer",
       "symbol": "werift_turn_timer",
-      "params": [
-        ["id", "f64"],
-        ["now_ms", "f64"]
-      ],
+      "params": [["id", "f64"], ["now_ms", "f64"]],
       "returns": "f64",
       "doc": "Runs the work that is due at now_ms (see werift_turn_poll_timeout)."
     },
@@ -119,6 +112,96 @@
       "params": [["id", "f64"]],
       "returns": "void",
       "doc": "Drops the session. An unknown ID is ignored."
+    },
+    {
+      "export": "srtpNew",
+      "symbol": "werift_srtp_new",
+      "params": [
+        ["profile", "u32"],
+        ["local_key", "bytes"],
+        ["local_salt", "bytes"],
+        ["remote_key", "bytes"],
+        ["remote_salt", "bytes"]
+      ],
+      "returns": "f64",
+      "doc": "Creates an SRTP / SRTCP session from its protection profile (1: AES128_CM_HMAC_SHA1_80, 7: AEAD_AES_128_GCM) and the master keys of both directions. Calls hostCrypto for the key derivation. Returns its ID, or 0 on failure (see werift_last_error)."
+    },
+    {
+      "export": "srtpFree",
+      "symbol": "werift_srtp_free",
+      "params": [["id", "f64"]],
+      "returns": "void",
+      "doc": "Drops an SRTP session."
+    },
+    {
+      "export": "srtpSessionKeys",
+      "symbol": "werift_srtp_session_keys",
+      "params": [["id", "f64"], ["remote", "bool"]],
+      "returns": "bytes",
+      "doc": "Encoded SrtpSessionKeys of the local (sending) or remote (receiving) direction; empty for an unknown session."
+    },
+    {
+      "export": "srtpPlanProtectRtp",
+      "symbol": "werift_srtp_plan_protect_rtp",
+      "params": [["id", "f64"], ["packet", "bytes"]],
+      "returns": "bytes",
+      "doc": "Plans the protection of an RTP packet and advances the rollover counter. Returns an encoded SrtpPlan. flag: the P bit."
+    },
+    {
+      "export": "srtpPlanUnprotectRtp",
+      "symbol": "werift_srtp_plan_unprotect_rtp",
+      "params": [["id", "f64"], ["packet", "bytes"]],
+      "returns": "bytes",
+      "doc": "Plans the unprotection of an SRTP packet; changes no state. Returns an encoded SrtpPlan. flag: the P bit."
+    },
+    {
+      "export": "srtpCommitUnprotectRtp",
+      "symbol": "werift_srtp_commit_unprotect_rtp",
+      "params": [
+        ["id", "f64"],
+        ["ssrc", "u32"],
+        ["index", "f64"],
+        ["padded", "bool"],
+        ["payload_length", "u32"],
+        ["last_octet", "u32"]
+      ],
+      "returns": "f64",
+      "doc": "Accepts an SRTP packet that was authenticated and decrypted by its plan. last_octet: the last byte of the payload, 0 when it is empty. Returns an SrtpStatus; unless it is ok, the payload must not be used."
+    },
+    {
+      "export": "srtpPlanProtectRtcp",
+      "symbol": "werift_srtp_plan_protect_rtcp",
+      "params": [["id", "f64"], ["packet", "bytes"]],
+      "returns": "bytes",
+      "doc": "Plans the protection of an RTCP packet and takes the next SRTCP index. Returns an encoded SrtpPlan. flag: the E bit."
+    },
+    {
+      "export": "srtpPlanUnprotectRtcp",
+      "symbol": "werift_srtp_plan_unprotect_rtcp",
+      "params": [["id", "f64"], ["packet", "bytes"]],
+      "returns": "bytes",
+      "doc": "Plans the unprotection of an SRTCP packet; changes no state. Returns an encoded SrtpPlan. flag: the E bit; when it is clear the packet is only authenticated."
+    },
+    {
+      "export": "srtpCommitUnprotectRtcp",
+      "symbol": "werift_srtp_commit_unprotect_rtcp",
+      "params": [["id", "f64"], ["ssrc", "u32"], ["index", "f64"]],
+      "returns": "f64",
+      "doc": "Accepts an SRTCP packet that was authenticated and decrypted by its plan. Returns an SrtpStatus."
+    }
+  ],
+  "callbacks": [
+    {
+      "name": "hostCrypto",
+      "params": [["operation", "u32"], ["key", "bytes"], ["input", "bytes"]],
+      "returns": "f64",
+      "doc": "Runs a HostCryptoOperation and keeps its result for hostCryptoRead. Returns the length of the result, or -1 on failure."
+    },
+    {
+      "name": "hostCryptoRead",
+      "params": [["offset", "u32"]],
+      "returns": "f64",
+      "doc": "Up to 6 bytes of the last hostCrypto result from offset, as a big-endian integer."
     }
   ]
 }

@@ -2,6 +2,7 @@ package werift
 
 import java.io.File
 import java.nio.ByteBuffer
+import java.nio.IntBuffer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import werift.ffi.uniffiEnsureInitialized
@@ -27,6 +28,26 @@ internal object NativeData {
     @JvmStatic external fun turnNextTimeout(session: Long): Double
 
     @JvmStatic external fun turnFree(session: Long): Long
+
+    @JvmStatic external fun srtpNew(profile: Int, keys: ByteBuffer, keysLength: Int): Long
+
+    @JvmStatic
+    external fun srtpProcess(
+        session: Long,
+        operation: Int,
+        packets: ByteBuffer,
+        stride: Int,
+        lengths: IntBuffer,
+        count: Int,
+    ): Long
+
+    @JvmStatic external fun srtpFree(session: Long): Long
+
+    /** The result of a call, or its failure as an exception. */
+    fun check(result: Long): Long {
+        if (result < 0) throw NativeException(lastErrorMessage())
+        return result
+    }
 
     fun lastErrorMessage(): String {
         val out = ByteBuffer.allocateDirect(4096)

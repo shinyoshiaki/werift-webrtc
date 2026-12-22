@@ -12,7 +12,10 @@ export const repositoryRoot = path.join(
 );
 export const nativeDir = path.join(repositoryRoot, "native");
 
-const SCALARS = new Set(["bool", "u8", "u16", "u32", "f64", "string", "bytes"]);
+/** u8x16: 16 bytes without a length prefix (TypeScript and Rust only). */
+const SCALARS = new Set([
+  ...["bool", "u8", "u16", "u32", "f64", "u8x16", "string", "bytes"],
+]);
 /** ABI types the generators know, of the ones scriptc accepts. */
 export const PARAM_TYPES = new Set([
   "f64",
@@ -202,4 +205,17 @@ export function reachableStructs(model, names) {
   };
   names.forEach(visit);
   return model.structs.filter((struct) => wanted.has(struct.name));
+}
+
+/** Names of the enums in the fields of `names` and of what they reach. */
+export function reachableEnums(model, names) {
+  const fields = [
+    ...reachableStructs(model, names).flatMap((struct) => struct.fields),
+    ...model.unions
+      .filter((union) => names.includes(union.name))
+      .flatMap((union) => union.variants.flatMap((v) => v.fields)),
+  ];
+  return new Set(
+    fields.filter((f) => f.type.kind === "enum").map((f) => f.type.base),
+  );
 }

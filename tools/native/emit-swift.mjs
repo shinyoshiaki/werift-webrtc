@@ -31,6 +31,9 @@ export function emitSwift(model) {
   );
 
   const typeOf = ({ base, kind, list, optional }) => {
+    if (kind === "scalar" && !SWIFT[base]) {
+      throw new Error(`emit-swift: ${base} is not supported`);
+    }
     const one = kind === "scalar" ? SWIFT[base] : base;
     return `${list ? `[${one}]` : one}${optional ? "?" : ""}`;
   };

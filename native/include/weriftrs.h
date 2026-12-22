@@ -61,6 +61,48 @@ double weriftrs_turn_next_timeout(WeriftrsTurnSession *session);
 /* Returns 0, or WERIFTRS_WRONG_THREAD and keeps the session. */
 int64_t weriftrs_turn_free(WeriftrsTurnSession *session);
 
+/* SRTP / SRTCP of one DTLS-SRTP association, both directions. */
+typedef struct WeriftrsSrtpSession WeriftrsSrtpSession;
+
+#define WERIFTRS_SRTP_AES128_CM_HMAC_SHA1_80 1
+#define WERIFTRS_SRTP_AEAD_AES_128_GCM 7
+
+#define WERIFTRS_SRTP_PROTECT_RTP 0
+#define WERIFTRS_SRTP_UNPROTECT_RTP 1
+#define WERIFTRS_SRTP_PROTECT_RTCP 2
+#define WERIFTRS_SRTP_UNPROTECT_RTCP 3
+
+/* Room a packet needs behind it to be protected. */
+#define WERIFTRS_SRTP_MAX_OVERHEAD 20
+
+/* Why one packet was refused, in place of its length. */
+#define WERIFTRS_SRTP_FAILED (-1) /* malformed, or not authentic */
+#define WERIFTRS_SRTP_REPLAYED (-2)
+#define WERIFTRS_SRTP_KEY_EXHAUSTED (-3)
+#define WERIFTRS_SRTP_NO_ROOM (-4)
+
+/*
+ * keys: local master key (16 bytes) and salt (14 bytes for AES-CM, 12 for
+ * GCM), then the remote ones. Wipe them after the call. Returns NULL on
+ * failure.
+ */
+WeriftrsSrtpSession *weriftrs_srtp_new(uint32_t profile, const uint8_t *keys,
+                                       size_t keys_len);
+
+/*
+ * Runs one operation on count packets in place, one after another. Packet i is
+ * at packets + i * stride and has lengths[i] bytes; protecting needs
+ * WERIFTRS_SRTP_MAX_OVERHEAD more in its stride. Each length becomes the new
+ * one or a WERIFTRS_SRTP_* reason. Do not use the bytes of a refused packet.
+ * Returns how many succeeded, or a negative code when nothing was done.
+ */
+int64_t weriftrs_srtp_process(WeriftrsSrtpSession *session, uint32_t operation,
+                              uint8_t *packets, size_t packets_len,
+                              size_t stride, int32_t *lengths, size_t count);
+
+/* Returns 0, or WERIFTRS_WRONG_THREAD and keeps the session. */
+int64_t weriftrs_srtp_free(WeriftrsSrtpSession *session);
+
 #ifdef __cplusplus
 }
 #endif
