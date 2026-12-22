@@ -1603,6 +1603,9 @@ class BridgeDtls implements Transport {
     if (this.detached) return;
     this.dtls.dataReceiver = onData;
   }
+  // Keep it async: SCTP then awaits every packet, so messages sent in the same
+  // tick are queued meanwhile and bundled, not sent one packet each.
+  // Test: tests/datachannel/sendBundling.test.ts "messages sent in the same tick are bundled into fewer packets than messages"
   readonly send = async (data: Buffer) => {
     if (this.detached) return;
     return this.dtls.sendData(data);
