@@ -428,4 +428,27 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
 
 検証: `cargo test` / `clippy -D warnings` / `fmt --check`、`native:check`、`native:smoke`（C・Rust・Kotlin、Swift は Linux の Docker）、Android の AAR のビルドが成功した。`packages/*/src` は変えていない。`native:bench` は測り直していない。AES-GCM の測り直しは後続プラン 8.2 にある（負荷の低いホストでは未測定）。
 
-確認レビュー（2 回目）で未確認とされた検証を、`c547aa386`（作業ツリーの変更なし）でキューから実行し、すべて終了コード 0 だった: `npm run test:small`、`npm run type`、dtls / ice-server / rtp / webrtc の `npm test`、rtp の `pbt:deep`（confirmed 0）、`npm run doc:check`、`npm run test:types --workspace import-test`。
+### 6.1 必須検証の完了結果（要件 6・7・13）
+
+確認レビュー（2 回目）で「結果が不明」とされた検証は、すべて完了し、終了コード 0 だった。対象は `c547aa386` で、2026-12-22 12:13〜12:40 (UTC) にキューから実行した。`c547aa386` の後に `packages/`、`native/`、`tools/`、`package.json`、`package-lock.json` の変更はない（`git diff c547aa386 -- packages native tools package.json package-lock.json` が空）。後の変更はこのチケットファイルだけなので、結果は現在のコードにそのまま当てはまる。
+
+| 条件 | コマンド | 結果 | 時間 | ログ |
+| --- | --- | --- | --- | --- |
+| 6 | `npm run test:small` | 終了コード 0（`sans-io:check` 221 件 OK、`native:check`、全 workspace の test） | 約 13 分 | `test_small.log` |
+| 6 | `packages/dtls` の `npm test` | 2753 passed、24 skipped | 400 秒 | `dtls.log` |
+| 6 | `packages/ice-server` の `npm test` | 93 passed、chrome-e2e 4 passed | 数秒 | `ice_server.log` |
+| 6・13 | `packages/rtp` の `npm test` | 962 passed | テスト 8 秒 | `rtp.log` |
+| 13 | `npm run pbt:deep --workspace packages/rtp` | 4200 passed（srtp 1800、jitterBuffer 2100、constructorProps 300）、失敗・flaky 0 | 28 秒 | `pbt_rtp.log` |
+| 13 | `packages/webrtc` の `npm test` | 6646 passed、218 skipped | 306 秒 | `webrtc.log` |
+| 7 | `npm run type`、`npm run doc:check`、`npm run test:types --workspace import-test` | 終了コード 0 | — | `type.log`、`doc_check.log`、`test_types.log` |
+
+ログはチケットのコンテナの `/tmp/v93/` にあり、終了コードは `pk.result` と `pk2.result` にある（コンテナを作り直すと消える）。
+
+キューを待たずに変更箇所を確かめるときは、次を直接実行できる（12:41 以降に同じコードで実行し、すべて成功）。
+
+| コマンド | 結果 | 時間 |
+| --- | --- | --- |
+| `npm run sans-io:check` | 221 件 OK | 1 秒未満 |
+| `cd packages/rtp && npx vitest run tests/srtp tests/pbt/srtp` | 219 passed | 3 秒 |
+| `cd packages/dtls && npx vitest run tests/alert.test.ts tests/record` | 132 passed、1 skipped | 14 秒 |
+| `cd packages/ice-server && npx vitest run --config ./vitest.config.mts` | 93 passed | 1 秒 |
