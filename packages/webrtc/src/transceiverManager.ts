@@ -651,11 +651,11 @@ export class TransceiverManager {
       retransmissionHistory: this.config.retransmissionHistory,
       rtpHeaderExtensionMode: this.config.rtpHeaderExtensionMode,
     });
-    const receiver = new RTCRtpReceiver(
+    const receiver: RTCRtpReceiver = new RTCRtpReceiver(
       this.config,
       kind,
       sender.ssrc,
-      () => this.router.negotiatedHeaderExtensions,
+      (packet) => this.router.headerExtensionsOf(receiver, packet),
     );
     const newTransceiver = new RTCRtpTransceiver(
       kind,

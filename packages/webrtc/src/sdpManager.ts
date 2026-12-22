@@ -658,30 +658,49 @@ export class SDPManager {
 
   /**
    * RFC 8285 section 7: a header extension ID in use must not be remapped to
-   * another URI within the session (Chrome rejects it too). The router's ID
-   * map is shared by every m-line, so a remap in the proposal would reparse
-   * current RTP while the description is still pending. Adding extensions,
-   * or moving a URI to a new ID, stays allowed.
+   * another URI within the session (Chrome rejects it too): current RTP would
+   * be read with it while the description is still pending. An ID belongs to
+   * its m-line and to those it is bundled with, now or in the proposal, so
+   * other m-lines may use it for another URI. Adding extensions, or moving a
+   * URI to a new ID, stays allowed.
+   * @see tests/issue/googleMeetInterop.test.ts "BUNDLE を使わない m-line どうしは同じ ID を別の URI に使ったまま再交渉でき、同じ m-line での付け替えは拒否する"
    */
   private assertStableHeaderExtensionIds(next: SessionDescription) {
-    const active = new Map<number, string>();
-    for (const index of this.currentRemoteDescription?.media.keys() ?? []) {
-      for (const extension of this.negotiatedHeaderExtensions(index)) {
-        active.set(extension.id, extension.uri);
-      }
-    }
-    for (const media of next.media) {
-      if (media.port === 0) continue;
-      for (const extension of media.rtp.headerExtensions) {
-        const uri = active.get(extension.id);
-        if (uri !== undefined && uri !== extension.uri) {
+    const current = this.currentRemoteDescription;
+    if (!current) return;
+    const bundles = [current, next].flatMap(({ group }) =>
+      group.filter(({ semantic }) => semantic === "BUNDLE"),
+    );
+    next.media.forEach((media, nextIndex) => {
+      if (media.port === 0) return;
+      const mid = media.rtp.muxId;
+      const active = new Map<number, string>();
+      current.media.forEach((other, index) => {
+        const otherMid = other.rtp.muxId;
+        const shared =
+          index === nextIndex ||
+          bundles.some(
+            ({ items }) =>
+              mid !== undefined &&
+              otherMid !== undefined &&
+              items.includes(mid) &&
+              items.includes(otherMid),
+          );
+        if (!shared) return;
+        for (const { id, uri } of this.negotiatedHeaderExtensions(index)) {
+          active.set(id, uri);
+        }
+      });
+      for (const { id, uri } of media.rtp.headerExtensions) {
+        const used = active.get(id);
+        if (used !== undefined && used !== uri) {
           throw createWebRtcDomException(
             "InvalidModificationError",
-            `RTP header extension id ${extension.id} cannot be remapped within a session`,
+            `RTP header extension id ${id} cannot be remapped within a session`,
           );
         }
       }
-    }
+    });
   }
 
   /**

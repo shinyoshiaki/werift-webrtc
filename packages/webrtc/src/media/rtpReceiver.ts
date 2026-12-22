@@ -235,19 +235,23 @@ export class RTCRtpReceiver {
   /** Media payload type last received on each SSRC (RTX resolved to its media SSRC). */
   private payloadTypeBySsrc: { [ssrc: number]: number } = {};
 
-  private readonly negotiatedHeaderExtensions?: () => RtpReceiveInfo["headerExtensions"];
+  private readonly headerExtensionsOf?: (
+    packet: RtpPacket,
+  ) => RtpReceiveInfo["headerExtensions"];
 
   /**
-   * @param negotiatedHeaderExtensions Internal: the ID → URI list of the
-   * connection, delivered with each packet (`RtpReceiveInfo.headerExtensions`).
+   * @param headerExtensionsOf Internal: the ID → URI list a packet of this
+   * m-line is read with, delivered with it (`RtpReceiveInfo.headerExtensions`).
    */
   constructor(
     config: PeerConfig,
     kind: Kind,
     rtcpSsrc: number,
-    negotiatedHeaderExtensions?: () => RtpReceiveInfo["headerExtensions"],
+    headerExtensionsOf?: (
+      packet: RtpPacket,
+    ) => RtpReceiveInfo["headerExtensions"],
   ) {
-    this.negotiatedHeaderExtensions = negotiatedHeaderExtensions;
+    this.headerExtensionsOf = headerExtensionsOf;
     this.config = config;
     this.kind = kind;
     this.rtcpSsrc = rtcpSsrc;
@@ -1763,7 +1767,7 @@ export class RTCRtpReceiver {
     extensions: Extensions,
     info: RtpReceiveInfo,
   ) {
-    const headerExtensions = this.negotiatedHeaderExtensions?.();
+    const headerExtensions = this.headerExtensionsOf?.(packet);
     if (headerExtensions) info = { ...info, headerExtensions };
     if (this.config.filterProbePaddingOnReceiveRtp === true) {
       const compacted = this.compactProbePaddingSequence(packet, info);

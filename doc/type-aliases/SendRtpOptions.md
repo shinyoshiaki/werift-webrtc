@@ -16,7 +16,7 @@ Options of [RTCRtpSender.sendRtp](../classes/RTCRtpSender.md#sendrtp) (werift ex
 
 > `optional` **sourceHeaderExtensions?**: readonly `object`[]
 
-The ID → URI list of the connection the packet came from, normally
+The ID → URI list of the m-line the packet was received on, normally
 `info.headerExtensions` of [MediaStreamTrack.onReceiveRtp](../classes/MediaStreamTrack.md#onreceivertp). Its
 header extensions are then sent under the IDs this sender negotiated for
 the same URIs. When omitted, the packet's IDs are read as this sender's.

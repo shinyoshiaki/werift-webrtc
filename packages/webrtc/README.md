@@ -578,7 +578,7 @@ Until TWCC is negotiated and enough samples arrive, `availableBitrate` may stay 
 await sender.replaceTrack(receivedTrack);
 ```
 
-Two connections usually negotiate different IDs for the same extension, so werift matches the extensions by URI:
+Two connections usually negotiate different IDs for the same extension, so werift matches the extensions by URI. The IDs of the received packet are those of the m-line it arrived on (without BUNDLE, audio and video may use one ID for different URIs):
 
 | Extension of the received packet | Sent as |
 | --- | --- |
@@ -589,15 +589,14 @@ Two connections usually negotiate different IDs for the same extension, so werif
 
 Packets recovered from RTX keep their extensions as well.
 
-When you call `sendRtp()` yourself, pass the IDs of the connection the packet came from. Without them the packet's IDs are read as the sender's own:
+When you call `sendRtp()` yourself, or relay through a local track with `MediaStreamTrack.writeRtp()`, pass the IDs of the connection the packet came from. Without them the packet's IDs are read as the sender's own:
 
 ```ts
 receivedTrack.onReceiveRtp.subscribe((rtp, _extensions, info) => {
-  sender.sendRtp(rtp, { sourceHeaderExtensions: info?.headerExtensions });
+  const options = { sourceHeaderExtensions: info?.headerExtensions };
+  sender.sendRtp(rtp, options); // or localTrack.writeRtp(rtp, options)
 });
 ```
-
-`MediaStreamTrack.writeRtp()` has no such option: packets written to a local track use the sender's IDs.
 
 ### Data the SDP does not describe
 

@@ -128,7 +128,7 @@ const redPacketLog = debug("packages/rtp/src/rtp/red/packet.ts");
 /** Options of {@link RTCRtpSender.sendRtp} (werift extension). */
 export type SendRtpOptions = {
   /**
-   * The ID → URI list of the connection the packet came from, normally
+   * The ID → URI list of the m-line the packet was received on, normally
    * `info.headerExtensions` of {@link MediaStreamTrack.onReceiveRtp}. Its
    * header extensions are then sent under the IDs this sender negotiated for
    * the same URIs. When omitted, the packet's IDs are read as this sender's.
@@ -309,19 +309,6 @@ export class RTCRtpSender {
   setHeaderExtensionAllowMixed(allowMixed: boolean) {
     this.headerExtensionAllowMixed = allowMixed;
   }
-  /**
-   * `sendStreamNeedsTwoByteForm` of the last inputs: it only changes with the
-   * negotiated extensions or the MID / RID values, not per packet. The
-   * extensions are keyed by their `id=uri` values (as in `sendFormatKey`), not
-   * by array identity, so an in-place change of the array or an ID is seen.
-   */
-  private twoByteFormCache?: {
-    headerExtensionsKey: string;
-    mid?: string;
-    rtpStreamId?: string;
-    repairedRtpStreamId?: string;
-    value: boolean;
-  };
   private disposeTrack?: () => void;
   private sendEncodings: Array<Record<string, unknown>> = [{}];
 
@@ -1231,37 +1218,6 @@ export class RTCRtpSender {
     });
   }
 
-  /**
-   * Whether this stream sends every packet in the two-byte form
-   * (`sendStreamNeedsTwoByteForm`), recomputed only when its inputs change.
-   * @see tests/media/rtpSender.test.ts "two-byte form の判定は交渉した extension や RID が変わると計算し直す"
-   */
-  private streamUsesTwoByteForm(streamIds: {
-    mid?: string;
-    rtpStreamId?: string;
-    repairedRtpStreamId?: string;
-  }) {
-    const headerExtensionsKey = this.headerExtensions
-      .map(({ id, uri }) => `${id}=${uri}`)
-      .join(",");
-    const cache = this.twoByteFormCache;
-    if (
-      cache?.headerExtensionsKey === headerExtensionsKey &&
-      cache.mid === streamIds.mid &&
-      cache.rtpStreamId === streamIds.rtpStreamId &&
-      cache.repairedRtpStreamId === streamIds.repairedRtpStreamId
-    ) {
-      return cache.value;
-    }
-    const value = sendStreamNeedsTwoByteForm(this.headerExtensions, streamIds);
-    this.twoByteFormCache = {
-      headerExtensionsKey,
-      ...streamIds,
-      value,
-    };
-    return value;
-  }
-
   private async sendRtpInternal(
     rtp: Buffer | RtpPacket,
     opts: {
@@ -1364,7 +1320,11 @@ export class RTCRtpSender {
       rtpStreamId: this.rtpStreamId,
       repairedRtpStreamId: this.repairedRtpStreamId,
     };
-    const streamUsesTwoByte = this.streamUsesTwoByteForm(streamIds);
+    // Test: tests/media/rtpSender.test.ts "two-byte form の判定は交渉した extension や RID が変わると計算し直す"
+    const streamUsesTwoByte = sendStreamNeedsTwoByteForm(
+      this.headerExtensions,
+      streamIds,
+    );
     const inputProfileIsRfc8285 =
       header.extensionProfile === ExtensionProfiles.OneByte ||
       isTwoByteExtensionProfile(header.extensionProfile);

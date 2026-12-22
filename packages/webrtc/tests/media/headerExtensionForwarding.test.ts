@@ -1,11 +1,10 @@
 import { setTimeout } from "node:timers/promises";
 import { describe, expect, test } from "vitest";
 import {
-  type ExtensionProfile,
   GenericNack,
+  MediaStreamTrack,
   RtcpTransportLayerFeedback,
-  RtpHeader,
-  RtpPacket,
+  type RtpHeader,
   RtpReceivePacketType,
   unwrapRtx,
 } from "../../src";
@@ -28,6 +27,11 @@ import {
   URI,
 } from "../issue/googleMeetInterop.helpers";
 import { waitUntil } from "../utils";
+import {
+  connectUpstream,
+  packetWith as packet,
+  type UpstreamLine,
+} from "./headerExtensionForwarding.helpers";
 
 /**
  * Forwarding between two connections that negotiated different header
@@ -51,21 +55,6 @@ const upstream = Object.entries(meetExtmapIds.video).map(([uri, id]) => ({
   uri,
 }));
 
-const packet = (
-  sequenceNumber: number,
-  extensions: { id: number; payload: Buffer }[],
-  extensionProfile = 0xbede,
-) =>
-  new RtpPacket(
-    new RtpHeader({
-      sequenceNumber,
-      timestamp: sequenceNumber * 960,
-      extension: true,
-      extensionProfile: extensionProfile as ExtensionProfile,
-      extensions,
-    }),
-    Buffer.from("payload"),
-  );
 /** 上流の全拡張: abs-send-time 2、TWCC 3、MID 4 ("1")、video-orientation 13、上流でも未交渉の 9。 */
 const upstreamElements = () => [
   { id: 2, payload: Buffer.from([1, 2, 3]) },
@@ -400,5 +389,132 @@ describe("media/header extension forwarding", () => {
     expect(header!.ssrc).toBe(sender.ssrc);
     expect(header!.extensions.map((e) => e.id)).toEqual([2, 4, 13]);
     sender.stop();
+  });
+
+  describe("BUNDLE を使わない上流", () => {
+    /** audio と video が同じ ID 1 を別の URI に使う上流。BUNDLE ではないので正当な SDP。 */
+    const separateLines: UpstreamLine[] = [
+      { kind: "audio", extmap: [{ id: 1, uri: URI.audioLevelIndication }] },
+      { kind: "video", extmap: [{ id: 1, uri: URI.videoOrientation }] },
+    ];
+    const uris = [URI.audioLevelIndication, URI.videoOrientation];
+    /** 下流は両方の URI を交渉している (取り違えると別の URI の ID で届く)。 */
+    const negotiated = {
+      ...downstream,
+      headerExtensions: [
+        ext(URI.audioLevelIndication, 5),
+        ext(URI.videoOrientation, 6),
+        ext(URI.sdesMid, 13),
+      ],
+    };
+    const level = Buffer.from([0x8a]);
+
+    test.each(["replaceTrack", "sendRtp", "writeRtp"] as const)(
+      "BUNDLE を使わない上流で audio と video が同じ ID を別の URI に使っても、%s の転送は受けた m-line の URI どおりに届く",
+      async (path) => {
+        // Arrange: 上流の audio を、選んだ方法で下流の sender へ中継する
+        const upstreamPc = await connectUpstream(separateLines, {
+          bundle: false,
+          uris,
+        });
+        const { sender, sendRtp } = createConnectedRtpSender();
+        sender.prepareSend(negotiated);
+        const source = upstreamPc.trackOf(0);
+        const local = new MediaStreamTrack({ kind: "audio" });
+        if (path === "replaceTrack") await sender.replaceTrack(source);
+        if (path === "writeRtp") await sender.replaceTrack(local);
+        source.onReceiveRtp.subscribe((rtp, _extensions, info) => {
+          const options = { sourceHeaderExtensions: info?.headerExtensions };
+          if (path === "sendRtp") void sender.sendRtp(rtp, options);
+          if (path === "writeRtp") local.writeRtp(rtp, options);
+        });
+
+        // Act: audio の m-line に ID 1 の audio-level を 5 パケット流す
+        for (let i = 1; i <= 5; i++) {
+          upstreamPc.inject(0, packet(i, [{ id: 1, payload: level }]));
+        }
+        await waitUntil(
+          () => sendRtp.mock.calls.length >= 5,
+          "audio was not forwarded",
+        );
+
+        // Assert: 5 つとも audio-level の ID 5 で届き、video-orientation の ID 6 には化けない
+        for (const header of sentRtpHeaders(sendRtp)) {
+          expect(elementsOf(header)).toEqual({
+            5: level,
+            13: Buffer.from("7"),
+          });
+        }
+        expect(sender.getDroppedHeaderExtensionStats().notNegotiated).toBe(0);
+        sender.stop();
+        await upstreamPc.close();
+      },
+    );
+
+    test("onReceiveRtp の extensions と info.headerExtensions は、受けた m-line の対応で読む", async () => {
+      // Arrange
+      const upstreamPc = await connectUpstream(separateLines, {
+        bundle: false,
+        uris,
+      });
+
+      // Act: 両方の m-line に ID 1 の要素を流す
+      upstreamPc.inject(0, packet(1, [{ id: 1, payload: level }]));
+      upstreamPc.inject(1, packet(1, [{ id: 1, payload: Buffer.from([1]) }]));
+
+      // Assert: それぞれの URI だけで読め、対応も m-line ごとに違う
+      expect(
+        upstreamPc.received.map(({ extensions, info }) => ({
+          uris: Object.keys(extensions!),
+          list: info!.headerExtensions,
+        })),
+      ).toEqual(
+        separateLines.map(({ extmap }) => ({
+          uris: [extmap[0]!.uri],
+          list: extmap,
+        })),
+      );
+      await upstreamPc.close();
+    });
+  });
+
+  test("BUNDLE の m-line が使わなくなった ID を別の m-line が別の URI に使うと、対応にない要素を含むパケットも新しい URI で読む", async () => {
+    // Arrange: video が ID 1 を video-orientation に使い、次の offer で外す
+    const orientation = { id: 1, uri: URI.videoOrientation };
+    const mid = { id: 4, uri: URI.sdesMid };
+    const upstreamPc = await connectUpstream(
+      [
+        { kind: "audio", extmap: [mid] },
+        { kind: "video", extmap: [mid, orientation] },
+      ],
+      {
+        bundle: true,
+        uris: [URI.sdesMid, URI.videoOrientation, URI.audioLevelIndication],
+      },
+    );
+    await upstreamPc.negotiate([[mid], [mid]]);
+
+    // Act: その ID 1 を audio の audio-level に使い、どの経路にもない要素 (ID 9) と一緒に流す
+    await upstreamPc.negotiate([
+      [mid, { id: 1, uri: URI.audioLevelIndication }],
+      [mid],
+    ]);
+    upstreamPc.inject(
+      0,
+      packet(1, [
+        { id: 1, payload: Buffer.from([0x8a]) },
+        { id: 9, payload: Buffer.from([9]) },
+      ]),
+    );
+
+    // Assert: video に残る古い対応ではなく、audio-level として読む
+    const [{ extensions, info }] = upstreamPc.received;
+    expect(extensions?.[URI.audioLevelIndication]).toBeDefined();
+    expect(extensions?.[URI.videoOrientation]).toBeUndefined();
+    expect(info!.headerExtensions).toContainEqual({
+      id: 1,
+      uri: URI.audioLevelIndication,
+    });
+    await upstreamPc.close();
   });
 });

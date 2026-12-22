@@ -9,6 +9,7 @@ import {
 } from "../../src";
 import { fitHeaderExtensionsToSession } from "../../src/negotiation/headerExtensionIds";
 import { SDPManager } from "../../src/sdpManager";
+import { connectUpstream } from "../media/headerExtensionForwarding.helpers";
 import { waitUntil } from "../utils";
 import {
   MEET_AUDIO_SSRC,
@@ -468,6 +469,33 @@ describe("react-x11-components PR #1472: header extension IDs", () => {
     expect(extmapIds(ownOffer.sdp)).toEqual([{ [URI.sdesMid]: 2 }]);
     expect(extmapIds(answer.sdp)).toEqual([{}]);
     await Promise.all([offerer.close(), answerer.close()]);
+  });
+
+  test("BUNDLE を使わない m-line どうしは同じ ID を別の URI に使ったまま再交渉でき、同じ m-line での付け替えは拒否する", async () => {
+    // Arrange: audio と video が ID 1 を別の URI に使う非 BUNDLE の上流
+    const level = { id: 1, uri: URI.audioLevelIndication };
+    const orientation = { id: 1, uri: URI.videoOrientation };
+    const upstream = await connectUpstream(
+      [
+        { kind: "audio", extmap: [level] },
+        { kind: "video", extmap: [orientation] },
+      ],
+      { bundle: false, uris: [level.uri, orientation.uri] },
+    );
+
+    // Act: 同じ割り当てで offer し直す
+    await upstream.negotiate([[level], [orientation]]);
+
+    // Assert: 受理され、answer は m-line ごとの割り当てを保つ
+    expect(extmapIds(upstream.pc.localDescription!.sdp)).toEqual([
+      { [level.uri]: 1 },
+      { [orientation.uri]: 1 },
+    ]);
+    // Act & Assert: audio の ID 1 を別の URI に付け替える offer は拒否する
+    await expect(
+      upstream.negotiate([[orientation], [orientation]]),
+    ).rejects.toThrow("RTP header extension id 1 cannot be remapped");
+    await upstream.close();
   });
 
   test("kind ごとに別の ID を明示した URI は、ID を外して setConfiguration しても kind ごとの ID を保つ", async () => {

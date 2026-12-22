@@ -10,6 +10,7 @@ import { OverconstrainedError } from "../overconstrainedError";
 import type { Kind } from "../types/domain";
 import { DomEventTarget } from "./domEventTarget";
 import type { RTCRtpCodecParameters } from "./parameters";
+import type { SendRtpOptions } from "./rtpSender";
 import {
   constraintFitnessDistance,
   findFailedRequiredConstraint,
@@ -74,8 +75,8 @@ export type RtpReceivePacketType =
 export type RtpReceiveInfo = {
   type: RtpReceivePacketType;
   /**
-   * What the header extension IDs of the packet mean: the ID → URI list its
-   * connection had negotiated at delivery. Pass it to `RTCRtpSender.sendRtp()`
+   * What the header extension IDs of the packet mean: the ID → URI list
+   * negotiated at delivery for the m-line that received it. Pass it to `RTCRtpSender.sendRtp()`
    * as `sourceHeaderExtensions` when forwarding the packet. Unset for a packet
    * that was not received from a connection.
    */
@@ -141,10 +142,14 @@ class TrackBroadcastSource {
     this.upstreamStops.add(once);
   }
 
-  deliverRtp(packet: RtpPacket, extensions?: Extensions) {
+  deliverRtp(
+    packet: RtpPacket,
+    extensions?: Extensions,
+    info?: RtpReceiveInfo,
+  ) {
     const live = [...this.tracks].filter((track) => !track.stopped);
     for (const track of live) {
-      track.applyIncomingRtp(packet.clone(), extensions);
+      track.applyIncomingRtp(packet.clone(), extensions, info);
     }
   }
 
@@ -435,7 +440,14 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
     this.appliedConstraints = structuredClone(constraints);
   }
 
-  writeRtp = (rtp: RtpPacket | Buffer) => {
+  /**
+   * Send a packet with the senders of this track.
+   * `options.sourceHeaderExtensions` is that of `RTCRtpSender.sendRtp()`: pass
+   * `info.headerExtensions` of the {@link onReceiveRtp} the packet came from
+   * to have its header extensions sent under each sender's own IDs.
+   * @see tests/media/headerExtensionForwarding.test.ts
+   */
+  writeRtp = (rtp: RtpPacket | Buffer, options?: SendRtpOptions) => {
     if (this.remote) {
       throw new Error("this is remoteTrack");
     }
@@ -445,7 +457,15 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
       : rtp.clone();
     packet.header.payloadType =
       this.codec?.payloadType ?? packet.header.payloadType;
-    this.broadcastSource.deliverRtp(packet);
+    const headerExtensions = options?.sourceHeaderExtensions;
+    this.broadcastSource.deliverRtp(
+      packet,
+      undefined,
+      headerExtensions && {
+        type: RtpReceivePacketType.media,
+        headerExtensions,
+      },
+    );
   };
 
   writeRtcp = (rtcp: RtcpPacket) => {
