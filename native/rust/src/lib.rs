@@ -6,6 +6,7 @@
 //!
 //! - [`Library`] + [`TurnServer`]: the protocol on the calling thread.
 //! - [`TurnServerDriver`]: the same on a thread of its own, for any thread.
+//! - [`UdpTurnServer`]: the server with its UDP sockets and timer.
 
 mod driver;
 mod error;
@@ -13,7 +14,9 @@ mod error;
 #[doc(hidden)]
 pub mod generated;
 mod library;
+mod server;
 mod turn;
+mod udp;
 mod wire;
 
 pub use driver::TurnServerDriver;
@@ -22,5 +25,6 @@ pub use generated::schema::{
     Address, Transport, TurnConfig, TurnCredential, TurnIgnoreReason, TurnInput, TurnOutput,
 };
 pub use library::Library;
+pub use server::{EventHandler, ServerEvent, ServerStats, UdpTurnServer, UdpTurnServerAddresses};
 pub use turn::{outputs, TurnServer};
 pub use wire::{DecodeError, Reader};

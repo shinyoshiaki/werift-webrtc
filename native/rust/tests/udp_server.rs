@@ -1,0 +1,216 @@
+//! The server on real UDP sockets (loopback).
+
+mod common;
+
+use std::net::UdpSocket;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use common::UdpClient;
+use werift::{Error, EventHandler, ServerEvent, TurnConfig, UdpTurnServer, UdpTurnServerAddresses};
+
+fn loopback() -> UdpTurnServerAddresses {
+    UdpTurnServerAddresses {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        relay_ip: "127.0.0.1".parse().unwrap(),
+        external_relay_ip: None,
+    }
+}
+
+fn collect_events() -> (EventHandler, mpsc::Receiver<ServerEvent>) {
+    let (sender, receiver) = mpsc::channel();
+    let handler = move |event| {
+        let _ = sender.send(event);
+    };
+    (Box::new(handler), receiver)
+}
+
+fn next(events: &mpsc::Receiver<ServerEvent>) -> ServerEvent {
+    events.recv_timeout(Duration::from_secs(5)).expect("an event")
+}
+
+#[test]
+fn binding_allocate_and_relay() {
+    // Arrange
+    let (handler, events) = collect_events();
+    let server = UdpTurnServer::start(&common::config(), loopback(), Some(handler)).unwrap();
+    let client = UdpClient::new(server.local_address());
+    let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let peer_address = common::v4(peer.local_addr().unwrap());
+
+    // Act / Assert: STUN Binding は client の送信元を返す
+    let response = client.exchange(&common::binding_request());
+    assert_eq!(
+        common::mapped_address(&response),
+        client.socket.local_addr().unwrap()
+    );
+
+    // Act / Assert: Allocate で relay が開く
+    let (session, response) = client.allocate();
+    assert_eq!(
+        common::message_type(&response),
+        common::ALLOCATE | common::SUCCESS
+    );
+    let relayed = common::relayed_address(&response);
+    assert_eq!(next(&events), ServerEvent::RelayOpened { address: relayed });
+
+    // Act / Assert: permission の前は peer からの packet を捨てる
+    peer.send_to(b"denied", relayed).unwrap();
+    // The relay and the server have separate sockets, so wait for this one.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.stats().packets_ignored == 0 {
+        assert!(Instant::now() < deadline, "the packet was not handled");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let response = client.exchange(&session.create_permission(peer_address));
+    assert_eq!(
+        common::message_type(&response),
+        common::CREATE_PERMISSION | common::SUCCESS
+    );
+
+    // Act / Assert: 両方向に中継する
+    client.send(&common::send_indication(peer_address, b"to the peer"));
+    let mut buffer = [0; 100];
+    let (len, from) = peer.recv_from(&mut buffer).unwrap();
+    assert_eq!((&buffer[..len], from), (&b"to the peer"[..], relayed));
+    peer.send_to(b"from the peer", relayed).unwrap();
+    assert_eq!(common::indication_data(&client.receive()), b"from the peer");
+
+    // Act / Assert: 件数を数えている
+    server.network_changed();
+    let stats = server.stats();
+    assert_eq!(stats.client_packets_received, 5);
+    assert_eq!(stats.relay_packets_received, 2);
+    assert_eq!((stats.packets_dropped, stats.packets_ignored), (0, 1));
+    assert_eq!((stats.open_relays, stats.network_changes), (1, 1));
+
+    // Act / Assert: allocation を消すと relay が閉じる
+    client.exchange(&session.deallocate());
+    assert_eq!(next(&events), ServerEvent::RelayClosed { address: relayed });
+    assert_eq!(server.stats().open_relays, 0);
+
+    // Act / Assert: 停止が最後のイベントになり、何度呼んでもよい
+    server.stop();
+    server.stop();
+    assert_eq!(next(&events), ServerEvent::Stopped { error: None });
+    assert!(events.recv().is_err(), "the handler is released");
+}
+
+#[test]
+fn a_burst_of_many_clients_is_answered() {
+    // Arrange: 1 回の受信の上限（32 件）を超える client から同時に送る
+    let server = UdpTurnServer::start(&common::config(), loopback(), None).unwrap();
+    let clients: Vec<_> = (0..100).map(|_| UdpClient::new(server.local_address())).collect();
+    // Act
+    for client in &clients {
+        client.send(&common::binding_request());
+    }
+    // Assert: それぞれに、自分の送信元アドレスが返る
+    for client in &clients {
+        let mapped = common::mapped_address(&client.receive());
+        assert_eq!(mapped, client.socket.local_addr().unwrap());
+    }
+}
+
+#[test]
+fn an_expired_allocation_closes_its_relay() {
+    // Arrange: 有効期間 1 秒
+    let (handler, events) = collect_events();
+    let config = TurnConfig {
+        allocation_lifetime: Some(1),
+        ..common::config()
+    };
+    let server = UdpTurnServer::start(&config, loopback(), Some(handler)).unwrap();
+    // Act: 確立した後は何も送らない
+    let (_, response) = UdpClient::new(server.local_address()).allocate();
+    let address = common::relayed_address(&response);
+    // Assert: timer だけで relay が閉じる
+    assert_eq!(next(&events), ServerEvent::RelayOpened { address });
+    assert_eq!(next(&events), ServerEvent::RelayClosed { address });
+}
+
+#[test]
+fn a_relay_that_cannot_open_is_an_error_response() {
+    // Arrange: このホストにないアドレスを relay に使う
+    let (handler, events) = collect_events();
+    let addresses = UdpTurnServerAddresses {
+        relay_ip: "192.0.2.1".parse().unwrap(),
+        ..loopback()
+    };
+    let server = UdpTurnServer::start(&common::config(), addresses, Some(handler)).unwrap();
+    // Act
+    let (_, response) = UdpClient::new(server.local_address()).allocate();
+    // Assert
+    assert_eq!(common::message_type(&response), common::ALLOCATE | common::ERROR);
+    assert!(matches!(next(&events), ServerEvent::RelayFailed { .. }));
+}
+
+#[test]
+fn the_external_address_is_advertised() {
+    // Arrange
+    let addresses = UdpTurnServerAddresses {
+        external_relay_ip: Some("203.0.113.9".parse().unwrap()),
+        ..loopback()
+    };
+    let server = UdpTurnServer::start(&common::config(), addresses, None).unwrap();
+    // Act
+    let (_, response) = UdpClient::new(server.local_address()).allocate();
+    // Assert
+    assert_eq!(common::relayed_address(&response).ip().to_string(), "203.0.113.9");
+}
+
+#[test]
+fn a_failed_start_reports_why() {
+    // Arrange: 使用中の port と、範囲外の設定
+    let used = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addresses = UdpTurnServerAddresses {
+        listen: used.local_addr().unwrap(),
+        ..loopback()
+    };
+    let config = TurnConfig {
+        password_algorithms: Some(vec![99]),
+        ..common::config()
+    };
+    // Act / Assert
+    assert!(matches!(
+        UdpTurnServer::start(&common::config(), addresses, None).err(),
+        Some(Error::Io(std::io::ErrorKind::AddrInUse, _))
+    ));
+    assert!(matches!(
+        UdpTurnServer::start(&config, loopback(), None).err(),
+        Some(Error::Config(_))
+    ));
+}
+
+#[test]
+fn stop_from_an_event_handler_does_not_deadlock() {
+    // Arrange: 最初のイベントで、server 自身の thread から停止を頼む
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None::<std::sync::Arc<UdpTurnServer>>));
+    let (sender, events) = mpsc::channel();
+    let handler: EventHandler = Box::new({
+        let slot = slot.clone();
+        move |event| {
+            if let Some(server) = slot.lock().unwrap().take() {
+                server.stop();
+            }
+            let _ = sender.send(event);
+        }
+    });
+    let server =
+        std::sync::Arc::new(UdpTurnServer::start(&common::config(), loopback(), Some(handler)).unwrap());
+    *slot.lock().unwrap() = Some(server.clone());
+    // Act
+    let client = UdpClient::new(server.local_address());
+    let session = common::Session::from_challenge(&client.exchange(&common::first_allocate()));
+    client.send(&session.allocate());
+    // Assert: 停止のイベントまで届く
+    assert!(matches!(next(&events), ServerEvent::RelayOpened { .. }));
+    let last = loop {
+        let event = next(&events);
+        if matches!(event, ServerEvent::Stopped { .. }) {
+            break event;
+        }
+    };
+    assert_eq!(last, ServerEvent::Stopped { error: None });
+}

@@ -21,11 +21,28 @@ pub struct TurnServer {
     id: f64,
 }
 
+impl<'a> TurnConfig<'a> {
+    /// The encoding defined by `native/schema.json`.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write(&mut out);
+        out
+    }
+
+    pub fn decode(encoded: &'a [u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(encoded);
+        let config = Self::read(&mut reader)?;
+        if reader.is_empty() {
+            Ok(config)
+        } else {
+            Err(DecodeError::InvalidValue)
+        }
+    }
+}
+
 impl TurnServer {
     pub fn new(library: &Library, config: &TurnConfig<'_>) -> Result<Self, Error> {
-        let mut encoded = Vec::new();
-        config.write(&mut encoded);
-        Self::from_encoded(library, &encoded)
+        Self::from_encoded(library, &config.encode())
     }
 
     /// Same as [`TurnServer::new`] for an encoded [`TurnConfig`].

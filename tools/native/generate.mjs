@@ -7,7 +7,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { emitC } from "./emit-c.mjs";
+import { emitKotlin } from "./emit-kotlin.mjs";
 import { emitRustFfi, emitRustSchema } from "./emit-rust.mjs";
+import { emitSwift } from "./emit-swift.mjs";
 import { emitTs } from "./emit-ts.mjs";
 import { loadModel, nativeDir } from "./schema.mjs";
 
@@ -18,6 +20,8 @@ export function generateAll(model) {
     ["generated/schema.mts", emitTs(model)],
     ["rust/src/generated/ffi.rs", emitRustFfi(model)],
     ["rust/src/generated/schema.rs", emitRustSchema(model)],
+    ["kotlin/src/main/kotlin/werift/generated/Schema.kt", emitKotlin(model)],
+    ["swift/Sources/Werift/Generated/Schema.swift", emitSwift(model)],
   ]);
 }
 

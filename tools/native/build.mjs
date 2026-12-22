@@ -6,10 +6,11 @@
 //
 // Output: native/build/<target>/libwerift_native.a, linked by native/rust/build.rs.
 
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runScriptc } from "../sans-io/scriptc.mjs";
+import { runScriptc, SCRIPTC_VERSION } from "../sans-io/scriptc.mjs";
 import { loadModel, nativeDir } from "./schema.mjs";
 
 /** scriptc profile of the product facade. */
@@ -56,6 +57,36 @@ export function parseBuildArgs(argv) {
   return { target };
 }
 
+/** scriptc ships the runtime of other platforms as separate packages. */
+const RUNTIME_PACKS = {
+  "aarch64-linux-android": "@scriptc/runtime-android-arm64",
+  "aarch64-apple-ios": "@scriptc/runtime-ios-arm64",
+  "aarch64-apple-ios-simulator": "@scriptc/runtime-ios-simulator-arm64",
+};
+
+/** Installs the runtime pack of `target` below native/build and returns the scriptc environment. */
+function crossEnvironment(target) {
+  const pack = RUNTIME_PACKS[target];
+  if (!pack) {
+    throw new Error(
+      `unknown target ${target} (known: ${Object.keys(RUNTIME_PACKS).join(", ")})`,
+    );
+  }
+  const prefix = path.join(nativeDir, "build/runtime-packs", SCRIPTC_VERSION);
+  const dir = path.join(prefix, "node_modules", pack);
+  if (!existsSync(path.join(dir, "package.json"))) {
+    mkdirSync(prefix, { recursive: true });
+    const args = ["install", "--prefix", prefix, `${pack}@${SCRIPTC_VERSION}`];
+    // --force: the package names another platform than this one.
+    const flags = ["--force", "--ignore-scripts", "--no-audit", "--no-fund"];
+    const { status } = spawnSync("npm", [...args, ...flags], {
+      stdio: "inherit",
+    });
+    if (status !== 0) throw new Error(`could not install ${pack}`);
+  }
+  return { SCRIPTC_TARGET: target, SCRIPTC_RUNTIME_PACK: dir };
+}
+
 /** Builds the archive for `target` and returns its path. */
 export async function buildArchive(target = "host") {
   const outDir = path.join(nativeDir, "build", target);
@@ -68,7 +99,7 @@ export async function buildArchive(target = "host") {
   );
   const result = await runScriptc(
     ["build", "--lib", "--profile", profileFile, "-o", archive],
-    target === "host" ? {} : { SCRIPTC_TARGET: target },
+    target === "host" ? {} : crossEnvironment(target),
   );
   if (
     result.code !== 0 ||

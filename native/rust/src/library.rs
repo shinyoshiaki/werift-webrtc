@@ -1,9 +1,9 @@
 //! The scriptc library instance of the calling thread.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::{ptr, slice, thread};
 
@@ -15,7 +15,7 @@ use crate::generated::ffi;
 pub(crate) type TrapHandler = Arc<dyn Fn(&str) + Send + Sync>;
 
 thread_local! {
-    static LOADED: Cell<bool> = const { Cell::new(false) };
+    static CURRENT: RefCell<Weak<Instance>> = const { RefCell::new(Weak::new()) };
     static TRAP_HANDLER: RefCell<Option<TrapHandler>> = const { RefCell::new(None) };
 }
 
@@ -29,7 +29,6 @@ impl Drop for Instance {
         // SAFETY: runs on the thread of the instance (`!Send`). `init` drops
         // every session and result.
         unsafe { ffi::werift_init() };
-        LOADED.set(false);
     }
 }
 
@@ -60,8 +59,16 @@ impl Library {
         }))
     }
 
+    /// The instance of the calling thread, started if there is none.
+    pub fn current() -> Result<Self, Error> {
+        match CURRENT.with_borrow(Weak::upgrade) {
+            Some(instance) => Ok(Self { _instance: instance }),
+            None => Self::load(),
+        }
+    }
+
     pub(crate) fn load_with(on_trap: TrapHandler) -> Result<Self, Error> {
-        if LOADED.replace(true) {
+        if CURRENT.with_borrow(Weak::upgrade).is_some() {
             return Err(Error::AlreadyLoaded);
         }
         TRAP_HANDLER.set(Some(on_trap));
@@ -84,6 +91,7 @@ impl Library {
                 actual,
             });
         }
+        CURRENT.set(Rc::downgrade(&library._instance));
         Ok(library)
     }
 

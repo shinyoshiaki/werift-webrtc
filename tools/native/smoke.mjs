@@ -1,27 +1,23 @@
 // Runs the native smokes on Linux (needs the toolchains, so not part of CI).
 //
-//   npm run native:smoke                 every smoke
+//   npm run native:smoke                 C, Rust and Kotlin
 //   npm run native:smoke -- c rust       only these
+//   npm run native:smoke -- swift        Swift on Linux, in Docker
 //   npm run native:bench                 the per-packet times
 
-import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import {
+  buildJvmLibrary,
+  buildSwiftLinuxPackage,
+  cargo,
+  gradle,
+  run,
+} from "./bindings.mjs";
 import { buildArchive } from "./build.mjs";
 import { nativeDir } from "./schema.mjs";
 
-const rustDir = path.join(nativeDir, "rust");
 const buildDir = path.join(nativeDir, "build/smoke");
-
-function run(command, args, options = {}) {
-  console.log(`$ ${command} ${args.join(" ")}`);
-  const { status, error } = spawnSync(command, args, {
-    stdio: "inherit",
-    ...options,
-  });
-  if (error) throw new Error(`could not start ${command}: ${error.message}`);
-  if (status !== 0) throw new Error(`${command} failed (exit ${status})`);
-}
 
 const SMOKES = {
   /** The C ABI alone, compared byte by byte with the recording from Node.js. */
@@ -43,18 +39,36 @@ const SMOKES = {
     ]);
     run(program, []);
   },
-  /** The Rust crate: unit, integration and doc tests. */
+  /** The Rust crates: unit, integration and doc tests. */
   rust() {
-    run("cargo", ["test", "--locked"], { cwd: rustDir });
+    cargo("test", "--locked", "--workspace");
+  },
+  /** The Kotlin layer on this JVM. */
+  async kotlin() {
+    await buildJvmLibrary();
+    gradle(":jvm:test");
+  },
+  /** The Swift layer in the Linux image; only when it is named, for its 5 GB. */
+  async swift() {
+    const dir = await buildSwiftLinuxPackage();
+    run("docker", [
+      ...["run", "--rm", "--network", "none", "-e", "HOME=/tmp"],
+      ...["--user", `${process.getuid()}:${process.getgid()}`],
+      ...["-v", `${dir}:/package`, "-w", "/package", SWIFT_IMAGE],
+      ...["swift", "test", "-Xlinker", "-L/package/lib"],
+    ]);
   },
 };
 
-const BENCHES = ["bench_turn"];
+const SWIFT_IMAGE = "swift:6.2-noble";
+const DEFAULT_SMOKES = ["c", "rust", "kotlin"];
+
+const RUST_BENCHES = ["bench_turn", "bench_udp"];
 
 try {
   const args = process.argv.slice(2);
   const bench = args[0] === "--bench";
-  const names = bench ? [] : args.length > 0 ? args : Object.keys(SMOKES);
+  const names = bench ? [] : args.length > 0 ? args : DEFAULT_SMOKES;
   const unknown = names.filter((name) => !SMOKES[name]);
   if (unknown.length > 0) {
     throw new Error(
@@ -63,13 +77,13 @@ try {
   }
   mkdirSync(buildDir, { recursive: true });
   await buildArchive();
-  for (const name of names) SMOKES[name]();
+  for (const name of names) await SMOKES[name]();
   if (bench) {
-    for (const name of BENCHES) {
-      run("cargo", ["run", "--release", "--locked", "--example", name], {
-        cwd: rustDir,
-      });
+    for (const name of RUST_BENCHES) {
+      cargo("run", "--release", "--locked", "--example", name);
     }
+    await buildJvmLibrary();
+    gradle(":jvm:bench");
   }
   console.log(`native:smoke: OK (${bench ? "bench" : names.join(", ")})`);
 } catch (error) {

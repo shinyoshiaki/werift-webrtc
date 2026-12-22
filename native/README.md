@@ -1,6 +1,6 @@
 # werift native library
 
-`packages/*/src` のうち `// werift:sans-io` マーカー付きのプロトコルコードを、scriptc のライブラリモード（`scriptc build --lib`）で静的ライブラリにし、Rust から使えるようにしたものである。方針と計測は `docs/design/sans-io-followup-plan.md` の 8 章にある。npm の公開物には入らない。
+`packages/*/src` のうち `// werift:sans-io` マーカー付きのプロトコルコードを、scriptc のライブラリモード（`scriptc build --lib`）で静的ライブラリにし、Rust・Kotlin・Swift から使えるようにしたものである。方針と計測は `docs/design/sans-io-followup-plan.md` の 8 章にある。npm の公開物には入らない。
 
 ## 構成
 
@@ -8,10 +8,14 @@
 | --- | --- |
 | `profile.json`、`schema.json` | ABI の唯一の定義。export の一覧と、出力・設定のバイナリ形式 |
 | `entry.mts`、`slices/*.mts` | 製品 facade。縦切り（機能単位）ごとに 1 つの module |
-| `generated/`、`include/`、`rust/src/generated/` | `npm run native:generate` の生成物。手で直さない |
-| `rust/` | Rust の crate `werift`。ライブラリの呼び出し、thread |
+| `generated/`、`include/werift_native.h`、`rust/src/generated/`、`kotlin/**/generated/`、`swift/**/Generated/` | `npm run native:generate` の生成物。手で直さない |
+| `rust/` | Rust の crate `werift`。ライブラリの呼び出し、thread、UDP の I/O |
+| `rust/ffi/` | crate `werift-ffi`。Kotlin と Swift の入口（JNI、C ABI `include/weriftrs.h`、UniFFI） |
+| `rust/uniffi-bindgen/` | UniFFI の生成器を、`werift-ffi` と同じ版で動かすためのもの |
+| `kotlin/` | Kotlin の薄い層。`jvm`（Linux x64 の jar）と `android`（arm64 の AAR）が同じソースを使う |
+| `swift/` | Swift の薄い層。`native:package` が `build/swift` に package を組み立てる |
 | `smoke/` | 各言語の smoke |
-| `build/` | 生成した archive（コミットしない） |
+| `build/` | archive、UniFFI の生成物、jar / AAR など（コミットしない） |
 
 動作を保証するのは、Rust の crate を通した使い方だけである。C ABI（`include/werift_native.h`）を直接使うときは、次の「ABI の規約」をすべて利用者が守る。
 
@@ -24,7 +28,11 @@
 | `npm run native:generate` | `profile.json` / `schema.json` から生成物を作る | Node.js |
 | `npm run native:check` | 生成物と fixture の差分、型、生成器のテスト（`test:small` と CI に入る） | Node.js |
 | `npm run native:build` | `build/host/libwerift_native.a` を作る | Node.js 24+、scriptc（`npx` が取得する） |
-| `npm run native:smoke` | archive を作り、すべての smoke を回す。`-- c rust` で選べる | 上に加えて `cc`、Rust 1.90 |
+| `npm run native:smoke` | archive を作り、C・Rust・Kotlin/JVM の smoke を回す。`-- c rust` で選べる | 上に加えて `cc`、Rust 1.90、JDK 17、Gradle 8.14 |
+| `npm run native:smoke -- swift` | Swift の層を Linux でコンパイルしてテストする | Docker（`swift:6.2-noble`、約 5 GB） |
+| `npm run native:package -- jvm` | `build/kotlin/jvm/libs/` に jar を作る | JDK 17、Gradle |
+| `npm run native:package -- android` | `build/kotlin/android/outputs/aar/` に arm64 の AAR を作る | Android SDK 36、NDK 27、`cargo-ndk`、zig 0.15.2 |
+| `npm run native:package -- ios` | `build/swift` に、XCFramework を含む Swift package を作る | macOS、Xcode |
 | `npm run native:bench` | 1 パケットあたりの時間を測る | 同上 |
 | `npm run native:fixtures` | C の smoke の期待値を、Node.js で動かした製品 facade から記録し直す | Node.js |
 
@@ -94,3 +102,31 @@
 - `Library::load()` で、その thread の instance を得る。`Send` でないので、別の thread には移せない。同じ thread で 2 つ目を作ると `Error::AlreadyLoaded` になる。
 - `TurnServer`: 呼び出し側の thread でそのまま動く核。時刻と入力を渡し、出力を受け取る。
 - `TurnServerDriver`: 核を専用の thread で動かし、どの thread からも使えるようにしたもの。
+- `UdpTurnServer`: UDP の socket と timer まで含めた server。1 本の thread が、受信・処理・送信・timer をすべて行う。`stop`（または破棄）が戻った時点で、thread は終わり、socket はすべて閉じている。
+  - Linux と Android では `recvmmsg` / `sendmmsg` でまとめて送受信する。ほかの環境では 1 件ずつになる。
+  - イベントは relay の開閉や停止などで、パケットごとには出さない。server の thread で呼ぶので、すぐに戻ること。
+
+## Kotlin と Swift
+
+2 つの入口があり、どちらも同じ native library（`werift-ffi`）を使う。
+
+| 用途 | Kotlin | Swift | 中身 |
+| --- | --- | --- | --- |
+| server を動かす（制御） | `TurnServer`、`withTurnServer` | 同じ名前 | UniFFI。パケットは言語の側に出てこない |
+| 自分の socket で動かす（データ） | `TurnSession` | `TurnSession` | Kotlin は JNI と direct `ByteBuffer`、Swift は `weriftrs.h` |
+
+- `withTurnServer` は、block が終わるか、失敗するか、キャンセルされると server を止める。`start` の途中でキャンセルしても何も残らない。
+- `events` は Kotlin では `Flow`、Swift では `AsyncStream` で、読むのは 1 か所だけにする。`Stopped` の後に終わる。読まないと、古いものから捨てる（1024 件）。
+- `TurnSession` は、作った thread からしか使えない。別の thread からの呼び出しは、解放も含めてエラーになる。coroutine の dispatcher や Swift の task ではなく、専用の thread で使う（ライブラリの内部エラーで、その thread が止まるため）。
+- データの詰め方は `schema.json` の `TurnInput` / `TurnOutput` で、読み書きのコードも生成する。Kotlin で出力の `ByteBuffer` は次の呼び出しまで有効である。
+- `networkChanged` は回線の変化を知らせる入口で、`followNetworkChanges` が `ConnectivityManager`（Android）と `NWPathMonitor`（Apple）につなぐ。TURN server では件数を数えるだけである。
+- `TurnCredential` はパスワードを持つ。Kotlin の `toString` と Swift の文字列化に現れるので、ログに出さない。
+
+### 確認の状況
+
+| 対象 | 状況 |
+| --- | --- |
+| Kotlin/JVM（Linux x64） | smoke が通る（loopback の Binding・Allocate・中継、開始・停止・キャンセルの反復、JNI） |
+| Swift（Linux） | `swift:6.2-noble` でコンパイルし、テストが通る（loopback の Binding、認証なしの Allocate への 401、反復、C ABI） |
+| Android（arm64） | AAR のビルドまで。**実機・エミュレーターでは未確認** |
+| iOS | **未確認**。`native:package -- ios` は実行したことがない。`NetworkChanges.swift` はコンパイルもしていない |

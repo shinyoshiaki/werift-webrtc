@@ -98,8 +98,7 @@ pub struct TurnServerDriver {
 
 impl TurnServerDriver {
     pub fn spawn(config: &TurnConfig<'_>) -> Result<Self, Error> {
-        let mut encoded = Vec::new();
-        config.write(&mut encoded);
+        let encoded = config.encode();
         let shared = Arc::new(Shared::default());
         let started = Arc::new(Slot::default());
         // The slot also hears about a trap during the start.

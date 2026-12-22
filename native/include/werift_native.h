@@ -12,7 +12,7 @@ extern "C" {
 #endif
 
 /* Compare with werift_schema_hash() before any other call. */
-#define WERIFT_SCHEMA_HASH "665f75378dd4b2c3"
+#define WERIFT_SCHEMA_HASH "391d064df0d96347"
 
 /* Result codes of the calls that return a double (>= 0: number of queued outputs). */
 #define WERIFT_RESULT_FAILED (-1)

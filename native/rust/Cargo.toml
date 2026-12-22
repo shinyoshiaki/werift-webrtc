@@ -12,6 +12,8 @@ name = "werift"
 crate-type = ["lib"]
 
 [dependencies]
+libc = "=0.2.192"
+mio = { version = "=1.2.6", features = ["net", "os-poll"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -21,3 +23,12 @@ undocumented_unsafe_blocks = "warn"
 
 [dev-dependencies]
 aws-lc-rs = "=1.20.0"
+
+[workspace]
+members = [".", "ffi", "uniffi-bindgen"]
+resolver = "3"
+
+[profile.release]
+lto = "thin"
+# UniFFI reads its metadata from the symbols; packaging strips them.
+strip = "debuginfo"

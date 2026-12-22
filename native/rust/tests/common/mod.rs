@@ -239,3 +239,53 @@ impl Random {
         (0..len).map(|_| self.next() as u8).collect()
     }
 }
+
+/// A TURN client on a real UDP socket.
+pub struct UdpClient {
+    pub socket: std::net::UdpSocket,
+    pub server: SocketAddr,
+}
+
+impl UdpClient {
+    pub fn new(server: SocketAddr) -> Self {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        Self { socket, server }
+    }
+
+    pub fn send(&self, data: &[u8]) {
+        assert_eq!(self.socket.send_to(data, self.server).unwrap(), data.len());
+    }
+
+    pub fn receive(&self) -> Vec<u8> {
+        let mut buffer = vec![0; 2048];
+        let (len, from) = self
+            .socket
+            .recv_from(&mut buffer)
+            .expect("a datagram from the server");
+        assert_eq!(from, self.server);
+        buffer.truncate(len);
+        buffer
+    }
+
+    pub fn exchange(&self, request: &[u8]) -> Vec<u8> {
+        self.send(request);
+        self.receive()
+    }
+
+    /// Runs Allocate up to its final response (success or error).
+    pub fn allocate(&self) -> (Session, Vec<u8>) {
+        let session = Session::from_challenge(&self.exchange(&first_allocate()));
+        let response = self.exchange(&session.allocate());
+        (session, response)
+    }
+}
+
+pub fn v4(address: SocketAddr) -> SocketAddrV4 {
+    match address {
+        SocketAddr::V4(address) => address,
+        SocketAddr::V6(_) => panic!("IPv4 address expected"),
+    }
+}

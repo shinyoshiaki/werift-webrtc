@@ -99,6 +99,13 @@ pub struct TurnCredential<'a> {
 }
 
 impl<'a> TurnCredential<'a> {
+    pub(crate) fn read(r: &mut Reader<'a>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            username: r.string()?,
+            password: r.string()?,
+        })
+    }
+
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         wire::put_string(out, &self.username);
         wire::put_string(out, &self.password);
@@ -129,6 +136,20 @@ pub struct TurnConfig<'a> {
 }
 
 impl<'a> TurnConfig<'a> {
+    pub(crate) fn read(r: &mut Reader<'a>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            realm: r.string()?,
+            credentials: r.list(|r| Ok(TurnCredential::read(r)?))?,
+            software: if r.bool()? { Some(r.string()?) } else { None },
+            allocation_lifetime: if r.bool()? { Some(r.u32()?) } else { None },
+            permission_lifetime: if r.bool()? { Some(r.u32()?) } else { None },
+            channel_lifetime: if r.bool()? { Some(r.u32()?) } else { None },
+            nonce_lifetime: if r.bool()? { Some(r.u32()?) } else { None },
+            max_allocations: if r.bool()? { Some(r.u32()?) } else { None },
+            password_algorithms: if r.bool()? { Some(r.list(|r| Ok(r.u16()?))?) } else { None },
+        })
+    }
+
     pub(crate) fn write(&self, out: &mut Vec<u8>) {
         wire::put_string(out, &self.realm);
         wire::put_u32(out, self.credentials.len() as u32);
