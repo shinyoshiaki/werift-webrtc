@@ -22,7 +22,7 @@ keeps one form for the whole stream in that case). A profile that is
 neither form (RFC 3550 generic extension of a forwarded packet) is kept by
 this function; `RTCRtpSender` converts such a packet to the stream's RFC
 8285 form before calling it in `"standard"` mode and sends it unchanged in
-`"forward"` mode. A two-byte profile's appbits
+`"passthrough"` mode. A two-byte profile's appbits
 (0x1001-0x100F) are kept: an input in that form stays two-byte with the
 same profile, also when every element fits the one-byte form. The result
 is a `number`, not `ExtensionProfile`: it may be such an appbits or

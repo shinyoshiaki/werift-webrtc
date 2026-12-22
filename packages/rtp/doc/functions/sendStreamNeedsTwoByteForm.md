@@ -20,7 +20,7 @@ tracks the negotiated `a=extmap-allow-mixed`: with it,
 a forwarded packet whose element does not fit one-byte may alone use the
 two-byte form (see [selectSendExtensionProfile](selectSendExtensionProfile.md)); without it the
 stream keeps one form, and forwarded elements outside that form are
-omitted instead of mixing the forms. Its `"forward"` mode keeps such
+omitted instead of mixing the forms. Its `"passthrough"` mode keeps such
 elements by sending their packet in the two-byte form regardless.
 
 ## Parameters

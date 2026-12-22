@@ -45,7 +45,7 @@
  *   headerExtensionIds tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts, 150 seeds x 8 steps
  *             (configured, new m-line and answer RTP header extension IDs)
  *   headerExtensionMode tests/pbt/headerExtensionMode/headerExtensionModeProperty.test.ts, 300 seeds x 8 packets
- *             (`"standard"` / `"forward"` header extension forms of forwarded packets
+ *             (`"standard"` / `"passthrough"` header extension IDs, forms and drops of forwarded packets
  *             and of their NACK retransmissions, with or without RTX)
  *   answerCodecs tests/pbt/answerCodecs/answerCodecsProperty.test.ts, 300 seeds x 30 scenarios
  *             (`resolveAnswerCodecs`: send / receive sets, auxiliary codecs, acceptance)

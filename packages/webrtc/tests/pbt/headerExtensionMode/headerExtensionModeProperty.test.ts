@@ -6,10 +6,12 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import {
+  type DroppedHeaderExtensionStats,
   type Extension,
   GenericNack,
   RTCPeerConnection,
   RTCRtpSender,
+  RTP_EXTENSION_URI,
   RtcpTransportLayerFeedback,
   type RtpHeader,
   type RtpHeaderExtensionMode,
@@ -25,32 +27,35 @@ import {
 } from "./generator";
 
 /**
- * `"standard"` and `"forward"` header extension modes of `RTCRtpSender`
- * (`PeerConfig.rtpHeaderExtensionMode`) on the forwarded packets a seed
- * draws: RFC 8285 one-byte / two-byte (appbits 0x1001-0x100F included)
- * inputs with elements around the id (0, 1-14, 15-255, 256) and length
- * (0, 1-16, 17-255, 256) limits, generic RFC 3550 blocks, generic headers
- * without a block, and packets without extensions, on a one-byte (MID 1-14)
- * or two-byte (MID 15+) stream with or without `a=extmap-allow-mixed`.
+ * `"standard"` and `"passthrough"` modes of `RTCRtpSender`
+ * (`PeerConfig.rtpHeaderExtensionMode`) on the packets a seed draws: RFC 8285
+ * one-byte / two-byte (appbits 0x1001-0x100F included) inputs with elements
+ * around the id (0, 1-14, 15-255, 256) and length (0, 1-16, 17-255, 256)
+ * limits, generic RFC 3550 blocks, generic headers without a block, and
+ * packets without extensions. The sender negotiated TWCC, MID and a drawn set
+ * of other URIs, with or without `a=extmap-allow-mixed`; the packets come
+ * with or without the ID → URI list of a source connection.
  *
  * Every packet of both modes is sent (no exception) and decrypts to the same
- * header extensions. Its form and elements follow an oracle written from
- * RFC 8285 apart from `src`: werift's TWCC / MID plus the forwarded elements
- * that fit the two-byte form; without allow-mixed on a one-byte stream only
- * those that fit one-byte, in one-byte, except that `"forward"` sends a
- * packet whose built elements (a forwarded TWCC is replaced, so it does not
- * count) include one only two-byte holds in two-byte. So the two modes
- * send the same extension bytes for every RFC 8285 input whose elements fit
- * the stream's form (and for every input with allow-mixed or on a two-byte
- * stream), and `"standard"` never mixes forms without allow-mixed. A generic
- * block is rebuilt in RFC 8285 form by `"standard"` and sent unchanged (no
- * TWCC sequence taken) by `"forward"`; a generic header without a block is a
- * packet without extensions in both. The TWCC sequence of the packets that
- * carry it goes up by one each. After the packets, a drawn subset is NACKed
- * (with or without RTX): each is retransmitted once (on the RTX SSRC when
- * negotiated) with the profile and elements, TWCC aside, of its first send,
- * so a passed generic block stays unchanged and takes no TWCC sequence on
- * retransmission either; the TWCC and one-form claims include
+ * header extensions. Its form, elements and the drop counters follow an
+ * oracle written from RFC 8285 and the documented modes apart from `src`:
+ * - with a source list, an element is sent under this sender's ID for its
+ *   URI and the source's MID / RID / TWCC / abs-send-time are left out;
+ *   without one its ID is read as this sender's;
+ * - the sender's own MID and TWCC always win;
+ * - an unnegotiated element is dropped by `"standard"` and keeps its ID in
+ *   `"passthrough"` unless the sender negotiated that ID;
+ * - without allow-mixed, a one-byte stream stays one-byte in `"standard"`;
+ *   `"passthrough"` sends a packet with an element only two-byte holds in
+ *   two-byte;
+ * - a generic block is dropped by `"standard"` and sent unchanged, without a
+ *   TWCC sequence, by `"passthrough"`.
+ * So `"standard"` sends negotiated IDs only, and everything it sends
+ * `"passthrough"` sends too. The TWCC sequence of the packets that carry it
+ * goes up by one each. After the packets, a drawn subset is NACKed (with or
+ * without RTX): each is retransmitted once (on the RTX SSRC when negotiated)
+ * with the profile and elements, TWCC aside, of its first send, and is not
+ * counted as dropped again; the TWCC and one-form claims include
  * retransmissions.
  *
  * CI runs `WERIFT_HEADER_EXTENSION_MODE_SEEDS` (default 20) seeds from
@@ -64,14 +69,17 @@ const { cases, steps, title, seedSelected } = propertySeeds(
 );
 
 const exercised = {
-  forwardOnlyTwoByte: 0,
-  droppedForOneForm: 0,
+  passthroughOnlyTwoByte: 0,
+  remapped: 0,
   appbitsKept: 0,
   genericPassed: 0,
   genericRebuilt: 0,
   twoByteStream: 0,
   rtxResent: 0,
   genericResent: 0,
+  notNegotiated: 0,
+  idCollision: 0,
+  unsupportedForm: 0,
 };
 
 // RFC 8285 §4.2 / §4.3, written apart from src.
@@ -88,48 +96,74 @@ type Sent = {
   twcc?: number;
 };
 
+type Expected = Omit<Sent, "twcc"> & { dropped: DroppedHeaderExtensionStats };
+
+const noDrop = (): DroppedHeaderExtensionStats => ({
+  notNegotiated: 0,
+  idCollision: 0,
+  unsupportedForm: 0,
+  genericProfile: 0,
+});
+
+/** The source's own identifiers and per-hop values: never carried over. */
+const REPLACED_URIS: string[] = [
+  RTP_EXTENSION_URI.sdesMid,
+  RTP_EXTENSION_URI.sdesRTPStreamID,
+  RTP_EXTENSION_URI.transportWideCC,
+  RTP_EXTENSION_URI.absSendTime,
+];
+
 /** The expected extension part of a packet, or "unchanged" for a passed generic block. */
 function oracle(
   script: HeaderExtensionModeScript,
   input: ForwardedInput,
   mode: RtpHeaderExtensionMode,
-): Omit<Sent, "twcc"> | "unchanged" {
-  if (input.kind === "generic" && mode === "forward") return "unchanged";
-  const stream2 = script.midId > 14;
-  const candidates = (input.kind === "rfc8285" ? input.extensions : []).filter(
-    fitsTwo,
-  );
-  // werift's TWCC / MID, then the forwarded elements (TWCC is hop-by-hop: replaced).
-  const build = (kept: Extension[]) => {
-    const elements = new Map<number, Buffer>([
-      [TWCC_ID, Buffer.alloc(2)],
-      [script.midId, Buffer.from("0")],
-    ]);
-    for (const e of kept) {
-      if (e.id !== TWCC_ID) elements.set(e.id, e.payload);
-    }
-    return elements;
-  };
-  const forwardNeeds =
-    mode === "forward" &&
-    [...build(candidates)].some(([id, payload]) => !fitsOne({ id, payload }));
-  const keepsOne = !script.allowMixed && !stream2 && !forwardNeeds;
-  const elements = build(keepsOne ? candidates.filter(fitsOne) : candidates);
-  const all = [...elements].map(([id, payload]) => ({ id, payload }));
+): Expected | "unchanged" {
+  if (input.kind === "generic" && mode === "passthrough") return "unchanged";
+  const dropped = noDrop();
+  if (input.kind === "generic") dropped.genericProfile++;
+  const idOfUri = new Map(script.negotiated.map((e) => [e.uri, e.id]));
+  const ownIds = [TWCC_ID, script.midId];
+  const usedIds = [...ownIds, ...idOfUri.values()];
+  const stream2 = usedIds.some((id) => id > 14);
+
+  // The elements under this sender's IDs.
+  const translated: Extension[] = [];
+  for (const e of input.kind === "rfc8285" ? input.extensions : []) {
+    const uri = script.source?.find((s) => s.id === e.id)?.uri;
+    if (uri !== undefined && REPLACED_URIS.includes(uri)) continue;
+    const id = script.source
+      ? uri === undefined
+        ? undefined
+        : idOfUri.get(uri)
+      : usedIds.includes(e.id)
+        ? e.id
+        : undefined;
+    if (id !== undefined) translated.push({ id, payload: e.payload });
+    else if (mode === "standard") dropped.notNegotiated++;
+    else if (usedIds.includes(e.id)) dropped.idCollision++;
+    else translated.push(e);
+  }
+  const given = translated.filter((e) => !ownIds.includes(e.id));
+
+  const needsTwo = given.some((e) => fitsTwo(e) && !fitsOne(e));
+  const keepsOne =
+    !script.allowMixed && !stream2 && !(mode === "passthrough" && needsTwo);
+  const kept = given.filter(keepsOne ? fitsOne : fitsTwo);
+  dropped.unsupportedForm = given.length - kept.length;
   const appbits =
     input.kind === "rfc8285" &&
     isTwoByteProfile(input.profile) &&
     input.profile !== 0x1000;
-  const twoByte =
-    !keepsOne && (stream2 || all.some((e) => !fitsOne(e)) || appbits);
+  const twoByte = !keepsOne && (stream2 || needsTwo || appbits);
   const inputTwoByte =
     input.kind === "rfc8285" && isTwoByteProfile(input.profile);
   return {
     profile: twoByte ? (inputTwoByte ? input.profile : 0x1000) : 0xbede,
-    elements: [...elements]
-      .filter(([id]) => id !== TWCC_ID)
-      .sort(([a], [b]) => a - b)
-      .map(([id, payload]) => [id, [...payload]]),
+    elements: [{ id: script.midId, payload: Buffer.from("0") }, ...kept]
+      .sort((a, b) => a.id - b.id)
+      .map(({ id, payload }) => [id, [...payload]]),
+    dropped,
   };
 }
 
@@ -153,15 +187,18 @@ async function run(
 ) {
   const { sender, sendRtp, srtp } = createConnectedRtpSender({
     srtpLoopback: true,
-    headerExtensionMode: mode,
+    rtpHeaderExtensionMode: mode,
   });
   sender.prepareSend(negotiationOf(script));
   sender.setHeaderExtensionAllowMixed(script.allowMixed);
   try {
     for (const [i, input] of script.packets.entries()) {
-      await sender.sendRtp(packetOf(input, i + 1));
+      await sender.sendRtp(packetOf(input, i + 1), {
+        sourceHeaderExtensions: script.source,
+      });
     }
     const firsts = sentRtpHeaders(sendRtp).length;
+    const dropped = sender.getDroppedHeaderExtensionStats();
     if (script.nacks.length > 0) {
       const sentSeqs = sentRtpHeaders(sendRtp).map((h) => h.sequenceNumber);
       sender.handleRtcpPacket(
@@ -194,6 +231,8 @@ async function run(
       rtxSsrc: sender.rtxSsrc,
       ssrc: sender.ssrc,
       srtp: srtp!,
+      dropped,
+      droppedAfterResend: sender.getDroppedHeaderExtensionStats(),
     };
   } finally {
     sender.stop();
@@ -203,20 +242,20 @@ async function run(
 describe("header extension mode property", propertyOptions(), () => {
   test.each(cases)(
     title(
-      "standard / forward の各パケットは例外なく送られ、形式と要素は RFC 8285 の oracle どおりで、ストリームの形に入る入力では両モードが同じ拡張を送る",
+      "standard / passthrough の各パケットは例外なく送られ、形式と要素は RFC 8285 の oracle どおりで、standard は交渉済みの ID だけを、passthrough はそれをすべて含めて送る",
     ),
     async ({ seed }) => {
       // Arrange: 交渉 (allow-mixed の有無、MID id) と転送パケット列を引く
       const rng = seededRandom(seed);
       const script = drawScript(rng, steps);
 
-      // Act: 同じ入力を standard と forward の sender で送る
+      // Act: 同じ入力を standard と passthrough の sender で送る
       const standard = await run(script, "standard");
-      const forward = await run(script, "forward");
+      const passthrough = await run(script, "passthrough");
 
       for (const [mode, result] of [
         ["standard", standard],
-        ["forward", forward],
+        ["passthrough", passthrough],
       ] as const) {
         // Assert: 全パケットが送られ、受信側で同じ拡張に復号できる (RTX なしの再送は
         // 受信済み index なので SRTP の replay として拒否される。それ以外の失敗はない)
@@ -239,11 +278,12 @@ describe("header extension mode property", propertyOptions(), () => {
             expect(packet.header.extensions).toEqual(result.all[i]!.extensions);
           }
         });
+        const droppedTotal = noDrop();
         script.packets.forEach((input, i) => {
           const expected = oracle(script, input, mode);
           const header = result.headers[i]!;
           if (expected === "unchanged") {
-            // Assert: forward の汎用ブロックは profile もバイト列も変えない
+            // Assert: passthrough の汎用ブロックは profile もバイト列も変えない
             expect(header.extensionProfile).toBe(input.profile);
             expect(header.extensions).toEqual(input.extensions);
             exercised.genericPassed++;
@@ -253,9 +293,23 @@ describe("header extension mode property", propertyOptions(), () => {
           expect({
             profile: sent[i]!.profile,
             elements: sent[i]!.elements,
-          }).toEqual(expected);
+          }).toEqual({
+            profile: expected.profile,
+            elements: expected.elements,
+          });
+          for (const reason of Object.keys(droppedTotal) as Array<
+            keyof DroppedHeaderExtensionStats
+          >) {
+            droppedTotal[reason] += expected.dropped[reason];
+          }
           if (input.kind === "generic") exercised.genericRebuilt++;
         });
+        // Assert: 落とした数は理由ごとに oracle の合計と同じで、再送では増えない
+        expect(result.dropped).toEqual(droppedTotal);
+        expect(result.droppedAfterResend).toEqual(droppedTotal);
+        exercised.notNegotiated += droppedTotal.notNegotiated;
+        exercised.idCollision += droppedTotal.idCollision;
+        exercised.unsupportedForm += droppedTotal.unsupportedForm;
         // Assert: NACK した各パケットは 1 回ずつ再送され (RTX なら RTX の SSRC で包む)、
         // profile と TWCC 以外の要素は初回に送ったものと同じ
         expect(result.resent).toHaveLength(script.nacks.length);
@@ -274,7 +328,7 @@ describe("header extension mode property", propertyOptions(), () => {
             elements: first.elements,
           });
           if (oracle(script, script.packets[original]!, mode) === "unchanged") {
-            // Assert: forward の汎用ブロックは再送でも profile もバイト列も変えない
+            // Assert: passthrough の汎用ブロックは再送でも profile もバイト列も変えない
             expect(header.extensions).toEqual(
               script.packets[original]!.extensions,
             );
@@ -298,29 +352,38 @@ describe("header extension mode property", propertyOptions(), () => {
         }
       }
 
-      // Assert: forward 固有の場合 (one-byte ストリームで two-byte にしか入らない要素) 以外は両モードが同じ拡張を送る
-      const stream2 = script.midId > 14;
+      const negotiatedIds = [
+        TWCC_ID,
+        script.midId,
+        ...script.negotiated.map((e) => e.id),
+      ];
+      const stream2 = negotiatedIds.some((id) => id > 14);
       if (stream2) exercised.twoByteStream++;
       script.packets.forEach((input, i) => {
-        if (input.kind === "generic") return;
         const s = summarize(standard.headers[i]!);
-        const f = summarize(forward.headers[i]!);
-        const forwardOnly =
-          input.kind === "rfc8285" &&
+        // Assert: standard が送るのは交渉済みの ID だけ
+        for (const [id] of s.elements) expect(negotiatedIds).toContain(id);
+        if (input.kind === "generic") return;
+        // Assert: standard が送った要素は passthrough も同じ値で送る
+        const p = summarize(passthrough.headers[i]!);
+        expect(p.elements).toEqual(expect.arrayContaining(s.elements));
+        if (
           !script.allowMixed &&
           !stream2 &&
-          input.extensions.some(
-            (e) => e.id !== TWCC_ID && fitsTwo(e) && !fitsOne(e),
-          );
-        if (forwardOnly) {
-          exercised.forwardOnlyTwoByte++;
-          expect(isTwoByteProfile(f.profile)).toBe(true);
-          return;
+          isTwoByteProfile(p.profile) &&
+          !isTwoByteProfile(s.profile)
+        ) {
+          exercised.passthroughOnlyTwoByte++;
         }
-        expect({ profile: f.profile, elements: f.elements }).toEqual({
-          profile: s.profile,
-          elements: s.elements,
-        });
+        if (
+          script.source &&
+          s.elements.some(
+            ([id]) =>
+              id !== script.midId && !input.extensions.some((e) => e.id === id),
+          )
+        ) {
+          exercised.remapped++;
+        }
         if (
           input.kind === "rfc8285" &&
           isTwoByteProfile(input.profile) &&
@@ -329,43 +392,37 @@ describe("header extension mode property", propertyOptions(), () => {
         ) {
           exercised.appbitsKept++;
         }
-        if (
-          input.kind === "rfc8285" &&
-          s.elements.length < input.extensions.length
-        ) {
-          exercised.droppedForOneForm++;
-        }
       });
     },
   );
 
   test.each(cases)(
     title(
-      "headerExtensionMode の未知の値は PeerConfig・sender options・setter で同じ TypeError になり、sender の値は変わらない",
+      "rtpHeaderExtensionMode の未知の値は PeerConfig・sender options・setter で同じ TypeError になり、sender の値は変わらない",
     ),
     ({ seed }) => {
       // Arrange: 既知の値と大文字小文字や綴りだけ違う値を引く
       const rng = seededRandom(seed);
       const invalid = rng.pick([
-        "Forward",
-        "forwarding",
+        "Passthrough",
+        "forward",
         "STANDARD",
         "",
         " standard",
-        "passthrough",
-        `forward${rng.int(0, 100)}`,
+        "pass-through",
+        `passthrough${rng.int(0, 100)}`,
       ]) as RtpHeaderExtensionMode;
-      const initial = rng.pick(["standard", "forward"] as const);
+      const initial = rng.pick(["standard", "passthrough"] as const);
       const sender = new RTCRtpSender("audio", {
-        headerExtensionMode: initial,
+        rtpHeaderExtensionMode: initial,
       });
 
       // Act: 3 か所に同じ不正値を渡す
       const errors = [
         () => new RTCPeerConnection({ rtpHeaderExtensionMode: invalid }),
-        () => new RTCRtpSender("audio", { headerExtensionMode: invalid }),
+        () => new RTCRtpSender("audio", { rtpHeaderExtensionMode: invalid }),
         () => {
-          sender.headerExtensionMode = invalid;
+          sender.rtpHeaderExtensionMode = invalid;
         },
       ].map((act) => {
         try {
@@ -380,23 +437,18 @@ describe("header extension mode property", propertyOptions(), () => {
       for (const error of errors) {
         expect(error).toBeInstanceOf(TypeError);
         expect(error!.message).toBe(
-          "rtpHeaderExtensionMode must be one of standard, forward",
+          "rtpHeaderExtensionMode must be one of standard, passthrough",
         );
       }
-      expect(sender.headerExtensionMode).toBe(initial);
+      expect(sender.rtpHeaderExtensionMode).toBe(initial);
       sender.stop();
     },
   );
 
   test.skipIf(seedSelected)("引いた入力が各分岐に届いている", () => {
-    // Assert: forward 固有の two-byte、one-byte に揃えるための削除、appbits の保持、汎用ブロックの両扱い、two-byte ストリーム、RTX の再送、汎用ブロックの再送がどれも出る
-    expect(exercised.forwardOnlyTwoByte).toBeGreaterThan(0);
-    expect(exercised.droppedForOneForm).toBeGreaterThan(0);
-    expect(exercised.appbitsKept).toBeGreaterThan(0);
-    expect(exercised.genericPassed).toBeGreaterThan(0);
-    expect(exercised.genericRebuilt).toBeGreaterThan(0);
-    expect(exercised.twoByteStream).toBeGreaterThan(0);
-    expect(exercised.rtxResent).toBeGreaterThan(0);
-    expect(exercised.genericResent).toBeGreaterThan(0);
+    // Assert: passthrough 固有の two-byte、ID の付け替え、落とす理由の各種、appbits の保持、汎用ブロックの両扱い、two-byte ストリーム、RTX と汎用ブロックの再送がどれも出る
+    for (const [branch, count] of Object.entries(exercised)) {
+      expect(count, branch).toBeGreaterThan(0);
+    }
   });
 });

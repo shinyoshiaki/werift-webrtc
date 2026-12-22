@@ -114,6 +114,9 @@ export interface PeerConfig {
    *   abs-send-time elements are stamped; the opaque generic extension block
    *   is not carried in that form. Prefer 1-14 for peers that may not read
    *   the two-byte form.
+   * - A packet forwarded from another connection is sent with the extensions
+   *   negotiated here only, matched by URI (see
+   *   {@link PeerConfig.rtpHeaderExtensionMode}). List every URI to forward.
    * - An extension without `id` gets one: the explicit `id` of the same URI
    *   if there is one, else the ID this connection already gave that URI
    *   (same kind first), else the smallest ID no other URI uses or reserves
@@ -577,21 +580,28 @@ export interface PeerConfig {
   >;
   /**
    * How each new sender sends the header extensions of packets given to
-   * `sendRtp()` (werift extension, {@link RtpHeaderExtensionMode}).
-   * `setConfiguration()` may change it; the new value applies to senders
-   * created afterwards (`RTCRtpSender.headerExtensionMode` changes one sender).
-   * - `"standard"` (default): for WebRTC peers. Every packet carries the
-   *   negotiated MID / RID / TWCC / abs-send-time, and a stream keeps one
-   *   RFC 8285 form unless `a=extmap-allow-mixed` was negotiated, so
-   *   forwarded elements outside that form and a generic RFC 3550 profile
-   *   block are dropped.
-   * - `"forward"`: for SFU / relays that must keep the forwarded header
-   *   extensions. A generic RFC 3550 profile block is sent unchanged, and
-   *   that packet carries none of werift's extensions (no TWCC sequence, so
-   *   the bandwidth estimator does not see it). An RFC 8285 element that does
-   *   not fit one-byte switches only its packet to two-byte, also when the
+   * `sendRtp()` or received on its track (werift extension,
+   * {@link RtpHeaderExtensionMode}). `setConfiguration()` may change it; the
+   * new value applies to senders created afterwards
+   * (`RTCRtpSender.rtpHeaderExtensionMode` changes one sender).
+   * - `"standard"` (default): for WebRTC peers, also when an SFU forwards a
+   *   received track. Every packet carries the sender's own MID / RID / TWCC /
+   *   abs-send-time. Other extensions both connections negotiated are sent
+   *   under this connection's ID for the same URI; those it did not negotiate
+   *   and a generic RFC 3550 profile block are dropped. A stream keeps one
+   *   RFC 8285 form unless `a=extmap-allow-mixed` was negotiated, so elements
+   *   outside that form are dropped too.
+   * - `"passthrough"`: for a receiver of your own that reads data the SDP does
+   *   not describe. As `"standard"`, but unnegotiated elements keep their ID
+   *   (dropped if this connection uses that ID), a generic RFC 3550 profile
+   *   block is sent unchanged on a packet without werift's extensions (no TWCC
+   *   sequence, so the bandwidth estimator does not see it), and an element
+   *   that does not fit one-byte switches its packet to two-byte, also when the
    *   peer did not offer `a=extmap-allow-mixed` (RFC 8285 §6).
+   *
+   * `RTCRtpSender.getDroppedHeaderExtensionStats()` counts what was dropped.
    * @see tests/media/rtpSender.test.ts "rtpHeaderExtensionMode は既定 standard で、指定した値が新しい sender に渡り、setConfiguration 後は以降の sender に使われる"
+   * @see tests/media/headerExtensionForwarding.test.ts
    */
   rtpHeaderExtensionMode: RtpHeaderExtensionMode;
   /**

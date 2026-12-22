@@ -119,8 +119,8 @@ export function createConnectedRtpSender(options?: {
   srtpLoopback?: boolean;
   /** `RTCRtpSenderOptions.retransmissionHistory` */
   retransmissionHistory?: RetransmissionHistoryOptions;
-  /** `RTCRtpSenderOptions.headerExtensionMode` */
-  headerExtensionMode?: RTCRtpSenderOptions["headerExtensionMode"];
+  /** `RTCRtpSenderOptions.rtpHeaderExtensionMode` */
+  rtpHeaderExtensionMode?: RTCRtpSenderOptions["rtpHeaderExtensionMode"];
 }) {
   const kind = options?.kind ?? "audio";
   const track = options?.track ?? new MediaStreamTrack({ kind, remote: true });
@@ -128,7 +128,7 @@ export function createConnectedRtpSender(options?: {
   dtls.state = "connected";
   const sender = new RTCRtpSender(track, {
     retransmissionHistory: options?.retransmissionHistory,
-    headerExtensionMode: options?.headerExtensionMode,
+    rtpHeaderExtensionMode: options?.rtpHeaderExtensionMode,
   });
   sender.setDtlsTransport(dtls);
 

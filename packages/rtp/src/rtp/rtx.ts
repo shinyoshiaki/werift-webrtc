@@ -2,6 +2,11 @@
 
 import { RtpHeader, RtpPacket } from "./rtp";
 
+/**
+ * The original packet of an RTX packet (RFC 4588). Its header extensions are
+ * those the RTX packet carries: a sender copies the original's onto it (§4).
+ * @see tests/rtp/rtx.test.ts "unwrapRtx は RTX パケットの extension profile と拡張を復元パケットへ引き継ぐ"
+ */
 export function unwrapRtx(rtx: RtpPacket, payloadType: number, ssrc: number) {
   if (rtx.payload.length < 2) {
     throw new Error("RTX payload too short");
@@ -13,6 +18,12 @@ export function unwrapRtx(rtx: RtpPacket, payloadType: number, ssrc: number) {
       sequenceNumber: rtx.payload.readUInt16BE(0),
       timestamp: rtx.header.timestamp,
       ssrc,
+      extension: rtx.header.extension,
+      extensionProfile: rtx.header.extensionProfile,
+      extensions: rtx.header.extensions.map(({ id, payload }) => ({
+        id,
+        payload,
+      })),
     }),
     rtx.payload.subarray(2),
   );

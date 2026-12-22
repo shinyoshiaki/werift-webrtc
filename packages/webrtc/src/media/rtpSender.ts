@@ -38,6 +38,7 @@ import {
   GenericNack,
   isPaddingOnlyRtpPacket,
   isTwoByteExtensionProfile,
+  mapForwardedHeaderExtensions,
   PictureLossIndication,
   ReceiverEstimatedMaxBitrate,
   RedEncoder,
@@ -71,6 +72,7 @@ import type {
 } from "./parameters";
 import {
   assertRtpHeaderExtensionMode,
+  type DroppedHeaderExtensionStats,
   type RtpHeaderExtensionMode,
 } from "./rtpHeaderExtensionMode";
 import {
@@ -123,6 +125,19 @@ export type {
 const log = debug("werift:packages/webrtc/src/media/rtpSender.ts");
 const redPacketLog = debug("packages/rtp/src/rtp/red/packet.ts");
 
+/** Options of {@link RTCRtpSender.sendRtp} (werift extension). */
+export type SendRtpOptions = {
+  /**
+   * The ID → URI list of the connection the packet came from, normally
+   * `info.headerExtensions` of {@link MediaStreamTrack.onReceiveRtp}. Its
+   * header extensions are then sent under the IDs this sender negotiated for
+   * the same URIs. When omitted, the packet's IDs are read as this sender's.
+   * `replaceTrack(receivedTrack)` does this without the option.
+   * @see tests/media/headerExtensionForwarding.test.ts
+   */
+  sourceHeaderExtensions?: readonly { id: number; uri: string }[];
+};
+
 export type RTCRtpSenderOptions = {
   /**
    * Initial send-side bandwidth estimator. When omitted, the default is
@@ -139,11 +154,11 @@ export type RTCRtpSenderOptions = {
    */
   retransmissionHistory?: RetransmissionHistoryOptions;
   /**
-   * How forwarded packets' header extensions are sent. Default
+   * How the header extensions of given packets are sent. Default
    * `"standard"`. See {@link RtpHeaderExtensionMode}.
-   * @see tests/media/rtpSender.test.ts "forward モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
+   * @see tests/media/rtpSender.test.ts "passthrough モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
    */
-  headerExtensionMode?: RtpHeaderExtensionMode;
+  rtpHeaderExtensionMode?: RtpHeaderExtensionMode;
 };
 
 // RTCRtpSender sends one media stream: negotiation parameters, track binding,
@@ -269,20 +284,26 @@ export class RTCRtpSender {
    * are omitted instead of switching the whole stream.
    */
   private headerExtensionAllowMixed = true;
-  private headerExtensionModeValue: RtpHeaderExtensionMode = "standard";
+  private rtpHeaderExtensionModeValue: RtpHeaderExtensionMode = "standard";
+  private readonly droppedHeaderExtensions: DroppedHeaderExtensionStats = {
+    notNegotiated: 0,
+    idCollision: 0,
+    unsupportedForm: 0,
+    genericProfile: 0,
+  };
   /**
-   * How forwarded packets' header extensions are sent (see
+   * How the header extensions of given packets are sent (see
    * {@link RtpHeaderExtensionMode}). Applies from the next `sendRtp()`. Any
    * other value throws a `TypeError` and keeps the current mode.
-   * @see tests/media/rtpSender.test.ts "forward モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
-   * @see tests/media/rtpSender.test.ts "headerExtensionMode の不正値は PeerConfig・sender options・setter のどこでも同じ TypeError になり、値は変わらない"
+   * @see tests/media/rtpSender.test.ts "passthrough モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
+   * @see tests/media/rtpSender.test.ts "rtpHeaderExtensionMode の不正値は PeerConfig・sender options・setter のどこでも同じ TypeError になり、値は変わらない"
    */
-  get headerExtensionMode(): RtpHeaderExtensionMode {
-    return this.headerExtensionModeValue;
+  get rtpHeaderExtensionMode(): RtpHeaderExtensionMode {
+    return this.rtpHeaderExtensionModeValue;
   }
-  set headerExtensionMode(mode: RtpHeaderExtensionMode) {
+  set rtpHeaderExtensionMode(mode: RtpHeaderExtensionMode) {
     assertRtpHeaderExtensionMode(mode);
-    this.headerExtensionModeValue = mode;
+    this.rtpHeaderExtensionModeValue = mode;
   }
   /** @internal Set by the negotiation from the transceiver. */
   setHeaderExtensionAllowMixed(allowMixed: boolean) {
@@ -319,7 +340,7 @@ export class RTCRtpSender {
   private readonly writtenTimeline = new WrittenRtpTimeline();
   /** @internal sent media packets for NACK; cleared on source switch and stop. */
   readonly retransmissionHistory: RetransmissionHistory;
-  private readonly pendingRtp: PendingRtpQueue;
+  private readonly pendingRtp: PendingRtpQueue<SendRtpOptions>;
   /**
    * Bumped on replaceTrack / detachTrack / onSourceChanged. Media accepted
    * under an older epoch is dropped before it can allocate seq/timestamp, so
@@ -390,9 +411,9 @@ export class RTCRtpSender {
     this.retransmissionHistory = new RetransmissionHistory(
       options.retransmissionHistory,
     );
-    if (options.headerExtensionMode !== undefined) {
+    if (options.rtpHeaderExtensionMode !== undefined) {
       // Same TypeError as PeerConfig.rtpHeaderExtensionMode.
-      this.headerExtensionMode = options.headerExtensionMode;
+      this.rtpHeaderExtensionMode = options.rtpHeaderExtensionMode;
     }
     this.kind =
       typeof this.trackOrKind === "string"
@@ -764,7 +785,8 @@ export class RTCRtpSender {
   private drainPendingRtp() {
     return this.pendingRtp.drain(
       () => this.canSendRtp(),
-      (packet, sourceEpoch) => this.dispatchMedia(packet, sourceEpoch),
+      (packet, sourceEpoch, options) =>
+        this.dispatchMedia(packet, sourceEpoch, options),
     );
   }
 
@@ -780,8 +802,10 @@ export class RTCRtpSender {
     track.id = this.trackId;
 
     const { unSubscribe: unSubscribeRtp } = track.onReceiveRtp.subscribe(
-      async (rtp) => {
-        await this.sendRtp(rtp);
+      async (rtp, _extensions, info) => {
+        await this.sendRtp(rtp, {
+          sourceHeaderExtensions: info?.headerExtensions,
+        });
       },
     );
     const { unSubscribe: unSubscribeSourceChanged } =
@@ -1037,12 +1061,17 @@ export class RTCRtpSender {
     log("notifySourceChanged", sequenceNumber, from, timestampStep);
   }
 
-  private dispatchMedia(packet: RtpPacket, sourceEpoch: number) {
+  private dispatchMedia(
+    packet: RtpPacket,
+    sourceEpoch: number,
+    { sourceHeaderExtensions }: SendRtpOptions,
+  ) {
     return this.dispatchOutgoing(
       () =>
         this.sendRtpInternal(packet, {
           injectProbePadding: true,
           sourceEpoch,
+          sourceHeaderExtensions,
         }),
       { kind: "media", bytes: estimateOutgoingBytes(packet), sourceEpoch },
     );
@@ -1069,7 +1098,7 @@ export class RTCRtpSender {
    * Send immediately by default or queue until DTLS is ready when pending RTP
    * is enabled. Each call settles only after its own packet is sent or dropped.
    */
-  async sendRtp(rtp: Buffer | RtpPacket) {
+  async sendRtp(rtp: Buffer | RtpPacket, options: SendRtpOptions = {}) {
     if (this.stopped) {
       return;
     }
@@ -1094,11 +1123,11 @@ export class RTCRtpSender {
       const packet = Buffer.isBuffer(rtp)
         ? RtpPacket.deSerialize(rtp)
         : rtp.clone();
-      await this.dispatchMedia(packet, this.sourceEpoch);
+      await this.dispatchMedia(packet, this.sourceEpoch, options);
       return;
     }
     await new Promise<void>((resolve, reject) => {
-      this.pendingRtp.enqueue(rtp, this.sourceEpoch, resolve, reject);
+      this.pendingRtp.enqueue(rtp, this.sourceEpoch, options, resolve, reject);
       void this.drainPendingRtp();
     });
   }
@@ -1250,6 +1279,8 @@ export class RTCRtpSender {
       isRetransmission?: boolean;
       /** Source epoch at sendRtp acceptance; stale media is dropped. */
       sourceEpoch?: number;
+      /** See {@link SendRtpOptions.sourceHeaderExtensions}. */
+      sourceHeaderExtensions?: SendRtpOptions["sourceHeaderExtensions"];
       /** Called once the packet was written to the DTLS transport. */
       onWritten?: () => void;
       /**
@@ -1337,16 +1368,23 @@ export class RTCRtpSender {
     const inputProfileIsRfc8285 =
       header.extensionProfile === ExtensionProfiles.OneByte ||
       isTwoByteExtensionProfile(header.extensionProfile);
-    const forwardMode = this.headerExtensionMode === "forward";
+    const passthrough = this.rtpHeaderExtensionMode === "passthrough";
+    // A retransmission starts from what was sent, so it drops nothing again.
+    const countDropped = (
+      reason: keyof DroppedHeaderExtensionStats,
+      count: number,
+    ) => {
+      this.droppedHeaderExtensions[reason] += count;
+    };
     // `extension` set with no block is a packet without extensions.
     const passesGenericBlock =
-      forwardMode && !inputProfileIsRfc8285 && header.extensions.length > 0;
+      passthrough && !inputProfileIsRfc8285 && header.extensions.length > 0;
     if (passesGenericBlock) {
-      // "forward": a generic RFC 3550 profile block is sent unchanged. It
+      // "passthrough": a generic RFC 3550 profile block is sent unchanged. It
       // cannot share the header with RFC 8285 elements, so the extensions
       // werift writes (MID / RID / TWCC / abs-send-time) are not added to
       // this packet.
-      // Test: tests/media/rtpSender.test.ts "forward モードでは汎用 profile の拡張ブロックをそのまま送り、werift の拡張は足さない"
+      // Test: tests/media/rtpSender.test.ts "passthrough モードでは汎用 profile の拡張ブロックをそのまま送り、werift の拡張は足さない"
     } else {
       // A generic RFC 3550 profile block is opaque, so it cannot be carried
       // next to RFC 8285 elements: rebuild the packet in the stream's RFC 8285
@@ -1354,14 +1392,22 @@ export class RTCRtpSender {
       // stamped. Forwarded RFC 8285 elements are dropped when they cannot
       // fit the chosen form: without extmap-allow-mixed every packet of a
       // one-byte stream is one-byte (also an appbits two-byte input whose
-      // elements fit). Only "forward" differs, and only for a packet that
-      // carries an element one-byte cannot hold: that packet alone is sent
-      // in two-byte instead of dropping the element.
-      // Test: tests/media/rtpSender.test.ts "forward モードでも要素がすべて one-byte に収まるパケットは standard と同じバイト列で送る (appbits 付き two-byte 入力を含む)"
-      const forwarded = (inputProfileIsRfc8285 ? header.extensions : []).filter(
-        fitsTwoByteExtensionForm,
+      // elements fit). "passthrough" sends a packet that carries an element
+      // one-byte cannot hold in two-byte instead of dropping the element.
+      // Test: tests/media/rtpSender.test.ts "passthrough モードでも要素がすべて one-byte に収まるパケットは standard と同じバイト列で送る (appbits 付き two-byte 入力を含む)"
+      // IDs are translated by URI: the source connection's IDs mean nothing
+      // to the peer of this one.
+      const mapped = mapForwardedHeaderExtensions(
+        inputProfileIsRfc8285 ? header.extensions : [],
+        this.headerExtensions,
+        opts.sourceHeaderExtensions,
+        passthrough,
       );
+      countDropped("notNegotiated", mapped.notNegotiated);
+      countDropped("idCollision", mapped.idCollision);
+      const forwarded = mapped.extensions.filter(fitsTwoByteExtensionForm);
       if (!inputProfileIsRfc8285) {
+        countDropped("genericProfile", header.extensions.length > 0 ? 1 : 0);
         header.extensionProfile = ExtensionProfiles.OneByte;
       }
       header.extensions = buildSendHeaderExtensions(
@@ -1375,7 +1421,7 @@ export class RTCRtpSender {
         !this.headerExtensionAllowMixed && !streamUsesTwoByte;
       const keepsOneForm =
         oneFormStream &&
-        !(forwardMode && !header.extensions.every(fitsOneByteExtensionForm));
+        !(passthrough && !header.extensions.every(fitsOneByteExtensionForm));
       if (keepsOneForm && !forwarded.every(fitsOneByteExtensionForm)) {
         header.extensions = buildSendHeaderExtensions(
           forwarded.filter(fitsOneByteExtensionForm),
@@ -1383,6 +1429,13 @@ export class RTCRtpSender {
           streamIds,
         );
       }
+      // An element replaced by werift's own value is no drop: its ID is sent.
+      countDropped(
+        "unsupportedForm",
+        mapped.extensions.filter(
+          ({ id }) => !header.extensions.some((e) => e.id === id),
+        ).length,
+      );
       // RFC 8285: IDs above 14 (or long SDES values) need the two-byte form.
       // Test: tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
       // `RtpHeader.extensionProfile` holds any received profile (appbits too).
@@ -1489,7 +1542,7 @@ export class RTCRtpSender {
 
     // A passed-through generic block is not werift's: its bytes are not
     // stamped and it takes no transport-wide sequence.
-    // Test: tests/media/rtpSender.test.ts "forward モードの汎用 profile は交渉済み ID と同じ id のブロックでも書き換えず、TWCC 連番も消費しない"
+    // Test: tests/media/rtpSender.test.ts "passthrough モードの汎用 profile は交渉済み ID と同じ id のブロックでも書き換えず、TWCC 連番も消費しない"
     const packetWideSeq = passesGenericBlock
       ? undefined
       : stampHopByHopExtensions(header, this.headerExtensions, {
@@ -1617,6 +1670,15 @@ export class RTCRtpSender {
       () => this.isSendAlive(generation, sourceEpoch),
       () => this.sendWaitSignal(sourceEpoch),
     );
+  }
+
+  /**
+   * Werift extension: header extension data of given packets this sender did
+   * not send, by reason (see {@link RtpHeaderExtensionMode}).
+   * @see tests/media/headerExtensionForwarding.test.ts "落とした拡張は理由ごとに数え、再送では数えない"
+   */
+  getDroppedHeaderExtensionStats(): DroppedHeaderExtensionStats {
+    return { ...this.droppedHeaderExtensions };
   }
 
   /** Werift extension: counters of the NACK retransmission history. */

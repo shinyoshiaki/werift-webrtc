@@ -73,6 +73,13 @@ export type RtpReceivePacketType =
 
 export type RtpReceiveInfo = {
   type: RtpReceivePacketType;
+  /**
+   * What the header extension IDs of the packet mean: the ID → URI list its
+   * connection had negotiated at delivery. Pass it to `RTCRtpSender.sendRtp()`
+   * as `sourceHeaderExtensions` when forwarding the packet. Unset for a packet
+   * that was not received from a connection.
+   */
+  headerExtensions?: readonly { id: number; uri: string }[];
 };
 
 /** Options of {@link MediaStreamTrack.notifySourceChanged}. */

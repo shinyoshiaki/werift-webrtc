@@ -67,6 +67,51 @@ describe("rtp/rtx", () => {
     },
   );
 
+  test.each([
+    {
+      name: "one-byte",
+      profile: 0xbede,
+      extensions: [{ id: 5, payload: Buffer.from([7]) }],
+    },
+    {
+      name: "appbits 付き two-byte",
+      profile: 0x1003,
+      extensions: [{ id: 20, payload: Buffer.from([1, 2]) }],
+    },
+    {
+      name: "汎用 profile",
+      profile: 0xabcd,
+      extensions: [{ id: 0, payload: Buffer.from([1, 2, 3, 4]) }],
+    },
+    { name: "拡張なし", profile: 0xbede, extensions: [] },
+  ])(
+    "unwrapRtx は RTX パケットの extension profile と拡張を復元パケットへ引き継ぐ ($name)",
+    ({ profile, extensions }) => {
+      // Arrange: 拡張を持つ元パケットを RTX に包んで書き、読み戻したもの
+      const original = new RtpPacket(
+        new RtpHeader({
+          payloadType: 96,
+          sequenceNumber: 7,
+          ssrc: 0x11223344,
+          extension: extensions.length > 0,
+          extensionProfile: profile as ExtensionProfile,
+          extensions,
+        }),
+        Buffer.from([9]),
+      );
+      const rtx = RtpPacket.deSerialize(
+        wrapRtx(original, 97, 1, 0x55667788).serialize(),
+      );
+
+      // Act: 元のパケットに戻す
+      const restored = unwrapRtx(rtx, 96, 0x11223344);
+
+      // Assert: 書いたバイト列が元のパケットと同じ (profile と拡張を含む)
+      expect(restored.serialize()).toEqual(original.serialize());
+      expect(restored.header.extensions).toEqual(extensions);
+    },
+  );
+
   test("unwrap rejects RTX payload shorter than 2 bytes", () => {
     // Arrange: original seq を載せられない短い RTX
     const rtx = new RtpPacket(

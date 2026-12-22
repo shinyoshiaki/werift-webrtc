@@ -20,19 +20,6 @@ instance created from [PeerConfig.bandwidthEstimator](../interfaces/PeerConfig.m
 
 ***
 
-### headerExtensionMode?
-
-> `optional` **headerExtensionMode?**: [`RtpHeaderExtensionMode`](RtpHeaderExtensionMode.md)
-
-How forwarded packets' header extensions are sent. Default
-`"standard"`. See [RtpHeaderExtensionMode](RtpHeaderExtensionMode.md).
-
-#### See
-
-tests/media/rtpSender.test.ts "forward モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
-
-***
-
 ### pendingRtp?
 
 > `optional` **pendingRtp?**: `boolean` \| [`PendingRtpOptions`](PendingRtpOptions.md)
@@ -51,3 +38,16 @@ the last 128 media packets, no age limit.
 #### See
 
 tests/media/retransmissionHistory.test.ts
+
+***
+
+### rtpHeaderExtensionMode?
+
+> `optional` **rtpHeaderExtensionMode?**: [`RtpHeaderExtensionMode`](RtpHeaderExtensionMode.md)
+
+How the header extensions of given packets are sent. Default
+`"standard"`. See [RtpHeaderExtensionMode](RtpHeaderExtensionMode.md).
+
+#### See
+
+tests/media/rtpSender.test.ts "passthrough モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"

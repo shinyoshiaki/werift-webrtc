@@ -235,7 +235,19 @@ export class RTCRtpReceiver {
   /** Media payload type last received on each SSRC (RTX resolved to its media SSRC). */
   private payloadTypeBySsrc: { [ssrc: number]: number } = {};
 
-  constructor(config: PeerConfig, kind: Kind, rtcpSsrc: number) {
+  private readonly negotiatedHeaderExtensions?: () => RtpReceiveInfo["headerExtensions"];
+
+  /**
+   * @param negotiatedHeaderExtensions Internal: the ID → URI list of the
+   * connection, delivered with each packet (`RtpReceiveInfo.headerExtensions`).
+   */
+  constructor(
+    config: PeerConfig,
+    kind: Kind,
+    rtcpSsrc: number,
+    negotiatedHeaderExtensions?: () => RtpReceiveInfo["headerExtensions"],
+  ) {
+    this.negotiatedHeaderExtensions = negotiatedHeaderExtensions;
     this.config = config;
     this.kind = kind;
     this.rtcpSsrc = rtcpSsrc;
@@ -1751,6 +1763,8 @@ export class RTCRtpReceiver {
     extensions: Extensions,
     info: RtpReceiveInfo,
   ) {
+    const headerExtensions = this.negotiatedHeaderExtensions?.();
+    if (headerExtensions) info = { ...info, headerExtensions };
     if (this.config.filterProbePaddingOnReceiveRtp === true) {
       const compacted = this.compactProbePaddingSequence(packet, info);
       if (!compacted) {

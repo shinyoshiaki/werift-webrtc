@@ -198,6 +198,20 @@ Test / observation view: SSRCs that have a route packets taught.
 
 ***
 
+### negotiatedHeaderExtensions
+
+#### Get Signature
+
+> **get** **negotiatedHeaderExtensions**(): readonly `object`[]
+
+Internal: the header extensions received packets are read with.
+
+##### Returns
+
+readonly `object`[]
+
+***
+
 ### routeEntries
 
 #### Get Signature

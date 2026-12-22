@@ -168,6 +168,7 @@ import {
   buildSendHeaderExtensions,
   fitsOneByteExtensionForm,
   fitsTwoByteExtensionForm,
+  mapForwardedHeaderExtensions,
   selectSendExtensionProfile,
   sendStreamNeedsTwoByteForm,
   stampHopByHopExtensions,
@@ -954,7 +955,15 @@ export function sendHeaderExtensionsSummary(): number {
     { id: 1, uri: RTP_EXTENSION_URI.sdesMid },
     { id: 2, uri: RTP_EXTENSION_URI.transportWideCC },
   ];
-  const built = buildSendHeaderExtensions([], negotiated, { mid: "m" });
+  const mapped = mapForwardedHeaderExtensions(
+    [{ id: 5, payload: Buffer.from([1]) }],
+    negotiated,
+    [{ id: 5, uri: RTP_EXTENSION_URI.audioLevelIndication }],
+    false,
+  );
+  const built = buildSendHeaderExtensions(mapped.extensions, negotiated, {
+    mid: "m",
+  });
   const header = { extensions: built };
   const seq = stampHopByHopExtensions(header, negotiated, {
     twccOn: true,
@@ -966,7 +975,14 @@ export function sendHeaderExtensionsSummary(): number {
     (built.every(fitsTwoByteExtensionForm) ? 1 : 0);
   const twoByteStream = sendStreamNeedsTwoByteForm(negotiated, { mid: "m" });
   const profile = selectSendExtensionProfile(0xbede, built, twoByteStream);
-  return built.length + (seq ?? -1) + fits + profile;
+  return (
+    built.length +
+    (seq ?? -1) +
+    fits +
+    profile +
+    mapped.notNegotiated +
+    mapped.idCollision
+  );
 }
 
 /** SRTP profiles and salt length constants. */

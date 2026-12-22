@@ -12,11 +12,25 @@ import { createAudioCodec, createRtxCodec } from "../../fixture";
 /** TWCC is always negotiated as id 3 (hop-by-hop: forwarded values are not kept). */
 export const TWCC_ID = 3;
 
+export type IdUri = { id: number; uri: string };
+
+/** URIs werift gives no meaning to in the send path. */
+const PLAIN_URIS = [
+  RTP_EXTENSION_URI.audioLevelIndication,
+  RTP_EXTENSION_URI.videoOrientation,
+  RTP_EXTENSION_URI.dependencyDescriptor,
+  "urn:example:private",
+];
+
 /** One drawn stream: its negotiation and the forwarded packets sent on it. */
 export type HeaderExtensionModeScript = {
   allowMixed: boolean;
   /** MID id: 1-14 keeps a one-byte stream, 15 or above makes it two-byte. */
   midId: number;
+  /** Other negotiated extensions; an id of 15 or above also makes the stream two-byte. */
+  negotiated: IdUri[];
+  /** `sourceHeaderExtensions` given to every `sendRtp()`, if any. */
+  source?: IdUri[];
   packets: ForwardedInput[];
   /** RTX negotiated: retransmissions go out wrapped on the RTX SSRC. */
   rtx: boolean;
@@ -85,13 +99,52 @@ function drawPacket(rng: SeededRandom): ForwardedInput {
   }
 }
 
+/** Distinct ids (without `taken`) for a random subset of `uris`. */
+function drawIdUris(
+  rng: SeededRandom,
+  uris: readonly string[],
+  taken: number[],
+): IdUri[] {
+  const used = new Set([0, 256, ...taken]);
+  const drawn: IdUri[] = [];
+  for (const uri of uris) {
+    const id = idNear(rng);
+    if (used.has(id) || !rng.chance(0.7)) continue;
+    used.add(id);
+    drawn.push({ id, uri });
+  }
+  return drawn;
+}
+
 export function drawScript(
   rng: SeededRandom,
   steps: number,
 ): HeaderExtensionModeScript {
+  const midId = rng.pick([4, 14, 15, 20]);
   return {
     allowMixed: rng.chance(0.5),
-    midId: rng.pick([4, 14, 15, 20]),
+    midId,
+    negotiated: drawIdUris(
+      rng,
+      // half of the streams keep the one-byte form unless the MID id is large
+      PLAIN_URIS,
+      rng.chance(0.5)
+        ? [TWCC_ID, midId, 15, 16, 20, 254, 255]
+        : [TWCC_ID, midId],
+    ),
+    source: rng.chance(0.6)
+      ? drawIdUris(
+          rng,
+          [
+            RTP_EXTENSION_URI.sdesMid,
+            RTP_EXTENSION_URI.sdesRTPStreamID,
+            RTP_EXTENSION_URI.transportWideCC,
+            RTP_EXTENSION_URI.absSendTime,
+            ...PLAIN_URIS,
+          ],
+          [],
+        )
+      : undefined,
     packets: Array.from({ length: steps }, () => drawPacket(rng)),
     rtx: rng.chance(0.5),
     nacks: Array.from({ length: steps }, (_, i) => i).filter(() =>
@@ -100,7 +153,7 @@ export function drawScript(
   };
 }
 
-/** The `prepareSend` parameters of a script: opus (+ RTX), MID "0", TWCC 3, MID `midId`. */
+/** The `prepareSend` parameters of a script: opus (+ RTX), MID "0", TWCC 3, MID `midId`, `negotiated`. */
 export function negotiationOf(script: HeaderExtensionModeScript) {
   return {
     codecs: script.rtx
@@ -116,6 +169,7 @@ export function negotiationOf(script: HeaderExtensionModeScript) {
         id: script.midId,
         uri: RTP_EXTENSION_URI.sdesMid,
       }),
+      ...script.negotiated.map((e) => new RTCRtpHeaderExtensionParameters(e)),
     ],
   };
 }

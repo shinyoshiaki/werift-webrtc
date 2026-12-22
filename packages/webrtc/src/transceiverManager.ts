@@ -621,9 +621,14 @@ export class TransceiverManager {
       ),
       pendingRtp: this.config.pendingRtp,
       retransmissionHistory: this.config.retransmissionHistory,
-      headerExtensionMode: this.config.rtpHeaderExtensionMode,
+      rtpHeaderExtensionMode: this.config.rtpHeaderExtensionMode,
     });
-    const receiver = new RTCRtpReceiver(this.config, kind, sender.ssrc);
+    const receiver = new RTCRtpReceiver(
+      this.config,
+      kind,
+      sender.ssrc,
+      () => this.router.negotiatedHeaderExtensions,
+    );
     const newTransceiver = new RTCRtpTransceiver(
       kind,
       dtlsTransport,

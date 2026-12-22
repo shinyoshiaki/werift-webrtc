@@ -858,12 +858,19 @@ describe("react-x11-components PR #1472: a description the page modified", () =>
 });
 
 describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => {
+  // MID と、転送する要素の ID 12 / 13 (standard は交渉した要素だけを送る)
+  const forwardable = [
+    ext(URI.sdesMid),
+    ext(URI.videoOrientation, 12),
+    ext(URI.dependencyDescriptor, 13),
+  ];
+
   test("offer に a=extmap-allow-mixed がなければ answer にも出さず、転送ストリームは one-byte を保つ", async () => {
     // Arrange: offer から a=extmap-allow-mixed を除いて answerer に渡し、実接続する
     let offeredAllowMixed = false;
     const { pc1, pc2, sendForwardedVideo } = await connectAudioVideo(
-      { headerExtensions: { video: [ext(URI.sdesMid)] } },
-      { headerExtensions: { video: [ext(URI.sdesMid)] } },
+      { headerExtensions: { video: forwardable } },
+      { headerExtensions: { video: forwardable } },
       (sdp) => {
         offeredAllowMixed = sdp.includes("a=extmap-allow-mixed\r\n");
         return sdp.replace("a=extmap-allow-mixed\r\n", "");
@@ -873,12 +880,12 @@ describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => 
       const midId = extmapIds(pc1.localDescription!.sdp)[1]![URI.sdesMid]!;
       const sendForwarded = sendForwardedVideo;
 
-      // Act: 収まる要素 (ID 12)、収まらない要素 (ID 15)、汎用 profile のパケットを送る
+      // Act: 収まる要素 (ID 12)、収まらない要素 (ID 13、17 octet)、汎用 profile のパケットを送る
       const fitted = await sendForwarded(1, 0xbede, [
         { id: 12, payload: Buffer.from([1, 2, 3, 4]) },
       ]);
       const unfitted = await sendForwarded(2, 0xbede, [
-        { id: 15, payload: Buffer.from([1, 2, 3, 4]) },
+        { id: 13, payload: Buffer.alloc(17, 1) },
       ]);
       const generic = await sendForwarded(3, 0xabcd as ExtensionProfile, [
         { id: 0, payload: Buffer.from([1, 2, 3, 4]) },
@@ -890,7 +897,7 @@ describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => 
       expect(
         [fitted, unfitted, generic].map((h) => h.extensionProfile),
       ).toEqual([0xbede, 0xbede, 0xbede]);
-      // Assert: ID 15 は落とし、汎用 profile も one-byte に変換して MID を付ける
+      // Assert: 17 octet の要素は落とし、汎用 profile も one-byte に変換して MID を付ける
       expect(fitted.extensions.map((e) => e.id)).toEqual(
         [midId, 12].sort((a, b) => a - b),
       );
@@ -904,8 +911,8 @@ describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => 
   test("a=extmap-allow-mixed を交渉した one-byte ストリームは、収まらない転送要素のパケットだけ two-byte にする", async () => {
     // Arrange: 通常どおり a=extmap-allow-mixed を交渉した実接続
     const { pc1, pc2, sendForwardedVideo } = await connectAudioVideo(
-      { headerExtensions: { video: [ext(URI.sdesMid)] } },
-      { headerExtensions: { video: [ext(URI.sdesMid)] } },
+      { headerExtensions: { video: forwardable } },
+      { headerExtensions: { video: forwardable } },
     );
     try {
       const sendForwarded = (seq: number, extensions: Extension[]) =>
@@ -916,7 +923,7 @@ describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => 
         { id: 12, payload: Buffer.from([1, 2, 3, 4]) },
       ]);
       const switched = await sendForwarded(2, [
-        { id: 15, payload: Buffer.from([1, 2, 3, 4]) },
+        { id: 13, payload: Buffer.alloc(17, 1) },
       ]);
       const last = await sendForwarded(3, [
         { id: 12, payload: Buffer.from([1, 2, 3, 4]) },
@@ -932,13 +939,13 @@ describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => 
       await Promise.all([pc1.close(), pc2.close()]);
     }
   });
-  test("rtpHeaderExtensionMode: forward は a=extmap-allow-mixed 未交渉でも転送要素と汎用 profile のブロックを保って届ける", async () => {
-    // Arrange: 送信側を forward モードにし、offer から a=extmap-allow-mixed を除いて実接続する
+  test("rtpHeaderExtensionMode: passthrough は a=extmap-allow-mixed 未交渉でも転送要素と汎用 profile のブロックを保って届ける", async () => {
+    // Arrange: 送信側を passthrough モードにし、offer から a=extmap-allow-mixed を除いて実接続する
     const { pc1, pc2, transceivers, sendForwardedVideo } =
       await connectAudioVideo(
         {
           headerExtensions: { video: [ext(URI.sdesMid)] },
-          rtpHeaderExtensionMode: "forward",
+          rtpHeaderExtensionMode: "passthrough",
         },
         { headerExtensions: { video: [ext(URI.sdesMid)] } },
         (sdp) => sdp.replace("a=extmap-allow-mixed\r\n", ""),
@@ -958,8 +965,10 @@ describe("react-x11-components PR #1472: extmap-allow-mixed negotiation", () => 
         { id: 0, payload: Buffer.from(block) },
       ]);
 
-      // Assert: 未交渉のまま forward で送り、収まる要素は standard と同じ one-byte
-      expect(transceivers.video.sender.headerExtensionMode).toBe("forward");
+      // Assert: 未交渉のまま passthrough で送り、収まる要素は standard と同じ one-byte
+      expect(transceivers.video.sender.rtpHeaderExtensionMode).toBe(
+        "passthrough",
+      );
       expect(pc2.localDescription!.sdp).not.toContain("a=extmap-allow-mixed");
       expect(fitted.extensionProfile).toBe(0xbede);
       expect(fitted.extensions.map((e) => e.id)).toEqual(

@@ -180,41 +180,6 @@ Probe cluster configs (target bps / min packets). Bridged from the active
 
 ## Accessors
 
-### headerExtensionMode
-
-#### Get Signature
-
-> **get** **headerExtensionMode**(): [`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
-
-How forwarded packets' header extensions are sent (see
-[RtpHeaderExtensionMode](../type-aliases/RtpHeaderExtensionMode.md)). Applies from the next `sendRtp()`. Any
-other value throws a `TypeError` and keeps the current mode.
-
-##### See
-
- - tests/media/rtpSender.test.ts "forward モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
- - tests/media/rtpSender.test.ts "headerExtensionMode の不正値は PeerConfig・sender options・setter のどこでも同じ TypeError になり、値は変わらない"
-
-##### Returns
-
-[`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
-
-#### Set Signature
-
-> **set** **headerExtensionMode**(`mode`): `void`
-
-##### Parameters
-
-###### mode
-
-[`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
-
-##### Returns
-
-`void`
-
-***
-
 ### pacingBitrateBps
 
 #### Get Signature
@@ -250,6 +215,41 @@ probe target while probing. 0 when unknown. Lightweight returns 0 from
 ###### n
 
 `number`
+
+##### Returns
+
+`void`
+
+***
+
+### rtpHeaderExtensionMode
+
+#### Get Signature
+
+> **get** **rtpHeaderExtensionMode**(): [`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
+
+How the header extensions of given packets are sent (see
+[RtpHeaderExtensionMode](../type-aliases/RtpHeaderExtensionMode.md)). Applies from the next `sendRtp()`. Any
+other value throws a `TypeError` and keeps the current mode.
+
+##### See
+
+ - tests/media/rtpSender.test.ts "passthrough モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
+ - tests/media/rtpSender.test.ts "rtpHeaderExtensionMode の不正値は PeerConfig・sender options・setter のどこでも同じ TypeError になり、値は変わらない"
+
+##### Returns
+
+[`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
+
+#### Set Signature
+
+> **set** **rtpHeaderExtensionMode**(`mode`): `void`
+
+##### Parameters
+
+###### mode
+
+[`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
 
 ##### Returns
 
@@ -348,6 +348,23 @@ The same sender can resume sending after `replaceTrack(track)`.
 #### Returns
 
 `void`
+
+***
+
+### getDroppedHeaderExtensionStats()
+
+> **getDroppedHeaderExtensionStats**(): [`DroppedHeaderExtensionStats`](../type-aliases/DroppedHeaderExtensionStats.md)
+
+Werift extension: header extension data of given packets this sender did
+not send, by reason (see [RtpHeaderExtensionMode](../type-aliases/RtpHeaderExtensionMode.md)).
+
+#### Returns
+
+[`DroppedHeaderExtensionStats`](../type-aliases/DroppedHeaderExtensionStats.md)
+
+#### See
+
+tests/media/headerExtensionForwarding.test.ts "落とした拡張は理由ごとに数え、再送では数えない"
 
 ***
 
@@ -578,7 +595,7 @@ without `RTCRtpSender` (for example through `SrtpSession`) can use
 
 ### sendRtp()
 
-> **sendRtp**(`rtp`): `Promise`\<`void`\>
+> **sendRtp**(`rtp`, `options?`): `Promise`\<`void`\>
 
 Send immediately by default or queue until DTLS is ready when pending RTP
 is enabled. Each call settles only after its own packet is sent or dropped.
@@ -588,6 +605,10 @@ is enabled. Each call settles only after its own packet is sent or dropped.
 ##### rtp
 
 `Buffer`\<`ArrayBufferLike`\> \| [`RtpPacket`](RtpPacket.md)
+
+##### options?
+
+[`SendRtpOptions`](../type-aliases/SendRtpOptions.md) = `{}`
 
 #### Returns
 

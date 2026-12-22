@@ -576,18 +576,55 @@ Until TWCC is negotiated and enough samples arrive, `availableBitrate` may stay 
 
 ## Forwarding RTP header extensions
 
-`RTCRtpSender.sendRtp()` writes the negotiated MID / RID / TWCC / abs-send-time into every packet. `rtpHeaderExtensionMode` (werift extension, `PeerConfig`; per sender `RTCRtpSenderOptions.headerExtensionMode` or `sender.headerExtensionMode`) decides what happens to the header extensions of a forwarded packet:
-
-| Mode | Use case | Generic RFC 3550 profile block | RFC 8285 element that does not fit one-byte |
-| --- | --- | --- | --- |
-| `"standard"` (default) | WebRTC peers (browsers, Google Meet) | dropped; the packet is rebuilt in RFC 8285 with werift's extensions | kept only if the stream is two-byte or `a=extmap-allow-mixed` was negotiated, else dropped |
-| `"forward"` | SFU / relay that must keep forwarded extensions | sent unchanged, without werift's extensions (no TWCC for that packet) | kept; that packet alone uses two-byte, also without `a=extmap-allow-mixed` |
-
-Every other packet (no extensions, or RFC 8285 elements that fit the stream's form) is sent the same way in both modes, with the same profile. Any other mode value throws a `TypeError`.
+**Forwarding a received track to another WebRTC peer needs no setting:**
 
 ```ts
-const pc = new RTCPeerConnection({ rtpHeaderExtensionMode: "forward" });
+await sender.replaceTrack(receivedTrack);
 ```
+
+Two connections usually negotiate different IDs for the same extension, so werift matches the extensions by URI:
+
+| Extension of the received packet | Sent as |
+| --- | --- |
+| MID / RID, TWCC, abs-send-time | the sender's own values, never the received ones |
+| Negotiated by both connections (audio level, video orientation, dependency descriptor, ...) | the same value under the sender's ID |
+| Not negotiated by the sender | dropped |
+| Generic RFC 3550 profile block | dropped |
+
+Packets recovered from RTX keep their extensions as well.
+
+When you call `sendRtp()` yourself, pass the IDs of the connection the packet came from. Without them the packet's IDs are read as the sender's own:
+
+```ts
+receivedTrack.onReceiveRtp.subscribe((rtp, _extensions, info) => {
+  sender.sendRtp(rtp, { sourceHeaderExtensions: info?.headerExtensions });
+});
+```
+
+`MediaStreamTrack.writeRtp()` has no such option: packets written to a local track use the sender's IDs.
+
+### Data the SDP does not describe
+
+`rtpHeaderExtensionMode: "passthrough"` (werift extension) is for a receiver of your own that reads such data. Browsers ignore it, so keep the default `"standard"` for them. It can be set for a connection (`PeerConfig`, senders created afterwards), in `RTCRtpSenderOptions`, or on one sender (`sender.rtpHeaderExtensionMode`, from its next packet).
+
+```ts
+const pc = new RTCPeerConnection({ rtpHeaderExtensionMode: "passthrough" });
+```
+
+| Input | `"standard"` (default) | `"passthrough"` |
+| --- | --- | --- |
+| Element not negotiated by the sender | dropped | keeps its ID; dropped if the sender negotiated that ID for another URI |
+| Generic RFC 3550 profile block | dropped; the packet carries werift's extensions | sent unchanged; that packet has no MID / TWCC and the bandwidth estimator does not see it |
+| Element that does not fit one-byte, `a=extmap-allow-mixed` not negotiated | dropped on a one-byte stream | kept; that packet alone uses two-byte |
+
+### What was dropped
+
+```ts
+sender.getDroppedHeaderExtensionStats();
+// { notNegotiated, idCollision, unsupportedForm, genericProfile }
+```
+
+If an extension does not arrive, `notNegotiated` counting up means that it is missing from the `headerExtensions` of this connection (or that the peer did not accept it).
 
 ## NACK retransmission history
 

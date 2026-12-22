@@ -172,6 +172,8 @@ export class RtpRouter {
    */
   private provisionalSsrc = new PendingSsrcRoutes();
   extIdUriMap: { [id: number]: string } = {};
+  /** `extIdUriMap` as a list, rebuilt when the negotiation changes it. */
+  private headerExtensionList: readonly { id: number; uri: string }[] = [];
 
   keyFrameRequestRouting: KeyFrameRequestRouting = "fallback";
   /**
@@ -435,6 +437,7 @@ export class RtpRouter {
     for (const sender of liveSenders) this.registerRtpSender(sender);
     this.ridTable = { ...snapshot.ridTable };
     this.extIdUriMap = { ...snapshot.extIdUriMap };
+    this.updateHeaderExtensionList();
     this.restoreStaged(snapshot.staged);
     // Receivers restore first (`NegotiationTransaction`): an SSRC a receiver
     // forgot there (learned for a track the rollback removed) loses its
@@ -637,6 +640,19 @@ export class RtpRouter {
     params.headerExtensions.forEach((extension) => {
       this.extIdUriMap[extension.id] = extension.uri;
     });
+    this.updateHeaderExtensionList();
+  }
+
+  /** A new list each time: packets already delivered keep the one they had. */
+  private updateHeaderExtensionList() {
+    this.headerExtensionList = Object.entries(this.extIdUriMap).map(
+      ([id, uri]) => ({ id: Number(id), uri }),
+    );
+  }
+
+  /** Internal: the header extensions received packets are read with. */
+  get negotiatedHeaderExtensions() {
+    return this.headerExtensionList;
   }
 
   registerRtpReceiverByRid(
