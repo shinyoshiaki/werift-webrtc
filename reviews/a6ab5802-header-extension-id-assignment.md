@@ -20,7 +20,7 @@ Google Meet を werift 経由で利用したときの切断（`DisconnectedError
 
 ## 全体マップ
 
-変更は 5 つの振る舞いに分かれ、箱の番号は章の番号です。① 設定時の ID 採番、② SDP 交渉と RTP 送信形式、③ answer の extmap、④ 転送時の ID の付け替え、⑤ 受信側の読み取りです。
+変更は 8 つの振る舞いに分かれ、箱の番号は章の番号です。① 設定時の ID 採番、② SDP 交渉と RTP 送信形式、③ answer の extmap、④ 転送時の ID の付け替え、⑤ 受信側の読み取り、⑥ 適用しなかった offer の後始末、⑦ 受信バイト列の終端、⑧ NACK の再送です。⑥〜⑧ はレビューの指摘で直したもので、全指摘の一覧は章 9 にあります。
 
 <div class="a6-map">
 <style>
@@ -34,7 +34,7 @@ Google Meet を werift 経由で利用したときの切断（`DisconnectedError
 .a6-map .arrow.added { stroke: var(--review-success); stroke-width: 1.8; }
 .a6-map .label { font-family: var(--review-font); font-size: 9.5px; fill: var(--review-muted); }
 </style>
-<svg viewBox="0 0 780 380" width="100%" role="img" aria-label="変更したコンポーネントと章の対応">
+<svg viewBox="0 0 780 470" width="100%" role="img" aria-label="変更したコンポーネントと章の対応">
   <defs>
     <marker id="a6-map-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--review-muted)"/></marker>
     <marker id="a6-map-added" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--review-success)"/></marker>
@@ -110,13 +110,31 @@ Google Meet を werift 経由で利用したときの切断（`DisconnectedError
   <line class="arrow added" x1="227" y1="333" x2="275" y2="333" marker-end="url(#a6-map-added)"/>
   <line class="arrow added" x1="485" y1="333" x2="535" y2="333" marker-end="url(#a6-map-added)"/>
   <path class="arrow added" d="M765 333H773V143H765" marker-end="url(#a6-map-added)"/>
+  <g class="box changed" data-review-link="review-diff:packages/rtp/src/rtp/rtp.ts:231" tabindex="0">
+    <rect x="12" y="400" width="215" height="50" rx="6"/>
+    <text class="name" x="20" y="420">⑦ RtpHeader.deSerialize</text>
+    <text class="file" x="20" y="437">rtp.ts:231</text>
+  </g>
+  <g class="box changed" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:451" tabindex="0">
+    <rect x="250" y="400" width="250" height="50" rx="6"/>
+    <text class="name" x="258" y="420">⑥ releaseProposedHeaderExtensions</text>
+    <text class="file" x="258" y="437">transceiverManager.ts:451</text>
+  </g>
+  <g class="box changed" data-review-link="review-file:packages/webrtc/src/media/rtpSender.ts:1667" tabindex="0">
+    <rect x="535" y="400" width="230" height="50" rx="6"/>
+    <text class="name" x="543" y="420">⑧ NACK の再送</text>
+    <text class="file" x="543" y="437">rtpSender.ts:1667</text>
+  </g>
+  <path class="arrow added" d="M120 400V358" marker-end="url(#a6-map-added)"/>
+  <path class="arrow added" d="M500 425H510V275H430V260" marker-end="url(#a6-map-added)"/>
+  <path class="arrow added" d="M765 425H776V130H765" marker-end="url(#a6-map-added)"/>
   <text class="label" x="300" y="298">受信した接続の ID → URI を添えて転送</text>
   <text class="label" x="388" y="106">config の ID</text>
   <text class="label" x="130" y="183">適用した pending offer</text>
 </svg>
 </div>
 
-青枠が今回変更したコンポーネント、緑の線が足した経路です。① の設定 ID は ② の SDP に載り、② の交渉結果が ③ の answer と新しい m-line の採番に使われます。⑤ で受信したパケットは、④ で下流の ID に付け替えてから ② の送信経路に入ります。
+青枠が今回変更したコンポーネント、緑の線が足した経路です。① の設定 ID は ② の SDP に載り、② の交渉結果が ③ の answer と新しい m-line の採番に使われます。⑤ で受信したパケットは、④ で下流の ID に付け替えてから ② の送信経路に入ります。⑥ は次の `createOffer()` の前に仮の割り当てを外し、⑦ は ⑤ の手前でバイト列を読み、⑧ は送信済みのパケットを ② へもう一度流します。
 
 ## 1. 設定の ID 採番（`PeerConfig.headerExtensions`）
 
@@ -586,7 +604,16 @@ ID の意味は m-line ごとに持ちます。RTX と audio RED から復元し
 
 ④ **配信** ([packages/webrtc/src/media/rtpReceiver.ts:1770](review-diff:packages/webrtc/src/media/rtpReceiver.ts:1770)): `info.headerExtensions` に配信時点の ID → URI（[packages/webrtc/src/media/router.ts:659](review-diff:packages/webrtc/src/media/router.ts:659)）を載せます。後の再交渉で古いパケットを誤読しません。
 
-受信バイト列の解析では、ID 15 と、長さフィールドが 0 でない ID 0 の要素でブロックの解析を終えます（[packages/rtp/src/rtp/rtp.ts:231](review-diff:packages/rtp/src/rtp/rtp.ts:231)）。payload はブロックの後から読むので、`deSerialize` が受理したパケットは `serialize` できます。
+m-line ごとに対応を持つ理由は、次の 2 つの例で分かります。どちらもレビュー対応で直した、または直す途中で見つけた問題です。
+
+| 状況 | 接続全体で 1 つの対応だと | m-line ごとの対応だと |
+| --- | --- | --- |
+| BUNDLE なし。ID 1 が audio では audio-level、video では video-orientation | 後から登録した video の意味で上書きされ、audio の音量を video-orientation として読む。転送すると失われる | audio のパケットは audio-level、video のパケットは video-orientation として読む（[packages/webrtc/tests/media/headerExtensionForwarding.test.ts:494](review-file:packages/webrtc/tests/media/headerExtensionForwarding.test.ts:494)） |
+| BUNDLE あり。video が ID 1 の使用をやめ、後の offer で audio が ID 1 を audio-level に使う | 問題は出ない | m-line の対応を単純に合わせると、video に残る古い意味が勝つことがある。そのため ID ごとに「最後に交渉した割り当て」を選ぶ（[packages/webrtc/tests/media/headerExtensionForwarding.test.ts:521](review-file:packages/webrtc/tests/media/headerExtensionForwarding.test.ts:521)） |
+
+1 つ目の状況では、同じ ID のまま再 offer するだけで `InvalidModificationError` にもなっていました。ID 再割り当ての検査が、無関係な m-line どうしを比べていたためです（[packages/webrtc/tests/issue/googleMeetInterop.test.ts:474](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:474)）。上流の BUNDLE の有無・m-line ごとの ID・再交渉を混ぜた検査は [packages/webrtc/tests/pbt/headerExtensionForwarding/headerExtensionForwardingProperty.test.ts:73](review-file:packages/webrtc/tests/pbt/headerExtensionForwarding/headerExtensionForwardingProperty.test.ts:73) にあります。
+
+受信バイト列の解析では、ID 15 と、長さフィールドが 0 でない ID 0 の要素でブロックの解析を終えます（[packages/rtp/src/rtp/rtp.ts:231](review-diff:packages/rtp/src/rtp/rtp.ts:231)）。payload はブロックの後から読むので、`deSerialize` が受理したパケットは `serialize` できます（章 7）。
 
 #### 確認方法
 
@@ -597,7 +624,373 @@ ID の意味は m-line ごとに持ちます。RTX と audio RED から復元し
 
 [packages/webrtc/src/media/router.ts:736](review-diff:packages/webrtc/src/media/router.ts:736) → [packages/webrtc/src/media/routing/headerExtensionTable.ts:79](review-diff:packages/webrtc/src/media/routing/headerExtensionTable.ts:79) → [packages/rtp/src/rtp/rtx.ts:21](review-diff:packages/rtp/src/rtp/rtx.ts:21) → [packages/rtp/src/rtp/red/handler.ts:77](review-diff:packages/rtp/src/rtp/red/handler.ts:77) → [packages/webrtc/src/media/rtpReceiver.ts:1770](review-diff:packages/webrtc/src/media/rtpReceiver.ts:1770)
 
-## 6. 具体例の通し追跡
+## 6. 適用しなかった offer の ID を持ち越さない
+
+#### 結論
+
+`createOffer()` で割り当てた拡張 ID は、その offer を適用するまで仮のものとして扱います。適用しなかったときは、次の `createOffer()` で今の session に合わせて割り当て直します。以前は最初の割り当てが残り、次の offer が相手に `InvalidModificationError` で拒否されることがありました。
+
+#### Before / After
+
+<div class="a6-c6">
+<style>
+.a6-c6 { font-family: var(--review-font); color: var(--review-fg); }
+.a6-c6 svg text { fill: var(--review-fg); }
+.a6-c6 .name { font-family: var(--review-mono); font-size: 10px; }
+.a6-c6 .file { font-family: var(--review-mono); font-size: 8.5px; fill: var(--review-muted); }
+.a6-c6 .box rect { fill: var(--review-surface); stroke: var(--review-border); }
+.a6-c6 .old rect { stroke: var(--review-danger); stroke-dasharray: 5 4; }
+.a6-c6 .same { stroke: var(--review-muted); stroke-width: 1.4; fill: none; }
+.a6-c6 .added { stroke: var(--review-success); stroke-width: 1.8; fill: none; }
+.a6-c6 .removed { stroke: var(--review-danger); stroke-width: 1.6; stroke-dasharray: 6 4; fill: none; }
+.a6-c6 svg .label { font-size: 9.5px; fill: var(--review-muted); }
+</style>
+<svg viewBox="0 0 780 250" width="100%" role="img" aria-label="適用しなかった offer の ID の扱いの Before / After">
+  <defs>
+    <marker id="a6-c6-s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--review-muted)"/></marker>
+    <marker id="a6-c6-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--review-danger)"/></marker>
+    <marker id="a6-c6-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--review-success)"/></marker>
+  </defs>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:437" tabindex="0">
+    <rect x="10" y="30" width="170" height="50" rx="6"/>
+    <text class="name" x="18" y="50">① createOffer で採番</text>
+    <text class="file" x="18" y="67">transceiverManager.ts:437</text>
+  </g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:451" tabindex="0">
+    <rect x="210" y="30" width="170" height="50" rx="6"/>
+    <text class="name" x="218" y="50">② 割り当てを外す</text>
+    <text class="file" x="218" y="67">transceiverManager.ts:451</text>
+  </g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/negotiation/headerExtensionIds.ts:39" tabindex="0">
+    <rect x="410" y="30" width="170" height="50" rx="6"/>
+    <text class="name" x="418" y="50">③ session に合わせ直す</text>
+    <text class="file" x="418" y="67">headerExtensionIds.ts:39</text>
+  </g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/peerConnection.ts:1001" tabindex="0">
+    <rect x="610" y="30" width="160" height="50" rx="6"/>
+    <text class="name" x="618" y="50">④ offer を作る</text>
+    <text class="file" x="618" y="67">peerConnection.ts:1001</text>
+  </g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/peerConnection.ts:1044" tabindex="0">
+    <rect x="10" y="150" width="210" height="50" rx="6"/>
+    <text class="name" x="18" y="170">⑤ 保留中の offer なら戻す</text>
+    <text class="file" x="18" y="187">peerConnection.ts:1044</text>
+  </g>
+  <g class="box old">
+    <rect x="410" y="150" width="230" height="50" rx="6"/>
+    <text class="name" x="418" y="170">旧: 最初の ID を使い続ける</text>
+    <text class="file" x="418" y="187">1 つの ID が 2 つの URI を指し、相手が拒否</text>
+  </g>
+  <path class="same" d="M180 55H210" marker-end="url(#a6-c6-s)"/>
+  <path class="added" d="M380 55H410" marker-end="url(#a6-c6-a)"/>
+  <path class="added" d="M580 55H610" marker-end="url(#a6-c6-a)"/>
+  <path class="added" d="M95 80V150" marker-end="url(#a6-c6-a)"/>
+  <path class="removed" d="M295 80V175H410" marker-end="url(#a6-c6-r)"/>
+  <path class="removed" d="M640 175H690V80" marker-end="url(#a6-c6-r)"/>
+  <text class="label" x="180" y="22">offer を適用せずに次の createOffer へ</text>
+  <text class="label" x="103" y="118">相手の offer に答える前</text>
+  <text class="label" x="303" y="140">一覧をそのまま使う</text>
+  <line class="same" x1="10" y1="236" x2="34" y2="236"/>
+  <text class="label" x="40" y="240">変わらない</text>
+  <line class="removed" x1="130" y1="236" x2="154" y2="236"/>
+  <text class="label" x="160" y="240">消えた経路</text>
+  <line class="added" x1="250" y1="236" x2="274" y2="236"/>
+  <text class="label" x="280" y="240">足した経路</text>
+</svg>
+</div>
+
+たとえば video だけの offer を作って適用せず、相手の audio offer に answer した後で video を offer し直すと、次のようになります。
+
+| 段階 | audio の ID | video の ID（修正前） | video の ID（修正後） |
+| --- | --- | --- | --- |
+| video の offer を作る（適用しない） | — | mid = 1 | mid = 1（仮） |
+| 相手の audio offer に answer する | audio-level = 1、mid = 4 | mid = 1 のまま | mid = 1（仮） |
+| もう一度 offer を作る | audio-level = 1、mid = 4 | mid = 1。**ID 1 が 2 つの URI を指す** | mid = 4 |
+
+#### 箱ごとの解説
+
+① **仮の割り当てに印を付ける** ([packages/webrtc/src/transceiverManager.ts:437](review-diff:packages/webrtc/src/transceiverManager.ts:437)): 構成から割り当てた一覧を `configuredHeaderExtensions` にも入れます（[packages/webrtc/src/media/rtpTransceiver.ts:115](review-diff:packages/webrtc/src/media/rtpTransceiver.ts:115)）。`headerExtensions` がこれと同じ配列なら、まだ仮の割り当てです。remote description を適用すると別の配列に置き換わるので、交渉済みの一覧とは混同しません。
+
+② **外す** ([packages/webrtc/src/transceiverManager.ts:451](review-diff:packages/webrtc/src/transceiverManager.ts:451)): 次の `createOffer()` の始めに、仮の一覧だけを空にします。適用中の local offer に載っている m-line、停止済みの transceiver、アプリが自分で設定した一覧はそのままです。
+
+③ **合わせ直す** ([packages/webrtc/src/negotiation/headerExtensionIds.ts:39](review-diff:packages/webrtc/src/negotiation/headerExtensionIds.ts:39)): 空になった m-line に、章 1 の ⑥ と同じ規則で ID を付け直します。
+
+④ **offer を作る** ([packages/webrtc/src/peerConnection.ts:1001](review-diff:packages/webrtc/src/peerConnection.ts:1001)): 外す前の一覧を控えてから、②・③ を行って offer を作ります。
+
+⑤ **答える前なら元に戻す** ([packages/webrtc/src/peerConnection.ts:1044](review-diff:packages/webrtc/src/peerConnection.ts:1044)): 相手の offer が保留中のときは、作った offer をまだ適用できません。控えておいた一覧に戻すので、続けて作る answer に offer にない拡張は出ません。
+
+関連する 2 つの抜けも直しています。
+
+- **rollback**: 印も snapshot に含めて戻します（[packages/webrtc/src/media/rtpTransceiver.ts:361](review-diff:packages/webrtc/src/media/rtpTransceiver.ts:361)）。戻さないと、rollback の後に仮の割り当てが交渉済みに見えてしまいます。
+- **`stop()` した transceiver**: 自分の offer で停止を交渉するまで m-line は残ります。そのため、相手の offer を適用したら一覧もその offer に合わせます（[packages/webrtc/src/transceiverManager.ts:1354](review-diff:packages/webrtc/src/transceiverManager.ts:1354)）。
+
+レビューの指摘は「適用しなかった offer」でした。保留中の `createOffer()` と `stop()` の 2 件は、操作を無作為に並べるプロパティテストを足したときに見つかりました。
+
+#### 確認方法
+
+- 適用しなかった offer: [packages/webrtc/tests/issue/googleMeetInterop.test.ts:395](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:395)
+- `stop()` した transceiver: [packages/webrtc/tests/issue/googleMeetInterop.test.ts:429](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:429)
+- 保留中の offer: [packages/webrtc/tests/issue/googleMeetInterop.test.ts:452](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:452)
+- 操作の列を無作為に並べる検査: [packages/webrtc/tests/pbt/headerExtensionIds/negotiationSequenceProperty.test.ts:105](review-file:packages/webrtc/tests/pbt/headerExtensionIds/negotiationSequenceProperty.test.ts:105)
+
+#### 差分の読み順
+
+[packages/webrtc/src/peerConnection.ts:1001](review-diff:packages/webrtc/src/peerConnection.ts:1001) → [packages/webrtc/src/transceiverManager.ts:451](review-diff:packages/webrtc/src/transceiverManager.ts:451) → [packages/webrtc/src/transceiverManager.ts:437](review-diff:packages/webrtc/src/transceiverManager.ts:437) → [packages/webrtc/src/negotiation/headerExtensionIds.ts:39](review-diff:packages/webrtc/src/negotiation/headerExtensionIds.ts:39) → [packages/webrtc/src/peerConnection.ts:1044](review-diff:packages/webrtc/src/peerConnection.ts:1044) → [packages/webrtc/src/media/rtpTransceiver.ts:361](review-diff:packages/webrtc/src/media/rtpTransceiver.ts:361) → [packages/webrtc/src/transceiverManager.ts:1354](review-diff:packages/webrtc/src/transceiverManager.ts:1354)
+
+## 7. ID 0 / 15 の要素を受けても、転送で壊さない
+
+#### 結論
+
+RFC 8285 §4.2 は、one-byte 形式で「ID 15」か「長さフィールドが 0 でない ID 0」の要素に当たったら、拡張ブロックの解析をそこで終えると決めています。werift もこれに従い、payload はブロックの直後から読みます。
+
+#### Before / After
+
+<div class="a6-c7">
+<style>
+.a6-c7 { font-family: var(--review-font); color: var(--review-fg); }
+.a6-c7 svg text { fill: var(--review-fg); }
+.a6-c7 .name { font-family: var(--review-mono); font-size: 10px; }
+.a6-c7 .file { font-family: var(--review-mono); font-size: 8.5px; fill: var(--review-muted); }
+.a6-c7 .box rect { fill: var(--review-surface); stroke: var(--review-border); }
+.a6-c7 .old rect { stroke: var(--review-danger); stroke-dasharray: 5 4; }
+.a6-c7 .same { stroke: var(--review-muted); stroke-width: 1.4; fill: none; }
+.a6-c7 .added { stroke: var(--review-success); stroke-width: 1.8; fill: none; }
+.a6-c7 .removed { stroke: var(--review-danger); stroke-width: 1.6; stroke-dasharray: 6 4; fill: none; }
+.a6-c7 svg .label { font-size: 9.5px; fill: var(--review-muted); }
+</style>
+<svg viewBox="0 0 780 250" width="100%" role="img" aria-label="ID 0 / 15 の要素を受けたときの Before / After">
+  <defs>
+    <marker id="a6-c7-s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--review-muted)"/></marker>
+    <marker id="a6-c7-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--review-danger)"/></marker>
+    <marker id="a6-c7-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--review-success)"/></marker>
+  </defs>
+  <g class="box" data-review-link="review-diff:packages/rtp/src/rtp/rtp.ts:212" tabindex="0">
+    <rect x="10" y="30" width="170" height="50" rx="6"/>
+    <text class="name" x="18" y="50">① one-byte の解析</text>
+    <text class="file" x="18" y="67">rtp.ts:212</text>
+  </g>
+  <g class="box" data-review-link="review-diff:packages/rtp/src/rtp/rtp.ts:231" tabindex="0">
+    <rect x="210" y="30" width="170" height="50" rx="6"/>
+    <text class="name" x="218" y="50">② ID 0 / 15 で終える</text>
+    <text class="file" x="218" y="67">rtp.ts:231</text>
+  </g>
+  <g class="box" data-review-link="review-file:packages/rtp/src/rtp/rtp.ts:292" tabindex="0">
+    <rect x="410" y="30" width="170" height="50" rx="6"/>
+    <text class="name" x="418" y="50">③ ブロックの後を payload に</text>
+    <text class="file" x="418" y="67">rtp.ts:292</text>
+  </g>
+  <g class="box" data-review-link="review-diff:packages/rtp/src/rtp/rtp.ts:364" tabindex="0">
+    <rect x="610" y="30" width="160" height="50" rx="6"/>
+    <text class="name" x="618" y="50">④ serialize して転送</text>
+    <text class="file" x="618" y="67">rtp.ts:364</text>
+  </g>
+  <g class="box old">
+    <rect x="210" y="150" width="170" height="50" rx="6"/>
+    <text class="name" x="218" y="170">旧: ID 0 を要素として残す</text>
+    <text class="file" x="218" y="187">serialize が例外</text>
+  </g>
+  <g class="box old">
+    <rect x="410" y="150" width="230" height="50" rx="6"/>
+    <text class="name" x="418" y="170">旧: ID 15 で解析だけ抜ける</text>
+    <text class="file" x="418" y="187">拡張の残りが payload に混ざる</text>
+  </g>
+  <path class="same" d="M180 55H210" marker-end="url(#a6-c7-s)"/>
+  <path class="added" d="M380 55H410" marker-end="url(#a6-c7-a)"/>
+  <path class="same" d="M580 55H610" marker-end="url(#a6-c7-s)"/>
+  <path class="removed" d="M270 80V150" marker-end="url(#a6-c7-r)"/>
+  <path class="removed" d="M340 80V120H480V150" marker-end="url(#a6-c7-r)"/>
+  <path class="removed" d="M320 200V218H750V80" marker-end="url(#a6-c7-r)"/>
+  <path class="removed" d="M640 175H700V80" marker-end="url(#a6-c7-r)"/>
+  <text class="label" x="218" y="118">ID 0</text>
+  <text class="label" x="400" y="114">ID 15</text>
+  <line class="same" x1="10" y1="236" x2="34" y2="236"/>
+  <text class="label" x="40" y="240">変わらない</text>
+  <line class="removed" x1="130" y1="236" x2="154" y2="236"/>
+  <text class="label" x="160" y="240">消えた経路</text>
+  <line class="added" x1="250" y1="236" x2="274" y2="236"/>
+  <text class="label" x="280" y="240">足した経路</text>
+</svg>
+</div>
+
+同じバイト列を受けたときの違いは次のとおりです（`10 07` は ID 1・値 `07` の要素）。
+
+| 拡張ブロック | 修正前 | 修正後 |
+| --- | --- | --- |
+| `01 AA BB 00`（ID 0、2 octet） | ID 0 の要素が残る。そのまま転送すると `serialize` が例外 | 要素なし。転送できる |
+| `10 07 F0 AA 20 08 00 00`（途中に ID 15） | ID 1 は読めるが、`AA 20 08 00 00` が payload の先頭に混ざる | ID 1 だけが残り、payload は正しい |
+
+1 行目はこのチケットで生じた退行です。章 2 で `serialize` に ID の検査を足したため、それまで書けていたパケットが例外になりました。2 行目は develop からあった誤りで、同じ箇所を直すときに見つけました。
+
+#### 箱ごとの解説
+
+① **解析の入口** ([packages/rtp/src/rtp/rtp.ts:212](review-diff:packages/rtp/src/rtp/rtp.ts:212)): profile から one-byte、two-byte、汎用のどれかを決めます。
+
+② **終端の判定** ([packages/rtp/src/rtp/rtp.ts:231](review-diff:packages/rtp/src/rtp/rtp.ts:231)): ID 0 か 15 なら、読み取り位置をブロックの末尾へ進めて終えます。長さ 0 の ID 0（`00`）は padding なので、これまでどおり 1 byte だけ読み飛ばします。two-byte 形式にこの終端の規則はありません。
+
+③ **payload の開始位置** ([packages/rtp/src/rtp/rtp.ts:292](review-file:packages/rtp/src/rtp/rtp.ts:292)): ブロックの直後になります。
+
+④ **書き直し** ([packages/rtp/src/rtp/rtp.ts:364](review-diff:packages/rtp/src/rtp/rtp.ts:364)): `serialize` の ID の検査は残しました。受信側で不正な要素を残さないので、受け取ったパケットは必ず書き直せます。
+
+拡張ビットだけが立ち、中身のない汎用 profile のパケットも、以前は `serialize` で `TypeError` になりました。今は長さ 0 の拡張として書きます（[packages/rtp/src/rtp/rtp.ts:320](review-diff:packages/rtp/src/rtp/rtp.ts:320)、RFC 3550 §5.3.1）。
+
+#### 確認方法
+
+- ID 0 / 15 の受信と書き直し: [packages/rtp/tests/rtp/packet.test.ts:346](review-file:packages/rtp/tests/rtp/packet.test.ts:346)
+- 空の汎用 profile: [packages/rtp/tests/rtp/packet.test.ts:268](review-file:packages/rtp/tests/rtp/packet.test.ts:268)
+- 受信バイト列を無作為に作る検査: [packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:302](review-file:packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:302)
+
+#### 差分の読み順
+
+[packages/rtp/src/rtp/rtp.ts:212](review-diff:packages/rtp/src/rtp/rtp.ts:212) → [packages/rtp/src/rtp/rtp.ts:231](review-diff:packages/rtp/src/rtp/rtp.ts:231) → [packages/rtp/src/rtp/rtp.ts:292](review-file:packages/rtp/src/rtp/rtp.ts:292) → [packages/rtp/src/rtp/rtp.ts:320](review-diff:packages/rtp/src/rtp/rtp.ts:320) → [packages/rtp/src/rtp/rtp.ts:364](review-diff:packages/rtp/src/rtp/rtp.ts:364)
+
+## 8. NACK の再送は初回に送った形のまま
+
+#### 結論
+
+再送するパケットの拡張は、初回に送ったものと同じ要素・同じ形式になります。変わるのは、送るたびに書き直す transport-wide sequence と abs-send-time だけです。
+
+#### Before / After
+
+<div class="a6-c8">
+<style>
+.a6-c8 { font-family: var(--review-font); color: var(--review-fg); }
+.a6-c8 svg text { fill: var(--review-fg); }
+.a6-c8 .name { font-family: var(--review-mono); font-size: 10px; }
+.a6-c8 .file { font-family: var(--review-mono); font-size: 8.5px; fill: var(--review-muted); }
+.a6-c8 .box rect { fill: var(--review-surface); stroke: var(--review-border); }
+.a6-c8 .old rect { stroke: var(--review-danger); stroke-dasharray: 5 4; }
+.a6-c8 .same { stroke: var(--review-muted); stroke-width: 1.4; fill: none; }
+.a6-c8 .added { stroke: var(--review-success); stroke-width: 1.8; fill: none; }
+.a6-c8 .removed { stroke: var(--review-danger); stroke-width: 1.6; stroke-dasharray: 6 4; fill: none; }
+.a6-c8 svg .label { font-size: 9.5px; fill: var(--review-muted); }
+</style>
+<svg viewBox="0 0 780 250" width="100%" role="img" aria-label="NACK 再送の拡張の Before / After">
+  <defs>
+    <marker id="a6-c8-s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--review-muted)"/></marker>
+    <marker id="a6-c8-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--review-danger)"/></marker>
+    <marker id="a6-c8-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--review-success)"/></marker>
+  </defs>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1343" tabindex="0">
+    <rect x="10" y="30" width="170" height="50" rx="6"/>
+    <text class="name" x="18" y="50">① 初回の送信で選別</text>
+    <text class="file" x="18" y="67">rtpSender.ts:1343</text>
+  </g>
+  <g class="box" data-review-link="review-file:packages/webrtc/src/media/rtpSender.ts:1667" tabindex="0">
+    <rect x="210" y="30" width="170" height="50" rx="6"/>
+    <text class="name" x="218" y="50">② NACK で履歴から取る</text>
+    <text class="file" x="218" y="67">rtpSender.ts:1667</text>
+  </g>
+  <g class="box" data-review-link="review-diff:packages/rtp/src/rtp/rtx.ts:54" tabindex="0">
+    <rect x="410" y="30" width="170" height="50" rx="6"/>
+    <text class="name" x="418" y="50">③ wrapRtx</text>
+    <text class="file" x="418" y="67">rtx.ts:54</text>
+  </g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1335" tabindex="0">
+    <rect x="610" y="30" width="160" height="50" rx="6"/>
+    <text class="name" x="618" y="50">④ 選別し直さずに送る</text>
+    <text class="file" x="618" y="67">rtpSender.ts:1335</text>
+  </g>
+  <g class="box old">
+    <rect x="210" y="150" width="170" height="50" rx="6"/>
+    <text class="name" x="218" y="170">旧: profile を 0xBEDE に戻す</text>
+    <text class="file" x="218" y="187">汎用ブロックと appbits が壊れる</text>
+  </g>
+  <g class="box old">
+    <rect x="410" y="150" width="230" height="50" rx="6"/>
+    <text class="name" x="418" y="170">旧: 今のモードで選び直す</text>
+    <text class="file" x="418" y="187">初回にあった拡張が再送で消える</text>
+  </g>
+  <path class="same" d="M180 55H210" marker-end="url(#a6-c8-s)"/>
+  <path class="same" d="M380 55H410" marker-end="url(#a6-c8-s)"/>
+  <path class="added" d="M580 55H610" marker-end="url(#a6-c8-a)"/>
+  <path class="removed" d="M460 80V115H295V150" marker-end="url(#a6-c8-r)"/>
+  <path class="removed" d="M530 80V150" marker-end="url(#a6-c8-r)"/>
+  <path class="removed" d="M640 175H690V80" marker-end="url(#a6-c8-r)"/>
+  <text class="label" x="375" y="22">RTX なしなら複製をそのまま ④ へ</text>
+  <line class="same" x1="10" y1="236" x2="34" y2="236"/>
+  <text class="label" x="40" y="240">変わらない</text>
+  <line class="removed" x1="130" y1="236" x2="154" y2="236"/>
+  <text class="label" x="160" y="240">消えた経路</text>
+  <line class="added" x1="250" y1="236" x2="274" y2="236"/>
+  <text class="label" x="280" y="240">足した経路</text>
+</svg>
+</div>
+
+レビューでは、再送で拡張が失われる経路が 2 つ見つかりました。
+
+| 状況 | 修正前の再送 | 修正後の再送 |
+| --- | --- | --- |
+| `"passthrough"` で送った汎用 profile のパケットを RTX で再送 | profile が one-byte（`0xBEDE`）に変わり、ブロックが失われる | profile もブロックも初回と同じ |
+| `"passthrough"` で送った後、`"standard"` に変えてから NACK が届く | 未交渉の要素を落とし、落とした数にも加える | 初回と同じ要素。数は増えない |
+
+#### 箱ごとの解説
+
+① **初回の選別** ([packages/webrtc/src/media/rtpSender.ts:1343](review-diff:packages/webrtc/src/media/rtpSender.ts:1343)): 章 2 と章 4 の規則で、送る要素と形式を決めます。履歴には送った後の形が残ります。
+
+② **履歴から取り出す** ([packages/webrtc/src/media/rtpSender.ts:1667](review-file:packages/webrtc/src/media/rtpSender.ts:1667)): RTX を交渉していれば RTX に包み、していなければ複製を同じ SSRC で送ります。
+
+③ **RTX に包む** ([packages/rtp/src/rtp/rtx.ts:54](review-diff:packages/rtp/src/rtp/rtx.ts:54)): `wrapRtx` は拡張ビットと profile も写します。要素は別オブジェクトにするので、再送時の書き換えが履歴に及びません。
+
+④ **選別し直さない** ([packages/webrtc/src/media/rtpSender.ts:1335](review-diff:packages/webrtc/src/media/rtpSender.ts:1335)): 再送は、現在のモードによらず届いた要素をすべて残します。選別は初回に済んでいるため、履歴にモードを持たせる必要はありません。
+
+#### 確認方法
+
+- モードを変えた後の再送: [packages/webrtc/tests/media/headerExtensionForwarding.test.ts:313](review-file:packages/webrtc/tests/media/headerExtensionForwarding.test.ts:313)
+- RTX あり / なしの再送の形: [packages/webrtc/tests/media/rtpSender.test.ts:1458](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1458)
+- `wrapRtx` の引き継ぎ: [packages/rtp/tests/rtp/rtx.test.ts:30](review-file:packages/rtp/tests/rtp/rtx.test.ts:30)
+- 送信と NACK の間にモードを入れ替える検査: [packages/webrtc/tests/pbt/headerExtensionMode/headerExtensionModeProperty.test.ts:248](review-file:packages/webrtc/tests/pbt/headerExtensionMode/headerExtensionModeProperty.test.ts:248)
+
+#### 差分の読み順
+
+[packages/webrtc/src/media/rtpSender.ts:1667](review-file:packages/webrtc/src/media/rtpSender.ts:1667) → [packages/rtp/src/rtp/rtx.ts:54](review-diff:packages/rtp/src/rtp/rtx.ts:54) → [packages/webrtc/src/media/rtpSender.ts:1335](review-diff:packages/webrtc/src/media/rtpSender.ts:1335) → [packages/webrtc/src/media/rtpSender.ts:1343](review-diff:packages/webrtc/src/media/rtpSender.ts:1343)
+
+## 9. レビュー指摘と修正の対応表
+
+レビューで直した内容の一覧です。「記録」はチケットの節番号で、番号が大きいほど新しい修正です。章に載せていない小さな修正は、この表の説明とリンクで完結します。
+
+### ID の割り当てと交渉
+
+| 起きていたこと | 直し方 | 解説 | 記録 |
+| --- | --- | --- | --- |
+| `setConfiguration` で外した URI の ID が、新しい URI に使い回された | 外した URI の ID も予約する（[packages/webrtc/tests/issue/googleMeetInterop.test.ts:305](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:305)） | 章 1 ③ | 6.7 |
+| answer の後に足した m-line の ID が、交渉済みの別の URI と衝突した | session の全 m-line と突き合わせる（[packages/webrtc/tests/issue/googleMeetInterop.test.ts:368](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:368)） | 章 1 ⑥ | 6.7 |
+| kind ごとに別の ID を明示した URI が、`setConfiguration` で同じ ID にそろえられた | 以前の ID を同じ kind から先に探す（[packages/webrtc/tests/issue/googleMeetInterop.test.ts:501](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:501)） | 章 1 ③ | 6.7 |
+| `headerExtensions` に配列を渡すと、黙って両方の kind が空になった | `TypeError` にする（[packages/webrtc/tests/issue/googleMeetInterop.test.ts:525](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:525)） | 章 1 ① | 6.7 |
+| ID を使い切ると 256 を割り当て、相手の 4096 も引き継いだ | 1〜255 だけを使い、空きがなければその拡張を外す（[packages/webrtc/src/negotiation/headerExtensionIds.ts:14](review-diff:packages/webrtc/src/negotiation/headerExtensionIds.ts:14)、[packages/webrtc/tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts:235](review-file:packages/webrtc/tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts:235)） | 章 1 ⑥ | 6.8 |
+| 停止した m-line の ID が予約されたままだった | 停止・置換済みの m-line を突き合わせから外す（[packages/webrtc/tests/issue/googleMeetInterop.test.ts:544](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:544)、[packages/webrtc/tests/issue/googleMeetInterop.test.ts:1099](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:1099)） | 章 1 ⑤・⑥ | 6.10、6.11 |
+| offer と共通の拡張がないとき、answer に構成の拡張が出た | 空の交渉結果をそのまま保つ（[packages/webrtc/tests/issue/googleMeetInterop.test.ts:743](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:743)） | 章 3 | 6.10 |
+| 適用しなかった offer の ID が次の offer に残った | 仮の割り当てとして外し、割り当て直す | 章 6 | 6.17 |
+| 非 BUNDLE の相手が同じ ID のまま再 offer すると拒否した | 検査を同じ m-line か同じ BUNDLE group に限る | 章 5 ② | 6.18 |
+
+### 送信形式とモード
+
+`"passthrough"` は、記録 6.14・6.15 の時点では `"forward"` という名前でした。
+
+| 起きていたこと | 直し方 | 解説 | 記録 |
+| --- | --- | --- | --- |
+| `a=extmap-allow-mixed` を交渉していないのに、転送で one-byte と two-byte が混ざった | 交渉結果を sender に渡し、未交渉なら形式を 1 つに固定する | 章 2 ①〜④ | 6.11 |
+| 汎用 profile のパケットを転送すると、MID / TWCC が失われるか例外になった | RFC 8285 形式に作り直す。いったん「変えずに送る」にした（6.10）が、MID / TWCC が付かないため改めた | 章 2 ⑥ | 6.10、6.11 |
+| `"passthrough"` で、one-byte に収まるパケットまで two-byte のまま送った | 収まるパケットは `"standard"` と同じ one-byte にそろえる（[packages/webrtc/src/media/rtpSender.ts:1410](review-diff:packages/webrtc/src/media/rtpSender.ts:1410)、[packages/webrtc/tests/media/rtpSender.test.ts:1368](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1368)） | この表 | 6.14 |
+| `"passthrough"` で通す汎用ブロックが、交渉済みの ID と一致すると上書きされた | そのパケットには書き込まず、TWCC の番号も使わない（[packages/webrtc/tests/media/rtpSender.test.ts:1422](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1422)） | 章 4 ③ | 6.14 |
+| 不正なモードを `RTCRtpSender` に渡しても通った | `PeerConfig`（[packages/webrtc/src/api/peerConfig.ts:1466](review-diff:packages/webrtc/src/api/peerConfig.ts:1466)）、sender の option、プロパティ（[packages/webrtc/src/media/rtpSender.ts:304](review-diff:packages/webrtc/src/media/rtpSender.ts:304)）のどこでも同じ `TypeError` にする。値は変わらない（[packages/webrtc/tests/media/rtpSender.test.ts:1544](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1544)） | この表 | 6.14 |
+| 中身のない汎用 profile で `TypeError` になった | 長さ 0 の拡張として書く | 章 7 | 6.14 |
+| RTX の再送で profile と汎用ブロックが失われた | `wrapRtx` が profile も写す | 章 8 ③ | 6.15 |
+| モードを変えると、再送だけ拡張が欠けた | 再送では選別し直さない | 章 8 ④ | 6.17 |
+| two-byte の判定を毎パケット計算していたためキャッシュを足したが、比較のほうが重かった | キャッシュを消し、毎回計算する（[packages/webrtc/src/media/rtpSender.ts:1324](review-diff:packages/webrtc/src/media/rtpSender.ts:1324)、[packages/webrtc/tests/media/rtpSender.test.ts:1610](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1610)） | 章 2 ③ | 6.8、6.9、6.18 |
+
+### 受信と転送
+
+| 起きていたこと | 直し方 | 解説 | 記録 |
+| --- | --- | --- | --- |
+| ID 0 の要素を受けて転送すると例外になった | RFC 8285 どおりにブロックの解析を終える | 章 7 | 6.17 |
+| RTX から復元したパケットを対応表なしで中継すると、repaired RID が media の SSRC で送られた | 対応表がなくても引き継がない（[packages/rtp/src/rtp/sendHeaderExtensions.ts:85](review-diff:packages/rtp/src/rtp/sendHeaderExtensions.ts:85)、[packages/webrtc/tests/media/headerExtensionForwarding.test.ts:371](review-file:packages/webrtc/tests/media/headerExtensionForwarding.test.ts:371)）。repaired RID は RTX の SSRC だけで意味を持つ | この表 | 6.17 |
+| 非 BUNDLE の上流から転送すると拡張が失われた | ID の対応を m-line ごとに持つ | 章 5 ② | 6.18 |
+| `writeRtp()` には上流の対応表を渡せなかった | `sendRtp()` と同じ `sourceHeaderExtensions` を受け取る（[packages/webrtc/src/media/track.ts:450](review-diff:packages/webrtc/src/media/track.ts:450)） | 章 4 ① | 6.18 |
+| audio RED で受けた track を転送すると拡張が消えた | 主 block のパケットに引き継ぐ | 章 5 ③ | 6.19 |
+
+最後の audio RED は、レビューの指摘ではなく、その後の見直しで見つけた同じ系統の抜けです。終盤のレビューには、不具合の指摘がなく「テスト結果を確認できない」ことだけが非承認の理由だった回もあります。その対応はコードの変更ではなく、チケット 6.19 への結果の記録です。
+
+## 10. 具体例の通し追跡
 
 入力例を 1 つ決めて、全体マップの ① → ② → ③ を追い、最後にそのパケットを転送する場合（⑤ → ④）を追います。
 
@@ -611,7 +1004,7 @@ ID の意味は m-line ごとに持ちます。RTX と audio RED から復元し
 
 この追跡のとおり、設定の値、SDP の交渉結果、送信形式、answer の extmap はそれぞれ独立に上書きされず、同じ 1 つの交渉結果から決まります。
 
-## 7. 判断理由・リスク・検証結果
+## 11. 判断理由・リスク・検証結果
 
 ### 判断理由
 
@@ -638,7 +1031,7 @@ ID の意味は m-line ごとに持ちます。RTX と audio RED から復元し
 
 ### 検証結果
 
-次の表はチケット 6.19 の記録です（[docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:445](review-file:docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:445)）。**この解説の作成時には再実行していません。** 対象の `d0fa6d3d9` / `7ec66271e` と現在の HEAD `b9ab53636` の間に、`packages/` のコードの変更はありません。
+次の表はチケット 6.19 の記録です（[docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:445](review-file:docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:445)）。**この表の検証は、解説の作成時には再実行していません。** 対象の `d0fa6d3d9` / `7ec66271e` と現在の HEAD `b9ab53636` の間に、`packages/` のコードの変更はありません。
 
 | 確認したこと | 記録された結果 |
 | --- | --- |
@@ -650,5 +1043,7 @@ ID の意味は m-line ごとに持ちます。RTX と audio RED から復元し
 | Chrome E2E | 33 files / 94 tests と 4 files / 43 tests passed |
 | Firefox E2E（[e2e/firefox-runs/20261222T093511Z-d0fa6d3d9.json](review-file:e2e/firefox-runs/20261222T093511Z-d0fa6d3d9.json)） | 85 passed、0 failed、9 skipped |
 | `tools/negotiation-diff`（develop `b9c4b6271` と比較、70 seeds） | regressions / divergences / hangs / state differences すべて 0。headerExtensions を指定しない構成なので、ID 採番は PBT が確認 |
+
+章 6〜9 を追記したときに、関連するテストだけを現在のコードで実行し、すべて成功しました（再試行なし）。webrtc の転送・sender・Meet 相互運用・受け入れテストが 166 件、webrtc の拡張関連のプロパティテストが 694 件、rtp の RED・RTX・パケット・送信形式のテストとプロパティテストが 663 件です。
 
 修正前の一時 worktree（`c25fac7ef`）では、ID 採番系のテスト 10 件が失敗し、修正後に通過した記録があります。
