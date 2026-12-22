@@ -427,3 +427,5 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
 | PBT で追加で検出 | Kotlin の `Dispatchers.Unconfined` の collector は native の thread で動き、そこで停止を待つとデッドロックした。イベントを `Dispatchers.Default` から中継する | `TurnServerLifecycleTest` |
 
 検証: `cargo test` / `clippy -D warnings` / `fmt --check`、`native:check`、`native:smoke`（C・Rust・Kotlin、Swift は Linux の Docker）、Android の AAR のビルドが成功した。`packages/*/src` は変えていない。`native:bench` は測り直していない。AES-GCM の測り直しは後続プラン 8.2 にある（負荷の低いホストでは未測定）。
+
+確認レビュー（2 回目）で未確認とされた検証を、`c547aa386`（作業ツリーの変更なし）でキューから実行し、すべて終了コード 0 だった: `npm run test:small`、`npm run type`、dtls / ice-server / rtp / webrtc の `npm test`、rtp の `pbt:deep`（confirmed 0）、`npm run doc:check`、`npm run test:types --workspace import-test`。
