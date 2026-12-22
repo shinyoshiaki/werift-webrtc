@@ -381,18 +381,18 @@ I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返
 
 #### 実装したものの計測（2026-12-22）
 
-`npm run native:bench` の結果である。x64 Linux（16 コア）で、ほかの処理の負荷が高い（load average 65〜80）ときに測った。時間は 1 パケットあたりの µs で、中央値を取った。同じ条件の列どうしの比を見ること。
+`npm run native:bench` の結果である。x64 Linux（16 コア）で、ほかの処理の負荷が高い（load average 65〜90）ときに測った。時間は 1 パケットあたりの µs で、中央値を取った。同じ条件の列どうしの比を見ること。
 
 SRTP（ヘッダ 12 バイト）。「暗号だけ」は、同じ鍵と本文に `aws-lc-rs` を直接使った場合で、2 つを同じプロセスで交互に測った。
 
 | profile、payload | 方向 | `SrtpSession`（Rust） | 暗号だけ |
 | --- | --- | --- | --- |
-| AES-CM + HMAC-SHA1-80、160 バイト | protect / unprotect | 1.35 / 1.41 | 0.26 / 0.27 |
-| AES-CM + HMAC-SHA1-80、1200 バイト | protect / unprotect | 1.95 / 2.02 | 0.85 / 0.80 |
-| AES-GCM、160 バイト | protect / unprotect | 0.93 / 1.06 | 0.10 / 0.10 |
-| AES-GCM、1200 バイト | protect / unprotect | 1.65 / 2.08 | 0.21 / 0.19 |
+| AES-CM + HMAC-SHA1-80、160 バイト | protect / unprotect | 1.16 / 1.30 | 0.25 / 0.25 |
+| AES-CM + HMAC-SHA1-80、1200 バイト | protect / unprotect | 1.86 / 1.96 | 0.81 / 0.78 |
+| AES-GCM、160 バイト | protect / unprotect | 0.88 / 0.99 | 0.10 / 0.09 |
+| AES-GCM、1200 バイト | protect / unprotect | 1.19 / 1.40 | 0.19 / 0.18 |
 
-- 差の約 1 µs は、TS の計画と確定、ABI の往復である。別の回では、AES-GCM の 1200 バイトが 1.18 / 1.39 だった。
+- 差の約 1 µs は、TS の計画と確定、ABI の往復である。別の回では、AES-GCM の 1200 バイトが 1.65 / 2.08 だった（「暗号だけ」は 0.21 / 0.19）。
 - 下の試作（送信 0.27 µs）より遅いのは、試作が 12 バイトの固定ヘッダだけを手書きで読んだのに対し、製品は CSRC と header extension も扱う `RtpHeader` の parser と、JS と共通の状態を使うためである。暗号の callback を使う方式（約 5 µs）よりは速い。詰めるなら、header の object を作らない計画用の parser が次の候補になる。
 - 計画と確定の間に、暗号の callback は 1 回も呼ばれない（`native/rust/tests/srtp.rs` で回数を検査）。
 
@@ -400,18 +400,18 @@ JNI（Kotlin/JVM、JDK 17、payload 1200 バイト。direct buffer）:
 
 | 処理 | 1 件ずつ | 32 件まとめて |
 | --- | --- | --- |
-| SRTP AES-CM protect / unprotect | 2.07 / 2.22 | 1.96 / 2.13 |
-| SRTP AES-GCM protect / unprotect | 1.58 / 1.70 | 1.44 / 1.59 |
-| TURN の中継 client → peer / peer → client | 2.25 / 2.21 | 2.10 / 2.11 |
-| STUN Binding | 9.82 | 9.65 |
+| SRTP AES-CM protect / unprotect | 2.08 / 2.20 | 1.98 / 2.15 |
+| SRTP AES-GCM protect / unprotect | 1.53 / 1.66 | 1.33 / 1.53 |
+| TURN の中継 client → peer / peer → client | 2.31 / 2.25 | 2.13 / 2.07 |
+| STUN Binding | 9.42 | 9.57 |
 
 TURN / STUN server（Rust、payload 1200 バイト）:
 
 | 処理 | 呼び出し側の thread | 駆動 thread、1 件ずつ | 駆動 thread、32 件まとめて | UDP の server（1 件ずつ / 32 件） |
 | --- | --- | --- | --- | --- |
-| STUN Binding | 7.85 | 16.23 | 8.39 | — |
-| client → peer | 1.81 | 10.42 | 2.03 | 5.41 / 3.40 |
-| peer → client | 1.84 | 10.95 | 2.06 | 5.40 / 3.68 |
+| STUN Binding | 7.88 | 15.49 | 8.13 | — |
+| client → peer | 1.81 | 10.81 | 2.22 | 5.28 / 3.35 |
+| peer → client | 1.83 | 10.67 | 2.16 | 5.30 / 3.31 |
 
 - 「UDP の server」は loopback の socket を通したときの、server の thread の CPU 時間である。thread をまたぐ受け渡しは、1 件ずつだと約 9 µs かかり、まとめるとほぼ消える。
 - JS の `SrtpSession` / `SrtcpSession`（`packages/rtp/tools/srtpBench.ts`。変更前の revision と同じプロセスで交互に測定）は、送信が -11.6% 〜 +3.1%、受信が -19.0% 〜 -29.5% だった。受信が速くなったのは、`SrtpReplayWindow` を BigInt から固定長の配列に変え、`getBit` を数値の演算にしたためである。
@@ -532,7 +532,7 @@ packages/*/src（マーカー付き） ─ native/entry.mts ─ scriptc --lib �
 
 | 案 | 判断 |
 | --- | --- |
-| **パケットは、TS がヘッダと状態から計画（ROC・IV など）を返し、Rust が本文をその場で処理する** | **採用（パケットの暗号）**。本文を TS に読み戻さないので、callback の約 18 倍速い（8.2 の試作。実装では約 3 倍） |
+| **パケットは、TS がヘッダと状態から計画（ROC・IV など）を返し、Rust が本文をその場で処理する** | **採用（パケットの暗号）**。本文を TS に読み戻さないので、callback の約 18 倍速い（8.2 の試作。実装では約 4 倍） |
 | **host が同期の callback で渡す** | **採用（handshake と鍵導出だけ）**。呼び出しが少なく、`SrtpAesProvider` の interface と処理の流れを変えずに済む。パケットに使うと、結果の読み戻しで約 5 µs かかる |
 | `poll_output` で要求を出し、結果を export で返す | handshake には採らない。処理が途中で止まる形になり、全体を非同期の状態機械に変える必要がある |
 | Kotlin・Swift の側の暗号を使う | 採らない。JVM の `javax.crypto` は 0.42 µs で、ネイティブの 0.16 µs より遅い |

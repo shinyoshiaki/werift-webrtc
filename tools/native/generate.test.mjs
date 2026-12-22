@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -35,10 +35,11 @@ function arrangeDefinition({ profile = {}, schema = {} } = {}) {
   ];
 }
 
-test("コミットされた生成物は再生成と一致し、違えば名前が返る", () => {
+test("コミットされた生成物は再生成と一致し、違えば名前が返る", (t) => {
   // Arrange
   const files = generateAll(loadModel());
   const dir = mkdtempSync(path.join(os.tmpdir(), "werift-native-generate-"));
+  t.after(() => rmSync(dir, { recursive: true }));
   const small = new Map([
     ["same", "a"],
     ["different", "b"],
