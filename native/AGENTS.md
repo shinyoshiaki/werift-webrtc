@@ -18,6 +18,7 @@ Instructions for coding agents working in `native/` and `tools/native/`.
 6. Keep `include/weriftrs.h`, `rust/ffi/src/capi.rs`, `jni.rs` and `NativeData.kt` in step; they are written by hand.
 7. Pin Rust dependencies exactly, commit `Cargo.lock`, and list a new license in `README.md`.
 8. Write tests as Arrange / Act / Assert with Japanese Act / Assert comments.
+9. What `NodeTurnServer` adds around the protocol belongs in the slice when every host needs it (e.g. stream padding), else in `rust/src/server.rs`. Extend `tests/pbt/turnNodeHost`, which compares the two hosts.
 
 ## Don't
 
@@ -35,7 +36,8 @@ Run them from the repository root.
 | --- | --- |
 | regenerate the ABI code | `npm run native:generate` |
 | record the C fixtures / the SRTP vectors again | `npm run native:fixtures` / `npm run native:vectors` |
-| check generated files, fixtures, vectors and types (Node.js only) | `npm run native:check` |
+| check generated files, fixtures, vectors and types, and run the property tests of the facade (Node.js only) | `npm run native:check` |
+| those property tests with many seeds | `npm run native:pbt:deep` |
 | build the archive | `npm run native:build` |
 | C, Rust and Kotlin/JVM smoke (`-- swift` in Docker) | `npm run native:smoke` |
 | time per packet | `npm run native:bench` |

@@ -452,3 +452,37 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
 | `cd packages/rtp && npx vitest run tests/srtp tests/pbt/srtp` | 219 passed | 3 秒 |
 | `cd packages/dtls && npx vitest run tests/alert.test.ts tests/record` | 132 passed、1 skipped | 14 秒 |
 | `cd packages/ice-server && npx vitest run --config ./vitest.config.mts` | 93 passed | 1 秒 |
+
+### 6.2 確認レビュー（3 回目）の指摘への対応
+
+| 指摘 | 対応 | 回帰テスト |
+| --- | --- | --- |
+| 1. TCP / TLS の ChannelData の padding | `native/slices/turnServer.mts` の `send-client` で、TCP / TLS のときだけ `padTurnFrame` を通す。`schema.json` と `native/README.md` に、そのまま stream に書けることと、`closeClient` の後に `clientClosed` を渡すことを書いた | `native/tests/pbt/turnStream`、`turn_server.rs` の `relayed_data_keeps_the_frames_of_a_tcp_or_tls_stream`、C の fixture の TCP の 5 手順 |
+| 2. IPv6 link-local の応答 | 受信した interface を socket ごとに覚え（上限 1024 件）、送信で使う（`udp.rs` の `Scopes`）。残る制限は README に書いた | `udp.rs` の unit test。2 つの network につないだコンテナで、修正前は 2 つ目の client が timeout し、修正後は両方に届くことを手動で確認した |
+| 3. `0.0.0.0` / `::` の relay アドレス | client に知らせるアドレスが未指定なら、`start` が `Error::Config` を返す（Kotlin・Swift では `InvalidConfig`） | `udp_server.rs`、Kotlin の `failedStartReportsWhy` |
+| 4. 停止後の `open_relays` | 停止・panic・trap のすべてで 0 に戻す | `udp_server.rs`、`server/tests.rs` |
+| 5. `next_timeout` の中の trap | lock の外で読む。trap を注入し、修正前のコードで呼び出しが戻らないことを確かめた | `driver.rs` の `a_trap_in_next_timeout_answers_the_caller` |
+| 6. 受信側の `KeyExhausted` | 挙動は変えない。未認証のパケットで鍵の更新を促さないためである。protect だけが返すことを README と各言語の定義に書いた | — |
+| Node.js の host との比較で追加で検出（コードの突き合わせ） | 同じ server の relay 同士の通信で、送信元が `external_relay_ip` と違うと permission に合わず捨てられた。`NodeTurnServer` と同じように、送信元を client に知らせたアドレスに読み替える | `udp_server.rs` の `two_relays_of_one_server_reach_each_other_at_the_external_address` |
+| 完了条件 15 | 計測ツールが、版ごとに別のプロセスで測るようにした。AES-GCM の送信は SRTP -2.6% / -8.1%、SRTCP +3.6% / +1.6%（2 回の中央値）で、10% 以内である | 後続プラン 8.2 |
+
+PBT は 2 つ足し、`native:check`（`test:small` と CI）に入れた。修正前の facade では、262 件中 229 件が失敗する。
+
+- `turnStream`: TCP / TLS の stream の往復。
+- `turnNodeHost`: 本物の socket で動かした `NodeTurnServer` と、製品 facade の差分。UDP / TCP / TLS。
+
+`packages/*/src` は変えていない（`packages` の変更は計測ツールだけ）。最終のコードで実行した結果は次のとおりで、すべて終了コード 0 だった（ログは `/tmp/v93/`）。
+
+| コマンド | 結果 | ログ |
+| --- | --- | --- |
+| `npm run test:small`（約 17 分） | ice-server 93 + 4、rtp 962、webrtc 6646 passed / 218 skipped など。`native:check` を含む | `r4-small.log` |
+| `npm run type` | 成功 | `r4-type.log` |
+| `npm run native:smoke`（C・Rust・Kotlin） | 成功。C は 26 手順 | `r3-smoke.log` |
+| `npm run native:smoke -- swift`、`npm run native:package -- android` | 成功 | `r4-swift.log`、`r4-android.log` |
+| `npm run native:pbt:deep` | 600 件、失敗 0 | `r4-deep.log` |
+| ライフサイクル 3000 seed、batch 10000 seed、`--lib` と `udp_server` の 10 回反復 | 成功 | `r4-life.log`、`r4-batch.log`、`r4-stress.log` |
+| `cargo clippy -D warnings`、`cargo fmt --check` | 成功 | `r3-clippy.log` |
+
+`test:small` と `type` の後に変えたのは、`packages/rtp/tools/srtpBench.ts` と文書だけである。その後に `native:check` と rtp の `type` を流し直した。`sans-io:scriptc`、`doc:check`、`test:types`、rtp の `pbt:deep` は、対象のコードが変わっていないので再実行していない（6.1）。
+
+キューを待たずに確かめるときは、`npm run native:check`（約 15 秒）と、`cd native/rust && cargo test --locked --workspace`（archive は `npm run native:build` で作る）を直接実行できる。

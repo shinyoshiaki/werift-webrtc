@@ -1,11 +1,14 @@
 /**
  * Time per packet of `SrtpSession` / `SrtcpSession`, this revision against
- * another one in a detached worktree, in alternating rounds of one process:
+ * another one in a detached worktree. The two run in turn, each in processes of
+ * its own: in one process the JIT and the GC slowed one side for a whole run,
+ * by up to 100% and not always the same side.
  *
  *   git worktree add --detach /tmp/werift-base <rev>
  *   cd packages/rtp && node --import ../../tools/node-ts/register.mjs \
- *     tools/srtpBench.ts --baseline /tmp/werift-base
+ *     tools/srtpBench.ts --baseline /tmp/werift-base [--runs 15]
  */
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -72,35 +75,69 @@ function createRounds(modules: Sessions, profile: number) {
 const median = (values: number[]) =>
   values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
-const at = process.argv.indexOf("--baseline");
-const baselineRoot = at > 0 ? process.argv[at + 1] : undefined;
-if (!baselineRoot) {
+const OPERATIONS = ["SRTP out", "SRTP in", "SRTCP out", "SRTCP in"];
+
+/** The child process: the medians of one revision, as JSON. */
+async function measure(root: string, profile: number) {
+  const run = createRounds(await load(root), profile);
+  const samples = OPERATIONS.map((): number[] => []);
+  for (let round = 0; round < ROUNDS + WARMUP; round++) {
+    const times = run();
+    if (round >= WARMUP) times.forEach((time, i) => samples[i].push(time));
+  }
+  console.log(JSON.stringify(samples.map(median)));
+}
+
+function compare(baselineRoot: string, runs: number) {
+  const roots = [baselineRoot, path.resolve(import.meta.dirname, "../../..")];
+  console.log(
+    "us per packet (median)    before    now   change   of each pair: min / max",
+  );
+  for (const [name, profile] of [
+    ["AES-CM ", 1],
+    ["AES-GCM", 7],
+  ] as const) {
+    const results: number[][][] = [[], []];
+    for (let run = 0; run < runs; run++) {
+      // Alternate which side goes first, so drift hits both alike.
+      for (const side of run % 2 === 0 ? [0, 1] : [1, 0]) {
+        const output = execFileSync(
+          process.execPath,
+          [
+            ...process.execArgv,
+            import.meta.filename,
+            "--measure",
+            roots[side],
+            `${profile}`,
+          ],
+          { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+        );
+        results[side].push(JSON.parse(output));
+      }
+    }
+    OPERATIONS.forEach((operation, i) => {
+      const [before, now] = results.map((side) => side.map((run) => run[i]));
+      const percent = (from: number, to: number) => (to / from - 1) * 100;
+      const pairs = now.map((time, run) => percent(before[run], time));
+      const [old, current] = [median([...before]), median([...now])];
+      console.log(
+        `${name} ${operation.padEnd(12)} ${old.toFixed(2).padStart(10)} ${current.toFixed(2).padStart(6)} ${percent(old, current).toFixed(1).padStart(7)}%   ${Math.min(...pairs).toFixed(1)}% / ${Math.max(...pairs).toFixed(1)}%`,
+      );
+    });
+  }
+}
+
+const option = (name: string) => {
+  const at = process.argv.indexOf(name);
+  return at > 0 ? process.argv[at + 1] : undefined;
+};
+const measured = option("--measure");
+const baselineRoot = option("--baseline");
+if (measured) {
+  await measure(measured, Number(process.argv.at(-1)));
+} else if (baselineRoot) {
+  compare(path.resolve(baselineRoot), Number(option("--runs") ?? 15));
+} else {
   console.error("usage: srtpBench.ts --baseline <worktree of the revision>");
   process.exit(2);
-}
-const now = await load(path.resolve(import.meta.dirname, "../../.."));
-const before = await load(path.resolve(baselineRoot));
-const operations = ["SRTP out", "SRTP in", "SRTCP out", "SRTCP in"];
-console.log("us per packet (median)    before    now   change");
-for (const [name, profile] of [
-  ["AES-CM ", 1],
-  ["AES-GCM", 7],
-] as const) {
-  const sides = [createRounds(before, profile), createRounds(now, profile)];
-  const samples = sides.map(() => operations.map((): number[] => []));
-  for (let round = 0; round < ROUNDS + WARMUP; round++) {
-    // Alternate which side goes first, so drift hits both alike.
-    for (const side of round % 2 === 0 ? [0, 1] : [1, 0]) {
-      sides[side]().forEach((micros, i) => {
-        if (round >= WARMUP) samples[side][i].push(micros);
-      });
-    }
-  }
-  operations.forEach((operation, i) => {
-    const [old, current] = samples.map((side) => median(side[i]));
-    const change = ((current / old - 1) * 100).toFixed(1);
-    console.log(
-      `${name} ${operation.padEnd(12)} ${old.toFixed(2).padStart(10)} ${current.toFixed(2).padStart(6)} ${change.padStart(7)}%`,
-    );
-  });
 }

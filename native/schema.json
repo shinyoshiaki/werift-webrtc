@@ -134,7 +134,7 @@
         },
         "sendClient": {
           "tag": 2,
-          "doc": "Send data to a client.",
+          "doc": "Send data to a client: one UDP datagram, or bytes to write to the TCP / TLS stream as they are (already padded).",
           "fields": [
             ["transport", "Transport"],
             ["address", "Address"],
@@ -162,7 +162,7 @@
         },
         "closeClient": {
           "tag": 6,
-          "doc": "Close the connection of a TCP / TLS client.",
+          "doc": "Close the connection of a TCP / TLS client, then report it with clientClosed.",
           "fields": [["transport", "Transport"], ["address", "Address"]]
         },
         "ignored": {

@@ -131,6 +131,84 @@ fn works_on_the_calling_thread() {
     assert_eq!(server.next_timeout(), Some(300_005.0));
 }
 
+/// Splits a stream of ChannelData and STUN messages like a TURN client over TCP.
+fn split_stream(mut stream: &[u8]) -> Vec<&[u8]> {
+    let mut frames = Vec::new();
+    while !stream.is_empty() {
+        let length = u16::from_be_bytes([stream[2], stream[3]]) as usize;
+        let header = if stream[0] & 0xc0 == 0x40 { 4 } else { 20 };
+        let (frame, rest) = stream.split_at(header + length.next_multiple_of(4));
+        frames.push(&frame[..header + length]);
+        stream = rest;
+    }
+    frames
+}
+
+/// The bytes for the one TCP / TLS client.
+fn stream_data(encoded: &[u8]) -> &[u8] {
+    match only(encoded) {
+        TurnOutput::SendClient { data, .. } => data,
+        other => panic!("unexpected output {other:?}"),
+    }
+}
+
+#[test]
+fn relayed_data_keeps_the_frames_of_a_tcp_or_tls_stream() {
+    let library = Library::load().unwrap();
+    let peer = PEER.parse().unwrap();
+    let mut random = Random(1);
+    for transport in [Transport::Tcp, Transport::Tls] {
+        // Arrange: channel を bind した stream の client
+        let mut server = TurnServer::new(&library, &common::config()).unwrap();
+        let from_client = |server: &mut TurnServer, data: &[u8]| {
+            server.handle_output(TurnInput::ClientData {
+                transport,
+                address: common::address(CLIENT.0, CLIENT.1),
+                data,
+            })
+        };
+        let challenge = from_client(&mut server, &common::first_allocate());
+        let session = Session::from_challenge(stream_data(&challenge));
+        let bind = from_client(&mut server, &session.allocate());
+        let TurnOutput::BindRelay {
+            allocation_id,
+            relay_id,
+        } = only(&bind)
+        else {
+            panic!("bindRelay expected");
+        };
+        let address = common::address("203.0.113.1", 49152);
+        server.handle_output(TurnInput::RelayBound {
+            allocation_id,
+            relay_id,
+            address,
+        });
+        from_client(&mut server, &session.channel_bind(0x4000, peer));
+        // Act: いろいろな長さのデータを中継し、最後に Binding の応答を返す
+        let payloads: Vec<_> = (0..40).map(|len| random.bytes(len)).collect();
+        let mut stream = Vec::new();
+        for data in &payloads {
+            let address = common::address("198.51.100.20", 40000);
+            let out = server.handle_output(TurnInput::RelayPacket {
+                relay_id,
+                address,
+                data,
+            });
+            stream.extend_from_slice(stream_data(&out));
+        }
+        stream.extend_from_slice(stream_data(&from_client(&mut server, &common::binding_request())));
+        // Assert: 出力をつないだ stream から、元のデータと応答が順に読める
+        let frames = split_stream(&stream);
+        let (response, relayed) = frames.split_last().unwrap();
+        let expected: Vec<_> = payloads
+            .iter()
+            .map(|data| common::channel_data(0x4000, data))
+            .collect();
+        assert_eq!(relayed, expected);
+        assert_eq!(common::message_type(response), common::BINDING | common::SUCCESS);
+    }
+}
+
 #[test]
 fn one_library_per_thread() {
     // Arrange

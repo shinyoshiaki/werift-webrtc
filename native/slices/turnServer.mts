@@ -1,6 +1,7 @@
 // TURN / STUN server slice: TurnServerProtocol behind numeric session IDs.
 // No exception may leave an export (scriptc aborts the process on one).
 
+import { padTurnFrame } from "../../packages/ice-server/src/turn/frame.ts";
 import {
   type TurnServerAction,
   TurnServerProtocol,
@@ -133,7 +134,11 @@ class TurnSession {
             encodeTurnOutputSendClient(
               transportValue(action.transport),
               { ip: action.remoteAddress[0], port: action.remoteAddress[1] },
-              action.data,
+              // A stream has no datagram boundary: ChannelData must be padded
+              // to 4 bytes there (RFC 8656 12.5), and only there.
+              action.transport === "udp"
+                ? action.data
+                : padTurnFrame(action.data),
             ),
           );
           break;

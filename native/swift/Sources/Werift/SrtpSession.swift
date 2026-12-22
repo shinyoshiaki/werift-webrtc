@@ -17,11 +17,12 @@ public enum SrtpOperation: UInt32, Sendable {
 /// Why one packet was refused. The session stays usable. The raw value stands
 /// in place of the length of the packet.
 public enum SrtpError: Int32, Error {
-    /// Malformed, or not authentic.
+    /// Malformed, not authentic, or received beyond the last rollover counter.
     case failed = -1
     /// Received before, or older than the replay window.
     case replayed = -2
-    /// The rollover counter is used up; the session needs new keys.
+    /// The rollover counter is used up; the session needs new keys. Only
+    /// protecting reports it.
     case keyExhausted = -3
     /// The packet has no room behind it for the authentication tag.
     case noRoom = -4

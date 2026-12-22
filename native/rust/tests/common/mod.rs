@@ -131,6 +131,10 @@ pub fn relayed_address(message: &[u8]) -> SocketAddr {
     read_xor_address(attribute(message, XOR_RELAYED_ADDRESS).expect("XOR-RELAYED-ADDRESS"))
 }
 
+pub fn peer_address(message: &[u8]) -> SocketAddr {
+    read_xor_address(attribute(message, XOR_PEER_ADDRESS).expect("XOR-PEER-ADDRESS"))
+}
+
 pub fn indication_data(message: &[u8]) -> &[u8] {
     attribute(message, DATA).expect("DATA")
 }

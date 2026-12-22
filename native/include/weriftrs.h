@@ -78,7 +78,7 @@ typedef struct WeriftrsSrtpSession WeriftrsSrtpSession;
 /* Why one packet was refused, in place of its length. */
 #define WERIFTRS_SRTP_FAILED (-1) /* malformed, or not authentic */
 #define WERIFTRS_SRTP_REPLAYED (-2)
-#define WERIFTRS_SRTP_KEY_EXHAUSTED (-3)
+#define WERIFTRS_SRTP_KEY_EXHAUSTED (-3) /* protecting only: new keys needed */
 #define WERIFTRS_SRTP_NO_ROOM (-4)
 
 /*

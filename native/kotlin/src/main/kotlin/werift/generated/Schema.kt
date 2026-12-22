@@ -124,7 +124,7 @@ sealed interface TurnOutput {
     /** An exception in the protocol code while an input was handled. The session stays usable. */
     data class Error(val message: String) : TurnOutput
 
-    /** Send data to a client. */
+    /** Send data to a client: one UDP datagram, or bytes to write to the TCP / TLS stream as they are (already padded). */
     data class SendClient(val transport: Transport, val address: Address, val data: ByteBuffer) : TurnOutput
 
     /** Send data to a peer from a relay socket. */
@@ -136,7 +136,7 @@ sealed interface TurnOutput {
     /** Close a relay socket. */
     data class CloseRelay(val relayId: String) : TurnOutput
 
-    /** Close the connection of a TCP / TLS client. */
+    /** Close the connection of a TCP / TLS client, then report it with clientClosed. */
     data class CloseClient(val transport: Transport, val address: Address) : TurnOutput
 
     /** The input was dropped. */

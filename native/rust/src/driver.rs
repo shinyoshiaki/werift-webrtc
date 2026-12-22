@@ -50,6 +50,9 @@ enum Work {
     },
     #[cfg(test)]
     Trap,
+    /// Traps in the `next_timeout` after the work.
+    #[cfg(test)]
+    TrapInNextTimeout,
 }
 
 #[derive(Default)]
@@ -218,11 +221,18 @@ fn run(shared: &Shared, mut server: TurnServer) {
             Work::Timer { now_ms } => server.handle_timer(now_ms, &mut out),
             #[cfg(test)]
             Work::Trap => crate::testing::trap(),
+            #[cfg(test)]
+            Work::TrapInNextTimeout => {
+                crate::testing::arm_next_timeout();
+                Ok(())
+            }
         };
+        // Never call the library with the lock held: its trap handler takes it.
+        let next_timeout = server.next_timeout();
         {
             let mut state = lock(&shared.state);
             state.in_flight = None;
-            state.next_timeout = server.next_timeout();
+            state.next_timeout = next_timeout;
         }
         slot.complete((out, result));
     }
@@ -272,6 +282,22 @@ mod tests {
         assert_eq!(timer(&next), Ok(()));
         // Act / Assert: trap した driver の破棄は、止まった thread を待たずに戻る
         drop(driver);
+    }
+
+    #[test]
+    fn a_trap_in_next_timeout_answers_the_caller() {
+        // Arrange
+        let driver = TurnServerDriver::spawn(&config()).unwrap();
+        // Act: 入力の処理の後、次の timer を読むところで trap させる
+        let (sender, reply) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let reply = driver.submit(Work::TrapInNextTimeout, &mut Vec::new());
+            drop(driver);
+            sender.send(reply).unwrap();
+        });
+        // Assert: 呼び出しも破棄も戻り、trap の内容が返る
+        let reply = reply.recv_timeout(std::time::Duration::from_secs(20));
+        assert!(matches!(&reply, Ok(Err(Error::Trapped(_)))), "{reply:?}");
     }
 
     #[test]

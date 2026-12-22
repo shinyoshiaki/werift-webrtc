@@ -100,7 +100,7 @@ public enum TurnInput: Equatable, Sendable {
 public enum TurnOutput: Equatable, Sendable {
     /// An exception in the protocol code while an input was handled. The session stays usable.
     case error(message: String)
-    /// Send data to a client.
+    /// Send data to a client: one UDP datagram, or bytes to write to the TCP / TLS stream as they are (already padded).
     case sendClient(transport: Transport, address: Address, data: [UInt8])
     /// Send data to a peer from a relay socket.
     case sendRelay(relayId: String, address: Address, data: [UInt8])
@@ -108,7 +108,7 @@ public enum TurnOutput: Equatable, Sendable {
     case bindRelay(allocationId: String, relayId: String)
     /// Close a relay socket.
     case closeRelay(relayId: String)
-    /// Close the connection of a TCP / TLS client.
+    /// Close the connection of a TCP / TLS client, then report it with clientClosed.
     case closeClient(transport: Transport, address: Address)
     /// The input was dropped.
     case ignored(reason: TurnIgnoreReason)

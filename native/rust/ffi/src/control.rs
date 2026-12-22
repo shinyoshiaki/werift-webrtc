@@ -58,7 +58,8 @@ impl TurnServerConfig {
 pub struct TurnServerAddresses {
     /// `ip:port` of the UDP socket for clients; port 0 picks a free one.
     pub listen: String,
-    /// Local IP address of the relay sockets.
+    /// Local IP address of the relay sockets. `0.0.0.0` / `::` needs an
+    /// `external_relay_ip`, because this address is told to clients.
     pub relay_ip: String,
     /// IP address told to clients instead of `relay_ip` (1:1 NAT).
     #[uniffi(default = None)]

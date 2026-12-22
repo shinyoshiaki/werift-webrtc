@@ -1,7 +1,7 @@
 //! The TURN / STUN server with its UDP sockets: one thread receives, runs the
 //! protocol, sends and keeps the timer, so no packet crosses a thread.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, RawFd};
@@ -19,7 +19,7 @@ use crate::exit::Exit;
 use crate::generated::schema::{Address, Transport, TurnConfig, TurnIgnoreReason, TurnInput, TurnOutput};
 use crate::library::Library;
 use crate::turn::{outputs, TurnServer};
-use crate::udp::{self, RecvBatch};
+use crate::udp::{self, RecvBatch, Scopes};
 
 const WAKER: Token = Token(0);
 const SERVER: Token = Token(1);
@@ -33,8 +33,15 @@ pub struct UdpTurnServerAddresses {
     /// Local address the relay sockets bind to.
     pub relay_ip: IpAddr,
     /// Address told to clients as the relayed address, when the relay sockets
-    /// are behind a 1:1 NAT. `None`: `relay_ip`.
+    /// are behind a 1:1 NAT. `None`: `relay_ip`, which must then be a real
+    /// address (not `0.0.0.0` / `::`).
     pub external_relay_ip: Option<IpAddr>,
+}
+
+impl UdpTurnServerAddresses {
+    fn advertised_ip(&self) -> IpAddr {
+        self.external_relay_ip.unwrap_or(self.relay_ip)
+    }
 }
 
 /// Something the application may want to know. Never one per packet.
@@ -75,6 +82,7 @@ pub struct ServerStats {
     pub packets_dropped: u64,
     /// Received datagrams the protocol ignored (malformed, no permission, ...).
     pub packets_ignored: u64,
+    /// Open now; 0 once the server ended.
     pub open_relays: u64,
     pub network_changes: u64,
 }
@@ -137,6 +145,7 @@ impl Shared {
             // trapped thread, which never runs again.
             unsafe { libc::close(fd) };
         }
+        self.counters.open_relays.store(0, Ordering::Relaxed);
         self.emit(ServerEvent::Stopped {
             error: Some(Error::Trapped(message.into())),
         });
@@ -185,6 +194,12 @@ impl UdpTurnServer {
         events: Option<EventHandler>,
         #[cfg_attr(not(test), allow(unused_variables))] fault: u8,
     ) -> Result<Self, Error> {
+        let advertised = addresses.advertised_ip();
+        if advertised.to_canonical().is_unspecified() {
+            return Err(Error::Config(format!(
+                "clients cannot reach the relay address {advertised}; set external_relay_ip"
+            )));
+        }
         let encoded = config.encode();
         let poll = Poll::new()?;
         let waker = Arc::new(Waker::new(poll.registry(), WAKER)?);
@@ -236,6 +251,7 @@ impl UdpTurnServer {
                 // The loop closed its sockets; a later trap must not close
                 // whatever reuses their numbers.
                 shared.lock_sockets().clear();
+                shared.counters.open_relays.store(0, Ordering::Relaxed);
                 shared.emit(ServerEvent::Stopped { error: result.err() });
             }
         })?;
@@ -317,6 +333,10 @@ struct Loop<'a> {
     epoch: Instant,
     relays: HashMap<Token, Relay>,
     relay_tokens: HashMap<String, Token>,
+    /// Ports of the open relays.
+    relay_ports: HashSet<u16>,
+    /// By socket, for those that heard a link-local peer.
+    scopes: HashMap<Token, Scopes>,
     next_token: usize,
     /// Sockets that may hold more datagrams: polling reports a socket only
     /// once until it is drained.
@@ -343,6 +363,8 @@ impl<'a> Loop<'a> {
             epoch: Instant::now(),
             relays: HashMap::new(),
             relay_tokens: HashMap::new(),
+            relay_ports: HashSet::new(),
+            scopes: HashMap::new(),
             next_token: FIRST_RELAY,
             ready: VecDeque::new(),
             out: Vec::new(),
@@ -428,6 +450,13 @@ impl<'a> Loop<'a> {
         let mut count = 0;
         for (from, data) in batch.iter() {
             count += 1;
+            if Scopes::needed_for(from) {
+                self.scopes.entry(token).or_default().learn(from);
+            }
+            let from = match relay {
+                Some(_) => advertised_source(from, &self.addresses, &self.relay_ports),
+                None => from,
+            };
             format_ip(&mut self.ip, from.ip());
             let address = Address {
                 ip: &self.ip,
@@ -496,11 +525,13 @@ impl<'a> Loop<'a> {
                 pending_for = target;
             }
             match output {
-                TurnOutput::SendClient { address, data, .. } => self.queue(&mut pending, &address, data),
-                TurnOutput::SendRelay { address, data, .. } if target.is_some() => {
-                    self.queue(&mut pending, &address, data);
+                TurnOutput::SendClient { address, data, .. } => {
+                    self.queue(SERVER, &mut pending, &address, data)
                 }
-                TurnOutput::SendRelay { .. } => add(&self.shared.counters.packets_dropped, 1),
+                TurnOutput::SendRelay { address, data, .. } => match target {
+                    Some(relay) => self.queue(relay, &mut pending, &address, data),
+                    None => add(&self.shared.counters.packets_dropped, 1),
+                },
                 TurnOutput::BindRelay {
                     allocation_id,
                     relay_id,
@@ -525,9 +556,22 @@ impl<'a> Loop<'a> {
         Ok(binds)
     }
 
-    fn queue<'d>(&self, pending: &mut Vec<(SocketAddr, &'d [u8])>, address: &Address<'_>, data: &'d [u8]) {
+    fn queue<'d>(
+        &self,
+        socket: Token,
+        pending: &mut Vec<(SocketAddr, &'d [u8])>,
+        address: &Address<'_>,
+        data: &'d [u8],
+    ) {
         match address.ip.parse() {
-            Ok(ip) => pending.push((SocketAddr::new(ip, address.port), data)),
+            Ok(ip) => {
+                let to = SocketAddr::new(ip, address.port);
+                let to = match self.scopes.get(&socket) {
+                    Some(scopes) if Scopes::needed_for(to) => scopes.resolve(to),
+                    _ => to,
+                };
+                pending.push((to, data));
+            }
             // A client can name any address, but only a well-formed one gets here.
             Err(_) => add(&self.shared.counters.packets_dropped, 1),
         }
@@ -567,6 +611,7 @@ impl<'a> Loop<'a> {
         self.next_token += 1;
         self.relay_tokens.insert(relay.id.clone(), token);
         self.relays.insert(token, relay);
+        self.relay_ports.insert(advertised.port());
         add(&self.shared.counters.open_relays, 1);
         self.shared.emit(ServerEvent::RelayOpened { address: advertised });
         format_ip(&mut self.ip, advertised.ip());
@@ -591,12 +636,7 @@ impl<'a> Loop<'a> {
             id: id.to_owned(),
             socket,
             ipv6: self.addresses.relay_ip.is_ipv6(),
-            advertised: SocketAddr::new(
-                self.addresses
-                    .external_relay_ip
-                    .unwrap_or(self.addresses.relay_ip),
-                port,
-            ),
+            advertised: SocketAddr::new(self.addresses.advertised_ip(), port),
         })
     }
 
@@ -607,11 +647,39 @@ impl<'a> Loop<'a> {
         if let Some(mut relay) = self.relays.remove(&token) {
             let _ = self.poll.registry().deregister(&mut relay.socket);
             self.shared.untrack(&relay.socket);
+            self.relay_ports.remove(&relay.advertised.port());
+            self.scopes.remove(&token);
             self.shared.counters.open_relays.fetch_sub(1, Ordering::Relaxed);
             self.shared.emit(ServerEvent::RelayClosed {
                 address: relay.advertised,
             });
         }
+    }
+}
+
+/// The source of a packet as a client knows it. Between two relays of this
+/// server that is the relayed address of the sender: the other client gave its
+/// permission to that one, not to the local address behind it.
+fn advertised_source(
+    from: SocketAddr,
+    addresses: &UdpTurnServerAddresses,
+    relay_ports: &HashSet<u16>,
+) -> SocketAddr {
+    let advertised = addresses.advertised_ip();
+    let bound = addresses.relay_ip.to_canonical();
+    if from.ip() == advertised.to_canonical() || !relay_ports.contains(&from.port()) {
+        return from;
+    }
+    let ours = if bound.is_unspecified() {
+        // Only an address of this host can be bound.
+        std::net::UdpSocket::bind((from.ip(), 0)).is_ok()
+    } else {
+        from.ip() == bound
+    };
+    if ours {
+        SocketAddr::new(advertised, from.port())
+    } else {
+        from
     }
 }
 

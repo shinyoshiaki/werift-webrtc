@@ -146,6 +146,8 @@ impl TurnServer {
 
     /// When to call [`TurnServer::handle_timer`], on the clock of `now_ms`.
     pub fn next_timeout(&self) -> Option<f64> {
+        #[cfg(test)]
+        crate::testing::trap_if_armed();
         // SAFETY: plain values.
         let at = unsafe { ffi::werift_turn_poll_timeout(self.id) };
         (at >= 0.0).then_some(at)

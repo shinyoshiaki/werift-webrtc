@@ -149,6 +149,23 @@ fn a_trap_while_a_stop_waits_releases_it() {
 }
 
 #[test]
+fn no_relay_is_counted_as_open_after_a_trap_or_a_panic() {
+    for fault in [TRAP, PANIC] {
+        // Arrange: relay を 1 つ開いておく
+        let (sender, events) = channel();
+        let handler: EventHandler = Box::new(move |event| sender.send(event).unwrap());
+        let server = UdpTurnServer::start(&common::config(), addresses(), Some(handler)).unwrap();
+        UdpClient::new(server.local_address()).allocate();
+        assert_eq!(server.stats().open_relays, 1);
+        // Act: 異常終了させる
+        inject(&server, fault);
+        all_events(&events, "fault");
+        // Assert: socket は閉じているので 0 になる
+        assert_eq!(server.stats().open_relays, 0);
+    }
+}
+
+#[test]
 fn a_panic_of_the_server_thread_ends_with_stopped() {
     // Arrange
     let (sender, events) = channel();

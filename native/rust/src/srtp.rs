@@ -70,11 +70,13 @@ impl SrtpOperation {
 /// Why one packet was refused. Its session stays usable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SrtpError {
-    /// Malformed, or not authentic.
+    /// Malformed, or not authentic. Also a received packet beyond the last
+    /// rollover counter: it cannot be told from a forged one.
     Failed,
     /// Received before, or older than the replay window.
     Replayed,
-    /// The rollover counter is used up; the session needs new keys.
+    /// The rollover counter is used up; the session needs new keys. Only
+    /// protecting reports it.
     KeyExhausted,
     /// The buffer has no room for the authentication tag.
     BufferTooSmall,

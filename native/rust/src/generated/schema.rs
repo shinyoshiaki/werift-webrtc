@@ -363,7 +363,7 @@ impl<'a> TurnInput<'a> {
 pub enum TurnOutput<'a> {
     /// An exception in the protocol code while an input was handled. The session stays usable.
     Error { message: &'a str },
-    /// Send data to a client.
+    /// Send data to a client: one UDP datagram, or bytes to write to the TCP / TLS stream as they are (already padded).
     SendClient { transport: Transport, address: Address<'a>, data: &'a [u8] },
     /// Send data to a peer from a relay socket.
     SendRelay { relay_id: &'a str, address: Address<'a>, data: &'a [u8] },
@@ -371,7 +371,7 @@ pub enum TurnOutput<'a> {
     BindRelay { allocation_id: &'a str, relay_id: &'a str },
     /// Close a relay socket.
     CloseRelay { relay_id: &'a str },
-    /// Close the connection of a TCP / TLS client.
+    /// Close the connection of a TCP / TLS client, then report it with clientClosed.
     CloseClient { transport: Transport, address: Address<'a> },
     /// The input was dropped.
     Ignored { reason: TurnIgnoreReason },

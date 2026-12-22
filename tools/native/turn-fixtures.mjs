@@ -241,6 +241,39 @@ function record() {
     now: 1003 + 600_000,
     note: "allocation expired: closeRelay",
   });
+
+  // The fixed UUIDs allow one allocation at a time, so TCP comes after it.
+  const later = 1003 + 600_000;
+  const tcp = { transport: 2, addr: "192.0.2.12", port: 50002 };
+  const stream = (at, data, note) =>
+    step("CLIENT_DATA", { ...tcp, now: later + at, data, note });
+  stream(1, request(methods.ALLOCATE, 8, nonce, [udp]), "TCP: Allocate");
+  step("RELAY_BOUND", {
+    ...RELAY,
+    now: later + 2,
+    ids: [id, id],
+    note: "TCP: Allocate success",
+  });
+  stream(
+    3,
+    request(methods.CHANNEL_BIND, 9, nonce, [
+      ["CHANNEL-NUMBER", 0x4000],
+      ["XOR-PEER-ADDRESS", [PEER.addr, PEER.port]],
+    ]),
+    "TCP: ChannelBind",
+  );
+  step("RELAY_PACKET", {
+    ...PEER,
+    now: later + 4,
+    ids: [id, ""],
+    data: Buffer.from("5 oct"),
+    note: "TCP: ChannelData padded to 4 bytes",
+  });
+  step("CLIENT_CLOSED", {
+    ...tcp,
+    now: later + 5,
+    note: "TCP: connection ended: closeRelay",
+  });
   facade.turnFree(sessionId);
 }
 

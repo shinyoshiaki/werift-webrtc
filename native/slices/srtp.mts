@@ -80,6 +80,11 @@ function rejected(status: number): Buffer {
   return encodeSrtpPlan(status, false, 0, 0, 0, 0, NO_IV);
 }
 
+/**
+ * `keyExhausted` comes from protecting only. A received packet that would need
+ * an exhausted ROC is `failed`: it is not authenticated yet, so it must not
+ * make the host rekey.
+ */
 function statusOf(error: unknown): number {
   if (error instanceof SrtpReplayError) return SrtpStatus.replayed;
   if (error instanceof SrtpRolloverCounterOverflowError) {

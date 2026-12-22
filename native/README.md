@@ -15,6 +15,7 @@
 | `kotlin/` | Kotlin の薄い層。`jvm`（Linux x64 の jar）と `android`（arm64 の AAR）が同じソースを使う |
 | `swift/` | Swift の薄い層。`native:package` が `build/swift` に package を組み立てる |
 | `smoke/` | 各言語の smoke |
+| `tests/` | Node.js だけで動く、製品 facade の property test |
 | `build/` | archive、UniFFI の生成物、jar / AAR など（コミットしない） |
 
 動作を保証するのは、Rust の crate を通した使い方だけである。C ABI（`include/werift_native.h`）を直接使うときは、次の「ABI の規約」をすべて利用者が守る。
@@ -26,7 +27,8 @@
 | コマンド | 内容 | 要るもの |
 | --- | --- | --- |
 | `npm run native:generate` | `profile.json` / `schema.json` から生成物を作る | Node.js |
-| `npm run native:check` | 生成物と fixture・test vector の差分、型、生成器のテスト（`test:small` と CI に入る） | Node.js |
+| `npm run native:check` | 生成物と fixture・test vector の差分、型、生成器のテスト、製品 facade の property test（`test:small` と CI に入る） | Node.js |
+| `npm run native:pbt:deep` | `tests/pbt` の property を多くの seed で回す（オプションは `packages/pbt/README.md`） | Node.js |
 | `npm run native:build` | `build/host/libwerift_native.a` を作る | Node.js 24+、scriptc（`npx` が取得する） |
 | `npm run native:smoke` | archive を作り、C・Rust・Kotlin/JVM の smoke を回す。`-- c rust` で選べる | 上に加えて `cc`、Rust 1.90、JDK 17、Gradle 8.14 |
 | `npm run native:smoke -- swift` | Swift の層を Linux でコンパイルしてテストする | Docker（`swift:6.2-noble`、約 5 GB） |
@@ -82,6 +84,13 @@
 - `*_new` の `config` と、まとめて渡す入力（batch）も同じ形式である。batch は、エンコードを区切りなしに並べたものになる。
 - encoder と decoder は同じ定義から作って一緒に配る。版の違う組み合わせは扱わない。
 
+### TCP / TLS の client
+
+- 入力は、受信した chunk をそのまま渡す。どこで切れていてもよい。
+- `sendClient` の `data` は、そのまま stream に書ける。ChannelData は 4 バイト境界まで padding 済みである（RFC 8656 12.5）。UDP の ChannelData には padding を付けない。
+- `closeClient` を受けたら接続を閉じる。自分で閉じたときも、相手が閉じたときも、`clientClosed` を渡す。渡さなければ、その client の allocation が期限まで残る。
+- 正しさは、出力をつないだ stream の分割と、Node.js の `NodeTurnServer` との比較で確かめる（`tests/pbt`）。
+
 ### 戻り値のメモリと `werift_reset`
 
 `string` / `bytes` の戻り値はライブラリの領域を指し、`werift_reset` か `werift_init` を呼ぶまで有効である。読み終えたら `werift_reset` を呼ぶ。呼ばなければ解放されず、増え続ける。
@@ -113,6 +122,7 @@
 - 鍵導出の AES だけは、`werift_callback` で登録した `hostCrypto` と `hostCryptoRead` が計算する。登録は thread（instance）ごとで、`werift_init` をまたいで残る。callback の中からライブラリを呼ぶと致命的な trap になる。
 - session key は `werift_srtp_session_keys` で渡す。暗号の鍵を作ったら `werift_reset` を呼ぶ。鍵と復号した本文は、ログにもエラーにも出さない。TS の側の鍵は、セッションを解放しても、メモリが使い回されるまで消えない。
 - Rust・Kotlin・Swift の `SrtpSession` は、この手順をまとめたものである。等間隔に並べた複数のパケットを 1 回で処理し、結果はパケットごとに、新しい長さか、負の理由で返す。1 件が失敗しても続ける。
+- `keyExhausted` を返すのは protect だけである。ROC を使い切った後の番号に見える受信パケットは `failed` になる。まだ認証していないので偽造と区別できず、鍵の更新のきっかけにしてはいけないためである。
 - 正しさは、Node.js で記録した `smoke/srtp_vectors.txt`（`npm run native:vectors`、テスト専用の鍵）と、Rust の出力をバイト単位で比べて確かめる。
 
 ## Rust の crate
@@ -123,6 +133,9 @@
 - `SrtpSession`: SRTP / SRTCP の protect / unprotect。`Library` と同じ thread で使う。
 - `UdpTurnServer`: UDP の socket と timer まで含めた server。1 本の thread が、受信・処理・送信・timer をすべて行う。`stop`（または破棄）が戻った時点で、thread は終わり、socket はすべて閉じている。
   - Linux と Android では `recvmmsg` / `sendmmsg` でまとめて送受信する。ほかの環境では 1 件ずつになる。
+  - client に知らせる relay のアドレスは、`external_relay_ip`、なければ `relay_ip` である。それが `0.0.0.0` / `::` なら、起動は `Error::Config` になる。
+  - 同じ server の relay 同士の通信では、送信元を、client に知らせたアドレスに読み替える（`NodeTurnServer` と同じ）。
+  - IPv6 link-local の相手には、最後に受信した interface から返す。相手は socket ごとに 1024 件まで覚え、超えると古いものから忘れる。まだ何も送ってきていない link-local の peer へは、interface が分からないので、届くとは限らない。同じアドレスと port が 2 つの link にあると、区別できない。
   - イベントは relay の開閉や停止などで、パケットごとには出さない。server の thread で呼ぶので、すぐに戻ること。handler の中の `stop` は停止を頼むだけで戻る。handler から、この server を止める別の thread を待たない（デッドロックする）。
   - `Stopped` は 1 回だけで、最後に届く。handler の panic は捕まえて、server は動き続ける。server の thread の panic は `Error::Panicked`、trap は `Error::Trapped` になる。
 

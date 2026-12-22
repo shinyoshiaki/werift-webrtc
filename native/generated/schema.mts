@@ -150,7 +150,7 @@ export function encodeTurnOutputError(
   return out;
 }
 
-/** Send data to a client. */
+/** Send data to a client: one UDP datagram, or bytes to write to the TCP / TLS stream as they are (already padded). */
 export function encodeTurnOutputSendClient(
   transport: number,
   address: Address,
@@ -235,7 +235,7 @@ export function encodeTurnOutputCloseRelay(
   return out;
 }
 
-/** Close the connection of a TCP / TLS client. */
+/** Close the connection of a TCP / TLS client, then report it with clientClosed. */
 export function encodeTurnOutputCloseClient(
   transport: number,
   address: Address,

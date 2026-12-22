@@ -3,8 +3,9 @@
 //! no public API for it). One socket sends to many peers, so the batch cannot
 //! be a GSO segment train to a single destination.
 
+use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
 use mio::net::UdpSocket;
 
@@ -41,7 +42,8 @@ impl RecvBatch {
         }
     }
 
-    /// The received datagrams with their source (IPv4-mapped IPv6 as IPv4).
+    /// The received datagrams with their source (IPv4-mapped IPv6 as IPv4, a
+    /// link-local address with its interface).
     pub(crate) fn iter(&self) -> impl Iterator<Item = (SocketAddr, &[u8])> {
         self.received
             .iter()
@@ -60,7 +62,62 @@ pub(crate) fn send(socket: &UdpSocket, ipv6: bool, datagrams: &[(SocketAddr, &[u
 }
 
 fn canonical(address: SocketAddr) -> SocketAddr {
-    SocketAddr::new(address.ip().to_canonical(), address.port())
+    match address {
+        SocketAddr::V6(v6) if v6.ip().to_ipv4_mapped().is_none() => {
+            SocketAddrV6::new(*v6.ip(), v6.port(), 0, v6.scope_id()).into()
+        }
+        _ => SocketAddr::new(address.ip().to_canonical(), address.port()),
+    }
+}
+
+/// Interfaces of the link-local peers of one socket. The protocol names a peer
+/// by IP and port only, and such an address means nothing without the
+/// interface it was heard on. The same address and port on two links is one
+/// peer for the protocol: the link heard last wins.
+#[derive(Default)]
+pub(crate) struct Scopes {
+    peers: HashMap<(Ipv6Addr, u16), Heard>,
+    clock: u64,
+}
+
+struct Heard {
+    scope_id: u32,
+    at: u64,
+}
+
+impl Scopes {
+    /// Anyone on the link can make up peers, so the oldest are forgotten.
+    const LIMIT: usize = 1024;
+
+    pub(crate) fn needed_for(address: SocketAddr) -> bool {
+        matches!(address, SocketAddr::V6(v6) if v6.ip().is_unicast_link_local())
+    }
+
+    /// Remembers the interface of a received datagram.
+    pub(crate) fn learn(&mut self, from: SocketAddr) {
+        let SocketAddr::V6(v6) = from else { return };
+        let peer = (*v6.ip(), v6.port());
+        if self.peers.len() >= Self::LIMIT && !self.peers.contains_key(&peer) {
+            let mut times: Vec<_> = self.peers.values().map(|heard| heard.at).collect();
+            let (_, &mut median, _) = times.select_nth_unstable(Self::LIMIT / 2);
+            self.peers.retain(|_, heard| heard.at >= median);
+        }
+        self.clock += 1;
+        let heard = Heard {
+            scope_id: v6.scope_id(),
+            at: self.clock,
+        };
+        self.peers.insert(peer, heard);
+    }
+
+    /// `to` with the interface it was heard on, if any.
+    pub(crate) fn resolve(&self, to: SocketAddr) -> SocketAddr {
+        let SocketAddr::V6(v6) = to else { return to };
+        match self.peers.get(&(*v6.ip(), v6.port())) {
+            Some(heard) => SocketAddrV6::new(*v6.ip(), v6.port(), 0, heard.scope_id).into(),
+            None => to,
+        }
+    }
 }
 
 /// The address form a socket of this family takes.
@@ -382,6 +439,50 @@ mod tests {
         assert_eq!(send(&server, true, &[(received[0].0, b"pong")]), 1);
         // Assert: IPv4 の送信元として見え、返信できる
         assert_eq!(received, [(client_address, b"ping".to_vec())]);
+    }
+
+    fn link_local(host: u16, port: u16, scope_id: u32) -> SocketAddr {
+        SocketAddrV6::new(Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, host), port, 0, scope_id).into()
+    }
+
+    #[test]
+    fn a_link_local_source_keeps_its_interface() {
+        // Arrange: 受信した形のアドレス
+        let mapped = "[::ffff:192.0.2.1]:5".parse().unwrap();
+        // Act / Assert: link-local は interface を残し、IPv4-mapped は IPv4 になる
+        assert_eq!(canonical(link_local(1, 5, 7)), link_local(1, 5, 7));
+        assert_eq!(canonical(mapped), "192.0.2.1:5".parse().unwrap());
+    }
+
+    #[test]
+    fn a_link_local_peer_is_answered_on_the_interface_it_was_heard_on() {
+        // Arrange: 2 つの interface に 1 つずつ peer がいる
+        let mut scopes = Scopes::default();
+        scopes.learn(link_local(1, 5, 7));
+        scopes.learn(link_local(2, 5, 8));
+        // Act / Assert: それぞれの interface が戻り、知らない peer はそのまま
+        assert_eq!(scopes.resolve(link_local(1, 5, 0)), link_local(1, 5, 7));
+        assert_eq!(scopes.resolve(link_local(2, 5, 0)), link_local(2, 5, 8));
+        assert_eq!(scopes.resolve(link_local(1, 6, 0)), link_local(1, 6, 0));
+        // Act / Assert: 別の interface に移った peer には、新しいほうで返す
+        scopes.learn(link_local(1, 5, 8));
+        assert_eq!(scopes.resolve(link_local(1, 5, 0)), link_local(1, 5, 8));
+    }
+
+    #[test]
+    fn made_up_link_local_peers_do_not_grow_the_table_or_evict_an_active_one() {
+        // Arrange
+        let mut scopes = Scopes::default();
+        for i in 0..5000u16 {
+            // Act: 送信元を変え続ける中で、1 つの peer だけが送り続ける
+            scopes.learn(link_local(2, i, 8));
+            if i % 100 == 0 {
+                scopes.learn(link_local(1, 5, 7));
+            }
+            // Assert: 件数は上限以下で、送り続ける peer は残る
+            assert!(scopes.peers.len() <= Scopes::LIMIT);
+            assert_eq!(scopes.resolve(link_local(1, 5, 0)), link_local(1, 5, 7));
+        }
     }
 
     #[test]

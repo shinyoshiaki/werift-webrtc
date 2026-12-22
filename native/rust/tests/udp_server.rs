@@ -91,9 +91,14 @@ fn binding_allocate_and_relay() {
     assert_eq!(server.stats().open_relays, 0);
 
     // Act / Assert: 停止が最後のイベントになり、何度呼んでもよい
+    let (_, response) = client.allocate();
+    let address = common::relayed_address(&response);
+    assert_eq!(next(&events), ServerEvent::RelayOpened { address });
     server.stop();
     server.stop();
     assert_eq!(next(&events), ServerEvent::Stopped { error: None });
+    // Act / Assert: relay を開いたまま止めても、開いている relay は 0 になる
+    assert_eq!(server.stats().open_relays, 0);
     assert!(events.recv().is_err(), "the handler is released");
 }
 
@@ -158,6 +163,57 @@ fn the_external_address_is_advertised() {
     let (_, response) = UdpClient::new(server.local_address()).allocate();
     // Assert: client には外向きの IP が知らされる
     assert_eq!(common::relayed_address(&response).ip().to_string(), "203.0.113.9");
+}
+
+#[test]
+fn an_unreachable_relay_address_is_refused() {
+    for (relay_ip, external) in [
+        ("0.0.0.0", None),
+        ("::", None),
+        ("::ffff:0.0.0.0", None),
+        ("127.0.0.1", Some("0.0.0.0")),
+    ] {
+        // Arrange: client に知らせるアドレスが未指定アドレスになる設定
+        let addresses = UdpTurnServerAddresses {
+            relay_ip: relay_ip.parse().unwrap(),
+            external_relay_ip: external.map(|ip| ip.parse().unwrap()),
+            ..loopback()
+        };
+        // Act / Assert: 起動の時点で、設定のエラーになる
+        assert!(
+            matches!(
+                UdpTurnServer::start(&common::config(), addresses, None).err(),
+                Some(Error::Config(_))
+            ),
+            "{addresses:?}"
+        );
+    }
+}
+
+/// Every address of 127.0.0.0/8 reaches the host only on Linux.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_relays_of_one_server_reach_each_other_at_the_external_address() {
+    // Arrange: すべての interface で待ち、送信元（127.0.0.1）と違うアドレスを client に知らせる
+    let addresses = UdpTurnServerAddresses {
+        relay_ip: "0.0.0.0".parse().unwrap(),
+        external_relay_ip: Some("127.0.0.2".parse().unwrap()),
+        ..loopback()
+    };
+    let server = UdpTurnServer::start(&common::config(), addresses, None).unwrap();
+    let clients = [(); 2].map(|()| UdpClient::new(server.local_address()));
+    let [(first, first_response), (second, second_response)] =
+        [&clients[0], &clients[1]].map(UdpClient::allocate);
+    let [first_relay, second_relay] =
+        [&first_response, &second_response].map(|response| common::v4(common::relayed_address(response)));
+    // Act: 互いの relayed address に permission を作り、片方から送る
+    clients[0].exchange(&first.create_permission(second_relay));
+    clients[1].exchange(&second.create_permission(first_relay));
+    clients[0].send(&common::send_indication(second_relay, b"hello"));
+    // Assert: 相手には、permission を作ったアドレスからのデータとして届く
+    let indication = clients[1].receive();
+    assert_eq!(common::indication_data(&indication), b"hello");
+    assert_eq!(common::peer_address(&indication), first_relay.into());
 }
 
 #[test]

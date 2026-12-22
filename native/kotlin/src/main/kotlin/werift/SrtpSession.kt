@@ -18,13 +18,13 @@ enum class SrtpOperation {
 
 /** Why one packet was refused. The session stays usable. */
 enum class SrtpError {
-    /** Malformed, or not authentic. */
+    /** Malformed, not authentic, or received beyond the last rollover counter. */
     FAILED,
 
     /** Received before, or older than the replay window. */
     REPLAYED,
 
-    /** The rollover counter is used up; the session needs new keys. */
+    /** The rollover counter is used up; the session needs new keys. Only protecting reports it. */
     KEY_EXHAUSTED,
 
     /** The packet has no room behind it for the authentication tag. */
