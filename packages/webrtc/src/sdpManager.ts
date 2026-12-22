@@ -637,6 +637,15 @@ export class SDPManager {
     );
   }
 
+  /** @internal The MIDs of the applied local description that is not negotiated yet. */
+  pendingLocalMids(): Set<string> {
+    return new Set(
+      (this.pendingLocalDescription?.media ?? []).flatMap(
+        (media) => media.rtp.muxId ?? [],
+      ),
+    );
+  }
+
   private negotiatedHeaderExtensions(index: number) {
     const media = this.negotiatedMedia(index);
     if (!media) return [];

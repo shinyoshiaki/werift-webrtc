@@ -1368,8 +1368,11 @@ export class RTCRtpSender {
     const inputProfileIsRfc8285 =
       header.extensionProfile === ExtensionProfiles.OneByte ||
       isTwoByteExtensionProfile(header.extensionProfile);
-    const passthrough = this.rtpHeaderExtensionMode === "passthrough";
-    // A retransmission starts from what was sent, so it drops nothing again.
+    // A retransmission starts from what the mode of the first send chose, so
+    // it keeps all of it, whatever the mode is now, and counts nothing.
+    // Test: tests/media/headerExtensionForwarding.test.ts "passthrough で送った後に standard へ変えても、NACK の再送は初回の拡張を保ち、落とした数は増えない ($name)"
+    const passthrough =
+      opts.isRetransmission || this.rtpHeaderExtensionMode === "passthrough";
     const countDropped = (
       reason: keyof DroppedHeaderExtensionStats,
       count: number,

@@ -59,20 +59,20 @@ Google Meet を werift 経由で利用したときの切断（`DisconnectedError
     <text class="name" x="20" y="138">② SDP parse / answer</text>
     <text class="file" x="20" y="155">sdp.ts:134 / sdpManager.ts:1048</text>
   </g>
-  <g class="box changed" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:1278" tabindex="0">
+  <g class="box changed" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:1327" tabindex="0">
     <rect x="275" y="118" width="210" height="50" rx="6"/>
     <text class="name" x="283" y="138">② setRemoteRTP</text>
-    <text class="file" x="283" y="155">transceiverManager.ts:1278</text>
+    <text class="file" x="283" y="155">transceiverManager.ts:1327</text>
   </g>
   <g class="box changed" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1307" tabindex="0">
     <rect x="535" y="118" width="230" height="50" rx="6"/>
     <text class="name" x="543" y="138">② sendRtpInternal</text>
     <text class="file" x="543" y="155">rtpSender.ts:1307</text>
   </g>
-  <g class="box changed" data-review-link="review-diff:packages/webrtc/src/peerConnection.ts:2730" tabindex="0">
+  <g class="box changed" data-review-link="review-diff:packages/webrtc/src/peerConnection.ts:2743" tabindex="0">
     <rect x="12" y="210" width="215" height="50" rx="6"/>
     <text class="name" x="20" y="230">③ createAnswer</text>
-    <text class="file" x="20" y="247">peerConnection.ts:2730</text>
+    <text class="file" x="20" y="247">peerConnection.ts:2743</text>
   </g>
   <g class="box changed" data-review-link="review-diff:packages/webrtc/src/sdpManager.ts:603" tabindex="0">
     <rect x="275" y="210" width="210" height="50" rx="6"/>
@@ -152,10 +152,10 @@ Google Meet を werift 経由で利用したときの切断（`DisconnectedError
     <text class="name" x="218" y="149">旧: 通し番号ループ</text>
     <text class="file" x="218" y="165">v.id = 1 + i（削除）</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:419" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:420" tabindex="0">
     <rect x="12" y="210" width="240" height="50" rx="6"/>
     <text class="name" x="20" y="230">⑤ assignConfiguredHeaderExtensions</text>
-    <text class="file" x="20" y="247">transceiverManager.ts:419</text>
+    <text class="file" x="20" y="247">transceiverManager.ts:420</text>
   </g>
   <g class="box" data-review-link="review-diff:packages/webrtc/src/negotiation/headerExtensionIds.ts:39" tabindex="0">
     <rect x="330" y="210" width="210" height="50" rx="6"/>
@@ -190,19 +190,19 @@ Google Meet を werift 経由で利用したときの切断（`DisconnectedError
 
 ④ **config 出力** ([packages/webrtc/src/api/peerConfig.ts:1703](review-diff:packages/webrtc/src/api/peerConfig.ts:1703)): `mergePeerConfiguration` が採番結果を `normalizedConfig.headerExtensions` に入れます。結果として、同じ URI は audio / video で同じ ID になり、明示 ID は保持され、offer の `a=extmap` にそのまま出ます。
 
-⑤ **新しい m-line への配布** ([packages/webrtc/src/transceiverManager.ts:419](review-diff:packages/webrtc/src/transceiverManager.ts:419)): `assignConfiguredHeaderExtensions` は headerExtensions が空の transceiver にだけ設定 ID を配ります。突き合わせ対象の transceiver から停止済みのものを除き、停止済み transceiver の古い ID を予約しません。
+⑤ **新しい m-line への配布** ([packages/webrtc/src/transceiverManager.ts:420](review-diff:packages/webrtc/src/transceiverManager.ts:420)): `assignConfiguredHeaderExtensions` は headerExtensions が空の transceiver にだけ設定 ID を配ります。突き合わせ対象の transceiver から停止済みのものを除き、停止済み transceiver の古い ID を予約しません。`createOffer()` は配布の前に `releaseProposedHeaderExtensions` を呼び、適用されなかった offer のために配った一覧を外して、ID を今の session に合わせ直します。
 
 ⑥ **セッションとの突き合わせ** ([packages/webrtc/src/negotiation/headerExtensionIds.ts:39](review-diff:packages/webrtc/src/negotiation/headerExtensionIds.ts:39)): `fitHeaderExtensionsToSession` は、他の transceiver と [packages/webrtc/src/sdpManager.ts:603](review-diff:packages/webrtc/src/sdpManager.ts:603) が集めた live な m-line の ID を Map にし、同じ kind の ID → 空いていれば config の ID → 他方の kind の ID → 1〜255 の最小空き ID の順で割り当てます。ID が 1〜255 で埋まっているときだけその拡張を外します。停止・置換済み m-line は `sessionHeaderExtensions` の対象外です。
 
 #### 確認方法
 
 - 受け入れテスト [packages/webrtc/tests/media/acceptance.test.ts:44](review-file:packages/webrtc/tests/media/acceptance.test.ts:44) は、同じ URI が audio / video で同じ ID になり、明示 ID 13 を保ち、`setConfiguration` 後も新しい m-line を含めて ID が変わらず、受信側が URI どおりに解釈することを確かめます。[packages/webrtc/tests/media/acceptance.test.ts:99](review-file:packages/webrtc/tests/media/acceptance.test.ts:99) は別 URI の同じ ID、ID 256 / 4096 の `TypeError` とメッセージ、拒否後の不変を確かめます。
-- 回帰テスト [packages/webrtc/tests/issue/googleMeetInterop.test.ts:50](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:50) 以降で、明示 ID の保持、URI ごとの一意性、拒否、オブジェクト不変、接続後の冪等性、旧規則からの移行を確かめます。停止済み m-line の再利用は [packages/webrtc/tests/issue/googleMeetInterop.test.ts:437](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:437)、以前外した URI の ID の予約は [packages/webrtc/tests/issue/googleMeetInterop.test.ts:304](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:304)、answer 後に足した m-line は [packages/webrtc/tests/issue/googleMeetInterop.test.ts:367](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:367) です。
+- 回帰テスト [packages/webrtc/tests/issue/googleMeetInterop.test.ts:50](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:50) 以降で、明示 ID の保持、URI ごとの一意性、拒否、オブジェクト不変、接続後の冪等性、旧規則からの移行を確かめます。停止済み m-line の再利用は [packages/webrtc/tests/issue/googleMeetInterop.test.ts:516](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:516)、以前外した URI の ID の予約は [packages/webrtc/tests/issue/googleMeetInterop.test.ts:304](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:304)、answer 後に足した m-line は [packages/webrtc/tests/issue/googleMeetInterop.test.ts:367](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:367) です。
 - プロパティテスト [packages/webrtc/tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts:207](review-file:packages/webrtc/tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts:207) は構成の列を、[packages/webrtc/tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts:235](review-file:packages/webrtc/tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts:235) は新しい m-line の突き合わせを検査します。
 
 #### 差分の読み順
 
-[packages/webrtc/src/api/peerConfig.ts:1208](review-diff:packages/webrtc/src/api/peerConfig.ts:1208) → [packages/webrtc/src/api/peerConfig.ts:1247](review-diff:packages/webrtc/src/api/peerConfig.ts:1247) → [packages/webrtc/src/api/peerConfig.ts:1263](review-diff:packages/webrtc/src/api/peerConfig.ts:1263) → [packages/webrtc/src/api/peerConfig.ts:1299](review-diff:packages/webrtc/src/api/peerConfig.ts:1299) → [packages/webrtc/src/api/peerConfig.ts:1703](review-diff:packages/webrtc/src/api/peerConfig.ts:1703) → [packages/webrtc/src/transceiverManager.ts:419](review-diff:packages/webrtc/src/transceiverManager.ts:419) → [packages/webrtc/src/negotiation/headerExtensionIds.ts:39](review-diff:packages/webrtc/src/negotiation/headerExtensionIds.ts:39) → [packages/webrtc/src/sdpManager.ts:603](review-diff:packages/webrtc/src/sdpManager.ts:603) → [packages/webrtc/src/peerConnection.ts:1000](review-diff:packages/webrtc/src/peerConnection.ts:1000)
+[packages/webrtc/src/api/peerConfig.ts:1208](review-diff:packages/webrtc/src/api/peerConfig.ts:1208) → [packages/webrtc/src/api/peerConfig.ts:1247](review-diff:packages/webrtc/src/api/peerConfig.ts:1247) → [packages/webrtc/src/api/peerConfig.ts:1263](review-diff:packages/webrtc/src/api/peerConfig.ts:1263) → [packages/webrtc/src/api/peerConfig.ts:1299](review-diff:packages/webrtc/src/api/peerConfig.ts:1299) → [packages/webrtc/src/api/peerConfig.ts:1703](review-diff:packages/webrtc/src/api/peerConfig.ts:1703) → [packages/webrtc/src/transceiverManager.ts:420](review-diff:packages/webrtc/src/transceiverManager.ts:420) → [packages/webrtc/src/negotiation/headerExtensionIds.ts:39](review-diff:packages/webrtc/src/negotiation/headerExtensionIds.ts:39) → [packages/webrtc/src/sdpManager.ts:603](review-diff:packages/webrtc/src/sdpManager.ts:603) → [packages/webrtc/src/peerConnection.ts:1004](review-diff:packages/webrtc/src/peerConnection.ts:1004)
 
 ## 2. two-byte header と `a=extmap-allow-mixed` の交渉
 
@@ -247,12 +247,12 @@ ID 15〜255 を受け入れ、ID 15 以上や長い SDES を交渉した送信�
     <text class="name" x="384" y="50">③ sendRtpInternal</text>
     <text class="file" x="384" y="67">rtpSender.ts:1307</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/rtp/src/rtp/sendHeaderExtensions.ts:190" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/rtp/src/rtp/sendHeaderExtensions.ts:198" tabindex="0">
     <rect x="560" y="30" width="170" height="50" rx="6"/>
     <text class="name" x="568" y="50">④ 送信形式の選択</text>
     <text class="file" x="568" y="67">sendHeaderExtensions.ts:190</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/rtp/src/rtp/rtp.ts:358" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/rtp/src/rtp/rtp.ts:363" tabindex="0">
     <rect x="744" y="30" width="168" height="50" rx="6"/>
     <text class="name" x="752" y="50">⑤ RtpHeader.serialize</text>
     <text class="file" x="752" y="67">rtp.ts:358</text>
@@ -262,7 +262,7 @@ ID 15〜255 を受け入れ、ID 15 以上や長い SDES を交渉した送信�
     <text class="name" x="248" y="170">⑥ RFC 8285 形式へ作り直す</text>
     <text class="file" x="248" y="187">rtpSender.ts:1317</text>
   </g>
-  <g class="box" data-review-link="review-file:packages/webrtc/src/media/rtpSender.ts:1441" tabindex="0">
+  <g class="box" data-review-link="review-file:packages/webrtc/src/media/rtpSender.ts:1444" tabindex="0">
     <rect x="620" y="150" width="210" height="50" rx="6"/>
     <text class="name" x="628" y="170">⑦ stampHopByHopExtensions</text>
     <text class="file" x="628" y="187">rtpSender.ts:1441</text>
@@ -292,31 +292,31 @@ ID 15〜255 を受け入れ、ID 15 以上や長い SDES を交渉した送信�
 
 #### 箱ごとの解説
 
-① **属性の交渉** ([packages/webrtc/src/sdp.ts:134](review-diff:packages/webrtc/src/sdp.ts:134)): SDP parser は `a=extmap-allow-mixed` があるときだけ `extMapAllowMixed` を true にし、ない SDP では false のままにします。werift が作る answer は [packages/webrtc/src/sdpManager.ts:1048](review-diff:packages/webrtc/src/sdpManager.ts:1048) で offer の値に合わせるため、offer になければ answer にも出しません。
+① **属性の交渉** ([packages/webrtc/src/sdp.ts:134](review-diff:packages/webrtc/src/sdp.ts:134)): SDP parser は `a=extmap-allow-mixed` があるときだけ `extMapAllowMixed` を true にし、ない SDP では false のままにします。werift が作る answer は [packages/webrtc/src/sdpManager.ts:1057](review-diff:packages/webrtc/src/sdpManager.ts:1057) で offer の値に合わせるため、offer になければ answer にも出しません。
 
 ② **送信方針の受け渡し** ([packages/webrtc/src/negotiation/remoteMediaApplication.ts:410](review-diff:packages/webrtc/src/negotiation/remoteMediaApplication.ts:410)): offer を適用するとき、または自分の offer に答えるときに `extMapAllowMixed` を決め、`TransceiverManager.setRemoteRTP` から transceiver の `headerExtensionAllowMixed` に保存します。[packages/webrtc/src/media/rtpSender.ts:262](review-diff:packages/webrtc/src/media/rtpSender.ts:262) の setter で sender にも渡し、pranswer / provisional の送信準備 ([packages/webrtc/src/media/rtpSender.ts:640](review-diff:packages/webrtc/src/media/rtpSender.ts:640)) にも同じ値を渡します。
 
 ③ **送信前処理** ([packages/webrtc/src/media/rtpSender.ts:1307](review-diff:packages/webrtc/src/media/rtpSender.ts:1307)): パケットごとに、交渉済み extension と MID / RID からストリームの形式をキャッシュ付きで決めます。入力が RFC 8285 の one-byte / two-byte でなければ汎用 profile として扱い、①で交渉した値が未交渉なら one-byte に収まらない転送要素を省き、交渉済みなら two-byte に収まらない転送要素だけを省きます。交渉済みの MID / TWCC / abs-send-time はここで組み立てます。
 
-④ **送信形式の選択** ([packages/rtp/src/rtp/sendHeaderExtensions.ts:190](review-diff:packages/rtp/src/rtp/sendHeaderExtensions.ts:190)): `selectSendExtensionProfile` は、ストリームが two-byte か、このパケットの要素が one-byte に入らない場合に two-byte を選びます。入力が two-byte の appbits 付き profile（`0x1001`〜`0x100F`）なら、one-byte に収まる要素だけのパケットでもその profile と appbits を保ちます。`sendStreamNeedsTwoByteForm` ([packages/rtp/src/rtp/sendHeaderExtensions.ts:151](review-diff:packages/rtp/src/rtp/sendHeaderExtensions.ts:151)) は ID 15 以上か 16 octet を超える SDES があるストリームを two-byte と判定します。
+④ **送信形式の選択** ([packages/rtp/src/rtp/sendHeaderExtensions.ts:198](review-diff:packages/rtp/src/rtp/sendHeaderExtensions.ts:198)): `selectSendExtensionProfile` は、ストリームが two-byte か、このパケットの要素が one-byte に入らない場合に two-byte を選びます。入力が two-byte の appbits 付き profile（`0x1001`〜`0x100F`）なら、one-byte に収まる要素だけのパケットでもその profile と appbits を保ちます。`sendStreamNeedsTwoByteForm` ([packages/rtp/src/rtp/sendHeaderExtensions.ts:159](review-diff:packages/rtp/src/rtp/sendHeaderExtensions.ts:159)) は ID 15 以上か 16 octet を超える SDES があるストリームを two-byte と判定します。
 
-⑤ **ヘッダの書き出し** ([packages/rtp/src/rtp/rtp.ts:358](review-diff:packages/rtp/src/rtp/rtp.ts:358)): `RtpHeader.serialize` は、選んだ形式に入らない ID や長さを、ID・長さ・理由付きの例外にします。受信側は two-byte の appbits 付き profile（`0x1000`〜`0x100F`）も two-byte として読みます（[packages/rtp/src/rtp/rtp.ts:243](review-diff:packages/rtp/src/rtp/rtp.ts:243)、[packages/rtp/src/rtp/rtp.ts:32](review-diff:packages/rtp/src/rtp/rtp.ts:32)）。
+⑤ **ヘッダの書き出し** ([packages/rtp/src/rtp/rtp.ts:363](review-diff:packages/rtp/src/rtp/rtp.ts:363)): `RtpHeader.serialize` は、選んだ形式に入らない ID や長さを、ID・長さ・理由付きの例外にします。受信側は two-byte の appbits 付き profile（`0x1000`〜`0x100F`）も two-byte として読みます（[packages/rtp/src/rtp/rtp.ts:248](review-diff:packages/rtp/src/rtp/rtp.ts:248)、[packages/rtp/src/rtp/rtp.ts:32](review-diff:packages/rtp/src/rtp/rtp.ts:32)）。
 
 ⑥ **汎用 RFC 3550 profile の変換** ([packages/webrtc/src/media/rtpSender.ts:1317](review-diff:packages/webrtc/src/media/rtpSender.ts:1317)): 入力が RFC 8285 以外の汎用 profile のときは、不透明な汎用拡張ブロックを落とし、ストリームの RFC 8285 形式（one-byte または two-byte）へ作り直します。これにより、汎用 profile のパケットでも MID / TWCC / abs-send-time を付けて送れます。
 
-⑦ **hop-by-hop の値付け** ([packages/webrtc/src/media/rtpSender.ts:1441](review-file:packages/webrtc/src/media/rtpSender.ts:1441)): 形式選択のあとに `stampHopByHopExtensions` が新しい transport-wide sequence と abs-send-time を書き込みます。汎用 profile から作り直したパケットも同じ経路を通ります。
+⑦ **hop-by-hop の値付け** ([packages/webrtc/src/media/rtpSender.ts:1444](review-file:packages/webrtc/src/media/rtpSender.ts:1444)): 形式選択のあとに `stampHopByHopExtensions` が新しい transport-wide sequence と abs-send-time を書き込みます。汎用 profile から作り直したパケットも同じ経路を通ります。
 
 #### 確認方法
 
 - 受け入れテスト [packages/webrtc/tests/media/acceptance.test.ts:140](review-file:packages/webrtc/tests/media/acceptance.test.ts:140) は ID 15 / 200 を明示した video が全パケット two-byte、ID 14 以下の audio が one-byte で届き、受信側が URI どおりに解釈することを確かめます。
-- 回帰テスト [packages/webrtc/tests/issue/googleMeetInterop.test.ts:497](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:497) は two-byte 送信と受信、[packages/webrtc/tests/issue/googleMeetInterop.test.ts:574](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:574) は自動採番の上限、[packages/webrtc/tests/issue/googleMeetInterop.test.ts:861](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:861) は属性なし offer で answer に属性を出さず one-byte を保つこと、[packages/webrtc/tests/issue/googleMeetInterop.test.ts:928](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:928) は交渉済みの one-byte ストリームで収まらない転送要素のパケットだけを two-byte にすることを確かめます。
+- 回帰テスト [packages/webrtc/tests/issue/googleMeetInterop.test.ts:576](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:576) は two-byte 送信と受信、[packages/webrtc/tests/issue/googleMeetInterop.test.ts:653](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:653) は自動採番の上限、[packages/webrtc/tests/issue/googleMeetInterop.test.ts:947](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:947) は属性なし offer で answer に属性を出さず one-byte を保つこと、[packages/webrtc/tests/issue/googleMeetInterop.test.ts:1007](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:1007) は交渉済みの one-byte ストリームで収まらない転送要素のパケットだけを two-byte にすることを確かめます。
 - 送信側の単体テスト [packages/webrtc/tests/media/rtpSender.test.ts:1128](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1128) は汎用 profile の変換と MID / TWCC の付与、[packages/webrtc/tests/media/rtpSender.test.ts:1189](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1189) は未交渉時の形式固定と要素省略、[packages/webrtc/tests/media/rtpSender.test.ts:1243](review-file:packages/webrtc/tests/media/rtpSender.test.ts:1243) は交渉済み時のパケット単位切替を確かめます。
-- rtp 側では [packages/rtp/tests/rtp/packet.test.ts:238](review-file:packages/rtp/tests/rtp/packet.test.ts:238) が appbits の読み書き、[packages/rtp/tests/rtp/packet.test.ts:268](review-file:packages/rtp/tests/rtp/packet.test.ts:268) と [packages/rtp/tests/rtp/packet.test.ts:293](review-file:packages/rtp/tests/rtp/packet.test.ts:293) が形式に入らない要素の例外、[packages/rtp/tests/rtp/sendPath.test.ts:87](review-file:packages/rtp/tests/rtp/sendPath.test.ts:87) が送信形式の選択を確かめます。プロパティテストは [packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:108](review-file:packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:108) と [packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:208](review-file:packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:208) です。
+- rtp 側では [packages/rtp/tests/rtp/packet.test.ts:238](review-file:packages/rtp/tests/rtp/packet.test.ts:238) が appbits の読み書き、[packages/rtp/tests/rtp/packet.test.ts:268](review-file:packages/rtp/tests/rtp/packet.test.ts:268) と [packages/rtp/tests/rtp/packet.test.ts:293](review-file:packages/rtp/tests/rtp/packet.test.ts:293) が形式に入らない要素の例外、[packages/rtp/tests/rtp/sendPath.test.ts:87](review-file:packages/rtp/tests/rtp/sendPath.test.ts:87) が送信形式の選択を確かめます。プロパティテストは [packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:164](review-file:packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:164) と [packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:264](review-file:packages/rtp/tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts:264) です。
 - Chrome 実機では [e2e/tests/mediachannel/headerExtension.test.ts:87](review-file:e2e/tests/mediachannel/headerExtension.test.ts:87) の `twoByte` variant が、answer で ID 15 / 100 / 200 をそのまま返し、two-byte の transport-cc（ID 100）を Chrome が読んで feedback を返すことを確かめます。サーバー側の構成は [e2e/server/handler/mediachannel/headerExtension.ts:103](review-file:e2e/server/handler/mediachannel/headerExtension.ts:103) にあります。
 
 #### 差分の読み順
 
-[packages/webrtc/src/sdp.ts:134](review-diff:packages/webrtc/src/sdp.ts:134) → [packages/webrtc/src/sdp.ts:179](review-file:packages/webrtc/src/sdp.ts:179) → [packages/webrtc/src/sdp.ts:573](review-file:packages/webrtc/src/sdp.ts:573) → [packages/webrtc/src/sdpManager.ts:1048](review-diff:packages/webrtc/src/sdpManager.ts:1048) → [packages/webrtc/src/negotiation/remoteMediaApplication.ts:410](review-diff:packages/webrtc/src/negotiation/remoteMediaApplication.ts:410) → [packages/webrtc/src/transceiverManager.ts:1342](review-diff:packages/webrtc/src/transceiverManager.ts:1342) → [packages/webrtc/src/media/rtpTransceiver.ts:113](review-diff:packages/webrtc/src/media/rtpTransceiver.ts:113) → [packages/webrtc/src/media/rtpSender.ts:260](review-diff:packages/webrtc/src/media/rtpSender.ts:260) → [packages/webrtc/src/media/rtpSender.ts:1307](review-diff:packages/webrtc/src/media/rtpSender.ts:1307) → [packages/webrtc/src/media/rtpSender.ts:1317](review-diff:packages/webrtc/src/media/rtpSender.ts:1317) → [packages/webrtc/src/media/rtpSender.ts:1441](review-file:packages/webrtc/src/media/rtpSender.ts:1441) → [packages/rtp/src/rtp/sendHeaderExtensions.ts:190](review-diff:packages/rtp/src/rtp/sendHeaderExtensions.ts:190) → [packages/rtp/src/rtp/rtp.ts:358](review-diff:packages/rtp/src/rtp/rtp.ts:358)
+[packages/webrtc/src/sdp.ts:134](review-diff:packages/webrtc/src/sdp.ts:134) → [packages/webrtc/src/sdp.ts:179](review-file:packages/webrtc/src/sdp.ts:179) → [packages/webrtc/src/sdp.ts:573](review-file:packages/webrtc/src/sdp.ts:573) → [packages/webrtc/src/sdpManager.ts:1057](review-diff:packages/webrtc/src/sdpManager.ts:1057) → [packages/webrtc/src/negotiation/remoteMediaApplication.ts:410](review-diff:packages/webrtc/src/negotiation/remoteMediaApplication.ts:410) → [packages/webrtc/src/transceiverManager.ts:1377](review-diff:packages/webrtc/src/transceiverManager.ts:1377) → [packages/webrtc/src/media/rtpTransceiver.ts:120](review-diff:packages/webrtc/src/media/rtpTransceiver.ts:120) → [packages/webrtc/src/media/rtpSender.ts:260](review-diff:packages/webrtc/src/media/rtpSender.ts:260) → [packages/webrtc/src/media/rtpSender.ts:1307](review-diff:packages/webrtc/src/media/rtpSender.ts:1307) → [packages/webrtc/src/media/rtpSender.ts:1317](review-diff:packages/webrtc/src/media/rtpSender.ts:1317) → [packages/webrtc/src/media/rtpSender.ts:1444](review-file:packages/webrtc/src/media/rtpSender.ts:1444) → [packages/rtp/src/rtp/sendHeaderExtensions.ts:198](review-diff:packages/rtp/src/rtp/sendHeaderExtensions.ts:198) → [packages/rtp/src/rtp/rtp.ts:363](review-diff:packages/rtp/src/rtp/rtp.ts:363)
 
 ## 3. answer の extmap は offer で交渉した部分集合だけにする
 
@@ -346,35 +346,35 @@ answer に出す header extension は、offer で交渉して残ったものだ�
     <marker id="a6-c3-danger" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--review-danger)"/></marker>
     <marker id="a6-c3-success" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--review-success)"/></marker>
   </defs>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:1278" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:1327" tabindex="0">
     <rect x="10" y="30" width="170" height="50" rx="6"/>
     <text class="name" x="18" y="50">① pending offer 適用</text>
-    <text class="file" x="18" y="67">transceiverManager.ts:1278</text>
+    <text class="file" x="18" y="67">transceiverManager.ts:1327</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:1325" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:1377" tabindex="0">
     <rect x="205" y="30" width="170" height="50" rx="6"/>
     <text class="name" x="213" y="50">② 交渉済み extmap</text>
-    <text class="file" x="213" y="67">transceiverManager.ts:1325</text>
+    <text class="file" x="213" y="67">transceiverManager.ts:1377</text>
   </g>
-  <g class="box" data-review-link="review-file:packages/webrtc/src/peerConnection.ts:2704" tabindex="0">
+  <g class="box" data-review-link="review-file:packages/webrtc/src/peerConnection.ts:2724" tabindex="0">
     <rect x="400" y="30" width="160" height="50" rx="6"/>
     <text class="name" x="408" y="50">③ codec 再解決</text>
-    <text class="file" x="408" y="67">peerConnection.ts:2704</text>
+    <text class="file" x="408" y="67">peerConnection.ts:2724</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/peerConnection.ts:2730" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/peerConnection.ts:2743" tabindex="0">
     <rect x="585" y="30" width="185" height="50" rx="6"/>
     <text class="name" x="593" y="50">④ extmap の分岐</text>
-    <text class="file" x="593" y="67">peerConnection.ts:2730</text>
+    <text class="file" x="593" y="67">peerConnection.ts:2743</text>
   </g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:419" tabindex="0">
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/transceiverManager.ts:420" tabindex="0">
     <rect x="300" y="160" width="210" height="50" rx="6"/>
     <text class="name" x="308" y="180">⑤ assignConfiguredHeaderExtensions</text>
-    <text class="file" x="308" y="197">transceiverManager.ts:419</text>
+    <text class="file" x="308" y="197">transceiverManager.ts:420</text>
   </g>
-  <g class="box" data-review-link="review-file:packages/webrtc/src/sdpManager.ts:1022" tabindex="0">
+  <g class="box" data-review-link="review-file:packages/webrtc/src/sdpManager.ts:1031" tabindex="0">
     <rect x="585" y="160" width="185" height="50" rx="6"/>
     <text class="name" x="593" y="180">⑥ buildAnswerSdp</text>
-    <text class="file" x="593" y="197">sdpManager.ts:1022</text>
+    <text class="file" x="593" y="197">sdpManager.ts:1031</text>
   </g>
   <line class="arrow" x1="180" y1="55" x2="205" y2="55" marker-end="url(#a6-c3-muted)"/>
   <line class="arrow" x1="375" y1="55" x2="400" y2="55" marker-end="url(#a6-c3-muted)"/>
@@ -396,28 +396,29 @@ answer に出す header extension は、offer で交渉して残ったものだ�
 
 #### 箱ごとの解説
 
-① **pending offer の適用** ([packages/webrtc/src/transceiverManager.ts:1278](review-diff:packages/webrtc/src/transceiverManager.ts:1278)): remote offer の m-line を transceiver に適用します。remote の `a=extmap` のうち、ID が 1〜255 の整数で、かつローカル設定に同じ URI があるものだけを残します。すべて範囲外でも m-line 自体は codec が共通なら受け入れ、headerExtensions は空のまま保持します。
+① **pending offer の適用** ([packages/webrtc/src/transceiverManager.ts:1327](review-diff:packages/webrtc/src/transceiverManager.ts:1327)): remote offer の m-line を transceiver に適用します。remote の `a=extmap` のうち、ID が 1〜255 の整数で、かつローカル設定に同じ URI があるものだけを残します。すべて範囲外でも m-line 自体は codec が共通なら受け入れ、headerExtensions は空のまま保持します。
 
-② **交渉済み extmap の保持** ([packages/webrtc/src/transceiverManager.ts:1325](review-diff:packages/webrtc/src/transceiverManager.ts:1325)): `transceiver.headerExtensions` に ① のフィルタ結果を保存します。ID 4096 の MID だけの offer なら空配列になります。この空配列は「未割り当て」ではなく「交渉結果が空」を表します。
+② **交渉済み extmap の保持** ([packages/webrtc/src/transceiverManager.ts:1377](review-diff:packages/webrtc/src/transceiverManager.ts:1377)): `transceiver.headerExtensions` に ① のフィルタ結果を保存します。ID 4096 の MID だけの offer なら空配列になります。この空配列は「未割り当て」ではなく「交渉結果が空」を表します。
 
-③ **codec 再解決** ([packages/webrtc/src/peerConnection.ts:2704](review-file:packages/webrtc/src/peerConnection.ts:2704)): `setCodecPreferences()` などで `needsCodecResolution` が立つと、`createAnswer()` が pending offer の transceiver の codec を再解決します。このループは headerExtensions ではなく codec の更新が目的です。
+③ **codec 再解決** ([packages/webrtc/src/peerConnection.ts:2724](review-file:packages/webrtc/src/peerConnection.ts:2724)): `setCodecPreferences()` などで `needsCodecResolution` が立つと、`createAnswer()` が pending offer の transceiver の codec を再解決します。このループは headerExtensions ではなく codec の更新が目的です。
 
-④ **extmap の分岐** ([packages/webrtc/src/peerConnection.ts:2730](review-diff:packages/webrtc/src/peerConnection.ts:2730)): pending offer に対応する `remoteMedia` がある m-line では、codec 再解決だけを行い、`assignConfiguredHeaderExtensions` を呼びません。交渉結果が空でもそのまま維持します。`remoteMedia` がない m-line（offer にない新しい m-line など）だけ、次の ⑤ で設定 ID を補充します。
+④ **extmap の分岐** ([packages/webrtc/src/peerConnection.ts:2743](review-diff:packages/webrtc/src/peerConnection.ts:2743)): pending offer に対応する `remoteMedia` がある m-line では、codec 再解決だけを行い、`assignConfiguredHeaderExtensions` を呼びません。交渉結果が空でもそのまま維持します。`remoteMedia` がない m-line（offer にない新しい m-line など）だけ、次の ⑤ で設定 ID を補充します。
 
-⑤ **設定 ID の補充** ([packages/webrtc/src/transceiverManager.ts:419](review-diff:packages/webrtc/src/transceiverManager.ts:419)): `assignConfiguredHeaderExtensions` は headerExtensions が空の transceiver に設定 ID を入れます。修正前は ④ の分岐の外で常に呼ばれていたため、交渉結果が空の m-line にも設定の extmap を補充してしまい、offer にない `a=extmap` が answer に出ていました。現在は offer にない m-line のためだけに呼ばれます。
+⑤ **設定 ID の補充** ([packages/webrtc/src/transceiverManager.ts:420](review-diff:packages/webrtc/src/transceiverManager.ts:420)): `assignConfiguredHeaderExtensions` は headerExtensions が空の transceiver に設定 ID を入れます。修正前は ④ の分岐の外で常に呼ばれていたため、交渉結果が空の m-line にも設定の extmap を補充してしまい、offer にない `a=extmap` が answer に出ていました。現在は offer にない m-line のためだけに呼ばれます。相手の offer の保留中に `createOffer()` を呼んだ場合は、その offer のために配った一覧を元に戻すので、answer には混ざりません。`stop()` した transceiver でも、一覧を相手の offer に合わせます。
 
-⑥ **answer の生成** ([packages/webrtc/src/sdpManager.ts:1022](review-file:packages/webrtc/src/sdpManager.ts:1022)): `buildAnswerSdp` は transceiver の headerExtensions を answer の m-line に書きます（[packages/webrtc/src/sdpManager.ts:137](review-file:packages/webrtc/src/sdpManager.ts:137)）。そのため answer の extmap は offer の extmap の部分集合になり、全件除外の offer には extmap を出しません。
+⑥ **answer の生成** ([packages/webrtc/src/sdpManager.ts:1031](review-file:packages/webrtc/src/sdpManager.ts:1031)): `buildAnswerSdp` は transceiver の headerExtensions を answer の m-line に書きます（[packages/webrtc/src/sdpManager.ts:137](review-file:packages/webrtc/src/sdpManager.ts:137)）。そのため answer の extmap は offer の extmap の部分集合になり、全件除外の offer には extmap を出しません。
 
 #### 確認方法
 
 - 受け入れテスト [packages/webrtc/tests/media/acceptance.test.ts:189](review-file:packages/webrtc/tests/media/acceptance.test.ts:189) は Meet 形状 offer への answer が offer の ID と RTX の apt を引き継ぐことを確かめます。
-- 回帰テスト [packages/webrtc/tests/issue/googleMeetInterop.test.ts:636](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:636) は、offer の extension がすべて範囲外 ID で交渉結果が空になり、その後に `setCodecPreferences()` で codec を再解決しても、answer に offer にない extmap を足さないことを確かめます。[packages/webrtc/tests/issue/googleMeetInterop.test.ts:981](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:981) は停止・置換済み m-line が session の ID 予約に残らないことを確かめます。
+- 回帰テスト [packages/webrtc/tests/issue/googleMeetInterop.test.ts:715](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:715) は、offer の extension がすべて範囲外 ID で交渉結果が空になり、その後に `setCodecPreferences()` で codec を再解決しても、answer に offer にない extmap を足さないことを確かめます。[packages/webrtc/tests/issue/googleMeetInterop.test.ts:1071](review-file:packages/webrtc/tests/issue/googleMeetInterop.test.ts:1071) は停止・置換済み m-line が session の ID 予約に残らないことを確かめます。
 - プロパティテスト [packages/webrtc/tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts:302](review-file:packages/webrtc/tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts:302) は、offer の extmap 集合・一部または全部を範囲外にした ID・answerer の構成・codec preferences の変更を生成し、answer の各 extmap が offer の同じ ID と URI に存在し、全件除外では空のままであることを検査します。
+- プロパティテスト [packages/webrtc/tests/pbt/headerExtensionIds/negotiationSequenceProperty.test.ts](review-file:packages/webrtc/tests/pbt/headerExtensionIds/negotiationSequenceProperty.test.ts) は、適用しない `createOffer`・交渉・rollback・保留中の offer の置き換え・`setConfiguration`・`stop` を任意の順に並べ、offer の 1 ID = 1 URI、answer が offer の部分集合であること、相手が受理することを検査します。
 - マージ後の codec 交渉は [packages/webrtc/tests/media/answerCodecs/answerCodecs.test.ts:44](review-file:packages/webrtc/tests/media/answerCodecs/answerCodecs.test.ts:44) と [packages/webrtc/tests/pbt/answerCodecs/answerCodecsProperty.test.ts](review-file:packages/webrtc/tests/pbt/answerCodecs/answerCodecsProperty.test.ts) でも確認されています。
 
 #### 差分の読み順
 
-[packages/webrtc/src/peerConnection.ts:2704](review-file:packages/webrtc/src/peerConnection.ts:2704) → [packages/webrtc/src/peerConnection.ts:2730](review-diff:packages/webrtc/src/peerConnection.ts:2730) → [packages/webrtc/src/peerConnection.ts:2734](review-diff:packages/webrtc/src/peerConnection.ts:2734) → [packages/webrtc/src/transceiverManager.ts:1325](review-diff:packages/webrtc/src/transceiverManager.ts:1325) → [packages/webrtc/src/transceiverManager.ts:419](review-diff:packages/webrtc/src/transceiverManager.ts:419) → [packages/webrtc/src/negotiation/headerExtensionIds.ts:39](review-diff:packages/webrtc/src/negotiation/headerExtensionIds.ts:39) → [packages/webrtc/src/sdpManager.ts:603](review-diff:packages/webrtc/src/sdpManager.ts:603) → [packages/webrtc/src/sdpManager.ts:1022](review-file:packages/webrtc/src/sdpManager.ts:1022) → [packages/webrtc/src/sdpManager.ts:153](review-file:packages/webrtc/src/sdpManager.ts:153)
+[packages/webrtc/src/peerConnection.ts:2724](review-file:packages/webrtc/src/peerConnection.ts:2724) → [packages/webrtc/src/peerConnection.ts:2743](review-diff:packages/webrtc/src/peerConnection.ts:2743) → [packages/webrtc/src/peerConnection.ts:2746](review-diff:packages/webrtc/src/peerConnection.ts:2746) → [packages/webrtc/src/transceiverManager.ts:1377](review-diff:packages/webrtc/src/transceiverManager.ts:1377) → [packages/webrtc/src/transceiverManager.ts:420](review-diff:packages/webrtc/src/transceiverManager.ts:420) → [packages/webrtc/src/negotiation/headerExtensionIds.ts:39](review-diff:packages/webrtc/src/negotiation/headerExtensionIds.ts:39) → [packages/webrtc/src/sdpManager.ts:603](review-diff:packages/webrtc/src/sdpManager.ts:603) → [packages/webrtc/src/sdpManager.ts:1031](review-file:packages/webrtc/src/sdpManager.ts:1031) → [packages/webrtc/src/sdpManager.ts:153](review-file:packages/webrtc/src/sdpManager.ts:153)
 
 ## 4. 具体例の通し追跡
 
@@ -450,8 +451,10 @@ answer に出す header extension は、offer で交渉して残ったものだ�
 - **転送パケットの拡張は URI で対応づける（既定の挙動の変更）**: 受信 track を `replaceTrack` すると、上流の拡張は下流の sender が交渉した ID に付け替わり、MID / RID / TWCC / abs-send-time は下流の値になります。以前は ID の数字だけで突き合わせ、上流の MID が下流の MID を上書きすることもありました。下流が交渉していない拡張は送りません。未交渉の拡張が届くことに頼っていた構成は、下流の `headerExtensions` に URI を足す必要があります（[packages/rtp/src/rtp/sendHeaderExtensions.ts](review-file:packages/rtp/src/rtp/sendHeaderExtensions.ts) の `mapForwardedHeaderExtensions`、チケット 2.8）。
 - **SDP にない独自データを送りたいとき**: 自前の受信側へ送る用途では `rtpHeaderExtensionMode: "passthrough"` を選べます。未交渉の要素を元の ID のまま残し（下流が使う ID と重なるものは落とす）、汎用 RFC 3550 profile のブロックを変えずに送ります。汎用ブロックのパケットには MID も TWCC も付きません。ブラウザ向けには使いません。
 - **落とした拡張の確認**: `sender.getDroppedHeaderExtensionStats()` が理由別の件数を返します。両モードの ID・形式・件数は [packages/webrtc/tests/pbt/headerExtensionMode/headerExtensionModeProperty.test.ts](review-file:packages/webrtc/tests/pbt/headerExtensionMode/headerExtensionModeProperty.test.ts) が oracle と比べ、ID の違う実接続への転送は [packages/webrtc/tests/media/headerExtensionForwarding.test.ts](review-file:packages/webrtc/tests/media/headerExtensionForwarding.test.ts) が確かめます。
+- **受信した one-byte 拡張の ID 0 / 15**: 長さフィールドが 0 でない ID 0 の要素か ID 15 の要素で、拡張ブロックの解析を終えます（RFC 8285 §4.2）。要素は残さず、payload はブロックの直後から読みます。`deSerialize` が受理したパケットは必ず `serialize` で書き直せます。
+- **NACK の再送は初回の形を保つ**: 送信後に `rtpHeaderExtensionMode` を変えても、再送は初回に送った拡張のままで、落とした件数も増えません。
 - **answer は offer の部分集合**: 設定にある extension でも、offer で交渉しなかった URI は answer に出ません。また、停止・置換済み m-line の ID は新しい m-line の予約に残りません。
-- **未検証の環境**: Firefox E2E、`tools/negotiation-diff`、実際の Google Meet は実行していません。Chrome E2E は転送の URI 対応（チケット 2.8）を入れる前のコードで成功しましたが、入れた後は実行が完了していません。2.8 は werift 同士の実接続テストで確認しています。
+- **未検証の環境**: Firefox E2E、`tools/negotiation-diff`、実際の Google Meet は実行していません。Chrome E2E は最終コードで成功していますが、ID の違う接続間の転送（チケット 2.8）は werift 同士の実接続テストで確認しています。
 
 ### 検証結果
 
@@ -459,9 +462,10 @@ answer に出す header extension は、offer で交渉して残ったものだ�
 | --- | --- |
 | `npm run type && npm run test:small` | 成功（Sans-I/O static check、workspace 型検査、各パッケージテスト） |
 | webrtc / rtp の `npm run pbt:deep`（全 suites） | すべて `summary: 0 confirmed`。`headerExtensionIds` は 900 件通過（offer の有効・無効 extmap、answerer 構成、codec preferences 変更の組合せを含む） |
-| `cd e2e && npm run ci`（Chromium） | 成功。`headerExtension.test.ts` の `shared` / `perKind` / `twoByte` を含む |
-| `npm run sans-io:scriptc` | 成功（187 marked、coverage blockers 0、`--lib` archives 成功） |
-| 最終コードの `npm run type && cd packages/webrtc && npm test` | 成功（211 files passed / 6655 tests passed、5 files / 218 tests skipped） |
+| `npm run e2e`（Chromium、最終コード） | 成功（33 files / 94 tests と 4 files / 43 tests）。`headerExtension.test.ts` の `shared` / `perKind` / `twoByte` を含む |
+| `npm run sans-io:scriptc` | 成功（218 marked、coverage blockers 0、`--lib` archives 成功） |
+| 最終コードの `npm run type` と `npm run test:small`（件数は webrtc） | 成功（219 files passed / 7297 tests passed、5 files / 218 tests skipped） |
+| 最終コードの `pbt:deep`（`headerExtensionMode` / `headerExtensionIds` / `headerExtensionNegotiation` / `headerExtensionForm`） | すべて 0 confirmed（baseline 比較なし）。交渉操作の PBT は別に 9000 seed でも失敗なし |
 | `npm run doc` | 成功。root `doc/` と `packages/*/doc` を再生成 |
 | `review-document validate` / `html-document validate` | 成功（本文のリンクと図の埋め込みを検証） |
 

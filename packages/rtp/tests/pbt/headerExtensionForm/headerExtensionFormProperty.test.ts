@@ -36,6 +36,12 @@ import {
  * packet of a stream has one profile (no need for `a=extmap-allow-mixed`,
  * RFC 8285 §6).
  *
+ * Received bytes: for any extension block (one-byte with ID 0 / 15 elements
+ * and padding, two-byte with appbits, a generic profile, well-formed or cut),
+ * a packet `deSerialize` accepts is written by `serialize` without an
+ * exception and reads back with the same profile, extensions and payload, and
+ * the payload starts right after the block.
+ *
  * CI runs `WERIFT_RTP_EXTENSION_FORM_SEEDS` (default 200) seeds from
  * `WERIFT_RTP_EXTENSION_FORM_SEED` (default 1), each sending
  * `WERIFT_RTP_EXTENSION_FORM_STEPS` (default 20) packets. Deterministic, so no
@@ -89,6 +95,50 @@ function drawExtensions(rng: SeededRandom): Extension[] {
   return extensions;
 }
 
+/**
+ * The bytes of a received extension block, padded to 32 bits: elements of the
+ * form `profile` names, mixed with padding, one-byte ID 0 / 15 elements and,
+ * rarely, a length that runs over the block or random bytes.
+ */
+function drawReceivedBlock(rng: SeededRandom, profile: number) {
+  const bytes: number[] = [];
+  const random = (length: number) =>
+    Array.from({ length }, () => rng.int(0, 256));
+  const oneByte = profile === ExtensionProfiles.OneByte;
+  if (!oneByte && !isTwoByteExtensionProfile(profile)) {
+    return Buffer.from(random(rng.int(0, 5) * 4));
+  }
+  for (let i = rng.int(0, 6); i > 0; i--) {
+    const roll = rng.next();
+    if (roll < 0.2) {
+      bytes.push(...Array(rng.int(1, 4)).fill(0));
+    } else if (roll < 0.25) {
+      bytes.push(...random(rng.int(1, 6)));
+    } else if (oneByte) {
+      const id = roll < 0.35 ? 0 : roll < 0.4 ? 15 : rng.int(1, 15);
+      const length = rng.int(id === 0 ? 2 : 1, 17);
+      bytes.push((id << 4) | (length - 1), ...random(length));
+    } else {
+      const length = rng.chance(0.8) ? rng.int(0, 18) : rng.int(18, 256);
+      bytes.push(rng.int(1, 256), length, ...random(length));
+    }
+  }
+  while (bytes.length % 4 !== 0) bytes.push(0);
+  return Buffer.from(bytes);
+}
+
+/** Whether a one-byte block has an ID 0 element with a non-zero length field, or an ID 15 one, that parsing reaches. */
+function oneByteTerminator(block: Buffer): "id0" | "id15" | undefined {
+  for (let offset = 0; offset < block.length; ) {
+    const octet = block[offset];
+    if (octet === 0) offset++;
+    else if (octet >> 4 === 0) return "id0";
+    else if (octet >> 4 === 15) return "id15";
+    else offset += 2 + (octet & 0xf);
+  }
+  return undefined;
+}
+
 const fitsOneByte = ({ id, payload }: Extension) =>
   id <= HeaderExtensionLimits.oneByteMaxId &&
   payload.length >= 1 &&
@@ -103,6 +153,12 @@ const exercised = {
   appbitsKept: 0,
   steadyOneByteStream: 0,
   steadyTwoByteStream: 0,
+  receivedOneByte: 0,
+  receivedId0: 0,
+  receivedId15: 0,
+  receivedAppbits: 0,
+  receivedGeneric: 0,
+  receivedRejected: 0,
 };
 
 describe("RTP header extension form property", propertyOptions(), () => {
@@ -243,8 +299,64 @@ describe("RTP header extension form property", propertyOptions(), () => {
     },
   );
 
+  test.each(cases)(
+    title(
+      "deSerialize が受理した受信バイト列は serialize で例外にならず、読み直しても同じ拡張と payload になる",
+    ),
+    ({ seed }) => {
+      const rng = seededRandom(seed);
+      for (let step = 0; step < steps; step++) {
+        // Arrange: 拡張ブロックの後に payload を置いた受信パケット
+        const roll = rng.next();
+        const profile =
+          roll < 0.6
+            ? ExtensionProfiles.OneByte
+            : roll < 0.85
+              ? 0x1000 + rng.int(0, 16)
+              : 0xabcd;
+        const block = drawReceivedBlock(rng, profile);
+        const fixed = Buffer.alloc(16);
+        fixed[0] = 0x90;
+        fixed.writeUInt16BE(profile, 12);
+        fixed.writeUInt16BE(block.length / 4, 14);
+        const raw = Buffer.concat([fixed, block, Buffer.from("payload")]);
+
+        // Act: 読む。ブロックを超える要素は理由つきで拒否される
+        let parsed: RtpPacket;
+        try {
+          parsed = RtpPacket.deSerialize(raw);
+        } catch (error) {
+          expect((error as Error).message).toBe(
+            "RTP header extension truncated",
+          );
+          exercised.receivedRejected++;
+          continue;
+        }
+        // Act: 書き直して読み戻す
+        const again = RtpPacket.deSerialize(parsed.serialize());
+
+        // Assert: payload はブロックの直後から始まり、書き直しても profile・拡張・payload が同じ
+        expect(parsed.payload.toString()).toBe("payload");
+        expect(again.payload.toString()).toBe("payload");
+        expect(again.header.extensionProfile).toBe(profile);
+        expect(again.header.extensions).toEqual(parsed.header.extensions);
+
+        // Assert: 分岐の到達を数える
+        if (profile === ExtensionProfiles.OneByte) {
+          exercised.receivedOneByte++;
+          const terminator = oneByteTerminator(block);
+          if (terminator === "id0") exercised.receivedId0++;
+          if (terminator === "id15") exercised.receivedId15++;
+        } else if (profile === 0xabcd) exercised.receivedGeneric++;
+        else if (profile > ExtensionProfiles.TwoByte) {
+          exercised.receivedAppbits++;
+        }
+      }
+    },
+  );
+
   test.skipIf(seedSelected)("各分岐を seed が通っている", () => {
-    // Assert: ストリーム単位の two-byte、パケット単位の two-byte、one-byte、profile の保持、appbits とその保持、形式が混ざらないストリーム (one-byte / two-byte) を通っている
+    // Assert: ストリーム単位の two-byte、パケット単位の two-byte、one-byte、profile の保持、appbits とその保持、形式が混ざらないストリーム (one-byte / two-byte)、受信ブロックの one-byte・ID 0・ID 15・appbits・汎用 profile・拒否を通っている
     for (const [name, count] of Object.entries(exercised)) {
       expect({ name, count: count > 0 }).toEqual({ name, count: true });
     }

@@ -410,7 +410,8 @@ export class TransceiverManager {
    * every m-line of the session's descriptions
    * (`fitHeaderExtensionsToSession` has the rules). A stopped transceiver no
    * longer holds its IDs: its m-line is port 0 and it cannot send or
-   * receive, so it neither collides nor reserves them.
+   * receive, so it neither collides nor reserves them. Call
+   * `releaseProposedHeaderExtensions` first.
    * @see tests/issue/googleMeetInterop.test.ts "停止済み transceiver の extension ID は新しい m-line の採番で予約しない"
    * @see tests/issue/googleMeetInterop.test.ts "setConfiguration で外した URI の ID は、新しく足した URI に振られない"
    * @see tests/issue/googleMeetInterop.test.ts "answer した後に足した m-line は、交渉済みの extension ID を使う"
@@ -422,7 +423,7 @@ export class TransceiverManager {
     session: readonly SessionHeaderExtensions[],
   ) {
     if (transceiver.headerExtensions.length > 0) return;
-    transceiver.headerExtensions = fitHeaderExtensionsToSession(
+    const fitted = fitHeaderExtensionsToSession(
       transceiver.kind,
       this.config.headerExtensions[transceiver.kind] ?? [],
       [
@@ -432,6 +433,33 @@ export class TransceiverManager {
         ...session,
       ],
     );
+    transceiver.headerExtensions = fitted;
+    transceiver.configuredHeaderExtensions = fitted;
+  }
+
+  /**
+   * Take back the header extensions `assignConfiguredHeaderExtensions` gave
+   * transceivers, unless the applied local offer (`pendingMids`) proposes
+   * them. Such a list came from a created offer / answer that was not applied
+   * (applying a remote description gives the transceiver a list of its own),
+   * and the session may have given the same IDs to other URIs since, so it is
+   * fitted again. A list the application set on the transceiver stays.
+   * @see tests/issue/googleMeetInterop.test.ts "適用しなかった createOffer の extension ID は残らず、次の offer は交渉済みの ID に合わせ直す"
+   * @see tests/pbt/headerExtensionIds/negotiationSequenceProperty.test.ts "交渉操作をどう並べても、offer の extension ID は 1 つの URI だけを指し、相手が受理する"
+   * @internal
+   */
+  releaseProposedHeaderExtensions(pendingMids: ReadonlySet<string>) {
+    for (const transceiver of this.transceivers) {
+      if (
+        transceiver.stopped ||
+        transceiver.headerExtensions !==
+          transceiver.configuredHeaderExtensions ||
+        (transceiver.mid != undefined && pendingMids.has(transceiver.mid))
+      ) {
+        continue;
+      }
+      transceiver.headerExtensions = [];
+    }
   }
 
   getSenders(): RTCRtpSender[] {
@@ -1270,6 +1298,21 @@ export class TransceiverManager {
   }
 
   /**
+   * The header extensions of a remote m-line this endpoint is configured for.
+   * RFC 8285 §7: an ID outside 1-255 (the 4096-4351 range is offer/answer
+   * only) cannot be sent in RTP, so it is not negotiated nor answered.
+   * @see tests/issue/googleMeetInterop.test.ts "remote の extmap ID が 1〜255 の外 (4096 など) の extension は交渉せず、answer にも出さない"
+   */
+  private negotiableHeaderExtensions(remoteMedia: MediaDescription) {
+    const configured =
+      this.config.headerExtensions[remoteMedia.kind as "audio" | "video"] ?? [];
+    return remoteMedia.rtp.headerExtensions.filter(
+      ({ id, uri }) =>
+        isRtpHeaderExtensionId(id) && configured.some((e) => e.uri === uri),
+    );
+  }
+
+  /**
    * remote m-line を transceiver に適用する。
    * codecs は planRemoteRtpCodecs() で検証済みの解決結果を渡す。
    * 送信集合も受信集合も空、または remote port 0 の m-line は拒否として扱い、
@@ -1304,6 +1347,12 @@ export class TransceiverManager {
       // app の stop() は自分の offer で交渉する。port 0 の answer で停止を確定する
       if (type === "answer" && remoteMedia.port === 0) {
         transceiver.commitStopped({ rejected: false });
+      } else if (remoteMedia.port !== 0) {
+        // The m-line stays active until that offer, so its answer may list
+        // only extensions of this description (RFC 8285 §6).
+        // Test: tests/issue/googleMeetInterop.test.ts "stop() した transceiver への offer にも、offer にある extension だけを answer する"
+        transceiver.headerExtensions =
+          this.negotiableHeaderExtensions(remoteMedia);
       }
       return false;
     }
@@ -1325,17 +1374,7 @@ export class TransceiverManager {
     transceiver.pendingRejection = false;
 
     transceiver.setNegotiatedCodecs(codecs);
-    // RFC 8285 §7: an ID outside 1-255 (the 4096-4351 range is offer/answer
-    // only) cannot be sent in RTP, so it is not negotiated nor answered.
-    // Test: tests/issue/googleMeetInterop.test.ts "remote の extmap ID が 1〜255 の外 (4096 など) の extension は交渉せず、answer にも出さない"
-    transceiver.headerExtensions = remoteMedia.rtp.headerExtensions.filter(
-      (extension) =>
-        isRtpHeaderExtensionId(extension.id) &&
-        (
-          this.config.headerExtensions[remoteMedia.kind as "audio" | "video"] ||
-          []
-        ).find((v) => v.uri === extension.uri),
-    );
+    transceiver.headerExtensions = this.negotiableHeaderExtensions(remoteMedia);
 
     // # configure direction
     const mediaDirection = remoteMedia.direction ?? "inactive";

@@ -173,3 +173,15 @@ export function drawConfigured(
     return [new RTCRtpHeaderExtensionParameters({ uri, id })];
   });
 }
+
+/** The `a=extmap` lines of each m-line of `sdp` (none for a rejected one, port 0). */
+export const mediaExtmaps = (sdp: string) =>
+  sdp
+    .split(/\r\n(?=m=)/)
+    .slice(1)
+    .map((section) => (/^m=\w+ 0 /.test(section) ? "" : section))
+    .map((section) =>
+      [...section.matchAll(/^a=extmap:(\d+)(?:\/\w+)? (\S+)/gm)].map(
+        ([, id, uri]) => ({ id: Number(id), uri }),
+      ),
+    );

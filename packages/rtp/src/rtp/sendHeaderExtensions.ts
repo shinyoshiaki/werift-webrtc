@@ -56,10 +56,13 @@ export type MappedHeaderExtensions = {
  *   MID / RID / repaired RID / TWCC / abs-send-time of that connection are
  *   not carried over (not counted as dropped: the sender writes its own).
  *   Without `source` the packet's IDs are read as IDs of `negotiated`, and
- *   only its TWCC / abs-send-time are left out.
+ *   its TWCC / abs-send-time are left out, as is a repaired RID: it names the
+ *   stream an RTX packet repairs (RFC 8852 §3.2), so it must not follow a
+ *   packet recovered from RTX (`unwrapRtx`) onto a media SSRC.
  * - An element whose URI is not negotiated is dropped, or with
  *   `keepUnnegotiated` keeps its ID unless `negotiated` uses that ID.
  *
+ * @see tests/rtp/sendPath.test.ts "mapForwardedHeaderExtensions: 対応を渡さなくても repaired RID は引き継がず、MID / RID は残す"
  * @see tests/rtp/sendPath.test.ts "mapForwardedHeaderExtensions: 上流の ID を URI で下流の ID に付け替え、上流の MID / RID / TWCC / abs-send-time は引き継がない"
  */
 export function mapForwardedHeaderExtensions(
@@ -77,7 +80,12 @@ export function mapForwardedHeaderExtensions(
       if (uri !== undefined) {
         // An application may write its own MID / RID; TWCC and abs-send-time
         // are always stamped at send time.
-        if (!isHopByHopUri(uri)) extensions.push({ id, payload });
+        if (
+          !isHopByHopUri(uri) &&
+          uri !== RTP_EXTENSION_URI.repairedRtpStreamId
+        ) {
+          extensions.push({ id, payload });
+        }
         continue;
       }
     } else {

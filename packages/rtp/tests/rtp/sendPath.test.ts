@@ -169,6 +169,33 @@ describe("rtp send path helpers", () => {
     });
   });
 
+  test("mapForwardedHeaderExtensions: 対応を渡さなくても repaired RID は引き継がず、MID / RID は残す", () => {
+    // Arrange: MID / RID / repaired RID を交渉した下流に、RTX から復元したパケットの要素を渡す
+    const negotiated = [
+      { id: 1, uri: RTP_EXTENSION_URI.sdesMid },
+      { id: 2, uri: RTP_EXTENSION_URI.sdesRTPStreamID },
+      { id: 3, uri: RTP_EXTENSION_URI.repairedRtpStreamId },
+    ];
+    const original = [1, 2, 3].map((id) => ({ id, payload: Buffer.from("a") }));
+
+    for (const keepUnnegotiated of [false, true]) {
+      // Act
+      const mapped = mapForwardedHeaderExtensions(
+        original,
+        negotiated,
+        undefined,
+        keepUnnegotiated,
+      );
+
+      // Assert: repaired RID だけが除かれ、落とした数には入らない
+      expect(mapped).toEqual({
+        extensions: original.slice(0, 2),
+        notNegotiated: 0,
+        idCollision: 0,
+      });
+    }
+  });
+
   test("mapForwardedHeaderExtensions: 上流の対応がなければ ID を下流の ID として読み、TWCC / abs-send-time だけを除く", () => {
     // Arrange: MID 1 / TWCC 3 / audio-level 5 を交渉した下流
     const uri = RTP_EXTENSION_URI;

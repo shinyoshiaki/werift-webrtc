@@ -53,7 +53,8 @@ import {
  * So `"standard"` sends negotiated IDs only, and everything it sends
  * `"passthrough"` sends too. The TWCC sequence of the packets that carry it
  * goes up by one each. After the packets, a drawn subset is NACKed (with or
- * without RTX): each is retransmitted once (on the RTX SSRC when negotiated)
+ * without RTX, for some seeds after the mode was switched): each is
+ * retransmitted once (on the RTX SSRC when negotiated)
  * with the profile and elements, TWCC aside, of its first send, and is not
  * counted as dropped again; the TWCC and one-form claims include
  * retransmissions.
@@ -73,6 +74,7 @@ const exercised = {
   remapped: 0,
   appbitsKept: 0,
   genericPassed: 0,
+  modeSwitched: 0,
   genericRebuilt: 0,
   twoByteStream: 0,
   rtxResent: 0,
@@ -184,6 +186,8 @@ const summarize = (h: RtpHeader): Sent => {
 async function run(
   script: HeaderExtensionModeScript,
   mode: RtpHeaderExtensionMode,
+  /** Set this mode after the packets were sent, before they are NACKed. */
+  nackMode?: RtpHeaderExtensionMode,
 ) {
   const { sender, sendRtp, srtp } = createConnectedRtpSender({
     srtpLoopback: true,
@@ -199,6 +203,7 @@ async function run(
     }
     const firsts = sentRtpHeaders(sendRtp).length;
     const dropped = sender.getDroppedHeaderExtensionStats();
+    if (nackMode) sender.rtpHeaderExtensionMode = nackMode;
     if (script.nacks.length > 0) {
       const sentSeqs = sentRtpHeaders(sendRtp).map((h) => h.sequenceNumber);
       sender.handleRtcpPacket(
@@ -250,8 +255,19 @@ describe("header extension mode property", propertyOptions(), () => {
       const script = drawScript(rng, steps);
 
       // Act: 同じ入力を standard と passthrough の sender で送る
-      const standard = await run(script, "standard");
-      const passthrough = await run(script, "passthrough");
+      // NACK の前にモードを入れ替える seed もある (再送は初回の形を保つ)
+      const switched = rng.chance(0.5);
+      const standard = await run(
+        script,
+        "standard",
+        switched ? "passthrough" : undefined,
+      );
+      const passthrough = await run(
+        script,
+        "passthrough",
+        switched ? "standard" : undefined,
+      );
+      if (switched && script.nacks.length > 0) exercised.modeSwitched++;
 
       for (const [mode, result] of [
         ["standard", standard],

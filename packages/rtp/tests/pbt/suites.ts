@@ -4,7 +4,8 @@
  *
  *   jitterBuffer        tests/pbt/jitterBuffer/jitterBufferProperty.test.ts
  *   headerExtensionForm tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts
- *                       (send header extension form and appbits, serialize / deSerialize round trip)
+ *                       (send header extension form and appbits, serialize / deSerialize round trip,
+ *                       round trip of received extension blocks)
  *
  *   npm run pbt:deep -- --seeds 2000
  */

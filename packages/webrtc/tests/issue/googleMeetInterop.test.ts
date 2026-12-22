@@ -391,6 +391,85 @@ describe("react-x11-components PR #1472: header extension IDs", () => {
     await Promise.all([offerer.close(), answerer.close()]);
   });
 
+  test("適用しなかった createOffer の extension ID は残らず、次の offer は交渉済みの ID に合わせ直す", async () => {
+    // Arrange: video だけの offer を作って適用しない (この時点では mid が 1)
+    const pc = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [ext(URI.sdesMid), ext(URI.audioLevelIndication)],
+        video: [ext(URI.sdesMid)],
+      },
+    });
+    const peer = new RTCPeerConnection({
+      headerExtensions: {
+        audio: [ext(URI.audioLevelIndication, 1), ext(URI.sdesMid, 4)],
+        video: [ext(URI.sdesMid, 4)],
+      },
+    });
+    pc.addTransceiver("video");
+    const unapplied = await pc.createOffer();
+    expect(extmapIds(unapplied.sdp)).toEqual([{ [URI.sdesMid]: 1 }]);
+
+    // Act: 相手の audio offer (audio-level 1, mid 4) に answer してから、video を offer し直す
+    peer.addTransceiver("audio");
+    await negotiateMedia(peer, pc);
+    await negotiateMedia(pc, peer);
+
+    // Assert: video の mid も 4 になり、1 は audio-level だけを指すので相手が受理する
+    expect(extmapIds(pc.localDescription!.sdp)).toEqual([
+      { [URI.audioLevelIndication]: 1, [URI.sdesMid]: 4 },
+      { [URI.sdesMid]: 4 },
+    ]);
+    expect(extmapIds(peer.localDescription!.sdp)).toEqual(
+      extmapIds(pc.localDescription!.sdp),
+    );
+    await Promise.all([pc.close(), peer.close()]);
+  });
+
+  test("stop() した transceiver への offer にも、offer にある extension だけを answer する", async () => {
+    // Arrange: extension なしで交渉した video を持つ answerer が、構成に mid を足して offer を作り (適用しない)、stop する
+    const offerer = new RTCPeerConnection({ headerExtensions: {} });
+    const answerer = new RTCPeerConnection({ headerExtensions: {} });
+    offerer.addTransceiver("video");
+    await negotiateMedia(offerer, answerer);
+    answerer.setConfiguration({
+      headerExtensions: { video: [ext(URI.sdesMid, 1)] },
+    });
+    expect(extmapIds((await answerer.createOffer()).sdp)).toEqual([
+      { [URI.sdesMid]: 1 },
+    ]);
+    answerer.getTransceivers()[0]!.stop();
+
+    // Act: 相手の offer (extension なし) に answer する
+    await negotiateMedia(offerer, answerer);
+
+    // Assert: offer にない mid は answer に出さない
+    expect(extmapIds(offerer.localDescription!.sdp)).toEqual([{}]);
+    expect(extmapIds(answerer.localDescription!.sdp)).toEqual([{}]);
+    await Promise.all([offerer.close(), answerer.close()]);
+  });
+
+  test("remote offer の保留中に createOffer しても、answer に offer にない extension を足さない", async () => {
+    // Arrange: 共通の extension がない offer を適用した answerer
+    const offerer = new RTCPeerConnection({
+      headerExtensions: { video: [ext(URI.absSendTime, 1)] },
+    });
+    const answerer = new RTCPeerConnection({
+      headerExtensions: { video: [ext(URI.sdesMid, 2)] },
+    });
+    offerer.addTransceiver("video");
+    await offerer.setLocalDescription(await offerer.createOffer());
+    await answerer.setRemoteDescription(offerer.localDescription!);
+
+    // Act: 答える前に自分の offer を作り (適用しない)、それから answer を作る
+    const ownOffer = await answerer.createOffer();
+    const answer = await answerer.createAnswer();
+
+    // Assert: 自分の offer には構成の mid が載り、answer の extmap は空のまま
+    expect(extmapIds(ownOffer.sdp)).toEqual([{ [URI.sdesMid]: 2 }]);
+    expect(extmapIds(answer.sdp)).toEqual([{}]);
+    await Promise.all([offerer.close(), answerer.close()]);
+  });
+
   test("kind ごとに別の ID を明示した URI は、ID を外して setConfiguration しても kind ごとの ID を保つ", async () => {
     // Arrange: abs-send-time を audio 3 / video 5 と明示した構成
     const pc = new RTCPeerConnection({

@@ -7,12 +7,13 @@ import {
   RtpHeader,
   RtpPacket,
   RtpReceivePacketType,
+  unwrapRtx,
 } from "../../src";
 import { RTCRtpSender } from "../../src/media/rtpSender";
 import {
   createAudioCodec,
   createConnectedRtpSender,
-  createDtlsTransport,
+  createRtxCodec,
   sentRtpHeaders,
 } from "../fixture";
 import {
@@ -73,6 +74,17 @@ const upstreamElements = () => [
   { id: 9, payload: Buffer.from([9]) },
   { id: 13, payload: Buffer.from([5]) },
 ];
+/** 受信側から届いた Generic NACK を sender に渡す。 */
+const nack = (sender: RTCRtpSender, lost: number[]) =>
+  sender.handleRtcpPacket(
+    new RtcpTransportLayerFeedback({
+      feedback: new GenericNack({
+        lost,
+        senderSsrc: 1,
+        mediaSourceSsrc: sender.ssrc,
+      }),
+    }),
+  );
 const elementsOf = (header: RtpHeader) =>
   Object.fromEntries(header.extensions.map((e) => [e.id, e.payload]));
 
@@ -278,14 +290,9 @@ describe("media/header extension forwarding", () => {
       options,
     );
     const first = sender.getDroppedHeaderExtensionStats();
-    sender.handleRtcpPacket(
-      new RtcpTransportLayerFeedback({
-        feedback: new GenericNack({
-          lost: sentRtpHeaders(sendRtp).map((h) => h.sequenceNumber),
-          senderSsrc: 1,
-          mediaSourceSsrc: sender.ssrc,
-        }),
-      }),
+    nack(
+      sender,
+      sentRtpHeaders(sendRtp).map((h) => h.sequenceNumber),
     );
     await waitUntil(
       () => sendRtp.mock.calls.length >= 10,
@@ -309,6 +316,89 @@ describe("media/header extension forwarding", () => {
       genericProfile: 1,
     });
     expect(sender.getDroppedHeaderExtensionStats()).toEqual(first);
+    sender.stop();
+  });
+
+  test.each([
+    { name: "RTX", withRtx: true },
+    { name: "同じ SSRC", withRtx: false },
+  ])(
+    "passthrough で送った後に standard へ変えても、NACK の再送は初回の拡張を保ち、落とした数は増えない ($name)",
+    async ({ withRtx }) => {
+      // Arrange: 未交渉の要素 9、17 octet の要素、汎用 profile のブロックを passthrough で送る
+      const { sender, sendRtp } = createConnectedRtpSender({
+        rtpHeaderExtensionMode: "passthrough",
+      });
+      sender.prepareSend({
+        ...downstream,
+        codecs: withRtx
+          ? [createAudioCodec(), createRtxCodec()]
+          : [createAudioCodec()],
+      });
+      sender.setHeaderExtensionAllowMixed(false);
+      await sender.sendRtp(packet(1, [{ id: 9, payload: Buffer.from([9]) }]));
+      await sender.sendRtp(
+        packet(2, [{ id: 9, payload: Buffer.alloc(17, 9) }], 0x1000),
+      );
+      await sender.sendRtp(
+        packet(3, [{ id: 0, payload: Buffer.alloc(4, 7) }], 0xabcd),
+      );
+      // TWCC (ID 2) は送るたびに新しい連番になるので、値は比べない
+      const shape = (header: RtpHeader) => ({
+        profile: header.extensionProfile,
+        extensions: header.extensions.map(({ id, payload }) => ({
+          id,
+          payload: id === 2 ? payload.length : payload.toString("hex"),
+        })),
+      });
+      const first = sentRtpHeaders(sendRtp);
+      const firstShapes = first.map(shape);
+      const dropped = sender.getDroppedHeaderExtensionStats();
+
+      // Act: standard に変えてから 3 つとも NACK する
+      sender.rtpHeaderExtensionMode = "standard";
+      nack(
+        sender,
+        first.map((h) => h.sequenceNumber),
+      );
+      await waitUntil(
+        () => sendRtp.mock.calls.length >= 6,
+        "the packets were not retransmitted",
+      );
+
+      // Assert: 再送は初回と同じ profile と要素で、落とした数は変わらない
+      const resent = sentRtpHeaders(sendRtp).slice(3);
+      expect(resent.map(shape)).toEqual(firstShapes);
+      expect(resent.every((h) => (h.ssrc === sender.ssrc) !== withRtx)).toBe(
+        true,
+      );
+      expect(sender.getDroppedHeaderExtensionStats()).toEqual(dropped);
+      sender.stop();
+    },
+  );
+
+  test("RTX から復元したパケットを対応なしの sendRtp で中継しても、repaired RID は media の SSRC で送らない", async () => {
+    // Arrange: 両接続で repaired RID が ID 5。RTX パケットから復元したパケットは拡張を引き継いでいる
+    const { sender, sendRtp } = createConnectedRtpSender();
+    sender.prepareSend({
+      ...downstream,
+      headerExtensions: [...downstreamVideo, ext(URI.repairedRtpStreamId, 5)],
+    });
+    const rtxPacket = packet(1, [
+      { id: 4, payload: Buffer.from([5]) },
+      { id: 5, payload: Buffer.from("hi") },
+    ]);
+    rtxPacket.payload = Buffer.from([0, 21, 1, 2]);
+    const restored = unwrapRtx(rtxPacket, 96, MEET_VIDEO_SSRC);
+    expect(restored.header.extensions.map((e) => e.id)).toEqual([4, 5]);
+
+    // Act: 対応を渡さずに中継する
+    await sender.sendRtp(restored);
+
+    // Assert: 交渉済みの video-orientation は残り、repaired RID だけがない
+    const [header] = sentRtpHeaders(sendRtp);
+    expect(header!.ssrc).toBe(sender.ssrc);
+    expect(header!.extensions.map((e) => e.id)).toEqual([2, 4, 13]);
     sender.stop();
   });
 });

@@ -343,6 +343,49 @@ describe("RTP padding-only / malformed padding", () => {
     },
   );
 
+  test.each([
+    { name: "先頭の ID 0", block: [0x01, 0xaa, 0xbb, 0x00], kept: [] },
+    {
+      name: "要素の後の ID 0",
+      block: [0x10, 0x07, 0x01, 0xaa, 0xbb, 0x20, 0x08, 0x00],
+      kept: [{ id: 1, payload: Buffer.from([7]) }],
+    },
+    {
+      name: "ID 0 の長さがブロックを超える",
+      block: [0x10, 0x07, 0x0f, 0xaa],
+      kept: [{ id: 1, payload: Buffer.from([7]) }],
+    },
+    {
+      name: "ID 15",
+      block: [0x10, 0x07, 0xf0, 0xaa, 0x20, 0x08, 0x00, 0x00],
+      kept: [{ id: 1, payload: Buffer.from([7]) }],
+    },
+  ])(
+    "one-byte の ID 15 と、長さフィールドが 0 でない ID 0 の要素で拡張ブロックの解析を終え、payload はブロックの後から読む ($name)",
+    ({ block, kept }) => {
+      // Arrange: その要素を含む one-byte 拡張ブロックの後に payload を置いた受信バイト列
+      const raw = Buffer.alloc(16);
+      raw[0] = 0x90;
+      raw.writeUInt16BE(ExtensionProfiles.OneByte, 12);
+      raw.writeUInt16BE(block.length / 4, 14);
+      const received = Buffer.concat([
+        raw,
+        Buffer.from(block),
+        Buffer.from("payload"),
+      ]);
+
+      // Act: 読んで、そのまま書き直して読み戻す (受信パケットを serialize して転送する経路)
+      const parsed = RtpPacket.deSerialize(received);
+      const again = RtpPacket.deSerialize(parsed.serialize());
+
+      // Assert: その要素より前だけが残り、payload は拡張ブロックの直後から始まる
+      for (const { header, payload } of [parsed, again]) {
+        expect(header.extensions).toEqual(kept);
+        expect(payload.toString()).toBe("payload");
+      }
+    },
+  );
+
   /** Arrange: RTP 固定ヘッダ（V=2, X=1）+ 1 word の拡張ヘッダ領域。 */
   const withExtension = (profile: number, ext: number[], total = 20) => {
     const buf = Buffer.alloc(total);

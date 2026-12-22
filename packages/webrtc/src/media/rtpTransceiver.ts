@@ -107,6 +107,13 @@ export class RTCRtpTransceiver {
   }
   headerExtensions: RTCRtpHeaderExtensionParameters[] = [];
   /**
+   * @internal The list `TransceiverManager.assignConfiguredHeaderExtensions`
+   * put into {@link headerExtensions}. While both are the same list and no
+   * applied local offer proposes it, the next createOffer fits its IDs again
+   * (`releaseProposedHeaderExtensions`).
+   */
+  configuredHeaderExtensions?: RTCRtpHeaderExtensionParameters[];
+  /**
    * @internal Whether the negotiated session allows both RFC 8285 header
    * extension forms in one stream (`a=extmap-allow-mixed`, RFC 8285 §6).
    */
@@ -307,6 +314,7 @@ export class RTCRtpTransceiver {
       negotiatedCodecsStale: this.negotiatedCodecsStale,
       codecChangeRevision: this.codecChangeRevision,
       headerExtensions: this.headerExtensions,
+      configuredHeaderExtensions: this.configuredHeaderExtensions,
       headerExtensionAllowMixed: this.headerExtensionAllowMixed,
       offerDirection: this.offerDirection,
       currentDirection: this.currentDirection,
@@ -350,6 +358,7 @@ export class RTCRtpTransceiver {
       this.codecPreferencesNeedResolution = true;
     }
     this.headerExtensions = state.headerExtensions;
+    this.configuredHeaderExtensions = state.configuredHeaderExtensions;
     this.headerExtensionAllowMixed = state.headerExtensionAllowMixed;
     this.offerDirection = state.offerDirection;
     this.setCurrentDirection(state.currentDirection ?? undefined);

@@ -224,7 +224,12 @@ export class RtpHeader {
               const len =
                 (rawPacket[currOffset] & (rawPacket[currOffset] ^ 0xf0)) + 1; // and not &^
               currOffset++;
-              if (extId === 0xf) {
+              // RFC 8285 §4.2: ID 15 (reserved) and ID 0 with a non-zero
+              // length field end the block; neither element is kept, and the
+              // payload still starts after the whole block.
+              // Test: tests/rtp/packet.test.ts "one-byte の ID 15 と、長さフィールドが 0 でない ID 0 の要素で拡張ブロックの解析を終え、payload はブロックの後から読む ($name)"
+              if (extId === 0xf || extId === 0) {
+                currOffset = end;
                 break;
               }
               if (currOffset + len > end) {
