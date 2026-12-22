@@ -6,12 +6,12 @@
 
 最終目標は、scriptc のライブラリモード（`--lib`）でビルドしたモジュールを、Rust・Kotlin・Swift のそれぞれが、最少量の個別実装でネイティブライブラリとして使えるようにすることである（2026-12-20、ユーザーが指示）。
 
-個別実装は次のように抑える（後続プラン 8.5 の決定、2026-12-22）。
+個別実装は少なく保つが、性能とぶつかるときは性能を優先する（2026-12-22、ユーザーが指示）。分担は次のとおりである（後続プラン 8.1・8.5）。
 
-- **Rust の crate に 1 回だけ書く**: C の関数を呼ぶ層（大半は生成）、暗号、I/O の loop。
-- **Kotlin・Swift**: パッケージングだけ。バインディングは UniFFI で生成する。
+- **Rust の crate に 1 回だけ書く**: C の関数を呼ぶ層（大半は生成）、暗号、I/O の loop、データ用の JNI と C ABI。
+- **Kotlin・Swift**: 薄い層（`Flow` / `AsyncStream`、キャンセル、回線の監視）とパッケージング。制御用の API は UniFFI で生成する。
 
-プロトコルの処理・状態・エンコードは、暗号を除いてすべて scriptc のライブラリの中に置く。方針の全体は `docs/design/sans-io-followup-plan.md`（以下「後続プラン」）の 8 章に、ロードマップは 6.2 にある。
+プロトコルの処理・状態・エンコードは、暗号の演算を除いてすべて scriptc のライブラリの中に置く。方針の全体は `docs/design/sans-io-followup-plan.md`（以下「後続プラン」）の 8 章に、ロードマップは 6.2 にある。
 
 ### 1.2 これまでと本チケットの位置付け
 
@@ -40,9 +40,9 @@
 
 範囲外は次のとおりである。
 
-- UniFFI による Kotlin・Swift のバインディングと、I/O の loop（7-N2）。方式は後続プラン 8.5 の D1 で決定済み。
+- Kotlin・Swift のバインディング（データ用の JNI と C ABI、制御用の UniFFI、薄い層）と、I/O の loop（7-N2）。方式は後続プラン 8.5 の D1 で決定済み。
 - Android と iOS のパッケージング（7-N2）。モバイルの CI は、計画全体の範囲外である。
-- 暗号の callback の実装（7-N3）。方式は D2 で決定済み。
+- SRTP の「計画」の API と、Rust の暗号の実装（7-N3）。方式は D2 で決定済み。
 - 計画 2 の残り、計画 3〜5。
 
 ### 1.3 起点（調査で確認した事実）
@@ -74,6 +74,9 @@
 - 別の module の関数を re-export するだけの entry でも、ビルドして呼べた。
 - host への callback（`callbacks`）は、戻り値がスカラーに限られる。`bytes` を返す callback は profile の検証で拒否された。
 - `scriptc build --lib` は C ヘッダを出力しない。
+- 時間（後続プラン 8.2 の計測）:
+  - ABI の往復は、1212 バイトの入出力で約 0.05 µs。`poll_output` で 1 件ずつ取り出しても問題ない。
+  - 別の thread への受け渡しは、1 件ずつだと往復で約 2.6 µs。ABI の呼び出しよりずっと重い。
 
 #### 既存のコード
 
@@ -145,9 +148,14 @@
 | 言語 | 内容 |
 | --- | --- |
 | C | 生成したヘッダを include し、archive にリンクする。Binding request → success response と、TURN の Allocate（401 → 認証付きの再送 → success と `bind-relay`）を往復させる |
-| Rust | `native/rust` の crate から、同じシナリオを回す。crate には、次だけを入れる（UniFFI・暗号・I/O は 7-N2 以降）。<br>・生成した宣言と decoder<br>・ライブラリを呼ぶ専用の thread<br>・trap を受けたら、その thread を止めてエラーを返す sink |
+| Rust | `native/rust` の crate から、同じシナリオを回す。crate には、次だけを入れる（JNI・UniFFI・暗号・I/O は 7-N2 以降）。<br>・生成した宣言と decoder<br>・ライブラリを、呼び出し側の thread でそのまま動かす核の型。別の thread に渡せない型（`!Send`）にして、作った後で別の thread に移すことを、コンパイル時に防ぐ。instance はプロセスに 1 つなので、2 つ目の核の作成は実行時にエラーにする（`abi.instance_per_thread` を使うなら thread ごとに 1 つ）<br>・核を crate の駆動 thread で動かし、複数の thread から queue で使える型。まとめて渡せるようにする<br>・trap を受けたら、その thread を止めてエラーを返す sink |
 
-JVM の FFM の smoke は作らない。Kotlin は Rust の crate から UniFFI で生成する（D1）ので、FFM で直接呼ぶ経路は使わないためである。
+Rust の smoke では、次も確かめる。
+
+- **1 パケットあたりの時間**: Binding request の処理と TURN の中継を、呼び出し側の thread で動かす場合と、駆動 thread に渡す場合（1 件ずつ / 32 件まとめて）で測る。値は記録するだけで、合否の基準にしない（ホストの負荷で変わるため）。
+- **`abi.instance_per_thread`**: この設定でビルドでき、2 本の thread で独立したセッションを動かせるか。駄目なら理由を後続プラン 8.3 に書き、instance は 1 つのままにする。
+
+JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D1）ので、JNI とあわせて 7-N2 で作る。
 
 - 入力の datagram は、テスト用に TS で組み立てた固定の bytes にする。たとえば ice の `Message` で作り、hex か fixture のファイルにする。
 - 応答は、件数・種類・STUN の message type で確かめる。
@@ -158,8 +166,9 @@ JVM の FFM の smoke は作らない。Kotlin は Rust の crate から UniFFI 
 #### 2.1.4 ドキュメント
 
 - `native/README.md` に、次を書く。
-  - ABI の規約（ID、結果のコード、出力のエンコード、`reset` を呼ぶ時期、例外、thread、sink）。
-  - ビルドと smoke の手順。
+  - ABI の規約（ID、結果のコード、出力のエンコード、`reset` を呼ぶ時期、例外、thread、sink）。C ABI を直接使う利用者も読む前提で書き、動作を保証するのは Rust の crate を通した使い方だけであることを明記する。
+  - 性能の規約（パケットごとに thread をまたがない。UI の thread や共有の thread pool から直接呼ばない）。
+  - ビルドと smoke の手順、計測の方法。
 
 ### 2.2 W1: DTLS 1.2 record の `DtlsContext` 依存を外す
 
@@ -225,7 +234,7 @@ JVM の FFM の smoke は作らない。Kotlin は Rust の crate から UniFFI 
   - ライブラリ → host: `poll_output` の戻り値。
 - **例外**: ABI の外に出さない。
 - **生成**: C ヘッダ・Rust の宣言・encoder / decoder は、profile とスキーマから生成する。手で宣言を書かない。
-- **thread**: ライブラリの呼び出しは、Rust の crate が持つ専用の thread 1 つで行う。
+- **thread**: 1 つの instance は 1 つの thread からだけ呼ぶ。核は呼び出し側の thread でそのまま動かせる形にし、thread への受け渡しは、その上に重ねた任意の層にする（後続プラン 8.3）。
 - **W1**: I/O を持つクラス（`DtlsContext` / `CipherContext`）を、マーカー付きのファイルの引数の型に使わない。使うメンバーだけの構造的な interface で受ける。判定の正は、facade 経由の `--lib`（`npm run sans-io:scriptc`）である。位置のない SC4005 は `-- --bisect dtls` で絞る。
 - **マーカー**: 1 行目に置き、空行を挟む。文言は既存のファイルに揃える。
 
@@ -249,6 +258,7 @@ JVM の FFM の smoke は作らない。Kotlin は Rust の crate から UniFFI 
 - **推測・未確認の点**:
   - W1 の `--lib` が通るか。
   - 製品 facade の `TurnServerProtocol` が、`--lib` で通るか。smoke の facade では、`turnServerResponse` などで通っている。セッション表と queue を足しても通るかは、まだ試していない。
+  - `abi.instance_per_thread` でのビルドと動作（N1 で確かめる）。
   - Android の実機と iOS での動作（7-N2。Android の arm64 向けのリンクは試作で通った）。
 
 ## 5. 完了条件
@@ -256,7 +266,7 @@ JVM の FFM の smoke は作らない。Kotlin は Rust の crate から UniFFI 
 | # | 条件 | 確認方法 |
 | --- | --- | --- |
 | 1 | N1: 製品 facade の archive が `scriptc build --lib --profile` で作れる。生成したファイル（C ヘッダ、Rust の宣言、encoder / decoder）がコミットされ、再生成と一致する | 生成スクリプトの検査モード（例: `npm run native:generate:check`）。archive の生成のコマンド |
-| 2 | N1: C と Rust の smoke で、STUN の Binding と、TURN の Allocate（401 → 認証 → success、`bind-relay` の出力）が通る。不正な入力で、プロセスが abort せず、エラーの結果のコードが返る。Rust の crate は、複数の thread から呼んでも動く | `npm run native:smoke`（名前は仮）。実行結果を PR に書く |
+| 2 | N1: C と Rust の smoke で、STUN の Binding と、TURN の Allocate（401 → 認証 → success、`bind-relay` の出力）が通る。不正な入力で、プロセスが abort せず、エラーの結果のコードが返る。Rust の crate は、呼び出し側の thread でも、駆動 thread を通して複数の thread からでも動く。1 パケットあたりの時間と `abi.instance_per_thread` の可否が記録されている | `npm run native:smoke`（名前は仮）。実行結果と計測値を PR に書く |
 | 3 | N1: ABI の規約（ID、結果のコード、出力のエンコード、`reset`、例外、thread、sink）が `native/README.md` に書かれ、後続プラン 8 章と食い違わない | ドキュメントのレビュー |
 | 4 | W1: `record/builder.ts`、`alert.ts`、`record/receive.ts` にマーカーが付いている。付けられなかったものは、理由と診断を後続プラン 5 章に記録している | `node tools/sans-io/check.mjs --list`（221 件） |
 | 5 | 静的検査、`--lib`、facade の網羅検査が通る | `npm run sans-io:check`、`npm run test:sans-io`、`npm run sans-io:scriptc`（Node 24+。結果の `OK — N marked file(s) …` を PR に書く） |
