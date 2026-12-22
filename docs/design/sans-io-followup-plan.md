@@ -52,6 +52,7 @@
 | 第 3 段階 | 1e39f8ec | 187 件（+78） | 波 0〜3:<br>・scriptc を 0.4.11 から 0.6.0 に更新し、`binaryData.encode` を generic 化<br>・`rtp.ts`・codec・RTCP の局所修正<br>・ログの callback 注入と rtp の Sans-I/O barrel<br>・`node:net` の `isIPv4` / `isIPv6` を純粋な関数（`common/src/ip.ts`）に置き換え |
 | 第 4 段階 | 16ff4d16 | 215 件（+28） | 波 4a: HMAC・hash を `--lib` で判定する規則に変更。STUN / TURN と DTLS 1.3 の鍵導出・cookie（+17）<br>波 4b の一部: SRTP の AES の注入と DTLS 1.2 の PRF（+11） |
 | 第 5 段階 | f0066af1 | 218 件（+3） | T1: `sans-io:scriptc` の CI job（`sans-io-scriptc.yml`）<br>T2: 棚卸しスクリプト（`npm run sans-io:inventory`）<br>計画 1: ice `candidate.ts`・`internal/checkMessages.ts`、dtls `engine/v1_3/types.ts`（`log` をマーカーなしの `engine/v1_3/log.ts` に移した）<br>T3/T4（追加要件）: `sans-io:scriptc -- --bisect <pkg>` と facade の export 単位の網羅 |
+| 第 6 段階 | 93a5c1ff | 221 件（+3） | ネイティブライブラリの基盤と、最初の 2 つの縦切り（8 章、`native/README.md`）。<br>・N1: 製品 facade、生成器、C と Rust、TURN / STUN server<br>・W1: dtls `alert.ts`、`record/builder.ts`、`record/receive.ts`<br>・7-N2: UDP の I/O、Kotlin と Swift、Android の AAR と iOS の script<br>・7-N3: SRTP / SRTCP（rtp の「計画」「確定」と Rust の暗号） |
 
 公開 API に影響した変更は、すべて `changelog.md` に書いた。挙動とパケット形式は変えていない。変更の中身は次のとおり。
 
@@ -62,41 +63,40 @@
 - ログを optional の callback にした。
 - `isIPv4` / `isIPv6` を足した。
 - SRTP の context に AES の実装を引数で渡すようにした。
+- DTLS の `createAlertRecord` の引数を、使うメンバーだけの interface に広げた。
 
-### 2.2 現状の件数（2026-12-19、第 5 段階の後、`npm run sans-io:inventory`）
+### 2.2 現状の件数（2026-12-22、第 6 段階の後、`npm run sans-io:inventory`）
 
-`packages/*/src` には 468 件のファイルがある。マーカー付きは 218 件で、パッケージ別には common 10、dtls 61、ice 21、ice-server 10、rtp 76、sctp 3、webrtc 37 になる。未マーカーは 250 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 244 件である。
+`packages/*/src` には 469 件のファイルがある。マーカー付きは 221 件で、パッケージ別には common 10、dtls 64、ice 21、ice-server 10、rtp 76、sctp 3、webrtc 37 になる。未マーカーは 248 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 242 件である。
 
-2026-12-20（`f0f2fbc1f`、第 6 段階の着手前）に取り直しても、件数と区分は同じだった。
-
-製品コード 244 件を、2.3 の方法で次の 4 区分に分けた。第 5 段階の前（`6e8337bf6`）は、製品コード 246 件、A 20、B 10、C 65、D 145 だった。
+製品コード 242 件を、2.3 の方法で次の 4 区分に分けた。第 6 段階の前（`f0f2fbc1f`）は、製品コード 244 件、A 20、B 8、C 65、D 145 だった。A と B の減少は W1 の 3 件、C の増加は develop で入った webrtc の `negotiation/dtlsAssociationPlan.ts` である。
 
 | 区分 | 件数 | 内容 | 行き先 |
 | --- | --- | --- | --- |
-| A: 静的検査の閉包が閉じている（scriptc だけが障害） | 20 | 5.1 の表 | 計画 2（波 5） |
-| B: 自身に違反がなく、full barrel から `Event` / `debug` を取るためだけに閉じない | 8（と full barrel 6 件） | 5.2 の表。full barrel は `common/src/index.ts` と、dtls / ice / rtp / sctp / webrtc の `imports/common.ts` | 計画 3 |
-| C: 自身に違反がなく、別の未マーカーのファイルを経由して閉じない | 65 | webrtc の `utils.ts`（直接の依存元 8 件）・`sdp.ts`（6 件）・`media/codecCompatibility.ts`（6 件）などを経由するもの | 計画 3 |
+| A: 静的検査の閉包が閉じている（scriptc だけが障害） | 18 | 5.1 の表 | 計画 2（波 5） |
+| B: 自身に違反がなく、full barrel から `Event` / `debug` を取るためだけに閉じない | 7（と full barrel 6 件） | 5.2 の表。full barrel は `common/src/index.ts` と、dtls / ice / rtp / sctp / webrtc の `imports/common.ts` | 計画 3 |
+| C: 自身に違反がなく、別の未マーカーのファイルを経由して閉じない | 66 | webrtc の `utils.ts`（直接の依存元 8 件）・`sdp.ts`（6 件）・`media/codecCompatibility.ts`（6 件）などを経由するもの | 計画 3 |
 | D: 自身に違反がある | 145 | 次の表 | 計画 4・5 |
 
 区分 D の違反の種類を、件数（ファイル数、重複あり）の多い順に並べる。
 
 | 違反 | 件数 |
 | --- | --- |
-| `async` / `Promise` | 96 |
-| timer（`setTimeout` など） | 26 |
+| `async` / `await` / `Promise` | 111 |
+| timer（`setTimeout`、`setImmediate` など） | 36 |
 | `AbortController` | 17 |
 | 暗号（cipher・署名・鍵） | 13 |
 | socket・file・OS の builtin | `dgram` 9、`net` 7、`fs/promises` 5、`os` 5、`tls` 3 など |
 
 閉じない原因の「根」（それ自身に違反があり、ほかのファイルが実行時に経由するファイル）を、経由する未マーカーの製品コードのファイル数で数えると、次のとおりになる。件数は根そのものを含む。
 
-| 根 | 経由する件数（244 件中、根を含む） |
+| 根 | 経由する件数（242 件中、根を含む） |
 | --- | --- |
 | `common/src/{event,log,network,promise,transport}.ts`（full barrel が re-export する） | 174〜175 |
-| rtp の `srtp/cipher/nodeAes.ts` | 102 |
-| rtp の `helper.ts` と `rtp/mediaClock.ts`（timer） | 100 |
-| `rtp/src/index.ts`（`import "buffer"`） | 99 |
-| dtls の `cipher/ec.ts` などの暗号 | 76〜83 |
+| rtp の `srtp/cipher/nodeAes.ts` | 104 |
+| rtp の `helper.ts` と `rtp/mediaClock.ts`（timer） | 102 |
+| `rtp/src/index.ts`（`import "buffer"`） | 101 |
+| dtls の `cipher/ec.ts` などの暗号 | 79〜85 |
 
 dtls の暗号を経由するファイルの多くは、DTLS の flight や engine である。これらは自身も `async` を持つので、暗号を外しても閉じない。
 
@@ -163,6 +163,16 @@ DTLS 1.2 の PRF については、ECDH を使う `prfPreMasterSecret` を `dtls
 
 facade は provider に facade 内の鍵付き XOR（AES ではない）を渡して、SRTP の往復を `--lib` でビルドする。ネイティブの host がこの interface を使うのは鍵導出だけにし、パケットの暗号は「計画」と「実行」に分ける（8.5 の D2）。
 
+そのため、`SrtpContext` / `SrtcpContext` は 1 パケットの処理を次の 3 つに分けている。JS の `encryptRtp` / `decryptRtp` などと、製品 facade（`native/slices/srtp.mts`）が同じ関数を使う。
+
+| 手順 | 関数 | 実行する側 |
+| --- | --- | --- |
+| 計画（ヘッダ・ROC・index・再送検査） | `planRtpProtection`、`planRtpUnprotection`、`planRtcpProtection`、`planRtcpUnprotection` と、cipher の `rtpIv` / `rtcpIv` | TS |
+| 実行（暗号と認証） | JS は `CipherAesCtr` / `CipherAesGcm`、ネイティブは Rust の `aws-lc-rs` | それぞれの host |
+| 確定（受信だけ。padding・再送の再検査・状態の更新） | `commitRtpUnprotection`、`commitRtcpUnprotection` | TS |
+
+例外は JS の `encryptRtp` で、ヘッダを直列化できなかったときに状態を進めないよう、暗号の後に ROC を更新する。
+
 ### 3.3 ログは optional の callback で渡す
 
 マーカー付きのファイルは `debug` を import しない。ログを出す関数は、optional の callback を引数や options で受け取る。werift 内部の呼び出し側（マーカーなし）は、従来と同じ namespace の `debug` を渡す。そのため `DEBUG=werift*` の出力は変わらない。
@@ -209,13 +219,15 @@ facade は provider に facade 内の鍵付き XOR（AES ではない）を渡�
 | `Buffer.equals` | SC2020 | `Buffer.compare(a, b) !== 0` |
 | `Number.parseInt(n as any)` | SC2012 | `String(n)` を経由する |
 | 値が `(number \| bigint)[]` の `createBufferWriter` で、bigint を渡す呼び出し元がある | `--lib` で SC4005 | `Buffer` に直接書く |
-| `RtpHeader` のインスタンスを、同じクラスの別のメソッドや、union 型の receiver（`CipherAesCtr \| CipherAesGcm`）のメソッドに渡す | facade がほかの RTP / RTCP の処理にも届くときだけ `--lib` で SC4005 | 必要な数値（SSRC・sequence number）を渡すか、`instanceof` で 1 つのクラスに絞ってから呼ぶ |
-| facade の export が、配列の添字や分岐で `Buffer` を返す | SC4003（戻り値が union になり `bytes` に変換できない） | 分岐ごとに直接 `return` する |
+| `RtpHeader` / `RtcpHeader` のインスタンスを、同じクラスの別のメソッドや、union 型の receiver（`CipherAesCtr \| CipherAesGcm`）のメソッドに渡す | facade がほかの RTP / RTCP の処理にも届くときだけ `--lib` で SC4005 | 必要な数値（SSRC・sequence number）を渡すか、`instanceof` で 1 つのクラスに絞ってから呼ぶ |
+| facade の export が、配列の添字や分岐で `Buffer` を返す | SC4003（戻り値が union になり `bytes` に変換できない。添字のアクセスは `undefined` との union になる） | 分岐ごとに直接 `return` する。添字のときは、先に `if (x === undefined) return Buffer.alloc(0);` で絞る。`strictNullChecks` が要る（`native/tsconfig.json`） |
 
-### 4.4 Node.js の API
+### 4.4 Node.js の API と速度
 
 - **通る**: `Date.now()`、`new Date().getTime()`、`Math.random()`、`performance.now()`、`performance.timeOrigin`、乱数の export、`createHmac`、`createHash`、`timingSafeEqual`。
 - **通らない**: `createCipheriv` / `createDecipheriv` は SC4005。署名・鍵交換の API は、静的検査で禁止しているので測っていない。
+
+- **遅い書き方**: 文字列と配列を経由する計算は、通っても 1 回あたり 0.5 µs ほどかかる。common の `getBit` は 2 進の文字列から切り出していて、RTP のヘッダ 1 つを読むのに 2 µs 以上かかっていた。数値の演算に直すと、SRTP の計画が 2.9 µs から 0.7 µs になった（7-N3）。パケットごとに通るコードでは、製品 facade から呼んで時間を測る。
 
 ### 4.5 位置のない SC4005 の絞り込み方
 
@@ -229,28 +241,26 @@ facade は provider に facade 内の鍵付き XOR（AES ではない）を渡�
 
 ## 5. 残りのファイル
 
-### 5.1 scriptc だけが障害のもの（区分 A、20 件）
+### 5.1 scriptc だけが障害のもの（区分 A、18 件）
 
-診断は static-only coverage（0.6.0）の結果で、行は現在のファイルの行である。2026-12-20 に `npm run sans-io:inventory -- --coverage`（`f0f2fbc1f`）で取り直した。「段階」の列は 6.2 の割り当てである。
+診断は static-only coverage（0.6.0）の結果で、行は現在のファイルの行である。2026-12-22 に `npm run sans-io:inventory -- --coverage` で取り直した。「段階」の列は 6.2 の割り当てである。
 
 | ファイル | 主な診断 | 直し方 | 段階 |
 | --- | --- | --- | --- |
-| dtls `alert.ts`、`record/builder.ts` | SC2009 reached（引数 `DtlsContext` の `transport.onError` が `(e: any) => void`） | 必要な値だけを受け取る interface にする（`record/receive.ts` と同じ根）。試作で coverage の error 0 を確認した（`--lib` は未確認） | 第 6 段階（W1） |
 | dtls `objectSummary.ts` | 取り直した coverage では error 0（以前は SC2020（`Object.entries`））。`--lib` は未確認 | facade から呼んで `--lib` を試す。落ちれば明示的な集計に分けるか、非 Sans-I/O のままにする | 後回し（6.2 の 7c） |
 | ice `exceptions.ts`、`candidateError.ts` | SC2009 reached（field `response?: Message`）、SC1090（`TransactionError` / `TransactionFailed` を継承するクラス、`instanceof` の対象）。`Message` を実行時に import しても、基底から field を消しても閉じない（4.1。基底から消すと、派生の `response: Message` の SC2009 と、`addr` の再宣言の SC1090 が出る） | field に必要な値だけを持たせ、継承したフィールドを再宣言しない。案は 6.2 の W3 の項 | 7-N4（ICE の状態機械とあわせて。6.2） |
 | rtp `extra/processor/{interface,dtxCallback,jitterBufferCallback,ntpTimeCallback}.ts` | SC2008 unreached（mixin の交差型 `(new (...args: any[]) => SimpleProcessorCallbackMixin<…>) & typeof XxxBase`）。`interface.ts` 自身は error 0 | mixin をやめ、`muteCallback.ts` と同じ明示的なクラスにする。試作（`dtxCallback.ts`）で coverage の error 0 を確認した。公開の `SimpleProcessorCallbackBase` は残す | 後回し（6.2。ネイティブからは、マーカー付きの `XxxBase` を使う） |
 | rtp `transport.ts` | SC2009 / SC2001（`rinfo: Partial<…>`） | 明示した型で受ける。ただし `UdpTransport` は `dgram` の socket を包む I/O の adapter で、`import type` した `Socket` のメソッド呼び出しが `--lib` で通るかは未確認。通らなければ対象外にする | 後回し（6.2 の 7c） |
 | sctp `chunk.ts` | SC1090（継承したフィールドの再宣言、`BaseInitChunk` / `BaseParamsChunk` の継承、クラス値経由の static `type`） | 公開のクラス階層なので、影響を見て個別にチケットにする | 7d（7-N6 の前。6.2） |
 | webrtc `media/stats.ts`、`media/receiver/statistics.ts` | SC1090 unreached（`RTCStatsReport extends Map` とクラス値による生成）、SC2009 deferred（field の `RtpHeader`） | `Map` を field に持つ形にし、`RtpHeader` は実行時に import する。`RTCStatsReport` は W3C の maplike の公開 API で、合成にすると `instanceof Map` が false になる。着手前に互換の方針を決める | 後回し（6.2 の 7b） |
-| webrtc `media/routing/{pendingRoutes,routeTable,unknownSsrc}.ts` | SC2009 / SC1090（`RTCRtpReceiver` / `RTCRtpTransceiver` / `RTCRtpCodecParameters` を要素や引数に持つ。分割代入の束縛） | routing が使う値（SSRC・RID・payload type・codec の判定）だけを持つ interface で受ける（第 6 段階の W1 と同じ手法） | 後回し（6.2 の 7a） |
+| webrtc `media/routing/{pendingRoutes,routeTable,unknownSsrc}.ts` | SC2009 / SC1090（`RTCRtpReceiver` / `RTCRtpTransceiver` / `RTCRtpCodecParameters` を要素や引数に持つ。分割代入の束縛） | routing が使う値（SSRC・RID・payload type・codec の判定）だけを持つ interface で受ける（第 6 段階で dtls `record/builder.ts` に使った手法） | 後回し（6.2 の 7a） |
 | webrtc `negotiation/{offerMunging,transceiverPairing}.ts` | SC2009 / SC2001（`RTCRtpTransceiver`、`RTCRtpCodecParameters`、SDP の `GroupDescription`） | 同上。SDP 側の型は構造的な型にする | 後回し（6.2 の 7a） |
 | webrtc `overconstrainedError.ts`、`polyfill/selectSettings.ts` | `DOMException` の継承、ブラウザー API の表面 | 対象外 | — |
 
-### 5.2 full barrel だけが原因のもの（区分 B、8 件）
+### 5.2 full barrel だけが原因のもの（区分 B、7 件）
 
 | ファイル | full barrel から取っているもの | 直し方 |
 | --- | --- | --- |
-| dtls `record/receive.ts` | `debug` | ログを callback で渡す（3.3）。あわせて 5.1 の `DtlsContext` を直す（第 6 段階の W1） |
 | dtls `engine/v1_3/log.ts` | `debug` | 対象外。DTLS 1.3 の engine の `log` を持つためのマーカーなしのファイル（第 5 段階で `types.ts` から移した）。使うのはマーカーなしの engine と flight だけ |
 | rtp `extra/processor/rtcpCallback.ts`、`rtp/timelineRewriter.ts`、sctp `helper.ts`、webrtc `media/sender/bandwidthEstimator.ts`、`media/sender/estimators/disabledBwe.ts`、`transport/dtls-attempt.ts` | カスタム `Event` | 計算部分と通知を分ける（計画 3） |
 
@@ -264,7 +274,7 @@ facade は provider に facade 内の鍵付き XOR（AES ではない）を渡�
 | dtls `context/certificate.ts`、`context/cipher.ts` | `sign`、`createSign` / `createPrivateKey` / `generateKeyPair` / `X509Certificate` と上の各ファイル | 上の provider を受け取る |
 | rtp `extra/container/webm/{container,index}.ts` | `createCipheriv`（許可名の乱数と同じ文で import しているので、1 件の違反になる） | AES-CTR を `SrtpAesProvider` と同じ形で注入する |
 
-dtls の provider は、flight（`async`）から使う `CipherContext` を経由して渡す必要がある。そのため、5.1 の `DtlsContext` の整理と一緒に進める。2.2 のとおり、これらを直しても、ほかに新たに閉じるファイルは `cipher/create.ts` などに限られる。
+dtls の provider は、flight（`async`）から使う `CipherContext` を経由して渡す必要がある。DTLS の record は、第 6 段階で `DtlsContext` を外してあるので、残りは flight と engine の側である。2.2 のとおり、これらを直しても、ほかに新たに閉じるファイルは `cipher/create.ts` などに限られる。
 
 ## 6. ライブラリモードのカバレッジを上げる計画
 
@@ -282,29 +292,16 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 
 | 計画 | 対象 | 方法 | 見込み | 公開 API への影響 | ネイティブの目標への寄与 |
 | --- | --- | --- | --- | --- | --- |
-| 2: 構造の変更（旧称の波 5） | 5.1 の 18 件（対象外の 2 件を除く）と 5.2 の `record/receive.ts` | 原因ごとにまとめて直す。チケットへの割り当ては 6.2。<br>・`DtlsContext` の 3 件（`record/receive.ts` を含む）<br>・ice の例外 2 件<br>・processor の mixin 4 件<br>・`stats` の 2 件<br>・webrtc の routing・negotiation の 5 件<br>・rtp `transport.ts`<br>・`objectSummary.ts`<br>`sctp/chunk.ts` は別チケットにする | 最大 19 件 | `sctp/chunk.ts`、processor の公開クラス（コンストラクタの型）、`RTCStatsReport` に影響しうる。チケットごとに判断する | 件による。DTLS record（W1）と sctp `chunk.ts` は、DTLS / SCTP の状態機械（計画 5）の部品なので高い。processor の callback クラス・stats・routing・negotiation は、JS の公開 API（`pipe`、`RTCRtpTransceiver`、`RTCStatsReport`）に結びついているので低い |
+| 2: 構造の変更（旧称の波 5） | 5.1 の 16 件（対象外の 2 件を除く） | 原因ごとにまとめて直す。チケットへの割り当ては 6.2。<br>・ice の例外 2 件<br>・processor の mixin 4 件<br>・`stats` の 2 件<br>・webrtc の routing・negotiation の 5 件<br>・rtp `transport.ts`<br>・`objectSummary.ts`<br>`sctp/chunk.ts` は別チケットにする | 最大 16 件 | `sctp/chunk.ts`、processor の公開クラス（コンストラクタの型）、`RTCStatsReport` に影響しうる。チケットごとに判断する | 件による。sctp `chunk.ts` は、SCTP の状態機械（計画 5）の部品なので高い。processor の callback クラス・stats・routing・negotiation は、JS の公開 API（`pipe`、`RTCRtpTransceiver`、`RTCStatsReport`）に結びついているので低い |
 | 3: `Event` と hub の分離 | 5.2 の `Event` を使う 6 件と、区分 C の hub（webrtc `utils.ts`、`sdp.ts`、`media/codecCompatibility.ts`） | `Event` を使うクラスは、状態と計算をマーカー付きのクラスに分け、`Event` での通知はマーカーなしの薄いクラスに残す。hub は、I/O を持たない関数をマーカー付きのファイルに移し、元のファイルから re-export して import 先を保つ | 6 件と、hub を経由する区分 C の一部。件数は着手時に `npm run sans-io:inventory` で hub ごとに測ってから決める | 公開クラスの `Event` の field は残す | 中。SDP の parse / 生成（`sdp.ts`）は、ネイティブで offer / answer を扱うなら必要になる |
-| 4: 暗号（波 4b の残り） | 5.3 の 10 件 | 3.2 の provider。計画 2 の `DtlsContext` の後に行う | 約 10 件 | DTLS の公開クラスの引数は変えない | 高い。ただし ABI の制約（8.2: callback は buffer を返せない）があるので、ネイティブでは 8.5 の D2 に従い、handshake の暗号は同期の callback、パケットの暗号は「計画」と「実行」の分離で実装する |
+| 4: 暗号（波 4b の残り） | 5.3 の 10 件 | 3.2 の provider | 約 10 件 | DTLS の公開クラスの引数は変えない | 高い。ただし ABI の制約（8.2: callback は buffer を返せない）があるので、ネイティブでは 8.5 の D2 に従い、handshake の暗号は同期の callback、パケットの暗号は「計画」と「実行」の分離で実装する |
 | 5: I/O 本体の状態機械化 | 区分 D の `async` / timer を持つもの（ICE の checklist、DTLS の flight・engine、SCTP の association など） | ice-server の `StunServerProtocol` / `TurnServerProtocol` と同じ形にする。入力（datagram・timer の発火・現在時刻）を受け取り、送信や次の timer を戻り値で返す状態機械を作り、I/O の側をその呼び出しに置き換える | 1 モジュールで数十件。全体の根が `async` なので、いちばん大きい | 大きい。モジュールごとに設計して起票する | **最も高い**。WebRTC の transport（ICE → DTLS → SCTP / SRTP）は、ここを抜けないとネイティブで動かない。以前は「需要が出たとき」としていたが、主線に上げる（6.2） |
 
 各計画では、着手時に `npm run sans-io:inventory` で件数を取り直し、facade 経由の `--lib` で判定し、通らないものは診断の code・位置・到達区分を 5 章に記録する。`--lib` で落ちる原因の特定には `npm run sans-io:scriptc -- --bisect <pkg>` を使う。
 
 ### 6.2 ロードマップ（2026-12-22 時点）
 
-第 6 段階は、当初の N1 と W1 から 7-N3 まで広げた（2026-12-22、ユーザーが指示）。着手前で、マーカーも製品 facade もまだない。完了したら 2.1 の表に行を足し、この節の第 6 段階を消す。
-
-#### 第 6 段階（チケット 93a5c1ff、N1 → 7-N2 → 7-N3 の順。W1 は独立）
-
-詳細はチケット（`docs/tickets/TICKET-ticket-93a5c1ff-bc0d-43c2-b035-b89b7c28a6a1.md`）にある。
-
-| 項目 | 対象 | 方法 | 見込み |
-| --- | --- | --- | --- |
-| N1: ネイティブ ABI の基盤と最初の縦切り | ice-server の `StunServerProtocol` / `TurnServerProtocol`（マーカー付き、状態機械の形になっている） | 8.3 の製品 facade（セッション表と、poll 型の export）と、1 つの定義（profile と出力のスキーマ）から C ヘッダ・Rust の `extern "C"`・出力の encoder / decoder を生成するスクリプトを作る。Linux で、C と Rust から STUN / TURN の応答を往復させる smoke を作る | ネイティブで使える縦切り 1 つ |
-| W1: DTLS 1.2 record | dtls `record/builder.ts`、`alert.ts`、`record/receive.ts` | `DtlsContext` / `CipherContext` を、使うメンバーだけの構造的な interface で受ける。`receive.ts` のログは callback にする（3.3）。smoke の facade に、record の組み立て・alert・parse の export を足す | マーカー +3。DTLS の状態機械（計画 5）の部品 |
-| 7-N2: 言語バインディングとパッケージング | N1 の Rust の crate、`native/kotlin`、`native/swift` | 8.3・8.4 の方式で、次を足す。<br>・UDP の I/O の loop（ライブラリと同じ thread。まとめて送受信する）と、datagram を外から渡す API<br>・データ用の JNI と C ABI、制御用の UniFFI（0.33 系。JNI 版の生成器とも比べる）<br>・Kotlin・Swift の薄い層<br>・Android の AAR と iOS の XCFramework を作る script | N1 の縦切りを Rust と Kotlin/JVM から使える。Android はビルドまで、iOS は script まで（このホストに macOS と arm64 の実行環境がないため） |
-| 7-N3: SRTP の縦切りと暗号 | rtp `srtp/`、`native/slices/srtp.mts`、Rust の暗号 | 8.5 の D2 の方式で作る。<br>・rtp の SRTP / SRTCP を「計画」「確定」に分け、JS の context も同じ関数を使う<br>・Rust が本文をその場で暗号化・復号・認証する<br>・鍵導出だけは callback で行う<br>・受信側と AES-CM + HMAC-SHA1 を測り、`SrtpReplayWindow` の BigInt が遅ければ固定長の配列に変える | ネイティブで使える縦切り 1 つ（SRTP / SRTCP の protect / unprotect） |
-
-当初に第 6 段階に入れていた次の 2 つは、ネイティブの目標への寄与が低いので後に回す（6.1 の右端の列）。
+第 6 段階（N1・W1・7-N2・7-N3）は完了した（2.1）。当初にそこへ入れていた次の 2 つは、ネイティブの目標への寄与が低いので後に回す（6.1 の右端の列）。
 
 - W2: processor の mixin（rtp `extra/processor/{interface,dtxCallback,jitterBufferCallback,ntpTimeCallback}.ts`）。ネイティブから使うのは、すでにマーカー付きの `DtxBase` / `JitterBufferBase` / `NtpTimeBase`（`processInput` が出力の配列を返す）で、`pipe` の callback クラスは JS 向けの API である。直し方は試作で確かめた（`muteCallback.ts` と同じ明示的なクラスにする。coverage の error 0）。
 - W3: ice の例外（`exceptions.ts`、`candidateError.ts`）。ICE の状態機械（7-N4）で、例外を投げる代わりに結果の値を返す形にするときに、あわせて直す。調べた案（(a) 必要な値だけを field に持つ、(b) 継承したフィールドを再宣言しない、(c) `any` を含まない構造的な interface）は 4.1 と 5.1 にある。
@@ -313,9 +310,9 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 
 | 候補 | 内容 | 着手前に決めること |
 | --- | --- | --- |
-| 7-N2 の残り: iOS と実機 | 第 6 段階で作った script とコードを、macOS と実機で確かめる。<br>・iOS の XCFramework のビルドと、Swift の薄い層の動作<br>・iOS の BSD socket と Network framework の比較（8.4）<br>・Android（arm64）の実機での動作と、パケットごとの時間 | macOS のホストと arm64 の実機の用意。ほかの候補とは独立に行える |
+| 7-N2 の残り: iOS と実機 | 第 6 段階で作った script とコードを、macOS と実機で確かめる（未確認の一覧は 8.4）。<br>・iOS の XCFramework のビルドと、Swift の薄い層の動作<br>・iOS の BSD socket と Network framework の比較（8.4）<br>・Android（arm64）の実機での動作と、パケットごとの時間 | macOS のホストと arm64 の実機の用意。ほかの候補とは独立に行える |
 | 7-N4: ICE の状態機械（計画 5） | ICE の connectivity check（`checklist` など）を、`TurnServerProtocol` と同じ入力 → actions の形にする。STUN の message・`internal/checkMessages.ts`・`candidate.ts` はマーカー付き。W3（例外）もここで直す | 状態機械の API（入力・出力の型）の設計。JS の `Connection` は、その状態機械の上の薄い I/O 層にする |
-| 7-N5: DTLS の状態機械（計画 4・5） | DTLS 1.2 / 1.3 の handshake を状態機械にする。第 6 段階の W1 と、計画 4（暗号の provider）が前提 | `flight` / `engine` の `async` をどう解くか。handshake の暗号は同期の callback（D2）なので、暗号の完了を待つ状態は要らない。アプリのデータの record は、本文を TS に読み戻さない形にする（D2） |
+| 7-N5: DTLS の状態機械（計画 4・5） | DTLS 1.2 / 1.3 の handshake を状態機械にする。計画 4（暗号の provider）が前提。record の組み立てと parse は、第 6 段階の W1 でマーカー付きになっている | `flight` / `engine` の `async` をどう解くか。handshake の暗号は同期の callback（D2）なので、暗号の完了を待つ状態は要らない。アプリのデータの record は、本文を TS に読み戻さない形にする（D2） |
 | 7-N6: SCTP / DataChannel の状態機械（計画 5） | SCTP の association と DCEP を状態機械にする。7d（`chunk.ts`）が前提 | SCTP の速度の目標。chunk の処理と CRC32c は TS の中で動き、まだ測っていない。DataChannel ではここが次の上限になりうるので、着手時に 1 パケットあたりの時間を測る |
 | 7-N7: RTP / RTCP のメディアの縦切り | packet・codec の depacketizer・jitter buffer・NACK・TWCC など、すでにマーカー付きのものを、セッション単位の製品 facade にまとめる | セッションの単位（SSRC ごと、transceiver ごと） |
 | 7d: sctp `chunk.ts` | 継承したフィールドの再宣言、`BaseInitChunk` / `BaseParamsChunk` の継承、クラス値経由の static `type` を直す | 公開のクラス階層の変更範囲。7-N6 の前に行う |
@@ -362,7 +359,7 @@ I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返
 
 ### 8.2 scriptc 0.6.0 のライブラリモードの ABI（2026-12-20 と 2026-12-22 の実測）
 
-次は、`/tmp` に置いた小さな entry と profile を `scriptc build --lib --profile` でビルドし、C（gcc 15）・Rust（rustc 1.90）・Java 25（FFM）から呼んで確かめた。契約（arena・sink・callback・thread）は、scriptc のパッケージに同梱された runtime のソース（`scr_core.h`、`scr_library.c`）で確かめた。
+次の表は設計のときの試作で、`/tmp` に置いた小さな entry と profile を `scriptc build --lib --profile` でビルドし、C（gcc 15）・Rust（rustc 1.90）・Java 25（FFM）から呼んで確かめた。契約（arena・sink・callback・thread）は、scriptc のパッケージに同梱された runtime のソース（`scr_core.h`、`scr_library.c`）で確かめた。
 
 | 項目 | 実測した内容 |
 | --- | --- |
@@ -375,16 +372,60 @@ I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返
 | buffer を返す回避策 | 計算を頼む callback（戻り値は長さ、失敗は -1）と、結果を 6 バイトずつ `f64` で読む callback の 2 つに分けると、同期のまま buffer を受け取れる。werift の `SrtpContext` を、この方式の `SrtpAesProvider` と Rust の AES で `--lib` にして動かし、次を確かめた（payload 1201 バイト、AES-CM と AES-GCM）。<br>・出力が Node.js と同じバイト列になり、往復でき、改ざんを拒否する<br>・protect は 1 パケット約 4.3 µs（同じホストの Node.js では 19〜33 µs）<br>時間の大半は結果の読み戻しである（下の計測）。そのため、この方式は handshake と鍵導出だけに使う（8.5 の D2） |
 | `--ffi`（TS から C の関数を呼ぶ） | `mutable-bytes` で buffer を受け取れるが、実行ファイルのビルド専用で、`--lib` とは併用できない（公式ドキュメントと CLI の検査） |
 | 例外 | export から例外が外に出ると、sink に通知が 1 回届き、sink が戻るとプロセスが abort する（exit 134）。その後、その instance は使えない。sink の中で thread を止めて戻らなければ、プロセスは生き残る（専用の thread で確かめた）。製品 facade は、すべての例外を TS の中で捕まえ、結果のコードとして返す |
-| thread | 1 つの instance に、複数の thread から入ってはいけない（runtime の契約） |
+| thread | 1 つの instance に、複数の thread から入ってはいけない（runtime の契約）。`abi.instance_per_thread: true` でビルドすると、thread ごとに独立した instance になる。2 つの thread が別々の状態で動き、片方が trap で止まっても、新しい thread で作り直して続けられた（`native/rust/tests/turn_server.rs`）。ただし instance を破棄する関数がなく、thread を終えても約 160 KB が戻らない |
 | 複数の archive | 同じバイナリに 2 つの archive をリンクすると、runtime の symbol が衝突する（`scr_library_trap_overlays` の multiple definition）。`abi.localize_runtime` で避けられるが、ビルドに `clang` が要り、runtime が archive の数だけ重複する |
 | entry の構成 | entry の module が、別の module の関数を re-export するだけでもビルドでき、呼べた |
 | C ヘッダ | `scriptc build --lib` は C ヘッダを出力しない（`.lib.a` と `.lib.ll` だけ）。ヘッダは profile から自分で生成する |
 | リンク | Linux では `gcc main.c x.lib.a -lm -lpthread -ldl` でリンクできた。`gcc -shared -Wl,--whole-archive` で `.so` にもでき、Java 25 の FFM から呼べた |
-| モバイルの target | ライブラリモードの archive だけを作れる。arm64 だけに対応する。`SCRIPTC_TARGET` と、target ごとの `@scriptc/runtime-<target>` が要る。<br>・Android（`aarch64-linux-android`、API 26）: Linux のホストで、zig 0.15.2 と `@scriptc/runtime-android-arm64` を使ってビルドできた。Rust の cdylib に入れて `cargo ndk` でリンクでき、strip 後は約 1.6 MB（SRTP と暗号）だった。実機では動かしていない<br>・iOS（`aarch64-apple-ios` / `-simulator`、iOS 15.0）: darwin のホストでしか作れない。試していない |
+| モバイルの target | ライブラリモードの archive だけを作れる。arm64 だけに対応する。`SCRIPTC_TARGET` と、target ごとの `@scriptc/runtime-<target>` が要る。<br>・Android（`aarch64-linux-android`、API 26）: Linux のホストで、zig 0.15.2 と `@scriptc/runtime-android-arm64` を使ってビルドできた。Rust の cdylib に入れて `cargo ndk` でリンクでき、strip 後は約 1.6 MB（SRTP と暗号）だった。実機では動かしていない。今の `native/` は API 29 でビルドする<br>・iOS（`aarch64-apple-ios` / `-simulator`、iOS 15.0）: darwin のホストでしか作れない。試していない |
 
-#### パケットごとの時間（2026-12-22 の実測）
+#### 実装したものの計測（2026-12-22）
 
-SRTP の AES-GCM、ヘッダ 12 バイトと payload 1200 バイトの 1 パケットあたりの時間である。scriptc 0.6.0 の archive を、Rust（`aws-lc-rs` 1.20）と JNI（JDK 17）から呼んだ。ほかの処理で負荷のある x64 Linux で測ったので、比率を目安にする。
+`npm run native:bench` の結果である。x64 Linux（16 コア）で、ほかの処理の負荷が高い（load average 65〜80）ときに測った。時間は 1 パケットあたりの µs で、中央値を取った。同じ条件の列どうしの比を見ること。
+
+SRTP（ヘッダ 12 バイト）。「暗号だけ」は、同じ鍵と本文に `aws-lc-rs` を直接使った場合で、2 つを同じプロセスで交互に測った。
+
+| profile、payload | 方向 | `SrtpSession`（Rust） | 暗号だけ |
+| --- | --- | --- | --- |
+| AES-CM + HMAC-SHA1-80、160 バイト | protect / unprotect | 1.35 / 1.41 | 0.26 / 0.27 |
+| AES-CM + HMAC-SHA1-80、1200 バイト | protect / unprotect | 1.95 / 2.02 | 0.85 / 0.80 |
+| AES-GCM、160 バイト | protect / unprotect | 0.93 / 1.06 | 0.10 / 0.10 |
+| AES-GCM、1200 バイト | protect / unprotect | 1.65 / 2.08 | 0.21 / 0.19 |
+
+- 差の約 1 µs は、TS の計画と確定、ABI の往復である。別の回では、AES-GCM の 1200 バイトが 1.18 / 1.39 だった。
+- 下の試作（送信 0.27 µs）より遅いのは、試作が 12 バイトの固定ヘッダだけを手書きで読んだのに対し、製品は CSRC と header extension も扱う `RtpHeader` の parser と、JS と共通の状態を使うためである。暗号の callback を使う方式（約 5 µs）よりは速い。詰めるなら、header の object を作らない計画用の parser が次の候補になる。
+- 計画と確定の間に、暗号の callback は 1 回も呼ばれない（`native/rust/tests/srtp.rs` で回数を検査）。
+
+JNI（Kotlin/JVM、JDK 17、payload 1200 バイト。direct buffer）:
+
+| 処理 | 1 件ずつ | 32 件まとめて |
+| --- | --- | --- |
+| SRTP AES-CM protect / unprotect | 2.07 / 2.22 | 1.96 / 2.13 |
+| SRTP AES-GCM protect / unprotect | 1.58 / 1.70 | 1.44 / 1.59 |
+| TURN の中継 client → peer / peer → client | 2.25 / 2.21 | 2.10 / 2.11 |
+| STUN Binding | 9.82 | 9.65 |
+
+TURN / STUN server（Rust、payload 1200 バイト）:
+
+| 処理 | 呼び出し側の thread | 駆動 thread、1 件ずつ | 駆動 thread、32 件まとめて | UDP の server（1 件ずつ / 32 件） |
+| --- | --- | --- | --- | --- |
+| STUN Binding | 7.85 | 16.23 | 8.39 | — |
+| client → peer | 1.81 | 10.42 | 2.03 | 5.41 / 3.40 |
+| peer → client | 1.84 | 10.95 | 2.06 | 5.40 / 3.68 |
+
+- 「UDP の server」は loopback の socket を通したときの、server の thread の CPU 時間である。thread をまたぐ受け渡しは、1 件ずつだと約 9 µs かかり、まとめるとほぼ消える。
+- JS の `SrtpSession` / `SrtcpSession`（`packages/rtp/tools/srtpBench.ts`。変更前の revision と同じプロセスで交互に測定）は、送信が -11.6% 〜 +3.1%、受信が -19.0% 〜 -29.5% だった。受信が速くなったのは、`SrtpReplayWindow` を BigInt から固定長の配列に変え、`getBit` を数値の演算にしたためである。
+
+| JS（変更前 → 後、µs） | SRTP 送信 | SRTP 受信 | SRTCP 送信 | SRTCP 受信 |
+| --- | --- | --- | --- | --- |
+| AES-CM | 7.25 → 7.11 | 10.40 → 7.56 | 5.74 → 5.70 | 8.00 → 6.28 |
+| AES-GCM | 6.31 → 6.51 | 9.46 → 6.67 | 6.23 → 5.51 | 6.53 → 5.29 |
+
+まだ測っていないもの: DTLS の record、SCTP、Android と iOS の実機。
+
+#### 設計のときの試作の計測（2026-12-22）
+
+8.5 の決定の根拠である。SRTP の AES-GCM、ヘッダ 12 バイトと payload 1200 バイトの 1 パケットあたりの時間を、Rust（`aws-lc-rs` 1.20）と JNI（JDK 17）から測った。ほかの処理で負荷のある x64 Linux で測ったので、比率を目安にする。
 
 | 処理 | 時間 |
 | --- | --- |
@@ -398,12 +439,9 @@ SRTP の AES-GCM、ヘッダ 12 バイトと payload 1200 バイトの 1 パケ�
 | 別の thread への受け渡しの往復（1 件ずつ / 32 件まとめて） | 2.6 / 0.08 µs |
 | UniFFI 0.29.5（JNA）で 1200 バイトを往復（別の回の計測。同期 / 専用 thread への非同期） | 24 / 144 µs |
 
-- 太字の方式の出力は、読み戻す方式とバイト単位で一致した（ROC の繰り上がりを含む 5 パケット）。
-- まだ測っていないもの: 太字の方式の受信側、AES-CM + HMAC-SHA1、DTLS の record、SCTP、Android と iOS の実機。
+#### 検証の環境
 
-#### このホストの toolchain
-
-このホストにあるのは、Rust（1.90、Android の target を含む）、`cargo-ndk`、JDK 17 / 21 / 25、Android NDK 27.1 である。Kotlin は、Gradle に同梱の 2.0.21 のコンパイラを JDK 17 で使えた（JDK 25 では落ちた）。Swift のコンパイラはない。
+チケットのコンテナには、Rust 1.90（Android の target を含む）、`cargo-ndk`、JDK 17、Gradle 8.14、Android SDK / NDK、zig がある。Swift のコンパイラはないので、Docker の `swift:6.2-noble` を使う。必要なものは `native/README.md` の「コマンド」にある。
 
 ### 8.3 アーキテクチャ
 
@@ -412,18 +450,20 @@ SRTP の AES-GCM、ヘッダ 12 バイトと payload 1200 バイトの 1 パケ�
   - これとは別に、**製品 facade** を作る。製品 facade は、host が実際に使う ABI を定義する。縦切りごとに module を分け、1 つの entry から re-export して、1 つの archive にする（8.5 の D3）。
 - **製品 facade の export の形**: Sans-I/O の poll 型にそろえる。callback が buffer を返せない（8.2）ので、host → ライブラリの buffer は export の引数で、ライブラリ → host の buffer は export の戻り値で渡す。
   - `<slice>_new(config: bytes) -> f64`（セッション ID。0 は失敗）
-  - `<slice>_handle_input(id, now_ms: f64, kind: u32, data: bytes) -> f64`（結果のコード。戻り値の型に `i32` はない）
+  - 入力の関数（`turn_client_datagram(id, now_ms: f64, …) -> f64` など、入力の種類ごと。結果のコードを返す。戻り値の型に `i32` はない）
   - `<slice>_poll_output(id) -> bytes`（エンコードした出力 1 件。空なら出力なし）
   - `<slice>_poll_timeout(id) -> f64`（次の timer の時刻。なければ負の値）
   - `<slice>_free(id)`
+  - パケットごとに計算の結果だけが要る縦切り（SRTP）は、poll 型にせず、計画を `bytes` で直接返す（8.5 の D2）
 - **出力とイベントのエンコード**: 送信先アドレス・イベントの種類などを、8.5 の D3 の形式で `bytes` に詰める。TS の encoder と Rust の decoder は、1 つのスキーマから生成する。
 - **例外**: 製品 facade のすべての export は、本体を `try` / `catch` で包み、結果のコードと、`poll_output` で取れるエラーのイベントに変える。例外を ABI の外に出さない（8.2）。
 - **状態**: セッション表は製品 facade の module に置く。ABI に handle がないので、これは避けられない。`packages/*/src` の module state の禁止（AGENTS.md Don't）の対象外である `native/` の下に置き、宣言にその理由のコメントを付ける。
 - **thread**: 1 つの instance には、1 つの thread からしか入れない（8.2 の契約）。socket の送受信・timer・ライブラリの呼び出し・暗号を、同じ thread（以下「駆動 thread」）で行い、パケットごとの受け渡しをなくす。
   - **既定**: Rust の crate が駆動 thread を作り、I/O の loop を回す。アプリとの間だけ queue でまとめて受け渡す。
   - **外から駆動**: 利用者が用意した専用の thread で、datagram を渡して呼べるようにする。UI の thread や、coroutine・Swift concurrency の共有の thread pool では呼ばない（trap のときに thread が止まるため）。
-  - **拡張**: 1 本で足りなければ、`abi.instance_per_thread` で駆動 thread を増やし、接続ごとに割り当てる。接続は途中で別の thread に移さない。この設定でのビルドと速度は未確認で、N1 で確かめる。
-- **致命的な trap**: sink は、駆動 thread のエラーを記録して、その thread を止める（戻らない）。以後の呼び出しは、Rust の側でエラーを返す。ホストのプロセスは落とさない。その instance の接続はすべて失われる。同じプロセスでの復旧は、`abi.instance_per_thread` で新しい thread を作れば可能かもしれないが、未確認である。
+  - **拡張**: 1 本で足りなければ、`abi.instance_per_thread` で駆動 thread を増やし、接続ごとに割り当てる。接続は途中で別の thread に移さない。既定でこの設定にしている（8.2）。thread を短い間隔で作り直すと、1 本ごとに約 160 KB が残る。
+- **致命的な trap**: sink は、駆動 thread のエラーを記録して、その thread を止める（戻らない）。以後の呼び出しは、Rust の側でエラーを返す。ホストのプロセスは落とさない。その instance の接続はすべて失われる。同じプロセスでも、新しい thread で作り直せば使い続けられる（テストで確かめた）。
+- **UDP の I/O**: Linux と Android では `libc` の `recvmmsg` / `sendmmsg` でまとめて送受信し、ほかでは 1 件ずつにする。待ち受けには `mio` を使う。`quinn-udp`（0.6.3）は使わない。`send` が宛先ごとに 1 回の `sendmsg` で（GSO でまとめられるのは同じ宛先だけ）、1 つの socket から多数の相手に送る TURN / ICE では、まとめて送れないためである。
 - **置き場所**: `native/` にまとめる。
   - `entry.mts`、`slices/<slice>.mts`: 製品 facade
   - `profile.json`、`schema.json`: 1 つの定義
@@ -452,15 +492,29 @@ packages/*/src（マーカー付き） ─ native/entry.mts ─ scriptc --lib �
 - **生成するもの**: C ヘッダ、Rust の `extern "C"`、出力の encoder / decoder は、`profile.json` と `schema.json` からリポジトリ内のスクリプトで作る。制御用の Kotlin と Swift は、Rust の公開 API から UniFFI が作る。
 - **Kotlin・Swift の薄い層に書くもの**: 生成したコードだけでは使いやすい API にならないので、次を手で書く。
   - イベントを Kotlin の `Flow` と Swift の `AsyncStream` にする。
-  - キャンセルを伝える。UniFFI 0.29.5 が生成する Swift のコードは、`Task` のキャンセルを Rust に伝えない（生成コードのテンプレートで確認）。Kotlin は、future の破棄まで伝わる。
+  - キャンセルを伝える。UniFFI の Swift のコードは、`Task` のキャンセルを Rust に伝えない（0.29.5 の生成コードのテンプレートで確認）。そのため、Rust の側の関数は同期にし、`withTurnServer` がキャンセルのときに server を止める。
   - 回線の切り替えを監視して Rust に知らせる（Android の `ConnectivityManager`、iOS の `NWPathMonitor`）。
 - **I/O の差し替え口**: Rust の socket を既定にする。datagram を外から渡して送信を受け取る API も正式に提供し、OS の API で socket を用意する場合（Android の `Network.bindSocket`、iOS の Network framework など）に使う。
   - Apple は、1 対 1 の UDP には Network framework を最善としている（TN3151）。一方、ICE は 1 つの socket から多数の相手に送るので、候補の確認中は合わせにくいとみられる（未検証）。まず BSD socket で作り、macOS を使えるときに比べて決める（6.2 の「7-N2 の残り」）。
 - **C ABI を直接使う利用者**: 規約を `native/README.md` に書いて公開する。動作を保証するのは、Rust の crate を通した使い方だけにする。
-- **確かめたこと**（2026-12-22、UniFFI 0.29 を使用）
-  - Kotlin/JVM: 生成したコードを手直しせずに動かし、Node.js と同じバイト列になった。ただし JNA の往復が遅く（8.2）、データの経路には使えない。
-  - Swift: コードと modulemap を生成できた。コンパイルはしていない。
-- **依存**: UniFFI が生成する Kotlin のコードは JNA を使う。
+- **JNI の層**: 手書きにする（`native/rust/ffi/src/jni.rs`）。UniFFI 0.33 の JNI 版の生成器（`uniffi-bindgen-kotlin-jni`）と、TURN の中継を同じ JVM で交互に測って比べた。
+
+  | 1 パケットあたり | 手書きの JNI | JNI 版の生成器 |
+  | --- | --- | --- |
+  | 呼び出しだけ | 0.032 µs | 0.038 µs |
+  | client → peer（1 件 / 32 件） | 2.25 / 2.12 µs | 2.77 / 2.21 µs |
+  | peer → client（1 件 / 32 件） | 2.27 / 2.14 µs | 2.67 / 2.28 µs |
+
+  生成器は入力に direct `ByteBuffer` を使えるが、出力は `ByteArray` への写しになる。SRTP のように buffer をその場で書き換えるものは表せない。手書きの層も小さいので置き換えない。
+- **確認の状況**（2026-12-22、UniFFI 0.33）
+
+  | 対象 | 状況 |
+  | --- | --- |
+  | Kotlin/JVM（Linux x64） | テストが通る。UDP の Binding・Allocate・中継、開始・停止・キャンセルの反復、JNI、SRTP |
+  | Swift | Linux の `swift:6.2-noble` でコンパイルし、テストが通る |
+  | Android（arm64） | AAR を作れる。**実機とエミュレーターでの動作と速度は未確認** |
+  | iOS | **未確認**。XCFramework を作る script は実行したことがなく、`NWPathMonitor` を使う `NetworkChanges.swift` はコンパイルもしていない。`aws-lc-rs` の iOS のビルドも未確認 |
+- **依存**: UniFFI が生成する Kotlin のコードは JNA を使う。UniFFI は MPL-2.0、`aws-lc-rs` は ISC と Apache-2.0 などで、バイナリを配るときは表示が要る（`native/README.md`）。
 
 ### 8.5 決定事項（2026-12-22、ユーザーの指示で検討して決定。D1 と D2 は同日、性能を優先する前提で改めた）
 
@@ -478,7 +532,7 @@ packages/*/src（マーカー付き） ─ native/entry.mts ─ scriptc --lib �
 
 | 案 | 判断 |
 | --- | --- |
-| **パケットは、TS がヘッダと状態から計画（ROC・IV など）を返し、Rust が本文をその場で処理する** | **採用（パケットの暗号）**。本文を TS に読み戻さないので、callback の約 18 倍速い（8.2） |
+| **パケットは、TS がヘッダと状態から計画（ROC・IV など）を返し、Rust が本文をその場で処理する** | **採用（パケットの暗号）**。本文を TS に読み戻さないので、callback の約 18 倍速い（8.2 の試作。実装では約 3 倍） |
 | **host が同期の callback で渡す** | **採用（handshake と鍵導出だけ）**。呼び出しが少なく、`SrtpAesProvider` の interface と処理の流れを変えずに済む。パケットに使うと、結果の読み戻しで約 5 µs かかる |
 | `poll_output` で要求を出し、結果を export で返す | handshake には採らない。処理が途中で止まる形になり、全体を非同期の状態機械に変える必要がある |
 | Kotlin・Swift の側の暗号を使う | 採らない。JVM の `javax.crypto` は 0.42 µs で、ネイティブの 0.16 µs より遅い |
@@ -502,7 +556,7 @@ packages/*/src（マーカー付き） ─ native/entry.mts ─ scriptc --lib �
 - **channel**: 計算を頼む `hostCrypto` と、結果を読む `hostCryptoRead` の 2 つにする。操作は番号で分ける。
 - **エラー**: 認証の失敗は戻り値の -1 で表す。Rust の callback から panic を外に出さない。
 - **秘密鍵**: DTLS の署名鍵と ECDH の秘密鍵は Rust の側に置き、ライブラリには番号だけを渡す。SRTP の session key は、TS の鍵導出の結果なので値で渡す。
-- **暗号ライブラリ**: `aws-lc-rs` を使う。
+- **暗号ライブラリ**: `aws-lc-rs`（1.20.0、feature は `aws-lc-sys` だけ）を使う。鍵は、破棄するときに消える。
   - 理由: AES-ECB / CTR / GCM、ChaCha20-Poly1305、X25519、P-256 / P-384、ECDSA、RSA、ML-KEM-768 が 1 つの crate で揃い、保守されている。
   - 確認: AES-ECB / CTR、ECDSA、ML-KEM の鍵生成は Linux で実行し、ほかは名前の解決だけを確かめた（1.20.0、feature `unstable` を有効にした）。Android の arm64 でもビルドできた。iOS は未確認で、通らなければ RustCrypto に替える（8.2 の SRTP の試作は RustCrypto で動かした）。
   - X.509 の解析と自己署名証明書の生成は含まれない。別の crate を 7-N5 で選ぶ。

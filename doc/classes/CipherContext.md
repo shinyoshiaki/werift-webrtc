@@ -140,7 +140,7 @@
 
 ### decryptPacket()
 
-> **decryptPacket**(`pkt`): `NonSharedBuffer`
+> **decryptPacket**(`pkt`): `Buffer`\<`ArrayBuffer`\>
 
 #### Parameters
 
@@ -150,7 +150,7 @@
 
 #### Returns
 
-`NonSharedBuffer`
+`Buffer`\<`ArrayBuffer`\>
 
 ***
 

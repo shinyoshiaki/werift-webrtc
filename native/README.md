@@ -142,6 +142,18 @@
 - `networkChanged` は回線の変化を知らせる入口で、`followNetworkChanges` が `ConnectivityManager`（Android）と `NWPathMonitor`（Apple）につなぐ。TURN server では件数を数えるだけである。
 - `TurnCredential` はパスワードを持つ。Kotlin の `toString` と Swift の文字列化に現れるので、ログに出さない。
 
+### 依存とライセンス
+
+バイナリを配るときは、次のライセンスの表示が要る。werift はまだ native のバイナリを配っていない。
+
+| 依存 | ライセンス |
+| --- | --- |
+| `aws-lc-rs` / `aws-lc-sys`（暗号） | ISC、Apache-2.0、MIT、BSD-3-Clause など |
+| `uniffi`（制御用の入口） | MPL-2.0 |
+| `mio`、`libc`、`jni-sys` と、その依存 | MIT（多くは Apache-2.0 も選べる） |
+| scriptc の runtime（archive に入る） | Apache-2.0 |
+| JNA（Kotlin） | Apache-2.0 か LGPL-2.1 |
+
 ### 確認の状況
 
 | 対象 | 状況 |

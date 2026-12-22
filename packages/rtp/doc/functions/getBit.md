@@ -8,6 +8,9 @@
 
 > **getBit**(`bits`, `startIndex`, `length?`): `number`
 
+Reads `length` bits of a byte from `startIndex`, counted from the most
+significant bit.
+
 ## Parameters
 
 ### bits
@@ -25,3 +28,7 @@
 ## Returns
 
 `number`
+
+## Throws
+
+`bits` is not a byte, as when it was read past the end
