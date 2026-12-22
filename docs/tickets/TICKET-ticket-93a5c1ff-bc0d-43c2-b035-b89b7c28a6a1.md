@@ -1,4 +1,4 @@
-# 更なる werift:sans-io 対応を進める（第 6 段階: ネイティブ ABI の基盤と DTLS record）
+# 更なる werift:sans-io 対応を進める（第 6 段階: ネイティブ ABI の基盤から SRTP の縦切りまで）
 
 ## 1. 目的と背景
 
@@ -24,12 +24,16 @@
 
 ただし、今の facade（`tools/sans-io/scriptc/<pkg>.entry.mts`）は、`--lib` でビルドできるかを判定するための smoke である。host が実際に使う ABI（セッション・入出力・エラー）はまだない。また、どの言語からも呼んだことがない。
 
-本チケットは、最終目標の最初の段として、次の 2 つを行う。
+本チケットは、最終目標の最初の段として、次の 4 つを行う。当初は N1 と W1 だけだったが、後続プラン 6.2 の 7-N3 まで広げた（2026-12-22、ユーザーが指示）。間にある 7-N2 も含む。
 
 | 項目 | 内容 | 目標への寄与 |
 | --- | --- | --- |
 | N1: ネイティブ ABI の基盤と最初の縦切り | ice-server の `TurnServerProtocol`（マーカー付き、STUN の Binding も扱う状態機械）を、製品 facade として ABI に出す。profile と出力のスキーマから、C ヘッダ・Rust の宣言・encoder / decoder を生成し、Linux で C と Rust から呼ぶ smoke を作る | ネイティブで使える縦切り 1 つと、後の縦切りが使い回す ABI の規約・生成器 |
 | W1: DTLS 1.2 record の `DtlsContext` 依存を外す | dtls `record/builder.ts`、`alert.ts`、`record/receive.ts` にマーカーを付ける | DTLS の状態機械（後続プラン 6.2 の 7-N5）の部品 |
+| 7-N2: 言語バインディングと I/O | Rust の crate に、I/O の loop、データ用の JNI と C ABI、制御用の UniFFI を足す。Kotlin・Swift の薄い層と、Android / iOS のパッケージングの script を作る | N1 の縦切りを、Rust・Kotlin・Swift から使える形にする |
+| 7-N3: SRTP の縦切りと暗号 | SRTP / SRTCP を「計画」（TS）と「実行」（Rust）に分け、パケットの本文を TS に読み戻さずに protect / unprotect する | 性能が効くデータの経路の最初の 1 つ。DTLS・メディアの縦切りの前提 |
+
+着手の順は N1 → 7-N2 → 7-N3 とする。W1 はほかに依存しないので、いつ行ってもよい。各段は、5 章のその段の条件を満たしてから次に進み、commit も段ごとに分ける。
 
 当初の案（2026-12-20 の最初の詳細化）にあった次の 2 つは、ネイティブの目標への寄与が低いので、本チケットから外して後に回す（後続プラン 6.2）。
 
@@ -40,9 +44,12 @@
 
 範囲外は次のとおりである。
 
-- Kotlin・Swift のバインディング（データ用の JNI と C ABI、制御用の UniFFI、薄い層）と、I/O の loop（7-N2）。方式は後続プラン 8.5 の D1 で決定済み。
-- Android と iOS のパッケージング（7-N2）。モバイルの CI は、計画全体の範囲外である。
-- SRTP の「計画」の API と、Rust の暗号の実装（7-N3）。方式は D2 で決定済み。
+- モバイルの CI（計画全体の範囲外）。
+- iOS のビルドの確認と、BSD socket と Network framework の比較。macOS のホストが要るため。script とコードは作るが、確認は後続プラン 6.2 の「7-N2 の残り」に回す。
+- Android の実機での動作確認。scriptc の Android 向けは arm64 だけで、このホストにある emulator の image は x86_64 だけのため。これも「7-N2 の残り」に回す。
+- DTLS の handshake と、そこからの SRTP の鍵の受け渡し（7-N5）。7-N3 では、鍵を設定として受け取る。
+- ICE・SCTP・メディアの縦切り（7-N4、7-N6、7-N7）。
+- crate・AAR・XCFramework の公開（crates.io、Maven Central など）。
 - 計画 2 の残り、計画 3〜5。
 
 ### 1.3 起点（調査で確認した事実）
@@ -93,7 +100,17 @@
 #### ホストの toolchain
 
 - あるもの: Rust 1.90、`cargo-ndk`、JDK 17 / 21 / 25、Android NDK 27.1、Gradle に同梱の Kotlin 2.0.21（JDK 17 で動く）。
-- ないもの: Swift のコンパイラ。
+- あるもの（Android）: SDK（platform 34〜36、build-tools 35 / 36）、Gradle 8.14.3 / 9.2.0。`@scriptc/runtime-android-arm64` 0.6.0 は npm にある。
+- ないもの: Swift のコンパイラ、macOS、zig（Android 向けの scriptc のビルドに 0.15.2 が要る）、arm64 の Android の emulator image。
+- チケットの隔離コンテナ（sysbox）には、Rust・JDK・Android SDK・zig のどれもない。ネイティブの検証はホストで行う。
+
+#### SRTP の既存のコード（7-N3 の対象）
+
+- profile は `AES128_CM_HMAC_SHA1_80` と `AEAD_AES_128_GCM` の 2 つ（`packages/rtp/src/srtp/const.ts`）。
+- `srtp/context/{context,srtp,srtcp}.ts`、`srtp/cipher/{base,ctr,gcm,provider}.ts`、`srtp/{packet,replay}.ts` は、すべてマーカー付きである。
+- ROC の推定と確定は、すでに `estimateRolloverCounter` / `commitPacketIndex` に分かれている。一方、IV・counter の計算、認証、復号、再送検査は `decryptRtp` / `decryptRTCP` の中で一続きになっている。
+- `SrtpReplayWindow` は werift-rtp の公開 export（`index.ts`、`sansio.ts`）で、中身は 1024 bit の BigInt である。`SrtpContext` / `SrtcpContext` は公開 export ではない。
+- 試作では、AES-GCM の送信は、読み戻す方式の 5.0 µs に対して 0.27 µs だった（後続プラン 8.2）。受信と AES-CM は測っていない。
 
 #### W1 の試作（一時 worktree での実測、検証後に削除済み）
 
@@ -148,14 +165,14 @@
 | 言語 | 内容 |
 | --- | --- |
 | C | 生成したヘッダを include し、archive にリンクする。Binding request → success response と、TURN の Allocate（401 → 認証付きの再送 → success と `bind-relay`）を往復させる |
-| Rust | `native/rust` の crate から、同じシナリオを回す。crate には、次だけを入れる（JNI・UniFFI・暗号・I/O は 7-N2 以降）。<br>・生成した宣言と decoder<br>・ライブラリを、呼び出し側の thread でそのまま動かす核の型。別の thread に渡せない型（`!Send`）にして、作った後で別の thread に移すことを、コンパイル時に防ぐ。instance はプロセスに 1 つなので、2 つ目の核の作成は実行時にエラーにする（`abi.instance_per_thread` を使うなら thread ごとに 1 つ）<br>・核を crate の駆動 thread で動かし、複数の thread から queue で使える型。まとめて渡せるようにする<br>・trap を受けたら、その thread を止めてエラーを返す sink |
+| Rust | `native/rust` の crate から、同じシナリオを回す。crate には、次だけを入れる（JNI・UniFFI・I/O は 2.4、暗号は 2.5 で足す）。<br>・生成した宣言と decoder<br>・ライブラリを、呼び出し側の thread でそのまま動かす核の型。別の thread に渡せない型（`!Send`）にして、作った後で別の thread に移すことを、コンパイル時に防ぐ。instance はプロセスに 1 つなので、2 つ目の核の作成は実行時にエラーにする（`abi.instance_per_thread` を使うなら thread ごとに 1 つ）<br>・核を crate の駆動 thread で動かし、複数の thread から queue で使える型。まとめて渡せるようにする<br>・trap を受けたら、その thread を止めてエラーを返す sink |
 
 Rust の smoke では、次も確かめる。
 
 - **1 パケットあたりの時間**: Binding request の処理と TURN の中継を、呼び出し側の thread で動かす場合と、駆動 thread に渡す場合（1 件ずつ / 32 件まとめて）で測る。値は記録するだけで、合否の基準にしない（ホストの負荷で変わるため）。
 - **`abi.instance_per_thread`**: この設定でビルドでき、2 本の thread で独立したセッションを動かせるか。駄目なら理由を後続プラン 8.3 に書き、instance は 1 つのままにする。
 
-JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D1）ので、JNI とあわせて 7-N2 で作る。
+JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D1）ので、JNI とあわせて 2.4 で作る。
 
 - 入力の datagram は、テスト用に TS で組み立てた固定の bytes にする。たとえば ice の `Message` で作り、hex か fixture のファイルにする。
 - 応答は、件数・種類・STUN の message type で確かめる。
@@ -217,14 +234,113 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
   - cipher は、facade の中の恒等変換か鍵付き XOR で与える。
 - 呼べない export がある場合だけ、理由を付けて `dtls.allow.json`（新規）に置く。
 
-### 2.3 ドキュメントと記録
+### 2.3 ドキュメントと記録（全体）
 
 | 対象 | 変更 |
 | --- | --- |
-| `docs/design/sans-io-followup-plan.md` | 計画の部分は、詳細化の段階（2026-12-20 と 2026-12-22、実装前）で更新済みである。<br>・冒頭の最終目標<br>・6 章（優先順位、6.1 の「ネイティブの目標への寄与」の列、6.2 のロードマップ: 第 6 段階 = N1・W1、次の候補 7-N2〜7-N7 と後回しの項目）<br>・8 章（目標、ABI の実測、アーキテクチャ、バインディング、決定事項 D1〜D3）<br>・7 章（ABI の見直し条件）<br>・4.1 と 5.1 の実測<br><br>完了時には次を行う。<br>・2.1 の表に第 6 段階の行を足す<br>・2.2 の件数を取り直す<br>・5.1 / 5.2 から W1 の行を消す<br>・6.2 の第 6 段階の小節を消す<br>・smoke の結果が 8.2・8.3・8.5 と食い違えば直す |
-| `changelog.md`（Unreleased） | `createAlertRecord` の引数の型の拡大を書く。`parsePlainText` のログの callback 化は、公開 API でなければ書かない。N1 は、npm の公開物に入れないなら書かない（入れる場合は、追加した機能として書く） |
-| `packages/dtls/doc` | `npm run doc` で再生成する |
+| `docs/design/sans-io-followup-plan.md` | 計画の部分は、詳細化の段階（2026-12-20 と 2026-12-22、実装前）で更新済みである。<br>・冒頭の最終目標<br>・6 章（優先順位、6.1 の「ネイティブの目標への寄与」の列、6.2 のロードマップ: 第 6 段階 = N1・W1・7-N2・7-N3、次の候補と後回しの項目）<br>・8 章（目標、ABI の実測、アーキテクチャ、バインディング、決定事項 D1〜D3）<br>・7 章（ABI の見直し条件）<br>・4.1 と 5.1 の実測<br><br>完了時には次を行う。<br>・2.1 の表に第 6 段階の行を足す<br>・2.2 の件数を取り直す<br>・5.1 / 5.2 から W1 の行を消す<br>・6.2 の第 6 段階の小節を消す<br>・smoke と計測の結果を 8.2 に書き、8.3〜8.5 と食い違えば直す<br>・3.2 の SRTP の記述を、「計画」と「実行」に分けた形に合わせる |
+| `changelog.md`（Unreleased） | `createAlertRecord` の引数の型の拡大を書く。`parsePlainText` のログの callback 化は、公開 API でなければ書かない。N1・7-N2 と、7-N3 の Rust の側は、npm の公開物に入れないので書かない。7-N3 で werift-rtp の公開 export や速度が変われば書く |
+| `packages/dtls/doc`、`packages/rtp/doc`、`doc/` | `npm run doc` で再生成する |
 | ルート `AGENTS.md` | `native:smoke` などの script を足した場合は、Commands の表と Validation に足す。`native/` に固有の規約があれば、`native/AGENTS.md` を新しく作る（Maintenance の節の順序に従う） |
+
+### 2.4 7-N2: 言語バインディングと I/O
+
+方式は後続プラン 8.3・8.4 と 8.5 の D1 に従う。対象の縦切りは N1 の TURN / STUN server である。
+
+#### 2.4.1 I/O の loop（`native/rust`）
+
+- 駆動 thread の中で、socket の受信 → ライブラリ → 送信・timer を回す。パケットごとに thread をまたがない。
+- 対象は UDP だけにする。TCP / TLS の client は、datagram を外から渡す API で扱える形を保つ。
+- 次の出力を実行する: `send-client`、`send-relay`、`bind-relay`（relay の socket を開き、結果を `turn_relay_bound` で返す）、`close-relay`、`schedule-timeout`。
+- 複数のパケットをまとめて送受信する（Linux / Android の `recvmmsg` / `sendmmsg`）。crate は `quinn-udp` を第一候補とし、着手時に、1 つの socket から多数の相手へ送る使い方と、Android / iOS への対応を確かめて決める（未確認）。
+- 停止すると、thread を終わらせ、socket をすべて閉じる。
+
+#### 2.4.2 datagram を外から渡す API
+
+- I/O の loop を使わず、利用者の thread で datagram と時刻を渡し、送信と次の timer を受け取る。N1 の「呼び出し側の thread で動く核」をそのまま公開する。
+- 複数件を 1 回で渡せる形にする。
+
+#### 2.4.3 言語ごとの入口
+
+| 入口 | 内容 |
+| --- | --- |
+| JNI（Kotlin のデータ用） | direct `ByteBuffer` に複数の datagram を詰めて渡し、出力も同じ形で受け取る。詰め方は `native/schema.json` で定義し、Kotlin の読み書きも生成する |
+| C ABI（Swift のデータ用） | Rust の crate が公開する C の関数。scriptc の ABI（`werift_native.h`）とは別のヘッダにする。詰め方は JNI と同じ |
+| UniFFI（制御用） | server の作成・設定・開始・停止、状態と統計、エラー。0.33 系を使う |
+
+- UniFFI 0.33 の JNI 版の生成器（実験的）を、同じデータ用の操作で手書きの JNI と比べる。時間が同じ程度で、direct `ByteBuffer` を扱えるなら、手書きの JNI をやめて置き換える。結果は後続プラン 8.4 に書く。
+- Rust の panic を、JNI と C ABI の外に出さない。
+
+#### 2.4.4 Kotlin・Swift の薄い層
+
+- `native/kotlin`: イベントの `Flow`、`suspend` の開始・停止、coroutine のキャンセルでの停止、`AutoCloseable`。
+- `native/swift`: イベントの `AsyncStream`、`async` の開始・停止、`Task` のキャンセルでの停止。
+- 回線の監視（Android の `ConnectivityManager`、iOS の `NWPathMonitor`）は、変化を Rust に知らせる入口だけを作る。TURN server では使い道がなく、使うのは ICE の縦切り（7-N4）からである。
+
+#### 2.4.5 パッケージング
+
+| 対象 | 内容 | この環境での確認 |
+| --- | --- | --- |
+| Kotlin/JVM（Linux x64） | jar と `.so`。Kotlin の smoke をここで回す | できる |
+| Android（arm64） | scriptc の archive（zig 0.15.2）→ `cargo ndk` → AAR を作る script | ビルドまで。実機では動かさない |
+| iOS（`aarch64-apple-ios` / `-simulator`） | XCFramework を作る script | できない（macOS が要る）。script とコードのレビューだけ |
+
+- Swift の薄い層は、Linux 用の Swift の container image（`swift`）でコンパイルし、可能なら smoke も回す。Apple 専用の API は `#if canImport(Network)` で分ける。image を使えなければ、コンパイル未確認と記録する。
+
+#### 2.4.6 smoke と計測
+
+- Rust と Kotlin/JVM から、本物の UDP socket（loopback）で、STUN の Binding、TURN の Allocate、permission を作った後の中継を往復させる。
+- 開始・停止・キャンセルを繰り返しても、thread と socket が残らないことを確かめる。
+- 中継の 1 パケットあたりの時間を、I/O の loop と、JNI（1 件ずつ / 32 件まとめて）で測る。
+
+### 2.5 7-N3: SRTP の縦切りと暗号
+
+方式は後続プラン 8.5 の D2 に従う。
+
+#### 2.5.1 rtp: 「計画」と「確定」の API
+
+- `packages/rtp/src/srtp` に、パケットの本文を読まない関数（またはメソッド）を足す。名前は着手時に決める。
+
+  | 操作 | 入力 | 出力 |
+  | --- | --- | --- |
+  | 送信の計画（SRTP） | ヘッダを含むパケット | ヘッダの長さ、ROC、IV（AES-CM は counter）。ROC の状態を進める |
+  | 受信の計画（SRTP） | 受信したパケット | 同上と packet index。長さ・ヘッダの不正と再送は拒否する。状態は変えない |
+  | 受信の確定（SRTP） | SSRC、packet index、復号後の最後の 1 バイト | 受理か拒否。受理なら ROC と再送の window を更新する |
+  | 送信・受信の計画と確定（SRTCP） | 同様 | SRTCP index、E bit、AAD に要る値 |
+
+- 次の 3 点は、分けたことで壊れやすい。
+  - **再送検査**: 「計画」と「確定」の間に同じパケットの計画を挟むと、両方が受理されうる。「確定」でもう一度検査し、拒否されたら本文を渡さない。
+  - **padding**: 今は復号後に padding の長さを検査し、不正なら状態を変えずに捨てる（`finalizeSrtpRtpHeader`）。「確定」に最後の 1 バイトを渡して、同じ判定をする。
+  - **状態の更新**: 認証に失敗したパケットで、ROC・window・SSRC の表を変えない。
+- JS の `encryptRtp` / `decryptRtp` / `encryptRTCP` / `decryptRTCP` も、同じ関数の上に組み直す。計算を 2 か所に書かない。公開 API、パケットのバイト列、投げる error の型とメッセージは変えない。
+- `SrtpReplayWindow` を測り、BigInt が目立って遅ければ、固定長の配列に変える。公開の `size` / `check` / `accept` と定数は保つ。
+
+#### 2.5.2 製品 facade（`native/slices/srtp.mts`）
+
+- export は、作成（profile、両方向の master key / salt）、session key の取り出し、2.5.1 の各操作、解放とする。方向は local / remote で分ける。
+- 鍵導出の AES-ECB だけを、callback（`hostCrypto` / `hostCryptoRead`）で Rust に頼む。
+- session key は ABI の戻り値で Rust に渡す。Rust は写した後に `reset` を呼び、解放時に自分の写しを消す。
+- 計画の戻り値は、1 パケットごとに確保する量を抑えるため、固定長の小さな `bytes` にする。
+
+#### 2.5.3 Rust の暗号（`native/rust`）
+
+- `aws-lc-rs` で、本文をその場（in place）で処理する。
+  - AES-GCM: seal / open。
+  - AES-CM: 認証（HMAC-SHA1-80、暗号文と ROC）→ counter mode。HMAC の比較は定数時間で行う。`HMAC_SHA1_FOR_LEGACY_USE_ONLY` と、counter を指定できる `less_safe_encrypt` があることは確かめた。パケットごとの準備の時間は未確認である。
+- 受信は 1 パケットごとに「計画 → 認証と復号 → 確定」を終えてから、次のパケットに進む。まとめて受け取っても、この順序を守る。
+- 認証か確定で失敗したら、復号した本文を利用者に渡さない。
+- 公開するのは、複数パケットをまとめて protect / unprotect する API（Rust、JNI、C ABI）である。結果はパケットごとに返す。
+
+#### 2.5.4 テストと計測
+
+- **JS の回帰**: 既存の `packages/rtp/tests/srtp` を変えずに通す。分ける前の実装を oracle にした property test を `packages/rtp/tests/pbt/srtp/` に足し、順序の入れ替わり・重複・欠落・改ざん・ROC の繰り上がりを混ぜる。
+- **Node.js との一致**: Node.js で作った固定の test vector を Rust で読み、バイト単位で比べる。両 profile、SRTP / SRTCP、両方向について、次を含める。
+  - CSRC と header extension、padding、空の payload
+  - ROC の繰り上がりと、その前後の順序の入れ替わり
+  - 再送、改ざん（ヘッダ・本文・タグ）、短すぎるパケット
+  - 暗号化されていない SRTCP（E bit = 0）
+- **本文を読み戻していないこと**: 鍵導出の後は、protect / unprotect の間に暗号の callback が 1 回も呼ばれないことを、回数で確かめる。
+- **計測**: 両 profile・両方向で、1 パケットあたりの時間を、ネイティブの暗号だけの場合と並べて記録する。JS の `SrtpSession` も、変更の前後で測る。
 
 ## 3. 技術的なアプローチ（要点）
 
@@ -235,6 +351,11 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
 - **例外**: ABI の外に出さない。
 - **生成**: C ヘッダ・Rust の宣言・encoder / decoder は、profile とスキーマから生成する。手で宣言を書かない。
 - **thread**: 1 つの instance は 1 つの thread からだけ呼ぶ。核は呼び出し側の thread でそのまま動かせる形にし、thread への受け渡しは、その上に重ねた任意の層にする（後続プラン 8.3）。
+- **性能**: 後続プラン 8.1 の 3 原則に従う。
+  - パケットの通り道をネイティブの中に置く。
+  - 暗号のために、本文を TS へ読み戻さない。
+  - パケットごとに thread をまたがない。
+- **SRTP**: ROC・再送検査・IV は TS の 1 か所に置き、JS とネイティブで共有する。Rust には暗号の演算だけを書く。
 - **W1**: I/O を持つクラス（`DtlsContext` / `CipherContext`）を、マーカー付きのファイルの引数の型に使わない。使うメンバーだけの構造的な interface で受ける。判定の正は、facade 経由の `--lib`（`npm run sans-io:scriptc`）である。位置のない SC4005 は `-- --bisect dtls` で絞る。
 - **マーカー**: 1 行目に置き、空行を挟む。文言は既存のファイルに揃える。
 
@@ -249,7 +370,10 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
   - 決定的なテストが要るなら、乱数の注入点を検討する（未確認: `TurnServerProtocol` に乱数の注入点があるか）。
 - **公開 API**:
   - W1 の `createAlertRecord` は型の拡大だけである。`npm run doc:check` と `npm run test:types --workspace import-test` を通す。
-  - N1 は、npm の公開 API を変えない。
+  - N1 と 7-N2 は、npm の公開 API を変えない。7-N3 も変えない（`SrtpReplayWindow` の公開メンバーを含む）。足した関数を公開 barrel に出すかは、`sansio.ts` の規則に合わせて決める。
+- **CI**: Rust や JDK が要る検証は、`npm run ci` と `test:small` に入れない（コンテナや既存の CI に toolchain がないため）。Node.js だけで動く生成物の差分検査は入れる。
+- **Rust の依存**: 版を固定し、`Cargo.lock` をコミットする。`aws-lc-rs` などのライセンスを確かめ、必要なら `NOTICE` に足す。`native/rust/target` などの生成物は `.gitignore` に足す。
+- **鍵**: test vector には、テスト専用の鍵だけを使う。ログと error に、鍵や復号した本文を出さない。
 - **erasable syntax**: `enum` とパラメーター プロパティを使わない。製品 facade の `.mts` も同じにする。
 - **ログ**: `receive.ts` のログの namespace を変えない。
 - **マーカーを外して回避しない**（AGENTS.md Don't）。
@@ -259,7 +383,10 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
   - W1 の `--lib` が通るか。
   - 製品 facade の `TurnServerProtocol` が、`--lib` で通るか。smoke の facade では、`turnServerResponse` などで通っている。セッション表と queue を足しても通るかは、まだ試していない。
   - `abi.instance_per_thread` でのビルドと動作（N1 で確かめる）。
-  - Android の実機と iOS での動作（7-N2。Android の arm64 向けのリンクは試作で通った）。
+  - `quinn-udp` が、多数の相手に送る使い方と、Android / iOS に合うか（2.4.1）。
+  - UniFFI 0.33 の JNI 版の生成器の安定性と速度（2.4.3）。試作で使ったのは 0.29 である。
+  - SRTP の受信と AES-CM の時間、2.5.1 に分けた後のコードが `--lib` で通るか。試作で通したのは、AES-GCM の送信の計画だけである。
+  - Android の実機と iOS での動作（範囲外。Android の arm64 向けのリンクは試作で通った）。
 
 ## 5. 完了条件
 
@@ -268,10 +395,15 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
 | 1 | N1: 製品 facade の archive が `scriptc build --lib --profile` で作れる。生成したファイル（C ヘッダ、Rust の宣言、encoder / decoder）がコミットされ、再生成と一致する | 生成スクリプトの検査モード（例: `npm run native:generate:check`）。archive の生成のコマンド |
 | 2 | N1: C と Rust の smoke で、STUN の Binding と、TURN の Allocate（401 → 認証 → success、`bind-relay` の出力）が通る。不正な入力で、プロセスが abort せず、エラーの結果のコードが返る。Rust の crate は、呼び出し側の thread でも、駆動 thread を通して複数の thread からでも動く。1 パケットあたりの時間と `abi.instance_per_thread` の可否が記録されている | `npm run native:smoke`（名前は仮）。実行結果と計測値を PR に書く |
 | 3 | N1: ABI の規約（ID、結果のコード、出力のエンコード、`reset`、例外、thread、sink）が `native/README.md` に書かれ、後続プラン 8 章と食い違わない | ドキュメントのレビュー |
-| 4 | W1: `record/builder.ts`、`alert.ts`、`record/receive.ts` にマーカーが付いている。付けられなかったものは、理由と診断を後続プラン 5 章に記録している | `node tools/sans-io/check.mjs --list`（221 件） |
+| 4 | W1: `record/builder.ts`、`alert.ts`、`record/receive.ts` にマーカーが付いている。付けられなかったものは、理由と診断を後続プラン 5 章に記録している | `node tools/sans-io/check.mjs --list`（221 件と、7-N3 で足したファイルの数） |
 | 5 | 静的検査、`--lib`、facade の網羅検査が通る | `npm run sans-io:check`、`npm run test:sans-io`、`npm run sans-io:scriptc`（Node 24+。結果の `OK — N marked file(s) …` を PR に書く） |
-| 6 | 既存の挙動が変わらない | `cd packages/dtls && npm test`、`cd packages/ice-server && npm test`、`npm run test:small` |
+| 6 | 既存の挙動が変わらない（SRTP は 13 も見る） | `cd packages/dtls && npm test`、`cd packages/ice-server && npm test`、`cd packages/rtp && npm test`、`npm run test:small` |
 | 7 | 型と公開 API の整合 | `npm run type`、`npm run test:types --workspace import-test`、`npm run doc` の後の `npm run doc:check` |
 | 8 | DTLS のログの namespace が変わらない | `socket.ts` が渡す `debug` をコードレビューで確かめる |
 | 9 | 後続プランが更新されている（2.3 の「完了時」の項目） | `npm run sans-io:inventory` の件数が後続プラン 2.2 と一致する |
-| 10 | 整形済み | `npm run format` |
+| 10 | 整形済み | `npm run format`。Rust は `cargo fmt --check` と `cargo clippy` |
+| 11 | 7-N2: Rust と Kotlin/JVM の smoke で、loopback の UDP を使った Binding・Allocate・中継が通る。開始・停止・キャンセルを繰り返しても thread と socket が残らない。中継の時間と、JNI 版の生成器との比較が記録されている | `npm run native:smoke`。結果と計測値を PR に書く |
+| 12 | 7-N2: Android の AAR が script で作れる。iOS の script と Swift の薄い層がある。Swift のコンパイル、iOS、Android の実機のうち確かめていないものが、「未確認」として `native/README.md` と後続プランに書かれている | AAR を作る script の実行結果。Swift は Linux の container image でのコンパイル結果 |
+| 13 | 7-N3: JS の SRTP / SRTCP が、分けた関数の上で今までと同じバイト列・状態・error になる | `cd packages/rtp && npm test`（既存の `tests/srtp` と、足した property test）、`npm run pbt:deep --workspace packages/rtp`、`cd packages/webrtc && npm test` |
+| 14 | 7-N3: Rust の protect / unprotect が、2.5.4 の test vector のすべてで Node.js と一致する。protect / unprotect の間に、暗号の callback が呼ばれない | `npm run native:smoke`（回数の検査を含む） |
+| 15 | 7-N3: 両 profile・両方向の 1 パケットあたりの時間が、ネイティブの暗号だけの場合と並べて後続プラン 8.2 に記録されている。JS の `SrtpSession` が、変更前より 10% を超えて遅くなっていない（中央値） | 計測の script。値は同じホストで前後を交互に測る |
