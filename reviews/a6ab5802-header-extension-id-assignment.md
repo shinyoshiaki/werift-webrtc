@@ -6,12 +6,9 @@ ide:
   dock: right
   baseCommit: "9e3a91b34eebc43a93ea74f8c3da59ecad56630c"
   lineBase:
-    ".": "73d4ec2d19f588d0208db37c1119d4641e62d6b8"
-    "docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md": "working@73d4ec2d19f588d0208db37c1119d4641e62d6b8"
-    "packages/webrtc/src/media/rtpSender.ts": "working@73d4ec2d19f588d0208db37c1119d4641e62d6b8"
-    "packages/webrtc/src/sdpManager.ts": "working@73d4ec2d19f588d0208db37c1119d4641e62d6b8"
-    "packages/webrtc/src/transceiverManager.ts": "working@73d4ec2d19f588d0208db37c1119d4641e62d6b8"
-    "packages/webrtc/tests/issue/googleMeetInterop.test.ts": "working@73d4ec2d19f588d0208db37c1119d4641e62d6b8"
+    ".": "9e4b57f000851fd0d53637e7adea5a269ac74c26"
+    "docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md": "working@9e4b57f000851fd0d53637e7adea5a269ac74c26"
+    "packages/webrtc/src/negotiation/headerExtensionIds.ts": "working@9e4b57f000851fd0d53637e7adea5a269ac74c26"
 ---
 # header extension ID を設定どおりに保ち、同じ URI には 1 つの ID だけを使う
 
@@ -21,7 +18,7 @@ Google Meet を werift 経由で利用したときの切断（`DisconnectedError
 
 修正後は、設定した ID を保持し、1 つの URI には BUNDLE 内で 1 つの ID だけを使います。あわせて RFC 8285 の two-byte header（ID 15〜255）を送受信できるようにし、相手と `a=extmap-allow-mixed` を交渉したときだけ形式をパケット単位で切り替えます。answer には offer で交渉した extmap だけを返します。
 
-下流 PR #1472 の残り 3 項目（RTX の設定、ページが書き換えた offer の拒否、`enumerateDevices`）は werift の不具合ではないため、挙動は変えずテストで固定しました。判定の根拠は [docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:260](review-file:docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:262) にまとめています。
+下流 PR #1472 の残り 3 項目（RTX の設定、ページが書き換えた offer の拒否、`enumerateDevices`）は werift の不具合ではないため、挙動は変えずテストで固定しました。判定の根拠は [docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:260](review-file:docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:264) にまとめています。
 
 ## 全体マップ
 
@@ -446,7 +443,7 @@ answer に出す header extension は、offer で交渉して残ったものだ�
 - **14 を超える自動採番を残す理由**: 拒否すると ID を明示していない利用者のコンストラクタが例外になります。RFC 8285 の two-byte 送信を実装して 1〜255 を受け入れ、255 を超える場合だけ `TypeError` にしました。
 - **送信形式を `a=extmap-allow-mixed` に従わせる理由**: パケットごとに最小形式を選ぶと、同じストリームで one-byte と two-byte が混ざります。RFC 8285 §6 は `a=extmap-allow-mixed` を交渉していない相手との混在を禁じています。werift が自分で書く要素は混ぜず、未交渉ではストリーム全体を 1 つの形式に固定します。交渉済みの場合だけ、収まらない転送要素のパケットを two-byte にします。
 - **汎用 RFC 3550 profile を RFC 8285 に作り直す理由**: 汎用 profile の不透明な拡張ブロックは RFC 8285 の要素と同居できず、そのまま送ると MID / TWCC が失われるか `serialize` で例外になっていました。転送時はストリームの RFC 8285 形式へ作り直し、交渉した拡張を stamp します。汎用ブロック自体は転送しません。
-- **RTX・SDP munging・`enumerateDevices` を変更しない理由**: RTX は設定すれば werift が FID / apt / 再送を正しく扱うことをテストで確認しました。ページが書き換えた offer は Chrome と同じく狭める変更だけを受け入れ、足す変更は `InvalidModificationError` にします。`enumerateDevices` は werift の RTP 交渉に関与しません（[docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:260](review-file:docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:262)）。
+- **RTX・SDP munging・`enumerateDevices` を変更しない理由**: RTX は設定すれば werift が FID / apt / 再送を正しく扱うことをテストで確認しました。ページが書き換えた offer は Chrome と同じく狭める変更だけを受け入れ、足す変更は `InvalidModificationError` にします。`enumerateDevices` は werift の RTP 交渉に関与しません（[docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:260](review-file:docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md:264)）。
 
 ### リスクと影響
 
@@ -461,7 +458,8 @@ answer に出す header extension は、offer で交渉して残ったものだ�
 - **受信した one-byte 拡張の ID 0 / 15**: 長さフィールドが 0 でない ID 0 の要素か ID 15 の要素で、拡張ブロックの解析を終えます（RFC 8285 §4.2）。要素は残さず、payload はブロックの直後から読みます。`deSerialize` が受理したパケットは必ず `serialize` で書き直せます。
 - **NACK の再送は初回の形を保つ**: 送信後に `rtpHeaderExtensionMode` を変えても、再送は初回に送った拡張のままで、落とした件数も増えません。
 - **answer は offer の部分集合**: 設定にある extension でも、offer で交渉しなかった URI は answer に出ません。また、停止・置換済み m-line の ID は新しい m-line の予約に残りません。
-- **未検証の環境**: Firefox E2E、`tools/negotiation-diff`、実際の Google Meet は実行していません。Chrome E2E は最終コードで成功していますが、ID の違う接続間の転送（チケット 2.8）は werift 同士の実接続テストで確認しています。
+- **audio RED の転送**: RED で受けた track を転送すると、主 block のパケットの拡張（音量など）が下流の ID で届きます。冗長 block から復元したパケットには拡張が付きません（RED が運ばないため）。
+- **未検証の環境**: 実際の Google Meet と WPT は実行していません。Chrome / Firefox の E2E と、develop と比べる `tools/negotiation-diff`（差分 0 件）は最終コードで成功しています。ID の違う接続間の転送（チケット 2.8）は werift 同士の接続テストで確認しています。
 
 ### 検証結果
 
@@ -471,7 +469,9 @@ answer に出す header extension は、offer で交渉して残ったものだ�
 | webrtc / rtp の `npm run pbt:deep`（全 suites） | すべて `summary: 0 confirmed`。`headerExtensionIds` は 900 件通過（offer の有効・無効 extmap、answerer 構成、codec preferences 変更の組合せを含む） |
 | `npm run e2e`（Chromium、最終コード） | 成功（33 files / 94 tests と 4 files / 43 tests）。`headerExtension.test.ts` の `shared` / `perKind` / `twoByte` を含む |
 | `npm run sans-io:scriptc` | 成功（218 marked、coverage blockers 0、`--lib` archives 成功） |
-| 最終コードの `npm run type` と各パッケージの `npm test`（件数は webrtc） | 成功（220 files passed / 7404 tests passed、5 files / 218 tests skipped） |
+| 最終コードの `npm run type` と各パッケージの `npm test`（件数は webrtc） | 成功（220 files passed / 7405 tests passed、5 files / 218 tests skipped） |
+| 最終コードの Firefox E2E（全件） | 成功（85 passed、9 skipped） |
+| 最終コードの `tools/negotiation-diff`（develop b9c4b6271 と比較、70 seeds） | regressions / divergences / hangs / state differences すべて 0 |
 | 最終コードの `pbt:deep`（`headerExtensionMode` / `headerExtensionIds` / `headerExtensionNegotiation` / `headerExtensionForwarding` / `headerExtensionForm`） | すべて 0 confirmed（baseline 比較なし）。交渉操作の PBT は別に 9000 seed、転送の PBT は 2400 seed でも失敗なし |
 | `npm run doc` | 成功。root `doc/` と `packages/*/doc` を再生成 |
 | `review-document validate` / `html-document validate` | 成功（本文のリンクと図の埋め込みを検証） |

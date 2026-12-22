@@ -30,6 +30,8 @@ import { waitUntil } from "../utils";
 import {
   connectUpstream,
   packetWith as packet,
+  redAudioCodecs,
+  redPayload,
   type UpstreamLine,
 } from "./headerExtensionForwarding.helpers";
 
@@ -389,6 +391,44 @@ describe("media/header extension forwarding", () => {
     expect(header!.ssrc).toBe(sender.ssrc);
     expect(header!.extensions.map((e) => e.id)).toEqual([2, 4, 13]);
     sender.stop();
+  });
+
+  test("audio RED で受けた track を replaceTrack しても、主 block のパケットは拡張を保って下流の ID で届く", async () => {
+    // Arrange: RED と Opus を交渉した上流の audio を、audio-level の ID が違う下流へ渡す
+    const upstreamPc = await connectUpstream(
+      [{ kind: "audio", extmap: [{ id: 1, uri: URI.audioLevelIndication }] }],
+      {
+        bundle: true,
+        uris: [URI.audioLevelIndication],
+        codecs: { audio: redAudioCodecs() },
+      },
+    );
+    const [red, opus] = upstreamPc.pc.getTransceivers()[0]!.codecs;
+    expect([red!.name, opus!.name]).toEqual(["red", "opus"]);
+    const { sender, sendRtp } = createConnectedRtpSender();
+    sender.prepareSend({
+      ...downstream,
+      headerExtensions: [ext(URI.audioLevelIndication, 5)],
+    });
+    await sender.replaceTrack(upstreamPc.trackOf(0));
+
+    // Act: seq 2 の RED が、届かなかった seq 1 を冗長 block に持つ
+    const level = Buffer.from([0x8a]);
+    const redPacket = packet(2, [{ id: 1, payload: level }]);
+    redPacket.payload = redPayload(opus!.payloadType, [
+      Buffer.from("opus-1"),
+      Buffer.from("opus-2"),
+    ]);
+    upstreamPc.inject(0, redPacket);
+    await waitUntil(
+      () => sendRtp.mock.calls.length >= 2,
+      "the RED blocks were not forwarded",
+    );
+
+    // Assert: 音量は主 block (seq 2) のもので、冗長 block から復元した seq 1 には付かない
+    expect(sentRtpHeaders(sendRtp).map(elementsOf)).toEqual([{}, { 5: level }]);
+    sender.stop();
+    await upstreamPc.close();
   });
 
   describe("BUNDLE を使わない上流", () => {

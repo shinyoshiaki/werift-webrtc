@@ -16,6 +16,8 @@ import { ext } from "../../issue/googleMeetInterop.helpers";
 import {
   connectUpstream,
   packetWith,
+  redAudioCodecs,
+  redPayload,
 } from "../../media/headerExtensionForwarding.helpers";
 import { waitUntil } from "../../utils";
 import {
@@ -28,7 +30,8 @@ import {
 
 /**
  * Header extensions of a received packet forwarded to another connection, for
- * any upstream (with BUNDLE or not, IDs per m-line, changed by renegotiation)
+ * any upstream (with BUNDLE or not, IDs per m-line, changed by renegotiation,
+ * audio as RED or not)
  * and any downstream IDs, through `replaceTrack`, `sendRtp` and
  * `MediaStreamTrack.writeRtp` with `sourceHeaderExtensions`:
  *
@@ -60,6 +63,7 @@ const exercised = {
   remapped: 0,
   unnegotiatedDownstream: 0,
   unknownUpstream: 0,
+  audioRed: 0,
   replaceTrack: 0,
   sendRtp: 0,
   writeRtp: 0,
@@ -78,10 +82,15 @@ describe("header extension forwarding property", propertyOptions(), () => {
       const kinds = Array.from({ length: rng.int(2, 4) }, () =>
         rng.pick(["audio", "video"] as const),
       );
+      const audioRed = kinds.includes("audio") && rng.chance(0.4);
+      if (audioRed) exercised.audioRed++;
+      const codecs = audioRed
+        ? { audio: redAudioCodecs(), video: [createVideoCodec()] }
+        : undefined;
       const extmaps = new UpstreamExtmaps(rng, kinds.length, bundle);
       const upstream = await connectUpstream(
         kinds.map((kind, i) => ({ kind, extmap: extmaps.lines[i]! })),
-        { bundle, uris: URIS },
+        { bundle, uris: URIS, codecs },
       );
       const downstreams = await Promise.all(
         kinds.map(async (kind, line) => {
@@ -146,13 +155,21 @@ describe("header extension forwarding property", propertyOptions(), () => {
             }
 
             // Act: この m-line に 1 パケット流し、下流へ中継する
-            upstream.inject(
-              line,
-              packetWith(
-                round + 1,
-                elements.map(({ id, payload }) => ({ id, payload })),
-              ),
+            const packet = packetWith(
+              round + 1,
+              elements.map(({ id, payload }) => ({ id, payload })),
             );
+            if (audioRed && kinds[line] === "audio") {
+              // 前の round のパケットは届いているので、冗長 block は重複として捨てられる
+              const [, opus] = upstream.pc.getTransceivers()[line]!.codecs;
+              packet.payload = redPayload(
+                opus!.payloadType,
+                round > 0
+                  ? [Buffer.from("previous"), packet.payload]
+                  : [packet.payload],
+              );
+            }
+            upstream.inject(line, packet);
             await waitUntil(
               () => down.sendRtp.mock.calls.length > round,
               "the packet was not forwarded",
@@ -228,7 +245,7 @@ describe("header extension forwarding property", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)("各分岐を seed が通っている", () => {
-    // Assert: BUNDLE / 非 BUNDLE、同じ ID の別の URI、再交渉、付け替え、下流・上流で未交渉の要素、3 つの転送方法を通っている
+    // Assert: BUNDLE / 非 BUNDLE、同じ ID の別の URI、再交渉、付け替え、下流・上流で未交渉の要素、audio の RED、3 つの転送方法を通っている
     for (const [name, count] of Object.entries(exercised)) {
       expect({ name, count: count > 0 }).toEqual({ name, count: true });
     }

@@ -19,8 +19,8 @@ export const isRtpHeaderExtensionId = (id: number | undefined) =>
 
 /**
  * Fit the configured header extensions of a new m-line of `kind` to the IDs
- * the session already uses (RFC 8285 §6, RFC 8843 §9.1: in a BUNDLE group an
- * ID names one URI, and the router's ID map is shared by every m-line).
+ * the session already uses (RFC 8285 §6, RFC 8843 §9.1). M-lines outside its
+ * BUNDLE group count too: whether the peer bundles it is not known yet.
  * `session` lists the other transceivers and every m-line of the session's
  * descriptions; only IDs in 1-255 count from it (a remote offer's 4096-4351
  * is never negotiated, so it is neither reused nor reserved).

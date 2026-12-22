@@ -587,7 +587,7 @@ Two connections usually negotiate different IDs for the same extension, so werif
 | Not negotiated by the sender | dropped |
 | Generic RFC 3550 profile block | dropped |
 
-Packets recovered from RTX keep their extensions as well.
+Packets recovered from RTX and the primary block of audio RED keep their extensions as well. A packet recovered from a redundant RED block has none, because RED does not carry them.
 
 When you call `sendRtp()` yourself, or relay through a local track with `MediaStreamTrack.writeRtp()`, pass the IDs of the connection the packet came from. Without them the packet's IDs are read as the sender's own:
 

@@ -2,8 +2,10 @@ import {
   type ExtensionProfile,
   type Extensions,
   type MediaStreamTrack,
+  Red,
   RTCPeerConnection,
   type RTCPeerConnectionConfig,
+  RTCRtpCodecParameters,
   RtpHeader,
   RtpPacket,
   type RtpReceiveInfo,
@@ -52,6 +54,26 @@ export const packetWith = (
     Buffer.from("payload"),
   );
 
+/** Audio RED with Opus, for `codecs` of `connectUpstream`. */
+export const redAudioCodecs = () =>
+  ["audio/red", "audio/opus"].map(
+    (mimeType) =>
+      new RTCRtpCodecParameters({ mimeType, clockRate: 48000, channels: 2 }),
+  );
+
+/**
+ * RED payload (RFC 2198) of `blocks`, the primary last: 960 timestamp units
+ * between blocks.
+ */
+export function redPayload(blockPT: number, blocks: readonly Buffer[]) {
+  const red = new Red();
+  red.blocks = blocks.map((block, i) => {
+    const age = blocks.length - 1 - i;
+    return { block, blockPT, ...(age > 0 && { timestampOffset: age * 960 }) };
+  });
+  return red.serialize();
+}
+
 /**
  * Arrange: `pc` receives one stream per line from a peer that gives every
  * m-line its own `a=extmap` list, with or without BUNDLE (no transport is
@@ -60,7 +82,15 @@ export const packetWith = (
  */
 export async function connectUpstream(
   lines: readonly UpstreamLine[],
-  { bundle, uris }: { bundle: boolean; uris: readonly string[] },
+  {
+    bundle,
+    uris,
+    codecs,
+  }: {
+    bundle: boolean;
+    uris: readonly string[];
+    codecs?: RTCPeerConnectionConfig["codecs"];
+  },
 ) {
   const configured = uris.map((uri) => ({ uri }));
   const headerExtensions = {
@@ -69,10 +99,15 @@ export async function connectUpstream(
   } as unknown as RTCPeerConnectionConfig["headerExtensions"];
   const peer = new RTCPeerConnection({
     iceServers: [],
+    codecs,
     headerExtensions: {},
     bundlePolicy: bundle ? "max-bundle" : "disable",
   });
-  const pc = new RTCPeerConnection({ iceServers: [], headerExtensions });
+  const pc = new RTCPeerConnection({
+    iceServers: [],
+    codecs,
+    headerExtensions,
+  });
   const ssrcs = lines.map(
     ({ kind }) =>
       peer.addTransceiver(kind, { direction: "sendonly" }).sender.ssrc,
