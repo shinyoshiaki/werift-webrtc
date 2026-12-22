@@ -15,7 +15,6 @@ import { ConsentFreshness } from "./consent";
 import { MdnsLookup } from "./dns/lookup";
 import {
   IceRestartedError,
-  TransactionCancelled,
   type TransactionError,
   TransactionTimeout,
 } from "./exceptions";
@@ -2036,9 +2035,23 @@ export class Connection implements IceConnection {
         this.learnPeerReflexive(message, addr, protocol);
       }
     }
-    for (const earlyCheck of this.earlyChecks) {
-      this.checkIncoming(...earlyCheck);
-      const [, addr, protocol] = earlyCheck;
+    for (const [message, addr, protocol] of this.earlyChecks) {
+      if (!this.protocols.includes(protocol)) {
+        // The gathering after a restart closed the socket (a replaced TURN
+        // allocation) the check arrived on: no pair can be checked there.
+        // As above, an address of the live remote generation is learned.
+        // Test: tests/ice/turn-restart.test.ts "a nominating check of the %s generation that arrived on the replaced allocation starts no check there, and the restart connects"
+        const txUsername = message.getAttributeValue("USERNAME");
+        if (
+          protocol.localCandidate?.type === "relay" &&
+          typeof txUsername === "string" &&
+          decodeTxUsername(txUsername).localUsername === this.remoteUsername
+        ) {
+          this.learnPeerReflexive(message, addr, protocol);
+        }
+        continue;
+      }
+      this.checkIncoming(message, addr, protocol);
       this.settleSpedUnconfirmed(this.findPairByAddr(protocol, addr));
       await this.maybeSendSpedFallback(protocol, addr, this.generation);
       // As above: the next generation keeps its own early checks and
@@ -3266,9 +3279,12 @@ export class Connection implements IceConnection {
           return;
         }
       } catch (error: any) {
-        // A cancelled check (its handle resolved, or the agent closed and
-        // cancelled its transactions) changes nothing.
-        if (signal.aborted || error instanceof TransactionCancelled) {
+        // A cancelled check (its handle resolved, or its generation ended)
+        // changes nothing. `TransactionCancelled` without that is the pair's
+        // own socket closed: the pair fails, since a check started again
+        // there would end at once, forever.
+        // Test: tests/ice/turn-restart.test.ts "a check on a socket that closed fails its nominated pair instead of starting again"
+        if (signal.aborted) {
           this.checkCancelled(pair, remoteGeneration);
           r();
           return;
@@ -3384,7 +3400,6 @@ export class Connection implements IceConnection {
           // must not touch the state of the generation that replaced it.
           if (
             signal.aborted ||
-            error instanceof TransactionCancelled ||
             this.isStaleNomination(pair, remoteGeneration)
           ) {
             r();

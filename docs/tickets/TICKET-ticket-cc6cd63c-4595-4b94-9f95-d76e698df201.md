@@ -241,7 +241,7 @@ RFC は「RTO は設定可能であるべき」としている。次の方針で
 - [ ] 設定できるようにした場合は、IceOptions → webrtc `RTCConfiguration` への受け渡し、JSDoc / README、`npm run doc` が更新され、`npm run doc:check` と `npm run test:types --workspace import-test` が通る。
 - [ ] `changelog.md` に既定スケジュールの変更と、失敗判定時間のトレードオフが書かれている。
 - [ ] 追加要件（2026-12-22、本書末尾）の完了条件を満たす。
-- [ ] 検証: `cd packages/ice && npm test` と `npm run type`、`npm run pbt:deep --workspace packages/ice`、`npm run test:small`。webrtc 側も変更した場合は `npm run e2e` で Chrome / Firefox の interop に退行がないこと。
+- [x] 検証: `cd packages/ice && npm test` と `npm run type`、`npm run pbt:deep --workspace packages/ice`、`npm run test:small`。webrtc 側も変更した場合は `npm run e2e` で Chrome / Firefox の interop に退行がないこと。
 
 ---
 
@@ -277,7 +277,7 @@ RFC は「RTO は設定可能であるべき」としている。次の方針で
 ## 3. テストの要件
 
 - `tests/ice/nomination.test.ts`: 実ソケットと既定設定で、上の表の指名 2 件と provisional 1 件の経過時間を検証する。全損のケースでは、指名が 3 トランザクションちょうどであることも確認する。
-- `tests/pbt/nominationTimeout/`: RTO の設定を seed で変えても、指名の応答が全損したときに 3 トランザクション・有限時間で失敗することを検証する。`suites.ts` に登録する（deep は 32 seed）。
+- `tests/pbt/nominationTimeout/`: RTO の設定を seed で変えても、指名の応答が全損したときに 3 トランザクション・有限時間で失敗することを検証する。`suites.ts` に登録する（2026-12-22 その 3 で仮想時計に変更。既定 50 seed、deep 2,000 seed）。
 - 実行環境に左右されていた既存テストは、検証を緩めずに直す。
   - `checkListGrace`（S6）: 複数 NIC の環境では、通知したアドレスと実際の送信元が異なり、別の pair ができていた。通信をループバックに固定し、**元の pair が復帰したこと**を検証に加える。
   - S4 の develop 基準: 最後の送信と損失終了の差が 5 ms しかないので、仮想時計で検証する。
@@ -386,3 +386,46 @@ offerer が answer を適用してから DataChannel が開くまでの時間（
 | `test:types --workspace import-test`、ドキュメント再生成の差分 | `test:types` は成功。ドキュメントは最終ソースから再生成済み |
 | Chrome E2E | 通常スイート 90 件成功。DTLS スイートはキューのジョブが途中で cancelled になり未完了（2 回とも） |
 | Firefox E2E | ジョブが途中で cancelled になり未完了（2 回とも）。中断までは 18〜19 件成功、失敗 0 件 |
+
+---
+
+# 追加要件（2026-12-22 その 3）: ice の `npm test` を確定させ、見つかった 2 件を直す
+
+レビューの指摘は「ice の `npm test` の結果が得られていない」こと。実行したところ、実際に失敗する問題が 2 件見つかった。
+
+## 1. TURN を使う ICE restart で無限ループになる（製品の不具合）
+
+- **症状**: `tests/ice/turn-restart.test.ts` のワーカーがメモリを使い切って落ちる。高負荷時の再現は、修正前のこの branch で 16 回中 11 回、develop で 16 回中 0 回。
+- **原因**: restart の直後に、相手の `USE-CANDIDATE` 付き check が旧 TURN allocation へ届いて `earlyChecks` に残る。再収集で旧 allocation が閉じた後、`connect()` がそのソケットで check を始める。check は「中断」として即座に終わり、`checkCancelled` が待たずにやり直し続ける。
+- **develop との関係**: ループ自体は develop にもある（追加した 4 テストは develop でも失敗する）。triggered check で飛行中の `USE-CANDIDATE` が増え、踏みやすくなった。
+- **仕様**:
+  - `connect()` は、今の世代が使っていないソケットの early check を再生しない。今の相手世代からのものなら、アドレスだけを学ぶ（`carriedChecks` と同じ規則）。
+  - check のソケットだけが閉じた場合は「中断」ではなく失敗にする。ICE-lite 向けの指名も同じ。
+
+## 2. `nominationTimeout` PBT が負荷で失敗する（テストの不具合）
+
+- 実ソケット・実時間で RTO 30〜50 ms、再送 0 回の設定を引いていた。応答が遅れると指名の前に check が失敗し、30 秒の grace に入って打ち切られる。既定の seed（2、4）も該当する。
+- 仮想時計に移し、RTO の範囲、RTT、ロールを広げた。既定値の実ソケットでの確認は `tests/ice/nomination.test.ts` に残る。
+
+## 3. 完了条件
+
+- [x] 旧 allocation に届いた指名付き check（前の世代 / 今の世代）があっても、restart 後に新しい allocation で接続する。
+- [x] ソケットが閉じた check と ICE-lite 向けの指名が、1 回で失敗して終わる。
+- [x] 上の 4 テストは修正前のコードで失敗する。`turn-restart.test.ts` は高負荷で 24 回連続成功。
+- [x] `nominationTimeout` は 2,000 seed で失敗 0 件。指名回数を変える変異と、`connect()` を終わらせない変異を検出する。
+- [ ] 確認レビューで承認されている（`reviewStatus=approved`）。
+
+## 4. 検証記録（2026-12-22）
+
+作業ツリーは `42309ec52` + この追加要件の変更。特記のないものは `ticket queue-command` で実行し、終了コード 0。
+
+| 検証 | 結果 |
+| --- | --- |
+| ice の `npm test` | 2 回とも 3,886 件成功、15 件スキップ、失敗 0 件 |
+| ice の `pbt:deep`（全 16 スイート） | 失敗 0 件。`ipAddress` の 4 シャードが初回だけ終了コード 1 になり、単独の再実行では成功した。原因は未特定で、単独スイートの再実行 1 回目でも 1 シャードで起き、その後の 5 回では起きていない |
+| webrtc の `npm test` | 6,647 件成功 |
+| common / dtls / sctp / rtp / ice-server / pbt の `npm test`、`npm run type`、`sans-io:check`、`test:sans-io` | 成功 |
+| `npm run doc` | 生成ドキュメントに差分なし |
+| `test:types --workspace import-test` | 成功 |
+| Chrome E2E | 90 件 + DTLS 43 件成功 |
+| Firefox E2E | 81 件成功、9 件スキップ（`e2e/firefox-runs/20261222T051154Z-42309ec52-dirty.json`）。初回は並行実行した vitest とのキャッシュ削除の競合で起動できず、単独で再実行した |

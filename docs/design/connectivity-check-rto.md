@@ -234,6 +234,23 @@ replacement and check-handle (checklist completion) cancellation with real
 transactions and option-driven schedules and assert that no send or timer
 remains after the stop point.
 
+### A check whose socket closed
+
+A check whose handle or generation ended changes nothing, and a pair the peer
+already nominated is checked again at once. A check that ends because its own
+socket closed is different: the pair fails. Treating it as cancelled too
+started the next check on the same closed socket without any wait, an endless
+loop that exhausted the memory of the process.
+
+The loop also exists on develop. A USE-CANDIDATE check of the peer that was
+still in flight during an ICE restart reaches the old TURN allocation, waits
+in `earlyChecks`, and the gathering closes that allocation before
+`connect()`. Triggered checks put more such requests in flight, so
+`tests/ice/turn-restart.test.ts` hit it in 11 of 16 runs under load (develop:
+0 of 16). `connect()` therefore no longer replays an early check on a socket
+the generation stopped using; it only learns the address of a peer of the
+live generation, as for the checks carried over a commit.
+
 ## From one UDP transaction to connection failure
 
 The review measured these real-socket tests in
@@ -257,7 +274,8 @@ own retransmissions. For a constant lifetime L, regular nomination can spend
 4.65 s. The total starts at the first nomination, excludes earlier checks
 and nomination delay, and can grow with load, RTT or configuration.
 The `nominationTimeout` property checks three distinct transactions with
-varying RTO settings.
+varying RTO settings, in virtual time so a loaded host cannot change the
+result.
 
 - The default 30 s incoming-check grace runs from the start of `connect()`.
   It covers ordinary checklist exhaustion. Abandoning a nomination ends

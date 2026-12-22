@@ -26,7 +26,7 @@ const config: DeepSearchConfig = {
     nominationTimeout: {
       file: "tests/pbt/nominationTimeout/nominationTimeoutProperty.test.ts",
       prefix: "WERIFT_ICE_NOMINATION_TIMEOUT",
-      seeds: 32,
+      seeds: 2000,
     },
     triggeredCheck: {
       file: "tests/pbt/triggeredCheck/triggeredCheckProperty.test.ts",

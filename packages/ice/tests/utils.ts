@@ -2011,6 +2011,47 @@ export class ScriptedCheckProtocol implements Protocol {
   async close() {}
 }
 
+/**
+ * Shared Arrange: from its `from`-th request on (0-based), `protocol` ends
+ * every request as a closed socket does. The third such request never
+ * settles, so a check that starts again without a wait fails its test
+ * instead of exhausting the worker's memory.
+ */
+export function closeSocketForRequests(protocol: Protocol, from = 0) {
+  const request = protocol.request.bind(protocol);
+  const counter = { total: 0, refused: 0 };
+  protocol.request = (async (...args: Parameters<Protocol["request"]>) => {
+    if (counter.total++ < from) return request(...args);
+    if (++counter.refused >= 3) return new Promise<never>(() => {});
+    throw new TransactionCancelled();
+  }) as Protocol["request"];
+  return counter;
+}
+
+/**
+ * Act helper: a check with USE-CANDIDATE from `addr`, signed for the ufrag
+ * pair `username`, reaches `connection` on `protocol` before connect().
+ */
+export function queueNominatingCheck(
+  connection: Connection,
+  {
+    protocol,
+    addr,
+    username,
+  }: { protocol: Protocol; addr: Address; username: string },
+) {
+  const message = new Message(methods.BINDING, classes.REQUEST)
+    .setAttribute("USERNAME", username)
+    .setAttribute("PRIORITY", 1)
+    .setAttribute("ICE-CONTROLLING", 1n)
+    .setAttribute("USE-CANDIDATE", null);
+  (
+    connection as unknown as {
+      queueOrCheckIncoming(m: Message, a: Address, p: Protocol): void;
+    }
+  ).queueOrCheckIncoming(message, addr, protocol);
+}
+
 /** A USE-CANDIDATE check of the live checklist (ICE-lite or regular nomination) is in flight. */
 export function nominationInFlight(connection: Connection) {
   const internals = connection as unknown as {
