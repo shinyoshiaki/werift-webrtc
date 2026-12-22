@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { parseBuildArgs, scriptcProfile } from "./build.mjs";
+import { generateAll, staleFiles } from "./generate.mjs";
+import { createModel, hashOf, loadModel, parseType } from "./schema.mjs";
+
+/** The smallest definition the generator accepts, with parts replaced. */
+function arrangeDefinition({ profile = {}, schema = {} } = {}) {
+  return [
+    {
+      name: "x",
+      prefix: "x_",
+      exports: [
+        {
+          export: "f",
+          symbol: "x_f",
+          params: [["data", "bytes"]],
+          returns: "f64",
+          doc: "f",
+        },
+      ],
+      ...profile,
+    },
+    {
+      format: 1,
+      enums: { E: { doc: "E", values: { a: 1 } } },
+      structs: { S: { doc: "S", fields: [["n", "u16"]] } },
+      unions: {},
+      emit: {},
+      ...schema,
+    },
+  ];
+}
+
+test("コミットされた生成物は再生成と一致し、違えば名前が返る", () => {
+  // Arrange
+  const files = generateAll(loadModel());
+  const dir = mkdtempSync(path.join(os.tmpdir(), "werift-native-generate-"));
+  const small = new Map([
+    ["same", "a"],
+    ["different", "b"],
+    ["missing", "c"],
+  ]);
+  writeFileSync(path.join(dir, "same"), "a");
+  writeFileSync(path.join(dir, "different"), "x");
+  // Act / Assert: リポジトリの生成物は最新
+  assert.deepEqual(staleFiles(files), []);
+  // Act / Assert: 中身の違うファイルと、ないファイルを検出する
+  assert.deepEqual(staleFiles(small, dir), ["different", "missing"]);
+});
+
+test("hash は ABI の変更で変わり、説明文では変わらない", () => {
+  // Arrange
+  const [profile, schema] = arrangeDefinition();
+  const base = hashOf(profile, schema);
+  // Act / Assert: doc だけの変更
+  const documented = structuredClone(profile);
+  documented.exports[0].doc = "another text";
+  assert.equal(hashOf(documented, schema), base);
+  // Act / Assert: 引数の型とフィールドの順の変更
+  const changed = structuredClone(profile);
+  changed.exports[0].params[0][1] = "string";
+  assert.notEqual(hashOf(changed, schema), base);
+  const widened = structuredClone(schema);
+  widened.structs.S.fields[0][1] = "u32";
+  assert.notEqual(hashOf(profile, widened), base);
+});
+
+test("壊れた定義を拒否する", () => {
+  const cases = [
+    [{ schema: { format: 2 } }, /format/],
+    [{ schema: { enums: { E: { values: { a: 1, b: 1 } } } } }, /distinct/],
+    [{ schema: { enums: { E: { values: { a: 256 } } } } }, /u8/],
+    [
+      { schema: { structs: { S: { fields: [["n", "u64"]] } } } },
+      /unknown type/,
+    ],
+    [
+      {
+        schema: { structs: { S: { fields: [["a", "T"]] }, T: { fields: [] } } },
+      },
+      /before it is declared/,
+    ],
+    [
+      {
+        schema: {
+          structs: {
+            S: {
+              fields: [
+                ["n", "u8"],
+                ["n", "u8"],
+              ],
+            },
+          },
+        },
+      },
+      /repeated field/,
+    ],
+    [
+      { schema: { structs: { S: { fields: [["n", "u8"]], redact: ["m"] } } } },
+      /redact/,
+    ],
+    [
+      {
+        schema: { unions: { U: { variants: { a: { tag: 0, fields: [] } } } } },
+      },
+      /tags/,
+    ],
+    [
+      { schema: { emit: { ts: { encode: ["X"], decode: [] } } } },
+      /unknown type/,
+    ],
+    [
+      { profile: { exports: [{ symbol: "y_f", params: [], returns: "f64" }] } },
+      /symbol/,
+    ],
+    [
+      { profile: { exports: [{ symbol: "x_f", params: [], returns: "i32" }] } },
+      /return/,
+    ],
+    [
+      {
+        profile: {
+          exports: [{ symbol: "x_f", params: [["a", "i64"]], returns: "f64" }],
+        },
+      },
+      /parameter/,
+    ],
+  ];
+  for (const [change, message] of cases) {
+    // Arrange / Act / Assert
+    assert.throws(() => createModel(...arrangeDefinition(change)), message);
+  }
+});
+
+test("型の表記を分解する", () => {
+  // Act / Assert
+  assert.deepEqual(parseType("u16[]?", {}, {}), {
+    base: "u16",
+    kind: "scalar",
+    list: true,
+    optional: true,
+  });
+  assert.throws(() => parseType("u16?[]", {}, {}), /invalid type/);
+});
+
+test("scriptc の profile には型だけを渡す", () => {
+  // Arrange
+  const model = createModel(...arrangeDefinition());
+  // Act
+  const profile = scriptcProfile(model, "/entry.mts");
+  // Assert: 引数名と説明は scriptc の profile の形式にない
+  assert.deepEqual(profile.exports, [
+    { export: "f", symbol: "x_f", params: ["bytes"], returns: "f64" },
+  ]);
+  assert.equal(profile.abi.instance_per_thread, true);
+  assert.equal(profile.callbacks, undefined);
+});
+
+test("native:build の引数を検証する", () => {
+  // Act / Assert
+  assert.deepEqual(parseBuildArgs([]), { target: "host" });
+  assert.deepEqual(parseBuildArgs(["--target", "aarch64-linux-android"]), {
+    target: "aarch64-linux-android",
+  });
+  for (const args of [["--target"], ["--target", "../x"], ["x"]]) {
+    assert.throws(() => parseBuildArgs(args), /usage/);
+  }
+});

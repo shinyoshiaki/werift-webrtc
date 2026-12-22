@@ -1,0 +1,17 @@
+// Product facade of the werift native library (`scriptc build --lib`).
+// Only re-exports: each vertical slice lives in slices/, and native/profile.json
+// lists the exports that become C symbols.
+
+export { nativeLastError, nativeSchemaHash } from "./slices/library.mts";
+export {
+  turnClientClosed,
+  turnClientData,
+  turnFree,
+  turnNew,
+  turnPollOutput,
+  turnPollTimeout,
+  turnRelayBindFailed,
+  turnRelayBound,
+  turnRelayPacket,
+  turnTimer,
+} from "./slices/turnServer.mts";

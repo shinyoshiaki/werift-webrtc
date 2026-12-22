@@ -1,0 +1,358 @@
+// TURN / STUN server slice: TurnServerProtocol behind numeric session IDs.
+// No exception may leave an export (scriptc aborts the process on one).
+
+import {
+  type TurnServerAction,
+  TurnServerProtocol,
+} from "../../packages/ice-server/src/turn/protocol.ts";
+import {
+  decodeTurnConfig,
+  encodeTurnOutputBindRelay,
+  encodeTurnOutputCloseClient,
+  encodeTurnOutputCloseRelay,
+  encodeTurnOutputError,
+  encodeTurnOutputIgnored,
+  encodeTurnOutputSendClient,
+  encodeTurnOutputSendRelay,
+  Transport,
+  type TurnConfig,
+  TurnIgnoreReason,
+} from "../generated/schema.mts";
+import {
+  errorMessage,
+  RESULT_FAILED,
+  RESULT_INVALID_ARGUMENT,
+  RESULT_UNKNOWN_SESSION,
+  setLastError,
+} from "./library.mts";
+
+type StreamTransport = "tcp" | "tls";
+type ClientTransport = "udp" | StreamTransport;
+
+function transportName(value: number): ClientTransport | undefined {
+  if (value === Transport.udp) return "udp";
+  if (value === Transport.tcp) return "tcp";
+  if (value === Transport.tls) return "tls";
+  return undefined;
+}
+
+function transportValue(name: string): number {
+  if (name === "tcp") return Transport.tcp;
+  if (name === "tls") return Transport.tls;
+  return Transport.udp;
+}
+
+function ignoreReasonValue(reason: string): number {
+  switch (reason) {
+    case "binding-indication":
+      return TurnIgnoreReason.bindingIndication;
+    case "malformed":
+      return TurnIgnoreReason.malformed;
+    case "non-request":
+      return TurnIgnoreReason.nonRequest;
+    case "non-stun":
+      return TurnIgnoreReason.nonStun;
+    case "unknown-channel":
+      return TurnIgnoreReason.unknownChannel;
+    case "unknown-client":
+      return TurnIgnoreReason.unknownClient;
+    case "unknown-relay":
+      return TurnIgnoreReason.unknownRelay;
+    case "unsupported-indication":
+      return TurnIgnoreReason.unsupportedIndication;
+    default:
+      return TurnIgnoreReason.unsupportedMethod;
+  }
+}
+
+/** The protocol's client ID: the transport and the remote address identify a client. */
+function clientIdOf(transport: string, addr: string, port: number): string {
+  return `${transport}|${port}|${addr}`;
+}
+
+class TurnSession {
+  /** Host clock of the call being handled. */
+  now = 0;
+  /** Next `turnTimer` time, negative without one. */
+  timeoutAt = -1;
+  readonly protocol: TurnServerProtocol;
+  /** Encoded outputs; `outputs[outputHead]` is the oldest. */
+  private outputs: Buffer[] = [];
+  private outputHead = 0;
+  /** Relayed address of every open relay socket, by relay ID. */
+  private readonly relayedAddresses = new Map<string, [string, number]>();
+
+  constructor(config: TurnConfig) {
+    const passwords = new Map<string, string>();
+    for (const credential of config.credentials) {
+      passwords.set(credential.username, credential.password);
+    }
+    this.protocol = new TurnServerProtocol({
+      realm: config.realm,
+      software: config.software,
+      allocationLifetime: config.allocationLifetime,
+      permissionLifetime: config.permissionLifetime,
+      channelLifetime: config.channelLifetime,
+      nonceLifetime: config.nonceLifetime,
+      maxAllocations: config.maxAllocations,
+      passwordAlgorithms: config.passwordAlgorithms?.map((value) => {
+        if (value !== 1 && value !== 2) {
+          throw new Error(`unknown password algorithm ${value}`);
+        }
+        return value;
+      }),
+      getPassword: (username) => passwords.get(username),
+      now: () => this.now,
+    });
+  }
+
+  get pendingOutputs(): number {
+    return this.outputs.length - this.outputHead;
+  }
+
+  bindRelay(relayId: string, address: [string, number]): void {
+    this.relayedAddresses.set(relayId, address);
+  }
+
+  hasRelay(relayId: string): boolean {
+    return this.relayedAddresses.has(relayId);
+  }
+
+  relayedAddress(relayId: string): [string, number] {
+    return this.relayedAddresses.get(relayId) ?? ["0.0.0.0", 0];
+  }
+
+  /** Queues the outputs of one protocol step and takes over its next timer. */
+  enqueue(actions: TurnServerAction[]): void {
+    // Every step reports the next timer when there is one.
+    this.timeoutAt = -1;
+    for (const action of actions) {
+      switch (action.type) {
+        case "send-client":
+          this.push(
+            encodeTurnOutputSendClient(
+              transportValue(action.transport),
+              { ip: action.remoteAddress[0], port: action.remoteAddress[1] },
+              action.data,
+            ),
+          );
+          break;
+        case "send-relay":
+          this.push(
+            encodeTurnOutputSendRelay(
+              action.relayId,
+              { ip: action.remoteAddress[0], port: action.remoteAddress[1] },
+              action.data,
+            ),
+          );
+          break;
+        case "bind-relay":
+          this.push(
+            encodeTurnOutputBindRelay(action.allocationId, action.relayId),
+          );
+          break;
+        case "close-relay":
+          this.relayedAddresses.delete(action.relayId);
+          this.push(encodeTurnOutputCloseRelay(action.relayId));
+          break;
+        case "close-client": {
+          const [transport, port, ip] = action.clientId.split("|");
+          this.push(
+            encodeTurnOutputCloseClient(transportValue(transport), {
+              ip,
+              port: Number(port),
+            }),
+          );
+          break;
+        }
+        case "schedule-timeout":
+          this.timeoutAt = action.at;
+          break;
+        case "ignore":
+          this.push(encodeTurnOutputIgnored(ignoreReasonValue(action.reason)));
+          break;
+      }
+    }
+  }
+
+  fail(error: unknown): void {
+    this.push(encodeTurnOutputError(errorMessage(error)));
+  }
+
+  /** Takes the oldest output; empty without one. */
+  takeOutput(): Buffer {
+    // The explicit check also narrows the element type for scriptc (SC4003).
+    const output = this.outputs[this.outputHead];
+    if (output === undefined) return Buffer.alloc(0);
+    this.outputHead++;
+    if (this.outputHead === this.outputs.length) {
+      this.outputs = [];
+      this.outputHead = 0;
+    }
+    return output;
+  }
+
+  private push(output: Buffer): void {
+    this.outputs.push(output);
+  }
+}
+
+/**
+ * Live sessions by ID. Module state because the scriptc library ABI has no
+ * object handles: a number is all the host can hold (docs/design/
+ * sans-io-followup-plan.md 8.3). A session lives until `turnFree`.
+ */
+const sessions = new Map<number, TurnSession>();
+let nextSessionId = 1;
+
+/**
+ * Runs one protocol step for session `id` at host time `nowMs`. Returns the
+ * number of queued outputs, or a negative RESULT_* code.
+ */
+function run(
+  id: number,
+  nowMs: number,
+  step: (session: TurnSession) => TurnServerAction[],
+): number {
+  const session = sessions.get(id);
+  if (!session) return RESULT_UNKNOWN_SESSION;
+  if (!Number.isFinite(nowMs) || nowMs < 0) return RESULT_INVALID_ARGUMENT;
+  try {
+    session.now = nowMs;
+    session.enqueue(step(session));
+    return session.pendingOutputs;
+  } catch (error) {
+    session.fail(error);
+    return RESULT_FAILED;
+  }
+}
+
+const validPort = (port: number): boolean => port <= 0xffff;
+
+export function turnNew(config: Uint8Array): number {
+  try {
+    const session = new TurnSession(decodeTurnConfig(Buffer.from(config)));
+    const id = nextSessionId++;
+    sessions.set(id, session);
+    setLastError("");
+    return id;
+  } catch (error) {
+    setLastError(errorMessage(error));
+    return 0;
+  }
+}
+
+export function turnClientData(
+  id: number,
+  nowMs: number,
+  transport: number,
+  addr: string,
+  port: number,
+  data: Uint8Array,
+): number {
+  const name = transportName(transport);
+  if (name === undefined || !validPort(port)) return RESULT_INVALID_ARGUMENT;
+  return run(id, nowMs, (session) =>
+    name === "udp"
+      ? session.protocol.handleClientDatagram({
+          clientId: clientIdOf(name, addr, port),
+          data: Buffer.from(data),
+          remoteAddress: [addr, port],
+          transport: name,
+        })
+      : session.protocol.handleTcpChunk({
+          clientId: clientIdOf(name, addr, port),
+          data: Buffer.from(data),
+          remoteAddress: [addr, port],
+          transport: name,
+        }),
+  );
+}
+
+export function turnClientClosed(
+  id: number,
+  nowMs: number,
+  transport: number,
+  addr: string,
+  port: number,
+): number {
+  const name = transportName(transport);
+  if (name === undefined || !validPort(port)) return RESULT_INVALID_ARGUMENT;
+  return run(id, nowMs, (session) =>
+    session.protocol.handleClientClosed({
+      clientId: clientIdOf(name, addr, port),
+    }),
+  );
+}
+
+export function turnRelayPacket(
+  id: number,
+  nowMs: number,
+  relayId: string,
+  addr: string,
+  port: number,
+  data: Uint8Array,
+): number {
+  if (!validPort(port)) return RESULT_INVALID_ARGUMENT;
+  return run(id, nowMs, (session) =>
+    session.protocol.handleRelayPacket({
+      relayId,
+      data: Buffer.from(data),
+      remoteAddress: [addr, port],
+      localAddress: session.relayedAddress(relayId),
+    }),
+  );
+}
+
+export function turnRelayBound(
+  id: number,
+  nowMs: number,
+  allocationId: string,
+  relayId: string,
+  addr: string,
+  port: number,
+): number {
+  if (!validPort(port)) return RESULT_INVALID_ARGUMENT;
+  return run(id, nowMs, (session) => {
+    const actions = session.protocol.handleRelayBound({
+      allocationId,
+      relayId,
+      relayedAddress: [addr, port],
+    });
+    if (!actions.some((action) => action.type === "ignore")) {
+      session.bindRelay(relayId, [addr, port]);
+    } else if (!session.hasRelay(relayId)) {
+      // The allocation expired or was deleted while the host opened the socket.
+      actions.push({ type: "close-relay", relayId });
+    }
+    return actions;
+  });
+}
+
+export function turnRelayBindFailed(
+  id: number,
+  nowMs: number,
+  allocationId: string,
+): number {
+  return run(id, nowMs, (session) =>
+    session.protocol.handleRelayBindFailure({ allocationId }),
+  );
+}
+
+export function turnTimer(id: number, nowMs: number): number {
+  return run(id, nowMs, (session) => session.protocol.handleTimer(nowMs));
+}
+
+export function turnPollOutput(id: number): Uint8Array {
+  const session = sessions.get(id);
+  if (session === undefined) return Buffer.alloc(0);
+  return session.takeOutput();
+}
+
+export function turnPollTimeout(id: number): number {
+  return sessions.get(id)?.timeoutAt ?? -1;
+}
+
+export function turnFree(id: number): void {
+  sessions.delete(id);
+}

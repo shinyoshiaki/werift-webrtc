@@ -1,0 +1,23 @@
+[package]
+name = "werift"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.90"
+license = "MIT"
+description = "Native library of werift: Sans-I/O protocol code compiled from TypeScript, with I/O and bindings in Rust"
+publish = false
+
+[lib]
+name = "werift"
+crate-type = ["lib"]
+
+[dependencies]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[dev-dependencies]
+aws-lc-rs = "=1.20.0"

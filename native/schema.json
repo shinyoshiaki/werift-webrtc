@@ -1,0 +1,164 @@
+{
+  "format": 1,
+  "enums": {
+    "Transport": {
+      "doc": "Client transport.",
+      "values": { "udp": 1, "tcp": 2, "tls": 3 }
+    },
+    "TurnIgnoreReason": {
+      "doc": "Why the TURN server produced nothing for an input.",
+      "values": {
+        "bindingIndication": 1,
+        "malformed": 2,
+        "nonRequest": 3,
+        "nonStun": 4,
+        "unknownChannel": 5,
+        "unknownClient": 6,
+        "unknownRelay": 7,
+        "unsupportedIndication": 8,
+        "unsupportedMethod": 9
+      }
+    }
+  },
+  "structs": {
+    "Address": {
+      "doc": "IP address (text form) and port.",
+      "fields": [
+        ["ip", "string"],
+        ["port", "u16"]
+      ]
+    },
+    "TurnCredential": {
+      "doc": "Long-term credential of one user.",
+      "redact": ["password"],
+      "fields": [
+        ["username", "string"],
+        ["password", "string"]
+      ]
+    },
+    "TurnConfig": {
+      "doc": "Configuration of a TURN / STUN server session. Lifetimes are in seconds; an absent field uses the protocol default.",
+      "fields": [
+        ["realm", "string"],
+        ["credentials", "TurnCredential[]"],
+        ["software", "string?"],
+        ["allocationLifetime", "u32?"],
+        ["permissionLifetime", "u32?"],
+        ["channelLifetime", "u32?"],
+        ["nonceLifetime", "u32?"],
+        ["maxAllocations", "u32?"],
+        ["passwordAlgorithms", "u16[]?"]
+      ]
+    }
+  },
+  "unions": {
+    "TurnInput": {
+      "doc": "One input of a TURN / STUN server session. A batch is the encodings back to back.",
+      "variants": {
+        "clientData": {
+          "tag": 1,
+          "doc": "A UDP datagram, or a chunk of a TCP / TLS stream, from a client.",
+          "fields": [
+            ["transport", "Transport"],
+            ["address", "Address"],
+            ["data", "bytes"]
+          ]
+        },
+        "clientClosed": {
+          "tag": 2,
+          "doc": "The connection of a TCP / TLS client ended.",
+          "fields": [
+            ["transport", "Transport"],
+            ["address", "Address"]
+          ]
+        },
+        "relayPacket": {
+          "tag": 3,
+          "doc": "A datagram a peer sent to a relay socket.",
+          "fields": [
+            ["relayId", "string"],
+            ["address", "Address"],
+            ["data", "bytes"]
+          ]
+        },
+        "relayBound": {
+          "tag": 4,
+          "doc": "The relay socket of a bindRelay output is open; address is the relayed address told to the client.",
+          "fields": [
+            ["allocationId", "string"],
+            ["relayId", "string"],
+            ["address", "Address"]
+          ]
+        },
+        "relayBindFailed": {
+          "tag": 5,
+          "doc": "The relay socket of a bindRelay output could not be opened.",
+          "fields": [["allocationId", "string"]]
+        }
+      }
+    },
+    "TurnOutput": {
+      "doc": "One output of a TURN / STUN server session. A batch is the encodings back to back.",
+      "variants": {
+        "error": {
+          "tag": 1,
+          "doc": "An exception in the protocol code while an input was handled. The session stays usable.",
+          "fields": [["message", "string"]]
+        },
+        "sendClient": {
+          "tag": 2,
+          "doc": "Send data to a client.",
+          "fields": [
+            ["transport", "Transport"],
+            ["address", "Address"],
+            ["data", "bytes"]
+          ]
+        },
+        "sendRelay": {
+          "tag": 3,
+          "doc": "Send data to a peer from a relay socket.",
+          "fields": [
+            ["relayId", "string"],
+            ["address", "Address"],
+            ["data", "bytes"]
+          ]
+        },
+        "bindRelay": {
+          "tag": 4,
+          "doc": "Open a relay socket and report the result with relayBound or relayBindFailed.",
+          "fields": [
+            ["allocationId", "string"],
+            ["relayId", "string"]
+          ]
+        },
+        "closeRelay": {
+          "tag": 5,
+          "doc": "Close a relay socket.",
+          "fields": [["relayId", "string"]]
+        },
+        "closeClient": {
+          "tag": 6,
+          "doc": "Close the connection of a TCP / TLS client.",
+          "fields": [
+            ["transport", "Transport"],
+            ["address", "Address"]
+          ]
+        },
+        "ignored": {
+          "tag": 7,
+          "doc": "The input was dropped.",
+          "fields": [["reason", "TurnIgnoreReason"]]
+        }
+      }
+    }
+  },
+  "emit": {
+    "ts": { "encode": ["TurnOutput"], "decode": ["TurnConfig"] },
+    "rust": {
+      "encode": ["TurnConfig", "TurnInput", "TurnOutput"],
+      "decode": ["TurnInput", "TurnOutput"]
+    },
+    "kotlin": { "encode": ["TurnInput"], "decode": ["TurnOutput"] },
+    "swift": { "encode": ["TurnInput"], "decode": ["TurnOutput"] }
+  }
+}

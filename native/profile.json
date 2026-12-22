@@ -1,0 +1,124 @@
+{
+  "name": "werift_native",
+  "prefix": "werift_",
+  "exports": [
+    {
+      "export": "nativeSchemaHash",
+      "symbol": "werift_schema_hash",
+      "params": [],
+      "returns": "string",
+      "doc": "Hash of profile.json and schema.json this archive was built from. Compare it with WERIFT_SCHEMA_HASH before any other call."
+    },
+    {
+      "export": "nativeLastError",
+      "symbol": "werift_last_error",
+      "params": [],
+      "returns": "string",
+      "doc": "Message of the last failed *_new call (empty after a successful one)."
+    },
+    {
+      "export": "turnNew",
+      "symbol": "werift_turn_new",
+      "params": [["config", "bytes"]],
+      "returns": "f64",
+      "doc": "Creates a TURN / STUN server session from an encoded TurnConfig. Returns its ID, or 0 on failure (see werift_last_error)."
+    },
+    {
+      "export": "turnClientData",
+      "symbol": "werift_turn_client_datagram",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["transport", "u32"],
+        ["addr", "string"],
+        ["port", "u32"],
+        ["data", "bytes"]
+      ],
+      "returns": "f64",
+      "doc": "A UDP datagram, or a chunk of a TCP / TLS stream, from a client. transport is a Transport value."
+    },
+    {
+      "export": "turnClientClosed",
+      "symbol": "werift_turn_client_closed",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["transport", "u32"],
+        ["addr", "string"],
+        ["port", "u32"]
+      ],
+      "returns": "f64",
+      "doc": "The connection of a TCP / TLS client ended."
+    },
+    {
+      "export": "turnRelayPacket",
+      "symbol": "werift_turn_relay_packet",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["relay_id", "string"],
+        ["addr", "string"],
+        ["port", "u32"],
+        ["data", "bytes"]
+      ],
+      "returns": "f64",
+      "doc": "A datagram a peer sent to a relay socket."
+    },
+    {
+      "export": "turnRelayBound",
+      "symbol": "werift_turn_relay_bound",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["allocation_id", "string"],
+        ["relay_id", "string"],
+        ["addr", "string"],
+        ["port", "u32"]
+      ],
+      "returns": "f64",
+      "doc": "The relay socket of a bindRelay output is open at the relayed address addr:port."
+    },
+    {
+      "export": "turnRelayBindFailed",
+      "symbol": "werift_turn_relay_bind_failed",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["allocation_id", "string"]
+      ],
+      "returns": "f64",
+      "doc": "The relay socket of a bindRelay output could not be opened."
+    },
+    {
+      "export": "turnTimer",
+      "symbol": "werift_turn_timer",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"]
+      ],
+      "returns": "f64",
+      "doc": "Runs the work that is due at now_ms (see werift_turn_poll_timeout)."
+    },
+    {
+      "export": "turnPollOutput",
+      "symbol": "werift_turn_poll_output",
+      "params": [["id", "f64"]],
+      "returns": "bytes",
+      "doc": "Takes the oldest queued output (an encoded TurnOutput). Empty when there is none."
+    },
+    {
+      "export": "turnPollTimeout",
+      "symbol": "werift_turn_poll_timeout",
+      "params": [["id", "f64"]],
+      "returns": "f64",
+      "doc": "Time (same clock as now_ms) at which to call werift_turn_timer, or a negative value when no timer is needed."
+    },
+    {
+      "export": "turnFree",
+      "symbol": "werift_turn_free",
+      "params": [["id", "f64"]],
+      "returns": "void",
+      "doc": "Drops the session. An unknown ID is ignored."
+    }
+  ]
+}
