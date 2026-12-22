@@ -50,6 +50,7 @@ describe("check list failure grace property", () => {
       try {
         // Act: a の全 pair が失敗するまで待ち、相手が check を始める時刻まで待つ
         await waitUntil(peer.allPairsFailed);
+        const failedPair = peer.a.candidatePairs[0]!;
         if (start !== undefined) {
           const wait = peer.startedAt + start - Date.now();
           if (wait > 0) await delay(wait);
@@ -66,6 +67,7 @@ describe("check list failure grace property", () => {
           exercised.recovered++;
           await expect(peer.connecting).resolves.toBeUndefined();
           expect(peer.a.state).toBe("connected");
+          expect(peer.a.nominated).toBe(failedPair);
         } else {
           // Assert K2: 猶予が過ぎてから reject し、failed になる
           exercised.failed++;

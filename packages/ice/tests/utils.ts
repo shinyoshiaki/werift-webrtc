@@ -5587,11 +5587,13 @@ export async function arrangeLateCheckingPeer(
   incomingCheckTimeout: number,
   options: Partial<IceOptions> = {},
 ) {
-  const host = getHostAddresses(true, false)[0]!;
+  // Keep the peer's source equal to its signalled address. On multi-NIC
+  // hosts a route through another interface can create a new prflx pair
+  // instead of triggering the failed one.
   const shared = {
     useIpv6: false,
     stunServer: undefined,
-    interfaceAddresses: { udp4: host },
+    interfaceAddresses: { udp4: "127.0.0.1" },
     connectivityCheckRto: FAST_CONNECTIVITY_CHECK_RTO,
     ...options,
   };

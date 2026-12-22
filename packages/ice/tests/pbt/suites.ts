@@ -23,6 +23,11 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/checkRto/checkRtoProperty.test.ts",
       prefix: "WERIFT_ICE_CHECK_RTO",
     },
+    nominationTimeout: {
+      file: "tests/pbt/nominationTimeout/nominationTimeoutProperty.test.ts",
+      prefix: "WERIFT_ICE_NOMINATION_TIMEOUT",
+      seeds: 32,
+    },
     checkRtoCancellation: {
       file: "tests/pbt/checkRto/checkRtoCancelProperty.test.ts",
       prefix: "WERIFT_ICE_CHECK_RTO_CANCEL",

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { CandidatePairState } from "../../src/iceBase";
 import {
@@ -15,7 +15,7 @@ import {
 /**
  * Regression scenarios S1-S8 of the connectivity check RTO/lifetime change.
  *
- * S1-S5 run with the default schedule scaled by 0.1 (500/1000/2000/2000/2000
+ * S1-S5 (except S2) run with the default schedule scaled by 0.1 (500/1000/2000/2000/2000
  * ms -> 50/100/200/200/200 ms, lifetime 750 ms) so the ratios and retry
  * positions match production without slow tests. The default schedule itself
  * is checked in real time by
@@ -107,14 +107,16 @@ describe("connectivity check lifetime scenarios", () => {
   });
 
   // develop (`7ec2895b`) の実測と同じ S2 条件 (両側 NAT フィルタ + 開始 0.2 s
-  // ずれ + 全送信を覆う 1 s の初期損失、grace 3 s) を 0.1 倍スケールで再現する。
-  const S2_CONDITION = { offsetMs: 200 * SCALE, burstMs: 1000 * SCALE };
-  const S2_GRACE_SECONDS = 3 * SCALE;
+  // ずれ + 全送信を覆う 1 s の初期損失、grace 3 s) を 0.5 倍スケールで再現する。
+  // 最後の送信と損失終了の差が 0.1 倍では 5 ms しかなく、負荷で順序が逆転する。
+  const S2_SCALE = 0.5;
+  const S2_CONDITION = { offsetMs: 200 * S2_SCALE, burstMs: 1000 * S2_SCALE };
+  const S2_GRACE_SECONDS = 3 * S2_SCALE;
 
   test("S2 baseline: the develop schedule deadlocks both sides under NAT filters, offset and an initial loss burst", async () => {
-    // Arrange: develop の 50/100/200/400/800 ms スケジュール (0.1 倍) を注入する。
+    // Arrange: develop の 50/100/200/400/800 ms スケジュール (0.5 倍) を注入する。
     const options = {
-      connectivityCheckRto: developConnectivityCheckRto(SCALE),
+      connectivityCheckRto: developConnectivityCheckRto(S2_SCALE),
       incomingCheckTimeout: S2_GRACE_SECONDS,
     };
 
@@ -131,15 +133,19 @@ describe("connectivity check lifetime scenarios", () => {
     // Assert: develop 実測と同じく各側 1 transaction (5 送信、再送 4 回ずつ) で尽きる。
     expect(result.requestsSent).toEqual([1, 1]);
     expect(result.retransmissionsSent).toBe(8);
-    // Assert: 失敗は寿命 (0.155 s) ではなく grace (0.3 s) の満了で起きる。
+    // Assert: 失敗は寿命 (0.775 s) ではなく grace (1.5 s) の満了で起きる。
     expect(result.elapsedMs).toBeGreaterThanOrEqual(S2_GRACE_SECONDS * 1000);
     expect(result.elapsedMs).toBeLessThan(S2_GRACE_SECONDS * 1000 + 1000);
   });
 
   test("S2: the same condition connects with the new default schedule", async () => {
-    // Arrange: 新しい既定スケジュール (0.1 倍) と baseline と同じ grace を使う。
+    // Arrange: 新しい既定スケジュール (0.5 倍) と baseline と同じ grace を使う。
     const options = {
-      connectivityCheckRto: RTO,
+      connectivityCheckRto: {
+        ...RTO,
+        initialMs: 500 * S2_SCALE,
+        maxMs: 2000 * S2_SCALE,
+      },
       incomingCheckTimeout: S2_GRACE_SECONDS,
     };
 
@@ -158,8 +164,10 @@ describe("connectivity check lifetime scenarios", () => {
     // Assert: triggered check に頼らず元の transaction の再送で成立している。
     expect(result.requestsSent).toEqual([1, 1]);
     expect(result.retransmissionsSent).toBeGreaterThan(0);
-    // Assert: 接続は最初の transaction の寿命 (7.5 s の 0.1 倍) 内に収まる。
-    expect(result.elapsedMs).toBeLessThan(S2_CONDITION.offsetMs + 7500 * SCALE);
+    // Assert: 接続は最初の transaction の寿命 (7.5 s の 0.5 倍) 内に収まる。
+    expect(result.elapsedMs).toBeLessThan(
+      S2_CONDITION.offsetMs + 7500 * S2_SCALE,
+    );
   });
 
   test.each([1.0, 1.5, 2.5])(
@@ -293,12 +301,17 @@ describe("connectivity check lifetime scenarios", () => {
           incomingCheckTimeout: BASELINE_GRACE_SECONDS,
         });
         try {
+          // 最後の送信 (75 ms) と最短の損失終了 (80 ms) の差はわずか 5 ms。
+          // 全送信が落ちる条件なので、実ソケットの受信を待たず仮想時計で進める。
+          vi.useFakeTimers();
           const burstMs = burstSeconds * 1000 * SCALE;
           dropOutgoingStunFor(a, burstMs);
           dropOutgoingStunFor(b, burstMs);
 
           // Act: 両側から同時に check する。
-          const results = await Promise.allSettled([a.connect(), b.connect()]);
+          const connecting = Promise.allSettled([a.connect(), b.connect()]);
+          await vi.advanceTimersByTimeAsync(BASELINE_GRACE_SECONDS * 1000 + 50);
+          const results = await connecting;
 
           // Assert: 5 送信 (最後は 0.75 s) がすべてバーストに落ち、両側の pair が
           // FAILED になって grace で失敗する (develop 実測: 再送 4 回ずつ)。
@@ -314,6 +327,7 @@ describe("connectivity check lifetime scenarios", () => {
             pairs.reduce((sum, pair) => sum + pair.retransmissionsSent, 0),
           ).toBe(8);
         } finally {
+          vi.useRealTimers();
           await close();
         }
       },

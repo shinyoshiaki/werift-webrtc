@@ -273,7 +273,12 @@ are bounded to 10 s and retransmissions to 0..8 with a default of 4.
 Set the werift extension `iceConnectivityCheckRto`
 (`IceOptions.connectivityCheckRto`: `initialMs`, `maxMs`,
 `retransmissions`) to override the RTO floor/cap. TCP checks, consent,
-failover backup, gathering and TURN timing are unchanged.
+backup probes, gathering and TURN allocation and refresh keep their deadlines.
+With `iceNomination: "regular"`, losing all replies to three UDP nomination
+transactions delays failure from about 4.65 s to 22.5 s after nomination starts
+at low load and RTT, even with default grace. A failed re-check of an accepted
+provisional path takes about 7.5 s. Rediscovery of a restored alternative path
+can take about 6 s longer if a pending connectivity check times out first.
 
 A peer that cannot trickle is simplest with `"blocking"`. With
 `"standard"` it waits until every transport of the description ended its

@@ -668,9 +668,13 @@ export interface IceOptions {
    *   succeeds later replaces the selection. Consent checks of the selected
    *   pair carry USE-CANDIDATE as well.
    * - `"regular"`: RFC 8445 §8.1.1 regular nomination. Checks carry no
-   *   USE-CANDIDATE; after `nominationDelayMs` (or end-of-candidates) the
-   *   best valid pair is nominated once with a separate check and never
-   *   replaced.
+   *   USE-CANDIDATE. After `nominationDelayMs` (or end-of-candidates),
+   *   the agent nominates the best valid pair and never replaces it. If all responses
+   *   are lost, it tries up to three USE-CANDIDATE transactions on that
+   *   pair before rejecting connect(), independently of incomingCheckTimeout.
+   *   At low load and RTT with default UDP timing this takes about 22.5 s
+   *   (formerly 4.65 s) from the first nomination. A failed live re-check
+   *   of an accepted provisional path takes one transaction (about 7.5 s).
    *
    * Toward an ICE-lite peer the first valid pair is nominated in either mode.
    */

@@ -74,7 +74,8 @@ in `connectivityCheckTransactionOptions`:
 - Override with `IceOptions.connectivityCheckRto` (`initialMs`, `maxMs`,
   `retransmissions`; `PeerConfig.iceConnectivityCheckRto` in `werift`).
   Values below the RFC 500 ms floor are intended for tests and unusual
-  environments.
+  environments. For example, `{ initialMs: 5000 }` uses the default 2000 ms
+  cap. Set `{ initialMs: 5000, maxMs: 5000 }` to wait 5 s per send.
 - The SPED Binding Response replay cache TTL is fixed for the protocol
   (`connectivityCheckReplayCacheTtlMs`, 19,327,382,760 ms = 9 sends ×
   2,147,483,640 ms timer safety bound + 30 s network margin; the LRU holds
@@ -82,6 +83,25 @@ in `connectivityCheckTransactionOptions`:
   peer using a different schedule still gets the identical cached response
   after response loss. `RETRY_RTO` / `RETRY_MAX` stay unchanged for
   gathering and TURN.
+
+### How long connection and recovery can take
+
+At low load and RTT, the default 7.5 s UDP transaction replaces a 1.55 s
+transaction. With no reachable pair, the 30 s incoming-check grace runs
+from the start of `connect()`, alongside the checks. With
+`incomingCheckTimeout: 0`, a single unreachable pair costs the full 7.5 s.
+
+With `nomination: "regular"`, the controlling agent retries the same pair
+if the peer may already have selected it. Losing all replies to the first
+USE-CANDIDATE transaction costs 7.5 s before the next attempt. Losing all
+three causes rejection after about 22.5 s from the first nomination
+(previously 4.65 s), even with default grace. A failed live re-check of an
+accepted provisional path costs one transaction, about 7.5 s.
+
+Backup probes retain their deadlines. A restored path can take about 6 s
+longer to rediscover when an ordinary connectivity check times out before
+the next retry. At the longest retry interval, that sequence can take
+7.5 s + 16 s. See `docs/design/connectivity-check-rto.md` for measurements.
 
 ## MESSAGE-INTEGRITY-SHA256 (RFC 8489)
 

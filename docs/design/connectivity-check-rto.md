@@ -77,7 +77,7 @@ connect in their original transaction (no triggered check: `requestsSent`
 stays 1 per side).
 
 The same comparison is fixed as an executable A/B pair in
-`packages/ice/tests/ice/connectivity-check-scenarios.test.ts` at 0.1 scale
+`packages/ice/tests/ice/connectivity-check-scenarios.test.ts` at 0.5 scale
 (shared Arrange `runBothFilteredLossBurst` in `packages/ice/tests/utils.ts`):
 
 - `S2 baseline: the develop schedule deadlocks ...` injects the develop
@@ -99,8 +99,9 @@ The same comparison is fixed as an executable A/B pair in
   the new-schedule test that must succeed.
 
 The regression tests use the shared `filterUntilSent` NAT filter helper
-(`packages/ice/tests/utils.ts`) for S1/S2 and scaled real-time scenarios for
-S1-S5; the default schedule itself is checked in real time in
+(`packages/ice/tests/utils.ts`) for S1/S2. The S4 baseline uses fake timers
+to preserve the 5 ms gap between the last scaled send and the end of the
+shortest burst. The default schedule itself is checked in real time in
 `tests/ice/connectivity-check-rto.test.ts`. The S2 regression reproduces the
 measured develop deadlock condition (both filters + offset + initial burst)
 and succeeds with the new schedule; S3 and S4 have fixed tests for every
@@ -166,3 +167,43 @@ timers that outlive those paths. Tests cover close, restart, provisional
 replacement and check-handle (checklist completion) cancellation with real
 transactions and option-driven schedules and assert that no send or timer
 remains after the stop point.
+
+## From one UDP transaction to connection failure
+
+The review measured these real-socket tests in
+`packages/ice/tests/ice/nomination.test.ts` on develop at the merge base
+`5112324e2` and on `1dcae22f7`. The times include test setup and scheduling.
+Run `npm test --workspace packages/ice -- -t "nomination over real sockets"`
+to repeat the scenarios.
+
+| What the controlling agent observes | develop | New defaults | Unanswered transactions |
+| --- | ---: | ---: | ---: |
+| All regular nomination responses lost, connect rejects | 4,673 ms | 22,535 ms | 3 |
+| First nomination transaction lost, both peers connect | 1,554 ms | 7,511 ms | 1 |
+| Accepted provisional path fails its live re-check, connect rejects | 1,618 ms | 7,570 ms | 1 |
+
+Keep one UDP policy for these checks. A previous success does not guarantee
+that the next response will arrive promptly. After an unanswered nomination
+the controlled peer may already have selected the path, so the controlling
+agent retries the same pair. Each attempt has a new transaction ID and its
+own retransmissions. For a constant lifetime L, regular nomination can spend
+3 × L waiting for responses. At low load and RTT that is 22.5 s instead of
+4.65 s. The total starts at the first nomination, excludes earlier checks
+and nomination delay, and can grow with load, RTT or configuration.
+The `nominationTimeout` property checks three distinct transactions with
+varying RTO settings.
+
+- The default 30 s incoming-check grace runs from the start of `connect()`.
+  It covers ordinary checklist exhaustion. Abandoning a nomination ends
+  negotiation directly. A pending higher-priority pair can defer ordinary
+  nomination until the quiet period expires (default 300 ms).
+- The preferred provisional path has a separate wait to *appear* (at least
+  3 s). Once present, its live check runs to completion. Failure abandons
+  the nomination to avoid selecting a conflicting path.
+- After a role change, `confirmSelection` can also spend three transactions
+  confirming an existing selection. This is a background operation.
+- A higher-priority alternative checked after selection can time out before
+  the next failover retry. At the 16 s retry interval the sequence takes
+  7.5 + 16 = 23.5 s instead of 1.55 + 16 = 17.55 s. This explains the
+  25 s minimum settling time in `failoverMatrix`. The backup probe itself
+  retains its separate single-send timeout.
