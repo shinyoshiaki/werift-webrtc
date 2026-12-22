@@ -38,7 +38,7 @@ fn main() {
     client.socket.connect(server.local_address()).unwrap();
     let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
     let (session, response) = client.allocate();
-    client.exchange(&session.channel_bind(0x4000, common::v4(peer.local_addr().unwrap())));
+    client.exchange(&session.channel_bind(0x4000, peer.local_addr().unwrap()));
     peer.connect(common::relayed_address(&response)).unwrap();
     let channel = common::channel_data(0x4000, &PAYLOAD);
 

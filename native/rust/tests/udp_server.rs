@@ -37,7 +37,7 @@ fn binding_allocate_and_relay() {
     let client = UdpClient::new(server.local_address());
     let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let peer_address = common::v4(peer.local_addr().unwrap());
+    let peer_address = peer.local_addr().unwrap();
 
     // Act / Assert: STUN Binding は client の送信元を返す
     let response = client.exchange(&common::binding_request());
@@ -100,6 +100,44 @@ fn binding_allocate_and_relay() {
     // Act / Assert: relay を開いたまま止めても、開いている relay は 0 になる
     assert_eq!(server.stats().open_relays, 0);
     assert!(events.recv().is_err(), "the handler is released");
+}
+
+/// `WERIFT_NATIVE_TEST_IPV6` is another address of the host to use, such as one
+/// with two runs of zeros (`fd00:0:0:1::1`).
+#[test]
+fn an_ipv6_client_and_peer_reach_each_other() {
+    // Arrange: client・server・relay・peer がすべて IPv6
+    let ip = std::env::var("WERIFT_NATIVE_TEST_IPV6").unwrap_or("::1".into());
+    let ip: std::net::IpAddr = ip.parse().unwrap();
+    let addresses = UdpTurnServerAddresses {
+        listen: (ip, 0).into(),
+        relay_ip: ip,
+        external_relay_ip: None,
+    };
+    let server = UdpTurnServer::start(&common::config(), addresses, None).unwrap();
+    let client = UdpClient::on(ip, server.local_address());
+    let peer = UdpSocket::bind((ip, 0)).unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let peer_address = peer.local_addr().unwrap();
+    let (session, response) = client.allocate();
+    let relayed = common::relayed_address(&response);
+    client.exchange(&session.create_permission(peer_address));
+    // Act: client から peer へ送る
+    client.send(&common::send_indication(peer_address, b"to the peer"));
+    // Assert: relay を送信元として届く
+    let mut buffer = [0; 100];
+    let (len, from) = peer.recv_from(&mut buffer).unwrap();
+    assert_eq!((&buffer[..len], from), (&b"to the peer"[..], relayed));
+    // Act: peer から、Data indication と channel の両方で返す
+    peer.send_to(b"from the peer", relayed).unwrap();
+    let indication = client.receive();
+    client.exchange(&session.channel_bind(0x4000, peer_address));
+    peer.send_to(b"by the channel", relayed).unwrap();
+    // Assert: permission と channel に合い、client に届く
+    assert_eq!(common::indication_data(&indication), b"from the peer");
+    assert_eq!(common::peer_address(&indication), peer_address);
+    assert_eq!(client.receive(), common::channel_data(0x4000, b"by the channel"));
+    assert_eq!(server.stats().packets_ignored, 0);
 }
 
 #[test]
@@ -205,7 +243,7 @@ fn two_relays_of_one_server_reach_each_other_at_the_external_address() {
     let [(first, first_response), (second, second_response)] =
         [&clients[0], &clients[1]].map(UdpClient::allocate);
     let [first_relay, second_relay] =
-        [&first_response, &second_response].map(|response| common::v4(common::relayed_address(response)));
+        [&first_response, &second_response].map(|response| common::relayed_address(response));
     // Act: 互いの relayed address に permission を作り、片方から送る
     clients[0].exchange(&first.create_permission(second_relay));
     clients[1].exchange(&second.create_permission(first_relay));
@@ -213,7 +251,7 @@ fn two_relays_of_one_server_reach_each_other_at_the_external_address() {
     // Assert: 相手には、permission を作ったアドレスからのデータとして届く
     let indication = clients[1].receive();
     assert_eq!(common::indication_data(&indication), b"hello");
-    assert_eq!(common::peer_address(&indication), first_relay.into());
+    assert_eq!(common::peer_address(&indication), first_relay);
 }
 
 #[test]

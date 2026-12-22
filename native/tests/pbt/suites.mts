@@ -6,6 +6,10 @@ import type { DeepSearchConfig } from "../../../packages/pbt/src/deep.ts";
 
 const config: DeepSearchConfig = {
   suites: {
+    turnAddress: {
+      file: "tests/pbt/turnAddress/turnAddressProperty.test.mts",
+      prefix: "WERIFT_NATIVE_TURN_ADDRESS",
+    },
     turnStream: {
       file: "tests/pbt/turnStream/turnStreamProperty.test.mts",
       prefix: "WERIFT_NATIVE_TURN_STREAM",

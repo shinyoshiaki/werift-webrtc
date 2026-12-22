@@ -31,4 +31,5 @@ significant bit.
 
 ## Throws
 
-`bits` is not a byte, as when it was read past the end
+`bits` is not a byte, as when it was read past the end,
+or `startIndex` is not in it

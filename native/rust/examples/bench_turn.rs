@@ -2,6 +2,7 @@
 //! thread, and through the driver thread one by one and 32 at a time.
 //!
 //! `cargo run --release --example bench_turn`. Prints the median of the rounds.
+//! With the argument `ipv6`, the client and the peer have IPv6 addresses.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -16,10 +17,18 @@ const ROUNDS: usize = 15;
 const PACKETS: usize = 6400;
 const BATCH: usize = 32;
 
+/// IP addresses of the client and the peer.
+fn ips() -> (&'static str, &'static str) {
+    match std::env::args().nth(1).as_deref() {
+        Some("ipv6") => ("2001:db8:0:1::10", "2001:db8:0:2::20"),
+        _ => ("192.0.2.10", "198.51.100.20"),
+    }
+}
+
 fn from_client(data: &[u8]) -> TurnInput<'_> {
     TurnInput::ClientData {
         transport: Transport::Udp,
-        address: common::address("192.0.2.10", 50000),
+        address: common::address(ips().0, 50000),
         data,
     }
 }
@@ -47,9 +56,10 @@ fn allocate(handle: &mut dyn FnMut(TurnInput<'_>) -> Vec<u8>) -> String {
         relay_id,
         address: common::address("203.0.113.1", 49152),
     });
-    handle(from_client(
-        &session.channel_bind(0x4000, "198.51.100.20:40000".parse().unwrap()),
-    ));
+    handle(from_client(&session.channel_bind(
+        0x4000,
+        (ips().1.parse::<std::net::IpAddr>().unwrap(), 40000).into(),
+    )));
     relay_id.to_owned()
 }
 
@@ -87,7 +97,7 @@ fn main() {
     fn relayed<'a>(relay_id: &'a str, data: &'a [u8]) -> TurnInput<'a> {
         TurnInput::RelayPacket {
             relay_id,
-            address: common::address("198.51.100.20", 40000),
+            address: common::address(ips().1, 40000),
             data,
         }
     }

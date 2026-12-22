@@ -132,26 +132,27 @@ test("壊れた定義を拒否する", () => {
     ],
   ];
   for (const [change, message] of cases) {
-    // Arrange / Act / Assert
+    // Act / Assert: 壊した箇所を示す理由で拒否する
     assert.throws(() => createModel(...arrangeDefinition(change)), message);
   }
 });
 
 test("型の表記を分解する", () => {
-  // Act / Assert
+  // Act / Assert: 基本の型と、list・optional の指定に分かれる
   assert.deepEqual(parseType("u16[]?", {}, {}), {
     base: "u16",
     kind: "scalar",
     list: true,
     optional: true,
   });
+  // Act / Assert: 指定の順が逆の表記は受け付けない
   assert.throws(() => parseType("u16?[]", {}, {}), /invalid type/);
 });
 
 test("scriptc の profile には型だけを渡す", () => {
   // Arrange
   const model = createModel(...arrangeDefinition());
-  // Act
+  // Act: 定義から、scriptc に渡す profile を作る
   const profile = scriptcProfile(model, "/entry.mts");
   // Assert: 引数名と説明は scriptc の profile の形式にない
   assert.deepEqual(profile.exports, [
@@ -162,11 +163,12 @@ test("scriptc の profile には型だけを渡す", () => {
 });
 
 test("native:build の引数を検証する", () => {
-  // Act / Assert
+  // Act / Assert: 省略時は host 向けで、target の名前を受け取る
   assert.deepEqual(parseBuildArgs([]), { target: "host" });
   assert.deepEqual(parseBuildArgs(["--target", "aarch64-linux-android"]), {
     target: "aarch64-linux-android",
   });
+  // Act / Assert: 値のない指定・パスを含む名前・未知の引数は、使い方を示して断る
   for (const args of [["--target"], ["--target", "../x"], ["x"]]) {
     assert.throws(() => parseBuildArgs(args), /usage/);
   }

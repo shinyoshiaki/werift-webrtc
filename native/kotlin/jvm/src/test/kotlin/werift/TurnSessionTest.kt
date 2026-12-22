@@ -1,5 +1,8 @@
 package werift
 
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import kotlin.concurrent.thread
@@ -14,20 +17,21 @@ import kotlin.test.assertNull
 private val clientAddress = Address("192.0.2.10", 50000)
 private val peerAddress = InetSocketAddress("198.51.100.20", 40000)
 
-fun fromClient(message: ByteArray) = TurnInput.ClientData(Transport.UDP, clientAddress, ByteBuffer.wrap(message))
+fun fromClient(message: ByteArray, client: Address = clientAddress) =
+    TurnInput.ClientData(Transport.UDP, client, ByteBuffer.wrap(message))
 
 private fun ByteBuffer.toArray() = ByteArray(remaining()).also { duplicate().get(it) }
 
-private fun TurnSession.exchange(message: ByteArray): ByteArray =
-    assertIs<TurnOutput.SendClient>(step(0.0, fromClient(message)).first()).data.toArray()
+private fun TurnSession.exchange(message: ByteArray, client: Address = clientAddress): ByteArray =
+    assertIs<TurnOutput.SendClient>(step(0.0, fromClient(message, client)).first()).data.toArray()
 
 /** Allocates with a channel to the peer and returns the relay ID. */
-fun TurnSession.allocate(): String {
-    val credentials = Credentials(exchange(firstAllocate()))
-    val bind = assertIs<TurnOutput.BindRelay>(step(0.0, fromClient(credentials.allocate())).first())
+fun TurnSession.allocate(client: Address = clientAddress, peer: InetSocketAddress = peerAddress): String {
+    val credentials = Credentials(exchange(firstAllocate(), client))
+    val bind = assertIs<TurnOutput.BindRelay>(step(0.0, fromClient(credentials.allocate(), client)).first())
     val bound = TurnInput.RelayBound(bind.allocationId, bind.relayId, Address("203.0.113.1", 49152))
     assertIs<TurnOutput.SendClient>(step(0.0, bound).first())
-    exchange(credentials.channelBind(0x4000, peerAddress))
+    exchange(credentials.channelBind(0x4000, peer), client)
     return bind.relayId
 }
 
@@ -109,6 +113,36 @@ class TurnSessionTest {
             val expired = session.step(assertNotNull(session.nextTimeoutMs) + 3_600_000)
             // Assert: timer が動いて relay が閉じる
             assertEquals(listOf<TurnOutput>(TurnOutput.CloseRelay(relayId)), expired)
+        }
+    }
+
+    /** JVM の hostAddress は IPv6 を縮めずに書くが そのまま渡せる */
+    @Test
+    fun ipv6AddressesOfTheJvmAreFound() {
+        val loopback = InetAddress.getByName("::1")
+        DatagramSocket(0, loopback).use { relay ->
+            DatagramSocket(0, loopback).use { peer ->
+                TurnSession(testConfig).use { session ->
+                    // Arrange: IPv6 の client が、実際の socket の peer に channel を作る
+                    val client = Address(loopback.hostAddress, 50000)
+                    val relayId = session.allocate(client, InetSocketAddress(loopback, peer.localPort))
+                    peer.send(DatagramPacket(byteArrayOf(4, 5), 2, relay.localSocketAddress))
+                    relay.soTimeout = 5000
+                    val packet = DatagramPacket(ByteArray(100), 100)
+                    relay.receive(packet)
+                    // Act: 受け取った packet を、送信元の hostAddress のまま渡す
+                    val from = Address(packet.address.hostAddress, packet.port)
+                    val data = ByteBuffer.wrap(packet.data, 0, packet.length)
+                    val outputs = session.step(1.0, TurnInput.RelayPacket(relayId, from, data))
+                    // Assert: channel に合って client に届き、宛先は縮めた表記になる
+                    assertEquals("0:0:0:0:0:0:0:1", from.ip)
+                    val expected = ByteBuffer.wrap(channelData(0x4000, byteArrayOf(4, 5)))
+                    assertEquals(
+                        listOf<TurnOutput>(TurnOutput.SendClient(Transport.UDP, Address("::1", 50000), expected)),
+                        outputs,
+                    )
+                }
+            }
         }
     }
 

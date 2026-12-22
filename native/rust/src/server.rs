@@ -335,6 +335,7 @@ struct Loop<'a> {
     relay_tokens: HashMap<String, Token>,
     /// Ports of the open relays.
     relay_ports: HashSet<u16>,
+    local_ips: LocalIps,
     /// By socket, for those that heard a link-local peer.
     scopes: HashMap<Token, Scopes>,
     next_token: usize,
@@ -364,6 +365,7 @@ impl<'a> Loop<'a> {
             relays: HashMap::new(),
             relay_tokens: HashMap::new(),
             relay_ports: HashSet::new(),
+            local_ips: LocalIps::default(),
             scopes: HashMap::new(),
             next_token: FIRST_RELAY,
             ready: VecDeque::new(),
@@ -454,7 +456,7 @@ impl<'a> Loop<'a> {
                 self.scopes.entry(token).or_default().learn(from);
             }
             let from = match relay {
-                Some(_) => advertised_source(from, &self.addresses, &self.relay_ports),
+                Some(_) => advertised_source(from, &self.addresses, &self.relay_ports, &mut self.local_ips),
                 None => from,
             };
             format_ip(&mut self.ip, from.ip());
@@ -664,6 +666,7 @@ fn advertised_source(
     from: SocketAddr,
     addresses: &UdpTurnServerAddresses,
     relay_ports: &HashSet<u16>,
+    local_ips: &mut LocalIps,
 ) -> SocketAddr {
     let advertised = addresses.advertised_ip();
     let bound = addresses.relay_ip.to_canonical();
@@ -671,8 +674,10 @@ fn advertised_source(
         return from;
     }
     let ours = if bound.is_unspecified() {
-        // Only an address of this host can be bound.
-        std::net::UdpSocket::bind((from.ip(), 0)).is_ok()
+        local_ips.contains(from.ip(), Instant::now(), |ip| {
+            // Only an address of this host can be bound.
+            std::net::UdpSocket::bind((ip, 0)).is_ok()
+        })
     } else {
         from.ip() == bound
     };
@@ -680,6 +685,34 @@ fn advertised_source(
         SocketAddr::new(advertised, from.port())
     } else {
         from
+    }
+}
+
+/// Which source addresses belong to this host. Remembered, since asking takes a
+/// socket and a peer may send every packet from the port of an open relay.
+#[derive(Default)]
+struct LocalIps {
+    known: HashMap<IpAddr, (bool, Instant)>,
+}
+
+impl LocalIps {
+    /// Peers choose the addresses, so all are forgotten when it is full.
+    const LIMIT: usize = 1024;
+    /// The addresses of the host can change.
+    const LIFETIME: Duration = Duration::from_secs(5);
+
+    fn contains(&mut self, ip: IpAddr, now: Instant, ask: impl FnOnce(IpAddr) -> bool) -> bool {
+        if let Some(&(local, asked)) = self.known.get(&ip) {
+            if now.duration_since(asked) < Self::LIFETIME {
+                return local;
+            }
+        }
+        if self.known.len() >= Self::LIMIT {
+            self.known.clear();
+        }
+        let local = ask(ip);
+        self.known.insert(ip, (local, now));
+        local
     }
 }
 

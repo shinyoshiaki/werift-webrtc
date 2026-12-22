@@ -173,7 +173,7 @@ impl std::fmt::Debug for SrtpSessionKeys<'_> {
     }
 }
 
-/// IP address (text form) and port.
+/// IP address and port. As an input, ip is any text form of an IPv4 or IPv6 address; a zone ID is ignored and an IPv4-mapped IPv6 address is its IPv4 address. In an output it is one fixed form without a zone ID, so compare it with your own as an address, not as text, and map an IPv4 address again to send from a dual-stack socket that needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Address<'a> {
     pub ip: &'a str,
@@ -293,7 +293,7 @@ impl<'a> TurnConfig<'a> {
     }
 }
 
-/// One input of a TURN / STUN server session. A batch is the encodings back to back.
+/// One input of a TURN / STUN server session. A batch is the encodings back to back. A client is its transport and address: connect at most one listening socket per transport to a session, since two would mix up clients with the same address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnInput<'a> {
     /// A UDP datagram, or a chunk of a TCP / TLS stream, from a client.

@@ -8,6 +8,9 @@
  * transaction ID of indications). On UDP, where the padding of ChannelData is
  * optional (RFC 8656 12.5), Node.js pads it and the facade does not.
  *
+ * The seed picks the transport and IPv4 or IPv6. The facade gets the addresses
+ * as other hosts write them (`turnAddress` covers every form).
+ *
  * CI defaults: 60 seeds, 25 steps. Variables: WERIFT_NATIVE_TURN_NODE_HOST_SEED,
  * _SEEDS, _STEPS.
  */
@@ -46,6 +49,7 @@ import {
 import { NodeHost } from "./nodeHost.mts";
 
 const TRANSPORTS = ["udp", "tcp", "tls"] as const;
+const LOOPBACKS = ["127.0.0.1", "::1"] as const;
 const RANDOM_ATTRIBUTES = [
   "NONCE",
   "MESSAGE-INTEGRITY",
@@ -82,6 +86,12 @@ function comparable(transport: TransportName, frame: Buffer) {
     ),
   };
 }
+
+/** As the JVM writes an address: IPv6 without `::`. */
+const written = ([ip, port]: Address): Address => [
+  ip === "::1" ? "0:0:0:0:0:0:0:1" : ip,
+  port,
+];
 
 /** Runs each operation on both servers and compares what comes out. */
 class Pair {
@@ -140,7 +150,7 @@ class Pair {
           const response = parseMessage(this.node.frames[this.frames.length])!;
           const address = response.getAttributeValue("XOR-RELAYED-ADDRESS");
           this.relay = { id: output.relayId, address };
-          await this.carryOut(this.facade.relayBound(output, address));
+          await this.carryOut(this.facade.relayBound(output, written(address)));
           break;
         }
         case "close-relay":
@@ -150,7 +160,10 @@ class Pair {
         case "close-client":
           this.closed = true;
           await this.carryOut(
-            this.facade.clientClosed(this.transport, this.node.clientAddress),
+            this.facade.clientClosed(
+              this.transport,
+              written(this.node.clientAddress),
+            ),
           );
           break;
         case "ignored":
@@ -183,7 +196,11 @@ class Pair {
     if (this.transport === "udp") {
       this.node.fromClient(forNode);
       await this.carryOut(
-        this.facade.clientData("udp", this.node.clientAddress, forFacade),
+        this.facade.clientData(
+          "udp",
+          written(this.node.clientAddress),
+          forFacade,
+        ),
       );
     } else {
       for (const chunk of chunks(this.random, forNode)) {
@@ -194,7 +211,7 @@ class Pair {
         await this.carryOut(
           this.facade.clientData(
             this.transport,
-            this.node.clientAddress,
+            written(this.node.clientAddress),
             chunk,
           ),
         );
@@ -256,10 +273,10 @@ class Pair {
       const before = this.frames.length;
       await this.node.fromPeer(peer, this.relay.address, data);
       await this.carryOut(
-        this.facade.relayPacket(this.relay.id, address, data),
+        this.facade.relayPacket(this.relay.id, written(address), data),
       );
       if (this.frames.length > before && data.length % 4 !== 0) {
-        cover(`unaligned to a ${this.transport} client`);
+        cover(`unaligned to a ${this.transport} client on ${this.node.ip}`);
       }
       await this.compare();
     } else {
@@ -283,9 +300,12 @@ describe(
     test.each(cases)(
       title("the client and the peers receive the same"),
       async ({ seed }) => {
-        // Arrange: 同じ client と peer を持つ 2 つの server。transport は seed で決める
+        // Arrange: 同じ client と peer を持つ 2 つの server。transport と IP の種別は seed で決める
         const random = seededRandom(seed);
-        const node = await NodeHost.open(TRANSPORTS[seed % 3]);
+        const node = await NodeHost.open(
+          TRANSPORTS[seed % 3],
+          LOOPBACKS[seed % 2],
+        );
         try {
           const pair = new Pair(node, random);
           await pair.challenge();
@@ -300,10 +320,12 @@ describe(
     );
 
     test.skipIf(seedSelected)("the seeds reach every case", () => {
-      // Assert: padding の要る中継をどの transport でも通り、破棄と切断も起きている
+      // Assert: padding の要る中継を、どの transport と IP の種別でも通り、破棄と切断も起きている
       for (const transport of TRANSPORTS) {
-        const name = `unaligned to a ${transport} client`;
-        expect(covered[name], name).toBeGreaterThan(10);
+        for (const ip of LOOPBACKS) {
+          const name = `unaligned to a ${transport} client on ${ip}`;
+          expect(covered[name], name).toBeGreaterThan(10);
+        }
       }
       expect(covered.ignored).toBeGreaterThan(10);
       expect(covered.closed).toBeGreaterThan(0);

@@ -1,5 +1,5 @@
 // A minimal STUN / TURN client for the tests and the benchmark (SHA-256
-// long-term credentials, IPv4).
+// long-term credentials). The sockets are IPv4; peers may be IPv6.
 package werift
 
 import java.net.DatagramPacket
@@ -57,12 +57,17 @@ fun attribute(message: ByteArray, wanted: Int): ByteArray {
     error("attribute 0x${wanted.toString(16)} not found")
 }
 
-private fun xorAddress(address: InetSocketAddress): ByteArray =
-    ByteBuffer.allocate(8)
-        .putShort(1)
+private val transactionId = ByteArray(12) { 7 }
+
+private fun xorAddress(address: InetSocketAddress): ByteArray {
+    val ip = address.address.address
+    val mask = ByteBuffer.allocate(16).putInt(COOKIE).put(transactionId).array()
+    return ByteBuffer.allocate(4 + ip.size)
+        .putShort(if (ip.size == 4) 1 else 2)
         .putShort((address.port xor (COOKIE ushr 16)).toShort())
-        .putInt(ByteBuffer.wrap(address.address.address).int xor COOKIE)
+        .put(ByteArray(ip.size) { (ip[it].toInt() xor mask[it].toInt()).toByte() })
         .array()
+}
 
 private fun readXorAddress(value: ByteArray): InetSocketAddress {
     val input = ByteBuffer.wrap(value, 2, 6)
@@ -78,7 +83,7 @@ fun relayedAddress(message: ByteArray) = readXorAddress(attribute(message, XOR_R
 fun indicationData(message: ByteArray) = attribute(message, DATA)
 
 private class Builder(type: Int) {
-    private val out = ByteBuffer.allocate(2048).putShort(type.toShort()).putShort(0).putInt(COOKIE).put(ByteArray(12) { 7 })
+    private val out = ByteBuffer.allocate(2048).putShort(type.toShort()).putShort(0).putInt(COOKIE).put(transactionId)
 
     fun put(type: Int, value: ByteArray): Builder {
         out.putShort(type.toShort()).putShort(value.size.toShort()).put(value).put(ByteArray(-value.size and 3))

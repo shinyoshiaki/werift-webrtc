@@ -1,6 +1,7 @@
 // TURN / STUN server slice: TurnServerProtocol behind numeric session IDs.
 // No exception may leave an export (scriptc aborts the process on one).
 
+import { canonicalIpAddress } from "../../packages/ice-server/src/stun/ip.ts";
 import { padTurnFrame } from "../../packages/ice-server/src/turn/frame.ts";
 import {
   type TurnServerAction,
@@ -67,9 +68,11 @@ function ignoreReasonValue(reason: string): number {
 }
 
 /** The protocol's client ID: the transport and the remote address identify a client. */
-function clientIdOf(transport: string, addr: string, port: number): string {
-  return `${transport}|${port}|${addr}`;
+function clientIdOf(transport: string, address: [string, number]): string {
+  return `${transport}|${address[1]}|${address[0]}`;
 }
+
+const MAX_KNOWN_ADDRESSES = 1024;
 
 class TurnSession {
   /** Host clock of the call being handled. */
@@ -82,6 +85,9 @@ class TurnSession {
   private outputHead = 0;
   /** Relayed address of every open relay socket, by relay ID. */
   private readonly relayedAddresses = new Map<string, [string, number]>();
+
+  /** Canonical form of the addresses seen lately, by the text of the host. */
+  private readonly addresses = new Map<string, string>();
 
   constructor(config: TurnConfig) {
     const passwords = new Map<string, string>();
@@ -109,6 +115,23 @@ class TurnSession {
 
   get pendingOutputs(): number {
     return this.outputs.length - this.outputHead;
+  }
+
+  /**
+   * The address as the protocol compares it: as text with the one in messages,
+   * while each host writes IPv6 its own way. `undefined` when it is not valid.
+   */
+  address(addr: string, port: number): [string, number] | undefined {
+    if (port > 0xffff) return undefined;
+    let ip = this.addresses.get(addr);
+    if (ip === undefined) {
+      ip = canonicalIpAddress(addr);
+      if (ip === undefined) return undefined;
+      // Anyone can send from a new address, so all are forgotten when it is full.
+      if (this.addresses.size >= MAX_KNOWN_ADDRESSES) this.addresses.clear();
+      this.addresses.set(addr, ip);
+    }
+    return [ip, port];
   }
 
   bindRelay(relayId: string, address: [string, number]): void {
@@ -212,27 +235,28 @@ let nextSessionId = 1;
 
 /**
  * Runs one protocol step for session `id` at host time `nowMs`. Returns the
- * number of queued outputs, or a negative RESULT_* code.
+ * number of queued outputs, or a negative RESULT_* code. A step that finds its
+ * address invalid does nothing and returns `undefined`.
  */
 function run(
   id: number,
   nowMs: number,
-  step: (session: TurnSession) => TurnServerAction[],
+  step: (session: TurnSession) => TurnServerAction[] | undefined,
 ): number {
   const session = sessions.get(id);
   if (!session) return RESULT_UNKNOWN_SESSION;
   if (!Number.isFinite(nowMs) || nowMs < 0) return RESULT_INVALID_ARGUMENT;
   try {
     session.now = nowMs;
-    session.enqueue(step(session));
+    const actions = step(session);
+    if (actions === undefined) return RESULT_INVALID_ARGUMENT;
+    session.enqueue(actions);
     return session.pendingOutputs;
   } catch (error) {
     session.fail(error);
     return RESULT_FAILED;
   }
 }
-
-const validPort = (port: number): boolean => port <= 0xffff;
 
 export function turnNew(config: Uint8Array): number {
   try {
@@ -256,22 +280,24 @@ export function turnClientData(
   data: Uint8Array,
 ): number {
   const name = transportName(transport);
-  if (name === undefined || !validPort(port)) return RESULT_INVALID_ARGUMENT;
-  return run(id, nowMs, (session) =>
-    name === "udp"
+  if (name === undefined) return RESULT_INVALID_ARGUMENT;
+  return run(id, nowMs, (session) => {
+    const address = session.address(addr, port);
+    if (address === undefined) return undefined;
+    return name === "udp"
       ? session.protocol.handleClientDatagram({
-          clientId: clientIdOf(name, addr, port),
+          clientId: clientIdOf(name, address),
           data: Buffer.from(data),
-          remoteAddress: [addr, port],
+          remoteAddress: address,
           transport: name,
         })
       : session.protocol.handleTcpChunk({
-          clientId: clientIdOf(name, addr, port),
+          clientId: clientIdOf(name, address),
           data: Buffer.from(data),
-          remoteAddress: [addr, port],
+          remoteAddress: address,
           transport: name,
-        }),
-  );
+        });
+  });
 }
 
 export function turnClientClosed(
@@ -282,12 +308,14 @@ export function turnClientClosed(
   port: number,
 ): number {
   const name = transportName(transport);
-  if (name === undefined || !validPort(port)) return RESULT_INVALID_ARGUMENT;
-  return run(id, nowMs, (session) =>
-    session.protocol.handleClientClosed({
-      clientId: clientIdOf(name, addr, port),
-    }),
-  );
+  if (name === undefined) return RESULT_INVALID_ARGUMENT;
+  return run(id, nowMs, (session) => {
+    const address = session.address(addr, port);
+    if (address === undefined) return undefined;
+    return session.protocol.handleClientClosed({
+      clientId: clientIdOf(name, address),
+    });
+  });
 }
 
 export function turnRelayPacket(
@@ -298,15 +326,16 @@ export function turnRelayPacket(
   port: number,
   data: Uint8Array,
 ): number {
-  if (!validPort(port)) return RESULT_INVALID_ARGUMENT;
-  return run(id, nowMs, (session) =>
-    session.protocol.handleRelayPacket({
+  return run(id, nowMs, (session) => {
+    const address = session.address(addr, port);
+    if (address === undefined) return undefined;
+    return session.protocol.handleRelayPacket({
       relayId,
       data: Buffer.from(data),
-      remoteAddress: [addr, port],
+      remoteAddress: address,
       localAddress: session.relayedAddress(relayId),
-    }),
-  );
+    });
+  });
 }
 
 export function turnRelayBound(
@@ -317,15 +346,16 @@ export function turnRelayBound(
   addr: string,
   port: number,
 ): number {
-  if (!validPort(port)) return RESULT_INVALID_ARGUMENT;
   return run(id, nowMs, (session) => {
+    const address = session.address(addr, port);
+    if (address === undefined) return undefined;
     const actions = session.protocol.handleRelayBound({
       allocationId,
       relayId,
-      relayedAddress: [addr, port],
+      relayedAddress: address,
     });
     if (!actions.some((action) => action.type === "ignore")) {
-      session.bindRelay(relayId, [addr, port]);
+      session.bindRelay(relayId, address);
     } else if (!session.hasRelay(relayId)) {
       // The allocation expired or was deleted while the host opened the socket.
       actions.push({ type: "close-relay", relayId });

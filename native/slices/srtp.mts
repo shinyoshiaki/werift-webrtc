@@ -6,9 +6,11 @@
 
 import type { SrtpAesProvider } from "../../packages/rtp/src/srtp/cipher/provider.ts";
 import {
+  keyLength,
   ProtectionProfileAeadAes128Gcm,
   ProtectionProfileAes128CmHmacSha1_80,
   type SrtpProfile,
+  saltLength,
 } from "../../packages/rtp/src/srtp/const.ts";
 import { SrtpRolloverCounterOverflowError } from "../../packages/rtp/src/srtp/context/context.ts";
 import { SrtcpContext } from "../../packages/rtp/src/srtp/context/srtcp.ts";
@@ -114,6 +116,16 @@ export function srtpNew(
     const ls = Buffer.from(localSalt);
     const rk = Buffer.from(remoteKey);
     const rs = Buffer.from(remoteSalt);
+    const key = keyLength(known);
+    const salt = saltLength(known);
+    if (
+      lk.length !== key ||
+      rk.length !== key ||
+      ls.length !== salt ||
+      rs.length !== salt
+    ) {
+      throw new Error("invalid SRTP master key or salt length");
+    }
     const session: Session = {
       localRtp: new SrtpContext(lk, ls, known, aes),
       localRtcp: new SrtcpContext(lk, ls, known, aes),

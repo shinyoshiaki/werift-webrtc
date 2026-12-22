@@ -210,6 +210,76 @@ fn relayed_data_keeps_the_frames_of_a_tcp_or_tls_stream() {
 }
 
 #[test]
+fn an_address_may_be_written_in_any_form() {
+    let library = Library::load().unwrap();
+    // The address in the messages, and the forms hosts give it in.
+    for (ip, forms) in [
+        ("::1", &["0:0:0:0:0:0:0:1", "::1", "0000::0001", "::1%lo"] as &[_]),
+        // Two runs of zeros: Rust compresses the longest.
+        (
+            "fd00:0:0:1::1",
+            &["fd00:0:0:1::1", "fd00::1:0:0:0:1", "FD00:0:0:1:0:0:0:1"],
+        ),
+        ("fe80::2", &["fe80::2%eth0", "fe80:0:0:0:0:0:0:2%2"]),
+        ("192.0.2.1", &["::ffff:192.0.2.1", "::ffff:c000:201", "192.0.2.1"]),
+    ] {
+        // Arrange: 最初の表記の client が、同じ IP の peer に permission と channel を作る
+        let mut server = TurnServer::new(&library, &common::config()).unwrap();
+        let mut next = forms.iter().cycle();
+        let mut form = || common::address(next.next().unwrap(), 5000);
+        let peer = std::net::SocketAddr::new(ip.parse().unwrap(), 5000);
+        let mut from_client = |server: &mut TurnServer, data: &[u8]| {
+            server.handle_output(TurnInput::ClientData {
+                transport: Transport::Udp,
+                address: form(),
+                data,
+            })
+        };
+        let challenge = from_client(&mut server, &common::first_allocate());
+        let session = Session::from_challenge(stream_data(&challenge));
+        let bind = from_client(&mut server, &session.allocate());
+        let TurnOutput::BindRelay {
+            allocation_id,
+            relay_id,
+        } = only(&bind)
+        else {
+            panic!("bindRelay expected");
+        };
+        server.handle_output(TurnInput::RelayBound {
+            allocation_id,
+            relay_id,
+            address: common::address(ip, 49152),
+        });
+        from_client(&mut server, &session.channel_bind(0x4000, peer));
+        for form in forms {
+            // Act: peer の packet を、それぞれの表記で渡す
+            let out = server.handle_output(TurnInput::RelayPacket {
+                relay_id,
+                address: common::address(form, 5000),
+                data: b"data",
+            });
+            // Assert: どの表記でも client に届き、宛先は決まった表記になる
+            let TurnOutput::SendClient { address, data, .. } = only(&out) else {
+                panic!("{form}: {:?}", only(&out));
+            };
+            assert_eq!((address.ip, address.port), (ip, 5000), "{form}");
+            assert_eq!(data, common::channel_data(0x4000, b"data"), "{form}");
+        }
+    }
+    // Act / Assert: アドレスでない文字列は、引数のエラーになる
+    let mut server = TurnServer::new(&library, &common::config()).unwrap();
+    let input = TurnInput::ClientData {
+        transport: Transport::Udp,
+        address: common::address("localhost", 1),
+        data: b"",
+    };
+    assert_eq!(
+        server.handle(0.0, &input, &mut Vec::new()),
+        Err(Error::InvalidArgument)
+    );
+}
+
+#[test]
 fn one_library_per_thread() {
     // Arrange
     let library = Library::load().unwrap();

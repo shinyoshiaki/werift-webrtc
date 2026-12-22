@@ -18,7 +18,7 @@ Instructions for coding agents working in `native/` and `tools/native/`.
 6. Keep `include/weriftrs.h`, `rust/ffi/src/capi.rs`, `jni.rs` and `NativeData.kt` in step; they are written by hand.
 7. Pin Rust dependencies exactly, commit `Cargo.lock`, and list a new license in `README.md`.
 8. Write tests as Arrange / Act / Assert with Japanese Act / Assert comments.
-9. What `NodeTurnServer` adds around the protocol belongs in the slice when every host needs it (e.g. stream padding), else in `rust/src/server.rs`. Extend `tests/pbt/turnNodeHost`, which compares the two hosts.
+9. What `NodeTurnServer` adds around the protocol belongs in the slice when every host needs it (e.g. stream padding), else in `rust/src/server.rs`. Extend `tests/pbt/turnNodeHost`, which compares the two hosts, on IPv4 and IPv6. Addresses go through `TurnSession.address` in the slice, because the protocol compares them as text; `tests/pbt/turnAddress` covers the forms.
 
 ## Don't
 

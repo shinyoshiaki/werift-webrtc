@@ -486,3 +486,38 @@ PBT は 2 つ足し、`native:check`（`test:small` と CI）に入れた。修�
 `test:small` と `type` の後に変えたのは、`packages/rtp/tools/srtpBench.ts` と文書だけである。その後に `native:check` と rtp の `type` を流し直した。`sans-io:scriptc`、`doc:check`、`test:types`、rtp の `pbt:deep` は、対象のコードが変わっていないので再実行していない（6.1）。
 
 キューを待たずに確かめるときは、`npm run native:check`（約 15 秒）と、`cd native/rust && cargo test --locked --workspace`（archive は `npm run native:build` で作る）を直接実行できる。
+
+### 6.3 確認レビュー（4 回目）の指摘への対応
+
+| 指摘 | 対応 | 回帰テスト |
+| --- | --- | --- |
+| 1. IPv6 の表記が違うと、peer から client への中継が捨てられる | アドレスを受け取る 4 つの入口で、表記をそろえてから比べる（`native/slices/turnServer.mts` の `TurnSession.address`、`packages/ice-server/src/stun/ip.ts` の `canonicalIpAddress`）。zone ID は外し、IPv4-mapped は IPv4 にする。アドレスでない文字列は `WERIFT_RESULT_INVALID_ARGUMENT` にする。`bufferToIpAddress` は最長の 0 の連続を縮め、Node.js の表記と一致させた（`NodeTurnServer` でも起きていた）。受け付ける形と出力の形は `schema.json` と `native/README.md` に書いた | PBT の `ipText`・`turnAddress`、`turnNodeHost` に IPv6 を追加、Rust の `an_address_may_be_written_in_any_form`・`an_ipv6_client_and_peer_reach_each_other`、Kotlin の `ipv6AddressesOfTheJvmAreFound` |
+| 1 の修正中に検出 | `ipAddressToBuffer` が、`::2:3:4:5:6:7:8` のように先頭の `::` が 1 個の 0 を表す表記で、最後の語を落としていた。直した | `ipText` |
+| 2. 複数の listener で client が混ざる | 「1 つのセッションにつなぐ listener は、transport ごとに 1 つ」という制約を、README・`schema.json`・`weriftrs.h`・Rust / Kotlin / Swift の説明に書いた。接続 ID は加えていない | — |
+| 3. `srtpNew` の長さ | key と salt の長さを検査し、合わなければ 0 と理由を返す | `native/tests/srtp.test.mts` |
+| 3. `getBit` の `startIndex` | 0〜7 の外は `RangeError` にした | `bits.test.ts` |
+| 3. `advertised_source` の bind | 調べた結果を 5 秒、1024 件まで覚える。送信元の IP を変え続けられた場合は、これまでどおり packet ごとに調べる | `a_source_address_is_looked_up_once_for_a_while` |
+| 3. コメントと KDoc | `build.gradle.kts` の参照先、`step` の `data` の寿命、テストの Act / Assert の説明を直した | — |
+| 4. develop からある 3 点 | このチケットでは直さず、後続プラン 6.2 の候補に書いた | — |
+
+修正前のコードで新しいテストが落ちることも確かめた。
+
+- slice だけを戻すと、`turnAddress` は全件、`turnNodeHost` は IPv6 の seed の全件、`srtp.test.mts` の 2 件が失敗する。
+- `ip.ts` を戻すと、`ipText` は 71 件中 55 件が失敗する。
+- `fd00:0:0:1::2` を持つコンテナの実 socket で、修正前の `UdpTurnServer` は peer のデータが client に届かず timeout し、修正後は届いた（`WERIFT_NATIVE_TEST_IPV6` でアドレスを渡す）。`::1` は 0 の連続が 1 か所なので、このテストは修正前でも通る。
+
+最終のコードで実行した結果は次のとおり（ログは `/tmp/v94/`）。`doc:check` 以外は終了コード 0 だった。
+
+| コマンド | 結果 | ログ |
+| --- | --- | --- |
+| `npm run test:small`（約 14 分） | ice-server 164 + 4、dtls 2753、rtp 962、webrtc 6646 passed / 218 skipped、native 467 など | `f-small.log` |
+| `npm run type`、`npm run test:types --workspace import-test` | 成功 | `f-type.log`、`f-types.log` |
+| `npm run sans-io:scriptc` | 221 ファイル、blocker 0 | `f-scriptc.log` |
+| `npm run doc:check` | **終了コード 1**。`getBit` の説明を変えた 2 ファイルが未コミットの差分として出る。再生成した内容を入れてあり、もう一度 `npm run doc` を流しても変わらない。コミット後の `doc:check` は未確認 | `f-doc.log`、`f-doc2.log` |
+| `npm run native:check`、`native:smoke`（C・Rust・Kotlin）、`-- swift`、`native:package -- android` | 成功 | `f-check.log`、`f-smoke.log`、`f-swift.log`、`f-android.log` |
+| `npm run native:pbt:deep`、ice-server の `pbt:deep` | 900 件と 300 件、失敗 0 | `f-deep.log`、`f-deepice.log` |
+| `cargo clippy -D warnings`、`cargo fmt --check`、ライフサイクル 3000 seed | 成功 | `f-clippy.log`、`f-fmt.log`、`f-life.log` |
+
+表記をそろえる処理は、最初の形では中継 1 件あたり約 0.2 µs 増えた。結果をセッションごとに覚えるようにして、修正前と同じ範囲に戻した（7 回の中央値。呼び出し側の thread で client → peer 1.71 → 1.67 µs、peer → client 1.75 → 1.54 µs。差は負荷のぶれの範囲、`bench2.log`）。
+
+iOS と Android の実機は未確認のままである。

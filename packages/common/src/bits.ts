@@ -27,10 +27,14 @@ export class BitWriter {
 /**
  * Reads `length` bits of a byte from `startIndex`, counted from the most
  * significant bit.
- * @throws {RangeError} `bits` is not a byte, as when it was read past the end
+ * @throws {RangeError} `bits` is not a byte, as when it was read past the end,
+ * or `startIndex` is not in it
  */
 export function getBit(bits: number, startIndex: number, length: number = 1) {
   if (!(bits >= 0 && bits <= 0xff)) throw new RangeError("not a byte");
+  if (!(startIndex >= 0 && startIndex < 8)) {
+    throw new RangeError("not a bit of a byte");
+  }
   const end = Math.min(startIndex + length, 8);
   return (bits >> (8 - end)) & ((1 << (end - startIndex)) - 1);
 }

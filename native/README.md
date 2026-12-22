@@ -15,7 +15,7 @@
 | `kotlin/` | Kotlin の薄い層。`jvm`（Linux x64 の jar）と `android`（arm64 の AAR）が同じソースを使う |
 | `swift/` | Swift の薄い層。`native:package` が `build/swift` に package を組み立てる |
 | `smoke/` | 各言語の smoke |
-| `tests/` | Node.js だけで動く、製品 facade の property test |
+| `tests/` | Node.js だけで動く、製品 facade のテスト（大半は property test） |
 | `build/` | archive、UniFFI の生成物、jar / AAR など（コミットしない） |
 
 動作を保証するのは、Rust の crate を通した使い方だけである。C ABI（`include/werift_native.h`）を直接使うときは、次の「ABI の規約」をすべて利用者が守る。
@@ -53,7 +53,7 @@
 
 ### セッション ID
 
-- `*_new` は `double` の ID を返す。`0` は失敗で、理由は `werift_last_error` で読む。
+- `*_new` は `double` の ID を返す。`0` は失敗で、理由は `werift_last_error` で読む。SRTP の master key と salt の長さが profile に合わないときも失敗になる。
 - `*_free` で捨てる。捨てた ID を使うと `WERIFT_RESULT_UNKNOWN_SESSION` が返る。
 
 ### 結果のコード
@@ -65,7 +65,7 @@
 | 0 以上 | 成功。`*_poll_output` で取り出せる出力の件数 |
 | -1 `WERIFT_RESULT_FAILED` | プロトコルのコードが例外を投げた。出力に `error` が積まれている。セッションは使い続けられる |
 | -2 `WERIFT_RESULT_UNKNOWN_SESSION` | ID のセッションがない |
-| -3 `WERIFT_RESULT_INVALID_ARGUMENT` | 引数が範囲外（時刻が負か非有限、port が 65535 を超える、未知の transport）。何も処理していない |
+| -3 `WERIFT_RESULT_INVALID_ARGUMENT` | 引数が範囲外（時刻が負か非有限、port が 65535 を超える、未知の transport、IP アドレスでない文字列）。何も処理していない |
 
 受け取った datagram が壊れているのはエラーではなく、`ignored` の出力になる。
 
@@ -83,6 +83,14 @@
   - `T?` は、有無を表す `u8`（0 / 1）が前に付く。`T[]` は、`u32` の件数が前に付く。
 - `*_new` の `config` と、まとめて渡す入力（batch）も同じ形式である。batch は、エンコードを区切りなしに並べたものになる。
 - encoder と decoder は同じ定義から作って一緒に配る。版の違う組み合わせは扱わない。
+
+### アドレスと listener
+
+- 入力の IP アドレスは、IPv4 / IPv6 のどの表記でもよい（`::` の有無と位置、大文字、先頭の 0）。ライブラリが 1 つの表記にそろえてから、メッセージの中のアドレスと比べる。
+  - zone ID（`%eth0`）は無視する。link-local の相手へ返す interface は、host が覚える。
+  - IPv4-mapped の IPv6（`::ffff:192.0.2.1`）は、IPv4 として扱う。dual-stack の socket で受けた IPv4 の相手を、そのまま渡せる。
+- 出力の IP アドレスは、そろえた後の表記である。入力に渡した文字列と同じとは限らないので、接続を探すときは、文字列ではなくアドレスとして比べる。IPv4-mapped でしか送れない socket では、IPv4 のアドレスを戻してから送る。
+- client は、transport とアドレス・port だけで見分ける。**1 つのセッションにつなぐ listener は、transport ごとに 1 つにする**。複数の listener で待つなら、listener ごとにセッションを分ける。1 つにまとめると、同じアドレスから別の listener に来た client が混ざる。
 
 ### TCP / TLS の client
 
@@ -154,7 +162,7 @@
 - Kotlin の `TurnServer` は、`close` の後も呼べる。`close` / `stop` / `networkChanged` は何もせず、`stats` は閉じた時点の値を返す。
 - `TurnSession.step` が途中の入力で失敗すると例外になり、それまでの出力は次の `step` で受け取る。
 - `TurnSession` と `SrtpSession` は、作った thread からしか使えない。別の thread からの呼び出しは、解放も含めてエラーになる。coroutine の dispatcher や Swift の task ではなく、専用の thread で使う（ライブラリの内部エラーで、その thread が止まるため）。
-- データの詰め方は `schema.json` の `TurnInput` / `TurnOutput` で、読み書きのコードも生成する。Kotlin で出力の `ByteBuffer` は次の呼び出しまで有効である。
+- データの詰め方は `schema.json` の `TurnInput` / `TurnOutput` で、読み書きのコードも生成する。Kotlin で出力の `ByteBuffer` は次の呼び出しまで有効である（`List` を返す `step` の `data` も同じ）。残すならコピーする。
 - `networkChanged` は回線の変化を知らせる入口で、`followNetworkChanges` が `ConnectivityManager`（Android）と `NWPathMonitor`（Apple）につなぐ。TURN server では件数を数えるだけである。
 - `TurnCredential` はパスワードを持つ。Kotlin の `toString` と Swift の文字列化に現れるので、ログに出さない。
 
@@ -174,7 +182,7 @@
 
 | 対象 | 状況 |
 | --- | --- |
-| Kotlin/JVM（Linux x64） | smoke が通る（loopback の Binding・Allocate・中継、開始・停止・キャンセルの反復、JNI、SRTP） |
+| Kotlin/JVM（Linux x64） | smoke が通る（loopback の Binding・Allocate・中継、IPv6 の peer、開始・停止・キャンセルの反復、JNI、SRTP） |
 | Swift（Linux） | `swift:6.2-noble` でコンパイルし、テストが通る（loopback の Binding、認証なしの Allocate への 401、反復、C ABI、SRTP） |
 | Android（arm64） | AAR のビルドまで。**実機・エミュレーターでは未確認** |
 | iOS | **未確認**。`native:package -- ios` は実行したことがない。`NetworkChanges.swift` はコンパイルもしていない |

@@ -31,7 +31,11 @@ extern "C" {
  */
 size_t weriftrs_last_error(uint8_t *out, size_t capacity);
 
-/* A TURN / STUN server without I/O. */
+/*
+ * A TURN / STUN server without I/O. A client is known by its transport and
+ * address alone: connect at most one listening socket per transport, and use a
+ * session of its own for every other one.
+ */
 typedef struct WeriftrsTurnSession WeriftrsTurnSession;
 
 /* Takes an encoded TurnConfig. Returns NULL on failure. */

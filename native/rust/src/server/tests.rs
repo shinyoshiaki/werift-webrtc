@@ -166,6 +166,36 @@ fn no_relay_is_counted_as_open_after_a_trap_or_a_panic() {
 }
 
 #[test]
+fn a_source_address_is_looked_up_once_for_a_while() {
+    // Arrange: 127.0.0.1 だけがこのホストのアドレスで、調べた回数を数える
+    let local: IpAddr = "127.0.0.1".parse().unwrap();
+    let remote: IpAddr = "192.0.2.1".parse().unwrap();
+    let mut ips = LocalIps::default();
+    let mut asked = 0;
+    let start = Instant::now();
+    let mut contains = |ips: &mut LocalIps, ip, now| {
+        ips.contains(ip, now, |ip| {
+            asked += 1;
+            ip == local
+        })
+    };
+    // Act: 有効な間に、2 つのアドレスから 100 個ずつの packet が届く
+    for _ in 0..100 {
+        assert!(contains(&mut ips, local, start));
+        assert!(!contains(&mut ips, remote, start));
+    }
+    // Act: 有効期間が過ぎてから、もう 1 個届く
+    assert!(contains(&mut ips, local, start + LocalIps::LIFETIME));
+    // Act: 送信元を変え続ける
+    for n in 0..5000u32 {
+        contains(&mut ips, IpAddr::from(n.to_be_bytes()), start);
+        assert!(ips.known.len() <= LocalIps::LIMIT);
+    }
+    // Assert: 調べるのは、アドレスごとに有効期間に 1 回だけである
+    assert_eq!(asked, 3 + 5000);
+}
+
+#[test]
 fn a_panic_of_the_server_thread_ends_with_stopped() {
     // Arrange
     let (sender, events) = channel();

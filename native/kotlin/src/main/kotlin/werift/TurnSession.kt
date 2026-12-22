@@ -10,6 +10,11 @@ import werift.ffi.encodeTurnServerConfig
  * sockets. Pass what arrived with the time, carry out the outputs, and call
  * [step] again at [nextTimeoutMs].
  *
+ * A client is known by its transport and address alone: connect at most one
+ * listening socket per transport, and use a session of its own for every other
+ * one. An address may be written in any form, that of `getHostAddress()`
+ * included; the outputs use one form without a zone ID (see [Address]).
+ *
  * A session belongs to the thread that created it: every call from another
  * thread throws, [close] included. Use a thread of your own, not a coroutine
  * dispatcher or the UI thread, because an internal error of the library stops
@@ -37,7 +42,10 @@ class TurnSession(config: TurnServerConfig, outputCapacity: Int = 256 * 1024) : 
         return outputs(NativeData.turnStep(open(), nowMs, inputs, inputs.position(), out))
     }
 
-    /** [step] for a few inputs, encoded here. */
+    /**
+     * [step] for a few inputs, encoded here. The `data` of the outputs is a view
+     * of a buffer the next call overwrites: copy it to keep it longer.
+     */
     fun step(nowMs: Double, vararg inputs: TurnInput): List<TurnOutput> {
         val outputs = step(nowMs, encode(inputs))
         return generateSequence { TurnOutput.read(outputs) }.toList()

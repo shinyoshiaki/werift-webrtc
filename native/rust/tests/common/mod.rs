@@ -1,8 +1,8 @@
 //! A minimal STUN / TURN client for the tests and benchmarks (SHA-256
-//! long-term credentials, IPv4).
+//! long-term credentials).
 #![allow(dead_code)]
 
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, SocketAddr};
 
 use aws_lc_rs::{digest, hmac};
 use werift::{Address, TurnConfig, TurnCredential};
@@ -21,6 +21,8 @@ pub const ERROR: u16 = 0x0110;
 pub const DATA_INDICATION: u16 = 0x0017;
 pub const SEND_INDICATION: u16 = 0x0016;
 
+/// The transaction ID of the authenticated requests, repeated.
+const REQUEST_TRANSACTION: u8 = 3;
 const COOKIE: u32 = 0x2112_a442;
 const USERNAME: u16 = 0x0006;
 const CHANNEL_NUMBER: u16 = 0x000c;
@@ -91,13 +93,20 @@ impl Builder {
     }
 }
 
-fn xor_address(address: SocketAddrV4) -> [u8; 8] {
-    let port = address.port() ^ (COOKIE >> 16) as u16;
-    let ip = u32::from(*address.ip()) ^ COOKIE;
-    let mut out = [0, 1, 0, 0, 0, 0, 0, 0];
-    out[2..4].copy_from_slice(&port.to_be_bytes());
-    out[4..].copy_from_slice(&ip.to_be_bytes());
-    out
+/// `mask` is the cookie and the transaction ID.
+fn xor(bytes: &[u8], mask: &[u8]) -> Vec<u8> {
+    bytes.iter().zip(mask).map(|(byte, mask)| byte ^ mask).collect()
+}
+
+fn xor_address(address: SocketAddr, transaction: u8) -> Vec<u8> {
+    let mut mask = COOKIE.to_be_bytes().to_vec();
+    mask.extend_from_slice(&[transaction; 12]);
+    let (family, ip) = match address.ip() {
+        IpAddr::V4(ip) => (1, ip.octets().to_vec()),
+        IpAddr::V6(ip) => (2, ip.octets().to_vec()),
+    };
+    let port = xor(&address.port().to_be_bytes(), &mask);
+    [vec![0, family], port, xor(&ip, &mask)].concat()
 }
 
 pub fn message_type(message: &[u8]) -> u16 {
@@ -117,22 +126,28 @@ pub fn attribute(message: &[u8], wanted: u16) -> Option<&[u8]> {
     None
 }
 
-fn read_xor_address(value: &[u8]) -> SocketAddr {
-    let port = u16::from_be_bytes([value[2], value[3]]) ^ (COOKIE >> 16) as u16;
-    let ip = u32::from_be_bytes(value[4..8].try_into().unwrap()) ^ COOKIE;
-    SocketAddrV4::new(Ipv4Addr::from(ip), port).into()
+fn read_xor_address(message: &[u8], kind: u16) -> SocketAddr {
+    let value = attribute(message, kind).expect("an address");
+    let mask = &message[4..20];
+    let port = xor(&value[2..4], mask);
+    let ip = xor(&value[4..], mask);
+    let ip = match value[1] {
+        1 => IpAddr::from(<[u8; 4]>::try_from(ip).unwrap()),
+        _ => IpAddr::from(<[u8; 16]>::try_from(ip).unwrap()),
+    };
+    SocketAddr::new(ip, u16::from_be_bytes([port[0], port[1]]))
 }
 
 pub fn mapped_address(message: &[u8]) -> SocketAddr {
-    read_xor_address(attribute(message, XOR_MAPPED_ADDRESS).expect("XOR-MAPPED-ADDRESS"))
+    read_xor_address(message, XOR_MAPPED_ADDRESS)
 }
 
 pub fn relayed_address(message: &[u8]) -> SocketAddr {
-    read_xor_address(attribute(message, XOR_RELAYED_ADDRESS).expect("XOR-RELAYED-ADDRESS"))
+    read_xor_address(message, XOR_RELAYED_ADDRESS)
 }
 
 pub fn peer_address(message: &[u8]) -> SocketAddr {
-    read_xor_address(attribute(message, XOR_PEER_ADDRESS).expect("XOR-PEER-ADDRESS"))
+    read_xor_address(message, XOR_PEER_ADDRESS)
 }
 
 pub fn indication_data(message: &[u8]) -> &[u8] {
@@ -143,9 +158,9 @@ pub fn binding_request() -> Vec<u8> {
     Builder::new(BINDING, 1).0
 }
 
-pub fn send_indication(peer: SocketAddrV4, data: &[u8]) -> Vec<u8> {
+pub fn send_indication(peer: SocketAddr, data: &[u8]) -> Vec<u8> {
     Builder::new(SEND_INDICATION, 9)
-        .put(XOR_PEER_ADDRESS, &xor_address(peer))
+        .put(XOR_PEER_ADDRESS, &xor_address(peer, 9))
         .put(DATA, data)
         .0
 }
@@ -185,7 +200,7 @@ impl Session {
     }
 
     fn request(&self, method: u16, attributes: &[(u16, &[u8])]) -> Vec<u8> {
-        let mut builder = Builder::new(method, 3);
+        let mut builder = Builder::new(method, REQUEST_TRANSACTION);
         for (attribute, value) in attributes {
             builder = builder.put(*attribute, value);
         }
@@ -203,17 +218,20 @@ impl Session {
         self.request(ALLOCATE, &[(REQUESTED_TRANSPORT, &[17, 0, 0, 0])])
     }
 
-    pub fn create_permission(&self, peer: SocketAddrV4) -> Vec<u8> {
-        self.request(CREATE_PERMISSION, &[(XOR_PEER_ADDRESS, &xor_address(peer))])
+    pub fn create_permission(&self, peer: SocketAddr) -> Vec<u8> {
+        self.request(
+            CREATE_PERMISSION,
+            &[(XOR_PEER_ADDRESS, &xor_address(peer, REQUEST_TRANSACTION))],
+        )
     }
 
-    pub fn channel_bind(&self, channel: u16, peer: SocketAddrV4) -> Vec<u8> {
+    pub fn channel_bind(&self, channel: u16, peer: SocketAddr) -> Vec<u8> {
         let [high, low] = channel.to_be_bytes();
         self.request(
             CHANNEL_BIND,
             &[
                 (CHANNEL_NUMBER, &[high, low, 0, 0]),
-                (XOR_PEER_ADDRESS, &xor_address(peer)),
+                (XOR_PEER_ADDRESS, &xor_address(peer, REQUEST_TRANSACTION)),
             ],
         )
     }
@@ -252,7 +270,12 @@ pub struct UdpClient {
 
 impl UdpClient {
     pub fn new(server: SocketAddr) -> Self {
-        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        Self::on("127.0.0.1".parse().unwrap(), server)
+    }
+
+    /// A client at this address of the host.
+    pub fn on(ip: IpAddr, server: SocketAddr) -> Self {
+        let socket = std::net::UdpSocket::bind((ip, 0)).unwrap();
         socket
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
             .unwrap();
@@ -284,12 +307,5 @@ impl UdpClient {
         let session = Session::from_challenge(&self.exchange(&first_allocate()));
         let response = self.exchange(&session.allocate());
         (session, response)
-    }
-}
-
-pub fn v4(address: SocketAddr) -> SocketAddrV4 {
-    match address {
-        SocketAddr::V4(address) => address,
-        SocketAddr::V6(_) => panic!("IPv4 address expected"),
     }
 }

@@ -13,6 +13,10 @@ const RESULT_INVALID_ARGUMENT: f64 = -3.0;
 /// caller passes received data with the time, carries out the outputs and
 /// calls [`TurnServer::handle_timer`] at [`TurnServer::next_timeout`].
 ///
+/// A client is known by its transport and address alone: connect at most one
+/// listening socket per transport, and use a `TurnServer` of its own for every
+/// other one.
+///
 /// Outputs are appended to a caller-owned buffer as encoded [`TurnOutput`]s;
 /// read them with [`outputs`]. A protocol error is a [`TurnOutput::Error`] in
 /// that buffer and leaves the session usable.

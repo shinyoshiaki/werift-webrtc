@@ -23,7 +23,7 @@ import {
   USER,
 } from "../../turnUtils.mts";
 
-const HOST = "127.0.0.1";
+export type Loopback = "127.0.0.1" | "::1";
 
 /** A promise that fails instead of waiting for ever. */
 async function until(what: string, reached: () => boolean) {
@@ -43,7 +43,7 @@ export class NodeHost {
     address: Address;
     received: { from: number; data: Buffer }[];
   }[] = [];
-  clientAddress: Address = [HOST, 0];
+  clientAddress: Address;
   private readonly peerSockets: UdpSocket[] = [];
   private udp?: UdpSocket;
   private socket?: Socket;
@@ -52,11 +52,14 @@ export class NodeHost {
   private readonly server: NodeTurnServer;
 
   readonly transport: TransportName;
+  readonly ip: Loopback;
 
-  private constructor(transport: TransportName) {
+  private constructor(transport: TransportName, ip: Loopback) {
     this.transport = transport;
+    this.ip = ip;
+    this.clientAddress = [ip, 0];
     this.server = new NodeTurnServer({
-      host: HOST,
+      host: ip,
       port: 0,
       realm: REALM,
       // The facade gets no SOFTWARE either.
@@ -77,8 +80,8 @@ export class NodeHost {
     );
   }
 
-  static async open(transport: TransportName) {
-    const host = new NodeHost(transport);
+  static async open(transport: TransportName, ip: Loopback) {
+    const host = new NodeHost(transport, ip);
     await host.server.listen();
     for (let i = 0; i < 2; i++) await host.openPeer();
     if (transport === "udp") await host.openUdpClient();
@@ -87,11 +90,11 @@ export class NodeHost {
   }
 
   private async openPeer() {
-    const socket = createSocket("udp4");
-    socket.bind(0, HOST);
+    const socket = createSocket(this.ip === "::1" ? "udp6" : "udp4");
+    socket.bind(0, this.ip);
     await once(socket, "listening");
     const peer: NodeHost["peers"][number] = {
-      address: [HOST, socket.address().port],
+      address: [this.ip, socket.address().port],
       received: [],
     };
     socket.on("message", (data, { port }) =>
@@ -102,11 +105,11 @@ export class NodeHost {
   }
 
   private async openUdpClient() {
-    const socket = createSocket("udp4");
-    socket.bind(0, HOST);
+    const socket = createSocket(this.ip === "::1" ? "udp6" : "udp4");
+    socket.bind(0, this.ip);
     await once(socket, "listening");
     socket.on("message", (data) => this.frames.push(data));
-    this.clientAddress = [HOST, socket.address().port];
+    this.clientAddress = [this.ip, socket.address().port];
     this.udp = socket;
   }
 
@@ -117,11 +120,11 @@ export class NodeHost {
       this.tlsFront = createServer((socket) =>
         this.server.attachTlsSocket(socket as TLSSocket),
       );
-      this.tlsFront.listen(0, HOST);
+      this.tlsFront.listen(0, this.ip);
       await once(this.tlsFront, "listening");
       port = (this.tlsFront.address() as AddressInfo).port;
     }
-    const socket = connect(port, HOST);
+    const socket = connect(port, this.ip);
     socket.setNoDelay(true);
     await once(socket, "connect");
     socket.on("error", () => {});
@@ -136,12 +139,12 @@ export class NodeHost {
       this.frames.push(...frames);
       this.stream = rest;
     });
-    this.clientAddress = [HOST, socket.localPort!];
+    this.clientAddress = [this.ip, socket.localPort!];
     this.socket = socket;
   }
 
   fromClient(data: Buffer) {
-    if (this.udp) this.udp.send(data, this.server.address![1], HOST);
+    if (this.udp) this.udp.send(data, this.server.address![1], this.ip);
     else this.socket!.write(data);
   }
 

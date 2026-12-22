@@ -16,6 +16,11 @@ public struct NativeError: Error, Equatable, CustomStringConvertible {
 /// sockets. Pass what arrived with the time, carry out the outputs, and call
 /// `step` again at `nextTimeout`.
 ///
+/// A client is known by its transport and address alone: connect at most one
+/// listening socket per transport, and use a session of its own for every
+/// other one. An address may be written in any form; the outputs use one form
+/// without a zone ID or an IPv4-mapped address (see `Address`).
+///
 /// A session belongs to the thread that created it: every call from another
 /// thread throws. Use a thread of your own, not a task or the main thread,
 /// because an internal error of the library stops the thread for good. Call

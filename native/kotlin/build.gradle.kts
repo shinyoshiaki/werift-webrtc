@@ -1,5 +1,5 @@
 // The sources in src/main/kotlin and the UniFFI output are shared by both
-// projects; `tools/native/kotlin.mjs` builds the native libraries first.
+// projects; `tools/native/bindings.mjs` builds the native libraries first.
 plugins {
     kotlin("jvm") version "2.4.21" apply false
     kotlin("android") version "2.4.21" apply false
