@@ -78,6 +78,11 @@ const { decode, types } = binaryData;
 
 const log = debug("werift-dtls : packages/dtls/src/socket.ts : log");
 const err = debug("werift-dtls : packages/dtls/src/socket.ts : err");
+/** Debug output of `record/receive.ts`, which is Sans-I/O and takes it as a callback. */
+const receiveLogs = {
+  log: debug("werift-dtls : packages/dtls/record/receive.ts : log"),
+  err: debug("werift-dtls : packages/dtls/record/receive.ts : err"),
+};
 
 export class DtlsSocket {
   /** Default upper bound (ms) for waiting until an alert has been sent. */
@@ -953,7 +958,11 @@ export class DtlsSocket {
         // the connected association (RFC 6347 §4.2.8).
         if (this.routeLegacy12PeerRestartRecord(packet, peer, meta)) continue;
         const recordEpoch = packet.recordLayerHeader.epoch;
-        const messages = parsePlainText(this.dtls, this.cipher)(packet);
+        const messages = parsePlainText(
+          this.dtls,
+          this.cipher,
+          receiveLogs,
+        )(packet);
         for (const message of messages) {
           if (this.associationTornDown) return;
           if (this.ended || !this.isCurrentRxGeneration(meta?.rxGeneration))

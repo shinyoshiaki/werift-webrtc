@@ -520,5 +520,67 @@
       "f64"
     ],
     "returns": "f64"
+  },
+  {
+    "export": "dtls12FlightDatagrams",
+    "symbol": "werift_dtls_v12_flight_datagrams",
+    "params": [
+      "bytes",
+      "f64",
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtls12Record",
+    "symbol": "werift_dtls_v12_record",
+    "params": [
+      "f64",
+      "bytes",
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtls12AlertRecord",
+    "symbol": "werift_dtls_v12_alert_record",
+    "params": [
+      "f64",
+      "f64",
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "dtls12DatagramSummary",
+    "symbol": "werift_dtls_v12_datagram_summary",
+    "params": [
+      "bytes",
+      "f64",
+      "f64"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "dtls12AlertReaction",
+    "symbol": "werift_dtls_v12_alert_reaction",
+    "params": [
+      "f64",
+      "f64",
+      "bool"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "dtls12RecordSizeSum",
+    "symbol": "werift_dtls_v12_record_size_sum",
+    "params": [
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
   }
 ]
