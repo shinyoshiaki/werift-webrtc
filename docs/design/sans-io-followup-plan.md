@@ -291,9 +291,9 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 
 ### 6.2 ロードマップ（2026-12-22 時点）
 
-第 6 段階は進行中で、マーカーも製品 facade もまだない。完了したら 2.1 の表に行を足し、この節の第 6 段階を消す。
+第 6 段階は、当初の N1 と W1 から 7-N3 まで広げた（2026-12-22、ユーザーが指示）。着手前で、マーカーも製品 facade もまだない。完了したら 2.1 の表に行を足し、この節の第 6 段階を消す。
 
-#### 第 6 段階（チケット 93a5c1ff、進行中）
+#### 第 6 段階（チケット 93a5c1ff、N1 → 7-N2 → 7-N3 の順。W1 は独立）
 
 詳細はチケット（`docs/tickets/TICKET-ticket-93a5c1ff-bc0d-43c2-b035-b89b7c28a6a1.md`）にある。
 
@@ -301,18 +301,19 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 | --- | --- | --- | --- |
 | N1: ネイティブ ABI の基盤と最初の縦切り | ice-server の `StunServerProtocol` / `TurnServerProtocol`（マーカー付き、状態機械の形になっている） | 8.3 の製品 facade（セッション表と、poll 型の export）と、1 つの定義（profile と出力のスキーマ）から C ヘッダ・Rust の `extern "C"`・出力の encoder / decoder を生成するスクリプトを作る。Linux で、C と Rust から STUN / TURN の応答を往復させる smoke を作る | ネイティブで使える縦切り 1 つ |
 | W1: DTLS 1.2 record | dtls `record/builder.ts`、`alert.ts`、`record/receive.ts` | `DtlsContext` / `CipherContext` を、使うメンバーだけの構造的な interface で受ける。`receive.ts` のログは callback にする（3.3）。smoke の facade に、record の組み立て・alert・parse の export を足す | マーカー +3。DTLS の状態機械（計画 5）の部品 |
+| 7-N2: 言語バインディングとパッケージング | N1 の Rust の crate、`native/kotlin`、`native/swift` | 8.3・8.4 の方式で、次を足す。<br>・UDP の I/O の loop（ライブラリと同じ thread。まとめて送受信する）と、datagram を外から渡す API<br>・データ用の JNI と C ABI、制御用の UniFFI（0.33 系。JNI 版の生成器とも比べる）<br>・Kotlin・Swift の薄い層<br>・Android の AAR と iOS の XCFramework を作る script | N1 の縦切りを Rust と Kotlin/JVM から使える。Android はビルドまで、iOS は script まで（このホストに macOS と arm64 の実行環境がないため） |
+| 7-N3: SRTP の縦切りと暗号 | rtp `srtp/`、`native/slices/srtp.mts`、Rust の暗号 | 8.5 の D2 の方式で作る。<br>・rtp の SRTP / SRTCP を「計画」「確定」に分け、JS の context も同じ関数を使う<br>・Rust が本文をその場で暗号化・復号・認証する<br>・鍵導出だけは callback で行う<br>・受信側と AES-CM + HMAC-SHA1 を測り、`SrtpReplayWindow` の BigInt が遅ければ固定長の配列に変える | ネイティブで使える縦切り 1 つ（SRTP / SRTCP の protect / unprotect） |
 
 当初に第 6 段階に入れていた次の 2 つは、ネイティブの目標への寄与が低いので後に回す（6.1 の右端の列）。
 
 - W2: processor の mixin（rtp `extra/processor/{interface,dtxCallback,jitterBufferCallback,ntpTimeCallback}.ts`）。ネイティブから使うのは、すでにマーカー付きの `DtxBase` / `JitterBufferBase` / `NtpTimeBase`（`processInput` が出力の配列を返す）で、`pipe` の callback クラスは JS 向けの API である。直し方は試作で確かめた（`muteCallback.ts` と同じ明示的なクラスにする。coverage の error 0）。
 - W3: ice の例外（`exceptions.ts`、`candidateError.ts`）。ICE の状態機械（7-N4）で、例外を投げる代わりに結果の値を返す形にするときに、あわせて直す。調べた案（(a) 必要な値だけを field に持つ、(b) 継承したフィールドを再宣言しない、(c) `any` を含まない構造的な interface）は 4.1 と 5.1 にある。
 
-#### 次のチケットの候補（第 7 段階以降、着手の順）
+#### 次のチケットの候補（第 7 段階以降）
 
 | 候補 | 内容 | 着手前に決めること |
 | --- | --- | --- |
-| 7-N2: 言語バインディングとモバイルのパッケージング | N1 の Rust の crate に、次を足す（8.4）。<br>・I/O の loop（ライブラリと同じ thread。複数パケットをまとめて送受信する）と、datagram を外から渡す API<br>・データ用の JNI（Kotlin）と C ABI（Swift）<br>・制御用の UniFFI<br>・Kotlin・Swift の薄い層<br>Android（`aarch64-linux-android`、NDK API 26）の AAR と、iOS（`aarch64-apple-ios` / `-simulator`）の XCFramework を作る script を置く。N1 の STUN / TURN の縦切りで、Rust と Kotlin/JVM の smoke と、1 パケットあたりの時間の計測を回す | 着手前に決めることはない（D1 は決定済み）。着手後に測って決めるのは次の 2 点。<br>・UniFFI 0.33 の JNI 版の生成器（実験的）で、データ用の手書きの JNI を置き換えられるか<br>・iOS の socket を BSD socket と Network framework のどちらにするか<br>モバイルの CI はこの計画の範囲外なので、Android / iOS の成果物は手元で script を実行して確かめる。iOS は macOS のホストが要る（8.2） |
-| 7-N3: SRTP の縦切りと暗号 | 8.5 の D2 の方式で作る。<br>・rtp に、本文を触らずに ROC・IV・再送検査を行う API を足し、JS の `SrtpContext` / `SrtcpContext` も同じ関数を使う形にする<br>・Rust の crate に、本文をその場で暗号化・復号・認証する実装を置く<br>・鍵導出だけは `SrtpAesProvider` を callback で実装する | 着手前に決めることはない（D2 は決定済み。AES-GCM の送信は試作で動いた。8.2）。着手時に、まだ測っていない受信側と AES-CM + HMAC-SHA1 を測る。再送検査の `SrtpReplayWindow` は 1024 bit の BigInt なので、遅ければ固定長の配列に変える |
+| 7-N2 の残り: iOS と実機 | 第 6 段階で作った script とコードを、macOS と実機で確かめる。<br>・iOS の XCFramework のビルドと、Swift の薄い層の動作<br>・iOS の BSD socket と Network framework の比較（8.4）<br>・Android（arm64）の実機での動作と、パケットごとの時間 | macOS のホストと arm64 の実機の用意。ほかの候補とは独立に行える |
 | 7-N4: ICE の状態機械（計画 5） | ICE の connectivity check（`checklist` など）を、`TurnServerProtocol` と同じ入力 → actions の形にする。STUN の message・`internal/checkMessages.ts`・`candidate.ts` はマーカー付き。W3（例外）もここで直す | 状態機械の API（入力・出力の型）の設計。JS の `Connection` は、その状態機械の上の薄い I/O 層にする |
 | 7-N5: DTLS の状態機械（計画 4・5） | DTLS 1.2 / 1.3 の handshake を状態機械にする。第 6 段階の W1 と、計画 4（暗号の provider）が前提 | `flight` / `engine` の `async` をどう解くか。handshake の暗号は同期の callback（D2）なので、暗号の完了を待つ状態は要らない。アプリのデータの record は、本文を TS に読み戻さない形にする（D2） |
 | 7-N6: SCTP / DataChannel の状態機械（計画 5） | SCTP の association と DCEP を状態機械にする。7d（`chunk.ts`）が前提 | SCTP の速度の目標。chunk の処理と CRC32c は TS の中で動き、まだ測っていない。DataChannel ではここが次の上限になりうるので、着手時に 1 パケットあたりの時間を測る |
@@ -454,7 +455,7 @@ packages/*/src（マーカー付き） ─ native/entry.mts ─ scriptc --lib �
   - キャンセルを伝える。UniFFI 0.29.5 が生成する Swift のコードは、`Task` のキャンセルを Rust に伝えない（生成コードのテンプレートで確認）。Kotlin は、future の破棄まで伝わる。
   - 回線の切り替えを監視して Rust に知らせる（Android の `ConnectivityManager`、iOS の `NWPathMonitor`）。
 - **I/O の差し替え口**: Rust の socket を既定にする。datagram を外から渡して送信を受け取る API も正式に提供し、OS の API で socket を用意する場合（Android の `Network.bindSocket`、iOS の Network framework など）に使う。
-  - Apple は、1 対 1 の UDP には Network framework を最善としている（TN3151）。一方、ICE は 1 つの socket から多数の相手に送るので、候補の確認中は合わせにくいとみられる（未検証）。7-N2 で BSD socket と比べて決める。
+  - Apple は、1 対 1 の UDP には Network framework を最善としている（TN3151）。一方、ICE は 1 つの socket から多数の相手に送るので、候補の確認中は合わせにくいとみられる（未検証）。まず BSD socket で作り、macOS を使えるときに比べて決める（6.2 の「7-N2 の残り」）。
 - **C ABI を直接使う利用者**: 規約を `native/README.md` に書いて公開する。動作を保証するのは、Rust の crate を通した使い方だけにする。
 - **確かめたこと**（2026-12-22、UniFFI 0.29 を使用）
   - Kotlin/JVM: 生成したコードを手直しせずに動かし、Node.js と同じバイト列になった。ただし JNA の往復が遅く（8.2）、データの経路には使えない。
@@ -489,9 +490,10 @@ packages/*/src（マーカー付き） ─ native/entry.mts ─ scriptc --lib �
 | | TS（scriptc のライブラリ） | Rust |
 | --- | --- | --- |
 | 送信 | ヘッダを読み、ROC を求めて状態を進め、IV（AES-CM では counter）と ROC を返す | 本文を暗号化し、認証タグを付けて送る |
-| 受信 | ヘッダを読み、ROC の推定と再送検査をして、IV と packet index を返す。認証に成功したと知らされてから、ROC と再送の window を更新する | 認証と復号をその場で行い、成否を TS に知らせる。失敗したら捨てる |
+| 受信 | ヘッダを読み、ROC の推定と再送検査をして、IV と packet index を返す。認証に成功したと知らされてから、再送をもう一度検査し、ROC と再送の window を更新する（「確定」） | 認証と復号をその場で行い、成否を TS に知らせる。失敗したら捨てる |
 
-- 受信の状態の更新は、認証の後に限る（RFC 3711 3.3.2。今の `decryptRtp` と同じ順序）。
+- 受信の状態の更新は、認証の後に限る（RFC 3711 3.3.2。今の `decryptRtp` と同じ順序）。まとめて受け取っても、1 パケットずつ「計画 → 認証と復号 → 確定」を終える。先に計画だけをまとめると、同じバッチの中の重複を見逃すためである。
+- 復号後にしか分からない padding の長さは、最後の 1 バイトを「確定」に渡して TS で検査する。
 - ROC と再送検査は TS の 1 か所に残し、JS の `SrtpContext` / `SrtcpContext` も同じ関数を使う。Rust に書き直さない。
 - DTLS のアプリのデータも、同じ考え方にする。復号した本文は、読み戻しではなく SCTP の入力の引数として TS に渡す。詳細は 7-N5 で決める。
 
