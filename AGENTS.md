@@ -84,6 +84,7 @@ Start with the narrowest package command, and widen to workspace commands only w
 
 * Docs-only edits: no code validation needed. Public API / Typedoc surface changes: `npm run doc:check` so committed `doc/` and `packages/*/doc` match sources (also part of `npm run ci`). Changes to `@internal` tags or exported types: `npm run test:types --workspace import-test`, because `stripInternal` can leave a published declaration naming a removed type that the source type-check does not see.
 * Single-package logic: that package's test and/or type-check command.
+* `packages/common/src` or `packages/rtp/src` changes: also `npm run test:browser --workspace packages/rtp`. The `werift-rtp` browser entry loads all of `common`, and `npm run ci` does not include this required CI step.
 * Cross-package, public API, or protocol changes: `npm run type` and `npm run test:small`; `npm run ci` when the change spans the full stack.
 * Property tests or `packages/pbt`: the package's `npm test`, then `npm run pbt:deep` in the affected packages (`-- --dry-run` checks the shard plan; `-- --baseline <develop worktree>` leaves failures develop repeats out of the exit code).
 * WPT runner, dummy media, or allowlist changes: `npm run wpt`; also `npm run wpt:coverage` when coverage or baseline wiring changes.

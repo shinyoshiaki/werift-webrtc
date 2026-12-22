@@ -35,6 +35,14 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/parser/parserProperty.test.ts",
       prefix: "WERIFT_SCTP_PARSER",
     },
+    cookieEcho: {
+      file: "tests/pbt/cookieEcho/cookieEchoProperty.test.ts",
+      prefix: "WERIFT_SCTP_COOKIE_ECHO",
+    },
+    retransmitAllowance: {
+      file: "tests/pbt/retransmitAllowance/retransmitAllowanceProperty.test.ts",
+      prefix: "WERIFT_SCTP_RETRANSMIT_ALLOWANCE",
+    },
     sendAccounting: {
       file: "tests/pbt/sendAccounting/sendAccountingProperty.test.ts",
       prefix: "WERIFT_SCTP_SEND_ACCOUNTING",

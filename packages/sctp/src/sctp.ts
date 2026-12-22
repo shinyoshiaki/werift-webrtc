@@ -2099,9 +2099,6 @@ export class SCTP {
         if (this.retransmitCount > 0) {
           taken = this.takeRetransmissions(cwnd, fill, capacity, scan, now);
         }
-        // Nothing is left to resend (for example it expired while waiting for
-        // cwnd), so the Fast Retransmit allowance must not outlive it.
-        if (this.retransmitCount === 0) this.fastRecoveryTransmit = false;
         // Retransmissions go before any new DATA (RFC 9260 §6.1 C).
         if ((taken & (TAKE_BLOCKED | TAKE_FULL)) === 0) {
           taken |= this.takeNewData(cwnd, fill, capacity, now);
@@ -2622,6 +2619,11 @@ export class SCTP {
     if (chunk.retransmit === pending) return;
     chunk.retransmit = pending;
     this.retransmitCount += pending ? 1 : -1;
+    // Nothing is left to resend (sent, acked before it was resent, or expired
+    // while waiting for cwnd): the one-chunk Fast Retransmit allowance must
+    // not outlive it and let a later retransmission exceed cwnd.
+    // Test: tests/maxRetransmits.test.ts "a Fast Retransmit allowance whose chunk is acked before transmit does not outlive it"
+    if (this.retransmitCount === 0) this.fastRecoveryTransmit = false;
   }
 
   // # timers
@@ -2647,30 +2649,35 @@ export class SCTP {
         // A response (or cancel) between the Timer1 expiry and this immediate
         // already ended the wait: do not send an already-cancelled chunk.
         if (!chunk) return;
-        if (
-          chunk instanceof CookieEchoChunk &&
-          this.associationState === SCTP_STATE.COOKIE_ECHOED
-        ) {
-          // Resent in a packet with the DATA bundled with the first one.
-          this.transmitCookieEcho().catch((err: Error) => {
-            log("send timer1 chunk failed", err.message);
-          });
-          return;
-        }
-        this.sendChunk(chunk).catch((error) => {
-          const err = error instanceof Error ? error : new Error(String(error));
-          log("send timer1 chunk failed", err.message);
-          // After COOKIE_ECHO the peer may already be ESTABLISHED: keep T1
-          // running (cancelStart refuses committed starts) so a later
-          // retransmission or the max-retrans limit decides. Other send
-          // failures are loss and T1 keeps retransmitting.
-          this.cancelStartIfPermissionRevoked(err);
-        });
+        this.resendTimer1Chunk(chunk);
       });
       if (this.isStopped) return;
       this.timer1Handle = setTimeout(this.timer1Expired, this.rto * 1000);
     }
   };
+
+  /** Resends the INIT, or the COOKIE ECHO, that T1 is running for. */
+  private resendTimer1Chunk(chunk: Chunk) {
+    if (
+      chunk instanceof CookieEchoChunk &&
+      this.associationState === SCTP_STATE.COOKIE_ECHOED
+    ) {
+      // Resent in a packet with the DATA bundled with the first one.
+      this.transmitCookieEcho().catch((err: Error) => {
+        log("send timer1 chunk failed", err.message);
+      });
+      return;
+    }
+    this.sendChunk(chunk).catch((error) => {
+      const err = error instanceof Error ? error : new Error(String(error));
+      log("send timer1 chunk failed", err.message);
+      // After COOKIE_ECHO the peer may already be ESTABLISHED: keep T1
+      // running (cancelStart refuses committed starts) so a later
+      // retransmission or the max-retrans limit decides. Other send
+      // failures are loss and T1 keeps retransmitting.
+      this.cancelStartIfPermissionRevoked(err);
+    });
+  }
 
   private timer1Cancel() {
     if (this.timer1Handle) {
@@ -3434,7 +3441,9 @@ export class SCTP {
 
   /**
    * @internal Retransmit the pending INIT / COOKIE_ECHO now instead of at the
-   * next T1 expiry, e.g. after the carrier dropped an in-flight reply.
+   * next T1 expiry, e.g. after the carrier dropped an in-flight reply. The
+   * COOKIE_ECHO goes with the DATA bundled with the first one, as at T1.
+   * Test: tests/bundling.test.ts "retransmitStartNow resends the DATA bundled with the first COOKIE ECHO"
    */
   retransmitStartNow() {
     if (this.isStopped || !this.timer1Handle || !this.timer1Chunk) return;
@@ -3446,11 +3455,7 @@ export class SCTP {
     }
     clearTimeout(this.timer1Handle);
     this.timer1Handle = setTimeout(this.timer1Expired, this.rto * 1000);
-    this.sendChunk(this.timer1Chunk).catch((error) => {
-      const err = error instanceof Error ? error : new Error(String(error));
-      log("retransmit start chunk failed", err.message);
-      this.cancelStartIfPermissionRevoked(err);
-    });
+    this.resendTimer1Chunk(this.timer1Chunk);
   }
 
   async abort() {

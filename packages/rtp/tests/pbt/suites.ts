@@ -8,6 +8,10 @@ import type { DeepSearchConfig } from "../../../pbt/src";
 
 const config: DeepSearchConfig = {
   suites: {
+    bufferKey: {
+      file: "tests/pbt/bufferKey/bufferKeyProperty.test.ts",
+      prefix: "WERIFT_RTP_BUFFER_KEY",
+    },
     constructorProps: {
       file: "tests/pbt/constructorProps/constructorPropsProperty.test.ts",
       prefix: "WERIFT_RTP_CONSTRUCTOR_PROPS",

@@ -83,6 +83,7 @@ ide:
 - DTLS 1.2 AEAD（AES-GCM / ChaCha20-Poly1305）: [packages/dtls/src/cipher/suites/aead.ts:48](review-diff:packages/dtls/src/cipher/suites/aead.ts:48) の `AEADCipher` が、鍵の元 Buffer と `KeyObject` の組を持ちます。作成箇所は [packages/dtls/src/cipher/suites/aead.ts:196](review-diff:packages/dtls/src/cipher/suites/aead.ts:196) です。
 - DTLS 1.3: [packages/dtls/src/cipher/tls13/aead.ts:13](review-diff:packages/dtls/src/cipher/tls13/aead.ts:13) のレコード番号マスクと、AES-128-GCM（[packages/dtls/src/cipher/tls13/aead.ts:99](review-diff:packages/dtls/src/cipher/tls13/aead.ts:99)）も同様です。
 - SRTP / SRTCP: [packages/rtp/src/srtp/cipher/nodeAes.ts:24](review-diff:packages/rtp/src/srtp/cipher/nodeAes.ts:24) の `nodeSrtpAes` が `importKey` で `KeyObject` を返します。SRTP コード自体は Sans-I/O のまま、AES 実装を差し込む形（`SrtpAesProvider`）にしました。
+  - ブラウザ（`werift-rtp` のバンドル）: `crypto` の polyfill には `createSecretKey` がないので、`importKey` は Buffer の鍵をそのまま返します。どちらの経路でも同じパケットになることは PBT `packages/rtp/tests/pbt/bufferKey` で確認しています。
 - STUN: [packages/ice-server/src/stun/message.ts:122](review-diff:packages/ice-server/src/stun/message.ts:122) の `StunIntegrityKey` が HMAC の鍵パッドを事前計算します。`KeyObject` ではなく、scriptc `--lib` が通る形にしています。
 
 `KeyObject` は `node:crypto` を呼ぶクラスの `private` に留め、公開型に出していません。Sans-I/O 後続計画の波 4（暗号 provider の注入）の差分が増えないようにするためです。

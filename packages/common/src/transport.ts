@@ -1,4 +1,7 @@
-import { lookup as dnsLookup, type LookupOneOptions } from "node:dns";
+// A namespace import: the browser polyfills of `node:dns` export nothing, and a
+// missing named export fails the import of every werift-rtp browser bundle.
+// Test: packages/rtp/tests/browserImports.test.ts "loads nothing the documented browser polyfills do not provide"
+import * as dns from "node:dns";
 import * as net from "node:net";
 import { type AddressInfo, connect, type Socket as TcpSocket } from "node:net";
 import * as tls from "node:tls";
@@ -63,7 +66,7 @@ function createUdpLookup(isListening: () => boolean) {
   let lastVersion = 0;
   return (
     address: string,
-    options: LookupOneOptions | number,
+    options: dns.LookupOneOptions | number,
     callback: (
       err: NodeJS.ErrnoException | null,
       address: string,
@@ -80,17 +83,22 @@ function createUdpLookup(isListening: () => boolean) {
       lastAddress = address;
       lastVersion = version;
     }
-    if (version !== 0 && (family === 0 || version === family)) {
-      // Before bind completes the lookup stays asynchronous like Node's
-      // default, so socket setup keeps its event-loop timing.
-      if (isListening()) callback(null, address, version);
-      else process.nextTick(callback, null, address, version);
+    if (
+      version !== 0 &&
+      (family === 0 || version === family) &&
+      isListening()
+    ) {
+      callback(null, address, version);
       return;
     }
+    // Before bind completes an IP literal goes through dns.lookup too: it
+    // calls back in process.nextTick, so socket setup keeps its event-loop
+    // timing. (Not process.nextTick here: a `process` reference makes browser
+    // bundles of werift-rtp load the process polyfill.)
     if (typeof options === "number") {
-      dnsLookup(address, options, callback);
+      dns.lookup(address, options, callback);
     } else {
-      dnsLookup(address, options, callback);
+      dns.lookup(address, options, callback);
     }
   };
 }

@@ -21,9 +21,17 @@ export function aes128EcbEncrypt(key: Buffer, plaintext: Buffer): Buffer {
 
 const keyObjectOf = (key: SrtpKeyHandle) => key as KeyObject;
 
+/**
+ * `crypto-browserify`, the browser polyfill of `crypto`, has no
+ * `createSecretKey`; its ciphers and HMAC take the Buffer key itself, so
+ * there the handle is the Buffer.
+ * Test: packages/rtp/tests/pbt/bufferKey/bufferKeyProperty.test.ts "makes and opens the same packets as the KeyObject path"
+ */
+const hasKeyObject = typeof createSecretKey === "function";
+
 export const nodeSrtpAes: SrtpAesProvider = {
   importKey(key) {
-    return createSecretKey(key);
+    return hasKeyObject ? createSecretKey(key) : key;
   },
   ecbEncryptBlock(key, block) {
     const cipher = createCipheriv("aes-128-ecb", key, Buffer.alloc(0));

@@ -3,8 +3,9 @@
 /**
  * An opaque imported key of an {@link SrtpAesProvider}. The provider creates
  * it once per key generation (`importKey`) and turns it into whatever its
- * crypto backend needs (the Node.js provider a `KeyObject`), so the ciphers
- * never hand a raw Buffer key to the backend per packet.
+ * crypto backend needs (the Node.js provider a `KeyObject`), so the backend
+ * does not convert a raw Buffer key per packet. A backend without key objects
+ * (`crypto-browserify`) may return the Buffer itself.
  */
 export type SrtpKeyHandle = object;
 

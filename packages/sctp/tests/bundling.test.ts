@@ -412,6 +412,37 @@ describe("SCTP bundling of control chunks", () => {
       }
     });
 
+    test("retransmitStartNow resends the DATA bundled with the first COOKIE ECHO", async () => {
+      // Arrange: 確立前に積んだ DATA を COOKIE ECHO に同梱した開始側
+      const control = createControlledTransport();
+      const sctp = SCTP.client(control.transport, 5000);
+      await sctp.start(5001);
+      try {
+        void sctp.send(1, 51, Buffer.from("early"));
+        await receiveInitAck(sctp);
+        await settle();
+
+        // Act: 下位層が応答を捨てた後のように、T1 を待たずに再送する
+        sctp.retransmitStartNow();
+        await settle();
+
+        // Assert: T1 の再送と同じく、同じ TSN の DATA を同梱する
+        const packets = control.sent.slice(1);
+        expect(sentPacketChunkTypes(packets)).toEqual([
+          [COOKIE_ECHO, DATA],
+          [COOKIE_ECHO, DATA],
+        ]);
+        const [first, resent] = packets.map(
+          (packet) => parsePacket(packet)[3][1] as DataChunk,
+        );
+        expect(resent.tsn).toBe(first.tsn);
+        expect(resent.userData.toString()).toBe("early");
+        expectFlightSizeInvariant(sctp);
+      } finally {
+        await sctp.stop();
+      }
+    });
+
     test("T1 の再送でも maxRetransmits: 0 の DATA は通常の再送と同じく再送しない", async () => {
       // Arrange: COOKIE_ECHOED で maxRetransmits: 0 の DATA を同梱した開始側
       const control = createControlledTransport();
