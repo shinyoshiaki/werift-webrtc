@@ -306,7 +306,7 @@ mod tests {
             .enumerate()
             .map(|(i, data)| ([first_address, second_address][i % 2], data.as_slice()))
             .collect();
-        // Act
+        // Act: 1 回の呼び出しで全件を送る
         assert_eq!(send(&sender, false, &datagrams), datagrams.len());
         // Assert: 宛先ごとに、長さ 0 の datagram も含めて、送った順に届く
         for (n, socket) in [first, second].iter().enumerate() {
@@ -336,9 +336,9 @@ mod tests {
         let (receiver, to) = bind("127.0.0.1:0");
         let payloads: Vec<_> = (0..40u8).map(|i| vec![i; 100]).collect();
         let datagrams: Vec<_> = payloads.iter().map(|data| (to, data.as_slice())).collect();
-        // Act
+        // Act: 1 件ずつ送る経路で全件を送る
         assert_eq!(portable::send(&sender, false, &datagrams), 40);
-        // Assert
+        // Assert: 受信の経路でも、全件が送信元付きで順に届く
         let mut data = vec![0; BATCH * MAX_DATAGRAM];
         let received = receive(
             || {
@@ -380,7 +380,7 @@ mod tests {
             1,
         );
         assert_eq!(send(&server, true, &[(received[0].0, b"pong")]), 1);
-        // Assert
+        // Assert: IPv4 の送信元として見え、返信できる
         assert_eq!(received, [(client_address, b"ping".to_vec())]);
     }
 

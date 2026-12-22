@@ -254,9 +254,9 @@ pub(crate) mod tests {
             relay_ip: "localhost".into(),
             external_relay_ip: None,
         };
-        // Act
+        // Act: 解釈できない relay IP で起動する
         let result = UdpTurnServer::start(config(), addresses, None);
-        // Assert
+        // Assert: そのアドレスを示すエラーになる
         assert_eq!(
             result.err(),
             Some(WeriftError::InvalidAddress {

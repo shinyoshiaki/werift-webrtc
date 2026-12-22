@@ -102,7 +102,7 @@ fn a_burst_of_many_clients_is_answered() {
     // Arrange: 1 回の受信の上限（32 件）を超える client から同時に送る
     let server = UdpTurnServer::start(&common::config(), loopback(), None).unwrap();
     let clients: Vec<_> = (0..100).map(|_| UdpClient::new(server.local_address())).collect();
-    // Act
+    // Act: 複数の client が同時に Binding を送る
     for client in &clients {
         client.send(&common::binding_request());
     }
@@ -139,9 +139,9 @@ fn a_relay_that_cannot_open_is_an_error_response() {
         ..loopback()
     };
     let server = UdpTurnServer::start(&common::config(), addresses, Some(handler)).unwrap();
-    // Act
+    // Act: relay を開けない設定で Allocate する
     let (_, response) = UdpClient::new(server.local_address()).allocate();
-    // Assert
+    // Assert: client にはエラーが返り、失敗のイベントが届く
     assert_eq!(common::message_type(&response), common::ALLOCATE | common::ERROR);
     assert!(matches!(next(&events), ServerEvent::RelayFailed { .. }));
 }
@@ -154,9 +154,9 @@ fn the_external_address_is_advertised() {
         ..loopback()
     };
     let server = UdpTurnServer::start(&common::config(), addresses, None).unwrap();
-    // Act
+    // Act: external relay IP を設定して Allocate する
     let (_, response) = UdpClient::new(server.local_address()).allocate();
-    // Assert
+    // Assert: client には外向きの IP が知らされる
     assert_eq!(common::relayed_address(&response).ip().to_string(), "203.0.113.9");
 }
 
@@ -172,7 +172,7 @@ fn a_failed_start_reports_why() {
         password_algorithms: Some(vec![99]),
         ..common::config()
     };
-    // Act / Assert
+    // Act / Assert: 使用中の port では起動に失敗する
     assert!(matches!(
         UdpTurnServer::start(&common::config(), addresses, None).err(),
         Some(Error::Io(std::io::ErrorKind::AddrInUse, _))
@@ -200,7 +200,7 @@ fn stop_from_an_event_handler_does_not_deadlock() {
     let server =
         std::sync::Arc::new(UdpTurnServer::start(&common::config(), loopback(), Some(handler)).unwrap());
     *slot.lock().unwrap() = Some(server.clone());
-    // Act
+    // Act: Allocate の途中で停止する
     let client = UdpClient::new(server.local_address());
     let session = common::Session::from_challenge(&client.exchange(&common::first_allocate()));
     client.send(&session.allocate());

@@ -119,11 +119,12 @@
 
 - `Library::load()` で、その thread の instance を得る。`Send` でないので、別の thread には移せない。同じ thread で 2 つ目を作ると `Error::AlreadyLoaded` になる。
 - `TurnServer`: 呼び出し側の thread でそのまま動く核。時刻と入力を渡し、出力を受け取る。
-- `TurnServerDriver`: 核を専用の thread で動かし、どの thread からも使えるようにしたもの。
+- `TurnServerDriver`: 核を専用の thread で動かし、どの thread からも使えるようにしたもの。`handle_batch` が途中の入力で失敗しても、それまでの出力は `out` に残る（server の状態は進んでいるので、実行する）。
 - `SrtpSession`: SRTP / SRTCP の protect / unprotect。`Library` と同じ thread で使う。
 - `UdpTurnServer`: UDP の socket と timer まで含めた server。1 本の thread が、受信・処理・送信・timer をすべて行う。`stop`（または破棄）が戻った時点で、thread は終わり、socket はすべて閉じている。
   - Linux と Android では `recvmmsg` / `sendmmsg` でまとめて送受信する。ほかの環境では 1 件ずつになる。
-  - イベントは relay の開閉や停止などで、パケットごとには出さない。server の thread で呼ぶので、すぐに戻ること。
+  - イベントは relay の開閉や停止などで、パケットごとには出さない。server の thread で呼ぶので、すぐに戻ること。handler の中の `stop` は停止を頼むだけで戻る。handler から、この server を止める別の thread を待たない（デッドロックする）。
+  - `Stopped` は 1 回だけで、最後に届く。handler の panic は捕まえて、server は動き続ける。server の thread の panic は `Error::Panicked`、trap は `Error::Trapped` になる。
 
 ## Kotlin と Swift
 
@@ -136,7 +137,9 @@
 | SRTP / SRTCP（データ） | `SrtpSession` | `SrtpSession` | 同上 |
 
 - `withTurnServer` は、block が終わるか、失敗するか、キャンセルされると server を止める。`start` の途中でキャンセルしても何も残らない。
-- `events` は Kotlin では `Flow`、Swift では `AsyncStream` で、読むのは 1 か所だけにする。`Stopped` の後に終わる。読まないと、古いものから捨てる（1024 件）。
+- `events` は Kotlin では `Flow`、Swift では `AsyncStream` で、読むのは 1 か所だけにする。`Stopped` の後に終わる。読まないと、古いものから捨てる（1024 件）。読む側は native の thread の上では動かない。
+- Kotlin の `TurnServer` は、`close` の後も呼べる。`close` / `stop` / `networkChanged` は何もせず、`stats` は閉じた時点の値を返す。
+- `TurnSession.step` が途中の入力で失敗すると例外になり、それまでの出力は次の `step` で受け取る。
 - `TurnSession` と `SrtpSession` は、作った thread からしか使えない。別の thread からの呼び出しは、解放も含めてエラーになる。coroutine の dispatcher や Swift の task ではなく、専用の thread で使う（ライブラリの内部エラーで、その thread が止まるため）。
 - データの詰め方は `schema.json` の `TurnInput` / `TurnOutput` で、読み書きのコードも生成する。Kotlin で出力の `ByteBuffer` は次の呼び出しまで有効である。
 - `networkChanged` は回線の変化を知らせる入口で、`followNetworkChanges` が `ConnectivityManager`（Android）と `NWPathMonitor`（Apple）につなぐ。TURN server では件数を数えるだけである。

@@ -57,9 +57,9 @@ class SrtpSessionTest {
         echoSession(SrtpProfile.AES128_CM_HMAC_SHA1_80).use { session ->
             // Arrange
             val report = byteArrayOf(0x80.toByte(), 201.toByte(), 0, 1, 0, 0, 0, 9)
-            // Act
+            // Act: RTCP を暗号化する
             val protected = session.process(SrtpOperation.PROTECT_RTCP, report)
-            // Assert
+            // Assert: tag の分だけ伸びて復号でき、再送は拒否される
             assertEquals(report.size + 14, protected.size)
             assertContentEquals(report, session.process(SrtpOperation.UNPROTECT_RTCP, protected))
             val replay = assertFailsWith<SrtpException> { session.process(SrtpOperation.UNPROTECT_RTCP, protected) }

@@ -70,7 +70,7 @@ class TurnServerTest {
         // Arrange: 使用中の port
         val used = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         val busy = loopback.copy(listen = "127.0.0.1:${used.localPort}")
-        // Act / Assert
+        // Act / Assert: 使用中の port と不正なアドレスは、理由の違う例外になる
         assertFailsWith<WeriftException.Io> { TurnServer.start(testConfig, busy) }
         assertFailsWith<WeriftException.InvalidAddress> { TurnServer.start(testConfig, loopback.copy(relayIp = "x")) }
         used.close()
@@ -124,7 +124,7 @@ class TurnServerTest {
                 }
             }
         }
-        // Assert
+        // Assert: thread と socket が残っていない
         waitForNoNativeThreads()
         assertTrue(sockets() <= before, "${sockets()} sockets, $before before")
     }

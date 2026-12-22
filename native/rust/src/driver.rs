@@ -5,11 +5,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use crate::error::Error;
+use crate::exit::Exit;
 use crate::generated::schema::TurnConfig;
 use crate::library::Library;
 use crate::turn::TurnServer;
 
-type Reply = Result<Vec<u8>, Error>;
+/// The outputs of one piece of work, and the failure that ended it.
+type Reply = (Vec<u8>, Result<(), Error>);
 
 /// One caller waiting for its batch.
 #[derive(Default)]
@@ -64,6 +66,7 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     work: Condvar,
+    exit: Exit,
 }
 
 impl Shared {
@@ -77,7 +80,7 @@ impl Shared {
             .into_iter()
             .chain(std::mem::take(&mut state.queue).into_iter().map(|(_, slot)| slot))
         {
-            slot.complete(Err(reason.clone()));
+            slot.complete((Vec::new(), Err(reason.clone())));
         }
         self.work.notify_all();
     }
@@ -93,7 +96,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// per call.
 pub struct TurnServerDriver {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// Runs when the driver thread ends, also by a panic: nobody is left waiting.
+struct Ended(Arc<Shared>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.close(Error::Stopped);
+        self.0.exit.signal(false);
+    }
 }
 
 impl TurnServerDriver {
@@ -106,33 +119,38 @@ impl TurnServerDriver {
         let thread = thread::Builder::new().name("werift-turn".into()).spawn({
             let shared = shared.clone();
             let started = started.clone();
-            move || match start(&shared, &encoded) {
-                Ok(server) => {
-                    lock(&shared.state).in_flight = None;
-                    started.complete(Ok(Vec::new()));
-                    run(&shared, server);
+            move || {
+                let _ended = Ended(shared.clone());
+                match start(&shared, &encoded) {
+                    Ok(server) => {
+                        lock(&shared.state).in_flight = None;
+                        started.complete((Vec::new(), Ok(())));
+                        run(&shared, server);
+                    }
+                    Err(error) => shared.close(error),
                 }
-                Err(error) => shared.close(error),
             }
         })?;
         let driver = Self {
             shared,
-            thread: Some(thread),
+            thread: Mutex::new(Some(thread)),
         };
-        started.wait()?;
+        started.wait().1?;
         Ok(driver)
     }
 
-    /// Handles a batch of encoded [`crate::TurnInput`]s and returns the encoded
-    /// outputs (read them with [`crate::outputs`]). Batches of different
-    /// threads are handled one after another.
-    pub fn handle_batch(&self, now_ms: f64, inputs: Vec<u8>) -> Result<Vec<u8>, Error> {
-        self.submit(Work::Inputs { now_ms, inputs })
+    /// Handles a batch of encoded [`crate::TurnInput`]s and appends the encoded
+    /// outputs to `out` (read them with [`crate::outputs`]). Like
+    /// [`TurnServer::handle_batch`], `out` keeps the outputs of the inputs
+    /// before a failure: carry them out, the server has already moved on.
+    /// Batches of different threads are handled one after another.
+    pub fn handle_batch(&self, now_ms: f64, inputs: Vec<u8>, out: &mut Vec<u8>) -> Result<(), Error> {
+        self.submit(Work::Inputs { now_ms, inputs }, out)
     }
 
     /// See [`TurnServer::handle_timer`].
-    pub fn handle_timer(&self, now_ms: f64) -> Result<Vec<u8>, Error> {
-        self.submit(Work::Timer { now_ms })
+    pub fn handle_timer(&self, now_ms: f64, out: &mut Vec<u8>) -> Result<(), Error> {
+        self.submit(Work::Timer { now_ms }, out)
     }
 
     /// See [`TurnServer::next_timeout`].
@@ -140,7 +158,7 @@ impl TurnServerDriver {
         lock(&self.shared.state).next_timeout
     }
 
-    fn submit(&self, work: Work) -> Reply {
+    fn submit(&self, work: Work, out: &mut Vec<u8>) -> Result<(), Error> {
         let slot = Arc::new(Slot::default());
         {
             let mut state = lock(&self.shared.state);
@@ -150,25 +168,31 @@ impl TurnServerDriver {
             state.queue.push_back((work, slot.clone()));
             self.shared.work.notify_one();
         }
-        slot.wait()
+        let (mut outputs, result) = slot.wait();
+        if out.is_empty() {
+            // No copy for the usual caller, who passes an empty buffer.
+            std::mem::swap(out, &mut outputs);
+        } else {
+            out.append(&mut outputs);
+        }
+        result
     }
 }
 
 impl Drop for TurnServerDriver {
     fn drop(&mut self) {
         self.shared.close(Error::Stopped);
-        let trapped = matches!(lock(&self.shared.state).closed, Some(Error::Trapped(_)));
-        // A trapped thread never ends.
-        if let (false, Some(thread)) = (trapped, self.thread.take()) {
-            let _ = thread.join();
-        }
+        self.shared.exit.join(&self.thread);
     }
 }
 
 fn start(shared: &Arc<Shared>, config: &[u8]) -> Result<TurnServer, Error> {
     let library = Library::load_with({
         let shared = shared.clone();
-        Arc::new(move |message| shared.close(Error::Trapped(message.into())))
+        Arc::new(move |message| {
+            shared.close(Error::Trapped(message.into()));
+            shared.exit.signal(true);
+        })
     })?;
     TurnServer::from_encoded(&library, config)
 }
@@ -193,28 +217,20 @@ fn run(shared: &Shared, mut server: TurnServer) {
             Work::Inputs { now_ms, inputs } => server.handle_batch(now_ms, &inputs, &mut out),
             Work::Timer { now_ms } => server.handle_timer(now_ms, &mut out),
             #[cfg(test)]
-            Work::Trap => tests::trap(),
+            Work::Trap => crate::testing::trap(),
         };
         {
             let mut state = lock(&shared.state);
             state.in_flight = None;
             state.next_timeout = server.next_timeout();
         }
-        slot.complete(result.map(|()| out));
+        slot.complete((out, result));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::generated::ffi;
-
-    /// Breaks the ABI contract with an impossible length: a fatal trap.
-    pub(super) fn trap() -> Result<(), Error> {
-        // SAFETY: the library checks the length before it reads the pointer.
-        unsafe { ffi::werift_turn_new(std::ptr::null(), i64::MAX) };
-        unreachable!("the sink does not return");
-    }
 
     fn config() -> TurnConfig<'static> {
         TurnConfig {
@@ -230,26 +246,32 @@ mod tests {
         }
     }
 
+    fn timer(driver: &TurnServerDriver) -> Result<(), Error> {
+        driver.handle_timer(0.0, &mut Vec::new())
+    }
+
     #[test]
     fn a_trap_ends_the_driver_but_not_the_process() {
         // Arrange: trap の処理中に、別の thread の呼び出しも待たせておく
         let driver = Arc::new(TurnServerDriver::spawn(&config()).unwrap());
-        // Act
+        // Act: timer を呼び続ける thread がある状態で trap させる
         let waiting = thread::spawn({
             let driver = driver.clone();
-            move || (0..).find_map(|_| driver.handle_timer(0.0).err()).unwrap()
+            move || (0..).find_map(|_| timer(&driver).err()).unwrap()
         });
-        let reply = driver.submit(Work::Trap);
+        let reply = driver.submit(Work::Trap, &mut Vec::new());
         // Assert: 呼び出し側には trap の内容が返り、以後の呼び出しも同じエラーになる
         assert!(
             matches!(&reply, Err(Error::Trapped(message)) if message.contains("werift_turn_new")),
             "{reply:?}"
         );
         assert_eq!(waiting.join().unwrap(), reply.clone().unwrap_err());
-        assert_eq!(driver.handle_timer(0.0), reply);
+        assert_eq!(timer(&driver), reply);
         // Assert: 新しい駆動 thread は、独立した instance で動く
         let next = TurnServerDriver::spawn(&config()).unwrap();
-        assert_eq!(next.handle_timer(0.0), Ok(vec![]));
+        assert_eq!(timer(&next), Ok(()));
+        // Act / Assert: trap した driver の破棄は、止まった thread を待たずに戻る
+        drop(driver);
     }
 
     #[test]
@@ -259,7 +281,7 @@ mod tests {
             password_algorithms: Some(vec![99]),
             ..config()
         };
-        // Assert
+        // Assert: 起動の失敗の理由が返る
         assert_eq!(
             TurnServerDriver::spawn(&config).err(),
             Some(Error::Config("unknown password algorithm 99".into()))

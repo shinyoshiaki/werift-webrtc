@@ -5,15 +5,17 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::os::fd::{AsRawFd, RawFd};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use mio::net::UdpSocket;
 use mio::{Events, Interest, Poll, Token, Waker};
 
 use crate::error::Error;
+use crate::exit::Exit;
 use crate::generated::schema::{Address, Transport, TurnConfig, TurnIgnoreReason, TurnInput, TurnOutput};
 use crate::library::Library;
 use crate::turn::{outputs, TurnServer};
@@ -58,7 +60,9 @@ pub enum ServerEvent {
     },
 }
 
-/// Called on the server's thread; it must return quickly.
+/// Called on the server's thread; it must return quickly and must not wait for
+/// another thread that stops this server. A panic is caught: the server goes
+/// on and the later events still arrive.
 pub type EventHandler = Box<dyn FnMut(ServerEvent) + Send>;
 
 /// Counters since the start.
@@ -92,12 +96,14 @@ fn add(counter: &AtomicU64, value: usize) {
 
 struct Shared {
     stop: AtomicBool,
-    trapped: AtomicBool,
+    exit: Exit,
     counters: Counters,
     /// UDP sockets of the thread. A trapped thread keeps its stack for good, so
     /// the trap handler closes them here.
     sockets: Mutex<Vec<RawFd>>,
     events: Mutex<Option<EventHandler>>,
+    #[cfg(test)]
+    fault: std::sync::atomic::AtomicU8,
 }
 
 impl Shared {
@@ -105,7 +111,8 @@ impl Shared {
         let mut handler = self.events.lock().unwrap_or_else(PoisonError::into_inner);
         let last = matches!(event, ServerEvent::Stopped { .. });
         if let Some(call) = handler.as_mut() {
-            call(event);
+            // The panic hook has printed the message.
+            let _ = catch_unwind(AssertUnwindSafe(|| call(event)));
         }
         if last {
             *handler = None;
@@ -130,10 +137,16 @@ impl Shared {
             // trapped thread, which never runs again.
             unsafe { libc::close(fd) };
         }
-        self.trapped.store(true, Ordering::Release);
         self.emit(ServerEvent::Stopped {
             error: Some(Error::Trapped(message.into())),
         });
+        self.exit.signal(true);
+    }
+
+    /// Runs the failure a test asked for, on the server's thread.
+    fn inject_fault(&self) {
+        #[cfg(test)]
+        tests::run_fault(self.fault.swap(0, Ordering::AcqRel));
     }
 }
 
@@ -143,6 +156,16 @@ pub struct UdpTurnServer {
     waker: Arc<Waker>,
     local_address: SocketAddr,
     thread: Mutex<Option<JoinHandle<()>>>,
+    thread_id: ThreadId,
+}
+
+/// Signals the end of the server's thread, also after a panic.
+struct Ended(Arc<Shared>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.exit.signal(false);
+    }
 }
 
 impl UdpTurnServer {
@@ -151,6 +174,16 @@ impl UdpTurnServer {
         config: &TurnConfig<'_>,
         addresses: UdpTurnServerAddresses,
         events: Option<EventHandler>,
+    ) -> Result<Self, Error> {
+        Self::launch(config, addresses, events, 0)
+    }
+
+    /// `fault` is for the tests: a failure to run while the server starts.
+    fn launch(
+        config: &TurnConfig<'_>,
+        addresses: UdpTurnServerAddresses,
+        events: Option<EventHandler>,
+        #[cfg_attr(not(test), allow(unused_variables))] fault: u8,
     ) -> Result<Self, Error> {
         let encoded = config.encode();
         let poll = Poll::new()?;
@@ -161,26 +194,33 @@ impl UdpTurnServer {
             .register(&mut socket, SERVER, Interest::READABLE)?;
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
-            trapped: AtomicBool::new(false),
+            exit: Exit::default(),
             counters: Counters::default(),
             sockets: Mutex::default(),
             events: Mutex::new(events),
+            #[cfg(test)]
+            fault: fault.into(),
         });
         let (started, start_result) = mpsc::channel();
         let thread = thread::Builder::new().name("werift-turn-udp".into()).spawn({
             let shared = shared.clone();
             move || {
+                // Declared first, so it is dropped after the sockets.
+                let _ended = Ended(shared.clone());
+                let (poll, socket) = (poll, socket);
                 shared.track(&socket);
                 let on_trap = {
                     let shared = shared.clone();
                     let started = started.clone();
                     Arc::new(move |message: &str| {
-                        let _ = started.send(Err(Error::Trapped(message.into())));
                         shared.trapped(message);
+                        let _ = started.send(Err(Error::Trapped(message.into())));
                     })
                 };
-                let server = Library::load_with(on_trap)
-                    .and_then(|library| TurnServer::from_encoded(&library, &encoded));
+                let server = Library::load_with(on_trap).and_then(|library| {
+                    shared.inject_fault();
+                    TurnServer::from_encoded(&library, &encoded)
+                });
                 let server = match server {
                     Ok(server) => server,
                     Err(error) => {
@@ -189,7 +229,13 @@ impl UdpTurnServer {
                     }
                 };
                 let _ = started.send(Ok(()));
-                let result = Loop::new(&shared, poll, socket, server, addresses).run();
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    Loop::new(&shared, poll, socket, server, addresses).run()
+                }))
+                .unwrap_or(Err(Error::Panicked));
+                // The loop closed its sockets; a later trap must not close
+                // whatever reuses their numbers.
+                shared.lock_sockets().clear();
                 shared.emit(ServerEvent::Stopped { error: result.err() });
             }
         })?;
@@ -197,6 +243,7 @@ impl UdpTurnServer {
             shared,
             waker,
             local_address,
+            thread_id: thread.thread().id(),
             thread: Mutex::new(Some(thread)),
         };
         // The thread always reports, or its sender is gone with it.
@@ -234,15 +281,8 @@ impl UdpTurnServer {
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::Release);
         let _ = self.waker.wake();
-        let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
-        let joinable = thread
-            .as_ref()
-            .is_some_and(|t| t.thread().id() != thread::current().id());
-        // A trapped thread stays parked; its sockets are closed already.
-        if joinable && !self.shared.trapped.load(Ordering::Acquire) {
-            if let Some(thread) = thread.take() {
-                let _ = thread.join();
-            }
+        if thread::current().id() != self.thread_id {
+            self.shared.exit.join(&self.thread);
         }
     }
 }
@@ -267,11 +307,12 @@ struct Bind {
 }
 
 struct Loop<'a> {
+    /// First, so it is dropped while the sockets are still open and tracked.
+    server: TurnServer,
     shared: &'a Shared,
     poll: Poll,
     socket: UdpSocket,
     ipv6: bool,
-    server: TurnServer,
     addresses: UdpTurnServerAddresses,
     epoch: Instant,
     relays: HashMap<Token, Relay>,
@@ -331,6 +372,7 @@ impl<'a> Loop<'a> {
             if self.shared.stop.load(Ordering::Acquire) {
                 return Ok(());
             }
+            self.shared.inject_fault();
             for event in &events {
                 if event.token() != WAKER && !self.ready.contains(&event.token()) {
                     self.ready.push_back(event.token());
@@ -578,3 +620,6 @@ fn format_ip(out: &mut String, ip: IpAddr) {
     out.clear();
     write!(out, "{ip}").expect("writing to a String does not fail");
 }
+
+#[cfg(test)]
+mod tests;

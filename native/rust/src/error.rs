@@ -18,6 +18,8 @@ pub enum Error {
     Trapped(String),
     /// The driver thread was stopped.
     Stopped,
+    /// The thread of a server panicked.
+    Panicked,
     /// A socket or thread operation failed.
     Io(io::ErrorKind, String),
 }
@@ -35,6 +37,7 @@ impl fmt::Display for Error {
             Self::Decode(error) => error.fmt(f),
             Self::Trapped(message) => write!(f, "fatal trap in the library: {message}"),
             Self::Stopped => f.write_str("the driver was stopped"),
+            Self::Panicked => f.write_str("the server thread panicked"),
             Self::Io(_, message) => f.write_str(message),
         }
     }

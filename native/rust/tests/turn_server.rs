@@ -39,7 +39,9 @@ impl Handle for &TurnServerDriver {
     fn handle(&mut self, now_ms: f64, input: TurnInput<'_>) -> Vec<u8> {
         let mut batch = Vec::new();
         input.write(&mut batch);
-        self.handle_batch(now_ms, batch).unwrap()
+        let mut out = Vec::new();
+        self.handle_batch(now_ms, batch, &mut out).unwrap();
+        out
     }
 }
 
@@ -123,7 +125,7 @@ fn works_on_the_calling_thread() {
     // Arrange
     let library = Library::load().unwrap();
     let mut server = TurnServer::new(&library, &common::config()).unwrap();
-    // Act / Assert
+    // Act / Assert: 一連の操作を呼び出し側の thread で行い、各応答を確かめる
     scenario(&mut server);
     // Assert: 次の timer は permission の期限（5 ms + 300 秒）
     assert_eq!(server.next_timeout(), Some(300_005.0));
@@ -184,7 +186,7 @@ fn threads_have_independent_instances() {
             thread::spawn(move || {
                 let library = Library::load().unwrap();
                 barrier.wait();
-                // Act / Assert
+                // Act / Assert: 2 本の thread が同時に一連の操作を繰り返す
                 for _ in 0..50 {
                     let mut server = TurnServer::new(&library, &common::config()).unwrap();
                     scenario(&mut server);
@@ -218,7 +220,8 @@ fn driver_serves_many_threads() {
                     .write(&mut batch);
                 }
                 for _ in 0..20 {
-                    let out = driver.handle_batch(8.0, batch.clone()).unwrap();
+                    let mut out = Vec::new();
+                    driver.handle_batch(8.0, batch.clone(), &mut out).unwrap();
                     // Assert: 自分の要求への応答だけが、渡した順に返る
                     let ports: Vec<_> = outputs(&out)
                         .map(|output| match output.unwrap() {

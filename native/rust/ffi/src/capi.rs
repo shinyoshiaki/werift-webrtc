@@ -279,7 +279,7 @@ mod tests {
             // Act: 入り切らない buffer では、必要な大きさだけが返る
             let needed =
                 weriftrs_turn_step(session, 1.0, inputs.as_ptr(), inputs.len(), out.as_mut_ptr(), 10);
-            // Assert
+            // Assert: 必要な大きさが返り、buffer は書き換わらない
             assert!(needed > 10);
             assert_eq!(out[..10], [0; 10]);
             // Act: 足りる buffer で受け取る
@@ -381,9 +381,9 @@ mod tests {
 
     #[test]
     fn a_panic_does_not_leave_the_function() {
-        // Act
+        // Act: guard の中で panic させる
         let code = guard(|code| code, || panic!("test"));
-        // Assert
+        // Assert: 失敗のコードと理由になる
         assert_eq!((code, last_error().as_str()), (FAILED, "internal error (panic)"));
     }
 }

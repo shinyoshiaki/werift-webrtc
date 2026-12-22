@@ -3,6 +3,7 @@ package werift
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import kotlin.concurrent.thread
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -30,6 +31,55 @@ fun TurnSession.allocate(): String {
     return bind.relayId
 }
 
+private const val ALLOCATE_INPUT = 1
+
+/** A client (port) and what it sends: a Binding, an Allocate or a byte to ignore. */
+private typealias Step = Pair<Int, Int>
+
+private fun message(step: Step, credentials: Credentials) = TurnInput.ClientData(
+    Transport.UDP,
+    Address("192.0.2.10", 1000 + step.first),
+    ByteBuffer.wrap(
+        when (step.second) {
+            0 -> bindingRequest()
+            ALLOCATE_INPUT -> credentials.allocate()
+            else -> byteArrayOf(9)
+        },
+    ),
+)
+
+/** Without what differs between two sessions: nonces, signatures and IDs. */
+private fun normalize(output: TurnOutput) = when (output) {
+    is TurnOutput.SendClient -> "send ${output.address.port} ${messageType(output.data.toArray())}"
+    is TurnOutput.BindRelay -> "BindRelay"
+    else -> output.toString()
+}
+
+/** `null` is a byte that is no input: the batch fails there. */
+private fun TurnSession.runBatches(batches: List<List<Step?>>): List<String> {
+    val credentials = Credentials(exchange(firstAllocate()))
+    val inputs = ByteBuffer.allocateDirect(1 shl 16)
+    val outputs = mutableListOf<String>()
+    fun drain(encoded: ByteBuffer) {
+        outputs += generateSequence { TurnOutput.read(encoded) }.map(::normalize)
+    }
+    for (batch in batches) {
+        inputs.clear()
+        for (step in batch) if (step == null) inputs.put(99.toByte()) else message(step, credentials).write(inputs)
+        runCatching { drain(step(0.0, inputs)) }
+    }
+    // The outputs before a failure wait for the next call.
+    drain(step(0.0, ByteBuffer.allocateDirect(0)))
+    return outputs
+}
+
+private fun TurnSession.runOneByOne(batches: List<List<Step?>>): List<String> {
+    val credentials = Credentials(exchange(firstAllocate()))
+    return batches.flatMap { batch ->
+        batch.takeWhile { it != null }.flatMap { step(0.0, message(it!!, credentials)).map(::normalize) }
+    }
+}
+
 /** The protocol through JNI, without sockets. */
 class TurnSessionTest {
     /** datagram を渡して出力を受け取る */
@@ -46,7 +96,7 @@ class TurnSessionTest {
                 TurnInput.RelayPacket(relayId, Address("198.51.100.20", 40000), ByteBuffer.wrap(byteArrayOf(4, 5))),
                 fromClient(byteArrayOf(9)),
             )
-            // Assert
+            // Assert: 2 方向の中継と、無視の理由が順に返る
             assertEquals(
                 listOf(
                     TurnOutput.SendRelay(relayId, Address("198.51.100.20", 40000), ByteBuffer.wrap(byteArrayOf(1, 2, 3))),
@@ -67,10 +117,33 @@ class TurnSessionTest {
     fun outputsLargerThanTheBuffer() {
         // Arrange
         TurnSession(testConfig, outputCapacity = 16).use { session ->
-            // Act
+            // Act: 出力が buffer を超える件数を 1 回で渡す
             val outputs = session.step(0.0, *Array(100) { fromClient(bindingRequest()) })
-            // Assert
+            // Assert: 全件の応答が返る
             assertEquals(100, outputs.filterIsInstance<TurnOutput.SendClient>().size)
+        }
+    }
+
+    /** 壊れた入力を含む batch でも失敗の前の出力は 1 件ずつ渡した場合と同じ */
+    @Test
+    fun batchesGiveWhatSingleInputsGive() {
+        val first = System.getenv("WERIFT_NATIVE_BATCH_SEED")?.toLong() ?: 1L
+        val seeds = System.getenv("WERIFT_NATIVE_BATCH_SEEDS")?.toLong() ?: 100L
+        for (seed in first until first + seeds) {
+            val what = "seed $seed (replay: WERIFT_NATIVE_BATCH_SEED=$seed WERIFT_NATIVE_BATCH_SEEDS=1)"
+            // Arrange: 有効な入力と壊れた入力(null)を混ぜて、ランダムな位置で区切る
+            val random = Random(seed)
+            val batches = List(1 + random.nextInt(4)) {
+                List(random.nextInt(8)) { if (random.nextInt(6) == 0) null else random.nextInt(3) to random.nextInt(3) }
+            }
+            // Act: 同じ入力を、まとめた場合と 1 件ずつの場合で渡す
+            val together = TurnSession(testConfig).use { session -> session.runBatches(batches) }
+            val single = TurnSession(testConfig).use { session -> session.runOneByOne(batches) }
+            // Assert: 失敗の前の出力が失われず、bindRelay は client ごとに 1 回だけ届く
+            assertEquals(single, together, what)
+            val allocated = batches.flatMap { batch -> batch.takeWhile { it != null }.filterNotNull() }
+                .filter { it.second == ALLOCATE_INPUT }.map { it.first }.toSet()
+            assertEquals(allocated.size, together.count { it == "BindRelay" }, what)
         }
     }
 

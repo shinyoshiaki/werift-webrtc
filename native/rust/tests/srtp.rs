@@ -78,7 +78,7 @@ fn every_vector_gives_the_bytes_of_node() {
         let packet = hex(fields[1]);
         let mut buffer = slot(&packet);
         let calls = host_crypto_calls();
-        // Act
+        // Act: vector の 1 件を処理する
         let result = session
             .as_mut()
             .unwrap()
@@ -114,7 +114,7 @@ fn a_batch_reports_each_packet() {
             slot[..packet.len()].copy_from_slice(packet);
         }
         let mut lengths = vec![112; packets.len()];
-        // Act
+        // Act: 全件をまとめて暗号化する
         let protected = session.process_batch(SrtpOperation::ProtectRtp, &mut buffer, STRIDE, &mut lengths);
         // 3 番目を壊し、5 番目を 4 番目の重複にし、7 番目の長さを範囲外にする
         buffer[3 * STRIDE + 50] ^= 1;
@@ -151,7 +151,7 @@ fn a_refused_payload_is_wiped() {
         let len = session
             .process(SrtpOperation::ProtectRtp, &mut buffer, packet.len())
             .unwrap();
-        // Act
+        // Act: 認証に失敗するパケットを復号する
         let result = session.process(SrtpOperation::UnprotectRtp, &mut buffer, len);
         // Assert: 復号した本文は残っていない
         assert_eq!(result, Err(SrtpError::Failed));

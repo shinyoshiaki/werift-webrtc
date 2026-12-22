@@ -414,3 +414,16 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
 | 13 | 7-N3: JS の SRTP / SRTCP が、分けた関数の上で今までと同じバイト列・状態・error になる | `cd packages/rtp && npm test`（既存の `tests/srtp` と、足した property test）、`npm run pbt:deep --workspace packages/rtp`、`cd packages/webrtc && npm test` |
 | 14 | 7-N3: Rust の protect / unprotect が、2.5.4 の test vector のすべてで Node.js と一致する。protect / unprotect の間に、暗号の callback が呼ばれない | `npm run native:smoke`（回数の検査を含む） |
 | 15 | 7-N3: 両 profile・両方向の 1 パケットあたりの時間が、ネイティブの暗号だけの場合と並べて後続プラン 8.2 に記録されている。JS の `SrtpSession` が、変更前より 10% を超えて遅くなっていない（中央値） | 計測の script。値は同じホストで前後を交互に測る |
+
+## 6. 自動レビューの指摘への対応（2026-12-22）
+
+| 指摘 | 対応 | 回帰テスト |
+| --- | --- | --- |
+| 1. `stop()` のデッドロック / 2. trap で戻らない | server の thread かを lock の前に判定する。`join` は、終了か trap の通知（`native/rust/src/exit.rs`）の後で、trap していないときだけ行う。`TurnServerDriver` も同じにした | `native/rust/src/server/tests.rs`、`driver.rs` |
+| 3. `TurnServerDriver` の出力の消失 | `handle_batch` / `handle_timer` は `&mut Vec<u8>` に追記し、失敗の前の出力を残す | `native/rust/tests/turn_batch.rs`（PBT）、Kotlin の `batchesGiveWhatSingleInputsGive` |
+| 4. Kotlin の二重 `close` | 解放後の呼び出しは何もしない。`stats` は閉じた時点の値を返す | `TurnServerLifecycleTest.closedServerAcceptsFurtherCalls` |
+| 5. handler の panic | 捕まえて server を続ける。server の thread の panic は `Error::Panicked` の `Stopped` になる | `server/tests.rs` |
+| 6. テストのコメント | 説明のない Act / Assert に日本語の説明を足した | — |
+| PBT で追加で検出 | Kotlin の `Dispatchers.Unconfined` の collector は native の thread で動き、そこで停止を待つとデッドロックした。イベントを `Dispatchers.Default` から中継する | `TurnServerLifecycleTest` |
+
+検証: `cargo test` / `clippy -D warnings` / `fmt --check`、`native:check`、`native:smoke`（C・Rust・Kotlin、Swift は Linux の Docker）、Android の AAR のビルドが成功した。`packages/*/src` は変えていない。`native:bench` は測り直していない。AES-GCM の測り直しは後続プラン 8.2 にある（負荷の低いホストでは未測定）。

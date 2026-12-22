@@ -76,7 +76,7 @@ final class TurnServerTests: XCTestCase {
         // Arrange
         var addresses = loopback
         addresses.relayIp = "x"
-        // Act / Assert
+        // Act / Assert: 解釈できない relay IP では起動が例外になる
         do {
             _ = try await TurnServer.start(config: config, addresses: addresses)
             XCTFail("start must throw")
@@ -112,7 +112,7 @@ final class TurnServerTests: XCTestCase {
                 if case .success(let server) = await task.result { await server.stop() }
             }
         }
-        // Assert
+        // Assert: thread と socket が残っていない
         var after = leftovers()
         // A joined thread stays listed until the kernel has removed it.
         for _ in 0..<5000 where after.threads != 0 {
@@ -138,7 +138,7 @@ final class TurnSessionTests: XCTestCase {
                 .clientData(transport: .udp, address: client, data: [9]),
             ]
         )
-        // Assert
+        // Assert: 応答と無視の理由が返り、timer はない
         guard case .sendClient(.udp, client, let data) = outputs[0] else { return XCTFail("\(outputs)") }
         XCTAssertEqual(data.prefix(2), [0x01, 0x01])
         XCTAssertEqual(outputs[1], .ignored(reason: .nonStun))
@@ -173,7 +173,7 @@ final class SrtpSessionTests: XCTestCase {
                 $0[stride + 13] ^= 1
                 return try session.process(.unprotectRtp, packets: $0, stride: stride, lengths: &lengths)
             }
-            // Assert
+            // Assert: 1 件だけ成功し、壊した 2 件目は失敗のコードになる
             XCTAssertEqual(succeeded, 1)
             XCTAssertEqual(lengths, [15, SrtpError.failed.rawValue])
             XCTAssertEqual(Array(packets[..<15]), plain[0])

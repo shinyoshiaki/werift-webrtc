@@ -80,7 +80,9 @@ fn main() {
     let driver_relay_id = allocate(&mut |input| {
         let mut batch = Vec::new();
         input.write(&mut batch);
-        driver.handle_batch(0.0, batch).unwrap()
+        let mut out = Vec::new();
+        driver.handle_batch(0.0, batch, &mut out).unwrap();
+        out
     });
     fn relayed<'a>(relay_id: &'a str, data: &'a [u8]) -> TurnInput<'a> {
         TurnInput::RelayPacket {
@@ -113,13 +115,17 @@ fn main() {
         driver_input.write(&mut one);
         let single = median(|| {
             for _ in 0..PACKETS {
-                black_box(driver.handle_batch(1.0, one.clone()).unwrap());
+                out.clear();
+                driver.handle_batch(1.0, one.clone(), &mut out).unwrap();
+                black_box(&out);
             }
         });
         let many = one.repeat(BATCH);
         let batched = median(|| {
             for _ in 0..PACKETS / BATCH {
-                black_box(driver.handle_batch(1.0, many.clone()).unwrap());
+                out.clear();
+                driver.handle_batch(1.0, many.clone(), &mut out).unwrap();
+                black_box(&out);
             }
         });
         println!("{name:<20} {direct:>16.2} {single:>16.2} {batched:>16.2}");

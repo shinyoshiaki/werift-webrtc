@@ -9,15 +9,22 @@
 //! - [`UdpTurnServer`]: the server with its UDP sockets and timer.
 //! - [`Library`] + [`SrtpSession`]: SRTP / SRTCP, with the ciphers of aws-lc.
 
+// The unit tests share the client of the integration tests.
+#[cfg(test)]
+extern crate self as werift;
+
 mod crypto;
 mod driver;
 mod error;
+mod exit;
 /// Generated declarations of the scriptc archive and of its byte encoding.
 #[doc(hidden)]
 pub mod generated;
 mod library;
 mod server;
 mod srtp;
+#[cfg(test)]
+mod testing;
 mod turn;
 mod udp;
 mod wire;

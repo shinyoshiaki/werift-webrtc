@@ -1,11 +1,14 @@
 package werift
 
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import werift.ffi.TurnServerAddresses
 import werift.ffi.TurnServerConfig
@@ -14,7 +17,10 @@ import werift.ffi.TurnServerListener
 import werift.ffi.TurnServerStats
 import werift.ffi.UdpTurnServer
 
-/** A TURN / STUN server on UDP. The sockets and the protocol run on a native thread. */
+/**
+ * A TURN / STUN server on UDP. The sockets and the protocol run on a native
+ * thread. Every member may be called from any thread, also after [close].
+ */
 class TurnServer private constructor(
     private val server: UdpTurnServer,
     private val channel: Channel<TurnServerEvent>,
@@ -29,31 +35,65 @@ class TurnServer private constructor(
      */
     val events: Flow<TurnServerEvent> = channel.receiveAsFlow()
 
-    fun stats(): TurnServerStats = server.stats()
+    private val released = AtomicBoolean()
 
-    /** Tells the native side that the device changed networks. */
-    fun networkChanged() = server.networkChanged()
+    /** The counters at [close], for [stats] after it. */
+    @Volatile
+    private var lastStats: TurnServerStats? = null
+
+    /** The counters since the start; after [close], those at that time. */
+    fun stats(): TurnServerStats = unlessReleased { it.stats() } ?: checkNotNull(lastStats)
+
+    /** Tells the native side that the device changed networks. Ignored after [close]. */
+    fun networkChanged() {
+        unlessReleased { it.networkChanged() }
+    }
 
     /** Ends the native thread and closes its sockets, even when cancelled. */
-    suspend fun stop() = withContext(NonCancellable + Dispatchers.IO) { server.stop() }
-
-    /** [stop] for callers that may block shortly; also frees the native object. */
-    override fun close() {
-        server.stop()
-        server.close()
+    suspend fun stop(): Unit = withContext(NonCancellable + Dispatchers.IO) {
+        unlessReleased { it.stop() }
     }
+
+    /**
+     * [stop] for callers that may block shortly; also frees the native object.
+     * Further calls do nothing.
+     */
+    override fun close() {
+        unlessReleased { it.stop() }
+        unlessReleased { it.stats() }?.let { lastStats = it }
+        if (released.compareAndSet(false, true)) server.close()
+    }
+
+    /** `null` when the native object has been freed, which refuses every call. */
+    private fun <T> unlessReleased(call: (UdpTurnServer) -> T): T? =
+        try {
+            if (released.get()) null else call(server)
+        } catch (error: IllegalStateException) {
+            // Another thread freed it between the check and the call.
+            if (released.get()) null else throw error
+        }
 
     companion object {
         private const val EVENT_CAPACITY = 1024
 
+        private fun eventChannel() = Channel<TurnServerEvent>(EVENT_CAPACITY, BufferOverflow.DROP_OLDEST)
+
         /** Opens the socket and starts the server. Cancelling leaves nothing running. */
         suspend fun start(config: TurnServerConfig, addresses: TurnServerAddresses): TurnServer {
-            val channel = Channel<TurnServerEvent>(EVENT_CAPACITY, BufferOverflow.DROP_OLDEST)
+            val incoming = eventChannel()
+            val channel = eventChannel()
             val listener = object : TurnServerListener {
                 override fun onEvent(event: TurnServerEvent) {
-                    channel.trySend(event)
-                    if (event is TurnServerEvent.Stopped) channel.close()
+                    incoming.trySend(event)
+                    if (event is TurnServerEvent.Stopped) incoming.close()
                 }
+            }
+            // A collector may run where an event is sent (Dispatchers.Unconfined).
+            // Send from here, so that it never runs on the native thread, which
+            // it could stall or make wait for its own end.
+            CoroutineScope(Dispatchers.Default).launch {
+                for (event in incoming) channel.trySend(event)
+                channel.close()
             }
             var started: UdpTurnServer? = null
             try {
@@ -65,6 +105,7 @@ class TurnServer private constructor(
                 return TurnServer(started!!, channel)
             } catch (error: Throwable) {
                 withContext(NonCancellable + Dispatchers.IO) { started?.close() }
+                incoming.close()
                 throw error
             }
         }
