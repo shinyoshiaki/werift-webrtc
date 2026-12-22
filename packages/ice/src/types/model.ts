@@ -26,6 +26,12 @@ export interface TransactionRequestOptions {
   maxResponseTimeout?: number;
   /** Called for each wire send (attempt 0 is the initial transmission). */
   onRequestSent?: (attempt: number) => void;
+  /**
+   * Once aborted the request is not sent again, but a response is accepted
+   * until the transaction's deadline (RFC 8445 §7.3.1.4: a check canceled
+   * by a triggered check).
+   */
+  stopRetransmissions?: AbortSignal;
   /** Abort the outstanding transaction (e.g. consent lifecycle teardown). */
   signal?: AbortSignal;
   /**

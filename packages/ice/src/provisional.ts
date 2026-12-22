@@ -22,9 +22,14 @@ import {
   type NominationOutcome,
   RegularNomination,
 } from "./nomination/regularNomination";
+import {
+  type CheckAttempt,
+  type CheckRequestOptions,
+  PairCheck,
+} from "./pairCheck";
 import type { Message } from "./stun/message";
 import { StunOverTurnProtocol } from "./turn/protocol";
-import type { Protocol, TransactionRequestOptions } from "./types/model";
+import type { Protocol } from "./types/model";
 
 const log = debug("werift-ice : packages/ice/src/provisional.ts : log");
 
@@ -101,7 +106,7 @@ export type ProvisionalHost = {
   checkRequestOptions: (
     pair: CandidatePair,
     pairs: readonly CandidatePair[],
-  ) => TransactionRequestOptions;
+  ) => CheckRequestOptions;
   buildRequest: (params: {
     nominate: boolean;
     localUsername: string;
@@ -437,29 +442,35 @@ export class ProvisionalChecklist {
     // (semi-aggressive nomination, renomination) checks carry USE-CANDIDATE
     // until a pair is selected: the provisional checklist only selects once,
     // and the final answer checks the live one from scratch.
-    const nominate =
-      this.host.nominatesFullPeer() &&
-      !this.host.usesRegularNomination() &&
-      !generation.nominated &&
-      this.host.replacesWith(pair);
-    const request = this.host.buildRequest({
-      nominate,
-      localUsername: generation.localUsername,
-      remoteUsername: generation.remoteUsername,
-      iceControlling: this.host.iceControlling(),
-      localCandidate: pair.localCandidate,
-    });
+    const { localUsername, remoteUsername, remotePassword } = generation;
+    const build = (): CheckAttempt => {
+      const nominate =
+        this.host.nominatesFullPeer() &&
+        !this.host.usesRegularNomination() &&
+        !generation.nominated &&
+        this.host.replacesWith(pair);
+      return {
+        nominate,
+        request: this.host.buildRequest({
+          nominate,
+          localUsername,
+          remoteUsername,
+          iceControlling: this.host.iceControlling(),
+          localCandidate: pair.localCandidate,
+        }),
+      };
+    };
+    const outcome = await new PairCheck({
+      pair,
+      integrityKey: Buffer.from(remotePassword, "utf8"),
+      signal: generation.checks.signal,
+      build,
+      options: () => this.host.checkRequestOptions(pair, generation.pairs),
+    }).run(build());
+    const { request, nominate } = outcome.attempt;
     try {
-      pair.requestsSent++;
-      const [, addr] = await pair.protocol.request(
-        request,
-        pair.remoteAddr,
-        Buffer.from(generation.remotePassword, "utf8"),
-        {
-          ...this.host.checkRequestOptions(pair, generation.pairs),
-          signal: generation.checks.signal,
-        },
-      );
+      if ("error" in outcome) throw outcome.error;
+      const { addr } = outcome;
       pair.responsesReceived++;
       if (!belongs()) return;
       if (addr[0] !== pair.remoteAddr[0] || addr[1] !== pair.remoteAddr[1]) {
@@ -695,6 +706,8 @@ export class ProvisionalChecklist {
       ).includes(pair.state)
     ) {
       void this.check(generation, pair);
+    } else if (pair.state === CandidatePairState.IN_PROGRESS) {
+      pair.triggerCheck?.();
     }
   }
 

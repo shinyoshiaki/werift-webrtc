@@ -4078,7 +4078,11 @@ export async function createFailoverHarness({
     ensureProtocol(protocol: Protocol): void;
     queryConsent(): void;
     switchRole(controlling: boolean): void;
-    selection: { evaluate(): void };
+    selection: {
+      evaluate(): void;
+      nominate(pair: CandidatePair): void;
+      nominatingPair?: CandidatePair;
+    };
     failover: { selected(pair: CandidatePair): void };
   };
   internals.protocols.push(...protocols);
@@ -4270,6 +4274,10 @@ export async function createFailoverHarness({
     switchRole: (controlling: boolean) => internals.switchRole(controlling),
     /** Re-evaluate the selection, as the outcome of any other check does. */
     evaluateSelection: () => internals.selection.evaluate(),
+    /** Send the separate nominating check of `pair`. */
+    nominate: (pair: CandidatePair) => internals.selection.nominate(pair),
+    /** The pair whose separate nominating check is in flight. */
+    nominatingPair: () => internals.selection.nominatingPair,
     /** Every request still in flight on every socket. */
     pending: () =>
       protocols.reduce((sum, protocol) => sum + protocol.pending(), 0),
@@ -4299,11 +4307,14 @@ export async function createFailoverMatrixCell({
   renomination,
   phase,
   altDownMs,
+  deadNominee = false,
 }: {
   iceControlling: boolean;
   renomination: boolean;
   phase: FailoverMatrixPhase;
   altDownMs: number;
+  /** Add a lowest-priority socket that reaches nothing (see `nominateDead`). */
+  deadNominee?: boolean;
 }) {
   const layout = {
     "other-socket-lower": {
@@ -4356,9 +4367,16 @@ export async function createFailoverMatrixCell({
   const h = await createFailoverHarness({
     iceControlling,
     renomination,
-    locals: layout.locals,
+    locals: deadNominee
+      ? [
+          ...layout.locals,
+          { type: "turn", candidateType: "relay", priority: 1 },
+        ]
+      : layout.locals,
     remotes: layout.remotes,
   });
+  const deadLocal = layout.locals.length;
+  if (deadNominee) h.cut(deadLocal);
   if (altDown) {
     setTimeout(() => {
       altDown = false;
@@ -4369,6 +4387,11 @@ export async function createFailoverMatrixCell({
     alt: h.pairOf(altLocal, altRemote),
     restoreAlt: () => {
       altDown = false;
+    },
+    /** Put a nomination in flight that nobody answers (`deadNominee`). */
+    nominateDead: () => {
+      h.protocols[deadLocal].holdNominations = true;
+      h.nominate(h.pairOf(deadLocal, 0));
     },
     /** Cut the selected path (local 0 to remote 0) only. */
     cutSelected: () => h.cut(0, 0),
@@ -5668,4 +5691,184 @@ export async function createLinkMonitorHarness(
     remoteTransports: [config.transport],
     selectDirectly: tcp,
   });
+}
+
+/** The real timer, also while fake timers are installed. */
+const realSetImmediate = setImmediate;
+
+/**
+ * Shared Arrange: two full agents on an in-memory network for fake timers
+ * (install them first), with the real StunProtocol and Transaction, so the
+ * default check schedule runs in virtual time. `oneWayMs` is the delay of
+ * each direction; a filtered agent sits behind an address-dependent NAT
+ * (nothing gets in before it sent something). `drop` loses a datagram.
+ * With `provisional`, `early` checks with the provisional checklist of an ICE
+ * restart instead of the live one (`late` is the peer that answered with a
+ * pranswer).
+ */
+export async function createVirtualCheckPair({
+  oneWayMs,
+  filtered,
+  earlyControlling,
+  provisional = false,
+  drop,
+  options = {},
+}: {
+  oneWayMs: number;
+  filtered: { early: boolean; late: boolean };
+  earlyControlling: boolean;
+  provisional?: boolean;
+  drop?: (datagram: { from: "early" | "late"; message: Message }) => boolean;
+  options?: Partial<IceOptions>;
+}) {
+  type Name = "early" | "late";
+  const addresses: Record<Name, Address> = {
+    early: ["192.0.2.1", 4000],
+    late: ["192.0.2.2", 5000],
+  };
+  const sent: { from: Name; at: number; message: Message }[] = [];
+  const opened: Record<Name, boolean> = {
+    early: !filtered.early,
+    late: !filtered.late,
+  };
+  const create = (name: Name, controlling: boolean) => {
+    const connection = createTestConnection(controlling, {
+      useIpv6: false,
+      stunServer: undefined,
+      ...options,
+    });
+    const [host, port] = addresses[name];
+    const protocol = new StunProtocol();
+    protocol.localCandidate = new Candidate(
+      name,
+      1,
+      "udp",
+      2_130_706_431,
+      host,
+      port,
+      "host",
+    );
+    const internals = connection as unknown as {
+      protocols: Protocol[];
+      ensureProtocol(protocol: Protocol): void;
+      localCandidatesStart: boolean;
+    };
+    internals.protocols.push(protocol);
+    internals.ensureProtocol(protocol);
+    internals.localCandidatesStart = true;
+    connection.localCandidatesEnd = true;
+    return { connection, protocol };
+  };
+  const agents = {
+    early: create("early", earlyControlling),
+    late: create("late", !earlyControlling),
+  };
+  const attach = (name: Name, peer: Name) => {
+    const transport = {
+      type: "udp",
+      closed: false,
+      addressFamily: 4,
+      onData: () => {},
+      onError: new Event<[Error]>(),
+      address: {
+        address: addresses[name][0],
+        port: addresses[name][1],
+        family: "IPv4",
+      },
+      send: async (data: Buffer) => {
+        const message = parseMessage(data);
+        if (!message) return;
+        opened[name] = true;
+        sent.push({ from: name, at: Date.now(), message });
+        if (drop?.({ from: name, message })) return;
+        // A copy: the receiver must not see the sender's buffer.
+        const bytes = Buffer.from(data);
+        setTimeout(() => {
+          if (!opened[peer]) return;
+          (
+            agents[peer].protocol as unknown as {
+              datagramReceived(data: Buffer, addr: Address): void;
+            }
+          ).datagramReceived(bytes, addresses[name]);
+        }, oneWayMs);
+      },
+      close: async () => {},
+    };
+    agents[name].protocol.transport =
+      transport as unknown as StunProtocol["transport"];
+  };
+  attach("early", "late");
+  attach("late", "early");
+  const early = agents.early.connection;
+  const late = agents.late.connection;
+  exchangeIceCredentials(early, late);
+  const candidateOf = (name: Name) =>
+    Candidate.fromSdp(agents[name].protocol.localCandidate!.toSdp());
+  if (provisional) {
+    late.remoteUsername = "provisional";
+    late.remotePassword = "provisional-password-000000";
+    early.stageLocalCredentials(late.remoteUsername, late.remotePassword);
+    early.setProvisionalRemoteParams({
+      usernameFragment: late.localUsername,
+      password: late.localPassword,
+    });
+    await early.addProvisionalRemoteCandidate(candidateOf("late"));
+    await early.addProvisionalRemoteCandidate(undefined);
+  } else {
+    await early.addRemoteCandidate(candidateOf("late"));
+    await early.addRemoteCandidate(undefined);
+  }
+  await late.addRemoteCandidate(candidateOf("early"));
+  await late.addRemoteCandidate(undefined);
+
+  const outcomes: Record<Name, "pending" | "connected" | "failed"> = {
+    early: "pending",
+    late: "pending",
+  };
+  const connect = (name: Name) => {
+    if (name === "early" && provisional) {
+      early.startProvisionalChecks();
+      return;
+    }
+    agents[name].connection.connect().then(
+      () => {
+        outcomes[name] = "connected";
+      },
+      () => {
+        outcomes[name] = "failed";
+      },
+    );
+  };
+  const pairOf = (name: Name) =>
+    name === "early" && provisional
+      ? provisionalGeneration(early)!.pairs[0]
+      : agents[name].connection.checkList[0];
+  const selected = (name: Name) =>
+    name === "early" && provisional
+      ? provisionalGeneration(early)!.nominated
+      : agents[name].connection.nominated;
+  /** Advance in small steps, letting the real event loop run (node:timers/promises is not faked). */
+  const advance = async (ms: number, until: () => boolean = () => false) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end && !until()) {
+      await vi.advanceTimersByTimeAsync(Math.min(5, end - Date.now()));
+    }
+    await new Promise<void>((resolve) => realSetImmediate(resolve));
+  };
+  return {
+    early,
+    late,
+    sent,
+    outcomes,
+    connect,
+    pairOf,
+    selected,
+    advance,
+    bothSelected: () => !!selected("early") && !!selected("late"),
+    /** Live STUN transactions of both agents. */
+    transactions: () =>
+      agents.early.protocol.transactionsKeys.length +
+      agents.late.protocol.transactionsKeys.length,
+    close: () => Promise.allSettled([early.close(), late.close()]),
+  };
 }

@@ -28,6 +28,11 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_ICE_NOMINATION_TIMEOUT",
       seeds: 32,
     },
+    triggeredCheck: {
+      file: "tests/pbt/triggeredCheck/triggeredCheckProperty.test.ts",
+      prefix: "WERIFT_ICE_TRIGGERED_CHECK",
+      seeds: 2000,
+    },
     checkRtoCancellation: {
       file: "tests/pbt/checkRto/checkRtoCancelProperty.test.ts",
       prefix: "WERIFT_ICE_CHECK_RTO_CANCEL",

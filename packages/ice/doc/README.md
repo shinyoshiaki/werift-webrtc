@@ -74,6 +74,13 @@ in `connectivityCheckTransactionOptions`:
   positive finite milliseconds clamped to 10 s. Default `maxMs`: 2000 ms,
   giving 500 / 1000 / 2000 / 2000 / 2000 ms (sends at 0 / 0.5 / 1.5 / 3.5 /
   5.5 s, lifetime 7.5 s).
+- A check from the peer on a pair whose own check is in flight triggers a new
+  check at once (RFC 8445 §7.3.1.4) instead of waiting for the next
+  retransmission; the earlier request is still answered until its deadline.
+  Triggers are paced (20 ms, doubling), and a pair that receives checks but
+  never an answer fails within two lifetimes.
+- A retransmitted check records no RTT (Karn's algorithm), so `pair.rtt` may
+  stay undefined until the first consent response.
 - TCP checks are unchanged: 1 send with a 3000 ms timeout.
 - Override with `IceOptions.connectivityCheckRto` (`initialMs`, `maxMs`,
   `retransmissions`; `PeerConfig.iceConnectivityCheckRto` in `werift`).
@@ -100,7 +107,8 @@ if the peer may already have selected it. Losing all replies to the first
 USE-CANDIDATE transaction costs 7.5 s before the next attempt. Losing all
 three causes rejection after about 22.5 s from the first nomination
 (previously 4.65 s), even with default grace. A failed live re-check of an
-accepted provisional path costs one transaction, about 7.5 s.
+accepted provisional path costs one transaction, about 7.5 s, and up to
+15 s while the peer's checks still arrive on it.
 
 Backup probes retain their deadlines. A restored path can take about 6 s
 longer to rediscover when an ordinary connectivity check times out before

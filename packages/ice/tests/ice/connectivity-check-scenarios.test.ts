@@ -34,7 +34,7 @@ import {
  * the grace while this change connects. The S2 pair of tests below runs that
  * exact condition with both the develop schedule (must deadlock, measured
  * values: requestsSent 1 / 1, retransmissionsSent 8) and the new schedule
- * (must connect); the real-time develop / branch measurements are in the
+ * (must connect, without a FAILED pair); the real-time develop / branch measurements are in the
  * design doc section "S2 develop vs this change".
  */
 const SCALE = 0.1;
@@ -46,7 +46,7 @@ const RTO = {
 
 describe("connectivity check lifetime scenarios", () => {
   test.each([0.5, 1.6, 3, 5])(
-    "S1: delayed answer of %s s succeeds in the original transaction behind an offerer NAT filter",
+    "S1: delayed answer of %s s connects as soon as the offerer checks, not at the next retransmission",
     async (delaySeconds) => {
       // Arrange: answerer (b) が先に check を始め、offerer (a) の NAT フィルタは
       // a が送るまで b からの受信を落とす。
@@ -67,10 +67,12 @@ describe("connectivity check lifetime scenarios", () => {
           undefined,
         ]);
 
-        // Assert: 元の transaction のまま接続し、triggered check を増やさない。
+        // Assert: a の check が b の triggered check を起こし、b は元の
+        // transaction の次の再送を待たずに 2 本目で接続する。所要時間は既定値の
+        // まま仮想時計で検証する (tests/ice/triggered-check.test.ts)。
         expect(a.state).toBe("connected");
         expect(b.state).toBe("connected");
-        expect(b.candidatePairs[0]!.requestsSent).toBe(1);
+        expect(b.candidatePairs[0]!.requestsSent).toBe(2);
       } finally {
         await close();
       }
@@ -161,8 +163,9 @@ describe("connectivity check lifetime scenarios", () => {
         (state) => state === CandidatePairState.SUCCEEDED,
       ),
     ).toBe(true);
-    // Assert: triggered check に頼らず元の transaction の再送で成立している。
-    expect(result.requestsSent).toEqual([1, 1]);
+    // Assert: b の再送が a に届いて pair が開き、FAILED を経ずに成立している
+    // (a は In-Progress のまま triggered check を送るので 2 本になりうる)。
+    expect(Math.max(...result.requestsSent)).toBeLessThanOrEqual(2);
     expect(result.retransmissionsSent).toBeGreaterThan(0);
     // Assert: 接続は最初の transaction の寿命 (7.5 s の 0.5 倍) 内に収まる。
     expect(result.elapsedMs).toBeLessThan(
@@ -258,7 +261,7 @@ describe("connectivity check lifetime scenarios", () => {
         ]);
 
         // Assert: develop では b の元 transaction が尽き、triggered check (2 本目) で
-        // 復帰する。新しい既定では requestsSent は 1 のまま (上の S1 テスト)。
+        // 復帰する。
         expect(b.state).toBe("connected");
         expect(b.candidatePairs[0]!.requestsSent).toBeGreaterThanOrEqual(2);
       } finally {

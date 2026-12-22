@@ -98,3 +98,13 @@ Number of retransmissions after the initial send. 0 = send once.
 > `optional` **signal?**: `AbortSignal`
 
 Abort the outstanding transaction (e.g. consent lifecycle teardown).
+
+***
+
+### stopRetransmissions?
+
+> `optional` **stopRetransmissions?**: `AbortSignal`
+
+Once aborted the request is not sent again, but a response is accepted
+until the transaction's deadline (RFC 8445 §7.3.1.4: a check canceled
+by a triggered check).

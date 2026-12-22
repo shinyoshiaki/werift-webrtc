@@ -66,15 +66,15 @@ with identical results:
 | Revision | Outcome | Elapsed | `requestsSent` (a / b) | `retransmissionsSent` (both sides) | Pair states |
 | --- | --- | --- | --- | --- | --- |
 | develop `93c400b1b` | **failed / failed** | 3.20 s (grace 3 s) | 1 / 1 | 8 | all FAILED |
-| this change (defaults) | **connected / connected** | 3.51 s | 1 / 1 | 5 | all SUCCEEDED |
+| this change (defaults) | **connected / connected** | 1.72 s | 2 / 1 | 4 | all SUCCEEDED |
 | develop `93c400b1b`, no loss burst (control) | connected / connected | 0.35 s | 1 / 1 | 3 | all SUCCEEDED |
 
 On develop every one of the 5 sends per side (0 / 0.05 / 0.15 / 0.35 / 0.75 s)
 falls in the 1.0 s burst, both pairs fail at 1.55 / 1.75 s and no check is
 left to trigger recovery, so both sides fail at the grace. With the new
-schedule the 3.5 s send of `b` passes `a`'s opened filter and both sides
-connect in their original transaction (no triggered check: `requestsSent`
-stays 1 per side).
+schedule the sends after the burst (1.5 s of `b`, 1.7 s of `a`) open the
+filters, and the first check that gets through makes the other side check at
+once ("Triggered check of an In-Progress pair" below), without a FAILED pair.
 
 The same comparison is fixed as an executable A/B pair in
 `packages/ice/tests/ice/connectivity-check-scenarios.test.ts` at 0.5 scale
@@ -88,11 +88,11 @@ The same comparison is fixed as an executable A/B pair in
 - `S2: the same condition connects with the new default schedule` runs the
   identical condition with the scaled default schedule and asserts both
   sides connect within the first transaction's lifetime with `requestsSent`
-  1 / 1.
+  of at most 2 per side.
 - The `develop schedule baseline` block of the same file fixes the other
   develop rows of the table above under the identical conditions: S1 with a
-  1.6 s delayed answer only recovers through a triggered check
-  (`requestsSent >= 2`, while the new schedule keeps 1), S3 with a 2.5 s RTT
+  1.6 s delayed answer only recovers through a triggered check of the FAILED
+  pair (`requestsSent >= 2`), S3 with a 2.5 s RTT
   fails on both sides, and S4 with 0.8 / 2 / 4 s bursts fails with all pairs
   FAILED and `retransmissionsSent` 8. Each scenario therefore has a
   develop-schedule test that must fail (or need a triggered check) next to
@@ -107,6 +107,32 @@ measured develop deadlock condition (both filters + offset + initial burst)
 and succeeds with the new schedule; S3 and S4 have fixed tests for every
 listed RTT/burst length plus a seeded random-loss property in
 `tests/pbt/holePunching/` that also covers finite failure (S5).
+
+### S1 develop vs this change (RTCPeerConnection, real time)
+
+Two `RTCPeerConnection`s on loopback, the offerer behind `filterUntilSent`,
+the answerer checking first. The time is from the offerer's
+`setRemoteDescription(answer)` to its data channel opening (median of 3
+runs, 2026-12-22). "Schedule only" is this change without the triggered
+check of an In-Progress pair (`8745f086d`).
+
+| Answer applied after | develop `b9c4b6271` | Schedule only | This change |
+| ---: | ---: | ---: | ---: |
+| 100 ms | 68 ms | 412 ms | 39 ms |
+| 250 ms | 112 ms | 261 ms | 28 ms |
+| 600 ms | 158 ms | 915 ms | 29 ms |
+| 1,000 ms | 2,510 ms | 515 ms | 29 ms |
+| 1,600 ms | 29 ms | 1,929 ms | 28 ms |
+| 2,000 ms | 38 ms | 1,527 ms | 29 ms |
+| 3,000 ms | 29 ms | 528 ms | 31 ms |
+| 3,600 ms | 28 ms | 1,910 ms | 31 ms |
+| 6,000 ms | 33 ms | 2,515 ms | 32 ms |
+| 7,000 ms | 28 ms | 2,511 ms | 28 ms |
+
+The answerer's `pair.rtt` was 0.5 to 5.5 s with "schedule only" (the wait
+for the retransmission) for answers of up to 3.6 s, and is at most 8 ms now.
+`tests/ice/triggered-check.test.ts` fixes the bound in virtual time with the
+default schedule: both agents select within 6 one-way delays + 20 ms.
 
 ## New policy
 
@@ -142,6 +168,46 @@ provisional checklist (`ProvisionalChecklist` via `ProvisionalHost`):
 - `IceOptions.connectivityCheckRto` (and `PeerConfig.iceConnectivityCheckRto`)
   allows overriding `initialMs`, `maxMs` and `retransmissions`; tests inject
   short values through the same option.
+
+## Triggered check of an In-Progress pair
+
+A longer schedule alone makes the usual NAT case slower: the first agent's
+checks are dropped until the peer sends, and the peer's check then only
+answered the peer. The first agent went on waiting for its next
+retransmission (up to 2 s), or failed the pair when the peer started after
+the last send (5.5 to 7.5 s), while the peer had already validated it. On
+develop the same gap was 0.75 to 1.55 s.
+
+`PairCheck` (`packages/ice/src/pairCheck.ts`, both checklists) follows
+RFC 8445 §7.3.1.4 when the peer's authenticated check arrives on an
+In-Progress pair:
+
+- The transaction in flight is canceled as the RFC defines it: it is not
+  retransmitted (`TransactionRequestOptions.stopRetransmissions`), but its
+  response is accepted until its deadline. Two agents whose checks cross on a
+  path slower than the RTO therefore still finish with their first request.
+- A new transaction with its own full schedule starts at once. A new
+  transaction, not another send of the old one, keeps the answer
+  attributable to one send, so its RTT is known.
+- Triggers are paced: 20 ms (Ta) after the previous start, doubling with
+  each trigger, and none after the lifetime of the first transaction. A path
+  that delivers the peer's checks but never an answer therefore fails within
+  two lifetimes (15 s by default); a pair that hears nothing still fails
+  after one (7.5 s).
+- ICE-TCP is excluded: its request is not lost and it is sent once.
+
+`requestsSent` counts the triggered transaction; `retransmissionsSent` keeps
+counting only the repeats within a transaction.
+
+## RTT of a retransmitted check
+
+A response does not tell which send it answers, so a transaction that was
+retransmitted records no RTT (Karn's algorithm). Measuring from the first
+send recorded the retransmission wait as RTT, which stretched the consent
+deadline (`2 × RTT + 200 ms`), the SPED DTLS timer and
+`currentRoundTripTime`. Until the first consent response (sent once, so
+always measurable) `pair.rtt` may be undefined; consent then uses its
+default 1 s deadline.
 
 ## Replay cache lifetime
 
@@ -180,7 +246,7 @@ to repeat the scenarios.
 | --- | ---: | ---: | ---: |
 | All regular nomination responses lost, connect rejects | 4,673 ms | 22,535 ms | 3 |
 | First nomination transaction lost, both peers connect | 1,554 ms | 7,511 ms | 1 |
-| Accepted provisional path fails its live re-check, connect rejects | 1,618 ms | 7,570 ms | 1 |
+| Accepted provisional path fails its live re-check, connect rejects | 1,618 ms | 7,570 ms (12.5 s now, see below) | 1 |
 
 Keep one UDP policy for these checks. A previous success does not guarantee
 that the next response will arrive promptly. After an unanswered nomination
@@ -199,7 +265,10 @@ varying RTO settings.
   nomination until the quiet period expires (default 300 ms).
 - The preferred provisional path has a separate wait to *appear* (at least
   3 s). Once present, its live check runs to completion. Failure abandons
-  the nomination to avoid selecting a conflicting path.
+  the nomination to avoid selecting a conflicting path. It takes 7.5 s when
+  nothing is heard on the path. In the measured test only the agent's
+  requests are lost: the peer's checks still arrive and trigger new ones, so
+  it takes about 12.5 s, and at most two lifetimes (15 s).
 - After a role change, `confirmSelection` can also spend three transactions
   confirming an existing selection. This is a background operation.
 - A higher-priority alternative checked after selection can time out before
@@ -207,3 +276,8 @@ varying RTO settings.
   7.5 + 16 = 23.5 s instead of 1.55 + 16 = 17.55 s. This explains the
   25 s minimum settling time in `failoverMatrix`. The backup probe itself
   retains its separate single-send timeout.
+- One nominating check is in flight at a time. If the selected path breaks
+  while a nomination goes unanswered, the failover gives that nomination up
+  once its pair is not writable and another backup is, instead of waiting
+  for its transaction. `failoverMatrix` cuts half of its controlling cases
+  with such a nomination in flight.

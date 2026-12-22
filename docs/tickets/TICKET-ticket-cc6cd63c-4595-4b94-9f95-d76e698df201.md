@@ -201,7 +201,7 @@ RFC は「RTO は設定可能であるべき」としている。次の方針で
 
 | # | シナリオ | 期待 |
 | --- | --- | --- |
-| S1 | answer の遅延 D ∈ {0.5, 1.6, 3, 5} s。answerer が先に check を始め、offerer 側の NAT フィルタは offerer が送るまで閉じている | 寿命の範囲内の D では、triggered check に頼らず元のトランザクションで成功する。超えても grace 内で接続する |
+| S1 | answer の遅延 D ∈ {0.5, 1.6, 3, 5} s。answerer が先に check を始め、offerer 側の NAT フィルタは offerer が送るまで閉じている | 相手の check が届いた時点で triggered check を送り、次の再送を待たず数 RTT で接続する（2026-12-22 の追加要件で変更）。寿命を超えても grace 内で接続する |
 | S2 | 双方の NAT フィルタと、双方の開始時刻のずれ（両側とも全 pair が FAILED になる develop での再現条件を §2.1 で特定する） | 新しい既定では成功する。develop では失敗することを記録する |
 | S3 | 高 RTT（1.0 / 1.5 / 2.5 s）の UDP 経路 | 寿命内の RTT で成功する |
 | S4 | 初期損失バースト（0.8 / 2 / 4 s）と、seed つきのランダム損失 | 寿命内のバーストで成功する。PBT は `packages/pbt` の `seededRandom` / `propertySeeds` を使う |
@@ -255,7 +255,7 @@ RFC は「RTO は設定可能であるべき」としている。次の方針で
   - 過去に成功した pair でも、次の応答が早く届くとは限らない。
   - 応答が失われても、相手はその経路を選択済みの可能性がある。別の pair に移ると両端の選択が食い違うので、同じ pair に再試行する。
 - 代わりに、延びた待ち時間を仕様として文書に書き、テストで固定する。
-- 再送の既定値、指名の回数（`NOMINATION_ATTEMPTS = 3`）、grace、consent、backup probe の期限は変えない。
+- 再送の既定値、指名の回数（`NOMINATION_ATTEMPTS = 3`）、grace、consent、backup probe の期限は変えない（この追加要件の範囲。相手の check を受けたときの動作は、次の追加要件で変更する）。
 
 ## 2. 待ち時間の仕様
 
@@ -266,7 +266,7 @@ RFC は「RTO は設定可能であるべき」としている。次の方針で
 | 通常の check（到達不能な 1 pair） | 1 トランザクション | 1.55 s | 7.5 s | 全 pair が失敗しても、`connect()` 開始から 30 s までは相手の check を待つ。`incomingCheckTimeout: 0` なら待たない |
 | regular nomination の応答が全損 | 3 トランザクション | 4.65 s（実測 4,673 ms） | 22.5 s（実測 22,535 ms） | 待たずに `connect()` が reject する |
 | 最初の指名トランザクションだけ全損 | 1 トランザクション後に再指名 | 1.55 s（実測 1,554 ms） | 7.5 s（実測 7,511 ms） | 再指名で接続する |
-| 受理済み provisional 経路の再 check が失敗 | 1 トランザクション | 1.55 s（実測 1,618 ms） | 7.5 s（実測 7,570 ms） | 待たずに `connect()` が reject する |
+| 受理済み provisional 経路の再 check が失敗 | 1 トランザクション。相手の check が届き続ける間は triggered check の分だけ延び、最大 2 倍 | 1.55 s（実測 1,618 ms） | 7.5 s（実測 7,570 ms）。相手の check が届く場合は最大 15 s（その 2 の変更後の実測 12.5 s） | 待たずに `connect()` が reject する |
 | 役割変更後の選択の確認（`confirmSelection`） | 最大 3 トランザクション | 4.65 s | 22.5 s | バックグラウンド処理で、`connect()` の成否に影響しない |
 | 復旧した代替経路の再発見 | 1 トランザクション + 再試行間隔（最長 16 s） | 17.55 s | 23.5 s | backup probe 自体の期限は変わらない |
 
@@ -324,3 +324,65 @@ RFC は「RTO は設定可能であるべき」としている。次の方針で
 | Firefox E2E | 81 件成功、9 件スキップ（`e2e/firefox-runs/20261220T070329Z-22723fdb7.json`） |
 
 2026-12-22 に `PeerConfig` の JSDoc と生成ドキュメントだけを追加で変更した。変更後に `npm run type` と、ice の関連テスト 7 ファイル（150 件、`--retry=0`）が成功した。
+
+---
+
+# 追加要件（2026-12-22 その 2）: 相手の check を受けたら In-Progress の pair をすぐに check する
+
+レビューで、再送間隔を延ばした副作用が 3 つ見つかった。先に始めた側の pair が In-Progress の間は、相手の check が届いても次の再送まで何も送らないことが原因である。
+
+- 遅延 answer + NAT で、接続完了が develop より最大約 1.9 s 遅い。
+- 相手が最後の送信（5.5 s）から失敗判定（7.5 s）までに始めると、controlling 側だけが失敗する。
+- 再送の待ち時間が `pair.rtt` に記録される。
+
+## 1. 仕様
+
+- **triggered check**（RFC 8445 §7.3.1.4）: In-Progress の UDP pair で相手の認証済み check を受けたら、進行中のトランザクションの再送を止め、新しいトランザクションをすぐに始める。通常と provisional の checklist で同じ実装（`src/pairCheck.ts`）を使う。
+  - 止めたトランザクションへの応答も、元の期限まで受け付ける。RTT が RTO より長い経路で、双方がやり直し続けるのを防ぐ。
+  - 同じ要求の再送ではなく新しいトランザクションにする。応答がどの送信に対するものかが分かり、RTT を正しく測れる。
+  - 送信間隔は 20 ms から倍々に空ける。最初のトランザクションの寿命を過ぎたら、新しく始めない。相手の check だけが届いて応答が来ない pair は、寿命の 2 倍（既定 15 s）以内に失敗する。
+  - TCP は対象外（1 送信・3 s のまま）。
+- **RTT**: 再送したトランザクションからは RTT を記録しない（Karn の方法）。
+- **failover と指名の競合**: 選択中の経路が切れたとき、進行中の指名の pair が書き込み不能で、別の backup が書き込み可能なら、指名を中断して切り替える。
+- 再送の既定値、寿命、指名の回数、grace、consent と backup probe の期限は変えない。
+
+## 2. 実測（`RTCPeerConnection` 2 つ、offerer 側に NAT フィルタ）
+
+offerer が answer を適用してから DataChannel が開くまでの時間（3 回の中央値）。
+
+| answer の適用時刻 | develop `b9c4b6271` | 修正前 `8745f086d` | 修正後 |
+| ---: | ---: | ---: | ---: |
+| 100 ms | 68 ms | 412 ms | 39 ms |
+| 250 ms | 112 ms | 261 ms | 28 ms |
+| 600 ms | 158 ms | 915 ms | 29 ms |
+| 1,000 ms | 2,510 ms | 515 ms | 29 ms |
+| 1,600 ms | 29 ms | 1,929 ms | 28 ms |
+| 2,000 ms | 38 ms | 1,527 ms | 29 ms |
+| 3,000 ms | 29 ms | 528 ms | 31 ms |
+| 3,600 ms | 28 ms | 1,910 ms | 31 ms |
+| 6,000 ms | 33 ms | 2,515 ms | 32 ms |
+| 7,000 ms | 28 ms | 2,511 ms | 28 ms |
+
+## 3. 完了条件
+
+- [x] 相手の開始時刻が寿命内のどこでも、両側が 6 × 片道遅延 + 20 ms 以内に pair を選択する（`tests/ice/triggered-check.test.ts`、既定値のまま仮想時計で検証）。
+- [x] 開始のずれ、NAT、ロール、RTT、RTO、指名方式、通常 / provisional、直後の損失を seed で引く PBT（`tests/pbt/triggeredCheck/`）で、接続までの時間、両側の結果の一致、RTT の上限を検証し、`suites.ts` に登録している。
+- [x] close / ICE restart / pranswer の置換の後に、やり直した check、止めた check、待機中のトリガーが残らない。
+- [x] 応答のない指名の途中で選択中の経路が切れる条件を、`failover.test.ts` と `failoverMatrix` PBT に加えている。
+- [x] `holePunching` PBT（実ソケット・実時間）は、パッケージの retry 設定に従う。
+- [x] 設計文書、`changelog.md`、README に、変更後の S1 の所要時間と新しい動作を書いている。
+- [ ] 確認レビューで承認されている（`reviewStatus=approved`）。
+
+## 4. 検証記録（2026-12-22）
+
+作業ツリーは `8745f086d` + この追加要件の変更。
+
+| 検証 | 結果 |
+| --- | --- |
+| ice の `pbt:deep`（全 16 スイート） | 失敗 0 件（`triggeredCheck` と `failoverMatrix` は各 2,000 seed） |
+| `npm run type`、`sans-io:check`、`test:sans-io` | 成功 |
+| webrtc / dtls / common / ice-server / rtp / sctp / pbt の `npm test` | 成功。webrtc は 6,646 件成功（初回に失敗したソースコメントのテスト参照 1 件は、修正後に再実行して成功） |
+| ice の `npm test` | 3,835 件成功、15 件スキップ |
+| `test:types --workspace import-test`、ドキュメント再生成の差分 | `test:types` は成功。ドキュメントは最終ソースから再生成済み |
+| Chrome E2E | 通常スイート 90 件成功。DTLS スイートはキューのジョブが途中で cancelled になり未完了（2 回とも） |
+| Firefox E2E | ジョブが途中で cancelled になり未完了（2 回とも）。中断までは 18〜19 件成功、失敗 0 件 |

@@ -266,7 +266,9 @@ transport that a renegotiation needs before it returns.
 UDP connectivity checks use RFC 8445 §14.3 RTOs (shared by live and
 provisional checklists, details in `packages/ice/README.md`): the default
 schedule sends at 0 / 0.5 / 1.5 / 3.5 / 5.5 s and fails at 7.5 s, instead of
-1.55 s. The RFC load floor is not cut by the RTO cap (101 pairs give 2020 ms
+1.55 s. A check from the peer on a pair still being checked triggers a new
+check at once, so a delayed answer does not wait for the next send. The RFC
+load floor is not cut by the RTO cap (101 pairs give 2020 ms
 initial) and is kept exact for every realistic checklist load up to Node's
 timer safety bound (no artificial pair-count cap); configured timer values
 are bounded to 10 s and retransmissions to 0..8 with a default of 4.
@@ -277,7 +279,8 @@ backup probes, gathering and TURN allocation and refresh keep their deadlines.
 With `iceNomination: "regular"`, losing all replies to three UDP nomination
 transactions delays failure from about 4.65 s to 22.5 s after nomination starts
 at low load and RTT, even with default grace. A failed re-check of an accepted
-provisional path takes about 7.5 s. Rediscovery of a restored alternative path
+provisional path takes about 7.5 s, and up to 15 s while the peer's checks
+still arrive on it. Rediscovery of a restored alternative path
 can take about 6 s longer if a pending connectivity check times out first.
 
 A peer that cannot trickle is simplest with `"blocking"`. With

@@ -722,10 +722,11 @@ describe("nomination over real sockets", () => {
 
       // Assert: a は別の valid pair を nominate せずに connect() を拒否し、failed になる。
       await expect(connecting).rejects.toThrow("ICE negotiation failed");
-      // Assert: 既定の UDP 期限 1 回分を待ち、余分な試行や grace 待ちを加えない。
+      // Assert: b の check は a に届き続けるので a は triggered check をやり直すが、
+      // 既定の UDP 期限 2 回分 (15 s) を超えず、余分な試行や grace 待ちを加えない。
       const elapsed = performance.now() - started;
       expect(elapsed).toBeGreaterThanOrEqual(7400);
-      expect(elapsed).toBeLessThan(12500);
+      expect(elapsed).toBeLessThan(17500);
       expect(a.state).toBe("failed");
       expect(a.nominated).toBeUndefined();
       expect(a.checkList.some((pair) => pair.nominated)).toBe(false);

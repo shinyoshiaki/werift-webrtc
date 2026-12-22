@@ -23,8 +23,9 @@ export const FAILOVER_MATRIX_COMBOS = ([true, false] as const).flatMap(
  * before the selection (0 a quarter of the time, else 1–90 s), how long the
  * agent runs after it came back before the selected path is cut (25–40 s,
  * enough for one 16 s retry after a check that started just before the path
- * came back can fail within its 7.5 s connectivity check lifetime) and the
- * jitter of the timers (`random`).
+ * came back can fail within its 7.5 s connectivity check lifetime), whether the
+ * controlling agent has a nomination of a dead pair in flight when the path
+ * is cut (`unansweredNomination`) and the jitter of the timers (`random`).
  */
 export function drawFailoverMatrixCase(seed: number) {
   const random = seededRandom(seed);
@@ -35,6 +36,7 @@ export function drawFailoverMatrixCase(seed: number) {
     ...combo,
     altDownMs,
     settleMs: random.int(25_000, 40_000),
+    unansweredNomination: combo.iceControlling && random.chance(0.5),
     random,
   };
 }

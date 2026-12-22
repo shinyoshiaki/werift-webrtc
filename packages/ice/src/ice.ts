@@ -95,12 +95,17 @@ import {
 } from "./nomination/regularNomination";
 import { SelectionController } from "./nomination/selectionController";
 import { SelectionReplacement } from "./nomination/selectionReplacement";
+import {
+  type CheckAttempt,
+  type CheckRequestOptions,
+  PairCheck,
+} from "./pairCheck";
 import { ProvisionalChecklist } from "./provisional";
 import { type SpedRuntime, sameCandidatePair } from "./sped/runtime";
 import { classes, methods } from "./stun/const";
 import { Message, parseMessage } from "./stun/message";
 import { StunProtocol } from "./stun/protocol";
-import type { Protocol, TransactionRequestOptions } from "./types/model";
+import type { Protocol } from "./types/model";
 
 const log = debug("werift-ice : packages/ice/src/ice.ts : log");
 
@@ -3184,19 +3189,25 @@ export class Connection implements IceConnection {
       // and for a pair that outranks the selected one. Regular nomination
       // (RegularNomination) and renomination (`SelectionReplacement.evaluate`) nominate
       // with a separate check; an ordinary check carries nothing.
-      const nominate =
-        this.usesSemiAggressiveNomination() &&
-        this.replacesWith(pair) &&
-        (!this.nominated ||
-          (this.outranks(pair, this.nominated) && this.failoverAllows(pair)));
-      const request = this.buildRequest({
-        nominate,
-        localUsername,
-        remoteUsername,
-        iceControlling: this.iceControlling,
-        localCandidate: pair.localCandidate,
-      });
-      if (!this.decorateSpedRequest(request, pair)) {
+      const build = (): CheckAttempt | undefined => {
+        const nominate =
+          this.usesSemiAggressiveNomination() &&
+          this.replacesWith(pair) &&
+          (!this.nominated ||
+            (this.outranks(pair, this.nominated) && this.failoverAllows(pair)));
+        const request = this.buildRequest({
+          nominate,
+          localUsername,
+          remoteUsername,
+          iceControlling: this.iceControlling,
+          localCandidate: pair.localCandidate,
+        });
+        return this.decorateSpedRequest(request, pair)
+          ? { request, nominate }
+          : undefined;
+      };
+      const first = build();
+      if (!first) {
         if (stopIfStale()) {
           return;
         }
@@ -3206,17 +3217,19 @@ export class Connection implements IceConnection {
         return;
       }
 
-      // Record start time for RTT calculation
-      const startTime = performance.now();
+      const outcome = await new PairCheck({
+        pair,
+        integrityKey: Buffer.from(remotePassword, "utf8"),
+        signal,
+        build: () =>
+          this.isStaleConnectivityCheck(pair, generation) ? undefined : build(),
+        options: () => this.checkRequestOptions(pair),
+      }).run(first);
+      const { request, nominate } = outcome.attempt;
 
       try {
-        pair.requestsSent++;
-        const [response, addr] = await pair.protocol.request(
-          request,
-          pair.remoteAddr,
-          Buffer.from(remotePassword, "utf8"),
-          { ...this.checkRequestOptions(pair), signal },
-        );
+        if ("error" in outcome) throw outcome.error;
+        const { response, addr, rtt } = outcome;
         if (stopIfStale()) {
           return;
         }
@@ -3232,10 +3245,7 @@ export class Connection implements IceConnection {
         // Test: tests/ice/link-monitor.test.ts "a connectivity check of the selected pair answered while disconnected ($name) restores connected at once, before the next consent check"
         if (pair.id === this.nominated?.id) this.onLinkChanged();
 
-        // Calculate RTT
-        const endTime = performance.now();
-        const rtt = (endTime - startTime) / 1000;
-        pair.recordRoundTrip(rtt);
+        if (rtt !== undefined) pair.recordRoundTrip(rtt);
 
         // The password stays out of the log.
         log("response received", request.toJSON(), response.toJSON(), addr, {
@@ -3453,7 +3463,7 @@ export class Connection implements IceConnection {
   private checkRequestOptions(
     pair: CandidatePair,
     pairs: readonly CandidatePair[] = this.checkList,
-  ): TransactionRequestOptions {
+  ): CheckRequestOptions {
     const onRequestSent = (attempt: number) => {
       if (attempt > 0) {
         pair.retransmissionsSent++;
@@ -3889,6 +3899,8 @@ export class Connection implements IceConnection {
       ).includes(pair.state)
     ) {
       pair.handle = this.checkStart(pair);
+    } else if (pair.state === CandidatePairState.IN_PROGRESS) {
+      pair.triggerCheck?.();
     }
 
     // 7.2.1.5. Updating the Nominated Flag
@@ -4166,14 +4178,18 @@ export class Connection implements IceConnection {
    * success moves the selection (`replacesSelectedPair`). A controlled agent
    * only follows the peer's nominations.
    *
+   * A nomination in flight goes on while its pair is writable. One of a pair
+   * that is not would hold the failover back for its whole transaction, so
+   * it is given up for a writable backup.
+   *
    * A selected pair that only stopped receiving is `SelectionController`'s.
+   * @see tests/ice/failover.test.ts "an unanswered nomination of a dead pair does not hold the failover to a writable backup back (renomination %s)"
    * @see tests/ice/failover.test.ts "the selected pair stops answering and receiving: once it has not been receiving for 1 s (from the later of 2.5 s of silence and an unanswered check), the agent moves to the backup that receives, before the pair is unwritable (§15 A)"
    */
   private evaluateFailover() {
     if (
       !this.iceControlling ||
       !this.replacesSelection() ||
-      this.selection.nominating ||
       this.state === "closed" ||
       this.state === "failed"
     ) {
@@ -4181,6 +4197,18 @@ export class Connection implements IceConnection {
     }
     if (!this.selectionDown()) return;
     const target = this.failover.target();
+    const nominating = this.selection.nominatingPair;
+    if (nominating) {
+      if (
+        !target ||
+        target === nominating ||
+        this.failover.writable(nominating)
+      ) {
+        return;
+      }
+      log("give up nomination for failover", nominating.toJSON());
+      this.selection.abort();
+    }
     if (!target) {
       // Nothing to fail over to: check the failed pairs that outrank the
       // selection now (a path that came back may be one of them).

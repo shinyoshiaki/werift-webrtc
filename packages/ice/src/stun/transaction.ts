@@ -114,6 +114,7 @@ export class Transaction {
   private readonly onResponse = new Event<[Message, Address]>();
   private readonly onRequestSent?: (attempt: number) => void;
   private readonly signal?: AbortSignal;
+  private readonly stopRetransmissions?: AbortSignal;
   private readonly failOnSendError: boolean;
   /** Remote address this transaction was sent to; responses must match. */
   readonly expectedAddr: Address;
@@ -149,6 +150,7 @@ export class Transaction {
     this.maxResponseTimeout = options.maxResponseTimeout;
     this.onRequestSent = options.onRequestSent;
     this.signal = options.signal;
+    this.stopRetransmissions = options.stopRetransmissions;
     this.failOnSendError = options.failOnSendError ?? false;
     this.expectedAddr = addr;
     this.integrityKey = options.integrityKey;
@@ -318,13 +320,16 @@ export class Transaction {
 
   private retry = async () => {
     while (this.tries < this.triesMax && !this.ended) {
-      this.onRequestSent?.(this.tries);
-      this.protocol.sendStun(this.request, this.addr).catch((e) => {
-        log("send stun failed", e);
-        if (this.failOnSendError) {
-          this.fail(e);
-        }
-      });
+      // Test: tests/ice/triggered-check.test.ts "stopRetransmissions: nothing more is sent, but a response is accepted until the deadline (answered %s)"
+      if (this.tries === 0 || !this.stopRetransmissions?.aborted) {
+        this.onRequestSent?.(this.tries);
+        this.protocol.sendStun(this.request, this.addr).catch((e) => {
+          log("send stun failed", e);
+          if (this.failOnSendError) {
+            this.fail(e);
+          }
+        });
+      }
       await this.wait(this.timeoutDelay);
       if (this.ended) {
         break;

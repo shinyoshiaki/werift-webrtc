@@ -1,10 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import {
-  propertyOptions,
-  propertySeeds,
-  seededRandom,
-} from "../../../../pbt/src";
+import { propertySeeds, seededRandom } from "../../../../pbt/src";
 import type { Connection } from "../../../src/ice";
 import { CandidatePairState, type IceOptions } from "../../../src/iceBase";
 import { classes } from "../../../src/stun/const";
@@ -40,7 +36,9 @@ import {
  *
  * CI runs `WERIFT_ICE_HOLE_PUNCHING_SEEDS` (default 8) seeds from
  * `WERIFT_ICE_HOLE_PUNCHING_SEED` (default 1). A failing title prints the
- * replay environment.
+ * replay environment. Real sockets and real time, so the package's retry
+ * applies (`packages/pbt/README.md`); the timing after the path opens is
+ * checked in virtual time by `tests/pbt/triggeredCheck/`.
  */
 const SCALE = 0.1;
 const SCALED_RTO: IceOptions["connectivityCheckRto"] = {
@@ -75,7 +73,7 @@ function applyLossPattern(connection: Connection, pattern: boolean[]) {
   }
 }
 
-describe("UDP hole punching property", propertyOptions(), () => {
+describe("UDP hole punching property", () => {
   const { cases, replay, title, seedSelected } = propertySeeds(
     "WERIFT_ICE_HOLE_PUNCHING",
     { seeds: 8 },

@@ -192,6 +192,12 @@ export class CandidatePair implements CandidatePairStats {
 
   readonly id = randomUUID().toString();
   handle?: Cancelable<void>;
+  /**
+   * Set while a check of the pair is in flight: the peer's own check arrived,
+   * so check the pair again at once (`PairCheck`).
+   * @internal
+   */
+  triggerCheck?: () => void;
   nominated = false;
   remoteNominated = false;
   /**
@@ -674,7 +680,8 @@ export interface IceOptions {
    *   pair before rejecting connect(), independently of incomingCheckTimeout.
    *   At low load and RTT with default UDP timing this takes about 22.5 s
    *   (formerly 4.65 s) from the first nomination. A failed live re-check
-   *   of an accepted provisional path takes one transaction (about 7.5 s).
+   *   of an accepted provisional path takes about 7.5 s, and up to 15 s
+   *   while the peer's checks still arrive on it.
    *
    * Toward an ICE-lite peer the first valid pair is nominated in either mode.
    */
