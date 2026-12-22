@@ -1505,7 +1505,11 @@ export class RTCSctpTransport {
       this.sctp.reconfigQueue.push(streamId);
     }
     if (this.sctp.reconfigQueue.length === 1) {
-      this.sctp.transmitReconfigRequest();
+      // Rejects when a `SCTP.flush` subscriber throws; nobody awaits it here.
+      // Test: tests/issue/815.reset.test.ts "a throwing SCTP.flush subscriber does not turn a stream reset into an unhandled rejection"
+      this.sctp.transmitReconfigRequest().catch((err: unknown) => {
+        log("transmit reconfig request failed", err);
+      });
     }
   }
 

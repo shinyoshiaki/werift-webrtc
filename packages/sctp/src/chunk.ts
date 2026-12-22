@@ -67,7 +67,8 @@ export class Chunk {
     data.writeUInt8(this.type, 0);
     data.writeUInt8(this.flags, 1);
     data.writeUInt16BE(length, 2);
-    this.body.copy(data, SCTP_CHUNK_HEADER_SIZE);
+    // set(), not copy(): a plain Uint8Array body works too (Buffer.concat took one).
+    data.set(this.body, SCTP_CHUNK_HEADER_SIZE);
     return data;
   }
 
@@ -96,7 +97,7 @@ export class Chunk {
     target.writeUInt8(this.type, offset);
     target.writeUInt8(this.flags, offset + 1);
     target.writeUInt16BE(length, offset + 2);
-    body.copy(target, offset + SCTP_CHUNK_HEADER_SIZE);
+    target.set(body, offset + SCTP_CHUNK_HEADER_SIZE);
     if (padding > 0) target.fill(0, offset + length, offset + total);
     return total;
   }
@@ -279,7 +280,7 @@ export class DataChunk extends Chunk {
     target.writeUInt16BE(this.streamId, offset + 8);
     target.writeUInt16BE(this.streamSeqNum, offset + 10);
     target.writeUInt32BE(this.protocol, offset + 12);
-    this.userData.copy(target, offset + SCTP_DATA_CHUNK_HEADER_SIZE);
+    target.set(this.userData, offset + SCTP_DATA_CHUNK_HEADER_SIZE);
     if (padding > 0) target.fill(0, offset + length, offset + total);
     return total;
   }

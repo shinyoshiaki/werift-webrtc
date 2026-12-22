@@ -108,19 +108,12 @@ export class Event<T extends any[]> {
   }
 
   /**
-   * Like {@link execute}, but every synchronous subscriber runs even if an
-   * earlier one throws: each exception is passed to `onError` instead of
-   * ending the iteration. For events whose later subscribers carry internal
-   * work (state propagation, cleanup) that an application subscriber
-   * registered before them must not be able to skip.
-   */
-  /**
    * Like {@link executeIsolated}, but `shouldStop` is checked before each
    * subscriber: once it returns true, the remaining subscribers are not
    * called (a DOM-like `stopImmediatePropagation`). A subscriber that
    * throws is reported to `onError` and the next one still runs. One added
    * during the call is not called; one removed during it is skipped. The
-   * promise subscribers (`asPromise` / `watch`) are not run when stopped.
+   * promise subscribers (`queuingSubscribe`) are not run when stopped.
    */
   executeUntil(
     shouldStop: () => boolean,
@@ -147,6 +140,13 @@ export class Event<T extends any[]> {
     this.executePromiseSubscribers(args);
   }
 
+  /**
+   * Like {@link execute}, but every synchronous subscriber runs even if an
+   * earlier one throws: each exception is passed to `onError` instead of
+   * ending the iteration. For events whose later subscribers carry internal
+   * work (state propagation, cleanup) that an application subscriber
+   * registered before them must not be able to skip.
+   */
   executeIsolated(onError: (error: unknown) => void, ...args: T) {
     if (this.ended) {
       return;
@@ -181,7 +181,7 @@ export class Event<T extends any[]> {
   }
 
   /**
-   * Run the promise subscribers (`asPromise` / `watch`) one after another,
+   * Run the promise subscribers (`queuingSubscribe`) one after another,
    * reporting a rejection to `onerror`. Called after the synchronous
    * subscribers, so one they added is run by the same call. With none, no
    * async function or promise is created: this runs once per packet on the

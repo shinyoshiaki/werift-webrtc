@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from "crypto";
 
 import { nextTick } from "process";
+import { isUint8Array } from "util/types";
 import { bundleChunks, fitsInPacket, selectControlChunks } from "./bundle";
 import {
   AbortChunk,
@@ -63,6 +64,20 @@ const onReceiveListenerError = (error: unknown) => {
     "onReceive listener failed",
     error instanceof Error ? error.message : String(error),
   );
+};
+
+/**
+ * The payload to queue. The type is `Buffer`, but JavaScript callers may pass
+ * a plain Uint8Array: its bytes are copied, as `Uint8Array.prototype.slice`
+ * did when messages were cut into chunks. Anything else throws here, before a
+ * TSN is assigned: a chunk that cannot be serialized would block its stream.
+ * Test: tests/sendInput.test.ts "a plain Uint8Array is delivered and its bytes are taken at send()"
+ * Test: tests/sendInput.test.ts "an unsupported userData rejects and does not block later messages (%s)"
+ */
+const toPayload = (userData: Buffer): Buffer => {
+  if (Buffer.isBuffer(userData)) return userData;
+  if (isUint8Array(userData)) return Buffer.from(userData);
+  throw new TypeError("userData must be a Buffer or Uint8Array");
 };
 
 // SSN: Stream Sequence Number
@@ -1686,7 +1701,7 @@ export class SCTP {
   private enqueueMessage(
     streamId: number,
     ppId: number,
-    userData: Buffer,
+    message: Buffer,
     expiry: number | undefined,
     maxRetransmits: number | undefined,
     ordered: boolean | undefined,
@@ -1694,6 +1709,7 @@ export class SCTP {
     deferred: boolean,
     onTransmitError: (error: unknown) => void,
   ) {
+    const userData = toPayload(message);
     const streamSeqNum = ordered ? this.outboundStreamSeq[streamId] || 0 : 0;
 
     const fragments = Math.ceil(userData.length / this.maxPayloadSize);
