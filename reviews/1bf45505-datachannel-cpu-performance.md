@@ -196,7 +196,7 @@ COOKIE-ECHO に同梱した DATA の T3-rtx が止まる不具合が見つかり
 
 ### 7.1 送信経路の作り直し（1 回目）
 
-[packages/sctp/src/sctp.ts:1892](review-diff:packages/sctp/src/sctp.ts:1892) の `transmitOnce` は、以前は 1 回の送信の DATA を最初のパケットの前にまとめて確定していました。そのため、先行パケットの await の間に、期限切れ、T3 満了、close が起きても、まだ渡していない DATA に反映されませんでした。今は次のパケットを、前のパケットの await が終わってから選びます。develop の 1 チャンクずつの送信と同じ考え方です。`SendSettlements` は削除しました。
+[packages/sctp/src/sctp.ts:1892](review-diff:packages/sctp/src/sctp.ts:1892) の `transmitOnce` は、以前は 1 回の送信の DATA を最初のパケットの前にまとめて確定していました。そのため、先行パケットの await の間に、期限切れ、T3 満了、close が起きても、まだ渡していない DATA に反映されませんでした。今は次のパケットを、前のパケットの await が終わってから選びます。develop の 1 チャンクずつの送信と同じ考え方です。`SendSettlements` は削除しました。1 つのパケットを組み立てる間は、期限の判定に同じ時刻を使います。断片ごとに時刻を読み直すと、途中で期限が来たときに、すでにパケットへ入れた断片の中身まで空になるためです。送信の直前にも、破棄済みの DATA をパケットから除きます（チケット 6.19）。
 
 RE-CONFIG 要求は `planReconfigRequest`（[packages/sctp/src/sctp.ts:2377](review-diff:packages/sctp/src/sctp.ts:2377)）で作るだけにし、パケットに入れるときに初めて記録します。SACK は、ほかに送るものがあるときだけ同梱します。
 

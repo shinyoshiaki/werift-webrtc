@@ -90,6 +90,23 @@ const microtasksDrained = async () => {
 };
 
 /**
+ * Takes the DATA abandoned after it was put into the packet out of it: its
+ * payload is released, and an empty DATA chunk makes the peer abort the
+ * association (RFC 9260 §6.2). Returns whether there was any.
+ * Test: tests/sendClock.test.ts "DATA abandoned by any path after it was put into the packet is not sent, and the messages after it are"
+ */
+const removeAbandoned = (chunks: Chunk[]): boolean => {
+  let kept = 0;
+  for (const chunk of chunks) {
+    if (chunk instanceof DataChunk && chunk.abandoned) continue;
+    chunks[kept++] = chunk;
+  }
+  const removed = kept < chunks.length;
+  chunks.length = kept;
+  return removed;
+};
+
+/**
  * The payload to queue. The type is `Buffer`, but JavaScript callers may pass
  * a plain Uint8Array: its bytes are copied, as `Uint8Array.prototype.slice`
  * did when messages were cut into chunks. Anything else throws here, before a
@@ -599,6 +616,7 @@ export class SCTP {
       }
 
       this.finishYieldedPacket();
+      if (this.isStopped) return;
       this.sackHasNewDataInPacket = false;
       for (let i = 0; i < chunks.length; i++) {
         this.messageDelivered = false;
@@ -682,7 +700,11 @@ export class SCTP {
    */
   private receiveUntil(packet: PartlyReceivedPacket, untilDelivery: boolean) {
     this.messageDelivered = false;
-    while (packet.next < packet.chunks.length && !packet.running) {
+    while (
+      packet.next < packet.chunks.length &&
+      !packet.running &&
+      !this.isStopped
+    ) {
       packet.running = this.receiveChunk(packet.chunks[packet.next++]);
       if (untilDelivery && this.messageDelivered) return;
     }
@@ -1647,6 +1669,9 @@ export class SCTP {
   }
 
   private receive(streamId: number, ppId: number, data: Buffer) {
+    // A handler may have called stop() while the packet was being processed.
+    // Test: tests/sendClock.test.ts "no message is delivered after stop(), also from packets handed over in the same tick"
+    if (this.isStopped) return;
     this.onReceive.execute(streamId, ppId, data);
     this.messageDelivered = true;
   }
@@ -2059,6 +2084,10 @@ export class SCTP {
 
       for (let first = true; ; first = false) {
         const cwnd = Math.min(burstLimit, this.cwnd);
+        // One time for the whole packet: a lifetime that ran out between two
+        // fragments would abandon the ones already in the packet.
+        // Test: tests/sendClock.test.ts "a fragmented message is never sent with an empty payload (clock crosses after %i reads)"
+        const now = Date.now();
         const fill: PacketFill = { chunks: [], used: 0 };
         const controls = first ? this.takeControlChunks(capacity) : undefined;
         if (controls) {
@@ -2068,18 +2097,19 @@ export class SCTP {
 
         let taken = 0;
         if (this.retransmitCount > 0) {
-          taken = this.takeRetransmissions(cwnd, fill, capacity, scan);
+          taken = this.takeRetransmissions(cwnd, fill, capacity, scan, now);
         }
         // Nothing is left to resend (for example it expired while waiting for
         // cwnd), so the Fast Retransmit allowance must not outlive it.
         if (this.retransmitCount === 0) this.fastRecoveryTransmit = false;
         // Retransmissions go before any new DATA (RFC 9260 §6.1 C).
         if ((taken & (TAKE_BLOCKED | TAKE_FULL)) === 0) {
-          taken |= this.takeNewData(cwnd, fill, capacity);
+          taken |= this.takeNewData(cwnd, fill, capacity, now);
         }
         if ((taken & TAKE_ABANDONED) !== 0) abandoned = true;
 
         const chunks = fill.chunks;
+        const removed = removeAbandoned(chunks);
         if (controls?.sackAt !== undefined) {
           // SACK last: built from the receive state right before the packet
           // goes out, and only bundled with something (RFC 9260 §6 "bundle it
@@ -2099,7 +2129,10 @@ export class SCTP {
             chunks.splice(controls.sackAt, 1);
           }
         }
-        if (chunks.length === 0) break;
+        if (chunks.length === 0) {
+          if (removed) continue;
+          break;
+        }
 
         // Start the RE-CONFIG timer before awaiting the send: a response
         // can arrive while the send promise is pending, and cancelling it
@@ -2255,6 +2288,7 @@ export class SCTP {
     fill: PacketFill,
     capacity: number,
     scan: RetransmitScan,
+    now: number,
   ): number {
     let result = 0;
     for (const dataChunk of this.sentQueue) {
@@ -2264,7 +2298,10 @@ export class SCTP {
       }
       if (dataChunk.retransmit) {
         // The lifetime may have run out while the chunk waited for cwnd.
-        if (this.isExpired(dataChunk) && this.maybeAbandon(dataChunk)) {
+        if (
+          this.isExpired(dataChunk, now) &&
+          this.maybeAbandon(dataChunk, now)
+        ) {
           result |= TAKE_ABANDONED;
           continue;
         }
@@ -2308,6 +2345,7 @@ export class SCTP {
     cwnd: number,
     fill: PacketFill,
     capacity: number,
+    now: number,
   ): number {
     let result = 0;
     while (this.outboundQueue.length > 0) {
@@ -2315,7 +2353,7 @@ export class SCTP {
       // A message that expired while waiting for cwnd/rwnd is never sent; its
       // TSNs are already assigned, so it is abandoned and skipped by FORWARD-TSN.
       // A message the expiry timer already abandoned in place goes the same way.
-      if (chunk.abandoned || this.isExpired(chunk)) {
+      if (chunk.abandoned || this.isExpired(chunk, now)) {
         this.outboundQueue.shift();
         this.sentQueue.push(chunk);
         // The expiry timer settled the send() of a chunk it abandoned.
@@ -2376,6 +2414,8 @@ export class SCTP {
     const data: DataChunk[] = [];
     let abandoned = false;
     let sack: SackChunk | undefined;
+    // One time for the whole packet, as in transmitOnce().
+    const now = Date.now();
     if (!retransmission) {
       // Take the SACK before taking new DATA so the data capacity already
       // reserves room for it: every chunk taken (sentCount, flightSize) must
@@ -2394,19 +2434,22 @@ export class SCTP {
         this.cwnd,
       );
       abandoned =
-        (this.takeNewData(cwnd, fill, packetCapacity) & TAKE_ABANDONED) !== 0;
+        (this.takeNewData(cwnd, fill, packetCapacity, now) & TAKE_ABANDONED) !==
+        0;
+      removeAbandoned(data);
       this.cookieEchoData = [...data];
     } else {
       for (const chunk of this.cookieEchoData!) {
         if (chunk.acked || chunk.abandoned) continue;
         // The lifetime or retransmission limit may have run out meanwhile:
         // same rule as every other retransmission.
-        if (this.maybeAbandon(chunk)) {
+        if (this.maybeAbandon(chunk, now)) {
           abandoned = true;
           continue;
         }
         data.push(chunk);
       }
+      removeAbandoned(data);
       // A SACK can wait for the COOKIE ACK when bundling it would push some
       // of the resent DATA out of this one packet.
       const dataSize = data.reduce(
@@ -2848,9 +2891,12 @@ export class SCTP {
     // for an already passed expiry would only spin the timer.
     if (!this.remotePartialReliability) return;
     let nextExpiry: number | undefined;
+    // One time for all: the fragments of a message are abandoned together.
+    // Test: tests/sendClock.test.ts "the expiry timer abandons all queued fragments of a message or none, also when the wall clock steps back"
+    const now = Date.now();
     for (const chunk of this.outboundQueue) {
       if (chunk.abandoned || chunk.expiry === undefined) continue;
-      if (this.isExpired(chunk)) {
+      if (this.isExpired(chunk, now)) {
         this.markAbandoned(chunk);
       } else if (nextExpiry === undefined || chunk.expiry < nextExpiry) {
         nextExpiry = chunk.expiry;
@@ -3040,7 +3086,7 @@ export class SCTP {
     }
   }
 
-  private maybeAbandon(chunk: DataChunk): boolean {
+  private maybeAbandon(chunk: DataChunk, now = Date.now()): boolean {
     if (chunk.abandoned) return true;
     // The peer already holds an acked chunk (gap SACK); abandoning it would
     // make the FORWARD-TSN discard data the receiver could deliver.
@@ -3053,7 +3099,7 @@ export class SCTP {
       // "never retransmit"; only undefined / null means fully reliable.
       (chunk.maxRetransmits != undefined &&
         chunk.maxRetransmits < chunk.sentCount) ||
-      this.isExpired(chunk);
+      this.isExpired(chunk, now);
     if (!abandon) return false;
 
     const chunkPos = this.sentQueue.findIndex((v) => v === chunk);
@@ -3087,11 +3133,11 @@ export class SCTP {
   }
 
   /** True when `chunk`'s lifetime ran out and PR-SCTP may abandon it (the peer announced PR-SCTP). */
-  private isExpired(chunk: DataChunk) {
+  private isExpired(chunk: DataChunk, now = Date.now()) {
     return (
       this.remotePartialReliability &&
       chunk.expiry !== undefined &&
-      chunk.expiry <= Date.now()
+      chunk.expiry <= now
     );
   }
 

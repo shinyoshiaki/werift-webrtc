@@ -47,6 +47,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/receiveTurn/receiveTurnProperty.test.ts",
       prefix: "WERIFT_SCTP_RECEIVE_TURN",
     },
+    sendClock: {
+      file: "tests/pbt/sendClock/sendClockProperty.test.ts",
+      prefix: "WERIFT_SCTP_SEND_CLOCK",
+    },
     sendInput: {
       file: "tests/pbt/sendInput/sendInputProperty.test.ts",
       prefix: "WERIFT_SCTP_SEND_INPUT",
