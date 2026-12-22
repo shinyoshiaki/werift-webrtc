@@ -561,6 +561,22 @@ async function runTargetInWorker(
   });
 }
 
+const HOST_BINARY_DATA_GLOBALS = {
+  ArrayBuffer,
+  BigInt64Array,
+  BigUint64Array,
+  DataView,
+  Float32Array,
+  Float64Array,
+  Int8Array,
+  Int16Array,
+  Int32Array,
+  Uint8Array,
+  Uint8ClampedArray,
+  Uint16Array,
+  Uint32Array,
+} as const;
+
 function createContext(input: {
   cleanupTimeoutMs: number;
   file: string;
@@ -573,6 +589,9 @@ function createContext(input: {
   const audioSources: Array<{ stop(): void }> = [];
   const location = new URL(`https://wpt.local/${input.file}${input.variant}`);
   const sandbox: Record<string, unknown> = {
+    // Node's binary data classes, so werift's ArrayBuffers pass the tests' instanceof checks.
+    // Test: wpt baseline webrtc/RTCDtlsTransport-getRemoteCertificates.html
+    ...HOST_BINARY_DATA_GLOBALS,
     AbortController,
     Blob,
     Buffer,

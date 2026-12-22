@@ -146,6 +146,12 @@
       "status": "PASS"
     },
     {
+      "file": "webrtc/protocol/handover-datachannel.html",
+      "variant": "",
+      "subtest": "Handover with datachannel reinitiated from new callee completes",
+      "status": "PASS"
+    },
+    {
       "file": "webrtc/protocol/handover.html",
       "variant": "",
       "subtest": "Negotiation of handover initiated at callee works",
@@ -821,6 +827,12 @@
       "file": "webrtc/RTCDataChannelInit-maxRetransmits-enforce-range.html",
       "variant": "",
       "subtest": "maxRetransmits with value 65536 should throw TypeError",
+      "status": "PASS"
+    },
+    {
+      "file": "webrtc/RTCDtlsTransport-getRemoteCertificates.html",
+      "variant": "",
+      "subtest": "RTCDtlsTransport.prototype.getRemoteCertificates",
       "status": "PASS"
     },
     {
