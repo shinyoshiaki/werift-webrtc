@@ -6,8 +6,8 @@ ide:
   dock: right
   baseCommit: "9e3a91b34eebc43a93ea74f8c3da59ecad56630c"
   lineBase:
-    ".": "d0fa6d3d9206b4dd762118dfc37d22665f733aec"
-    "docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md": "working@d0fa6d3d9206b4dd762118dfc37d22665f733aec"
+    ".": "7ec66271e927c8eca3b14045e6e985f8adb4f1f8"
+    "docs/tickets/TICKET-ticket-a6ab5802-e129-417a-953d-ca98511fb966.md": "working@7ec66271e927c8eca3b14045e6e985f8adb4f1f8"
 ---
 # header extension ID を設定どおりに保ち、同じ URI には 1 つの ID だけを使う
 
