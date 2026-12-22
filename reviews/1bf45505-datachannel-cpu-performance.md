@@ -328,14 +328,14 @@ RE-CONFIG 要求は `planReconfigRequest`（[packages/sctp/src/sctp.ts:2377](rev
 1. `RTCDataChannel.send` が 6 章の検証とコピーを行い、`datachannelSend` が SCTP の送信キューへ渡します。
 2. SCTP `transmitOnce` が、待機中の SACK があれば DATA と同じパケットに同梱します（5 章）。受信側では、アプリケーションに渡す前にペイロードをコピーします（7.3）。1 パケットの組み立ては `serializePacket` が 1 回の確保で行います（4 章）。
 3. DTLS が AES-128-GCM で暗号化します。鍵の `KeyObject` は再利用され、パケットごとの鍵変換は走りません（3 章）。
-4. 受信側は CRC を検証して DATA を取り出し、`Event.execute` で購読者に通知します。Promise は作りません（4 章）。
+4. 受信側は CRC を検証して DATA を取り出し、`Event.execute` で購読者に通知します。Promise は作りません（4 章）。1 パケットに複数のメッセージがあるときだけ、通知の間に microtask を流します（9 章）。
 
 ## 9. 判断理由とリスク
 
 - 判断理由: 計測の優先順位は、プロファイルで上位に出た `prepareSecretKey` / `getSlots`（Phase 1）、小さい割り当て（Phase 2）、パケット数（Phase 3）でした。方針は「dcsctp か pion が行う最適化は werift でも行う」で、制御チャンクの同梱も含めて実装しました。
 - 採用しなかった案: `KeyObject` を公開型に出す案（波 4 の差分が増えるため）、`Protocol.request` に `StunIntegrityKey` を渡す案（外部実装を壊すため、内部オプションで渡す形にした）。
 - 互換性の注意（changelog の Behavior changes 参照）:
-  - 複数の小さいメッセージが 1 パケットで届くと、`message` イベントが同じタスクで連続発火します。1 件ずつ待って再購読するコードは、送信前に購読してください。
+  - 複数の小さいメッセージが 1 パケットで届いても、受信側のコードは変えなくてかまいません。メッセージを 1 件通知するたびに microtask をすべて流してから次のチャンクを処理するので、1 件ずつ待って再購読するコードも、別々のデータグラムで届いた場合と同じく全件を受け取ります（SCTP の `finishHandleData`）。以前この欄にあった「送信前に購読してください」という説明は誤りで、develop からの退行でした。1 パケット 1 チャンクの経路は同期のままです。
   - `send()` の直後の `pc.close()` で、すでにネットワークに渡したメッセージが届くようになりました。
   - 不正チャンクを含む SCTP パケットは、全体が破棄されます。
 - ブランチには Sans-I/O の `// werift:sans-io` マーカー付きファイルが多数あります。新しい I/O 依存を足していないことは `sans-io:check` と scriptc で確認しています。

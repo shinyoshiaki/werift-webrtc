@@ -197,7 +197,6 @@ function createCookieEchoed(random: SeededRandom) {
   internal.timer1Chunk = echo;
   internal.timer1Failures = 0;
   internal.cookieEchoData = undefined;
-  internal.cookieEchoPending = false;
   // Queue initial DATA before the first COOKIE ECHO send.
   const count = random.int(1, 3);
   for (let i = 0; i < count; i++) {
@@ -301,8 +300,7 @@ describe("SCTP send accounting invariant (property)", propertyOptions(), () => {
         if (cookie) {
           // Act: 最初の COOKIE ECHO に DATA を同梱する
           const first = await act("cookie-echo initial", async () => {
-            internal.cookieEchoPending = true;
-            await internal.transmit();
+            await internal.transmitCookieEcho();
           });
           if (first.sentData.length > 0) coverage.cookieEchoData++;
         }
@@ -375,8 +373,7 @@ describe("SCTP send accounting invariant (property)", propertyOptions(), () => {
             const hadEchoData = (internal.cookieEchoData ?? []).length > 0;
             if (random.chance(0.3)) prepareSack(random, internal);
             const result = await act("t1", async () => {
-              internal.cookieEchoPending = true;
-              await internal.transmit();
+              await internal.transmitCookieEcho();
             });
             if (result.sentData.length > 0) {
               coverage.t1Retransmit++;

@@ -43,6 +43,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/receiveOwnership/receiveOwnershipProperty.test.ts",
       prefix: "WERIFT_SCTP_RECEIVE_OWNERSHIP",
     },
+    receiveTurn: {
+      file: "tests/pbt/receiveTurn/receiveTurnProperty.test.ts",
+      prefix: "WERIFT_SCTP_RECEIVE_TURN",
+    },
     sendInput: {
       file: "tests/pbt/sendInput/sendInputProperty.test.ts",
       prefix: "WERIFT_SCTP_SEND_INPUT",

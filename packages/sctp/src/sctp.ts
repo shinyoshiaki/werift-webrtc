@@ -66,6 +66,29 @@ const onReceiveListenerError = (error: unknown) => {
   );
 };
 
+/** Returned for a chunk that makes the receiver discard the rest of its packet. */
+const DISCARD_PACKET = "discardPacket";
+type ChunkResult = typeof DISCARD_PACKET | undefined;
+
+/** A received packet whose processing continues later. */
+interface PartlyReceivedPacket {
+  readonly chunks: readonly Chunk[];
+  /** Index of the first chunk not processed yet. */
+  next: number;
+  /** The chunk before `next` when it is still running asynchronously. */
+  running?: Promise<ChunkResult>;
+}
+
+/**
+ * Resolves once every microtask queued so far, and the ones they queue, ran:
+ * what happens anyway between two datagrams. A `nextTick` callback set from
+ * synchronous code runs before the microtasks, hence the first await.
+ */
+const microtasksDrained = async () => {
+  await undefined;
+  await new Promise<void>((resolve) => nextTick(resolve));
+};
+
 /**
  * The payload to queue. The type is `Buffer`, but JavaScript callers may pass
  * a plain Uint8Array: its bytes are copied, as `Uint8Array.prototype.slice`
@@ -321,6 +344,10 @@ export class SCTP {
   private readonly receiveChunks: Chunk[] = [];
   /** Depth of synchronous handleData calls sharing this association. */
   private receiveChunksDepth = 0;
+  /** A chunk processed since this was last cleared delivered a message. */
+  private messageDelivered = false;
+  /** The packet whose next chunks wait for the microtasks (yieldToReceivers). */
+  private yieldedPacket?: PartlyReceivedPacket;
   private sackDuplicates: number[] = [];
   /** Reused SACK for outbound acknowledgements (serialized synchronously). */
   private readonly outboundSack = new SackChunk(0, undefined);
@@ -388,8 +415,6 @@ export class SCTP {
   private transmitHeld = false;
   /** A COOKIE ACK is owed; the next transmission puts it first (RFC 9260 §5.1). */
   private cookieAckPending = false;
-  /** The COOKIE ECHO (first or a T1 retransmission) goes out with the next transmission. */
-  private cookieEchoPending = false;
   /** DATA bundled with the first COOKIE ECHO; a T1 retransmission resends them. */
   private cookieEchoData?: DataChunk[];
   /** transmitReconfigRequest() asked for a new RE-CONFIG request. */
@@ -573,13 +598,23 @@ export class SCTP {
         return;
       }
 
+      this.finishYieldedPacket();
       this.sackHasNewDataInPacket = false;
       for (let i = 0; i < chunks.length; i++) {
+        this.messageDelivered = false;
         const received = this.receiveChunk(chunks[i]);
-        if (received) {
+        if (
+          received ||
+          (this.messageDelivered &&
+            (i + 1 < chunks.length || this.deferredReset))
+        ) {
           // The reusable array is overwritten by the next datagram while an
           // asynchronous continuation is pending.
-          return this.finishHandleData(chunks.slice(), i + 1, received);
+          return this.finishHandleData({
+            chunks: chunks.slice(),
+            next: i + 1,
+            running: received,
+          });
         }
       }
       // Messages of this packet are delivered by now, so the last message before
@@ -592,20 +627,78 @@ export class SCTP {
     }
   }
 
-  private async finishHandleData(
-    chunks: readonly Chunk[],
-    nextIndex: number,
-    pending?: Promise<void>,
-  ): Promise<void> {
-    if (pending) await pending;
-    for (let i = nextIndex; i < chunks.length; i++) {
-      const received = this.receiveChunk(chunks[i]);
-      if (received) await received;
+  /**
+   * The rest of a packet after a chunk that delivered a message or ran
+   * asynchronously. The microtasks run before the next chunk, as they do when
+   * the chunks come in separate datagrams: code that awaits one message (or
+   * `connected`) and only then subscribes for the next one misses nothing.
+   * Test: tests/receiveTurn.test.ts "a receiver that waits for one message at a time gets all of them (%i microtasks between)"
+   */
+  private async finishHandleData(packet: PartlyReceivedPacket): Promise<void> {
+    const sending: Promise<ChunkResult>[] = [];
+    while (packet.next < packet.chunks.length) {
+      const running = packet.running;
+      packet.running = undefined;
+      if (running) {
+        // What the chunk made this endpoint send may stay pending in the lower
+        // layer; the next chunks do not wait for that. Only a control chunk
+        // can discard them, and it decides before it sends anything.
+        // Test: tests/receiveTurn.test.ts "DATA behind a SACK is delivered while the send that SACK allowed is still pending"
+        sending.push(running);
+        if (packet.chunks[packet.next - 1].type === SackChunk.type) {
+          // Reported by the Promise.all below.
+          running.catch(() => {});
+        } else if (
+          (await Promise.race([running, microtasksDrained()])) ===
+          DISCARD_PACKET
+        ) {
+          return;
+        }
+      }
+      await this.yieldToReceivers(packet);
+      // As for a datagram that arrives after stop().
+      // Test: tests/receiveTurn.test.ts "messages after the one whose handler stops the association are not delivered"
+      if (this.isStopped) return;
+      if (!packet.running) this.receiveUntil(packet, true);
     }
+    if (packet.running) await packet.running;
+    if (this.deferredReset) await this.yieldToReceivers(packet);
     const reset = this.maybePerformDeferredReset();
     if (reset) await reset;
     const sack = this.scheduleSackAfterReceive();
     if (sack) await sack;
+    await Promise.all(sending);
+  }
+
+  private async yieldToReceivers(packet: PartlyReceivedPacket) {
+    this.yieldedPacket = packet;
+    await microtasksDrained();
+    if (this.yieldedPacket === packet) this.yieldedPacket = undefined;
+  }
+
+  /**
+   * Processes the next chunks of `packet` up to one that runs asynchronously
+   * (`packet.running`) or, with `untilDelivery`, delivers a message.
+   */
+  private receiveUntil(packet: PartlyReceivedPacket, untilDelivery: boolean) {
+    this.messageDelivered = false;
+    while (packet.next < packet.chunks.length && !packet.running) {
+      packet.running = this.receiveChunk(packet.chunks[packet.next++]);
+      if (untilDelivery && this.messageDelivered) return;
+    }
+  }
+
+  /**
+   * A packet handed over before the microtasks ran (several packets in one
+   * TCP read) must not overtake the chunks of the previous one: they are
+   * processed now, without waiting any longer.
+   * Test: tests/receiveTurn.test.ts "a packet handed over in the same tick does not overtake the rest of the previous one"
+   */
+  private finishYieldedPacket() {
+    const packet = this.yieldedPacket;
+    if (!packet) return;
+    this.yieldedPacket = undefined;
+    this.receiveUntil(packet, false);
   }
 
   private scheduleSackAfterReceive(): void | Promise<void> {
@@ -695,13 +788,15 @@ export class SCTP {
     return sack;
   }
 
-  private receiveChunk(chunk: Chunk): void | Promise<void> {
+  private receiveChunk(chunk: Chunk): Promise<ChunkResult> | undefined {
     switch (chunk.type) {
       case DataChunk.type:
         this.receiveDataChunk(chunk as DataChunk);
         return;
       case SackChunk.type:
-        return this.receiveSackChunk(chunk as SackChunk);
+        return this.receiveSackChunk(chunk as SackChunk) as
+          | Promise<undefined>
+          | undefined;
       case ForwardTsnChunk.type:
         this.receiveForwardTsnChunk(chunk as ForwardTsnChunk);
         return;
@@ -726,7 +821,7 @@ export class SCTP {
     }
   }
 
-  private async receiveControlChunk(chunk: Chunk): Promise<void> {
+  private async receiveControlChunk(chunk: Chunk): Promise<ChunkResult> {
     switch (chunk.type) {
       case InitChunk.type:
         {
@@ -839,10 +934,9 @@ export class SCTP {
           this.setState(SCTP_STATE.COOKIE_ECHOED);
           this.startHandedOff = true;
           // The COOKIE ECHO goes first in one packet with the queued DATA
-          // that fits (RFC 9260 §5.1, transmitCookieEcho).
+          // that fits (RFC 9260 §5.1).
           this.cookieEchoData = undefined;
-          this.cookieEchoPending = true;
-          await this.transmit();
+          await this.transmitCookieEcho();
         }
         break;
       case HeartbeatChunk.type:
@@ -868,6 +962,9 @@ export class SCTP {
         break;
       case CookieEchoChunk.type:
         {
+          // A refused COOKIE ECHO sets up no association, so the DATA behind
+          // it is discarded with it (RFC 9260 §5.1.5); the peer resends both.
+          // Test: tests/receiveTurn.test.ts "DATA behind a COOKIE ECHO refused as %s is discarded without a SACK"
           // An initiator accepts the COOKIE_ECHO that follows its INIT_ACK
           // to a colliding INIT (RFC 9260 §5.2.1).
           if (
@@ -878,7 +975,7 @@ export class SCTP {
                 this.associationState === SCTP_STATE.ESTABLISHED)
             )
           ) {
-            return;
+            return DISCARD_PACKET;
           }
           const data = chunk as CookieEchoChunk;
           const cookie = data.body!;
@@ -890,7 +987,7 @@ export class SCTP {
             !cookie.slice(4).equals(digest)
           ) {
             log("x State cookie is invalid");
-            return;
+            return DISCARD_PACKET;
           }
           const now = Math.floor(Date.now() / 1000);
           const stamp = cookie.readUInt32BE(0);
@@ -900,10 +997,11 @@ export class SCTP {
               ErrorChunk.CODE.StaleCookieError,
               Buffer.concat([...Array(8)].map(() => Buffer.from("\x00"))),
             ]);
-            await this.sendChunk(error).catch((err: Error) => {
+            // Not awaited: the packet is discarded even while this send is pending.
+            this.sendChunk(error).catch((err: Error) => {
               log("send errorChunk failed", err.message);
             });
-            return;
+            return DISCARD_PACKET;
           }
           // RFC 9260 §5.1 (D): move to ESTABLISHED when replying. The
           // COOKIE_ACK is the first chunk of the next packet, so it precedes
@@ -1550,6 +1648,7 @@ export class SCTP {
 
   private receive(streamId: number, ppId: number, data: Buffer) {
     this.onReceive.execute(streamId, ppId, data);
+    this.messageDelivered = true;
   }
 
   private getInboundStream(streamId: number) {
@@ -1803,10 +1902,10 @@ export class SCTP {
     while (this.sendWaiters.peek()?.done) this.sendWaiters.shift();
   }
 
-  /** Resolves the send() of an expired queued message ahead of earlier ones (rare, O(n)). */
+  /** Resolves the send() of a message ahead of earlier ones (O(n), not expected). */
   private resolveSendWaiterOutOfOrder(
     chunk: DataChunk,
-    result: SctpSendResult = SctpSendResult.abandoned,
+    result: SctpSendResult,
   ) {
     for (const waiter of this.sendWaiters) {
       if (waiter.chunk === chunk && !waiter.done) {
@@ -1828,9 +1927,11 @@ export class SCTP {
 
   /** Whether transmitOnce() has a chunk or control packet to send. */
   private hasPendingTransmission() {
-    if (this.associationState === SCTP_STATE.COOKIE_WAIT) return false;
-    if (this.associationState === SCTP_STATE.COOKIE_ECHOED) {
-      return this.cookieEchoPending;
+    if (
+      this.associationState === SCTP_STATE.COOKIE_WAIT ||
+      this.associationState === SCTP_STATE.COOKIE_ECHOED
+    ) {
+      return false;
     }
     return (
       this.outboundQueue.length > 0 ||
@@ -1928,13 +2029,11 @@ export class SCTP {
       this.transmitSuspended = false;
       if (this.isStopped) return;
       // RFC 9260 §5.1: nothing but the COOKIE ECHO packet goes out before the
-      // COOKIE ACK, and nothing at all before the INIT ACK.
-      if (this.associationState === SCTP_STATE.COOKIE_WAIT) return;
-      if (this.associationState === SCTP_STATE.COOKIE_ECHOED) {
-        if (this.cookieEchoPending) {
-          this.transmitSuspended = true;
-          await this.transmitCookieEcho();
-        }
+      // COOKIE ACK (transmitCookieEcho), and nothing at all before the INIT ACK.
+      if (
+        this.associationState === SCTP_STATE.COOKIE_WAIT ||
+        this.associationState === SCTP_STATE.COOKIE_ECHOED
+      ) {
         return;
       }
 
@@ -2219,7 +2318,9 @@ export class SCTP {
       if (chunk.abandoned || this.isExpired(chunk)) {
         this.outboundQueue.shift();
         this.sentQueue.push(chunk);
-        this.resolveSendWaiters(chunk, SctpSendResult.abandoned);
+        // The expiry timer settled the send() of a chunk it abandoned.
+        if (chunk.abandoned) this.dropDoneSendWaiters();
+        else this.resolveSendWaiters(chunk, SctpSendResult.abandoned);
         this.abandonMessage(this.sentQueue.length - 1);
         result |= TAKE_ABANDONED;
         continue;
@@ -2260,11 +2361,13 @@ export class SCTP {
    * is owed, then the queued DATA that fits in this one packet. A T1
    * retransmission resends the DATA of the first COOKIE ECHO (same TSNs),
    * counted as a retransmission. No other packet goes out until the COOKIE
-   * ACK.
+   * ACK. Not serialized with transmit(): a send of the lower layer that stays
+   * pending must hold back neither the T1 retransmission nor, after the
+   * COOKIE ACK, the DATA.
+   * Test: tests/receiveTurn.test.ts "T1 resends the COOKIE ECHO while the send of the first one is still pending"
    */
   private async transmitCookieEcho() {
     const echo = this.timer1Chunk;
-    this.cookieEchoPending = false;
     if (!(echo instanceof CookieEchoChunk)) return;
 
     const retransmission = this.cookieEchoData !== undefined;
@@ -2338,6 +2441,9 @@ export class SCTP {
         resentData = true;
       }
     }
+    // Before the send is awaited: the COOKIE ACK may arrive meanwhile, and its
+    // transmit() sends the FORWARD-TSN.
+    if (abandoned) this.updateAdvancedPeerAckPoint();
     const sending = this.sendPacket(chunks);
     // T3-rtx follows the handoff, as in transmitOnce().
     if (resentData) {
@@ -2362,7 +2468,6 @@ export class SCTP {
       this.cancelStartIfPermissionRevoked(err);
     }
     if (this.isStopped) return;
-    if (abandoned) this.updateAdvancedPeerAckPoint();
     if (this.outboundQueue.length === 0) this.outboundExpiryCancel();
     this.flush.execute();
   }
@@ -2504,13 +2609,9 @@ export class SCTP {
           this.associationState === SCTP_STATE.COOKIE_ECHOED
         ) {
           // Resent in a packet with the DATA bundled with the first one.
-          this.cookieEchoPending = true;
-          const sending = this.transmit();
-          if (sending) {
-            sending.catch((err: Error) => {
-              log("send timer1 chunk failed", err.message);
-            });
-          }
+          this.transmitCookieEcho().catch((err: Error) => {
+            log("send timer1 chunk failed", err.message);
+          });
           return;
         }
         this.sendChunk(chunk).catch((error) => {
@@ -2534,7 +2635,6 @@ export class SCTP {
       this.timer1Handle = undefined;
       this.timer1Chunk = undefined;
     }
-    this.cookieEchoPending = false;
     this.cookieEchoData = undefined;
   }
 
@@ -2752,9 +2852,16 @@ export class SCTP {
       if (chunk.abandoned || chunk.expiry === undefined) continue;
       if (this.isExpired(chunk)) {
         this.markAbandoned(chunk);
-        this.resolveSendWaiterOutOfOrder(chunk);
       } else if (nextExpiry === undefined || chunk.expiry < nextExpiry) {
         nextExpiry = chunk.expiry;
+      }
+    }
+    // One pass over the waiters: with thousands of expired messages, a search
+    // per message would block the event loop.
+    // Test: tests/receiveTurn.test.ts "moving messages the expiry timer already settled does not search the waiting sends again"
+    for (const waiter of this.sendWaiters) {
+      if (waiter.chunk.abandoned) {
+        this.settleSendWaiter(waiter, SctpSendResult.abandoned);
       }
     }
     if (nextExpiry !== undefined) this.armOutboundExpiry(nextExpiry);
@@ -3031,9 +3138,11 @@ export class SCTP {
     // covered by the FORWARD-TSN like the rest of the message.
     while (!lastFragReached && this.outboundQueue.length > 0) {
       const oChunk = this.outboundQueue.shift()!;
+      const settled = oChunk.abandoned;
       this.markAbandoned(oChunk);
       this.sentQueue.push(oChunk);
-      this.resolveSendWaiters(oChunk, SctpSendResult.abandoned);
+      if (settled) this.dropDoneSendWaiters();
+      else this.resolveSendWaiters(oChunk, SctpSendResult.abandoned);
       if (oChunk.flags & SCTP_DATA_LAST_FRAG) {
         lastFragReached = true;
       }
