@@ -101,8 +101,15 @@
 
 - あるもの: Rust 1.90、`cargo-ndk`、JDK 17 / 21 / 25、Android NDK 27.1、Gradle に同梱の Kotlin 2.0.21（JDK 17 で動く）。
 - あるもの（Android）: SDK（platform 34〜36、build-tools 35 / 36）、Gradle 8.14.3 / 9.2.0。`@scriptc/runtime-android-arm64` 0.6.0 は npm にある。
-- ないもの: Swift のコンパイラ、macOS、zig（Android 向けの scriptc のビルドに 0.15.2 が要る）、arm64 の Android の emulator image。
-- チケットの隔離コンテナ（sysbox）には、Rust・JDK・Android SDK・zig のどれもない。ネイティブの検証はホストで行う。
+- ないもの: Swift のコンパイラ、macOS、zig（Android 向けの scriptc のビルドに 0.15.2 が要る。コンテナにはある）、arm64 の Android の emulator image。
+- チケットの隔離コンテナ（sysbox）: 2026-12-22 に IDE の設定を変え、次を入れたイメージを用意した。ネイティブの検証はコンテナの中で行える。
+  - Rust 1.90.0（rustfmt、clippy、`aarch64-linux-android`）、`cargo-ndk` 4.1.2、JDK 17、Gradle 8.14.3（Kotlin 2.0.21 を同梱）、zig 0.15.2
+  - Android SDK（platform 36、build-tools 36.0.0、platform-tools）、NDK 27.1.12297006
+  - 環境変数 `JAVA_HOME` / `ANDROID_HOME` / `ANDROID_NDK_HOME` / `RUSTUP_HOME`
+  - イメージの中で確かめたこと: `aws-lc-rs` の Linux と Android arm64 向けのビルド、scriptc 0.6.0 の `--lib` の Linux と Android arm64 向けのビルド。
+  - 着手の前に、このチケットのコンテナを再起動して新しいイメージに替える。替わったかは、コンテナの中の `rustc --version` で確かめる。
+  - Dockerfile はリポジトリの外（ホストの `~/.config/werift-sysbox/context/Dockerfile.sysbox-project`）にあり、リポジトリの `Dockerfile.sysbox-project` に toolchain を足したものである。
+  - Swift のコンパイラと macOS はない。Swift は 2.4.5 のとおり、コンテナの中の Docker で公式の image を使う（未確認）。
 
 #### SRTP の既存のコード（7-N3 の対象）
 
@@ -371,7 +378,7 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
 - **公開 API**:
   - W1 の `createAlertRecord` は型の拡大だけである。`npm run doc:check` と `npm run test:types --workspace import-test` を通す。
   - N1 と 7-N2 は、npm の公開 API を変えない。7-N3 も変えない（`SrtpReplayWindow` の公開メンバーを含む）。足した関数を公開 barrel に出すかは、`sansio.ts` の規則に合わせて決める。
-- **CI**: Rust や JDK が要る検証は、`npm run ci` と `test:small` に入れない（コンテナや既存の CI に toolchain がないため）。Node.js だけで動く生成物の差分検査は入れる。
+- **CI**: Rust や JDK が要る検証は、`npm run ci` と `test:small` に入れない（GitHub Actions の CI に toolchain がないため。チケットのコンテナにはある）。Node.js だけで動く生成物の差分検査は入れる。
 - **Rust の依存**: 版を固定し、`Cargo.lock` をコミットする。`aws-lc-rs` などのライセンスを確かめ、必要なら `NOTICE` に足す。`native/rust/target` などの生成物は `.gitignore` に足す。
 - **鍵**: test vector には、テスト専用の鍵だけを使う。ログと error に、鍵や復号した本文を出さない。
 - **erasable syntax**: `enum` とパラメーター プロパティを使わない。製品 facade の `.mts` も同じにする。
