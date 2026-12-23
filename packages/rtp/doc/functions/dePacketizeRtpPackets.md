@@ -6,7 +6,7 @@
 
 # Function: dePacketizeRtpPackets()
 
-> **dePacketizeRtpPackets**(`codec`, `packets`, `frameFragmentBuffer?`): `object`
+> **dePacketizeRtpPackets**(`codec`, `packets`, `frameFragmentBuffer?`, `log?`): `object`
 
 ## Parameters
 
@@ -21,6 +21,10 @@
 ### frameFragmentBuffer?
 
 `Buffer`\<`ArrayBufferLike`\>
+
+### log?
+
+`Log`
 
 ## Returns
 

@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * Structural, DOM-independent counterparts of the DOM `MediaTrackSettings` /
  * `MediaTrackConstraints` / `MediaTrackCapabilities` dictionaries, and the
@@ -77,7 +79,11 @@ export type WeriftConstrainableSettings = Partial<
 export function stripUnsupportedConstraints(
   constraints: { [key: string]: unknown } | undefined,
 ): WeriftMediaTrackConstraints {
-  const next: WeriftMediaTrackConstraints = { ...pickSupported(constraints) };
+  const next: WeriftMediaTrackConstraints = {};
+  const supported = pickSupported(constraints);
+  if ("deviceId" in supported) next.deviceId = supported.deviceId;
+  if ("groupId" in supported) next.groupId = supported.groupId;
+  if ("mimeType" in supported) next.mimeType = supported.mimeType;
   const advanced = constraints?.advanced;
   if (Array.isArray(advanced)) {
     next.advanced = advanced.map((entry) => pickSupported(entry));

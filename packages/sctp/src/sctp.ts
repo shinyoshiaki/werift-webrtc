@@ -205,6 +205,7 @@ export class SCTP {
   private isStopping = false;
   private isClosed = false;
   private wasEstablished = false;
+  private _peerAbortCauseCode?: number | null;
   private startHandedOff = false;
   private _startCancellationError?: Error;
   /** An INIT from the peer was accepted (answered with INIT_ACK). */
@@ -371,6 +372,15 @@ export class SCTP {
   /** @internal True when this association reached ESTABLISHED before it closed. */
   get hadEstablished() {
     return this.wasEstablished;
+  }
+
+  /**
+   * @internal The first error cause code of the ABORT the peer sent (`null`
+   * without a cause); `undefined` when no ABORT was received.
+   * @see tests/abort.test.ts "a received ABORT records its first error cause code"
+   */
+  get peerAbortCauseCode() {
+    return this._peerAbortCauseCode;
   }
 
   /**
@@ -639,6 +649,8 @@ export class SCTP {
         break;
       case AbortChunk.type:
         {
+          this._peerAbortCauseCode =
+            (chunk as AbortChunk).params[0]?.[0] ?? null;
           this.setState(SCTP_STATE.CLOSED);
         }
         break;

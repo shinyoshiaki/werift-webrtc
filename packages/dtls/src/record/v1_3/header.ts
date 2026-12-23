@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * DTLS 1.3 unified header (RFC 9147 §4.1), CID not supported (C=0 only).
  *

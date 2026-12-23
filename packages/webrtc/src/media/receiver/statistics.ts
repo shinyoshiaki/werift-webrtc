@@ -1,4 +1,4 @@
-import { int, uint16Gt } from "../../imports/common";
+import { int, uint16Gt } from "../../imports/commonSansIo";
 import type { RtpPacket } from "../../imports/rtp";
 import { getStatsTimestamp } from "../stats";
 

@@ -1,4 +1,7 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import type { RtcpHeader } from "../../rtcp/header";
+import type { SrtpAesProvider } from "../cipher/provider";
 import { ProtectionProfileAeadAes128Gcm, type SrtpProfile } from "../const";
 import { SrtpReplayError } from "../error";
 import { SrtpReplayWindow } from "../replay";
@@ -9,8 +12,13 @@ export class SrtcpContext extends Context {
   /** @internal */
   readonly rtcpReplayWindows: { [ssrc: number]: SrtpReplayWindow } = {};
 
-  constructor(masterKey: Buffer, masterSalt: Buffer, profile: SrtpProfile) {
-    super(masterKey, masterSalt, profile);
+  constructor(
+    masterKey: Buffer,
+    masterSalt: Buffer,
+    profile: SrtpProfile,
+    aes: SrtpAesProvider,
+  ) {
+    super(masterKey, masterSalt, profile, aes);
   }
 
   encryptRTCP(rawRtcp: Buffer) {

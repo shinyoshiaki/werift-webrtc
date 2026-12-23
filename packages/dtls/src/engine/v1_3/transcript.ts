@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { hashSha256 } from "../../cipher/tls13/hkdf";
 import { HandshakeType } from "../../handshake/const";
 

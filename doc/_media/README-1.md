@@ -94,8 +94,8 @@ package.
 The installer provides browser-shaped globals such as
 `RTCPeerConnection`, `RTCSessionDescription`, `RTCIceCandidate`,
 `RTCDataChannel`, `MediaStream`, `MediaStreamTrack`, RTP sender/receiver and
-transceiver classes, ICE/DTLS transport classes, `RTCTrackEvent`, and
-`OverconstrainedError`. It also provides `navigator.mediaDevices` when the
+transceiver classes, ICE/DTLS transport classes, `RTCTrackEvent`,
+`OverconstrainedError`, `RTCError`, and `RTCErrorEvent`. It also provides `navigator.mediaDevices` when the
 selected installation mode allows it, a Chromium-compatible
 `navigator.userAgent`, `window` when there is none, and window events
 (`addEventListener` / `removeEventListener` / `dispatchEvent`, for example for

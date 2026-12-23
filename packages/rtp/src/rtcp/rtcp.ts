@@ -1,4 +1,5 @@
-import { debug } from "../imports/common";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { RTCP_HEADER_SIZE, RtcpHeader } from "./header";
 import { RtcpPayloadSpecificFeedback } from "./psfb";
 import { RtcpRrPacket } from "./rr";
@@ -6,7 +7,7 @@ import { RtcpTransportLayerFeedback } from "./rtpfb";
 import { RtcpSourceDescriptionPacket } from "./sdes";
 import { RtcpSrPacket } from "./sr";
 
-const log = debug("werift-rtp:packages/rtp/src/rtcp/rtcp.ts");
+type Log = (message: string, detail?: unknown) => void;
 
 export type RtcpPacket =
   | RtcpRrPacket
@@ -16,7 +17,7 @@ export type RtcpPacket =
   | RtcpTransportLayerFeedback;
 
 export class RtcpPacketConverter {
-  static deSerialize(data: Buffer) {
+  static deSerialize(data: Buffer, log?: Log) {
     let pos = 0;
     const packets: RtcpPacket[] = [];
 
@@ -53,12 +54,12 @@ export class RtcpPacketConverter {
             break;
           case RtcpTransportLayerFeedback.type:
             packets.push(
-              RtcpTransportLayerFeedback.deSerialize(payload, header),
+              RtcpTransportLayerFeedback.deSerialize(payload, header, log),
             );
             break;
           case RtcpPayloadSpecificFeedback.type:
             packets.push(
-              RtcpPayloadSpecificFeedback.deSerialize(payload, header),
+              RtcpPayloadSpecificFeedback.deSerialize(payload, header, log),
             );
             break;
           default:
@@ -66,7 +67,7 @@ export class RtcpPacketConverter {
             break;
         }
       } catch (error) {
-        log("deSerialize RTCP", error);
+        log?.("deSerialize RTCP", error);
       }
     }
 

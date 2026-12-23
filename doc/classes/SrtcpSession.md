@@ -139,7 +139,3 @@
 #### Returns
 
 `void`
-
-#### Inherited from
-
-`Session.start`

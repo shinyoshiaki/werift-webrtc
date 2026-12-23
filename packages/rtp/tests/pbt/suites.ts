@@ -8,6 +8,10 @@ import type { DeepSearchConfig } from "../../../pbt/src";
 
 const config: DeepSearchConfig = {
   suites: {
+    constructorProps: {
+      file: "tests/pbt/constructorProps/constructorPropsProperty.test.ts",
+      prefix: "WERIFT_RTP_CONSTRUCTOR_PROPS",
+    },
     jitterBuffer: {
       file: "tests/pbt/jitterBuffer/jitterBufferProperty.test.ts",
       prefix: "WERIFT_RTP_JITTER",

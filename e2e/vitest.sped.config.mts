@@ -40,6 +40,9 @@ export default defineConfig({
   test: {
     name: "sped",
     globals: true,
+    // Keep the e2e cache separate from workspace Vitest processes that use
+    // the root lockfile; all e2e configs share e2e's package-local cache.
+    fsModuleCachePath: "node_modules/.vitest-cache",
     include: ["tests/sped/**/*.test.ts"],
     testTimeout: 40_000,
     fileParallelism: false,

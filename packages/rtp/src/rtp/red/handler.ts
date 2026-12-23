@@ -1,4 +1,12 @@
-import { type Red, RtpHeader, RtpPacket, uint16Add, uint32Add } from "../..";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import {
+  type Red,
+  RtpHeader,
+  RtpPacket,
+  uint16Add,
+  uint32Add,
+} from "../../sansio";
 
 // 0                   1                    2                   3
 // 0 1 2 3 4 5 6 7 8 9 0 1 2 3  4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1

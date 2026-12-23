@@ -4,7 +4,7 @@
 
 [werift](../globals.md) / PacketizerBase
 
-# Abstract Class: PacketizerBase
+# Abstract Class: PacketizerBase\<O, D\>
 
 Shared RTP packet construction for package-local packetizers.
 Sequence number increments by 1 (uint16 wrap) per packet.
@@ -23,15 +23,25 @@ telephone-event is the RFC 4733 exception: marker on the first event packet).
 - [`Vp8Packetizer`](Vp8Packetizer.md)
 - [`Vp9Packetizer`](Vp9Packetizer.md)
 
+## Type Parameters
+
+### O
+
+`O` = `undefined`
+
+### D
+
+`D` = `Buffer`
+
 ## Implements
 
-- [`Packetizer`](../interfaces/Packetizer.md)
+- [`Packetizer`](../interfaces/Packetizer.md)\<`O`, `D`\>
 
 ## Constructors
 
 ### Constructor
 
-> **new PacketizerBase**(`options?`): `PacketizerBase`
+> **new PacketizerBase**\<`O`, `D`\>(`options?`): `PacketizerBase`\<`O`, `D`\>
 
 #### Parameters
 
@@ -41,7 +51,7 @@ telephone-event is the RFC 4733 exception: marker on the first event packet).
 
 #### Returns
 
-`PacketizerBase`
+`PacketizerBase`\<`O`, `D`\>
 
 ## Properties
 
@@ -95,17 +105,21 @@ telephone-event is the RFC 4733 exception: marker on the first event packet).
 
 ### packetize()
 
-> `abstract` **packetize**(`data`, `rtpTimestamp`): [`RtpPacket`](RtpPacket.md)[]
+> `abstract` **packetize**(`data`, `rtpTimestamp`, `options?`): [`RtpPacket`](RtpPacket.md)[]
 
 #### Parameters
 
 ##### data
 
-`Buffer`
+`D`
 
 ##### rtpTimestamp
 
 `number`
+
+##### options?
+
+`O`
 
 #### Returns
 

@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import type { Context } from "./context/context";
 
 export type SessionKeys = {
@@ -12,33 +14,14 @@ export type Config = {
   profile: number;
 };
 
+/**
+ * Contexts of both directions of an SRTP / SRTCP session. `SrtpSession` /
+ * `SrtcpSession` create them in `start` with their context class and AES
+ * implementation (no virtual call here: scriptc --lib cannot lower an
+ * abstract factory method, see docs/design/sans-io-followup-plan.md).
+ */
 export class Session<T extends Context> {
-  private ContextCls: any;
-
   localContext!: T;
   remoteContext!: T;
   onData?: (buf: Buffer) => void;
-
-  constructor(ContextCls: any) {
-    this.ContextCls = ContextCls;
-  }
-
-  start(
-    localMasterKey: Buffer,
-    localMasterSalt: Buffer,
-    remoteMasterKey: Buffer,
-    remoteMasterSalt: Buffer,
-    profile: number,
-  ) {
-    this.localContext = new this.ContextCls(
-      localMasterKey,
-      localMasterSalt,
-      profile,
-    );
-    this.remoteContext = new this.ContextCls(
-      remoteMasterKey,
-      remoteMasterSalt,
-      profile,
-    );
-  }
 }

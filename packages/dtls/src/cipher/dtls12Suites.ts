@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import {
   CipherSuite,
   CipherSuiteList,
@@ -45,7 +47,8 @@ export function assertDtls12CipherSuitesOption(
   if (!Array.isArray(configured) || configured.length === 0) {
     throw new TypeError("cipherSuites must be a non-empty array");
   }
-  for (const [i, suite] of configured.entries()) {
+  for (let i = 0; i < configured.length; i++) {
+    const suite = configured[i];
     if (!(CipherSuiteList as readonly number[]).includes(suite)) {
       throw new TypeError(
         `cipherSuites[${i}] (${suite}) is not a supported DTLS 1.2 cipher suite`,

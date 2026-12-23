@@ -12,12 +12,12 @@ import { computeDtlsRtoMs } from "../../retransmission";
 import { ProtocolVersionError } from "../../version";
 import type { Epoch0RecordSequenceSource } from "./epoch0-record-sequence";
 import { type Dtls13Host, isStaleRxGeneration } from "./host";
+import { log } from "./log";
 import {
   ACK_ENCRYPTED_OVERHEAD,
   ACK_PLAINTEXT_OVERHEAD,
   ACK_RECORD_NUMBER_BYTES,
   ANTI_AMPLIFICATION_FACTOR,
-  log,
   MAX_ACK_RECORD_NUMBERS,
 } from "./types";
 

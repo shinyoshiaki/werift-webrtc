@@ -1,4 +1,6 @@
-import { binaryData } from "../../imports/common";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { binaryData } from "../../imports/commonSansIo";
 
 import type { Extension } from "../../typings/domain";
 
@@ -24,7 +26,13 @@ export class UseSRTP {
   mki: Buffer = Buffer.alloc(0);
 
   constructor(props: Partial<UseSRTP> = {}) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("data")) this.data = props.data!;
+    if (keys.includes("profiles")) this.profiles = props.profiles!;
+    if (keys.includes("mki")) this.mki = props.mki!;
   }
 
   static create(profiles: number[], mki: Buffer = Buffer.alloc(0)) {

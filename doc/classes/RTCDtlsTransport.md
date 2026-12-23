@@ -405,6 +405,24 @@ reserve a TSN then wait in a per-sender pacer.
 
 ***
 
+### getRemoteCertificates()
+
+> **getRemoteCertificates**(): `ArrayBuffer`[]
+
+The DER-encoded end-entity certificate of the remote peer of the current DTLS association (at most one entry).
+
+#### Returns
+
+`ArrayBuffer`[]
+
+#### See
+
+ - tests/issue/927.dtls.test.ts "getRemoteCertificates is empty until the transport is connected"
+ - tests/issue/927.dtls.test.ts "getRemoteCertificates returns the peer's end-entity certificate as one new copy per call"
+ - tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
+
+***
+
 ### getStats()
 
 > **getStats**(`timestamp?`): `Promise`\<[`RTCStats`](../interfaces/RTCStats.md)[]\>

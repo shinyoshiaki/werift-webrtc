@@ -1,0 +1,265 @@
+[
+  {
+    "export": "tcpFrameRoundTrip",
+    "symbol": "werift_ice_tcp_frame_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "stunIsMessage",
+    "symbol": "werift_ice_stun_is_message",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bool"
+  },
+  {
+    "export": "tcpCheckResponseTimeoutMs",
+    "symbol": "werift_ice_tcp_check_response_timeout_ms",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "credentialRetryRealm",
+    "symbol": "werift_ice_credential_retry_realm",
+    "params": [
+      "f64",
+      "bytes",
+      "string",
+      "bytes",
+      "string",
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "nonceSecurityFeatures",
+    "symbol": "werift_ice_nonce_security_features",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "crc32Of",
+    "symbol": "werift_ice_crc32_of",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "normalizeIpText",
+    "symbol": "werift_ice_normalize_ip_text",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "hostLocalPreferenceCount",
+    "symbol": "werift_ice_host_local_preference_count",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "resolvedHostCount",
+    "symbol": "werift_ice_resolved_host_count",
+    "params": [
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "selectedHostCount",
+    "symbol": "werift_ice_selected_host_count",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "stunAttributeName",
+    "symbol": "werift_ice_stun_attribute_name",
+    "params": [
+      "f64"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "gatheringErrorReasonName",
+    "symbol": "werift_ice_gathering_error_reason_name",
+    "params": [],
+    "returns": "string"
+  },
+  {
+    "export": "spedConstantsSum",
+    "symbol": "werift_ice_sped_constants_sum",
+    "params": [],
+    "returns": "f64"
+  },
+  {
+    "export": "spedCodecChecksum",
+    "symbol": "werift_ice_sped_codec_checksum",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "spedDecoratedBinding",
+    "symbol": "werift_ice_sped_decorated_binding",
+    "params": [
+      "f64",
+      "string",
+      "string",
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "spedReceiveBinding",
+    "symbol": "werift_ice_sped_receive_binding",
+    "params": [
+      "bytes",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "spedDtlsMtu",
+    "symbol": "werift_ice_sped_dtls_mtu",
+    "params": [
+      "string",
+      "string",
+      "bool"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "stunRawAttributeOf",
+    "symbol": "werift_ice_stun_raw_attribute_of",
+    "params": [
+      "bytes",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "credentialRetryRealmOf",
+    "symbol": "werift_ice_credential_retry_realm_of",
+    "params": [
+      "bytes",
+      "string",
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "credentialErrorCodeOf",
+    "symbol": "werift_ice_credential_error_code_of",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "channelDataRoundTrip",
+    "symbol": "werift_ice_channel_data_round_trip",
+    "params": [
+      "f64",
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "candidateSdpRoundTrip",
+    "symbol": "werift_ice_candidate_sdp_round_trip",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "candidatePriorityOf",
+    "symbol": "werift_ice_candidate_priority_of",
+    "params": [
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "checkRequestBytes",
+    "symbol": "werift_ice_check_request_bytes",
+    "params": [
+      "string",
+      "string",
+      "f64",
+      "f64"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "checkNominationOf",
+    "symbol": "werift_ice_check_nomination_of",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "checkResponseUsesSha256",
+    "symbol": "werift_ice_check_response_uses_sha256",
+    "params": [
+      "bytes"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "candidateFoundationOf",
+    "symbol": "werift_ice_candidate_foundation_of",
+    "params": [
+      "string",
+      "string",
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "remoteTcpTypeOf",
+    "symbol": "werift_ice_remote_tcp_type_of",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "txUsernameParts",
+    "symbol": "werift_ice_tx_username_parts",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
+    "export": "roleConflictOf",
+    "symbol": "werift_ice_role_conflict_of",
+    "params": [
+      "string"
+    ],
+    "returns": "f64"
+  },
+  {
+    "export": "credentialRetryOfChallengeRealm",
+    "symbol": "werift_ice_credential_retry_of_challenge_realm",
+    "params": [
+      "f64",
+      "bytes",
+      "string"
+    ],
+    "returns": "string"
+  }
+]

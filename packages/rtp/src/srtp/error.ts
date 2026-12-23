@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 export class SrtpAuthenticationError extends Error {
   constructor(message: string) {
     super(message);

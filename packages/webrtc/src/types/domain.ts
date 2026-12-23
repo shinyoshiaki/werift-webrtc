@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 export type Kind = "audio" | "video" | "application" | "unknown";
 
 export const SignalingStates = [

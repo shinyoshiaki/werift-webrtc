@@ -118,55 +118,74 @@ export class TransportActivation {
       members: Media[];
     };
     const byTransport = new Map<RTCIceTransport, TransportEntry>();
-    for (const [index, media] of offer.media.entries()) {
-      if (media.port === 0) continue;
-      const dtls =
-        (media.rtp.muxId &&
-          this.negotiation.transportByMid.get(media.rtp.muxId)) ||
-        (media.kind === "application"
-          ? this.sctp.sctpTransport?.dtlsTransport
-          : this.transceivers
-              .getTransceivers()
-              .find((t) => t.mid === media.rtp.muxId)?.dtlsTransport);
-      if (!dtls) continue;
-      const bundledNonTag = this.topology.isBundledNonTag(
-        offer,
-        media.rtp.muxId,
-      );
-      // A restart on a transport that keeps its SCTP association checks the
-      // new generation beside the selected current pair.
-      const provisional =
-        pendingOnly &&
-        !this.negotiation.isPendingOnlyTransport(dtls.iceTransport.id);
-      if (media.kind === "application") {
-        if (provisional) this.sctp.updateRemoteMaxMessageSize(media);
-        else this.sctp.setRemoteSCTP(media, index);
-      }
-      const entry: TransportEntry = byTransport.get(dtls.iceTransport) ?? {
-        provisional,
-        candidates: new Map(),
-        eoc: false,
-        members: [],
-      };
-      byTransport.set(dtls.iceTransport, entry);
-      entry.members.push(media);
-      if (!bundledNonTag) {
-        entry.tag = media;
-        if (!provisional) {
-          if (media.iceParams) {
-            dtls.iceTransport.setRemoteParams(media.iceParams);
-            dtls.iceTransport.setRemoteIceOptions(
-              parseIceOptions(media.iceOptions),
-            );
-          }
-          if (media.dtlsParams) dtls.setRemoteParams(media.dtlsParams);
+    try {
+      for (const [index, media] of offer.media.entries()) {
+        if (media.port === 0) continue;
+        const dtls =
+          (media.rtp.muxId &&
+            this.negotiation.transportByMid.get(media.rtp.muxId)) ||
+          (media.kind === "application"
+            ? this.sctp.sctpTransport?.dtlsTransport
+            : this.transceivers
+                .getTransceivers()
+                .find((t) => t.mid === media.rtp.muxId)?.dtlsTransport);
+        if (!dtls) continue;
+        const bundledNonTag = this.topology.isBundledNonTag(
+          offer,
+          media.rtp.muxId,
+        );
+        const provisional =
+          pendingOnly &&
+          !this.negotiation.isPendingOnlyTransport(dtls.iceTransport.id);
+        if (media.kind === "application") {
+          if (provisional) this.sctp.updateRemoteMaxMessageSize(media);
+          else this.sctp.setRemoteSCTP(media, index);
         }
+        const entry: TransportEntry = byTransport.get(dtls.iceTransport) ?? {
+          provisional,
+          candidates: new Map(),
+          eoc: false,
+          members: [],
+        };
+        byTransport.set(dtls.iceTransport, entry);
+        entry.members.push(media);
+        if (!bundledNonTag) {
+          entry.tag = media;
+          if (!provisional) {
+            if (media.iceParams) {
+              dtls.iceTransport.setRemoteParams(media.iceParams);
+              dtls.iceTransport.setRemoteIceOptions(
+                parseIceOptions(media.iceOptions),
+              );
+            }
+            if (media.dtlsParams) {
+              if (this.negotiation.startsNewDtlsAssociation(dtls)) {
+                dtls.retireAssociationPath();
+                try {
+                  await this.sctp.resetForNewDtlsAssociation(dtls);
+                } finally {
+                  // The new association starts even when ending the old SCTP association fails.
+                  // Test: tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
+                  dtls.beginNewAssociation(media.dtlsParams);
+                }
+              } else {
+                dtls.setRemoteParams(media.dtlsParams);
+              }
+            }
+          }
+        }
+        for (const candidate of media.iceCandidates) {
+          entry.candidates.set(candidate.toJSON().candidate, candidate);
+        }
+        if (media.iceCandidatesComplete) entry.eoc = true;
       }
-      for (const candidate of media.iceCandidates) {
-        entry.candidates.set(candidate.toJSON().candidate, candidate);
-      }
-      if (media.iceCandidatesComplete) entry.eoc = true;
+    } catch (error) {
+      // A failed description drops the sctp-port it deferred.
+      // Test: tests/issue/927.test.ts "a deferred remote sctp-port of a failed handover answer does not reach the next description"
+      this.sctp.discardDeferredRemoteSctp();
+      throw error;
     }
+    this.sctp.applyDeferredRemoteSctp();
     for (const [transport, entry] of byTransport) {
       // A member's candidate of another ICE generation (its own ufrag) does
       // not belong to the tag's generation.
@@ -336,7 +355,9 @@ export class TransportActivation {
           }
         }
 
-        if (dtlsTransport.state === "connecting") {
+        const needsStart =
+          dtlsTransport.state === "new" || dtlsTransport.awaitsAssociationStart;
+        if (dtlsTransport.state === "connecting" && !needsStart) {
           progressed = true;
           const state = await settledState(
             dtlsTransport.onStateChange,
@@ -352,16 +373,15 @@ export class TransportActivation {
         if (dtlsTransport.state === "connected") {
           this.startJoinedSctp(dtlsTransport);
         }
-        if (
-          dtlsTransport.state !== "new" ||
-          !iceReady ||
-          !dtlsTransport.hasRemoteParameters
-        ) {
+        if (!needsStart || !iceReady || !dtlsTransport.hasRemoteParameters) {
           return progressed;
         }
 
         progressed = true;
         this.secure.setConnectionState("connecting");
+        // A start of a replaced association does not settle the new one.
+        // Test: tests/issue/927.test.ts "a SPED handover while the first handshake runs: the replaced client's late connect() failure does not fail the new association"
+        const association = dtlsTransport.association;
         const earlySctpPromise = this.startEarlySctp(dtlsTransport, config);
         // Attach handlers to both starts immediately. A fingerprint failure
         // can reject DTLS before the early SCTP association settles; awaiting
@@ -373,6 +393,7 @@ export class TransportActivation {
           }),
           earlySctpPromise,
         ]);
+        if (dtlsTransport.association !== association) return false;
 
         // start() also returns when the transport was closed meanwhile
         // (stop()): it never connected, so neither SCTP nor the connected

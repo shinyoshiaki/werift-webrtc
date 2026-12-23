@@ -1,4 +1,6 @@
-import { isIPv4, isIPv6 } from "node:net";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { isIPv4, isIPv6 } from "../../../common/src/sansio";
 
 /**
  * Convert an IPv4 / IPv6 text address to the STUN wire binary form.

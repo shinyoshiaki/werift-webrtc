@@ -1,4 +1,3 @@
-import { isIPv4, isIPv6 } from "net";
 import { Candidate, candidateFoundation, candidatePriority } from "./candidate";
 import {
   classifyGatherError,
@@ -16,7 +15,13 @@ import {
   queryServerReflexiveCandidate,
   type StunServerUrl,
 } from "./iceBase";
-import { type Address, debug, interfaceAddress } from "./imports/common";
+import {
+  type Address,
+  debug,
+  interfaceAddress,
+  isIPv4,
+  isIPv6,
+} from "./imports/common";
 import { getRouteSourceAddress } from "./internal/defaultRoute";
 import { hostLocalPreferences } from "./internal/hostPreference";
 import {

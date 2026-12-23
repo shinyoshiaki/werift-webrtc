@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * Why a gathering reported an error (`Connection.onGatheringError`).
  * New reasons may be added in a minor release: handle unknown values.

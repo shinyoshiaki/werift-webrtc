@@ -12,7 +12,7 @@ The `error` event of [RTCDtlsTransport](../classes/RTCDtlsTransport.md) (`RTCErr
 
 ### error
 
-> **error**: [`RTCError`](../classes/RTCError.md)
+> **error**: [`RTCError`](../classes/RTCError.md)\<`"dtls-failure"` \| `"fingerprint-failure"`\>
 
 ***
 

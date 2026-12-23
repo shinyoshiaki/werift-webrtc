@@ -1,6 +1,6 @@
 import type { Readable } from "stream";
 
-import { createWebRtcDomException, OverconstrainedError } from "../../errors";
+import { createWebRtcDomException } from "../../errors";
 import { RTCRtpCodecParameters } from "../../media/parameters";
 import { type MediaStreamTrack, setTrackSourceCodecs } from "../../media/track";
 import {
@@ -13,6 +13,7 @@ import {
   spoolStream,
   toBuffer,
 } from "../../nonstandard/userMedia/spooledFile";
+import { OverconstrainedError } from "../../overconstrainedError";
 import type {
   MediaGetUserMediaRequest,
   MediaKind,

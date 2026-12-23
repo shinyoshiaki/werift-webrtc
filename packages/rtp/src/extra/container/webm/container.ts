@@ -1,6 +1,6 @@
 import { createCipheriv, randomBytes, randomFillSync } from "crypto";
 
-import { BitWriter2, BufferChain } from "../../../../../common/src";
+import { BitWriter2, BufferChain } from "../../../../../common/src/sansio";
 import { OpusRtpPayload } from "../../../codec";
 import * as EBML from "./ebml";
 

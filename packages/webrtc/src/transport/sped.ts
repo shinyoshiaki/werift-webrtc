@@ -17,6 +17,7 @@ import {
   type Transport,
 } from "../imports/common";
 import { isDtls } from "../utils";
+import { pinnedPairSender } from "./dtls-ice-transport";
 
 const log = debug("werift:packages/webrtc/src/transport/sped.ts");
 
@@ -234,6 +235,10 @@ export class IceSpedTransport implements Transport {
   }
 
   readonly send = async (data: Buffer, addr?: Address) => {
+    if (this.retired) {
+      if (!this.closed && this.pinned) await this.pinned(data);
+      return;
+    }
     await this.sendInternal(
       data,
       addr,
@@ -245,6 +250,10 @@ export class IceSpedTransport implements Transport {
 
   /** Explicit application marker for encrypted DTLS 1.3 records. */
   readonly sendApplication = async (data: Buffer, addr?: Address) => {
+    if (this.retired) {
+      if (!this.closed && this.pinned) await this.pinned(data);
+      return;
+    }
     await this.sendInternal(data, addr, true, false, false);
   };
 
@@ -355,13 +364,43 @@ export class IceSpedTransport implements Transport {
 
   /** Flush a DTLS control record, including close_notify. */
   readonly sendAndWait = async (data: Buffer, addr?: Address) => {
+    if (this.retired) {
+      if (!this.closed && this.pinned) await this.pinned(data);
+      return;
+    }
     await this.sendInternal(data, addr, false, true, true);
   };
 
   /** Wait for an SRTP/SRTCP datagram to reach the wire. */
   readonly sendMediaAndWait = async (data: Buffer, addr?: Address) => {
+    if (this.retired) return;
     await this.sendInternal(data, addr, true, true, false);
   };
+
+  private pinned?: (data: Buffer) => Promise<void>;
+  private retired = false;
+
+  /**
+   * Remembers the selected pair for the sends after retire().
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "pin() alone leaves an IceSpedTransport sending over ICE"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "C: a retired carrier sends only over the pair pinned before, receives nothing, and a new association's carrier takes the previous pair's DTLS only after a current pair's"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceSpedTransport sends over the pinned pair and receives nothing"
+   */
+  pin() {
+    if (!this.retired) this.pinned = pinnedPairSender(this.ice) ?? this.pinned;
+  }
+
+  /**
+   * Stops receiving and sends DTLS records only over the pinned pair, for the replaced association's goodbye.
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a retired IceSpedTransport sends over the pinned pair and receives nothing"
+   */
+  retire() {
+    if (this.closed || this.retired) return;
+    this.pinned ??= pinnedPairSender(this.ice);
+    this.retired = true;
+    this.datagramSubscription.unSubscribe();
+    this.stateSubscription?.unSubscribe();
+  }
 
   /**
    * No more records in either direction: also drops the subscription to the

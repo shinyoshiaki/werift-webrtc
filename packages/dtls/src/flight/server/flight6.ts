@@ -1,10 +1,7 @@
 import { signatures } from "../../cipher/const";
 import { createCipher } from "../../cipher/create";
-import {
-  prfExtendedMasterSecret,
-  prfMasterSecret,
-  prfPreMasterSecret,
-} from "../../cipher/prf";
+import { prfPreMasterSecret } from "../../cipher/preMasterSecret";
+import { prfExtendedMasterSecret, prfMasterSecret } from "../../cipher/prf";
 import {
   CLIENT_SENT_NO_CERTIFICATE,
   decodePeerCertificate,
