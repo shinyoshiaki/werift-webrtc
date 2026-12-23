@@ -3,8 +3,10 @@
 //   npm run native:build                                   host archive
 //   npm run native:build -- --target aarch64-linux-android  Android (zig 0.15.2)
 //   npm run native:build -- --target aarch64-apple-ios      iOS (macOS only)
+//   npm run native:build -- --target aarch64-apple-ios-sim  iOS simulator (macOS only)
 //
-// Output: native/build/<target>/libwerift_native.a, linked by native/rust/build.rs.
+// Targets have their Rust names. Output: native/build/<target>/libwerift_native.a,
+// which native/rust/build.rs finds by the target cargo builds for.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
@@ -47,31 +49,49 @@ export function scriptcProfile(model, entry) {
   return profile;
 }
 
+function assertKnown(target) {
+  if (target === "host" || Object.hasOwn(CROSS_TARGETS, target)) return;
+  const known = Object.keys(CROSS_TARGETS).join(", ");
+  throw new Error(`unknown target ${target} (known: ${known})`);
+}
+
 export function parseBuildArgs(argv) {
   const at = argv.indexOf("--target");
   if (at < 0 && argv.length === 0) return { target: "host" };
   const target = argv[at + 1];
-  if (at !== 0 || argv.length !== 2 || !/^[a-z0-9_.-]+$/.test(target)) {
-    throw new Error("usage: native:build [-- --target <triple>]");
+  if (at !== 0 || argv.length !== 2) {
+    throw new Error("usage: native:build [-- --target <Rust target>]");
   }
+  assertKnown(target);
   return { target };
 }
 
-/** scriptc ships the runtime of other platforms as separate packages. */
-const RUNTIME_PACKS = {
-  "aarch64-linux-android": "@scriptc/runtime-android-arm64",
-  "aarch64-apple-ios": "@scriptc/runtime-ios-arm64",
-  "aarch64-apple-ios-simulator": "@scriptc/runtime-ios-simulator-arm64",
+/**
+ * Cross targets by their Rust name, with the name scriptc has for each and the
+ * package of its runtime. Only scriptc sees its own name.
+ */
+export const CROSS_TARGETS = {
+  "aarch64-linux-android": {
+    scriptcTarget: "aarch64-linux-android",
+    runtimePack: "@scriptc/runtime-android-arm64",
+  },
+  "aarch64-apple-ios": {
+    scriptcTarget: "aarch64-apple-ios",
+    runtimePack: "@scriptc/runtime-ios-arm64",
+  },
+  "aarch64-apple-ios-sim": {
+    scriptcTarget: "aarch64-apple-ios-simulator",
+    runtimePack: "@scriptc/runtime-ios-simulator-arm64",
+  },
 };
+
+/** Where the archive for `target` is written; build.rs looks in the same place. */
+export const archivePath = (target) =>
+  path.join(nativeDir, "build", target, "libwerift_native.a");
 
 /** Installs the runtime pack of `target` below native/build and returns the scriptc environment. */
 function crossEnvironment(target) {
-  const pack = RUNTIME_PACKS[target];
-  if (!pack) {
-    throw new Error(
-      `unknown target ${target} (known: ${Object.keys(RUNTIME_PACKS).join(", ")})`,
-    );
-  }
+  const { scriptcTarget, runtimePack: pack } = CROSS_TARGETS[target];
   const prefix = path.join(nativeDir, "build/runtime-packs", SCRIPTC_VERSION);
   const dir = path.join(prefix, "node_modules", pack);
   if (!existsSync(path.join(dir, "package.json"))) {
@@ -84,15 +104,16 @@ function crossEnvironment(target) {
     });
     if (status !== 0) throw new Error(`could not install ${pack}`);
   }
-  return { SCRIPTC_TARGET: target, SCRIPTC_RUNTIME_PACK: dir };
+  return { SCRIPTC_TARGET: scriptcTarget, SCRIPTC_RUNTIME_PACK: dir };
 }
 
 /** Builds the archive for `target` and returns its path. */
 export async function buildArchive(target = "host") {
-  const outDir = path.join(nativeDir, "build", target);
+  assertKnown(target);
+  const archive = archivePath(target);
+  const outDir = path.dirname(archive);
   mkdirSync(outDir, { recursive: true });
   const profileFile = path.join(outDir, "werift_native.profile.json");
-  const archive = path.join(outDir, "libwerift_native.a");
   writeFileSync(
     profileFile,
     `${JSON.stringify(scriptcProfile(loadModel(), path.join(nativeDir, "entry.mts")), null, 2)}\n`,

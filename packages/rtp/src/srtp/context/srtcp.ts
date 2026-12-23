@@ -4,10 +4,14 @@ import type { RtcpHeader } from "../../rtcp/header";
 import { CipherAesGcm } from "../cipher/gcm";
 import type { SrtpAesProvider } from "../cipher/provider";
 import { ProtectionProfileAeadAes128Gcm, type SrtpProfile } from "../const";
-import { SrtpAuthenticationError, SrtpReplayError } from "../error";
+import {
+  SrtcpIndexOverflowError,
+  SrtpAuthenticationError,
+  SrtpReplayError,
+} from "../error";
 import { parseSrtcpHeader, readSrtcpTrailer } from "../packet";
 import { SrtpReplayWindow } from "../replay";
-import { Context, maxSrtcpIndex, SrtcpIndexOverflowError } from "./context";
+import { Context, maxSrtcpIndex } from "./context";
 
 export class SrtcpContext extends Context {
   /** Receive-side replay windows (RFC 3711 §3.3.2), per SSRC. */

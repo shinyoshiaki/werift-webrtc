@@ -12,10 +12,10 @@ import {
   ProtectionProfileAes128CmHmacSha1_80,
   type SrtpProfile,
 } from "../../../src/srtp/const";
-import { SrtpRolloverCounterOverflowError } from "../../../src/srtp/context/context";
 import {
   SrtpAuthenticationError,
   SrtpReplayError,
+  SrtpRolloverCounterOverflowError,
 } from "../../../src/srtp/error";
 
 /**

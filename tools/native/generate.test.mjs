@@ -1,11 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { parseBuildArgs, scriptcProfile } from "./build.mjs";
+import { ANDROID_TARGET, IOS_TARGETS } from "./bindings.mjs";
+import {
+  archivePath,
+  CROSS_TARGETS,
+  parseBuildArgs,
+  scriptcProfile,
+} from "./build.mjs";
 import { generateAll, staleFiles } from "./generate.mjs";
-import { createModel, hashOf, loadModel, parseType } from "./schema.mjs";
+import {
+  createModel,
+  hashOf,
+  loadModel,
+  nativeDir,
+  parseType,
+} from "./schema.mjs";
 
 /** The smallest definition the generator accepts, with parts replaced. */
 function arrangeDefinition({ profile = {}, schema = {} } = {}) {
@@ -168,8 +180,44 @@ test("native:build の引数を検証する", () => {
   assert.deepEqual(parseBuildArgs(["--target", "aarch64-linux-android"]), {
     target: "aarch64-linux-android",
   });
-  // Act / Assert: 値のない指定・パスを含む名前・未知の引数は、使い方を示して断る
-  for (const args of [["--target"], ["--target", "../x"], ["x"]]) {
+  // Act / Assert: 値のない指定・未知の引数は、使い方を示して断る
+  for (const args of [["--target"], ["x"]]) {
     assert.throws(() => parseBuildArgs(args), /usage/);
   }
+  // Act / Assert: 未知の target は、何も書かないうちに断る。scriptc だけの名前も受け取らない
+  for (const target of ["../x", "toString", "aarch64-apple-ios-simulator"]) {
+    assert.throws(() => parseBuildArgs(["--target", target]), /unknown target/);
+  }
+});
+
+test("package の target は、cargo・build.rs・scriptc の間で名前が合う", () => {
+  // Arrange: `rustc --print target-list`（1.90）と scriptc 0.6.0 にある名前
+  const expected = {
+    "aarch64-linux-android": "aarch64-linux-android",
+    "aarch64-apple-ios": "aarch64-apple-ios",
+    "aarch64-apple-ios-sim": "aarch64-apple-ios-simulator",
+  };
+  const buildRs = readFileSync(path.join(nativeDir, "rust/build.rs"), "utf8");
+  // Act
+  const scriptcNames = Object.fromEntries(
+    Object.entries(CROSS_TARGETS).map(([rust, t]) => [rust, t.scriptcTarget]),
+  );
+  // Assert: cargo に渡す名前は Rust のもので、scriptc にはその対応する名前を渡す
+  assert.deepEqual(scriptcNames, expected);
+  assert.deepEqual(
+    [ANDROID_TARGET, ...IOS_TARGETS].sort(),
+    Object.keys(expected).sort(),
+  );
+  // Assert: archive の出力先は、build.rs が TARGET から決める directory である
+  for (const target of Object.keys(expected)) {
+    assert.equal(
+      archivePath(target),
+      path.join(nativeDir, "build", target, "libwerift_native.a"),
+    );
+    // build.rs の案内のコマンドも、そのまま受け取れる
+    assert.deepEqual(parseBuildArgs(["--target", target]), { target });
+  }
+  assert.match(buildRs, /let target = env::var\("TARGET"\)/);
+  assert.match(buildRs, /else \{\s*target\.as_str\(\)\s*\}/);
+  assert.match(buildRs, /\.join\("\.\.\/build"\)\s*\.join\(name\)/);
 });

@@ -1,3 +1,5 @@
+// 公開の入口から読み、利用者が instanceof で判別できることも確かめる
+import { SrtcpIndexOverflowError } from "../../../src";
 import { RtcpHeader } from "../../../src/rtcp/header";
 import { RtcpRrPacket } from "../../../src/rtcp/rr";
 import { nodeSrtpAes } from "../../../src/srtp/cipher/nodeAes";
@@ -5,7 +7,6 @@ import {
   ProtectionProfileAeadAes128Gcm,
   ProtectionProfileAes128CmHmacSha1_80,
 } from "../../../src/srtp/const";
-import { SrtcpIndexOverflowError } from "../../../src/srtp/context/context";
 import { SrtcpContext } from "../../../src/srtp/context/srtcp";
 import { SrtpAuthenticationError } from "../../../src/srtp/error";
 import { srtpTestKeys } from "../../utils";

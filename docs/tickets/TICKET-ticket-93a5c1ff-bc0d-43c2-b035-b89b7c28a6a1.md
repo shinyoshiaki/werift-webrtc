@@ -290,7 +290,7 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
 | --- | --- | --- |
 | Kotlin/JVM（Linux x64） | jar と `.so`。Kotlin の smoke をここで回す | できる |
 | Android（arm64） | scriptc の archive（zig 0.15.2）→ `cargo ndk` → AAR を作る script | ビルドまで。実機では動かさない |
-| iOS（`aarch64-apple-ios` / `-simulator`） | XCFramework を作る script | できない（macOS が要る）。script とコードのレビューだけ |
+| iOS（`aarch64-apple-ios` / `-sim`） | XCFramework を作る script | できない（macOS が要る）。script とコードのレビューだけ |
 
 - Swift の薄い層は、Linux 用の Swift の container image（`swift`）でコンパイルし、可能なら smoke も回す。Apple 専用の API は `#if canImport(Network)` で分ける。image を使えなければ、コンパイル未確認と記録する。
 
@@ -623,3 +623,31 @@ Rust の fmt・clippy、Swift、Android、`native:pbt:deep`、package のテス�
 - **別チケットに回すもの**: ICE のテストのメモリ枯渇（develop からある不具合。優先）は、再現方法と PBT の案を後続プラン 6.2 の候補に足した。原因は調べていない。nonce の上限と、dual-stack の `NodeTurnServer` の 443 は、すでに同じ表にある。
 
 `npm run native:check`（471 passed）、`npm run native:smoke`（C 26 手順、Rust、Kotlin 15 件）、`-- swift`、`cargo fmt --check`、`cargo clippy -D warnings`、`cargo doc` は、すべて終了コード 0 だった（ログは `/tmp/v98/`）。`packages/*` は変えていないので、package のテスト・`sans-io:scriptc`・`doc:check` は再実行していない。Android 向けのビルドと E2E も実行していない。iOS と Android の実機は未確認のままである。
+
+### 6.7 確認レビュー（9 回目）の指摘への対応
+
+| 指摘 | 対応 |
+| --- | --- |
+| 1. `native:package -- ios` が simulator のビルドで必ず失敗する | target の名前を、Rust の名前（`aarch64-apple-ios-sim`）に統一した。`native:build` の引数・出力先・`cargo --target` が同じ名前になるので、`build.rs` は変えずに archive を見つけ、案内のコマンドもそのまま動く。scriptc の名前（`aarch64-apple-ios-simulator`）は、`tools/native/build.mjs` の `CROSS_TARGETS` から scriptc に渡すときだけ使う。未知の target は、directory を作る前に断る。README に、`rustup target add` が要ることも書いた |
+| 1 のテスト（提案 2） | `generate.test.mjs` に、全 target の表のテストを足した（`native:check` に入る）。Rust と scriptc の名前の対応、package に使う target がすべて表にあること、出力先と `build.rs` が探す directory の一致を確かめる |
+| 2. 鍵の使い切りの error を class で判別できない | `SrtcpIndexOverflowError` と `SrtpRolloverCounterOverflowError` を `srtp/error.ts` に移し、`werift-rtp` から export した。生成文書と changelog も更新した。テストは公開の入口から import する |
+| 3. nonce の上限 | 変えていない（後続プラン 6.2 の候補。別チケット） |
+
+iOS のビルドは macOS でしかできないので（scriptc も、iOS の archive は darwin の host だけで作る）、このコンテナでは次の範囲を確かめた。**実際の XCFramework のビルドは未確認のままである。**
+
+- `ios()` の手順を、`cargo`・`npx`・`xcodebuild` を代役にして最後まで通した。代役の `cargo` は、target を `rustc --print target-list` で調べ、本物の `build.rs` を動かす。修正前は simulator で `could not find specification for target "aarch64-apple-ios-simulator"` になり、修正後は `xcodebuild -create-xcframework` まで進んだ。この代役は常設のテストにはしていない。
+- scriptc 0.6.0 の本体の説明に `aarch64-apple-ios` と `aarch64-apple-ios-simulator` があり、simulator の runtime package の triple は `arm64-apple-ios15.0.0-simulator` だった。
+
+次を実行し、すべて終了コード 0 だった（ログは `/tmp/v99/`）。
+
+| コマンド | 結果 |
+| --- | --- |
+| `npm run native:check` | 471 passed、tools のテスト 7 passed |
+| `npm run native:smoke`、`-- swift`、`npm run native:package -- android` | 成功 |
+| rtp / webrtc の `npm test` | 965 passed / 6646 passed（218 skipped） |
+| `npm run pbt:deep`（rtp）、`npm run native:pbt:deep` | 失敗 0 |
+| `npm run sans-io:scriptc`、`npm run test:sans-io` | 221 ファイル、blocker 0 |
+| `npm run type`、`test:types` | 成功 |
+| `npm run doc` | 2 回の出力が一致。`doc:check` は未コミットの `doc/` があると失敗するため、代わりにこれで確かめた |
+
+ほかの package のテスト（dtls、ice、ice-server、sctp、common）は、変更が及ばないので再実行していない。`npm run e2e` も実行していない。iOS と Android の実機は未確認のままである。

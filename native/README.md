@@ -29,12 +29,12 @@
 | `npm run native:generate` | `profile.json` / `schema.json` から生成物を作る | Node.js |
 | `npm run native:check` | 生成物と fixture・test vector の差分、型、生成器のテスト、製品 facade の property test（`test:small` と CI に入る） | Node.js |
 | `npm run native:pbt:deep` | `tests/pbt` の property を多くの seed で回す（オプションは `packages/pbt/README.md`） | Node.js |
-| `npm run native:build` | `build/host/libwerift_native.a` を作る | Node.js 24+、scriptc（`npx` が取得する） |
+| `npm run native:build` | `build/host/libwerift_native.a` を作る。`-- --target <Rust の target 名>` なら `build/<target>/` に作る | Node.js 24+、scriptc（`npx` が取得する） |
 | `npm run native:smoke` | archive を作り、C・Rust・Kotlin/JVM の smoke を回す。`-- c rust` で選べる | 上に加えて `cc`、Rust 1.90、JDK 17、Gradle 8.14 |
 | `npm run native:smoke -- swift` | Swift の層を Linux でコンパイルしてテストする | Docker（`swift:6.2-noble`、約 5 GB） |
 | `npm run native:package -- jvm` | `build/kotlin/jvm/libs/` に jar を作る | JDK 17、Gradle |
 | `npm run native:package -- android` | `build/kotlin/android/outputs/aar/` に arm64 の AAR を作る | Android SDK 36、NDK 27、`cargo-ndk`、zig 0.15.2 |
-| `npm run native:package -- ios` | `build/swift` に、XCFramework を含む Swift package を作る | macOS、Xcode |
+| `npm run native:package -- ios` | `build/swift` に、XCFramework を含む Swift package を作る | macOS、Xcode、`rustup target add aarch64-apple-ios aarch64-apple-ios-sim` |
 | `npm run native:bench` | 1 パケットあたりの時間を測る | 同上 |
 | `npm run native:vectors` | SRTP の test vector を、Node.js の `packages/rtp` から記録し直す | Node.js |
 | `npm run native:fixtures` | C の smoke の期待値を、Node.js で動かした製品 facade から記録し直す | Node.js |

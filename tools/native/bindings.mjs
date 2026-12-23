@@ -17,7 +17,9 @@ const buildDir = path.join(nativeDir, "build");
 
 /** Lowest Android version: what zig 0.15 builds the archive for by default. */
 const ANDROID_API = "29";
-const IOS_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-simulator"];
+/** Rust target names, as in CROSS_TARGETS of build.mjs. */
+export const ANDROID_TARGET = "aarch64-linux-android";
+export const IOS_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim"];
 
 export function run(command, args, options = {}) {
   console.log(`$ ${command} ${args.join(" ")}`);
@@ -92,7 +94,7 @@ const PACKAGES = {
   },
   async android() {
     await buildHostBindings();
-    await buildArchive("aarch64-linux-android");
+    await buildArchive(ANDROID_TARGET);
     cargo(
       ...["ndk", "-t", "arm64-v8a", "-P", ANDROID_API],
       ...["-o", freshDir("jni/android")],

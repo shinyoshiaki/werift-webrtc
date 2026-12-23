@@ -10,6 +10,7 @@ import {
   ProtectionProfileAes128CmHmacSha1_80,
   type SrtpProfile,
 } from "../const";
+import { SrtpRolloverCounterOverflowError } from "../error";
 
 export class Context {
   public masterKey: Buffer;
@@ -295,23 +296,6 @@ export type SrtcpSSRCState = {
   srtcpIndex: number;
   ssrc: number;
 };
-
-export class SrtpRolloverCounterOverflowError extends Error {
-  constructor(ssrc: number) {
-    super(
-      `SRTP rollover counter exhausted for ssrc ${ssrc}, re-keying required`,
-    );
-    this.name = "SrtpRolloverCounterOverflowError";
-  }
-}
-
-/** The SRTCP counterpart of {@link SrtpRolloverCounterOverflowError}. */
-export class SrtcpIndexOverflowError extends Error {
-  constructor(ssrc: number) {
-    super(`SRTCP index exhausted for ssrc ${ssrc}, re-keying required`);
-    this.name = "SrtcpIndexOverflowError";
-  }
-}
 
 /** The SRTCP index has 31 bits (RFC 3711 §3.4). */
 export const maxSrtcpIndex = 0x7fffffff;
