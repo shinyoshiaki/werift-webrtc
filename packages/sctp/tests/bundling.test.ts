@@ -136,6 +136,47 @@ describe("SCTP bundling of control chunks", () => {
         await dispose();
       }
     });
+
+    test("累積 TSN から 65535 を超えて離れた TSN を受けても、SACK と同梱した DATA は送られる", async () => {
+      // Arrange: 欠けのある受信側。受信するたびに返信する
+      const { sctp, internal, inject, packets, dispose } = createBundlingSctp();
+      sctp.onReceive.subscribe(() => {
+        void sctp.send(1, 51, Buffer.from("reply"));
+      });
+      try {
+        // Act: 近い TSN、gap で表せる上限、上限を 1 超える TSN の順に受ける
+        for (const [ssn, offset] of [2, 65_535, 65_536].entries()) {
+          await inject(
+            createDataChunk({ tsn: 100 + offset, ssn, unordered: true }),
+          );
+          await settle();
+        }
+
+        // Assert: 返信は 3 件とも、SACK と同じパケットで送られる
+        expect(typesOf(packets())).toEqual([
+          [SACK, DATA],
+          [SACK, DATA],
+          [SACK, DATA],
+        ]);
+        // Assert: SACK は 16 ビットで表せる TSN だけを報告する
+        expect((packets()[2][0] as SackChunk).gaps).toEqual([
+          [2, 2],
+          [65_535, 65_535],
+        ]);
+
+        // Act: 欠けが埋まり、累積 TSN が進む
+        await inject(createDataChunk({ tsn: 101, unordered: true }));
+        await settle();
+
+        // Assert: 報告していなかった TSN も、表せるようになれば報告する
+        const last = packets().at(-1)![0] as SackChunk;
+        expect(last.cumulativeTsn).toBe(102);
+        expect(last.gaps).toEqual([[65_533, 65_534]]);
+        expect(internal.sackNeeded).toBe(false);
+      } finally {
+        await dispose();
+      }
+    });
   });
 
   describe("FORWARD-TSN", () => {
@@ -343,6 +384,44 @@ describe("SCTP bundling of control chunks", () => {
         expect(events).toEqual(["message 1 last", "reset incoming 1"]);
       } finally {
         await pair.stop();
+      }
+    });
+
+    test("範囲外のストリーム ID がリセットのキューに入っても、DATA とほかのストリームのリセットは送られる", async () => {
+      // Arrange: 公開フィールドのキューに、範囲外の ID と正しい ID を入れる
+      const { sctp, internal, packets, dispose } = createBundlingSctp();
+      sctp.reconfigQueue.push(70_000, 3, -1);
+      try {
+        // Act: リセットを要求し、続けて DATA を送る
+        const resetting = sctp.transmitReconfigRequest();
+        const sending = sctp.send(1, 51, Buffer.from("data"));
+        await Promise.all([resetting, sending]);
+
+        // Assert: 要求は正しい ID だけを含み、DATA も送られる
+        expect(typesOf(packets()).flat()).toEqual([RECONFIG, DATA]);
+        expect(internal.reconfigRequest.streams).toEqual([3]);
+        expect(sctp.reconfigQueue).toEqual([]);
+      } finally {
+        await dispose();
+      }
+    });
+
+    test("リセットのキューが範囲外のストリーム ID だけなら、要求を作らず DATA を送る", async () => {
+      // Arrange: 範囲外の ID だけのキュー
+      const { sctp, internal, packets, dispose } = createBundlingSctp();
+      sctp.reconfigQueue.push(70_000);
+      try {
+        // Act: リセットを要求し、続けて DATA を送る
+        await sctp.transmitReconfigRequest();
+        await sctp.send(1, 51, Buffer.from("data"));
+
+        // Assert: DATA だけが送られ、要求もキューも残らない
+        expect(typesOf(packets())).toEqual([[DATA]]);
+        expect(internal.reconfigRequest).toBeUndefined();
+        expect(internal.reconfigRequestWanted).toBe(false);
+        expect(sctp.reconfigQueue).toEqual([]);
+      } finally {
+        await dispose();
       }
     });
   });

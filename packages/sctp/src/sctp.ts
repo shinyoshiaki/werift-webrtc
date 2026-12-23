@@ -191,6 +191,9 @@ const SCTP_HEARTBEAT_INTERVAL = 30;
 
 const RECONFIG_MAX_STREAMS = 135;
 
+const UINT16_MAX = 0xffff;
+const UINT32_MAX = 0xffffffff;
+
 /**
  * Thrown by a transport's send when the permission an association start was
  * sending under has been withdrawn (e.g. WebRTC early server data revoked,
@@ -251,6 +254,26 @@ const monotonicNow = () => performance.now();
  */
 function ownedPayload(payload: Buffer): Buffer {
   return Buffer.from(payload);
+}
+
+/**
+ * The integer a header field of 0..`max` carries for `value`, or undefined
+ * when the field cannot hold it. Untyped JavaScript gets what
+ * `Buffer.writeUInt16BE` / `writeUInt32BE` always wrote: a fraction is
+ * truncated, `undefined` and NaN are 0. A value those would throw on must
+ * never get into a chunk: it would fail the whole packet, and with it the
+ * other chunks bundled there.
+ * Test: tests/sendInput.test.ts "an out-of-range %s rejects and the messages around it are all delivered (%s)"
+ * Test: tests/sendInput.test.ts "a %s that develop delivered is still delivered (%s)"
+ */
+function toWireUint(value: unknown, max: number): number | undefined {
+  let n: number;
+  try {
+    n = Number(value);
+  } catch {
+    return undefined; // a Symbol, an object without a primitive value
+  }
+  return n < 0 || n > max ? undefined : n >>> 0;
 }
 
 /** Shared empty payload of abandoned DATA chunks. */
@@ -712,8 +735,12 @@ export class SCTP {
 
   /**
    * A packet handed over before the microtasks ran (several packets in one
-   * TCP read) must not overtake the chunks of the previous one: they are
-   * processed now, without waiting any longer.
+   * TCP read) does not overtake the chunks left of a packet that waits in
+   * yieldToReceivers(): they are processed now, without waiting any longer.
+   * Not covered: a packet that waits for a control chunk still running
+   * (Promise.race in finishHandleData). That chunk may discard the rest, so
+   * its DATA is not processed early and a packet of the same tick can be
+   * delivered first; ordered messages keep their order by SSN.
    * Test: tests/receiveTurn.test.ts "a packet handed over in the same tick does not overtake the rest of the previous one"
    */
   private finishYieldedPacket() {
@@ -787,7 +814,7 @@ export class SCTP {
     sack.duplicates.length = 0;
     if (this.sackMisOrdered.size > 0) {
       let gapNext: number | undefined;
-      sortTsns(this.sackMisOrdered, this.lastReceivedTsn!).forEach((tsn) => {
+      this.gapTsns().forEach((tsn) => {
         const pos = tsnDistance(this.lastReceivedTsn!, tsn);
         if (tsn === gapNext) {
           sack.gaps[sack.gaps.length - 1][1] = pos;
@@ -808,6 +835,20 @@ export class SCTP {
       this.sackTimeout = undefined;
     }
     return sack;
+  }
+
+  /**
+   * The TSNs a SACK reports in gap blocks, in order. A gap block holds a
+   * 16-bit offset from the cumulative TSN (RFC 9260 §3.3.4), so one further
+   * ahead cannot be reported yet; the peer keeps it until a later SACK does.
+   * Writing it anyway would fail the packet and the DATA bundled with it.
+   * Test: tests/bundling.test.ts "累積 TSN から 65535 を超えて離れた TSN を受けても、SACK と同梱した DATA は送られる"
+   */
+  private gapTsns() {
+    const base = this.lastReceivedTsn!;
+    return sortTsns(this.sackMisOrdered, base).filter(
+      (tsn) => tsnDistance(base, tsn) <= UINT16_MAX,
+    );
   }
 
   private receiveChunk(chunk: Chunk): Promise<ChunkResult> | undefined {
@@ -1822,18 +1863,38 @@ export class SCTP {
     );
   };
 
+  /**
+   * Checks and converts every argument before it changes any state: a call
+   * that throws uses no TSN or stream sequence number and queues nothing.
+   * Test: tests/pbt/sendInput/sendInputProperty.test.ts "a sent message arrives byte for byte, a rejected one changes nothing"
+   */
   private enqueueMessage(
-    streamId: number,
+    streamIdInput: number,
     ppId: number,
     message: Buffer,
-    expiry: number | undefined,
-    maxRetransmits: number | undefined,
+    expiryInput: number | undefined,
+    maxRetransmitsInput: number | undefined,
     ordered: boolean | undefined,
     resolve: (result: SctpSendResult) => void,
     deferred: boolean,
     onTransmitError: (error: unknown) => void,
   ) {
     const userData = toPayload(message);
+    const streamId = toWireUint(streamIdInput, UINT16_MAX);
+    if (streamId === undefined) {
+      throw new RangeError("streamId must be in the range 0-65535");
+    }
+    const protocol = toWireUint(ppId, UINT32_MAX);
+    if (protocol === undefined) {
+      throw new RangeError("ppId must be in the range 0-4294967295");
+    }
+    // NaN never expires, as `undefined`; a timer must not be armed for it.
+    let expiry = expiryInput === undefined ? undefined : Number(expiryInput);
+    if (Number.isNaN(expiry)) expiry = undefined;
+    const maxRetransmits =
+      maxRetransmitsInput == undefined
+        ? undefined
+        : Number(maxRetransmitsInput);
     const streamSeqNum = ordered ? this.outboundStreamSeq[streamId] || 0 : 0;
 
     const fragments = Math.ceil(userData.length / this.maxPayloadSize);
@@ -1852,7 +1913,7 @@ export class SCTP {
       chunk.tsn = this.localTsn;
       chunk.streamId = streamId;
       chunk.streamSeqNum = streamSeqNum;
-      chunk.protocol = ppId;
+      chunk.protocol = protocol;
       chunk.userData =
         fragments === 1
           ? userData
@@ -2518,7 +2579,7 @@ export class SCTP {
     let gaps = 0;
     if (this.sackMisOrdered.size > 0) {
       let gapNext: number | undefined;
-      sortTsns(this.sackMisOrdered, this.lastReceivedTsn).forEach((tsn) => {
+      this.gapTsns().forEach((tsn) => {
         if (tsn !== gapNext) gaps++;
         gapNext = tsnPlusOne(tsn);
       });
@@ -2561,8 +2622,20 @@ export class SCTP {
     ) {
       return;
     }
-    // Remove duplicate stream IDs from reconfigQueue
-    const uniqueStreams = [...new Set(this.reconfigQueue)];
+    // reconfigQueue is public: an ID that no stream can have is dropped here,
+    // as the request could not be written and would fail every transmission.
+    // Test: tests/bundling.test.ts "範囲外のストリーム ID がリセットのキューに入っても、DATA とほかのストリームのリセットは送られる"
+    const uniqueStreams = [
+      ...new Set(
+        this.reconfigQueue
+          .map((streamId) => toWireUint(streamId, UINT16_MAX))
+          .filter((streamId) => streamId !== undefined),
+      ),
+    ];
+    if (uniqueStreams.length === 0) {
+      this.reconfigQueue = [];
+      return;
+    }
     const streams = uniqueStreams.slice(0, RECONFIG_MAX_STREAMS);
     const param = new OutgoingSSNResetRequestParam(
       this.reconfigRequestSeq,

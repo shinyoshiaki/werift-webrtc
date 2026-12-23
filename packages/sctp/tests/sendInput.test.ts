@@ -28,6 +28,44 @@ const UNSUPPORTED: [string, unknown][] = [
   ["undefined", undefined],
 ];
 
+/** 不正な引数を 1 つだけ持つ送信（[引数名, 表示名, streamId, ppId]）。 */
+const OUT_OF_RANGE: [string, string, unknown, unknown][] = [
+  ["streamId", "70000", 70_000, 53],
+  ["streamId", "65536", 65_536, 53],
+  ["streamId", "-1", -1, 53],
+  ["streamId", "Infinity", Number.POSITIVE_INFINITY, 53],
+  ["streamId", "Symbol", Symbol("id"), 53],
+  ["ppId", "-1", 1, -1],
+  ["ppId", "2 ** 32", 1, 2 ** 32],
+  ["ppId", "Infinity", 1, Number.POSITIVE_INFINITY],
+  ["ppId", "Symbol", 1, Symbol("id")],
+];
+
+/** develop で届いていた値（[引数名, 表示名, streamId, ppId, 届く streamId, 届く ppId]）。 */
+const STILL_DELIVERED: [string, string, unknown, unknown, number, number][] = [
+  ["streamId", "0", 0, 53, 0, 53],
+  ["streamId", "65535", 65_535, 53, 65_535, 53],
+  ["streamId", "undefined", undefined, 53, 0, 53],
+  ["streamId", "NaN", Number.NaN, 53, 0, 53],
+  ["streamId", "null", null, 53, 0, 53],
+  ["streamId", "numeric string", "2", 53, 2, 53],
+  ["streamId", "fraction", 2.9, 53, 2, 53],
+  ["ppId", "0", 1, 0, 1, 0],
+  ["ppId", "2 ** 32 - 1", 1, 2 ** 32 - 1, 1, 2 ** 32 - 1],
+  ["ppId", "undefined", 1, undefined, 1, 0],
+  ["ppId", "NaN", 1, Number.NaN, 1, 0],
+];
+
+/** 送信が変える状態。拒否された送信の前後で比べる。 */
+const sendState = (sctp: any) => ({
+  localTsn: sctp.localTsn,
+  streamSeq: { ...sctp.outboundStreamSeq },
+  queued: sctp.outboundQueue.length,
+  sent: sctp.sentQueue.length,
+  waiters: sctp.sendWaiters.length,
+  flightSize: sctp.flightSize,
+});
+
 describe("SCTP.send() input", () => {
   test("a plain Uint8Array is delivered and its bytes are taken at send()", async () => {
     // Arrange: 接続済みのペアと、Uint8Array（1 断片・複数断片・別 realm）に続く Buffer
@@ -82,6 +120,71 @@ describe("SCTP.send() input", () => {
         // Act / Assert: 同じストリームの後続メッセージは届く
         await client.send(1, WEBRTC_PPID.BINARY, Buffer.from("next"));
         expect(await done).toEqual([Buffer.from("next")]);
+      } finally {
+        await stop();
+      }
+    },
+  );
+
+  test.each(OUT_OF_RANGE)(
+    "an out-of-range %s rejects and the messages around it are all delivered (%s)",
+    async (_argument, _name, streamId, ppId) => {
+      // Arrange: 接続済みのペアと、受信の記録
+      const { client, server, stop } = await createConnectedSctpPair();
+      try {
+        const { done } = collectMessages(server, 4);
+        const send = (text: string) =>
+          client.send(1, WEBRTC_PPID.BINARY, Buffer.from(text));
+
+        // Act: 同じ tick で、正常な送信の間に不正な送信を挟む
+        const valid = [send("v0"), send("v1")];
+        const before = sendState(client);
+        const invalid = client.send(
+          streamId as number,
+          ppId as number,
+          Buffer.from("bad"),
+        );
+        const after = sendState(client);
+        valid.push(send("v2"), send("v3"));
+
+        // Assert: 不正な送信だけが RangeError で reject し、状態を変えない
+        await expect(invalid).rejects.toBeInstanceOf(RangeError);
+        expect(after).toEqual(before);
+        // Assert: 前後の正常なメッセージは、すべて送信順に届く
+        expect(await Promise.all(valid)).toEqual(
+          valid.map(() => SctpSendResult.sent),
+        );
+        expect((await done).map(String)).toEqual(["v0", "v1", "v2", "v3"]);
+      } finally {
+        await stop();
+      }
+    },
+  );
+
+  test.each(STILL_DELIVERED)(
+    "a %s that develop delivered is still delivered (%s)",
+    async (_argument, _name, streamId, ppId, wireStream, wirePpId) => {
+      // Arrange: 接続済みのペアと、ストリーム ID・PPID を含む受信の記録
+      const { client, server, stop } = await createConnectedSctpPair();
+      const received: [number, number, string][] = [];
+      server.onReceive.subscribe((stream, ppid, data) => {
+        received.push([stream, ppid, data.toString()]);
+      });
+      try {
+        const { done } = collectMessages(server, 2);
+
+        // Act: 境界値か、型を外した JavaScript の値で 1 件、続けて届く先の番号で 1 件送る
+        await Promise.all([
+          client.send(streamId as number, ppId as number, Buffer.from("a")),
+          client.send(wireStream, wirePpId, Buffer.from("b")),
+        ]);
+        await done;
+
+        // Assert: 同じストリームのメッセージとして、順に 1 回ずつ届く
+        expect(received).toEqual([
+          [wireStream, wirePpId, "a"],
+          [wireStream, wirePpId, "b"],
+        ]);
       } finally {
         await stop();
       }
