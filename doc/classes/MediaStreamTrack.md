@@ -1458,7 +1458,12 @@ v0.3.5
 
 ### writeRtp()
 
-> **writeRtp**(`rtp`): `void`
+> **writeRtp**(`rtp`, `options?`): `void`
+
+Send a packet with the senders of this track.
+`options.sourceHeaderExtensions` is that of `RTCRtpSender.sendRtp()`: pass
+`info.headerExtensions` of the [onReceiveRtp](#onreceivertp) the packet came from
+to have its header extensions sent under each sender's own IDs.
 
 #### Parameters
 
@@ -1466,9 +1471,17 @@ v0.3.5
 
 `Buffer`\<`ArrayBufferLike`\> \| [`RtpPacket`](RtpPacket.md)
 
+##### options?
+
+[`SendRtpOptions`](../type-aliases/SendRtpOptions.md)
+
 #### Returns
 
 `void`
+
+#### See
+
+tests/media/headerExtensionForwarding.test.ts
 
 ***
 
