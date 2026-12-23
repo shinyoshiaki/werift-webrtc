@@ -24,9 +24,7 @@ import {
 import {
   assertCodecsSupported,
   hasCommonPrimaryMimeType,
-  isCodecCompatible,
   keepNegotiatedPayloadTypes,
-  pairCodecs,
   resolveCodecs,
   withNegotiatedCodecs,
 } from "./media/codecCompatibility";
@@ -34,6 +32,18 @@ import type { MediaDirection } from "./media/rtpTransceiver";
 import { createBandwidthEstimator } from "./media/sender/createBandwidthEstimator";
 import type { RTCStats } from "./media/stats";
 import { captureTrackSourceCodecs, getTrackSourceCodecs } from "./media/track";
+import {
+  type NegotiatedCodecs,
+  negotiateRemoteCodecSet,
+  noNegotiatedCodecs,
+  resolveAnswerCodecs,
+  sameNegotiatedCodecs,
+} from "./negotiation/answerCodecs";
+import {
+  fitHeaderExtensionsToSession,
+  isRtpHeaderExtensionId,
+  type SessionHeaderExtensions,
+} from "./negotiation/headerExtensionIds";
 import type {
   TransceiverNegotiationState,
   TransceiversNegotiationState,
@@ -394,6 +404,64 @@ export class TransceiverManager {
     return this.transceivers;
   }
 
+  /**
+   * Give a transceiver without header extensions (a new m-line) the
+   * configured ones, fitted to the IDs of the other transceivers and of
+   * every m-line of the session's descriptions
+   * (`fitHeaderExtensionsToSession` has the rules). A stopped transceiver no
+   * longer holds its IDs: its m-line is port 0 and it cannot send or
+   * receive, so it neither collides nor reserves them. Call
+   * `releaseProposedHeaderExtensions` first.
+   * @see tests/issue/googleMeetInterop.test.ts "停止済み transceiver の extension ID は新しい m-line の採番で予約しない"
+   * @see tests/issue/googleMeetInterop.test.ts "setConfiguration で外した URI の ID は、新しく足した URI に振られない"
+   * @see tests/issue/googleMeetInterop.test.ts "answer した後に足した m-line は、交渉済みの extension ID を使う"
+   * @internal
+   */
+  assignConfiguredHeaderExtensions(
+    transceiver: RTCRtpTransceiver,
+    /** the m-lines of the session's descriptions (`SDPManager.sessionHeaderExtensions`) */
+    session: readonly SessionHeaderExtensions[],
+  ) {
+    if (transceiver.headerExtensions.length > 0) return;
+    const fitted = fitHeaderExtensionsToSession(
+      transceiver.kind,
+      this.config.headerExtensions[transceiver.kind] ?? [],
+      [
+        ...this.transceivers.filter(
+          (other) => other !== transceiver && !other.stopped,
+        ),
+        ...session,
+      ],
+    );
+    transceiver.headerExtensions = fitted;
+    transceiver.configuredHeaderExtensions = fitted;
+  }
+
+  /**
+   * Take back the header extensions `assignConfiguredHeaderExtensions` gave
+   * transceivers, unless the applied local offer (`pendingMids`) proposes
+   * them. Such a list came from a created offer / answer that was not applied
+   * (applying a remote description gives the transceiver a list of its own),
+   * and the session may have given the same IDs to other URIs since, so it is
+   * fitted again. A list the application set on the transceiver stays.
+   * @see tests/issue/googleMeetInterop.test.ts "適用しなかった createOffer の extension ID は残らず、次の offer は交渉済みの ID に合わせ直す"
+   * @see tests/pbt/headerExtensionIds/negotiationSequenceProperty.test.ts "交渉操作をどう並べても、offer の extension ID は 1 つの URI だけを指し、相手が受理する"
+   * @internal
+   */
+  releaseProposedHeaderExtensions(pendingMids: ReadonlySet<string>) {
+    for (const transceiver of this.transceivers) {
+      if (
+        transceiver.stopped ||
+        transceiver.headerExtensions !==
+          transceiver.configuredHeaderExtensions ||
+        (transceiver.mid != undefined && pendingMids.has(transceiver.mid))
+      ) {
+        continue;
+      }
+      transceiver.headerExtensions = [];
+    }
+  }
+
   getSenders(): RTCRtpSender[] {
     return this.getTransceivers().map((t) => t.sender);
   }
@@ -581,8 +649,14 @@ export class TransceiverManager {
       ),
       pendingRtp: this.config.pendingRtp,
       retransmissionHistory: this.config.retransmissionHistory,
+      rtpHeaderExtensionMode: this.config.rtpHeaderExtensionMode,
     });
-    const receiver = new RTCRtpReceiver(this.config, kind, sender.ssrc);
+    const receiver: RTCRtpReceiver = new RTCRtpReceiver(
+      this.config,
+      kind,
+      sender.ssrc,
+      (packet) => this.router.headerExtensionsOf(receiver, packet),
+    );
     const newTransceiver = new RTCRtpTransceiver(
       kind,
       dtlsTransport,
@@ -826,7 +900,7 @@ export class TransceiverManager {
         t.currentDirection !== "stopped" &&
         !t.stopping &&
         !t.stopped &&
-        t.codecs.length > 0,
+        (t.codecs.length > 0 || t.sendCodecs.length > 0),
     );
     for (const transceiver of this.transceivers) {
       if (fromCapability.includes(transceiver)) continue;
@@ -857,9 +931,12 @@ export class TransceiverManager {
       };
       for (const other of this.transceivers) {
         if (other === transceiver || other.stopped) continue;
-        reserve(offerCodecs.get(other) ?? other.codecs);
+        // A send codec a remote answer added keeps its payload type too.
+        reserve(
+          offerCodecs.get(other) ?? [...other.codecs, ...other.sendCodecs],
+        );
       }
-      if (ownLive) reserve(transceiver.codecs);
+      if (ownLive) reserve([...transceiver.codecs, ...transceiver.sendCodecs]);
       return taken;
     };
 
@@ -986,12 +1063,20 @@ export class TransceiverManager {
     if (transceiver.mid == undefined) throw new Error("mid not assigned");
 
     const rtp: RTCRtpParameters = {
-      codecs: transceiver.codecs,
+      codecs: transceiver.sendCodecs,
       muxId: transceiver.mid,
       headerExtensions: transceiver.headerExtensions,
       rtcp: { cname: this.cname, ssrc: transceiver.sender.ssrc, mux: true },
     };
     return rtp;
+  }
+
+  /** Give the sender the negotiated form policy and parameters. @internal */
+  prepareTransceiverSend(transceiver: RTCRtpTransceiver) {
+    transceiver.sender.setHeaderExtensionAllowMixed(
+      transceiver.headerExtensionAllowMixed,
+    );
+    transceiver.sender.prepareSend(this.getLocalRtpParams(transceiver));
   }
 
   getRemoteRtpParams(
@@ -1061,98 +1146,12 @@ export class TransceiverManager {
     order: "local" | "remote",
     source?: readonly RTCRtpCodecParameters[],
   ): RTCRtpCodecParameters[] {
-    // # negotiate codecs
-    const codecName = (codec: RTCRtpCodecParameters) =>
-      codec.name.toLowerCase();
-    const redPayloadTypes = (codec: RTCRtpCodecParameters) =>
-      (codec.parameters ?? "")
-        .split("/")
-        .map(Number)
-        .filter((payloadType) => !Number.isNaN(payloadType));
-    const remoteByLocal = new Map<
-      RTCRtpCodecParameters,
-      RTCRtpCodecParameters
-    >();
-    const usedRemote = new Set<RTCRtpCodecParameters>();
-    // The same format first, then the same MIME type (`pairCodecs`, shared
-    // with the re-offer), so a remote offer listing several formats of one
-    // MIME type (H264 mode 0 and mode 1) pairs each local codec with its own.
-    const pairs = pairCodecs(
+    const negotiated = negotiateRemoteCodecSet(
       localCodecs,
       remoteMedia.rtp.codecs,
-      (_, codec) =>
-        source == undefined ||
-        source.some((sourceCodec) => isCodecCompatible(sourceCodec, codec)),
+      order,
+      source,
     );
-    for (const [localCodec, remoteCodec] of pairs) {
-      remoteByLocal.set(localCodec, remoteCodec);
-      usedRemote.add(remoteCodec);
-    }
-
-    const negotiated = localCodecs.flatMap((localCodec) => {
-      if (codecName(localCodec) === "red") {
-        const remotePrimaryPayloadTypes = redPayloadTypes(localCodec).flatMap(
-          (payloadType) => {
-            const localPrimary = localCodecs.find(
-              (codec) => codec.payloadType === payloadType,
-            );
-            const remotePrimary = localPrimary
-              ? remoteByLocal.get(localPrimary)
-              : undefined;
-            return remotePrimary ? [remotePrimary.payloadType] : [];
-          },
-        );
-        const remoteRed = remoteMedia.rtp.codecs.find((codec) => {
-          if (codecName(codec) !== "red" || usedRemote.has(codec)) return false;
-          const referenced = redPayloadTypes(codec);
-          return (
-            referenced.length === remotePrimaryPayloadTypes.length &&
-            referenced.every(
-              (payloadType, index) =>
-                payloadType === remotePrimaryPayloadTypes[index],
-            )
-          );
-        });
-        if (!remoteRed) return [];
-        usedRemote.add(remoteRed);
-        return [remoteRed];
-      }
-
-      if (codecName(localCodec) !== "rtx") {
-        const remoteCodec = remoteByLocal.get(localCodec);
-        return remoteCodec ? [remoteCodec] : [];
-      }
-
-      const localApt = codecParametersFromString(
-        localCodec.parameters ?? "",
-      ).apt;
-      const localPrimary = localCodecs.find(
-        (codec) => codec.payloadType === localApt,
-      );
-      if (!localPrimary) return [];
-      const remotePrimary = remoteByLocal.get(localPrimary);
-      if (!remotePrimary) return [];
-      const remoteRtx = remoteMedia.rtp.codecs.find((codec) => {
-        if (codecName(codec) !== "rtx" || usedRemote.has(codec)) {
-          return false;
-        }
-        return (
-          codecParametersFromString(codec.parameters ?? "").apt ===
-          remotePrimary.payloadType
-        );
-      });
-      if (!remoteRtx) return [];
-      usedRemote.add(remoteRtx);
-      return [remoteRtx];
-    });
-    if (order === "remote") {
-      const remoteOrder = new Map(
-        remoteMedia.rtp.codecs.map((codec, index) => [codec, index]),
-      );
-      negotiated.sort(
-        (left, right) => remoteOrder.get(left)! - remoteOrder.get(right)!,
-      );
-    }
     if (negotiated.length === 0) {
       throw createWebRtcDomException(
         "NotSupportedError",
@@ -1194,8 +1193,11 @@ export class TransceiverManager {
     transceiver: RTCRtpTransceiver,
     remoteMedia: MediaDescription,
   ) {
-    transceiver.sender.prepareSend(this.getLocalRtpParams(transceiver));
-    if (["recvonly", "sendrecv"].includes(transceiver.direction)) {
+    this.prepareTransceiverSend(transceiver);
+    if (
+      ["recvonly", "sendrecv"].includes(transceiver.direction) &&
+      transceiver.codecs.length > 0
+    ) {
       const remoteParams = this.getRemoteRtpParams(remoteMedia, transceiver);
       for (const param of remoteMedia.simulcastParameters) {
         this.router.registerRtpReceiverByRid(transceiver, param, remoteParams);
@@ -1212,11 +1214,17 @@ export class TransceiverManager {
   /**
    * remote SDP の全 audio/video m-line の codec を副作用なしで解決する。
    * transceiver の対応付けは本適用と同じ resolver を使い、検証と適用の判定をずらさない。
+   * 結果は m-line ごとの送信集合と受信集合 ({@link NegotiatedCodecs})。
    * - port 0、停止済み / 停止中の m-line は codec 解決をしない (空)
-   * - local capability と MIME が 1 つも一致しない m-line は空とし、
-   *   offer は setRemoteRTP() で拒否 (port 0 answer)、answer/pranswer は
-   *   SDPManager が InvalidAccessError とする (Issue #705)
-   * - source constraint / preference / pending offer との不一致は NotSupportedError
+   * - offer: local capability と MIME が 1 つも一致しない m-line は空とし、
+   *   setRemoteRTP() で拒否する (port 0 answer)。source constraint /
+   *   preference との不一致は NotSupportedError。送信集合 = 受信集合。
+   * - answer / pranswer: `resolveAnswerCodecs()` が判定する。受信集合は
+   *   local offer の codec の範囲に留め、送信集合には answer が追加した
+   *   送信可能な codec も answer の優先順で入れる (RFC 9429 §5.3.1, §5.11)。
+   *   構成済み codec と MIME が 1 つも一致しない m-line は InvalidAccessError
+   *   (Issue #705)。`DescriptionValidation.validateRemote` が状態の変更前に
+   *   この関数を呼ぶので、拒否される answer は何も変えない。
    */
   planRemoteRtpCodecs(
     remoteSdp: SessionDescription,
@@ -1227,41 +1235,53 @@ export class TransceiverManager {
     /** Whether the paired transceiver is stopping or stopped at association. */
     isStopping: (transceiver: RTCRtpTransceiver) => boolean = (t) =>
       t.stopped || t.stopping,
-  ): Map<number, RTCRtpCodecParameters[]> {
-    const plan = new Map<number, RTCRtpCodecParameters[]>();
+  ): Map<number, NegotiatedCodecs> {
+    const plan = new Map<number, NegotiatedCodecs>();
     const isOffer = remoteSdp.type === "offer";
     for (const [index, remoteMedia] of remoteSdp.media.entries()) {
       if (!["audio", "video"].includes(remoteMedia.kind)) continue;
       const transceiver = findTransceiver(remoteMedia, index);
       if (remoteMedia.port === 0 || (transceiver && isStopping(transceiver))) {
-        plan.set(index, []);
+        plan.set(index, noNegotiatedCodecs());
         continue;
       }
       const source = getTrackSourceCodecs(transceiver?.sender.track);
       const configured = this.config.codecs[remoteMedia.kind] || [];
-      const localCodecs = isOffer
-        ? configured
-        : transceiver?.pendingLocalOfferCodecs || [];
-      if (!hasCommonPrimaryMimeType(localCodecs, remoteMedia.rtp.codecs)) {
-        plan.set(index, []);
+      if (!isOffer) {
+        const offered = transceiver?.pendingLocalOfferCodecs;
+        if (!transceiver || !offered) {
+          // An m-line this endpoint did not offer media on negotiates nothing.
+          plan.set(index, noNegotiatedCodecs());
+          continue;
+        }
+        plan.set(
+          index,
+          resolveAnswerCodecs({
+            kind: remoteMedia.kind,
+            offered,
+            configured,
+            source,
+            remoteCodecs: remoteMedia.rtp.codecs,
+            direction: reverseDirection(remoteMedia.direction ?? "inactive"),
+          }),
+        );
         continue;
       }
-      if (isOffer) {
-        assertCodecsSupported({
-          kind: remoteMedia.kind,
-          configured,
-          source,
-          preferences: transceiver?.codecPreferences,
-        });
+      if (!hasCommonPrimaryMimeType(configured, remoteMedia.rtp.codecs)) {
+        plan.set(index, noNegotiatedCodecs());
+        continue;
       }
+      assertCodecsSupported({
+        kind: remoteMedia.kind,
+        configured,
+        source,
+        preferences: transceiver?.codecPreferences,
+      });
       const negotiated = this.resolveRemoteCodecSet(
-        isOffer
-          ? resolveCodecs(configured, source, transceiver?.codecPreferences)
-          : localCodecs,
+        resolveCodecs(configured, source, transceiver?.codecPreferences),
         remoteMedia,
-        // An answer lists the answerer's preference order (RFC 3264 §6.1);
-        // a remote answer keeps the order it chose.
-        isOffer ? "local" : "remote",
+        // An answer lists the answerer's preference order (RFC 3264 §6.1).
+        "local",
         source,
       );
       if (source != undefined) {
@@ -1272,16 +1292,36 @@ export class TransceiverManager {
           preferences: undefined,
         });
       }
-      plan.set(index, negotiated);
+      plan.set(index, sameNegotiatedCodecs(negotiated));
     }
     return plan;
   }
 
   /**
+   * The header extensions of a remote m-line this endpoint is configured for.
+   * RFC 8285 §7: an ID outside 1-255 (the 4096-4351 range is offer/answer
+   * only) cannot be sent in RTP, so it is not negotiated nor answered.
+   * @see tests/issue/googleMeetInterop.test.ts "remote の extmap ID が 1〜255 の外 (4096 など) の extension は交渉せず、answer にも出さない"
+   */
+  private negotiableHeaderExtensions(remoteMedia: MediaDescription) {
+    const configured =
+      this.config.headerExtensions[remoteMedia.kind as "audio" | "video"] ?? [];
+    return remoteMedia.rtp.headerExtensions.filter(
+      ({ id, uri }) =>
+        isRtpHeaderExtensionId(id) && configured.some((e) => e.uri === uri),
+    );
+  }
+
+  /**
    * remote m-line を transceiver に適用する。
    * codecs は planRemoteRtpCodecs() で検証済みの解決結果を渡す。
-   * codec が空、または remote port 0 の m-line は拒否として扱い、
+   * 送信集合も受信集合も空、または remote port 0 の m-line は拒否として扱い、
    * sender/receiver 準備・router 登録・onTrack・TWCC を行わない。
+   * sender は送信集合 (`transceiver.sendCodecs`) で、receiver / router は
+   * 受信集合 (`transceiver.codecs`) で準備する。受信集合が空の m-line
+   * (offer と共通の codec がない answer) は RTP の受信経路を登録しない。
+   * answer / pranswer は送信集合を `[[SendCodecs]]`
+   * (`sender.getParameters().codecs`) にする。
    * @returns 受け入れた (RTP を流す) 場合 true
    */
   setRemoteRTP(
@@ -1289,7 +1329,8 @@ export class TransceiverManager {
     remoteMedia: MediaDescription,
     type: "offer" | "answer" | "pranswer",
     mLineIndex: number,
-    codecs: RTCRtpCodecParameters[],
+    codecs: NegotiatedCodecs,
+    extMapAllowMixed: boolean,
   ): boolean {
     if (!transceiver.mid) {
       transceiver.mid = remoteMedia.rtp.muxId ?? null;
@@ -1306,13 +1347,22 @@ export class TransceiverManager {
       // app の stop() は自分の offer で交渉する。port 0 の answer で停止を確定する
       if (type === "answer" && remoteMedia.port === 0) {
         transceiver.commitStopped({ rejected: false });
+      } else if (remoteMedia.port !== 0) {
+        // The m-line stays active until that offer, so its answer may list
+        // only extensions of this description (RFC 8285 §6).
+        // Test: tests/issue/googleMeetInterop.test.ts "stop() した transceiver への offer にも、offer にある extension だけを answer する"
+        transceiver.headerExtensions =
+          this.negotiableHeaderExtensions(remoteMedia);
       }
       return false;
     }
 
     log("negotiated codecs", codecs);
 
-    if (remoteMedia.port === 0 || codecs.length === 0) {
+    if (
+      remoteMedia.port === 0 ||
+      (codecs.send.length === 0 && codecs.receive.length === 0)
+    ) {
       if (type === "answer") {
         transceiver.commitStopped({ rejected: true });
       } else {
@@ -1323,14 +1373,8 @@ export class TransceiverManager {
     }
     transceiver.pendingRejection = false;
 
-    transceiver.codecs = codecs;
-    transceiver.headerExtensions = remoteMedia.rtp.headerExtensions.filter(
-      (extension) =>
-        (
-          this.config.headerExtensions[remoteMedia.kind as "audio" | "video"] ||
-          []
-        ).find((v) => v.uri === extension.uri),
-    );
+    transceiver.setNegotiatedCodecs(codecs);
+    transceiver.headerExtensions = this.negotiableHeaderExtensions(remoteMedia);
 
     // # configure direction
     const mediaDirection = remoteMedia.direction ?? "inactive";
@@ -1340,18 +1384,44 @@ export class TransceiverManager {
     } else {
       transceiver.offerDirection = direction;
     }
+    transceiver.headerExtensionAllowMixed = extMapAllowMixed;
     const localParams = this.getLocalRtpParams(transceiver);
     // During a re-offer the committed sender keeps its codec until the final
     // answer. The proposed codec remains on the transceiver for createAnswer.
-    if (type !== "offer" || !transceiver.currentDirection) {
+    if (type === "pranswer") {
+      transceiver.sender.preparePranswerSend(localParams, extMapAllowMixed);
+    } else if (type === "answer") {
+      transceiver.sender.setHeaderExtensionAllowMixed(extMapAllowMixed);
       transceiver.sender.prepareSend(localParams);
+    } else if (!transceiver.currentDirection) {
+      transceiver.sender.prepareProvisionalSend(localParams, extMapAllowMixed);
     } else {
       transceiver.sender.proposeSend(localParams.codecs);
+    }
+    if (type !== "offer") {
+      transceiver.sender.setNegotiatedSendCodecs(transceiver.sendCodecs);
     }
 
     // The description applied now decides what waits for the commit.
     transceiver.receiver.deferredRemote = undefined;
-    if (["recvonly", "sendrecv"].includes(transceiver.direction)) {
+    if (
+      type === "answer" &&
+      transceiver.codecs.length === 0 &&
+      ["recvonly", "sendrecv"].includes(transceiver.direction)
+    ) {
+      // The answer shares no format with the offer: nothing is received on
+      // this m-line any more, so the earlier session's decode tables and
+      // routes go.
+      transceiver.receiver.resyncCodecs(
+        this.getRemoteRtpParams(remoteMedia, transceiver),
+        undefined,
+      );
+      this.router.unregisterReceiverRoutes(transceiver);
+    }
+    if (
+      ["recvonly", "sendrecv"].includes(transceiver.direction) &&
+      transceiver.codecs.length > 0
+    ) {
       const remotePrams = this.getRemoteRtpParams(remoteMedia, transceiver);
 
       // A pending offer or pranswer may add routes and decode entries, but a

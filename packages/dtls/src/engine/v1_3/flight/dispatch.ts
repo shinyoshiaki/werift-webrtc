@@ -10,7 +10,7 @@ import {
   supportsVersion,
 } from "../../../version";
 import type { Dtls13Host } from "../host";
-import { log } from "../types";
+import { log } from "../log";
 
 /**
  * Handshake message handlers ordered like index.ts Figure 3 flights:

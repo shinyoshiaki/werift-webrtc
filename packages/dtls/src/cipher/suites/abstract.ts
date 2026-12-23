@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import type { CipherChaCha20Poly1305Types, CipherGCMTypes } from "crypto";
 import type { KeyExchange } from "../key-exchange";
 

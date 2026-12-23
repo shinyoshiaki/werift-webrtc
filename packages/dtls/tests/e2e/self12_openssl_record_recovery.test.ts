@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { type Address, UdpTransport } from "../../../common/src";
+import { DtlsVersion } from "../../src";
 import { DtlsClient } from "../../src/client";
 import { HandshakeType } from "../../src/handshake/const";
 import { ContentType } from "../../src/record/const";
@@ -319,7 +320,10 @@ describe("e2e/self12 vs OpenSSL: mtu matrix with a large certificate and client 
 
 describe("e2e/self12 vs OpenSSL -listen: stateless cookie exchange (DTLSv1_listen)", () => {
   /** 共通 Arrange: `s_server -listen` と、送信を記録できる werift client */
-  const arrangeListeningServer = async (mtu?: number) => {
+  const arrangeListeningServer = async (
+    mtu?: number,
+    protocolVersions?: DtlsVersion[],
+  ) => {
     const server = await spawnOpensslDtls12Server(["-listen"]);
     const transport = await UdpTransport.init("udp4");
     transport.rinfo = { address: "127.0.0.1", port: server.port };
@@ -347,6 +351,7 @@ describe("e2e/self12 vs OpenSSL -listen: stateless cookie exchange (DTLSv1_liste
       ...certificateOptions("rsa"),
       transport,
       mtu,
+      ...(protocolVersions ? { protocolVersions } : {}),
     });
     const deliver = transport.onData;
     transport.onData = ((data: Buffer, ...rest: any[]) => {
@@ -433,6 +438,36 @@ describe("e2e/self12 vs OpenSSL -listen: stateless cookie exchange (DTLSv1_liste
     },
     15_000,
   );
+
+  test("a dual-stack [1.3, 1.2] werift client on raw UDP connects to an OpenSSL server that listens with cookies (DTLSv1_listen), answering its HelloVerifyRequest with message_seq 1", async () => {
+    // Arrange: 素の UDP（既定の datagram-address）の dual-stack client と、
+    // cookie の後は message_seq 1 から続ける OpenSSL の待受（DTLSv1_listen）
+    const peer = await arrangeListeningServer(undefined, [
+      DtlsVersion.V1_3,
+      DtlsVersion.V1_2,
+    ]);
+    const marker = "listen_dual_stack";
+    peer.client.onConnect.subscribe(() => {
+      void peer.client.send(Buffer.from(marker));
+    });
+
+    try {
+      // Act: 接続して werift からアプリデータを送る
+      const received = waitForOutput(peer.server.stdout, marker, 10_000);
+      void peer.client.connect().catch((e) => peer.errors.push(e));
+      await received;
+
+      // Assert: DTLS 1.2 でエラーなく接続し、cookie 付き ClientHello は message_seq 1
+      expect(peer.errors).toEqual([]);
+      expect(peer.client.connected).toBe(true);
+      expect(peer.client.isDtls13).toBe(false);
+      expect(new Set(clientHelloMessageSeqs(peer.sent))).toEqual(
+        new Set([0, 1]),
+      );
+    } finally {
+      await peer.close();
+    }
+  }, 15_000);
 
   test("an OpenSSL DTLSv1_listen re-challenge (message_seq 0, the same deterministic cookie) is followed at once", async () => {
     // Arrange: 最初の cookie 付き ClientHello の cookie を経路上で 1 byte 壊し、

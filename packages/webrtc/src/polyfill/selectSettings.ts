@@ -1,8 +1,4 @@
-import {
-  createWebRtcDomException,
-  createWebRtcTypeError,
-  OverconstrainedError,
-} from "../errors";
+import { createWebRtcDomException, createWebRtcTypeError } from "../errors";
 import {
   constraintFitnessDistance,
   findFailedRequiredConstraint,
@@ -11,6 +7,7 @@ import {
   type WeriftMediaTrackConstraintSet,
   type WeriftMediaTrackConstraints,
 } from "../media/trackConstraints";
+import { OverconstrainedError } from "../overconstrainedError";
 
 export type MediaKind = "audio" | "video";
 

@@ -1,4 +1,6 @@
-import { Int } from "../../imports/rtp";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { int as Int } from "../../imports/rtpSansIo";
 
 // refer by mediasoup
 export class CumulativeResult {

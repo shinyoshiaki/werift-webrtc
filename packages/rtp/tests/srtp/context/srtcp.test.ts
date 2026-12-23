@@ -1,4 +1,5 @@
 import { RtcpHeader } from "../../../src/rtcp/header";
+import { nodeSrtpAes } from "../../../src/srtp/cipher/nodeAes";
 import { SrtcpContext } from "../../../src/srtp/context/srtcp";
 import { SrtpAuthenticationError } from "../../../src/srtp/error";
 
@@ -54,11 +55,13 @@ describe("srtp/context/srtcp", () => {
       rtcpTestMasterKey,
       rtcpTestMasterSalt,
       1,
+      nodeSrtpAes,
     );
     const decryptContext = new SrtcpContext(
       rtcpTestMasterKey,
       rtcpTestMasterSalt,
       1,
+      nodeSrtpAes,
     );
 
     const [decryptResult] = decryptContext.decryptRTCP(rtcpTestEncrypted);
@@ -74,12 +77,14 @@ describe("srtp/context/srtcp", () => {
       rtcpTestMasterKey,
       rtcpTestMasterSalt,
       1,
+      nodeSrtpAes,
     );
 
     const decryptContext = new SrtcpContext(
       rtcpTestMasterKey,
       rtcpTestMasterSalt,
       1,
+      nodeSrtpAes,
     );
 
     const decryptInput = Buffer.from(rtcpTestEncrypted);
@@ -94,6 +99,7 @@ describe("srtp/context/srtcp", () => {
       rtcpTestMasterKey,
       rtcpTestMasterSalt,
       1,
+      nodeSrtpAes,
     );
 
     expect(() =>
@@ -108,6 +114,7 @@ describe("srtp/context/srtcp", () => {
       rtcpTestMasterKey,
       rtcpTestMasterSalt,
       1,
+      nodeSrtpAes,
     );
     const eBitOffset = rtcpTestEncrypted.length - 14;
     const tamperedEncryptionFlag = Buffer.from(rtcpTestEncrypted);
@@ -126,6 +133,7 @@ describe("srtp/context/srtcp", () => {
       rtcpTestMasterKey,
       rtcpTestMasterSalt,
       1,
+      nodeSrtpAes,
     );
 
     expect(() =>
@@ -140,6 +148,7 @@ describe("srtp/context/srtcp", () => {
       rtcpTestMasterKey,
       rtcpTestMasterSalt,
       1,
+      nodeSrtpAes,
     );
 
     expect(() =>

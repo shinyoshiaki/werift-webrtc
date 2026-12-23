@@ -50,7 +50,13 @@
 
 ### serialize()
 
-> **serialize**(): `Buffer`\<`ArrayBuffer`\>
+> **serialize**(`log?`): `Buffer`\<`ArrayBuffer`\>
+
+#### Parameters
+
+##### log?
+
+`Log`
 
 #### Returns
 
@@ -60,7 +66,7 @@
 
 ### deSerialize()
 
-> `static` **deSerialize**(`data`, `header`): `RtcpTransportLayerFeedback`
+> `static` **deSerialize**(`data`, `header`, `log?`): `RtcpTransportLayerFeedback`
 
 #### Parameters
 
@@ -71,6 +77,10 @@
 ##### header
 
 [`RtcpHeader`](RtcpHeader.md)
+
+##### log?
+
+`Log`
 
 #### Returns
 

@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 const width = 64; // bits / entries, must be multiple of INT_SIZE
 const INT_SIZE = 32; // in JS, bitwise operators use 32-bit ints
 

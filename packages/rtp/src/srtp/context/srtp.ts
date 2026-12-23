@@ -1,4 +1,8 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import type { RtpHeader } from "../../rtp/rtp";
+import { CipherAesGcm } from "../cipher/gcm";
+import type { SrtpAesProvider } from "../cipher/provider";
 import { ProtectionProfileAeadAes128Gcm, type SrtpProfile } from "../const";
 import { SrtpAuthenticationError, SrtpReplayError } from "../error";
 import { parseSrtpRtpHeader } from "../packet";
@@ -14,15 +18,27 @@ export class SrtpContext extends Context {
   /** @internal */
   readonly rtpReplayWindows: { [ssrc: number]: SrtpReplayWindow } = {};
 
-  constructor(masterKey: Buffer, masterSalt: Buffer, profile: SrtpProfile) {
-    super(masterKey, masterSalt, profile);
+  constructor(
+    masterKey: Buffer,
+    masterSalt: Buffer,
+    profile: SrtpProfile,
+    aes: SrtpAesProvider,
+  ) {
+    super(masterKey, masterSalt, profile, aes);
   }
 
   encryptRtp(payload: Buffer, header: RtpHeader) {
     const s = this.getSrtpSsrcState(header.ssrc);
     const roc = this.estimateRolloverCounter(header.sequenceNumber, s);
 
-    const enc = this.cipher.encryptRtp(header, payload, roc);
+    // Narrowed to one cipher class before the call: an RtpHeader passed to a
+    // method of the CipherAesCtr | CipherAesGcm union makes the Sans-I/O
+    // scriptc --lib build fail (SC4005).
+    const cipher = this.cipher;
+    const enc =
+      cipher instanceof CipherAesGcm
+        ? cipher.encryptRtp(header, payload, roc)
+        : cipher.encryptRtp(header, payload, roc);
     this.commitPacketIndex(header.sequenceNumber, roc, s);
     return enc;
   }
@@ -31,8 +47,14 @@ export class SrtpContext extends Context {
     const header = parseSrtpRtpHeader(cipherText, this.rtpAuthTagLength);
 
     const existingState = this.srtpSSRCStates[header.ssrc];
+    // A field-by-field copy: object spread has no scriptc --lib lowering.
     const nextState: SrtpSsrcState = existingState
-      ? { ...existingState }
+      ? {
+          ssrc: existingState.ssrc,
+          rolloverCounter: existingState.rolloverCounter,
+          rolloverHasProcessed: existingState.rolloverHasProcessed,
+          lastSequenceNumber: existingState.lastSequenceNumber,
+        }
       : {
           ssrc: header.ssrc,
           rolloverCounter: 0,
@@ -59,13 +81,21 @@ export class SrtpContext extends Context {
       );
     }
 
-    const dec = this.cipher.decryptRtp(cipherText, roc, header);
+    // Narrowed per cipher class for scriptc --lib (see encryptRtp).
+    const cipher = this.cipher;
+    const dec =
+      cipher instanceof CipherAesGcm
+        ? cipher.decryptRtp(cipherText, roc, header)
+        : cipher.decryptRtp(cipherText, roc, header);
     const replay = existingReplay ?? new SrtpReplayWindow();
     replay.accept(index);
     this.rtpReplayWindows[header.ssrc] = replay;
     this.commitPacketIndex(header.sequenceNumber, roc, nextState);
     if (existingState) {
-      Object.assign(existingState, nextState);
+      // Field by field rather than Object.assign (no scriptc --lib lowering).
+      existingState.rolloverCounter = nextState.rolloverCounter;
+      existingState.rolloverHasProcessed = nextState.rolloverHasProcessed;
+      existingState.lastSequenceNumber = nextState.lastSequenceNumber;
     } else {
       this.srtpSSRCStates[header.ssrc] = nextState;
     }

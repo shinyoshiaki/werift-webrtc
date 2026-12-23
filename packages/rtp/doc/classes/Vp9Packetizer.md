@@ -11,7 +11,7 @@ Picture ID / layer / SS extensions are not sent (legal optional subset).
 
 ## Extends
 
-- [`PacketizerBase`](PacketizerBase.md)
+- [`PacketizerBase`](PacketizerBase.md)\<[`Vp9PacketizeOptions`](../type-aliases/Vp9PacketizeOptions.md), `Buffer`\>
 
 ## Constructors
 

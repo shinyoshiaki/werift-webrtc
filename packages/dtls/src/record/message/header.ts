@@ -1,5 +1,7 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { ProtocolVersion } from "../../handshake/binary";
-import { binaryData } from "../../imports/common";
+import { binaryData } from "../../imports/commonSansIo";
 
 const { decode, encode, types } = binaryData;
 

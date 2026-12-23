@@ -96,7 +96,7 @@
 
 ### encrypt()
 
-> **encrypt**(`payload`, `header`): `Buffer`\<`ArrayBufferLike`\>
+> **encrypt**(`payload`, `header`): `Buffer`\<`ArrayBuffer`\>
 
 #### Parameters
 
@@ -110,7 +110,7 @@
 
 #### Returns
 
-`Buffer`\<`ArrayBufferLike`\>
+`Buffer`\<`ArrayBuffer`\>
 
 ***
 
@@ -143,7 +143,3 @@
 #### Returns
 
 `void`
-
-#### Inherited from
-
-`Session.start`

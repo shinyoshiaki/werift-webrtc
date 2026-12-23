@@ -1,3 +1,4 @@
+export type { NegotiatedCodecs } from "../negotiation/answerCodecs";
 export * from "../transceiverManager";
 export * from "./codec";
 export * from "./codecCompatibility";
@@ -6,6 +7,7 @@ export * from "./extension/rtcpFeedback";
 export * from "./extension/rtpExtension";
 export * from "./parameters";
 export * from "./router";
+export * from "./rtpHeaderExtensionMode";
 export * from "./rtpReceiver";
 export * from "./rtpSender";
 export * from "./rtpTransceiver";

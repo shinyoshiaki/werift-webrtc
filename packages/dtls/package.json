@@ -28,6 +28,8 @@
     "test": "vitest run ./tests",
     "test:boringssl": "WERIFT_REQUIRE_BORINGSSL=1 vitest run ./tests/e2e/boringssl",
     "test:boringssl:docker": "bash ./tests/e2e/boringssl/run-docker.sh",
+    "test:pion": "WERIFT_REQUIRE_PION_DTLS=1 vitest run ./tests/e2e/pion",
+    "test:pion:docker": "bash ./tests/e2e/pion/run-docker.sh",
     "type": "tsc --noEmit -p . --rootDir ..",
     "upgrade-interactive": "npx npm-check-updates -i"
   },

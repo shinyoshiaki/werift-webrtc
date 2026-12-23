@@ -1,6 +1,6 @@
 import { setTimeout } from "timers/promises";
 
-import { uint8Add, uint24 } from "../../imports/common";
+import { uint8Add, uint24 } from "../../imports/commonSansIo";
 import {
   debug,
   PacketStatus,

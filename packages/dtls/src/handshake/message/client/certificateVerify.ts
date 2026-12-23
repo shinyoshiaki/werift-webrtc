@@ -1,5 +1,7 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import type { SignatureSchemes } from "../../../cipher/const";
-import { binaryData } from "../../../imports/common";
+import { binaryData } from "../../../imports/commonSansIo";
 import { FragmentedHandshake } from "../../../record/message/fragment";
 import type { Handshake } from "../../../typings/domain";
 import { HandshakeType } from "../../const";

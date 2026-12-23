@@ -1,6 +1,7 @@
 import { EncodedPacket } from "mediabunny";
 import type { Readable } from "stream";
 
+import { debug } from "../../imports/common";
 import { isRtcp, RtcpPacketConverter } from "../../imports/rtp";
 import { MediaStreamTrack } from "../../media/track";
 import { createPacketizer } from "../../nonstandard/userMedia/packetizer";
@@ -22,6 +23,8 @@ import {
   type UdpOrStreamSource,
 } from "../sourceIo";
 import { bindTrackStop } from "../trackStop";
+
+const rtcpLog = debug("werift-rtp:packages/rtp/src/rtcp/rtcp.ts");
 
 export type CreateRtpRtcpRegisterOptions = MediaRegisterCommonOptions &
   UdpOrStreamSource & {
@@ -57,7 +60,10 @@ export function createRtpRtcpRegister(
             (packet) => {
               if (isMuxedRtcp(packet)) {
                 try {
-                  for (const rtcp of RtcpPacketConverter.deSerialize(packet)) {
+                  for (const rtcp of RtcpPacketConverter.deSerialize(
+                    packet,
+                    rtcpLog,
+                  )) {
                     track.writeRtcp(rtcp);
                   }
                 } catch {

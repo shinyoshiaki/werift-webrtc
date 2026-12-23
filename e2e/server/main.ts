@@ -29,9 +29,11 @@ import {
 import {
   datachannel_answer,
   datachannel_binary_echo,
+  datachannel_early_message,
   datachannel_offer,
 } from "./handler/datachannel/datachannel";
 import { dtls_alert } from "./handler/datachannel/dtlsAlert";
+import { datachannel_handover } from "./handler/datachannel/handover";
 import { datachannel_ice_lite_answer } from "./handler/datachannel/iceLite";
 import { datachannel_ice_tcp } from "./handler/datachannel/iceTcp";
 import { datachannel_turn_relay } from "./handler/datachannel/turnRelay";
@@ -56,6 +58,10 @@ import {
   mediachannel_addTrack_offer,
 } from "./handler/mediachannel/addTrack";
 import { codecRtpHandlers } from "./handler/mediachannel/codecRtp";
+import {
+  mediachannel_header_extension_answer,
+  mediachannel_header_extension_offer,
+} from "./handler/mediachannel/headerExtension";
 import {
   mediachannel_oneway_answer,
   mediachannel_oneway_offer,
@@ -179,6 +185,7 @@ function attachWebSocketServer() {
       dtls_fingerprint_answer: new dtls_fingerprint_answer(),
       dtls_fingerprint_offer: new dtls_fingerprint_offer(),
       datachannel_binary_echo: new datachannel_binary_echo(),
+      datachannel_early_message: new datachannel_early_message(),
       datachannel_ice_lite_answer: new datachannel_ice_lite_answer(),
       datachannel_ice_tcp: new datachannel_ice_tcp(),
       datachannel_offer: new datachannel_offer(),
@@ -190,6 +197,10 @@ function attachWebSocketServer() {
       mediachannel_simulcast_rtx_answer:
         new mediachannel_simulcast_rtx_answer(),
       mediachannel_oneway_answer: new mediachannel_oneway_answer(),
+      mediachannel_header_extension_offer:
+        new mediachannel_header_extension_offer(),
+      mediachannel_header_extension_answer:
+        new mediachannel_header_extension_answer(),
       mediachannel_oneway_offer: new mediachannel_oneway_offer(),
       mediachannel_addTrack_answer: new mediachannel_addTrack_answer(),
       mediachannel_addTrack_offer: new mediachannel_addTrack_offer(),
@@ -206,6 +217,8 @@ function attachWebSocketServer() {
       dtls_alert_close_notify_from_werift: new dtls_alert(),
       dtls_alert_close_notify_from_chrome: new dtls_alert(),
       dtls_alert_bad_certificate: new dtls_alert(),
+      datachannel_handover_from_browser: new datachannel_handover("old"),
+      datachannel_handover_to_browser: new datachannel_handover("new"),
       ice_trickle_answer: new ice_trickle_answer(),
       ice_trickle_offer: new ice_trickle_offer(),
       mediachannel_rtx_client_answer: new mediachannel_rtx_client_answer(),

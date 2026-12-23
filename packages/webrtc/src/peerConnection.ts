@@ -422,6 +422,8 @@ export class RTCPeerConnection extends EventTarget {
     this.sctpManager = new SctpTransportManager({
       dataChannelBinaryType: () =>
         resolveDataChannelBinaryType(this.config.dataChannelBinaryType),
+      startsNewDtlsAssociation: (transport) =>
+        this.negotiation.startsNewDtlsAssociation(transport),
     });
     this.negotiation = new NegotiationTransaction(
       this.sdpManager,
@@ -996,18 +998,29 @@ export class RTCPeerConnection extends EventTarget {
     // negotiated codecs live until an answer commits new ones
     // (TransceiverManager.resolveOfferCodecs).
     const offerCodecs = this.transceiverManager.resolveOfferCodecs();
+    const extensionLists = this.transceiverManager
+      .getTransceivers()
+      .map((t) => [t.headerExtensions, t.configuredHeaderExtensions] as const);
+    this.transceiverManager.releaseProposedHeaderExtensions(
+      this.sdpManager.pendingLocalMids(),
+    );
     for (const transceiver of this.transceiverManager.getTransceivers()) {
-      if (transceiver.headerExtensions.length === 0) {
-        transceiver.headerExtensions =
-          this.config.headerExtensions[transceiver.kind] ?? [];
-      }
+      this.transceiverManager.assignConfiguredHeaderExtensions(
+        transceiver,
+        this.sdpManager.sessionHeaderExtensions(
+          this.transceiverManager.getTransceivers(),
+        ),
+      );
     }
 
     // As in develop, an offer created where it can be applied associates its
     // MIDs and m-line positions now (issue 705 expectations). While a remote
     // offer is pending it cannot be applied, so the associations stay as the
     // pending offer made them; the offer's generation record keeps the MIDs
-    // it assigned and applying it later takes them from there.
+    // it assigned and applying it later takes them from there. The header
+    // extensions go back too: the answer to the pending offer may list only
+    // the ones that offer has, also when none is common.
+    // Test: tests/issue/googleMeetInterop.test.ts "remote offer の保留中に createOffer しても、answer に offer にない extension を足さない"
     const unapplicable = ["have-remote-offer", "have-local-pranswer"].includes(
       this.signalingState,
     );
@@ -1028,6 +1041,7 @@ export class RTCPeerConnection extends EventTarget {
     if (unapplicable) {
       transceivers.forEach((t, i) => {
         [t.mid, t.mLineIndex] = positions[i];
+        [t.headerExtensions, t.configuredHeaderExtensions] = extensionLists[i];
       });
       if (sctp && sctpPosition) [sctp.mid, sctp.mLineIndex] = sctpPosition;
     }
@@ -1610,13 +1624,34 @@ export class RTCPeerConnection extends EventTarget {
   ): Promise<SessionDescription | void> {
     // テスト: tests/transport/iceGatheringCompletion.test.ts "a change queued behind a pending setLocalDescription() does not affect the queued call"
     const gatheringCompletion = this.config.iceGatheringCompletion;
-    return this.enqueueDescriptionOperation(() =>
-      this.withGatheringMode(gatheringCompletion, () =>
-        this.holdTrackEvents(() =>
-          this.applyLocalDescription(sessionDescription, gatheringCompletion),
+    return this.holdEarlyMessagesUntilSettled(
+      this.enqueueDescriptionOperation(() =>
+        this.withGatheringMode(gatheringCompletion, () =>
+          this.holdTrackEvents(() =>
+            this.applyLocalDescription(sessionDescription, gatheringCompletion),
+          ),
         ),
       ),
     );
+  }
+
+  /**
+   * A description operation is applied asynchronously by the queue, and a
+   * rollback (explicit, or implied by a new offer) or a replacement may
+   * discard an SCTP association. Each SCTP transport holds the message whose
+   * early `open` listener queued the operation until it settles, then
+   * delivers it unless its association or channel is gone: the actual
+   * outcome decides, also for an operation that is rejected or rolls nothing
+   * back.
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "rollback in the open callback of a pending association's channel via $method: no message is delivered, no statistics, no error"
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "an implicit rollback (a new local offer over the remote pranswer) in the open callback: no message is delivered"
+   * @see tests/pbt/earlyMessage/earlyMessageProperty.test.ts "a $name in the open listener that keeps the association: the early message follows its outcome, in order"
+   */
+  private holdEarlyMessagesUntilSettled<T>(operation: Promise<T>) {
+    for (const transport of this.negotiation.sctpTransports()) {
+      transport.trackDescriptionOperation(operation);
+    }
+    return operation;
   }
 
   private async applyLocalDescription(
@@ -1852,7 +1887,10 @@ export class RTCPeerConnection extends EventTarget {
         if (!answered || answered.rtp.codecs.length === 0) continue;
         const resolved = transceiver.codecs;
         const stale = transceiver.negotiatedCodecsStale;
+        // An answer werift creates lists only offered codecs, so it sends
+        // and receives with the same codecs (`[[SendCodecs]]` included).
         transceiver.codecs = [...answered.rtp.codecs];
+        transceiver.sender.setNegotiatedSendCodecs(transceiver.sendCodecs);
         if (stale || !sameCodecList(resolved, transceiver.codecs)) {
           resolveAfterAnswer.push(transceiver);
         }
@@ -1870,9 +1908,7 @@ export class RTCPeerConnection extends EventTarget {
       this.assertOpenAfterYield();
       for (const transceiver of this.transceiverManager.getTransceivers()) {
         if (transceiver.mid && transceiver.codecs.length > 0) {
-          transceiver.sender.prepareSend(
-            this.transceiverManager.getLocalRtpParams(transceiver),
-          );
+          this.transceiverManager.prepareTransceiverSend(transceiver);
         }
       }
       this.commitAnsweredCodecs();
@@ -1884,11 +1920,14 @@ export class RTCPeerConnection extends EventTarget {
       await this.activation.activatePendingRemote(true);
       this.assertOpenAfterYield();
       // Like a remote pranswer, a local one sends provisionally with the
-      // codecs it answered; the baseline restores them on rollback.
+      // codecs it answered, unless a final answer already committed the
+      // send format (the committed session keeps it); the baseline restores
+      // them on rollback.
       for (const transceiver of this.transceiverManager.getTransceivers()) {
         if (transceiver.mid && transceiver.codecs.length > 0) {
-          transceiver.sender.prepareSend(
+          transceiver.sender.preparePranswerSend(
             this.transceiverManager.getLocalRtpParams(transceiver),
+            transceiver.headerExtensionAllowMixed,
           );
         }
       }
@@ -2205,6 +2244,7 @@ export class RTCPeerConnection extends EventTarget {
 
   /** Always called on answer; see commitIceRestartIfAnyStaged on secureManager for why this is unconditional. */
   private async commitIceRestartIfAnyStaged() {
+    this.negotiation.pinReplacedAssociations();
     this.applyingIceRestart = true;
     try {
       await this.secureManager.commitIceRestartIfAnyStaged();
@@ -2261,6 +2301,14 @@ export class RTCPeerConnection extends EventTarget {
   }
 
   async setRemoteDescription(sessionDescription: RTCSessionDescriptionInit) {
+    return this.holdEarlyMessagesUntilSettled(
+      this.enqueueSetRemoteDescription(sessionDescription),
+    );
+  }
+
+  private enqueueSetRemoteDescription(
+    sessionDescription: RTCSessionDescriptionInit,
+  ) {
     return this.enqueueDescriptionOperation(() =>
       this.holdTrackEvents(async () => {
         if (sessionDescription instanceof SessionDescription) {
@@ -2313,7 +2361,12 @@ export class RTCPeerConnection extends EventTarget {
           signalingState: this.signalingState,
           type: sessionDescription.type,
         });
-        this.validator.validateRemote(remoteSdp, this.signalingState);
+        // An answer / pranswer has its codecs judged during validation; the
+        // plan validation judged is the plan applied.
+        const { newAssociations, answerCodecPlan } =
+          this.validator.validateRemote(remoteSdp, this.signalingState, () =>
+            this.remoteMedia.planCodecs(remoteSdp),
+          );
 
         const needsImplicitLocalRollback =
           sessionDescription.type === "offer" &&
@@ -2325,19 +2378,21 @@ export class RTCPeerConnection extends EventTarget {
         // The plan pairs m-lines with the transceivers as the application will
         // see them after the implicit rollback / replacement / revert, so both
         // pair every m-line with the same transceiver.
-        const codecPlan = this.remoteMedia.planCodecs(
-          remoteSdp,
-          remoteSdp.type === "offer"
-            ? this.negotiation.pairingViewForRemoteOffer(
-                remoteSdp,
-                needsImplicitLocalRollback
-                  ? "rollback"
-                  : this.signalingState === "have-remote-offer"
-                    ? "replace"
-                    : undefined,
-              )
-            : undefined,
-        );
+        const codecPlan =
+          answerCodecPlan ??
+          this.remoteMedia.planCodecs(
+            remoteSdp,
+            remoteSdp.type === "offer"
+              ? this.negotiation.pairingViewForRemoteOffer(
+                  remoteSdp,
+                  needsImplicitLocalRollback
+                    ? "rollback"
+                    : this.signalingState === "have-remote-offer"
+                      ? "replace"
+                      : undefined,
+                )
+              : undefined,
+          );
 
         // Queued candidates are placed against the parsed proposal before any
         // state changes or application events (track, transceiver) fire.
@@ -2387,6 +2442,9 @@ export class RTCPeerConnection extends EventTarget {
         }
         this.negotiation.validate();
         this.negotiation.prepare();
+        if (remoteSdp.type !== "pranswer") {
+          this.negotiation.stageNewDtlsAssociations(newAssociations);
+        }
 
         // Pre-validation rejects every known failure before this point. Should
         // applying still throw, undo this operation's own changes so no partial
@@ -2422,6 +2480,7 @@ export class RTCPeerConnection extends EventTarget {
             this.assertOpenAfterYield();
           }
           for (const update of transportUpdates) await update();
+          this.sctpManager.applyDeferredRemoteSctp();
           for (const iceTransport of new Set(endOfCandidates)) {
             iceTransport.deliverRemoteCandidate(undefined);
           }
@@ -2481,6 +2540,9 @@ export class RTCPeerConnection extends EventTarget {
             }
           }
         } catch (error) {
+          // A failed description drops the sctp-port it deferred.
+          // Test: tests/issue/927.test.ts "a deferred remote sctp-port of a failed handover answer does not reach the next description"
+          this.sctpManager.discardDeferredRemoteSctp();
           // close() already released everything: recovery would only create
           // state (or transports) on a closed connection.
           if (this.isClosed) throw error;
@@ -2684,18 +2746,26 @@ export class RTCPeerConnection extends EventTarget {
         this.transceiverManager.refreshAnswerCodecs(transceiver, remoteMedia);
       } else {
         this.transceiverManager.assignTransceiverCodecs(transceiver);
-      }
-      if (transceiver.headerExtensions.length === 0) {
-        transceiver.headerExtensions =
-          this.config.headerExtensions[transceiver.kind] ?? [];
+        // A negotiated m-line keeps the offer's header extensions, also when
+        // none of them survived the remote range / config check (empty is a
+        // result, not an unassigned transceiver). Only an m-line outside the
+        // offer takes the configured extensions.
+        this.transceiverManager.assignConfiguredHeaderExtensions(
+          transceiver,
+          this.sdpManager.sessionHeaderExtensions(
+            this.transceiverManager.getTransceivers(),
+          ),
+        );
       }
     }
 
-    const description = this.sdpManager.buildAnswerSdp({
+    const description = this.sdpManager.buildAnswerSdpForAssociation({
       transceivers: this.transceiverManager.getTransceivers(),
       sctpTransport: this.sctpTransport,
       signalingState: this.signalingState,
       transportByMid: this.negotiation.transportByMid,
+      startsNewDtlsAssociation: (transport) =>
+        this.negotiation.startsNewDtlsAssociation(transport),
     });
     const createdAnswer = description.toJSON();
     this.lastCreatedAnswer = createdAnswer;

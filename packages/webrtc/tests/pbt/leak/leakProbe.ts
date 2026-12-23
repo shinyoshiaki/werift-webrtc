@@ -286,6 +286,7 @@ type PeerInternals = {
       emittedCandidates: Set<string>;
       trickling: Set<string>;
       heldGatheringEvents: Map<string, unknown[]>;
+      newDtlsAssociations: Set<unknown>;
     };
     retiredRemoteUfrags: Set<string>;
     createdTransports: Set<unknown>;
@@ -299,6 +300,7 @@ type PeerInternals = {
     stagedRid: Map<string, unknown>;
     provisionalSsrc: Map<number, unknown>;
     extIdUriMap: Record<number, string>;
+    headerExtensions: { size: number };
   };
   topology: object;
   activation: object;
@@ -365,7 +367,6 @@ const lines = (sdp: string | undefined, pattern: RegExp) =>
 const mLines = (sdp?: string) => lines(sdp, /^m=/gm);
 const candidateLines = (sdp?: string) => lines(sdp, /^a=candidate:/gm);
 
-
 export function closedTransportOutcomes(pc: RTCPeerConnection) {
   type Entry = { transport: { state: string } };
   type Outcomes = Map<string, { reached: Entry[]; unreached: Entry[] }>;
@@ -425,6 +426,10 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     transceivers: transceivers.length,
     dtlsTransports: pc.dtlsTransports.length,
     heldTransports: held.size,
+    "dtls.earlyClientHello": sum(
+      held,
+      (t) => t.earlyClientHelloSnapshot().datagrams,
+    ),
     iceTransports: pc.iceTransports.length,
     // SSRC の経路 (sender / SDP / パケット由来。別 transport の同じ SSRC は別の経路)。
     "router.routes": router.routeEntries.length,
@@ -437,6 +442,7 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
       (r) => r.origin === "learned",
     ).length,
     "router.extIdUriMap": Object.keys(router.extIdUriMap).length,
+    "router.headerExtensions": router.headerExtensions.size,
     // パケットから学習した track の SSRC (RID と、a=ssrc のない m-line の fallback)。
     "receiver.learnedTrackSsrcs": sum(
       transceivers,
@@ -551,6 +557,9 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     "negotiation.emittedCandidates":
       negotiation.resources.emittedCandidates.size,
     "negotiation.trickling": negotiation.resources.trickling.size,
+    "negotiation.newDtlsAssociations":
+      negotiation.resources.newDtlsAssociations.size,
+    "sctp.deferredRemote": sctpManager.deferredRemoteSctp ? 1 : 0,
     "negotiation.heldGatheringEvents": [
       ...negotiation.resources.heldGatheringEvents.values(),
     ].reduce((sum, events) => sum + events.length, 0),

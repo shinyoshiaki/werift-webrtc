@@ -1,4 +1,4 @@
-import { uint32Add } from "../../imports/common";
+import { uint32Add } from "../../imports/commonSansIo";
 import { RtcpSenderInfo, RtcpSrPacket } from "../../imports/rtp";
 import type { Kind } from "../../types/domain";
 import { compactNtp, ntpTime } from "../../utils";

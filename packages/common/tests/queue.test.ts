@@ -65,6 +65,71 @@ describe("FifoQueue", () => {
     expect(seen).toEqual([0, 1, 3, 4]);
   });
 
+  test("the constructor copies the initial array", () => {
+    // Arrange
+    const initial = [1, 2, 3];
+
+    // Act: 配列から生成した後で元の配列を変更する
+    const queue = new FifoQueue(initial);
+    initial.push(4);
+    initial[0] = 100;
+
+    // Assert: キューは生成時の要素のまま
+    expect(queue.toArray()).toEqual([1, 2, 3]);
+  });
+
+  test("the iterator follows the iterator protocol", () => {
+    // Arrange
+    const queue = createFilledQueue(2);
+
+    // Act: iterator を直接進める
+    const iterator = queue[Symbol.iterator]();
+    const results = [iterator.next(), iterator.next(), iterator.next()];
+    queue.push(2);
+    results.push(iterator.next());
+
+    // Assert: 要素を順に返し、尽きたら done になり、その後に push しても done のまま
+    expect(results.map((r) => [r.value, r.done])).toEqual([
+      [0, false],
+      [1, false],
+      [undefined, true],
+      [undefined, true],
+    ]);
+    expect(Array.from(queue)).toEqual([0, 1, 2]);
+  });
+
+  test("an iterator taken before unshift starts from the front at the first next", () => {
+    // Arrange
+    const queue = new FifoQueue([1, 2]);
+    const iterator = queue[Symbol.iterator]();
+
+    // Act: iterator を取得した後、走査を始める前に先頭へ要素を戻す
+    queue.unshift(0);
+    const values = [iterator.next(), iterator.next(), iterator.next()];
+
+    // Assert: 最初の next() 時点の先頭 (戻した 0) から走査する
+    expect(values.map((r) => r.value)).toEqual([0, 1, 2]);
+  });
+
+  test("iteration skips shifted elements and sees elements pushed meanwhile", () => {
+    // Arrange
+    const queue = createFilledQueue(3);
+    const seen: number[] = [];
+
+    // Act: 走査の途中で、まだ訪れていない先頭を取り出し、末尾に追加する
+    for (const value of queue) {
+      seen.push(value);
+      if (value === 0) {
+        queue.shift(); // 0 (訪問済み)
+        queue.shift(); // 1 (未訪問)
+        queue.push(3);
+      }
+    }
+
+    // Assert: 取り出した未訪問の要素は飛ばし、生きている要素と追加分は訪れる
+    expect(seen).toEqual([0, 2, 3]);
+  });
+
   test("shift stays linear for large queues", () => {
     // Arrange
     const measure = (count: number) => {

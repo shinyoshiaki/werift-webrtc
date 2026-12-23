@@ -16,7 +16,7 @@ Chrome to negotiate H.264 but emit zero outbound RTP packets.
 
 ### props?
 
-`Partial`\<[`RTCRtpCodecParameters`](../classes/RTCRtpCodecParameters.md)\> = `{}`
+[`UseCodecOptions`](../type-aliases/UseCodecOptions.md) = `{}`
 
 ## Returns
 

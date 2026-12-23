@@ -13,7 +13,7 @@ import {
   type NamedCurveAlgorithms,
 } from "../const";
 import { generateKeyPair } from "../namedCurve";
-import { prfPreMasterSecret } from "../prf";
+import { prfPreMasterSecret } from "../preMasterSecret";
 
 /**
  * DTLS 1.3 key_share key exchange (RFC 8446 §4.2.8 / §7.4) over ECDHE groups

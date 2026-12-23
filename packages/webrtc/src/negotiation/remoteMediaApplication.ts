@@ -1,6 +1,5 @@
 import type { TransceiverPairing } from "../api/peerConfig";
 import type {
-  RTCRtpCodecParameters,
   RTCRtpTransceiver,
   RtpRouter,
   TransceiverManager,
@@ -17,6 +16,7 @@ import type { SDPManager } from "../sdpManager";
 import type { RTCDtlsTransport } from "../transport/dtls";
 import type { RTCIceTransport } from "../transport/ice";
 import type { RTCSctpTransport } from "../transport/sctp";
+import { type NegotiatedCodecs, noNegotiatedCodecs } from "./answerCodecs";
 import {
   livePairingView,
   matchRemoteTransceiver,
@@ -138,7 +138,7 @@ export class RemoteMediaApplication {
 
   apply(
     remoteSdp: SessionDescription,
-    codecPlan: Map<number, RTCRtpCodecParameters[]> = new Map(),
+    codecPlan: Map<number, NegotiatedCodecs> = new Map(),
   ): RemoteMediaPlan {
     const bundleGroups =
       this.sdp.bundlePolicy === "disable"
@@ -402,9 +402,15 @@ export class RemoteMediaApplication {
     remoteSdp: SessionDescription,
     entries: RemoteMediaEntry[],
     plan: RemoteMediaPlan,
-    codecPlan: Map<number, RTCRtpCodecParameters[]>,
+    codecPlan: Map<number, NegotiatedCodecs>,
   ) {
     const accepted = new Set<RemoteMediaEntry>();
+    // Local answers mirror the offer's a=extmap-allow-mixed; answers from the
+    // peer count only when the local offer had it too.
+    const extMapAllowMixed =
+      remoteSdp.extMapAllowMixed &&
+      (remoteSdp.type === "offer" ||
+        (this.sdp.pendingLocalDescription?.extMapAllowMixed ?? false));
     for (const entry of entries) {
       const { remoteMedia, index: i, transceiver } = entry;
       if (transceiver) {
@@ -415,7 +421,8 @@ export class RemoteMediaApplication {
               remoteMedia,
               remoteSdp.type,
               i,
-              codecPlan.get(i) ?? [],
+              codecPlan.get(i) ?? noNegotiatedCodecs(),
+              extMapAllowMixed,
             )
           ) {
             accepted.add(entry);
@@ -524,7 +531,7 @@ export class RemoteMediaApplication {
       const bundledNonTag = !!group && groupParamSources.get(group) !== entry;
       const ownsGeneration = !preserveCurrentTransport || !!pendingTransport;
 
-      plan.transportUpdates.push(() => {
+      plan.transportUpdates.push(async () => {
         if (remoteMedia.iceParams && ownsGeneration && !bundledNonTag) {
           // A rejected (port 0) m-line is not inactive media.
           const renomination = remoteSdp.media.some(
@@ -549,7 +556,21 @@ export class RemoteMediaApplication {
           }
         }
         if (remoteMedia.dtlsParams && ownsGeneration && !bundledNonTag) {
-          dtlsTransport.setRemoteParams(remoteMedia.dtlsParams);
+          if (
+            remoteSdp.type === "answer" &&
+            this.negotiation.startsNewDtlsAssociation(dtlsTransport)
+          ) {
+            dtlsTransport.retireAssociationPath();
+            try {
+              await this.sctp.resetForNewDtlsAssociation(dtlsTransport);
+            } finally {
+              // The new association starts even when ending the old SCTP association fails.
+              // Test: tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
+              dtlsTransport.beginNewAssociation(remoteMedia.dtlsParams);
+            }
+          } else {
+            dtlsTransport.setRemoteParams(remoteMedia.dtlsParams);
+          }
         }
 
         // # add ICE candidates

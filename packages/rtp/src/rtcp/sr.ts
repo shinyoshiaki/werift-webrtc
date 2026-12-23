@@ -1,4 +1,6 @@
-import { bufferReader, bufferWriter } from "../../../common/src";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { bufferReader, bufferWriter } from "../../../common/src/sansio";
 import { RtcpHeader } from "./header";
 import { RtcpReceiverInfo } from "./rr";
 
@@ -47,7 +49,13 @@ export class RtcpSrPacket {
   readonly type = RtcpSrPacket.type;
 
   constructor(props: Pick<RtcpSrPacket, "senderInfo"> & Partial<RtcpSrPacket>) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("ssrc")) this.ssrc = props.ssrc!;
+    if (keys.includes("senderInfo")) this.senderInfo = props.senderInfo!;
+    if (keys.includes("reports")) this.reports = props.reports!;
+    if (keys.includes("type")) this.type = props.type!;
   }
 
   toJSON() {
@@ -97,7 +105,13 @@ export class RtcpSenderInfo {
   octetCount!: number;
 
   constructor(props: Partial<RtcpSenderInfo> = {}) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("ntpTimestamp")) this.ntpTimestamp = props.ntpTimestamp!;
+    if (keys.includes("rtpTimestamp")) this.rtpTimestamp = props.rtpTimestamp!;
+    if (keys.includes("packetCount")) this.packetCount = props.packetCount!;
+    if (keys.includes("octetCount")) this.octetCount = props.octetCount!;
   }
 
   toJSON() {

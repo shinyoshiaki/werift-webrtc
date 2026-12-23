@@ -1,8 +1,8 @@
 import { NamedCurveAlgorithm } from "../../src/cipher/const";
+import { prfPreMasterSecret } from "../../src/cipher/preMasterSecret";
 import {
   prfEncryptionKeys,
   prfMasterSecret,
-  prfPreMasterSecret,
   prfVerifyDataClient,
 } from "../../src/cipher/prf";
 

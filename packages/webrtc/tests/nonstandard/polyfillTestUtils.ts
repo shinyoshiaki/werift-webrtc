@@ -2,10 +2,9 @@ import { spawnSync } from "child_process";
 import { createSocket } from "dgram";
 import path from "path";
 import { PassThrough } from "stream";
-
-import { OverconstrainedError } from "../../src/errors";
 import { RtpPacket, Vp8RtpPayload } from "../../src/imports/rtp";
 import { MediaStreamTrack } from "../../src/media/track";
+import { OverconstrainedError } from "../../src/overconstrainedError";
 import {
   createCallbackRegister,
   type InstallPolyfillOptions,

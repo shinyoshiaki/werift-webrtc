@@ -43,10 +43,8 @@ import {
   Transaction,
 } from "../stun/transaction";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
-import {
-  credentialRetryDecisionOf,
-  type PasswordAlgorithmNegotiation,
-} from "./credential";
+import type { PasswordAlgorithmNegotiation } from "./credential";
+import { credentialRetryDecisionOf } from "./credentialMessage";
 import {
   decodeChannelData,
   encodeChannelData,

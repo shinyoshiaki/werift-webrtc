@@ -1,4 +1,10 @@
-import { BitStream, BitWriter2, BufferChain } from "../../../imports/common.js";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import {
+  BitStream,
+  BitWriter2,
+  BufferChain,
+} from "../../../imports/commonSansIo.js";
 import * as EBML from "./ebml/ebml.js";
 import { decodeVintEncodedNumber } from "./ebml/ebml.js";
 

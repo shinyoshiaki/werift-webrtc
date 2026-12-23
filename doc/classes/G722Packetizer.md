@@ -13,7 +13,7 @@ telephone-event is the RFC 4733 exception: marker on the first event packet).
 
 ## Extends
 
-- [`PacketizerBase`](PacketizerBase.md)
+- [`PacketizerBase`](PacketizerBase.md)\<`unknown`, `Buffer`\>
 
 ## Constructors
 
@@ -107,7 +107,7 @@ telephone-event is the RFC 4733 exception: marker on the first event packet).
 
 ### packetize()
 
-> **packetize**(`data`, `rtpTimestamp`): [`RtpPacket`](RtpPacket.md)[]
+> **packetize**(`data`, `rtpTimestamp`, `_options?`): [`RtpPacket`](RtpPacket.md)[]
 
 #### Parameters
 
@@ -118,6 +118,10 @@ telephone-event is the RFC 4733 exception: marker on the first event packet).
 ##### rtpTimestamp
 
 `number`
+
+##### \_options?
+
+`unknown`
 
 #### Returns
 

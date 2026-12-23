@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * Chromium 111+ として mediasoup-client の Chrome111 Handler が選ぶ固定 User-Agent。
  * 実行中 Node の major から Chrome バージョンを合成しない。

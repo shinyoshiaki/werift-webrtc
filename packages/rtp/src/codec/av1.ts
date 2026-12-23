@@ -1,3 +1,13 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { BitWriter, BitWriter2, getBit } from "../imports/commonSansIo";
+import type { RtpHeader, RtpPacket } from "../rtp/rtp";
+import { assertRtpCodecPayloadLength } from "./assertPayload";
+import { PacketizerBase, type PacketizerBaseOptions } from "./base";
+import { leb128encode } from "./leb128";
+
+type Log = (message: string, detail?: unknown) => void;
+
 // RTP Payload Format For AV1
 // Spec: https://aomediacodec.github.io/av1-rtp-spec/
 // Saved: docs/rfc/av1-rtp-spec.html
@@ -9,14 +19,6 @@
 // temporal unit has Z=0 and only the last has Y=0.
 // Z/Y mark fragment continuation; N marks start of a new coded video sequence
 // (keyframe, first packet only). N=1 and Z=1 together are forbidden.
-
-import { BitWriter, BitWriter2, debug, getBit } from "../imports/common";
-import type { RtpHeader, RtpPacket } from "../rtp/rtp";
-import { assertRtpCodecPayloadLength } from "./assertPayload";
-import { PacketizerBase, type PacketizerBaseOptions } from "./base";
-import { leb128encode } from "./leb128";
-
-const log = debug("werift-rtp : packages/rtp/src/codec/av1.ts");
 
 // 4.4 AV1 Aggregation Header
 //  0 1 2 3 4 5 6 7
@@ -140,7 +142,7 @@ export class AV1RtpPayload {
       return p;
     }
 
-    [...Array(p.w_RtpNumObus - 1).keys()].forEach((i) => {
+    for (let i = 0; i < p.w_RtpNumObus - 1; i++) {
       const [elementSize, bytes] = leb128decode(buf.subarray(offset));
 
       const start = offset + bytes;
@@ -158,7 +160,7 @@ export class AV1RtpPayload {
       });
 
       offset += bytes + elementSize;
-    });
+    }
     let isFragment = false;
     if (
       p.yBit_RtpEndsWithFragment ||
@@ -184,7 +186,7 @@ export class AV1RtpPayload {
     return this.nBit_RtpStartsNewCodedVideoSequence === 1;
   }
 
-  static getFrame(payloads: AV1RtpPayload[]) {
+  static getFrame(payloads: AV1RtpPayload[], log?: Log) {
     const frames: Buffer[] = [];
     // Adjacent fragmented OBUs (A ends and B starts in the same packet) share
     // isFragment=true, so boundaries come from continues/isContinuation:
@@ -193,7 +195,7 @@ export class AV1RtpPayload {
     let pending: Buffer[] = [];
     const flushLost = () => {
       if (pending.length > 0) {
-        log("fragment lost, maybe packet lost");
+        log?.("fragment lost, maybe packet lost");
         pending = [];
       }
     };
@@ -213,7 +215,7 @@ export class AV1RtpPayload {
         pending = [data];
       } else if (pending.length === 0) {
         // continuation without a start: head of the OBU was lost
-        log("fragment lost, maybe packet lost");
+        log?.("fragment lost, maybe packet lost");
         continue;
       } else {
         pending.push(data);
@@ -222,7 +224,7 @@ export class AV1RtpPayload {
         if (pending.length > 1) {
           frames.push(Buffer.concat(pending));
         } else {
-          log("fragment lost, maybe packet lost");
+          log?.("fragment lost, maybe packet lost");
         }
         pending = [];
       }
@@ -359,13 +361,18 @@ const OBU_TYPES = {
   15: "OBU_PADDING",
 } as const;
 type OBU_TYPE = (typeof OBU_TYPES)[keyof typeof OBU_TYPES];
-const OBU_TYPE_IDS: Record<OBU_TYPE, number> = Object.entries(OBU_TYPES).reduce(
-  (acc: any, [key, value]) => {
-    acc[value] = Number(key);
-    return acc;
-  },
-  {},
-);
+const OBU_TYPE_IDS: Record<OBU_TYPE, number> = {
+  Reserved: 0,
+  OBU_SEQUENCE_HEADER: 1,
+  OBU_TEMPORAL_DELIMITER: 2,
+  OBU_FRAME_HEADER: 3,
+  OBU_TILE_GROUP: 4,
+  OBU_METADATA: 5,
+  OBU_FRAME: 6,
+  OBU_REDUNDANT_FRAME_HEADER: 7,
+  OBU_TILE_LIST: 8,
+  OBU_PADDING: 15,
+};
 
 // ---------------------------------------------------------------------------
 // Packetizer helpers (canonical location; webrtc may mirror for EncodedPacket)
@@ -509,7 +516,7 @@ export type Av1PacketizeOptions = {
  * Packetize one AV1 access unit (OBU sequence) into RTP packets.
  * Packs OBU elements (W=1..3) and fragments them across packets with Z/Y bits.
  */
-export class Av1Packetizer extends PacketizerBase {
+export class Av1Packetizer extends PacketizerBase<Av1PacketizeOptions, Buffer> {
   private readonly defaultIsKeyframe: boolean;
 
   constructor(options: Av1PacketizerOptions = {}) {
