@@ -41,6 +41,7 @@ import { RTCRtpCodingParameters } from "../src/media/parameters";
 import { type KeyFrameRequestRouting, RtpRouter } from "../src/media/router";
 import { RTCRtpReceiver } from "../src/media/rtpReceiver";
 import {
+  type RetransmissionBudgetOptions,
   type RetransmissionHistoryOptions,
   RTCRtpSender,
 } from "../src/media/rtpSender";
@@ -118,6 +119,8 @@ export function createConnectedRtpSender(options?: {
   srtpLoopback?: boolean;
   /** `RTCRtpSenderOptions.retransmissionHistory` */
   retransmissionHistory?: RetransmissionHistoryOptions;
+  /** `RTCRtpSenderOptions.retransmissionBudget` */
+  retransmissionBudget?: RetransmissionBudgetOptions;
 }) {
   const kind = options?.kind ?? "audio";
   const track = options?.track ?? new MediaStreamTrack({ kind, remote: true });
@@ -125,6 +128,7 @@ export function createConnectedRtpSender(options?: {
   dtls.state = "connected";
   const sender = new RTCRtpSender(track, {
     retransmissionHistory: options?.retransmissionHistory,
+    retransmissionBudget: options?.retransmissionBudget,
   });
   sender.setDtlsTransport(dtls);
 

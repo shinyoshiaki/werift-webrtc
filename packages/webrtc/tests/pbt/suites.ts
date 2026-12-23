@@ -30,6 +30,8 @@
  *   simulcastRtx tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts, 300 seeds x 300 steps
  *   retransmissionHistory tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts,
  *             300 seeds x 300 steps (a fifth of them per sender seed)
+ *   retransmissionBudget tests/pbt/retransmissionBudget/retransmissionBudgetProperty.test.ts,
+ *             300 seeds x 300 steps (a fifth of them per sender seed)
  *   writtenTimeline tests/pbt/writtenTimeline/writtenTimelineProperty.test.ts, 300 seeds x 60 steps
  *   wallclockTimestampStep tests/pbt/wallclockTimestampStep/wallclockTimestampStepProperty.test.ts,
  *             300 seeds x 40 boundaries
@@ -51,7 +53,7 @@
  *   wptBrowserConfig tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts, 300 seeds x 30 configs
  *             (WPT browser-compatible PeerConnection config)
  *
- *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
+ *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,retransmissionBudget,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
  *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,answerCodecs,codecHelpers,wptDummyMedia,wptBrowserConfig
  * DataChannel suites (not in the default list either):
  *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
@@ -310,6 +312,10 @@ const config: DeepSearchConfig = {
     retransmissionHistory: {
       file: "tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts",
       prefix: "WERIFT_RETRANSMISSION_HISTORY",
+    },
+    retransmissionBudget: {
+      file: "tests/pbt/retransmissionBudget/retransmissionBudgetProperty.test.ts",
+      prefix: "WERIFT_RETRANSMISSION_BUDGET",
     },
     bwe: { file: "tests/pbt/bwe/bweProperty.test.ts", prefix: "WERIFT_BWE" },
     twcc: {

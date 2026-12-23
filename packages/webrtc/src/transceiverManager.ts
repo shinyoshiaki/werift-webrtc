@@ -586,6 +586,7 @@ export class TransceiverManager {
       ),
       pendingRtp: this.config.pendingRtp,
       retransmissionHistory: this.config.retransmissionHistory,
+      retransmissionBudget: this.config.retransmissionBudget,
     });
     const receiver = new RTCRtpReceiver(this.config, kind, sender.ssrc);
     const newTransceiver = new RTCRtpTransceiver(

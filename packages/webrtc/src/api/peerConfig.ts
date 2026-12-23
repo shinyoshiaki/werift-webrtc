@@ -36,6 +36,7 @@ import type {
 } from "../media/parameters";
 import type { KeyFrameRequestRouting } from "../media/router";
 import type {
+  RetransmissionBudgetOptions,
   RetransmissionHistoryOptions,
   RTCRtpSenderOptions,
 } from "../media/rtpSender";
@@ -518,6 +519,16 @@ export interface PeerConfig {
     RTCRtpSenderOptions["retransmissionHistory"]
   >;
   /**
+   * Bitrate and age limits of each new sender's NACK retransmissions (werift
+   * extension, {@link RetransmissionBudgetOptions}). Default `{}`: no limit.
+   * The limit is per sender, not per transport. `setConfiguration()` may
+   * change it; the new value applies to senders created afterwards.
+   * @see tests/media/retransmissionBudget.test.ts
+   */
+  retransmissionBudget: NonNullable<
+    RTCRtpSenderOptions["retransmissionBudget"]
+  >;
+  /**
    * How local SDP marks inactive / stopped m-lines (see {@link CompatibilityOptionValues}).
    * Cannot be changed after construction.
    * - `"standard"` (default): an accepted `inactive` m-line keeps a non-zero port, as JSEP
@@ -952,6 +963,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     sctp: { mtu: DEFAULT_SCTP_MTU },
     pendingRtp: false,
     retransmissionHistory: {},
+    retransmissionBudget: {},
     mLineReuse: "standard",
     transceiverPairing: "byKind",
     keyFrameRequestRouting: "fallback",
@@ -980,6 +992,13 @@ function normalizePeerConfiguration(
       input.retransmissionHistory == undefined
         ? {}
         : { ...input.retransmissionHistory };
+  }
+
+  if ("retransmissionBudget" in input) {
+    normalizedConfig.retransmissionBudget =
+      input.retransmissionBudget == undefined
+        ? {}
+        : { ...input.retransmissionBudget };
   }
 
   if (input.bundlePolicy === "balanced") {
@@ -1109,6 +1128,7 @@ export function clonePeerConfiguration(config: PeerConfig) {
         ? { ...config.pendingRtp }
         : config.pendingRtp,
     retransmissionHistory: { ...config.retransmissionHistory },
+    retransmissionBudget: { ...config.retransmissionBudget },
   };
 }
 

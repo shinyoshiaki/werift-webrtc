@@ -28,6 +28,19 @@ Pending RTP cache. Disabled by default. Pass `true` or `{ maxLength }` to enable
 
 ***
 
+### retransmissionBudget?
+
+> `optional` **retransmissionBudget?**: [`RetransmissionBudgetOptions`](RetransmissionBudgetOptions.md)
+
+Bitrate and age limits of NACK retransmissions (werift extension).
+Default: no limit, retransmissions and media are sent in order.
+
+#### See
+
+tests/media/retransmissionBudget.test.ts
+
+***
+
 ### retransmissionHistory?
 
 > `optional` **retransmissionHistory?**: [`RetransmissionHistoryOptions`](RetransmissionHistoryOptions.md)

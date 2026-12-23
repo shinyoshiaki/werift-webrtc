@@ -340,6 +340,18 @@ new object on every call.
 
 ***
 
+### getRetransmissionBudgetStats()
+
+> **getRetransmissionBudgetStats**(): [`RetransmissionBudgetStats`](../type-aliases/RetransmissionBudgetStats.md)
+
+Werift extension: counters and current limit of the retransmission budget.
+
+#### Returns
+
+[`RetransmissionBudgetStats`](../type-aliases/RetransmissionBudgetStats.md)
+
+***
+
 ### getRetransmissionHistoryStats()
 
 > **getRetransmissionHistoryStats**(): [`RetransmissionHistoryStats`](../type-aliases/RetransmissionHistoryStats.md)

@@ -66,4 +66,4 @@ Packets currently kept.
 
 > **suppressed**: `number`
 
-NACKed sequence numbers found but skipped by `minRetransmitIntervalMs`.
+NACKed sequence numbers found but skipped by `minRetransmitIntervalMs` / `minRetransmitIntervalRtt`.

@@ -1779,6 +1779,32 @@ Queue RTP until DTLS is connected and a codec is set. Default true when this obj
 
 Max queued packets when enabled. Oldest packets are dropped. Default 256.
 
+##### retransmissionBudget
+
+> **retransmissionBudget**: `object`
+
+###### retransmissionBudget.bitrateRatio?
+
+> `optional` **bitrateRatio?**: `number`
+
+Limit as a share of the estimator's `availableBitrate`, e.g. 0.2. While
+there is no estimate (0) this value alone does not limit.
+
+###### retransmissionBudget.maxBitrateBps?
+
+> `optional` **maxBitrateBps?**: `number`
+
+Absolute limit (bps), also in effect while there is no estimate. With
+`bitrateRatio`, the smaller limit applies.
+
+###### retransmissionBudget.maxPacketAgeMs?
+
+> `optional` **maxPacketAgeMs?**: `number`
+
+A retransmission is dropped once this many ms passed since its packet was
+first sent, also while it waits in the send queue or for pacing. Alone it
+does not change the send order.
+
 ##### retransmissionHistory
 
 > **retransmissionHistory**: `object`
@@ -1813,6 +1839,15 @@ Clamped to 1..32768 (half the 16-bit sequence space).
 A packet whose last retransmission was written less than this many ms
 ago, or whose retransmission is still waiting to be written, is not
 retransmitted again for a repeated NACK. Default 0 (always retransmit).
+
+###### retransmissionHistory.minRetransmitIntervalRtt?
+
+> `optional` **minRetransmitIntervalRtt?**: `number`
+
+The same interval as a multiple of the round-trip time, e.g. 1. With a
+measured RTT the longer of the two intervals applies; until the RTT is
+measured (and after a transport change, until it is measured again) only
+`minRetransmitIntervalMs` does. Default 0 (off).
 
 ##### rtcpMuxPolicy
 

@@ -53,3 +53,14 @@ Clamped to 1..32768 (half the 16-bit sequence space).
 A packet whose last retransmission was written less than this many ms
 ago, or whose retransmission is still waiting to be written, is not
 retransmitted again for a repeated NACK. Default 0 (always retransmit).
+
+***
+
+### minRetransmitIntervalRtt?
+
+> `optional` **minRetransmitIntervalRtt?**: `number`
+
+The same interval as a multiple of the round-trip time, e.g. 1. With a
+measured RTT the longer of the two intervals applies; until the RTT is
+measured (and after a transport change, until it is measured again) only
+`minRetransmitIntervalMs` does. Default 0 (off).

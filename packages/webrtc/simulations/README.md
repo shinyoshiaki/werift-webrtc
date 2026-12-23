@@ -20,8 +20,10 @@ npm run test:sim
 
 | パス | 内容 |
 | --- | --- |
-| `helpers/bottleneckLink.ts` | 帯域上限・遅延・キュー溢れロスの仮想リンク（`e2e/server/simulations` と共有） |
+| `helpers/bottleneckLink.ts` | 帯域上限・遅延・キュー溢れロスと、シード付きのランダム / バースト損失の仮想リンク（`e2e/server/simulations` と共有） |
 | `helpers/peerHarness.ts` | TWCC 交渉 + GCC 差し替え済み peer 対の構築 |
+| `helpers/rtpRecorder.ts` | media / 再送の送信時刻・欠落・配送の記録と集計（`e2e/server/simulations` と共有） |
+| `retransmission-budget/*.sim.test.ts` | NACK 再送の設定（未指定・固定間隔・RTT 間隔・予算）を通常回線と狭帯域で比較 |
 | `gcc-twcc-congestion/*.sim.test.ts` | 輻輳誘発 → 帯域低下 → 追従でロス緩和、容量内の低レートでほぼロスしない、の 2 シナリオ |
 
 ## 検証シナリオ（概要）
@@ -34,6 +36,14 @@ npm run test:sim
 4. 別シナリオで、容量内の低レート送信ではほぼドロップせず、probe padding が RTX SSRC にだけ出ることを確かめる。
 
 feedback 途絶・容量回復への応答は、決定的な制御応答テスト（`tests/media/bandwidthEstimator.test.ts` の「GCC 制御応答（仕様ベース）」）で確かめる。
+
+## 再送予算の比較
+
+```bash
+npx vitest run --config ./simulations/vitest.config.mts --reporter=default simulations/retransmission-budget
+```
+
+シード数の既定は通常回線 24、狭帯域 8（`RETRANSMISSION_SIM_SEEDS` で変えられる。少ないと、再送自体の損失 1〜2 個で回復率の合否が変わる）。条件ごとに、再送バイト数、新規メディアの送出遅延、欠落の回復率などの表を出す。実時間で動くため、ホストの負荷が高いとタイマーの遅れを GCC が輻輳とみなし、通常回線でも推定が下がる。表の「イベントループの遅れ」が大きい結果は使わない。
 
 ## 関連: Chrome 間シミュレーション
 

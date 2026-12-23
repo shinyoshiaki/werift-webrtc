@@ -42,6 +42,7 @@ npm run chrome:sim
 | ---------------------------------------------------------- | -------------------------------------------------------------------------- |
 | `../packages/webrtc/simulations/helpers/bottleneckLink.ts` | 帯域上限・遅延・キュー溢れロス（werift 側。package の peer 間 sim と共有） |
 | `server/simulations/gccTwccChrome.ts`                      | protoo ハンドラ（GCC + TWCC + 合成 RTP）                                   |
+| `server/simulations/retransmissionBudgetChrome.ts`          | protoo ハンドラ（NACK + RTX。再送予算の有無を同時に測る）                  |
 | `simulations/tests/*.sim.test.ts`                          | Chrome ブラウザ側シナリオ                                                  |
 | `simulations/run-sim.js`                                   | サーバ + vitest 起動（`PLAYWRIGHT_BROWSERS_PATH` 引き継ぎ）                |
 | `ensure-browser.js`                                        | 共有: ローカルキャッシュ path 解決 + install                               |
@@ -56,7 +57,7 @@ npm run chrome:sim
 
 ### 補足
 
-- 本 sim では **NACK を交渉しない**（輻輳期の損失に対する Chrome NACK/RTX 再送嵐が、適応後のドロップ緩和検証を隠すため）。
+- `gccTwccChrome` では **NACK を交渉しない**（輻輳期の損失に対する Chrome NACK/RTX 再送嵐が、適応後のドロップ緩和検証を隠すため）。
 - 適応計測は probe abort / キュー排水の settle 後に開始する（`markAdaptStart`）。
 - ブラウザは `npm run install:browsers`（= `ensure-browser.js`）で `e2e/.playwright-browsers/` に取得する（git 管理外）。`test:sim` / `chrome:sim` / `ci` はこの path を共有する。
 

@@ -40,6 +40,7 @@ export function randomRawOptions(rng: SeededRandom) {
     ),
     maxBytes: rawOption(rng, () => rng.int(1, 50_000_000)),
     minRetransmitIntervalMs: rawOption(rng, () => rng.int(1, 5000)),
+    minRetransmitIntervalRtt: rawOption(rng, () => rng.next() * 4),
   };
 }
 
@@ -52,6 +53,9 @@ function smallBounds(rng: SeededRandom) {
     maxPackets: maybe(() => rng.int(1, 300)),
     maxBytes: maybe(() => rng.int(500, 60_000)),
     minRetransmitIntervalMs: rng.chance(0.3) ? rng.int(1, 50) : undefined,
+    minRetransmitIntervalRtt: rng.chance(0.3)
+      ? rng.pick([0.5, 1, 1.5, 2])
+      : undefined,
   };
 }
 
@@ -85,6 +89,8 @@ export type HistoryStep =
    * again, then cancel the old attempt (it failed after being replaced).
    */
   | { type: "race"; bytes: number; advanceMs: number }
+  /** The measured RTT becomes `rttMs` (undefined: not measured). */
+  | { type: "rtt"; rttMs: number | undefined; advanceMs: number }
   /** Drop everything (source switch, renegotiation, stop). */
   | { type: "clear"; advanceMs: number };
 
@@ -119,6 +125,12 @@ export function randomHistoryScript(rng: SeededRandom, length: number) {
       });
     } else if (r < 0.39) {
       steps.push({ type: "clear", advanceMs });
+    } else if (r < 0.4) {
+      steps.push({
+        type: "rtt",
+        rttMs: rng.chance(0.3) ? undefined : rng.int(0, 120),
+        advanceMs,
+      });
     } else if (r < 0.42) {
       steps.push({ type: "race", bytes: rng.int(13, 1500), advanceMs });
     } else {
@@ -211,8 +223,15 @@ export type SenderStep =
   | { type: "switch"; seq: number }
   /** `replaceTrack(null)`. */
   | { type: "detach" }
+  /** A Receiver Report that measures an RTT of `rttMs`. */
+  | { type: "report"; rttMs: number }
   /** Advance the monotonic clock. */
   | { type: "advance"; ms: number };
+
+/** Sometimes the first pick once more in the same NACK. */
+function withRepeat<T>(rng: SeededRandom, picks: T[]): T[] {
+  return rng.chance(0.2) ? [...picks, picks[0]] : picks;
+}
 
 /**
  * History options for a sender script (the default 128 packets among them)
@@ -227,6 +246,9 @@ export function randomSenderScript(
     maxPackets: rng.chance(0.3) ? undefined : rng.int(4, 200),
     durationMs: rng.chance(0.6) ? undefined : rng.int(50, 500),
     minRetransmitIntervalMs: rng.chance(0.6) ? undefined : rng.int(1, 100),
+    minRetransmitIntervalRtt: rng.chance(0.6)
+      ? undefined
+      : rng.pick([0.5, 1, 2]),
   };
   const rtx = rng.chance(0.6);
   const twccId = rng.pick([0, 3, 5]);
@@ -245,10 +267,13 @@ export function randomSenderScript(
     } else if (r < 0.65) {
       steps.push({
         type: "nack",
-        picks: Array.from({ length: rng.int(1, 6) }, () => ({
-          back: rng.chance(0.7) ? rng.int(0, 40) : rng.int(0, 400),
-          unsent: rng.chance(0.05),
-        })),
+        picks: withRepeat(
+          rng,
+          Array.from({ length: rng.int(1, 6) }, () => ({
+            back: rng.chance(0.7) ? rng.int(0, 40) : rng.int(0, 400),
+            unsent: rng.chance(0.05),
+          })),
+        ),
       });
     } else if (r < 0.73) {
       steps.push({
@@ -265,6 +290,8 @@ export function randomSenderScript(
       steps.push({ type: "switch", seq: rng.int(0, 0x10000) });
     } else if (r < 0.91) {
       steps.push({ type: "detach" });
+    } else if (r < 0.94) {
+      steps.push({ type: "report", rttMs: rng.int(1, 150) });
     } else {
       // 直前の NACK と同じ要求を繰り返す (受信側の NACK の再送)
       const last = steps.findLast((s) => s.type === "nack");

@@ -586,6 +586,7 @@ Each `RTCRtpSender` keeps the media packets it sent (as sent on the wire: SSRC, 
 | `maxPackets` | packets kept (at most 32768) | 128, or 4096 with `durationMs` |
 | `maxBytes` | logical bytes kept (RTP header + every payload an entry holds: with RED both the RED payload and the payload before RED encoding; a payload shared by several senders counts for each) | unlimited, or 8 MiB with `durationMs` |
 | `minRetransmitIntervalMs` | a repeated NACK for a packet retransmitted less than this long ago is ignored | 0 (always retransmit) |
+| `minRetransmitIntervalRtt` | the same interval as a multiple of the round-trip time | 0 (off) |
 
 ```ts
 // SFU / relay of 1080p60 (about 8 Mbps / 1200 B ≈ 830 packets/s): 2 s ≈ 1700 packets ≈ 2 MB per sender.
@@ -601,6 +602,57 @@ sender.getRetransmissionHistoryStats(); // { packets, bytes, hits, misses, suppr
 ```
 
 The setting applies to senders created afterwards (`setConfiguration()` does not change existing senders). The history is emptied, and retransmissions still waiting to be written are dropped, when the sender's source changes (`replaceTrack(track)`, `replaceTrack(null)`, `onSourceChanged`), when a negotiation changes the send codec, its primary codec, RED or the header extension IDs (a change of the RTX payload type alone keeps the history), and when the sender stops. Budget memory per viewer: N senders count at most N × `maxBytes` of payload and header bytes. Payloads relayed from one track are shared, so the memory actually used can be lower; per-packet bookkeeping (about one small object per kept packet) comes on top.
+
+The retransmit interval counts from the time the last retransmission was actually written. With either interval option set, a packet whose retransmission is still waiting to be written is not sent again either. The RTT is the smoothed one of the RTCP reception reports; the first report takes about a second, and after a transport change the RTT counts as unmeasured until a report about the new transport arrives.
+
+| RTT | Effective interval |
+| --- | --- |
+| measured | `max(minRetransmitIntervalMs, minRetransmitIntervalRtt × RTT)` |
+| not measured | `minRetransmitIntervalMs` (0 when omitted) |
+
+### Retransmission budget
+
+On a narrow link, retransmissions can crowd out new media: with GCC they wait in the same first-in-first-out queue ahead of newer frames, and with the lightweight / disabled estimators every NACKed packet is written at once. `retransmissionBudget` (werift extension, `PeerConfig` or `RTCRtpSenderOptions`, off by default) limits them:
+
+| Option | Meaning |
+| --- | --- |
+| `bitrateRatio` | limit as a share of the estimator's `availableBitrate`, e.g. `0.2` |
+| `maxBitrateBps` | absolute limit (bps), also the limit while there is no estimate |
+| `maxPacketAgeMs` | a retransmission is dropped once this long passed since the packet was first sent, also while it waits in the queue or for pacing |
+
+| Bandwidth estimate | only `bitrateRatio` | only `maxBitrateBps` | both |
+| --- | --- | --- | --- |
+| available (> 0) | estimate × ratio | absolute value | the smaller |
+| none (0) | **no limit** | absolute value | absolute value |
+
+There is no estimate without TWCC, with the disabled estimator, right after the start, and right after the estimator or the transport changed. Set `maxBitrateBps` too when a limit must always apply.
+
+```ts
+const pc = new RTCPeerConnection({
+  bandwidthEstimator: "gcc",
+  retransmissionHistory: { minRetransmitIntervalRtt: 1 },
+  retransmissionBudget: {
+    bitrateRatio: 0.2,
+    maxBitrateBps: 300_000,
+    maxPacketAgeMs: 500,
+  },
+});
+sender.getRetransmissionBudgetStats(); // { allowedPackets, allowedBytes, droppedPackets, droppedBytes, expiredPackets, limitBps }
+```
+
+With `bitrateRatio` or `maxBitrateBps` set:
+
+- Retransmissions in any period stay within `limit × period + burst`, where the burst is 500 ms of the limit, or one packet if that is larger (so even a very low limit lets one packet through in time). Only while the limit is falling can one more packet be added to the burst. The bytes counted are the RTP header and payload, including the 2 bytes RTX adds, without the SRTP tag and the UDP / IP headers. Retransmissions over the budget are dropped when the NACK arrives; a later NACK for the same packet is judged again.
+- In the GCC send queue, new media leaves before waiting retransmissions (at most one retransmission already waiting for pacing stays ahead), and an overflowing queue drops padding, then retransmissions, then media. **This is the opposite of libwebrtc**, which sends video retransmissions before new video. `maxPacketAgeMs` alone keeps the order.
+
+Things to know when choosing values:
+
+- The limit is **per sender**. Several senders on one BUNDLE transport each have their own, so their sum is not limited, and media of another sender (for example audio) is not put first.
+- An application that keeps sending more than the estimate fills the pacer with new media, so its retransmissions wait until they expire. Follow `onAvailableBitrate`, or do not set a bitrate limit.
+- The lightweight estimate is the smaller of the actual send and receive rates, not the link capacity. While little is sent (a still screen share) `bitrateRatio` alone can be too strict.
+- Set an interval (`minRetransmitIntervalRtt` or `minRetransmitIntervalMs`) together with a bitrate limit. Without one, repeated NACKs for one packet spend the budget and other lost packets are refused (in the simulation, recovery on a normal link with burst loss was 97–99%, against 99–100% without a budget).
+- A receiver stops asking after a while. werift's receiver sends about 10 NACKs within about 50 ms, so a retransmission refused by the budget, or by an interval longer than that, may never be asked for again. With werift receivers use a shorter interval (for example `minRetransmitIntervalRtt: 0.5`).
+- `simulations/retransmission-budget` (`npm run test:sim`) compares the settings on simulated links.
 
 ## Demos
 

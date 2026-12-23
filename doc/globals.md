@@ -364,6 +364,8 @@
 - [ProbePacingController](type-aliases/ProbePacingController.md)
 - [ProbeState](type-aliases/ProbeState.md)
 - [RequireAtLeastOne](type-aliases/RequireAtLeastOne.md)
+- [RetransmissionBudgetOptions](type-aliases/RetransmissionBudgetOptions.md)
+- [RetransmissionBudgetStats](type-aliases/RetransmissionBudgetStats.md)
 - [RetransmissionHistoryOptions](type-aliases/RetransmissionHistoryOptions.md)
 - [RetransmissionHistoryStats](type-aliases/RetransmissionHistoryStats.md)
 - [RoundTripTimeConsumer](type-aliases/RoundTripTimeConsumer.md)

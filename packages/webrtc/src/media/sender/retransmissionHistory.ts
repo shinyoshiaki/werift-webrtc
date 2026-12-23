@@ -32,6 +32,13 @@ export type RetransmissionHistoryOptions = {
    * retransmitted again for a repeated NACK. Default 0 (always retransmit).
    */
   minRetransmitIntervalMs?: number;
+  /**
+   * The same interval as a multiple of the round-trip time, e.g. 1. With a
+   * measured RTT the longer of the two intervals applies; until the RTT is
+   * measured (and after a transport change, until it is measured again) only
+   * `minRetransmitIntervalMs` does. Default 0 (off).
+   */
+  minRetransmitIntervalRtt?: number;
 };
 
 /** Werift extension: counters of the sender's NACK retransmission history. */
@@ -44,7 +51,7 @@ export type RetransmissionHistoryStats = {
   hits: number;
   /** NACKed sequence numbers not found (never sent, evicted, expired, cleared). */
   misses: number;
-  /** NACKed sequence numbers found but skipped by `minRetransmitIntervalMs`. */
+  /** NACKed sequence numbers found but skipped by `minRetransmitIntervalMs` / `minRetransmitIntervalRtt`. */
   suppressed: number;
   evictedByAge: number;
   evictedByCount: number;
@@ -65,6 +72,7 @@ export type ResolvedRetransmissionHistoryOptions = {
   maxPackets: number;
   maxBytes: number;
   minRetransmitIntervalMs: number;
+  minRetransmitIntervalRtt: number;
 };
 
 const positive = (value: unknown): value is number =>
@@ -97,6 +105,9 @@ export function resolveRetransmissionHistoryOptions(
         : Infinity,
     minRetransmitIntervalMs: positive(options?.minRetransmitIntervalMs)
       ? options.minRetransmitIntervalMs
+      : 0,
+    minRetransmitIntervalRtt: positive(options?.minRetransmitIntervalRtt)
+      ? options.minRetransmitIntervalRtt
       : 0,
   };
 }
@@ -184,18 +195,28 @@ export class RetransmissionHistory {
 
   /**
    * The packet sent with `seq`, or undefined when it is not kept (or expired).
-   * With `minRetransmitIntervalMs`, a hit marks the packet retransmitted at
-   * `nowMs` and a repeated hit within the interval returns undefined.
+   * With `minRetransmitIntervalMs` or `minRetransmitIntervalRtt`, a hit marks
+   * the packet's retransmission as pending; a repeated hit while it is
+   * pending, or within the interval after it was written, returns undefined.
+   * @param rttMs Round-trip time (ms), undefined while it is not measured.
    */
-  getForRetransmission(seq: number, nowMs: number): RtpPacket | undefined {
+  getForRetransmission(
+    seq: number,
+    nowMs: number,
+    rttMs?: number,
+  ): RtpPacket | undefined {
     this.evict(nowMs);
     const entry = this.entries.get(seq);
     if (entry === undefined) {
       this.misses++;
       return undefined;
     }
-    const interval = this.options.minRetransmitIntervalMs;
-    if (interval > 0) {
+    const { minRetransmitIntervalMs, minRetransmitIntervalRtt } = this.options;
+    if (minRetransmitIntervalMs > 0 || minRetransmitIntervalRtt > 0) {
+      const interval = Math.max(
+        minRetransmitIntervalMs,
+        minRetransmitIntervalRtt * (rttMs ?? 0),
+      );
       // 保留中の再送、または最後に実際に書き込んだ再送から間隔内なら送らない。
       if (
         entry.retransmitPending ||
@@ -212,8 +233,8 @@ export class RetransmissionHistory {
 
   /**
    * The retransmission of `packet` (as returned by
-   * {@link getForRetransmission}) was written at `nowMs`: the interval of
-   * `minRetransmitIntervalMs` counts from here.
+   * {@link getForRetransmission}) was written at `nowMs`: the retransmit
+   * interval counts from here.
    */
   retransmissionWritten(packet: RtpPacket, nowMs: number) {
     const entry = this.entries.get(packet.header.sequenceNumber);
@@ -243,6 +264,12 @@ export class RetransmissionHistory {
     return entry?.packet === packet && entry.primary
       ? (entry.primary as RtpPacket)
       : packet;
+  }
+
+  /** When `packet` (from {@link getForRetransmission}) was first sent. */
+  sentAtOf(packet: RtpPacket): number | undefined {
+    const entry = this.entries.get(packet.header.sequenceNumber);
+    return entry?.packet === packet ? entry.sentAt : undefined;
   }
 
   /** @internal The kept packet with `seq`, without eviction or counters (tests). */

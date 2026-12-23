@@ -1,7 +1,11 @@
 import type { IceConnection } from "../../../ice/src";
 import {
+  type BandwidthEstimator,
   GccBandwidthEstimator,
+  LightweightBandwidthEstimator,
   MediaStreamTrack,
+  type RetransmissionBudgetOptions,
+  type RetransmissionHistoryOptions,
   RTCPeerConnection,
   RTCRtpCodecParameters,
   type RTCRtpSender,
@@ -11,10 +15,11 @@ import {
   useNACK,
   usePLI,
   useREMB,
-  useTWCC,
   useTransportWideCC,
+  useTWCC,
 } from "../../src";
-import { BottleneckLink } from "./bottleneckLink";
+import type { BottleneckLink, BottleneckLoss } from "./bottleneckLink";
+import { createRtpRecorder, type RtpRecord } from "./rtpRecorder";
 
 export type TwccPeerPair = {
   /** Sender-side RTP counts by stream (media SSRC vs RTX padding). */
@@ -26,7 +31,14 @@ export type TwccPeerPair = {
   gcc: GccBandwidthEstimator;
   link: BottleneckLink;
   bitrateSamples: number[];
+  /** 送信側が書いた media と再送 (padding を除く)。 */
+  records: RtpRecord[];
   close: () => Promise<void>;
+};
+
+export type RetransmissionOptions = {
+  retransmissionHistory?: RetransmissionHistoryOptions;
+  retransmissionBudget?: RetransmissionBudgetOptions;
 };
 
 function videoCodecWithTwcc() {
@@ -37,8 +49,9 @@ function videoCodecWithTwcc() {
   });
 }
 
-function peerConfig() {
+function peerConfig(options: RetransmissionOptions = {}) {
   return {
+    ...options,
     iceServers: [] as { urls: string }[],
     iceUseIpv4: true,
     iceUseIpv6: false,
@@ -68,24 +81,44 @@ function iceConnectionOf(pc: RTCPeerConnection): IceConnection {
   return ice;
 }
 
-/**
- * TWCC + GCC を有効にした sendonly / recvonly peer 対を接続し、
- * 両者の ICE send を仮想ボトルネックに通す。
- */
-export async function createGccTwccPeerPair(opts?: {
+type PeerPairOptions = {
   capacityBps?: number;
   baseDelayMs?: number;
   maxQueueBytes?: number;
   startBitrateBps?: number;
-}): Promise<TwccPeerPair> {
-  const startBitrateBps = opts?.startBitrateBps ?? 600_000;
-  const link = new BottleneckLink({
+  loss?: BottleneckLoss;
+} & RetransmissionOptions;
+
+/**
+ * TWCC + GCC を有効にした sendonly / recvonly peer 対を接続し、
+ * 両者の ICE send を仮想ボトルネックに通す。
+ */
+export async function createGccTwccPeerPair(
+  opts?: PeerPairOptions,
+): Promise<TwccPeerPair> {
+  const gcc = new GccBandwidthEstimator(opts?.startBitrateBps ?? 600_000);
+  return { ...(await createTwccPeerPair(gcc, opts)), gcc };
+}
+
+/** 推定器を選べる版。`records` に media / 再送の送信時刻と結末を残す。 */
+export async function createTwccPeerPair(
+  estimator: BandwidthEstimator = new LightweightBandwidthEstimator(),
+  opts?: PeerPairOptions,
+): Promise<Omit<TwccPeerPair, "gcc">> {
+  const recorder = createRtpRecorder();
+  const link = recorder.createLink({
     capacityBps: opts?.capacityBps ?? 250_000,
     baseDelayMs: opts?.baseDelayMs ?? 40,
     maxQueueBytes: opts?.maxQueueBytes ?? 32_000,
+    loss: opts?.loss,
   });
 
-  const senderPc = new RTCPeerConnection(peerConfig());
+  const senderPc = new RTCPeerConnection(
+    peerConfig({
+      retransmissionHistory: opts?.retransmissionHistory,
+      retransmissionBudget: opts?.retransmissionBudget,
+    }),
+  );
   const receiverPc = new RTCPeerConnection(peerConfig());
 
   const track = new MediaStreamTrack({ kind: "video" });
@@ -94,9 +127,8 @@ export async function createGccTwccPeerPair(opts?: {
   });
   receiverPc.addTransceiver("video", { direction: "recvonly" });
 
-  const gcc = new GccBandwidthEstimator(startBitrateBps);
   const sender = senderTransceiver.sender;
-  sender.setBandwidthEstimator(gcc);
+  sender.setBandwidthEstimator(estimator);
 
   const bitrateSamples: number[] = [];
   sender.onAvailableBitrate.subscribe((bps) => {
@@ -133,16 +165,17 @@ export async function createGccTwccPeerPair(opts?: {
     }
     return sendRtpWithMeta(payload, header);
   };
+  recorder.attach(sender);
 
   return {
     senderPc,
     receiverPc,
     track,
     sender,
-    gcc,
     link,
     bitrateSamples,
     wire,
+    records: recorder.records,
     close: async () => {
       link.close();
       await Promise.all([senderPc.close(), receiverPc.close()]);
