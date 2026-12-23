@@ -13,6 +13,7 @@ import type {
   RTCRtpReceiveParameters,
   RTCRtpSimulcastParameters,
 } from "./parameters";
+import { HeaderExtensionTable } from "./routing/headerExtensionTable";
 import { PendingSsrcRoutes, type StagedRoutes } from "./routing/pendingRoutes";
 import { pendingRidOwner, receiverByRid } from "./routing/ridRouting";
 import {
@@ -52,7 +53,7 @@ const log = debug("werift:packages/webrtc/src/media/router.ts");
  * | Key | Table | Conflicting proposal |
  * | --- | --- | --- |
  * | Payload type → codec | receiver codec table | remap rejected (RFC 3264 section 8.3.2); fmtp / rtcp-fb change staged |
- * | Header extension ID → URI | `extIdUriMap` | remap of an ID in use rejected (RFC 8285 section 7); a URI on a new ID is an addition |
+ * | Header extension ID → URI, per m-line | `headerExtensions` | remap of an ID in use rejected (RFC 8285 section 7); a URI on a new ID is an addition |
  * | SSRC → receiver | `routes` (origin `sdp`) | move to another m-line staged |
  * | RTX SSRC → media SSRC | receiver RTX table | changed pairing staged |
  * | MID+RID → receiver | `ridTable` | RIDs are scoped to their m-line (RFC 8851): no conflict |
@@ -141,9 +142,10 @@ const log = debug("werift:packages/webrtc/src/media/router.ts");
  *
  * A payload type or extension ID counts as in use only when both current
  * descriptions carry it for the m-line. RID lookup uses MID+RID when the
- * packet's MID names a route, else the RID alone. `extIdUriMap` is shared by
- * the whole PeerConnection: m-lines on separate transports that map one ID to
- * different URIs are not supported. A current remote SSRC that a later answer
+ * packet's MID names a route, else the RID alone. Header
+ * extension IDs belong to an m-line: m-lines on separate transports may map
+ * one ID to different URIs ({@link HeaderExtensionTable},
+ * tests/media/headerExtensionForwarding.test.ts "BUNDLE を使わない上流で audio と video が同じ ID を別の URI に使っても、%s の転送は受けた m-line の URI どおりに届く"). A current remote SSRC that a later answer
  * omits stays routed; only SSRCs a replaced pranswer alone added are dropped.
  */
 export class RtpRouter {
@@ -171,7 +173,13 @@ export class RtpRouter {
    * Keyed like `stagedSsrc`.
    */
   private provisionalSsrc = new PendingSsrcRoutes();
+  /**
+   * The IDs of every m-line in one map (`RTCPeerConnection.extIdUriMap`), for
+   * observation: without BUNDLE an ID may name different URIs, and the last
+   * registered one shows. Packets are read with `headerExtensions`.
+   */
   extIdUriMap: { [id: number]: string } = {};
+  private readonly headerExtensions = new HeaderExtensionTable();
 
   keyFrameRequestRouting: KeyFrameRequestRouting = "fallback";
   /**
@@ -389,6 +397,7 @@ export class RtpRouter {
       routes: this.routes.snapshot(),
       ridTable: { ...this.ridTable },
       extIdUriMap: { ...this.extIdUriMap },
+      headerExtensions: this.headerExtensions.snapshot(),
       staged: this.snapshotStaged(),
     };
   }
@@ -435,6 +444,7 @@ export class RtpRouter {
     for (const sender of liveSenders) this.registerRtpSender(sender);
     this.ridTable = { ...snapshot.ridTable };
     this.extIdUriMap = { ...snapshot.extIdUriMap };
+    this.headerExtensions.restore(snapshot.headerExtensions);
     this.restoreStaged(snapshot.staged);
     // Receivers restore first (`NegotiationTransaction`): an SSRC a receiver
     // forgot there (learned for a track the rollback removed) loses its
@@ -456,6 +466,7 @@ export class RtpRouter {
     transceiver.receiver.deferredRemote = undefined;
     transceiver.receiver.releaseFallbackSsrcs();
     transceiver.receiver.takeForgottenSsrcs();
+    this.headerExtensions.delete(transceiver.receiver);
     this.stagedSsrc.deleteReceiver(transceiver.receiver);
     this.provisionalSsrc.deleteReceiver(transceiver.receiver);
     for (const [key, receiver] of this.stagedRid) {
@@ -545,7 +556,7 @@ export class RtpRouter {
         simulcast: [],
       });
       deferred.params = params;
-      this.registerHeaderExtensions(params);
+      this.registerHeaderExtensions(transceiver.receiver, params);
       return;
     }
     if (hasSsrcs && !deferConflicts) {
@@ -607,7 +618,7 @@ export class RtpRouter {
       this.registerRtpReceiver(transceiver.receiver, rtxSsrc, deferConflicts);
     }
 
-    this.registerHeaderExtensions(params);
+    this.registerHeaderExtensions(transceiver.receiver, params);
     if (!deferConflicts) this.releaseDroppedFidRtx(transceiver.receiver);
   }
 
@@ -633,10 +644,24 @@ export class RtpRouter {
     }
   }
 
-  private registerHeaderExtensions(params: RTCRtpReceiveParameters) {
-    params.headerExtensions.forEach((extension) => {
-      this.extIdUriMap[extension.id] = extension.uri;
-    });
+  private registerHeaderExtensions(
+    receiver: RTCRtpReceiver,
+    { headerExtensions }: RTCRtpReceiveParameters,
+  ) {
+    for (const { id, uri } of headerExtensions) this.extIdUriMap[id] = uri;
+    this.headerExtensions.register(receiver, headerExtensions);
+  }
+
+  /**
+   * Internal: the ID → URI list a packet `receiver` got is read with, for
+   * `RtpReceiveInfo.headerExtensions`.
+   */
+  headerExtensionsOf(receiver: RTCRtpReceiver, { header }: RtpPacket) {
+    return this.headerExtensions.lookup(
+      receiver,
+      receiver.dtlsTransport,
+      header.extensions,
+    ).list;
   }
 
   registerRtpReceiverByRid(
@@ -693,12 +718,7 @@ export class RtpRouter {
    * an RTCP RR); later packets of the SSRC are routed by SSRC alone.
    */
   routeRtp = (packet: RtpPacket, dtlsTransport?: RTCDtlsTransport) => {
-    const extensions: Extensions = rtpHeaderExtensionsParser(
-      packet.header.extensions,
-      this.extIdUriMap,
-    );
     const { ssrc } = packet.header;
-    const mid = extensions[RTP_EXTENSION_URI.sdesMid];
     let learnedNow = false;
 
     const route = this.endpointBySsrc(ssrc, dtlsTransport);
@@ -713,6 +733,15 @@ export class RtpRouter {
     }
     let rtpReceiver = route as RTCRtpReceiver | undefined;
 
+    const extensions: Extensions = rtpHeaderExtensionsParser(
+      packet.header.extensions,
+      this.headerExtensions.lookup(
+        rtpReceiver,
+        dtlsTransport,
+        packet.header.extensions,
+      ).uriOf,
+    );
+    const mid = extensions[RTP_EXTENSION_URI.sdesMid];
     const rid = extensions[RTP_EXTENSION_URI.sdesRTPStreamID];
     const repairedRid = extensions[RTP_EXTENSION_URI.repairedRtpStreamId];
     const repairedReceiver =

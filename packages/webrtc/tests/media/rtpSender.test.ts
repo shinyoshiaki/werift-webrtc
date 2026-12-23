@@ -2,6 +2,8 @@ import { setTimeout } from "timers/promises";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  type Extension,
+  type ExtensionProfile,
   GccBandwidthEstimator,
   GenericNack,
   kProbePaddingPacketBytes,
@@ -36,6 +38,7 @@ import {
   createPliPacket,
   createReceiverReport,
   createRtpPacket,
+  createRtxCodec,
   createVideoCodec,
   dlsrUnits,
   holdFirstDtlsWrite,
@@ -1118,6 +1121,542 @@ describe("media/rtpSender encodings", () => {
     const [header] = sentRtpHeaders(sendRtp);
     const rid = header.extensions.find((extension) => extension.id === 4);
     expect(rid?.payload.toString()).toBe("high");
+    sender.stop();
+  });
+});
+
+describe("media/rtpSender header extension form", () => {
+  test("RFC 3550 の汎用 profile のパケットは RFC 8285 のストリーム形式へ変換し、MID と TWCC を付ける", async () => {
+    // Arrange: one-byte (MID 4) と two-byte (MID 15) のストリームを、汎用 profile 0xabcd のパケットで送る
+    for (const { midId, profile } of [
+      { midId: 4, profile: 0xbede },
+      { midId: 15, profile: 0x1000 },
+    ]) {
+      const { sender, sendRtp, srtp } = createConnectedRtpSender({
+        srtpLoopback: true,
+      });
+      sender.prepareSend({
+        codecs: [createAudioCodec()],
+        muxId: "0",
+        headerExtensions: [
+          new RTCRtpHeaderExtensionParameters({
+            id: 3,
+            uri: RTP_EXTENSION_URI.transportWideCC,
+          }),
+          new RTCRtpHeaderExtensionParameters({
+            id: midId,
+            uri: RTP_EXTENSION_URI.sdesMid,
+          }),
+        ],
+      });
+      const generic = [{ id: 0, payload: Buffer.from([1, 2, 3, 4]) }];
+      const packet = new RtpPacket(
+        new RtpHeader({
+          sequenceNumber: 1,
+          timestamp: 1000,
+          payloadType: 96,
+          extension: true,
+          extensionProfile: 0xabcd as ExtensionProfile,
+          extensions: generic.map((e) => ({ ...e, payload: e.payload })),
+        }),
+        Buffer.from("payload"),
+      );
+
+      // Act: そのパケットを送る
+      await sender.sendRtp(packet);
+
+      // Assert: 汎用 profile のままにせず、選んだ RFC 8285 形式で MID と TWCC を付ける
+      const sent = sentRtpHeaders(sendRtp)[0]!;
+      expect(sent.extensionProfile).toBe(profile);
+      expect(sent.extensions.map((e) => e.id)).toEqual(
+        midId === 15 ? [3, 15] : [3, 4],
+      );
+      expect(
+        sent.extensions.find((e) => e.id === midId)?.payload.toString(),
+      ).toBe("0");
+      expect(sent.extensions.some((e) => e.id === 0)).toBe(false);
+      expect(sent.extensions.find((e) => e.id === 3)?.payload.length).toBe(2);
+      // Assert: 受信側でも同じ形式・extension として戻る
+      expect(srtp!.failures).toEqual([]);
+      expect(srtp!.received).toHaveLength(1);
+      expect(srtp!.received[0]!.header.extensionProfile).toBe(profile);
+      expect(srtp!.received[0]!.header.extensions.map((e) => e.id)).toEqual(
+        midId === 15 ? [3, 15] : [3, 4],
+      );
+      sender.stop();
+    }
+  });
+
+  test("extmap-allow-mixed 未交渉のストリームは転送要素で形式を変えず、収まらない転送要素を省く", async () => {
+    // Arrange: MID 4 と転送用の ID 12 / 13 を交渉した one-byte ストリームで allow-mixed を無効にする
+    const { sender, sendRtp, srtp } = createConnectedRtpSender({
+      srtpLoopback: true,
+    });
+    sender.prepareSend({
+      codecs: [createAudioCodec()],
+      muxId: "0",
+      headerExtensions: [
+        new RTCRtpHeaderExtensionParameters({
+          id: 4,
+          uri: RTP_EXTENSION_URI.sdesMid,
+        }),
+        ...forwardableExtensions(),
+      ],
+    });
+    sender.setHeaderExtensionAllowMixed(false);
+    const send = (
+      seq: number,
+      profile: ExtensionProfile,
+      extensions: Extension[],
+    ) =>
+      sender.sendRtp(
+        new RtpPacket(
+          new RtpHeader({
+            sequenceNumber: seq,
+            timestamp: seq * 960,
+            payloadType: 96,
+            extension: true,
+            extensionProfile: profile,
+            extensions,
+          }),
+          Buffer.from("payload"),
+        ),
+      );
+
+    // Act: 収まる転送要素 (ID 12)、収まらない転送要素 (ID 13、17 octet)、appbits 付き two-byte profile を送る
+    await send(1, 0xbede, [{ id: 12, payload: Buffer.from([1, 2, 3, 4]) }]);
+    await send(2, 0xbede, [{ id: 13, payload: Buffer.alloc(17, 1) }]);
+    await send(3, 0x1003 as ExtensionProfile, [
+      { id: 12, payload: Buffer.from([1, 2, 3, 4]) },
+    ]);
+
+    // Assert: 全パケット one-byte のまま。17 octet の要素は落とし、収まる要素は残す
+    const sent = sentRtpHeaders(sendRtp);
+    expect(sent.map((h) => h.extensionProfile)).toEqual([
+      0xbede, 0xbede, 0xbede,
+    ]);
+    expect(sent[0]!.extensions.map((e) => e.id)).toEqual([4, 12]);
+    expect(sent[1]!.extensions.map((e) => e.id)).toEqual([4]);
+    expect(sent[2]!.extensions.map((e) => e.id)).toEqual([4, 12]);
+    expect(srtp!.failures).toEqual([]);
+    sender.stop();
+  });
+
+  test("extmap-allow-mixed 交渉済みの one-byte ストリームは収まらない転送要素のパケットだけ two-byte にする", async () => {
+    // Arrange: MID 4 と転送用の ID 12 / 13 を交渉し、allow-mixed を有効にした one-byte ストリーム
+    const { sender, sendRtp, srtp } = createConnectedRtpSender({
+      srtpLoopback: true,
+    });
+    sender.prepareSend({
+      codecs: [createAudioCodec()],
+      muxId: "0",
+      headerExtensions: [
+        new RTCRtpHeaderExtensionParameters({
+          id: 4,
+          uri: RTP_EXTENSION_URI.sdesMid,
+        }),
+        ...forwardableExtensions(),
+      ],
+    });
+    const send = (seq: number, extensions: Extension[]) =>
+      sender.sendRtp(
+        new RtpPacket(
+          new RtpHeader({
+            sequenceNumber: seq,
+            timestamp: seq * 960,
+            payloadType: 96,
+            extension: true,
+            extensionProfile: 0xbede,
+            extensions,
+          }),
+          Buffer.from("payload"),
+        ),
+      );
+
+    // Act: 収まる要素、収まらない要素、収まる要素の順に送る
+    await send(1, [{ id: 12, payload: Buffer.from([1, 2, 3, 4]) }]);
+    await send(2, [{ id: 13, payload: Buffer.alloc(17, 1) }]);
+    await send(3, [{ id: 12, payload: Buffer.from([1, 2, 3, 4]) }]);
+
+    // Assert: 17 octet の要素のパケットだけ two-byte になり、残りは one-byte のまま
+    expect(sentRtpHeaders(sendRtp).map((h) => h.extensionProfile)).toEqual([
+      0xbede, 0x1000, 0xbede,
+    ]);
+    expect(srtp!.failures).toEqual([]);
+    sender.stop();
+  });
+
+  test("passthrough モードでは汎用 profile の拡張ブロックをそのまま送り、werift の拡張は足さない", async () => {
+    // Arrange: TWCC 3 と MID 4 を交渉した passthrough モードの sender と、汎用 profile 0xabcd の転送パケット
+    const { sender, sendRtp, srtp } = createConnectedRtpSender({
+      srtpLoopback: true,
+      rtpHeaderExtensionMode: "passthrough",
+    });
+    sender.prepareSend(midAndTwccNegotiation(4));
+    const block = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+
+    // Act: 汎用 profile のパケットと、拡張のないパケットを送る
+    await sender.sendRtp(
+      forwardedPacket(1, 0xabcd as ExtensionProfile, [
+        { id: 0, payload: Buffer.from(block) },
+      ]),
+    );
+    await sender.sendRtp(createRtpPacket(2, 1960));
+
+    // Assert: 汎用 profile とブロックは変えずに送り、MID / TWCC は付けない
+    const [generic, plain] = sentRtpHeaders(sendRtp);
+    expect(sender.rtpHeaderExtensionMode).toBe("passthrough");
+    expect(generic!.extensionProfile).toBe(0xabcd);
+    expect(generic!.extensions).toEqual([{ id: 0, payload: block }]);
+    // Assert: 拡張のないパケットには standard と同じく MID / TWCC を付ける
+    expect(plain!.extensionProfile).toBe(0xbede);
+    expect(plain!.extensions.map((e) => e.id)).toEqual([3, 4]);
+    // Assert: 受信側でも汎用 profile とブロックがそのまま戻る
+    expect(srtp!.failures).toEqual([]);
+    expect(srtp!.received[0]!.header.extensionProfile).toBe(0xabcd);
+    expect(srtp!.received[0]!.header.extensions[0]!.payload).toEqual(block);
+    sender.stop();
+  });
+
+  test("passthrough モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする", async () => {
+    // Arrange: MID 4 の one-byte ストリームで allow-mixed 未交渉。standard と passthrough の sender を並べる
+    const run = async (rtpHeaderExtensionMode: "standard" | "passthrough") => {
+      const { sender, sendRtp, srtp } = createConnectedRtpSender({
+        srtpLoopback: true,
+        rtpHeaderExtensionMode,
+      });
+      sender.prepareSend(midAndTwccNegotiation(4));
+      sender.setHeaderExtensionAllowMixed(false);
+
+      // Act: 収まる要素 (ID 12)、ID 15 の要素、17 octet の要素を順に送る
+      await sender.sendRtp(
+        forwardedPacket(1, 0xbede, [{ id: 12, payload: Buffer.from([1]) }]),
+      );
+      await sender.sendRtp(
+        forwardedPacket(2, 0xbede, [{ id: 15, payload: Buffer.from([2]) }]),
+      );
+      await sender.sendRtp(
+        forwardedPacket(3, 0xbede, [{ id: 13, payload: Buffer.alloc(17, 3) }]),
+      );
+      const sent = sentRtpHeaders(sendRtp);
+      expect(srtp!.failures).toEqual([]);
+      sender.stop();
+      return sent.map((h) => ({
+        profile: h.extensionProfile,
+        ids: h.extensions.map((e) => e.id),
+      }));
+    };
+
+    // Act: 同じ入力を standard と passthrough で送る
+    const standard = await run("standard");
+    const passthrough = await run("passthrough");
+
+    // Assert: standard は全パケット one-byte で収まらない要素を落とす
+    expect(standard).toEqual([
+      { profile: 0xbede, ids: [3, 4, 12] },
+      { profile: 0xbede, ids: [3, 4] },
+      { profile: 0xbede, ids: [3, 4] },
+    ]);
+    // Assert: passthrough は要素を残し、そのパケットだけ two-byte にする
+    expect(passthrough).toEqual([
+      { profile: 0xbede, ids: [3, 4, 12] },
+      { profile: 0x1000, ids: [3, 4, 15] },
+      { profile: 0x1000, ids: [3, 4, 13] },
+    ]);
+  });
+
+  test("passthrough モードでも要素がすべて one-byte に収まるパケットは standard と同じバイト列で送る (appbits 付き two-byte 入力を含む)", async () => {
+    // Arrange: MID 4 / TWCC 3 の one-byte ストリーム。allow-mixed の有無と standard / passthrough を並べる
+    // 4 番目は TWCC と同じ id 3 の長さ 0 の要素を含む。TWCC は送信時に置き換えるので形式の判定に入らない
+    const inputs: [number, ExtensionProfile, Extension[]][] = [
+      [1, 0xbede, []],
+      [2, 0x1000, []],
+      [3, 0x1003 as ExtensionProfile, []],
+      [4, 0x1003 as ExtensionProfile, [{ id: 3, payload: Buffer.alloc(0) }]],
+    ];
+    const run = async (
+      rtpHeaderExtensionMode: "standard" | "passthrough",
+      allowMixed: boolean,
+    ) => {
+      const { sender, sendRtp, srtp } = createConnectedRtpSender({
+        srtpLoopback: true,
+        rtpHeaderExtensionMode,
+      });
+      sender.prepareSend(midAndTwccNegotiation(4));
+      sender.setHeaderExtensionAllowMixed(allowMixed);
+      for (const [seq, profile, extra] of inputs) {
+        await sender.sendRtp(
+          forwardedPacket(seq, profile, [
+            ...extra,
+            { id: 12, payload: Buffer.from([seq]) },
+          ]),
+        );
+      }
+      expect(srtp!.failures).toEqual([]);
+      sender.stop();
+      // ssrc は sender ごとに違うので、拡張部分のバイト列を比べる
+      return sentRtpHeaders(sendRtp).map((h) => ({
+        profile: h.extensionProfile,
+        extensions: h.extensions.map((e) => [e.id, [...e.payload]]),
+      }));
+    };
+
+    // Act: 同じ入力を 2 モード × allow-mixed の有無で送る
+    const standardOneForm = await run("standard", false);
+    const passthroughOneForm = await run("passthrough", false);
+    const standardMixed = await run("standard", true);
+    const passthroughMixed = await run("passthrough", true);
+
+    // Assert: allow-mixed 未交渉では両モードとも全パケット one-byte (0x1003 も 0xbede に揃える)
+    expect(passthroughOneForm).toEqual(standardOneForm);
+    expect(passthroughOneForm.map((h) => h.profile)).toEqual([
+      0xbede, 0xbede, 0xbede, 0xbede,
+    ]);
+    // Assert: allow-mixed 交渉済みでも両モードは同じで、appbits 付き入力だけ profile を保つ
+    expect(passthroughMixed).toEqual(standardMixed);
+    expect(passthroughMixed.map((h) => h.profile)).toEqual([
+      0xbede, 0xbede, 0x1003, 0x1003,
+    ]);
+  });
+
+  test("passthrough モードの汎用 profile は交渉済み ID と同じ id のブロックでも書き換えず、TWCC 連番も消費しない", async () => {
+    // Arrange: TWCC 3 と MID 4 を交渉した passthrough の sender。汎用ブロックの id は TWCC と同じ 3
+    const { sender, sendRtp, srtp } = createConnectedRtpSender({
+      srtpLoopback: true,
+      rtpHeaderExtensionMode: "passthrough",
+    });
+    sender.prepareSend(midAndTwccNegotiation(4));
+    const twccOf = (h: RtpHeader) =>
+      h.extensions.find((e) => e.id === 3)!.payload.readUInt16BE(0);
+
+    // Act: 拡張なし、id 3 の汎用ブロック、拡張なし、要素が空の汎用 profile の順に送る
+    await sender.sendRtp(createRtpPacket(1, 960));
+    await sender.sendRtp(
+      forwardedPacket(2, 0xabcd as ExtensionProfile, [
+        { id: 3, payload: Buffer.from([9, 9, 9, 9]) },
+      ]),
+    );
+    await sender.sendRtp(createRtpPacket(3, 2880));
+    await sender.sendRtp(forwardedPacket(4, 0xabcd as ExtensionProfile, []));
+
+    // Assert: 汎用ブロックは書き換えずに送る
+    const [first, generic, third, empty] = sentRtpHeaders(sendRtp);
+    expect(generic!.extensionProfile).toBe(0xabcd);
+    expect(generic!.extensions).toEqual([
+      { id: 3, payload: Buffer.from([9, 9, 9, 9]) },
+    ]);
+    // Assert: 汎用ブロックのパケットは TWCC 連番を使わないので、前後の連番は続き番号
+    expect(twccOf(third!)).toBe(twccOf(first!) + 1);
+    // Assert: 要素が空の汎用 profile は拡張なしとして standard と同じく MID / TWCC を付ける
+    expect(empty!.extensionProfile).toBe(0xbede);
+    expect(empty!.extensions.map((e) => e.id)).toEqual([3, 4]);
+    expect(twccOf(empty!)).toBe(twccOf(third!) + 1);
+    expect(srtp!.failures).toEqual([]);
+    sender.stop();
+  });
+
+  test.each([{ mode: "passthrough" as const }, { mode: "standard" as const }])(
+    "NACK の再送 (RTX あり / なし) は初回に送った拡張の profile と要素を保つ。passthrough の汎用ブロックは再送でも TWCC 連番を使わない ($mode)",
+    async ({ mode }) => {
+      const run = async (rtx: boolean) => {
+        // Arrange: TWCC 3 / MID 4 を交渉し、allow-mixed 交渉済みの sender。RTX の有無を切り替える
+        const { sender, sendRtp, srtp } = createConnectedRtpSender({
+          srtpLoopback: true,
+          rtpHeaderExtensionMode: mode,
+        });
+        sender.prepareSend({
+          ...midAndTwccNegotiation(4),
+          codecs: rtx
+            ? [createAudioCodec(), createRtxCodec()]
+            : [createAudioCodec()],
+        });
+        await sender.sendRtp(createRtpPacket(1, 960));
+        await sender.sendRtp(
+          forwardedPacket(2, 0xabcd as ExtensionProfile, [
+            { id: 0, payload: Buffer.from([1, 2, 3, 4]) },
+          ]),
+        );
+        await sender.sendRtp(
+          forwardedPacket(3, 0x1003 as ExtensionProfile, [
+            { id: 12, payload: Buffer.from([5]) },
+          ]),
+        );
+        const firsts = sentRtpHeaders(sendRtp).map(extensionPartOf);
+
+        // Act: 汎用 profile と appbits のパケットを NACK し、続けて拡張のないパケットを送る
+        const lost = sentRtpHeaders(sendRtp)
+          .slice(1, 3)
+          .map((h) => h.sequenceNumber);
+        sender.handleRtcpPacket(
+          new RtcpTransportLayerFeedback({
+            feedback: new GenericNack({
+              lost,
+              senderSsrc: 1,
+              mediaSourceSsrc: sender.ssrc,
+            }),
+          }),
+        );
+        await setTimeout(10);
+        await sender.sendRtp(createRtpPacket(4, 4 * 960));
+        const all = sentRtpHeaders(sendRtp);
+        // 同じ SSRC の再送は受信済みの index なので SRTP の replay として拒否される (RFC 3711 §3.3.2)。それ以外の失敗はない
+        expect(
+          srtp!.failures.filter(
+            (f) => rtx || f.error.name !== "SrtpReplayError",
+          ),
+        ).toEqual([]);
+        sender.stop();
+        return { firsts, resent: all.slice(3, 5), last: all[5]!, all };
+      };
+
+      for (const rtx of [true, false]) {
+        const { firsts, resent, last, all } = await run(rtx);
+
+        // Assert: 再送は RTX なら RTX の SSRC、なしなら元の SSRC で 2 件送られる
+        expect(resent).toHaveLength(2);
+        // Assert: 再送の profile と TWCC 以外の要素は初回と同じ (RTX は repaired RID がないので MID / 転送要素のまま)
+        expect(resent.map(extensionPartOf).map(withoutTwcc)).toEqual(
+          firsts.slice(1, 3).map(withoutTwcc),
+        );
+        if (mode === "passthrough") {
+          // Assert: passthrough の汎用ブロックは再送でも profile とブロックを変えない
+          expect(resent[0]!.extensionProfile).toBe(0xabcd);
+          expect(resent[0]!.extensions).toEqual([
+            { id: 0, payload: Buffer.from([1, 2, 3, 4]) },
+          ]);
+        }
+        // Assert: TWCC 連番は TWCC を載せたパケットだけで 1 ずつ進む (passthrough の汎用ブロックは初回も再送も使わない)
+        const twccs = all
+          .map((h) =>
+            (h.extensionProfile as number) === 0xabcd
+              ? undefined
+              : h.extensions.find((e) => e.id === 3)?.payload.readUInt16BE(0),
+          )
+          .filter((v) => v !== undefined);
+        const expectedTwcc = mode === "passthrough" ? 4 : 6;
+        expect(twccs).toHaveLength(expectedTwcc);
+        expect(twccs).toEqual(twccs.map((_, i) => twccs[0]! + i));
+        expect(last.extensionProfile).toBe(0xbede);
+      }
+    },
+  );
+
+  test("rtpHeaderExtensionMode の不正値は PeerConfig・sender options・setter のどこでも同じ TypeError になり、値は変わらない", async () => {
+    // Arrange: 既知でない値と、passthrough の sender
+    const invalid = "forward" as "passthrough";
+    const message =
+      "rtpHeaderExtensionMode must be one of standard, passthrough";
+    const sender = new RTCRtpSender("audio", {
+      rtpHeaderExtensionMode: "passthrough",
+    });
+
+    // Act / Assert: PeerConfig・options・setter の 3 か所で同じ TypeError になる
+    const errors = [
+      () => new RTCPeerConnection({ rtpHeaderExtensionMode: invalid }),
+      () => new RTCRtpSender("audio", { rtpHeaderExtensionMode: invalid }),
+      () => {
+        sender.rtpHeaderExtensionMode = invalid;
+      },
+    ].map((act) => {
+      try {
+        act();
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    });
+    for (const error of errors) {
+      expect(error).toBeInstanceOf(TypeError);
+      expect((error as TypeError).message).toBe(message);
+    }
+    // Assert: setter が拒否した後も値は passthrough のまま、正しい値は代入できる
+    expect(sender.rtpHeaderExtensionMode).toBe("passthrough");
+    sender.rtpHeaderExtensionMode = "standard";
+    expect(sender.rtpHeaderExtensionMode).toBe("standard");
+    sender.stop();
+  });
+
+  test("rtpHeaderExtensionMode は既定 standard で、指定した値が新しい sender に渡り、setConfiguration 後は以降の sender に使われる", async () => {
+    // Arrange: 既定の PeerConnection と passthrough を指定した PeerConnection
+    const defaults = new RTCPeerConnection();
+    const passthrough = new RTCPeerConnection({
+      rtpHeaderExtensionMode: "passthrough",
+    });
+
+    // Act: それぞれ transceiver を作り、既定側は setConfiguration で passthrough に変えてもう 1 つ作る
+    const defaultSender = defaults.addTransceiver("audio").sender;
+    const passthroughSender = passthrough.addTransceiver("audio").sender;
+    defaults.setConfiguration({ rtpHeaderExtensionMode: "passthrough" });
+    const laterSender = defaults.addTransceiver("audio").sender;
+
+    // Assert: 既定は standard、指定は passthrough、変更は以降の sender だけに効く
+    expect(defaultSender.rtpHeaderExtensionMode).toBe("standard");
+    expect(passthroughSender.rtpHeaderExtensionMode).toBe("passthrough");
+    expect(laterSender.rtpHeaderExtensionMode).toBe("passthrough");
+    expect(defaults.getConfiguration().rtpHeaderExtensionMode).toBe(
+      "passthrough",
+    );
+    // Assert: 未知の値は TypeError
+    expect(
+      () =>
+        new RTCPeerConnection({
+          rtpHeaderExtensionMode: "forward" as "passthrough",
+        }),
+    ).toThrow(TypeError);
+    await defaults.close();
+    await passthrough.close();
+  });
+
+  test("two-byte form の判定は交渉した extension や RID が変わると計算し直す", async () => {
+    // Arrange: RID (id 4) を交渉した sender。RID は短いので one-byte で送る
+    const { sender, sendRtp } = createConnectedRtpSender({ rid: true });
+    sender.setParameters({ encodings: [{ rid: "high" }] });
+    const negotiate = (...ids: [number, string][]) =>
+      sender.prepareSend({
+        codecs: [createAudioCodec()],
+        headerExtensions: ids.map(
+          ([id, uri]) => new RTCRtpHeaderExtensionParameters({ id, uri }),
+        ),
+      });
+    const rid: [number, string] = [4, RTP_EXTENSION_URI.sdesRTPStreamID];
+    const profiles = () =>
+      sentRtpHeaders(sendRtp).map((header) => header.extensionProfile);
+
+    // Act: 同じ条件で 2 回送る
+    await sender.sendRtp(createRtpPacket(1, 1000));
+    await sender.sendRtp(createRtpPacket(2, 2000));
+    // Act: パケットに載らない ID 20 の extension を交渉し直して送り、外して送る
+    negotiate(rid, [20, "urn:pbt:unused"]);
+    await sender.sendRtp(createRtpPacket(3, 3000));
+    negotiate(rid);
+    await sender.sendRtp(createRtpPacket(4, 4000));
+    // Act: RID を 17 octet にして送り、短い RID に戻して送る
+    sender.setParameters({ encodings: [{ rid: "r".repeat(17) }] });
+    await sender.sendRtp(createRtpPacket(5, 5000));
+    sender.setParameters({ encodings: [{ rid: "low" }] });
+    await sender.sendRtp(createRtpPacket(6, 6000));
+    // Act: パケットに載らない extension (id 5) の ID を、渡した配列の中でその場で 20 に変えて送り、5 に戻して送る
+    const unused = new RTCRtpHeaderExtensionParameters({
+      id: 5,
+      uri: "urn:pbt:unused",
+    });
+    sender.prepareSend({
+      codecs: [createAudioCodec()],
+      headerExtensions: [
+        new RTCRtpHeaderExtensionParameters({ id: rid[0], uri: rid[1] }),
+        unused,
+      ],
+    });
+    await sender.sendRtp(createRtpPacket(7, 7000));
+    unused.id = 20;
+    await sender.sendRtp(createRtpPacket(8, 8000));
+    unused.id = 5;
+    await sender.sendRtp(createRtpPacket(9, 9000));
+
+    // Assert: 入力が変わるたびに形式が切り替わり、同じ入力の間は同じ形式のまま。配列の同一性ではなく値で判定する
+    expect(profiles()).toEqual([
+      0xbede, 0xbede, 0x1000, 0xbede, 0x1000, 0xbede, 0xbede, 0x1000, 0xbede,
+    ]);
     sender.stop();
   });
 });
@@ -2878,3 +3417,68 @@ describe("media/rtpSender RTT from Receiver Reports", () => {
     expect(stats?.roundTripTimeMeasurements).toBe(1);
   });
 });
+
+/** TWCC (id 3)、MID (id `midId`, MID "0") と {@link forwardableExtensions} を交渉する送信準備。 */
+function midAndTwccNegotiation(midId: number) {
+  return {
+    codecs: [createAudioCodec()],
+    muxId: "0",
+    headerExtensions: [
+      new RTCRtpHeaderExtensionParameters({
+        id: 3,
+        uri: RTP_EXTENSION_URI.transportWideCC,
+      }),
+      new RTCRtpHeaderExtensionParameters({
+        id: midId,
+        uri: RTP_EXTENSION_URI.sdesMid,
+      }),
+      ...forwardableExtensions(),
+    ],
+  };
+}
+
+/** 転送パケットの要素として使う交渉済みの extension (video-orientation 12、dependency descriptor 13)。 */
+function forwardableExtensions() {
+  return [
+    new RTCRtpHeaderExtensionParameters({
+      id: 12,
+      uri: RTP_EXTENSION_URI.videoOrientation,
+    }),
+    new RTCRtpHeaderExtensionParameters({
+      id: 13,
+      uri: RTP_EXTENSION_URI.dependencyDescriptor,
+    }),
+  ];
+}
+
+/** 送ったヘッダーの拡張部分 (profile と id・バイト列)。 */
+function extensionPartOf(h: RtpHeader) {
+  return {
+    profile: h.extensionProfile,
+    extensions: h.extensions.map((e) => [e.id, [...e.payload]] as const),
+  };
+}
+
+/** hop-by-hop の TWCC (id 3) を除いた拡張部分。 */
+function withoutTwcc(part: ReturnType<typeof extensionPartOf>) {
+  return { ...part, extensions: part.extensions.filter(([id]) => id !== 3) };
+}
+
+/** 転送元から受け取った想定の、拡張つき RTP パケット。 */
+function forwardedPacket(
+  seq: number,
+  profile: ExtensionProfile,
+  extensions: Extension[],
+) {
+  return new RtpPacket(
+    new RtpHeader({
+      sequenceNumber: seq,
+      timestamp: seq * 960,
+      payloadType: 96,
+      extension: true,
+      extensionProfile: profile,
+      extensions,
+    }),
+    Buffer.from("payload"),
+  );
+}

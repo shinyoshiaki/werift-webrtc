@@ -52,7 +52,7 @@ deserialize only
 
 ### extensionProfile
 
-> **extensionProfile**: `ExtensionProfile` = `ExtensionProfiles.OneByte`
+> **extensionProfile**: [`ExtensionProfile`](../type-aliases/ExtensionProfile.md) = `ExtensionProfiles.OneByte`
 
 ***
 

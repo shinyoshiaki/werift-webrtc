@@ -10,7 +10,10 @@
 
 Header extensions of an outgoing packet: the negotiated ones this sender
 writes (MID, RID, repaired RID, placeholders for TWCC / abs-send-time),
-then the input packet's other extensions, sorted by id.
+then the input packet's other extensions, sorted by id. `original` uses the
+IDs of `negotiated` (see [mapForwardedHeaderExtensions](mapForwardedHeaderExtensions.md)). A MID / RID /
+repaired RID given in `ids` is never replaced by one of `original`: a
+receiver routes the packet by it.
 
 TWCC and abs-send-time are hop-by-hop: a forwarded packet's values are not
 kept, so the new transport-wide sequence assigned at send time is not

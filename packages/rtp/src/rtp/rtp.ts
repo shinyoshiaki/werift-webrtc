@@ -8,8 +8,37 @@ export const ExtensionProfiles = {
   OneByte: 0xbede, // 48862
   TwoByte: 0x1000, // 4096
 } as const;
-type ExtensionProfile =
+export type ExtensionProfile =
   (typeof ExtensionProfiles)[keyof typeof ExtensionProfiles];
+
+/**
+ * RFC 8285 limits of the two header extension forms: the one-byte form
+ * (§4.2) carries IDs 1-14 (15 is reserved) and 1-16 data octets, the
+ * two-byte form (§4.3) IDs 1-255 and 0-255 data octets. ID 0 is padding in
+ * both.
+ */
+export const HeaderExtensionLimits = {
+  oneByteMaxId: 14,
+  oneByteMaxLength: 16,
+  twoByteMaxId: 255,
+  twoByteMaxLength: 255,
+} as const;
+
+/**
+ * Whether `profile` is the RFC 8285 two-byte form: `0x100` followed by the
+ * 4-bit "appbits" (§4.3), so 0x1000-0x100F.
+ * @see tests/rtp/packet.test.ts "two-byte header の appbits (0x1001) も two-byte として読み書きする"
+ */
+export function isTwoByteExtensionProfile(profile: number) {
+  return (profile & 0xfff0) === ExtensionProfiles.TwoByte;
+}
+
+/** The form `profile` serializes with: one-byte, two-byte or another profile. */
+function extensionForm(profile: number) {
+  if (profile === ExtensionProfiles.OneByte) return "oneByte";
+  if (isTwoByteExtensionProfile(profile)) return "twoByte";
+  return "other";
+}
 
 const seqNumOffset = 2;
 const timestampOffset = 4;
@@ -180,9 +209,9 @@ export class RtpHeader {
       currOffset += 2;
       assertRtpPacketLength(rawPacket, currOffset + extensionLength);
 
-      switch (h.extensionProfile) {
+      switch (extensionForm(h.extensionProfile)) {
         // RFC 8285 RTP One Byte Header Extension
-        case ExtensionProfiles.OneByte:
+        case "oneByte":
           {
             const end = currOffset + extensionLength;
             while (currOffset < end) {
@@ -195,7 +224,12 @@ export class RtpHeader {
               const len =
                 (rawPacket[currOffset] & (rawPacket[currOffset] ^ 0xf0)) + 1; // and not &^
               currOffset++;
-              if (extId === 0xf) {
+              // RFC 8285 §4.2: ID 15 (reserved) and ID 0 with a non-zero
+              // length field end the block; neither element is kept, and the
+              // payload still starts after the whole block.
+              // Test: tests/rtp/packet.test.ts "one-byte の ID 15 と、長さフィールドが 0 でない ID 0 の要素で拡張ブロックの解析を終え、payload はブロックの後から読む ($name)"
+              if (extId === 0xf || extId === 0) {
+                currOffset = end;
                 break;
               }
               if (currOffset + len > end) {
@@ -211,7 +245,7 @@ export class RtpHeader {
           }
           break;
         // RFC 8285 RTP Two Byte Header Extension
-        case ExtensionProfiles.TwoByte:
+        case "twoByte":
           {
             const end = currOffset + extensionLength;
             while (currOffset < end) {
@@ -271,19 +305,20 @@ export class RtpHeader {
 
     if (extensions.length > 0 || this.extension === true) {
       let extSize = 4;
-      switch (extensionProfile) {
-        case ExtensionProfiles.OneByte:
+      switch (extensionForm(extensionProfile)) {
+        case "oneByte":
           for (const extension of extensions) {
             extSize += 1 + extension.payload.length;
           }
           break;
-        case ExtensionProfiles.TwoByte:
+        case "twoByte":
           for (const extension of extensions) {
             extSize += 2 + extension.payload.length;
           }
           break;
         default:
-          extSize += extensions[0].payload.length;
+          // RFC 3550 §5.3.1: a generic profile may carry an empty block.
+          extSize += extensions[0]?.payload.length ?? 0;
       }
       size += Math.floor((extSize + 3) / 4) * 4;
     }
@@ -326,12 +361,22 @@ export class RtpHeader {
       offset += 4;
       const startExtensionsPos = offset;
 
-      switch (this.extensionProfile) {
-        case ExtensionProfiles.OneByte:
+      switch (extensionForm(this.extensionProfile)) {
+        case "oneByte":
           for (const extension of this.extensions) {
             if (extension.payload.length < 1) {
               throw new Error(
                 "RTP one-byte header extension length must be at least 1 octet",
+              );
+            }
+            // Test: tests/rtp/packet.test.ts "one-byte header に入らない ID や長さは書かずに例外にする ($name)"
+            if (
+              extension.id < 1 ||
+              extension.id > HeaderExtensionLimits.oneByteMaxId ||
+              extension.payload.length > HeaderExtensionLimits.oneByteMaxLength
+            ) {
+              throw new Error(
+                `RTP one-byte header extension cannot carry id ${extension.id} with ${extension.payload.length} octets (RFC 8285: id 1-14, 1-16 octets); use the two-byte form`,
               );
             }
             buf.writeUInt8(
@@ -342,8 +387,17 @@ export class RtpHeader {
             offset += extension.payload.length;
           }
           break;
-        case ExtensionProfiles.TwoByte: // 1バイトで収まらなくなった歴史的経緯
+        case "twoByte": // 1バイトで収まらなくなった歴史的経緯
           for (const extension of this.extensions) {
+            if (
+              extension.id < 1 ||
+              extension.id > HeaderExtensionLimits.twoByteMaxId ||
+              extension.payload.length > HeaderExtensionLimits.twoByteMaxLength
+            ) {
+              throw new Error(
+                `RTP two-byte header extension cannot carry id ${extension.id} with ${extension.payload.length} octets (RFC 8285: id 1-255, 0-255 octets)`,
+              );
+            }
             buf.writeUInt8(extension.id, offset++);
             buf.writeUInt8(extension.payload.length, offset++);
             extension.payload.copy(buf, offset);
@@ -351,12 +405,13 @@ export class RtpHeader {
           }
           break;
         default: {
-          const extLen = this.extensions[0].payload.length;
-          if (extLen % 4 != 0) {
+          // Test: tests/rtp/packet.test.ts "汎用 profile で拡張ブロックが空のヘッダーは長さ 0 の拡張として書き、読み戻せる"
+          const block = this.extensions[0]?.payload ?? Buffer.alloc(0);
+          if (block.length % 4 != 0) {
             throw new Error();
           }
-          this.extensions[0].payload.copy(buf, offset);
-          offset += extLen;
+          block.copy(buf, offset);
+          offset += block.length;
         }
       }
 
