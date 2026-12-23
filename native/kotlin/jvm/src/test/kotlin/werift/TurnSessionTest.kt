@@ -190,6 +190,8 @@ class TurnSessionTest {
         // Act / Assert: 壊れた入力と、direct でない buffer
         assertFailsWith<NativeException> { session.step(0.0, broken) }
         assertFailsWith<IllegalArgumentException> { session.step(0.0, ByteBuffer.allocate(1)) }
+        // Act / Assert: 負の時刻の入力（System.nanoTime() は負にもなる）
+        assertFailsWith<NativeException> { session.step(-1.0, fromClient(bindingRequest())) }
         // Act / Assert: 別の thread からの呼び出し
         var error: Throwable? = null
         thread { error = runCatching { session.close() }.exceptionOrNull() }.join()

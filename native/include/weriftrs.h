@@ -42,10 +42,10 @@ typedef struct WeriftrsTurnSession WeriftrsTurnSession;
 WeriftrsTurnSession *weriftrs_turn_new(const uint8_t *config, size_t config_len);
 
 /*
- * Handles a batch of TurnInput at now_ms (any monotonic clock), then the timer
- * when it is due. Returns the size of the waiting TurnOutput batch, or a
- * negative code. When the size is larger than out_capacity nothing was copied:
- * call weriftrs_turn_take with a larger buffer. After a failure the outputs of
+ * Handles a batch of TurnInput at now_ms (a monotonic clock, never negative),
+ * then the timer when it is due. Returns the size of the waiting TurnOutput
+ * batch, or a negative code. When the size is larger than out_capacity nothing
+ * was copied: call weriftrs_turn_take with a larger buffer. After a failure the outputs of
  * the inputs before it wait there as well.
  */
 int64_t weriftrs_turn_step(WeriftrsTurnSession *session, double now_ms,

@@ -317,6 +317,7 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 | 7-N7: RTP / RTCP のメディアの縦切り | packet・codec の depacketizer・jitter buffer・NACK・TWCC など、すでにマーカー付きのものを、セッション単位の製品 facade にまとめる | セッションの単位（SSRC ごと、transceiver ごと） |
 | 7d: sctp `chunk.ts` | 継承したフィールドの再宣言、`BaseInitChunk` / `BaseParamsChunk` の継承、クラス値経由の static `type` を直す | 公開のクラス階層の変更範囲。7-N6 の前に行う |
 | TURN server の堅牢化（develop からある挙動） | ・nonce の Map に上限がなく、期限切れを探すときに全件を調べる<br>・peer のアドレス種別を、relay ではなく client と比べている（`hasSameAddressFamily`）<br>・dual-stack の `NodeTurnServer` に IPv4 で来た client は、IPv4-mapped の表記のままなので、IPv4 の peer への CreatePermission が 443 になる（ネイティブの facade は IPv4 に直している） | nonce に上限を付けるか、HMAC で検証する stateless な nonce にするか |
+| ICE のテストのメモリ枯渇（develop からある不具合、優先） | `packages/ice/tests/ice/turn-restart.test.ts` が、まれに CPU を使い続けてヒープの上限に達し、worker が SIGABRT で終わる（develop の複製で 120 回中 3 回）。30 秒の test timeout も働かないので、timer に戻らない繰り返しがあると見られる。原因の行は未特定で、製品コードなら relay だけの接続の ICE restart でプロセスが止まりうる。<br>・再現: `NODE_OPTIONS=--max-old-space-size=600` を付け、`--retry=0` で並列に 100 回以上実行する（1〜3%）<br>・PBT の案: restart・allocation の完了・end-of-candidates・候補の到着・close の順序と間隔を変え、「`connect()` は必ず決着する」「一定時間内に timer が動く」「検査の回数に上限がある」を確かめる | 原因がテストの補助コードか製品コードか。7-N4 とは独立に着手できる |
 | 後回し（JS の API 側の整理） | W2、7a（webrtc の routing・negotiation）、7b（stats。`RTCStatsReport` は W3C の maplike の公開 API で、合成にすると `instanceof Map` が変わる）、7c（rtp `transport.ts`・dtls `objectSummary.ts`）、計画 3 の `Event` の 6 件 | 縦切りで必要になったときに起票する |
 
 ## 7. 見直し条件

@@ -613,3 +613,13 @@ Rust の fmt・clippy、Swift、Android、`native:pbt:deep`、package のテス�
 | Kotlin/JVM の実動作 | 同上 | 15 件すべて PASSED |
 
 実行時間は `native:check` が 12 秒、`native:smoke` が 14 秒で、残りはキューの待ち時間である。
+
+### 6.6 確認レビュー（8 回目）の指摘への対応
+
+修正が必要な問題はないという結果だった。任意の提案のうち、このチケットで作った説明の不一致だけを直した。ライブラリの挙動は変えていない。
+
+- **IPv4-mapped の例外**: Swift の `TurnSession` に、IPv6 の client が IPv4 の peer を指定したときは、`sendRelay` の宛先が `::ffff:a.b.c.d` になることを書いた。
+- **時刻は 0 以上**: Swift・Kotlin・Rust・C ヘッダ・README で、「どの monotonic clock でもよい」を改めた。負の時刻で渡した入力は処理されず、エラーになる。Kotlin と README には、`System.nanoTime()` は起点との差を渡すことも書いた。Kotlin の `misuseThrowsAndKeepsTheSession` に、負の時刻の入力が例外になることを足した。
+- **別チケットに回すもの**: ICE のテストのメモリ枯渇（develop からある不具合。優先）は、再現方法と PBT の案を後続プラン 6.2 の候補に足した。原因は調べていない。nonce の上限と、dual-stack の `NodeTurnServer` の 443 は、すでに同じ表にある。
+
+`npm run native:check`（471 passed）、`npm run native:smoke`（C 26 手順、Rust、Kotlin 15 件）、`-- swift`、`cargo fmt --check`、`cargo clippy -D warnings`、`cargo doc` は、すべて終了コード 0 だった（ログは `/tmp/v98/`）。`packages/*` は変えていないので、package のテスト・`sans-io:scriptc`・`doc:check` は再実行していない。Android 向けのビルドと E2E も実行していない。iOS と Android の実機は未確認のままである。

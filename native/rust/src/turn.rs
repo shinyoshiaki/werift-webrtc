@@ -62,7 +62,8 @@ impl TurnServer {
         })
     }
 
-    /// Handles one input at `now_ms` (any monotonic clock in milliseconds).
+    /// Handles one input at `now_ms` (a monotonic clock in milliseconds, never
+    /// negative: that is an [`Error::InvalidArgument`]).
     pub fn handle(&mut self, now_ms: f64, input: &TurnInput<'_>, out: &mut Vec<u8>) -> Result<(), Error> {
         let id = self.id;
         // SAFETY: every pointer comes from a live slice with its length.

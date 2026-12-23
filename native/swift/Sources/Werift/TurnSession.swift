@@ -19,7 +19,9 @@ public struct NativeError: Error, Equatable, CustomStringConvertible {
 /// A client is known by its transport and address alone: connect at most one
 /// listening socket per transport, and use a session of its own for every
 /// other one. An address may be written in any form; the outputs use one form
-/// without a zone ID or an IPv4-mapped address (see `Address`).
+/// without a zone ID (see `Address`). An IPv4-mapped address becomes its IPv4
+/// address, except as the peer of an IPv6 client: `sendRelay` then names it
+/// `::ffff:a.b.c.d`, which an IPv4-only socket must send to as IPv4.
 ///
 /// A session belongs to the thread that created it: every call from another
 /// thread throws. Use a thread of your own, not a task or the main thread,
@@ -38,7 +40,8 @@ public final class TurnSession {
     deinit { weriftrs_turn_free(session) }
 
     /// Handles the inputs, then the timer when it is due. `now` is in
-    /// milliseconds on any monotonic clock.
+    /// milliseconds on a monotonic clock that is never negative: an input
+    /// at a negative time throws and is not handled.
     public func step(now: Double, inputs: [TurnInput] = []) throws -> [TurnOutput] {
         let session = try open()
         var writer = WireWriter()

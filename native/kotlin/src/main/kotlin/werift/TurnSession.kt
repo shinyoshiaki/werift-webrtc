@@ -35,7 +35,9 @@ class TurnSession(config: TurnServerConfig, outputCapacity: Int = 256 * 1024) : 
      * Handles the [TurnInput]s encoded in [inputs], which must be a direct
      * buffer, from index 0 to its position; then the timer when it is due.
      * Returns the encoded [TurnOutput]s, valid until the next call. [nowMs]
-     * comes from any monotonic clock.
+     * comes from a monotonic clock that is never negative: an input at a
+     * negative time throws and is not handled. `System.nanoTime()` may be negative, so pass
+     * the time since a start value: `(System.nanoTime() - start) / 1e6`.
      */
     fun step(nowMs: Double, inputs: ByteBuffer): ByteBuffer {
         require(inputs.isDirect) { "inputs must be a direct buffer" }

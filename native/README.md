@@ -79,7 +79,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 
 ### 時刻と timer
 
-- 時刻は host が `now_ms`（ミリ秒、単調増加）で渡す。ライブラリは時計を読まない。
+- 時刻は host が `now_ms`（ミリ秒、単調増加、0 以上）で渡す。負の時刻で渡した入力は処理されず、`INVALID_ARGUMENT` になる。JVM の `System.nanoTime()` は負にもなるので、起点との差を渡す。ライブラリは時計を読まない。
 - 入力を渡すたびに `*_poll_timeout` を読み、その時刻に `*_timer` を呼ぶ。負の値なら timer は要らない。
 
 ### 出力のエンコード
