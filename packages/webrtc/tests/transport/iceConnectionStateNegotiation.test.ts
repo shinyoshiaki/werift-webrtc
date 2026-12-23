@@ -266,3 +266,144 @@ describe("a transceiver the answerer stopped before its answer", () => {
     },
   );
 });
+
+// Gathering no longer moves the ICE state, so a transport without an m-line in
+// the answer stays "new"; it must not hold the state of the session back.
+describe("transports the session does not use", () => {
+  /** Act: offerer の offer を answerer が受け、answer で確定する。 */
+  async function negotiate(
+    offerer: RTCPeerConnection,
+    answerer: RTCPeerConnection,
+    beforeAnswer = () => {},
+  ) {
+    await offerer.setLocalDescription(await offerer.createOffer());
+    await answerer.setRemoteDescription(offerer.localDescription!);
+    beforeAnswer();
+    await answerer.setLocalDescription(await answerer.createAnswer());
+    await offerer.setRemoteDescription(answerer.localDescription!);
+  }
+
+  const additions = {
+    "audio and video": (pc: RTCPeerConnection) => {
+      pc.addTransceiver("audio");
+      pc.addTransceiver("video");
+    },
+    "a DataChannel": (pc: RTCPeerConnection) => {
+      pc.createDataChannel("later");
+    },
+  };
+  const rows = (["max-bundle", "max-compat", "disable"] as const).flatMap(
+    (bundlePolicy) =>
+      (["audio and video", "a DataChannel"] as const).flatMap((what) =>
+        (["before the offer", "after the offer"] as const).map((when) => ({
+          bundlePolicy,
+          what,
+          when,
+          adds: `${what} ${when}`,
+        })),
+      ),
+  );
+
+  test.each(rows)(
+    "what the answerer adds outside the offer does not hold back connected ($bundlePolicy, $adds)",
+    async ({ bundlePolicy, what, when }) => {
+      // Arrange: audio だけを offer する offerer と、それ以外も用意する answerer
+      const offerer = createLoopbackPeer({ bundlePolicy });
+      const answerer = createLoopbackPeer({ bundlePolicy });
+      const records = [offerer, answerer].map(recordIceConnectionStates);
+      offerer.addTransceiver("audio");
+      const add = () => additions[what](answerer);
+      try {
+        // Act: offer の適用の前または後に追加してから、audio だけの交渉を確定する
+        if (when === "before the offer") add();
+        await negotiate(
+          offerer,
+          answerer,
+          when === "after the offer" ? add : undefined,
+        );
+        await waitForConnected(offerer, answerer);
+
+        // Assert: 交渉していない transport を待たず、両側とも checking → connected になる
+        for (const { states } of records) {
+          expect(states).toEqual(["checking", "connected"]);
+        }
+
+        // Act: answerer が追加したものを自分の offer で交渉する
+        await negotiate(answerer, offerer);
+        await waitUntil(
+          () =>
+            answerer.iceTransports.every(({ state }) => state === "connected"),
+          "the added transports did not connect",
+        );
+
+        // Assert: 追加した transport もつながり、最後は両側とも connected になる
+        await waitUntil(
+          () =>
+            [offerer, answerer].every(
+              (pc) => pc.iceConnectionState === "connected",
+            ),
+          "iceConnectionState did not return to connected",
+        );
+      } finally {
+        await Promise.all([offerer.close(), answerer.close()]);
+      }
+    },
+  );
+
+  /** Arrange: audio と DataChannel が別々の transport でつながった 2 つの peer。 */
+  async function arrangeConnected() {
+    const offerer = createLoopbackPeer({ bundlePolicy: "disable" });
+    const answerer = createLoopbackPeer({ bundlePolicy: "disable" });
+    offerer.addTransceiver("audio");
+    offerer.createDataChannel("first");
+    await negotiate(offerer, answerer);
+    await waitForConnected(offerer, answerer);
+    return { offerer, answerer, record: recordIceConnectionStates(offerer) };
+  }
+
+  test.each(["offer", "pranswer"] as const)(
+    "a re-offer that adds a transport, rolled back after its %s, keeps connected",
+    async (until) => {
+      // Arrange: 接続済みの 2 つの peer
+      const { offerer, answerer, record } = await arrangeConnected();
+      try {
+        // Act: video を足して re-offer し (pranswer まで進め)、rollback する
+        offerer.addTransceiver("video");
+        await offerer.setLocalDescription(await offerer.createOffer());
+        if (until === "pranswer") {
+          await answerer.setRemoteDescription(offerer.localDescription!);
+          const { sdp } = await answerer.createAnswer();
+          await answerer.setLocalDescription({ type: "pranswer", sdp });
+          await offerer.setRemoteDescription(answerer.localDescription!);
+        }
+        await offerer.setLocalDescription({ type: "rollback" } as never);
+
+        // Assert: 確定済みの session は接続したままで、connected から動かない
+        expect(offerer.signalingState).toBe("stable");
+        expect(offerer.iceConnectionState).toBe("connected");
+        expect(offerer.connectionState).toBe("connected");
+        expect(record.states).toEqual([]);
+      } finally {
+        await Promise.all([offerer.close(), answerer.close()]);
+      }
+    },
+  );
+
+  test("a restarted transport of the session still counts as checking", async () => {
+    // Arrange: 接続済みの 2 つの peer
+    const { offerer, answerer, record } = await arrangeConnected();
+    try {
+      // Act: 2 つの transport のうち片方だけ ICE restart する
+      offerer.iceTransports[0].restart();
+
+      // Assert: 確定済みの m-line の transport が new に戻ったので checking になる
+      expect(offerer.iceTransports.map(({ state }) => state)).toEqual([
+        "new",
+        "connected",
+      ]);
+      expect(record.states).toEqual(["checking"]);
+    } finally {
+      await Promise.all([offerer.close(), answerer.close()]);
+    }
+  });
+});

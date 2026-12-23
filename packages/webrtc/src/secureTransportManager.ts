@@ -12,6 +12,7 @@ import type { RTCRtpTransceiver, TransceiverManager } from "./media";
 import type { RTCStats } from "./media/stats";
 import type { SctpTransportManager } from "./sctpManager";
 import type { BundlePolicy, MediaDescription, SessionDescription } from "./sdp";
+import type { SDPManager } from "./sdpManager";
 import {
   type DtlsKeys,
   type DtlsState,
@@ -54,6 +55,7 @@ export class SecureTransportManager {
   private lastLocalCredentials?: { usernameFragment: string; password: string };
   private transceiverManager: TransceiverManager;
   private sctpManager: SctpTransportManager;
+  private sdpManager: SDPManager;
   private dtlsStateDisposers = new Map<RTCDtlsTransport, () => void>();
   /**
    * Every transport `createTransport` made that has not finished stopping
@@ -69,14 +71,17 @@ export class SecureTransportManager {
     config,
     transceiverManager,
     sctpManager,
+    sdpManager,
   }: {
     config: PeerConfig;
     transceiverManager: TransceiverManager;
     sctpManager: SctpTransportManager;
+    sdpManager: SDPManager;
   }) {
     this.config = config;
     this.transceiverManager = transceiverManager;
     this.sctpManager = sctpManager;
+    this.sdpManager = sdpManager;
 
     if (this.config.dtls) {
       const { keys } = this.config.dtls;
@@ -119,26 +124,47 @@ export class SecureTransportManager {
   }
 
   /**
-   * Every m-line of `transport` is rejected and its checks never started: it
-   * is kept for a later negotiation but connects nothing now, so no check
+   * The checks of `transport` never started, and the session in force
+   * (`SDPManager.answerInForce`) accepted no m-line on it: every one is
+   * rejected, or no answer has it yet (the application only added the
+   * transceiver / DataChannel, the offer is unanswered or was rolled back).
+   * It is kept for a later negotiation but connects nothing now, so no check
    * starts on it and it must not hold `iceConnectionState` at "checking".
-   * A transceiver that is only `stopping` is not rejected: the description
-   * in force still accepts its m-line (inactive), and the peer connects it.
+   *
+   * A transceiver that is only `stopping` still counts: the answer accepts
+   * its m-line (inactive), and the peer connects it. So does a transport
+   * whose ICE restarted ("new" again): the session is still on it.
    * Test: tests/transport/iceConnectionStateNegotiation.test.ts "a rejected m=application does not hold back connected ($bundlePolicy, BUNDLE line: $bundle)"
    * Test: tests/transport/iceConnectionStateNegotiation.test.ts "a transceiver stopped before the answer still connects ($bundlePolicy, $kinds, stops $stops)"
+   * Test: tests/transport/iceConnectionStateNegotiation.test.ts "what the answerer adds outside the offer does not hold back connected ($bundlePolicy, $adds)"
+   * Test: tests/transport/iceConnectionStateNegotiation.test.ts "a restarted transport of the session still counts as checking"
    * @internal
    */
-  isIdleRejected(transport: RTCDtlsTransport) {
+  isIdle(transport: RTCDtlsTransport) {
     if (transport.iceTransport.state !== "new") return false;
-    const { sctpTransport, applicationRejected } = this.sctpManager;
-    if (sctpTransport?.dtlsTransport === transport && !applicationRejected) {
+    const answer = this.sdpManager.answerInForce;
+    if (!answer) return true;
+    const accepted = (mid?: string | null, mLineIndex?: number) =>
+      answer.media.some(
+        (media, index) =>
+          media.port !== 0 &&
+          (media.rtp.muxId ? media.rtp.muxId === mid : mLineIndex === index),
+      );
+    const sctp = this.sctpManager.sctpTransport;
+    if (
+      sctp?.dtlsTransport === transport &&
+      accepted(sctp.mid, sctp.mLineIndex)
+    ) {
       return false;
     }
     return !this.transceiverManager
       .getTransceivers()
       .some(
         (t) =>
-          t.dtlsTransport === transport && !t.stopped && !t.pendingRejection,
+          t.dtlsTransport === transport &&
+          !t.stopped &&
+          !t.pendingRejection &&
+          accepted(t.mid, t.mLineIndex),
       );
   }
 
@@ -799,7 +825,7 @@ export class SecureTransportManager {
   // https://w3c.github.io/webrtc-pc/#dom-rtciceconnectionstate
   updateIceConnectionState() {
     const transports = this.dtlsTransports.filter(
-      (transport) => !this.isIdleRejected(transport),
+      (transport) => !this.isIdle(transport),
     );
     const all = transports.map((transport) => transport.iceTransport);
     let newState: RTCIceConnectionState;

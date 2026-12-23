@@ -32,6 +32,33 @@ export const MODEL_SCENES: (Scene & { name: string; ref: string })[] = [
     ] as Op[],
   })),
   {
+    name: "what the answerer adds outside the offer does not hold iceConnectionState back",
+    ref: "2.1-T2; origin: gathering no longer moves the ICE state",
+    start: "unnegotiated",
+    bundle: "disable",
+    ops: [
+      ["a", "offer"],
+      ["b", "addSendonly", { kind: "video" }],
+      ["b", "answer"],
+      ["b", "offer"],
+      ["a", "answer"],
+    ],
+  },
+  {
+    name: "a re-offer that adds a transport, rolled back after its pranswer, leaves iceConnectionState connected",
+    ref: "2.1-T2; origin: gathering no longer moves the ICE state",
+    start: "unnegotiated",
+    bundle: "disable",
+    ops: [
+      ["a", "offer"],
+      ["b", "answer"],
+      ["a", "addSendonly", { kind: "video" }],
+      ["a", "offer"],
+      ["b", "pranswer"],
+      ["a", "rollback"],
+    ],
+  },
+  {
     name: "an answer that kept only VP8 does not narrow the next offers of either peer",
     ref: "origin: issue 818 (RFC 8829 5.2.2): a later offer listed only the codecs the last answer kept",
     start: "connected",

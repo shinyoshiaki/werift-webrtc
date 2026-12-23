@@ -475,6 +475,7 @@ export class RTCPeerConnection extends EventTarget {
       config: this.config,
       sctpManager: this.sctpManager,
       transceiverManager: this.transceiverManager,
+      sdpManager: this.sdpManager,
     });
     this.remoteCandidates = new RemoteCandidates(
       this.sdpManager,
@@ -1992,12 +1993,6 @@ export class RTCPeerConnection extends EventTarget {
 
     // # configure direction
     if (["answer", "pranswer"].includes(description.type)) {
-      const application = description.media.find(
-        (media) => media.kind === "application",
-      );
-      if (application) {
-        this.sctpManager.applicationRejected = application.port === 0;
-      }
       // Only transceivers with an m-line in this answer are negotiated; one
       // the application added after the offer stays without a direction.
       const answeredMids = new Set(
@@ -2073,7 +2068,7 @@ export class RTCPeerConnection extends EventTarget {
       this.negotiation.settle();
       this.setSignalingState("have-local-pranswer");
     }
-    // The m-lines the answer rejected no longer count.
+    // The answer decides which transports count (`isIdle`).
     if (description.type !== "offer") {
       this.secureManager.updateIceConnectionState();
     }
@@ -2579,7 +2574,7 @@ export class RTCPeerConnection extends EventTarget {
           this.negotiation.settle();
           this.setSignalingState("have-remote-pranswer");
         }
-        // The m-lines the answer rejected no longer count.
+        // The answer decides which transports count (`isIdle`).
         if (remoteSdp.type !== "offer") {
           this.secureManager.updateIceConnectionState();
         }

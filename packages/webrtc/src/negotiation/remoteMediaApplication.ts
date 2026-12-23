@@ -407,9 +407,6 @@ export class RemoteMediaApplication {
     const accepted = new Set<RemoteMediaEntry>();
     for (const entry of entries) {
       const { remoteMedia, index: i, transceiver } = entry;
-      if (remoteMedia.kind === "application" && remoteSdp.type !== "offer") {
-        this.sctp.applicationRejected = remoteMedia.port === 0;
-      }
       if (transceiver) {
         if (remoteMedia.port !== 0) {
           if (

@@ -100,10 +100,11 @@ import {
  *   any operation (a pranswer or a rolled-back one included), whatever its
  *   track and `direction` did since.
  * - iceState: `iceConnectionState` is connected / completed only while every
- *   transport the last answer / pranswer negotiated has a selected pair
+ *   transport the answer in force negotiated has a selected pair
  *   (checked at each event and after each operation); and while no
  *   negotiation is pending and all of them are connected, it is connected /
- *   completed (a rejected m-line does not hold it back).
+ *   completed (a rejected m-line, or a transceiver / DataChannel no answer
+ *   has yet, does not hold it back).
  * - announced: the first local description of a peer without one (also after
  *   a rollback) announces, once applied, every candidate it carries, and the
  *   end of the candidates when gathering is complete.
@@ -1383,24 +1384,14 @@ export class ModelOracles implements Observer {
     ).toEqual([]);
     if (pc.signalingState !== "stable") return;
     const transports = answeredTransports(pc);
-    // アプリが足してまだ交渉していない transceiver / SCTP の transport は集約に入る
-    // (交渉後に検査する。createOffer が予約しただけの MID も未交渉)。
-    const answered = sectionsByMid(appliedAnswer(pc)?.sdp ?? "");
-    const sctp = pc.sctpTransport;
-    const rejected = /^m=application 0 /m.test(appliedAnswer(pc)?.sdp ?? "");
-    const unnegotiated =
-      pc
-        .getTransceivers()
-        .some((t) => !t.stopped && !answered.has(t.mid ?? undefined)) ||
-      (!!sctp && !rejected && !answered.has(sctp.mid));
     if (
-      unnegotiated ||
       !transports.length ||
       transports.some((t) => !isIceConnected(t.iceTransport.state))
     ) {
       return;
     }
-    // 交渉した transport がすべて接続済みなら、公開状態も connected / completed になる。
+    // 交渉した transport がすべて接続済みなら、公開状態も connected / completed になる
+    // (アプリが足してまだ交渉していない transceiver / SCTP の transport は待たない)。
     expect(
       isIceConnected(pc.iceConnectionState),
       `${label}: iceConnectionState is ${pc.iceConnectionState} while every negotiated transport is connected`,
@@ -1550,18 +1541,22 @@ export class ModelOracles implements Observer {
 const isIceConnected = (state: string) =>
   state === "connected" || state === "completed";
 
-/** The last applied answer / pranswer of `pc` (a local or a remote one). */
-const appliedAnswer = (pc: RTCPeerConnection) =>
+/**
+ * The answer the session of `pc` follows: the committed one, or the pranswer of
+ * a first negotiation (the transports a renegotiation pranswer adds wait for
+ * the final answer).
+ */
+const answerInForce = (pc: RTCPeerConnection) =>
   [
-    pc.pendingRemoteDescription,
-    pc.pendingLocalDescription,
     pc.currentRemoteDescription,
     pc.currentLocalDescription,
+    pc.pendingRemoteDescription,
+    pc.pendingLocalDescription,
   ].find((d) => d && d.type !== "offer");
 
-/** The transports of the m-lines the last applied answer / pranswer accepted. */
+/** The transports of the m-lines the answer in force accepted. */
 function answeredTransports(pc: RTCPeerConnection) {
-  const answer = appliedAnswer(pc);
+  const answer = answerInForce(pc);
   const transports = transportsByMid(pc);
   const accepted = new Set<RTCDtlsTransport>();
   for (const [mid, section] of sectionsByMid(answer?.sdp ?? "")) {

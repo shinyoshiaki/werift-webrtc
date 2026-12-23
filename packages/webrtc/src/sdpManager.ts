@@ -956,6 +956,22 @@ export class SDPManager {
     ].find((t): t is RTCDtlsTransport => !!t && t.state !== "closed");
   }
 
+  /**
+   * The answer the running session follows: the committed one, or the
+   * pranswer of a first negotiation. A renegotiation's pranswer is not in
+   * force: the transports it adds start with the final answer.
+   * @internal
+   */
+  get answerInForce(): SessionDescription | undefined {
+    const answers = [
+      this.currentLocalDescription,
+      this.currentRemoteDescription,
+      this.pendingLocalDescription,
+      this.pendingRemoteDescription,
+    ];
+    return answers.find((d) => d?.type === "answer" || d?.type === "pranswer");
+  }
+
   /**確定済み answer の BUNDLE tag (各 group の先頭 MID) */
   get negotiatedBundleTags(): string[] {
     const answer = [
