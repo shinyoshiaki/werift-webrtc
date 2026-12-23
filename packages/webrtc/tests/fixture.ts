@@ -44,6 +44,7 @@ import {
   type RetransmissionBudgetOptions,
   type RetransmissionHistoryOptions,
   RTCRtpSender,
+  type RTCRtpSenderOptions,
 } from "../src/media/rtpSender";
 import { GccBandwidthEstimator } from "../src/media/sender/estimators/gcc/gccBwe";
 import type {
@@ -121,6 +122,8 @@ export function createConnectedRtpSender(options?: {
   retransmissionHistory?: RetransmissionHistoryOptions;
   /** `RTCRtpSenderOptions.retransmissionBudget` */
   retransmissionBudget?: RetransmissionBudgetOptions;
+  /** `RTCRtpSenderOptions.rtpHeaderExtensionMode` */
+  rtpHeaderExtensionMode?: RTCRtpSenderOptions["rtpHeaderExtensionMode"];
 }) {
   const kind = options?.kind ?? "audio";
   const track = options?.track ?? new MediaStreamTrack({ kind, remote: true });
@@ -129,6 +132,7 @@ export function createConnectedRtpSender(options?: {
   const sender = new RTCRtpSender(track, {
     retransmissionHistory: options?.retransmissionHistory,
     retransmissionBudget: options?.retransmissionBudget,
+    rtpHeaderExtensionMode: options?.rtpHeaderExtensionMode,
   });
   sender.setDtlsTransport(dtls);
 

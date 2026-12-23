@@ -1,4 +1,11 @@
-import { RedEncoder, RedHandler, RtpHeader, RtpPacket } from "../../../src";
+import {
+  ExtensionProfiles,
+  Red,
+  RedEncoder,
+  RedHandler,
+  RtpHeader,
+  RtpPacket,
+} from "../../../src";
 
 describe("rtp/red/handler", () => {
   test("handle red packet", () => {
@@ -98,5 +105,41 @@ describe("rtp/red/handler", () => {
     const res = redHandler.push(red, packet);
     expect(res.length).toBe(3);
     expect(res).toEqual([...redundantPackets, present]);
+  });
+
+  test("主 block のパケットは RED パケットの extension profile と拡張を引き継ぎ、冗長 block には付かない", () => {
+    // Arrange: two-byte の拡張を付けた RED パケット (冗長 block 1 つと主 block)
+    const red = new Red();
+    red.blocks = [
+      { block: Buffer.from("old"), blockPT: 96, timestampOffset: 960 },
+      { block: Buffer.from("new"), blockPT: 96 },
+    ];
+    const extensions = [{ id: 20, payload: Buffer.from([0x8a]) }];
+    const packet = new RtpPacket(
+      new RtpHeader({
+        payloadType: 63,
+        sequenceNumber: 2,
+        timestamp: 1920,
+        ssrc: 1,
+        extension: true,
+        extensionProfile: ExtensionProfiles.TwoByte,
+        extensions,
+      }),
+      red.serialize(),
+    );
+
+    // Act: block ごとの RTP パケットに分ける
+    const [redundant, primary] = new RedHandler().push(red, packet);
+
+    // Assert: RED パケットのヘッダーは主 block のもの (RFC 2198) なので、主 block だけが拡張を持つ
+    expect(redundant!.header.extensions).toEqual([]);
+    expect(redundant!.header.extension).toBe(false);
+    expect(primary!.header.extension).toBe(true);
+    expect(primary!.header.extensionProfile).toBe(ExtensionProfiles.TwoByte);
+    expect(primary!.header.extensions).toEqual(extensions);
+    // Assert: 書き出して読み直しても同じ拡張になる
+    expect(
+      RtpPacket.deSerialize(primary!.serialize()).header.extensions,
+    ).toEqual(extensions);
   });
 });
