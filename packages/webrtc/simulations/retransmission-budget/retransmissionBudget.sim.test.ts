@@ -17,7 +17,11 @@ import {
   RtpHeader,
   RtpPacket,
 } from "../../src";
-import { largestBurst } from "../../tests/media/retransmissionBudgetTestUtils";
+import {
+  burstCapacityOf,
+  type LimitedWrite,
+  largestBudgetExcess,
+} from "../../tests/media/retransmissionBudgetTestUtils";
 import type { BottleneckLoss } from "../helpers/bottleneckLink";
 import {
   createTwccPeerPair,
@@ -73,6 +77,8 @@ type Line = {
   narrow: boolean;
   /** 送信元が推定に追従する (下限 120 kbps、`sendBps` を超えない)。既定は固定レート。 */
   followsEstimate?: boolean;
+  /** 周期的に混ぜる大きいフレーム。ペーサーでの待ちが 500 ms を超える大きさにする。 */
+  keyFrame?: { everyMs: number; bytes: number };
   capacityBps: number;
   maxQueueBytes: number;
   sendBps: number;
@@ -114,6 +120,18 @@ const lines: Line[] = [
     name: "狭帯域 300 kbps で推定に追従",
     narrow: true,
     followsEstimate: true,
+    capacityBps: 300_000,
+    maxQueueBytes: 12_000,
+    sendBps: 330_000,
+    startBitrateBps: 300_000,
+    loss: { randomRate: 0.02 },
+  },
+  {
+    // キーフレームがキューの時間上限 (500 ms) を超えて待ち、再送もその後ろで待つ条件
+    name: "狭帯域 300 kbps で推定に追従・キーフレームあり",
+    narrow: true,
+    followsEstimate: true,
+    keyFrame: { everyMs: 2000, bytes: 30_000 },
     capacityBps: 300_000,
     maxQueueBytes: 12_000,
     sendBps: 330_000,
@@ -163,6 +181,7 @@ async function measure(
     {
       createPacket: ({ payload, ...header }) =>
         new RtpPacket(new RtpHeader({ ...header, payloadType: 96 }), payload),
+      keyFrame: line.keyFrame,
     },
   );
   try {
@@ -176,18 +195,19 @@ async function measure(
     await sleep(1500);
 
     const rtx = pair.records.filter((r) => r.kind === "rtx");
+    // 上限の変更と再送の書き込みを時刻順に並べ、それぞれの時点の上限の積分を付ける
     let allowed = 0;
-    const segments = limits.map((sample, i) => {
-      if (i > 0) {
-        allowed +=
-          ((sample.atMs - limits[i - 1].atMs) / 8000) * limits[i - 1].bps;
-      }
-      return { ...sample, allowed };
-    });
-    const limitBytesUntil = (atMs: number) => {
-      const s = segments.findLast((segment) => segment.atMs <= atMs)!;
-      return s.allowed + ((atMs - s.atMs) / 8000) * s.bps;
-    };
+    let limit = limits[0];
+    const entries: LimitedWrite[] = [
+      ...limits.map(({ atMs, bps }) => ({ atMs, bps, bytes: 0 })),
+      ...rtx.map((r) => ({ atMs: r.writtenAtMs, bps: 0, bytes: r.bytes })),
+    ]
+      .sort((a, b) => a.atMs - b.atMs)
+      .map(({ atMs, bps, bytes }) => {
+        allowed += ((atMs - limit.atMs) / 8000) * limit.bps;
+        limit = { atMs, bps: bps || limit.bps };
+        return { allowed, bytes, capacity: burstCapacityOf(limit.bps) };
+      });
     return {
       ...summarizeRtp(pair.records, source, {
         fromMs: from,
@@ -196,17 +216,14 @@ async function measure(
         deadlineMs: DEADLINE_MS,
       }),
       overflow: pair.link.stats("a2b").dropped,
-      /** 予算が断った再送と、期限切れの再送。 */
+      /** 予算が断った・取り消した再送と、期限切れの再送。 */
       refused: pair.sender.getRetransmissionBudgetStats().droppedPackets,
       expired: pair.sender.getRetransmissionBudgetStats().expiredPackets,
-      /** 任意の期間の再送が上限の積分を超えた最大量 (バースト)。 */
-      burst: Number.isFinite(limits[0].bps)
-        ? largestBurst(
-            rtx.map((r) => ({ atMs: r.writtenAtMs, bytes: r.bytes })),
-            limitBytesUntil,
-          )
+      /** どの時点から数えても超えてはならない量を、再送が超えた最大量 (byte)。 */
+      excess: Number.isFinite(limits[0].bps)
+        ? largestBudgetExcess(entries)
         : undefined,
-      maxCapacity: Math.max(1100, ...limits.map(({ bps }) => bps / 16)),
+      discarded: pair.sender.getRetransmissionBudgetStats().discardedPackets,
     };
   } finally {
     source.stop();
@@ -252,21 +269,20 @@ describe("simulations/retransmission-budget", () => {
         console.log(
           [
             `[${line.name} / ${kind} / seeds 1..${seeds.length} / イベントループの遅れ p99 ${(lag.percentile(99) / 1e6).toFixed(0)} ms]`,
-            "| 設定 | 再送 kB | 再送の割合 | 送出遅延 p50/p95 ms | 欠落 | 回復 500ms 内 | 回復 全体 | 未送出 media | 溢れ | 予算で破棄 | 期限切れ |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| 設定 | 再送 kB | 再送の割合 | 送出遅延 p50/p95 ms | 欠落 | 回復 500ms 内 | 回復 全体 | 未送出 media | 溢れ | 予算で破棄 | 期限切れ | 他の破棄 |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
             ...Object.keys(settings).map((name) => {
               const avg = (key: keyof Result) => mean(of(name, key));
               const inTime = percent(rate(name, "recoveredInTime"));
               const total = percent(rate(name, "recovered"));
-              return `| ${name} | ${(avg("rtxBytes") / 1000).toFixed(1)} | ${percent(avg("rtxShare"))} | ${avg("delayP50").toFixed(0)} / ${avg("delayP95").toFixed(0)} | ${avg("lost").toFixed(1)} | ${inTime} | ${total} | ${avg("mediaNotSent").toFixed(1)} | ${avg("overflow").toFixed(1)} | ${avg("refused").toFixed(1)} | ${avg("expired").toFixed(1)} |`;
+              return `| ${name} | ${(avg("rtxBytes") / 1000).toFixed(1)} | ${percent(avg("rtxShare"))} | ${avg("delayP50").toFixed(0)} / ${avg("delayP95").toFixed(0)} | ${avg("lost").toFixed(1)} | ${inTime} | ${total} | ${avg("mediaNotSent").toFixed(1)} | ${avg("overflow").toFixed(1)} | ${avg("refused").toFixed(1)} | ${avg("expired").toFixed(1)} | ${avg("discarded").toFixed(1)} |`;
             }),
           ].join("\n"),
         );
 
-        // Assert: 予算ありのどの試行・どの期間でも、再送は「上限 × 期間 + 容量」に収まる
-        for (const { burst, maxCapacity } of [...results.values()].flat()) {
-          if (burst === undefined) continue;
-          expect(burst).toBeLessThanOrEqual(maxCapacity * 1.05);
+        // Assert: 予算ありのどの試行でも、どの時点から数えても、再送は「上限 × 期間 + その時点の容量」に収まる
+        for (const { excess } of [...results.values()].flat()) {
+          if (excess !== undefined) expect(excess).toBeLessThanOrEqual(1);
         }
         if (!line.narrow) {
           // Assert: 通常回線では、予算ありの回復率が未指定の試行間のばらつき (下限 1 ポイント) を超えて下がらない
@@ -277,7 +293,7 @@ describe("simulations/retransmission-budget", () => {
           expect(rate(JUDGED, "recovered")).toBeGreaterThanOrEqual(
             rate("未指定", "recovered") - Math.max(spread, 0.01),
           );
-        } else if (kind === "GCC" && line.followsEstimate) {
+        } else if (kind === "GCC" && line.followsEstimate && !line.keyFrame) {
           // Assert: 狭帯域 + GCC で再送が容量を圧迫する条件では、新規メディアの p95 送出遅延が未指定より短い
           expect(mean(of(JUDGED, "delayP95"))).toBeLessThan(
             mean(of("未指定", "delayP95")),

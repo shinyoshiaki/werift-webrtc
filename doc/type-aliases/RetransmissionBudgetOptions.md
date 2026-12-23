@@ -13,8 +13,9 @@ off by default, and an invalid one (NaN, ±Infinity, 0, negative, not a
 number) counts as omitted.
 
 With `bitrateRatio` or `maxBitrateBps` the retransmissions of one sender are
-limited by a token bucket (burst: 500 ms of the limit, at least one packet)
-and new media leaves the paced (GCC) send queue before them. The bytes
+limited by a token bucket (burst: 500 ms of the limit, at least one packet;
+a falling limit drops waiting retransmissions over the new burst) and new
+media leaves the paced (GCC) send queue before them. The bytes
 counted are the RTP header and payload of the retransmission, with the 2
 bytes RTX adds, without the SRTP tag and the lower layers' headers.
 

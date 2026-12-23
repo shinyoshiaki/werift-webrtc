@@ -73,7 +73,8 @@ type Packets = {
 /**
  * 30 fps の映像を模した送信元。フレームごとに、目標レートに見合う数の
  * パケットをまとめて `writeRtp` する。payload は `prefix` + 4 byte の通し番号 +
- * 埋め草。
+ * 埋め草。`keyFrame` を渡すと、`everyMs` ごとに `bytes` の大きいフレームを混ぜ、
+ * その分だけ他のフレームを小さくする (平均は目標レートのまま)。
  * @returns `writtenAtMs[index]` は `writeRtp` を呼んだ時刻。
  */
 export function startFrameSource(
@@ -84,16 +85,28 @@ export function startFrameSource(
     payloadBytes = 1000,
     fps = 30,
     prefix = Buffer.alloc(0),
-  }: Packets & { payloadBytes?: number; fps?: number; prefix?: Buffer },
+    keyFrame,
+  }: Packets & {
+    payloadBytes?: number;
+    fps?: number;
+    prefix?: Buffer;
+    keyFrame?: { everyMs: number; bytes: number };
+  },
 ): { stop: () => void; writtenAtMs: number[] } {
   const writtenAtMs: number[] = [];
   let credit = 0;
   let last = performance.now();
   let frame = 0;
+  let nextKeyFrameMs = last;
+  const keyFrameBps = keyFrame ? (keyFrame.bytes * 8000) / keyFrame.everyMs : 0;
   const timer = setInterval(() => {
     const now = performance.now();
-    credit += ((now - last) / 8000) * getTargetBps();
+    credit += ((now - last) / 8000) * Math.max(0, getTargetBps() - keyFrameBps);
     last = now;
+    if (keyFrame && now >= nextKeyFrameMs) {
+      credit += keyFrame.bytes;
+      nextKeyFrameMs += keyFrame.everyMs;
+    }
     frame++;
     while (credit >= payloadBytes) {
       credit -= payloadBytes;

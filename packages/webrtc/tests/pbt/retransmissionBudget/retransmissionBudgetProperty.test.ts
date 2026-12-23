@@ -18,8 +18,10 @@ import {
 import { createRtpPacket, mockMonotonicClock } from "../../fixture";
 import {
   budgetStateOf,
+  burstCapacityOf,
   FixedEstimator,
-  largestBurst,
+  type LimitedWrite,
+  largestBudgetExcess,
 } from "../../media/retransmissionBudgetTestUtils";
 import {
   nack,
@@ -32,17 +34,56 @@ import {
 import { randomBudgetScript, randomBudgetSenderScript } from "./generator";
 
 /**
+ * 送信キュー・ペーシングの時計と sleep を、`performance.now()` の仮想時計に載せる。
+ * `advance` が進めた分だけ sleep が明ける。
+ */
+const sleeps = vi.hoisted(() => new Set<{ atMs: number; wake: () => void }>());
+vi.mock("../../../src/utils", async (original) => ({
+  ...(await original<object>()),
+  milliTime: () => performance.now(),
+}));
+vi.mock("timers/promises", async (original) => ({
+  ...(await original<object>()),
+  setTimeout: (
+    ms: number,
+    value: unknown,
+    { signal }: { signal?: AbortSignal } = {},
+  ) =>
+    new Promise((resolve, reject) => {
+      const abort = () => {
+        sleeps.delete(sleep);
+        reject(signal!.reason);
+      };
+      const sleep = {
+        atMs: performance.now() + ms,
+        wake: () => {
+          sleeps.delete(sleep);
+          signal?.removeEventListener("abort", abort);
+          resolve(value);
+        },
+      };
+      if (signal?.aborted) return reject(signal.reason);
+      signal?.addEventListener("abort", abort, { once: true });
+      sleeps.add(sleep);
+    }),
+}));
+
+/**
  * Retransmission budget property test (`retransmissionBudget.ts` and its use
  * by `RTCRtpSender`), for any input a seed draws (`generator.ts`):
  * - bucket: what is written in any period while a limit applies is at most
- *   `limit × period + burst` (see `LimitedPeriods`), with writes delayed, cancelled or settled twice
- *   and the limit changing; free and reserved bytes together never exceed the
- *   capacity; without a limit nothing is refused; and after enough quiet
- *   time one packet always passes.
+ *   `limit × period + burst` of the period's start (see `LimitedPeriods`),
+ *   with writes delayed, in flight, cancelled or settled twice and the limit
+ *   changing (a revoked reservation is never written); free and reserved
+ *   bytes together never exceed the capacity; without a limit nothing is
+ *   refused; and after enough quiet time one packet always passes.
  * - sender: the same bound on what a connected sender writes to DTLS (with
  *   and without RTX, FIFO and direct path, failing writes, source switch,
  *   renegotiation, estimator and transport swaps), no write past
- *   `maxPacketAgeMs`, and every reservation returned at the end.
+ *   `maxPacketAgeMs`, no refusal while an expired packet holds budget, every
+ *   retransmission counted once (written, expired, dropped, discarded or
+ *   still waiting), and every reservation returned at the end. The send
+ *   queue, pacing and expiry share one virtual clock.
  *
  * CI runs `WERIFT_RETRANSMISSION_BUDGET_SEEDS` (default 20) seeds per
  * property from `WERIFT_RETRANSMISSION_BUDGET_SEED` (default 1);
@@ -68,73 +109,58 @@ const limitOf = (
   ];
   return limits.length > 0 ? Math.min(...limits) : undefined;
 };
-const capacityOf = (limitBps: number) => limitBps / 16;
-
 /**
- * 上限が効いている一続きの期間ごとに、書き込みと「上限の積分」を集める。
- * 許されるバーストは次のとおり。
- * - 上限が一定: 容量と最大の 1 パケットの大きい方。
- * - 上限が途中で変わった: 最大の容量。容量より大きい 1 パケットは、下がった
- *   後の小さい容量が満杯なら通るので、それが加わる。
- * - 無制限の間に許した再送が期間の開始時に書き込み待ちなら、その分までは出る。
+ * 上限が効いている一続きの期間ごとに、書き込みと「上限の積分」を集め、
+ * `largestBudgetExcess` で判定する。失敗した書き込みは `bytes` を 0 にする。
  */
 class LimitedPeriods {
-  private period?: {
-    writes: { atMs: number; bytes: number }[];
-    allowedBytes: number;
-    carried: number;
-    capacities: number[];
-  };
+  private writes?: LimitedWrite[];
+  private allowedBytes = 0;
   private limit?: number;
   private lastMs: number;
   constructor(nowMs: number) {
     this.lastMs = nowMs;
   }
 
-  /** `nowMs` から上限が `limit` になる。`outstanding` は書き込み待ちの byte 数。 */
-  setLimit(limit: number | undefined, outstanding: number, nowMs: number) {
+  /** `nowMs` から上限が `limit` になる。 */
+  setLimit(limit: number | undefined, nowMs: number) {
     this.advance(nowMs);
+    if (limit === this.limit) return;
     this.limit = limit;
     if (limit === undefined) {
       this.check();
-      this.period = undefined;
+      this.writes = undefined;
       return;
     }
-    this.period ??= {
-      writes: [],
-      allowedBytes: 0,
-      carried: outstanding,
-      capacities: [],
-    };
-    this.period.capacities.push(capacityOf(limit));
+    this.writes ??= [];
+    // 変更の時点も、数え始めと「途中の最小の容量」の候補にする
+    this.push(0, limit);
   }
 
-  write(bytes: number, nowMs: number) {
+  /** 送信側がトランスポートに渡した時点で呼ぶ。 */
+  write(bytes: number, nowMs: number): LimitedWrite | undefined {
     this.advance(nowMs);
-    if (!this.period) return;
-    // atMs には時刻の代わりに、その時点までに上限が許した byte 数を入れる
-    this.period.writes.push({ atMs: this.period.allowedBytes, bytes });
+    return this.limit === undefined ? undefined : this.push(bytes, this.limit);
   }
 
-  /** Assert: どの区間の書き込みも「上限 × 期間 + バースト」以内。 */
+  /** Assert: どの区間の書き込みも「上限 × 期間 + 区間の始めの容量」以内。 */
   check() {
-    if (!this.period) return;
-    const { writes, carried, capacities } = this.period;
-    const highest = Math.max(...capacities);
-    const lowest = Math.min(...capacities);
-    const largest = Math.max(0, ...writes.map(({ bytes }) => bytes));
-    const burst =
-      highest === lowest
-        ? Math.max(highest, largest, carried)
-        : Math.max(highest, carried) + (largest > lowest ? largest : 0);
-    expect(largestBurst(writes, (allowed) => allowed)).toBeLessThanOrEqual(
-      burst + 1e-3,
-    );
+    expect(largestBudgetExcess(this.writes ?? [])).toBeLessThanOrEqual(1e-3);
+  }
+
+  private push(bytes: number, limit: number) {
+    const write = {
+      allowed: this.allowedBytes,
+      bytes,
+      capacity: burstCapacityOf(limit),
+    };
+    this.writes!.push(write);
+    return write;
   }
 
   private advance(nowMs: number) {
-    if (this.period && this.limit !== undefined) {
-      this.period.allowedBytes += ((nowMs - this.lastMs) / 8000) * this.limit;
+    if (this.limit !== undefined) {
+      this.allowedBytes += ((nowMs - this.lastMs) / 8000) * this.limit;
     }
     this.lastMs = nowMs;
   }
@@ -151,6 +177,8 @@ describe("retransmission budget property", propertyOptions(), () => {
     limitLowered: 0,
     limitRaised: 0,
     limitLost: 0,
+    revoked: 0,
+    writtenLate: 0,
   };
 
   test.each(cases)(
@@ -168,12 +196,13 @@ describe("retransmission budget property", propertyOptions(), () => {
       let now = 1000;
       let estimate = script.estimate;
       let limit = limitOf(script.options, estimate);
-      const pending: RetransmissionReservation[] = [];
+      let pending: { r: RetransmissionReservation; write?: LimitedWrite }[] =
+        [];
       const settled: RetransmissionReservation[] = [];
-      const outstanding = () => pending.reduce((t, r) => t + r.bytes, 0);
+      const outstanding = () => pending.reduce((t, { r }) => t + r.bytes, 0);
       const periods = new LimitedPeriods(now);
       budget.update(estimate, now);
-      periods.setLimit(limit, 0, now);
+      periods.setLimit(limit, now);
 
       for (const step of script.steps) {
         now += step.advanceMs;
@@ -187,10 +216,10 @@ describe("retransmission budget property", propertyOptions(), () => {
               bucketCoverage.unlimited++;
             } else if (!reservation) {
               bucketCoverage.refused++;
-            } else if (bytes > capacityOf(limit)) {
+            } else if (bytes > burstCapacityOf(limit)) {
               bucketCoverage.largerThanCapacity++;
             }
-            if (reservation) pending.push(reservation);
+            if (reservation) pending.push({ r: reservation });
           }
         } else if (step.type === "settle") {
           if (step.again && settled.length > 0) {
@@ -202,10 +231,24 @@ describe("retransmission budget property", propertyOptions(), () => {
             bucketCoverage.settledAgain++;
           } else if (pending.length > 0) {
             // Act: 予約のどれかを書き込む、または取り消す
-            const [reservation] = pending.splice(step.pick % pending.length, 1);
-            if (step.written) periods.write(reservation.bytes, now);
-            budget.settle(reservation, step.written, now);
-            settled.push(reservation);
+            const index = step.pick % pending.length;
+            const item = pending[index];
+            if (!item.write && step.written) {
+              budget.startWrite(item.r);
+              item.write = periods.write(item.r.bytes, now) ?? {
+                allowed: 0,
+                bytes: item.r.bytes,
+                capacity: 0,
+              };
+              // トランスポートに渡しただけで、完了は後の step に任せる
+              if (step.inFlight) continue;
+            } else if (item.write) {
+              bucketCoverage.writtenLate++;
+              if (!step.written) item.write.bytes = 0;
+            }
+            pending.splice(index, 1);
+            budget.settle(item.r, step.written, now);
+            settled.push(item.r);
             bucketCoverage[step.written ? "written" : "cancelled"]++;
           }
         } else if (step.type === "estimate") {
@@ -219,7 +262,12 @@ describe("retransmission budget property", propertyOptions(), () => {
             else if (next > limit) bucketCoverage.limitRaised++;
           }
           limit = next;
-          periods.setLimit(limit, outstanding(), now);
+          periods.setLimit(limit, now);
+          // Assert: 取り消されるのは、上限が下がった (または付いた) ときの、渡す前の再送だけ
+          const revoked = pending.filter(({ r }) => r.revoked);
+          expect(revoked.every(({ write }) => !write)).toBe(true);
+          bucketCoverage.revoked += revoked.length;
+          pending = pending.filter(({ r }) => !r.revoked);
         }
 
         // Assert: 予約中の量は参照と一致し、空き + 予約中は容量を超えない
@@ -227,16 +275,17 @@ describe("retransmission budget property", propertyOptions(), () => {
         expect(budget.getStats(estimate).limitBps).toBe(limit);
         if (limit !== undefined) {
           expect(state.tokens + state.outstanding).toBeLessThanOrEqual(
-            capacityOf(limit) + 1e-6,
+            burstCapacityOf(limit) + 1e-6,
           );
         }
       }
       periods.check();
 
       // Act: 予約をすべて決着させ、負債 (高い上限で予約した分を含む) と容量が戻る時間だけ静かにする
-      for (const reservation of pending) budget.settle(reservation, false, now);
+      for (const { r } of pending) budget.settle(r, false, now);
       if (limit !== undefined) {
-        now += ((capacityOf(limit) - state.tokens) / limit) * 8000 * 1.001 + 1;
+        now +=
+          ((burstCapacityOf(limit) - state.tokens) / limit) * 8000 * 1.001 + 1;
       }
       // Assert: どんなに低い上限でも 1 パケットは通る
       expect(budget.reserve(1500, estimate, now)).toBeDefined();
@@ -244,7 +293,7 @@ describe("retransmission budget property", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)(
-    "bucket coverage: 書き込み・取消・二重の決着・拒否・無制限・容量より大きい 1 個・上限の低下/上昇/消失を踏む",
+    "bucket coverage: 書き込み・取消・二重の決着・拒否・無制限・容量より大きい 1 個・上限の低下/上昇/消失・取り消し・遅れた書き込みを踏む",
     () => {
       // Assert: 各分岐をどれかの seed が通っている
       for (const [name, count] of Object.entries(bucketCoverage)) {
@@ -262,20 +311,39 @@ describe("retransmission budget property", propertyOptions(), () => {
     refused: 0,
     expired: 0,
     failedWrite: 0,
-    droppedBeforeWrite: 0,
+    discarded: 0,
+    revoked: 0,
+    stalledOver500Ms: 0,
+    nackWhileExpiredWaits: 0,
   };
   const cleanups: (() => void)[] = [];
   afterEach(() => {
     for (const cleanup of cleanups.splice(0)) cleanup();
+    sleeps.clear();
   });
   /** 送信経路の await (マイクロタスク) をすべて進める。 */
   const settle = async () => {
     for (let i = 0; i < 3; i++) await setImmediate();
   };
+  /** 仮想時計を `ms` 進め、途中で明ける sleep を時刻順に起こす。 */
+  const advance = async (
+    clock: ReturnType<typeof mockMonotonicClock>,
+    ms: number,
+  ) => {
+    const until = clock.nowMs + ms;
+    for (;;) {
+      const next = [...sleeps].sort((a, b) => a.atMs - b.atMs)[0];
+      if (!next || next.atMs > until) break;
+      clock.set(Math.max(clock.nowMs, next.atMs));
+      next.wake();
+      await settle();
+    }
+    clock.set(until);
+  };
 
   test.each(cases)(
     title(
-      "sender: DTLS に書き込んだ再送はどの期間も「上限 × 期間 + 容量」以内で、期限切れは書かれず、最後に予約は残らない",
+      "sender: DTLS に書き込んだ再送はどの期間も「上限 × 期間 + 容量」以内で、期限切れは書かれず予算も占めず、各再送は 1 回だけ数えられ、最後に予約は残らない",
     ),
     async ({ seed }) => {
       // Arrange: ランダムな上限・経路の sender と、送信・NACK・書き込みの保留/失敗・交換・時間経過の列
@@ -292,7 +360,10 @@ describe("retransmission budget property", propertyOptions(), () => {
       ];
       let format = 0;
       let paced = script.paced;
-      let estimator = new FixedEstimator(script.estimate, { paced });
+      let estimator = new FixedEstimator(script.estimate, {
+        paced,
+        pacingBps: paced ? script.pacingBps : 0,
+      });
       const { sender, dtls } = await prepareConnectedSender(estimator, {
         codecs: formats[0],
         retransmissionBudget: script.limits,
@@ -305,13 +376,55 @@ describe("retransmission budget property", propertyOptions(), () => {
       const state = budgetStateOf(sender);
       const limit = () => limitOf(script.limits, estimator.availableBitrate);
       const periods = new LimitedPeriods(clock.nowMs);
-      const syncLimit = () =>
-        periods.setLimit(limit(), state.outstanding, clock.nowMs);
+      const syncLimit = () => periods.setLimit(limit(), clock.nowMs);
       syncLimit();
+
+      // 予約ごとの最初の送信時刻。断られた時点で、期限切れが予算を占めていないことを見る
+      const { retransmissionHistory: history } = sender;
+      const maxAge = script.limits.maxPacketAgeMs ?? Infinity;
+      const reservedSentAt = new Map<RetransmissionReservation, number>();
+      let lastSentAt = 0;
+      const sentAtOf = history.sentAtOf.bind(history);
+      vi.spyOn(history, "sentAtOf").mockImplementation((packet) => {
+        lastSentAt = sentAtOf(packet)!;
+        return lastSentAt;
+      });
+      const budget = state as unknown as RetransmissionBudget;
+      const reserve = budget.reserve.bind(budget);
+      vi.spyOn(budget, "reserve").mockImplementation((...args) => {
+        const reservation = reserve(...args);
+        if (reservation) reservedSentAt.set(reservation, lastSentAt);
+        else {
+          senderCoverage.refused++;
+          for (const waiting of state.waiting) {
+            // Assert: 断ったとき、待機中の予約はどれも期限内
+            expect(
+              clock.nowMs - reservedSentAt.get(waiting)!,
+            ).toBeLessThanOrEqual(maxAge);
+          }
+        }
+        return reservation;
+      });
       // 書き込み済みメディア: (payload の通し番号) → 最初の送信時刻
       const firstSentAt = new Map<number, number>();
       const sentSeqs: number[] = [];
-      let handedToDtls = 0;
+      let written = 0;
+      let inFlight = 0;
+      /** 履歴が返した再送は、書き込み・期限切れ・予算・その他の破棄・待機中のどれか 1 つ。 */
+      const expectEachCountedOnce = () => {
+        const stats = sender.getRetransmissionBudgetStats();
+        const waiting = (
+          sender as unknown as { waitingRetransmissions: Set<unknown> }
+        ).waitingRetransmissions.size;
+        expect(
+          written +
+            inFlight +
+            waiting +
+            stats.expiredPackets +
+            stats.droppedPackets +
+            stats.discardedPackets,
+        ).toBe(history.getStats().hits);
+      };
       let release: ((size: number | Error) => void) | undefined;
       let gate: Promise<number | Error> | undefined;
       const install = (transport: typeof dtls) => {
@@ -325,21 +438,26 @@ describe("retransmission budget property", propertyOptions(), () => {
               firstSentAt.set(tag, clock.nowMs);
               sentSeqs.push(header.sequenceNumber);
             } else {
-              handedToDtls++;
+              inFlight++;
               // Assert: 期限を過ぎた再送は書かれない
-              expect(clock.nowMs - sentAt).toBeLessThanOrEqual(
-                script.limits.maxPacketAgeMs ?? Infinity,
-              );
+              expect(clock.nowMs - sentAt).toBeLessThanOrEqual(maxAge);
               senderCoverage[isRtx ? "rtxWritten" : "sameSsrcWritten"]++;
               senderCoverage[paced ? "pacedWritten" : "directWritten"]++;
               if (limit() === undefined) senderCoverage.unlimitedWritten++;
             }
+            const write =
+              sentAt === undefined
+                ? undefined
+                : periods.write(bytes, clock.nowMs);
             const outcome = gate ? await gate : bytes;
-            if (outcome instanceof Error) throw outcome;
-            // 失敗・未書き込み (size 0) の再送は回線に出ていないので数えない
-            if (sentAt !== undefined && outcome > 0) {
-              periods.write(bytes, clock.nowMs);
+            const failed = outcome instanceof Error || outcome <= 0;
+            if (sentAt !== undefined) {
+              inFlight--;
+              if (!failed) written++;
+              // 失敗・未書き込み (size 0) の再送は回線に出ていないので数えない
+              else if (write) write.bytes = 0;
             }
+            if (outcome instanceof Error) throw outcome;
             return Math.min(outcome, bytes);
           },
         ) as typeof transport.sendRtp;
@@ -372,6 +490,13 @@ describe("retransmission budget property", propertyOptions(), () => {
           const lost = step.backs.flatMap(
             (back) => sentSeqs[sentSeqs.length - 1 - back] ?? [],
           );
+          if (
+            state.waiting.some(
+              (r) => clock.nowMs - reservedSentAt.get(r)! > maxAge,
+            )
+          ) {
+            senderCoverage.nackWhileExpiredWaits++;
+          }
           if (lost.length > 0) nack(sender, lost);
         } else if (step.type === "hold") {
           gate ??= new Promise((resolve) => {
@@ -390,7 +515,10 @@ describe("retransmission budget property", propertyOptions(), () => {
           estimator.set(step.bps);
         } else if (step.type === "swapEstimator") {
           paced = step.paced;
-          estimator = new FixedEstimator(step.bps, { paced });
+          estimator = new FixedEstimator(step.bps, {
+            paced,
+            pacingBps: paced ? step.pacingBps : 0,
+          });
           sender.setBandwidthEstimator(estimator);
         } else if (step.type === "swapTransport") {
           const next = connectedDtlsTransport().dtls;
@@ -412,30 +540,45 @@ describe("retransmission budget property", propertyOptions(), () => {
             muxId: "0",
           });
         } else {
-          clock.advance(step.ms);
+          await advance(clock, step.ms);
+          const oldest = (
+            sender as unknown as {
+              outgoing: { queue: { enqueuedAtMs: number }[] };
+            }
+          ).outgoing.queue[0];
+          if (oldest && clock.nowMs - oldest.enqueuedAtMs > 500) {
+            senderCoverage.stalledOver500Ms++;
+          }
         }
         syncLimit();
         await settle();
+        expectEachCountedOnce();
         // Assert: 統計の上限は、常に今の推定器から表どおりに決まる
         expect(sender.getRetransmissionBudgetStats().limitBps).toBe(limit());
         if (limit() !== undefined) {
           expect(state.tokens + state.outstanding).toBeLessThanOrEqual(
-            capacityOf(limit()!) + 1e-6,
+            burstCapacityOf(limit()!) + 1e-6,
           );
         }
       }
 
       // Act: 保留中の書き込みを終え、キューを空にする
       open(Infinity);
-      await vi.waitFor(() => expect(state.outstanding).toBe(0));
+      for (let i = 0; i < 1000 && state.outstanding > 0; i++) {
+        await advance(clock, 100);
+        await settle();
+      }
 
-      // Assert: 許可した再送は、DTLS に渡ったか、期限切れ・破棄で返された
+      // Assert: 予約は残らず、すべての再送が数えられ、どの期間も上限以内
+      expect(state.outstanding).toBe(0);
+      expectEachCountedOnce();
       periods.check();
       const stats = sender.getRetransmissionBudgetStats();
-      expect(stats.allowedPackets).toBeGreaterThanOrEqual(handedToDtls);
-      senderCoverage.droppedBeforeWrite += stats.allowedPackets - handedToDtls;
-      senderCoverage.refused += stats.droppedPackets;
       senderCoverage.expired += stats.expiredPackets;
+      senderCoverage.discarded += stats.discardedPackets;
+      senderCoverage.revoked += [...reservedSentAt.keys()].filter(
+        ({ revoked }) => revoked,
+      ).length;
       expectStopReturnsAll(sender);
     },
   );
@@ -446,7 +589,7 @@ describe("retransmission budget property", propertyOptions(), () => {
   }
 
   test.skipIf(seedSelected)(
-    "sender coverage: RTX あり・なし、キュー経路・直接経路、無制限の期間、拒否・期限切れ・書き込み失敗・書き込み前の破棄を踏む",
+    "sender coverage: RTX あり・なし、キュー経路・直接経路、無制限の期間、拒否・期限切れ・書き込み失敗・破棄・取り消し・500 ms 超の滞留・期限切れが待つ間の NACK を踏む",
     () => {
       // Assert: 各分岐をどれかの seed が通っている
       for (const [name, count] of Object.entries(senderCoverage)) {

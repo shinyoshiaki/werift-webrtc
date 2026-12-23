@@ -144,6 +144,14 @@ export type RTCRtpSenderOptions = {
   retransmissionBudget?: RetransmissionBudgetOptions;
 };
 
+/** A retransmission from its NACK until it is handed to the transport. */
+type WaitingRetransmission = {
+  /** True once it must not be written: finished, expired or revoked. */
+  isCancelled: () => boolean;
+  /** Settle it once: count why it was not written and return its budget. */
+  finish: () => void;
+};
+
 // RTCRtpSender sends one media stream: negotiation parameters, track binding,
 // the RTP send path, RTCP feedback and stats. Parts with their own state live
 // in ./sender/ (internal, not exported):
@@ -280,6 +288,8 @@ export class RTCRtpSender {
   /** @internal sent media packets for NACK; cleared on source switch and stop. */
   readonly retransmissionHistory: RetransmissionHistory;
   private readonly retransmissionBudget: RetransmissionBudget;
+  /** Retransmissions in the send queue or waiting for pacing. */
+  private readonly waitingRetransmissions = new Set<WaitingRetransmission>();
   private readonly pendingRtp: PendingRtpQueue;
   /**
    * Bumped on replaceTrack / detachTrack / onSourceChanged. Media accepted
@@ -486,11 +496,28 @@ export class RTCRtpSender {
    * not {@link pacingBitrateBps}, which includes probe targets and factors.
    */
   private syncRetransmissionBudget(): void {
+    // 期限切れの分を先に返し、期限内の再送が代わりに取り消されないようにする
+    this.dropCancelledRetransmissions();
     if (!this.retransmissionBudget.limitsBitrate) return;
     this.retransmissionBudget.update(
       this.bwe.estimator.availableBitrate,
       performance.now(),
     );
+    this.dropCancelledRetransmissions();
+  }
+
+  /**
+   * Take the expired and revoked retransmissions out of the send queue. Their
+   * bytes return to the budget here, not when the queue would reach them.
+   */
+  private dropCancelledRetransmissions(): void {
+    let dropped = false;
+    for (const waiting of this.waitingRetransmissions) {
+      if (!waiting.isCancelled()) continue;
+      waiting.finish();
+      dropped = true;
+    }
+    if (dropped) this.outgoing.dropCancelled();
   }
 
   /** Initial probes wait until DTLS can send; also on a swap onto a connected sender. */
@@ -1202,10 +1229,13 @@ export class RTCRtpSender {
        */
       sendFormatEpoch?: number;
       /**
-       * Retransmission only: true once it is too old to send. Checked when it
-       * leaves the queue, while it waits for pacing and before the write.
+       * Retransmission only: true once it must not be sent (too old, or its
+       * budget was revoked). Checked when it leaves the queue, while it waits
+       * for pacing and before the write.
        */
-      isExpired?: () => boolean;
+      isCancelled?: () => boolean;
+      /** Called after the last check, right before the DTLS write. */
+      onWriteStart?: () => void;
     } = {},
   ) {
     if (this.stopped) return;
@@ -1236,7 +1266,7 @@ export class RTCRtpSender {
     if (this.isStaleSource(opts.sourceEpoch)) {
       return;
     }
-    if (opts.isExpired?.()) return;
+    if (opts.isCancelled?.()) return;
 
     // pin CurrentCluster: reserve probe id **before** the async send so a
     // concurrent completion cannot re-attribute this packet to the next cluster.
@@ -1252,7 +1282,7 @@ export class RTCRtpSender {
             reservation.nextSendTimeMs,
             sendGeneration,
             opts.sourceEpoch,
-            opts.isExpired,
+            opts.isCancelled,
           ))
         ) {
           return;
@@ -1319,7 +1349,7 @@ export class RTCRtpSender {
           constructedBytes,
           sendGeneration,
           opts.sourceEpoch,
-          opts.isExpired,
+          opts.isCancelled,
         ))
       ) {
         return;
@@ -1345,7 +1375,8 @@ export class RTCRtpSender {
     ) {
       return;
     }
-    if (opts.isExpired?.()) return;
+    if (opts.isCancelled?.()) return;
+    opts.onWriteStart?.();
 
     if (opts.isProbePadding) {
       // RTX owns its sequence space, so padding never shifts media numbers.
@@ -1485,11 +1516,11 @@ export class RTCRtpSender {
     nextSendTimeMs: number,
     generation: number,
     sourceEpoch?: number,
-    isExpired?: () => boolean,
+    isCancelled?: () => boolean,
   ): Promise<boolean> {
     return waitForProbeSendTime(
       nextSendTimeMs,
-      () => this.isSendAlive(generation, sourceEpoch) && !isExpired?.(),
+      () => this.isSendAlive(generation, sourceEpoch) && !isCancelled?.(),
       () => this.sendWaitSignal(sourceEpoch),
     );
   }
@@ -1499,18 +1530,18 @@ export class RTCRtpSender {
    * Probe packets use {@link awaitProbeSendTime} instead.
    * Returns false if the sender is stopped, the estimator is swapped
    * (`generation` changes), the packet's source is replaced/detached or the
-   * retransmission expires while waiting (budget is not consumed then).
+   * retransmission is cancelled while waiting (budget is not consumed then).
    */
   private awaitPacingBudget(
     packetBytes: number,
     generation: number,
     sourceEpoch?: number,
-    isExpired?: () => boolean,
+    isCancelled?: () => boolean,
   ): Promise<boolean> {
     return this.pacer.acquire(
       packetBytes,
       this.pacingBitrateBps,
-      () => this.isSendAlive(generation, sourceEpoch) && !isExpired?.(),
+      () => this.isSendAlive(generation, sourceEpoch) && !isCancelled?.(),
       () => this.sendWaitSignal(sourceEpoch),
     );
   }
@@ -1545,6 +1576,8 @@ export class RTCRtpSender {
   private retransmit(lost: number[]) {
     const history = this.retransmissionHistory;
     const budget = this.retransmissionBudget;
+    // 送られない再送の予約を返してから、新しい再送を判定する
+    this.syncRetransmissionBudget();
     for (const seqNum of lost) {
       const nowMs = performance.now();
       const cached = history.getForRetransmission(
@@ -1554,12 +1587,7 @@ export class RTCRtpSender {
       );
       if (!cached || isPaddingOnlyRtpPacket(cached)) continue;
       const firstSentAtMs = history.sentAtOf(cached) ?? nowMs;
-      let expired = false;
-      const isExpired = () => {
-        expired ||= budget.isExpired(firstSentAtMs, performance.now());
-        return expired;
-      };
-      if (isExpired()) {
+      if (budget.isExpired(firstSentAtMs, nowMs)) {
         budget.recordExpired();
         history.cancelRetransmission(cached);
         continue;
@@ -1595,6 +1623,33 @@ export class RTCRtpSender {
       const sourceEpoch = this.sourceEpoch;
       const sendFormatEpoch = this.sendFormatEpoch;
       let written = false;
+      let expired = false;
+      let finished = false;
+      const waiting: WaitingRetransmission = {
+        isCancelled: () => {
+          if (finished || reservation?.revoked) return true;
+          expired ||= budget.isExpired(firstSentAtMs, performance.now());
+          return expired;
+        },
+        finish: () => {
+          if (finished) return;
+          finished = true;
+          this.waitingRetransmissions.delete(waiting);
+          // 送れなかった (失敗・破棄・キャンセル) 再送は抑制の起点にせず、予算を返す
+          if (!written) {
+            history.cancelRetransmission(cached);
+            // 取り消された予約は、予算が droppedPackets に数えている
+            if (!reservation?.revoked) {
+              if (expired) budget.recordExpired();
+              else budget.recordDiscarded();
+            }
+          }
+          if (reservation) {
+            budget.settle(reservation, written, performance.now());
+          }
+        },
+      };
+      this.waitingRetransmissions.add(waiting);
       this.dispatchOutgoing(
         () =>
           this.sendRtpInternal(retransmission, {
@@ -1602,7 +1657,11 @@ export class RTCRtpSender {
             isRetransmission: true,
             sourceEpoch,
             sendFormatEpoch,
-            isExpired,
+            isCancelled: waiting.isCancelled,
+            onWriteStart: () => {
+              this.waitingRetransmissions.delete(waiting);
+              if (reservation) budget.startWrite(reservation);
+            },
             onWritten: () => {
               written = true;
               history.retransmissionWritten(cached, performance.now());
@@ -1612,19 +1671,11 @@ export class RTCRtpSender {
           kind: "rtx",
           bytes: estimateOutgoingBytes(retransmission),
           sourceEpoch,
+          isCancelled: waiting.isCancelled,
         },
       )
         .catch((error) => log("retransmission failed", seqNum, error))
-        .finally(() => {
-          // 送れなかった (失敗・破棄・キャンセル) 再送は抑制の起点にせず、予算を返す
-          if (!written) {
-            history.cancelRetransmission(cached);
-            if (expired) budget.recordExpired();
-          }
-          if (reservation) {
-            budget.settle(reservation, written, performance.now());
-          }
-        });
+        .finally(waiting.finish);
     }
   }
 

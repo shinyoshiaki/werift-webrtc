@@ -365,7 +365,12 @@ export function retransmissionBudgetAllows(
     maxPacketAgeMs: 500,
   });
   const reservation = budget.reserve(bytes, estimateBps, nowMs);
-  if (reservation) budget.settle(reservation, false, nowMs + 1);
+  budget.update(estimateBps / 2, nowMs);
+  if (reservation) {
+    budget.startWrite(reservation);
+    budget.settle(reservation, false, nowMs + 1);
+    budget.recordDiscarded();
+  }
   if (budget.isExpired(0, nowMs)) budget.recordExpired();
   const stats = budget.getStats(estimateBps);
   return stats.allowedPackets + (stats.limitBps ?? 0);

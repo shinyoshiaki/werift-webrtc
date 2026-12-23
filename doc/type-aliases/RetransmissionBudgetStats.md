@@ -23,8 +23,18 @@ Werift extension: counters of the sender's retransmission budget.
 > **allowedPackets**: `number`
 
 Retransmissions the budget let through (0 without `bitrateRatio` /
-`maxBitrateBps`). One dropped or failed afterwards stays counted here,
-though its bytes return to the budget.
+`maxBitrateBps`). One that is not written after all stays counted here
+and is also counted by its reason below; its bytes return to the budget.
+
+***
+
+### discardedPackets
+
+> **discardedPackets**: `number`
+
+Retransmissions not written for another reason: the send queue's caps, a
+failed write, a source switch, a renegotiation, an estimator or transport
+swap, or stop. Counted without any limit too.
 
 ***
 
@@ -38,7 +48,8 @@ though its bytes return to the budget.
 
 > **droppedPackets**: `number`
 
-Retransmissions dropped because they exceeded the budget.
+Retransmissions dropped because they exceeded the budget: when the NACK
+arrived, or while they waited because the limit fell.
 
 ***
 

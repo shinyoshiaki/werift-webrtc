@@ -196,6 +196,65 @@ describe("RetransmissionBudget", () => {
   });
 });
 
+describe("RetransmissionBudget の上限低下", () => {
+  /** 上限 (推定 × 1) で 1000 B を `count` 個予約する。 */
+  function reserveAt(estimateBps: number, count: number) {
+    const budget = new RetransmissionBudget({ bitrateRatio: 1 });
+    const held = Array.from(
+      { length: count },
+      () => budget.reserve(1000, estimateBps, 0)!,
+    );
+    return { budget, held };
+  }
+  const revokedOf = (held: RetransmissionReservation[]) =>
+    held.map(({ revoked }) => revoked);
+
+  test("新しい容量を超える待機中の予約を新しい側から取り消し、droppedPackets に数える", () => {
+    // Arrange: 1 Mbps (容量 62,500 B) で 10 個を予約する
+    const { budget, held } = reserveAt(1_000_000, 10);
+
+    // Act: 上限が 64 kbps (容量 4000 B) に下がる
+    budget.update(64_000, 0);
+
+    // Assert: 古い 4 個だけが残り、残りは予算超過に数える
+    expect(revokedOf(held)).toEqual(held.map((_, i) => i >= 4));
+    expect(budget.getStats(64_000)).toMatchObject({
+      allowedPackets: 10,
+      droppedPackets: 6,
+      droppedBytes: 6000,
+    });
+    // Act / Assert: 残った 4 個を書いた直後は、空きがない
+    for (const r of held) budget.settle(r, true, 0);
+    expect(budget.reserve(1000, 64_000, 0)).toBeUndefined();
+    expect(budget.reserve(1000, 64_000, 125)).toBeDefined();
+  });
+
+  test("書き込みを始めた再送は取り消さず、待機中の分だけを取り消す", () => {
+    // Arrange: 3 個のうち先頭 2 個は、トランスポートに渡して完了を待っている
+    const { budget, held } = reserveAt(1_000_000, 3);
+    budget.startWrite(held[0]);
+    budget.startWrite(held[1]);
+
+    // Act: 容量が 1500 B に下がる
+    budget.update(24_000, 0);
+
+    // Assert: 渡す前の 1 個だけを取り消す
+    expect(revokedOf(held)).toEqual([false, false, true]);
+  });
+
+  test("容量より大きい 1 個だけが待っていれば残し、その分は後で埋め合わせる", () => {
+    // Arrange / Act: 2 個を予約した後、容量が 500 B に下がる
+    const { budget, held } = reserveAt(1_000_000, 2);
+    budget.update(8_000, 0);
+
+    // Assert: 1 個は残る。書いた後は、1000 B 分の補充 (1 秒) まで次を許さない
+    expect(revokedOf(held)).toEqual([false, true]);
+    budget.settle(held[0], true, 0);
+    expect(budget.reserve(1000, 8_000, 999)).toBeUndefined();
+    expect(budget.reserve(1000, 8_000, 1001)).toBeDefined();
+  });
+});
+
 describe("OutgoingQueue の優先順位", () => {
   /** 1 つ目を実行中のまま `kinds` を積み、解放後の実行順と破棄された番号を返す。 */
   async function drain(
@@ -355,6 +414,7 @@ describe("RTCRtpSender retransmissionBudget", () => {
         droppedPackets: 0,
         droppedBytes: 0,
         expiredPackets: 0,
+        discardedPackets: 0,
         limitBps: undefined,
       });
 
@@ -431,6 +491,68 @@ describe("RTCRtpSender retransmissionBudget", () => {
     });
     sender.setDtlsTransport(connectedDtlsTransport().dtls);
     expect(limit()).toBe(300_000);
+  });
+
+  test("推定が下がると、キューで待つ再送のうち新しい容量を超える分は書き込まれない", async () => {
+    // Arrange: 上限 1 Mbps (容量 62,500 B) で 48 個を予約し、1 Mbps のペーシングで待たせる
+    const clock = mockMonotonicClock();
+    cleanups.push(clock.restore);
+    const { sender, estimator, writes } = await arrange({
+      paced: true,
+      estimateBps: 1_000_000,
+      retransmissionBudget: { bitrateRatio: 1 },
+    });
+    await sendMediaRange(sender, 0, 48, 1168);
+    writes.length = 0;
+    estimator.pacingBps = 1_000_000;
+    nack(sender, seqs(0, 48));
+    expect(sender.getRetransmissionBudgetStats().allowedPackets).toBe(48);
+
+    // Act: 直後に推定が 80 kbps (容量 5000 B) に下がる
+    estimator.set(80_000);
+    await vi.waitFor(() => expect(budgetStateOf(sender).outstanding).toBe(0), {
+      timeout: 4000,
+    });
+
+    // Assert: 容量に収まる 4 個だけを書き、残りは予算超過に数える
+    expect(writes).toHaveLength(4);
+    expect(writes.reduce((sum, w) => sum + w.bytes, 0)).toBeLessThanOrEqual(
+      5000,
+    );
+    expect(sender.getRetransmissionBudgetStats()).toMatchObject({
+      droppedPackets: 44,
+      discardedPackets: 0,
+    });
+  });
+
+  test("期限切れになった待機中の再送は、次の NACK の時点で予算を返す", async () => {
+    // Arrange: 容量 5000 B・期限 100 ms。4 個を予約してペーシングで待たせ、200 ms 経つ
+    const clock = mockMonotonicClock();
+    cleanups.push(clock.restore);
+    const { sender, estimator, writes } = await arrange({
+      paced: true,
+      retransmissionBudget: { maxBitrateBps: 80_000, maxPacketAgeMs: 100 },
+    });
+    await sendMediaRange(sender, 0, 4, 1168);
+    estimator.pacingBps = 8_000;
+    nack(sender, [0, 1, 2, 3]);
+    clock.advance(200);
+    // 予約済みの再送を待たせたまま、書いたばかりのパケットを履歴に置く
+    sender.retransmissionHistory.put(mediaPacket(4), clock.nowMs);
+    writes.length = 0;
+
+    // Act: 新しいパケットを NACK し、ペーシングを外す
+    nack(sender, [4]);
+    const { droppedPackets, expiredPackets } =
+      sender.getRetransmissionBudgetStats();
+    estimator.pacingBps = 0;
+    await vi.waitFor(() => expect(writes).toHaveLength(1), { timeout: 4000 });
+
+    // Assert: 期限切れの 4 個は数えられて予算を返し、新しい 1 個は断られずに書かれる
+    expect({ droppedPackets, expiredPackets }).toEqual({
+      droppedPackets: 0,
+      expiredPackets: 4,
+    });
   });
 
   test("maxPacketAgeMs: 期限を過ぎた再送は NACK 時・キュー待ち後・ペーシング待ち後のどこでも書き込まれない", async () => {
@@ -564,6 +686,12 @@ describe("RTCRtpSender retransmissionBudget", () => {
       expect(outstanding).toBeGreaterThan(4 * 1168);
       const resent = writes.filter(({ kind }) => kind === "rtx");
       expect(resent).toHaveLength(written);
+      // Assert: 書けなかった再送は、上限や期限とは別に数える
+      expect(sender.getRetransmissionBudgetStats()).toMatchObject({
+        discardedPackets: 4 - written,
+        droppedPackets: 0,
+        expiredPackets: 0,
+      });
       expect(budgetStateOf(sender).tokens).toBe(
         5000 - resent.reduce((sum, { bytes }) => sum + bytes, 0),
       );

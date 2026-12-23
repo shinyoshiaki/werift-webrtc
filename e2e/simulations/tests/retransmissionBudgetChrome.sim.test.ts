@@ -48,7 +48,7 @@ async function connect(id: string, options: object) {
 }
 
 describe("e2e/simulations/retransmission-budget-chrome", () => {
-  it("狭帯域で、予算ありの再送は Chrome 受信側でも新規メディアの送出遅延を短くする", async () => {
+  it("狭帯域で、予算ありでも Chrome 受信側に再送が届き、新規メディアの送出遅延は未指定より長くならない", async () => {
     // Arrange
     if (!peer.connected) await new Promise<void>((r) => peer.on("open", r));
     const results: Record<string, any[]> = {};

@@ -1,6 +1,7 @@
 import type { RTCRtpSender } from "../../src";
 import { LightweightBandwidthEstimator } from "../../src";
 import { setAvailableBitrateIfChanged } from "../../src/media/sender/bandwidthEstimator";
+import type { RetransmissionReservation } from "../../src/media/sender/retransmissionBudget";
 
 /**
  * Estimator whose `availableBitrate` the test sets (`set`), on the direct
@@ -46,31 +47,58 @@ export type WireWrite = {
 };
 
 /**
- * The largest excess of the writes over `limit × period` in any period: the
- * burst a token bucket needs. `limitBytesUntil(t)` is the integral of the
- * limit (bytes) up to `t`.
+ * One retransmission handed to the transport (`bytes` 0: not sent after all),
+ * or a change of the limit (`bytes` 0).
  */
-export function largestBurst(
-  writes: { atMs: number; bytes: number }[],
-  limitBytesUntil: (atMs: number) => number,
-) {
-  let written = 0;
-  let lowest = Infinity;
-  let burst = 0;
-  for (const { atMs, bytes } of writes) {
-    const allowed = limitBytesUntil(atMs);
-    lowest = Math.min(lowest, written - allowed);
-    written += bytes;
-    burst = Math.max(burst, written - allowed - lowest);
-  }
-  return burst;
+export type LimitedWrite = {
+  /** Integral of the limit (bytes) up to this moment. */
+  allowed: number;
+  bytes: number;
+  /** Burst capacity (bytes) of the limit in effect. */
+  capacity: number;
+};
+
+/** Burst capacity (bytes) of a limit: 500 ms of it. */
+export const burstCapacityOf = (limitBps: number) => limitBps / 16;
+
+/**
+ * How far the writes went over the budget, counted from any moment: at most
+ * the integral of the limit plus the capacity *at that moment* may follow it,
+ * so what comes after a fallen limit is judged with the new capacity. A
+ * packet larger than the capacity passes when the bucket is full, which adds
+ * the part over the capacity. `entries` are in time order.
+ */
+export function largestBudgetExcess(entries: LimitedWrite[]) {
+  let excess = -Infinity;
+  entries.forEach((start, s) => {
+    let written = 0;
+    let largest = 0;
+    let lowest = start.capacity;
+    for (let e = s; e < entries.length; e++) {
+      const { allowed, bytes, capacity } = entries[e];
+      written += bytes;
+      largest = Math.max(largest, bytes);
+      lowest = Math.min(lowest, capacity);
+      const bound =
+        allowed -
+        start.allowed +
+        start.capacity +
+        Math.max(0, largest - lowest);
+      excess = Math.max(excess, written - bound);
+    }
+  });
+  return excess;
 }
 
 /** The sender's budget internals, for the conservation checks. */
 export function budgetStateOf(sender: RTCRtpSender) {
   return (
     sender as unknown as {
-      retransmissionBudget: { tokens: number; outstanding: number };
+      retransmissionBudget: {
+        tokens: number;
+        outstanding: number;
+        waiting: RetransmissionReservation[];
+      };
     }
   ).retransmissionBudget;
 }

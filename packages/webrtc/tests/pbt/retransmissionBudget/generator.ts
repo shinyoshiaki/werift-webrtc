@@ -15,6 +15,10 @@ export function randomEstimate(rng: SeededRandom): number {
       : rng.int(20_000, 5_000_000);
 }
 
+/** Pacing rate of a paced estimator: none, or slow enough to fill the queue. */
+const randomPacing = (rng: SeededRandom) =>
+  rng.chance(0.4) ? 0 : rng.int(60_000, 2_000_000);
+
 /** Budget options with a bitrate limit (ratio, absolute or both). */
 export function randomLimits(rng: SeededRandom) {
   const kind = rng.pick(["ratio", "absolute", "both"] as const);
@@ -35,13 +39,15 @@ export type BudgetStep =
   /** Reserve one packet per entry of `bytes` (the packets of one NACK). */
   | { type: "nack"; bytes: number[]; advanceMs: number }
   /**
-   * Write or cancel the outstanding reservation at `pick`; with `again`, an
-   * already settled one is settled once more.
+   * Write or cancel the outstanding reservation at `pick`; with `inFlight`, a
+   * write only starts and a later step completes (or fails) it; with `again`,
+   * an already settled one is settled once more.
    */
   | {
       type: "settle";
       pick: number;
       written: boolean;
+      inFlight: boolean;
       again: boolean;
       advanceMs: number;
     }
@@ -66,6 +72,7 @@ export function randomBudgetScript(rng: SeededRandom, length: number) {
         type: "settle",
         pick: rng.int(0, 1000),
         written: rng.chance(0.7),
+        inFlight: rng.chance(0.3),
         again: rng.chance(0.1),
         advanceMs,
       });
@@ -89,7 +96,7 @@ export type BudgetSenderStep =
   /** The waiting writes complete, fail, or return size 0. */
   | { type: "release"; outcome: "written" | "failed" | "size0" }
   | { type: "estimate"; bps: number }
-  | { type: "swapEstimator"; bps: number; paced: boolean }
+  | { type: "swapEstimator"; bps: number; paced: boolean; pacingBps: number }
   | { type: "swapTransport" }
   /** `replaceRTP`: a new source. */
   | { type: "switch"; seq: number }
@@ -116,8 +123,22 @@ export function randomBudgetSenderScript(rng: SeededRandom, length: number) {
         type: "nack",
         backs: Array.from({ length: rng.int(1, 25) }, () => rng.int(0, 60)),
       });
-    } else if (r < 0.58) {
+    } else if (r < 0.55) {
       steps.push({ type: "hold" });
+    } else if (r < 0.58) {
+      // 再送を予約した後に大きいフレームを送る。それがペーサーを占める間に待っている
+      // 再送の期限が切れ、フレームの先頭だけが送られた時点で、直近のメディアを NACK する
+      const backs = Array.from({ length: 25 }, (_, back) => back);
+      steps.push(
+        { type: "nack", backs },
+        {
+          type: "send",
+          count: rng.int(10, 40),
+          payloadBytes: rng.int(600, 1200),
+        },
+        { type: "advance", ms: rng.int(50, 600) },
+        { type: "nack", backs },
+      );
     } else if (r < 0.68) {
       steps.push({
         type: "release",
@@ -130,6 +151,7 @@ export function randomBudgetSenderScript(rng: SeededRandom, length: number) {
         type: "swapEstimator",
         bps: randomEstimate(rng),
         paced: rng.chance(0.6),
+        pacingBps: randomPacing(rng),
       });
     } else if (r < 0.81) {
       steps.push({ type: "swapTransport" });
@@ -138,7 +160,10 @@ export function randomBudgetSenderScript(rng: SeededRandom, length: number) {
     } else if (r < 0.85) {
       steps.push({ type: "renegotiate" });
     } else {
-      steps.push({ type: "advance", ms: rng.int(1, 300) });
+      steps.push({
+        type: "advance",
+        ms: rng.chance(0.2) ? rng.int(400, 900) : rng.int(1, 300),
+      });
     }
   }
   return {
@@ -149,6 +174,7 @@ export function randomBudgetSenderScript(rng: SeededRandom, length: number) {
     minRetransmitIntervalMs: rng.chance(0.5) ? rng.int(1, 100) : undefined,
     rtx: rng.chance(0.6),
     paced: rng.chance(0.6),
+    pacingBps: randomPacing(rng),
     estimate: randomEstimate(rng),
     steps,
   };

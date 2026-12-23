@@ -16,6 +16,11 @@ export type OutgoingMeta = {
   bytes: number;
   /** Source epoch of a queued media packet; undefined for padding / RTX. */
   sourceEpoch?: number;
+  /**
+   * True once the task would do nothing (an expired or revoked
+   * retransmission): it leaves the queue without running.
+   */
+  isCancelled?: () => boolean;
 };
 
 type OutgoingQueued = OutgoingMeta & {
@@ -46,8 +51,9 @@ export class OutgoingQueue {
    *   over from a previous pacing estimator would corrupt frames without any
    *   congestion signal.
    * @param mediaFirst New media leaves the queue before waiting RTX, and over
-   *   a cap RTX is dropped before media (a sender with a retransmission
-   *   bitrate limit). Media and RTX each keep their own order. Off: plain FIFO.
+   *   the packet or byte cap RTX is dropped before media (a sender with a
+   *   retransmission bitrate limit). Media and RTX each keep their own order.
+   *   Off: plain FIFO.
    */
   constructor(kind: Kind, isBounded: () => boolean, mediaFirst = false) {
     this.kind = kind;
@@ -94,9 +100,11 @@ export class OutgoingQueue {
         start,
         drop: () => settleOk(undefined),
         sourceEpoch: meta.sourceEpoch,
+        isCancelled: meta.isCancelled,
       };
       if (this._running) {
         this.queue.push(item);
+        this.dropCancelled();
         this.trim();
         return;
       }
@@ -107,12 +115,22 @@ export class OutgoingQueue {
 
   /** Drop queued media accepted under a source epoch other than `sourceEpoch`. */
   dropStaleSource(sourceEpoch: number) {
-    const stale = this.queue.filter(
+    this.dropWhere(
       (queued) =>
         queued.sourceEpoch !== undefined && queued.sourceEpoch !== sourceEpoch,
     );
-    this.queue = this.queue.filter((queued) => !stale.includes(queued));
-    for (const queued of stale) {
+  }
+
+  /** Drop the queued tasks whose {@link OutgoingMeta.isCancelled} is true. */
+  dropCancelled() {
+    this.dropWhere((queued) => queued.isCancelled?.() === true);
+  }
+
+  private dropWhere(unwanted: (queued: OutgoingQueued) => boolean) {
+    const dropped = this.queue.filter(unwanted);
+    if (dropped.length === 0) return;
+    this.queue = this.queue.filter((queued) => !dropped.includes(queued));
+    for (const queued of dropped) {
       queued.drop();
     }
   }
@@ -150,8 +168,12 @@ export class OutgoingQueue {
   }
 
   /**
-   * Over a cap: drop queued padding first, then the oldest packet (with
-   * `mediaFirst`, the oldest RTX while there is one).
+   * Over a cap: drop queued padding first, then the oldest packet.
+   *
+   * With `mediaFirst`, a packet that waited too long is dropped itself (another
+   * one in its place would not make it younger), and over the packet or byte
+   * cap the oldest RTX goes before media.
+   * @see tests/pbt/outgoingQueue/outgoingQueueProperty.test.ts
    */
   private trim() {
     if (!this.isBounded()) {
@@ -159,14 +181,23 @@ export class OutgoingQueue {
     }
     const { maxPackets, maxBytes, maxDurationMs } = this.limits();
     const now = milliTime();
+    const isStale = (queued: OutgoingQueued) =>
+      now - queued.enqueuedAtMs > maxDurationMs;
     const queueBytes = () =>
       this.queue.reduce((sum, queued) => sum + queued.bytes, 0);
     const overLimit = () => {
       if (this.queue.length === 0) return false;
-      const oldest = this.queue[0];
-      const stale = now - oldest.enqueuedAtMs > maxDurationMs;
-      return stale || this.queue.length > maxPackets || queueBytes() > maxBytes;
+      return (
+        isStale(this.queue[0]) ||
+        this.queue.length > maxPackets ||
+        queueBytes() > maxBytes
+      );
     };
+    if (this.mediaFirst) {
+      while (this.queue.length > 0 && isStale(this.queue[0])) {
+        this.queue.shift()?.drop();
+      }
+    }
     while (overLimit()) {
       let idx = this.indexOfKind("padding");
       if (idx < 0 && this.mediaFirst) idx = this.indexOfKind("rtx");
