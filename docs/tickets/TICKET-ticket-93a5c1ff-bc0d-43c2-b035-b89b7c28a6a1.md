@@ -417,6 +417,8 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
 
 ## 6. 自動レビューの指摘への対応（2026-12-22）
 
+**現在のコードの検証結果と、キューを使わない確認方法は 6.8 にある。** 6.1〜6.7 は、それぞれの時点の記録である。
+
 | 指摘 | 対応 | 回帰テスト |
 | --- | --- | --- |
 | 1. `stop()` のデッドロック / 2. trap で戻らない | server の thread かを lock の前に判定する。`join` は、終了か trap の通知（`native/rust/src/exit.rs`）の後で、trap していないときだけ行う。`TurnServerDriver` も同じにした | `native/rust/src/server/tests.rs`、`driver.rs` |
@@ -651,3 +653,43 @@ iOS のビルドは macOS でしかできないので（scriptc も、iOS の ar
 | `npm run doc` | 2 回の出力が一致。`doc:check` は未コミットの `doc/` があると失敗するため、代わりにこれで確かめた |
 
 ほかの package のテスト（dtls、ice、ice-server、sctp、common）は、変更が及ばないので再実行していない。`npm run e2e` も実行していない。iOS と Android の実機は未確認のままである。
+
+### 6.8 develop の取り込み後の検証（2026-12-23）
+
+10 回目の確認レビューでは、コードの不具合の指摘はなかった。`native:check` がキュー待ちで終わらなかったことが非承認の理由である。同じ時期に develop（`09e274a6d`）の取り込みが始まり、`packages/rtp/src/rtp/rtp.ts` などが変わったので、6.7 までの結果は現在のコードのものではなくなった。そこで、取り込み後の内容で検証をやり直した。
+
+- **対象**: `413588cb3` に develop の `09e274a6d` を取り込んだ作業ツリー（tree `acabcde997fe7c0495d6a4c81637822b86d032e2`）。検証の間に変えたのは文書（`docs/design/`、`native/README.md`、`reviews/`）だけである。
+- **現在の HEAD に使えるかの確かめ方**: `git diff acabcde997fe HEAD -- packages native tools package.json package-lock.json` に、文書以外の差分がなければ使える。
+- **コードの変更**: ない。レビューの懸念 3（error class が公開の入口にない）は、`packages/rtp/src/index.ts` の `export * from "./srtp/error"` で、6.7 のときに解消している。
+
+すべて終了コード 0 だった（ログは `/tmp/v100/`）。
+
+| 条件 | コマンド | 結果 | 時間 |
+| --- | --- | --- | --- |
+| 1・6 | `npm run native:check` の 6 つの手順（並列に直接実行） | 生成物・fixture・vector は最新、型は成功、471 passed、tools のテスト 7 passed | 9 秒 |
+| 2・11・14 | `npm run native:smoke`（C・Rust・Kotlin/JVM） | 成功 | 24 秒 |
+| 12 | `npm run native:smoke -- swift`、`npm run native:package -- android`、`-- jvm` | 成功 | 16 秒、54 秒、7 秒 |
+| 4・5 | `npm run sans-io:check`、`npm run sans-io:scriptc` | 221 件 OK、blocker 0、`--lib` の archive 7 個 | 1 秒、142 秒 |
+| 6・13 | `npm test --workspace packages/rtp`、`packages/webrtc` | 1591 passed / 7405 passed（218 skipped） | 15 秒、310 秒 |
+| 13 | `npm run pbt:deep --workspace packages/rtp`、`npm run native:pbt:deep` | srtp 1800 件、native 900 件など、失敗・flaky 0 | 36 秒、15 秒 |
+| 7 | `npm run type:all`、`npm run test:types --workspace import-test`（webrtc の build の後） | 成功 | 42 秒、17 秒 |
+| 7 | 生成文書 | `/tmp` の複製で作り直した `doc/` と `packages/{ice,rtp}/doc` が一致。`doc:check` そのものは、取り込みのコミット前なので実行していない | 約 40 秒 |
+| 9 | `npm run sans-io:inventory` | 件数が変わったので、後続プラン 2.2 と 5.1 を更新した（472 件、A 20、B 7、C 67、D 145） | 19 秒 |
+| 10 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings` | 成功 | 66 秒 |
+
+6.7 の iOS と同じく「このコンテナで動かせない経路」に誤りがないかも、次の範囲で調べた。誤りは見つからなかった。常設のテストにはしていない。
+
+- Rust の 2 つの crate を、`aarch64-apple-ios`、`aarch64-apple-ios-sim`、`aarch64-apple-darwin` 向けに `cargo clippy -D warnings` で検査した。C のコンパイラーは代役なので、`aws-lc` のビルドとリンクは含まない。
+- `NetworkChanges.swift` を、`Network` を同じ宣言の代役にして `swift:6.2-noble` でコンパイルした。
+
+キューを待たずに変更箇所を確かめるときは、次を直接実行できる（同じ内容で実行し、すべて成功）。
+
+| コマンド | 結果 | 時間 |
+| --- | --- | --- |
+| `npm run native:check` の手順ごと: `native:generate:check`、`native:fixtures:check`、`native:vectors:check`、`native:type`、`test:native-tools`、`test:native-pbt` | 471 passed ほか | 最長 9 秒 |
+| `cd packages/rtp && npx vitest run --retry=0 tests/srtp tests/pbt/srtp` | 222 passed | 6 秒 |
+| `cd packages/rtp && npx vitest run --retry=0 tests/rtp/packet.test.ts tests/pbt/headerExtensionForm` | 633 passed | 3 秒 |
+| `cd packages/dtls && npx vitest run --retry=0 tests/record tests/alert` | 132 passed、1 skipped | 15 秒 |
+| `cd packages/ice-server && npx vitest run --retry=0 tests/pbt/ipText` | 71 passed | 2 秒 |
+
+未実行・未確認: `npm run e2e`、dtls・ice・ice-server・sctp・common の全テスト（develop の取り込みでこれらの package は変わっていない）、`ip_nonlocal_bind=1` のテスト（前回の結果は 6.4.1）、`native:bench`。XCFramework の実際のビルドと、iOS・Android の実機は未確認のままである。

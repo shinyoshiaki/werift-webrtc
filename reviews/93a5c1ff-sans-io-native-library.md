@@ -417,7 +417,7 @@ peer から relay にパケットが届き、TCP の client に ChannelData で�
 
 - ブラウザの E2E（`npm run e2e`）は実行していません。
 - Android は AAR のビルドまでで、実機とエミュレーターでは動かしていません。
-- iOS は未確認です。XCFramework の script は実行しておらず、`NetworkChanges.swift` はコンパイルしていません。
+- iOS は未確認です。XCFramework の script は実行しておらず、`NetworkChanges.swift` は、`Network` を代役にして Linux でコンパイルしただけです。
 - `native:smoke` は toolchain が要るため CI に入りません。`native/` を変えるときは手元で回す必要があります。
 
 ## 12. 検証結果

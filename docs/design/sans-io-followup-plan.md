@@ -65,17 +65,17 @@
 - SRTP の context に AES の実装を引数で渡すようにした。
 - DTLS の `createAlertRecord` の引数を、使うメンバーだけの interface に広げた。
 
-### 2.2 現状の件数（2026-12-22、第 6 段階の後、`npm run sans-io:inventory`）
+### 2.2 現状の件数（2026-12-23、第 6 段階の後に develop の `09e274a6d` を取り込んだ状態、`npm run sans-io:inventory`）
 
-`packages/*/src` には 469 件のファイルがある。マーカー付きは 221 件で、パッケージ別には common 10、dtls 64、ice 21、ice-server 10、rtp 76、sctp 3、webrtc 37 になる。未マーカーは 248 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 242 件である。
+`packages/*/src` には 472 件のファイルがある。マーカー付きは 221 件で、パッケージ別には common 10、dtls 64、ice 21、ice-server 10、rtp 76、sctp 3、webrtc 37 になる。未マーカーは 251 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 245 件である。
 
-製品コード 242 件を、2.3 の方法で次の 4 区分に分けた。第 6 段階の前（`f0f2fbc1f`）は、製品コード 244 件、A 20、B 8、C 65、D 145 だった。A と B の減少は W1 の 3 件、C の増加は develop で入った webrtc の `negotiation/dtlsAssociationPlan.ts` である。
+製品コード 245 件を、2.3 の方法で次の 4 区分に分けた。第 6 段階の前（`f0f2fbc1f`）は、製品コード 244 件、A 20、B 8、C 65、D 145 だった。W1 で A と B が 3 件減った。develop で入った webrtc のファイルで、A が 2 件（`media/rtpHeaderExtensionMode.ts`、`media/routing/headerExtensionTable.ts`）、C が 2 件（`negotiation/dtlsAssociationPlan.ts`、`negotiation/headerExtensionIds.ts`）増えた。
 
 | 区分 | 件数 | 内容 | 行き先 |
 | --- | --- | --- | --- |
-| A: 静的検査の閉包が閉じている（scriptc だけが障害） | 18 | 5.1 の表 | 計画 2（波 5） |
+| A: 静的検査の閉包が閉じている（scriptc だけが障害） | 20 | 5.1 の表 | 計画 2（波 5） |
 | B: 自身に違反がなく、full barrel から `Event` / `debug` を取るためだけに閉じない | 7（と full barrel 6 件） | 5.2 の表。full barrel は `common/src/index.ts` と、dtls / ice / rtp / sctp / webrtc の `imports/common.ts` | 計画 3 |
-| C: 自身に違反がなく、別の未マーカーのファイルを経由して閉じない | 66 | webrtc の `utils.ts`（直接の依存元 8 件）・`sdp.ts`（6 件）・`media/codecCompatibility.ts`（6 件）などを経由するもの | 計画 3 |
+| C: 自身に違反がなく、別の未マーカーのファイルを経由して閉じない | 67 | webrtc の `utils.ts`（直接の依存元 8 件）・`sdp.ts`（6 件）・`media/codecCompatibility.ts`（6 件）などを経由するもの | 計画 3 |
 | D: 自身に違反がある | 145 | 次の表 | 計画 4・5 |
 
 区分 D の違反の種類を、件数（ファイル数、重複あり）の多い順に並べる。
@@ -90,12 +90,12 @@
 
 閉じない原因の「根」（それ自身に違反があり、ほかのファイルが実行時に経由するファイル）を、経由する未マーカーの製品コードのファイル数で数えると、次のとおりになる。件数は根そのものを含む。
 
-| 根 | 経由する件数（242 件中、根を含む） |
+| 根 | 経由する件数（245 件中、根を含む） |
 | --- | --- |
-| `common/src/{event,log,network,promise,transport}.ts`（full barrel が re-export する） | 174〜175 |
-| rtp の `srtp/cipher/nodeAes.ts` | 104 |
-| rtp の `helper.ts` と `rtp/mediaClock.ts`（timer） | 102 |
-| `rtp/src/index.ts`（`import "buffer"`） | 101 |
+| `common/src/{event,log,network,promise,transport}.ts`（full barrel が re-export する） | 175〜176 |
+| rtp の `srtp/cipher/nodeAes.ts` | 105 |
+| rtp の `helper.ts` と `rtp/mediaClock.ts`（timer） | 103 |
+| `rtp/src/index.ts`（`import "buffer"`） | 102 |
 | dtls の `cipher/ec.ts` などの暗号 | 79〜85 |
 
 dtls の暗号を経由するファイルの多くは、DTLS の flight や engine である。これらは自身も `async` を持つので、暗号を外しても閉じない。
@@ -241,9 +241,9 @@ facade は provider に facade 内の鍵付き XOR（AES ではない）を渡�
 
 ## 5. 残りのファイル
 
-### 5.1 scriptc だけが障害のもの（区分 A、18 件）
+### 5.1 scriptc だけが障害のもの（区分 A、20 件）
 
-診断は static-only coverage（0.6.0）の結果で、行は現在のファイルの行である。2026-12-22 に `npm run sans-io:inventory -- --coverage` で取り直した。「段階」の列は 6.2 の割り当てである。
+診断は static-only coverage（0.6.0）の結果で、行は現在のファイルの行である。2026-12-23 に `npm run sans-io:inventory -- --coverage` で取り直した。「段階」の列は 6.2 の割り当てである。
 
 | ファイル | 主な診断 | 直し方 | 段階 |
 | --- | --- | --- | --- |
@@ -253,7 +253,8 @@ facade は provider に facade 内の鍵付き XOR（AES ではない）を渡�
 | rtp `transport.ts` | SC2009 / SC2001（`rinfo: Partial<…>`） | 明示した型で受ける。ただし `UdpTransport` は `dgram` の socket を包む I/O の adapter で、`import type` した `Socket` のメソッド呼び出しが `--lib` で通るかは未確認。通らなければ対象外にする | 後回し（6.2 の 7c） |
 | sctp `chunk.ts` | SC1090（継承したフィールドの再宣言、`BaseInitChunk` / `BaseParamsChunk` の継承、クラス値経由の static `type`） | 公開のクラス階層なので、影響を見て個別にチケットにする | 7d（7-N6 の前。6.2） |
 | webrtc `media/stats.ts`、`media/receiver/statistics.ts` | SC1090 unreached（`RTCStatsReport extends Map` とクラス値による生成）、SC2009 deferred（field の `RtpHeader`） | `Map` を field に持つ形にし、`RtpHeader` は実行時に import する。`RTCStatsReport` は W3C の maplike の公開 API で、合成にすると `instanceof Map` が false になる。着手前に互換の方針を決める | 後回し（6.2 の 7b） |
-| webrtc `media/routing/{pendingRoutes,routeTable,unknownSsrc}.ts` | SC2009 / SC1090（`RTCRtpReceiver` / `RTCRtpTransceiver` / `RTCRtpCodecParameters` を要素や引数に持つ。分割代入の束縛） | routing が使う値（SSRC・RID・payload type・codec の判定）だけを持つ interface で受ける（第 6 段階で dtls `record/builder.ts` に使った手法） | 後回し（6.2 の 7a） |
+| webrtc `media/rtpHeaderExtensionMode.ts` | 取り直した coverage では error 0。`--lib` は未確認（develop で入ったファイル） | facade から呼んで `--lib` を試し、通ればマーカーを付ける | 後回し（6.2 の 7a） |
+| webrtc `media/routing/{headerExtensionTable,pendingRoutes,routeTable,unknownSsrc}.ts` | SC2009 / SC1090（`RTCRtpReceiver` / `RTCRtpTransceiver` / `RTCRtpCodecParameters` を要素や引数に持つ。分割代入の束縛） | routing が使う値（SSRC・RID・payload type・codec の判定）だけを持つ interface で受ける（第 6 段階で dtls `record/builder.ts` に使った手法） | 後回し（6.2 の 7a） |
 | webrtc `negotiation/{offerMunging,transceiverPairing}.ts` | SC2009 / SC2001（`RTCRtpTransceiver`、`RTCRtpCodecParameters`、SDP の `GroupDescription`） | 同上。SDP 側の型は構造的な型にする | 後回し（6.2 の 7a） |
 | webrtc `overconstrainedError.ts`、`polyfill/selectSettings.ts` | `DOMException` の継承、ブラウザー API の表面 | 対象外 | — |
 
@@ -525,7 +526,7 @@ packages/*/src（マーカー付き） ─ native/entry.mts ─ scriptc --lib �
   | Kotlin/JVM（Linux x64） | テストが通る。UDP の Binding・Allocate・中継、開始・停止・キャンセルの反復、JNI、SRTP |
   | Swift | Linux の `swift:6.2-noble` でコンパイルし、テストが通る |
   | Android（arm64） | AAR を作れる。**実機とエミュレーターでの動作と速度は未確認** |
-  | iOS | **未確認**。XCFramework を作る script は実行したことがなく、`NWPathMonitor` を使う `NetworkChanges.swift` はコンパイルもしていない。`aws-lc-rs` の iOS のビルドも未確認 |
+  | iOS | **未確認**。XCFramework を作る script は実行したことがなく、`NWPathMonitor` を使う `NetworkChanges.swift` は、`Network` を代役にして Linux でコンパイルしただけである。Rust の crate は、Apple 向けの型検査を Linux で通した。`aws-lc-rs` の iOS のビルドとリンクは未確認 |
 - **依存**: UniFFI が生成する Kotlin のコードは JNA を使う。UniFFI は MPL-2.0、`aws-lc-rs` は ISC と Apache-2.0 などで、バイナリを配るときは表示が要る（`native/README.md`）。
 
 ### 8.5 決定事項（2026-12-22、ユーザーの指示で検討して決定。D1 と D2 は同日、性能を優先する前提で改めた）
