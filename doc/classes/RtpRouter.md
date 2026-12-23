@@ -16,7 +16,7 @@ staged and restores the baseline (`snapshotRoutes` / `restoreRoutes`).
 | Key | Table | Conflicting proposal |
 | --- | --- | --- |
 | Payload type → codec | receiver codec table | remap rejected (RFC 3264 section 8.3.2); fmtp / rtcp-fb change staged |
-| Header extension ID → URI | `extIdUriMap` | remap of an ID in use rejected (RFC 8285 section 7); a URI on a new ID is an addition |
+| Header extension ID → URI, per m-line | `headerExtensions` | remap of an ID in use rejected (RFC 8285 section 7); a URI on a new ID is an addition |
 | SSRC → receiver | `routes` (origin `sdp`) | move to another m-line staged |
 | RTX SSRC → media SSRC | receiver RTX table | changed pairing staged |
 | MID+RID → receiver | `ridTable` | RIDs are scoped to their m-line (RFC 8851): no conflict |
@@ -105,9 +105,10 @@ routes, within the packet's session.
 
 A payload type or extension ID counts as in use only when both current
 descriptions carry it for the m-line. RID lookup uses MID+RID when the
-packet's MID names a route, else the RID alone. `extIdUriMap` is shared by
-the whole PeerConnection: m-lines on separate transports that map one ID to
-different URIs are not supported. A current remote SSRC that a later answer
+packet's MID names a route, else the RID alone. Header
+extension IDs belong to an m-line: m-lines on separate transports may map
+one ID to different URIs (HeaderExtensionTable,
+tests/media/headerExtensionForwarding.test.ts "BUNDLE を使わない上流で audio と video が同じ ID を別の URI に使っても、%s の転送は受けた m-line の URI どおりに届く"). A current remote SSRC that a later answer
 omits stays routed; only SSRCs a replaced pranswer alone added are dropped.
 
 ## Constructors
@@ -146,6 +147,10 @@ before it applies, while the announcement of the default track stands.
 
 > **extIdUriMap**: `object` = `{}`
 
+The IDs of every m-line in one map (`RTCPeerConnection.extIdUriMap`), for
+observation: without BUNDLE an ID may name different URIs, and the last
+registered one shows. Packets are read with `headerExtensions`.
+
 #### Index Signature
 
 \[`id`: `number`\]: `string`
@@ -166,7 +171,7 @@ Keyed by ridRouteKey (MID + RID).
 
 #### Index Signature
 
-\[`midAndRid`: `string`\]: [`RTCRtpReceiver`](RTCRtpReceiver.md) \| [`RTCRtpSender`](RTCRtpSender.md)
+\[`midAndRid`: `string`\]: [`RTCRtpSender`](RTCRtpSender.md) \| [`RTCRtpReceiver`](RTCRtpReceiver.md)
 
 ***
 
@@ -262,6 +267,29 @@ Internal: drop the routes an earlier pending description added at once.
 #### Returns
 
 `void`
+
+***
+
+### headerExtensionsOf()
+
+> **headerExtensionsOf**(`receiver`, `__namedParameters`): readonly `HeaderExtensionId`[]
+
+Internal: the ID → URI list a packet `receiver` got is read with, for
+`RtpReceiveInfo.headerExtensions`.
+
+#### Parameters
+
+##### receiver
+
+[`RTCRtpReceiver`](RTCRtpReceiver.md)
+
+##### \_\_namedParameters
+
+[`RtpPacket`](RtpPacket.md)
+
+#### Returns
+
+readonly `HeaderExtensionId`[]
 
 ***
 

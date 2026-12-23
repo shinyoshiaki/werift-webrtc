@@ -196,6 +196,64 @@ Prefer turn URL transport parameters or turnTransport.
 
 > **headerExtensions**: `Partial`\<\{ `audio`: [`RTCRtpHeaderExtensionParameters`](../classes/RTCRtpHeaderExtensionParameters.md)[]; `video`: [`RTCRtpHeaderExtensionParameters`](../classes/RTCRtpHeaderExtensionParameters.md)[]; \}\>
 
+RTP header extensions offered per kind.
+
+- An explicit `id` is kept as given. It must be an integer in 1-255,
+  the IDs RFC 8285 §5 allows in `a=extmap` (0 is padding; 4096-4351 are
+  offer/answer-only and never sent), and two different URIs must not use
+  the same `id`, in one kind or across audio and video (one ID means one
+  URI in a BUNDLE group). The constructor and `setConfiguration` throw a
+  `TypeError` otherwise and leave the configuration unchanged. The same
+  URI may use different explicit IDs in audio and video.
+- IDs 1-14 are sent in the one-byte header form, which every receiver
+  supports. When a sender negotiates an ID of 15-255, all its packets use
+  the two-byte form (RFC 8285 §4.3), so the elements werift writes do
+  not mix the forms in one stream. Without negotiated
+  `a=extmap-allow-mixed`, the stream keeps one form: one-byte unless an
+  ID above 14 or a long SDES value needs two-byte, and forwarded elements
+  that do not fit that form are omitted. With `a=extmap-allow-mixed`, a
+  forwarded packet whose element does not fit one-byte alone uses the
+  two-byte form. A forwarded packet in an RFC 3550 generic profile is
+  rebuilt in the stream's RFC 8285 form so negotiated MID / TWCC /
+  abs-send-time elements are stamped; the opaque generic extension block
+  is not carried in that form. Prefer 1-14 for peers that may not read
+  the two-byte form.
+- A packet forwarded from another connection is sent with the extensions
+  negotiated here only, matched by URI (see
+  [PeerConfig.rtpHeaderExtensionMode](#rtpheaderextensionmode)). List every URI to forward.
+- An extension without `id` gets one: the explicit `id` of the same URI
+  if there is one, else the ID this connection already gave that URI
+  (same kind first), else the smallest ID no other URI uses or reserves
+  (audio first, then video). One URI therefore gets one ID in both kinds,
+  as in Chrome, and `setConfiguration` does not renumber extensions in
+  use. An ID that `setConfiguration` drops stays reserved for its URI.
+  More than 14 URIs get IDs above 14 (two-byte form); more than 255
+  throw a `TypeError`.
+- A new m-line fits these IDs to the session: a URI another m-line of the
+  same kind uses keeps that ID, and a configured ID that another URI of
+  the session holds (also one the peer chose in its offer) moves to a
+  free ID, so one ID never names two URIs in the BUNDLE group.
+- The given objects are copied; their `id` is not modified.
+- `setConfiguration({ headerExtensions })` replaces both lists: a kind the
+  input leaves out is cleared (pass both kinds to keep one). IDs of the
+  previous configuration stay reserved for that call only; transceivers
+  already created keep their lists, and new m-lines are fitted to the
+  session as described above, so a cleared or dropped URI's ID is not
+  reused within the session.
+
+To keep the IDs of werift 0.x releases before this rule (all extensions
+numbered 1, 2, ... in audio then video order), pass those IDs explicitly.
+
+#### See
+
+ - tests/issue/googleMeetInterop.test.ts "明示した extension ID は offer の extmap にそのまま出る"
+ - tests/issue/googleMeetInterop.test.ts "ID を明示しない同じ URI は audio と video で同じ ID になり、別の URI は別の ID になる"
+ - tests/issue/googleMeetInterop.test.ts "異なる URI が同じ ID を明示した構成と 1〜255 の整数でない ID は TypeError になり、config は変わらない ($name)"
+ - tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
+ - tests/issue/googleMeetInterop.test.ts "setConfiguration で外した URI の ID は、新しく足した URI に振られない"
+ - tests/issue/googleMeetInterop.test.ts "answer した後に足した m-line は、交渉済みの extension ID を使う"
+ - tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts "構成の extension ID は 1〜255 で明示 ID と使用中の ID を保ち、拒否は仕様どおりで何も変えない"
+
 ***
 
 ### iceAdditionalHostAddresses
@@ -575,6 +633,39 @@ tests/media/retransmissionHistory.test.ts
 ### rtcpMuxPolicy
 
 > **rtcpMuxPolicy**: `"require"`
+
+***
+
+### rtpHeaderExtensionMode
+
+> **rtpHeaderExtensionMode**: [`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
+
+How each new sender sends the header extensions of packets given to
+`sendRtp()` or received on its track (werift extension,
+[RtpHeaderExtensionMode](../type-aliases/RtpHeaderExtensionMode.md)). `setConfiguration()` may change it; the
+new value applies to senders created afterwards
+(`RTCRtpSender.rtpHeaderExtensionMode` changes one sender).
+- `"standard"` (default): for WebRTC peers, also when an SFU forwards a
+  received track. Every packet carries the sender's own MID / RID / TWCC /
+  abs-send-time. Other extensions both connections negotiated are sent
+  under this connection's ID for the same URI; those it did not negotiate
+  and a generic RFC 3550 profile block are dropped. A stream keeps one
+  RFC 8285 form unless `a=extmap-allow-mixed` was negotiated, so elements
+  outside that form are dropped too.
+- `"passthrough"`: for a receiver of your own that reads data the SDP does
+  not describe. As `"standard"`, but unnegotiated elements keep their ID
+  (dropped if this connection uses that ID), a generic RFC 3550 profile
+  block is sent unchanged on a packet without werift's extensions (no TWCC
+  sequence, so the bandwidth estimator does not see it), and an element
+  that does not fit one-byte switches its packet to two-byte, also when the
+  peer did not offer `a=extmap-allow-mixed` (RFC 8285 §6).
+
+`RTCRtpSender.getDroppedHeaderExtensionStats()` counts what was dropped.
+
+#### See
+
+ - tests/media/rtpSender.test.ts "rtpHeaderExtensionMode は既定 standard で、指定した値が新しい sender に渡り、setConfiguration 後は以降の sender に使われる"
+ - tests/media/headerExtensionForwarding.test.ts
 
 ***
 

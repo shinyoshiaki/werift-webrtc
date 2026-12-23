@@ -563,7 +563,7 @@ Rules (RFC 8829 §5.2.2, RFC 3264 §8.3.2):
 
 ### setRemoteRTP()
 
-> **setRemoteRTP**(`transceiver`, `remoteMedia`, `type`, `mLineIndex`, `codecs`): `boolean`
+> **setRemoteRTP**(`transceiver`, `remoteMedia`, `type`, `mLineIndex`, `codecs`, `extMapAllowMixed`): `boolean`
 
 remote m-line を transceiver に適用する。
 codecs は planRemoteRtpCodecs() で検証済みの解決結果を渡す。
@@ -596,6 +596,10 @@ answer / pranswer は送信集合を `[[SendCodecs]]`
 ##### codecs
 
 [`NegotiatedCodecs`](../type-aliases/NegotiatedCodecs.md)
+
+##### extMapAllowMixed
+
+`boolean`
 
 #### Returns
 

@@ -2,6 +2,11 @@
  * The deep property searches of `packages/rtp` (`npm run pbt:deep`, run by
  * `packages/pbt`'s `runDeepSearch`; options in its `deep.ts`).
  *
+ *   jitterBuffer        tests/pbt/jitterBuffer/jitterBufferProperty.test.ts
+ *   headerExtensionForm tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts
+ *                       (send header extension form and appbits, serialize / deSerialize round trip,
+ *                       round trip of received extension blocks)
+ *
  *   npm run pbt:deep -- --seeds 2000
  */
 import type { DeepSearchConfig } from "../../../pbt/src";
@@ -23,6 +28,10 @@ const config: DeepSearchConfig = {
     keyCache: {
       file: "tests/pbt/keyCache/keyCacheProperty.test.ts",
       prefix: "WERIFT_RTP_KEY_CACHE",
+    },
+    headerExtensionForm: {
+      file: "tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts",
+      prefix: "WERIFT_RTP_EXTENSION_FORM",
     },
   },
 };

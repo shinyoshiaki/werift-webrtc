@@ -300,6 +300,7 @@ type PeerInternals = {
     stagedRid: Map<string, unknown>;
     provisionalSsrc: Map<number, unknown>;
     extIdUriMap: Record<number, string>;
+    headerExtensions: { size: number };
   };
   topology: object;
   activation: object;
@@ -441,6 +442,7 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
       (r) => r.origin === "learned",
     ).length,
     "router.extIdUriMap": Object.keys(router.extIdUriMap).length,
+    "router.headerExtensions": router.headerExtensions.size,
     // パケットから学習した track の SSRC (RID と、a=ssrc のない m-line の fallback)。
     "receiver.learnedTrackSsrcs": sum(
       transceivers,
