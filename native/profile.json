@@ -173,7 +173,7 @@
       "symbol": "werift_srtp_plan_protect_rtcp",
       "params": [["id", "f64"], ["packet", "bytes"]],
       "returns": "bytes",
-      "doc": "Plans the protection of an RTCP packet and takes the next SRTCP index. Returns an encoded SrtpPlan. flag: the E bit."
+      "doc": "Plans the protection of an RTCP packet and takes the next SRTCP index; keyExhausted once all 31 bits are used. Returns an encoded SrtpPlan. flag: the E bit."
     },
     {
       "export": "srtpPlanUnprotectRtcp",

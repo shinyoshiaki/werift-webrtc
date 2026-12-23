@@ -568,3 +568,34 @@ iOS と Android の実機は未確認のままである。
 | `ip_nonlocal_bind=1` のテスト（README の Docker の手順） | 1 passed |
 
 Rust の fmt・clippy、Swift、Android、`native:pbt:deep`、package のテスト、`sans-io:scriptc`、`doc:check` は、コードを変えていないので再実行していない。
+
+### 6.5 確認レビュー（6 回目）の指摘への対応
+
+指摘のとおり、`planRtcpProtection` は SRTCP index `0x7fffffff` の次に 0 へ戻り、同じ SSRC・鍵の IV を再利用していた。6.3・6.4 では develop からある挙動として変えていなかったが、ここで直した。
+
+- **rtp**: 最後の index を使った後は `SrtcpIndexOverflowError` を投げ、状態を変えない。`0x7fffffff` は最後の 1 回として使える。ほかの SSRC には影響しない。`encryptRTCP` も同じ計画を使う。`setIndex` も剰余で小さい index に戻っていたので、0〜`0x7fffffff` の外は `RangeError` にした。
+- **native**: facade がこのエラーを `keyExhausted` にする。Rust・Kotlin・Swift は、既存の `KeyExhausted` としてそのまま受け取る。説明は「ROC または SRTCP index」に直した。
+- **webrtc**: コードは変えていない。`sendRtcp` の呼び出し元は、どれも例外を捕まえてログに出す。使い切った SSRC の RTCP は送られなくなる。werift は鍵を自動では更新しない。
+- 後続プラン 6.2 の候補から、この項目を消した。
+
+回帰テストは次のとおり。
+
+- `srtcp.test.ts`: 両 profile で、最後の index までは復号でき、その後は拒否し続けること。`setIndex` の範囲。
+- PBT `srtp`: 使い切った後の拒否と、SSRC と index の組が 2 度使われないこと。使い切りが実際に起きたことも数える。
+- `native/tests/srtp.test.mts`: facade が `keyExhausted` を返し続けること。
+
+修正前の `src` では、rtp の 28 件と native の 2 件が失敗した。ABI から index は設定できないので、コンパイル済みのライブラリは、最初の index を `0x7ffffffd` にした `/tmp` の複製で確かめた。両 profile で 2 回成功し、その後の 3 回は Rust の `SrtpError::KeyExhausted` になった。この確認は常設のテストにはしていない。
+
+検証の結果は次のとおりで、最終の終了コードはすべて 0 だった（キューで実行。ログは `/tmp/v97/`）。`native:check` は、1 回目に新しいテストの型エラーで失敗し、型注釈を足して再実行した。
+
+| コマンド | 結果 |
+| --- | --- |
+| `npm run native:check` | 471 passed（ほかに tools のテスト 6 件） |
+| `npm run native:smoke`（C・Rust・Kotlin）、`-- swift`、`npm run native:package -- android` | 成功 |
+| `cargo clippy -D warnings`、`cargo fmt --check` | 成功 |
+| `test:small` の中身（`sans-io:check`、`test:sans-io`、`native:check`、全 workspace の `test`） | 分けて並行に実行し、すべて成功 |
+| `npm run pbt:deep`（rtp の全スイート）、`npm run native:pbt:deep` | 失敗 0 |
+| `npm run sans-io:scriptc` | 221 ファイル、blocker 0 |
+| `npm run type`、`test:types`、`doc:check` | 成功 |
+
+ブラウザの E2E（`npm run e2e`）は実行していない。iOS と Android の実機は未確認のままである。

@@ -1,7 +1,14 @@
 import { RtcpHeader } from "../../../src/rtcp/header";
+import { RtcpRrPacket } from "../../../src/rtcp/rr";
 import { nodeSrtpAes } from "../../../src/srtp/cipher/nodeAes";
+import {
+  ProtectionProfileAeadAes128Gcm,
+  ProtectionProfileAes128CmHmacSha1_80,
+} from "../../../src/srtp/const";
+import { SrtcpIndexOverflowError } from "../../../src/srtp/context/context";
 import { SrtcpContext } from "../../../src/srtp/context/srtcp";
 import { SrtpAuthenticationError } from "../../../src/srtp/error";
+import { srtpTestKeys } from "../../utils";
 
 const rtcpTestMasterKey = Buffer.from([
   0xfd, 0xa6, 0x25, 0x95, 0xd7, 0xf6, 0x92, 0x6f, 0x7d, 0x9c, 0x02, 0x4c, 0xc9,
@@ -141,6 +148,59 @@ describe("srtp/context/srtcp", () => {
         tamper(rtcpTestEncrypted, rtcpTestEncrypted.length - 12),
       ),
     ).toThrowError(SrtpAuthenticationError);
+  });
+
+  test.each([
+    { name: "AES-CM", profile: ProtectionProfileAes128CmHmacSha1_80 },
+    { name: "AES-GCM", profile: ProtectionProfileAeadAes128Gcm },
+  ] as const)(
+    "$name refuses to protect once the SRTCP index is used up",
+    ({ profile }) => {
+      // Arrange: 残り 2 回の SSRC と、まだ使っていない SSRC
+      const { masterKey, masterSalt } = srtpTestKeys[profile];
+      const args = [masterKey, masterSalt, profile, nodeSrtpAes] as const;
+      const sender = new SrtcpContext(...args);
+      const receiver = new SrtcpContext(...args);
+      const packetOf = (ssrc: number) =>
+        new RtcpRrPacket({ ssrc, reports: [] }).serialize();
+      sender.setIndex(1, 0x7ffffffd);
+
+      // Act / Assert: 最後の index までは保護でき、受信側で復号できる
+      for (const index of [0x7ffffffe, 0x7fffffff]) {
+        const protectedPacket = sender.encryptRTCP(packetOf(1));
+        expect(sender.index(1)).toBe(index);
+        expect(receiver.decryptRTCP(protectedPacket)[0]).toEqual(packetOf(1));
+      }
+
+      // Act / Assert: その後は何度呼んでも拒否し、index は進まない
+      for (let i = 0; i < 3; i++) {
+        expect(() => sender.encryptRTCP(packetOf(1))).toThrowError(
+          SrtcpIndexOverflowError,
+        );
+        expect(sender.index(1)).toBe(0x7fffffff);
+      }
+
+      // Assert: ほかの SSRC は使える
+      sender.encryptRTCP(packetOf(2));
+      expect(sender.index(2)).toBe(1);
+    },
+  );
+
+  test("setIndex takes 31-bit indexes only", () => {
+    // Arrange
+    const context = new SrtcpContext(
+      rtcpTestMasterKey,
+      rtcpTestMasterSalt,
+      1,
+      nodeSrtpAes,
+    );
+    context.setIndex(1, 0x7fffffff);
+
+    // Act / Assert: 範囲外は拒否し、剰余で小さい index に戻さない
+    for (const index of [-1, 0.5, Number.NaN, 0x80000000]) {
+      expect(() => context.setIndex(1, index)).toThrowError(RangeError);
+    }
+    expect(context.index(1)).toBe(0x7fffffff);
   });
 
   test("Rejects short SRTCP packet as authentication failure", () => {

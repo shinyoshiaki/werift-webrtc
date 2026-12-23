@@ -317,7 +317,6 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 | 7-N7: RTP / RTCP のメディアの縦切り | packet・codec の depacketizer・jitter buffer・NACK・TWCC など、すでにマーカー付きのものを、セッション単位の製品 facade にまとめる | セッションの単位（SSRC ごと、transceiver ごと） |
 | 7d: sctp `chunk.ts` | 継承したフィールドの再宣言、`BaseInitChunk` / `BaseParamsChunk` の継承、クラス値経由の static `type` を直す | 公開のクラス階層の変更範囲。7-N6 の前に行う |
 | TURN server の堅牢化（develop からある挙動） | ・nonce の Map に上限がなく、期限切れを探すときに全件を調べる<br>・peer のアドレス種別を、relay ではなく client と比べている（`hasSameAddressFamily`）<br>・dual-stack の `NodeTurnServer` に IPv4 で来た client は、IPv4-mapped の表記のままなので、IPv4 の peer への CreatePermission が 443 になる（ネイティブの facade は IPv4 に直している） | nonce に上限を付けるか、HMAC で検証する stateless な nonce にするか |
-| SRTCP index の使い切り（develop からある挙動） | 送信の SRTCP index が 2^31 に達すると、先頭に戻って再利用する | 使い切ったときに `keyExhausted` と同じ扱いにするか |
 | 後回し（JS の API 側の整理） | W2、7a（webrtc の routing・negotiation）、7b（stats。`RTCStatsReport` は W3C の maplike の公開 API で、合成にすると `instanceof Map` が変わる）、7c（rtp `transport.ts`・dtls `objectSummary.ts`）、計画 3 の `Event` の 6 件 | 縦切りで必要になったときに起票する |
 
 ## 7. 見直し条件

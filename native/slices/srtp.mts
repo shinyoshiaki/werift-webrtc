@@ -12,7 +12,10 @@ import {
   type SrtpProfile,
   saltLength,
 } from "../../packages/rtp/src/srtp/const.ts";
-import { SrtpRolloverCounterOverflowError } from "../../packages/rtp/src/srtp/context/context.ts";
+import {
+  SrtcpIndexOverflowError,
+  SrtpRolloverCounterOverflowError,
+} from "../../packages/rtp/src/srtp/context/context.ts";
 import { SrtcpContext } from "../../packages/rtp/src/srtp/context/srtcp.ts";
 import { SrtpContext } from "../../packages/rtp/src/srtp/context/srtp.ts";
 import { SrtpReplayError } from "../../packages/rtp/src/srtp/error.ts";
@@ -83,7 +86,7 @@ function rejected(status: number): Buffer {
 }
 
 /**
- * `keyExhausted` comes from protecting only. A received packet that would need
+ * `keyExhausted` (ROC or SRTCP index) comes from protecting only. A received packet that would need
  * an exhausted ROC is `failed`: it is not authenticated yet, so it must not
  * make the host rekey.
  */
@@ -92,6 +95,7 @@ function statusOf(error: unknown): number {
   if (error instanceof SrtpRolloverCounterOverflowError) {
     return SrtpStatus.keyExhausted;
   }
+  if (error instanceof SrtcpIndexOverflowError) return SrtpStatus.keyExhausted;
   return SrtpStatus.failed;
 }
 

@@ -76,8 +76,8 @@ pub enum SrtpError {
     Failed,
     /// Received before, or older than the replay window.
     Replayed,
-    /// The rollover counter is used up; the session needs new keys. Only
-    /// protecting reports it.
+    /// The rollover counter or the SRTCP index is used up; the session needs
+    /// new keys. Only protecting reports it.
     KeyExhausted,
     /// The buffer has no room for the authentication tag.
     BufferTooSmall,
@@ -88,7 +88,7 @@ impl std::fmt::Display for SrtpError {
         f.write_str(match self {
             Self::Failed => "packet is malformed or not authentic",
             Self::Replayed => "packet was received before or is too old",
-            Self::KeyExhausted => "rollover counter exhausted, new keys required",
+            Self::KeyExhausted => "rollover counter or SRTCP index exhausted, new keys required",
             Self::BufferTooSmall => "no room for the authentication tag",
         })
     }

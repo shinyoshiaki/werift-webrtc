@@ -7,7 +7,7 @@ import { ProtectionProfileAeadAes128Gcm, type SrtpProfile } from "../const";
 import { SrtpAuthenticationError, SrtpReplayError } from "../error";
 import { parseSrtcpHeader, readSrtcpTrailer } from "../packet";
 import { SrtpReplayWindow } from "../replay";
-import { Context } from "./context";
+import { Context, maxSrtcpIndex, SrtcpIndexOverflowError } from "./context";
 
 export class SrtcpContext extends Context {
   /** Receive-side replay windows (RFC 3711 §3.3.2), per SSRC. */
@@ -25,13 +25,18 @@ export class SrtcpContext extends Context {
 
   // Plan -> cipher -> commit, as in SrtpContext.
 
-  /** Plans the protection of a packet: its SRTCP index, taken from the state. */
+  /**
+   * Plans the protection of a packet: its SRTCP index, taken from the state.
+   * The index never wraps: SSRC and index make the IV, so reusing one under
+   * the same key breaks AES-GCM and AES-CM (RFC 3711 §9.2, RFC 7714 §9).
+   * @throws {SrtcpIndexOverflowError} the last index was used; the state stays
+   */
   planRtcpProtection(ssrc: number): number {
     const s = this.getSrtcpSsrcState(ssrc);
-    s.srtcpIndex++;
-    if (s.srtcpIndex >> maxSRTCPIndex) {
-      s.srtcpIndex = 0;
+    if (s.srtcpIndex >= maxSrtcpIndex) {
+      throw new SrtcpIndexOverflowError(ssrc);
     }
+    s.srtcpIndex++;
     return s.srtcpIndex;
   }
 
@@ -112,7 +117,6 @@ export interface SrtcpUnprotectionPlan {
 const srtcpReplayError = (ssrc: number, index: number) =>
   new SrtpReplayError(`SRTCP replay rejected (ssrc=${ssrc} index=${index})`);
 
-const maxSRTCPIndex = 0x7fffffff;
 const srtcpIndexSize = 4;
 /** HMAC-SHA1-80 tag length of the AES-CM SRTCP profile. */
 const srtcpAuthTagLength = 10;

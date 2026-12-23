@@ -140,7 +140,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 - 鍵導出の AES だけは、`werift_callback` で登録した `hostCrypto` と `hostCryptoRead` が計算する。登録は thread（instance）ごとで、`werift_init` をまたいで残る。callback の中からライブラリを呼ぶと致命的な trap になる。
 - session key は `werift_srtp_session_keys` で渡す。暗号の鍵を作ったら `werift_reset` を呼ぶ。鍵と復号した本文は、ログにもエラーにも出さない。TS の側の鍵は、セッションを解放しても、メモリが使い回されるまで消えない。
 - Rust・Kotlin・Swift の `SrtpSession` は、この手順をまとめたものである。等間隔に並べた複数のパケットを 1 回で処理し、結果はパケットごとに、新しい長さか、負の理由で返す。1 件が失敗しても続ける。
-- `keyExhausted` を返すのは protect だけである。ROC を使い切った後の番号に見える受信パケットは `failed` になる。まだ認証していないので偽造と区別できず、鍵の更新のきっかけにしてはいけないためである。
+- `keyExhausted` は、その SSRC で ROC（SRTP）か 31-bit の index（SRTCP）を使い切ったことを示す。続けると同じ鍵で IV を再利用するので、新しい鍵でセッションを作り直す。返すのは protect だけである。ROC を使い切った後の番号に見える受信パケットは `failed` になる。まだ認証していないので偽造と区別できず、鍵の更新のきっかけにしてはいけないためである。
 - 正しさは、Node.js で記録した `smoke/srtp_vectors.txt`（`npm run native:vectors`、テスト専用の鍵）と、Rust の出力をバイト単位で比べて確かめる。
 
 ## Rust の crate

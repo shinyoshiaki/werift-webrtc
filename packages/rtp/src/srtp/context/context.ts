@@ -268,9 +268,16 @@ export class Context {
     return s.srtcpIndex;
   }
 
+  /**
+   * Sets the last used SRTCP index of an SSRC; the next packet takes the one after.
+   * @throws {RangeError} not a 31-bit index
+   */
   setIndex(ssrc: number, index: number) {
+    if (!Number.isInteger(index) || index < 0 || index > maxSrtcpIndex) {
+      throw new RangeError("the SRTCP index must be an integer of 31 bits");
+    }
     const s = this.getSrtcpSsrcState(ssrc);
-    s.srtcpIndex = index % 0x7fffffff;
+    s.srtcpIndex = index;
   }
 }
 
@@ -297,6 +304,17 @@ export class SrtpRolloverCounterOverflowError extends Error {
     this.name = "SrtpRolloverCounterOverflowError";
   }
 }
+
+/** The SRTCP counterpart of {@link SrtpRolloverCounterOverflowError}. */
+export class SrtcpIndexOverflowError extends Error {
+  constructor(ssrc: number) {
+    super(`SRTCP index exhausted for ssrc ${ssrc}, re-keying required`);
+    this.name = "SrtcpIndexOverflowError";
+  }
+}
+
+/** The SRTCP index has 31 bits (RFC 3711 §3.4). */
+export const maxSrtcpIndex = 0x7fffffff;
 
 const SequenceNumberCycle = 0x10000;
 const HalfSequenceNumberCycle = 0x8000;

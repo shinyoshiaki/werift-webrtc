@@ -21,8 +21,8 @@ public enum SrtpError: Int32, Error {
     case failed = -1
     /// Received before, or older than the replay window.
     case replayed = -2
-    /// The rollover counter is used up; the session needs new keys. Only
-    /// protecting reports it.
+    /// The rollover counter or the SRTCP index is used up; the session needs
+    /// new keys. Only protecting reports it.
     case keyExhausted = -3
     /// The packet has no room behind it for the authentication tag.
     case noRoom = -4

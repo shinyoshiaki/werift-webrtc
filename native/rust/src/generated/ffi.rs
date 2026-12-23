@@ -55,7 +55,7 @@ unsafe extern "C" {
     pub fn werift_srtp_plan_unprotect_rtp(id: f64, packet: *const u8, packet_len: i64, out: *mut *const u8, out_len: *mut i64);
     /// Accepts an SRTP packet that was authenticated and decrypted by its plan. last_octet: the last byte of the payload, 0 when it is empty. Returns an SrtpStatus; unless it is ok, the payload must not be used.
     pub fn werift_srtp_commit_unprotect_rtp(id: f64, ssrc: u32, index: f64, padded: bool, payload_length: u32, last_octet: u32) -> f64;
-    /// Plans the protection of an RTCP packet and takes the next SRTCP index. Returns an encoded SrtpPlan. flag: the E bit.
+    /// Plans the protection of an RTCP packet and takes the next SRTCP index; keyExhausted once all 31 bits are used. Returns an encoded SrtpPlan. flag: the E bit.
     pub fn werift_srtp_plan_protect_rtcp(id: f64, packet: *const u8, packet_len: i64, out: *mut *const u8, out_len: *mut i64);
     /// Plans the unprotection of an SRTCP packet; changes no state. Returns an encoded SrtpPlan. flag: the E bit; when it is clear the packet is only authenticated.
     pub fn werift_srtp_plan_unprotect_rtcp(id: f64, packet: *const u8, packet_len: i64, out: *mut *const u8, out_len: *mut i64);

@@ -24,7 +24,7 @@ enum class SrtpError {
     /** Received before, or older than the replay window. */
     REPLAYED,
 
-    /** The rollover counter is used up; the session needs new keys. Only protecting reports it. */
+    /** The rollover counter or the SRTCP index is used up; the session needs new keys. Only protecting reports it. */
     KEY_EXHAUSTED,
 
     /** The packet has no room behind it for the authentication tag. */

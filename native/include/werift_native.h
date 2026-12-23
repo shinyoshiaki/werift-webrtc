@@ -125,7 +125,7 @@ void werift_srtp_plan_unprotect_rtp(double id, const uint8_t *packet, int64_t pa
 /* Accepts an SRTP packet that was authenticated and decrypted by its plan. last_octet: the last byte of the payload, 0 when it is empty. Returns an SrtpStatus; unless it is ok, the payload must not be used. */
 double werift_srtp_commit_unprotect_rtp(double id, uint32_t ssrc, double index, bool padded, uint32_t payload_length, uint32_t last_octet);
 
-/* Plans the protection of an RTCP packet and takes the next SRTCP index. Returns an encoded SrtpPlan. flag: the E bit. */
+/* Plans the protection of an RTCP packet and takes the next SRTCP index; keyExhausted once all 31 bits are used. Returns an encoded SrtpPlan. flag: the E bit. */
 void werift_srtp_plan_protect_rtcp(double id, const uint8_t *packet, int64_t packet_len, const uint8_t **out, int64_t *out_len);
 
 /* Plans the unprotection of an SRTCP packet; changes no state. Returns an encoded SrtpPlan. flag: the E bit; when it is clear the packet is only authenticated. */

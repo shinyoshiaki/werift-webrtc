@@ -35,6 +35,8 @@ import * as oracle from "./oracle";
  * - when the steps of several packets interleave, as in the native library, an
  *   index is accepted at most once and the state is that of the commits in
  *   their order;
+ * - an SSRC whose SRTCP index is used up is refused and keeps its state (the
+ *   previous implementation wrapped and reused the IVs);
  * - the replay window accepts and rejects the same indexes for any size.
  *
  * CI runs `WERIFT_RTP_SRTP_SEEDS` (default 24) seeds of `WERIFT_RTP_SRTP_STEPS`
@@ -71,6 +73,7 @@ const seen = {
   replayed: 0,
   rolledOver: 0,
   exhausted: 0,
+  srtcpExhausted: 0,
   raced: 0,
 };
 
@@ -168,7 +171,7 @@ describe(
     test.each(profileCases)(
       title("SRTCP $name gives the same packets, errors and state"),
       ({ seed, profile }) => {
-        // Arrange: index の折り返しの手前からも始める
+        // Arrange: index を使い切る手前からも始める
         const rng = seededRandom(seed * 37 + profile);
         const { masterKey, masterSalt } = srtpTestKeys[profile];
         const args = [masterKey, masterSalt, profile, nodeSrtpAes] as const;
@@ -184,6 +187,7 @@ describe(
 
         // Act / Assert: 送信
         const packets: Buffer[] = [];
+        const used = new Set<string>();
         for (let i = 0; i < steps; i++) {
           const report = new RtcpRrPacket({
             ssrc: rng.pick(SSRCS),
@@ -194,10 +198,26 @@ describe(
           const input = rng.chance(0.05)
             ? packet.subarray(0, rng.int(0, 8))
             : packet;
+          const ssrc = input.length < 8 ? undefined : input.readUInt32BE(4);
+          const exhausted =
+            ssrc !== undefined && now.index(ssrc) === 0x7fffffff;
           const actual = outcome(() => now.encryptRTCP(input));
+          if (exhausted) {
+            // 旧実装は 0 に戻るので比べない。拒否し、状態は進まない
+            expect(actual.error?.name).toBe("SrtcpIndexOverflowError");
+            expect(now.srtcpSSRCStates).toEqual(before.srtcpSSRCStates);
+            seen.srtcpExhausted++;
+            continue;
+          }
           expect(actual).toEqual(outcome(() => before.encryptRTCP(input)));
           expect(now.srtcpSSRCStates).toEqual(before.srtcpSSRCStates);
-          if (actual.value) packets.push(actual.value);
+          if (actual.value && ssrc !== undefined) {
+            packets.push(actual.value);
+            // IV を決める SSRC と index の組は、2 度使われない
+            const key = `${ssrc}:${now.index(ssrc)}`;
+            expect(used.has(key)).toBe(false);
+            used.add(key);
+          }
         }
 
         // Act / Assert: 受信
