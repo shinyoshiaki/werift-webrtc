@@ -3541,6 +3541,15 @@ export async function restartGeneration(
   await a.gatherCandidates();
 }
 
+/** Shared Arrange: every state `connection` announces from now on. */
+export function recordConnectionStates(connection: Connection) {
+  const states: string[] = [];
+  connection.stateChanged.subscribe((state) => {
+    states.push(state);
+  });
+  return states;
+}
+
 /** Shared Arrange: exchange candidates and credentials of a new generation. */
 export function exchangeGeneration(a: Connection, b: Connection) {
   b.remoteCandidates = a.localCandidates;

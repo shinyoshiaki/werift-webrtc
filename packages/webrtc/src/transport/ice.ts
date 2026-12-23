@@ -174,8 +174,8 @@ export class RTCIceTransport {
   private startPromise?: Promise<void>;
   /**
    * Connectivity checks were started for the current generation. A restart
-   * resets it; the state alone cannot tell (an agent that finished gathering
-   * reports "completed" before any check ran).
+   * resets it. It is bound to the generation, unlike the state, which a
+   * "failed" or "disconnected" outcome also moves away from "checking".
    * @internal
    */
   checksStarted = false;

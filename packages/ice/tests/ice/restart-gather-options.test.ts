@@ -300,7 +300,8 @@ describe("ICE restart follows the gather options of the new generation", () => {
         // Assert: 候補も socket も無く、gathering は完了している
         expect(connection.localCandidates).toEqual([]);
         expect(connectionProtocols(connection)).toEqual([]);
-        expect(connection.state).toBe("completed");
+        expect(connection.localCandidatesEnd).toBe(true);
+        expect(connection.state).toBe("new");
       } finally {
         await arranged.close();
       }

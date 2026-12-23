@@ -1142,8 +1142,8 @@ describe("iceTransport", () => {
 
     await Promise.all([gatherer1.gather(), gatherer2.gather()]);
 
-    expect(transport1.state).toBe("completed");
-    expect(transport2.state).toBe("completed");
+    expect(transport1.state).toBe("new");
+    expect(transport2.state).toBe("new");
 
     gatherer2.localCandidates.forEach(transport1.addRemoteCandidate);
     gatherer1.localCandidates.forEach(transport2.addRemoteCandidate);

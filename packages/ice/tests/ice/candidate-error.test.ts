@@ -118,7 +118,8 @@ describe("onIceCandidateError: STUN", () => {
         },
       ]);
       expect(lookup).toHaveBeenCalledWith("stun.invalid", expect.anything());
-      expect(connection.state).toBe("completed");
+      expect(connection.localCandidatesEnd).toBe(true);
+      expect(connection.state).toBe("new");
     } finally {
       await connection.close();
     }
@@ -155,7 +156,8 @@ describe("onIceCandidateError: STUN", () => {
           ["stun:stun.slow.invalid"],
         ],
       ]);
-      expect(connection.state).toBe("completed");
+      expect(connection.localCandidatesEnd).toBe(true);
+      expect(connection.state).toBe("new");
     } finally {
       await connection.close();
     }
@@ -284,7 +286,7 @@ describe("onIceCandidateError: STUN", () => {
 
       // Assert: gathering は完了し end-of-candidates に到達する
       expect(connection.localCandidatesEnd).toBe(true);
-      expect(connection.state).toBe("completed");
+      expect(connection.state).toBe("new");
     } finally {
       await connection.close();
       await server.close();
