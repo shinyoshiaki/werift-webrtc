@@ -42,6 +42,15 @@
  * SDP suites (not in the default list either):
  *   sdpCodecRules tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts, 300 seeds x 24 lines
  *   payloadTypeAssignment tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts, 300 seeds
+ *   headerExtensionIds tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts, 150 seeds x 8 steps
+ *             (configured, new m-line and answer RTP header extension IDs)
+ *   headerExtensionNegotiation tests/pbt/headerExtensionIds/negotiationSequenceProperty.test.ts, 100 seeds x 12 operations
+ *             (offer extension IDs over unapplied offers, negotiations, rollbacks, setConfiguration and stop)
+ *   headerExtensionMode tests/pbt/headerExtensionMode/headerExtensionModeProperty.test.ts, 300 seeds x 8 packets
+ *             (`"standard"` / `"passthrough"` header extension IDs, forms and drops of forwarded packets
+ *             and of their NACK retransmissions, with or without RTX)
+ *   headerExtensionForwarding tests/pbt/headerExtensionForwarding/headerExtensionForwardingProperty.test.ts, 100 seeds x 6 rounds
+ *             (received extensions forwarded by URI, upstream with / without BUNDLE and renegotiated)
  *   answerCodecs tests/pbt/answerCodecs/answerCodecsProperty.test.ts, 300 seeds x 30 scenarios
  *             (`resolveAnswerCodecs`: send / receive sets, auxiliary codecs, acceptance)
  *   codecHelpers tests/pbt/codecHelpers/codecHelpersProperty.test.ts, 300 seeds x 30 draws
@@ -52,7 +61,7 @@
  *             (WPT browser-compatible PeerConnection config)
  *
  *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
- *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,answerCodecs,codecHelpers,wptDummyMedia,wptBrowserConfig
+ *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,headerExtensionIds,headerExtensionNegotiation,headerExtensionMode,headerExtensionForwarding,answerCodecs,codecHelpers,wptDummyMedia,wptBrowserConfig
  * DataChannel suites (not in the default list either):
  *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
  *             property (E1 with 6 actions): a message before the DATA_CHANNEL_ACK
@@ -355,6 +364,22 @@ const config: DeepSearchConfig = {
     payloadTypeAssignment: {
       file: "tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts",
       prefix: "WERIFT_PAYLOAD_TYPE_ASSIGNMENT",
+    },
+    headerExtensionIds: {
+      file: "tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts",
+      prefix: "WERIFT_HEADER_EXTENSION_IDS",
+    },
+    headerExtensionNegotiation: {
+      file: "tests/pbt/headerExtensionIds/negotiationSequenceProperty.test.ts",
+      prefix: "WERIFT_HEADER_EXTENSION_NEGOTIATION",
+    },
+    headerExtensionMode: {
+      file: "tests/pbt/headerExtensionMode/headerExtensionModeProperty.test.ts",
+      prefix: "WERIFT_HEADER_EXTENSION_MODE",
+    },
+    headerExtensionForwarding: {
+      file: "tests/pbt/headerExtensionForwarding/headerExtensionForwardingProperty.test.ts",
+      prefix: "WERIFT_HEADER_EXTENSION_FORWARDING",
     },
     answerCodecs: {
       file: "tests/pbt/answerCodecs/answerCodecsProperty.test.ts",
