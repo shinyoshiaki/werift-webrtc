@@ -9,8 +9,9 @@ export type PendingRtpOptions = {
   maxLength?: number;
 };
 
-type PendingRtpItem = {
+type PendingRtpItem<O> = {
   packet: RtpPacket;
+  options: O;
   sourceEpoch: number;
   resolve: () => void;
   reject: (error: unknown) => void;
@@ -40,9 +41,9 @@ export function resolvePendingRtpOptions(
  * held up to a length cap. Each packet's `sendRtp` promise settles when it is
  * sent, dropped (oldest first over the cap, stale source, discard), or fails.
  */
-export class PendingRtpQueue {
+export class PendingRtpQueue<O> {
   private readonly maxLength: number;
-  private items: PendingRtpItem[] = [];
+  private items: PendingRtpItem<O>[] = [];
   private draining = false;
 
   constructor(maxLength: number) {
@@ -57,13 +58,14 @@ export class PendingRtpQueue {
   enqueue(
     rtp: Buffer | RtpPacket,
     sourceEpoch: number,
+    options: O,
     resolve: () => void,
     reject: (error: unknown) => void,
   ) {
     const packet = Buffer.isBuffer(rtp)
       ? RtpPacket.deSerialize(rtp)
       : rtp.clone();
-    this.items.push({ packet, resolve, reject, sourceEpoch });
+    this.items.push({ packet, options, resolve, reject, sourceEpoch });
     while (this.items.length > this.maxLength) {
       const dropped = this.items.shift();
       if (dropped) {
@@ -94,7 +96,11 @@ export class PendingRtpQueue {
    */
   async drain(
     canSend: () => boolean,
-    dispatch: (packet: RtpPacket, sourceEpoch: number) => Promise<unknown>,
+    dispatch: (
+      packet: RtpPacket,
+      sourceEpoch: number,
+      options: O,
+    ) => Promise<unknown>,
   ): Promise<void> {
     if (this.draining) {
       return;
@@ -108,7 +114,7 @@ export class PendingRtpQueue {
           continue;
         }
         try {
-          await dispatch(item.packet, item.sourceEpoch);
+          await dispatch(item.packet, item.sourceEpoch, item.options);
           settle(item);
         } catch (error) {
           settle(item, error);
@@ -123,7 +129,7 @@ export class PendingRtpQueue {
   }
 }
 
-function settle(item: PendingRtpItem, error?: unknown) {
+function settle(item: PendingRtpItem<unknown>, error?: unknown) {
   if (error == undefined) {
     item.resolve();
     return;

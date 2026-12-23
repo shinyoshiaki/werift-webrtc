@@ -1818,6 +1818,37 @@ retransmitted again for a repeated NACK. Default 0 (always retransmit).
 
 > **rtcpMuxPolicy**: `"require"`
 
+##### rtpHeaderExtensionMode
+
+> **rtpHeaderExtensionMode**: [`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
+
+How each new sender sends the header extensions of packets given to
+`sendRtp()` or received on its track (werift extension,
+[RtpHeaderExtensionMode](../type-aliases/RtpHeaderExtensionMode.md)). `setConfiguration()` may change it; the
+new value applies to senders created afterwards
+(`RTCRtpSender.rtpHeaderExtensionMode` changes one sender).
+- `"standard"` (default): for WebRTC peers, also when an SFU forwards a
+  received track. Every packet carries the sender's own MID / RID / TWCC /
+  abs-send-time. Other extensions both connections negotiated are sent
+  under this connection's ID for the same URI; those it did not negotiate
+  and a generic RFC 3550 profile block are dropped. A stream keeps one
+  RFC 8285 form unless `a=extmap-allow-mixed` was negotiated, so elements
+  outside that form are dropped too.
+- `"passthrough"`: for a receiver of your own that reads data the SDP does
+  not describe. As `"standard"`, but unnegotiated elements keep their ID
+  (dropped if this connection uses that ID), a generic RFC 3550 profile
+  block is sent unchanged on a packet without werift's extensions (no TWCC
+  sequence, so the bandwidth estimator does not see it), and an element
+  that does not fit one-byte switches its packet to two-byte, also when the
+  peer did not offer `a=extmap-allow-mixed` (RFC 8285 §6).
+
+`RTCRtpSender.getDroppedHeaderExtensionStats()` counts what was dropped.
+
+###### See
+
+ - tests/media/rtpSender.test.ts "rtpHeaderExtensionMode は既定 standard で、指定した値が新しい sender に渡り、setConfiguration 後は以降の sender に使われる"
+ - tests/media/headerExtensionForwarding.test.ts
+
 ##### sctp
 
 > **sctp**: `object`
