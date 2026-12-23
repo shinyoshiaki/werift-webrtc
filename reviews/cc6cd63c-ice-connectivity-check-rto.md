@@ -52,6 +52,16 @@ UDP の connectivity check は、5 回の送信を最初の 0.75 秒に詰め込
 
 **結論:** live と provisional の checklist が、同じ純関数から再送の設定を得ます。
 
+<style>
+.f text{font:12px var(--review-mono);fill:currentColor}
+.f .box rect{fill:var(--review-surface);stroke:var(--review-border)}
+.f .same{stroke:var(--review-muted);fill:none}
+.f .removed{stroke:var(--review-danger);stroke-width:2;stroke-dasharray:6 4;fill:none}
+.f .added{stroke:var(--review-success);stroke-width:2;fill:none}
+.f .new rect{stroke:var(--review-success);stroke-width:2}
+.f [data-review-link]{cursor:pointer}
+.f [data-review-link]:hover rect,.f [data-review-link]:focus rect{stroke:var(--review-accent)}
+</style>
 <svg class="f" viewBox="0 0 720 190" width="100%" role="img" aria-label="再送スケジュールの Before と After">
 <defs><marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
 <g class="box" data-review-link="review-diff:packages/ice/src/ice.ts:3478" tabindex="0"><rect x="10" y="20" width="190" height="46" rx="6"/><text x="20" y="39">① checkRequestOptions</text><text x="20" y="56">ice.ts:3478</text></g>
@@ -82,6 +92,16 @@ UDP の connectivity check は、5 回の送信を最初の 0.75 秒に詰め込
 
 再送間隔を広げただけでは、NAT の背後で先に始めた側が、相手の check を受けても最大 2 秒待ちます。相手が最後の送信より後に始めると、相手が有効と判断した pair を失敗にすることもありました。
 
+<style>
+.f text{font:12px var(--review-mono);fill:currentColor}
+.f .box rect{fill:var(--review-surface);stroke:var(--review-border)}
+.f .same{stroke:var(--review-muted);fill:none}
+.f .removed{stroke:var(--review-danger);stroke-width:2;stroke-dasharray:6 4;fill:none}
+.f .added{stroke:var(--review-success);stroke-width:2;fill:none}
+.f .new rect{stroke:var(--review-success);stroke-width:2}
+.f [data-review-link]{cursor:pointer}
+.f [data-review-link]:hover rect,.f [data-review-link]:focus rect{stroke:var(--review-accent)}
+</style>
 <svg class="f" viewBox="0 0 720 200" width="100%" role="img" aria-label="相手の check を受けたときの Before と After">
 <defs><marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
 <g class="box" data-review-link="review-diff:packages/ice/src/ice.ts:3918" tabindex="0"><rect x="10" y="70" width="190" height="46" rx="6"/><text x="20" y="89">① 相手の check を受信</text><text x="20" y="106">ice.ts:3918</text></g>
@@ -124,6 +144,16 @@ UDP の connectivity check は、5 回の送信を最初の 0.75 秒に詰め込
 
 ICE restart 中に届いた相手の `USE-CANDIDATE` が旧 allocation に残り、閉じたソケットで check が即時終了と再開を繰り返して、メモリを使い切っていました。不具合は develop にもありますが、triggered check で踏みやすくなりました。
 
+<style>
+.f text{font:12px var(--review-mono);fill:currentColor}
+.f .box rect{fill:var(--review-surface);stroke:var(--review-border)}
+.f .same{stroke:var(--review-muted);fill:none}
+.f .removed{stroke:var(--review-danger);stroke-width:2;stroke-dasharray:6 4;fill:none}
+.f .added{stroke:var(--review-success);stroke-width:2;fill:none}
+.f .new rect{stroke:var(--review-success);stroke-width:2}
+.f [data-review-link]{cursor:pointer}
+.f [data-review-link]:hover rect,.f [data-review-link]:focus rect{stroke:var(--review-accent)}
+</style>
 <svg class="f" viewBox="0 0 720 190" width="100%" role="img" aria-label="閉じたソケットの扱いの Before と After">
 <defs><marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
 <g class="box" data-review-link="review-diff:packages/ice/src/ice.ts:2038" tabindex="0"><rect x="10" y="20" width="190" height="46" rx="6"/><text x="20" y="39">① early check を再生</text><text x="20" y="56">ice.ts:2038</text></g>
@@ -148,6 +178,16 @@ ICE restart 中に届いた相手の `USE-CANDIDATE` が旧 allocation に残り
 
 **結論:** 指名中の pair が書き込み不能で別の backup が書き込み可能なら、指名を中断して切り替えます。
 
+<style>
+.f text{font:12px var(--review-mono);fill:currentColor}
+.f .box rect{fill:var(--review-surface);stroke:var(--review-border)}
+.f .same{stroke:var(--review-muted);fill:none}
+.f .removed{stroke:var(--review-danger);stroke-width:2;stroke-dasharray:6 4;fill:none}
+.f .added{stroke:var(--review-success);stroke-width:2;fill:none}
+.f .new rect{stroke:var(--review-success);stroke-width:2}
+.f [data-review-link]{cursor:pointer}
+.f [data-review-link]:hover rect,.f [data-review-link]:focus rect{stroke:var(--review-accent)}
+</style>
 <svg class="f" viewBox="0 0 720 160" width="100%" role="img" aria-label="指名中の failover の Before と After">
 <defs><marker id="m4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
 <g class="box" data-review-link="review-diff:packages/ice/src/ice.ts:4204" tabindex="0"><rect x="10" y="20" width="190" height="46" rx="6"/><text x="20" y="39">① evaluateFailover</text><text x="20" y="56">ice.ts:4204</text></g>
