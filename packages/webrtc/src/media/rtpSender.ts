@@ -83,6 +83,7 @@ import {
   type ProbeClusterConfig,
 } from "./sender/bandwidthEstimator";
 import { EstimatorBinding } from "./sender/estimatorBinding";
+import { MediaSourceRegistry } from "./sender/mediaSourceRegistry";
 import { type OutgoingMeta, OutgoingQueue } from "./sender/outgoingQueue";
 import { PaddingInjector } from "./sender/padding";
 import {
@@ -159,6 +160,12 @@ export type RTCRtpSenderOptions = {
    * @see tests/media/rtpSender.test.ts "passthrough モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
    */
   rtpHeaderExtensionMode?: RtpHeaderExtensionMode;
+  /**
+   * The `media-source` stats of the connection this sender belongs to. When
+   * omitted, the sender keeps its own for its track.
+   * @internal
+   */
+  mediaSources?: MediaSourceRegistry;
 };
 
 // RTCRtpSender sends one media stream: negotiation parameters, track binding,
@@ -170,6 +177,7 @@ export type RTCRtpSenderOptions = {
 // - padding.ts: probe / loss padding drain on the RTX stream
 // - pendingRtp.ts: RTP held until DTLS connects
 // - retransmissionHistory.ts: sent media packets kept for NACK
+// - mediaSourceRegistry.ts: media-source stats IDs, shared by a connection's senders
 // - senderStats.ts: counters, reception reports, Sender Reports, stats
 // - rtpWire.ts: send FIFO size estimate and the DTLS write
 // Generic RTP pieces (RtpContinuity, header extension rebuild / hop-by-hop
@@ -181,6 +189,13 @@ export class RTCRtpSender {
   readonly kind: Kind;
   readonly ssrc = randomBytes(4).readUInt32BE(0);
   readonly rtxSsrc = randomBytes(4).readUInt32BE(0);
+  /**
+   * The track ID of this sender in SDP (`a=msid:<stream id> <trackId>`) and in
+   * the IDs of its RTP stats. It stays the same when the track is replaced
+   * (RFC 9429 §5.2.2) and is not the `id` of the attached track, which
+   * attaching does not change ({@link MediaStreamTrack.id}).
+   * @see tests/integrate/getStats.test.ts "replaceTrack keeps the a=msid of the offer"
+   */
   readonly trackId = randomUUID().toString();
   readonly onReady = new Event();
   readonly onRtcp = new Event<[RtcpPacket]>();
@@ -314,6 +329,7 @@ export class RTCRtpSender {
 
   // # stats
   private readonly stats = new SenderStatistics();
+  private readonly mediaSources: MediaSourceRegistry;
   /**
    * Last FIR sequence number per (FIR sender SSRC, FCI target SSRC): RFC 5104
    * 4.3.1.1 keeps one sequence number space per pair.
@@ -392,6 +408,9 @@ export class RTCRtpSender {
     options: RTCRtpSenderOptions = {},
   ) {
     this.trackOrKind = trackOrKind;
+    this.mediaSources =
+      options.mediaSources ??
+      new MediaSourceRegistry(() => (this.track ? [this.track] : []));
     const pendingRtp = resolvePendingRtpOptions(options.pendingRtp);
     this.pendingRtpEnabled = pendingRtp.enabled;
     this.pendingRtp = new PendingRtpQueue(pendingRtp.maxLength);
@@ -786,8 +805,6 @@ export class RTCRtpSender {
       this.disposeTrack();
     }
 
-    track.id = this.trackId;
-
     const { unSubscribe: unSubscribeRtp } = track.onReceiveRtp.subscribe(
       async (rtp, _extensions, info) => {
         await this.sendRtp(rtp, {
@@ -804,6 +821,7 @@ export class RTCRtpSender {
         }
       });
     this.track = track;
+    this.mediaSources.sync();
     this.disposeTrack = () => {
       unSubscribeRtp();
       unSubscribeSourceChanged();
@@ -883,6 +901,7 @@ export class RTCRtpSender {
       this.disposeTrack = undefined;
     }
     this.track = null;
+    this.mediaSources.sync();
   }
 
   stop({ keepTrack = false }: { keepTrack?: boolean } = {}) {
@@ -907,6 +926,7 @@ export class RTCRtpSender {
     }
     if (!keepTrack) {
       this.track = null;
+      this.mediaSources.sync();
     }
     this.dtlsDisposer.forEach((dispose) => dispose());
     this.dtlsDisposer = [];
@@ -1839,6 +1859,14 @@ export class RTCRtpSender {
     return [senderStatsIds(this.trackId).outboundRtp];
   }
 
+  /** The media-source of the attached track. */
+  private currentMediaSource() {
+    if (!this.track) return;
+    const statsId = this.mediaSources.statsIdOf(this.track);
+    if (statsId === undefined) return;
+    return { statsId, trackIdentifier: this.track.id };
+  }
+
   collectStats(timestamp: number): RTCStats[] {
     return this.stats.collect(
       {
@@ -1849,9 +1877,7 @@ export class RTCRtpSender {
         dtlsTransport: this.dtlsTransport,
         codec: this.codec,
         rtxSsrc: this.rtxPayloadType ? this.rtxSsrc : undefined,
-        trackIdentifier: this.track
-          ? (this.track.id ?? this.trackId)
-          : undefined,
+        mediaSource: this.currentMediaSource(),
       },
       timestamp,
     );
