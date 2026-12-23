@@ -389,6 +389,40 @@ describe("transports the session does not use", () => {
     },
   );
 
+  test("iceconnectionstatechange listeners that throw do not stop applying an answer", async () => {
+    // Arrange: 接続済みの 2 つの peer。offerer の listener はどの登録方法でも例外を投げる
+    const { offerer, answerer, record } = await arrangeConnected();
+    const called = new Set<string>();
+    const fail = (surface: string) => () => {
+      called.add(surface);
+      throw new Error(`${surface} failed`);
+    };
+    offerer.iceConnectionStateChange.subscribe(fail("Event"));
+    offerer.oniceconnectionstatechange = fail("handler");
+    offerer.addEventListener("iceconnectionstatechange", fail("listener"));
+    try {
+      // Act: video の transport を足す再交渉を行う (answer の適用で checking になる)
+      offerer.addTransceiver("video");
+      await negotiate(offerer, answerer);
+      await waitUntil(
+        () => offerer.iceConnectionState === "connected",
+        "the added transport did not connect",
+      );
+
+      // Assert: 適用は成功し、すべての listener が呼ばれ、追加した transport もつながる
+      expect(offerer.signalingState).toBe("stable");
+      expect([...called].sort()).toEqual(["Event", "handler", "listener"]);
+      expect(record.states).toEqual(["checking", "connected"]);
+      expect(offerer.iceTransports.map(({ state }) => state)).toEqual([
+        "connected",
+        "connected",
+        "connected",
+      ]);
+    } finally {
+      await Promise.all([offerer.close(), answerer.close()]);
+    }
+  });
+
   test("a restarted transport of the session still counts as checking", async () => {
     // Arrange: 接続済みの 2 つの peer
     const { offerer, answerer, record } = await arrangeConnected();

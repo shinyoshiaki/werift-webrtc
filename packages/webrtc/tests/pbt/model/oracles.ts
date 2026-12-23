@@ -105,6 +105,8 @@ import {
  *   negotiation is pending and all of them are connected, it is connected /
  *   completed (a rejected m-line, or a transceiver / DataChannel no answer
  *   has yet, does not hold it back).
+ *   No gathering `complete` is announced without a local description, and a
+ *   rollback to no session returns the gathering state to new.
  * - announced: the first local description of a peer without one (also after
  *   a rollback) announces, once applied, every candidate it carries, and the
  *   end of the candidates when gathering is complete.
@@ -402,7 +404,7 @@ export class ModelOracles implements Observer {
   private readonly lastStreams = new Map<unknown, string>();
   /** Receivers that stopped receiving (or were rolled back) since their last track event. */
   private readonly receivingReset = new Set<unknown>();
-  /** `iceConnectionState` events that broke the iceState oracle. */
+  /** ICE connection / gathering state events that broke the iceState oracle. */
   private readonly iceStateViolations: string[] = [];
   /** Transceivers whose `currentDirection` was `sendrecv` / `sendonly` after an operation. */
   private readonly negotiatedSending = new Set<RTCRtpTransceiver>();
@@ -442,6 +444,12 @@ export class ModelOracles implements Observer {
         const without = connectedWithoutPair(pc);
         if (without.length) {
           this.iceStateViolations.push(`${state} without a pair: ${without}`);
+        }
+      });
+      // 収集の完了は、送るべき localDescription があるときだけ通知される。
+      pc.iceGatheringStateChange.subscribe((state) => {
+        if (state === "complete" && !pc.localDescription) {
+          this.iceStateViolations.push("gathering complete without an SDP");
         }
       });
     }
@@ -995,11 +1003,11 @@ export class ModelOracles implements Observer {
       ).toEqual([null, {}, 0]);
     }
     if (!pc.currentRemoteDescription) {
-      // 確定した session がなければ、接続状態も最初の new に戻る。
+      // 確定した session がなければ、接続状態も収集状態も最初の new に戻る。
       expect(
-        [pc.connectionState, pc.iceConnectionState],
+        [pc.connectionState, pc.iceConnectionState, pc.iceGatheringState],
         `${label}: connection states without a session`,
-      ).toEqual(["new", "new"]);
+      ).toEqual(["new", "new", "new"]);
     }
     // pending 中に始まった transport-cc feedback は止まり、交渉前のものは残る。
     // 確定済みの codec の packet が pending 中に届いて始まったものも、確定した

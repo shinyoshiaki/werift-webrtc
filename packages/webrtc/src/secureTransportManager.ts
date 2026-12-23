@@ -42,6 +42,7 @@ export class SecureTransportManager {
   connectionState: ConnectionState = "new";
   iceConnectionState: RTCIceConnectionState = "new";
   iceGatheringState: IceGathererState = "new";
+  private iceGatheringStateHeld = false;
   certificate?: RTCCertificate;
   /**Generation of this peer connection's own certificate, shared by concurrent createOffer / createAnswer calls */
   private certificatePromise?: Promise<RTCCertificate>;
@@ -772,7 +773,24 @@ export class SecureTransportManager {
   }
 
   // https://w3c.github.io/webrtc-pc/#dom-rtcicegatheringstate
+  /**
+   * Run `replaceTransports` without updating `iceGatheringState`, then update
+   * it once: a transport that stops ends its gathering while m-lines still
+   * use it, so the states in between describe no gathering of the connection.
+   * @internal
+   */
+  async holdIceGatheringState(replaceTransports: () => Promise<void>) {
+    this.iceGatheringStateHeld = true;
+    try {
+      await replaceTransports();
+    } finally {
+      this.iceGatheringStateHeld = false;
+      this.updateIceGatheringState();
+    }
+  }
+
   private updateIceGatheringState() {
+    if (this.iceGatheringStateHeld) return;
     const all = this.iceTransports;
 
     function allMatch(...state: IceGathererState[]) {

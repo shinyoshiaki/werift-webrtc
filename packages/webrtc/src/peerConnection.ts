@@ -539,17 +539,27 @@ export class RTCPeerConnection extends EventTarget {
         this.fireEndOfCandidates();
       }
     });
+    // Each notification is isolated: an application listener that throws
+    // must not stop the others nor what triggered it: applying a description,
+    // or the transport state propagation (e.g. SCTP closing after a DTLS
+    // failure).
+    // Test: tests/transport/iceConnectionStateNegotiation.test.ts "iceconnectionstatechange listeners that throw do not stop applying an answer"
     this.secureManager.iceConnectionStateChange.subscribe((state) => {
       if (state === "closed") {
         this.close();
       }
-      this.iceConnectionStateChange.execute(state);
-      this.oniceconnectionstatechange?.();
-      this.emit("iceconnectionstatechange");
+      this.iceConnectionStateChange.executeIsolated(
+        (error) => log("iceConnectionStateChange listener failed", error),
+        state,
+      );
+      notifySafely(log, "oniceconnectionstatechange", () =>
+        this.oniceconnectionstatechange?.(),
+      );
+      this.emitIsolated(
+        (error) => log("iceconnectionstatechange listener failed", error),
+        "iceconnectionstatechange",
+      );
     });
-    // Each notification is isolated: an application listener that throws
-    // must not stop the others nor the transport state propagation that
-    // triggered it (e.g. SCTP closing after a DTLS failure).
     this.secureManager.connectionStateChange.subscribe((state) => {
       this.connectionStateChange.executeIsolated(
         (error) => log("connectionStateChange listener failed", error),
@@ -1252,6 +1262,21 @@ export class RTCPeerConnection extends EventTarget {
     return this.activation.connect();
   }
 
+  /**
+   * Undo the pending description's changes. The transports it discards end
+   * their gathering when they stop, which is no `complete` of this
+   * connection: `iceGatheringState` is updated once, for the transports left.
+   * Whoever calls it checks afterwards that the connection is still open.
+   * Test: tests/transport/iceGatheringRollback.test.ts "a rollback while the first offer gathers returns iceGatheringState to new ($how, $bundlePolicy)"
+   */
+  private rollbackNegotiation() {
+    return this.secureManager.holdIceGatheringState(async () => {
+      await this.negotiation.rollback();
+      if (this.isClosed) return;
+      await this.activation.cleanupInitialProvisional();
+    });
+  }
+
   private findOrCreateTransport(forceNew = false) {
     // A closed connection creates no transport (close() could not stop it).
     this.assertNotClosed();
@@ -1662,9 +1687,7 @@ export class RTCPeerConnection extends EventTarget {
       );
       this.sdpManager.rollbackLocalDescription(this.signalingState);
       this.secureManager.rollbackStagedIceRestart();
-      await this.negotiation.rollback();
-      this.assertOpenAfterYield();
-      await this.activation.cleanupInitialProvisional();
+      await this.rollbackNegotiation();
       this.assertOpenAfterYield();
       this.setSignalingState("stable");
       this.negotiationNeed.discardPendingOffer();
@@ -1805,9 +1828,7 @@ export class RTCPeerConnection extends EventTarget {
           this.signalingState,
         );
         this.secureManager.rollbackStagedIceRestart();
-        await this.negotiation.rollback();
-        this.assertOpenAfterYield();
-        await this.activation.cleanupInitialProvisional();
+        await this.rollbackNegotiation();
         this.assertOpenAfterYield();
         this.setSignalingState("stable");
         // A "stable" handler may close the connection.
@@ -2320,9 +2341,7 @@ export class RTCPeerConnection extends EventTarget {
             this.signalingState,
           );
           this.secureManager.rollbackStagedIceRestart();
-          await this.negotiation.rollback();
-          this.assertOpenAfterYield();
-          await this.activation.cleanupInitialProvisional();
+          await this.rollbackNegotiation();
           this.assertOpenAfterYield();
           this.setSignalingState("stable");
           this.negotiationNeed.discardPendingOffer();
@@ -2402,9 +2421,7 @@ export class RTCPeerConnection extends EventTarget {
           );
           this.sdpManager.rollbackLocalDescription(this.signalingState);
           this.secureManager.rollbackStagedIceRestart();
-          await this.negotiation.rollback();
-          this.assertOpenAfterYield();
-          await this.activation.cleanupInitialProvisional();
+          await this.rollbackNegotiation();
           this.assertOpenAfterYield();
           this.negotiationNeed.discardPendingOffer();
           this.negotiationNeed.recheck = true;
@@ -2542,8 +2559,8 @@ export class RTCPeerConnection extends EventTarget {
           if (this.isClosed) throw error;
           if (openedHere) {
             this.secureManager.rollbackStagedIceRestart();
-            await this.negotiation.rollback();
-            await this.activation.cleanupInitialProvisional();
+            await this.rollbackNegotiation();
+            if (this.isClosed) throw error;
             if (this.signalingState !== "stable")
               this.setSignalingState("stable");
           } else {
