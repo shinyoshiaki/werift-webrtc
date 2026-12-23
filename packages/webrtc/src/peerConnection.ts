@@ -998,18 +998,29 @@ export class RTCPeerConnection extends EventTarget {
     // negotiated codecs live until an answer commits new ones
     // (TransceiverManager.resolveOfferCodecs).
     const offerCodecs = this.transceiverManager.resolveOfferCodecs();
+    const extensionLists = this.transceiverManager
+      .getTransceivers()
+      .map((t) => [t.headerExtensions, t.configuredHeaderExtensions] as const);
+    this.transceiverManager.releaseProposedHeaderExtensions(
+      this.sdpManager.pendingLocalMids(),
+    );
     for (const transceiver of this.transceiverManager.getTransceivers()) {
-      if (transceiver.headerExtensions.length === 0) {
-        transceiver.headerExtensions =
-          this.config.headerExtensions[transceiver.kind] ?? [];
-      }
+      this.transceiverManager.assignConfiguredHeaderExtensions(
+        transceiver,
+        this.sdpManager.sessionHeaderExtensions(
+          this.transceiverManager.getTransceivers(),
+        ),
+      );
     }
 
     // As in develop, an offer created where it can be applied associates its
     // MIDs and m-line positions now (issue 705 expectations). While a remote
     // offer is pending it cannot be applied, so the associations stay as the
     // pending offer made them; the offer's generation record keeps the MIDs
-    // it assigned and applying it later takes them from there.
+    // it assigned and applying it later takes them from there. The header
+    // extensions go back too: the answer to the pending offer may list only
+    // the ones that offer has, also when none is common.
+    // Test: tests/issue/googleMeetInterop.test.ts "remote offer の保留中に createOffer しても、answer に offer にない extension を足さない"
     const unapplicable = ["have-remote-offer", "have-local-pranswer"].includes(
       this.signalingState,
     );
@@ -1030,6 +1041,7 @@ export class RTCPeerConnection extends EventTarget {
     if (unapplicable) {
       transceivers.forEach((t, i) => {
         [t.mid, t.mLineIndex] = positions[i];
+        [t.headerExtensions, t.configuredHeaderExtensions] = extensionLists[i];
       });
       if (sctp && sctpPosition) [sctp.mid, sctp.mLineIndex] = sctpPosition;
     }
@@ -1896,9 +1908,7 @@ export class RTCPeerConnection extends EventTarget {
       this.assertOpenAfterYield();
       for (const transceiver of this.transceiverManager.getTransceivers()) {
         if (transceiver.mid && transceiver.codecs.length > 0) {
-          transceiver.sender.prepareSend(
-            this.transceiverManager.getLocalRtpParams(transceiver),
-          );
+          this.transceiverManager.prepareTransceiverSend(transceiver);
         }
       }
       this.commitAnsweredCodecs();
@@ -1917,6 +1927,7 @@ export class RTCPeerConnection extends EventTarget {
         if (transceiver.mid && transceiver.codecs.length > 0) {
           transceiver.sender.preparePranswerSend(
             this.transceiverManager.getLocalRtpParams(transceiver),
+            transceiver.headerExtensionAllowMixed,
           );
         }
       }
@@ -2735,10 +2746,16 @@ export class RTCPeerConnection extends EventTarget {
         this.transceiverManager.refreshAnswerCodecs(transceiver, remoteMedia);
       } else {
         this.transceiverManager.assignTransceiverCodecs(transceiver);
-      }
-      if (transceiver.headerExtensions.length === 0) {
-        transceiver.headerExtensions =
-          this.config.headerExtensions[transceiver.kind] ?? [];
+        // A negotiated m-line keeps the offer's header extensions, also when
+        // none of them survived the remote range / config check (empty is a
+        // result, not an unassigned transceiver). Only an m-line outside the
+        // offer takes the configured extensions.
+        this.transceiverManager.assignConfiguredHeaderExtensions(
+          transceiver,
+          this.sdpManager.sessionHeaderExtensions(
+            this.transceiverManager.getTransceivers(),
+          ),
+        );
       }
     }
 

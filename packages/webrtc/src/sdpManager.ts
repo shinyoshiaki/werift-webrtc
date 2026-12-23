@@ -4,6 +4,7 @@ import { createWebRtcDomException } from "./errors";
 import type { RTCRtpTransceiver } from "./media";
 import {
   type RTCRtpCodecParameters,
+  type RTCRtpHeaderExtensionParameters,
   RTCRtpSimulcastParameters,
 } from "./media/parameters";
 import type { MediaDirection } from "./media/rtpTransceiver";
@@ -588,6 +589,63 @@ export class SDPManager {
     );
   }
 
+  /**
+   * The header extensions of every active m-line (port not 0) of the current
+   * and pending, local and remote descriptions: the ID -> URI mappings the
+   * session uses or proposes. A new m-line must not give one of these IDs to
+   * another URI (`TransceiverManager.assignConfiguredHeaderExtensions`).
+   *
+   * Only m-lines whose MID belongs to a live (not stopped) transceiver of
+   * this connection count: an m-line of a stopped or replaced transceiver
+   * left in old descriptions no longer reserves its IDs.
+   * @internal
+   */
+  sessionHeaderExtensions(
+    transceivers: readonly {
+      mid: string | null;
+      kind: string;
+      stopped: boolean;
+    }[],
+  ): {
+    kind: string;
+    headerExtensions: RTCRtpHeaderExtensionParameters[];
+  }[] {
+    const liveMids = new Map(
+      transceivers
+        .filter(
+          (transceiver) => !transceiver.stopped && transceiver.mid != undefined,
+        )
+        .map((transceiver) => [transceiver.mid!, transceiver.kind]),
+    );
+    return [
+      this.currentLocalDescription,
+      this.pendingLocalDescription,
+      this.currentRemoteDescription,
+      this.pendingRemoteDescription,
+    ].flatMap((description) =>
+      (description?.media ?? [])
+        .filter(
+          (media) =>
+            media.port !== 0 &&
+            media.rtp.muxId != undefined &&
+            liveMids.get(media.rtp.muxId) === media.kind,
+        )
+        .map((media) => ({
+          kind: media.kind,
+          headerExtensions: media.rtp.headerExtensions,
+        })),
+    );
+  }
+
+  /** @internal The MIDs of the applied local description that is not negotiated yet. */
+  pendingLocalMids(): Set<string> {
+    return new Set(
+      (this.pendingLocalDescription?.media ?? []).flatMap(
+        (media) => media.rtp.muxId ?? [],
+      ),
+    );
+  }
+
   private negotiatedHeaderExtensions(index: number) {
     const media = this.negotiatedMedia(index);
     if (!media) return [];
@@ -600,30 +658,49 @@ export class SDPManager {
 
   /**
    * RFC 8285 section 7: a header extension ID in use must not be remapped to
-   * another URI within the session (Chrome rejects it too). The router's ID
-   * map is shared by every m-line, so a remap in the proposal would reparse
-   * current RTP while the description is still pending. Adding extensions,
-   * or moving a URI to a new ID, stays allowed.
+   * another URI within the session (Chrome rejects it too): current RTP would
+   * be read with it while the description is still pending. An ID belongs to
+   * its m-line and to those it is bundled with, now or in the proposal, so
+   * other m-lines may use it for another URI. Adding extensions, or moving a
+   * URI to a new ID, stays allowed.
+   * @see tests/issue/googleMeetInterop.test.ts "BUNDLE を使わない m-line どうしは同じ ID を別の URI に使ったまま再交渉でき、同じ m-line での付け替えは拒否する"
    */
   private assertStableHeaderExtensionIds(next: SessionDescription) {
-    const active = new Map<number, string>();
-    for (const index of this.currentRemoteDescription?.media.keys() ?? []) {
-      for (const extension of this.negotiatedHeaderExtensions(index)) {
-        active.set(extension.id, extension.uri);
-      }
-    }
-    for (const media of next.media) {
-      if (media.port === 0) continue;
-      for (const extension of media.rtp.headerExtensions) {
-        const uri = active.get(extension.id);
-        if (uri !== undefined && uri !== extension.uri) {
+    const current = this.currentRemoteDescription;
+    if (!current) return;
+    const bundles = [current, next].flatMap(({ group }) =>
+      group.filter(({ semantic }) => semantic === "BUNDLE"),
+    );
+    next.media.forEach((media, nextIndex) => {
+      if (media.port === 0) return;
+      const mid = media.rtp.muxId;
+      const active = new Map<number, string>();
+      current.media.forEach((other, index) => {
+        const otherMid = other.rtp.muxId;
+        const shared =
+          index === nextIndex ||
+          bundles.some(
+            ({ items }) =>
+              mid !== undefined &&
+              otherMid !== undefined &&
+              items.includes(mid) &&
+              items.includes(otherMid),
+          );
+        if (!shared) return;
+        for (const { id, uri } of this.negotiatedHeaderExtensions(index)) {
+          active.set(id, uri);
+        }
+      });
+      for (const { id, uri } of media.rtp.headerExtensions) {
+        const used = active.get(id);
+        if (used !== undefined && used !== uri) {
           throw createWebRtcDomException(
             "InvalidModificationError",
-            `RTP header extension id ${extension.id} cannot be remapped within a session`,
+            `RTP header extension id ${id} cannot be remapped within a session`,
           );
         }
       }
-    }
+    });
   }
 
   /**
@@ -1017,6 +1094,9 @@ export class SDPManager {
     addSDPHeader("answer", description);
 
     const remoteDescription = this._remoteDescription;
+    // werift's answer can carry `a=extmap-allow-mixed` (it reads both forms),
+    // but RFC 8285 §6 only negotiates mixing when the offer has it too.
+    description.extMapAllowMixed = remoteDescription.extMapAllowMixed;
     const fallbackDtlsTransport = this.findLiveDtlsTransport(
       transceivers,
       sctpTransport,

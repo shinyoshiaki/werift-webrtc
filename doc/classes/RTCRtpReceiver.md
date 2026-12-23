@@ -10,7 +10,7 @@
 
 ### Constructor
 
-> **new RTCRtpReceiver**(`config`, `kind`, `rtcpSsrc`): `RTCRtpReceiver`
+> **new RTCRtpReceiver**(`config`, `kind`, `rtcpSsrc`, `headerExtensionsOf?`): `RTCRtpReceiver`
 
 #### Parameters
 
@@ -25,6 +25,13 @@
 ##### rtcpSsrc
 
 `number`
+
+##### headerExtensionsOf?
+
+(`packet`) => readonly `object`[] \| `undefined`
+
+Internal: the ID → URI list a packet of this
+m-line is read with, delivered with it (`RtpReceiveInfo.headerExtensions`).
 
 #### Returns
 

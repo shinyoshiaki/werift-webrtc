@@ -3,6 +3,8 @@ import {
   isMedia,
   MediaStreamTrack,
   RTCPeerConnection,
+  RTCRtpHeaderExtensionParameters,
+  RTP_EXTENSION_URI,
   RtpHeader,
   RtpPacket,
   serializeAudioLevelIndication,
@@ -132,7 +134,18 @@ describe("media", () => {
 
   test("test_sendonly_recvonly_audioLevel", async () =>
     new Promise<void>(async (done) => {
-      const sendonly = new RTCPeerConnection();
+      // 送信側が交渉した拡張だけが届くので、audio level を ID 10 で交渉する
+      const config = {
+        headerExtensions: {
+          audio: [
+            new RTCRtpHeaderExtensionParameters({
+              id: 10,
+              uri: RTP_EXTENSION_URI.audioLevelIndication,
+            }),
+          ],
+        },
+      };
+      const sendonly = new RTCPeerConnection(config);
       const track = new MediaStreamTrack({ kind: "audio" });
       sendonly.addTransceiver(track, { direction: "sendonly" });
       sendonly.connectionStateChange
@@ -150,7 +163,7 @@ describe("media", () => {
           track.writeRtp(rtpPacket);
         });
 
-      const recvonly = new RTCPeerConnection();
+      const recvonly = new RTCPeerConnection(config);
       recvonly.onRemoteTransceiverAdded.subscribe((transceiver) => {
         transceiver.onTrack.subscribe((track) => {
           track.onReceiveRtp.subscribe(async (rtp) => {
