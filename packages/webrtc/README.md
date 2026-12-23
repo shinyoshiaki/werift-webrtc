@@ -347,6 +347,55 @@ gathering reached the server.
 
 `npm run wpt -- --update-baseline` records the PASS subtests of a single run.
 
+## Fixed UDP port range
+
+`icePortRange: [min, max]` (both included, `min < max`) limits the UDP ports of
+the ICE sockets (and the passive TCP listeners of `iceUseTcp`). All ICE
+transports share the range; without BUNDLE there is one per m-line.
+
+```ts
+const pc = new RTCPeerConnection({
+  bundlePolicy: "disable", // audio, video and DataChannel: 3 ICE transports
+  iceUseIpv6: false,
+  icePortRange: [50000, 50005], // 2 IPv4 host addresses x 3 transports
+});
+```
+
+Ports to reserve per ICE transport:
+
+- one per host address (IPv4 and, with `iceUseIpv6`, IPv6),
+- one for the IPv6 wildcard STUN socket, with `iceUseIpv6` and a STUN server
+  given as an IPv6 address,
+- one per TURN server reached over UDP,
+- one for the IPv4 wildcard STUN socket, only with
+  `iceWildcardStunSocket: "always"`.
+
+This is the safe size: sockets bound to different addresses can share a port
+number, so fewer ports may do. The range is not reserved as a whole; when it
+runs out, the sockets opened last lose their candidates.
+
+`iceWildcardStunSocket` selects what happens to the extra IPv4 socket werift
+otherwise opens to query STUN from the wildcard address (Issue #940). It has no
+effect without `icePortRange`.
+
+| `iceWildcardStunSocket` | with `icePortRange` |
+| --- | --- |
+| `"auto"` (default) | The IPv4 host sockets query STUN. The wildcard socket is opened only when no IPv4 host socket could be bound (or there is no IPv4 host address). |
+| `"always"` | The wildcard socket is always opened as well, as before v0.29.5. |
+
+What `"auto"` gives up: server-reflexive candidates of paths no host socket
+covers, that is an outgoing route from an address that is not gathered (for
+example an excluded interface) and a DNAT to another local address. A bound
+host socket is not proof that it reaches the STUN server: when none does, werift
+reports `icecandidateerror` 701 and does not open the wildcard socket
+afterwards, since that would exhaust the range again. Use `"always"` with a
+wider range if you need those paths. The IPv6 wildcard socket is opened in
+both modes, because IPv6 host sockets do not query STUN.
+
+Like `icePortRange`, a value changed by `setConfiguration()` applies to the ICE
+transports created afterwards; an existing one keeps its value across ICE
+restarts.
+
 ## Where network interfaces cannot be enumerated
 
 `os.networkInterfaces()` throws where enumerating the network interfaces is

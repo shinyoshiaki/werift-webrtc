@@ -691,7 +691,8 @@ export interface IceOptions {
    * UDP socket bound to the wildcard address that advertises no host
    * candidate: the OS picks its route (a full-tunnel VPN, an interface the
    * host sockets do not cover), and its server-reflexive candidates carry
-   * the related address `0.0.0.0` / `::`. The IPv4 wildcard socket queries
+   * the related address `0.0.0.0` / `::` (with `portRange` the IPv4 one is
+   * a fallback, see `wildcardStunSocket`). The IPv4 wildcard socket queries
    * every server, the IPv6 one only the IPv6 literal servers. It checks only
    * the remote candidates whose route leaves from an address no UDP host
    * socket is bound to, so a peer on a covered path learns no
@@ -760,7 +761,28 @@ export interface IceOptions {
   useIpv4: boolean;
   useIpv6: boolean;
   useLinkLocalAddress?: boolean;
+  /**
+   * UDP ports `[min, max]` the host, wildcard STUN and TURN/UDP sockets and
+   * the passive TCP listeners are bound within; any free port when unset.
+   * Agents may share a range. An IPv4 wildcard STUN socket is then opened
+   * only as a fallback, see {@link IceOptions.wildcardStunSocket}.
+   */
   portRange?: [number, number];
+  /**
+   * Whether the IPv4 wildcard STUN socket (see `stunServers`) is opened in
+   * addition to the host sockets when `portRange` is set. It has no effect
+   * without `portRange` nor on the IPv6 wildcard STUN socket.
+   *
+   * - `"auto"` (default): not when an IPv4 UDP host socket is bound (kept by
+   *   an ICE restart or new), which saves one port per agent. The host sockets
+   *   query the STUN servers. Paths only the wildcard socket covers are lost:
+   *   a route leaving from an address without a host socket, a DNAT to
+   *   another local address. It is judged by the bind alone: when the bound
+   *   host sockets do not reach the STUN server, no wildcard socket is opened
+   *   and the server is reported as not reached (701).
+   * - `"always"`: opened as without `portRange`, taking a port of the range.
+   */
+  wildcardStunSocket?: "auto" | "always";
   /**
    * Local addresses to bind the UDP host sockets to, per family.
    *

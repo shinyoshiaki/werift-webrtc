@@ -4,6 +4,7 @@ import {
   createHangingStreamServer,
   createLoopbackUdpTransport,
   createRecvmsgConnRefusedError,
+  findLoopbackUdpPortRange,
   occupyUdpPort,
   waitForUdpData,
 } from "./utils";
@@ -182,6 +183,39 @@ describe("UdpTransport socket error handling", () => {
       await expect(init).rejects.toThrow("port not found");
     } finally {
       await occupied.close();
+    }
+  });
+
+  test("sockets opened concurrently share a range of exactly as many ports", async () => {
+    // Arrange: 連続して空いている 6 ポートの範囲を用意する。
+    const count = 6;
+    const portRange = await findLoopbackUdpPortRange(count);
+
+    // Act: 範囲と同じ数の transport を同時に開く。
+    const results = await Promise.allSettled(
+      Array.from({ length: count }, () =>
+        createLoopbackUdpTransport({ portRange }),
+      ),
+    );
+    const transports = results.flatMap((result) =>
+      result.status === "fulfilled" ? [result.value] : [],
+    );
+
+    try {
+      // Assert: 同じポートを取り合って失敗せず、全ポートが 1 つずつ使われる。
+      expect(transports.map(({ port }) => port).sort((a, b) => a - b)).toEqual(
+        Array.from({ length: count }, (_, i) => portRange[0] + i),
+      );
+
+      // Act: 最後に開いた socket が受信できるか確認する。
+      const last = transports[count - 1];
+      const received = waitForUdpData(last);
+      await transports[0].send(Buffer.from("ping"), ["127.0.0.1", last.port]);
+
+      // Assert: データが届く。
+      expect((await received).toString()).toBe("ping");
+    } finally {
+      await Promise.all(transports.map((transport) => transport.close()));
     }
   });
 

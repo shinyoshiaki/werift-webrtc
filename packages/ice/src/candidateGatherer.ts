@@ -39,6 +39,16 @@ const log = debug("werift-ice : packages/ice/src/candidateGatherer.ts : log");
 /** A failed STUN query / TURN allocation (see `Connection.onIceCandidateError`). */
 type GatherFailure = { errorCode: number; errorText: string };
 
+/**
+ * What became of the wildcard socket of a family. Only `bound` makes it a
+ * representative that gathering waits for:
+ * - `bound`: it opened (whether or not a STUN server answered it).
+ * - `suppressed`: not opened on purpose, the IPv4 host sockets query instead.
+ * - `failed`: it could not be bound.
+ * - `stale`: its generation ended before it was opened.
+ */
+type WildcardState = "bound" | "suppressed" | "failed" | "stale";
+
 /** What the agent supplies to its `CandidateGatherer`. */
 export type GatherHost = {
   options: () => IceOptions;
@@ -85,9 +95,10 @@ export type GatherHost = {
  * Candidate gathering of one agent (RFC 8445 §5.1.1): a UDP socket per host
  * address (kept across ICE restarts), TCP passive / active candidates
  * (RFC 6544), server-reflexive candidates from every STUN server (through
- * the host sockets and, in default mode, a wildcard socket per family), and
- * a relay candidate from every TURN server. Failed STUN / TURN servers are
- * reported through the host (`emitCandidateError`).
+ * the host sockets and, in default mode, a wildcard socket per family; see
+ * `IceOptions.wildcardStunSocket` for a fixed port range), and a relay
+ * candidate from every TURN server. Failed STUN / TURN servers are reported
+ * through the host (`emitCandidateError`).
  */
 export class CandidateGatherer {
   /**
@@ -213,6 +224,9 @@ export class CandidateGatherer {
           protocol.localCandidate.transport === "udp",
       );
 
+    // Whether each new IPv4 host socket was bound. Settles with the bind
+    // itself, before the route probe localStunPromises waits for.
+    const ipv4HostBinds: Promise<boolean>[] = [];
     const localStunPromises = gatherRelayOnly
       ? []
       : addresses.map(async ({ address, bind, bindAddress }) => {
@@ -229,12 +243,21 @@ export class CandidateGatherer {
                 ? bindAddress
                 : undefined;
           try {
-            await protocol.connectionMade(
+            const binding = protocol.connectionMade(
               isIPv4(address),
               this.host.options().portRange,
               interfaceAddresses,
               bind === HostAddressBind.enumerated ? { bindAddress } : {},
             );
+            if (isIPv4(address)) {
+              ipv4HostBinds.push(
+                binding.then(
+                  () => true,
+                  () => false,
+                ),
+              );
+            }
+            await binding;
             const localPreference = (await localPreferenceOf).get(
               normalizeIp(address),
             );
@@ -609,12 +632,29 @@ export class CandidateGatherer {
       // even when the only way out is an interface the host sockets do not
       // cover, and it receives whatever reaches its port (a DNAT to another
       // local address, an address added after gathering).
-      const wildcardReady = new Map<4 | 6, Promise<boolean>>();
+      //
+      // With a fixed port range that socket would take a port the host
+      // sockets (of this or another agent) need, so the IPv4 one is opened
+      // only when no IPv4 host socket could be bound
+      // (wildcardStunSocket: "auto"). This trades the paths only the wildcard
+      // socket covers for ports. A bound socket is no proof that it reaches
+      // the STUN server: when it does not, the server is reported (701) and
+      // no wildcard socket is opened afterwards, which would exhaust the
+      // range again. IPv6 host sockets query no STUN server, so the IPv6
+      // wildcard socket is always opened.
+      const { portRange, wildcardStunSocket } = this.host.options();
+      const preferIpv4Hosts =
+        portRange !== undefined && wildcardStunSocket !== "always";
+      const hasBoundIpv4Host = async () =>
+        reusedStunProtocols.some((protocol) =>
+          isIPv4(protocol.localCandidate!.host),
+        ) || (await Promise.all(ipv4HostBinds)).includes(true);
+      const wildcardReady = new Map<4 | 6, Promise<WildcardState>>();
       for (const family of wildcardFamilies) {
         const kept = this.wildcardProtocols.get(family);
         if (kept && this.host.protocols().includes(kept)) {
           // Kept across an ICE restart: queried again with the reused sockets.
-          wildcardReady.set(family, Promise.resolve(true));
+          wildcardReady.set(family, Promise.resolve("bound"));
           continue;
         }
         // One still opening for a replaced generation is not reused.
@@ -623,20 +663,22 @@ export class CandidateGatherer {
           void kept.close().catch(() => {});
         }
         const wildcardServers = this.reflexiveServersOf(family);
-        const query = settlingStunServers(
-          (settled) =>
-            this.gatherWildcardReflexive(
-              family,
-              (protocol, server) => queryReflexive(protocol, server, settled),
-              sameMapping,
-              stale,
-            ),
-          wildcardServers,
-        );
-        wildcardReady.set(
-          family,
-          query.then(({ bound }) => bound),
-        );
+        // A suppressed path stays counted and settles its servers as skipped:
+        // the host sockets' outcomes decide the 701.
+        const query = settlingStunServers<WildcardState>(async (settled) => {
+          if (family === 4 && preferIpv4Hosts) {
+            const covered = await hasBoundIpv4Host();
+            if (stale()) return "stale";
+            if (covered) return "suppressed";
+          }
+          return this.gatherWildcardReflexive(
+            family,
+            (protocol, server) => queryReflexive(protocol, server, settled),
+            sameMapping,
+            stale,
+          );
+        }, wildcardServers);
+        wildcardReady.set(family, query);
         primary.push(query);
       }
 
@@ -755,7 +797,8 @@ export class CandidateGatherer {
             routes.includes(normalizeIp(protocol.localCandidate!.host)),
           );
           const representative =
-            defaultRouteQueries.length > 0 || (await wildcardReady.get(4))
+            defaultRouteQueries.length > 0 ||
+            (await wildcardReady.get(4)) === "bound"
               ? defaultRouteQueries
               : queries;
           // Filled before this primary work settles: gatherCandidates()
@@ -805,7 +848,7 @@ export class CandidateGatherer {
     ) => Promise<Candidate | undefined>,
     sameMapping: (a: Candidate, b: Candidate) => boolean,
     stale: () => boolean,
-  ): Promise<{ bound: boolean }> {
+  ): Promise<WildcardState> {
     const protocol = new StunProtocol();
     try {
       // No interfaceAddresses / bindAddress: the wildcard address.
@@ -815,11 +858,11 @@ export class CandidateGatherer {
       );
     } catch (error) {
       log("failed to bind the wildcard UDP socket", family, error);
-      return { bound: false };
+      return "failed";
     }
     if (stale()) {
       await protocol.close();
-      return { bound: true };
+      return "stale";
     }
     this.wildcardProtocols.set(family, protocol);
 
@@ -849,7 +892,7 @@ export class CandidateGatherer {
       }
       await protocol.close();
     }
-    return { bound: true };
+    return "bound";
   }
 
   /** Whether `protocol` is a wildcard socket (advertises no host candidate). */

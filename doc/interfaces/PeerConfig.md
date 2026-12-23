@@ -321,8 +321,8 @@ advertised. VPN / tunnel interfaces (`tun`, `utun`, `ipsec`, `tap`) are
 gathered with a low priority and the default-route address with the
 highest: the source address of the route to the configured STUN / TURN
 server (without one, no address is preferred and nothing else is probed).
-With a STUN server, one more socket per family is bound to the
-wildcard address: it advertises no host candidate but maps the route the
+With a STUN server, one more socket per family (with `icePortRange`, see
+`iceWildcardStunSocket`) is bound to the wildcard address: it advertises no host candidate but maps the route the
 OS picks (server-reflexive candidate with `raddr 0.0.0.0`).
 `setLocalDescription()` waits only for that socket and the
 default-route one; the other interfaces' server-reflexive candidates
@@ -404,7 +404,9 @@ RFC 8445 procedures either way. Cannot be changed after construction.
 
 > **icePortRange**: \[`number`, `number`\] \| `undefined`
 
-Minimum port and Maximum port must not be the same value
+UDP port range `[min, max]` of the ICE sockets, shared by every ICE
+transport. Minimum port and Maximum port must not be the same value.
+See `iceWildcardStunSocket` for the sockets that use it.
 
 ***
 
@@ -498,6 +500,26 @@ such as google cloud run
 ### iceUseTcp
 
 > **iceUseTcp**: `boolean`
+
+***
+
+### iceWildcardStunSocket
+
+> **iceWildcardStunSocket**: `"auto"` \| `"always"`
+
+Whether an ICE transport opens the IPv4 wildcard STUN socket (see
+`iceInterfaceAddresses`) in addition to its host sockets when
+`icePortRange` is set. It has no effect without `icePortRange` nor on
+the IPv6 wildcard STUN socket.
+
+- `"auto"` (default): only when no IPv4 host socket could be bound, which
+  saves one port of the range per ICE transport. Server-reflexive
+  candidates of paths no host socket covers (another outgoing route, a
+  DNAT to another local address) are not gathered.
+- `"always"`: always opened, taking a port of the range.
+
+Like `icePortRange`, a change by `setConfiguration()` applies to the ICE
+transports created afterwards, not to an ICE restart of an existing one.
 
 ***
 
