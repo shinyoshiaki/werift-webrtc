@@ -658,7 +658,7 @@ iOS のビルドは macOS でしかできないので（scriptc も、iOS の ar
 
 10 回目の確認レビューでは、コードの不具合の指摘はなかった。`native:check` がキュー待ちで終わらなかったことが非承認の理由である。同じ時期に develop（`09e274a6d`）の取り込みが始まり、`packages/rtp/src/rtp/rtp.ts` などが変わったので、6.7 までの結果は現在のコードのものではなくなった。そこで、取り込み後の内容で検証をやり直した。
 
-- **対象**: `413588cb3` に develop の `09e274a6d` を取り込んだ作業ツリー（tree `acabcde997fe7c0495d6a4c81637822b86d032e2`）。検証の間に変えたのは文書（`docs/design/`、`native/README.md`、`reviews/`）だけである。
+- **対象**: `413588cb3` に develop の `09e274a6d` を取り込んだ作業ツリー（tree `acabcde997fe7c0495d6a4c81637822b86d032e2`）。検証の間に変えたのは文書（`docs/`、`native/README.md`、`reviews/`）だけである。取り込みは `b2eb432b4`、文書は `c54282786` としてコミットされ、文書以外はこの tree と一致する。
 - **現在の HEAD に使えるかの確かめ方**: `git diff acabcde997fe HEAD -- packages native tools package.json package-lock.json` に、文書以外の差分がなければ使える。
 - **コードの変更**: ない。レビューの懸念 3（error class が公開の入口にない）は、`packages/rtp/src/index.ts` の `export * from "./srtp/error"` で、6.7 のときに解消している。
 
@@ -673,7 +673,10 @@ iOS のビルドは macOS でしかできないので（scriptc も、iOS の ar
 | 6・13 | `npm test --workspace packages/rtp`、`packages/webrtc` | 1591 passed / 7405 passed（218 skipped） | 15 秒、310 秒 |
 | 13 | `npm run pbt:deep --workspace packages/rtp`、`npm run native:pbt:deep` | srtp 1800 件、native 900 件など、失敗・flaky 0 | 36 秒、15 秒 |
 | 7 | `npm run type:all`、`npm run test:types --workspace import-test`（webrtc の build の後） | 成功 | 42 秒、17 秒 |
-| 7 | 生成文書 | `/tmp` の複製で作り直した `doc/` と `packages/{ice,rtp}/doc` が一致。`doc:check` そのものは、取り込みのコミット前なので実行していない | 約 40 秒 |
+| 7 | `npm run doc:check`、`npm run lint:imports`（`c54282786`） | 成功 | 1 分未満 |
+| 6 | common・ice-server・sctp の Vitest（直接実行） | 100 / 164 / 685 passed | 最長 6 秒 |
+| 6 | `npm test --workspace packages/dtls`（`c54282786`） | 2753 passed（24 skipped） | 410 秒 |
+| — | `npm run e2e`（Chrome、`c54282786`） | 94 passed と 43 passed（DTLS） | 115 秒 |
 | 9 | `npm run sans-io:inventory` | 件数が変わったので、後続プラン 2.2 と 5.1 を更新した（472 件、A 20、B 7、C 67、D 145） | 19 秒 |
 | 10 | `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings` | 成功 | 66 秒 |
 
@@ -692,4 +695,4 @@ iOS のビルドは macOS でしかできないので（scriptc も、iOS の ar
 | `cd packages/dtls && npx vitest run --retry=0 tests/record tests/alert` | 132 passed、1 skipped | 15 秒 |
 | `cd packages/ice-server && npx vitest run --retry=0 tests/pbt/ipText` | 71 passed | 2 秒 |
 
-未実行・未確認: `npm run e2e`、dtls・ice・ice-server・sctp・common の全テスト（develop の取り込みでこれらの package は変わっていない）、`ip_nonlocal_bind=1` のテスト（前回の結果は 6.4.1）、`native:bench`。XCFramework の実際のビルドと、iOS・Android の実機は未確認のままである。
+未実行・未確認: `packages/ice` の全テスト（このブランチも、今回取り込んだ develop の差分も、`packages/ice` を変えていない）、ice-server の chrome-e2e、Firefox の E2E、`ip_nonlocal_bind=1` のテスト（前回の結果は 6.4.1）、`native:bench`。XCFramework の実際のビルドと、iOS・Android の実機は未確認のままである。
