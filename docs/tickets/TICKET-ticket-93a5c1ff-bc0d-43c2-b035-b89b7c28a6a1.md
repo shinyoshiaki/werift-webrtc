@@ -550,3 +550,21 @@ iOS と Android の実機は未確認のままである。
 | 送信元の読み替えの PBT 300 万 seed、ライフサイクル 1000 seed | 成功 |
 
 `packages/*/src` は変えていないので、`test:small` の package のテスト、`sans-io:scriptc`、`doc:check`、E2E は再実行していない。中継の時間は、修正前後を交互に 5 回測った中央値で差がなかった（`bench.txt`）。iOS と Android の実機は未確認のままである。
+
+#### 6.4.1 修正の再確認（2026-12-23）
+
+`6b936f689..805f02fd9` の差分を、README・`schema.json`・上の表、および `NodeTurnServer` と突き合わせた。説明との食い違いも、native だけに欠ける処理も見つからなかった。コードは変えず、README に次の 2 点を足した。
+
+- 自分の socket で動かす host（`TurnSession` など）も、relay 同士の通信では送信元を読み替える必要がある。
+- `::` で待つときに IPv4 の相手とも通信できるかは、`net.ipv6.bindv6only` に従う。1 にしたコンテナでは、`UdpTurnServer` の `an_ipv6_client_reaches_an_ipv4_peer` が timeout し、`NodeTurnServer` も `::` の listener で IPv4 の client に応答しなかった（0 ではどちらも成功）。両方の host で同じなので、挙動は変えていない。
+
+コードは `805f02fd9` のままで、次を実行した。すべて終了コード 0 だった（ログは `/tmp/v96/`）。
+
+| コマンド | 結果 |
+| --- | --- |
+| `npm run native:check` | 469 passed |
+| `npm run sans-io:check` | 221 ファイル |
+| `npm run native:smoke`（キュー） | C 26 手順、Rust は失敗 0、Kotlin 15 件 |
+| `ip_nonlocal_bind=1` のテスト（README の Docker の手順） | 1 passed |
+
+Rust の fmt・clippy、Swift、Android、`native:pbt:deep`、package のテスト、`sans-io:scriptc`、`doc:check` は、コードを変えていないので再実行していない。

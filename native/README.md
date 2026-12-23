@@ -99,6 +99,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
   - IPv4-mapped の IPv6（`::ffff:192.0.2.1`）は、IPv4 として扱う。dual-stack の socket で受けた IPv4 の相手を、そのまま渡せる。
 - 出力の IP アドレスは、そろえた後の表記である。入力に渡した文字列と同じとは限らないので、接続を探すときは、文字列ではなくアドレスとして比べる。IPv4-mapped でしか送れない socket では、IPv4 のアドレスを戻してから送る。
   - 例外は IPv6 の client の peer である。IPv6 の client は IPv4 の peer を IPv4-mapped でしか指定できないので、`sendRelay` の宛先は `::ffff:192.0.2.1` のままになる。IPv4 だけの relay socket から送るときは、IPv4 に直す。peer から届いた packet は、どちらの表記で渡してもよい。
+- 同じ server の relay 同士の通信では、`relayPacket` に渡す送信元を、その relay の `relayBound` で知らせたアドレスに、host が読み替える。client は相手をそのアドレスで許可しているためである。`UdpTurnServer` は自分で行う。自分の socket で動かす host は、port と IP の両方が自分の relay のものであるときだけ読み替える（条件は「Rust の crate」の `UdpTurnServer` を参照）。
 - client は、transport とアドレス・port だけで見分ける。**1 つのセッションにつなぐ listener は、transport ごとに 1 つにする**。複数の listener で待つなら、listener ごとにセッションを分ける。1 つにまとめると、同じアドレスから別の listener に来た client が混ざる。
 
 ### TCP / TLS の client
@@ -152,6 +153,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
   - Linux と Android では `recvmmsg` / `sendmmsg` でまとめて送受信する。ほかの環境では 1 件ずつになる。
   - client に知らせる relay のアドレスは、`external_relay_ip`、なければ `relay_ip` である。それが `0.0.0.0` / `::` なら、起動は `Error::Config` になる。
   - 同じ server の relay 同士の通信では、送信元を、client に知らせたアドレスに読み替える（`NodeTurnServer` にもある処理）。読み替えるのは、port が開いている relay のもので、IP がこのホストのものであるときだけである。`relay_ip` が `0.0.0.0` / `::` なら、有効な interface の一覧（`getifaddrs`、1 秒ごとに取り直す）と比べる。一覧を取れないときは読み替えない。
+  - `listen` や `relay_ip` が `::` のとき、IPv4 の相手とも通信できるかは OS の設定に従う（Linux では `net.ipv6.bindv6only=0` のときだけ。`NodeTurnServer` の UDP も同じ）。
   - IPv6 link-local の相手には、最後に受信した interface から返す。相手は socket ごとに 1024 件まで覚え、超えると古いものから忘れる。まだ何も送ってきていない link-local の peer へは、interface が分からないので、届くとは限らない。同じアドレスと port が 2 つの link にあると、区別できない。
   - イベントは relay の開閉や停止などで、パケットごとには出さない。server の thread で呼ぶので、すぐに戻ること。handler の中の `stop` は停止を頼むだけで戻る。handler から、この server を止める別の thread を待たない（デッドロックする）。
   - `Stopped` は 1 回だけで、最後に届く。handler の panic は捕まえて、server は動き続ける。server の thread の panic は `Error::Panicked`、trap は `Error::Trapped` になる。
