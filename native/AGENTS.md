@@ -48,6 +48,7 @@ Run them from the repository root.
 * Every change: `npm run native:check` and `npm run native:smoke`; record the result in the PR.
 * Rust: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets` in `rust/`.
 * Swift sources: `npm run native:smoke -- swift`. JNI, Rust or Kotlin packaging: `npm run native:package -- android`.
+* `advertised_source` or `local_ips.rs`: the `ip_nonlocal_bind` test in `README.md` (Docker). The default sysctl hides a wrong answer.
 * The path of a packet: `npm run native:bench` before and after on the same host, and update 8.2 of the plan.
 
 ## Maintenance

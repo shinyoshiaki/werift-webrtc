@@ -10,6 +10,13 @@ pub struct TurnCredential {
     pub password: String,
 }
 
+/// How a client may derive its key from the password (RFC 8489 14.11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PasswordAlgorithm {
+    Md5,
+    Sha256,
+}
+
 /// Configuration of the TURN / STUN protocol. Lifetimes are in seconds; an
 /// absent value uses the protocol default.
 #[derive(uniffi::Record)]
@@ -28,6 +35,11 @@ pub struct TurnServerConfig {
     pub nonce_lifetime: Option<u32>,
     #[uniffi(default = None)]
     pub max_allocations: Option<u32>,
+    /// Algorithms offered to clients, the preferred first (default: SHA-256,
+    /// then MD5). Empty turns the feature off, for clients that refuse it such
+    /// as werift-ice before 0.29.4.
+    #[uniffi(default = None)]
+    pub password_algorithms: Option<Vec<PasswordAlgorithm>>,
 }
 
 impl TurnServerConfig {
@@ -48,7 +60,15 @@ impl TurnServerConfig {
             channel_lifetime: self.channel_lifetime,
             nonce_lifetime: self.nonce_lifetime,
             max_allocations: self.max_allocations,
-            password_algorithms: None,
+            password_algorithms: self.password_algorithms.as_ref().map(|algorithms| {
+                algorithms
+                    .iter()
+                    .map(|algorithm| match algorithm {
+                        PasswordAlgorithm::Md5 => 1,
+                        PasswordAlgorithm::Sha256 => 2,
+                    })
+                    .collect()
+            }),
         })
     }
 }
@@ -244,6 +264,27 @@ pub(crate) mod tests {
             channel_lifetime: None,
             nonce_lifetime: None,
             max_allocations: None,
+            password_algorithms: None,
+        }
+    }
+
+    #[test]
+    fn the_password_algorithms_reach_the_protocol() {
+        use PasswordAlgorithm::{Md5, Sha256};
+        for (algorithms, expected) in [
+            (None, None),
+            (Some(vec![]), Some(vec![])),
+            (Some(vec![Sha256, Md5]), Some(vec![2, 1])),
+        ] {
+            // Arrange
+            let config = TurnServerConfig {
+                password_algorithms: algorithms,
+                ..config()
+            };
+            // Act: プロトコルに渡す設定に変える
+            let actual = config.with(|config| config.password_algorithms.clone());
+            // Assert: 省略・空・順序が、RFC 8489 の番号で保たれる
+            assert_eq!(actual, expected);
         }
     }
 

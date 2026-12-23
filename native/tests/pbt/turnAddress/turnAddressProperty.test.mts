@@ -3,7 +3,8 @@
  * client, its permission, its channel and its connection are found whatever
  * text form each call uses (zeros written out or compressed anywhere, case,
  * leading zeros, zone ID, IPv4-mapped), an address that only looks similar is
- * not, and outputs use the form of Node.js.
+ * not, and outputs use the form of Node.js. The peers of an IPv6 client are
+ * IPv6 or IPv4-mapped.
  *
  * CI defaults: 200 seeds, 40 steps. Variables: WERIFT_NATIVE_TURN_ADDRESS_SEED,
  * _SEEDS, _STEPS.
@@ -55,7 +56,14 @@ const { cases, steps, title, seedSelected } = propertySeeds(
   "WERIFT_NATIVE_TURN_ADDRESS",
   { seeds: 200, steps: 40 },
 );
-const covered = { ipv4: 0, ipv6: 0, twoRuns: 0, relayed: 0, strangers: 0 };
+const covered = {
+  ipv4: 0,
+  ipv6: 0,
+  mapped: 0,
+  twoRuns: 0,
+  relayed: 0,
+  strangers: 0,
+};
 
 /** An address with the form the facade writes and the forms a host may use. */
 class Host {
@@ -63,11 +71,17 @@ class Host {
   readonly address: Address;
   private readonly random: SeededRandom;
 
-  constructor(random: SeededRandom, words: number[], port: number) {
+  /** `mapped`: outputs keep an IPv4 address IPv4-mapped. */
+  constructor(
+    random: SeededRandom,
+    words: number[],
+    port: number,
+    mapped = false,
+  ) {
     this.random = random;
     this.words = words;
     this.address = [
-      isMapped(words)
+      isMapped(words) && !mapped
         ? words
             .slice(6)
             .flatMap((word) => [word >> 8, word & 0xff])
@@ -82,7 +96,9 @@ class Host {
 
   spell(): Address {
     const [ip, port] = this.address;
-    if (isMapped(this.words) && this.random.chance(0.5)) return [ip, port];
+    if (isMapped(this.words) && this.random.chance(0.5)) {
+      return [ip.replace("::ffff:", ""), port];
+    }
     return [spellIpv6(this.random, this.words), port];
   }
 }
@@ -125,9 +141,18 @@ class Scenario {
     covered[this.ipv4 ? "ipv4" : "ipv6"]++;
     const host = (port: number) =>
       new Host(random, wordsOf(random, this.ipv4), port);
+    // An IPv6 client names an IPv4 peer by its IPv4-mapped address.
+    const peerHost = (port: number) =>
+      new Host(
+        random,
+        wordsOf(random, this.ipv4 || random.chance(0.3)),
+        port,
+        !this.ipv4,
+      );
     this.client = host(50000);
-    this.channelPeer = host(40000);
-    this.peer = host(40001);
+    this.channelPeer = peerHost(40000);
+    this.peer = peerHost(40001);
+    if (!this.ipv4 && isMapped(this.peer.words)) covered.mapped++;
     if (zeroRuns(this.peer.words).length > 1) covered.twoRuns++;
   }
 
@@ -220,9 +245,13 @@ class Scenario {
         break;
       }
       case 2: {
-        const words = neighbour(random, this.peer.words, this.ipv4);
+        const words = neighbour(
+          random,
+          this.peer.words,
+          isMapped(this.peer.words),
+        );
         if (!words) return;
-        const stranger = new Host(random, words, 40001);
+        const stranger = new Host(random, words, 40001, !this.ipv4);
         if (stranger.address[0] === this.channelPeer.address[0]) return;
         expect(server.relayPacket(relayId, stranger.spell(), data)).toEqual([
           { type: "ignored", reason: TurnIgnoreReason.unknownChannel },
@@ -326,7 +355,7 @@ describe("addresses given to the product facade", propertyOptions(), () => {
   });
 
   test.skipIf(seedSelected)("the seeds reach every case", () => {
-    // Assert: 両方のアドレス種別と、0 の連続が 2 か所ある peer を通っている
+    // Assert: 両方のアドレス種別、mapped の peer、0 の連続が 2 か所ある peer を通っている
     for (const [name, count] of Object.entries(covered)) {
       expect(count, name).toBeGreaterThan(20);
     }

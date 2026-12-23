@@ -41,6 +41,14 @@
 
 `native:smoke` 以降は toolchain が要るので、CI には入れていない。
 
+`UdpTurnServer` が外部の送信元を自分の relay と取り違えないことは、どのアドレスでも bind できる環境（`net.ipv4.ip_nonlocal_bind=1`）で確かめる。`native:smoke` には入っていないので、`rust/src/server.rs` の `advertised_source` か `rust/src/local_ips.rs` を変えたら、archive を作ってから次を実行する。
+
+```sh
+cd native/rust
+test=$(cargo test --locked --test udp_server --no-run 2>&1 | sed -n 's/.*Executable.*(\(.*\))/\1/p')
+docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$test:/test:ro" swift:6.2-noble /test --ignored
+```
+
 ## ABI の規約
 
 ### 初期化と thread
@@ -90,6 +98,7 @@
   - zone ID（`%eth0`）は無視する。link-local の相手へ返す interface は、host が覚える。
   - IPv4-mapped の IPv6（`::ffff:192.0.2.1`）は、IPv4 として扱う。dual-stack の socket で受けた IPv4 の相手を、そのまま渡せる。
 - 出力の IP アドレスは、そろえた後の表記である。入力に渡した文字列と同じとは限らないので、接続を探すときは、文字列ではなくアドレスとして比べる。IPv4-mapped でしか送れない socket では、IPv4 のアドレスを戻してから送る。
+  - 例外は IPv6 の client の peer である。IPv6 の client は IPv4 の peer を IPv4-mapped でしか指定できないので、`sendRelay` の宛先は `::ffff:192.0.2.1` のままになる。IPv4 だけの relay socket から送るときは、IPv4 に直す。peer から届いた packet は、どちらの表記で渡してもよい。
 - client は、transport とアドレス・port だけで見分ける。**1 つのセッションにつなぐ listener は、transport ごとに 1 つにする**。複数の listener で待つなら、listener ごとにセッションを分ける。1 つにまとめると、同じアドレスから別の listener に来た client が混ざる。
 
 ### TCP / TLS の client
@@ -142,7 +151,7 @@
 - `UdpTurnServer`: UDP の socket と timer まで含めた server。1 本の thread が、受信・処理・送信・timer をすべて行う。`stop`（または破棄）が戻った時点で、thread は終わり、socket はすべて閉じている。
   - Linux と Android では `recvmmsg` / `sendmmsg` でまとめて送受信する。ほかの環境では 1 件ずつになる。
   - client に知らせる relay のアドレスは、`external_relay_ip`、なければ `relay_ip` である。それが `0.0.0.0` / `::` なら、起動は `Error::Config` になる。
-  - 同じ server の relay 同士の通信では、送信元を、client に知らせたアドレスに読み替える（`NodeTurnServer` と同じ）。
+  - 同じ server の relay 同士の通信では、送信元を、client に知らせたアドレスに読み替える（`NodeTurnServer` にもある処理）。読み替えるのは、port が開いている relay のもので、IP がこのホストのものであるときだけである。`relay_ip` が `0.0.0.0` / `::` なら、有効な interface の一覧（`getifaddrs`、1 秒ごとに取り直す）と比べる。一覧を取れないときは読み替えない。
   - IPv6 link-local の相手には、最後に受信した interface から返す。相手は socket ごとに 1024 件まで覚え、超えると古いものから忘れる。まだ何も送ってきていない link-local の peer へは、interface が分からないので、届くとは限らない。同じアドレスと port が 2 つの link にあると、区別できない。
   - イベントは relay の開閉や停止などで、パケットごとには出さない。server の thread で呼ぶので、すぐに戻ること。handler の中の `stop` は停止を頼むだけで戻る。handler から、この server を止める別の thread を待たない（デッドロックする）。
   - `Stopped` は 1 回だけで、最後に届く。handler の panic は捕まえて、server は動き続ける。server の thread の panic は `Error::Panicked`、trap は `Error::Trapped` になる。
@@ -164,6 +173,7 @@
 - `TurnSession` と `SrtpSession` は、作った thread からしか使えない。別の thread からの呼び出しは、解放も含めてエラーになる。coroutine の dispatcher や Swift の task ではなく、専用の thread で使う（ライブラリの内部エラーで、その thread が止まるため）。
 - データの詰め方は `schema.json` の `TurnInput` / `TurnOutput` で、読み書きのコードも生成する。Kotlin で出力の `ByteBuffer` は次の呼び出しまで有効である（`List` を返す `step` の `data` も同じ）。残すならコピーする。
 - `networkChanged` は回線の変化を知らせる入口で、`followNetworkChanges` が `ConnectivityManager`（Android）と `NWPathMonitor`（Apple）につなぐ。TURN server では件数を数えるだけである。
+- `TurnServerConfig` の `passwordAlgorithms` は、client に示す鍵の作り方で、省略すると SHA-256、MD5 の順になる。空にすると、この機能を拒否する client（werift-ice 0.29.3 以前）も使える。
 - `TurnCredential` はパスワードを持つ。Kotlin の `toString` と Swift の文字列化に現れるので、ログに出さない。
 
 ### 依存とライセンス

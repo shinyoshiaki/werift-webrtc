@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::net::UdpSocket;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -108,7 +108,7 @@ fn binding_allocate_and_relay() {
 fn an_ipv6_client_and_peer_reach_each_other() {
     // Arrange: client・server・relay・peer がすべて IPv6
     let ip = std::env::var("WERIFT_NATIVE_TEST_IPV6").unwrap_or("::1".into());
-    let ip: std::net::IpAddr = ip.parse().unwrap();
+    let ip: IpAddr = ip.parse().unwrap();
     let addresses = UdpTurnServerAddresses {
         listen: (ip, 0).into(),
         relay_ip: ip,
@@ -252,6 +252,121 @@ fn two_relays_of_one_server_reach_each_other_at_the_external_address() {
     let indication = clients[1].receive();
     assert_eq!(common::indication_data(&indication), b"hello");
     assert_eq!(common::peer_address(&indication), first_relay);
+}
+
+/// A datagram with a made-up source, as another host would send it.
+#[cfg(target_os = "linux")]
+fn send_from(source: SocketAddrV4, to: SocketAddrV4, data: &[u8]) {
+    let udp_len = (8 + data.len()) as u16;
+    let mut packet = vec![0x45, 0];
+    packet.extend_from_slice(&(20 + udp_len).to_be_bytes());
+    // The kernel fills in the checksum of the IP header; UDP goes without.
+    packet.extend_from_slice(&[0, 0, 0, 0, 64, libc::IPPROTO_UDP as u8, 0, 0]);
+    packet.extend_from_slice(&source.ip().octets());
+    packet.extend_from_slice(&to.ip().octets());
+    for field in [source.port(), to.port(), udp_len, 0] {
+        packet.extend_from_slice(&field.to_be_bytes());
+    }
+    packet.extend_from_slice(data);
+    let address = libc::sockaddr_in {
+        sin_family: libc::AF_INET as _,
+        sin_port: 0,
+        sin_addr: libc::in_addr {
+            s_addr: u32::from_ne_bytes(to.ip().octets()),
+        },
+        sin_zero: [0; 8],
+    };
+    // SAFETY: the packet and the address are live and have the stated lengths.
+    let sent = unsafe {
+        let socket = libc::socket(libc::AF_INET, libc::SOCK_RAW, libc::IPPROTO_RAW);
+        assert!(socket >= 0, "a raw socket: {}", std::io::Error::last_os_error());
+        let sent = libc::sendto(
+            socket,
+            packet.as_ptr().cast(),
+            packet.len(),
+            0,
+            std::ptr::from_ref(&address).cast(),
+            size_of_val(&address) as _,
+        );
+        libc::close(socket);
+        sent
+    };
+    assert_eq!(sent, packet.len() as isize, "{}", std::io::Error::last_os_error());
+}
+
+/// With `net.ipv4.ip_nonlocal_bind=1` any address can be bound, so a trial bind
+/// would take the stranger for a relay of this server. `native/README.md` has
+/// the command.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a raw socket and net.ipv4.ip_nonlocal_bind=1"]
+fn a_stranger_at_the_port_of_a_relay_has_no_permission() {
+    // Arrange: どのアドレスでも bind できるホストで、すべての interface で待つ relay
+    let stranger: Ipv4Addr = "198.51.100.7".parse().unwrap();
+    UdpSocket::bind((stranger, 0)).expect("net.ipv4.ip_nonlocal_bind=1");
+    let addresses = UdpTurnServerAddresses {
+        relay_ip: "0.0.0.0".parse().unwrap(),
+        external_relay_ip: Some("203.0.113.9".parse().unwrap()),
+        ..loopback()
+    };
+    let server = UdpTurnServer::start(&common::config(), addresses, None).unwrap();
+    let client = UdpClient::new(server.local_address());
+    let (session, response) = client.allocate();
+    let relayed = common::relayed_address(&response);
+    // Arrange: 許可するのは、この server の relay（external の IP）だけ
+    client.exchange(&session.create_permission(relayed));
+    let relay = SocketAddrV4::new("127.0.0.1".parse().unwrap(), relayed.port());
+    // Act: relay と同じ port を使う外部のホストから送る
+    send_from(SocketAddrV4::new(stranger, relayed.port()), relay, b"stranger");
+    // Assert: permission がないので捨てられる
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.stats().relay_packets_received == 0 {
+        assert!(Instant::now() < deadline, "the packet did not reach the relay");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let response = client.exchange(&common::binding_request());
+    assert_eq!(common::message_type(&response), common::BINDING | common::SUCCESS);
+    assert_eq!(server.stats().packets_ignored, 1);
+    // Act: 同じ port で、このホストのアドレスから送る
+    send_from(relay, relay, b"relay");
+    // Assert: 自分の relay からのデータとして届く
+    let indication = client.receive();
+    assert_eq!(common::indication_data(&indication), b"relay");
+    assert_eq!(common::peer_address(&indication), relayed);
+}
+
+/// The relay socket is dual-stack; the client can name the peer only by its
+/// IPv4-mapped address.
+#[test]
+fn an_ipv6_client_reaches_an_ipv4_peer() {
+    for relay_ip in ["::", "0.0.0.0"] {
+        // Arrange: IPv6 の client と、IPv4 の peer
+        let ip: IpAddr = "::1".parse().unwrap();
+        let addresses = UdpTurnServerAddresses {
+            listen: (ip, 0).into(),
+            relay_ip: relay_ip.parse().unwrap(),
+            external_relay_ip: Some(ip),
+        };
+        let server = UdpTurnServer::start(&common::config(), addresses, None).unwrap();
+        let client = UdpClient::on(ip, server.local_address());
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mapped: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        let mapped = SocketAddr::new(mapped, peer.local_addr().unwrap().port());
+        let (session, response) = client.allocate();
+        let relay = common::relayed_address(&response).port();
+        client.exchange(&session.create_permission(mapped));
+        // Act: 往復させる
+        client.send(&common::send_indication(mapped, b"to the peer"));
+        let mut buffer = [0; 100];
+        let (len, from) = peer.recv_from(&mut buffer).unwrap();
+        peer.send_to(b"from the peer", ("127.0.0.1", relay)).unwrap();
+        let indication = client.receive();
+        // Assert: 両方向に届き、client には自分が使った表記で知らされる
+        assert_eq!((&buffer[..len], from.port()), (&b"to the peer"[..], relay));
+        assert_eq!(common::indication_data(&indication), b"from the peer");
+        assert_eq!(common::peer_address(&indication), mapped);
+    }
 }
 
 #[test]

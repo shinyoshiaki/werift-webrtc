@@ -21,6 +21,7 @@ mod exit;
 #[doc(hidden)]
 pub mod generated;
 mod library;
+mod local_ips;
 mod server;
 mod srtp;
 #[cfg(test)]

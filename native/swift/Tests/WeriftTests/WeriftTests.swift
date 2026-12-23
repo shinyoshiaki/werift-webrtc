@@ -155,6 +155,36 @@ final class TurnSessionTests: XCTestCase {
     }
 }
 
+final class TurnServerConfigTests: XCTestCase {
+    func testPasswordAlgorithmsAreOffered() throws {
+        // Arrange: 401 の中の PASSWORD-ALGORITHMS（MD5 だけ）
+        let md5: [UInt8] = [0x80, 0x02, 0, 4, 0, 1, 0, 0]
+        let header = md5.prefix(2)
+        for (algorithms, offered) in [([.md5], md5), ([], [])] as [([PasswordAlgorithm], [UInt8])] {
+            var config = config
+            config.passwordAlgorithms = algorithms
+            let session = try TurnSession(config: config)
+            // Act: 認証なしで Allocate する
+            let outputs = try session.step(
+                now: 0,
+                inputs: [.clientData(transport: .udp, address: Address(ip: "192.0.2.10", port: 1), data: allocate)]
+            )
+            // Assert: 選んだ方式だけが示され、空なら属性がない
+            guard case .sendClient(_, _, let data) = outputs[0] else { return XCTFail("\(outputs)") }
+            XCTAssertEqual(data.prefix(2), [0x01, 0x13])
+            var found: [UInt8] = []
+            var at = 20
+            while at + 4 <= data.count {
+                let end = at + 4 + (Int(data[at + 2]) << 8 | Int(data[at + 3]))
+                if data[at..<at + 2].elementsEqual(header) { found = Array(data[at..<end]) }
+                at = (end + 3) & ~3
+            }
+            XCTAssertEqual(found, offered)
+            try session.close()
+        }
+    }
+}
+
 final class SrtpSessionTests: XCTestCase {
     func testBatchesSinglePacketsAndReplays() throws {
         for profile in SrtpProfile.allCases {

@@ -20,6 +20,7 @@ const val REFRESH = 0x0004
 const val CREATE_PERMISSION = 0x0008
 const val CHANNEL_BIND = 0x0009
 const val SUCCESS = 0x0100
+const val ERROR = 0x0110
 const val DATA_INDICATION = 0x0017
 private const val SEND_INDICATION = 0x0016
 private const val COOKIE = 0x2112a442
@@ -35,7 +36,7 @@ private const val REQUESTED_TRANSPORT = 0x0019
 private const val MESSAGE_INTEGRITY_SHA256 = 0x001c
 private const val PASSWORD_ALGORITHM = 0x001d
 private const val XOR_MAPPED_ADDRESS = 0x0020
-private const val PASSWORD_ALGORITHMS = 0x8002
+const val PASSWORD_ALGORITHMS = 0x8002
 
 val testConfig = TurnServerConfig("werift", listOf(TurnCredential("user", "password")))
 val loopback = TurnServerAddresses(listen = "127.0.0.1:0", relayIp = "127.0.0.1")
@@ -45,7 +46,10 @@ fun parseAddress(text: String): InetSocketAddress =
 
 fun messageType(message: ByteArray): Int = ByteBuffer.wrap(message).short.toInt() and 0xffff
 
-fun attribute(message: ByteArray, wanted: Int): ByteArray {
+fun attribute(message: ByteArray, wanted: Int): ByteArray =
+    attributeOrNull(message, wanted) ?: error("attribute 0x${wanted.toString(16)} not found")
+
+fun attributeOrNull(message: ByteArray, wanted: Int): ByteArray? {
     val rest = ByteBuffer.wrap(message, 20, message.size - 20)
     while (rest.remaining() >= 4) {
         val type = rest.short.toInt() and 0xffff
@@ -54,7 +58,7 @@ fun attribute(message: ByteArray, wanted: Int): ByteArray {
         if (type == wanted) return value
         rest.position(rest.position() + (-value.size and 3))
     }
-    error("attribute 0x${wanted.toString(16)} not found")
+    return null
 }
 
 private val transactionId = ByteArray(12) { 7 }

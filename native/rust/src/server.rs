@@ -18,6 +18,7 @@ use crate::error::Error;
 use crate::exit::Exit;
 use crate::generated::schema::{Address, Transport, TurnConfig, TurnIgnoreReason, TurnInput, TurnOutput};
 use crate::library::Library;
+use crate::local_ips::{self, LocalIps};
 use crate::turn::{outputs, TurnServer};
 use crate::udp::{self, RecvBatch, Scopes};
 
@@ -456,7 +457,10 @@ impl<'a> Loop<'a> {
                 self.scopes.entry(token).or_default().learn(from);
             }
             let from = match relay {
-                Some(_) => advertised_source(from, &self.addresses, &self.relay_ports, &mut self.local_ips),
+                Some(_) => advertised_source(from, &self.addresses, &self.relay_ports, |ip| {
+                    self.local_ips
+                        .contains(ip, Instant::now(), local_ips::of_this_host)
+                }),
                 None => from,
             };
             format_ip(&mut self.ip, from.ip());
@@ -567,7 +571,8 @@ impl<'a> Loop<'a> {
     ) {
         match address.ip.parse() {
             Ok(ip) => {
-                let to = SocketAddr::new(ip, address.port);
+                // An IPv6 client names an IPv4 peer by its mapped address.
+                let to = SocketAddr::new(IpAddr::to_canonical(&ip), address.port);
                 let to = match self.scopes.get(&socket) {
                     Some(scopes) if Scopes::needed_for(to) => scopes.resolve(to),
                     _ => to,
@@ -662,11 +667,15 @@ impl<'a> Loop<'a> {
 /// The source of a packet as a client knows it. Between two relays of this
 /// server that is the relayed address of the sender: the other client gave its
 /// permission to that one, not to the local address behind it.
+///
+/// A wrong yes lets a stranger pass as a relay, so both the port and the
+/// address have to be ours. `is_local` tells whether an address is one of this
+/// host; it is asked only when the relays listen on all of them.
 fn advertised_source(
     from: SocketAddr,
     addresses: &UdpTurnServerAddresses,
     relay_ports: &HashSet<u16>,
-    local_ips: &mut LocalIps,
+    is_local: impl FnOnce(IpAddr) -> bool,
 ) -> SocketAddr {
     let advertised = addresses.advertised_ip();
     let bound = addresses.relay_ip.to_canonical();
@@ -674,10 +683,7 @@ fn advertised_source(
         return from;
     }
     let ours = if bound.is_unspecified() {
-        local_ips.contains(from.ip(), Instant::now(), |ip| {
-            // Only an address of this host can be bound.
-            std::net::UdpSocket::bind((ip, 0)).is_ok()
-        })
+        is_local(from.ip())
     } else {
         from.ip() == bound
     };
@@ -685,34 +691,6 @@ fn advertised_source(
         SocketAddr::new(advertised, from.port())
     } else {
         from
-    }
-}
-
-/// Which source addresses belong to this host. Remembered, since asking takes a
-/// socket and a peer may send every packet from the port of an open relay.
-#[derive(Default)]
-struct LocalIps {
-    known: HashMap<IpAddr, (bool, Instant)>,
-}
-
-impl LocalIps {
-    /// Peers choose the addresses, so all are forgotten when it is full.
-    const LIMIT: usize = 1024;
-    /// The addresses of the host can change.
-    const LIFETIME: Duration = Duration::from_secs(5);
-
-    fn contains(&mut self, ip: IpAddr, now: Instant, ask: impl FnOnce(IpAddr) -> bool) -> bool {
-        if let Some(&(local, asked)) = self.known.get(&ip) {
-            if now.duration_since(asked) < Self::LIFETIME {
-                return local;
-            }
-        }
-        if self.known.len() >= Self::LIMIT {
-            self.known.clear();
-        }
-        let local = ask(ip);
-        self.known.insert(ip, (local, now));
-        local
     }
 }
 

@@ -1,5 +1,6 @@
 //! SRTP / SRTCP. The library plans each packet (header, ROC, IV) and keeps the
-//! replay windows; the cipher runs here, in place, so no payload is copied.
+//! replay windows. It is given the packet to read the header; the cipher runs
+//! here, in place, so no payload is read back.
 
 use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_128_GCM};
 use aws_lc_rs::cipher::{EncryptingKey, EncryptionContext, UnboundCipherKey, AES_128};

@@ -10,6 +10,7 @@
 #[path = "../../tests/common/mod.rs"]
 mod common;
 
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -165,34 +166,98 @@ fn no_relay_is_counted_as_open_after_a_trap_or_a_panic() {
     }
 }
 
+/// The rule of `NodeTurnServer` (`normalizeRelayRemoteAddress`), but for one
+/// case: with a `relay_ip` that is one address, it also takes the other addresses
+/// of the host for a relay. No relay sends from those, so here they stay as they are.
+fn node_rule(
+    from: SocketAddr,
+    addresses: &UdpTurnServerAddresses,
+    relay_ports: &HashSet<u16>,
+    interfaces: &[IpAddr],
+) -> SocketAddr {
+    let advertised = addresses.advertised_ip().to_canonical();
+    let bound = addresses.relay_ip.to_canonical();
+    let is_local = |ip: IpAddr| ip == advertised || interfaces.contains(&ip);
+    let ours = bound == from.ip() || (bound.is_unspecified() && is_local(from.ip()));
+    if relay_ports.contains(&from.port()) && ours {
+        SocketAddr::new(advertised, from.port())
+    } else {
+        from
+    }
+}
+
+/// Replay with `WERIFT_NATIVE_SOURCE_SEED=N WERIFT_NATIVE_SOURCE_SEEDS=1`.
 #[test]
-fn a_source_address_is_looked_up_once_for_a_while() {
-    // Arrange: 127.0.0.1 だけがこのホストのアドレスで、調べた回数を数える
-    let local: IpAddr = "127.0.0.1".parse().unwrap();
-    let remote: IpAddr = "192.0.2.1".parse().unwrap();
-    let mut ips = LocalIps::default();
-    let mut asked = 0;
-    let start = Instant::now();
-    let mut contains = |ips: &mut LocalIps, ip, now| {
-        ips.contains(ip, now, |ip| {
-            asked += 1;
-            ip == local
-        })
-    };
-    // Act: 有効な間に、2 つのアドレスから 100 個ずつの packet が届く
-    for _ in 0..100 {
-        assert!(contains(&mut ips, local, start));
-        assert!(!contains(&mut ips, remote, start));
+fn only_a_relay_of_this_host_gets_the_advertised_address() {
+    let first = env("WERIFT_NATIVE_SOURCE_SEED", 1);
+    let seeds = env("WERIFT_NATIVE_SOURCE_SEEDS", 20_000);
+    let (mut replaced, mut strangers) = (0, 0);
+    for seed in first..first + seeds {
+        // Arrange: 自分のアドレス、外部のアドレス、開いている relay をランダムに選ぶ
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        // Few values, so that equal ones are common.
+        let mut ip = || -> IpAddr {
+            let last = random.below(6) as u8;
+            match random.below(3) {
+                0 => Ipv4Addr::new(192, 0, 2, last).into(),
+                1 => Ipv4Addr::new(192, 0, 2, last).to_ipv6_mapped().into(),
+                _ => Ipv6Addr::new(0xfd00, 0, 0, 1, 0, 0, 0, last.into()).into(),
+            }
+        };
+        let interfaces: Vec<_> = (0..3).map(|_| ip().to_canonical()).collect();
+        // Received addresses are canonical (`udp.rs`).
+        let (specific, external, other) = (ip(), ip(), ip().to_canonical());
+        let relay_ip = match random.below(4) {
+            0 => specific,
+            1 => Ipv6Addr::UNSPECIFIED.into(),
+            2 => Ipv4Addr::UNSPECIFIED.to_ipv6_mapped().into(),
+            _ => Ipv4Addr::UNSPECIFIED.into(),
+        };
+        let external_relay_ip =
+            (relay_ip.to_canonical().is_unspecified() || random.below(2) == 0).then_some(external);
+        let addresses = UdpTurnServerAddresses {
+            relay_ip,
+            external_relay_ip,
+            ..addresses()
+        };
+        let relay_ports: HashSet<u16> = (0..random.below(4))
+            .map(|_| 1000 + random.below(4) as u16)
+            .collect();
+        let source = if random.below(2) == 0 {
+            interfaces[random.below(3)]
+        } else {
+            other
+        };
+        let from = SocketAddr::new(source, 1000 + random.below(4) as u16);
+        // Act: 送信元を、client から見えるアドレスに直す
+        let actual = advertised_source(from, &addresses, &relay_ports, |ip| interfaces.contains(&ip));
+        // Assert: Node.js の host の規則と一致する
+        let what = format!("seed {seed}: {from} {addresses:?} {relay_ports:?} {interfaces:?}");
+        let canonical = SocketAddr::new(actual.ip().to_canonical(), actual.port());
+        assert_eq!(
+            canonical,
+            node_rule(from, &addresses, &relay_ports, &interfaces),
+            "{what}"
+        );
+        // Assert: 読み替えるのは、port が開いた relay で、IP が自分のものであるときだけである
+        if actual != from {
+            assert!(relay_ports.contains(&from.port()), "{what}");
+            assert!(
+                interfaces.contains(&from.ip()) || from.ip() == relay_ip.to_canonical(),
+                "{what}"
+            );
+            replaced += 1;
+        } else if relay_ports.contains(&from.port()) && !interfaces.contains(&from.ip()) {
+            strangers += 1;
+        }
     }
-    // Act: 有効期間が過ぎてから、もう 1 個届く
-    assert!(contains(&mut ips, local, start + LocalIps::LIFETIME));
-    // Act: 送信元を変え続ける
-    for n in 0..5000u32 {
-        contains(&mut ips, IpAddr::from(n.to_be_bytes()), start);
-        assert!(ips.known.len() <= LocalIps::LIMIT);
+    // Assert: 読み替える場合も、relay の port を使う外部の送信元も、十分に通っている
+    if seeds >= 1000 {
+        assert!(
+            replaced > seeds / 50 && strangers > seeds / 50,
+            "{replaced} {strangers}"
+        );
     }
-    // Assert: 調べるのは、アドレスごとに有効期間に 1 回だけである
-    assert_eq!(asked, 3 + 5000);
 }
 
 #[test]

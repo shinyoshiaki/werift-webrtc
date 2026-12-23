@@ -521,3 +521,32 @@ PBT は 2 つ足し、`native:check`（`test:small` と CI）に入れた。修�
 表記をそろえる処理は、最初の形では中継 1 件あたり約 0.2 µs 増えた。結果をセッションごとに覚えるようにして、修正前と同じ範囲に戻した（7 回の中央値。呼び出し側の thread で client → peer 1.71 → 1.67 µs、peer → client 1.75 → 1.54 µs。差は負荷のぶれの範囲、`bench2.log`）。
 
 iOS と Android の実機は未確認のままである。
+
+### 6.4 確認レビュー（5 回目）の指摘への対応
+
+| 指摘 | 対応 | 回帰テスト |
+| --- | --- | --- |
+| 1. `ip_nonlocal_bind=1` のホストで、外部の送信元を自分の relay と取り違える | bind の試行をやめ、有効な interface の一覧（`getifaddrs`）と比べる（`native/rust/src/local_ips.rs`）。一覧は、relay の port からの packet が来たときに、1 秒に 1 回まで取り直す。6.3 の「送信元の IP ごとに 5 秒、1024 件まで覚える」処理はなくなり、送信元の IP を変え続けられても、調べる回数は増えない。取得に失敗したら読み替えない。判定は、一覧を引数に取る関数 `advertised_source` に分けた | PBT `only_a_relay_of_this_host_gets_the_advertised_address`（`NodeTurnServer` の規則と比べる）、`local_ips.rs` の 3 件、`a_stranger_at_the_port_of_a_relay_has_no_permission`（Docker で実行する。手順は `native/README.md`） |
+| 2. IPv4-mapped の peer に返信が届かない | `NodeTurnServer` は同じ操作で両方向に届くことを実 socket で確かめた。このため、protocol で拒否せず、slice を Node.js に合わせた。IPv6 の client の relay に来た IPv4 の peer は、client が指定した `::ffff:a.b.c.d` として照合する（`TurnSession.peerAddress`）。`UdpTurnServer` は、IPv4 だけの relay socket からもこの宛先に送れる | `native/tests/turnMappedPeer.test.mts`（Node.js の host と facade）、`turnAddress` に mapped の peer を追加、Rust の `an_ipv6_client_reaches_an_ipv4_peer` |
+| 3. `passwordAlgorithms` を Kotlin・Swift で設定できない | UniFFI の `TurnServerConfig` に、省略できる `passwordAlgorithms` を足した（最後のフィールドなので、既存の呼び出しは変わらない） | Rust・Kotlin・Swift に 1 件ずつ |
+| 3. `srtp.rs` の「no payload is copied」 | 「本文を読み戻さない」に直した。計画の関数がパケットを受け取ることも書いた | — |
+| 4. develop からある 3 点 | 変えていない（後続プラン 6.2 の候補） | — |
+
+修正前のコードで新しいテストが落ちることも確かめた。
+
+- `ip_nonlocal_bind=1` のコンテナで、修正前の `UdpTurnServer` は、permission のない `198.51.100.7` のデータを client に届けた。修正後は捨て、同じ port の自分のアドレスからのデータは届いた。
+- slice だけを戻すと、`turnAddress`（203 件）と `turnMappedPeer`（2 件）で、合わせて 73 件が失敗する。
+
+`NodeTurnServer` との差が 1 つ残る。`relay_ip` が特定のアドレスのとき、Node.js はこのホストの別のアドレスも relay と見なすが、native は見なさない。relay はそのアドレスからしか送らないので、native の判定のほうが狭く、中継は失われない。
+
+最終のコードで実行した結果は次のとおりで、すべて終了コード 0 だった（ログは `/tmp/v95/`）。
+
+| コマンド | 結果 |
+| --- | --- |
+| `npm run native:check` | 469 passed |
+| `npm run native:smoke`（C・Rust・Kotlin）、`-- swift`、`npm run native:package -- android` | 成功 |
+| `npm run native:pbt:deep` | 900 件、失敗 0 |
+| `cargo clippy -D warnings`、`cargo fmt --check`、`npm run sans-io:check` | 成功 |
+| 送信元の読み替えの PBT 300 万 seed、ライフサイクル 1000 seed | 成功 |
+
+`packages/*/src` は変えていないので、`test:small` の package のテスト、`sans-io:scriptc`、`doc:check`、E2E は再実行していない。中継の時間は、修正前後を交互に 5 回測った中央値で差がなかった（`bench.txt`）。iOS と Android の実機は未確認のままである。

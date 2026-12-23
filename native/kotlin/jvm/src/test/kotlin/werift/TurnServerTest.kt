@@ -23,6 +23,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
+import werift.ffi.PasswordAlgorithm
 import werift.ffi.TurnServerEvent
 import werift.ffi.WeriftException
 
@@ -62,6 +63,26 @@ class TurnServerTest {
             }
         }
         peer.close()
+    }
+
+    /** 認証の方式を選べる */
+    @Test
+    fun passwordAlgorithmsAreOffered() = runBlocking {
+        // Arrange: 省略、MD5 だけ、機能を使わない設定
+        val md5 = byteArrayOf(0, 1, 0, 0)
+        val both = byteArrayOf(0, 2, 0, 0) + md5
+        for ((algorithms, expected) in listOf(null to both, listOf(PasswordAlgorithm.MD5) to md5, emptyList<PasswordAlgorithm>() to null)) {
+            withTurnServer(testConfig.copy(passwordAlgorithms = algorithms), loopback) { server ->
+                UdpClient(server.localAddress).use { client ->
+                    // Act: 認証なしで Allocate する
+                    val challenge = client.exchange(firstAllocate())
+                    // Assert: 401 に、選んだ方式だけが示される
+                    assertEquals(ALLOCATE or ERROR, messageType(challenge))
+                    val offered = attributeOrNull(challenge, PASSWORD_ALGORITHMS)
+                    assertEquals(expected?.toList(), offered?.toList())
+                }
+            }
+        }
     }
 
     /** 起動の失敗は理由つきの例外になる */

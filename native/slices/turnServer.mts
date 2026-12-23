@@ -85,6 +85,8 @@ class TurnSession {
   private outputHead = 0;
   /** Relayed address of every open relay socket, by relay ID. */
   private readonly relayedAddresses = new Map<string, [string, number]>();
+  /** Relays of IPv6 clients. */
+  private readonly ipv6ClientRelays = new Set<string>();
 
   /** Canonical form of the addresses seen lately, by the text of the host. */
   private readonly addresses = new Map<string, string>();
@@ -134,8 +136,39 @@ class TurnSession {
     return [ip, port];
   }
 
-  bindRelay(relayId: string, address: [string, number]): void {
+  /** `actions` are those of the bound relay: they answer its client. */
+  bindRelay(
+    relayId: string,
+    address: [string, number],
+    actions: TurnServerAction[],
+  ): void {
     this.relayedAddresses.set(relayId, address);
+    for (const action of actions) {
+      if (
+        action.type === "send-client" &&
+        action.remoteAddress[0].includes(":")
+      ) {
+        this.ipv6ClientRelays.add(relayId);
+      }
+    }
+  }
+
+  /**
+   * The peer of a relay packet as its client named it. The protocol takes only
+   * peers of the client's family, so an IPv6 client can have named an IPv4
+   * peer by its IPv4-mapped address alone.
+   */
+  peerAddress(
+    relayId: string,
+    addr: string,
+    port: number,
+  ): [string, number] | undefined {
+    const address = this.address(addr, port);
+    if (address === undefined) return undefined;
+    if (!this.ipv6ClientRelays.has(relayId) || address[0].includes(":")) {
+      return address;
+    }
+    return [`::ffff:${address[0]}`, port];
   }
 
   hasRelay(relayId: string): boolean {
@@ -181,6 +214,7 @@ class TurnSession {
           break;
         case "close-relay":
           this.relayedAddresses.delete(action.relayId);
+          this.ipv6ClientRelays.delete(action.relayId);
           this.push(encodeTurnOutputCloseRelay(action.relayId));
           break;
         case "close-client": {
@@ -327,7 +361,7 @@ export function turnRelayPacket(
   data: Uint8Array,
 ): number {
   return run(id, nowMs, (session) => {
-    const address = session.address(addr, port);
+    const address = session.peerAddress(relayId, addr, port);
     if (address === undefined) return undefined;
     return session.protocol.handleRelayPacket({
       relayId,
@@ -355,7 +389,7 @@ export function turnRelayBound(
       relayedAddress: address,
     });
     if (!actions.some((action) => action.type === "ignore")) {
-      session.bindRelay(relayId, address);
+      session.bindRelay(relayId, address, actions);
     } else if (!session.hasRelay(relayId)) {
       // The allocation expired or was deleted while the host opened the socket.
       actions.push({ type: "close-relay", relayId });
