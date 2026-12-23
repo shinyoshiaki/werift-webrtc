@@ -7,7 +7,8 @@
     "simple": "ts-node datachannel-simple.ts",
     "size": "ts-node datachannel-size.ts",
     "options": "ts-node datachannel-options.ts",
-    "issue540": "ts-node issue540-repro.ts"
+    "issue540": "ts-node issue540-repro.ts",
+    "pq-peer-auth": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs pq-peer-auth.ts"
   },
   "dependencies": {
     "werift": "file:../packages/webrtc"

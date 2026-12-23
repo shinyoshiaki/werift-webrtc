@@ -520,5 +520,29 @@
       "f64"
     ],
     "returns": "f64"
+  },
+  {
+    "export": "offeredPsksRoundTrip",
+    "symbol": "werift_dtls_offered_psks_round_trip",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "externalPskOffer",
+    "symbol": "werift_dtls_external_psk_offer",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
+    "export": "pskHelpersSum",
+    "symbol": "werift_dtls_psk_helpers_sum",
+    "params": [
+      "f64"
+    ],
+    "returns": "f64"
   }
 ]

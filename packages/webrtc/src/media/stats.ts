@@ -244,6 +244,15 @@ export interface RTCTransportStats extends RTCStats {
    * @see tests/integrate/dtlsHybridKeyExchange.test.ts "a default DTLS 1.2 connection reports its ECDHE curve in warpTlsGroup"
    */
   warpTlsGroup?: string;
+  /**
+   * werift-specific, experimental: how the DTLS 1.3 peer was authenticated:
+   * the signature scheme of its CertificateVerify (`"ecdsa_secp256r1_sha256"`,
+   * `"rsa_pss_rsae_sha256"`, `"mldsa44"`), or `"psk"` with SDP HPKE.
+   * Undefined on DTLS 1.2 and before authentication.
+   * @experimental
+   * @see tests/integrate/dtlsPqAuth.test.ts "%s: DataChannel and SRTP media connect"
+   */
+  warpPeerAuthentication?: string;
   selectedCandidatePairChanges?: number;
   iceRestarts?: number;
   warpSpedState?: "disabled" | "probing" | "active" | "fallback";

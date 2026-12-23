@@ -104,6 +104,7 @@ can also come from the environment; the flag wins.
 | `--expect-group <g>`  | `DTLS13_ECHO_EXPECT_GROUP` | `X25519`          | group `SSL_get_group_id` must return: name, number (`0x11ec`, `4588`) or `any`; exit 1 on mismatch                                    |
 | `--key-shares <list>` |                            | BoringSSL default | client only: `SSL_set1_client_key_shares` (initial key_share groups)                                                                  |
 | `--server-preference` |                            | off               | server only: `SSL_OP_CIPHER_SERVER_PREFERENCE` (the server picks the group by its own order, HRR when the client has no share for it) |
+| `--ml-dsa-44`         |                            | off               | require a peer certificate and accept only `mldsa44` (0x0904) in CertificateVerify; the chain is not verified                         |
 
 ```bash
 dtls13_echo --groups X25519MLKEM768:X25519 --expect-group X25519MLKEM768 server 4433 cert.pem key.pem
@@ -119,7 +120,7 @@ After the handshake the harness prints the negotiated values to stderr; the
 tests parse this line (`parseBsslNegotiated` in `helpers.ts`):
 
 ```text
-bssl-echo: negotiated cipher=TLS_AES_128_GCM_SHA256 group=X25519MLKEM768 group_id=0x11ec hrr=0
+bssl-echo: negotiated cipher=TLS_AES_128_GCM_SHA256 group=X25519MLKEM768 group_id=0x11ec hrr=0 peer_sigalg=0x0804
 ```
 
 ## Scenarios
@@ -146,6 +147,16 @@ bssl-echo: negotiated cipher=TLS_AES_128_GCM_SHA256 group=X25519MLKEM768 group_i
    pion/dtls), so BoringSSL aborts with `EXCESS_HANDSHAKE_DATA`. The test pins
    this known raw-UDP risk (the HelloVerifyRequest is unauthenticated; see
    "Dual-stack cookie ClientHello `message_seq`" in `packages/dtls/README.md`).
+
+6. **ML-DSA-44 certificates (experimental)** — mutual authentication with
+   `mldsa44` (0x0904) in both roles, with a self-signed (RFC 9881) and an
+   unsigned (RFC 9925) certificate on both sides, and that neither side
+   accepts an RSA certificate instead. BoringSSL's default verification list
+   does not contain ML-DSA, so the harness enables it (`--ml-dsa-44`).
+   External PSKs are not interoperable: BoringSSL implements only the RFC 9258
+   importer (`SSL_CREDENTIAL_new_pre_shared_key`), werift's experiment a plain
+   RFC 8446 external PSK as the SDP HPKE draft describes it. See
+   `docs/security/post-quantum-peer-authentication.md`.
 
 Every scenario checks the group from both sides: `SSL_get_group_id` (harness
 line) and werift's `negotiatedGroup` getter. Failures must surface alerts /

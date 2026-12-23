@@ -601,11 +601,20 @@ Resolves once ICE has stopped; concurrent callers share one stop.
 
 ### generateCertificate()
 
-> `static` **generateCertificate**(): `Promise`\<[`RTCCertificate`](RTCCertificate.md)\>
+> `static` **generateCertificate**(`algorithm?`): `Promise`\<[`RTCCertificate`](RTCCertificate.md)\>
 
 Generates a new self-signed certificate (ECDSA P-256 / SHA-256) on every call.
 Used by an RTCPeerConnection created with `certificateScope: "standard"` (the default)
 when `RTCConfiguration.certificates` is not given.
+
+`algorithm` (experimental) creates an ML-DSA-44 certificate instead, for
+`dtls.peerAuthentication` `"ml-dsa-44"` / `"ml-dsa-44-unsigned"`.
+
+#### Parameters
+
+##### algorithm?
+
+`"ml-dsa-44"` \| `"ml-dsa-44-unsigned"`
 
 #### Returns
 

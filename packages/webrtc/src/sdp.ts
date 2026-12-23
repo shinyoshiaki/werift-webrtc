@@ -120,6 +120,12 @@ export class SessionDescription {
   icePassword!: string;
   iceUsernameFragment!: string;
   dtlsFingerprints: RTCDtlsFingerprint[] = [];
+  /**
+   * @internal Values of the session-level `a=hpke:` lines (experimental SDP
+   * HPKE, see transport/sdp-hpke.ts). Emptied unless
+   * `dtls.peerAuthentication` uses it.
+   */
+  hpke: string[] = [];
   private cachedJson?: RTCSessionDescription;
 
   /** Throws an `OperationError` `DOMException` outside {@link SDP_PARSE_LIMITS}. */
@@ -161,6 +167,9 @@ export class SessionDescription {
                 new RTCDtlsFingerprint(algorithm, fingerprint),
               );
             }
+            break;
+          case "hpke":
+            session.hpke.push(value ?? "");
             break;
           case "ice-lite":
             session.iceLite = true;
@@ -580,6 +589,7 @@ export class SessionDescription {
     if (this.extMapAllowMixed) {
       lines.push(`a=extmap-allow-mixed`);
     }
+    this.hpke.forEach((value) => lines.push(`a=hpke:${value}`));
     this.msidSemantic.forEach((group) =>
       lines.push(`a=msid-semantic:${group.str}`),
     );

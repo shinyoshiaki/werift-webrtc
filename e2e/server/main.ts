@@ -46,6 +46,7 @@ import {
   dtls_fingerprint_offer,
 } from "./handler/dtls/fingerprint";
 import { dtls_media_answer, dtls_media_offer } from "./handler/dtls/media";
+import { dtls_peer_authentication } from "./handler/dtls/peerAuthentication";
 import { ice_failover } from "./handler/ice/failover";
 import { ice_nomination } from "./handler/ice/nomination";
 import {
@@ -180,6 +181,7 @@ function attachWebSocketServer() {
       datachannel_answer: new datachannel_answer(),
       dtls_datachannel_answer: new dtls_datachannel_answer(),
       dtls_datachannel_offer: new dtls_datachannel_offer(),
+      dtls_peer_authentication: new dtls_peer_authentication(),
       dtls_media_answer: new dtls_media_answer(),
       dtls_media_offer: new dtls_media_offer(),
       dtls_fingerprint_answer: new dtls_fingerprint_answer(),

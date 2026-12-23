@@ -68,6 +68,16 @@ PeerConfig.dtls.maxEarlyAppDataRecords (pre-authentication app data).
 
 ***
 
+### peerAuthentication?
+
+> `optional` **peerAuthentication?**: [`DtlsPeerAuthentication`](../type-aliases/DtlsPeerAuthentication.md)
+
+**`Experimental`**
+
+PeerConfig.dtls.peerAuthentication. Default `"classic"`.
+
+***
+
 ### protocolVersions?
 
 > `optional` **protocolVersions?**: readonly [`DtlsVersion`](../enumerations/DtlsVersion.md)[]

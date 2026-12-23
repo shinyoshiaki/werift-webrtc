@@ -465,6 +465,8 @@ export class RTCRtpSender {
         if (state === "connected") {
           this.onReady.execute();
           void this.drainPendingRtp();
+        } else if (dtlsTransport.isHpkeMediaReady) {
+          void this.drainPendingRtp();
         }
       }).unSubscribe,
     ];
@@ -760,6 +762,7 @@ export class RTCRtpSender {
     return (
       !this.stopped &&
       (this.dtlsTransport?.state === "connected" ||
+        this.dtlsTransport?.isHpkeMediaReady === true ||
         this.dtlsTransport?.isEarlyServerWriteAllowed() === true) &&
       !!this.codec
     );

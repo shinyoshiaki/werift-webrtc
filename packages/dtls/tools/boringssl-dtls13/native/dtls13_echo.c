@@ -21,9 +21,13 @@
  *                           the server picks the group by its own order (and
  *                           sends HelloRetryRequest when the client has no
  *                           share for it).
+ *   --ml-dsa-44             require a peer certificate and accept only mldsa44
+ *                           (0x0904) in its CertificateVerify. The certificate
+ *                           chain is not verified (WebRTC compares its
+ *                           fingerprint).
  *
  * After the handshake it prints one line to stderr:
- *   bssl-echo: negotiated cipher=<suite> group=<name> group_id=0x<hex> hrr=<0|1>
+ *   bssl-echo: negotiated cipher=<suite> group=<name> group_id=0x<hex> hrr=<0|1> peer_sigalg=0x<hex>
  */
 #include <openssl/bio.h>
 #include <openssl/err.h>
@@ -161,6 +165,7 @@ typedef struct {
   const char *expect_group; /* name, number or "any" */
   const char *key_shares;   /* client: SSL_set1_client_key_shares, or NULL */
   int server_preference;    /* server: SSL_OP_CIPHER_SERVER_PREFERENCE */
+  int ml_dsa_44;            /* mutual authentication, mldsa44 only */
 } EchoConfig;
 
 /* Group IDs the pinned BoringSSL knows, for name <-> ID lookups. */
@@ -220,8 +225,9 @@ static void check_negotiated(SSL *ssl, const EchoConfig *cfg) {
     }
   }
   fprintf(stderr,
-          "bssl-echo: negotiated cipher=TLS_AES_128_GCM_SHA256 group=%s group_id=0x%04x hrr=%d\n",
-          group_name(gid), (unsigned)gid, hrr);
+          "bssl-echo: negotiated cipher=TLS_AES_128_GCM_SHA256 group=%s group_id=0x%04x hrr=%d peer_sigalg=0x%04x\n",
+          group_name(gid), (unsigned)gid, hrr,
+          (unsigned)SSL_get_peer_signature_algorithm(ssl));
   fflush(stderr);
 }
 
@@ -297,6 +303,14 @@ static BIO *BIO_new_udp(int fd) {
   return bio;
 }
 
+/* WebRTC compares a fingerprint instead of verifying the chain. */
+static enum ssl_verify_result_t accept_certificate(SSL *ssl,
+                                                   uint8_t *out_alert) {
+  (void)ssl;
+  (void)out_alert;
+  return ssl_verify_ok;
+}
+
 static SSL_CTX *make_ctx(const char *cert, const char *key,
                          const EchoConfig *cfg) {
   SSL_CTX *ctx = SSL_CTX_new(DTLS_method());
@@ -326,7 +340,17 @@ static SSL_CTX *make_ctx(const char *cert, const char *key,
   if (SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) != 1) {
     die_ssl("use private key");
   }
-  SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+  if (cfg->ml_dsa_44) {
+    static const uint16_t kMlDsa44[] = {SSL_SIGN_ML_DSA_44};
+    if (!SSL_CTX_set_verify_algorithm_prefs(ctx, kMlDsa44, 1)) {
+      die_ssl("SSL_CTX_set_verify_algorithm_prefs");
+    }
+    SSL_CTX_set_custom_verify(
+        ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+        accept_certificate);
+  } else {
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+  }
   return ctx;
 }
 
@@ -453,6 +477,7 @@ int main(int argc, char **argv) {
   cfg.expect_group = env_expect && *env_expect ? env_expect : "X25519";
   cfg.key_shares = NULL;
   cfg.server_preference = 0;
+  cfg.ml_dsa_44 = 0;
 
   int i = 1;
   for (; i < argc && strncmp(argv[i], "--", 2) == 0; i++) {
@@ -464,6 +489,8 @@ int main(int argc, char **argv) {
       cfg.key_shares = argv[++i];
     } else if (strcmp(argv[i], "--server-preference") == 0) {
       cfg.server_preference = 1;
+    } else if (strcmp(argv[i], "--ml-dsa-44") == 0) {
+      cfg.ml_dsa_44 = 1;
     } else {
       fprintf(stderr, "bad option %s\n", argv[i]);
       return 2;
@@ -474,9 +501,9 @@ int main(int argc, char **argv) {
   if (rest < 1) {
     fprintf(stderr,
             "usage: %s [--groups LIST] [--expect-group NAME|ID|any] "
-            "[--server-preference] server <port> <cert> <key>\n"
+            "[--server-preference] [--ml-dsa-44] server <port> <cert> <key>\n"
             "       %s [--groups LIST] [--expect-group NAME|ID|any] "
-            "[--key-shares LIST] client <host> <port> <cert> <key>\n",
+            "[--key-shares LIST] [--ml-dsa-44] client <host> <port> <cert> <key>\n",
             argv[0], argv[0]);
     return 2;
   }

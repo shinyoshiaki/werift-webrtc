@@ -51,6 +51,8 @@
  *             and of their NACK retransmissions, with or without RTX)
  *   headerExtensionForwarding tests/pbt/headerExtensionForwarding/headerExtensionForwardingProperty.test.ts, 100 seeds x 6 rounds
  *             (received extensions forwarded by URI, upstream with / without BUNDLE and renegotiated)
+ *   sdpHpke tests/pbt/sdpHpke/sdpHpkeProperty.test.ts, 300 seeds x 4 exchanges
+ *             (experimental SDP HPKE: edited `a=hpke` lines never give both sides the same keys)
  *   answerCodecs tests/pbt/answerCodecs/answerCodecsProperty.test.ts, 300 seeds x 30 scenarios
  *             (`resolveAnswerCodecs`: send / receive sets, auxiliary codecs, acceptance)
  *   codecHelpers tests/pbt/codecHelpers/codecHelpersProperty.test.ts, 300 seeds x 30 draws
@@ -340,6 +342,10 @@ const config: DeepSearchConfig = {
     remotePlayerSeek: {
       file: "tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts",
       prefix: "WERIFT_REMOTE_PLAYER_SEEK",
+    },
+    sdpHpke: {
+      file: "tests/pbt/sdpHpke/sdpHpkeProperty.test.ts",
+      prefix: "WERIFT_SDP_HPKE",
     },
     spedKeyShare: {
       file: "tests/pbt/spedKeyShare/spedKeyShareProperty.test.ts",

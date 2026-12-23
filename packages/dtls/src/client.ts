@@ -199,6 +199,9 @@ export class DtlsClient extends DtlsSocket {
         cert: this.options.cert,
         key: this.options.key,
         srtpProfiles: this.options.srtpProfiles,
+        signatureSchemes: (this.options as DtlsInternalOptions)
+          .signatureSchemes,
+        externalPsk: (this.options as DtlsInternalOptions).externalPsk,
         extendedMasterSecret: this.options.extendedMasterSecret,
         certificateRequest: this.options.certificateRequest,
         addressValidation: this.options.addressValidation,
@@ -1243,6 +1246,9 @@ export class DtlsClient extends DtlsSocket {
         cert: this.options.cert,
         key: this.options.key,
         srtpProfiles: this.options.srtpProfiles,
+        signatureSchemes: (this.options as DtlsInternalOptions)
+          .signatureSchemes,
+        externalPsk: (this.options as DtlsInternalOptions).externalPsk,
         extendedMasterSecret: this.options.extendedMasterSecret,
         certificateRequest: this.options.certificateRequest,
         addressValidation: this.options.addressValidation,

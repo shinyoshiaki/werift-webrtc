@@ -1045,6 +1045,7 @@ export class RTCPeerConnection extends EventTarget {
       });
       if (sctp && sctpPosition) [sctp.mid, sctp.mLineIndex] = sctpPosition;
     }
+    this.secureManager.hpke?.describeOffer(description);
     const createdOffer = description.toJSON();
     this.lastCreatedOffer = createdOffer;
     this.createdOffer = {
@@ -1757,6 +1758,16 @@ export class RTCPeerConnection extends EventTarget {
       signalingState: this.signalingState,
       type: descriptionType,
     });
+    const { hpke } = this.secureManager;
+    if (!hpke) description.hpke = [];
+    else if (description.type === "pranswer") throw hpkePranswerError();
+    else if (description.type === "offer") hpke.assertLocalOffer(description);
+    else {
+      hpke.assertLocalAnswer(
+        description,
+        this.sdpManager.pendingRemoteDescription,
+      );
+    }
     const offerAssignments =
       description.type === "offer"
         ? this.planOfferAssignments(description)
@@ -2048,6 +2059,10 @@ export class RTCPeerConnection extends EventTarget {
       ) {
         await this.sctpManager.rejectApplication();
       }
+    }
+
+    if (description.type === "answer") {
+      this.secureManager.installHpkeKeys(hpke?.commitLocalAnswer(description));
     }
 
     // for trickle ice
@@ -2361,6 +2376,10 @@ export class RTCPeerConnection extends EventTarget {
           signalingState: this.signalingState,
           type: sessionDescription.type,
         });
+        const { hpke } = this.secureManager;
+        if (!hpke) remoteSdp.hpke = [];
+        else if (remoteSdp.type === "pranswer") throw hpkePranswerError();
+        else if (remoteSdp.type === "offer") hpke.assertRemoteOffer(remoteSdp);
         // An answer / pranswer has its codecs judged during validation; the
         // plan validation judged is the plan applied.
         const { newAssociations, answerCodecPlan } =
@@ -2401,6 +2420,9 @@ export class RTCPeerConnection extends EventTarget {
           await this.remoteCandidates.validateQueued(remoteSdp);
           this.assertOpenAfterYield();
         }
+
+        // The last check: opening the encapsulated secret uses up the key
+        if (remoteSdp.type === "answer") hpke?.openRemoteAnswer(remoteSdp);
 
         if (needsImplicitLocalRollback) {
           this.negotiation.retireRemoteGeneration(
@@ -2565,6 +2587,7 @@ export class RTCPeerConnection extends EventTarget {
           this.negotiation.settle();
           this.setSignalingState("have-remote-offer");
         } else if (remoteSdp.type === "answer") {
+          this.secureManager.installHpkeKeys(hpke?.commitRemoteAnswer());
           this.sdpManager.applyRemoteDescription(remoteSdp);
           await this.negotiation.commit();
           this.assertOpenAfterYield();
@@ -2767,6 +2790,8 @@ export class RTCPeerConnection extends EventTarget {
       startsNewDtlsAssociation: (transport) =>
         this.negotiation.startsNewDtlsAssociation(transport),
     });
+    const offer = this.sdpManager.pendingRemoteDescription;
+    if (offer) this.secureManager.hpke?.describeAnswer(description, offer);
     const createdAnswer = description.toJSON();
     this.lastCreatedAnswer = createdAnswer;
     return createdAnswer;
@@ -2978,3 +3003,9 @@ function sameCodecList(
     )
   );
 }
+
+const hpkePranswerError = () =>
+  createWebRtcDomException(
+    "NotSupportedError",
+    "pranswer is unsupported with dtls.peerAuthentication sdp-hpke-*",
+  );

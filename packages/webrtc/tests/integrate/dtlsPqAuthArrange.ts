@@ -1,0 +1,119 @@
+import { vi } from "vitest";
+import {
+  type DtlsPeerAuthentication,
+  DtlsVersion,
+  MediaStreamTrack,
+  RTCPeerConnection,
+  type RTCPeerConnectionConfig,
+} from "../../src";
+import { exchangeIceCandidates } from "../utils";
+
+/**
+ * Shared Arrange of the experimental `dtls.peerAuthentication` tests
+ * (ML-DSA-44 certificates, SDP HPKE).
+ */
+
+/** Local-only config of a mode with the hybrid key exchange. */
+export function peerAuthenticationConfig(
+  peerAuthentication: DtlsPeerAuthentication | undefined,
+  extra: RTCPeerConnectionConfig = {},
+): RTCPeerConnectionConfig {
+  return {
+    iceServers: [],
+    iceUseDefaultStunServer: false,
+    bundlePolicy: "max-bundle",
+    ...extra,
+    dtls: {
+      protocolVersions: [DtlsVersion.V1_3],
+      keyExchange: "hybrid-preferred",
+      ...(peerAuthentication ? { peerAuthentication } : {}),
+      ...extra.dtls,
+    },
+  };
+}
+
+export function createPeerAuthenticationPeers(
+  a: DtlsPeerAuthentication | undefined,
+  b: DtlsPeerAuthentication | undefined,
+  extra: RTCPeerConnectionConfig = {},
+) {
+  const pc1 = new RTCPeerConnection(peerAuthenticationConfig(a, extra));
+  const pc2 = new RTCPeerConnection(peerAuthenticationConfig(b, extra));
+  return {
+    pc1,
+    pc2,
+    close: () => Promise.allSettled([pc1.close(), pc2.close()]),
+  };
+}
+
+type RewriteSdp = (sdp: string) => string;
+
+/**
+ * Offer / answer with trickled candidates; `rewrite` changes a description
+ * between the peers (a signaling intermediary).
+ */
+export async function negotiateRewriting(
+  pc1: RTCPeerConnection,
+  pc2: RTCPeerConnection,
+  rewrite: { offer?: RewriteSdp; answer?: RewriteSdp } = {},
+) {
+  exchangeIceCandidates(pc1, pc2);
+  await pc1.setLocalDescription(await pc1.createOffer());
+  const offer = (rewrite.offer ?? String)(pc1.localDescription!.sdp);
+  await pc2.setRemoteDescription({ type: "offer", sdp: offer });
+  await pc2.setLocalDescription(await pc2.createAnswer());
+  const answer = (rewrite.answer ?? String)(pc2.localDescription!.sdp);
+  await pc1.setRemoteDescription({ type: "answer", sdp: answer });
+  return { offer, answer };
+}
+
+/** `a=hpke:<form>` values of an SDP, without the key material. */
+export const hpkeFormsOf = (sdp: string) =>
+  [...sdp.matchAll(/^a=hpke:(\S+)/gm)].map(([, form]) => form);
+
+export const hasFingerprint = (sdp: string) => /^a=fingerprint:/m.test(sdp);
+
+/** Change one character of the base64 key material of the `a=hpke:<form>` line. */
+export const corruptHpkeKey = (form: "pk" | "enc") => (sdp: string) =>
+  sdp.replace(
+    new RegExp(`^(a=hpke:${form} .* .{40})(.)`, "m"),
+    (_line, head: string, char: string) => head + (char === "A" ? "B" : "A"),
+  );
+
+export const removeLines = (pattern: RegExp) => (sdp: string) =>
+  sdp
+    .split("\r\n")
+    .filter((line) => !pattern.test(line))
+    .join("\r\n");
+
+/** Video sent by `pc`; `received` resolves with the first RTP payload `pc` gets. */
+export function addVideo(pc: RTCPeerConnection) {
+  const track = new MediaStreamTrack({ kind: "video" });
+  const transceiver = pc.addTransceiver(track);
+  const received = new Promise<Buffer>((resolve) => {
+    transceiver.onTrack.subscribe((remote) => {
+      remote.onReceiveRtp.subscribe((rtp) => resolve(rtp.payload));
+    });
+  });
+  return { track, transceiver, received };
+}
+
+/**
+ * Drop every DTLS datagram (first byte 20..63, RFC 7983) `pc` sends until
+ * `release()`; SRTP and STUN pass. DTLS retransmission recovers afterwards.
+ */
+export function blockDtls(pc: RTCPeerConnection) {
+  const { connection } = pc.dtlsTransports[0].iceTransport;
+  const original = connection.send;
+  let blocked = 0;
+  const spy = vi
+    .spyOn(connection, "send")
+    .mockImplementation(async (data: Buffer) => {
+      if (data[0] >= 20 && data[0] <= 63) {
+        blocked++;
+        return;
+      }
+      return original.call(connection, data);
+    });
+  return { release: () => spy.mockRestore(), blocked: () => blocked };
+}

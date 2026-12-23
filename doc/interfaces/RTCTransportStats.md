@@ -204,6 +204,23 @@
 
 ***
 
+### warpPeerAuthentication?
+
+> `optional` **warpPeerAuthentication?**: `string`
+
+**`Experimental`**
+
+werift-specific, experimental: how the DTLS 1.3 peer was authenticated:
+the signature scheme of its CertificateVerify (`"ecdsa_secp256r1_sha256"`,
+`"rsa_pss_rsae_sha256"`, `"mldsa44"`), or `"psk"` with SDP HPKE.
+Undefined on DTLS 1.2 and before authentication.
+
+#### See
+
+tests/integrate/dtlsPqAuth.test.ts "%s: DataChannel and SRTP media connect"
+
+***
+
 ### warpPreNominationSendUsed?
 
 > `optional` **warpPreNominationSendUsed?**: `boolean`

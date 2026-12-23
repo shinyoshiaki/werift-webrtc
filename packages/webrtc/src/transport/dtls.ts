@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import {
   createDtlsClientInternal,
   createDtlsServerInternal,
+  SignatureScheme13,
 } from "../../../dtls/src/internal";
 import type { Connection } from "../../../ice/src";
 import {
@@ -23,6 +24,7 @@ import {
   DtlsClient,
   DtlsServer,
   type DtlsSocket,
+  DtlsVersion,
 } from "../imports/dtls";
 import {
   debug,
@@ -42,6 +44,7 @@ import { milliTime } from "../utils";
 import { InboundApplicationGate } from "./dtls-application-gate";
 import { TransportAttempts } from "./dtls-attempt";
 import {
+  createMlDsaCertificate,
   createSelfSignedCertificate,
   type RTCCertificate,
   RTCDtlsParameters,
@@ -69,8 +72,10 @@ import {
   dtlsKeyExchangeNamedGroups,
   dtlsSpedKeyShareGroups,
   type TransportAttempt,
+  usesMlDsaCertificate,
 } from "./dtls-types";
 import type { RTCIceTransport } from "./ice";
+import { destroyHpkeKeys, type SdpHpkeKeys } from "./sdp-hpke";
 import type { IceSpedTransport } from "./sped";
 
 export {
@@ -84,6 +89,8 @@ export {
   DtlsHybridKeySharesModes,
   type DtlsKeyExchange,
   DtlsKeyExchangeModes,
+  type DtlsPeerAuthentication,
+  DtlsPeerAuthenticationModes,
   type DtlsRole,
   type DtlsState,
   DtlsStates,
@@ -318,6 +325,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   static localCertificate?: RTCCertificate;
   static localCertificatePromise?: Promise<RTCCertificate>;
   private remoteParameters?: RTCDtlsParameters;
+  /** SDP HPKE keys: replace the certificate and the DTLS-SRTP keys. */
+  private hpkeKeys?: SdpHpkeKeys;
   private associationNumber = 0;
   private directCarrier?: {
     close(): Promise<void>;
@@ -378,7 +387,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   /** WARP: keep (instead of drop) media that arrives before authentication. */
   private get bufferEarlyMedia(): boolean {
-    return this.config.warp?.earlyMediaPolicy === "buffer";
+    // SDP HPKE: media that overtakes start() is already authenticated by its key
+    return this.config.warp?.earlyMediaPolicy === "buffer" || this.usesHpke;
   }
 
   private get liveIceGeneration(): number {
@@ -483,8 +493,18 @@ export class RTCDtlsTransport implements DtlsTransportStats {
    * Generates a new self-signed certificate (ECDSA P-256 / SHA-256) on every call.
    * Used by an RTCPeerConnection created with `certificateScope: "standard"` (the default)
    * when `RTCConfiguration.certificates` is not given.
+   *
+   * `algorithm` (experimental) creates an ML-DSA-44 certificate instead, for
+   * `dtls.peerAuthentication` `"ml-dsa-44"` / `"ml-dsa-44-unsigned"`.
    */
-  static async generateCertificate() {
+  static async generateCertificate(
+    algorithm?: "ml-dsa-44" | "ml-dsa-44-unsigned",
+  ) {
+    if (algorithm) {
+      return createMlDsaCertificate({
+        unsigned: algorithm === "ml-dsa-44-unsigned",
+      });
+    }
     return createSelfSignedCertificate();
   }
 
@@ -505,6 +525,42 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     );
 
     return this.localCertificatePromise;
+  }
+
+  /** @internal SDP HPKE keyed this transport: no certificate, one association. */
+  get usesHpke(): boolean {
+    return this.hpkeKeys !== undefined;
+  }
+
+  /**
+   * @internal SRTP can run before DTLS completes: the SDP HPKE keys are
+   * installed and the handshake has started, i.e. ICE has a path.
+   */
+  get isHpkeMediaReady(): boolean {
+    return (
+      this.hpkeKeys?.srtp !== undefined &&
+      (this.state === "connecting" || this.state === "connected")
+    );
+  }
+
+  /**
+   * @internal Key this transport with an SDP HPKE exchange, before it starts:
+   * SRTP from now on, and the external PSK as the only DTLS authentication.
+   * @see tests/integrate/dtlsPqAuth.test.ts "sdp-hpke: SRTP media flows while the DTLS handshake is still blocked"
+   */
+  useHpkeKeys(keys: SdpHpkeKeys): void {
+    if (this.state !== "new" || this.hpkeKeys || this.sped) {
+      destroyHpkeKeys(keys);
+      throw new Error("SDP HPKE keys need a new DTLS transport without SPED");
+    }
+    this.hpkeKeys = keys;
+    this.mediaQueue.renew(this.bufferEarlyMedia);
+    if (keys.srtp) {
+      const { srtp, srtcp } = this.srtpAccess.installExternalKeys(keys.srtp);
+      this.srtp = srtp;
+      this.srtcp = srtcp;
+      this.updateSrtpPermissions();
+    }
   }
 
   setRemoteParams(remoteParameters: RTCDtlsParameters) {
@@ -570,6 +626,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
    */
   beginNewAssociation(parameters: RTCDtlsParameters) {
     if (this.isTerminated()) return;
+    // Its keys belong to one association (planDtlsAssociation never replaces it)
+    if (this.hpkeKeys) throw new Error("SDP HPKE has a single association");
     this.associationNumber++;
     this.previousPairOfReplacedAssociation = true;
     this.attempts.invalidate();
@@ -640,7 +698,9 @@ export class RTCDtlsTransport implements DtlsTransportStats {
 
   /** Internal: whether a description gave this transport the peer's DTLS parameters. */
   get hasRemoteParameters() {
-    return (this.remoteParameters?.fingerprints.length ?? 0) > 0;
+    return (
+      this.usesHpke || (this.remoteParameters?.fingerprints.length ?? 0) > 0
+    );
   }
 
   async start() {
@@ -662,10 +722,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.state !== "new" && !newAssociation) {
       throw new Error("state must be new");
     }
-    if (
-      !this.remoteParameters ||
-      this.remoteParameters.fingerprints.length === 0
-    ) {
+    if (!this.hasRemoteParameters) {
       throw new Error("remote fingerprint not exist");
     }
 
@@ -806,6 +863,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     this.earlyModeDisabled = false;
     this.readiness.restartAttempt();
     this.srtpAccess.revoke();
+    // SDP HPKE keys do not depend on the handshake that starts over
+    if (this.hpkeKeys) this.updateSrtpPermissions();
   }
 
   /**
@@ -856,6 +915,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private async completeHandshake() {
     let attempt = this.attempts.begin(this.liveIceGeneration);
     this.readiness.startHandshake();
+    // Media that arrived between the ICE path and start()
+    if (this.isHpkeMediaReady) this.drainMediaBuffer(attempt);
     const sped = this.sped;
     const addressValidation: AddressValidation = sped
       ? "ice-authenticated"
@@ -912,6 +973,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       if (!this.isCurrentAttempt(attempt)) continue;
       if (this.state !== "connecting") return;
       this.readiness.authenticatePeer();
+      // The one DTLS handshake used the PSK: only the SRTP keys are needed now
+      this.hpkeKeys?.psk.key.fill(0);
       if (this.srtpProfiles.length > 0) {
         this.installSrtpKeys();
         this.updateSrtpPermissions();
@@ -1016,7 +1079,12 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   /** Options every DTLS socket of this transport shares. */
   private dtlsSocketOptions(addressValidation: AddressValidation) {
     const association = this.associationNumber;
+    if (this.hpkeKeys) return this.hpkeSocketOptions(addressValidation);
     return {
+      // ML-DSA-44 from both sides; an ECDSA / RSA peer fails the handshake
+      signatureSchemes: usesMlDsaCertificate(this.config.peerAuthentication)
+        ? [SignatureScheme13.mldsa44]
+        : undefined,
       cert: this.localCertificate?.certPem,
       key: this.localCertificate?.privateKey,
       signatureHash: this.localCertificate?.signatureHash,
@@ -1059,6 +1127,23 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   /**
+   * SDP HPKE: DTLS 1.3 with the exported PSK, no certificate in either
+   * direction and no use_srtp. A peer without the PSK fails the handshake.
+   */
+  private hpkeSocketOptions(addressValidation: AddressValidation) {
+    return {
+      externalPsk: this.hpkeKeys!.psk,
+      protocolVersions: [DtlsVersion.V1_3],
+      peerIdentityMode: "authenticated-single-peer" as const,
+      maxEarlyAppDataRecords: this.config.maxEarlyAppDataRecords,
+      maxEarlyAppDataBytes: this.config.maxEarlyAppDataBytes,
+      namedGroups: dtlsKeyExchangeNamedGroups(this.config.keyExchange),
+      isX25519MLKEM768Supported: this.config.isX25519MLKEM768Supported,
+      addressValidation,
+    };
+  }
+
+  /**
    * The direct (non-SPED) handshake: the client sends its ClientHello at once,
    * the server handles the ClientHello held before its socket existed.
    * @see tests/issue/926.test.ts "issue 926: the first ClientHello is not lost when the DTLS server starts late"
@@ -1081,7 +1166,10 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       );
       const dtls =
         this.role === "server"
-          ? new DtlsServer({ ...options, certificateRequest: true })
+          ? new DtlsServer({
+              ...options,
+              certificateRequest: !this.usesHpke,
+            })
           : new DtlsClient(
               keyShareGroups ? { ...options, keyShareGroups } : options,
             );
@@ -1367,6 +1455,12 @@ export class RTCDtlsTransport implements DtlsTransportStats {
    * @see tests/issue/927.test.ts "a new association whose certificate does not match the description fails without returning to the old one"
    */
   private verifyRemoteCertificateFingerprint() {
+    if (this.hpkeKeys) {
+      if (this.dtls?.peerAuthentication?.type !== "external-psk") {
+        throw new Error("the DTLS peer did not prove the SDP HPKE PSK");
+      }
+      return;
+    }
     try {
       verifyRemoteCertificateFingerprint(
         this.remoteParameters?.fingerprints,
@@ -1389,7 +1483,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
    * @see tests/transport/dtlsPeerRestart.test.ts "media and DataChannel recover after the DTLS client restarts its association on the same ICE pair"
    */
   private rekeyAssociation() {
-    if (this.isTerminated() || !this.dtls) return;
+    if (this.isTerminated() || !this.dtls || this.hpkeKeys) return;
     log("dtls association restarted: re-key SRTP");
     try {
       const sessions = this.srtpAccess.reinstallKeys(this.dtls);
@@ -1409,7 +1503,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   }
 
   private installSrtpKeys() {
-    if (this.srtpAccess.keysInstalled) return;
+    // SDP HPKE: SRTP keys never come from DTLS
+    if (this.srtpAccess.keysInstalled || this.hpkeKeys) return;
     if (!this.dtls) throw new Error();
     const { srtp, srtcp } = this.srtpAccess.installKeys(this.dtls);
     this.srtp = srtp;
@@ -1425,7 +1520,10 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   /** Key availability never grants media access by itself. */
   private updateSrtpPermissions() {
     this.srtpAccess.update({
-      peerAuthenticated: this.readiness.peerAuthenticated,
+      // SDP HPKE: only the peer of the offer / answer has the SRTP keys
+      peerAuthenticated:
+        this.readiness.peerAuthenticated ||
+        (this.usesHpke && !this.isTerminated()),
       earlyServerWriteAllowed: this.isEarlyServerOutboundReady(),
     });
   }
@@ -1731,7 +1829,10 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       if (state === "failed" || state === "closed") {
         this.newAssociationAwaitingStart = false;
       }
-      if (this.isFinalState) this.earlyClientHello.close();
+      if (this.isFinalState) {
+        this.earlyClientHello.close();
+        if (this.hpkeKeys) destroyHpkeKeys(this.hpkeKeys);
+      }
       // Per subscriber: an application subscriber registered before the
       // internal ones (SCTP closing its association, connectionState) must
       // not stop them by throwing.
@@ -1854,7 +1955,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
         role: this.role,
         iceTransport: this.iceTransport,
         dtls: this.dtls,
-        localCertificate: this.localCertificate,
+        hpkeSrtpProfile: this.hpkeKeys?.srtp?.profile,
+        localCertificate: this.usesHpke ? undefined : this.localCertificate,
         remoteCertificate: this.currentRemoteCertificate(),
         remoteFingerprints: this.remoteParameters?.fingerprints,
         bytesSent: this.bytesSent,

@@ -53,6 +53,16 @@ DataChannelの各種設定を変更してパフォーマンスを比較します
 - パケット生存時間制限
 - 順序保証なし＋再送なし
 
+### 耐量子ピア認証の比較
+
+```sh
+npm run pq-peer-auth                               # すべて
+npm run pq-peer-auth -- --only cpu                 # loopback | delay | loss | cpu
+npm run pq-peer-auth -- --only loss --runs 100
+```
+
+`dtls.peerAuthentication`（実験的）の各方式を、同じ条件（遅延・損失を加える UDP 中継越し）で比べます。初回メディアと DataChannel open までの時間、SDP と DTLS のバイト数、CPU 時間を Markdown の表で出力します。`npm install` は不要です（Node.js 24.7+、リポジトリのルートで `npm ci` 済みであること）。結果と読み方は `docs/security/post-quantum-peer-authentication.md` にあります。
+
 ## 結果の出力
 
 各ベンチマークでは以下の情報が出力されます：

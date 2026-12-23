@@ -19,6 +19,7 @@ import type {
 import {
   type CipherSuites,
   type DtlsVersion,
+  isMlDsa44Supported,
   isX25519MLKEM768Supported,
 } from "../imports/dtls";
 import type {
@@ -52,12 +53,17 @@ import {
   type MLineReuse,
 } from "../sdpManager";
 import type { DtlsKeys, RTCCertificate } from "../transport/dtls";
+import { isMlDsaCertificatePem } from "../transport/dtls-certificate";
 import {
   type DtlsHybridKeyShares,
   DtlsHybridKeySharesModes,
   type DtlsKeyExchange,
   DtlsKeyExchangeModes,
+  type DtlsPeerAuthentication,
+  DtlsPeerAuthenticationModes,
   isHybridDtlsKeyExchange,
+  usesMlDsaCertificate,
+  usesSdpHpke,
 } from "../transport/dtls-types";
 import { DEFAULT_MAX_MESSAGE_SIZE } from "../transport/sctp";
 import { deepMerge } from "../utils";
@@ -494,6 +500,40 @@ export interface PeerConfig {
      * @see tests/integrate/dtlsCipherSuites.test.ts "cipherSuites cannot be changed after a DTLS transport is created"
      */
     cipherSuites?: readonly CipherSuites[];
+    /**
+     * Experimental: how the DTLS peer is authenticated. The API, the wire
+     * format and the certificates may change in any release, and no browser
+     * supports the modes other than `"classic"`. See
+     * docs/security/post-quantum-peer-authentication.md for the comparison.
+     * - `"classic"` (default, same as omitting it): ECDSA / RSA certificate and
+     *   `a=fingerprint`, unchanged.
+     * - `"ml-dsa-44"`, `"ml-dsa-44-unsigned"`: post-quantum signature with an
+     *   ML-DSA-44 certificate, self-signed or without a signature (RFC 9925).
+     *   Both peers need it; an ECDSA / RSA peer fails the DTLS handshake. Needs
+     *   `protocolVersions: [DtlsVersion.V1_3]` and ML-DSA in `node:crypto`
+     *   (`isMlDsa44Supported()`); `certificates` / `dtls.keys`, when given, must
+     *   be ML-DSA-44. `certificateScope: "process"` is not used.
+     * - `"sdp-hpke-preferred"`, `"sdp-hpke-required"`: SRTP keys and a DTLS 1.3
+     *   PSK from an ML-KEM-768 + X25519 key encapsulation in the offer and
+     *   answer (`a=hpke`), no certificate; SRTP starts before DTLS completes.
+     *   The first exchange decides for the connection: `preferred` continues
+     *   with `"classic"` when the peer does not use `a=hpke`, `required` rejects
+     *   its description. Afterwards nothing falls back. Needs DTLS 1.3
+     *   (`required`: only 1.3), `bundlePolicy: "max-bundle"`, no `sped`, and
+     *   ML-KEM-768 in `node:crypto` (`isX25519MLKEM768Supported()`).
+     *
+     * Every mode trusts the signaling path: whoever can rewrite the SDP can
+     * replace the fingerprint or the `a=hpke` lines. Use with `keyExchange`
+     * for a post-quantum key exchange in the certificate modes. Fixed once a
+     * DTLS transport exists.
+     * @experimental
+     * @see tests/integrate/dtlsPqAuth.test.ts "%s: DataChannel and SRTP media connect"
+     * @see tests/integrate/dtlsPqAuth.test.ts "ML-DSA against an ECDSA peer (%s offerer × %s answerer) fails and never connects"
+     * @see tests/integrate/dtlsPqAuth.test.ts "%s throws from the constructor and setConfiguration"
+     */
+    peerAuthentication?: DtlsPeerAuthentication;
+    /** @internal Test seam: whether this runtime supports ML-DSA-44. */
+    isMlDsa44Supported?: () => boolean;
     /**
      * @internal Test seam: whether this runtime supports X25519MLKEM768
      * (default `isX25519MLKEM768Supported` of the DTLS package).
@@ -1579,6 +1619,16 @@ export function mergePeerConfiguration(
         `dtls.keyExchange must be one of ${DtlsKeyExchangeModes.join(", ")}`,
       );
     }
+    if (
+      requestedDtls.peerAuthentication !== undefined &&
+      !DtlsPeerAuthenticationModes.includes(
+        requestedDtls.peerAuthentication as DtlsPeerAuthentication,
+      )
+    ) {
+      throw createWebRtcTypeError(
+        `dtls.peerAuthentication must be one of ${DtlsPeerAuthenticationModes.join(", ")}`,
+      );
+    }
     // Test: tests/integrate/dtlsCipherSuites.test.ts "an invalid cipherSuites (%j) throws a configuration TypeError"
     if (requestedDtls.cipherSuites !== undefined) {
       try {
@@ -1668,6 +1718,16 @@ export function mergePeerConfiguration(
     }
   }
 
+  assertPeerAuthentication(
+    nextDtls,
+    {
+      bundlePolicy: normalizedConfig.bundlePolicy ?? config.bundlePolicy,
+      certificates: normalizedConfig.certificates ?? config.certificates,
+      sped: nextSped,
+    },
+    nextHasDtls13,
+  );
+
   if (nextDtls.maxEarlyAppDataRecords !== undefined) {
     resolveMaxEarlyAppDataRecords(nextDtls.maxEarlyAppDataRecords);
   }
@@ -1703,6 +1763,15 @@ export function mergePeerConfiguration(
     ) {
       throw new Error(
         "dtls.hybridKeyShares cannot be changed after a DTLS transport is created",
+      );
+    }
+    // Test: tests/integrate/dtlsPqAuth.test.ts "peerAuthentication cannot be changed after a DTLS transport is created"
+    if (
+      (nextDtls.peerAuthentication ?? "classic") !==
+      (config.dtls.peerAuthentication ?? "classic")
+    ) {
+      throw new Error(
+        "dtls.peerAuthentication cannot be changed after a DTLS transport is created",
       );
     }
     // Test: tests/integrate/dtlsCipherSuites.test.ts "cipherSuites cannot be changed after a DTLS transport is created"
@@ -1791,4 +1860,56 @@ export function mergePeerConfiguration(
   assignDynamicPayloadTypes(config);
 
   return normalizedConfig;
+}
+
+/**
+ * The experimental `dtls.peerAuthentication` modes replace the classic
+ * authentication, so a configuration that would quietly use the classic one
+ * is an error.
+ * @see tests/integrate/dtlsPqAuth.test.ts "%s throws from the constructor and setConfiguration"
+ */
+function assertPeerAuthentication(
+  dtls: PeerConfig["dtls"],
+  {
+    bundlePolicy,
+    certificates,
+    sped,
+  }: Partial<Pick<PeerConfig, "bundlePolicy" | "certificates" | "sped">>,
+  hasDtls13: boolean,
+) {
+  const mode = dtls.peerAuthentication;
+  const mlDsa = usesMlDsaCertificate(mode);
+  const hpke = usesSdpHpke(mode);
+  if (!mlDsa && !hpke) return;
+  const fail = (requirement: string) =>
+    new Error(`dtls.peerAuthentication "${mode}" requires ${requirement}`);
+
+  const onlyDtls13 = dtls.protocolVersions?.every(
+    (version) => String(version) === "1.3",
+  );
+  if (!hasDtls13 || (mode !== "sdp-hpke-preferred" && !onlyDtls13)) {
+    throw fail(
+      mode === "sdp-hpke-preferred"
+        ? "DTLS 1.3 in dtls.protocolVersions"
+        : "dtls.protocolVersions [1.3]: a DTLS 1.2 peer would authenticate with ECDSA / RSA",
+    );
+  }
+  if (mlDsa) {
+    if (!(dtls.isMlDsa44Supported ?? isMlDsa44Supported)()) {
+      throw fail("ML-DSA in node:crypto (Node.js 24.7+ with OpenSSL 3.5+)");
+    }
+    const pems = [
+      ...(certificates ?? []).map((certificate) => certificate.certPem),
+      ...(dtls.keys ? [dtls.keys.certPem] : []),
+    ];
+    if (!pems.every(isMlDsaCertificatePem)) {
+      throw fail("ML-DSA-44 certificates / dtls.keys");
+    }
+    return;
+  }
+  if (!(dtls.isX25519MLKEM768Supported ?? isX25519MLKEM768Supported)()) {
+    throw fail("ML-KEM-768 in node:crypto (Node.js 24.7+ with OpenSSL 3.5+)");
+  }
+  if (bundlePolicy !== "max-bundle") throw fail('bundlePolicy "max-bundle"');
+  if (sped) throw fail("sped to be off");
 }

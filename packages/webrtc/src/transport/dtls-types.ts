@@ -118,6 +118,45 @@ export function isHybridDtlsKeyExchange(
   );
 }
 
+/**
+ * Peer authentication of `PeerConfig.dtls.peerAuthentication`.
+ * @experimental
+ * - `"classic"` (default): ECDSA / RSA certificate matched against the SDP
+ *   `a=fingerprint` (unchanged).
+ * - `"ml-dsa-44"`: the same with a self-signed ML-DSA-44 certificate.
+ * - `"ml-dsa-44-unsigned"`: ML-DSA-44 key in an RFC 9925 unsigned certificate.
+ * - `"sdp-hpke-preferred"`: keys from a KEM exchange in the offer / answer
+ *   (SRTP and a DTLS external PSK, no certificate); `"classic"` with a peer
+ *   whose first answer or offer does not use it.
+ * - `"sdp-hpke-required"`: the same, rejecting a peer that does not use it.
+ */
+export type DtlsPeerAuthentication =
+  | "classic"
+  | "ml-dsa-44"
+  | "ml-dsa-44-unsigned"
+  | "sdp-hpke-preferred"
+  | "sdp-hpke-required";
+/** The values of {@link DtlsPeerAuthentication}. @experimental */
+export const DtlsPeerAuthenticationModes: readonly DtlsPeerAuthentication[] = [
+  "classic",
+  "ml-dsa-44",
+  "ml-dsa-44-unsigned",
+  "sdp-hpke-preferred",
+  "sdp-hpke-required",
+];
+
+/** @internal */
+export const usesMlDsaCertificate = (
+  mode: DtlsPeerAuthentication | undefined,
+): mode is "ml-dsa-44" | "ml-dsa-44-unsigned" =>
+  mode === "ml-dsa-44" || mode === "ml-dsa-44-unsigned";
+
+/** @internal */
+export const usesSdpHpke = (
+  mode: DtlsPeerAuthentication | undefined,
+): mode is "sdp-hpke-preferred" | "sdp-hpke-required" =>
+  mode === "sdp-hpke-preferred" || mode === "sdp-hpke-required";
+
 export interface DtlsTransportConfig {
   debug?: DebugConfig;
   protocolVersions?: readonly DtlsVersion[];
@@ -132,6 +171,8 @@ export interface DtlsTransportConfig {
   keyExchange?: DtlsKeyExchange;
   /** PeerConfig.dtls.hybridKeyShares (first-ClientHello shares of "hybrid-preferred"). Default `"auto"`. */
   hybridKeyShares?: DtlsHybridKeyShares;
+  /** PeerConfig.dtls.peerAuthentication. Default `"classic"`. @experimental */
+  peerAuthentication?: DtlsPeerAuthentication;
   /** PeerConfig.dtls.cipherSuites (DTLS 1.2 cipher suites in preference order). */
   cipherSuites?: readonly CipherSuites[];
   /** @internal PeerConfig.dtls.isX25519MLKEM768Supported (test seam of the hybrid runtime check). */

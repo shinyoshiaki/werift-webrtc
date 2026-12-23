@@ -12,9 +12,14 @@ import { type Address, UdpTransport } from "../../../../common/src";
 import {
   type Dtls13NamedGroups,
   DtlsClient,
-  DtlsServer,
+  type DtlsSocket,
   DtlsVersion,
 } from "../../../src";
+import {
+  createDtlsClientInternal,
+  createDtlsServerInternal,
+  type DtlsInternalOptions,
+} from "../../../src/internal";
 import { certPem, keyPem } from "../../fixture";
 
 /** Pinned BoringSSL revision (BORINGSSL_REVISION file is source of truth). */
@@ -140,6 +145,8 @@ export interface EchoOptions {
   keyShares?: string;
   /** `--server-preference` (server): pick the group by the server's order. */
   serverPreference?: boolean;
+  /** `--ml-dsa-44`: mutual authentication, only mldsa44 accepted. */
+  mlDsa44?: boolean;
 }
 
 function echoOptionArgs(o: EchoOptions = {}): string[] {
@@ -148,6 +155,7 @@ function echoOptionArgs(o: EchoOptions = {}): string[] {
     ...(o.expectGroup ? ["--expect-group", o.expectGroup] : []),
     ...(o.keyShares ? ["--key-shares", o.keyShares] : []),
     ...(o.serverPreference ? ["--server-preference"] : []),
+    ...(o.mlDsa44 ? ["--ml-dsa-44"] : []),
   ];
 }
 
@@ -161,13 +169,19 @@ export function spawnEcho(args: string[]): ChildProcessWithoutNullStreams {
   return spawn(echoPath, args, { stdio: ["pipe", "pipe", "pipe"] });
 }
 
-export function writeCerts() {
+/** Certificate and key (PEM) of one side; default: the RSA fixture. */
+export interface PeerCertificate {
+  certPem: string;
+  keyPem: string;
+}
+
+export function writeCerts(certificate?: PeerCertificate) {
   const dir = join(tmpdir(), `werift-bssl-${process.pid}-${Date.now()}`);
   mkdirSync(dir, { recursive: true });
   const certPath = join(dir, "cert.pem");
   const keyPath = join(dir, "key.pem");
-  writeFileSync(certPath, certPem);
-  writeFileSync(keyPath, keyPem);
+  writeFileSync(certPath, certificate?.certPem ?? certPem);
+  writeFileSync(keyPath, certificate?.keyPem ?? keyPem);
   return { dir, certPath, keyPath };
 }
 
@@ -277,6 +291,8 @@ export interface BsslNegotiated {
   groupId: number;
   /** SSL_used_hello_retry_request. */
   hrr: boolean;
+  /** SSL_get_peer_signature_algorithm (0 without a peer certificate). */
+  peerSignatureAlgorithm: number;
 }
 
 /** Parses the `bssl-echo: negotiated ...` line of the harness stderr. */
@@ -284,7 +300,7 @@ export function parseBsslNegotiated(
   stderr: string,
 ): BsslNegotiated | undefined {
   const m =
-    /negotiated cipher=(\S+) group=(\S+) group_id=0x([0-9a-f]+) hrr=([01])/.exec(
+    /negotiated cipher=(\S+) group=(\S+) group_id=0x([0-9a-f]+) hrr=([01]) peer_sigalg=0x([0-9a-f]+)/.exec(
       stderr,
     );
   if (!m) return undefined;
@@ -293,6 +309,7 @@ export function parseBsslNegotiated(
     groupName: m[2],
     groupId: Number.parseInt(m[3], 16),
     hrr: m[4] === "1",
+    peerSignatureAlgorithm: Number.parseInt(m[5], 16),
   };
 }
 
@@ -317,10 +334,17 @@ async function waitForBsslNegotiated(
   }
 }
 
+const signatureSchemeOf = ({ peerAuthentication }: DtlsSocket) =>
+  peerAuthentication?.type === "certificate"
+    ? peerAuthentication.signatureScheme
+    : undefined;
+
 /** Result of one werift × BoringSSL handshake + echo round trip. */
 export interface InteropResult {
   /** werift `negotiatedGroup` getter after the handshake. */
   weriftGroup: number | undefined;
+  /** CertificateVerify scheme werift verified (werift `peerAuthentication`). */
+  weriftPeerSignatureScheme: number | undefined;
   /** Harness report (SSL_get_group_id etc.). */
   bssl: BsslNegotiated;
   /** Application data the werift side received. */
@@ -337,6 +361,10 @@ export interface InteropResult {
  */
 export async function weriftClientToBsslServer(params: {
   logName: string;
+  /** Certificate of BoringSSL (default: the RSA fixture). */
+  bsslCertificate?: PeerCertificate;
+  /** Experimental options of werift, e.g. an ML-DSA certificate. */
+  weriftOptions?: Partial<DtlsInternalOptions>;
   namedGroups?: readonly Dtls13NamedGroups[];
   /** werift `keyShareGroups` (groups of the first ClientHello key_share). */
   keyShareGroups?: readonly Dtls13NamedGroups[];
@@ -345,7 +373,7 @@ export async function weriftClientToBsslServer(params: {
   /** werift `protocolVersions` (default DTLS 1.3 only). */
   protocolVersions?: DtlsVersion[];
 }): Promise<InteropResult> {
-  const { certPath, keyPath } = writeCerts();
+  const { certPath, keyPath } = writeCerts(params.bsslCertificate);
   const port = 45000 + Math.floor(Math.random() * 1000);
 
   const serverProc = spawnEcho([
@@ -370,7 +398,7 @@ export async function weriftClientToBsslServer(params: {
   transport.rinfo = { address: "127.0.0.1", port };
   const wire = impairUdpTransport(transport, params.impairment);
 
-  const client = new DtlsClient({
+  const client = createDtlsClientInternal({
     transport,
     cert: certPem,
     key: keyPem,
@@ -379,6 +407,7 @@ export async function weriftClientToBsslServer(params: {
     ...(params.namedGroups ? { namedGroups: params.namedGroups } : {}),
     ...(params.keyShareGroups ? { keyShareGroups: params.keyShareGroups } : {}),
     ...(params.impairment?.mtu ? { mtu: params.impairment.mtu } : {}),
+    ...params.weriftOptions,
   });
 
   try {
@@ -410,6 +439,7 @@ export async function weriftClientToBsslServer(params: {
       });
     });
     const weriftGroup = client.negotiatedGroup;
+    const weriftPeerSignatureScheme = signatureSchemeOf(client);
 
     // DTLS does not retransmit application data: resend until the echo
     // arrives (as SCTP would), since a lossy wire or a server that has not
@@ -438,7 +468,15 @@ export async function weriftClientToBsslServer(params: {
       `${params.logName}-ok`,
       `handshake+bidirectional data ok weriftGroup=${weriftGroup}\nstderr=${stderr}`,
     );
-    return { weriftGroup, bssl, received, stderr, stdout, wire };
+    return {
+      weriftGroup,
+      weriftPeerSignatureScheme,
+      bssl,
+      received,
+      stderr,
+      stdout,
+      wire,
+    };
   } finally {
     client.close();
     serverProc.kill("SIGTERM");
@@ -451,16 +489,20 @@ export async function weriftClientToBsslServer(params: {
  */
 export async function bsslClientToWeriftServer(params: {
   logName: string;
+  /** Certificate of BoringSSL (default: the RSA fixture). */
+  bsslCertificate?: PeerCertificate;
+  /** Experimental options of werift, e.g. an ML-DSA certificate. */
+  weriftOptions?: Partial<DtlsInternalOptions>;
   namedGroups?: readonly Dtls13NamedGroups[];
   echo?: EchoOptions;
   impairment?: WireImpairment;
 }): Promise<InteropResult> {
-  const { certPath, keyPath } = writeCerts();
+  const { certPath, keyPath } = writeCerts(params.bsslCertificate);
   const serverTransport = await UdpTransport.init("udp4");
   const port = serverTransport.address.port;
   const wire = impairUdpTransport(serverTransport, params.impairment);
 
-  const server = new DtlsServer({
+  const server = createDtlsServerInternal({
     transport: serverTransport,
     cert: certPem,
     key: keyPem,
@@ -468,6 +510,7 @@ export async function bsslClientToWeriftServer(params: {
     addressValidation: "none",
     ...(params.namedGroups ? { namedGroups: params.namedGroups } : {}),
     ...(params.impairment?.mtu ? { mtu: params.impairment.mtu } : {}),
+    ...params.weriftOptions,
   });
 
   let received = "";
@@ -533,6 +576,7 @@ export async function bsslClientToWeriftServer(params: {
       });
     });
     const weriftGroup = server.negotiatedGroup;
+    const weriftPeerSignatureScheme = signatureSchemeOf(server);
 
     await Promise.race([
       dataPromise,
@@ -566,7 +610,15 @@ export async function bsslClientToWeriftServer(params: {
       `${params.logName}-ok`,
       `handshake+bidirectional data ok gotData=${received} weriftGroup=${weriftGroup}\nstdout=${stdout}\nstderr=${stderr}`,
     );
-    return { weriftGroup, bssl, received, stderr, stdout, wire };
+    return {
+      weriftGroup,
+      weriftPeerSignatureScheme,
+      bssl,
+      received,
+      stderr,
+      stdout,
+      wire,
+    };
   } finally {
     clientProc.kill("SIGTERM");
     server.close();

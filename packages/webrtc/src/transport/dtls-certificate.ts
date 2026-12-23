@@ -1,6 +1,10 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
 
 import {
+  createMlDsa44Certificate,
+  isMlDsa44Key,
+} from "../../../dtls/src/internal";
+import {
   CipherContext,
   HashAlgorithm,
   NamedCurveAlgorithm,
@@ -71,6 +75,24 @@ export class RTCDtlsParameters {
     this.fingerprints = fingerprints;
     this.role = role;
   }
+}
+
+/**
+ * @internal ML-DSA-44 identity (experimental). `signatureHash` only describes
+ * DTLS 1.2 signatures, which this certificate cannot make; the DTLS 1.3
+ * CertificateVerify scheme follows from the key.
+ */
+export function createMlDsaCertificate({ unsigned }: { unsigned: boolean }) {
+  const { certPem, keyPem } = createMlDsa44Certificate({ unsigned });
+  return new RTCCertificate(keyPem, certPem, {
+    signature: SignatureAlgorithm.ecdsa_3,
+    hash: HashAlgorithm.sha256_4,
+  });
+}
+
+/** @internal Whether the certificate's key is ML-DSA-44. */
+export function isMlDsaCertificatePem(certPem: string): boolean {
+  return isMlDsa44Key(new X509Certificate(normalizePem(certPem)).publicKey);
 }
 
 /** @internal ECDSA P-256 self-signed certificate used as the default identity. */

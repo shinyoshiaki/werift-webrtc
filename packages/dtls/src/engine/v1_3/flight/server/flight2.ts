@@ -5,6 +5,7 @@ import {
   clientHelloMessageHash,
   mintAddressCookie,
 } from "../../../../handshake/extensions/cookie";
+import { EXT_PRE_SHARED_KEY } from "../../../../handshake/extensions/ids";
 import { KeyShare } from "../../../../handshake/extensions/keyShare";
 import { SupportedVersions } from "../../../../handshake/extensions/supportedVersions";
 import { ClientHello } from "../../../../handshake/message/client/hello";
@@ -171,6 +172,7 @@ export async function sendHelloRetryRequest(
  * - cookie: only if HRR contained cookie (then CH2 must include it)
  * - early_data: if present in CH1 must be removed; cannot newly appear
  * - padding: may be added/removed/changed freely
+ * - pre_shared_key: binders are recomputed (they are verified separately)
  */
 export function validateClientHelloAfterHrr(
   this: Dtls13Host,
@@ -285,7 +287,11 @@ export function validateClientHelloAfterHrr(
 
   // All other extensions (except padding / early_data / cookie / key_share
   // under the rules above) must be identical in type set and contents.
-  const skipCompare = new Set<number>([EXT_PADDING, EXT_EARLY_DATA]);
+  const skipCompare = new Set<number>([
+    EXT_PADDING,
+    EXT_EARLY_DATA,
+    EXT_PRE_SHARED_KEY,
+  ]);
   if (this.hrrSelectedGroup !== undefined) skipCompare.add(KeyShare.type);
   // cookie may be newly added when HRR had cookie
   if (this.hrrHadCookie || m1.has(CookieExtension.type)) {

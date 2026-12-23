@@ -34,7 +34,7 @@ export interface Dtls13KeyScheduleState {
 }
 
 /**
- * Full TLS 1.3 / DTLS 1.3 key schedule (PSK-less full handshake path).
+ * Full TLS 1.3 / DTLS 1.3 key schedule (certificate or external PSK handshake).
  * Label prefix defaults to "dtls13" (RFC 9147).
  */
 export class Dtls13KeySchedule {
@@ -53,13 +53,15 @@ export class Dtls13KeySchedule {
   deriveHandshakeSecrets(
     sharedSecret: Buffer,
     helloTranscript: Buffer,
+    /** Selected external PSK; empty for a certificate handshake. */
+    psk: Buffer = Buffer.alloc(0),
   ): {
     earlySecret: Buffer;
     handshakeSecret: Buffer;
     clientHandshakeTrafficSecret: Buffer;
     serverHandshakeTrafficSecret: Buffer;
   } {
-    const earlySecret = this.earlySecret();
+    const earlySecret = this.earlySecret(psk);
     const derived = deriveSecret(
       earlySecret,
       "derived",
@@ -183,8 +185,7 @@ export class Dtls13KeySchedule {
   /**
    * TLS 1.3 binder_key (RFC 8446 §7.1).
    * Derive-Secret(Early Secret, "ext binder" | "res binder", "")
-   * Used for PSK binder computation; Epic 1 exposes derivation for vectors /
-   * future 0-RTT (handshake path remains PSK-less).
+   * Used for the binder of an external PSK ("ext binder").
    */
   binderKey(earlySecret: Buffer, resumption = false): Buffer {
     const label = resumption ? "res binder" : "ext binder";

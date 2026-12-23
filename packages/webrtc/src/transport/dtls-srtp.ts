@@ -1,6 +1,6 @@
 import { debug } from "../imports/common";
 import type { DtlsSocket } from "../imports/dtls";
-import { SrtcpSession, SrtpSession } from "../imports/rtp";
+import { SrtcpSession, type SrtpProfile, SrtpSession } from "../imports/rtp";
 import {
   keyLength,
   type RtcpPacket,
@@ -13,17 +13,22 @@ import {
 const log = debug("werift:packages/webrtc/src/transport/dtls-srtp.ts");
 const rtcpLog = debug("werift-rtp:packages/rtp/src/rtcp/rtcp.ts");
 
-/** @internal Derive SRTP/SRTCP sessions from the negotiated DTLS-SRTP keys. */
-export function createSrtpSessions(dtls: DtlsSocket) {
-  const profile = dtls.srtp.srtpProfile;
-  if (!profile) {
-    throw new Error("need srtpProfile");
-  }
-  log("selected SRTP Profile", profile);
+/** Internal: SRTP master keys and salts of one transport. */
+export interface SrtpKeyMaterial {
+  profile: SrtpProfile;
+  localKey: Buffer;
+  localSalt: Buffer;
+  remoteKey: Buffer;
+  remoteSalt: Buffer;
+}
 
-  const { localKey, localSalt, remoteKey, remoteSalt } =
-    dtls.extractSessionKeys(keyLength(profile), saltLength(profile));
-
+function sessionsFromKeys({
+  profile,
+  localKey,
+  localSalt,
+  remoteKey,
+  remoteSalt,
+}: SrtpKeyMaterial) {
   const config = {
     keys: {
       localMasterKey: localKey,
@@ -34,6 +39,20 @@ export function createSrtpSessions(dtls: DtlsSocket) {
     profile,
   };
   return { srtp: new SrtpSession(config), srtcp: new SrtcpSession(config) };
+}
+
+/** @internal Derive SRTP/SRTCP sessions from the negotiated DTLS-SRTP keys. */
+export function createSrtpSessions(dtls: DtlsSocket) {
+  const profile = dtls.srtp.srtpProfile;
+  if (!profile) {
+    throw new Error("need srtpProfile");
+  }
+  log("selected SRTP Profile", profile);
+
+  return sessionsFromKeys({
+    profile,
+    ...dtls.extractSessionKeys(keyLength(profile), saltLength(profile)),
+  });
 }
 
 /**
@@ -64,6 +83,16 @@ export class SrtpAccess {
   /** Derive the sessions from `dtls` once; later calls return the same pair. */
   installKeys(dtls: DtlsSocket): { srtp: SrtpSession; srtcp: SrtcpSession } {
     this.sessions ??= createSrtpSessions(dtls);
+    return this.sessions;
+  }
+
+  /**
+   * SDP HPKE: the sessions of keys that do not come from DTLS. Installed once
+   * per transport, so a key never starts a second packet counter.
+   */
+  installExternalKeys(keys: SrtpKeyMaterial) {
+    if (this.sessions) throw new Error("SRTP keys are already installed");
+    this.sessions = sessionsFromKeys(keys);
     return this.sessions;
   }
 

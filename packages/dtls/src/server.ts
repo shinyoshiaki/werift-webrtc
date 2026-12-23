@@ -114,7 +114,10 @@ export class DtlsServer extends DtlsSocket {
   }
 
   private startEngine13() {
-    if (!this.options.cert || !this.options.key) {
+    if (
+      (!this.options.cert || !this.options.key) &&
+      !(this.options as DtlsInternalOptions).externalPsk
+    ) {
       throw new Error("DTLS 1.3 requires cert and key options");
     }
     this.invalidateLegacy12HandshakeOwnership();
@@ -124,6 +127,9 @@ export class DtlsServer extends DtlsSocket {
         cert: this.options.cert,
         key: this.options.key,
         srtpProfiles: this.options.srtpProfiles,
+        signatureSchemes: (this.options as DtlsInternalOptions)
+          .signatureSchemes,
+        externalPsk: (this.options as DtlsInternalOptions).externalPsk,
         certificateRequest: this.options.certificateRequest,
         addressValidation: this.options.addressValidation,
         peerIdentityMode: this.peerIdentityMode,

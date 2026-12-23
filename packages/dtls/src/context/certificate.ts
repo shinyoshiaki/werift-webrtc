@@ -15,11 +15,21 @@ import {
 } from "../imports/commonSansIo";
 
 /** Signature algorithms supported by {@link createSelfSignedCertificatePem}. */
-export type CertificateSignatureAlgorithm = "ecdsa-sha256" | "rsa-sha256";
+export type CertificateSignatureAlgorithm =
+  | "ecdsa-sha256"
+  | "rsa-sha256"
+  | "ml-dsa-44"
+  | "unsigned";
 
 const signatureAlgorithms: Record<
   CertificateSignatureAlgorithm,
-  { identifier: Buffer; hash: string }
+  {
+    identifier: Buffer;
+    /** Digest of the signature, null for a scheme that hashes by itself. */
+    hash: string | null;
+    /** RFC 9925: signatureValue is a zero-length BIT STRING. */
+    unsigned?: boolean;
+  }
 > = {
   // ecdsa-with-SHA256 (RFC 5758): parameters MUST be absent
   "ecdsa-sha256": {
@@ -33,6 +43,17 @@ const signatureAlgorithms: Record<
       encodeDerNull(),
     ),
     hash: "sha256",
+  },
+  // id-ml-dsa-44 (RFC 9881): parameters MUST be absent
+  "ml-dsa-44": {
+    identifier: encodeDerSequence(encodeDerOid("2.16.840.1.101.3.4.3.17")),
+    hash: null,
+  },
+  // id-alg-unsigned (RFC 9925 §3.1): parameters MUST be absent
+  unsigned: {
+    identifier: encodeDerSequence(encodeDerOid("1.3.6.1.5.5.7.6.36")),
+    hash: null,
+    unsigned: true,
   },
 };
 
@@ -70,7 +91,8 @@ export function encodeCertificateName(
 
 /**
  * Creates a self-signed X.509 v3 certificate (RFC 5280) without extensions,
- * signed by `privateKey`.
+ * signed by `privateKey`, or with `"unsigned"` the RFC 9925 form without a
+ * signature (issuer = subject as a placeholder, RFC 9925 §3.2).
  * @returns certificate in PEM
  */
 export function createSelfSignedCertificatePem({
@@ -90,7 +112,8 @@ export function createSelfSignedCertificatePem({
   notAfter: Date;
   serialNumber?: Buffer;
 }) {
-  const { identifier, hash } = signatureAlgorithms[signatureAlgorithm];
+  const { identifier, hash, unsigned } =
+    signatureAlgorithms[signatureAlgorithm];
   const encodedName = encodeCertificateName(name);
 
   const tbsCertificate = encodeDerSequence(
@@ -106,7 +129,9 @@ export function createSelfSignedCertificatePem({
   );
 
   // node:crypto emits DER-encoded ECDSA signatures by default, as X.509 requires
-  const signature = sign(hash, tbsCertificate, privateKey);
+  const signature = unsigned
+    ? Buffer.alloc(0)
+    : sign(hash, tbsCertificate, privateKey);
 
   const certificate = encodeDerSequence(
     tbsCertificate,

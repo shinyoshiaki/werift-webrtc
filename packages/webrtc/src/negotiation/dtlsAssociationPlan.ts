@@ -29,6 +29,8 @@ export function planDtlsAssociation(
   describesTransport = true,
 ): DtlsAssociationDecision {
   if (!describesTransport) return { kind: "reuse" };
+  // SDP HPKE: one association for the transport's lifetime, no fingerprint
+  if (transport.usesHpke) return { kind: "reuse" };
   const live = transport.remoteDtlsParameters;
   const proposed = media.dtlsParams;
   if (

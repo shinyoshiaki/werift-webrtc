@@ -131,7 +131,8 @@ export async function dispatchHandshake(
     case HandshakeType.encrypted_extensions_8:
       if (this.role === "client") {
         await this.onEncryptedExtensions(body);
-        this.hsPhase = "wait_cert_or_cr";
+        // PSK handshake: no CertificateRequest / Certificate / CertificateVerify
+        this.hsPhase = this.pskSelected ? "wait_finished" : "wait_cert_or_cr";
       }
       break;
     case HandshakeType.certificate_request_13:

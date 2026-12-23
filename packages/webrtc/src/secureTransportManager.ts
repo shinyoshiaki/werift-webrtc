@@ -18,6 +18,7 @@ import {
   RTCCertificate,
   RTCDtlsTransport,
 } from "./transport/dtls";
+import { usesMlDsaCertificate, usesSdpHpke } from "./transport/dtls-types";
 import type {
   IceGathererState,
   RTCIceCandidate,
@@ -31,6 +32,11 @@ import {
   RTCIceTransport,
 } from "./transport/ice";
 import type { RTCSctpTransport } from "./transport/sctp";
+import {
+  destroyHpkeKeys,
+  type SdpHpkeKeys,
+  SdpHpkeSession,
+} from "./transport/sdp-hpke";
 import type { ConnectionState } from "./types/domain";
 import { parseIceServers, resolveTurnTransport } from "./utils";
 
@@ -87,6 +93,24 @@ export class SecureTransportManager {
         this.setupCertificate(keys);
       }
     }
+  }
+
+  private hpkeSession?: SdpHpkeSession;
+  /** The SDP HPKE exchange, when `dtls.peerAuthentication` uses it (experimental). */
+  get hpke(): SdpHpkeSession | undefined {
+    const mode = this.config.dtls?.peerAuthentication;
+    if (!usesSdpHpke(mode)) return undefined;
+    this.hpkeSession ??= new SdpHpkeSession(mode === "sdp-hpke-required");
+    return this.hpkeSession;
+  }
+
+  /** Hand the keys of the first exchange to the one (max-bundle) transport. */
+  installHpkeKeys(keys: SdpHpkeKeys | undefined) {
+    if (!keys) return;
+    const [transport] = this.dtlsTransports;
+    // Without a transport every m-line was rejected: nothing uses the keys
+    if (transport) transport.useHpkeKeys(keys);
+    else destroyHpkeKeys(keys);
   }
 
   /**live な m-line (停止確定していない transceiver / SCTP) が使う transport */
@@ -306,6 +330,7 @@ export class SecureTransportManager {
         keyExchange: this.config.dtls.keyExchange,
         hybridKeyShares: this.config.dtls.hybridKeyShares,
         cipherSuites: this.config.dtls.cipherSuites,
+        peerAuthentication: this.config.dtls.peerAuthentication,
         isX25519MLKEM768Supported: this.config.dtls.isX25519MLKEM768Supported,
       },
       iceTransport,
@@ -929,9 +954,16 @@ export class SecureTransportManager {
    * - `"process"`: the certificate shared by the whole process.
    */
   async ensureCerts() {
+    const { peerAuthentication } = this.config.dtls;
+    // SDP HPKE without the classic fallback has no certificate at all
+    if (peerAuthentication === "sdp-hpke-required") return;
     if (!this.certificate) {
-      if (this.config.certificateScope === "standard") {
-        this.certificatePromise ??= RTCDtlsTransport.generateCertificate();
+      const mlDsa = usesMlDsaCertificate(peerAuthentication);
+      // The process-wide certificate is ECDSA: never used for ML-DSA
+      if (this.config.certificateScope === "standard" || mlDsa) {
+        this.certificatePromise ??= mlDsa
+          ? RTCDtlsTransport.generateCertificate(peerAuthentication)
+          : RTCDtlsTransport.generateCertificate();
         try {
           this.certificate ??= await this.certificatePromise;
         } catch (error) {
@@ -977,6 +1009,7 @@ export class SecureTransportManager {
     for (const release of [...this.dtlsStateDisposers.values()]) {
       release();
     }
+    this.hpkeSession?.close();
     await Promise.allSettled(createdTransports.map((t) => t.stop()));
     this.ownedTransports.clear();
 

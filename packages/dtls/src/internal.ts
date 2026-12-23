@@ -16,8 +16,23 @@ import { DtlsServer } from "./server";
 /** @internal only the internal factories below use these types */
 import type { DtlsInternalOptions, DtlsSocket, Options } from "./socket";
 
+export {
+  HPKE_ENC_LENGTH,
+  HPKE_PUBLIC_KEY_LENGTH,
+  HpkeExporter,
+  HpkeRecipientKey,
+  hpkeEncapsulate,
+} from "./cipher/hpke";
+export {
+  createMlDsa44Certificate,
+  isMlDsa44Key,
+} from "./cipher/tls13/mlDsa";
 export type { EarlyDataBufferStats } from "./engine/v1_3/early-data-buffer";
-export type { DtlsReadiness } from "./engine/v1_3/types";
+export type { DtlsReadiness, ExternalPsk } from "./engine/v1_3/types";
+export {
+  DEFAULT_SIGNATURE_SCHEMES,
+  SignatureScheme13,
+} from "./handshake/extensions/signatureAlgorithms";
 export {
   assertDtls12CipherSuitesOption,
   EARLY_DATA_LIMITS,

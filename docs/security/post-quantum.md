@@ -214,11 +214,15 @@ werift cannot enforce these; your application and deployment must.
 
 ## Roadmap
 
-Planned or under consideration (not implemented yet):
+Planned or under consideration (not available by default):
 
 - **Hybrid key exchange by default** when the runtime supports it.
-- **ML-DSA certificates** for werift ↔ werift connections, falling back to
-  ECDSA for browsers until they support it.
+- **Post-quantum peer authentication.** Two methods exist as an
+  **experimental** option for werift ↔ werift connections: ML-DSA-44
+  certificates, and a key encapsulation in the SDP (`dtls.peerAuthentication`).
+  No browser supports them and they can change in any release, so do not rely
+  on them in production. See the
+  [comparison report](./post-quantum-peer-authentication.md).
 - **Retiring DTLS 1.2** as browsers move to DTLS 1.3.
 
 ## Further reading

@@ -1427,6 +1427,44 @@ records, the SDP fingerprint gate). Default 256; a positive integer or
  - tests/integrate/dtlsEarlyAppDataLimits.test.ts "an invalid %s (%s) throws from the constructor and setConfiguration"
  - tests/integrate/dtlsEarlyAppDataLimits.test.ts "the limits cannot be changed after a DTLS transport is created"
 
+###### dtls.peerAuthentication?
+
+> `optional` **peerAuthentication?**: [`DtlsPeerAuthentication`](../type-aliases/DtlsPeerAuthentication.md)
+
+**`Experimental`**
+
+Experimental: how the DTLS peer is authenticated. The API, the wire
+format and the certificates may change in any release, and no browser
+supports the modes other than `"classic"`. See
+docs/security/post-quantum-peer-authentication.md for the comparison.
+- `"classic"` (default, same as omitting it): ECDSA / RSA certificate and
+  `a=fingerprint`, unchanged.
+- `"ml-dsa-44"`, `"ml-dsa-44-unsigned"`: post-quantum signature with an
+  ML-DSA-44 certificate, self-signed or without a signature (RFC 9925).
+  Both peers need it; an ECDSA / RSA peer fails the DTLS handshake. Needs
+  `protocolVersions: [DtlsVersion.V1_3]` and ML-DSA in `node:crypto`
+  (`isMlDsa44Supported()`); `certificates` / `dtls.keys`, when given, must
+  be ML-DSA-44. `certificateScope: "process"` is not used.
+- `"sdp-hpke-preferred"`, `"sdp-hpke-required"`: SRTP keys and a DTLS 1.3
+  PSK from an ML-KEM-768 + X25519 key encapsulation in the offer and
+  answer (`a=hpke`), no certificate; SRTP starts before DTLS completes.
+  The first exchange decides for the connection: `preferred` continues
+  with `"classic"` when the peer does not use `a=hpke`, `required` rejects
+  its description. Afterwards nothing falls back. Needs DTLS 1.3
+  (`required`: only 1.3), `bundlePolicy: "max-bundle"`, no `sped`, and
+  ML-KEM-768 in `node:crypto` (`isX25519MLKEM768Supported()`).
+
+Every mode trusts the signaling path: whoever can rewrite the SDP can
+replace the fingerprint or the `a=hpke` lines. Use with `keyExchange`
+for a post-quantum key exchange in the certificate modes. Fixed once a
+DTLS transport exists.
+
+###### See
+
+ - tests/integrate/dtlsPqAuth.test.ts "%s: DataChannel and SRTP media connect"
+ - tests/integrate/dtlsPqAuth.test.ts "ML-DSA against an ECDSA peer (%s offerer × %s answerer) fails and never connects"
+ - tests/integrate/dtlsPqAuth.test.ts "%s throws from the constructor and setConfiguration"
+
 ###### dtls.protocolVersions
 
 > **protocolVersions**: [`DtlsVersion`](../enumerations/DtlsVersion.md)[] \| `undefined`

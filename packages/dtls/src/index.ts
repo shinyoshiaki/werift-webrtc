@@ -6,6 +6,7 @@ export {
 } from "./alert";
 export * from "./cipher/const";
 export { isX25519MLKEM768Supported } from "./cipher/tls13/keyExchange";
+export { isMlDsa44Supported } from "./cipher/tls13/mlDsa";
 export { DtlsClient } from "./client";
 export * from "./context/cipher";
 export * from "./context/srtp";
@@ -112,6 +113,10 @@ export { ProtocolVersionError } from "./version";
  *   { }  = encrypted with handshake traffic keys (epoch 2)
  *   *    = optional (cookie, mutual auth, HRR)
  *
+ *   With an external PSK (internal, experimental; psk_dhe_ke) ClientHello
+ *   carries psk_key_exchange_modes + pre_shared_key, ServerHello carries
+ *   pre_shared_key, and no Certificate* message is sent in either direction.
+ *
  *   Post-handshake (after connected):
  *     either side may send {KeyUpdate}; peer replies with ACK
  *     before the sender uses the new application write keys.
@@ -125,6 +130,7 @@ export { ProtocolVersionError } from "./version";
  *   Flight 2   HelloRetryRequest* → flight/server/flight2.ts (sendHelloRetryRequest)
  *   Flight 4   ServerHello+{…} → flight/server/flight4.ts + flight/client/flight4.ts
  *   Flight 5   client {Finished} → flight/client/flight5.ts / flight/server/flight5.ts
+ *   External PSK binder / selection → flight/psk.ts
  *   Post-HS    KeyUpdate / NewSessionTicket / ACK → flight/post-hs.ts + flight-tx.ts + record-rx.ts
  *   Wire I/O   records/flights → record-rx.ts (in) / flight-tx.ts (out)
  *   Host       Dtls13Connection extends Dtls13ConnectionBase once;

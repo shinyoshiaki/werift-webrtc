@@ -30,6 +30,11 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_DTLS_HYBRID_HANDSHAKE",
       seeds: 200,
     },
+    peerAuthHandshake: {
+      file: "tests/pbt/peerAuthHandshake/peerAuthHandshakeProperty.test.ts",
+      prefix: "WERIFT_DTLS_PEER_AUTH",
+      seeds: 200,
+    },
     helloVerifyRequest: {
       file: "tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts",
       prefix: "WERIFT_DTLS_HVR",
@@ -37,6 +42,10 @@ const config: DeepSearchConfig = {
     keyShare: {
       file: "tests/pbt/keyShare/keyShareProperty.test.ts",
       prefix: "WERIFT_DTLS_KEY_SHARE",
+    },
+    preSharedKey: {
+      file: "tests/pbt/preSharedKey/preSharedKeyProperty.test.ts",
+      prefix: "WERIFT_DTLS_PRE_SHARED_KEY",
     },
     recordPacking: {
       file: "tests/pbt/recordPacking/recordPackingProperty.test.ts",
