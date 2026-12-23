@@ -4,6 +4,7 @@ import {
   type DtlsPeerAuthentication,
   DtlsVersion,
   MediaStreamTrack,
+  type RTCDtlsTransport,
   type RTCIceCandidate,
   RTCPeerConnection,
   type RTCPeerConnectionConfig,
@@ -52,7 +53,8 @@ type RewriteSdp = (sdp: string) => string;
 
 /**
  * Trickle `from`'s candidates like ordered signaling: `to` gets one only after
- * the description with its m-line, also for an m-line a later offer adds.
+ * the description with its m-line and ICE generation, also for those a later
+ * offer adds; the candidates of a rolled back ICE restart never arrive.
  */
 export function trickleAfterDescription(
   from: RTCPeerConnection,
@@ -61,8 +63,11 @@ export function trickleAfterDescription(
   let queued: RTCIceCandidate[] = [];
   const flush = () => {
     const sdp = to.remoteDescription?.sdp ?? "";
-    const ready = queued.filter(({ sdpMid }) =>
-      sdp.includes(`a=mid:${sdpMid}\r\n`),
+    const ready = queued.filter(
+      ({ sdpMid, usernameFragment }) =>
+        sdp.includes(`a=mid:${sdpMid}\r\n`) &&
+        (!usernameFragment ||
+          sdp.includes(`a=ice-ufrag:${usernameFragment}\r\n`)),
     );
     queued = queued.filter((candidate) => !ready.includes(candidate));
     for (const candidate of ready) {
@@ -151,6 +156,87 @@ export function blockDtls(pc: RTCPeerConnection) {
   return { release: () => spy.mockRestore(), blocked: () => blocked };
 }
 
+/** `pc`'s DTLS transport does not start before `release()`. */
+export function holdDtlsStart(pc: RTCPeerConnection) {
+  const [transport] = pc.dtlsTransports;
+  const start = transport.start.bind(transport);
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const delayed = vi
+    .spyOn(transport, "start")
+    .mockImplementation(() => released.then(start));
+  return {
+    transport,
+    release,
+    /** ICE connected, so the connection asked for the start. */
+    requested: () => delayed.mock.calls.length > 0,
+  };
+}
+
+/**
+ * Video sent and received by `pc` over several exchanges: `send` numbers its
+ * packets, because SRTP drops a repeated sequence number as a replay.
+ */
+export function addNumberedVideo(pc: RTCPeerConnection) {
+  const { track, transceiver } = addVideo(pc);
+  const received: string[] = [];
+  transceiver.onTrack.subscribe((remote) => {
+    remote.onReceiveRtp.subscribe((rtp) =>
+      received.push(rtp.payload.toString()),
+    );
+  });
+  let sequenceNumber = 0;
+  const send = (payload: string) =>
+    track.writeRtp(
+      new RtpPacket(
+        new RtpHeader({ sequenceNumber: sequenceNumber++ }),
+        Buffer.from(payload),
+      ).serialize(),
+    );
+  return { send, received };
+}
+
+type NumberedVideo = ReturnType<typeof addNumberedVideo>;
+
+/** Send `payload` both ways every 20 ms until both sides got it. */
+export async function exchangeMedia(
+  a: NumberedVideo,
+  b: NumberedVideo,
+  payload: string,
+  timeoutMs = 5_000,
+) {
+  const deadline = Date.now() + timeoutMs;
+  const missing = () =>
+    [a, b].filter(({ received }) => !received.includes(payload)).length;
+  while (missing() > 0) {
+    if (Date.now() > deadline) {
+      throw new Error(
+        `media "${payload}" did not arrive in ${missing()} direction(s)`,
+      );
+    }
+    a.send(payload);
+    b.send(payload);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+/** Hand `bytes` to `transport` as received on a path ICE authenticated. */
+export function injectDatagram(transport: RTCDtlsTransport, bytes: Buffer) {
+  const remoteAddr = ["127.0.0.1", 9] as const;
+  (
+    transport as unknown as { onIceDatagram(context: object): void }
+  ).onIceDatagram({
+    bytes,
+    source: remoteAddr,
+    protocol: undefined,
+    pair: { protocol: undefined, remoteAddr },
+    generation: transport.iceTransport.connection.generation,
+    authenticated: true,
+  });
+}
+
 /**
  * Connect ICE with video in both directions while `receiver`'s DTLS transport
  * does not start until `release()`. `sendEarly` sends RTP from `sender` and
@@ -165,20 +251,10 @@ export async function delayDtlsStart(
   addVideo(receiver).transceiver.onTrack.subscribe((remote) => {
     remote.onReceiveRtp.subscribe((rtp) => onRtp(rtp));
   });
-  const [transport] = receiver.dtlsTransports;
-  const start = transport.start.bind(transport);
-  let release = () => {};
-  const released = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const delayed = vi
-    .spyOn(transport, "start")
-    .mockImplementation(() => released.then(start));
+  const { transport, release, requested } = holdDtlsStart(receiver);
   await negotiateRewriting(sender, receiver);
   await waitUntil(
-    () =>
-      delayed.mock.calls.length > 0 &&
-      sender.dtlsTransports[0].state === "connecting",
+    () => requested() && sender.dtlsTransports[0].state === "connecting",
     "ICE did not connect",
   );
   const sendEarly = async (payloads: readonly string[]) => {

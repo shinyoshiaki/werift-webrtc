@@ -1448,6 +1448,9 @@ docs/security/post-quantum-peer-authentication.md for the comparison.
 - `"sdp-hpke-preferred"`, `"sdp-hpke-required"`: SRTP keys and a DTLS 1.3
   PSK from an ML-KEM-768 + X25519 key encapsulation in the offer and
   answer (`a=hpke`), no certificate; SRTP starts before DTLS completes.
+  Media that arrives before the DTLS transport starts is held whatever
+  `warp.earlyMediaPolicy` says; after a fallback to `"classic"` the
+  policy applies from the start on.
   The first exchange decides for its transport: `preferred` continues
   with `"classic"` when the peer does not use `a=hpke`, `required` rejects
   its description. Afterwards nothing falls back, not even in the new

@@ -184,7 +184,7 @@ An experimental mode never ends with ECDSA or DTLS-SRTP, except for
 | Kept | The private key for the life of the connection | The KEM private key until the first valid `a=hpke:enc` is opened; the PSK until DTLS authenticates; the SRTP keys until the transport closes |
 | Destroyed | With the connection | Overwritten at each of these points, and all of them on `close()`. The JavaScript runtime may still hold copies |
 | Renegotiation | Unchanged (`a=fingerprint` repeated) | `a=hpke:existing`; new keys are rejected while the keyed transport is in use |
-| ICE restart | Same DTLS association and keys | Same |
+| ICE restart | Same DTLS association and keys | Same; SRTP moves to the new path also while DTLS is still connecting |
 | Forward secrecy | Of the DTLS key exchange, for everything | DataChannels: of the DTLS key exchange as well. SRTP: only as long as the KEM private key was erased |
 
 ### Trust in signaling
@@ -259,7 +259,8 @@ decisions as provisional.
   certificate, also in `"sdp-hpke-preferred"`.
 - *SRTP before the answer or before the DTLS transport starts* is held in the
   same bounded queue as early WARP media, and delivered in order once the keys
-  are there.
+  are there. When `"sdp-hpke-preferred"` falls back to the certificate, the
+  queue is dropped as DTLS starts, unless `warp.earlyMediaPolicy` is `"buffer"`.
 - *Limits*: an SDP with more than 16 `a=hpke` lines, or a value longer than
   4096 characters, is rejected in the SDP HPKE modes. The other modes ignore
   these lines.

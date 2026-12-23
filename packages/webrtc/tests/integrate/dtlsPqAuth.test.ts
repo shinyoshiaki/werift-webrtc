@@ -1,4 +1,4 @@
-import { RtpHeader } from "../../../rtp/src";
+import { RtpHeader, RtpPacket } from "../../../rtp/src";
 import {
   type DtlsPeerAuthentication,
   DtlsVersion,
@@ -21,13 +21,17 @@ import {
   sendRtpUntil,
 } from "./dtlsHybridArrange";
 import {
+  addNumberedVideo,
   addVideo,
   blockDtls,
   corruptHpkeKey,
   createPeerAuthenticationPeers,
   delayDtlsStart,
+  exchangeMedia,
   hasFingerprint,
+  holdDtlsStart,
   hpkeFormsOf,
+  injectDatagram,
   negotiateRewriting,
   peerAuthenticationConfig,
   removeLines,
@@ -636,6 +640,149 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
       }
     }, 30_000);
 
+    test.each([
+      ["the offerer", "createOffer({ iceRestart: true })", 0],
+      ["the offerer", "restartIce()", 0],
+      ["the answerer", "createOffer({ iceRestart: true })", 1],
+      ["the answerer", "restartIce()", 1],
+    ] as const)(
+      "an ICE restart by %s with %s while DTLS is blocked keeps SRTP flowing both ways",
+      async (_name, api, side) => {
+        // Arrange: DTLS を止めたまま、双方向に SRTP を流す
+        const { pc1, pc2, close } = createPeerAuthenticationPeers(
+          "sdp-hpke-required",
+          "sdp-hpke-required",
+        );
+        try {
+          const media = [addNumberedVideo(pc1), addNumberedVideo(pc2)] as const;
+          const dc = pc1.createDataChannel("dc");
+          const blocks = [blockDtls(pc1), blockDtls(pc2)];
+          await negotiateRewriting(pc1, pc2);
+          await exchangeMedia(...media, "before");
+
+          // Act: DTLS の完了前に ICE restart を交渉する
+          const [offerer, answerer] = side === 0 ? [pc1, pc2] : [pc2, pc1];
+          const iceRestart = api !== "restartIce()";
+          if (!iceRestart) offerer.restartIce();
+          await offerer.setLocalDescription(
+            await offerer.createOffer({ iceRestart }),
+          );
+          await answerer.setRemoteDescription(offerer.localDescription!);
+          await answerer.setLocalDescription(await answerer.createAnswer());
+          await offerer.setRemoteDescription(answerer.localDescription!);
+
+          // Assert: DTLS は未完了のまま、新しい ICE の世代でも両方向に届く
+          await exchangeMedia(...media, "after");
+          for (const pc of [pc1, pc2]) {
+            const [transport] = pc.dtlsTransports;
+            expect(transport.state).toBe("connecting");
+            expect(transport.iceTransport.connection.generation).toBe(1);
+          }
+
+          // Act: DTLS を通す
+          for (const block of blocks) block.release();
+
+          // Assert: 同じハンドシェイクが完了し、DataChannel が開いてメディアも続く
+          await waitUntil(
+            () => dc.readyState === "open",
+            "the DataChannel did not open",
+          );
+          await exchangeMedia(...media, "connected");
+        } finally {
+          await close();
+        }
+      },
+      30_000,
+    );
+
+    test("the keys of an answer that was rolled back are erased on close()", async () => {
+      // Arrange: answer を作った後に rollback し、自分の offer で接続する
+      const { pc1, pc2, close } = createPeerAuthenticationPeers(
+        "sdp-hpke-required",
+        "sdp-hpke-required",
+      );
+      try {
+        addVideo(pc1);
+        addVideo(pc2);
+        await pc1.setLocalDescription(await pc1.createOffer());
+        await pc2.setRemoteDescription(pc1.localDescription!);
+        await pc2.createAnswer();
+        const { keys } = (
+          pc2 as unknown as {
+            secureManager: {
+              hpke: { prepared: { keys: Required<SdpHpkeKeys> } };
+            };
+          }
+        ).secureManager.hpke.prepared;
+        const unused = [
+          keys.psk.key,
+          keys.srtp.localKey,
+          keys.srtp.localSalt,
+          keys.srtp.remoteKey,
+          keys.srtp.remoteSalt,
+        ];
+        expect(unused.some((key) => key.every((byte) => byte === 0))).toBe(
+          false,
+        );
+        await pc1.setLocalDescription({ type: "rollback" });
+        await pc2.setRemoteDescription({ type: "rollback" } as never);
+        await negotiateRewriting(pc2, pc1);
+        await waitForConnectionState(pc2, "connected", 10_000);
+
+        // Act: 接続を閉じる
+        await close();
+
+        // Assert: 適用されなかった answer の鍵も 0 で上書きされている
+        for (const key of unused) {
+          expect(key.equals(Buffer.alloc(key.length))).toBe(true);
+        }
+      } finally {
+        await close();
+      }
+    }, 30_000);
+
+    test.each([
+      ["drop", 0, 2],
+      ["buffer", 2, 0],
+    ] as const)(
+      "sdp-hpke-preferred that fell back to a certificate follows warp.earlyMediaPolicy %s",
+      async (earlyMediaPolicy, buffered, dropped) => {
+        // Arrange: classic の相手と交渉し、DTLS の開始と完了を止める
+        const { pc1, pc2, close } = createPeerAuthenticationPeers(
+          "sdp-hpke-preferred",
+          undefined,
+          { warp: { earlyMediaPolicy } },
+        );
+        try {
+          addVideo(pc1);
+          blockDtls(pc1);
+          const { transport, release, requested } = holdDtlsStart(pc1);
+          await negotiateRewriting(pc1, pc2);
+          await waitUntil(requested, "ICE did not connect");
+          const rtp = new RtpPacket(
+            new RtpHeader({ sequenceNumber: 1 }),
+            Buffer.alloc(32),
+          ).serialize();
+
+          // Act: 開始の前と、認証前の handshake 中に 1 つずつ届く
+          injectDatagram(transport, rtp);
+          release();
+          await waitUntil(() => !!transport.dtls, "DTLS did not start");
+          injectDatagram(transport, rtp);
+
+          // Assert: 保持は HPKE の answer を待つ間だけで、以後は設定に従う
+          expect(await transportStatsOf(pc1)).toMatchObject({
+            dtlsState: "connecting",
+            warpEarlyBufferedPackets: buffered,
+            warpEarlyDroppedPackets: dropped,
+          });
+        } finally {
+          await close();
+        }
+      },
+      30_000,
+    );
+
     test("media added to a DataChannel-only connection uses the SRTP keys of the first exchange", async () => {
       // Arrange: DataChannel だけで接続する
       const { pc1, pc2, close } = createPeerAuthenticationPeers(
@@ -1024,17 +1171,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
 
         // Act: ICE が認証した経路から届いた SRTP として渡し、その後 answer を適用する
         const [transport] = pc1.dtlsTransports;
-        const remoteAddr = ["127.0.0.1", 9] as const;
-        (
-          transport as unknown as { onIceDatagram(context: object): void }
-        ).onIceDatagram({
-          bytes: encrypted,
-          source: remoteAddr,
-          protocol: undefined,
-          pair: { protocol: undefined, remoteAddr },
-          generation: transport.iceTransport.connection.generation,
-          authenticated: true,
-        });
+        injectDatagram(transport, encrypted);
         await pc1.setRemoteDescription(pc2.localDescription!);
 
         // Assert: answer より先に届いた SRTP が、鍵の設定後に配送される

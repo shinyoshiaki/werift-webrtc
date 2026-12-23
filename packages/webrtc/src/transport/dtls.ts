@@ -342,6 +342,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
    * @see tests/issue/927.test.ts "after a handover, an ICE restart with the new peer keeps receiving its DTLS on the previous selected pair"
    */
   private previousPairOfReplacedAssociation = false;
+  /** Started without SDP HPKE keys: DTLS-SRTP, also when they were preferred. */
+  private startedClassic = false;
 
   constructor(
     config: DtlsTransportConfig,
@@ -389,12 +391,14 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   /**
    * WARP: keep (instead of drop) media that arrives before authentication.
    * SDP HPKE: the peer may send SRTP as soon as it applied its answer, so media
-   * is kept until the answer brings the keys and start() begins delivery.
+   * is kept until the answer brings the keys and start() begins delivery. A
+   * transport that starts without them follows the WARP policy alone.
+   * @see tests/integrate/dtlsPqAuth.test.ts "sdp-hpke-preferred that fell back to a certificate follows warp.earlyMediaPolicy %s"
    */
   private get bufferEarlyMedia(): boolean {
     return (
       this.config.warp?.earlyMediaPolicy === "buffer" ||
-      usesSdpHpke(this.config.peerAuthentication)
+      (usesSdpHpke(this.config.peerAuthentication) && !this.startedClassic)
     );
   }
 
@@ -737,6 +741,11 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       !this.usesHpke
     ) {
       throw new Error("sdp-hpke-required: the transport has no SDP HPKE keys");
+    }
+    if (!this.usesHpke) {
+      const buffered = this.bufferEarlyMedia;
+      this.startedClassic = true;
+      if (buffered && !this.bufferEarlyMedia) this.mediaQueue.renew(false);
     }
 
     this.iceRoleAtStart = this.iceTransport.role;
@@ -1562,7 +1571,14 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     // 旧 generation・close 後・未認証 pair の media は配送も buffer もしない。
     if (this.isTerminated()) return;
     if (this.holdEarlyClientHello(ctx)) return;
-    this.syncConnectedAttempt();
+    // SDP HPKE media does not wait for DTLS, so an ICE restart during the
+    // handshake moves it to the new generation at once
+    // Test: tests/integrate/dtlsPqAuth.test.ts "an ICE restart by %s with %s while DTLS is blocked keeps SRTP flowing both ways"
+    if (this.usesHpke && this.attempts.current) {
+      this.syncAttemptToIceGeneration();
+    } else {
+      this.syncConnectedAttempt();
+    }
     const current = this.attempts.current;
     if (ctx.authenticated) this.previousPairOfReplacedAssociation = false;
     if (ctx.generation !== this.liveIceGeneration) return;

@@ -527,6 +527,7 @@ export class SdpHpkeSession {
     } catch (error) {
       throw invalid(`decapsulation failed (${(error as Error).message})`);
     }
+    this.dropOpened();
     this.opened = {
       keys: deriveKeys(exporter, {
         isRecipient: true,
@@ -540,8 +541,8 @@ export class SdpHpkeSession {
   /** The remote answer is applied: its keys, once, or undefined. */
   commitRemoteAnswer(answer: SessionDescription): SdpHpkeKeys | undefined {
     const { opened } = this;
-    this.opened = undefined;
     if (this.state !== "new" || !opened) {
+      this.dropOpened();
       this.endExchangeWithoutMedia(answer);
       return undefined;
     }
@@ -555,7 +556,11 @@ export class SdpHpkeSession {
   ) {
     this.offered?.key.destroy();
     this.offered = undefined;
-    // The keys now belong to the transport
+    // `keys` now belong to the transport; what another exchange left is erased
+    // Test: tests/pbt/sdpHpke/sdpHpkeProperty.test.ts "every key is handed over or erased by close()"
+    if (this.opened?.keys !== keys) this.dropOpened();
+    if (this.prepared?.keys !== keys) this.dropPrepared();
+    this.opened = undefined;
     this.prepared = undefined;
     if (keys && acceptedMedia(answer).length === 0) {
       // Both sides see that no transport was agreed: the next offer starts anew
