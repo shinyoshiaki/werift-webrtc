@@ -8,10 +8,9 @@ import { isIPv4, isIPv6 } from "../../../common/src/sansio";
  */
 export function ipAddressToBuffer(address: string): Buffer {
   if (isIPv4(address)) return Buffer.from(ipv4Bytes(address));
-  if (!isIPv6(address)) throw new Error(`Invalid ip address: ${address}`);
+  const text = withoutZone(address);
+  if (!isIPv6(text)) throw new Error(`Invalid ip address: ${address}`);
 
-  const zone = address.indexOf("%");
-  const text = zone === -1 ? address : address.slice(0, zone);
   const gap = text.indexOf("::");
   const head = ipv6Words(gap === -1 ? text : text.slice(0, gap));
   const tail = ipv6Words(gap === -1 ? "" : text.slice(gap + 2));
@@ -23,6 +22,16 @@ export function ipAddressToBuffer(address: string): Buffer {
     result.writeUInt16BE(tail[i], tailStart + i * 2);
   }
   return result;
+}
+
+/**
+ * The part before the zone ID. To be cut off before `isIPv6`, which like
+ * Node.js refuses zones such as `rmnet_data0`: the name of an interface may
+ * hold any character.
+ */
+function withoutZone(address: string): string {
+  const zone = address.indexOf("%");
+  return zone === -1 ? address : address.slice(0, zone);
 }
 
 function ipv4Bytes(address: string): number[] {
@@ -99,8 +108,9 @@ function hextets(buf: Buffer, from: number, to: number): string {
 export function canonicalIpAddress(address: string): string | undefined {
   // IPv4 has one text form.
   if (isIPv4(address)) return address;
-  if (!isIPv6(address)) return undefined;
-  const bytes = ipAddressToBuffer(address);
+  const text = withoutZone(address);
+  if (!isIPv6(text)) return undefined;
+  const bytes = ipAddressToBuffer(text);
   for (let i = 0; i < 10; i++) {
     if (bytes[i] !== 0) return bufferToIpAddress(bytes);
   }

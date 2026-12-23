@@ -121,6 +121,69 @@ function neighbour(random: SeededRandom, words: number[], ipv4: boolean) {
   return isMapped(other) === ipv4 ? other : undefined;
 }
 
+/**
+ * The outputs of one relayed connection whose host appends `zone` to every
+ * address, without what differs between two sessions (IDs and signatures).
+ */
+function relayWithZone(zone: string) {
+  const server = new FacadeServer();
+  const client: Address = [`fe80::1${zone}`, 50000];
+  const peer: Address = ["2001:db8::2", 40000];
+  const id = Buffer.alloc(12, 7);
+  const received = (outputs: Output[]) =>
+    outputs.map((output) => {
+      if (output.type === "send-client") {
+        const { data, ...rest } = output;
+        const message = parseMessage(data)!;
+        return {
+          ...rest,
+          class: message.messageClass,
+          relayed: message.getAttributeValue("XOR-RELAYED-ADDRESS"),
+          mapped: message.getAttributeValue("XOR-MAPPED-ADDRESS"),
+          peer: message.getAttributeValue("XOR-PEER-ADDRESS"),
+          data: message.getAttributeValue("DATA"),
+        };
+      }
+      if (output.type === "error" || output.type === "ignored") return output;
+      return { type: output.type };
+    });
+  const first = server.clientData("udp", client, allocateRequest(id));
+  const challenge = readChallenge(
+    (first[0] as Extract<Output, { type: "send-client" }>).data,
+  );
+  const allocated = server.clientData(
+    "udp",
+    client,
+    allocateRequest(id, challenge),
+  );
+  const bind = allocated[0];
+  if (bind?.type !== "bind-relay") throw new Error("no bind-relay");
+  const bound = server.relayBound(bind, [`2001:db8::1${zone}`, 49152]);
+  const permitted = server.clientData(
+    "udp",
+    client,
+    request(
+      methods.CREATE_PERMISSION,
+      id,
+      [["XOR-PEER-ADDRESS", peer]],
+      challenge,
+    ),
+  );
+  const relayed = server.relayPacket(
+    bind.relayId,
+    [`${peer[0]}${zone}`, peer[1]],
+    Buffer.from([1, 2, 3]),
+  );
+  const closed = server.clientClosed("udp", client);
+  server.free();
+  return {
+    clientData: [first, allocated, permitted].map(received),
+    relayBound: received(bound),
+    relayPacket: received(relayed),
+    clientClosed: received(closed),
+  };
+}
+
 class Scenario {
   readonly server = new FacadeServer();
   readonly transport: TransportName;
@@ -308,6 +371,22 @@ describe("addresses given to the product facade", propertyOptions(), () => {
     },
   );
 
+  test.each(["%rmnet_data0", "%pdp_ip0", "%br_lan", "%"])(
+    "the zone '%s' changes no output",
+    (zone) => {
+      // Arrange: zone を付けない host の出力
+      const expected = relayWithZone("");
+      // Act: 4 つの入口すべてに、zone を付けたアドレスを渡す
+      const outputs = relayWithZone(zone);
+      // Assert: 中継と切断まで進み、出力は zone なしのときと同じになる
+      expect(expected.relayPacket).toMatchObject([
+        { type: "send-client", peer: ["2001:db8::2", 40000] },
+      ]);
+      expect(expected.clientClosed).toEqual([{ type: "close-relay" }]);
+      expect(outputs).toEqual(expected);
+    },
+  );
+
   test("more addresses than the facade remembers change nothing", () => {
     // Arrange: 覚えておける件数（1024）を超えるアドレスの client
     const server = new FacadeServer();
@@ -334,7 +413,16 @@ describe("addresses given to the product facade", propertyOptions(), () => {
     // Arrange: 何もしていないセッションと、アドレスでない文字列
     const server = new FacadeServer();
     const data = Buffer.from([1]);
-    for (const ip of ["", "localhost", "1.2.3", "[::1]", "::1::", "%eth0"]) {
+    for (const ip of [
+      "",
+      "localhost",
+      "1.2.3",
+      "[::1]",
+      "::1::",
+      "::1::%a",
+      "192.0.2.1%eth0",
+      "%eth0",
+    ]) {
       const invalid: Address = [ip, 1];
       const bind = { allocationId: "a", relayId: "r" };
       // Act / Assert: どの入力も、何も処理せずに同じ結果のコードになる

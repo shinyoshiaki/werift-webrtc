@@ -146,6 +146,25 @@ class TurnSessionTest {
         }
     }
 
+    /** interface 名の zone は どの文字を含んでいても無視する */
+    @Test
+    fun anyZoneIsIgnored() {
+        TurnSession(testConfig).use { session ->
+            // Arrange: Android の interface 名が付いた IPv6 の client が Allocate を要求する
+            val client = Address("2001:db8::2%rmnet_data0", 50000)
+            val credentials = Credentials(session.exchange(firstAllocate(), client))
+            val requested = session.step(0.0, fromClient(credentials.allocate(), client))
+            val bind = assertIs<TurnOutput.BindRelay>(requested.single())
+            // Act: relay のアドレスも zone を付けたまま知らせる
+            val relay = Address("2001:db8::1%rmnet_data0", 49152)
+            val outputs = session.step(0.0, TurnInput.RelayBound(bind.allocationId, bind.relayId, relay))
+            // Assert: Allocate の成功の応答（0x0103）が、zone のない client のアドレスに返る
+            val response = assertIs<TurnOutput.SendClient>(outputs.single())
+            assertEquals(Address("2001:db8::2", 50000), response.address)
+            assertEquals(0x0103, messageType(response.data.toArray()))
+        }
+    }
+
     /** 出力が buffer に入らなければ広げて受け取る */
     @Test
     fun outputsLargerThanTheBuffer() {

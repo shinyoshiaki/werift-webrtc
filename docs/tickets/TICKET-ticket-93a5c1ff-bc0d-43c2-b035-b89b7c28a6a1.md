@@ -417,7 +417,7 @@ JVM の smoke は作らない。Kotlin は Rust の crate を通して使う（D
 
 ## 6. 自動レビューの指摘への対応（2026-12-22）
 
-**現在のコードの検証結果と、キューを使わない確認方法は 6.8 にある。** 6.1〜6.7 は、それぞれの時点の記録である。
+**現在のコードの検証結果と、キューを使わない確認方法は 6.9 にある。** 今回の変更が及ばない検証の結果は 6.8 にある。6.1〜6.7 は、それぞれの時点の記録である。
 
 | 指摘 | 対応 | 回帰テスト |
 | --- | --- | --- |
@@ -696,3 +696,57 @@ iOS のビルドは macOS でしかできないので（scriptc も、iOS の ar
 | `cd packages/ice-server && npx vitest run --retry=0 tests/pbt/ipText` | 71 passed | 2 秒 |
 
 未実行・未確認: `packages/ice` の全テスト（このブランチも、今回取り込んだ develop の差分も、`packages/ice` を変えていない）、ice-server の chrome-e2e、Firefox の E2E、`ip_nonlocal_bind=1` のテスト（前回の結果は 6.4.1）、`native:bench`。XCFramework の実際のビルドと、iOS・Android の実機は未確認のままである。
+
+### 6.9 zone ID の指摘への対応と検証（2026-12-23）
+
+**指摘**: `canonicalIpAddress` と `ipAddressToBuffer` が、zone を付けたままの文字列を `isIPv6` で検査していた。このため、`fe80::1%rmnet_data0`・`%pdp_ip0`・`%br_lan` のように `_` などを含む zone の付いたアドレスを拒否した。「zone ID は無視する」という `native/schema.json` と `native/README.md` の契約に反する。
+
+**対応**
+
+- `packages/ice-server/src/stun/ip.ts`: 最初の `%` より前を返す `withoutZone` を作り、両方の関数で `isIPv6` の検査の前に使う。空の zone（`fe80::1%`）も受け取る。IPv4 に付いた zone、`%` の前が空か壊れている文字列は、今までどおり拒否する。`isIPv6` と `isIpV6Address` は変えていない。
+- テスト: `spellIpv6` の zone を、空白・`/`・`:` を除く印字可能な ASCII の乱数（1〜15 文字）と、実際の interface 名にした。固定の例も足した（ipText 8 件、facade の 4 つの入口で出力を比べる 4 件、Kotlin の `anyZoneIsIgnored`）。
+- `native/README.md` と changelog に、zone の名前はどの文字を含んでいてもよいことを書いた。
+
+**修正前後の比較**（追加したテストは同じ。`--retry=0`）
+
+| テスト | 修正前の `ip.ts` | 修正後 |
+| --- | --- | --- |
+| ice-server の Vitest | 58 failed、114 passed | 172 passed |
+| native の `turnAddress` | 203 failed、4 passed | 207 passed |
+| Kotlin の `anyZoneIsIgnored` | 失敗（ほかの 15 件は成功） | 成功 |
+
+**検証**
+
+- **対象**: `ce4ff8822` に今回の変更を加えた作業ツリー（tree `871fac7fea2ff9f1317316e8fea823b410689d35`）。検証の後に変えたのは、このチケットだけである。検証の間に develop の取り込みはなかった。
+- **現在の HEAD に使えるかの確かめ方**: `git diff 871fac7fea2f HEAD -- packages native tools package.json package-lock.json` が空なら使える。
+
+すべて終了コード 0 だった（ログは `/tmp/v101/`）。
+
+| コマンド | 結果 | 時間 |
+| --- | --- | --- |
+| `npm run native:smoke`（archive を作り直す） | C 26 手順、Rust 55 passed（1 ignored）、Kotlin 16 件 | 33 秒 |
+| `npm run sans-io:scriptc` | 221 件、blocker 0、`--lib` の archive 7 個 | 55 秒 |
+| `npm run native:pbt:deep` | `turnAddress`・`turnStream`・`turnNodeHost` の計 900 件、失敗・flaky 0 | 15 秒 |
+| `npm run pbt:deep --workspace packages/ice-server` | 300 件、失敗・flaky 0 | 5 秒 |
+| `npm test --workspace packages/ice-server`（chrome-e2e を含む） | 172 passed、chrome-e2e 4 passed | 6 秒 |
+| `npm test --workspace packages/ice` | 3492 passed（15 skipped） | 32 秒 |
+| webrtc の `vitest run ./tests`（3 つの shard に分けて並行） | 7405 passed（218 skipped） | 最長 136 秒 |
+| `npm run type`、`npm run doc:check` | 成功 | 45 秒、13 秒 |
+
+`packages/ice` は ice-server の STUN のコーデックを通して `ip.ts` を使うので、ice と、その上の webrtc も実行した。
+
+キューを使わずに確かめられるコマンド（直接実行し、すべて終了コード 0）は次のとおり。
+
+| コマンド | 結果 | 時間 |
+| --- | --- | --- |
+| `cd packages/ice-server && npx vitest run --config ./vitest.config.mts` | 172 passed | 2 秒 |
+| `npm run native:check` | 生成物 6 件・fixture 26 手順・vector 328 行は最新、型は成功、475 passed、tools のテスト 7 passed | 13 秒 |
+| `npm run sans-io:check` | 221 件 OK | 2 秒未満 |
+
+**6.8 の結果を使うもの**: 6.8 の tree からの差分は、`packages`・`native`・`tools`・`package.json`・`package-lock.json` の範囲では、`packages/ice-server` の `src/stun/ip.ts` と `tests/pbt/ipText`、`native/README.md`、`native` のテスト 2 件だけである（`git diff --name-only acabcde997fe -- …` で確認）。
+
+- rtp・dtls・sctp・common のテストと、rtp の `pbt:deep`: `ip.ts` を使わない。
+- Rust の fmt・clippy、Swift のソースのテスト: Rust と Swift のソースは変えていない。
+- Chrome の E2E（`npm run e2e`）: `ip.ts` を通るが、今まで受け取っていたアドレスの結果は変わらない。
+
+**未実行・未確認**: 今回の archive での `native:smoke -- swift` と `native:package`（android、jvm）、`npm run e2e`、Firefox の E2E、`ip_nonlocal_bind=1` のテスト（前回の結果は 6.4.1）、`native:bench`。XCFramework の実際のビルドと、iOS・Android の実機は未確認のままである。

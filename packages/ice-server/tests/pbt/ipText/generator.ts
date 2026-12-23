@@ -73,10 +73,23 @@ export function spellIpv6(
     const [from, to] = random.pick(gaps);
     text = `${parts.slice(0, from).join(":")}::${parts.slice(to).join(":")}`;
   }
-  return random.chance(0.2)
-    ? `${text}%${random.pick(["eth0", "2", "wlan0.1", "en-0"])}`
-    : text;
+  return random.chance(0.2) ? `${text}%${zoneId(random)}` : text;
 }
+
+/** A zone ID is any interface name of the host, which may contain `_` or `%`. */
+function zoneId(random: SeededRandom): string {
+  if (random.chance(0.4)) {
+    return random.pick(["rmnet_data0", "pdp_ip0", "br_lan", "eth0"]);
+  }
+  return Array.from({ length: random.int(1, 16) }, () =>
+    random.pick(ZONE_CHARACTERS),
+  ).join("");
+}
+
+/** Printable ASCII without what Linux refuses in an interface name. */
+const ZONE_CHARACTERS = Array.from({ length: 0x7f - 0x21 }, (_, i) =>
+  String.fromCharCode(0x21 + i),
+).filter((character) => character !== "/" && character !== ":");
 
 /** Runs of two or more zeros. */
 export const zeroRuns = (words: readonly number[]) =>

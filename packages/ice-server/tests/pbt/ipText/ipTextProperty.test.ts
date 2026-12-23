@@ -24,7 +24,14 @@ const { cases, steps, title, seedSelected } = propertySeeds(
   "WERIFT_ICE_SERVER_IP_TEXT",
   { seeds: 50, steps: 100 },
 );
-const covered = { firstRunShorter: 0, equalRuns: 0, mapped: 0, zone: 0 };
+const covered = {
+  firstRunShorter: 0,
+  equalRuns: 0,
+  mapped: 0,
+  zone: 0,
+  /** Zone IDs that `isIPv6` of Node.js refuses. */
+  zoneNodeRefuses: 0,
+};
 
 const nodeText = (address: string) =>
   new SocketAddress({ address, family: "ipv6" }).address;
@@ -39,7 +46,8 @@ describe("IP address text", propertyOptions(), () => {
         const words = ipv6Words(random);
         const bytes = wordsToBytes(words);
         const spelled = spellIpv6(random, words);
-        expect(isIPv6(spelled), spelled).toBe(true);
+        // Node.js の isIPv6 は `_` などを含む zone を拒否するので、`%` の前だけを見る
+        expect(isIPv6(spelled.split("%")[0]), spelled).toBe(true);
         const expected = nodeText(words.map((w) => w.toString(16)).join(":"));
         // Act
         const parsed = ipAddressToBuffer(spelled);
@@ -59,6 +67,7 @@ describe("IP address text", propertyOptions(), () => {
         if (second && first.length === second.length) covered.equalRuns++;
         if (isMapped) covered.mapped++;
         if (spelled.includes("%")) covered.zone++;
+        if (!isIPv6(spelled)) covered.zoneNodeRefuses++;
       }
     },
   );
@@ -85,6 +94,24 @@ describe("IP address text", propertyOptions(), () => {
   });
 
   test.each([
+    ["fe80::1%rmnet_data0", "fe80::1"],
+    ["fe80::1%pdp_ip0", "fe80::1"],
+    ["fe80::1%br_lan", "fe80::1"],
+    ["fe80::1%wlan0@if3", "fe80::1"],
+    ["fe80::1%a%b", "fe80::1"],
+    ["fe80::1%", "fe80::1"],
+    ["::ffff:192.0.2.1%br_lan", "::ffff:192.0.2.1"],
+  ])("%s is %s, whatever the zone", (address, withoutZone) => {
+    // Act
+    const bytes = ipAddressToBuffer(address);
+    const canonical = canonicalIpAddress(address);
+    // Assert: zone のないアドレスと同じバイト列・同じ表記になる
+    expect(bytes).toEqual(ipAddressToBuffer(withoutZone));
+    expect(canonical).toBeDefined();
+    expect(canonical).toBe(canonicalIpAddress(withoutZone));
+  });
+
+  test.each([
     "",
     "localhost",
     "1.2.3",
@@ -92,6 +119,7 @@ describe("IP address text", propertyOptions(), () => {
     "192.0.2.1%eth0",
     "[::1]",
     "::1::",
+    "::1::%a",
     "1:2:3:4:5:6:7",
     "%eth0",
     " ::1",

@@ -95,7 +95,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 ### アドレスと listener
 
 - 入力の IP アドレスは、IPv4 / IPv6 のどの表記でもよい（`::` の有無と位置、大文字、先頭の 0）。ライブラリが 1 つの表記にそろえてから、メッセージの中のアドレスと比べる。
-  - zone ID（`%eth0`）は無視する。link-local の相手へ返す interface は、host が覚える。
+  - zone ID は無視する。IPv6 の `%` 以降をすべて捨てるので、zone の名前はどの文字を含んでいてもよい（`fe80::1%eth0`、`fe80::1%rmnet_data0`）。IPv4 には付けられない。link-local の相手へ返す interface は、host が覚える。
   - IPv4-mapped の IPv6（`::ffff:192.0.2.1`）は、IPv4 として扱う。dual-stack の socket で受けた IPv4 の相手を、そのまま渡せる。
 - 出力の IP アドレスは、そろえた後の表記である。入力に渡した文字列と同じとは限らないので、接続を探すときは、文字列ではなくアドレスとして比べる。IPv4-mapped でしか送れない socket では、IPv4 のアドレスを戻してから送る。
   - 例外は IPv6 の client の peer である。IPv6 の client は IPv4 の peer を IPv4-mapped でしか指定できないので、`sendRelay` の宛先は `::ffff:192.0.2.1` のままになる。IPv4 だけの relay socket から送るときは、IPv4 に直す。peer から届いた packet は、どちらの表記で渡してもよい。
