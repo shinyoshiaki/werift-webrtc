@@ -493,8 +493,6 @@ peer から relay にパケットが届き、TCP の client に ChannelData で�
 - 受信側は `keyExhausted` を返しません。認証前のパケットで鍵の更新を促さないためです。
 - module の状態（セッション表、`lastError`）が `native/slices/` にあります。ABI に handle がないためで、`packages/*/src` の外です。[native/slices/turnServer.mts:267](review-diff:native/slices/turnServer.mts:267)
 
-**本チケットで直していない、`develop` からある点**（後続プランの候補）: TURN の nonce の Map に上限がない、peer のアドレス種別を client と比べている、dual-stack の `NodeTurnServer` で IPv4 の client の CreatePermission が 443 になる。[docs/design/sans-io-followup-plan.md:319](review-file:docs/design/sans-io-followup-plan.md:320)
-
 **未確認**
 
 - zone ID の修正後は、ブラウザの E2E（`npm run e2e`）を流していません。修正前の内容では Chrome で成功しています。Firefox の E2E は実行していません。
