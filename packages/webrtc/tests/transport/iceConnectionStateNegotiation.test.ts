@@ -216,3 +216,53 @@ describe("iceConnectionState with a rejected m-line", () => {
     }
   });
 });
+
+// stop() only reserves the rejection for a later offer: the answer still
+// accepts the m-line (inactive), so the offerer waits for its transport.
+describe("a transceiver the answerer stopped before its answer", () => {
+  const rows = (["max-bundle", "max-compat", "disable"] as const).flatMap(
+    (bundlePolicy) =>
+      [
+        { kinds: ["audio"], stops: ["audio"] },
+        { kinds: ["audio", "video"], stops: ["audio", "video"] },
+        { kinds: ["audio", "video"], stops: ["audio"] },
+      ].map((row) => ({ bundlePolicy, ...row })),
+  );
+
+  test.each(rows)(
+    "a transceiver stopped before the answer still connects ($bundlePolicy, $kinds, stops $stops)",
+    async ({ bundlePolicy, kinds, stops }) => {
+      // Arrange: DataChannel を含まない offer を受けた answerer
+      const offerer = createLoopbackPeer({ bundlePolicy });
+      const answerer = createLoopbackPeer({ bundlePolicy });
+      const records = [offerer, answerer].map(recordIceConnectionStates);
+      for (const kind of kinds) {
+        offerer.addTransceiver(kind as "audio" | "video");
+      }
+      try {
+        await offerer.setLocalDescription(await offerer.createOffer());
+        await answerer.setRemoteDescription(offerer.localDescription!);
+
+        // Act: answer の作成前に transceiver を停止してから、answer を交換する
+        for (const transceiver of answerer.getTransceivers()) {
+          if (stops.includes(transceiver.kind)) transceiver.stop();
+        }
+        await answerer.setLocalDescription(await answerer.createAnswer());
+        await offerer.setRemoteDescription(answerer.localDescription!);
+
+        // Assert: answer はどの m-line も拒否していない (停止は次の offer で伝わる)
+        expect(answerer.localDescription!.sdp).not.toMatch(/^m=\S+ 0 /m);
+        // Assert: 停止した m-line の transport も含めて両側が接続する
+        await waitForConnected(offerer, answerer);
+        for (const [index, pc] of [offerer, answerer].entries()) {
+          expect(records[index].states).toEqual(["checking", "connected"]);
+          expect(
+            pc.getTransceivers().map((t) => t.dtlsTransport.state),
+          ).toEqual(kinds.map(() => "connected"));
+        }
+      } finally {
+        await Promise.all([offerer.close(), answerer.close()]);
+      }
+    },
+  );
+});

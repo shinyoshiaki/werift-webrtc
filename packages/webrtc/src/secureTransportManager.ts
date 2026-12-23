@@ -119,11 +119,13 @@ export class SecureTransportManager {
   }
 
   /**
-   * Every m-line of `transport` is rejected (or stopping) and its checks
-   * never started: it is kept for a later negotiation but connects nothing
-   * now, so no check starts on it and it must not hold `iceConnectionState`
-   * at "checking".
+   * Every m-line of `transport` is rejected and its checks never started: it
+   * is kept for a later negotiation but connects nothing now, so no check
+   * starts on it and it must not hold `iceConnectionState` at "checking".
+   * A transceiver that is only `stopping` is not rejected: the description
+   * in force still accepts its m-line (inactive), and the peer connects it.
    * Test: tests/transport/iceConnectionStateNegotiation.test.ts "a rejected m=application does not hold back connected ($bundlePolicy, BUNDLE line: $bundle)"
+   * Test: tests/transport/iceConnectionStateNegotiation.test.ts "a transceiver stopped before the answer still connects ($bundlePolicy, $kinds, stops $stops)"
    * @internal
    */
   isIdleRejected(transport: RTCDtlsTransport) {
@@ -136,10 +138,7 @@ export class SecureTransportManager {
       .getTransceivers()
       .some(
         (t) =>
-          t.dtlsTransport === transport &&
-          !t.stopped &&
-          !t.stopping &&
-          !t.pendingRejection,
+          t.dtlsTransport === transport && !t.stopped && !t.pendingRejection,
       );
   }
 
