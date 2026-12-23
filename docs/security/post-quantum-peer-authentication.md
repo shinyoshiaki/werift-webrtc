@@ -174,10 +174,10 @@ An experimental mode never ends with ECDSA or DTLS-SRTP, except for
 
 | | A1 / A2 | B |
 | --- | --- | --- |
-| Generated | One ML-DSA key pair per connection | One KEM key pair per connection, with the first offer |
+| Generated | One ML-DSA key pair per connection | One KEM key pair per exchange, with its first offer |
 | Kept | The private key for the life of the connection | The KEM private key until the first valid `a=hpke:enc` is opened; the PSK until DTLS authenticates; the SRTP keys until the transport closes |
 | Destroyed | With the connection | Overwritten at each of these points, and all of them on `close()`. The JavaScript runtime may still hold copies |
-| Renegotiation | Unchanged (`a=fingerprint` repeated) | `a=hpke:existing`; new keys are rejected |
+| Renegotiation | Unchanged (`a=fingerprint` repeated) | `a=hpke:existing`; new keys are rejected while the keyed transport is in use |
 | ICE restart | Same DTLS association and keys | Same |
 | Forward secrecy | Of the DTLS key exchange, for everything | DataChannels: of the DTLS key exchange as well. SRTP: only as long as the KEM private key was erased |
 
@@ -237,11 +237,25 @@ decisions as provisional.
 - *Names*: `MLKEM768-X25519` (KEM `0x647a` of draft-ietf-hpke-pq) and
   `HKDF-SHA256`; one KEM and one KDF only; session-level lines.
 - *`a=hpke:srtp`* is in the first offer and answer even without media, so media
-  can be added later with the same exchange.
+  can be added later with the same exchange. A description with RTP media but
+  no usable profile is rejected. The offered list is bound only into the SRTP
+  exporter context, as the draft describes it: if signaling removes one profile
+  from the list, DTLS still connects, but the SRTP keys differ and media stays
+  silent. Changing the profile the answer chose has the same effect.
 - *BUNDLE and re-adding media*: one transport only (`bundlePolicy:
   "max-bundle"`). The draft does not say how to avoid reusing SRTP keys when
   all media is removed and added again. werift keeps the same SRTP session,
-  with its packet counters, for the life of the transport.
+  with its packet counters, for the life of the transport. Once every m-line
+  was rejected the transport is gone, and the next offer carries a new
+  `a=hpke:pk`; the old keys are never moved to the new transport.
+  This exchange never falls back to a certificate, also in
+  `"sdp-hpke-preferred"`. If one side adds media while the offer or answer
+  that stops the last m-line is still in flight, the peers disagree about the
+  transport and later offers are rejected; add it after the negotiation. (With
+  certificates the new transport does not connect in this case either.)
+- *An answer that is lost or cannot be opened*: the answerer already uses its
+  keys, the offerer has none, and there is no re-keying. Later offers between
+  the two are rejected; create a new `RTCPeerConnection`.
 - *DTLS fails while SRTP runs*: the transport becomes `"failed"` and SRTP
   stops.
 - *Not supported*: a new key exchange on an existing transport, `pranswer`,

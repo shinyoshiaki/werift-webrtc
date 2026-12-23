@@ -1045,6 +1045,9 @@ export class RTCPeerConnection extends EventTarget {
       });
       if (sctp && sctpPosition) [sctp.mid, sctp.mLineIndex] = sctpPosition;
     }
+    if (this.signalingState === "stable") {
+      this.secureManager.restartHpkeWithoutTransport();
+    }
     this.secureManager.hpke?.describeOffer(description);
     const createdOffer = description.toJSON();
     this.lastCreatedOffer = createdOffer;
@@ -2379,7 +2382,12 @@ export class RTCPeerConnection extends EventTarget {
         const { hpke } = this.secureManager;
         if (!hpke) remoteSdp.hpke = [];
         else if (remoteSdp.type === "pranswer") throw hpkePranswerError();
-        else if (remoteSdp.type === "offer") hpke.assertRemoteOffer(remoteSdp);
+        else if (remoteSdp.type === "offer") {
+          if (this.signalingState === "stable") {
+            this.secureManager.restartHpkeWithoutTransport();
+          }
+          hpke.assertRemoteOffer(remoteSdp);
+        }
         // An answer / pranswer has its codecs judged during validation; the
         // plan validation judged is the plan applied.
         const { newAssociations, answerCodecPlan } =
@@ -2587,7 +2595,9 @@ export class RTCPeerConnection extends EventTarget {
           this.negotiation.settle();
           this.setSignalingState("have-remote-offer");
         } else if (remoteSdp.type === "answer") {
-          this.secureManager.installHpkeKeys(hpke?.commitRemoteAnswer());
+          this.secureManager.installHpkeKeys(
+            hpke?.commitRemoteAnswer(remoteSdp),
+          );
           this.sdpManager.applyRemoteDescription(remoteSdp);
           await this.negotiation.commit();
           this.assertOpenAfterYield();

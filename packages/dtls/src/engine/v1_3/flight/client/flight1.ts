@@ -71,7 +71,7 @@ export async function sendClientHello(
   // else retransmit: keep messageSeq
   ch.messageSeq = this.messageSeq;
 
-  if (this.externalPsk) {
+  if (this.requiresExternalPsk) {
     // CH2: message_hash(CH1) + HRR are in the transcript; CH1: nothing yet
     const prior = this.awaitingHrr ? this.transcript.bytes : Buffer.alloc(0);
     signPskBinder(this, ch, prior);
@@ -140,7 +140,7 @@ export function buildClientHelloExtensions(this: Dtls13Host): Extension[] {
     sigSchemes.push(0x0401); // rsa_pkcs1_sha256 for 1.2 peers only
   }
   // A PSK-only ClientHello takes no certificate (RFC 8446 §9.2)
-  if (!this.externalPsk) {
+  if (!this.requiresExternalPsk) {
     exts.push(SignatureAlgorithms.create(sigSchemes).extension);
   }
 
@@ -167,10 +167,11 @@ export function buildClientHelloExtensions(this: Dtls13Host): Extension[] {
     );
   }
 
-  if (this.externalPsk) {
+  if (this.requiresExternalPsk) {
     exts.push(pskKeyExchangeModesExtension());
     // MUST be the last extension (RFC 8446 §4.2.11)
-    exts.push(OfferedPsks.forExternalPsk(this.externalPsk.identity).extension);
+    const { identity } = this.usableExternalPsk();
+    exts.push(OfferedPsks.forExternalPsk(identity).extension);
   }
 
   return exts;

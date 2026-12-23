@@ -26,7 +26,9 @@ import type { SrtpKeyMaterial } from "./dtls-srtp";
  * - `a=hpke:srtp` is in every first offer, also without RTP media, and the
  *   answerer always chooses a profile, so nothing is exported later;
  * - one transport only (max-bundle), no pranswer, no re-keying: an offer with
- *   a new `hpke:pk` after the first exchange is rejected.
+ *   a new `hpke:pk` is rejected while the keyed transport exists. Once every
+ *   m-line was rejected, that transport is gone and the next offer starts a new
+ *   exchange, so keys never move to another transport.
  * @see docs/security/post-quantum-peer-authentication.md
  */
 
@@ -169,11 +171,12 @@ function deriveKeys(
   return { psk, srtp };
 }
 
+const acceptedMedia = (description: SessionDescription) =>
+  description.media.filter((media) => media.port !== 0 || media.bundleOnly);
+
 /** Every accepted m-line is in one BUNDLE group, so there is one transport. */
 function usesOneTransport(description: SessionDescription): boolean {
-  const accepted = description.media.filter(
-    (media) => media.port !== 0 || media.bundleOnly,
-  );
+  const accepted = acceptedMedia(description);
   if (accepted.length === 0) return true;
   return description.group.some(
     (group) =>
@@ -183,6 +186,28 @@ function usesOneTransport(description: SessionDescription): boolean {
       ),
   );
 }
+
+/**
+ * RTP media without an agreed profile would stay silent on a connected
+ * transport, because `use_srtp` is never negotiated with SDP HPKE.
+ */
+function assertMediaHasProfile(
+  description: SessionDescription,
+  profileName: string | undefined,
+): void {
+  const hasRtp = description.media.some(
+    ({ kind, port }) => kind !== "application" && port !== 0,
+  );
+  if (hasRtp && !profileName) {
+    throw invalid("RTP media without a usable a=hpke:srtp profile");
+  }
+}
+
+/** The answerer chooses by its own preference. */
+const chooseProfile = (offered: readonly string[]) =>
+  SRTP_PROFILE_NAMES.map(([name]) => name).find((name) =>
+    offered.includes(name),
+  );
 
 /** Without `a=hpke` keys the description must allow DTLS-SRTP (RFC 8842 §5.1). */
 function assertFingerprint(description: SessionDescription): void {
@@ -207,7 +232,7 @@ function removeFingerprints(description: SessionDescription): void {
 /**
  * Internal: the HPKE exchange of one RTCPeerConnection.
  * - `new`: nothing agreed yet; offers carry a public key.
- * - `established`: keys exist for the lifetime of the connection; every
+ * - `established`: keys exist for the lifetime of the keyed transport; every
  *   description says `a=hpke:existing` and carries no fingerprint.
  * - `classic`: the first exchange ended without HPKE (preferred mode only);
  *   the connection stays on DTLS-SRTP with fingerprints.
@@ -217,7 +242,11 @@ function removeFingerprints(description: SessionDescription): void {
  * check a description throw before anything changed.
  */
 export class SdpHpkeSession {
-  private readonly required: boolean;
+  /**
+   * No classic authentication. Also set by the first established exchange: a
+   * later one (new transport) must not fall back to a certificate either.
+   */
+  private required: boolean;
   private state: "new" | "established" | "classic" = "new";
   /** Offerer: key pair of the offers created until one is answered. */
   private offered?: { key: HpkeRecipientKey; lines: string[] };
@@ -238,6 +267,18 @@ export class SdpHpkeSession {
 
   get established(): boolean {
     return this.state === "established";
+  }
+
+  /**
+   * Before an offer in the stable state: keys belong to one transport. When no
+   * m-line uses it any more, `existing` would leave a new transport without
+   * keys, so the next offer / answer is a first exchange again.
+   * @see tests/integrate/dtlsPqAuth.test.ts "%s: media added again after every m-line was stopped gets a new key exchange"
+   */
+  restartWithoutTransport(hasKeyedTransport: boolean): void {
+    if (this.state !== "established" || hasKeyedTransport) return;
+    this.state = "new";
+    this.profileName = undefined;
   }
 
   private get existingLines(): string[] {
@@ -316,7 +357,8 @@ export class SdpHpkeSession {
     if (!usable && lines.existing) {
       throw invalid("a=hpke:existing without established keys");
     }
-    if (!usable) assertFingerprint(offer);
+    if (usable) assertMediaHasProfile(offer, chooseProfile(lines.srtp ?? []));
+    else assertFingerprint(offer);
   }
 
   private assertExisting(description: SessionDescription, lines: HpkeLines) {
@@ -337,6 +379,9 @@ export class SdpHpkeSession {
     ) {
       throw invalid("the SRTP protection profile changed");
     }
+    assertMediaHasProfile(description, this.profileName);
+    // Never authenticate a transport with a certificate next to existing keys
+    removeFingerprints(description);
   }
 
   /** Add the `a=hpke` lines of a created answer to `offer`. */
@@ -360,9 +405,7 @@ export class SdpHpkeSession {
         infoOf(lines.pk, tag),
       );
       const offeredProfiles = lines.srtp ?? [];
-      const profileName = SRTP_PROFILE_NAMES.map(([name]) => name).find(
-        (name) => offeredProfiles.includes(name),
-      );
+      const profileName = chooseProfile(offeredProfiles);
       this.prepared = {
         offer: key,
         lines: [
@@ -411,7 +454,7 @@ export class SdpHpkeSession {
   commitLocalAnswer(answer: SessionDescription): SdpHpkeKeys | undefined {
     if (this.state !== "new") return undefined;
     const prepared = answer.hpke.length ? this.prepared : undefined;
-    return this.settle(prepared?.keys, prepared?.profileName);
+    return this.settle(answer, prepared?.keys, prepared?.profileName);
   }
 
   /**
@@ -438,6 +481,7 @@ export class SdpHpkeSession {
         );
       }
       assertFingerprint(answer);
+      this.dropOpened();
       this.opened = {};
       return;
     }
@@ -455,6 +499,7 @@ export class SdpHpkeSession {
     ) {
       throw invalid("the answer chose an SRTP profile that was not offered");
     }
+    assertMediaHasProfile(answer, profileName);
     if (!usesOneTransport(answer)) {
       throw invalid("the answer does not use a single BUNDLE transport");
     }
@@ -481,21 +526,37 @@ export class SdpHpkeSession {
   }
 
   /** The remote answer is applied: its keys, once, or undefined. */
-  commitRemoteAnswer(): SdpHpkeKeys | undefined {
+  commitRemoteAnswer(answer: SessionDescription): SdpHpkeKeys | undefined {
     const { opened } = this;
     this.opened = undefined;
     if (this.state !== "new" || !opened) return undefined;
-    return this.settle(opened.keys, opened.profileName);
+    return this.settle(answer, opened.keys, opened.profileName);
   }
 
-  private settle(keys: SdpHpkeKeys | undefined, profileName?: string) {
-    this.state = keys ? "established" : "classic";
-    this.profileName = profileName;
+  private settle(
+    answer: SessionDescription,
+    keys: SdpHpkeKeys | undefined,
+    profileName?: string,
+  ) {
     this.offered?.key.destroy();
     this.offered = undefined;
     // The keys now belong to the transport
     this.prepared = undefined;
+    if (keys && acceptedMedia(answer).length === 0) {
+      // Both sides see that no transport was agreed: the next offer starts anew
+      destroyHpkeKeys(keys);
+      return undefined;
+    }
+    this.state = keys ? "established" : "classic";
+    if (keys) this.required = true;
+    this.profileName = profileName;
     return keys;
+  }
+
+  /** Keys of an opened answer that was never applied. */
+  private dropOpened(): void {
+    if (this.opened?.keys) destroyHpkeKeys(this.opened.keys);
+    this.opened = undefined;
   }
 
   private dropPrepared(): void {
@@ -507,8 +568,7 @@ export class SdpHpkeSession {
   close(): void {
     this.offered?.key.destroy();
     this.offered = undefined;
-    if (this.opened?.keys) destroyHpkeKeys(this.opened.keys);
-    this.opened = undefined;
+    this.dropOpened();
     this.dropPrepared();
   }
 }

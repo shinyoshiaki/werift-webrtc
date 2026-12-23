@@ -516,9 +516,10 @@ export interface PeerConfig {
      * - `"sdp-hpke-preferred"`, `"sdp-hpke-required"`: SRTP keys and a DTLS 1.3
      *   PSK from an ML-KEM-768 + X25519 key encapsulation in the offer and
      *   answer (`a=hpke`), no certificate; SRTP starts before DTLS completes.
-     *   The first exchange decides for the connection: `preferred` continues
+     *   The first exchange decides for its transport: `preferred` continues
      *   with `"classic"` when the peer does not use `a=hpke`, `required` rejects
-     *   its description. Afterwards nothing falls back. Needs DTLS 1.3
+     *   its description. Afterwards nothing falls back, not even in the new
+     *   exchange that follows when every m-line was stopped. Needs DTLS 1.3
      *   (`required`: only 1.3), `bundlePolicy: "max-bundle"`, no `sped`, and
      *   ML-KEM-768 in `node:crypto` (`isX25519MLKEM768Supported()`).
      *

@@ -191,8 +191,9 @@ export class Dtls13ConnectionBase {
   /** Scheme of the peer's verified CertificateVerify. */
   peerSignatureScheme?: number;
   /**
-   * External PSK this connection requires; a private copy, erased once the
-   * handshake secret is derived or the connection ends.
+   * Private copy of `options.externalPsk`, erased once the handshake no longer
+   * needs it or the connection ends. Decide by {@link requiresExternalPsk}, not
+   * by this field, whether the connection authenticates with a PSK.
    */
   externalPsk?: ExternalPsk;
   /** The peer proved the external PSK's selection / binder; no certificates. */
@@ -960,6 +961,21 @@ export class Dtls13ConnectionBase {
   getSendAddr(): [string, number] | undefined {
     // Prefer pinned/provisional peerAddr; pending HRR reply-to; current source
     return this.peerAddr ?? this.pendingFlightReplyTo ?? this.currentPeerAddr;
+  }
+
+  /** The PSK is this connection's only authentication, also once it is erased. */
+  get requiresExternalPsk(): boolean {
+    return this.options.externalPsk !== undefined;
+  }
+
+  /**
+   * The PSK while a handshake may use it. Throws once it is erased, so a late
+   * hello can never continue with an empty PSK, which any peer knows.
+   * @see tests/e2e/self13_psk.test.ts "after a failed ServerHello send, a client without the PSK is still rejected"
+   */
+  usableExternalPsk(): ExternalPsk {
+    if (!this.externalPsk) throw new Error("external PSK already erased");
+    return this.externalPsk;
   }
 
   /** Erase the external PSK; {@link pskSelected} keeps the outcome. */

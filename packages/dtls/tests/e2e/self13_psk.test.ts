@@ -1,7 +1,8 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { DtlsVersion } from "../../src";
 import { OfferedPsks } from "../../src/handshake/extensions/preSharedKey";
+import { SignatureAlgorithms } from "../../src/handshake/extensions/signatureAlgorithms";
 import { ClientHello } from "../../src/handshake/message/client/hello";
 import { ServerHello } from "../../src/handshake/message/server/hello";
 import {
@@ -29,9 +30,11 @@ import {
   createHandshakeTamper,
   dtls13Engine,
   flipByte,
+  observeDtlsPair,
   PairedTransport,
   seededLoss,
   settlePairedTransport,
+  waitUntil,
 } from "../utils";
 
 const PRE_SHARED_KEY = 41;
@@ -236,40 +239,46 @@ describe("e2e/self13 external PSK (experimental)", () => {
         const last = ch.extensions.at(-1)!;
         last.data = flipByte(last.data, -1);
       },
+      /binder verification failed/,
     ],
     [
       "the random (covered by the binder)",
       (ch: ClientHello) => {
         ch.random.random_bytes = flipByte(ch.random.random_bytes, 0);
       },
+      /binder verification failed/,
     ],
     [
       "the order (pre_shared_key first)",
       (ch: ClientHello) => {
         ch.extensions.unshift(ch.extensions.pop()!);
       },
+      /not the last extension/,
     ],
     [
       "the mode (psk_ke only)",
       (ch: ClientHello) => {
         ch.extensions.find((e) => e.type === 45)!.data = Buffer.from([1, 0]);
       },
+      /does not support psk_dhe_ke/,
     ],
     [
       "psk_key_exchange_modes removed",
       (ch: ClientHello) => {
         ch.extensions = ch.extensions.filter((e) => e.type !== 45);
       },
+      /without psk_key_exchange_modes/,
     ],
     [
       "pre_shared_key removed",
       (ch: ClientHello) => {
         ch.extensions.pop();
       },
+      /offers no pre_shared_key/,
     ],
-  ])(
+  ] as [string, (ch: ClientHello) => void, RegExp][])(
     "a ClientHello changed on the path is rejected: %s",
-    async (_name, change) => {
+    async (_name, change, message) => {
       // Arrange: 1 datagram に収まる X25519 の ClientHello を経路上で書き換える
       const groups = { namedGroups: groupModes.classic };
       const pair = createPqAuthPair({
@@ -287,11 +296,8 @@ describe("e2e/self13 external PSK (experimental)", () => {
         },
       });
       try {
-        // Act / Assert
-        await expectNotConnected(
-          pair,
-          /decrypt_error|illegal_parameter|handshake_failure|missing_extension/,
-        );
+        // Act / Assert: binder の不一致に紛れず、その検査自体が理由で拒否される
+        await expectNotConnected(pair, message);
         expect(changed).toBeGreaterThan(0);
       } finally {
         await closePair(pair);
@@ -329,8 +335,8 @@ describe("e2e/self13 external PSK (experimental)", () => {
     }
   });
 
-  test("a PSK client rejects a server that answers with a certificate handshake", async () => {
-    // Arrange: server は PSK を知らず、signature_algorithms がなくても証明書で応答しようとする
+  test("a certificate server rejects a PSK client", async () => {
+    // Arrange: server は PSK を知らず、client は signature_algorithms を送らない
     const pair = createPqAuthPair({
       client: pskOptions(),
       server: classicOptions(),
@@ -341,6 +347,103 @@ describe("e2e/self13 external PSK (experimental)", () => {
     } finally {
       await closePair(pair);
     }
+  });
+
+  test("a ServerHello that selects an identity that was not offered fails the PSK client", async () => {
+    // Arrange: 経路上で selected_identity を 0 から 1 に書き換える
+    const groups = { namedGroups: groupModes.classic };
+    const pair = createPqAuthPair({
+      client: pskOptions(groups),
+      server: pskOptions(groups),
+    });
+    pair.serverTransport.impair = createHandshakeTamper({
+      msgType: SERVER_HELLO,
+      mutate: (body) => {
+        const hello = ServerHello.deSerialize(body);
+        hello.extensions.find((e) => e.type === PRE_SHARED_KEY)!.data =
+          Buffer.from([0, 1]);
+        return hello.serialize();
+      },
+    });
+    try {
+      // Act / Assert
+      await expectNotConnected(pair, /selected_identity 1 was not offered/);
+    } finally {
+      await closePair(pair);
+    }
+  });
+
+  describe("after a failed ServerHello send", () => {
+    /** PSK の binder を検証した server の ServerHello 送信を一度失敗させる。 */
+    const failFirstServerFlight = async () => {
+      const pair = createPqAuthPair({
+        client: pskOptions(),
+        server: pskOptions(),
+      });
+      const seen = observeDtlsPair(pair);
+      pair.serverTransport.sendBehavior = "reject";
+      void pair.client.connect().catch(() => {});
+      await waitUntil(() => pair.serverTransport.sent.length > 0);
+      await settlePairedTransport();
+      pair.serverTransport.sendBehavior = "deliver";
+      return { pair, seen };
+    };
+
+    test("after a failed ServerHello send, a client without the PSK is still rejected", async () => {
+      // Arrange: 正規の client は沈黙し、PSK を知らない相手が空の PSK（0 埋め）と
+      // signature_algorithms を付けた ClientHello を送る
+      const { pair, seen } = await failFirstServerFlight();
+      pair.clientTransport.closed = true;
+      const transport = new PairedTransport();
+      transport.peer = pair.serverTransport;
+      pair.serverTransport.peer = transport;
+      const attacker = createDtlsClientInternal({
+        ...pskOptions({ externalPsk: { ...PSK, key: Buffer.alloc(32) } }),
+        transport,
+      });
+      const engine = dtls13Engine(attacker);
+      const build = engine.buildClientHelloExtensions.bind(engine);
+      vi.spyOn(engine, "buildClientHelloExtensions").mockImplementation(() => [
+        SignatureAlgorithms.create([0x0403, 0x0804]).extension,
+        ...build(),
+      ]);
+      try {
+        // Act
+        void attacker.connect().catch(() => {});
+        await waitUntil(() => seen.serverErrors.length > 0);
+        await settlePairedTransport();
+
+        // Assert: binder を検査し直して拒否し、認証済みとも報告しない
+        expect(seen.serverErrors.map(String).join()).toMatch(
+          /binder verification failed/,
+        );
+        expect(seen.serverConnected).toBe(false);
+        expect(pair.server.peerAuthentication).toBeUndefined();
+      } finally {
+        await attacker.close().catch(() => {});
+        await closePair(pair);
+      }
+    });
+
+    test("after a failed ServerHello send, the client's retransmission connects", async () => {
+      // Arrange
+      const { pair, seen } = await failFirstServerFlight();
+      try {
+        // Act: 正規の client が ClientHello を再送する
+        await waitUntil(
+          () =>
+            (seen.clientConnected && seen.serverConnected) ||
+            seen.serverErrors.length > 0,
+        );
+
+        // Assert: 同じ PSK で成立し、完了後は server に PSK が残らない
+        expect(seen.serverErrors).toEqual([]);
+        expect(await echo(pair, seen)).toEqual(["ping", "pong"]);
+        expect(dtls13Engine(pair.server).externalPsk).toBeUndefined();
+      } finally {
+        await closePair(pair);
+      }
+    });
   });
 
   test("a ServerHello without pre_shared_key fails the PSK client", async () => {

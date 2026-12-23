@@ -104,7 +104,14 @@ export class SecureTransportManager {
     return this.hpkeSession;
   }
 
-  /** Hand the keys of the first exchange to the one (max-bundle) transport. */
+  /** Before an offer is created or applied in the stable state. */
+  restartHpkeWithoutTransport() {
+    this.hpkeSession?.restartWithoutTransport(
+      this.dtlsTransports.some((transport) => transport.usesHpke),
+    );
+  }
+
+  /** Hand the keys of an exchange to the one (max-bundle) transport. */
   installHpkeKeys(keys: SdpHpkeKeys | undefined) {
     if (!keys) return;
     const [transport] = this.dtlsTransports;

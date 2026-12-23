@@ -725,6 +725,13 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (!this.hasRemoteParameters) {
       throw new Error("remote fingerprint not exist");
     }
+    // Whatever led here, "required" never authenticates with a certificate
+    if (
+      this.config.peerAuthentication === "sdp-hpke-required" &&
+      !this.usesHpke
+    ) {
+      throw new Error("sdp-hpke-required: the transport has no SDP HPKE keys");
+    }
 
     this.iceRoleAtStart = this.iceTransport.role;
     if (this.role === "auto") {

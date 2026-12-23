@@ -98,7 +98,7 @@ export async function onServerHello(
 
   const allowed = isHrr
     ? HRR_ALLOWED_EXTS
-    : this.externalPsk
+    : this.requiresExternalPsk
       ? PSK_SERVER_HELLO_ALLOWED_EXTS
       : SERVER_HELLO_ALLOWED_EXTS;
   for (const ext of sh.extensions) {
@@ -205,7 +205,7 @@ export async function onServerHello(
     );
   }
 
-  if (this.externalPsk) assertServerSelectedPsk(this, sh.extensions);
+  if (this.requiresExternalPsk) assertServerSelectedPsk(this, sh.extensions);
 
   const ksExt = sh.extensions.find((e) => e.type === KeyShare.type);
   if (!ksExt) {
@@ -252,7 +252,7 @@ export async function onServerHello(
   const hsSecrets = this.keySchedule.deriveHandshakeSecrets(
     shared,
     this.transcript.bytes,
-    this.externalPsk?.key,
+    this.requiresExternalPsk ? this.usableExternalPsk().key : undefined,
   );
   this.dropExternalPsk();
   this.handshakeSecret = hsSecrets.handshakeSecret;

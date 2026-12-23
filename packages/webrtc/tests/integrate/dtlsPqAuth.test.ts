@@ -2,6 +2,7 @@ import {
   type DtlsPeerAuthentication,
   DtlsVersion,
   isMlDsa44Supported,
+  RTCDtlsParameters,
   RTCDtlsTransport,
   RTCPeerConnection,
   type RTCPeerConnectionConfig,
@@ -706,6 +707,227 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         }
       },
       30_000,
+    );
+
+    test.each(["sdp-hpke-required", "sdp-hpke-preferred"] as const)(
+      "%s: media added again after every m-line was stopped gets a new key exchange",
+      async (mode) => {
+        // Arrange: 映像だけで接続し、唯一の m-line を止めて transport をなくす
+        const { pc1, pc2, close } = createPeerAuthenticationPeers(mode, mode);
+        try {
+          const first = addVideo(pc1);
+          const { answer: firstAnswer } = await negotiateRewriting(pc1, pc2);
+          await waitForConnectionState(pc1, "connected", 10_000);
+          first.transceiver.stop();
+          await exchangeOfferAnswer(pc1, pc2);
+          expect(pc1.dtlsTransports).toEqual([]);
+
+          // Act: 反対側から映像を足し直す
+          const at2 = addVideo(pc2);
+          const at1 = addVideo(pc1);
+          await exchangeOfferAnswer(pc2, pc1);
+
+          // Assert: existing ではなく新しい鍵交換になり、preferred でも fingerprint は戻らない
+          const offer = pc2.localDescription!.sdp;
+          const answer = pc1.localDescription!.sdp;
+          expect(hpkeFormsOf(offer)).toEqual(["pk", "srtp"]);
+          expect(hasFingerprint(offer)).toBe(false);
+          expect(hpkeFormsOf(answer)).toEqual(["enc", "srtp"]);
+          expect(hasFingerprint(answer)).toBe(false);
+          expect(answer.match(/^a=hpke:enc.*$/m)?.[0]).not.toBe(
+            firstAnswer.match(/^a=hpke:enc.*$/m)?.[0],
+          );
+
+          // Assert: 新しい transport も PSK で認証され、映像が届く
+          const rtp = await sendRtpUntil(at2.track, "again", at1.received);
+          expect(rtp.toString()).toBe("again");
+          for (const pc of [pc1, pc2]) {
+            await waitUntil(
+              () => pc.dtlsTransports[0].state === "connected",
+              "DTLS did not connect",
+            );
+            expect((await transportStatsOf(pc)).warpPeerAuthentication).toBe(
+              "psk",
+            );
+          }
+        } finally {
+          await close();
+        }
+      },
+      30_000,
+    );
+
+    test.each(["sdp-hpke-required", "sdp-hpke-preferred"] as const)(
+      "%s: a DataChannel added after a first exchange without m-lines connects",
+      async (mode) => {
+        // Arrange: m-line のない offer / answer を先に交換する
+        const { pc1, pc2, close } = createPeerAuthenticationPeers(mode, mode);
+        try {
+          await negotiateRewriting(pc1, pc2);
+
+          // Act
+          pc1.createDataChannel("dc");
+          await exchangeOfferAnswer(pc1, pc2);
+
+          // Assert: DTLS まで成立し、PSK で認証される
+          for (const pc of [pc1, pc2]) {
+            await waitUntil(
+              () => pc.dtlsTransports[0].state === "connected",
+              "DTLS did not connect",
+            );
+            expect((await transportStatsOf(pc)).warpPeerAuthentication).toBe(
+              "psk",
+            );
+          }
+        } finally {
+          await close();
+        }
+      },
+      30_000,
+    );
+
+    test("sdp-hpke-preferred: after an established exchange, a new one without a=hpke is rejected", async () => {
+      // Arrange: HPKE で接続した後、唯一の m-line を止める
+      const { pc1, pc2, close } = createPeerAuthenticationPeers(
+        "sdp-hpke-preferred",
+        "sdp-hpke-preferred",
+      );
+      try {
+        const { transceiver } = addVideo(pc1);
+        await negotiateRewriting(pc1, pc2);
+        await waitForConnectionState(pc1, "connected", 10_000);
+        transceiver.stop();
+        await exchangeOfferAnswer(pc1, pc2);
+        const certificate = await RTCDtlsTransport.generateCertificate();
+        const [{ algorithm, value }] = certificate.getFingerprints();
+
+        // Act: 経路上で a=hpke を fingerprint に置き換えた offer で映像を足し直す
+        addVideo(pc1);
+        await pc1.setLocalDescription(await pc1.createOffer());
+        const applied = pc2.setRemoteDescription({
+          type: "offer",
+          sdp: removeLines(/^a=hpke:/)(pc1.localDescription!.sdp).replace(
+            /^a=setup:/m,
+            `a=fingerprint:${algorithm} ${value}\r\na=setup:`,
+          ),
+        });
+
+        // Assert: 一度 PSK で認証した接続は証明書認証へ戻らない
+        await expect(applied).rejects.toThrow(/fingerprint is not accepted/);
+      } finally {
+        await close();
+      }
+    }, 30_000);
+
+    test("a DataChannel the answerer adds before an answer without m-lines connects with the next offer", async () => {
+      // Arrange: 空の offer を受けた側が、answer の前に DataChannel を作る
+      const { pc1, pc2, close } = createPeerAuthenticationPeers(
+        "sdp-hpke-required",
+        "sdp-hpke-required",
+      );
+      try {
+        await pc1.setLocalDescription(await pc1.createOffer());
+        await pc2.setRemoteDescription(pc1.localDescription!);
+        pc2.createDataChannel("dc");
+        await pc2.setLocalDescription(await pc2.createAnswer());
+        await pc1.setRemoteDescription(pc2.localDescription!);
+
+        // Act
+        await negotiateRewriting(pc2, pc1);
+
+        // Assert: 両側とも最初の鍵を捨て、新しい鍵交換で接続する
+        for (const pc of [pc1, pc2]) {
+          await waitUntil(
+            () => pc.dtlsTransports[0].state === "connected",
+            "DTLS did not connect",
+          );
+          expect((await transportStatsOf(pc)).warpPeerAuthentication).toBe(
+            "psk",
+          );
+        }
+      } finally {
+        await close();
+      }
+    }, 30_000);
+
+    test("sdp-hpke-required: a transport without SDP HPKE keys refuses to start with a fingerprint", async () => {
+      // Arrange: 交渉を経ずに、fingerprint だけを受け取った transport
+      const { pc1, close } = createPeerAuthenticationPeers(
+        "sdp-hpke-required",
+        "sdp-hpke-required",
+      );
+      try {
+        pc1.createDataChannel("dc");
+        const [transport] = pc1.dtlsTransports;
+        const certificate = await RTCDtlsTransport.generateCertificate();
+        transport.setRemoteParams(
+          new RTCDtlsParameters(certificate.getFingerprints(), "client"),
+        );
+
+        // Act / Assert
+        await expect(transport.start()).rejects.toThrow(/no SDP HPKE keys/);
+        expect(transport.state).toBe("new");
+      } finally {
+        await close();
+      }
+    });
+
+    test("a fingerprint added next to a=hpke:existing is not used", async () => {
+      // Arrange: 接続済みの再 offer に、経路上で fingerprint を足す
+      const { pc1, pc2, close } = createPeerAuthenticationPeers(
+        "sdp-hpke-preferred",
+        "sdp-hpke-preferred",
+      );
+      try {
+        const { dc1, dc2 } = await connectWithMediaAndDataChannel(pc1, pc2);
+        const certificate = await RTCDtlsTransport.generateCertificate();
+        const [{ algorithm, value }] = certificate.getFingerprints();
+        await pc1.setLocalDescription(await pc1.createOffer());
+
+        // Act
+        await pc2.setRemoteDescription({
+          type: "offer",
+          sdp: pc1.localDescription!.sdp.replace(
+            /^a=setup:/m,
+            `a=fingerprint:${algorithm} ${value}\r\na=setup:`,
+          ),
+        });
+        await pc2.setLocalDescription(await pc2.createAnswer());
+        await pc1.setRemoteDescription(pc2.localDescription!);
+
+        // Assert: fingerprint は取り込まれず、PSK の接続がそのまま続く
+        expect(hasFingerprint(pc2.remoteDescription!.sdp)).toBe(false);
+        expect(await roundTrip(dc1, dc2, "alive")).toBe("alive");
+        expect((await transportStatsOf(pc2)).warpPeerAuthentication).toBe(
+          "psk",
+        );
+      } finally {
+        await close();
+      }
+    }, 30_000);
+
+    test.each([
+      ["the offer", { offer: removeLines(/^a=hpke:srtp/) }],
+      ["the answer", { answer: removeLines(/^a=hpke:srtp/) }],
+    ])(
+      "video with a=hpke:srtp removed from %s is rejected instead of staying silent",
+      async (_name, rewrite) => {
+        // Arrange
+        const { pc1, pc2, close } = createPeerAuthenticationPeers(
+          "sdp-hpke-required",
+          "sdp-hpke-required",
+        );
+        try {
+          addVideo(pc1);
+
+          // Act / Assert
+          await expect(negotiateRewriting(pc1, pc2, rewrite)).rejects.toThrow(
+            /without a usable a=hpke:srtp profile/,
+          );
+        } finally {
+          await close();
+        }
+      },
     );
 
     test("changing the a=hpke lines of a local description is an InvalidModificationError", async () => {

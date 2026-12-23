@@ -153,7 +153,7 @@ describe("SDP HPKE exchange (property)", propertyOptions(), () => {
         let offerKeys: SdpHpkeKeys | undefined;
         try {
           offerer.openRemoteAnswer(received);
-          offerKeys = offerer.commitRemoteAnswer();
+          offerKeys = offerer.commitRemoteAnswer(received);
         } catch {
           expect(untouched).toBe(false);
           continue;
@@ -165,7 +165,7 @@ describe("SDP HPKE exchange (property)", propertyOptions(), () => {
           expect(hasFingerprint(received)).toBeTruthy();
           continue;
         }
-        expect(offerer.commitRemoteAnswer()).toBeUndefined();
+        expect(offerer.commitRemoteAnswer(received)).toBeUndefined();
 
         // Assert: 無改変なら同じ鍵、改変が通っても PSK か SRTP 鍵が食い違う
         const agreed =

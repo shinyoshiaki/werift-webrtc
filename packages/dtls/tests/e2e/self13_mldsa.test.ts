@@ -20,9 +20,11 @@ import {
 } from "../pqAuth13";
 import {
   certificateOptions,
+  dtls13Engine,
   PairedTransport,
   seededLoss,
   settlePairedTransport,
+  waitUntil,
 } from "../utils";
 
 const { mldsa44 } = SignatureScheme13;
@@ -162,6 +164,42 @@ describe("e2e/self13 ML-DSA-44 peer authentication (experimental)", () => {
         /CertificateVerify|signature/i,
       );
       expect(seen.clientConnected || seen.serverConnected).toBe(false);
+    } finally {
+      await closePair(pair);
+    }
+  });
+
+  test("an ECDSA CertificateVerify from a client that ignores CertificateRequest is rejected", async () => {
+    // Arrange: mldsa44 も提示するが、CertificateRequest を無視して ECDSA で署名する client
+    const { ecdsa_secp256r1_sha256 } = SignatureScheme13;
+    const pair = createPqAuthPair({
+      client: classicOptions({
+        ...certificateOptions("ec"),
+        signatureSchemes: [mldsa44, ecdsa_secp256r1_sha256],
+      }),
+      server: mlDsaOptions({ certificateRequest: true }),
+    });
+    const ignoreRequest = (property: string, value: unknown) =>
+      Object.defineProperty(dtls13Engine(pair.client), property, {
+        get: () => value,
+        set: () => {},
+      });
+    ignoreRequest("certificateRequestSignatureSchemes", [
+      ecdsa_secp256r1_sha256,
+    ]);
+    ignoreRequest("presentClientCertificate", true);
+    try {
+      // Act
+      const seen = await runHandshake(pair);
+      await waitUntil(() => seen.serverErrors.length > 0);
+      await settlePairedTransport();
+
+      // Assert: server が CertificateVerify の方式を理由に失敗し、接続しない
+      expect(seen.serverErrors.map(String).join()).toMatch(
+        /CertificateVerify algorithm 0x403 not negotiated/,
+      );
+      expect(seen.serverConnected).toBe(false);
+      expect(pair.server.peerAuthentication).toBeUndefined();
     } finally {
       await closePair(pair);
     }

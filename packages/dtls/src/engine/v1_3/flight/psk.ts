@@ -39,7 +39,7 @@ function computeBinder(
   header.writeUIntBE(clientHelloBody.length, 1, 3);
   const { keySchedule } = host;
   const binderKey = keySchedule.binderKey(
-    keySchedule.earlySecret(host.externalPsk!.key),
+    keySchedule.earlySecret(host.usableExternalPsk().key),
   );
   return keySchedule.binderVerifyData(
     binderKey,
@@ -67,7 +67,7 @@ export function signPskBinder(
 
 /**
  * Client: the ServerHello must select the one PSK offered.
- * @see tests/e2e/self13_psk.test.ts "a PSK client rejects a server that answers with a certificate handshake"
+ * @see tests/e2e/self13_psk.test.ts "a ServerHello without pre_shared_key fails the PSK client"
  */
 export function assertServerSelectedPsk(
   host: Dtls13Host,
@@ -151,8 +151,9 @@ export function findOfferedPsk(
       AlertDesc.HandshakeFailure,
     );
   }
+  const expected = host.usableExternalPsk().identity;
   const index = psks.identities.findIndex(({ identity }) =>
-    identity.equals(host.externalPsk!.identity),
+    identity.equals(expected),
   );
   if (index < 0) {
     // decrypt_error, as for a wrong binder (RFC 8446 §6.2 allows it)

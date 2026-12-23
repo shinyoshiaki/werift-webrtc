@@ -152,7 +152,7 @@ export async function onClientHello(
 
   // signature_algorithms is mandatory for certificate authentication (RFC 8446 §4.2.3)
   // but not for a connection that only authenticates with its external PSK.
-  const offeredPsk = this.externalPsk
+  const offeredPsk = this.requiresExternalPsk
     ? findOfferedPsk(this, ch.extensions)
     : undefined;
   const sigExt = ch.extensions.find((e) => e.type === SignatureAlgorithms.type);
@@ -541,9 +541,8 @@ export async function sendServerFlight(this: Dtls13Host): Promise<void> {
   const hsSecrets = this.keySchedule.deriveHandshakeSecrets(
     serverShare.sharedSecret,
     this.transcript.bytes,
-    this.externalPsk?.key,
+    this.requiresExternalPsk ? this.usableExternalPsk().key : undefined,
   );
-  this.dropExternalPsk();
   this.handshakeSecret = hsSecrets.handshakeSecret;
   this.negotiatedGroup = group;
   this.clientHsTraffic = hsSecrets.clientHandshakeTrafficSecret;
@@ -686,6 +685,9 @@ export async function sendServerFlight(this: Dtls13Host): Promise<void> {
   this.hsPhase = this.expectClientCertificate
     ? "wait_client_cert"
     : "wait_client_finished";
+  // Not before: when a send above fails, the phase still accepts a ClientHello
+  // and its binder has to be checked again.
+  this.dropExternalPsk();
 }
 
 /** Certificate + CertificateVerify of a certificate-authenticated handshake. */

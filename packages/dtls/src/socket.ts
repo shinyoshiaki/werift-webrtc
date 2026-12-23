@@ -2597,8 +2597,9 @@ export type DtlsInternalOptions = Options & {
   isX25519MLKEM768Supported?: () => boolean;
   /**
    * Experimental: the CertificateVerify schemes offered and accepted
-   * (`SignatureScheme13`), DTLS 1.3 only. `[mldsa44]` requires an ML-DSA-44
-   * certificate from both sides; an ECDSA / RSA peer fails the handshake.
+   * (`SignatureScheme13`), DTLS 1.3 only. With `[mldsa44]` an ECDSA / RSA
+   * certificate fails the handshake. A server authenticates its client only
+   * with `certificateRequest`, as with every certificate.
    * @see tests/e2e/self13_mldsa.test.ts
    */
   signatureSchemes?: readonly number[];

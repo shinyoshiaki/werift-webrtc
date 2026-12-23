@@ -3,10 +3,10 @@ import {
   type DtlsPeerAuthentication,
   DtlsVersion,
   MediaStreamTrack,
+  type RTCIceCandidate,
   RTCPeerConnection,
   type RTCPeerConnectionConfig,
 } from "../../src";
-import { exchangeIceCandidates } from "../utils";
 
 /**
  * Shared Arrange of the experimental `dtls.peerAuthentication` tests
@@ -49,6 +49,36 @@ export function createPeerAuthenticationPeers(
 type RewriteSdp = (sdp: string) => string;
 
 /**
+ * Trickle `from`'s candidates like ordered signaling: `to` gets one only after
+ * the description with its m-line, also for an m-line a later offer adds.
+ */
+function trickleAfterDescription(
+  from: RTCPeerConnection,
+  to: RTCPeerConnection,
+) {
+  let queued: RTCIceCandidate[] = [];
+  const flush = () => {
+    const sdp = to.remoteDescription?.sdp ?? "";
+    const ready = queued.filter(({ sdpMid }) =>
+      sdp.includes(`a=mid:${sdpMid}\r\n`),
+    );
+    queued = queued.filter((candidate) => !ready.includes(candidate));
+    for (const candidate of ready) {
+      to.addIceCandidate(candidate).catch((error) => {
+        // Only a test that closed the connection meanwhile may lose one
+        if (to.signalingState !== "closed") throw error;
+      });
+    }
+  };
+  from.onIceCandidate.subscribe((candidate) => {
+    if (!candidate) return;
+    queued.push(candidate);
+    flush();
+  });
+  to.signalingStateChange.subscribe(flush);
+}
+
+/**
  * Offer / answer with trickled candidates; `rewrite` changes a description
  * between the peers (a signaling intermediary).
  */
@@ -57,7 +87,8 @@ export async function negotiateRewriting(
   pc2: RTCPeerConnection,
   rewrite: { offer?: RewriteSdp; answer?: RewriteSdp } = {},
 ) {
-  exchangeIceCandidates(pc1, pc2);
+  trickleAfterDescription(pc1, pc2);
+  trickleAfterDescription(pc2, pc1);
   await pc1.setLocalDescription(await pc1.createOffer());
   const offer = (rewrite.offer ?? String)(pc1.localDescription!.sdp);
   await pc2.setRemoteDescription({ type: "offer", sdp: offer });
