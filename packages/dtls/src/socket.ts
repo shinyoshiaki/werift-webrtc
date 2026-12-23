@@ -61,6 +61,7 @@ import {
   ContentType,
 } from "./record/const";
 import type { FragmentedHandshake } from "./record/message/fragment";
+import type { DtlsPlaintext } from "./record/message/plaintext";
 import { HandshakeReassembler } from "./record/message/reassembler";
 import { parsePacket, parsePlainText } from "./record/receive";
 import type { Extension } from "./typings/domain";
@@ -101,6 +102,18 @@ export class DtlsSocket {
   readonly onClose = new Event();
   /** Fires for every alert received from the peer (before onClose / onError). */
   readonly onAlert = new Event<[DtlsAlert]>();
+  /**
+   * DTLS 1.2 server only: the connected peer started a new association on the
+   * same transport (an epoch-0 ClientHello after connect, RFC 6347 §4.2.8) and
+   * its handshake completed — cookie exchange, the client Finished (and
+   * CertificateVerify with `certificateRequest`) verified and
+   * `verifyRemoteCertificate` passed. The keys, `remoteCertificate`,
+   * `exportKeyingMaterial()` and the SRTP profile now belong to the new
+   * association; derive keying material again. `onConnect` does not fire
+   * again. See {@link Options.acceptPeerRestart}.
+   * @see tests/e2e/self12_post_hs_epoch0_handshake.test.ts "a peer that restarts its DTLS 1.2 association with the same certificate is switched to the new keys"
+   */
+  readonly onPeerRestart = new Event<[]>();
   readonly transport: TransportContext;
   cipher: CipherContext;
   dtls: DtlsContext;
@@ -146,7 +159,11 @@ export class DtlsSocket {
   ) => Promise<void>;
 
   /** Partially received handshake messages (RFC 6347 §4.2.3). */
-  private readonly reassembler = new HandshakeReassembler();
+  private readonly reassembler = new HandshakeReassembler({
+    log: debug(
+      "werift-dtls : packages/dtls/src/record/message/reassembler.ts : err",
+    ),
+  });
   /**
    * DTLS 1.2 application data received before the peer was authenticated.
    * Test: tests/e2e/self12_peer_auth_finished.test.ts "application data that overtakes the server Finished is delivered after onConnect"
@@ -576,6 +593,7 @@ export class DtlsSocket {
       return;
     }
     log("renegotiation", this.sessionType);
+    this.releaseLegacy12PeerRestart();
     this.invalidateLegacy12HandshakeOwnership();
     // Test: tests/e2e/self12_peer_auth_renegotiation.test.ts "%s resets first; the new handshake connects with fresh role state"
     this.resetLegacy12RoleHandshake();
@@ -780,6 +798,92 @@ export class DtlsSocket {
   /** @internal Drop role-specific DTLS 1.2 handshake state on {@link renegotiation}. */
   protected resetLegacy12RoleHandshake(): void {}
 
+  /**
+   * @internal Hand a received DTLS 1.2 record of a peer-restart handshake to
+   * its successor; true = consumed (the connected association never sees it).
+   * Only the server accepts a peer restart.
+   */
+  protected routeLegacy12PeerRestartRecord(
+    _packet: DtlsPlaintext,
+    _peer: Address | undefined,
+    _meta: DatagramRxMeta | undefined,
+  ): boolean {
+    return false;
+  }
+
+  /**
+   * @internal Drop a pending peer-restart successor (the association ended or
+   * was reset). Only the server has one.
+   */
+  protected releaseLegacy12PeerRestart(): void {}
+
+  /** @internal Carrier generation provider, shared with a peer-restart successor. */
+  protected get legacy12RxGenerationProvider():
+    | (() => number | undefined)
+    | undefined {
+    return this.rxGenerationProvider;
+  }
+
+  /**
+   * @internal Whether `packet` (epoch > 0) authenticates under this socket's
+   * current keys. Decryption has no side effect.
+   */
+  protected decryptsLegacy12Record(packet: DtlsPlaintext): boolean {
+    try {
+      this.cipher.decryptPacket(packet);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * @internal Switch this connected DTLS 1.2 association to the one a
+   * peer-restart successor completed (RFC 6347 §4.2.8: the old association is
+   * discarded so overlapping epochs are not confused). The keys, record
+   * numbering, SRTP profile and the peer certificate are the successor's; the
+   * application data it held until its peer was authenticated moves here and
+   * is delivered by {@link flushLegacy12EarlyAppData}.
+   * @see tests/e2e/self12_post_hs_epoch0_handshake.test.ts "a peer that restarts its DTLS 1.2 association with the same certificate is switched to the new keys"
+   */
+  protected adoptLegacy12Association(successor: DtlsSocket): void {
+    const held = successor.takeLegacy12EarlyAppData();
+    successor.retireLegacy12Successor(true);
+    // Handlers that started under the old keys stop (captureLegacy12Handshake).
+    this.invalidateLegacy12HandshakeOwnership();
+    this.cancelLegacy12FlightTimers();
+    this.clearLegacy12EarlyAppData();
+    this.reassembler.clear();
+    this.cipher = successor.cipher;
+    this.dtls = successor.dtls;
+    this.srtp = successor.srtp;
+    this.acceptedRemoteCertificate = successor.acceptedRemoteCertificate;
+    this.legacy12EarlyAppData = held;
+    this.legacy12EarlyAppDataBytes = held.reduce(
+      (sum, { data }) => sum + data.length,
+      0,
+    );
+  }
+
+  /**
+   * @internal End a peer-restart successor without any event, alert or
+   * transport close (its transport is a view of the parent's). An adopted
+   * successor keeps its DtlsContext / TransportContext running: the parent
+   * owns them now (e.g. Flight6 is resent for a retransmitted Finished).
+   */
+  protected retireLegacy12Successor(adopted: boolean): void {
+    this.invalidateLegacy12HandshakeOwnership();
+    if (!adopted) {
+      this.abortLegacy12Flight();
+      this.transport.stopFlights();
+    }
+    this.clearLegacy12EarlyAppData();
+    this.reassembler.clear();
+    this.associationTornDown = true;
+    this.ended = true;
+    this.abortAssociationWaits();
+  }
+
   /** Restore transport.rinfo to pin so spoof sources do not stick for later TX fallbacks. */
   protected restorePinnedRinfo(): void {
     const pin = this.transport.pinnedPeer;
@@ -845,6 +949,9 @@ export class DtlsSocket {
         // A synchronous callback for an earlier record may restart ICE.  The
         // remainder of this datagram belongs to the old generation too.
         if (!this.isCurrentRxGeneration(meta?.rxGeneration)) return;
+        // A record of a peer-restart handshake goes to its successor, never to
+        // the connected association (RFC 6347 §4.2.8).
+        if (this.routeLegacy12PeerRestartRecord(packet, peer, meta)) continue;
         const recordEpoch = packet.recordLayerHeader.epoch;
         const messages = parsePlainText(this.dtls, this.cipher)(packet);
         for (const message of messages) {
@@ -1015,6 +1122,7 @@ export class DtlsSocket {
    */
   protected markEndedByLocalClose() {
     this.ended = true;
+    this.releaseLegacy12PeerRestart();
     this.transport.stopFlights();
   }
 
@@ -1074,6 +1182,7 @@ export class DtlsSocket {
     }
 
     this.ended = true;
+    this.releaseLegacy12PeerRestart();
     this.clearLegacy12EarlyAppData();
     // Spec: tests/server.test.ts › "frees partial handshake fragments when
     // the connection ends by receiving a fatal alert / close_notify"
@@ -1164,6 +1273,7 @@ export class DtlsSocket {
     }
     if (level === AlertLevel.fatal || description === AlertDesc.CloseNotify) {
       this.alertSent = true;
+      this.releaseLegacy12PeerRestart();
       // A terminating alert ends the handshake too: no handshake flight is
       // sent or retransmitted after it.
       this.transport.stopFlights();
@@ -1907,6 +2017,7 @@ export class DtlsSocket {
    */
   protected failLegacy12Association(error: Error): boolean {
     if (this.associationTornDown) return false;
+    this.releaseLegacy12PeerRestart();
     this.clearLegacy12EarlyAppData();
     this.abortLegacy12Flight(error);
     this.connected = false;
@@ -1941,6 +2052,7 @@ export class DtlsSocket {
     closeTransport = true,
   ): void {
     if (this.associationTornDown) return;
+    this.releaseLegacy12PeerRestart();
     this.abortLegacy12Flight();
     this.clearLegacy12EarlyAppData();
     this.connected = false;
@@ -2417,6 +2529,30 @@ export interface Options {
    * @see tests/e2e/self12_peer_auth_signature.test.ts "an empty server Certificate fails with handshake_failure, with and without a verifier (verifier: %s)"
    */
   verifyRemoteCertificate?: (certificate: Buffer) => boolean;
+  /**
+   * DTLS 1.2 server only: accept a connected peer that starts a new
+   * association on the same transport with an epoch-0 ClientHello (a peer
+   * restart, RFC 6347 §4.2.8). Default `true`.
+   *
+   * The ClientHello is answered with a stateless HelloVerifyRequest; only a
+   * ClientHello with a valid cookie starts a successor handshake, kept apart
+   * from the connected association, which goes on sending and receiving
+   * until the successor completed with every check of a first handshake
+   * (Finished, CertificateVerify, {@link verifyRemoteCertificate}). Then the
+   * association switches to the new keys and {@link DtlsSocket.onPeerRestart}
+   * fires. A successor that fails or times out
+   * ({@link peerRestartTimeoutMs}) is dropped without touching the connected
+   * association (no onError / onClose). `false` ignores such a ClientHello
+   * (the behavior of v0.28.0 – v0.29.4). DTLS 1.3 and the client role never
+   * accept a peer restart.
+   * @see tests/e2e/self12_post_hs_epoch0_handshake.test.ts "acceptPeerRestart: false ignores a peer restart"
+   */
+  acceptPeerRestart?: boolean;
+  /**
+   * DTLS 1.2 server only: how long (ms) a peer-restart successor handshake may
+   * take before it is dropped (default 30000). See {@link acceptPeerRestart}.
+   */
+  peerRestartTimeoutMs?: number;
 }
 
 /**
@@ -2428,6 +2564,8 @@ export interface Options {
  */
 export type DtlsInternalOptions = Options & {
   handshakeCarrier?: DtlsHandshakeCarrier;
+  /** HelloVerifyRequest cookie secret a peer-restart successor shares with its parent server. */
+  legacy12CookieSecret?: Buffer;
   /**
    * Test seam: runtime check for X25519MLKEM768 used by the constructor's
    * `namedGroups` validation (default `isX25519MLKEM768Supported`).

@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * Declarative binary data encoder / decoder.
  *
@@ -256,7 +258,10 @@ const decodeSchema = (
 };
 
 /** Encode `obj` using a type or schema. */
-export function encode(obj: any, typeOrSchema: TypeOrSchema): Buffer {
+export function encode<S extends TypeOrSchema>(
+  obj: any,
+  typeOrSchema: S,
+): Buffer {
   const writer = new BinaryWriter();
   encodeCommon(obj, typeOrSchema, writer, createContext());
   return writer.toBuffer();

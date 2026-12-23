@@ -16,7 +16,7 @@ the abs-send-time of `ntpTimestamp`.
 
 ### header
 
-[`RtpHeader`](../classes/RtpHeader.md)
+`RtpHeaderTarget`
 
 ### negotiated
 

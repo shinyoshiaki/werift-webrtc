@@ -1,3 +1,4 @@
+export type { NegotiatedCodecs } from "../negotiation/answerCodecs";
 export * from "../transceiverManager";
 export * from "./codec";
 export * from "./codecCompatibility";

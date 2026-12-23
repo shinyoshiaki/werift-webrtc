@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { BitWriter, getBit } from "../../../common/src/bits";
 
 export type Extension = { id: number; payload: Buffer };
@@ -109,7 +111,31 @@ export class RtpHeader {
   extensionLength?: number;
   extensions: Extension[] = [];
   constructor(props: Partial<RtpHeader> = {}) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("version")) this.version = props.version!;
+    if (keys.includes("padding")) this.padding = props.padding!;
+    if (keys.includes("paddingSize")) this.paddingSize = props.paddingSize!;
+    if (keys.includes("extension")) this.extension = props.extension!;
+    if (keys.includes("marker")) this.marker = props.marker!;
+    if (keys.includes("payloadOffset"))
+      this.payloadOffset = props.payloadOffset!;
+    if (keys.includes("payloadType")) this.payloadType = props.payloadType!;
+    if (keys.includes("sequenceNumber")) {
+      this.sequenceNumber = props.sequenceNumber!;
+    }
+    if (keys.includes("timestamp")) this.timestamp = props.timestamp!;
+    if (keys.includes("ssrc")) this.ssrc = props.ssrc!;
+    if (keys.includes("csrcLength")) this.csrcLength = props.csrcLength!;
+    if (keys.includes("csrc")) this.csrc = props.csrc!;
+    if (keys.includes("extensionProfile")) {
+      this.extensionProfile = props.extensionProfile!;
+    }
+    if (keys.includes("extensionLength")) {
+      this.extensionLength = props.extensionLength;
+    }
+    if (keys.includes("extensions")) this.extensions = props.extensions!;
   }
 
   static deSerialize(
@@ -118,8 +144,7 @@ export class RtpHeader {
   ) {
     assertRtpPacketLength(rawPacket, rtpFixedHeaderSize);
     const h = new RtpHeader();
-    let currOffset = 0;
-    const v_p_x_cc = rawPacket[currOffset++];
+    const v_p_x_cc = rawPacket[0];
     h.version = getBit(v_p_x_cc, 0, 2);
     h.padding = getBit(v_p_x_cc, 2) > 0;
     h.extension = getBit(v_p_x_cc, 3) > 0;
@@ -128,12 +153,12 @@ export class RtpHeader {
       rawPacket,
       rtpFixedHeaderSize + h.csrcLength * csrcSize,
     );
-    h.csrc = [...Array(h.csrcLength)].map(() => {
-      const csrc = rawPacket.readUInt32BE(currOffset);
-      currOffset += 4;
-      return csrc;
-    });
-    currOffset += csrcOffset - 1;
+    const csrc: number[] = [];
+    for (let i = 0; i < h.csrcLength; i++) {
+      csrc.push(rawPacket.readUInt32BE(csrcOffset + i * csrcSize));
+    }
+    h.csrc = csrc;
+    let currOffset = csrcOffset + h.csrcLength * csrcSize;
 
     const m_pt = rawPacket[1];
     h.marker = getBit(m_pt, 0) > 0;
@@ -143,10 +168,7 @@ export class RtpHeader {
     h.timestamp = rawPacket.readUInt32BE(timestampOffset);
     h.ssrc = rawPacket.readUInt32BE(ssrcOffset);
 
-    for (let i = 0; i < h.csrc.length; i++) {
-      const offset = csrcOffset + i * csrcSize;
-      h.csrc[i] = rawPacket.subarray(offset).readUInt32BE();
-    }
+    const extensions: Extension[] = [];
     if (h.extension) {
       assertRtpPacketLength(rawPacket, currOffset + 4);
       h.extensionProfile = rawPacket.readUInt16BE(
@@ -183,7 +205,7 @@ export class RtpHeader {
                 id: extId,
                 payload: rawPacket.subarray(currOffset, currOffset + len),
               };
-              h.extensions = [...h.extensions, extension];
+              extensions.push(extension);
               currOffset += len;
             }
           }
@@ -212,7 +234,7 @@ export class RtpHeader {
                 id: extId,
                 payload: rawPacket.subarray(currOffset, currOffset + len),
               };
-              h.extensions = [...h.extensions, extension];
+              extensions.push(extension);
               currOffset += len;
             }
           }
@@ -226,12 +248,13 @@ export class RtpHeader {
                 currOffset + extensionLength,
               ),
             };
-            h.extensions = [...h.extensions, extension];
-            currOffset += h.extensions[0].payload.length;
+            extensions.push(extension);
+            currOffset += extension.payload.length;
           }
           break;
       }
     }
+    h.extensions = extensions;
     h.payloadOffset = currOffset;
     if (h.payloadOffset > rawPacket.length) {
       throw new Error("RTP packet too short");
@@ -367,7 +390,24 @@ export class RtpPacket {
   }
 
   clone() {
-    return new RtpPacket(new RtpHeader({ ...this.header }), this.payload);
+    const header = new RtpHeader();
+    header.version = this.header.version;
+    header.padding = this.header.padding;
+    header.paddingSize = this.header.paddingSize;
+    header.extension = this.header.extension;
+    header.marker = this.header.marker;
+    header.payloadOffset = this.header.payloadOffset;
+    header.payloadType = this.header.payloadType;
+    header.sequenceNumber = this.header.sequenceNumber;
+    header.timestamp = this.header.timestamp;
+    header.ssrc = this.header.ssrc;
+    header.csrcLength = this.header.csrcLength;
+    // The header is independent; the arrays and payload are shared.
+    header.csrc = this.header.csrc;
+    header.extensionProfile = this.header.extensionProfile;
+    header.extensionLength = this.header.extensionLength;
+    header.extensions = this.header.extensions;
+    return new RtpPacket(header, this.payload);
   }
 
   serialize() {

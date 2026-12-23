@@ -23,7 +23,8 @@
     "deploy": "npm run build && npm publish",
     "format": "biome check --write src",
     "server": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../../tools/node-ts/register.mjs examples/server.ts",
-    "test": "npm run type && vitest run ./tests",
+    "test": "npm run type && npm run test:ci",
+    "test:ci": "vitest run ./tests",
     "pbt:deep": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../../tools/node-ts/register.mjs ../pbt/src/cli.ts tests/pbt/suites.ts",
     "type": "tsc --noEmit -p . --rootDir ..",
     "upgrade-interactive": "npx npm-check-updates -i"

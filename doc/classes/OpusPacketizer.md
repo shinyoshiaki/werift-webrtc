@@ -11,7 +11,7 @@ Throws if the Opus packet exceeds maxPayloadSize (no TOC-blind split).
 
 ## Extends
 
-- [`PacketizerBase`](PacketizerBase.md)
+- [`PacketizerBase`](PacketizerBase.md)\<`unknown`, `Buffer`\>
 
 ## Constructors
 
@@ -105,7 +105,7 @@ Throws if the Opus packet exceeds maxPayloadSize (no TOC-blind split).
 
 ### packetize()
 
-> **packetize**(`data`, `rtpTimestamp`): [`RtpPacket`](RtpPacket.md)[]
+> **packetize**(`data`, `rtpTimestamp`, `_options?`): [`RtpPacket`](RtpPacket.md)[]
 
 #### Parameters
 
@@ -116,6 +116,10 @@ Throws if the Opus packet exceeds maxPayloadSize (no TOC-blind split).
 ##### rtpTimestamp
 
 `number`
+
+##### \_options?
+
+`unknown`
 
 #### Returns
 

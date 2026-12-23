@@ -112,7 +112,7 @@
 
 ### packetize()
 
-> **packetize**(`data`, `rtpTimestamp`): [`RtpPacket`](RtpPacket.md)[]
+> **packetize**(`data`, `rtpTimestamp`, `_options?`): [`RtpPacket`](RtpPacket.md)[]
 
 #### Parameters
 
@@ -123,6 +123,10 @@
 ##### rtpTimestamp
 
 `number`
+
+##### \_options?
+
+`unknown`
 
 #### Returns
 

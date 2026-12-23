@@ -6,10 +6,9 @@ import * as os from "os";
 import { dirname, resolve } from "path";
 import vm from "vm";
 
-import { MediaStream, RTCPeerConnection, useH264, useVP8 } from "../../src";
-import { defaultCodecs } from "../../src/media/codec";
+import { MediaStream, RTCPeerConnection } from "../../src";
 import { createDummyAudioTrack } from "../../src/nonstandard/dummyMedia";
-import { createDummyRegister, installPolyfill } from "../../src/polyfill";
+import { installPolyfill } from "../../src/polyfill";
 import {
   findBaselineRegressions,
   replaceTargetResults,
@@ -19,6 +18,7 @@ import {
 } from "./baselineLogic";
 import { withBrowserCompatibleConfig } from "./browserConfig";
 import { resolveTargetConcurrency } from "./concurrencyLogic";
+import { createWptDummyRegister } from "./dummyMedia";
 import { installDocumentWithIframe, installMessageWindow } from "./frameShim";
 import { buildWptJsTestHtml, isWptJsTestFile } from "./jsTestLogic";
 import { StrictLocalOfferCheck } from "./strictLocalOffer";
@@ -561,6 +561,22 @@ async function runTargetInWorker(
   });
 }
 
+const HOST_BINARY_DATA_GLOBALS = {
+  ArrayBuffer,
+  BigInt64Array,
+  BigUint64Array,
+  DataView,
+  Float32Array,
+  Float64Array,
+  Int8Array,
+  Int16Array,
+  Int32Array,
+  Uint8Array,
+  Uint8ClampedArray,
+  Uint16Array,
+  Uint32Array,
+} as const;
+
 function createContext(input: {
   cleanupTimeoutMs: number;
   file: string;
@@ -573,6 +589,9 @@ function createContext(input: {
   const audioSources: Array<{ stop(): void }> = [];
   const location = new URL(`https://wpt.local/${input.file}${input.variant}`);
   const sandbox: Record<string, unknown> = {
+    // Node's binary data classes, so werift's ArrayBuffers pass the tests' instanceof checks.
+    // Test: wpt baseline webrtc/RTCDtlsTransport-getRemoteCertificates.html
+    ...HOST_BINARY_DATA_GLOBALS,
     AbortController,
     Blob,
     Buffer,
@@ -619,7 +638,7 @@ function createContext(input: {
 
   installPolyfill({
     target: sandbox,
-    mediaRegister: [createDummyRegister()],
+    mediaRegister: [createWptDummyRegister()],
     existingMediaDevices: "overwrite",
   });
 
@@ -680,26 +699,6 @@ function createContext(input: {
 }
 
 /**
- * Browsers offer H264 next to VP8 (both mandatory to implement, RFC 7742),
- * and upstream tests such as `protocol/codecs-subsequent-offer` expect it.
- * werift's default video codecs stay VP8 only in `src`; only the WPT wrapper
- * adds H264 when the test configures no video codecs.
- */
-function withBrowserVideoCodecs(
-  config: ConstructorParameters<typeof RTCPeerConnection>[0],
-): ConstructorParameters<typeof RTCPeerConnection>[0] {
-  if (config?.codecs?.video) return config;
-  return {
-    ...config,
-    codecs: {
-      audio: defaultCodecs().audio,
-      ...config?.codecs,
-      video: [useVP8(), useH264()],
-    },
-  };
-}
-
-/**
  * Minimal `AudioContext` for `trackFactories.audio()`:
  * `createOscillator().connect(createMediaStreamDestination()).stream` gives
  * a stream with one werift dummy audio track (stopped at cleanup).
@@ -742,9 +741,7 @@ function createPeerConnectionWrapper(peerConnections: Set<WptPeerConnection>) {
           ? { ...compatible, iceUseDefaultStunServer: false }
           : compatible;
       super(
-        withBrowserVideoCodecs(
-          browserConfig as ConstructorParameters<typeof RTCPeerConnection>[0],
-        ),
+        browserConfig as ConstructorParameters<typeof RTCPeerConnection>[0],
         ...rest,
       );
       peerConnections.add(this);

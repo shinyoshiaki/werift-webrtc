@@ -106,6 +106,19 @@ export class TransportReadiness {
     this.peerAuthenticatedAt = undefined;
   }
 
+  /**
+   * Rewinds every milestone and timestamp for a new DTLS association; waiters stay registered.
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a new DTLS association resets every readiness milestone and keeps the waiters registered"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "R: a new association's reset drops every readiness milestone, timestamp, SRTP key and permission, and a waiter is released only by a milestone reached again"
+   */
+  resetForNewAssociation(): void {
+    this.reached.writeReady = false;
+    this.reached.peerAuthenticated = false;
+    this.reached.handshakeComplete = false;
+    this.handshakeStartedAt = undefined;
+    this.peerAuthenticatedAt = undefined;
+  }
+
   /** Reach the `handshakeComplete` latch. Returns false when already reached. */
   reachHandshakeComplete(): boolean {
     if (this.reached.handshakeComplete) return false;

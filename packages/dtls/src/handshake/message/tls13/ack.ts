@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * DTLS 1.3 ACK content type 26 (RFC 9147 §7).
  * Not a handshake message — record content type ACK.

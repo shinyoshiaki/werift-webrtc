@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * Negotiation state shapes and helpers shared between the media components
  * and the negotiation transaction. Internal: not re-exported by the package.

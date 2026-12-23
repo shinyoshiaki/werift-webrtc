@@ -1,5 +1,7 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import type * as os from "node:os";
-import { normalizeFamilyNodeV18 } from "../imports/common";
+import { normalizeFamilyNodeV18 } from "../imports/commonSansIo";
 
 /** A host address enumerated from a local network interface. */
 export interface HostInterfaceAddress {

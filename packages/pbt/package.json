@@ -6,7 +6,8 @@
   "license": "MIT",
   "scripts": {
     "format": "biome check --write src tests",
-    "test": "npm run type && vitest run ./tests",
+    "test": "npm run type && npm run test:ci",
+    "test:ci": "vitest run ./tests",
     "type": "tsc --noEmit -p . --rootDir .."
   },
   "engines": {

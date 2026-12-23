@@ -12,7 +12,7 @@ Each packet carries the 4-octet descriptor from
 
 ## Extends
 
-- [`PacketizerBase`](PacketizerBase.md)
+- [`PacketizerBase`](PacketizerBase.md)\<`unknown`, `Buffer`\>
 
 ## Constructors
 
@@ -106,7 +106,7 @@ Each packet carries the 4-octet descriptor from
 
 ### packetize()
 
-> **packetize**(`data`, `rtpTimestamp`): [`RtpPacket`](RtpPacket.md)[]
+> **packetize**(`data`, `rtpTimestamp`, `_options?`): [`RtpPacket`](RtpPacket.md)[]
 
 #### Parameters
 
@@ -117,6 +117,10 @@ Each packet carries the 4-octet descriptor from
 ##### rtpTimestamp
 
 `number`
+
+##### \_options?
+
+`unknown`
 
 #### Returns
 

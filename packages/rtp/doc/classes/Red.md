@@ -46,7 +46,13 @@
 
 ### serialize()
 
-> **serialize**(): `Buffer`\<`ArrayBuffer`\>
+> **serialize**(`log?`): `Buffer`\<`ArrayBuffer`\>
+
+#### Parameters
+
+##### log?
+
+`Log`
 
 #### Returns
 

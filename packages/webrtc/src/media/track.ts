@@ -1,5 +1,4 @@
 import { randomUUID } from "crypto";
-import { OverconstrainedError } from "../errors";
 import { Event } from "../imports/common";
 import {
   type Extensions,
@@ -7,6 +6,7 @@ import {
   type RtpHeader,
   RtpPacket,
 } from "../imports/rtp";
+import { OverconstrainedError } from "../overconstrainedError";
 import type { Kind } from "../types/domain";
 import { DomEventTarget } from "./domEventTarget";
 import type { RTCRtpCodecParameters } from "./parameters";

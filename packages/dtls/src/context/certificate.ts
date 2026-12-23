@@ -12,7 +12,7 @@ import {
   encodeDerTime,
   encodeDerUtf8String,
   encodePem,
-} from "../imports/common";
+} from "../imports/commonSansIo";
 
 /** Signature algorithms supported by {@link createSelfSignedCertificatePem}. */
 export type CertificateSignatureAlgorithm = "ecdsa-sha256" | "rsa-sha256";

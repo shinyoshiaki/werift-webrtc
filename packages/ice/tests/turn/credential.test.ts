@@ -3,11 +3,15 @@ import type { AttributeKey } from "../../src/stun/attributes";
 import { classes, methods } from "../../src/stun/const";
 import { Message, parseMessage } from "../../src/stun/message";
 import {
-  credentialRetryDecisionOf,
-  credentialRetryOf,
+  credentialRetryDecisionOfChallenge,
   parseNonceSecurityFeatures,
   parsePasswordAlgorithms,
 } from "../../src/turn/credential";
+import {
+  credentialChallengeOf,
+  credentialRetryDecisionOf,
+  credentialRetryOf,
+} from "../../src/turn/credentialMessage";
 import {
   appendRawAttributesToUnsignedWire,
   PASSWORD_ALGORITHMS_MD5_ONLY,
@@ -558,6 +562,187 @@ describe("credentialRetryDecisionOf: Security Features (RFC 8489 §9.2.5)", () =
       expect(decision).toEqual({ reason });
     },
   );
+});
+
+describe("credentialRetryDecisionOfChallenge", () => {
+  test("未認証 request への 401 は challenge の REALM と NONCE でリトライする", () => {
+    // Act: Message を介さずに、属性値だけで 401 を判定する
+    const decision = credentialRetryDecisionOfChallenge(
+      {
+        errorCode: 401,
+        nonce,
+        nonceCount: 1,
+        realm: TURN_TEST_REALM,
+        passwordAlgorithmsCount: 0,
+      },
+      unauthenticated,
+      undefined,
+    );
+
+    // Assert: challenge の REALM / NONCE を使い、password algorithm は交渉しない
+    expect(decision).toEqual({
+      retry: { realm: TURN_TEST_REALM, nonce, passwordAlgorithm: undefined },
+    });
+  });
+
+  test("REALM のない 438 は現在の REALM と新しい NONCE でリトライする", () => {
+    // Act: 属性値だけで Stale Nonce を判定する
+    const decision = credentialRetryDecisionOfChallenge(
+      { errorCode: 438, nonce, nonceCount: 1, passwordAlgorithmsCount: 0 },
+      authenticated,
+      TURN_TEST_REALM,
+    );
+
+    // Assert: REALM は現在の値のまま NONCE だけ更新する
+    expect(decision).toEqual({
+      retry: { realm: TURN_TEST_REALM, nonce, passwordAlgorithm: undefined },
+    });
+  });
+
+  test("PASSWORD-ALGORITHMS の最初に対応している algorithm を選ぶ", () => {
+    // Act: SHA-256 → MD5 の順の PASSWORD-ALGORITHMS を持つ 401 を判定する
+    const passwordAlgorithms = Buffer.from([0, 2, 0, 0, 0, 1, 0, 0]);
+    const decision = credentialRetryDecisionOfChallenge(
+      {
+        errorCode: 401,
+        nonce,
+        nonceCount: 1,
+        realm: TURN_TEST_REALM,
+        passwordAlgorithms,
+        passwordAlgorithmsCount: 1,
+      },
+      unauthenticated,
+      undefined,
+    );
+
+    // Assert: SHA-256 を選び、PASSWORD-ALGORITHMS はそのまま返す
+    expect(decision).toEqual({
+      retry: {
+        realm: TURN_TEST_REALM,
+        nonce,
+        passwordAlgorithm: { passwordAlgorithms, algorithm: 2 },
+      },
+    });
+  });
+
+  test.each([
+    {
+      name: "ERROR-CODE なし",
+      challenge: { nonce, nonceCount: 1, passwordAlgorithmsCount: 0 },
+      reason: "error code undefined is not 401 or 438",
+    },
+    {
+      name: "空の NONCE の 438",
+      challenge: {
+        errorCode: 438,
+        nonce: Buffer.alloc(0),
+        nonceCount: 1,
+        passwordAlgorithmsCount: 0,
+      },
+      reason: "no NONCE",
+    },
+    {
+      name: "ワイヤ上で 2 個の NONCE",
+      challenge: {
+        errorCode: 401,
+        nonce,
+        nonceCount: 2,
+        realm: "new.realm",
+        passwordAlgorithmsCount: 0,
+      },
+      reason: "duplicate NONCE",
+    },
+    {
+      name: "ワイヤ上で 2 個の PASSWORD-ALGORITHMS",
+      challenge: {
+        errorCode: 401,
+        nonce,
+        nonceCount: 1,
+        realm: "new.realm",
+        passwordAlgorithms: PASSWORD_ALGORITHMS_MD5_ONLY,
+        passwordAlgorithmsCount: 2,
+      },
+      reason: "duplicate PASSWORD-ALGORITHMS",
+    },
+    {
+      name: "別 REALM の 438",
+      challenge: {
+        errorCode: 438,
+        nonce,
+        nonceCount: 1,
+        realm: "other.realm",
+        passwordAlgorithmsCount: 0,
+      },
+      reason: "438 with another REALM",
+    },
+  ])("$name はリトライしない理由を返す", ({ challenge, reason }) => {
+    // Act: リトライ条件を満たさない challenge を判定する
+    const decision = credentialRetryDecisionOfChallenge(
+      challenge,
+      authenticated,
+      TURN_TEST_REALM,
+    );
+
+    // Assert: エラーは最終結果として扱い、理由を返す
+    expect(decision).toEqual({ reason });
+  });
+});
+
+describe("credentialChallengeOf", () => {
+  test("エラー応答から ERROR-CODE / NONCE / REALM / PASSWORD-ALGORITHMS とワイヤ上の個数を取り出す", () => {
+    // Act: 全属性を持つ 401 応答を読む
+    const challenge = credentialChallengeOf(
+      errorResponse(401, [
+        ["REALM", TURN_TEST_REALM],
+        ["NONCE", nonce],
+        ["PASSWORD-ALGORITHMS", sha256Only],
+      ]),
+    );
+
+    // Assert: 判定に使う値がそのまま入る
+    expect(challenge).toEqual({
+      errorCode: 401,
+      nonce,
+      nonceCount: 1,
+      realm: TURN_TEST_REALM,
+      passwordAlgorithms: sha256Only,
+      passwordAlgorithmsCount: 1,
+    });
+  });
+
+  test("ない属性は undefined、個数は 0 になる", () => {
+    // Act: ERROR-CODE だけの 438 応答を読む
+    const challenge = credentialChallengeOf(errorResponse(438));
+
+    // Assert: NONCE / REALM / PASSWORD-ALGORITHMS は undefined
+    expect(challenge).toEqual({
+      errorCode: 438,
+      nonce: undefined,
+      nonceCount: 0,
+      realm: undefined,
+      passwordAlgorithms: undefined,
+      passwordAlgorithmsCount: 0,
+    });
+  });
+
+  test("ワイヤ上で重複した NONCE を数える", () => {
+    // Arrange: Message.setAttribute では上書きされる重複 NONCE をワイヤに直接並べる
+    const response = parseMessage(
+      appendRawAttributesToUnsignedWire(
+        errorResponse(401, [["REALM", TURN_TEST_REALM]]).bytes,
+        [
+          [STUN_ATTRIBUTE_TYPES.NONCE, nonce],
+          [STUN_ATTRIBUTE_TYPES.NONCE, Buffer.from("nonce-3")],
+        ],
+      ),
+    );
+
+    // Act: 受信した応答を読む
+    const challenge = credentialChallengeOf(response!);
+
+    // Assert: 個数は 2 になり、純粋関数側で重複として拒否できる
+    expect(challenge.nonceCount).toBe(2);
+  });
 });
 
 describe("re-signing a signed request", () => {

@@ -1,5 +1,9 @@
-import { uint32Add } from "../../../../common/src";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { uint32Add } from "../../../../common/src/sansio";
 import { Red } from "./packet";
+
+type Log = (message: string, detail?: unknown) => void;
 
 export class RedEncoder {
   public distance: number;
@@ -23,16 +27,19 @@ export class RedEncoder {
    * changing this encoder (a pacer needs the size before the packet is
    * committed).
    */
-  serializedLengthWith(payload: {
-    block: Buffer;
-    timestamp: number;
-    blockPT: number;
-  }): number {
+  serializedLengthWith(
+    payload: {
+      block: Buffer;
+      timestamp: number;
+      blockPT: number;
+    },
+    log?: Log,
+  ): number {
     const clone = new RedEncoder(this.distance);
     clone.cacheSize = this.cacheSize;
     clone.cache = [...this.cache];
     clone.push(payload);
-    return clone.build().serialize().length;
+    return clone.build().serialize(log).length;
   }
 
   build() {

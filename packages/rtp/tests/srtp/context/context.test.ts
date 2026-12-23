@@ -1,7 +1,10 @@
 import type { CipherAesCtr } from "../../../src/srtp/cipher/ctr";
-import { ProtectionProfileAes128CmHmacSha1_80 } from "../../../src/srtp/const";
 import {
   aes128EcbEncrypt,
+  nodeSrtpAes,
+} from "../../../src/srtp/cipher/nodeAes";
+import { ProtectionProfileAes128CmHmacSha1_80 } from "../../../src/srtp/const";
+import {
   Context,
   SrtpRolloverCounterOverflowError,
   type SrtpSsrcState,
@@ -41,6 +44,7 @@ describe("srtp/context", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAes128CmHmacSha1_80,
+      nodeSrtpAes,
     );
 
     const sessionKey = c.generateSessionKey(0x00);
@@ -90,6 +94,7 @@ describe("srtp/context", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAes128CmHmacSha1_80,
+      nodeSrtpAes,
     );
     const expectedCounter = Buffer.from([
       0xcf, 0x90, 0x1e, 0xa5, 0xda, 0xd3, 0x2c, 0x15, 0x00, 0xa2, 0x24, 0xae,

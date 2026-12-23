@@ -1,8 +1,14 @@
 import {
   FullIntraRequest,
+  PacketChunk,
+  PacketStatus,
   PictureLossIndication,
+  RecvDelta,
   RtcpHeader,
   RtcpPayloadSpecificFeedback,
+  RtcpTransportLayerFeedback,
+  RunLengthChunk,
+  TransportWideCC,
 } from "../../src";
 import { RtcpRrPacket } from "../../src/rtcp/rr";
 import { RtcpPacketConverter } from "../../src/rtcp/rtcp";
@@ -188,5 +194,92 @@ describe("ntpTime2Sec", () => {
 
     // Assert
     expect(sec).toBe(10.25);
+  });
+});
+
+describe("RTCP Sans-I/O conversion and logging callbacks", () => {
+  test("unknown packet type is ignored while unknown PSFB / RTPFB FMT returns undefined feedback and logs", () => {
+    // Arrange: 未知 type の RTCP と、未知 FMT の PSFB / RTPFB
+    const unknownType = RtcpHeader.serialize(207, 0, Buffer.alloc(0), 0);
+    const psfb = RtcpHeader.serialize(
+      RtcpPayloadSpecificFeedback.type,
+      9,
+      Buffer.alloc(0),
+      0,
+    );
+    const rtpfb = RtcpHeader.serialize(205, 9, Buffer.alloc(0), 0);
+    const messages: string[] = [];
+    const log = (message: string) => messages.push(message);
+
+    // Act: ログ callback 付きで変換する
+    const ignored = RtcpPacketConverter.deSerialize(unknownType, log);
+    const psfbPackets = RtcpPacketConverter.deSerialize(psfb, log);
+    const rtpfbPackets = RtcpPacketConverter.deSerialize(rtpfb, log);
+
+    // Assert: 未知 type は空、未知 FMT はインスタンスを返しつつログ callback が呼ばれる
+    expect(ignored).toEqual([]);
+    expect(psfbPackets.length).toBe(1);
+    expect(
+      (psfbPackets[0] as RtcpPayloadSpecificFeedback).feedback,
+    ).toBeUndefined();
+    expect(rtpfbPackets.length).toBe(1);
+    expect(
+      (rtpfbPackets[0] as RtcpTransportLayerFeedback).feedback,
+    ).toBeUndefined();
+    expect(messages).toContain("unknown psfb packet");
+    expect(messages).toContain("unknown rtpfb packet");
+  });
+
+  test("broken TWCC recv delta logs through the callback and still returns the packet", () => {
+    // Arrange: 範囲外 delta を持つ小さい delta の TWCC（serialize で例外になる）
+    const twcc = new TransportWideCC({
+      senderSsrc: 1,
+      mediaSourceSsrc: 2,
+      baseSequenceNumber: 0,
+      packetStatusCount: 1,
+      referenceTime: 0,
+      fbPktCount: 0,
+      packetChunks: [
+        new RunLengthChunk({
+          type: PacketChunk.TypeTCCRunLengthChunk,
+          packetStatus: PacketStatus.TypeTCCPacketReceivedSmallDelta,
+          runLength: 1,
+        }),
+      ],
+      recvDeltas: [
+        new RecvDelta({
+          type: PacketStatus.TypeTCCPacketReceivedSmallDelta,
+          delta: 300,
+          parsed: true,
+        }),
+      ],
+    });
+    const feedback = new RtcpTransportLayerFeedback({ feedback: twcc });
+    const messages: string[] = [];
+    const log = (message: string) => messages.push(message);
+
+    // Act: 壊れた delta のまま feedback を serialize する
+    const bytes = feedback.serialize(log);
+
+    // Assert: 例外は投げず、ログ callback が呼ばれてパケットは返る
+    expect(bytes.length).toBeGreaterThan(0);
+    expect(messages.length).toBeGreaterThan(0);
+    expect(messages.join(" ")).toMatch(/out of range|delta/i);
+  });
+
+  test("malformed TWCC body is caught by the compound converter and returns no packet", () => {
+    // Arrange: packetStatusCount=5 に対して chunk/delta が足りない TWCC body
+    const header = RtcpHeader.serialize(205, 15, Buffer.alloc(0), 2);
+    const malformed = Buffer.from(
+      "afcd0002deadbeefcafebabe0005000000000000",
+      "hex",
+    );
+
+    // Act: 例外を出さずに変換する
+    const packets = RtcpPacketConverter.deSerialize(malformed);
+
+    // Assert: 壊れたパケットは破棄され、空配列が返る
+    expect(header.readUInt16BE(2)).toBe(2);
+    expect(packets).toEqual([]);
   });
 });

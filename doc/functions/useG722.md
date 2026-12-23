@@ -8,13 +8,14 @@
 
 > **useG722**(`props?`): [`RTCRtpCodecParameters`](../classes/RTCRtpCodecParameters.md)
 
-RFC 3551 static PT 9 / RTP clock 8000 Hz (codec samples at 16 kHz).
+RFC 3551 static PT 9 / RTP clock 8000 Hz (codec samples at 16 kHz). See
+[UseCodecOptions](../type-aliases/UseCodecOptions.md).
 
 ## Parameters
 
 ### props?
 
-`Partial`\<[`RTCRtpCodecParameters`](../classes/RTCRtpCodecParameters.md)\> = `{}`
+[`UseCodecOptions`](../type-aliases/UseCodecOptions.md) = `{}`
 
 ## Returns
 

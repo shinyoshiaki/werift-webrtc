@@ -122,6 +122,23 @@ describe("TURN long-term credentials of RFC 8489 §9.2.4", () => {
       },
     },
     {
+      name: "同じ長さで順序の違う PASSWORD-ALGORITHMS",
+      sign: {
+        passwordAlgorithms: Buffer.from([0, 1, 0, 0, 0, 2, 0, 0]),
+        passwordAlgorithm: passwordAlgorithmValue(PasswordAlgorithm.MD5),
+      },
+    },
+    {
+      name: "送ったものの後ろに項目を足した PASSWORD-ALGORITHMS",
+      sign: {
+        passwordAlgorithms: Buffer.concat([
+          SHA256_AND_MD5,
+          Buffer.from([0, 1, 0, 0]),
+        ]),
+        passwordAlgorithm: passwordAlgorithmValue(PasswordAlgorithm.MD5),
+      },
+    },
+    {
       name: "一覧にない PASSWORD-ALGORITHM",
       sign: {
         passwordAlgorithms: SHA256_AND_MD5,
@@ -219,6 +236,44 @@ describe("TURN long-term credentials of RFC 8489 §9.2.4", () => {
       expect(message.getAttributeValue("PASSWORD-ALGORITHMS")).toEqual(
         SHA256_AND_MD5,
       );
+    },
+  );
+
+  test.each([
+    { name: "PASSWORD-ALGORITHM(S) なし", sign: {} },
+    {
+      name: "PASSWORD-ALGORITHM が SHA-256",
+      sign: {
+        integrity: "sha256" as const,
+        passwordAlgorithms: SHA256_AND_MD5,
+        passwordAlgorithm: passwordAlgorithmValue(PasswordAlgorithm.SHA256),
+      },
+    },
+  ] as { name: string; sign: Partial<SignOptions> }[])(
+    "getPassword を指定しないサーバーは $name の正しく署名された Allocate に 401 を返す",
+    ({ sign }) => {
+      // Arrange: getPassword のないサーバーから 401 で NONCE を受け取る
+      const server = createTurnCredentialServer({ getPassword: undefined });
+      const nonce = server
+        .send(makeAllocateRequest())
+        .message.getAttributeValue("NONCE");
+
+      // Act: TURN_CREDENTIALS の鍵で正しく署名した Allocate を送る
+      const { message } = server.send(
+        signRequest(makeAllocateRequest(), {
+          nonce,
+          key: credentialKey(
+            sign.passwordAlgorithm
+              ? PasswordAlgorithm.SHA256
+              : PasswordAlgorithm.MD5,
+          ),
+          ...sign,
+        }),
+      );
+
+      // Assert: パスワードが分からないので、従来どおり認証に失敗して新しい NONCE 付きの 401 になる
+      expect(message.getAttributeValue("ERROR-CODE")[0]).toBe(401);
+      expect(message.getAttributeValue("NONCE")).toBeDefined();
     },
   );
 });

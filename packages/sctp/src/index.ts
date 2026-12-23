@@ -6,7 +6,7 @@ export {
   SCTP_PADDING_MULTIPLE,
 } from "./chunk";
 export { SCTP_STATE, WEBRTC_PPID } from "./const";
-export { FifoQueue } from "./imports/common";
+export { FifoQueue } from "./imports/commonSansIo";
 export type { SCTPOptions } from "./sctp";
 export {
   DEFAULT_SCTP_MTU,

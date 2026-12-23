@@ -16,6 +16,12 @@
  *             300 seeds x 8 steps (`iceGatheringCompletion` values, preset, setConfiguration)
  *   heapVerdict tests/pbt/heapVerdict/heapVerdictProperty.test.ts, 300 seeds
  *             (the P3 heap verdicts on synthetic series)
+ *   dtlsAssociationPlan tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts,
+ *             300 seeds x 50 steps (reuse / new association / reject of a
+ *             remote description's DTLS parameters, issue 927)
+ *   handoverCarrier tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts,
+ *             300 seeds x 30 steps (the carriers, fingerprint comparison and
+ *             readiness / SRTP reset of a DTLS association handover, issue 927)
  * Media suites (not in the default list; pass them with `--suite`):
  *   twcc      tests/pbt/twcc/twccProperty.test.ts, 300 seeds x 3000 steps
  *   bwe       tests/pbt/bwe/bweProperty.test.ts, 300 seeds x 3 phases
@@ -36,9 +42,22 @@
  * SDP suites (not in the default list either):
  *   sdpCodecRules tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts, 300 seeds x 24 lines
  *   payloadTypeAssignment tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts, 300 seeds
+ *   answerCodecs tests/pbt/answerCodecs/answerCodecsProperty.test.ts, 300 seeds x 30 scenarios
+ *             (`resolveAnswerCodecs`: send / receive sets, auxiliary codecs, acceptance)
+ *   codecHelpers tests/pbt/codecHelpers/codecHelpersProperty.test.ts, 300 seeds x 30 draws
+ *             (`use*` codec helper defaults and options)
+ *   wptDummyMedia tests/pbt/wptDummyMedia/wptDummyMediaProperty.test.ts, 300 seeds x 2 tracks
+ *             (WPT runner dummy video track payloads)
+ *   wptBrowserConfig tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts, 300 seeds x 30 configs
+ *             (WPT browser-compatible PeerConnection config)
  *
  *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
- *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment
+ *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,answerCodecs,codecHelpers,wptDummyMedia,wptBrowserConfig
+ * DataChannel suites (not in the default list either):
+ *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
+ *             property (E1 with 6 actions): a message before the DATA_CHANNEL_ACK
+ *
+ *   npm run pbt:deep -- --suite earlyMessage
  * The heap slope verdicts of P3 are statistical (`DeepShard.statistical`, the
  * `expect`s marked with `STATISTICAL_FAILURE_MARKER` whose message matches
  * `HEAP_VERDICT`): its failure counts in the exit code only when the
@@ -128,6 +147,8 @@ const config: DeepSearchConfig = {
     "gatheringEnd",
     "gatheringConfig",
     "heapVerdict",
+    "dtlsAssociationPlan",
+    "handoverCarrier",
   ],
   env: {
     WERIFT_NEGOTIATION_MODEL_SHRINK: "0",
@@ -135,6 +156,10 @@ const config: DeepSearchConfig = {
   },
   // 1 分割あたりの時間が長い順 (leak、20 step の fuzz、…) に並べ、最後に待つ時間を減らす。
   suites: {
+    constructorProps: {
+      file: "tests/pbt/constructorProps/constructorPropsProperty.test.ts",
+      prefix: "WERIFT_WEBRTC_CONSTRUCTOR_PROPS",
+    },
     leak: {
       file: "tests/pbt/leak/negotiationLeakProperty.test.ts",
       steps: 10,
@@ -262,6 +287,14 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/heapVerdict/heapVerdictProperty.test.ts",
       prefix: "WERIFT_HEAP_VERDICT",
     },
+    dtlsAssociationPlan: {
+      file: "tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts",
+      prefix: "WERIFT_DTLS_ASSOCIATION_PLAN",
+    },
+    handoverCarrier: {
+      file: "tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts",
+      prefix: "WERIFT_HANDOVER_CARRIER",
+    },
     sender: {
       file: "tests/pbt/sender/senderProperty.test.ts",
       prefix: "WERIFT_SENDER",
@@ -322,6 +355,26 @@ const config: DeepSearchConfig = {
     payloadTypeAssignment: {
       file: "tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts",
       prefix: "WERIFT_PAYLOAD_TYPE_ASSIGNMENT",
+    },
+    answerCodecs: {
+      file: "tests/pbt/answerCodecs/answerCodecsProperty.test.ts",
+      prefix: "WERIFT_ANSWER_CODECS",
+    },
+    codecHelpers: {
+      file: "tests/pbt/codecHelpers/codecHelpersProperty.test.ts",
+      prefix: "WERIFT_CODEC_HELPERS",
+    },
+    wptDummyMedia: {
+      file: "tests/pbt/wptDummyMedia/wptDummyMediaProperty.test.ts",
+      prefix: "WERIFT_WPT_DUMMY_MEDIA",
+    },
+    wptBrowserConfig: {
+      file: "tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts",
+      prefix: "WERIFT_WPT_BROWSER_CONFIG",
+    },
+    earlyMessage: {
+      file: "tests/pbt/earlyMessage/earlyMessageProperty.test.ts",
+      prefix: "WERIFT_EARLY_MESSAGE",
     },
   },
 };

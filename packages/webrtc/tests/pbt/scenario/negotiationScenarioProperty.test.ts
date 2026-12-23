@@ -203,6 +203,17 @@ const properties: {
         flippedSetup("pranswer"),
       "negotiationTransaction: an answer that flips the DTLS setup of a connected association is rejected and the role survives rollback":
         flippedSetup("answer"),
+      "issue 927: an ICE restart answer changing the setup role or the fingerprints without new ICE credentials, or a pranswer changing the fingerprints, is rejected": `a offer restart; b createAnswer; b setLocal answer
+        a setRemote answer edit=flipSetup reject=InvalidModificationError
+        a setRemote answer edit=flipSetup+fingerprint reject=InvalidModificationError
+        a setRemote answer type=pranswer edit=fingerprint+ufrag:pr4n reject=InvalidModificationError
+        a setRemote answer type=pranswer edit=flipSetup+fingerprint+ufrag:pr4n reject=InvalidModificationError
+        a setRemote answer; nominated; alive`,
+      "issue 927: an ICE restart offer or answer without a=fingerprint is rejected and the running association stays": `a createOffer restart; a setLocal offer
+        b setRemote local:a edit=noFingerprint reject=InvalidModificationError
+        b setRemote local:a; b createAnswer; b setLocal answer
+        a setRemote answer edit=noFingerprint reject=InvalidModificationError
+        a setRemote answer; nominated; alive`,
       "negotiationTransaction: a replacement offer that would move SCTP is rejected before retiring the pending offer": `a offer
         b setRemote local:a edit=noBundle reject=InvalidModificationError
         b reply; alive`,

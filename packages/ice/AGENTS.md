@@ -18,6 +18,7 @@ Instructions for coding agents working in `packages/ice`.
 3. Authenticate Binding Requests (USERNAME → HMAC) before role conflict, filters, SPED inject, or pair updates.
 4. Add Japanese comments in Act / Assert phases when operation order or expectations are not obvious.
 5. When adding package scripts or `tools/`, update this Commands table in the same change.
+6. Files whose line 1 starts with `// werift:sans-io` follow root `AGENTS.md` Do 14 (Sans-I/O modules); the marker is the list of such files.
 
 ## Don't
 

@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * Max Sender Reports kept, a memory bound. SRs are sent every 0.5-1.5 s
  * (`runRtcp`), so 32 entries span about 32 s on average (about the same as

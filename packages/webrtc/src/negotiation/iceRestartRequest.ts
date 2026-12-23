@@ -1,7 +1,15 @@
-import type { SessionDescription } from "../sdp";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+/**
+ * The part of a `SessionDescription` (`../sdp`) that the request reads.
+ * Structural, so this file does not depend on the SDP model.
+ */
+export interface IceUfragDescription {
+  media: { port: number; iceParams?: { usernameFragment?: string } }[];
+}
 
 /** Local ICE ufrags of the accepted m-lines of `description`. */
-export function localIceUfrags(description?: SessionDescription) {
+export function localIceUfrags(description?: IceUfragDescription) {
   return (description?.media ?? [])
     .filter((media) => media.port !== 0)
     .map((media) => media.iceParams?.usernameFragment)
@@ -19,7 +27,7 @@ export class IceRestartRequest {
   requested = false;
   private toReplace = new Set<string>();
 
-  request(current?: SessionDescription, pending?: SessionDescription) {
+  request(current?: IceUfragDescription, pending?: IceUfragDescription) {
     this.requested = true;
     this.toReplace = new Set([
       ...localIceUfrags(current),
@@ -39,7 +47,7 @@ export class IceRestartRequest {
   }
 
   /** An answer committed `current`: settle the request if it replaced them all. */
-  settle(current?: SessionDescription) {
+  settle(current?: IceUfragDescription) {
     if (!this.requested) return;
     if (localIceUfrags(current).some((ufrag) => this.toReplace.has(ufrag))) {
       return;

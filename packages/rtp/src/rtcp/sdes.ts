@@ -1,4 +1,6 @@
-import { bufferWriter } from "../../../common/src";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { bufferWriter } from "../../../common/src/sansio";
 import { RtcpHeader } from "./header";
 
 export class RtcpSourceDescriptionPacket {
@@ -7,7 +9,11 @@ export class RtcpSourceDescriptionPacket {
   chunks: SourceDescriptionChunk[] = [];
 
   constructor(props: Partial<RtcpSourceDescriptionPacket>) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("chunks")) this.chunks = props.chunks!;
   }
 
   get length() {
@@ -45,7 +51,11 @@ export class SourceDescriptionChunk {
   items: SourceDescriptionItem[] = [];
 
   constructor(props: Partial<SourceDescriptionChunk> = {}) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("source")) this.source = props.source!;
+    if (keys.includes("items")) this.items = props.items!;
   }
 
   get length() {
@@ -87,7 +97,11 @@ export class SourceDescriptionItem {
   text!: string;
 
   constructor(props: Partial<SourceDescriptionItem>) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("type")) this.type = props.type!;
+    if (keys.includes("text")) this.text = props.text!;
   }
 
   get length() {
