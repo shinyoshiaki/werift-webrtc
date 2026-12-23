@@ -4,7 +4,8 @@ import { classes, methods } from "../../src/stun/const";
 import { Message, StunIntegrityKey } from "../../src/stun/message";
 import { StunProtocol } from "../../src/stun/protocol";
 import { transactionIntegrityKey } from "../../src/stun/transaction";
-import { createConnectedPair } from "../utils";
+import type { TransactionRequestOptions } from "../../src/types/model";
+import { createConnectedPair, createTestConnection } from "../utils";
 
 /**
  * The ICE agent signs and verifies with a prepared (cached) STUN key, but
@@ -100,6 +101,30 @@ describe("prepared STUN integrity key", () => {
       }
     } finally {
       request.mockRestore();
+    }
+  });
+
+  test("writing to the prepared key's bytes does not change the password bytes of later requests", async () => {
+    // Arrange: 接続前の ICE agent と、1 回目の check に渡される引数
+    const connection = createTestConnection(true);
+    const internals = connection as unknown as {
+      integrityRequestArgs(
+        password: string,
+        options: TransactionRequestOptions,
+      ): [Buffer, TransactionRequestOptions];
+    };
+    try {
+      const [, options] = internals.integrityRequestArgs("remote-password", {});
+
+      // Act: Protocol の実装が前計算鍵の bytes を壊した後に、次の check の引数を作る
+      options.preparedIntegrityKey!.bytes.fill(0);
+      const [key, next] = internals.integrityRequestArgs("remote-password", {});
+
+      // Assert: パスワードのバイト列は元のままで、署名にも正しい鍵が選ばれる
+      expect(key.toString("utf8")).toBe("remote-password");
+      expect(transactionIntegrityKey({ ...next, integrityKey: key })).toBe(key);
+    } finally {
+      await connection.close();
     }
   });
 });

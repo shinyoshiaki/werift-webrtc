@@ -641,7 +641,10 @@ export class DtlsSocket {
    */
   protected resolveInboundPeer(addr?: Address): Address | undefined {
     if (addr != null && addr[0] != null && addr[1] != null) {
-      return addr;
+      // A copy: the handshake keeps the peer past this call (async flights, a
+      // held Finished), and the transport may reuse its tuple.
+      // Test: tests/e2e/self12_inbound_peer_copy.test.ts "the handshake keeps the source address of each message although the transport reuses the address tuple"
+      return [addr[0], addr[1]];
     }
     // Some Transport implementations expose Node's AddressInfo object instead
     // of the tuple shape; normalize it before cookie pinning and RX checks.

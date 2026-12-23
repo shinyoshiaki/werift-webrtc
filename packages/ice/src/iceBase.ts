@@ -293,23 +293,12 @@ export class CandidatePair implements CandidatePairStats {
     return this.protocol.localCandidate;
   }
 
-  private _remoteAddr?: Address;
-  private _remoteAddrHost?: string;
-  private _remoteAddrPort?: number;
+  // A new tuple on every read: a caller that writes to it (an
+  // `iceFilterCandidatePair` callback, a custom Protocol) must not change where
+  // this pair sends or which source addresses it matches.
+  // Test: tests/ice/remoteAddr.test.ts "writing to a returned remoteAddr does not change the pair's next remoteAddr"
   get remoteAddr(): Address {
-    const host = this.remoteCandidate.host;
-    const port = this.remoteCandidate.port;
-    if (
-      this._remoteAddr &&
-      this._remoteAddrHost === host &&
-      this._remoteAddrPort === port
-    ) {
-      return this._remoteAddr;
-    }
-    this._remoteAddrHost = host;
-    this._remoteAddrPort = port;
-    this._remoteAddr = [host, port];
-    return this._remoteAddr;
+    return [this.remoteCandidate.host, this.remoteCandidate.port];
   }
 
   get component() {

@@ -362,8 +362,13 @@ export class Connection implements IceConnection {
     password: string,
     options: TransactionRequestOptions,
   ): [Buffer, TransactionRequestOptions] {
-    const key = this.stunKeys.get(password);
-    return [Buffer.from(key.bytes), { ...options, preparedIntegrityKey: key }];
+    // From the password, not from the shared key's `bytes`, which a Protocol
+    // implementation could have written to.
+    // Test: tests/stun/preparedIntegrityKey.test.ts "writing to the prepared key's bytes does not change the password bytes of later requests"
+    return [
+      Buffer.from(password, "utf8"),
+      { ...options, preparedIntegrityKey: this.stunKeys.get(password) },
+    ];
   }
   /** RFC 7675 consent freshness of the selected pair. */
   private readonly consent = new ConsentFreshness({
