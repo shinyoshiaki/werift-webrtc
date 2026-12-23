@@ -84,15 +84,31 @@ export class SecureTransportManager {
     this.transceiverManager = transceiverManager;
     this.sctpManager = sctpManager;
 
-    if (this.config.dtls) {
-      const { keys } = this.config.dtls;
+    this.useConfiguredCertificate();
+  }
 
-      if (this.config.certificates[0]) {
-        this.certificate = this.config.certificates[0];
-      } else if (keys) {
-        this.setupCertificate(keys);
-      }
+  private useConfiguredCertificate() {
+    if (!this.config.dtls) return;
+    const { keys } = this.config.dtls;
+    if (this.config.certificates[0]) {
+      this.certificate = this.config.certificates[0];
+    } else if (keys) {
+      this.setupCertificate(keys);
     }
+  }
+
+  /**
+   * `dtls.peerAuthentication` changed (only possible before the first DTLS
+   * transport): a certificate or key exchange an earlier `createOffer` made
+   * for the previous mode is dropped, also one still being generated.
+   * @see tests/integrate/dtlsPqAuth.test.ts "changing the mode from %s to %s after a createOffer without m-lines connects with the new mode"
+   */
+  resetPeerAuthentication() {
+    this.hpkeSession?.close();
+    this.hpkeSession = undefined;
+    this.certificate = undefined;
+    this.certificatePromise = undefined;
+    this.useConfiguredCertificate();
   }
 
   private hpkeSession?: SdpHpkeSession;
@@ -104,11 +120,10 @@ export class SecureTransportManager {
     return this.hpkeSession;
   }
 
-  /** Before an offer is created or applied in the stable state. */
-  restartHpkeWithoutTransport() {
-    this.hpkeSession?.restartWithoutTransport(
-      this.dtlsTransports.some((transport) => transport.usesHpke),
-    );
+  /** The live transport of an exchange that an applied answer ended. */
+  get endedHpkeTransport(): RTCDtlsTransport | undefined {
+    if (!this.hpkeSession?.awaitsExchange) return undefined;
+    return this.dtlsTransports.find((transport) => transport.usesHpke);
   }
 
   /** Hand the keys of an exchange to the one (max-bundle) transport. */
@@ -961,25 +976,33 @@ export class SecureTransportManager {
    * - `"process"`: the certificate shared by the whole process.
    */
   async ensureCerts() {
-    const { peerAuthentication } = this.config.dtls;
-    // SDP HPKE without the classic fallback has no certificate at all
-    if (peerAuthentication === "sdp-hpke-required") return;
-    if (!this.certificate) {
+    // Again when the mode changed while a certificate was being generated
+    while (!this.certificate) {
+      const { peerAuthentication } = this.config.dtls;
+      // SDP HPKE without the classic fallback has no certificate at all
+      if (peerAuthentication === "sdp-hpke-required") return;
       const mlDsa = usesMlDsaCertificate(peerAuthentication);
       // The process-wide certificate is ECDSA: never used for ML-DSA
       if (this.config.certificateScope === "standard" || mlDsa) {
-        this.certificatePromise ??= mlDsa
+        const generation = (this.certificatePromise ??= mlDsa
           ? RTCDtlsTransport.generateCertificate(peerAuthentication)
-          : RTCDtlsTransport.generateCertificate();
+          : RTCDtlsTransport.generateCertificate());
         try {
-          this.certificate ??= await this.certificatePromise;
+          const certificate = await generation;
+          if (this.certificatePromise !== generation) continue;
+          this.certificate ??= certificate;
         } catch (error) {
+          if (this.certificatePromise !== generation) continue;
           // let the next createOffer / createAnswer retry the generation
           this.certificatePromise = undefined;
           throw error;
         }
       } else {
-        this.certificate = await RTCDtlsTransport.SetupCertificate();
+        const certificate = await RTCDtlsTransport.SetupCertificate();
+        if (this.config.dtls.peerAuthentication !== peerAuthentication) {
+          continue;
+        }
+        this.certificate = certificate;
       }
     }
 

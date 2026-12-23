@@ -73,6 +73,7 @@ import {
   dtlsSpedKeyShareGroups,
   type TransportAttempt,
   usesMlDsaCertificate,
+  usesSdpHpke,
 } from "./dtls-types";
 import type { RTCIceTransport } from "./ice";
 import { destroyHpkeKeys, type SdpHpkeKeys } from "./sdp-hpke";
@@ -385,10 +386,16 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     return this.config.warp?.allowEarlyServerData === true;
   }
 
-  /** WARP: keep (instead of drop) media that arrives before authentication. */
+  /**
+   * WARP: keep (instead of drop) media that arrives before authentication.
+   * SDP HPKE: the peer may send SRTP as soon as it applied its answer, so media
+   * is kept until the answer brings the keys and start() begins delivery.
+   */
   private get bufferEarlyMedia(): boolean {
-    // SDP HPKE: media that overtakes start() is already authenticated by its key
-    return this.config.warp?.earlyMediaPolicy === "buffer" || this.usesHpke;
+    return (
+      this.config.warp?.earlyMediaPolicy === "buffer" ||
+      usesSdpHpke(this.config.peerAuthentication)
+    );
   }
 
   private get liveIceGeneration(): number {
@@ -554,7 +561,6 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       throw new Error("SDP HPKE keys need a new DTLS transport without SPED");
     }
     this.hpkeKeys = keys;
-    this.mediaQueue.renew(this.bufferEarlyMedia);
     if (keys.srtp) {
       const { srtp, srtcp } = this.srtpAccess.installExternalKeys(keys.srtp);
       this.srtp = srtp;
@@ -1567,7 +1573,8 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (!isMedia(data)) return;
     this.recordReceived(data.length);
 
-    if (!this.srtpAccess.canRead) {
+    // SDP HPKE keys allow reading before start() issues the first attempt
+    if (!this.srtpAccess.canRead || (!current && this.usesHpke)) {
       // handshake 開始前 (attempt 未発行) の pre-auth media は現世代に
       // 限り buffer し、配送は認証後の drain に委ねる。
       if (current && !this.isCurrentAttempt(current)) return;

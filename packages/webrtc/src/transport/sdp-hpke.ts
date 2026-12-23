@@ -10,7 +10,7 @@ import { SRTP_PROFILE } from "../const";
 import { createWebRtcDomException } from "../errors";
 import type { SrtpProfile } from "../imports/rtp";
 import { keyLength, saltLength } from "../imports/rtpSansIo";
-import type { SessionDescription } from "../sdp";
+import { SDP_PARSE_LIMITS, type SessionDescription } from "../sdp";
 import type { SrtpKeyMaterial } from "./dtls-srtp";
 
 /**
@@ -26,17 +26,15 @@ import type { SrtpKeyMaterial } from "./dtls-srtp";
  * - `a=hpke:srtp` is in every first offer, also without RTP media, and the
  *   answerer always chooses a profile, so nothing is exported later;
  * - one transport only (max-bundle), no pranswer, no re-keying: an offer with
- *   a new `hpke:pk` is rejected while the keyed transport exists. Once every
- *   m-line was rejected, that transport is gone and the next offer starts a new
- *   exchange, so keys never move to another transport.
+ *   a new `hpke:pk` is rejected while the keyed transport exists. An applied
+ *   answer without an accepted m-line ends that transport on both sides, and
+ *   the next offer starts a new exchange; keys never move to another transport.
  * @see docs/security/post-quantum-peer-authentication.md
  */
 
 const KEM_NAME = "MLKEM768-X25519";
 const KDF_NAME = "HKDF-SHA256";
 const PSK_IDENTITY = "sdp-hpke sha256";
-/** Most `a=hpke:pk` lines read from one offer. */
-const MAX_PUBLIC_KEYS = 16;
 
 /** Names of the DTLS-SRTP protection profiles registry, in preference order. */
 const SRTP_PROFILE_NAMES: readonly (readonly [string, SrtpProfile])[] = [
@@ -75,6 +73,11 @@ interface HpkeLines {
 }
 
 function readLines(description: SessionDescription): HpkeLines {
+  if (description.hpkeExceedsLimits) {
+    throw invalid(
+      `the a=hpke lines exceed SDP_PARSE_LIMITS.maxHpkeLines (${SDP_PARSE_LIMITS.maxHpkeLines}) or maxHpkeValueLength (${SDP_PARSE_LIMITS.maxHpkeValueLength})`,
+    );
+  }
   const lines: HpkeLines = { pk: [], enc: [], existing: false };
   for (const value of description.hpke) {
     const [form, ...rest] = value.split(" ");
@@ -171,6 +174,7 @@ function deriveKeys(
   return { psk, srtp };
 }
 
+/** `a=bundle-only` marks an accepted m-line with port 0 (RFC 8843 §6). */
 const acceptedMedia = (description: SessionDescription) =>
   description.media.filter((media) => media.port !== 0 || media.bundleOnly);
 
@@ -195,8 +199,8 @@ function assertMediaHasProfile(
   description: SessionDescription,
   profileName: string | undefined,
 ): void {
-  const hasRtp = description.media.some(
-    ({ kind, port }) => kind !== "application" && port !== 0,
+  const hasRtp = acceptedMedia(description).some(
+    ({ kind }) => kind !== "application",
   );
   if (hasRtp && !profileName) {
     throw invalid("RTP media without a usable a=hpke:srtp profile");
@@ -269,18 +273,6 @@ export class SdpHpkeSession {
     return this.state === "established";
   }
 
-  /**
-   * Before an offer in the stable state: keys belong to one transport. When no
-   * m-line uses it any more, `existing` would leave a new transport without
-   * keys, so the next offer / answer is a first exchange again.
-   * @see tests/integrate/dtlsPqAuth.test.ts "%s: media added again after every m-line was stopped gets a new key exchange"
-   */
-  restartWithoutTransport(hasKeyedTransport: boolean): void {
-    if (this.state !== "established" || hasKeyedTransport) return;
-    this.state = "new";
-    this.profileName = undefined;
-  }
-
   private get existingLines(): string[] {
     return [
       "existing",
@@ -347,7 +339,6 @@ export class SdpHpkeSession {
       return;
     }
     if (lines.enc.length) throw invalid("a=hpke:enc in an offer");
-    if (lines.pk.length > MAX_PUBLIC_KEYS) throw invalid("too many keys");
     const usable = selectPublicKey(lines.pk) && usesOneTransport(offer);
     if (!usable && this.required) {
       throw invalid(
@@ -450,9 +441,28 @@ export class SdpHpkeSession {
     }
   }
 
+  /**
+   * Whether no transport may hold keys: both peers derive it from the applied
+   * answers alone, never from their own transceivers, so they always agree.
+   * @see tests/pbt/sdpHpkeRenegotiation/sdpHpkeRenegotiationProperty.test.ts "after any adds and stops, either side can negotiate and what was accepted connects"
+   */
+  get awaitsExchange(): boolean {
+    return this.state === "new";
+  }
+
+  /** An answer without an accepted m-line ends the keyed transport. */
+  private endExchangeWithoutMedia(answer: SessionDescription): void {
+    if (this.state !== "established" || acceptedMedia(answer).length) return;
+    this.state = "new";
+    this.profileName = undefined;
+  }
+
   /** The local answer is applied: its keys, once, or undefined. */
   commitLocalAnswer(answer: SessionDescription): SdpHpkeKeys | undefined {
-    if (this.state !== "new") return undefined;
+    if (this.state !== "new") {
+      this.endExchangeWithoutMedia(answer);
+      return undefined;
+    }
     const prepared = answer.hpke.length ? this.prepared : undefined;
     return this.settle(answer, prepared?.keys, prepared?.profileName);
   }
@@ -505,7 +515,9 @@ export class SdpHpkeSession {
     }
     const { offered } = this;
     if (!offered) {
-      throw invalid("the offered key was already used; create a new offer");
+      throw invalid(
+        "the offered key was already used; create a new RTCPeerConnection",
+      );
     }
     // Used once, whatever the outcome
     this.offered = undefined;
@@ -529,7 +541,10 @@ export class SdpHpkeSession {
   commitRemoteAnswer(answer: SessionDescription): SdpHpkeKeys | undefined {
     const { opened } = this;
     this.opened = undefined;
-    if (this.state !== "new" || !opened) return undefined;
+    if (this.state !== "new" || !opened) {
+      this.endExchangeWithoutMedia(answer);
+      return undefined;
+    }
     return this.settle(answer, opened.keys, opened.profileName);
   }
 

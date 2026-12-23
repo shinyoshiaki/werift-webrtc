@@ -1,3 +1,5 @@
+import { vi } from "vitest";
+import { RtpHeader, RtpPacket } from "../../../rtp/src";
 import {
   type DtlsPeerAuthentication,
   DtlsVersion,
@@ -29,6 +31,7 @@ import {
   negotiateRewriting,
   peerAuthenticationConfig,
   removeLines,
+  trickleAfterDescription,
 } from "./dtlsPqAuthArrange";
 import { transportStatsOf } from "./warpArrange";
 
@@ -819,6 +822,254 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
       }
     }, 30_000);
 
+    /** `pc1` stops the only m-line while one side adds audio at `when`. */
+    const ADDED = [
+      ["by the answerer before", "pc2"],
+      ["by the offerer while", "pc1"],
+      ["by the answerer while", "pc2"],
+    ] as const;
+    test.each(
+      (["sdp-hpke-required", "sdp-hpke-preferred"] as const).flatMap((mode) =>
+        ADDED.flatMap(([when, adder]) =>
+          (["pc1", "pc2"] as const).map(
+            (next) => [mode, when, next, adder] as const,
+          ),
+        ),
+      ),
+    )(
+      "%s: media added %s the last m-line is stopped connects with the next offer of %s",
+      async (mode, when, next, adder) => {
+        // Arrange: pc1 の映像だけで接続する
+        const { pc1, pc2, close } = createPeerAuthenticationPeers(mode, mode);
+        const pcs = { pc1, pc2 };
+        try {
+          const { transceiver } = addVideo(pc1);
+          await negotiateRewriting(pc1, pc2);
+          await waitForConnectionState(pc1, "connected", 10_000);
+          await waitForConnectionState(pc2, "connected", 10_000);
+          const keyed = pcs[adder].dtlsTransports[0];
+
+          // Act: 最後の m-line を止める交渉の前か途中で、片側だけが audio を足す
+          if (when.endsWith("before")) pc2.addTransceiver("audio");
+          transceiver.stop();
+          await pc1.setLocalDescription(await pc1.createOffer());
+          if (when === "by the offerer while") pc1.addTransceiver("audio");
+          await pc2.setRemoteDescription(pc1.localDescription!);
+          if (when === "by the answerer while") pc2.addTransceiver("audio");
+          await pc2.setLocalDescription(await pc2.createAnswer());
+          await pc1.setRemoteDescription(pc2.localDescription!);
+
+          // Assert: 鍵を持つ transport は両側とも残らない
+          expect(keyed.state).toBe("closed");
+          expect(pcs[adder].dtlsTransports).toHaveLength(1);
+          expect(pcs[adder].dtlsTransports[0]).not.toBe(keyed);
+
+          // Act: 足していない側からの offer でも成立するよう、両側に映像を足す
+          const other = next === "pc1" ? pc2 : pc1;
+          const at = addVideo(pcs[next]);
+          const far = addVideo(other);
+          await exchangeOfferAnswer(pcs[next], other);
+
+          // Assert: 新しい鍵交換で接続し、映像が届く
+          expect(hpkeFormsOf(pcs[next].localDescription!.sdp)).toEqual([
+            "pk",
+            "srtp",
+          ]);
+          const rtp = await sendRtpUntil(at.track, "again", far.received);
+          expect(rtp.toString()).toBe("again");
+          for (const pc of [pc1, pc2]) {
+            await waitUntil(
+              () => pc.dtlsTransports[0].state === "connected",
+              "DTLS did not connect",
+            );
+          }
+        } finally {
+          await close();
+        }
+      },
+      30_000,
+    );
+
+    test("SRTP that arrives before start() is kept and delivered in order", async () => {
+      // Arrange: answerer の DTLS の開始だけを遅らせる
+      const { pc1, pc2, close } = createPeerAuthenticationPeers(
+        "sdp-hpke-required",
+        "sdp-hpke-required",
+      );
+      try {
+        const { track } = addVideo(pc1);
+        const payloads: string[] = [];
+        addVideo(pc2).transceiver.onTrack.subscribe((remote) => {
+          remote.onReceiveRtp.subscribe((rtp) =>
+            payloads.push(rtp.payload.toString()),
+          );
+        });
+        const [transport] = pc2.dtlsTransports;
+        const start = transport.start.bind(transport);
+        let release = () => {};
+        const released = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const delayed = vi
+          .spyOn(transport, "start")
+          .mockImplementation(() => released.then(start));
+        await negotiateRewriting(pc1, pc2);
+        await waitUntil(
+          () =>
+            delayed.mock.calls.length > 0 &&
+            pc1.dtlsTransports[0].state === "connecting",
+          "ICE did not connect",
+        );
+
+        // Act: 開始前に 20 個送り、届いてから開始する
+        const sent = Array.from({ length: 20 }, (_, i) => `early-${i}`);
+        const before = transport.packetsReceived;
+        sent.forEach((payload, i) =>
+          track.writeRtp(
+            new RtpPacket(
+              new RtpHeader({ sequenceNumber: i }),
+              Buffer.from(payload),
+            ).serialize(),
+          ),
+        );
+        await waitUntil(
+          () => transport.packetsReceived - before >= sent.length,
+          "the early SRTP did not arrive",
+        );
+        expect(payloads).toEqual([]);
+        release();
+
+        // Assert: 全部が順番どおりに届く
+        await waitUntil(
+          () => payloads.length >= sent.length,
+          "the early SRTP was not delivered",
+        );
+        expect(payloads).toEqual(sent);
+      } finally {
+        await close();
+      }
+    }, 30_000);
+
+    test("SRTP that arrives before the answer is kept until its keys are installed", async () => {
+      // Arrange: answerer は鍵を持ち、offerer はまだ answer を受け取っていない
+      const { pc1, pc2, close } = createPeerAuthenticationPeers(
+        "sdp-hpke-required",
+        "sdp-hpke-required",
+      );
+      try {
+        const { received } = addVideo(pc1);
+        addVideo(pc2);
+        trickleAfterDescription(pc1, pc2);
+        trickleAfterDescription(pc2, pc1);
+        await pc1.setLocalDescription(await pc1.createOffer());
+        await pc2.setRemoteDescription(pc1.localDescription!);
+        await pc2.setLocalDescription(await pc2.createAnswer());
+        const mid = pc2.getTransceivers()[0].mid!;
+        const ssrc = Number(
+          pc2.localDescription!.sdp.match(/^a=ssrc:(\d+)/m)![1],
+        );
+        const payloadType = Number(
+          pc2.localDescription!.sdp.match(/^m=video \d+ \S+ (\d+)/m)![1],
+        );
+        expect(mid).toBeDefined();
+        const header = new RtpHeader({ ssrc, payloadType, sequenceNumber: 1 });
+        const encrypted = pc2.dtlsTransports[0].srtp.encrypt(
+          Buffer.from("early"),
+          header,
+        );
+
+        // Act: ICE が認証した経路から届いた SRTP として渡し、その後 answer を適用する
+        const [transport] = pc1.dtlsTransports;
+        const remoteAddr = ["127.0.0.1", 9] as const;
+        (
+          transport as unknown as { onIceDatagram(context: object): void }
+        ).onIceDatagram({
+          bytes: encrypted,
+          source: remoteAddr,
+          protocol: undefined,
+          pair: { protocol: undefined, remoteAddr },
+          generation: transport.iceTransport.connection.generation,
+          authenticated: true,
+        });
+        await pc1.setRemoteDescription(pc2.localDescription!);
+
+        // Assert
+        expect((await received).toString()).toBe("early");
+      } finally {
+        await close();
+      }
+    }, 30_000);
+
+    test.each([
+      [
+        "17 a=hpke lines",
+        (sdp: string) =>
+          sdp.replace(/^(a=hpke:pk .*\r\n)/m, (line) =>
+            Array.from({ length: 16 }, (_, i) =>
+              line.replace("pk 1 ", `pk ${i + 1} `),
+            ).join(""),
+          ),
+      ],
+      [
+        "an a=hpke value over 4096 characters",
+        (sdp: string) =>
+          sdp.replace(
+            /^(a=hpke:pk .*)$/m,
+            `$1\r\na=hpke:pk 2 x y ${"A".repeat(4096)}`,
+          ),
+      ],
+    ])(
+      "an offer with %s is rejected with SDP HPKE and ignored without it",
+      async (_name, rewrite) => {
+        // Arrange
+        const { pc1, pc2, close } = createPeerAuthenticationPeers(
+          "sdp-hpke-preferred",
+          "sdp-hpke-preferred",
+        );
+        const classic = new RTCPeerConnection(
+          peerAuthenticationConfig(undefined),
+        );
+        try {
+          pc1.createDataChannel("dc");
+          await pc1.setLocalDescription(await pc1.createOffer());
+          const sdp = rewrite(pc1.localDescription!.sdp);
+
+          // Act / Assert
+          await expect(
+            pc2.setRemoteDescription({ type: "offer", sdp }),
+          ).rejects.toThrow(/SDP_PARSE_LIMITS/);
+          await classic.setRemoteDescription({ type: "offer", sdp });
+          expect(classic.signalingState).toBe("have-remote-offer");
+        } finally {
+          await classic.close();
+          await close();
+        }
+      },
+    );
+
+    test("a bundle-only video m-line without a=hpke:srtp is rejected like any other", async () => {
+      // Arrange: DataChannel を BUNDLE の tag にし、video を port 0 の bundle-only にする
+      const { pc1, pc2, close } = createPeerAuthenticationPeers(
+        "sdp-hpke-required",
+        "sdp-hpke-required",
+      );
+      try {
+        pc1.createDataChannel("dc");
+        pc1.addTransceiver("video");
+        await pc1.setLocalDescription(await pc1.createOffer());
+        const sdp = removeLines(/^a=hpke:srtp/)(pc1.localDescription!.sdp)
+          .replace(/^a=group:BUNDLE 0 1$/m, "a=group:BUNDLE 1 0")
+          .replace(/^m=video \d+(.*)$/m, "m=video 0$1\r\na=bundle-only");
+
+        // Act / Assert
+        await expect(
+          pc2.setRemoteDescription({ type: "offer", sdp }),
+        ).rejects.toThrow(/without a usable a=hpke:srtp profile/);
+      } finally {
+        await close();
+      }
+    });
+
     test("a DataChannel the answerer adds before an answer without m-lines connects with the next offer", async () => {
       // Arrange: 空の offer を受けた側が、answer の前に DataChannel を作る
       const { pc1, pc2, close } = createPeerAuthenticationPeers(
@@ -1138,6 +1389,98 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         expect(hasFingerprint(sdp)).toBe(true);
       } finally {
         await pc.close();
+      }
+    });
+
+    test.each([
+      ["classic", "ml-dsa-44", "mldsa44"],
+      ["ml-dsa-44", "classic", "ecdsa_secp256r1_sha256"],
+      ["ml-dsa-44", "ml-dsa-44-unsigned", "mldsa44"],
+      ["sdp-hpke-preferred", "sdp-hpke-required", "psk"],
+      ["classic", "sdp-hpke-preferred", "psk"],
+    ] as const)(
+      "changing the mode from %s to %s after a createOffer without m-lines connects with the new mode",
+      async (from, to, expected) => {
+        // Arrange: 前のモードで証明書や鍵を作らせてから変更する
+        const { pc1, pc2, close } = createPeerAuthenticationPeers(from, from);
+        try {
+          for (const pc of [pc1, pc2]) {
+            await pc.createOffer();
+            pc.setConfiguration({ dtls: { peerAuthentication: to } });
+          }
+          pc1.createDataChannel("dc");
+
+          // Act
+          await negotiateRewriting(pc1, pc2);
+
+          // Assert
+          await waitForConnectionState(pc1, "connected", 10_000);
+          await waitForConnectionState(pc2, "connected", 10_000);
+          for (const pc of [pc1, pc2]) {
+            expect((await transportStatsOf(pc)).warpPeerAuthentication).toBe(
+              expected,
+            );
+          }
+        } finally {
+          await close();
+        }
+      },
+      30_000,
+    );
+
+    test("a certificate still being generated for the previous mode is not used", async () => {
+      // Arrange: 生成を待たずにモードを変える
+      const { pc1, pc2, close } = createPeerAuthenticationPeers(
+        undefined,
+        "ml-dsa-44",
+      );
+      try {
+        const offer = pc1.createOffer();
+        pc1.setConfiguration({ dtls: { peerAuthentication: "ml-dsa-44" } });
+        await offer;
+        pc1.createDataChannel("dc");
+
+        // Act
+        await negotiateRewriting(pc1, pc2);
+
+        // Assert
+        await waitForConnectionState(pc1, "connected", 10_000);
+        expect((await transportStatsOf(pc2)).warpPeerAuthentication).toBe(
+          "mldsa44",
+        );
+      } finally {
+        await close();
+      }
+    }, 30_000);
+
+    test("sdp-hpke-required set after a preferred createOffer rejects a classic answer", async () => {
+      // Arrange
+      const { pc1, pc2, close } = createPeerAuthenticationPeers(
+        "sdp-hpke-preferred",
+        undefined,
+      );
+      try {
+        await pc1.createOffer();
+        pc1.setConfiguration({
+          dtls: { peerAuthentication: "sdp-hpke-required" },
+        });
+        pc1.createDataChannel("dc");
+        const certificate = await RTCDtlsTransport.generateCertificate();
+        const [{ algorithm, value }] = certificate.getFingerprints();
+
+        // Act / Assert: classic の相手が受け入れるよう offer に fingerprint を足す
+        await expect(
+          negotiateRewriting(pc1, pc2, {
+            offer: (sdp) =>
+              sdp.replace(
+                /^a=setup:/m,
+                `a=fingerprint:${algorithm} ${value}\r\na=setup:`,
+              ),
+          }),
+        ).rejects.toThrow(/sdp-hpke-required/);
+        expect(pc1.signalingState).toBe("have-local-offer");
+      } finally {
+        await close();
       }
     });
 

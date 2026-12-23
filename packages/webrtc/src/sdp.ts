@@ -79,6 +79,14 @@ export const SDP_PARSE_LIMITS = {
    * @see tests/sdp.test.ts "session の fingerprint × m-line の増幅形 (8000 × 8000) を小さいヒープで拒否する"
    */
   maxFingerprints: 16,
+  /**
+   * Session-level `a=hpke` lines kept (experimental SDP HPKE). More lines, or
+   * a longer value, reject the description only where SDP HPKE is enabled.
+   * @see tests/integrate/dtlsPqAuth.test.ts "an offer with %s is rejected with SDP HPKE and ignored without it"
+   */
+  maxHpkeLines: 16,
+  /** Characters of one `a=hpke` value; a `MLKEM768-X25519` key takes about 1.7 K. */
+  maxHpkeValueLength: 4096,
 } as const;
 
 // Test: tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts "静的 audio PT の例外は audio の 0〜18 だけで、audio の 19 と video の 0 の rtpmap のない a=fmtp は拒否する"
@@ -126,6 +134,8 @@ export class SessionDescription {
    * `dtls.peerAuthentication` uses it.
    */
   hpke: string[] = [];
+  /** @internal `a=hpke` lines were left out of {@link hpke} by {@link SDP_PARSE_LIMITS}. */
+  hpkeExceedsLimits = false;
   private cachedJson?: RTCSessionDescription;
 
   /** Throws an `OperationError` `DOMException` outside {@link SDP_PARSE_LIMITS}. */
@@ -169,7 +179,14 @@ export class SessionDescription {
             }
             break;
           case "hpke":
-            session.hpke.push(value ?? "");
+            if (
+              session.hpke.length < SDP_PARSE_LIMITS.maxHpkeLines &&
+              (value ?? "").length <= SDP_PARSE_LIMITS.maxHpkeValueLength
+            ) {
+              session.hpke.push(value ?? "");
+            } else {
+              session.hpkeExceedsLimits = true;
+            }
             break;
           case "ice-lite":
             session.iceLite = true;

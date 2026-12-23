@@ -894,12 +894,21 @@ export class RTCPeerConnection extends EventTarget {
     // Transports only use the first STUN/TURN, but any change in the
     // normalized list (e.g. a second TURN) counts as a configuration change.
     const previousIceServers = structuredClone(this.config.iceServers);
+    const previousPeerAuthentication = this.config.dtls?.peerAuthentication;
     const normalizedConfig = mergePeerConfiguration(this.config, config, {
       isReconfiguration,
       hasLocalDescription: isReconfiguration && !!this.localDescription,
       hasSctpTransport: !!this.sctpManager?.sctpTransport,
       dtlsTransportCreated: this.dtlsTransportCreated,
     });
+
+    if (
+      this.secureManager &&
+      (this.config.dtls.peerAuthentication ?? "classic") !==
+        (previousPeerAuthentication ?? "classic")
+    ) {
+      this.secureManager.resetPeerAuthentication();
+    }
 
     this.router.keyFrameRequestRouting = this.config.keyFrameRequestRouting;
 
@@ -1044,9 +1053,6 @@ export class RTCPeerConnection extends EventTarget {
         [t.headerExtensions, t.configuredHeaderExtensions] = extensionLists[i];
       });
       if (sctp && sctpPosition) [sctp.mid, sctp.mLineIndex] = sctpPosition;
-    }
-    if (this.signalingState === "stable") {
-      this.secureManager.restartHpkeWithoutTransport();
     }
     this.secureManager.hpke?.describeOffer(description);
     const createdOffer = description.toJSON();
@@ -2182,6 +2188,10 @@ export class RTCPeerConnection extends EventTarget {
       log("gatherCandidates failed", e);
     });
     this.assertOpenAfterYield();
+    if (description.type === "answer") {
+      await this.replaceEndedHpkeTransport();
+      this.assertOpenAfterYield();
+    }
 
     // connect transports
     if (description.type === "answer" || description.type === "pranswer") {
@@ -2382,12 +2392,7 @@ export class RTCPeerConnection extends EventTarget {
         const { hpke } = this.secureManager;
         if (!hpke) remoteSdp.hpke = [];
         else if (remoteSdp.type === "pranswer") throw hpkePranswerError();
-        else if (remoteSdp.type === "offer") {
-          if (this.signalingState === "stable") {
-            this.secureManager.restartHpkeWithoutTransport();
-          }
-          hpke.assertRemoteOffer(remoteSdp);
-        }
+        else if (remoteSdp.type === "offer") hpke.assertRemoteOffer(remoteSdp);
         // An answer / pranswer has its codecs judged during validation; the
         // plan validation judged is the plan applied.
         const { newAssociations, answerCodecPlan } =
@@ -2601,6 +2606,8 @@ export class RTCPeerConnection extends EventTarget {
           this.sdpManager.applyRemoteDescription(remoteSdp);
           await this.negotiation.commit();
           this.assertOpenAfterYield();
+          await this.replaceEndedHpkeTransport();
+          this.assertOpenAfterYield();
           this.completeEndedCurrentGenerations();
           this.setSignalingState("stable");
           // Candidates a committed ICE restart gathered with changed servers.
@@ -2653,6 +2660,27 @@ export class RTCPeerConnection extends EventTarget {
         this.invalidateLastCreatedDescriptions();
       }),
     );
+  }
+
+  /**
+   * An applied answer left no m-line, which ends the SDP HPKE transport on both
+   * sides. Transceivers and the SCTP transport the application added meanwhile
+   * still share it here; they move to a new one that the next exchange keys.
+   * @see tests/integrate/dtlsPqAuth.test.ts "%s: media added %s the last m-line is stopped connects with the next offer of %s"
+   */
+  private async replaceEndedHpkeTransport() {
+    const ended = this.secureManager.endedHpkeTransport;
+    if (!ended) return;
+    const replacement = this.findOrCreateTransport(true);
+    for (const transceiver of this.transceiverManager.getTransceivers()) {
+      if (transceiver.dtlsTransport === ended && !transceiver.stopped) {
+        transceiver.setDtlsTransport(replacement);
+      }
+    }
+    if (this.sctpTransport?.dtlsTransport === ended) {
+      this.sctpTransport.setDtlsTransport(replacement);
+    }
+    await ended.stop();
   }
 
   /**

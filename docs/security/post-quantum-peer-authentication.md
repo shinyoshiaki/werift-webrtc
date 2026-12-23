@@ -245,14 +245,18 @@ decisions as provisional.
 - *BUNDLE and re-adding media*: one transport only (`bundlePolicy:
   "max-bundle"`). The draft does not say how to avoid reusing SRTP keys when
   all media is removed and added again. werift keeps the same SRTP session,
-  with its packet counters, for the life of the transport. Once every m-line
-  was rejected the transport is gone, and the next offer carries a new
-  `a=hpke:pk`; the old keys are never moved to the new transport.
-  This exchange never falls back to a certificate, also in
-  `"sdp-hpke-preferred"`. If one side adds media while the offer or answer
-  that stops the last m-line is still in flight, the peers disagree about the
-  transport and later offers are rejected; add it after the negotiation. (With
-  certificates the new transport does not connect in this case either.)
+  with its packet counters, for the life of the transport. The exchange ends
+  with the first answer that accepts no m-line. Both peers see that answer, so
+  they agree also when one of them added media before or during that
+  negotiation. The next offer carries a new `a=hpke:pk` for a new transport;
+  the old keys are never moved to it. This exchange never falls back to a
+  certificate, also in `"sdp-hpke-preferred"`.
+- *SRTP before the answer or before the DTLS transport starts* is held in the
+  same bounded queue as early WARP media, and delivered in order once the keys
+  are there.
+- *Limits*: an SDP with more than 16 `a=hpke` lines, or a value longer than
+  4096 characters, is rejected in the SDP HPKE modes. The other modes ignore
+  these lines.
 - *An answer that is lost or cannot be opened*: the answerer already uses its
   keys, the offerer has none, and there is no re-keying. Later offers between
   the two are rejected; create a new `RTCPeerConnection`.

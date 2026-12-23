@@ -52,7 +52,7 @@ type RewriteSdp = (sdp: string) => string;
  * Trickle `from`'s candidates like ordered signaling: `to` gets one only after
  * the description with its m-line, also for an m-line a later offer adds.
  */
-function trickleAfterDescription(
+export function trickleAfterDescription(
   from: RTCPeerConnection,
   to: RTCPeerConnection,
 ) {
