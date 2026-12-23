@@ -1172,6 +1172,15 @@ export interface TurnClientOptions {
    */
   udpFamily?: 4 | 6;
   /**
+   * Requested OS receive buffer size (`SO_RCVBUF`) of the UDP socket, in
+   * bytes (an integer from 1 to 2147483647, else a `RangeError`). Applied only
+   * with `transport: "udp"`. Unset keeps the OS default; the OS may clamp or
+   * refuse the value (see `UdpTransportOptions.recvBufferSize`).
+   */
+  udpRecvBufferSize?: number;
+  /** As `udpRecvBufferSize`, for the send buffer (`SO_SNDBUF`). */
+  udpSendBufferSize?: number;
+  /**
    * Aborting it while the TCP/TLS connection is established or the
    * allocation runs closes the client (its socket and transactions) and
    * rejects with `TransactionCancelled`, without waiting for
@@ -1215,6 +1224,8 @@ export async function createTurnClient(
     transport: transportType,
     connectTimeoutMs,
     udpFamily,
+    udpRecvBufferSize,
+    udpSendBufferSize,
     signal,
   }: TurnClientOptions = {},
 ) {
@@ -1230,6 +1241,8 @@ export async function createTurnClient(
         ? await UdpTransport.init(selectTurnUdpSocketType(address, udpFamily), {
             portRange,
             interfaceAddresses,
+            recvBufferSize: udpRecvBufferSize,
+            sendBufferSize: udpSendBufferSize,
           })
         : transportType === "tcp"
           ? await TcpTransport.init(address, streamOptions)

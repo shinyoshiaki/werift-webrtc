@@ -28,6 +28,38 @@ reference TURN server over UDP, TCP, and TLS (`turns:`) control transports.
   one unless the Allocate was redirected, see below); the resolved endpoint
   is `TurnProtocol.serverEndpoint`.
 
+## UDP socket buffer sizes
+
+`udpRecvBufferSize` / `udpSendBufferSize` of `IceOptions` (in bytes) request the OS
+receive / send buffer size (`SO_RCVBUF` / `SO_SNDBUF`) of the UDP sockets one
+`Connection` opens. Both are optional and independent; unset keeps the OS
+default.
+
+```ts
+const connection = new Connection(true, {
+  udpRecvBufferSize: 4 * 1024 * 1024,
+  udpSendBufferSize: 1024 * 1024,
+});
+```
+
+- Applied to the host sockets, the wildcard sockets of server-reflexive
+  gathering and the TURN over UDP sockets, not to TCP / TLS sockets.
+  `createTurnClient()` takes the same two options, used only with
+  `transport: "udp"`.
+- An integer from 1 to 2147483647. Anything else makes the `Connection`
+  constructor throw a `RangeError` (`createTurnClient()` rejects with it).
+- The value is a request. Linux clamps it to `net.core.rmem_max` /
+  `net.core.wmem_max` (raise these sysctls to go beyond them), raises a very
+  small one to its minimum, and reports twice the value it set. macOS and BSD
+  have other limits and may refuse a value; a refusal is logged
+  (`DEBUG=werift*`) and the socket keeps the OS value.
+- The size is per socket: a connection opens one per local address, wildcard
+  family and TURN server.
+- The values are fixed when the `Connection` is created: `setIceServers()` keeps
+  them, and an ICE restart keeps the UDP host and wildcard sockets. In `werift`,
+  `PeerConfig.iceUdpRecvBufferSize` / `iceUdpSendBufferSize` set them, and a
+  `setConfiguration()` change applies to the ICE transports created afterwards.
+
 ## TURN 300 (Try Alternate)
 
 An Allocate answered with `300 (Try Alternate)` is retried against its
