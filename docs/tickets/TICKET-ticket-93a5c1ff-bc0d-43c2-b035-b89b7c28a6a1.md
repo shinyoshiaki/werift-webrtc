@@ -599,3 +599,17 @@ Rust の fmt・clippy、Swift、Android、`native:pbt:deep`、package のテス�
 | `npm run type`、`test:types`、`doc:check` | 成功 |
 
 ブラウザの E2E（`npm run e2e`）は実行していない。iOS と Android の実機は未確認のままである。
+
+#### 6.5.1 `native:check` と `native:smoke` の完了結果（2026-12-23）
+
+7 回目の確認レビューでは、コードの不具合の指摘はなかった。`native:check` がキュー待ちで終わらず、`native:smoke` も未実施だったことが懸念とされた。そこで、6.5 の修正を含む `edb951dc6`（未コミットの変更なし）で、両方をキューに入れて最後まで実行した。どちらも終了コード 0 で、コードは変えていない（ログは `/tmp/v98/check.log` と `/tmp/v98/smoke.log`）。
+
+| 確認できていなかった点 | コマンド | 結果 |
+| --- | --- | --- |
+| 生成物 | `npm run native:check` | 生成ファイル 6 件、fixture 26 手順、SRTP の vector 328 行が、すべて最新 |
+| facade の property test | 同上（型検査も含む） | 471 passed、tools のテスト 6 passed |
+| C の実動作 | `npm run native:smoke` | 26 手順、失敗 0 |
+| Rust の実動作 | 同上 | 55 passed、失敗 0、ignored 1（`ip_nonlocal_bind=1` のテスト。Docker で実行する。今回は未実行、前回の結果は 6.4.1） |
+| Kotlin/JVM の実動作 | 同上 | 15 件すべて PASSED |
+
+実行時間は `native:check` が 12 秒、`native:smoke` が 14 秒で、残りはキューの待ち時間である。
