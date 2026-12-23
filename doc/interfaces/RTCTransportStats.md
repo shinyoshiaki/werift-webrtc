@@ -196,6 +196,8 @@
 
 > `optional` **warpEarlyServerSendUsed?**: `boolean`
 
+WARP / SPED: the DTLS server sent data or media before the peer was authenticated. Never set by SDP HPKE.
+
 ***
 
 ### warpHandshakeRttMs?

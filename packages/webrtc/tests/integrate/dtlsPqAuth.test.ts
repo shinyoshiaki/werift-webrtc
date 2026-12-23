@@ -1,5 +1,4 @@
-import { vi } from "vitest";
-import { RtpHeader, RtpPacket } from "../../../rtp/src";
+import { RtpHeader } from "../../../rtp/src";
 import {
   type DtlsPeerAuthentication,
   DtlsVersion,
@@ -26,6 +25,7 @@ import {
   blockDtls,
   corruptHpkeKey,
   createPeerAuthenticationPeers,
+  delayDtlsStart,
   hasFingerprint,
   hpkeFormsOf,
   negotiateRewriting,
@@ -49,6 +49,7 @@ const PEER_AUTHENTICATION = {
 const MODES = Object.keys(
   PEER_AUTHENTICATION,
 ) as (keyof typeof PEER_AUTHENTICATION)[];
+const MODES_WITH_CLASSIC = ["classic", ...MODES] as const;
 
 /**
  * The side that detects the mismatch fails. The other one may still be
@@ -122,11 +123,11 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
       { sped: true },
     );
     try {
-      // Act
+      // Act: SPED で接続し、DataChannel で 1 往復送る
       const { dc1, dc2 } = await connectWithMediaAndDataChannel(pc1, pc2);
       const message = await roundTrip(dc1, dc2, "sped");
 
-      // Assert
+      // Assert: データが届き、SPED でも相手を ML-DSA で認証している
       expect(message).toBe("sped");
       expect((await transportStatsOf(pc1)).warpPeerAuthentication).toBe(
         "mldsa44",
@@ -143,7 +144,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
       undefined,
     );
     try {
-      // Act
+      // Act: DataChannel だけで交渉し、接続する
       pc1.createDataChannel("dc");
       const { offer, answer } = await negotiateRewriting(pc1, pc2);
       await waitForConnectionState(pc1, "connected", 10_000);
@@ -168,7 +169,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
       undefined,
     );
     try {
-      // Act
+      // Act: classic の peer を相手に交渉する
       pc1.createDataChannel("dc");
       const { offer } = await negotiateRewriting(pc1, pc2);
 
@@ -193,7 +194,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         // Arrange: 片側だけが ML-DSA-44
         const { pc1, pc2, close } = createPeerAuthenticationPeers(a, b);
         try {
-          // Act
+          // Act: SDP を交渉し、DTLS を始めさせる
           pc1.createDataChannel("dc");
           await negotiateRewriting(pc1, pc2);
 
@@ -213,7 +214,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         dtls: { protocolVersions: [DtlsVersion.V1_2] },
       });
       try {
-        // Act
+        // Act: SDP を交渉し、DTLS を始めさせる
         pc1.createDataChannel("dc");
         await negotiateRewriting(pc1, pc2);
 
@@ -312,7 +313,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
     });
 
     test("sdp-hpke-required rejects an offer without a=hpke:pk", async () => {
-      // Arrange
+      // Arrange: 相手は従来方式で、offer に a=hpke がない
       const { pc1, pc2, close } = createPeerAuthenticationPeers(
         undefined,
         "sdp-hpke-required",
@@ -424,7 +425,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
 
   describe("sdp-hpke negotiation", () => {
     test("the offer keeps its fingerprint only in preferred mode, the answer and later descriptions have none", async () => {
-      // Arrange
+      // Arrange: offerer は preferred、answerer は required
       const { pc1, pc2, close } = createPeerAuthenticationPeers(
         "sdp-hpke-preferred",
         "sdp-hpke-required",
@@ -580,7 +581,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         const at2 = addVideo(pc2);
         for (const pc of [pc1, pc2]) blockDtls(pc);
 
-        // Act
+        // Act: DTLS を止めたまま交渉し、映像を送り続ける
         await negotiateRewriting(pc1, pc2);
         const sent = sendRtpUntil(at1.track, "x", at2.received, 2_000);
 
@@ -652,7 +653,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         await exchangeOfferAnswer(pc2, pc1);
         const rtp = await sendRtpUntil(at2.track, "added", at1.received);
 
-        // Assert
+        // Assert: 後から足した映像が届く
         expect(rtp.toString()).toBe("added");
       } finally {
         await close();
@@ -768,7 +769,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         try {
           await negotiateRewriting(pc1, pc2);
 
-          // Act
+          // Act: DataChannel を足し、同じ側から 2 回目の offer を出す
           pc1.createDataChannel("dc");
           await exchangeOfferAnswer(pc1, pc2);
 
@@ -897,45 +898,14 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         "sdp-hpke-required",
       );
       try {
-        const { track } = addVideo(pc1);
         const payloads: string[] = [];
-        addVideo(pc2).transceiver.onTrack.subscribe((remote) => {
-          remote.onReceiveRtp.subscribe((rtp) =>
-            payloads.push(rtp.payload.toString()),
-          );
-        });
-        const [transport] = pc2.dtlsTransports;
-        const start = transport.start.bind(transport);
-        let release = () => {};
-        const released = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        const delayed = vi
-          .spyOn(transport, "start")
-          .mockImplementation(() => released.then(start));
-        await negotiateRewriting(pc1, pc2);
-        await waitUntil(
-          () =>
-            delayed.mock.calls.length > 0 &&
-            pc1.dtlsTransports[0].state === "connecting",
-          "ICE did not connect",
+        const { release, sendEarly } = await delayDtlsStart(pc1, pc2, (rtp) =>
+          payloads.push(rtp.payload.toString()),
         );
 
         // Act: 開始前に 20 個送り、届いてから開始する
         const sent = Array.from({ length: 20 }, (_, i) => `early-${i}`);
-        const before = transport.packetsReceived;
-        sent.forEach((payload, i) =>
-          track.writeRtp(
-            new RtpPacket(
-              new RtpHeader({ sequenceNumber: i }),
-              Buffer.from(payload),
-            ).serialize(),
-          ),
-        );
-        await waitUntil(
-          () => transport.packetsReceived - before >= sent.length,
-          "the early SRTP did not arrive",
-        );
+        await sendEarly(sent);
         expect(payloads).toEqual([]);
         release();
 
@@ -945,6 +915,80 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
           "the early SRTP was not delivered",
         );
         expect(payloads).toEqual(sent);
+      } finally {
+        await close();
+      }
+    }, 30_000);
+
+    test.each([
+      ["the DTLS transport is stopped", "transport"],
+      ["the RTCPeerConnection is closed", "connection"],
+    ] as const)(
+      "when %s in the handler of early SRTP, no DTLS socket is created and no more is delivered",
+      async (_name, closes) => {
+        // Arrange: answerer の開始を遅らせ、最初の RTP を受けた handler の中で停止する
+        const { pc1, pc2, close } = createPeerAuthenticationPeers(
+          "sdp-hpke-required",
+          "sdp-hpke-required",
+        );
+        try {
+          let delivered = 0;
+          let stopping: Promise<unknown> | undefined;
+          const { transport, release, sendEarly } = await delayDtlsStart(
+            pc1,
+            pc2,
+            () => {
+              delivered++;
+              stopping ??=
+                closes === "transport" ? transport.stop() : pc2.close();
+            },
+          );
+          await sendEarly(["first", "second", "third"]);
+
+          // Act: 開始して、保持していた SRTP の配送中に停止させる
+          release();
+          await waitUntil(() => !!stopping, "the early SRTP was not delivered");
+          await stopping;
+          await new Promise((resolve) => setTimeout(resolve, 500));
+
+          // Assert: 停止したままで、残りは配送されない
+          expect(delivered).toBe(1);
+          expect(transport.state).toBe("closed");
+          // Assert: DTLS は始まらず、消去済みの PSK で相手を失敗させることもない
+          expect(transport.dtls).toBeUndefined();
+          expect(pc1.dtlsTransports[0].state).toBe("connecting");
+        } finally {
+          await close();
+        }
+      },
+      30_000,
+    );
+
+    test("SRTP sent before DTLS completes is not reported as WARP early server data", async () => {
+      // Arrange: 双方の DTLS を止め、どちらの DTLS role でも完了前に送らせる
+      const { pc1, pc2, close } = createPeerAuthenticationPeers(
+        "sdp-hpke-required",
+        "sdp-hpke-required",
+      );
+      try {
+        const at1 = addVideo(pc1);
+        const at2 = addVideo(pc2);
+        for (const pc of [pc1, pc2]) blockDtls(pc);
+        await negotiateRewriting(pc1, pc2);
+
+        // Act: DTLS の完了前に双方向へ SRTP を送る
+        await Promise.all([
+          sendRtpUntil(at1.track, "from-pc1", at2.received),
+          sendRtpUntil(at2.track, "from-pc2", at1.received),
+        ]);
+
+        // Assert: 送信は済んでいるが、0.5-RTT の server 送信とは数えない
+        for (const pc of [pc1, pc2]) {
+          expect(await transportStatsOf(pc)).toMatchObject({
+            dtlsState: "connecting",
+            warpEarlyServerSendUsed: false,
+          });
+        }
       } finally {
         await close();
       }
@@ -993,7 +1037,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         });
         await pc1.setRemoteDescription(pc2.localDescription!);
 
-        // Assert
+        // Assert: answer より先に届いた SRTP が、鍵の設定後に配送される
         expect((await received).toString()).toBe("early");
       } finally {
         await close();
@@ -1021,7 +1065,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
     ])(
       "an offer with %s is rejected with SDP HPKE and ignored without it",
       async (_name, rewrite) => {
-        // Arrange
+        // Arrange: 上限を超えた offer と、HPKE を使う peer / 使わない peer
         const { pc1, pc2, close } = createPeerAuthenticationPeers(
           "sdp-hpke-preferred",
           "sdp-hpke-preferred",
@@ -1034,7 +1078,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
           await pc1.setLocalDescription(await pc1.createOffer());
           const sdp = rewrite(pc1.localDescription!.sdp);
 
-          // Act / Assert
+          // Act / Assert: HPKE の peer だけが拒否し、classic の peer は a=hpke を無視して受理する
           await expect(
             pc2.setRemoteDescription({ type: "offer", sdp }),
           ).rejects.toThrow(/SDP_PARSE_LIMITS/);
@@ -1061,7 +1105,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
           .replace(/^a=group:BUNDLE 0 1$/m, "a=group:BUNDLE 1 0")
           .replace(/^m=video \d+(.*)$/m, "m=video 0$1\r\na=bundle-only");
 
-        // Act / Assert
+        // Act / Assert: bundle-only でも、SRTP の鍵を決められない映像として拒否する
         await expect(
           pc2.setRemoteDescription({ type: "offer", sdp }),
         ).rejects.toThrow(/without a usable a=hpke:srtp profile/);
@@ -1083,7 +1127,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         await pc2.setLocalDescription(await pc2.createAnswer());
         await pc1.setRemoteDescription(pc2.localDescription!);
 
-        // Act
+        // Act: DataChannel を足した側から次の offer を出す
         await negotiateRewriting(pc2, pc1);
 
         // Assert: 両側とも最初の鍵を捨て、新しい鍵交換で接続する
@@ -1115,7 +1159,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
           new RTCDtlsParameters(certificate.getFingerprints(), "client"),
         );
 
-        // Act / Assert
+        // Act / Assert: HPKE の鍵がなければ開始を拒否し、証明書では認証しない
         await expect(transport.start()).rejects.toThrow(/no SDP HPKE keys/);
         expect(transport.state).toBe("new");
       } finally {
@@ -1135,7 +1179,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         const [{ algorithm, value }] = certificate.getFingerprints();
         await pc1.setLocalDescription(await pc1.createOffer());
 
-        // Act
+        // Act: fingerprint を足した再 offer を適用し、answer まで進める
         await pc2.setRemoteDescription({
           type: "offer",
           sdp: pc1.localDescription!.sdp.replace(
@@ -1163,7 +1207,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
     ])(
       "video with a=hpke:srtp removed from %s is rejected instead of staying silent",
       async (_name, rewrite) => {
-        // Arrange
+        // Arrange: 映像を送る required 同士の接続
         const { pc1, pc2, close } = createPeerAuthenticationPeers(
           "sdp-hpke-required",
           "sdp-hpke-required",
@@ -1171,7 +1215,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         try {
           addVideo(pc1);
 
-          // Act / Assert
+          // Act / Assert: 無音のまま接続せず、記述を受けた側が拒否する
           await expect(negotiateRewriting(pc1, pc2, rewrite)).rejects.toThrow(
             /without a usable a=hpke:srtp profile/,
           );
@@ -1182,7 +1226,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
     );
 
     test("changing the a=hpke lines of a local description is an InvalidModificationError", async () => {
-      // Arrange
+      // Arrange: 適用前の offer / answer を用意する
       const { pc1, pc2, close } = createPeerAuthenticationPeers(
         "sdp-hpke-preferred",
         "sdp-hpke-preferred",
@@ -1209,7 +1253,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
     });
 
     test("a pranswer is a NotSupportedError", async () => {
-      // Arrange
+      // Arrange: answerer が offer を受け取り、answer を作れる状態にする
       const { pc1, pc2, close } = createPeerAuthenticationPeers(
         "sdp-hpke-preferred",
         "sdp-hpke-preferred",
@@ -1233,7 +1277,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
     });
 
     test("a rolled back offer can be created and answered again", async () => {
-      // Arrange
+      // Arrange: offer を双方に適用した、answer 待ちの状態にする
       const { pc1, pc2, close } = createPeerAuthenticationPeers(
         "sdp-hpke-required",
         "sdp-hpke-required",
@@ -1249,7 +1293,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         pc2.createDataChannel("dc2");
         await exchangeOfferAnswer(pc2, pc1);
 
-        // Assert
+        // Assert: rollback 前の鍵に影響されず、PSK で接続する
         await waitForConnectionState(pc1, "connected", 10_000);
         expect((await transportStatsOf(pc1)).warpPeerAuthentication).toBe(
           "psk",
@@ -1328,7 +1372,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
     test.each(invalid)(
       "%s throws from the constructor and setConfiguration",
       async (_name, mode, extra, message) => {
-        // Arrange
+        // Arrange: 不正な設定と、従来方式で構築済みの接続
         const config = peerAuthenticationConfig(mode, extra);
         const pc = new RTCPeerConnection(
           peerAuthenticationConfig(undefined, {
@@ -1346,7 +1390,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
     );
 
     test("ml-dsa-44 with an ECDSA certificate throws, with a generated ML-DSA certificate it is used", async () => {
-      // Arrange
+      // Arrange: ECDSA と ML-DSA-44 の証明書を 1 つずつ作る
       const ecdsa = await RTCDtlsTransport.generateCertificate();
       const mlDsa = await RTCDtlsTransport.generateCertificate("ml-dsa-44");
 
@@ -1380,11 +1424,11 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         peerAuthenticationConfig("ml-dsa-44", { certificateScope: "process" }),
       );
       try {
-        // Act
+        // Act: offer を作り、使われる証明書を決めさせる
         pc.createDataChannel("dc");
         const { sdp } = await pc.createOffer();
 
-        // Assert
+        // Assert: 共有の ECDSA 証明書ではなく、専用の証明書の fingerprint が載る
         expect(sdp).not.toContain(shared.getFingerprints()[0].value);
         expect(hasFingerprint(sdp)).toBe(true);
       } finally {
@@ -1410,10 +1454,10 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
           }
           pc1.createDataChannel("dc");
 
-          // Act
+          // Act: 変更後の方式で交渉する
           await negotiateRewriting(pc1, pc2);
 
-          // Assert
+          // Assert: 両側とも変更後の方式で相手を認証している
           await waitForConnectionState(pc1, "connected", 10_000);
           await waitForConnectionState(pc2, "connected", 10_000);
           for (const pc of [pc1, pc2]) {
@@ -1428,6 +1472,81 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
       30_000,
     );
 
+    const CHANGES = MODES_WITH_CLASSIC.flatMap((from) =>
+      MODES_WITH_CLASSIC.filter((to) => to !== from).map(
+        (to) => [from, to] as const,
+      ),
+    );
+    test.each(CHANGES)(
+      "after createOffer and a change from %s to %s, setLocalDescription() without arguments creates a new offer",
+      async (from, to) => {
+        // Arrange: m-line のない offer を作った後に方式を変える
+        const { pc1, pc2, close } = createPeerAuthenticationPeers(from, to);
+        try {
+          await pc1.createOffer();
+          pc1.setConfiguration({ dtls: { peerAuthentication: to } });
+
+          // Act: 引数なしの setLocalDescription で交渉し、その後 DataChannel を足す
+          await pc1.setLocalDescription();
+          const { sdp } = pc1.localDescription!;
+          await pc2.setRemoteDescription(pc1.localDescription!);
+          await pc2.setLocalDescription();
+          await pc1.setRemoteDescription(pc2.localDescription!);
+          pc1.createDataChannel("dc");
+          await negotiateRewriting(pc1, pc2);
+
+          // Assert: offer は新しい方式のもので、その方式で接続する
+          expect(hpkeFormsOf(sdp)).toEqual(
+            to.startsWith("sdp-hpke") ? ["pk", "srtp"] : [],
+          );
+          await waitForConnectionState(pc1, "connected", 10_000);
+          expect((await transportStatsOf(pc1)).warpPeerAuthentication).toBe(
+            to === "classic"
+              ? "ecdsa_secp256r1_sha256"
+              : PEER_AUTHENTICATION[to],
+          );
+        } finally {
+          await close();
+        }
+      },
+      30_000,
+    );
+
+    test("peerAuthentication cannot be changed while an offer is pending", async () => {
+      // Arrange: m-line のない offer を適用し、transport はまだない
+      const { pc1, pc2, close } = createPeerAuthenticationPeers(
+        "sdp-hpke-required",
+        "sdp-hpke-required",
+      );
+      try {
+        await pc1.setLocalDescription();
+        await pc2.setRemoteDescription(pc1.localDescription!);
+
+        // Act / Assert: 交渉中の鍵を捨てる変更は、両側とも設定の時点で拒否する
+        for (const pc of [pc1, pc2]) {
+          expect(() =>
+            pc.setConfiguration({
+              dtls: { peerAuthentication: "sdp-hpke-preferred" },
+            }),
+          ).toThrow(/cannot be changed while/);
+        }
+
+        // Act: 変更を拒否された後も、そのまま交渉を続ける
+        await pc2.setLocalDescription();
+        await pc1.setRemoteDescription(pc2.localDescription!);
+
+        // Assert: stable に戻れば変更できる
+        expect(pc1.signalingState).toBe("stable");
+        expect(() =>
+          pc1.setConfiguration({
+            dtls: { peerAuthentication: "sdp-hpke-preferred" },
+          }),
+        ).not.toThrow();
+      } finally {
+        await close();
+      }
+    });
+
     test("a certificate still being generated for the previous mode is not used", async () => {
       // Arrange: 生成を待たずにモードを変える
       const { pc1, pc2, close } = createPeerAuthenticationPeers(
@@ -1440,10 +1559,10 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         await offer;
         pc1.createDataChannel("dc");
 
-        // Act
+        // Act: 変更後の方式で交渉する
         await negotiateRewriting(pc1, pc2);
 
-        // Assert
+        // Assert: 古い方式の証明書ではなく、ML-DSA の証明書で認証される
         await waitForConnectionState(pc1, "connected", 10_000);
         expect((await transportStatsOf(pc2)).warpPeerAuthentication).toBe(
           "mldsa44",
@@ -1454,7 +1573,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
     }, 30_000);
 
     test("sdp-hpke-required set after a preferred createOffer rejects a classic answer", async () => {
-      // Arrange
+      // Arrange: preferred で offer を作った後に required へ変える
       const { pc1, pc2, close } = createPeerAuthenticationPeers(
         "sdp-hpke-preferred",
         undefined,
@@ -1490,7 +1609,7 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
       try {
         pc.createDataChannel("dc");
 
-        // Act / Assert
+        // Act / Assert: 別の方式への変更は拒否し、同じ値の再設定は受け付ける
         expect(() =>
           pc.setConfiguration({ dtls: { peerAuthentication: "ml-dsa-44" } }),
         ).toThrow(/cannot be changed/);

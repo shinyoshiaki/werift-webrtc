@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { RtpHeader, RtpPacket } from "../../../rtp/src";
 import {
   type DtlsPeerAuthentication,
   DtlsVersion,
@@ -7,6 +8,7 @@ import {
   RTCPeerConnection,
   type RTCPeerConnectionConfig,
 } from "../../src";
+import { waitUntil } from "../utils";
 
 /**
  * Shared Arrange of the experimental `dtls.peerAuthentication` tests
@@ -147,4 +149,52 @@ export function blockDtls(pc: RTCPeerConnection) {
       return original.call(connection, data);
     });
   return { release: () => spy.mockRestore(), blocked: () => blocked };
+}
+
+/**
+ * Connect ICE with video in both directions while `receiver`'s DTLS transport
+ * does not start until `release()`. `sendEarly` sends RTP from `sender` and
+ * resolves once `receiver` got all of it; `onRtp` sees what is delivered.
+ */
+export async function delayDtlsStart(
+  sender: RTCPeerConnection,
+  receiver: RTCPeerConnection,
+  onRtp: (rtp: RtpPacket) => void,
+) {
+  const { track } = addVideo(sender);
+  addVideo(receiver).transceiver.onTrack.subscribe((remote) => {
+    remote.onReceiveRtp.subscribe((rtp) => onRtp(rtp));
+  });
+  const [transport] = receiver.dtlsTransports;
+  const start = transport.start.bind(transport);
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const delayed = vi
+    .spyOn(transport, "start")
+    .mockImplementation(() => released.then(start));
+  await negotiateRewriting(sender, receiver);
+  await waitUntil(
+    () =>
+      delayed.mock.calls.length > 0 &&
+      sender.dtlsTransports[0].state === "connecting",
+    "ICE did not connect",
+  );
+  const sendEarly = async (payloads: readonly string[]) => {
+    const before = transport.packetsReceived;
+    payloads.forEach((payload, i) =>
+      track.writeRtp(
+        new RtpPacket(
+          new RtpHeader({ sequenceNumber: i }),
+          Buffer.from(payload),
+        ).serialize(),
+      ),
+    );
+    await waitUntil(
+      () => transport.packetsReceived - before >= payloads.length,
+      "the early SRTP did not arrive",
+    );
+  };
+  return { transport, release, sendEarly };
 }

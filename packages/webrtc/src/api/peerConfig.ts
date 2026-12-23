@@ -526,7 +526,7 @@ export interface PeerConfig {
      * Every mode trusts the signaling path: whoever can rewrite the SDP can
      * replace the fingerprint or the `a=hpke` lines. Use with `keyExchange`
      * for a post-quantum key exchange in the certificate modes. Fixed once a
-     * DTLS transport exists.
+     * DTLS transport exists, and while an offer is pending.
      * @experimental
      * @see tests/integrate/dtlsPqAuth.test.ts "%s: DataChannel and SRTP media connect"
      * @see tests/integrate/dtlsPqAuth.test.ts "ML-DSA against an ECDSA peer (%s offerer × %s answerer) fails and never connects"
@@ -1419,11 +1419,14 @@ export function mergePeerConfiguration(
     hasLocalDescription,
     hasSctpTransport,
     dtlsTransportCreated,
+    hasPendingDescription,
   }: {
     isReconfiguration: boolean;
     hasLocalDescription: boolean;
     hasSctpTransport: boolean;
     dtlsTransportCreated: boolean;
+    /** An offer without m-lines can be pending before any DTLS transport exists. */
+    hasPendingDescription: boolean;
   },
 ) {
   const normalizedConfig = normalizePeerConfiguration(input);
@@ -1734,6 +1737,18 @@ export function mergePeerConfiguration(
   }
   if (nextDtls.maxEarlyAppDataBytes !== undefined) {
     resolveMaxEarlyAppDataBytes(nextDtls.maxEarlyAppDataBytes);
+  }
+
+  // The pending offer carries the certificate or keys of the current mode
+  // Test: tests/integrate/dtlsPqAuth.test.ts "peerAuthentication cannot be changed while an offer is pending"
+  if (
+    hasPendingDescription &&
+    (nextDtls.peerAuthentication ?? "classic") !==
+      (config.dtls.peerAuthentication ?? "classic")
+  ) {
+    throw new Error(
+      "dtls.peerAuthentication cannot be changed while an offer is pending",
+    );
   }
 
   if (dtlsTransportCreated) {

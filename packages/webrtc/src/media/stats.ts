@@ -264,6 +264,7 @@ export interface RTCTransportStats extends RTCStats {
   warpEarlyBufferedBytes?: number;
   warpEarlyDroppedPackets?: number;
   warpEarlyDroppedBytes?: number;
+  /** WARP / SPED: the DTLS server sent data or media before the peer was authenticated. Never set by SDP HPKE. */
   warpEarlyServerSendUsed?: boolean;
   /** WARP `sendBeforeNomination`: data or media left on a valid pair before ICE nomination. */
   warpPreNominationSendUsed?: boolean;

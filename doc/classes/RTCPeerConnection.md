@@ -1458,7 +1458,7 @@ docs/security/post-quantum-peer-authentication.md for the comparison.
 Every mode trusts the signaling path: whoever can rewrite the SDP can
 replace the fingerprint or the `a=hpke` lines. Use with `keyExchange`
 for a post-quantum key exchange in the certificate modes. Fixed once a
-DTLS transport exists.
+DTLS transport exists, and while an offer is pending.
 
 ###### See
 

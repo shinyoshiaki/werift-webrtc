@@ -41,7 +41,7 @@ describe("pre_shared_key codec (property)", propertyOptions(), () => {
         Array.from({ length: n }, () => bytes(random.int(32, 48))),
       );
 
-      // Act
+      // Act: 直列化し、binder を除いた部分を切り出す
       const data = psks.serializeData();
       const truncated = data.subarray(0, data.length - psks.bindersLength);
 

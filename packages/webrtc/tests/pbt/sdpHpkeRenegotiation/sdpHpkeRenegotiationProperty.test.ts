@@ -21,7 +21,8 @@ import { waitUntil } from "../../utils";
  * Renegotiation of the experimental `dtls.peerAuthentication` modes between two
  * PeerConnections on real sockets:
  * - a mode set by `setConfiguration()` after any `createOffer()` calls is the
- *   mode the connection then uses;
+ *   mode the connection then uses, also when `setLocalDescription()` without
+ *   arguments follows;
  * - with SDP HPKE, after any order of adding media / a DataChannel, stopping
  *   transceivers and negotiating from either side (also adding while an offer
  *   is in flight), no description is rejected, and every answer that accepts
@@ -48,7 +49,13 @@ const EXPECTED: Partial<Record<DtlsPeerAuthentication, string>> = {
 const MODES = Object.keys(EXPECTED) as DtlsPeerAuthentication[];
 
 /** What the seeds exercised: the property is vacuous without them. */
-const coverage = { emptied: 0, revived: 0, inFlight: 0, modeChanged: 0 };
+const coverage = {
+  emptied: 0,
+  revived: 0,
+  inFlight: 0,
+  modeChanged: 0,
+  implicit: 0,
+};
 
 function add(pc: RTCPeerConnection, random: SeededRandom) {
   const kind = random.pick(["audio", "video", "video", "application"] as const);
@@ -98,7 +105,7 @@ describe("SDP HPKE renegotiation (property)", () => {
       "after any adds and stops, either side can negotiate and what was accepted connects",
     ),
     async ({ seed }) => {
-      // Arrange
+      // Arrange: 同じ HPKE の方式の 2 つの PeerConnection
       const random = seededRandom(seed);
       const mode = random.pick(HPKE_MODES);
       const { pc1, pc2, close } = createPeerAuthenticationPeers(mode, mode);
@@ -187,17 +194,34 @@ describe("SDP HPKE renegotiation (property)", () => {
           }
         }
         await Promise.all(unawaited);
-
-        // Act
         trickleAfterDescription(pc1, pc2);
         trickleAfterDescription(pc2, pc1);
-        pc1.createDataChannel("dc");
-        await pc1.setLocalDescription(await pc1.createOffer());
-        await pc2.setRemoteDescription(pc1.localDescription!);
-        await pc2.setLocalDescription(await pc2.createAnswer());
-        await pc1.setRemoteDescription(pc2.localDescription!);
+        // 引数なしの setLocalDescription は、最後に作った offer を再利用し得る
+        const negotiate = async () => {
+          const implicit = random.chance(0.75);
+          log.push(implicit ? "a offers implicitly" : "a offers");
+          if (implicit) coverage.implicit++;
+          await pc1.setLocalDescription(
+            implicit ? undefined : await pc1.createOffer(),
+          );
+          await pc2.setRemoteDescription(pc1.localDescription!);
+          await pc2.setLocalDescription(
+            implicit ? undefined : await pc2.createAnswer(),
+          );
+          await pc1.setRemoteDescription(pc2.localDescription!);
+        };
 
-        // Assert
+        // Act: m-line のないまま交渉することもあり、その後 DataChannel で接続する
+        try {
+          if (random.chance(0.75)) await negotiate();
+          pc1.createDataChannel("dc");
+          await negotiate();
+        } catch (error) {
+          // Assert: 受理した設定の後は、どの記述も拒否されない
+          throw new Error(`${error}\n${log.join("\n")}`, { cause: error });
+        }
+
+        // Assert: 両側とも最後に設定した方式で認証している
         await expectConnected([pc1, pc2], mode, log);
       } finally {
         await close();

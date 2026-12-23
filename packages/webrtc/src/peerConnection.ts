@@ -900,6 +900,8 @@ export class RTCPeerConnection extends EventTarget {
       hasLocalDescription: isReconfiguration && !!this.localDescription,
       hasSctpTransport: !!this.sctpManager?.sctpTransport,
       dtlsTransportCreated: this.dtlsTransportCreated,
+      hasPendingDescription:
+        isReconfiguration && this.signalingState !== "stable",
     });
 
     if (
@@ -908,6 +910,8 @@ export class RTCPeerConnection extends EventTarget {
         (previousPeerAuthentication ?? "classic")
     ) {
       this.secureManager.resetPeerAuthentication();
+      // An argument-less setLocalDescription() must not reuse their a=hpke lines
+      this.invalidateLastCreatedDescriptions();
     }
 
     this.router.keyFrameRequestRouting = this.config.keyFrameRequestRouting;

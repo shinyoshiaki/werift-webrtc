@@ -928,16 +928,26 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private async completeHandshake() {
     let attempt = this.attempts.begin(this.liveIceGeneration);
     this.readiness.startHandshake();
-    // Media that arrived between the ICE path and start()
-    if (this.isHpkeMediaReady) this.drainMediaBuffer(attempt);
+    const association = this.associationNumber;
+    const replaced = () => association !== this.associationNumber;
+    // Media that arrived between the ICE path and start(). A handler may stop
+    // the transport: no DTLS socket may follow, stop() would never close it.
+    // Test: tests/integrate/dtlsPqAuth.test.ts "when %s in the handler of early SRTP, no DTLS socket is created and no more is delivered"
+    if (this.isHpkeMediaReady) {
+      this.drainMediaBuffer(attempt);
+      if (replaced()) return;
+      const state = this.state as DtlsState;
+      if (state === "failed") {
+        throw this.lastError ?? new Error("dtls transport failed");
+      }
+      if (state === "closed") return;
+    }
     const sped = this.sped;
     const addressValidation: AddressValidation = sped
       ? "ice-authenticated"
       : this.config.helloRetryRequest
         ? "dtls-cookie"
         : "ice-authenticated";
-    const association = this.associationNumber;
-    const replaced = () => association !== this.associationNumber;
     try {
       if (sped) await this.startWithSped(addressValidation);
       else await this.startSerial(addressValidation);
@@ -1675,9 +1685,13 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     return !!loss && loss / 100 < Math.random();
   }
 
-  /** Record that output left before the peer was authenticated (stats). */
+  /**
+   * Record that WARP early server output left before the peer was authenticated
+   * (stats). SRTP under SDP HPKE keys is not: its peer is authenticated.
+   */
   private noteEarlyServerSend(): void {
-    if (!this.readiness.peerAuthenticated) this.earlyServerSendUsed = true;
+    if (this.usesHpke || this.readiness.peerAuthenticated) return;
+    this.earlyServerSendUsed = true;
   }
 
   private recordSent(size: number): void {

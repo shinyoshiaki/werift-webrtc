@@ -55,7 +55,7 @@ describe("e2e/self13 ML-DSA-44 peer authentication (experimental)", () => {
         ),
       });
       try {
-        // Act
+        // Act: ハンドシェイクを完了し、双方向に 1 回ずつ送る
         const seen = await runHandshake(pair);
         const data = await echo(pair, seen);
 
@@ -90,7 +90,7 @@ describe("e2e/self13 ML-DSA-44 peer authentication (experimental)", () => {
       transport.impair = (data) => (lost() ? [] : [data, Buffer.from(data)]);
     }
     try {
-      // Act
+      // Act: 損失と重複のある経路でハンドシェイクを進める
       const seen = await runHandshake(pair, 25_000);
 
       // Assert: 再送で回復し、双方が接続する
@@ -119,7 +119,7 @@ describe("e2e/self13 ML-DSA-44 peer authentication (experimental)", () => {
             },
       );
       try {
-        // Act
+        // Act: ハンドシェイクを試み、遅れて届くメッセージまで処理させる
         const seen = await runHandshake(pair);
         await settlePairedTransport();
 
@@ -155,7 +155,7 @@ describe("e2e/self13 ML-DSA-44 peer authentication (experimental)", () => {
       return [data];
     };
     try {
-      // Act
+      // Act: server に ECDSA の CertificateVerify を送らせる
       const seen = await runHandshake(pair);
       await settlePairedTransport();
 
@@ -189,7 +189,7 @@ describe("e2e/self13 ML-DSA-44 peer authentication (experimental)", () => {
     ]);
     ignoreRequest("presentClientCertificate", true);
     try {
-      // Act
+      // Act: client に ECDSA の CertificateVerify を送らせ、server の判定を待つ
       const seen = await runHandshake(pair);
       await waitUntil(() => seen.serverErrors.length > 0);
       await settlePairedTransport();
@@ -212,7 +212,7 @@ describe("e2e/self13 ML-DSA-44 peer authentication (experimental)", () => {
       server: classicOptions(),
     });
     try {
-      // Act
+      // Act: 既定の設定でハンドシェイクを完了する
       const seen = await runHandshake(pair);
 
       // Assert: mldsa44(0x0904) は現れず、従来の方式で認証する

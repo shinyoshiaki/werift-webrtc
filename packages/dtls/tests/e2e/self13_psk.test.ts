@@ -49,7 +49,7 @@ const expectNotConnected = async (
   pair: ReturnType<typeof createPqAuthPair>,
   message: RegExp,
 ) => {
-  // Act
+  // Act: ハンドシェイクを試み、遅れて届くメッセージまで処理させる
   const seen = await runHandshake(pair);
   await settlePairedTransport();
 
@@ -76,7 +76,7 @@ describe("e2e/self13 external PSK (experimental)", () => {
         return sentAt.at(-1)! - sentAt[0] < 100 ? [] : [data];
       };
       try {
-        // Act
+        // Act: ハンドシェイクを完了まで進める
         const seen = await runHandshake(pair);
 
         // Assert: RFC 9147 §5.8.2 のリアルタイム用の初回タイマーで再送し、接続する
@@ -119,7 +119,7 @@ describe("e2e/self13 external PSK (experimental)", () => {
         server: pskOptions(server),
       });
       try {
-        // Act
+        // Act: ハンドシェイクを完了し、双方向に 1 回ずつ送る
         const seen = await runHandshake(pair);
         const data = await echo(pair, seen);
 
@@ -150,19 +150,19 @@ describe("e2e/self13 external PSK (experimental)", () => {
   );
 
   test("both sides export the same keying material", async () => {
-    // Arrange
+    // Arrange: 双方が同じ PSK を持つ
     const pair = createPqAuthPair({
       client: pskOptions(),
       server: pskOptions(),
     });
     try {
-      // Act
+      // Act: 接続後、同じラベルで鍵素材を取り出す
       await runHandshake(pair);
       const exported = [pair.client, pair.server].map((side) =>
         side.exportKeyingMaterial("EXTRACTOR-test", 32),
       );
 
-      // Assert
+      // Assert: 証明書がなくても双方の鍵素材が一致する
       expect(exported[0]).toEqual(exported[1]);
     } finally {
       await closePair(pair);
@@ -183,7 +183,7 @@ describe("e2e/self13 external PSK (experimental)", () => {
       transport.impair = (data) => (lost() ? [] : [data, Buffer.from(data)]);
     }
     try {
-      // Act
+      // Act: 損失のある経路でハンドシェイクを進める
       const seen = await runHandshake(pair, 25_000);
 
       // Assert: 再送で回復し、双方が接続する
@@ -217,7 +217,7 @@ describe("e2e/self13 external PSK (experimental)", () => {
   );
 
   test("an unknown PSK identity fails with decrypt_error", async () => {
-    // Arrange
+    // Arrange: 鍵は同じで、server が知らない identity を提示する
     const pair = createPqAuthPair({
       client: pskOptions({
         externalPsk: { ...PSK, identity: Buffer.from("other") },
@@ -225,7 +225,7 @@ describe("e2e/self13 external PSK (experimental)", () => {
       server: pskOptions(),
     });
     try {
-      // Act / Assert
+      // Act / Assert: server が identity を理由に拒否し、どちらも接続しない
       await expectNotConnected(pair, /unknown PSK identity/);
     } finally {
       await closePair(pair);
@@ -342,7 +342,7 @@ describe("e2e/self13 external PSK (experimental)", () => {
       server: classicOptions(),
     });
     try {
-      // Act / Assert
+      // Act / Assert: server が必須拡張の不足で拒否し、証明書認証でも接続しない
       await expectNotConnected(pair, /missing_extension|MissingExtension/);
     } finally {
       await closePair(pair);
@@ -366,7 +366,7 @@ describe("e2e/self13 external PSK (experimental)", () => {
       },
     });
     try {
-      // Act / Assert
+      // Act / Assert: client が提示していない identity の選択を拒否する
       await expectNotConnected(pair, /selected_identity 1 was not offered/);
     } finally {
       await closePair(pair);
@@ -408,7 +408,7 @@ describe("e2e/self13 external PSK (experimental)", () => {
         ...build(),
       ]);
       try {
-        // Act
+        // Act: PSK を知らない相手が接続を試みる
         void attacker.connect().catch(() => {});
         await waitUntil(() => seen.serverErrors.length > 0);
         await settlePairedTransport();
@@ -426,7 +426,7 @@ describe("e2e/self13 external PSK (experimental)", () => {
     });
 
     test("after a failed ServerHello send, the client's retransmission connects", async () => {
-      // Arrange
+      // Arrange: 正規の client に対する最初の ServerHello の送信が失敗した状態
       const { pair, seen } = await failFirstServerFlight();
       try {
         // Act: 正規の client が ClientHello を再送する
@@ -464,7 +464,7 @@ describe("e2e/self13 external PSK (experimental)", () => {
       },
     });
     try {
-      // Act / Assert
+      // Act / Assert: client が PSK の選ばれていない ServerHello を拒否する
       await expectNotConnected(pair, /did not select the external PSK/);
     } finally {
       await closePair(pair);
@@ -477,10 +477,10 @@ describe("e2e/self13 external PSK (experimental)", () => {
   ])(
     "a PSK server rejects a client without the PSK: %s",
     async (_name, client) => {
-      // Arrange
+      // Arrange: server だけが PSK を持つ
       const pair = createPqAuthPair({ client: client(), server: pskOptions() });
       try {
-        // Act / Assert
+        // Act / Assert: server が PSK の提示がないことを理由に拒否する
         await expectNotConnected(pair, /offers no pre_shared_key/);
       } finally {
         await closePair(pair);
@@ -523,7 +523,7 @@ describe("e2e/self13 external PSK (experimental)", () => {
         createDtlsClientInternal,
         createDtlsServerInternal,
       ]) {
-        // Act / Assert
+        // Act / Assert: ハンドシェイク前に例外になる
         expect(() =>
           create({ transport: new PairedTransport(), ...options() } as never),
         ).toThrow(message);

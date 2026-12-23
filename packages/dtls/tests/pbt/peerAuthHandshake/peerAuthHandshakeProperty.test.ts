@@ -153,7 +153,7 @@ describe("DTLS 1.3 experimental peer authentication under random impairment (pro
   test.skipIf(seedSelected)(
     "the seeds covered every mode, both address validations and loss",
     () => {
-      // Assert
+      // Assert: どの条件も 1 回以上通っている
       for (const key of [...MODES, "dtls-cookie", "none", "lost"]) {
         expect(coverage.get(key) ?? 0, key).toBeGreaterThan(0);
       }

@@ -80,7 +80,7 @@ describe(`experimental peerAuthentication against ${browserName}`, () => {
   for (const { name, weriftOffers } of directions) {
     for (const mode of ["ml-dsa-44", "ml-dsa-44-unsigned"]) {
       it(`${mode} fails without falling back to ECDSA: ${name}`, async () => {
-        // Arrange
+        // Arrange: werift を ML-DSA の方式で、ブラウザを通常の設定で用意する
         const { pc, negotiate, isOpen, close } = await arrange(
           mode,
           weriftOffers,
@@ -115,7 +115,7 @@ describe(`experimental peerAuthentication against ${browserName}`, () => {
     }
 
     it(`sdp-hpke-required is refused in the offer / answer: ${name}`, async () => {
-      // Arrange
+      // Arrange: werift を required で、ブラウザを通常の設定で用意する
       const { negotiate, isOpen, close } = await arrange(
         "sdp-hpke-required",
         weriftOffers,
@@ -134,13 +134,13 @@ describe(`experimental peerAuthentication against ${browserName}`, () => {
     }, 30_000);
 
     it(`sdp-hpke-preferred uses the certificate fingerprint, as configured: ${name}`, async () => {
-      // Arrange
+      // Arrange: werift を preferred で、ブラウザを通常の設定で用意する
       const { negotiate, channelOpened, close } = await arrange(
         "sdp-hpke-preferred",
         weriftOffers,
       );
       try {
-        // Act
+        // Act: 交渉し、開いた DataChannel で 1 往復送る
         await negotiate();
         const channel = await channelOpened;
         const reply = new Promise((resolve) => {

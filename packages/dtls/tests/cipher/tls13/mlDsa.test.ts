@@ -29,7 +29,7 @@ const count = (der: Buffer, part: Buffer) =>
 
 describe("ML-DSA-44 certificates and CertificateVerify", () => {
   test("a self-signed certificate verifies with its own key and carries id-ml-dsa-44 three times", () => {
-    // Act
+    // Act: 既定（自己署名）の証明書を作る
     const { certPem, keyPem } = createMlDsa44Certificate();
     const cert = new X509Certificate(certPem);
 
@@ -43,7 +43,7 @@ describe("ML-DSA-44 certificates and CertificateVerify", () => {
   });
 
   test("an unsigned certificate (RFC 9925) has id-alg-unsigned twice, an empty signature and no ML-DSA signature bytes", () => {
-    // Act
+    // Act: 比較用の自己署名証明書と、無署名の証明書を作る
     const signed = derOf(createMlDsa44Certificate().certPem);
     const { certPem } = createMlDsa44Certificate({ unsigned: true });
     const der = derOf(certPem);
@@ -62,7 +62,7 @@ describe("ML-DSA-44 certificates and CertificateVerify", () => {
   ])(
     "CertificateVerify by the key of a %s certificate verifies, and any change fails",
     (_name, unsigned) => {
-      // Arrange
+      // Arrange: 証明書とその秘密鍵
       const { certPem, keyPem } = createMlDsa44Certificate({ unsigned });
       const der = derOf(certPem);
 
@@ -87,7 +87,7 @@ describe("ML-DSA-44 certificates and CertificateVerify", () => {
   );
 
   test("schemes and key types do not mix, and the default list does not contain mldsa44", () => {
-    // Arrange
+    // Arrange: ML-DSA-44 の証明書と鍵（RSA の鍵は fixture を使う）
     const { certPem, keyPem } = createMlDsa44Certificate();
 
     // Act / Assert: 既定の一覧は変わらず、ML-DSA 鍵は既定の方式を選べない

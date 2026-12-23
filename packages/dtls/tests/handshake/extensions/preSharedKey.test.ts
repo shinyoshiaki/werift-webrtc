@@ -13,7 +13,7 @@ const valid = () => OfferedPsks.forExternalPsk(Buffer.from("id"));
 
 describe("pre_shared_key / psk_key_exchange_modes codec (RFC 8446 §4.2.9, §4.2.11)", () => {
   test("one external PSK is encoded as RFC 8446 lays it out", () => {
-    // Act
+    // Act: identity 1 つの拡張を直列化する
     const psks = valid();
     const data = psks.serializeData();
 
@@ -27,7 +27,7 @@ describe("pre_shared_key / psk_key_exchange_modes codec (RFC 8446 §4.2.9, §4.2
   });
 
   test("psk_key_exchange_modes offers psk_dhe_ke only", () => {
-    // Act
+    // Act: ClientHello に載せる拡張を作る
     const { type, data } = pskKeyExchangeModesExtension();
 
     // Assert: 鍵交換なしの psk_ke は提示しない
@@ -43,7 +43,7 @@ describe("pre_shared_key / psk_key_exchange_modes codec (RFC 8446 §4.2.9, §4.2
   ])(
     "psk_key_exchange_modes: malformed vectors are rejected (%s)",
     (_n, hex) => {
-      // Act / Assert
+      // Act / Assert: 長さの合わない一覧は例外になる
       expect(() => parsePskKeyExchangeModes(Buffer.from(hex, "hex"))).toThrow();
     },
   );
@@ -66,14 +66,14 @@ describe("pre_shared_key / psk_key_exchange_modes codec (RFC 8446 §4.2.9, §4.2
     ],
     ["trailing bytes", `00080002696400000000${"0021"}${binder}00`],
   ])("OfferedPsks: malformed vectors are rejected (%s)", (_name, hex) => {
-    // Act / Assert
+    // Act / Assert: 壊れた一覧は、この拡張のエラーとして拒否する
     expect(() => OfferedPsks.fromData(Buffer.from(hex, "hex"))).toThrow(
       /pre_shared_key/,
     );
   });
 
   test("selected_identity is exactly two bytes", () => {
-    // Act / Assert
+    // Act / Assert: 2 byte は往復し、前後の長さは拒否する
     expect(parseSelectedPsk(selectedPskExtension(3).data)).toBe(3);
     expect(() => parseSelectedPsk(Buffer.alloc(1))).toThrow();
     expect(() => parseSelectedPsk(Buffer.alloc(3))).toThrow();

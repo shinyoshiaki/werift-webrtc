@@ -27,7 +27,8 @@ const mlDsaCrypto = () => nodeCrypto as unknown as MlDsaCrypto;
 
 /**
  * True when this runtime can create ML-DSA-44 keys (Node.js 24.7+ with
- * OpenSSL 3.5+; false on Node.js 22). Evaluated on every call.
+ * OpenSSL 3.5+; false on Node.js 22). Evaluated on every call by generating a
+ * key pair (about 0.1 ms).
  */
 export function isMlDsa44Supported(): boolean {
   try {
@@ -42,6 +43,17 @@ export function isMlDsa44Key(key: KeyObject): boolean {
   return (key.asymmetricKeyType as string | undefined) === ML_DSA_44_KEY_TYPE;
 }
 
+function generateMlDsa44KeyPair() {
+  try {
+    return mlDsaCrypto().generateKeyPairSync("ml-dsa-44");
+  } catch (cause) {
+    throw new Error(
+      "ML-DSA-44 needs ML-DSA in node:crypto (Node.js 24.7+ with OpenSSL 3.5+)",
+      { cause },
+    );
+  }
+}
+
 /**
  * New ML-DSA-44 key pair and its certificate: self-signed (RFC 9881), or
  * without a signature (`unsigned`, RFC 9925), which is ~2.4 KB smaller.
@@ -54,13 +66,7 @@ export function createMlDsa44Certificate({
   unsigned?: boolean;
   name?: [CertificateNameAttribute, string][];
 } = {}): { certPem: string; keyPem: string } {
-  if (!isMlDsa44Supported()) {
-    throw new Error(
-      "ML-DSA-44 needs ML-DSA in node:crypto (Node.js 24.7+ with OpenSSL 3.5+)",
-    );
-  }
-  const { publicKey, privateKey } =
-    mlDsaCrypto().generateKeyPairSync("ml-dsa-44");
+  const { publicKey, privateKey } = generateMlDsa44KeyPair();
   const notBefore = new Date();
   const certPem = createSelfSignedCertificatePem({
     publicKey,

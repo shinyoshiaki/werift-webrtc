@@ -40,7 +40,7 @@ describe("HPKE MLKEM768-X25519 / HKDF-SHA256 (export only)", () => {
   });
 
   test("sender and recipient export the same secrets; context and info separate them", () => {
-    // Arrange
+    // Arrange: 受信側の鍵を 2 つ用意する（一致と不一致の確認用）
     const keys = [new HpkeRecipientKey(), new HpkeRecipientKey()];
 
     // Act: 同じ info と、異なる info で開く
@@ -61,7 +61,7 @@ describe("HPKE MLKEM768-X25519 / HKDF-SHA256 (export only)", () => {
   });
 
   test("the private key is dropped by the first open", () => {
-    // Arrange
+    // Arrange: 受信側の鍵と、それに対する正しい enc
     const key = new HpkeRecipientKey();
     const { enc } = hpkeEncapsulate(key.publicKey, INFO);
 
@@ -79,7 +79,7 @@ describe("HPKE MLKEM768-X25519 / HKDF-SHA256 (export only)", () => {
     ["an encapsulation key failing the modulus check", withBadModulus],
     ["a low-order X25519 point", withZeroX25519],
   ])("encapsulation rejects %s", (_name, mutate) => {
-    // Arrange
+    // Arrange: 正しい公開鍵（各行で 1 箇所だけ壊す）
     const { publicKey } = new HpkeRecipientKey();
 
     // Act / Assert: 不正な公開鍵には encapsulate しない
@@ -87,7 +87,7 @@ describe("HPKE MLKEM768-X25519 / HKDF-SHA256 (export only)", () => {
   });
 
   test("a wrong-length enc throws and still drops the private key", () => {
-    // Arrange
+    // Arrange: 受信側の鍵と、それに対する正しい enc
     const key = new HpkeRecipientKey();
     const { enc } = hpkeEncapsulate(key.publicKey, INFO);
 

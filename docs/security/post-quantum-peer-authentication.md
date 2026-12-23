@@ -122,20 +122,26 @@ Median of 500 runs in µs, 10th–90th percentile in parentheses:
 
 | Operation | Time | Used by, per peer |
 | --- | --- | --- |
-| ECDSA P-256 key and self-signed certificate | 75 (72–87) | Baseline |
-| ML-DSA-44 key and self-signed certificate | 419 (285–804) | A1 |
-| ML-DSA-44 key and unsigned certificate | 157 (150–168) | A2 |
-| ECDSA P-256 sign / verify | 32 (32–35) / 49 (48–51) | Baseline |
-| ML-DSA-44 sign / verify | 320 (196–731) / 81 (80–82) | A1, A2 |
-| HPKE key pair | 57 (56–59) | B, offerer |
-| HPKE encapsulate | 98 (95–108) | B, answerer |
-| HPKE decapsulate | 70 (69–72) | B, offerer |
-| DTLS key exchange X25519, both sides | 115 (114–117) | B′ |
-| DTLS key exchange X25519MLKEM768, both sides | 202 (199–205) | all others |
+| ECDSA P-256 key and self-signed certificate | 76 (71–86) | Baseline |
+| ML-DSA-44 key and self-signed certificate | 353 (230–759) | A1 |
+| ML-DSA-44 key and unsigned certificate | 93 (90–100) | A2 |
+| ECDSA P-256 sign / verify | 32 (31–48) / 49 (48–52) | Baseline |
+| ML-DSA-44 sign / verify | 315 (196–673) / 81 (80–83) | A1, A2 |
+| HPKE key pair | 58 (57–62) | B, offerer |
+| HPKE encapsulate | 101 (97–122) | B, answerer |
+| HPKE decapsulate | 72 (70–88) | B, offerer |
+| DTLS key exchange X25519, both sides | 118 (117–122) | B′ |
+| DTLS key exchange X25519MLKEM768, both sides | 204 (202–216) | all others |
 
 ML-DSA signing repeats until a candidate is acceptable, hence its wide spread.
-Per peer, authentication costs about 0.16 ms (baseline), 0.82 ms (A1), 0.56 ms
-(A2) and 0.1–0.13 ms (B).
+Per peer, authentication costs about 0.16 ms (baseline), 0.75 ms (A1), 0.49 ms
+(A2) and 0.10–0.13 ms (B).
+
+These are the costs of the methods. werift's ML-DSA modes also check the
+runtime with `isMlDsa44Supported()`, which generates a key pair (about 0.1 ms)
+each time a configuration is validated and a DTLS socket is created. The
+connection times and process CPU above include that check, and one more key
+pair per certificate that werift no longer generates.
 
 ## Compatibility
 
@@ -260,6 +266,9 @@ decisions as provisional.
 - *An answer that is lost or cannot be opened*: the answerer already uses its
   keys, the offerer has none, and there is no re-keying. Later offers between
   the two are rejected; create a new `RTCPeerConnection`.
+- *Changing `peerAuthentication`* with `setConfiguration()` works until a DTLS
+  transport exists, but not while an offer is pending: that offer carries the
+  keys or certificate of the current mode.
 - *DTLS fails while SRTP runs*: the transport becomes `"failed"` and SRTP
   stops.
 - *Not supported*: a new key exchange on an existing transport, `pranswer`,

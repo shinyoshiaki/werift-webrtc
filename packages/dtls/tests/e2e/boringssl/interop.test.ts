@@ -494,7 +494,7 @@ describeMlDsa("e2e/boringssl ML-DSA-44 certificates (experimental)", () => {
   ] as const)(
     "BoringSSL client × werift server: mutual mldsa44, %s certificates",
     async (_name, unsigned) => {
-      // Act
+      // Act: 双方が ML-DSA-44 の証明書を持ち、相互認証で接続する
       const { weriftOptions, bsslCertificate } = mlDsaCertificates(unsigned);
       const result = await bsslClientToWeriftServer({
         logName: `mldsa44-werift-server-${unsigned}`,
@@ -503,7 +503,7 @@ describeMlDsa("e2e/boringssl ML-DSA-44 certificates (experimental)", () => {
         weriftOptions: { ...weriftOptions, certificateRequest: true },
       });
 
-      // Assert
+      // Assert: データが届き、双方が相手の署名を mldsa44 と報告する
       expect(result.received).toBe("hello-from-bssl");
       expect(result.bssl.peerSignatureAlgorithm).toBe(mldsa44);
       expect(result.weriftPeerSignatureScheme).toBe(mldsa44);
