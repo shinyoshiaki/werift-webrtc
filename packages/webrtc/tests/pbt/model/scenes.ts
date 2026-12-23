@@ -1,4 +1,4 @@
-import type { Scene } from "./generator";
+import type { Op, Scene } from "./generator";
 
 /**
  * Fixed scenes of the model property: the operation sequences of former
@@ -8,6 +8,29 @@ import type { Scene } from "./generator";
  * added m-line gets MID 2 and transceiver index 1.
  */
 export const MODEL_SCENES: (Scene & { name: string; ref: string })[] = [
+  {
+    name: "a first offer applied after a rollback announces its candidates again",
+    ref: "2.1-T2; origin: gathering no longer moves the ICE state",
+    start: "unnegotiated",
+    ops: [
+      ["a", "offer"],
+      ["a", "rollback"],
+      ["a", "offer"],
+      ["b", "answer"],
+    ],
+  },
+  ...(["max-compat", "disable"] as const).map((bundle) => ({
+    name: `a rejected m=application does not hold iceConnectionState back (bundlePolicy ${bundle})`,
+    ref: "2.1-T2; origin: gathering no longer moves the ICE state",
+    start: "unnegotiated" as const,
+    bundle,
+    ops: [
+      ["a", "offer"],
+      ["b", "rejectApplication"],
+      ["a", "offer"],
+      ["b", "answer"],
+    ] as Op[],
+  })),
   {
     name: "an answer that kept only VP8 does not narrow the next offers of either peer",
     ref: "origin: issue 818 (RFC 8829 5.2.2): a later offer listed only the codecs the last answer kept",

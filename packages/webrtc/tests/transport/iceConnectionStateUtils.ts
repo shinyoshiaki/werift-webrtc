@@ -125,3 +125,41 @@ export async function createTransportsWithHeldGathering() {
   exchange(transport2, transport1);
   return { transport1, transport2, gathering, finishGathering };
 }
+
+/**
+ * Arrange: the local candidate ports `pc` announces, and whether it announced
+ * the end of its candidates, since the last `reset()`.
+ */
+export function recordLocalCandidates(pc: RTCPeerConnection) {
+  const record = {
+    ports: [] as number[],
+    ended: false,
+    reset() {
+      record.ports = [];
+      record.ended = false;
+    },
+  };
+  pc.onIceCandidate.subscribe((candidate) => {
+    if (candidate)
+      record.ports.push(Number(candidate.candidate!.split(" ")[5]));
+    else record.ended = true;
+  });
+  return record;
+}
+
+/**
+ * Arrange: an application that signals `localDescription` once `pc` announces
+ * the end of its candidates (rejects if it never does).
+ */
+export function sendOnGatheringEnd(pc: RTCPeerConnection) {
+  const sent = pc.onIceCandidate
+    .watch((candidate) => !candidate, 5_000)
+    .then(() => pc.localDescription!);
+  // The caller awaits it later; a timeout must not be unhandled meanwhile.
+  sent.catch(() => {});
+  return sent;
+}
+
+/** Arrange: `sdp` as an answerer without BUNDLE writes it. */
+export const withoutBundle = (sdp: string) =>
+  sdp.replace(/^a=group:BUNDLE.*\r\n/m, "");

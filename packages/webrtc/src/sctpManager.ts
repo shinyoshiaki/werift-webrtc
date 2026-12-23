@@ -78,6 +78,12 @@ export type SctpNegotiationState = ReturnType<
 export class SctpTransportManager {
   sctpTransport?: RTCSctpTransport;
   sctpRemotePort?: number;
+  /**
+   * The latest answer or pranswer rejected m=application (port 0): the SCTP
+   * transport waits for a later negotiation and carries no session.
+   * @internal
+   */
+  applicationRejected = false;
   dataChannelsOpened = 0;
   dataChannelsClosed = 0;
   private dataChannels: RTCDataChannel[] = [];
@@ -132,6 +138,7 @@ export class SctpTransportManager {
     });
 
     this.sctpTransport = sctp;
+    this.applicationRejected = false;
 
     return sctp;
   }
@@ -234,6 +241,7 @@ export class SctpTransportManager {
       transport,
       dtlsTransport: transport?.dtlsTransport as RTCDtlsTransport | undefined,
       remotePort: this.sctpRemotePort,
+      rejected: this.applicationRejected,
       mid: transport?.mid,
       mLineIndex: transport?.mLineIndex,
       remoteMaxMessageSize: transport?.remoteMaxMessageSize,
@@ -278,6 +286,7 @@ export class SctpTransportManager {
     }
     if (added && keepAdded) this.detachFromDescription(added);
     this.sctpRemotePort = state.remotePort;
+    this.applicationRejected = state.rejected;
     if (state.transport) {
       state.transport.mid = state.mid;
       state.transport.mLineIndex = state.mLineIndex;

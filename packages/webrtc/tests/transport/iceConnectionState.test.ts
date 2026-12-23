@@ -81,7 +81,7 @@ describe("iceConnectionState and gathering", () => {
   });
 
   test("offer / answer goes checking then connected on both sides", async () => {
-    // Arrange
+    // Arrange: 接続前の offerer と answerer の状態を記録する
     const offerer = createLoopbackPeer();
     const answerer = createLoopbackPeer();
     const records = [offerer, answerer].map(recordIceConnectionStates);
@@ -140,7 +140,7 @@ describe("iceConnectionState and gathering", () => {
     await pc.setLocalDescription(await pc.createOffer());
     await waitForGatheringComplete(pc);
 
-    // Act
+    // Act: answer を待っている peer を閉じる
     await pc.close();
 
     // Assert: closed になり、途中で connected / completed を通知しない
@@ -212,7 +212,7 @@ describe("iceConnectionState and gathering", () => {
       trickle.flush();
       await waitForConnected(offerer, answerer);
 
-      // Assert
+      // Assert: 候補はすべて受理され、選択済みペアを得てから connected になる
       expect(trickle.errors).toEqual([]);
       for (const { states, withoutPair } of records) {
         expect(states).toEqual(["checking", "connected"]);
@@ -224,7 +224,7 @@ describe("iceConnectionState and gathering", () => {
   });
 
   test("pranswer checks, first and on an ICE restart, announce connected only with a selected pair", async () => {
-    // Arrange
+    // Arrange: 接続前の両 peer の状態を記録し、pranswer を挟む交渉を用意する
     const offerer = createLoopbackPeer();
     const answerer = createLoopbackPeer();
     const records = [offerer, answerer].map(recordIceConnectionStates);

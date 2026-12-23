@@ -1992,6 +1992,12 @@ export class RTCPeerConnection extends EventTarget {
 
     // # configure direction
     if (["answer", "pranswer"].includes(description.type)) {
+      const application = description.media.find(
+        (media) => media.kind === "application",
+      );
+      if (application) {
+        this.sctpManager.applicationRejected = application.port === 0;
+      }
       // Only transceivers with an m-line in this answer are negotiated; one
       // the application added after the offer stays without a direction.
       const answeredMids = new Set(
@@ -2066,6 +2072,10 @@ export class RTCPeerConnection extends EventTarget {
       );
       this.negotiation.settle();
       this.setSignalingState("have-local-pranswer");
+    }
+    // The m-lines the answer rejected no longer count.
+    if (description.type !== "offer") {
+      this.secureManager.updateIceConnectionState();
     }
     // A signalingstatechange handler may close the connection.
     this.assertOpenAfterYield();
@@ -2568,6 +2578,10 @@ export class RTCPeerConnection extends EventTarget {
           );
           this.negotiation.settle();
           this.setSignalingState("have-remote-pranswer");
+        }
+        // The m-lines the answer rejected no longer count.
+        if (remoteSdp.type !== "offer") {
+          this.secureManager.updateIceConnectionState();
         }
         // A signalingstatechange handler may close the connection; otherwise
         // the description's track events fire now (W3C: after

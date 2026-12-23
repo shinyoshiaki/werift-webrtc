@@ -118,6 +118,31 @@ export class SecureTransportManager {
     ]);
   }
 
+  /**
+   * Every m-line of `transport` is rejected (or stopping) and its checks
+   * never started: it is kept for a later negotiation but connects nothing
+   * now, so no check starts on it and it must not hold `iceConnectionState`
+   * at "checking".
+   * Test: tests/transport/iceConnectionStateNegotiation.test.ts "a rejected m=application does not hold back connected ($bundlePolicy, BUNDLE line: $bundle)"
+   * @internal
+   */
+  isIdleRejected(transport: RTCDtlsTransport) {
+    if (transport.iceTransport.state !== "new") return false;
+    const { sctpTransport, applicationRejected } = this.sctpManager;
+    if (sctpTransport?.dtlsTransport === transport && !applicationRejected) {
+      return false;
+    }
+    return !this.transceiverManager
+      .getTransceivers()
+      .some(
+        (t) =>
+          t.dtlsTransport === transport &&
+          !t.stopped &&
+          !t.stopping &&
+          !t.pendingRejection,
+      );
+  }
+
   get iceTransports() {
     return this.dtlsTransports.map((d) => d.iceTransport);
   }
@@ -774,7 +799,10 @@ export class SecureTransportManager {
 
   // https://w3c.github.io/webrtc-pc/#dom-rtciceconnectionstate
   updateIceConnectionState() {
-    const all = this.iceTransports;
+    const transports = this.dtlsTransports.filter(
+      (transport) => !this.isIdleRejected(transport),
+    );
+    const all = transports.map((transport) => transport.iceTransport);
     let newState: RTCIceConnectionState;
 
     function allMatch(...state: RTCIceConnectionState[]) {
@@ -829,7 +857,7 @@ export class SecureTransportManager {
       // W3C: connected once every ICE transport is connected / completed /
       // closed and every DTLS transport connected / closed (ICE recovered
       // from `disconnected`, e.g. a failover without an ICE restart).
-      this.dtlsTransports.every(
+      transports.every(
         (transport) =>
           transport.state === "connected" || transport.state === "closed",
       )

@@ -99,6 +99,14 @@ import {
  *   or one whose `currentDirection` was never `sendrecv` / `sendonly` after
  *   any operation (a pranswer or a rolled-back one included), whatever its
  *   track and `direction` did since.
+ * - iceState: `iceConnectionState` is connected / completed only while every
+ *   transport the last answer / pranswer negotiated has a selected pair
+ *   (checked at each event and after each operation); and while no
+ *   negotiation is pending and all of them are connected, it is connected /
+ *   completed (a rejected m-line does not hold it back).
+ * - announced: the first local description of a peer without one (also after
+ *   a rollback) announces, once applied, every candidate it carries, and the
+ *   end of the candidates when gathering is complete.
  * (A rejected operation changing nothing is checked by the harness.)
  */
 type World = ReturnType<typeof world>;
@@ -217,7 +225,12 @@ function feedbackOf(section: string, pt: number) {
  * the current remote description's if the current session has `pt` on that
  * m-line, else the pending remote description's (undefined: neither has it).
  */
-function effectiveFeedback(pc: RTCPeerConnection, mid: string, pt: number) {
+function effectiveFeedback(
+  pc: RTCPeerConnection,
+  mid: string,
+  pt: number,
+  { committed = false } = {},
+) {
   const section = (sdp?: string) =>
     sdp
       ?.split(/(?=^m=)/m)
@@ -226,6 +239,7 @@ function effectiveFeedback(pc: RTCPeerConnection, mid: string, pt: number) {
     !!s && s.split(/\r?\n/)[0].split(" ").slice(3).includes(String(pt));
   const current = section(pc.currentRemoteDescription?.sdp);
   if (hasPt(current)) return feedbackOf(current!, pt);
+  if (committed) return undefined;
   const pending = section(pc.pendingRemoteDescription?.sdp);
   if (hasPt(pending)) return feedbackOf(pending!, pt);
   return undefined;
@@ -353,6 +367,8 @@ type Before = {
   twcc: Set<RTCRtpReceiver>;
   /** The selected pair of every connected ICE transport (both peers). */
   pairs: Map<RTCIceTransport, unknown>;
+  /** Candidate events so far, when the peer has no local description yet. */
+  candidatesBeforeFirst?: number;
 };
 
 export class ModelOracles implements Observer {
@@ -361,6 +377,15 @@ export class ModelOracles implements Observer {
   private readonly events = new Map<RTCPeerConnection, NegotiationEvents>();
   /** The world a peer's open transaction started from. */
   private readonly baselines = new Map<RTCPeerConnection, World>();
+  /**
+   * Receivers a packet of a committed transport-cc codec reached since the
+   * baseline: the committed session started their feedback, however late its
+   * transport connected.
+   */
+  private readonly committedTwcc = new Map<
+    RTCPeerConnection,
+    Set<RTCRtpReceiver>
+  >();
   /** DataChannel pairs open on a committed session. */
   private readonly committed = new Set<[RTCDataChannel, RTCDataChannel]>();
   /** The next operation must change nothing (an idempotent re-application). */
@@ -376,6 +401,8 @@ export class ModelOracles implements Observer {
   private readonly lastStreams = new Map<unknown, string>();
   /** Receivers that stopped receiving (or were rolled back) since their last track event. */
   private readonly receivingReset = new Set<unknown>();
+  /** `iceConnectionState` events that broke the iceState oracle. */
+  private readonly iceStateViolations: string[] = [];
   /** Transceivers whose `currentDirection` was `sendrecv` / `sendonly` after an operation. */
   private readonly negotiatedSending = new Set<RTCRtpTransceiver>();
 
@@ -408,7 +435,15 @@ export class ModelOracles implements Observer {
 
   /** Arrange: observe the two peers of the scene from now on. */
   watch(a: RTCPeerConnection, b: RTCPeerConnection) {
-    for (const pc of [a, b]) this.events.set(pc, recordNegotiationEvents(pc));
+    for (const pc of [a, b]) {
+      this.events.set(pc, recordNegotiationEvents(pc));
+      pc.iceConnectionStateChange.subscribe((state) => {
+        const without = connectedWithoutPair(pc);
+        if (without.length) {
+          this.iceStateViolations.push(`${state} without a pair: ${without}`);
+        }
+      });
+    }
     this.c.observe(this);
   }
 
@@ -438,6 +473,9 @@ export class ModelOracles implements Observer {
       signaling: this.events.get(pc)!.signaling.length,
       twcc,
       pairs,
+      candidatesBeforeFirst: pc.localDescription
+        ? undefined
+        : this.events.get(pc)!.candidates.length,
     };
   }
 
@@ -537,6 +575,9 @@ export class ModelOracles implements Observer {
     }
     await this.feedback(step, before, label);
     this.selectedPairs(step, before, label);
+    this.announced(step, before, label);
+    await this.negotiatedTransportsConnected();
+    for (const peer of this.events.keys()) this.iceState(peer, label);
     if (this.idempotent || step.type === "rollback") {
       // rollback と同じ description の再適用は track・transceiver・channel を通知しない。
       expect(this.counts(pc), `${label}: new events`).toEqual(before.counts);
@@ -868,6 +909,16 @@ export class ModelOracles implements Observer {
     const { pc } = step;
     if (before.signalingState === "stable" && now.signalingState !== "stable") {
       this.baselines.set(pc, before);
+      this.committedTwcc.set(pc, new Set());
+    }
+    for (const { to, receiver, payloadType } of this.c.delivered) {
+      if (payloadType == undefined || receiver.mid == undefined) continue;
+      const fb = effectiveFeedback(to, receiver.mid, payloadType, {
+        committed: true,
+      });
+      if (fb?.includes("transport-cc")) {
+        this.committedTwcc.get(to)?.add(receiver.receiver);
+      }
     }
     if (now.signalingState !== "stable") return;
     const baseline = this.baselines.get(pc);
@@ -950,10 +1001,19 @@ export class ModelOracles implements Observer {
       ).toEqual(["new", "new"]);
     }
     // pending 中に始まった transport-cc feedback は止まり、交渉前のものは残る。
+    // 確定済みの codec の packet が pending 中に届いて始まったものも、確定した
+    // session の feedback なので動いていてよい (接続が offer より遅いと起きる)。
     expect(
       baseline.objects.map((t) => now.twcc[now.objects.indexOf(t)]),
       `${label}: transport-cc feedback`,
-    ).toEqual(baseline.twcc);
+    ).toEqual(
+      baseline.objects.map(
+        (t, index) =>
+          baseline.twcc[index] ||
+          (now.twcc[now.objects.indexOf(t)] &&
+            !!this.committedTwcc.get(pc)?.has(t.receiver)),
+      ),
+    );
   }
 
   /**
@@ -1290,6 +1350,98 @@ export class ModelOracles implements Observer {
     }
   }
 
+  /**
+   * Wait (at most 2 s) while the peers agree on a committed session until its
+   * transports connect, so the iceState oracle judges the settled state.
+   */
+  private async negotiatedTransportsConnected() {
+    const [a, b] = [...this.events.keys()];
+    const peers = [a, b];
+    const deadline = Date.now() + 2000;
+    while (
+      Date.now() < deadline &&
+      peers.every((pc) => pc.signalingState === "stable") &&
+      this.c.sameSession(a, b) &&
+      peers.some((pc) =>
+        answeredTransports(pc).some(
+          (t) => !isIceConnected(t.iceTransport.state),
+        ),
+      )
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
+  /** iceState: see the class comment. */
+  private iceState(pc: RTCPeerConnection, label: string) {
+    if (pc.signalingState === "closed") return;
+    // 選択済みペアのない transport があるのに connected / completed を公開しない。
+    expect(this.iceStateViolations, `${label}: iceConnectionState`).toEqual([]);
+    expect(
+      connectedWithoutPair(pc),
+      `${label}: ${pc.iceConnectionState} without a selected pair`,
+    ).toEqual([]);
+    if (pc.signalingState !== "stable") return;
+    const transports = answeredTransports(pc);
+    // アプリが足してまだ交渉していない transceiver / SCTP の transport は集約に入る
+    // (交渉後に検査する。createOffer が予約しただけの MID も未交渉)。
+    const answered = sectionsByMid(appliedAnswer(pc)?.sdp ?? "");
+    const sctp = pc.sctpTransport;
+    const rejected = /^m=application 0 /m.test(appliedAnswer(pc)?.sdp ?? "");
+    const unnegotiated =
+      pc
+        .getTransceivers()
+        .some((t) => !t.stopped && !answered.has(t.mid ?? undefined)) ||
+      (!!sctp && !rejected && !answered.has(sctp.mid));
+    if (
+      unnegotiated ||
+      !transports.length ||
+      transports.some((t) => !isIceConnected(t.iceTransport.state))
+    ) {
+      return;
+    }
+    // 交渉した transport がすべて接続済みなら、公開状態も connected / completed になる。
+    expect(
+      isIceConnected(pc.iceConnectionState),
+      `${label}: iceConnectionState is ${pc.iceConnectionState} while every negotiated transport is connected`,
+    ).toBe(true);
+  }
+
+  /** announced: see the class comment. */
+  private announced(step: AppliedStep, before: Before, label: string) {
+    const from = before.candidatesBeforeFirst;
+    if (step.kind !== "setLocal" || step.type === "rollback") return;
+    if (from === undefined) return;
+    const { pc } = step;
+    const events = this.events.get(pc)!.candidates.slice(from);
+    const key = (candidate: string) =>
+      candidate
+        .replace(/^a?=?candidate:/, "")
+        .split(" ")
+        .slice(2, 6)
+        .join(" ");
+    const heard = new Set(
+      events.flatMap((candidate) =>
+        candidate?.candidate ? [key(candidate.candidate)] : [],
+      ),
+    );
+    const described = [
+      ...pc.localDescription!.sdp.matchAll(/^a=(candidate:[^\r\n]+)/gm),
+    ].map(([, candidate]) => key(candidate));
+    // description に載る候補は、その適用後にすべて通知されている。
+    expect(
+      described.filter((candidate) => !heard.has(candidate)),
+      `${label}: candidates never announced`,
+    ).toEqual([]);
+    if (described.length && pc.iceGatheringState === "complete") {
+      // 収集が終わっていれば、終わり (null) も通知されている。
+      expect(
+        events.includes(undefined),
+        `${label}: the end of the candidates was not announced`,
+      ).toBe(true);
+    }
+  }
+
   private signalingEvents(
     pc: RTCPeerConnection,
     before: Before,
@@ -1393,6 +1545,39 @@ export class ModelOracles implements Observer {
       }
     }
   }
+}
+
+const isIceConnected = (state: string) =>
+  state === "connected" || state === "completed";
+
+/** The last applied answer / pranswer of `pc` (a local or a remote one). */
+const appliedAnswer = (pc: RTCPeerConnection) =>
+  [
+    pc.pendingRemoteDescription,
+    pc.pendingLocalDescription,
+    pc.currentRemoteDescription,
+    pc.currentLocalDescription,
+  ].find((d) => d && d.type !== "offer");
+
+/** The transports of the m-lines the last applied answer / pranswer accepted. */
+function answeredTransports(pc: RTCPeerConnection) {
+  const answer = appliedAnswer(pc);
+  const transports = transportsByMid(pc);
+  const accepted = new Set<RTCDtlsTransport>();
+  for (const [mid, section] of sectionsByMid(answer?.sdp ?? "")) {
+    const transport = mid == undefined ? undefined : transports.get(mid);
+    if (transport && !/^m=\S+ 0 /.test(section)) accepted.add(transport);
+  }
+  return [...accepted];
+}
+
+/** The negotiated transports without a selected pair while `pc` reports connected / completed. */
+function connectedWithoutPair(pc: RTCPeerConnection) {
+  if (!isIceConnected(pc.iceConnectionState)) return [];
+  return answeredTransports(pc)
+    .map((transport) => transport.iceTransport)
+    .filter((ice) => ice.state !== "closed" && !ice.connection.nominated)
+    .map((ice) => `${ice.id} (${ice.state})`);
 }
 
 const remoteOf = (pc: RTCPeerConnection, t: RTCRtpTransceiver) =>
