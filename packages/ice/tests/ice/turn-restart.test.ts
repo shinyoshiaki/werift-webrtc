@@ -101,6 +101,8 @@ describe("TURN allocation across ICE restart", () => {
         server.authenticatedUsernames.slice(authenticatedBefore);
       expect(authenticatedAfter.length).toBeGreaterThan(0);
       expect(new Set(authenticatedAfter)).toEqual(new Set(["user-b"]));
+      // Assert: credential A を使うのは、A の allocation を削除する Refresh だけ
+      expect(server.deletionUsernames).toEqual(["user-a"]);
       // Assert: credential A の allocation は閉じられ、その relay 候補は新 generation に出ない
       expect(closeStale).toHaveBeenCalled();
       expect(turnAllocations(connection)).toHaveLength(1);
