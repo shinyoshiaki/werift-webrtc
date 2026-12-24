@@ -273,7 +273,9 @@ export async function leftoverResources(
 
 type PeerInternals = {
   sdpManager: { seenMid: Set<string> } & Record<string, unknown>;
-  transceiverManager: Record<string, unknown>;
+  transceiverManager: {
+    mediaSources: { statsIds: Map<object, string> };
+  } & Record<string, unknown>;
   sctpManager: { dataChannels: object[] } & Record<string, unknown>;
   secureManager: Record<string, unknown>;
   negotiation: {
@@ -398,7 +400,7 @@ export type Footprint = Record<string, number>;
  */
 export function leakFootprint(pc: RTCPeerConnection): Footprint {
   const internal = pc as unknown as PeerInternals;
-  const { router, negotiation, sctpManager } = internal;
+  const { router, negotiation, sctpManager, transceiverManager } = internal;
   const transceivers = pc.getTransceivers();
   const held = heldTransports(pc);
   const ice = new Set(
@@ -474,6 +476,8 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
       transceivers,
       ({ sender }) => sender.retransmissionHistory.size,
     ),
+    // sender に付いている track の media-source 統計 (どの sender からも外れたら消える)。
+    "sender.mediaSources": transceiverManager.mediaSources.statsIds.size,
     "ice.localGenerations": sum(ice, (t) => t.localGenerations.size),
     "ice.heldCandidateEvents": sum(
       ice,
