@@ -22,6 +22,7 @@ import {
   resolveHostAddresses,
 } from "../../../packages/ice/src/internal/resolveHostAddresses.ts";
 import { selectAddressesFromInterfaces } from "../../../packages/ice/src/internal/selectAddresses.ts";
+import { StunKeyCache } from "../../../packages/ice/src/internal/stunKeyCache.ts";
 import {
   decodeSpedAck,
   decodeSpedData,
@@ -366,4 +367,21 @@ export function credentialRetryOfChallengeRealm(
     realm,
   );
   return retry ? retry.realm : "";
+}
+
+/**
+ * HMAC-SHA1 of `data` with the cached key of `password`, after `others` other
+ * passwords (enough of them evict it) and a clear().
+ */
+export function stunKeyCacheHmac(
+  password: string,
+  others: number,
+  data: Uint8Array,
+): Uint8Array {
+  const cache = new StunKeyCache();
+  cache.get(password);
+  for (let i = 0; i < others; i++) cache.get(`${password}${i}`);
+  const mac = cache.get(password).hmac("sha1", Buffer.from(data));
+  cache.clear();
+  return mac;
 }

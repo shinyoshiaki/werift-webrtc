@@ -49,6 +49,7 @@
 | 第 3 段階 | 1e39f8ec | 187 件（+78） | 波 0〜3:<br>・scriptc を 0.4.11 から 0.6.0 に更新し、`binaryData.encode` を generic 化<br>・`rtp.ts`・codec・RTCP の局所修正<br>・ログの callback 注入と rtp の Sans-I/O barrel<br>・`node:net` の `isIPv4` / `isIPv6` を純粋な関数（`common/src/ip.ts`）に置き換え |
 | 第 4 段階 | 16ff4d16 | 215 件（+28） | 波 4a: HMAC・hash を `--lib` で判定する規則に変更。STUN / TURN と DTLS 1.3 の鍵導出・cookie（+17）<br>波 4b の一部: SRTP の AES の注入と DTLS 1.2 の PRF（+11） |
 | 第 5 段階 | f0066af1 | 218 件（+3） | T1: `sans-io:scriptc` の CI job（`sans-io-scriptc.yml`）<br>T2: 棚卸しスクリプト（`npm run sans-io:inventory`）<br>計画 1: ice `candidate.ts`・`internal/checkMessages.ts`、dtls `engine/v1_3/types.ts`（`log` をマーカーなしの `engine/v1_3/log.ts` に移した）<br>T3/T4（追加要件）: `sans-io:scriptc -- --bisect <pkg>` と facade の export 単位の網羅 |
+| DataChannel の CPU 削減 | 1bf45505 | 220 件（+2） | sctp `bundle.ts`（バンドリングの純粋な計算）と ice `internal/stunKeyCache.ts` を、マーカー付きで新設。SRTP の provider に鍵の取り込みと HMAC-SHA1 を追加（3.2） |
 
 公開 API に影響した変更は、すべて `changelog.md` に書いた。挙動とパケット形式は変えていない。変更の中身は次のとおり。
 
@@ -144,15 +145,17 @@ scriptc 0.6.0 の `--lib` は `createCipheriv` / `createDecipheriv` を SC4005 �
 
 この方式は SRTP に適用した。
 
-- `rtp/src/srtp/cipher/provider.ts` の `SrtpAesProvider` は、次の 4 操作を持つ。
+- `rtp/src/srtp/cipher/provider.ts` の `SrtpAesProvider` は、次の 6 操作を持つ。
+  - `importKey`（鍵を 1 回だけ取り込み、不透明な `SrtpKeyHandle` を返す。Node.js の実装では `KeyObject`）
   - `ecbEncryptBlock`
   - `ctr`
   - `gcmSeal`
   - `gcmOpen`（認証に失敗したら `undefined` を返す）
+  - `hmacSha1`
 - `node:crypto` による実装は `cipher/nodeAes.ts` の `nodeSrtpAes` である。
 - `SrtpSession` / `SrtcpSession` が `start` の中でこれを渡す。
 - `Context` / `SrtpContext` / `SrtcpContext` と `CipherAesCtr` / `CipherAesGcm` は、provider を必須の引数で受け取る。これらはパッケージの実行時 export ではない。
-- HMAC-SHA1 は 3.1 の規則で、マーカー付きのファイルにそのまま置く。
+- パケットごとの HMAC-SHA1 は、3.1 の規則の例外として provider に置く。パケットごとの鍵変換を避けるには `KeyObject` が必要で、それを作る `createSecretKey` は鍵の API なので、マーカー付きのファイルでは使えないため。
 
 DTLS 1.2 の PRF については、ECDH を使う `prfPreMasterSecret` を `dtls/src/cipher/preMasterSecret.ts`（マーカーなし）に分けた。これで `cipher/prf.ts` と `cipher/utils.ts` にマーカーを付けられた。
 

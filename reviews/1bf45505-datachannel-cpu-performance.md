@@ -14,7 +14,7 @@ ide:
 
 低スペック端末（Pi 3A+ 級）で小さい DataChannel メッセージを高頻度に送受信するとき、werift が使う CPU を計測で裏付けて減らしました。変更は 3 つです。パケットごとの鍵変換を無くす（`KeyObject` 化）、ホットパスの無駄な割り当てを削る、SCTP で複数チャンクを 1 パケットにまとめる（バンドリング）。公開 API の型とチャンクのエンコードは変えていません。挙動が変わるのは、SCTP のバンドリングで 1 パケットに入るチャンクの組み合わせ（RFC 9260 §6.10、dcsctp と同じ方式）、1 パケットで複数のメッセージを受けたときの配送の仕方（7.5）、`SCTP.send()` が不正な値を拒否する点（7.6）です。
 
-**マージ前に判断が必要な点が 2 つあります。** 1 つは、完了条件の「RATE=200 で CPU 20 % 以上削減」が最新コードの計測で未達（−17.9 %）であること。もう 1 つは、この文書の作成時点で develop（`09e274a6d`）の取り込みが競合中で、下の検証結果はすべて取り込み前のコードのものであることです。
+**マージ前に判断が必要な点が 1 つあります。** 完了条件の「RATE=200 で CPU 20 % 以上削減」が、最新の計測で未達（−17.9 %）であることです。develop（`09e274a6d`）は取り込み済みで、取り込み後のコードも検証しました（10 章）。CPU の計測値は取り込み前のコードのものです。
 
 最新コードの計測結果（`benchmark/datachannel-cpu.ts`、100 B のメッセージのエコー、CPU % の中央値）は次のとおりです。変更前、Phase 0〜2、Phase 0〜3 の 3 構成を同時に動かし、ホストの混雑の差が構成の差に混ざらないようにしました（チケット 6.28、60 秒 × 12 周、全周を集計）。
 
@@ -491,7 +491,7 @@ RE-CONFIG 要求は `planReconfigRequest`（[packages/sctp/src/sctp.ts:2377](rev
 
 - 判断理由: 計測の優先順位は、プロファイルで上位に出た `prepareSecretKey` / `getSlots`（Phase 1）、小さい割り当て（Phase 2）、パケット数（Phase 3）でした。方針は「dcsctp か pion が行う最適化は werift でも行う」で、制御チャンクの同梱も含めて実装しました。
 - 採用しなかった案: `KeyObject` を公開型に出す案（波 4 の差分が増えるため）、`Protocol.request` に `StunIntegrityKey` を渡す案（外部実装を壊すため、内部オプションで渡す形にした）。
-- develop の取り込み: 作業ツリーは `09e274a6d` のマージ中で、`changelog.md` と `packages/rtp/tests/pbt/suites.ts` が競合しています。取り込む内容は RTP ヘッダー拡張の変更が中心で、`packages/rtp`、`packages/webrtc` の `src` にも及びます。解決後は検証のやり直しが必要です。
+- develop の取り込み: `09e274a6d` を取り込みました（`577e4447f`）。中身は RTP ヘッダー拡張の変更が中心です。競合した `changelog.md` と `packages/rtp/tests/pbt/suites.ts` は、両方の内容を残しています。過去のマージも含めて、develop の変更が失われた箇所はありませんでした（チケット 6.29）。
 - 互換性の注意（changelog の Behavior changes 参照）:
   - 複数の小さいメッセージが 1 パケットで届いても、受信側のコードは変えなくてかまいません。メッセージを 1 件通知するたびに microtask をすべて流してから次のチャンクを処理するので、1 件ずつ待って再購読するコードも、別々のデータグラムで届いた場合と同じく全件を受け取ります（SCTP の `finishHandleData`）。以前この欄にあった「送信前に購読してください」という説明は誤りで、develop からの退行でした。1 パケット 1 チャンクの経路は同期のままです。
   - `send()` の直後の `pc.close()` で、すでにネットワークに渡したメッセージが届くようになりました。
@@ -502,7 +502,15 @@ RE-CONFIG 要求は `planReconfigRequest`（[packages/sctp/src/sctp.ts:2377](rev
 
 ## 10. 検証結果
 
-チケット 6.23〜6.28 に記録された結果です。最後の修正（6.28、`packages/sctp` だけ）を含むコードの結果は、次のとおりです。手元（共有のコマンドキュー）で実行したもので、GitHub Actions の結果ではありません。
+手元（共有のコマンドキュー）で実行したもので、GitHub Actions の結果ではありません。develop（`09e274a6d`）を取り込んだ後のコードの結果は、次のとおりです（チケット 6.29）。
+
+- `npm run ci`: 全ステップ成功。sctp 2493 件、ice 3584 件（15 件 skip）、rtp 1674 件、webrtc 7744 件（218 件 skip）を含みます。
+- `npm run sans-io:scriptc`: 成功（マーカー付き 220 ファイル）。`npm run wpt:coverage`: 退行なし。
+- `pbt:deep`: sctp、ice、rtp、dtls、webrtc で、確定した失敗は 0 件。webrtc では、4 組のシードの結果が 1 回目の実行で欠け、単独の再実行で成功しました。develop と 4 回ずつ比べても再現せず、原因は分かっていません。
+- Firefox E2E: 85 件成功、9 件 skip。examples 72 件、`werift-rtp` の `test:browser` 4 件、`test:node-ts`: 成功。
+- 相互接続: mediasoup（small 7 件、interop 27 件、browser 10 件）、BoringSSL と DTLS 1.3 の self 系 65 件、pion 28 件、libdatachannel（双方向 120 件ずつ）が成功。
+
+次は、取り込み前の、最後の修正（6.28、`packages/sctp` だけ）を含むコードでの結果です。
 
 - `npm run ci`（6.28）: 全ステップ成功。sctp 2493 件、webrtc 6985 件（218 件 skip）を含みます。
 - `npm run sans-io:scriptc`、sctp の `pbt:deep`、`npm run wpt:coverage`（6.28）: 成功、退行なし。
@@ -520,4 +528,4 @@ RE-CONFIG 要求は `planReconfigRequest`（[packages/sctp/src/sctp.ts:2377](rev
 - Firefox E2E（6.23）: 81 件成功、9 件 skip。手元の `firefox:ci` で実行したもので、CI の `firefox-e2e` ジョブではありません。
 - `npm run sans-io:scriptc` と、ice と dtls の `pbt:deep`（6.23）: 成功。
 - CPU ベンチマーク（6.27）: RATE=200 は −21.0 %。
-- 未確認: develop 取り込み後のコードの検証、Pi 3A+ の実機計測、GitHub Actions（PR がないため）、実際の DTLS ハンドシェイクを経た ArrayBuffer 転送の試験。
+- 未確認: develop 取り込み後の CPU の再計測、Pi 3A+ の実機計測、GitHub Actions（PR がないため）、実際の DTLS ハンドシェイクを経た ArrayBuffer 転送の試験。

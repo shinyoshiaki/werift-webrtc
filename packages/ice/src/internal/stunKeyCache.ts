@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { StunIntegrityKey } from "../stun/message";
 
 /** How many passwords stay prepared (local, remote, and a restart's next pair). */
