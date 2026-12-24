@@ -3,6 +3,7 @@ import {
   DTLS_ROLE_SETUP,
   DTLS_SETUP_ROLE,
   FMTP_INT_PARAMETERS,
+  isSupportedMediaKind,
   SSRC_INFO_ATTRS,
 } from "./const";
 import { createWebRtcDomException, createWebRtcTypeError } from "./errors";
@@ -194,8 +195,13 @@ export class SessionDescription {
 
     mediaGroups.forEach((mediaLines) => {
       const target = mediaLines[0];
-      const m = target.match(/^m=([^ ]+) ([0-9]+) ([A-Z/]+) (.+)/);
-      if (!m) {
+      // The proto of an unsupported media type is any token (`udp`,
+      // `RTP/AVP2`, `TCP/MRCPv2`): the m-line is rejected and only echoed.
+      // Test: tests/sdp.test.ts "未対応 kind の m-line は任意の proto を受け付けてそのまま書き戻し、対応 kind の proto は緩めない"
+      const m =
+        target.match(/^m=([^ ]+) ([0-9]+) ([A-Z/]+) (.+)/) ??
+        target.match(/^m=([^ ]+) ([0-9]+) ([^ ]+) (.+)/);
+      if (!m || (isSupportedMediaKind(m[1]) && !/^[A-Z/]+$/.test(m[3]))) {
         throw new Error("m line not found");
       }
 
@@ -675,6 +681,14 @@ export class MediaDescription {
    * port 0, as received.
    */
   acceptedBundleOnly = false;
+  /**
+   * The non-zero port received on a remote offer's m-line of an unsupported
+   * media type, whose `port` was replaced by 0 (see
+   * `SDPManager.rejectUnsupportedMedia`). The m-line is still written with
+   * this port.
+   * @internal
+   */
+  offeredPort?: number;
 
   // Simulcast
   simulcastParameters: RTCRtpSimulcastParameters[] = [];
@@ -702,7 +716,7 @@ export class MediaDescription {
   toString() {
     const lines: string[] = [];
     lines.push(
-      `m=${this.kind} ${this.acceptedBundleOnly ? 0 : this.port} ${this.profile} ${(
+      `m=${this.kind} ${this.acceptedBundleOnly ? 0 : (this.offeredPort ?? this.port)} ${this.profile} ${(
         this.fmt as number[]
       )
         .map((v) => v.toString())

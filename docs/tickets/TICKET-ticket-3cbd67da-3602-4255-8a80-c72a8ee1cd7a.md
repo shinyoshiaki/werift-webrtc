@@ -134,17 +134,17 @@ Issue の「従来どおり拒否」は、拒否すること自体は保つ、�
 
 ### 5.1 動作
 
-- [ ] Issue の再現コード(音声 + 未対応 kind)で `setRemoteDescription` / `createAnswer` が成功する。未対応 m-line は同じ kind、proto、MID、位置で port 0 になり、BUNDLE group に含まれない。
-- [ ] 音声が接続して RTP が届き、DataChannel も通信できる。
-- [ ] 未対応 kind が末尾、先頭(BUNDLE tag)、単独、port 0、bundle-only、group 外のそれぞれで正しく拒否される。単独の場合は transceiver も transport もない。
-- [ ] `udp` や `TCP/MRCPv2` のような proto も、answer にそのまま残る。
-- [ ] `remoteDescription.sdp` の port が受信値と一致する。
-- [ ] 双方からの再交渉で拒否が維持され、transport の数、ICE ufrag、接続状態が変わらない。
-- [ ] 拒否済みの位置を、ローカルとリモートの両方が新しい MID で再利用できる。
-- [ ] rollback、offer の差し替え、pranswer の後に余分な transceiver や transport が残らず、次の交渉が成功する。
-- [ ] tag が未対応 kind でも、SDP 内と trickle の候補が共有 transport に届く。
-- [ ] 3.5 の各ケースが表のエラー名で拒否され、signaling state が変わらない。
-- [ ] 不正な rtcp-fb、fmtp、payload type の既存テストがそのまま通る。
+- [x] Issue の再現コード(音声 + 未対応 kind)で `setRemoteDescription` / `createAnswer` が成功する。未対応 m-line は同じ kind、proto、MID、位置で port 0 になり、BUNDLE group に含まれない。
+- [x] 音声が接続して RTP が届き、DataChannel も通信できる。
+- [x] 未対応 kind が末尾、先頭(BUNDLE tag)、単独、port 0、bundle-only、group 外のそれぞれで正しく拒否される。単独の場合は transceiver も transport もない。
+- [x] `udp` や `TCP/MRCPv2` のような proto も、answer にそのまま残る。
+- [x] `remoteDescription.sdp` の port が受信値と一致する。
+- [x] 双方からの再交渉で拒否が維持され、transport の数、ICE ufrag、接続状態が変わらない。
+- [x] 拒否済みの位置を、ローカルとリモートの両方が新しい MID で再利用できる。
+- [x] rollback、offer の差し替え、pranswer の後に余分な transceiver や transport が残らず、次の交渉が成功する。
+- [x] tag が未対応 kind でも、SDP 内と trickle の候補が共有 transport に届く。
+- [x] 3.5 の各ケースが表のエラー名で拒否され、signaling state が変わらない。
+- [x] 不正な rtcp-fb、fmtp、payload type の既存テストがそのまま通る。
 
 ### 5.2 テスト
 
@@ -168,12 +168,36 @@ Issue の「従来どおり拒否」は、拒否すること自体は保つ、�
 | `webrtc/protocol/unknown-media-types-negotiation.html`(Issue が参照する版) | 0 / 7 | 7 / 7 |
 
 - 後者は現在の submodule(`121babb3c`)に含まれない。submodule の更新は他の WPT 結果にも影響するため、別チケットを推奨する。
-- [ ] 本件では、後者の 7 シナリオを 5.2 の vitest に移植する。あわせて WPT の一時コピーに同ファイルを置き、`WPT_TARGET_FILTER=unknown-media npm run wpt` で 7 / 7 を確認して PR に記録する。
-- [ ] `npm run wpt` 全体で regression がない。
-- [ ] `unknown-mediatypes.html` の PASS を `wpt/baseline.json` に追加する。`packages/webrtc/AGENTS.md` の手順(全体を 10 回実行)に従う。
+- [x] 本件では、後者の 7 シナリオを 5.2 の vitest に移植する。あわせて WPT の一時コピーに同ファイルを置き、`WPT_TARGET_FILTER=unknown-media npm run wpt` で 7 / 7 を確認して PR に記録する。
+- [x] `npm run wpt` 全体で regression がない。
+- [x] `unknown-mediatypes.html` の PASS を `wpt/baseline.json` に追加する。`packages/webrtc/AGENTS.md` の手順(全体を 10 回実行)に従う。
 
 ### 5.4 文書
 
-- [ ] `changelog.md` の Unreleased に、未対応 kind の拒否と、answer の kind 不一致のエラー名変更を記載する。
-- [ ] `packages/webrtc/README.md` の「Rejected, stopped and reused m-lines」に、未対応 kind では transceiver を作らないことと、位置の再利用規則を追記する。
-- [ ] `docs/design/705-media-rejection-and-removetrack.md` に、未対応 kind との違いを短く追記する。
+- [x] `changelog.md` の Unreleased に、未対応 kind の拒否と、answer の kind 不一致のエラー名変更を記載する。
+- [x] `packages/webrtc/README.md` の「Rejected, stopped and reused m-lines」に、未対応 kind では transceiver を作らないことと、位置の再利用規則を追記する。
+- [x] `docs/design/705-media-rejection-and-removetrack.md` に、未対応 kind との違いを短く追記する。
+
+## 6. 実施結果(2026-12-24)
+
+比較対象は develop `09e274a6d`。
+
+| 検証 | 結果 |
+| --- | --- |
+| `packages/webrtc` の `npm run type` / `npm test` | 成功(7456 passed / 218 skipped) |
+| ルートの `type` / `type:extra` / `test:small` / import-test の `test:types` | 成功 |
+| `npm run doc` | 再生成して差分なし(`doc:check` は未コミットの `doc/` を失敗扱いにするため、ハッシュの一致で確認) |
+| `npm run pbt:deep -- --baseline <develop>` | `0 confirmed`、pre-existing / flaky も 0 |
+| `tools/negotiation-diff` | `scenarios.ts --check` 一致。seed 1〜66 で regression 0、差分 0(最終コードでは seed 1〜22 を再実行) |
+| `npm run test:interop-develop` | 160 passed / 1 failed。失敗は `first client-hello-1 lost: retransmission completes the DTLS 1.2 handshake`。develop どうしでも 5 / 5 で同じ失敗になる既存の問題 |
+| `unknown-media-types-negotiation.html`(WPT の一時コピー) | 7 / 7 |
+| `npm run wpt` 全体を 10 回 + 最終コードで 1 回 | すべて regression なし。`unknown-mediatypes.html` は 10 回とも PASS |
+| ブラウザ E2E | 未実施 |
+
+判断したこと:
+
+- `wpt/baseline.json` には本件の 1 件だけを追加した。10 回すべて PASS で baseline にない subtest は他に 25 件あるが、本件と関係がないため含めていない。
+- `tests/pbt/model/wireMutations.ts` への追加は見送った。初回や新しい m-line の kind を wire 上で書き換えると、answer の kind が offerer の offer と合わず必ず拒否され、モデルの「次の正常な交渉で回復する」前提を満たせない。使用中の m-line では常に拒否されるだけになる。双方で書き換える経路は `985.test.ts` で検証した。
+- codec 不一致で拒否した tag の SDP 内の候補が失われる既存の問題(3.4)は直していない。re-offer の経路にも別の変更が要るため、別 Issue とする。
+- 未対応 m-line が大量にある offer で処理が m-line 数の 3 乗にならないようにした(2000 個の offer と再 offer をテストで固定)。この修正の後に、7 シナリオの WPT 一時コピー、seed 23〜66、`test:small` の webrtc 以外は再実行していない。
+- 位置の再利用は、同じ kind の停止位置、未対応 kind の位置の順。
