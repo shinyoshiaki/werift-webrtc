@@ -241,6 +241,8 @@ export class SecureTransportManager {
       forceTurn: this.config.iceTransportPolicy === "relay",
       portRange: this.config.icePortRange,
       wildcardStunSocket: this.config.iceWildcardStunSocket,
+      udpRecvBufferSize: this.config.iceUdpRecvBufferSize,
+      udpSendBufferSize: this.config.iceUdpSendBufferSize,
       interfaceAddresses: this.config.iceInterfaceAddresses,
       additionalHostAddresses: this.config.iceAdditionalHostAddresses,
       filterStunResponse: this.config.iceFilterStunResponse,

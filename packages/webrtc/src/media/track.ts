@@ -208,7 +208,13 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
   remote = false;
   label: string;
   kind!: K;
-  /** Track ID. Defaults to {@link uuid} when not given to the constructor. */
+  /**
+   * Track ID, decided when the track is created. Defaults to {@link uuid} when
+   * not given to the constructor. Attaching the track to an `RTCRtpSender`
+   * does not change it; `trackIdentifier` in stats is this value. The track ID
+   * a sender writes in SDP (`a=msid`) is `RTCRtpSender.trackId`.
+   * @see tests/integrate/getStats.test.ts "addTrack, addTransceiver and replaceTrack keep the id of the track"
+   */
   id!: string;
   /**mediaSsrc */
   ssrc?: number;

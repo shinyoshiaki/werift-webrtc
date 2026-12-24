@@ -247,7 +247,10 @@ export class CandidateGatherer {
               isIPv4(address),
               this.host.options().portRange,
               interfaceAddresses,
-              bind === HostAddressBind.enumerated ? { bindAddress } : {},
+              {
+                ...this.udpBufferSizes(),
+                ...(bind === HostAddressBind.enumerated ? { bindAddress } : {}),
+              },
             );
             if (isIPv4(address)) {
               ipv4HostBinds.push(
@@ -833,6 +836,15 @@ export class CandidateGatherer {
     return { primary, background };
   }
 
+  /** Buffer sizes of the UDP sockets opened by `StunProtocol`. */
+  private udpBufferSizes() {
+    const { udpRecvBufferSize, udpSendBufferSize } = this.host.options();
+    return {
+      recvBufferSize: udpRecvBufferSize,
+      sendBufferSize: udpSendBufferSize,
+    };
+  }
+
   /**
    * Open the wildcard socket of `family` and query the STUN servers from it.
    * Its first server-reflexive candidate becomes the socket's local
@@ -855,6 +867,8 @@ export class CandidateGatherer {
       await protocol.connectionMade(
         family === 4,
         this.host.options().portRange,
+        undefined,
+        this.udpBufferSizes(),
       );
     } catch (error) {
       log("failed to bind the wildcard UDP socket", family, error);
@@ -1005,6 +1019,8 @@ export class CandidateGatherer {
         tlsOptions: this.host.options().turnTlsOptions,
         connectTimeoutMs: (this.host.options().turnConnectTimeout ?? 8) * 1000,
         udpFamily: this.host.options().turnUdpFamily,
+        udpRecvBufferSize: this.host.options().udpRecvBufferSize,
+        udpSendBufferSize: this.host.options().udpSendBufferSize,
         signal: this.host.closing(),
       },
     )
