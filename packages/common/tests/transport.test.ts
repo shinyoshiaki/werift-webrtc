@@ -4,7 +4,11 @@ import {
   createHangingStreamServer,
   createLoopbackUdpTransport,
   createRecvmsgConnRefusedError,
+  INVALID_UDP_BUFFER_SIZES,
   occupyUdpPort,
+  plainUdpBufferSizes,
+  recordCreatedUdpSockets,
+  udpBufferSizesOf,
   waitForUdpData,
 } from "./utils";
 
@@ -148,6 +152,165 @@ describe("UdpTransport bindAddress", () => {
       expect(close).toHaveBeenCalledTimes(1);
     } finally {
       close.mockRestore();
+    }
+  });
+});
+
+describe("UdpTransport buffer sizes", () => {
+  const SIZE = 65536;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test.each([
+    { name: "recv only", requested: { recv: SIZE } },
+    { name: "send only", requested: { send: SIZE } },
+    { name: "both", requested: { recv: SIZE, send: SIZE / 2 } },
+  ])(
+    "applies the requested sizes only to their buffers ($name)",
+    async ({ requested }: { requested: { recv?: number; send?: number } }) => {
+      // Arrange: 同じ値を設定した素の socket の実効値を期待値にする
+      const expected = await plainUdpBufferSizes(requested);
+      const defaults = await plainUdpBufferSizes();
+
+      // Act: サイズを指定して初期化する
+      const transport = await UdpTransport.init("udp4", {
+        recvBufferSize: requested.recv,
+        sendBufferSize: requested.send,
+      });
+
+      try {
+        // Assert: 指定した側だけが変わり、もう片方は OS の既定値のまま
+        const actual = udpBufferSizesOf(transport.socket);
+        expect(actual).toEqual(expected);
+        if (requested.recv === undefined)
+          expect(actual.recv).toBe(defaults.recv);
+        if (requested.send === undefined)
+          expect(actual.send).toBe(defaults.send);
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
+  test("applies the sizes to the final socket with portRange", async () => {
+    // Arrange: 期待値を素の socket から得る
+    const expected = await plainUdpBufferSizes({ recv: SIZE, send: SIZE });
+
+    // Act: portRange とサイズを併用して初期化する (空きポート探索の socket が先に作られる)
+    const transport = await UdpTransport.init("udp4", {
+      portRange: [45600, 45700],
+      recvBufferSize: SIZE,
+      sendBufferSize: SIZE,
+    });
+
+    try {
+      // Assert: 範囲内のポートに bind された最終的な socket に反映される
+      expect(transport.port).toBeGreaterThanOrEqual(45600);
+      expect(transport.port).toBeLessThanOrEqual(45700);
+      expect(udpBufferSizesOf(transport.socket)).toEqual(expected);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test("keeps the OS default without calling a setter when unset", async () => {
+    // Arrange: OS の既定値を得てから setter の呼び出しを記録する
+    const defaults = await plainUdpBufferSizes();
+    const setRecv = vi.spyOn(dgram.Socket.prototype, "setRecvBufferSize");
+    const setSend = vi.spyOn(dgram.Socket.prototype, "setSendBufferSize");
+
+    // Act: 未指定で初期化する
+    const transport = await UdpTransport.init("udp4");
+
+    try {
+      // Assert: setter は呼ばれず、素の socket と同じ値になる
+      expect(setRecv).not.toHaveBeenCalled();
+      expect(setSend).not.toHaveBeenCalled();
+      expect(udpBufferSizesOf(transport.socket)).toEqual(defaults);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  test.each([
+    { refused: "setRecvBufferSize", applied: "send" },
+    { refused: "setSendBufferSize", applied: "recv" },
+  ] as const)(
+    "stays usable when the OS refuses $refused",
+    async ({ refused, applied }) => {
+      // Arrange: 片方の setter だけが ENOBUFS で拒否される OS を再現する
+      const expected = await plainUdpBufferSizes({ [applied]: SIZE });
+      const setter = vi
+        .spyOn(dgram.Socket.prototype, refused)
+        .mockImplementation(() => {
+          throw Object.assign(new Error("no buffer space"), {
+            code: "ENOBUFS",
+          });
+        });
+      const uncaught: unknown[] = [];
+      const onUncaught = (error: unknown) => uncaught.push(error);
+      process.on("uncaughtException", onUncaught);
+
+      try {
+        // Act: 両方のサイズを指定して初期化し、自分自身へ送信する
+        const transport = await createLoopbackUdpTransport({
+          recvBufferSize: SIZE,
+          sendBufferSize: SIZE,
+        });
+        try {
+          const received = waitForUdpData(transport);
+          await transport.send(Buffer.from("ping"), [
+            "127.0.0.1",
+            transport.port,
+          ]);
+
+          // Assert: 拒否された側は既定値のまま、もう片方は適用され、送受信できる
+          expect((await received).toString()).toBe("ping");
+          expect(setter).toHaveBeenCalledTimes(1);
+          expect(udpBufferSizesOf(transport.socket)).toEqual(expected);
+        } finally {
+          await transport.close();
+        }
+
+        // Assert: 非同期の例外としてプロセスにも漏れない
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(uncaught).toEqual([]);
+      } finally {
+        process.off("uncaughtException", onUncaught);
+      }
+    },
+  );
+
+  test("rejects an invalid size with a RangeError before creating a socket", async () => {
+    // Arrange: プロセス内で作られる dgram socket を記録する
+    const created = recordCreatedUdpSockets();
+
+    try {
+      for (const option of ["recvBufferSize", "sendBufferSize"] as const) {
+        for (const size of INVALID_UDP_BUFFER_SIZES) {
+          // Act: 無効値で初期化する
+          const error = await UdpTransport.init("udp4", {
+            [option]: size,
+          }).catch((error) => error);
+
+          // Assert: オプション名を含む RangeError で reject される
+          expect(error).toBeInstanceOf(RangeError);
+          expect(error.message).toContain(option);
+        }
+      }
+      // Assert: socket は 1 つも作られていない
+      expect(created.sockets).toHaveLength(0);
+
+      // Act: 有効な最小値で初期化する
+      const transport = await UdpTransport.init("udp4", { recvBufferSize: 1 });
+      await transport.close();
+
+      // Assert: 有効値なら socket が作られ、上の記録方法が機能している
+      expect(created.sockets).toEqual([transport.socket]);
+    } finally {
+      created.dispose();
     }
   });
 });

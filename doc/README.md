@@ -371,6 +371,39 @@ gathering reached the server.
 
 `npm run wpt -- --update-baseline` records the PASS subtests of a single run.
 
+## UDP socket buffer sizes
+
+`iceUdpRecvBufferSize` / `iceUdpSendBufferSize` (werift extensions, in bytes)
+request the OS receive / send buffer size (`SO_RCVBUF` / `SO_SNDBUF`) of the UDP
+sockets one `RTCPeerConnection` opens. Both are optional and independent;
+unset keeps the OS default.
+
+```ts
+const pc = new RTCPeerConnection({
+  iceUdpRecvBufferSize: 4 * 1024 * 1024,
+  iceUdpSendBufferSize: 1024 * 1024,
+});
+```
+
+- **Sockets**: the ICE host sockets, the wildcard sockets of server-reflexive
+  gathering and the TURN over UDP sockets. TCP / TLS (ICE-TCP, `turns:`, the TCP
+  fallback of TURN) and sockets outside the ICE data path (mDNS, for example)
+  are not affected.
+- **Values**: an integer from 1 to 2147483647. Anything else makes the
+  constructor and `setConfiguration()` throw a `RangeError` and leaves the
+  configuration unchanged.
+- **Not guaranteed**: Linux clamps the value to `net.core.rmem_max` /
+  `net.core.wmem_max` (raise these sysctls to go beyond them), raises a very
+  small one to its minimum, and reports twice the value it set
+  (`getRecvBufferSize()` of Node.js, for example). macOS and BSD have other
+  limits and may refuse a value. A refusal is logged (`DEBUG=werift*`) and the
+  connection continues with the OS value.
+- **Memory**: the size is per socket. One connection opens a socket per local
+  address, wildcard family and TURN server, for each ICE transport.
+- **`setConfiguration()`**: a new value applies to the ICE transports created
+  afterwards. An existing transport keeps its sockets and values, also through
+  an ICE restart. An explicit `undefined` does not unset a value.
+
 ## Where network interfaces cannot be enumerated
 
 `os.networkInterfaces()` throws where enumerating the network interfaces is
