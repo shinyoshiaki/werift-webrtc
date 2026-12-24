@@ -51,6 +51,42 @@ export interface UdpTransportOptions {
    * address. An IPv6 link-local address needs its zone (`fe80::1%eth0`).
    */
   bindAddress?: string;
+  /**
+   * Requested OS receive buffer size (`SO_RCVBUF`) of the socket, in bytes:
+   * an integer from 1 to 2147483647, anything else rejects `init()` with a
+   * `RangeError`. Unset keeps the OS default.
+   *
+   * It is a request, not a guarantee: the OS may clamp or round it (Linux
+   * clamps to `net.core.rmem_max` and reports twice the value), and when the
+   * OS refuses it the socket keeps its current size and stays usable.
+   */
+  recvBufferSize?: number;
+  /**
+   * Requested OS send buffer size (`SO_SNDBUF`) of the socket, in bytes. Same
+   * rules as `recvBufferSize` (on Linux the limit is `net.core.wmem_max`).
+   */
+  sendBufferSize?: number;
+}
+
+const MAX_UDP_BUFFER_SIZE = 2 ** 31 - 1;
+
+/**
+ * Throws a `RangeError` naming the option when a UDP socket buffer size is
+ * given (neither `undefined` nor `null`) and is not an integer from 1 to
+ * 2^31-1. 0 is refused because the OS binding reads it as "get the size".
+ * @internal
+ */
+export function validateUdpBufferSizes(sizes: {
+  [optionName: string]: number | null | undefined;
+}) {
+  for (const [name, size] of Object.entries(sizes)) {
+    if (size == undefined) continue;
+    if (!Number.isInteger(size) || size < 1 || size > MAX_UDP_BUFFER_SIZE) {
+      throw new RangeError(
+        `${name} must be an integer from 1 to ${MAX_UDP_BUFFER_SIZE}`,
+      );
+    }
+  }
 }
 
 export class UdpTransport implements Transport {
@@ -105,6 +141,9 @@ export class UdpTransport implements Transport {
   }
 
   static async init(type: SocketType, options: UdpTransportOptions = {}) {
+    // Before the constructor, which already creates the socket.
+    const { recvBufferSize, sendBufferSize } = options;
+    validateUdpBufferSizes({ recvBufferSize, sendBufferSize });
     const transport = new UdpTransport(type, options);
     try {
       await transport.init();
@@ -146,6 +185,7 @@ export class UdpTransport implements Transport {
       };
       const onListening = () => {
         this.listening = true;
+        this.applyBufferSizes();
         settle();
       };
       const onBindError = (error: Error) => {
@@ -167,6 +207,38 @@ export class UdpTransport implements Transport {
         settle(error as Error);
       }
     });
+  }
+
+  /**
+   * Set with the setters after bind, not with the `createSocket` options:
+   * Node.js applies those in an internal callback where a refusal by the OS
+   * (e.g. ENOBUFS) becomes an uncaught exception. Here it is logged and the
+   * socket keeps the OS value. Each direction is independent.
+   */
+  private applyBufferSizes() {
+    const { recvBufferSize, sendBufferSize } = this.options;
+    if (recvBufferSize != undefined) {
+      try {
+        this.socket.setRecvBufferSize(recvBufferSize);
+        log("udp recv buffer size", {
+          requested: recvBufferSize,
+          actual: this.socket.getRecvBufferSize(),
+        });
+      } catch (error) {
+        log("failed to set udp recv buffer size", recvBufferSize, error);
+      }
+    }
+    if (sendBufferSize != undefined) {
+      try {
+        this.socket.setSendBufferSize(sendBufferSize);
+        log("udp send buffer size", {
+          requested: sendBufferSize,
+          actual: this.socket.getSendBufferSize(),
+        });
+      } catch (error) {
+        log("failed to set udp send buffer size", sendBufferSize, error);
+      }
+    }
   }
 
   send = async (
