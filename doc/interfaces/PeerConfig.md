@@ -522,6 +522,45 @@ Defaults to 8 when undefined.
 
 ***
 
+### iceUdpRecvBufferSize
+
+> **iceUdpRecvBufferSize**: `number` \| `undefined`
+
+werift extension. Requested OS receive buffer size (`SO_RCVBUF`), in
+bytes, of each UDP socket ICE opens for this connection: the host
+sockets, the wildcard sockets of server-reflexive gathering and the TURN
+over UDP sockets. TCP / TLS sockets are not affected. Unset
+(`undefined`, the default) keeps the OS default.
+
+An integer from 1 to 2147483647; anything else makes the constructor and
+`setConfiguration()` throw a `RangeError` and changes nothing.
+
+It is a request, not a guarantee. Linux clamps it to `net.core.rmem_max`
+(raise that sysctl to go beyond it), raises a very small value to its
+minimum, and reports twice the value it set. macOS and BSD have other
+limits and may refuse a value; a refusal is logged and the socket keeps
+the OS value. The size is per socket, so the memory it may take grows
+with the number of local addresses, TURN servers and ICE transports.
+
+With `setConfiguration()`:
+- a new value applies to the ICE transports created afterwards, never to
+  an existing one;
+- an ICE restart does not apply it either: the transport keeps its UDP
+  sockets and the values it was created with;
+- an explicit `undefined` does not unset a value given before.
+
+***
+
+### iceUdpSendBufferSize
+
+> **iceUdpSendBufferSize**: `number` \| `undefined`
+
+werift extension. As `iceUdpRecvBufferSize`, for the send buffer
+(`SO_SNDBUF`; the Linux limit is `net.core.wmem_max`). The two are
+independent: either can be given or updated alone.
+
+***
+
 ### iceUseDefaultStunServer
 
 > **iceUseDefaultStunServer**: `boolean`

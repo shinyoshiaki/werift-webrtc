@@ -992,6 +992,30 @@ describe("media/rtpSender", () => {
     ).toBe(false);
   });
 
+  test("a sender without a connection has a media-source per attachment of its track", async () => {
+    // Arrange: PeerConnection を使わない sender
+    const track = new MediaStreamTrack({ kind: "audio", id: "standalone" });
+    const sender = new RTCRtpSender(track);
+    const mediaSource = async () =>
+      Array.from((await sender.getStats()).values()).find(
+        (stat) => stat.type === "media-source",
+      );
+    const first = await mediaSource();
+
+    // Act: 外して付け直す
+    await sender.replaceTrack(null);
+    const detached = await mediaSource();
+    await sender.replaceTrack(track);
+    const second = await mediaSource();
+
+    // Assert: track の id は変わらず、付け直すと新しい統計 ID になる
+    expect(track.id).toBe("standalone");
+    expect(first).toMatchObject({ trackIdentifier: "standalone" });
+    expect(detached).toBeUndefined();
+    expect(second).toMatchObject({ trackIdentifier: "standalone" });
+    expect(second!.id).not.toBe(first!.id);
+  });
+
   test("early server writeReady permits RTP while DTLS state is connecting", async () => {
     // Arrange: codec 設定済み sender を public connecting state に戻し、early opt-in を許可する。
     const { sender, dtls, sendRtp } = createConnectedRtpSender();

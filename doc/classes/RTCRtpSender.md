@@ -166,6 +166,15 @@ Probe cluster configs (target bps / min packets). Bridged from the active
 
 > `readonly` **trackId**: `string`
 
+The track ID of this sender in SDP (`a=msid:<stream id> <trackId>`) and in
+the IDs of its RTP stats. It stays the same when the track is replaced
+(RFC 9429 §5.2.2) and is not the `id` of the attached track, which
+attaching does not change ([MediaStreamTrack.id](MediaStreamTrack.md#id)).
+
+#### See
+
+tests/integrate/getStats.test.ts "replaceTrack keeps the a=msid of the offer"
+
 ***
 
 ### trackOrKind

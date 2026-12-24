@@ -1,11 +1,12 @@
 import * as dgram from "node:dgram";
+import * as diagnosticsChannel from "node:diagnostics_channel";
 import * as net from "node:net";
 import { binaryData, FifoQueue } from "../src";
-import { UdpTransport } from "../src/transport";
+import { UdpTransport, type UdpTransportOptions } from "../src/transport";
 
 /** loopback に bind 済みの UdpTransport を生成する。 */
 export function createLoopbackUdpTransport(
-  options: { port?: number; portRange?: [number, number] } = {},
+  options: Omit<UdpTransportOptions, "interfaceAddresses"> = {},
 ) {
   return UdpTransport.init("udp4", {
     ...options,
@@ -150,5 +151,61 @@ export function createCrcVectors() {
     crc32cBytes: 0x9c44184b,
     // 非 ASCII を含む文字列 (2 / 3 / 4 バイトの UTF-8 経路)
     unicode: "é€😀",
+  };
+}
+
+/**
+ * OS のバッファサイズは環境で変わる (Linux は 2 倍で返し、上限で切り詰める) ため、
+ * 素の dgram socket に同じ値を設定して実効値の期待値を得る。未指定は OS の既定値。
+ */
+export async function plainUdpBufferSizes(
+  requested: { recv?: number; send?: number } = {},
+  type: dgram.SocketType = "udp4",
+) {
+  const socket = dgram.createSocket(type);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once("error", reject);
+      socket.bind(0, () => resolve());
+    });
+    if (requested.recv !== undefined) socket.setRecvBufferSize(requested.recv);
+    if (requested.send !== undefined) socket.setSendBufferSize(requested.send);
+    return udpBufferSizesOf(socket);
+  } finally {
+    socket.close();
+  }
+}
+
+/** socket の実効バッファサイズを読む。 */
+export function udpBufferSizesOf(socket: dgram.Socket) {
+  return {
+    recv: socket.getRecvBufferSize(),
+    send: socket.getSendBufferSize(),
+  };
+}
+
+/** UDP バッファサイズとして無効な値 (型を破った JavaScript からの値も含む)。 */
+export const INVALID_UDP_BUFFER_SIZES = [
+  0,
+  -1,
+  1.5,
+  Number.NaN,
+  Number.POSITIVE_INFINITY,
+  2 ** 31,
+  "65536" as unknown as number,
+];
+
+/** dispose までにプロセス内で作られた dgram socket を記録する。 */
+export function recordCreatedUdpSockets() {
+  const sockets: dgram.Socket[] = [];
+  const onSocket = (message: unknown) => {
+    sockets.push((message as { socket: dgram.Socket }).socket);
+  };
+  diagnosticsChannel.subscribe("udp.socket", onSocket);
+  return {
+    sockets,
+    dispose: () => {
+      diagnosticsChannel.unsubscribe("udp.socket", onSocket);
+    },
   };
 }
