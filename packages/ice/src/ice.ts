@@ -55,6 +55,7 @@ import {
   debug,
   Event,
   isImmediateUdpSend,
+  validateUdpBufferSizes,
 } from "./imports/common";
 import {
   buildCheckRequest,
@@ -619,6 +620,10 @@ export class Connection implements IceConnection {
   private spedBindingCache = new SpedBindingResponseCache();
 
   constructor(_iceControlling: boolean, options?: Partial<IceOptions>) {
+    validateUdpBufferSizes({
+      udpRecvBufferSize: options?.udpRecvBufferSize,
+      udpSendBufferSize: options?.udpSendBufferSize,
+    });
     this._iceControlling = _iceControlling;
     this.options = {
       ...defaultOptions,

@@ -82,7 +82,14 @@ todo impl
 
 > **id**: `string`
 
-Track ID. Defaults to [uuid](#uuid) when not given to the constructor.
+Track ID, decided when the track is created. Defaults to [uuid](#uuid) when
+not given to the constructor. Attaching the track to an `RTCRtpSender`
+does not change it; `trackIdentifier` in stats is this value. The track ID
+a sender writes in SDP (`a=msid`) is `RTCRtpSender.trackId`.
+
+#### See
+
+tests/integrate/getStats.test.ts "addTrack, addTransceiver and replaceTrack keep the id of the track"
 
 ***
 

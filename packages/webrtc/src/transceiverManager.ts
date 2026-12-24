@@ -30,6 +30,7 @@ import {
 } from "./media/codecCompatibility";
 import type { MediaDirection } from "./media/rtpTransceiver";
 import { createBandwidthEstimator } from "./media/sender/createBandwidthEstimator";
+import { MediaSourceRegistry } from "./media/sender/mediaSourceRegistry";
 import type { RTCStats } from "./media/stats";
 import { captureTrackSourceCodecs, getTrackSourceCodecs } from "./media/track";
 import {
@@ -153,6 +154,16 @@ export class TransceiverManager {
   private readonly router: RtpRouter;
 
   private readonly transceivers: RTCRtpTransceiver[] = [];
+  /**
+   * `media-source` stats of the tracks the senders in {@link transceivers}
+   * have. A change of that list syncs it once the list is complete; a change
+   * of a sender's track is synced by the sender. Not part of the negotiation
+   * snapshot: it follows the restored list.
+   * @see tests/integrate/getStats.test.ts "a rollback gives a displaced stopped transceiver's track a new media-source"
+   */
+  private readonly mediaSources = new MediaSourceRegistry(() =>
+    this.transceivers.flatMap(({ sender }) => sender.track ?? []),
+  );
   private readonly notifiedRemoteTrack = new WeakMap<
     RTCRtpTransceiver,
     { track: MediaStreamTrack; streams: string[] }
@@ -490,6 +501,7 @@ export class TransceiverManager {
       ...baseline,
       ...attachedLater,
     );
+    this.mediaSources.sync();
     // A transceiver taken off its m-line by the rolled-back offer is back.
     baseline.forEach((t) => this.watchTransceiver(t));
   }
@@ -497,6 +509,7 @@ export class TransceiverManager {
   pushTransceiver(t: RTCRtpTransceiver): void {
     this.watchTransceiver(t);
     this.transceivers.push(t);
+    this.mediaSources.sync();
   }
 
   /** Remove an uncommitted transceiver created only by a remote offer. */
@@ -507,11 +520,13 @@ export class TransceiverManager {
     transceiver.mid = null;
     transceiver.mLineIndex = undefined;
     this.transceivers.splice(index, 1);
+    this.mediaSources.sync();
   }
 
   replaceTransceiver(t: RTCRtpTransceiver, index: number): void {
     this.watchTransceiver(t);
     this.transceivers[index] = t;
+    this.mediaSources.sync();
   }
 
   /**m-line から外れた transceiver の購読を解除する */
@@ -579,6 +594,8 @@ export class TransceiverManager {
     if (!previous) {
       return;
     }
+    // Not synced here: the transceiver is back in the list right below, and
+    // its track keeps its media-source.
     this.transceivers.splice(this.transceivers.indexOf(transceiver), 1);
     this.takeOverMLine(previous, transceiver);
   }
@@ -650,6 +667,7 @@ export class TransceiverManager {
       pendingRtp: this.config.pendingRtp,
       retransmissionHistory: this.config.retransmissionHistory,
       rtpHeaderExtensionMode: this.config.rtpHeaderExtensionMode,
+      mediaSources: this.mediaSources,
     });
     const receiver: RTCRtpReceiver = new RTCRtpReceiver(
       this.config,
