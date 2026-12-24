@@ -50,7 +50,12 @@ import {
   sortCandidatePairs,
   validateRemoteCandidate,
 } from "./iceBase";
-import { type Address, debug, Event } from "./imports/common";
+import {
+  type Address,
+  debug,
+  Event,
+  validateUdpBufferSizes,
+} from "./imports/common";
 import {
   buildCheckRequest,
   type CheckRequestParams,
@@ -590,6 +595,10 @@ export class Connection implements IceConnection {
   private spedBindingCache = new SpedBindingResponseCache();
 
   constructor(_iceControlling: boolean, options?: Partial<IceOptions>) {
+    validateUdpBufferSizes({
+      udpRecvBufferSize: options?.udpRecvBufferSize,
+      udpSendBufferSize: options?.udpSendBufferSize,
+    });
     this._iceControlling = _iceControlling;
     this.options = {
       ...defaultOptions,

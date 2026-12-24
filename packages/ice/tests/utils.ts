@@ -9,7 +9,12 @@ import { deepStrictEqual } from "assert";
 import { EventEmitter } from "events";
 import { readFileSync } from "fs";
 import type mdns from "multicast-dns";
-import { type Address, Event, type Transport } from "../../common/src";
+import {
+  type Address,
+  Event,
+  type Transport,
+  UdpTransport,
+} from "../../common/src";
 import {
   makeLongTermKey,
   NodeStunServer,
@@ -49,7 +54,7 @@ import { splitTurnTcpFrames } from "../src/turn/frame";
 import {
   createTurnClient,
   makeIntegrityKey,
-  type StunOverTurnProtocol,
+  StunOverTurnProtocol,
   TurnProtocol,
 } from "../src/turn/protocol";
 import type { Protocol, TransactionRequestOptions } from "../src/types/model";
@@ -1424,6 +1429,28 @@ export function localTurnOptions(
     turnPassword: password,
     forceTurn: true,
   };
+}
+
+/** The dgram sockets of `connection`, by what ICE uses them for. */
+export function udpSocketsByRole(connection: Connection) {
+  const sockets = {
+    host: [] as dgram.Socket[],
+    wildcard: [] as dgram.Socket[],
+    turn: [] as dgram.Socket[],
+  };
+  for (const protocol of connectionProtocols(connection)) {
+    if (protocol instanceof StunProtocol) {
+      const role =
+        protocol.localCandidate?.type === "host" ? "host" : "wildcard";
+      sockets[role].push(protocol.transport.socket);
+    } else if (
+      protocol instanceof StunOverTurnProtocol &&
+      protocol.turn.transport instanceof UdpTransport
+    ) {
+      sockets.turn.push(protocol.turn.transport.socket);
+    }
+  }
+  return sockets;
 }
 
 /** TURN allocations (relay protocols) a connection currently holds. */

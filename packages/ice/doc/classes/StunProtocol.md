@@ -150,7 +150,9 @@ See `Protocol.onPathBroken`: a datagram to that address could not be sent.
 
 Opens the UDP socket. `bindAddress` binds it to that address (an IPv6
 link-local one with its zone, `fe80::1%eth0`) instead of the address of
-`interfaceAddresses` or the wildcard address.
+`interfaceAddresses` or the wildcard address. `recvBufferSize` /
+`sendBufferSize` request the OS buffer sizes of the socket in bytes (see
+`UdpTransportOptions`).
 
 #### Parameters
 
@@ -171,6 +173,14 @@ link-local one with its zone, `fe80::1%eth0`) instead of the address of
 ###### bindAddress?
 
 `string`
+
+###### recvBufferSize?
+
+`number`
+
+###### sendBufferSize?
+
+`number`
 
 #### Returns
 

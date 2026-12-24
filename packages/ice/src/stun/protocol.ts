@@ -84,18 +84,30 @@ export class StunProtocol implements Protocol {
   /**
    * Opens the UDP socket. `bindAddress` binds it to that address (an IPv6
    * link-local one with its zone, `fe80::1%eth0`) instead of the address of
-   * `interfaceAddresses` or the wildcard address.
+   * `interfaceAddresses` or the wildcard address. `recvBufferSize` /
+   * `sendBufferSize` request the OS buffer sizes of the socket in bytes (see
+   * `UdpTransportOptions`).
    */
   connectionMade = async (
     useIpv4: boolean,
     portRange?: [number, number],
     interfaceAddresses?: InterfaceAddresses,
-    { bindAddress }: { bindAddress?: string } = {},
+    {
+      bindAddress,
+      recvBufferSize,
+      sendBufferSize,
+    }: {
+      bindAddress?: string;
+      recvBufferSize?: number;
+      sendBufferSize?: number;
+    } = {},
   ) => {
     this.transport = await UdpTransport.init(useIpv4 ? "udp4" : "udp6", {
       portRange,
       interfaceAddresses,
       bindAddress,
+      recvBufferSize,
+      sendBufferSize,
     });
 
     this.transport.onData = (data, addr) => {
