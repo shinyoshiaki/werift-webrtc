@@ -4,8 +4,22 @@ import {
   type RTCPeerConnectionStats,
   RTCStatsReport,
 } from "../../src/media/stats";
-import { MediaStreamTrack } from "../../src/media/track";
+import { MediaStream, MediaStreamTrack } from "../../src/media/track";
+import { expectRtpDelivered, negotiate } from "../issue/705.helpers";
 import { createDataChannelPair } from "../utils";
+import {
+  audioTrack,
+  createStatsPair,
+  createStatsPeer,
+  createStoppedVideoPair,
+  inboundIn,
+  mediaSourceIdOf,
+  mediaSources,
+  mediaSourcesIn,
+  msidLines,
+  outboundIn,
+  videoTrack,
+} from "./getStatsUtils";
 
 describe("RTCPeerConnection.getStats() - Comprehensive Tests", () => {
   describe("Basic Functionality", () => {
@@ -807,5 +821,375 @@ describe("RTCPeerConnection.getStats() - Comprehensive Tests", () => {
         }
       }
     });
+  });
+});
+
+describe("media-source follows the attached track (webrtc-stats §8.11)", () => {
+  test("addTrack, addTransceiver and replaceTrack keep the id of the track", async () => {
+    // Arrange: 明示した id を持つ track
+    const pc = createStatsPeer();
+    const [a, b, c] = [audioTrack("a"), audioTrack("b"), videoTrack("c")];
+
+    // Act: attach する 3 つの操作を通す
+    const sender = pc.addTrack(a);
+    pc.addTransceiver(c);
+    await sender.replaceTrack(b);
+
+    // Assert: どの track も id が変わらず、sender.trackId とは別の値
+    expect([a.id, b.id, c.id]).toEqual(["a", "b", "c"]);
+    expect(sender.trackId).not.toBe(b.id);
+  });
+
+  test("trackIdentifier is track.id and mediaSourceId refers to the media-source", async () => {
+    // Arrange
+    const pc = createStatsPeer();
+    const track = audioTrack("mic");
+    const sender = pc.addTrack(track);
+
+    // Act: 3 つの取得経路で report を作る
+    const reports = [
+      await pc.getStats(),
+      await pc.getStats(track),
+      await sender.getStats(),
+    ];
+
+    // Assert: どの report にも同じ media-source が 1 件あり、outbound-rtp から参照される
+    const ids = reports.map((report) => {
+      const sources = mediaSourcesIn(report);
+      expect(sources).toHaveLength(1);
+      expect(sources[0].trackIdentifier).toBe("mic");
+      expect(outboundIn(report, sender.ssrc).mediaSourceId).toBe(sources[0].id);
+      return sources[0].id;
+    });
+    expect(new Set(ids).size).toBe(1);
+  });
+
+  test("replaceTrack changes the media-source and continues the outbound-rtp", async () => {
+    // Arrange: RTP を送信済みの接続
+    const {
+      caller,
+      callee,
+      audio,
+      audioTrack: a,
+    } = await createStatsPair({
+      connect: true,
+    });
+    const receiverTransceiver = callee.getTransceivers()[0];
+    await expectRtpDelivered({
+      track: a,
+      receiverTransceiver,
+      payload: "before",
+    });
+    const b = audioTrack("b");
+    const before = await caller.getStats();
+
+    // Act: track を差し替え、新しい track から送信する
+    await audio.sender.replaceTrack(b);
+    const replaced = await caller.getStats();
+    await expectRtpDelivered({
+      track: b,
+      receiverTransceiver,
+      payload: "after",
+    });
+    const after = await caller.getStats();
+
+    // Assert: media-source は b の新しいものに変わり、a のものは消える
+    const outbound = [before, replaced, after].map((report) =>
+      outboundIn(report, audio.sender.ssrc),
+    );
+    expect(outbound[1].mediaSourceId).not.toBe(outbound[0].mediaSourceId);
+    expect(replaced.has(outbound[0].mediaSourceId!)).toBe(false);
+    expect(replaced.get(outbound[1].mediaSourceId!)).toMatchObject({
+      trackIdentifier: "b",
+    });
+    expect(outbound[2].mediaSourceId).toBe(outbound[1].mediaSourceId);
+    // Assert: outbound-rtp は同じ統計のまま、カウンターが戻らず増え続ける
+    expect(new Set(outbound.map(({ id }) => id)).size).toBe(1);
+    const sent = outbound.map(({ packetsSent }) => packetsSent!);
+    expect(sent[0]).toBeGreaterThan(0);
+    expect(sent[1]).toBeGreaterThanOrEqual(sent[0]);
+    expect(sent[2]).toBeGreaterThan(sent[1]);
+  });
+
+  test.each(["replaceTrack(null)", "removeTrack"])(
+    "%s ends the media-source",
+    async (operation) => {
+      // Arrange
+      const pc = createStatsPeer();
+      const sender = pc.addTrack(audioTrack());
+      expect(await mediaSources(pc)).toHaveLength(1);
+
+      // Act: track を外す
+      if (operation === "removeTrack") pc.removeTrack(sender);
+      else await sender.replaceTrack(null);
+
+      // Assert: media-source と、それへの参照が消える
+      const report = await pc.getStats();
+      expect(mediaSourcesIn(report)).toHaveLength(0);
+      const outbound = outboundIn(report, sender.ssrc);
+      expect(outbound).toBeDefined();
+      expect(outbound.mediaSourceId).toBeUndefined();
+    },
+  );
+
+  test.each([true, false])(
+    "a reattached track gets a new media-source (stats read while detached: %s)",
+    async (readWhileDetached) => {
+      // Arrange
+      const pc = createStatsPeer();
+      const track = audioTrack("a");
+      const sender = pc.addTrack(track);
+      const first = await mediaSourceIdOf(pc, "a");
+
+      // Act: 外してから同じ track を付け直す
+      await sender.replaceTrack(null);
+      if (readWhileDetached) await pc.getStats();
+      await sender.replaceTrack(track);
+
+      // Assert: 終わった統計 ID は再利用しない
+      const second = await mediaSourceIdOf(pc, "a");
+      expect(first).toBeDefined();
+      expect(second).toBeDefined();
+      expect(second).not.toBe(first);
+    },
+  );
+
+  test("a track moved to another sender with a gap gets a new media-source", async () => {
+    // Arrange: a を持つ sender と、track のない sender
+    const pc = createStatsPeer();
+    const track = audioTrack("a");
+    const s1 = pc.addTransceiver(track).sender;
+    const s2 = pc.addTransceiver("audio").sender;
+    const first = await mediaSourceIdOf(pc, "a");
+
+    // Act: s1 から外した後に s2 へ付ける (間に attach 先がない)
+    await s1.replaceTrack(null);
+    await s2.replaceTrack(track);
+
+    // Assert: 新しい media-source になる
+    expect(await mediaSourceIdOf(pc, "a")).toBeDefined();
+    expect(await mediaSourceIdOf(pc, "a")).not.toBe(first);
+  });
+
+  test("replaceTrack with the same track and track.stop() keep the media-source", async () => {
+    // Arrange
+    const pc = createStatsPeer();
+    const track = audioTrack("a");
+    const sender = pc.addTrack(track);
+    const first = await mediaSourceIdOf(pc, "a");
+    expect(first).toBeDefined();
+
+    // Act / Assert: 同じ track への差し替えでは attach が途切れない
+    await sender.replaceTrack(track);
+    expect(await mediaSourceIdOf(pc, "a")).toBe(first);
+
+    // Act / Assert: 終了した track も sender に付いたままなので維持する
+    track.stop();
+    expect(await mediaSourceIdOf(pc, "a")).toBe(first);
+  });
+
+  test("two senders of one track share its media-source until both let it go", async () => {
+    // Arrange: 同じ track を 2 つの sender に付ける
+    const pc = createStatsPeer();
+    const track = audioTrack("shared");
+    const s1 = pc.addTransceiver(track).sender;
+    const s2 = pc.addTransceiver(track).sender;
+
+    // Act
+    const shared = await pc.getStats();
+
+    // Assert: media-source は 1 件で、両方の outbound-rtp が参照する
+    const sources = mediaSourcesIn(shared);
+    expect(sources).toHaveLength(1);
+    expect(sources[0].trackIdentifier).toBe("shared");
+    for (const { ssrc } of [s1, s2]) {
+      expect(outboundIn(shared, ssrc).mediaSourceId).toBe(sources[0].id);
+    }
+
+    // Act: 片方だけ別の track に差し替える
+    await s1.replaceTrack(audioTrack("other"));
+
+    // Assert: 残った sender の media-source は同じ ID のまま、もう一方は新規
+    const partly = await pc.getStats();
+    expect(outboundIn(partly, s2.ssrc).mediaSourceId).toBe(sources[0].id);
+    expect(
+      partly.get(outboundIn(partly, s1.ssrc).mediaSourceId!),
+    ).toMatchObject({ trackIdentifier: "other" });
+    expect(mediaSourcesIn(partly)).toHaveLength(2);
+
+    // Act: 両方から外す
+    await s1.replaceTrack(null);
+    await s2.replaceTrack(null);
+
+    // Assert: 1 件も残らない
+    expect(await mediaSources(pc)).toHaveLength(0);
+  });
+
+  test("two tracks with the same id have their own media-source", async () => {
+    // Arrange: id が同じ別オブジェクトの track
+    const pc = createStatsPeer();
+    const s1 = pc.addTransceiver(audioTrack("same")).sender;
+    const s2 = pc.addTransceiver(audioTrack("same")).sender;
+
+    // Act
+    const report = await pc.getStats();
+
+    // Assert: trackIdentifier は同じでも統計は 2 件に分かれる
+    expect(mediaSourcesIn(report).map((s) => s.trackIdentifier)).toEqual([
+      "same",
+      "same",
+    ]);
+    expect(outboundIn(report, s1.ssrc).mediaSourceId).not.toBe(
+      outboundIn(report, s2.ssrc).mediaSourceId,
+    );
+  });
+
+  test("adding the track to another connection does not affect the first one", async () => {
+    // Arrange
+    const [pc1, pc2] = [createStatsPeer(), createStatsPeer()];
+    const track = audioTrack("a");
+    pc1.addTrack(track);
+    const [before] = await mediaSources(pc1);
+
+    // Act: 同じ track を別の PC にも追加する
+    pc2.addTrack(track);
+
+    // Assert: 元の PC の統計は変わらず、統計 ID は PC 間で共有しない
+    const [after] = await mediaSources(pc1);
+    expect(after).toMatchObject({ id: before.id, trackIdentifier: "a" });
+    const [other] = await mediaSources(pc2);
+    expect(other.trackIdentifier).toBe("a");
+    expect(other.id).not.toBe(before.id);
+  });
+
+  test("forwarding a received track keeps the inbound-rtp of the receiving connection", async () => {
+    // Arrange: callee が audio を受信している
+    const { callee, audioTrack: source } = await createStatsPair({
+      connect: true,
+    });
+    const receiverTransceiver = callee.getTransceivers()[0];
+    await expectRtpDelivered({
+      track: source,
+      receiverTransceiver,
+      payload: "media",
+    });
+    const received = receiverTransceiver.receiver.track;
+    const before = inboundIn(await callee.getStats(), "audio");
+
+    // Act: 受信 track を別の PC に中継する
+    const relay = createStatsPeer();
+    relay.addTrack(received);
+
+    // Assert: 受信側の統計 ID と trackIdentifier は変わらない
+    const after = inboundIn(await callee.getStats(), "audio");
+    expect(before.id).toBeDefined();
+    expect(after.id).toBe(before.id);
+    expect(after.trackIdentifier).toBe(before.trackIdentifier);
+    expect(after.trackIdentifier).toBe(received.id);
+    // Assert: 中継側の media-source も受信 track の id を示す
+    expect((await mediaSources(relay))[0].trackIdentifier).toBe(received.id);
+  });
+
+  test("replaceTrack keeps the a=msid of the offer", async () => {
+    // Arrange: stream 付きの sender
+    const pc = createStatsPeer();
+    const { sender } = pc.addTransceiver(audioTrack("a"), {
+      streams: [new MediaStream({ id: "stream", tracks: [] })],
+    });
+    const before = msidLines((await pc.createOffer()).sdp);
+
+    // Act
+    await sender.replaceTrack(audioTrack("b"));
+    const after = msidLines((await pc.createOffer()).sdp);
+
+    // Assert: msid は sender.trackId のまま
+    expect(before).toEqual([`a=msid:stream ${sender.trackId}`]);
+    expect(after).toEqual(before);
+  });
+
+  test("a stopped transceiver keeps its media-source until its m-line is taken over", async () => {
+    // Arrange: 交渉済みのペア
+    const { caller, callee, video, videoTrack: old } = await createStatsPair();
+    const first = await mediaSourceIdOf(caller, old.id);
+    expect(first).toBeDefined();
+
+    // Act / Assert: stop とその交渉の後も一覧にある間は維持する
+    video.stop();
+    expect(await mediaSourceIdOf(caller, old.id)).toBe(first);
+    await negotiate(caller, callee);
+    expect(video.stopped).toBe(true);
+    expect(await mediaSourceIdOf(caller, old.id)).toBe(first);
+
+    // Act: 別の transceiver が m-line を引き継ぐ
+    const next = caller.addTransceiver(videoTrack("next"));
+    expect(caller.getTransceivers()).not.toContain(video);
+
+    // Assert: 旧 track の media-source は終わり、新しい track のものができる
+    const report = await caller.getStats();
+    expect(report.has(first!)).toBe(false);
+    expect(
+      report.get(outboundIn(report, next.sender.ssrc).mediaSourceId!),
+    ).toMatchObject({ trackIdentifier: "next" });
+  });
+
+  test("a rollback gives a displaced stopped transceiver's track a new media-source", async () => {
+    // Arrange: 停止済み video がある状態で offer を適用中
+    const { caller, video, videoTrack: old } = await createStoppedVideoPair();
+    const first = await mediaSourceIdOf(caller, old.id);
+    await caller.setLocalDescription(await caller.createOffer());
+
+    // Act: pending 中に m-line を引き継がせる
+    caller.addTransceiver(videoTrack("next"));
+    const next = await mediaSourceIdOf(caller, "next");
+
+    // Assert: 旧 track の media-source は終わる
+    expect(first).toBeDefined();
+    expect(next).toBeDefined();
+    expect(await mediaSourceIdOf(caller, old.id)).toBeUndefined();
+
+    // Act: rollback で旧 transceiver が一覧に戻る
+    await caller.setLocalDescription({ type: "rollback" });
+    expect(caller.getTransceivers()).toContain(video);
+
+    // Assert: 旧 track は新しい統計 ID になり、追加した track のものは続く
+    const restored = await mediaSourceIdOf(caller, old.id);
+    expect(restored).toBeDefined();
+    expect(restored).not.toBe(first);
+    expect(await mediaSourceIdOf(caller, "next")).toBe(next);
+  });
+
+  test("a transceiver a remote offer moves onto a stopped m-line keeps its media-source", async () => {
+    // Arrange: callee が未関連付けの video を持ったまま、旧 video の停止が確定する
+    const { caller, callee, video } = await createStatsPair();
+    const old = callee.getTransceivers()[1];
+    const pending = callee.addTransceiver(videoTrack("callee"));
+    video.stop();
+    await negotiate(caller, callee);
+    const before = await mediaSourceIdOf(callee, "callee");
+    const count = callee.getTransceivers().length;
+
+    // Act: caller が停止位置を再利用した offer を送る
+    const reused = caller.addTransceiver(videoTrack("caller"));
+    await negotiate(caller, callee);
+
+    // Assert: 未関連付けだった transceiver が旧 transceiver と入れ替わり、media-source は続く
+    expect(callee.getTransceivers()).not.toContain(old);
+    expect(pending.mLineIndex).toBe(reused.mLineIndex);
+    expect(callee.getTransceivers()).toHaveLength(count - 1);
+    expect(before).toBeDefined();
+    expect(await mediaSourceIdOf(callee, "callee")).toBe(before);
+  });
+
+  test("close() ends the media-sources", async () => {
+    // Arrange
+    const pc = createStatsPeer();
+    pc.addTrack(audioTrack());
+    expect(await mediaSources(pc)).toHaveLength(1);
+
+    // Act
+    await pc.close();
+
+    // Assert: sender.track が null になり media-source も残らない
+    expect(await mediaSources(pc)).toHaveLength(0);
   });
 });
