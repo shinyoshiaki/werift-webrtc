@@ -498,21 +498,22 @@ peer から relay にパケットが届き、TCP の client に ChannelData で�
 - zone ID の修正後は、ブラウザの E2E（`npm run e2e`）を流していません。修正前の内容では Chrome で成功しています。Firefox の E2E は実行していません。
 - Android は AAR のビルドまでで、実機とエミュレーターでは動かしていません。
 - iOS は未確認です。XCFramework の実際のビルドはしていません。代役の `cargo` / `xcodebuild` で手順を通し、Rust は iOS 向けに `cargo clippy` で検査し（リンクは含みません）、`NetworkChanges.swift` は `Network` を代役にして Linux でコンパイルしただけです。
-- zone ID の修正後の archive では、`native:smoke -- swift` と `native:package`（android、jvm）を流し直していません。
+- zone ID の修正後の archive では、`native:package`（android、jvm）を流し直していません。
 - `native:smoke` は toolchain が要るため CI に入りません。`native/` を変えるときは手元で回す必要があります。
 
 ## 14. 検証結果
 
-この文書の更新で実行したのは、`npm run sans-io:check`（221 件 OK）と、文書の `validate` だけです。次は、チケットの 6.8 と 6.9 の記録です（記載のコマンドはすべて終了コード 0）。
+この文書の更新で実行したのは、`npm run sans-io:check`（221 件 OK）と、文書の `validate` だけです。次は、チケットの 6.8〜6.10 の記録です（記載のコマンドはすべて終了コード 0）。
 
 - 6.8（`develop` の取り込み後、zone ID の修正前）: [docs/tickets/TICKET-ticket-93a5c1ff-bc0d-43c2-b035-b89b7c28a6a1.md:657](review-file:docs/tickets/TICKET-ticket-93a5c1ff-bc0d-43c2-b035-b89b7c28a6a1.md:657)
 - 6.9（zone ID の修正後）: [docs/tickets/TICKET-ticket-93a5c1ff-bc0d-43c2-b035-b89b7c28a6a1.md:700](review-file:docs/tickets/TICKET-ticket-93a5c1ff-bc0d-43c2-b035-b89b7c28a6a1.md:700)
 
 | 時点 | 内容 |
 | --- | --- |
+| 6.10 | Swift と Kotlin のラッパーを Linux で実行（`native:smoke -- swift` 9 件、`-- kotlin` 16 件）。Swift に、認証付きの Allocate と中継のテストを追加 |
 | 6.9 | `native:smoke`（C 26 手順、Rust 55 passed / 1 ignored、Kotlin 16 件）、`native:check`（475 passed、tools 7）、`sans-io:scriptc`（221 件、blocker 0）、`native:pbt:deep`、ice-server の `pbt:deep` と test（172 passed、chrome-e2e 4）、ice（3492 passed）、webrtc（7405 passed / 218 skipped）、`type`、`doc:check` |
 | 6.8 だけ | rtp（1591 passed）と `pbt:deep`、dtls（2753 passed）、common・sctp、`test:types`、`lint:imports`、`cargo clippy` / `fmt`、Swift、Android の AAR、JVM の jar、Chrome の E2E、`sans-io:inventory` |
 
-6.8 の結果のうち rtp・dtls・sctp・common、Rust、Swift は、その後の差分が及ばないので、現在のコードにも当てはまると記録されています。6.9 の検証対象の tree と現在の HEAD は、`packages`・`native`・`tools`・`package.json`・`package-lock.json` に差分がないことを、この更新で確かめました。`ip_nonlocal_bind=1` のテストは `805f02fd9`、性能（JS の SRTP が変更前より 10% を超えて遅くならない）は 6.2 の時点の記録です。`native:bench` は測り直していません。
+6.8 の結果のうち rtp・dtls・sctp・common、Rust、Swift は、その後の差分が及ばないので、現在のコードにも当てはまると記録されています。6.9 の検証対象の tree からの差分は、`packages`・`native`・`tools`・`package.json`・`package-lock.json` の範囲では、6.10 で変えた Swift のテストと `native/README.md` だけです。`ip_nonlocal_bind=1` のテストは `805f02fd9`、性能（JS の SRTP が変更前より 10% を超えて遅くならない）は 6.2 の時点の記録です。`native:bench` は測り直していません。
 
 主なテスト: [native/rust/tests/srtp.rs:57](review-file:native/rust/tests/srtp.rs:57)（Node.js との一致）、[packages/rtp/tests/pbt/srtp/srtpProperty.test.ts:108](review-file:packages/rtp/tests/pbt/srtp/srtpProperty.test.ts:108)（分割前の実装との一致）、[native/tests/pbt/turnNodeHost/turnNodeHostProperty.test.mts:296](review-file:native/tests/pbt/turnNodeHost/turnNodeHostProperty.test.mts:296)（`NodeTurnServer` との差分）、[native/rust/tests/udp_server.rs:33](review-file:native/rust/tests/udp_server.rs:33)、[native/rust/tests/turn_batch.rs:157](review-file:native/rust/tests/turn_batch.rs:157)。

@@ -750,3 +750,22 @@ iOS のビルドは macOS でしかできないので（scriptc も、iOS の ar
 - Chrome の E2E（`npm run e2e`）: `ip.ts` を通るが、今まで受け取っていたアドレスの結果は変わらない。
 
 **未実行・未確認**: 今回の archive での `native:smoke -- swift` と `native:package`（android、jvm）、`npm run e2e`、Firefox の E2E、`ip_nonlocal_bind=1` のテスト（前回の結果は 6.4.1）、`native:bench`。XCFramework の実際のビルドと、iOS・Android の実機は未確認のままである。
+
+### 6.10 Swift と Kotlin のラッパーの動作確認（2026-12-23）
+
+Linux で、2 つのラッパーをネイティブライブラリにつないで実行した。製品のコードは変えていない。
+
+| 対象 | コマンド | 結果 |
+| --- | --- | --- |
+| Kotlin（JVM） | `npm run native:smoke -- kotlin` | 16 件成功 |
+| Swift（`swift:6.2-noble` のコンテナ） | `npm run native:smoke -- swift` | 9 件成功。続けて 20 回流しても、すべて成功 |
+
+Kotlin には、認証付きの Allocate と中継のテストが既にあった。Swift は認証前の応答までしか確かめていなかったので、次の 3 件を足した（`native/swift/Tests/WeriftTests`）。
+
+- `testAllocateAndRelayOverUDP`: 実際の UDP で、認証、Allocate、permission、両方向の中継、イベント、停止を確かめる。
+- `testChannelRelaysAndExpires`: `TurnSession` で、ChannelBind、両方向の中継、有効期限による relay の終了を確かめる。
+- `testZoneIsIgnored`: zone の付いた IPv6 の client に、zone のないアドレスで応答する（6.9 の修正）。
+
+Swift のラッパーをわざと壊した複製で、足したテストが失敗することも確かめた（`relayBound` の ID の取り違え、停止以外のイベントの欠落）。
+
+**未確認のまま**: Android と iOS の実機・エミュレーター、XCFramework の実際のビルド、Apple だけで使う `NetworkChanges.swift` と、Android だけで使う `NetworkChanges.kt` の動作。

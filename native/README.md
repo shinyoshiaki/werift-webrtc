@@ -195,6 +195,6 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 | 対象 | 状況 |
 | --- | --- |
 | Kotlin/JVM（Linux x64） | smoke が通る（loopback の Binding・Allocate・中継、IPv6 の peer、開始・停止・キャンセルの反復、JNI、SRTP） |
-| Swift（Linux） | `swift:6.2-noble` でコンパイルし、テストが通る（loopback の Binding、認証なしの Allocate への 401、反復、C ABI、SRTP） |
+| Swift（Linux） | `swift:6.2-noble` でコンパイルし、テストが通る（loopback の Binding・Allocate・中継、開始・停止・キャンセルの反復、C ABI、SRTP） |
 | Android（arm64） | AAR のビルドまで。**実機・エミュレーターでは未確認** |
 | iOS | **未確認**。`native:package -- ios` は実行したことがない。Linux で確かめたのは次の 2 つだけである。Rust の 2 つの crate の Apple 向けの型検査と clippy（`aarch64-apple-ios`、`aarch64-apple-ios-sim`、`aarch64-apple-darwin`。C のコンパイラーは代役なので、`aws-lc` のビルドとリンクは含まない）と、`Network` を同じ宣言の代役にした `NetworkChanges.swift` のコンパイル |
