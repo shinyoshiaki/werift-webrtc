@@ -221,17 +221,6 @@ const stoppable = (w: World, t: RTCRtpTransceiver) =>
   !w.simulcast ||
   (Object.keys(t.receiver.trackByRID).length === 0 && t !== w.simulcastSender);
 
-/**
- * 範囲外: m=application を拒否した session で createOffer を適用せずに繰り返すと、2 回目の offer が
- * application の m-line をもう 1 本追加し、DataChannel が開かない (このチケット以前からある既存の
- * 不具合)。拒否の後は、次に交渉するまで適用しない createOffer を引かない。
- */
-const reservesAfterRejection = (pc: RTCPeerConnection) =>
-  pc.sctpRemotePort === undefined &&
-  [pc.currentLocalDescription, pc.currentRemoteDescription].some((d) =>
-    /^m=application 0 /m.test(d?.sdp ?? ""),
-  );
-
 export const STEPS: Record<string, Step> = {
   addTrack: {
     weight: 2,
@@ -373,8 +362,9 @@ export const STEPS: Record<string, Step> = {
   },
   direction: {
     weight: 1,
+    // offer の保留中に変えた direction は、その交渉の結果を変えない (W3C webrtc-pc 5.4)。
     applies: ({ pc, other }) =>
-      applicationTurn(pc, other) && targets(pc).length > 0,
+      (applicationTurn(pc, other) || offering(pc)) && targets(pc).length > 0,
     draw: (rng, { pc }) => ({
       index: pickIndex(rng, pc, targets(pc)),
       direction: rng.pick(["sendrecv", "sendonly", "recvonly", "inactive"]),
@@ -599,7 +589,7 @@ export const STEPS: Record<string, Step> = {
   createOnly: {
     weight: 1,
     applies: ({ pc }) =>
-      (pc.signalingState === "stable" && !reservesAfterRejection(pc)) ||
+      pc.signalingState === "stable" ||
       pc.signalingState === "have-local-offer" ||
       answering(pc),
     run: async ({ pc }, w) => {

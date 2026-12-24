@@ -859,7 +859,18 @@ export class SDPManager {
         // current description, not the transport, records it.
         const rejected =
           m.port === 0 || this.currentRemoteDescription?.media[i]?.port === 0;
-        let placed = sctpTransport?.mid === mid;
+        // The new MID an earlier createOffer() reserved for this rejected
+        // position (JSEP 5.2.2): every later offer keeps it, applied or not.
+        // Test: tests/negotiation/applicationRecycling.test.ts "m=application の拒否後に createOffer() を繰り返しても、同じ位置と MID を 1 本だけ offer する (%i 回)"
+        const reserved =
+          rejected &&
+          sctpTransport?.mid != undefined &&
+          sctpTransport.mLineIndex === i &&
+          ![this.currentLocalDescription, this.currentRemoteDescription].some(
+            (d) =>
+              d?.media.some((media) => media.rtp.muxId === sctpTransport.mid),
+          );
+        let placed = sctpTransport?.mid === mid || reserved;
         if (sctpTransport && sctpTransport.mid == undefined) {
           // An unbound transport (createDataChannel) takes a rejected
           // position with a new MID, like a transceiver reusing a stopped

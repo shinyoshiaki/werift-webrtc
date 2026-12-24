@@ -362,14 +362,19 @@ describe("transports the session does not use", () => {
   }
 
   test.each(["offer", "pranswer"] as const)(
-    "a re-offer that adds a transport, rolled back after its %s, keeps connected",
+    "a re-offer that adds a transport counts it as checking until it is rolled back after its %s",
     async (until) => {
       // Arrange: 接続済みの 2 つの peer
       const { offerer, answerer, record } = await arrangeConnected();
       try {
-        // Act: video を足して re-offer し (pranswer まで進め)、rollback する
+        // Act: video を足して re-offer する
         offerer.addTransceiver("video");
         await offerer.setLocalDescription(await offerer.createOffer());
+
+        // Assert: 足した transport も集約に入る (W3C 4.3.4。Chrome も同じ)
+        expect(offerer.iceConnectionState).toBe("checking");
+
+        // Act: pranswer の行では pranswer まで進めてから rollback する
         if (until === "pranswer") {
           await answerer.setRemoteDescription(offerer.localDescription!);
           const { sdp } = await answerer.createAnswer();
@@ -378,16 +383,59 @@ describe("transports the session does not use", () => {
         }
         await offerer.setLocalDescription({ type: "rollback" } as never);
 
-        // Assert: 確定済みの session は接続したままで、connected から動かない
+        // Assert: 確定済みの session は接続したままで、connected に戻る
         expect(offerer.signalingState).toBe("stable");
         expect(offerer.iceConnectionState).toBe("connected");
         expect(offerer.connectionState).toBe("connected");
-        expect(record.states).toEqual([]);
+        expect(record.states).toEqual(["checking", "connected"]);
       } finally {
         await Promise.all([offerer.close(), answerer.close()]);
       }
     },
   );
+
+  test("an accepted re-offer that adds a transport goes connected → checking → connected", async () => {
+    // Arrange: 接続済みの 2 つの peer
+    const { offerer, answerer, record } = await arrangeConnected();
+    try {
+      // Act: video を足して re-offer し、answer を適用して接続を待つ
+      offerer.addTransceiver("video");
+      await offerer.setLocalDescription(await offerer.createOffer());
+      await answerer.setRemoteDescription(offerer.localDescription!);
+      await answerer.setLocalDescription(await answerer.createAnswer());
+      await offerer.setRemoteDescription(answerer.localDescription!);
+      await waitUntil(
+        () => offerer.iceConnectionState === "connected",
+        "the added transport did not connect",
+      );
+
+      // Assert: checking を 1 回だけ経て connected に戻る
+      expect(record.states).toEqual(["checking", "connected"]);
+    } finally {
+      await Promise.all([offerer.close(), answerer.close()]);
+    }
+  });
+
+  test("connectionState recovers from disconnected while a re-offer that adds a transport is pending", async () => {
+    // Arrange: re-offer の answer を待つ間に、接続済みの transport が disconnected になった offerer
+    const { offerer, answerer } = await arrangeConnected();
+    try {
+      const [{ connection }] = offerer.iceTransports;
+      offerer.addTransceiver("video");
+      await offerer.setLocalDescription(await offerer.createOffer());
+      connection.stateChanged.execute("disconnected");
+      expect(offerer.connectionState).toBe("disconnected");
+
+      // Act: その transport の接続が戻る
+      connection.stateChanged.execute("connected");
+
+      // Assert: session は回復し、足した transport だけが checking を保つ
+      expect(offerer.iceConnectionState).toBe("checking");
+      expect(offerer.connectionState).toBe("connected");
+    } finally {
+      await Promise.all([offerer.close(), answerer.close()]);
+    }
+  });
 
   test("iceconnectionstatechange listeners that throw do not stop applying an answer", async () => {
     // Arrange: 接続済みの 2 つの peer。offerer の listener はどの登録方法でも例外を投げる

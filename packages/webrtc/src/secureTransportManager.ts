@@ -130,7 +130,8 @@ export class SecureTransportManager {
    * rejected, or no answer has it yet (the application only added the
    * transceiver / DataChannel, the offer is unanswered or was rolled back).
    * It is kept for a later negotiation but connects nothing now, so no check
-   * starts on it and it must not hold `iceConnectionState` at "checking".
+   * starts on it, and it must not hold `iceConnectionState` at "checking"
+   * unless a pending local description uses it (`isProposedLocally`).
    *
    * A transceiver that is only `stopping` still counts: the answer accepts
    * its m-line (inactive), and the peer connects it. So does a transport
@@ -167,6 +168,43 @@ export class SecureTransportManager {
           !t.pendingRejection &&
           accepted(t.mid, t.mLineIndex),
       );
+  }
+
+  /**
+   * A pending local description put an accepted m-line on `transport`: W3C
+   * assigns the transport when that description is applied (webrtc-pc 4.4.1.4,
+   * for an offer too), so it counts in `iceConnectionState` until a pending
+   * remote pranswer rejects the m-line or a rollback takes the proposal back.
+   * Its checks still start with the answer (`isIdle`).
+   * Test: tests/transport/iceConnectionStateNegotiation.test.ts "a re-offer that adds a transport counts it as checking until it is rolled back after its %s"
+   */
+  private isProposedLocally(transport: RTCDtlsTransport) {
+    const { pendingLocalDescription, pendingRemoteDescription } =
+      this.sdpManager;
+    const rejected = (mid: string) =>
+      pendingRemoteDescription?.type === "pranswer" &&
+      pendingRemoteDescription.media.some(
+        (media) => media.rtp.muxId === mid && media.port === 0,
+      );
+    const proposed = (mid?: string | null) =>
+      !!mid &&
+      !rejected(mid) &&
+      !!pendingLocalDescription?.media.some(
+        (media) => media.rtp.muxId === mid && media.port !== 0,
+      );
+    const sctp = this.sctpManager.sctpTransport;
+    return (
+      (sctp?.dtlsTransport === transport && proposed(sctp.mid)) ||
+      this.transceiverManager
+        .getTransceivers()
+        .some(
+          (t) =>
+            t.dtlsTransport === transport &&
+            !t.stopped &&
+            !t.pendingRejection &&
+            proposed(t.mid),
+        )
+    );
   }
 
   get iceTransports() {
@@ -842,10 +880,15 @@ export class SecureTransportManager {
 
   // https://w3c.github.io/webrtc-pc/#dom-rtciceconnectionstate
   updateIceConnectionState() {
-    const transports = this.dtlsTransports.filter(
+    const session = this.dtlsTransports.filter(
       (transport) => !this.isIdle(transport),
     );
-    const all = transports.map((transport) => transport.iceTransport);
+    const all = this.dtlsTransports
+      .filter(
+        (transport) =>
+          session.includes(transport) || this.isProposedLocally(transport),
+      )
+      .map((transport) => transport.iceTransport);
     let newState: RTCIceConnectionState;
 
     function allMatch(...state: RTCIceConnectionState[]) {
@@ -895,14 +938,17 @@ export class SecureTransportManager {
     ) {
       this.setConnectionState("disconnected");
     } else if (
-      (newState === "connected" || newState === "completed") &&
       this.connectionState === "disconnected" &&
       // W3C: connected once every ICE transport is connected / completed /
       // closed and every DTLS transport connected / closed (ICE recovered
-      // from `disconnected`, e.g. a failover without an ICE restart).
-      transports.every(
-        (transport) =>
-          transport.state === "connected" || transport.state === "closed",
+      // from `disconnected`, e.g. a failover without an ICE restart). A
+      // transport only a pending description added does not hold it back.
+      ["connected", "completed", "checking"].includes(newState) &&
+      session.some(({ iceTransport }) => iceTransport.state !== "closed") &&
+      session.every(
+        ({ state, iceTransport }) =>
+          ["connected", "completed", "closed"].includes(iceTransport.state) &&
+          ["connected", "closed"].includes(state),
       )
     ) {
       this.setConnectionState("connected");

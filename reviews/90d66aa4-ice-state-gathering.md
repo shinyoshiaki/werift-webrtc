@@ -6,9 +6,11 @@ ide:
   dock: right
   baseCommit: "b9c4b6271b56267d0637cc3b6836d0b40736c64c"
   lineBase:
-    ".": "67e87e1256d1381ce7cc71386160b0ae1bad0ef4"
-    "packages/webrtc/src/peerConnection.ts": "working@67e87e1256d1381ce7cc71386160b0ae1bad0ef4"
-    "packages/webrtc/src/sdpManager.ts": "working@67e87e1256d1381ce7cc71386160b0ae1bad0ef4"
+    ".": "cdcb82a165a0701ebb7f7116515c0cca1f864779"
+    "packages/webrtc/src/peerConnection.ts": "working@cdcb82a165a0701ebb7f7116515c0cca1f864779"
+    "packages/webrtc/src/sdpManager.ts": "working@cdcb82a165a0701ebb7f7116515c0cca1f864779"
+    "packages/webrtc/src/secureTransportManager.ts": "working@cdcb82a165a0701ebb7f7116515c0cca1f864779"
+    "packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts": "working@cdcb82a165a0701ebb7f7116515c0cca1f864779"
 ---
 # ICE の接続状態を候補収集で動かさない（90d66aa4）
 
@@ -18,7 +20,7 @@ ide:
 
 根本原因は `werift-ice` の `gatherCandidates()` 末尾の `setState("completed")` です。ただし、この誤った `completed` に依存していた処理が webrtc 層にあったため、レビューの反復で rollback、集約対象、listener の 3 点も直しています。
 
-この文書は commit `67e87e125` を対象にします（merge-base `b9c4b6271`）。行番号は作成時点の作業ツリーのもので、作業ツリーでは develop（`09e274a6d`）のマージが進行中でした。
+この文書は commit `67e87e125` を対象にします（merge-base `b9c4b6271`）。行番号は作成時点の作業ツリーのもので、作業ツリーでは develop（`09e274a6d`）のマージが進行中でした。その後の修正は「レビュアーが確認すべき点・リスク」の「既存の不具合」と「集約の変化」に書いています。
 
 ## 全体マップ
 
@@ -27,7 +29,7 @@ ide:
 <defs><marker id="a0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
 <g class="box" data-review-link="review-diff:packages/ice/src/ice.ts:1132" tabindex="0"><rect x="10" y="20" width="220" height="46" rx="6"/><text x="18" y="39">第1章 gatherCandidates</text><text x="18" y="56">ice.ts:1132</text></g>
 <g class="box"><rect x="270" y="20" width="220" height="46" rx="6"/><text x="278" y="39">RTCIceTransport.state</text><text x="278" y="56">transport/ice.ts:257</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:844" tabindex="0"><rect x="530" y="20" width="220" height="46" rx="6"/><text x="538" y="39">第3章 ICE 状態の集約</text><text x="538" y="56">secureTransportManager:844</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:882" tabindex="0"><rect x="530" y="20" width="220" height="46" rx="6"/><text x="538" y="39">第3章 ICE 状態の集約</text><text x="538" y="56">secureTransportManager:882</text></g>
 <g class="box" data-review-link="review-diff:packages/webrtc/src/peerConnection.ts:1284" tabindex="0"><rect x="270" y="130" width="220" height="46" rx="6"/><text x="278" y="149">第2章 rollback</text><text x="278" y="166">peerConnection.ts:1284</text></g>
 <g class="box" data-review-link="review-diff:packages/webrtc/src/peerConnection.ts:551" tabindex="0"><rect x="530" y="130" width="220" height="46" rx="6"/><text x="538" y="149">第4章 イベント通知</text><text x="538" y="166">peerConnection.ts:551</text></g>
 <path class="same" d="M230 43H270" marker-end="url(#a0)"/>
@@ -87,7 +89,7 @@ ide:
 <g class="box" data-review-link="review-diff:packages/webrtc/src/negotiation/transportActivation.ts:88" tabindex="0"><rect x="280" y="70" width="220" height="46" rx="6"/><text x="288" y="89">② cleanupInitialProvisional</text><text x="288" y="106">transportActivation.ts:88</text></g>
 <g class="box"><rect x="560" y="70" width="190" height="46" rx="6"/><text x="568" y="89">③ 新しい transport</text><text x="568" y="106">gathering: new</text></g>
 <g class="box"><rect x="280" y="170" width="220" height="46" rx="6"/><text x="288" y="189">旧 transport を残す</text><text x="288" y="206">収集済みのまま</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:782" tabindex="0"><rect x="10" y="170" width="210" height="46" rx="6"/><text x="18" y="189">④ 状態の更新を保留</text><text x="18" y="206">secureTransport..:782</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:820" tabindex="0"><rect x="10" y="170" width="210" height="46" rx="6"/><text x="18" y="189">④ 状態の更新を保留</text><text x="18" y="206">secureTransport..:820</text></g>
 <path class="same" d="M220 93H280" marker-end="url(#a2)"/>
 <path class="added" d="M500 93H560" marker-end="url(#a2)"/>
 <path class="removed" d="M390 116V170" marker-end="url(#a2)"/>
@@ -105,7 +107,7 @@ ide:
 
 ③ 同じ理由で、破棄する transport の remote generation を落とす判定も変えました。`new` でも remote parameters があれば reset します。[packages/webrtc/src/negotiationTransaction.ts:410](review-diff:packages/webrtc/src/negotiationTransaction.ts:410)
 
-④ 収集中の transport を stop すると、差し替え前の集約が一瞬 `complete` になります。差し替えの間は `iceGatheringState` の更新を保留し、最後に 1 回だけ更新します。[packages/webrtc/src/secureTransportManager.ts:782](review-diff:packages/webrtc/src/secureTransportManager.ts:782)
+④ 収集中の transport を stop すると、差し替え前の集約が一瞬 `complete` になります。差し替えの間は `iceGatheringState` の更新を保留し、最後に 1 回だけ更新します。[packages/webrtc/src/secureTransportManager.ts:820](review-diff:packages/webrtc/src/secureTransportManager.ts:820)
 
 確認方法:
 
@@ -113,7 +115,7 @@ ide:
 - [packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:62](review-file:packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:62): 初回 glare で収集完了を待って SDP を送る構成が接続する
 - [packages/webrtc/tests/transport/iceGatheringRollback.test.ts:42](review-file:packages/webrtc/tests/transport/iceGatheringRollback.test.ts:42): 収集中の rollback で `iceGatheringState` が `new` に戻る
 
-差分の読み順: [packages/webrtc/src/peerConnection.ts:1284](review-diff:packages/webrtc/src/peerConnection.ts:1284) → [packages/webrtc/src/secureTransportManager.ts:782](review-diff:packages/webrtc/src/secureTransportManager.ts:782) → [packages/webrtc/src/negotiation/transportActivation.ts:88](review-diff:packages/webrtc/src/negotiation/transportActivation.ts:88) → [packages/webrtc/src/negotiationTransaction.ts:410](review-diff:packages/webrtc/src/negotiationTransaction.ts:410)
+差分の読み順: [packages/webrtc/src/peerConnection.ts:1284](review-diff:packages/webrtc/src/peerConnection.ts:1284) → [packages/webrtc/src/secureTransportManager.ts:820](review-diff:packages/webrtc/src/secureTransportManager.ts:820) → [packages/webrtc/src/negotiation/transportActivation.ts:88](review-diff:packages/webrtc/src/negotiation/transportActivation.ts:88) → [packages/webrtc/src/negotiationTransaction.ts:410](review-diff:packages/webrtc/src/negotiationTransaction.ts:410)
 
 ## 第3章 セッションのない transport を集約から外す
 
@@ -123,9 +125,9 @@ ide:
 <svg class="flow" viewBox="0 0 760 270" role="img" aria-label="集約対象の選び方 Before After">
 <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
 <g class="box"><rect x="10" y="80" width="190" height="46" rx="6"/><text x="18" y="99">① 全 transport</text><text x="18" y="116">dtlsTransports</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:144" tabindex="0"><rect x="270" y="80" width="200" height="46" rx="6"/><text x="278" y="99">② isIdle で除外</text><text x="278" y="116">secureTransport..:144</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:844" tabindex="0"><rect x="540" y="80" width="210" height="46" rx="6"/><text x="548" y="99">③ 集約した状態</text><text x="548" y="116">secureTransport..:844</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/sdpManager.ts:1042" tabindex="0"><rect x="270" y="180" width="200" height="46" rx="6"/><text x="278" y="199">④ answerInForce</text><text x="278" y="216">sdpManager.ts:1042</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:145" tabindex="0"><rect x="270" y="80" width="200" height="46" rx="6"/><text x="278" y="99">② isIdle で除外</text><text x="278" y="116">secureTransport..:145</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:882" tabindex="0"><rect x="540" y="80" width="210" height="46" rx="6"/><text x="548" y="99">③ 集約した状態</text><text x="548" y="116">secureTransport..:882</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/sdpManager.ts:1053" tabindex="0"><rect x="270" y="180" width="200" height="46" rx="6"/><text x="278" y="199">④ answerInForce</text><text x="278" y="216">sdpManager.ts:1053</text></g>
 <g class="box" data-review-link="review-diff:packages/webrtc/src/negotiation/transportActivation.ts:292" tabindex="0"><rect x="540" y="180" width="210" height="46" rx="6"/><text x="548" y="199">⑤ connect を開始しない</text><text x="548" y="216">transportActivation:292</text></g>
 <path class="added" d="M200 103H270" marker-end="url(#a3)"/>
 <path class="added" d="M470 103H540" marker-end="url(#a3)"/>
@@ -140,11 +142,11 @@ ide:
 
 ① 従来は全 transport を集約していました。check が始まらない transport は、以前は収集で `completed` になり目立ちませんでした。`new` のままになると、接続済みでも全体が `checking` に留まります。
 
-② `isIdle()` は、ICE state が `new` で、有効な answer がその transport の m-line を 1 つも受理していない場合に真を返します。`stopping` だけの transceiver は数えます。answer は m-line を受理（inactive）し、相手が接続してくるためです。[packages/webrtc/src/secureTransportManager.ts:144](review-diff:packages/webrtc/src/secureTransportManager.ts:144)
+② `isIdle()` は、ICE state が `new` で、有効な answer がその transport の m-line を 1 つも受理していない場合に真を返します。`stopping` だけの transceiver は数えます。answer は m-line を受理（inactive）し、相手が接続してくるためです。[packages/webrtc/src/secureTransportManager.ts:145](review-diff:packages/webrtc/src/secureTransportManager.ts:145)
 
-③ 集約と、`disconnected` から `connected` へ戻る判定の両方が、残った transport を使います。answer / pranswer を適用した後にも再計算します。[packages/webrtc/src/secureTransportManager.ts:844](review-diff:packages/webrtc/src/secureTransportManager.ts:844)、[packages/webrtc/src/peerConnection.ts:2105](review-diff:packages/webrtc/src/peerConnection.ts:2105)、[packages/webrtc/src/peerConnection.ts:2607](review-diff:packages/webrtc/src/peerConnection.ts:2607)
+③ 集約は、残った transport と、適用済みの保留中 local description が使う transport（`isProposedLocally()`）を使います。`connectionState` が `disconnected` から `connected` へ戻る判定は、残った transport だけを使います。local description と、answer / pranswer を適用した後に再計算します。[packages/webrtc/src/secureTransportManager.ts:882](review-diff:packages/webrtc/src/secureTransportManager.ts:882)、[packages/webrtc/src/peerConnection.ts:2103](review-diff:packages/webrtc/src/peerConnection.ts:2103)、[packages/webrtc/src/peerConnection.ts:2611](review-diff:packages/webrtc/src/peerConnection.ts:2611)
 
-④ `answerInForce` は確定した answer か、初回交渉の pranswer を返します。再交渉の pranswer は対象外です。[packages/webrtc/src/sdpManager.ts:1042](review-diff:packages/webrtc/src/sdpManager.ts:1042)
+④ `answerInForce` は確定した answer か、初回交渉の pranswer を返します。再交渉の pranswer は対象外です。[packages/webrtc/src/sdpManager.ts:1053](review-diff:packages/webrtc/src/sdpManager.ts:1053)
 
 ⑤ answerer は、answer で拒否した transport の check を始めません。[packages/webrtc/src/negotiation/transportActivation.ts:292](review-diff:packages/webrtc/src/negotiation/transportActivation.ts:292)
 
@@ -155,9 +157,9 @@ ide:
 - [packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:233](review-file:packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:233): answer 前に `stop()` した transceiver でも接続する
 - [packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:308](review-file:packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:308): answerer が offer の外に足したものは `connected` を妨げない
 - [packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:365](review-file:packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:365): transport を足す re-offer の rollback 後も `connected`
-- [packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:426](review-file:packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:426): restart した transport は引き続き `checking` に数える
+- [packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:474](review-file:packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:474): restart した transport は引き続き `checking` に数える
 
-差分の読み順: [packages/webrtc/src/sdpManager.ts:1042](review-diff:packages/webrtc/src/sdpManager.ts:1042) → [packages/webrtc/src/secureTransportManager.ts:144](review-diff:packages/webrtc/src/secureTransportManager.ts:144) → [packages/webrtc/src/secureTransportManager.ts:844](review-diff:packages/webrtc/src/secureTransportManager.ts:844) → [packages/webrtc/src/negotiation/transportActivation.ts:292](review-diff:packages/webrtc/src/negotiation/transportActivation.ts:292)
+差分の読み順: [packages/webrtc/src/sdpManager.ts:1053](review-diff:packages/webrtc/src/sdpManager.ts:1053) → [packages/webrtc/src/secureTransportManager.ts:145](review-diff:packages/webrtc/src/secureTransportManager.ts:145) → [packages/webrtc/src/secureTransportManager.ts:882](review-diff:packages/webrtc/src/secureTransportManager.ts:882) → [packages/webrtc/src/negotiation/transportActivation.ts:292](review-diff:packages/webrtc/src/negotiation/transportActivation.ts:292)
 
 ## 第4章 例外を投げる listener を隔離する
 
@@ -186,7 +188,7 @@ ide:
 
 確認方法:
 
-- [packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:392](review-file:packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:392): listener が例外を投げても answer を適用できる
+- [packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:440](review-file:packages/webrtc/tests/transport/iceConnectionStateNegotiation.test.ts:440): listener が例外を投げても answer を適用できる
 
 ## 具体例の通し追跡
 
@@ -206,10 +208,13 @@ perfect negotiation の polite 側が、DataChannel 付き offer を適用して
 
 - **挙動の互換性**: 接続後も `completed` にはなりません。`completed` だけを待つ利用者コードは `connected` も受け付ける必要があります。
 - **`werift-ice` の利用者**: `state === "completed"` を収集完了の検知に使うコードは動かなくなります。代替手段は [changelog.md](review-file:changelog.md) に記載しています。
-- **集約の変化**: `bundlePolicy: "disable"` で接続済みのセッションに transceiver を足すと、answer が受理するまで `connected` を保ちます（従来は `checking` を経由）。
+- **集約の変化**: `bundlePolicy: "disable"` で接続済みのセッションに transceiver を足しても、`addTransceiver()` だけでは `connected` のままです。その offer を `setLocalDescription()` で適用すると `checking` になり、接続、拒否、rollback のいずれかで `connected` に戻ります（W3C webrtc-pc 4.3.4、4.4.1.4。Chrome 159 の実挙動とも一致）。`connectionState` は answer まで `connected` を保ちます。
 - **マージ**: 作成時点で `changelog.md` が競合中です。第4章までの内容に対応する Unreleased の項目が落ちていないか、解消後に確認してください。
 - **対象外**: ICE restart 中に `connected → new` へ戻る挙動は変えていません。
-- **既存の不具合**（承認レビューが develop でも再現と判定）: `m=application` 拒否後に `createOffer()` を 2 回呼ぶと m-line が重複します。model PBT の seed 7093 は RTP が届かず失敗します。
+- **既存の不具合（承認レビュー後に修正）**:
+  - `m=application` の拒否後に `createOffer()` を 2 回呼ぶと m-line が重複しました。拒否された位置と、予約した新しい MID を保つようにしました（RFC 9429 5.2.2）。テストは `applicationRecycling.test.ts` です。
+  - model PBT の seed 7093 は、RTP の欠落ではなくテスト側の不変条件の誤りでした。交渉済みの方向ではなく、次の交渉への希望である `direction` を見ていました（W3C webrtc-pc 5.4）。
+  - 同じ調査で実装側の不具合も見つけて直しました。offer の保留中に `direction` を受信しない値へ変えると、`currentDirection` が `recvonly` でも RTP が届きませんでした。テストは `directionPreference.test.ts` です。
 - **軽微な残件**: `secureTransportManager.ts` の gathering 状態の仕様リンクが、`holdIceGatheringState()` の上に残っています。`iceConnectionStateNegotiation.test.ts` の共有 Arrange はテストファイル内にあります。
 
 ## 検証結果

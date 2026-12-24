@@ -1933,7 +1933,7 @@ export class RTCPeerConnection extends EventTarget {
           this.transceiverManager.prepareTransceiverSend(transceiver);
         }
       }
-      this.commitAnsweredCodecs();
+      this.commitAnsweredCodecs(description);
     }
     if (
       description.type === "pranswer" &&
@@ -1961,7 +1961,7 @@ export class RTCPeerConnection extends EventTarget {
       (description.type === "answer" || description.type === "pranswer") &&
       !this.sdpManager.currentRemoteDescription
     ) {
-      this.commitAnsweredCodecs();
+      this.commitAnsweredCodecs(description);
     }
     for (const transceiver of resolveAfterAnswer) {
       transceiver.codecPreferencesNeedResolution = true;
@@ -2100,10 +2100,9 @@ export class RTCPeerConnection extends EventTarget {
       this.negotiation.settle();
       this.setSignalingState("have-local-pranswer");
     }
-    // The answer decides which transports count (`isIdle`).
-    if (description.type !== "offer") {
-      this.secureManager.updateIceConnectionState();
-    }
+    // The description decides which transports count (`isIdle`,
+    // `isProposedLocally`).
+    this.secureManager.updateIceConnectionState();
     // A signalingstatechange handler may close the connection.
     this.assertOpenAfterYield();
     // W3C: track events fire after signalingstatechange. An answer's commit
@@ -2248,7 +2247,7 @@ export class RTCPeerConnection extends EventTarget {
    * preference, the remote offer or the payload types it uses). Pending
    * descriptions only added receive keys; the commit replaces the tables.
    */
-  private commitAnsweredCodecs() {
+  private commitAnsweredCodecs(answer: SessionDescription) {
     for (const transceiver of this.transceiverManager.getTransceivers()) {
       if (
         !transceiver.mid ||
@@ -2263,7 +2262,12 @@ export class RTCPeerConnection extends EventTarget {
         (media) => media.rtp.muxId === transceiver.mid && media.port !== 0,
       );
       if (remoteMedia && ["audio", "video"].includes(remoteMedia.kind)) {
-        this.transceiverManager.commitAnswerCodecs(transceiver, remoteMedia);
+        this.transceiverManager.commitAnswerCodecs(
+          transceiver,
+          remoteMedia,
+          answer.media.find((media) => media.rtp.muxId === transceiver.mid)
+            ?.direction,
+        );
       }
     }
   }

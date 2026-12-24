@@ -429,12 +429,13 @@ function assertDescriptionBindings(pc: RTCPeerConnection) {
       }
       // app の stop() は pipeline をその場で解放する (port 0 は次の自分の offer で交渉)。
       // 受信 codec がない m-line (offer と共通の codec がない remote answer、
-      // `resolveAnswerCodecs`) は受信経路を登録しない。
+      // `resolveAnswerCodecs`) は受信経路を登録しない。受信するかは交渉済みの方向で決まる。
+      // `direction` は次の交渉への希望で、変えただけでは経路は変わらない (W3C webrtc-pc 5.4)。
       if (
         !transceiver.stopping &&
         transceiver.codecs.length > 0 &&
         ["sendonly", "sendrecv"].includes(media.direction ?? "inactive") &&
-        ["recvonly", "sendrecv"].includes(transceiver.direction) &&
+        ["recvonly", "sendrecv"].includes(transceiver.currentDirection ?? "") &&
         !sendsByRid(media) &&
         media.ssrc[0]
       ) {
@@ -1424,8 +1425,14 @@ function assertSctpBinding(pc: RTCPeerConnection, snapshot: Snapshot) {
   }
   if (applicationRejected) {
     // proposal が起動した association は final answer の拒否で閉じ、束縛も解除される。
-    expect(sctp.mid).toBeUndefined();
-    expect(sctp.mLineIndex).toBeUndefined();
+    // 適用前の createOffer が予約した新しい MID だけは、拒否された位置とともに残ってよい
+    // (RFC 9429 5.2.2)。current の m-line の MID とは重ならない。
+    if (sctp.mid === undefined) {
+      expect(sctp.mLineIndex).toBeUndefined();
+    } else {
+      expect(media.map(([, m]) => m.rtp.muxId)).not.toContain(sctp.mid);
+      expect(media[sctp.mLineIndex ?? -1]?.[1].kind).toBe("application");
+    }
     expect(pc.sctpRemotePort).toBeUndefined();
     expect(sctp.associationActive).toBe(false);
     return;

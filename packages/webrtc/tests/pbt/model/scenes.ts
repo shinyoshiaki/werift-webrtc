@@ -951,4 +951,42 @@ export const MODEL_SCENES: (Scene & { name: string; ref: string })[] = [
       ["b", "answer"],
     ],
   },
+  {
+    name: "createOffer() repeated after a rejected m=application keeps one application m-line",
+    ref: "RFC 9429 5.2.2 (recycled m-line); the second offer appended another m=application and the DataChannel did not open (also in develop)",
+    start: "unnegotiated",
+    ops: [
+      ["a", "addTrack", { kind: "audio" }],
+      ["a", "offer"],
+      ["b", "rejectApplication"],
+      ["a", "createOnly"],
+      ["a", "createOnly"],
+      ["a", "offer"],
+      ["b", "answer"],
+    ],
+  },
+  {
+    name: "a direction set after an inactive answer changes no receive route until the next negotiation",
+    ref: "W3C webrtc-pc 5.4 direction; origin: model seed 7093 (shrunk): the invariant read the preference instead of the negotiated direction",
+    start: "connected",
+    simulcast: true,
+    ops: [
+      ["b", "direction", { index: 1, direction: "sendonly" }],
+      ["b", "offer"],
+      ["a", "answer"],
+      ["a", "direction", { index: 1, direction: "recvonly" }],
+    ],
+  },
+  {
+    name: "a receiving m-line keeps its negotiated route when direction changes before the answer",
+    ref: "W3C webrtc-pc 5.4 direction, RFC 9429 4.2.4",
+    start: "connected",
+    ops: [
+      ["a", "addRecvonly", { kind: "audio" }],
+      ["a", "offer"],
+      ["a", "direction", { index: 1, direction: "inactive" }],
+      ["b", "addTrackApi", { kind: "audio" }],
+      ["b", "answer"],
+    ],
+  },
 ];
