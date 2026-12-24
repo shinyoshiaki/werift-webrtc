@@ -7,8 +7,8 @@ import {
   createTestConnection,
   deliverLocalCandidates,
   exchangeIceCredentials,
-  FAST_CONNECTIVITY_CHECK_RTO,
-  holdNextCheckResponse,
+  FAST_CONNECTIVITY_CHECK_TIMING,
+  holdCheckResponses,
   waitForHostCandidate,
   waitUntil,
 } from "../utils";
@@ -104,18 +104,20 @@ describe("Connection.waitForLocalCandidatesEnd", () => {
 
 describe("a check list that failed before the peer started checking", () => {
   test("a triggered check still running when the grace ends is waited for", async () => {
-    // Arrange: 猶予 3 秒。a の全 pair が失敗した後、a の次の check の応答を保留する
-    const peer = await arrangeLateCheckingPeer(3);
+    // Arrange: 猶予 3 秒、check の期限 1.5 秒。a の全 pair が失敗した後、a の次の check の応答を保留する
+    const peer = await arrangeLateCheckingPeer(3, {
+      connectivityCheckTiming: { intervalMs: 50, timeoutMs: 1_500 },
+    });
     try {
       await waitUntil(peer.allPairsFailed);
       await delay(peer.startedAt + 2_600 - Date.now());
-      const held = holdNextCheckResponse(peer.a.candidatePairs[0]!);
+      const held = holdCheckResponses(peer.a.candidatePairs[0]!);
 
       // Act: 猶予の直前に b が check を始め (a は失敗した pair に triggered check を送る)、
       // 猶予が過ぎるまで待つ
       peer.drop.release();
       void peer.b.connect().catch(() => {});
-      await delay(peer.startedAt + 3_500 - Date.now());
+      await delay(peer.startedAt + 3_300 - Date.now());
 
       // Assert: 進行中の triggered check があるので、猶予が過ぎても失敗にしない
       expect(peer.settled()).toBe(false);
@@ -161,7 +163,7 @@ describe("a check list that failed before the candidates ended", () => {
     const { agent, host, proxy, close } = await createSlowServerAgent({
       turnPassword: "wrong-password",
       incomingCheckTimeout: 1,
-      connectivityCheckRto: FAST_CONNECTIVITY_CHECK_RTO,
+      connectivityCheckTiming: FAST_CONNECTIVITY_CHECK_TIMING,
     });
     try {
       const gathering = agent.gatherCandidates().catch(() => {});
@@ -198,7 +200,7 @@ describe("a check list that failed before the candidates ended", () => {
     const host = getHostAddresses(true, false)[0]!;
     const agent = createTestConnection(true, {
       incomingCheckTimeout: 1,
-      connectivityCheckRto: FAST_CONNECTIVITY_CHECK_RTO,
+      connectivityCheckTiming: FAST_CONNECTIVITY_CHECK_TIMING,
       useIpv6: false,
       stunServer: undefined,
       interfaceAddresses: { udp4: host },

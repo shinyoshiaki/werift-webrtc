@@ -1021,10 +1021,10 @@ export function provisionalGeneration(connection: Connection) {
 }
 
 /**
- * Arrange: hold the response of the next check request sent for `pair`;
- * `release` answers it with a success response from the pair's address.
+ * Arrange: hold the responses of the check requests sent for `pair` from now
+ * on; `release` answers them with a success response from the pair's address.
  */
-export function holdNextCheckResponse(pair: CandidatePair) {
+export function holdCheckResponses(pair: CandidatePair) {
   const protocol = pair.protocol;
   const original = protocol.request.bind(protocol);
   let release!: () => void;
@@ -1032,11 +1032,15 @@ export function holdNextCheckResponse(pair: CandidatePair) {
     release = resolve;
   });
   protocol.request = (async () => {
-    protocol.request = original;
     await held;
     return [new Message(methods.BINDING, classes.RESPONSE), pair.remoteAddr];
   }) as typeof protocol.request;
-  return { release };
+  return {
+    release: () => {
+      protocol.request = original;
+      release();
+    },
+  };
 }
 
 /** Test-only access to the agent's provisional (pranswer ICE restart) checklist. */
@@ -1941,9 +1945,23 @@ export type ScriptedRequest = {
   nominate: boolean;
   /** Settled (answered, failed, or cancelled by its signal). */
   done: boolean;
-  /** Answer a held request now (success, or a failure without response). */
+  /** `Date.now()` when it was sent. */
+  at: number;
+  /** An earlier request to the same address was still unanswered. */
+  repeat: boolean;
+  /**
+   * Answer a held request now. A failure ends what the request belongs to: a
+   * nomination as unanswered, an ordinary check (which goes on with its next
+   * request when one is unanswered) with an error response.
+   */
   release: (outcome: "success" | "failure") => void;
 };
+
+/** One request per check and no timeout of its own: the script decides the outcome. */
+export const SCRIPTED_CHECK_TIMING = {
+  intervalMs: 60_000,
+  timeoutMs: 60_000,
+} as const;
 
 /**
  * Mock Protocol whose request() answers as `reply` scripts it. A held request
@@ -1992,14 +2010,25 @@ export class ScriptedCheckProtocol implements Protocol {
           message,
           addr,
           nominate,
+          at: Date.now(),
+          repeat: this.requests.some(
+            (earlier) => !earlier.done && earlier.addr[1] === addr[1],
+          ),
           done: false,
           release: (outcome) => {
             if (entry.done) return;
             entry.done = true;
             if (outcome === "success") {
               resolve([new Message(methods.BINDING, classes.RESPONSE), addr]);
-            } else {
+            } else if (
+              typeof options === "object" &&
+              options.retransmitInterval !== undefined
+            ) {
               reject(new TransactionTimeout());
+            } else {
+              const response = new Message(methods.BINDING, classes.ERROR);
+              response.setAttribute("ERROR-CODE", [400, "scripted"]);
+              reject(new TransactionFailed(response, addr));
             }
           },
         };
@@ -2106,7 +2135,9 @@ export function createScriptedCheckHarness({
   reply: (request: { nominate: boolean; index: number }) => ScriptedReply;
 }) {
   const protocol = new ScriptedCheckProtocol(transport, reply, honorSignal);
-  const connection = new Connection(true);
+  const connection = new Connection(true, {
+    connectivityCheckTiming: SCRIPTED_CHECK_TIMING,
+  });
   connection.remoteIsLite = remoteIsLite;
   const setRemoteCredentials = () => {
     connection.remoteUsername = "remote";
@@ -2178,6 +2209,7 @@ export function createNominationHarness({
   localTypes = [],
   forceTurn,
   honorSignal = true,
+  checkTiming = SCRIPTED_CHECK_TIMING,
 }: {
   /** `IceOptions.nomination`; the regular nomination cases are the default. */
   nomination?: "regular" | "semi-aggressive";
@@ -2198,6 +2230,7 @@ export function createNominationHarness({
   forceTurn?: boolean;
   /** false: a held request still answers after its signal aborted (a late response). */
   honorSignal?: boolean;
+  checkTiming?: IceOptions["connectivityCheckTiming"];
 } = {}) {
   let nominationCount = 0;
   const protocols = localPriorities.map((priority, index) => {
@@ -2226,6 +2259,7 @@ export function createNominationHarness({
     nomination,
     renomination,
     nominationDelayMs,
+    connectivityCheckTiming: checkTiming,
     forceTurn,
     ...(forceTurn
       ? {
@@ -2302,7 +2336,7 @@ export function createNominationHarness({
     pendingCheck(pair)!.release("success");
     await vi.advanceTimersByTimeAsync(0);
   };
-  /** Let the ordinary check of `pair` in flight time out. */
+  /** Let the ordinary check of `pair` in flight fail. */
   const fail = async (pair: CandidatePair) => {
     pendingCheck(pair)!.release("failure");
     await vi.advanceTimersByTimeAsync(0);
@@ -3833,8 +3867,15 @@ export async function createDelayedPreferredPathPair({
       ) => {
         if (address[0] === peer.host && address[1] === peer.port) {
           if (drop && !isOpen) {
+            // An error, not silence: the check fails before the relay connects.
             await new Promise((resolve) => setTimeout(resolve, 10));
-            throw new TransactionTimeout();
+            throw new TransactionFailed(
+              new Message(methods.BINDING, classes.ERROR).setAttribute(
+                "ERROR-CODE",
+                [400, "scripted"],
+              ),
+              address,
+            );
           }
           const signal = options?.signal;
           await new Promise<void>((resolve, reject) => {
@@ -3906,22 +3947,13 @@ export type FailoverRequest = {
   answered: boolean;
 };
 
-/** Total wait (ms) of a mock transaction honoring `maxResponseTimeout`. */
-function transactionWaitMs(
-  options: Pick<
-    TransactionRequestOptions,
-    "retransmissions" | "responseTimeout" | "maxResponseTimeout"
-  >,
-) {
-  const retransmissions = options.retransmissions ?? 0;
-  const max = options.maxResponseTimeout ?? Number.POSITIVE_INFINITY;
-  let delayMs = options.responseTimeout ?? 50;
-  let total = 0;
-  for (let i = 0; i <= retransmissions; i++) {
-    total += delayMs;
-    delayMs = Math.min(delayMs * 2, max);
-  }
-  return total;
+/** Total wait (ms) of a mock transaction, as `Transaction` waits. */
+function transactionWaitMs(options: TransactionRequestOptions) {
+  const { retransmissions = 0, responseTimeout = 50 } = options;
+  // The fixed interval: the response timeout is the whole deadline.
+  if (options.retransmitInterval !== undefined) return responseTimeout;
+  // 1 + 2 + 4 ... waits
+  return responseTimeout * (2 ** (retransmissions + 1) - 1);
 }
 
 /**
@@ -5411,12 +5443,12 @@ export async function createThirdPartySocket(
 export async function createSlowServerAgent({
   turnPassword,
   incomingCheckTimeout,
-  connectivityCheckRto,
+  connectivityCheckTiming,
 }: {
   /** A TURN password other than the server's (its allocation then fails with 401). */
   turnPassword?: string;
   incomingCheckTimeout?: number;
-  connectivityCheckRto?: IceOptions["connectivityCheckRto"];
+  connectivityCheckTiming?: IceOptions["connectivityCheckTiming"];
 } = {}) {
   const host = getHostAddresses(true, false)[0]!;
   const stun = await createSilentUdpServer(host);
@@ -5426,7 +5458,9 @@ export async function createSlowServerAgent({
     ...proxiedTurnOptions(proxy),
     ...(turnPassword ? { turnPassword } : {}),
     ...(incomingCheckTimeout !== undefined ? { incomingCheckTimeout } : {}),
-    ...(connectivityCheckRto !== undefined ? { connectivityCheckRto } : {}),
+    ...(connectivityCheckTiming !== undefined
+      ? { connectivityCheckTiming }
+      : {}),
     forceTurn: false,
     stunServer: stun.address,
     stunGatherTimeout: 3,
@@ -5513,12 +5547,11 @@ export async function createLoopbackCheckPair(
 }
 
 /**
- * Shared Arrange: fast connectivity-check RTO for tests that wait for a failed check list.
+ * Shared Arrange: fast connectivity-check timing for tests that wait for a failed check list.
  */
-export const FAST_CONNECTIVITY_CHECK_RTO = {
-  initialMs: 50,
-  maxMs: 50,
-  retransmissions: 4,
+export const FAST_CONNECTIVITY_CHECK_TIMING = {
+  intervalMs: 50,
+  timeoutMs: 250,
 } as const;
 
 /**
@@ -5562,27 +5595,10 @@ export function filterUntilSent(connection: Connection) {
 }
 
 /**
- * Shared Arrange: the develop (pre-change) UDP check schedule expressed with
- * the new policy options. develop sent with `{ retransmissions: 4 }`,
- * `RETRY_RTO = 50` ms and unbounded doubling: 50 / 100 / 200 / 400 / 800 ms
- * (sends at 0 / 0.05 / 0.15 / 0.35 / 0.75 s, failure at 1.55 s). `maxMs` is
- * set above the last wait so the cap never applies, reproducing that exact
- * schedule; `scale` shrinks it with the same ratio as the scenario timings.
- */
-export function developConnectivityCheckRto(scale = 1) {
-  return {
-    initialMs: 50 * scale,
-    maxMs: 10_000,
-    retransmissions: 4,
-  };
-}
-
-/**
  * Shared Arrange + Act of S2: both peers behind address-dependent NAT
  * filters, `b` starts `offsetMs` before `a`, and both lose every outgoing
  * STUN send for `burstMs` from the start (an initial loss burst). Returns
- * the settled `connect()` results, elapsed time and pair counters so a test
- * can compare the develop schedule with the new policy under one condition.
+ * the settled `connect()` results, elapsed time and pair counters.
  */
 export async function runBothFilteredLossBurst(
   options: Partial<IceOptions>,
@@ -5610,10 +5626,6 @@ export async function runBothFilteredLossBurst(
           (sum, pair) => sum + pair.requestsSent,
           0,
         ),
-      ),
-      retransmissionsSent: pairs.reduce(
-        (sum, pair) => sum + pair.retransmissionsSent,
-        0,
       ),
       nominated: [a.nominated, b.nominated],
     };
@@ -5685,7 +5697,7 @@ export async function arrangeLateCheckingPeer(
     useIpv6: false,
     stunServer: undefined,
     interfaceAddresses: { udp4: "127.0.0.1" },
-    connectivityCheckRto: FAST_CONNECTIVITY_CHECK_RTO,
+    connectivityCheckTiming: FAST_CONNECTIVITY_CHECK_TIMING,
     ...options,
   };
   const a = createTestConnection(false, { ...shared, incomingCheckTimeout });

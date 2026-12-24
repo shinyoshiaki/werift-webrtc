@@ -107,14 +107,13 @@ export class Transaction {
   private protocol: Protocol;
 
   private timeoutDelay: number;
-  private readonly maxResponseTimeout?: number;
+  private readonly retransmitInterval?: number;
   ended = false;
   private tries = 0;
   private readonly triesMax: number;
   private readonly onResponse = new Event<[Message, Address]>();
   private readonly onRequestSent?: (attempt: number) => void;
   private readonly signal?: AbortSignal;
-  private readonly stopRetransmissions?: AbortSignal;
   private readonly failOnSendError: boolean;
   /** Remote address this transaction was sent to; responses must match. */
   readonly expectedAddr: Address;
@@ -143,14 +142,16 @@ export class Transaction {
       retransmissionsOrOptions,
       onRequestSent,
     );
-    // triesMax = initial send + retransmissions
-    this.triesMax = 1 + (options.retransmissions ?? RETRY_MAX);
     // responseTimeout is independent of retransmission count (RFC 7675 / 8445)
     this.timeoutDelay = options.responseTimeout ?? RETRY_RTO;
-    this.maxResponseTimeout = options.maxResponseTimeout;
+    this.retransmitInterval = options.retransmitInterval;
+    // triesMax = initial send + retransmissions
+    this.triesMax =
+      this.retransmitInterval !== undefined
+        ? Math.max(1, Math.ceil(this.timeoutDelay / this.retransmitInterval))
+        : 1 + (options.retransmissions ?? RETRY_MAX);
     this.onRequestSent = options.onRequestSent;
     this.signal = options.signal;
-    this.stopRetransmissions = options.stopRetransmissions;
     this.failOnSendError = options.failOnSendError ?? false;
     this.expectedAddr = addr;
     this.integrityKey = options.integrityKey;
@@ -320,24 +321,25 @@ export class Transaction {
 
   private retry = async () => {
     while (this.tries < this.triesMax && !this.ended) {
-      // Test: tests/ice/triggered-check.test.ts "stopRetransmissions: nothing more is sent, but a response is accepted until the deadline (answered %s)"
-      if (this.tries === 0 || !this.stopRetransmissions?.aborted) {
-        this.onRequestSent?.(this.tries);
-        this.protocol.sendStun(this.request, this.addr).catch((e) => {
-          log("send stun failed", e);
-          if (this.failOnSendError) {
-            this.fail(e);
-          }
-        });
+      this.onRequestSent?.(this.tries);
+      this.protocol.sendStun(this.request, this.addr).catch((e) => {
+        log("send stun failed", e);
+        if (this.failOnSendError) {
+          this.fail(e);
+        }
+      });
+      if (this.retransmitInterval !== undefined) {
+        // timeoutDelay is what is left of the deadline.
+        const interval = Math.min(this.retransmitInterval, this.timeoutDelay);
+        await this.wait(interval);
+        this.timeoutDelay -= interval;
+      } else {
+        await this.wait(this.timeoutDelay);
+        this.timeoutDelay *= 2;
       }
-      await this.wait(this.timeoutDelay);
       if (this.ended) {
         break;
       }
-      this.timeoutDelay = Math.min(
-        this.timeoutDelay * 2,
-        this.maxResponseTimeout ?? Number.POSITIVE_INFINITY,
-      );
       this.tries++;
     }
     if (this.tries >= this.triesMax && !this.ended) {

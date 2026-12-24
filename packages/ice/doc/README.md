@@ -85,52 +85,28 @@ An Allocate answered with `300 (Try Alternate)` is retried against its
   Allocate, including the resolved IP of a configured host name, `too-many-redirects` beyond `maxAllocateRedirects` (default 3),
   or `unsupported-transport`).
 
-## Connectivity check RTO (RFC 8445 §14.3)
+## Connectivity check timing
 
-UDP connectivity checks (live and provisional checklists) share one policy
-in `connectivityCheckTransactionOptions`:
+UDP connectivity checks (live and provisional checklists) are sent at a fixed
+interval, as in libwebrtc and pion/ice, not with the exponential backoff of
+RFC 8445 §14.3:
 
-- Initial RTO: `max(500 ms, 20 ms × load, min(maxMs, 2 × RTT + 200 ms))`
-  (20 ms is werift's actual pacing; an unknown RTT contributes 0). The
-  RFC 8445 §14.3 load floor is not reduced by `maxMs`: for example 101 pairs
-  in Waiting/In-Progress gives 2020 ms even with the default 2000 ms cap,
-  and the effective cap is raised to the initial wait. The load term is
-  kept exactly for every realistic load up to Node's timer safety bound
-  (`2^31 - 1` ms rounded down to a Ta step: 2,147,483,640 ms at 107,374,182
-  pairs); above that (an unreachable pair count) or for Infinity it
-  saturates at that timer bound so the computed RTO stays a valid Node
-  timeout. There is no artificial checklist pair-count cap.
-- Retransmissions: integer 0..8, default 4; each wait doubles and is capped
-  at the effective max. Out-of-range or non-integer values keep the default.
-- Configured timer values (`initialMs`, `maxMs`) and the RTT term are
-  positive finite milliseconds clamped to 10 s. Default `maxMs`: 2000 ms,
-  giving 500 / 1000 / 2000 / 2000 / 2000 ms (sends at 0 / 0.5 / 1.5 / 3.5 /
-  5.5 s, lifetime 7.5 s).
-- A check from the peer on a pair whose own check is in flight triggers a new
-  check at once (RFC 8445 §7.3.1.4) instead of waiting for the next
-  retransmission; the earlier request is still answered until its deadline.
-  Triggers are paced (20 ms, doubling), and a pair that receives checks but
-  never an answer fails within two lifetimes.
-- A retransmitted check records no RTT (Karn's algorithm), so `pair.rtt` may
-  stay undefined until the first consent response.
-- TCP checks are unchanged: 1 send with a 3000 ms timeout.
-- Override with `IceOptions.connectivityCheckRto` (`initialMs`, `maxMs`,
-  `retransmissions`; `PeerConfig.iceConnectivityCheckRto` in `werift`).
-  Values below the RFC 500 ms floor are intended for tests and unusual
-  environments. For example, `{ initialMs: 5000 }` uses the default 2000 ms
-  cap. Set `{ initialMs: 5000, maxMs: 5000 }` to wait 5 s per send.
-- The SPED Binding Response replay cache TTL is fixed for the protocol
-  (`connectivityCheckReplayCacheTtlMs`, 19,327,382,760 ms = 9 sends ×
-  2,147,483,640 ms timer safety bound + 30 s network margin; the LRU holds
-  at most 32 entries), independent of the receiver's own RTO config, so a
-  peer using a different schedule still gets the identical cached response
-  after response loss. `RETRY_RTO` / `RETRY_MAX` stay unchanged for
-  gathering and TURN.
+- A pair is checked every 200 ms until it answers and fails after 7.5 s. The
+  interval is stretched to 20 ms × the pairs still being checked (40 pairs:
+  800 ms), so many pairs do not send faster; the timeout is not.
+- Every check is a new transaction, counted in `requestsSent`. Its RTT is
+  exact, and an answer slower than the interval is still accepted.
+- A check from the peer on a pair whose own check is in flight triggers the
+  next check at once (RFC 8445 §7.3.1.4). A pair that receives checks but
+  never an answer fails within twice the timeout.
+- TCP checks are unchanged: one send with a 3 s timeout.
+- Override with `IceOptions.connectivityCheckTiming` (`intervalMs`,
+  `timeoutMs`, at most 60 s each; `PeerConfig.iceConnectivityCheckTiming` in
+  `werift`). For example, `{ timeoutMs: 15_000 }` waits as long as libwebrtc.
 
 ### How long connection and recovery can take
 
-At low load and RTT, the default 7.5 s UDP transaction replaces a 1.55 s
-transaction. With no reachable pair, the 30 s incoming-check grace runs
+By default an unanswered UDP pair fails after 7.5 s, formerly 1.55 s. With no reachable pair, the 30 s incoming-check grace runs
 from the start of `connect()`, alongside the checks. With
 `incomingCheckTimeout: 0`, a single unreachable pair costs the full 7.5 s.
 
@@ -139,13 +115,13 @@ if the peer may already have selected it. Losing all replies to the first
 USE-CANDIDATE transaction costs 7.5 s before the next attempt. Losing all
 three causes rejection after about 22.5 s from the first nomination
 (previously 4.65 s), even with default grace. A failed live re-check of an
-accepted provisional path costs one transaction, about 7.5 s, and up to
+accepted provisional path costs about 7.5 s, and up to
 15 s while the peer's checks still arrive on it.
 
 Backup probes retain their deadlines. A restored path can take about 6 s
 longer to rediscover when an ordinary connectivity check times out before
 the next retry. At the longest retry interval, that sequence can take
-7.5 s + 16 s. See `docs/design/connectivity-check-rto.md` for measurements.
+7.5 s + 16 s. See `docs/design/connectivity-check-timing.md` for measurements.
 
 ## MESSAGE-INTEGRITY-SHA256 (RFC 8489)
 

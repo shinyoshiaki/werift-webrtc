@@ -8,8 +8,8 @@ import type {
 } from "./candidateError";
 import { CandidateGatherer } from "./candidateGatherer";
 import {
-  connectivityCheckReplayCacheTtlMs,
-  connectivityCheckTransactionOptions,
+  CONNECTIVITY_CHECK_REPLAY_CACHE_TTL_MS,
+  connectivityCheckTiming,
 } from "./connectivityCheck";
 import { ConsentFreshness } from "./consent";
 import { MdnsLookup } from "./dns/lookup";
@@ -99,29 +99,15 @@ import {
 } from "./nomination/regularNomination";
 import { SelectionController } from "./nomination/selectionController";
 import { SelectionReplacement } from "./nomination/selectionReplacement";
-import {
-  type CheckAttempt,
-  type CheckRequestOptions,
-  PairCheck,
-} from "./pairCheck";
+import { type CheckAttempt, PairCheck } from "./pairCheck";
 import { ProvisionalChecklist } from "./provisional";
 import { type SpedRuntime, sameCandidatePair } from "./sped/runtime";
 import { classes, methods } from "./stun/const";
 import { Message, parseMessage } from "./stun/message";
 import { StunProtocol } from "./stun/protocol";
-import type { Protocol } from "./types/model";
+import type { Protocol, TransactionRequestOptions } from "./types/model";
 
 const log = debug("werift-ice : packages/ice/src/ice.ts : log");
-
-/**
- * Lifetime of the SPED Binding Response replay cache. Uses the fixed
- * protocol-wide maximum of a peer's connectivity-check schedule plus a
- * network margin, independent of this agent's own connectivityCheckRto
- * (the peer that retransmits the same request has its own configuration).
- */
-function stunTransactionLifetimeMs() {
-  return connectivityCheckReplayCacheTtlMs();
-}
 
 /** Fallback STUN server when none is configured (constructor / setIceServers). */
 const DEFAULT_STUN_SERVER: Address = ["stun.l.google.com", 19302];
@@ -531,7 +517,10 @@ export class Connection implements IceConnection {
     bestValidPair: (pairs) => this.bestValidPair(pairs),
     outranks: (pair, other) => this.outranks(pair, other),
     nominationDelayMs: () => this.nominationDelayMs,
-    checkRequestOptions: (pair, pairs) => this.checkRequestOptions(pair, pairs),
+    messageIntegrity: () => this.options.messageIntegrity,
+    checkTiming: (pair, pairs) => this.checkTiming(pair, pairs),
+    nominationRequestOptions: (pair, pairs) =>
+      this.nominationRequestOptions(pair, pairs),
     buildRequest: (params) => this.buildRequest(params),
     switchRole: (iceControlling) => this.switchRole(iceControlling),
   });
@@ -1931,7 +1920,11 @@ export class Connection implements IceConnection {
       this.spedBindingCache.clearEntries();
       return;
     }
-    this.spedBindingCache.set(txHex, bytes, stunTransactionLifetimeMs());
+    this.spedBindingCache.set(
+      txHex,
+      bytes,
+      CONNECTIVITY_CHECK_REPLAY_CACHE_TTL_MS,
+    );
   }
 
   /**
@@ -3189,7 +3182,7 @@ export class Connection implements IceConnection {
 
       log("check start", pair.toJSON());
       // Resolving the handle (the checklist completed or was replaced) stops
-      // the request's retransmissions too.
+      // its requests too.
       const checks = new AbortController();
       onCancel.once(() => checks.abort());
       // The remote generation ending (restart / close) stops it as well.
@@ -3245,7 +3238,8 @@ export class Connection implements IceConnection {
         signal,
         build: () =>
           this.isStaleConnectivityCheck(pair, generation) ? undefined : build(),
-        options: () => this.checkRequestOptions(pair),
+        integrityAlgorithm: this.options.messageIntegrity,
+        timing: () => this.checkTiming(pair),
       }).run(first);
       const { request, nominate } = outcome.attempt;
 
@@ -3267,7 +3261,7 @@ export class Connection implements IceConnection {
         // Test: tests/ice/link-monitor.test.ts "a connectivity check of the selected pair answered while disconnected ($name) restores connected at once, before the next consent check"
         if (pair.id === this.nominated?.id) this.onLinkChanged();
 
-        if (rtt !== undefined) pair.recordRoundTrip(rtt);
+        pair.recordRoundTrip(rtt);
 
         // The password stays out of the log.
         log("response received", request.toJSON(), response.toJSON(), addr, {
@@ -3381,7 +3375,7 @@ export class Connection implements IceConnection {
             request,
             pair.remoteAddr,
             Buffer.from(this.remotePassword, "utf8"),
-            { ...this.checkRequestOptions(pair), signal },
+            { ...this.nominationRequestOptions(pair), signal },
           );
           if (stopIfStale()) {
             return;
@@ -3484,28 +3478,39 @@ export class Connection implements IceConnection {
     return pair.localCandidate.transport.toLowerCase() === "tcp";
   }
 
-  private checkRequestOptions(
+  /** The timing of the checks of `pair`, one of the checklist `pairs`. */
+  private checkTiming(
     pair: CandidatePair,
     pairs: readonly CandidatePair[] = this.checkList,
-  ): CheckRequestOptions {
-    const onRequestSent = (attempt: number) => {
-      if (attempt > 0) {
-        pair.retransmissionsSent++;
-      }
-    };
-    const policy = connectivityCheckTransactionOptions({
+  ) {
+    return connectivityCheckTiming({
       transport: pair.localCandidate.transport,
-      pairRtt: pair.rtt,
       load: pairs.filter(
         ({ state }) =>
           state === CandidatePairState.WAITING ||
           state === CandidatePairState.IN_PROGRESS,
       ).length,
-      config: this.options.connectivityCheckRto,
+      config: this.options.connectivityCheckTiming,
     });
+  }
+
+  /**
+   * A nominating check is one transaction whose request is resent at the
+   * interval of the ordinary checks: `NOMINATION_ATTEMPTS` counts
+   * transactions, and the peer sees one nomination.
+   */
+  private nominationRequestOptions(
+    pair: CandidatePair,
+    pairs?: readonly CandidatePair[],
+  ): TransactionRequestOptions {
+    const { intervalMs, timeoutMs } = this.checkTiming(pair, pairs);
     return {
-      ...policy,
-      onRequestSent,
+      retransmissions: 0,
+      retransmitInterval: intervalMs,
+      responseTimeout: timeoutMs,
+      onRequestSent: (attempt) => {
+        if (attempt > 0) pair.retransmissionsSent++;
+      },
       integrityAlgorithm: this.options.messageIntegrity,
     };
   }
@@ -3715,7 +3720,7 @@ export class Connection implements IceConnection {
         pair.remoteAddr,
         Buffer.from(this.remotePassword, "utf8"),
         {
-          ...this.checkRequestOptions(pair),
+          ...this.nominationRequestOptions(pair),
           signal: AbortSignal.any([this.remoteChecks.signal, signal]),
         },
       );

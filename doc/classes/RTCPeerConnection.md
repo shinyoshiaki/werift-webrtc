@@ -1481,45 +1481,31 @@ Prefer turn URL transport parameters or turnTransport.
 
 > **iceCandidatePoolSize**: `number`
 
-##### iceConnectivityCheckRto
+##### iceConnectivityCheckTiming
 
-> **iceConnectivityCheckRto**: \{ `initialMs?`: `number`; `maxMs?`: `number`; `retransmissions?`: `number`; \} \| `undefined`
+> **iceConnectivityCheckTiming**: \{ `intervalMs?`: `number`; `timeoutMs?`: `number`; \} \| `undefined`
 
 ###### Union Members
 
 ###### Type Literal
 
-\{ `initialMs?`: `number`; `maxMs?`: `number`; `retransmissions?`: `number`; \}
+\{ `intervalMs?`: `number`; `timeoutMs?`: `number`; \}
 
-###### initialMs?
+###### intervalMs?
 
-> `optional` **initialMs?**: `number`
+> `optional` **intervalMs?**: `number`
 
-Initial response timeout in milliseconds. When set it replaces the
-RFC 8445 §14.3 formula (and the RTT term), then is capped at `maxMs`.
-The default is `max(500, 20 × load, 2 × RTT + 200)`; the load term is a
-lower bound not reduced by `maxMs` and kept exactly for every real
-checklist load up to the Node timer safety bound (107,374,182 pairs;
-2,147,483,640 ms), while the RTT term is capped at `maxMs`. Finite
-values are clamped to 10_000 ms; values below 500 are allowed for tests
-and unusual environments.
+Milliseconds between two checks of one pair. Defaults to 200. The
+interval is never shorter than 20 ms × the pairs still being checked, so
+a checklist repeats about one check per 20 ms, however many pairs it has.
 
-###### maxMs?
+###### timeoutMs?
 
-> `optional` **maxMs?**: `number`
+> `optional` **timeoutMs?**: `number`
 
-Upper bound in milliseconds of the doubled response timeout (RFC 8489
-Rm equivalent). Defaults to 2000. Caps the RTT term and an explicit
-`initialMs`; the effective RTO cap is raised to the initial value when
-the RFC load floor requires a larger initial RTO. Finite values are
-clamped to 10_000 ms.
-
-###### retransmissions?
-
-> `optional` **retransmissions?**: `number`
-
-Retransmissions after the initial send; integer 0..8, defaults to 4.
-Out-of-range or non-integer values keep the default.
+Milliseconds a pair is checked without an answer before it fails.
+Defaults to 7500. An answer to any of the checks sent in that time is
+accepted, so it is also the largest RTT a pair can have.
 
 ***
 
@@ -1663,8 +1649,7 @@ once and a higher-priority pair that succeeds later replaces it.
 `iceNominationDelayMs`. If its responses are lost it is retried on the
 same pair for up to three transactions, then the ICE transport fails,
 independently of `iceIncomingCheckTimeout`: about 22.5s after the first
-nomination at low load and RTT with the default
-`iceConnectivityCheckRto`.
+nomination with the default `iceConnectivityCheckTiming`.
 
 ##### iceNominationDelayMs
 

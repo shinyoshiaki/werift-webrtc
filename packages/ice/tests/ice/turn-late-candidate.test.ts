@@ -4,7 +4,7 @@ import {
   createHangingTlsServer,
   createLateRelaySetup,
   deliverLocalCandidates,
-  FAST_CONNECTIVITY_CHECK_RTO,
+  FAST_CONNECTIVITY_CHECK_TIMING,
   forwardLocalCandidates,
   localRelayCandidates,
   queuedCheckListResults,
@@ -80,7 +80,7 @@ describe("TURN relay candidate gathered after the remote candidates", () => {
     // Arrange: early は late の relay 候補からの check にしか応答しない (host 経路が通らない NAT 相当)
     const { late, early, proxy, gathering, close } = await createLateRelaySetup(
       {
-        late: { connectivityCheckRto: FAST_CONNECTIVITY_CHECK_RTO },
+        late: { connectivityCheckTiming: FAST_CONNECTIVITY_CHECK_TIMING },
         early: (server, late) => ({
           stunServer: undefined,
           turnServer: server.address!,
@@ -88,7 +88,7 @@ describe("TURN relay candidate gathered after the remote candidates", () => {
           turnPassword: TURN_TEST_PASSWORD,
           forceTurn: true,
           filterStunResponse: answerOnlyRelayOf(late),
-          connectivityCheckRto: FAST_CONNECTIVITY_CHECK_RTO,
+          connectivityCheckTiming: FAST_CONNECTIVITY_CHECK_TIMING,
         }),
       },
     );

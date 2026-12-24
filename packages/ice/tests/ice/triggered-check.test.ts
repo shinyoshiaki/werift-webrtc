@@ -1,11 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { TransactionTimeout } from "../../src/exceptions";
 import { CandidatePairState } from "../../src/iceBase";
-import { classes, methods } from "../../src/stun/const";
-import { Message } from "../../src/stun/message";
-import { Transaction } from "../../src/stun/transaction";
-import type { Protocol } from "../../src/types/model";
 import {
   createIncomingCheck,
   createVirtualCheckPair,
@@ -21,8 +16,7 @@ describe("triggered check of an In-Progress pair", () => {
     vi.useRealTimers();
   });
 
-  // 既定スケジュールの送信は 0 / 0.5 / 1.5 / 3.5 / 5.5 s、寿命は 7.5 s。
-  // 5.5〜7.5 s は、次の再送がもう無いのに pair がまだ失敗していない時間帯。
+  // 既定では 200 ms ごとに送り、7.5 s で失敗する。最後の送信は 7.4 s。
   const STARTS = [
     100, 250, 600, 1000, 1600, 2000, 3000, 3600, 5700, 6000, 6500, 7000, 7450,
     7600,
@@ -59,10 +53,10 @@ describe("triggered check of an In-Progress pair", () => {
         h.connect("late");
         await h.advance(10_000, h.bothSelected);
 
-        // Assert: 次の再送 (最大 2 s) を待たず、数 RTT で両側とも選択する。
+        // Assert: 次の送信を待たず、数 RTT で両側とも選択する。
         expect(h.bothSelected()).toBe(true);
         expect(Date.now() - startedAt).toBeLessThanOrEqual(6 * OWD + 20);
-        // Assert: 再送待ちの時間を pair の RTT として記録しない。
+        // Assert: 待ち時間を pair の RTT として記録しない。
         for (const name of ["early", "late"] as const) {
           const rtt = h.pairOf(name).rtt;
           if (rtt !== undefined) expect(rtt).toBeLessThanOrEqual(0.025);
@@ -76,7 +70,7 @@ describe("triggered check of an In-Progress pair", () => {
     },
   );
 
-  test("the canceled transaction is still answered: with an RTT above the RTO both agents connect within one RTT of the later start", async () => {
+  test("an RTT above the interval: both agents connect one RTT after the later start", async () => {
     // Arrange: RTT 3 s。双方の check が In-Progress の間に行き違う。
     const h = await createVirtualCheckPair({
       oneWayMs: 1500,
@@ -87,27 +81,22 @@ describe("triggered check of an In-Progress pair", () => {
       // Act: 両側が 200 ms 違いで check を始める。
       h.connect("early");
       await h.advance(200);
+      const startedAt = Date.now();
       h.connect("late");
       await h.advance(20_000, h.bothSelected);
 
-      // Assert: 相手の check でやり直しても、最初の要求への応答で成立する。
+      // Assert: 後の要求を送り続けていても、最初の要求への応答で成立する。
       expect(h.bothSelected()).toBe(true);
-      expect(
-        h.sent.filter(
-          ({ from, message }) =>
-            from === "early" && message.messageClass === classes.REQUEST,
-        )[0]!.at + 3200,
-      ).toBeGreaterThanOrEqual(Date.now() - 10);
-      // Assert: 再送した要求の応答からは RTT を記録しない。
-      expect(h.pairOf("early").rtt).toBeUndefined();
-      expect(h.pairOf("early").roundTripTimeMeasurements).toBe(0);
+      expect(Date.now() - startedAt).toBeLessThanOrEqual(3010);
+      // Assert: RTT は応答された要求の送信から測る。
+      expect(h.pairOf("early").rtt).toBeCloseTo(3, 1);
     } finally {
       await h.close();
     }
   });
 
   test.each([false, true])(
-    "a peer that keeps checking but never answers: the triggered checks are bounded and the pair fails within two lifetimes (provisional %s)",
+    "a peer that keeps checking but never answers: the triggered checks are bounded and the pair fails within twice the timeout (provisional %s)",
     async (provisional) => {
       // Arrange: 相手には何も届かず、相手の認証済みの check だけが届き続ける。
       const h = await createVirtualCheckPair({
@@ -133,12 +122,12 @@ describe("triggered check of an In-Progress pair", () => {
         await h.advance(20_000, () => pair.state === CandidatePairState.FAILED);
         clearInterval(flood);
 
-        // Assert: 寿命 (7.5 s) の 2 倍以内に失敗する。
+        // Assert: 期限 (7.5 s) の 2 倍以内に失敗する。
         expect(pair.state).toBe(CandidatePairState.FAILED);
         expect(Date.now() - startedAt).toBeLessThanOrEqual(15_000);
-        // Assert: 間隔を 20 ms から倍々に空けるので、やり直しは 9 回以下に収まる。
-        expect(pair.requestsSent).toBeGreaterThan(2);
-        expect(pair.requestsSent).toBeLessThanOrEqual(10);
+        // Assert: 最初の 20 / 40 / 80 / 160 ms を除けば、固定間隔より多くは送らない。
+        expect(pair.requestsSent).toBeGreaterThan(38);
+        expect(pair.requestsSent).toBeLessThanOrEqual(15_000 / 200 + 5);
         // Assert: 失敗後にトランザクションもトリガーも残らない。
         expect(pair.triggerCheck).toBeUndefined();
         expect(h.transactions()).toBe(0);
@@ -149,9 +138,9 @@ describe("triggered check of an In-Progress pair", () => {
   );
 
   test.each(["close", "restart", "replacement pranswer"])(
-    "%s stops the triggered check, the one it canceled and a deferred trigger",
+    "%s stops the requests in flight and a deferred trigger",
     async (how) => {
-      // Arrange: 応答が無いまま、やり直しと、間隔待ちのトリガーがある状態にする。
+      // Arrange: 応答待ちの要求 2 つと、間隔待ちのトリガーがある状態にする。
       const provisional = how === "replacement pranswer";
       const h = await createVirtualCheckPair({
         oneWayMs: OWD,
@@ -214,7 +203,7 @@ describe("triggered check of an In-Progress pair", () => {
       );
       await h.advance(3 * OWD);
 
-      // Assert: 次の再送 (500 ms) より前に選択する。
+      // Assert: 次の送信 (200 ms) より前に選択する。
       expect(h.early.nominated).toBe(pair);
       expect(pair.requestsSent).toBe(2);
       expect(pair.retransmissionsSent).toBe(0);
@@ -222,70 +211,4 @@ describe("triggered check of an In-Progress pair", () => {
       await h.close();
     }
   });
-});
-
-describe("Transaction stopRetransmissions", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  test.each([true, false])(
-    "stopRetransmissions: nothing more is sent, but a response is accepted until the deadline (answered %s)",
-    async (answered) => {
-      // Arrange: 100 / 200 / 200 ms の 3 送信、期限 500 ms。
-      let sends = 0;
-      const protocol = {
-        sendStun: async () => {
-          sends++;
-        },
-      } as unknown as Protocol;
-      const stop = new AbortController();
-      const transaction = new Transaction(
-        new Message(methods.BINDING, classes.REQUEST),
-        ["192.0.2.2", 5000],
-        protocol,
-        {
-          retransmissions: 2,
-          responseTimeout: 100,
-          maxResponseTimeout: 200,
-          stopRetransmissions: stop.signal,
-        },
-      );
-      let outcome: unknown;
-      transaction.run().then(
-        () => {
-          outcome = "answered";
-        },
-        (error) => {
-          outcome = error;
-        },
-      );
-
-      // Act: 最初の送信の後に再送を止め、期限の直前まで進める。
-      await vi.advanceTimersByTimeAsync(50);
-      stop.abort();
-      await vi.advanceTimersByTimeAsync(440);
-
-      // Assert: 再送はなく、まだ応答を待っている。
-      expect(sends).toBe(1);
-      expect(outcome).toBeUndefined();
-
-      // Act: 応答を届けるか、期限を過ぎるまで待つ。
-      if (answered) {
-        transaction.responseReceived(
-          new Message(methods.BINDING, classes.RESPONSE),
-          ["192.0.2.2", 5000],
-        );
-      }
-      await vi.advanceTimersByTimeAsync(20);
-
-      // Assert: 応答があれば受理し、なければ元の期限で失敗する。
-      if (answered) expect(outcome).toBe("answered");
-      else expect(outcome).toBeInstanceOf(TransactionTimeout);
-      expect(vi.getTimerCount()).toBe(0);
-    },
-  );
 });

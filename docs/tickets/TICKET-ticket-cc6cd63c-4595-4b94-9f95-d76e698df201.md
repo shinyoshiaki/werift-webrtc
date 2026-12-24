@@ -3,6 +3,8 @@
 > 調査基準: worktree HEAD `170854560`（develop `30408803d` + チケット作成コミット）、2026-12-13 静的調査。
 > 元チケットの確認リビジョンは `8a742f990a7b642fa4218a3eb294331388da2aa8`。行番号は調査時点の HEAD のもの。
 
+> **2026-12-24 の追加要件（本書末尾）で、UDP check は固定間隔の送信に変わった。** 以下の本文と 2026-12-22 までの追加要件にある RTO（500 ms からの倍々、上限 2 s、5 送信）、`connectivityCheckRto`、`maxResponseTimeout`、`stopRetransmissions`、Karn の方法、replay cache の固定 TTL の記述は、変更前の設計の記録である。失敗判定の 7.5 s と、指名の 3 トランザクション（22.5 s）は変わらない。
+
 ---
 
 ## 1. 目的と背景
@@ -429,3 +431,74 @@ offerer が answer を適用してから DataChannel が開くまでの時間（
 | `test:types --workspace import-test` | 成功 |
 | Chrome E2E | 90 件 + DTLS 43 件成功 |
 | Firefox E2E | 81 件成功、9 件スキップ（`e2e/firefox-runs/20261222T051154Z-42309ec52-dirty.json`）。初回は並行実行した vitest とのキャッシュ削除の競合で起動できず、単独で再実行した |
+
+---
+
+# 追加要件（2026-12-24）: UDP の connectivity check を固定間隔の送信にする
+
+libwebrtc や pion と同じように、UDP の check を固定間隔で送る。倍々の再送では、損失の直後に次の送信まで最大 2 s 空き、最後の 2 s は何も送らなかった。
+
+## 1. 仕様
+
+| 項目 | 変更前（この branch） | 変更後 |
+| --- | --- | --- |
+| 1 pair の送信 | 0 / 0.5 / 1.5 / 3.5 / 5.5 s の 5 回 | 200 ms ごと（7.5 s で 38 回） |
+| 間隔の下限 | 500 ms、20 ms × 確認中の pair 数 | 200 ms、20 ms × 確認中の pair 数（送信のたびに数え直す） |
+| 失敗判定 | 7.5 s（pair 数や RTT で延びる） | 7.5 s（pair 数や RTT で変わらない） |
+| 2 回目以降の送信 | 同じトランザクションの再送 | 毎回新しいトランザクション。先に送った要求への応答も期限まで受け付ける |
+| RTT | 再送すると記録しない | 常に正確に測れる |
+| 設定 | `connectivityCheckRto`（`initialMs` / `maxMs` / `retransmissions`） | `connectivityCheckTiming`（`intervalMs` / `timeoutMs`、各 60 s まで）。`PeerConfig` は `iceConnectivityCheckTiming` |
+
+- 200 ms は pion/ice の既定と同じ。libwebrtc は channel 全体で 48 ms に 1 回。
+- **RFC 8445 §14.3 の「RTO は 500 ms 以上」には意図して従わない。** ネットワークを守るための「checklist 全体の送信頻度の上限」は、pair 数に応じて間隔を延ばすことで守る。
+- 指名（USE-CANDIDATE の別送、ICE-lite 向けを含む）は 1 トランザクションのまま、同じ要求を 200 ms ごとに送り直す。3 トランザクションで諦める規則は変えない。
+- 相手の check を受けたときの即時送信（triggered check）は残す。間隔は 20 ms から倍々で、200 ms が上限。応答が来ない pair は 15 s 以内に失敗する。
+- SPED の replay cache の保持は 90 s（設定できる最長の期限 60 s + 余裕 30 s）。約 224 日だった TTL は不要になった。
+- 内部向けの定数と関数の公開をやめ、公開するのは `ConnectivityCheckTimingOptions` 型だけにした。
+- TCP の check、consent、backup probe、gathering、TURN は変えない。
+- 置き換えたオプションはどれも未リリースなので、互換性の問題はない。
+
+## 2. 効果（既定値、仮想時計、変更前は `5df18d470`）
+
+| 条件 | 変更前 | 変更後 |
+| --- | ---: | ---: |
+| 初期損失 1.6 s、RTT 20 ms: 損失が終わってから接続まで | 1,920 ms | 20 ms |
+| 初期損失 5.6 s / 7 s | 失敗 | 20 ms |
+| ランダム損失 30%、RTT 100 ms: 接続までの p90 / p99 | 2,150 ms / 20 s 以内に接続せず | 650 / 1,790 ms |
+| ランダム損失 50%、同上: p50 / p90 | 1,700 ms / 20 s 以内に接続せず | 600 / 1,800 ms |
+
+- 代償は、応答しない pair への送信が 5 回から 38 回に増えること（1 pair あたり毎秒 5 個の小さな datagram）。
+- 遅延 answer + NAT（S1、実ソケット）は、answer の適用から 29〜51 ms で DataChannel が開く。S2 は 1.01〜1.03 s で接続する（develop は失敗）。
+- 全表は `docs/design/connectivity-check-timing.md`（`connectivity-check-rto.md` から改名）。
+
+## 3. 完了条件
+
+- [x] 通常と provisional の checklist が同じ固定間隔で送り、既定値の送信時刻と失敗時刻をテストで固定している（`tests/ice/connectivity-check-timing.test.ts`）。
+- [x] 間隔、期限、pair 数、RTT、損失、中断を seed で引き、送信時刻・結果・RTT をモデルと比べる PBT（`tests/pbt/checkTiming/`）を `suites.ts` に登録している。`checkRto` と `checkRtoCancellation` を置き換えた。
+- [x] 間隔より長い RTT でも、最初の要求への応答で接続する。
+- [x] 送り直しの check は、その時点の選択に合わせて USE-CANDIDATE を付け外しする（`selection` PBT）。
+- [x] close / ICE restart / pranswer の置換 / checklist の完了の後に、送信もタイマーも残らない。
+- [x] pair 数の項の削除、期限の延長の削除、USE-CANDIDATE の固定など 5 種類の変異を、テストが検出する。
+- [x] 設計文書、`changelog.md`、ice と webrtc の README、JSDoc、生成ドキュメントを更新している。
+- [ ] 確認レビューで承認されている（`reviewStatus=approved`）。
+
+develop の送信スケジュールそのもの（50 ms からの倍々）は設定で再現できなくなった。S2 と S4（0.8 s）の「develop では失敗する」ことを確かめるテストは削除し、実測の記録を設計文書に残した。S1、S3、S4（2 / 4 s）は、期限を develop の 1.55 s にした対照テストに置き換えた。
+
+## 4. 検証記録（2026-12-24）
+
+作業ツリーは `5df18d470` + この追加要件の変更。
+
+| 検証 | 結果 |
+| --- | --- |
+| ice の `npm test` 相当（`vitest run ./tests`） | 最終コードで連続 2 回実行し、どちらも 4,079 件成功、15 件スキップ、失敗 0 件 |
+| ice の `pbt:deep`（全 15 スイート） | `checkTiming` 以外は失敗 0 件。`checkTiming` は 5,000 seed 中 3 件失敗し、原因は応答と次の送信が同じミリ秒に重なる場合を扱わないテスト側のモデルだった。修正後、32,000 seed で失敗 0 件 |
+| webrtc の `npm test` | 7,432 件成功、218 件スキップ |
+| `npm run type`、`sans-io:check`、`test:sans-io`、`test:types --workspace import-test` | 成功 |
+| Chrome E2E | 94 件 + DTLS 43 件成功 |
+| Firefox E2E | 85 件成功、9 件スキップ（`e2e/firefox-runs/20261224T045604Z-5df18d470-dirty.json`） |
+
+実施していない検証: `sans-io:scriptc`（マーカー付きのファイルは変更していないため対象外）、`npm run wpt`、`examples:e2e`、`doc:check`（未コミットの差分があると失敗するため。代わりに `npm run doc` を 2 回実行し、出力が一致することを確認した）。変更していない common / dtls / sctp / rtp / ice-server のテストも実行していない。
+
+### 検証中に見つけた既存テストの不安定さ
+
+`tests/ice/restart-early-checks.test.ts` の「after the commit the controlled agent selects the path the peer renominated last」が、全体実行で 1 回失敗した。同じ高負荷をかけると、変更前の `5df18d470` でも 72 回中 19 回、変更後は 72 回中 13 回失敗したため、この変更が原因ではない。相手の check が別のソケットにも届いてペアが 3 個になる場合があるのに、テストが「ちょうど 2 個」を待っていた。選択結果は正しかった。両方の経路に成功したペアができるまで待つ条件に直し、同じ負荷で 96 回中失敗 0 回になった。

@@ -1,4 +1,5 @@
 import { Candidate, remoteTcpTypeForIncoming } from "./candidate";
+import type { ConnectivityCheckTiming } from "./connectivityCheck";
 import type { MdnsLookup } from "./dns/lookup";
 import { type TransactionError, TransactionTimeout } from "./exceptions";
 import { randomString } from "./helper";
@@ -22,14 +23,11 @@ import {
   type NominationOutcome,
   RegularNomination,
 } from "./nomination/regularNomination";
-import {
-  type CheckAttempt,
-  type CheckRequestOptions,
-  PairCheck,
-} from "./pairCheck";
+import { type CheckAttempt, PairCheck } from "./pairCheck";
+import type { MessageIntegrityMode } from "./stun/const";
 import type { Message } from "./stun/message";
 import { StunOverTurnProtocol } from "./turn/protocol";
-import type { Protocol } from "./types/model";
+import type { Protocol, TransactionRequestOptions } from "./types/model";
 
 const log = debug("werift-ice : packages/ice/src/provisional.ts : log");
 
@@ -102,11 +100,16 @@ export type ProvisionalHost = {
   bestValidPair: (pairs: CandidatePair[]) => CandidatePair | undefined;
   outranks: (pair: CandidatePair, other: CandidatePair) => boolean;
   nominationDelayMs: () => number;
-  /** Shared connectivity-check transaction options (RTO policy and send callback). */
-  checkRequestOptions: (
+  messageIntegrity: () => MessageIntegrityMode | undefined;
+  /** The timing of the checks of `pair`, one of the checklist `pairs`. */
+  checkTiming: (
     pair: CandidatePair,
     pairs: readonly CandidatePair[],
-  ) => CheckRequestOptions;
+  ) => ConnectivityCheckTiming;
+  nominationRequestOptions: (
+    pair: CandidatePair,
+    pairs: readonly CandidatePair[],
+  ) => TransactionRequestOptions;
   buildRequest: (params: {
     nominate: boolean;
     localUsername: string;
@@ -465,7 +468,8 @@ export class ProvisionalChecklist {
       integrityKey: Buffer.from(remotePassword, "utf8"),
       signal: generation.checks.signal,
       build,
-      options: () => this.host.checkRequestOptions(pair, generation.pairs),
+      integrityAlgorithm: this.host.messageIntegrity(),
+      timing: () => this.host.checkTiming(pair, generation.pairs),
     }).run(build());
     const { request, nominate } = outcome.attempt;
     try {
@@ -612,7 +616,7 @@ export class ProvisionalChecklist {
         pair.remoteAddr,
         Buffer.from(generation.remotePassword!, "utf8"),
         {
-          ...this.host.checkRequestOptions(pair, generation.pairs),
+          ...this.host.nominationRequestOptions(pair, generation.pairs),
           // end() / a replacement pranswer stops it with the checks.
           signal: AbortSignal.any([signal, generation.checks.signal]),
         },

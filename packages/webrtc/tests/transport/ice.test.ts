@@ -192,11 +192,11 @@ describe("iceTransport", () => {
     }
   });
 
-  test("PeerConfig.iceConnectivityCheckRto reaches the ICE agent as IceOptions.connectivityCheckRto (unset stays unset)", async () => {
-    // Arrange: connectivity check RTO を指定した PeerConnection と未指定のもの。
-    const rto = { initialMs: 600, maxMs: 3000, retransmissions: 3 };
+  test("PeerConfig.iceConnectivityCheckTiming reaches the ICE agent as IceOptions.connectivityCheckTiming (unset stays unset)", async () => {
+    // Arrange: connectivity check の間隔と期限を指定した PeerConnection と未指定のもの。
+    const timing = { intervalMs: 100, timeoutMs: 3000 };
     const configured = new RTCPeerConnection({
-      iceConnectivityCheckRto: rto,
+      iceConnectivityCheckTiming: timing,
     });
     const unset = new RTCPeerConnection();
     try {
@@ -208,10 +208,10 @@ describe("iceTransport", () => {
 
       // Assert: 指定値だけが ICE agent の options に渡る。
       expect(
-        firstIceTransport(configured).connection.options.connectivityCheckRto,
-      ).toEqual(rto);
+        firstIceTransport(configured).connection.options.connectivityCheckTiming,
+      ).toEqual(timing);
       expect(
-        firstIceTransport(unset).connection.options.connectivityCheckRto,
+        firstIceTransport(unset).connection.options.connectivityCheckTiming,
       ).toBeUndefined();
     } finally {
       await Promise.all([configured.close(), unset.close()]);

@@ -6,9 +6,8 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import {
-  type ConnectivityCheckRtoOptions,
-  connectivityCheckLifetimeMs,
-  connectivityCheckTransactionOptions,
+  CONNECTIVITY_CHECK_INTERVAL_MS,
+  CONNECTIVITY_CHECK_TIMEOUT_MS,
 } from "../../../src/connectivityCheck";
 import { classes } from "../../../src/stun/const";
 import { createVirtualCheckPair } from "../../utils";
@@ -19,16 +18,16 @@ import { createVirtualCheckPair } from "../../utils";
  * times, behind address-dependent NAT filters.
  *
  * T1: once the later agent checks, both agents select the pair within a few
- *     RTTs (plus the retransmission waits of the checks `lost` after the path
+ *     RTTs (plus one interval for each of the checks `lost` after the path
  *     opened), whenever that is.
  * T2: the agents never end on different outcomes (one connected, one failed).
  * T3: a recorded `pair.rtt` never exceeds the RTT of the path.
  * T4: no STUN transaction outlives the checks.
  *
- * The start offset is drawn from 0 to the lifetime of a check plus its last
- * wait, a third of the time between the last send and the failure, where no
- * retransmission is left. RTT, NAT filters, role, nomination, RTO settings
- * and the live / provisional checklist are drawn too.
+ * The start offset is drawn from 0 to the timeout of a check plus two
+ * intervals, a third of the time around the failure. RTT, NAT filters, role,
+ * nomination, check timing and the live / provisional checklist are drawn
+ * too.
  *
  * CI runs `WERIFT_ICE_TRIGGERED_CHECK_SEEDS` (default 200) seeds from
  * `WERIFT_ICE_TRIGGERED_CHECK_SEED` (default 1). A failing title prints the
@@ -37,7 +36,7 @@ import { createVirtualCheckPair } from "../../utils";
 const DEFAULT_NOMINATION_DELAY_MS = 300;
 
 type Case = {
-  config?: ConnectivityCheckRtoOptions;
+  timing?: { intervalMs: number; timeoutMs: number };
   offsetMs: number;
   oneWayMs: number;
   bothFiltered: boolean;
@@ -47,36 +46,26 @@ type Case = {
   lost: number;
 };
 
-const scheduleOf = (config?: ConnectivityCheckRtoOptions) =>
-  connectivityCheckTransactionOptions({ transport: "udp", load: 1, config });
-
-/** The waits of one transaction, in order. */
-const waitsOf = (config?: ConnectivityCheckRtoOptions) => {
-  const { retransmissions, responseTimeout, maxResponseTimeout } =
-    scheduleOf(config);
-  const waits = [responseTimeout];
-  while (waits.length <= retransmissions) {
-    waits.push(Math.min(waits.at(-1)! * 2, maxResponseTimeout));
-  }
-  return waits;
-};
+const timingOf = ({ timing }: Pick<Case, "timing">) =>
+  timing ?? {
+    intervalMs: CONNECTIVITY_CHECK_INTERVAL_MS,
+    timeoutMs: CONNECTIVITY_CHECK_TIMEOUT_MS,
+  };
 
 function draw(seed: number): Case {
   const random = seededRandom(seed);
-  const config = random.chance(0.5)
+  const timing = random.chance(0.5)
     ? undefined
     : {
-        initialMs: random.int(200, 1500),
-        maxMs: random.int(500, 4000),
-        retransmissions: random.int(2, 6),
+        intervalMs: random.int(50, 1500),
+        timeoutMs: random.int(3_100, 12_000),
       };
-  const lifetime = connectivityCheckLifetimeMs(scheduleOf(config));
-  const last = waitsOf(config).at(-1)!;
+  const { intervalMs, timeoutMs } = timingOf({ timing });
   return {
-    config,
+    timing,
     offsetMs: random.chance(1 / 3)
-      ? random.int(lifetime - last, lifetime)
-      : random.int(0, lifetime + last),
+      ? random.int(timeoutMs - intervalMs, timeoutMs + intervalMs)
+      : random.int(0, timeoutMs + 2 * intervalMs),
     oneWayMs: random.int(1, 90),
     bothFiltered: random.chance(0.5),
     earlyControlling: random.chance(0.5),
@@ -100,7 +89,7 @@ async function check(c: Case, why: string) {
       toLose-- > 0,
     options: {
       nomination: c.regular ? "regular" : "semi-aggressive",
-      connectivityCheckRto: c.config,
+      connectivityCheckTiming: c.timing,
     },
   });
   try {
@@ -114,10 +103,8 @@ async function check(c: Case, why: string) {
     await h.advance(40_000, h.bothSelected);
     const elapsed = Date.now() - startedAt;
 
-    // Assert T1: 失わせた送信の再送待ちを除き、数 RTT (と指名の待ち) で両側が選択する。
-    const lossWait = waitsOf(c.config)
-      .slice(0, c.lost)
-      .reduce((sum, wait) => sum + wait, 0);
+    // Assert T1: 失わせた送信の次の送信までを除き、数 RTT (と指名の待ち) で両側が選択する。
+    const lossWait = c.lost * timingOf(c).intervalMs;
     const nomination = c.regular
       ? DEFAULT_NOMINATION_DELAY_MS + 2 * c.oneWayMs
       : 0;
@@ -150,7 +137,7 @@ async function check(c: Case, why: string) {
 }
 
 describe(
-  "triggered check property: start offset × NAT × role × RTT × RTO × nomination × checklist",
+  "triggered check property: start offset × NAT × role × RTT × timing × nomination × checklist",
   propertyOptions(),
   () => {
     beforeEach(() => {
@@ -193,15 +180,16 @@ describe(
     );
 
     test.skipIf(seedSelected)("the default seeds cover every dimension", () => {
-      // Assert: 最後の送信から失敗判定までの間と、各条件の両方の値を引いている。
+      // Assert: 失敗判定の前後と、各条件の両方の値を引いている。
       const drawn = cases.map(({ seed }) => draw(seed));
-      const afterLastSend = drawn.filter(({ config, offsetMs }) => {
-        const lifetime = connectivityCheckLifetimeMs(scheduleOf(config));
-        return (
-          offsetMs > lifetime - waitsOf(config).at(-1)! && offsetMs < lifetime
-        );
-      });
-      expect(afterLastSend.length).toBeGreaterThan(20);
+      const around = (from: number, to: number) =>
+        drawn.filter((c) => {
+          const { intervalMs, timeoutMs } = timingOf(c);
+          const at = c.offsetMs - timeoutMs;
+          return at >= from * intervalMs && at < to * intervalMs;
+        }).length;
+      expect(around(-1, 0)).toBeGreaterThan(20);
+      expect(around(0, 1)).toBeGreaterThan(20);
       for (const key of [
         "bothFiltered",
         "earlyControlling",

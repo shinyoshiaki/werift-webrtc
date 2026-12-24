@@ -46,17 +46,6 @@ complete the transaction.
 
 ***
 
-### maxResponseTimeout?
-
-> `optional` **maxResponseTimeout?**: `number`
-
-Upper bound in milliseconds of the doubled response wait timeout
-(RFC 8489 Rm equivalent). When omitted the wait doubles without a bound,
-keeping the behavior of gathering, TURN, consent and failover backup
-checks.
-
-***
-
 ### onRequestSent?
 
 > `optional` **onRequestSent?**: (`attempt`) => `void`
@@ -80,8 +69,9 @@ Called for each wire send (attempt 0 is the initial transmission).
 > `optional` **responseTimeout?**: `number`
 
 Initial response wait deadline in milliseconds.
-Doubled after each retransmission when retransmissions > 0, up to
-`maxResponseTimeout` when set. Defaults to RETRY_RTO when omitted.
+Doubled after each retransmission when retransmissions > 0. Defaults to
+RETRY_RTO when omitted. With `retransmitInterval` it is the deadline of
+the whole transaction instead.
 
 ***
 
@@ -93,18 +83,19 @@ Number of retransmissions after the initial send. 0 = send once.
 
 ***
 
+### retransmitInterval?
+
+> `optional` **retransmitInterval?**: `number`
+
+Resend the request at this fixed interval (milliseconds) until
+`responseTimeout` passed since the first send, instead of
+`retransmissions` times with a doubling wait. Used by the nominations of
+UDP pairs (`IceOptions.connectivityCheckTiming`).
+
+***
+
 ### signal?
 
 > `optional` **signal?**: `AbortSignal`
 
 Abort the outstanding transaction (e.g. consent lifecycle teardown).
-
-***
-
-### stopRetransmissions?
-
-> `optional` **stopRetransmissions?**: `AbortSignal`
-
-Once aborted the request is not sent again, but a response is accepted
-until the transaction's deadline (RFC 8445 §7.3.1.4: a check canceled
-by a triggered check).

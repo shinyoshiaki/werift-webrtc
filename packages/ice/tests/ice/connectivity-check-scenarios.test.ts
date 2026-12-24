@@ -1,10 +1,10 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 
+import type { Connection } from "../../src/ice";
 import { CandidatePairState } from "../../src/iceBase";
 import {
   createLoopbackCheckPair,
   delayOutgoingStun,
-  developConnectivityCheckRto,
   dropIncomingChecks,
   dropOutgoingStunFor,
   filterUntilSent,
@@ -13,48 +13,47 @@ import {
 } from "../utils";
 
 /**
- * Regression scenarios S1-S8 of the connectivity check RTO/lifetime change.
+ * Regression scenarios S1-S5 of the connectivity check timing.
  *
- * S1-S5 (except S2) run with the default schedule scaled by 0.1 (500/1000/2000/2000/2000
- * ms -> 50/100/200/200/200 ms, lifetime 750 ms) so the ratios and retry
- * positions match production without slow tests. The default schedule itself
- * is checked in real time by
- * `tests/ice/connectivity-check-rto.test.ts` ("real time: the default UDP
- * policy ...").
+ * They run with the default timing scaled by 0.1 (a check every 20 ms,
+ * failure after 750 ms), so the ratios match production without slow tests.
+ * The default values themselves are checked by
+ * `tests/ice/connectivity-check-timing.test.ts`.
  *
- * Baseline measured on a temporary worktree of develop (`7ec2895b`, same
- * old schedule): default UDP checks send at 0 / 0.05 / 0.15 / 0.35 / 0.75 s
- * and fail at 1.55 s after 5 sends (4 retransmissions). See
- * `docs/design/connectivity-check-rto.md` for the measured outcome, elapsed
- * time and retransmission counts of each NAT-filter scenario. In particular,
- * both address-dependent NAT filters with a start offset alone recover via a
- * triggered check on develop; both sides exhausting their pairs (all pairs
- * FAILED, no check to trigger recovery) happens with both filters + offset +
- * an initial loss burst covering every send (1 s), and develop then fails at
- * the grace while this change connects. The S2 pair of tests below runs that
- * exact condition with both the develop schedule (must deadlock, measured
- * values: requestsSent 1 / 1, retransmissionsSent 8) and the new schedule
- * (must connect, without a FAILED pair); the real-time develop / branch measurements are in the
- * design doc section "S2 develop vs this change".
+ * develop (`7ec2895b`) sent at 0 / 0.05 / 0.15 / 0.35 / 0.75 s and failed at
+ * 1.55 s; its measured outcome of every scenario is in
+ * `docs/design/connectivity-check-timing.md`. The "develop timeout" tests
+ * below keep that 1.55 s with the new interval: they must fail (or need a
+ * check of the FAILED pair), so the scenarios do depend on the timeout.
  */
 const SCALE = 0.1;
-const RTO = {
-  initialMs: 500 * SCALE,
-  maxMs: 2000 * SCALE,
-  retransmissions: 4,
-};
+const TIMING = { intervalMs: 200 * SCALE, timeoutMs: 7500 * SCALE };
 
-describe("connectivity check lifetime scenarios", () => {
+/** Whether a pair of `connection` has been FAILED since this call. */
+function observeFailure(connection: Connection) {
+  let failed = false;
+  for (const pair of connection.candidatePairs) {
+    const updateState = pair.updateState.bind(pair);
+    pair.updateState = (state) => {
+      failed ||= state === CandidatePairState.FAILED;
+      updateState(state);
+    };
+  }
+  return () => failed;
+}
+
+describe("connectivity check timing scenarios", () => {
   test.each([0.5, 1.6, 3, 5])(
-    "S1: delayed answer of %s s connects as soon as the offerer checks, not at the next retransmission",
+    "S1: delayed answer of %s s connects once the offerer checks",
     async (delaySeconds) => {
       // Arrange: answerer (b) が先に check を始め、offerer (a) の NAT フィルタは
       // a が送るまで b からの受信を落とす。
       const { a, b, close } = await createLoopbackCheckPair({
-        connectivityCheckRto: RTO,
+        connectivityCheckTiming: TIMING,
       });
       try {
         filterUntilSent(a);
+        const bFailed = observeFailure(b);
         const bConnecting = b.connect();
         bConnecting.catch(() => {});
         await new Promise((resolve) =>
@@ -67,22 +66,22 @@ describe("connectivity check lifetime scenarios", () => {
           undefined,
         ]);
 
-        // Assert: a の check が b の triggered check を起こし、b は元の
-        // transaction の次の再送を待たずに 2 本目で接続する。所要時間は既定値の
-        // まま仮想時計で検証する (tests/ice/triggered-check.test.ts)。
+        // Assert: 両側が接続し、b は最初の check のまま失敗を経ていない。
+        // 所要時間は既定値のまま仮想時計で検証する
+        // (tests/ice/triggered-check.test.ts)。
         expect(a.state).toBe("connected");
         expect(b.state).toBe("connected");
-        expect(b.candidatePairs[0]!.requestsSent).toBe(2);
+        expect(bFailed()).toBe(false);
       } finally {
         await close();
       }
     },
   );
 
-  test("S1: a delayed answer beyond the check lifetime still connects within grace", async () => {
-    // Arrange: 10 s (scaled 1 s) は 0.75 s の寿命を超える。
+  test("S1: a delayed answer beyond the check timeout still connects within grace", async () => {
+    // Arrange: 10 s (scaled 1 s) は 0.75 s の期限を超える。
     const { a, b, close } = await createLoopbackCheckPair({
-      connectivityCheckRto: RTO,
+      connectivityCheckTiming: TIMING,
     });
     try {
       filterUntilSent(a);
@@ -108,53 +107,23 @@ describe("connectivity check lifetime scenarios", () => {
     }
   });
 
-  // develop (`7ec2895b`) の実測と同じ S2 条件 (両側 NAT フィルタ + 開始 0.2 s
-  // ずれ + 全送信を覆う 1 s の初期損失、grace 3 s) を 0.5 倍スケールで再現する。
-  // 最後の送信と損失終了の差が 0.1 倍では 5 ms しかなく、負荷で順序が逆転する。
-  const S2_SCALE = 0.5;
-  const S2_CONDITION = { offsetMs: 200 * S2_SCALE, burstMs: 1000 * S2_SCALE };
-  const S2_GRACE_SECONDS = 3 * S2_SCALE;
-
-  test("S2 baseline: the develop schedule deadlocks both sides under NAT filters, offset and an initial loss burst", async () => {
-    // Arrange: develop の 50/100/200/400/800 ms スケジュール (0.5 倍) を注入する。
+  test("S2: both sides behind NAT filters, with a start offset and an initial loss burst, connect after the burst", async () => {
+    // Arrange: develop が両側とも失敗した条件 (開始 0.2 s ずれ + 1 s の初期損失)
+    // を 0.5 倍で再現する。grace は 3 s 相当。
+    const scale = 0.5;
+    const condition = { offsetMs: 200 * scale, burstMs: 1000 * scale };
     const options = {
-      connectivityCheckRto: developConnectivityCheckRto(S2_SCALE),
-      incomingCheckTimeout: S2_GRACE_SECONDS,
-    };
-
-    // Act: S2 条件で両側が connect する。
-    const result = await runBothFilteredLossBurst(options, S2_CONDITION);
-
-    // Assert: develop の実測どおり、全送信がバーストに落ちて両側の pair が FAILED に
-    // なり、triggered check の起点がないまま grace で両側とも失敗する。
-    expect(result.statuses).toEqual(["rejected", "rejected"]);
-    expect(result.states).toEqual(["failed", "failed"]);
-    expect(
-      result.pairStates.every((state) => state === CandidatePairState.FAILED),
-    ).toBe(true);
-    // Assert: develop 実測と同じく各側 1 transaction (5 送信、再送 4 回ずつ) で尽きる。
-    expect(result.requestsSent).toEqual([1, 1]);
-    expect(result.retransmissionsSent).toBe(8);
-    // Assert: 失敗は寿命 (0.775 s) ではなく grace (1.5 s) の満了で起きる。
-    expect(result.elapsedMs).toBeGreaterThanOrEqual(S2_GRACE_SECONDS * 1000);
-    expect(result.elapsedMs).toBeLessThan(S2_GRACE_SECONDS * 1000 + 1000);
-  });
-
-  test("S2: the same condition connects with the new default schedule", async () => {
-    // Arrange: 新しい既定スケジュール (0.5 倍) と baseline と同じ grace を使う。
-    const options = {
-      connectivityCheckRto: {
-        ...RTO,
-        initialMs: 500 * S2_SCALE,
-        maxMs: 2000 * S2_SCALE,
+      connectivityCheckTiming: {
+        intervalMs: 200 * scale,
+        timeoutMs: 7500 * scale,
       },
-      incomingCheckTimeout: S2_GRACE_SECONDS,
+      incomingCheckTimeout: 3 * scale,
     };
 
-    // Act: baseline と同一の S2 条件で両側が connect する。
-    const result = await runBothFilteredLossBurst(options, S2_CONDITION);
+    // Act: 両側が connect する。
+    const result = await runBothFilteredLossBurst(options, condition);
 
-    // Assert: バースト後の再送が NAT を開き、両側が接続する。
+    // Assert: バースト後の check が NAT を開き、両側が接続する。
     expect(result.statuses).toEqual(["fulfilled", "fulfilled"]);
     expect(result.states).toEqual(["connected", "connected"]);
     expect(result.nominated.every((pair) => pair !== undefined)).toBe(true);
@@ -163,22 +132,17 @@ describe("connectivity check lifetime scenarios", () => {
         (state) => state === CandidatePairState.SUCCEEDED,
       ),
     ).toBe(true);
-    // Assert: b の再送が a に届いて pair が開き、FAILED を経ずに成立している
-    // (a は In-Progress のまま triggered check を送るので 2 本になりうる)。
-    expect(Math.max(...result.requestsSent)).toBeLessThanOrEqual(2);
-    expect(result.retransmissionsSent).toBeGreaterThan(0);
-    // Assert: 接続は最初の transaction の寿命 (7.5 s の 0.5 倍) 内に収まる。
-    expect(result.elapsedMs).toBeLessThan(
-      S2_CONDITION.offsetMs + 7500 * S2_SCALE,
-    );
+    // Assert: 損失が終わってから 1 間隔 + 往復分で接続する (上限は負荷の余裕込み)。
+    expect(result.elapsedMs).toBeGreaterThanOrEqual(condition.burstMs);
+    expect(result.elapsedMs).toBeLessThan(condition.burstMs + 1000);
   });
 
   test.each([1.0, 1.5, 2.5])(
-    "S3: high RTT of %s s over the UDP path succeeds within the check lifetime",
+    "S3: high RTT of %s s over the UDP path succeeds within the check timeout",
     async (rttSeconds) => {
       // Arrange: 両方向に片道 RTT/2 の遅延を入れる (0.1 倍スケール)。
       const { a, b, close } = await createLoopbackCheckPair({
-        connectivityCheckRto: RTO,
+        connectivityCheckTiming: TIMING,
       });
       try {
         const oneWayMs = (rttSeconds * 1000 * SCALE) / 2;
@@ -191,7 +155,7 @@ describe("connectivity check lifetime scenarios", () => {
           undefined,
         ]);
 
-        // Assert: 寿命内の RTT では両側が接続し、pair が成功している。
+        // Assert: 期限内の RTT では両側が接続し、pair が成功している。
         expect(a.state).toBe("connected");
         expect(b.state).toBe("connected");
         expect(
@@ -206,141 +170,99 @@ describe("connectivity check lifetime scenarios", () => {
   );
 
   test.each([0.8, 2, 4])(
-    "S4: an initial loss burst of %s s still connects with a later retransmission",
+    "S4: an initial loss burst of %s s still connects with a later check",
     async (burstSeconds) => {
       // Arrange: バースト時間を 0.1 倍し、両方向の送信をその間落とす。
       const { a, b, close } = await createLoopbackCheckPair({
-        connectivityCheckRto: RTO,
+        connectivityCheckTiming: TIMING,
       });
       try {
         const burstMs = burstSeconds * 1000 * SCALE;
         dropOutgoingStunFor(a, burstMs);
         dropOutgoingStunFor(b, burstMs);
 
-        // Act: バースト中も再送を続ける。
+        // Act: バースト中も check を続ける。
         await expect(Promise.all([a.connect(), b.connect()])).resolves.toEqual([
           undefined,
           undefined,
         ]);
 
-        // Assert: バースト後に送られた再送で接続し、再送が発生している。
+        // Assert: バースト後に送られた check で接続する。
         expect(a.state).toBe("connected");
         expect(b.state).toBe("connected");
-        const retransmissions = [
-          ...a.candidatePairs,
-          ...b.candidatePairs,
-        ].reduce((sum, pair) => sum + pair.retransmissionsSent, 0);
-        expect(retransmissions).toBeGreaterThan(0);
+        for (const pair of [...a.candidatePairs, ...b.candidatePairs]) {
+          expect(pair.requestsSent).toBeGreaterThan(1);
+        }
       } finally {
         await close();
       }
     },
   );
 
-  describe("develop schedule baseline (same conditions, develop schedule injected)", () => {
-    // develop の 50/100/200/400/800 ms スケジュール (0.1 倍) を注入し、設計文書の
-    // develop 実測表 (docs/design/connectivity-check-rto.md) の結果を同じ条件で固定する。
-    const DEVELOP_RTO = developConnectivityCheckRto(SCALE);
-    const BASELINE_GRACE_SECONDS = 2 * SCALE;
+  describe("develop timeout (1.55 s) under the same conditions", () => {
+    const DEVELOP_TIMEOUT = { ...TIMING, timeoutMs: 1550 * SCALE };
+    const GRACE_SECONDS = 2 * SCALE;
 
-    test("S1 baseline: a 1.6 s delayed answer needs a triggered check on develop", async () => {
+    test("S1 control: a 1.6 s delayed answer only connects through a check of the FAILED pair", async () => {
       // Arrange: S1 と同じく a の NAT フィルタを閉じ、b が先に check を始める。
       const { a, b, close } = await createLoopbackCheckPair({
-        connectivityCheckRto: DEVELOP_RTO,
+        connectivityCheckTiming: DEVELOP_TIMEOUT,
       });
       try {
         filterUntilSent(a);
+        const bFailed = observeFailure(b);
         const bConnecting = b.connect();
         bConnecting.catch(() => {});
-        await new Promise((resolve) => setTimeout(resolve, 1600 * SCALE));
+        await waitUntil(bFailed);
 
-        // Act: 寿命 (1.55 s 相当) を過ぎてから a が check を始める。
+        // Act: 期限 (1.55 s 相当) を過ぎてから a が check を始める。
         await expect(Promise.all([a.connect(), bConnecting])).resolves.toEqual([
           undefined,
           undefined,
         ]);
 
-        // Assert: develop では b の元 transaction が尽き、triggered check (2 本目) で
-        // 復帰する。
+        // Assert: b は失敗した pair への triggered check で復帰する。
         expect(b.state).toBe("connected");
-        expect(b.candidatePairs[0]!.requestsSent).toBeGreaterThanOrEqual(2);
       } finally {
         await close();
       }
     });
 
-    test("S3 baseline: an RTT of 2.5 s fails on develop", async () => {
-      // Arrange: 片道 RTT/2 の遅延を両方向に入れ、grace を 0.2 s (2 s 相当) にする。
+    test.each([
+      { name: "S3 control: an RTT of 2.5 s", rttMs: 2500, burstMs: 0 },
+      { name: "S4 control: a loss burst of 2 s", rttMs: 0, burstMs: 2000 },
+      { name: "S4 control: a loss burst of 4 s", rttMs: 0, burstMs: 4000 },
+    ])("$name fails", async ({ rttMs, burstMs }) => {
+      // Arrange: 遅延または初期損失を両方向に入れ、grace を 0.2 s (2 s 相当) にする。
       const { a, b, close } = await createLoopbackCheckPair({
-        connectivityCheckRto: DEVELOP_RTO,
-        incomingCheckTimeout: BASELINE_GRACE_SECONDS,
+        connectivityCheckTiming: DEVELOP_TIMEOUT,
+        incomingCheckTimeout: GRACE_SECONDS,
       });
       try {
-        const oneWayMs = (2500 * SCALE) / 2;
-        delayOutgoingStun(a, oneWayMs);
-        delayOutgoingStun(b, oneWayMs);
+        for (const agent of [a, b]) {
+          delayOutgoingStun(agent, (rttMs * SCALE) / 2);
+          if (burstMs > 0) dropOutgoingStunFor(agent, burstMs * SCALE);
+        }
 
         // Act: 両側から同時に check する。
         const results = await Promise.allSettled([a.connect(), b.connect()]);
 
-        // Assert: 応答が 1.55 s の寿命の後に届き、両側とも失敗する。
+        // Assert: 応答が期限に間に合わず、両側とも失敗する。
         expect(results.map((result) => result.status)).toEqual([
           "rejected",
           "rejected",
         ]);
-        expect(a.state).toBe("failed");
-        expect(b.state).toBe("failed");
+        expect([a.state, b.state]).toEqual(["failed", "failed"]);
       } finally {
         await close();
       }
     });
-
-    test.each([0.8, 2, 4])(
-      "S4 baseline: an initial loss burst of %s s fails on develop",
-      async (burstSeconds) => {
-        // Arrange: 両方向の送信をバーストの間落とし、grace を 0.2 s (2 s 相当) にする。
-        const { a, b, close } = await createLoopbackCheckPair({
-          connectivityCheckRto: DEVELOP_RTO,
-          incomingCheckTimeout: BASELINE_GRACE_SECONDS,
-        });
-        try {
-          // 最後の送信 (75 ms) と最短の損失終了 (80 ms) の差はわずか 5 ms。
-          // 全送信が落ちる条件なので、実ソケットの受信を待たず仮想時計で進める。
-          vi.useFakeTimers();
-          const burstMs = burstSeconds * 1000 * SCALE;
-          dropOutgoingStunFor(a, burstMs);
-          dropOutgoingStunFor(b, burstMs);
-
-          // Act: 両側から同時に check する。
-          const connecting = Promise.allSettled([a.connect(), b.connect()]);
-          await vi.advanceTimersByTimeAsync(BASELINE_GRACE_SECONDS * 1000 + 50);
-          const results = await connecting;
-
-          // Assert: 5 送信 (最後は 0.75 s) がすべてバーストに落ち、両側の pair が
-          // FAILED になって grace で失敗する (develop 実測: 再送 4 回ずつ)。
-          expect(results.map((result) => result.status)).toEqual([
-            "rejected",
-            "rejected",
-          ]);
-          const pairs = [...a.candidatePairs, ...b.candidatePairs];
-          expect(
-            pairs.every((pair) => pair.state === CandidatePairState.FAILED),
-          ).toBe(true);
-          expect(
-            pairs.reduce((sum, pair) => sum + pair.retransmissionsSent, 0),
-          ).toBe(8);
-        } finally {
-          vi.useRealTimers();
-          await close();
-        }
-      },
-    );
   });
 
-  test("S5: unreachable paths fail in finite time after lifetime and grace", async () => {
+  test("S5: unreachable paths fail in finite time after timeout and grace", async () => {
     // Arrange: 全経路で相手の check を落とし、grace を 1 秒にする。
     const { a, b, close } = await createLoopbackCheckPair({
-      connectivityCheckRto: RTO,
+      connectivityCheckTiming: TIMING,
       incomingCheckTimeout: 1,
     });
     try {
@@ -355,7 +277,7 @@ describe("connectivity check lifetime scenarios", () => {
       const results = await Promise.allSettled([a.connect(), b.connect()]);
       const elapsed = Date.now() - startedAt;
 
-      // Assert: 寿命 (0.75 s) + grace の範囲で有限時間に failed になる。
+      // Assert: 期限 (0.75 s) + grace の範囲で有限時間に failed になる。
       expect(results.map((result) => result.status)).toEqual([
         "rejected",
         "rejected",

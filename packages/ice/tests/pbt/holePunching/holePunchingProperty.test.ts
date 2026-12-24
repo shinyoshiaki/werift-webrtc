@@ -14,20 +14,20 @@ import {
 /**
  * UDP hole punching, RTT, seeded random loss and unreachable-path property.
  *
- * Every seed scales the default RTO schedule by 0.1 (500/1000/2000/2000/2000
- * ms becomes 50/100/200/200/200 ms, total lifetime 750 ms). Seeds cycle
+ * Every seed scales the default timing by 0.1 (a check every 20 ms, failure
+ * after 750 ms). Seeds cycle
  * through every mode, so the default CI seeds cover each one:
  * - S1 delayed answer: an address-dependent NAT filter on the offerer, the
  *   answerer starts first and the offerer starts later within its check
- *   lifetime;
+ *   timeout;
  * - S3 high RTT (1.0 / 1.5 / 2.5 s scaled): both directions delayed by half
  *   the RTT;
- * - S4 seeded random loss: each attempt-dropping pattern is drawn from the
- *   seed (at least one drop before the surviving attempt), applied
+ * - S4 seeded random loss: each request-dropping pattern is drawn from the
+ *   seed (at least one drop before the surviving request), applied
  *   symmetrically to both sides' outgoing Binding Requests, and the
- *   connection still succeeds through retransmissions;
+ *   connection still succeeds through a later request;
  * - S5 unreachable paths: every Binding Request is dropped, both sides'
- *   pairs fail and `connect()` rejects in finite time after the lifetime and
+ *   pairs fail and `connect()` rejects in finite time after the timeout and
  *   the 1 s grace.
  *
  * The fixed deterministic S1/S3/S4 burst-length tests live in
@@ -41,32 +41,27 @@ import {
  * checked in virtual time by `tests/pbt/triggeredCheck/`.
  */
 const SCALE = 0.1;
-const SCALED_RTO: IceOptions["connectivityCheckRto"] = {
-  initialMs: 500 * SCALE,
-  maxMs: 2000 * SCALE,
-  retransmissions: 4,
+const SCALED_TIMING: IceOptions["connectivityCheckTiming"] = {
+  intervalMs: 200 * SCALE,
+  timeoutMs: 7500 * SCALE,
 };
 
 const MODES = ["delay", "rtt", "loss", "unreachable"] as const;
 type Mode = (typeof MODES)[number];
 
 /**
- * Drop outgoing Binding Requests according to `pattern` at each
- * transaction's attempt index (0 = initial check, 1.. = retransmissions).
- * Both agents get the same pattern, so a surviving attempt lets both
- * original transactions complete.
+ * Drop the n-th Binding Request `connection` sends according to `pattern`
+ * (repeated).
  */
 function applyLossPattern(connection: Connection, pattern: boolean[]) {
   for (const protocol of (connection as unknown as { protocols: Protocol[] })
     .protocols) {
-    const attempts = new Map<string, number>();
+    let count = 0;
     const original = protocol.sendStun.bind(protocol);
     protocol.sendStun = async (...args: Parameters<Protocol["sendStun"]>) => {
       const [message, addr] = args;
       if (message.messageClass === classes.REQUEST) {
-        const count = attempts.get(message.transactionIdHex) ?? 0;
-        attempts.set(message.transactionIdHex, count + 1);
-        if (pattern[count % pattern.length]) return;
+        if (pattern[count++ % pattern.length]) return;
       }
       return original(message, addr);
     };
@@ -86,7 +81,7 @@ describe("UDP hole punching property", () => {
 
   test.each(cases)(
     title(
-      "delayed answer, high RTT, seeded random loss and unreachable paths behave as the RTO policy allows",
+      "delayed answer, high RTT, seeded random loss and unreachable paths behave as the check timing allows",
     ),
     async ({ seed }) => {
       const random = seededRandom(seed);
@@ -96,7 +91,7 @@ describe("UDP hole punching property", () => {
 
       // Arrange: 両側を loopback で集め、credential と候補を交換する。
       const { a, b, close } = await createLoopbackCheckPair(
-        { connectivityCheckRto: SCALED_RTO, ...extra },
+        { connectivityCheckTiming: SCALED_TIMING, ...extra },
         {},
       );
       try {
@@ -113,7 +108,7 @@ describe("UDP hole punching property", () => {
           // Act: 遅延した answer 相当で a も check を始める。
           await Promise.all([a.connect(), bConnecting]);
 
-          // Assert: 元の transaction / 遅れて開いた経路で接続する。
+          // Assert: 遅れて開いた経路で接続する。
           expect(a.state, replay(seed)).toBe("connected");
           expect(b.state, replay(seed)).toBe("connected");
           expect(a.nominated, replay(seed)).toBeDefined();
@@ -127,7 +122,7 @@ describe("UDP hole punching property", () => {
           // Act: 両側から同時に check する。
           await Promise.all([a.connect(), b.connect()]);
 
-          // Assert: 寿命内の RTT では両側が接続する。
+          // Assert: 期限内の RTT では両側が接続する。
           expect(a.state, replay(seed)).toBe("connected");
           expect(b.state, replay(seed)).toBe("connected");
           expect(
@@ -136,8 +131,8 @@ describe("UDP hole punching property", () => {
             ),
           ).toBe(true);
         } else if (mode === "loss") {
-          // Arrange S4: seed ごとに 5 回の試行の drop パターンを引き、
-          // 最初の試行は落とし、1〜4 回目の中に必ず 1 回は届く試行を残す。
+          // Arrange S4: seed ごとに 5 回の送信の drop パターンを引き、
+          // 最初の送信は落とし、1〜4 回目の中に必ず 1 回は届く送信を残す。
           const dropProbability = random.pick([0.25, 0.5, 0.75]);
           const survivor = random.int(1, 4);
           const pattern = Array.from({ length: 5 }, (_, index) =>
@@ -153,17 +148,15 @@ describe("UDP hole punching property", () => {
           applyLossPattern(a, pattern);
           applyLossPattern(b, pattern);
 
-          // Act: ランダムな drop の中でも再送を続ける。
+          // Act: ランダムな drop の中でも check を続ける。
           await Promise.all([a.connect(), b.connect()]);
 
-          // Assert: 生き残った試行と再送で接続する。
+          // Assert: 後の送信で接続する。
           expect(a.state, replay(seed)).toBe("connected");
           expect(b.state, replay(seed)).toBe("connected");
-          const retransmissions = [
-            ...a.candidatePairs,
-            ...b.candidatePairs,
-          ].reduce((sum, pair) => sum + pair.retransmissionsSent, 0);
-          expect(retransmissions, replay(seed)).toBeGreaterThan(0);
+          for (const pair of [...a.candidatePairs, ...b.candidatePairs]) {
+            expect(pair.requestsSent, replay(seed)).toBeGreaterThan(1);
+          }
         } else {
           // Arrange S5: すべての Binding Request を落とし、到達不能にする。
           const pattern = [true, true, true, true, true];
@@ -175,7 +168,7 @@ describe("UDP hole punching property", () => {
           pa.catch(() => {});
           pb.catch(() => {});
 
-          // Act: 寿命 + grace の後に両側が失敗するまで待つ。
+          // Act: 期限 + grace の後に両側が失敗するまで待つ。
           const results = await Promise.allSettled([pa, pb]);
           const elapsed = Date.now() - startedAt;
 

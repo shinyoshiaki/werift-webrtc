@@ -18,23 +18,20 @@ ignored.
 
 ***
 
-### connectivityCheckRto?
+### connectivityCheckTiming?
 
-> `optional` **connectivityCheckRto?**: [`ConnectivityCheckRtoOptions`](ConnectivityCheckRtoOptions.md)
+> `optional` **connectivityCheckTiming?**: [`ConnectivityCheckTimingOptions`](ConnectivityCheckTimingOptions.md)
 
-Timing of UDP connectivity checks (RFC 8445 §14.3). The default is
-`max(500ms, 20 × (Waiting + In-Progress), min(maxMs, 2 × RTT + 200ms))`:
-the load floor is not reduced by the 2000ms default cap (101 pairs give
-2020ms) and is exact for every realistic load up to Node's timer safety
-bound (2^31-1 ms rounded to 2,147,483,640ms at 107,374,182 pairs); beyond
-that or Infinity it saturates at the timer bound. Retransmissions are
-0..8 (default 4) and configured timer values clamp to 10s. The default
-schedule is 500/1000/2000/2000/2000ms (7.5s lifetime). TCP checks keep
-one send with a 3s timeout, regardless of this option.
+Timing of UDP connectivity checks. A pair is checked every `intervalMs`
+(default 200, stretched to 20 ms × the pairs still being checked) and
+fails after `timeoutMs` (default 7500) without an answer, also when the
+check nominates. This is the fixed interval of libwebrtc and pion/ice,
+not the backoff from 500 ms of RFC 8445 §14.3. TCP checks are sent once
+with a 3 s timeout, regardless of this option.
 
 #### See
 
-ConnectivityCheckRtoOptions
+ConnectivityCheckTimingOptions
 
 ***
 
@@ -212,8 +209,8 @@ renomination is not in use (see `renomination`).
   the agent nominates the best valid pair and never replaces it. If all responses
   are lost, it tries up to three USE-CANDIDATE transactions on that
   pair before rejecting connect(), independently of incomingCheckTimeout.
-  At low load and RTT with default UDP timing this takes about 22.5 s
-  (formerly 4.65 s) from the first nomination. A failed live re-check
+  With the default UDP timing (`connectivityCheckTiming`) this takes
+  about 22.5 s (formerly 4.65 s) from the first nomination. A failed live re-check
   of an accepted provisional path takes about 7.5 s, and up to 15 s
   while the peer's checks still arrive on it.
 

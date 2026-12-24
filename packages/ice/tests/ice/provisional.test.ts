@@ -2,7 +2,7 @@ import {
   checkProvisionalPair,
   createConnectedPair,
   expectDataFlows,
-  holdNextCheckResponse,
+  holdCheckResponses,
   provisionalGeneration,
   recordCheckRequests,
   sendRoleConflictCheck,
@@ -114,7 +114,7 @@ describe("provisional ICE generation", () => {
       // Arrange: provisional generation の check を 1 つ応答待ちにする。
       await stageProvisionalGeneration(a, b);
       const pair = provisionalGeneration(a)!.pairs[0];
-      const held = holdNextCheckResponse(pair);
+      const held = holdCheckResponses(pair);
       const check = checkProvisionalPair(a, pair);
 
       // Act: 応答待ちの間に replacement pranswer で remote 資格情報を置き換え、旧応答を受ける。

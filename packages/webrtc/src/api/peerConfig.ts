@@ -24,7 +24,7 @@ import {
 } from "../imports/dtls";
 import type {
   CandidatePair,
-  ConnectivityCheckRtoOptions,
+  ConnectivityCheckTimingOptions,
   IceFailoverOptions,
   Message,
   MessageIntegrityMode,
@@ -293,17 +293,15 @@ export interface PeerConfig {
    */
   iceIncomingCheckTimeout: number | undefined;
   /**
-   * Timing of UDP ICE connectivity checks (`IceOptions.connectivityCheckRto`,
-   * RFC 8445 §14.3). Defaults to `max(500ms, 20 × checklist load,
-   * min(maxMs, 2 × RTT + 200ms))`; the load floor is not cut by the 2000ms
-   * default cap (101 pairs give 2020ms) and is exact for every realistic load
-   * up to Node's timer safety bound (no artificial pair-count cap).
-   * Retransmissions are integer 0..8 (default 4), configured timer values
-   * clamp to 10s. TCP checks, consent and failover backup probes keep their
-   * own deadlines. A lifetime of about 7.5s also applies to nominations; see
-   * `iceNomination` for how long `"regular"` retries them.
+   * werift extension. Timing of UDP ICE connectivity checks
+   * (`IceOptions.connectivityCheckTiming`): a candidate pair is checked every
+   * `intervalMs` (default 200, stretched to 20ms × the pairs still being
+   * checked) and fails after `timeoutMs` (default 7500) without an answer.
+   * TCP checks, consent and failover backup probes keep their own deadlines.
+   * `timeoutMs` also applies to nominations; see `iceNomination` for how long
+   * `"regular"` retries them.
    */
-  iceConnectivityCheckRto: ConnectivityCheckRtoOptions | undefined;
+  iceConnectivityCheckTiming: ConnectivityCheckTimingOptions | undefined;
   /**
    * werift extension. With `iceNomination: "regular"`: milliseconds the
    * controlling ICE agent keeps checking before it nominates a candidate pair,
@@ -321,8 +319,7 @@ export interface PeerConfig {
    * `iceNominationDelayMs`. If its responses are lost it is retried on the
    * same pair for up to three transactions, then the ICE transport fails,
    * independently of `iceIncomingCheckTimeout`: about 22.5s after the first
-   * nomination at low load and RTT with the default
-   * `iceConnectivityCheckRto`.
+   * nomination with the default `iceConnectivityCheckTiming`.
    */
   iceNomination: "semi-aggressive" | "regular" | undefined;
   /**
@@ -1054,7 +1051,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     iceTurnConnectTimeout: undefined,
     iceGatheringCompletion: "blocking",
     iceIncomingCheckTimeout: undefined,
-    iceConnectivityCheckRto: undefined,
+    iceConnectivityCheckTiming: undefined,
     iceNominationDelayMs: undefined,
     iceNomination: undefined,
     iceRenomination: false,
@@ -1161,11 +1158,11 @@ function normalizePeerConfiguration(
     );
   }
 
-  if ("iceConnectivityCheckRto" in input) {
-    normalizedConfig.iceConnectivityCheckRto =
-      input.iceConnectivityCheckRto == undefined
+  if ("iceConnectivityCheckTiming" in input) {
+    normalizedConfig.iceConnectivityCheckTiming =
+      input.iceConnectivityCheckTiming == undefined
         ? undefined
-        : { ...input.iceConnectivityCheckRto };
+        : { ...input.iceConnectivityCheckTiming };
   }
 
   if ("sped" in input) {
@@ -1237,8 +1234,8 @@ export function clonePeerConfiguration(config: PeerConfig) {
     iceAdditionalHostAddresses: config.iceAdditionalHostAddresses
       ? [...config.iceAdditionalHostAddresses]
       : undefined,
-    iceConnectivityCheckRto: config.iceConnectivityCheckRto
-      ? { ...config.iceConnectivityCheckRto }
+    iceConnectivityCheckTiming: config.iceConnectivityCheckTiming
+      ? { ...config.iceConnectivityCheckTiming }
       : undefined,
     dtls: {
       ...config.dtls,
