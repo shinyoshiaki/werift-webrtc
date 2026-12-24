@@ -50,6 +50,11 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_ICE_DECIDE",
       seeds: 5000,
     },
+    turnTcpFallback: {
+      file: "tests/pbt/turnTcpFallback/turnTcpFallbackProperty.test.ts",
+      prefix: "WERIFT_ICE_TURN_TCP_FALLBACK",
+      seeds: 5000,
+    },
     failoverRules: {
       file: "tests/pbt/failoverRules/failoverRulesProperty.test.ts",
       prefix: "WERIFT_ICE_FAILOVER_RULES",

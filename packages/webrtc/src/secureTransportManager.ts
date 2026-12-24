@@ -252,6 +252,7 @@ export class SecureTransportManager {
       tcpPassive: this.config.iceTcpPassive,
       stunGatherTimeout: this.config.iceStunGatherTimeout,
       turnConnectTimeout: this.config.iceTurnConnectTimeout,
+      turnTcpFallbackDelayMs: this.config.iceTurnTcpFallbackDelayMs,
       incomingCheckTimeout: this.config.iceIncomingCheckTimeout,
       nominationDelayMs: this.config.iceNominationDelayMs,
       nomination: this.config.iceNomination,

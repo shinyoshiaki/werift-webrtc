@@ -28,6 +28,32 @@ reference TURN server over UDP, TCP, and TLS (`turns:`) control transports.
   one unless the Allocate was redirected, see below); the resolved endpoint
   is `TurnProtocol.serverEndpoint`.
 
+## TURN TCP fallback
+
+A `transport: "udp"` TURN server whose UDP allocation fails is tried over TCP
+on the same address. Without an answer UDP fails after about 6.4 seconds.
+`IceOptions.turnTcpFallbackDelayMs` (`PeerConfig.iceTurnTcpFallbackDelayMs` in
+`werift`) starts TCP earlier, for networks that block UDP:
+
+- `undefined` (default): TCP starts after the UDP failure. A negative or
+  non-finite value, or one above 2147483647, counts as `undefined`.
+- `0`: UDP and TCP start together. A positive value: TCP starts that many
+  milliseconds after UDP while UDP is still running, or at once when UDP
+  fails earlier. `500` is recommended: an authenticated allocation takes at
+  least two round trips, so a shorter delay may choose TCP on a working but
+  slow UDP path.
+- The first allocation that succeeds gives the server's only relay candidate;
+  the other attempt is cancelled. Both failing is reported once
+  (`onIceCandidateError`). `close()` and `restart()` cancel both attempts at
+  once.
+- Gathering does not return to UDP after TCP was chosen.
+- The server may keep the allocation of the cancelled attempt until its
+  lifetime ends (600 seconds requested): a cancelled client sends no Refresh
+  with lifetime 0.
+- A UDP entry gets no fallback while `turnServers` has a `transport: "tcp"`
+  entry with the same address (compared as text), username and password.
+  Gathering then still waits for the UDP entry to fail.
+
 ## TURN 300 (Try Alternate)
 
 An Allocate answered with `300 (Try Alternate)` is retried against its

@@ -1689,6 +1689,26 @@ Gather passive (listening) TCP host candidates. Defaults to true.
 Seconds to wait for a TURN TCP/TLS connection to be established.
 Defaults to 8 when undefined.
 
+##### iceTurnTcpFallbackDelayMs
+
+> **iceTurnTcpFallbackDelayMs**: `number` \| `undefined`
+
+werift extension. Milliseconds after the start of a `turn:` (UDP) URL's
+allocation at which its TCP fallback starts while UDP has not completed
+(`IceOptions.turnTcpFallbackDelayMs`). `undefined` (default): only once
+UDP failed, about 6.4 s where UDP is blocked; `0`: together with UDP.
+`500` is recommended for networks that may block UDP. A negative or
+non-finite value, or one above 2147483647, counts as `undefined`.
+
+The first allocation that succeeds gives the server's only relay
+candidate. Gathering does not return to UDP after TCP was chosen, so a
+slow UDP path may be relayed over TCP (an authenticated allocation takes
+at least two round trips), and the TURN server may keep the cancelled
+attempt's allocation until its lifetime ends. A UDP URL gets no fallback
+while the same server and credential are also configured with
+`?transport=tcp`. `setConfiguration()` changes it for the ICE transports
+created afterwards.
+
 ##### iceUseDefaultStunServer
 
 > **iceUseDefaultStunServer**: `boolean`

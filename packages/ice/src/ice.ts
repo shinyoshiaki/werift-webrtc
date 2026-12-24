@@ -307,13 +307,17 @@ export class Connection implements IceConnection {
    * - `serverReflexiveCandidate` (gathering): `protocol.close()`; otherwise
    *   it ends by its retransmission timeout, and `stale()` drops the
    *   candidate (or the failure) of an ended gather.
-   * - TURN client requests: the `closing` signal and `TurnProtocol.close()`.
+   * - TURN client requests: the `closing` signal and `TurnProtocol.close()`;
+   *   with `turnTcpFallbackDelayMs` a UDP server's allocations end by
+   *   `generationEnd`, which `restart()` aborts too.
    * Regression tests: `tests/ice/check-cancel.test.ts`.
    */
   private remoteChecks = new AbortController();
   private checkListDone = false;
   /** Aborted by close(): a TURN allocation still running is released. */
   private readonly closing = new AbortController();
+  /** Aborted when restart() replaces the current generation, and by close(). */
+  private generationEnd = new AbortController();
   /**
    * Results for connect() of the current generation. A restart replaces the
    * queue; a connect() of the replaced generation keeps the old one and
@@ -480,6 +484,7 @@ export class Connection implements IceConnection {
         : undefined,
     isGathering: (generation) => this.isGathering(generation),
     closing: () => this.closing.signal,
+    generationEnd: () => this.generationEnd.signal,
     ensureProtocol: (protocol) => this.ensureProtocol(protocol),
     pairLocalProtocol: (protocol) => this.pairLocalProtocol(protocol),
     appendLocalCandidate: (candidate) => this.appendLocalCandidate(candidate),
@@ -708,6 +713,8 @@ export class Connection implements IceConnection {
   async restart() {
     this.retainSelectedPairs();
     this.generation++;
+    this.generationEnd.abort();
+    this.generationEnd = new AbortController();
     this.abandonInFlightStunTransactions();
     this.remoteGeneration++;
 
@@ -2445,6 +2452,7 @@ export class Connection implements IceConnection {
     this.onGatheringError.complete();
     this.onIceServerReached.complete();
     this.closing.abort();
+    this.generationEnd.abort();
     this.releaseGenerationWaits();
     this.cancelChecks();
     this.provisionalChecklist.reset();

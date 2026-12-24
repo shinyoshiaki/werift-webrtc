@@ -522,7 +522,10 @@ export type TurnServerOptions = {
   address: Address;
   username: string;
   password: string;
-  /** Defaults to "udp" (with a TCP fallback when the UDP allocation fails). */
+  /**
+   * Defaults to "udp" (with a TCP fallback when the UDP allocation fails, or
+   * earlier with {@link IceOptions.turnTcpFallbackDelayMs}).
+   */
   transport?: "udp" | "tcp" | "tls";
   /**
    * The application's names (URLs) for this server. Metadata only: the
@@ -631,6 +634,33 @@ export interface IceOptions {
    */
   turnConnectTimeout?: number;
   /**
+   * Milliseconds after the start of a TURN server's UDP allocation at which
+   * the TCP fallback starts while UDP has not completed. Applies to the
+   * `transport: "udp"` entries of `turnServers`.
+   *
+   * - `undefined` (default): TCP starts only once UDP failed, about 6.4 s
+   *   where UDP is not answered.
+   * - `0`: UDP and TCP start together.
+   * - a positive value: UDP goes on beside TCP; UDP failing earlier starts
+   *   TCP at once. `500` is recommended: an authenticated allocation takes at
+   *   least two round trips, so a delay below twice the round-trip time may
+   *   choose TCP although UDP works.
+   *
+   * A negative or non-finite value, or one above 2147483647, counts as
+   * `undefined`. The first allocation that succeeds gives the server's only
+   * relay candidate and the other attempt is cancelled. Gathering does not
+   * return to UDP after TCP was chosen, so a slow UDP path may be relayed
+   * over TCP until the next ICE restart. The TURN server may keep the
+   * cancelled attempt's allocation until its lifetime ends (600 s requested).
+   *
+   * A UDP entry gets no fallback while `turnServers` also has a
+   * `transport: "tcp"` entry of the same address (compared as text),
+   * username and password: that entry allocates over TCP by itself, and
+   * gathering waits for both.
+   * @see tests/ice/turn-tcp-fallback-delay.test.ts
+   */
+  turnTcpFallbackDelayMs?: number;
+  /**
    * With `nomination: "regular"`: milliseconds the controlling agent keeps
    * checking before it nominates (RFC 8445 §8.1.1 regular nomination). The
    * default semi-aggressive nomination does not wait. Counted from the later of the first
@@ -722,8 +752,12 @@ export interface IceOptions {
    * fails or times out does not stop the others. Gathering ends when the
    * slowest allocation completes or fails (`turnConnectTimeout` bounds a
    * TCP/TLS connection, the STUN transaction timeout an unanswered request).
-   * `turnTlsOptions`, `turnUdpFamily`, `turnConnectTimeout`, `portRange` and
-   * `interfaceAddresses` apply to every TURN server.
+   * The allocation of a UDP server includes its TCP fallback, which follows
+   * the UDP failure; with `turnTcpFallbackDelayMs` it completes with the
+   * first of the two that succeeds.
+   * `turnTlsOptions`, `turnUdpFamily`, `turnConnectTimeout`,
+   * `turnTcpFallbackDelayMs`, `portRange` and `interfaceAddresses` apply to
+   * every TURN server.
    *
    * Merged with the deprecated `turnServer` / `turnUsername` /
    * `turnPassword` / `turnTransport`: the singular one comes first,
