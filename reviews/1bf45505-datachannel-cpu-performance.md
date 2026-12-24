@@ -51,6 +51,17 @@ UDP データグラム数は、バンドリングで約 25 % 減ります。
 
 計測は x86 の共有ホストで行いました。Pi 3A+ の実機では測っていません。
 
+### 受け入れテスト（パケットあたりの処理が減ったことは、ここだけ見れば確認できます）
+
+[packetCost.acceptance.test.ts](review-file:packages/webrtc/tests/datachannel/packetCost.acceptance.test.ts) は、実際の 2 ピアでロボットと同じ設定のチャネルを使います。
+
+| テスト | 確認すること | 変更前 → 変更後 |
+| --- | --- | --- |
+| 1 件ずつの往復（DTLS 1.2 / 1.3） | 返信がすべて届き、鍵の変換が起きず、返信側の SACK が返信に同乗する | 50 往復で、鍵の変換 399 / 798 → 0 回、データグラム 199 → 150 |
+| 続けて送信 | 40 件がすべて届き、まとめて送られる | データグラム 79 → 14 |
+
+実行: `cd packages/webrtc && npx vitest run tests/datachannel/packetCost.acceptance.test.ts`（数秒）。変更前のコードでは 3 件とも失敗し、鍵の再利用、SACK の同梱、DATA の連結、受信側の配送を 1 か所ずつ壊しても失敗します（チケット 6.30）。CPU % はこのテストでは判定しません。RATE=200 の目標は上のとおり未達です。
+
 ## 2. 全体マップ
 
 <style>
