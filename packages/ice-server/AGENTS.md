@@ -21,6 +21,8 @@ Instructions for coding agents working in `packages/ice-server`.
 7. Keep the Chrome harness dependency bootstrap cache-friendly and non-auditing so package tests do not spend the CI timeout on repeated registry audits.
 8. Files whose line 1 starts with `// werift:sans-io` follow root `AGENTS.md` Do 14 (Sans-I/O modules); the marker is the list of such files.
 
+9. The protocol compares addresses as text. Text made from a message (`bufferToIpAddress`) must equal what Node.js reports for a socket; `tests/pbt/ipText` checks it. Property tests follow `packages/pbt/README.md` and are listed in `tests/pbt/suites.ts`.
+
 ## Don't
 
 * Do not move package-specific browser interop tests into the repository-root `e2e` app.
@@ -34,6 +36,7 @@ Instructions for coding agents working in `packages/ice-server`.
 | ----------------------- | -------------------------------------------- |
 | build package           | `npm run build`                              |
 | test package            | `npm test`                                   |
+| deep property search    | `npm run pbt:deep`                           |
 | type-check package      | `npm run type`                               |
 | run package Chrome E2E  | `npm run chrome-e2e`                         |
 | run harness directly    | `cd chrome-e2e && npm run ci:silent`         |
