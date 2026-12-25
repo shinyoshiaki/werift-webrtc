@@ -1481,6 +1481,36 @@ Prefer turn URL transport parameters or turnTransport.
 
 > **iceCandidatePoolSize**: `number`
 
+##### iceConnectivityCheckTiming
+
+> **iceConnectivityCheckTiming**: \{ `intervalMs?`: `number`; `timeoutMs?`: `number`; \} \| `undefined`
+
+###### Union Members
+
+###### Type Literal
+
+\{ `intervalMs?`: `number`; `timeoutMs?`: `number`; \}
+
+###### intervalMs?
+
+> `optional` **intervalMs?**: `number`
+
+Milliseconds between two checks of one pair. Defaults to 200. The
+interval is never shorter than 20 ms × the pairs still being checked, so
+a checklist repeats about one check per 20 ms, however many pairs it has.
+
+###### timeoutMs?
+
+> `optional` **timeoutMs?**: `number`
+
+Milliseconds a pair is checked without an answer before it fails.
+Defaults to 7500. An answer to any of the checks sent in that time is
+accepted, so it is also the largest RTT a pair can have.
+
+***
+
+`undefined`
+
 ##### iceFailover
 
 > **iceFailover**: [`IceFailoverOptions`](../interfaces/IceFailoverOptions.md) \| `undefined`
@@ -1616,7 +1646,10 @@ ICE peer (`IceOptions.nomination`). `"semi-aggressive"` (default when
 undefined, as Chrome): the first pair whose check succeeds is selected at
 once and a higher-priority pair that succeeds later replaces it.
 `"regular"`: RFC 8445 regular nomination, one nomination after
-`iceNominationDelayMs`.
+`iceNominationDelayMs`. If its responses are lost it is retried on the
+same pair for up to three transactions, then the ICE transport fails,
+independently of `iceIncomingCheckTimeout`: about 22.5s after the first
+nomination with the default `iceConnectivityCheckTiming`.
 
 ##### iceNominationDelayMs
 
