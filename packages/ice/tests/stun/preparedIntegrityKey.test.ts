@@ -83,9 +83,10 @@ describe("prepared STUN integrity key", () => {
       // Act: 2 つの ICE agent を接続する
       const { a, b } = await createConnectedPair();
       try {
-        const keys = request.mock.calls
-          .map((args) => args[2])
-          .filter((key) => key !== undefined);
+        const signed = request.mock.calls.filter(
+          (args) => args[2] !== undefined,
+        );
+        const keys = signed.map((args) => args[2]);
 
         // Assert: 鍵は毎回新しい Buffer で、相手のパスワードの UTF-8 バイト列
         expect(keys.length).toBeGreaterThan(0);
@@ -96,6 +97,12 @@ describe("prepared STUN integrity key", () => {
           );
         }
         expect(new Set(keys).size).toBe(keys.length);
+        // Assert: どの要求にも同じバイト列の前計算鍵が添えられている
+        for (const [, , key, options] of signed) {
+          expect(
+            (options as TransactionRequestOptions).preparedIntegrityKey?.bytes,
+          ).toEqual(key);
+        }
       } finally {
         await Promise.all([a.close(), b.close()]);
       }
