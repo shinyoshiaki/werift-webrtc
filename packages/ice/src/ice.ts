@@ -3272,8 +3272,7 @@ export class Connection implements IceConnection {
       const outcome = await new PairCheck({
         pair,
         integrityKey: Buffer.from(remotePassword, "utf8"),
-        // Spread: `PairCheck` signs with the prepared key if it takes one.
-        ...{ preparedIntegrityKey: this.stunKeys.get(remotePassword) },
+        preparedIntegrityKey: this.stunKeys.get(remotePassword),
         signal,
         build: () =>
           this.isStaleConnectivityCheck(pair, generation) ? undefined : build(),

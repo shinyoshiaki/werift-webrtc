@@ -471,8 +471,7 @@ export class ProvisionalChecklist {
     const outcome = await new PairCheck({
       pair,
       integrityKey: Buffer.from(remotePassword, "utf8"),
-      // Spread: `PairCheck` signs with the prepared key if it takes one.
-      ...{ preparedIntegrityKey: this.host.integrityKey?.(remotePassword) },
+      preparedIntegrityKey: this.host.integrityKey?.(remotePassword),
       signal: generation.checks.signal,
       build,
       integrityAlgorithm: this.host.messageIntegrity(),
