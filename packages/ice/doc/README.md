@@ -85,6 +85,44 @@ An Allocate answered with `300 (Try Alternate)` is retried against its
   Allocate, including the resolved IP of a configured host name, `too-many-redirects` beyond `maxAllocateRedirects` (default 3),
   or `unsupported-transport`).
 
+## Connectivity check timing
+
+UDP connectivity checks (live and provisional checklists) are sent at a fixed
+interval, as in libwebrtc and pion/ice, not with the exponential backoff of
+RFC 8445 §14.3:
+
+- A pair is checked every 200 ms until it answers and fails after 7.5 s. The
+  interval is stretched to 20 ms × the pairs still being checked (40 pairs:
+  800 ms), so many pairs do not send faster; the timeout is not.
+- Every check is a new transaction, counted in `requestsSent`. Its RTT is
+  exact, and an answer slower than the interval is still accepted.
+- A check from the peer on a pair whose own check is in flight triggers the
+  next check at once (RFC 8445 §7.3.1.4). A pair that receives checks but
+  never an answer fails within twice the timeout.
+- TCP checks are unchanged: one send with a 3 s timeout.
+- Override with `IceOptions.connectivityCheckTiming` (`intervalMs`,
+  `timeoutMs`, at most 60 s each; `PeerConfig.iceConnectivityCheckTiming` in
+  `werift`). For example, `{ timeoutMs: 15_000 }` waits as long as libwebrtc.
+
+### How long connection and recovery can take
+
+By default an unanswered UDP pair fails after 7.5 s, formerly 1.55 s. With no reachable pair, the 30 s incoming-check grace runs
+from the start of `connect()`, alongside the checks. With
+`incomingCheckTimeout: 0`, a single unreachable pair costs the full 7.5 s.
+
+With `nomination: "regular"`, the controlling agent retries the same pair
+if the peer may already have selected it. Losing all replies to the first
+USE-CANDIDATE transaction costs 7.5 s before the next attempt. Losing all
+three causes rejection after about 22.5 s from the first nomination
+(previously 4.65 s), even with default grace. A failed live re-check of an
+accepted provisional path costs about 7.5 s, and up to
+15 s while the peer's checks still arrive on it.
+
+Backup probes retain their deadlines. A restored path can take about 6 s
+longer to rediscover when an ordinary connectivity check times out before
+the next retry. At the longest retry interval, that sequence can take
+7.5 s + 16 s. See `docs/design/connectivity-check-timing.md` for measurements.
+
 ## MESSAGE-INTEGRITY-SHA256 (RFC 8489)
 
 Connectivity checks and consent requests use the ICE short-term credential

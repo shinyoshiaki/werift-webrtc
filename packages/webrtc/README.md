@@ -263,6 +263,21 @@ timeouts are unchanged: a slow TURN server is still waited for, only not by
 `setLocalDescription()`. `createAnswer()` still gathers a new BUNDLE owner
 transport that a renegotiation needs before it returns.
 
+A UDP candidate pair is checked every 200 ms, as in libwebrtc and pion/ice
+(stretched to 20 ms × the pairs still being checked), and fails after 7.5 s
+without an answer, instead of five sends in 1.55 s (details in
+`packages/ice/README.md`). A check from the peer triggers the next check at
+once, so a delayed answer or a late NAT opening costs no extra wait. The
+werift extension `iceConnectivityCheckTiming` (`intervalMs`, `timeoutMs`)
+overrides both values. TCP checks, consent,
+backup probes, gathering and TURN allocation and refresh keep their deadlines.
+With `iceNomination: "regular"`, losing all replies to three UDP nomination
+transactions delays failure from about 4.65 s to 22.5 s after nomination
+starts, even with default grace. A failed re-check of an accepted
+provisional path takes about 7.5 s, and up to 15 s while the peer's checks
+still arrive on it. Rediscovery of a restored alternative path
+can take about 6 s longer if a pending connectivity check times out first.
+
 A peer that cannot trickle is simplest with `"blocking"`. With
 `"standard"` it waits until every transport of the description ended its
 gathering and sends the complete description then. Each transport's
