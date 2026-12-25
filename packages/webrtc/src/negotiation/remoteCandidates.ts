@@ -1,6 +1,7 @@
+import { isSupportedMediaKind } from "../const";
 import { createWebRtcDomException } from "../errors";
 import type { NegotiationTransaction } from "../negotiationTransaction";
-import type { SessionDescription } from "../sdp";
+import type { MediaDescription, SessionDescription } from "../sdp";
 import type { SDPManager } from "../sdpManager";
 import type { SecureTransportManager } from "../secureTransportManager";
 import type { RTCDtlsTransport } from "../transport/dtls";
@@ -169,13 +170,18 @@ export class RemoteCandidates {
       return;
     }
     if (stageOnly) {
+      const carrierMids =
+        appliedCandidate.kind === "candidate" && appliedCandidate.alreadyShared
+          ? []
+          : appliedCandidate.mediaIndices.map((index) =>
+              this.carrierMidOf(
+                remoteDescription,
+                remoteDescription.media[index],
+              ),
+            );
       const targets = new Set(
-        appliedCandidate.mediaIndices
-          .map((index) =>
-            this.negotiation.transportByMid.get(
-              remoteDescription.media[index]?.rtp.muxId ?? "",
-            ),
-          )
+        carrierMids
+          .map((mid) => this.negotiation.transportByMid.get(mid))
           .filter(
             (transport): transport is RTCDtlsTransport =>
               !!transport &&
@@ -203,12 +209,9 @@ export class RemoteCandidates {
         this.host.signalingState() === "have-remote-pranswer"
       ) {
         const provisional = new Set(
-          appliedCandidate.mediaIndices
+          carrierMids
             .map(
-              (index) =>
-                this.topology.currentTransportForMid(
-                  remoteDescription.media[index]?.rtp.muxId ?? "",
-                )?.iceTransport,
+              (mid) => this.topology.currentTransportForMid(mid)?.iceTransport,
             )
             .filter(
               (transport): transport is RTCIceTransport =>
@@ -251,6 +254,18 @@ export class RemoteCandidates {
   }
 
   /**
+   * MID of the m-line whose transport takes the candidates of `media`
+   * (`candidateCarrierOf`), `""` when no transport does.
+   */
+  private carrierMidOf(
+    description: SessionDescription,
+    media: MediaDescription | undefined,
+  ) {
+    const carrier = media && this.secure.candidateCarrier(description, media);
+    return carrier?.rtp.muxId ?? "";
+  }
+
+  /**
    * A re-offer or pranswer that keeps the current transports may still carry
    * new candidates or end-of-candidates for an m-line whose ufrag is
    * unchanged. They belong to the live generation too, so they reach the live
@@ -261,10 +276,11 @@ export class RemoteCandidates {
     const current = this.sdp.currentRemoteDescription;
     if (!current) return;
     const shared = [...proposal.media.entries()].filter(([, media]) => {
-      if (media.port === 0) return false;
-      const prepared = this.negotiation.transportByMid.get(
-        media.rtp.muxId ?? "",
-      );
+      const mid = this.carrierMidOf(proposal, media);
+      if (isSupportedMediaKind(media.kind) ? media.port === 0 : !mid) {
+        return false;
+      }
+      const prepared = this.negotiation.transportByMid.get(mid);
       return !(
         prepared &&
         this.negotiation.isPendingOnlyTransport(prepared.iceTransport.id)
@@ -274,12 +290,18 @@ export class RemoteCandidates {
     // then end-of-candidates from any m-line, since it ends the shared
     // generation for the whole group.
     for (const [index, media] of shared) {
-      if (this.topology.isBundledNonTag(proposal, media.rtp.muxId)) continue;
+      if (
+        isSupportedMediaKind(media.kind) &&
+        this.topology.isBundledNonTag(proposal, media.rtp.muxId)
+      ) {
+        continue;
+      }
       for (const candidate of media.iceCandidates) {
         await this.deliverSameGenerationCandidate(proposal, current, {
           kind: "candidate",
           candidate,
           mediaIndices: [index],
+          alreadyShared: false,
         });
       }
     }
@@ -304,11 +326,12 @@ export class RemoteCandidates {
       // The current description is laid out on the committed transports:
       // only the live generation that ended on a transport counts (a pending
       // restart ufrag on the same transport is still open).
-      const transportFor = (mid: string) =>
-        this.topology.liveTransportForMid(mid)?.iceTransport;
+      const transportFor = (media: MediaDescription | undefined) =>
+        this.topology.liveTransportForMid(this.carrierMidOf(sdp, media))
+          ?.iceTransport;
       const ended = completed.flatMap((index) => {
         const media = sdp.media[index];
-        const transport = transportFor(media?.rtp.muxId ?? "");
+        const transport = transportFor(media);
         const ufrag = media?.iceParams?.usernameFragment;
         return transport?.connection.remoteCandidatesEnd &&
           transport.connection.remoteUsername === ufrag
@@ -316,7 +339,7 @@ export class RemoteCandidates {
           : [];
       });
       for (const media of sdp.media) {
-        const transport = transportFor(media.rtp.muxId ?? "");
+        const transport = transportFor(media);
         if (
           ended.some(
             (generation) =>
@@ -366,6 +389,10 @@ export class RemoteCandidates {
    * ufrag belongs to the live ICE generation as well. Besides the pending SDP,
    * it is recorded in the current SDP and handed to the live checklist once,
    * so the committed session can use it while the proposal is pending.
+   *
+   * One on an m-line of an unsupported media type belongs to the generation of
+   * its carrier (`candidateCarrierOf`); it is recorded on its own m-line, or
+   * on the carrier's when the current session does not have that m-line.
    */
   private async deliverSameGenerationCandidate(
     pending: SessionDescription,
@@ -375,11 +402,12 @@ export class RemoteCandidates {
     >,
   ) {
     for (const index of applied.mediaIndices) {
-      const mid = pending.media[index]?.rtp.muxId;
-      const ufrag = pending.media[index]?.iceParams?.usernameFragment;
-      const currentMedia = current.media.find(
-        (media) => media.rtp.muxId === mid,
-      );
+      const proposed = pending.media[index];
+      const mid = this.carrierMidOf(pending, proposed);
+      const ufrag = proposed?.iceParams?.usernameFragment;
+      const currentMedia = mid
+        ? current.media.find((media) => media.rtp.muxId === mid)
+        : undefined;
       const iceTransport = mid
         ? this.topology.currentTransportForMid(mid)?.iceTransport
         : undefined;
@@ -406,14 +434,29 @@ export class RemoteCandidates {
         continue;
       }
       const text = applied.candidate.toJSON().candidate;
+      const recorded =
+        current.media.find(
+          (media) =>
+            media.rtp.muxId === proposed.rtp.muxId &&
+            media.iceParams?.usernameFragment === ufrag,
+        ) ?? currentMedia;
       if (
-        currentMedia.iceCandidates.some(
+        recorded.iceCandidates.some(
           (existing) => existing.toJSON().candidate === text,
         )
       ) {
         continue;
       }
-      currentMedia.iceCandidates.push(applied.candidate);
+      recorded.iceCandidates.push(applied.candidate);
+      if (
+        this.secure.isCandidateAlreadyShared(
+          current,
+          recorded,
+          applied.candidate,
+        )
+      ) {
+        continue;
+      }
       iceTransport.deliverRemoteCandidate(applied.candidate);
     }
   }

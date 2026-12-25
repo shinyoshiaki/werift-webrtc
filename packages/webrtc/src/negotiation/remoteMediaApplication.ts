@@ -1,4 +1,5 @@
 import type { TransceiverPairing } from "../api/peerConfig";
+import { isSupportedMediaKind } from "../const";
 import type {
   RTCRtpTransceiver,
   RtpRouter,
@@ -22,6 +23,7 @@ import {
   matchRemoteTransceiver,
   type PairingView,
 } from "./transceiverPairing";
+import { candidateCarrierOf, groupTagOf } from "./unsupportedMedia";
 
 type RemoteMediaEntry = {
   remoteMedia: MediaDescription;
@@ -194,8 +196,9 @@ export class RemoteMediaApplication {
         }
         return { remoteMedia, index: i, sctpTransport };
       }
-      if (!["audio", "video"].includes(remoteMedia.kind)) {
-        throw new Error("invalid media kind");
+      // An unsupported media type is rejected (port 0) without a transceiver.
+      if (!isSupportedMediaKind(remoteMedia.kind)) {
+        return { remoteMedia, index: i };
       }
       let transceiver = this.findTransceiver(remoteMedia, i, associated);
       if (!transceiver) {
@@ -323,10 +326,10 @@ export class RemoteMediaApplication {
       // only at the commit. New members join their group tag's transport.
       for (const group of bundleGroups) {
         const members = membersOf(group);
+        const tagMid = groupTagOf(remoteSdp, group);
         const tag =
-          members.find(
-            (entry) => entry.remoteMedia.rtp.muxId === group.items[0],
-          ) ?? members[0];
+          members.find((entry) => entry.remoteMedia.rtp.muxId === tagMid) ??
+          members[0];
         const shared = tag && ownerOf(tag)!.dtlsTransport;
         for (const entry of members) {
           const owner = ownerOf(entry)!;
@@ -354,10 +357,9 @@ export class RemoteMediaApplication {
       const members = membersOf(group);
       if (members.length === 0) continue;
       // The tag's transport first, then any other member's.
+      const tagMid = groupTagOf(remoteSdp, group);
       const preferred = [
-        ...members.filter(
-          (entry) => entry.remoteMedia.rtp.muxId === group.items[0],
-        ),
+        ...members.filter((entry) => entry.remoteMedia.rtp.muxId === tagMid),
         ...members,
       ];
       let shared = preferred
@@ -500,6 +502,25 @@ export class RemoteMediaApplication {
       }
     }
 
+    const acceptedMedia = new Set(
+      [...accepted].map(({ remoteMedia }) => remoteMedia),
+    );
+    // The rejected m-lines of an unsupported media type whose candidates
+    // belong to the transport of another m-line, by that m-line.
+    const carriedBy = new Map<MediaDescription, MediaDescription[]>();
+    for (const media of remoteSdp.media) {
+      const carrier = candidateCarrierOf(
+        remoteSdp,
+        media,
+        this.sdp.bundlePolicy,
+        (member) => !acceptedMedia.has(member),
+      );
+      if (!carrier || carrier === media) continue;
+      const carried = carriedBy.get(carrier) ?? [];
+      carried.push(media);
+      carriedBy.set(carrier, carried);
+    }
+
     for (const entry of entries) {
       const { remoteMedia } = entry;
       const owner = ownerOf(entry);
@@ -530,6 +551,7 @@ export class RemoteMediaApplication {
       const iceTransport = dtlsTransport.iceTransport;
       const bundledNonTag = !!group && groupParamSources.get(group) !== entry;
       const ownsGeneration = !preserveCurrentTransport || !!pendingTransport;
+      const carried = carriedBy.get(remoteMedia) ?? [];
 
       plan.transportUpdates.push(async () => {
         if (remoteMedia.iceParams && ownsGeneration && !bundledNonTag) {
@@ -576,11 +598,25 @@ export class RemoteMediaApplication {
         // # add ICE candidates
         if (ownsGeneration && !bundledNonTag) {
           remoteMedia.iceCandidates.forEach(iceTransport.addRemoteCandidate);
+          const added = new Set(
+            remoteMedia.iceCandidates.map((c) => c.toJSON().candidate),
+          );
+          for (const candidate of carried.flatMap(
+            (media) => media.iceCandidates,
+          )) {
+            const text = candidate.toJSON().candidate;
+            if (added.has(text)) continue;
+            added.add(text);
+            iceTransport.addRemoteCandidate(candidate);
+          }
         }
 
         // End-of-candidates ends the shared generation whichever BUNDLE
         // m-line carries it; it runs after every m-line's candidates.
-        if (remoteMedia.iceCandidatesComplete && ownsGeneration) {
+        if (
+          ownsGeneration &&
+          [remoteMedia, ...carried].some((media) => media.iceCandidatesComplete)
+        ) {
           plan.endOfCandidates.push(iceTransport);
         }
 
