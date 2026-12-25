@@ -1,11 +1,26 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { CipherSuite } from "../cipher/const";
-import type { DtlsContext } from "../context/dtls";
 import { HandshakeType } from "../handshake/const";
 import { DTLS12_HVR_COOKIE_MAX_LENGTH } from "../handshake/extensions/cookie";
 import type { Handshake } from "../typings/domain";
 import { DtlsPlaintext } from "./message/plaintext";
 
 export type Message = { type: number; fragment: Buffer };
+
+/**
+ * The DTLS 1.2 association state the record builder reads and advances.
+ * `DtlsContext` satisfies it structurally; taking `DtlsContext` itself would
+ * pull its transport into the scriptc `--lib` graph.
+ */
+export interface Dtls12RecordState {
+  options: { mtu?: number };
+  version: { major: number; minor: number };
+  epoch: number;
+  sequenceNumber: number;
+  lastFlight: Handshake[];
+  nextRecordSequenceNumber(epoch?: number): number;
+}
 
 /** Default `Options.mtu` (UDP payload bytes), as the DTLS 1.3 carrier. */
 export const DTLS12_DEFAULT_DATAGRAM_SIZE = 1200;
@@ -32,7 +47,7 @@ export const UDP_MAX_PAYLOAD = 65_507;
 const DTLS12_MAX_PLAINTEXT = 2 ** 14;
 
 // Test: tests/pbt/recordPacking/recordPackingProperty.test.ts "DTLS 1.2 flight records packed into datagrams (property)"
-export const dtls12MaxFragmentLength = (dtls: DtlsContext) =>
+export const dtls12MaxFragmentLength = (dtls: Dtls12RecordState) =>
   Math.max(
     1,
     Math.min(
@@ -75,11 +90,11 @@ export const assertDtls12Mtu = (mtu: number | undefined) => {
 };
 
 // Test: tests/record/builder.test.ts "the datagram size is capped to the UDP maximum payload"
-export const dtls12DatagramSize = (dtls: DtlsContext) =>
+export const dtls12DatagramSize = (dtls: Dtls12RecordState) =>
   Math.min(dtls.options.mtu ?? DTLS12_DEFAULT_DATAGRAM_SIZE, UDP_MAX_PAYLOAD);
 
 export const createFragments =
-  (dtls: DtlsContext) => (handshakes: Handshake[]) => {
+  (dtls: Dtls12RecordState) => (handshakes: Handshake[]) => {
     dtls.lastFlight = handshakes;
     const maxFragmentLength = dtls12MaxFragmentLength(dtls);
 
@@ -93,7 +108,7 @@ export const createFragments =
   };
 
 export const createPlaintext =
-  (dtls: DtlsContext) =>
+  (dtls: Dtls12RecordState) =>
   (fragments: Message[], recordSequenceNumber: number) => {
     return fragments.map((msg) => {
       const plaintext = new DtlsPlaintext(
@@ -141,7 +156,7 @@ export const packDatagrams = (records: Buffer[], maxSize: number) => {
 // Test: tests/e2e/self12_record_sequence.test.ts "every record has its own epoch / sequence number: fragments, retransmissions, a resent Flight6 and application data"
 // Test: tests/e2e/self12_record_sequence.test.ts "a peer with a replay window answers the retransmitted Flight5 when the server's Flight6 is lost"
 export const serializeFlightRecords = (
-  dtls: DtlsContext,
+  dtls: Dtls12RecordState,
   datagram: FlightDatagram,
   protect: (record: DtlsPlaintext) => Buffer,
 ) =>

@@ -1,0 +1,75 @@
+//! Resident memory while drivers start and stop, and while sessions come and go.
+
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+use werift::{outputs, Library, Transport, TurnInput, TurnServer, TurnServerDriver};
+
+fn rss_kib() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+fn main() {
+    let config = common::config();
+    let cycle = |n: usize| {
+        for _ in 0..n {
+            drop(TurnServerDriver::spawn(&config).unwrap());
+        }
+    };
+    cycle(200);
+    let before = rss_kib();
+    cycle(1000);
+    println!(
+        "1000 drivers started and stopped: {} KiB -> {} KiB",
+        before,
+        rss_kib()
+    );
+
+    let library = Library::load().unwrap();
+    let sessions = |n: usize| {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            let mut server = TurnServer::new(&library, &config).unwrap();
+            out.clear();
+            let input = TurnInput::ClientData {
+                transport: Transport::Udp,
+                address: common::address("192.0.2.10", 50000),
+                data: &common::first_allocate(),
+            };
+            server.handle(0.0, &input, &mut out).unwrap();
+            assert_eq!(outputs(&out).count(), 1);
+        }
+    };
+    sessions(2000);
+    let before = rss_kib();
+    sessions(20_000);
+    println!(
+        "20000 sessions created and dropped: {} KiB -> {} KiB",
+        before,
+        rss_kib()
+    );
+
+    let mut server = TurnServer::new(&library, &config).unwrap();
+    let mut packets = |n: usize| {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            out.clear();
+            let input = TurnInput::ClientData {
+                transport: Transport::Udp,
+                address: common::address("192.0.2.10", 50000),
+                data: &common::binding_request(),
+            };
+            server.handle(0.0, &input, &mut out).unwrap();
+        }
+    };
+    packets(10_000);
+    let before = rss_kib();
+    packets(200_000);
+    println!(
+        "200000 packets on one session: {} KiB -> {} KiB",
+        before,
+        rss_kib()
+    );
+}

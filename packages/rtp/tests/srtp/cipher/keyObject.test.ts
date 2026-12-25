@@ -4,7 +4,10 @@ import { RtpHeader } from "../../../src/rtp/rtp";
 import { CipherAesCtr } from "../../../src/srtp/cipher/ctr";
 import { CipherAesGcm } from "../../../src/srtp/cipher/gcm";
 import { nodeSrtpAes } from "../../../src/srtp/cipher/nodeAes";
-import type { SrtpAesProvider } from "../../../src/srtp/cipher/provider";
+import type {
+  SrtpAesProvider,
+  SrtpKeyHandle,
+} from "../../../src/srtp/cipher/provider";
 
 /**
  * The SRTP ciphers import each session key once per key generation and reuse
@@ -16,10 +19,19 @@ const key = (fill: number) => Buffer.alloc(16, fill);
 const salt = (fill: number) => Buffer.alloc(14, fill);
 const authKey = (fill: number) => Buffer.alloc(20, fill);
 
-/** Provider wrapper counting `importKey` calls (one per key generation). */
+/**
+ * Provider wrapper counting `importKey` calls (one per key generation). The
+ * packet operations accept only a key it imported: `nodeSrtpAes` also works
+ * with a raw Buffer key, but converts it on every packet.
+ */
 function countingProvider() {
   let imports = 0;
   let failNext = false;
+  const handles = new Set<SrtpKeyHandle>();
+  const imported = (handle: SrtpKeyHandle) => {
+    if (!handles.has(handle)) throw new Error("the key was not imported");
+    return handle;
+  };
   const provider: SrtpAesProvider = {
     importKey(value) {
       if (failNext) {
@@ -27,16 +39,20 @@ function countingProvider() {
         throw new Error("importKey failed");
       }
       imports++;
-      return nodeSrtpAes.importKey(value);
+      const handle = nodeSrtpAes.importKey(value);
+      handles.add(handle);
+      return handle;
     },
     ecbEncryptBlock: (value, block) =>
       nodeSrtpAes.ecbEncryptBlock(value, block),
-    ctr: (handle, counter, data) => nodeSrtpAes.ctr(handle, counter, data),
+    ctr: (handle, counter, data) =>
+      nodeSrtpAes.ctr(imported(handle), counter, data),
     gcmSeal: (handle, iv, aad, plaintext) =>
-      nodeSrtpAes.gcmSeal(handle, iv, aad, plaintext),
+      nodeSrtpAes.gcmSeal(imported(handle), iv, aad, plaintext),
     gcmOpen: (handle, iv, aad, ciphertext, tag) =>
-      nodeSrtpAes.gcmOpen(handle, iv, aad, ciphertext, tag),
-    hmacSha1: (handle, ...parts) => nodeSrtpAes.hmacSha1(handle, ...parts),
+      nodeSrtpAes.gcmOpen(imported(handle), iv, aad, ciphertext, tag),
+    hmacSha1: (handle, ...parts) =>
+      nodeSrtpAes.hmacSha1(imported(handle), ...parts),
   };
   return {
     provider,

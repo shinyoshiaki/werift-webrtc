@@ -8,6 +8,7 @@ import {
   finalizeSrtpRtpHeader,
   parseSrtcpHeader,
   parseSrtpRtpHeader,
+  readSrtcpTrailer,
 } from "../packet";
 import { CipherAesBase } from "./base";
 import type { SrtpAesProvider, SrtpKeyHandle } from "./provider";
@@ -45,11 +46,10 @@ export class CipherAesCtr extends CipherAesBase {
   encryptRtp(header: RtpHeader, payload: Buffer, rolloverCounter: number) {
     const headerBuffer = header.serialize(header.serializeSize);
 
-    const counter = this.generateCounter(
+    const counter = this.rtpIv(
+      header.ssrc,
       header.sequenceNumber,
       rolloverCounter,
-      header.ssrc,
-      this.srtpSessionSalt,
     );
 
     const enc = this.aes.ctr(this.srtpKey(), counter, payload);
@@ -82,11 +82,10 @@ export class CipherAesCtr extends CipherAesBase {
       "Failed to authenticate SRTP packet",
     );
 
-    const counter = this.generateCounter(
+    const counter = this.rtpIv(
+      header.ssrc,
       header.sequenceNumber,
       rolloverCounter,
-      header.ssrc,
-      this.srtpSessionSalt,
     );
     const payload = encryptedPacket.subarray(header.payloadOffset);
     const buf = this.aes.ctr(this.srtpKey(), counter, payload);
@@ -106,12 +105,7 @@ export class CipherAesCtr extends CipherAesBase {
     let out = Buffer.from(rtcpPacket);
     const ssrc = out.readUInt32BE(4);
 
-    const counter = this.generateCounter(
-      srtcpIndex & 0xffff,
-      srtcpIndex >> 16,
-      ssrc,
-      this.srtcpSessionSalt,
-    );
+    const counter = this.rtcpIv(ssrc, srtcpIndex);
     // Encrypt everything after header
     const buf = this.aes.ctr(this.srtcpKey(), counter, out.slice(8));
     buf.copy(out, 8);
@@ -124,13 +118,10 @@ export class CipherAesCtr extends CipherAesBase {
     return out;
   }
 
-  decryptRTCP(encrypted: Buffer): [Buffer, RtcpHeader] {
-    const header = parseSrtcpHeader(
-      encrypted,
-      this.authTagLength,
-      srtcpIndexSize,
-    );
-
+  decryptRTCP(
+    encrypted: Buffer,
+    header = parseSrtcpHeader(encrypted, this.authTagLength, srtcpIndexSize),
+  ): [Buffer, RtcpHeader] {
     const tailOffset = encrypted.length - (this.authTagLength + srtcpIndexSize);
     const authenticatedPortion = encrypted.subarray(
       0,
@@ -146,23 +137,33 @@ export class CipherAesCtr extends CipherAesBase {
 
     const out = Buffer.from(encrypted).slice(0, tailOffset);
 
-    const isEncrypted = encrypted[tailOffset] >>> 7;
-    if (isEncrypted === 0) return [out, header];
+    const trailer = readSrtcpTrailer(encrypted, tailOffset);
+    if (!trailer.encrypted) return [out, header];
 
-    let srtcpIndex = encrypted.readUInt32BE(tailOffset);
-    srtcpIndex &= ~(1 << 31);
+    const counter = this.rtcpIv(encrypted.readUInt32BE(4), trailer.index);
+    const buf = this.aes.ctr(this.srtcpKey(), counter, out.subarray(8));
+    buf.copy(out, 8);
+    return [out, header];
+  }
 
-    const ssrc = encrypted.readUInt32BE(4);
+  /** Initial counter block of an SRTP packet (RFC 3711 §4.1.1). */
+  rtpIv(ssrc: number, sequenceNumber: number, rolloverCounter: number): Buffer {
+    return this.generateCounter(
+      sequenceNumber,
+      rolloverCounter,
+      ssrc,
+      this.srtpSessionSalt,
+    );
+  }
 
-    const counter = this.generateCounter(
+  /** Initial counter block of an SRTCP packet. */
+  rtcpIv(ssrc: number, srtcpIndex: number): Buffer {
+    return this.generateCounter(
       srtcpIndex & 0xffff,
       srtcpIndex >> 16,
       ssrc,
       this.srtcpSessionSalt,
     );
-    const buf = this.aes.ctr(this.srtcpKey(), counter, out.subarray(8));
-    buf.copy(out, 8);
-    return [out, header];
   }
 
   generateSrtcpAuthTag(buf: Buffer) {

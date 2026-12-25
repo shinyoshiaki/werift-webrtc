@@ -1,6 +1,7 @@
+// 公開の入口から読み、利用者が instanceof で判別できることも確かめる
+import { SrtpRolloverCounterOverflowError } from "../../../src";
 import { RtpHeader, RtpPacket } from "../../../src/rtp/rtp";
 import { ProtectionProfileAes128CmHmacSha1_80 } from "../../../src/srtp/const";
-import { SrtpRolloverCounterOverflowError } from "../../../src/srtp/context/context";
 import { SrtpAuthenticationError } from "../../../src/srtp/error";
 import {
   createSrtpContextPair,

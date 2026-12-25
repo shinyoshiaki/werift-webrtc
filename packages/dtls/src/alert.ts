@@ -1,13 +1,14 @@
-import type { CipherContext } from "./context/cipher";
-import type { DtlsContext } from "./context/dtls";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { Alert } from "./handshake/message/alert";
-import { createPlaintext } from "./record/builder";
+import { createPlaintext, type Dtls12RecordState } from "./record/builder";
 import {
   AlertDesc,
   AlertLevel,
   alertDescName,
   ContentType,
 } from "./record/const";
+import type { DtlsPlaintext } from "./record/message/plaintext";
 
 /**
  * DTLS 1.2 alert handling, kept apart from {@link DtlsSocket} so that a later
@@ -63,14 +64,19 @@ export class DtlsAlertError extends Error {
   }
 }
 
+/** The record protection {@link createAlertRecord} needs (`CipherContext` has it). */
+export interface Dtls12RecordProtector {
+  encryptPacket(pkt: DtlsPlaintext): DtlsPlaintext;
+}
+
 /**
  * Serialize an alert record protected with the current write epoch: plaintext
  * at epoch 0 (before ChangeCipherSpec), encrypted at epoch > 0. It shares the
  * epoch and the record sequence number with application data.
  */
 export const createAlertRecord = (
-  dtls: DtlsContext,
-  cipher: CipherContext,
+  dtls: Dtls12RecordState,
+  cipher: Dtls12RecordProtector,
   alert: DtlsAlert,
 ) => {
   const [packet] = createPlaintext(dtls)(

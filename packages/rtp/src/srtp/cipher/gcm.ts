@@ -7,6 +7,7 @@ import {
   finalizeSrtpRtpHeader,
   parseSrtcpHeader,
   parseSrtpRtpHeader,
+  readSrtcpTrailer,
 } from "../packet";
 import { CipherAesBase } from "./base";
 import type { SrtpAesProvider } from "./provider";
@@ -33,11 +34,7 @@ export class CipherAesGcm extends CipherAesBase {
   encryptRtp(header: RtpHeader, payload: Buffer, rolloverCounter: number) {
     const hdr = header.serialize(header.serializeSize);
 
-    const iv = this.rtpInitializationVector(
-      header.ssrc,
-      header.sequenceNumber,
-      rolloverCounter,
-    );
+    const iv = this.rtpIv(header.ssrc, header.sequenceNumber, rolloverCounter);
 
     const sealed = this.aes.gcmSeal(this.srtpKey(), iv, hdr, payload);
 
@@ -57,11 +54,7 @@ export class CipherAesGcm extends CipherAesBase {
     const dst = Buffer.alloc(cipherText.length - this.aeadAuthTagLen);
     headerBuffer.copy(dst);
 
-    const iv = this.rtpInitializationVector(
-      header.ssrc,
-      header.sequenceNumber,
-      rolloverCounter,
-    );
+    const iv = this.rtpIv(header.ssrc, header.sequenceNumber, rolloverCounter);
 
     const enc = cipherText.slice(header.payloadOffset, authTagOffset);
 
@@ -85,7 +78,7 @@ export class CipherAesGcm extends CipherAesBase {
     const dst = Buffer.alloc(addPos + srtcpIndexSize);
     rtcpPacket.slice(0, 8).copy(dst);
 
-    const iv = this.rtcpInitializationVector(ssrc, srtcpIndex);
+    const iv = this.rtcpIv(ssrc, srtcpIndex);
     const aad = this.rtcpAdditionalAuthenticatedData(rtcpPacket, srtcpIndex);
 
     const sealed = this.aes.gcmSeal(
@@ -101,21 +94,18 @@ export class CipherAesGcm extends CipherAesBase {
     return dst;
   }
 
-  decryptRTCP(encrypted: Buffer): [Buffer, RtcpHeader] {
-    const header = parseSrtcpHeader(
-      encrypted,
-      this.aeadAuthTagLen,
-      srtcpIndexSize,
-    );
+  decryptRTCP(
+    encrypted: Buffer,
+    header = parseSrtcpHeader(encrypted, this.aeadAuthTagLen, srtcpIndexSize),
+  ): [Buffer, RtcpHeader] {
     const srtcpIndexOffset = encrypted.length - srtcpIndexSize;
     const authTagOffset = srtcpIndexOffset - this.aeadAuthTagLen;
 
     const ssrc = encrypted.readUInt32BE(4);
-    const encodedSrtcpIndex = encrypted.readUInt32BE(srtcpIndexOffset);
-    const isEncrypted = encodedSrtcpIndex >>> 31 === 1;
-    const srtcpIndex = encodedSrtcpIndex & ~(rtcpEncryptionFlag << 24);
+    const trailer = readSrtcpTrailer(encrypted, srtcpIndexOffset);
+    const isEncrypted = trailer.encrypted;
 
-    const iv = this.rtcpInitializationVector(ssrc, srtcpIndex);
+    const iv = this.rtcpIv(ssrc, trailer.index);
     const aad = isEncrypted
       ? Buffer.concat([
           encrypted.subarray(0, 8),
@@ -159,11 +149,7 @@ export class CipherAesGcm extends CipherAesBase {
   // scriptc --lib build fail (SC4005) once another caller passes a bigint.
   // It takes the SSRC / sequence number rather than the RtpHeader: passing the
   // header object on to another method also fails that build (SC4005).
-  private rtpInitializationVector(
-    ssrc: number,
-    sequenceNumber: number,
-    rolloverCounter: number,
-  ) {
+  rtpIv(ssrc: number, sequenceNumber: number, rolloverCounter: number): Buffer {
     // 00 00 || SSRC || ROC || SEQ
     const iv = Buffer.alloc(12);
     iv.writeUInt32BE(ssrc, 2);
@@ -176,7 +162,7 @@ export class CipherAesGcm extends CipherAesBase {
   }
 
   // https://tools.ietf.org/html/rfc7714#section-9.1
-  private rtcpInitializationVector(ssrc: number, srtcpIndex: number) {
+  rtcpIv(ssrc: number, srtcpIndex: number): Buffer {
     // 00 00 || SSRC || 00 00 || SRTCP index
     const iv = Buffer.alloc(12);
     iv.writeUInt32BE(ssrc, 2);

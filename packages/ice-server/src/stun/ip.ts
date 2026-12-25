@@ -4,65 +4,60 @@ import { isIPv4, isIPv6 } from "../../../common/src/sansio";
 
 /**
  * Convert an IPv4 / IPv6 text address to the STUN wire binary form.
- * IPv4 → 4 bytes, IPv6 → 16 bytes (supports :: compression and IPv4-mapped).
+ * IPv4 → 4 bytes, IPv6 → 16 bytes (every text form; a zone ID is dropped).
  */
 export function ipAddressToBuffer(address: string): Buffer {
-  if (isIPv4(address)) {
-    const buf = Buffer.allocUnsafe(4);
-    const parts = address.split(".");
-    for (let i = 0; i < 4; i++) {
-      buf[i] = Number(parts[i]) & 0xff;
-    }
-    return buf;
-  }
+  if (isIPv4(address)) return Buffer.from(ipv4Bytes(address));
+  const text = withoutZone(address);
+  if (!isIPv6(text)) throw new Error(`Invalid ip address: ${address}`);
 
-  if (!isIPv6(address)) {
-    throw new Error(`Invalid ip address: ${address}`);
-  }
+  const gap = text.indexOf("::");
+  const head = ipv6Words(gap === -1 ? text : text.slice(0, gap));
+  const tail = ipv6Words(gap === -1 ? "" : text.slice(gap + 2));
 
-  const sections = address.split(":", 8);
-  for (let i = 0; i < sections.length; i++) {
-    let v4Buffer: Buffer | undefined;
-    if (isIPv4(sections[i])) {
-      v4Buffer = ipAddressToBuffer(sections[i]);
-      sections[i] = v4Buffer.subarray(0, 2).toString("hex");
-    }
-    if (v4Buffer && ++i < 8) {
-      sections.splice(i, 0, v4Buffer.subarray(2, 4).toString("hex"));
-    }
-  }
-
-  if (sections[0] === "") {
-    while (sections.length < 8) sections.unshift("0");
-  } else if (sections[sections.length - 1] === "") {
-    while (sections.length < 8) sections.push("0");
-  } else if (sections.length < 8) {
-    let emptyIndex = 0;
-    for (
-      ;
-      emptyIndex < sections.length && sections[emptyIndex] !== "";
-      emptyIndex++
-    );
-    const zeros: string[] = [];
-    for (let n = 9 - sections.length; n > 0; n--) {
-      zeros.push("0");
-    }
-    sections.splice(emptyIndex, 1, ...zeros);
-  }
-
-  const result = Buffer.allocUnsafe(16);
-  let offset = 0;
-  for (const section of sections) {
-    const word = Number.parseInt(section, 16) || 0;
-    result[offset++] = (word >> 8) & 0xff;
-    result[offset++] = word & 0xff;
+  const result = Buffer.alloc(16);
+  for (let i = 0; i < head.length; i++) result.writeUInt16BE(head[i], i * 2);
+  const tailStart = 16 - tail.length * 2;
+  for (let i = 0; i < tail.length; i++) {
+    result.writeUInt16BE(tail[i], tailStart + i * 2);
   }
   return result;
 }
 
 /**
- * Convert STUN address bytes (4 or 16) back to a text IP address.
- * IPv6 uses the same zero-run compression style as the previous `ip` helper.
+ * The part before the zone ID. To be cut off before `isIPv6`, which like
+ * Node.js refuses zones such as `rmnet_data0`: the name of an interface may
+ * hold any character.
+ */
+function withoutZone(address: string): string {
+  const zone = address.indexOf("%");
+  return zone === -1 ? address : address.slice(0, zone);
+}
+
+function ipv4Bytes(address: string): number[] {
+  return address.split(".").map((part) => Number.parseInt(part, 10));
+}
+
+/** The 16-bit words of a colon-separated part, with an IPv4 tail as two. */
+function ipv6Words(text: string): number[] {
+  const words: number[] = [];
+  if (text === "") return words;
+  for (const part of text.split(":")) {
+    if (part.includes(".")) {
+      const bytes = ipv4Bytes(part);
+      words.push(bytes[0] * 256 + bytes[1], bytes[2] * 256 + bytes[3]);
+    } else {
+      words.push(Number.parseInt(part, 16));
+    }
+  }
+  return words;
+}
+
+/**
+ * Convert STUN address bytes (4 or 16) back to a text IP address, in the form
+ * Node.js reports addresses in, because both are compared as text: RFC 5952
+ * (the longest run of zeros is compressed, the first one of equal runs, never
+ * a single zero), with the IPv4 part of `::ffff:0:0/96` and `::/96` dotted.
  */
 export function bufferToIpAddress(buf: Buffer): string {
   if (buf.length === 4) {
@@ -73,14 +68,55 @@ export function bufferToIpAddress(buf: Buffer): string {
     throw new Error(`Invalid ip address buffer length: ${buf.length}`);
   }
 
-  const hextets: string[] = [];
-  for (let i = 0; i < 16; i += 2) {
-    hextets.push(buf.readUInt16BE(i).toString(16));
+  let runStart = 0;
+  let runLength = 0;
+  let start = 0;
+  for (let i = 0; i < 8; i++) {
+    if (buf.readUInt16BE(i * 2) !== 0) {
+      start = i + 1;
+    } else if (i + 1 - start > runLength) {
+      runStart = start;
+      runLength = i + 1 - start;
+    }
   }
-  let result = hextets.join(":");
-  result = result.replace(/(^|:)0(:0)*:0(:|$)/, "$1::$3");
-  result = result.replace(/:{3,4}/, "::");
-  return result;
+
+  if (
+    runStart === 0 &&
+    (runLength === 6 || (runLength === 5 && buf.readUInt16BE(10) === 0xffff))
+  ) {
+    const prefix = runLength === 6 ? "::" : "::ffff:";
+    return `${prefix}${buf[12]}.${buf[13]}.${buf[14]}.${buf[15]}`;
+  }
+  if (runLength < 2) return hextets(buf, 0, 8);
+  return `${hextets(buf, 0, runStart)}::${hextets(buf, runStart + runLength, 8)}`;
+}
+
+function hextets(buf: Buffer, from: number, to: number): string {
+  const parts: string[] = [];
+  for (let i = from; i < to; i++) {
+    parts.push(buf.readUInt16BE(i * 2).toString(16));
+  }
+  return parts.join(":");
+}
+
+/**
+ * The one text form of an address a host reports, to compare it with the
+ * addresses in messages: that of `bufferToIpAddress`, without a zone ID, and
+ * an IPv4-mapped IPv6 address (IPv4 on a dual-stack socket) as IPv4.
+ * `undefined` when it is not an IP address.
+ */
+export function canonicalIpAddress(address: string): string | undefined {
+  // IPv4 has one text form.
+  if (isIPv4(address)) return address;
+  const text = withoutZone(address);
+  if (!isIPv6(text)) return undefined;
+  const bytes = ipAddressToBuffer(text);
+  for (let i = 0; i < 10; i++) {
+    if (bytes[i] !== 0) return bufferToIpAddress(bytes);
+  }
+  return bufferToIpAddress(
+    bytes.readUInt16BE(10) === 0xffff ? bytes.subarray(12) : bytes,
+  );
 }
 
 export function isIpV4Address(address: string): boolean {

@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["esnext"],
+    "strict": true,
+    "strictNullChecks": true,
+    "noImplicitAny": false,
+    "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "useDefineForClassFields": true,
+    "types": ["node"]
+  },
+  "include": ["**/*.mts"],
+  "exclude": ["build", "rust", "kotlin", "swift"]
+}
