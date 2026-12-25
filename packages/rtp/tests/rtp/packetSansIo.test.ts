@@ -25,6 +25,8 @@ describe("RtpHeader / RtpPacket Sans-I/O behavior", () => {
     ).unknownField;
 
     // Assert: 既定値と明示フィールド、undefined の扱い、未宣言プロパティの非コピー
+    expect(new RtpHeader(undefined)).toStrictEqual(defaults);
+    expect(new RtpHeader({})).toStrictEqual(defaults);
     expect(defaults.version).toBe(2);
     expect(defaults.sequenceNumber).toBe(0);
     expect(defaults.extensions).toEqual([]);
