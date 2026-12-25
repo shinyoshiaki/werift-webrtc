@@ -1,0 +1,200 @@
+# werift native library
+
+`packages/*/src` のうち `// werift:sans-io` マーカー付きのプロトコルコードを、scriptc のライブラリモード（`scriptc build --lib`）で静的ライブラリにし、Rust・Kotlin・Swift から使えるようにしたものである。方針と計測は `docs/design/sans-io-followup-plan.md` の 8 章にある。npm の公開物には入らない。
+
+## 構成
+
+| パス | 内容 |
+| --- | --- |
+| `profile.json`、`schema.json` | ABI の唯一の定義。export の一覧と、出力・設定のバイナリ形式 |
+| `entry.mts`、`slices/*.mts` | 製品 facade。縦切り（機能単位）ごとに 1 つの module |
+| `generated/`、`include/werift_native.h`、`rust/src/generated/`、`kotlin/**/generated/`、`swift/**/Generated/` | `npm run native:generate` の生成物。手で直さない |
+| `rust/` | Rust の crate `werift`。ライブラリの呼び出し、thread、UDP の I/O |
+| `rust/ffi/` | crate `werift-ffi`。Kotlin と Swift の入口（JNI、C ABI `include/weriftrs.h`、UniFFI） |
+| `rust/uniffi-bindgen/` | UniFFI の生成器を、`werift-ffi` と同じ版で動かすためのもの |
+| `kotlin/` | Kotlin の薄い層。`jvm`（Linux x64 の jar）と `android`（arm64 の AAR）が同じソースを使う |
+| `swift/` | Swift の薄い層。`native:package` が `build/swift` に package を組み立てる |
+| `smoke/` | 各言語の smoke |
+| `tests/` | Node.js だけで動く、製品 facade のテスト（大半は property test） |
+| `build/` | archive、UniFFI の生成物、jar / AAR など（コミットしない） |
+
+動作を保証するのは、Rust の crate を通した使い方だけである。C ABI（`include/werift_native.h`）を直接使うときは、次の「ABI の規約」をすべて利用者が守る。
+
+## コマンド
+
+リポジトリのルートで実行する。
+
+| コマンド | 内容 | 要るもの |
+| --- | --- | --- |
+| `npm run native:generate` | `profile.json` / `schema.json` から生成物を作る | Node.js |
+| `npm run native:check` | 生成物と fixture・test vector の差分、型、生成器のテスト、製品 facade の property test（`test:small` と CI に入る） | Node.js |
+| `npm run native:pbt:deep` | `tests/pbt` の property を多くの seed で回す（オプションは `packages/pbt/README.md`） | Node.js |
+| `npm run native:build` | `build/host/libwerift_native.a` を作る。`-- --target <Rust の target 名>` なら `build/<target>/` に作る | Node.js 24+、scriptc（`npx` が取得する） |
+| `npm run native:smoke` | archive を作り、C・Rust・Kotlin/JVM の smoke を回す。`-- c rust` で選べる | 上に加えて `cc`、Rust 1.90、JDK 17、Gradle 8.14 |
+| `npm run native:smoke -- swift` | Swift の層を Linux でコンパイルしてテストする | Docker（`swift:6.2-noble`、約 5 GB） |
+| `npm run native:package -- jvm` | `build/kotlin/jvm/libs/` に jar を作る | JDK 17、Gradle |
+| `npm run native:package -- android` | `build/kotlin/android/outputs/aar/` に arm64 の AAR を作る | Android SDK 36、NDK 27、`cargo-ndk`、zig 0.15.2 |
+| `npm run native:package -- ios` | `build/swift` に、XCFramework を含む Swift package を作る | macOS、Xcode、`rustup target add aarch64-apple-ios aarch64-apple-ios-sim` |
+| `npm run native:bench` | 1 パケットあたりの時間を測る | 同上 |
+| `npm run native:vectors` | SRTP の test vector を、Node.js の `packages/rtp` から記録し直す | Node.js |
+| `npm run native:fixtures` | C の smoke の期待値を、Node.js で動かした製品 facade から記録し直す | Node.js |
+
+`native:smoke` 以降は toolchain が要るので、CI には入れていない。
+
+`UdpTurnServer` が外部の送信元を自分の relay と取り違えないことは、どのアドレスでも bind できる環境（`net.ipv4.ip_nonlocal_bind=1`）で確かめる。`native:smoke` には入っていないので、`rust/src/server.rs` の `advertised_source` か `rust/src/local_ips.rs` を変えたら、archive を作ってから次を実行する。
+
+```sh
+cd native/rust
+test=$(cargo test --locked --test udp_server --no-run 2>&1 | sed -n 's/.*Executable.*(\(.*\))/\1/p')
+docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$test:/test:ro" swift:6.2-noble /test --ignored
+```
+
+## ABI の規約
+
+### 初期化と thread
+
+- archive は `abi.instance_per_thread` でビルドする。**1 つの thread に 1 つの独立した instance** があり、セッションは作った thread からしか使えない。
+- 各 thread で、最初に `werift_sink` を登録し、`werift_init` を呼ぶ。`werift_init` をもう一度呼ぶと、その thread のセッションと戻り値はすべて消える。
+- 次に `werift_schema_hash` を `WERIFT_SCHEMA_HASH` と比べる。違えば、ヘッダと archive の版が食い違っているので使わない。
+- thread を終えても、その instance の定数など約 160 KB は戻らない（scriptc 0.6.0 に破棄の関数がない）。thread を短い間隔で作り直す使い方は避ける。
+- UI の thread や、共有の thread pool（coroutine、Swift concurrency）から呼ばない。致命的なエラーのとき、その thread が止まるためである（下の「例外と sink」）。
+
+### セッション ID
+
+- `*_new` は `double` の ID を返す。`0` は失敗で、理由は `werift_last_error` で読む。SRTP の master key と salt の長さが profile に合わないときも失敗になる。
+- `*_free` で捨てる。捨てた ID を使うと `WERIFT_RESULT_UNKNOWN_SESSION` が返る。
+
+### 結果のコード
+
+`double` を返す入力の関数は、次を返す。
+
+| 値 | 意味 |
+| --- | --- |
+| 0 以上 | 成功。`*_poll_output` で取り出せる出力の件数 |
+| -1 `WERIFT_RESULT_FAILED` | プロトコルのコードが例外を投げた。出力に `error` が積まれている。セッションは使い続けられる |
+| -2 `WERIFT_RESULT_UNKNOWN_SESSION` | ID のセッションがない |
+| -3 `WERIFT_RESULT_INVALID_ARGUMENT` | 引数が範囲外（時刻が負か非有限、port が 65535 を超える、未知の transport、IP アドレスでない文字列）。何も処理していない |
+
+受け取った datagram が壊れているのはエラーではなく、`ignored` の出力になる。
+
+### 時刻と timer
+
+- 時刻は host が `now_ms`（ミリ秒、単調増加、0 以上）で渡す。負の時刻で渡した入力は処理されず、`INVALID_ARGUMENT` になる。JVM の `System.nanoTime()` は負にもなるので、起点との差を渡す。ライブラリは時計を読まない。
+- 入力を渡すたびに `*_poll_timeout` を読み、その時刻に `*_timer` を呼ぶ。負の値なら timer は要らない。
+
+### 出力のエンコード
+
+- `*_poll_output` は出力を 1 件ずつ返す。空なら、もう出力はない。入力を渡すたびに、空になるまで取り出す。
+- 形式は `schema.json` にある。`u8` の種類の番号の後に、フィールドを定義の順に並べる。
+  - 整数は big-endian の固定長、`f64` は big-endian の IEEE 754、`bool` と enum は `u8`。
+  - `string`（UTF-8）と `bytes` は、`u32` の長さが前に付く。
+  - `T?` は、有無を表す `u8`（0 / 1）が前に付く。`T[]` は、`u32` の件数が前に付く。
+- `*_new` の `config` と、まとめて渡す入力（batch）も同じ形式である。batch は、エンコードを区切りなしに並べたものになる。
+- encoder と decoder は同じ定義から作って一緒に配る。版の違う組み合わせは扱わない。
+
+### アドレスと listener
+
+- 入力の IP アドレスは、IPv4 / IPv6 のどの表記でもよい（`::` の有無と位置、大文字、先頭の 0）。ライブラリが 1 つの表記にそろえてから、メッセージの中のアドレスと比べる。
+  - zone ID は無視する。IPv6 の `%` 以降をすべて捨てるので、zone の名前はどの文字を含んでいてもよい（`fe80::1%eth0`、`fe80::1%rmnet_data0`）。IPv4 には付けられない。link-local の相手へ返す interface は、host が覚える。
+  - IPv4-mapped の IPv6（`::ffff:192.0.2.1`）は、IPv4 として扱う。dual-stack の socket で受けた IPv4 の相手を、そのまま渡せる。
+- 出力の IP アドレスは、そろえた後の表記である。入力に渡した文字列と同じとは限らないので、接続を探すときは、文字列ではなくアドレスとして比べる。IPv4-mapped でしか送れない socket では、IPv4 のアドレスを戻してから送る。
+  - 例外は IPv6 の client の peer である。IPv6 の client は IPv4 の peer を IPv4-mapped でしか指定できないので、`sendRelay` の宛先は `::ffff:192.0.2.1` のままになる。IPv4 だけの relay socket から送るときは、IPv4 に直す。peer から届いた packet は、どちらの表記で渡してもよい。
+- 同じ server の relay 同士の通信では、`relayPacket` に渡す送信元を、その relay の `relayBound` で知らせたアドレスに、host が読み替える。client は相手をそのアドレスで許可しているためである。`UdpTurnServer` は自分で行う。自分の socket で動かす host は、port と IP の両方が自分の relay のものであるときだけ読み替える（条件は「Rust の crate」の `UdpTurnServer` を参照）。
+- client は、transport とアドレス・port だけで見分ける。**1 つのセッションにつなぐ listener は、transport ごとに 1 つにする**。複数の listener で待つなら、listener ごとにセッションを分ける。1 つにまとめると、同じアドレスから別の listener に来た client が混ざる。
+
+### TCP / TLS の client
+
+- 入力は、受信した chunk をそのまま渡す。どこで切れていてもよい。
+- `sendClient` の `data` は、そのまま stream に書ける。ChannelData は 4 バイト境界まで padding 済みである（RFC 8656 12.5）。UDP の ChannelData には padding を付けない。
+- `closeClient` を受けたら接続を閉じる。自分で閉じたときも、相手が閉じたときも、`clientClosed` を渡す。渡さなければ、その client の allocation が期限まで残る。
+- 正しさは、出力をつないだ stream の分割と、Node.js の `NodeTurnServer` との比較で確かめる（`tests/pbt`）。
+
+### 戻り値のメモリと `werift_reset`
+
+`string` / `bytes` の戻り値はライブラリの領域を指し、`werift_reset` か `werift_init` を呼ぶまで有効である。読み終えたら `werift_reset` を呼ぶ。呼ばなければ解放されず、増え続ける。
+
+### 例外と sink
+
+- facade はすべての例外を捕まえて結果のコードに変える。入力が原因で sink が呼ばれることはない想定である（壊したメッセージの fuzz で確かめている。`rust/tests/turn_server.rs`）。
+- 内部のエラーや、ABI の契約違反（ありえない長さなど）は致命的な trap になり、sink が 1 回呼ばれる。**sink が戻ると、プロセスが abort する**。
+- Rust の crate の sink は、呼び出し側にエラー（`Error::Trapped`）を返してから、その thread を止めたままにする。その thread のセッションはすべて失われる。新しい thread で作り直せば、使い続けられる。
+- 止めた thread が持っていた資源は戻らない。
+
+## 性能の規約
+
+- パケットごとに thread をまたがない。またぐときは、まとめて渡す（`TurnServerDriver::handle_batch`）。
+- パケットの本文を、暗号のために TS へ渡して読み戻さない（下の「SRTP」）。
+- 計測値は後続プランの 8.2 に記録する。比べるときは、同じホストで前後を交互に測る。
+
+## SRTP
+
+1 パケットを「計画 → 暗号 → 確定」の順に処理する。ROC・SRTCP index・再送の window と IV の計算は TS にあり、本文の暗号化・復号・認証は Rust（`aws-lc-rs`）がその場で行う。
+
+| 手順 | export | 内容 |
+| --- | --- | --- |
+| 計画 | `werift_srtp_plan_*` | `SrtpPlan`（結果、ヘッダの長さ、ROC、packet index、IV）を返す。送信では状態を進める。受信では再送と長さを調べるだけで、状態を変えない |
+| 暗号 | host | 認証に失敗したら、確定を呼ばずに捨てる |
+| 確定（受信だけ） | `werift_srtp_commit_*` | padding と再送をもう一度調べ、ROC と window を進める。`SrtpStatus.ok` 以外なら、復号した本文を捨てる |
+
+- 受信は 1 パケットずつ確定まで終える。計画だけを先にまとめると、同じまとまりの中の重複を見逃す。
+- 鍵導出の AES だけは、`werift_callback` で登録した `hostCrypto` と `hostCryptoRead` が計算する。登録は thread（instance）ごとで、`werift_init` をまたいで残る。callback の中からライブラリを呼ぶと致命的な trap になる。
+- session key は `werift_srtp_session_keys` で渡す。暗号の鍵を作ったら `werift_reset` を呼ぶ。鍵と復号した本文は、ログにもエラーにも出さない。TS の側の鍵は、セッションを解放しても、メモリが使い回されるまで消えない。
+- Rust・Kotlin・Swift の `SrtpSession` は、この手順をまとめたものである。等間隔に並べた複数のパケットを 1 回で処理し、結果はパケットごとに、新しい長さか、負の理由で返す。1 件が失敗しても続ける。
+- `keyExhausted` は、その SSRC で ROC（SRTP）か 31-bit の index（SRTCP）を使い切ったことを示す。続けると同じ鍵で IV を再利用するので、新しい鍵でセッションを作り直す。返すのは protect だけである。ROC を使い切った後の番号に見える受信パケットは `failed` になる。まだ認証していないので偽造と区別できず、鍵の更新のきっかけにしてはいけないためである。
+- 正しさは、Node.js で記録した `smoke/srtp_vectors.txt`（`npm run native:vectors`、テスト専用の鍵）と、Rust の出力をバイト単位で比べて確かめる。
+
+## Rust の crate
+
+- `Library::load()` で、その thread の instance を得る。`Send` でないので、別の thread には移せない。同じ thread で 2 つ目を作ると `Error::AlreadyLoaded` になる。
+- `TurnServer`: 呼び出し側の thread でそのまま動く核。時刻と入力を渡し、出力を受け取る。
+- `TurnServerDriver`: 核を専用の thread で動かし、どの thread からも使えるようにしたもの。`handle_batch` が途中の入力で失敗しても、それまでの出力は `out` に残る（server の状態は進んでいるので、実行する）。
+- `SrtpSession`: SRTP / SRTCP の protect / unprotect。`Library` と同じ thread で使う。
+- `UdpTurnServer`: UDP の socket と timer まで含めた server。1 本の thread が、受信・処理・送信・timer をすべて行う。`stop`（または破棄）が戻った時点で、thread は終わり、socket はすべて閉じている。
+  - Linux と Android では `recvmmsg` / `sendmmsg` でまとめて送受信する。ほかの環境では 1 件ずつになる。
+  - client に知らせる relay のアドレスは、`external_relay_ip`、なければ `relay_ip` である。それが `0.0.0.0` / `::` なら、起動は `Error::Config` になる。
+  - 同じ server の relay 同士の通信では、送信元を、client に知らせたアドレスに読み替える（`NodeTurnServer` にもある処理）。読み替えるのは、port が開いている relay のもので、IP がこのホストのものであるときだけである。`relay_ip` が `0.0.0.0` / `::` なら、有効な interface の一覧（`getifaddrs`、1 秒ごとに取り直す）と比べる。一覧を取れないときは読み替えない。
+  - `listen` や `relay_ip` が `::` のとき、IPv4 の相手とも通信できるかは OS の設定に従う（Linux では `net.ipv6.bindv6only=0` のときだけ。`NodeTurnServer` の UDP も同じ）。
+  - IPv6 link-local の相手には、最後に受信した interface から返す。相手は socket ごとに 1024 件まで覚え、超えると古いものから忘れる。まだ何も送ってきていない link-local の peer へは、interface が分からないので、届くとは限らない。同じアドレスと port が 2 つの link にあると、区別できない。
+  - イベントは relay の開閉や停止などで、パケットごとには出さない。server の thread で呼ぶので、すぐに戻ること。handler の中の `stop` は停止を頼むだけで戻る。handler から、この server を止める別の thread を待たない（デッドロックする）。
+  - `Stopped` は 1 回だけで、最後に届く。handler の panic は捕まえて、server は動き続ける。server の thread の panic は `Error::Panicked`、trap は `Error::Trapped` になる。
+
+## Kotlin と Swift
+
+2 つの入口があり、どちらも同じ native library（`werift-ffi`）を使う。
+
+| 用途 | Kotlin | Swift | 中身 |
+| --- | --- | --- | --- |
+| server を動かす（制御） | `TurnServer`、`withTurnServer` | 同じ名前 | UniFFI。パケットは言語の側に出てこない |
+| 自分の socket で動かす（データ） | `TurnSession` | `TurnSession` | Kotlin は JNI と direct `ByteBuffer`、Swift は `weriftrs.h` |
+| SRTP / SRTCP（データ） | `SrtpSession` | `SrtpSession` | 同上 |
+
+- `withTurnServer` は、block が終わるか、失敗するか、キャンセルされると server を止める。`start` の途中でキャンセルしても何も残らない。
+- `events` は Kotlin では `Flow`、Swift では `AsyncStream` で、読むのは 1 か所だけにする。`Stopped` の後に終わる。読まないと、古いものから捨てる（1024 件）。読む側は native の thread の上では動かない。
+- Kotlin の `TurnServer` は、`close` の後も呼べる。`close` / `stop` / `networkChanged` は何もせず、`stats` は閉じた時点の値を返す。
+- `TurnSession.step` が途中の入力で失敗すると例外になり、それまでの出力は次の `step` で受け取る。
+- `TurnSession` と `SrtpSession` は、作った thread からしか使えない。別の thread からの呼び出しは、解放も含めてエラーになる。coroutine の dispatcher や Swift の task ではなく、専用の thread で使う（ライブラリの内部エラーで、その thread が止まるため）。
+- データの詰め方は `schema.json` の `TurnInput` / `TurnOutput` で、読み書きのコードも生成する。Kotlin で出力の `ByteBuffer` は次の呼び出しまで有効である（`List` を返す `step` の `data` も同じ）。残すならコピーする。
+- `networkChanged` は回線の変化を知らせる入口で、`followNetworkChanges` が `ConnectivityManager`（Android）と `NWPathMonitor`（Apple）につなぐ。TURN server では件数を数えるだけである。
+- `TurnServerConfig` の `passwordAlgorithms` は、client に示す鍵の作り方で、省略すると SHA-256、MD5 の順になる。空にすると、この機能を拒否する client（werift-ice 0.29.3 以前）も使える。
+- `TurnCredential` はパスワードを持つ。Kotlin の `toString` と Swift の文字列化に現れるので、ログに出さない。
+
+### 依存とライセンス
+
+バイナリを配るときは、次のライセンスの表示が要る。werift はまだ native のバイナリを配っていない。
+
+| 依存 | ライセンス |
+| --- | --- |
+| `aws-lc-rs` / `aws-lc-sys`（暗号） | ISC、Apache-2.0、MIT、BSD-3-Clause など |
+| `uniffi`（制御用の入口） | MPL-2.0 |
+| `mio`、`libc`、`jni-sys` と、その依存 | MIT（多くは Apache-2.0 も選べる） |
+| scriptc の runtime（archive に入る） | Apache-2.0 |
+| JNA（Kotlin） | Apache-2.0 か LGPL-2.1 |
+
+### 確認の状況
+
+| 対象 | 状況 |
+| --- | --- |
+| Kotlin/JVM（Linux x64） | smoke が通る（loopback の Binding・Allocate・中継、IPv6 の peer、開始・停止・キャンセルの反復、JNI、SRTP） |
+| Swift（Linux） | `swift:6.2-noble` でコンパイルし、テストが通る（loopback の Binding・Allocate・中継、開始・停止・キャンセルの反復、C ABI、SRTP） |
+| Android（arm64） | AAR のビルドまで。**実機・エミュレーターでは未確認** |
+| iOS | **未確認**。`native:package -- ios` は実行したことがない。Linux で確かめたのは次の 2 つだけである。Rust の 2 つの crate の Apple 向けの型検査と clippy（`aarch64-apple-ios`、`aarch64-apple-ios-sim`、`aarch64-apple-darwin`。C のコンパイラーは代役なので、`aws-lc` のビルドとリンクは含まない）と、`Network` を同じ宣言の代役にした `NetworkChanges.swift` のコンパイル |
