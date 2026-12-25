@@ -32,6 +32,7 @@
 ## Interfaces
 
 - [CandidatePairStats](interfaces/CandidatePairStats.md)
+- [ConnectivityCheckTimingOptions](interfaces/ConnectivityCheckTimingOptions.md)
 - [IceConnection](interfaces/IceConnection.md)
 - [IceFailoverOptions](interfaces/IceFailoverOptions.md)
 - [IceOptions](interfaces/IceOptions.md)

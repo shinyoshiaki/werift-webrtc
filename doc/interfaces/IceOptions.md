@@ -18,6 +18,23 @@ ignored.
 
 ***
 
+### connectivityCheckTiming?
+
+> `optional` **connectivityCheckTiming?**: [`ConnectivityCheckTimingOptions`](ConnectivityCheckTimingOptions.md)
+
+Timing of UDP connectivity checks. A pair is checked every `intervalMs`
+(default 200, stretched to 20 ms × the pairs still being checked) and
+fails after `timeoutMs` (default 7500) without an answer, also when the
+check nominates. This is the fixed interval of libwebrtc and pion/ice,
+not the backoff from 500 ms of RFC 8445 §14.3. TCP checks are sent once
+with a 3 s timeout, regardless of this option.
+
+#### See
+
+ConnectivityCheckTimingOptions
+
+***
+
 ### failover?
 
 > `optional` **failover?**: [`IceFailoverOptions`](IceFailoverOptions.md)
@@ -188,9 +205,14 @@ renomination is not in use (see `renomination`).
   succeeds later replaces the selection. Consent checks of the selected
   pair carry USE-CANDIDATE as well.
 - `"regular"`: RFC 8445 §8.1.1 regular nomination. Checks carry no
-  USE-CANDIDATE; after `nominationDelayMs` (or end-of-candidates) the
-  best valid pair is nominated once with a separate check and never
-  replaced.
+  USE-CANDIDATE. After `nominationDelayMs` (or end-of-candidates),
+  the agent nominates the best valid pair and never replaces it. If all responses
+  are lost, it tries up to three USE-CANDIDATE transactions on that
+  pair before rejecting connect(), independently of incomingCheckTimeout.
+  With the default UDP timing (`connectivityCheckTiming`) this takes
+  about 22.5 s (formerly 4.65 s) from the first nomination. A failed live re-check
+  of an accepted provisional path takes about 7.5 s, and up to 15 s
+  while the peer's checks still arrive on it.
 
 Toward an ICE-lite peer the first valid pair is nominated in either mode.
 

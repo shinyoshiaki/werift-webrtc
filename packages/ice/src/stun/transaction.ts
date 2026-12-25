@@ -111,6 +111,7 @@ export class Transaction {
   private protocol: Protocol;
 
   private timeoutDelay: number;
+  private readonly retransmitInterval?: number;
   ended = false;
   private tries = 0;
   private readonly triesMax: number;
@@ -151,10 +152,14 @@ export class Transaction {
       retransmissionsOrOptions,
       onRequestSent,
     );
-    // triesMax = initial send + retransmissions
-    this.triesMax = 1 + (options.retransmissions ?? RETRY_MAX);
     // responseTimeout is independent of retransmission count (RFC 7675 / 8445)
     this.timeoutDelay = options.responseTimeout ?? RETRY_RTO;
+    this.retransmitInterval = options.retransmitInterval;
+    // triesMax = initial send + retransmissions
+    this.triesMax =
+      this.retransmitInterval !== undefined
+        ? Math.max(1, Math.ceil(this.timeoutDelay / this.retransmitInterval))
+        : 1 + (options.retransmissions ?? RETRY_MAX);
     this.onRequestSent = options.onRequestSent;
     this.signal = options.signal;
     this.failOnSendError = options.failOnSendError ?? false;
@@ -334,11 +339,18 @@ export class Transaction {
           this.fail(e);
         }
       });
-      await this.wait(this.timeoutDelay);
+      if (this.retransmitInterval !== undefined) {
+        // timeoutDelay is what is left of the deadline.
+        const interval = Math.min(this.retransmitInterval, this.timeoutDelay);
+        await this.wait(interval);
+        this.timeoutDelay -= interval;
+      } else {
+        await this.wait(this.timeoutDelay);
+        this.timeoutDelay *= 2;
+      }
       if (this.ended) {
         break;
       }
-      this.timeoutDelay *= 2;
       this.tries++;
     }
     if (this.tries >= this.triesMax && !this.ended) {
