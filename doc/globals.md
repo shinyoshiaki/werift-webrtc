@@ -189,6 +189,7 @@
 - [AckedPacketSample](interfaces/AckedPacketSample.md)
 - [BandwidthEstimator](interfaces/BandwidthEstimator.md)
 - [CandidatePairStats](interfaces/CandidatePairStats.md)
+- [ConnectivityCheckTimingOptions](interfaces/ConnectivityCheckTimingOptions.md)
 - [DataChannelStats](interfaces/DataChannelStats.md)
 - [DatagramRxMeta](interfaces/DatagramRxMeta.md)
 - [DebugFactory](interfaces/DebugFactory.md)
