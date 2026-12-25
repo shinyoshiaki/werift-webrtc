@@ -1,0 +1,15 @@
+[package]
+name = "uniffi-bindgen"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.90"
+license = "MIT"
+description = "The UniFFI generator at the version the werift-ffi crate uses"
+publish = false
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "main.rs"
+
+[dependencies]
+uniffi = { version = "=0.33.0", features = ["cli"] }

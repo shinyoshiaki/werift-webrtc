@@ -47,3 +47,9 @@ __pycache__/
 
 # pbt:deep --baseline test worktrees (packages/pbt/tests/utils.ts)
 packages/pbt/tests/fixtures/.worktree-*/
+
+# native library (native/README.md)
+native/build/
+native/rust/target/
+native/kotlin/.gradle/
+native/kotlin/.kotlin/

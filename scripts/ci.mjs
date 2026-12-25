@@ -132,6 +132,8 @@ function createPlan() {
         // that lint:imports scans, so they run one after the other.
         [rootStep("lint:imports"), rootStep("doc:check")],
         [rootStep("type:all")],
+        // Generated files and types of native/; needs no native toolchain.
+        [rootStep("native:check")],
       ],
     },
     {

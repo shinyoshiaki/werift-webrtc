@@ -1,0 +1,23 @@
+[package]
+name = "werift-ffi"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.90"
+license = "MIT"
+description = "Entry points of the werift crate for Kotlin (JNI, UniFFI) and Swift (C, UniFFI)"
+publish = false
+
+[lib]
+name = "werift_ffi"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+jni-sys = "=0.4.1"
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
+werift = { path = ".." }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"

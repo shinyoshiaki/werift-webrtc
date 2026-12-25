@@ -2,6 +2,11 @@
 // Wraps class / Buffer based APIs in number and bytes functions for the C ABI.
 
 import {
+  classifyAlert,
+  createAlertRecord,
+  DtlsAlertError,
+} from "../../../packages/dtls/src/alert.ts";
+import {
   CipherSuite,
   CurveType,
   certificateTypes,
@@ -145,6 +150,19 @@ import {
 } from "../../../packages/dtls/src/peer.ts";
 import { AntiReplayWindow } from "../../../packages/dtls/src/record/antiReplayWindow.ts";
 import {
+  assertDtls12Mtu,
+  createFragments,
+  createPlaintext,
+  DTLS12_DEFAULT_DATAGRAM_SIZE,
+  DTLS12_MIN_DATAGRAM_SIZE,
+  DTLS12_RECORD_EXPANSION,
+  dtls12DatagramSize,
+  dtls12MaxFragmentLength,
+  packDatagrams,
+  serializeFlightRecords,
+  UDP_MAX_PAYLOAD,
+} from "../../../packages/dtls/src/record/builder.ts";
+import {
   AlertDesc,
   AlertLevel,
   alertDescName,
@@ -155,10 +173,15 @@ import { MACHeader } from "../../../packages/dtls/src/record/message/header.ts";
 import { DtlsPlaintext } from "../../../packages/dtls/src/record/message/plaintext.ts";
 import { HandshakeReassembler } from "../../../packages/dtls/src/record/message/reassembler.ts";
 import {
+  parsePacket,
+  parsePlainText,
+} from "../../../packages/dtls/src/record/receive.ts";
+import {
   parseUnifiedHeader,
   serializeUnifiedHeader,
 } from "../../../packages/dtls/src/record/v1_3/header.ts";
 import { computeDtlsRtoMs } from "../../../packages/dtls/src/retransmission.ts";
+import type { Handshake } from "../../../packages/dtls/src/typings/domain.ts";
 import { encodeBuffer } from "../../../packages/dtls/src/util/binary.ts";
 import {
   DtlsVersion,
@@ -819,5 +842,155 @@ export function dtlsVersionHelpers(wire: number): number {
     new ProtocolVersionError("x").code.length +
     new DtlsVersionSelected(parsed).code.length +
     dtlsVersionToWire(parsed)
+  );
+}
+
+/** DTLS 1.2 association state for the record builder and parser (no transport). */
+class RecordState {
+  options: { mtu?: number; protocolVersions?: DtlsVersion[] };
+  version = { major: 254, minor: 253 };
+  sessionId = "facade";
+  epoch: number;
+  remoteEpoch = 0;
+  sequenceNumber = 0;
+  lastFlight: Handshake[] = [];
+  private recordSequenceNumber = 0;
+
+  constructor(epoch: number, mtu: number) {
+    this.epoch = epoch;
+    this.options = { mtu: mtu > 0 ? mtu : undefined };
+  }
+
+  nextRecordSequenceNumber(_epoch?: number): number {
+    return this.recordSequenceNumber++;
+  }
+}
+
+/** Record "protection" for the smoke: XOR with one key byte (not a cipher). */
+class XorRecordCipher {
+  private readonly key: number;
+
+  constructor(key: number) {
+    this.key = key;
+  }
+
+  encryptPacket(pkt: DtlsPlaintext): DtlsPlaintext {
+    return new DtlsPlaintext(pkt.recordLayerHeader, this.apply(pkt.fragment));
+  }
+
+  decryptPacket(pkt: DtlsPlaintext): Buffer {
+    return this.apply(pkt.fragment);
+  }
+
+  private apply(data: Buffer): Buffer {
+    const out = Buffer.alloc(data.length);
+    for (let i = 0; i < data.length; i++) out[i] = data[i] ^ this.key;
+    return out;
+  }
+}
+
+/**
+ * Datagrams of a DTLS 1.2 flight with one Finished message of `body`, cut and
+ * packed for `mtu` (0: the default), concatenated.
+ */
+export function dtls12FlightDatagrams(
+  body: Uint8Array,
+  epoch: number,
+  mtu: number,
+  key: number,
+): Uint8Array {
+  const state = new RecordState(epoch, mtu);
+  assertDtls12Mtu(state.options.mtu);
+  const cipher = new XorRecordCipher(key);
+  const fragments = createFragments(state)([new Finished(Buffer.from(body))]);
+  const records = serializeFlightRecords(
+    state,
+    fragments.map((fragment) => ({
+      type: ContentType.handshake,
+      epoch,
+      fragment: fragment.serialize(),
+    })),
+    (record) =>
+      epoch > 0 ? cipher.encryptPacket(record).serialize() : record.serialize(),
+  );
+  return Buffer.concat(packDatagrams(records, dtls12DatagramSize(state)));
+}
+
+/** One DTLS 1.2 record of `type` with `fragment`. */
+export function dtls12Record(
+  type: number,
+  fragment: Uint8Array,
+  epoch: number,
+  sequenceNumber: number,
+): Uint8Array {
+  const [record] = createPlaintext(new RecordState(epoch, 0))(
+    [{ type, fragment: Buffer.from(fragment) }],
+    sequenceNumber,
+  );
+  return record.serialize();
+}
+
+/** An alert record protected with `key` when `epoch` > 0. */
+export function dtls12AlertRecord(
+  level: number,
+  description: number,
+  epoch: number,
+  key: number,
+): Uint8Array {
+  return createAlertRecord(
+    new RecordState(epoch, 0),
+    new XorRecordCipher(key),
+    { level, description },
+  );
+}
+
+/**
+ * Content types of the messages in a datagram as `type,type;remoteEpoch|log
+ * count`, or `error: <message>` when a record is rejected.
+ */
+export function dtls12DatagramSummary(
+  datagram: Uint8Array,
+  epoch: number,
+  key: number,
+): string {
+  const state = new RecordState(epoch, 0);
+  let logs = 0;
+  const count = () => {
+    logs++;
+  };
+  const parse = parsePlainText(state, new XorRecordCipher(key), {
+    log: count,
+    err: count,
+  });
+  const types: number[] = [];
+  try {
+    for (const record of parsePacket(Buffer.from(datagram))) {
+      for (const message of parse(record)) types.push(message.type);
+    }
+  } catch (error) {
+    return `error: ${error instanceof Error ? error.message : "unknown"}`;
+  }
+  return `${types.join(",")};${state.remoteEpoch}|${logs}`;
+}
+
+/** Reaction to an alert and the DtlsAlertError message for it. */
+export function dtls12AlertReaction(
+  level: number,
+  description: number,
+  remote: boolean,
+): string {
+  const alert = { level, description };
+  const error = new DtlsAlertError(alert, remote ? "remote" : "local");
+  return `${classifyAlert(alert)}:${error.message}`;
+}
+
+/** References the DTLS 1.2 record size constants. */
+export function dtls12RecordSizeSum(epoch: number, mtu: number): number {
+  return (
+    dtls12MaxFragmentLength(new RecordState(epoch, mtu)) +
+    DTLS12_DEFAULT_DATAGRAM_SIZE +
+    DTLS12_MIN_DATAGRAM_SIZE +
+    UDP_MAX_PAYLOAD +
+    Object.keys(DTLS12_RECORD_EXPANSION).length
   );
 }
