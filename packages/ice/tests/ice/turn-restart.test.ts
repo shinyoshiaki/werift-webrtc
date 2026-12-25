@@ -1,18 +1,30 @@
 import { Candidate } from "../../src/candidate";
+import type { Connection } from "../../src/ice";
+import { CandidatePairState } from "../../src/iceBase";
+import type { Protocol } from "../../src/types/model";
 import { getHostAddresses } from "../../src/utils";
 import {
+  closeSocketForRequests,
   createConnectedRelayOnlyPair,
   createHeldUdpProxy,
   createLocalStunServer,
   createLocalTurnServer,
+  createScriptedCheckHarness,
   createTestConnection,
   deliverLocalCandidates,
   exchangeIceCredentials,
+  expectDataFlows,
   localRelayCandidates,
   localTurnOptions,
   proxiedTurnOptions,
+  queueNominatingCheck,
   turnAllocations,
 } from "../utils";
+
+const turnRelays = (connection: Connection) =>
+  (connection as unknown as { protocols: Protocol[] }).protocols.filter(
+    (protocol) => protocol.localCandidate?.type === "relay",
+  );
 
 const localTurnHost = getHostAddresses(true, false)[0]!;
 
@@ -236,5 +248,87 @@ describe("TURN allocation across ICE restart", () => {
       proxy.close();
       await server.close();
     }
+  });
+
+  test.each(["previous", "live"] as const)(
+    "a nominating check of the %s generation that arrived on the replaced allocation starts no check there, and the restart connects",
+    async (sender) => {
+      // Arrange: relay-only で接続済みの pair を両側とも restart する。
+      const { a, b, close } = await createConnectedRelayOnlyPair();
+      try {
+        const [replaced] = turnRelays(b);
+        const previousUfrag = a.localUsername;
+        await Promise.all([a.restart(), b.restart()]);
+        await a.gatherCandidates();
+        const relay = localRelayCandidates(a)[0]!;
+
+        // Act: b が収集し直す前に、a の指名付き check が旧 allocation へ届く。
+        const refused = closeSocketForRequests(replaced);
+        queueNominatingCheck(b, {
+          protocol: replaced,
+          addr: [relay.host, relay.port],
+          username: `${b.localUsername}:${
+            sender === "live" ? a.localUsername : previousUfrag
+          }`,
+        });
+        await b.gatherCandidates();
+        exchangeIceCredentials(a, b);
+        await deliverLocalCandidates(b, a, { endOfCandidates: true });
+        // 今の世代の check なら、a の候補がなくても送信元から相手を学べる。
+        if (sender === "previous") {
+          await deliverLocalCandidates(a, b, { endOfCandidates: false });
+        }
+        await b.addRemoteCandidate(undefined);
+        await Promise.all([a.connect(), b.connect()]);
+
+        // Assert: 閉じた allocation では check せず、新しい allocation で接続する。
+        expect(refused.total).toBe(0);
+        expect(b.checkList.map((pair) => pair.protocol)).not.toContain(
+          replaced,
+        );
+        expect(b.nominated?.protocol).toBe(turnRelays(b)[0]);
+        await expectDataFlows(a, b, "after-restart");
+      } finally {
+        await close();
+      }
+    },
+    30000,
+  );
+
+  test("a check on a socket that closed fails its nominated pair instead of starting again", async () => {
+    // Arrange: 相手が指名した pair を controlled 側が check する直前に、ソケットだけが閉じる。
+    const h = createScriptedCheckHarness({ reply: () => "success" });
+    h.connection.iceControlling = false;
+    const pair = h.addPair();
+    pair.remoteNominated = true;
+    const refused = closeSocketForRequests(h.protocol);
+
+    // Act: check する。
+    await h.check(pair).awaitable;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // Assert: 1 回で失敗し、同じソケットでやり直さない。
+    expect(refused.total).toBe(1);
+    expect(pair.state).toBe(CandidatePairState.FAILED);
+    await h.connection.close();
+  });
+
+  test("toward an ICE-lite peer, a nomination on a socket that closed fails the pair and lets another be nominated", async () => {
+    // Arrange: 通常の check は成功し、続く指名の前にソケットだけが閉じる。
+    const h = createScriptedCheckHarness({
+      remoteIsLite: true,
+      reply: () => "success",
+    });
+    const pair = h.addPair();
+    const refused = closeSocketForRequests(h.protocol, 1);
+
+    // Act: check し、成功に続く指名まで進める。
+    await h.check(pair).awaitable;
+
+    // Assert: pair は失敗し、指名中のまま残らない。
+    expect(refused.refused).toBe(1);
+    expect(pair.state).toBe(CandidatePairState.FAILED);
+    expect(h.nominating()).toBe(false);
+    await h.connection.close();
   });
 });

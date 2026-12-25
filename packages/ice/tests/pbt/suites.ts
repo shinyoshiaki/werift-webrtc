@@ -19,6 +19,25 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/checkListGrace/checkListGraceProperty.test.ts",
       prefix: "WERIFT_ICE_CHECK_LIST_GRACE",
     },
+    checkTiming: {
+      file: "tests/pbt/checkTiming/checkTimingProperty.test.ts",
+      prefix: "WERIFT_ICE_CHECK_TIMING",
+      seeds: 5000,
+    },
+    nominationTimeout: {
+      file: "tests/pbt/nominationTimeout/nominationTimeoutProperty.test.ts",
+      prefix: "WERIFT_ICE_NOMINATION_TIMEOUT",
+      seeds: 2000,
+    },
+    triggeredCheck: {
+      file: "tests/pbt/triggeredCheck/triggeredCheckProperty.test.ts",
+      prefix: "WERIFT_ICE_TRIGGERED_CHECK",
+      seeds: 2000,
+    },
+    holePunching: {
+      file: "tests/pbt/holePunching/holePunchingProperty.test.ts",
+      prefix: "WERIFT_ICE_HOLE_PUNCHING",
+    },
     regularNomination: {
       file: "tests/pbt/regularNomination/regularNominationProperty.test.ts",
       prefix: "WERIFT_ICE_REGULAR",
