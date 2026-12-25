@@ -1477,7 +1477,7 @@ export function probeWebmWarnings(buffer: Buffer) {
 
 // SRTP rollover counter (ROC) helpers
 
-const srtpTestKeys: Record<
+export const srtpTestKeys: Record<
   SrtpProfile,
   { masterKey: Buffer; masterSalt: Buffer }
 > = {

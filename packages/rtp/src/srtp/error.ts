@@ -18,3 +18,21 @@ export class SrtpReplayError extends SrtpAuthenticationError {
     this.name = "SrtpReplayError";
   }
 }
+
+/** The ROC of an SSRC is used up; new keys are required (RFC 3711 §9.2). */
+export class SrtpRolloverCounterOverflowError extends Error {
+  constructor(ssrc: number) {
+    super(
+      `SRTP rollover counter exhausted for ssrc ${ssrc}, re-keying required`,
+    );
+    this.name = "SrtpRolloverCounterOverflowError";
+  }
+}
+
+/** The SRTCP counterpart of {@link SrtpRolloverCounterOverflowError}. */
+export class SrtcpIndexOverflowError extends Error {
+  constructor(ssrc: number) {
+    super(`SRTCP index exhausted for ssrc ${ssrc}, re-keying required`);
+    this.name = "SrtcpIndexOverflowError";
+  }
+}
