@@ -10,6 +10,7 @@ import {
   ProtectionProfileAes128CmHmacSha1_80,
   type SrtpProfile,
 } from "../const";
+import { SrtpRolloverCounterOverflowError } from "../error";
 
 export class Context {
   public masterKey: Buffer;
@@ -268,9 +269,16 @@ export class Context {
     return s.srtcpIndex;
   }
 
+  /**
+   * Sets the last used SRTCP index of an SSRC; the next packet takes the one after.
+   * @throws {RangeError} not a 31-bit index
+   */
   setIndex(ssrc: number, index: number) {
+    if (!Number.isInteger(index) || index < 0 || index > maxSrtcpIndex) {
+      throw new RangeError("the SRTCP index must be an integer of 31 bits");
+    }
     const s = this.getSrtcpSsrcState(ssrc);
-    s.srtcpIndex = index % 0x7fffffff;
+    s.srtcpIndex = index;
   }
 }
 
@@ -289,14 +297,8 @@ export type SrtcpSSRCState = {
   ssrc: number;
 };
 
-export class SrtpRolloverCounterOverflowError extends Error {
-  constructor(ssrc: number) {
-    super(
-      `SRTP rollover counter exhausted for ssrc ${ssrc}, re-keying required`,
-    );
-    this.name = "SrtpRolloverCounterOverflowError";
-  }
-}
+/** The SRTCP index has 31 bits (RFC 3711 §3.4). */
+export const maxSrtcpIndex = 0x7fffffff;
 
 const SequenceNumberCycle = 0x10000;
 const HalfSequenceNumberCycle = 0x8000;

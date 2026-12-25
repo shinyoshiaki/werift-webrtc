@@ -3,13 +3,13 @@ import { RtpPacket } from "../../../src";
 import { RtpHeader } from "../../../src/rtp/rtp";
 import { nodeSrtpAes } from "../../../src/srtp/cipher/nodeAes";
 import { ProtectionProfileAeadAes128Gcm } from "../../../src/srtp/const";
-import {
-  Context,
-  SrtpRolloverCounterOverflowError,
-} from "../../../src/srtp/context/context";
+import { Context } from "../../../src/srtp/context/context";
 import { SrtcpContext } from "../../../src/srtp/context/srtcp";
 import { SrtpContext } from "../../../src/srtp/context/srtp";
-import { SrtpAuthenticationError } from "../../../src/srtp/error";
+import {
+  SrtpAuthenticationError,
+  SrtpRolloverCounterOverflowError,
+} from "../../../src/srtp/error";
 import {
   createSrtpContextPair,
   decryptSrtpSequence,

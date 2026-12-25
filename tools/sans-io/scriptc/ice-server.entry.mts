@@ -21,6 +21,7 @@ import {
 } from "../../../packages/ice-server/src/stun/const.ts";
 import {
   bufferToIpAddress,
+  canonicalIpAddress,
   ipAddressToBuffer,
   isIpV4Address,
   isIpV6Address,
@@ -105,6 +106,11 @@ export function stunIpv6(address: string): boolean {
 
 export function stunIpPack(address: string): Uint8Array {
   return ipAddressToBuffer(address);
+}
+
+/** Empty when it is not an address. */
+export function stunIpCanonical(address: string): string {
+  return canonicalIpAddress(address) ?? "";
 }
 
 export function stunIpUnpack(data: Uint8Array): string {

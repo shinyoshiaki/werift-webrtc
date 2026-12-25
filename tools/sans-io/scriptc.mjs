@@ -72,14 +72,18 @@ const relativeTo = (rootDir, file) =>
 /** C identifier fragment for a package name (`ice-server` -> `ice_server`). */
 const abiName = (pkg) => pkg.replace(/[^A-Za-z0-9]/g, "_");
 
-/** Runs `npx --yes scriptc@SCRIPTC_VERSION <args>` in the repository root. */
-export function runScriptc(args) {
+/**
+ * Runs `npx --yes scriptc@SCRIPTC_VERSION <args>` in the repository root, with
+ * `env` added to the environment (`SCRIPTC_TARGET` of a cross build).
+ */
+export function runScriptc(args, env = {}) {
   return new Promise((resolve) => {
     const child = spawn(
       "npx",
       ["--yes", `scriptc@${SCRIPTC_VERSION}`, ...args],
       {
         cwd: repositoryRoot,
+        env: { ...process.env, ...env },
         stdio: ["ignore", "pipe", "pipe"],
       },
     );

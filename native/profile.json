@@ -1,0 +1,207 @@
+{
+  "name": "werift_native",
+  "prefix": "werift_",
+  "exports": [
+    {
+      "export": "nativeSchemaHash",
+      "symbol": "werift_schema_hash",
+      "params": [],
+      "returns": "string",
+      "doc": "Hash of profile.json and schema.json this archive was built from. Compare it with WERIFT_SCHEMA_HASH before any other call."
+    },
+    {
+      "export": "nativeLastError",
+      "symbol": "werift_last_error",
+      "params": [],
+      "returns": "string",
+      "doc": "Message of the last failed *_new call (empty after a successful one)."
+    },
+    {
+      "export": "turnNew",
+      "symbol": "werift_turn_new",
+      "params": [["config", "bytes"]],
+      "returns": "f64",
+      "doc": "Creates a TURN / STUN server session from an encoded TurnConfig. Returns its ID, or 0 on failure (see werift_last_error)."
+    },
+    {
+      "export": "turnClientData",
+      "symbol": "werift_turn_client_datagram",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["transport", "u32"],
+        ["addr", "string"],
+        ["port", "u32"],
+        ["data", "bytes"]
+      ],
+      "returns": "f64",
+      "doc": "A UDP datagram, or a chunk of a TCP / TLS stream, from a client. transport is a Transport value."
+    },
+    {
+      "export": "turnClientClosed",
+      "symbol": "werift_turn_client_closed",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["transport", "u32"],
+        ["addr", "string"],
+        ["port", "u32"]
+      ],
+      "returns": "f64",
+      "doc": "The connection of a TCP / TLS client ended."
+    },
+    {
+      "export": "turnRelayPacket",
+      "symbol": "werift_turn_relay_packet",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["relay_id", "string"],
+        ["addr", "string"],
+        ["port", "u32"],
+        ["data", "bytes"]
+      ],
+      "returns": "f64",
+      "doc": "A datagram a peer sent to a relay socket."
+    },
+    {
+      "export": "turnRelayBound",
+      "symbol": "werift_turn_relay_bound",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["allocation_id", "string"],
+        ["relay_id", "string"],
+        ["addr", "string"],
+        ["port", "u32"]
+      ],
+      "returns": "f64",
+      "doc": "The relay socket of a bindRelay output is open at the relayed address addr:port."
+    },
+    {
+      "export": "turnRelayBindFailed",
+      "symbol": "werift_turn_relay_bind_failed",
+      "params": [["id", "f64"], ["now_ms", "f64"], ["allocation_id", "string"]],
+      "returns": "f64",
+      "doc": "The relay socket of a bindRelay output could not be opened."
+    },
+    {
+      "export": "turnTimer",
+      "symbol": "werift_turn_timer",
+      "params": [["id", "f64"], ["now_ms", "f64"]],
+      "returns": "f64",
+      "doc": "Runs the work that is due at now_ms (see werift_turn_poll_timeout)."
+    },
+    {
+      "export": "turnPollOutput",
+      "symbol": "werift_turn_poll_output",
+      "params": [["id", "f64"]],
+      "returns": "bytes",
+      "doc": "Takes the oldest queued output (an encoded TurnOutput). Empty when there is none."
+    },
+    {
+      "export": "turnPollTimeout",
+      "symbol": "werift_turn_poll_timeout",
+      "params": [["id", "f64"]],
+      "returns": "f64",
+      "doc": "Time (same clock as now_ms) at which to call werift_turn_timer, or a negative value when no timer is needed."
+    },
+    {
+      "export": "turnFree",
+      "symbol": "werift_turn_free",
+      "params": [["id", "f64"]],
+      "returns": "void",
+      "doc": "Drops the session. An unknown ID is ignored."
+    },
+    {
+      "export": "srtpNew",
+      "symbol": "werift_srtp_new",
+      "params": [
+        ["profile", "u32"],
+        ["local_key", "bytes"],
+        ["local_salt", "bytes"],
+        ["remote_key", "bytes"],
+        ["remote_salt", "bytes"]
+      ],
+      "returns": "f64",
+      "doc": "Creates an SRTP / SRTCP session from its protection profile (1: AES128_CM_HMAC_SHA1_80, 7: AEAD_AES_128_GCM) and the master keys of both directions. Calls hostCrypto for the key derivation. Returns its ID, or 0 on failure (see werift_last_error)."
+    },
+    {
+      "export": "srtpFree",
+      "symbol": "werift_srtp_free",
+      "params": [["id", "f64"]],
+      "returns": "void",
+      "doc": "Drops an SRTP session."
+    },
+    {
+      "export": "srtpSessionKeys",
+      "symbol": "werift_srtp_session_keys",
+      "params": [["id", "f64"], ["remote", "bool"]],
+      "returns": "bytes",
+      "doc": "Encoded SrtpSessionKeys of the local (sending) or remote (receiving) direction; empty for an unknown session."
+    },
+    {
+      "export": "srtpPlanProtectRtp",
+      "symbol": "werift_srtp_plan_protect_rtp",
+      "params": [["id", "f64"], ["packet", "bytes"]],
+      "returns": "bytes",
+      "doc": "Plans the protection of an RTP packet and advances the rollover counter. Returns an encoded SrtpPlan. flag: the P bit."
+    },
+    {
+      "export": "srtpPlanUnprotectRtp",
+      "symbol": "werift_srtp_plan_unprotect_rtp",
+      "params": [["id", "f64"], ["packet", "bytes"]],
+      "returns": "bytes",
+      "doc": "Plans the unprotection of an SRTP packet; changes no state. Returns an encoded SrtpPlan. flag: the P bit."
+    },
+    {
+      "export": "srtpCommitUnprotectRtp",
+      "symbol": "werift_srtp_commit_unprotect_rtp",
+      "params": [
+        ["id", "f64"],
+        ["ssrc", "u32"],
+        ["index", "f64"],
+        ["padded", "bool"],
+        ["payload_length", "u32"],
+        ["last_octet", "u32"]
+      ],
+      "returns": "f64",
+      "doc": "Accepts an SRTP packet that was authenticated and decrypted by its plan. last_octet: the last byte of the payload, 0 when it is empty. Returns an SrtpStatus; unless it is ok, the payload must not be used."
+    },
+    {
+      "export": "srtpPlanProtectRtcp",
+      "symbol": "werift_srtp_plan_protect_rtcp",
+      "params": [["id", "f64"], ["packet", "bytes"]],
+      "returns": "bytes",
+      "doc": "Plans the protection of an RTCP packet and takes the next SRTCP index; keyExhausted once all 31 bits are used. Returns an encoded SrtpPlan. flag: the E bit."
+    },
+    {
+      "export": "srtpPlanUnprotectRtcp",
+      "symbol": "werift_srtp_plan_unprotect_rtcp",
+      "params": [["id", "f64"], ["packet", "bytes"]],
+      "returns": "bytes",
+      "doc": "Plans the unprotection of an SRTCP packet; changes no state. Returns an encoded SrtpPlan. flag: the E bit; when it is clear the packet is only authenticated."
+    },
+    {
+      "export": "srtpCommitUnprotectRtcp",
+      "symbol": "werift_srtp_commit_unprotect_rtcp",
+      "params": [["id", "f64"], ["ssrc", "u32"], ["index", "f64"]],
+      "returns": "f64",
+      "doc": "Accepts an SRTCP packet that was authenticated and decrypted by its plan. Returns an SrtpStatus."
+    }
+  ],
+  "callbacks": [
+    {
+      "name": "hostCrypto",
+      "params": [["operation", "u32"], ["key", "bytes"], ["input", "bytes"]],
+      "returns": "f64",
+      "doc": "Runs a HostCryptoOperation and keeps its result for hostCryptoRead. Returns the length of the result, or -1 on failure."
+    },
+    {
+      "name": "hostCryptoRead",
+      "params": [["offset", "u32"]],
+      "returns": "f64",
+      "doc": "Up to 6 bytes of the last hostCrypto result from offset, as a big-endian integer."
+    }
+  ]
+}

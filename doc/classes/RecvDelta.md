@@ -40,7 +40,7 @@ micro sec
 
 ### type?
 
-> `optional` **type?**: `1` \| `2`
+> `optional` **type?**: `2` \| `1`
 
 optional (If undefined, it will be set automatically.)
 

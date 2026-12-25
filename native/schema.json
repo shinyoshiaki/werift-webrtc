@@ -1,0 +1,194 @@
+{
+  "format": 1,
+  "enums": {
+    "HostCryptoOperation": {
+      "doc": "Operation the library asks the host for (hostCrypto).",
+      "values": { "aes128Ecb": 1 }
+    },
+    "SrtpStatus": {
+      "doc": "Result of planning or committing an SRTP / SRTCP packet.",
+      "values": {
+        "ok": 0,
+        "failed": 1,
+        "replayed": 2,
+        "keyExhausted": 3,
+        "unknownSession": 4
+      }
+    },
+    "Transport": {
+      "doc": "Client transport.",
+      "values": { "udp": 1, "tcp": 2, "tls": 3 }
+    },
+    "TurnIgnoreReason": {
+      "doc": "Why the TURN server produced nothing for an input.",
+      "values": {
+        "bindingIndication": 1,
+        "malformed": 2,
+        "nonRequest": 3,
+        "nonStun": 4,
+        "unknownChannel": 5,
+        "unknownClient": 6,
+        "unknownRelay": 7,
+        "unsupportedIndication": 8,
+        "unsupportedMethod": 9
+      }
+    }
+  },
+  "structs": {
+    "SrtpPlan": {
+      "doc": "How the host has to run the cipher on one SRTP / SRTCP packet. The other fields are 0 unless status is ok.",
+      "fields": [
+        ["status", "SrtpStatus"],
+        ["flag", "bool"],
+        ["headerLength", "u16"],
+        ["ssrc", "u32"],
+        ["rolloverCounter", "u32"],
+        ["index", "f64"],
+        ["iv", "u8x16"]
+      ]
+    },
+    "SrtpSessionKeys": {
+      "doc": "Session keys of one direction. The authentication keys are for AES-CM only.",
+      "redact": ["rtpKey", "rtpAuthKey", "rtcpKey", "rtcpAuthKey"],
+      "fields": [
+        ["rtpKey", "bytes"],
+        ["rtpAuthKey", "bytes"],
+        ["rtcpKey", "bytes"],
+        ["rtcpAuthKey", "bytes"]
+      ]
+    },
+    "Address": {
+      "doc": "IP address and port. As an input, ip is any text form of an IPv4 or IPv6 address; a zone ID is ignored and an IPv4-mapped IPv6 address is its IPv4 address. In an output it is one fixed form without a zone ID, so compare it with your own as an address, not as text, and map an IPv4 address again to send from a dual-stack socket that needs it. The peer of an IPv6 client is the exception: an IPv4 peer stays IPv4-mapped in outputs, as the client named it.",
+      "fields": [["ip", "string"], ["port", "u16"]]
+    },
+    "TurnCredential": {
+      "doc": "Long-term credential of one user.",
+      "redact": ["password"],
+      "fields": [["username", "string"], ["password", "string"]]
+    },
+    "TurnConfig": {
+      "doc": "Configuration of a TURN / STUN server session. Lifetimes are in seconds; an absent field uses the protocol default.",
+      "fields": [
+        ["realm", "string"],
+        ["credentials", "TurnCredential[]"],
+        ["software", "string?"],
+        ["allocationLifetime", "u32?"],
+        ["permissionLifetime", "u32?"],
+        ["channelLifetime", "u32?"],
+        ["nonceLifetime", "u32?"],
+        ["maxAllocations", "u32?"],
+        ["passwordAlgorithms", "u16[]?"]
+      ]
+    }
+  },
+  "unions": {
+    "TurnInput": {
+      "doc": "One input of a TURN / STUN server session. A batch is the encodings back to back. A client is its transport and address: connect at most one listening socket per transport to a session, since two would mix up clients with the same address.",
+      "variants": {
+        "clientData": {
+          "tag": 1,
+          "doc": "A UDP datagram, or a chunk of a TCP / TLS stream, from a client.",
+          "fields": [
+            ["transport", "Transport"],
+            ["address", "Address"],
+            ["data", "bytes"]
+          ]
+        },
+        "clientClosed": {
+          "tag": 2,
+          "doc": "The connection of a TCP / TLS client ended.",
+          "fields": [["transport", "Transport"], ["address", "Address"]]
+        },
+        "relayPacket": {
+          "tag": 3,
+          "doc": "A datagram a peer sent to a relay socket.",
+          "fields": [
+            ["relayId", "string"],
+            ["address", "Address"],
+            ["data", "bytes"]
+          ]
+        },
+        "relayBound": {
+          "tag": 4,
+          "doc": "The relay socket of a bindRelay output is open; address is the relayed address told to the client.",
+          "fields": [
+            ["allocationId", "string"],
+            ["relayId", "string"],
+            ["address", "Address"]
+          ]
+        },
+        "relayBindFailed": {
+          "tag": 5,
+          "doc": "The relay socket of a bindRelay output could not be opened.",
+          "fields": [["allocationId", "string"]]
+        }
+      }
+    },
+    "TurnOutput": {
+      "doc": "One output of a TURN / STUN server session. A batch is the encodings back to back.",
+      "variants": {
+        "error": {
+          "tag": 1,
+          "doc": "An exception in the protocol code while an input was handled. The session stays usable.",
+          "fields": [["message", "string"]]
+        },
+        "sendClient": {
+          "tag": 2,
+          "doc": "Send data to a client: one UDP datagram, or bytes to write to the TCP / TLS stream as they are (already padded).",
+          "fields": [
+            ["transport", "Transport"],
+            ["address", "Address"],
+            ["data", "bytes"]
+          ]
+        },
+        "sendRelay": {
+          "tag": 3,
+          "doc": "Send data to a peer from a relay socket.",
+          "fields": [
+            ["relayId", "string"],
+            ["address", "Address"],
+            ["data", "bytes"]
+          ]
+        },
+        "bindRelay": {
+          "tag": 4,
+          "doc": "Open a relay socket and report the result with relayBound or relayBindFailed.",
+          "fields": [["allocationId", "string"], ["relayId", "string"]]
+        },
+        "closeRelay": {
+          "tag": 5,
+          "doc": "Close a relay socket.",
+          "fields": [["relayId", "string"]]
+        },
+        "closeClient": {
+          "tag": 6,
+          "doc": "Close the connection of a TCP / TLS client, then report it with clientClosed.",
+          "fields": [["transport", "Transport"], ["address", "Address"]]
+        },
+        "ignored": {
+          "tag": 7,
+          "doc": "The input was dropped.",
+          "fields": [["reason", "TurnIgnoreReason"]]
+        }
+      }
+    }
+  },
+  "emit": {
+    "ts": {
+      "encode": ["SrtpPlan", "SrtpSessionKeys", "TurnOutput"],
+      "decode": ["TurnConfig"]
+    },
+    "rust": {
+      "encode": ["TurnConfig", "TurnInput", "TurnOutput"],
+      "decode": [
+        "SrtpPlan",
+        "SrtpSessionKeys",
+        "TurnConfig",
+        "TurnInput",
+        "TurnOutput"
+      ]
+    },
+    "kotlin": { "encode": ["TurnInput"], "decode": ["TurnOutput"] },
+    "swift": { "encode": ["TurnInput"], "decode": ["TurnOutput"] }
+  }
+}
