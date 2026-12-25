@@ -6,13 +6,19 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import { type CandidatePair, CandidatePairState } from "../../../src";
-import { createNominationHarness, type ScriptedRequest } from "../../utils";
+import {
+  createNominationHarness,
+  SCRIPTED_CHECK_TIMING,
+  type ScriptedRequest,
+} from "../../utils";
 
 /**
  * Selection model property (controlling, semi-aggressive nomination and
  * renomination): for a random sequence of candidates, checks, replies and
  * elapsed time, the selection is always the best valid pair the model
- * allows, nominated as the mode says.
+ * allows, nominated as the mode says. Half of the seeds repeat an unanswered
+ * check every second, so a check in flight must follow a selection that
+ * moves meanwhile.
  *
  * CI runs `WERIFT_ICE_SELECTION_SEEDS` (default 40) seeds of
  * `WERIFT_ICE_SELECTION_STEPS` (default 30) operations from
@@ -59,10 +65,14 @@ describe(
       // Arrange: seed から候補の追加・check の開始・応答 (成功 / 失敗)・時間の経過の列を決める。
       const random = seededRandom(seed);
       const renomination = mode === "renomination";
+      const checkTiming = random.chance(0.5)
+        ? SCRIPTED_CHECK_TIMING
+        : { ...SCRIPTED_CHECK_TIMING, intervalMs: 1_000 };
       const h = createNominationHarness({
         nomination: "semi-aggressive",
         renomination,
         nominationReply: () => "hold",
+        checkTiming,
       });
       const pairs: { pair: CandidatePair; priority: number }[] = [];
       const failures = new Map<CandidatePair, number>();
@@ -87,6 +97,11 @@ describe(
         );
       };
       const pending = () => h.requests().filter((request) => !request.done);
+      /** A check of `pair` ran into its timeout since its first request. */
+      const expired = (pair: CandidatePair) =>
+        h
+          .requestsTo(pair)
+          .some(({ at }) => Date.now() - at >= checkTiming.timeoutMs);
       /** Pairs with no request in flight. */
       const idle = () =>
         pairs.filter(
@@ -115,11 +130,11 @@ describe(
               );
               lastValue = value;
             }
-          } else if (triggered.has(processed)) {
-            // Assert: semi-aggressive の check は、未選択の間と選択より上位の pair にだけ USE-CANDIDATE を運ぶ。
+          } else if (triggered.has(processed) || request.repeat) {
+            // Assert: semi-aggressive の check は (送り直しも)、未選択の間と選択より上位の pair にだけ USE-CANDIDATE を運ぶ。
             expect(
               request.nominate,
-              why("USE-CANDIDATE on a triggered check"),
+              why("USE-CANDIDATE on a triggered or repeated check"),
             ).toBe(outranksSelection(pair));
           } else if (
             isSameSocketBackup(pair) &&
@@ -165,7 +180,7 @@ describe(
             outranksSelection(pair)
           ) {
             expect(
-              failures.has(pair),
+              failures.has(pair) || expired(pair),
               why("a higher pair failed without a failure"),
             ).toBe(true);
           }
