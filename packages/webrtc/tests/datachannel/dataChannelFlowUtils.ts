@@ -1,3 +1,7 @@
+import crypto from "node:crypto";
+import dgram from "node:dgram";
+import { syncBuiltinESMExports } from "node:module";
+
 import { expect, vi } from "vitest";
 import {
   DataChunk,
@@ -96,6 +100,68 @@ export function injectDataLoss(
     return send(packet);
   };
   return loss;
+}
+
+/**
+ * What this process pays per packet, counted at the Node.js boundary: UDP
+ * datagrams given to `dgram`, AEAD / cipher operations, and key conversions: a
+ * cipher given a raw key (Node.js converts anything but a `KeyObject` again on
+ * every call) or a `createSecretKey()`. Counts both peers, since they share
+ * the process.
+ */
+export function recordPacketCost() {
+  const cost = { datagrams: 0, ciphers: 0, keyConversions: 0 };
+  const countKey = (key: unknown) => {
+    cost.ciphers++;
+    if (!(key instanceof crypto.KeyObject)) cost.keyConversions++;
+  };
+  const proto = dgram.Socket.prototype as unknown as {
+    send: (...args: unknown[]) => unknown;
+  };
+  const { send } = proto;
+  const { createCipheriv, createDecipheriv, createSecretKey } = crypto;
+  const spies = [
+    vi.spyOn(proto, "send").mockImplementation(
+      wrap(send, () => {
+        cost.datagrams++;
+      }),
+    ),
+    vi
+      .spyOn(crypto, "createCipheriv")
+      .mockImplementation(
+        wrap(createCipheriv, (_algorithm, key) => countKey(key)),
+      ),
+    vi
+      .spyOn(crypto, "createDecipheriv")
+      .mockImplementation(
+        wrap(createDecipheriv, (_algorithm, key) => countKey(key)),
+      ),
+    vi.spyOn(crypto, "createSecretKey").mockImplementation(
+      wrap(createSecretKey, () => {
+        cost.keyConversions++;
+      }),
+    ),
+  ];
+  // The sources use named imports of "crypto", which follow only after a sync.
+  syncBuiltinESMExports();
+  return {
+    cost,
+    stop: () => {
+      for (const spy of spies) spy.mockRestore();
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+/** `original`, with `before` called on the arguments of every call. */
+function wrap<F extends (...args: any[]) => unknown>(
+  original: F,
+  before: (...args: unknown[]) => void,
+): F {
+  return function (this: unknown, ...args: unknown[]) {
+    before(...args);
+    return original.apply(this, args);
+  } as F;
 }
 
 export function holdLowerSends(pc: RTCPeerConnection) {

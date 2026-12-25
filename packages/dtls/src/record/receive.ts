@@ -1,22 +1,46 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import type { DtlsAlert } from "../alert";
-import type { CipherContext } from "../context/cipher";
-import type { DtlsContext } from "../context/dtls";
 import { Alert } from "../handshake/message/alert";
-import { debug } from "../imports/common";
 import { DtlsVersion, normalizeProtocolVersions } from "../version";
 import { alertDescName, ContentType } from "./const";
 import { FragmentedHandshake } from "./message/fragment";
 import { DtlsPlaintext } from "./message/plaintext";
 
+/** The association state {@link parsePlainText} reads (`DtlsContext` has it). */
+export interface Dtls12ReceiveState {
+  readonly options: { protocolVersions?: readonly DtlsVersion[] };
+  readonly sessionId: string;
+  /** Write epoch of this side. */
+  readonly epoch: number;
+  /** Highest epoch of an authenticated record; advanced by the parser. */
+  remoteEpoch: number;
+}
+
+/** The record protection {@link parsePlainText} needs (`CipherContext` has it). */
+export interface Dtls12RecordOpener {
+  decryptPacket(pkt: DtlsPlaintext): Buffer;
+}
+
+type Log = (
+  sessionId: string,
+  message: string,
+  detail?: unknown,
+  extra?: unknown,
+) => void;
+
+/** Optional debug output of {@link parsePlainText}. */
+export interface Dtls12ReceiveLogs {
+  log?: Log;
+  err?: Log;
+}
+
 /** Whether the association offers DTLS 1.3 (dual-version probing). */
-function offersDtls13(dtls: DtlsContext): boolean {
+function offersDtls13(dtls: Dtls12ReceiveState): boolean {
   return normalizeProtocolVersions(dtls.options.protocolVersions).includes(
     DtlsVersion.V1_3,
   );
 }
-
-const log = debug("werift-dtls : packages/dtls/record/receive.ts : log");
-const err = debug("werift-dtls : packages/dtls/record/receive.ts : err");
 
 /** DTLS record header: type(1) version(2) epoch(2) sequence(6) length(2). */
 const recordHeaderLength = 13;
@@ -48,9 +72,10 @@ export const parsePacket = (data: Buffer) => {
 
 /** @internal */
 export const parsePlainTextRecord = (
-  dtls: DtlsContext,
-  cipher: CipherContext,
+  dtls: Dtls12ReceiveState,
+  cipher: Dtls12RecordOpener,
   plain: DtlsPlaintext,
+  logs: Dtls12ReceiveLogs = {},
 ): {
   type: ContentType;
   data: any;
@@ -59,7 +84,7 @@ export const parsePlainTextRecord = (
 
   switch (contentType) {
     case ContentType.changeCipherSpec: {
-      log(dtls.sessionId, "change cipher spec");
+      logs.log?.(dtls.sessionId, "change cipher spec");
       return [
         {
           type: ContentType.changeCipherSpec,
@@ -71,7 +96,7 @@ export const parsePlainTextRecord = (
       let raw = plain.fragment;
       try {
         if (plain.recordLayerHeader.epoch > 0) {
-          log(dtls.sessionId, "decrypt handshake");
+          logs.log?.(dtls.sessionId, "decrypt handshake");
           raw = cipher.decryptPacket(plain);
           dtls.remoteEpoch = Math.max(
             dtls.remoteEpoch,
@@ -79,7 +104,7 @@ export const parsePlainTextRecord = (
           );
         }
       } catch (error) {
-        err(dtls.sessionId, "decrypt failed", error);
+        logs.err?.(dtls.sessionId, "decrypt failed", error);
         throw error;
       }
       try {
@@ -95,7 +120,7 @@ export const parsePlainTextRecord = (
 
         return handshakes;
       } catch (error) {
-        err(dtls.sessionId, "decSerialize failed", error, raw);
+        logs.err?.(dtls.sessionId, "decSerialize failed", error, raw);
         throw error;
       }
     }
@@ -133,7 +158,7 @@ export const parsePlainTextRecord = (
       const alerts: { type: ContentType; data: DtlsAlert }[] = [];
       for (let start = 0; start + 2 <= raw.length; start += 2) {
         const alert = Alert.deSerialize(raw.subarray(start, start + 2));
-        err(
+        logs.err?.(
           dtls.sessionId,
           "ContentType.alert",
           alert,
@@ -145,7 +170,10 @@ export const parsePlainTextRecord = (
         });
       }
       if (raw.length % 2 !== 0) {
-        err(dtls.sessionId, "drop a partial alert at the end of the record");
+        logs.err?.(
+          dtls.sessionId,
+          "drop a partial alert at the end of the record",
+        );
       }
       return alerts;
     }
@@ -157,5 +185,10 @@ export const parsePlainTextRecord = (
 };
 
 export const parsePlainText =
-  (dtls: DtlsContext, cipher: CipherContext) => (plain: DtlsPlaintext) =>
-    parsePlainTextRecord(dtls, cipher, plain);
+  (
+    dtls: Dtls12ReceiveState,
+    cipher: Dtls12RecordOpener,
+    logs: Dtls12ReceiveLogs = {},
+  ) =>
+  (plain: DtlsPlaintext) =>
+    parsePlainTextRecord(dtls, cipher, plain, logs);

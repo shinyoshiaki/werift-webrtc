@@ -1,0 +1,7 @@
+[bindings.kotlin]
+package_name = "werift.ffi"
+cdylib_name = "werift_ffi"
+
+[bindings.swift]
+module_name = "WeriftControl"
+ffi_module_name = "WeriftFFI"

@@ -80,6 +80,11 @@ const DTLS_RECORD_HEADER_LENGTH = 13;
 
 const log = debug("werift-dtls : packages/dtls/src/socket.ts : log");
 const err = debug("werift-dtls : packages/dtls/src/socket.ts : err");
+/** Debug output of `record/receive.ts`, which is Sans-I/O and takes it as a callback. */
+const receiveLogs = {
+  log: debug("werift-dtls : packages/dtls/record/receive.ts : log"),
+  err: debug("werift-dtls : packages/dtls/record/receive.ts : err"),
+};
 
 export class DtlsSocket {
   /** Default upper bound (ms) for waiting until an alert has been sent. */
@@ -1054,7 +1059,12 @@ export class DtlsSocket {
           if (!this.isCurrentRxGeneration(meta?.rxGeneration)) return;
           continue;
         }
-        const messages = parsePlainTextRecord(this.dtls, this.cipher, packet);
+        const messages = parsePlainTextRecord(
+          this.dtls,
+          this.cipher,
+          packet,
+          receiveLogs,
+        );
         for (const message of messages) {
           if (this.associationTornDown) return;
           if (this.ended || !this.isCurrentRxGeneration(meta?.rxGeneration))

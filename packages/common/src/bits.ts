@@ -25,17 +25,19 @@ export class BitWriter {
 }
 
 /**
- * `length` bits of the octet `bits` from `startIndex` (0 is the most
- * significant bit), cut at the end of the octet.
- *
- * Throws unless `bits` is an octet: parsers read past the end of a truncated
- * payload as `undefined` and rely on the exception.
- * @throws RangeError
+ * Reads `length` bits of the octet `bits` from `startIndex` (0 is the most
+ * significant bit), cut at the end of the octet. Parsers rely on an exception
+ * when a truncated payload supplies `undefined` or a start index is outside
+ * the byte.
+ * @throws {RangeError} `bits` is not an octet or `startIndex` is outside it
  */
 export function getBit(bits: number, startIndex: number, length: number = 1) {
   if (!(bits >= 0 && bits <= 0xff)) {
     throw new RangeError("getBit: not an octet");
   }
-  const end = Math.min(8, startIndex + length);
+  if (!(startIndex >= 0 && startIndex < 8)) {
+    throw new RangeError("getBit: start index is outside the octet");
+  }
+  const end = Math.min(startIndex + length, 8);
   return (bits >> (8 - end)) & ((1 << (end - startIndex)) - 1);
 }

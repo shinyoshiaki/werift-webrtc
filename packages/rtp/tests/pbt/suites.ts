@@ -9,6 +9,7 @@
  *   packetOracle        tests/pbt/packetOracle/packetOracleProperty.test.ts
  *                       (getBit, uint32Add, crc32c, replay window and SRTP decryption against the
  *                       implementations they replaced)
+ *   srtp                tests/pbt/srtp/srtpProperty.test.ts
  *
  *   npm run pbt:deep -- --seeds 2000
  */
@@ -39,6 +40,10 @@ const config: DeepSearchConfig = {
     headerExtensionForm: {
       file: "tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts",
       prefix: "WERIFT_RTP_EXTENSION_FORM",
+    },
+    srtp: {
+      file: "tests/pbt/srtp/srtpProperty.test.ts",
+      prefix: "WERIFT_RTP_SRTP",
     },
   },
 };

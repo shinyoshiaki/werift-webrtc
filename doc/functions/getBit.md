@@ -8,11 +8,10 @@
 
 > **getBit**(`bits`, `startIndex`, `length?`): `number`
 
-`length` bits of the octet `bits` from `startIndex` (0 is the most
-significant bit), cut at the end of the octet.
-
-Throws unless `bits` is an octet: parsers read past the end of a truncated
-payload as `undefined` and rely on the exception.
+Reads `length` bits of the octet `bits` from `startIndex` (0 is the most
+significant bit), cut at the end of the octet. Parsers rely on an exception
+when a truncated payload supplies `undefined` or a start index is outside
+the byte.
 
 ## Parameters
 
@@ -34,4 +33,4 @@ payload as `undefined` and rely on the exception.
 
 ## Throws
 
-RangeError
+`bits` is not an octet or `startIndex` is outside it
