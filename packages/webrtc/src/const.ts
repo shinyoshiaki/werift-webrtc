@@ -27,6 +27,14 @@ export const DISCARD_HOST = "0.0.0.0";
 export const DISCARD_PORT = 9;
 export const MEDIA_KINDS = ["audio", "video"];
 
+/**
+ * Whether werift can negotiate an m-line of this media type. An m-line of any
+ * other type is parsed, and a remote offer's one is rejected on its own
+ * (`SDPManager.rejectUnsupportedMedia`).
+ */
+export const isSupportedMediaKind = (kind: string) =>
+  kind === "application" || MEDIA_KINDS.includes(kind);
+
 export const DIRECTIONS = ["inactive", "sendonly", "recvonly", "sendrecv"];
 export const DTLS_ROLE_SETUP = {
   auto: "actpass",

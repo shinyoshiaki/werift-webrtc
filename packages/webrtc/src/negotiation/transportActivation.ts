@@ -118,6 +118,7 @@ export class TransportActivation {
       members: Media[];
     };
     const byTransport = new Map<RTCIceTransport, TransportEntry>();
+    const entryByMedia = new Map<Media, TransportEntry>();
     try {
       for (const [index, media] of offer.media.entries()) {
         if (media.port === 0) continue;
@@ -148,6 +149,7 @@ export class TransportActivation {
           members: [],
         };
         byTransport.set(dtls.iceTransport, entry);
+        entryByMedia.set(media, entry);
         entry.members.push(media);
         if (!bundledNonTag) {
           entry.tag = media;
@@ -178,6 +180,18 @@ export class TransportActivation {
           entry.candidates.set(candidate.toJSON().candidate, candidate);
         }
         if (media.iceCandidatesComplete) entry.eoc = true;
+      }
+      // Candidates on a rejected m-line of an unsupported media type, on the
+      // shared transport of its BUNDLE group.
+      for (const media of offer.media) {
+        const carrier = this.secure.candidateCarrier(offer, media);
+        const entry = carrier && entryByMedia.get(carrier);
+        if (!entry || carrier === media) continue;
+        for (const candidate of media.iceCandidates) {
+          entry.candidates.set(candidate.toJSON().candidate, candidate);
+        }
+        if (media.iceCandidatesComplete) entry.eoc = true;
+        entry.members.push(media);
       }
     } catch (error) {
       // A failed description drops the sctp-port it deferred.

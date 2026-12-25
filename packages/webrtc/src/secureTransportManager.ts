@@ -4,12 +4,13 @@ import {
   prepareConnectionSped,
 } from "../../ice/src/internal/sped-bind";
 import type { PeerConfig } from "./api/peerConfig";
-import { SRTP_PROFILE } from "./const";
+import { isSupportedMediaKind, SRTP_PROFILE } from "./const";
 import { createWebRtcDomException, createWebRtcTypeError } from "./errors";
 import { notifySafely } from "./helper";
 import { debug, Event } from "./imports/common";
 import type { RTCRtpTransceiver, TransceiverManager } from "./media";
 import type { RTCStats } from "./media/stats";
+import { candidateCarrierOf } from "./negotiation/unsupportedMedia";
 import type { SctpTransportManager } from "./sctpManager";
 import type { BundlePolicy, MediaDescription, SessionDescription } from "./sdp";
 import {
@@ -481,11 +482,19 @@ export class SecureTransportManager {
       );
     }
 
-    if (applyToTransport) iceTransport?.deliverRemoteCandidate(candidate);
+    const alreadyShared = this.isCandidateAlreadyShared(
+      sdp,
+      targetMedia,
+      candidate,
+    );
+    if (applyToTransport && !alreadyShared) {
+      iceTransport?.deliverRemoteCandidate(candidate);
+    }
     return {
       kind: "candidate" as const,
       candidate,
       mediaIndices: [targetMediaIndex],
+      alreadyShared,
     };
   }
 
@@ -595,14 +604,42 @@ export class SecureTransportManager {
     return iceTransport;
   }
 
+  /** {@link candidateCarrierOf} with this connection's rejected m-lines. */
+  candidateCarrier(sdp: SessionDescription, media: MediaDescription) {
+    return candidateCarrierOf(sdp, media, this.config.bundlePolicy, (member) =>
+      this.isRejectedMedia(member),
+    );
+  }
+
+  /**
+   * Whether an m-line of an unsupported media type and its carrier repeat
+   * `candidate`: the other one already gave it to the shared transport.
+   */
+  isCandidateAlreadyShared(
+    sdp: SessionDescription,
+    media: MediaDescription,
+    candidate: IceCandidate,
+  ) {
+    const carrier = this.candidateCarrier(sdp, media);
+    if (!carrier) return false;
+    const text = candidate.toJSON().candidate;
+    return sdp.media.some(
+      (other) =>
+        other !== media &&
+        (other === carrier || !isSupportedMediaKind(other.kind)) &&
+        other.iceCandidates.some(
+          (existing) => existing.toJSON().candidate === text,
+        ) &&
+        this.candidateCarrier(sdp, other) === carrier,
+    );
+  }
+
   private getTransportByMLineIndex(sdp: SessionDescription, index: number) {
     const media = sdp.media[index];
     if (!media) {
       return;
     }
-    const transport = this.getTransportByMid(media.rtp.muxId!);
-
-    return transport;
+    return this.getTransportByMid(this.candidateCarrier(sdp, media)?.rtp.muxId);
   }
 
   restartIce() {
