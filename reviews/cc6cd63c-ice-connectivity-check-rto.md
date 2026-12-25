@@ -381,8 +381,10 @@ ICE restart の前に相手が経路 A、B、A の順に指名し直し、最後
 | regular nomination の応答が全損 | 4.65 s | 22.5 s |
 | 最初の指名だけ全損 | 1.55 s | 7.5 s |
 | 受理済み provisional 経路の再 check が失敗 | 1.55 s | 7.5 s(相手の check が届き続けると最大 15 s) |
-| 復旧した代替経路の再発見 | 17.55 s | 23.5 s |
+| 復旧した代替経路の再発見(失敗する check の開始から) | 17.55 s | 23.5 s |
 | 応答しない pair 1 つへの送信数 | 5 回 | 38 回 |
+
+秒数が延びる原因と仕組みは章 9.1 で説明します。
 
 - **RFC との差:** 200 ms は、RFC 8445 §14.3 が求める最小 500 ms を意図して下回ります。ネットワークを守る「checklist 全体の送信頻度の上限」は、pair 数に応じて間隔を延ばすことで守ります。
 - **通信量:** 応答しない pair には、1 つあたり毎秒約 5 個の小さな datagram を送ります。
@@ -402,6 +404,123 @@ ICE restart の前に相手が経路 A、B、A の順に指名し直し、最後
 
 - 12 月 22 日の `pbt:deep` で、`ipAddress` のシャードが終了コード 1 になることがありました。原因は未特定です。12 月 24 日の実行では失敗の記録はありません。
 - 固定間隔への変更について、チケットの「確認レビューで承認されている」は未記入です。
+
+### 9.1 待ち時間が延びる原因とメカニズム
+
+**結論:** 原因はすべて同じで、「応答がない」と判断するまでの期限を 1.55 秒から 7.5 秒に延ばしたことです。状況ごとの差は、**その期限を何回続けて待つか**で決まります。送信を固定間隔にしたことは、待ち時間を延ばしていません。
+
+応答がないとき、経路が使えないのか、遅れているだけなのかは区別できません。長く待てば遅い経路を救えますが、本当に使えない経路を見切るのも遅くなります。表の秒数はその代償です。
+
+<style>
+.f text{font:12px var(--review-mono);fill:currentColor}
+.f .box rect{fill:var(--review-surface);stroke:var(--review-border)}
+.f .same{stroke:var(--review-muted);fill:none}
+.f .removed{stroke:var(--review-danger);stroke-width:2;stroke-dasharray:6 4;fill:none}
+.f .added{stroke:var(--review-success);stroke-width:2;fill:none}
+.f .new rect{stroke:var(--review-success);stroke-width:2}
+.f [data-review-link]{cursor:pointer}
+.f [data-review-link]:hover rect,.f [data-review-link]:focus rect{stroke:var(--review-accent)}
+</style>
+<svg class="f" viewBox="0 0 740 330" width="100%" role="img" aria-label="5 つの状況の待ち時間の内訳を develop と本変更で比べた時間軸">
+<defs><marker id="m7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<text x="8" y="40">1 到達できない pair</text>
+<path class="removed" d="M200 24H231" marker-end="url(#m7)"/>
+<text x="237" y="28">1.55 s</text>
+<path class="added" d="M200 46H350" marker-end="url(#m7)"/>
+<text x="356" y="50">7.5 s</text>
+<text x="8" y="94">2 指名の応答が全損</text>
+<path class="removed" d="M200 78H231" marker-end="url(#m7)"/>
+<path class="removed" d="M231 78H262" marker-end="url(#m7)"/>
+<path class="removed" d="M262 78H293" marker-end="url(#m7)"/>
+<text x="299" y="82">4.65 s</text>
+<path class="added" d="M200 100H350" marker-end="url(#m7)"/>
+<path class="added" d="M350 100H500" marker-end="url(#m7)"/>
+<path class="added" d="M500 100H650" marker-end="url(#m7)"/>
+<text x="656" y="104">22.5 s</text>
+<text x="8" y="148">3 最初の指名だけ全損</text>
+<path class="removed" d="M200 132H231" marker-end="url(#m7)"/>
+<text x="237" y="136">1.55 s</text>
+<path class="added" d="M200 154H350" marker-end="url(#m7)"/>
+<text x="356" y="158">7.5 s</text>
+<text x="8" y="202">4 provisional の再 check</text>
+<path class="removed" d="M200 186H231" marker-end="url(#m7)"/>
+<text x="237" y="190">1.55 s</text>
+<path class="added" d="M200 208H350" marker-end="url(#m7)"/>
+<path class="added" d="M350 208H500" marker-end="url(#m7)"/>
+<text x="506" y="212">7.5〜15 s</text>
+<text x="8" y="256">5 代替経路の再発見</text>
+<path class="removed" d="M200 240H231" marker-end="url(#m7)"/>
+<path class="same" d="M231 240H551" marker-end="url(#m7)"/>
+<text x="557" y="244">17.55 s</text>
+<path class="added" d="M200 262H350" marker-end="url(#m7)"/>
+<path class="same" d="M350 262H670" marker-end="url(#m7)"/>
+<text x="676" y="266">23.5 s</text>
+<text x="196" y="292">0</text>
+<text x="296" y="292">5</text>
+<text x="396" y="292">10</text>
+<text x="496" y="292">15</text>
+<text x="596" y="292">20</text>
+<text x="620" y="292">秒</text>
+<path class="removed" d="M8 314H36"/><text x="42" y="318">develop の check 1 回</text>
+<path class="added" d="M230 314H258"/><text x="264" y="318">本変更の check 1 回</text>
+<path class="same" d="M440 314H468"/><text x="474" y="318">再試行までの待ち(16 秒)</text>
+</svg>
+
+矢印 1 本が、期限いっぱい応答を待つ 1 回分です。4 の 2 本目は、相手の check で期限が延びた場合の最大です。
+
+| 状況 | develop の内訳 | 本変更の内訳 | 延びた時間 |
+| --- | --- | --- | ---: |
+| 1. 到達できない pair | 1.55 | 7.5 | 約 6 秒 |
+| 2. regular nomination の応答が全損 | 1.55 × 3 回 | 7.5 × 3 回 | 約 18 秒 |
+| 3. 最初の指名だけ全損 | 1.55 × 1 回 | 7.5 × 1 回 | 約 6 秒 |
+| 4. provisional 経路の再 check が失敗 | 1.55 | 7.5(期限の延長で最大 15) | 約 6〜13 秒 |
+| 5. 代替経路の再発見 | 1.55 + 16 | 7.5 + 16 | 約 6 秒 |
+
+2 から 4 は `iceNomination: "regular"` を指定したときだけの話です。既定の `"semi-aggressive"` に関係するのは 1 と 5 です。
+
+#### 1. 到達できない pair
+
+develop の 1.55 秒は、応答待ちの 50 + 100 + 200 + 400 + 800 ms の合計です。いまは 200 ms ごとに送り続け、最初の送信から 7.5 秒で失敗にします。[packages/ice/src/pairCheck.ts:113](review-diff:packages/ice/src/pairCheck.ts:113)
+
+接続全体への影響は限られます。別の pair が成功すれば、既定の方式ではその pair をすぐ使い、`"regular"` でも優先度の高い pair を待つのは既定で 300 ms までです。全 pair が失敗しても、既定では `connect()` の開始から 30 秒は相手の check を待つので、reject の時刻は変わりません。早い失敗通知を期待する `incomingCheckTimeout: 0` の利用者には、延びた分がそのまま出ます。
+
+#### 2. regular nomination の応答が全損
+
+pair の確認は済み、「この経路を使う」という指名(USE-CANDIDATE)の応答だけが届かない状況です。送った側からは、次の 2 つを区別できません。
+
+- 指名が相手に届いていない
+- 相手は指名を受け取って経路を選び、応答だけが失われた
+
+後者のときに別の pair を指名すると、両端が違う経路を選びます。そのため同じ pair への指名を 3 回まで繰り返し、すべて無応答なら諦めます。3 回は並行ではなく順番に行うので、延びた約 6 秒が 3 倍になります。回数は develop から変えていません。[packages/ice/src/nomination/regularNomination.ts:344](review-file:packages/ice/src/nomination/regularNomination.ts:344)
+
+#### 3. 最初の指名だけ全損
+
+2 と同じ仕組みで、1 回目の期限が切れた後、2 回目の指名がすぐ成功する場合です。待つのは 1 回分だけです。
+
+ここでの「全損」は、1 回目の指名で繰り返し送った分の応答が**すべて**失われることです。応答が 1 個失われただけなら、200 ms 後の送り直しで続きます。
+
+#### 4. 受理済み provisional 経路の再 check が失敗
+
+ICE restart の途中(pranswer の段階)で相手が経路を受理していると、final answer の後に同じ経路をもう一度 check します。ほかの pair が成功していても、2 と同じ理由で切り替えず、この check の結果が出るまで待ちます。失敗すれば、30 秒の猶予を待たずに reject します。[packages/ice/src/nomination/regularNomination.ts:88](review-file:packages/ice/src/nomination/regularNomination.ts:88)
+
+最大 15 秒になるのは、相手の check がこちらに届き続ける場合です。届くたびに check を送り直し、期限をその時点から 7.5 秒に延ばします(章 4)。延長できるのは最初の 7.5 秒間だけなので、7.5 + 7.5 で 15 秒が上限です。実ソケットのテストでは約 12.5 秒でした。[packages/ice/src/pairCheck.ts:131](review-diff:packages/ice/src/pairCheck.ts:131)
+
+#### 5. 復旧した代替経路の再発見
+
+いまの経路より優先度の高い pair が失敗すると、1、2、4、8、16 秒と待ちを延ばしながら check し直します。表の値は「失敗する check の開始」から「16 秒待った後の次の check」までで、16 秒の待ちは変わらず、手前の check だけが延びました。[packages/ice/src/nomination/selectionReplacement.ts:17](review-file:packages/ice/src/nomination/selectionReplacement.ts:17)
+
+ただし、**経路が復旧した時点から数えると、最悪の場合でも遅くなっていません**。以下は送信時刻からの計算で、実測ではありません。
+
+| 復旧した時点 | develop | 本変更 |
+| --- | --- | --- |
+| check の途中 | 0.75 秒までの送信に間に合えば見つかる | 7.4 秒までなら、次の送信(200 ms 以内)で見つかる |
+| 最後の送信の直後(最悪) | 残り 0.8 + 16 = 約 16.8 秒後 | 残り 0.1 + 16 = 約 16.1 秒後 |
+
+#### 短くしたい場合
+
+`iceConnectivityCheckTiming.timeoutMs` を小さくすると、5 つとも check の部分が比例して短くなります。その代わり、応答がその期限より遅い経路や、期限より長い損失には耐えられなくなります。
+
+**確認方法:** 2 から 4 の時間は、実ソケットのテスト [packages/ice/tests/ice/nomination.test.ts:598](review-file:packages/ice/tests/ice/nomination.test.ts:598) が確かめています。
 
 ## 10. 検証結果
 
