@@ -16,11 +16,11 @@ epoch and the record sequence number with application data.
 
 ### dtls
 
-`DtlsContext`
+`Dtls12RecordState`
 
 ### cipher
 
-[`CipherContext`](../classes/CipherContext.md)
+`Dtls12RecordProtector`
 
 ### alert
 
