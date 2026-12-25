@@ -460,6 +460,11 @@ export class SelectionReplacement {
     return this.inFlight !== undefined;
   }
 
+  /** The pair of the nominating check in flight. */
+  get nominatingPair() {
+    return this.inFlight?.pair;
+  }
+
   /** The next NOMINATION value (renomination); it only increases. */
   nextNominationValue() {
     return ++this.nominationValue;

@@ -214,6 +214,35 @@ describe("generation-scoped cancellation of check and nomination transactions", 
     expect(h.protocol.pending()).toBe(0);
   });
 
+  test("replacing the pranswer cancels its provisional check in flight", async () => {
+    // Arrange: provisional check が応答待ち。
+    const h = createScriptedCheckHarness({
+      reply: () => "hold",
+    });
+    h.connection.stageLocalCredentials("provA", "provisional-password-a-000");
+    h.connection.setProvisionalRemoteParams({
+      usernameFragment: "provB",
+      password: "provisional-password-b-000",
+    });
+    const pair = h.addPair();
+    h.connection.checkList.pop();
+    provisionalGeneration(h.connection)!.pairs.push(pair);
+    const check = checkProvisionalPair(h.connection, pair);
+    await waitUntil(() => h.protocol.pending() === 1);
+
+    // Act: replacement pranswer で remote 資格情報を置き換える。
+    h.connection.setProvisionalRemoteParams({
+      usernameFragment: "provC",
+      password: "provisional-password-c-000",
+    });
+    await check;
+
+    // Assert: 旧 provisional check の transaction が取り消される。
+    expect(h.protocol.pending()).toBe(0);
+    expect(provisionalGeneration(h.connection)!.pairs).not.toContain(pair);
+    await h.connection.close();
+  });
+
   test("ending the provisional generation cancels its regular nomination", async () => {
     // Arrange: 仮の世代（pranswer の ICE restart）の check は成功し、通常 nomination は応答しない。
     const h = createScriptedCheckHarness({

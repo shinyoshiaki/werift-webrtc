@@ -1,6 +1,7 @@
 export { randomPort } from "../../common/src";
 export * from "./candidate";
 export * from "./candidateError";
+export type { ConnectivityCheckTimingOptions } from "./connectivityCheck";
 export { IceRestartedError } from "./exceptions";
 export * from "./gatheringError";
 export * from "./ice";
