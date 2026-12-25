@@ -1021,10 +1021,10 @@ export function provisionalGeneration(connection: Connection) {
 }
 
 /**
- * Arrange: hold the response of the next check request sent for `pair`;
- * `release` answers it with a success response from the pair's address.
+ * Arrange: hold the responses of the check requests sent for `pair` from now
+ * on; `release` answers them with a success response from the pair's address.
  */
-export function holdNextCheckResponse(pair: CandidatePair) {
+export function holdCheckResponses(pair: CandidatePair) {
   const protocol = pair.protocol;
   const original = protocol.request.bind(protocol);
   let release!: () => void;
@@ -1032,11 +1032,15 @@ export function holdNextCheckResponse(pair: CandidatePair) {
     release = resolve;
   });
   protocol.request = (async () => {
-    protocol.request = original;
     await held;
     return [new Message(methods.BINDING, classes.RESPONSE), pair.remoteAddr];
   }) as typeof protocol.request;
-  return { release };
+  return {
+    release: () => {
+      protocol.request = original;
+      release();
+    },
+  };
 }
 
 /** Test-only access to the agent's provisional (pranswer ICE restart) checklist. */
@@ -1726,8 +1730,10 @@ export async function createLoopbackStunProtocol() {
  * a check stays in flight; `transactions()` counts the STUN transactions
  * its sockets wait on.
  */
-export async function createUnansweredCheckAgent() {
-  const agent = createTestConnection(true);
+export async function createUnansweredCheckAgent(
+  options: Partial<IceOptions> = {},
+) {
+  const agent = createTestConnection(true, options);
   await agent.gatherCandidates();
   agent.remoteUsername = "remote";
   agent.remotePassword = "remote-password-0000000000";
@@ -1939,9 +1945,23 @@ export type ScriptedRequest = {
   nominate: boolean;
   /** Settled (answered, failed, or cancelled by its signal). */
   done: boolean;
-  /** Answer a held request now (success, or a failure without response). */
+  /** `Date.now()` when it was sent. */
+  at: number;
+  /** An earlier request to the same address was still unanswered. */
+  repeat: boolean;
+  /**
+   * Answer a held request now. A failure ends what the request belongs to: a
+   * nomination as unanswered, an ordinary check (which goes on with its next
+   * request when one is unanswered) with an error response.
+   */
   release: (outcome: "success" | "failure") => void;
 };
+
+/** One request per check and no timeout of its own: the script decides the outcome. */
+export const SCRIPTED_CHECK_TIMING = {
+  intervalMs: 60_000,
+  timeoutMs: 60_000,
+} as const;
 
 /**
  * Mock Protocol whose request() answers as `reply` scripts it. A held request
@@ -1955,6 +1975,8 @@ export class ScriptedCheckProtocol implements Protocol {
   onRequestReceived = new Event<[Message, any, Buffer]>();
   onDataReceived = new Event<[Buffer, Address]>();
   readonly requests: ScriptedRequest[] = [];
+  /** Options passed to each request() call (object form or legacy count). */
+  readonly requestOptions: TransactionRequestOptions[] = [];
   readonly request: Protocol["request"];
 
   constructor(
@@ -1975,6 +1997,11 @@ export class ScriptedCheckProtocol implements Protocol {
       _integrityKey?: Buffer,
       options?: number | TransactionRequestOptions,
     ) => {
+      this.requestOptions.push(
+        typeof options === "object" && options !== null
+          ? { ...options }
+          : { retransmissions: options },
+      );
       const signal = typeof options === "object" ? options.signal : undefined;
       const nominate = message.attributesKeys.includes("USE-CANDIDATE");
       const answer = reply({ nominate, index: this.requests.length });
@@ -1983,14 +2010,25 @@ export class ScriptedCheckProtocol implements Protocol {
           message,
           addr,
           nominate,
+          at: Date.now(),
+          repeat: this.requests.some(
+            (earlier) => !earlier.done && earlier.addr[1] === addr[1],
+          ),
           done: false,
           release: (outcome) => {
             if (entry.done) return;
             entry.done = true;
             if (outcome === "success") {
               resolve([new Message(methods.BINDING, classes.RESPONSE), addr]);
-            } else {
+            } else if (
+              typeof options === "object" &&
+              options.retransmitInterval !== undefined
+            ) {
               reject(new TransactionTimeout());
+            } else {
+              const response = new Message(methods.BINDING, classes.ERROR);
+              response.setAttribute("ERROR-CODE", [400, "scripted"]);
+              reject(new TransactionFailed(response, addr));
             }
           },
         };
@@ -2029,6 +2067,47 @@ export class ScriptedCheckProtocol implements Protocol {
   async close() {}
 }
 
+/**
+ * Shared Arrange: from its `from`-th request on (0-based), `protocol` ends
+ * every request as a closed socket does. The third such request never
+ * settles, so a check that starts again without a wait fails its test
+ * instead of exhausting the worker's memory.
+ */
+export function closeSocketForRequests(protocol: Protocol, from = 0) {
+  const request = protocol.request.bind(protocol);
+  const counter = { total: 0, refused: 0 };
+  protocol.request = (async (...args: Parameters<Protocol["request"]>) => {
+    if (counter.total++ < from) return request(...args);
+    if (++counter.refused >= 3) return new Promise<never>(() => {});
+    throw new TransactionCancelled();
+  }) as Protocol["request"];
+  return counter;
+}
+
+/**
+ * Act helper: a check with USE-CANDIDATE from `addr`, signed for the ufrag
+ * pair `username`, reaches `connection` on `protocol` before connect().
+ */
+export function queueNominatingCheck(
+  connection: Connection,
+  {
+    protocol,
+    addr,
+    username,
+  }: { protocol: Protocol; addr: Address; username: string },
+) {
+  const message = new Message(methods.BINDING, classes.REQUEST)
+    .setAttribute("USERNAME", username)
+    .setAttribute("PRIORITY", 1)
+    .setAttribute("ICE-CONTROLLING", 1n)
+    .setAttribute("USE-CANDIDATE", null);
+  (
+    connection as unknown as {
+      queueOrCheckIncoming(m: Message, a: Address, p: Protocol): void;
+    }
+  ).queueOrCheckIncoming(message, addr, protocol);
+}
+
 /** A USE-CANDIDATE check of the live checklist (ICE-lite or regular nomination) is in flight. */
 export function nominationInFlight(connection: Connection) {
   const internals = connection as unknown as {
@@ -2056,7 +2135,9 @@ export function createScriptedCheckHarness({
   reply: (request: { nominate: boolean; index: number }) => ScriptedReply;
 }) {
   const protocol = new ScriptedCheckProtocol(transport, reply, honorSignal);
-  const connection = new Connection(true);
+  const connection = new Connection(true, {
+    connectivityCheckTiming: SCRIPTED_CHECK_TIMING,
+  });
   connection.remoteIsLite = remoteIsLite;
   const setRemoteCredentials = () => {
     connection.remoteUsername = "remote";
@@ -2128,6 +2209,7 @@ export function createNominationHarness({
   localTypes = [],
   forceTurn,
   honorSignal = true,
+  checkTiming = SCRIPTED_CHECK_TIMING,
 }: {
   /** `IceOptions.nomination`; the regular nomination cases are the default. */
   nomination?: "regular" | "semi-aggressive";
@@ -2148,6 +2230,7 @@ export function createNominationHarness({
   forceTurn?: boolean;
   /** false: a held request still answers after its signal aborted (a late response). */
   honorSignal?: boolean;
+  checkTiming?: IceOptions["connectivityCheckTiming"];
 } = {}) {
   let nominationCount = 0;
   const protocols = localPriorities.map((priority, index) => {
@@ -2176,6 +2259,7 @@ export function createNominationHarness({
     nomination,
     renomination,
     nominationDelayMs,
+    connectivityCheckTiming: checkTiming,
     forceTurn,
     ...(forceTurn
       ? {
@@ -2252,7 +2336,7 @@ export function createNominationHarness({
     pendingCheck(pair)!.release("success");
     await vi.advanceTimersByTimeAsync(0);
   };
-  /** Let the ordinary check of `pair` in flight time out. */
+  /** Let the ordinary check of `pair` in flight fail. */
   const fail = async (pair: CandidatePair) => {
     pendingCheck(pair)!.release("failure");
     await vi.advanceTimersByTimeAsync(0);
@@ -3783,8 +3867,15 @@ export async function createDelayedPreferredPathPair({
       ) => {
         if (address[0] === peer.host && address[1] === peer.port) {
           if (drop && !isOpen) {
+            // An error, not silence: the check fails before the relay connects.
             await new Promise((resolve) => setTimeout(resolve, 10));
-            throw new TransactionTimeout();
+            throw new TransactionFailed(
+              new Message(methods.BINDING, classes.ERROR).setAttribute(
+                "ERROR-CODE",
+                [400, "scripted"],
+              ),
+              address,
+            );
           }
           const signal = options?.signal;
           await new Promise<void>((resolve, reject) => {
@@ -3855,6 +3946,15 @@ export type FailoverRequest = {
   /** A response came back. */
   answered: boolean;
 };
+
+/** Total wait (ms) of a mock transaction, as `Transaction` waits. */
+function transactionWaitMs(options: TransactionRequestOptions) {
+  const { retransmissions = 0, responseTimeout = 50 } = options;
+  // The fixed interval: the response timeout is the whole deadline.
+  if (options.retransmitInterval !== undefined) return responseTimeout;
+  // 1 + 2 + 4 ... waits
+  return responseTimeout * (2 ** (retransmissions + 1) - 1);
+}
 
 /**
  * Mock Protocol for failover tests: a request to a reachable remote address
@@ -3955,10 +4055,7 @@ export class FailoverPathProtocol implements Protocol {
         }
         const dropped = this.dropRequest?.(entry) ?? false;
         if (dropped || !this.reaches(addr)) {
-          const retransmissions = opts.retransmissions ?? 0;
-          const timeout = opts.responseTimeout ?? 50;
-          let wait = 0;
-          for (let i = 0; i <= retransmissions; i++) wait += timeout * 2 ** i;
+          const wait = transactionWaitMs(opts);
           try {
             await delay(wait, opts.signal);
           } catch {
@@ -3968,10 +4065,7 @@ export class FailoverPathProtocol implements Protocol {
           throw new TransactionTimeout();
         }
         if (this.responseDelayMs > 0) {
-          const retransmissions = opts.retransmissions ?? 0;
-          const timeout = opts.responseTimeout ?? 50;
-          let limit = 0;
-          for (let i = 0; i <= retransmissions; i++) limit += timeout * 2 ** i;
+          const limit = transactionWaitMs(opts);
           try {
             await delay(Math.min(this.responseDelayMs, limit), opts.signal);
           } catch {
@@ -4084,7 +4178,11 @@ export async function createFailoverHarness({
     ensureProtocol(protocol: Protocol): void;
     queryConsent(): void;
     switchRole(controlling: boolean): void;
-    selection: { evaluate(): void };
+    selection: {
+      evaluate(): void;
+      nominate(pair: CandidatePair): void;
+      nominatingPair?: CandidatePair;
+    };
     failover: { selected(pair: CandidatePair): void };
   };
   internals.protocols.push(...protocols);
@@ -4276,6 +4374,10 @@ export async function createFailoverHarness({
     switchRole: (controlling: boolean) => internals.switchRole(controlling),
     /** Re-evaluate the selection, as the outcome of any other check does. */
     evaluateSelection: () => internals.selection.evaluate(),
+    /** Send the separate nominating check of `pair`. */
+    nominate: (pair: CandidatePair) => internals.selection.nominate(pair),
+    /** The pair whose separate nominating check is in flight. */
+    nominatingPair: () => internals.selection.nominatingPair,
     /** Every request still in flight on every socket. */
     pending: () =>
       protocols.reduce((sum, protocol) => sum + protocol.pending(), 0),
@@ -4305,11 +4407,14 @@ export async function createFailoverMatrixCell({
   renomination,
   phase,
   altDownMs,
+  deadNominee = false,
 }: {
   iceControlling: boolean;
   renomination: boolean;
   phase: FailoverMatrixPhase;
   altDownMs: number;
+  /** Add a lowest-priority socket that reaches nothing (see `nominateDead`). */
+  deadNominee?: boolean;
 }) {
   const layout = {
     "other-socket-lower": {
@@ -4362,9 +4467,16 @@ export async function createFailoverMatrixCell({
   const h = await createFailoverHarness({
     iceControlling,
     renomination,
-    locals: layout.locals,
+    locals: deadNominee
+      ? [
+          ...layout.locals,
+          { type: "turn", candidateType: "relay", priority: 1 },
+        ]
+      : layout.locals,
     remotes: layout.remotes,
   });
+  const deadLocal = layout.locals.length;
+  if (deadNominee) h.cut(deadLocal);
   if (altDown) {
     setTimeout(() => {
       altDown = false;
@@ -4375,6 +4487,11 @@ export async function createFailoverMatrixCell({
     alt: h.pairOf(altLocal, altRemote),
     restoreAlt: () => {
       altDown = false;
+    },
+    /** Put a nomination in flight that nobody answers (`deadNominee`). */
+    nominateDead: () => {
+      h.protocols[deadLocal].holdNominations = true;
+      h.nominate(h.pairOf(deadLocal, 0));
     },
     /** Cut the selected path (local 0 to remote 0) only. */
     cutSelected: () => h.cut(0, 0),
@@ -4453,10 +4570,7 @@ export async function createFailoverRealPair({
           return request(message, address, integrityKey, options);
         }
         // Lost on the way: the transaction times out (or is cancelled).
-        const retransmissions = options?.retransmissions ?? 0;
-        const timeout = options?.responseTimeout ?? 50;
-        let wait = 0;
-        for (let i = 0; i <= retransmissions; i++) wait += timeout * 2 ** i;
+        const wait = transactionWaitMs(options ?? {});
         try {
           await delay(wait, options?.signal);
         } catch {
@@ -5329,10 +5443,12 @@ export async function createThirdPartySocket(
 export async function createSlowServerAgent({
   turnPassword,
   incomingCheckTimeout,
+  connectivityCheckTiming,
 }: {
   /** A TURN password other than the server's (its allocation then fails with 401). */
   turnPassword?: string;
   incomingCheckTimeout?: number;
+  connectivityCheckTiming?: IceOptions["connectivityCheckTiming"];
 } = {}) {
   const host = getHostAddresses(true, false)[0]!;
   const stun = await createSilentUdpServer(host);
@@ -5342,6 +5458,9 @@ export async function createSlowServerAgent({
     ...proxiedTurnOptions(proxy),
     ...(turnPassword ? { turnPassword } : {}),
     ...(incomingCheckTimeout !== undefined ? { incomingCheckTimeout } : {}),
+    ...(connectivityCheckTiming !== undefined
+      ? { connectivityCheckTiming }
+      : {}),
     forceTurn: false,
     stunServer: stun.address,
     stunGatherTimeout: 3,
@@ -5397,6 +5516,156 @@ export async function checkAgainstRejectingPeer(
   return { peer, connecting, settled: () => settled, allPairsFailed };
 }
 
+/**
+ * Shared Arrange: two full-ICE loopback agents with gathered host candidates,
+ * exchanged credentials and end-of-candidates. `options` applies to both and
+ * `optionsB` overrides it for `b`.
+ */
+export async function createLoopbackCheckPair(
+  options: Partial<IceOptions> = {},
+  optionsB: Partial<IceOptions> = {},
+) {
+  const shared: Partial<IceOptions> = {
+    useIpv6: false,
+    stunServer: undefined,
+    interfaceAddresses: { udp4: "127.0.0.1" },
+    ...options,
+  };
+  const a = createTestConnection(true, shared);
+  const b = createTestConnection(false, { ...shared, ...optionsB });
+  await Promise.all([a.gatherCandidates(), b.gatherCandidates()]);
+  exchangeIceCredentials(a, b);
+  await deliverLocalCandidates(a, b, { endOfCandidates: true });
+  await deliverLocalCandidates(b, a, { endOfCandidates: true });
+  return {
+    a,
+    b,
+    close: async () => {
+      await Promise.allSettled([a.close(), b.close()]);
+    },
+  };
+}
+
+/**
+ * Shared Arrange: fast connectivity-check timing for tests that wait for a failed check list.
+ */
+export const FAST_CONNECTIVITY_CHECK_TIMING = {
+  intervalMs: 50,
+  timeoutMs: 250,
+} as const;
+
+/**
+ * Arrange: a NAT address-dependent filter on `connection`. An incoming check
+ * from a remote endpoint is dropped until `connection` has sent a STUN
+ * message to that endpoint; any outbound message to the endpoint opens the
+ * mapping (as a real address-dependent NAT filter does).
+ */
+export function filterUntilSent(connection: Connection) {
+  const sentByProtocol = new Map<Protocol, Set<string>>();
+  const keyOf = (addr: Address) => `${addr[0]}:${addr[1]}`;
+  const protocols = (connection as unknown as { protocols: Protocol[] })
+    .protocols;
+  for (const protocol of protocols) {
+    const sent = new Set<string>();
+    sentByProtocol.set(protocol, sent);
+    const originalSendStun = protocol.sendStun.bind(protocol);
+    protocol.sendStun = async (message, addr) => {
+      sent.add(keyOf(addr));
+      return originalSendStun(message, addr);
+    };
+    const execute = protocol.onRequestReceived.execute;
+    protocol.onRequestReceived.execute = (...args) => {
+      const addr = args[1] as Address;
+      if (!sent.has(keyOf(addr))) return;
+      execute(...args);
+    };
+  }
+  return {
+    /** Whether any socket of the connection has sent to `addr`. */
+    sentTo: (addr: Address) =>
+      protocols.some((protocol) =>
+        sentByProtocol.get(protocol)?.has(keyOf(addr)),
+      ),
+    /** Whether any socket of the connection has sent a STUN message. */
+    hasSent: () =>
+      protocols.some(
+        (protocol) => (sentByProtocol.get(protocol)?.size ?? 0) > 0,
+      ),
+  };
+}
+
+/**
+ * Shared Arrange + Act of S2: both peers behind address-dependent NAT
+ * filters, `b` starts `offsetMs` before `a`, and both lose every outgoing
+ * STUN send for `burstMs` from the start (an initial loss burst). Returns
+ * the settled `connect()` results, elapsed time and pair counters.
+ */
+export async function runBothFilteredLossBurst(
+  options: Partial<IceOptions>,
+  { offsetMs, burstMs }: { offsetMs: number; burstMs: number },
+) {
+  const { a, b, close } = await createLoopbackCheckPair(options);
+  try {
+    filterUntilSent(a);
+    filterUntilSent(b);
+    dropOutgoingStunFor(a, burstMs);
+    dropOutgoingStunFor(b, burstMs);
+    const startedAt = Date.now();
+    const bConnecting = b.connect();
+    bConnecting.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, offsetMs));
+    const results = await Promise.allSettled([a.connect(), bConnecting]);
+    const pairs = [...a.candidatePairs, ...b.candidatePairs];
+    return {
+      statuses: results.map((result) => result.status),
+      states: [a.state, b.state],
+      elapsedMs: Date.now() - startedAt,
+      pairStates: pairs.map((pair) => pair.state),
+      requestsSent: [a, b].map((connection) =>
+        connection.candidatePairs.reduce(
+          (sum, pair) => sum + pair.requestsSent,
+          0,
+        ),
+      ),
+      nominated: [a.nominated, b.nominated],
+    };
+  } finally {
+    await close();
+  }
+}
+
+/** Arrange: delay every outgoing STUN send of `connection` by `delayMs` (one-way path delay). */
+export function delayOutgoingStun(connection: Connection, delayMs: number) {
+  if (delayMs <= 0) return;
+  for (const protocol of (connection as unknown as { protocols: Protocol[] })
+    .protocols) {
+    const originalSendStun = protocol.sendStun.bind(protocol);
+    protocol.sendStun = async (message, addr) => {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return originalSendStun(message, addr);
+    };
+  }
+}
+
+/**
+ * Arrange: drop every outgoing STUN send of `connection` for `durationMs`
+ * from now (an initial packet-loss burst).
+ */
+export function dropOutgoingStunFor(
+  connection: Connection,
+  durationMs: number,
+) {
+  const deadline = Date.now() + durationMs;
+  for (const protocol of (connection as unknown as { protocols: Protocol[] })
+    .protocols) {
+    const originalSendStun = protocol.sendStun.bind(protocol);
+    protocol.sendStun = async (message, addr) => {
+      if (Date.now() < deadline) return;
+      return originalSendStun(message, addr);
+    };
+  }
+}
+
 /** Drops every check `connection` receives until `release()` (a peer behind a NAT before it applied the answer). */
 export function dropIncomingChecks(connection: Connection) {
   let dropping = true;
@@ -5417,15 +5686,22 @@ export function dropIncomingChecks(connection: Connection) {
 }
 
 /** The controlled `a` is connecting while the controlling `b` drops its checks. */
-export async function arrangeLateCheckingPeer(incomingCheckTimeout: number) {
-  const host = getHostAddresses(true, false)[0]!;
-  const options = {
+export async function arrangeLateCheckingPeer(
+  incomingCheckTimeout: number,
+  options: Partial<IceOptions> = {},
+) {
+  // Keep the peer's source equal to its signalled address. On multi-NIC
+  // hosts a route through another interface can create a new prflx pair
+  // instead of triggering the failed one.
+  const shared = {
     useIpv6: false,
     stunServer: undefined,
-    interfaceAddresses: { udp4: host },
+    interfaceAddresses: { udp4: "127.0.0.1" },
+    connectivityCheckTiming: FAST_CONNECTIVITY_CHECK_TIMING,
+    ...options,
   };
-  const a = createTestConnection(false, { ...options, incomingCheckTimeout });
-  const b = createTestConnection(true, options);
+  const a = createTestConnection(false, { ...shared, incomingCheckTimeout });
+  const b = createTestConnection(true, shared);
   await Promise.all([a.gatherCandidates(), b.gatherCandidates()]);
   exchangeIceCredentials(a, b);
   const drop = dropIncomingChecks(b);
@@ -5495,4 +5771,184 @@ export async function createLinkMonitorHarness(
     remoteTransports: [config.transport],
     selectDirectly: tcp,
   });
+}
+
+/** The real timer, also while fake timers are installed. */
+const realSetImmediate = setImmediate;
+
+/**
+ * Shared Arrange: two full agents on an in-memory network for fake timers
+ * (install them first), with the real StunProtocol and Transaction, so the
+ * default check schedule runs in virtual time. `oneWayMs` is the delay of
+ * each direction; a filtered agent sits behind an address-dependent NAT
+ * (nothing gets in before it sent something). `drop` loses a datagram.
+ * With `provisional`, `early` checks with the provisional checklist of an ICE
+ * restart instead of the live one (`late` is the peer that answered with a
+ * pranswer).
+ */
+export async function createVirtualCheckPair({
+  oneWayMs,
+  filtered,
+  earlyControlling,
+  provisional = false,
+  drop,
+  options = {},
+}: {
+  oneWayMs: number;
+  filtered: { early: boolean; late: boolean };
+  earlyControlling: boolean;
+  provisional?: boolean;
+  drop?: (datagram: { from: "early" | "late"; message: Message }) => boolean;
+  options?: Partial<IceOptions>;
+}) {
+  type Name = "early" | "late";
+  const addresses: Record<Name, Address> = {
+    early: ["192.0.2.1", 4000],
+    late: ["192.0.2.2", 5000],
+  };
+  const sent: { from: Name; at: number; message: Message }[] = [];
+  const opened: Record<Name, boolean> = {
+    early: !filtered.early,
+    late: !filtered.late,
+  };
+  const create = (name: Name, controlling: boolean) => {
+    const connection = createTestConnection(controlling, {
+      useIpv6: false,
+      stunServer: undefined,
+      ...options,
+    });
+    const [host, port] = addresses[name];
+    const protocol = new StunProtocol();
+    protocol.localCandidate = new Candidate(
+      name,
+      1,
+      "udp",
+      2_130_706_431,
+      host,
+      port,
+      "host",
+    );
+    const internals = connection as unknown as {
+      protocols: Protocol[];
+      ensureProtocol(protocol: Protocol): void;
+      localCandidatesStart: boolean;
+    };
+    internals.protocols.push(protocol);
+    internals.ensureProtocol(protocol);
+    internals.localCandidatesStart = true;
+    connection.localCandidatesEnd = true;
+    return { connection, protocol };
+  };
+  const agents = {
+    early: create("early", earlyControlling),
+    late: create("late", !earlyControlling),
+  };
+  const attach = (name: Name, peer: Name) => {
+    const transport = {
+      type: "udp",
+      closed: false,
+      addressFamily: 4,
+      onData: () => {},
+      onError: new Event<[Error]>(),
+      address: {
+        address: addresses[name][0],
+        port: addresses[name][1],
+        family: "IPv4",
+      },
+      send: async (data: Buffer) => {
+        const message = parseMessage(data);
+        if (!message) return;
+        opened[name] = true;
+        sent.push({ from: name, at: Date.now(), message });
+        if (drop?.({ from: name, message })) return;
+        // A copy: the receiver must not see the sender's buffer.
+        const bytes = Buffer.from(data);
+        setTimeout(() => {
+          if (!opened[peer]) return;
+          (
+            agents[peer].protocol as unknown as {
+              datagramReceived(data: Buffer, addr: Address): void;
+            }
+          ).datagramReceived(bytes, addresses[name]);
+        }, oneWayMs);
+      },
+      close: async () => {},
+    };
+    agents[name].protocol.transport =
+      transport as unknown as StunProtocol["transport"];
+  };
+  attach("early", "late");
+  attach("late", "early");
+  const early = agents.early.connection;
+  const late = agents.late.connection;
+  exchangeIceCredentials(early, late);
+  const candidateOf = (name: Name) =>
+    Candidate.fromSdp(agents[name].protocol.localCandidate!.toSdp());
+  if (provisional) {
+    late.remoteUsername = "provisional";
+    late.remotePassword = "provisional-password-000000";
+    early.stageLocalCredentials(late.remoteUsername, late.remotePassword);
+    early.setProvisionalRemoteParams({
+      usernameFragment: late.localUsername,
+      password: late.localPassword,
+    });
+    await early.addProvisionalRemoteCandidate(candidateOf("late"));
+    await early.addProvisionalRemoteCandidate(undefined);
+  } else {
+    await early.addRemoteCandidate(candidateOf("late"));
+    await early.addRemoteCandidate(undefined);
+  }
+  await late.addRemoteCandidate(candidateOf("early"));
+  await late.addRemoteCandidate(undefined);
+
+  const outcomes: Record<Name, "pending" | "connected" | "failed"> = {
+    early: "pending",
+    late: "pending",
+  };
+  const connect = (name: Name) => {
+    if (name === "early" && provisional) {
+      early.startProvisionalChecks();
+      return;
+    }
+    agents[name].connection.connect().then(
+      () => {
+        outcomes[name] = "connected";
+      },
+      () => {
+        outcomes[name] = "failed";
+      },
+    );
+  };
+  const pairOf = (name: Name) =>
+    name === "early" && provisional
+      ? provisionalGeneration(early)!.pairs[0]
+      : agents[name].connection.checkList[0];
+  const selected = (name: Name) =>
+    name === "early" && provisional
+      ? provisionalGeneration(early)!.nominated
+      : agents[name].connection.nominated;
+  /** Advance in small steps, letting the real event loop run (node:timers/promises is not faked). */
+  const advance = async (ms: number, until: () => boolean = () => false) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end && !until()) {
+      await vi.advanceTimersByTimeAsync(Math.min(5, end - Date.now()));
+    }
+    await new Promise<void>((resolve) => realSetImmediate(resolve));
+  };
+  return {
+    early,
+    late,
+    sent,
+    outcomes,
+    connect,
+    pairOf,
+    selected,
+    advance,
+    bothSelected: () => !!selected("early") && !!selected("late"),
+    /** Live STUN transactions of both agents. */
+    transactions: () =>
+      agents.early.protocol.transactionsKeys.length +
+      agents.late.protocol.transactionsKeys.length,
+    close: () => Promise.allSettled([early.close(), late.close()]),
+  };
 }

@@ -274,6 +274,20 @@ An address assigned to a local interface is bound like an enumerated one; any ot
 
 ***
 
+### iceConnectivityCheckTiming
+
+> **iceConnectivityCheckTiming**: [`ConnectivityCheckTimingOptions`](ConnectivityCheckTimingOptions.md) \| `undefined`
+
+werift extension. Timing of UDP ICE connectivity checks
+(`IceOptions.connectivityCheckTiming`): a candidate pair is checked every
+`intervalMs` (default 200, stretched to 20ms × the pairs still being
+checked) and fails after `timeoutMs` (default 7500) without an answer.
+TCP checks, consent and failover backup probes keep their own deadlines.
+`timeoutMs` also applies to nominations; see `iceNomination` for how long
+`"regular"` retries them.
+
+***
+
 ### iceFailover
 
 > **iceFailover**: [`IceFailoverOptions`](IceFailoverOptions.md) \| `undefined`
@@ -425,7 +439,10 @@ ICE peer (`IceOptions.nomination`). `"semi-aggressive"` (default when
 undefined, as Chrome): the first pair whose check succeeds is selected at
 once and a higher-priority pair that succeeds later replaces it.
 `"regular"`: RFC 8445 regular nomination, one nomination after
-`iceNominationDelayMs`.
+`iceNominationDelayMs`. If its responses are lost it is retried on the
+same pair for up to three transactions, then the ICE transport fails,
+independently of `iceIncomingCheckTimeout`: about 22.5s after the first
+nomination with the default `iceConnectivityCheckTiming`.
 
 ***
 

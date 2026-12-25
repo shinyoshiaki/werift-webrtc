@@ -24,6 +24,7 @@ import {
 } from "../imports/dtls";
 import type {
   CandidatePair,
+  ConnectivityCheckTimingOptions,
   IceFailoverOptions,
   Message,
   MessageIntegrityMode,
@@ -310,6 +311,16 @@ export interface PeerConfig {
    */
   iceIncomingCheckTimeout: number | undefined;
   /**
+   * werift extension. Timing of UDP ICE connectivity checks
+   * (`IceOptions.connectivityCheckTiming`): a candidate pair is checked every
+   * `intervalMs` (default 200, stretched to 20ms × the pairs still being
+   * checked) and fails after `timeoutMs` (default 7500) without an answer.
+   * TCP checks, consent and failover backup probes keep their own deadlines.
+   * `timeoutMs` also applies to nominations; see `iceNomination` for how long
+   * `"regular"` retries them.
+   */
+  iceConnectivityCheckTiming: ConnectivityCheckTimingOptions | undefined;
+  /**
    * werift extension. With `iceNomination: "regular"`: milliseconds the
    * controlling ICE agent keeps checking before it nominates a candidate pair,
    * so a higher-priority candidate trickled shortly after a lower-priority one
@@ -323,7 +334,10 @@ export interface PeerConfig {
    * undefined, as Chrome): the first pair whose check succeeds is selected at
    * once and a higher-priority pair that succeeds later replaces it.
    * `"regular"`: RFC 8445 regular nomination, one nomination after
-   * `iceNominationDelayMs`.
+   * `iceNominationDelayMs`. If its responses are lost it is retried on the
+   * same pair for up to three transactions, then the ICE transport fails,
+   * independently of `iceIncomingCheckTimeout`: about 22.5s after the first
+   * nomination with the default `iceConnectivityCheckTiming`.
    */
   iceNomination: "semi-aggressive" | "regular" | undefined;
   /**
@@ -1056,6 +1070,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     iceTurnTcpFallbackDelayMs: undefined,
     iceGatheringCompletion: "blocking",
     iceIncomingCheckTimeout: undefined,
+    iceConnectivityCheckTiming: undefined,
     iceNominationDelayMs: undefined,
     iceNomination: undefined,
     iceRenomination: false,
@@ -1162,6 +1177,13 @@ function normalizePeerConfiguration(
     );
   }
 
+  if ("iceConnectivityCheckTiming" in input) {
+    normalizedConfig.iceConnectivityCheckTiming =
+      input.iceConnectivityCheckTiming == undefined
+        ? undefined
+        : { ...input.iceConnectivityCheckTiming };
+  }
+
   if ("sped" in input) {
     normalizedConfig.sped = input.sped === true;
   }
@@ -1230,6 +1252,9 @@ export function clonePeerConfiguration(config: PeerConfig) {
       : undefined,
     iceAdditionalHostAddresses: config.iceAdditionalHostAddresses
       ? [...config.iceAdditionalHostAddresses]
+      : undefined,
+    iceConnectivityCheckTiming: config.iceConnectivityCheckTiming
+      ? { ...config.iceConnectivityCheckTiming }
       : undefined,
     dtls: {
       ...config.dtls,

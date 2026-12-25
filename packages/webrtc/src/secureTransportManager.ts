@@ -256,6 +256,7 @@ export class SecureTransportManager {
       turnConnectTimeout: this.config.iceTurnConnectTimeout,
       turnTcpFallbackDelayMs: this.config.iceTurnTcpFallbackDelayMs,
       incomingCheckTimeout: this.config.iceIncomingCheckTimeout,
+      connectivityCheckTiming: this.config.iceConnectivityCheckTiming,
       nominationDelayMs: this.config.iceNominationDelayMs,
       nomination: this.config.iceNomination,
       renomination: this.config.iceRenomination,
