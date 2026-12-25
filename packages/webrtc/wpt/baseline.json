@@ -320,6 +320,12 @@
       "status": "PASS"
     },
     {
+      "file": "webrtc/protocol/unknown-mediatypes.html",
+      "variant": "",
+      "subtest": "Unknown media types are rejected with the port set to 0",
+      "status": "PASS"
+    },
+    {
       "file": "webrtc/receiver-track-live.https.html",
       "variant": "",
       "subtest": "Clean-up",

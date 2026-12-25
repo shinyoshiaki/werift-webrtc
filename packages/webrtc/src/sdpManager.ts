@@ -1,5 +1,5 @@
 import type { CompatibilityOptionValue } from "./api/compatibilityOptions";
-import { DISCARD_HOST, DISCARD_PORT } from "./const";
+import { DISCARD_HOST, DISCARD_PORT, isSupportedMediaKind } from "./const";
 import { createWebRtcDomException } from "./errors";
 import type { RTCRtpTransceiver } from "./media";
 import {
@@ -371,7 +371,10 @@ export class SDPManager {
     type: "offer" | "answer" | "pranswer";
   }): SessionDescription {
     const description = SessionDescription.parse(sdp);
-    if (!isLocal && type === "offer") this.acceptBundleOnlyMedia(description);
+    if (!isLocal && type === "offer") {
+      this.acceptBundleOnlyMedia(description);
+      this.rejectUnsupportedMedia(description);
+    }
     this.validateDescription({ description, isLocal, signalingState, type });
     if (!isLocal && type !== "offer") this.alignInitialAnswerMids(description);
     this.validateSections(description, type, isLocal);
@@ -425,6 +428,29 @@ export class SDPManager {
         media.port = DISCARD_PORT;
         media.acceptedBundleOnly = true;
       }
+    }
+  }
+
+  /**
+   * RFC 3264 §6 / RFC 9429 §5.3.1: an m-line whose media type werift does not
+   * support is rejected on its own and the rest of the offer is negotiated.
+   * Its `port` becomes 0, so every "port 0 = rejected" check applies: the
+   * answer echoes it with port 0 outside the BUNDLE group, it gets no
+   * transceiver and no transport (unlike an audio / video m-line without a
+   * common codec, whose transceiver is stopped at the answer), and a later
+   * offer may reuse its position. `offeredPort` keeps the received port for
+   * `remoteDescription`. It runs after `acceptBundleOnlyMedia`, which needs
+   * the received port of an unsupported BUNDLE tag.
+   * @see tests/issue/985.test.ts "位置 $name の未対応 m-line だけを port 0 で拒否する"
+   */
+  private rejectUnsupportedMedia(offer: SessionDescription) {
+    for (const media of offer.media) {
+      if (isSupportedMediaKind(media.kind)) continue;
+      if (media.port !== 0 && !media.acceptedBundleOnly) {
+        media.offeredPort = media.port;
+      }
+      media.acceptedBundleOnly = false;
+      media.port = 0;
     }
   }
 
@@ -551,6 +577,13 @@ export class SDPManager {
     }
     for (const [index, media] of description.media.entries()) {
       const offered = offer.media[index];
+      // Test: tests/issue/985.test.ts "remote $type の kind が offer と違えば InvalidAccessError で拒否し、状態を変えない ($from → $to)"
+      if (!isLocal && media.kind !== offered.kind) {
+        throw createWebRtcDomException(
+          "InvalidAccessError",
+          "The media type of an answer m-line must match the offer",
+        );
+      }
       if (
         media.kind !== offered.kind ||
         (offered.rtp.muxId && media.rtp.muxId !== offered.rtp.muxId)
@@ -822,24 +855,16 @@ export class SDPManager {
         !t.stopped,
     );
     const placeholderIndices = new Set<number>();
+    const recycledByIndex = this.planRecycledMLines(
+      currentMedia,
+      transceivers,
+      added,
+    );
 
     currentMedia.forEach((m, i) => {
-      // werift also writes an `inactive` m-line with port zero, so only an
-      // m-line whose transceiver is gone or stopped is recyclable.
-      const owner = transceivers.find(
-        (t) => !!m.rtp.muxId && t.mid === m.rtp.muxId,
-      );
-      const recyclable =
-        m.kind !== "application" &&
-        (!owner || owner.stopped) &&
-        (m.port === 0 || this.currentRemoteDescription?.media[i]?.port === 0);
-      // A stopped position is reused only by the same kind (issue 705 design).
-      const index = recyclable
-        ? added.findIndex((transceiver) => transceiver.kind === m.kind)
-        : -1;
-      const recycled = index >= 0 ? added.splice(index, 1)[0] : undefined;
+      const recycled = recycledByIndex.get(i);
       if (recycled) {
-        recycled.mid = this.allocateMid(this.midSuffix ? "av" : "");
+        recycled.mid ??= this.allocateMid(this.midSuffix ? "av" : "");
         recycled.mLineIndex = i;
         description.media.push(
           this.createMediaDescriptionForTransceiver(
@@ -962,7 +987,8 @@ export class SDPManager {
       if (
         reservedIndex != undefined &&
         placeholderIndices.has(reservedIndex) &&
-        description.media[reservedIndex]?.kind === transceiver.kind
+        (description.media[reservedIndex]?.kind === transceiver.kind ||
+          !isSupportedMediaKind(description.media[reservedIndex].kind))
       ) {
         // 確定済みの port 0 位置を新しい MID で再利用する
         placeholderIndices.delete(reservedIndex);
@@ -1009,6 +1035,69 @@ export class SDPManager {
 
     this.applyBundleCandidates(description);
     return description;
+  }
+
+  /**
+   * Which `added` transceiver takes which rejected position of the current
+   * description (JSEP 5.2.2), by m-line index. A stopped audio / video
+   * position is reused only by the same kind (issue 705 design); the position
+   * of an unsupported media type belongs to no transceiver, so audio and
+   * video may both take it. Same-kind positions are filled first. A position
+   * of an unsupported type that a transceiver already reserved is left to that
+   * one, and a transceiver whose reserved position went to another one of its
+   * kind takes a free position of an unsupported type.
+   * @see tests/issue/985.test.ts "同じ kind の停止位置を、未対応 kind の位置より先に再利用する"
+   */
+  private planRecycledMLines(
+    currentMedia: MediaDescription[],
+    transceivers: RTCRtpTransceiver[],
+    added: RTCRtpTransceiver[],
+  ) {
+    const recycled = new Map<number, RTCRtpTransceiver>();
+    const waiting = [...added];
+    const take = (
+      index: number,
+      accepts: (transceiver: RTCRtpTransceiver) => boolean,
+    ) => {
+      const position = waiting.findIndex(accepts);
+      if (position >= 0) recycled.set(index, waiting.splice(position, 1)[0]);
+    };
+    // werift also writes an `inactive` m-line with port zero, so only an
+    // m-line whose transceiver is gone or stopped is recyclable.
+    const recyclable = [...currentMedia.entries()].filter(([index, media]) => {
+      const owner = transceivers.find(
+        (t) => !!media.rtp.muxId && t.mid === media.rtp.muxId,
+      );
+      return (
+        media.kind !== "application" &&
+        (!owner || owner.stopped) &&
+        (media.port === 0 ||
+          this.currentRemoteDescription?.media[index]?.port === 0)
+      );
+    });
+    for (const [index, media] of recyclable) {
+      take(index, (transceiver) => transceiver.kind === media.kind);
+    }
+    // Reserved by addTransceiver() (no MID yet) or by an offer that is not
+    // committed (a MID the current description does not have).
+    const reserving = transceivers.filter(
+      (t) =>
+        !currentMedia.some((m) => !!t.mid && m.rtp.muxId === t.mid) &&
+        t.mLineIndex !== undefined &&
+        !t.stopping &&
+        !t.stopped,
+    );
+    waiting.push(...reserving.filter((t) => recycled.has(t.mLineIndex!)));
+    for (const [index, media] of recyclable) {
+      if (
+        isSupportedMediaKind(media.kind) ||
+        reserving.some((t) => t.mLineIndex === index)
+      ) {
+        continue;
+      }
+      take(index, () => true);
+    }
+    return recycled;
   }
 
   private liveTransportOr(
