@@ -1,4 +1,4 @@
-import type { RtpHeader } from "../rtp/rtp";
+import { type RtpHeader, RtpPacket } from "../rtp/rtp";
 import { nodeSrtpAes } from "./cipher/nodeAes";
 import type { SrtpProfile } from "./const";
 import { SrtpContext } from "./context/srtp";
@@ -44,6 +44,24 @@ export class SrtpSession extends Session<SrtpContext> {
     const [decrypted] = this.remoteContext.decryptRtp(buf);
     return decrypted;
   };
+
+  /** @internal Return the authenticated packet without parsing its header twice. */
+  decryptPacket(buf: Buffer): RtpPacket {
+    const [plain, header] = this.remoteContext.decryptRtp(buf);
+    // Extension views initially point into the input datagram. Keep them
+    // with the decrypted payload so the caller can reuse the input buffer.
+    for (const extension of header.extensions) {
+      const offset = extension.payload.byteOffset - buf.byteOffset;
+      extension.payload = plain.subarray(
+        offset,
+        offset + extension.payload.length,
+      );
+    }
+    return new RtpPacket(
+      header,
+      plain.subarray(header.payloadOffset, plain.length - header.paddingSize),
+    );
+  }
 
   encrypt(payload: Buffer, header: RtpHeader) {
     return this.localContext.encryptRtp(payload, header);
