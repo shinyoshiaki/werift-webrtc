@@ -70,6 +70,14 @@
     "returns": "bytes"
   },
   {
+    "export": "stunIpCanonical",
+    "symbol": "werift_ice_server_stun_ip_canonical",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
+  },
+  {
     "export": "stunIpUnpack",
     "symbol": "werift_ice_server_stun_ip_unpack",
     "params": [

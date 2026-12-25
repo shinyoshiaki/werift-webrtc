@@ -6,6 +6,7 @@
  *   headerExtensionForm tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts
  *                       (send header extension form and appbits, serialize / deSerialize round trip,
  *                       round trip of received extension blocks)
+ *   srtp                tests/pbt/srtp/srtpProperty.test.ts
  *
  *   npm run pbt:deep -- --seeds 2000
  */
@@ -24,6 +25,10 @@ const config: DeepSearchConfig = {
     headerExtensionForm: {
       file: "tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts",
       prefix: "WERIFT_RTP_EXTENSION_FORM",
+    },
+    srtp: {
+      file: "tests/pbt/srtp/srtpProperty.test.ts",
+      prefix: "WERIFT_RTP_SRTP",
     },
   },
 };
