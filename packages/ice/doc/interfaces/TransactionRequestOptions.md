@@ -69,8 +69,9 @@ Called for each wire send (attempt 0 is the initial transmission).
 > `optional` **responseTimeout?**: `number`
 
 Initial response wait deadline in milliseconds.
-Doubled after each retransmission when retransmissions > 0.
-Defaults to RETRY_RTO when omitted.
+Doubled after each retransmission when retransmissions > 0. Defaults to
+RETRY_RTO when omitted. With `retransmitInterval` it is the deadline of
+the whole transaction instead.
 
 ***
 
@@ -79,6 +80,17 @@ Defaults to RETRY_RTO when omitted.
 > `optional` **retransmissions?**: `number`
 
 Number of retransmissions after the initial send. 0 = send once.
+
+***
+
+### retransmitInterval?
+
+> `optional` **retransmitInterval?**: `number`
+
+Resend the request at this fixed interval (milliseconds) until
+`responseTimeout` passed since the first send, instead of
+`retransmissions` times with a doubling wait. Used by the nominations of
+UDP pairs (`IceOptions.connectivityCheckTiming`).
 
 ***
 

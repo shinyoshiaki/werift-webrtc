@@ -17,8 +17,11 @@ import { drawFailoverMatrixCase } from "./generator";
  *   checked, the agent does not fail before 40 s, and the peer's nomination
  *   alone (USE-CANDIDATE, or NOMINATION + 1; no application data) moves the
  *   selection to it within 2 s, connected again.
+ * Half of the controlling cases have an unanswered nomination of a dead pair
+ * in flight at the cut; it must not delay the failover.
  * Each run of 16 seeds covers every role × mode × position; the downtime of
- * the alternative, the time before the cut and the timer jitter are drawn
+ * the alternative, the time before the cut (25–40 s after recovery) and the
+ * timer jitter are drawn
  * (`generator.ts`).
  *
  * CI runs `WERIFT_ICE_FAILOVER_MATRIX_SEEDS` (default 128) seeds from
@@ -54,17 +57,19 @@ describe(
           phase,
           altDownMs,
           settleMs,
+          unansweredNomination,
           random,
         } = drawFailoverMatrixCase(seed);
         vi.useFakeTimers();
         // consent と退避先の間隔の揺らぎ (0.8〜1.2 倍) も seed で決める。
         vi.spyOn(Math, "random").mockImplementation(random.next);
-        const label = `${replay(seed)} ${iceControlling ? "controlling" : "controlled"} ${renomination ? "renomination" : "semi-aggressive"} ${phase} altDownMs=${altDownMs} settleMs=${settleMs}`;
+        const label = `${replay(seed)} ${iceControlling ? "controlling" : "controlled"} ${renomination ? "renomination" : "semi-aggressive"} ${phase} altDownMs=${altDownMs} settleMs=${settleMs} unansweredNomination=${unansweredNomination}`;
         const cell = await createFailoverMatrixCell({
           iceControlling,
           renomination,
           phase,
           altDownMs,
+          deadNominee: unansweredNomination,
         });
         const { h, alt } = cell;
         const upper = phase.endsWith("upper");
@@ -79,7 +84,12 @@ describe(
           );
           expect(h.connection.state, label).toBe("connected");
 
-          // Act: 選択した経路 (local 0 → remote 0) だけを切る。
+          // Act: 選択した経路 (local 0 → remote 0) だけを切る。応答の来ない
+          // 指名が進行中の場合も、退避はその期限を待たない。
+          if (unansweredNomination) {
+            cell.nominateDead();
+            expect(h.nominatingPair(), label).toBeDefined();
+          }
           cell.cutSelected();
           const cutAt = Date.now();
 
