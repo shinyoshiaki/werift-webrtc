@@ -68,27 +68,27 @@ function wrapAuthenticationError<T>(parse: () => T, message: string) {
   }
 }
 
+/**
+ * Set `header.paddingSize` from the decrypted `payload` (padding included)
+ * of an authenticated packet.
+ */
 export function finalizeSrtpRtpHeader(
   header: RtpHeader,
-  packet: Buffer,
+  payload: Buffer,
   message = "Failed to authenticate SRTP packet",
 ) {
   if (!header.padding) {
     header.paddingSize = 0;
-    return header;
+    return;
   }
 
-  assertAuthenticatedPacketLength(
-    packet.length > header.payloadOffset,
-    message,
-  );
+  assertAuthenticatedPacketLength(payload.length > 0, message);
 
-  const paddingSize = packet[packet.length - 1];
+  const paddingSize = payload[payload.length - 1];
   assertAuthenticatedPacketLength(
-    paddingSize > 0 && paddingSize <= packet.length - header.payloadOffset,
+    paddingSize > 0 && paddingSize <= payload.length,
     message,
   );
 
   header.paddingSize = paddingSize;
-  return header;
 }

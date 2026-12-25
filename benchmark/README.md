@@ -6,6 +6,7 @@
 
 以下のベンチマークが利用可能です：
 
+0. **ユースケース別 CPU** (`use-cases` / `compare`): DataChannel の小メッセージと大量転送、RTP、SFU、接続確立、待機の CPU コスト。別リビジョンや libdatachannel と比べられる。
 0. **CPU テスト** (`cpu`): 小さいメッセージを高頻度にやり取りする負荷（低スペック端末の制御チャネル相当）での CPU 使用率・送受信数・UDP 送信数・イベントループ遅延。
 
 1. **シンプルテスト** (`simple`): 基本的なRTT（往復時間）測定。1KBのデータを使用した単純なエコーテスト。
@@ -18,6 +19,41 @@
 Node.js の型ストリッピング（`node --import ../tools/node-ts/register.mjs`、Node.js 22.18+）で実行します。
 
 ## 実行方法
+
+### ユースケース別 CPU（別リビジョン・libdatachannel との比較）
+
+```sh
+SCENARIO=rtp npm run use-cases                      # 1 シナリオを 1 回
+IMPL=libdatachannel NODE_DATACHANNEL=/tmp/ndc SCENARIO=rtp npm run use-cases
+```
+
+| `SCENARIO` | 内容 | 主な値 |
+| --- | --- | --- |
+| `dc-small` | 100 B を 1000 件/秒で送り、相手がエコー（順序なし・再送なし） | `cpuUsPerUnit`（往復あたり µs） |
+| `dc-bulk` | 16 KiB を順序保証・再送ありで最大速度 | `cpuMsPerMB`、`mbps` |
+| `rtp` | 1100 B の映像 RTP を 2000 pps で 1 対 1 | `cpuUsPerUnit`（パケットあたり µs） |
+| `sfu` | 1000 pps を受けて 5 人へ中継 | `cpuUsPerUnit`（配送 1 パケットあたり µs） |
+| `connect` | 接続と切断の繰り返し | `cpuUsPerUnit`（1 接続あたり µs） |
+| `idle` | 通信のない 20 接続 | `cpuUsPerUnit`（1 秒・1 接続あたり µs） |
+
+どちらの実装でも全ピアが同じプロセスにいるので、送信と受信（と libdatachannel のスレッド）を合わせた CPU になります。
+環境変数は `use-cases.ts` の先頭にあります。libdatachannel は `node-datachannel` を使います。リポジトリの依存ではないので、
+別のディレクトリーに入れて `NODE_DATACHANNEL` で渡してください（`mkdir /tmp/ndc && cd /tmp/ndc && npm init -y && npm i node-datachannel`）。
+
+変更の前後は `compare` で比べます。シナリオごとに各側を別プロセスで交互に測り、中央値を表にします。
+
+```sh
+git worktree add --detach /tmp/werift-base <rev>
+ln -s "$(git rev-parse --show-toplevel)/node_modules" /tmp/werift-base/node_modules   # 依存が同じ場合
+ln -s "$(git rev-parse --show-toplevel)/packages/webrtc/node_modules" /tmp/werift-base/packages/webrtc/node_modules
+BASE=/tmp/werift-base NODE_DATACHANNEL=/tmp/ndc npm run compare
+BASE=/tmp/werift-base SCENARIOS=rtp,sfu ROUNDS=7 npm run compare
+BASE=/tmp/werift-base SCENARIOS=idle SECS=25 npm run compare
+```
+
+- `ROUNDS`（既定 5）、`SECS` / `WARMUP_SECS`（既定 8 / 8）。暖機が短いと、最適化前のコードを測ってしまう
+- `PARALLEL=3` で 3 シナリオを同時に測る。早く終わるが絶対値は高く出るので、同じ実行の中でだけ比べる
+- `idle` は STUN の確認（4〜6 秒おき）より十分に長く測る
 
 ### CPU テスト（パケットあたりの CPU コスト）
 

@@ -291,7 +291,7 @@ export class RegularNomination {
 
   /** The role changed: the attempt in flight was sent as the controlling agent and changes nothing after it. */
   invalidate() {
-    this.attempt?.abort.abort();
+    this.attempt?.abort.abort("cancelled");
     this.attempt = undefined;
     this.abandoned = false;
   }

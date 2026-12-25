@@ -803,7 +803,9 @@ export const PAST_T3_MS = 3_100;
 /** Act: advance fake time past T3-rtx and let the deliveries it triggers run. */
 export const advancePastT3 = async () => {
   await vi.advanceTimersByTimeAsync(PAST_T3_MS);
-  await flushImmediates();
+  // Enough turns for a 20 kB message with slow start: a round trip takes
+  // three (delivery, the SACK at the end of the turn, its delivery).
+  await flushImmediates(60);
 };
 
 /** DATA chunks a drop recorder saw, in send order (including dropped ones). */

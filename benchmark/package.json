@@ -5,6 +5,8 @@
   "description": "Benchmark tests for Werift WebRTC",
   "scripts": {
     "cpu": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs datachannel-cpu.ts",
+    "use-cases": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs use-cases.ts",
+    "compare": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs compare.ts",
     "simple": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs datachannel-simple.ts",
     "size": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs datachannel-size.ts",
     "options": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs datachannel-options.ts",

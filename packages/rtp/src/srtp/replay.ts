@@ -16,39 +16,47 @@ export const SRTP_REPLAY_WINDOW_SIZE = 1024;
 export class SrtpReplayWindow {
   readonly size: number;
   private highest = -1;
-  /** Bit i set = index (highest - i) was received. */
-  private received = 0n;
-  private readonly sizeMask: bigint;
+  /**
+   * Ring of received flags, one bit per index modulo `capacity` (at least
+   * `size`, so the indexes of the window never share a bit). Bits of indexes
+   * that were skipped are cleared as `highest` moves past them.
+   */
+  private readonly received: number[] = [];
+  private readonly capacity: number;
 
   constructor(size = SRTP_REPLAY_WINDOW_SIZE) {
     this.size = size;
-    this.sizeMask = (1n << BigInt(size)) - 1n;
+    const words = Math.ceil(size / 32);
+    this.capacity = words * 32;
+    for (let i = 0; i < words; i++) this.received.push(0);
   }
 
   /** True when `index` is neither a replay nor older than the window. */
   check(index: number): boolean {
     if (this.highest < 0 || index > this.highest) return true;
-    const delta = this.highest - index;
-    if (delta >= this.size) return false;
-    return ((this.received >> BigInt(delta)) & 1n) === 0n;
+    if (this.highest - index >= this.size) return false;
+    const bit = index % this.capacity;
+    return ((this.received[bit >>> 5] >>> (bit & 31)) & 1) === 0;
   }
 
   /** Record an authenticated `index`. */
   accept(index: number): void {
     if (this.highest < 0) {
       this.highest = index;
-      this.received = 1n;
-      return;
-    }
-    if (index > this.highest) {
-      const shift = index - this.highest;
-      this.received =
-        shift >= this.size
-          ? 1n
-          : ((this.received << BigInt(shift)) | 1n) & this.sizeMask;
+    } else if (index > this.highest) {
+      if (index - this.highest >= this.capacity) {
+        for (let i = 0; i < this.received.length; i++) this.received[i] = 0;
+      } else {
+        for (let skipped = this.highest + 1; skipped < index; skipped++) {
+          const bit = skipped % this.capacity;
+          this.received[bit >>> 5] &= ~(1 << (bit & 31));
+        }
+      }
       this.highest = index;
+    } else if (this.highest - index >= this.size) {
       return;
     }
-    this.received |= 1n << BigInt(this.highest - index);
+    const bit = index % this.capacity;
+    this.received[bit >>> 5] |= 1 << (bit & 31);
   }
 }

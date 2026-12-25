@@ -8,6 +8,8 @@
 
 > **int**(`n`): `number`
 
+`n` without its fraction; NaN for a value that is not finite.
+
 ## Parameters
 
 ### n

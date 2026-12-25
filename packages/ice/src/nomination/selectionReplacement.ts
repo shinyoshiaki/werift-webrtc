@@ -294,17 +294,12 @@ export class SelectionReplacement {
     if (
       selected &&
       selected.protocol === protocol &&
-      selected.remoteAddr[0] === addr[0] &&
-      selected.remoteAddr[1] === addr[1]
+      selected.hasRemoteAddr(addr)
     ) {
       pair = selected;
     } else {
       for (const candidate of this.host.checkList()) {
-        if (
-          candidate.protocol === protocol &&
-          candidate.remoteAddr[0] === addr[0] &&
-          candidate.remoteAddr[1] === addr[1]
-        ) {
+        if (candidate.protocol === protocol && candidate.hasRemoteAddr(addr)) {
           pair = candidate;
           break;
         }
@@ -403,7 +398,7 @@ export class SelectionReplacement {
 
   abort() {
     const inFlight = this.inFlight;
-    inFlight?.abort.abort();
+    inFlight?.abort.abort("cancelled");
     this.inFlight = undefined;
     if (inFlight) this.host.nominationEnded?.(inFlight.pair);
   }

@@ -971,7 +971,7 @@ export class Connection implements IceConnection {
    * replaces (or close ends), and start a signal for the next generation.
    */
   private cancelChecks() {
-    this.remoteChecks.abort();
+    this.remoteChecks.abort("restarted");
     this.remoteChecks = new AbortController();
     for (const pair of this.checkList) pair.handle?.resolve?.();
     this.selection.clearRetries();
@@ -2268,7 +2268,7 @@ export class Connection implements IceConnection {
           pending = undefined;
           return res.v;
         } finally {
-          timer.abort();
+          timer.abort("settled");
         }
       },
     };
@@ -2329,7 +2329,7 @@ export class Connection implements IceConnection {
 
   /** Wake every wait of connect() for an incoming check (waitForIncomingCheck). */
   private wakeIncomingCheckWaits() {
-    for (const wait of this.incomingCheckWaits) wait.abort();
+    for (const wait of this.incomingCheckWaits) wait.abort("wake");
   }
 
   private unfreezeInitial() {
@@ -2480,7 +2480,7 @@ export class Connection implements IceConnection {
     this.onIceCandidateError.complete();
     this.onGatheringError.complete();
     this.onIceServerReached.complete();
-    this.closing.abort();
+    this.closing.abort("closed");
     this.releaseGenerationWaits();
     this.cancelChecks();
     this.provisionalChecklist.reset();
@@ -2742,11 +2742,7 @@ export class Connection implements IceConnection {
   private findPairByAddr(protocol: Protocol, addr: Address) {
     let first: CandidatePair | undefined;
     for (const pair of this.checkList) {
-      if (
-        pair.protocol !== protocol ||
-        pair.remoteAddr[0] !== addr[0] ||
-        pair.remoteAddr[1] !== addr[1]
-      ) {
+      if (pair.protocol !== protocol || !pair.hasRemoteAddr(addr)) {
         continue;
       }
       if (isAuthenticatedHandshakePair(pair)) return pair;
@@ -2766,8 +2762,7 @@ export class Connection implements IceConnection {
     if (addr) {
       if (
         this.nominated?.protocol === protocol &&
-        this.nominated.remoteAddr[0] === addr[0] &&
-        this.nominated.remoteAddr[1] === addr[1]
+        this.nominated.hasRemoteAddr(addr)
       ) {
         return this.nominated;
       }
@@ -2785,9 +2780,7 @@ export class Connection implements IceConnection {
     }
     return this.previousSelectedPairs.some(
       (previous) =>
-        previous.protocol === protocol &&
-        previous.remoteAddr[0] === addr[0] &&
-        previous.remoteAddr[1] === addr[1],
+        previous.protocol === protocol && previous.hasRemoteAddr(addr),
     );
   }
 
@@ -4361,18 +4354,13 @@ export class Connection implements IceConnection {
     if (
       selected &&
       selected.protocol === protocol &&
-      selected.remoteAddr[0] === addr[0] &&
-      selected.remoteAddr[1] === addr[1]
+      selected.hasRemoteAddr(addr)
     ) {
       this.failover.received(selected);
       return;
     }
     for (const pair of this.failover.backupPairs) {
-      if (
-        pair.protocol === protocol &&
-        pair.remoteAddr[0] === addr[0] &&
-        pair.remoteAddr[1] === addr[1]
-      ) {
+      if (pair.protocol === protocol && pair.hasRemoteAddr(addr)) {
         this.failover.received(pair);
         return;
       }
