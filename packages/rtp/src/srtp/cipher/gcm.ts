@@ -64,11 +64,7 @@ export class CipherAesGcm extends CipherAesBase {
     header: RtpHeader,
   ): Buffer {
     const authTagOffset = cipherText.length - this.aeadAuthTagLen;
-    const iv = this.rtpIv(
-      header.ssrc,
-      header.sequenceNumber,
-      rolloverCounter,
-    );
+    const iv = this.rtpIv(header.ssrc, header.sequenceNumber, rolloverCounter);
     const payload = openOrThrow(
       this.aes.gcmOpen(
         this.srtpKey(),
