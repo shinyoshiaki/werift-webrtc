@@ -431,12 +431,9 @@ describe("onIceCandidateError: STUN", () => {
   });
 
   test("STUN を設定しないときの既定 STUN の失敗は合成した URL で通知される", async () => {
-    // Arrange: 既定の STUN を使い、応答より先に満了するほど短くする
-    // (ネットワークの有無によらず、満了または DNS 失敗の 701 になる)
-    const connection = new Connection(true, {
-      ...singleIpv4Socket,
-      stunGatherTimeout: 0.001,
-    });
+    // Arrange: 既定サーバーの応答と 1 ms のタイマーを競わせず、名前解決を失敗させる。
+    failDnsLookup("stun.l.google.com");
+    const connection = new Connection(true, singleIpv4Socket);
     const errors = recordCandidateErrors(connection);
     try {
       // Act: 候補収集を完了まで待つ

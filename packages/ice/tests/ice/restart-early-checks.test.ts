@@ -335,10 +335,15 @@ describe("checks a staged ICE restart received before its answer", () => {
       // Act: a が候補を含まない answer で restart を commit し、先行 check を再生して接続する。
       await commitRestartWithoutCandidates(a, b, staged);
       // Act: 再生した両経路の triggered check が終わるまで待つ（先に成功した経路が一時的に選ばれうる）。
-      await waitUntil(
-        () =>
-          a.checkList.length === 2 &&
-          a.checkList.every((p) => p.state === CandidatePairState.SUCCEEDED),
+      // b の check が a の別のソケットにも届くと pair は 3 つになるので、数は問わない。
+      await waitUntil(() =>
+        paths.every(([, port]) =>
+          a.checkList.some(
+            (p) =>
+              p.remoteAddr[1] === port &&
+              p.state === CandidatePairState.SUCCEEDED,
+          ),
+        ),
       );
 
       // Assert: a は peer が最後に選んだ経路 A を選択する（B=2 で上書きされない）。

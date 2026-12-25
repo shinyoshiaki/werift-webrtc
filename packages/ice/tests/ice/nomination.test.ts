@@ -600,22 +600,28 @@ describe("nomination over real sockets", () => {
     vi.useRealTimers();
     const { a, b } = await createMultiPathPair();
     // b はすべての USE-CANDIDATE を処理するが、その応答はすべて失われる。
-    dropNominationResponses(b, Number.POSITIVE_INFINITY);
+    const loss = dropNominationResponses(b, Number.POSITIVE_INFINITY);
 
     try {
       // Act: 両端で ICE を実行する。
+      const started = performance.now();
       const connecting = a.connect();
       void b.connect().catch(() => {});
 
       // Assert: controlling 側の connect() は待ち続けずに拒否され、state は failed。
       await expect(connecting).rejects.toThrow("ICE negotiation failed");
+      // Assert: 既定の UDP 期限 3 回分を待ち、余分な試行や grace 待ちを加えない。
+      const elapsed = performance.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(22400);
+      expect(elapsed).toBeLessThan(27500);
+      expect(loss.dropped.size).toBe(3);
       expect(a.state).toBe("failed");
       expect(a.nominated).toBeUndefined();
     } finally {
       await a.close();
       await b.close();
     }
-  }, 30_000);
+  }, 40_000);
 
   test("both agents select the same pair when the first nomination response is lost", async () => {
     vi.useRealTimers();
@@ -625,6 +631,7 @@ describe("nomination over real sockets", () => {
 
     try {
       // Act: 両端で ICE を実行する。
+      const started = performance.now();
       await Promise.all([a.connect(), b.connect()]);
 
       // Assert: 前提として有効な pair が複数あり、nomination の応答が実際に失われている。
@@ -637,6 +644,10 @@ describe("nomination over real sockets", () => {
         ).length,
       ).toBeGreaterThanOrEqual(2);
       expect(loss.dropped.size).toBe(1);
+      // Assert: 既定の UDP 期限 1 回分を待ち、余分な試行や grace 待ちを加えない。
+      const elapsed = performance.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(7400);
+      expect(elapsed).toBeLessThan(12500);
 
       // Assert: controlling 側と controlled 側が同じ 5-tuple を選択している。
       expect(a.nominated?.localCandidate.host).toBe(b.nominated?.remoteAddr[0]);
@@ -706,10 +717,16 @@ describe("nomination over real sockets", () => {
       ignoreRequestsOn(b, bLowest.host, bLowest.port);
 
       // Act: a が final answer を確定し、同じ経路の再 check だけが失敗する。
+      const started = performance.now();
       const connecting = commit(a);
 
       // Assert: a は別の valid pair を nominate せずに connect() を拒否し、failed になる。
       await expect(connecting).rejects.toThrow("ICE negotiation failed");
+      // Assert: b の check は a に届き続けるので a は triggered check をやり直すが、
+      // 既定の UDP 期限 2 回分 (15 s) を超えず、余分な試行や grace 待ちを加えない。
+      const elapsed = performance.now() - started;
+      expect(elapsed).toBeGreaterThanOrEqual(7400);
+      expect(elapsed).toBeLessThan(17500);
       expect(a.state).toBe("failed");
       expect(a.nominated).toBeUndefined();
       expect(a.checkList.some((pair) => pair.nominated)).toBe(false);
