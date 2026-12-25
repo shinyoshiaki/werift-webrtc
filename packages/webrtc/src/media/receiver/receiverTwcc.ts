@@ -109,6 +109,7 @@ export class ReceiverTWCC {
   extensionInfo: {
     [tsn: number]: ExtensionInfo;
   } = {};
+  private pendingCount = 0;
   /** Periodic 100ms loop runs while true (enabled in constructor). */
   twccRunning = true;
   /** uint8 */
@@ -160,9 +161,10 @@ export class ReceiverTWCC {
       timestamp: microTime(),
       ext,
     };
+    if (this.extensionInfo[tsn] === undefined) this.pendingCount++;
     this.extensionInfo[tsn] = info;
 
-    if (Object.keys(this.extensionInfo).length > 10) {
+    if (this.pendingCount > 10) {
       this.sendTWCC();
     }
   }
@@ -177,6 +179,7 @@ export class ReceiverTWCC {
   private sendTWCC() {
     const entries = Object.values(this.extensionInfo);
     this.extensionInfo = {};
+    this.pendingCount = 0;
     if (entries.length === 0) return;
 
     const byExt = new Map<number, ExtensionInfo>();
