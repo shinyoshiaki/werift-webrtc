@@ -238,6 +238,35 @@ describe("issue 815: closing waits for the peer's reset", () => {
     }
   });
 
+  test("a throwing SCTP.flush subscriber does not turn a stream reset into an unhandled rejection", async () => {
+    // Arrange: flush の購読者が例外を投げる association と、未処理の rejection の記録。
+    const pair = await openNegotiatedPair({ id: 4, ordered: true });
+    const transport = (pair.offerer as any).sctpManager.sctpTransport;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let calls = 0;
+      const { unSubscribe } = transport.sctp.flush.subscribe(() => {
+        calls++;
+        throw new Error("flush listener bug");
+      });
+
+      // Act: 受信側の都合で stream を reset する経路を通す。
+      transport.resetStream(4);
+      await new Promise((r) => setTimeout(r, 50));
+      unSubscribe();
+
+      // Assert: 購読者は呼ばれ、例外は未処理の rejection にならず、reset は相手に届く。
+      expect(calls).toBeGreaterThan(0);
+      expect(unhandled).toEqual([]);
+      await waitClosed(pair.remote);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      await closeAll(pair.offerer, pair.answerer);
+    }
+  });
+
   test("pc.close() while waiting for the peer's reset closes the channel once and leaves no timer", async () => {
     // Arrange: 相手が reset を返さず、こちらが待っている channel。
     const pair = await openNegotiatedPair({ id: 4, ordered: false });

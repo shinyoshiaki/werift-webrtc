@@ -25,6 +25,7 @@ export class Event<T extends any[]> {
     promiseStack: [],
     eventId: 0,
   };
+  private subscriberCount = 0;
   ended = false;
   onended?: () => void;
   onerror = (e: any) => {};
@@ -44,7 +45,9 @@ export class Event<T extends any[]> {
       return;
     }
 
-    for (const item of this.event.stack) {
+    const stack = this.event.stack;
+    for (let i = 0; i < stack.length; i++) {
+      const item = stack[i];
       if (this.onListenerError) {
         try {
           item.execute(...args);
@@ -56,29 +59,61 @@ export class Event<T extends any[]> {
       }
     }
 
-    (async () => {
-      for (const item of this.event.promiseStack) {
-        await item.execute(...args);
-      }
-    })().catch((e) => {
-      this.onerror(e);
-    });
+    this.executePromiseSubscribers(args);
   };
 
   /**
-   * Like {@link execute}, but every synchronous subscriber runs even if an
-   * earlier one throws: each exception is passed to `onError` instead of
-   * ending the iteration. For events whose later subscribers carry internal
-   * work (state propagation, cleanup) that an application subscriber
-   * registered before them must not be able to skip.
+   * Single-argument fast path for the per-packet events (no rest array).
+   * @internal
    */
+  execute1(arg0: T[0]) {
+    if (this.ended) return;
+    const stack = this.event.stack;
+    for (let i = 0; i < stack.length; i++) {
+      const item = stack[i];
+      if (this.onListenerError) {
+        try {
+          (item.execute as unknown as (a: T[0]) => void)(arg0);
+        } catch (error) {
+          this.onListenerError(error);
+        }
+      } else {
+        (item.execute as unknown as (a: T[0]) => void)(arg0);
+      }
+    }
+    if (this.event.promiseStack.length !== 0) {
+      this.executePromiseSubscribers([arg0] as T);
+    }
+  }
+
+  /** @internal Two-argument fast path. */
+  execute2(arg0: T[0], arg1: T[1]) {
+    if (this.ended) return;
+    const stack = this.event.stack;
+    for (let i = 0; i < stack.length; i++) {
+      const item = stack[i];
+      if (this.onListenerError) {
+        try {
+          (item.execute as unknown as (a: T[0], b: T[1]) => void)(arg0, arg1);
+        } catch (error) {
+          this.onListenerError(error);
+        }
+      } else {
+        (item.execute as unknown as (a: T[0], b: T[1]) => void)(arg0, arg1);
+      }
+    }
+    if (this.event.promiseStack.length !== 0) {
+      this.executePromiseSubscribers([arg0, arg1] as T);
+    }
+  }
+
   /**
    * Like {@link executeIsolated}, but `shouldStop` is checked before each
    * subscriber: once it returns true, the remaining subscribers are not
    * called (a DOM-like `stopImmediatePropagation`). A subscriber that
    * throws is reported to `onError` and the next one still runs. One added
    * during the call is not called; one removed during it is skipped. The
-   * promise subscribers (`asPromise` / `watch`) are not run when stopped.
+   * promise subscribers (`queuingSubscribe`) are not run when stopped.
    */
   executeUntil(
     shouldStop: () => boolean,
@@ -102,28 +137,60 @@ export class Event<T extends any[]> {
     }
     if (shouldStop()) return;
 
-    (async () => {
-      for (const item of this.event.promiseStack) {
-        await item.execute(...args);
-      }
-    })().catch((e) => {
-      this.onerror(e);
-    });
+    this.executePromiseSubscribers(args);
   }
 
+  /**
+   * Like {@link execute}, but every synchronous subscriber runs even if an
+   * earlier one throws: each exception is passed to `onError` instead of
+   * ending the iteration. For events whose later subscribers carry internal
+   * work (state propagation, cleanup) that an application subscriber
+   * registered before them must not be able to skip.
+   */
   executeIsolated(onError: (error: unknown) => void, ...args: T) {
     if (this.ended) {
       return;
     }
 
-    for (const item of this.event.stack) {
+    const stack = this.event.stack;
+    for (let i = 0; i < stack.length; i++) {
       try {
-        item.execute(...args);
+        stack[i].execute(...args);
       } catch (error) {
         onError(error);
       }
     }
 
+    this.executePromiseSubscribers(args);
+  }
+
+  /** @internal Isolated single-argument fast path (per-message events). */
+  executeIsolated1(onError: (error: unknown) => void, arg0: T[0]) {
+    if (this.ended) return;
+    const stack = this.event.stack;
+    for (let i = 0; i < stack.length; i++) {
+      try {
+        (stack[i].execute as unknown as (a: T[0]) => void)(arg0);
+      } catch (error) {
+        onError(error);
+      }
+    }
+    if (this.event.promiseStack.length !== 0) {
+      this.executePromiseSubscribers([arg0] as T);
+    }
+  }
+
+  /**
+   * Run the promise subscribers (`queuingSubscribe`) one after another,
+   * reporting a rejection to `onerror`. Called after the synchronous
+   * subscribers, so one they added is run by the same call. With none, no
+   * async function or promise is created: this runs once per packet on the
+   * receive path, where most events have no promise subscriber.
+   */
+  private executePromiseSubscribers(args: T) {
+    if (this.event.promiseStack.length === 0) {
+      return;
+    }
     (async () => {
       for (const item of this.event.promiseStack) {
         await item.execute(...args);
@@ -175,6 +242,7 @@ export class Event<T extends any[]> {
       promiseStack: [],
       eventId: 0,
     };
+    this.subscriberCount = 0;
   };
 
   subscribe = (
@@ -185,11 +253,14 @@ export class Event<T extends any[]> {
     const id = this.event.eventId;
     this.event.stack.push({ execute, id, complete, error });
     this.event.eventId++;
+    this.subscriberCount++;
 
     const unSubscribe = () => {
+      const before = this.event.stack.length;
       this.event.stack = this.event.stack.filter(
         (item) => item.id !== id && item,
       );
+      if (this.event.stack.length !== before) this.subscriberCount--;
     };
 
     const disposer = (disposer: EventDisposer) => {
@@ -215,11 +286,14 @@ export class Event<T extends any[]> {
     const id = this.event.eventId;
     this.event.promiseStack.push({ execute, id, complete, error });
     this.event.eventId++;
+    this.subscriberCount++;
 
     const unSubscribe = () => {
-      this.event.stack = this.event.stack.filter(
+      const before = this.event.promiseStack.length;
+      this.event.promiseStack = this.event.promiseStack.filter(
         (item) => item.id !== id && item,
       );
+      if (this.event.promiseStack.length !== before) this.subscriberCount--;
     };
 
     const disposer = (disposer: EventDisposer) => {
@@ -298,6 +372,14 @@ export class Event<T extends any[]> {
 
   get length() {
     return this.event.stack.length;
+  }
+
+  /**
+   * Whether any synchronous or promise subscriber is registered.
+   * @internal
+   */
+  get hasSubscribers() {
+    return this.subscriberCount > 0;
   }
 }
 

@@ -662,6 +662,9 @@ export class Dtls13ConnectionBase {
       this.zeroizeTrafficKeys(ep.writeKeys);
       ep.readKeys = undefined;
       ep.writeKeys = undefined;
+      // Key objects copy the key bytes; drop them with the zeroized keys.
+      ep.readAead = undefined;
+      ep.writeAead = undefined;
     }
     this.epochs.delete(e);
     this.epochInstalledAt.delete(e);

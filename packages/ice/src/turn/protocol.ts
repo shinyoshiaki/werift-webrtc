@@ -41,6 +41,7 @@ import {
   isUnauthenticatedChallenge,
   resolveRequestAddress,
   Transaction,
+  transactionIntegrityKey,
 } from "../stun/transaction";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
 import type { PasswordAlgorithmNegotiation } from "./credential";
@@ -151,8 +152,8 @@ export class StunOverTurnProtocol implements Protocol {
       ) {
         const transaction = this.turn.transactions[message.transactionIdHex];
         if (transaction) {
-          const verified = transaction.integrityKey
-            ? parseMessage(data, transaction.integrityKey)
+          const verified = transaction.verifyKey
+            ? parseMessage(data, transaction.verifyKey)
             : message;
           if (!verified) {
             log("STUN over TURN response failed MESSAGE-INTEGRITY check");
@@ -185,7 +186,13 @@ export class StunOverTurnProtocol implements Protocol {
       onRequestSent,
     );
     if (integrityKey) {
-      request.addIntegrity(integrityKey, options.integrityAlgorithm);
+      request.addIntegrity(
+        transactionIntegrityKey({
+          integrityKey,
+          preparedIntegrityKey: options.preparedIntegrityKey,
+        })!,
+        options.integrityAlgorithm,
+      );
       request.addFingerprint();
     }
 
@@ -574,7 +581,7 @@ export class TurnProtocol implements Protocol {
     data: Buffer,
     addr: Address,
   ) {
-    if (!transaction.integrityKey) {
+    if (!transaction.verifyKey) {
       transaction.responseReceived(message, addr);
       return;
     }
@@ -582,7 +589,7 @@ export class TurnProtocol implements Protocol {
       transaction.challengeReceived(message, addr);
       return;
     }
-    const verified = parseMessage(data, transaction.integrityKey);
+    const verified = parseMessage(data, transaction.verifyKey);
     if (verified) {
       transaction.responseReceived(verified, addr);
       return;

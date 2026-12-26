@@ -54,6 +54,7 @@ import {
 import {
   crc32,
   crc32c,
+  crc32cRange,
   FifoQueue,
   paddingBits,
   paddingByte,
@@ -83,6 +84,16 @@ export function crc32Of(data: Uint8Array): number {
 
 export function crc32cOf(data: Uint8Array): number {
   return crc32c(Buffer.from(data));
+}
+
+/** CRC32c of `data[start..end)` continued from `seed`, without slicing. */
+export function crc32cRangeOf(
+  data: Uint8Array,
+  seed: number,
+  start: number,
+  end: number,
+): number {
+  return crc32cRange(data, seed, start, end);
 }
 
 export function crc32OfString(value: string): number {

@@ -567,6 +567,33 @@ describe("sctp start commit boundary", () => {
 });
 
 describe("sctp flight size accounting", () => {
+  test("T3 満了後に先頭以外の DATA だけを再送しても T3 を起動する", async () => {
+    // Arrange: 3 件を送り、先頭だけが gap-ack された確立済みの association
+    // （先頭を gap-ack する SACK は準拠した相手なら累積 TSN を進めるが、受けても T3 を失ってはならない）
+    const { sctp, transport } = createMockSctp({ established: true });
+    try {
+      for (const text of ["a", "b", "c"]) {
+        void sctp.send(1, 51, Buffer.from(text));
+      }
+      await settle();
+      const [first, ...rest] = sentDataTsns(transport);
+      await receiveSack(sctp, buildSack(tsnBefore(first), [[1, 1]]));
+      await settle();
+      const before = transport.send.mock.calls.length;
+
+      // Act: SACK が来ないまま T3 が満了する（gap-ack 済みの先頭は再送しない）
+      await fireT3(sctp);
+
+      // Assert: 2 件目以降だけが再送され、飛行中の DATA に対して T3 が動いている
+      expect(sentDataTsns(transport, before)).toEqual(rest);
+      expect(flightSizeOf(sctp)).toBeGreaterThan(0);
+      expect((sctp as any).timer3Handle).toBeDefined();
+      expectFlightSizeInvariant(sctp);
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
   /** Sends one single-chunk message per size and returns their TSNs. */
   const sendMessages = async (sctp: SCTP, sizes: number[]) => {
     for (const size of sizes) {
@@ -641,26 +668,31 @@ describe("sctp flight size accounting", () => {
   test("chunk gap-acked while its T3 retransmission is pending is not resent", async () => {
     const { sctp, transport } = createMockSctp({ established: true });
     try {
-      const [t0, t1, t2] = await sendMessages(sctp, [100, 100, 100]);
+      // 1 チャンクで T3 後の cwnd（1 MTU 分）を使い切る大きさにする
+      const [t0, t1, t2] = await sendMessages(sctp, [1160, 1160, 1160]);
       const hold = holdTransport(transport);
 
-      // T3 で全件を再送予約し、先頭の再送送出で止める
+      // T3 で全件を再送予約する。cwnd が 1 チャンク分なので先頭だけ送られ、
+      // 残りの 2 件は再送待ちのまま
       const beforeT3 = transport.send.mock.calls.length;
       (sctp as any).timer3Cancel();
       (sctp as any).timer3Expired();
       await settle();
+      expect(sentQueueOf(sctp)[1].retransmit).toBe(true);
       // 再送前に 2 件目が Gap ACK される
       await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 2]]));
       // 二重計上せず、2 件目の再送予約が取り消される
       expectFlightSizeInvariant(sctp);
       expect(sentQueueOf(sctp)[1].retransmit).toBe(false);
 
-      // 送信を再開する
+      // 送信を再開し、先頭が累積 ACK されて cwnd が空く
       hold.release();
       await settle();
-      // Gap ACK 済みの 2 件目は再送されない
+      await receiveSack(sctp, buildSack(t0, [[1, 1]]));
+      await settle();
+      // Gap ACK 済みの 2 件目は再送されず、3 件目だけが続く
       expect(sentDataTsns(transport, beforeT3)).toEqual([t0, t2]);
-      expect(flightSizeOf(sctp)).toBe(2 * book(100));
+      expect(flightSizeOf(sctp)).toBe(book(1160));
       expectFlightSizeInvariant(sctp);
       expect(t1).not.toBe(t0);
     } finally {
@@ -971,4 +1003,73 @@ describe("sctp flight size accounting", () => {
       await disposeMockSctp(sctp);
     }
   });
+});
+
+describe("send promise contract", () => {
+  test("transport.send が同期的に例外を投げても sendChunk / sendPacket は reject を返す", async () => {
+    // Arrange: send が同期的に投げる外部トランスポート
+    const transport: Transport = {
+      send: (() => {
+        throw new Error("sync send failure");
+      }) as Transport["send"],
+      close: () => {},
+    };
+    const sctp = SCTP.client(transport, 5000);
+    sctp.setRemotePort(5001);
+    try {
+      // Act / Assert: 1 チャンク送信と複数チャンク送信のどちらも rejected Promise になる
+      await expect(sctp.sendChunk(new CookieAckChunk())).rejects.toThrow(
+        "sync send failure",
+      );
+      await expect(
+        (sctp as any).sendPacket([new CookieAckChunk(), new CookieAckChunk()]),
+      ).rejects.toThrow("sync send failure");
+    } finally {
+      await sctp.stop();
+    }
+  });
+});
+
+describe("sctp T3-rtx clock", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test.each([
+    ["巻き戻っても", -60_000],
+    ["進んでも", 60_000],
+  ])(
+    "T3 は壁時計が%s RTO どおりに満了して再送する (%s ms)",
+    async (_label, jump) => {
+      // Arrange: RTO 30ms の確立済み association で、応答のない DATA を 1 件送る
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+      });
+      const { sctp, transport } = createMockSctp({ established: true });
+      const internal = sctp as any;
+      internal.rto = 0.03;
+      try {
+        void sctp.send(0, 51, Buffer.from("a"));
+        await settle();
+        expect(sentDataTsns(transport)).toHaveLength(1);
+        // Act: 送信中に T3 を再始動（Timeout の再利用経路）し、壁時計だけを動かす
+        await vi.advanceTimersByTimeAsync(10);
+        internal.timer3Restart();
+        vi.setSystemTime(Date.now() + jump);
+        await vi.advanceTimersByTimeAsync(45);
+        await settle();
+
+        // Assert: 単調時計で RTO が過ぎたので、同じ DATA を再送している
+        const tsns = sentDataTsns(transport);
+        expect(tsns.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(tsns).size).toBe(1);
+        // Assert: 再設定された T3 も RTO 以内に満了する
+        expect(internal.timer3Deadline - performance.now()).toBeLessThanOrEqual(
+          internal.rto * 1000,
+        );
+      } finally {
+        await disposeMockSctp(sctp);
+      }
+    },
+  );
 });

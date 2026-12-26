@@ -1,3 +1,7 @@
+// A namespace import: the browser polyfills of `node:dns` export nothing, and a
+// missing named export fails the import of every werift-rtp browser bundle.
+// Test: packages/rtp/tests/browserImports.test.ts "loads nothing the documented browser polyfills do not provide"
+import * as dns from "node:dns";
 import * as net from "node:net";
 import { type AddressInfo, connect, type Socket as TcpSocket } from "node:net";
 import * as tls from "node:tls";
@@ -14,10 +18,90 @@ import {
   findPort,
   type InterfaceAddresses,
   interfaceAddress,
-  normalizeFamilyNodeV18,
 } from "./network";
 
 const log = debug("werift-ice:packages/ice/src/transport.ts");
+
+/**
+ * The already-resolved promise `UdpTransport` returns for a synchronous
+ * fire-and-forget send; callers can update their stats and skip a
+ * continuation without allocating another wrapper.
+ * @internal
+ */
+export interface ImmediateUdpSend extends Promise<void> {
+  readonly immediate: true;
+}
+
+/** One already-resolved send result shared by an UdpTransport. */
+class ImmediateUdpSendPromise
+  extends Promise<void>
+  implements ImmediateUdpSend
+{
+  readonly immediate = true as const;
+  // Promise chaining returns an ordinary Promise, not another immediate result.
+  static get [Symbol.species](): PromiseConstructor {
+    return Promise;
+  }
+}
+
+/**
+ * Whether `sending` is the already-resolved promise `UdpTransport` returns for
+ * a synchronous fire-and-forget send, so callers can skip a continuation.
+ * @internal
+ */
+export function isImmediateUdpSend(
+  sending: Promise<void>,
+): sending is ImmediateUdpSend {
+  return (sending as Partial<ImmediateUdpSend>).immediate === true;
+}
+
+/**
+ * dgram's built-in lookup defers IP literals to `process.nextTick` before
+ * every send. Resolve them synchronously here (hostnames still use DNS), so
+ * a datagram to a known ICE address is handed to the OS in the same call.
+ * The last literal is cached: steady sends reuse one peer address.
+ */
+function createUdpLookup(isListening: () => boolean) {
+  let lastAddress: string | undefined;
+  let lastVersion = 0;
+  return (
+    address: string,
+    options: dns.LookupOneOptions | number,
+    callback: (
+      err: NodeJS.ErrnoException | null,
+      address: string,
+      family: number,
+    ) => void,
+  ) => {
+    const family =
+      typeof options === "number" ? options : Number(options.family ?? 0);
+    let version: number;
+    if (address === lastAddress) {
+      version = lastVersion;
+    } else {
+      version = net.isIP(address);
+      lastAddress = address;
+      lastVersion = version;
+    }
+    if (
+      version !== 0 &&
+      (family === 0 || version === family) &&
+      isListening()
+    ) {
+      callback(null, address, version);
+      return;
+    }
+    // Before bind completes an IP literal goes through dns.lookup too: it
+    // calls back in process.nextTick, so socket setup keeps its event-loop
+    // timing. (Not process.nextTick here: a `process` reference makes browser
+    // bundles of werift-rtp load the process polyfill.)
+    if (typeof options === "number") {
+      dns.lookup(address, options, callback);
+    } else {
+      dns.lookup(address, options, callback);
+    }
+  };
+}
 
 type StreamTransportType = "tcp" | "tls";
 type StreamSocket = TcpSocket | tls.TLSSocket;
@@ -96,6 +180,10 @@ export class UdpTransport implements Transport {
   readonly type = "udp";
   readonly socket: Socket;
   rinfo?: Partial<Pick<RemoteInfo, "address" | "port">>;
+  /** One already-resolved result for the common fire-and-forget send. */
+  private readonly sent: ImmediateUdpSend = new ImmediateUdpSendPromise(
+    (resolve) => resolve(),
+  );
   onData: (data: Buffer, addr: Address) => void = () => {};
   /**
    * Runtime socket errors (e.g. an asynchronous ECONNREFUSED from an ICMP
@@ -112,9 +200,13 @@ export class UdpTransport implements Transport {
   ) {
     this.socketType = socketType;
     this.options = options;
-    this.socket = createSocket(socketType);
+    this.socket = createSocket({
+      type: socketType,
+      lookup: createUdpLookup(() => this.listening),
+    });
     this.socket.on("message", (data, info) => {
-      if (normalizeFamilyNodeV18(info.family) === 6) {
+      const family = info.family as string | number;
+      if (family === "IPv6" || family === 6) {
         [info.address] = info.address.split("%"); // example fe80::1d3a:8751:4ffd:eb80%wlp82s0
       }
       this.rinfo = info;
@@ -241,11 +333,11 @@ export class UdpTransport implements Transport {
     }
   }
 
-  send = async (
+  send = (
     data: Buffer,
     addr?: Address,
     options?: TransportSendOptions,
-  ) => {
+  ): Promise<void> => {
     if ((addr && !net.isIP(addr[0])) || options?.confirm) {
       // if address is not resolved, need to use send callback to handle dns
       // failure; `confirm` asks for the send error too.
@@ -260,12 +352,16 @@ export class UdpTransport implements Transport {
           }
         });
       });
-    } else {
-      addr = addr ?? [this.rinfo?.address!, this.rinfo?.port!];
-      // a preestablished remote address does not need a callback to verify dns.
-      // this is faster because event loop is not used per packet.
-      this.socket.send(data, addr[1], addr[0]);
     }
+    addr = addr ?? [this.rinfo?.address!, this.rinfo?.port!];
+    // a preestablished remote address does not need a callback to verify dns.
+    // this is faster because event loop is not used per packet.
+    try {
+      this.socket.send(data, addr[1], addr[0]);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return this.sent;
   };
 
   get address() {

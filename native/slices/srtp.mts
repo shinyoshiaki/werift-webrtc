@@ -4,7 +4,10 @@
 // handled in steps: plan -> cipher (host) -> commit (received packets only).
 // No exception may leave an export (scriptc aborts the process on one).
 
-import type { SrtpAesProvider } from "../../packages/rtp/src/srtp/cipher/provider.ts";
+import type {
+  SrtpAesProvider,
+  SrtpKeyHandle,
+} from "../../packages/rtp/src/srtp/cipher/provider.ts";
 import {
   keyLength,
   ProtectionProfileAeadAes128Gcm,
@@ -42,6 +45,10 @@ declare function hostCryptoRead(offset: number): number;
 
 /** AES for the key derivation only. The packet operations are the host's. */
 class HostKeyDerivation implements SrtpAesProvider {
+  importKey(): SrtpKeyHandle {
+    throw new Error("packet keys are used by the host");
+  }
+
   ecbEncryptBlock(key: Buffer, block: Buffer): Buffer {
     const length = hostCrypto(HostCryptoOperation.aes128Ecb, key, block);
     if (length !== 16) throw new Error("the host could not derive the keys");
@@ -62,6 +69,10 @@ class HostKeyDerivation implements SrtpAesProvider {
 
   gcmOpen(): Buffer | undefined {
     throw new Error("packets are decrypted by the host");
+  }
+
+  hmacSha1(): Buffer {
+    throw new Error("packets are authenticated by the host");
   }
 }
 
