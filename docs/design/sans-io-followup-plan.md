@@ -68,15 +68,15 @@
 
 ### 2.2 現状の件数（2026-12-24、第 6 段階と 1bf45505 を合わせ、1bf45505 の最後の develop の取り込みまで含む状態、`npm run sans-io:inventory`）
 
-`packages/*/src` には 478 件のファイルがある。マーカー付きは 223 件で、パッケージ別には common 10、dtls 64、ice 22、ice-server 10、rtp 76、sctp 4、webrtc 37 になる。未マーカーは 255 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 249 件である。
+`packages/*/src` には 479 件のファイルがある。マーカー付きは 223 件で、パッケージ別には common 10、dtls 64、ice 22、ice-server 10、rtp 76、sctp 4、webrtc 37 になる。未マーカーは 256 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 250 件である。
 
-製品コード 249 件を、2.3 の方法で次の 4 区分に分けた。第 6 段階の前（`f0f2fbc1f`）は、製品コード 244 件、A 20、B 8、C 65、D 145 だった。W1 で A と B が 3 件減った。develop で入った webrtc のファイルで、A が 3 件（`media/rtpHeaderExtensionMode.ts`、`media/routing/headerExtensionTable.ts`、`media/sender/mediaSourceRegistry.ts`）、C が 2 件（`negotiation/dtlsAssociationPlan.ts`、`negotiation/headerExtensionIds.ts`）増えた。1bf45505 の `transport/dtls-media-admission.ts` で C がさらに 1 件増えた。その後の develop の ICE で、A が 1 件（`connectivityCheck.ts`）、D が 1 件（`pairCheck.ts`）増えた。
+製品コード 250 件を、2.3 の方法で次の 4 区分に分けた。第 6 段階の前（`f0f2fbc1f`）は、製品コード 244 件、A 20、B 8、C 65、D 145 だった。W1 で A と B が 3 件減った。develop で入った webrtc のファイルで、A が 3 件（`media/rtpHeaderExtensionMode.ts`、`media/routing/headerExtensionTable.ts`、`media/sender/mediaSourceRegistry.ts`）、C が 2 件（`negotiation/dtlsAssociationPlan.ts`、`negotiation/headerExtensionIds.ts`）増えた。1bf45505 の `transport/dtls-media-admission.ts` で C がさらに 1 件増えた。その後の develop の ICE で、A が 1 件（`connectivityCheck.ts`）、D が 1 件（`pairCheck.ts`）増えた。さらに webrtc の `negotiation/unsupportedMedia.ts` で C が 1 件増えた。
 
 | 区分 | 件数 | 内容 | 行き先 |
 | --- | --- | --- | --- |
 | A: 静的検査の閉包が閉じている（scriptc だけが障害） | 22 | 5.1 の表 | 計画 2（波 5） |
 | B: 自身に違反がなく、full barrel から `Event` / `debug` を取るためだけに閉じない | 7（と full barrel 6 件） | 5.2 の表。full barrel は `common/src/index.ts` と、dtls / ice / rtp / sctp / webrtc の `imports/common.ts` | 計画 3 |
-| C: 自身に違反がなく、別の未マーカーのファイルを経由して閉じない | 68 | webrtc の `utils.ts`（直接の依存元 8 件）・`sdp.ts`（6 件）・`media/codecCompatibility.ts`（6 件）などを経由するもの | 計画 3 |
+| C: 自身に違反がなく、別の未マーカーのファイルを経由して閉じない | 69 | webrtc の `utils.ts`（直接の依存元 8 件）・`sdp.ts`（6 件）・`media/codecCompatibility.ts`（6 件）などを経由するもの | 計画 3 |
 | D: 自身に違反がある | 146 | 次の表 | 計画 4・5 |
 
 区分 D の違反の種類を、件数（ファイル数、重複あり）の多い順に並べる。
@@ -91,7 +91,7 @@
 
 閉じない原因の「根」（それ自身に違反があり、ほかのファイルが実行時に経由するファイル）を、経由する未マーカーの製品コードのファイル数で数えると、次のとおりになる。件数は根そのものを含む。
 
-| 根 | 経由する件数（249 件中、根を含む） |
+| 根 | 経由する件数（250 件中、根を含む） |
 | --- | --- |
 | `common/src/{event,log,network,promise,transport}.ts`（full barrel が re-export する） | 176〜177 |
 | rtp の `srtp/cipher/nodeAes.ts` | 106 |
