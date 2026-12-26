@@ -30,8 +30,11 @@ fn a_thousand_sessions_one_after_another_use_one_worker() {
         UdpClient::new(server.local_address()).allocate();
     };
     let driver = |pool: &WorkerPool| drop(TurnServerDriver::spawn_on(pool, &common::config()).unwrap());
-    let kinds: [(&str, &dyn Fn(&WorkerPool)); 2] = [("server", &server), ("driver", &driver)];
-    for (kind, session) in kinds {
+    for kind in ["server", "driver"] {
+        let session = |pool: &WorkerPool| match kind {
+            "server" => server(pool),
+            _ => driver(pool),
+        };
         // Arrange: 何本でも作れるプールで、100 回繰り返しておく
         let pool = WorkerPool::new(WorkerPoolConfig {
             max_workers: NonZeroUsize::new(16).unwrap(),
