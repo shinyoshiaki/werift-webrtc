@@ -166,10 +166,10 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 `UdpTurnServer` と `TurnServerDriver` は、`WorkerPool` のワーカー（1 つの instance を持つ、長寿命の thread）で動く。thread を作り直すたびにメモリが残るのを防ぐためである。`start` / `spawn` はプロセスに 1 つの既定のプールを使い、`start_on` / `spawn_on` は渡したプールを使う。
 
 - **割り当て**: ワーカーは最初に必要になったときに作る。新しいセッションは、空いているワーカー、新しいワーカー（上限まで）、セッション数が最少のワーカーの順に入る。通信量は見ない。入った後は移動しない。
-- **上限**: `max_workers`（既定は `available_parallelism()`）と、失われたワーカーの作り直しの回数 `max_replacements`（既定は同じ値）。作る thread の総数は、この合計を超えない。既定のプールの上限は、最初に使う前に `WorkerPool::configure_process` で 1 回だけ変えられる。プールの状態は `stats()` で見る。
+- **上限**: `max_workers`（既定は `available_parallelism()`）と、`max_replacements`（既定は同じ値）。作る thread の総数は、この合計を超えないので、`max_replacements` は失われたワーカーを作り直せる数になる（まだ作っていない枠は、0 でも使われる）。既定のプールの上限は、最初に使う前に `WorkerPool::configure_process` で 1 回だけ変えられる。プールの状態は `stats()` で見る。
 - **多重化すると、障害も共有する**: `max_workers` を超えて同じワーカーに入ったセッションは、1 つの trap ですべて失われる。設定の誤りや panic は、そのセッションだけを終える。
 - **trap**: そのワーカーは止めたままにし、以後は使わない。作り直しの上限に達すると、残りのワーカーに多重化する。1 本も残っていなければ、開始は `Error::NoWorker` になる。
-- **待ち時間**: 1 回の番で処理する量には上限がある（UDP は 32 件の batch を 4 socket 分、driver は 32 件）。1 つのセッションに大量の packet や巨大な batch が来ても、同居するセッションと timer は進む。`stop` は、同居するセッションの番と handler が終わるのを待つことがある。
+- **待ち時間**: 1 回の番で処理する量には上限がある（UDP は 32 件の batch を 4 socket 分、driver は 32 件）。開始と停止などの命令も、1 周に 32 件までである。1 つのセッションに大量の packet や巨大な batch が来ても、開始と停止が集中しても、同居するセッションと timer は進む。`stop` は、同居するセッションの番と handler が終わるのを待つことがある。
 - **プールの破棄**: 作ったプールをすべて捨てると、最後のセッションの後にワーカーの thread が終わる。1 本あたり約 51 KiB は戻らないので、プールを短い間隔で作り直さない。既定のプールは、プロセスの終了まで残る。
 - 呼び出し側の thread で動く `Library`・`TurnServer`・`SrtpSession` と、Kotlin / Swift の `TurnSession`・`SrtpSession` は、プールを使わない。
 

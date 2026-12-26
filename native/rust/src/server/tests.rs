@@ -68,6 +68,15 @@ impl UdpTurnServer {
     pub(crate) fn panic(&self) {
         inject(self, PANIC);
     }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.session.is_running()
+    }
+}
+
+/// A start whose worker traps in the middle of it.
+pub(crate) fn start_trapping(pool: &WorkerPool, events: EventHandler) -> Result<UdpTurnServer, Error> {
+    UdpTurnServer::launch(pool, &common::config(), addresses(), Some(events), TRAP)
 }
 
 /// On a pool of its own, because most of these tests trap.

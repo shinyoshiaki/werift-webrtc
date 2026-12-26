@@ -212,7 +212,7 @@ pub fn run(args: &[String]) {
             other => panic!("unknown kind {other}"),
         })
         .collect();
-    let rounds = PACKETS / count / burst;
+    let rounds = (PACKETS / count / burst).max(1);
     load(&mut sessions, (rounds / 10).max(1), burst);
     // After the warm-up and before the times are kept.
     let rss = rss_kib() - before;

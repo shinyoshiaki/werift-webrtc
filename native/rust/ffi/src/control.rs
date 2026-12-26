@@ -162,8 +162,9 @@ pub struct WorkerPoolConfig {
     /// More servers than that share them, and a fatal error inside the library
     /// then ends every server of its thread.
     pub max_workers: u32,
-    /// Threads started in place of those lost to such an error (default: the
-    /// same number).
+    /// Threads that may be started beyond `max_workers` over the life of the
+    /// process, to replace those lost to such an error (default: the same
+    /// number). At most `max_workers + max_replacements` are ever started.
     pub max_replacements: u32,
 }
 

@@ -108,6 +108,18 @@ fn add(counter: &AtomicU64, value: usize) {
     counter.fetch_add(value as u64, Ordering::Relaxed);
 }
 
+/// Runs code of the application on the worker and keeps its panic there, also
+/// one with a value that panics again when it is dropped.
+fn contain(call: impl FnOnce()) {
+    // The panic hook has printed the messages.
+    let Err(payload) = catch_unwind(AssertUnwindSafe(call)) else {
+        return;
+    };
+    if let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        std::mem::forget(again);
+    }
+}
+
 struct Shared {
     counters: Counters,
     /// UDP sockets of the session. A trapped thread keeps its stack for good, so
@@ -127,15 +139,14 @@ impl Shared {
             Err(TryLockError::WouldBlock) => return,
         };
         let last = matches!(event, ServerEvent::Stopped { .. });
-        // The panic hook has printed the message.
-        let _ = catch_unwind(AssertUnwindSafe(|| {
+        contain(|| {
             if let Some(call) = handler.as_mut() {
                 call(event);
             }
-        }));
+        });
         if last {
             let handler = handler.take();
-            let _ = catch_unwind(AssertUnwindSafe(|| drop(handler)));
+            contain(|| drop(handler));
         }
     }
 
@@ -682,4 +693,4 @@ fn format_ip(out: &mut String, ip: IpAddr) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

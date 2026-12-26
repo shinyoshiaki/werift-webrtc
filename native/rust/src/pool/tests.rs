@@ -271,7 +271,7 @@ fn the_workers_of_a_dropped_pool_end_after_the_last_session() {
     first.at_thread_exit(sender);
     // Act: プールを捨てても、セッションは動き続ける
     drop(pool);
-    // Assert
+    // Assert: 残ったセッションは応答し、ワーカーの thread は終わらない
     assert_eq!(first.handle_timer(0.0, &mut Vec::new()), Ok(()));
     drop(second);
     assert!(ended.recv_timeout(Duration::from_millis(50)).is_err());

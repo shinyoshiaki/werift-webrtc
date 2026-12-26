@@ -22,6 +22,10 @@ use crate::udp::RecvBatch;
 
 const WAKER: Token = Token(0);
 
+/// Commands taken before the sessions get their turns again: callers that keep
+/// starting and stopping would else keep the others waiting.
+const COMMANDS_PER_ROUND: usize = 32;
+
 thread_local! {
     static ON_WORKER: Cell<bool> = const { Cell::new(false) };
 }
@@ -206,7 +210,7 @@ impl Mailbox {
     }
 
     fn push(&self, mut inbox: MutexGuard<'_, Inbox>, command: Command) {
-        // The worker empties the queue before it waits, so only the first
+        // The worker does not wait while commands are left, so only the first
         // command has to wake it.
         let wake = inbox.commands.is_empty();
         inbox.commands.push_back(command);
@@ -230,6 +234,9 @@ impl Mailbox {
 
     fn start_failed(&self, id: SessionId, error: Error) {
         if let Some(registered) = self.unregister(id) {
+            // Before the caller goes on: it still holds the hooks, so whatever
+            // of the application they hold is dropped there and not here.
+            drop(registered.hooks);
             registered.life.ended(error);
         }
     }
@@ -309,6 +316,12 @@ impl SessionHandle {
     #[cfg(test)]
     pub(crate) fn worker(&self) -> usize {
         self.mailbox.worker
+    }
+
+    /// Whether the session has not ended yet, whatever was already asked of it.
+    #[cfg(test)]
+    pub(crate) fn is_running(&self) -> bool {
+        !lock(&self.life.state).ended
     }
 
     /// Sessions the worker knows of, also those that wait for their start.
@@ -427,7 +440,9 @@ impl Worker<'_> {
     fn run(&mut self) -> Result<(), Error> {
         let mut events = Events::with_capacity(128);
         loop {
-            let timeout = if self.ready.is_empty() {
+            // Commands of the last round that are left woke nobody.
+            let idle = self.ready.is_empty() && lock(&self.mailbox.inbox).commands.is_empty();
+            let timeout = if idle {
                 let next = self.sessions.values().filter_map(|s| s.deadline).min();
                 next.map(|at| at.saturating_duration_since(Instant::now()))
             } else {
@@ -447,7 +462,7 @@ impl Worker<'_> {
                     self.queue(id);
                 }
             }
-            loop {
+            for _ in 0..COMMANDS_PER_ROUND {
                 let command = lock(&self.mailbox.inbox).commands.pop_front();
                 match command {
                     None => break,
@@ -459,7 +474,8 @@ impl Worker<'_> {
                     Some(Command::PanicLoop) => panic!("injected panic of the loop"),
                 }
             }
-            // One turn each, then their timers: both go on under any load.
+            // One turn each, then their timers: both go on under any load, also
+            // under one of starts and stops.
             for _ in 0..self.ready.len() {
                 let Some(id) = self.ready.pop_front() else { break };
                 let more = self.with(id, |session, io| session.turn(io));

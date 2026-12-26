@@ -30,7 +30,7 @@ impl TurnServerDriver {
     }
 
     /// Returns when the worker is held; it goes on when the result is dropped.
-    fn hold(self: &Arc<Self>) -> Sender<()> {
+    pub(crate) fn hold(self: &Arc<Self>) -> Sender<()> {
         self.occupy(Work::Hold)
     }
 

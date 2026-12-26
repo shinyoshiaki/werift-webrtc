@@ -18,8 +18,11 @@ pub struct WorkerPoolConfig {
     /// Workers at the same time. More sessions than that share them, and a
     /// fatal trap then ends every session of its worker.
     pub max_workers: NonZeroUsize,
-    /// Workers started in place of trapped ones, over the life of the pool. A
-    /// trapped worker keeps its memory, so this bounds what traps can cost.
+    /// Workers the pool may start beyond `max_workers` over its life: at most
+    /// `max_workers + max_replacements` are ever started, so this is how many
+    /// lost ones can be replaced. A trapped worker keeps its memory, so this
+    /// bounds what traps can cost. Places below `max_workers` that no session
+    /// needed yet are still filled when it is 0.
     pub max_replacements: usize,
 }
 

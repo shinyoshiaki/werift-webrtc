@@ -13,6 +13,8 @@ use crate::{
     TurnServerDriver, UdpTurnServer, UdpTurnServerAddresses, WorkerPool, SRTP_MAX_OVERHEAD,
 };
 
+mod neighbors;
+
 const CHANNEL: u16 = 0x4000;
 
 fn loopback() -> UdpTurnServerAddresses {
