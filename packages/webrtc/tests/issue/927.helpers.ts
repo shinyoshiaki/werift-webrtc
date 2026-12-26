@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 
 import { expect } from "vitest";
-
+import type { SCTP } from "../../../sctp/src";
+import { internalsOf } from "../../../sctp/tests/internals";
 import {
   DtlsVersion,
   MediaStreamTrack,
@@ -19,8 +20,6 @@ import {
   waitUntil,
   withoutCandidates,
 } from "../negotiation/harness/negotiationTransactionUtils";
-import type { SCTP } from "../../../sctp/src";
-import { internalsOf } from "../../../sctp/tests/internals";
 
 export type HandoverDirection = "caller" | "callee";
 

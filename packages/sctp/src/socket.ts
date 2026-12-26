@@ -596,12 +596,7 @@ export class SCTP {
    * Test: tests/receiveListenerError.test.ts "a transmit failure after T3 expiry is not an unhandled rejection and T3 is armed again"
    */
   private reportTimerOutcome(outcome: Outcome | undefined) {
-    if (!outcome) return;
-    const failed = (error: unknown) =>
-      log("transmit on timer failed", errorMessage(error));
-    if (outcome.transmitError) failed(outcome.transmitError.error);
-    for (const pending of outcome.pending) pending.catch(failed);
-    if (outcome.listenerError) throw outcome.listenerError.error;
+    this.reportOutcome(outcome, "transmit on timer failed");
   }
 
   // # receive
@@ -857,9 +852,20 @@ export class SCTP {
   }
 
   /** An operation that throws what a subscriber threw. */
-  private operateNow(operation: () => void) {
-    const outcome = this.operate(operation);
-    if (outcome?.listenerError) throw outcome.listenerError.error;
+  private operateNow(operation: () => void, failure = "transmit failed") {
+    this.reportOutcome(this.operate(operation), failure);
+  }
+
+  /**
+   * For a caller that cannot wait: an exception of a transmission is logged
+   * (T1 / T3 retry), one of a subscriber is thrown.
+   */
+  private reportOutcome(outcome: Outcome | undefined, failure: string) {
+    if (!outcome) return;
+    const failed = (error: unknown) => log(failure, errorMessage(error));
+    if (outcome.transmitError) failed(outcome.transmitError.error);
+    for (const pending of outcome.pending) pending.catch(failed);
+    if (outcome.listenerError) throw outcome.listenerError.error;
   }
 
   async stop() {
@@ -897,7 +903,10 @@ export class SCTP {
    * Test: tests/bundling.test.ts "retransmitStartNow resends the DATA bundled with the first COOKIE ECHO"
    */
   retransmitStartNow() {
-    this.operateNow(() => this.association.retransmitStartNow());
+    this.operateNow(
+      () => this.association.retransmitStartNow(),
+      "send timer1 chunk failed",
+    );
   }
 
   async abort() {

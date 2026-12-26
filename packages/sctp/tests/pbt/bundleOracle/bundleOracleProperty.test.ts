@@ -119,7 +119,10 @@ function congestionState(sender: Sender) {
     retransmitCount: s.retransmitCount,
     outbound: s.outboundQueue.length,
     sent: s.sentQueue.length,
-    fastRecovery: s.fastRecoveryExit === undefined ? undefined : rel(sender, s.fastRecoveryExit),
+    fastRecovery:
+      s.fastRecoveryExit === undefined
+        ? undefined
+        : rel(sender, s.fastRecoveryExit),
     t3: (s.timer3Handle ?? s.timer3At) !== undefined,
     advancedPeerAck: rel(sender, s.advancedPeerAckTsn),
   };
@@ -129,7 +132,9 @@ function congestionState(sender: Sender) {
 function receiverSack(sender: Sender) {
   let cum = sender.forwardedThrough;
   while (sender.received.has(cum + 1)) cum++;
-  const above = [...sender.received].filter((t) => t > cum).sort((a, b) => a - b);
+  const above = [...sender.received]
+    .filter((t) => t > cum)
+    .sort((a, b) => a - b);
   const gaps: [number, number][] = [];
   for (const t of above) {
     const offset = t - cum;
@@ -140,114 +145,141 @@ function receiverSack(sender: Sender) {
   return buildSack(abs(sender, cum), gaps);
 }
 
-describe("sctp bundling against the chunk-per-packet transmit (property)", propertyOptions(60_000), () => {
-  const { cases, replay, title, steps, seedSelected } = propertySeeds(
-    "WERIFT_SCTP_BUNDLE_ORACLE",
-    { seeds: 60, steps: 40 },
-  );
-  const coverage = { bundledPackets: 0, fastRetransmit: 0, t3: 0, forwardTsn: 0 };
+describe(
+  "sctp bundling against the chunk-per-packet transmit (property)",
+  propertyOptions(60_000),
+  () => {
+    const { cases, replay, title, steps, seedSelected } = propertySeeds(
+      "WERIFT_SCTP_BUNDLE_ORACLE",
+      { seeds: 60, steps: 40 },
+    );
+    const coverage = {
+      bundledPackets: 0,
+      fastRetransmit: 0,
+      t3: 0,
+      forwardTsn: 0,
+    };
 
-  test.each(cases)(
-    title("sends the same chunks and keeps the same congestion state with fewer packets"),
-    async ({ seed }) => {
-      // Arrange: 旧実装（1 チャンク 1 パケット）と新実装の送信側を同じ状態で用意する
-      const random: SeededRandom = seededRandom(seed);
-      const legacy = createSender(true);
-      const bundling = createSender(false);
-      const senders = [legacy, bundling] as const;
-      let stream = 0;
-      try {
-        for (let step = 0; step < steps; step++) {
-          const at = `${replay(seed)} step=${step}`;
-          const op = random.pick(["send", "send", "sack", "sack", "t3"] as const);
-          const lossMask = Array.from({ length: 400 }, () => random.chance(0.2));
+    test.each(cases)(
+      title(
+        "sends the same chunks and keeps the same congestion state with fewer packets",
+      ),
+      async ({ seed }) => {
+        // Arrange: 旧実装（1 チャンク 1 パケット）と新実装の送信側を同じ状態で用意する
+        const random: SeededRandom = seededRandom(seed);
+        const legacy = createSender(true);
+        const bundling = createSender(false);
+        const senders = [legacy, bundling] as const;
+        let stream = 0;
+        try {
+          for (let step = 0; step < steps; step++) {
+            const at = `${replay(seed)} step=${step}`;
+            const op = random.pick([
+              "send",
+              "send",
+              "sack",
+              "sack",
+              "t3",
+            ] as const);
+            const lossMask = Array.from({ length: 400 }, () =>
+              random.chance(0.2),
+            );
 
-          // Act: 同じ入力を両方に与える
-          if (op === "send") {
-            const messages = Array.from({ length: random.int(1, 6) }, () => ({
-              size: random.chance(0.8) ? random.int(1, 200) : random.int(500, 3000),
-              partial: random.chance(0.3),
-              byte: random.int(0, 256),
-            }));
-            stream = (stream + 1) % 3;
-            for (const sender of senders) {
-              for (const m of messages) {
-                void sender.sctp.send(
-                  stream,
-                  51,
-                  Buffer.alloc(m.size, m.byte),
-                  m.partial
-                    ? { ordered: false, maxRetransmits: 0 }
-                    : { ordered: true },
-                );
-              }
-            }
-          } else if (op === "sack") {
-            for (const sender of senders) {
-              await receiveSack(sender.sctp, receiverSack(sender));
-            }
-          } else if ((legacy.sctp as any).timer3Handle) {
-            coverage.t3++;
-            for (const sender of senders) {
-              internalsOf(sender.sctp).timer3Cancel();
-              internalsOf(sender.sctp).timer3Expired();
-            }
-          }
-          for (const sender of senders) await settle();
-
-          // 受信側のモデル: このステップの DATA / FORWARD-TSN を乱数で落として受け取る
-          const sent = senders.map((sender) => {
-            const packets = takePackets(sender);
-            const chunks = packets.flatMap(parse);
-            let index = 0;
-            for (const chunk of chunks) {
-              if (chunk instanceof DataChunk) {
-                if (!lossMask[index++ % lossMask.length]) {
-                  sender.received.add(rel(sender, chunk.tsn));
+            // Act: 同じ入力を両方に与える
+            if (op === "send") {
+              const messages = Array.from({ length: random.int(1, 6) }, () => ({
+                size: random.chance(0.8)
+                  ? random.int(1, 200)
+                  : random.int(500, 3000),
+                partial: random.chance(0.3),
+                byte: random.int(0, 256),
+              }));
+              stream = (stream + 1) % 3;
+              for (const sender of senders) {
+                for (const m of messages) {
+                  void sender.sctp.send(
+                    stream,
+                    51,
+                    Buffer.alloc(m.size, m.byte),
+                    m.partial
+                      ? { ordered: false, maxRetransmits: 0 }
+                      : { ordered: true },
+                  );
                 }
-              } else if (chunk instanceof ForwardTsnChunk) {
-                sender.forwardedThrough = Math.max(
-                  sender.forwardedThrough,
-                  rel(sender, chunk.cumulativeTsn),
-                );
+              }
+            } else if (op === "sack") {
+              for (const sender of senders) {
+                await receiveSack(sender.sctp, receiverSack(sender));
+              }
+            } else if ((legacy.sctp as any).timer3Handle) {
+              coverage.t3++;
+              for (const sender of senders) {
+                internalsOf(sender.sctp).timer3Cancel();
+                internalsOf(sender.sctp).timer3Expired();
               }
             }
-            return { packets, chunks: describeChunks(sender, chunks) };
-          });
+            for (const sender of senders) await settle();
 
-          // Assert: 平らにしたチャンク列と輻輳制御の状態が一致する
-          expect(sent[1].chunks, at).toEqual(sent[0].chunks);
-          expect(congestionState(bundling), at).toEqual(congestionState(legacy));
-          // Assert: パケット数は増えず、どのパケットも MTU 以内
-          expect(sent[1].packets.length, at).toBeLessThanOrEqual(sent[0].packets.length);
-          for (const packet of sent[1].packets) {
-            expect(packet.length, at).toBeLessThanOrEqual(bundling.sctp.mtu);
-          }
+            // 受信側のモデル: このステップの DATA / FORWARD-TSN を乱数で落として受け取る
+            const sent = senders.map((sender) => {
+              const packets = takePackets(sender);
+              const chunks = packets.flatMap(parse);
+              let index = 0;
+              for (const chunk of chunks) {
+                if (chunk instanceof DataChunk) {
+                  if (!lossMask[index++ % lossMask.length]) {
+                    sender.received.add(rel(sender, chunk.tsn));
+                  }
+                } else if (chunk instanceof ForwardTsnChunk) {
+                  sender.forwardedThrough = Math.max(
+                    sender.forwardedThrough,
+                    rel(sender, chunk.cumulativeTsn),
+                  );
+                }
+              }
+              return { packets, chunks: describeChunks(sender, chunks) };
+            });
 
-          if (sent[1].packets.length < sent[0].packets.length) coverage.bundledPackets++;
-          if (sent[0].chunks.some((c) => c.startsWith("FWD"))) coverage.forwardTsn++;
-          if (
-            op === "sack" &&
-            sent[0].chunks.some((c) => c.startsWith("DATA")) &&
-            (legacy.sctp as any).fastRecoveryExit !== undefined
-          ) {
-            coverage.fastRetransmit++;
+            // Assert: 平らにしたチャンク列と輻輳制御の状態が一致する
+            expect(sent[1].chunks, at).toEqual(sent[0].chunks);
+            expect(congestionState(bundling), at).toEqual(
+              congestionState(legacy),
+            );
+            // Assert: パケット数は増えず、どのパケットも MTU 以内
+            expect(sent[1].packets.length, at).toBeLessThanOrEqual(
+              sent[0].packets.length,
+            );
+            for (const packet of sent[1].packets) {
+              expect(packet.length, at).toBeLessThanOrEqual(bundling.sctp.mtu);
+            }
+
+            if (sent[1].packets.length < sent[0].packets.length)
+              coverage.bundledPackets++;
+            if (sent[0].chunks.some((c) => c.startsWith("FWD")))
+              coverage.forwardTsn++;
+            if (
+              op === "sack" &&
+              sent[0].chunks.some((c) => c.startsWith("DATA")) &&
+              (legacy.sctp as any).fastRecoveryExit !== undefined
+            ) {
+              coverage.fastRetransmit++;
+            }
           }
+        } finally {
+          for (const sender of senders) await disposeMockSctp(sender.sctp);
         }
-      } finally {
-        for (const sender of senders) await disposeMockSctp(sender.sctp);
-      }
-    },
-  );
+      },
+    );
 
-  test.skipIf(seedSelected)(
-    "the seeds bundle packets and cover T3, Fast Retransmit and FORWARD-TSN",
-    () => {
-      // Assert: 既定のシードで比較の前提となる事象が起きている
-      expect(coverage.bundledPackets).toBeGreaterThan(0);
-      expect(coverage.t3).toBeGreaterThan(0);
-      expect(coverage.fastRetransmit).toBeGreaterThan(0);
-      expect(coverage.forwardTsn).toBeGreaterThan(0);
-    },
-  );
-});
+    test.skipIf(seedSelected)(
+      "the seeds bundle packets and cover T3, Fast Retransmit and FORWARD-TSN",
+      () => {
+        // Assert: 既定のシードで比較の前提となる事象が起きている
+        expect(coverage.bundledPackets).toBeGreaterThan(0);
+        expect(coverage.t3).toBeGreaterThan(0);
+        expect(coverage.fastRetransmit).toBeGreaterThan(0);
+        expect(coverage.forwardTsn).toBeGreaterThan(0);
+      },
+    );
+  },
+);

@@ -199,22 +199,14 @@
     {
       "export": "sctpStart",
       "symbol": "werift_sctp_start",
-      "params": [
-        ["id", "f64"],
-        ["now_ms", "f64"],
-        ["remote_port", "u32"]
-      ],
+      "params": [["id", "f64"], ["now_ms", "f64"], ["remote_port", "u32"]],
       "returns": "f64",
       "doc": "Starts the association: the client sends INIT, the server waits for it. Returns 0 or a negative WERIFT_RESULT_* code, as the other inputs do."
     },
     {
       "export": "sctpPacket",
       "symbol": "werift_sctp_packet",
-      "params": [
-        ["id", "f64"],
-        ["now_ms", "f64"],
-        ["packet", "bytes"]
-      ],
+      "params": [["id", "f64"], ["now_ms", "f64"], ["packet", "bytes"]],
       "returns": "f64",
       "doc": "An SCTP packet from the peer. A malformed one is dropped with an error output and WERIFT_RESULT_FAILED."
     },
@@ -237,21 +229,14 @@
     {
       "export": "sctpResetStreams",
       "symbol": "werift_sctp_reset_streams",
-      "params": [
-        ["id", "f64"],
-        ["now_ms", "f64"],
-        ["stream_ids", "bytes"]
-      ],
+      "params": [["id", "f64"], ["now_ms", "f64"], ["stream_ids", "bytes"]],
       "returns": "f64",
       "doc": "Resets outgoing streams (RFC 6525): their IDs as big-endian u16, one after another."
     },
     {
       "export": "sctpTimer",
       "symbol": "werift_sctp_timer",
-      "params": [
-        ["id", "f64"],
-        ["now_ms", "f64"]
-      ],
+      "params": [["id", "f64"], ["now_ms", "f64"]],
       "returns": "f64",
       "doc": "Does what is due at now_ms (see werift_sctp_poll_timeout)."
     },
@@ -272,10 +257,7 @@
     {
       "export": "sctpAbort",
       "symbol": "werift_sctp_abort",
-      "params": [
-        ["id", "f64"],
-        ["now_ms", "f64"]
-      ],
+      "params": [["id", "f64"], ["now_ms", "f64"]],
       "returns": "f64",
       "doc": "Ends the association at once: an ABORT for the peer, a closed state, and discarded for every send that waits."
     },

@@ -5,6 +5,7 @@ import {
   type SeededRandom,
   seededRandom,
 } from "../../../../pbt/src";
+import { internalsOf } from "../../../../sctp/tests/internals";
 import type { RTCDataChannel } from "../../../src";
 import {
   injectDataLoss,
@@ -22,7 +23,6 @@ import {
   SEND_MESSAGE_KINDS,
   type SendMessage,
 } from "./generator";
-import { internalsOf } from "../../../../sctp/tests/internals";
 
 /**
  * DataChannel send property: for random sends (string, Buffer, Uint8Array,

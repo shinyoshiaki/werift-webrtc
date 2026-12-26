@@ -314,3 +314,18 @@ Swift の smoke、Android の package、ベンチマーク（`benchmark/compare.
 - **TURN の中継**: 呼び出し側の thread で動かすと 5〜8%（約 0.08 µs）遅くなった。SCTP を同じ archive に入れたことが原因で、SCTP の export を除くと元に戻る。TURN のコードは変えていない。
 - **instance の残留**: 約 68 KiB の見込みに対し、約 123 KiB になった。CRC32c の表のほかに、scriptc が chunk のクラスごとに作る表が加わるため。thread はワーカープールが使い回すので、増え続けはしない。
 - **長さ 0 のパラメータ**: `decodeParams` は、長さ 0 のパラメータで無限に繰り返し、メモリを使い切る。変更前からの挙動で、範囲外（SCTP のセキュリティの修正）なので直していない。ネイティブにも同じ処理が入るため、直るまでは DTLS で認証した相手のパケットだけを渡すよう `native/README.md` に書いた。
+
+### レビュー対応 3 回目（2026-12-26）
+
+| 指摘 | 対応 |
+| --- | --- |
+| `benchmark/issue540-repro.ts` の SACK 遅延が効かない（`sendSack` が association へ移った） | 受信側の `transport.send` を包み、SACK を含むパケットを遅らせる。1 件も遅らせなければ失敗させる。`ISSUE540_COUNT=10` で、遅延 0 ms は平均 0.24 ms、500 ms は 501 ms（10 件を遅延） |
+| 変更したテストが未整形 | 指摘の 4 ファイルと、`webrtc/tests/utils.ts`、`native/profile.json` を整形した。変更前から未整形だった `bundleOracleProperty.test.ts` と `tools/sans-io/scriptc/*.exports.json` も整形した（生成物の `native/generated/schema.mts` は除く） |
+| `retransmitStartNow()` の flush の例外がログに残らない | `operateNow` でも送信の例外をログに出す（このメソッドは変更前と同じ `send timer1 chunk failed`）。回帰テストを足し、修正前は失敗することを確認した |
+| Rust の `SctpSession::send` が内部の失敗を `InvalidArgument` で返す | `Error::Failed` を足し、原因は `error` の出力にあると doc に書いた。この失敗はテストから起こせないので、テストはない |
+
+| 検証 | 結果 |
+| --- | --- |
+| `type`、`test:small`、sctp の全テスト（`--retry=0`）、整形した webrtc のテスト | 成功 |
+| `native:check`、`native:smoke`（C・Rust・Kotlin）、`cargo fmt`、`cargo clippy` | 成功 |
+| `sans-io:check`、`test:sans-io`、`sans-io:scriptc`、`bundleOracle` のテスト（整形の後） | 成功 |

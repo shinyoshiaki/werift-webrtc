@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-
+import { internalsOf } from "../../../sctp/tests/internals";
 import { collectChannelMessages } from "../utils";
 import {
   developSendError,
@@ -9,7 +9,6 @@ import {
   sendStateOf,
   UNSUPPORTED_SEND_INPUTS,
 } from "./dataChannelFlowUtils";
-import { internalsOf } from "../../../sctp/tests/internals";
 
 /**
  * `RTCDataChannel.send()` snapshots binary input bytes: mutating the caller's

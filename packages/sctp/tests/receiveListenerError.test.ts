@@ -1,13 +1,15 @@
-import { debug } from "../src/imports/common";
 import { afterEach, describe, expect, test, vi } from "vitest";
-
 import { SackChunk, serializePacket } from "../src/chunk";
+import { debug } from "../src/imports/common";
+import { SCTP } from "../src/socket";
 import {
+  createControlledTransport,
   createDataChunk,
   createMockSctp,
   disposeMockSctp,
   fireT3,
   internalsOf,
+  receiveInitAck,
   sentChunks,
   sentDataTsns,
   settle,
@@ -156,6 +158,40 @@ describe("SCTP receive / T3 error handling", () => {
       output.mockRestore();
       errorOutput.mockRestore();
       await disposeMockSctp(sctp);
+    }
+  });
+
+  test("an exception of a flush subscriber on retransmitStartNow is logged", async () => {
+    // Arrange: DATA を同梱した COOKIE ECHO を送った開始側で、log の出力を集める
+    const sctp = SCTP.client(createControlledTransport().transport, 5000);
+    await sctp.start(5001);
+    void sctp.send(1, 51, Buffer.from("early")).catch(() => {});
+    await receiveInitAck(sctp);
+    await settle();
+    sctp.flush.subscribe(() => {
+      throw new Error("flush subscriber failed");
+    });
+    const lines: unknown[][] = [];
+    const output = vi
+      .spyOn(console, "log")
+      .mockImplementation((...args) => void lines.push(args));
+    const errorOutput = vi
+      .spyOn(console, "error")
+      .mockImplementation((...args) => void lines.push(args));
+    debug.enable("werift/sctp/sctp");
+    try {
+      // Act: T1 を待たずに再送する
+      sctp.retransmitStartNow();
+      await settle();
+
+      // Assert: 呼び出し元には投げず、例外の内容が log に残る
+      expect(String(lines)).toContain("send timer1 chunk failed");
+      expect(String(lines)).toContain("flush subscriber failed");
+    } finally {
+      debug.disable();
+      output.mockRestore();
+      errorOutput.mockRestore();
+      await sctp.stop();
     }
   });
 });

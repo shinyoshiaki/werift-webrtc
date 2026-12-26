@@ -1,5 +1,5 @@
 import { expect, vi } from "vitest";
-
+import { internalsOf } from "../../../sctp/tests/internals";
 import { RTCDtlsTransport, RTCPeerConnection } from "../../src";
 import { DtlsClient } from "../../src/imports/dtls";
 import {
@@ -41,7 +41,6 @@ import {
   withoutFingerprints,
   withSetup,
 } from "./927.helpers";
-import { internalsOf } from "../../../sctp/tests/internals";
 
 // https://github.com/shinyoshiaki/werift-webrtc/issues/927
 // RFC 8842 section 3.1
@@ -255,9 +254,7 @@ describeCases(
         // Assert: 旧 association の ABORT は旧 port のまま old に届き、両側の channel が closed になる。
         await aClosed;
         await oldClosed;
-        expect(
-          internalsOf(a.sctp!.sctp).remotePort,
-        ).toBe(5001);
+        expect(internalsOf(a.sctp!.sctp).remotePort).toBe(5001);
 
         // Assert: 新しい port で b と DataChannel が往復する。
         const channels = await openChannelFromNewPeer(a, b, "new port");

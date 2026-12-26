@@ -91,6 +91,8 @@ impl SctpSession {
 
     /// Queues a message and returns the ID its [`SctpOutput::SendResult`]
     /// carries. On a closed association that result is `Discarded`.
+    /// [`Error::Failed`] means that no result will follow; the cause is in an
+    /// [`SctpOutput::Error`] that [`SctpSession::poll`] returns.
     pub fn send(
         &mut self,
         now_ms: f64,
@@ -124,7 +126,7 @@ impl SctpSession {
         if result > 0.0 {
             Ok(result as u64)
         } else {
-            Err(Error::InvalidArgument)
+            Err(Error::Failed)
         }
     }
 

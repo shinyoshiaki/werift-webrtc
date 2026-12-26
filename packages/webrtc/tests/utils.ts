@@ -20,9 +20,9 @@ import {
   createLocalTurnServer,
   turnAllocations,
 } from "../../ice/tests/utils";
+import type { SCTP } from "../../sctp/src";
 import { SCTP_STATE } from "../../sctp/src";
 import { DataChunk, parsePacket } from "../../sctp/src/chunk";
-import type { SCTP } from "../../sctp/src";
 import {
   type ConnectionState,
   type PeerConfig,

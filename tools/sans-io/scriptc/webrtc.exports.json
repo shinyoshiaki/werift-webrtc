@@ -8,82 +8,55 @@
   {
     "export": "acknowledgedBitrateBps",
     "symbol": "werift_webrtc_acknowledged_bitrate_bps",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "delayBasedTargetBps",
     "symbol": "werift_webrtc_delay_based_target_bps",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "lossBasedEstimateBps",
     "symbol": "werift_webrtc_loss_based_estimate_bps",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "initialProbeCount",
     "symbol": "werift_webrtc_initial_probe_count",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "alrBudgetRatio",
     "symbol": "werift_webrtc_alr_budget_ratio",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "correctedRttMs",
     "symbol": "werift_webrtc_corrected_rtt_ms",
-    "params": [
-      "f64"
-    ],
+    "params": ["f64"],
     "returns": "f64"
   },
   {
     "export": "maxProbeBps",
     "symbol": "werift_webrtc_max_probe_bps",
-    "params": [
-      "f64"
-    ],
+    "params": ["f64"],
     "returns": "f64"
   },
   {
     "export": "senderReportRttSec",
     "symbol": "werift_webrtc_sender_report_rtt_sec",
-    "params": [
-      "f64",
-      "f64",
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64", "f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "installedUserAgent",
     "symbol": "werift_webrtc_installed_user_agent",
-    "params": [
-      "string",
-      "string"
-    ],
+    "params": ["string", "string"],
     "returns": "string"
   },
   {
@@ -95,17 +68,13 @@
   {
     "export": "stateIndex",
     "symbol": "werift_webrtc_state_index",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "f64"
   },
   {
     "export": "codecFromMimeTypeStr",
     "symbol": "werift_webrtc_codec_from_mime_type_str",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "string"
   },
   {
@@ -117,44 +86,31 @@
   {
     "export": "parametersSummary",
     "symbol": "werift_webrtc_parameters_summary",
-    "params": [
-      "f64",
-      "string"
-    ],
+    "params": ["f64", "string"],
     "returns": "string"
   },
   {
     "export": "iceRestartReplacing",
     "symbol": "werift_webrtc_ice_restart_replacing",
-    "params": [
-      "string",
-      "string"
-    ],
+    "params": ["string", "string"],
     "returns": "f64"
   },
   {
     "export": "ridRouteKeyLength",
     "symbol": "werift_webrtc_rid_route_key_length",
-    "params": [
-      "string",
-      "string"
-    ],
+    "params": ["string", "string"],
     "returns": "f64"
   },
   {
     "export": "invalidStateException",
     "symbol": "werift_webrtc_invalid_state_exception",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "string"
   },
   {
     "export": "typeErrorMessage",
     "symbol": "werift_webrtc_type_error_message",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "string"
   },
   {
@@ -166,44 +122,31 @@
   {
     "export": "cumulativeResultReceiveBitrate",
     "symbol": "werift_webrtc_cumulative_result_receive_bitrate",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "twccFeedbackAdapterSends",
     "symbol": "werift_webrtc_twcc_feedback_adapter_sends",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "retransmissionHistoryHit",
     "symbol": "werift_webrtc_retransmission_history_hit",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "strippedConstraintsDevice",
     "symbol": "werift_webrtc_stripped_constraints_device",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "string"
   },
   {
     "export": "parsedCandidateIp",
     "symbol": "werift_webrtc_parsed_candidate_ip",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "string"
   },
   {
@@ -215,11 +158,7 @@
   {
     "export": "writtenTimelineRewriteStep",
     "symbol": "werift_webrtc_written_timeline_rewrite_step",
-    "params": [
-      "f64",
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64", "f64"],
     "returns": "f64"
   },
   {
@@ -237,9 +176,7 @@
   {
     "export": "webidlEnumValue",
     "symbol": "werift_webrtc_webidl_enum_value",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "string"
   },
   {
@@ -269,18 +206,13 @@
   {
     "export": "bayesianBitrateEstimate",
     "symbol": "werift_webrtc_bayesian_bitrate_estimate",
-    "params": [
-      "f64"
-    ],
+    "params": ["f64"],
     "returns": "f64"
   },
   {
     "export": "bandwidthCauseInfo",
     "symbol": "werift_webrtc_bandwidth_cause_info",
-    "params": [
-      "string",
-      "f64"
-    ],
+    "params": ["string", "f64"],
     "returns": "f64"
   },
   {
@@ -292,27 +224,19 @@
   {
     "export": "feedbackRttStatsSum",
     "symbol": "werift_webrtc_feedback_rtt_stats_sum",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "constraintHelpers",
     "symbol": "werift_webrtc_constraint_helpers",
-    "params": [
-      "string",
-      "string"
-    ],
+    "params": ["string", "string"],
     "returns": "string"
   },
   {
     "export": "browserIdentityHelpers",
     "symbol": "werift_webrtc_browser_identity_helpers",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "string"
   },
   {
@@ -324,9 +248,7 @@
   {
     "export": "checkRtpHeaderExtensionMode",
     "symbol": "werift_webrtc_check_rtp_header_extension_mode",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "string"
   }
 ]
