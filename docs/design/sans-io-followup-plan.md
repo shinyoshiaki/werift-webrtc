@@ -54,6 +54,7 @@
 | 第 5 段階 | f0066af1 | 218 件（+3） | T1: `sans-io:scriptc` の CI job（`sans-io-scriptc.yml`）<br>T2: 棚卸しスクリプト（`npm run sans-io:inventory`）<br>計画 1: ice `candidate.ts`・`internal/checkMessages.ts`、dtls `engine/v1_3/types.ts`（`log` をマーカーなしの `engine/v1_3/log.ts` に移した）<br>T3/T4（追加要件）: `sans-io:scriptc -- --bisect <pkg>` と facade の export 単位の網羅 |
 | DataChannel の CPU 削減 | 1bf45505 | 220 件（+2） | sctp `bundle.ts`（バンドリングの純粋な計算）と ice `internal/stunKeyCache.ts` を、マーカー付きで新設。SRTP の provider に鍵の取り込みと HMAC-SHA1 を追加（3.2） |
 | 第 6 段階 | 93a5c1ff | 223 件（+3） | ネイティブライブラリの基盤と、最初の 2 つの縦切り（8 章、`native/README.md`）。<br>・N1: 製品 facade、生成器、C と Rust、TURN / STUN server<br>・W1: dtls `alert.ts`、`record/builder.ts`、`record/receive.ts`<br>・7-N2: UDP の I/O、Kotlin と Swift、Android の AAR と iOS の script<br>・7-N3: SRTP / SRTCP（rtp の「計画」「確定」と Rust の暗号） |
+| ワーカープール | c0308a14 | 225 件（+2） | common の `crc.ts` から `crc32c.ts` と `crcCore.ts` を分け、`isIPv4` / `isIPv6` を文字の走査にした（ネイティブの instance に残るメモリの削減、8.2）。`crc32c.ts` は、使わない archive に表を作らせないために、Sans-I/O barrel に入れていない |
 
 公開 API に影響した変更は、すべて `changelog.md` に書いた。挙動とパケット形式は変えていない。変更の中身は次のとおり。
 
@@ -66,9 +67,9 @@
 - SRTP の context に AES の実装を引数で渡すようにした。
 - DTLS の `createAlertRecord` の引数を、使うメンバーだけの interface に広げた。
 
-### 2.2 現状の件数（2026-12-24、第 6 段階と 1bf45505 を合わせ、1bf45505 の最後の develop の取り込みまで含む状態、`npm run sans-io:inventory`）
+### 2.2 現状の件数（2026-12-26、第 6 段階・1bf45505・c0308a14 を合わせた状態、`npm run sans-io:inventory`）
 
-`packages/*/src` には 479 件のファイルがある。マーカー付きは 223 件で、パッケージ別には common 10、dtls 64、ice 22、ice-server 10、rtp 76、sctp 4、webrtc 37 になる。未マーカーは 256 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 250 件である。
+`packages/*/src` には 481 件のファイルがある。マーカー付きは 225 件で、パッケージ別には common 12、dtls 64、ice 22、ice-server 10、rtp 76、sctp 4、webrtc 37 になる。未マーカーは 256 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 250 件である。
 
 製品コード 250 件を、2.3 の方法で次の 4 区分に分けた。第 6 段階の前（`f0f2fbc1f`）は、製品コード 244 件、A 20、B 8、C 65、D 145 だった。W1 で A と B が 3 件減った。develop で入った webrtc のファイルで、A が 3 件（`media/rtpHeaderExtensionMode.ts`、`media/routing/headerExtensionTable.ts`、`media/sender/mediaSourceRegistry.ts`）、C が 2 件（`negotiation/dtlsAssociationPlan.ts`、`negotiation/headerExtensionIds.ts`）増えた。1bf45505 の `transport/dtls-media-admission.ts` で C がさらに 1 件増えた。その後の develop の ICE で、A が 1 件（`connectivityCheck.ts`）、D が 1 件（`pairCheck.ts`）増えた。さらに webrtc の `negotiation/unsupportedMedia.ts` で C が 1 件増えた。
 
@@ -379,7 +380,7 @@ I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返
 | buffer を返す回避策 | 計算を頼む callback（戻り値は長さ、失敗は -1）と、結果を 6 バイトずつ `f64` で読む callback の 2 つに分けると、同期のまま buffer を受け取れる。werift の `SrtpContext` を、この方式の `SrtpAesProvider` と Rust の AES で `--lib` にして動かし、次を確かめた（payload 1201 バイト、AES-CM と AES-GCM）。<br>・出力が Node.js と同じバイト列になり、往復でき、改ざんを拒否する<br>・protect は 1 パケット約 4.3 µs（同じホストの Node.js では 19〜33 µs）<br>時間の大半は結果の読み戻しである（下の計測）。そのため、この方式は handshake と鍵導出だけに使う（8.5 の D2） |
 | `--ffi`（TS から C の関数を呼ぶ） | `mutable-bytes` で buffer を受け取れるが、実行ファイルのビルド専用で、`--lib` とは併用できない（公式ドキュメントと CLI の検査） |
 | 例外 | export から例外が外に出ると、sink に通知が 1 回届き、sink が戻るとプロセスが abort する（exit 134）。その後、その instance は使えない。sink の中で thread を止めて戻らなければ、プロセスは生き残る（専用の thread で確かめた）。製品 facade は、すべての例外を TS の中で捕まえ、結果のコードとして返す |
-| thread | 1 つの instance に、複数の thread から入ってはいけない（runtime の契約）。`abi.instance_per_thread: true` でビルドすると、thread ごとに独立した instance になる。2 つの thread が別々の状態で動き、片方が trap で止まっても、新しい thread で作り直して続けられた（`native/rust/tests/turn_server.rs`）。ただし instance を破棄する関数がなく、thread を終えても約 160 KB が戻らない |
+| thread | 1 つの instance に、複数の thread から入ってはいけない（runtime の契約）。`abi.instance_per_thread: true` でビルドすると、thread ごとに独立した instance になる。2 つの thread が別々の状態で動き、片方が trap で止まっても、新しい thread で作り直して続けられた（`native/rust/tests/turn_server.rs`）。ただし instance を破棄する関数がなく、thread を終えても約 160 KB が戻らなかった。`common` の正規表現と CRC32C の表を外して約 51 KiB に減らし、thread はワーカープールで使い回す（8.3） |
 | 複数の archive | 同じバイナリに 2 つの archive をリンクすると、runtime の symbol が衝突する（`scr_library_trap_overlays` の multiple definition）。`abi.localize_runtime` で避けられるが、ビルドに `clang` が要り、runtime が archive の数だけ重複する |
 | entry の構成 | entry の module が、別の module の関数を re-export するだけでもビルドでき、呼べた |
 | C ヘッダ | `scriptc build --lib` は C ヘッダを出力しない（`.lib.a` と `.lib.ll` だけ）。ヘッダは profile から自分で生成する |
@@ -476,10 +477,10 @@ TURN / STUN server（Rust、payload 1200 バイト）:
 - **例外**: 製品 facade のすべての export は、本体を `try` / `catch` で包み、結果のコードと、`poll_output` で取れるエラーのイベントに変える。例外を ABI の外に出さない（8.2）。
 - **状態**: セッション表は製品 facade の module に置く。ABI に handle がないので、これは避けられない。`packages/*/src` の module state の禁止（AGENTS.md Don't）の対象外である `native/` の下に置き、宣言にその理由のコメントを付ける。
 - **thread**: 1 つの instance には、1 つの thread からしか入れない（8.2 の契約）。socket の送受信・timer・ライブラリの呼び出し・暗号を、同じ thread（以下「駆動 thread」）で行い、パケットごとの受け渡しをなくす。
-  - **既定**: Rust の crate が駆動 thread を作り、I/O の loop を回す。アプリとの間だけ queue でまとめて受け渡す。
+  - **既定**: Rust の crate が駆動 thread（ワーカー）を作り、I/O の loop を回す。アプリとの間だけ queue でまとめて受け渡す。
   - **外から駆動**: 利用者が用意した専用の thread で、datagram を渡して呼べるようにする。UI の thread や、coroutine・Swift concurrency の共有の thread pool では呼ばない（trap のときに thread が止まるため）。
-  - **拡張**: 1 本で足りなければ、`abi.instance_per_thread` で駆動 thread を増やし、接続ごとに割り当てる。接続は途中で別の thread に移さない。既定でこの設定にしている（8.2）。thread を短い間隔で作り直すと、1 本ごとに約 160 KB が残る。
-- **致命的な trap**: sink は、駆動 thread のエラーを記録して、その thread を止める（戻らない）。以後の呼び出しは、Rust の側でエラーを返す。ホストのプロセスは落とさない。その instance の接続はすべて失われる。同じプロセスでも、新しい thread で作り直せば使い続けられる（テストで確かめた）。
+  - **拡張**: 1 本で足りなければ、`abi.instance_per_thread` で駆動 thread を増やし、接続ごとに割り当てる。接続は途中で別の thread に移さない。既定でこの設定にしている（8.2）。thread を終えても 1 本ごとに約 51 KiB が残るので、セッションごとに thread を作らない。Rust の crate の `WorkerPool` が、長寿命のワーカーを上限（既定は CPU の数）まで必要に応じて作り、上限を超えたセッションは最少のワーカーに同居させる。scriptc に instance の破棄が入るまでの回避策で、trap したワーカーの作り直しにも上限がある（`native/README.md` の「ワーカープール」）。
+- **致命的な trap**: sink は、駆動 thread のエラーを記録して、その thread を止める（戻らない）。以後の呼び出しは、Rust の側でエラーを返す。ホストのプロセスは落とさない。その instance の接続は、同居していたものも含めてすべて失われる。同じプロセスでも、新しい thread で作り直せば使い続けられる（テストで確かめた）。
 - **UDP の I/O**: Linux と Android では `libc` の `recvmmsg` / `sendmmsg` でまとめて送受信し、ほかでは 1 件ずつにする。待ち受けには `mio` を使う。`quinn-udp`（0.6.3）は使わない。`send` が宛先ごとに 1 回の `sendmsg` で（GSO でまとめられるのは同じ宛先だけ）、1 つの socket から多数の相手に送る TURN / ICE では、まとめて送れないためである。
 - **置き場所**: `native/` にまとめる。
   - `entry.mts`、`slices/<slice>.mts`: 製品 facade

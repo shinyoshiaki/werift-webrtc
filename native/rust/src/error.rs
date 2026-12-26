@@ -14,12 +14,19 @@ pub enum Error {
     InvalidArgument,
     /// A batch could not be decoded.
     Decode(DecodeError),
-    /// The library hit a fatal trap; its thread and every session on it are lost.
+    /// The library hit a fatal trap; its worker and every session on it are lost.
     Trapped(String),
-    /// The driver thread was stopped.
+    /// The driver was stopped.
     Stopped,
-    /// The thread of a server panicked.
+    /// The server or driver panicked, or the loop of its worker did.
     Panicked,
+    /// Every worker of the pool was lost and its limit of replacements is reached.
+    NoWorker,
+    /// Called on a worker thread, from an [`crate::EventHandler`]: waiting there
+    /// for a session could wait for itself.
+    OnWorkerThread,
+    /// The pool of the process is already in use or configured.
+    PoolConfigured,
     /// A socket or thread operation failed.
     Io(io::ErrorKind, String),
 }
@@ -37,7 +44,10 @@ impl fmt::Display for Error {
             Self::Decode(error) => error.fmt(f),
             Self::Trapped(message) => write!(f, "fatal trap in the library: {message}"),
             Self::Stopped => f.write_str("the driver was stopped"),
-            Self::Panicked => f.write_str("the server thread panicked"),
+            Self::Panicked => f.write_str("the server or driver panicked"),
+            Self::NoWorker => f.write_str("no worker is left and the pool may not start another one"),
+            Self::OnWorkerThread => f.write_str("not possible on a worker thread (from an event handler)"),
+            Self::PoolConfigured => f.write_str("the worker pool of the process is already in use"),
             Self::Io(_, message) => f.write_str(message),
         }
     }

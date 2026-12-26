@@ -21,11 +21,11 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import werift.ffi.PasswordAlgorithm
 import werift.ffi.TurnServerEvent
 import werift.ffi.WeriftException
+import werift.ffi.WorkerPoolConfig
 
 /** The server on real UDP sockets (loopback). */
 class TurnServerTest {
@@ -98,7 +98,23 @@ class TurnServerTest {
         used.close()
     }
 
-    /** 開始と停止とキャンセルを繰り返しても thread と socket が残らない */
+    /** 上限を超える数の server は thread を分け合う */
+    @Test
+    fun serversShareTheConfiguredThreads() = runBlocking {
+        // Arrange: 上限を超える数の server を動かす
+        val servers = List(5) { TurnServer.start(testConfig, loopback) }
+        // Act / Assert: thread は上限までで、どの server も応答する
+        assertEquals(MAX_WORKERS, workerPoolStats().live)
+        for (server in servers) {
+            UdpClient(server.localAddress).use { assertEquals(BINDING or SUCCESS, messageType(it.exchange(bindingRequest()))) }
+        }
+        // Act / Assert: 使い始めた後の設定は、設定のエラーになる
+        assertFailsWith<WeriftException.InvalidConfig> { configureWorkerPool(WorkerPoolConfig(1u, 0u)) }
+        servers.forEach { it.close() }
+        assertEquals(0u, workerPoolStats().sessions)
+    }
+
+    /** 開始と停止とキャンセルを繰り返しても server と socket が残らず thread は上限以下になる */
     @Test
     fun repeatedStartStopAndCancelLeaveNothing() = runBlocking {
         // Arrange: 1 回動かして、JVM と coroutine の thread を作り終える
@@ -106,17 +122,14 @@ class TurnServerTest {
         fun nativeThreads() = File("/proc/self/task").listFiles()!!.count { task ->
             runCatching { File(task, "comm").readText().startsWith("werift") }.getOrDefault(false)
         }
-        // A joined thread stays listed until the kernel has removed it.
-        suspend fun waitForNoNativeThreads() {
-            withTimeoutOrNull(5_000) { while (nativeThreads() != 0) delay(1) }
-            assertEquals(0, nativeThreads())
-        }
-        fun sockets() = File("/proc/self/fd").listFiles()!!.count { fd ->
+        fun descriptors(kind: String) = File("/proc/self/fd").listFiles()!!.count { fd ->
             runCatching { fd.toPath().let(java.nio.file.Files::readSymbolicLink).toString() }
-                .getOrDefault("").let { it.startsWith("socket:") || it.contains("eventpoll") }
+                .getOrDefault("").contains(kind)
         }
-        waitForNoNativeThreads()
-        val before = sockets()
+        // Each thread keeps one epoll descriptor.
+        fun otherPolls() = descriptors("eventpoll") - nativeThreads()
+        val sockets = descriptors("socket:")
+        val polls = otherPolls()
         repeat(100) { round ->
             when (round % 4) {
                 // Act: close で止める
@@ -146,8 +159,12 @@ class TurnServerTest {
                 }
             }
         }
-        // Assert: thread と socket が残っていない
-        waitForNoNativeThreads()
-        assertTrue(sockets() <= before, "${sockets()} sockets, $before before")
+        // Assert: server と socket は残らず、thread は上限以下で使い回されている
+        val stats = workerPoolStats()
+        assertEquals(0u, stats.sessions)
+        assertTrue(stats.created <= MAX_WORKERS, "$stats")
+        assertEquals(stats.live.toInt(), nativeThreads())
+        assertTrue(descriptors("socket:") <= sockets, "${descriptors("socket:")} sockets, $sockets before")
+        assertTrue(otherPolls() <= polls, "${otherPolls()} polls, $polls before")
     }
 }

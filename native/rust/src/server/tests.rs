@@ -7,9 +7,6 @@
 //! free again. Replay with `WERIFT_NATIVE_LIFECYCLE_SEED=N
 //! WERIFT_NATIVE_LIFECYCLE_SEEDS=1`.
 
-#[path = "../../tests/common/mod.rs"]
-mod common;
-
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
@@ -17,15 +14,14 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{Random, UdpClient};
-
 use super::*;
+use crate::testing::common::{self, UdpClient};
+use crate::testing::{env, pool, within, Random, LIMIT};
 
 const TRAP: u8 = 1;
 const PANIC: u8 = 2;
-/// Traps after a while, so that a `stop` can already wait for the thread.
+/// Traps after a while, so that a `stop` can already wait for the end.
 const LATE_TRAP: u8 = 3;
-const LIMIT: Duration = Duration::from_secs(20);
 
 pub(super) fn run_fault(fault: u8) {
     match fault {
@@ -49,15 +45,6 @@ fn addresses() -> UdpTurnServerAddresses {
     }
 }
 
-/// Fails instead of hanging when `body` does not return.
-fn within<T: Send + 'static>(what: &str, body: impl FnOnce() -> T + Send + 'static) -> T {
-    let (done, result) = channel();
-    thread::spawn(move || done.send(body()));
-    result
-        .recv_timeout(LIMIT)
-        .unwrap_or_else(|_| panic!("{what} did not return"))
-}
-
 /// Every event until the server has dropped its handler.
 fn all_events(events: &Receiver<ServerEvent>, what: &str) -> Vec<ServerEvent> {
     let deadline = Instant::now() + LIMIT;
@@ -73,7 +60,19 @@ fn all_events(events: &Receiver<ServerEvent>, what: &str) -> Vec<ServerEvent> {
 
 fn inject(server: &UdpTurnServer, fault: u8) {
     server.shared.fault.store(fault, Ordering::Release);
-    let _ = server.waker.wake();
+    server.session.wake();
+}
+
+impl UdpTurnServer {
+    /// Asks for a panic of this session.
+    pub(crate) fn panic(&self) {
+        inject(self, PANIC);
+    }
+}
+
+/// On a pool of its own, because most of these tests trap.
+fn start(events: Option<EventHandler>) -> UdpTurnServer {
+    UdpTurnServer::start_on(&pool(1, 0), &common::config(), addresses(), events).unwrap()
 }
 
 fn stopped_with(events: &[ServerEvent]) -> Vec<&Option<Error>> {
@@ -100,9 +99,9 @@ fn the_handler_may_stop_while_another_thread_waits_for_the_end() {
             sender.send(event).unwrap();
         }
     });
-    let server = Arc::new(UdpTurnServer::start(&common::config(), addresses(), Some(handler)).unwrap());
+    let server = Arc::new(start(Some(handler)));
     slot.set(Arc::downgrade(&server)).unwrap();
-    // Act: server の thread を待つ側から止める
+    // Act: ワーカーの外で終了を待つ側から止める
     within("stop", {
         let server = server.clone();
         move || server.stop()
@@ -122,7 +121,7 @@ fn a_trap_during_the_start_is_returned() {
         let handler: EventHandler = Box::new(move |event| sender.send(event).unwrap());
         // Act: 起動の途中で trap させる
         let result = within("start", move || {
-            UdpTurnServer::launch(&common::config(), addresses(), Some(handler), TRAP).map(drop)
+            UdpTurnServer::launch(&pool(1, 0), &common::config(), addresses(), Some(handler), TRAP).map(drop)
         });
         // Assert: start はエラーを返し、handler にも理由が 1 回届く
         assert!(matches!(&result, Err(Error::Trapped(_))), "{result:?}");
@@ -137,13 +136,13 @@ fn a_trap_during_the_start_is_returned() {
 #[test]
 fn a_trap_while_a_stop_waits_releases_it() {
     // Arrange
-    let server = Arc::new(UdpTurnServer::start(&common::config(), addresses(), None).unwrap());
+    let server = Arc::new(start(None));
     let address = server.local_address();
     inject(&server, LATE_TRAP);
     while server.shared.fault.load(Ordering::Acquire) != 0 {
         thread::yield_now();
     }
-    // Act: trap の直前に、stop() が thread の終了を待ち始める
+    // Act: trap の直前に、stop() が終了を待ち始める
     within("stop", move || server.stop());
     // Assert: 戻った時点で socket は閉じている
     std::net::UdpSocket::bind(address).unwrap();
@@ -155,7 +154,7 @@ fn no_relay_is_counted_as_open_after_a_trap_or_a_panic() {
         // Arrange: relay を 1 つ開いておく
         let (sender, events) = channel();
         let handler: EventHandler = Box::new(move |event| sender.send(event).unwrap());
-        let server = UdpTurnServer::start(&common::config(), addresses(), Some(handler)).unwrap();
+        let server = start(Some(handler));
         UdpClient::new(server.local_address()).allocate();
         assert_eq!(server.stats().open_relays, 1);
         // Act: 異常終了させる
@@ -194,7 +193,7 @@ fn only_a_relay_of_this_host_gets_the_advertised_address() {
     let (mut replaced, mut strangers) = (0, 0);
     for seed in first..first + seeds {
         // Arrange: 自分のアドレス、外部のアドレス、開いている relay をランダムに選ぶ
-        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut random = Random::seeded(seed);
         // Few values, so that equal ones are common.
         let mut ip = || -> IpAddr {
             let last = random.below(6) as u8;
@@ -261,12 +260,12 @@ fn only_a_relay_of_this_host_gets_the_advertised_address() {
 }
 
 #[test]
-fn a_panic_of_the_server_thread_ends_with_stopped() {
+fn a_panic_of_the_server_ends_with_stopped() {
     // Arrange
     let (sender, events) = channel();
     let handler: EventHandler = Box::new(move |event| sender.send(event).unwrap());
-    let server = UdpTurnServer::start(&common::config(), addresses(), Some(handler)).unwrap();
-    // Act: server の thread を panic させる
+    let server = start(Some(handler));
+    // Act: server を panic させる
     inject(&server, PANIC);
     // Assert: 理由の付いた Stopped が届き、stop() は戻る
     assert_eq!(
@@ -286,7 +285,7 @@ fn a_panic_of_the_handler_does_not_hide_later_events() {
         sender.send(event.clone()).unwrap();
         assert!(!matches!(event, ServerEvent::RelayOpened { .. }), "handler panic");
     });
-    let server = UdpTurnServer::start(&common::config(), addresses(), Some(handler)).unwrap();
+    let server = start(Some(handler));
     let client = UdpClient::new(server.local_address());
     // Act: panic の後も中継の処理を続けて、止める
     let (_, response) = client.allocate();
@@ -310,14 +309,10 @@ fn take(held: &Held) -> Option<Arc<UdpTurnServer>> {
     held.lock().unwrap().take()
 }
 
-fn env(name: &str, default: u64) -> u64 {
-    std::env::var(name).map_or(default, |value| value.parse().expect("a number"))
-}
-
 fn interleaving(seed: u64) {
     let what =
         format!("seed {seed} (replay: WERIFT_NATIVE_LIFECYCLE_SEED={seed} WERIFT_NATIVE_LIFECYCLE_SEEDS=1)");
-    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut random = Random::seeded(seed);
     // Arrange: handler は、イベントごとに seed で決めた反応をする
     let held: Held = Arc::default();
     let (sender, events) = channel();
@@ -339,9 +334,20 @@ fn interleaving(seed: u64) {
             }
         }
     });
+    // Arrange: 同じワーカーに、操作しない server を置いておく
+    let pool = pool(1, 0);
+    let neighbors = random.below(3);
+    let neighbors: Vec<_> = (0..neighbors)
+        .map(|_| {
+            let (sender, events) = channel();
+            let handler: EventHandler = Box::new(move |event| sender.send(event).unwrap());
+            let server = UdpTurnServer::start_on(&pool, &common::config(), addresses(), Some(handler));
+            (server.unwrap(), events)
+        })
+        .collect();
     let start_fault = if random.below(8) == 0 { TRAP } else { 0 };
     let started = within(&what, move || {
-        UdpTurnServer::launch(&common::config(), addresses(), Some(handler), start_fault)
+        UdpTurnServer::launch(&pool, &common::config(), addresses(), Some(handler), start_fault)
     });
     let server = match started {
         Ok(server) => Arc::new(server),
@@ -400,6 +406,23 @@ fn interleaving(seed: u64) {
         "{what}: {events:?}"
     );
     std::net::UdpSocket::bind(address).unwrap_or_else(|error| panic!("{what}: {error}"));
+    // Assert: 同居する server は、trap で一緒に終わったのでなければ、応答を続けている
+    let trapped = stopped_with(&events)
+        .iter()
+        .any(|error| matches!(error, Some(Error::Trapped(_))));
+    for (server, events) in neighbors {
+        if trapped {
+            let events = all_events(&events, &what);
+            assert!(
+                matches!(stopped_with(&events)[..], [Some(Error::Trapped(_))]),
+                "{what}: {events:?}"
+            );
+        } else {
+            UdpClient::new(server.local_address()).exchange(&common::binding_request());
+            within(&what, move || drop(server));
+            assert_eq!(stopped_with(&all_events(&events, &what)), [&None], "{what}");
+        }
+    }
 }
 
 fn client_noise(server: SocketAddr) {

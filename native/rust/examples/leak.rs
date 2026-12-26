@@ -40,7 +40,7 @@ fn main() {
     let before = rss_kib();
     cycle(1000);
     println!(
-        "1000 drivers started and stopped: {} KiB -> {} KiB",
+        "1000 drivers one after another started and stopped: {} KiB -> {} KiB",
         before,
         rss_kib()
     );
